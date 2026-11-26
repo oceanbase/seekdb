@@ -92,7 +92,7 @@ public:
       ls_tx_ctx_mgr_(NULL),
       session_id_(UINT32_MAX),
       stc_(0), part_trans_action_(ObPartTransAction::UNKNOWN),
-      pending_callback_param_(common::OB_SUCCESS), p_mt_ctx_(NULL),
+      p_mt_ctx_(NULL),
       is_exiting_(false), for_replay_(false),
       has_pending_callback_(false),
       can_elr_(false),
@@ -231,7 +231,6 @@ protected:
   int64_t part_trans_action_;
   ObTxCommitCallback commit_cb_;
   ObTransNeedWaitWrap trans_need_wait_wrap_;
-  int pending_callback_param_;
   // it is used to wake up the lock queue after submitting the log of elr trans
   memtable::ObMemtableCtx *p_mt_ctx_;
   bool is_exiting_;

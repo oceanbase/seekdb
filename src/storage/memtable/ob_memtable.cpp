@@ -1394,7 +1394,6 @@ void ObMemtable::set_allow_freeze(const bool allow_freeze)
   int ret = OB_SUCCESS;
   if (get_allow_freeze_() != allow_freeze) {
     const common::ObTabletID tablet_id = key_.tablet_id_;
-    const int64_t retire_clock = local_allocator_.get_retire_clock();
     ObMemstoreFreezer *freezer = nullptr;
     freezer = ::oceanbase::share::server_service<::oceanbase::storage::ObMemstoreFreezer>();
 
@@ -1408,7 +1407,7 @@ void ObMemtable::set_allow_freeze(const bool allow_freeze)
       if (OB_FAIL(freezer->unset_slow_freeze(tablet_id))) {
       }
     } else {
-      if (OB_FAIL(freezer->set_slow_freeze(tablet_id, retire_clock))) {
+      if (OB_FAIL(freezer->set_slow_freeze(tablet_id))) {
       }
     }
   }

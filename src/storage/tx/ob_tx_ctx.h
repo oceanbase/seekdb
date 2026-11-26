@@ -592,7 +592,6 @@ private:
   int64_t stmt_expired_time_;
 
   int64_t last_check_tx_status_ts_;
-  int64_t cur_query_start_time_;
   /*
    * used during txn protected data access
    */

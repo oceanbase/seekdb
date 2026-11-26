@@ -223,7 +223,6 @@ void ObTxCtx::default_init_()
   // lock_.reset();
   stc_.reset();
   commit_cb_.reset();
-  pending_callback_param_ = OB_SUCCESS;
   trans_need_wait_wrap_.reset();
   is_exiting_ = false;
   for_replay_ = false;
@@ -240,7 +239,6 @@ void ObTxCtx::default_init_()
   end_log_ts_.set_max();
   trans_expired_time_ = INT64_MAX;
   stmt_expired_time_ = INT64_MAX;
-  cur_query_start_time_ = 0;
   target_state_ = ObTxState::INIT;
   exec_info_.reset();
   ctx_tx_data_.reset();

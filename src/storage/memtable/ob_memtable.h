@@ -322,7 +322,6 @@ public:
   int set_snapshot_version(const share::SCN snapshot_version);
   int64_t get_memtable_state() const { return state_; }
   int64_t get_protection_clock() const { return local_allocator_.get_protection_clock(); }
-  int64_t get_retire_clock() const { return local_allocator_.get_retire_clock(); }
 
   int64_t get_minor_merged_time() const { return minor_merged_time_; }
   common::ObIAllocator &get_allocator() {return local_allocator_;}

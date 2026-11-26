@@ -752,15 +752,13 @@ int ObMemstoreFreezer::unset_freezing_(const bool rollback_freeze_cnt)
   return ret;
 }
 
-int ObMemstoreFreezer::set_slow_freeze(
-    const common::ObTabletID &tablet_id,
-    const int64_t retire_clock)
+int ObMemstoreFreezer::set_slow_freeze(const common::ObTabletID &tablet_id)
 {
   int ret = OB_SUCCESS;
   if (!is_inited_) {
     ret = OB_NOT_INIT;
   } else {
-    memstore_info_.set_slow_freeze(tablet_id, retire_clock, FREEZE_TRIGGER_INTERVAL);
+    memstore_info_.set_slow_freeze(tablet_id, FREEZE_TRIGGER_INTERVAL);
   }
   return ret;
 }

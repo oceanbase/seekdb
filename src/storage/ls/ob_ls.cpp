@@ -58,7 +58,6 @@ ObLS::ObLS()
     vector_idx_scheduler_(nullptr),
     is_inited_(false),
     running_state_(),
-    state_seq_(-1),
     switch_epoch_(0),
     is_local_append_mode_(false),
     ls_meta_()
@@ -213,39 +212,19 @@ int ObLS::remove_ls()
   return ret;
 }
 
-void ObLS::update_state_seq_()
-{
-  inc_update(&state_seq_, max(ObTimeUtil::current_time(), state_seq_ + 1));
-}
-
 int ObLS::set_start_work_state()
 {
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(ls_meta_.set_start_work_state())) {
-  } else {
-    update_state_seq_();
-  }
-  return ret;
+  return ls_meta_.set_start_work_state();
 }
 
 int ObLS::set_start_restore_state()
 {
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(ls_meta_.set_start_restore_state())) {
-  } else {
-    update_state_seq_();
-  }
-  return ret;
+  return ls_meta_.set_start_restore_state();
 }
 
 int ObLS::set_remove_state()
 {
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(ls_meta_.set_remove_state())) {
-  } else {
-    update_state_seq_();
-  }
-  return ret;
+  return ls_meta_.set_remove_state();
 }
 
 ObLSPersistentState ObLS::get_persistent_state() const
@@ -255,12 +234,7 @@ ObLSPersistentState ObLS::get_persistent_state() const
 
 int ObLS::finish_create_ls()
 {
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(running_state_.create_finish())) {
-  } else {
-    update_state_seq_();
-  }
-  return ret;
+  return running_state_.create_finish();
 }
 
 int ObLS::stop()
@@ -274,8 +248,6 @@ int ObLS::stop()
     ret = OB_NOT_INIT;
   } else if (OB_FAIL(stop_())) {
   } else if (OB_FAIL(running_state_.stop())) {
-  } else {
-    inc_update(&state_seq_, max(ObTimeUtil::current_time(), state_seq_ + 1));
   }
   return ret;
 }
@@ -530,7 +502,6 @@ int ObLS::offline_(const int64_t start_ts)
   } else if (running_state_.is_stopped()) {
     LOG_INFO("ls is stopped state, do nothing", K(ret), K(ls_meta_));
   } else if (OB_FAIL(running_state_.pre_offline())) {
-  } else if (FALSE_IT(update_state_seq_())) {
   } else if (OB_FAIL(offline_advance_epoch_())) {
   } else if (FALSE_IT(checkpoint_executor_.offline())) {
     LOG_WARN("checkpoint executor offline failed", K(ret), K(ls_meta_));
@@ -548,8 +519,6 @@ int ObLS::offline_(const int64_t start_ts)
   } else if (OB_FAIL(ls_tablet_svr_.offline())) {
   } else if (OB_FAIL(tablet_empty_shell_handler_.offline())) {
   } else if (OB_FAIL(running_state_.post_offline())) {
-  } else {
-    update_state_seq_();
   }
 
   return ret;
@@ -897,8 +866,6 @@ int ObLS::online_without_lock_(const LocalLogMode log_mode)
   } else if (FALSE_IT(tablet_empty_shell_handler_.online())) {
   } else if (OB_FAIL(online_advance_epoch_())) {
   } else if (OB_FAIL(running_state_.online())) {
-  } else {
-    update_state_seq_();
   }
 
   FLOG_INFO("ls online end", KR(ret));
@@ -1189,17 +1156,12 @@ int ObLS::build_new_tablet_from_mds_table(
 
 int ObLS::finish_storage_meta_replay()
 {
-  int ret = OB_SUCCESS;
   int64_t read_lock = 0;
   int64_t write_lock = LSLOCKALL;
   ObLSLockGuard lock_myself(this, lock_, read_lock, write_lock);
 
-  if (OB_FAIL(running_state_.create_finish())) {
-  } else {
-    // after local metadata is loaded, the ls must be offlined state.
-    update_state_seq_();
-  }
-  return ret;
+  // After local metadata is loaded, the LS must be offline.
+  return running_state_.create_finish();
 }
 
 int ObLS::replay_get_tablet_no_check(
