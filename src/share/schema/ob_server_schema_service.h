@@ -76,7 +76,6 @@ struct SchemaKey
     uint64_t outline_id_;
     uint64_t routine_id_;
     uint64_t package_id_;
-    uint64_t udt_id_;
     uint64_t trigger_id_;
     uint64_t mock_fk_parent_table_id_;
     uint64_t routine_type_;
@@ -105,7 +104,6 @@ struct SchemaKey
                K_(schema_version),
                K_(package_id),
                K_(trigger_id),
-               K_(udt_id),
                K_(grantee_id),
                K_(grantor_id),
                K_(col_id),
@@ -319,7 +317,6 @@ public:
   SCHEMA_KEY_FUNC(package);
   SCHEMA_KEY_FUNC(routine);
   SCHEMA_KEY_FUNC(trigger);
-  SCHEMA_KEY_FUNC(udt);
   SCHEMA_KEY_FUNC(ai_model);
   #undef SCHEMA_KEY_FUNC
 
@@ -551,7 +548,6 @@ public:
   SCHEMA_KEYS_DEF(routine, RoutineKeys);
   SCHEMA_KEYS_DEF(package, PackageKeys);
   SCHEMA_KEYS_DEF(trigger, TriggerKeys);
-  SCHEMA_KEYS_DEF(udt, UDTKeys);
   SCHEMA_KEYS_DEF(sys_variable, SysVariableKeys);
   SCHEMA_KEYS_DEF(mock_fk_parent_table, MockFKParentTableKeys);
   SCHEMA_KEYS_DEF(ai_model, AiModelKeys);
@@ -608,9 +604,6 @@ public:
     ColumnPrivKeys del_column_priv_keys_;
     // virtual table or sys view
     common::ObArray<uint64_t> non_sys_table_ids_;
-    // udt
-    UDTKeys new_udt_keys_;
-    UDTKeys del_udt_keys_;
     // sys_variable
     SysVariableKeys new_sys_variable_keys_;
     SysVariableKeys del_sys_variable_keys_;
@@ -813,7 +806,6 @@ private:
   GET_INCREMENT_SCHEMA_KEY_FUNC_DECLARE(routine);
   GET_INCREMENT_SCHEMA_KEY_FUNC_DECLARE(package);
   GET_INCREMENT_SCHEMA_KEY_FUNC_DECLARE(trigger);
-  GET_INCREMENT_SCHEMA_KEY_FUNC_DECLARE(udt);
   GET_INCREMENT_SCHEMA_KEY_FUNC_DECLARE(sys_variable);
   GET_INCREMENT_SCHEMA_KEY_FUNC_DECLARE(sys_priv);
   GET_INCREMENT_SCHEMA_KEY_FUNC_DECLARE(obj_priv);
