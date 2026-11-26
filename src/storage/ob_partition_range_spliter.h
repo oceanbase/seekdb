@@ -238,7 +238,6 @@ private:
 
   // statistics
   int64_t visited_node_count_;
-  int64_t visited_macro_node_count_;
   double avg_range_visited_node_cnt_;
   double remain_can_visited_node_cnt_;
 

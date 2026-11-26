@@ -120,8 +120,7 @@ int64_t ObMacroMetaTempStore::StoreItem::get_serialize_size() const
 }
 
 ObMacroMetaTempStore::ObMacroMetaTempStore()
-  : dir_id_(0),
-    io_(),
+  : io_(),
     io_handle_(),
     buffer_("MaTmpStore"),
     allocator_("MaTmpStoreRead"),
