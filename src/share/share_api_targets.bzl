@@ -589,7 +589,6 @@ _SHARE_SEMANTIC_HEADER_TARGETS = {
             ":rpc_message_types",
             ":schema_access",
             ":schema_registry",
-            ":ttl_schedule_interface",
             "//src/oblib:oblib_foundation",
         ],
     ),

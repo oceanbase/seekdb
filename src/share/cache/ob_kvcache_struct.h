@@ -198,14 +198,6 @@ public:
   double base_mb_score_;
 };
 
-struct ObKVCacheInfo
-{
-  ObKVCacheInstKey inst_key_;
-  ObKVCacheStatus status_;
-  ObKVCacheInfo() : inst_key_(), status_() {}
-  TO_STRING_KV(K_(inst_key), K_(status));
-};
-
 struct ObKVCacheStoreMemblockInfo 
 {
 public:

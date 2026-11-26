@@ -146,7 +146,6 @@ private:
   double ymax_;
   ObCartesianGeometrycollection *res_geo_;
   ObIAllocator *allocator_;
-  bool keep_polygon_;
   lib::MemoryContext *mem_ctx_;
   DISALLOW_COPY_AND_ASSIGN(ObGeoBoxClipVisitor);
 };
