@@ -51,7 +51,6 @@ ObTransService::ObTransService()
       tx_debug_seq_(0),
       read_only_checker_()
 {
-  check_env_();
 }
 
 int ObTransService::server_module_init(ObTransService *&it)
@@ -252,11 +251,6 @@ int ObTransService::get_trans_start_session_id(const ObTransID &tx_id, uint32_t 
   return ret;
 }
 
-
-void ObTransService::check_env_()
-{
-  // do nothing now
-}
 
 int ObTransService::push(LinkTask *task)
 {

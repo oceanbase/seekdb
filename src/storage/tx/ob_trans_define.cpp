@@ -207,28 +207,6 @@ bool ObTransTask::ready_to_handle()
 
 
 
-void ObCoreLocalPartitionAuditInfo::reset()
-{
-  if (NULL != val_array_) {
-    for (int i = 0; i < array_len_; i++) {
-      ObPartitionAuditInfoFactory::release(VAL_ARRAY_AT(ObPartitionAuditInfo*, i));
-    }
-    ob_free(val_array_);
-    val_array_ = NULL;
-  }
-  core_num_ = 0;
-  array_len_ = 0;
-  is_inited_ = false;
-}
-
-
-void ObAddrLogId::reset()
-{
-  addr_.reset();
-  log_id_ = 0;
-}
-
-
 int64_t ObTransNeedWaitWrap::get_remaining_wait_interval_us() const
 {
   int64_t ret_val = 0;
