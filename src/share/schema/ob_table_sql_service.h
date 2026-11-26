@@ -148,11 +148,6 @@ public:
                                const ObTableSchema &table_schema,
                                const ObConstraint &constraint_schema);
 
-  int revise_check_cst_column_info(
-      common::ObISQLClient &sql_client,
-      const ObTableSchema &table_schema,
-      const ObIArray<ObConstraint> &csts);
-
   virtual int update_index_status(const ObTableSchema &data_table_schema,
                                   const uint64_t index_table_id,
                                   const ObIndexStatus status,
