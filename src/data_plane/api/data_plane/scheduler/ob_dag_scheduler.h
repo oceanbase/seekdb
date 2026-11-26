@@ -98,13 +98,6 @@ struct ObDiagnoseLocation final
     } \
   }
 
-#define SET_DAG_LOCATION(dag) \
-  { \
-    if (OB_NOT_NULL(dag)) { \
-      (dag)->set_dag_error_location(__FILENAME__, __LINE__, __FUNCTION__); \
-    } \
-  }
-
 class ObINodeWithChild
 {
 public:
@@ -448,14 +441,7 @@ public:
   void set_list_idx(ObDagListIndex list_idx) { list_idx_ = list_idx; }
 
   int64_t get_running_task_count() const { return running_task_cnt_; }
-  int64_t get_running_times() const { return running_times_; }
-  int64_t get_task_list_count()
-  {
-    lib::ObMutexGuard guard(lock_);
-    return task_list_.get_size();
-  }
   void set_max_concurrent_task_cnt(int64_t max_concurrent_task_cnt) { max_concurrent_task_cnt_ = max_concurrent_task_cnt; }
-  int64_t get_max_concurrent_task_cnt() const { return max_concurrent_task_cnt_;}
   virtual int gene_warning_info(ObDagWarningInfo &info, ObIAllocator &allocator);
   virtual bool ignore_warning() { return false; }
   virtual bool check_need_stop_dag(const int error_code) { return false; }
@@ -777,7 +763,6 @@ class ObDagWorker : public lib::ThreadPool, public common::ObDLinkBase<ObDagWork
 {
 public:
   typedef common::ObDLinkNode<ObDagWorker *> Node;
-  typedef common::ObDList<Node> WorkerNodeList;
   enum DagWorkerStatus
   {
     DWS_FREE,
@@ -825,15 +810,6 @@ private:
   int64_t last_check_time_;
   bool hold_by_compaction_dag_;
   bool is_inited_;
-};
-
-// TODO(@DanLing) parameters in ObDagScheduler
-class DagSchedulerConfig
-{
-public:
-  double min_cpu_;
-  double max_cpu_;
-  int64_t total_mem_limit;
 };
 
 class ObDagNetScheduler {
@@ -1037,9 +1013,6 @@ public:
   }
 
   int diagnose_compaction_dags();
-  int get_complement_data_dag_progress(const ObIDag &dag,
-    int64_t &row_scanned,
-    int64_t &row_inserted);
   int deal_with_finish_task(ObITask *&task, ObIDag *&dag, ObDagWorker &worker, int error_code);
   // force_cancel: whether to cancel running dag
   int cancel_dag(const ObIDag &dag, const bool force_cancel = false);
@@ -1171,11 +1144,6 @@ public:
   void notify_when_dag_net_finish();
   void reset();
   void destroy();
-  int64_t get_work_thread_num()
-  {
-    ObThreadCondGuard guard(scheduler_sync_);
-    return work_thread_num_;
-  }
   int64_t get_dag_limit(const ObDagPrio::ObDagPrioEnum dag_prio);
   bool is_empty()
   {
@@ -1296,7 +1264,6 @@ private:
   void inner_get_suggestion_reason(const ObDagType::ObDagTypeEnum type, int64_t &reason);
   void dump_dag_status(const bool force_dump = false);
   void diagnose_for_suggestion();
-  bool is_dag_map_full();
   int gene_basic_info(
       ObDagSchedulerInfo *info_list,
       common::ObIArray<void *> &scheduler_infos,
@@ -1588,12 +1555,6 @@ inline bool is_reserve_mode()
   }
   return bret;
 }
-
-#define SET_RESERVE_MODE()                                               \
-  ({                                                                     \
-    share::ObDagWorker *worker = share::ObDagWorker::self(); \
-    worker->set_reserve_mode();                                          \
-  })
 
 #define SET_MEM_CTX(mem_ctx)                                             \
   ({                                                                     \
