@@ -2712,7 +2712,6 @@ int ObDDLOperator::drop_table(
     const bool is_force_drop_lonely_lob_aux_table /*false*/)
 {
   int ret = OB_SUCCESS;
-  bool tmp = false;
   if (OB_FAIL(ObDependencyDDLHelper::modify_dep_obj_status(trans, table_schema.get_table_id(),
                                                       *this, schema_service_))) {
   } else if (OB_FAIL(drop_table_for_not_dropped_schema(

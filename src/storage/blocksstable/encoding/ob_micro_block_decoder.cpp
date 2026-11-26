@@ -1162,7 +1162,6 @@ int ObMicroBlockDecoder::init(
 int ObMicroBlockDecoder::do_init(const ObMicroBlockData &block_data)
 {
   int ret = OB_SUCCESS;
-  int16_t col_cnt = 0;
   if (OB_FAIL(get_micro_metas(header_, col_header_, meta_data_,
                                      block_data.get_buf(), block_data.get_buf_size()))) {
   } else {

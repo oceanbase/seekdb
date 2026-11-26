@@ -2050,8 +2050,6 @@ int ObTableSqlService::batch_create_table(ObIArray<ObTableSchema> &tables,
   int ret = OB_SUCCESS;
   common::ObTimeGuard time_guard("batch_create_table", 10_ms);
   int64_t start_usec = ObTimeUtility::current_time();
-  int64_t end_usec = 0;
-  int64_t cost_usec = 0;
   if (tables.empty()) {
   } else {
     ObDMLSqlSplicer ddl_operation_dml;

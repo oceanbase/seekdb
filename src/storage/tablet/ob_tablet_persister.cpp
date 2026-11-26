@@ -661,7 +661,6 @@ int ObTabletPersister::persist_aggregated_meta(
 {
   int ret = OB_SUCCESS;
   ObMacroInfoIterator macro_iter;
-  bool inc_success = false;
   ObTablet *new_tablet = new_handle.get_obj();
   ObLocalStorageMetaService *meta_service = ::oceanbase::share::server_service<::oceanbase::storage::ObLocalStorageMetaService>();
   ObObjectWriteInfo write_info;

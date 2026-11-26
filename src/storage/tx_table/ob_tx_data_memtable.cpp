@@ -243,7 +243,6 @@ int ObTxDataMemtable::pre_process_for_merge()
   ObTxDataGuard fake_tx_data_guard;
   ObTimeGuard tg("pre process for tx datas merge", 0);
   fake_tx_data_guard.reset();
-  bool inserted_fake = false;
 
   if (State::FROZEN != state_) {
     // only do pre process for frozen tx data memtable

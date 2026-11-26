@@ -371,7 +371,6 @@ SCN ObLSDDLLogHandler::get_rec_scn()
   int ret = OB_SUCCESS;
   ObLSTabletIterator tablet_iter(ObMDSGetTabletMode::READ_WITHOUT_CHECK);
   SCN rec_scn = SCN::max_scn();
-  bool has_ddl_kv = false;
   ObActiveDDLKVIterator active_ddl_kv_mgr_iter;
   ObTabletID barrier_tablet_id;
   if (OB_FAIL(active_ddl_kv_mgr_iter.init(ls_, active_ddl_kv_mgr_))) {

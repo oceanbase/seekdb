@@ -135,7 +135,6 @@ int ObDDLMergeScheduler::schedule_ddl_merge(ObLS *ls,
   int ret = OB_SUCCESS;
   ObDDLKvMgrHandle ddl_kv_mgr_handle;
   const ObTabletID tablet_id = tablet_handle.is_valid() ? tablet_handle.get_obj()->get_tablet_meta().tablet_id_ : ObTabletID();
-  int tmp_ret = OB_SUCCESS;
   bool need_schedule_merge = false;
   ObDDLKVType ddl_kv_type = ObDDLKVType::DDL_KV_INVALID; /* used for decided using which direct load type*/
   if (OB_UNLIKELY(!tablet_handle.is_valid())) {

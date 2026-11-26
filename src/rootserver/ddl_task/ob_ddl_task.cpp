@@ -982,7 +982,6 @@ bool ObDDLTask::is_local_build_need_retry(
 {
   int ret = OB_SUCCESS;
   bool need_retry = true;
-  bool is_table_exist = false;
   ObSchemaGetterGuard schema_guard;
   if (ObIDDLTask::in_ddl_retry_white_list(ret_code) 
     || OB_REPLICA_NOT_READABLE == ret_code

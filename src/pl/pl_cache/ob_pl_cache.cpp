@@ -669,7 +669,6 @@ int ObPLObjectValue::set_stored_schema_objs(const DependenyTableStore &dep_table
     for (int64_t i = 0; OB_SUCC(ret) && i < dep_table_store.count(); i++) {
       const ObSchemaObjVersion &table_version = dep_table_store.at(i);
       table_schema = nullptr;
-      int hash_err = OB_SUCCESS;
       if (table_version.get_schema_type() != TABLE_SCHEMA) {
         // if not table schema, store schema id and version
         if (nullptr == (obj_buf = pc_alloc_->alloc(sizeof(PCVPlSchemaObj)))) {

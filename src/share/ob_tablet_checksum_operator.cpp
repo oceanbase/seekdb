@@ -265,7 +265,6 @@ int ObTabletChecksumOperator::insert_or_update_tablet_checksum_items_(
   } else if (OB_FAIL(trans.start(&sql_client))) {
   } else {
     int64_t remain_cnt = item_cnt;
-    int64_t report_idx = 0;
     while (OB_SUCC(ret) && (remain_cnt > 0)) {
       sql.reuse();
       if (OB_FAIL(sql.assign_fmt("INSERT INTO %s (compaction_scn, tablet_id, data_checksum, "

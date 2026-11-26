@@ -324,7 +324,6 @@ int ObFtsIndexBuildTask::check_health()
     ObSchemaGetterGuard schema_guard;
     const ObTableSchema *index_schema = nullptr;
     bool is_data_table_exist = false;
-    bool is_all_indexes_exist = false;
     if (OB_FAIL(schema_service.get_runtime_schema_guard(schema_guard))) {
     } else if (OB_FAIL(schema_guard.check_table_exist(object_id_,
                                                       is_data_table_exist))) {
@@ -1488,7 +1487,6 @@ int ObFtsIndexBuildTask::submit_drop_fts_index_task()
 
   ObString index_name;
   ObSqlString drop_index_sql;
-  bool is_index_exist = true;
   bool has_aux_table = (domain_index_aux_table_id_ != OB_INVALID_ID);
   uint64_t index_table_id = has_aux_table ? domain_index_aux_table_id_ : index_table_id_;
 
@@ -1695,7 +1693,6 @@ int ObFtsIndexBuildTask::cleanup_impl()
     const uint64_t index_table_id = domain_index_aux_table_id_;
     ObSchemaGetterGuard schema_guard;
     const ObTableSchema *data_schema = nullptr;
-    int64_t refreshed_schema_version = 0;
     ObTableLockOwnerID owner_id;
     ObMySQLTransaction trans;
     bool need_to_load_dic = false;

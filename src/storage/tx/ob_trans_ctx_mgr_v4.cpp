@@ -391,7 +391,6 @@ int ObLSTxCtxMgr::get_tx_ctx_(const ObTransID &tx_id, const bool for_replay, ObT
   ObTransCtx *tmp_ctx = NULL;
   const int64_t MAX_LOOP_COUNT = 100;
   int64_t count = 0;
-  int64_t gts = 0;
 
   if (IS_NOT_INIT) {
     TRANS_LOG(WARN, "ObLSTxCtxMgr not inited");

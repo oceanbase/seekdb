@@ -356,7 +356,6 @@ int ObFreezeInfoMgr::get_min_reserved_snapshot(
   int ret = OB_SUCCESS;
   ObFreezeInfo freeze_info;
   int64_t duration = 0;
-  bool unused = false;
   snapshot_info.reset();
   const int64_t abs_timeout_us = common::ObTimeUtility::current_time() + RLOCK_TIMEOUT_US;
   RLockGuardWithTimeout lock_guard(lock_, abs_timeout_us, ret);

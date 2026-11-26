@@ -151,7 +151,6 @@ int ObSetCommentHelper::check_table_legitimacy_()
 {
   int ret = OB_SUCCESS;
   int64_t schema_version = OB_INVALID_VERSION;
-  bool is_exist = false;
   if (OB_FAIL(check_inner_stat_())) {
   } else if (OB_ISNULL(orig_table_schema_)) {
     ret = OB_ERR_UNEXPECTED;

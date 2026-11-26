@@ -849,7 +849,6 @@ int ObLogReplayService::fetch_and_submit_single_log_(ObReplayStatus &replay_stat
                                                      int64_t &log_size)
 {
   int ret = OB_SUCCESS;
-  int tmp_ret = OB_SUCCESS;
   const char *log_buf = NULL;
   bool need_skip = false;
   bool need_iterate_next_log = false;

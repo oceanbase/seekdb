@@ -211,7 +211,6 @@ int ObColumnRedefinitionTask::copy_table_indexes()
       DEBUG_SYNC(COLUMN_REDEFINITION_COPY_TABLE_INDEXES);
       if (OB_SUCC(ret) && index_ids.count() > 0) {
         ObSchemaGetterGuard new_schema_guard;
-        bool has_fts_index = false;
         if (OB_FAIL(local_management_service->get_ddl_service().get_runtime_schema_guard_with_version_in_inner_table(new_schema_guard))) {
         }  else if (OB_FAIL(check_and_do_sync_tablet_autoinc_seq(new_schema_guard))) {
         } else if (OB_FAIL(new_schema_guard.get_table_schema( target_object_id_, table_schema))) {

@@ -2951,7 +2951,6 @@ int ObDDLService::check_alter_table_index(const obcall::ObAlterTableArg &alter_t
       const ObIndexArg::IndexActionType type = index_arg->index_action_type_;
       ObCreateIndexArg *create_index_arg = nullptr;
       bool is_add_fts_or_multivalue_index = false;
-      bool is_drop_fts_or_multivalue_index = false;
       if (ObIndexArg::ADD_INDEX == type) {
         ObCreateIndexArg *create_index_arg = static_cast<ObCreateIndexArg *>(index_arg);
         if (OB_ISNULL(create_index_arg)) {
@@ -8257,7 +8256,6 @@ int ObDDLService::alter_table_column(const ObTableSchema &origin_table_schema,
     // Extended type info is resolved in session collation type, then we convert it to
     // system collation in ObDDLResolver::fill_extended_type_info().
     bool is_all_column_exactly_same_type = true;
-    bool has_drop_column_op = false;
     const ObCollationType cur_extended_type_info_collation = ObCharset::get_system_collation();
     for(;OB_SUCC(ret) && it_begin != it_end; it_begin++) {
       if (OB_ISNULL(alter_column_schema = static_cast<AlterColumnSchema *>(*it_begin))) {
@@ -13468,7 +13466,6 @@ int ObDDLService::create_user_hidden_table(const ObTableSchema &orig_table_schem
   const bool in_offline_ddl_white_list = false ?
     true : orig_table_schema.check_can_do_ddl();
   hidden_table_schema.set_in_offline_ddl_white_list(in_offline_ddl_white_list); // allow offline ddl execute if there's no offline ddl doing
-  bool have_spatial_generated_column = false;
   if (OB_UNLIKELY(data_format_version <= 0)) {
     ret = OB_INVALID_ARGUMENT;
   } else if (OB_FAIL(ObMajorFreezeHelper::get_frozen_scn(frozen_scn))) {
@@ -13754,7 +13751,6 @@ int ObDDLService::gen_hidden_index_schema_columns(const ObTableSchema &orig_tabl
         // fix partition key infos
         if (OB_SUCC(ret)) {
           index_schema.reset_column_part_key_info();
-          int64_t partkey_pos = 0;
           const ObPartitionKeyInfo &partkey_info = orig_index_schema.get_partition_key_info();
           for (int64_t i = 0; OB_SUCC(ret) && i < partkey_info.get_size(); i++) {
             const ObPartitionKeyColumn *partkey_column = nullptr;

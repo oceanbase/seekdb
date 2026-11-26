@@ -1423,7 +1423,6 @@ int ObLS::tablet_freeze_task(const ObIArray<ObTabletID> &tablet_ids,
 {
   int ret = OB_SUCCESS;
 
-  bool print_warn_log = false;
   const int64_t start_time = ObClockGenerator::getClock();
   ObSEArray<ObTableHandleV2, 32> frozen_memtable_handles;
   ObSEArray<ObTabletID, 32> freeze_failed_tablets;

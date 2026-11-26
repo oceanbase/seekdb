@@ -488,7 +488,6 @@ int ObMemtableCtx::do_trans_end(
     const int end_code)
 {
   int ret = OB_SUCCESS;
-  int tmp_ret = OB_SUCCESS;
   WRLockGuard wrguard(rwlock_);
   if (OB_SUCCESS == ATOMIC_LOAD(&end_code_)) {
     ATOMIC_STORE(&end_code_, end_code);

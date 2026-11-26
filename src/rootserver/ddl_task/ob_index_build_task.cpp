@@ -1181,7 +1181,6 @@ int ObIndexBuildTask::update_column_checksum_calc_status(
     const int ret_code)
 {
   int ret = OB_SUCCESS;
-  bool is_latest_execution_id = false;
   if (OB_UNLIKELY(!is_inited_)) {
     ret = OB_NOT_INIT;
   } else if (OB_UNLIKELY(!tablet_id.is_valid())) {
@@ -1254,8 +1253,6 @@ int ObIndexBuildTask::enable_index()
     ObRefreshSchemaStatus schema_status;
 
 
-    int64_t version_in_inner_table = OB_INVALID_VERSION;
-    int64_t local_schema_version = OB_INVALID_VERSION;
     bool write_enabled = true;
     if (OB_FAIL(ObShareUtil::is_server_write_enabled(write_enabled))) {
     } else if (!write_enabled) {

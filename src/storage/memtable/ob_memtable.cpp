@@ -1642,7 +1642,6 @@ int ObMemtable::resolve_max_end_scn_()
   int ret = OB_SUCCESS;
   int tmp_ret = OB_SUCCESS;
   SCN max_decided_scn;
-  bool use_max_decided_scn = false;
 
   if (OB_ISNULL(freezer_)) {
     ret = OB_ERR_UNEXPECTED;

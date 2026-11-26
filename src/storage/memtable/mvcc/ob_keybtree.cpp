@@ -682,7 +682,6 @@ template<typename BtreeKey, typename BtreeVal>
 int WriteHandle<BtreeKey, BtreeVal>::insert_into_node(BtreeNode *old_node, int pos, BtreeKey key, BtreeVal val, BtreeNode *&new_node_1, BtreeNode *&new_node_2)
 {
   int ret = OB_SUCCESS;
-  int tmp_pos = -1;
   int count = 0;
   BtreeNode * tmp_node = nullptr;
   new_node_2 = nullptr;

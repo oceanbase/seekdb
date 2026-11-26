@@ -439,7 +439,6 @@ int ObMacroMetaTempStoreIter::try_submit_io()
       io_info.size_ = curr_read_size;
       const int64_t timeout_us = THIS_WORKER.get_timeout_remain();
       io_info.io_timeout_ms_ = timeout_us <= 0 ? 0 : timeout_us / 1000;
-      int64_t deserialize_pos = 0;
       if (timeout_us <= 0) {
         ret = OB_TIMEOUT;
       } else {

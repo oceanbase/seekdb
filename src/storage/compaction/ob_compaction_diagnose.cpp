@@ -931,8 +931,6 @@ int ObCompactionDiagnoseMgr::diagnose_database_tablets()
     }
     ARRAY_FOREACH_NORET(diagnose_tablets, idx) {
       normal_ = true;
-      bool need_merge = false;
-      bool weak_read_ts_ready = false;
       const ObDiagnoseTablet &diagnose_tablet = diagnose_tablets.at(idx);
       const ObTabletID &tablet_id = diagnose_tablet.tablet_id_;
       if (OB_FAIL(ret) || IS_UNKNOW_TABLET_ID(tablet_id)) {

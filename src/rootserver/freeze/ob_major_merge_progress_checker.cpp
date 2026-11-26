@@ -494,7 +494,6 @@ int ObMajorMergeProgressChecker::check_progress()
         tmp_time_guard.click(ObRSCompactionTimeGuard::GET_TABLET_META_TABLE);
       }
       ObSchemaGetterGuard schema_guard(ObSchemaMgrItem::MOD_RS_MAJOR_CHECK);
-      int64_t last_epoch_check_us = 0;
       while (OB_SUCC(ret) && !table_ids_.loop_finish() && !stop_) { // split batch table_ids
         if (OB_FAIL(schema_service_->get_runtime_refreshed_schema_version(runtime_schema_version))) {
         } else if (OB_FAIL(schema_service_->get_runtime_schema_guard(schema_guard,

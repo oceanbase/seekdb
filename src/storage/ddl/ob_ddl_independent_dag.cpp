@@ -232,7 +232,6 @@ int ObDDLIndependentDag::add_scan_chunk(ObDDLChunk &ddl_chunk, const int64_t tim
       } else {
         end_chunk->set_end_chunk();
         if (OB_FAIL(push_chunk(ddl_slice, end_chunk))) {
-          int tmp_ret = OB_SUCCESS;
           // ignore ret
           (void)finish_chunk(end_chunk);
         }

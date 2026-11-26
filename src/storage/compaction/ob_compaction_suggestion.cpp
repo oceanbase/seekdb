@@ -434,9 +434,7 @@ int ObCompactionSuggestionMgr::diagnose_for_suggestion(
     ret = OB_INVALID_ARGUMENT;
     STORAGE_LOG(WARN, "invalid argument", K(ret));
   } else {
-    int64_t suggestion_reason;
     int64_t thread_limit;
-    int64_t running_cnt;
     update_running_cnt(dag_running_cnts);
     ObCompactionDagStatus dag_status;
     {

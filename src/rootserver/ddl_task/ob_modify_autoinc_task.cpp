@@ -289,7 +289,6 @@ int ObModifyAutoincTask::modify_autoinc()
   } else if (OB_FAIL(DDL_SIM(task_id_, MODIFY_AUTOINC_FAILED))) {
   } else if (OB_FAIL(check_update_autoinc_end(is_update_autoinc_end))) {
   } else if (!is_update_autoinc_end && update_autoinc_job_time_ == 0) {
-    int64_t refreshed_schema_version = 0;
     const ObTableSchema *orig_table_schema = nullptr;
     ObTableSchema new_table_schema;
     ObSchemaGetterGuard schema_guard;

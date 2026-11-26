@@ -262,7 +262,6 @@ void ObTransService::handle(LinkTask *task)
 {
   int ret = OB_SUCCESS;
   ObTransTask *trans_task = NULL;
-  bool need_release_task = true;
   ATOMIC_FAA(&output_queue_count_, 1);
 
   if (OB_ISNULL(task)) {

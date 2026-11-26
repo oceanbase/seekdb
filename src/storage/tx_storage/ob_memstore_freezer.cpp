@@ -566,7 +566,6 @@ int ObMemstoreFreezer::check_and_freeze_mds_table_()
   int ret = OB_SUCCESS;
 
   if (REACH_TIME_INTERVAL(10 * 1000 * 1000 /*10 seconds*/)) {
-    bool trigger_flush = false;
     int64_t memory_budget = lib::get_memory_budget();
     int64_t trigger_freeze_memory = get_mds_freeze_trigger_memory();
     ObMdsAllocator &mds_allocator =

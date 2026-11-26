@@ -821,7 +821,6 @@ int ObTxCtx::trans_replay_commit_(const SCN &commit_version,
 
   if (OB_FAIL(update_publish_version_(commit_version, true))) {
   } else {
-    int64_t freeze_ts = 0;
     if (OB_FAIL(mt_ctx_.trans_replay_end(true, /*commit*/
                                          commit_version,
                                          final_log_ts,
@@ -953,7 +952,6 @@ bool ObTxCtx::need_to_check_tx_status_()
 int ObTxCtx::gc_ctx_()
 {
   int ret = OB_SUCCESS;
-  bool has_redo_log = false;
   if (OB_FAIL(prepare_mul_data_source_tx_end_(false))) {
   } else {
     TRANS_LOG(INFO, "[TRANS GC] participant will **abort** itself due to scheduler has quit", KPC(this));
@@ -2851,7 +2849,6 @@ int ObTxCtx::submit_big_segment_log_()
   }
   while (OB_SUCC(ret) && big_segment_info_.segment_buf_.is_active()) {
     const char *submit_buf = nullptr;
-    int64_t submit_buf_len = 0;
     if (OB_FAIL(prepare_log_cb_(log_cb))) {
       if (OB_UNLIKELY(OB_TX_NOLOGCB != ret)) {
         TRANS_LOG(WARN, "get log cb failed", KR(ret), K(*this));
@@ -3278,7 +3275,6 @@ int ObTxCtx::get_prev_log_lsn_(const ObTxLogBlock &log_block,
   int ret = OB_SUCCESS;
   wal::LSN tmp_lsn;
   SCN tmp_log_ts;
-  bool in_same_block = false;
 
   if (!prev_log_type.is_normal_log() || !log_block.is_inited()) {
     ret = OB_INVALID_ARGUMENT;
@@ -5365,7 +5361,6 @@ int ObTxCtx::rollback_to_savepoint(const int64_t op_sn,
                                           const int64_t seq_base)
 {
   int ret = OB_SUCCESS;
-  bool need_write_log = false;
   CtxLockGuard guard(lock_);
   if (OB_FAIL(check_status_())) {
   } else if(is_logging_()) {
@@ -5418,7 +5413,6 @@ int ObTxCtx::rollback_to_savepoint_(const ObTxSEQ from_scn,
    *  2. add UndoAction into tx_ctx's tx_data
    *  3. insert tx-data into tx_data_table after log sync success
    */
-  bool need_update_tx_data = false;
   ObTxDataGuard tmp_tx_data_guard;
   ObTxDataGuard update_tx_data_guard;
   tmp_tx_data_guard.reset();

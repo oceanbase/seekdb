@@ -669,7 +669,6 @@ int ObStorageSchema::generate_column_array(const ObTableSchema &input_schema)
   }
   int64_t col_idx = 0;
   int64_t col_cnt_in_sstable = 0;
-  int64_t has_skip_index_cnt = 0;
   blocksstable::ObStorageDatum datum;
   ObSEArray<share::schema::ObSkipIndexAttrWithId, 16> tmp_skip_array;
   for ( ; OB_SUCC(ret) && iter != input_schema.column_end(); iter++) {

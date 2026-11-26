@@ -188,8 +188,6 @@ int ObDbmsSpace::get_index_column_ids(const share::schema::ObTableSchema *table_
   const ObColumnSchemaV2 *tmp_col = nullptr;
   ObIArray<uint64_t> &column_ids = info.column_ids_;
   ObString tmp_col_name;
-  bool is_tmp_match = true;
-  bool is_match = false;
 
   if (OB_ISNULL(table_schema)) {
     ret = OB_INVALID_ARGUMENT;

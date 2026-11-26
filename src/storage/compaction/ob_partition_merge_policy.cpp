@@ -195,7 +195,6 @@ int ObPartitionMergePolicy::get_result_by_snapshot(
   } else if (OB_FAIL(result.handle_.add_sstable(base_table, table_store_wrapper.get_meta_handle()))) {
   } else {
     const ObSSTableArray &minor_tables = table_store_wrapper.get_member()->get_minor_sstables();
-    int64_t start_idx = 0;
     bool start_add_table_flag = false;
     for (int64_t i = 0; OB_SUCC(ret) && i < minor_tables.count(); ++i) {
       if (OB_ISNULL(minor_tables[i])) {
@@ -1493,7 +1492,6 @@ int ObAdaptiveMergePolicy::get_adaptive_merge_reason(
 {
   int ret = OB_SUCCESS;
   int tmp_ret = OB_SUCCESS;
-  bool crazy_medium_flag = false;
   int64_t truncate_info_count = 0;
   int64_t truncate_newest_commit_version = 0;
   const ObTabletID &tablet_id = tablet.get_tablet_meta().tablet_id_;

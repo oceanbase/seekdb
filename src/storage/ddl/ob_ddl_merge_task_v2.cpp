@@ -72,7 +72,6 @@ int ObDDLMergePrepareTask::inner_process()
   ObArray<ObITask*> merge_slice_tasks;
   ObDDLMergeAssembleTask *assemble_task = nullptr;
 
-  int64_t merge_slice_idx = 0;
   ObArray<ObDDLSliceRange> slice_ranges;
   ObTabletID tablet_id;
   ObWriteTabletParam *tablet_param = nullptr;
@@ -153,7 +152,6 @@ int ObDDLMergePrepareTask::inner_process()
 int ObDDLMergePrepareTask::process()
 {
   int ret = OB_SUCCESS;
-  bool has_lob = false;
   ObTabletID target_tablet_id;
   ObWriteTabletParam *tablet_param = nullptr;
   if (!is_inited_) {

@@ -55,7 +55,6 @@ int ObLogHandler::init(const common::ObAddr &self,
                        Env *wal_env)
 {
   int ret = OB_SUCCESS;
-  ObApplyStatus *apply_status = NULL;
   ObApplyStatusGuard guard;
   if (IS_INIT) {
     ret = OB_INIT_TWICE;
