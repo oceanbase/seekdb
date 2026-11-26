@@ -610,7 +610,6 @@ case type: {                                                            \
   }
 
 #undef DEEP_COPY_TYPE
-#undef COPY_RECORD
 #undef COPY_COMMON
 
   return ret;
@@ -1136,7 +1135,6 @@ do {  \
     }
   }
 
-#undef GET_CONSTANT_EXPR_VALUE
 
   return ret;
 }

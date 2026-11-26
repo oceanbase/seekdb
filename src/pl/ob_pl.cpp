@@ -38,12 +38,6 @@ using namespace sql;
 using namespace share;
 using namespace share::schema;
 using namespace transaction;
-namespace sql
-{
-extern int sys_pkg_need_priv_check(uint64_t pkg_id, ObSchemaGetterGuard *schema_guard,
-                                   bool &need_check, uint64_t &pkg_spec_id,
-                                   bool &need_only_obj_check);
-}
 namespace pl
 {
 

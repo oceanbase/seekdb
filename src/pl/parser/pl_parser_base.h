@@ -117,18 +117,6 @@ extern int merge_child(ParseNode *node,
 extern ParseNode *new_terminal_node(void *malloc_pool, ObItemType type);
 extern ParseNode *new_non_terminal_node(void *malloc_pool, ObItemType node_tag, int num, ...);
 extern int parse_sql_stmt(ParseResult *parse_result);
-extern int check_cursor_node(ParseNode **param, void *malloc_pool, ParseNode *source_tree, bool can_has_paramlist);
-
-#define check_and_split_cursor_node(node, can_has_paramlist) \
-ParseNode *name_node = node; \
-ParseNode *param_node = NULL; \
-do { \
-  parse_ctx->global_errno_ = check_cursor_node(&param_node, parse_ctx->mem_pool_, node, can_has_paramlist); \
-  if (parse_ctx->global_errno_ != OB_PARSER_SUCCESS) { \
-    (obpl_mysql_parse_fatal_error(parse_ctx->global_errno_, YYLEX_PARAM, "check cursor source tree '%s' failed\n", #node)); \
-  } \
-} while (0)
-
 
 extern const NonReservedKeyword *mysql_pl_non_reserved_keyword_lookup(const char *word);
 
@@ -151,15 +139,6 @@ extern const NonReservedKeyword *mysql_pl_non_reserved_keyword_lookup(const char
     if (NULL_PTR(node = new_terminal_node(mem_pool, type))) {                   \
       YY_FATAL_ERROR("no memory to create terminal node '%s'\n", #type);          \
     }                                                                           \
-  } while(0)
-
-#define malloc_new_non_terminal_node(node, mem_pool, node_tag, num)               \
-  do {                                                                            \
-    if (OB_UNLIKELY(num <= 0)) {                                                  \
-      YY_FATAL_ERROR("ERROR invalid num:%d\n", num);                              \
-    } else if (OB_UNLIKELY(NULL == (node = new_node(mem_pool, node_tag, num)))) { \
-      YY_FATAL_ERROR("No memory to create non_terminal node '%s'\n", #node_tag);  \
-    }                                                                             \
   } while(0)
 
 #define malloc_non_terminal_node(node, mem_pool, node_tag, ...)                         \
@@ -225,24 +204,5 @@ extern const NonReservedKeyword *mysql_pl_non_reserved_keyword_lookup(const char
 // only supports up to 15 decimal place precision:
 // e.g., (int64_t)3.00000000000000001 == 3.00000000000000001 is true;
 // The decimal grammar supports up to 40 decimal place precision.
-
-#define ESCAPE_PERCENT_CHARACTER(result, src, dst)\
-do {\
-  if (OB_NOT_NULL(result) && OB_NOT_NULL(src)) {\
-    int64_t src_len = strlen(src);\
-    int64_t dst_len = 2 * src_len + 1;\
-    int64_t pos = 0;\
-    dst = (char *)parse_malloc(dst_len, result->mem_pool_);\
-    if (OB_LIKELY(NULL != dst)) {\
-      for (int64_t i = 0; i < src_len; i++) {\
-        if (src[i] == '%') {\
-          dst[pos++] = '%';\
-        }\
-        dst[pos++] = src[i];\
-      }\
-      dst[pos] = 0;\
-    }\
-  }\
-} while (0)
 
 #endif /* OCEANBASE_SRC_PL_PARSER_PL_PARSER_BASE_H_ */
