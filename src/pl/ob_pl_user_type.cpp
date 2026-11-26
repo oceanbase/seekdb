@@ -333,44 +333,6 @@ int ObUserDefinedType::destruct_obj(ObObj &src, ObSQLSessionInfo *session, bool 
   return ret;
 }
 
-int ObUserDefinedType::alloc_sub_composite(ObObj &dest_element, ObIAllocator &allocator)
-{
-  int ret = OB_SUCCESS;
-
-  if (dest_element.is_ext() && dest_element.get_meta().get_extend_type() != PL_OPAQUE_TYPE) {
-    ObPLComposite *old_composite = reinterpret_cast<ObPLComposite*>(dest_element.get_ext());
-    ObPLComposite *dest_composite = nullptr;
-    CK (OB_NOT_NULL(old_composite));
-    if (OB_SUCC(ret)) {
-      switch (old_composite->get_type()) {
-        case PL_RECORD_TYPE: {
-          ObPLRecord *composite = NULL;
-          dest_composite = reinterpret_cast<ObPLComposite*>(allocator.alloc(old_composite->get_init_size()));
-          composite = static_cast<ObPLRecord*>(dest_composite);
-          int64_t record_count = static_cast<ObPLRecord*>(old_composite)->get_count();
-          if (OB_ISNULL(composite)) {
-            ret = OB_ALLOCATE_MEMORY_FAILED;
-          }
-          OX (new(composite)ObPLRecord(old_composite->get_id(), record_count));
-          OZ (composite->init_data(allocator, false));
-          if (OB_FAIL(ret) && OB_NOT_NULL(composite)) {
-            allocator.free(composite);
-          }
-        }
-          break;
-        default: {
-          ret = OB_ERR_UNEXPECTED;
-        }
-          break;
-      }
-      OX (dest_element.set_extend(reinterpret_cast<int64_t>(dest_composite),
-                                    dest_element.get_meta().get_extend_type(),
-                                    dest_element.get_val_len()));
-    }
-  }
-  return ret;
-}
-
 
 int ObUserDefinedType::serialize_obj(const ObObj &obj, char* buf, const int64_t len, int64_t& pos)
 {

@@ -1477,27 +1477,6 @@ int ObPLPackageManager::get_package_from_plan_cache(const ObPLResolveCtx &resolv
   return ret;
 }
 
-int ObPLPackageManager::destory_package_state(sql::ObSQLSessionInfo &session_info, uint64_t package_id)
-{
-  int ret = OB_SUCCESS;
-  ObPLPackageState *package_state;
-  if (OB_FAIL(session_info.get_package_state(package_id, package_state))) {
-    if (OB_HASH_NOT_EXIST != ret) {
-    } else {
-      ret = OB_SUCCESS;
-    }
-  } else if (OB_ISNULL(package_state)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(session_info.del_package_state(package_id))) {
-  } else {
-    package_state->reset(&session_info);
-    package_state->~ObPLPackageState();
-    session_info.get_package_allocator().free(package_state);
-    package_state = NULL;
-  }
-  return ret;
-}
-
 
 } // end namespace pl
 } // end namespace oceanbase
