@@ -165,7 +165,6 @@ protected:
   uint32_t cur_read_cluster_idx_;
   uint32_t cluster_cnt_;
   bool rowkey_independent_cluster_;
-  bool is_setuped_;
 };
 
 template<class T>

@@ -45,7 +45,6 @@ class ObAggCellBase;
 class ObAggCell;
 class ObGroupByCellBase;
 class ObGroupByCell;
-struct ObPushdownRowIdCtx;
 };
 namespace memtable {
 class ObIMvccCtx;

@@ -476,7 +476,6 @@ ObMacroBlockWriter::ObMacroBlockWriter(const bool is_need_macro_buffer)
     micro_helper_(),
     macro_seq_generator_(nullptr),
     last_micro_size_(INT64_MAX),
-    last_micro_expand_pct_(100),
     block_write_ctx_(),
     last_key_(),
     last_key_with_L_flag_(false),
@@ -542,7 +541,6 @@ void ObMacroBlockWriter::inner_reset()
   micro_helper_.reset();
   current_index_ = 0;
   last_micro_size_ = INT64_MAX;
-  last_micro_expand_pct_ = 100;
   block_write_ctx_.reset();
   macro_handles_[0].reset();
   macro_handles_[1].reset();
@@ -1547,7 +1545,6 @@ int ObMacroBlockWriter::write_micro_block(ObMicroBlockDesc &micro_block_desc, co
 
   if (OB_SUCC(ret)) {
     last_micro_size_ = micro_block_desc.data_size_;
-    last_micro_expand_pct_ = micro_block_desc.original_size_  * 100 / micro_block_desc.data_size_;
     if (OB_FAIL(macro_blocks_[current_index_].add_pre_warm_state(need_pre_warm))) {
     }
   }

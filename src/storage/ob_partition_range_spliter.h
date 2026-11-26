@@ -364,7 +364,6 @@ public:
 protected:
   ObSEArray<ObRangeInfo, 4> ranges_;
   uint64_t curr_range_idx_;
-  int64_t range_precision_;
   int64_t sample_step_;
   bool is_inited_;
 };
