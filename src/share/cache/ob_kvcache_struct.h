@@ -121,7 +121,6 @@ struct ObKVMemBlockHandle : public common::ObDLink
   double score_;
   int64_t kv_cnt_;
   int64_t seq_num_;
-  int64_t last_modified_time_us_;
   ObKVMBHandleStatus status_;
   common::ObLink retire_link_;
 

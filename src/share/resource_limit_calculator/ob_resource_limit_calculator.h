@@ -61,7 +61,6 @@ class ObResourceConstraintIterator
 {
 public:
   ObResourceConstraintIterator() : is_ready_(false),
-                                   res_type_(0),
                                    curr_constraint_type_(0),
                                    res_()
   {}
@@ -74,8 +73,6 @@ public:
   int64_t get_curr_type() const { return curr_constraint_type_; }
 private:
   bool is_ready_;
-  // which resource's constraint
-  int64_t res_type_;
   int64_t curr_constraint_type_;
   ObResoureConstraintValue res_;
 };
