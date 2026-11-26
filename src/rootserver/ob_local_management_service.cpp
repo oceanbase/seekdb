@@ -35,14 +35,13 @@
 #include "rootserver/ob_bootstrap.h"
 #include "rootserver/ob_ddl_operator.h"
 #include "rootserver/ob_partition_exchange.h"
-#include "rootserver/ob_schema2ddl_sql.h"
 #include "rootserver/ob_index_builder.h"
 #include "rootserver/ob_ddl_sql_generator.h"
 #include "rootserver/ddl_task/ob_ddl_task.h"
 #include "rootserver/ddl_task/ob_constraint_task.h"
 #include "rootserver/ob_admin_job_table_operator.h"
 #include "share/ob_ddl_sim_point.h"
-#include "rootserver/ob_control_event.h"
+#include "share/ob_structured_event_logger.h"
 
 #include "rootserver/freeze/ob_major_freeze_helper.h"
 #include "share/ob_ddl_common.h" // for ObDDLUtil
@@ -83,17 +82,9 @@ int ObLocalManagementService::check_partition_exchange_schema_for_user(
       exchange_part_level);
 }
 
-#define PUSH_BACK_TO_ARRAY_AND_SET_RET(array, msg)                              \
-  do {                                                                          \
-    if (OB_FAIL(array.push_back(msg))) {                                        \
-      LOG_WARN("push reason array error", KR(ret), K(array), K(msg));           \
-    }                                                                           \
-  } while(0)
-
 ObLocalManagementService::ObLocalManagementService()
 : inited_(false), need_bootstrap_(false), service_started_(false),
     local_services_ready_(false),
-    debug_(false),
     self_addr_(), config_mgr_(NULL),
     sql_proxy_(),
     schema_service_(NULL),
@@ -108,7 +99,6 @@ ObLocalManagementService::ObLocalManagementService()
     deadlock_event_clear_task_(*this),
     purge_recyclebin_task_(*this),
     snapshot_manager_(),
-    core_meta_table_version_(0),
     baseline_schema_version_(0),
     max_id_cache_mgr_()
 {
@@ -263,9 +253,6 @@ int ObLocalManagementService::start_runtime_dependent_services()
       FLOG_INFO("runtime dependent local services already started");
     } else if (OB_FAIL(start_local_services_())) {
       FLOG_WARN("failed to start runtime dependent local services", KR(ret));
-    }
-    if (OB_SUCC(ret) && debug_ && OB_FAIL(init_debug_database())) {
-      FLOG_WARN("init_debug_database failed", KR(ret));
     }
   }
   return ret;
@@ -425,7 +412,6 @@ int ObLocalManagementService::execute_bootstrap()
       // load all sys packages after local schema and DDL services are ready
     } else if (OB_FAIL(start_local_services_())) {
     } else if (FALSE_IT(need_bootstrap_ = false)) {
-    } else if (debug_ && OB_FAIL(init_debug_database())) {
     } else if (OB_FAIL(check_ddl_allowed())) {
     } else if (OB_FAIL(local_command_service_->load_all_special_system_packages())) {
     } else if (OB_FAIL(finish_bootstrap())) {
@@ -1736,64 +1722,6 @@ int ObLocalManagementService::parallel_update_index_status(const obcall::ObUpdat
   return ret;
 }
 
-int ObLocalManagementService::init_debug_database()
-{
-  const schema_create_func *creator_ptr_array[] = {
-    core_table_schema_creators,
-    sys_table_schema_creators,
-    NULL};
-
-  int ret = OB_SUCCESS;
-  HEAP_VAR(char[OB_MAX_SQL_LENGTH], sql) {
-    if (!inited_) {
-      ret = OB_NOT_INIT;
-    }
-
-    ObTableSchema table_schema;
-    ObSqlString create_func_sql;
-    ObSqlString del_sql;
-    for (const schema_create_func **creator_ptr_ptr = creator_ptr_array;
-         OB_SUCCESS == ret && NULL != *creator_ptr_ptr; ++creator_ptr_ptr) {
-      for (const schema_create_func *creator_ptr = *creator_ptr_ptr;
-           OB_SUCCESS == ret && NULL != *creator_ptr; ++creator_ptr) {
-        table_schema.reset();
-        create_func_sql.reset();
-        del_sql.reset();
-        if (OB_FAIL((*creator_ptr)(table_schema))) {
-          ret = OB_SCHEMA_ERROR;
-        } else {
-          int64_t affected_rows = 0;
-          // ignore create function result
-          int temp_ret = OB_SUCCESS;
-          if (OB_SUCCESS != (temp_ret = create_func_sql.assign(
-                      "create function time_to_usec(t timestamp) "
-                      "returns bigint(20) deterministic begin return unix_timestamp(t); end;"))) {
-          } else if (OB_SUCCESS != (temp_ret = sql_proxy_.write(
-                      create_func_sql.ptr(), affected_rows))) {
-          } else if (OB_SUCCESS != (temp_ret = create_func_sql.assign(
-                      "create function usec_to_time(u bigint(20)) "
-                      "returns timestamp deterministic begin return from_unixtime(u); end;"))) {
-          } else if (OB_SUCCESS != (temp_ret = sql_proxy_.write(
-                      create_func_sql.ptr(), affected_rows))) {
-          }
-
-          memset(sql, 0, sizeof(sql));
-          if (OB_FAIL(del_sql.assign_fmt(
-                      "DROP table IF EXISTS %s", table_schema.get_table_name()))) {
-          } else if (OB_FAIL(sql_proxy_.write(del_sql.ptr(), affected_rows))) {
-          } else if (OB_FAIL(ObSchema2DDLSql::convert(
-                      table_schema, sql, sizeof(sql)))) {
-          } else if (OB_FAIL(sql_proxy_.write(sql, affected_rows))) {
-          }
-        }
-      }
-    }
-
-    LOG_INFO("init debug database finish.", K(ret));
-  }
-  return ret;
-}
-
 int ObLocalManagementService::start_local_services_()
 {
   int ret = OB_SUCCESS;
@@ -1872,8 +1800,6 @@ int ObLocalManagementService::start_local_services_()
     local_services_ready_ = true;
     root_minor_freeze_.start();
     FLOG_INFO("root_minor_freeze_ started");
-    int64_t now = ObTimeUtility::current_time();
-    core_meta_table_version_ = now;
   }
 
   FLOG_INFO("finish starting local services", KR(ret));

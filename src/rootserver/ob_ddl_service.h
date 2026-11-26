@@ -1690,9 +1690,6 @@ private:
 public:
   // used only by create normal runtime
   const char* ddl_type_str(const share::ObDDLType ddl_type);
-  int ddl_rlock();
-  int ddl_wlock();
-  int ddl_unlock() { return ddl_lock_.unlock(); }
   template<typename SCHEMA, typename ALTER_SCHEMA>
   static int fill_part_name(
       const SCHEMA &orig_schema,
@@ -2046,7 +2043,6 @@ private:
   //TODO(jingqian): used to choose partition server, use load balancer finnally
   ObSnapshotInfoManager *snapshot_mgr_;
   ObRuntimeDDLService *runtime_ddl_service_;
-  ObLatch ddl_lock_; // for ddl concurrent control
 
 private:
   DISALLOW_COPY_AND_ASSIGN(ObDDLService);

@@ -123,15 +123,11 @@ public:
   virtual int stop();
   virtual void wait();
   virtual bool is_ddl_allowed() const { return local_services_ready_; }
-  bool in_debug() const { return debug_; }
-  void set_debug() { debug_ = true; }
   int reload_config();
   virtual bool check_config(const char *name, const char *value, const char *&err_info);
   // misc get functions
   share::schema::ObMultiVersionSchemaService &get_schema_service() { return *schema_service_; }
   common::ObMySQLProxy &get_sql_proxy() { return sql_proxy_; }
-  int64_t get_core_meta_table_version() { return core_meta_table_version_; }
-  ObRootMinorFreeze &get_root_minor_freeze() { return root_minor_freeze_; }
   void set_local_command_service(query::ObILocalCommandService &service)
   {
     local_command_service_ = &service;
@@ -296,8 +292,6 @@ private:
   int check_parallel_ddl_conflict(
       share::schema::ObSchemaGetterGuard &schema_guard,
       const obcall::ObDDLArg &arg);
-  // create system table in mysql backend for debugging mode.
-  int init_debug_database();
   int start_local_services_();
   int refresh_schema(const bool fast_recover);
   int init_sequence_id();
@@ -334,8 +328,6 @@ private:
   bool need_bootstrap_;
   bool service_started_;
   bool local_services_ready_;
-  // use mysql server backend for debug.
-  bool debug_;
 
   common::ObAddr self_addr_;
   common::ObConfigManager *config_mgr_;
@@ -369,7 +361,6 @@ private:
   ObLatch set_config_lock_;
 
   ObSnapshotInfoManager snapshot_manager_;
-  int64_t core_meta_table_version_;
   int64_t baseline_schema_version_;
 
   // max id cache for object_id and tablet_id

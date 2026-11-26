@@ -40,33 +40,6 @@ class ObSchemaGetterGuard;
 namespace rootserver
 {
 class ObDDLService;
-template <typename T>
-inline T majority(const T n)
-{
-  return n / 2 + 1;
-}
-
-
-enum ObResourceType
-{
-  RES_CPU = 0,
-  RES_MEM = 1,
-  RES_LOG_DISK = 2,
-  RES_DATA_DISK = 3,
-  RES_MAX
-};
-
-const char *resource_type_to_str(const ObResourceType &t);
-
-class ObIServerResourceDemand
-{
-public:
-  ObIServerResourceDemand() = default;
-  virtual ~ObIServerResourceDemand() = default;
-  // return -1 if resource_type is invalid
-  virtual double get_demand(ObResourceType resource_type) const = 0;
-};
-
 ObTraceEventRecorder *get_rs_trace_recorder();
 inline ObTraceEventRecorder *get_rs_trace_recorder()
 {

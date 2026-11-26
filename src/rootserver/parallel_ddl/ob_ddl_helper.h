@@ -208,7 +208,6 @@ protected:
 
   int64_t task_id_;             // allocated by ObDDLTransController
   int64_t schema_version_cnt_;  // used to allocate schema versions for this DDL
-  int64_t object_id_cnt_;       // used to allocate object ids for this DDL
   ObDDLSQLTransaction *external_trans_;
   // used to lock databases by name
   ObjectLockMap lock_database_name_map_;

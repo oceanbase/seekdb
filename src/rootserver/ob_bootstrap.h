@@ -50,9 +50,7 @@ class ObSimpleTableSchemaV2;
 
 namespace rootserver
 {
-struct ObSysStat;
 class ObTableCreator;
-class ObSystemBootstrapService;
 
 class ObBaseBootstrap
 {

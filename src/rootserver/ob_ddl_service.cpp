@@ -94,8 +94,7 @@ ObDDLService::ObDDLService()
   : inited_(false),
     sql_proxy_(NULL),
     schema_service_(NULL),
-    snapshot_mgr_(NULL),
-    ddl_lock_()
+    snapshot_mgr_(NULL)
 {
 }
 
@@ -22247,22 +22246,6 @@ bool ObDDLService::need_check_constraint_validity(const obcall::ObAlterTableArg 
     need_check_validity = (*iter)->get_need_validate_data();
   }
   return need_check_validity;
-}
-
-int ObDDLService::ddl_wlock()
-{
-  const int64_t timeout_us = THIS_WORKER.is_timeout_ts_valid() ?
-      THIS_WORKER.get_timeout_remain() : config::rpc_timeout();
-
-  return ddl_lock_.wrlock(ObLatchIds::DDL_EXECUTE_LOCK, ObTimeUtility::current_time() + timeout_us);
-}
-
-int ObDDLService::ddl_rlock()
-{
-  const int64_t timeout_us = THIS_WORKER.is_timeout_ts_valid() ?
-      THIS_WORKER.get_timeout_remain() : config::rpc_timeout();
-
-  return ddl_lock_.rdlock(ObLatchIds::DDL_EXECUTE_LOCK, ObTimeUtility::current_time() + timeout_us);
 }
 
 int ObDDLService::recompile_all_views_batch(const ObIArray<uint64_t > &view_ids)

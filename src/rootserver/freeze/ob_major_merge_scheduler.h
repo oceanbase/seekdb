@@ -75,7 +75,6 @@ public:
 
   ObMajorMergeIdling &get_major_scheduler_idling() { return idling_; }
 
-  int try_update_epoch_and_reload();
   int get_uncompacted_tablets(
     common::ObArray<share::ObTabletRuntimeInfo> &uncompacted_tablets,
     common::ObArray<uint64_t> &uncompacted_table_ids) const;
@@ -113,7 +112,6 @@ private:
   int64_t fail_count_;
   int64_t first_check_merge_us_;
 
-  mutable lib::ObMutex epoch_update_lock_;
   mutable ObMajorMergeIdling idling_;
 
   ObMajorMergeInfoManager *merge_info_mgr_;
