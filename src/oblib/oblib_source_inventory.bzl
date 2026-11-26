@@ -289,7 +289,6 @@ OBLIB_UNITY_GROUPS = {
             language = "c++",
             srcs = [
                 "src/oblib/lib/thread/ob_queue_thread.cpp",
-                "src/oblib/lib/thread/ob_balance_filter.cpp",
             ],
         ),
         struct(

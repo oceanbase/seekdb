@@ -128,7 +128,6 @@ private:
   void *stack_addr_;
   int64_t stack_size_;
   bool stop_;
-  int64_t join_concurrency_;
   pid_t pid_before_stop_;
   pid_t tid_before_stop_;
   int64_t tid_;
