@@ -22,9 +22,7 @@ namespace oceanbase
 {
 namespace common
 {
-ObCond::ObCond(const int64_t spin_wait_num) : spin_wait_num_(spin_wait_num),
-                                              bcond_(false),
-                                              last_waked_time_(0)
+ObCond::ObCond() : bcond_(false)
 {
   pthread_mutex_init(&mutex_, NULL);
   if (0 != pthread_cond_init(&cond_, NULL)) {
@@ -51,61 +49,15 @@ void ObCond::signal()
 int ObCond::wait()
 {
   int ret = OB_SUCCESS;
-  bool need_wait = true;
-  if ((last_waked_time_ + BUSY_INTERVAL) > ::oceanbase::common::ObTimeUtility::current_time()) {
-    //return OB_SUCCESS;
-    for (int64_t i = 0; i < spin_wait_num_; i++) {
-      if (true == ATOMIC_CAS(&bcond_, true, false)) {
-        need_wait = false;
-        break;
-      }
-      PAUSE();
+  pthread_mutex_lock(&mutex_);
+  while (false == ATOMIC_CAS(&bcond_, true, false)) {
+    int tmp_ret = pthread_cond_wait(&cond_, &mutex_);
+    if (ETIMEDOUT == tmp_ret) {
+      ret = OB_TIMEOUT;
+      break;
     }
   }
-  if (need_wait) {
-    pthread_mutex_lock(&mutex_);
-    while (OB_SUCC(ret) && false == ATOMIC_CAS(&bcond_, true, false)) {
-      int tmp_ret = pthread_cond_wait(&cond_, &mutex_);
-      if (ETIMEDOUT == tmp_ret) {
-        ret = OB_TIMEOUT;
-        break;
-      }
-    }
-    pthread_mutex_unlock(&mutex_);
-  }
-  if (OB_SUCC(ret)) {
-    last_waked_time_ = ::oceanbase::common::ObTimeUtility::current_time();
-  }
-  return ret;
-}
-int ObCond::timedwait(const int64_t time_us)
-{
-  int ret = OB_SUCCESS;
-  bool need_wait = true;
-  if ((last_waked_time_ + BUSY_INTERVAL) > ::oceanbase::common::ObTimeUtility::current_time()) {
-    for (int64_t i = 0; i < spin_wait_num_; i++) {
-      if (true == ATOMIC_CAS(&bcond_, true, false)) {
-        need_wait = false;
-        break;
-      }
-      PAUSE();
-    }
-  }
-  if (need_wait) {
-    pthread_mutex_lock(&mutex_);
-    while (OB_SUCC(ret) && false == ATOMIC_CAS(&bcond_, true, false)) {
-      // Use portable timed wait with relative timeout to avoid clock drift issues on macOS
-      int tmp_ret = ob_pthread_cond_timedwait_us(&cond_, &mutex_, time_us);
-      if (ETIMEDOUT == tmp_ret) {
-        ret = OB_TIMEOUT;
-        break;
-      }
-    }
-    pthread_mutex_unlock(&mutex_);
-  }
-  if (OB_SUCC(ret)) {
-    last_waked_time_ = ::oceanbase::common::ObTimeUtility::current_time();
-  }
+  pthread_mutex_unlock(&mutex_);
   return ret;
 }
 

@@ -32,19 +32,14 @@ namespace common
 {
 class ObCond
 {
-  static const int64_t SPIN_WAIT_NUM = 0;
-  static const int64_t BUSY_INTERVAL = 1000;
 public:
-  explicit ObCond(const int64_t spin_wait_num = SPIN_WAIT_NUM);
+  ObCond();
   ~ObCond();
 public:
   void signal();
-  int timedwait(const int64_t time_us);
   int wait();
 private:
-  const int64_t spin_wait_num_;
   volatile bool bcond_;
-  int64_t last_waked_time_;
   pthread_cond_t cond_;
   pthread_mutex_t mutex_;
 } __attribute__((aligned(64)));
