@@ -305,19 +305,6 @@ int ObLogService::get_max_decided_scn(SCN &scn)
   return ret;
 }
 
-int ObLogService::has_replay_fatal_error(bool &has_error)
-{
-  ObReplayStatusGuard guard;
-  int ret = get_replay_status_(guard);
-  has_error = false;
-  if (OB_STATE_NOT_MATCH == ret) {
-    ret = OB_SUCCESS;
-  } else if (OB_SUCC(ret)) {
-    has_error = guard.get_replay_status()->has_fatal_error();
-  }
-  return ret;
-}
-
 int ObLogService::block_submit_replay()
 {
   lib::ObMutexGuard guard(replay_lock_);
@@ -614,29 +601,6 @@ int ObLogService::create_ls_(const wal::BaseInfo &wal_base_info,
       wal_env_->close(wal_handle);
       wal_env_->remove();
     }
-  }
-  return ret;
-}
-
-int ObLogService::diagnose_replay(ReplayDiagnoseInfo &diagnose_info)
-{
-  ObReplayStatusGuard guard;
-  int ret = get_replay_status_(guard);
-  if (OB_SUCC(ret)) {
-    ret = guard.get_replay_status()->diagnose(diagnose_info);
-  }
-  return ret;
-}
-
-int ObLogService::diagnose_apply(ApplyDiagnoseInfo &diagnose_info)
-{
-  int ret = OB_SUCCESS;
-  if (IS_NOT_INIT) {
-    ret = OB_NOT_INIT;
-    CLOG_LOG(WARN, "log_service is not inited", K(ret));
-  } else if (OB_FAIL(apply_service_.diagnose(diagnose_info))) {
-  } else {
-    // do nothing
   }
   return ret;
 }

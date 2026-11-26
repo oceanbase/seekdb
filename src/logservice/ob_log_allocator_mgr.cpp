@@ -48,16 +48,6 @@ int ObLogAllocatorMgr::get_log_allocator(ObILogAllocator *&out_allocator)
   return ret;
 }
 
-int ObLogAllocatorMgr::delete_log_allocator()
-{
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(delete_allocator_())) {
-  } else {
-    OB_LOG(INFO, "delete_allocator_ success");
-  }
-  return ret;
-}
-
 int ObLogAllocatorMgr::get_allocator_(Allocator *&out_allocator)
 {
   int ret = OB_SUCCESS;
@@ -161,10 +151,6 @@ int ObLogAllocatorMgr::update_memory_limit(const share::ObServerRuntimeConfig &r
   if (!is_inited_) {
     ret = OB_NOT_INIT;
   } else {
-      int32_t nway = static_cast<int32_t>(runtime_config.resource_config_.max_cpu());
-      if (nway == 0) {
-        nway = 1;
-      }
       // Module limits are upper bounds rather than reserved memory. Use the
       // full runtime memory budget as the sizing base for the log allocator.
       const int64_t memory_size = runtime_config.resource_config_.memory_size();
@@ -173,13 +159,12 @@ int ObLogAllocatorMgr::update_memory_limit(const share::ObServerRuntimeConfig &r
       } else if (NULL == log_allocator) {
         OB_LOG(WARN, "get_allocator_ failed");
       } else {
-        log_allocator->set_nway(nway);
         int64_t previous_limit = log_allocator->get_limit();
         if (previous_limit != memory_size) {
           log_allocator->set_limit(memory_size);
         }
         OB_LOG(INFO, "ObLogAllocator memory limit updated", K(ret),
-             K(nway), K(memory_size), K(previous_limit), K(runtime_config));
+             K(memory_size), K(previous_limit), K(runtime_config));
       }
 
       SERVER_MODULE_SCOPE {

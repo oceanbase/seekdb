@@ -40,7 +40,6 @@ public:
   int init();
 
   int get_log_allocator(ObILogAllocator *&out_allocator);
-  int delete_log_allocator();
   int update_memory_limit(const share::ObServerRuntimeConfig &runtime_config);
 public:
   static ObLogAllocatorMgr &get_instance();

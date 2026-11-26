@@ -653,8 +653,7 @@ void ObLogReplayService::process_replay_ret_code_(const int ret_code,
   if (OB_SUCCESS != ret_code) {
     int64_t cur_ts = ObTimeUtility::fast_current_time();
     if (replay_status.is_fatal_error(ret_code)) {
-      replay_status.set_err_info(replay_task.lsn_, replay_task.scn_, replay_task.log_type_,
-                                 replay_task.replay_hint_, false, cur_ts, ret_code);
+      replay_status.set_replay_error(ret_code);
       LOG_DBA_ERROR(OB_LOG_REPLAY_ERROR, "msg", "replay task encountered fatal error", "ret", ret_code,
                     K(replay_status), K(replay_task));
       LOG_DBA_ERROR_V2(OB_LOG_REPLAY_FAIL, ret_code, "replay task encountered fatal error");
@@ -715,7 +714,6 @@ int ObLogReplayService::do_replay_task_(ObLogReplayTask *replay_task,
   ObLogReplayBuffer *replay_log_buff = NULL;
   bool need_replay = false;
   replay_task->first_handle_ts_ = ObTimeUtility::fast_current_time();
-  replay_status->set_queue_first_handle_ts(replay_queue_idx, replay_task->first_handle_ts_);
   if (OB_ISNULL(replay_status) || OB_ISNULL(replay_task)) {
     ret = OB_INVALID_ARGUMENT;
     CLOG_LOG(ERROR, "invalid argument", KPC(replay_task), KPC(replay_status), KR(ret));
@@ -911,8 +909,7 @@ int ObLogReplayService::fetch_and_submit_single_log_(ObReplayStatus &replay_stat
 
   if (OB_FAIL(ret) && NULL != replay_task) {
     if (OB_EAGAIN != ret) {
-      replay_status.set_err_info(cur_lsn, cur_log_submit_scn, replay_task->log_type_, replay_task->replay_hint_,
-                                 false, ObClockGenerator::getClock(), ret);
+      replay_status.set_replay_error(ret);
     }
     free_replay_task_log_buf(replay_task);
     free_replay_task(replay_task);
@@ -920,11 +917,9 @@ int ObLogReplayService::fetch_and_submit_single_log_(ObReplayStatus &replay_stat
     bool unused_iterate_end_by_replayable_point = false;
     if (OB_FAIL(submit_task->update_submit_log_meta_info(submit_task->get_entry_end_lsn(),
                                                          cur_log_submit_scn))) {
-      // log info fallback
       CLOG_LOG(ERROR, "failed to update_submit_log_meta_info", KR(ret), K(cur_lsn),
                K(log_size), K(cur_log_submit_scn));
-      replay_status.set_err_info(cur_lsn, cur_log_submit_scn, ObLogBaseType::INVALID_LOG_BASE_TYPE,
-                                 0, true, ObClockGenerator::getClock(), ret);
+      replay_status.set_replay_error(ret);
     } else if (OB_FAIL(submit_task->next_log(replayable_point, unused_iterate_end_by_replayable_point))) {
     }
   }
@@ -1040,8 +1035,6 @@ int ObLogReplayService::handle_replay_task_(ObReplayServiceReplayTask *task_queu
   } else {
     int64_t start_ts = ObTimeUtility::fast_current_time();
     do {
-      int64_t replay_task_used = 0;
-      int64_t destroy_task_used = 0;
       ObLink *link = NULL;
       ObLink *link_to_destroy = NULL;
       ObLogReplayTask *replay_task = NULL;
@@ -1058,9 +1051,6 @@ int ObLogReplayService::handle_replay_task_(ObReplayServiceReplayTask *task_queu
           ret = OB_ERR_UNEXPECTED;
           CLOG_LOG(ERROR, "replay_task is NULL", KPC(replay_status), K(ret));
         } else {
-          static const int64_t LOG_TYPE_STR_LEN = 64;
-          char log_type_str[LOG_TYPE_STR_LEN] = "";
-          log_base_type_to_string(replay_task->log_type_, log_type_str, LOG_TYPE_STR_LEN);
           if (OB_FAIL(do_replay_task_(replay_task, replay_status, task_queue->idx()))) {
             (void)process_replay_ret_code_(ret, *replay_status, *task_queue, *replay_task);
           } else if (OB_FAIL(statistics_replay_cost_(replay_task->init_task_ts_, replay_task->first_handle_ts_))) {
@@ -1110,7 +1100,6 @@ int ObLogReplayService::submit_log_replay_task_(ObLogReplayTask &replay_task,
 {
   int ret = OB_SUCCESS;
   int tmp_ret = OB_SUCCESS;
-  int64_t replay_hint = 0;
   if (OB_UNLIKELY(!replay_task.is_valid())) {
     ret = OB_INVALID_ARGUMENT;
     CLOG_LOG(ERROR, "invalid arguemnts", K(replay_task), K(replay_status), K(ret));
