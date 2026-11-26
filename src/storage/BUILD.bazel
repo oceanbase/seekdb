@@ -111,18 +111,6 @@ cc_library(
     ],
 )
 
-cc_library(
-    name = "data_validation_service_internal",
-    hdrs = [],
-    deps = ["//src/data_plane:data_plane_api_interface"],
-    features = ["layering_check"],
-    tags = ["manual"],
-    visibility = [
-        "//src/observer:__pkg__",
-        "//src/storage:__subpackages__",
-    ],
-)
-
 
 cc_library(
     name = "ls_runtime_adapter_interface",
@@ -171,13 +159,10 @@ _STORAGE_RUNTIME_NATIVE_DEPS = [
     "//src/data_plane:tablet_scan_interface",
     "//src/data_plane:storage_datum_utils_interface",
     "//src/data_plane:table_param_interface",
-    "//src/data_plane:tablet_split_type_interface",
-    "//src/data_plane:transaction_statistic_interface",
     "//src/data_plane:transaction_isolation_interface",
     "//src/data_plane:transaction_version_interface",
     "//src/data_plane:tx_desc_access_interface",
     "//src/data_plane:tx_read_snapshot_interface",
-    "//src/data_plane:xa_id_interface",
     "//src/data_plane:tablet_report",
     "//src/data_plane:virtual_tx_data",
     "//src/data_plane:write_flag_interface",
@@ -356,7 +341,6 @@ _STORAGE_HEADER_NON_SHARE_DEPS = [
 
 _STORAGE_EXACT_HEADER_DEPS = [
     ":_textual_ob_keybtree",
-    ":data_validation_service_internal",
     ":ls_runtime_adapter_interface",
     ":multi_source_data_unit_interface",
     ":storage_meta_object_interface",
