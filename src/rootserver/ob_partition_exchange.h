@@ -80,16 +80,6 @@ static inline bool is_partition_exchange_between_subpart_and_nonpart(const ObPar
   return (ObPartitionExchangeType::SUBPART_AND_NONPART == type);
 }
 
-static inline bool is_partition_exchange_between_part_and_part(const ObPartitionExchangeType &type)
-{
-  return (ObPartitionExchangeType::PART_AND_PART == type);
-}
-
-static inline bool is_partition_exchange_between_subpart_and_subpart(const ObPartitionExchangeType &type)
-{
-  return (ObPartitionExchangeType::SUBPART_AND_SUBPART == type);
-}
-
 static inline bool is_partition_exchange_between_subpart_and_part(const ObPartitionExchangeType &type)
 {
   return (ObPartitionExchangeType::SUBPART_AND_PART == type);
@@ -219,7 +209,6 @@ protected:
                                          bool &is_equal);
   static bool in_supported_table_type_white_list_(const ObTableSchema &table_schema);
   // generate corresponding auxiliary table mapping that need to exchange partitions
-  bool in_find_same_aux_table_retry_white_list_(const int ret_code);
   int generate_auxiliary_table_mapping_(const ObTableSchema &base_data_table_schema,
                                         const ObTableSchema &inc_data_table_schema,
                                         ObSchemaGetterGuard &schema_guard);

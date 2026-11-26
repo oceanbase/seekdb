@@ -87,9 +87,6 @@ public:
       K_(schema_version), K_(target_object_id), K_(snapshot_version), K_(message), K_(task_version), K_(ret_code), K_(execution_id),
       K_(ddl_need_retry_at_executor), K_(published_schema_version));
 public:
-  static const int64_t MAX_MESSAGE_LENGTH = 4096;
-  typedef common::ObFixedLengthString<MAX_MESSAGE_LENGTH> TaskMessage;
-public:
   uint64_t gmt_create_;
   int64_t task_id_;
   int64_t parent_task_id_;
@@ -391,10 +388,6 @@ public:
       ObIAllocator &allocator,
       common::ObIArray<blocksstable::ObDatumRange> &store_ranges);
 
-  static int get_or_insert_tablet_schedule_info(const int64_t task_id,
-      const common::ObTabletID &tablet_id,
-      ObIAllocator &allocator,
-      common::ObIArray<blocksstable::ObDatumRange> &store_ranges);
 
   static int delete_record(
       common::ObMySQLProxy &proxy,
@@ -676,7 +669,6 @@ public:
   void check_ddl_task_execute_too_long();
   virtual bool support_longops_monitoring() const { return false; }
   int cleanup();
-  int update_task_record_status_and_msg(common::ObISQLClient &proxy, const share::ObDDLTaskStatus real_new_status);
   bool is_unique_index() { return is_unique_index_; }
   bool is_global_index() { return is_global_index_; }
   int64_t get_published_schema_version() { return published_schema_version_; }

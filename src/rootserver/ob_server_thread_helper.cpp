@@ -130,10 +130,6 @@ void ObServerThreadHelper::destroy()
   LOG_INFO("[SERVER THREAD] thread destory finish", K(thread_cnt_), K(thread_name_));
 }
 
-void ObServerThreadHelper::switch_to_follower_forcedly()
-{
-  stop();
-}
 int ObServerThreadHelper::switch_to_leader()
 {
   int ret = OB_SUCCESS;

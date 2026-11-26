@@ -47,77 +47,8 @@ inline ObTraceEventRecorder *get_rs_trace_recorder()
   return ptr;
 }
 
-class ObRootUtils
-{
-public:
-  ObRootUtils() {}
-  virtual ~ObRootUtils() {}
-
-  template<class T>
-      static bool is_subset(const common::ObIArray<T> &superset_array,
-                            const common::ObIArray<T> &array);
-  template<typename T>
-  static int copy_array(const common::ObIArray<T> &src_array,
-                        const int64_t start_pos,
-                        const int64_t end_pos,
-                        common::ObIArray<T> &dst_array);
-};
-
-template<class T>
-bool ObRootUtils::is_subset(const common::ObIArray<T> &superset_array,
-                            const common::ObIArray<T> &array)
-{
-  bool bret = true;
-  for (int64_t i = 0; i < array.count() && bret; i++) {
-    if (has_exist_in_array(superset_array, array.at(i))) {
-      //nothing todo
-    } else {
-      bret = false;
-    }
-  }
-  return bret;
-}
-
-template<typename T>
-int ObRootUtils::copy_array(
-    const common::ObIArray<T> &src_array,
-    const int64_t start_pos,
-    const int64_t end_pos,
-    common::ObIArray<T> &dst_array)
-{
-  int ret = common::OB_SUCCESS;
-  dst_array.reset();
-  if (OB_UNLIKELY(start_pos < 0 || start_pos > end_pos || end_pos > src_array.count())) {
-    ret = common::OB_INVALID_ARGUMENT;
-    COMMON_LOG(WARN, "invalid start_pos/end_pos", KR(ret),
-               K(start_pos), K(end_pos), "src_array_cnt", src_array.count());
-  } else if (start_pos == end_pos) {
-    // do nothing
-  } else if (OB_FAIL(dst_array.reserve(end_pos - start_pos))) {
-    COMMON_LOG(WARN, "fail to reserve array", KR(ret), "cnt", end_pos - start_pos);
-  } else {
-    for (int64_t i = start_pos; OB_SUCC(ret) && i < end_pos; i++) {
-      if (OB_FAIL(dst_array.push_back(src_array.at(i)))) {
-        COMMON_LOG(WARN, "fail to push back", KR(ret), K(i));
-      }
-    } // end for
-  }
-  return ret;
-}
-
 } // end namespace rootserver
 } // end namespace oceanbase
-
-#ifndef FOR_BEGIN_END_E
-#define FOR_BEGIN_END_E(it, obj, array, extra_condition) \
-    for (__typeof__((array).begin()) it = (array).begin() + (obj).begin_; \
-        (extra_condition) && (it != (array).end()) && (it != (array).begin() + (obj).end_); ++it)
-#endif
-
-#ifndef FOR_BEGIN_END
-#define FOR_BEGIN_END(it, obj, array) \
-    FOR_BEGIN_END_E(it, (obj), (array), true)
-#endif
 
 // record trace events into THE one recorder
 #define THE_RS_TRACE ::oceanbase::rootserver::get_rs_trace_recorder()

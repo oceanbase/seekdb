@@ -47,7 +47,6 @@ public:
     set_retry_times(0);
   }
 
-  int send_local_build_sql() const;
   int set_addition_info(const ObIArray<ObTabletID> &index_partition_ids);
   ObDDLTaskID get_ddl_task_id() { return ObDDLTaskID(task_id_); }
   virtual int process() override;
@@ -120,7 +119,7 @@ public:
   static int deep_copy_index_arg(common::ObIAllocator &allocator, const obcall::ObCreateIndexArg &source_arg, obcall::ObCreateIndexArg &dest_arg);
   bool is_offline_rebuild() const { return create_index_arg_.is_offline_rebuild_; }
   INHERIT_TO_STRING_KV("ObDDLTask", ObDDLTask, K(index_table_id_), K(is_sstable_complete_task_submitted_), K(sstable_complete_request_time_),
-      K(sstable_complete_ts_), K(check_unique_snapshot_), K(complete_sstable_job_ret_code_), K_(redefinition_execution_id), K(create_index_arg_));
+      K(sstable_complete_ts_), K(check_unique_snapshot_), K(complete_sstable_job_ret_code_), K(create_index_arg_));
 private:
   int prepare();
   int wait_trans_end();
@@ -166,7 +165,6 @@ private:
   int64_t check_unique_snapshot_;
   ObDDLWaitColumnChecksumCtx wait_column_checksum_ctx_;
   int64_t complete_sstable_job_ret_code_;
-  int64_t redefinition_execution_id_;
   ObDDLTabletScheduler tablet_scheduler_;
   obcall::ObCreateIndexArg create_index_arg_; // this is not a valid arg, only has nls formats for now
   bool is_retryable_ddl_;

@@ -117,11 +117,6 @@ public:
   static int check_dep_objs_consistent(
              ObArray<std::pair<uint64_t, share::schema::ObObjectType>> &l,
              ObArray<std::pair<uint64_t, share::schema::ObObjectType>> &r);
-public:
-  int clean_on_fail_commit()
-  {
-    return clean_on_fail_commit_();
-  }
 protected:
   virtual int check_inner_stat_();
   virtual int init_() = 0;

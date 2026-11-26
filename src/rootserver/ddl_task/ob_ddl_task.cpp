@@ -566,27 +566,6 @@ int ObDDLTask::convert_to_record(
   return ret;
 }
 
-int ObDDLTask::update_task_record_status_and_msg(common::ObISQLClient &proxy, const ObDDLTaskStatus real_new_status)
-{
-  int ret = OB_SUCCESS;
-  char *buf = nullptr;
-  int64_t pos = 0;
-  ObString msg;
-  const int64_t serialize_param_size = get_serialize_param_size();
-  ObArenaAllocator allocator(lib::ObLabel("DDLTask"));
-  if (OB_ISNULL(buf = static_cast<char *>(allocator.alloc(serialize_param_size)))) {
-    ret = OB_ALLOCATE_MEMORY_FAILED;
-  } else if (OB_FAIL(serialize_params_to_message(buf, serialize_param_size, pos))) {
-  } else {
-    msg.assign(buf, serialize_param_size);
-    if (OB_FAIL(ObDDLTaskRecordOperator::update_status_and_message(
-            proxy, task_id_, static_cast<int64_t>(real_new_status), msg))) {
-      ret = OB_EAGAIN;
-    }
-  }
-  return ret;
-}
-
 int ObDDLTask::switch_status(const ObDDLTaskStatus new_status, const bool enable_flt, const int ret_code)
 {
   int ret = OB_SUCCESS;
@@ -2547,51 +2526,6 @@ int ObDDLTaskRecordOperator::transform_store_ranges(
       if (OB_FAIL(store_ranges.push_back(last_range))) {
       }
     }
-  }
-  return ret;
-}
-
-int ObDDLTaskRecordOperator::get_or_insert_tablet_schedule_info(const int64_t task_id,
-    const common::ObTabletID &tablet_id,
-    ObIAllocator &allocator,
-    common::ObIArray<blocksstable::ObDatumRange> &store_ranges)
-{
-  int ret = OB_SUCCESS;
-  ObArenaAllocator arena(ObMemAttr("cvt_ddl_slice"));
-  ObMySQLTransaction trans;
-  ObDDLSliceInfo persistent_slice_info;
-  bool is_found = false;
-  bool is_idempotent_mode = false;
-  if (OB_UNLIKELY(task_id <= 0 || !tablet_id.is_valid() || store_ranges.empty())) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(trans.start(GCTX.sql_proxy_))) {
-  } else if (OB_FAIL(get_schedule_info(trans, task_id, arena, true/*is_for_update*/, persistent_slice_info, is_idempotent_mode))) {
-  } else if (!is_idempotent_mode) {
-    ret = OB_ERR_UNEXPECTED;
-  }
-  for (int64_t i = 0; OB_SUCC(ret) && !is_found && i < persistent_slice_info.part_ranges_.count(); ++i) {
-    const sql::ObPxTabletRange &tablet_range_cut = persistent_slice_info.part_ranges_.at(i);
-    if (tablet_range_cut.tablet_id_ == tablet_id.id()) {
-      is_found = true;
-      if (OB_FAIL(transform_store_ranges(tablet_range_cut, allocator, store_ranges))) {
-      }
-    }
-  }
-  if (OB_SUCC(ret) && !is_found) {
-    sql::ObPxTabletRange tablet_range_cut;
-    if (OB_FAIL(transform_tablet_ranges(tablet_id, store_ranges, arena, tablet_range_cut))) {
-    } else if (OB_FAIL(persistent_slice_info.part_ranges_.push_back(tablet_range_cut))) {
-    } else if (OB_FAIL(update_schedule_info(trans, task_id, persistent_slice_info))) {
-    } else if (OB_FAIL(transform_store_ranges(tablet_range_cut, allocator, store_ranges))) {
-    }
-  }
-  // end trans if need
-  if (trans.is_started()) {
-    int tmp_ret = OB_SUCCESS;
-    bool need_commit = OB_SUCC(ret);
-    if (OB_TMP_FAIL(trans.end(need_commit))) {
-    }
-    ret = OB_SUCC(ret) ? tmp_ret : ret;
   }
   return ret;
 }

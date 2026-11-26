@@ -2253,16 +2253,6 @@ int ObLocalManagementService::drop_trigger(const obcall::ObDropTriggerArg &arg)
 ////////////////////////////////////////////////////////////////
 // schema revise
 ////////////////////////////////////////////////////////////////
-int ObLocalManagementService::schema_revise(const obcall::ObSchemaReviseArg &arg)
-{
-  int ret = OB_SUCCESS;
-  if (!inited_) {
-    ret = OB_NOT_INIT;
-  } else if (OB_FAIL(ddl_service_.do_schema_revise(arg))) {
-  }
-  return ret;
-}
-
 ////////////////////////////////////////////////////////////////
 // system admin command (alter system ...)
 ////////////////////////////////////////////////////////////////
@@ -2313,20 +2303,6 @@ int ObLocalManagementService::admin_set_config(obcall::ObAdminSetConfigArg &arg)
   return ret;
 }
 
-int ObLocalManagementService::apply_ds_action(const obcall::ObDebugSyncActionArg &arg)
-{
-  LOG_INFO("apply debug sync action", K(arg));
-  int ret = OB_SUCCESS;
-  if (!inited_) {
-    ret = OB_NOT_INIT;
-  } else if (!arg.is_valid()) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(ex_rpc::sync_call(
-                 [&]{ return local_command_service_->set_ds_action(arg); }))) {
-  }
-  return ret;
-}
-
 int ObLocalManagementService::refresh_schema(const bool load_frozen_status)
 {
   int ret = OB_SUCCESS;
@@ -2353,26 +2329,6 @@ int ObLocalManagementService::refresh_schema(const bool load_frozen_status)
         LOG_INFO("set schema version succeed", K(ret), K(schema_service), K(schema_version));
       }
     }
-  }
-  return ret;
-}
-
-int ObLocalManagementService::request_time_zone_info(const ObRequestTZInfoArg &arg, ObRequestTZInfoResult &result)
-{
-  UNUSED(arg);
-  int ret = OB_SUCCESS;
-
-  ObTZMapWrap tz_map_wrap;
-  ObTimeZoneInfoManager *tz_info_mgr = NULL;
-  if (!inited_) {
-    ret = OB_NOT_INIT;
-  } else if (OB_FAIL(OTTZ_MGR.get_timezone(tz_map_wrap, tz_info_mgr))) {
-  } else if (OB_ISNULL(tz_info_mgr)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(tz_info_mgr->response_time_zone_info(result))) {
-  } else {
-    LOG_INFO("local management service responded with the latest time-zone info",
-             "server", arg.obs_addr_, "last_version", result.last_version_);
   }
   return ret;
 }
@@ -2595,11 +2551,6 @@ int ObLocalManagementService::check_data_disk_usage_limit_(obcall::ObAdminSetCon
 #undef CHECK_CONFIG_WITH_FUNC
 
 //ensure execute on DDL thread
-int ObLocalManagementService::force_create_sys_table(const obcall::ObForceCreateSysTableArg &arg)
-{
-  return OB_NOT_SUPPORTED;
-}
-
 int ObLocalManagementService::clear_special_cluster_schema_status()
 {
   int ret = OB_SUCCESS;
@@ -2710,20 +2661,6 @@ int ObLocalManagementService::purge_recyclebin_objects(int64_t purge_each_time)
         }
       }
     }
-  }
-  return ret;
-}
-
-int ObLocalManagementService::flush_opt_stat_monitoring_info(const obcall::ObFlushOptStatArg &arg)
-{
-  int ret = OB_SUCCESS;
-  if (!inited_) {
-    ret = OB_NOT_INIT;
-  } else {
-    if (OB_FAIL(ex_rpc::sync_call([&]{
-          return local_command_service_->update_opt_stat_monitoring_info(arg);
-        }))) {
-    } else { /*do nothing*/}
   }
   return ret;
 }

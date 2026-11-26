@@ -340,59 +340,6 @@ int ObDDLService::check_create_with_db_id(ObDatabaseSchema &schema)
   return ret;
 }
 
-int ObDDLService::replace_table_schema_type(ObTableSchema &schema)
-{
-  int ret = OB_SUCCESS;
-  const uint64_t table_id = schema.get_table_id();
-  if (OB_INVALID_ID != table_id) {
-    if (!schema.is_user_table() && !schema.is_view_table()) {
-      ret = OB_ERR_UNEXPECTED;
-      LOG_WARN("should not reach here");
-    } else {
-      const bool enable_sys_table_ddl = ::oceanbase::config::enable_sys_table_ddl();
-      char err_msg[number::ObNumber::MAX_PRINTABLE_SIZE];
-      if (!enable_sys_table_ddl) { // Only when the configuration item switch is turned on can the internal table is created
-        ret = OB_OP_NOT_ALLOW;
-        (void)snprintf(err_msg, sizeof(err_msg),
-                 "%s", "create table with table_id");
-      } else if (!is_inner_table(table_id)) { // Cannot specify table_id to create non-internal table
-        ret = OB_OP_NOT_ALLOW;
-        (void)snprintf(err_msg, sizeof(err_msg),
-                 "%s %" PRIu64 "", "create inner table with invalid table_id: ", table_id);
-      } else if (schema.is_user_table() && is_sys_view(table_id)) { // table_id of table cannot fall into the system view id range
-        ret = OB_OP_NOT_ALLOW;
-        (void)snprintf(err_msg, sizeof(err_msg),
-                 "%s", "create table with table_id which fall into sys_view interval");
-      } else if (schema.is_user_view() && !is_sys_view(table_id)) { // table_id of view cannot fall into the non-system view range
-        ret = OB_OP_NOT_ALLOW;
-        (void)snprintf(err_msg, sizeof(err_msg),
-                 "%s", "create view with table_id which fall into non-sys_view interval");
-      } else if (is_reserved_table_id(table_id)) {
-        ret = OB_OP_NOT_ALLOW;
-        (void)snprintf(err_msg, sizeof(err_msg),
-                 "%s", "table_id which fall into reserved interval");
-      } else {
-        ObTableType type = get_inner_table_type_by_id(table_id);
-        if (MAX_TABLE_TYPE != type) {
-          schema.set_table_type(type);
-          schema.set_def_type(TABLE_DEF_TYPE_INTERNAL);
-          schema.set_table_id(table_id);
-        } else {
-          ret = OB_ERR_UNEXPECTED;
-        }
-      }
-      if (OB_FAIL(ret)) {
-        if (OB_OP_NOT_ALLOW == ret) {
-          LOG_USER_ERROR(OB_OP_NOT_ALLOW, err_msg);
-        } else {
-          LOG_USER_ERROR(OB_ERR_UNEXPECTED, err_msg);
-        }
-      }
-    }
-  }
-  return ret;
-}
-
 int ObDDLService::generate_object_id_for_partition_schemas(
     ObIArray<ObTableSchema> &partition_schemas)
 {
@@ -10014,16 +9961,6 @@ int ObDDLService::alter_tables_partitions(const obcall::ObAlterTableArg &alter_t
   return ret;
 }
 
-bool ObDDLService::is_add_and_drop_partition(const obcall::ObAlterTableArg::AlterPartitionType &op_type)
-{
-  return obcall::ObAlterTableArg::ADD_PARTITION == op_type
-        || obcall::ObAlterTableArg::ADD_SUB_PARTITION == op_type
-        || obcall::ObAlterTableArg::DROP_PARTITION == op_type
-        || obcall::ObAlterTableArg::DROP_SUB_PARTITION == op_type
-        || obcall::ObAlterTableArg::TRUNCATE_PARTITION == op_type
-        || obcall::ObAlterTableArg::TRUNCATE_SUB_PARTITION == op_type;
-}
-
 int ObDDLService::alter_table_partitions(const obcall::ObAlterTableArg &alter_table_arg,
                                          const ObTableSchema &orig_table_schema,
                                          AlterTableSchema &inc_table_schema,
@@ -11592,108 +11529,6 @@ int ObDDLService::do_offline_ddl_in_trans(obcall::ObAlterTableArg &alter_table_a
         }
       }
     }
-  }
-  return ret;
-}
-
-int ObDDLService::add_not_null_column_to_table_schema(
-    obcall::ObAlterTableArg &alter_table_arg,
-    const uint64_t data_format_version,
-    const ObTableSchema &origin_table_schema,
-    ObTableSchema &new_table_schema,
-    ObSchemaGetterGuard &schema_guard,
-    ObDDLOperator &ddl_operator,
-    ObDDLSQLTransaction &trans)
-{
-  int ret = OB_SUCCESS;
-  
-  const AlterTableSchema &alter_table_schema = alter_table_arg.alter_table_schema_;
-  AlterColumnSchema *alter_column_schema = nullptr;
-  ObSEArray<ObString, 4> gen_col_expr_arr;
-  share::schema::ObTableSchema::const_column_iterator iter = origin_table_schema.column_begin();
-  share::schema::ObTableSchema::const_column_iterator end = origin_table_schema.column_end();
-  int64_t new_schema_version = OB_INVALID_VERSION;
-  ObSchemaService *schema_service = schema_service_->get_schema_service();
-  for (; OB_SUCC(ret) && iter != end; ++iter) {
-    const share::schema::ObColumnSchemaV2 *column = *iter;
-    if (OB_ISNULL(column)) {
-      ret = OB_ERR_UNEXPECTED;
-      LOG_WARN("invalid column schema", K(column));
-    } else if (column->is_generated_column()) {
-      const common::ObObj* ObObjtmp = &column->get_cur_default_value();
-      if (OB_FAIL(gen_col_expr_arr.push_back(ObObjtmp->get_string()))) {
-      }
-    }
-  }
-  const common::ObTimeZoneInfoWrap &tz_info_wrap = alter_table_arg.tz_info_wrap_;
-  if (OB_FAIL(ret)) {
-  } else if (OB_UNLIKELY(nullptr == schema_service
-      || nullptr == tz_info_wrap.get_time_zone_info()
-      || nullptr == tz_info_wrap.get_time_zone_info()->get_tz_info_map())) {
-    ret = OB_ERR_UNEXPECTED;
-  } else {
-    uint64_t curr_udt_set_id = 0;
-    ObTableSchema::const_column_iterator it_begin = alter_table_schema.column_begin();
-    ObTableSchema::const_column_iterator it_end = alter_table_schema.column_end();
-    for (; OB_SUCC(ret) && it_begin != it_end; it_begin++) {
-      if (OB_ISNULL(alter_column_schema = static_cast<AlterColumnSchema *>(*it_begin))) {
-        ret = OB_ERR_UNEXPECTED;
-      } else if (OB_FAIL(add_new_column_to_table_schema(origin_table_schema,
-                                                        alter_table_schema,
-                                                        tz_info_wrap,
-                                                        alter_table_arg.local_session_var_,
-                                                        alter_table_arg.allocator_,
-                                                        new_table_schema,
-                                                        *alter_column_schema,
-                                                        gen_col_expr_arr,
-                                                        schema_guard,
-                                                        curr_udt_set_id,
-                                                        &ddl_operator,
-                                                        &trans))) {
-      }
-    }
-    if (OB_FAIL(ret)) {
-    } else if (OB_FAIL(check_has_multi_autoinc(new_table_schema))) {
-    } else if (OB_FAIL(alter_table_constraints(
-                      obcall::ObAlterTableArg::ADD_CONSTRAINT,
-                      schema_guard,
-                      origin_table_schema,
-                      alter_table_schema,
-                      new_table_schema,
-                      ddl_operator,
-                      trans))) {
-    } else if (OB_FAIL(blocksstable::check_skip_index_valid(new_table_schema))) {
-    } else if (OB_FAIL(schema_service_->gen_new_schema_version(new_schema_version))) {
-    } else if (OB_FALSE_IT(new_table_schema.set_schema_version(new_schema_version))) {
-    } else if (OB_FAIL(schema_service->get_table_sql_service().update_table_options(trans,
-        origin_table_schema, new_table_schema, OB_DDL_ALTER_TABLE, &alter_table_arg.ddl_stmt_str_))) {
-    } else {
-      ObArray<ObTabletID> new_tablet_ids;
-      if (OB_FAIL(new_table_schema.get_tablet_ids(new_tablet_ids))) {
-      } else if (OB_FAIL(build_single_table_rw_defensive_(new_tablet_ids, new_table_schema.get_schema_version(), trans))) {
-      }
-    }
-  }
-  return ret;
-}
-
-int ObDDLService::add_not_null_column_default_null_to_table_schema(
-    obcall::ObAlterTableArg &alter_table_arg,
-    const uint64_t data_format_version,
-    const ObTableSchema &origin_table_schema,
-    ObTableSchema &new_table_schema,
-    ObSchemaGetterGuard &schema_guard,
-    ObDDLOperator &ddl_operator,
-    ObDDLSQLTransaction &trans)
-{
-  int ret = OB_SUCCESS;
-
-  const ObSysVariableSchema *sys_var_schema = nullptr;
-  if (OB_FAIL(schema_guard.get_sys_variable_schema(sys_var_schema))) {
-  } else if (OB_ISNULL(sys_var_schema)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else {
-    ret = OB_NOT_SUPPORTED;
   }
   return ret;
 }
@@ -15441,44 +15276,6 @@ int ObDDLService::swap_orig_and_hidden_table_state(obcall::ObAlterTableArg &alte
   }
   if (OB_NO_NEED_UPDATE == ret) {
     ret = OB_SUCCESS;
-  }
-  return ret;
-}
-
-int ObDDLService::check_rebuild_foreign_key_satisfy(
-    obcall::ObCreateForeignKeyArg &create_fk_arg,
-    const ObTableSchema &parent_table_schema,
-    const ObTableSchema &child_table_schema,
-    sql::ObSchemaChecker &schema_checker,
-    const ObForeignKeyRefType &expected_cst_type)
-{
-  int ret = OB_SUCCESS;
-
-  bool is_matched = false;
-  const bool is_self_reference = (&parent_table_schema == &child_table_schema);
-  ObSArray<ObCreateIndexArg> index_arg_list;
-  if (OB_UNLIKELY(!parent_table_schema.is_valid() || !child_table_schema.is_valid())) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (OB_UNLIKELY(create_fk_arg.is_parent_table_mock_)) {
-    ret = OB_NOT_SUPPORTED;
-    LOG_WARN("not support to recover mock foreign key", K(ret), K(create_fk_arg));
-  } else if (OB_UNLIKELY(!parent_table_schema.is_user_table() || !child_table_schema.is_user_table())) {
-    ret = OB_ERR_CANNOT_ADD_FOREIGN;
-  } else if (is_self_reference &&
-      OB_FAIL(ObResolverUtils::check_self_reference_fk_columns_satisfy(create_fk_arg))) {
-  } else if (OB_FAIL(ObResolverUtils::check_foreign_key_columns_type(child_table_schema,
-                                                                     parent_table_schema,
-                                                                     create_fk_arg.child_columns_,
-                                                                     create_fk_arg.parent_columns_,
-                                                                     nullptr))) {
-  } else if (OB_FAIL(ObResolverUtils::foreign_key_column_match_index_column(
-      parent_table_schema, schema_checker, create_fk_arg.parent_columns_, index_arg_list/*without initialization is expected*/,
-      create_fk_arg.fk_ref_type_, create_fk_arg.ref_cst_id_, is_matched))) {
-  } else if (!is_matched || expected_cst_type != create_fk_arg.fk_ref_type_) {
-      ret = OB_ERR_CANNOT_ADD_FOREIGN;
-      LOG_ERROR("reference to pk or uk in parent table failed or cst type mismatched", K(ret),
-          K(expected_cst_type), "real_cst_type", create_fk_arg.fk_ref_type_);
-  } else if (OB_FAIL(ObResolverUtils::check_foreign_key_set_null_satisfy(create_fk_arg, child_table_schema))) {
   }
   return ret;
 }
@@ -19791,94 +19588,6 @@ int ObDDLService::alter_user_require_in_trans(const uint64_t user_id,
 /* grant sys privs to grantee
    grantee info is in roles[0], roles[1] and remain_roles*/
 
-int ObDDLService::grant_table_and_col_privs_to_user(
-    const ObGrantArg &arg,
-    uint64_t grantee_id,
-    ObString &user_name,
-    ObString &host_name,
-    ObNeedPriv &need_priv,
-    share::schema::ObSchemaGetterGuard &schema_guard)
-{
-  int ret = OB_SUCCESS;
-  /* 1. deal with table privs first if has */
-  ObObjPrivSortKey obj_priv_key(arg.object_id_,
-                                static_cast<uint64_t>(arg.object_type_),
-                                OB_COMPACT_COLUMN_INVALID_ID,
-                                arg.grantor_id_,
-                                grantee_id);
-  OZ (grant_priv_to_user(grantee_id,
-                         user_name,
-                         host_name,
-                         need_priv,
-                         arg.obj_priv_array_,
-                         arg.option_,
-                         false,
-                         obj_priv_key,
-                         schema_guard));
-  /* 2. deal with cols privs */
-  /* 2.1 reorg privs according to colid */
-  uint64_t colid = 0;
-  ObRawObjPrivArray obj_priv_array;
-  for (int i = 0; i < arg.ins_col_ids_.count() && OB_SUCC(ret); i++) {
-    obj_priv_array.reset();
-    obj_priv_array.push_back(OBJ_PRIV_ID_INSERT);
-    colid = arg.ins_col_ids_.at(i);
-    ObObjPrivSortKey obj_priv_key(arg.object_id_,
-                                static_cast<uint64_t>(arg.object_type_),
-                                colid,
-                                arg.grantor_id_,
-                                grantee_id);
-    OZ (grant_priv_to_user(grantee_id,
-                           user_name,
-                           host_name,
-                           need_priv,
-                           obj_priv_array,
-                           arg.option_,
-                           false,
-                           obj_priv_key,
-                           schema_guard));
-  }
-  for (int i = 0; i < arg.upd_col_ids_.count() && OB_SUCC(ret); i++) {
-    obj_priv_array.reset();
-    obj_priv_array.push_back(OBJ_PRIV_ID_UPDATE);
-    colid = arg.upd_col_ids_.at(i);
-    ObObjPrivSortKey obj_priv_key(arg.object_id_,
-                                static_cast<uint64_t>(arg.object_type_),
-                                colid,
-                                arg.grantor_id_,
-                                grantee_id);
-    OZ (grant_priv_to_user(grantee_id,
-                           user_name,
-                           host_name,
-                           need_priv,
-                           obj_priv_array,
-                           arg.option_,
-                           false,
-                           obj_priv_key,
-                           schema_guard));
-  }
-  for (int i = 0; i < arg.ref_col_ids_.count() && OB_SUCC(ret); i++) {
-    obj_priv_array.reset();
-    obj_priv_array.push_back(OBJ_PRIV_ID_REFERENCES);
-    colid = arg.ref_col_ids_.at(i);
-    ObObjPrivSortKey obj_priv_key(arg.object_id_,
-                                static_cast<uint64_t>(arg.object_type_),
-                                colid,
-                                arg.grantor_id_,
-                                grantee_id);
-    OZ (grant_priv_to_user(grantee_id,
-                           user_name,
-                           host_name,
-                           need_priv,
-                           obj_priv_array,
-                           arg.option_,
-                           false,
-                           obj_priv_key,
-                           schema_guard));
-  }
-  return ret;
-}
-
 /* Check whether there is role_id information in user_info, recursively */
 int ObDDLService::exists_role_grant_cycle(
     ObSchemaGetterGuard &schema_guard,
@@ -20832,79 +20541,6 @@ int ObDDLService::revoke_database(
           LOG_ERROR("trans end failed", "is_commit", OB_SUCCESS == ret, K(temp_ret));
           ret = (OB_SUCC(ret)) ? temp_ret : ret;
         }
-      }
-    }
-  }
-
-  // publish schema
-  if (OB_SUCC(ret)) {
-    ret = publish_schema();
-    if (OB_FAIL(ret)) {
-    }
-  }
-  return ret;
-}
-
-int ObDDLService::revoke_syspriv(
-    const uint64_t grantee_id,
-    const share::ObRawPrivArray &sys_priv_array,
-    const common::ObSArray<uint64_t> &role_ids,
-    const common::ObString *ddl_stmt_str)
-{
-  int ret = OB_SUCCESS;
-  ObSchemaGetterGuard schema_guard;
-  ObSysPriv *sys_priv = NULL;
-  int64_t refreshed_schema_version = 0;
-
-  if (OB_FAIL(check_inner_stat())) {
-  } else if (OB_FAIL(get_runtime_schema_guard_with_version_in_inner_table(schema_guard))) {
-  } else if (OB_FAIL(schema_guard.get_schema_version(refreshed_schema_version))) {
-  } else {
-    ObDDLSQLTransaction trans(schema_service_);
-    if (!is_user_exist( grantee_id)) {
-      /* error because: grantee schema error */
-      ret = OB_ERR_USER_NOT_EXIST;
-    }
-    OZ (schema_guard.get_sys_priv_with_grantee_id(grantee_id,
-                                                  sys_priv),
-        1UL, grantee_id);
-    OZ (trans.start(sql_proxy_, refreshed_schema_version));
-    // revoke sys_priv
-    ObDDLOperator ddl_operator(*schema_service_, *sql_proxy_);
-    if (OB_SUCC(ret) && false == sys_priv_array.empty()) {
-      OZ (ddl_operator.grant_sys_priv_to_ur(grantee_id,
-                                            sys_priv,
-                                            NO_OPTION,
-                                            sys_priv_array,
-                                            trans,
-                                            false /*is_grant*/,
-                                            ddl_stmt_str,
-                                            schema_guard),
-          1UL, grantee_id, sys_priv_array);
-    }
-    // revoke role
-    if (OB_SUCC(ret) && false == role_ids.empty()) {
-      bool log_operation = true;
-      if (true == sys_priv_array.empty()) {
-        // ddl_stmt_str was logged in grant_sys_priv_to_ur before
-        log_operation = true;
-      } else {
-        // no sys_priv, sql_string shall be logged in revoke_role_inner_trans
-        log_operation = false;
-      }
-      if (OB_FAIL(revoke_role_inner_trans(ddl_operator,
-                                          trans,
-                                          schema_guard,
-                                          grantee_id,
-                                          role_ids,
-                                          log_operation))) {
-      }
-    }
-    if (trans.is_started()) {
-      int temp_ret = OB_SUCCESS;
-      if (OB_SUCCESS != (temp_ret = trans.end(OB_SUCC(ret)))) {
-        LOG_ERROR("trans end failed", "is_commit", OB_SUCCESS == ret, K(temp_ret));
-        ret = (OB_SUCC(ret)) ? temp_ret : ret;
       }
     }
   }

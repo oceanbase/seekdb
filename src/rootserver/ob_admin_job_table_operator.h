@@ -34,22 +34,10 @@ class ObMySQLResult;
 }
 namespace rootserver
 {
-enum ObAdminJobStatus
-{
-  JOB_STATUS_INVALID = 0,
-  JOB_STATUS_INPROGRESS,
-  JOB_STATUS_SUCCESS,
-  JOB_STATUS_FAILED,
-  JOB_STATUS_SKIP_CHECKING_LS_STATUS,
-  JOB_STATUS_MAX
-};
-
 class ObAdminJobTableOperator
 {
 public:
   static const char* get_job_type_str(ObAdminJobType job_type);
-  static ObAdminJobType get_job_type(const common::ObString &job_type_str);
-  static ObAdminJobStatus get_job_status(const common::ObString &job_status_str);
   static bool is_valid_job_type(const ObAdminJobType &admin_job_type);
 public:
   ObAdminJobTableOperator();
