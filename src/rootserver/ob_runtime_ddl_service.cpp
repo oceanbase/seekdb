@@ -67,12 +67,6 @@
             LOG_WARN("failed to print value in buf", K(value), K(ret));\
           }\
         }
-#define VAR_UINT_TO_STRING(buf, value) \
-        if (OB_SUCC(ret)) {\
-          if (OB_FAIL(databuff_printf(buf, OB_MAX_SYS_PARAM_VALUE_LENGTH, "%" PRIu64, static_cast<uint64_t>(value)))) {\
-            LOG_WARN("failed to print value in buf", K(value), K(ret));\
-          }\
-        }
 
 namespace oceanbase
 {

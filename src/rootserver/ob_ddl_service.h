@@ -708,10 +708,6 @@ public:
   virtual int drop_outline(const obcall::ObDropOutlineArg &drop_outline_arg);
   //----End of functions for managing outlines----
 
-  //----Functions for managing schema revise----
-  int do_schema_revise(const obcall::ObSchemaReviseArg &arg);
-  //----End of functions for managing schema revise----
-
   // refresh local schema busy wait
   virtual int refresh_schema(const bool inc_sequence_id = true, int64_t *refreshed_schema_version = nullptr,
                              common::ObIArray<share::schema::ObTableSchema> *table_schemas = nullptr);

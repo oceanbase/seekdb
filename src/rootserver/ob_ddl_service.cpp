@@ -21704,57 +21704,6 @@ int ObDDLSQLTransaction::register_ddl_trans_signal()
   return ret;
 }
 
-int ObDDLService::do_schema_revise(const obcall::ObSchemaReviseArg &arg)
-{
-  int ret = OB_SUCCESS;
-  
-  int64_t refreshed_schema_version = 0;
-  ObSchemaGetterGuard schema_guard;
-  if (OB_FAIL(check_inner_stat())) {
-  } else if (!arg.is_valid()) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(get_runtime_schema_guard_with_version_in_inner_table(schema_guard))) {
-  } else if (OB_FAIL(schema_guard.get_schema_version(refreshed_schema_version))) {
-  }
-  if (OB_SUCC(ret)) {
-    ObDDLOperator ddl_operator(*schema_service_, *sql_proxy_);
-    ObDDLSQLTransaction trans(schema_service_);
-    if (OB_FAIL(trans.start(sql_proxy_, refreshed_schema_version))) {
-    } else {
-      switch(arg.type_) {
-        case obcall::ObSchemaReviseArg::SchemaReviseType::REVISE_CONSTRAINT_COLUMN_INFO: {
-          if (OB_FAIL(ddl_operator.revise_constraint_column_info(arg, trans))) {
-          }
-          break;
-        }
-        case obcall::ObSchemaReviseArg::SchemaReviseType::REVISE_NOT_NULL_CONSTRAINT: {
-          if (OB_FAIL(check_inner_stat())) {
-          } else if (OB_FAIL(ddl_operator.revise_not_null_constraint_info(arg, schema_guard, trans))) {
-          }
-          break;
-        }
-        default:
-          ret = OB_ERR_UNEXPECTED;
-          break;
-      }
-    }
-    if (trans.is_started()) {
-      int temp_ret = OB_SUCCESS;
-      if (OB_SUCCESS != (temp_ret = trans.end(OB_SUCC(ret)))) {
-        LOG_ERROR("trans end failed", "is_commit", OB_SUCCESS == ret, K(temp_ret));
-        ret = (OB_SUCC(ret)) ? temp_ret : ret;
-      }
-    }
-  }
-  if (OB_SUCC(ret)) {
-    if (OB_FAIL(publish_schema())) {
-    } else {
-      LOG_INFO("finish do schema revise", K(ret), K(arg));
-    }
-  }
-  return ret;
-}
-
 // bugfix:
 // In order to avoid the problem that log_id and schema_version cannot maintain the partial order relationship
 // caused by concurrent submission of DDL transactions of different sessions of inner_sql.

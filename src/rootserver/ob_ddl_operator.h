@@ -34,7 +34,6 @@ namespace obcall
 class ObAccountArg;
 class ObSetPasswdArg;
 class ObAlterIndexParallelArg;
-class ObSchemaReviseArg;
 }
 
 namespace common
@@ -546,16 +545,6 @@ public:
                    const common::ObString *ddl_stmt_str/*=NULL*/);
   //----End of functions for managing outlines----
   //
-
-  //----Functions for managing schema revise
-  int revise_constraint_column_info(
-      obcall::ObSchemaReviseArg arg, common::ObMySQLTransaction &trans);
-
-  int revise_not_null_constraint_info(
-      obcall::ObSchemaReviseArg arg,
-      share::schema::ObSchemaGetterGuard &schema_guard,
-      common::ObMySQLTransaction &trans);
-  //----End of functions for managing schema revise
 
   //----Functions for managing package----
   int create_package(const share::schema::ObPackageInfo *old_package_info,
