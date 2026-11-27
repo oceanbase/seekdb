@@ -59,7 +59,7 @@ int ObStaticEngineExprCG::generate(const ObRawExprUniqueSet &all_raw_exprs,
 {
   int ret = OB_SUCCESS;
   ObRawExprUniqueSet flattened_raw_exprs(true);
-  ObRawExprFactory expr_factory(allocator_);
+  ObRawExprFactory expr_factory(compile_allocator_);
   flattened_raw_exprs.set_runtime_args_only();
   flattened_raw_exprs.set_expr_factory(&expr_factory);
   flattened_raw_exprs.set_session_info(op_cg_ctx_.session_);
@@ -82,7 +82,7 @@ int ObStaticEngineExprCG::generate(ObRawExpr *expr,
                                    ObExprFrameInfo &expr_info)
 {
   int ret = OB_SUCCESS;
-  ObRawExprFactory expr_factory(allocator_);
+  ObRawExprFactory expr_factory(compile_allocator_);
   flattened_raw_exprs.set_runtime_args_only();
   flattened_raw_exprs.set_expr_factory(&expr_factory);
   flattened_raw_exprs.set_session_info(op_cg_ctx_.session_);
