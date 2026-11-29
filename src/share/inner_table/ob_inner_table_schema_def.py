@@ -71,9 +71,6 @@
 #      * Real table name placeholder: # 12393: __all_virtual_virtual_long_ops_status_mysql_sys_agent
 #      * Base table name placeholder: # 15009: __all_virtual_sql_audit
 #      * Real table name placeholder: # 15009: ALL_VIRTUAL_SQL_AUDIT
-#    - Example 3: def_table_schema(**gen_sys_agent_virtual_table_def('15111', all_def_keywords['__all_routine_param']))
-#      * Base table name placeholder: # 15111: __all_routine_param
-#      * Real table name placeholder: # 15111: ALL_VIRTUAL_ROUTINE_PARAM_SYS_AGENT
 # 5. Index table placeholder requirements TABLE_NAME should be used as follows: base table (data table) name, index name (index_name), actual index table name
 #    For example: 100001 The placeholder method for the index table can be:
 #       * # 100001: __idx_3_idx_data_table_id
@@ -2488,9 +2485,6 @@ def_table_schema(**gen_history_table_def(1134, all_objauth_mysql_def))
 #      * Real table name placeholder: # 12393: __all_virtual_virtual_long_ops_status_mysql_sys_agent
 #      * Base table name placeholder: # 15009: __all_virtual_sql_audit
 #      * Real table name placeholder: # 15009: ALL_VIRTUAL_SQL_AUDIT
-#    - Example 3: def_table_schema(**gen_sys_agent_virtual_table_def('15111', all_def_keywords['__all_routine_param']))
-#      * Base table name placeholder: # 15111: __all_routine_param
-#      * Real table name placeholder: # 15111: ALL_VIRTUAL_ROUTINE_PARAM_SYS_AGENT
 # 5. Index table placeholder requirements TABLE_NAME should be used as follows: base table (data table) name, index name (index_name), actual index table name
 #    For example: 100001 The placeholder method for the index table can be:
 #       * # 100001: __idx_3_idx_data_table_id
@@ -6091,9 +6085,6 @@ def_local_table(
 #      * Real table name placeholder: # 12393: __all_virtual_virtual_long_ops_status_mysql_sys_agent
 #      * Base table name placeholder: # 15009: __all_virtual_sql_audit
 #      * Real table name placeholder: # 15009: ALL_VIRTUAL_SQL_AUDIT
-#    - Example 3: def_table_schema(**gen_sys_agent_virtual_table_def('15111', all_def_keywords['__all_routine_param']))
-#      * Base table name placeholder: # 15111: __all_routine_param
-#      * Real table name placeholder: # 15111: ALL_VIRTUAL_ROUTINE_PARAM_SYS_AGENT
 # 5. Index table placeholder requirements TABLE_NAME should be used as follows: base table (data table) name, index name (index_name), actual index table name
 #    For example: 100001 The placeholder method for the index table can be:
 #       * # 100001: __idx_3_idx_data_table_id
@@ -6130,9 +6121,6 @@ def_local_table(
 #      * Real table name placeholder: # 12393: __all_virtual_virtual_long_ops_status_mysql_sys_agent
 #      * Base table name placeholder: # 15009: __all_virtual_sql_audit
 #      * Real table name placeholder: # 15009: ALL_VIRTUAL_SQL_AUDIT
-#    - Example 3: def_table_schema(**gen_sys_agent_virtual_table_def('15111', all_def_keywords['__all_routine_param']))
-#      * Base table name placeholder: # 15111: __all_routine_param
-#      * Real table name placeholder: # 15111: ALL_VIRTUAL_ROUTINE_PARAM_SYS_AGENT
 # 5. Index table placeholder requirements TABLE_NAME should be used as follows: base table (data table) name, index name (index_name), actual index table name
 #    For example: 100001 The placeholder method for the index table can be:
 #       * # 100001: __idx_3_idx_data_table_id
@@ -13471,9 +13459,6 @@ def_table_schema(
 #      * Real table name placeholder: # 12393: __all_virtual_virtual_long_ops_status_mysql_sys_agent
 #      * Base table name placeholder: # 15009: __all_virtual_sql_audit
 #      * Real table name placeholder: # 15009: ALL_VIRTUAL_SQL_AUDIT
-#    - Example 3: def_table_schema(**gen_sys_agent_virtual_table_def('15111', all_def_keywords['__all_routine_param']))
-#      * Base table name placeholder: # 15111: __all_routine_param
-#      * Real table name placeholder: # 15111: ALL_VIRTUAL_ROUTINE_PARAM_SYS_AGENT
 # 5. Index table placeholder requirements TABLE_NAME should be used as follows: base table (data table) name, index name (index_name), actual index table name
 #    For example: 100001 The placeholder method for the index table can be:
 #       * # 100001: __idx_3_idx_data_table_id
@@ -13511,9 +13496,6 @@ def_table_schema(
 #      * Real table name placeholder: # 12393: __all_virtual_virtual_long_ops_status_mysql_sys_agent
 #      * Base table name placeholder: # 15009: __all_virtual_sql_audit
 #      * Real table name placeholder: # 15009: ALL_VIRTUAL_SQL_AUDIT
-#    - Example 3: def_table_schema(**gen_sys_agent_virtual_table_def('15111', all_def_keywords['__all_routine_param']))
-#      * Base table name placeholder: # 15111: __all_routine_param
-#      * Real table name placeholder: # 15111: ALL_VIRTUAL_ROUTINE_PARAM_SYS_AGENT
 # 5. Index table placeholder requirements TABLE_NAME should be used as follows: base table (data table) name, index name (index_name), actual index table name
 #    For example: 100001 The placeholder method for the index table can be:
 #       * # 100001: __idx_3_idx_data_table_id
@@ -14024,9 +14006,6 @@ def_sys_index_table(
 #      * Real table name placeholder: # 12393: __all_virtual_virtual_long_ops_status_mysql_sys_agent
 #      * Base table name placeholder: # 15009: __all_virtual_sql_audit
 #      * Real table name placeholder: # 15009: ALL_VIRTUAL_SQL_AUDIT
-#    - Example 3: def_table_schema(**gen_sys_agent_virtual_table_def('15111', all_def_keywords['__all_routine_param']))
-#      * Base table name placeholder: # 15111: __all_routine_param
-#      * Real table name placeholder: # 15111: ALL_VIRTUAL_ROUTINE_PARAM_SYS_AGENT
 # 5. Index table placeholder requirements TABLE_NAME should be used as follows: base table (data table) name, index name (index_name), actual index table name
 #    For example: 100001 The placeholder method for the index table can be:
 #       * # 100001: __idx_3_idx_data_table_id
