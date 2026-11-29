@@ -335,17 +335,7 @@ int ObCreateTableExecutor::execute_ctas(ObExecContext &ctx,
           if (OB_FAIL(gctx.schema_service_->async_refresh_schema(create_table_res.schema_version_))) {
           }
         }
-        #ifdef ERRSIM
-        {
-          int tmp_ret = OB_E(EventTable::EN_CTAS_FAIL_NO_DROP_ERROR) OB_SUCCESS; // error injection, make the table unable to be cleaned
-          if (OB_FAIL(tmp_ret)) {
-            ret = tmp_ret;
-            need_clean = false;
-          }
-        }
-        #else
           //do nothing...
-        #endif
         //3, insert data
         if (OB_SUCC(ret)) {
           bool is_mysql_temp_table = stmt.get_create_table_arg().schema_.is_mysql_tmp_table();

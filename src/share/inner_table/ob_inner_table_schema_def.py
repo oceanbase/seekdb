@@ -3731,34 +3731,6 @@ def_table_schema(
       ('delete_row_cnt', 'int')
   ],  )
 
-def_table_schema(
-  owner = 'jianyun.sjy',
-  table_name = '__all_virtual_ddl_sim_point',
-  table_id = '11118',
-  table_type = 'VIRTUAL_TABLE',
-  gm_columns = [],
-  rowkey_columns = [],
-  normal_columns = [
-    ('sim_point_id', 'int'),
-    ('sim_point_name', 'varchar:1024'),
-    ('sim_point_description', 'varchar:OB_MAX_CHAR_LENGTH'),
-    ('sim_point_action', 'varchar:OB_MAX_CHAR_LENGTH')
-  ],
-  )
-
-def_table_schema(
-  owner = 'jianyun.sjy',
-  table_name = '__all_virtual_ddl_sim_point_stat',
-  table_id = '11119',
-  table_type = 'VIRTUAL_TABLE',
-  gm_columns = [],
-  rowkey_columns = [],
-  normal_columns = [
-    ('ddl_task_id', 'int'),
-    ('sim_point_id', 'int'),
-    ('trigger_count', 'int')
-  ],  )
-
 # 11120: __all_virtual_res_mgr_sysstat # removed
 
 

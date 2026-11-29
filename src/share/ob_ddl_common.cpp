@@ -25,7 +25,6 @@
 #include "share/system_variable/ob_system_variable_alias.h"
 #include "lib/worker.h"
 #include "share/ob_ddl_checksum.h"
-#include "share/ob_ddl_sim_point.h"
 #include "share/ob_server_struct.h"
 #include "share/ob_ddl_task_serialize_field.h"
 #include "share/ob_share_util.h"
@@ -1040,7 +1039,6 @@ int ObDDLUtil::get_data_information(
   data_info = ObDDLTaskDataInfo();
   if (OB_UNLIKELY(task_id <= 0)) {
     ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(DDL_SIM(task_id, GET_DATA_FORMAT_VERISON_FAILED))) {
   } else {
     SMART_VAR(ObMySQLProxy::MySQLResult, res) {
       ObSqlString query_string;
@@ -1400,7 +1398,6 @@ int ObCheckTabletDataComplementOp::check_tablet_checksum_update_status(
   if (OB_UNLIKELY(OB_INVALID_ID == index_table_id ||
       execution_id < 0 || tablet_count <= 0 || ddl_task_id == OB_INVALID_ID)) {
     ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(DDL_SIM(ddl_task_id, CHECK_TABLET_CHECKSUM_STATUS_FAILED))) {
   } else if (OB_FAIL(tablet_checksum_status_map.create(tablet_count, ObModIds::OB_SSTABLE_CREATE_INDEX))) {
   } else if (OB_FAIL(ObDDLChecksumOperator::get_tablet_checksum_record(execution_id,
       index_table_id,
@@ -1458,11 +1455,6 @@ int ObCheckTabletDataComplementOp::check_finish_report_checksum(
   int ret = OB_SUCCESS;
   bool is_checksums_all_report = false;
   ObArray<ObTabletID> dest_tablet_ids;
-#ifdef ERRSIM
-  if (::oceanbase::common::errsim_config().errsim_ddl_major_delay_time.load() > 0) {
-    return OB_SUCCESS;
-  }
-#endif
   if (OB_UNLIKELY(OB_INVALID_ID == index_table_id ||
       ddl_task_id == OB_INVALID_ID || execution_id < 0)) {
     ret = OB_INVALID_ARGUMENT;
@@ -1503,7 +1495,6 @@ int ObCheckTabletDataComplementOp::check_and_wait_old_complement_task(
 
   if (OB_UNLIKELY(OB_INVALID_ID == table_id)) {
     ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(DDL_SIM(ddl_task_id, CHECK_OLD_COMPLEMENT_TASK_FAILED))) {
   } else {
     if (OB_FAIL(check_task_inner_sql_session_status(
         sql_proxy, trace_id, ddl_task_id, scn, is_old_task_session_exist))) {

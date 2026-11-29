@@ -640,11 +640,9 @@ bool ObMediumCompactionInfoList::need_check_finish() const
 {
   const int64_t wait_check_scn = get_wait_check_medium_scn();
   bool need_check = (wait_check_scn > 0);
-#ifndef ERRSIM
   if (need_check && ObMediumCompactionInfo::MAJOR_COMPACTION == get_last_compaction_type()) {
     need_check = wait_check_scn > MERGE_SCHEDULER_PTR->get_inner_table_merged_scn();
   }
-#endif
   return need_check;
 }
 

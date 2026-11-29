@@ -56,23 +56,6 @@ class ObServerMemoryConfig;
 double get_server_default_min_cpu();
 double get_server_default_max_cpu();
 
-#ifdef ERRSIM
-struct ErrsimConfig
-{
-  std::atomic<int64_t> errsim_ddl_major_delay_time{0};
-  std::atomic<int64_t> errsim_storage_meta_macro_ids_threshold{0};
-  std::atomic<int64_t> errsim_max_ddl_block_count{0};
-  std::atomic<int64_t> errsim_test_tablet_id{0};
-  std::atomic<int64_t> errsim_migration_tablet_id{0};
-  std::atomic<int64_t> macro_block_builder_errsim_flag{0};
-};
-
-inline ErrsimConfig &errsim_config()
-{
-  static ErrsimConfig config;
-  return config;
-}
-#endif
 
 class ObServerMemoryConfig
 {

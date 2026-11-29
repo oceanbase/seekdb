@@ -24,7 +24,6 @@
 #include "share/ob_local_ddl_serial_call.h"
 #include "share/ob_ddl_checksum.h"
 #include "sql/resolver/ddl/ob_fts_index_builder_util.h"
-#include "share/ob_ddl_sim_point.h"
 #include "rootserver/ddl_task/ob_sys_ddl_util.h" // for ObSysDDLSchedulerUtil
 #include "rootserver/ob_ddl_service_launcher.h" // for ObDDLServiceLauncher
 #include "rootserver/ob_local_management_service.h"
@@ -62,25 +61,10 @@ int ObIndexSSTableBuildTask::process()
   const ObTableSchema *index_schema = nullptr;
   bool need_padding = false;
   bool need_exec_new_inner_sql = true;
-#ifdef ERRSIM
-  if (OB_SUCC(ret)) {
-    ret = OB_E(EventTable::FTS_INDEX_SUBTASK_BUILD_SSTABLE_FAILED) OB_SUCCESS;
-    if (OB_FAIL(ret)) {
-    }
-  }
-#endif
-#ifdef ERRSIM
-  if (OB_SUCC(ret)) {
-    ret = OB_E(EventTable::EN_POST_VEC_INDEX_BUILD_ROWKEY_VID_TBL_ERR) OB_SUCCESS;
-    if (OB_FAIL(ret)) {
-    }
-  }
-#endif
   if (OB_FAIL(ret)) {
   } else if (OB_FAIL(ObMultiVersionSchemaService::get_instance().get_runtime_schema_guard(
       schema_guard))) {
   } else if (OB_FAIL(schema_guard.check_formal_guard())) {
-  } else if (OB_FAIL(DDL_SIM(task_id_, BUILD_LOCAL_ASYNC_TASK_FAILED))) {
   } else if (OB_FAIL(schema_guard.get_table_schema( data_table_id_, data_schema))) {
   } else if (nullptr == data_schema) {
     ret = OB_ERR_UNEXPECTED;
@@ -88,19 +72,6 @@ int ObIndexSSTableBuildTask::process()
   } else if (nullptr == index_schema) {
     ret = OB_ERR_UNEXPECTED;
   } else {
-    #ifdef ERRSIM
-      if ((index_schema->is_vec_ivfflat_rowkey_cid_index()
-            || index_schema->is_vec_ivfpq_rowkey_cid_index()
-            || index_schema->is_vec_ivfsq8_rowkey_cid_index())) {
-        ret = OB_E(EventTable::EN_VEC_INDEX_IVF_ROWKEY_CID_BUILD_ERR) OB_SUCCESS;
-        if (OB_FAIL(ret)) {
-        }
-      } else if (index_schema->is_vec_index_snapshot_data_type()) {
-        ret = OB_E(EventTable::EN_VEC_INDEX_HNSW_SNAPSHOT_TABLE_BUILD_ERR) OB_SUCCESS;
-        if (OB_FAIL(ret)) {
-        }
-      }
-    #endif
     if (OB_FAIL(ret)) {
     } else if (is_partitioned_local_index_task()) {
       if (OB_FAIL(ObDDLUtil::get_index_table_batch_partition_names(
@@ -145,7 +116,6 @@ int ObIndexSSTableBuildTask::process()
         LOG_INFO("execute sql" , K(sql_string), K(data_table_id_), K(DDL_INNER_SQL_EXECUTE_TIMEOUT), "ddl_event_info", ObDDLEventInfo(GCTX.self_addr()));
         if (OB_FAIL(timeout_ctx.set_trx_timeout_us(DDL_INNER_SQL_EXECUTE_TIMEOUT))) {
         } else if (OB_FAIL(timeout_ctx.set_timeout(DDL_INNER_SQL_EXECUTE_TIMEOUT))) {
-        } else if (OB_FAIL(DDL_SIM(task_id_, CREATE_INDEX_BUILD_SSTABLE_FAILED))) {
         } else if (OB_FAIL(user_sql_proxy->write(sql_string.ptr(), affected_rows,
                     &session_param))) {
         }
@@ -395,7 +365,6 @@ int ObIndexBuildTask::init(const ObDDLTaskRecord &task_record)
     ret = OB_STATE_NOT_MATCH;
   } else if (!task_record.is_valid()) {
     ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(DDL_SIM(task_record.task_id_, DDL_TASK_INIT_BY_RECORD_FAILED))) {
   } else if (OB_FAIL(deserialize_params_from_message(task_record.message_.ptr(), task_record.message_.length(), pos))) {
   }
   if (OB_SUCC(ret)) {
@@ -482,11 +451,6 @@ int ObIndexBuildTask::check_health()
     } else if (ObIndexStatus::INDEX_STATUS_INDEX_ERROR == index_schema->get_index_status()) {
       ret = OB_SUCCESS == ret_code_ ? OB_ERR_ADD_INDEX : ret_code_;
     }
-    #ifdef ERRSIM
-      if (OB_SUCC(ret)) {
-        ret = check_errsim_error();
-      }
-    #endif
     if (OB_FAIL(ret) && !ObIDDLTask::in_ddl_retry_white_list(ret)) {
       const ObDDLTaskStatus old_status = static_cast<ObDDLTaskStatus>(task_status_);
       const ObDDLTaskStatus new_status = ObDDLTaskStatus::FAIL;
@@ -597,7 +561,6 @@ int ObIndexBuildTask::hold_snapshot(
     ret = OB_NOT_INIT;
   } else if (snapshot <= 0) {
     ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(DDL_SIM(task_id_, DDL_TASK_HOLD_SNAPSHOT_FAILED))) {
   } else if (OB_FAIL(snapshot_scn.convert_for_tx(snapshot))) {
   } else {
     ObSEArray<ObTabletID, 2> tablet_ids;
@@ -639,7 +602,6 @@ int ObIndexBuildTask::release_snapshot(const int64_t snapshot)
   int ret = OB_SUCCESS;
   if (OB_UNLIKELY(!is_inited_)) {
     ret = OB_NOT_INIT;
-  } else if (OB_FAIL(DDL_SIM(task_id_, DDL_TASK_RELEASE_SNAPSHOT_FAILED))) {
   } else {
     ObDDLService &ddl_service = local_management_service_->get_ddl_service();
     ObSEArray<ObTabletID, 2> tablet_ids;
@@ -732,7 +694,6 @@ int ObIndexBuildTask::send_local_build_request(
   int64_t new_task_execution_id = task_execution_id;
   if (OB_UNLIKELY(!is_inited_)) {
     ret = OB_NOT_INIT;
-  } else if (OB_FAIL(DDL_SIM(task_id_, DDL_TASK_SEND_LOCAL_BUILD_REQUEST_FAILED))) {
   } else if (OB_ISNULL(local_management_service_)) {
     ret = OB_INVALID_ARGUMENT;
   } else {
@@ -906,12 +867,6 @@ int ObIndexBuildTask::wait_data_complement()
         share::schema::is_fts_doc_word_aux(create_index_arg_.index_type_)) {
       need_verify_checksum = false;
     }
-#ifdef ERRSIM
-    // when the major compaction is delayed, skip verify column checksum
-    if (0 != ::oceanbase::common::errsim_config().errsim_ddl_major_delay_time.load()) {
-      need_verify_checksum = false;
-    }
-#endif
     ObArray<int64_t> ignore_col_ids;
     const ObTableSchema *data_table_schema = nullptr;
     ObMultiVersionSchemaService &schema_service = *GCTX.schema_service_;
@@ -939,13 +894,6 @@ int ObIndexBuildTask::wait_data_complement()
       }
     }
   }
-#ifdef ERRSIM
-  if (OB_SUCC(ret)) {
-    ret = OB_E(EventTable::FTS_INDEX_SUBTASK_FAILED) OB_SUCCESS;
-    if (OB_FAIL(ret)) {
-    }
-  }
-#endif
   if (state_finished || OB_FAIL(ret)) {
     (void)switch_status(ObDDLTaskStatus::VALIDATE_CHECKSUM, true, ret);
     LOG_INFO("wait data complement finished", K(ret), K(*this));
@@ -990,10 +938,6 @@ int ObIndexBuildTask::wait_local_index_data_complement()
     uint64_t src_table_id = object_id_;
     bool dummy_equal = false;
     bool need_verify_checksum = true;
-#ifdef ERRSIM
-    // when the major compaction is delayed, skip verify column checksum
-    need_verify_checksum = 0 == ::oceanbase::common::errsim_config().errsim_ddl_major_delay_time.load();
-#endif
     if (share::schema::is_fts_index_aux(create_index_arg_.index_type_) ||
         share::schema::is_fts_doc_word_aux(create_index_arg_.index_type_)) {
       need_verify_checksum = false;
@@ -1207,7 +1151,6 @@ int ObIndexBuildTask::update_complete_sstable_job_status(
     ret = OB_NOT_INIT;
   } else if (OB_UNLIKELY(snapshot_version <= 0)) {
     ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(DDL_SIM(task_id_, UPDATE_COMPLETE_SSTABLE_FAILED))) {
   } else if (ObDDLTaskStatus::REDEFINITION != task_status_) {
     // by pass, may be network delay
     LOG_INFO("not waiting data complete, may finished", K(task_status_));
@@ -1242,7 +1185,6 @@ int ObIndexBuildTask::enable_index()
     ret = OB_NOT_INIT;
   } else if (ObDDLTaskStatus::TAKE_EFFECT != task_status_) {
     ret = OB_STATE_NOT_MATCH;
-  } else if (OB_FAIL(DDL_SIM(task_id_, DDL_TASK_TAKE_EFFECT_FAILED))) {
   } else if (OB_ISNULL(GCTX.schema_service_)) {
     ret = OB_INVALID_ARGUMENT;
   } else {
@@ -1335,7 +1277,6 @@ int ObIndexBuildTask::update_index_status_in_schema(const ObTableSchema &index_s
     if (FAILEDx(ObDDLUtil::get_ddl_rpc_timeout(index_schema.get_all_part_num(), ddl_rpc_timeout))) {
     } else if (OB_FAIL(ObDDLUtil::get_ddl_rpc_timeout_by_table(*GCTX.schema_service_, index_schema.get_data_table_id(), tmp_timeout))) {
     } else if (OB_FALSE_IT(ddl_rpc_timeout += tmp_timeout)) {
-    } else if (OB_FAIL(DDL_SIM(task_id_, UPDATE_INDEX_STATUS_FAILED))) {
     } else {
       const bool is_parallel = create_index_arg_.is_parallel_;
       if (!is_parallel) {
@@ -1582,7 +1523,6 @@ int ObIndexBuildTask::collect_longops_stat(ObLongopsValue &value)
       break;
   }
   if (OB_FAIL(ret)) {
-  } else if (OB_FAIL(DDL_SIM(task_id_, DDL_TASK_COLLECT_LONGOPS_STAT_FAILED))) {
   } else if (OB_FAIL(copy_longops_stat(value))) {
   }
 

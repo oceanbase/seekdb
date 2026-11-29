@@ -286,11 +286,6 @@ int ObPxSubCoord::setup_op_input(ObExecContext &ctx,
     } else if (need_start_ddl) {
       if (OB_FAIL(start_ddl())) {
       }
-#ifdef ERRSIM
-      if (OB_SUCC(ret)) {
-        ret = OB_E(EventTable::EN_DDL_START_FAIL) OB_SUCCESS;
-      }
-#endif
     }
   } else if (IS_PX_GI(root.get_type())) {
     ObPxSqcMeta &sqc = sqc_arg_.sqc_;

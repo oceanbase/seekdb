@@ -78,9 +78,7 @@ int ObMediumLoop::loop()
     if (OB_SUCC(ret) && tablet_iter_.need_report_scn()) {
       // Scan tablet metadata to publish a conservative report_scn when required.
       tmp_ret = update_report_scn_as_ls_leader(*ls, func);
-#ifndef ERRSIM
       LOG_INFO("try to update report scn", K(tmp_ret)); // low printing frequency
-#endif
     }
   }
   add_event_and_diagnose(func);

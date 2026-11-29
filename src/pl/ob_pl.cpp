@@ -41,9 +41,6 @@ using namespace transaction;
 namespace pl
 {
 
-#ifdef ERRSIM
-ERRSIM_POINT_DEF(OBPLCONTEXT_INIT);
-#endif // ERRSIM
 
 int ObPL::init(
     common::ObMySQLProxy &sql_proxy,
@@ -298,9 +295,6 @@ int ObPLContext::init(ObSQLSessionInfo &session_info,
   if (OB_SUCC(ret) && is_function_or_trigger) {
     last_insert_id_ = session_info.get_local_last_insert_id();
   }
-#ifdef ERRSIM
-  OX (ret = OBPLCONTEXT_INIT);
-#endif // ERRSIM
   // add any code may fail before this line.
   // if it should fail, the side-effect must be cleared by its own, or after this line.
 

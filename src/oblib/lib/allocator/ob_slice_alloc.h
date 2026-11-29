@@ -270,10 +270,6 @@ private:
 
 /******************************************** debug code *********************************************/
 
-#ifdef ENABLE_DEBUG_LOG
-#define OB_ENABLE_SLICE_ALLOC_LEAK_DEBUG
-// #define OB_RECORD_ALL_LBT_IN_THIS_ALLOCATOR
-#endif
 
 #ifdef OB_ENABLE_SLICE_ALLOC_LEAK_DEBUG
 #define OB_SLICE_LBT_BUFF_LENGTH 128

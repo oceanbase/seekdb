@@ -381,19 +381,6 @@ int ObTablet::init_for_physical_restore(
   return ret;
 }
 
-#ifdef ERRSIM
-void record_truncate_flag(
-  const ObTabletID &tablet_id,
-  const bool has_truncate_info)
-{
-  LOG_INFO("[TRUNCATE INFO] record truncate flag", K(tablet_id), K(has_truncate_info));
-  if (has_truncate_info) {
-    SERVER_EVENT_SYNC_ADD("merge_errsim", "record_truncate_flag",
-                        "tablet_id", tablet_id.id(),
-                        "has_truncate_info", has_truncate_info);
-  }
-}
-#endif
 int ObTablet::init_for_merge(
     common::ObArenaAllocator &allocator,
     const ObUpdateTableStoreParam &param,
@@ -484,11 +471,6 @@ int ObTablet::init_for_merge(
     reset();
   }
   ObTabletObjLoadHelper::free(tmp_arena_allocator, old_storage_schema);
-#ifdef ERRSIM
-  if (OB_SUCC(ret) && EN_COMPACTION_RECORD_TRUNCATE_CACHE) {
-    record_truncate_flag(get_tablet_id(), tablet_meta_.has_truncate_info_);
-  }
-#endif
   return ret;
 }
 
@@ -630,12 +612,6 @@ int ObTablet::init_for_sstable_replace(
   }
   ObTabletObjLoadHelper::free(tmp_arena_allocator, old_storage_schema);
 
-#ifdef ERRSIM
-  ObErrsimBackfillPointType point_type(ObErrsimBackfillPointType::TYPE::ERRSIM_REPLACE_SWAP_BEFORE);
-  if (param.errsim_point_info_.is_errsim_point(point_type)) {
-    ret = OB_EAGAIN;
-  }
-#endif
   return ret;
 }
 
@@ -816,21 +792,6 @@ int ObTablet::get_truncate_info_newest_version(int64_t &newest_commit_version, i
   return ret;
 }
 
-#ifdef ERRSIM
-void record_truncate_cache(
-  const ObTabletID &tablet_id,
-  const ObMdsReadInfoCollector &collector,
-  const ObTruncateInfoCache &truncate_info_cache)
-{
-  LOG_INFO("[TRUNCATE INFO] record truncate cache", K(tablet_id), K(truncate_info_cache), K(collector));
-  SERVER_EVENT_SYNC_ADD("merge_errsim", "record_truncate_cache",
-                        "tablet_id", tablet_id.id(),
-                        "exist_new_committed_node", collector.exist_new_committed_node_,
-                        "exist_uncommitted_node", collector.exist_uncommitted_node_,
-                        "cache_valid", truncate_info_cache.is_valid(),
-                        "cache_empty", truncate_info_cache.is_empty());
-}
-#endif
 
 void ObTablet::check_truncate_info_state(
     const common::ObVersionRange &read_version_range,
@@ -925,11 +886,6 @@ int ObTablet::read_truncate_info_array(
       }
     }
   }
-#ifdef ERRSIM
-  if (OB_SUCC(ret) && EN_COMPACTION_RECORD_TRUNCATE_CACHE) {
-    record_truncate_cache(tablet_id, collector, truncate_info_cache_);
-  }
-#endif
   return ret;
 }
 
@@ -2705,12 +2661,6 @@ int ObTablet::auto_get_read_tables(
     iter.table_store_iter_.set_fork_infos(iter.get_fork_infos());
   }
 
-#ifdef ENABLE_DEBUG_LOG
-  if (OB_SUCC(ret) && fork_get_src_tables) {
-    LOG_DEBUG("get read tables during tablet forking", K(tablet_id), K(snapshot_version),
-        "table_cnt", iter.table_store_iter_.table_ptr_array_.count(), K(fork_get_src_tables));
-  }
-#endif
   return ret;
 }
 

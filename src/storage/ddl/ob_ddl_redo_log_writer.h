@@ -121,11 +121,7 @@ private:
     int init(common::ObTimer &timer);
     virtual void runTimerTask() override;
   private:
-#ifdef ERRSIM
-    const static int64_t REFRESH_INTERVAL = 100 * 1000; // 100ms
-#else
     const static int64_t REFRESH_INTERVAL = 1 * 1000 * 1000; // 1s
-#endif
     bool is_inited_;
     DISABLE_COPY_ASSIGN(RefreshSpeedHandleTask);
   };

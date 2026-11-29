@@ -238,7 +238,7 @@ int ObKmeansAlgo::init_first_center(const ObIArray<float *> &input_vectors)
     SHARE_LOG(WARN, "status not match", K(ret), K(status_));
   } else if (OB_FAIL(centers_[0].init(kmeans_ctx_->dim_, kmeans_ctx_->lists_, ivf_build_mem_ctx_))) {
   } else if (OB_FAIL(centers_[1].init(kmeans_ctx_->dim_, kmeans_ctx_->lists_, ivf_build_mem_ctx_))) {
-  }  else {
+  } else {
     const int64_t sample_cnt = input_vectors.count();
     int64_t random = 0;
     random = ObRandom::rand(0, sample_cnt - 1);
@@ -1201,13 +1201,6 @@ int ObIvfPqBuildHelper::build(const common::ObTableID &table_id,
   } else if (OB_FAIL(executor_->build(insert_monitor))) {
   }
 
-#ifdef ERRSIM
-  if (OB_SUCC(ret)) {
-    ret = OB_E(common::EventTable::EN_VEC_INDEX_IVF_PQ_BUILD_ERR) OB_SUCCESS;
-    if (OB_FAIL(ret)) {
-    }
-  }
-#endif 
 
   return ret;
 }

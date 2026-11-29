@@ -412,13 +412,6 @@ int ObTabletDDLKvMgr::release_ddl_kvs(const ObDDLKVType ddl_kv_type, const SCN &
       const int64_t idx = get_idx(head_);
       ObDDLKV *kv = ddl_kv_handles_[idx].get_obj();
       LOG_INFO("try release ddl kv", K(end_scn), KPC(kv));
-#ifdef ERRSIM
-          if (OB_SUCC(ret)) {
-            ret = OB_E(EventTable::EN_DDL_RELEASE_DDL_KV_FAIL) OB_SUCCESS;
-            if (OB_FAIL(ret)) {
-            }
-          }
-#endif
       if (OB_FAIL(ret)) {
       } else if (OB_ISNULL(kv)) {
         ret = OB_ERR_UNEXPECTED;

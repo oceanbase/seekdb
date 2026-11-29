@@ -867,11 +867,7 @@ const int64_t TRANS_ACCESS_STAT_INTERVAL = 60 * 1000 * 1000; // 60s
 const int64_t TRANS_MEM_STAT_INTERVAL = 5 * 1000 * 1000;  // 60s
 
 // in elr transaction, curr_trans_commit_version - prev_trans_commit_version <= 400ms;
-#ifdef ERRSIM
-static const int64_t MAX_ELR_TRANS_INTERVAL = 20 * 1000 * 1000;
-#else
 static const int64_t MAX_ELR_TRANS_INTERVAL = 400 * 1000;
-#endif
 
 // max scheudler context in single server
 static const int64_t MAX_TX_CTX_COUNT = 700 * 1000;
@@ -1040,10 +1036,6 @@ inline bool IS_CORNER_IMPL(const char *func, const int64_t line, const int64_t p
 {
   int ret = common::OB_SUCCESS;
   bool bool_ret = false;
-#ifdef ENABLE_DEBUG_LOG
-  bool_ret = (ObRandom::rand(0, 999999) < ppm);
-  TRANS_LOG(WARN, "IS_CORNER", K(func), K(line));
-#endif
   UNUSED(ret);
   return bool_ret;
 }

@@ -1454,13 +1454,7 @@ int ObSSTable::persist_linked_block_if_need(
     ObObjectsWriteCtx &linked_block_write_ctx)
 {
   int ret = OB_SUCCESS;
-#ifdef ERRSIM
-  const int64_t block_cnt_config_value = ::oceanbase::common::errsim_config().errsim_storage_meta_macro_ids_threshold.load();
-  const int64_t block_cnt_threshold = 0 == block_cnt_config_value ? ObSSTableMacroInfo::BLOCK_CNT_THRESHOLD
-                                             : min(ObSSTableMacroInfo::BLOCK_CNT_THRESHOLD, block_cnt_config_value);
-#else
   const int64_t block_cnt_threshold = ObSSTableMacroInfo::BLOCK_CNT_THRESHOLD;
-#endif
   if (OB_FAIL(!is_loaded())) {
     ret = OB_ERR_UNEXPECTED;
   } else if (!meta_->macro_info_.entry_id_.is_empty_list_entry()) {

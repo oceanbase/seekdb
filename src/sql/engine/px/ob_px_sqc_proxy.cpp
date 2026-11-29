@@ -402,20 +402,6 @@ int ObPxSQCProxy::report(int end_ret) const
     }
   }
 
-#ifdef ERRSIM
-  if (OB_SUCC(ret)) {
-    int64_t query_timeout = 0;
-    session->get_query_timeout(query_timeout);
-    int ecode = EVENT_CALL(EventTable::EN_PX_SQC_NOT_REPORT_TO_QC, query_timeout);
-    if (OB_SUCCESS != ecode && OB_SUCC(ret)) {
-      static bool errsim = false;
-      errsim = !errsim;
-      if (errsim) {
-        return OB_SUCCESS;
-      }
-    }
-  }
-#endif
 
   ObDtlChannel *ch = sqc.get_sqc_channel();
   // overwrite ret

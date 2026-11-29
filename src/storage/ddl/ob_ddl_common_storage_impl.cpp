@@ -24,7 +24,6 @@
 #include "storage/ddl/ob_ddl_independent_dag.h"  // ObDDLIndependentDag complete type
 #include "share/ob_rpc_struct.h"
 #include "share/ob_ddl_checksum.h"
-#include "share/ob_ddl_sim_point.h"
 #include "common/object/ob_object.h"
 #include "share/tablet/ob_tablet_table_operator.h"
 #include "share/storage/ob_tablet_local_checksum_table_storage.h"
@@ -455,7 +454,6 @@ int oceanbase::storage::ObDDLStorageUtil::get_task_ranges(
   } else if (OB_FAIL(ls_service->get_ls(ls))) {
   } else if (OB_ISNULL(tablet_service = ls->get_tablet_svr())) {
     ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(DDL_SIM(task_id, COMPLEMENT_DATA_TASK_SPLIT_RANGE_FAILED))) {
   } else {
     int64_t total_size = 0;
     int64_t expected_task_count = 0;

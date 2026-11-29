@@ -1020,10 +1020,6 @@ int ObMemtable::check_row_locked_on_frozen_stores_(
         } else if (NULL == stores->at(i)) {
           ret = OB_ERR_UNEXPECTED;
           TRANS_LOG(WARN, "ObIStore is null", K(ret), K(i));
-#ifdef ENABLE_DEBUG_LOG
-        } else if (OB_FAIL(memtable_set_injection_error())) {
-          TRANS_LOG(WARN, "memtable injection error", K(ret));
-#endif
         } else if (stores->at(i)->is_data_memtable()) {
           ObMemtable *memtable = static_cast<ObMemtable *>(stores->at(i));
           ObMvccEngine &mvcc_engine = memtable->get_mvcc_engine();
@@ -1252,10 +1248,6 @@ int ObMemtable::check_rows_locked_on_frozen_stores_(
         } else if (NULL == stores->at(i)) {
           ret = OB_ERR_UNEXPECTED;
           TRANS_LOG(WARN, "ObIStore is null", K(ret), K(i));
-#ifdef ENABLE_DEBUG_LOG
-        } else if (OB_FAIL(memtable_set_injection_error())) {
-          TRANS_LOG(WARN, "memtable injection error", K(ret));
-#endif
         } else if (stores->at(i)->is_data_memtable()) {
           ObMemtable *memtable = static_cast<ObMemtable *>(stores->at(i));
           if (OB_FAIL(memtable->check_rows_locked(param,
@@ -1303,9 +1295,6 @@ int ObMemtable::check_rows_locked_on_frozen_stores_(
         TRANS_LOG(WARN, "check rows locked encounter primary key conflict", K(ret),
             K(conflict_idx), K(lock_state), K(row_count), K(rows_info));
         if (OB_ERR_PRIMARY_KEY_DUPLICATE != ret) {
-#ifdef ENABLE_DEBUG_LOG
-          ob_abort();
-#endif
         }
       }
 
@@ -2050,10 +2039,6 @@ int ObMemtable::multi_set_(
   // record the results on the mvcc_row.(the optimization(see the tip2 and tip3
   // above) will be taken effects after the first sucessfully recording)
   if (OB_FAIL(ret)) {
-#ifdef ENABLE_DEBUG_LOG
-  } else if (OB_FAIL(memtable_set_injection_error())) {
-    TRANS_LOG(WARN, "memtable injection error", K(ret));
-#endif
   } else if (rows_info.all_rows_found()) {
     // In order to find all duplicate keys, the OB_ERR_PRIMARY_KEY_DUPLICATE is
     // ignored when insert row into active memtable. If all rows are processed,
@@ -2078,10 +2063,6 @@ int ObMemtable::multi_set_(
   // final commit/abort callbacking. The operation is atomic which means whether
   // all effects are taken or none is taken
   if (OB_FAIL(ret)) {
-#ifdef ENABLE_DEBUG_LOG
-  } else if (OB_FAIL(memtable_set_injection_error())) {
-    TRANS_LOG(WARN, "memtable injection error", K(ret));
-#endif
   } else if (OB_FAIL(mem_ctx->register_row_commit_cb(param,
                                                      tx_node_args,
                                                      mvcc_results,
@@ -2217,10 +2198,6 @@ int ObMemtable::set_(
     if (!is_mvcc_write_related_error_(ret)) {
       TRANS_LOG(WARN, "mvcc write fail", K(mtk), K(ret));
     }
-#ifdef ENABLE_DEBUG_LOG
-  } else if (OB_FAIL(memtable_set_injection_error())) {
-    TRANS_LOG(WARN, "memtable injection error", K(ret));
-#endif
     // Step3: check whether the row is locked on the frozen stores, it will
     // throw concurrency control related conflicts(write-write conflict, TSC and
     // primary key duplication) or sucessfully complete if no conflict happens
@@ -2236,10 +2213,6 @@ int ObMemtable::set_(
     }
     // Step4: register the row commit callback if really inserted for later redo
     // logging and final commit/abort callbacking.
-#ifdef ENABLE_DEBUG_LOG
-  } else if (OB_FAIL(memtable_set_injection_error())) {
-    TRANS_LOG(WARN, "memtable injection error", K(ret));
-#endif
   } else if (OB_FAIL(mem_ctx->register_row_commit_cb(param,
                                                      tx_node_arg,
                                                      mvcc_result,

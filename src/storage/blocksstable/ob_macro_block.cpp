@@ -344,14 +344,6 @@ int ObMacroBlock::get_pre_warm_state(const int micro_block_idx, bool &need_pre_w
 int ObMacroBlock::flush(ObIMacroBlockFlusher &macro_block_flusher, const bool is_close_flush)               
 {
   int ret = OB_SUCCESS;
-#ifdef ERRSIM
-  ret = OB_E(EventTable::EN_BAD_BLOCK_ERROR) OB_SUCCESS;
-  if (OB_CHECKSUM_ERROR == ret) { // obtest will set this code
-    STORAGE_LOG(INFO, "ERRSIM bad block: Insert a bad block.");
-    macro_header_.fixed_header_.magic_ = 0;
-    macro_header_.fixed_header_.data_checksum_ = 0;
-  }
-#endif
   if (OB_FAIL(write_macro_header())) {
   } else if (OB_FAIL(macro_block_flusher.write_disk(*this, is_close_flush))) {
   } else if (NULL != merge_block_info_) {

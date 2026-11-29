@@ -1384,14 +1384,8 @@ void ObBlockManager::InspectBadBlockTask::inspect_bad_block() {
         // do nothing, this MacroBlock has been released. skip this MacroBlock
         // and continue.
       } else if (!block_info.is_free_ && block_info.ref_cnt_ > 0
-#ifdef ERRSIM
-                 && (begin_time - block_info.access_time_) >
-                        static_cast<int64_t>(10_s)) {
-        LOG_INFO("errsim bad block: start check macro block", K(block_info));
-#else
                  && (begin_time - block_info.access_time_) >
                         ACCESS_TIME_INTERVAL) {
-#endif
         ++check_count;
         LOG_INFO("check macro block", K(block_info), "time_interval",
                  begin_time - block_info.access_time_);

@@ -96,13 +96,6 @@ int64_t ObProgressiveMergeMgr::get_result_progressive_merge_step(
     FLOG_INFO("finish cur progressive_merge_round", K(tablet_id), K(result_step), K_(progressive_merge_round),
       K_(progressive_merge_step), K_(progressive_merge_num));
     result_step = progressive_merge_num_; // this result will be used to update pregressive merge step on sstable meta
-#ifdef ERRSIM
-    SERVER_EVENT_SYNC_ADD("merge_errsim", "progressive_merge_finish",
-                          "tablet_id", tablet_id.id(),
-                          "progressive_merge_round", progressive_merge_round_,
-                          "progressive_merge_step", result_step,
-                          "progressive_merge_num", progressive_merge_num_);
-#endif
   }
   return result_step;
 }

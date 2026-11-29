@@ -1048,9 +1048,6 @@ OB_NOINLINE int ObTransService::acquire_local_snapshot_(SCN &snapshot)
     snapshot = SCN::max(snapshot0, snapshot1);
   }
 
-#ifdef ENABLE_DEBUG_LOG
-  TRANS_LOG(TRACE, "acquire local snapshot", K(ret), K(snapshot));
-#endif
   return ret;
 }
 

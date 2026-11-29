@@ -168,7 +168,7 @@ int ObDropVecIndexTask::obtain_snapshot(const share::ObDDLTaskStatus next_task_s
   ObDDLTaskStatus old_status = task_status_;
   if (OB_UNLIKELY(!is_inited_)) {
     ret = OB_NOT_INIT;
-  }  else if (!vec_index_snapshot_data_.is_valid()) {
+  } else if (!vec_index_snapshot_data_.is_valid()) {
     // do not need snapshot and delete lob meta row(when snapshot table is not built)
     state_finished = true;
     if (OB_FAIL(switch_status(ObDDLTaskStatus::DROP_AUX_INDEX_TABLE, true, ret))) {
@@ -201,13 +201,6 @@ int ObDropVecIndexTask::obtain_snapshot(const share::ObDDLTaskStatus next_task_s
     }
   }
   
-#ifdef ERRSIM
-  if (OB_SUCC(ret)) {
-    ret = OB_E(common::EventTable::EN_VEC_INDEX_OBTAIN_SNAPSHOT_ERR) OB_SUCCESS;
-    if (OB_FAIL(ret)) {
-    }
-  }
-#endif
 
   if (state_finished && OB_SUCC(ret)) {
     LOG_INFO("success to obtain_snapshot", K(ret));
@@ -249,13 +242,6 @@ int ObDropVecIndexTask::drop_lob_meta_row(const ObDDLTaskStatus next_task_status
     if (OB_SUCC(ret) && del_lob_meta_row_task_submitted_) {
       ret = delte_lob_meta_job_ret_code_;
     }
-#ifdef ERRSIM
-  if (OB_SUCC(ret)) {
-    ret = OB_E(common::EventTable::EN_VEC_INDEX_DROP_LOB_META_ROW_ERR) OB_SUCCESS;
-    if (OB_FAIL(ret)) {
-    }
-  }
-#endif
     if (OB_FAIL(ret)) {
     } else if (OB_FAIL(finish())) {
     } else if (OB_FAIL(switch_status(next_task_status, true/*enable_flt*/, ret))) {
@@ -279,13 +265,6 @@ int ObDropVecIndexTask::wait_trans_end(ObDDLTaskStatus next_task_status)
   } else {
     state_finished = true;
   }
-#ifdef ERRSIM
-  if (OB_SUCC(ret)) {
-    ret = OB_E(common::EventTable::EN_VEC_INDEX_WAIT_TRANS_END_ERR) OB_SUCCESS;
-    if (OB_FAIL(ret)) {
-    }
-  }
-#endif
   if (state_finished && OB_SUCC(ret)) {
     LOG_INFO("success to wait trans end", K(ret));
   } else if (next_task_status == task_status_) {  // resume old task status and retry
@@ -550,14 +529,6 @@ int ObDropVecIndexTask::drop_aux_index_table(const share::ObDDLTaskStatus &new_s
   } else if (OB_FAIL(update_task_message())) {
   } else if (OB_FAIL(wait_none_share_index_child_task_finish(has_finished))) {
   }
-#ifdef ERRSIM
-  if (OB_SUCC(ret)) {
-    ret = OB_E(common::EventTable::EN_VEC_INDEX_DROP_AUX_TABLE_ERR) OB_SUCCESS;
-    if (OB_FAIL(ret)) {
-      has_finished = false;
-    }
-  }
-#endif
   if (has_finished) {
     // overwrite return code
     if (OB_FAIL(switch_status(new_status, true/*enable_flt*/, ret))) {
@@ -580,14 +551,6 @@ int ObDropVecIndexTask::check_and_wait_finish(const share::ObDDLTaskStatus &new_
     has_finished = true;
   } else if (OB_FAIL(wait_share_index_child_task_finish(has_finished))) {
   }
-#ifdef ERRSIM
-  if (OB_SUCC(ret)) {
-    ret = OB_E(common::EventTable::EN_VEC_INDEX_DROP_SHARE_TABLE_ERR) OB_SUCCESS;
-    if (OB_FAIL(ret)) {
-      has_finished = false;
-    }
-  }
-#endif
   if (has_finished) {
     // overwrite return code
     if (OB_FAIL(switch_status(new_status, true/*enable_flt*/, ret))) {
@@ -798,13 +761,6 @@ int ObDropVecIndexTask::finish()
     ret = OB_NOT_INIT;
   } else if (snapshot_version_ > 0 && OB_FAIL(release_snapshot(snapshot_version_))) {
   } 
-#ifdef ERRSIM
-  if (OB_SUCC(ret)) {
-    ret = OB_E(common::EventTable::EN_VEC_INDEX_HNSW_RELEASE_SNAPSHOT_ERR) OB_SUCCESS;
-    if (OB_FAIL(ret)) {
-    }
-  }
-#endif
   return ret;
 }
 

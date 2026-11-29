@@ -406,9 +406,6 @@ ObTxDesc::ObTxDesc()
     cb_tid_(-1),
     exec_info_reap_ts_(0),
     commit_task_()
-#ifdef ENABLE_DEBUG_LOG
-  , alloc_link_()
-#endif
 {}
 
 /**
@@ -900,9 +897,6 @@ bool ObTxDesc::execute_commit_cb()
         cb = commit_cb_;
         commit_cb_ = NULL;
         if (0 <= cb_tid_) {
-#ifdef ENABLE_DEBUG_LOG
-          ob_abort();
-#endif
           TRANS_LOG(ERROR, "unexpected error happen, cb_tid_ should smaller than 0",
                     KP(this), K(tx_id), KP(cb_tid_));
         }
@@ -1506,11 +1500,7 @@ int ObTxDescMgr::wait()
       ret = OB_TIMEOUT;
       TRANS_LOG(WARN, "txDescMgr.wait timeout", K(ret));
       PrintTxDescFunctor fn(128);
-#ifdef ENABLE_DEBUG_LOG
-      (void)map_.alloc_handle_.for_each(fn);
-#else
       (void)map_.for_each(fn);
-#endif
     }
   }
   TRANS_LOG(INFO, "txDescMgr.wait", K(ret), K(inited_), K(stoped_), K(active_cnt));

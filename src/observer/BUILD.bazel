@@ -1,9 +1,8 @@
-load("//bazel:compile_config.bzl", "MODULE_CXX_COPTS", "sanity_linkopts")
+load("//bazel:compile_config.bzl", "sanity_linkopts")
 load(":observer_link_deps.bzl", "observer_third_party_link_files")
 load("//bazel:ios_framework.bzl", "ios_framework")
 load(
     "//bazel:defs.bzl",
-    "cc_import",
     "final_link",
     "grouped_unity_cc_library",
     "version_source",
@@ -446,23 +445,6 @@ _EXECUTABLE_LINKOPTS = select({
 })
 
 
-_SHARED_LINKOPTS = select({
-    "@platforms//os:macos": [
-        "-Wl,-framework,Security",
-        "-Wl,-framework,CoreFoundation",
-        "-Wl,-framework,SystemConfiguration",
-        "-liconv",
-    ],
-    "//conditions:default": [
-        "-Wl,-z,notext",
-        "-Wl,-z,noexecstack",
-        "-Wl,--no-rosegment",
-        "-Wl,--build-id=sha1",
-        "-Wl,-z,relro",
-        "-Wl,-z,now",
-    ],
-})
-
 final_link(
     name = "_executable_link",
     direct_object_deps = (
@@ -495,59 +477,4 @@ cc_library(
     srcs = ["in_process/seekdb.cpp"],
     hdrs = ["in_process/seekdb.h"],
     deps = ["//rust:in_process_headers"],
-)
-
-cc_library(
-    name = "_unittest_in_process_entry",
-    testonly = True,
-    srcs = ["in_process/in_process_server.cpp"],
-    copts = MODULE_CXX_COPTS + ["-include", "$(location :_ios_build_config)"],
-    additional_compiler_inputs = [":_ios_build_config"],
-    deps = [
-        ":observer_internal_interface",
-        "//src/oblib:oblib_foundation",
-        "//src/oblib:oblib_base",
-        "//src/oblib:oblib_io_primitives",
-        "//src/oblib:oblib_rpc",
-        "//rust:in_process_headers",
-        "//rust:logger_headers",
-    ],
-    tags = ["manual"],
-)
-
-final_link(
-    name = "_liboceanbase_link",
-    testonly = True,
-    whole_group_deps = (
-        _OBSERVER_RETRIEVAL_COMPOSITION_OBJECT_TARGETS +
-        _CORE_LINK_DEPS +
-        select({
-            "@platforms//os:macos": [
-                "//src/query:item_type_names",
-            ],
-            "//conditions:default": [
-                "//src/oblib:malloc_hook_objects",
-                "//src/query:item_type_names",
-            ],
-        })
-    ) + select({
-        # The shared test runtime retains the Rust in-process bridge, including
-        # its reference to run_server. Supply the real implementation on Linux.
-        "@platforms//os:linux": [":_unittest_in_process_entry", ":in_process_api"],
-        "//conditions:default": [],
-    }),
-    ordered_link_files = _ORDERED_LINK_FILES,
-    extra_inputs = _EXTRA_LINK_INPUTS,
-    linkopts = _SYSTEM_LINKOPTS + _SHARED_LINKOPTS + sanity_linkopts(),
-    out = "liboceanbase.so",
-    shared = True,
-    tags = ["manual"],
-)
-
-cc_import(
-    name = "liboceanbase",
-    shared_library = ":_liboceanbase_link",
-    tags = ["manual"],
-    testonly = True,
-    visibility = ["//unittest:__subpackages__"],
 )

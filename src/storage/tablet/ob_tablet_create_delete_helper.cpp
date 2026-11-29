@@ -60,9 +60,6 @@ int ObTabletCreateDeleteHelper::get_tablet(
     ObTabletHandle &handle,
     const int64_t timeout_us)
 {
-#ifdef ENABLE_DEBUG_LOG
-  ObTimeGuard tg("ObTabletCreateDeleteHelper::get_tablet", 10000);
-#endif
   int ret = OB_SUCCESS;
   static const int64_t SLEEP_TIME_US = 10;
   ObStorageMetaMemMgr *t3m = ::oceanbase::share::server_service<::oceanbase::storage::ObStorageMetaMemMgr>();

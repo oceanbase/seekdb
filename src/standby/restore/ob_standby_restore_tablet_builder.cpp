@@ -796,15 +796,6 @@ int ObStandbyRestoreTabletBuilderUtil::inner_update_tablet_table_store_with_majo
           "old_schema_version", tablet_storage_schema->get_schema_version(),
           "new_schema_version", major_sstables_param.storage_schema_.get_schema_version());
     }
-#ifdef ERRSIM
-    SERVER_EVENT_ADD("standby_restore", "update_major_tablet_table_store",
-        "tablet_id", tablet_id.id(),
-        "old_multi_version_start", tablet->get_multi_version_start(),
-        "new_multi_version_start", update_multi_version_start,
-        "old_snapshot_version", tablet->get_snapshot_version(),
-        "new_snapshot_version", table->get_key().get_snapshot_version(),
-        "has_truncate_info", major_sstables_param.has_truncate_info_);
-#endif
 
 
     if (FAILEDx(ls->update_tablet_table_store(tablet_id, param, tablet_handle))) {

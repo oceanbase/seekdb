@@ -19,7 +19,6 @@
 #include "ob_ddl_error_message_table_operator.h"
 #include "share/ob_dml_sql_splicer.h"
 #include "share/inner_table/ob_inner_table_schema_constants.h"
-#include "share/ob_ddl_sim_point.h"
 #include "share/ob_share_util.h"
 
 using namespace oceanbase::share;
@@ -122,8 +121,6 @@ int ObDDLErrorMessageTableOperator::load_ddl_user_error(const int64_t task_id,
         "SELECT ret_code, ddl_type, affected_rows, user_message, dba_message from %s WHERE "
         "task_id = %" PRId64 " AND object_id = %" PRIu64, OB_ALL_DDL_ERROR_MESSAGE_TNAME,
         task_id, ObSchemaUtils::get_extract_schema_id(table_id)))) {
-    } else if (OB_FAIL(DDL_SIM(task_id, DDL_ERR_MESSAGE_OPERATOR_LOAD_FAILED))) {
-    } else if (OB_FAIL(DDL_SIM(task_id, DDL_ERR_MESSAGE_OPERATOR_SLOW))) {
     } else if (OB_FAIL(sql_proxy.read(res, sql.ptr()))) {
     } else if (OB_ISNULL(result = res.get_result())) {
       ret = OB_ITER_END;
@@ -185,8 +182,6 @@ int ObDDLErrorMessageTableOperator::get_ddl_error_message(const int64_t task_id,
       }
     }
     if (OB_FAIL(ret)) {
-    } else if (OB_FAIL(DDL_SIM(task_id, DDL_ERR_MESSAGE_OPERATOR_LOAD_FAILED))) {
-    } else if (OB_FAIL(DDL_SIM(task_id, DDL_ERR_MESSAGE_OPERATOR_SLOW))) {
     } else if (OB_FAIL(sql_proxy.read(res, sql.ptr()))) {
     } else if (OB_ISNULL(result = res.get_result())) {
       ret = OB_ERR_UNEXPECTED;
@@ -306,7 +301,6 @@ int ObDDLErrorMessageTableOperator::report_ddl_error_message(const ObBuildDDLErr
   if (OB_UNLIKELY(task_id <= 0 || OB_INVALID_ID == table_id 
     || OB_INVALID_VERSION == schema_version || object_id < -1 || !addr.is_valid())) {
     ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(DDL_SIM(task_id, DDL_ERR_MESSAGE_OPERATOR_REPORT_FAILED))) {
   } else if (OB_FAIL(get_ddl_error_message(task_id, object_id /*target_object_id*/, addr, false /* is_ddl_retry_task */, sql_proxy, 
     report_error_message, unused_user_msg_len))) {
     if (OB_ENTRY_NOT_EXIST == ret) {
@@ -350,7 +344,6 @@ int ObDDLErrorMessageTableOperator::report_ddl_error_message(const ObBuildDDLErr
       }
       if (OB_SUCC(ret)) {
         if (OB_FAIL(dml_splicer.splice_insert_update_sql(OB_ALL_DDL_ERROR_MESSAGE_TNAME, update_sql))) {
-        } else if (OB_FAIL(DDL_SIM(task_id, DDL_ERR_MESSAGE_OPERATOR_SLOW))) {
         } else if (OB_FAIL(sql_proxy.write(update_sql.ptr(), affected_rows))) {
         } else if (affected_rows > 2) {
           ret = OB_ERR_UNEXPECTED;

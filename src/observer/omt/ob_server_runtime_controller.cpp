@@ -54,7 +54,6 @@
 #include "storage/tablelock/ob_table_lock_service.h"
 #include "storage/compaction/ob_sstable_merge_info_mgr.h" // ObSSTableMergeInfoMgr
 #include "storage/scheduler/ob_dag_warning_history_mgr.h"
-#include "share/ob_ddl_sim_point.h"
 #include "rootserver/freeze/ob_major_freeze_service.h"
 #include "observer/omt/ob_srs_service.h"
 #include "rootserver/ddl_task/ob_ddl_scheduler.h" // ObDDLScheduler
@@ -309,9 +308,6 @@ int ObServerRuntimeController::activate_runtime(const ObServerRuntimeConfig &run
   return ret;
 }
 
-#ifdef ENABLE_DEBUG_LOG
-ERRSIM_POINT_DEF(ERRSIM_CREATE_RUNTIME_FAILURE)
-#endif
 
 int ObServerRuntimeController::create_runtime(const ObServerRuntimeMeta &meta)
 {
@@ -361,9 +357,6 @@ int ObServerRuntimeController::create_runtime(const ObServerRuntimeMeta &meta)
   if (OB_TMP_FAIL(update_server_config())) {
   }
 
-#ifdef ENABLE_DEBUG_LOG
-  ret = ERRSIM_CREATE_RUNTIME_FAILURE ? ERRSIM_CREATE_RUNTIME_FAILURE : ret;
-#endif
 
   if (OB_FAIL(ret)) {
     do {

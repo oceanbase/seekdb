@@ -24,7 +24,6 @@
 #include "sql/engine/cmd/ob_ddl_executor_util.h"
 #include "rootserver/ob_local_management_service.h"
 #include "query/vector/ob_vector_index_util.h"
-#include "share/ob_ddl_sim_point.h"
 
 using namespace oceanbase::share;
 

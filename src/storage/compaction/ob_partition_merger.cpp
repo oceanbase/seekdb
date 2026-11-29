@@ -313,17 +313,6 @@ int ObPartitionMerger::process(
 {
   int ret = OB_SUCCESS;
 
-#ifdef ERRSIM
-  int64_t macro_block_builder_errsim_flag = ::oceanbase::common::errsim_config().macro_block_builder_errsim_flag.load();
-  if (2 == macro_block_builder_errsim_flag) {
-    if (macro_writer_->get_macro_block_write_ctx().get_macro_block_count() -
-        macro_writer_->get_merge_block_info().multiplexed_macro_block_count_ >= 1) {
-      ret = OB_ERR_SYS;
-      STORAGE_LOG(ERROR, "fake macro_block_builder_errsim_flag", K(ret),
-                  K(macro_block_builder_errsim_flag));
-    }
-  }
-#endif
 
   if (OB_FAIL(ret)) {
     // do nothing
@@ -356,16 +345,6 @@ int ObPartitionMerger::process(
 {
   int ret = OB_SUCCESS;
   ObICompactionFilter::ObFilterRet filter_ret = ObICompactionFilter::FILTER_RET_MAX;
-#ifdef ERRSIM
-  int64_t macro_block_builder_errsim_flag = ::oceanbase::common::errsim_config().macro_block_builder_errsim_flag.load();
-  if (1 == macro_block_builder_errsim_flag) {
-    if (macro_writer_->get_macro_block_write_ctx().get_macro_block_count() > 1) {
-      ret = OB_ERR_SYS;
-      STORAGE_LOG(ERROR, "fake macro_block_builder_errsim_flag", K(ret),
-                  K(macro_block_builder_errsim_flag));
-    }
-  }
-#endif
 
   if (OB_FAIL(ret)) {
     // fake errsim
@@ -478,20 +457,6 @@ int ObPartitionMajorMerger::inner_init()
   return ret;
 }
 
-#ifdef ERRSIM
-void write_wrong_row(const ObTabletID &tablet_id, const ObDatumRow &row)
-{
-  int ret = OB_SUCCESS;
-  ret = OB_E(EventTable::EN_MAKE_DATA_CKM_ERROR_BY_WRITE_WRONG_ROW) ret;
-  if (OB_FAIL(ret)
-      && tablet_id.id() > ObTabletID::MIN_USER_TABLET_ID
-      && OB_CHECKSUM_ERROR == ret) {
-    ObDatumRow &tmp_row = const_cast<ObDatumRow &>(row);
-    tmp_row.storage_datums_[tmp_row.get_column_count() - 1].set_int(999);
-    LOG_ERROR("ERRSIM EN_MAKE_DATA_CKM_ERROR_BY_WRITE_WRONG_ROW", K(ret), K(tablet_id), K(row));
-  }
-}
-#endif
 
 int ObPartitionMajorMerger::inner_process(
     const ObDatumRow &row,
@@ -502,11 +467,6 @@ int ObPartitionMajorMerger::inner_process(
   if (is_delete) {
       // drop del row
   } else {
-#ifdef ERRSIM
-    if (data_store_desc_.get_row_column_count() > data_store_desc_.get_rowkey_column_count()) {
-      write_wrong_row(data_store_desc_.get_tablet_id(), row);
-    }
-#endif
     const blocksstable::ObMacroBlockDesc *macro_desc;
     if (OB_FAIL(get_base_iter_curr_macro_block(macro_desc))) {
     } else if (OB_FAIL(macro_writer_->append_row(row, macro_desc))) {

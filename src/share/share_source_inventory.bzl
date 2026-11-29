@@ -91,7 +91,6 @@ SHARE_UNITY_GROUPS = [
             "src/share/ob_column_checksum_error_operator.cpp",
             "src/share/ob_core_table_proxy.cpp",
             "src/share/ob_ddl_checksum.cpp",
-            "src/share/ob_ddl_sim_point.cpp",
             "src/share/ob_fork_table_info.cpp",
             "src/share/ob_scheduled_job_utils.cpp",
             "src/share/ob_ddl_common.cpp",

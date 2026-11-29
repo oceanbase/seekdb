@@ -216,16 +216,6 @@ int ObPartitionMergePolicy::get_result_by_snapshot(
 bool ObPartitionMergePolicy::is_sstable_count_not_safe(const int64_t minor_table_cnt)
 {
   bool bret = minor_table_cnt + 1/*major*/ >= MAX_SSTABLE_CNT_IN_STORAGE;
-#ifdef ERRSIM
-  if (!bret) {
-    int ret = OB_SUCCESS;
-    ret = OB_E(EventTable::EN_COMPACTION_DIAGNOSE_TABLE_STORE_UNSAFE_FAILED) ret;
-    if (OB_FAIL(ret)) {
-      bret = true;
-      LOG_INFO("ERRSIM EN_COMPACTION_DIAGNOSE_TABLE_STORE_UNSAFE_FAILED with errsim", K(ret), K(bret), K(minor_table_cnt));
-    }
-  }
-#endif
   return bret;
 }
 
@@ -576,17 +566,7 @@ int ObPartitionMergePolicy::find_minor_merge_tables(
     }
   }
 
-#ifdef ERRSIM
-  if (OB_SUCC(ret)) {
-    ret = OB_E(EventTable::EN_CAN_NOT_SCHEDULE_MINOR) OB_SUCCESS;
-    if (OB_FAIL(ret)) {
-      STORAGE_LOG(INFO, "ERRSIM EN_CAN_NOT_SCHEDULE_MINOR", K(ret));
-    }
-  }
-  const int64_t diagnose_table_cnt = 2;
-#else
   const int64_t diagnose_table_cnt = DIAGNOSE_TABLE_CNT_IN_STORAGE;
-#endif
   if (OB_SUCC(ret)) {
     DEL_SUSPECT_INFO(MINOR_MERGE,
                     tablet.get_tablet_meta().tablet_id_,
@@ -1244,29 +1224,15 @@ bool ObAdaptiveMergePolicy::is_recycle_truncate_info_merge_reason(const Adaptive
   return AdaptiveMergeReason::RECYCLE_TRUNCATE_INFO == reason;
 }
 
-#ifdef ERRSIM
-  #define SHOULD_SCHEDULE_MERGE(tracepoint)            \
-    int ret = OB_E(EventTable::tracepoint) OB_SUCCESS; \
-    if (OB_FAIL(ret)) {                                \
-      bret = true;                                     \
-      LOG_INFO("ERRSIM should merge:" #tracepoint);    \
-    }
-#endif
 
 bool ObAdaptiveMergePolicy::is_schedule_medium(const share::schema::ObTableModeFlag &mode)
 {
   bool bret = take_advanced_policy(mode) || take_normal_policy(mode);
-#ifdef ERRSIM
-  SHOULD_SCHEDULE_MERGE(EN_COMPACTION_SCHEDULE_MEDIUM_MERGE_AFTER_MINI);
-#endif
   return bret;
 }
 bool ObAdaptiveMergePolicy::is_schedule_meta(const share::schema::ObTableModeFlag &mode)
 {
   bool bret = take_advanced_policy(mode) || take_extrem_policy(mode);
-#ifdef ERRSIM
-  SHOULD_SCHEDULE_MERGE(EN_COMPACTION_SCHEDULE_META_MERGE);
-#endif
   return bret;
 }
 
@@ -1397,22 +1363,6 @@ int ObAdaptiveMergePolicy::find_adaptive_merge_tables(
     bool scanty_inc_row_cnt = inc_row_cnt < TRANS_STATE_DETERM_ROW_CNT_THRESHOLD
                                  || inc_row_cnt < INC_ROW_COUNT_PERCENTAGE_THRESHOLD * base_inc_row_cnt;
 
-#ifdef ERRSIM
-  #define META_POLICY_ERRSIM(tracepoint)                      \
-    do {                                                      \
-      if (OB_SUCC(ret)) {                                     \
-        ret = OB_E((EventTable::tracepoint)) OB_SUCCESS;      \
-        if (OB_FAIL(ret)) {                                   \
-          ret = OB_SUCCESS;                                   \
-          STORAGE_LOG(INFO, "ERRSIM " #tracepoint);           \
-          scanty_tx_determ_table = false;                     \
-          scanty_inc_row_cnt = false;                         \
-        }                                                     \
-      }                                                       \
-    } while(0);
-  META_POLICY_ERRSIM(EN_COMPACTION_SCHEDULE_META_MERGE);
-  #undef META_POLICY_ERRSIM
-#endif
 
     if (OB_FAIL(ret)) {
     } else if (scanty_tx_determ_table || scanty_inc_row_cnt) {
@@ -1444,18 +1394,6 @@ int ObAdaptiveMergePolicy::find_adaptive_merge_tables(
       }
     }
 
-#ifdef ERRSIM
-  if (OB_NO_NEED_MERGE == ret) {
-    if (tablet.get_tablet_meta().tablet_id_.id() > ObTabletID::MIN_USER_TABLET_ID) {
-      ret = OB_E(EventTable::EN_SCHEDULE_MEDIUM_COMPACTION) ret;
-      LOG_INFO("errsim", K(ret), "tablet_id", tablet.get_tablet_meta().tablet_id_);
-      if (OB_FAIL(ret)) {
-        FLOG_INFO("set schedule medium with errsim", "tablet_id", tablet.get_tablet_meta().tablet_id_);
-        ret = OB_SUCCESS;
-      }
-    }
-  }
-#endif
 
   } // else
   return ret;
@@ -1522,16 +1460,6 @@ int ObAdaptiveMergePolicy::get_adaptive_merge_reason(
     least_medium_snapshot = truncate_newest_commit_version;
     LOG_INFO("[TRUNCATE INFO]success to get adaptive merge reason", KR(tmp_ret), K(tablet_id), K(reason), K(least_medium_snapshot));
   }
-#ifdef ERRSIM
-  if (OB_SUCC(ret) && AdaptiveMergeReason::NONE == reason) {
-    ret = OB_E(EventTable::EN_COMPACTION_SCHEDULE_MEDIUM_MERGE_AFTER_MINI) OB_SUCCESS;
-    if (OB_FAIL(ret)) {
-      ret = OB_SUCCESS;
-      reason = AdaptiveMergeReason::TOMBSTONE_SCENE;
-      LOG_INFO("EN_COMPACTION_SCHEDULE_MEDIUM_MERGE_AFTER_MINI, set adaptive reason", K(reason));
-    }
-  }
-#endif
 
   if (REACH_THREAD_TIME_INTERVAL(10 * 1000 * 1000 /*10s*/)) {
     LOG_INFO("Check tablet adaptive merge reason", K(ret), K(tablet_id),  K(reason), K(tablet_analyzer));

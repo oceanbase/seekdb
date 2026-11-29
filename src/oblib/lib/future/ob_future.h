@@ -110,9 +110,6 @@ namespace future
 
 struct DefaultFutureAllocator : public ObIAllocator {
   void *alloc(const int64_t size) override {
-#ifdef UNITTEST_DEBUG
-    total_alive_num++;
-#endif
     return ob_malloc(size, "ObFuture");
   }
   void* alloc(const int64_t size, const ObMemAttr &attr) override {
@@ -120,14 +117,8 @@ struct DefaultFutureAllocator : public ObIAllocator {
     return alloc(size);
   }
   void free(void *ptr) override {
-#ifdef UNITTEST_DEBUG
-    total_alive_num--;
-#endif
     ob_free(ptr);
   }
-#ifdef UNITTEST_DEBUG
-  int total_alive_num = 0;
-#endif
   static DefaultFutureAllocator &get_default_allocator() {
     static DefaultFutureAllocator default_allocator;
     return default_allocator;

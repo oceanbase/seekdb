@@ -186,12 +186,6 @@ int ObTransService::reuse_tx(ObTxDesc &tx)
       } else if (spin_cnt > 100) {
         usleep(200);     // 200us
       }
-#ifdef ENABLE_DEBUG_LOG
-      if (spin_cnt > 2300) {
-        // at least wait 600s
-        ob_abort();
-      }
-#endif
     }
     // it is safe to operate tx without lock when not shared
     ret = reinit_tx_(tx, tx.sess_id_);

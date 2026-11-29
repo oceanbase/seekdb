@@ -2877,25 +2877,6 @@ int ObMetaIndexBlockBuilder::close(
   ObMicroBlockDesc micro_block_desc;
   int64_t single_root_tree_block_size_limit = ROOT_BLOCK_SIZE_LIMIT;
   bool allow_meta_in_tail = true;
-#ifdef ERRSIM
-  int tp_ret = EN_SSTABLE_SINGLE_ROOT_TREE;
-  if (OB_SIZE_OVERFLOW == tp_ret) {
-    single_root_tree_block_size_limit = 64;
-    FLOG_INFO("ERRSIM EN_SSTABLE_SINGLE_ROOT_TREE", K(tp_ret), K(single_root_tree_block_size_limit));
-  } else if (OB_BUF_NOT_ENOUGH == tp_ret) {
-    single_root_tree_block_size_limit = ROOT_BLOCK_SIZE_LIMIT * 10; // 160K
-    FLOG_INFO("ERRSIM EN_SSTABLE_SINGLE_ROOT_TREE", K(tp_ret), K(single_root_tree_block_size_limit));
-  }
-
-  if (OB_SUCCESS != EN_SSTABLE_META_IN_TAIL) {
-    allow_meta_in_tail = false;
-    FLOG_INFO("EN_SSTABLE_META_IN_TAIL succeed", K(allow_meta_in_tail));
-  }
-
-  FLOG_INFO("errsim meta tree builder",
-            K(ret), K(EN_SSTABLE_SINGLE_ROOT_TREE), K(EN_SSTABLE_META_IN_TAIL),
-            K(single_root_tree_block_size_limit), K(allow_meta_in_tail));
-#endif
 
   if (OB_FAIL(ret)) {
   } else if (OB_UNLIKELY(!is_inited_)) {

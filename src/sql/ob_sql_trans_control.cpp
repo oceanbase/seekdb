@@ -534,9 +534,6 @@ int ObSqlTransControl::start_stmt(ObExecContext &exec_ctx)
   if (OB_SUCC(ret)) {
     ObAuditRecordData &audit_record = session->get_raw_audit_record();
     ObTxReadSnapshot &snapshot = das_ctx.get_snapshot();
-#ifdef ENABLE_DEBUG_LOG
-    (void)snapshot.format_source_for_display(audit_record.snapshot_source_, sizeof(audit_record.snapshot_source_));
-#endif
     audit_record.snapshot_ = {
       .version_ = snapshot.core_.version_,
       .tx_id_ = snapshot.core_.tx_id_.get_id(),

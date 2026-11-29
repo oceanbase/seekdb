@@ -153,13 +153,6 @@ protected:
   static constexpr double SCHEDULE_RANGE_INC_ROW_COUNT_PERCENRAGE_THRESHOLD = 0.2;
   static const int64_t SCHEDULE_RANGE_ROW_COUNT_THRESHOLD = 1000 * 1000LL; // 100w
   static const int64_t RECYCLE_TRUNCATE_INFO_INTERVAL = 2LL * 60 * 1000 * 1000 * 1000;
-#ifdef ERRSIM
-  int errsim_choose_medium_snapshot(
-    const int64_t max_sync_medium_scn,
-    int64_t &schema_version,
-    ObMediumCompactionInfo &medium_info,
-    ObGetMergeTablesResult &result);
-#endif
 private:
   ObArenaAllocator allocator_;
   ObLS &ls_;

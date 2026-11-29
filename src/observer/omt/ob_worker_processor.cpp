@@ -44,17 +44,11 @@ void ObWorkerProcessor::th_destroy()
   translator_.th_destroy();
 }
 
-#ifdef ERRSIM
-ERRSIM_POINT_DEF(EN_WORKER_PROCESS_REQUEST)
-#endif
 
 OB_NOINLINE int ObWorkerProcessor::process_err_test()
 {
   int ret = OB_SUCCESS;
 
-#ifdef ERRSIM
-  ret = EN_WORKER_PROCESS_REQUEST;
-#endif
 
   if(OB_FAIL(ret))
   {
