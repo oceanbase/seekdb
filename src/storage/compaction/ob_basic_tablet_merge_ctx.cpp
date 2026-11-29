@@ -612,14 +612,6 @@ bool ObBasicTabletMergeCtx::need_swap_tablet(
     bret = (row_count >= LARGE_VOLUME_DATA_ROW_COUNT_THREASHOLD
         || macro_count >= LARGE_VOLUME_DATA_MACRO_COUNT_THREASHOLD);
   }
-#ifdef ERRSIM
-  int ret = OB_E(EventTable::EN_SWAP_TABLET_IN_COMPACTION) OB_SUCCESS;
-  if (OB_FAIL(ret)) {
-    ret = OB_SUCCESS;
-    STORAGE_LOG(INFO, "ERRSIM EN_SWAP_TABLET_IN_COMPACTION");
-    bret = true;
-  }
-#endif
   return bret;
 }
 
@@ -901,12 +893,6 @@ int ObBasicTabletMergeCtx::build_update_table_store_param(
   } else {
     param.snapshot_version_ = static_param_.version_range_.snapshot_version_;
     param.multi_version_start_ = get_tablet_id().is_ls_inner_tablet() ? 1 : static_param_.version_range_.multi_version_start_;
-#ifdef ERRSIM
-    if (EN_COMPACTION_REFRESH_MULTI_VERSION_START && is_major_merge_type(merge_type)) {
-      param.multi_version_start_ = static_param_.version_range_.snapshot_version_;
-      FLOG_INFO("ERRSIM EN_COMPACTION_REFRESH_MULTI_VERSION_START", KR(ret), K(param.multi_version_start_));
-    }
-#endif
   }
 
   param.storage_schema_ = static_param_.schema_;
@@ -1161,9 +1147,6 @@ int ObBasicTabletMergeCtx::cal_major_merge_param(
     if (OB_FAIL(ObMediumCompactionScheduleFunc::check_if_schema_changed(*get_tablet(), *get_schema(), is_schema_changed))) {
     } else if (is_schema_changed && !static_param_.is_schema_changed_) {
       ret = OB_ERR_UNEXPECTED;
-#ifdef ERRSIM
-      SERVER_EVENT_SYNC_ADD("merge_errsim", "found_schema_changed", "tablet_id", get_tablet_id());
-#endif
     }
   }
   return ret;

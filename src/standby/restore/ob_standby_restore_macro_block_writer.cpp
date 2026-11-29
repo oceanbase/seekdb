@@ -104,14 +104,6 @@ int ObStandbyRestoreMacroBlockWriter::check_macro_block_(
     }
   }
 
-#ifdef ERRSIM
-  if (OB_SUCC(ret)) {
-    ret = OB_E(EventTable::EN_RESTORE_MACRO_CRC_ERROR) OB_SUCCESS;
-    if (OB_FAIL(ret)) {
-      LOG_INFO("ERRSIM check_macro_block", K(ret));
-    }
-  }
-#endif
   return ret;
 }
 

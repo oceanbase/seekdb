@@ -20,7 +20,6 @@
 #include <inttypes.h>
 #include "share/rc/ob_server_runtime.h"
 #include "share/ob_local_ddl_serial_call.h"
-#include "share/ob_ddl_sim_point.h"
 #include "share/ob_ddl_error_message_table_operator.h"
 #include "rootserver/ddl_task/ob_sys_ddl_util.h" // for ObSysDDLSchedulerUtil
 #include "rootserver/ob_ddl_service_launcher.h" // for ObDDLServiceLauncher
@@ -353,11 +352,6 @@ int ObVecIndexBuildTask::check_health()
     } else if (ObIndexStatus::INDEX_STATUS_INDEX_ERROR == index_schema->get_index_status()) {
       ret = OB_SUCCESS == ret_code_ ? OB_ERR_ADD_INDEX : ret_code_;
     }
-    #ifdef ERRSIM
-      if (OB_SUCC(ret)) {
-        ret = check_errsim_error();
-      }
-    #endif
     if (OB_FAIL(ret) && !ObIDDLTask::in_ddl_retry_white_list(ret)
       && static_cast<ObDDLTaskStatus>(task_status_) != ObDDLTaskStatus::FAIL) {
       const ObDDLTaskStatus old_status = static_cast<ObDDLTaskStatus>(task_status_);
@@ -520,13 +514,6 @@ int ObVecIndexBuildTask::prepare()
     state_finished = true;
   }
   DEBUG_SYNC(BUILD_VECTOR_INDEX_PREPARE_STATUS);
-  #ifdef ERRSIM
-  if (OB_SUCC(ret)) {
-    ret = OB_E(common::EventTable::EN_POST_VEC_INDEX_PREPARE_ERR) OB_SUCCESS;
-    if (OB_FAIL(ret)) {
-    }
-  }
-  #endif
   if (state_finished && OB_SUCC(ret)) {
     ObDDLTaskStatus next_status;
     if (OB_FAIL(get_next_status(next_status))) {
@@ -589,13 +576,6 @@ int ObVecIndexBuildTask::prepare_rowkey_vid_table()
     state_finished = true;
   }
   DEBUG_SYNC(BUILD_VECTOR_INDEX_PREPARE_ROWKEY_VID);
-  #ifdef ERRSIM
-  if (OB_SUCC(ret)) {
-    ret = OB_E(common::EventTable::EN_POST_VEC_INDEX_PREPARE_ROWKEY_VID_TBL_ERR) OB_SUCCESS;
-    if (OB_FAIL(ret)) {
-    }
-  }
-  #endif
   if (state_finished && OB_SUCC(ret)) {
     ObDDLTaskStatus next_status;
     if (OB_FAIL(get_next_status(next_status))) {
@@ -638,13 +618,6 @@ int ObVecIndexBuildTask::prepare_aux_index_tables()
     state_finished = true;
   }
   DEBUG_SYNC(BUILD_VECTOR_INDEX_PREPARE_AUX_INDEX);
-  #ifdef ERRSIM
-  if (OB_SUCC(ret)) {
-    ret = OB_E(common::EventTable::EN_POST_VEC_INDEX_PREPARE_DELTA_OR_INDEX_ID_TBL_ERR) OB_SUCCESS;
-    if (OB_FAIL(ret)) {
-    }
-  }
-  #endif
   if (state_finished && OB_SUCC(ret)) {
     ObDDLTaskStatus next_status;
     if (OB_FAIL(get_next_status(next_status))) {
@@ -726,13 +699,6 @@ int ObVecIndexBuildTask::prepare_vid_rowkey_table()
     state_finished = true;
   }
   DEBUG_SYNC(BUILD_VECTOR_INDEX_PREPARE_VID_ROWKEY);
-  #ifdef ERRSIM
-  if (OB_SUCC(ret)) {
-    ret = OB_E(common::EventTable::EN_POST_VEC_INDEX_PREPARE_VID_ROWKEY_OR_SNAP_TBL_ERR) OB_SUCCESS;
-    if (OB_FAIL(ret)) {
-    }
-  }
-  #endif
   if (state_finished && OB_SUCC(ret)) {
     ObDDLTaskStatus next_status;
     if (OB_FAIL(get_next_status(next_status))) {
@@ -908,13 +874,6 @@ int ObVecIndexBuildTask::wait_aux_table_complement()
       state_finished = true;
     }
   }
-  #ifdef ERRSIM
-  if (OB_SUCC(ret)) {
-    ret = OB_E(common::EventTable::EN_POST_VEC_INDEX_WAIT_AUX_TBL_COMPLEMENT_ERR) OB_SUCCESS;
-    if (OB_FAIL(ret)) {
-    }
-  }
-  #endif
   if (state_finished || OB_FAIL(ret)) {
     ObDDLTaskStatus next_status;
     if (child_task_failed || OB_FAIL(ret)) {
@@ -1467,7 +1426,6 @@ int ObVecIndexBuildTask::collect_longops_stat(ObLongopsValue &value)
       break;
   }
   if (OB_FAIL(ret)) {
-  } else if (OB_FAIL(DDL_SIM(task_id_, DDL_TASK_COLLECT_LONGOPS_STAT_FAILED))) {
   } else if (OB_FAIL(copy_longops_stat(value))) {
   }
 
@@ -1618,7 +1576,6 @@ int ObVecIndexBuildTask::submit_drop_vec_index_task()
     drop_index_arg.is_vec_inner_drop_ = true;  // if want to drop only one index, is_vec_inner_drop_ should be false, else should be true.
     drop_index_arg.is_hidden_         = is_offline_rebuild_;
     if (OB_FAIL(ObDDLUtil::get_ddl_rpc_timeout(data_table_schema->get_all_part_num() + data_table_schema->get_all_part_num(), ddl_rpc_timeout))) {
-    } else if (OB_FAIL(DDL_SIM(task_id_, DROP_INDEX_RPC_FAILED))) {
     } else if (OB_FAIL(share::local_ddl_serial_call([&]{ return ::oceanbase::share::server_service<::oceanbase::rootserver::ObLocalManagementService>()->drop_index_on_failed(drop_index_arg, drop_index_res); }))) {
     } else {
       drop_index_task_submitted_ = true;
@@ -1687,14 +1644,6 @@ int ObVecIndexBuildTask::validate_checksum()
       state_finished = true;
     }
   }
-  #ifdef ERRSIM
-  if (OB_SUCC(ret)) {
-    ret = OB_E(common::EventTable::EN_POST_VEC_INDEX_CHECKSUM_ERR) OB_SUCCESS;
-    if (OB_FAIL(ret)) {
-      LOG_ERROR("[ERRSIM] build vec index fail to checksum", K(ret));
-    }
-  }
-  #endif
   if (state_finished && OB_SUCC(ret)) {
     ObDDLTaskStatus next_status;
     if (OB_FAIL(get_next_status(next_status))) {

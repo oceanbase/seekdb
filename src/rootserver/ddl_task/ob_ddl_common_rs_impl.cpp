@@ -26,7 +26,6 @@
 #include "storage/ob_storage_rpc_arg.h"
 #include "share/ob_rpc_struct.h"
 #include "share/ob_ddl_checksum.h"
-#include "share/ob_ddl_sim_point.h"
 #include "common/object/ob_object.h"
 #include "common/mysqlclient/ob_isql_connection.h"
 #include "share/tablet/ob_tablet_table_operator.h"
@@ -82,7 +81,6 @@ int ObDDLTaskUtil::hold_snapshot(
     ObMultiVersionSchemaService &schema_service = ObMultiVersionSchemaService::get_instance();
     if (OB_UNLIKELY(snapshot_version < 0)) {
       ret = OB_INVALID_ARGUMENT;
-    } else if (OB_FAIL(DDL_SIM(task->get_task_id(), DDL_TASK_HOLD_SNAPSHOT_FAILED))) {
     } else if (OB_FAIL(snapshot_scn.convert_for_tx(snapshot_version))) {
     } else if (OB_FAIL(schema_service.get_runtime_schema_guard(schema_guard))) {
     } else if (OB_FAIL(schema_guard.get_table_schema( table_id, data_table_schema))) {
@@ -328,7 +326,6 @@ int ObDDLTaskUtil::generate_build_replica_sql(const int64_t data_table_id,
   if (OB_UNLIKELY(OB_INVALID_ID == data_table_id || OB_INVALID_ID == dest_table_id
       || schema_version <= 0 || snapshot_version <= 0 || execution_id < 0 || task_id <= 0)) {
     ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(DDL_SIM(task_id, GENERATE_LOCAL_BUILD_SQL))) {
   } else if (OB_FAIL(ObMultiVersionSchemaService::get_instance().get_runtime_schema_guard(
       schema_guard))) {
   } else if (OB_FAIL(schema_guard.check_formal_guard())) {
@@ -657,8 +654,7 @@ int ObDDLTaskUtil::release_snapshot(
   } else {
 
     int64_t schema_version = task->get_src_schema_version();
-    if (OB_FAIL(DDL_SIM(task->get_task_id(), DDL_TASK_RELEASE_SNAPSHOT_FAILED))) {
-    } else if (OB_FAIL(ObDDLUtil::get_tablet_ids(*GCTX.schema_service_, table_id, target_table_id, tablet_ids))) {
+    if (OB_FAIL(ObDDLUtil::get_tablet_ids(*GCTX.schema_service_, table_id, target_table_id, tablet_ids))) {
     }
     if (OB_FAIL(ret)) {
     } else if (tablet_ids.count() <= 0) {
@@ -719,7 +715,6 @@ int ObDDLTaskUtil::calc_snapshot_with_gts(
       snapshot = max(trans_end_snapshot, curr_ts.get_val_for_tx() - index_snapshot_version_diff);
       if (OB_FAIL(freeze_info_proxy.get_freeze_info(
           *GCTX.sql_proxy_, SCN::min_scn(), frozen_status))) {
-      } else if (OB_FAIL(DDL_SIM(ddl_task_id, GET_FREEZE_INFO_FAILED))) {
       } else {
         const int64_t frozen_scn_val = frozen_status.frozen_scn_.get_val_for_tx();
         snapshot = max(snapshot, frozen_scn_val);

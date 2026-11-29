@@ -41,7 +41,6 @@
 #include "rootserver/ddl_task/ob_ddl_task.h"
 #include "rootserver/ddl_task/ob_constraint_task.h"
 #include "rootserver/ob_admin_job_table_operator.h"
-#include "share/ob_ddl_sim_point.h"
 #include "rootserver/ob_control_event.h"
 
 #include "rootserver/freeze/ob_major_freeze_helper.h"
@@ -380,11 +379,7 @@ int ObLocalManagementService::schedule_load_ddl_task()
   int ret = OB_SUCCESS;
   const bool did_repeat = true;
   bool task_exist = false;
-#ifdef ERRSIM
-  const int64_t delay = 1000L * 1000L; //1s
-#else
   const int64_t delay = 5L * 1000L * 1000L; //5s
-#endif
   if (OB_UNLIKELY(!inited_)) {
     ret = OB_NOT_INIT;
   } else if (FALSE_IT(task_exist = load_ddl_task_timer_.task_exist(load_ddl_task_))) {
@@ -862,8 +857,6 @@ int ObLocalManagementService::abort_redef_table(const obcall::ObAbortRedefTableA
     ret = OB_NOT_INIT;
   } else if (OB_UNLIKELY(!arg.is_valid())) {
     ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(DDL_SIM(arg.task_id_, ABORT_REDEF_TABLE_RPC_FAILED))) {
-  } else if (OB_FAIL(DDL_SIM(arg.task_id_, ABORT_REDEF_TABLE_RPC_SLOW))) {
   } else if (OB_FAIL(ObSysDDLSchedulerUtil::abort_redef_table(ObDDLTaskID(task_id)))) {
   }
   MANAGEMENT_EVENT_ADD("ddl scheduler", "abort redef table",
@@ -882,8 +875,6 @@ int ObLocalManagementService::finish_redef_table(const obcall::ObFinishRedefTabl
     ret = OB_NOT_INIT;
   } else if (OB_UNLIKELY(!arg.is_valid())) {
     ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(DDL_SIM(arg.task_id_, FINISH_REDEF_TABLE_RPC_FAILED))) {
-  } else if (OB_FAIL(DDL_SIM(arg.task_id_, FINISH_REDEF_TABLE_RPC_SLOW))) {
   } else if (OB_FAIL(ObSysDDLSchedulerUtil::finish_redef_table(ObDDLTaskID(task_id)))) {
   }
   MANAGEMENT_EVENT_ADD("ddl scheduler", "finish redef table",
@@ -908,8 +899,6 @@ int ObLocalManagementService::copy_table_dependents(const obcall::ObCopyTableDep
     ret = OB_NOT_INIT;
   } else if (OB_UNLIKELY(!arg.is_valid())) {
     ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(DDL_SIM(arg.task_id_, COPY_TABLE_DEPENDENTS_RPC_FAILED))) {
-  } else if (OB_FAIL(DDL_SIM(arg.task_id_, COPY_TABLE_DEPENDENTS_RPC_SLOW))) {
   } else if (OB_FAIL(ObSysDDLSchedulerUtil::copy_table_dependents(ObDDLTaskID(task_id),
                                                           is_copy_constraints,
                                                           is_copy_indexes,
@@ -1640,7 +1629,6 @@ int ObLocalManagementService::calc_column_checksum_repsonse(const obcall::ObCalc
     ret = OB_NOT_INIT;
   } else if (OB_UNLIKELY(!arg.is_valid())) {
     ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(DDL_SIM(arg.task_id_, PROCESS_COLUMN_CHECKSUM_RESPONSE_SLOW))) {
   } else if (OB_FAIL(ObSysDDLSchedulerUtil::on_column_checksum_calc_reply(
               arg.tablet_id_, ObDDLTaskKey(arg.target_table_id_, arg.schema_version_), arg.ret_code_))) {
   }
@@ -2706,7 +2694,6 @@ int ObLocalManagementService::handle_ddl_local_build_response(const obcall::ObDD
     ret = OB_NOT_INIT;
   } else if (OB_UNLIKELY(!arg.is_valid())) {
     ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(DDL_SIM(arg.task_id_, PROCESS_BUILD_SSTABLE_RESPONSE_SLOW))) {
   } else if (OB_FAIL(ObSysDDLSchedulerUtil::on_sstable_complement_job_reply(
           arg.tablet_id_/*source tablet id*/,
           ObDDLTaskKey(arg.dest_schema_id_, arg.dest_schema_version_),

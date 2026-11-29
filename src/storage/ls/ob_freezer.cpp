@@ -492,10 +492,6 @@ int ObFreezer::logstream_freeze()
              || ObScnRange::MIN_SCN >= freeze_snapshot_version) {
     ret = OB_MINOR_FREEZE_NOT_ALLOW;
     STORAGE_LOG(WARN, "[Freezer] invalid weak read scn", K(ret), K(freeze_snapshot_version));
-#ifdef ERRSIM
-  } else if (OB_FAIL(ret = ERRSIM_FREEZER_FREEZE_FAILURE)) {
-    LOG_ERROR("[Freezer] errsim failure during freezer freeze", K(ret));
-#endif
   } else if (OB_FAIL(set_freeze_flag())) {
     FLOG_INFO("[Freezer] freeze is running", K(ret));
   } else {
@@ -945,10 +941,6 @@ int ObFreezer::set_tablet_freeze_flag_(const ObTabletID tablet_id,
     stat_.add_diagnose_info("fail to get tablet");
   } else if (FALSE_IT(tablet = tablet_handle.get_obj())) {
   } else if (OB_FAIL(tablet->get_protected_memtable_mgr_handle(protected_handle))) {
-#ifdef ERRSIM
-  } else if (frozen_memtable_handles.count() >= 1 && OB_FAIL(ret = ERRSIM_BATCH_TABLET_FREEZE_FAILURE)) {
-    LOG_ERROR("[Freezer] errsim failure during freezer freeze", K(ret));
-#endif
   } else if (OB_FAIL(protected_handle->set_is_tablet_freeze_for_active_memtable(frozen_memtable_handle))) {
     (void)handle_set_tablet_freeze_failed(need_rewrite_meta, tablet_id, tablet, freeze_snapshot_version, ret);
   } else if (!frozen_memtable_handle.is_valid()) {

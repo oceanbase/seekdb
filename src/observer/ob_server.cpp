@@ -83,7 +83,6 @@ int ObServer::get_lower_bound_freeze_info(const int64_t snapshot_version, share:
 #include "sql/ob_query_retry_ctrl.h"
 #include "data_plane/scheduler/ob_sys_task_stat.h"
 #include "share/longops_mgr/ob_longops_mgr.h"
-#include "share/ob_ddl_sim_point.h"
 #include "storage/ddl/ob_ddl_redo_log_writer.h"
 #include "observer/ob_server_utils.h"
 #include "observer/vector_index/ob_plugin_vector_index_utils.h"
@@ -932,10 +931,6 @@ int ObServer::init(const ObServerOptions &opts)
       LOG_WARN("init dictionary loader failed", K(ret));
     } else if (OB_FAIL(ObDDLRedoLock::get_instance().init())) {
       LOG_WARN("init ddl redo lock failed", K(ret));
-#ifdef ERRSIM
-    } else if (OB_FAIL(ObDDLSimPointMgr::get_instance().init())) {
-      LOG_WARN("init ddl sim point mgr fail", KR(ret));
-#endif
     } else {
       // All process-owned services are now bound into the server runtime.
     }
@@ -2297,10 +2292,6 @@ int ObServer::init_ob_service(bool need_bootstrap)
   standby_config.boot_role_ = gctx_.server_role_;
   standby_config.config_manager_ = &config_mgr_;
   standby_config.bandwidth_throttle_ = &bandwidth_throttle_;
-#ifdef ERRSIM
-  standby_config.errsim_migration_tablet_id_ = common::errsim_config().errsim_migration_tablet_id.load();
-  standby_config.errsim_test_tablet_id_ = common::errsim_config().errsim_test_tablet_id.load();
-#endif
 
   if (OB_ISNULL(standby_host_ = OB_NEW(
       StandbyHostAdapter, ObModIds::OB_COMMON_NETWORK, *this))) {

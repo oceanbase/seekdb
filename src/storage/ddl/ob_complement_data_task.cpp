@@ -23,7 +23,6 @@
 #include "logservice/ob_log_service.h"
 #include "storage/tx_storage/ob_ls_service.h"
 #include "share/ob_ddl_checksum.h"
-#include "share/ob_ddl_sim_point.h"
 #include "storage/scheduler/ob_dag_warning_history_mgr.h"
 #include "storage/access/ob_multiple_scan_merge.h"
 #include "storage/ddl/ob_ddl_merge_task.h"
@@ -598,12 +597,6 @@ int ObComplementDataDag::report_local_build_status()
   } else if (OB_UNLIKELY(!param_.is_valid())) {
     ret = OB_INVALID_ARGUMENT;
   } else {
-#ifdef ERRSIM
-    if (OB_SUCC(ret)) {
-      ret = OB_E(EventTable::EN_DDL_REPORT_LOCAL_BUILD_STATUS_FAIL) OB_SUCCESS;
-      LOG_INFO("report local build status errsim", K(ret));
-    }
-#endif
     obcall::ObDDLLocalBuildResponse arg;
     arg.tablet_id_ = param_.orig_tablet_id_;
     arg.source_table_id_ = param_.orig_table_id_;
@@ -1073,7 +1066,6 @@ int ObComplementWriteTask::do_local_scan()
     scan_ = scan;
 
     if (OB_FAIL(::oceanbase::share::server_service<::oceanbase::storage::ObLSService>()->get_ls(ls))) {
-    } else if (OB_FAIL(DDL_SIM(param_->task_id_, COMPLEMENT_DATA_TASK_LOCAL_SCAN_FAILED))) {
     } else if (OB_FAIL(ls->get_tablet_svr()->get_read_tables(param_->orig_tablet_id_,
         ObTabletCommon::DEFAULT_GET_TABLET_DURATION_US,
         param_->snapshot_version_, param_->snapshot_version_, iterator, allow_not_ready))) {

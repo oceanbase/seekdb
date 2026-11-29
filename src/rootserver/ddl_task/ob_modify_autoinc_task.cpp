@@ -22,7 +22,6 @@
 #include "rootserver/ddl_task/ob_sys_ddl_util.h" // for ObSysDDLSchedulerUtil
 #include "rootserver/ob_local_management_service.h"
 #include "rootserver/ob_ddl_service_launcher.h" // for ObDDLServiceLauncher
-#include "share/ob_ddl_sim_point.h"
 #include "storage/ddl/ob_ddl_lock.h"
 
 using namespace oceanbase::common;
@@ -58,7 +57,6 @@ int ObUpdateAutoincSequenceTask::process()
   } else if (OB_UNLIKELY(column_id_ == OB_INVALID_ID || data_table_id_ == OB_INVALID_ID
              || orig_column_type_ >= ObMaxType || dest_table_id_ == OB_INVALID_ID)) {
     ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(DDL_SIM(task_id_, UPDATE_AUTOINC_SEQUENCE_FAILED))) {
   } else {
     ObDDLService &ddl_service = local_management_service->get_ddl_service();
     ObMultiVersionSchemaService &schema_service = ddl_service.get_schema_service();
@@ -286,7 +284,6 @@ int ObModifyAutoincTask::modify_autoinc()
     ret = OB_NOT_INIT;
   } else if (OB_ISNULL(local_management_service)) {
     ret = OB_ERR_SYS;
-  } else if (OB_FAIL(DDL_SIM(task_id_, MODIFY_AUTOINC_FAILED))) {
   } else if (OB_FAIL(check_update_autoinc_end(is_update_autoinc_end))) {
   } else if (!is_update_autoinc_end && update_autoinc_job_time_ == 0) {
     int64_t refreshed_schema_version = 0;
@@ -405,7 +402,6 @@ int ObModifyAutoincTask::set_schema_available()
   if (OB_UNLIKELY(!is_inited_)) {
     ret = OB_NOT_INIT;
     ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(DDL_SIM(task_id_, DDL_TASK_TAKE_EFFECT_FAILED))) {
   } else {
     ObSArray<uint64_t> unused_ids;
     alter_table_arg_.ddl_task_type_ = share::UPDATE_AUTOINC_SCHEMA;

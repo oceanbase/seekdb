@@ -1336,12 +1336,6 @@ int ObRFInFilterMsg::process_query_ranges_with_deduplicate()
   int ret = OB_SUCCESS;
   int64_t max_in_filter_query_range_count = ObPxQueryRangeInfo::MAX_IN_FILTER_QUERY_RANGE_COUNT;
 
-#ifdef ERRSIM
-  int tmp_ret = OB_E(EventTable::EN_PX_MAX_IN_FILTER_QR_COUNT) OB_SUCCESS;
-  if (OB_SUCCESS != tmp_ret) {
-    max_in_filter_query_range_count = max_in_num_;
-  }
-#endif
 
   hash::ObHashSet<ObRFInFilterNode, hash::NoPthreadDefendMode> tmp_rows_set;
   ObArenaAllocator tmp_allocator;
@@ -1428,12 +1422,6 @@ int ObRFInFilterMsg::process_query_ranges_without_deduplicate()
   int ret = OB_SUCCESS;
   int64_t max_in_filter_query_range_count = ObPxQueryRangeInfo::MAX_IN_FILTER_QUERY_RANGE_COUNT;
 
-#ifdef ERRSIM
-  int tmp_ret = OB_E(EventTable::EN_PX_MAX_IN_FILTER_QR_COUNT) OB_SUCCESS;
-  if (OB_SUCCESS != tmp_ret) {
-    max_in_filter_query_range_count = max_in_num_;
-  }
-#endif
 
   if (serial_rows_.count() > max_in_filter_query_range_count) {
     is_query_range_ready_ = false;

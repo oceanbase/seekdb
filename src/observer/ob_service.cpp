@@ -41,7 +41,6 @@
 #include "storage/ddl/ob_build_index_task.h"
 #include "storage/tx_storage/ob_memstore_freezer.h"
 #include "logservice/ob_log_service.h"        // ObLogService
-#include "share/ob_ddl_sim_point.h" // for DDL_SIM
 #include "storage/compaction/ob_tablet_scheduler.h"
 #include "share/ob_global_merge_table_operator.h"
 #include "share/ob_merge_info.h"
@@ -360,8 +359,7 @@ int ObService::calc_column_checksum_request(const obcall::ObCalcColumnChecksumRe
           ObUniqueCheckingDag *dag = NULL;
           int tmp_ret = OB_SUCCESS;
           saved_ret = OB_SUCCESS;
-          if (OB_TMP_FAIL(DDL_SIM(arg.task_id_, CALC_COLUMN_CHECKSUM_RPC_SLOW))) {
-          } else if (OB_TMP_FAIL(dag_scheduler->alloc_dag(dag))) {
+          if (OB_TMP_FAIL(dag_scheduler->alloc_dag(dag))) {
           } else if (OB_TMP_FAIL(dag->init(calc_item.tablet_id_,
                                            calc_item.calc_table_id_ == arg.target_table_id_,
                                            arg.target_table_id_,
@@ -551,8 +549,7 @@ int ObService::check_modify_time_elapsed(
         SCN snapshot_version;
         ObCheckTransElapsedResult single_result;
         int tmp_ret = OB_SUCCESS;
-        if (OB_TMP_FAIL(DDL_SIM(arg.ddl_task_id_, CHECK_MODIFY_TIME_ELAPSED_SLOW))) {
-        } else if (OB_TMP_FAIL(ls_service->get_ls(ls))) {
+        if (OB_TMP_FAIL(ls_service->get_ls(ls))) {
         } else if (OB_TMP_FAIL(ls->check_modify_time_elapsed(tablet_id,
                                                                              arg.sstable_exist_ts_,
                                                                              single_result.pending_tx_id_))) {
@@ -597,8 +594,7 @@ int ObService::check_schema_version_elapsed(
         const ObTabletID &tablet_id = arg.tablets_.at(i).tablet_id_;
         ObCheckTransElapsedResult single_result;
         int tmp_ret = OB_SUCCESS;
-        if (OB_TMP_FAIL(DDL_SIM(arg.ddl_task_id_, CHECK_SCHEMA_TRANS_END_SLOW))) {
-        } else if (OB_TMP_FAIL(ls_service->get_ls(ls))) {
+        if (OB_TMP_FAIL(ls_service->get_ls(ls))) {
         } else if (OB_TMP_FAIL(ls->get_tablet(tablet_id,
                                                               tablet_handle,
                                                               ObTabletCommon::DEFAULT_GET_TABLET_DURATION_US,

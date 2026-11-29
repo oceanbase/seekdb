@@ -812,11 +812,7 @@ const char *const OB_SERVER_RUNTIME_NAME = "sys";
 const char *const OB_SYS_HOST_NAME = "%";
 const char *const OB_DEFAULT_HOST_NAME = "%";
 const char *const OB_DIAG_RUNTIME_NAME = "diag";
-#ifdef ERRSIM
-const int64_t OB_MAX_DDL_BUILD_TIMEOUT = 30L * 60L * 1000L * 1000L; // 30 minutes
-#else
 const int64_t OB_MAX_DDL_BUILD_TIMEOUT = 7LL * 24LL * 60LL * 60LL * 1000LL * 1000LL; // 7days
-#endif
 
 const int64_t OB_MAX_PARTITION_SHARDING_LENGTH = 10;
 

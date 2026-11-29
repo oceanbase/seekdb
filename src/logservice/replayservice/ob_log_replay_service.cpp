@@ -961,13 +961,6 @@ int ObLogReplayService::handle_submit_task_(ObReplayServiceSubmitTask *submit_ta
       if (!replay_status->is_active_without_lock() || !replay_status->need_submit_log()) {
         need_submit_log = false;
       } else {
-#ifdef ERRSIM
-        int tmp_ret = OB_E(EventTable::EN_REPLAY_SERVICE_SUBMIT_TASK_SLEEP) OB_SUCCESS;
-        if (OB_SUCCESS != tmp_ret) {
-          usleep(300 * 1000);
-          CLOG_LOG(INFO, "sleep 300ms before read log", KPC(submit_task), KPC(replay_status), KR(tmp_ret));
-        }
-#endif
         const SCN replayable_point = replay_status->get_replayable_point();
         need_submit_log = submit_task->has_remained_submit_log(replayable_point,
                                                                iterate_end_by_replayable_point);

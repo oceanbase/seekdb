@@ -308,13 +308,6 @@ int ObTabletCreateMdsHelper::create_tablets(
     }
   }
 
-#ifdef ERRSIM
-  if (OB_SUCC(ret)) {
-    ret = EN_CREATE_TABLET_FAILED ? : OB_SUCCESS;
-    if (OB_FAIL(ret)) {
-    }
-  }
-#endif
 
   return ret;
 }

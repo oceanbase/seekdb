@@ -162,30 +162,14 @@ int ObITransCallback::remove()
 }
 
 ObTransCallbackMgr::WRLockGuard::WRLockGuard(const SpinRWLock &rwlock)
-#ifdef ENABLE_DEBUG_LOG
-  : time_guard_(5 * 1000 * 1000), // 5 second
-    lock_guard_(rwlock)
-{
-  time_guard_.click();
-}
-#else
   : lock_guard_(rwlock)
 {
 }
-#endif
 
 ObTransCallbackMgr::RDLockGuard::RDLockGuard(const SpinRWLock &rwlock)
-#ifdef ENABLE_DEBUG_LOG
-  : time_guard_(5 * 1000 * 1000), // 5 second
-    lock_guard_(rwlock)
-{
-  time_guard_.click();
-}
-#else
   : lock_guard_(rwlock)
 {
 }
-#endif
 
 #define CALLBACK_LISTS_FOREACH_(idx, list, CONST)                       \
   CONST ObTxCallbackList *list = &callback_list_;                             \
@@ -206,9 +190,6 @@ void ObTransCallbackMgr::reset()
     for (int i = 0; i < cnt; ++i) {
       if (!callback_lists_[i].empty()) {
         TRANS_LOG_RET(ERROR, OB_ERR_UNEXPECTED, "txn callback list is broken", K(stat), K(i), K(this));
-#ifdef ENABLE_DEBUG_LOG
-        ob_abort();
-#endif
       }
     }
   }
@@ -253,9 +234,6 @@ void ObTransCallbackMgr::free_mvcc_row_callback(ObITransCallback *cb)
     cb_allocators_[owner - 1].free(cb);
   } else {
     TRANS_LOG_RET(ERROR, OB_ERR_UNEXPECTED, "unexpected cb", KPC(cb));
-#ifdef ENABLE_DEBUG_LOG
-    ob_abort();
-#endif
   }
 }
 
@@ -372,9 +350,6 @@ int ObTransCallbackMgr::append(ObITransCallback *node)
       if (parallel_replay_) {
         ret = OB_ERR_UNEXPECTED;
         TRANS_LOG(ERROR, "parallel replay a serial log", K(ret), KPC(this));
-#ifdef ENABLE_DEBUG_LOG
-        ob_abort();
-#endif
       }
       if (OB_SUCC(ret) && OB_UNLIKELY(!has_branch_replayed_into_first_list_)) {
         // sanity check: the serial_final_seq_no must be set
@@ -382,9 +357,6 @@ int ObTransCallbackMgr::append(ObITransCallback *node)
         if (OB_UNLIKELY(!serial_final_seq_no_.is_valid())) {
           ret = OB_ERR_UNEXPECTED;
           TRANS_LOG(ERROR, "serial_final_seq_no is invalid", K(ret), KPC(this));
-#ifdef ENABLE_DEBUG_LOG
-          ob_abort();
-#endif
         } else {
           // need to push up the callback_list.0's checksum_scn
           // to avoid it calculate checksum includes those callbacks
@@ -408,9 +380,6 @@ int ObTransCallbackMgr::append(ObITransCallback *node)
       ret = callback_lists_[slot - 1].append_callback(node, for_replay_, parallel_replay_, is_serial_final_());
     }
   }
-#ifdef ENABLE_DEBUG_LOG
-  memtable_set_injection_sleep();
-#endif
   after_append(node, ret);
   return ret;
 }
@@ -457,9 +426,6 @@ int ObTransCallbackMgr::append(ObITransCallback *head,
         if (parallel_replay_) {
           ret = OB_ERR_UNEXPECTED;
           TRANS_LOG(ERROR, "parallel replay an serial log", KR(ret), KPC(this));
-#ifdef ENABLE_DEBUG_LOG
-          ob_abort();
-#endif
         }
         if (OB_SUCC(ret) && OB_UNLIKELY(!has_branch_replayed_into_first_list_)) {
           // sanity check: the serial_final_seq_no must be set
@@ -467,9 +433,6 @@ int ObTransCallbackMgr::append(ObITransCallback *head,
           if (OB_UNLIKELY(!serial_final_seq_no_.is_valid())) {
             ret = OB_ERR_UNEXPECTED;
             TRANS_LOG(ERROR, "serial_final_seq_no is invalid", KR(ret), KPC(this));
-#ifdef ENABLE_DEBUG_LOG
-            ob_abort();
-#endif
           } else {
             // need to push up the callback_list.0's checksum_scn
             // to avoid it calculate checksum includes those callbacks
@@ -1155,9 +1118,6 @@ int ObTransCallbackMgr::log_submitted(const ObCallbackScopeArray &callbacks, sha
         OB_ASSERT(iter->need_submit_log());
         if (OB_FAIL(iter->log_submitted_cb(scn, last_mt))) {
           TRANS_LOG(ERROR, "fail to log_submitted cb", K(ret), KPC(iter));
-#ifdef ENABLE_DEBUG_LOG
-          ob_abort();
-#endif
         }
         ++cnt;
         ++submitted;
@@ -1192,9 +1152,6 @@ int ObTransCallbackMgr::log_sync_succ(const ObCallbackScopeArray &callbacks,
     } else {
       ret = OB_ERR_UNEXPECTED;
       TRANS_LOG(ERROR, "callback scope is null", K(ret), K(scope), K(scn), KPC(this));
-#ifdef ENABLE_DEBUG_LOG
-      ob_abort();
-#endif
     }
   }
   return ret;
@@ -2070,9 +2027,6 @@ inline ObTxCallbackList *ObTransCallbackMgr::get_callback_list_(const int16_t in
     return &callback_lists_[index - 1];
   } else if (!nullable) {
     TRANS_LOG_RET(ERROR, OB_ERR_UNEXPECTED, "callback list is null", K(index));
-#ifdef ENABLE_DEBUG_LOG
-    ob_abort();
-#endif
   }
   return NULL;
 }
@@ -2086,9 +2040,6 @@ void ObTransCallbackMgr::check_all_redo_flushed()
   }
   if (!ok) {
     TRANS_LOG_RET(ERROR, OB_ERR_UNEXPECTED, "has redo not flushed", KPC(this));
-#ifdef ENABLE_DEBUG_LOG
-    ob_abort();
-#endif
   }
 }
 __attribute__((noinline, weak))

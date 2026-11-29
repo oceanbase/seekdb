@@ -96,13 +96,6 @@ int ObLocalSqcLauncher::process()
     /*do nothing*/
   }
 
-#ifdef ERRSIM
-  int ecode = EventTable::EN_PX_SQC_INIT_PROCESS_FAILED;
-  if (OB_SUCCESS != ecode && OB_SUCC(ret)) {
-    LOG_WARN("match sqc execute errism", K(ecode));
-    ret = ecode;
-  }
-#endif
 
   if (OB_FAIL(ret) && OB_NOT_NULL(sqc_handler)) {
     if (unregister_interrupt_) {

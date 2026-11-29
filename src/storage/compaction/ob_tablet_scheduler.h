@@ -162,13 +162,6 @@ public:
       const ObMergeType merge_type,
       const int64_t &merge_snapshot_version,
       const ObDagId *dag_net_id = nullptr);
-#ifdef ERRSIM
-  static void errsim_after_mini_schedule_adaptive(
-    const ObTabletID &tablet_id,
-    const ObAdaptiveMergePolicy::AdaptiveCompactionEvent &event,
-    bool &medium_is_cooling_down,
-    ObAdaptiveMergePolicy::AdaptiveMergeReason &reason);
-#endif
   static int try_schedule_adaptive_merge(
     ObLS *ls,
     ObTabletHandle &tablet_handle,

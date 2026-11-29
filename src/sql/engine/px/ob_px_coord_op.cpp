@@ -128,13 +128,6 @@ int ObPxCoordOp::init_dfc(ObDfo &dfo, dtl::ObDtlChTotalInfo *ch_info)
     DTL.get_dfc_server().register_dfc(dfc_);
     dfc_.set_op_metric(&metric_);
     bool force_block = false;
-#ifdef ERRSIM
-    int ret = OB_SUCCESS;
-    ret = OB_E(EventTable::EN_FORCE_DFC_BLOCK) ret;
-    force_block = (OB_HASH_NOT_EXIST == ret);
-    LOG_TRACE("Worker init dfc", K(dfo_key), K(dfc_.is_receive()), K(force_block), K(ret));
-    ret = OB_SUCCESS;
-#endif
     LOG_TRACE("QC init dfc", K(dfo_key), K(dfc_.is_receive()), K(force_block));
   }
   return ret;
@@ -360,12 +353,6 @@ int ObPxCoordOp::try_clear_p2p_dh_info()
 {
   int ret = OB_SUCCESS;
 
-#ifdef ERRSIM
-  int ecode = EventTable::EN_PX_NOT_ERASE_P2P_DH_MSG;
-  if (OB_SUCCESS != ecode && OB_SUCC(ret)) {
-    return OB_SUCCESS;
-  }
-#endif
 
   if (!coord_info_.p2p_dfo_map_.empty()) {
     FOREACH_X(entry, coord_info_.p2p_dfo_map_, true) {
@@ -390,17 +377,6 @@ int ObPxCoordOp::inner_close()
   int terminate_ret = OB_SUCCESS;
   bool should_terminate_running_dfos = true;
 
-#ifdef ERRSIM
-  ObSQLSessionInfo *session = ctx_.get_my_session();
-  int64_t query_timeout = 0;
-  session->get_query_timeout(query_timeout);
-  int ecode = EVENT_CALL(EventTable::EN_PX_QC_EARLY_TERMINATE, query_timeout);
-  if (OB_SUCCESS != ecode && OB_SUCC(ret)) {
-    LOG_WARN("qc not interrupt qc by design", K(ecode), K(query_timeout));
-    should_terminate_running_dfos = false;
-    ret = ecode;
-  }
-#endif
 
   if (should_terminate_running_dfos) {
     if (OB_SUCCESS != (terminate_ret = terminate_running_dfos(coord_info_.dfo_mgr_))) {
@@ -851,12 +827,6 @@ int ObPxCoordOp::batch_rescan()
 int ObPxCoordOp::erase_dtl_interm_result()
 {
   int ret = OB_SUCCESS;
-#ifdef ERRSIM
-  int ecode = EventTable::EN_PX_SINGLE_DFO_NOT_ERASE_DTL_INTERM_RESULT;
-  if (OB_SUCCESS != ecode && OB_SUCC(ret)) {
-    return OB_SUCCESS;
-  }
-#endif
   if (static_cast<const ObPxCoordSpec&>(get_spec()).batch_op_info_.is_inited()) {
     ObDTLIntermResultKey key;
     ObDtlChannelInfo ci;

@@ -684,9 +684,6 @@ public:
   bool is_unique_index() { return is_unique_index_; }
   bool is_global_index() { return is_global_index_; }
   int64_t get_published_schema_version() { return published_schema_version_; }
-  #ifdef ERRSIM
-  int check_errsim_error();
-  #endif
   VIRTUAL_TO_STRING_KV(
       K(is_inited_), K(need_retry_), K(is_abort_), K(task_type_), K(trace_id_), K(sub_task_trace_id_), K(object_id_), K(schema_version_),
       K(target_object_id_), K(task_status_), K(snapshot_version_),

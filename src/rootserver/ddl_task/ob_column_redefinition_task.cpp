@@ -20,7 +20,6 @@
 #include "share/rc/ob_server_runtime.h"
 #include "share/ob_local_ddl_serial_call.h"
 #include "share/ob_ddl_error_message_table_operator.h"
-#include "share/ob_ddl_sim_point.h"
 #include "rootserver/ddl_task/ob_sys_ddl_util.h" // for ObSysDDLSchedulerUtil
 #include "rootserver/ddl_task/ob_ddl_task_util.h"
 #include "rootserver/ob_local_management_service.h"
@@ -141,7 +140,6 @@ int ObColumnRedefinitionTask::update_complete_sstable_job_status(const common::O
   int ret = OB_SUCCESS;
   if (OB_UNLIKELY(!is_inited_)) {
     ret = OB_NOT_INIT;
-  } else if (OB_FAIL(DDL_SIM(task_id_, UPDATE_COMPLETE_SSTABLE_FAILED))) {
   } else if (ObDDLTaskStatus::REDEFINITION != task_status_) {
     // by pass, may be network delay
   } else if (snapshot_version != snapshot_version_) {
@@ -167,7 +165,6 @@ int ObColumnRedefinitionTask::copy_table_indexes()
     ret = OB_NOT_INIT;
   } else if (OB_ISNULL(local_management_service)) {
     ret = OB_ERR_SYS;
-  } else if (OB_FAIL(DDL_SIM(task_id_, REDEF_TASK_COPY_INDEX_FAILED))) {
   } else {
     const int64_t MAX_ACTIVE_TASK_CNT = 1;
     int64_t active_task_cnt = 0;
@@ -213,7 +210,7 @@ int ObColumnRedefinitionTask::copy_table_indexes()
         ObSchemaGetterGuard new_schema_guard;
         bool has_fts_index = false;
         if (OB_FAIL(local_management_service->get_ddl_service().get_runtime_schema_guard_with_version_in_inner_table(new_schema_guard))) {
-        }  else if (OB_FAIL(check_and_do_sync_tablet_autoinc_seq(new_schema_guard))) {
+        } else if (OB_FAIL(check_and_do_sync_tablet_autoinc_seq(new_schema_guard))) {
         } else if (OB_FAIL(new_schema_guard.get_table_schema( target_object_id_, table_schema))) {
         } else if (OB_ISNULL(table_schema)) {
           ret = OB_ERR_UNEXPECTED;
@@ -307,9 +304,6 @@ int ObColumnRedefinitionTask::copy_table_constraints()
     ret = OB_NOT_INIT;
   } else if (OB_ISNULL(local_management_service)) {
     ret = OB_ERR_SYS;
-  } else if (OB_FAIL(DDL_SIM(task_id_, REDEF_TASK_COPY_CONSTRAINT_FAILED))) {
-    LOG_WARN("ddl sim failure", K(task_id_));
-    ret = OB_INVALID_ARGUMENT;
   } else {
     if (has_rebuild_constraint_) {
       // do nothing
@@ -354,7 +348,6 @@ int ObColumnRedefinitionTask::copy_table_foreign_keys()
     ret = OB_NOT_INIT;
   } else if (OB_ISNULL(local_management_service)) {
     ret = OB_ERR_SYS;
-  } else if (OB_FAIL(DDL_SIM(task_id_, REDEF_TASK_COPY_FOREIGN_KEY_FAILED))) {
   } else {
     if (has_rebuild_foreign_key_) {
       // do nothing
@@ -421,7 +414,6 @@ int ObColumnRedefinitionTask::copy_table_dependent_objects(const ObDDLTaskStatus
   bool state_finish = false;
   if (OB_UNLIKELY(!is_inited_)) {
     ret = OB_NOT_INIT;
-  } else if (OB_FAIL(DDL_SIM(task_id_, REDEF_TASK_COPY_DEPENDENT_OBJECTS_FAILED))) {
   } else if (!dependent_task_result_map_.created() && OB_FAIL(dependent_task_result_map_.create(MAX_DEPEND_OBJECT_COUNT, lib::ObLabel("DepTasMap")))) {
   } else {
     if (OB_FAIL(copy_table_indexes())) {
@@ -496,7 +488,6 @@ int ObColumnRedefinitionTask::take_effect(const ObDDLTaskStatus next_task_status
   if (OB_UNLIKELY(!is_inited_)) {
     ret = OB_NOT_INIT;
     ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(DDL_SIM(task_id_, DDL_TASK_TAKE_EFFECT_FAILED))) {
   } else if (OB_FAIL(ObMultiVersionSchemaService::get_instance().get_runtime_schema_guard(schema_guard))) {
   } else if (OB_FAIL(schema_guard.get_table_schema( target_object_id_, table_schema))) {
   } else if (OB_ISNULL(table_schema)) {
@@ -707,7 +698,6 @@ int ObColumnRedefinitionTask::collect_longops_stat(ObLongopsValue &value)
       break;
   }
   if (OB_FAIL(ret)) {
-  } else if (OB_FAIL(DDL_SIM(task_id_, DDL_TASK_COLLECT_LONGOPS_STAT_FAILED))) {
   } else if (OB_FAIL(copy_longops_stat(value))) {
   }
     

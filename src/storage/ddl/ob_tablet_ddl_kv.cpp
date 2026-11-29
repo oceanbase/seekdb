@@ -880,12 +880,6 @@ int ObDDLKV::set_macro_block(
   const int64_t MAX_DDL_BLOCK_COUNT = 10LL * 10LL * 1024LL * 1024LL * 1024LL / OB_STORAGE_OBJECT_MGR.get_macro_block_size();
   const int64_t MEMORY_LIMIT = 50 * 1024 * 1024; // 50M
   int64_t freeze_block_count = MAX_DDL_BLOCK_COUNT;
-#ifdef ERRSIM
-  if (0 != ::oceanbase::common::errsim_config().errsim_max_ddl_block_count.load()) {
-    freeze_block_count = ::oceanbase::common::errsim_config().errsim_max_ddl_block_count.load();
-    LOG_INFO("ddl set macro block count", K(freeze_block_count));
-  }
-#endif
   if (OB_UNLIKELY(!is_inited_)) {
     ret = OB_NOT_INIT;
   } else if (OB_UNLIKELY(!macro_block.is_valid() || data_format_version <= 0 || snapshot_version <= 0)) {

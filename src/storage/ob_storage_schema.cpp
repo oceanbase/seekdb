@@ -701,22 +701,6 @@ int ObStorageSchema::generate_column_array(const ObTableSchema &input_schema)
         STORAGE_LOG(WARN, "failed to trim default value", K(ret), K(orig_default_val), K(datum));
       } else {
         col_schema.default_checksum_ = datum.checksum(0);
-#ifdef ERRSIM
-        if (orig_default_val.is_fixed_len_char_type()) {
-          const int64_t original_checksum = col_schema.default_checksum_;
-          const int64_t errsim_code = EN_NOT_TRIM_FOR_DEFALUT_CHECKSUM;
-          if (OB_SUCCESS != errsim_code) {
-            blocksstable::ObStorageDatum errsim_datum;
-            if (OB_FAIL(errsim_datum.from_obj_enhance(orig_default_val))) {
-              STORAGE_LOG(WARN, "Failed to transfer obj to errsim_datum", K(ret));
-            } else {
-              col_schema.default_checksum_ = errsim_datum.checksum(0);
-            }
-          }
-          STORAGE_LOG(INFO, "ERRSIM: whether to trim space for default checksum", K(ret), K(errsim_code), K(need_trim_default_val), 
-                            K(original_checksum), "current_checksum", col_schema.default_checksum_);
-        }
-#endif
       }
       if (FAILEDx(col_schema.deep_copy_default_val(*allocator_, orig_default_val))) {
       } else if (OB_FAIL(column_array_.push_back(col_schema))) {

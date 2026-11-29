@@ -1417,20 +1417,10 @@ int ObMultipleMerge::prepare_tables_from_iterator(
   if (OB_SUCC(ret) && memtable_cnt == tables_.count()) {
     read_memtable_only_ = true;
   }
-  #ifdef ENABLE_DEBUG_LOG
-  if ((config::_enable_defensive_check() > 0) && read_released_memtable) {
-    for (int64_t i = 0; i < tables_.count(); ++i) {
-      LOG_INFO("dump read tables", KPC(tables_.at(i)));
-    }
-  }
-  #endif
 
   return ret;
 }
 
-#ifdef ERRSIM
-ERRSIM_POINT_DEF(ERRSIM_SET_NEED_REFRESH);
-#endif
 int ObMultipleMerge::refresh_table_on_demand()
 {
   int ret = OB_SUCCESS;
@@ -1447,11 +1437,7 @@ int ObMultipleMerge::refresh_table_on_demand()
         K(get_table_param_->sample_info_.is_block_sample()), K(get_table_param_->sample_info_.is_ddl_block_sample()), KPC(block_row_store_));
   } else if (OB_FAIL(check_need_refresh_table(need_refresh))) {
     STORAGE_LOG(WARN, "fail to check need refresh table", K(ret));
-#ifdef ERRSIM
-  } else if (need_refresh || ERRSIM_SET_NEED_REFRESH) {
-#else
   } else if (need_refresh) {
-#endif
     bool refreshed = false;
     if (ScanState::BATCH == scan_state_) {
       if (OB_NOT_NULL(block_row_store_)) {

@@ -1,8 +1,8 @@
 """Ordered final link using the selected C++ toolchain.
 
-Inputs are direct objects, cyclic groups, whole-archive groups, tail dependencies,
-then explicitly ordered files and the source SDK closure. Only ordered_link_files
-preserves repetition.
+Inputs are direct objects, cyclic groups, tail dependencies, then explicitly
+ordered files and the source SDK closure. Only ordered_link_files preserves
+repetition.
 """
 
 load(
@@ -137,17 +137,15 @@ def _dependency_link_metadata(targets):
                 alwayslink[archive.path] = True
     return flags, inputs, alwayslink
 
-def _archive_group(files, platform, whole = False, alwayslink = {}):
+def _archive_group(files, platform, alwayslink = {}):
     if not files:
         return []
-    paths = _file_paths(files)
     if platform.os == "windows":
-        return ["/WHOLEARCHIVE:" + path for path in paths] if whole else _archive_args(files, platform, alwayslink)
+        return _archive_args(files, platform, alwayslink)
     if platform.apple:
         # ld64 searches archives repeatedly; force_load retains every object.
-        return ["-Wl,-force_load," + path for path in paths] if whole else _archive_args(files, platform, alwayslink)
-    start, end = ("--whole-archive", "--no-whole-archive") if whole else ("--start-group", "--end-group")
-    return ["-Wl," + start] + (paths if whole else _archive_args(files, platform, alwayslink)) + ["-Wl," + end]
+        return _archive_args(files, platform, alwayslink)
+    return ["-Wl,--start-group"] + _archive_args(files, platform, alwayslink) + ["-Wl,--end-group"]
 
 def _final_link_impl(ctx):
     cc_toolchain = find_cpp_toolchain(ctx)
@@ -183,7 +181,6 @@ def _final_link_impl(ctx):
         )
 
     group_inputs = _inputs_from_deps(ctx.attr.group_deps)
-    whole_group_inputs = _inputs_from_deps(ctx.attr.whole_group_deps)
     tail_inputs = _inputs_from_deps(ctx.attr.tail_deps)
     ordered_link_files = _files_from_targets(
         ctx.attr.ordered_link_files,
@@ -191,9 +188,8 @@ def _final_link_impl(ctx):
     sdk_inputs = _inputs_from_deps(ctx.attr.sdk_deps)
     sdk_paths = {file.path: True for file in sdk_inputs}
     group_inputs = [file for file in group_inputs if file.path not in sdk_paths]
-    whole_group_inputs = [file for file in whole_group_inputs if file.path not in sdk_paths]
     tail_inputs = [file for file in tail_inputs if file.path not in sdk_paths]
-    dependencies = (ctx.attr.direct_object_deps + ctx.attr.group_deps + ctx.attr.whole_group_deps +
+    dependencies = (ctx.attr.direct_object_deps + ctx.attr.group_deps +
                     ctx.attr.tail_deps + ctx.attr.sdk_deps)
     dependency_flags, dependency_inputs, alwayslink = _dependency_link_metadata(dependencies)
     extra_inputs = _files_from_targets(ctx.attr.extra_inputs) + dependency_inputs
@@ -201,7 +197,6 @@ def _final_link_impl(ctx):
     link_inputs = (
         direct_objects +
         group_inputs +
-        whole_group_inputs +
         tail_inputs +
         ordered_link_files +
         sdk_inputs +
@@ -212,7 +207,6 @@ def _final_link_impl(ctx):
 
     ordered_link_args = _file_paths(direct_objects)
     ordered_link_args.extend(_archive_group(group_inputs, platform, alwayslink = alwayslink))
-    ordered_link_args.extend(_archive_group(whole_group_inputs, platform, whole = True))
     ordered_link_args.extend(_archive_args(tail_inputs, platform, alwayslink))
     ordered_link_args.extend(_file_paths(ordered_link_files))
     ordered_link_args.extend(_archive_group(sdk_inputs, platform, alwayslink = alwayslink))
@@ -304,7 +298,6 @@ final_link = rule(
     attrs = {
         "direct_object_deps": attr.label_list(providers = [CcInfo]),
         "group_deps": attr.label_list(providers = [CcInfo]),
-        "whole_group_deps": attr.label_list(providers = [CcInfo]),
         "tail_deps": attr.label_list(providers = [CcInfo]),
         "sdk_deps": attr.label_list(providers = [CcInfo]),
         "ordered_link_files": attr.label_list(allow_files = True),

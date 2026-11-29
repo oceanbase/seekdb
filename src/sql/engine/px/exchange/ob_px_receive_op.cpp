@@ -153,13 +153,6 @@ int ObPxReceiveOp::init_dfc(ObDtlDfoKey &key)
     }
     DTL.get_dfc_server().register_dfc(dfc_);
     bool force_block = false;
-#ifdef ERRSIM
-    int ret = OB_SUCCESS;
-    ret = OB_E(EventTable::EN_FORCE_DFC_BLOCK) ret;
-    force_block = (OB_HASH_NOT_EXIST == ret);
-    LOG_TRACE("Worker init dfc", K(key), K(dfc_.is_receive()), K(force_block), K(ret));
-    ret = OB_SUCCESS;
-#endif
     LOG_TRACE("Worker init dfc", K(key), K(dfc_.is_receive()), K(force_block));
   }
   return ret;
@@ -421,12 +414,6 @@ int ObPxReceiveOp::wrap_get_next_batch(const int64_t max_row_cnt)
 int ObPxReceiveOp::erase_dtl_interm_result()
 {
   int ret = OB_SUCCESS;
-#ifdef ERRSIM
-  int ecode = EventTable::EN_PX_SINGLE_DFO_NOT_ERASE_DTL_INTERM_RESULT;
-  if (OB_SUCCESS != ecode && OB_SUCC(ret)) {
-    return OB_SUCCESS;
-  }
-#endif
 
   dtl::ObDtlChannelInfo ci;
   ObDTLIntermResultKey key;

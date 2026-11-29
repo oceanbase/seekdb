@@ -603,9 +603,6 @@ protected:
       total_time_ += (rdtsc() - cpu_begin_time_);
     }
   }
-  #ifdef ENABLE_DEBUG_LOG
-  inline int init_dummy_mem_context();
-  #endif
 public:
   uint64_t cpu_begin_time_; // start of counting cpu time
   uint64_t cpu_begin_level_; // level of counting cpu time
@@ -618,10 +615,6 @@ protected:
   //has been closed && destroyed in test mode. We apply for a small
   //memory for each operator in open. If there is
   //no close, mem_context will release it and give an alarm
-  #ifdef ENABLE_DEBUG_LOG
-  lib::MemoryContext dummy_mem_context_;
-  char *dummy_ptr_;
-  #endif
   bool check_stack_overflow_;
   DISALLOW_COPY_AND_ASSIGN(ObOperator);
 };
@@ -667,12 +660,6 @@ int ObOpSpec::find_target_specs(T &spec, const FILTER &f, common::ObIArray<T *> 
 
 inline void ObOperator::destroy()
 {
-  #ifdef ENABLE_DEBUG_LOG
-   if (OB_LIKELY(nullptr != dummy_mem_context_)) {
-    DESTROY_CONTEXT(dummy_mem_context_);
-    dummy_mem_context_ = nullptr;
-  }
-  #endif
 }
 
 OB_INLINE void ObOperator::clear_evaluated_flag()

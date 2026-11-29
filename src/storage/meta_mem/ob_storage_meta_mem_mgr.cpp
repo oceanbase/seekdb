@@ -1745,9 +1745,6 @@ int ObStorageMetaMemMgr::compare_and_swap_tablet(
   const ObTablet *old_tablet = old_handle.get_obj();
   const ObTablet *new_tablet = new_handle.get_obj();
 
-#ifdef ERRSIM
-  ErrsimModuleGuard guard(ObErrsimModuleType::ERRSIM_MODULE_NONE);
-#endif
 
   if (OB_UNLIKELY(!is_inited_)) {
     ret = OB_NOT_INIT;

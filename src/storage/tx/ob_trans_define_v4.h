@@ -290,24 +290,6 @@ private:
   int64_t exec_info_reap_ts_;       // the time reaping incremental tx exec info
   ObTxTimeoutTask commit_task_;     // commit retry task
   ObTransTraceLog tlog_;
-#ifdef ENABLE_DEBUG_LOG
-  struct DLink {
-    DLink(): next_(this), prev_(this) {}
-    void reset() { next_ = this; prev_ = this; }
-    void insert(DLink &n) {
-      next_->prev_ = &n;
-      n.next_ = next_;
-      n.prev_ = this;
-      next_ = &n;
-    }
-    void remove() {
-      next_->prev_ = prev_;
-      prev_->next_ = next_;
-    }
-    DLink *next_;
-    DLink *prev_;
-  } alloc_link_;
-#endif
   static constexpr int16_t MAX_BRANCH_ID_VALUE = ~(1 << 15) & 0xFFFF; // 15bits
   static constexpr int64_t MAX_TRANS_TIMEOUT_US = INT64_MAX - 1_day;
 private:
@@ -551,38 +533,17 @@ public:
   {
   public:
     ObTxDescAlloc(): alloc_cnt_(0)
-#ifdef ENABLE_DEBUG_LOG
-                   , lk_()
-                   , list_()
-#endif
    {}
-#ifdef ENABLE_DEBUG_LOG
-    ~ObTxDescAlloc()
-    {
-      ObSpinLockGuard guard(lk_);
-      list_.remove();
-    }
-#endif
    ObTxDesc* alloc_value()
    {
      ATOMIC_INC(&alloc_cnt_);
      ObTxDesc *it = SERVER_NEW(ObTxDesc, "ObTxDesc");
-#ifdef ENABLE_DEBUG_LOG
-     if (OB_NOT_NULL(it)) {
-       ObSpinLockGuard guard(lk_);
-       list_.insert(it->alloc_link_);
-     }
-#endif
       return it;
     }
     void free_value(ObTxDesc *v)
     {
       if (NULL != v) {
         ATOMIC_DEC(&alloc_cnt_);
-#ifdef ENABLE_DEBUG_LOG
-        ObSpinLockGuard guard(lk_);
-        v->alloc_link_.remove();
-#endif
         SERVER_DELETE(ObTxDesc, "ObTxDesc", v);
       }
     }
@@ -591,27 +552,8 @@ public:
       SERVER_DELETE(ObTxDesc, "ObTxDesc", v);
     }
     int64_t get_alloc_cnt() const { return ATOMIC_LOAD(&alloc_cnt_); }
-#ifdef ENABLE_DEBUG_LOG
-    template<typename Function>
-    int for_each(Function &fn)
-    {
-      int ret = OB_SUCCESS;
-      ObSpinLockGuard guard(lk_);
-      ObTxDesc::DLink *n = list_.next_;
-      while(n != &list_) {
-        ObTxDesc *tx = CONTAINER_OF(n, ObTxDesc, alloc_link_);
-        ret = fn(tx);
-        n = n->next_;
-      }
-      return ret;
-    }
-#endif
     private:
       int64_t alloc_cnt_;
-#ifdef ENABLE_DEBUG_LOG
-      ObSpinLock lk_;
-      ObTxDesc::DLink list_;
-#endif
   };
   static void force_release(ObTxDesc &tx) {
     if (tx.dec_ref(1) == 0) {

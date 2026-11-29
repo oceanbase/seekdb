@@ -652,7 +652,7 @@ int ObBlockSampleIterator::open(ObMultipleScanMerge &scan_merge,
   if (OB_UNLIKELY(!access_ctx.is_valid() || !get_table_param.is_valid())) {
     ret = OB_INVALID_ARGUMENT;
     STORAGE_LOG(WARN, "Invalid argument", K(ret), K(access_ctx), K(get_table_param));
-  }  else if (OB_FAIL(range_iterator_.open(get_table_param,
+  } else if (OB_FAIL(range_iterator_.open(get_table_param,
                                            range,
                                            *access_ctx.stmt_allocator_,
                                            sample_info_->percent_,
@@ -704,11 +704,6 @@ int ObBlockSampleIterator::get_next_row(blocksstable::ObDatumRow *&row)
     if (OB_FAIL(ret) && OB_ITER_END != ret)  {
       STORAGE_LOG(WARN, "failed to get next row from ObBlockSampleIterator", K(ret), K(block_num_));
     }
-#ifdef ENABLE_DEBUG_LOG
-    if (OB_ITER_END == ret) {
-      STORAGE_LOG(INFO, "block sample scan finish", K(ret), K_(sample_block_cnt), K_(block_num), KPC_(sample_info));
-    }
-#endif
   }
 
   return ret;

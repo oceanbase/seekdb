@@ -2743,11 +2743,6 @@ int ObTableScanOp::add_ddl_column_checksum()
         ret = OB_ERR_UNEXPECTED;
       } else if (OB_FAIL(e->eval(eval_ctx_, datum))) {
       } else if (FALSE_IT(store_datum = *datum)) {
-#ifdef ERRSIM
-      // TODO@hanhui: fix this errsim later
-      // } else if (OB_FAIL(corrupt_obj(store_datum))) {
-      //   LOG_WARN("failed to corrupt obj", K(ret));
-#endif
       } else if (col_need_reshape_[i] && e->type_ != T_FUN_SYS_EMBEDDED_VEC && OB_FAIL(ObDDLUtil::reshape_ddl_column_obj(store_datum, e->obj_meta_))) {
       } else {
         column_checksum_[task_idx * cnt + i] += store_datum.checksum(0);
@@ -2791,11 +2786,6 @@ int ObTableScanOp::add_ddl_column_checksum_batch(const int64_t row_count)
           if (brs_.skip_->at(j)) {
             continue;
           } else if (FALSE_IT(store_datum = *datum_array.at(j))) {
-#ifdef ERRSIM
-          // TODO@hanhui: fix this errsim later
-          // } else if (OB_FAIL(corrupt_obj(store_datum))) {
-          //   LOG_WARN("failed to corrupt obj", K(ret));
-#endif
           } else if (col_need_reshape_[i] && e->type_ != T_FUN_SYS_EMBEDDED_VEC && OB_FAIL(ObDDLUtil::reshape_ddl_column_obj(store_datum, e->obj_meta_))) {
           } else {
             column_checksum_[task_idx * cnt + i] += store_datum.checksum(0);
@@ -2908,15 +2898,6 @@ int ObTableScanOp::report_ddl_column_checksum()
                           | ctx_.get_px_task_id() << ObDDLChecksumItem::PX_TASK_ID_OFFSET
                           | curr_scan_task_id;
           item.checksum_ = column_checksum_[task_idx * column_cnt + i];
-    #ifdef ERRSIM
-          if (OB_SUCC(ret)) {
-            ret = OB_E(EventTable::EN_DATA_CHECKSUM_DDL_TASK) OB_SUCCESS;
-            // set the checksum of the second column inconsistent with the report checksum of hidden table. (report_column_checksum(ObSSTable &sstable))
-            if (OB_FAIL(ret) && 17 == item.column_id_) {
-              item.checksum_ = i;
-            }
-          }
-    #endif
           if (OB_FAIL(checksum_items.push_back(item))) {
           }
         }
@@ -2982,14 +2963,6 @@ int ObTableScanOp::inner_get_next_row()
     }
   }
 
-#ifdef ERRSIM
-  if (OB_SUCC(ret)) {
-    ret = EN_TABLE_SCAN_RETRY_WAIT_EVENT_ERRSIM ? : OB_SUCCESS;
-    if (OB_FAIL(ret)) {
-      STORAGE_LOG(ERROR, "ERRSIM EN_TABLE_SCAN_RETRY_WAIT_EVENT_ERRSIM", K(ret));
-    }
-  }
-#endif
   return ret;
 }
 

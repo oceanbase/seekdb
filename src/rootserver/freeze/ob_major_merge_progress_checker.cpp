@@ -303,16 +303,6 @@ int ObMajorMergeProgressChecker::update_table_compaction_info_by_tablet(
       if (OB_HASH_NOT_EXIST == ret) {
         ret = OB_SUCCESS;
         table_compaction_info.set_uncompacted();
-#ifdef ERRSIM
-        ret = OB_E(EventTable::EN_SKIP_INDEX_MAJOR) ret;
-        if (OB_FAIL(ret)) {
-          ret = OB_SUCCESS;
-          if (tablet_id.id() > ObTabletID::MIN_USER_TABLET_ID) {
-            LOG_INFO("ERRSIM EN_SKIP_INDEX_MAJOR", K(ret), K(tablet_id));
-            table_compaction_info.set_can_skip_verifying();
-          }
-        }
-#endif
         break;
       } else {
       }
@@ -348,20 +338,6 @@ int ObMajorMergeProgressChecker::get_tablet_ids(
     } else if (OB_UNLIKELY(cur_tablet_ids.empty())) {
       ret = OB_ERR_UNEXPECTED;
     } else {
-#ifdef ERRSIM
-      static int64_t enter_cnt = 0;
-      if (OB_SUCC(ret) && simple_schema.is_global_index_table()) {
-        ret = OB_E(EventTable::EN_GET_TABLET_LS_PAIR_IN_RS) OB_SUCCESS;
-        if (OB_FAIL(ret)) {
-          if (enter_cnt++ == 0) {
-            ret = OB_ITEM_NOT_MATCH;
-            STORAGE_LOG(INFO, "ERRSIM EN_GET_TABLET_LS_PAIR_IN_RS", K(ret), K(simple_schema), K(cur_tablet_ids));
-          } else {
-            ret = OB_SUCCESS;
-          }
-        }
-      }
-#endif
     }
   }
   return ret;
@@ -606,13 +582,6 @@ int ObMajorMergeProgressChecker::check_index_and_rest_table()
     LOG_INFO("progress is check finished", KR(ret), K_(progress));
   } else if (progress_.only_remain_special_table_to_verified() || table_ids_.empty()) {
     bool finish_validate = false;
-#ifdef ERRSIM
-    ret = OB_E(EventTable::EN_RS_CHECK_SPECIAL_TABLE) ret;
-    if (OB_FAIL(ret)) {
-      LOG_INFO("ERRSIM EN_RS_CHECK_SPECIAL_TABLE", K(ret));
-      ret = OB_SUCCESS; // clear errno
-    } else
-#endif
     if (OB_FAIL(ckm_validator_.deal_with_special_table_at_last(finish_validate))) {
     } else if (finish_validate) {
       progress_.deal_with_special_tablet();
@@ -654,14 +623,6 @@ int ObMajorMergeProgressChecker::check_progress()
             runtime_schema_version,
             ObMultiVersionSchemaService::RefreshSchemaMode::FORCE_LAZY))) {
         }
-#ifdef ERRSIM
-        if (OB_SUCC(ret)) {
-          ret = OB_E(EventTable::EN_RS_CHECK_MERGE_PROGRESS) OB_SUCCESS;
-          if (OB_FAIL(ret)) {
-            STORAGE_LOG(INFO, "ERRSIM EN_RS_CHECK_MERGE_PROGRESS", K(ret));
-          }
-        }
-#endif
         if (FAILEDx(check_verification(schema_guard, unfinish_table_id_array))) {
           // check local_tablet_checksum & table_index_checksum & cross_cluter_checksum
           // only record OB_CHECKSUM_ERROR, and thus avoid confusing DBA
@@ -904,11 +865,6 @@ int ObMajorMergeProgressChecker::get_idx_ckm_and_validate(
   int ret = OB_SUCCESS;
   ObTableCkmItems index_table_ckm{};
   bool should_handle_index_table = true;
-#ifdef ERRSIM
-  if (EN_SPECIAL_INDEX_TABLE_VERIFY && !index_table_ckm.get_table_schema()->should_not_validate_data_index_ckm()) {
-    should_handle_index_table = false;
-  }
-#endif
   // only for case : check special index table first
   if (should_handle_index_table) {
     if (OB_FAIL(index_table_ckm.build(index_table_id, get_compaction_scn(),
@@ -932,13 +888,6 @@ int ObMajorMergeProgressChecker::get_idx_ckm_and_validate(
     }
     if (OB_SUCC(ret) || OB_TABLE_NOT_EXIST == ret) {
       (void) deal_with_validated_table(index_table_id, 0 /*finish_index_cnt*/, index_table_ckm);
-#ifdef ERRSIM
-      if (EN_SPECIAL_INDEX_TABLE_VERIFY && index_table_ckm.get_table_schema()->should_not_validate_data_index_ckm()) { 
-        SERVER_EVENT_ADD("storage_engine", "special_index_table_verify",
-          "index_table_id", index_table_id,
-          "data_table_id", data_table_ckm.get_table_id());
-      }
-#endif
     }
   }
   return ret;

@@ -98,10 +98,6 @@ public:
       is_iter_end = true;
     } else if (callback->get_scn().is_min()) {
       TRANS_LOG_RET(ERROR, OB_ERR_UNEXPECTED, "callback scn is min_scn", KPC(callback));
-#ifdef ENABLE_DEBUG_LOG
-      usleep(5000);
-      ob_abort();
-#endif
       is_iter_end = true;
     } else if (0 >= need_remove_count_ && callback->get_scn() != last_scn_for_remove_) {
       // case4: the callback has exceeded the last log whose log ts need to be
@@ -400,9 +396,6 @@ public:
     } else if (is_commit_ && callback->get_scn().is_max()) {
       ret = OB_ERR_UNEXPECTED;
       TRANS_LOG(ERROR, "callback has not submitted log yet when commit callback", KP(callback));
-#ifdef ENABLE_DEBUG_LOG
-      ob_abort();
-#endif
     } else if (is_commit_
                && OB_FAIL(callback->trans_commit())) {
       TRANS_LOG(ERROR, "trans commit failed", KPC(callback));

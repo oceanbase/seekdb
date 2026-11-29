@@ -24,7 +24,6 @@
 #include "share/ob_ddl_checksum.h"
 #include "storage/scheduler/ob_dag_warning_history_mgr.h"
 #include "storage/tx_storage/ob_ls_service.h"
-#include "share/ob_ddl_sim_point.h"
 #include "storage/compaction/ob_tablet_scheduler.h"
 #include "storage/ob_storage_schema_util.h"
 #include "storage/compaction/ob_schedule_dag_func.h"
@@ -449,12 +448,6 @@ int ObDDLTableMergeTask::merge_full_direct_load_ddl_kvs_for_sn(ObLS *ls, ObTable
   } else if (OB_FAIL(tablet.get_ddl_sstables(ddl_table_iter))) {
   } else {
     DEBUG_SYNC(BEFORE_DDL_TABLE_MERGE_TASK);
-#ifdef ERRSIM
-    if (::oceanbase::common::errsim_config().errsim_test_tablet_id.load() > 0 && merge_param_.tablet_id_.id() == ::oceanbase::common::errsim_config().errsim_test_tablet_id.load()) {
-      LOG_INFO("test tablet ddl merge start", K(ret), K(merge_param_));
-      DEBUG_SYNC(BEFORE_LOB_META_TABELT_DDL_MERGE_TASK);
-    }
-#endif
     ObTabletDDLParam ddl_param;
     bool is_data_complete = false;
     const ObSSTable *first_major_sstable = nullptr;
@@ -1050,13 +1043,6 @@ int ObTabletDDLUtil::compact_ddl_kv(
       }
     }
 
-#ifdef ERRSIM
-    if (OB_SUCC(ret) && ddl_param.table_key_.is_major_sstable()) {
-      ret = OB_E(EventTable::EN_DDL_COMPACT_FAIL) OB_SUCCESS;
-      if (OB_FAIL(ret)) {
-      }
-    }
-#endif
 
     if (OB_FAIL(ret)) {
     } else if (OB_FAIL(compact_ro_ddl_sstable(tablet, ddl_sstable_iter, frozen_ddl_kvs, ddl_param, storage_schema, allocator, compacted_sstable_handle))) {
@@ -1183,7 +1169,6 @@ int ObTabletDDLUtil::report_ddl_checksum(
     ret = OB_TABLE_NOT_EXIST;
     LOG_INFO("table not exit", K(ret), K(table_id));
     ret = OB_TASK_EXPIRED; // for ignore warning
-  } else if (OB_FAIL(DDL_SIM(ddl_task_id, REPORT_DDL_CHECKSUM_FAILED))) {
   } else {
     ObArray<ObColDesc> column_ids;
     ObArray<ObDDLChecksumItem> ddl_checksum_items;
@@ -1203,15 +1188,6 @@ int ObTabletDDLUtil::report_ddl_checksum(
       item.column_id_ = column_ids.at(i).col_id_;
       item.task_id_ = tablet_id.id();
       item.checksum_ = column_checksums[i];
-#ifdef ERRSIM
-      if (OB_SUCC(ret)) {
-        ret = OB_E(EventTable::EN_HIDDEN_CHECKSUM_DDL_TASK) OB_SUCCESS;
-        // set the checksum of the second column inconsistent with the report checksum of data table. (report_ddl_column_checksum())
-        if (OB_FAIL(ret) && 17 == item.column_id_) {
-          item.checksum_ = i + 100;
-        }
-      }
-#endif
       if (item.column_id_ >= OB_MIN_SHADOW_COLUMN_ID ||
           item.column_id_ == OB_HIDDEN_TRANS_VERSION_COLUMN_ID ||
           item.column_id_ == OB_HIDDEN_SQL_SEQUENCE_COLUMN_ID) {
@@ -1219,14 +1195,6 @@ int ObTabletDDLUtil::report_ddl_checksum(
       } else if (OB_FAIL(ddl_checksum_items.push_back(item))) {
       }
     }
-#ifdef ERRSIM
-    if (OB_SUCC(ret)) {
-      ret = OB_E(EventTable::EN_DDL_REPORT_CHECKSUM_FAIL) OB_SUCCESS;
-      if (OB_FAIL(ret)) {
-        LOG_ERROR("errsim report checksum failed", KR(ret));
-      }
-    }
-#endif
     if (OB_FAIL(ret)) {
     } else if (OB_FAIL(ObDDLChecksumOperator::update_checksum(data_format_version, ddl_checksum_items, *sql_proxy))) {
     } else {

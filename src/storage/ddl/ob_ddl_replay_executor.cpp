@@ -300,14 +300,6 @@ int ObDDLRedoReplayExecutor::filter_redo_log_(
   UNUSED(redo_info);
   UNUSED(tablet_handle);
   can_skip = false;
-#ifdef ERRSIM
-  if (OB_SUCC(ret)) {
-    ret = EN_REPLAY_REDO_DDL_LOG_WAIT;
-    if (OB_FAIL(ret)) {
-      LOG_INFO("EN_REPLAY_REDO_DDL_LOG_WAIT replay ddl redo failed", K(ret), K(redo_info), K(can_skip));
-    }
-  }
-#endif
   return ret;
 }
 

@@ -642,46 +642,6 @@ ObCopySSTableInfoObProducer::ObCopySSTableInfoObProducer()
     status_(ObCopyTabletStatus::MAX_STATUS)
 {
 }
-#ifdef ERRSIM
-void errsim_copy_new_sstable_array(const ObTabletID &tablet_id, ObTableStoreIterator &iter)
-{
-  int ret = EN_ONLY_COPY_OLD_VERSION_MAJOR_SSTABLE ? : OB_SUCCESS;
-  if (OB_FAIL(ret) && tablet_id.id() > ObTabletID::MIN_USER_TABLET_ID) {
-    ObTableStoreIterator tmp_iter;
-    ObITable *table = nullptr;
-    ObITable *old_major = nullptr;
-    ret = OB_SUCCESS;
-    while (OB_SUCC(ret)) { // loop all sstable to skip new version major
-      bool push_flag = true;
-      if (OB_FAIL(iter.get_next(table))) {
-        if (OB_ITER_END != ret) {
-          LOG_WARN("failed to get next table", K(ret), K(iter));
-        }
-      } else if (table->is_major_sstable()) {
-        if (NULL == old_major) {
-          old_major = table;
-        } else {
-          push_flag = false;
-          FLOG_INFO("ERRSIM EN_ONLY_COPY_OLD_VERSION_MAJOR_SSTABLE, skip copy major sstable", KR(ret), KPC(table));
-        }
-      }
-      if (OB_FAIL(ret) || !push_flag) {
-      } else if (OB_FAIL(tmp_iter.add_table(table))) {
-        LOG_WARN("failed to add table", KR(ret));
-      }
-    } // while
-    ret = (OB_ITER_END == ret ? OB_SUCCESS : ret);
-    if (OB_SUCC(ret)) {
-      iter.reset();
-      if (OB_FAIL(iter.assign(tmp_iter))) {
-        LOG_WARN("failed to assgin tablet store iter", KR(ret), K(tmp_iter));
-      } else {
-        FLOG_INFO("get copy sstable after ERRSIM EN_ONLY_COPY_OLD_VERSION_MAJOR_SSTABLE", KR(ret), K(iter));
-      }
-    }
-  }
-}
-#endif
 
 int ObCopySSTableInfoObProducer::init(
     const obcall::ObCopyTabletSSTableInfoArg &tablet_sstable_info,

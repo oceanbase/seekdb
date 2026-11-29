@@ -131,13 +131,6 @@ int ObExprJoinFilter::check_rf_ready(
     if (join_filter_ctx->need_wait_ready()) {
       while (!join_filter_ctx->is_ready_ && OB_SUCC(exec_ctx.fast_check_status())) {
         if (OB_NOT_NULL(rf_msg)) {
-#ifdef ERRSIM
-          int ecode = EventTable::EN_PX_JOIN_FILTER_HOLD_MSG;
-          if (OB_SUCCESS != ecode && OB_SUCC(ret)) {
-            ob_usleep(80000000);
-            ret = ecode;
-          }
-#endif
           if (rf_msg->check_ready()) {
             break;
           }

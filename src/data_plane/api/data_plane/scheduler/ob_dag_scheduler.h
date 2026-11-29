@@ -563,10 +563,6 @@ protected:
   int check_task_status();
   int inner_finish_task(ObITask *&task, int64_t *ready_task_cnt = nullptr);
   bool inner_has_finished();
-#ifdef ERRSIM
-public:
-  virtual common::ObErrsimModuleType::TYPE get_module_type() { return ObErrsimModuleType::ERRSIM_MODULE_NONE; }
-#endif
 
 protected:
   int dag_ret_;

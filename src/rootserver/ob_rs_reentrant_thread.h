@@ -78,11 +78,7 @@ private:
   // =-1 :close check thread;
   int64_t last_run_timestamp_;
   pid_t thread_id_;
-#ifdef ERRSIM   //for obtest
-  static const int64_t MAX_THREAD_SCHEDULE_OVERRUN_TIME = 5LL * 1000LL * 1000LL;
-#else
   static const int64_t MAX_THREAD_SCHEDULE_OVERRUN_TIME = 10LL * 60LL * 1000LL * 1000LL;
-#endif
 };
 
 }//ns rootserver

@@ -723,7 +723,6 @@ int ObLS::register_local_services_()
   } else if (OB_FAIL(local_log_handler_set_.register_handler(
       INTERNAL_TABLE_NOTIFIER_LOG_BASE_TYPE, refresh_handler))) {
   }
-#ifdef OB_BUILD_SYS_VEC_IDX
   if (OB_SUCC(ret)) {
     // The vector index scheduler owns its lifecycle independently.
     if (OB_FAIL(init_vector_idx_scheduler_())) {
@@ -733,7 +732,6 @@ int ObLS::register_local_services_()
       }
     }
   }
-#endif
 
   return ret;
 }
@@ -827,11 +825,9 @@ void ObLS::unregister_local_services_()
   unregister_composition_log_handler_(SYS_DDL_SCHEDULER_LOG_BASE_TYPE);
   unregister_composition_log_handler_(DDL_SERVICE_LAUNCHER_LOG_BASE_TYPE);
   local_log_handler_set_.unregister_handler(INTERNAL_TABLE_NOTIFIER_LOG_BASE_TYPE);
-#ifdef OB_BUILD_SYS_VEC_IDX
   unregister_composition_log_handler_(VEC_INDEX_SERVICE_LOG_BASE_TYPE);
   unregister_vector_index_log_handler_(VEC_INDEX_LOG_BASE_TYPE);
   destroy_vector_idx_scheduler_();
-#endif
 }
 
 void ObLS::unregister_from_service_()

@@ -1004,12 +1004,6 @@ int ObLSTabletService::update_tablet_restore_status(
       } else if (OB_FAIL(safe_update_cas_tablet(key, disk_addr, tablet_handle, new_tablet_handle, time_guard))) {
       } else {
         LOG_INFO("succeeded to build new tablet", K(ret), K(key), K(disk_addr), K(restore_status), K(tablet_handle));
-#ifdef ERRSIM
-        SERVER_EVENT_SYNC_ADD("physical_restore", "update_tablet_restore_status",
-                              "tablet_id", tablet_id.id(),
-                              "old_restore_status", current_status,
-                              "new_restore_status", restore_status);
-#endif
       }
 
       if (OB_FAIL(ret)) {
@@ -1127,9 +1121,6 @@ int ObLSTabletService::get_tablet_with_timeout(
 
 int ObLSTabletService::direct_get_tablet(const common::ObTabletID &tablet_id, ObTabletHandle &handle)
 {
-#ifdef ENABLE_DEBUG_LOG
-  ObTimeGuard tg("direct_get_tablet", 10_ms);
-#endif
   int ret = OB_SUCCESS;
   const ObTabletMapKey key(tablet_id);
 
@@ -2760,7 +2751,7 @@ int ObLSTabletService::check_is_gencol_check_failed(const ObRelativeTable &data_
     if (OB_ISNULL(schema_service)) {
       ret = OB_ERR_UNEXPECTED;
     } else if (OB_FAIL(schema_service->get_runtime_schema_guard(schema_guard))) {
-    }  else if (OB_FAIL(schema_guard.get_table_schema( index_table_id, index_table_schema))) {
+    } else if (OB_FAIL(schema_guard.get_table_schema( index_table_id, index_table_schema))) {
     } else if (OB_ISNULL(index_table_schema)) {
       ret = OB_ERR_UNEXPECTED;
     } else if (OB_FAIL(schema_guard.get_table_schema( index_table_schema->get_data_table_id(), data_table_schema))) {
@@ -4432,16 +4423,6 @@ void ObLSTabletService::dump_diag_info_for_old_row_loss(
         get_merge = nullptr;
       }
     }
-#ifdef ENABLE_DEBUG_LOG
-    // print single row check info
-    if (store_ctx.mvcc_acc_ctx_.tx_id_.is_valid()) {
-      transaction::ObTransService *trx = ::oceanbase::share::server_service<::oceanbase::transaction::ObTransService>();
-      if (OB_NOT_NULL(trx)
-          && NULL != trx->get_defensive_check_mgr()) {
-        (void)trx->get_defensive_check_mgr()->dump(store_ctx.mvcc_acc_ctx_.tx_id_);
-      }
-    }
-#endif
   }
 }
 

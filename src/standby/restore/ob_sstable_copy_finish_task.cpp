@@ -411,19 +411,6 @@ int ObSSTableCopyFinishTask::process()
     LOG_INFO("succeed sstable copy finish", K(copy_ctx_));
   }
 
-#ifdef ERRSIM
-  if (OB_SUCC(ret)) {
-    if (copy_ctx_.helper_->get_config().errsim_migration_tablet_id_ == copy_ctx_.tablet_id_.id()
-      && ObITable::is_major_sstable(copy_ctx_.table_key_.table_type_)
-    ) {
-      // inject error when finish copying 3rd major sstable
-      if (3 == copy_ctx_.extra_info_->get_major_count()) {
-        ret = SSTABLE_COPY_FINISH_TASK_FAILED ? : OB_SUCCESS;
-        LOG_ERROR("fake SSTABLE_COPY_FINISH_TASK_FAILED", K(ret), K(copy_ctx_));
-      }
-    }
-  }
-#endif
 
   if (OB_FAIL(ret)) {
     if (OB_TABLET_NOT_EXIST == ret) {
@@ -492,14 +479,6 @@ int ObSSTableCopyFinishTask::prepare_data_store_desc_(
     LOG_WARN("failed to get tablet", K(ret), K(tablet_id));
   }
 
-#ifdef ERRSIM
-  if (OB_SUCC(ret)) {
-    ret = PHYSICAL_COPY_TASK_GET_TABLET_FAILED ? : OB_SUCCESS;
-    if (OB_FAIL(ret)) {
-      STORAGE_LOG(ERROR, "fake PHYSICAL_COPY_TASK_GET_TABLET_FAILED", K(ret));
-    }
-  }
-#endif
   if (OB_FAIL(ret)) {
   } else if (OB_ISNULL(tablet = tablet_handle.get_obj())) {
     ret = OB_ERR_UNEXPECTED;

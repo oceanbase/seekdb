@@ -126,17 +126,6 @@ int ObPxFifoCoordOp::fetch_rows(const int64_t row_cnt)
     first_row_fetched_ = true; // control no longer actively calling startup_msg_loop, subsequent loops are message triggered
   }
 
-#ifdef ERRSIM
-  ObSQLSessionInfo *session = ctx_.get_my_session();
-  int64_t query_timeout = 0;
-  session->get_query_timeout(query_timeout);
-  int ecode = EVENT_CALL(EventTable::EN_PX_QC_EARLY_TERMINATE, query_timeout);
-  if (OB_SUCCESS != ecode && OB_SUCC(ret)) {
-    LOG_WARN("fifo qc not interrupt qc by design", K(ecode), K(query_timeout));
-    sleep(14);
-    return ecode;
-  }
-#endif
 
   while (OB_SUCC(ret)) {
     // rows must received by coord op instead of receive op, otherwise we will
