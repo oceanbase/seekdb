@@ -17,7 +17,6 @@
 #ifndef OCEANBASE_LIB_TIMEZONE_OB_TIME_CONVERT_
 #define OCEANBASE_LIB_TIMEZONE_OB_TIME_CONVERT_
 
-//#include "common/timezone/ob_timezone_util.h"
 //#include "common/timezone/ob_timezone_info.h"
 #include "lib/string/ob_string.h"
 #include "lib/ob_date_unit_type.h"

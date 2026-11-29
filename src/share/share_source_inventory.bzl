@@ -143,7 +143,6 @@ SHARE_UNITY_GROUPS = [
             "src/share/ob_admin_dump_helper.cpp",
             "src/share/ob_common_id.cpp",
             "src/share/scn.cpp",
-            "src/share/ob_throttling_utils.cpp",
             "src/share/ob_batch_selector.cpp",
             "src/share/ob_server_role.cpp",
             "src/share/ob_server_switchover_status.cpp",

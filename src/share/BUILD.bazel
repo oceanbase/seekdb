@@ -604,15 +604,6 @@ cc_library(
     ],
 )
 
-cc_library(
-    name = "schema_storage_cache_policy_persistence_interface",
-    includes = [".."],
-    hdrs = [],
-    features = ["layering_check"],
-    tags = ["manual"],
-    visibility = ["//src/share:__pkg__"],
-)
-
 _SCHEMA_FOUNDATION_TYPES_UNITY_GROUP = select_unity_sources(
     SHARE_UNITY_GROUPS,
     "schema_foundation_types",
@@ -1615,7 +1606,6 @@ _SHARE_RUNTIME_DEPS = _SHARE_RUNTIME_GENERATED_DEPS + [
     ":schema_partition_entities",
     ":schema_partition_iteration",
     ":schema_partition_model",
-    ":schema_storage_cache_policy_persistence_interface",
     ":scn_interface",
     ":runtime_foundation",
     ":semistruct",

@@ -176,7 +176,6 @@ _STORAGE_RUNTIME_NATIVE_DEPS = [
     "//src/logservice:logservice",
     "//src/share:log_protocol",
     "//src/query:sql_name_service",
-    "//src/query:split_range_sampler_interface",
     "//src/query:query_api_interface",
     "//src/share:_generated_inner_table_headers",
     "//src/share:datum",

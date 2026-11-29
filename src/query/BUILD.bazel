@@ -130,18 +130,6 @@ cc_library(
 )
 
 cc_library(
-    name = "split_range_sampler_interface",
-    hdrs = ["api/query/split/ob_split_range_sampler.h"],
-    deps = [
-        "//src/oblib:oblib_foundation",
-    ],
-    includes = ["api"],
-    features = ["layering_check"],
-    tags = ["manual"],
-    visibility = ["//src:__subpackages__"],
-)
-
-cc_library(
     name = "vector_index_interface",
     hdrs = [
         "api/query/vector/ob_vector_index_adaptor.h",

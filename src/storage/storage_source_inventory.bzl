@@ -683,7 +683,6 @@ STORAGE_UNITY_GROUPS = [
             "src/storage/tablet/ob_tablet_delete_replay_executor.cpp",
             "src/storage/tablet/ob_tablet_ddl_complete_replay_executor.cpp",
             "src/storage/tablet/ob_tablet_full_medium_info.cpp",
-            "src/storage/tablet/ob_tablet_full_memory_mds_data.cpp",
             "src/storage/tablet/ob_tablet_mds_data.cpp",
             "src/storage/tablet/ob_tablet_mds_data_cache.cpp",
             "src/storage/tablet/ob_tablet_dumped_medium_info.cpp",

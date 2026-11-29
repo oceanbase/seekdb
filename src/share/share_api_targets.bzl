@@ -645,7 +645,6 @@ _SHARE_SEMANTIC_HEADER_TARGETS = {
             "ob_occam_thread_pool.h",
             "ob_occam_time_guard.h",
             "ob_shared_timer.h",
-            "ob_throttling_utils.h",
         ],
         deps = [
             ":core_types",

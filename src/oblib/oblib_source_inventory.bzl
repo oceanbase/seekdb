@@ -411,9 +411,6 @@ OBLIB_UNITY_GROUPS = {
     ],
 }
 OBLIB_STANDALONE_CXX_SOURCES = {
-    "src/oblib/common:oblib_common": [
-        "src/oblib/common/timezone/ob_timezone_util.cpp",
-    ],
     "src/oblib/lib:malloc_hook": [
         "src/oblib/lib/alloc/malloc_hook.cpp",
         "src/oblib/lib/alloc/malloc_hook_extended.cpp",

@@ -44,8 +44,6 @@ class ObMediumCompactionInfoList;
 
 namespace storage
 {
-class ObTabletFullMemoryMdsData;
-
 class ObTabletMdsDumpStruct
 {
   OB_UNIS_VERSION(1);

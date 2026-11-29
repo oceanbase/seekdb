@@ -62,7 +62,6 @@ _ROOTSERVER_NATIVE_DEPS = [
     "//src/query:root_command_service",
     "//src/share:local_ddl_serial_call",
     "//src/query:scheduler_interface",
-    "//src/query:split_range_sampler_interface",
     "//src/query:vector_index_interface",
     "//src/share:_generated_inner_table_headers",
     "//src/share:autoincrement_runtime",
