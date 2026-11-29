@@ -1748,9 +1748,12 @@ int ObRawExprResolverImpl::process_column_ref_node(const peg::Node &node, ObRawE
   int ret = OB_SUCCESS;
   int64_t lambda_index = -1;
   if (lambda_parameters_ != nullptr) {
-    const ObString spelling = source_text(node);
-    for (int64_t i = 0; i < lambda_parameters_->count() && lambda_index < 0; ++i) {
-      if (spelling == lambda_parameters_->at(i)) { lambda_index = i; }
+    const auto parts = peg::name_parts(node);
+    if (parts.size() == 1 && !peg::name_is_wildcard(node)) {
+      const ObString name = syntax_text(parts[0].text());
+      for (int64_t i = 0; i < lambda_parameters_->count() && lambda_index < 0; ++i) {
+        if (name.compare_equal(lambda_parameters_->at(i))) { lambda_index = i; }
+      }
     }
   }
   if (lambda_index >= 0) {

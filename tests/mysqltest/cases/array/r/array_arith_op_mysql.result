@@ -1755,6 +1755,11 @@ lambda_parameter_names
 short_first	long_first
 [21]	[21]
 ERROR 42000: Duplicated parameters
+quoted_lambda_parameter_references
+quoted_ref	escaped_ref
+[2]	[3]
+mixed_ref
+[21]
 constant_lambda_without_bound_parameters
 id	m
 1	[42,42]
