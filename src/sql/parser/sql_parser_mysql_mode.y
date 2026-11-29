@@ -794,21 +794,17 @@ column_name
 {
   malloc_non_terminal_node($$, result->malloc_pool_, T_COLUMN_REF, 3, NULL, NULL, $1);
   dup_node_string($1, $$, result->malloc_pool_);
-#ifndef SQL_PARSER_COMPILATION
   lookup_pl_exec_symbol($$, result, @1.first_column, @1.last_column, false, false, false);
-#endif
 }
 | relation_name '.' column_name
 {
   malloc_non_terminal_node($$, result->malloc_pool_, T_COLUMN_REF, 3, NULL, $1, $3);
   dup_node_string($3, $$, result->malloc_pool_);
-#ifndef SQL_PARSER_COMPILATION
   if (3 == $1->str_len_) {
     if (0 == strcasecmp("NEW", $1->str_value_) || 0 == strcasecmp("OLD", $1->str_value_)) {
       lookup_pl_exec_symbol($$, result, @1.first_column, @3.last_column, true, false, false);
     }
   }
-#endif
 }
 | relation_name '.' mysql_reserved_keyword
 {
@@ -833,13 +829,11 @@ column_name
   ParseNode* col_node = $1->children_[1];
   malloc_non_terminal_node($$, result->malloc_pool_, T_COLUMN_REF, 3, db_node, tb_node, col_node);
   dup_node_string(col_node, $$, result->malloc_pool_);
-  #ifndef SQL_PARSER_COMPILATION
   if (3 == tb_node->str_len_) {
     if (0 == strcasecmp("NEW", tb_node->str_value_) || 0 == strcasecmp("OLD", tb_node->str_value_)) {
       lookup_pl_exec_symbol($$, result, @1.first_column, @1.last_column, true, false, false);
     }
   }
-  #endif
 }
 | relation_name '.' '*'
 {
@@ -929,9 +923,7 @@ column_name
     get_non_reserved_node(col_name, result->malloc_pool_, @1.first_column, @1.last_column);
     malloc_non_terminal_node($$, result->malloc_pool_, T_COLUMN_REF, 3, NULL, NULL, col_name);
     dup_node_string(col_name, $$, result->malloc_pool_);
-  #ifndef SQL_PARSER_COMPILATION
     lookup_pl_exec_symbol($$, result, @1.first_column, @1.last_column, false, false, false);
-  #endif
   } else {
     yyerror(&@1, result, "force key work can be used to be name in PL\n");
     YYABORT_PARSE_SQL_ERROR;
@@ -944,9 +936,7 @@ column_name
     get_non_reserved_node(col_name, result->malloc_pool_, @1.first_column, @1.last_column);
     malloc_non_terminal_node($$, result->malloc_pool_, T_COLUMN_REF, 3, NULL, NULL, col_name);
     dup_node_string(col_name, $$, result->malloc_pool_);
-  #ifndef SQL_PARSER_COMPILATION
     lookup_pl_exec_symbol($$, result, @1.first_column, @1.last_column, false, false, false);
-  #endif
   } else {
     yyerror(&@1, result, "cascade key work can be used to be name in PL\n");
     YYABORT_PARSE_SQL_ERROR;
@@ -1144,49 +1134,35 @@ bool_pri:
 bool_pri IS NULLX %prec IS
 {
   malloc_non_terminal_node($$, result->malloc_pool_, T_OP_IS, 2, $1, $3);
-  check_ret(setup_token_pos_info_and_dup_string($$, result, @1.first_column, @3.last_column),
-            &@1, result);
 }
 | bool_pri IS not NULLX %prec IS
 {
   (void)($3);
   malloc_non_terminal_node($$, result->malloc_pool_, T_OP_IS_NOT, 2, $1, $4);
-  check_ret(setup_token_pos_info_and_dup_string($$, result, @1.first_column, @4.last_column),
-            &@1, result);
 }
 | bool_pri COMP_LE predicate
 {
   malloc_non_terminal_node($$, result->malloc_pool_, T_OP_LE, 2, $1, $3);
-  check_ret(setup_token_pos_info_and_dup_string($$, result, @1.first_column, @3.last_column),
-            &@1, result);
 }
 | bool_pri COMP_LE sub_query_flag select_with_parens
 {
 	ParseNode *sub_query = NULL;
 	malloc_non_terminal_node(sub_query, result->malloc_pool_, $3->type_, 1, $4);
 	malloc_non_terminal_node($$, result->malloc_pool_, T_OP_LE, 2, $1, sub_query);
-  check_ret(setup_token_pos_info_and_dup_string($$, result, @1.first_column, @4.last_column),
-            &@1, result);
 }
 | bool_pri COMP_LT predicate
 {
   malloc_non_terminal_node($$, result->malloc_pool_, T_OP_LT, 2, $1, $3);
-  check_ret(setup_token_pos_info_and_dup_string($$, result, @1.first_column, @3.last_column),
-            &@1, result);
 }
 | bool_pri COMP_LT sub_query_flag select_with_parens
 {
   ParseNode *sub_query = NULL;
   malloc_non_terminal_node(sub_query, result->malloc_pool_, $3->type_, 1, $4);
   malloc_non_terminal_node($$, result->malloc_pool_, T_OP_LT, 2, $1, sub_query);
-  check_ret(setup_token_pos_info_and_dup_string($$, result, @1.first_column, @4.last_column),
-            &@1, result);
 }
 | bool_pri COMP_EQ predicate %prec COMP_EQ
 {
   malloc_non_terminal_node($$, result->malloc_pool_, T_OP_EQ, 2, $1, $3);
-  check_ret(setup_token_pos_info_and_dup_string($$, result, @1.first_column, @3.last_column),
-            &@1, result);
 }
 | bool_pri COMP_EQ sub_query_flag any_expr %prec COMP_EQ
 {
@@ -1197,62 +1173,44 @@ bool_pri IS NULLX %prec IS
     ParseNode *sub_query = NULL;
     malloc_non_terminal_node(sub_query, result->malloc_pool_, $3->type_, 1, $4);
     malloc_non_terminal_node($$, result->malloc_pool_, T_OP_EQ, 2, $1, sub_query);
-    check_ret(setup_token_pos_info_and_dup_string($$, result, @1.first_column, @4.last_column),
-              &@1, result);
   }
 }
 | bool_pri COMP_NSEQ predicate %prec COMP_NSEQ
 {
   malloc_non_terminal_node($$, result->malloc_pool_, T_OP_NSEQ, 2, $1, $3);
-  check_ret(setup_token_pos_info_and_dup_string($$, result, @1.first_column, @3.last_column),
-            &@1, result);
 }
 | bool_pri COMP_GE predicate %prec COMP_GE
 {
   malloc_non_terminal_node($$, result->malloc_pool_, T_OP_GE, 2, $1, $3);
-  check_ret(setup_token_pos_info_and_dup_string($$, result, @1.first_column, @3.last_column),
-            &@1, result);
 }
 | bool_pri COMP_GE sub_query_flag select_with_parens %prec COMP_GE
 {
   ParseNode *sub_query = NULL;
   malloc_non_terminal_node(sub_query, result->malloc_pool_, $3->type_, 1, $4);
   malloc_non_terminal_node($$, result->malloc_pool_, T_OP_GE, 2, $1, sub_query);
-  check_ret(setup_token_pos_info_and_dup_string($$, result, @1.first_column, @4.last_column),
-            &@1, result);
 }
 | bool_pri COMP_GT predicate %prec COMP_GT
 {
   malloc_non_terminal_node($$, result->malloc_pool_, T_OP_GT, 2, $1, $3);
-  check_ret(setup_token_pos_info_and_dup_string($$, result, @1.first_column, @3.last_column),
-            &@1, result);
 }
 | bool_pri COMP_GT sub_query_flag select_with_parens %prec COMP_GT
 {
   ParseNode *sub_query = NULL;
   malloc_non_terminal_node(sub_query, result->malloc_pool_, $3->type_, 1, $4);
   malloc_non_terminal_node($$, result->malloc_pool_, T_OP_GT, 2, $1, sub_query);
-  check_ret(setup_token_pos_info_and_dup_string($$, result, @1.first_column, @4.last_column),
-            &@1, result);
 }
 | bool_pri COMP_NE predicate %prec COMP_NE
 {
   malloc_non_terminal_node($$, result->malloc_pool_, T_OP_NE, 2, $1, $3);
-  check_ret(setup_token_pos_info_and_dup_string($$, result, @1.first_column, @3.last_column),
-            &@1, result);
 }
 | bool_pri COMP_NE sub_query_flag select_with_parens %prec COMP_NE
 {
   ParseNode *sub_query = NULL;
   malloc_non_terminal_node(sub_query, result->malloc_pool_, $3->type_, 1, $4);
   malloc_non_terminal_node($$, result->malloc_pool_, T_OP_NE, 2, $1, sub_query);
-  check_ret(setup_token_pos_info_and_dup_string($$, result, @1.first_column, @4.last_column),
-            &@1, result);
 }
 | predicate {
   $$ = $1;
-  check_ret(setup_token_pos_info_and_dup_string($$, result, @1.first_column, @1.last_column),
-            &@1, result);
 }
 ;
 
@@ -1374,38 +1332,26 @@ bit_expr:
 bit_expr '|' bit_expr %prec '|'
 {
   malloc_non_terminal_node($$, result->malloc_pool_, T_OP_BIT_OR, 2, $1, $3);
-  check_ret(setup_token_pos_info_and_dup_string($$, result, @1.first_column, @3.last_column),
-            &@1, result);
 }
 | bit_expr '&' bit_expr %prec '&'
 {
   malloc_non_terminal_node($$, result->malloc_pool_, T_OP_BIT_AND, 2, $1, $3);
-  check_ret(setup_token_pos_info_and_dup_string($$, result, @1.first_column, @3.last_column),
-            &@1, result);
 }
 | bit_expr SHIFT_LEFT bit_expr %prec SHIFT_LEFT
 {
   malloc_non_terminal_node($$, result->malloc_pool_, T_OP_BIT_LEFT_SHIFT, 2, $1, $3);
-  check_ret(setup_token_pos_info_and_dup_string($$, result, @1.first_column, @3.last_column),
-            &@1, result);
 }
 | bit_expr SHIFT_RIGHT bit_expr %prec SHIFT_RIGHT
 {
   malloc_non_terminal_node($$, result->malloc_pool_, T_OP_BIT_RIGHT_SHIFT, 2, $1, $3);
-  check_ret(setup_token_pos_info_and_dup_string($$, result, @1.first_column, @3.last_column),
-            &@1, result);
 }
 | bit_expr '+' bit_expr %prec '+'
 {
   malloc_non_terminal_node($$, result->malloc_pool_, T_OP_ADD, 2, $1, $3);
-  check_ret(setup_token_pos_info_and_dup_string($$, result, @1.first_column, @3.last_column),
-            &@1, result);
 }
 | bit_expr '-' bit_expr %prec '-'
 {
   malloc_non_terminal_node($$, result->malloc_pool_, T_OP_MINUS, 2, $1, $3);
-  check_ret(setup_token_pos_info_and_dup_string($$, result, @1.first_column, @3.last_column),
-            &@1, result);
 }
 | bit_expr '+' INTERVAL expr date_unit %prec '+'
 {
@@ -1416,8 +1362,6 @@ bit_expr '|' bit_expr %prec '|'
   malloc_non_terminal_node(params, result->malloc_pool_, T_EXPR_LIST, 4, $1, $4, $5, tmp_node);
   make_name_node($$, result->malloc_pool_, "date_add");
   malloc_non_terminal_node($$, result->malloc_pool_, T_FUN_SYS, 2, $$, params);
-  check_ret(setup_token_pos_info_and_dup_string($$, result, @1.first_column, @4.last_column),
-            &@1, result);
 }
 | INTERVAL expr date_unit '+' bit_expr
 {
@@ -1428,8 +1372,6 @@ bit_expr '|' bit_expr %prec '|'
   malloc_non_terminal_node(params, result->malloc_pool_, T_EXPR_LIST, 4, $2, $3, $5, tmp_node);
   make_name_node($$, result->malloc_pool_, "date_add");
   malloc_non_terminal_node($$, result->malloc_pool_, T_FUN_SYS, 2, $$, params);
-  check_ret(setup_token_pos_info_and_dup_string($$, result, @1.first_column, @4.last_column),
-            &@1, result);
 }
 | bit_expr '-' INTERVAL expr date_unit %prec '-'
 {
@@ -1437,50 +1379,34 @@ bit_expr '|' bit_expr %prec '|'
   malloc_non_terminal_node(params, result->malloc_pool_, T_EXPR_LIST, 3, $1, $4, $5);
   make_name_node($$, result->malloc_pool_, "date_sub");
   malloc_non_terminal_node($$, result->malloc_pool_, T_FUN_SYS, 2, $$, params);
-  check_ret(setup_token_pos_info_and_dup_string($$, result, @1.first_column, @4.last_column),
-            &@1, result);
 }
 | bit_expr '*' bit_expr %prec '*'
 {
   malloc_non_terminal_node($$, result->malloc_pool_, T_OP_MUL, 2, $1, $3);
-  check_ret(setup_token_pos_info_and_dup_string($$, result, @1.first_column, @3.last_column),
-            &@1, result);
 }
 | bit_expr '/' bit_expr %prec '/'
 {
   malloc_non_terminal_node($$, result->malloc_pool_, T_OP_DIV, 2, $1, $3);
-  check_ret(setup_token_pos_info_and_dup_string($$, result, @1.first_column, @3.last_column),
-            &@1, result);
 }
 | bit_expr '%' bit_expr
 {
   malloc_non_terminal_node($$, result->malloc_pool_, T_OP_MOD, 2, $1, $3);
-  check_ret(setup_token_pos_info_and_dup_string($$, result, @1.first_column, @3.last_column),
-            &@1, result);
 }
 | bit_expr MOD bit_expr
 {
   malloc_non_terminal_node($$, result->malloc_pool_, T_OP_MOD, 2, $1, $3);
-  check_ret(setup_token_pos_info_and_dup_string($$, result, @1.first_column, @3.last_column),
-            &@1, result);
 }
 | bit_expr DIV bit_expr
 {
   malloc_non_terminal_node($$, result->malloc_pool_, T_OP_INT_DIV, 2, $1, $3);
-  check_ret(setup_token_pos_info_and_dup_string($$, result, @1.first_column, @3.last_column),
-            &@1, result);
 }
 | bit_expr '^' bit_expr
 {
   malloc_non_terminal_node($$, result->malloc_pool_, T_OP_BIT_XOR, 2, $1, $3);
-  check_ret(setup_token_pos_info_and_dup_string($$, result, @1.first_column, @3.last_column),
-            &@1, result);
 }
 | simple_expr %prec LOWER_THAN_NEG
 {
   $$ = $1;
-  check_ret(setup_token_pos_info_and_dup_string($$, result, @1.first_column, @1.last_column),
-            &@1, result);
 }
 ;
 
@@ -8523,15 +8449,12 @@ FROM DUAL opt_where opt_groupby opt_having opt_named_windows
   select_node->children_[PARSE_SELECT_DYNAMIC_HAVING] = $9;
   select_node->children_[PARSE_SELECT_NAMED_WINDOWS] = $10;
   $$ = select_node;
-
-  setup_token_pos_info(select_node, @1.first_column - 1, 6);
 }
 | select_with_opt_hint opt_query_expression_option_list select_expr_list into_opt opt_where opt_groupby opt_having opt_named_windows
 {
   ParseNode *project_list = NULL;
   ParseNode *select_node = NULL;
   merge_nodes(project_list, result, T_PROJECT_LIST, $3);
-  setup_token_pos_info($$, @1.first_column - 1, 5);
   malloc_select_node(select_node, result->malloc_pool_);
   select_node->children_[PARSE_SELECT_DISTINCT] = $2;
   select_node->children_[PARSE_SELECT_SELECT] = project_list;
@@ -8542,7 +8465,6 @@ FROM DUAL opt_where opt_groupby opt_having opt_named_windows
   select_node->children_[PARSE_SELECT_DYNAMIC_HAVING] = $7;
   select_node->children_[PARSE_SELECT_NAMED_WINDOWS] = $8;
   $$ = select_node;
-  setup_token_pos_info(select_node, @1.first_column - 1, 6);
 }
 ;
 
@@ -8803,22 +8725,6 @@ SELECT {$$ = NULL;}
 | SELECT_HINT_BEGIN hint_list_with_end
 {
   $$ = $2;
-#ifdef SQL_PARSER_COMPILATION
-  if (NULL != $$) {
-    if (OB_UNLIKELY(NULL == $2)) {
-      yyerror(NULL, result, "hint_list_with_end not cannot be NULL here");
-      YYABORT;
-    } else {
-      // select /*+ no_rewrite */ 1 from dual;
-      // @1.first_column: pos of 'select' (1)
-      // @1.last_column: pos of '+' (10)
-      // @2.first_column: start pos of 'no_rewrite' (12)
-      // @2.last_column: end pos of '*/' (24)
-      setup_token_pos_info($$, @1.last_column - 1, @2.last_column - @1.last_column + 1);
-      result->stop_add_comment_ = true;
-    }
-  }
-#endif
 }
 
 update_with_opt_hint:
@@ -8855,9 +8761,6 @@ opt_where opt_groupby opt_having opt_named_windows
   select_node->children_[PARSE_SELECT_INTO] = $4;
   select_node->children_[PARSE_SELECT_NAMED_WINDOWS] = $10;
   $$ = select_node;
-
-  setup_token_pos_info(from_list, @5.first_column - 1, 4);
-  setup_token_pos_info(select_node, @1.first_column - 1, 6);
 }
 ;
 
@@ -8867,7 +8770,6 @@ opt_where:
 | WHERE opt_hint_value expr
 {
   malloc_non_terminal_node($$, result->malloc_pool_, T_WHERE_CLAUSE, 2, $3, $2);
-  setup_token_pos_info($$, @1.first_column - 1, 5);
 }
 ;
 
@@ -8884,21 +8786,14 @@ limit_clause:
 LIMIT limit_expr OFFSET limit_expr
 {
   malloc_non_terminal_node($$, result->malloc_pool_, T_LIMIT_CLAUSE, 2, $2, $4);
-  check_ret(setup_token_pos_info_and_dup_string($$, result, @1.first_column, @4.last_column),
-            &@1, result);
 }
 | LIMIT limit_expr
 {
   malloc_non_terminal_node($$, result->malloc_pool_, T_LIMIT_CLAUSE, 2, $2, NULL);
-  check_ret(setup_token_pos_info_and_dup_string($$, result, @1.first_column, @2.last_column),
-            &@1, result);
 }
 | LIMIT limit_expr ',' limit_expr
 {
   malloc_non_terminal_node($$, result->malloc_pool_, T_COMMA_LIMIT_CLAUSE, 2, $2, $4);
-  // setup_token_pos_info($$, @1.first_column - 1, @4.last_column - @1.first_column + 1);
-  check_ret(setup_token_pos_info_and_dup_string($$, result, @1.first_column, @4.last_column),
-            &@1, result);
 }
 ;
 
@@ -10359,7 +10254,6 @@ opt_groupby:
 | GROUP BY groupby_clause
 {
   malloc_non_terminal_node($$, result->malloc_pool_, T_GROUPBY_CLAUSE, 1, $3);
-  setup_token_pos_info($$, @1.first_column - 1, 8);
 }
 ;
 
@@ -10413,7 +10307,6 @@ ORDER BY sort_list
   ParseNode *sort_list = NULL;
   merge_nodes(sort_list, result, T_SORT_LIST, $3);
   malloc_non_terminal_node($$, result->malloc_pool_, T_ORDER_BY, 1, sort_list);
-  setup_token_pos_info($$, @1.first_column - 1, 8);
 }
 ;
 
@@ -10440,7 +10333,6 @@ ORDER BY sort_list_opt_null
   ParseNode *sort_list = NULL;
   merge_nodes(sort_list, result, T_SORT_LIST, $3);
   malloc_non_terminal_node($$, result->malloc_pool_, T_ORDER_BY, 1, sort_list);
-  setup_token_pos_info($$, @1.first_column - 1, 8);
 }
 ;
 
@@ -10493,7 +10385,6 @@ opt_having:
 | HAVING expr
 {
   $$ = $2;
-  setup_token_pos_info($$, @1.first_column - 1, 6);
 }
 ;
 
@@ -10597,14 +10488,12 @@ expr %prec LOWER_PARENS
   else
   {
     dup_expr_string($$, result, @1.first_column, @1.last_column);
-#ifndef SQL_PARSER_COMPILATION
     if (T_COLUMN_REF == $1->type_ && 3 == $1->num_child_ &&
         NULL != $1->children_[2] && T_STAR == $1->children_[2]->type_) {
           /* do nothing */
     } else {
       lookup_pl_exec_symbol($$, result, @1.first_column, @1.last_column, false, true, false);
     }
-#endif
   }
   $$->raw_sql_offset_ = @1.first_column - 1;
 }
@@ -10694,7 +10583,6 @@ expr %prec LOWER_PARENS
   malloc_terminal_node(star_node, result->malloc_pool_, T_STAR);
   malloc_non_terminal_node($$, result->malloc_pool_, T_PROJECT_STRING, 1, star_node);
   dup_expr_string($$, result, @1.first_column, @1.last_column);
-  setup_token_pos_info(star_node, @1.first_column - 1, 1);
 }
 ;
 
@@ -12410,9 +12298,7 @@ INTNUM
 {
   $$ = $1;
   if (result->pl_parse_info_.is_pl_parse_) {
-#ifndef SQL_PARSER_COMPILATION
     lookup_pl_exec_symbol($$, result, @1.first_column, @1.last_column, false, false, false);
-#endif
   }
 }
 ;
@@ -12515,9 +12401,7 @@ column_name
 {
   $$ = $1;
   if (result->pl_parse_info_.is_pl_parse_) {
-#ifndef SQL_PARSER_COMPILATION
     lookup_pl_exec_symbol($$, result, @1.first_column, @1.last_column, false, false, true);
-#endif
   }
 }
 ;
@@ -16242,9 +16126,7 @@ new_or_old_column_ref:
   }
   malloc_non_terminal_node($$, result->malloc_pool_, T_COLUMN_REF, 3, NULL, $1, $3);
   dup_node_string($3, $$, result->malloc_pool_);
-#ifndef SQL_PARSER_COMPILATION
   lookup_pl_exec_symbol($$, result, @1.first_column, @3.last_column, true, false, false);
-#endif
 }
 | id_dot_id
 {
@@ -16257,9 +16139,7 @@ new_or_old_column_ref:
   ParseNode* col_node = $1->children_[1];
   malloc_non_terminal_node($$, result->malloc_pool_, T_COLUMN_REF, 3, db_node, tb_node, col_node);
   dup_node_string(col_node, $$, result->malloc_pool_);
-#ifndef SQL_PARSER_COMPILATION
   lookup_pl_exec_symbol($$, result, @1.first_column, @1.last_column, true, false, false);
-#endif
 }
 
 column_name:

@@ -26,12 +26,14 @@ package(default_visibility = ["//visibility:private"])
 # Public Storage headers include this implementation file textually.
 cc_library(
     name = "_textual_ob_keybtree",
+    includes = [".."],
     textual_hdrs = ["memtable/mvcc/ob_keybtree.cpp"],
     visibility = ["//src:__subpackages__"],
 )
 
 cc_library(
     name = "multi_source_data_unit_interface",
+    includes = [".."],
     hdrs = ["memtable/ob_i_multi_source_data_unit.h"],
     deps = [
         "//src/oblib:oblib_foundation",
@@ -44,6 +46,7 @@ cc_library(
 
 cc_library(
     name = "storage_meta_object_interface",
+    includes = [".."],
     hdrs = ["meta_mem/ob_i_storage_meta_obj.h"],
     features = ["layering_check"],
     tags = ["manual"],
@@ -52,6 +55,7 @@ cc_library(
 
 unity_cc_library(
     name = "tablet_autoincrement_state",
+    includes = [".."],
     unity_members = STORAGE_TABLET_AUTOINCREMENT_STATE_SOURCES,
     public_hdrs = ["tablet/ob_tablet_autoincrement_state.h"],
     deps = [
@@ -78,6 +82,7 @@ unity_cc_library(
 
 cc_library(
     name = "tablet_autoincrement_service_internal",
+    includes = [".."],
     hdrs = ["ob_tablet_autoincrement_service.h"],
     deps = [
         "//src/oblib:oblib_foundation",
@@ -96,6 +101,7 @@ cc_library(
 
 cc_library(
     name = "tablet_autoincrement_handler_internal",
+    includes = [".."],
     hdrs = [],
     deps = [
         ":tablet_autoincrement_state",
@@ -113,6 +119,7 @@ cc_library(
 
 cc_library(
     name = "data_validation_service_internal",
+    includes = [".."],
     hdrs = [],
     deps = ["//src/data_plane:data_plane_api_interface"],
     features = ["layering_check"],
@@ -126,6 +133,7 @@ cc_library(
 
 cc_library(
     name = "ls_runtime_adapter_interface",
+    includes = [".."],
     hdrs = ["ls/ob_i_ls_runtime_adapter.h"],
     features = ["layering_check"],
     tags = ["manual"],
@@ -137,6 +145,7 @@ cc_library(
 
 cc_library(
     name = "log_storage_adapter_internal",
+    includes = [".."],
     hdrs = ["tx_storage/ob_log_storage_adapter.h"],
     deps = [
         "//src/logservice:logservice",
@@ -374,6 +383,7 @@ _STORAGE_EXACT_HEADER_DEPS = [
 
 cc_library(
     name = "storage_runtime_interface",
+    includes = [".."],
     hdrs = STORAGE_PUBLIC_HEADER_ROOTS,
     textual_hdrs = STORAGE_INTERFACE_CLOSURE_HEADERS,
     deps = [
@@ -402,6 +412,7 @@ cc_library(
 
 cc_library(
     name = "storage_runtime_internal_headers",
+    includes = [".."],
     hdrs = glob(
         ["**/*.h", "**/*.ipp"],
         allow_empty = True,
@@ -560,6 +571,7 @@ cc_library(
 
 cc_library(
     name = "tx_replay_test_headers",
+    includes = [".."],
     testonly = True,
     hdrs = ["tx/ob_tx_replay_executor.h"],
     deps = [

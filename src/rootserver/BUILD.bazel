@@ -241,6 +241,7 @@ _ROOTSERVER_RUNTIME_COMMON_DEPS = [
 
 cc_library(
     name = "rootserver_interface",
+    includes = [".."],
     hdrs = [
         header
         for header in ROOTSERVER_PUBLIC_HEADERS
@@ -264,6 +265,7 @@ cc_library(
 
 cc_library(
     name = "debug_sync_local_runtime_interface",
+    includes = [".."],
     hdrs = _DEBUG_SYNC_LOCAL_RUNTIME_HEADERS,
     features = ["layering_check"],
     tags = ["manual"],
@@ -272,6 +274,7 @@ cc_library(
 
 cc_library(
     name = "major_freeze_coordinator_adapter",
+    includes = [".."],
     hdrs = _MAJOR_FREEZE_ADAPTER_HEADERS,
     deps = ["//src/data_plane:major_freeze_coordinator_interface"],
     features = ["layering_check"],
@@ -281,6 +284,7 @@ cc_library(
 
 cc_library(
     name = "max_id_cache_adapter",
+    includes = [".."],
     hdrs = _MAX_ID_CACHE_ADAPTER_HEADERS,
     deps = ["//src/share:max_id_allocation"],
     features = ["layering_check"],
@@ -290,6 +294,7 @@ cc_library(
 
 cc_library(
     name = "debug_sync_broadcaster_adapter",
+    includes = [".."],
     hdrs = _DEBUG_SYNC_BROADCASTER_ADAPTER_HEADERS,
     deps = [
         ":debug_sync_local_runtime_interface",
@@ -302,6 +307,7 @@ cc_library(
 
 cc_library(
     name = "rootserver_internal_headers",
+    includes = [".."],
     hdrs = glob(["**/*.h"], exclude = ROOTSERVER_PUBLIC_HEADERS),
     deps = [":rootserver_interface"] + _ROOTSERVER_HEADER_COMMON_DEPS,
     implementation_deps = (

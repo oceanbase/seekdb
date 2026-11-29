@@ -84,14 +84,10 @@ struct RequestLockWaitStat {
   RequestLockWaitStat() : state_(RequestStat::DEFAULT) {}
   void advance_to(RequestStat new_stat) {
     if (OB_UNLIKELY(!ConvertMap[state_][new_stat])) {
-#ifdef OB_BUILD_PACKAGE // serious env, just WARN
-      DETECT_LOG_RET(WARN, OB_ERR_UNEXPECTED, "stat advance unexpected", K(state_), K(new_stat), KP(this));
-#else // test env, print ERROR and abort if necessary
       DETECT_LOG_RET(WARN, OB_ERR_UNEXPECTED, "stat advance unexpected", K(state_), K(new_stat), KP(this), K(lbt()));
       if (RequestStat::INQUEUE == state_) {
         ob_abort();// this is not expectecd, something is beyond control and break important assumption.
       }
-#endif
     }
     state_ = new_stat;
   }

@@ -116,7 +116,7 @@ cc_library(
         "//src/oblib:common_sql_mode",
         "//src/query:_sql_parser_types",
     ],
-    includes = ["."],
+    includes = [".", "../.."],
     tags = ["manual"],
     visibility = ["//src/sql:__subpackages__"],
 )
@@ -128,6 +128,7 @@ cc_library(
 # generated-C consumers.
 cc_library(
     name = "retrieval_composition_parser_headers",
+    includes = ["../.."],
     hdrs = _PARSER_COMPOSITION_HEADERS,
     deps = [
         "//src/oblib:common_sql_mode",
@@ -176,6 +177,7 @@ cc_library(
 
 cc_library(
     name = "_sql_parser_driver_unity_members",
+    includes = ["../.."],
     textual_hdrs = _PARSER_DRIVER_UNITY_MEMBERS,
 )
 

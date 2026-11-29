@@ -388,7 +388,7 @@ cc_library(
         ":oblib_encoding_primitives",
         ":oblib_foundation",
     ],
-    includes = ["."],
+    includes = [".", "common"],
     features = ["layering_check"],
     tags = ["manual"],
     visibility = _OBLIB_INTERFACE_VISIBILITY,

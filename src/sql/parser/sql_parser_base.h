@@ -219,7 +219,6 @@ do {                                                                            
   do {                                                                  \
     malloc_terminal_node(node, malloc_pool, T_IDENT);                   \
     dup_expr_string(node, result, word_start, word_end);                \
-    setup_token_pos_info(node, word_start - 1, word_end - word_start + 1);  \
   } while (0)
 
 #define gen_expr_node(node, name, len, p, off)                                         \
@@ -243,7 +242,6 @@ do {                                                                            
     }                                                                                  \
     check_malloc(node->str_value_);                                                    \
     node->sql_str_off_ = off;                                                          \
-    setup_token_pos_info(node, off,  node->str_len_);                                  \
   } while (0)
 #define make_name_node(node, malloc_pool, name)                         \
   do {                                                                  \
@@ -904,27 +902,10 @@ for (int32_t _i = 0; _i < _yyleng; ++_i) {                                      
                            NULL,  /* PARSE_SELECT_WITH_CHECK_OPTION */            \
                            NULL   /* PARSE_SELECT_INTO_EXTRA */);
 
-// only used by setup_token_pos_info_and_dup_string for now
-#define check_ret(stmt, loc, extra)                                          \
-  int ret = (stmt);                                                          \
-  if (OB_UNLIKELY(ret != OB_PARSER_SUCCESS)) {                               \
-    yyerror((loc), (extra), "setup token pos info failed ret: %d\n", ret);   \
-  }
-
 #define REPUT_TOKEN_NEG_SIGN(TOKEN)        \
   ParseResult *p = (ParseResult *)yyextra; \
   REPUT_NEG_SIGN(p);                       \
   return TOKEN;
-
-extern void setup_token_pos_info(ParseNode *node, int off, int len);
-// setup pos info and copy sql from p->input_sql_([strat, end]) to node->str_value_
-extern int setup_token_pos_info_and_dup_string(ParseNode *node,
-                                               ParseResult *p,
-                                               int start,
-                                               int end);
-#ifdef SQL_PARSER_COMPILATION
-int add_comment_list(ParseResult *p, const TokenPosInfo *info);
-#endif
 
 void REPUT_NEG_SIGN(ParseResult *p);
 int STORE_PARAM_NODE_NEED_PARAMETERIZE(ParamList *param,

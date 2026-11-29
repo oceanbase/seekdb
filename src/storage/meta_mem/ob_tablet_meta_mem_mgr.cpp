@@ -682,9 +682,7 @@ int ObTabletMetaMemMgr::push_tablet_into_gc_queue(ObTablet *tablet)
     } else if (OB_FAIL(inner_push_tablet_into_gc_queue(tablet))) {
     }
   }
-#ifndef OB_BUILD_PACKAGE
   FLOG_INFO("push tablet into gc queue", K(ret), KP(tablet), K(common::lbt()));
-#endif
   return ret;
 }
 

@@ -183,6 +183,7 @@ cc_library(
 
 cc_library(
     name = "transaction_statistic_interface",
+    includes = [".."],
     hdrs = ["api/data_plane/transaction/ob_transaction_statistic.h"],
     features = ["layering_check"],
     tags = ["manual"],

@@ -88,12 +88,6 @@ int parse_sql(ParseResult *p, const char *buf, size_t input_len)
     p->line_ = 1;
     p->yycolumn_ = 1;
     p->yylineno_ = 1;
-#ifdef SQL_PARSER_COMPILATION
-    p->realloc_cnt_ = p->realloc_cnt_ <= 0 ? 10 : p->realloc_cnt_;
-    p->comment_cap_ = p->realloc_cnt_;
-    p->comment_cnt_ = 0;
-    p->stop_add_comment_ = false;
-#endif
     if (false == p->pl_parse_info_.is_pl_parse_) {//If this interface is called by PLParse, do not reset}
       p->question_mark_ctx_.count_ = 0;
     }
@@ -117,12 +111,6 @@ int parse_sql(ParseResult *p, const char *buf, size_t input_len)
         } else {
           ret = OB_PARSER_ERR_PARSE_SQL;
         }
-#ifdef SQL_PARSER_COMPILATION
-      } else if (OB_ISNULL(p->comment_list_ = (TokenPosInfo*)(parse_malloc(
-                                                p->realloc_cnt_ * sizeof(TokenPosInfo),
-                                                p->malloc_pool_)))) {
-        ret = OB_PARSER_ERR_NO_MEMORY;
-#endif
       } else {
           YY_BUFFER_STATE bp = obsql_mysql_yy_scan_bytes(buf, len, p->yyscan_info_);
           obsql_mysql_yy_switch_to_buffer(bp, p->yyscan_info_);
@@ -166,70 +154,6 @@ int parse_sql_stmt(ParseResult *parse_result)
   }
   return ret;
 }
-
-void setup_token_pos_info(ParseNode *node, int off, int len)
-{
-#ifdef SQL_PARSER_COMPILATION
-  if (node != NULL) {
-    node->token_off_ = off;
-    node->token_len_ = len;
-  }
-#else
-  // do nothing
-#endif
-}
-
-int setup_token_pos_info_and_dup_string(ParseNode *node,
-                                        ParseResult *result,
-                                        int start,
-                                        int end)
-{
-  int ret = OB_PARSER_SUCCESS;
-#ifdef SQL_PARSER_COMPILATION
-  node->token_off_ = start - 1;
-  node->token_len_ = end - start + 1;
-  if (start > end) {
-    ret = OB_PARSER_ERR_UNEXPECTED;
-  } else if (OB_UNLIKELY((NULL == (node->str_value_ = copy_expr_string(result,
-                                                                       start,
-                                                                       end))))) {
-    ret = OB_PARSER_ERR_NO_MEMORY;
-  } else {
-    node->str_len_ = end - start + 1;
-  }
-#else
-  // do nothing
-#endif
-  return ret;
-}
-
-#ifdef SQL_PARSER_COMPILATION
-int add_comment_list(ParseResult *p, const TokenPosInfo *info)
-{
-  int ret = OB_PARSER_SUCCESS;
-  if (OB_ISNULL(p) || OB_ISNULL(info)) {
-    ret = OB_PARSER_ERR_UNEXPECTED;
-  }
-  if (OB_PARSER_SUCCESS == ret && p->comment_cnt_ + 1 >= p->comment_cap_) {
-    int alloc_cnt = p->comment_cnt_ + p->realloc_cnt_;
-    char *buf = parse_malloc(sizeof(TokenPosInfo) * alloc_cnt, p->malloc_pool_);
-    if (OB_ISNULL(buf)) {
-      ret = OB_PARSER_ERR_NO_MEMORY;
-    } else {
-      memset(buf, 0, sizeof(TokenPosInfo) * alloc_cnt);
-      memcpy(buf, (void*)(p->comment_list_), sizeof(TokenPosInfo) * p->comment_cnt_);
-      p->comment_list_ = (TokenPosInfo*)buf;
-      p->comment_cap_ += p->realloc_cnt_;
-    }
-  }
-  if (OB_PARSER_SUCCESS == ret) {
-    p->comment_list_[p->comment_cnt_].token_off_ = info->token_off_;
-    p->comment_list_[p->comment_cnt_].token_len_ = info->token_len_;
-    p->comment_cnt_ += 1;
-  }
-  return ret;
-}
-#endif
 
 void REPUT_NEG_SIGN(ParseResult *p)
 {

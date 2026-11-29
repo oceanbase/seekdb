@@ -665,6 +665,7 @@ def declare_share_semantic_header_targets():
     for name, spec in _SHARE_SEMANTIC_HEADER_TARGETS.items():
         cc_library(
             name = name,
+            includes = [".."],
             hdrs = spec.hdrs,
             deps = spec.deps,
             features = ["layering_check"],
