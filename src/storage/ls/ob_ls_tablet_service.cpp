@@ -2860,12 +2860,10 @@ int ObLSTabletService::insert_tablet_rows(
                                  rows_info))) {
       if (OB_ERR_PRIMARY_KEY_DUPLICATE == ret) {
         blocksstable::ObDatumRowkey &duplicate_rowkey = rows_info.get_conflict_rowkey();
-#ifndef OB_BUILD_PACKAGE
         if (table.is_fts_index()) {
           ret = OB_ERR_UNEXPECTED;
           LOG_ERROR("unexpected error, duplicated row", K(ret), K(table));
         }
-#endif
       } else if (OB_TRY_LOCK_ROW_CONFLICT != ret) {
         LOG_WARN("Failed to insert rows to tablet", K(ret), K(rows_info));
       }

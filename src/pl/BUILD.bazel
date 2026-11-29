@@ -26,6 +26,7 @@ package(default_visibility = ["//visibility:private"])
 # a reverse dependency on PL.
 cc_library(
     name = "pl_interface",
+    includes = [".."],
     hdrs = PL_PUBLIC_HEADER_ROOTS,
     deps = ["//src/sql:sql_runtime_interface"],
     features = ["layering_check"],
@@ -38,6 +39,7 @@ cc_library(
 
 cc_library(
     name = "pl_internal_headers",
+    includes = [".."],
     hdrs = glob(["**/*.h"], exclude = PL_PUBLIC_HEADER_ROOTS),
     deps = [
         ":pl_interface",

@@ -186,6 +186,7 @@ _OBSERVER_HEADER_NATIVE_DEPS = [
 
 cc_library(
     name = "observer_internal_interface",
+    includes = [".."],
     hdrs = glob(["**/*.h", "**/*.ipp"], allow_empty = True),
     deps = _OBSERVER_HEADER_NATIVE_DEPS,
     features = ["layering_check"],
@@ -490,6 +491,7 @@ alias(
 
 cc_library(
     name = "in_process_api",
+    includes = [".."],
     srcs = ["in_process/seekdb.cpp"],
     hdrs = ["in_process/seekdb.h"],
     deps = ["//rust:in_process_headers"],

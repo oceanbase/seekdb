@@ -2019,7 +2019,6 @@ int ObTablet::inc_ref_with_macro_iter(ObMacroInfoIterator &macro_iter, bool &inc
         ret = OB_ERR_UNEXPECTED;
       }
     }
-#ifndef OB_BUILD_PACKAGE
     int tmp_ret = OB_SUCCESS;
     if (OB_FAIL(ret)) {
       // do nothing
@@ -2027,13 +2026,10 @@ int ObTablet::inc_ref_with_macro_iter(ObMacroInfoIterator &macro_iter, bool &inc
     } else if (MAX_PRINT_COUNT == print_arr.size()) {
       print_arr.reuse();
     }
-#endif
   }
-#ifndef OB_BUILD_PACKAGE
   if (0 != print_arr.count()) {
     print_arr.reuse();
   }
-#endif
 
   if (OB_LIKELY(OB_ITER_END == ret) || OB_SUCC(ret)) {
     inc_success = true;
@@ -2052,20 +2048,16 @@ int ObTablet::inc_ref_with_macro_iter(ObMacroInfoIterator &macro_iter, bool &inc
                 block_info.macro_id_, block_info.occupy_size_))) {
           LOG_WARN("fail to rollback shared macro block accounting", K(tmp_ret), K(block_info));
         }
-#ifndef OB_BUILD_PACKAGE
         if (OB_TMP_FAIL(tmp_ret)) {
           // do nothing
         } else if (OB_TMP_FAIL(print_arr.push_back(block_info.macro_id_))) {
         } else if (MAX_PRINT_COUNT == print_arr.size()) {
           print_arr.reuse();
         }
-#endif
       }
-#ifndef OB_BUILD_PACKAGE
       if (0 != print_arr.count()) {
         print_arr.reuse();
       }
-#endif
     }
   }
 
@@ -2186,20 +2178,16 @@ void ObTablet::dec_ref_with_macro_iter(ObMacroInfoIterator &macro_iter) const
         ret = OB_SUCCESS;
         // ignore ret, continue
       } else {
-#ifndef OB_BUILD_PACKAGE
         if (OB_TMP_FAIL(print_arr.push_back(block_info.macro_id_))) {
         } else if (MAX_PRINT_COUNT == print_arr.size()) {
           print_arr.reuse();
         }
-#endif
       }
     }
   }
-#ifndef OB_BUILD_PACKAGE
   if (0 != print_arr.size()) {
     print_arr.reuse();
   }
-#endif
 }
 
 int ObTablet::inc_table_store_ref_cnt(bool &inc_success)

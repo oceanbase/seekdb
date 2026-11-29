@@ -90,6 +90,7 @@ _RESOLVER_PREPARE_SHARE_DEPS = [
 
 cc_library(
     name = "resolver_prepare_public_headers",
+    includes = ["../../.."],
     hdrs = _PUBLIC_ROOTS,
     textual_hdrs = _INTERFACE_CLOSURE,
     tags = ["manual"],
@@ -98,6 +99,7 @@ cc_library(
 
 cc_library(
     name = "resolver_prepare_internal_headers",
+    includes = ["../../.."],
     hdrs = _PRIVATE_HEADERS,
     tags = ["manual"],
     visibility = ["//src/sql:__subpackages__"],
