@@ -44,7 +44,6 @@ unity_cc_library(
     implementation_deps = [
         "//src/share:autoincrement_runtime",
         "//src/share:cache",
-        "//src/share:catalog_access",
         "//src/share:cluster_version_interface",
         "//src/share:collection_types",
         "//src/share:config",

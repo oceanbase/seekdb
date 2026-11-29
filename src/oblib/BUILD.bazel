@@ -908,17 +908,6 @@ cc_library(
     visibility = ["//src/observer:__pkg__"],
 )
 
-cc_library(
-    name = "oblib_unit_test_internal_headers",
-    testonly = True,
-    deps = [
-        ":_oblib_implementation_headers",
-        ":common_sql_mode",
-        ":oblib_foundation",
-    ],
-    visibility = ["//unittest/oblib:__pkg__"],
-)
-
 # Unit tests compile against public OBLib interfaces, but may link this
 # test-only runtime to resolve OBLib's implementation-internal cycles without
 # acquiring any SQL, Storage, or Observer dependency.
