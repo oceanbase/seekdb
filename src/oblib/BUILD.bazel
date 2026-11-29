@@ -628,7 +628,6 @@ _OBLIB_PRIVATE_HEADERS = [
     "lib/charset/ob_ctype_utf8_tab.h",
     "lib/charset/ob_uctype.h",
     "lib/charset/str_uca_type.h",
-    "lib/list/ob_link.h",
     "lib/oblog/ob_log_module.ipp",
     "lib/utility/ob_printf.h",
     "rpc/obmysql/ob_mysql_packet_storage.h",
