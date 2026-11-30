@@ -568,12 +568,6 @@ int ObJoinFilterOp::inner_close()
 int ObJoinFilterOp::try_merge_join_filter()
 {
   int ret = OB_SUCCESS;
-#ifdef ERRSIM
-  int ecode = EventTable::EN_PX_JOIN_FILTER_NOT_MERGE_MSG;
-  if (OB_SUCCESS != ecode && OB_SUCC(ret)) {
-    return OB_SUCCESS;
-  }
-#endif
 
   ObJoinFilterOpInput *filter_input = static_cast<ObJoinFilterOpInput*>(input_);
   uint64_t *count_ptr = reinterpret_cast<uint64_t *>(

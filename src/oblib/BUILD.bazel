@@ -384,7 +384,7 @@ cc_library(
         ":oblib_encoding_primitives",
         ":oblib_foundation",
     ],
-    includes = ["."],
+    includes = [".", "common"],
     features = ["layering_check"],
     tags = ["manual"],
     visibility = _OBLIB_INTERFACE_VISIBILITY,
@@ -621,7 +621,6 @@ cc_library(
 
 _OBLIB_PRIVATE_HEADERS = [
     "common/cell/ob_cell_reader.h",
-    "common/timezone/ob_timezone_util.h",
     "common/xml/ob_path_parser.h",
     "lib/charset/ob_byteorder.h",
     "lib/charset/ob_ctype_bin_tab.h",
@@ -629,8 +628,6 @@ _OBLIB_PRIVATE_HEADERS = [
     "lib/charset/ob_ctype_utf8_tab.h",
     "lib/charset/ob_uctype.h",
     "lib/charset/str_uca_type.h",
-    "lib/container/ob_ring_buffer.h",
-    "lib/list/ob_link.h",
     "lib/oblog/ob_log_module.ipp",
     "lib/utility/ob_printf.h",
     "rpc/obmysql/ob_mysql_packet_storage.h",
@@ -824,22 +821,6 @@ grouped_unity_cc_library(
     tags = ["manual"],
 )
 
-cc_library(
-    name = "_oblib_common_standalone_impl",
-    srcs = standalone_sources(
-        OBLIB_STANDALONE_CXX_SOURCES,
-        "src/oblib/common:oblib_common",
-    ),
-    implementation_deps = [
-        ":_oblib_implementation_headers",
-        ":oblib_foundation",
-    ],
-    copts = OBLIB_CXX_COPTS,
-    local_defines = OBLIB_LOCAL_DEFINES,
-    features = ["layering_check"],
-    tags = ["manual"],
-)
-
 grouped_unity_cc_library(
     name = "_oblib_rpc_impl",
     unity_groups = select_unity_groups(
@@ -900,7 +881,6 @@ cc_library(
     implementation_deps = [
         ":_oblib_bitmap_impl",
         ":_oblib_common_impl",
-        ":_oblib_common_standalone_impl",
         ":_oblib_foundation_c_impl",
         ":_oblib_foundation_impl",
         ":_oblib_rpc_impl",
@@ -927,17 +907,6 @@ cc_library(
     visibility = ["//src/observer:__pkg__"],
 )
 
-cc_library(
-    name = "oblib_unit_test_internal_headers",
-    testonly = True,
-    deps = [
-        ":_oblib_implementation_headers",
-        ":common_sql_mode",
-        ":oblib_foundation",
-    ],
-    visibility = ["//unittest/oblib:__pkg__"],
-)
-
 # Unit tests compile against public OBLib interfaces, but may link this
 # test-only runtime to resolve OBLib's implementation-internal cycles without
 # acquiring any SQL, Storage, or Observer dependency.
@@ -950,7 +919,6 @@ cc_library(
         ":_ob_malloc_impl",
         ":_oblib_bitmap_impl",
         ":_oblib_common_impl",
-        ":_oblib_common_standalone_impl",
         ":_oblib_foundation_c_impl",
         ":_oblib_foundation_impl",
         ":_oblib_rpc_impl",

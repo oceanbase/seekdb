@@ -42,6 +42,7 @@ _VECTOR_UNITY_GROUP = select_unity_sources(
 
 unity_cc_library(
     name = "vector",
+    includes = [".."],
     unity_members = ["vector/ob_vector_index_mode.cpp"],
     public_hdrs = [
         "vector/ob_bit_vector.h",
@@ -64,6 +65,7 @@ unity_cc_library(
 
 cc_library(
     name = "local_ddl_serial_call",
+    includes = [".."],
     hdrs = ["ob_local_ddl_serial_call.h"],
     deps = ["//src/oblib:oblib_foundation"],
     features = ["layering_check"],
@@ -73,6 +75,7 @@ cc_library(
 
 cc_library(
     name = "tenant_role_transition_interface",
+    includes = [".."],
     hdrs = ["ob_tenant_role_transition_service.h"],
     features = ["layering_check"],
     visibility = ["//src:__subpackages__"],
@@ -80,6 +83,7 @@ cc_library(
 
 cc_library(
     name = "error_codes",
+    includes = [".."],
     hdrs = [
         "mysql_errno.h",
         "ob_errno.h",
@@ -95,6 +99,7 @@ cc_library(
 
 cc_library(
     name = "ai_endpoint_interface",
+    includes = [".."],
     hdrs = [
         "ai_service/ob_ai_model_info.h",
         "ai_service/ob_ai_service_struct.h",
@@ -110,6 +115,7 @@ cc_library(
 
 cc_library(
     name = "core_types",
+    includes = [".."],
     hdrs = [
         "ob_define.h",
         "ob_ls_id.h",
@@ -129,6 +135,7 @@ cc_library(
 
 cc_library(
     name = "thread_pool_interface",
+    includes = [".."],
     hdrs = ["ob_thread_pool.h"],
     deps = ["//src/oblib:oblib_foundation"],
     features = ["layering_check"],
@@ -141,6 +148,7 @@ cc_library(
 # keeps the protocol layer independent from unrelated Share APIs.
 cc_library(
     name = "scn_interface",
+    includes = [".."],
     hdrs = ["scn.h"],
     deps = ["//src/oblib:oblib_foundation"],
     features = ["layering_check"],
@@ -150,6 +158,7 @@ cc_library(
 
 cc_library(
     name = "est_row_count_record",
+    includes = [".."],
     hdrs = ["ob_est_row_count_record.h"],
     deps = ["//src/oblib:oblib_common"],
     features = ["layering_check"],
@@ -167,6 +176,7 @@ _TRANSACTION_ID_UNITY_GROUP = select_unity_groups(
 
 grouped_unity_cc_library(
     name = "transaction_id",
+    includes = [".."],
     unity_groups = _TRANSACTION_ID_UNITY_GROUP,
     public_hdrs = ["transaction/ob_tx_id.h"],
     deps = ["//src/oblib:oblib_foundation"],
@@ -183,6 +193,7 @@ grouped_unity_cc_library(
 
 cc_library(
     name = "statement_type",
+    includes = [".."],
     textual_hdrs = ["statement/ob_stmt_type.h"],
     features = ["layering_check"],
     tags = ["manual"],
@@ -199,6 +210,7 @@ _LOG_PROTOCOL_UNITY_GROUP = select_unity_groups(
 
 grouped_unity_cc_library(
     name = "log_protocol",
+    includes = [".."],
     unity_groups = _LOG_PROTOCOL_UNITY_GROUP,
     public_hdrs = [
         "log/ob_log_base_header.h",
@@ -232,6 +244,7 @@ _TIME_WHEEL_UNITY_GROUP = select_unity_sources(
 
 grouped_unity_cc_library(
     name = "time_wheel",
+    includes = [".."],
     unity_groups = [_TIME_WHEEL_UNITY_GROUP],
     public_hdrs = ["ob_time_wheel.h"],
     deps = [
@@ -258,6 +271,7 @@ _TABLET_REPLICA_TYPES_UNITY_GROUP = select_unity_sources(
 
 grouped_unity_cc_library(
     name = "tablet_replica_types",
+    includes = [".."],
     unity_groups = [_TABLET_REPLICA_TYPES_UNITY_GROUP],
     public_hdrs = [
         "compaction/ob_tablet_check_info.h",
@@ -278,6 +292,7 @@ grouped_unity_cc_library(
 
 cc_library(
     name = "table_lock_priority",
+    includes = [".."],
     hdrs = ["tablelock/ob_table_lock_priority.h"],
     features = ["layering_check"],
     tags = ["manual"],
@@ -286,6 +301,7 @@ cc_library(
 
 cc_library(
     name = "table_load_protocol",
+    includes = [".."],
     hdrs = ["table/ob_load_dup_action_type.h"],
     features = ["layering_check"],
     tags = ["manual"],
@@ -294,6 +310,7 @@ cc_library(
 
 cc_library(
     name = "lib_cache_namespace",
+    includes = [".."],
     hdrs = ["ob_lib_cache_namespace.h"],
     textual_hdrs = ["ob_lib_cache_namespace.def"],
     features = ["layering_check"],
@@ -309,6 +326,7 @@ _ID_GENERATOR_UNITY_GROUP = select_unity_sources(
 
 grouped_unity_cc_library(
     name = "id_generator",
+    includes = [".."],
     unity_groups = [_ID_GENERATOR_UNITY_GROUP],
     public_hdrs = ["ob_id_generator.h"],
     deps = [
@@ -330,6 +348,7 @@ grouped_unity_cc_library(
 
 cc_library(
     name = "delegate_interface",
+    includes = [".."],
     hdrs = ["ob_delegate.h"],
     features = ["layering_check"],
     tags = ["manual"],
@@ -341,6 +360,7 @@ cc_library(
 
 cc_library(
     name = "debug_sync_interface",
+    includes = [".."],
     hdrs = [
         "ob_debug_sync.h",
         "ob_debug_sync_point.h",
@@ -361,6 +381,7 @@ cc_library(
 # values without depending on GCONF or Config runtime ownership.
 cc_library(
     name = "config_parser_interface",
+    includes = [".."],
     hdrs = ["config/ob_config_helper.h"],
     deps = [
         ":core_types",
@@ -374,25 +395,8 @@ cc_library(
 
 
 cc_library(
-    name = "errsim_interface",
-    hdrs = [],
-    deps = ["//src/oblib:oblib_foundation"],
-    features = ["layering_check"],
-    tags = ["manual"],
-    visibility = ["//src:__subpackages__"],
-)
-
-cc_library(
-    name = "unit_config_interface",
-    hdrs = [],
-    deps = ["//src/oblib:oblib_foundation"],
-    features = ["layering_check"],
-    tags = ["manual"],
-    visibility = ["//src:__subpackages__"],
-)
-
-cc_library(
     name = "io_request",
+    includes = [".."],
     srcs = ["io_request.cpp"],
     hdrs = ["io_request.h"],
     deps = [
@@ -412,6 +416,7 @@ cc_library(
 
 cc_library(
     name = "config_value_support",
+    includes = [".."],
     hdrs = [
         "ob_encryption_util.h",
     ],
@@ -424,19 +429,8 @@ cc_library(
 )
 
 cc_library(
-    name = "resource_limit_interface",
-    hdrs = [],
-    deps = [
-        ":error_codes",
-        "//src/oblib:oblib_foundation",
-    ],
-    features = ["layering_check"],
-    tags = ["manual"],
-    visibility = ["//src:__subpackages__"],
-)
-
-cc_library(
     name = "local_storage_interface",
+    includes = [".."],
     hdrs = [
         "storage/local_store.h",
     ],
@@ -464,6 +458,7 @@ _CONFIG_UNITY_GROUP = select_unity_sources(
 
 grouped_unity_cc_library(
     name = "config",
+    includes = [".."],
     unity_groups = [_CONFIG_UNITY_GROUP],
     public_hdrs = [
         "config/ob_config_manager.h",
@@ -488,10 +483,8 @@ grouped_unity_cc_library(
         ":error_codes",
         "//src/share:io_request",
         ":local_storage_interface",
-        ":resource_limit_interface",
         ":sql_persistence_support",
         ":task_control",
-        ":unit_config_interface",
         "//src/oblib:oblib_common",
         "//src/oblib:oblib_base",
         "//src/oblib:oblib_collections_primitives",
@@ -514,6 +507,7 @@ _LS_RESTORE_STATUS_UNITY_GROUP = select_unity_sources(
 
 grouped_unity_cc_library(
     name = "ls_restore_status",
+    includes = [".."],
     unity_groups = [_LS_RESTORE_STATUS_UNITY_GROUP],
     public_hdrs = [
         "ls/ob_ls_restore_status.h",
@@ -542,6 +536,7 @@ _RESOURCE_LIMIT_CALCULATOR_UNITY_GROUP = select_unity_sources(
 
 grouped_unity_cc_library(
     name = "resource_limit_calculator",
+    includes = [".."],
     unity_groups = [_RESOURCE_LIMIT_CALCULATOR_UNITY_GROUP],
     public_hdrs = [
         "resource_limit_calculator/ob_resource_commmon.h",
@@ -560,28 +555,6 @@ grouped_unity_cc_library(
     ],
 )
 
-cc_library(
-    name = "storage_cache_policy",
-    deps = [
-        ":core_types",
-        "//src/oblib:oblib_foundation",
-    ],
-    features = ["layering_check"],
-    tags = ["manual"],
-    visibility = [
-        "//src:__subpackages__",
-        "//unittest:__subpackages__",
-    ],
-)
-
-cc_library(
-    name = "schema_storage_cache_policy_persistence_interface",
-    hdrs = [],
-    features = ["layering_check"],
-    tags = ["manual"],
-    visibility = ["//src/share:__pkg__"],
-)
-
 _SCHEMA_FOUNDATION_TYPES_UNITY_GROUP = select_unity_sources(
     SHARE_UNITY_GROUPS,
     "schema_foundation_types",
@@ -590,6 +563,7 @@ _SCHEMA_FOUNDATION_TYPES_UNITY_GROUP = select_unity_sources(
 
 grouped_unity_cc_library(
     name = "schema_foundation_types",
+    includes = [".."],
     unity_groups = [_SCHEMA_FOUNDATION_TYPES_UNITY_GROUP],
     public_hdrs = [
         "ob_priv_common.h",
@@ -618,6 +592,7 @@ grouped_unity_cc_library(
 # inheriting the independent schema runtime header clusters.
 cc_library(
     name = "schema_model_interface",
+    includes = [".."],
     hdrs = [
         "schema/ob_list_row_values.h",
         "schema/ob_schema_struct.h",
@@ -627,8 +602,6 @@ cc_library(
         ":core_types",
         ":id_generator",
         ":schema_foundation_types",
-        ":sequence_option",
-        ":storage_cache_policy",
         ":system_variable_metadata",
         "//src/oblib:oblib_foundation",
     ],
@@ -638,19 +611,6 @@ cc_library(
         "//src:__subpackages__",
         "//unittest:__subpackages__",
     ],
-)
-
-cc_library(
-    name = "schema_model_core",
-    deps = [
-        ":schema_model_interface",
-        ":system_variable_metadata",
-        ":task_control",
-        "//src/oblib:oblib_foundation",
-    ],
-    features = ["layering_check"],
-    tags = ["manual"],
-    visibility = ["//src/share:__pkg__"],
 )
 
 _SCHEMA_LIST_ROW_VALUES_UNITY_GROUP = select_unity_sources(
@@ -677,6 +637,7 @@ grouped_unity_cc_library(
 
 cc_library(
     name = "schema_partition_array_utils",
+    includes = [".."],
     hdrs = ["schema/ob_partition_array_utils.h"],
     deps = [
         ":core_types",
@@ -695,6 +656,7 @@ _SCHEMA_PARTITION_ITERATION_UNITY_GROUP = select_unity_sources(
 
 grouped_unity_cc_library(
     name = "schema_partition_iteration",
+    includes = [".."],
     unity_groups = [_SCHEMA_PARTITION_ITERATION_UNITY_GROUP],
     public_hdrs = ["schema/ob_partition_schema_iter.h"],
     deps = [
@@ -715,49 +677,6 @@ grouped_unity_cc_library(
     ],
 )
 
-cc_library(
-    name = "schema_partition_entities",
-    deps = [
-        ":schema_list_row_values",
-        ":schema_model_core",
-        ":schema_model_interface",
-        ":schema_partition_array_utils",
-        "//src/oblib:oblib_foundation",
-    ],
-    features = ["layering_check"],
-    tags = ["manual"],
-    visibility = ["//src/share:__pkg__"],
-)
-
-cc_library(
-    name = "schema_partition_model",
-    deps = [
-        ":object_cast",
-        ":schema_model_core",
-        ":schema_model_interface",
-        ":schema_partition_array_utils",
-        ":schema_partition_iteration",
-        "//src/oblib:oblib_foundation",
-    ],
-    features = ["layering_check"],
-    tags = ["manual"],
-    visibility = ["//src/share:__pkg__"],
-)
-
-cc_library(
-    name = "sequence_option",
-    deps = [
-        "//src/oblib:oblib_foundation",
-    ],
-    implementation_deps = [":core_types"],
-    features = ["layering_check"],
-    tags = ["manual"],
-    visibility = [
-        "//src:__subpackages__",
-        "//unittest:__subpackages__",
-    ],
-)
-
 _SYSTEM_VARIABLE_METADATA_UNITY_GROUP = select_unity_sources(
     SHARE_UNITY_GROUPS,
     "system_variable_metadata",
@@ -769,6 +688,7 @@ _SYSTEM_VARIABLE_METADATA_UNITY_GROUP = select_unity_sources(
 
 grouped_unity_cc_library(
     name = "system_variable_metadata",
+    includes = [".."],
     unity_groups = [_SYSTEM_VARIABLE_METADATA_UNITY_GROUP],
     public_hdrs = [
         "system_variable/ob_sys_var_class_type.h",
@@ -795,6 +715,7 @@ grouped_unity_cc_library(
 
 cc_library(
     name = "tablet_autoincrement_interface",
+    includes = [".."],
     hdrs = ["autoincrement/ob_i_tablet_autoincrement_service.h"],
     features = ["layering_check"],
     tags = ["manual"],
@@ -803,6 +724,7 @@ cc_library(
 
 cc_library(
     name = "tablet_autoincrement_admin_interface",
+    includes = [".."],
     hdrs = ["autoincrement/ob_i_tablet_autoincrement_admin.h"],
     features = ["layering_check"],
     tags = ["manual"],
@@ -822,6 +744,7 @@ _TABLET_AUTOINCREMENT_TYPES_UNITY_GROUP = select_unity_sources(
 
 unity_cc_library(
     name = "tablet_autoincrement_types",
+    includes = [".."],
     unity_members = ["ob_tablet_autoincrement_param.cpp"],
     public_hdrs = ["ob_tablet_autoincrement_param.h"],
     deps = [
@@ -839,6 +762,7 @@ unity_cc_library(
 
 cc_library(
     name = "cluster_version_interface",
+    includes = [".."],
     hdrs = ["ob_version_parser.h"],
     deps = [
         "//src/oblib:oblib_common",
@@ -860,6 +784,7 @@ _TENANT_RUNTIME_RC_UNITY_GROUP = select_unity_sources(
 # Single-server execution context and typed runtime service slots.
 grouped_unity_cc_library(
     name = "tenant_runtime",
+    includes = [".."],
     unity_groups = [_TENANT_RUNTIME_RC_UNITY_GROUP],
     public_hdrs = [
         "ob_server_role.h",
@@ -886,6 +811,7 @@ grouped_unity_cc_library(
 # Logservice compile closure.
 cc_library(
     name = "tenant_module_init",
+    includes = [".."],
     hdrs = ["rc/ob_server_module_init_ctx.h"],
     deps = [
         "//src/oblib:oblib_foundation",
@@ -901,6 +827,7 @@ cc_library(
 
 cc_library(
     name = "task_control",
+    includes = [".."],
     hdrs = [
         "ob_force_print_log.h",
     ],
@@ -924,6 +851,7 @@ _ROARING_BITMAP_UNITY_GROUP = select_unity_sources(
 
 grouped_unity_cc_library(
     name = "roaringbitmap",
+    includes = [".."],
     unity_groups = [_ROARING_BITMAP_UNITY_GROUP],
     public_hdrs = ["roaringbitmap/ob_rb_memory_mgr.h"],
     deps = [
@@ -960,6 +888,7 @@ _CACHE_UNITY_GROUP = select_unity_sources(
 
 grouped_unity_cc_library(
     name = "cache",
+    includes = [".."],
     unity_groups = [_CACHE_UNITY_GROUP],
     public_hdrs = [
         "cache/ob_cache_name_define.h",
@@ -1002,6 +931,7 @@ grouped_unity_cc_library(
 
 cc_library(
     name = "geo_types",
+    includes = [".."],
     hdrs = [
         "geo/ob_geo_common.h",
         "geo/ob_srs_info.h",
@@ -1019,6 +949,7 @@ cc_library(
 
 cc_library(
     name = "srs_provider_interface",
+    includes = [".."],
     hdrs = ["geo/ob_srs_provider.h"],
     deps = [
         ":geo_types",
@@ -1031,6 +962,7 @@ cc_library(
 
 cc_library(
     name = "geo_cast_interface",
+    includes = [".."],
     hdrs = [
         "geo/ob_geo.h",
         "geo/ob_geo_bin.h",
@@ -1075,6 +1007,7 @@ _JSON_ACCESS_UNITY_GROUP = select_unity_sources(
 
 grouped_unity_cc_library(
     name = "json_access",
+    includes = [".."],
     unity_groups = [_JSON_ACCESS_UNITY_GROUP],
     public_hdrs = [
         "json/ob_json_helper.h",
@@ -1108,6 +1041,7 @@ _OBJECT_CAST_UNITY_GROUP = select_unity_sources(
 
 cc_library(
     name = "object_cast_runtime_interface",
+    includes = [".."],
     hdrs = ["object/ob_obj_cast_runtime.h"],
     deps = [
         "//src/oblib:oblib_foundation",
@@ -1122,6 +1056,7 @@ cc_library(
 
 grouped_unity_cc_library(
     name = "object_cast",
+    includes = [".."],
     unity_groups = [_OBJECT_CAST_UNITY_GROUP],
     public_hdrs = [
         "object/ob_array_cast.h",
@@ -1166,6 +1101,7 @@ _TEXT_ANALYSIS_UNITY_GROUP = select_unity_sources(
 
 grouped_unity_cc_library(
     name = "text_analysis",
+    includes = [".."],
     unity_groups = [_TEXT_ANALYSIS_UNITY_GROUP],
     public_hdrs = [
         "text_analysis/ob_text_analyzer.h",
@@ -1195,6 +1131,7 @@ _SEMISTRUCT_UNITY_GROUP = select_unity_sources(
 
 grouped_unity_cc_library(
     name = "semistruct",
+    includes = [".."],
     unity_groups = [_SEMISTRUCT_UNITY_GROUP],
     public_hdrs = ["semistruct/ob_sub_column_path.h"],
     deps = [
@@ -1215,6 +1152,7 @@ grouped_unity_cc_library(
 
 cc_library(
     name = "lob_read_service",
+    includes = [".."],
     hdrs = ["ob_i_lob_read_service.h"],
     deps = [
         "//src/oblib:oblib_foundation",
@@ -1226,6 +1164,7 @@ cc_library(
 
 cc_library(
     name = "lob_read_context",
+    includes = [".."],
     hdrs = ["lob/ob_lob_text_iter_context.h"],
     deps = [
         "//src/oblib:oblib_foundation",
@@ -1237,6 +1176,7 @@ cc_library(
 
 cc_library(
     name = "lob_diff_interface",
+    includes = [".."],
     hdrs = ["lob/ob_lob_diff_struct.h"],
     deps = [
         "//src/oblib:oblib_foundation",
@@ -1254,6 +1194,7 @@ _LOB_RUNTIME_UNITY_GROUP = select_unity_sources(
 
 grouped_unity_cc_library(
     name = "lob_runtime",
+    includes = [".."],
     unity_groups = [_LOB_RUNTIME_UNITY_GROUP],
     public_hdrs = [
         "ob_lob_access_utils.h",
@@ -1314,6 +1255,7 @@ grouped_unity_cc_library(
 
 grouped_unity_cc_library(
     name = "datum",
+    includes = [".."],
     unity_groups = [_DATUM_CMP_UNITY_GROUP],
     public_hdrs = [
         "datum/ob_datum_cmp_func_def.h",
@@ -1347,6 +1289,7 @@ grouped_unity_cc_library(
 # not acquire a dependency on the PL implementation module.
 cc_library(
     name = "pl_integer_type",
+    includes = [".."],
     hdrs = ["schema/ob_pl_integer_type.h"],
     features = ["layering_check"],
     tags = ["manual"],
@@ -1438,6 +1381,7 @@ cc_library(
 
 cc_library(
     name = "_generated_inner_table_short_headers",
+    includes = [".."],
     hdrs = [
         _INNER_TABLE_GENERATED_DIR + "/ob_inner_table_schema.h",
         _INNER_TABLE_GENERATED_DIR + "/ob_inner_table_schema_constants.h",
@@ -1450,6 +1394,7 @@ cc_library(
 
 cc_library(
     name = "local_table_schema",
+    includes = [".."],
     hdrs = [_INNER_TABLE_GENERATED_DIR + "/local_table_schema.h"],
     include_prefix = "share/inner_table",
     strip_include_prefix = _INNER_TABLE_GENERATED_DIR,
@@ -1459,6 +1404,7 @@ cc_library(
 
 cc_library(
     name = "_generated_local_virtual_table_headers",
+    includes = [".."],
     hdrs = [
         _OBSERVER_GENERATED_DIR + "/ob_all_virtual_local_tables.h",
     ],
@@ -1527,7 +1473,7 @@ _SHARE_RUNTIME_DEPS = _SHARE_RUNTIME_GENERATED_DEPS + [
     ":debug_sync_broadcaster_interface",
     ":debug_sync_interface",
     ":delegate_interface",
-    ":errsim_interface",
+    ":error_codes",
     ":est_row_count_record",
     ":geo_cast_interface",
     ":geo_types",
@@ -1543,23 +1489,16 @@ _SHARE_RUNTIME_DEPS = _SHARE_RUNTIME_GENERATED_DEPS + [
     ":object_cast",
     ":pl_integer_type",
     ":resource_limit_calculator",
-    ":resource_limit_interface",
     ":roaringbitmap",
     ":schema_foundation_types",
     ":schema_list_row_values",
-    ":schema_model_core",
     ":schema_model_interface",
     ":schema_partition_array_utils",
-    ":schema_partition_entities",
     ":schema_partition_iteration",
-    ":schema_partition_model",
-    ":schema_storage_cache_policy_persistence_interface",
     ":scn_interface",
     ":runtime_foundation",
     ":semistruct",
-    ":sequence_option",
     ":local_storage_interface",
-    ":storage_cache_policy",
     ":system_variable_metadata",
     ":table_load_protocol",
     ":table_lock_priority",
@@ -1573,7 +1512,6 @@ _SHARE_RUNTIME_DEPS = _SHARE_RUNTIME_GENERATED_DEPS + [
     ":text_analysis",
     ":thread_pool_interface",
     ":time_wheel",
-    ":unit_config_interface",
     ":vector",
     "//src/oblib/easy:easy",
     "//src/oblib:common_sql_mode",
@@ -1615,6 +1553,7 @@ _SHARE_RUNTIME_COMPILE_DEPS = [
 # consumer dependency closure.
 cc_library(
     name = "_share_implementation_headers",
+    includes = [".."],
     hdrs = glob(
         ["**/*.h", "**/*.ipp", "**/*.def"],
         allow_empty = True,
@@ -1667,6 +1606,7 @@ _SHARE_UNIT_TEST_DEPS = [
 # compatibility aggregate.
 cc_library(
     name = "share_test_support",
+    includes = [".."],
     testonly = True,
     hdrs = [
         "geo/ob_geo_box_clip_visitor.h",

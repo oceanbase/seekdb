@@ -532,9 +532,6 @@ int ObTabletGCHandler::wait_unpersist_tablet_ids_flushed(const common::ObTabletI
   const int64_t start_ts = ObTimeUtility::fast_current_time();
   int64_t retry_times = FLUSH_CHECK_MAX_TIMES;
 
-#ifdef ERRSIM
-  retry_times = EN_GC_WAIT_FLUSH_RETRY_TIMES ? 10 : FLUSH_CHECK_MAX_TIMES;
-#endif
 
   int64_t i = 0;
   if (IS_NOT_INIT) {
@@ -616,10 +613,6 @@ int ObTabletGCHandler::gc_tablets(const common::ObIArray<ObTabletHandle> &delete
           STORAGE_LOG(ERROR, "failed to remove tablet", K(ret), K(tablet_handle));
         }
       } else {
-#ifdef ERRSIM
-        SERVER_EVENT_SYNC_ADD("tablet_gc", "gc_tablet_finish",
-                              "tablet_id", tablet_handle.get_obj()->get_tablet_meta().tablet_id_.id());
-#endif
         STORAGE_LOG(INFO, "gc tablet finish", K(ret),
                           "tablet_id", tablet_handle.get_obj()->get_tablet_meta().tablet_id_);
       }

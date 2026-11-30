@@ -118,12 +118,6 @@ private:
   ObTxBufferNodeList::iterator submitted_iterator_;
   ObTxBufferNodeArray final_notify_array_; 
 
-#ifdef ENABLE_DEBUG_LOG
-  ObTransID  tx_id_;
-
-  int record_mem_ret_;
-  ObTxMDSMemStatHash mem_stat_hash_;
-#endif
 };
 
 class ObTxMDSRange

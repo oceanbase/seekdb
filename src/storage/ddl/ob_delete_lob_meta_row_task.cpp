@@ -187,12 +187,6 @@ int ObDeleteLobMetaRowDag::report_local_build_status()
   } else if (OB_UNLIKELY(!param_.is_valid())) {
     ret = OB_INVALID_ARGUMENT;
   } else {
-#ifdef ERRSIM
-    if (OB_SUCC(ret)) {
-      ret = OB_E(EventTable::EN_DDL_REPORT_LOCAL_BUILD_STATUS_FAIL) OB_SUCCESS;
-      LOG_INFO("report local build status errsim", K(ret));
-    }
-#endif
     obcall::ObDDLLocalBuildResponse arg;
     ObAddr rs_addr = GCTX.self_addr();
     

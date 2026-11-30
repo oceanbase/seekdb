@@ -237,14 +237,10 @@ LOG_MOD_END(PL)
 #define MACRO_ARGS_DBA_WARN , FOR_DBA_WARN
 #define MACRO_ARGS_DBA_ERROR , FOR_DBA_ERROR
 
-#ifdef ENABLE_DEBUG_LOG
-#define IS_LOG_ENABLED_FOR_DEBUG true
-#else
 #ifdef NDEBUG
 #define IS_LOG_ENABLED_FOR_DEBUG false
 #else
 #define IS_LOG_ENABLED_FOR_DEBUG true
-#endif
 #endif
 #define IS_LOG_ENABLED_FOR_DBA_WARN PLEASE_USE___LOG_DBA_WARN____MACRO
 #define IS_LOG_ENABLED_FOR_DBA_ERROR PLEASE_USE___LOG_DBA_ERROR___MACRO
@@ -1289,9 +1285,5 @@ extern const char *ob_strerror(const int oberr);
 
 #define ERRNOMSG(num) ::oceanbase::common::ObLogPrintErrNoMsg(num)
 #define KERRNOMSG(num) "errmsg", ::oceanbase::common::ObLogPrintErrNoMsg(num)
-
-// Used to print a sensitive string in redacted form.
-#define KS(x) #x, ::oceanbase::common::ObSensitiveString(x)
-
 
 #endif

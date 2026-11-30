@@ -27,7 +27,6 @@
 #include "share/schema/ob_schema_getter_guard.h"
 #include "share/schema/ob_multi_version_schema_service.h"
 #include "share/ob_ddl_task_executor.h"
-#include "share/ob_ddl_sim_point.h"
 #include "storage/ddl/ob_ddl_lock.h"
 #include "storage/tablelock/ob_lock_utils.h"
 #include "storage/tablelock/ob_lock_inner_connection_util.h"
@@ -564,8 +563,6 @@ int ObForkTableTask::cleanup_impl()
         int64_t affected_rows = 0;
         if (OB_FAIL(sql_string.assign_fmt(" DELETE FROM %s WHERE task_id=%" PRId64 "",
             share::OB_ALL_DDL_TASK_STATUS_TNAME, task_id_))) {
-        } else if (OB_FAIL(DDL_SIM(task_id_, TASK_STATUS_OPERATOR_SLOW))) {
-        } else if (OB_FAIL(DDL_SIM(task_id_, DELETE_TASK_RECORD_FAILED))) {
         } else if (OB_FAIL(trans.write(sql_string.ptr(), affected_rows))) {
         } else if (OB_UNLIKELY(affected_rows < 0)) {
           ret = OB_ERR_UNEXPECTED;

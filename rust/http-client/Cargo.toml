@@ -4,10 +4,6 @@ version = "0.1.0"
 edition = "2021"
 publish = false
 
-[build-dependencies]
-# Share parallel compilation with the workspace's native crate builders.
-cc = { version = "1", features = ["parallel"] }
-
 [dependencies]
 cxx = "=1.0.202"
 

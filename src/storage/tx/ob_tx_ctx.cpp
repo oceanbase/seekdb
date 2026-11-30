@@ -117,9 +117,6 @@ int ObTxCtx::init(const uint32_t session_id,
     } else {
       tlog_ = &trace_log_;
     }
-#ifdef ENABLE_DEBUG_LOG
-    tlog_ = &trace_log_;
-#endif
     is_inited_ = true;
   } else {
     // reset immediately
@@ -150,11 +147,6 @@ void ObTxCtx::destroy()
   int ret = OB_SUCCESS;
   if (OB_LIKELY(is_inited_)) {
 
-#ifdef ENABLE_DEBUG_LOG
-    if (trans_service_ != NULL && NULL != trans_service_->get_defensive_check_mgr()) {
-      trans_service_->get_defensive_check_mgr()->del(trans_id_);
-    }
-#endif
 
     // Defensive Check 1 : earse ctx id descriptor
     mt_ctx_.reset();
@@ -1332,11 +1324,6 @@ bool ObTxCtx::should_switch_to_parallel_logging_()
   if (config::_enable_parallel_redo_logging()) {
     const int64_t switch_size = config::_parallel_redo_logging_trigger();
     ok = pending_write_ > 1 && mt_ctx_.get_pending_log_size() > switch_size;
-#ifdef ENABLE_DEBUG_LOG
-    if (!ok) {
-      ok = trans_id_ % 5 == 0;  // force 20% transaction go parallel logging
-    }
-#endif
   }
  return ok;
 }
@@ -1536,9 +1523,6 @@ int ObTxCtx::tx_end_(const bool commit)
   return ret;
 }
 
-#ifdef ERRSIM
-ERRSIM_POINT_DEF(EN_TX_ON_SUCCESS_DELAY)
-#endif
 
 int ObTxCtx::on_success(ObTxLogCb *log_cb)
 {
@@ -1565,16 +1549,6 @@ int ObTxCtx::on_success(ObTxLogCb *log_cb)
   bool need_return_log_cb = false;
   bool retry_submit_mds = false;
   {
-    #ifdef ERRSIM
-    uint64_t sleep_us = abs(EN_TX_ON_SUCCESS_DELAY);
-    if (sleep_us > 0) {
-      usleep(sleep_us);
-      TRANS_LOG(INFO, "ERRSIM: delay tx on_success", K(ret), KPC(log_cb), K(sleep_us),
-                K(EN_TX_ON_SUCCESS_DELAY));
-    } else if (sleep_us < 0) {
-      TRANS_LOG(WARN, "ERRSIM: unexpectd sleep us", K(ret), KPC(log_cb), K(sleep_us),K(EN_TX_ON_SUCCESS_DELAY));
-    }
-    #endif
 
     // allow fill redo concurrently with log callback
     CtxLockGuard guard(lock_, is_committing_() ? CtxLockGuard::MODE::ALL : CtxLockGuard::MODE::CTX);
@@ -1873,7 +1847,7 @@ int ObTxCtx::on_success_ops_(ObTxLogCb *log_cb)
     const ObTxLogType log_type = cb_arg_array.at(i).get_log_type();
     if (ObTxLogType::TX_REDO_LOG == log_type) {
       // do nothing
-    }  else if (ObTxLogType::TX_MULTI_DATA_SOURCE_LOG == log_type) {
+    } else if (ObTxLogType::TX_MULTI_DATA_SOURCE_LOG == log_type) {
       share::SCN notify_redo_scn =
         log_cb->get_first_part_scn().is_valid() ? log_cb->get_first_part_scn() : log_ts;
       if (OB_FAIL(log_cb->get_mds_range().move_from_cache_to_arr(mds_cache_,
@@ -3122,14 +3096,6 @@ bool ObTxCtx::need_record_log_() const
   // Record Log will be generated if the number of log ids
   // is no less than the max size of prev_redo_log_ids_
   uint64_t prev_redo_lsns_count = MAX_PREV_LOG_IDS_COUNT;
-   #ifdef ERRSIM
-  // Error injection test, used for changing prev_redo_lsns_count for test
-  int tmp_ret = OB_E(EventTable::EN_LOG_IDS_COUNT_ERROR) OB_SUCCESS;
-  if (tmp_ret != OB_SUCCESS) {
-    prev_redo_lsns_count = 2;
-    TRANS_LOG(INFO, "need_record_log: ", K(prev_redo_lsns_count));
-  }
-  #endif
   return get_redo_log_no_() >= prev_redo_lsns_count && !runtime_state_.is_info_log_submitted();
 }
 
@@ -4855,17 +4821,11 @@ int ObTxCtx::prepare_mul_data_source_tx_end_(bool is_commit)
   return ret;
 }
 
-#ifdef ERRSIM
-ERRSIM_POINT_DEF(EN_NOTIFY_MDS)
-#endif
 
 OB_NOINLINE OB_WEAK_SYMBOL int ObTxCtx::errsim_notify_mds_()
 {
   int ret = OB_SUCCESS;
 
-#ifdef ERRSIM
-  ret = EN_NOTIFY_MDS;
-#endif
 
   if (OB_FAIL(ret)) {
   }

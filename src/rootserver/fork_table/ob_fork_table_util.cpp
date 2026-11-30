@@ -19,7 +19,6 @@
 #include "share/ob_ddl_common.h"
 #include "share/rc/ob_server_runtime.h"
 #include "rootserver/ddl_task/ob_ddl_task_util.h"
-#include "share/ob_ddl_sim_point.h"
 #include "share/ob_server_struct.h"
 #include "share/schema/ob_multi_version_schema_service.h"
 #include "share/schema/ob_schema_service.h"
@@ -470,8 +469,7 @@ int ObForkTableUtil::release_snapshot(
     ret = OB_INVALID_ARGUMENT;
   } else {
     int64_t schema_version = task->get_src_schema_version();
-    if (OB_FAIL(DDL_SIM(task->get_task_id(), DDL_TASK_RELEASE_SNAPSHOT_FAILED))) {
-    } else {
+    {
       // Collect tablet ids from all tables
       for (int64_t i = 0; OB_SUCC(ret) && i < table_ids.count(); ++i) {
         const uint64_t table_id = table_ids.at(i);

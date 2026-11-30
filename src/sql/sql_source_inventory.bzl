@@ -377,7 +377,6 @@ SQL_UNITY_GROUPS = [
             "src/sql/engine/expr/ob_expr_timestamp_to_scn.cpp",
             "src/sql/engine/expr/ob_expr_scn_to_timestamp.cpp",
             "src/sql/engine/expr/ob_expr_unix_timestamp.cpp",
-            "src/sql/engine/expr/ob_expr_upper.cpp",
             "src/sql/engine/expr/ob_expr_usec_to_time.cpp",
             "src/sql/engine/expr/ob_expr_user.cpp",
             "src/sql/engine/expr/ob_expr_util.cpp",
@@ -682,7 +681,6 @@ SQL_UNITY_GROUPS = [
             "src/sql/engine/expr/ob_expr_makedate.cpp",
             "src/sql/engine/expr/ob_expr_maketime.cpp",
             "src/sql/engine/expr/ob_expr_md5.cpp",
-            "src/sql/engine/expr/ob_expr_mid.cpp",
             "src/sql/engine/expr/ob_expr_mod.cpp",
             "src/sql/engine/expr/ob_expr_tokenize.cpp",
             "src/sql/engine/expr/ob_expr_gtid.cpp",
@@ -883,7 +881,6 @@ SQL_UNITY_GROUPS = [
             "src/sql/engine/px/ob_sqc_ctx.cpp",
             "src/sql/engine/px/ob_sub_trans_ctrl.cpp",
             "src/sql/engine/px/ob_slice_calc.cpp",
-            "src/sql/engine/px/datahub/ob_dh_msg.cpp",
         ],
     ),
     struct(

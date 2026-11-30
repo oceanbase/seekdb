@@ -297,13 +297,9 @@ public:
   ObCStringHelper()
     : allocator_("CStringHelper")
   {
-#ifdef ENABLE_DEBUG_LOG
-    force_alloc();
-#else
     if (is_force_alloc()) {
       force_alloc();
     }
-#endif
   }
   template<typename T>
   const char *convert(const T &obj)

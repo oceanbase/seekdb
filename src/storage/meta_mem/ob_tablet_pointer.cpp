@@ -545,14 +545,6 @@ int ObTabletPointer::release_mds_nodes_redo_scn_below(const ObTabletID &tablet_i
   } else if (OB_FAIL(mds_table.forcely_remove_nodes("REMOVE", mds_ckpt_scn))) {
   }
 
-#ifdef ERRSIM
-    if (OB_SUCC(ret)) {
-      ret = EN_RELEASE_MDS_NODE_FAILED ? : OB_SUCCESS;
-      if (OB_FAIL(ret)) {
-        STORAGE_LOG(ERROR, "fake EN_RELEASE_MDS_NODE_FAILED", K(ret));
-      }
-    }
-#endif
   return ret;
 }
 

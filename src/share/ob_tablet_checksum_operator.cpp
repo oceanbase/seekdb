@@ -184,19 +184,6 @@ int ObTabletChecksumOperator::load_tablet_checksum_items(
             item.tablet_id_ = (uint64_t)tablet_id;
             if (OB_FAIL(item.column_meta_.set_with_str(column_meta_str))) {
             }
-#ifdef ERRSIM
-            if (OB_SUCC(ret)) {
-              ret = OB_E(EventTable::EN_MOCK_LARGE_COLUMN_META) ret;
-              if (OB_FAIL(ret)) {
-                ret = OB_SUCCESS;
-                if (OB_FAIL(ObTabletLocalChecksumOperator::recover_mock_column_meta(item.column_meta_))) {
-                  LOG_ERROR("fail to recover mock large column meta", KR(ret));
-                } else {
-                  LOG_INFO("ERRSIM EN_MOCK_LARGE_COLUMN_META", K(ret));
-                }
-              }
-            }
-#endif
             if (FAILEDx(items.push_back(item))) {
             }
           }

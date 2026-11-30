@@ -161,16 +161,6 @@ int Thread::start()
 void Thread::stop()
 {
   bool stack_addr_flag = (stack_addr_ != NULL);
-#if defined(ERRSIM) && !defined(_WIN32) && !defined(__EMSCRIPTEN__)
-  if (!ATOMIC_LOAD(&stop_)
-      && stack_addr_flag
-      && 0 != (OB_E(EventTable::EN_THREAD_HANG) 0)) {
-    int tid_offset = 720;
-    int tid = *(pid_t*)((char*)pth_ + tid_offset);
-    LOG_WARN_RET(OB_SUCCESS, "stop was ignored", K(tid));
-    return;
-  }
-#endif
 #if !defined(_WIN32) && !defined(__EMSCRIPTEN__)
   if (!ATOMIC_LOAD(&stop_) && stack_addr_ != NULL) {
     int tid_offset = 720;

@@ -244,11 +244,7 @@ class ObDDLScheduler : public rootserver::ObServerThreadHelper,
                        public logservice::ObIReplaySubHandler
 {
 public:
-#ifdef ERRSIM
-    static const int64_t DDL_TASK_SCAN_PERIOD = 1000L * 1000L; // 1s
-#else
     static const int64_t DDL_TASK_SCAN_PERIOD = 60 * 1000L * 1000L; // 60s
-#endif
 public:
   ObDDLScheduler();
   virtual ~ObDDLScheduler();
@@ -374,11 +370,7 @@ private:
   private:
     void runTimerTask() override;
   private:
-#ifdef ERRSIM
-    static const int64_t DDL_TASK_CHECK_PERIOD = 1000L * 1000L; // 1s
-#else
     static const int64_t DDL_TASK_CHECK_PERIOD = 30 * 1000L * 1000L; // 30s
-#endif
     ObDDLScheduler &ddl_scheduler_;
     common::ObTimer timer_;
   };

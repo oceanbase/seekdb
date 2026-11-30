@@ -76,32 +76,6 @@ struct ListBase// erase List Type
 {
   ListBase() : list_head_(nullptr), list_tail_(nullptr) {}
   virtual ~ListBase() { clear(); }
-  void check_invariance_() const {
-#ifdef UNITTEST_DEBUG
-    if (OB_NOT_NULL(list_head_)) {
-      MDS_ASSERT(OB_NOT_NULL(list_tail_));
-      MDS_ASSERT(OB_ISNULL(list_head_->prev_));
-      MDS_ASSERT(OB_ISNULL(list_tail_->next_));
-      // can reach tail from head
-      const ListNodeBase *iter = list_head_;
-      while (iter != list_tail_) {
-        iter = iter->next_;
-      }
-      MDS_ASSERT(iter == list_tail_);
-    }
-    if (OB_NOT_NULL(list_tail_)) {
-      MDS_ASSERT(OB_NOT_NULL(list_tail_));
-      MDS_ASSERT(OB_ISNULL(list_head_->prev_));
-      MDS_ASSERT(OB_ISNULL(list_tail_->next_));
-      // can reach head from tail
-      const ListNodeBase *iter = list_tail_;
-      while (iter != list_head_) {
-        iter = iter->prev_;
-      }
-      MDS_ASSERT(iter == list_head_);
-    }
-#endif
-  }
   int64_t to_string(char *buf, const int64_t buf_len) const {
     int64_t pos = 0;
     ListNodeBase *iter = list_head_;
@@ -145,7 +119,6 @@ struct ListBase// erase List Type
       new_node->next_ = nullptr;
       list_tail_ = new_node;
     }
-    check_invariance_();
   }
   void del(ListNodeBase *list_node) {
     MDS_ASSERT(OB_NOT_NULL(list_node));
@@ -169,7 +142,6 @@ struct ListBase// erase List Type
     } else {
       after->prev_ = list_node->prev_;
     }
-    check_invariance_();
     list_node->reset();
   }
   bool check_node_exist(ListNodeBase *list_node) {
@@ -211,7 +183,6 @@ public:
         }
       }
     }
-    check_invariance_();
   }
   template <typename FUNC>
   void for_each_node_from_tail_to_head_until_true(FUNC &&func) const {
@@ -231,7 +202,6 @@ public:
         }
       }
     }
-    check_invariance_();
   }
   template <typename FUNC>
   int for_each_node(FUNC &&func) const {
@@ -254,7 +224,6 @@ public:
         }
       }
     }
-    check_invariance_();
     return ret;
   }
   template <typename FUNC>
@@ -278,7 +247,6 @@ public:
         }
       }
     }
-    check_invariance_();
     return ret;
   }
   ListNode<T> *fetch_from_head() {
@@ -286,7 +254,6 @@ public:
     if (OB_NOT_NULL(head)) {
       ListBase::del(head);
     }
-    check_invariance_();
     return head;
   }
   void insert_into_head(ListNode<T> *new_node) {
@@ -305,7 +272,6 @@ public:
       new_node->prev_ = nullptr;
       list_head_ = new_node;
     }
-    check_invariance_();
   }
 };
 
@@ -399,7 +365,6 @@ public:
         new_node->next_ = next_node;
       }
     }
-    List<T>::check_invariance_();
     return ret;
   }
   T &get_head() {

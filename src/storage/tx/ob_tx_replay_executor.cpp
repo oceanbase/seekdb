@@ -108,17 +108,11 @@ int ObTxReplayExecutor::do_replay_(const char *buf, const int64_t size, const in
   return ret;
 }
 
-#ifdef ERRSIM
-ERRSIM_POINT_DEF(EN_TX_REPLAY)
-#endif
 
 OB_NOINLINE int ObTxReplayExecutor::errsim_tx_replay_()
 {
   int ret = OB_SUCCESS;
 
-#ifdef ERRSIM
-  ret = EN_TX_REPLAY;
-#endif
 
   if (OB_FAIL(ret)) {
   }
@@ -500,9 +494,6 @@ int ObTxReplayExecutor::replay_redo_in_memtable_(ObTxRedoLog &redo, const bool s
         if (OB_UNLIKELY(!seq_no.is_valid())) {
           ret = OB_ERR_UNEXPECTED;
           TRANS_LOG(ERROR, "seq no is invalid in mutator row", K(seq_no), KPC(this));
-#ifdef ENABLE_DEBUG_LOG
-          ob_abort();
-#endif
         }
         if (seq_no.get_seq() > max_seq_no.get_seq()) {
           max_seq_no = seq_no;

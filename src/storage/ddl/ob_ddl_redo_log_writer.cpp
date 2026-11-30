@@ -23,7 +23,6 @@
 #include "storage/tx/ob_ts_mgr.h"
 #include "storage/ddl/ob_ddl_merge_task.h"
 #include "share/ob_structured_event_logger.h"
-#include "share/ob_ddl_sim_point.h"
 #include "storage/blocksstable/index_block/ob_macro_meta_temp_store.h"
 #include "storage/ddl/ob_ddl_merge_schedule.h"
 
@@ -109,7 +108,6 @@ int ObDDLCtrlSpeedItem::do_sleep(
     ret = OB_NOT_INIT;
   } else if (next_available_ts <= 0 || task_id == 0) {
     ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(DDL_SIM(task_id, DDL_REDO_WRITER_SPEED_CONTROL_FAILED))) {
   } else if (OB_TMP_FAIL(check_need_stop_write(checker, is_need_stop_write))) {
   }
   if (OB_FAIL(ret)) {
@@ -380,7 +378,6 @@ int ObDDLRedoLogWriter::local_write_ddl_macro_redo(
   } else if (OB_FAIL(log.serialize(buffer, buffer_size, pos))) {
   } else if (OB_FAIL(tmp_log.deserialize(buffer, buffer_size, log_start_pos))) {
   } else if (OB_FAIL(cb->init(tmp_log.get_redo_info(), macro_block_id, tablet_handle, tmp_log.get_redo_info().type_))) {
-  } else if (OB_FAIL(DDL_SIM(task_id, DDL_REDO_WRITER_WRITE_MACRO_LOG_FAILED))) {
   } else if (OB_FAIL(log_handler->append(buffer,
                                          buffer_size,
                                          base_scn,

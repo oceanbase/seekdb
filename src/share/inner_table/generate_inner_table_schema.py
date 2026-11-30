@@ -97,15 +97,12 @@ runtime_space_tables = []
 runtime_space_table_names = []
 column_def_enum_array = []
 all_def_keywords = OrderedDict()
-all_agent_virtual_tables = []
 all_iterate_virtual_tables = []
 all_iterate_private_virtual_tables = []
 all_local_tables = []
 all_local_virtual_tables = []
 cluster_private_tables = []
 core_related_tables = []
-all_only_sys_table_name = {}
-mysql_compat_agent_tables = {}
 column_collation = 'CS_TYPE_INVALID'
 # Virtual tables accessible only from the system runtime or through system views.
 restrict_access_virtual_tables = []
@@ -808,13 +805,6 @@ def add_column(column, rowkey_id, index_id, part_key_pos, column_id=0, is_hidden
   else:
     print_default_column(column_name, rowkey_id, index_id, part_key_pos, column_type, column_collation_type, column_length, column_precision, column_scale, is_nullable, is_autoincrement, default_value, column_id, is_hidden, is_storing_column)
 
-def no_direct_access(keywords):
-  global restrict_access_virtual_tables
-  tid = table_name2tid(keywords['table_name'] + ('name_postfix' in keywords and keywords['name_postfix'] or ''))
-  if tid not in restrict_access_virtual_tables:
-    restrict_access_virtual_tables.append(tid)
-  return keywords
-
 def find_column_def(keywords, column_name, is_shadow_pk_column):
   i = 1
   if is_shadow_pk_column:
@@ -977,33 +967,6 @@ def add_list_partition_expr_field(value):
     cpp_f.write("  }\n")
 
 
-def add_partition_expr_field(value, table_id):
-  global cpp_f
-  type_str = ''
-  expr_str = ''
-  if (len(value) != 3):
-    raise IOError("partition_expr should in format [type, expr, part_num]");
-  else:
-    if 'hash' == value[0]:
-      type_str = 'PARTITION_FUNC_TYPE_HASH'
-      expr_str = '"hash (%s)"' % value[1]
-    elif 'key' == value[0]:
-      type_str = 'PARTITION_FUNC_TYPE_KEY'
-      expr_str = '"key (%s)"' % value[1]
-    else:
-      raise IOError("partition_expr type %s only support hash or key now" % value[0]);
-    cpp_f.write("  if (OB_SUCC(ret)) {\n")
-    line = "    table_schema.get_part_option().set_part_func_type(%s);\n" % type_str
-    cpp_f.write(line)
-    line = "    if (OB_FAIL(table_schema.get_part_option().set_part_expr(%s))) {\n" % expr_str
-    cpp_f.write(line)
-    cpp_f.write("    }\n")
-    line = "    table_schema.get_part_option().set_part_num(%s);\n" % value[2]
-    cpp_f.write(line)
-    line = "    table_schema.set_part_level(PARTITION_LEVEL_ONE);\n"
-    cpp_f.write(line)
-    cpp_f.write("  }\n")
-
 def calculate_rowkey_column_num(keywords):
   rowkey_columns = keywords['rowkey_columns']
   keywords['rowkey_column_num'] = len(rowkey_columns)
@@ -1104,19 +1067,6 @@ def gen_history_table_def(table_id, keywords):
 
   return new_keywords
 
-def gen_history_table_def_of_task(table_id, keywords):
-  new_keywords = copy_keywords(keywords)
-
-  new_keywords["table_id"] = table_id
-  new_keywords["table_name"] = "%s_history" % new_keywords["table_name"]
-
-  cols = new_keywords["normal_columns"]
-  cols.append(('create_time', 'timestamp', 'false'))
-  cols.append(('finish_time', 'timestamp', 'false'))
-
-  return new_keywords
-
-
 def def_all_lob_aux_table():
   global lob_aux_ids
   # build lob meta for 30000 ~ 39999
@@ -1169,108 +1119,6 @@ def gen_iterate_core_inner_table_def(table_id, table_name, table_type, keywords)
     del new_keywords["index"]
 
   new_keywords["in_runtime_space"] = True
-  return new_keywords
-
-def replace_agent_table_columns_def(columns):
-  for i in range(0, len(columns)):
-    column = list(columns[i])
-    column[0] = column[0].upper()
-    t = column[1]
-    if t in ("int", "uint", "bool", "bigint", "double"):
-      t = "number:38"
-    elif t in ("timestamp", "timestamp:6"):
-      t = "otimestamp"
-    elif t == "otimestamp":
-      pass
-    elif t in ("longtext", "longblob"):
-      pass
-    elif t.startswith("varchar:") or t.startswith("varbinary:"):
-      if len(column) >= 4 and "false" == column[2] and "" == column[3]:
-        column[2] = "true"
-    elif t.startswith("number:"):
-      pass
-    else:
-      raise Exception("unsupported type", t)
-    column[1] = t
-    columns[i] = column[0:3] # ignore default value
-
-def __gen_agent_vt_base_on_mysql(table_id, keywords, table_name_suffix):
-  in_runtime_space = 'in_runtime_space' in keywords and keywords['in_runtime_space']
-  is_cluster_private = 'is_cluster_private' in keywords and keywords['is_cluster_private']
-  if in_runtime_space and is_cluster_private:
-    raise Exception("real table must be not cluster_private")
-  new_keywords = copy_keywords(keywords)
-
-  new_keywords["table_type"] = 'VIRTUAL_TABLE'
-  new_keywords["in_runtime_space"] = True
-  new_keywords["table_id"] = table_id
-  new_keywords["database_id"] = "OB_EXTENDED_SYS_DATABASE_ID"
-  new_keywords["collation_type"] = "ObCollationType::CS_TYPE_UTF8MB4_BIN"
-  name = keywords["table_name"]
-  if name.startswith("__all_virtual_"):
-    new_keywords["table_name"] = name.replace("__all_", "all_").upper() + table_name_suffix
-  else:
-    new_keywords["table_name"] = name.replace("__all_", "all_virtual_").upper() + table_name_suffix
-  replace_agent_table_columns_def(new_keywords["rowkey_columns"])
-  replace_agent_table_columns_def(new_keywords["normal_columns"])
-  for column in new_keywords["gm_columns"]:
-    new_keywords["normal_columns"].append([column.upper(), "otimestamp"])
-  new_keywords["gm_columns"] = []
-  if 'index' in new_keywords:
-    new_idx = {}
-    for (k, v) in new_keywords['index'].items():
-      v['index_columns'] = [ c.upper() for c in v['index_columns'] ]
-      new_idx[k] = v
-    new_keywords['index'] = new_idx
-  if is_sys_table(keywords['table_id']):
-    new_keywords['index_using_type'] = 'USING_BTREE'
-
-  new_keywords["base_def_keywords"] = keywords
-  return new_keywords
-
-def gen_sys_agent_virtual_table_def(table_id, keywords):
-  global all_agent_virtual_tables
-  new_keywords = __gen_agent_vt_base_on_mysql(table_id, keywords, "_SYS_AGENT")
-  new_keywords["partition_expr"] = []
-  new_keywords["partition_columns"] = []
-  all_only_sys_table_name[keywords["table_name"]] = True
-  all_agent_virtual_tables.append(new_keywords)
-  return new_keywords
-
-def __gen_mysql_vt(table_id, keywords, table_name_suffix):
-  if 'in_runtime_space' in keywords and keywords['in_runtime_space']:
-    raise Exception("base table must not be in runtime space")
-  elif 'SYSTEM_TABLE' != keywords['table_type'] and 'VIRTUAL_TABLE' != keywords['table_type']:
-    raise Exception("unsupported table type", keywords['table_type'])
-  new_keywords = copy_keywords(keywords)
-
-  new_keywords["table_type"] = 'VIRTUAL_TABLE'
-  new_keywords["in_runtime_space"] = True
-  new_keywords["table_id"] = table_id
-  new_keywords["database_id"] = "OB_SYS_DATABASE_ID"
-  name = keywords["table_name"]
-  if name.startswith("__all_"):
-    new_keywords["table_name"] = name.replace("__all_", "__all_virtual_") + table_name_suffix
-  if is_sys_table(keywords['table_id']):
-    new_keywords['index_using_type'] = 'USING_BTREE'
-
-  new_keywords["base_def_keywords"] = keywords
-  return new_keywords
-
-
-def gen_agent_virtual_table_def(table_id, keywords):
-  global all_agent_virtual_tables
-  new_keywords = __gen_agent_vt_base_on_mysql(table_id, keywords, "_AGENT")
-  new_keywords["partition_expr"] = []
-  new_keywords["partition_columns"] = []
-  all_agent_virtual_tables.append(new_keywords)
-  return new_keywords
-
-def gen_cluster_config_def(table_id, table_name, keywords):
-  new_keywords = copy_keywords(keywords)
-
-  new_keywords["table_id"] = table_id
-  new_keywords["table_name"] = table_name
   return new_keywords
 
 def generate_cluster_private_table(f):
@@ -1854,14 +1702,6 @@ struct %s {
 ''' % (table_name.replace('$', '_').upper().strip('_') + "_CDE", ",\n    ".join(t))
     column_def_enum_array.append(content)
 
-def kw2schema_version(kw):
-  tid = kw['table_id']
-  name_postfix = "_EXTENDED" if (is_extended_sys_view(tid) or is_extended_virtual_table(tid)) else ""
-  if 'index_columns' in kw:
-    return "OB_IDX_" + str(kw['table_id']) + '_' + kw['index_name'].upper() + name_postfix + "_SCHEMA_VERSION"
-  else:
-    return "OB_" + kw['table_name'].replace('$', '_').upper().strip('_') + name_postfix + "_SCHEMA_VERSION"
-
 def table_name2tid(name):
   return "OB_" + name.replace('$', '_').upper().strip('_') + "_TID"
 
@@ -1876,13 +1716,6 @@ def table_name2tname_ora(name):
 
 def table_name2index_tname(table_name, idx_name):
   return "OB_" + table_name.replace('$', '_').upper().strip('_') + '_' + str(idx_name).upper() + "_TNAME";
-
-def kw2tid(kw):
-  name_postfix = kw['name_postfix'] if 'name_postfix' in kw else ""
-  if 'index_columns' in kw:
-    return table_name2index_tid(kw['table_name']+ name_postfix, kw['index_name'])
-  else:
-    return table_name2tid(kw['table_name']+ name_postfix)
 
 __current_range_idx = -1 
 __def_cnt = 0 

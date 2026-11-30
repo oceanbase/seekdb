@@ -682,9 +682,7 @@ int ObStorageMetaMemMgr::push_tablet_into_gc_queue(ObTablet *tablet)
     } else if (OB_FAIL(inner_push_tablet_into_gc_queue(tablet))) {
     }
   }
-#ifndef OB_BUILD_PACKAGE
   FLOG_INFO("push tablet into gc queue", K(ret), KP(tablet), K(common::lbt()));
-#endif
   return ret;
 }
 
@@ -1747,9 +1745,6 @@ int ObStorageMetaMemMgr::compare_and_swap_tablet(
   const ObTablet *old_tablet = old_handle.get_obj();
   const ObTablet *new_tablet = new_handle.get_obj();
 
-#ifdef ERRSIM
-  ErrsimModuleGuard guard(ObErrsimModuleType::ERRSIM_MODULE_NONE);
-#endif
 
   if (OB_UNLIKELY(!is_inited_)) {
     ret = OB_NOT_INIT;

@@ -1928,9 +1928,6 @@ int ObSPIService::spi_parse_prepare(common::ObIAllocator &allocator,
       PLPrepareCtx pl_prepare_ctx(session, NULL, false, false, false);
       SMART_VAR(PLPrepareResult, pl_prepare_result) {
         CK (OB_NOT_NULL(pl_sql_runtime));
-#ifdef ERRSIM
-        OX (ret = OB_E(EventTable::EN_SPI_SQL_EXEC) OB_SUCCESS);
-#endif
         OZ (pl_sql_runtime->prepare_pl_sql(
           prepare_result.route_sql_, pl_prepare_ctx, pl_prepare_result), K(sql));
         CK (OB_NOT_NULL(pl_prepare_result.result_set_));
@@ -2133,9 +2130,6 @@ int ObSPIService::prepare_dynamic(ObPLExecCtx *ctx,
     PLPrepareCtx pl_prepare_ctx(*session, NULL, true, false, is_prepare_with_param);
 
     SMART_VAR(PLPrepareResult, pl_prepare_result) {
-#ifdef ERRSIM
-      OX (ret = OB_E(EventTable::EN_SPI_SQL_EXEC) OB_SUCCESS);
-#endif
       OZ (ctx->exec_ctx_->get_pl_sql_runtime()->prepare_pl_sql(
           sql_str.string(), pl_prepare_ctx, pl_prepare_result, nullptr));
       CK (OB_NOT_NULL(pl_prepare_result.result_set_));
@@ -4485,9 +4479,6 @@ int ObSPIService::inner_open(ObPLExecCtx *ctx,
         WITH_CONTEXT(spi_result.get_memory_ctx()) {
           if (exec_params.count() <= 0 && !sql.empty()) {
             spi_result.get_result_set()->set_user_sql(true);
-#ifdef ERRSIM
-            OX (ret = OB_E(EventTable::EN_SPI_SQL_EXEC) OB_SUCCESS);
-#endif
             OZ (pl_sql_runtime->execute_pl_sql(sql,
                                               *session,
                                               exec_params,
@@ -4497,9 +4488,6 @@ int ObSPIService::inner_open(ObPLExecCtx *ctx,
                                               false /* is_dynamic_sql */), K(sql), K(ps_sql), K(exec_params));
           } else {
             spi_result.get_result_set()->set_stmt_type(static_cast<stmt::StmtType>(type));
-#ifdef ERRSIM
-            OX (ret = OB_E(EventTable::EN_SPI_SQL_EXEC) OB_SUCCESS);
-#endif
             OZ (pl_sql_runtime->execute_pl_sql(ps_sql,
                                               *session,
                                               exec_params,
@@ -5634,9 +5622,6 @@ int ObSPIService::fill_cursor(ObResultSet &result_set,
       }
     }
     for (int64_t i = 0; OB_SUCC(ret) && i < orc_max_ret_rows; i++) {
-#ifdef ERRSIM
-      ret = OB_E(EventTable::EN_SPI_GET_NEXT_ROW) OB_SUCCESS;
-#endif
       if (FAILEDx(result_set.get_next_row(row))) {
         if (OB_ITER_END == ret) {
           ret = OB_SUCCESS;
@@ -5693,9 +5678,6 @@ int ObSPIService::fetch_row(void *result_set,
   } else {
     ObResultSet *ob_result_set = static_cast<ObResultSet*>(result_set);
     const ObNewRow *row = NULL;
-#ifdef ERRSIM
-    ret = OB_E(EventTable::EN_SPI_GET_NEXT_ROW) OB_SUCCESS;
-#endif
     if (FAILEDx(ob_result_set->get_next_row(row))) {
       // Upper layer checks return value, here no information is printed
     } else {

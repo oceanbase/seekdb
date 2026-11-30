@@ -20,7 +20,6 @@
 #include "share/rc/ob_server_runtime.h"
 #include "share/ob_local_ddl_serial_call.h"
 #include "rootserver/ob_ddl_service_launcher.h" // for ObDDLServiceLauncher
-#include "share/ob_ddl_sim_point.h"
 #include "sql/engine/cmd/ob_ddl_executor_util.h"
 
 using namespace oceanbase::lib;
@@ -164,7 +163,6 @@ int ObDDLRetryTask::init(const ObDDLTaskRecord &task_record)
   int ret = OB_SUCCESS;
   if (OB_UNLIKELY(!task_record.is_valid())) {
     ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(DDL_SIM(task_record.task_id_, DDL_TASK_INIT_BY_RECORD_FAILED))) {
   } else if (OB_ISNULL(local_management_service_ = ::oceanbase::share::server_service<::oceanbase::rootserver::ObLocalManagementService>())) {
     ret = OB_ERR_SYS;
   } else {
@@ -248,7 +246,6 @@ int ObDDLRetryTask::check_schema_change_done()
     // do nothing.
   } else if (OB_ISNULL(GCTX.sql_proxy_)) {
     ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(DDL_SIM(task_id_, RETRY_TASK_CHECK_SCHEMA_CHANGED_FAILED))) {
   } else {
     common::ObMySQLProxy &proxy = *GCTX.sql_proxy_;
     SMART_VAR(ObMySQLProxy::MySQLResult, res) {
@@ -259,7 +256,6 @@ int ObDDLRetryTask::check_schema_change_done()
       } else if (OB_FAIL(query_string.assign_fmt(
           " SELECT status FROM %s WHERE task_id = %" PRIu64 "",
           OB_ALL_DDL_TASK_STATUS_TNAME, task_id_))) {
-      } else if (OB_FAIL(DDL_SIM(task_id_, RETRY_TASK_CHECK_SCHEMA_CHANGED_SLOW))) {
       } else if (OB_FAIL(proxy.read(res, query_string.ptr()))) {
       } else if (OB_UNLIKELY(nullptr == (result = res.get_result()))) {
         ret = OB_ERR_UNEXPECTED;
@@ -283,7 +279,6 @@ int ObDDLRetryTask::drop_schema(const ObDDLTaskStatus next_task_status)
     ret = OB_INVALID_ARGUMENT;
   } else if (OB_ISNULL(ddl_arg_)) {
     ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(DDL_SIM(task_id_, RETRY_TASK_DROP_SCHEMA_FAILED))) {
   } else if (OB_FAIL(check_schema_change_done())) {
   } else if (is_schema_change_done_) {
     // schema has already changed.
@@ -369,7 +364,6 @@ int ObDDLRetryTask::wait_alter_table(const ObDDLTaskStatus new_status)
     ret = OB_NOT_INIT;
   } else if (OB_ISNULL(ddl_arg_)) {
     ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(DDL_SIM(task_id_, RETRY_TASK_WAIT_ALTER_TABLE_FAILED))) {
   } else {
     switch (task_type_) {
     case ObDDLType::DDL_DROP_DATABASE:
@@ -580,7 +574,6 @@ int ObDDLRetryTask::update_task_status_wait_child_task_finish(
   int64_t unused_snapshot_ver = OB_INVALID_VERSION;
   if (OB_UNLIKELY(task_id <= 0)) {
     ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(DDL_SIM(task_id, RETRY_TASK_UPDATE_BY_CHILD_FAILED))) {
   } else if (OB_FAIL(ObDDLTaskRecordOperator::select_for_update(trans, task_id, curr_task_status, 
       execution_id, ret_code, unused_snapshot_ver))) {
   } else if (OB_UNLIKELY(ObDDLTaskStatus::DROP_SCHEMA != curr_task_status)) {

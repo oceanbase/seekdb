@@ -738,7 +738,6 @@ dependencies = [
 name = "http-client"
 version = "0.1.0"
 dependencies = [
- "cc",
  "cxx",
  "rustls",
 ]

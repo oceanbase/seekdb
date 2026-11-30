@@ -453,10 +453,6 @@ ObOperator::ObOperator(ObExecContext &exec_ctx, const ObOpSpec &spec, ObOpInput 
     batch_reach_end_(false),
     row_reach_end_(false),
     output_batches_b4_rescan_(0),
-    #ifdef ENABLE_DEBUG_LOG
-    dummy_mem_context_(nullptr),
-    dummy_ptr_(nullptr),
-    #endif
     check_stack_overflow_(false)
 {
   eval_ctx_.max_batch_size_ = spec.max_batch_size_;
@@ -629,13 +625,6 @@ int ObOperator::open()
         if (OB_FAIL(init_evaluated_flags())) {
         } else if (OB_FAIL(init_skip_vector())) {
         }
-        #ifdef ENABLE_DEBUG_LOG
-        else if (OB_FAIL(init_dummy_mem_context())) {
-        } else if (OB_LIKELY(nullptr == dummy_ptr_)
-                && OB_ISNULL(dummy_ptr_ = static_cast<char *>(dummy_mem_context_->get_malloc_allocator().alloc(sizeof(char))))) {
-          ret = OB_ALLOCATE_MEMORY_FAILED;
-        }
-        #endif
         else if (OB_FAIL(inner_open())) {
           if (OB_TRY_LOCK_ROW_CONFLICT != ret && OB_TRANSACTION_SET_VIOLATION != ret) {
           }
@@ -831,14 +820,6 @@ int ObOperator::close()
   }
   op_monitor_info_.close_time_ = oceanbase::common::ObClockGenerator::getClock();
   IGNORE_RETURN setup_op_feedback_info();
-  #ifdef ENABLE_DEBUG_LOG
-    if (nullptr != dummy_mem_context_) {
-      if (nullptr != dummy_ptr_) {
-        dummy_mem_context_->get_malloc_allocator().free(dummy_ptr_);
-        dummy_ptr_ = nullptr;
-      }
-    }
-  #endif
   return ret;
 }
 
@@ -1329,25 +1310,6 @@ inline int ObOperator::get_next_row_vectorizely()
   return ret;
 }
 
-#ifdef ENABLE_DEBUG_LOG
-inline int ObOperator::init_dummy_mem_context()
-{
-  int ret = common::OB_SUCCESS;
-  if (OB_LIKELY(NULL == dummy_mem_context_)) {
-    lib::ContextParam param;
-    param.set_properties(lib::USE_TL_PAGE_OPTIONAL)
-      .set_mem_attr("ObSqlOp",
-                     common::ObCtxIds::DEFAULT_CTX_ID);
-    if (OB_FAIL(CURRENT_CONTEXT->CREATE_CONTEXT(dummy_mem_context_, param))) {
-      SQL_ENG_LOG(WARN, "create entity failed", K(ret));
-    } else if (OB_ISNULL(dummy_mem_context_)) {
-      ret = OB_ALLOCATE_MEMORY_FAILED;
-      SQL_ENG_LOG(WARN, "mem entity is null", K(ret));
-    }
-  }
-  return ret;
-}
-#endif
 
 int ObBatchRowIter::get_next_row()
 {

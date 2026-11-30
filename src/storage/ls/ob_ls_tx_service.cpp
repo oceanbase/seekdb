@@ -284,14 +284,6 @@ int ObLSTxService::check_all_readonly_tx_clean_up() const
     TRANS_LOG(INFO, "wait_all_readonly_tx_cleaned_up cleaned up success");
   }
 
-#ifdef ERRSIM
-    if (OB_SUCC(ret)) {
-      ret = EN_GC_CHECK_RD_TX ? : OB_SUCCESS;
-      if (OB_FAIL(ret)) {
-        TRANS_LOG(INFO, "fake EN_GC_CHECK_RD_TX", K(ret));
-      }
-    }
-#endif
   return ret;
 }
 

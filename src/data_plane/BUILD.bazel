@@ -181,7 +181,6 @@ cc_library(
     ],
 )
 
-
 cc_library(
     name = "write_flag_interface",
     hdrs = ["api/data_plane/memtable/ob_write_flag.h"],

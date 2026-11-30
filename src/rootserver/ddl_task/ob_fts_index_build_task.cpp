@@ -27,7 +27,6 @@
 #include "rootserver/ob_ddl_service_launcher.h" // for ObDDLServiceLauncher
 #include "rootserver/ob_local_management_service.h"
 #include "storage/ddl/ob_ddl_lock.h"
-#include "share/ob_ddl_sim_point.h"
 #include "sql/resolver/ddl/ob_ddl_resolver.h"
 #include "storage/fts/dict/ob_gen_dic_loader.h"
 #include "storage/fts/dict/ob_dic_loader.h"
@@ -330,11 +329,6 @@ int ObFtsIndexBuildTask::check_health()
     } else if (status != ObDDLTaskStatus::FAIL && !is_data_table_exist) {
       ret = OB_TABLE_NOT_EXIST;
     }
-    #ifdef ERRSIM
-      if (OB_SUCC(ret)) {
-        ret = check_errsim_error();
-      }
-    #endif
     if (OB_FAIL(ret) && !ObIDDLTask::in_ddl_retry_white_list(ret)
       && static_cast<ObDDLTaskStatus>(task_status_) != ObDDLTaskStatus::FAIL) {
       const ObDDLTaskStatus old_status = static_cast<ObDDLTaskStatus>(task_status_);
@@ -414,13 +408,6 @@ int ObFtsIndexBuildTask::prepare()
   } else {
     state_finished = true;
   }
-#ifdef ERRSIM
-  if (OB_SUCC(ret)) {
-    ret = OB_E(EventTable::EN_FTS_INDEX_BUILD_PREPARE_FAILED) OB_SUCCESS;
-    if (OB_FAIL(ret)) {
-    }
-  }
-#endif
   DEBUG_SYNC(BUILD_FTS_INDEX_PREPARE_STATUS);
 
   if (state_finished || OB_FAIL(ret)) {
@@ -580,13 +567,6 @@ int ObFtsIndexBuildTask::prepare_aux_index_tables()
     }
   }
   if (OB_SUCC(ret)) {
-#ifdef ERRSIM
-    if (OB_SUCC(ret)) {
-      ret = OB_E(EventTable::EN_FTS_INDEX_BUILD_DOC_ROWKEY_FAILED) OB_SUCCESS;
-      if (OB_FAIL(ret)) {
-      }
-    }
-#endif
     DEBUG_SYNC(BEFOR_PREPARE_CREATE_TFS_INDEX_DOC_ROWKEY);
     if (OB_FAIL(ret)) {
     } else if (use_doc_id_ && OB_FAIL(prepare_aux_table(
@@ -598,13 +578,6 @@ int ObFtsIndexBuildTask::prepare_aux_index_tables()
       if (!use_doc_id_) {
         doc_rowkey_task_submitted_ = true;
       }
-#ifdef ERRSIM
-      if (OB_SUCC(ret)) {
-        ret = OB_E(EventTable::EN_FTS_INDEX_BUILD_INDEX_FAILED) OB_SUCCESS;
-        if (OB_FAIL(ret)) {
-        }
-      }
-#endif
      DEBUG_SYNC(BEFOR_PREPARE_CREATE_TFS_INDEX_WORD_DOC);
      if (OB_FAIL(ret)) {
      } else if (OB_FAIL(prepare_aux_table(domain_index_aux_type,
@@ -614,13 +587,6 @@ int ObFtsIndexBuildTask::prepare_aux_index_tables()
      } else if (!is_fts_task()) {
        fts_doc_word_task_submitted_ = true;
      } else {
-#ifdef ERRSIM
-      if (OB_SUCC(ret)) {
-        ret = OB_E(EventTable::EN_FTS_INDEX_BUILD_DOC_WORD_FAILED) OB_SUCCESS;
-        if (OB_FAIL(ret)) {
-        }
-      }
-#endif
       DEBUG_SYNC(BEFOR_PREPARE_CREATE_TFS_INDEX_DOC_WORD);
       if (OB_FAIL(ret)) {
       } else if (OB_FAIL(prepare_aux_table(fts_doc_word_type,
@@ -1531,7 +1497,6 @@ int ObFtsIndexBuildTask::submit_drop_fts_index_task()
     drop_index_arg.is_parent_task_dropping_spiv_index_ = is_spiv_task();
     drop_index_arg.is_hidden_         = create_index_arg_.is_offline_rebuild_;
     if (OB_FAIL(ObDDLUtil::get_ddl_rpc_timeout(data_table_schema->get_all_part_num() + data_table_schema->get_all_part_num(), ddl_rpc_timeout))) {
-    } else if (OB_FAIL(DDL_SIM(task_id_, DROP_INDEX_RPC_FAILED))) {
     } else if (OB_FAIL(share::local_ddl_serial_call([&]{ return ::oceanbase::share::server_service<::oceanbase::rootserver::ObLocalManagementService>()->drop_index_on_failed(drop_index_arg, drop_index_res); }))) {
     } else {
       drop_index_task_submitted_ = true;
@@ -1673,7 +1638,6 @@ int ObFtsIndexBuildTask::collect_longops_stat(ObLongopsValue &value)
       break;
   }
   if (OB_FAIL(ret)) {
-  } else if (OB_FAIL(DDL_SIM(task_id_, DDL_TASK_COLLECT_LONGOPS_STAT_FAILED))) {
   } else if (OB_FAIL(copy_longops_stat(value))) {
   }
   return ret;
