@@ -50,17 +50,24 @@ Verified compiler package and source recipe:
   Both patch texts are included in the conda package and pinned feedstock;
   neither changes libquadmath source.
 
-Outstanding distribution materials (not supplied by this record):
-- Provide corresponding machine-readable library source and the chosen
-  LGPL-2.1 section 6 compliance route. For a static-link route, prepare the
-  matching application object files or complete rebuildable application
-  source and link/build instructions needed to relink with a modified library.
-- Include the exact engine revision, dependency inputs and link instructions;
-  preserve the ability to modify the library and debug those modifications
-  under the applicable distribution terms.
-
-The current public engine source and Bazel link configuration are available at
-https://github.com/oceanbase/seekdb, but this record does not assert that they
-constitute a complete, verified source/relink delivery for a release artifact.
-It is not a written source offer. The license owner must verify and supply the
-chosen distribution materials before the affected bundle is distributed.
+Source and rebuilding delivery:
+- package/package.py creates a seekdb-relink-sources archive for each Linux
+  x86_64 engine distribution. It includes the complete GCC source identified
+  above, the pinned downstream patch/build recipe, the matching SeekDB source,
+  and a standalone rebuild.py program with README instructions.
+- The installed gcc-libquadmath/DELIVERY.json records the companion archive
+  filename and SHA256, and the binary SHA256 to which it corresponds. The
+  archive manifest records the exact engine revision and build configuration.
+- Keep the companion archive and its SHA256 file publicly available alongside
+  the matching binary, RPM, DEB and TGZ packages. Repackaging a binary requires
+  its original matching source archive; it does not substitute newer sources.
+- Extract the companion archive, run `python3 rebuild.py verify`, then
+  `python3 rebuild.py prepare`. Modify work/gcc-12.4.0/libquadmath as desired,
+  run `python3 rebuild.py library` and `python3 rebuild.py engine`. These steps
+  compile the replacement library and relink the application against it.
+- The source export includes the engine's dependency/toolchain locks and build
+  configuration. Initialization downloads the locked public dependencies;
+  README.txt documents prerequisites, ABI baseline and build commands.
+- Preserve the ability to modify the library and debug those modifications
+  under the applicable distribution terms. This source delivery is not a
+  written source offer and does not replace license-owner release review.

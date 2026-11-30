@@ -15,6 +15,7 @@ import tarfile
 import tempfile
 
 import debug_symbols
+import relink
 
 ROOT = Path(__file__).resolve().parents[1]
 SYSPACK = Path("src/share/inner_table/sys_package/bazel_generated/syspack_release")
@@ -323,6 +324,8 @@ def main():
             if options.layout and options.layout != metadata["os"]:
                 parser.error("binary package OS does not match --layout")
             options.layout = metadata["os"]
+            if metadata["os"] == "linux" and metadata["arch"] == "x86_64" and options.component == "server":
+                relink.reuse(binary_package, options.binary_package.resolve(), output)
         options.layout = options.layout or "linux"
         if options.format in ("rpm", "deb") and options.layout != "linux":
             parser.error("RPM and DEB require a Linux binary package")
@@ -371,12 +374,19 @@ def main():
                 )
                 built_at = datetime.now(timezone.utc).replace(microsecond=0)
                 related = {}
+                sources = {}
+                if metadata["os"] == "linux" and metadata["arch"] == "x86_64":
+                    archive = relink.create(output, options.source_commit, binary_package / primary,
+                                            options.version, options.release, metadata, options.build_config)
+                    sources = relink.record(archive, binary_package / primary)
+                    for directory in ("licenses", "share/seekdb/licenses"):
+                        relink.attach(binary_package / directory, sources)
                 if records:
                     archive = binary_distribution.write(debug, output, options.version, options.release, options.source_commit,
                                            metadata, kind="seekdb-debug-info", built_at=built_at, binaries=records)
                     related = {"archive": archive.name, "sha256": binary_distribution.digest(archive)}
                 binary_distribution.write(binary_package, output, options.version, options.release, options.source_commit, metadata,
-                             built_at=built_at, debug_info=related)
+                             built_at=built_at, debug_info=related, relink_sources=sources)
                 return
         release = options.release
         if options.distribution:
@@ -422,6 +432,16 @@ def main():
                 raise ValueError("payload requires GLIBC_%s, exceeding %s's glibc %s" %
                                  (required, options.distribution, baseline))
         debug_symbols.strip_tree(payload, options.layout)
+        if options.layout == "linux" and options.component == "server" and not options.binary_package:
+            import binary_distribution
+            binary = payload / "usr/bin/seekdb"
+            arch = binary_distribution.architecture(binary, "linux")
+            if arch == "x86_64":
+                platform_metadata = metadata or {"os": "linux", "arch": arch,
+                    "glibc": binary_distribution.glibc_requirement([binary])}
+                archive = relink.create(output, source_commit, binary, options.version,
+                                        options.release, platform_metadata, options.build_config)
+                relink.attach(payload / "usr/share/seekdb/licenses", relink.record(archive, binary))
         if options.format == "rpm":
             rpm(payload, work, output, options.version, options.release, dependencies,
                 options.distribution, metadata["arch"] if metadata else None)

@@ -184,6 +184,7 @@ jobs:
           name: binary-${{ matrix.id }}
           path: |
             dist/seekdb-binary-*
+            dist/seekdb-relink-sources-*
             dist/seekdb-framework-*
             dist/obshell.tar.gz
           if-no-files-found: error
