@@ -28,7 +28,6 @@ ObFIFOAllocator::ObFIFOAllocator( /*= OB_SERVER_RUNTIME_ID */)
       allocator_(nullptr),
       page_size_(0),
       attr_(ObModIds::OB_FIFO_ALLOC),
-      page_allocator_(),
       idle_size_(0),
       max_size_(0),
       current_using_(nullptr),
@@ -72,8 +71,6 @@ int ObFIFOAllocator::init(ObIAllocator *allocator,
     }
     page_size_ = page_size;
     attr_ = attr;
-    page_allocator_.configure(
-        *allocator_, resolve_memory_usage_tracker(attr_.ctx_id_), attr_);
     // reserve
     if (init_size > 0) {
       if (OB_FAIL(sync_idle(init_size, max_size))) {
@@ -86,9 +83,48 @@ int ObFIFOAllocator::init(ObIAllocator *allocator,
       idle_size_ = idle_size;
       max_size_ = max_size;
       is_inited_ = true;
+    } else {
+      reset();
     }
   }
   return ret;
+}
+
+void *ObFIFOAllocator::alloc_page(const int64_t size)
+{
+  void *page = allocator_->alloc(size, attr_);
+  if (nullptr != page) {
+    account_page_bytes(size);
+  }
+  return page;
+}
+
+void ObFIFOAllocator::free_page(void *page, const int64_t size)
+{
+  allocator_->free(page);
+  account_page_bytes(-size);
+}
+
+void ObFIFOAllocator::account_page_bytes(const int64_t delta)
+{
+  // Custom allocators account for their own backing storage.
+  if (ObCtxIds::WORK_AREA == attr_.ctx_id_
+      && (allocator_ == &malloc_allocator_ || allocator_ == lib::ObMallocAllocator::get_instance())) {
+    get_workarea_memory_tracker().adjust(delta);
+  }
+}
+
+void ObFIFOAllocator::set_attr(const ObMemAttr &attr)
+{
+  ObLockGuard<ObSpinLock> guard(lock_);
+  if (attr_.ctx_id_ != attr.ctx_id_) {
+    const int64_t held = total();
+    account_page_bytes(-held);
+    attr_ = attr;
+    account_page_bytes(held);
+  } else {
+    attr_ = attr;
+  }
 }
 
 int ObFIFOAllocator::set_idle(const int64_t idle_size, const bool sync)
@@ -120,7 +156,7 @@ int ObFIFOAllocator::sync_idle(const int64_t idle_size, const int64_t max_size)
     // 1. Apply for n pages
     // 2. If current_using_ is empty, split 1 page to current_using
     for (int64_t i = 0; i < n; i++) {
-      void *ptr = page_allocator_.alloc(page_size_, attr_);
+      void *ptr = alloc_page(page_size_);
       if (nullptr == ptr) {
         // ignore ret
         LOG_WARN("alloc failed", K(page_size_));
@@ -141,7 +177,7 @@ int ObFIFOAllocator::sync_idle(const int64_t idle_size, const int64_t max_size)
     int64_t n = upper_align(normal_total() - std::min(idle_size, max_size), page_size_) / page_size_;
     DLIST_FOREACH_REMOVESAFE_X(iter, free_page_list_, n > 0) {
       free_page_list_.remove(iter);
-      page_allocator_.free(iter->get_data());
+      free_page(iter->get_data(), page_size_);
       n--;
     }
     // Do not release current_using (even if no one uses current_using)
@@ -164,7 +200,7 @@ int ObFIFOAllocator::set_max(const int64_t max_size, const bool sync)
         int64_t n = upper_align(total() - max_size, page_size_) / page_size_;
         DLIST_FOREACH_REMOVESAFE_X(iter, free_page_list_, n > 0) {
           free_page_list_.remove(iter);
-          page_allocator_.free(iter->get_data());
+          free_page(iter->get_data(), page_size_);
           n--;
         }
       }
@@ -177,20 +213,20 @@ int ObFIFOAllocator::set_max(const int64_t max_size, const bool sync)
 void ObFIFOAllocator::reset()
 {
   ObLockGuard<ObSpinLock> guard(lock_);
-  if (IS_NOT_INIT || OB_ISNULL(allocator_)) {
+  if (OB_ISNULL(allocator_)) {
     // do nothing
   } else {
     DLIST_FOREACH_REMOVESAFE_NORET(iter, free_page_list_) {
       auto *page = iter->get_data();
       free_page_list_.remove(iter);
-      page_allocator_.free(page);
+      free_page(page, page_size_);
     }
 
     // check if there is some pages using ?
     if (OB_ISNULL(current_using_)) {
       // reset already.
     } else if (OB_LIKELY(1 == current_using_->ref_count_)) {
-      page_allocator_.free(current_using_);
+      free_page(current_using_, page_size_);
     } else {
       LOG_ERROR_RET(OB_ERROR, "current_using_ is still used now",
                 "ref_count", current_using_->ref_count_, KP(current_using_));
@@ -310,7 +346,7 @@ void ObFIFOAllocator::alloc_new_normal_page()
     }
     if (nullptr == new_page) {
       if (total() + page_size_ <= max_size_) {
-        void *ptr = page_allocator_.alloc(page_size_, attr_);
+        void *ptr = alloc_page(page_size_);
         if (OB_NOT_NULL(ptr)) {
           new_page = new (ptr) NormalPageHeader();
         } else {
@@ -402,7 +438,7 @@ void *ObFIFOAllocator::alloc_normal(int64_t size, int64_t align)
   } else {
     if (nullptr == current_using_) {
       if (total() + page_size_ <= max_size_) {
-        new_space = page_allocator_.alloc(page_size_, attr_);
+        new_space = alloc_page(page_size_);
       }
       if (nullptr == new_space) {
         LOG_WARN_RET(OB_ALLOCATE_MEMORY_FAILED, "can not allocate new page", K(page_size_));
@@ -441,7 +477,7 @@ void ObFIFOAllocator::free_normal(NormalPageHeader *page, int64_t size)
     using_page_list_.remove(&page->node_);
     // move this page from page_using_list to page_free_list
     if (normal_total_size > idle_size_ || total_size > max_size_) {
-      page_allocator_.free(page);
+      free_page(page, page_size_);
       page = nullptr;
     } else {
       free_page_list_.add_first(&page->node_);
@@ -476,7 +512,7 @@ void *ObFIFOAllocator::alloc_special(int64_t size, int64_t align)
     // these bytes may be before (align 1) AND after user data (align 2).
     // one of them can be zero.
     int64_t real_size = size + sizeof(SpecialPageHeader) + sizeof(AllocHeader) + align - 1;
-    void *new_space = page_allocator_.alloc(real_size, attr_);
+    void *new_space = alloc_page(real_size);
     if (NULL == new_space) {
       LOG_WARN_RET(OB_ALLOCATE_MEMORY_FAILED, "can not alloc a page from underlying allocator", K(real_size));
     } else {
@@ -505,7 +541,7 @@ void ObFIFOAllocator::free_special(SpecialPageHeader *special_page)
 {
   special_page_list_.remove(&special_page->node_);
   special_total_ -= special_page->real_size_;
-  page_allocator_.free(special_page);
+  free_page(special_page, special_page->real_size_);
 }
 
 } // end of namespace common

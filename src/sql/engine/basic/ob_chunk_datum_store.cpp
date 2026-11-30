@@ -484,6 +484,7 @@ int ObChunkDatumStore::init(int64_t mem_limit,
   enable_dump_ = enable_dump;
   
   ctx_id_ = mem_ctx_id;
+  inner_allocator_.set_ctx_id(mem_ctx_id);
   UNUSED(label_);
   if (0 == config::_chunk_row_store_mem_limit()) {
     mem_limit_ = mem_limit;
@@ -513,14 +514,13 @@ void ObChunkDatumStore::reset()
   n_block_in_file_ = 0;
   while (!blocks_.is_empty()) {
     Block *item = blocks_.remove_first();
-    mem_hold_ -= item->get_buffer()->mem_size();
-    mem_used_ -= item->get_buffer()->mem_size();
+    const int64_t size = item->get_buffer()->mem_size();
+    mem_hold_ -= size;
+    mem_used_ -= size;
     if (nullptr != callback_) {
-      callback_->free(item->get_buffer()->mem_size());
+      callback_->free(size);
     }
-    if (NULL != item) {
-      allocator_->free(item);
-    }
+    release_blk_mem(item, size);
   }
   blocks_.reset();
   cur_blk_ = NULL;
@@ -528,11 +528,12 @@ void ObChunkDatumStore::reset()
   free_tmp_dump_blk(); // just in case, not necessary. tmp block always freed instantly after use
   while (!free_list_.is_empty()) {
     Block *item = free_list_.remove_first();
-    mem_hold_ -= item->get_buffer()->mem_size();
+    const int64_t size = item->get_buffer()->mem_size();
+    mem_hold_ -= size;
     if (nullptr != callback_) {
-      callback_->free(item->get_buffer()->mem_size());
+      callback_->free(size);
     }
-    allocator_->free(item);
+    release_blk_mem(item, size);
   }
 
   if(OB_SUCC(ret)) {
@@ -566,7 +567,11 @@ void *ObChunkDatumStore::alloc_blk_mem(const int64_t size, const bool for_iterat
     if (NULL == mem) {
       ret = OB_ALLOCATE_MEMORY_FAILED;
     } else {
-      blk = static_cast<char *>(mem);
+      blk = mem;
+      // External allocators account for the backing storage they own.
+      if (allocator_ == &inner_allocator_) {
+        adjust_workarea_memory(inner_allocator_.get_ctx_id(), size);
+      }
       if (!for_iterator) {
         mem_hold_ += size;
         max_hold_mem_ = max(max_hold_mem_, mem_hold_);
@@ -579,10 +584,18 @@ void *ObChunkDatumStore::alloc_blk_mem(const int64_t size, const bool for_iterat
   return blk;
 }
 
-void ObChunkDatumStore::free_blk_mem(void *mem, const int64_t size /* = 0 */)
+void ObChunkDatumStore::release_blk_mem(void *mem, const int64_t size)
+{
+  allocator_->free(mem);
+  if (allocator_ == &inner_allocator_) {
+    adjust_workarea_memory(inner_allocator_.get_ctx_id(), -size);
+  }
+}
+
+void ObChunkDatumStore::free_blk_mem(void *mem, const int64_t size)
 {
   if (NULL != mem) {
-    allocator_->free(mem);
+    release_blk_mem(mem, size);
     mem_hold_ -= size;
     if (nullptr != callback_) {
       callback_->free(size);
@@ -601,7 +614,7 @@ void ObChunkDatumStore::free_block(Block *item)
     if (nullptr != callback_) {
       callback_->free(buffer->mem_size());
     }
-    allocator_->free(item);
+    release_blk_mem(item, buffer->mem_size());
   }
 }
 
@@ -772,7 +785,7 @@ int ObChunkDatumStore::dump(bool reuse, bool all_dump, int64_t dumped_size)
           if (nullptr != callback_) {
             callback_->free(buf->mem_size());
           }
-          allocator_->free(cur);
+          release_blk_mem(cur, tmp_size);
         }
         tmp_dumped_size += tmp_size;
       }
@@ -1365,11 +1378,12 @@ int ObChunkDatumStore::finish_add_row(bool need_dump)
   if (free_list_.get_size() > 0) {
     Block *block = free_list_.remove_first();
     while (NULL != block) {
-      mem_hold_ -= block->get_buffer()->mem_size();
+      const int64_t size = block->get_buffer()->mem_size();
+      mem_hold_ -= size;
       if (nullptr != callback_) {
-        callback_->free(block->get_buffer()->mem_size());
+        callback_->free(size);
       }
-      allocator_->free(block);
+      release_blk_mem(block, size);
       block = free_list_.remove_first();
     }
     free_list_.reset();
@@ -2276,7 +2290,7 @@ void ObChunkDatumStore::Iterator::free_block(Block *blk, const int64_t size,
 #ifndef NDEBUG
       memset(blk, 0xAA, size);
 #endif
-      store_->allocator_->free(blk);
+      store_->release_blk_mem(blk, size);
       store_->callback_free(size);
     }
   }

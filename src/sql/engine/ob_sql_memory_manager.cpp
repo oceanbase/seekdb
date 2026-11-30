@@ -33,22 +33,6 @@ using namespace oceanbase::observer;
 
 namespace sql {
 
-namespace
-{
-common::MemoryUsageTracker *resolve_sql_memory_usage_tracker(const int64_t ctx_id)
-{
-  common::MemoryUsageTracker *tracker = nullptr;
-  if (common::ObCtxIds::WORK_AREA == ctx_id) {
-    ObSqlMemoryManager *manager =
-        share::server_service<ObSqlMemoryManager>();
-    if (nullptr != manager) {
-      tracker = &manager->get_workarea_managed_tracker();
-    }
-  }
-  return tracker;
-}
-}
-
 ////////////////////////////////////////////////////////////////////////////////////
 const int64_t ObSqlWorkAreaProfile::MIN_BOUND_SIZE[ObSqlWorkAreaType::MAX_TYPE] = {
     9 * OB_MALLOC_MIDDLE_BLOCK_SIZE,      // HASH
@@ -428,9 +412,6 @@ int ObSqlMemoryManager::server_module_init(ObSqlMemoryManager *&sql_mem_mgr)
       common::ob_delete(sql_mem_mgr);
     }
     sql_mem_mgr = nullptr;
-  } else {
-    common::set_memory_usage_tracker_resolver(
-        common::ObCtxIds::WORK_AREA, resolve_sql_memory_usage_tracker);
   }
   return ret;
 }
