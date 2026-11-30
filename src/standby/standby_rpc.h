@@ -193,6 +193,12 @@ public:
   common::ObSEArray<common::ObAddr, 4> visited_;
 };
 
+enum class LSViewEntryType : int32_t {
+  LS_META = 0,
+  TABLET_INFO = 1,
+  VIEW_END = 2,
+};
+
 class StandbyRpcClient;
 
 class StandbyRpcClient
@@ -220,20 +226,25 @@ public:
       const obcall::ObCopyTabletInfoArg &arg,
       std::unique_ptr<rpc::Reader> &reader);
   int create_ls_view_stream(
+      const share::ObTaskId &copy_view_id,
       std::unique_ptr<rpc::Reader> &reader);
   int create_tablet_sstable_info_stream(
       const obcall::ObCopyTabletsSSTableInfoArg &arg,
+      const share::ObTaskId &copy_view_id,
       std::unique_ptr<rpc::Reader> &reader);
   int create_sstable_macro_info_stream(
       const obcall::ObCopySSTableMacroRangeInfoArg &arg,
+      const share::ObTaskId &copy_view_id,
       std::unique_ptr<rpc::Reader> &reader);
   int create_macro_block_stream(
       const obcall::ObCopyMacroBlockRangeArg &arg,
+      const share::ObTaskId &copy_view_id,
       std::unique_ptr<rpc::Reader> &reader);
   static int init_ls_view_stream(
       const common::ObAddr &src_addr,
       int64_t timeout,
       bool rpc_tls_enabled,
+      const share::ObTaskId &copy_view_id,
       ObLSMeta &ls_meta,
       share::SCN &physical_checkpoint_scn,
       restore::ObRestoreHelperLSViewCtx &ls_view_ctx);
@@ -241,18 +252,21 @@ public:
       const common::ObAddr &src_addr,
       int64_t timeout,
       bool rpc_tls_enabled,
+      const share::ObTaskId &copy_view_id,
       const obcall::ObCopyTabletsSSTableInfoArg &arg,
       restore::ObRestoreHelperSSTableInfoCtx &sstable_info_ctx);
   static int init_sstable_macro_info_stream(
       const common::ObAddr &src_addr,
       int64_t timeout,
       bool rpc_tls_enabled,
+      const share::ObTaskId &copy_view_id,
       const obcall::ObCopySSTableMacroRangeInfoArg &arg,
       restore::ObRestoreHelperSSTableMacroRangeCtx &macro_range_ctx);
   static int init_macro_block_stream(
       const common::ObAddr &src_addr,
       int64_t timeout,
       bool rpc_tls_enabled,
+      const share::ObTaskId &copy_view_id,
       const obcall::ObCopyMacroBlockRangeArg &arg,
       restore::ObRestoreHelperMacroBlockCtx &macro_block_ctx);
   static int init_tablet_info_stream(

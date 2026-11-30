@@ -80,6 +80,7 @@ ObStandbySSTableCopier::ObStandbySSTableCopier()
       src_(),
       bandwidth_throttle_(nullptr),
       config_(nullptr),
+      copy_view_id_(),
       source_ls_meta_(),
       physical_checkpoint_scn_(),
       ls_view_helper_()
@@ -102,6 +103,7 @@ int ObStandbySSTableCopier::init(
     src_ = src;
     bandwidth_throttle_ = bandwidth_throttle;
     config_ = &config;
+    copy_view_id_.init(config.self_addr_);
     is_inited_ = true;
   }
   return ret;
@@ -188,19 +190,19 @@ int ObStandbySSTableCopier::copy(share::SCN &restore_checkpoint_scn)
     LOG_INFO("standby sstable baseline copy finished", K_(src), K(restore_checkpoint_scn),
         "tablet_count", tablet_id_array.count());
   }
+  ls_view_helper_.destroy();
+  replay_base_prepared_ = false;
   return ret;
 }
 
 int ObStandbySSTableCopier::init_helper_(ObStandbyRestoreHelper &helper) const
 {
   int ret = OB_SUCCESS;
-  ObTaskId task_id;
-  task_id.init(config_->self_addr_);
   if (!is_inited_) {
     ret = OB_NOT_INIT;
     LOG_WARN("standby sstable copier not init", K(ret));
-  } else if (OB_FAIL(helper.init(src_, task_id, bandwidth_throttle_, *config_))) {
-    LOG_WARN("failed to init standby restore helper", K(ret), K_(src), K(task_id));
+  } else if (OB_FAIL(helper.init(src_, copy_view_id_, bandwidth_throttle_, *config_))) {
+    LOG_WARN("failed to init standby restore helper", K(ret), K_(src), K_(copy_view_id));
   }
   return ret;
 }

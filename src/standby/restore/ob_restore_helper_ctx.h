@@ -92,6 +92,7 @@ public:
   virtual void reset() override;
   virtual void destroy() override;
   bool ls_meta_fetched_;
+  bool tablet_list_finished_;
   std::unique_ptr<rpc::Reader> ls_view_reader_;
 };
 

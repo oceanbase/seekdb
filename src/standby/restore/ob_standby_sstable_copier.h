@@ -117,6 +117,7 @@ private:
   common::ObAddr src_;
   common::ObInOutBandwidthThrottle *bandwidth_throttle_;
   const standby::StandbyConfig *config_;
+  share::ObTaskId copy_view_id_;
   ObLSMeta source_ls_meta_;
   share::SCN physical_checkpoint_scn_;
   restore::ObStandbyRestoreHelper ls_view_helper_;

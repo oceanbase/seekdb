@@ -24,6 +24,7 @@
 #include "lib/allocator/ob_allocator.h"
 #include "lib/time/ob_time_utility.h"
 #include "share/ob_server_info.h"
+#include "share/ob_debug_sync.h"
 #include "standby/ob_standby_wal_base_info.h"
 #include "standby/standby_rpc_stream_util.h"
 #include "standby/ob_standby_source_util.h"
@@ -36,6 +37,8 @@
 #include "share/rc/ob_server_runtime.h"
 #include "standby/restore/ob_restore_helper_ctx.h"
 #include "logservice/ob_log_handler.h"
+#include <map>
+#include <mutex>
 #include <string>
 #include "lib/profile/ob_trace_id.h"
 
@@ -131,6 +134,39 @@ int decode_boundary(const rpc::Control &control, StandbyPromotionBoundary &bound
   if (OB_SUCC(ret) && !boundary.is_valid()) ret = OB_INVALID_DATA;
   return ret;
 }
+void set_copy_view_id(rpc::Message &request, const share::ObTaskId &id)
+{
+  char text[common::OB_MAX_TRACE_ID_BUFFER_SIZE]{};
+  id.to_string(text, sizeof(text));
+  request.set_copy_view_id(text);
+}
+
+struct PhysicalCopyView final
+{
+  explicit PhysicalCopyView(const std::string &id) : id_(id) {}
+  ~PhysicalCopyView()
+  {
+    const auto tablet_count = tablets_.size();
+    tablets_.clear();
+    LOG_INFO("physical copy view released", "id", id_.c_str(), K(tablet_count));
+  }
+
+  int get_tablet(const ObTabletID &tablet_id, const ObTabletHandle *&tablet) const
+  {
+    int ret = OB_SUCCESS;
+    const auto iter = tablets_.find(tablet_id.id());
+    if (iter == tablets_.end()) {
+      ret = OB_TABLET_NOT_EXIST;
+      LOG_WARN("tablet not in physical copy view", K(ret), "id", id_.c_str(), K(tablet_id));
+    } else {
+      tablet = &iter->second;
+    }
+    return ret;
+  }
+
+  const std::string id_;
+  std::map<uint64_t, ObTabletHandle> tablets_;
+};
 } // namespace
 
 class StandbyRpcService final : public rpc::Service
@@ -221,6 +257,11 @@ public:
   }
 
 private:
+  int get_copy_view(const rpc::Message &request, std::shared_ptr<const PhysicalCopyView> &view) const;
+
+  // The LS view stream owns the view. In-flight data RPCs hold their own references.
+  mutable std::mutex copy_views_mutex_;
+  mutable std::map<std::string, std::weak_ptr<const PhysicalCopyView>> copy_views_;
   common::ObAddr promotion_node_id_;
   int64_t io_timeout_ms_;
   bool rpc_tls_enabled_;
@@ -341,6 +382,20 @@ int StandbyPromotionBoundaryRequest::add_visited(const common::ObAddr &addr)
 }
 
 
+int StandbyRpcService::get_copy_view(
+    const rpc::Message &request, std::shared_ptr<const PhysicalCopyView> &view) const
+{
+  int ret = OB_SUCCESS;
+  const std::string id = request.copy_view_id();
+  std::lock_guard<std::mutex> lock(copy_views_mutex_);
+  const auto iter = copy_views_.find(id);
+  if (iter == copy_views_.end() || !(view = iter->second.lock())) {
+    ret = OB_ENTRY_NOT_EXIST;
+    LOG_WARN("physical copy view is unavailable", K(ret), "id", id.c_str());
+  }
+  return ret;
+}
+
 int StandbyRpcService::fetch_ls_view(
         const rpc::Message* request,
     const rpc::Writer* writer) const
@@ -348,43 +403,43 @@ int StandbyRpcService::fetch_ls_view(
   int ret = OB_SUCCESS;
   const int64_t start_ts = ObTimeUtil::current_time();
   share::ObLSID ls_id(share::ObLSID::SYS_LS_ID);
-  UNUSED(request);
+  const std::string id = request->copy_view_id();
+  if (id.empty() || id.size() >= common::OB_MAX_TRACE_ID_BUFFER_SIZE) {
+    return OB_INVALID_ARGUMENT;
+  }
   SERVER_MODULE_SCOPE {
     ObLSService *ls_service = nullptr;
     ObLS *ls = nullptr;
-    bool ls_meta_sent = false;
+    auto view = std::make_shared<PhysicalCopyView>(id);
     int64_t total_tablet_count = 0;
     LOG_INFO("start to fetch ls view", K(ls_id));
-    auto fill_ls_meta_f = [&writer, &ls_meta_sent](const ObStandbyLSViewMeta &ls_view_meta)->int {
+    auto fill_ls_meta_f = [writer](const ObStandbyLSViewMeta &ls_view_meta)->int {
       int ret = OB_SUCCESS;
       if (writer->cancelled()) {
         ret = OB_CANCELED;
         LOG_WARN("client cancelled fetch_ls_view request", K(ret));
       } else {
         rpc::Message response;
-        response.set_entry_type(0);
+        response.set_entry_type(static_cast<int32_t>(LSViewEntryType::LS_META));
         if (OB_FAIL(serialize_message(ls_view_meta, &response))) {
           LOG_ERROR("failed to serialize standby ls view meta", K(ret));
         } else if (!writer->write(response.take_frame())) {
           ret = OB_ERR_UNEXPECTED;
           LOG_ERROR("failed to write ls meta package to stream", K(ret));
-        } else {
-          ls_meta_sent = true;
         }
       }
       return ret;
     };
 
     auto fill_tablet_meta_f = [&writer, &total_tablet_count]
-        (const obcall::ObCopyTabletInfo &tablet_info, const ObTabletHandle &tablet_handle)->int {
+        (const obcall::ObCopyTabletInfo &tablet_info)->int {
       int ret = OB_SUCCESS;
-      UNUSED(tablet_handle);
       if (writer->cancelled()) {
         ret = OB_CANCELED;
         LOG_WARN("client cancelled fetch_ls_view request", K(ret));
       } else {
         rpc::Message response;
-        response.set_entry_type(1);
+        response.set_entry_type(static_cast<int32_t>(LSViewEntryType::TABLET_INFO));
         if (OB_FAIL(serialize_message(tablet_info, &response))) {
           LOG_ERROR("failed to serialize ObCopyTabletInfo", K(ret), K(tablet_info));
         } else if (!writer->write(response.take_frame())) {
@@ -398,7 +453,6 @@ int StandbyRpcService::fetch_ls_view(
       return ret;
     };
 
-    LOG_INFO("start to fetch ls view", K(ls_id));
     if (OB_ISNULL(ls_service = share::server_service<storage::ObLSService>())) {
       ret = OB_ERR_UNEXPECTED;
       STORAGE_LOG(WARN, "ls service should not be null", K(ret), KP(ls_service));
@@ -441,23 +495,36 @@ int StandbyRpcService::fetch_ls_view(
         } else if (FALSE_IT(tablet_info.version_ = DATA_CURRENT_VERSION)) {
         } else if (OB_FAIL(tablet_info.param_.build_from_tablet(*tablet))) {
           LOG_WARN("failed to build source tablet meta", K(ret), KPC(tablet));
-        } else if (OB_FAIL(fill_tablet_meta_f(tablet_info, tablet_handle))) {
+        } else if (!view->tablets_.emplace(tablet_info.tablet_id_.id(), tablet_handle).second) {
+          ret = OB_ERR_UNEXPECTED;
+          LOG_WARN("duplicate tablet in physical copy view", K(ret), K(tablet_info.tablet_id_));
+        } else if (OB_FAIL(fill_tablet_meta_f(tablet_info))) {
           LOG_WARN("failed to stream source tablet meta", K(ret), K(tablet_info));
         }
       }
     }
 
-    if (OB_SUCC(ret) && !ls_meta_sent) {
-      ret = OB_ERR_UNEXPECTED;
-      LOG_ERROR("ls meta is not sent in fetch_ls_view stream", K(ret), K(ls_id));
+    if (OB_SUCC(ret)) {
+      std::lock_guard<std::mutex> lock(copy_views_mutex_);
+      if (!copy_views_.emplace(id, view).second) {
+        ret = OB_INIT_TWICE;
+        LOG_WARN("physical copy view already exists", K(ret), "id", id.c_str());
+      }
     }
     if (OB_SUCC(ret)) {
-      LOG_INFO("fetch_ls_view stream finished", K(ls_id), K(total_tablet_count),
+      LOG_INFO("physical copy view captured", "id", id.c_str(), K(total_tablet_count),
           "cost_ts", ObTimeUtil::current_time() - start_ts);
+      rpc::Message end;
+      end.set_entry_type(static_cast<int32_t>(LSViewEntryType::VIEW_END));
+      if (!writer->write(end.take_frame())) {
+        ret = OB_CANCELED;
+      } else {
+        writer->wait_closed();
+      }
+      std::lock_guard<std::mutex> lock(copy_views_mutex_);
+      copy_views_.erase(id);
     }
   }
-  LOG_INFO("fetch_ls_view stream finished", K(ls_id), "cost_ts", ObTimeUtil::current_time() - start_ts);
-
   return ret;
 }
 
@@ -579,21 +646,15 @@ int StandbyRpcService::fetch_tablet_sstable_info(
   } else {
     SERVER_MODULE_SCOPE {
       ObCopyTabletsSSTableInfoObProducer tablets_producer;
-      ObLSService *ls_service = nullptr;
+      std::shared_ptr<const PhysicalCopyView> view;
       obcall::ObCopyTabletSSTableInfoArg tablet_arg;
-      ObLS *ls = nullptr;
       if (OB_FAIL(tablets_producer.init(arg.ls_id_, arg.tablet_sstable_info_arg_list_))) {
         LOG_WARN("failed to init copy tablets sstable info ob producer", K(ret), K(arg));
-      } else if (OB_ISNULL(ls_service = share::server_service<ObLSService>())) {
-        ret = OB_ERR_UNEXPECTED;
-        LOG_WARN("ls service should not be null", K(ret));
-      } else if (OB_FAIL(ls_service->get_ls(ls))) {
-        LOG_WARN("failed to get log stream", K(ret), K(arg));
-      } else if (OB_ISNULL(ls)) {
-        ret = OB_ERR_UNEXPECTED;
-        LOG_WARN("log stream should not be NULL", K(ret), KP(ls), K(arg));
+      } else if (OB_FAIL(get_copy_view(*request, view))) {
+        LOG_WARN("failed to get source copy view", K(ret), K(arg));
       }
       while (OB_SUCC(ret)) {
+        const ObTabletHandle *tablet = nullptr;
         tablet_arg.reset();
         if (writer->cancelled()) {
           ret = OB_CANCELED;
@@ -607,8 +668,10 @@ int StandbyRpcService::fetch_tablet_sstable_info(
           } else {
             LOG_WARN("failed to get next tablet sstable info", K(ret), K(arg));
           }
+        } else if (OB_FAIL(view->get_tablet(tablet_arg.tablet_id_, tablet))) {
+          LOG_WARN("failed to get source tablet", K(ret), K(tablet_arg));
         } else if (OB_FAIL(StandbyRpcStreamUtil::build_tablet_sstable_info(
-                       tablet_arg, ls, writer))) {
+                       tablet_arg, *tablet, writer))) {
           LOG_WARN("failed to build tablet sstable info", K(ret), K(tablet_arg));
         }
       }
@@ -636,10 +699,19 @@ int StandbyRpcService::fetch_sstable_macro_info(
     LOG_WARN("failed to deserialize ObCopySSTableMacroRangeInfoArg", K(ret));
   } else {
     SERVER_MODULE_SCOPE {
+      std::shared_ptr<const PhysicalCopyView> view;
+      const ObTabletHandle *tablet = nullptr;
       ObCopySSTableMacroObProducer producer;
       obcall::ObCopySSTableMacroRangeInfoHeader header;
-      if (OB_FAIL(producer.init(arg.ls_id_, arg.tablet_id_,
-          arg.copy_table_key_array_, arg.macro_range_max_marco_count_))) {
+      if (arg.tablet_id_.is_user_tablet()
+          && OB_FAIL(DEBUG_SYNC(BEFORE_STANDBY_MACRO_RANGE))) {
+        LOG_WARN("standby macro range sync failed", K(ret), K(arg));
+      } else if (OB_FAIL(get_copy_view(*request, view))) {
+        LOG_WARN("failed to get source copy view", K(ret), K(arg));
+      } else if (OB_FAIL(view->get_tablet(arg.tablet_id_, tablet))) {
+        LOG_WARN("failed to get source tablet", K(ret), K(arg));
+      } else if (OB_FAIL(producer.init(arg.ls_id_, arg.tablet_id_,
+          arg.copy_table_key_array_, arg.macro_range_max_marco_count_, *tablet))) {
         LOG_WARN("failed to init copy sstable macro ob producer", K(ret), K(arg));
       } else {
         while (OB_SUCC(ret)) {
@@ -658,7 +730,7 @@ int StandbyRpcService::fetch_sstable_macro_info(
               LOG_WARN("failed to get next sstable macro range info", K(ret));
             }
           } else if (OB_FAIL(StandbyRpcStreamUtil::build_sstable_macro_info(
-                         header, arg, writer))) {
+                         header, arg, *tablet, writer))) {
             LOG_WARN("failed to build sstable macro info", K(ret), K(header));
           }
         }
@@ -689,13 +761,19 @@ int StandbyRpcService::fetch_macro_block(
   } else {
     LOG_INFO("fetch_macro_block arg decoded", K(arg));
     SERVER_MODULE_SCOPE {
+      std::shared_ptr<const PhysicalCopyView> view;
+      const ObTabletHandle *tablet = nullptr;
       ObCopyMacroBlockObProducer producer;
       blocksstable::ObBufferReader data;
       obcall::ObCopyMacroBlockHeader header;
       rpc::Message header_response;
       rpc::Message data_response;
-      if (OB_FAIL(producer.init(arg.ls_id_, arg.table_key_,
-          arg.copy_macro_range_info_, arg.data_version_, arg.backfill_tx_scn_, io_timeout_ms_))) {
+      if (OB_FAIL(get_copy_view(*request, view))) {
+        LOG_WARN("failed to get source copy view", K(ret), K(arg));
+      } else if (OB_FAIL(view->get_tablet(arg.table_key_.get_tablet_id(), tablet))) {
+        LOG_WARN("failed to get source tablet", K(ret), K(arg));
+      } else if (OB_FAIL(producer.init(arg.ls_id_, arg.table_key_,
+          arg.copy_macro_range_info_, arg.data_version_, arg.backfill_tx_scn_, io_timeout_ms_, *tablet))) {
         LOG_ERROR("failed to init copy macro block ob producer", K(ret), K(arg));
       }
       common::ObArenaAllocator header_allocator("MacroBlkHeader");
@@ -1076,6 +1154,7 @@ int StandbyRpcClient::init_tablet_sstable_info_stream(
     const common::ObAddr &src_addr,
     int64_t timeout,
     bool rpc_tls_enabled,
+    const share::ObTaskId &copy_view_id,
     const obcall::ObCopyTabletsSSTableInfoArg &arg,
     restore::ObRestoreHelperSSTableInfoCtx &sstable_info_ctx)
 {
@@ -1084,7 +1163,7 @@ int StandbyRpcClient::init_tablet_sstable_info_stream(
     StandbyRpcClient rpc_client;
     if (OB_FAIL(rpc_client.init(src_addr, timeout, rpc_tls_enabled))) {
       LOG_WARN("failed to init standby RPC client", K(ret), K(src_addr), K(timeout));
-    } else if (OB_FAIL(rpc_client.create_tablet_sstable_info_stream(arg, sstable_info_ctx.sstable_info_reader_))) {
+    } else if (OB_FAIL(rpc_client.create_tablet_sstable_info_stream(arg, copy_view_id, sstable_info_ctx.sstable_info_reader_))) {
       LOG_WARN("failed to create tablet sstable info stream", K(ret), K(arg), K(src_addr));
     }
   }
@@ -1099,6 +1178,7 @@ int StandbyRpcClient::init_sstable_macro_info_stream(
     const common::ObAddr &src_addr,
     int64_t timeout,
     bool rpc_tls_enabled,
+    const share::ObTaskId &copy_view_id,
     const obcall::ObCopySSTableMacroRangeInfoArg &arg,
     restore::ObRestoreHelperSSTableMacroRangeCtx &macro_range_ctx)
 {
@@ -1107,7 +1187,7 @@ int StandbyRpcClient::init_sstable_macro_info_stream(
     StandbyRpcClient rpc_client;
     if (OB_FAIL(rpc_client.init(src_addr, timeout, rpc_tls_enabled))) {
       LOG_WARN("failed to init standby RPC client", K(ret), K(src_addr), K(timeout));
-    } else if (OB_FAIL(rpc_client.create_sstable_macro_info_stream(arg, macro_range_ctx.macro_info_reader_))) {
+    } else if (OB_FAIL(rpc_client.create_sstable_macro_info_stream(arg, copy_view_id, macro_range_ctx.macro_info_reader_))) {
       LOG_WARN("failed to create sstable macro info stream", K(ret), K(arg), K(src_addr));
     }
   }
@@ -1122,6 +1202,7 @@ int StandbyRpcClient::init_macro_block_stream(
     const common::ObAddr &src_addr,
     int64_t timeout,
     bool rpc_tls_enabled,
+    const share::ObTaskId &copy_view_id,
     const obcall::ObCopyMacroBlockRangeArg &arg,
     restore::ObRestoreHelperMacroBlockCtx &macro_block_ctx)
 {
@@ -1130,7 +1211,7 @@ int StandbyRpcClient::init_macro_block_stream(
     StandbyRpcClient rpc_client;
     if (OB_FAIL(rpc_client.init(src_addr, timeout, rpc_tls_enabled))) {
       LOG_WARN("failed to init standby RPC client", K(ret), K(src_addr), K(timeout));
-    } else if (OB_FAIL(rpc_client.create_macro_block_stream(arg, macro_block_ctx.macro_block_reader_))) {
+    } else if (OB_FAIL(rpc_client.create_macro_block_stream(arg, copy_view_id, macro_block_ctx.macro_block_reader_))) {
       LOG_WARN("failed to create macro block stream", K(ret), K(arg), K(src_addr));
     }
   }
@@ -1451,6 +1532,7 @@ int StandbyRpcClient::create_tablet_info_stream(
 }
 
 int StandbyRpcClient::create_ls_view_stream(
+    const share::ObTaskId &copy_view_id,
     std::unique_ptr<rpc::Reader> &reader)
 {
   int ret = OB_SUCCESS;
@@ -1460,6 +1542,7 @@ int StandbyRpcClient::create_ls_view_stream(
     LOG_WARN("StandbyRpcClient not inited", K(ret));
   } else {
     rpc::Message req;
+    set_copy_view_id(req, copy_view_id);
     reader = rpc_client_.stream(rpc::Method::fetch_ls_view, req);
     if (OB_ISNULL(reader.get())) {
       ret = OB_ERR_UNEXPECTED;
@@ -1471,6 +1554,7 @@ int StandbyRpcClient::create_ls_view_stream(
 
 int StandbyRpcClient::create_tablet_sstable_info_stream(
     const obcall::ObCopyTabletsSSTableInfoArg &arg,
+    const share::ObTaskId &copy_view_id,
     std::unique_ptr<rpc::Reader> &reader)
 {
   int ret = OB_SUCCESS;
@@ -1484,6 +1568,7 @@ int StandbyRpcClient::create_tablet_sstable_info_stream(
     if (OB_FAIL(serialize_message(arg, &req))) {
       LOG_WARN("failed to serialize ObCopyTabletsSSTableInfoArg", K(ret));
     } else {
+      set_copy_view_id(req, copy_view_id);
       reader = rpc_client_.stream(rpc::Method::fetch_tablet_sstable_info, req);
       if (OB_ISNULL(reader.get())) {
         ret = OB_ERR_UNEXPECTED;
@@ -1497,6 +1582,7 @@ int StandbyRpcClient::create_tablet_sstable_info_stream(
 
 int StandbyRpcClient::create_sstable_macro_info_stream(
     const obcall::ObCopySSTableMacroRangeInfoArg &arg,
+    const share::ObTaskId &copy_view_id,
     std::unique_ptr<rpc::Reader> &reader)
 {
   int ret = OB_SUCCESS;
@@ -1510,6 +1596,7 @@ int StandbyRpcClient::create_sstable_macro_info_stream(
     if (OB_FAIL(serialize_message(arg, &req))) {
       LOG_WARN("failed to serialize ObCopySSTableMacroRangeInfoArg", K(ret));
     } else {
+      set_copy_view_id(req, copy_view_id);
       reader = rpc_client_.stream(rpc::Method::fetch_sstable_macro_info, req);
       if (OB_ISNULL(reader.get())) {
         ret = OB_ERR_UNEXPECTED;
@@ -1523,6 +1610,7 @@ int StandbyRpcClient::create_sstable_macro_info_stream(
 
 int StandbyRpcClient::create_macro_block_stream(
     const obcall::ObCopyMacroBlockRangeArg &arg,
+    const share::ObTaskId &copy_view_id,
     std::unique_ptr<rpc::Reader> &reader)
 {
   int ret = OB_SUCCESS;
@@ -1536,6 +1624,7 @@ int StandbyRpcClient::create_macro_block_stream(
     if (OB_FAIL(serialize_message(arg, &req))) {
       LOG_WARN("failed to serialize ObCopyMacroBlockRangeArg", K(ret));
     } else {
+      set_copy_view_id(req, copy_view_id);
       reader = rpc_client_.stream(rpc::Method::fetch_macro_block, req);
       if (OB_ISNULL(reader.get())) {
         ret = OB_ERR_UNEXPECTED;
@@ -1551,6 +1640,7 @@ int StandbyRpcClient::init_ls_view_stream(
     const common::ObAddr &src_addr,
     int64_t timeout,
     bool rpc_tls_enabled,
+    const share::ObTaskId &copy_view_id,
     ObLSMeta &ls_meta,
     share::SCN &physical_checkpoint_scn,
     restore::ObRestoreHelperLSViewCtx &ls_view_ctx)
@@ -1560,7 +1650,7 @@ int StandbyRpcClient::init_ls_view_stream(
     StandbyRpcClient rpc_client;
     if (OB_FAIL(rpc_client.init(src_addr, timeout, rpc_tls_enabled))) {
       LOG_WARN("failed to init standby RPC client", K(ret), K(src_addr), K(timeout));
-    } else if (OB_FAIL(rpc_client.create_ls_view_stream(ls_view_ctx.ls_view_reader_))) {
+    } else if (OB_FAIL(rpc_client.create_ls_view_stream(copy_view_id, ls_view_ctx.ls_view_reader_))) {
       LOG_WARN("failed to create ls view stream", K(ret), K(src_addr), K(timeout));
     }
   }
@@ -1569,7 +1659,7 @@ int StandbyRpcClient::init_ls_view_stream(
     if (!ls_view_ctx.ls_view_reader_->read(first_res)) {
       ret = OB_ERR_UNEXPECTED;
       LOG_WARN("failed to read first fetch_ls_view response", K(ret), K(src_addr), K(timeout));
-    } else if (0 != first_res.entry_type()) {
+    } else if (static_cast<int32_t>(LSViewEntryType::LS_META) != first_res.entry_type()) {
       ret = OB_ERR_UNEXPECTED;
       LOG_WARN("first fetch_ls_view response is not ls meta package", K(ret),
           "entry_type", first_res.entry_type());
