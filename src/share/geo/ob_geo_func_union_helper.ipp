@@ -16,6 +16,8 @@
 
 #define USING_LOG_PREFIX LIB
 
+#include <type_traits>
+
 #include "share/geo/ob_geo_dispatcher.h"
 #include "share/geo/ob_geo_func_union.h"
 #include "share/geo/ob_geo_tree.h"

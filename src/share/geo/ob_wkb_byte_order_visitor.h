@@ -105,6 +105,8 @@ public:
 
 private:
   int init(ObGeometry *geo);
+  template <typename Geometry>
+  int init_collection_header(Geometry *geo);
   int append_point(double x, double y);
   template<typename T>
   int append_head_info(T *geo, int reserve_len);

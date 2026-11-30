@@ -94,12 +94,13 @@ private:
            typename T_BIN_RING, typename T_BIN_INNER_RING>
   int appendPolygon(T_IBIN *geo);
   // for multi
+  int append_checked_multi_prefix(ObGeometry *geo, const char *type_name);
   int appendMultiPrefix(ObGeoType geo_type, const char *type_name, ObGeometry *geo);
+  int finish_multi_geometry(const ObGeometry *geo);
   int appendMultiSuffix();
   template<typename T_IBIN>
   int appendCollectionSuffix(T_IBIN *geo);
   // common
-  int start_multi_geometry(ObGeometry *geo, const char *type_name);
   int appendJsonFields(ObGeoType type, const char *type_name, ObGeometry *geo);
   bool in_colloction_visit() { return colloction_level_ > 0; }
   int appendMySQLFlagInfo(ObGeometry *geo);

@@ -195,11 +195,20 @@ int ObWkbByteOrderVisitor::append_multipoint(T_IBIN *geo)
   return ret;
 }
 
-int ObWkbByteOrderVisitor::visit(ObIWkbGeogMultiPoint *geo)
+template <typename Geometry>
+int ObWkbByteOrderVisitor::init_collection_header(Geometry *geo)
 {
   int ret = OB_SUCCESS;
   if (OB_FAIL(init(geo))) {
   } else if (OB_FAIL(append_head_info(geo, WKB_COMMON_WKB_HEADER_LEN))) {
+  }
+  return ret;
+}
+
+int ObWkbByteOrderVisitor::visit(ObIWkbGeogMultiPoint *geo)
+{
+  int ret = OB_SUCCESS;
+  if (OB_FAIL(init_collection_header(geo))) {
   } else if (OB_FAIL((append_multipoint<ObIWkbGeogMultiPoint,
                  ObWkbGeogMultiPoint,
                  ObIWkbGeogPoint,
@@ -211,8 +220,7 @@ int ObWkbByteOrderVisitor::visit(ObIWkbGeogMultiPoint *geo)
 int ObWkbByteOrderVisitor::visit(ObIWkbGeomMultiPoint *geo)
 {
   int ret = OB_SUCCESS;
-  if (OB_FAIL(init(geo))) {
-  } else if (OB_FAIL(append_head_info(geo, WKB_COMMON_WKB_HEADER_LEN))) {
+  if (OB_FAIL(init_collection_header(geo))) {
   } else if (OB_FAIL((append_multipoint<ObIWkbGeomMultiPoint,
                  ObWkbGeomMultiPoint,
                  ObIWkbGeomPoint,
@@ -223,56 +231,32 @@ int ObWkbByteOrderVisitor::visit(ObIWkbGeomMultiPoint *geo)
 
 int ObWkbByteOrderVisitor::visit(ObIWkbGeogMultiLineString *geo)
 {
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(init(geo))) {
-  } else if (OB_FAIL(append_head_info(geo, WKB_COMMON_WKB_HEADER_LEN))) {
-  }
-  return ret;
+  return init_collection_header(geo);
 }
 
 int ObWkbByteOrderVisitor::visit(ObIWkbGeomMultiLineString *geo)
 {
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(init(geo))) {
-  } else if (OB_FAIL(append_head_info(geo, WKB_COMMON_WKB_HEADER_LEN))) {
-  }
-  return ret;
+  return init_collection_header(geo);
 }
 
 int ObWkbByteOrderVisitor::visit(ObIWkbGeogMultiPolygon *geo)
 {
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(init(geo))) {
-  } else if (OB_FAIL(append_head_info(geo, WKB_COMMON_WKB_HEADER_LEN))) {
-  }
-  return ret;
+  return init_collection_header(geo);
 }
 
 int ObWkbByteOrderVisitor::visit(ObIWkbGeomMultiPolygon *geo)
 {
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(init(geo))) {
-  } else if (OB_FAIL(append_head_info(geo, WKB_COMMON_WKB_HEADER_LEN))) {
-  }
-  return ret;
+  return init_collection_header(geo);
 }
 
 int ObWkbByteOrderVisitor::visit(ObIWkbGeogCollection *geo)
 {
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(init(geo))) {
-  } else if (OB_FAIL(append_head_info(geo, WKB_COMMON_WKB_HEADER_LEN))) {
-  }
-  return ret;
+  return init_collection_header(geo);
 }
 
 int ObWkbByteOrderVisitor::visit(ObIWkbGeomCollection *geo)
 {
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(init(geo))) {
-  } else if (OB_FAIL(append_head_info(geo, WKB_COMMON_WKB_HEADER_LEN))) {
-  }
-  return ret;
+  return init_collection_header(geo);
 }
 
 }  // namespace common

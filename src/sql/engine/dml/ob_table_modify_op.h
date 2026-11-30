@@ -251,6 +251,7 @@ protected:
   OperatorOpenOrder get_operator_open_order() const;
   virtual int inner_open();
   virtual int inner_close();
+  int close_after_table_cleanup(int table_ret);
 
   int get_gi_task();
   //It is used for the execution without routing through DAS.

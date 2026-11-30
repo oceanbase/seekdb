@@ -17,6 +17,7 @@
 #define USING_LOG_PREFIX STORAGE
 
 #include "ob_lob_seq.h"
+#include "lib/charset/ob_byteorder.h"
 #include "lib/utility/ob_print_utils.h"
 
 namespace oceanbase
@@ -25,15 +26,11 @@ namespace storage
 {
 
 char* ObLobSeqId::store32be(char *ptr, uint32_t val) {
-  val = htonl(val);
-  memcpy(ptr, &val, sizeof(val));
-  return ptr + sizeof(val);
+  return ::store32be(ptr, val);
 }
 
 uint32_t ObLobSeqId::load32be(const char *ptr) {
-  uint32_t val;
-  memcpy(&val, ptr, sizeof(val));
-  return ntohl(val);
+  return ::load32be(ptr);
 }
 
 int ObLobSeqId::get_seq_id(int64_t idx, ObString &seq_id)

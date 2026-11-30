@@ -213,10 +213,7 @@ int ObOpenAIUtils::ObOpenAIEmbed::get_header(common::ObIAllocator &allocator,
                                              ObString &api_key,
                                              common::ObArray<ObString> &headers) 
 {
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(ObOpenAIUtils::get_header(allocator, api_key, headers))) {
-  }
-  return ret;
+  return ObOpenAIUtils::get_header(allocator, api_key, headers);
 }
 
 int ObOpenAIUtils::ObOpenAIEmbed::get_body(common::ObIAllocator &allocator,
@@ -411,10 +408,7 @@ int ObDashscopeUtils::get_header(common::ObIAllocator &allocator,
                                  common::ObString &api_key,
                                  common::ObArray<ObString> &headers) 
 {
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(ObOpenAIUtils::get_header(allocator, api_key, headers))) {
-  }
-  return ret;
+  return ObOpenAIUtils::get_header(allocator, api_key, headers);
 }
 
 int ObDashscopeUtils::ObDashscopeComplete::get_header(common::ObIAllocator &allocator, 
@@ -630,10 +624,7 @@ int ObDashscopeUtils::ObDashscopeRerank::get_header(common::ObIAllocator &alloca
                                                     common::ObString &api_key,
                                                     common::ObArray<ObString> &headers) 
 {
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(ObOpenAIUtils::get_header(allocator, api_key, headers))) {
-  }
-  return ret;
+  return ObOpenAIUtils::get_header(allocator, api_key, headers);
 }
 
 int ObDashscopeUtils::ObDashscopeRerank::get_body(common::ObIAllocator &allocator,
@@ -711,20 +702,14 @@ int ObSiliconflowUtils::get_header(common::ObIAllocator &allocator,
                                  common::ObString &api_key,
                                  common::ObArray<ObString> &headers) 
 {
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(ObOpenAIUtils::get_header(allocator, api_key, headers))) {
-  }
-  return ret;
+  return ObOpenAIUtils::get_header(allocator, api_key, headers);
 }
 
 int ObSiliconflowUtils::ObSiliconflowRerank::get_header(common::ObIAllocator &allocator,
                                                     common::ObString &api_key,
                                                     common::ObArray<ObString> &headers) 
 {
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(ObOpenAIUtils::get_header(allocator, api_key, headers))) {
-  }
-  return ret;
+  return ObOpenAIUtils::get_header(allocator, api_key, headers);
 }
 
 int ObSiliconflowUtils::ObSiliconflowRerank::get_body(common::ObIAllocator &allocator,

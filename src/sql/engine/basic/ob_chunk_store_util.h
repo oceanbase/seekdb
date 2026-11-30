@@ -30,6 +30,25 @@ namespace sql
 class ObChunkStoreUtil
 {
 public:
+  class IterationAge
+  {
+  public:
+    IterationAge() : age_(0) {}
+    int64_t get(void) const { return age_; }
+    void inc(void) { age_ += 1; }
+  private:
+    int64_t age_;
+  };
+
+  template <typename Age>
+  static void begin_new_batch(Age *&age, IterationAge &inner_age)
+  {
+    if (nullptr == age) {
+      age = &inner_age;
+    }
+    inner_age.inc();
+  }
+
   template <typename Row>
   static int64_t row_copy_size(const Row &row)
   {

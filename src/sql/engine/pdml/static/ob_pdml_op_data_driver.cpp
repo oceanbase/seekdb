@@ -76,6 +76,14 @@ int ObPDMLOpDataDriver::init(const ObTableModifySpec &spec,
   return ret;
 }
 
+int ObPDMLOpDataDriver::destroy_after_close(const int close_ret)
+{
+  if (OB_SUCCESS == close_ret) {
+    destroy();
+  }
+  return close_ret;
+}
+
 int ObPDMLOpDataDriver::destroy()
 {
   int ret = OB_SUCCESS;

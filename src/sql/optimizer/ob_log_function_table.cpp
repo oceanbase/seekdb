@@ -76,9 +76,7 @@ int ObLogFunctionTable::get_plan_item_info(PlanText &plan_text,
 
 uint64_t ObLogFunctionTable::hash(uint64_t seed) const
 {
-  seed = do_hash(table_name_, seed);
-  seed = ObLogicalOperator::hash(seed);
-  return seed;
+  return hash_named_table(table_name_, seed);
 }
 
 int ObLogFunctionTable::is_my_fixed_expr(const ObRawExpr *expr, bool &is_fixed)

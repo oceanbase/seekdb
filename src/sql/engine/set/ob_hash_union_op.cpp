@@ -48,14 +48,6 @@ int ObHashUnionOp::inner_open()
   return ret;
 }
 
-int ObHashUnionOp::inner_close()
-{
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(ObHashSetOp::inner_close())) {
-  }
-  return ret;
-}
-
 int ObHashUnionOp::inner_rescan()
 {
   int ret = OB_SUCCESS;
@@ -65,11 +57,6 @@ int ObHashUnionOp::inner_rescan()
     is_left_child_ = true;
   }
   return ret;
-}
-
-void ObHashUnionOp::destroy()
-{
-  ObHashSetOp::destroy();
 }
 
 int ObHashUnionOp::get_child_next_row()

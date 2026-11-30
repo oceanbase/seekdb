@@ -77,13 +77,7 @@ DEF_TO_STRING(ObHashGroupBySpec)
 
 int ObHashGroupBySpec::add_group_expr(ObExpr *expr)
 {
-  int ret = OB_SUCCESS;
-  if (OB_ISNULL(expr)) {
-    ret = OB_INVALID_ARGUMENT;
-    OB_LOG(WARN, "invalid argument", K(ret));
-  } else if (OB_FAIL(group_exprs_.push_back(expr))) {
-  }
-  return ret;
+  return append_grouping_expr(group_exprs_, expr);
 }
 
 //When there is stored_row_ reserved_cells, use stored_row_'s reserved_cells_ for calc equal.
@@ -438,10 +432,7 @@ void ObHashGroupByOp::destroy()
   ObGroupByOp::destroy();
   distinct_data_set_.~ObHashPartInfrastructure();
   // Memory is released last, ObHashCtx depends on mem_context
-  if (NULL != mem_context_) {
-    DESTROY_CONTEXT(mem_context_);
-    mem_context_ = NULL;
-  }
+  lib::destroy_and_reset_context(mem_context_);
 }
 
 int ObHashGroupByOp::inner_switch_iterator()

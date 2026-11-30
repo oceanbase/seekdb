@@ -119,16 +119,6 @@ int ObValuesTableAccessOp::inner_get_next_row()
   return ret;
 }
 
-void ObValuesTableAccessOp::update_src_meta(const ObObjMeta &src_obj_meta,
-                                            const ObAccuracy &src_obj_acc,
-                                            ObDatumMeta &src_meta)
-{
-  src_meta.type_ = src_obj_meta.get_type();
-  src_meta.cs_type_ = src_obj_meta.get_collation_type();
-  src_meta.scale_ = src_obj_acc.get_scale();
-  src_meta.precision_ = src_obj_acc.get_precision();
-}
-
 int ObValuesTableAccessOp::get_real_src_obj_type(const int64_t row_idx,
                                                  ObExpr &src_expr,
                                                  ObDatumMeta &src_meta,
@@ -151,13 +141,13 @@ int ObValuesTableAccessOp::get_real_src_obj_type(const int64_t row_idx,
       } else {
         src_obj_meta = array_obj->data_[row_idx].meta_;
         const ObAccuracy &src_obj_acc = array_obj->data_[row_idx].get_accuracy();
-        update_src_meta(src_obj_meta, src_obj_acc, src_meta);
+        src_meta.assign_from_obj(src_obj_meta, src_obj_acc);
       }
     } else if (src_expr.frame_idx_ < spec_.plan_->get_expr_frame_info().const_frame_.count() +
                                      spec_.plan_->get_expr_frame_info().param_frame_.count()) {
       src_obj_meta = plan_ctx->get_param_store().at(param_idx).meta_;
       const ObAccuracy &src_obj_acc = plan_ctx->get_param_store().at(param_idx).get_accuracy();
-      update_src_meta(src_obj_meta, src_obj_acc, src_meta);
+      src_meta.assign_from_obj(src_obj_meta, src_obj_acc);
     }
   }
   return ret;

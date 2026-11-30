@@ -3076,10 +3076,7 @@ void ObPartitionOption::reset()
 
 void ObPartitionOption::reuse()
 {
-  part_func_type_ = PARTITION_FUNC_TYPE_HASH;
-  part_num_ = 1;
-  reset_string(part_func_expr_);
-  ObSchema::reset();
+  ObPartitionOption::reset();
 }
 
 int64_t ObPartitionOption::get_convert_size() const

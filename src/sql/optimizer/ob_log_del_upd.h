@@ -327,7 +327,7 @@ public:
   int replace_dml_info_exprs(
         ObRawExprReplacer &replacer,
         const ObIArray<IndexDMLInfo *> &index_dml_infos);
-  virtual int is_my_fixed_expr(const ObRawExpr *expr, bool &is_fixed) override = 0;
+  virtual int is_my_fixed_expr(const ObRawExpr *expr, bool &is_fixed) override;
   virtual int check_use_child_ordering(bool &used, int64_t &inherit_child_ordering_index)override;
   void set_das_dop(int64_t dop) { das_dop_ = dop; }
   int64_t get_das_dop() { return das_dop_; }

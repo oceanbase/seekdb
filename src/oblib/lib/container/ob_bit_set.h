@@ -29,6 +29,17 @@ namespace oceanbase
 namespace common
 {
 
+namespace bitset
+{
+template <typename Words>
+void fill_words(Words &words, const uint32_t value)
+{
+  for (int64_t i = 0; i < words.count(); ++i) {
+    words.at(i) = value;
+  }
+}
+}
+
 template <int64_t N = common::OB_DEFAULT_BITSET_SIZE, typename BlockAllocatorT = ModulePageAllocator>
 class ObSegmentBitSet
 {
@@ -112,15 +123,11 @@ public:
   }
   void clear_all()
   {
-    for (int64_t i = 0; i < bitset_word_array_.count(); i++) {
-      bitset_word_array_.at(i) = 0;
-    }
+    bitset::fill_words(bitset_word_array_, 0);
   }
   void set_all()
   {
-    for (int64_t i = 0; i < bitset_word_array_.count(); i++) {
-      bitset_word_array_.at(i) |= MAX_WORD;
-    }
+    bitset::fill_words(bitset_word_array_, MAX_WORD);
   }
   NEED_SERIALIZE_AND_DESERIALIZE;
 private:
@@ -567,15 +574,11 @@ public:
   int find_first(int64_t &pos) const;
   void clear_all()
   {
-    for (int64_t i = 0; i < bitset_word_array_.count(); i++) {
-      bitset_word_array_.at(i) = 0;
-    }
+    bitset::fill_words(bitset_word_array_, 0);
   }
   void set_all()
   {
-    for (int64_t i = 0; i < bitset_word_array_.count(); i++) {
-      bitset_word_array_.at(i) |= MAX_WORD;
-    }
+    bitset::fill_words(bitset_word_array_, MAX_WORD);
   }
   NEED_SERIALIZE_AND_DESERIALIZE;
 private:

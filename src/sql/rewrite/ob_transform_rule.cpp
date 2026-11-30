@@ -627,6 +627,12 @@ bool ObTransformRule::is_normal_disabled_transform(const ObDMLStmt &stmt)
   return false;
 }
 
+bool ObTransformRule::should_bypass_subquery_rule(
+    const ObDMLStmt &stmt, const int64_t min_subquery_count)
+{
+  return is_normal_disabled_transform(stmt) || stmt.get_subquery_expr_size() < min_subquery_count;
+}
+
 int ObTransformRule::need_transform(const common::ObIArray<ObParentDMLStmt> &parent_stmts,
                                     const int64_t current_level,
                                     const ObDMLStmt &stmt,

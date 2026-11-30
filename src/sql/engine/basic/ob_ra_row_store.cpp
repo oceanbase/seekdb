@@ -768,14 +768,7 @@ int ObRARowStore::Reader::get_row(const int64_t row_id, const common::ObNewRow &
 
 int ObRARowStore::get_timeout(int64_t &timeout_ms)
 {
-  int ret = OB_SUCCESS;
-  const int64_t timeout_us = THIS_WORKER.get_timeout_remain();
-  if (timeout_us / 1000 <= 0) {
-    ret = OB_TIMEOUT;
-  } else {
-    timeout_ms = timeout_us / 1000;
-  }
-  return ret;
+  return ObChunkStoreUtil::get_timeout(timeout_ms);
 }
 
 int ObRARowStore::write_file(BlockIndex &bi, void *buf, int64_t size)

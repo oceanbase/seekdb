@@ -63,6 +63,11 @@ void ObDMLStmtPrinter::init(char *buf, int64_t buf_len, int64_t *pos, ObDMLStmt 
   print_cte_ = false;
 }
 
+void ObDMLStmtPrinter::init_expr_printer()
+{
+  expr_printer_.init(buf_, buf_len_, pos_, schema_guard_, print_params_, param_store_);
+}
+
 int ObDMLStmtPrinter::print_hint()
 {
   int ret = OB_SUCCESS;

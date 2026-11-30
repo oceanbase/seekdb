@@ -4153,24 +4153,29 @@ OB_INLINE int ObTimeConverter::apply_date_space_rule(const ObTimeDelims *delims)
   return ret;
 }
 
+static int32_t two_digit_year_offset(const int64_t year)
+{
+  return year < EPOCH_YEAR2 ? 2000 : 1900;
+}
+
 OB_INLINE void ObTimeConverter::apply_date_year2_rule(ObTimeDigits &year)
 {
   if (year.len_ <= 2) {
-    year.value_ += (year.value_ < EPOCH_YEAR2 ? 2000 : 1900);
+    year.value_ += two_digit_year_offset(year.value_);
   }
 }
 
 OB_INLINE void ObTimeConverter::apply_date_year2_rule(int32_t &year)
 {
   if (year < 100) {
-    year += (year < EPOCH_YEAR2 ? 2000 : 1900);
+    year += two_digit_year_offset(year);
   }
 }
 
 OB_INLINE void ObTimeConverter::apply_date_year2_rule(int64_t &year)
 {
   if (year < 100) {
-    year += (year < EPOCH_YEAR2 ? 2000 : 1900);
+    year += two_digit_year_offset(year);
   }
 }
 

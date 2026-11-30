@@ -693,6 +693,21 @@ int ObLogicalOperator::compute_normal_multi_child_parallel_info()
   return ret;
 }
 
+int ObLogicalOperator::compute_values_parallel_info()
+{
+  return get_num_of_child() == 0 ? set_parallel_info_for_match_all()
+                                : ObLogicalOperator::compute_op_parallel_info();
+}
+
+int ObLogicalOperator::compute_partition_wise_parallel_info(const bool &is_push_down)
+{
+  int ret = OB_SUCCESS;
+  if (OB_FAIL(ObLogicalOperator::compute_op_parallel_info())) {
+  } else if (OB_FAIL(limit_partition_wise_parallelism(is_push_down))) {
+  }
+  return ret;
+}
+
 int ObLogicalOperator::set_parallel_info_for_match_all()
 {
   int ret = OB_SUCCESS;
@@ -2740,6 +2755,12 @@ int ObLogicalOperator::check_has_op_below(const log_op_def::ObLogOpType target_t
     }
   }
   return ret;
+}
+
+uint64_t ObLogicalOperator::hash_named_table(const ObString &table_name, uint64_t seed) const
+{
+  seed = do_hash(table_name, seed);
+  return ObLogicalOperator::hash(seed);
 }
 
 uint64_t ObLogicalOperator::hash(uint64_t seed) const

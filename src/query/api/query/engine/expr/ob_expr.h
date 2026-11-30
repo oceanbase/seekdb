@@ -85,6 +85,14 @@ public:
   {
   }
 
+  void assign_from_obj(const common::ObObjMeta &meta, const common::ObAccuracy &accuracy)
+  {
+    type_ = meta.get_type();
+    cs_type_ = meta.get_collation_type();
+    scale_ = accuracy.get_scale();
+    precision_ = accuracy.get_precision();
+  }
+
   void reset() { new (this) ObDatumMeta(); }
   TO_STRING_KV(K_(type), K_(cs_type), K_(scale), K_(precision));
 

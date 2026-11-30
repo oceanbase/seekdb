@@ -45,19 +45,7 @@ void ObShowProcesslist::reset()
 
 int ObShowProcesslist::inner_get_next_row(ObNewRow *&row)
 {
-  return next_session_scanner_row(nullptr != session_mgr_, row, [this]() {
-    int ret = OB_SUCCESS;
-    if (OB_FAIL(fill_scanner_.init(allocator_,
-                                   &scanner_,
-                                   session_,
-                                   &cur_row_,
-                                   output_column_ids_,
-                                   schema_guard_,
-                                   table_schema_))) {
-    } else if (OB_FAIL(session_mgr_->for_each_session(fill_scanner_))) {
-    }
-    return ret;
-  });
+  return next_session_scanner_row(row, session_mgr_, fill_scanner_);
 }
 
 bool ObShowProcesslist::FillScanner::operator()(sql::ObSQLSessionMgr::Key key, ObSQLSessionInfo *sess_info)
@@ -158,9 +146,7 @@ bool ObShowProcesslist::FillScanner::operator()(sql::ObSQLSessionMgr::Key key, O
             break;
           }
           case SQL_ID: {
-            if (obmysql::COM_QUERY == sess_info->get_mysql_cmd() ||
-                obmysql::COM_STMT_EXECUTE == sess_info->get_mysql_cmd() ||
-                obmysql::COM_STMT_PREPARE == sess_info->get_mysql_cmd()) {
+            if (is_session_query_command(*sess_info)) {
               sess_info->get_cur_sql_id(sql_id, OB_MAX_SQL_ID_LENGTH + 1);
             } else {
               sql_id[0] = '\0';
@@ -170,15 +156,8 @@ bool ObShowProcesslist::FillScanner::operator()(sql::ObSQLSessionMgr::Key key, O
             break;
           }
           case TIME: {
-            if (type_is_double) {
-              double time_sec = (static_cast<double> (current_time - sess_info->get_cur_state_start_time())) / 1000000;
-              cur_row_->cells_[cell_idx].set_double(time_sec);
-              cur_row_->cells_[cell_idx].set_scale(6);
-            } else {
-              int64_t time_sec = (current_time - sess_info->get_cur_state_start_time()) / 1000000;
-              cur_row_->cells_[cell_idx].set_int(time_sec);
-            }
-
+            set_session_state_time(cur_row_->cells_[cell_idx], type_is_double,
+                current_time - sess_info->get_cur_state_start_time());
             break;
           }
           case STATE: {
@@ -187,40 +166,21 @@ bool ObShowProcesslist::FillScanner::operator()(sql::ObSQLSessionMgr::Key key, O
             break;
           }
           case INFO: {
-            if (obmysql::COM_QUERY == sess_info->get_mysql_cmd() ||
-                obmysql::COM_STMT_EXECUTE == sess_info->get_mysql_cmd() ||
-                obmysql::COM_STMT_PREPARE == sess_info->get_mysql_cmd()) {
-              cur_row_->cells_[cell_idx].set_varchar(sess_info->get_current_query_string());
-              cur_row_->cells_[cell_idx].set_collation_type(default_collation);
-            } else {
-              cur_row_->cells_[cell_idx].set_null();
-            }
+            set_session_query_info(cur_row_->cells_[cell_idx], *sess_info, default_collation);
             break;
           }
           case MASTER_SESSID: {
-            if (ObBasicSessionInfo::INVALID_SESSID == sess_info->get_master_sessid()) {
-              cur_row_->cells_[cell_idx].set_null();
-            } else {
-              cur_row_->cells_[cell_idx].set_uint64(sess_info->get_master_sessid());
-            }
+            set_session_master_id(cur_row_->cells_[cell_idx], *sess_info);
             break;
           }
           case USER_CLIENT_IP: {
-            if (sess_info->get_client_ip().empty()) {
-              cur_row_->cells_[cell_idx].set_null();
-            } else {
-              cur_row_->cells_[cell_idx].set_varchar(sess_info->get_client_ip());
-              cur_row_->cells_[cell_idx].set_collation_type(default_collation);
-            }
+            set_nullable_session_string(cur_row_->cells_[cell_idx], default_collation,
+                [sess_info]() -> decltype(auto) { return sess_info->get_client_ip(); });
             break;
           }
           case USER_HOST: {
-            if (sess_info->get_host_name().empty()) {
-              cur_row_->cells_[cell_idx].set_null();
-            } else {
-              cur_row_->cells_[cell_idx].set_varchar(sess_info->get_host_name());
-              cur_row_->cells_[cell_idx].set_collation_type(default_collation);
-            }
+            set_nullable_session_string(cur_row_->cells_[cell_idx], default_collation,
+                [sess_info]() -> decltype(auto) { return sess_info->get_host_name(); });
             break;
           }
           case TRANS_ID: {
@@ -234,18 +194,12 @@ bool ObShowProcesslist::FillScanner::operator()(sql::ObSQLSessionMgr::Key key, O
             break;
           }
           case SSL_CIPHER: {
-            if (sess_info->get_ssl_cipher().empty()) {
-              cur_row_->cells_[cell_idx].set_null();
-            } else {
-              cur_row_->cells_[cell_idx].set_varchar(sess_info->get_ssl_cipher());
-              cur_row_->cells_[cell_idx].set_collation_type(default_collation);
-            }
+            set_nullable_session_string(cur_row_->cells_[cell_idx], default_collation,
+                [sess_info]() -> decltype(auto) { return sess_info->get_ssl_cipher(); });
             break;
           }
           case TRACE_ID: {
-            if (obmysql::COM_QUERY == sess_info->get_mysql_cmd() ||
-                obmysql::COM_STMT_EXECUTE == sess_info->get_mysql_cmd() ||
-                obmysql::COM_STMT_PREPARE == sess_info->get_mysql_cmd() ||
+            if (is_session_query_command(*sess_info) ||
                 obmysql::COM_STMT_FETCH == sess_info->get_mysql_cmd()) {
               int len = sess_info->get_current_trace_id().to_string(trace_id_, sizeof(trace_id_));
               cur_row_->cells_[cell_idx].set_varchar(trace_id_, len);
@@ -356,9 +310,7 @@ bool ObShowProcesslist::FillScanner::operator()(sql::ObSQLSessionMgr::Key key, O
             break;
           }
           case TOP_INFO: {
-            if ((obmysql::COM_QUERY == sess_info->get_mysql_cmd() ||
-                obmysql::COM_STMT_EXECUTE == sess_info->get_mysql_cmd() ||
-                obmysql::COM_STMT_PREPARE == sess_info->get_mysql_cmd()) &&
+            if (is_session_query_command(*sess_info) &&
                 !sess_info->get_top_query_string().empty()) {
               cur_row_->cells_[cell_idx].set_varchar(sess_info->get_top_query_string());
               cur_row_->cells_[cell_idx].set_collation_type(default_collation);

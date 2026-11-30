@@ -213,19 +213,26 @@ ObCreateDDLTaskParam::ObCreateDDLTaskParam(const share::ObDDLType &type,
 {
 }
 
+template <typename TaskInfo>
+static int deep_copy_ddl_child_task_info(
+    TaskInfo &dest, const TaskInfo &other, common::ObIAllocator &allocator)
+{
+  int ret = OB_SUCCESS;
+  if (&dest != &other) {
+    if (OB_FAIL(ob_write_string(allocator, other.index_name_, dest.index_name_))) {
+    } else {
+      dest.table_id_ = other.table_id_;
+      dest.task_id_ = other.task_id_;
+    }
+  }
+  return ret;
+}
+
 int ObFTSDDLChildTaskInfo::deep_copy_from_other(
     const ObFTSDDLChildTaskInfo &other,
     common::ObIAllocator &allocator)
 {
-  int ret = OB_SUCCESS;
-  if (this != &other) {
-    if (OB_FAIL(ob_write_string(allocator, other.index_name_, index_name_))) {
-    } else {
-      table_id_ = other.table_id_;
-      task_id_ = other.task_id_;
-    }
-  }
-  return ret;
+  return deep_copy_ddl_child_task_info(*this, other, allocator);
 }
 
 OB_SERIALIZE_MEMBER(ObFTSDDLChildTaskInfo, index_name_, table_id_, task_id_);
@@ -235,15 +242,7 @@ int ObVecIndexDDLChildTaskInfo::deep_copy_from_other(
     const ObVecIndexDDLChildTaskInfo &other,
     common::ObIAllocator &allocator)
 {
-  int ret = OB_SUCCESS;
-  if (this != &other) {
-    if (OB_FAIL(ob_write_string(allocator, other.index_name_, index_name_))) {
-    } else {
-      table_id_ = other.table_id_;
-      task_id_ = other.task_id_;
-    }
-  }
-  return ret;
+  return deep_copy_ddl_child_task_info(*this, other, allocator);
 }
 
 OB_SERIALIZE_MEMBER(ObVecIndexDDLChildTaskInfo, index_name_, table_id_);

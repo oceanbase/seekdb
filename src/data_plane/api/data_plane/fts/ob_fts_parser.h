@@ -18,6 +18,7 @@
 #define OCEANBASE_DATA_PLANE_FTS_OB_FTS_PARSER_H_
 
 #include "lib/allocator/ob_allocator.h"
+#include "lib/ob_abort.h"
 #include "lib/ob_errno.h"
 #include "lib/string/ob_string.h"
 #include "lib/utility/ob_macro_utils.h"
@@ -147,6 +148,17 @@ public:
   {
     UNUSED(cs);
     return OB_SUCCESS;
+  }
+
+protected:
+  static void free_allocated_token_iter(ObFTParserParam *param, ObITokenIterator *iter)
+  {
+    if (OB_NOT_NULL(iter)) {
+      abort_unless(nullptr != param);
+      abort_unless(nullptr != param->allocator_);
+      iter->~ObITokenIterator();
+      param->allocator_->free(iter);
+    }
   }
 };
 

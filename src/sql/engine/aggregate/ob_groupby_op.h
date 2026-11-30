@@ -50,6 +50,9 @@ public:
 
 //  int add_udf_meta(ObAggUDFDatumMeta &meta) { return agg_udf_meta_.push_back(meta); }
 
+protected:
+  static int append_grouping_expr(ExprFixedArray &exprs, ObExpr *expr);
+
 private:
   // disallow copy
   DISALLOW_COPY_AND_ASSIGN(ObGroupBySpec);

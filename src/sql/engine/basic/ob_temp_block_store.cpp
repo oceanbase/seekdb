@@ -442,14 +442,7 @@ int ObTempBlockStore::inner_get_block(BlockReader &reader, const int64_t block_i
 
 int ObTempBlockStore::get_timeout(int64_t &timeout_ms)
 {
-  int ret = OB_SUCCESS;
-  const int64_t timeout_us = THIS_WORKER.get_timeout_remain();
-  if (OB_UNLIKELY(timeout_us / 1000 <= 0)) {
-    ret = OB_TIMEOUT;
-  } else {
-    timeout_ms = timeout_us / 1000;
-  }
-  return ret;
+  return ObChunkStoreUtil::get_timeout(timeout_ms);
 }
 
 int ObTempBlockStore::alloc_block(Block *&blk, const int64_t min_size, const bool strict_mem_size)

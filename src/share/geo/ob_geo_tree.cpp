@@ -70,40 +70,40 @@ void ObGeographPoint::set<1>(double d)
   return y(d);
 }
 
+template <typename Ring, typename InnerRings>
+static int append_polygon_ring(Ring &exterior, InnerRings &inner_rings, const ObLinearring &ring)
+{
+  if (exterior.empty() && inner_rings.size() == 0) {
+    exterior = static_cast<const Ring &>(ring);
+    return OB_SUCCESS;
+  }
+  return inner_rings.push_back(static_cast<const Ring &>(ring));
+}
+
+template <typename InnerRings>
+static int reserve_polygon_rings(InnerRings &inner_rings, const int64_t capacity)
+{
+  return capacity > 0 ? inner_rings.reserve(capacity - 1) : OB_SUCCESS;
+}
+
 int ObCartesianPolygon::push_back(const ObLinearring &ring)
 {
-  INIT_SUCC(ret);
-  if (exterior_.empty() && inner_rings_.size() == 0) {
-    exterior_ = static_cast<const ObCartesianLinearring &>(ring);
-  } else {
-    if(OB_FAIL(inner_rings_.push_back(static_cast<const ObCartesianLinearring &>(ring)))) {
-    }
-  }
-  return ret;
+  return append_polygon_ring(exterior_, inner_rings_, ring);
 }
 
 int ObCartesianPolygon::reserve(int64_t capacity)
 {
-  int ret = capacity > 0 ? inner_rings_.reserve(capacity - 1) : OB_SUCCESS;
-  return ret;
+  return reserve_polygon_rings(inner_rings_, capacity);
 }
 
 int ObGeographPolygon::push_back(const ObLinearring &ring)
 {
-  INIT_SUCC(ret);
-  if (exterior_.empty() && inner_rings_.size() == 0) {
-    exterior_ = static_cast<const ObGeographLinearring &>(ring);
-  } else {
-    if(OB_FAIL(inner_rings_.push_back(static_cast<const ObGeographLinearring &>(ring)))) {
-    }
-  }
-  return ret;
+  return append_polygon_ring(exterior_, inner_rings_, ring);
 }
 
 int ObGeographPolygon::reserve(int64_t capacity)
 {
-  int ret = capacity > 0 ? inner_rings_.reserve(capacity - 1) : OB_SUCCESS;
-  return ret;
+  return reserve_polygon_rings(inner_rings_, capacity);
 }
 
 template <typename GeometryT,
@@ -325,10 +325,7 @@ int ObCartesianGeometrycollection::do_visit(ObIGeoVisitor &visitor)
 
 ObCartesianBox::ObCartesianBox(double min_x, double min_y, double max_x, double max_y)
 {
-  min_p_.set<0>(min_x);
-  min_p_.set<1>(min_y);
-  max_p_.set<0>(max_x);
-  max_p_.set<1>(max_y);
+  set_box(min_x, min_y, max_x, max_y);
 }
 
 void ObCartesianBox::set_box(double min_x, double min_y, double max_x, double max_y)

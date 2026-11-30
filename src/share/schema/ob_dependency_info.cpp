@@ -85,24 +85,15 @@ int ObDependencyInfo::assign(const ObDependencyInfo &other)
 
 bool ObDependencyInfo::is_user_field_valid() const
 {
-  bool ret = false;
-  if (ObSchema::is_valid()) {
-    ret = true;
-  }
-  return ret;
+  return ObSchema::is_valid();
 }
 
 bool ObDependencyInfo::is_valid() const
 {
-  bool ret = false;
-  if (ObSchema::is_valid()) {
-    if (is_user_field_valid()) {
-      ret = (OB_INVALID_ID != dep_obj_id_)
-          && (OB_INVALID_ID != ref_obj_id_)
-          && (OB_INVALID_VERSION != schema_version_);
-    } else {}
-  } else {}
-  return ret;
+  return is_user_field_valid()
+      && (OB_INVALID_ID != dep_obj_id_)
+      && (OB_INVALID_ID != ref_obj_id_)
+      && (OB_INVALID_VERSION != schema_version_);
 }
 
 

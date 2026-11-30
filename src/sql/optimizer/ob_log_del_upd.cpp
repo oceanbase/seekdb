@@ -1330,6 +1330,11 @@ int ObLogDelUpd::print_used_hint(PlanText &plan_text)
   return ret;
 }
 
+int ObLogDelUpd::is_my_fixed_expr(const ObRawExpr *expr, bool &is_fixed)
+{
+  return is_dml_fixed_expr(expr, get_index_dml_infos(), is_fixed);
+}
+
 int ObLogDelUpd::is_dml_fixed_expr(const ObRawExpr *expr,
                                    const ObIArray<IndexDMLInfo *> &index_dml_infos,
                                    bool &is_fixed)

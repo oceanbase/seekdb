@@ -2179,12 +2179,6 @@ int ObTransformSubqueryCoalesce::add_coalesce_stmts(const ObIArray<ObSelectStmt*
 
 int ObTransformSubqueryCoalesce::check_rule_bypass(const ObDMLStmt &stmt, bool &reject)
 {
-  int ret = OB_SUCCESS;
-  reject = false;
-  if (is_normal_disabled_transform(stmt)) {
-    reject = true;
-  } else if (stmt.get_subquery_expr_size() < 2) {
-    reject = true;
-  }
-  return ret;
+  reject = should_bypass_subquery_rule(stmt, 2);
+  return OB_SUCCESS;
 }

@@ -74,11 +74,17 @@ int ObExprTypeToStr::calc_result_type2(ObExprResType &type,
 
 int ObExprTypeToStr::shallow_copy_str_values(const common::ObIArray<common::ObString> &str_values)
 {
+  return ObEnumSetInfo::shallow_copy_str_values(str_values, str_values_);
+}
+
+int ObEnumSetInfo::shallow_copy_str_values(
+    const ObIArray<ObString> &str_values, ObStrValues &copied_values)
+{
   int ret = OB_SUCCESS;
-  str_values_.reset();
+  copied_values.reset();
   if (OB_UNLIKELY(str_values.count() < 1)) {
     ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(str_values_.assign(str_values))) {
+  } else if (OB_FAIL(copied_values.assign(str_values))) {
   } else {/*do nothing*/}
   return ret;
 }
@@ -199,18 +205,22 @@ ObExprSetToStr::~ObExprSetToStr()
 {
 }
 
+int ObExprTypeToStr::cg_enum_set_expr(
+    common::ObIAllocator *allocator, ObExpr &expr, ObExpr::EvalFunc eval_func) const
+{
+  int ret = OB_SUCCESS;
+  if (OB_FAIL(ObEnumSetInfo::init_enum_set_info(allocator, expr, type_, 0, str_values_))) {
+  } else {
+    expr.eval_func_ = eval_func;
+  }
+  return ret;
+}
+
 int ObExprSetToStr::cg_expr(ObExprCGCtx &op_cg_ctx, const ObRawExpr &raw_expr,
     ObExpr &rt_expr) const
 {
-  int ret = OB_SUCCESS;
   UNUSED(raw_expr);
-  UNUSED(op_cg_ctx);
-  if (OB_FAIL(ObEnumSetInfo::init_enum_set_info(op_cg_ctx.allocator_, rt_expr, type_,
-      0, str_values_))) {
-  } else {
-    rt_expr.eval_func_ = calc_to_str_expr;
-  }
-  return ret;
+  return cg_enum_set_expr(op_cg_ctx.allocator_, rt_expr, calc_to_str_expr);
 }
 
 int ObExprSetToStr::calc_to_str_expr(const ObExpr &expr, ObEvalCtx &ctx, ObDatum &res_datum)
@@ -259,15 +269,8 @@ ObExprEnumToStr::~ObExprEnumToStr()
 int ObExprEnumToStr::cg_expr(ObExprCGCtx &op_cg_ctx, const ObRawExpr &raw_expr,
     ObExpr &rt_expr) const
 {
-  int ret = OB_SUCCESS;
   UNUSED(raw_expr);
-  UNUSED(op_cg_ctx);
-  if (OB_FAIL(ObEnumSetInfo::init_enum_set_info(op_cg_ctx.allocator_, rt_expr, type_,
-      0, str_values_))) {
-  } else {
-    rt_expr.eval_func_ = calc_to_str_expr;
-  }
-  return ret;
+  return cg_enum_set_expr(op_cg_ctx.allocator_, rt_expr, calc_to_str_expr);
 }
 
 int ObExprEnumToStr::calc_to_str_expr(const ObExpr &expr, ObEvalCtx &ctx, ObDatum &res_datum)
@@ -334,15 +337,8 @@ int ObExprSetToInnerType::calc_result_type2(ObExprResType &type,
 int ObExprSetToInnerType::cg_expr(ObExprCGCtx &op_cg_ctx, const ObRawExpr &raw_expr,
     ObExpr &rt_expr) const
 {
-  int ret = OB_SUCCESS;
   UNUSED(raw_expr);
-  UNUSED(op_cg_ctx);
-  if (OB_FAIL(ObEnumSetInfo::init_enum_set_info(op_cg_ctx.allocator_, rt_expr, type_,
-      0, str_values_))) {
-  } else {
-    rt_expr.eval_func_ = calc_to_inner_expr;
-  }
-  return ret;
+  return cg_enum_set_expr(op_cg_ctx.allocator_, rt_expr, calc_to_inner_expr);
 }
 
 int ObExprSetToInnerType::calc_to_inner_expr(const ObExpr &expr, ObEvalCtx &ctx, ObDatum &res_datum)
@@ -432,15 +428,8 @@ int ObExprEnumToInnerType::calc_result_type2(ObExprResType &type,
 int ObExprEnumToInnerType::cg_expr(ObExprCGCtx &op_cg_ctx, const ObRawExpr &raw_expr,
     ObExpr &rt_expr) const
 {
-  int ret = OB_SUCCESS;
   UNUSED(raw_expr);
-  UNUSED(op_cg_ctx);
-  if (OB_FAIL(ObEnumSetInfo::init_enum_set_info(op_cg_ctx.allocator_, rt_expr, type_,
-      0, str_values_))) {
-  } else {
-    rt_expr.eval_func_ = calc_to_inner_expr;
-  }
-  return ret;
+  return cg_enum_set_expr(op_cg_ctx.allocator_, rt_expr, calc_to_inner_expr);
 }
 
 int ObExprEnumToInnerType::calc_to_inner_expr(const ObExpr &expr, ObEvalCtx &ctx,

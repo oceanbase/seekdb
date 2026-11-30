@@ -443,6 +443,7 @@ protected:
   int add_transform_hint(ObDMLStmt &trans_stmt, void *trans_params = NULL);
   virtual int construct_transform_hint(ObDMLStmt &stmt, void *trans_params);
   bool is_normal_disabled_transform(const ObDMLStmt &stmt);
+  bool should_bypass_subquery_rule(const ObDMLStmt &stmt, int64_t min_subquery_count);
 
   virtual int need_transform(const common::ObIArray<ObParentDMLStmt> &parent_stmts,
                              const int64_t current_level,

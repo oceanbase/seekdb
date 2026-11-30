@@ -79,12 +79,7 @@ int ObPxMultiPartUpdateOp::inner_get_next_row()
 
 int ObPxMultiPartUpdateOp::inner_close()
 {
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(ObTableModifyOp::inner_close())) {
-  } else {
-    data_driver_.destroy();
-  }
-  return ret;
+  return data_driver_.destroy_after_close(ObTableModifyOp::inner_close());
 }
 
 int ObPxMultiPartUpdateOp::update_row_to_das(const DASRuntimeTabletAccess *tablet_access)

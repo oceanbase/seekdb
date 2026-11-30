@@ -360,11 +360,7 @@ int ObTableInsertOp::inner_rescan()
 int ObTableInsertOp::inner_close()
 {
   NG_TRACE(insert_close);
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(close_table_for_each())) {
-  }
-  int close_ret = ObTableModifyOp::inner_close();
-  return (OB_SUCCESS == ret) ? close_ret : ret;
+  return close_after_table_cleanup(close_table_for_each());
 }
 
 OB_INLINE int ObTableInsertOp::close_table_for_each()

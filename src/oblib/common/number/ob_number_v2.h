@@ -1564,8 +1564,7 @@ inline int ObNumber::add_v3(const ObNumber &left, const ObNumber &right, ObNumbe
 template <class T>
 int ObNumber::add(const ObNumber &other, ObNumber &value, T &allocator) const
 {
-  TAllocator<T> ta(allocator);
-  return add_v2_(other, value, ta);
+  return add_v2(other, value, allocator);
 }
 
 
@@ -1612,9 +1611,7 @@ template <class T>
 
 int ObNumber::sub(const ObNumber &other, ObNumber &value, T &allocator) const
 {
-  TAllocator<T> ta(allocator);
-  return sub_v2_(other, value, ta);
-
+  return sub_v2(other, value, allocator);
 }
 
 inline int ObNumber::mul_v3(const ObNumber &left, const ObNumber &right, ObNumber &result,
@@ -1670,8 +1667,7 @@ int ObNumber::rem_v2(const ObNumber &other, ObNumber &value, T &allocator) const
 template <class T>
 int ObNumber::rem(const ObNumber &other, ObNumber &value, T &allocator) const
 {
-  TAllocator<T> ta(allocator);
-  return rem_v2_(other, value, ta);
+  return rem_v2(other, value, allocator);
 }
 
 template <class T>

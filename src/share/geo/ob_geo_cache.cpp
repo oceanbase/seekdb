@@ -56,10 +56,7 @@ int ObCachedGeomBase::intersects(ObGeometry& geo, ObGeoEvalCtx& gis_context, boo
 }
 int ObCachedGeomBase::contains(ObGeometry& geo, ObGeoEvalCtx& gis_context, bool &res)
 {
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(ObGeoFunc<ObGeoFuncType::Within>::gis_func::eval(gis_context, res))) {
-  }
-  return ret;
+  return ObCachedGeomBase::within(geo, gis_context, res);
 }
 int ObCachedGeomBase::cover(ObGeometry& geo, ObGeoEvalCtx& gis_context, bool &res)
 {

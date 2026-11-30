@@ -232,14 +232,8 @@ class ObTime
 {
 public:
   ObTime()
-      : mode_(0),
-      time_zone_id_(common::OB_INVALID_INDEX),
-      transition_type_id_(common::OB_INVALID_INDEX),
-      is_tz_name_valid_(false)
+      : ObTime(0)
   {
-    MEMSET(parts_, 0, sizeof(parts_));
-    MEMSET(tz_name_, 0, common::OB_MAX_TZ_NAME_LEN);
-    MEMSET(tzd_abbr_, 0, common::OB_MAX_TZ_ABBR_LEN);
   }
   explicit ObTime(ObDTMode mode)
       : mode_(mode),

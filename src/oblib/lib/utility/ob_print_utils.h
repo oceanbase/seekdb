@@ -505,18 +505,6 @@ int databuff_print_obj(char *buf, const int64_t buf_len, int64_t &pos, const T *
   }
   return ret;
 }
-inline int databuff_print_obj(char *buf, const int64_t buf_len, int64_t &pos, void *obj)
-{
-  int ret = OB_SUCCESS;
-  if (NULL == obj) {
-    if (OB_FAIL(databuff_printf(buf, buf_len, pos, "null"))) {
-    } else {}
-  } else {
-    if (OB_FAIL(databuff_printf(buf, buf_len, pos, "%p", obj))) {
-    } else {}
-  }
-  return ret;
-}
 inline int databuff_print_obj(char *buf, const int64_t buf_len, int64_t &pos, const void *obj)
 {
   int ret = OB_SUCCESS;
@@ -528,6 +516,10 @@ inline int databuff_print_obj(char *buf, const int64_t buf_len, int64_t &pos, co
     } else {}
   }
   return ret;
+}
+inline int databuff_print_obj(char *buf, const int64_t buf_len, int64_t &pos, void *obj)
+{
+  return databuff_print_obj(buf, buf_len, pos, static_cast<const void *>(obj));
 }
 inline int databuff_print_obj(char *buf, const int64_t buf_len, int64_t &pos, const volatile int64_t &obj)
 {
@@ -609,8 +601,7 @@ inline int databuff_print_obj(char *buf, const int64_t buf_len, int64_t &pos, co
   return databuff_printf(buf, buf_len, pos, "%s", obj ? N_TRUE : N_FALSE);
 }
 template<>
-inline int databuff_print_obj(char *buf, const int64_t buf_len, int64_t &pos,
-                              const char *const &obj)
+inline int databuff_print_obj(char *buf, const int64_t buf_len, int64_t &pos, const char *obj)
 {
   int ret = OB_SUCCESS;
   if (NULL == obj) {
@@ -623,17 +614,10 @@ inline int databuff_print_obj(char *buf, const int64_t buf_len, int64_t &pos,
   return ret;
 }
 template<>
-inline int databuff_print_obj(char *buf, const int64_t buf_len, int64_t &pos, const char *obj)
+inline int databuff_print_obj(char *buf, const int64_t buf_len, int64_t &pos,
+                              const char *const &obj)
 {
-  int ret = OB_SUCCESS;
-  if (NULL == obj) {
-    if (OB_FAIL(databuff_printf(buf, buf_len, pos, "null"))) {
-    } else {}
-  } else {
-    if (OB_FAIL(databuff_printf(buf, buf_len, pos, "\"%s\"", obj))) {
-    } else {}
-  }
-  return ret;
+  return databuff_print_obj<char>(buf, buf_len, pos, obj);
 }
 
 template<>
@@ -743,7 +727,7 @@ int databuff_print_key_obj(char *buf, const int64_t buf_len, int64_t &pos, const
   return ret;
 }
 inline int databuff_print_key_obj(char *buf, const int64_t buf_len, int64_t &pos, const char *key,
-                                  const bool with_comma, void *obj)
+                                  const bool with_comma, const void *obj)
 {
   int ret = OB_SUCCESS;
   if (NULL == obj) {
@@ -754,15 +738,9 @@ inline int databuff_print_key_obj(char *buf, const int64_t buf_len, int64_t &pos
   return ret;
 }
 inline int databuff_print_key_obj(char *buf, const int64_t buf_len, int64_t &pos, const char *key,
-                                  const bool with_comma, const void *obj)
+                                  const bool with_comma, void *obj)
 {
-  int ret = OB_SUCCESS;
-  if (NULL == obj) {
-    ret = databuff_printf(buf, buf_len, pos, WITH_COMMA("%s:null"), key);
-  } else {
-    ret = databuff_printf(buf, buf_len, pos, WITH_COMMA("%s:%p"), key, obj);
-  }
-  return ret;
+  return databuff_print_key_obj(buf, buf_len, pos, key, with_comma, static_cast<const void *>(obj));
 }
 inline int databuff_print_key_obj(char *buf, const int64_t buf_len, int64_t &pos, const char *key,
                                   const bool with_comma, const volatile int64_t &obj)
@@ -846,18 +824,6 @@ inline int databuff_print_key_obj(char *buf, const int64_t buf_len, int64_t &pos
   return databuff_printf(buf, buf_len, pos, WITH_COMMA("%s:%s"), key, obj ? N_TRUE : N_FALSE);
 }
 template<>
-inline int databuff_print_key_obj(char *buf, const int64_t buf_len, int64_t &pos,
-                                  const char *key, const bool with_comma, const char *const &obj)
-{
-  int ret = OB_SUCCESS;
-  if (NULL == obj) {
-    ret = databuff_printf(buf, buf_len, pos, WITH_COMMA("%s:null"), key);
-  } else {
-    ret = databuff_printf(buf, buf_len, pos, WITH_COMMA("%s:\"%s\""), key, obj);
-  }
-  return ret;
-}
-template<>
 inline int databuff_print_key_obj(char *buf, const int64_t buf_len, int64_t &pos, const char *key,
                                   const bool with_comma, const char *obj)
 {
@@ -868,6 +834,12 @@ inline int databuff_print_key_obj(char *buf, const int64_t buf_len, int64_t &pos
     ret = databuff_printf(buf, buf_len, pos, WITH_COMMA("%s:\"%s\""), key, obj);
   }
   return ret;
+}
+template<>
+inline int databuff_print_key_obj(char *buf, const int64_t buf_len, int64_t &pos,
+                                  const char *key, const bool with_comma, const char *const &obj)
+{
+  return databuff_print_key_obj<char>(buf, buf_len, pos, key, with_comma, obj);
 }
 template<>
 int databuff_print_key_obj(char *buf, const int64_t buf_len, int64_t &pos, const char *key,

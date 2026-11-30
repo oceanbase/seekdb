@@ -157,12 +157,6 @@ static const int64_t power_of_10[INT32_MAX_DIGITS_LEN] = {
 //2147483647
 };
 
-// Original static function get_cast_ret() cannot be called from util.ipp
-// A better solution is needed?
-int get_cast_ret_wrap(const ObCastMode &cast_mode, int ret, int &warning)
-{
-  return get_cast_ret(cast_mode, ret, warning);
-}
 // When an error occurs, handle as follows:
 // If only WARN_ON_FAIL is set, it will override the error code
 // If WARN_ON_FAIL and ZERO_ON_WARN are set, it will override the error code, and the result will be set to 0
@@ -1678,9 +1672,6 @@ static OB_INLINE int common_decimalint_string(const ObExpr &expr, const ObDatum 
   }
   return ret;
 }
-
-
-
 
 int ObDatumCast::common_scale_decimalint(const ObDecimalInt *decint, const int32_t int_bytes,
                                          const ObScale in_scale, const ObScale out_scale,
@@ -8026,8 +8017,8 @@ CAST_FUNC_NAME(json, decimalint)
     ObDecimalIntBuilder res_val;
     if (OB_FAIL(common_json_number(*child_res, expr, ObNumberType, ctx, temp_allocator, out_nmb))) {
     } else if (OB_FAIL(wide::from_number(out_nmb, temp_allocator, out_scale, decint, int_bytes))) {
-    } else if (OB_FAIL(decint_scale::align_decint_precision_unsafe(decint, int_bytes,
-                                                                  expected_int_bytes, res_val))) {
+    } else if (OB_FAIL(decint_scale::align_decint_precision_unsafe(
+        decint, int_bytes, expected_int_bytes, res_val))) {
     } else {
       res_datum.set_decimal_int(res_val.get_decimal_int(), res_val.get_int_bytes());
     }

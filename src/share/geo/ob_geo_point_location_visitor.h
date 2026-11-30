@@ -58,6 +58,8 @@ private:
   template<typename T_IBIN>
   int calculate_point_location_in_linestring(T_IBIN *line);
   ObPoint2d &test_point_;
+  int set_exterior_if_unknown();
+
   ObPointLocation point_location_;
   DISALLOW_COPY_AND_ASSIGN(ObGeoPointLocationVisitor);
 };

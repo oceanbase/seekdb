@@ -476,13 +476,7 @@ int ObLogExprValues::inner_replace_op_exprs(ObRawExprReplacer &replacer)
 
 int ObLogExprValues::compute_op_parallel_info()
 {
-  int ret = common::OB_SUCCESS;
-  if (get_num_of_child() == 0) {
-    ret = set_parallel_info_for_match_all();
-  } else {
-    ret = ObLogicalOperator::compute_op_parallel_info();
-  }
-  return ret;
+  return compute_values_parallel_info();
 }
 
 int ObLogExprValues::is_my_fixed_expr(const ObRawExpr *expr, bool &is_fixed)

@@ -270,10 +270,7 @@ void ObAllVirtualSqlStat::destroy()
 
 void ObAllVirtualSqlStat::reset()
 {
-  port_ = 0;
-  ipstr_.reset();
-  iter_.reset();
-  start_to_read_ = false;
+  reset_server_scan(ipstr_, port_, iter_);
 }
 
 int ObAllVirtualSqlStat::fill_row(
@@ -574,15 +571,7 @@ int ObAllVirtualSqlStat::fill_row(
 
 int ObAllVirtualSqlStat::inner_get_next_row(common::ObNewRow *&row)
 {
-  int ret = OB_SUCCESS;
-  if (!start_to_read_) {
-    if (OB_FAIL(iter_.init(allocator_))) {
-    } else {
-      start_to_read_ = true;
-      if (OB_FAIL(get_server_ip_and_port(ipstr_, port_))) {
-      }
-    }
-  }
+  int ret = init_server_scan(ipstr_, port_, [this]() { return iter_.init(allocator_); });
 
   // clear last sql stat record
   if (OB_SUCC(ret)) {

@@ -400,7 +400,6 @@ int common_string_double(const ObExpr &expr,
                          ObDatum &res_datum);
 
 
-int get_cast_ret_wrap(const ObCastMode &cast_mode, int ret, int &warning);
 // Perform datetime to string conversion, except for ob_datum_cast.cpp which needs to use it, some expressions also need to convert the result
 // From datetime to string, for example ObExprTimeStampAdd
 int common_datetime_string(const ObExpr &expr,

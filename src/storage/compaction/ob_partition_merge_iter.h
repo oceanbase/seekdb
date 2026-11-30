@@ -209,9 +209,7 @@ protected:
   virtual bool inner_check(const ObMergeParameter &merge_param) override;
   void reset_macro_block_desc()
   {
-    curr_block_desc_.reset();
-    curr_block_meta_.reset();
-    curr_block_desc_.macro_meta_ = &curr_block_meta_;
+    curr_block_desc_.reset_with_meta(curr_block_meta_);
   }
   virtual int next_range();
   int exist(const blocksstable::ObDatumRow &row, bool &is_exist);
@@ -342,9 +340,7 @@ protected:
   virtual int open_curr_macro_block();
   void reset_macro_block_desc()
   {
-    curr_block_desc_.reset();
-    curr_block_meta_.reset();
-    curr_block_desc_.macro_meta_ = &curr_block_meta_;
+    curr_block_desc_.reset_with_meta(curr_block_meta_);
   }
   int check_need_open_curr_macro_block(bool &need);
   int check_macro_block_recycle(const ObMacroBlockDesc &macro_desc, bool &can_recycle);

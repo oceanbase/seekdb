@@ -233,6 +233,7 @@ public:
   }
   virtual ~ObIDiagnoseInfoMgr() { destroy(); }
 
+  static int64_t calc_pool_memory_limit(const int64_t memory_percentage, const int64_t pool_max_size);
   static void add_compaction_info_param(char *buf, const int64_t buf_size, const char* str);
 
   int init(bool with_map,

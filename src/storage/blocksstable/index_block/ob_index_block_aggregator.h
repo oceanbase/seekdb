@@ -97,6 +97,7 @@ public:
   inline const ObColDesc &get_col_desc() const { return col_desc_; }
 protected:
   int inner_init(const ObColDesc &col_desc, ObStorageDatum &result);
+  int get_min_max_result(const bool data_evaluated, const ObStorageDatum *&result);
   int copy_agg_datum_for_min_max(const ObDatum &datum, const ObSkipIndexDatumAttr &agg_datum_attr);
   static int copy_inrow_string_prefix(
       const ObDatum &orig_datum,

@@ -65,10 +65,7 @@ void ObPsCache::destroy()
   if (stmt_info_map_.created()) {
     stmt_info_map_.destroy();
   }
-  if (NULL != mem_context_) {
-    DESTROY_CONTEXT(mem_context_);
-    mem_context_ = NULL;
-  }
+  lib::destroy_and_reset_context(mem_context_);
 }
 
 ObPsCache::~ObPsCache()
@@ -143,10 +140,7 @@ int ObPsCache::init(const int64_t hash_bucket)
     if (stmt_info_map_.created()) {
       stmt_info_map_.destroy();
     }
-    if (NULL != mem_context_) {
-      DESTROY_CONTEXT(mem_context_);
-      mem_context_ = NULL;
-    }
+    lib::destroy_and_reset_context(mem_context_);
     inner_allocator_ = NULL;
     bucket_charge_ = 0;
   }

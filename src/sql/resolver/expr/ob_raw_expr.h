@@ -3538,6 +3538,9 @@ public:
                                             N_DECODE, is_decode_func_,
                                             K_(expr_hash));
 private:
+  static ObRawExpr *&get_branch_expr(common::ObIArray<ObRawExpr *> &branches, int64_t index);
+  static int replace_branch_expr(
+      common::ObIArray<ObRawExpr *> &branches, int64_t index, ObRawExpr *expr);
   DISALLOW_COPY_AND_ASSIGN(ObCaseOpRawExpr);
   ObRawExpr *arg_expr_;
   common::ObSEArray<ObRawExpr *, COMMON_MULTI_NUM, common::ModulePageAllocator, true> when_exprs_;
@@ -3579,24 +3582,24 @@ inline ObRawExpr *&ObCaseOpRawExpr::get_default_param_expr()
   return default_expr_;
 }
 
-//here must return in two branch, because ret value is a *&
-inline ObRawExpr *&ObCaseOpRawExpr::get_when_param_expr(int64_t index)
+inline ObRawExpr *&ObCaseOpRawExpr::get_branch_expr(
+    common::ObIArray<ObRawExpr *> &branches, int64_t index)
 {
-  if (OB_LIKELY(index >= 0 && index < when_exprs_.count())) {
-    return when_exprs_.at(index);
+  if (OB_LIKELY(index >= 0 && index < branches.count())) {
+    return branches.at(index);
   } else {
     return USELESS_POINTER;
   }
 }
 
-//here must return in two branch, because ret value is a *&
+inline ObRawExpr *&ObCaseOpRawExpr::get_when_param_expr(int64_t index)
+{
+  return get_branch_expr(when_exprs_, index);
+}
+
 inline ObRawExpr *&ObCaseOpRawExpr::get_then_param_expr(int64_t index)
 {
-  if (OB_LIKELY(index >= 0 && index < then_exprs_.count())) {
-    return then_exprs_.at(index);
-  } else {
-    return USELESS_POINTER;
-  }
+  return get_branch_expr(then_exprs_, index);
 }
 inline void ObCaseOpRawExpr::set_arg_param_expr(ObRawExpr *expr)
 {
@@ -3617,27 +3620,25 @@ inline int ObCaseOpRawExpr::add_then_param_expr(ObRawExpr *expr)
   return ret;
 }
 
+inline int ObCaseOpRawExpr::replace_branch_expr(
+    common::ObIArray<ObRawExpr *> &branches, int64_t index, ObRawExpr *expr)
+{
+  if (OB_UNLIKELY(index < 0 || index >= branches.count())) {
+    return common::OB_ERR_UNEXPECTED;
+  }
+  branches.at(index) = expr;
+  return common::OB_SUCCESS;
+}
+
 inline int ObCaseOpRawExpr::replace_when_param_expr(int64_t index, ObRawExpr *expr)
 {
-  int ret = common::OB_SUCCESS;
-  if (OB_UNLIKELY((index < 0 || index >= when_exprs_.count()))) {
-    ret = common::OB_ERR_UNEXPECTED;
-  } else {
-    when_exprs_.at(index) = expr;
-  }
-  return ret;
+  return replace_branch_expr(when_exprs_, index, expr);
 }
 
 inline int ObCaseOpRawExpr::replace_then_param_expr(int64_t index,
                                                     ObRawExpr *expr)
 {
-  int ret = common::OB_SUCCESS;
-  if (OB_UNLIKELY((index < 0 || index >= then_exprs_.count()))) {
-    ret = common::OB_ERR_UNEXPECTED;
-  } else {
-    then_exprs_.at(index) = expr;
-  }
-  return ret;
+  return replace_branch_expr(then_exprs_, index, expr);
 }
 
 inline int64_t ObCaseOpRawExpr::get_when_expr_size() const

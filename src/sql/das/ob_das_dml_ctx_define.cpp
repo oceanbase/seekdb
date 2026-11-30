@@ -355,6 +355,15 @@ int ObDASWriteBuffer::init_dml_shadow_row(int64_t column_cnt, bool strip_lob_loc
   return ret;
 }
 
+int ObDASWriteBuffer::write_row(
+    const common::ObIArray<ObExpr *> &exprs, ObEvalCtx &ctx, DmlRow *&stored_row)
+{
+  if (!is_inited()) {
+    return OB_ERR_UNEXPECTED;
+  }
+  return add_row(exprs, &ctx, stored_row, true);
+}
+
 int ObDASWriteBuffer::add_row(const common::ObIArray<ObExpr*> &exprs,
                               ObEvalCtx *ctx,
                               DmlRow *&stored_row,

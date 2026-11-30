@@ -234,6 +234,14 @@ int ObIMemtableMgr::init(
   return ret;
 }
 
+void ObIMemtableMgr::reset_memtable_state()
+{
+  MemMgrWLockGuard lock_guard(lock_);
+  reset_tables();
+  freezer_ = NULL;
+  is_inited_ = false;
+}
+
 void ObIMemtableMgr::reset_tables()
 {
   if (OB_NOT_NULL(t3m_)) {

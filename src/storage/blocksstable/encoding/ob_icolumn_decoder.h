@@ -267,6 +267,7 @@ public:
 
 protected:
   int get_null_count_from_extend_value(
+    const bool inited,
     const ObColumnDecoderCtx &ctx,
     const ObIRowIndex *row_index,
     const int32_t *row_ids,

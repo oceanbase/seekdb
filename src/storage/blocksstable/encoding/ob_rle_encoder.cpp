@@ -172,19 +172,9 @@ int ObRLEEncoder::store_meta(ObBufferWriter &buf_writer)
   return ret;
 }
 
-int ObRLEEncoder::store_data(const int64_t row_id, ObBitStream &bs,
-    char *buf, const int64_t len)
+int ObRLEEncoder::store_data(const int64_t, ObBitStream &, char *, const int64_t)
 {
-  int ret = OB_SUCCESS;
-  if (OB_UNLIKELY(!is_inited_)) {
-    ret = OB_NOT_INIT;
-  } else {
-    UNUSED(row_id);
-    UNUSED(bs);
-    UNUSED(buf);
-    UNUSED(len);
-  }
-  return ret;
+  return store_no_row_data();
 }
 
 int ObRLEEncoder::get_row_checksum(int64_t &checksum) const

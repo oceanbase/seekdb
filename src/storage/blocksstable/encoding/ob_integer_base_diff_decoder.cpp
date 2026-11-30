@@ -566,19 +566,8 @@ int ObIntegerBaseDiffDecoder::get_null_count(
     const int64_t row_cap,
     int64_t &null_count) const
 {
-  int ret = OB_SUCCESS;
   const char *col_data = reinterpret_cast<const char *>(header_) + ctx.col_header_->length_;
-  if (OB_UNLIKELY(!is_inited())) {
-    ret = OB_NOT_INIT;
-  } else if OB_FAIL(ObIColumnDecoder::get_null_count_from_extend_value(
-      ctx,
-      row_index,
-      row_ids,
-      row_cap,
-      col_data,
-      null_count)) {
-  }
-  return ret;
+  return get_null_count_from_extend_value(is_inited(), ctx, row_index, row_ids, row_cap, col_data, null_count);
 }
 
 } // end namespace blocksstable

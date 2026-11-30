@@ -393,9 +393,9 @@ public:
     cs_type_ = (cs_type & 0xFF);
     cs_level_ = (cs_level_ & 0xF) | ((cs_type & 0xF00) >> 4);
   }
-  OB_INLINE ObCollationType get_collation_type() {
-    return (is_collection_sql_type() || is_decimal_int()) ? CS_TYPE_BINARY:
-              static_cast<ObCollationType>((uint16_t)cs_type_ | (((uint16_t)cs_level_ & 0xF0) << 4));
+  OB_INLINE ObCollationType get_collation_type()
+  {
+    return static_cast<const ObObjMeta &>(*this).get_collation_type();
   }
 
   OB_INLINE void set_default_collation_type() { set_collation_type(ObCharset::get_default_collation(ObCharset::get_default_charset())); }

@@ -32,13 +32,7 @@ namespace tablelock
 
 int ObMemCtxLockOpLinkNode::init(const ObTableLockOp &op_info)
 {
-  int ret = OB_SUCCESS;
-  if (OB_UNLIKELY(!op_info.is_valid())) {
-    ret = OB_INVALID_ARGUMENT;
-  } else {
-    lock_op_ = op_info;
-  }
-  return ret;
+  return lock_op_.assign_if_valid(op_info);
 }
 
 int ObMemCtxLockPrioOpLinkNode::init(

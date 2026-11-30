@@ -340,6 +340,8 @@ public:
   ~ObVectorIndexWriteMacroBaseOperator() = default;
   int init(const ObTabletID &tablet_id);
 protected:
+  int execute_write(const ObChunk &input_chunk, ResultState &result_state,
+                    ObChunk &output_chunk, ObVectorIndexRowIterator &iter);
   int write(const ObChunk &input_chunk, ObVectorIndexRowIterator &iter);
 };
 
@@ -350,7 +352,6 @@ public:
     : ObVectorIndexWriteMacroBaseOperator(pipeline), iter_()
   {}
   virtual ~ObHNSWIndexWriteMacroOperator() = default;
-  int init(const ObTabletID &tablet_id);
   virtual int execute(
       const ObChunk &input_chunk,
       ResultState &result_state,

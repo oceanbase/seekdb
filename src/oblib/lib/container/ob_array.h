@@ -47,6 +47,18 @@ struct ObSEArrayLocalSize<0, T> {
 // ObSEArray implement
 namespace array
 {
+template <typename T>
+int64_t block_aligned_data_size(
+    const int64_t capacity, const int64_t local_capacity, const int64_t block_size)
+{
+  int64_t data_size = capacity * sizeof(T);
+  if (capacity > local_capacity) {
+    const int64_t remainder = data_size % block_size;
+    data_size += 0 == remainder ? 0 : block_size - remainder;
+  }
+  return data_size;
+}
+
 template <typename T, int64_t LOCAL_ARRAY_SIZE,
           typename BlockAllocatorT, bool auto_free>
 class ObSEArrayIterator;
@@ -125,13 +137,11 @@ struct ObClassOp<T, true>
   }
   OB_INLINE static int assign_and_destruct(T &src, T &dst)
   {
-    MEMCPY(&dst, &src, sizeof(T));
-    return OB_SUCCESS;
+    return assign(src, dst);
   }
   OB_INLINE static int construct_and_assign(const T &src, T &addr)
   {
-    MEMCPY(&addr, &src, sizeof(T));
-    return OB_SUCCESS;
+    return assign(src, addr);
   }
   OB_INLINE static int array_remove(T* arr, int64_t &arr_size, int64_t idx)
   {
@@ -408,12 +418,7 @@ public:
   int64_t to_string(char *buffer, int64_t length) const;
   inline int64_t get_data_size() const
   {
-    int64_t data_size = capacity_ * sizeof(T);
-    if (capacity_ > LOCAL_ARRAY_SIZE) {
-      int64_t plus = data_size % block_size_;
-      data_size += (0 == plus) ? 0 : (block_size_ - plus);
-    }
-    return data_size;
+    return array::block_aligned_data_size<T>(capacity_, LOCAL_ARRAY_SIZE, block_size_);
   }
   inline bool error() const {return error_ != OB_SUCCESS;}
   inline int get_copy_assign_ret() const { return error_;}

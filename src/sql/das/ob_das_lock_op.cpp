@@ -111,12 +111,7 @@ int ObDASLockOp::write_row(const ExprFixedArray &row,
                            ObEvalCtx &eval_ctx,
                            ObChunkDatumStore::StoredRow *&stored_row)
 {
-  int ret = OB_SUCCESS;
-  if (!lock_buffer_.is_inited()) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(lock_buffer_.add_row(row, &eval_ctx, stored_row, true))) {
-  }
-  return ret;
+  return lock_buffer_.write_row(row, eval_ctx, stored_row);
 }
 
 }  // namespace sql

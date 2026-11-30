@@ -1077,6 +1077,20 @@ int ObVectorIndexWriteMacroBaseOperator::init(const ObTabletID &tablet_id)
   return ret;
 }
 
+int ObVectorIndexWriteMacroBaseOperator::execute_write(
+    const ObChunk &input_chunk,
+    ResultState &result_state,
+    ObChunk &output_chunk,
+    ObVectorIndexRowIterator &iter)
+{
+  int ret = OB_SUCCESS;
+  output_chunk.reset();
+  result_state = ObPipelineOperator::NEED_MORE_INPUT;
+  if (OB_FAIL(write(input_chunk, iter))) {
+  }
+  return ret;
+}
+
 int ObVectorIndexWriteMacroBaseOperator::write(const ObChunk &input_chunk, ObVectorIndexRowIterator &iter)
 {
   int ret = OB_SUCCESS;
@@ -1128,25 +1142,12 @@ int ObVectorIndexWriteMacroBaseOperator::write(const ObChunk &input_chunk, ObVec
   return ret;
 }
 
-int ObHNSWIndexWriteMacroOperator::init(const ObTabletID &tablet_id)
-{
-  int ret = OB_SUCCESS;
-  tablet_id_ = tablet_id;
-  is_inited_ = true;
-  return ret;
-}
-
 int ObHNSWIndexWriteMacroOperator::execute(
     const ObChunk &input_chunk,
     ResultState &result_state,
     ObChunk &output_chunk)
 {
-  int ret = OB_SUCCESS;
-  output_chunk.reset();
-  result_state = ObPipelineOperator::NEED_MORE_INPUT;
-  if (OB_FAIL(write(input_chunk, iter_))) {
-  }
-  return ret;
+  return execute_write(input_chunk, result_state, output_chunk, iter_);
 }
 
 int ObIVFIndexAppendBufferBaseOperator::append_row_file(ObDDLRowFile *row_file)
@@ -1282,12 +1283,7 @@ int ObIVFCenterWriteMacroOperator::execute(
     ResultState &result_state,
     ObChunk &output_chunk)
 {
-  int ret = OB_SUCCESS;
-  output_chunk.reset();
-  result_state = ObPipelineOperator::NEED_MORE_INPUT;
-  if (OB_FAIL(write(input_chunk, iter_))) {
-  }
-  return ret;
+  return execute_write(input_chunk, result_state, output_chunk, iter_);
 }
 
 int ObIVFSq8MetaAppendBufferOperator::init(const ObTabletID &tablet_id)
@@ -1366,12 +1362,7 @@ int ObIVFSq8MetaWriteMacroOperator::execute(
     ResultState &result_state,
     ObChunk &output_chunk)
 {
-  int ret = OB_SUCCESS;
-  output_chunk.reset();
-  result_state = ObPipelineOperator::NEED_MORE_INPUT;
-  if (OB_FAIL(write(input_chunk, iter_))) {
-  }
-  return ret;
+  return execute_write(input_chunk, result_state, output_chunk, iter_);
 }
 
 int ObIVFPqAppendBufferOperator::init(const ObTabletID &tablet_id)
@@ -1451,12 +1442,7 @@ int ObIVFPqWriteMacroOperator::execute(
     ResultState &result_state,
     ObChunk &output_chunk)
 {
-  int ret = OB_SUCCESS;
-  output_chunk.reset();
-  result_state = ObPipelineOperator::NEED_MORE_INPUT;
-  if (OB_FAIL(write(input_chunk, iter_))) {
-  }
-  return ret;
+  return execute_write(input_chunk, result_state, output_chunk, iter_);
 }
 
 // -------------------------------- ObEmbeddingBufferOperator --------------------------------

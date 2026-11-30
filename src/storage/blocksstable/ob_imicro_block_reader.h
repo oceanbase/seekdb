@@ -454,6 +454,16 @@ public:
   }
 
 protected:
+  static int read_header_row_count(
+      const bool inited, const ObMicroBlockHeader *header, int64_t &row_count)
+  {
+    if (OB_UNLIKELY(!inited)) {
+      return OB_NOT_INIT;
+    }
+    row_count = header->row_count_;
+    return OB_SUCCESS;
+  }
+
   virtual int find_bound(const ObDatumRange &range,
       const int64_t begin_idx,
       int64_t &row_idx,

@@ -349,8 +349,8 @@ int ObDTLIntermResultManager::atomic_get_interm_result_info(ObDTLIntermResultKey
   return ret;
 }
 
-int ObDTLIntermResultManager::atomic_append_block(ObDTLIntermResultKey &key,
-                                              ObAtomicAppendBlockCall &call)
+template <typename AppendCall>
+int ObDTLIntermResultManager::atomic_append(ObDTLIntermResultKey &key, AppendCall &call)
 {
   int ret = OB_SUCCESS;
   if (OB_FAIL(interm_res_map_.atomic_refactored(key, call))) {
@@ -360,15 +360,16 @@ int ObDTLIntermResultManager::atomic_append_block(ObDTLIntermResultKey &key,
   return ret;
 }
 
+int ObDTLIntermResultManager::atomic_append_block(ObDTLIntermResultKey &key,
+                                              ObAtomicAppendBlockCall &call)
+{
+  return atomic_append(key, call);
+}
+
 int ObDTLIntermResultManager::atomic_append_part_block(ObDTLIntermResultKey &key,
                                               ObAtomicAppendPartBlockCall &call)
 {
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(interm_res_map_.atomic_refactored(key, call))) {
-  } else if (OB_FAIL(call.ret_)) {
-  } else {
-  }
-  return ret;
+  return atomic_append(key, call);
 }
 
 ObDTLIntermResultManager::ObDTLIntermResultManager()

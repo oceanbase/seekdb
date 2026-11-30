@@ -55,21 +55,66 @@ protected:
     return ret;
   }
 
-  template <typename Fill>
-  int next_session_scanner_row(const bool has_session_mgr, ObNewRow *&row, Fill fill)
+  template <typename SessionMgr, typename FillScanner>
+  int next_session_scanner_row(ObNewRow *&row, SessionMgr *session_mgr, FillScanner &fill_scanner)
+  {
+    if (nullptr == session_mgr) {
+      const int ret = OB_NOT_INIT;
+      SERVER_LOG(WARN, "sessionMgr is NULL", K(ret));
+      return ret;
+    }
+    return next_scanner_row(row, [&]() {
+      int ret = OB_SUCCESS;
+      if (OB_FAIL(fill_scanner.init(allocator_, &scanner_, session_, &cur_row_,
+                                    output_column_ids_, schema_guard_, table_schema_))) {
+      } else if (OB_FAIL(session_mgr->for_each_session(fill_scanner))) {
+      } else {
+        scanner_it_ = scanner_.begin();
+      }
+      return ret;
+    });
+  }
+
+  static bool is_session_query_command(const sql::ObSQLSessionInfo &session);
+  static void set_session_state_time(ObObj &cell, bool type_is_double, int64_t elapsed_us);
+  static void set_session_query_info(
+      ObObj &cell, const sql::ObSQLSessionInfo &session, ObCollationType collation);
+  static void set_session_master_id(ObObj &cell, const sql::ObSQLSessionInfo &session);
+  static bool is_valid_tx_timestamp(int64_t timestamp)
+  {
+    return 0 <= timestamp && INT64_MAX != timestamp;
+  }
+
+  template <typename GetValue>
+  static void set_nullable_session_string(ObObj &cell, ObCollationType collation, GetValue get_value)
+  {
+    if (get_value().empty()) {
+      cell.set_null();
+    } else {
+      cell.set_varchar(get_value());
+      cell.set_collation_type(collation);
+    }
+  }
+
+  template <typename Iterator>
+  void reset_server_scan(ObString &ipstr, int32_t &port, Iterator &iter)
+  {
+    port = 0;
+    ipstr.reset();
+    iter.reset();
+    start_to_read_ = false;
+  }
+
+  template <typename Init>
+  int init_server_scan(ObString &ipstr, int32_t &port, Init init)
   {
     int ret = OB_SUCCESS;
-    if (!has_session_mgr) {
-      ret = OB_NOT_INIT;
-      SERVER_LOG(WARN, "sessionMgr is NULL", K(ret));
-    } else {
-      ret = next_scanner_row(row, [&]() {
-        int fill_ret = fill();
-        if (OB_SUCCESS == fill_ret) {
-          scanner_it_ = scanner_.begin();
-        }
-        return fill_ret;
-      });
+    if (!start_to_read_) {
+      if (OB_FAIL(init())) {
+      } else {
+        start_to_read_ = true;
+        ret = get_server_ip_and_port(ipstr, port);
+      }
     }
     return ret;
   }

@@ -16,6 +16,7 @@
 
 #include "observer/virtual_table/ob_virtual_table_scanner_iterator.h"
 #include "share/rc/ob_server_runtime.h"
+#include "sql/session/ob_sql_session_info.h"
 using namespace oceanbase::common;
 namespace oceanbase
 {
@@ -32,6 +33,45 @@ ObVirtualTableScannerIterator::ObVirtualTableScannerIterator()
 
 ObVirtualTableScannerIterator::~ObVirtualTableScannerIterator()
 {
+}
+
+bool ObVirtualTableScannerIterator::is_session_query_command(const sql::ObSQLSessionInfo &session)
+{
+  return obmysql::COM_QUERY == session.get_mysql_cmd() ||
+         obmysql::COM_STMT_EXECUTE == session.get_mysql_cmd() ||
+         obmysql::COM_STMT_PREPARE == session.get_mysql_cmd();
+}
+
+void ObVirtualTableScannerIterator::set_session_state_time(
+    ObObj &cell, const bool type_is_double, const int64_t elapsed_us)
+{
+  if (type_is_double) {
+    cell.set_double(static_cast<double>(elapsed_us) / 1000000);
+    cell.set_scale(6);
+  } else {
+    cell.set_int(elapsed_us / 1000000);
+  }
+}
+
+void ObVirtualTableScannerIterator::set_session_query_info(
+    ObObj &cell, const sql::ObSQLSessionInfo &session, const ObCollationType collation)
+{
+  if (is_session_query_command(session)) {
+    cell.set_varchar(session.get_current_query_string());
+    cell.set_collation_type(collation);
+  } else {
+    cell.set_null();
+  }
+}
+
+void ObVirtualTableScannerIterator::set_session_master_id(
+    ObObj &cell, const sql::ObSQLSessionInfo &session)
+{
+  if (sql::ObBasicSessionInfo::INVALID_SESSID == session.get_master_sessid()) {
+    cell.set_null();
+  } else {
+    cell.set_uint64(session.get_master_sessid());
+  }
 }
 
 int ObVirtualTableScannerIterator::get_server_ip_and_port(ObString &ipstr, int32_t &port)

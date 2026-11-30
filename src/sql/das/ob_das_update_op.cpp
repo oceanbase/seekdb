@@ -465,12 +465,7 @@ int ObDASUpdateOp::write_row(const ExprFixedArray &row,
                              ObEvalCtx &eval_ctx,
                              ObChunkDatumStore::StoredRow *&stored_row)
 {
-  int ret = OB_SUCCESS;
-  if (!write_buffer_.is_inited()) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(write_buffer_.add_row(row, &eval_ctx, stored_row, true))) {
-  }
-  return ret;
+  return write_buffer_.write_row(row, eval_ctx, stored_row);
 }
 
 }  // namespace sql

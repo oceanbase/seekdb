@@ -353,18 +353,24 @@ int ObColMaxAggregator::eval(ObIDatumIter &datum_iter)
   return ret;
 }
 
-int ObColMaxAggregator::get_result(const ObStorageDatum *&result)
+int ObIColAggregator::get_min_max_result(
+    const bool data_evaluated, const ObStorageDatum *&result)
 {
   int ret = OB_SUCCESS;
   if (OB_ISNULL(result_)) {
     ret = OB_NOT_INIT;
   } else {
-    if (!can_aggregate_ || !data_evaluated_) {
+    if (!can_aggregate_ || !data_evaluated) {
       result_->set_nop();
     }
     result = result_;
   }
   return ret;
+}
+
+int ObColMaxAggregator::get_result(const ObStorageDatum *&result)
+{
+  return get_min_max_result(data_evaluated_, result);
 }
 
 // Logically, we recognize a prefix as 'prefix + $MAX_CHARACTER' in max aggregation
@@ -523,16 +529,7 @@ int ObColMinAggregator::eval(ObIDatumIter &datum_iter)
 
 int ObColMinAggregator::get_result(const ObStorageDatum *&result)
 {
-  int ret = OB_SUCCESS;
-  if (OB_ISNULL(result_)) {
-    ret = OB_NOT_INIT;
-  } else {
-    if (!can_aggregate_ || !data_evaluated_) {
-      result_->set_nop();
-    }
-    result = result_;
-  }
-  return ret;
+  return get_min_max_result(data_evaluated_, result);
 }
 
 int ObColMinAggregator::cmp_with_prefix(

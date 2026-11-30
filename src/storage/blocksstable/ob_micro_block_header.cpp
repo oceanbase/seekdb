@@ -139,16 +139,7 @@ int ObMicroBlockHeader::deserialize_and_check_record(
     const char *ptr, const int64_t size,
     const int16_t magic, const char *&payload_ptr, int64_t &payload_size)
 {
-  int ret = OB_SUCCESS;
-  ObMicroBlockHeader header;
-  int64_t pos = 0;
-  if (NULL == ptr || size < 0 || magic < 0) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(header.deserialize(ptr, size, pos))) {
-  } else if (OB_FAIL(header.check_and_get_record(ptr, size, magic, payload_ptr, payload_size))) {
-  }
-
-  return ret;
+  return deserialize_and_check_block_record<ObMicroBlockHeader>(ptr, size, magic, payload_ptr, payload_size);
 }
 
 int ObMicroBlockHeader::deserialize_and_check_header(const char *ptr, const int64_t size)
@@ -202,14 +193,9 @@ int ObMicroBlockHeader::check_record(const char *ptr, const int64_t size, const 
 
 int ObMicroBlockHeader::deserialize_and_check_record(const char *ptr, const int64_t size, const int16_t magic)
 {
-  int ret = OB_SUCCESS;
   const char *payload_buf = nullptr;
   int64_t payload_size = 0;
-  if (nullptr == ptr || magic < 0) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(deserialize_and_check_record(ptr, size, magic, payload_buf, payload_size))) {
-  }
-  return ret;
+  return deserialize_and_check_record(ptr, size, magic, payload_buf, payload_size);
 }
 
 int ObMicroBlockHeader::deep_copy(

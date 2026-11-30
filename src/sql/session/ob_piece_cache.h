@@ -182,10 +182,7 @@ class ObPieceCache {
     void reset()
     {
       piece_map_.reuse();
-      if (NULL != mem_context_) {
-        DESTROY_CONTEXT(mem_context_);
-        mem_context_ = NULL;
-      }
+      lib::destroy_and_reset_context(mem_context_);
     }
     // piece
     int make_piece(int32_t stmt_id, 

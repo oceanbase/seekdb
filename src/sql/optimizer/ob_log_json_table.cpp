@@ -94,9 +94,7 @@ int ObLogJsonTable::get_plan_item_info(PlanText &plan_text,
 
 uint64_t ObLogJsonTable::hash(uint64_t seed) const
 {
-  seed = do_hash(table_name_, seed);
-  seed = ObLogicalOperator::hash(seed);
-  return seed;
+  return hash_named_table(table_name_, seed);
 }
 
 int ObLogJsonTable::set_namespace_arr(ObIArray<ObString> &namespace_arr)

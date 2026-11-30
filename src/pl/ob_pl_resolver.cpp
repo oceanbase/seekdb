@@ -5774,7 +5774,7 @@ int ObPLResolver::resolve_construct(const ObQualifiedName &q_name,
   } else if (user_type.is_record_type() || user_type.is_opaque_type()) {
     OZ (resolve_object_construct(q_name, udf_info, user_type, expr));
   } else if (user_type.is_associative_array_type()) { 
-    OZ (resolve_associative_array_construct(q_name, udf_info, &user_type, expr));
+    OZ (resolve_collection_construct(q_name, udf_info, &user_type, expr));
   } else {
     ret = OB_NOT_SUPPORTED;
     LOG_USER_ERROR(OB_NOT_SUPPORTED, "Constructs other than collection constructs and user-defined record constructs");
@@ -5906,16 +5906,6 @@ int ObPLResolver::resolve_record_construct(const ObQualifiedName &q_name,
 }
 
 int ObPLResolver::resolve_collection_construct(const ObQualifiedName &q_name,
-                                               const ObUDFInfo &udf_info,
-                                               const ObUserDefinedType *user_type,
-                                               ObRawExpr *&expr)
-{
-  int ret = OB_SUCCESS;
-  UNUSEDx(q_name, udf_info, user_type, expr);
-  return ret;
-}
-
-int ObPLResolver::resolve_associative_array_construct(const ObQualifiedName &q_name,
                                                const ObUDFInfo &udf_info,
                                                const ObUserDefinedType *user_type,
                                                ObRawExpr *&expr)
@@ -6426,6 +6416,16 @@ int ObPLResolver::check_local_variable_read_only(
 }
 
 
+static int check_accessible_by_clause(bool has_clause)
+{
+  int ret = OB_SUCCESS;
+  if (has_clause) {
+    ret = OB_ERR_UNEXPECTED;
+    LOG_WARN("ACCESSIBLE BY source is unavailable in the SQL grammar");
+  }
+  return ret;
+}
+
 int ObPLResolver::check_package_accessible(
   const ObPLStmtBlock *caller, ObSchemaGetterGuard &guard, uint64_t package_id)
 {
@@ -6438,9 +6438,8 @@ int ObPLResolver::check_package_accessible(
     
     OZ (guard.get_package_info( package_id, pkg_info));
     CK (OB_NOT_NULL(pkg_info));
-    if (OB_SUCC(ret) && pkg_info->has_accessible_by_clause()) {
-      ret = OB_ERR_UNEXPECTED;
-      LOG_WARN("ACCESSIBLE BY source is unavailable in the SQL grammar");
+    if (OB_SUCC(ret)) {
+      ret = check_accessible_by_clause(pkg_info->has_accessible_by_clause());
     }
   }
   return ret;
@@ -6449,23 +6448,13 @@ int ObPLResolver::check_package_accessible(
 int ObPLResolver::check_package_accessible(
   const ObPLStmtBlock *caller, ObSchemaGetterGuard &guard, const ObPLRoutineInfo &routine_info)
 {
-  int ret = OB_SUCCESS;
-  if (routine_info.has_accessible_by_clause()) {
-    ret = OB_ERR_UNEXPECTED;
-    LOG_WARN("ACCESSIBLE BY source is unavailable in the SQL grammar");
-  }
-  return ret;
+  return check_accessible_by_clause(routine_info.has_accessible_by_clause());
 }
 
 int ObPLResolver::check_routine_accessible(
   const ObPLStmtBlock *caller, ObSchemaGetterGuard &guard, const ObRoutineInfo& routine_info)
 {
-  int ret = OB_SUCCESS;
-  if (routine_info.has_accessible_by_clause()) {
-    ret = OB_ERR_UNEXPECTED;
-    LOG_WARN("ACCESSIBLE BY source is unavailable in the SQL grammar");
-  }
-  return ret;
+  return check_accessible_by_clause(routine_info.has_accessible_by_clause());
 }
 
 

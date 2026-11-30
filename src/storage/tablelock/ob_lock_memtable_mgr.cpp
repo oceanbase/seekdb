@@ -54,10 +54,7 @@ void ObLockMemtableMgr::destroy()
     LOG_ERROR("ref cnt is NOT 0", K(ret), K(ref_cnt), KPC(this));
   }
 
-  MemMgrWLockGuard lock_guard(lock_);
-  reset_tables();
-  freezer_ = NULL;
-  is_inited_ = false;
+  reset_memtable_state();
 }
 
 int ObLockMemtableMgr::init(

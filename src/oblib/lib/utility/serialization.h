@@ -1711,7 +1711,7 @@ inline int encode(char *buf, const int64_t buf_len, int64_t &pos, int64_t val)
 }
 inline int encode(char *buf, const int64_t buf_len, int64_t &pos, uint64_t val)
 {
-  return encode_vi64(buf, buf_len, pos, static_cast<int64_t>(val));
+  return encode(buf, buf_len, pos, static_cast<int64_t>(val));
 }
 inline int encode(char *buf, const int64_t buf_len, int64_t &pos, int32_t val)
 {
@@ -1721,20 +1721,20 @@ inline int encode(char *buf, const int64_t buf_len, int64_t &pos, int32_t val)
 // size_t is a distinct unsigned long on these targets. Keep its vi64 encoding.
 inline int encode(char *buf, const int64_t buf_len, int64_t &pos, size_t val)
 {
-  return encode_vi64(buf, buf_len, pos, static_cast<int64_t>(val));
+  return encode(buf, buf_len, pos, static_cast<int64_t>(val));
 }
 #endif
 inline int encode(char *buf, const int64_t buf_len, int64_t &pos, uint32_t val)
 {
-  return encode_vi32(buf, buf_len, pos, static_cast<int32_t>(val));
+  return encode(buf, buf_len, pos, static_cast<int32_t>(val));
 }
 inline int encode(char *buf, const int64_t buf_len, int64_t &pos, int16_t val)
 {
-  return encode_vi32(buf, buf_len, pos, static_cast<int32_t>(val));
+  return encode(buf, buf_len, pos, static_cast<int32_t>(val));
 }
 inline int encode(char *buf, const int64_t buf_len, int64_t &pos, uint16_t val)
 {
-  return encode_vi32(buf, buf_len, pos, static_cast<int32_t>(val));
+  return encode(buf, buf_len, pos, static_cast<int32_t>(val));
 }
 inline int encode(char *buf, const int64_t buf_len, int64_t &pos, int8_t val)
 {
@@ -1742,11 +1742,11 @@ inline int encode(char *buf, const int64_t buf_len, int64_t &pos, int8_t val)
 }
 inline int encode(char *buf, const int64_t buf_len, int64_t &pos, uint8_t val)
 {
-  return encode_i8(buf, buf_len, pos, static_cast<int8_t>(val));
+  return encode(buf, buf_len, pos, static_cast<int8_t>(val));
 }
 inline int encode(char *buf, const int64_t buf_len, int64_t &pos, char val)
 {
-  return encode_i8(buf, buf_len, pos, static_cast<int8_t>(val));
+  return encode(buf, buf_len, pos, static_cast<int8_t>(val));
 }
 inline int encode(char *buf, const int64_t buf_len, int64_t &pos, bool val)
 {
@@ -1811,20 +1811,24 @@ int decode(const char *buf, const int64_t data_len, int64_t &pos, T &val)
   return EnumEncoder<__is_enum(T), T>::decode(buf, data_len, pos, val);
 }
 
-inline int decode(const char *buf, const int64_t data_len, int64_t &pos, int8_t &val)
+template <typename Byte>
+inline int decode_byte(const char *buf, const int64_t data_len, int64_t &pos, Byte &val)
 {
   val = 0;
-  return decode_i8(buf, data_len, pos, &val);
+  return decode_i8(buf, data_len, pos, reinterpret_cast<int8_t *>(&val));
+}
+
+inline int decode(const char *buf, const int64_t data_len, int64_t &pos, int8_t &val)
+{
+  return decode_byte(buf, data_len, pos, val);
 }
 inline int decode(const char *buf, const int64_t data_len, int64_t &pos, uint8_t &val)
 {
-  val = 0;
-  return decode_i8(buf, data_len, pos, reinterpret_cast<int8_t*>(&val));
+  return decode_byte(buf, data_len, pos, val);
 }
 inline int decode(const char *buf, const int64_t data_len, int64_t &pos, char &val)
 {
-  val = 0;
-  return decode_i8(buf, data_len, pos, reinterpret_cast<int8_t*>(&val));
+  return decode_byte(buf, data_len, pos, val);
 }
 inline int decode(const char *buf, const int64_t data_len, int64_t &pos, int16_t &val)
 {

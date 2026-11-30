@@ -1565,13 +1565,7 @@ public:
   }
   inline ObShardingInfo* get_sharding() const
   {
-    ObShardingInfo *ret_sharding = NULL;
-    if (NULL != strong_sharding_) {
-      ret_sharding = strong_sharding_;
-    } else if (!weak_sharding_.empty()) {
-      ret_sharding = weak_sharding_.at(0);
-    }
-    return ret_sharding;
+    return ObShardingInfo::select_preferred(strong_sharding_, weak_sharding_);
   }
   int get_part_column_exprs(const uint64_t table_id,
                             const uint64_t ref_table_id,
@@ -1678,6 +1672,9 @@ public:
   ObSEArray<ObPCConstParamInfo, 4, common::ModulePageAllocator, true> const_param_constraints_;
   ObSEArray<ObExprConstraint, 4, common::ModulePageAllocator, true> expr_constraints_;
 protected:
+  uint64_t hash_named_table(const common::ObString &table_name, uint64_t seed) const;
+  int compute_values_parallel_info();
+  int compute_partition_wise_parallel_info(const bool &is_push_down);
   int limit_partition_wise_parallelism(const bool is_push_down);
   int get_width_estimate_output_exprs(ObIArray<ObRawExpr *> &output_exprs);
   int append_explicit_table_columns(const uint64_t table_id, ObIArray<ObRawExpr *> &access_exprs);

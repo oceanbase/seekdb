@@ -607,10 +607,7 @@ int ObLogGroupBy::compute_op_ordering()
 
 int ObLogGroupBy::allocate_granule_pre(AllocGIContext &ctx)
 {
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(pw_allocate_granule_pre(ctx))) {
-  } else { /*do nothing*/ }
-  return ret;
+  return pw_allocate_granule_pre(ctx);
 }
 
 int ObLogGroupBy::allocate_granule_post(AllocGIContext &ctx)
@@ -758,9 +755,5 @@ int ObLogGroupBy::check_use_child_ordering(bool &used, int64_t &inherit_child_or
 
 int ObLogGroupBy::compute_op_parallel_info()
 {
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(ObLogicalOperator::compute_op_parallel_info())) {
-  } else if (OB_FAIL(limit_partition_wise_parallelism(is_push_down()))) {
-  }
-  return ret;
+  return compute_partition_wise_parallel_info(is_push_down_);
 }

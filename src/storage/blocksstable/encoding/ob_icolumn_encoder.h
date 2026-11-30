@@ -162,6 +162,11 @@ public:
       const FixDataSetter &setter);
 
 protected:
+  int store_no_row_data() const
+  {
+    return OB_UNLIKELY(!is_inited_) ? OB_NOT_INIT : OB_SUCCESS;
+  }
+
   template <typename Dict>
   int get_dictionary_row_checksum(Dict *ht, int64_t &checksum) const
   {

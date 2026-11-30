@@ -101,14 +101,19 @@ void ObPsStmtItem::set_memory_account(ObPsCache *owner, const int64_t accounted_
   ATOMIC_STORE(&accounted_size_, accounted_size);
 }
 
-void ObPsStmtItem::release_memory_account()
+static void release_stmt_memory_account(ObPsCache *&memory_owner, int64_t &tracked_size)
 {
-  const int64_t accounted_size = ATOMIC_TAS(&accounted_size_, 0);
-  ObPsCache *owner = memory_owner_;
-  memory_owner_ = NULL;
+  const int64_t accounted_size = ATOMIC_TAS(&tracked_size, 0);
+  ObPsCache *owner = memory_owner;
+  memory_owner = NULL;
   if (OB_NOT_NULL(owner)) {
     owner->release_managed_memory(accounted_size);
   }
+}
+
+void ObPsStmtItem::release_memory_account()
+{
+  release_stmt_memory_account(memory_owner_, accounted_size_);
 }
 
 
@@ -316,12 +321,7 @@ void ObPsStmtInfo::set_memory_account(ObPsCache *owner, const int64_t accounted_
 
 void ObPsStmtInfo::release_memory_account()
 {
-  const int64_t accounted_size = ATOMIC_TAS(&accounted_size_, 0);
-  ObPsCache *owner = memory_owner_;
-  memory_owner_ = NULL;
-  if (OB_NOT_NULL(owner)) {
-    owner->release_managed_memory(accounted_size);
-  }
+  release_stmt_memory_account(memory_owner_, accounted_size_);
 }
 
 bool ObPsStmtInfo::is_valid() const

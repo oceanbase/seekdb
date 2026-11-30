@@ -448,10 +448,7 @@ private:
   int init_mem_context();
   void destroy_mem_context()
   {
-    if (nullptr != mem_context_) {
-      DESTROY_CONTEXT(mem_context_);
-      mem_context_ = nullptr;
-    }
+    lib::destroy_and_reset_context(mem_context_);
   }
   int calc_equal_conds_with_batch_idx(int64_t &cmp_res);
   template<bool is_left_table_stored_row>

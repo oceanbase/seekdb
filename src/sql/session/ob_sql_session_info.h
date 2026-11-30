@@ -250,10 +250,7 @@ public:
         } else if (!pl_cursor_map_.created() &&
                    OB_FAIL(pl_cursor_map_.create(common::hash::cal_next_prime(32),
                                                  ObModIds::OB_HASH_BUCKET, ObModIds::OB_HASH_NODE))) {
-          if (NULL != mem_context_) {
-            DESTROY_CONTEXT(mem_context_);
-            mem_context_ = NULL;
-          }
+          lib::destroy_and_reset_context(mem_context_);
           SQL_ENG_LOG(WARN, "create cursor map failed", K(ret));
         } else if (!pl_non_session_cursor_map_.created() &&
                    OB_FAIL(pl_non_session_cursor_map_.create(common::hash::cal_next_prime(32),
@@ -261,10 +258,7 @@ public:
           if (pl_cursor_map_.created()) {
             pl_cursor_map_.destroy();
           }
-          if (NULL != mem_context_) {
-            DESTROY_CONTEXT(mem_context_);
-            mem_context_ = NULL;
-          }
+          lib::destroy_and_reset_context(mem_context_);
           SQL_ENG_LOG(WARN, "create pl_non_session_cursor_map_ failed", K(ret));
         } else { /*do nothing*/ }
         return ret;
@@ -311,10 +305,7 @@ public:
         pl_cursor_map_.reuse();
         pl_non_session_cursor_map_.reuse();
         next_cursor_id_ = 1LL << 31;
-        if (NULL != mem_context_) {
-          DESTROY_CONTEXT(mem_context_);
-          mem_context_ = NULL;
-        }
+        lib::destroy_and_reset_context(mem_context_);
       }
       inline int64_t gen_cursor_id() { return __sync_add_and_fetch(&next_cursor_id_, 1); }
     public:

@@ -163,7 +163,7 @@ int ObLogInsert::get_op_exprs(ObIArray<ObRawExpr*> &all_exprs)
 int ObLogInsert::is_my_fixed_expr(const ObRawExpr *expr, bool &is_fixed)
 {
   int ret = OB_SUCCESS;
-  if (OB_FAIL(is_dml_fixed_expr(expr, get_index_dml_infos(), is_fixed))) {
+  if (OB_FAIL(ObLogDelUpd::is_my_fixed_expr(expr, is_fixed))) {
   } else if (is_fixed) {
     // do nothing
   } else if (OB_FAIL(is_dml_fixed_expr(expr, get_replace_index_dml_infos(), is_fixed))) {

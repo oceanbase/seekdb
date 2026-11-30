@@ -153,12 +153,7 @@ public:
   int64_t to_string(char *buffer, int64_t length) const;
   inline int64_t get_data_size() const
   {
-    int64_t data_size = capacity_ * sizeof(T);
-    if (capacity_ > LOCAL_ARRAY_SIZE) {
-      int64_t plus = data_size % block_size_;
-      data_size += (0 == plus) ? 0 : (block_size_ - plus);
-    }
-    return data_size;
+    return array::block_aligned_data_size<T>(capacity_, LOCAL_ARRAY_SIZE, block_size_);
   }
   inline bool error() const {return error_ != OB_SUCCESS;};
   inline int64_t get_capacity() const

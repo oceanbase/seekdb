@@ -6691,12 +6691,16 @@ int FunctionTablePath::assign(const FunctionTablePath &other, common::ObIAllocat
   return ret;
 }
 
-int FunctionTablePath::estimate_cost()
+int Path::set_unit_cost()
 {
-  int ret = OB_SUCCESS;
   op_cost_ = 1.0;
   cost_ = 1.0;
-  return  ret;
+  return OB_SUCCESS;
+}
+
+int FunctionTablePath::estimate_cost()
+{
+  return set_unit_cost();
 }
 
 int JsonTablePath::assign(const JsonTablePath &other, common::ObIAllocator *allocator)
@@ -6713,10 +6717,7 @@ int JsonTablePath::assign(const JsonTablePath &other, common::ObIAllocator *allo
 
 int JsonTablePath::estimate_cost()
 {
-  int ret = OB_SUCCESS;
-  op_cost_ = 1.0;
-  cost_ = 1.0;
-  return  ret;
+  return set_unit_cost();
 }
 
 int TempTablePath::assign(const TempTablePath &other, common::ObIAllocator *allocator)
@@ -6826,10 +6827,7 @@ int CteTablePath::assign(const CteTablePath &other, common::ObIAllocator *alloca
 
 int CteTablePath::estimate_cost()
 {
-  int ret = OB_SUCCESS;
-  op_cost_ = 1.0;
-  cost_ = 1.0;
-  return ret;
+  return set_unit_cost();
 }
 
 int JoinPath::assign(const JoinPath &other, common::ObIAllocator *allocator)

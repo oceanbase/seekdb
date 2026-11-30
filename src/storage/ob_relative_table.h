@@ -94,6 +94,9 @@ public:
   DECLARE_TO_STRING;
 
 private:
+  template <typename Column>
+  int get_rowkey_columns(common::ObIArray<Column> &columns) const;
+
   // must follow index column order
 
 private:

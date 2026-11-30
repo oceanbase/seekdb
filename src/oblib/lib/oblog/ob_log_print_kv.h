@@ -357,16 +357,6 @@ inline int logdata_print_obj(char *buf, const int64_t buf_len, int64_t &pos, con
 {
   return logdata_printf(buf, buf_len, pos, "%s", obj ? LOG_N_TRUE : LOG_N_FLASE);
 }
-inline int logdata_print_obj(char *buf, const int64_t buf_len, int64_t &pos, char *obj)
-{
-  int ret = OB_SUCCESS;
-  if (NULL == obj) {
-    ret = logdata_printf(buf, buf_len, pos, "NULL");
-  } else {
-    ret = logdata_printf(buf, buf_len, pos, "\"%s\"", obj);
-  }
-  return ret;
-}
 inline int logdata_print_obj(char *buf, const int64_t buf_len, int64_t &pos, const char *obj)
 {
   int ret = OB_SUCCESS;
@@ -376,6 +366,10 @@ inline int logdata_print_obj(char *buf, const int64_t buf_len, int64_t &pos, con
     ret = logdata_printf(buf, buf_len, pos, "\"%s\"", obj);
   }
   return ret;
+}
+inline int logdata_print_obj(char *buf, const int64_t buf_len, int64_t &pos, char *obj)
+{
+  return logdata_print_obj(buf, buf_len, pos, static_cast<const char *>(obj));
 }
 inline int logdata_print_info(char *buf, const int64_t buf_len, int64_t &pos, const char *info)
 {
@@ -547,7 +541,7 @@ inline int logdata_print_key_obj(char *buf, const int64_t buf_len, int64_t &pos,
   return logdata_printf(buf, buf_len, pos, WITH_COMMA("%s=%s"), key, obj ? LOG_N_TRUE : LOG_N_FLASE);
 }
 inline int logdata_print_key_obj(char *buf, const int64_t buf_len, int64_t &pos, const char *key,
-                                 const bool with_comma, char *obj)
+                                 const bool with_comma, const char *obj)
 {
   int ret = OB_SUCCESS;
   if (NULL == obj) {
@@ -558,15 +552,9 @@ inline int logdata_print_key_obj(char *buf, const int64_t buf_len, int64_t &pos,
   return ret;
 }
 inline int logdata_print_key_obj(char *buf, const int64_t buf_len, int64_t &pos, const char *key,
-                                 const bool with_comma, const char *obj)
+                                 const bool with_comma, char *obj)
 {
-  int ret = OB_SUCCESS;
-  if (NULL == obj) {
-    ret = logdata_printf(buf, buf_len, pos, WITH_COMMA("%s=NULL"), key);
-  } else {
-    ret = logdata_printf(buf, buf_len, pos, WITH_COMMA("%s=\"%s\""), key, obj);
-  }
-  return ret;
+  return logdata_print_key_obj(buf, buf_len, pos, key, with_comma, static_cast<const char *>(obj));
 }
 
 template <class T>

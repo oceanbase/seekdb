@@ -114,6 +114,18 @@ private:
   DISALLOW_COPY_AND_ASSIGN(ObDMLStmtPrinter);
 
 protected:
+  void init_expr_printer();
+
+  template <typename Print>
+  int print_with_expr_printer(Print print)
+  {
+    if (OB_ISNULL(stmt_)) {
+      return OB_ERR_UNEXPECTED;
+    }
+    init_expr_printer();
+    return print();
+  }
+
   // data members
   char *buf_;
   int64_t buf_len_;

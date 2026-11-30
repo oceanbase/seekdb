@@ -416,13 +416,7 @@ class Path
     inline ObIArray<ObShardingInfo*> &get_weak_sharding() { return weak_sharding_; }
     inline ObShardingInfo* get_sharding() const
     {
-      ObShardingInfo *ret_sharding = NULL;
-      if (NULL != strong_sharding_) {
-        ret_sharding = strong_sharding_;
-      } else if (!weak_sharding_.empty()) {
-        ret_sharding = weak_sharding_.at(0);
-      }
-      return ret_sharding;
+      return ObShardingInfo::select_preferred(strong_sharding_, weak_sharding_);
     }
     inline ObShardingInfo* try_get_sharding_with_access_targets() const
     {
@@ -457,6 +451,7 @@ class Path
     {
       return is_local() || is_match_all();
     }
+    int set_unit_cost();
     virtual int estimate_cost()=0;
     virtual int re_estimate_cost(EstimateCostInfo &info, double &card, double &cost);
     double get_path_output_rows() const;

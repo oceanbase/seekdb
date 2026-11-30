@@ -40,6 +40,15 @@ typedef ObRawExprSets EqualSets;
 class ObShardingInfo
 {
 public:
+  static ObShardingInfo *select_preferred(
+      ObShardingInfo *strong, const common::ObIArray<ObShardingInfo *> &weak)
+  {
+    if (nullptr != strong) {
+      return strong;
+    }
+    return weak.empty() ? nullptr : weak.at(0);
+  }
+
   ObShardingInfo()
     : part_level_(share::schema::PARTITION_LEVEL_MAX),
       part_func_type_(share::schema::PARTITION_FUNC_TYPE_MAX),

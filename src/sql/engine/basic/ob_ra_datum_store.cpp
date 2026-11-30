@@ -987,14 +987,7 @@ int ObRADatumStore::Reader::get_row(const int64_t row_id, const StoredRow *&sr)
 
 int ObRADatumStore::get_timeout(int64_t &timeout_ms)
 {
-  int ret = OB_SUCCESS;
-  const int64_t timeout_us = THIS_WORKER.get_timeout_remain();
-  if (OB_UNLIKELY(timeout_us / 1000 <= 0)) {
-    ret = OB_TIMEOUT;
-  } else {
-    timeout_ms = timeout_us / 1000;
-  }
-  return ret;
+  return ObChunkStoreUtil::get_timeout(timeout_ms);
 }
 
 int ObRADatumStore::write_file(BlockIndex &bi, void *buf, int64_t size)
@@ -1142,14 +1135,7 @@ int ObRADatumStore::dump_block_if_need(const int64_t extra_size)
 
 bool ObRADatumStore::need_dump(const int64_t extra_size)
 {
-  bool need_to_dump = false;
-  if (!config::enable_sql_operator_dump()) { // no dump
-  } else if (mem_limit_ > 0) {
-    if (mem_hold_ + extra_size > mem_limit_) {
-      need_to_dump = true;
-    }
-  }
-  return need_to_dump;
+  return ObChunkStoreUtil::need_dump(mem_limit_, mem_hold_, extra_size);
 }
 
 int ObRADatumStore::finish_add_row()

@@ -803,6 +803,14 @@ public:
   Flow *flow_;
 };
 
+inline void destroy_and_reset_context(MemoryContext &context)
+{
+  if (nullptr != context) {
+    DESTROY_CONTEXT(context);
+    context = nullptr;
+  }
+}
+
 } // end of namespace lib
 } // end of namespace oceanbase
 

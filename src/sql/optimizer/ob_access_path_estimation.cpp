@@ -673,7 +673,7 @@ int ObAccessPathEstimation::process_storage_estimation(ObOptimizerContext &ctx,
   for (int64_t i = 0; OB_SUCC(ret) && !need_fallback && i < tasks.count(); ++i) {
     if (OB_ISNULL(tasks.at(i))) {
       ret = OB_ERR_UNEXPECTED;
-    } else if (OB_FAIL(do_storage_estimation(*tasks.at(i)))) {
+    } else if (OB_FAIL(tasks.at(i)->estimate_storage_row_count())) {
       if (is_retry_ret(ret)) {
         //retry code throw error, and retry
       } else {
@@ -1035,14 +1035,9 @@ int ObAccessPathEstimation::get_result_helper(ObIArray<EstResultHelper> &result_
   return ret;
 }
 
-int ObAccessPathEstimation::do_storage_estimation(ObBatchEstTasks &tasks)
+int ObBatchEstTasks::estimate_storage_row_count()
 {
-  int ret = OB_SUCCESS;
-  const obcall::ObEstPartArg &arg = tasks.arg_;
-  obcall::ObEstPartRes &result = tasks.res_;
-  if (OB_FAIL(ObStorageEstimator::estimate_row_count(arg, result))) {
-  }
-  return ret;
+  return ObStorageEstimator::estimate_row_count(arg_, res_);
 }
 
 int ObAccessPathEstimation::estimate_prefix_range_rowcount(
@@ -1539,7 +1534,7 @@ int ObAccessPathEstimation::storage_estimate_full_table_rowcount(ObOptimizerCont
       } else if (OB_ISNULL(path_arg.batch_.range_ = range)) {
         ret = OB_ERR_UNEXPECTED;
       } else if (OB_FAIL(arg.index_params_.push_back(path_arg))) {
-      } else if (OB_FAIL(do_storage_estimation(task))) {
+      } else if (OB_FAIL(task.estimate_storage_row_count())) {
         if (is_retry_ret(ret)) {
           //retry code throw error, and retry
         } else {
@@ -1643,7 +1638,7 @@ int ObAccessPathEstimation::storage_estimate_range_rowcount(ObOptimizerContext &
     ObBatchEstTasks *task = NULL;
     if (OB_ISNULL(task = tasks.at(i))) {
       ret = OB_ERR_UNEXPECTED;
-    } else if (OB_FAIL(do_storage_estimation(*tasks.at(i)))) {
+    } else if (OB_FAIL(tasks.at(i)->estimate_storage_row_count())) {
       if (is_retry_ret(ret)) {
         //retry code throw error, and retry
       } else {

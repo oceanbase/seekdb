@@ -77,8 +77,7 @@ int ObMergeSetOp::inner_close()
 int ObMergeSetOp::inner_rescan()
 {
   int ret = OB_SUCCESS;
-  last_row_.reset();
-  alloc_.reset();
+  last_row_.reset_with_arena(alloc_);
   need_skip_init_row_ = false;
   last_row_idx_ = -1;
   if (OB_FAIL(ObOperator::inner_rescan())) {
@@ -88,8 +87,7 @@ int ObMergeSetOp::inner_rescan()
 
 void ObMergeSetOp::destroy()
 {
-  last_row_.reset();
-  alloc_.reset();
+  last_row_.reset_with_arena(alloc_);
   ObOperator::destroy();
 }
 

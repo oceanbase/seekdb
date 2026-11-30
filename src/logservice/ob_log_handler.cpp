@@ -180,24 +180,12 @@ int ObLogHandler::append_imported_groups(const wal::ImportedGroups &groups)
 
 int ObLogHandler::seek(const LSN &lsn, EntryIterator &iter)
 {
-  int ret = OB_SUCCESS;
-  if (IS_NOT_INIT) {
-    ret = OB_NOT_INIT;
-  } else if (OB_FAIL(seek_log_iterator_dispatch_(lsn, iter))) {
-  } else {
-  }
-  return ret;
+  return seek_log_iterator_dispatch_(lsn, iter);
 }
 
 int ObLogHandler::seek(const LSN &lsn, GroupIterator &iter)
 {
-  int ret = OB_SUCCESS;
-  if (IS_NOT_INIT) {
-    ret = OB_NOT_INIT;
-  } else if (OB_FAIL(seek_log_iterator_dispatch_(lsn, iter))) {
-  } else {
-  }
-  return ret;
+  return seek_log_iterator_dispatch_(lsn, iter);
 }
 
 int ObLogHandler::locate_by_scn_coarsely(const SCN &scn, LSN &result_lsn)

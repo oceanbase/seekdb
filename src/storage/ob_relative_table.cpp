@@ -128,24 +128,23 @@ int ObRelativeTable::get_rowkey_col_id_by_idx(const int64_t idx, uint64_t &col_i
   return ret;
 }
 
+template <typename Column>
+int ObRelativeTable::get_rowkey_columns(ObIArray<Column> &columns) const
+{
+  if (!is_valid()) {
+    return OB_ERR_UNEXPECTED;
+  }
+  return schema_param_->get_rowkey_column_ids(columns);
+}
+
 int ObRelativeTable::get_rowkey_column_ids(ObIArray<ObColDesc> &column_ids) const
 {
-  int ret = OB_SUCCESS;
-  if (!is_valid()) {
-      ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(schema_param_->get_rowkey_column_ids(column_ids))) {
-  }
-  return ret;
+  return get_rowkey_columns(column_ids);
 }
 
 int ObRelativeTable::get_rowkey_column_ids(ObIArray<uint64_t> &column_ids) const
 {
-  int ret = OB_SUCCESS;
-  if (!is_valid()) {
-      ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(schema_param_->get_rowkey_column_ids(column_ids))) {
-  }
-  return ret;
+  return get_rowkey_columns(column_ids);
 }
 
 int ObRelativeTable::is_rowkey_column_id(const uint64_t column_id, bool &is_rowkey) const

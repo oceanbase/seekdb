@@ -45,12 +45,7 @@ int ObSelectStmtPrinter::do_print()
         && column_list_->count() != select_stmt->get_select_item_size())) {
       ret = OB_ERR_UNEXPECTED;
     } else {
-      expr_printer_.init(buf_, 
-                        buf_len_, 
-                        pos_, 
-                        schema_guard_, 
-                        print_params_,
-                        param_store_);
+      init_expr_printer();
       if (OB_FAIL(SMART_CALL(print()))) {
       }
     }

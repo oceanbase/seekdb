@@ -61,13 +61,7 @@ bool ObTableLockOpLinkNode::is_complete_outtrans_unlock() const
 
 int ObTableLockOpLinkNode::init(const ObTableLockOp &op_info)
 {
-  int ret = OB_SUCCESS;
-  if (OB_UNLIKELY(!op_info.is_valid())) {
-    ret = OB_INVALID_ARGUMENT;
-  } else {
-    lock_op_ = op_info;
-  }
-  return ret;
+  return lock_op_.assign_if_valid(op_info);
 }
 
 

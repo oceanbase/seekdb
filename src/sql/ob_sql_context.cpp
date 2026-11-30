@@ -272,10 +272,7 @@ int ObSqlSchemaGuard::get_table_schema(
                                       const share::schema::ObTableSchema *&table_schema,
                                       bool is_link /* = false*/)
 {
-  int ret = OB_SUCCESS;
-  OV (OB_NOT_NULL(schema_guard_));
-  OZ (schema_guard_->get_table_schema( table_id, table_schema), table_id, is_link);
-  return ret;
+  return static_cast<const ObSqlSchemaGuard &>(*this).get_table_schema(table_id, table_schema, is_link);
 }
 
 int ObSqlSchemaGuard::get_database_schema(

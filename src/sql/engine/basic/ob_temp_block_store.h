@@ -201,15 +201,7 @@ public:
   //     // row1 and row2's memory are still available here, until the get_row() is called
   //     // after iteration age increased.
   //   }
-  class IterationAge
-  {
-  public:
-    IterationAge() : age_(0) {}
-    int64_t get(void) const { return age_; }
-    void inc(void) { age_ += 1; }
-  private:
-    int64_t age_;
-  };
+  using IterationAge = ObChunkStoreUtil::IterationAge;
 
   class BlockReader;
   struct TryFreeMemBlk
@@ -278,10 +270,7 @@ public:
     void reuse();
     void begin_new_batch()
     {
-      if (NULL == age_) {
-        age_ = &inner_age_;
-      }
-      inner_age_.inc();
+      ObChunkStoreUtil::begin_new_batch(age_, inner_age_);
     }
     TO_STRING_KV(KP_(store), K_(buf), K_(idx_buf), KP_(idx_blk), K_(ib_pos), K_(file_size),
                  KP_(age), KP_(try_free_list), KP_(blk_holder_ptr), K_(cur_file_offset),

@@ -453,9 +453,7 @@ void ObDasAggregatedTask::reset()
 
 void ObDasAggregatedTask::reuse()
 {
-  tasks_.reset();
-  failed_tasks_.reset();
-  success_tasks_.reset();
+  reset();
 }
 
 int ObDasAggregatedTask::push_back_task(ObIDASTaskOp *das_task)

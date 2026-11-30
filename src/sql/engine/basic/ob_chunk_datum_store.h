@@ -308,6 +308,12 @@ public:
       return ret;
     }
 
+    void reset_with_arena(common::ObArenaAllocator &arena)
+    {
+      reset();
+      arena.reset();
+    }
+
     void reset()
     {
       store_row_ = nullptr;
@@ -716,15 +722,7 @@ public:
   //     // row1 and row2's memory are still available here, until the get_next_row() is called
   //     // after iteration age increased.
   //   }
-  class IterationAge
-  {
-  public:
-    IterationAge() : age_(0) {}
-    int64_t get(void) const { return age_; }
-    void inc(void) { age_ += 1; }
-  private:
-    int64_t age_;
-  };
+  using IterationAge = ObChunkStoreUtil::IterationAge;
   struct IteratedBlockHolder
   {
     IteratedBlockHolder() : block_list_() {}
@@ -804,10 +802,7 @@ public:
     void reset_cursor(const int64_t file_size);
     void begin_new_batch()
     {
-      if (NULL == age_) {
-        age_ = &inner_age_;
-      }
-      inner_age_.inc();
+      ObChunkStoreUtil::begin_new_batch(age_, inner_age_);
     }
     inline bool read_file_iter_end() { return iter_end_flag_ & DISK_ITER_END; }
     inline void set_read_file_iter_end() { iter_end_flag_ |= DISK_ITER_END; }
