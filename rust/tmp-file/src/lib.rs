@@ -355,6 +355,7 @@ impl Engine {
             return Err(Error::Invalid);
         }
         fs::create_dir_all(root)?;
+        let root = fs::canonicalize(root)?;
         let lock = OpenOptions::new()
             .read(true)
             .write(true)
