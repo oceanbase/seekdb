@@ -64,6 +64,12 @@ public:
                                         common::ObIAllocator &alloc,
                                         sql::ObSQLSessionInfo &session_info);
 private:
+  struct CtePrivileges
+  {
+    common::ObSEArray<ObSelectStmt *, 4> visited_stmts_;
+    common::ObSEArray<share::schema::ObNeedPriv, 4> need_privs_;
+  };
+
   int check_privilege(ObCreateTableStmt *stmt,
                       ObSelectStmt *select_stmt);
   int resolve_column_list(rust::Slice<const peg::Node> view_columns,
@@ -98,13 +104,14 @@ private:
                                obcall::ObCreateTableArg &create_arg);
   int get_sel_priv_tables_in_subquery(const ObSelectStmt *child_stmt,
                                       hash::ObHashMap<int64_t, const TableItem *> &select_tables,
-                                      ObIArray<ObSelectStmt *> &visited_ctes);
+                                      CtePrivileges &cte_privs);
   int get_sel_priv_tables_in_children(const ObSelectStmt &stmt,
                                       hash::ObHashMap<int64_t, const TableItem *> &select_tables,
-                                      ObIArray<ObSelectStmt *> &visited_ctes);
+                                      CtePrivileges &cte_privs);
   int get_need_priv_tables(ObSelectStmt &select_stmt,
                            hash::ObHashMap<int64_t, const TableItem *> &select_tables,
-                           hash::ObHashMap<int64_t, const TableItem *> &any_tables);
+                           hash::ObHashMap<int64_t, const TableItem *> &any_tables,
+                           CtePrivileges &cte_privs);
 private:
   DISALLOW_COPY_AND_ASSIGN(ObCreateViewResolver);
 };

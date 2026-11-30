@@ -2,6 +2,7 @@ CREATE TABLE cte_sequence_start (n INT PRIMARY KEY);
 INSERT INTO cte_sequence_start VALUES (1);
 CREATE USER cte_sequence_reader IDENTIFIED BY 'Reader_cte_123';
 GRANT SELECT (n) ON test.cte_sequence_start TO cte_sequence_reader;
+GRANT CREATE VIEW ON test.* TO cte_sequence_reader;
 WITH RECURSIVE seq(n) AS (
 SELECT n FROM cte_sequence_start
 UNION ALL
@@ -13,7 +14,6 @@ ORDER BY a.n;
 n	next_n
 1	2
 2	3
-DROP USER cte_sequence_reader;
 CREATE VIEW cte_sequence_view AS
 WITH seq AS (SELECT n FROM cte_sequence_start)
 SELECT n FROM seq;
@@ -21,4 +21,5 @@ SELECT n FROM cte_sequence_view ORDER BY n;
 n
 1
 DROP VIEW cte_sequence_view;
+DROP USER cte_sequence_reader;
 DROP TABLE cte_sequence_start;

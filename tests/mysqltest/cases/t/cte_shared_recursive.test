@@ -2,6 +2,7 @@ CREATE TABLE cte_sequence_start (n INT PRIMARY KEY);
 INSERT INTO cte_sequence_start VALUES (1);
 CREATE USER cte_sequence_reader IDENTIFIED BY 'Reader_cte_123';
 GRANT SELECT (n) ON test.cte_sequence_start TO cte_sequence_reader;
+GRANT CREATE VIEW ON test.* TO cte_sequence_reader;
 connect (cte_reader,$OBMYSQL_MS0,cte_sequence_reader,Reader_cte_123,test,$OBMYSQL_PORT);
 connection cte_reader;
 
@@ -14,14 +15,14 @@ SELECT a.n, b.n AS next_n
 FROM seq a JOIN seq b ON b.n = a.n + 1
 ORDER BY a.n;
 
-connection default;
-disconnect cte_reader;
-DROP USER cte_sequence_reader;
-
 CREATE VIEW cte_sequence_view AS
 WITH seq AS (SELECT n FROM cte_sequence_start)
 SELECT n FROM seq;
+
+connection default;
+disconnect cte_reader;
 SELECT n FROM cte_sequence_view ORDER BY n;
 DROP VIEW cte_sequence_view;
 
+DROP USER cte_sequence_reader;
 DROP TABLE cte_sequence_start;
