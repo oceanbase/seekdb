@@ -18,6 +18,7 @@
 
 #include "sql/resolver/ddl/ob_create_view_resolver.h"
 #include <inttypes.h>
+#include "sql/privilege_check/ob_privilege_check.h"
 #include "sql/syntax.h"
 #include "sql/printer/ob_select_stmt_printer.h"
 
@@ -338,7 +339,8 @@ int ObCreateViewResolver::check_view_columns(ObSelectStmt &select_stmt,
 
 // get all tables/view in subquery.
 int ObCreateViewResolver::get_sel_priv_tables_in_subquery(const ObSelectStmt *select_stmt,
-                                         hash::ObHashMap<int64_t, const TableItem *> &select_tables)
+                                         hash::ObHashMap<int64_t, const TableItem *> &select_tables,
+                                         ObIArray<ObSelectStmt *> &visited_ctes)
 {
   int ret = OB_SUCCESS;
   ObString info_schema(OB_INFORMATION_SCHEMA_NAME);
@@ -365,18 +367,26 @@ int ObCreateViewResolver::get_sel_priv_tables_in_subquery(const ObSelectStmt *se
         }
       }
     }
-    if (OB_SUCC(ret)) {
-      // subquery + generated table in child_stmts
-      ObSEArray<ObSelectStmt *, 4> child_stmts;
-      if (OB_FAIL(select_stmt->get_child_stmts(child_stmts))) {
-      } else {
-        for (int64_t i = 0; OB_SUCC(ret) && i < child_stmts.count(); i++) {
-          if (OB_ISNULL(child_stmts.at(i))) {
-            ret = OB_ERR_UNEXPECTED;
-          } else if (OB_FAIL(SMART_CALL(get_sel_priv_tables_in_subquery(child_stmts.at(i), select_tables)))) {
-          }
-        }
-      }
+    if (OB_SUCC(ret)
+        && OB_FAIL(get_sel_priv_tables_in_children(*select_stmt, select_tables, visited_ctes))) {
+    }
+  }
+  return ret;
+}
+
+int ObCreateViewResolver::get_sel_priv_tables_in_children(const ObSelectStmt &stmt,
+                                         hash::ObHashMap<int64_t, const TableItem *> &select_tables,
+                                         ObIArray<ObSelectStmt *> &visited_ctes)
+{
+  int ret = OB_SUCCESS;
+  ObSEArray<ObSelectStmt *, 4> child_stmts;
+  if (OB_FAIL(ObPrivilegeCheck::get_privilege_child_stmts(stmt, visited_ctes, child_stmts))) {
+  }
+  for (int64_t i = 0; OB_SUCC(ret) && i < child_stmts.count(); ++i) {
+    if (OB_ISNULL(child_stmts.at(i))) {
+      ret = OB_ERR_UNEXPECTED;
+    } else if (OB_FAIL(SMART_CALL(get_sel_priv_tables_in_subquery(child_stmts.at(i),
+                                                                select_tables, visited_ctes)))) {
     }
   }
   return ret;
@@ -424,16 +434,8 @@ int ObCreateViewResolver::get_need_priv_tables(ObSelectStmt &root_stmt,
     }
   }
   if (OB_SUCC(ret)) {
-    // subquery + generated table in child_stmts
-    ObSEArray<ObSelectStmt *, 4> child_stmts;
-    if (OB_FAIL(root_stmt.get_child_stmts(child_stmts))) {
-    } else {
-      for (int64_t i = 0; OB_SUCC(ret) && i < child_stmts.count(); i++) {
-        if (OB_ISNULL(child_stmts.at(i))) {
-          ret = OB_ERR_UNEXPECTED;
-        } else if (OB_FAIL(SMART_CALL(get_sel_priv_tables_in_subquery(child_stmts.at(i), select_tables)))) {
-        }
-      }
+    ObSEArray<ObSelectStmt *, 4> visited_ctes;
+    if (OB_FAIL(get_sel_priv_tables_in_children(root_stmt, select_tables, visited_ctes))) {
     }
   }
   // 4. get tables at from_scope tables/views, need any privileges

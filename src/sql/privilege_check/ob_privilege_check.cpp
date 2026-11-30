@@ -1733,6 +1733,28 @@ int ObPrivilegeCheck::check_maintenance_priv(const ObSqlCtx &ctx,
   return ret;
 }
 
+int ObPrivilegeCheck::get_privilege_child_stmts(const ObDMLStmt &stmt,
+                                                ObIArray<ObSelectStmt *> &visited_ctes,
+                                                ObIArray<ObSelectStmt *> &child_stmts)
+{
+  int ret = OB_SUCCESS;
+  if (OB_FAIL(stmt.get_child_stmts(child_stmts))) {
+  }
+  // References to the same CTE share one definition.
+  for (int64_t i = 0; OB_SUCC(ret) && i < stmt.get_table_size(); ++i) {
+    const TableItem *table_item = stmt.get_table_item(i);
+    if (OB_ISNULL(table_item)) {
+      ret = OB_ERR_UNEXPECTED;
+    } else if (table_item->is_temp_table() && OB_NOT_NULL(table_item->ref_query_)
+               && !has_exist_in_array(visited_ctes, table_item->ref_query_)) {
+      if (OB_FAIL(visited_ctes.push_back(table_item->ref_query_))) {
+      } else if (OB_FAIL(child_stmts.push_back(table_item->ref_query_))) {
+      }
+    }
+  }
+  return ret;
+}
+
 int ObPrivilegeCheck::get_stmt_need_privs(const ObSessionPrivInfo &session_priv,
                                           const ObStmt *basic_stmt,
                                           ObIArray<ObNeedPriv> &need_privs)
@@ -1757,19 +1779,7 @@ int ObPrivilegeCheck::get_stmt_need_privs(const ObSessionPrivInfo &session_priv,
     //do not check sub-stmt of show_stmt
   } else if ((dml_stmt = dynamic_cast<const ObDMLStmt*>(basic_stmt))) {
     ObArray<ObSelectStmt*> child_stmts;
-    if (OB_FAIL(dml_stmt->get_child_stmts(child_stmts))) {
-    }
-    // References to the same CTE share one definition.
-    for (int64_t i = 0; OB_SUCC(ret) && i < dml_stmt->get_table_size(); ++i) {
-      const TableItem *table_item = dml_stmt->get_table_item(i);
-      if (OB_ISNULL(table_item)) {
-        ret = OB_ERR_UNEXPECTED;
-      } else if (table_item->is_temp_table() && OB_NOT_NULL(table_item->ref_query_)
-                 && !has_exist_in_array(visited_ctes, table_item->ref_query_)) {
-        if (OB_FAIL(visited_ctes.push_back(table_item->ref_query_))) {
-        } else if (OB_FAIL(child_stmts.push_back(table_item->ref_query_))) {
-        }
-      }
+    if (OB_FAIL(get_privilege_child_stmts(*dml_stmt, visited_ctes, child_stmts))) {
     }
     for (int64_t i = 0; OB_SUCC(ret) && i < child_stmts.count(); ++i) {
       const ObSelectStmt *sub_stmt = child_stmts.at(i);

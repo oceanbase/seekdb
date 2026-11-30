@@ -97,7 +97,11 @@ private:
   int collect_dependency_infos(ObQueryCtx *query_ctx,
                                obcall::ObCreateTableArg &create_arg);
   int get_sel_priv_tables_in_subquery(const ObSelectStmt *child_stmt,
-                                      hash::ObHashMap<int64_t, const TableItem *> &select_tables);
+                                      hash::ObHashMap<int64_t, const TableItem *> &select_tables,
+                                      ObIArray<ObSelectStmt *> &visited_ctes);
+  int get_sel_priv_tables_in_children(const ObSelectStmt &stmt,
+                                      hash::ObHashMap<int64_t, const TableItem *> &select_tables,
+                                      ObIArray<ObSelectStmt *> &visited_ctes);
   int get_need_priv_tables(ObSelectStmt &select_stmt,
                            hash::ObHashMap<int64_t, const TableItem *> &select_tables,
                            hash::ObHashMap<int64_t, const TableItem *> &any_tables);
