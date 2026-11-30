@@ -1,16 +1,16 @@
 {
   "name": "curl",
-  "version": "8.12.1 (el8, macos); 8.18.0 (windows)",
-  "source": "https://github.com/curl/curl/tree/curl-8_12_1",
-  "packaged_as": "Static native library on Linux and macOS; shared libcurl.dll on Windows x86_64 (vcpkg port 8.18.0#1, development-kit package devdeps-curl-20260506)",
-  "license": "curl; ISC (inet_ntop.c and inet_pton.c fallbacks in the Windows build)",
-  "modified": "No seekdb patch; the Windows vcpkg port applies a build-system patch (dependencies.patch)",
+  "version": "8.18.0 (linux x86_64/aarch64, macos arm64, ios arm64 device/simulator, android arm64, windows x86_64)",
+  "source": "https://github.com/curl/curl/tree/2eebc58c4b8d68c98c8344381a9f6df4cca838fd",
+  "packaged_as": "Static libcurl.a from the locked SDK on Linux, macOS, iOS and Android, linked with OpenSSL 3.5.9; static libcurl.lib on Windows x86_64, using Schannel and separate static zlib; no libcurl entry in the WASM lock",
+  "license": "curl; ISC (inet_ntop.c and inet_pton.c fallbacks)",
+  "modified": "No source patches; seekdb-deps manifest patches is empty",
   "license_files": [
     "curl-COPYING.txt",
     "curl-inet_ntop-ISC-notice.txt"
   ],
-  "redistribution": "Retain the curl copyright and permission notice; review any bundled documentation and third-party notices for the exact build.",
-  "evidence": "deps/init/oceanbase.el8.x86_64.deps; deps/init/oceanbase.windows.x86_64.deps; share/curl/vcpkg.spdx.json curl:x64-windows@8.18.0#1; bazel/third_party/targets.bzl; licenses/curl/curl-COPYING.txt and curl-inet_ntop-ISC-notice.txt",
+  "redistribution": "Retain the curl copyright and permission notice and the ISC fallback notices; review any bundled documentation and third-party notices for the exact build.",
+  "evidence": "deps.lock.json platforms.*.libcurl (8.18.0); locked SDK manifest.json version/upstream.revision/license/patches/build_environment from seekdb-deps bdaceaa89a178de7fe63f38ea687615293f0f3e2; bazel/third_party/repositories.bzl locked_libraries precedence; bazel/third_party/targets.bzl SDK_IMPORTS curl and _windows_libraries _curl_archive; upstream curl-8_18_0 revision 2eebc58c4b8d68c98c8344381a9f6df4cca838fd COPYING and lib/curlx/inet_ntop.c / inet_pton.c",
   "shipped_in": [
     "engine"
   ]
