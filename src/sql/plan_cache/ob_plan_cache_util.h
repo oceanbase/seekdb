@@ -27,7 +27,8 @@
 #include "common/object/ob_object.h"
 #include "sql/ob_sql_define.h"
 #include "sql/ob_sql_utils.h"
-#include "sql/parser/parse_node.h"
+#include "sql/syntax.h"
+#include "sql/plan_cache/literal_token.h"
 #include "sql/plan_cache/ob_pre_calc_expr_handler.h"
 #include "sql/das/ob_das_define.h"
 #include "lib/utility/serialization.h"
@@ -246,13 +247,12 @@ enum ParamProperty
 
 struct ObPCParam
 {
-  ParseNode *node_;
-  ParamProperty flag_;
+  const LiteralToken *literal_ = nullptr;
+  int64_t source_offset_ = 0;
+  int64_t sql_position_ = 0;
+  ParamProperty flag_ = INVALID_PARAM;
 
-  ObPCParam() : node_(NULL), flag_(INVALID_PARAM)
-  {
-  }
-  TO_STRING_KV(KP_(node), K_(flag));
+  TO_STRING_KV(KP_(literal), K_(source_offset), K_(sql_position), K_(flag));
 };
 
 struct ObPCParseInfo
@@ -970,7 +970,6 @@ public:
     is_strict_defensive_check_(true),
     px_join_skew_minfreq_(30),
     enable_spf_batch_rescan_(false),
-    enable_distributed_das_scan_(false),
     enable_das_batch_rescan_flag_(0),
     enable_var_assign_use_das_(false),
     enable_das_keep_order_(false),
@@ -981,7 +980,6 @@ public:
     hash_rollup_policy_(0),
     ndv_runtime_bloom_filter_size_(false),
     enable_topn_runtime_filter_(false),
-    enable_px_task_rebalance_(false),
     min_const_integer_precision_(1),
     cluster_config_version_(-1),
     runtime_config_version_(-1)
@@ -1021,7 +1019,6 @@ public:
   bool is_strict_defensive_check_;
   int8_t px_join_skew_minfreq_;
   bool enable_spf_batch_rescan_;
-  bool enable_distributed_das_scan_;
   int64_t enable_das_batch_rescan_flag_;
   bool enable_var_assign_use_das_;
   bool enable_das_keep_order_;
@@ -1032,7 +1029,6 @@ public:
   int hash_rollup_policy_;
   bool ndv_runtime_bloom_filter_size_;
   bool enable_topn_runtime_filter_;
-  bool enable_px_task_rebalance_;
   int8_t min_const_integer_precision_;
 
 private:

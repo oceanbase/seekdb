@@ -19,6 +19,7 @@
 #include "ob_memtable.h"
 #include <inttypes.h>
 #include "query/optimizer/stat/ob_optimizer_stat_service.h"
+#include "share/inner_table/ob_inner_table_schema_constants.h"
 #include "share/rc/ob_server_runtime.h"
 #include "storage/memtable/ob_lock_wait_mgr.h"
 #include "storage/memtable/ob_memtable_read_row_util.h"
@@ -2270,15 +2271,16 @@ int ObMemtable::set_(
     set_max_column_cnt(new_row->count_);
 
     ObCStringHelper helper;
+    const bool sensitive_row = key_.tablet_id_.id() == OB_ALL_AI_MODEL_ENDPOINT_TID;
     TRANS_LOG(TRACE, "set end, success",
               "ret", ret,
               "tablet_id_", key_.tablet_id_,
               "dml_flag", writer_dml_flag,
               "columns", strarray<ObColDesc>(*columns),
-              "old_row", helper.convert(old_row),
-              "new_row", helper.convert(new_row),
+              "old_row", sensitive_row ? OB_MASKED_STR : helper.convert(old_row),
+              "new_row", sensitive_row ? OB_MASKED_STR : helper.convert(new_row),
               "update_idx", (update_idx == NULL ? "" : helper.convert(update_idx)),
-              "mtd", helper.convert(mtd),
+              "mtd", sensitive_row ? OB_MASKED_STR : helper.convert(mtd),
               KPC(this));
   } else {
     // Step5.1: undo the side effects of mvcc_write which ensure the interface
