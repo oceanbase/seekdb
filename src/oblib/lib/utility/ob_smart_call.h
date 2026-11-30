@@ -34,6 +34,10 @@ RLOCAL_EXTERN(int64_t, all_stack_size);
 
 int jump_call(void * arg_, int(*func_) (void*), void* stack_addr);
 
+#ifdef __EMSCRIPTEN__
+int wasm_call_with_new_stack(void *arg, int (*func)(void *), void *stack_addr, size_t stack_size);
+#endif
+
 inline int call_with_new_stack(void * arg_, int(*func_) (void*), void *stack_addr, size_t stack_size)
 {
   int ret = OB_SUCCESS;
@@ -60,10 +64,7 @@ inline int call_with_new_stack(void * arg_, int(*func_) (void*), void *stack_add
     ret = jump_call(arg_, func_, (char *)stack_addr + stack_size);
   }
 #elif defined(__EMSCRIPTEN__)
-  // A native stack pointer swap cannot extend the Wasm execution stack. Do
-  // not invoke a deep callback on the already exhausted stack. The caller can
-  // report OB_SIZE_OVERFLOW and the host can configure a larger worker stack.
-  ret = OB_SIZE_OVERFLOW;
+  ret = wasm_call_with_new_stack(arg_, func_, stack_addr, stack_size);
 #else
   ret = func_(arg_);
 #endif
@@ -72,10 +73,6 @@ inline int call_with_new_stack(void * arg_, int(*func_) (void*), void *stack_add
 
 inline int alloc_stack(const size_t stack_size, void *&stack_addr)
 {
-#ifdef __EMSCRIPTEN__
-  stack_addr = nullptr;
-  return OB_SIZE_OVERFLOW;
-#else
   int ret = OB_SUCCESS;
   void *ori_stack_addr = nullptr;
   size_t ori_stack_size = 0;
@@ -92,7 +89,6 @@ inline int alloc_stack(const size_t stack_size, void *&stack_addr)
     all_stack_size += stack_size;
   }
   return ret;
-#endif
 }
 
 inline void dealloc_stack(void *stack_addr, size_t stack_size)
