@@ -78,6 +78,7 @@ struct DefaultPageAllocator: public ObIAllocator
   void set_label(const lib::ObLabel &label) {attr_.label_ = label;};
   
   void set_ctx_id(int64_t ctx_id) { attr_.ctx_id_ = ctx_id; }
+  int64_t get_ctx_id() const { return attr_.ctx_id_; }
   void set_attr(const lib::ObMemAttr &attr) { attr_ = attr; }
   lib::ObLabel get_label() const { return attr_.label_; };
   void *mod_alloc(const int64_t sz, const lib::ObLabel &label)
@@ -114,10 +115,9 @@ struct ModulePageAllocator: public ObIAllocator
   const lib::ObMemAttr &get_attr() const { return attr_; }
   
   lib::ObLabel get_label() const { return attr_.label_; }
-  MemoryUsageTracker *resolve_owner_tracker() const
+  bool owns_workarea_pages() const
   {
-    // Borrowed backing storage is accounted by its allocator.
-    return nullptr == allocator_ ? resolve_workarea_memory_tracker(attr_.ctx_id_) : nullptr;
+    return nullptr == allocator_ && ObCtxIds::WORK_AREA == attr_.ctx_id_;
   }
 
   void *alloc(const int64_t sz)
@@ -945,13 +945,13 @@ public:
   ObArenaAllocator(const lib::ObLabel &label = ObModIds::OB_MODULE_PAGE_ALLOCATOR,
                    const int64_t page_size = OB_MALLOC_NORMAL_BLOCK_SIZE,
                    int64_t ctx_id = 0)
-    : arena_(page_size, ModulePageAllocator(label, ctx_id)), tracker_(nullptr), explicit_tracker_(false) {}
+    : arena_(page_size, ModulePageAllocator(label, ctx_id)), external_tracker_(nullptr) {}
   ObArenaAllocator(ObIAllocator &allocator,
                    const int64_t page_size = OB_MALLOC_NORMAL_BLOCK_SIZE)
-    : arena_(page_size, ModulePageAllocator(allocator)), tracker_(nullptr), explicit_tracker_(false) {};
+    : arena_(page_size, ModulePageAllocator(allocator)), external_tracker_(nullptr) {};
   ObArenaAllocator(const lib::ObMemAttr &attr,
                    const int64_t page_size = OB_MALLOC_NORMAL_BLOCK_SIZE)
-    : arena_(page_size, ModulePageAllocator(attr)), tracker_(nullptr), explicit_tracker_(false) {}
+    : arena_(page_size, ModulePageAllocator(attr)), external_tracker_(nullptr) {}
   virtual ~ObArenaAllocator() { clear(); }
 public:
   virtual void *alloc(const int64_t sz)
@@ -1014,24 +1014,29 @@ public:
     update_tracked_capacity(old_total);
     return reverted;
   }
-  void set_ctx_id(int64_t ctx_id) { arena_.set_ctx_id(ctx_id); }
+  void set_ctx_id(int64_t ctx_id)
+  {
+    ObMemAttr attr = arena_.get_page_allocator().get_attr();
+    attr.ctx_id_ = ctx_id;
+    set_attr(attr);
+  }
   void set_memory_tracker(MemoryUsageTracker *tracker)
   {
-    explicit_tracker_ = true;
-    if (tracker_ != tracker) {
+    if (external_tracker_ != tracker) {
       const int64_t total = arena_.total();
-      if (nullptr != tracker_) {
-        tracker_->free(total);
-      }
-      tracker_ = tracker;
-      if (nullptr != tracker_) {
-        tracker_->alloc(total);
-      }
+      account_capacity_delta(-total);
+      external_tracker_ = tracker;
+      account_capacity_delta(total);
     }
   }
   void set_attr(const ObMemAttr &attr) override
   {
+    const bool was_workarea = arena_.get_page_allocator().owns_workarea_pages();
     arena_.set_attr(attr);
+    const bool is_workarea = arena_.get_page_allocator().owns_workarea_pages();
+    if (nullptr == external_tracker_ && was_workarea != is_workarea && 0 != arena_.total()) {
+      get_workarea_memory_tracker().adjust(is_workarea ? arena_.total() : -arena_.total());
+    }
   }
   ModuleArena &get_arena() { return arena_; }
   int64_t to_string(char *buf, int64_t len) const
@@ -1044,25 +1049,22 @@ public:
 private:
   void update_tracked_capacity(const int64_t old_total)
   {
-    const int64_t total = arena_.total();
-    if (total != old_total) {
-      if (nullptr != tracker_) {
-        tracker_->adjust(total - old_total);
-      } else if (!explicit_tracker_ && total > old_total) {
-        tracker_ = arena_.get_page_allocator().resolve_owner_tracker();
-        if (nullptr != tracker_) {
-          tracker_->alloc(total);
-        }
-      }
-      if (!explicit_tracker_ && 0 == total) {
-        tracker_ = nullptr;
+    account_capacity_delta(arena_.total() - old_total);
+  }
+
+  void account_capacity_delta(const int64_t delta)
+  {
+    if (0 != delta) {
+      if (nullptr != external_tracker_) {
+        external_tracker_->adjust(delta);
+      } else if (arena_.get_page_allocator().owns_workarea_pages()) {
+        get_workarea_memory_tracker().adjust(delta);
       }
     }
   }
 
   ModuleArena arena_;
-  MemoryUsageTracker *tracker_;
-  bool explicit_tracker_;
+  MemoryUsageTracker *external_tracker_;
 };
 
 class ObSafeArenaAllocator : public ObIAllocator

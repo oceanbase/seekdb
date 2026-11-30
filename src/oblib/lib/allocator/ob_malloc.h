@@ -117,9 +117,11 @@ private:
 
 MemoryUsageTracker &get_workarea_memory_tracker();
 
-inline MemoryUsageTracker *resolve_workarea_memory_tracker(const int64_t ctx_id)
+inline void adjust_workarea_memory(const int64_t ctx_id, const int64_t delta)
 {
-  return ObCtxIds::WORK_AREA == ctx_id ? &get_workarea_memory_tracker() : nullptr;
+  if (ObCtxIds::WORK_AREA == ctx_id && 0 != delta) {
+    get_workarea_memory_tracker().adjust(delta);
+  }
 }
 
 void *ob_malloc_align(
@@ -183,23 +185,22 @@ class MemoryContextMalloc final : public ObIAllocator
 {
 public:
   explicit MemoryContextMalloc(const ObMemAttr &attr)
-    : allocator_(attr),
-      live_bytes_(0),
-      tracker_(resolve_workarea_memory_tracker(attr.ctx_id_))
+    : attr_(attr),
+      live_bytes_(0)
   {}
   ~MemoryContextMalloc() override = default;
 
   void *alloc(const int64_t size) override
   {
-    void *ptr = allocator_.alloc(size);
-    account_alloc(ptr);
-    return ptr;
+    return alloc(size, attr_);
   }
 
   void *alloc(const int64_t size, const ObMemAttr &attr) override
   {
-    void *ptr = allocator_.alloc(size, attr);
-    account_alloc(ptr);
+    void *ptr = ob_malloc(size, attr);
+    if (nullptr != ptr) {
+      account_delta(ob_malloc_usable_size(ptr));
+    }
     return ptr;
   }
 
@@ -211,23 +212,14 @@ public:
   void *realloc(void *ptr, const int64_t old_size, const int64_t new_size) override
   {
     UNUSED(old_size);
-    if (nullptr != ptr && 0 == new_size) {
-      free(ptr);
-      return nullptr;
-    }
-    const int64_t old_usable_size = usable_size(ptr);
-    void *new_ptr = allocator_.realloc(ptr, old_size, new_size);
-    if (nullptr != new_ptr) {
-      account_realloc(old_usable_size, usable_size(new_ptr));
-    }
-    return new_ptr;
+    return realloc_with_attr(ptr, new_size, attr_);
   }
 
   void free(void *ptr) override
   {
     if (nullptr != ptr) {
-      const int64_t allocation_size = usable_size(ptr);
-      allocator_.free(ptr);
+      const int64_t allocation_size = ob_malloc_usable_size(ptr);
+      ob_free(ptr);
       account_delta(-allocation_size);
     }
   }
@@ -242,43 +234,23 @@ private:
       free(ptr);
       return nullptr;
     }
-    const int64_t old_usable_size = usable_size(ptr);
-    void *new_ptr = allocator_.realloc(ptr, size, attr);
+    const int64_t old_usable_size = ob_malloc_usable_size(ptr);
+    void *new_ptr = ob_realloc(ptr, size, attr);
     if (nullptr != new_ptr) {
-      account_realloc(old_usable_size, usable_size(new_ptr));
+      account_delta(ob_malloc_usable_size(new_ptr) - old_usable_size);
     }
     return new_ptr;
-  }
-
-  void account_alloc(void *ptr)
-  {
-    if (nullptr != ptr) {
-      account_delta(usable_size(ptr));
-    }
-  }
-
-  void account_realloc(const int64_t old_usable_size, const int64_t new_usable_size)
-  {
-    account_delta(new_usable_size - old_usable_size);
   }
 
   void account_delta(const int64_t delta)
   {
     live_bytes_.fetch_add(delta, std::memory_order_relaxed);
-    if (nullptr != tracker_) {
-      tracker_->adjust(delta);
-    }
-  }
-
-  int64_t usable_size(void *ptr) const
-  {
-    return ob_malloc_usable_size(ptr);
+    adjust_workarea_memory(attr_.ctx_id_, delta);
   }
 
 private:
-  ObMalloc allocator_;
+  const ObMemAttr attr_;
   std::atomic<int64_t> live_bytes_;
-  MemoryUsageTracker *const tracker_;
 };
 
 class ObMemBuf

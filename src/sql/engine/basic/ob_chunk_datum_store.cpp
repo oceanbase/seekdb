@@ -465,7 +465,6 @@ ObChunkDatumStore::ObChunkDatumStore(const lib::ObLabel &label, common::ObIAlloc
     io_event_observer_(nullptr), file_size_(0), n_block_in_file_(0),
     mem_hold_(0), mem_used_(0), max_hold_mem_(0),
     allocator_(NULL == alloc ? &inner_allocator_ : alloc),
-    block_tracker_(nullptr),
     row_extend_size_(0), callback_(nullptr), batch_ctx_(NULL),
     tmp_dump_blk_(nullptr)
 {
@@ -485,7 +484,7 @@ int ObChunkDatumStore::init(int64_t mem_limit,
   enable_dump_ = enable_dump;
   
   ctx_id_ = mem_ctx_id;
-  block_tracker_ = resolve_workarea_memory_tracker(ctx_id_);
+  inner_allocator_.set_ctx_id(mem_ctx_id);
   UNUSED(label_);
   if (0 == config::_chunk_row_store_mem_limit()) {
     mem_limit_ = mem_limit;
@@ -570,8 +569,8 @@ void *ObChunkDatumStore::alloc_blk_mem(const int64_t size, const bool for_iterat
     } else {
       blk = mem;
       // External allocators account for the backing storage they own.
-      if (allocator_ == &inner_allocator_ && nullptr != block_tracker_) {
-        block_tracker_->alloc(size);
+      if (allocator_ == &inner_allocator_) {
+        adjust_workarea_memory(inner_allocator_.get_ctx_id(), size);
       }
       if (!for_iterator) {
         mem_hold_ += size;
@@ -588,8 +587,8 @@ void *ObChunkDatumStore::alloc_blk_mem(const int64_t size, const bool for_iterat
 void ObChunkDatumStore::release_blk_mem(void *mem, const int64_t size)
 {
   allocator_->free(mem);
-  if (allocator_ == &inner_allocator_ && nullptr != block_tracker_) {
-    block_tracker_->free(size);
+  if (allocator_ == &inner_allocator_) {
+    adjust_workarea_memory(inner_allocator_.get_ctx_id(), -size);
   }
 }
 

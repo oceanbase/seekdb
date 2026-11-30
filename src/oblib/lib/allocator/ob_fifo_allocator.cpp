@@ -28,7 +28,6 @@ ObFIFOAllocator::ObFIFOAllocator( /*= OB_SERVER_RUNTIME_ID */)
       allocator_(nullptr),
       page_size_(0),
       attr_(ObModIds::OB_FIFO_ALLOC),
-      page_tracker_(nullptr),
       idle_size_(0),
       max_size_(0),
       current_using_(nullptr),
@@ -72,12 +71,6 @@ int ObFIFOAllocator::init(ObIAllocator *allocator,
     }
     page_size_ = page_size;
     attr_ = attr;
-    // Custom allocators own and account for their backing storage.
-    if (nullptr == allocator || allocator == lib::ObMallocAllocator::get_instance()) {
-      page_tracker_ = resolve_workarea_memory_tracker(attr_.ctx_id_);
-    } else {
-      page_tracker_ = nullptr;
-    }
     // reserve
     if (init_size > 0) {
       if (OB_FAIL(sync_idle(init_size, max_size))) {
@@ -100,8 +93,8 @@ int ObFIFOAllocator::init(ObIAllocator *allocator,
 void *ObFIFOAllocator::alloc_page(const int64_t size)
 {
   void *page = allocator_->alloc(size, attr_);
-  if (nullptr != page && nullptr != page_tracker_) {
-    page_tracker_->alloc(size);
+  if (nullptr != page) {
+    account_page_bytes(size);
   }
   return page;
 }
@@ -109,8 +102,28 @@ void *ObFIFOAllocator::alloc_page(const int64_t size)
 void ObFIFOAllocator::free_page(void *page, const int64_t size)
 {
   allocator_->free(page);
-  if (nullptr != page_tracker_) {
-    page_tracker_->free(size);
+  account_page_bytes(-size);
+}
+
+void ObFIFOAllocator::account_page_bytes(const int64_t delta)
+{
+  // Custom allocators account for their own backing storage.
+  if (ObCtxIds::WORK_AREA == attr_.ctx_id_
+      && (allocator_ == &malloc_allocator_ || allocator_ == lib::ObMallocAllocator::get_instance())) {
+    get_workarea_memory_tracker().adjust(delta);
+  }
+}
+
+void ObFIFOAllocator::set_attr(const ObMemAttr &attr)
+{
+  ObLockGuard<ObSpinLock> guard(lock_);
+  if (attr_.ctx_id_ != attr.ctx_id_) {
+    const int64_t held = total();
+    account_page_bytes(-held);
+    attr_ = attr;
+    account_page_bytes(held);
+  } else {
+    attr_ = attr;
   }
 }
 

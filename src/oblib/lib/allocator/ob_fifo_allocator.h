@@ -103,7 +103,7 @@ public:
   void *alloc(const int64_t size, const ObMemAttr &attr);
   void free(void *p);
   void set_label(const lib::ObLabel &label) { attr_.label_ = label; }
-  void set_attr(const ObMemAttr &attr) { attr_ = attr; }
+  void set_attr(const ObMemAttr &attr);
   int set_idle(const int64_t idle_size, const bool sync=false);
   int set_max(const int64_t max_size, const bool sync=false);
   int64_t get_max() const { return max_size_; }
@@ -145,6 +145,7 @@ private:
   void *try_alloc(const int64_t size, const int64_t align);
   void *alloc_page(const int64_t size);
   void free_page(void *page, const int64_t size);
+  void account_page_bytes(const int64_t delta);
   void alloc_new_normal_page();
   void *alloc_normal(const int64_t size, const int64_t align);
   void free_normal(NormalPageHeader *page, int64_t size);
@@ -158,7 +159,6 @@ private:
   common::ObMalloc malloc_allocator_;
   int64_t page_size_;
   ObMemAttr attr_;
-  MemoryUsageTracker *page_tracker_;
   int64_t idle_size_;
   int64_t max_size_;
   PageList free_page_list_;

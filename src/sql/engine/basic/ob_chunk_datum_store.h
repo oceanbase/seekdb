@@ -1174,7 +1174,6 @@ private:
   int64_t max_hold_mem_;
   common::DefaultPageAllocator inner_allocator_;
   common::ObIAllocator *allocator_;
-  common::MemoryUsageTracker *block_tracker_;
 
   uint32_t row_extend_size_;
   ObSqlMemoryCallback *callback_;
