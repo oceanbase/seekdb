@@ -16,6 +16,7 @@
 
 #define USING_LOG_PREFIX SQL_DAS
 #include "ob_das_tablet_mapper.h"
+#include "lib/hash/ob_hashset.h"
 #include "share/schema/ob_part_mgr_util.h"
 #include "sql/engine/ob_exec_context.h"
 
@@ -27,6 +28,33 @@ using namespace share::schema;
 using namespace transaction;
 namespace sql
 {
+
+template <typename Id>
+static int append_unique_partition_ids(ObIArray<Id> &dest, const ObIArray<Id> &src)
+{
+  constexpr int64_t MIN_HASH_BATCH = 32;
+  int ret = OB_SUCCESS;
+  if (src.count() < MIN_HASH_BATCH) {
+    ret = append_array_no_dup(dest, src);
+  } else {
+    hash::ObHashSet<Id, hash::NoPthreadDefendMode> seen;
+    OZ(seen.create(dest.count() + src.count(), ObMemAttr("PartMatch")));
+    for (int64_t i = 0; OB_SUCC(ret) && i < dest.count(); ++i) {
+      if (OB_HASH_EXIST == (ret = seen.set_refactored(dest.at(i), 0 /* no overwrite */))) {
+        ret = OB_SUCCESS;
+      }
+    }
+    for (int64_t i = 0; OB_SUCC(ret) && i < src.count(); ++i) {
+      const Id &id = src.at(i);
+      if (OB_HASH_EXIST == (ret = seen.set_refactored(id, 0 /* no overwrite */))) {
+        ret = OB_SUCCESS;
+      } else if (OB_SUCC(ret)) {
+        ret = dest.push_back(id);
+      }
+    }
+  }
+  return ret;
+}
 
 OB_SERIALIZE_MEMBER(DASRelatedTabletMap::MapEntry,
                     key_.src_tablet_id_,
@@ -175,8 +203,8 @@ int ObDASTabletMapper::get_tablet_and_object_id(
     } else {
       ret = OB_INVALID_ARGUMENT;
     }
-    OZ(append_array_no_dup(tablet_ids, tmp_tablet_ids));
-    OZ(append_array_no_dup(object_ids, tmp_part_ids));
+    OZ(append_unique_partition_ids(tablet_ids, tmp_tablet_ids));
+    OZ(append_unique_partition_ids(object_ids, tmp_part_ids));
   } else {
     if (part_level == PARTITION_LEVEL_TWO) {
       ret = OB_NOT_SUPPORTED;
@@ -362,8 +390,8 @@ int ObDASTabletMapper::get_tablet_and_object_id(const ObPartitionLevel part_leve
     tmp_tablet_ids.reset();
     tmp_part_ids.reset();
     OZ(get_tablet_and_object_id(part_level, part_id, *ranges.at(i), tmp_tablet_ids, tmp_part_ids));
-    OZ(append_array_no_dup(tablet_ids, tmp_tablet_ids));
-    OZ(append_array_no_dup(out_part_ids, tmp_part_ids));
+    OZ(append_unique_partition_ids(tablet_ids, tmp_tablet_ids));
+    OZ(append_unique_partition_ids(out_part_ids, tmp_part_ids));
   }
 
   return ret;
@@ -406,8 +434,8 @@ int ObDASTabletMapper::get_all_tablet_and_object_id(const ObPartitionLevel part_
   ObSEArray<ObTabletID, 4> tmp_tablet_ids;
   ObSEArray<ObObjectID, 4> tmp_part_ids;
   OZ (get_tablet_and_object_id(part_level, part_id, whole_range, tmp_tablet_ids, tmp_part_ids));
-  OZ(append_array_no_dup(tablet_ids, tmp_tablet_ids));
-  OZ(append_array_no_dup(out_part_ids, tmp_part_ids));
+  OZ(append_unique_partition_ids(tablet_ids, tmp_tablet_ids));
+  OZ(append_unique_partition_ids(out_part_ids, tmp_part_ids));
 
   return ret;
 }
