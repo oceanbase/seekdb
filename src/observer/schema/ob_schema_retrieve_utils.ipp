@@ -1989,10 +1989,10 @@ int ObSchemaRetrieveUtils::retrieve_routine_schema(T &result,
     } else if (routine_info.get_routine_id() == pre_routine_id) {
       // ignore
     } else if (is_deleted) {
-      SHARE_SCHEMA_LOG(INFO, "routine info is deleted", K(routine_info));
+      SHARE_SCHEMA_LOG(INFO, "routine info is deleted", "routine_id", routine_info.get_routine_id());
     } else if (OB_FAIL(routine_infos.push_back(routine_info))) {
     } else {
-      SHARE_SCHEMA_LOG(INFO, "retrieve routine schema succeed", K(routine_info));
+      SHARE_SCHEMA_LOG(INFO, "retrieve routine schema succeed", "routine_id", routine_info.get_routine_id());
     }
     if (OB_SUCC(ret)) {
       pre_routine_id = routine_info.get_routine_id();

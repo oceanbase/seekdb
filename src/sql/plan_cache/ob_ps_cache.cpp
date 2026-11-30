@@ -600,7 +600,7 @@ int ObPsCache::fill_ps_stmt_info(const ObResultSet &result,
       ps_stmt_info.set_item_and_info_size(item_size + info_size);
     }
   }
-  LOG_INFO("fill ps stmt info", KPC(columns), KPC(params), K(result), K(ps_stmt_info), K(param_cnt));
+  LOG_INFO("fill ps stmt info", K(ret), K(param_cnt), K(ps_stmt_info));
   return ret;
 }
 
