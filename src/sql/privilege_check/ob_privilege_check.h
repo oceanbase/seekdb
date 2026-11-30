@@ -25,6 +25,7 @@ namespace sql {
 struct ObSqlCtx;
 struct ObDmlTableInfo;
 class ObStmt;
+class ObSelectStmt;
 
 typedef int (*ObGetStmtNeedPrivsFunc) (const share::schema::ObSessionPrivInfo &session_priv,
                                        const ObStmt *basic_stmt,
@@ -82,6 +83,11 @@ public:
                              const bool has_global_variable,
                              const share::schema::ObStmtNeedPrivs &stmt_need_privs);
 private:
+  static int get_stmt_need_privs(const share::schema::ObSessionPrivInfo &session_priv,
+                                 const ObStmt *basic_stmt,
+                                 common::ObIArray<share::schema::ObNeedPriv> &need_privs,
+                                 common::ObIArray<ObSelectStmt *> &visited_ctes);
+
    ///Extract priv info needed by a single stmt, may be sub-query.
    ///called by recursive_stmt_need_priv
    ///@param ctx[in]               sql ctx

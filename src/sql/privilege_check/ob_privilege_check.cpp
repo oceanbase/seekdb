@@ -16,6 +16,7 @@
 
 #define USING_LOG_PREFIX SQL_SESSION
 #include "sql/privilege_check/ob_privilege_check.h"
+#include "lib/utility/ob_smart_call.h"
 #include "sql/resolver/cmd/ob_load_data_stmt.h"
 
 #include "sql/resolver/ddl/ob_create_table_stmt.h"
@@ -1736,6 +1737,15 @@ int ObPrivilegeCheck::get_stmt_need_privs(const ObSessionPrivInfo &session_priv,
                                           const ObStmt *basic_stmt,
                                           ObIArray<ObNeedPriv> &need_privs)
 {
+  ObSEArray<ObSelectStmt *, 4> visited_ctes;
+  return get_stmt_need_privs(session_priv, basic_stmt, need_privs, visited_ctes);
+}
+
+int ObPrivilegeCheck::get_stmt_need_privs(const ObSessionPrivInfo &session_priv,
+                                          const ObStmt *basic_stmt,
+                                          ObIArray<ObNeedPriv> &need_privs,
+                                          ObIArray<ObSelectStmt *> &visited_ctes)
+{
   int ret = OB_SUCCESS;
   const ObDMLStmt *dml_stmt = NULL;
   if (OB_ISNULL(basic_stmt)) {
@@ -1749,13 +1759,25 @@ int ObPrivilegeCheck::get_stmt_need_privs(const ObSessionPrivInfo &session_priv,
     ObArray<ObSelectStmt*> child_stmts;
     if (OB_FAIL(dml_stmt->get_child_stmts(child_stmts))) {
     }
+    // References to the same CTE share one definition.
+    for (int64_t i = 0; OB_SUCC(ret) && i < dml_stmt->get_table_size(); ++i) {
+      const TableItem *table_item = dml_stmt->get_table_item(i);
+      if (OB_ISNULL(table_item)) {
+        ret = OB_ERR_UNEXPECTED;
+      } else if (table_item->is_temp_table() && OB_NOT_NULL(table_item->ref_query_)
+                 && !has_exist_in_array(visited_ctes, table_item->ref_query_)) {
+        if (OB_FAIL(visited_ctes.push_back(table_item->ref_query_))) {
+        } else if (OB_FAIL(child_stmts.push_back(table_item->ref_query_))) {
+        }
+      }
+    }
     for (int64_t i = 0; OB_SUCC(ret) && i < child_stmts.count(); ++i) {
       const ObSelectStmt *sub_stmt = child_stmts.at(i);
       if (OB_ISNULL(sub_stmt)) {
         ret = OB_ERR_UNEXPECTED;
       } else if (sub_stmt->is_view_stmt() && ObStmt::is_dml_stmt(basic_stmt->get_stmt_type())) {
         //do not check privilege of view stmt
-      } else if (OB_FAIL(get_stmt_need_privs(session_priv, sub_stmt, need_privs))) {
+      } else if (OB_FAIL(SMART_CALL(get_stmt_need_privs(session_priv, sub_stmt, need_privs, visited_ctes)))) {
       } else {
         //do nothing
       }
