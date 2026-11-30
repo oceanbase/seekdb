@@ -1,0 +1,36 @@
+GCC 12.4.0 libquadmath source and static relinking materials
+
+The engine selects libquadmath_static.a only on Linux x86_64 in
+src/observer/observer_link_deps.bzl. It is not covered by the GCC Runtime
+Library Exception used by the separate libgfortran/libgomp records.
+
+Provenance:
+- Locked VSAG SDK: deps.lock.json, platform linux-x86_64-glibc217, vsag 0.16.20.
+- SDK archive SHA256: d9b9d2d7f6122d6e4a2e60c46afa2ec7d3e3858db42c194687d234fd4f086a53.
+- libquadmath_static.a SHA256: 52c29d04c8e22190b8d0cc8a5803767bf878d61b6c60e0554d87b29d7f8ebf8f.
+- Archive .comment: GCC: (conda-forge gcc 12.4.0-2) 12.4.0.
+- The VSAG recipe copies the compiler-provided runtime without a seekdb patch:
+  https://github.com/oceanbase/seekdb-deps/blob/97588f036a3a/packages/vsag/0.16.20/recipes/build.py
+- Upstream base source and notices:
+  https://gcc.gnu.org/pub/gcc/releases/gcc-12.4.0/gcc-12.4.0.tar.xz
+  https://github.com/gcc-mirror/gcc/tree/releases/gcc-12.4.0/libquadmath
+- COPYING.LIB and UPSTREAM-NOTICES.txt preserve the upstream license and
+  source copyright notices, including the separate permissive notices.
+
+Outstanding distribution materials (not supplied by this record):
+- Verify the exact conda-forge compiler source, downstream patches and build
+  recipe corresponding to the copied runtime, rather than assuming that an
+  upstream GCC archive alone reproduces the distributed library.
+- Provide corresponding machine-readable library source and the chosen
+  LGPL-2.1 section 6 compliance route. For a static-link route, prepare the
+  matching application object files or complete rebuildable application
+  source and link/build instructions needed to relink with a modified library.
+- Include the exact engine revision, dependency inputs and link instructions;
+  preserve the ability to modify the library and debug those modifications
+  under the applicable distribution terms.
+
+The current public engine source and Bazel link configuration are available at
+https://github.com/oceanbase/seekdb, but this record does not assert that they
+constitute a complete, verified source/relink delivery for a release artifact.
+It is not a written source offer. The license owner must verify and supply the
+chosen distribution materials before the affected bundle is distributed.
