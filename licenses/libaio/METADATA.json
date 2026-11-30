@@ -2,14 +2,14 @@
   "name": "libaio",
   "version": "0.3.112",
   "source": "https://pagure.io/libaio",
-  "packaged_as": "Static server link input and shared libraries in the libs component",
+  "packaged_as": "Shared library in portable Linux archives; Linux system packages depend on the distribution libaio",
   "license": "LGPL-2.1-or-later",
   "modified": "No local patch recorded",
   "license_files": [
     "libaio-COPYING.txt"
   ],
   "redistribution": "Retain the LGPL-2.1 text. Provide the corresponding libaio source, any patches, and a verified relink/replacement mechanism when bundling the library; see SOURCE-OFFER.txt.",
-  "evidence": "el8 manifest; package/package.py; bazel/third_party/targets.bzl; upstream 0.3.112 src/libaio.h and COPYING",
+  "evidence": "deps.lock.json; bazel/third_party/targets.bzl NATIVE_LINK_FILES; package/package.py excludes bundled libaio from system packages; upstream 0.3.112 COPYING",
   "shipped_in": [
     "engine"
   ],

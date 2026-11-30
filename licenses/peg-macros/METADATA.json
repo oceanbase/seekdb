@@ -1,0 +1,16 @@
+{
+  "name": "peg-macros",
+  "version": "0.8.6",
+  "source": "https://crates.io/crates/peg-macros/0.8.6",
+  "packaged_as": "Build-time procedural macro; its generated parser code is compiled into the engine",
+  "license": "MIT",
+  "modified": "No local source patch",
+  "license_files": [
+    "LICENSE"
+  ],
+  "redistribution": "Retain the upstream license text and copyright notices.",
+  "evidence": "Cargo.lock checksum ddd8ef6825cae95355031ae26a99b616a2a21f22ba2de0197c43dfb05acbe7ee; rust/sql-parser/Cargo.toml; checksum-verified upstream crate archive",
+  "shipped_in": [
+    "engine (generated code)"
+  ]
+}
