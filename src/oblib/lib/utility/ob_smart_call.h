@@ -17,6 +17,7 @@
 #ifndef _OCEANBASE_SMART_CALL_
 #define _OCEANBASE_SMART_CALL_
 
+#include <algorithm>
 #include "lib/utility/ob_common_utility.h"
 #include "lib/utility/utility.h"
 #include "lib/thread/protected_stack_allocator.h"
@@ -32,6 +33,7 @@ static constexpr int64_t STACK_RESERVED_SIZE = 64L << 10;
 static constexpr int64_t STACK_RESERVED_SIZE_LARGE = 192L << 10;
 RLOCAL_EXTERN(int64_t, all_stack_size);
 
+size_t get_stack_probe_limit();
 int call_with_new_stack(void * arg_, int(*func_) (void*), void *stack_addr, size_t stack_size);
 
 inline int alloc_stack(const size_t stack_size, void *&stack_addr)
@@ -40,17 +42,19 @@ inline int alloc_stack(const size_t stack_size, void *&stack_addr)
   void *ori_stack_addr = nullptr;
   size_t ori_stack_size = 0;
   stack_addr = nullptr;
-  
-  // Charge the initial probe window against the per-thread expansion budget.
-  if (OB_FAIL(get_stack_probe_bounds(ori_stack_addr, ori_stack_size))) {
-  } else if (FALSE_IT(all_stack_size = 0 == all_stack_size ?
-    ori_stack_size : all_stack_size)) {
-  } else if (all_stack_size + stack_size > ALL_STACK_LIMIT) {
-    ret = OB_SIZE_OVERFLOW;
-  } else if (OB_ISNULL(stack_addr = lib::g_stack_allocer.smart_call_alloc(stack_size))) {
-    ret = OB_ALLOCATE_MEMORY_FAILED;
-  } else {
-    all_stack_size += stack_size;
+
+  if (OB_SUCC(get_stackattr(ori_stack_addr, ori_stack_size))) {
+    if (all_stack_size == 0) {
+      // Charge the initial probe window against the per-thread expansion budget.
+      all_stack_size = std::min(ori_stack_size, get_stack_probe_limit());
+    }
+    if (all_stack_size + stack_size > ALL_STACK_LIMIT) {
+      ret = OB_SIZE_OVERFLOW;
+    } else if (OB_ISNULL(stack_addr = lib::g_stack_allocer.smart_call_alloc(stack_size))) {
+      ret = OB_ALLOCATE_MEMORY_FAILED;
+    } else {
+      all_stack_size += stack_size;
+    }
   }
   return ret;
 }
@@ -79,7 +83,9 @@ inline void dealloc_stack(void *stack_addr, size_t stack_size)
   ({                                                                        \
     int ret = OB_SUCCESS;                                                   \
     bool is_overflow = false;                                               \
-    if (OB_FAIL(check_stack_overflow(is_overflow, reserved_size))) {        \
+    if (OB_FAIL(check_stack_overflow(                                      \
+        is_overflow, reserved_size, nullptr,                               \
+        ::oceanbase::common::get_stack_probe_limit()))) {                  \
     } else if (!is_overflow) {                                              \
       ret = func;                                                           \
     } else {                                                                \

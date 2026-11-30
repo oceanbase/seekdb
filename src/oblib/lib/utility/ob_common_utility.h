@@ -25,13 +25,13 @@ namespace oceanbase
 {
 namespace common
 {
-//@brief recursive function call should use this function to check if recursion is too deep
-//to avoid stack overflow, default reserved statck size is 1M
 extern int64_t get_reserved_stack_size();
+// The default probe covers the full current stack. A smaller limit starts from the same stack top.
 extern int check_stack_overflow(
     bool &is_overflow,
     int64_t reserved_stack_size = get_reserved_stack_size(),
-    int64_t *used_size = nullptr);
+    int64_t *used_size = nullptr,
+    size_t stack_size_limit = SIZE_MAX);
 struct StackBounds
 {
   void *address;
@@ -39,7 +39,6 @@ struct StackBounds
 };
 
 extern int get_stackattr(void *&stackaddr, size_t &stacksize);
-extern int get_stack_probe_bounds(void *&stackaddr, size_t &stacksize);
 // The caller keeps the bounds alive for the duration of the alternate-stack call.
 extern const StackBounds *exchange_extended_stack_bounds(const StackBounds *bounds);
 extern int check_startup_stack(const char *startup_thread_name);
