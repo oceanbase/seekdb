@@ -166,6 +166,32 @@ int ObDASLookupIter::inner_get_next_row()
   return ret;
 }
 
+int ObDASLookupIter::read_lookup_batch(int64_t &count, int64_t capacity, bool &get_next_rows)
+{
+  int ret = OB_SUCCESS;
+  count = 0;
+  data_table_iter_->clear_evaluated_flag();
+  if (OB_FAIL(data_table_iter_->get_next_rows(count, capacity))) {
+    if (OB_LIKELY(OB_ITER_END == ret)) {
+      ret = OB_SUCCESS;
+      if (count > 0) {
+        lookup_row_cnt_ += count;
+        get_next_rows = true;
+      } else {
+        if (OB_FAIL(check_index_lookup())) {
+        } else {
+          state_ = INDEX_SCAN;
+        }
+      }
+    } else {
+    }
+  } else {
+    lookup_row_cnt_ += count;
+    get_next_rows = true;
+  }
+  return ret;
+}
+
 int ObDASLookupIter::inner_get_next_rows(int64_t &count, int64_t capacity)
 {
   int ret = OB_SUCCESS;
@@ -219,26 +245,7 @@ int ObDASLookupIter::inner_get_next_rows(int64_t &count, int64_t capacity)
       }
 
       case OUTPUT_ROWS: {
-        count = 0;
-        data_table_iter_->clear_evaluated_flag();
-        if (OB_FAIL(data_table_iter_->get_next_rows(count, capacity))) {
-          if (OB_LIKELY(OB_ITER_END == ret)) {
-            ret = OB_SUCCESS;
-            if (count > 0) {
-              lookup_row_cnt_ += count;
-              get_next_rows = true;
-            } else {
-              if (OB_FAIL(check_index_lookup())) {
-              } else {
-                state_ = INDEX_SCAN;
-              }
-            }
-          } else {
-          }
-        } else {
-          lookup_row_cnt_ += count;
-          get_next_rows = true;
-        }
+        ret = read_lookup_batch(count, capacity, get_next_rows);
         break;
       }
 

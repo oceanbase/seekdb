@@ -664,6 +664,26 @@ void ObPxCoordOp::clear_interrupt()
   }
 }
 
+int SortedPxCoordOp::receive_channel_root_dfo(ObExecContext &ctx,
+                                            ObDfo &parent,
+                                            ObPxTaskChSets &parent_ch_sets)
+{
+  int ret = OB_SUCCESS;
+  OZ(ObPxCoordOp::receive_channel_root_dfo(ctx, parent, parent_ch_sets));
+  OZ(setup_readers());
+  return ret;
+}
+
+int SortedPxCoordOp::receive_channel_root_dfo(ObExecContext &ctx,
+                                            ObDfo &parent,
+                                            dtl::ObDtlChTotalInfo &ch_info)
+{
+  int ret = OB_SUCCESS;
+  OZ(ObPxCoordOp::receive_channel_root_dfo(ctx, parent, ch_info));
+  OZ(setup_readers());
+  return ret;
+}
+
 int ObPxCoordOp::receive_channel_root_dfo(
   ObExecContext &ctx, ObDfo &parent_dfo, ObPxTaskChSets &parent_ch_sets)
 {

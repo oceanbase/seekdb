@@ -54,22 +54,6 @@ public:
     }
     return p;
   }
-  virtual void* realloc(const void *ptr, const int64_t size, const ObMemAttr &attr) override
-  {
-    // not supportted
-    UNUSED(ptr);
-    UNUSED(size);
-    UNUSED(attr);
-    return nullptr;
-  }
-  virtual void *realloc(void *ptr, const int64_t oldsz, const int64_t newsz) override
-  {
-    // not supportted
-    UNUSED(ptr);
-    UNUSED(oldsz);
-    UNUSED(newsz);
-    return nullptr;
-  }
   virtual void free(void *ptr) override
   {
     UNUSED(ptr);

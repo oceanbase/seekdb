@@ -157,7 +157,6 @@ protected:
   int modify_autoinc(const share::ObDDLTaskStatus next_task_status);
   int finish();
   int check_health();
-  int check_update_autoinc_end(bool &is_end);
   int check_check_table_empty_end(bool &is_end);
   int sync_stats_info();
   bool is_stats_sync_lock_conflict(const int ret) const;

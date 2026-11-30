@@ -63,14 +63,11 @@ int ObExprSpatialCellid::calc_result1(common::ObObj &result,
   return OB_SUCCESS;
 }
 
-int ObExprSpatialCellid::eval_spatial_cellid(const ObExpr &expr,
-                                             ObEvalCtx &ctx,
+int ObExprSpatialCellid::eval_spatial_cellid(const ObExpr &,
+                                             ObEvalCtx &,
                                              ObDatum &res)
 {
-  UNUSED(expr);
-  UNUSED(ctx);
-  res.set_null();
-  return OB_SUCCESS;
+  return ObExpr::set_null_result(res);
 }
 
 int ObExprSpatialCellid::cg_expr(ObExprCGCtx &expr_cg_ctx,

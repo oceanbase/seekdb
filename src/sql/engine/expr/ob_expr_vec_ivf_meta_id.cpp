@@ -69,13 +69,7 @@ int ObExprVecIVFMetaID::generate_meta_id(
     ObEvalCtx &eval_ctx,
     ObDatum &expr_datum)
 {
-  int ret = OB_SUCCESS;
-  if (expr.arg_cnt_ != 1) {
-    ret = OB_ERR_UNEXPECTED;
-  } else {
-    expr_datum.set_null();
-  }
-  return ret;
+  return expr.set_null_result_for_one_arg(expr_datum);
 }
 
 }  // namespace sql

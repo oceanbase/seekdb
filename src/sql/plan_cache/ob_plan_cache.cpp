@@ -76,23 +76,13 @@ struct ObGetKVEntryBySQLIDOp : public ObKVEntryTraverseOp
       ObPCVSet *node = static_cast<ObPCVSet*>(entry.second);
       if (db_id_ != common::OB_INVALID_ID && db_id_ != key->db_id_) {
         // skip entry that has non-matched db_id
-      } else if (!contain_sql_id(node->get_sql_id())) {
+      } else if (!common::is_contain(node->get_sql_id(), sql_id_)) {
         // skip entry which not contains same sql_id
       } else {
         is_match = true;
       }
     }
     return ret;
-  }
-  bool contain_sql_id(common::ObIArray<common::ObString> &sql_ids)
-  {
-    bool contains = false;
-    for (int64_t i = 0; !contains && i < sql_ids.count(); i++) {
-      if (sql_ids.at(i) == sql_id_) {
-        contains = true;
-      }
-    }
-    return contains;
   }
 
   uint64_t db_id_;

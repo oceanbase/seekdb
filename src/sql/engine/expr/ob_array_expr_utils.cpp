@@ -50,6 +50,13 @@ int ObArrayExprUtils::eval_ivf_vector_arg(const ObExpr &expr, ObEvalCtx &eval_ct
   return ret;
 }
 
+int ObArrayExprUtils::calc_float_vector_result_type(ObExprResType &type, ObExprTypeCtx &type_ctx)
+{
+  ObDataType elem_type;
+  elem_type.meta_.set_float();
+  return calc_vector_result_type(type, type_ctx, elem_type);
+}
+
 int ObArrayExprUtils::calc_vector_result_type(
     ObExprResType &type, ObExprTypeCtx &type_ctx, const ObDataType &elem_type)
 {

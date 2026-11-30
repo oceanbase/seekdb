@@ -427,10 +427,7 @@ void *ObRADatumStore::alloc_blk_mem(const int64_t size, const bool link_mem_list
 
 void ObRADatumStore::free_blk_mem(void *mem, const int64_t size /* = 0 */)
 {
-  if (nullptr != mem) {
-    ObChunkStoreUtil::release_linked_block<LinkNode>(mem, allocator_);
-    inc_mem_hold(-(size + sizeof(LinkNode)));
-  }
+  ObChunkStoreUtil::release_linked_block<LinkNode>(mem, allocator_, size, mem_stat_, mem_hold_);
 }
 
 int ObRADatumStore::alloc_block(BlockBuffer &blkbuf, const int64_t min_size)

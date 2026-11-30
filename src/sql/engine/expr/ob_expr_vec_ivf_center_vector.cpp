@@ -37,9 +37,7 @@ int ObExprVecIVFCenterVector::calc_result_typeN(ObExprResType &type,
                                        int64_t param_num,
                                        ObExprTypeCtx &type_ctx) const
 {
-  ObDataType elem_type;
-  elem_type.meta_.set_float();
-  return ObArrayExprUtils::calc_vector_result_type(type, type_ctx, elem_type);
+  return ObArrayExprUtils::calc_float_vector_result_type(type, type_ctx);
 }
 
 int ObExprVecIVFCenterVector::calc_resultN(ObObj &result,

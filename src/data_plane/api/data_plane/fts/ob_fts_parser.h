@@ -162,6 +162,17 @@ protected:
   }
 };
 
+class LowercaseWordGroupParserDesc : public ObIFTParserDesc
+{
+public:
+  int get_add_word_flag(ObAddWordFlag &flag) const override
+  {
+    flag.set_casedown();
+    flag.set_groupby_word();
+    return OB_SUCCESS;
+  }
+};
+
 } // namespace storage
 } // namespace oceanbase
 

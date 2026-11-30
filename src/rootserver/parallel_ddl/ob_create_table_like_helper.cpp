@@ -343,17 +343,6 @@ int ObCreateTableLikeHelper::operate_schemas_() {
 }
 
 
-int ObCreateTableLikeHelper::clean_on_fail_commit_()
-{
-  int ret = OB_SUCCESS;
-  return ret;
-}
-
-int ObCreateTableLikeHelper::operation_before_commit_() {
-  int ret = OB_SUCCESS;
-  return ret;
-}
-
 int ObCreateTableLikeHelper::construct_and_adjust_result_(int &return_ret) {
   int ret = return_ret;
   if (FAILEDx(check_inner_stat_())) {

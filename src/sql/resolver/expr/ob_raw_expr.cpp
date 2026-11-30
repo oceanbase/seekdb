@@ -1092,15 +1092,6 @@ int ObConstRawExpr::inner_deep_copy(ObIRawExprCopier &copier)
   return ret;
 }
 
-int ObConstRawExpr::replace_expr(const ObIArray<ObRawExpr *> &other_exprs,
-                                 const ObIArray<ObRawExpr *> &new_exprs)
-{
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(ObTerminalRawExpr::replace_expr(other_exprs, new_exprs))) {
-  } else { /*do nothing*/ }
-  return ret;
-}
-
 void ObConstRawExpr::set_value(const ObObj &val)
 {
   set_meta_type(val.get_meta()); // let const raw expr's type and value type be the same
@@ -1357,15 +1348,6 @@ int ObVarRawExpr::assign(const ObRawExpr &other)
   return ret;
 }
 
-int ObVarRawExpr::replace_expr(const ObIArray<ObRawExpr *> &other_exprs,
-                               const ObIArray<ObRawExpr *> &new_exprs)
-{
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(ObTerminalRawExpr::replace_expr(other_exprs, new_exprs))) {
-  } else { /*do nothing*/ }
-  return ret;
-}
-
 bool ObVarRawExpr::inner_same_as(const ObRawExpr &expr,
                                  ObExprEqualCheckContext *check_context) const
 {
@@ -1423,15 +1405,6 @@ int ObUserVarIdentRawExpr::assign(const ObRawExpr &other)
       query_has_udf_ = tmp.query_has_udf_;
     }
   }
-  return ret;
-}
-
-int ObUserVarIdentRawExpr::replace_expr(const ObIArray<ObRawExpr *> &other_exprs,
-                                        const ObIArray<ObRawExpr *> &new_exprs)
-{
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(ObTerminalRawExpr::replace_expr(other_exprs, new_exprs))) {
-  } else { /*do nothing*/ }
   return ret;
 }
 
@@ -4891,15 +4864,6 @@ int ObSetOpRawExpr::do_visit(ObRawExprVisitor &visitor)
   return visitor.visit(*this);
 }
 
-int ObSetOpRawExpr::replace_expr(const ObIArray<ObRawExpr *> &other_exprs,
-                                 const ObIArray<ObRawExpr *> &new_exprs)
-{
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(ObTerminalRawExpr::replace_expr(other_exprs, new_exprs))) {
-  } else { /*do nothing*/ }
-  return ret;
-}
-
 bool ObSetOpRawExpr::inner_same_as(const ObRawExpr &expr,
                              ObExprEqualCheckContext *check_context) const
 {
@@ -5468,15 +5432,6 @@ int ObPseudoColumnRawExpr::assign(const ObRawExpr &other)
   return ret;
 }
 
-int ObPseudoColumnRawExpr::replace_expr(const ObIArray<ObRawExpr *> &other_exprs,
-                                        const ObIArray<ObRawExpr *> &new_exprs)
-{
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(ObTerminalRawExpr::replace_expr(other_exprs, new_exprs))) {
-  } else { /*do nothing*/ }
-  return ret;
-}
-
 bool ObPseudoColumnRawExpr::inner_same_as(const ObRawExpr &expr,
                                           ObExprEqualCheckContext *check_context) const
 {
@@ -5567,12 +5522,6 @@ int ObOpPseudoColumnRawExpr::inner_deep_copy(ObIRawExprCopier &copier)
   if (OB_FAIL(ObTerminalRawExpr::inner_deep_copy(copier))) {
   }
   return ret;
-}
-
-int ObOpPseudoColumnRawExpr::replace_expr(const common::ObIArray<ObRawExpr *> &other_exprs,
-                                          const common::ObIArray<ObRawExpr *> &new_exprs)
-{
-  return ObTerminalRawExpr::replace_expr(other_exprs, new_exprs);
 }
 
 bool ObOpPseudoColumnRawExpr::inner_same_as(

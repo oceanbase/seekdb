@@ -65,7 +65,7 @@ public:
   ObSortFuncs sort_cmp_funs_;
 };
 
-class ObPxMSCoordOp : public ObPxCoordOp
+class ObPxMSCoordOp : public SortedPxCoordOp
 {
 public:
   ObPxMSCoordOp(ObExecContext &exec_ctx, const ObOpSpec &spec, ObOpInput *input);
@@ -121,13 +121,7 @@ public:
   int init_row_heap(int64_t n_ways);
 
   // initialize readers after receive channel root DFO.
-  virtual int receive_channel_root_dfo(ObExecContext &ctx,
-                                       ObDfo &parent,
-                                       ObPxTaskChSets &parent_ch_sets) override;
   // initialize readers after receive channel root DFO.
-  virtual int receive_channel_root_dfo(ObExecContext &ctx,
-                                       ObDfo &parent,
-                                       dtl::ObDtlChTotalInfo &ch_info) override;
   void reset_finish_ch_cnt() { finish_ch_cnt_ = 0; }
   void reset_readers();
   void reuse_heap() {
@@ -140,7 +134,7 @@ private:
   int next_row(ObReceiveRowReader &reader, bool &wait_next_msg);
   virtual int setup_loop_proc() override;
   int init_store_rows(int64_t n_ways);
-  int setup_readers();
+  int setup_readers() override;
   void destroy_readers();
   virtual void clean_dfos_dtl_interm_result() override
   {

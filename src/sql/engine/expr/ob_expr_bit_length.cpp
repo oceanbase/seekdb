@@ -72,12 +72,9 @@ int ObExprBitLength::cg_expr(ObExprCGCtx &op_cg_ctx, const ObRawExpr &raw_expr, 
   return ret;
 }
 
-int ObExprBitLength::calc_null(const ObExpr &expr, ObEvalCtx &ctx, ObDatum &expr_datum)
+int ObExprBitLength::calc_null(const ObExpr &, ObEvalCtx &, ObDatum &expr_datum)
 {
-  UNUSED(expr);
-  UNUSED(ctx);
-  expr_datum.set_null();
-  return OB_SUCCESS;
+  return ObExpr::set_null_result(expr_datum);
 }
 
 int ObExprBitLength::calc_bit_length(const ObExpr &expr, ObEvalCtx &ctx, ObDatum &expr_datum)

@@ -56,6 +56,7 @@ inline int gettimeofday(struct timeval* tp, void* tzp) {
 #include <typeinfo>
 #include <type_traits>
 #include "lib/utility/ob_platform_utils.h"  // Platform compatibility layer (includes spinlock compat)
+#include "lib/utility/ob_utility.h"
 #include "lib/utility/utility.h"
 #include "lib/oblog/ob_log.h"
 #include "lib/hash_func/murmur_hash.h"
@@ -1087,7 +1088,7 @@ public:
         blocks_num_ = 1;
         array_size_ = total_size;
       } else {
-        blocks_num_ = upper_align(total_size, array_size) / array_size;
+        blocks_num_ = common::upper_align(total_size, array_size) / array_size;
         array_size_ = array_size;
       }
       if (NULL == (blocks_ = (Block *)allocer_.alloc(blocks_num_ * sizeof(Block)))) {
@@ -1138,12 +1139,6 @@ public:
     return blocks_[block_pos][array_pos];
   }
 public:
-  static int64_t upper_align(const int64_t input, const int64_t align)
-  {
-    int64_t ret = input;
-    ret = (input + align - 1) & ~(align - 1);
-    return ret;
-  }
   static bool is_2exp(const int64_t n)
   {
     return !(n & (n - 1));

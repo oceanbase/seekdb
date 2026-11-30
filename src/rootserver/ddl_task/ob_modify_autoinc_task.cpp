@@ -284,7 +284,7 @@ int ObModifyAutoincTask::modify_autoinc()
     ret = OB_NOT_INIT;
   } else if (OB_ISNULL(local_management_service)) {
     ret = OB_ERR_SYS;
-  } else if (OB_FAIL(check_update_autoinc_end(is_update_autoinc_end))) {
+  } else if (OB_FAIL(check_update_autoinc_end(update_autoinc_job_ret_code_, is_update_autoinc_end))) {
   } else if (!is_update_autoinc_end && update_autoinc_job_time_ == 0) {
     const ObTableSchema *orig_table_schema = nullptr;
     ObTableSchema new_table_schema;
@@ -472,19 +472,6 @@ int ObModifyAutoincTask::cleanup_impl()
     ret = OB_NOT_INIT;
   } else if (OB_FAIL(report_error_code(unused_str))) {
   } else if (OB_FAIL(remove_task_record())) {
-  }
-  return ret;
-}
-
-int ObModifyAutoincTask::check_update_autoinc_end(bool &is_end)
-{
-  int ret = OB_SUCCESS;
-  if (INT64_MAX == update_autoinc_job_ret_code_) {
-    // not finish
-  } else {
-    is_end = true;
-    ret_code_ = update_autoinc_job_ret_code_;
-    ret = ret_code_;
   }
   return ret;
 }

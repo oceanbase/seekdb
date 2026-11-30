@@ -396,11 +396,7 @@ void ObRsSliceWriter::free_tablet_writer()
 
 void ObRsSliceWriter::free_lob_writer()
 {
-  if (nullptr != lob_writer_) {
-    lob_writer_->~ObLobMacroBlockWriter();
-    ob_free(lob_writer_);
-    lob_writer_ = nullptr;
-  }
+  ObLobMacroBlockWriter::free_heap_writer(lob_writer_);
 }
 
 int ObRsSliceWriter::switch_next_slice(ObHeapSliceInfo &heap_info)

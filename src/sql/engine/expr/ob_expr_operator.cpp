@@ -1197,7 +1197,7 @@ int ObExprOperator::aggregate_temporal_accuracy_for_merge(ObExprResType &type,
       }
     }
     if (OB_UNLIKELY(scale < 0)) {
-      type.set_scale(ObAccuracy::MAX_ACCURACY2[0][type.get_type()].get_scale());
+      type.set_scale(ObAccuracy::MAX_ACCURACY[type.get_type()].get_scale());
     } else {
       type.set_scale(scale);
     }

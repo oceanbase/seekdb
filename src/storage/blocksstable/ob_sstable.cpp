@@ -121,11 +121,8 @@ int ObSSTableMetaCache::init(
 
 void ObSSTableMetaCache::set_upper_trans_version(const int64_t upper_trans_version)
 {
-  if (INT64_MAX == max_merged_trans_version_) {
-    upper_trans_version_ = upper_trans_version;
-  } else {
-    upper_trans_version_ = std::max(upper_trans_version, max_merged_trans_version_);
-  }
+  upper_trans_version_ = ObSSTableBasicMeta::calculate_upper_trans_version(
+      upper_trans_version, max_merged_trans_version_);
 }
 
 OB_DEF_SERIALIZE_SIMPLE(ObSSTableMetaCache)

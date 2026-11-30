@@ -160,20 +160,6 @@ int ObUpdateIndexStatusHelper::init_()
   return ret;
 }
 
-int ObUpdateIndexStatusHelper::operation_before_commit_()
-{
-  int ret = OB_SUCCESS;
-  // do nothing
-  return ret;
-}
-
-int ObUpdateIndexStatusHelper::clean_on_fail_commit_()
-{
-  int ret = OB_SUCCESS;
-  // do nothing
-  return ret;
-}
-
 int ObUpdateIndexStatusHelper::construct_and_adjust_result_(int &return_ret)
 {
   int ret = return_ret;

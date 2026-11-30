@@ -815,7 +815,7 @@ int ObOBJLock::prepare_priority_task(
     WRLockGuard guard(rwlock_);
     // step 1, if priority queue uncertain or for leader,
     // clear priority queue and switch service for follower
-    const bool need_switch = priority_queue_.need_switch_service_for_follower();
+    const bool need_switch = priority_queue_.has_non_dummy_first();
     if (need_switch) {
       priority_queue_.reset(allocator);
       priority_queue_.generate_dummy_first_for_follower();
@@ -1993,7 +1993,7 @@ int ObOBJLock::switch_to_leader(ObMalloc &allocator)
     // step 1, check and clear
     // if not empty, check priority queue
     // if not from follower, clear priority queue
-    const bool need_clear = priority_queue_.need_clear_for_leader();
+    const bool need_clear = priority_queue_.has_non_dummy_first();
     if (need_clear) {
       LOG_INFO("clear priority queue for new leader", K(ret), K_(priority_queue));
       priority_queue_.reset(allocator);
@@ -2935,22 +2935,9 @@ int ObObjLockPriorityQueue::check_first(
   return ret;
 }
 
-bool ObObjLockPriorityQueue::need_clear_for_leader() const
+bool ObObjLockPriorityQueue::has_non_dummy_first() const
 {
-  bool ret_bool = true;
-  if (INT64_MAX == current_id_ && ObTableLockPriority::LOW == current_priority_) {
-    ret_bool = false;
-  }
-  return ret_bool;
-}
-
-bool ObObjLockPriorityQueue::need_switch_service_for_follower() const
-{
-  bool ret_bool = true;
-  if (INT64_MAX == current_id_ && ObTableLockPriority::LOW == current_priority_) {
-    ret_bool = false;
-  }
-  return ret_bool;
+  return INT64_MAX != current_id_ || ObTableLockPriority::LOW != current_priority_;
 }
 
 void ObObjLockPriorityQueue::generate_dummy_first_for_follower()

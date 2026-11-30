@@ -1022,11 +1022,7 @@ int ObTransformGroupByPushdown::get_tables_from_params(ObDMLStmt &stmt,
 
 int ObTransformGroupByPushdown::adjust_transform_types(uint64_t &transform_types)
 {
-  int ret = OB_SUCCESS;
-  if (cost_based_trans_tried_) {
-    transform_types &= (~(1 << transformer_type_));
-  }
-  return ret;
+  return disable_after_cost_based_attempt(transform_types);
 }
 
 int ObTransformGroupByPushdown::check_push_down_into_join_validity(ObSelectStmt *stmt, bool &is_valid)

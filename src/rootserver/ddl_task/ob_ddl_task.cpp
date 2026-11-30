@@ -3276,6 +3276,19 @@ int ObDDLTaskRecordOperator::get_running_tasks_inner_sql(
   return ret;
 }
 
+int ObDDLTask::check_update_autoinc_end(const int64_t &job_ret_code, bool &is_end)
+{
+  int ret = OB_SUCCESS;
+  if (INT64_MAX == job_ret_code) {
+    // not finish
+  } else {
+    is_end = true;
+    ret_code_ = job_ret_code;
+    ret = ret_code_;
+  }
+  return ret;
+}
+
 int ObDDLTask::serialize_alter_table_params(
     const obcall::ObAlterTableArg &arg, char *buf, int64_t buf_len, int64_t &pos) const
 {

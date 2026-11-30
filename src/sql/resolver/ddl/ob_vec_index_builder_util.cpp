@@ -1111,25 +1111,15 @@ int ObVecIndexBuilderUtil::set_vec_vid_rowkey_table_columns(
   return ret;
 }
 
-/*
-  bigint  char(1)   vector_type
-  vid     type      vector
-*/
-int ObVecIndexBuilderUtil::set_vec_delta_buffer_table_columns(
+int ObVecIndexBuilderUtil::populate_aux_table_columns(
     const ObCreateIndexArg &arg,
     const ObTableSchema &data_schema,
-    ObVectorIndexParam& index_param,
-    ObTableSchema &index_schema)
+    ObVectorIndexParam &index_param,
+    ObTableSchema &index_schema,
+    int ret,
+    const char *success_message)
 {
-  int ret = OB_SUCCESS;
-  if (!data_schema.is_valid() ||
-      (!share::schema::is_vec_delta_buffer_type(arg.index_type_)) ||
-      arg.index_columns_.count() != 2 ||  /*vid, type column */
-      arg.store_columns_.count() != 1) {  /* vector column */ /* not a pseudo column ora_rowscn */
-    ret = OB_INVALID_ARGUMENT;
-  }
   HEAP_VAR(ObRowDesc, row_desc) {
-    // 1. add delta_buffer_table vid, type column
     for (int64_t i = 0; OB_SUCC(ret) && i < arg.index_columns_.count(); ++i) {
       const ObColumnSchemaV2 *vec_column = nullptr;
       const ObColumnSortItem &vec_col_item = arg.index_columns_.at(i);
@@ -1154,11 +1144,9 @@ int ObVecIndexBuilderUtil::set_vec_delta_buffer_table_columns(
       index_schema.set_rowkey_column_num(row_desc.get_column_num());
       index_schema.set_index_column_num(row_desc.get_column_num());
     }
-    // 2. add delta_buffer_table vector column
     for (int64_t i = 0; OB_SUCC(ret) && i < arg.store_columns_.count(); ++i) {
       const ObColumnSchemaV2 *store_column = nullptr;
       const ObString &store_column_name = arg.store_columns_.at(i);
-      // is_rowkey is false, order_in_rowkey will not be used
       const ObOrderType order_in_rowkey = ObOrderType::DESC;
       if (OB_UNLIKELY(store_column_name.empty())) {
         ret = OB_ERR_UNEXPECTED;
@@ -1174,7 +1162,6 @@ int ObVecIndexBuilderUtil::set_vec_delta_buffer_table_columns(
                                                         true/*is_specified_storing_col*/))) {
       }
     }
-    // 3. add part key column
     if (OB_FAIL(ret)) {
     } else if (OB_FAIL(set_part_key_columns(data_schema, index_schema))) {
     } else if (OB_FAIL(set_extra_info_columns(data_schema, row_desc, false, index_param, index_schema))) {
@@ -1182,10 +1169,31 @@ int ObVecIndexBuilderUtil::set_vec_delta_buffer_table_columns(
 
     if (FAILEDx(index_schema.sort_column_array_by_column_id())) {
     } else {
-      LOG_INFO("succeed to set vec delta buffer table columns", K(index_schema));
+      LOG_INFO(success_message, K(index_schema));
     }
   }
   return ret;
+}
+
+/*
+  bigint  char(1)   vector_type
+  vid     type      vector
+*/
+int ObVecIndexBuilderUtil::set_vec_delta_buffer_table_columns(
+    const ObCreateIndexArg &arg,
+    const ObTableSchema &data_schema,
+    ObVectorIndexParam& index_param,
+    ObTableSchema &index_schema)
+{
+  int ret = OB_SUCCESS;
+  if (!data_schema.is_valid() ||
+      (!share::schema::is_vec_delta_buffer_type(arg.index_type_)) ||
+      arg.index_columns_.count() != 2 ||  /*vid, type column */
+      arg.store_columns_.count() != 1) {  /* vector column */ /* not a pseudo column ora_rowscn */
+    ret = OB_INVALID_ARGUMENT;
+  }
+  return populate_aux_table_columns(arg, data_schema, index_param, index_schema, ret,
+                                    "succeed to set vec delta buffer table columns");
 }
 
 
@@ -1206,64 +1214,8 @@ int ObVecIndexBuilderUtil::set_vec_index_id_table_columns(
       arg.store_columns_.count() != 1) {  /* vector column */
     ret = OB_INVALID_ARGUMENT;
   }
-  HEAP_VAR(ObRowDesc, row_desc) {
-    // 1. add index_id_table scn, vid column
-    for (int64_t i = 0; OB_SUCC(ret) && i < arg.index_columns_.count(); ++i) {
-      const ObColumnSchemaV2 *vec_column = nullptr;
-      const ObColumnSortItem &vec_col_item = arg.index_columns_.at(i);
-      const ObString &vec_col_name = vec_col_item.column_name_;
-      if (vec_col_name.empty()) {
-        ret = OB_ERR_UNEXPECTED;
-      } else if (OB_ISNULL(vec_column = data_schema.get_column_schema(vec_col_name))) {
-        ret = OB_ERR_KEY_COLUMN_DOES_NOT_EXITS;
-        LOG_USER_ERROR(OB_ERR_KEY_COLUMN_DOES_NOT_EXITS,
-                       vec_col_name.length(), vec_col_name.ptr());
-      } else if (OB_FAIL(ObIndexBuilderUtil::add_column(vec_column,
-                                                        true/*is_index_column*/,
-                                                        true/*is_rowkey*/,
-                                                        arg.index_columns_.at(i).order_type_,
-                                                        row_desc,
-                                                        index_schema,
-                                                        false/*is_hidden*/,
-                                                        false/*is_specified_storing_col*/))) {
-      }
-    }
-    if (OB_SUCC(ret)) {
-      index_schema.set_rowkey_column_num(row_desc.get_column_num());
-      index_schema.set_index_column_num(row_desc.get_column_num());
-    }
-    // 2. add index_id_table vector column
-    for (int64_t i = 0; OB_SUCC(ret) && i < arg.store_columns_.count(); ++i) {
-      const ObColumnSchemaV2 *store_column = nullptr;
-      const ObString &store_column_name = arg.store_columns_.at(i);
-      // is_rowkey is false, order_in_rowkey will not be used
-      const ObOrderType order_in_rowkey = ObOrderType::DESC;
-      if (OB_UNLIKELY(store_column_name.empty())) {
-        ret = OB_ERR_UNEXPECTED;
-      } else if (OB_ISNULL(store_column = data_schema.get_column_schema(store_column_name))) {
-        ret = OB_ERR_BAD_FIELD_ERROR;
-      } else if (OB_FAIL(ObIndexBuilderUtil::add_column(store_column,
-                                                        false/*is_index_column*/,
-                                                        false/*is_rowkey*/,
-                                                        order_in_rowkey,
-                                                        row_desc,
-                                                        index_schema,
-                                                        false/*is_hidden*/,
-                                                        true/*is_specified_storing_col*/))) {
-      }
-    }
-    // 3. add part key column
-    if (OB_FAIL(ret)) {
-    } else if (OB_FAIL(set_part_key_columns(data_schema, index_schema))) {
-    } else if (OB_FAIL(set_extra_info_columns(data_schema, row_desc, false, index_param, index_schema))) {
-    }
-    //
-    if (FAILEDx(index_schema.sort_column_array_by_column_id())) {
-    } else {
-      LOG_INFO("succeed to set vec index id table columns", K(index_schema));
-    }
-  }
-  return ret;
+  return populate_aux_table_columns(arg, data_schema, index_param, index_schema, ret,
+                                    "succeed to set vec index id table columns");
 }
 
 
@@ -1360,64 +1312,8 @@ int ObVecIndexBuilderUtil::set_hybrid_vec_log_table_columns(
       arg.store_columns_.count() != 1) {  /* chunk column */
     ret = OB_INVALID_ARGUMENT;
   }
-  HEAP_VAR(ObRowDesc, row_desc) {
-    // 1. add hybrid_vec_log_table vid, type column
-    for (int64_t i = 0; OB_SUCC(ret) && i < arg.index_columns_.count(); ++i) {
-      const ObColumnSchemaV2 *vec_column = nullptr;
-      const ObColumnSortItem &vec_col_item = arg.index_columns_.at(i);
-      const ObString &vec_col_name = vec_col_item.column_name_;
-      if (vec_col_name.empty()) {
-        ret = OB_ERR_UNEXPECTED;
-      } else if (OB_ISNULL(vec_column = data_schema.get_column_schema(vec_col_name))) {
-        ret = OB_ERR_KEY_COLUMN_DOES_NOT_EXITS;
-        LOG_USER_ERROR(OB_ERR_KEY_COLUMN_DOES_NOT_EXITS,
-                       vec_col_name.length(), vec_col_name.ptr());
-      } else if (OB_FAIL(ObIndexBuilderUtil::add_column(vec_column,
-                                                        true/*is_index_column*/,
-                                                        true/*is_rowkey*/,
-                                                        arg.index_columns_.at(i).order_type_,
-                                                        row_desc,
-                                                        index_schema,
-                                                        false/*is_hidden*/,
-                                                        false/*is_specified_storing_col*/))) {
-      }
-    }
-    if (OB_SUCC(ret)) {
-      index_schema.set_rowkey_column_num(row_desc.get_column_num());
-      index_schema.set_index_column_num(row_desc.get_column_num());
-    }
-    // 2. add hybrid_vec_log_table chunk column
-    for (int64_t i = 0; OB_SUCC(ret) && i < arg.store_columns_.count(); ++i) {
-      const ObColumnSchemaV2 *store_column = nullptr;
-      const ObString &store_column_name = arg.store_columns_.at(i);
-      // is_rowkey is false, order_in_rowkey will not be used
-      const ObOrderType order_in_rowkey = ObOrderType::DESC;
-      if (OB_UNLIKELY(store_column_name.empty())) {
-        ret = OB_ERR_UNEXPECTED;
-      } else if (OB_ISNULL(store_column = data_schema.get_column_schema(store_column_name))) {
-        ret = OB_ERR_BAD_FIELD_ERROR;
-      } else if (OB_FAIL(ObIndexBuilderUtil::add_column(store_column,
-                                                        false/*is_index_column*/,
-                                                        false/*is_rowkey*/,
-                                                        order_in_rowkey,
-                                                        row_desc,
-                                                        index_schema,
-                                                        false/*is_hidden*/,
-                                                        true/*is_specified_storing_col*/))) {
-      }
-    }
-    // 3. add part key column
-    if (OB_FAIL(ret)) {
-    } else if (OB_FAIL(set_part_key_columns(data_schema, index_schema))) {
-    } else if (OB_FAIL(set_extra_info_columns(data_schema, row_desc, false, index_param, index_schema))) {
-    }
-
-    if (FAILEDx(index_schema.sort_column_array_by_column_id())) {
-    } else {
-      LOG_INFO("succeed to set hybrid vec log table columns", K(index_schema));
-    }
-  }
-  return ret;
+  return populate_aux_table_columns(arg, data_schema, index_param, index_schema, ret,
+                                    "succeed to set hybrid vec log table columns");
 }
 
 
@@ -1437,64 +1333,8 @@ int ObVecIndexBuilderUtil::set_hybrid_vec_embedded_vec_table_columns(
       arg.store_columns_.count() != 1) {  /* vector column */
     ret = OB_INVALID_ARGUMENT;
   }
-  HEAP_VAR(ObRowDesc, row_desc) {
-    // 1. add delta_buffer_table vid, row_key column
-    for (int64_t i = 0; OB_SUCC(ret) && i < arg.index_columns_.count(); ++i) {
-      const ObColumnSchemaV2 *vec_column = nullptr;
-      const ObColumnSortItem &vec_col_item = arg.index_columns_.at(i);
-      const ObString &vec_col_name = vec_col_item.column_name_;
-      if (vec_col_name.empty()) {
-        ret = OB_ERR_UNEXPECTED;
-      } else if (OB_ISNULL(vec_column = data_schema.get_column_schema(vec_col_name))) {
-        ret = OB_ERR_KEY_COLUMN_DOES_NOT_EXITS;
-        LOG_USER_ERROR(OB_ERR_KEY_COLUMN_DOES_NOT_EXITS,
-                       vec_col_name.length(), vec_col_name.ptr());
-      } else if (OB_FAIL(ObIndexBuilderUtil::add_column(vec_column,
-                                                        true/*is_index_column*/,
-                                                        true/*is_rowkey*/,
-                                                        arg.index_columns_.at(i).order_type_,
-                                                        row_desc,
-                                                        index_schema,
-                                                        false/*is_hidden*/,
-                                                        false/*is_specified_storing_col*/))) {
-      }
-    }
-    if (OB_SUCC(ret)) {
-      index_schema.set_rowkey_column_num(row_desc.get_column_num());
-      index_schema.set_index_column_num(row_desc.get_column_num());
-    }
-    // 2. add hybrid_vec_embedded_table vector column
-    for (int64_t i = 0; OB_SUCC(ret) && i < arg.store_columns_.count(); ++i) {
-      const ObColumnSchemaV2 *store_column = nullptr;
-      const ObString &store_column_name = arg.store_columns_.at(i);
-      // is_rowkey is false, hybrid_vec_embedded_table will not be used
-      const ObOrderType order_in_rowkey = ObOrderType::DESC;
-      if (OB_UNLIKELY(store_column_name.empty())) {
-        ret = OB_ERR_UNEXPECTED;
-      } else if (OB_ISNULL(store_column = data_schema.get_column_schema(store_column_name))) {
-        ret = OB_ERR_BAD_FIELD_ERROR;
-      } else if (OB_FAIL(ObIndexBuilderUtil::add_column(store_column,
-                                                        false/*is_index_column*/,
-                                                        false/*is_rowkey*/,
-                                                        order_in_rowkey,
-                                                        row_desc,
-                                                        index_schema,
-                                                        false/*is_hidden*/,
-                                                        true/*is_specified_storing_col*/))) {
-      }
-    }
-    // 3. add part key column
-    if (OB_FAIL(ret)) {
-    } else if (OB_FAIL(set_part_key_columns(data_schema, index_schema))) {
-    } else if (OB_FAIL(set_extra_info_columns(data_schema, row_desc, false, index_param, index_schema))) {
-    }
-
-    if (FAILEDx(index_schema.sort_column_array_by_column_id())) {
-    } else {
-      LOG_INFO("succeed to set hybrid vec embedded table columns", K(index_schema));
-    }
-  }
-  return ret;
+  return populate_aux_table_columns(arg, data_schema, index_param, index_schema, ret,
+                                    "succeed to set hybrid vec embedded table columns");
 }
 
 int ObVecIndexBuilderUtil::adjust_vec_args(

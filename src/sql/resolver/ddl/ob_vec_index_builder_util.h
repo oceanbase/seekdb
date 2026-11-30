@@ -490,6 +490,13 @@ private:
   static bool is_column_exist(
       const ObTableSchema &index_schema,
       const ObColumnSchemaV2 &col);
+  static int populate_aux_table_columns(
+      const obcall::ObCreateIndexArg &arg,
+      const ObTableSchema &data_schema,
+      ObVectorIndexParam &index_param,
+      ObTableSchema &index_schema,
+      int ret,
+      const char *success_message);
   static int set_part_key_columns(
       const ObTableSchema &data_schema,
       ObTableSchema &index_schema);

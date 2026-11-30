@@ -1130,12 +1130,7 @@ int ObChunkRowStore::Iterator::get_next_row(const StoredRow *&sr)
 
 int ObChunkRowStore::RowIterator::get_next_row(const StoredRow *&sr)
 {
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(store_->get_store_row(*this, sr))) {
-    if (OB_ITER_END != ret) {
-    }
-  }
-  return ret;
+  return store_->get_store_row(*this, sr);
 }
 
 /* from StoredRow to NewRow */

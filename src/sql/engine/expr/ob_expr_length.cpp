@@ -77,12 +77,9 @@ int ObExprLength::cg_expr(ObExprCGCtx &op_cg_ctx, const ObRawExpr &raw_expr, ObE
   return ret;
 }
 
-int ObExprLength::calc_null(const ObExpr &expr, ObEvalCtx &ctx, ObDatum &expr_datum)
+int ObExprLength::calc_null(const ObExpr &, ObEvalCtx &, ObDatum &expr_datum)
 {
-  UNUSED(expr);
-  UNUSED(ctx);
-  expr_datum.set_null();
-  return OB_SUCCESS;
+  return ObExpr::set_null_result(expr_datum);
 }
 int ObExprLength::calc_mysql_mode(const ObExpr &expr, ObEvalCtx &ctx, ObDatum &expr_datum)
 {

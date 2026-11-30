@@ -523,6 +523,14 @@ public:
   template <typename ...TS>
   OB_INLINE int eval_param_value(ObEvalCtx &ctx, TS &...args) const;
 
+  OB_INLINE int eval_params_and_copy_first(ObEvalCtx &ctx, common::ObDatum &result) const;
+  static OB_INLINE int set_null_result(common::ObDatum &result)
+  {
+    result.set_null();
+    return common::OB_SUCCESS;
+  }
+  OB_INLINE int set_null_result_for_one_arg(common::ObDatum &result) const;
+
   // batch version for eval_param_value
   template <typename ...TS>
   OB_INLINE int eval_batch_param_value(ObEvalCtx &ctx, const ObBitVector &skip,
@@ -1032,6 +1040,24 @@ _Pragma("GCC diagnostic ignored \"-Warray-bounds\"")
 _Pragma("GCC diagnostic pop")
   }
   return ret;
+}
+
+OB_INLINE int ObExpr::eval_params_and_copy_first(ObEvalCtx &ctx, common::ObDatum &result) const
+{
+  common::ObDatum *arg = nullptr;
+  int ret = eval_param_value(ctx, arg);
+  if (OB_SUCC(ret)) {
+    result.set_datum(*arg);
+  }
+  return ret;
+}
+
+OB_INLINE int ObExpr::set_null_result_for_one_arg(common::ObDatum &result) const
+{
+  if (arg_cnt_ != 1) {
+    return common::OB_ERR_UNEXPECTED;
+  }
+  return set_null_result(result);
 }
 
 template <typename ...TS>

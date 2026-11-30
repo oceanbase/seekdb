@@ -17,6 +17,8 @@
 #ifndef OCEANBASE_COMMON_OB_VIRTUAL_TABLE_SCANNER_ITERATOR_
 #define OCEANBASE_COMMON_OB_VIRTUAL_TABLE_SCANNER_ITERATOR_
 
+#include "lib/allocator/page_arena.h"
+#include "lib/hash/ob_hashmap.h"
 #include "lib/net/ob_addr.h"
 #include "observer/virtual_table/ob_virtual_table_iterator.h"
 #include "sql/ob_scanner.h"
@@ -97,11 +99,15 @@ protected:
   }
 
   template <typename Iterator>
-  void reset_server_scan(ObString &ipstr, int32_t &port, Iterator &iter)
+  void reset_server_scan(ObString &ipstr, int32_t &port, Iterator &iter,
+                         ObArenaAllocator *arena = nullptr)
   {
     port = 0;
     ipstr.reset();
     iter.reset();
+    if (nullptr != arena) {
+      arena->reuse();
+    }
     start_to_read_ = false;
   }
 
@@ -126,6 +132,23 @@ protected:
 private:
   DISALLOW_COPY_AND_ASSIGN(ObVirtualTableScannerIterator);
 };
+
+class StatusTableScanner : public ObVirtualTableScannerIterator
+{
+protected:
+  using AllStatus = hash::ObHashMap<ObString, ObObj>;
+  virtual int fetch_all_status(AllStatus &all_status) = 0;
+  int read_status_row(ObNewRow *&row, const lib::ObLabel &bucket_label);
+
+private:
+  static constexpr int64_t STATUS_COLUMN_COUNT = 2;
+  static constexpr int64_t STATUS_MAP_BUCKET_NUM = 10;
+  enum Column {
+    VARIABLE_NAME = OB_APP_MIN_COLUMN_ID,
+    VARIABLE_VALUE,
+  };
+};
+
 }
 }
 #endif /* OCEANBASE_COMMON_OB_VIRTUAL_TABLE_SCANNER_ITERATOR_ */

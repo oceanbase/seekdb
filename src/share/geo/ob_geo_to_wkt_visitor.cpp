@@ -442,34 +442,22 @@ int ObGeoToWktVisitor::visit(ObIWkbGeomLineString *geo)
 
 int ObGeoToWktVisitor::visit(ObIWkbGeogMultiPoint *geo)
 {
-  INIT_SUCC(ret);
-  if (OB_FAIL(appendMultiPrefix(geo))) {
-  }
-  return ret;
+  return appendMultiPrefix(geo);
 }
 
 int ObGeoToWktVisitor::visit(ObIWkbGeomMultiPoint *geo)
 {
-  INIT_SUCC(ret);
-  if (OB_FAIL(appendMultiPrefix(geo))) {
-  }
-  return ret;
+  return appendMultiPrefix(geo);
 }
 
 int ObGeoToWktVisitor::visit(ObIWkbGeogMultiLineString *geo)
 {
-  INIT_SUCC(ret);
-  if (OB_FAIL(appendMultiPrefix(geo))) {
-  }
-  return ret;
+  return appendMultiPrefix(geo);
 }
 
 int ObGeoToWktVisitor::visit(ObIWkbGeomMultiLineString *geo)
 {
-  INIT_SUCC(ret);
-  if (OB_FAIL(appendMultiPrefix(geo))) {
-  }
-  return ret;
+  return appendMultiPrefix(geo);
 }
 
 int ObGeoToWktVisitor::visit(ObIWkbGeogPolygon *geo)
@@ -492,34 +480,22 @@ int ObGeoToWktVisitor::visit(ObIWkbGeomPolygon *geo)
 
 int ObGeoToWktVisitor::visit(ObIWkbGeogMultiPolygon *geo)
 {
-  INIT_SUCC(ret);
-  if (OB_FAIL(appendMultiPrefix(geo))) {
-  }
-  return ret;
+  return appendMultiPrefix(geo);
 }
 
 int ObGeoToWktVisitor::visit(ObIWkbGeomMultiPolygon *geo)
 {
-  INIT_SUCC(ret);
-  if (OB_FAIL(appendMultiPrefix(geo))) {
-  }
-  return ret;
+  return appendMultiPrefix(geo);
 }
 
 int ObGeoToWktVisitor::visit(ObIWkbGeogCollection *geo)
 {
-  INIT_SUCC(ret);
-  if (OB_FAIL(appendCollectionPrefix(geo))) {
-  }
-  return ret;
+  return appendCollectionPrefix(geo);
 }
 
 int ObGeoToWktVisitor::visit(ObIWkbGeomCollection *geo)
 {
-  INIT_SUCC(ret);
-  if (OB_FAIL(appendCollectionPrefix(geo))) {
-  }
-  return ret;
+  return appendCollectionPrefix(geo);
 }
 
 int ObGeoToWktVisitor::finish(ObIWkbGeogMultiPoint *geo)

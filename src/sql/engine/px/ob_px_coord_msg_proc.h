@@ -47,7 +47,6 @@ public:
   // msg processor callback
   virtual int on_sqc_finish_msg(ObExecContext &ctx, const ObPxFinishSqcResultMsg &pkt) = 0;
   virtual int on_eof_row(ObExecContext &ctx) = 0;
-  virtual int on_sqc_init_fail(ObDfo &dfo, ObPxSqcMeta &sqc) = 0;
   virtual int on_interrupted(ObExecContext &ctx, const ObInterruptCode &ic) = 0;
   virtual int on_piece_msg(ObExecContext &ctx, const ObBarrierPieceMsg &pkt) = 0;
   virtual int on_piece_msg(ObExecContext &ctx, const ObWinbufPieceMsg &pkt) = 0;

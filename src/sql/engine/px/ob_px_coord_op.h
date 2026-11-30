@@ -157,6 +157,17 @@ protected:
   bool use_serial_scheduler_;
 };
 
+class SortedPxCoordOp : public ObPxCoordOp
+{
+public:
+  using ObPxCoordOp::ObPxCoordOp;
+  int receive_channel_root_dfo(ObExecContext &ctx, ObDfo &parent, ObPxTaskChSets &parent_ch_sets) override;
+  int receive_channel_root_dfo(ObExecContext &ctx, ObDfo &parent, dtl::ObDtlChTotalInfo &ch_info) override;
+
+protected:
+  virtual int setup_readers() = 0;
+};
+
 class ObPxCoordSpec : public ObPxReceiveSpec
 {
   OB_UNIS_VERSION_V(1);

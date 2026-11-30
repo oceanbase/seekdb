@@ -65,14 +65,11 @@ int ObExprSpatialMbr::calc_result1(common::ObObj &result,
   return OB_SUCCESS;
 }
 
-int ObExprSpatialMbr::eval_spatial_mbr(const ObExpr &expr,
-                                       ObEvalCtx &ctx,
+int ObExprSpatialMbr::eval_spatial_mbr(const ObExpr &,
+                                       ObEvalCtx &,
                                        ObDatum &res)
 {
-  UNUSED(expr);
-  UNUSED(ctx);
-  res.set_null();
-  return OB_SUCCESS;
+  return ObExpr::set_null_result(res);
 }
 
 int ObExprSpatialMbr::cg_expr(ObExprCGCtx &expr_cg_ctx,

@@ -334,13 +334,18 @@ DEFINE_GET_SERIALIZE_SIZE(ObSSTableBasicMeta)
   return len;
 }
 
+int64_t ObSSTableBasicMeta::calculate_upper_trans_version(
+    const int64_t upper_trans_version, const int64_t max_merged_trans_version)
+{
+  return INT64_MAX == max_merged_trans_version
+      ? upper_trans_version
+      : std::max(upper_trans_version, max_merged_trans_version);
+}
+
 void ObSSTableBasicMeta::set_upper_trans_version(const int64_t upper_trans_version)
 {
-  if (INT64_MAX == max_merged_trans_version_) {
-    upper_trans_version_ = upper_trans_version;
-  } else {
-    upper_trans_version_ = std::max(upper_trans_version, max_merged_trans_version_);
-  }
+  upper_trans_version_ = calculate_upper_trans_version(
+      upper_trans_version, max_merged_trans_version_);
 }
 
 void ObSSTableBasicMeta::set_filled_tx_scn(const share::SCN &filled_tx_scn)

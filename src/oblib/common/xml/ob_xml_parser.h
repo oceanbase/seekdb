@@ -136,6 +136,7 @@ public:
 
 protected:
   ObXmlNode* get_last_child(ObXmlNode* cur_node);
+  int append_after_removing_empty_text(ObXmlNode* node);
 
 protected:
   ObIAllocator* allocator_ = nullptr;

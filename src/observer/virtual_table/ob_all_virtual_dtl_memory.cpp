@@ -164,25 +164,12 @@ void ObAllVirtualDtlMemory::destroy()
 
 void ObAllVirtualDtlMemory::reset()
 {
-  port_ = 0;
-  ipstr_.reset();
-  iter_.reset();
-  arena_allocator_.reuse();
-  start_to_read_ = false;
+  reset_server_scan(ipstr_, port_, iter_, &arena_allocator_);
 }
 
 int ObAllVirtualDtlMemory::inner_open()
 {
-  int ret = OB_SUCCESS;
-  if (!start_to_read_) {
-    if (OB_FAIL(iter_.init())) {
-    } else {
-      start_to_read_ = true;
-      if (OB_FAIL(get_server_ip_and_port(ipstr_, port_))) {
-      }
-    }
-  }
-  return ret;
+  return init_server_scan(ipstr_, port_, [this]() { return iter_.init(); });
 }
 
 int ObAllVirtualDtlMemory::inner_get_next_row(ObNewRow *&row)

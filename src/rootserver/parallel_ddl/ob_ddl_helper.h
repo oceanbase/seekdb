@@ -128,8 +128,8 @@ protected:
   int gen_task_id_and_schema_versions_();
   virtual int operate_schemas_() = 0;
   int register_ddl_trans_signal_();
-  virtual int operation_before_commit_() = 0;
-  virtual int clean_on_fail_commit_() = 0;
+  virtual int operation_before_commit_() { return common::OB_SUCCESS; }
+  virtual int clean_on_fail_commit_() { return common::OB_SUCCESS; }
   virtual int construct_and_adjust_result_(int &return_ret) = 0;
   virtual ObDDLSQLTransaction &get_trans_();
   virtual ObDDLSQLTransaction *get_external_trans_();
@@ -167,12 +167,16 @@ protected:
       const bool is_foreign_key,
       bool &exist);
   int check_database_legitimacy_(const ObString &database_name, uint64_t &database_id);
+  int check_database_after_state_check_(const ObString &database_name, uint64_t &database_id);
 
   int check_parallel_ddl_conflict_(const common::ObIArray<share::schema::ObBasedSchemaObjectInfo> &based_schema_object_infos);
   int add_lock_table_udt_id_(const ObTableSchema &table_schema);
   int check_table_udt_exist_(const ObTableSchema &table_schema);
   ObSchemaType transfer_obj_type_to_schema_type_for_dep_(const ObObjectType obj_type);
   int get_current_version_(int64_t &version);
+  static bool dep_compare_func_(const std::pair<uint64_t, share::schema::ObObjectType> &a,
+                                const std::pair<uint64_t, share::schema::ObObjectType> &b)
+  { return a.first > b.first || (a.first == b.first && a.second > b.second); }
 private:
   int add_lock_object_to_map_(
       const uint64_t lock_obj_id,
@@ -188,9 +192,6 @@ private:
              const uint64_t obj_id,
              const transaction::tablelock::ObTableLockMode lock_mode,
              const ObLockOBJType obj_type);
-  static bool dep_compare_func_(const std::pair<uint64_t, share::schema::ObObjectType> &a,
-                                const std::pair<uint64_t, share::schema::ObObjectType> &b)
-  { return a.first > b.first || (a.first == b.first && a.second > b.second); }
   int check_schema_version_()
   {
     return ObDDLHelperUtils::check_schema_version();

@@ -54,28 +54,8 @@ int ObPxMSCoordOp::ObPxMSCoordOpEventListener::on_root_data_channel_setup()
   return ret;
 }
 
-int ObPxMSCoordOp::receive_channel_root_dfo(ObExecContext &ctx,
-                                            ObDfo &parent,
-                                            ObPxTaskChSets &parent_ch_sets)
-{
-  int ret = OB_SUCCESS;
-  OZ(ObPxCoordOp::receive_channel_root_dfo(ctx, parent, parent_ch_sets));
-  OZ(setup_readers());
-  return ret;
-}
-
-int ObPxMSCoordOp::receive_channel_root_dfo(ObExecContext &ctx,
-                                            ObDfo &parent,
-                                            dtl::ObDtlChTotalInfo &ch_info)
-{
-  int ret = OB_SUCCESS;
-  OZ(ObPxCoordOp::receive_channel_root_dfo(ctx, parent, ch_info));
-  OZ(setup_readers());
-  return ret;
-}
-
 ObPxMSCoordOp::ObPxMSCoordOp(ObExecContext &exec_ctx, const ObOpSpec &spec, ObOpInput *input)
-: ObPxCoordOp(exec_ctx, spec, input),
+: SortedPxCoordOp(exec_ctx, spec, input),
   listener_(*this),
   serial_scheduler_(coord_info_, *this, listener_),
   parallel_scheduler_(coord_info_, *this, listener_, msg_proc_),

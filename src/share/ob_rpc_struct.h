@@ -1956,6 +1956,7 @@ public:
   bool is_valid() const;
   void reset();
   int assign(const ObCreateTabletInfo &info);
+  bool is_bind_hidden_tablets() const;
   int init(const ObIArray<common::ObTabletID> &tablet_ids,
            const common::ObTabletID data_tablet_id,
            const common::ObIArray<int64_t> &table_schema_index,

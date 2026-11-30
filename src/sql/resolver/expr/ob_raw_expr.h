@@ -2602,8 +2602,6 @@ public:
   virtual ~ObConstRawExpr() {}
   int assign(const ObRawExpr &other) override;
   int inner_deep_copy(ObIRawExprCopier &copier) override;
-  virtual int replace_expr(const common::ObIArray<ObRawExpr *> &other_exprs,
-                           const common::ObIArray<ObRawExpr *> &new_exprs);
   void set_value(const oceanbase::common::ObObj &val);
   void set_literal_prefix(const common::ObString &name);
   void set_obj_param(const oceanbase::common::ObObj &param);
@@ -2681,8 +2679,6 @@ public:
 
   int assign(const ObRawExpr &other) override;
 
-  virtual int replace_expr(const common::ObIArray<ObRawExpr *> &other_exprs,
-                           const common::ObIArray<ObRawExpr *> &new_exprs) override;
   virtual bool inner_same_as(const ObRawExpr &expr,
                              ObExprEqualCheckContext *check_context) const override;
   virtual void inner_calc_hash() override;
@@ -2715,8 +2711,6 @@ public:
     : ObConstRawExpr(val, expr_type), is_contain_assign_(false), query_has_udf_(false) {}
   virtual ~ObUserVarIdentRawExpr() {}
   int assign(const ObRawExpr &other) override;
-  virtual int replace_expr(const common::ObIArray<ObRawExpr *> &other_exprs,
-                           const common::ObIArray<ObRawExpr *> &new_exprs) override;
   virtual void reset();
   virtual bool inner_same_as(const ObRawExpr &expr,
                              ObExprEqualCheckContext *check_context) const override;
@@ -3205,8 +3199,6 @@ public:
     }
   virtual ~ObSetOpRawExpr() {}
   virtual int do_visit(ObRawExprVisitor &visitor) override;
-  virtual int replace_expr(const common::ObIArray<ObRawExpr *> &other_exprs,
-                           const common::ObIArray<ObRawExpr *> &new_exprs) override;
   int get_name_internal(char *buf, const int64_t buf_len, int64_t &pos, ExplainType type) const;
   virtual bool inner_same_as(const ObRawExpr &expr,
                              ObExprEqualCheckContext *check_context) const override;
@@ -4815,8 +4807,6 @@ public:
   }
   virtual ~ObPseudoColumnRawExpr() {}
   int assign(const ObRawExpr &other) override;
-  virtual int replace_expr(const common::ObIArray<ObRawExpr *> &other_exprs,
-                           const common::ObIArray<ObRawExpr *> &new_exprs);
   virtual bool inner_same_as(const ObRawExpr &expr,
                              ObExprEqualCheckContext *check_context) const override;
   virtual void inner_calc_hash() override;
@@ -4859,8 +4849,6 @@ public:
 
   int inner_deep_copy(ObIRawExprCopier &copier) override;
 
-  virtual int replace_expr(const common::ObIArray<ObRawExpr *> &other_exprs,
-                           const common::ObIArray<ObRawExpr *> &new_exprs) override;
   virtual bool inner_same_as(const ObRawExpr &expr,
                              ObExprEqualCheckContext *check_context) const override;
   virtual void inner_calc_hash() override;

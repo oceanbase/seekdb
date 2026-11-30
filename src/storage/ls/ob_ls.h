@@ -652,12 +652,14 @@ private:
   ObLSReservedSnapshotMgr reserved_snapshot_mgr_;
   ObLSResvSnapClogHandler reserved_snapshot_clog_handler_;
   ObMediumCompactionClogHandler medium_compaction_clog_handler_;
+  template <typename GetReplay, typename GetLocal, typename GetCheckpoint>
+  int register_log_handlers_(logservice::ObLogBaseType type,
+                             GetReplay get_replay, GetLocal get_local, GetCheckpoint get_checkpoint);
   int register_vector_index_log_handler_(
       logservice::ObLogBaseType type,
       data_plane::ObIVectorIndexLogHandler &handler);
-  void unregister_vector_index_log_handler_(logservice::ObLogBaseType type);
+  void unregister_log_handlers_(logservice::ObLogBaseType type);
   int register_composition_log_handler_(logservice::ObLogBaseType type);
-  void unregister_composition_log_handler_(logservice::ObLogBaseType type);
   int init_vector_idx_scheduler_();
   void stop_vector_idx_scheduler_();
   void destroy_vector_idx_scheduler_();

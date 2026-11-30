@@ -798,6 +798,15 @@ int ObDDLHelper::obj_lock_with_lock_id_(
   }
   return ret;
 }
+int ObDDLHelper::check_database_after_state_check_(const ObString &database_name, uint64_t &database_id)
+{
+  int ret = check_inner_stat_();
+  if (OB_SUCC(ret)) {
+    ret = check_database_legitimacy_(database_name, database_id);
+  }
+  return ret;
+}
+
 int ObDDLHelper::check_database_legitimacy_(const ObString &database_name, uint64_t &database_id)
 {
   int ret = OB_SUCCESS;

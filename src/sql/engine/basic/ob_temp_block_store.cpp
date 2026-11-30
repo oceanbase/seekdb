@@ -657,10 +657,7 @@ void ObTempBlockStore::inc_mem_hold(int64_t hold)
 
 void ObTempBlockStore::free_blk_mem(void *mem, const int64_t size /* = 0 */)
 {
-  if (nullptr != mem) {
-    ObChunkStoreUtil::release_linked_block<LinkNode>(mem, allocator_);
-    inc_mem_hold(-(size + sizeof(LinkNode)));
-  }
+  ObChunkStoreUtil::release_linked_block<LinkNode>(mem, allocator_, size, mem_stat_, mem_hold_);
 }
 
 int ObTempBlockStore::load_block(BlockReader &reader, const int64_t block_id,

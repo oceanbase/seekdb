@@ -704,6 +704,7 @@ protected:
     return task_can_retry() && (!share::ObIDDLTask::in_ddl_retry_black_list(ret_code) && (share::ObIDDLTask::in_ddl_retry_white_list(ret_code)
              || MAX_ERR_TOLERANCE_CNT > ++err_code_occurence_cnt_));
   }
+  int check_update_autoinc_end(const int64_t &job_ret_code, bool &is_end);
   int serialize_alter_table_params(
       const obcall::ObAlterTableArg &arg, char *buf, int64_t buf_len, int64_t &pos) const;
   int deserialize_alter_table_params(

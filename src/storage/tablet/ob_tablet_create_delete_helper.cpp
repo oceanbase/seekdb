@@ -437,11 +437,5 @@ int ObTabletCreateDeleteHelper::create_empty_sstable(
   return ret;
 }
 
-bool ObTabletCreateDeleteHelper::is_pure_hidden_tablets(const ObCreateTabletInfo &info)
-{
-  const ObTabletID &data_tablet_id = info.data_tablet_id_;
-  const ObSArray<ObTabletID> &tablet_ids = info.tablet_ids_;
-  return tablet_ids.count() >= 1 && !is_contain(tablet_ids, data_tablet_id) && info.is_create_bind_hidden_tablets_;
-}
 } // namespace storage
 } // namespace oceanbase

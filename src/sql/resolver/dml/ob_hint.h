@@ -646,79 +646,70 @@ private:
   QbNameList qb_names_;
 };
 
-class ObLeftToAntiHint : public ObTransHint
+class TableListTransHint : public ObTransHint
+{
+public:
+  int print_hint_desc(PlanText &plan_text) const override
+  { return ObHint::print_table_list(table_list_, plan_text); }
+  int get_all_table_in_hint(ObIArray<ObTableInHint*> &all_tables) override;
+  common::ObIArray<TablesInHint> &get_tb_name_list() { return table_list_; }
+  const common::ObIArray<TablesInHint> &get_tb_name_list() const { return table_list_; }
+
+  INHERIT_TO_STRING_KV("ObHint", ObHint, K_(table_list));
+
+protected:
+  explicit TableListTransHint(ObItemType hint_type) : ObTransHint(hint_type), table_list_() {}
+  int assign_table_list(const TableListTransHint &other);
+  bool matches_enabled_table(ObCollationType cs_type, const TableItem &table) const;
+
+  common::ObSEArray<TablesInHint, 4, common::ModulePageAllocator, true> table_list_;
+};
+
+class ObLeftToAntiHint : public TableListTransHint
 {
 public:
   ObLeftToAntiHint(ObItemType hint_type)
-    : ObTransHint(hint_type),
-      table_list_()
+    : TableListTransHint(hint_type)
   {
     set_hint_class(HINT_LEFT_TO_ANTI);
   }
   int assign(const ObLeftToAntiHint &other);
   virtual ~ObLeftToAntiHint() {}
 
-  virtual int print_hint_desc(PlanText &plan_text) const override { return ObHint::print_table_list(table_list_, plan_text); }
-  virtual int get_all_table_in_hint(ObIArray<ObTableInHint*> &all_tables) override;
-  common::ObIArray<TablesInHint> & get_tb_name_list() { return table_list_; }
-  const common::ObIArray<TablesInHint> & get_tb_name_list() const { return table_list_; }
   bool enable_left_to_anti(ObCollationType cs_type, const TableItem &table) const;
-
-  INHERIT_TO_STRING_KV("ObHint", ObHint, K_(table_list));
-
-private:
-  common::ObSEArray<TablesInHint, 4, common::ModulePageAllocator, true> table_list_;
 };
-class ObEliminateJoinHint : public ObTransHint
+
+class ObEliminateJoinHint : public TableListTransHint
 {
 public:
   ObEliminateJoinHint(ObItemType hint_type)
-    : ObTransHint(hint_type),
-      table_list_()
+    : TableListTransHint(hint_type)
   {
     set_hint_class(HINT_ELIMINATE_JOIN);
   }
   int assign(const ObEliminateJoinHint &other);
   virtual ~ObEliminateJoinHint() {}
 
-  virtual int print_hint_desc(PlanText &plan_text) const override { return ObHint::print_table_list(table_list_, plan_text); }
-  virtual int get_all_table_in_hint(ObIArray<ObTableInHint*> &all_tables) override;
-  common::ObIArray<TablesInHint> & get_tb_name_list() { return table_list_; }
-  const common::ObIArray<TablesInHint> & get_tb_name_list() const { return table_list_; }
   bool enable_eliminate_join(ObCollationType cs_type, const TableItem &table) const;
-
-  INHERIT_TO_STRING_KV("ObHint", ObHint, K_(table_list));
-
-private:
-  common::ObSEArray<TablesInHint, 4, common::ModulePageAllocator, true> table_list_;
 };
 
-class ObGroupByPlacementHint : public ObTransHint
+class ObGroupByPlacementHint : public TableListTransHint
 {
 public:
   ObGroupByPlacementHint(ObItemType hint_type)
-    : ObTransHint(hint_type),
-      table_list_()
+    : TableListTransHint(hint_type)
   {
     set_hint_class(HINT_GROUPBY_PLACEMENT);
   }
   int assign(const ObGroupByPlacementHint &other);
   virtual ~ObGroupByPlacementHint() {}
 
-  virtual int print_hint_desc(PlanText &plan_text) const override { return ObHint::print_table_list(table_list_, plan_text); }
-  virtual int get_all_table_in_hint(ObIArray<ObTableInHint*> &all_tables) override;
-  common::ObIArray<TablesInHint> & get_tb_name_list() { return table_list_; }
-  const common::ObIArray<TablesInHint> & get_tb_name_list() const { return table_list_; }
   bool enable_groupby_placement(ObCollationType cs_type, const ObIArray<TableItem *> &tables) const;
   bool enable_groupby_placement(ObCollationType cs_type,
                                 const ObIArray<TableItem *> &tables,
                                 bool &is_all_not_match) const;
-
-  INHERIT_TO_STRING_KV("ObHint", ObHint, K_(table_list));
-
-private:
-  common::ObSEArray<TablesInHint, 4, common::ModulePageAllocator, true> table_list_;
 };
+
 class ObCoalesceAggrHint : public ObTransHint
 {
 public:

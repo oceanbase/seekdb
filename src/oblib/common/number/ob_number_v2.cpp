@@ -4265,6 +4265,63 @@ int ObNumber::div_v3(const ObNumber &other, ObNumber &value, ObIAllocator &alloc
 
 //tanh(x)= sinh(x) / cosh(x) = (e^x - e^(-x)) / (e^x + e^(-x))
 
+template <typename Allocator>
+int ObNumber::calculate_nonzero_remainder(const ObNumber &other, const Desc &dividend_desc,
+    const Desc &divisor_desc, Allocator &allocator, ObNumber &res) const
+{
+  int ret = OB_SUCCESS;
+  ObDivArray dividend, divisor, rem;
+  int32_t dividend_move = d_.len_ - 1;
+  int32_t dividend_exp = get_decode_exp(dividend_desc.desc_) - dividend_move;
+  int32_t divisor_move = other.d_.len_ - 1;
+  int32_t divisor_exp = get_decode_exp(divisor_desc.desc_) - divisor_move;
+  dividend_move += std::max(0, dividend_exp - divisor_exp);
+  divisor_move += std::max(0, divisor_exp - dividend_exp);
+
+  dividend.from(digits_, d_.len_, dividend_move + 1);
+  divisor.from(other.digits_, other.d_.len_, divisor_move + 1);
+
+  dividend.rem(divisor, rem);
+
+  if (rem.is_zero()) {
+    res.set_zero();
+  } else {
+    int64_t sum_exp = get_decode_exp(divisor_desc.desc_);
+    uint32_t sum_digits[OB_REM_BUFFER_SIZE] = {};
+    rem.get_uint32_digits(sum_digits, OB_REM_BUFFER_SIZE);
+    int32_t offset = 0;
+    int32_t sum_len = rem.len_;
+    while (offset < rem.len_ && sum_digits[offset] == 0) {
+      ++offset;
+      --sum_exp;
+      --sum_len;
+    }
+    if (sum_len > OB_MAX_DECIMAL_DIGIT) {
+      sum_len = OB_MAX_DECIMAL_DIGIT;
+    }
+    int32_t end = offset + sum_len - 1;
+    while (sum_digits[end] == 0) {
+      --end;
+      --sum_len;
+    }
+    uint32_t *digit_mem = NULL;
+    Desc sum_desc = exp_rem_(dividend_desc, divisor_desc);
+    if (OB_FAIL(calc_desc_and_check(sum_desc.desc_, sum_exp, (uint8_t)sum_len, sum_desc))) {
+      if (OB_DECIMAL_PRECISION_OVERFLOW == ret) {
+        res.set_zero();
+        ret = OB_SUCCESS;
+      }
+    } else if (OB_ISNULL(digit_mem = (uint32_t *)allocator.alloc(sizeof(uint32_t) * sum_len))) {
+      ret = OB_ALLOCATE_MEMORY_FAILED;
+      LOG_ERROR("failed to alloc mem", "size", sizeof(uint32_t) * sum_len, K(ret));
+    } else {
+      MEMCPY(digit_mem, sum_digits + offset, sizeof(uint32_t) * sum_len);
+      res.assign(sum_desc.desc_, (uint32_t*)digit_mem);
+    }
+  }
+  return ret;
+}
+
 int ObNumber::rem_v2_(const ObNumber &other, ObNumber &value, IAllocator &allocator) const
 {
   int ret = OB_SUCCESS;
@@ -4285,57 +4342,7 @@ int ObNumber::rem_v2_(const ObNumber &other, ObNumber &value, IAllocator &alloca
       res.from(*this, allocator);
     }
   } else { // promise : dividend > divisor
-    // remove ObCalcVector
-    ObDivArray dividend, divisor, rem;
-    int32_t dividend_move = d_.len_ - 1;
-    int32_t dividend_exp = get_decode_exp(dividend_desc.desc_) - dividend_move;
-    int32_t divisor_move = other.d_.len_ - 1;
-    int32_t divisor_exp = get_decode_exp(divisor_desc.desc_) - divisor_move;
-    dividend_move += std::max(0, dividend_exp - divisor_exp);
-    divisor_move += std::max(0, divisor_exp - dividend_exp);
-
-    dividend.from(digits_, d_.len_, dividend_move + 1);
-    divisor.from(other.digits_, other.d_.len_, divisor_move + 1);
-
-    dividend.rem(divisor, rem);
-
-    if (rem.is_zero()) {
-      res.set_zero();
-    } else {
-      int64_t sum_exp = get_decode_exp(divisor_desc.desc_);
-      uint32_t sum_digits[OB_REM_BUFFER_SIZE] = {};
-      rem.get_uint32_digits(sum_digits, OB_REM_BUFFER_SIZE);
-      int32_t offset = 0;
-      int32_t sum_len = rem.len_;
-      while (offset < rem.len_ && sum_digits[offset] == 0) {
-        ++offset;
-        --sum_exp;
-        --sum_len;
-      }
-      if (sum_len > OB_MAX_DECIMAL_DIGIT) {
-        sum_len = OB_MAX_DECIMAL_DIGIT;
-//        normalize_digit_(sum_digits + offset, OB_MAX_DECIMAL_DIGIT);
-      }
-      int32_t end = offset + sum_len - 1;
-      while (sum_digits[end] == 0) {
-        --end;
-        --sum_len;
-      }
-      uint32_t *digit_mem = NULL;
-      Desc sum_desc = exp_rem_(dividend_desc, divisor_desc);
-      if (OB_FAIL(calc_desc_and_check(sum_desc.desc_, sum_exp, (uint8_t)sum_len, sum_desc))) {
-        if (OB_DECIMAL_PRECISION_OVERFLOW == ret) {
-          res.set_zero();
-          ret = OB_SUCCESS;
-        }
-      } else if (OB_ISNULL(digit_mem = (uint32_t *)allocator.alloc(sizeof(uint32_t) * sum_len))) {
-        ret = OB_ALLOCATE_MEMORY_FAILED;
-        LOG_ERROR("failed to alloc mem", "size", sizeof(uint32_t) * sum_len, K(ret));
-      } else {
-        MEMCPY(digit_mem, sum_digits + offset, sizeof(uint32_t) * sum_len);
-        res.assign(sum_desc.desc_, (uint32_t*)digit_mem);
-      }
-    }
+    ret = calculate_nonzero_remainder(other, dividend_desc, divisor_desc, allocator, res);
   }
   if (OB_SUCC(ret)) {
     value = res;
@@ -4367,56 +4374,7 @@ int ObNumber::rem_v3(const ObNumber &other, ObNumber &value, ObIAllocator &alloc
       res.deep_copy_v3(*this, allocator);
     }
   } else { // promise : dividend > divisor
-    // remove ObCalcVector
-    ObDivArray dividend, divisor, rem;
-    int32_t dividend_move = d_.len_ - 1;
-    int32_t dividend_exp = get_decode_exp(dividend_desc.desc_) - dividend_move;
-    int32_t divisor_move = other.d_.len_ - 1;
-    int32_t divisor_exp = get_decode_exp(divisor_desc.desc_) - divisor_move;
-    dividend_move += std::max(0, dividend_exp - divisor_exp);
-    divisor_move += std::max(0, divisor_exp - dividend_exp);
-
-    dividend.from(digits_, d_.len_, dividend_move + 1);
-    divisor.from(other.digits_, other.d_.len_, divisor_move + 1);
-
-    dividend.rem(divisor, rem);
-    if (rem.is_zero()) {
-      res.set_zero();
-    } else {
-      int64_t sum_exp = get_decode_exp(divisor_desc.desc_);
-      uint32_t sum_digits[OB_REM_BUFFER_SIZE] = {};
-      rem.get_uint32_digits(sum_digits, OB_REM_BUFFER_SIZE);
-      int32_t offset = 0;
-      int32_t sum_len = rem.len_;
-      while (offset < rem.len_ && sum_digits[offset] == 0) {
-        ++offset;
-        --sum_exp;
-        --sum_len;
-      }
-      if (sum_len > OB_MAX_DECIMAL_DIGIT) {
-        sum_len = OB_MAX_DECIMAL_DIGIT;
-//        normalize_digit_(sum_digits + offset, OB_MAX_DECIMAL_DIGIT);
-      }
-      int32_t end = offset + sum_len - 1;
-      while (sum_digits[end] == 0) {
-        --end;
-        --sum_len;
-      }
-      uint32_t *digit_mem = NULL;
-      Desc sum_desc = exp_rem_(dividend_desc, divisor_desc);
-      if (OB_FAIL(calc_desc_and_check(sum_desc.desc_, sum_exp, (uint8_t)sum_len, sum_desc))) {
-        if (OB_DECIMAL_PRECISION_OVERFLOW == ret) {
-          res.set_zero();
-          ret = OB_SUCCESS;
-        }
-      } else if (OB_ISNULL(digit_mem = (uint32_t *)allocator.alloc(sizeof(uint32_t) * sum_len))) {
-        ret = OB_ALLOCATE_MEMORY_FAILED;
-        LOG_ERROR("failed to alloc mem", "size", sizeof(uint32_t) * sum_len, K(ret));
-      } else {
-        MEMCPY(digit_mem, sum_digits + offset, sizeof(uint32_t) * sum_len);
-        res.assign(sum_desc.desc_, (uint32_t*)digit_mem);
-      }
-    }
+    ret = calculate_nonzero_remainder(other, dividend_desc, divisor_desc, allocator, res);
   }
   if (OB_SUCC(ret)) {
     value = res;

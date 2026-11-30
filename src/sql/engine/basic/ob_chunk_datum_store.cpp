@@ -1606,12 +1606,7 @@ int ObChunkDatumStore::RowIterator::convert_to_row(
 
 int ObChunkDatumStore::RowIterator::get_next_row(const StoredRow *&sr)
 {
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(store_->get_store_row(*this, sr))) {
-    if (OB_ITER_END != ret) {
-    }
-  }
-  return ret;
+  return store_->get_store_row(*this, sr);
 }
 
 int ObChunkDatumStore::RowIterator::get_next_batch(const StoredRow **rows,

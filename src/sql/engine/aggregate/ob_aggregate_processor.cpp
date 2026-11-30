@@ -4065,9 +4065,9 @@ int ObAggregateProcessor::linear_inter_calc(const ObAggrInfo &aggr_info,
         factor_meta.type_ = ObNumberType;
         factor_meta.cs_type_ = CS_TYPE_BINARY;
         factor_meta.scale_
-            = ObAccuracy::DDL_DEFAULT_ACCURACY2[0][ObNumberType].get_scale();
+            = ObAccuracy::DDL_DEFAULT_ACCURACY[ObNumberType].get_scale();
         factor_meta.precision_
-            = ObAccuracy::DDL_DEFAULT_ACCURACY2[0][ObNumberType].get_precision();
+            = ObAccuracy::DDL_DEFAULT_ACCURACY[ObNumberType].get_precision();
         if (OB_FAIL(arith->setup_datum_metas(factor_meta /* factor meta */,
                                              order_expr->datum_meta_ /* prev meta */,
                                              order_expr->datum_meta_ /* cur meta */))) {

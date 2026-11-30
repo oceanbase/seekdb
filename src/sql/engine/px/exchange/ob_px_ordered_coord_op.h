@@ -56,7 +56,7 @@ public:
 
 };
 
-class ObPxOrderedCoordOp : public ObPxCoordOp
+class ObPxOrderedCoordOp : public SortedPxCoordOp
 {
 public:
   ObPxOrderedCoordOp(ObExecContext &exec_ctx, const ObOpSpec &spec, ObOpInput *input);
@@ -113,17 +113,12 @@ public:
   virtual ObIPxCoordEventListener &get_listenner() override { return listener_; }
 
     // initialize readers after receive channel root DFO.
-  virtual int receive_channel_root_dfo(ObExecContext &ctx,
-                                       ObDfo &parent,
-                                       ObPxTaskChSets &parent_ch_sets) override;
   // initialize readers after receive channel root DFO.
-  virtual int receive_channel_root_dfo(ObExecContext &ctx,
-                                       ObDfo &parent,
-                                       dtl::ObDtlChTotalInfo &ch_info) override;
 private:
 
   int setup_loop_proc() override;
-  int setup_readers();
+  int setup_readers() override;
+  int process_ordered_channel(int ret);
   void destroy_readers();
   int next_row(ObReceiveRowReader &reader, bool &wait_next_msg);
   int next_rows(ObReceiveRowReader &reader, int64_t max_row_cnt, int64_t &read_rows);

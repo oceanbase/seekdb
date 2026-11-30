@@ -30,6 +30,49 @@ namespace sql
 class ObChunkStoreUtil
 {
 public:
+  template <typename Block>
+  struct BlockList
+  {
+  public:
+    BlockList() : head_(NULL), last_(NULL), size_(0) {}
+    inline int64_t get_size() const { return size_; }
+    inline bool is_empty() const { return size_ == 0; }
+    inline Block* get_first() const { return head_; }
+    inline void reset() { size_ = 0; head_ = NULL; last_ = NULL; }
+
+    inline void add_last(Block* blk)
+    {
+      if (NULL == head_) {
+        head_ = blk;
+        last_ = blk;
+        blk->next_ = NULL;
+      } else {
+        last_->next_ = blk;
+        blk->next_ = NULL;
+        last_ = blk;
+      }
+      size_++;
+    }
+
+    inline Block* remove_first() {
+      Block* cur = head_;
+      if (NULL != head_) {
+        head_ = head_->next_;
+        cur->next_ = NULL;
+        size_--;
+        if (0 == size_) {
+          last_ = NULL;
+        }
+      }
+      return cur;
+    }
+    TO_STRING_KV(K_(size), K_(head), K_(last), K_(*head), K_(last));
+  private:
+    Block* head_;
+    Block* last_;
+    int64_t size_;
+  };
+
   class IterationAge
   {
   public:
@@ -175,15 +218,19 @@ public:
     return ret;
   }
 
-  template <typename LinkNode>
-  static void release_linked_block(void *block, common::ObIAllocator *allocator)
+  template <typename LinkNode, typename MemStat>
+  static void release_linked_block(void *block, common::ObIAllocator *allocator,
+                                   const int64_t size, MemStat *const &mem_stat, int64_t &mem_hold)
   {
-    LinkNode *node = static_cast<LinkNode *>(block) - 1;
-    if (nullptr != node->get_next()) {
-      node->unlink();
+    if (nullptr != block) {
+      LinkNode *node = static_cast<LinkNode *>(block) - 1;
+      if (nullptr != node->get_next()) {
+        node->unlink();
+      }
+      node->~LinkNode();
+      allocator->free(node);
+      update_mem_hold(mem_stat, -(size + sizeof(LinkNode)), mem_hold);
     }
-    node->~LinkNode();
-    allocator->free(node);
   }
 
   template <typename MemStat>
@@ -209,6 +256,23 @@ public:
       target += IndexBlock::INDEX_BLOCK_SIZE;
     }
     return target;
+  }
+
+  template <typename RowIterator>
+  static void reset_row_cursor(RowIterator &it)
+  {
+    it.cur_iter_blk_ = nullptr;
+    it.cur_row_in_blk_ = 0;
+    it.cur_pos_in_blk_ = 0;
+    it.n_blocks_ = 0;
+    it.cur_nth_block_ = 0;
+  }
+
+  template <typename RowIterator>
+  static bool row_cursor_has_next(const RowIterator &it)
+  {
+    return it.cur_iter_blk_ != nullptr
+        && (it.cur_iter_blk_->get_next() != nullptr || it.cur_row_in_blk_ < it.cur_iter_blk_->rows_);
   }
 
   template <typename Block, typename RowIterator, typename StoredRow>

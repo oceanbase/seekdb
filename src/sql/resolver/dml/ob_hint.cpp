@@ -1483,7 +1483,7 @@ int QbNameList::print_qb_names(PlanText &plan_text, const bool print_quote) cons
 }
 
 
-int ObLeftToAntiHint::assign(const ObLeftToAntiHint &other)
+int TableListTransHint::assign_table_list(const TableListTransHint &other)
 {
   int ret = OB_SUCCESS;
   if (OB_FAIL(ObTransHint::assign(other))) {
@@ -1492,7 +1492,7 @@ int ObLeftToAntiHint::assign(const ObLeftToAntiHint &other)
   return ret;
 }
 
-int ObLeftToAntiHint::get_all_table_in_hint(ObIArray<ObTableInHint*> &all_tables)
+int TableListTransHint::get_all_table_in_hint(ObIArray<ObTableInHint*> &all_tables)
 {
   int ret = OB_SUCCESS;
   for (int64_t i = 0; OB_SUCC(ret) && i < table_list_.count(); ++i) {
@@ -1500,69 +1500,44 @@ int ObLeftToAntiHint::get_all_table_in_hint(ObIArray<ObTableInHint*> &all_tables
     }
   }
   return ret;
+}
+
+bool TableListTransHint::matches_enabled_table(ObCollationType cs_type, const TableItem &table) const
+{
+  bool bret = false;
+  if (is_enable_hint()) {
+    for (int64_t i = 0; !bret && i < table_list_.count(); ++i) {
+      bret = ObTableInHint::is_match_table_item(cs_type, table_list_.at(i), table);
+    }
+    bret |= table_list_.empty();
+  }
+  return bret;
+}
+
+int ObLeftToAntiHint::assign(const ObLeftToAntiHint &other)
+{
+  return assign_table_list(other);
 }
 
 bool ObLeftToAntiHint::enable_left_to_anti(ObCollationType cs_type, const TableItem &table) const
 {
-  bool bret = false;
-  if (is_enable_hint()) {
-    for (int64_t i = 0; !bret && i < table_list_.count(); ++i) {
-      bret = ObTableInHint::is_match_table_item(cs_type, table_list_.at(i), table);
-    }
-    bret |= table_list_.empty();
-  }
-  return bret;
+  return matches_enabled_table(cs_type, table);
 }
 
 int ObEliminateJoinHint::assign(const ObEliminateJoinHint &other)
 {
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(ObTransHint::assign(other))) {
-  } else if (OB_FAIL(table_list_.assign(other.get_tb_name_list()))) {
-  }
-  return ret;
-}
-
-int ObEliminateJoinHint::get_all_table_in_hint(ObIArray<ObTableInHint*> &all_tables)
-{
-  int ret = OB_SUCCESS;
-  for (int64_t i = 0; OB_SUCC(ret) && i < table_list_.count(); ++i) {
-    if (OB_FAIL(add_tables(table_list_.at(i), all_tables))) {
-    }
-  }
-  return ret;
+  return assign_table_list(other);
 }
 
 bool ObEliminateJoinHint::enable_eliminate_join(ObCollationType cs_type, const TableItem &table) const
 {
-  bool bret = false;
-  if (is_enable_hint()) {
-    for (int64_t i = 0; !bret && i < table_list_.count(); ++i) {
-      bret = ObTableInHint::is_match_table_item(cs_type, table_list_.at(i), table);
-    }
-    bret |= table_list_.empty();
-  }
-  return bret;
+  return matches_enabled_table(cs_type, table);
 }
 
 
 int ObGroupByPlacementHint::assign(const ObGroupByPlacementHint &other)
 {
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(ObTransHint::assign(other))) {
-  } else if (OB_FAIL(table_list_.assign(other.get_tb_name_list()))) {
-  }
-  return ret;
-}
-
-int ObGroupByPlacementHint::get_all_table_in_hint(ObIArray<ObTableInHint*> &all_tables)
-{
-  int ret = OB_SUCCESS;
-  for (int64_t i = 0; OB_SUCC(ret) && i < table_list_.count(); ++i) {
-    if (OB_FAIL(add_tables(table_list_.at(i), all_tables))) {
-    }
-  }
-  return ret;
+  return assign_table_list(other);
 }
 
 

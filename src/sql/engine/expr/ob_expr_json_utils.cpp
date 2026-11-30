@@ -335,7 +335,7 @@ int ObJsonUtil::get_accuracy_internal(ObAccuracy &accuracy,
         ObAccuracy::DDL_DEFAULT_ACCURACY[dest_type].get_length() : type_descriptor.length());
   } else {
     const ObAccuracy &def_acc =
-      ObAccuracy::DDL_DEFAULT_ACCURACY2[0][dest_type];
+      ObAccuracy::DDL_DEFAULT_ACCURACY[dest_type];
     if (ObNumberType == dest_type && 0 == type_descriptor.precision()) {
       accuracy.set_precision(def_acc.get_precision());
     } else {

@@ -636,6 +636,9 @@ protected:
   inline static Desc exp_max_(const Desc d1, const Desc d2) __attribute__((always_inline));
   inline static Desc exp_mul_(const Desc d1, const Desc d2) __attribute__((always_inline));
   inline static Desc exp_div_(const Desc d1, const Desc d2) __attribute__((always_inline));
+  template <typename Allocator>
+  int calculate_nonzero_remainder(const ObNumber &other, const Desc &dividend_desc,
+      const Desc &divisor_desc, Allocator &allocator, ObNumber &res) const;
   inline static Desc exp_rem_(const Desc d1, const Desc d2) __attribute__((always_inline));
   inline static bool is_ge_1_(const Desc d) __attribute__((always_inline));
   inline static bool is_lt_1_(const Desc d) __attribute__((always_inline));

@@ -890,7 +890,7 @@ int ObDDLRedefinitionTask::modify_autoinc(const ObDDLTaskStatus next_task_status
     ret = OB_NOT_INIT;
   } else if (OB_ISNULL(local_management_service)) {
     ret = OB_ERR_SYS;
-  } else if (OB_FAIL(check_update_autoinc_end(is_update_autoinc_end))) {
+  } else if (OB_FAIL(check_update_autoinc_end(update_autoinc_job_ret_code_, is_update_autoinc_end))) {
   } else {
     ObSchemaGetterGuard runtime_schema_guard;
     AlterTableSchema &alter_table_schema = alter_table_arg_.alter_table_schema_;
@@ -1057,19 +1057,6 @@ int ObDDLRedefinitionTask::success()
   } else if (OB_FAIL(finish())) {
   } else {
     need_retry_ = false;
-  }
-  return ret;
-}
-
-int ObDDLRedefinitionTask::check_update_autoinc_end(bool &is_end)
-{
-  int ret = OB_SUCCESS;
-  if (INT64_MAX == update_autoinc_job_ret_code_) {
-    // not finish
-  } else {
-    is_end = true;
-    ret_code_ = update_autoinc_job_ret_code_;
-    ret = ret_code_;
   }
   return ret;
 }

@@ -117,46 +117,9 @@ public:
     char payload_[0];
   } __attribute__((packed));
 
-  struct BlockList
+  struct BlockList : public ObChunkStoreUtil::BlockList<Block>
   {
-  public:
-    BlockList() : head_(NULL), last_(NULL), size_(0) {}
-    inline int64_t get_size() const { return size_; }
-    inline bool is_empty() { return size_ == 0; }
-    inline Block* get_first() const { return head_; }
-    inline void reset() { size_ = 0; head_ = NULL; last_ = NULL; }
-
-    inline void add_last(Block* blk)
-    {
-      if (NULL == head_) {
-        head_ = blk;
-        last_ = blk;
-        blk->next_ = NULL;
-      } else {
-        last_->next_ = blk;
-        blk->next_ = NULL;
-        last_ = blk;
-      }
-      size_++;
-    }
-
-    inline Block* remove_first() {
-      Block* cur = head_;
-      if (NULL != head_) {
-        head_ = head_->next_;
-        cur->next_ = NULL;
-        size_--;
-        if (0 == size_) {
-          last_ = NULL;
-        }
-      }
-      return cur;
-    }
-    TO_STRING_KV(K_(size), K_(head), K_(last), K_(*head), K_(last));
-  private:
-    Block* head_;
-    Block* last_;
-    int64_t size_;
+    bool is_empty() { return ObChunkStoreUtil::BlockList<Block>::is_empty(); }
   };
 
   /* contiguous memory:
@@ -224,7 +187,7 @@ public:
     int convert_to_row_full(common::ObNewRow &row, const StoredRow *sr);
     int convert_to_row_full(common::ObNewRow *&row, const StoredRow *sr);
 
-    void reset() { reset_cursor(); }
+    void reset() { ObChunkStoreUtil::reset_row_cursor(*this); }
     bool is_valid() const { return store_ != NULL && cur_iter_blk_ != NULL; }
     inline bool cur_blk_has_next() const
     {
@@ -232,21 +195,13 @@ public:
     }
     inline bool has_next() const
     {
-      return cur_iter_blk_ != NULL && (cur_iter_blk_->get_next() != NULL || cur_row_in_blk_ < cur_iter_blk_->rows_);
+      return ObChunkStoreUtil::row_cursor_has_next(*this);
     }
 
     TO_STRING_KV(KP_(store), K_(*store), K_(cur_iter_blk), K_(cur_row_in_blk), K_(cur_pos_in_blk),
         K_(n_blocks), K_(cur_nth_block));
   private:
     explicit RowIterator(ObChunkRowStore *row_store);
-    void reset_cursor()
-    {
-      cur_iter_blk_ = NULL;
-      cur_row_in_blk_ = 0;
-      cur_pos_in_blk_ = 0;
-      n_blocks_ = 0;
-      cur_nth_block_ = 0;
-    }
 
   protected:
     ObChunkRowStore* store_;

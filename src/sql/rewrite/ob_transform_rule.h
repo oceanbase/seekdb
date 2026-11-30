@@ -436,6 +436,7 @@ protected:
    * after transforming a rule, this function try to figure out which rules to apply in the next iteration
    */
   virtual int adjust_transform_types(uint64_t &transform_types);
+  int disable_after_cost_based_attempt(uint64_t &transform_types) const;
 
   /*
    * after transform happend, add a transform hint to transform context to generate outline data.

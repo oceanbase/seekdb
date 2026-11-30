@@ -67,13 +67,7 @@ protected:
                                     const common::ObIArray<ObSchemaIdVersion> &versions);
   int restore_obj_privs_();
   int handle_error_info_();
-  static bool dep_compare_func_(const std::pair<uint64_t, share::schema::ObObjectType> &a,
-                                const std::pair<uint64_t, share::schema::ObObjectType> &b)
-                                { return a.first > b.first
-                                         || (a.first == b.first && a.second > b.second); }
   virtual int operate_schemas_() override;
-  virtual int clean_on_fail_commit_() override;
-  virtual int operation_before_commit_() override;
   virtual int construct_and_adjust_result_(int &return_ret) override;
 protected:
   const obcall::ObCreateTableArg &arg_;

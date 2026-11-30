@@ -24,23 +24,13 @@ namespace oceanbase
 {
 namespace observer
 {
-class ObInfoSchemaSessionStatusTable : public common::ObVirtualTableScannerIterator
+class ObInfoSchemaSessionStatusTable : public common::StatusTableScanner
 {
-  #define SESSION_STATUS_MAP_BUCKET_NUM 10
-
-  static const int32_t SESSION_STATUS_COLUMN_COUNT = 2;
-  enum SESSION_STATUS_COLUMN {
-    VARIABLE_NAME = common::OB_APP_MIN_COLUMN_ID,
-    VARIABLE_VALUE,
-  };
-
   enum VARIABLE {
     THREADS_CONNECTED = 0,
     UPTIME,
     COMPRESSION
   };
-
-  typedef common::hash::ObHashMap<common::ObString, common::ObObj> AllStatus;
 
 public:
   ObInfoSchemaSessionStatusTable();
@@ -59,7 +49,7 @@ public:
   }
 private:
   DISALLOW_COPY_AND_ASSIGN(ObInfoSchemaSessionStatusTable);
-  int fetch_all_session_status(AllStatus &all_status);
+  int fetch_all_status(AllStatus &all_status) override;
 private:
   sql::ObSQLSessionInfo *cur_session_;
   const share::ObGlobalContext *global_ctx_;

@@ -713,24 +713,12 @@ void ObTxDataBackup::reset() { start_log_ts_.reset(); }
 
 int ObTxCommitLog::init_tx_data_backup(const share::SCN &start_scn)
 {
-  int ret = OB_SUCCESS;
-
-  if (OB_FAIL(tx_data_backup_.init(start_scn))) {
-  }
-
-  // TRANS_LOG(INFO, "init tx_data_backup_", K(ret), K(tx_data_backup_));
-  return ret;
+  return tx_data_backup_.init(start_scn);
 }
 
 int ObTxAbortLog::init_tx_data_backup(const share::SCN &start_scn)
 {
-  int ret = OB_SUCCESS;
-
-  if (OB_FAIL(tx_data_backup_.init(start_scn))) {
-  }
-
-  // TRANS_LOG(INFO, "init tx_data_backup_", K(ret), K(tx_data_backup_));
-  return ret;
+  return tx_data_backup_.init(start_scn);
 }
 
 // ============================== Tx Log Block =============================

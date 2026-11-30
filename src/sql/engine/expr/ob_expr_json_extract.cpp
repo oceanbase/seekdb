@@ -87,12 +87,9 @@ int ObExprJsonExtract::calc_result_typeN(ObExprResType& type,
   return ret;
 }
 
-int ObExprJsonExtract::eval_json_extract_null(const ObExpr &expr, ObEvalCtx &ctx, ObDatum &res)
+int ObExprJsonExtract::eval_json_extract_null(const ObExpr &, ObEvalCtx &, ObDatum &res)
 {
-  UNUSED(expr);
-  UNUSED(ctx);
-  res.set_null();
-  return OB_SUCCESS;
+  return ObExpr::set_null_result(res);
 }
 
 int ObExprJsonExtract::eval_json_extract(const ObExpr &expr, ObEvalCtx &ctx, ObDatum &res)

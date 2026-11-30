@@ -132,9 +132,7 @@ public:
   bool is_empty() const { return 0 == ATOMIC_LOAD(&total_size_); }
   void print() const;
 public:
-  // for target new leader
-  bool need_clear_for_leader() const;
-  bool need_switch_service_for_follower() const;
+  bool has_non_dummy_first() const;
   void generate_dummy_first_for_follower();
 private:
   bool is_first_(

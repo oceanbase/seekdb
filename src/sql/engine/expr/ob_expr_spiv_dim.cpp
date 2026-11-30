@@ -67,14 +67,11 @@ int ObExprSpivDim::cg_expr(
 }
 
 int ObExprSpivDim::generate_spiv_dim(
-    const ObExpr &raw_ctx,
-    ObEvalCtx &eval_ctx,
+    const ObExpr &,
+    ObEvalCtx &,
     ObDatum &expr_datum)
 {
-  int ret = OB_SUCCESS;
-  UNUSEDx(raw_ctx, eval_ctx);
-  expr_datum.set_null();
-  return ret;
+  return ObExpr::set_null_result(expr_datum);
 }
 
 }  // namespace sql

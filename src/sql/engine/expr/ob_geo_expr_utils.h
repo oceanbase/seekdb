@@ -37,6 +37,7 @@ namespace oceanbase
 namespace common
 {
 class ObCachedGeom;
+struct ObGeoFuncResWithNull;
 }
 namespace sql
 {
@@ -116,6 +117,10 @@ public:
   ObGeoExprUtils();
   static int calc_binary_predicate_result_type(ObExprResType &type, ObExprResType &type1,
                                               ObExprResType &type2, common::ObObjType result_type);
+  static int eval_nullable_geometry_relation(
+      const ObExpr &expr, ObEvalCtx &ctx, common::ObDatum &res, const char *func_name,
+      int (*eval_relation)(const common::ObGeoEvalCtx &, common::ObGeoFuncResWithNull &));
+
   static int prepare_binary_geometry_inputs(
       const char *func_name,
       common::ObSrsCacheGuard &srs_guard,
@@ -125,7 +130,9 @@ public:
       ObGeometry *&geo1,
       ObGeometry *&geo2,
       bool &is_null_res,
-      const ObSrsItem *&srs);
+      const ObSrsItem *&srs,
+      const char *integer_error_func = nullptr,
+      uint8_t build_flags = ObGeoBuildFlag::GEO_ALLOW_3D_DEFAULT | GEO_RESERVE_3D | GEO_NOT_COPY_WKB);
   static int calc_binary_geometry_result_type(
       ObExprResType &type, ObExprResType &type1, ObExprResType &type2);
   virtual ~ObGeoExprUtils() = default;

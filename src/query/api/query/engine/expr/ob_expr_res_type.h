@@ -82,6 +82,13 @@ public:
     accuracy_.set_accuracy(accuracy);
   }
   OB_INLINE void set_length(const common::ObLength length) { accuracy_.set_length(length); }
+  OB_INLINE void set_sysconst_varchar(const common::ObLength length)
+  {
+    set_varchar();
+    set_default_collation_type();
+    set_collation_level(common::CS_LEVEL_SYSCONST);
+    set_length(length);
+  }
   OB_INLINE void set_length_within_max_length(common::ObLength length, bool is_from_pl)
   {
     common::ObLength max_length = length;

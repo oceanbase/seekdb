@@ -285,70 +285,48 @@ OB_DEF_DESERIALIZE(TableAccessPlan::PartProjector)
   return ret;
 }
 
+template <typename Node>
+static PartitionCalcNode *allocate_partition_node(ObIAllocator &allocator)
+{
+  void *ptr = allocator.alloc(sizeof(Node));
+  return nullptr == ptr ? nullptr : new(ptr) Node(allocator);
+}
+
+static PartitionCalcNode *allocate_partition_calc_node(
+    ObIAllocator &allocator, PartitionCalcNode::NodeType type, bool &valid_type)
+{
+  switch (type) {
+    case PartitionCalcNode::PRE_RANGE_GRAPH:
+      return allocate_partition_node<ObPLPreRangeGraphNode>(allocator);
+    case PartitionCalcNode::FUNC_VALUE:
+      return allocate_partition_node<ObPLFuncValueNode>(allocator);
+    case PartitionCalcNode::COLUMN_VALUE:
+      return allocate_partition_node<ObPLColumnValueNode>(allocator);
+    case PartitionCalcNode::LIST_VALUE:
+      return allocate_partition_node<ObPLListValueNode>(allocator);
+    case PartitionCalcNode::CALC_AND:
+      return allocate_partition_node<ObPLAndNode>(allocator);
+    case PartitionCalcNode::CALC_OR:
+      return allocate_partition_node<ObPLOrNode>(allocator);
+    case PartitionCalcNode::GATHER_STAT:
+      return allocate_partition_node<ObPLGatherStatNode>(allocator);
+    default:
+      valid_type = false;
+      return nullptr;
+  }
+}
+
 PartitionCalcNode *PartitionCalcNode::create_part_calc_node(
     ObIAllocator &allocator,
     ObIArray<PartitionCalcNode*> &calc_nodes,
     PartitionCalcNode::NodeType type)
 {
-  void *ptr = NULL;
-  PartitionCalcNode *ret_node = NULL;
-  switch (type) {
-    case PartitionCalcNode::PRE_RANGE_GRAPH: {
-      ptr = allocator.alloc(sizeof(ObPLPreRangeGraphNode));
-      if (NULL != ptr) {
-        ret_node = new(ptr) ObPLPreRangeGraphNode(allocator);
-      }
-      break;
-    }
-    case PartitionCalcNode::FUNC_VALUE: {
-      ptr = allocator.alloc(sizeof(ObPLFuncValueNode));
-      if (NULL != ptr) {
-        ret_node = new(ptr) ObPLFuncValueNode(allocator);
-      }
-      break;
-    }
-    case PartitionCalcNode::COLUMN_VALUE: {
-      ptr = allocator.alloc(sizeof(ObPLColumnValueNode));
-      if (NULL != ptr) {
-        ret_node = new(ptr) ObPLColumnValueNode(allocator);
-      }
-      break;
-    }
-    case PartitionCalcNode::LIST_VALUE: {
-      ptr = allocator.alloc(sizeof(ObPLListValueNode));
-      if (NULL != ptr) {
-        ret_node = new(ptr) ObPLListValueNode(allocator);
-      }
-      break;
-    }
-    case PartitionCalcNode::CALC_AND: {
-      ptr = allocator.alloc(sizeof(ObPLAndNode));
-      if (NULL != ptr) {
-        ret_node = new(ptr) ObPLAndNode(allocator);
-      }
-      break;
-    }
-    case PartitionCalcNode::CALC_OR: {
-      ptr = allocator.alloc(sizeof(ObPLOrNode));
-      if (NULL != ptr) {
-        ret_node = new(ptr) ObPLOrNode(allocator);
-      }
-      break;
-    }
-    case PartitionCalcNode::GATHER_STAT: {
-      ptr = allocator.alloc(sizeof(ObPLGatherStatNode));
-      if (NULL != ptr) {
-        ret_node = new(ptr) ObPLGatherStatNode(allocator);
-      }
-      break;
-    }
-    default: {
-      LOG_WARN_RET(OB_ERR_UNEXPECTED, "Invalid PartitionCalcNode type", K(type));
-      break;
-    }
+  bool valid_type = true;
+  PartitionCalcNode *ret_node = allocate_partition_calc_node(allocator, type, valid_type);
+  if (!valid_type) {
+    LOG_WARN_RET(OB_ERR_UNEXPECTED, "Invalid PartitionCalcNode type", K(type));
   }
-  if (OB_UNLIKELY(NULL == ptr)
-      || OB_UNLIKELY(NULL == ret_node)) {
+  if (OB_ISNULL(ret_node)) {
     LOG_WARN_RET(OB_ALLOCATE_MEMORY_FAILED, "Failed to allocate PartitionCalcNode", K(type));
   } else if (OB_SUCCESS != calc_nodes.push_back(ret_node)) {
     ret_node->~PartitionCalcNode();
@@ -365,65 +343,12 @@ int PartitionCalcNode::create_part_calc_node(common::ObIAllocator &allocator,
                                              PartitionCalcNode *&calc_node)
 {
   int ret = OB_SUCCESS;
-  void *ptr = NULL;
-  PartitionCalcNode *ret_node = NULL;
-  switch (type) {
-    case PartitionCalcNode::PRE_RANGE_GRAPH: {
-      ptr = allocator.alloc(sizeof(ObPLPreRangeGraphNode));
-      if (NULL != ptr) {
-        ret_node = new(ptr) ObPLPreRangeGraphNode(allocator);
-      }
-      break;
-    }
-    case PartitionCalcNode::FUNC_VALUE: {
-      ptr = allocator.alloc(sizeof(ObPLFuncValueNode));
-      if (NULL != ptr) {
-        ret_node = new(ptr) ObPLFuncValueNode(allocator);
-      }
-      break;
-    }
-    case PartitionCalcNode::COLUMN_VALUE: {
-      ptr = allocator.alloc(sizeof(ObPLColumnValueNode));
-      if (NULL != ptr) {
-        ret_node = new(ptr) ObPLColumnValueNode(allocator);
-      }
-      break;
-    }
-    case PartitionCalcNode::LIST_VALUE: {
-      ptr = allocator.alloc(sizeof(ObPLListValueNode));
-      if (NULL != ptr) {
-        ret_node = new(ptr) ObPLListValueNode(allocator);
-      }
-      break;
-    }
-    case PartitionCalcNode::CALC_AND: {
-      ptr = allocator.alloc(sizeof(ObPLAndNode));
-      if (NULL != ptr) {
-        ret_node = new(ptr) ObPLAndNode(allocator);
-      }
-      break;
-    }
-    case PartitionCalcNode::CALC_OR: {
-      ptr = allocator.alloc(sizeof(ObPLOrNode));
-      if (NULL != ptr) {
-        ret_node = new(ptr) ObPLOrNode(allocator);
-      }
-      break;
-    }
-    case PartitionCalcNode::GATHER_STAT: {
-      ptr = allocator.alloc(sizeof(ObPLGatherStatNode));
-      if (NULL != ptr) {
-        ret_node = new(ptr) ObPLGatherStatNode(allocator);
-      }
-      break;
-    }
-    default: {
-      LOG_WARN("Invalid PartitionCalcNode type", K(type));
-      break;
-    }
+  bool valid_type = true;
+  PartitionCalcNode *ret_node = allocate_partition_calc_node(allocator, type, valid_type);
+  if (!valid_type) {
+    LOG_WARN("Invalid PartitionCalcNode type", K(type));
   }
-  if (OB_UNLIKELY(NULL == ptr)
-      || OB_UNLIKELY(NULL == ret_node)) {
+  if (OB_ISNULL(ret_node)) {
     ret = OB_ERR_UNEXPECTED;
     LOG_WARN("Failed to allocate PartitionCalcNode", K(type));
   } else {

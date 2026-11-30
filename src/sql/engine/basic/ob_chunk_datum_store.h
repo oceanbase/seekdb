@@ -534,20 +534,13 @@ public:
     char payload_[0];
   } __attribute__((packed));
 
-  struct BlockList
+  struct BlockList : public ObChunkStoreUtil::BlockList<Block>
   {
-  public:
-    BlockList() : head_(NULL), last_(NULL), size_(0) {}
-    inline int64_t get_size() const { return size_; }
-    inline bool is_empty() const { return size_ == 0; }
-    inline Block* get_first() const { return head_; }
-    inline void reset() { size_ = 0; head_ = NULL; last_ = NULL; }
-
     inline int prefetch()
     {
       int ret = OB_SUCCESS;
-      int64_t tmp_count = size_;
-      Block* cur_buf = head_;
+      int64_t tmp_count = get_size();
+      Block* cur_buf = get_first();
       while (0 < tmp_count && OB_SUCC(ret)) {
         if (nullptr == cur_buf) {
           ret = OB_ERR_UNEXPECTED;
@@ -560,38 +553,6 @@ public:
       }
       return ret;
     }
-
-    inline void add_last(Block* blk)
-    {
-      if (NULL == head_) {
-        head_ = blk;
-        last_ = blk;
-        blk->next_ = NULL;
-      } else {
-        last_->next_ = blk;
-        blk->next_ = NULL;
-        last_ = blk;
-      }
-      size_++;
-    }
-
-    inline Block* remove_first() {
-      Block* cur = head_;
-      if (NULL != head_) {
-        head_ = head_->next_;
-        cur->next_ = NULL;
-        size_--;
-        if (0 == size_) {
-          last_ = NULL;
-        }
-      }
-      return cur;
-    }
-    TO_STRING_KV(K_(size), K_(head), K_(last), K_(*head), K_(last));
-  private:
-    Block* head_;
-    Block* last_;
-    int64_t size_;
   };
 
   /* contiguous memory:
@@ -671,7 +632,7 @@ public:
     int get_next_batch(const StoredRow **rows, const int64_t max_rows, int64_t &read_rows);
     int convert_to_row(const StoredRow *sr, const common::ObIArray<ObExpr*> &exprs, ObEvalCtx &ctx);
 
-    void reset() { reset_cursor(); }
+    void reset() { ObChunkStoreUtil::reset_row_cursor(*this); }
     bool is_valid() const { return store_ != NULL && cur_iter_blk_ != NULL; }
     inline bool cur_blk_has_next() const
     {
@@ -679,22 +640,13 @@ public:
     }
     inline bool has_next() const
     {
-      return cur_iter_blk_ != NULL
-          && (cur_iter_blk_->get_next() != NULL || cur_row_in_blk_ < cur_iter_blk_->rows_);
+      return ObChunkStoreUtil::row_cursor_has_next(*this);
     }
 
     TO_STRING_KV(KP_(store), K_(*store), K_(cur_iter_blk), K_(cur_row_in_blk), K_(cur_pos_in_blk),
         K_(n_blocks), K_(cur_nth_block));
   private:
     explicit RowIterator(ObChunkDatumStore *row_store);
-    void reset_cursor()
-    {
-      cur_iter_blk_ = NULL;
-      cur_row_in_blk_ = 0;
-      cur_pos_in_blk_ = 0;
-      n_blocks_ = 0;
-      cur_nth_block_ = 0;
-    }
 
   protected:
     ObChunkDatumStore* store_;

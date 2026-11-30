@@ -359,11 +359,9 @@ int ObDDLDiscreteVector::append_batch(const int64_t batch_idx,
                                              const ObDatumVector &datum_vec, const int64_t offset,
                                              const int64_t size)
 {
-  if (datum_vec.is_batch()) {
-    return _append_batch<false>(batch_idx, datum_vec.datums_, offset, size);
-  } else {
-    return _append_batch<true>(batch_idx, datum_vec.datums_, offset, size);
-  }
+  return copy_datum_vector(datum_vec, [&](auto *datums, auto is_constant) {
+    return _append_batch<decltype(is_constant)::value>(batch_idx, datums, offset, size);
+  });
 }
 
 int ObDDLDiscreteVector::append_selective(const int64_t batch_idx,
@@ -389,13 +387,9 @@ int ObDDLDiscreteVector::append_selective(const int64_t batch_idx,
                                                  const ObDatumVector &datum_vec,
                                                  const uint16_t *selector, const int64_t size)
 {
-  int ret = OB_SUCCESS;
-  if (datum_vec.is_batch()) {
-    ret = _append_selective<false>(batch_idx, datum_vec.datums_, selector, size);
-  } else {
-    ret = _append_selective<true>(batch_idx, datum_vec.datums_, selector, size);
-  }
-  return ret;
+  return copy_datum_vector(datum_vec, [&](auto *datums, auto is_constant) {
+    return _append_selective<decltype(is_constant)::value>(batch_idx, datums, selector, size);
+  });
 }
 
 int ObDDLDiscreteVector::shallow_copy(ObIVector *src, const int64_t batch_size)
@@ -410,11 +404,9 @@ int ObDDLDiscreteVector::shallow_copy(ObIVector *src, const int64_t batch_size)
 int ObDDLDiscreteVector::shallow_copy(const ObDatumVector &datum_vec,
                                              const int64_t batch_size)
 {
-  if (datum_vec.is_batch()) {
-    return _shallow_copy<false>(datum_vec.datums_, batch_size);
-  } else {
-    return _shallow_copy<true>(datum_vec.datums_, batch_size);
-  }
+  return copy_datum_vector(datum_vec, [&](auto *datums, auto is_constant) {
+    return _shallow_copy<decltype(is_constant)::value>(datums, batch_size);
+  });
 }
 
 } // namespace storage

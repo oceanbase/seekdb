@@ -70,7 +70,7 @@ int ObCreateIndexHelper::lock_objects_()
   DEBUG_SYNC(BEFORE_PARALLEL_DDL_LOCK);
   if (OB_FAIL(check_inner_stat_())) {
   } else if (OB_FAIL(lock_shared_database_by_name_(arg_.database_name_))) {
-  } else if (OB_FAIL(check_database_legitimacy_())) {
+  } else if (OB_FAIL(check_database_after_state_check_(arg_.database_name_, database_id_))) {
   } else if (OB_FAIL(lock_objects_by_name_())) {
   } else if (OB_FAIL(lock_objects_by_id_())) {
   } else if (OB_FAIL(check_parallel_ddl_conflict_(arg_.based_schema_object_infos_))) {
@@ -116,15 +116,6 @@ int ObCreateIndexHelper::lock_objects_by_name_()
   return ret;
 }
 
-int ObCreateIndexHelper::check_database_legitimacy_()
-{
-  int ret = OB_SUCCESS;
-  const ObString &database_name = arg_.database_name_;
-  if (OB_FAIL(check_inner_stat_())) {
-  } else if (OB_FAIL(ObDDLHelper::check_database_legitimacy_(database_name, database_id_))) {
-  }
-  return ret;
-}
 // lock data table id and foreign table id
 // the foreign table need to aware the related table have created an index
 // thus, need to push foreign table schema_version

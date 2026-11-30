@@ -195,11 +195,7 @@ template <>
     inline int obj_print_plain_str<ObNullType>(const ObObj &obj, char *buffer, int64_t length,
                                                 int64_t &pos, const ObObjPrintParams &params)
 {
-  UNUSED(obj);
-  UNUSED(params);
-  int ret = OB_SUCCESS;
-  ret = databuff_printf(buffer, length, pos, "NULL");
-  return ret;
+  return obj_print_str<ObNullType>(obj, buffer, length, pos, params);
 }
 
 template <>

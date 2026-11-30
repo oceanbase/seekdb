@@ -48,8 +48,6 @@ private:
   int calc_schema_version_cnt_();
   virtual int operate_schemas_() override;
   virtual int init_() override;
-  virtual int operation_before_commit_() override;
-  virtual int clean_on_fail_commit_() override;
   virtual int construct_and_adjust_result_(int &return_ret) override;
 private:
   const obcall::ObUpdateIndexStatusArg &arg_;

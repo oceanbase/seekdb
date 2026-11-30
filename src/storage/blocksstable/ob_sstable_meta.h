@@ -125,6 +125,8 @@ public:
   int decode_fields(const char *buf, const int64_t data_len, int64_t &pos);
 
   void set_upper_trans_version(const int64_t upper_trans_version);
+  static int64_t calculate_upper_trans_version(int64_t upper_trans_version,
+                                               int64_t max_merged_trans_version);
   void set_filled_tx_scn(const share::SCN &filled_tx_scn);
   int serialize(char *buf, const int64_t buf_len, int64_t &pos) const;
   int deserialize(const char *buf, const int64_t data_len, int64_t& pos);

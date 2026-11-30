@@ -1619,13 +1619,7 @@ inline int encode_createtime_type(char *buf, const int64_t buf_len, int64_t &pos
 inline int decode_createtime_type(const char *buf, const int64_t data_len, int8_t first_byte,
                                   int64_t &pos, int64_t &val)
 {
-  int ret = OB_DESERIALIZE_ERROR;
-  if ((NULL == buf) || (data_len - pos <= 0)) {
-    ret = OB_DESERIALIZE_ERROR;
-  } else {
-    ret = __decode_time_type(buf, data_len, first_byte, pos, val);
-  }
-  return ret;
+  return decode_modifytime_type(buf, data_len, first_byte, pos, val);
 }
 
 inline int64_t encoded_length_extend(const int64_t value)

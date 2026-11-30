@@ -17,6 +17,7 @@
 #define USING_LOG_PREFIX SQL_ENG
 
 #include "sql/engine/expr/ob_geo_expr_utils.h"
+#include "lib/ob_name_def.h"
 #include "query/engine/expr/ob_expr_res_type.h"
 #include "share/geo/ob_geo_func_register.h"
 #include "share/geo/ob_geo_wkb_size_visitor.h"
@@ -70,17 +71,24 @@ int ObGeoExprUtils::prepare_binary_geometry_inputs(
     ObGeometry *&geo1,
     ObGeometry *&geo2,
     bool &is_null_res,
-    const ObSrsItem *&srs)
+    const ObSrsItem *&srs,
+    const char *integer_error_func,
+    uint8_t build_flags)
 {
   int ret = OB_SUCCESS;
   ObDatum *gis_datum1 = nullptr;
   ObDatum *gis_datum2 = nullptr;
   ObExpr *gis_arg1 = expr.args_[0];
   ObExpr *gis_arg2 = expr.args_[1];
+  const bool invalid_integer_arg = nullptr != integer_error_func &&
+      (ObIntType == gis_arg1->datum_meta_.type_ || ObIntType == gis_arg2->datum_meta_.type_);
   is_null_res = false;
   if (OB_FAIL(allocator.eval_arg(gis_arg1, ctx, gis_datum1)) || OB_FAIL(allocator.eval_arg(gis_arg2, ctx, gis_datum2))) {
   } else if (gis_datum1->is_null() || gis_datum2->is_null()) {
     is_null_res = true;
+  } else if (invalid_integer_arg) {
+    ret = OB_ERR_GIS_INVALID_DATA;
+    LOG_USER_ERROR(OB_ERR_GIS_INVALID_DATA, integer_error_func);
   } else {
     ObGeoType type1;
     ObGeoType type2;
@@ -116,13 +124,69 @@ int ObGeoExprUtils::prepare_binary_geometry_inputs(
                    geo1,
                    srs,
                    func_name,
-                   ObGeoBuildFlag::GEO_ALLOW_3D_DEFAULT | GEO_RESERVE_3D | GEO_NOT_COPY_WKB))) {
+                   build_flags))) {
     } else if (OB_FAIL(ObGeoExprUtils::build_geometry(allocator,
                    wkb2,
                    geo2,
                    srs,
                    func_name,
-                   ObGeoBuildFlag::GEO_ALLOW_3D_DEFAULT | GEO_RESERVE_3D | GEO_NOT_COPY_WKB))) {
+                   build_flags))) {
+    }
+  }
+  return ret;
+}
+
+int ObGeoExprUtils::eval_nullable_geometry_relation(
+    const ObExpr &expr, ObEvalCtx &ctx, ObDatum &res, const char *func_name,
+    int (*eval_relation)(const ObGeoEvalCtx &, ObGeoFuncResWithNull &))
+{
+  int ret = OB_SUCCESS;
+  bool is_geo1_empty = false;
+  bool is_geo2_empty = false;
+  ObGeometry *geo1 = NULL;
+  ObGeometry *geo2 = NULL;
+  bool is_null_res = false;
+  bool result = false;
+  common::ObSrsCacheGuard srs_guard;
+  const ObSrsItem *srs = NULL;
+  ObEvalCtx::TempAllocGuard tmp_alloc_g(ctx);
+
+  MultimodeAlloctor temp_allocator(tmp_alloc_g.get_allocator());
+  if (OB_FAIL(prepare_binary_geometry_inputs(func_name, srs_guard, expr, ctx, temp_allocator,
+      geo1, geo2, is_null_res, srs, N_ST_CROSSES,
+      ObGeoBuildFlag::GEO_ALLOW_3D_DEFAULT | GEO_NOT_COPY_WKB))) {
+  }
+  ObGeoBoostAllocGuard guard{};
+  lib::MemoryContext *mem_ctx = nullptr;
+  if (OB_FAIL(ret) || is_null_res) {
+    // do nothing
+  } else if (OB_FAIL(ObGeoExprUtils::check_empty(geo1, is_geo1_empty))
+             || OB_FAIL(ObGeoExprUtils::check_empty(geo2, is_geo2_empty))) {
+  } else if (is_geo1_empty || is_geo2_empty) {
+    is_null_res = true;
+  } else if (OB_FAIL(ObGeoExprUtils::zoom_in_geos_for_relation(srs, *geo1, *geo2))) {
+  } else if (OB_FAIL(guard.init())) {
+  } else if (OB_ISNULL(mem_ctx = guard.get_memory_ctx())) {
+    ret = OB_ERR_NULL_VALUE;
+  } else {
+    ObGeoFuncResWithNull geo_result;
+    ObGeoEvalCtx gis_context(*mem_ctx, srs);
+    if (OB_FAIL(gis_context.append_geo_arg(geo1)) || OB_FAIL(gis_context.append_geo_arg(geo2))) {
+    } else if (OB_FAIL(eval_relation(
+                    gis_context, geo_result))) {
+      ObGeoExprUtils::geo_func_error_handle(ret, func_name);
+    } else if (geo_result.is_null) {
+      is_null_res = true;
+    } else {
+      result = geo_result.bret;
+    }
+  }
+
+  if (OB_SUCC(ret)) {
+    if (is_null_res) {
+      res.set_null();
+    } else {
+      res.set_bool(result);
     }
   }
   return ret;

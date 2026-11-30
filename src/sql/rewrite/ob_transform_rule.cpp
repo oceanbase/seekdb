@@ -157,6 +157,14 @@ int ObTransformRule::transform(ObDMLStmt *&stmt,
   return ret;
 }
 
+int ObTransformRule::disable_after_cost_based_attempt(uint64_t &transform_types) const
+{
+  if (cost_based_trans_tried_) {
+    transform_types &= (~(1 << transformer_type_));
+  }
+  return OB_SUCCESS;
+}
+
 int ObTransformRule::adjust_transform_types(uint64_t &transform_types)
 {
   int ret = OB_SUCCESS;

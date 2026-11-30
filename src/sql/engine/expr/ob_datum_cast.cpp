@@ -2556,7 +2556,7 @@ CAST_FUNC_NAME(int, decimalint)
     ObScale in_scale = 0;
     ObPrecision out_prec = expr.datum_meta_.precision_;
     ObPrecision in_prec =
-      ObAccuracy::MAX_ACCURACY2[0][expr.args_[0]->datum_meta_.type_]
+      ObAccuracy::MAX_ACCURACY[expr.args_[0]->datum_meta_.type_]
         .get_precision();
     const static int64_t DECINT64_MAX = get_scale_factor<int64_t>(MAX_PRECISION_DECIMAL_INT_64);
     if (in_prec > MAX_PRECISION_DECIMAL_INT_64 && in_val < DECINT64_MAX) {
@@ -2816,7 +2816,7 @@ CAST_FUNC_NAME(uint, decimalint)
     ObScale out_scale = expr.datum_meta_.scale_;
     ObPrecision out_prec = expr.datum_meta_.precision_;
     ObPrecision in_prec =
-      ObAccuracy::MAX_ACCURACY2[0][expr.args_[0]->datum_meta_.type_]
+      ObAccuracy::MAX_ACCURACY[expr.args_[0]->datum_meta_.type_]
         .get_precision();
     const static uint64_t DECINT64_MAX = get_scale_factor<uint64_t>(MAX_PRECISION_DECIMAL_INT_64);
     if (in_prec > MAX_PRECISION_DECIMAL_INT_64 && in_val < DECINT64_MAX) {
@@ -8725,7 +8725,7 @@ int get_accuracy_from_parse_node(const ObExpr &expr, ObEvalCtx &ctx,
           ObAccuracy::DDL_DEFAULT_ACCURACY[dest_type].get_length() : text_length);
     } else {
       const ObAccuracy &def_acc =
-        ObAccuracy::DDL_DEFAULT_ACCURACY2[0][dest_type];
+        ObAccuracy::DDL_DEFAULT_ACCURACY[dest_type];
       if (ObNumberType == dest_type && 0 == type_descriptor.precision()) {
         accuracy.set_precision(def_acc.get_precision());
       } else {
@@ -10752,38 +10752,24 @@ static int float_range_check(const ObCastMode &cast_mode,
   return ret;
 }
 
-int string_length_check(const ObExpr &expr,
-                        const ObCastMode &cast_mode,
-                        const ObAccuracy &accuracy,
-                        const ObObjType type,
-                        const ObCollationType cs_type,
-                        ObEvalCtx &ctx,
-                        const ObDatum &in_datum,
-                        ObDatum &res_datum,
-                        int &warning)
+template <typename GetData, typename ClearResult, typename TruncateResult>
+static int check_string_length(
+    ObCastMode cast_mode, ObLength max_accuracy_len, ObCollationType cs_type,
+    const ObObjMeta &meta, int32_t str_len_byte, int &warning, GetData get_data,
+    ClearResult clear_result, TruncateResult truncate_result)
 {
   int ret = OB_SUCCESS;
-  UNUSED(expr);
-  UNUSED(ctx);
-  const ObLength max_accuracy_len = accuracy.get_length();
-  const int32_t str_len_byte = in_datum.len_;
-  bool is_from_pl = !expr.is_called_in_sql_;
-  ObObjMeta meta;
-  meta.set_type_simple(type);
-  meta.set_collation_type(cs_type);
-  // remember not to change in_datum
-  res_datum.set_datum(in_datum);
   // Handle exception cases, but str_len_byte greater than max_len_char may not be a problem, further judgment is still needed
   if (max_accuracy_len <= 0 || str_len_byte > max_accuracy_len) {
     int &cast_ret = (CM_IS_ERROR_ON_FAIL(cast_mode))
                     ? ret
                     : warning;
-    const char *str = in_datum.ptr_;
+    const char *str = get_data();
     int32_t str_len_char = -1;
     // In parse, if the length is greater than the maximum value of int32_t, length will be set to -1
     if (max_accuracy_len == -1) {
     } else if (OB_UNLIKELY(max_accuracy_len <= 0)) {
-      res_datum.set_string(NULL, 0);
+      clear_result();
       if (OB_UNLIKELY(0 == max_accuracy_len && str_len_byte > 0)) {
         cast_ret = OB_ERR_DATA_TOO_LONG;
         str_len_char = meta.is_lob() ?
@@ -10857,7 +10843,7 @@ int string_length_check(const ObExpr &expr,
             trunc_len_byte = static_cast<int32_t>(ObCharset::strlen_byte_no_sp(cs_type,
                                                                   str, trunc_len_byte));
           }
-          res_datum.len_ = trunc_len_byte;
+          truncate_result(trunc_len_byte);
         } else {
           // do nothing
         }
@@ -10877,117 +10863,48 @@ int string_length_check(const ObExpr &expr,
                         const ObObjType type,
                         const ObCollationType cs_type,
                         ObEvalCtx &ctx,
+                        const ObDatum &in_datum,
+                        ObDatum &res_datum,
+                        int &warning)
+{
+  UNUSED(expr);
+  UNUSED(ctx);
+  const ObLength max_accuracy_len = accuracy.get_length();
+  const int32_t str_len_byte = in_datum.len_;
+  ObObjMeta meta;
+  meta.set_type_simple(type);
+  meta.set_collation_type(cs_type);
+  // remember not to change in_datum
+  res_datum.set_datum(in_datum);
+  return check_string_length(cast_mode, max_accuracy_len, cs_type, meta, str_len_byte, warning,
+      [&]() { return in_datum.ptr_; },
+      [&]() { res_datum.set_string(NULL, 0); },
+      [&](const int32_t length) { res_datum.len_ = length; });
+}
+
+int string_length_check(const ObExpr &expr,
+                        const ObCastMode &cast_mode,
+                        const ObAccuracy &accuracy,
+                        const ObObjType type,
+                        const ObCollationType cs_type,
+                        ObEvalCtx &ctx,
                         const int64_t idx,
                         const ObString &in_str,
                         ObIVector &out_vec,
                         int &warning)
 {
-  int ret = OB_SUCCESS;
   UNUSED(expr);
   UNUSED(ctx);
   const ObLength max_accuracy_len = accuracy.get_length();
   const int32_t str_len_byte = in_str.length();
-  bool is_from_pl = !expr.is_called_in_sql_;
   ObObjMeta meta;
   meta.set_type_simple(type);
   meta.set_collation_type(cs_type);
   out_vec.set_payload_shallow(idx, in_str.ptr(), in_str.length());
-  // Handle exception cases, but str_len_byte greater than max_len_char may not be a problem, further judgment is still needed
-  if (max_accuracy_len <= 0 || str_len_byte > max_accuracy_len) {
-    int &cast_ret = (CM_IS_ERROR_ON_FAIL(cast_mode))
-                    ? ret
-                    : warning;
-    const char *str = in_str.ptr();
-    int32_t str_len_char = -1;
-    // In parse, if the length is greater than the maximum value of int32_t, length will be set to -1
-    if (max_accuracy_len == -1) {
-    } else if (OB_UNLIKELY(max_accuracy_len <= 0)) {
-      out_vec.set_string(idx, NULL, 0);
-      if (OB_UNLIKELY(0 == max_accuracy_len && str_len_byte > 0)) {
-        cast_ret = OB_ERR_DATA_TOO_LONG;
-        str_len_char = meta.is_lob() ?
-                        str_len_byte :
-                        static_cast<int32_t>(ObCharset::strlen_char(
-                                                        cs_type, str, str_len_byte));
-        OB_LOG(WARN, "char type length is too long", K(max_accuracy_len),
-                      K(str_len_char));
-      }
-    } else {
-      int32_t trunc_len_byte = -1;
-      int32_t trunc_len_char = -1;
-      if (meta.is_varbinary() || meta.is_binary() ||
-          meta.is_blob()) {
-        str_len_char = meta.is_blob() ?
-          str_len_byte : static_cast<int32_t>(ObCharset::strlen_char(cs_type,
-                                                                     str, str_len_byte));
-        if (OB_UNLIKELY(str_len_char > max_accuracy_len)) {
-          cast_ret = OB_ERR_DATA_TOO_LONG;
-          LOG_WARN("binary type length is too long", K(max_accuracy_len),
-                    K(str_len_char));
-        }
-      } else { // character varchar/char path
-        // trunc_len_char > max_accuracy_len means an error or warning, without tail ' '
-        // str_len_char > max_accuracy_len means only warning, even in strict mode.
-        // lengthsp()  - returns the length of the given string without trailing spaces.
-        // So strlen_byte_no_sp returns the result that is less than or equal to the length of str
-        trunc_len_byte =
-          static_cast<int32_t>(ObCharset::strlen_byte_no_sp(cs_type, str, str_len_byte));
-        trunc_len_char = meta.is_lob() ?
-          trunc_len_byte :
-          static_cast<int32_t>(ObCharset::strlen_char(cs_type, str, trunc_len_byte));
-
-        if (OB_UNLIKELY(trunc_len_char > max_accuracy_len)) {
-          cast_ret = OB_ERR_DATA_TOO_LONG;
-          LOG_WARN("char type length is too long", K(max_accuracy_len),
-                    K(trunc_len_char));
-        } else {
-          str_len_char = meta.is_lob() ?
-            str_len_byte :
-            static_cast<int32_t>(ObCharset::strlen_char(cs_type, str, str_len_byte));
-          if (OB_UNLIKELY(str_len_char > max_accuracy_len)) {
-            warning = OB_ERR_DATA_TOO_LONG;
-            LOG_WARN("char type length is too long", K(max_accuracy_len),
-                      K(str_len_char));
-          }
-        }
-      }
-      if (OB_SUCCESS != cast_ret) {
-      }
-      if (OB_SUCC(ret)) {
-        if (OB_UNLIKELY(OB_ERR_DATA_TOO_LONG == warning)) {
-          // when warning, always trunc to max_accuracy_len first.
-          // besides, if char (not binary), trunc to trunc_len_char again,
-          // trim tail ' ' after first trunc.
-          // the reason of two-trunc for char (not binary):
-          // insert 'ab  ! ' to char(3), we get an 'ab' in column, not 'ab ':
-          // first trunc: 'ab  ! ' to 'ab ',
-          // second trunc: 'ab ' to 'ab'.
-          if (meta.is_text() || meta.is_json()) {
-            int64_t char_len = 0;
-            trunc_len_byte = static_cast<int32_t>(ObCharset::max_bytes_charpos(cs_type,
-                                                  str, str_len_byte,
-                                                  max_accuracy_len, char_len));
-          } else {
-            trunc_len_byte = static_cast<int32_t>(ObCharset::charpos(cs_type, str,
-                                                    str_len_byte, max_accuracy_len));
-          }
-          if (meta.is_fixed_len_char_type() &&
-                     !meta.is_binary()) {
-            trunc_len_byte = static_cast<int32_t>(ObCharset::strlen_byte_no_sp(cs_type,
-                                                                  str, trunc_len_byte));
-          }
-          out_vec.set_length(idx, trunc_len_byte);
-        } else {
-          // do nothing
-        }
-      }
-    }
-  } else {
-    // Normal branch
-    // do nothing
-  }
-
-  return ret;
+  return check_string_length(cast_mode, max_accuracy_len, cs_type, meta, str_len_byte, warning,
+      [&]() { return in_str.ptr(); },
+      [&]() { out_vec.set_string(idx, NULL, 0); },
+      [&](const int32_t length) { out_vec.set_length(idx, length); });
 }
 
 int text_length_check(const ObExpr &expr,

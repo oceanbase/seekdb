@@ -185,11 +185,7 @@ int ObTransformSubqueryCoalesce::get_same_classify_exprs(ObIArray<ObRawExpr *> &
 
 int ObTransformSubqueryCoalesce::adjust_transform_types(uint64_t &transform_types)
 {
-  int ret = OB_SUCCESS;
-  if(cost_based_trans_tried_) {
-    transform_types &= (~(1 << transformer_type_));
-  }
-  return ret;
+  return disable_after_cost_based_attempt(transform_types);
 }
 
 int ObTransformSubqueryCoalesce::classify_conditions(ObIArray<ObRawExpr *> &conditions,

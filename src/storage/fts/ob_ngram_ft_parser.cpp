@@ -104,13 +104,5 @@ void ObNgramFTParserDesc::free_token_iter(
   free_allocated_token_iter(param, iter);
 }
 
-int ObNgramFTParserDesc::get_add_word_flag(ObAddWordFlag &flag) const
-{
-  int ret = OB_SUCCESS;
-  flag.set_casedown();
-  flag.set_groupby_word();
-  return ret;
-}
-
 } // end namespace storage
 } // end namespace oceanbase

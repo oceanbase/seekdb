@@ -99,6 +99,7 @@ protected:
   virtual int add_rowkeys(int64_t count);
   virtual int do_index_lookup() = 0;
   virtual int check_index_lookup() = 0;
+  int read_lookup_batch(int64_t &count, int64_t capacity, bool &get_next_rows);
 
 protected:
   enum LookupState : uint32_t

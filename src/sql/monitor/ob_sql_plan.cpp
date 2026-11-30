@@ -1386,117 +1386,10 @@ int ObSqlPlan::get_operator_prefix(ObIArray<ObSqlPlanItem*> &sql_plan_infos,
   return ret;
 }
 
-int ObSqlPlan::format_basic_plan_table(ObIArray<ObSqlPlanItem*> &sql_plan_infos,
-                                 const ObExplainDisplayOpt& option,
-                                 PlanText &plan_text)
+int ObSqlPlan::format_plan_table_header(
+    PlanFormatHelper &format_helper, PlanText &plan_text, const int64_t column_count)
 {
   int ret = OB_SUCCESS;
-  ObSqlPlan::PlanFormatHelper format_helper;
-  if (OB_FAIL(get_plan_table_formatter(sql_plan_infos,
-                                       option,
-                                       format_helper))) {
-  } else {
-    BEGIN_BUF_PRINT;
-    for (int64_t i = 0; OB_SUCC(ret) && i < BASIC_PLAN_TABLE_COLUMN_CNT; ++i) {
-      format_helper.total_len_ += format_helper.column_len_.at(i);
-    }
-    format_helper.total_len_ += BASIC_PLAN_TABLE_COLUMN_CNT+1;
-    // print plan text header line
-    for (int i = 0; OB_SUCC(ret) && i < format_helper.total_len_; i++) {
-      ret = BUF_PRINTF(PLAN_WRAPPER);
-    }
-    if (OB_FAIL(ret)) {
-    } else if (OB_FAIL(BUF_PRINTF(NEW_LINE))) {
-      /* Do nothing */
-    } else {
-      ret = BUF_PRINTF(COLUMN_SEPARATOR);
-    }
-    // print column n~ames
-    for (int i = 0; OB_SUCC(ret) && i < BASIC_PLAN_TABLE_COLUMN_CNT; i++) {
-      if (OB_FAIL(BUF_PRINTF("%-*s", format_helper.column_len_.at(i),
-          ExplainColumnName[i]))) { /* Do nothing */
-      } else {
-        ret = BUF_PRINTF(COLUMN_SEPARATOR);
-      }
-    }
-    if (OB_SUCC(ret)) {
-      ret = BUF_PRINTF(NEW_LINE);
-    } else { /* Do nothing */ }
-
-    // print line separator
-    for (int i = 0; OB_SUCC(ret) && i < format_helper.total_len_; i++) {
-      ret = BUF_PRINTF(LINE_SEPARATOR);
-    }
-    if (OB_SUCC(ret)) {
-      ret = BUF_PRINTF(NEW_LINE);
-    } else { /* Do nothing */ }
-    for (int64_t i = 0; OB_SUCC(ret) && i < sql_plan_infos.count(); ++i) {
-      ObSqlPlanItem *plan_item = sql_plan_infos.at(i);
-      if (OB_ISNULL(plan_item)) {
-        ret = OB_ERR_UNEXPECTED;
-      }
-      //ID
-      if (OB_SUCC(ret)) {
-        ret = BUF_PRINTF(COLUMN_SEPARATOR);
-        ret = BUF_PRINTF("%-*d",
-                         format_helper.column_len_.at(Id),
-                         plan_item->id_);
-      }
-      //OPERATOR
-      if (OB_SUCC(ret)) {
-        ret = BUF_PRINTF(COLUMN_SEPARATOR);
-      }
-      if (OB_SUCC(ret) && format_helper.operator_prefix_.at(i).length() > 0) {
-        ret = BUF_PRINTF("%*s",
-                         format_helper.operator_prefix_.at(i).length(),
-                         format_helper.operator_prefix_.at(i).ptr());
-      }
-      if (OB_SUCC(ret) && plan_item->operation_len_ > 0) {
-        ret = BUF_PRINTF("%-*.*s",
-                         format_helper.column_len_.at(Operator) -
-                         plan_item->depth_ * 2,
-                         static_cast<int>(plan_item->operation_len_),
-                         plan_item->operation_);
-      }
-      //NAME
-      if (OB_SUCC(ret)) {
-        ret = BUF_PRINTF(COLUMN_SEPARATOR);
-      }
-      if (OB_SUCC(ret) && plan_item->object_alias_len_ > 0) {
-        ret = BUF_PRINTF("%-*.*s",
-                         format_helper.column_len_.at(Name),
-                         static_cast<int>(plan_item->object_alias_len_),
-                         plan_item->object_alias_);
-        ret = BUF_PRINTF(COLUMN_SEPARATOR);
-      } else if (OB_SUCC(ret)) {
-        ret = BUF_PRINTF("%-*s",
-                         format_helper.column_len_.at(Name),
-                         "");
-        ret = BUF_PRINTF(COLUMN_SEPARATOR);
-      }
-      if (OB_SUCC(ret))  {
-        ret = BUF_PRINTF(NEW_LINE);
-      }
-    }
-    // print plan text footer line
-    for (int i = 0; OB_SUCC(ret) && i < format_helper.total_len_; i++) {
-      ret = BUF_PRINTF(PLAN_WRAPPER);
-    }
-    if (OB_SUCC(ret))  {
-      ret = BUF_PRINTF(NEW_LINE);
-    }
-  }
-  return ret;
-}
-
-int ObSqlPlan::format_plan_table_rows(
-    ObIArray<ObSqlPlanItem *> &sql_plan_infos,
-    PlanFormatHelper &format_helper,
-    PlanText &plan_text,
-    const bool with_real_info)
-{
-  int ret = OB_SUCCESS;
-  const int64_t column_count = with_real_info ? REAL_PLAN_TABLE_COLUMN_CNT : PLAN_TABLE_COLUMN_CNT;
   BEGIN_BUF_PRINT;
   for (int64_t i = 0; OB_SUCC(ret) && i < column_count; ++i) {
     format_helper.total_len_ += format_helper.column_len_.at(i);
@@ -1530,34 +1423,113 @@ int ObSqlPlan::format_plan_table_rows(
   if (OB_SUCC(ret)) {
     ret = BUF_PRINTF(NEW_LINE);
   } else { /* Do nothing */ }
+  return ret;
+}
+
+int ObSqlPlan::format_plan_table_operator(
+    const PlanFormatHelper &format_helper, PlanText &plan_text, const ObSqlPlanItem *plan_item,
+    const int64_t row_index)
+{
+  int ret = OB_SUCCESS;
+  BEGIN_BUF_PRINT;
+  if (OB_ISNULL(plan_item)) {
+    ret = OB_ERR_UNEXPECTED;
+  }
+  //ID
+  if (OB_SUCC(ret)) {
+    ret = BUF_PRINTF(COLUMN_SEPARATOR);
+    ret = BUF_PRINTF("%-*d",
+                     format_helper.column_len_.at(Id),
+                     plan_item->id_);
+  }
+  //OPERATOR
+  if (OB_SUCC(ret)) {
+    ret = BUF_PRINTF(COLUMN_SEPARATOR);
+  }
+  if (OB_SUCC(ret) && format_helper.operator_prefix_.at(row_index).length() > 0) {
+    ret = BUF_PRINTF("%*s",
+                     format_helper.operator_prefix_.at(row_index).length(),
+                     format_helper.operator_prefix_.at(row_index).ptr());
+  }
+  if (OB_SUCC(ret) && plan_item->operation_len_ > 0) {
+    ret = BUF_PRINTF("%-*.*s",
+                     format_helper.column_len_.at(Operator) -
+                     plan_item->depth_ * 2,
+                     static_cast<int>(plan_item->operation_len_),
+                     plan_item->operation_);
+  }
+  return ret;
+}
+
+int ObSqlPlan::format_plan_table_footer(const PlanFormatHelper &format_helper, PlanText &plan_text)
+{
+  int ret = OB_SUCCESS;
+  BEGIN_BUF_PRINT;
+  // print plan text footer line
+  for (int i = 0; OB_SUCC(ret) && i < format_helper.total_len_; i++) {
+    ret = BUF_PRINTF(PLAN_WRAPPER);
+  }
+  if (OB_SUCC(ret))  {
+    ret = BUF_PRINTF(NEW_LINE);
+  }
+  return ret;
+}
+
+int ObSqlPlan::format_basic_plan_table(ObIArray<ObSqlPlanItem*> &sql_plan_infos,
+                                 const ObExplainDisplayOpt& option,
+                                 PlanText &plan_text)
+{
+  int ret = OB_SUCCESS;
+  ObSqlPlan::PlanFormatHelper format_helper;
+  if (OB_FAIL(get_plan_table_formatter(sql_plan_infos,
+                                       option,
+                                       format_helper))) {
+  } else {
+    BEGIN_BUF_PRINT;
+    ret = format_plan_table_header(format_helper, plan_text, BASIC_PLAN_TABLE_COLUMN_CNT);
+    for (int64_t i = 0; OB_SUCC(ret) && i < sql_plan_infos.count(); ++i) {
+      ObSqlPlanItem *plan_item = sql_plan_infos.at(i);
+      ret = format_plan_table_operator(format_helper, plan_text, plan_item, i);
+      //NAME
+      if (OB_SUCC(ret)) {
+        ret = BUF_PRINTF(COLUMN_SEPARATOR);
+      }
+      if (OB_SUCC(ret) && plan_item->object_alias_len_ > 0) {
+        ret = BUF_PRINTF("%-*.*s",
+                         format_helper.column_len_.at(Name),
+                         static_cast<int>(plan_item->object_alias_len_),
+                         plan_item->object_alias_);
+        ret = BUF_PRINTF(COLUMN_SEPARATOR);
+      } else if (OB_SUCC(ret)) {
+        ret = BUF_PRINTF("%-*s",
+                         format_helper.column_len_.at(Name),
+                         "");
+        ret = BUF_PRINTF(COLUMN_SEPARATOR);
+      }
+      if (OB_SUCC(ret))  {
+        ret = BUF_PRINTF(NEW_LINE);
+      }
+    }
+    if (OB_SUCC(ret)) {
+      ret = format_plan_table_footer(format_helper, plan_text);
+    }
+  }
+  return ret;
+}
+
+int ObSqlPlan::format_plan_table_rows(
+    ObIArray<ObSqlPlanItem *> &sql_plan_infos,
+    PlanFormatHelper &format_helper,
+    PlanText &plan_text,
+    const bool with_real_info)
+{
+  int ret = OB_SUCCESS;
+  const int64_t column_count = with_real_info ? REAL_PLAN_TABLE_COLUMN_CNT : PLAN_TABLE_COLUMN_CNT;
+  BEGIN_BUF_PRINT;
+  ret = format_plan_table_header(format_helper, plan_text, column_count);
   for (int64_t i = 0; OB_SUCC(ret) && i < sql_plan_infos.count(); ++i) {
     ObSqlPlanItem *plan_item = sql_plan_infos.at(i);
-    if (OB_ISNULL(plan_item)) {
-      ret = OB_ERR_UNEXPECTED;
-    }
-    //ID
-    if (OB_SUCC(ret)) {
-      ret = BUF_PRINTF(COLUMN_SEPARATOR);
-      ret = BUF_PRINTF("%-*d",
-                       format_helper.column_len_.at(Id),
-                       plan_item->id_);
-    }
-    //OPERATOR
-    if (OB_SUCC(ret)) {
-      ret = BUF_PRINTF(COLUMN_SEPARATOR);
-    }
-    if (OB_SUCC(ret) && format_helper.operator_prefix_.at(i).length() > 0) {
-      ret = BUF_PRINTF("%*s",
-                       format_helper.operator_prefix_.at(i).length(),
-                       format_helper.operator_prefix_.at(i).ptr());
-    }
-    if (OB_SUCC(ret) && plan_item->operation_len_ > 0) {
-      ret = BUF_PRINTF("%-*.*s",
-                       format_helper.column_len_.at(Operator) -
-                       plan_item->depth_ * 2,
-                       static_cast<int>(plan_item->operation_len_),
-                       plan_item->operation_);
-    }
+    ret = format_plan_table_operator(format_helper, plan_text, plan_item, i);
     //NAME
     if (OB_SUCC(ret)) {
       ret = BUF_PRINTF(COLUMN_SEPARATOR);
@@ -1636,12 +1608,8 @@ int ObSqlPlan::format_plan_table_rows(
       ret = BUF_PRINTF(NEW_LINE);
     }
   }
-  // print plan text footer line
-  for (int i = 0; OB_SUCC(ret) && i < format_helper.total_len_; i++) {
-    ret = BUF_PRINTF(PLAN_WRAPPER);
-  }
-  if (OB_SUCC(ret))  {
-    ret = BUF_PRINTF(NEW_LINE);
+  if (OB_SUCC(ret)) {
+    ret = format_plan_table_footer(format_helper, plan_text);
   }
   return ret;
 }

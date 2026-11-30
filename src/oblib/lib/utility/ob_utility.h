@@ -25,7 +25,10 @@ namespace oceanbase
 namespace common
 {
 int64_t lower_align(int64_t input, int64_t align);
-int64_t upper_align(int64_t input, int64_t align);
+inline int64_t upper_align(int64_t input, int64_t align)
+{
+  return (input + align - 1) & ~(align - 1);
+}
 int mprotect_page(const void *mem_ptr, int64_t len, int prot, const char *addr_name);
 char* upper_align_buf(char *in_buf, int64_t align);
 }

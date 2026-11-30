@@ -34,10 +34,37 @@ static ObGeoType read_wkb_geometry_type(const char *data)
   return static_cast<ObGeoType>(ObGeoWkbByteOrderUtil::read<uint32_t>(type, bo));
 }
 
+static constexpr uint64_t WKB_POINT_LENGTH = WKB_GEO_BO_SIZE + WKB_GEO_TYPE_SIZE + WKB_POINT_DATA_SIZE;
+
+template <typename Collection>
+static typename Collection::size_type wkb_collection_length(const Collection &collection)
+{
+  typename Collection::size_type length = WKB_COMMON_WKB_HEADER_LEN;
+  length += ObWkbUtils::sum_sub_size(collection);
+  return length;
+}
+
+template <typename Polygon>
+static uint64_t wkb_polygon_length(const Polygon &polygon, ObGeoWkbByteOrder byte_order)
+{
+  return WKB_COMMON_WKB_HEADER_LEN
+      + (polygon.exterior_ring().length(byte_order) + polygon.inner_rings().length());
+}
+
+static double read_wkb_coordinate(const void *point, const size_t offset, ObGeoWkbByteOrder order)
+{
+  return ObGeoWkbByteOrderUtil::read<double>(static_cast<const char *>(point) + offset, order);
+}
+
+static void write_wkb_coordinate(void *point, const size_t offset, double value, ObGeoWkbByteOrder order)
+{
+  ObGeoWkbByteOrderUtil::write<double>(static_cast<char *>(point) + offset, value, order);
+}
+
 /* CartesianPoint */
 uint64_t ObWkbGeomPoint::length() const
 {
-  return sizeof(double) * 2 + sizeof(uint32_t) + sizeof(uint8_t);
+  return WKB_POINT_LENGTH;
 }
 
 ObGeoWkbByteOrder ObWkbGeomPoint::byteorder() const
@@ -56,37 +83,25 @@ void ObWkbGeomPoint::byteorder(ObGeoWkbByteOrder bo)
 template<>
 double ObWkbGeomPoint::get<0>() const
 {
-  ObGeoWkbByteOrder bo = byteorder();
-  char* ptr = reinterpret_cast<char*>(const_cast<ObWkbGeomPoint*>(this));
-  ptr = ptr + sizeof(uint32_t) + sizeof(uint8_t);
-  return ObGeoWkbByteOrderUtil::read<double>(ptr, bo);
+  return read_wkb_coordinate(this, EWKB_COMMON_WKB_HEADER_LEN, byteorder());
 }
 
 template<>
 double ObWkbGeomPoint::get<1>() const
 {
-  ObGeoWkbByteOrder bo = byteorder();
-  char* ptr = reinterpret_cast<char*>(const_cast<ObWkbGeomPoint*>(this));
-  ptr = ptr + sizeof(uint32_t) + sizeof(uint8_t) + sizeof(double);
-  return ObGeoWkbByteOrderUtil::read<double>(ptr, bo);
+  return read_wkb_coordinate(this, EWKB_COMMON_WKB_HEADER_LEN + sizeof(double), byteorder());
 }
 
 template<>
 void ObWkbGeomPoint::set<0>(double d)
 {
-  ObGeoWkbByteOrder bo = byteorder();
-  char* ptr = reinterpret_cast<char*>(const_cast<ObWkbGeomPoint*>(this));
-  ptr = ptr + sizeof(uint32_t) + sizeof(uint8_t);
-  ObGeoWkbByteOrderUtil::write<double>(ptr, d, bo);
+  write_wkb_coordinate(this, EWKB_COMMON_WKB_HEADER_LEN, d, byteorder());
 }
 
 template<>
 void ObWkbGeomPoint::set<1>(double d)
 {
-  ObGeoWkbByteOrder bo = byteorder();
-  char* ptr = reinterpret_cast<char*>(const_cast<ObWkbGeomPoint*>(this));
-  ptr = ptr + sizeof(uint32_t) + sizeof(uint8_t) + sizeof(double);
-  ObGeoWkbByteOrderUtil::write<double>(ptr, d, bo);
+  write_wkb_coordinate(this, EWKB_COMMON_WKB_HEADER_LEN + sizeof(double), d, byteorder());
 }
 
 ObWkbGeomPoint::ObWkbGeomPoint(const ObWkbGeomPoint& p)
@@ -107,23 +122,18 @@ void ObWkbGeomPoint::refresh_type()
   ObGeoWkbByteOrderUtil::write<uint32_t>(ptr, type, bo);
 }
 
-static double read_wkb_inner_coordinate(const void *point, const size_t offset, ObGeoWkbByteOrder order)
-{
-  return ObGeoWkbByteOrderUtil::read<double>(static_cast<const char *>(point) + offset, order);
-}
-
 // ObWkbGeomInnerPoint
 
 template<>
 double ObWkbGeomInnerPoint::get<0>(ObGeoWkbByteOrder bo/* = ObGeoWkbByteOrder::LittleEndian */) const
 {
-  return read_wkb_inner_coordinate(this, 0, bo);
+  return read_wkb_coordinate(this, 0, bo);
 }
 
 template<>
 double ObWkbGeomInnerPoint::get<1>(ObGeoWkbByteOrder bo/* = ObGeoWkbByteOrder::LittleEndian */) const
 {
-  return read_wkb_inner_coordinate(this, sizeof(double), bo);
+  return read_wkb_coordinate(this, sizeof(double), bo);
 }
 
 double ObWkbGeomInnerPoint::get_x(ObGeoWkbByteOrder bo/* = ObGeoWkbByteOrder::LittleEndian */) const
@@ -149,18 +159,13 @@ double ObWkbGeogInnerPoint::get_y(ObGeoWkbByteOrder bo/* = ObGeoWkbByteOrder::Li
 template<>
 void ObWkbGeomInnerPoint::set<0>(double d)
 {
-  ObGeoWkbByteOrder bo = ObGeoWkbByteOrder::LittleEndian;
-  char* ptr = reinterpret_cast<char*>(const_cast<ObWkbGeomInnerPoint*>(this));
-  ObGeoWkbByteOrderUtil::write<double>(ptr, d, bo);
+  write_wkb_coordinate(this, 0, d, ObGeoWkbByteOrder::LittleEndian);
 }
 
 template<>
 void ObWkbGeomInnerPoint::set<1>(double d)
 {
-  ObGeoWkbByteOrder bo = ObGeoWkbByteOrder::LittleEndian;
-  char* ptr = reinterpret_cast<char*>(const_cast<ObWkbGeomInnerPoint*>(this));
-  ptr = ptr + sizeof(double);
-  ObGeoWkbByteOrderUtil::write<double>(ptr, d, bo);
+  write_wkb_coordinate(this, sizeof(double), d, ObGeoWkbByteOrder::LittleEndian);
 }
 
 ObWkbGeomInnerPoint& ObWkbGeomInnerPoint::operator=(const ObWkbGeomInnerPoint& p){
@@ -281,9 +286,7 @@ uint32_t ObWkbGeomPolygon::size() const
 
 uint64_t ObWkbGeomPolygon::length() const
 {
-  uint64_t s = WKB_COMMON_WKB_HEADER_LEN;
-  s += exterior_ring().length(static_cast<ObGeoWkbByteOrder>(bo_)) + inner_rings().length();
-  return s;
+  return wkb_polygon_length(*this, static_cast<ObGeoWkbByteOrder>(bo_));
 }
 
 ObWkbGeomLinearRing& ObWkbGeomPolygon::exterior_ring()
@@ -321,10 +324,7 @@ uint32_t ObWkbGeomMultiPoint::size() const
 
 ObWkbGeomMultiPoint::size_type ObWkbGeomMultiPoint::length() const
 {
-  size_type s = WKB_COMMON_WKB_HEADER_LEN;
-  ObWkbGeomPoint p;
-  s += size() * p.length();
-  return s;
+  return WKB_COMMON_WKB_HEADER_LEN + size() * WKB_POINT_LENGTH;
 }
 
 // iter adaptor
@@ -351,9 +351,7 @@ uint32_t ObWkbGeomMultiLineString::size() const
 
 ObWkbGeomMultiLineString::size_type ObWkbGeomMultiLineString::length() const
 {
-  size_type s = WKB_COMMON_WKB_HEADER_LEN;
-  s += ObWkbUtils::sum_sub_size(*this);
-  return s;
+  return wkb_collection_length(*this);
 }
 
 // iter adaptor
@@ -372,9 +370,7 @@ uint32_t ObWkbGeomMultiPolygon::size() const
 
 ObWkbGeomMultiPolygon::size_type ObWkbGeomMultiPolygon::length() const
 {
-  size_type s = WKB_COMMON_WKB_HEADER_LEN;
-  s += ObWkbUtils::sum_sub_size(*this);
-  return s;
+  return wkb_collection_length(*this);
 }
 
 // iter adaptor
@@ -393,9 +389,7 @@ uint32_t ObWkbGeomCollection::size() const
 
 ObWkbGeomCollection::size_type ObWkbGeomCollection::length() const
 {
-  size_type s = WKB_COMMON_WKB_HEADER_LEN;
-  s += ObWkbUtils::sum_sub_size(*this);
-  return s;
+  return wkb_collection_length(*this);
 }
 
 // iter adaptor
@@ -468,7 +462,7 @@ ObGeoType ObWkbGeomCollection::get_sub_type(const_pointer data) const
 
 /* GeographicPoint */
 uint64_t ObWkbGeogPoint::length() const {
-  return sizeof(double) * 2 + sizeof(uint32_t) + sizeof(uint8_t);
+  return WKB_POINT_LENGTH;
 }
 
 ObGeoWkbByteOrder ObWkbGeogPoint::byteorder() const {
@@ -485,37 +479,25 @@ void ObWkbGeogPoint::byteorder(ObGeoWkbByteOrder bo) {
 template<>
 double ObWkbGeogPoint::get<0>() const
 {
-  ObGeoWkbByteOrder bo = byteorder();
-  char* ptr = reinterpret_cast<char*>(const_cast<ObWkbGeogPoint*>(this));
-  ptr = ptr + sizeof(uint32_t) + sizeof(uint8_t);
-  return ObGeoWkbByteOrderUtil::read<double>(ptr, bo);
+  return read_wkb_coordinate(this, EWKB_COMMON_WKB_HEADER_LEN, byteorder());
 }
 
 template<>
 double ObWkbGeogPoint::get<1>() const
 {
-  ObGeoWkbByteOrder bo = byteorder();
-  char* ptr = reinterpret_cast<char*>(const_cast<ObWkbGeogPoint*>(this));
-  ptr = ptr + sizeof(uint32_t) + sizeof(uint8_t) + sizeof(double);
-  return ObGeoWkbByteOrderUtil::read<double>(ptr, bo);
+  return read_wkb_coordinate(this, EWKB_COMMON_WKB_HEADER_LEN + sizeof(double), byteorder());
 }
 
 template<>
 void ObWkbGeogPoint::set<0>(double d)
 {
-  ObGeoWkbByteOrder bo = byteorder();
-  char* ptr = reinterpret_cast<char*>(const_cast<ObWkbGeogPoint*>(this));
-  ptr = ptr + sizeof(uint32_t) + sizeof(uint8_t);
-  ObGeoWkbByteOrderUtil::write<double>(ptr, d, bo);
+  write_wkb_coordinate(this, EWKB_COMMON_WKB_HEADER_LEN, d, byteorder());
 }
 
 template<>
 void ObWkbGeogPoint::set<1>(double d)
 {
-  ObGeoWkbByteOrder bo = byteorder();
-  char* ptr = reinterpret_cast<char*>(const_cast<ObWkbGeogPoint*>(this));
-  ptr = ptr + sizeof(uint32_t) + sizeof(uint8_t) + sizeof(double);
-  ObGeoWkbByteOrderUtil::write<double>(ptr, d, bo);
+  write_wkb_coordinate(this, EWKB_COMMON_WKB_HEADER_LEN + sizeof(double), d, byteorder());
 }
 
 
@@ -539,28 +521,25 @@ ObWkbGeogPoint::ObWkbGeogPoint(const ObWkbGeogPoint& p) {
 template<>
 double ObWkbGeogInnerPoint::get<0>(ObGeoWkbByteOrder bo/* = ObGeoWkbByteOrder::LittleEndian */) const
 {
-  return read_wkb_inner_coordinate(this, 0, bo);
+  return read_wkb_coordinate(this, 0, bo);
 }
 
 template<>
 double ObWkbGeogInnerPoint::get<1>(ObGeoWkbByteOrder bo/* = ObGeoWkbByteOrder::LittleEndian */) const
 {
-  return read_wkb_inner_coordinate(this, sizeof(double), bo);
+  return read_wkb_coordinate(this, sizeof(double), bo);
 }
 
 template<>
 void ObWkbGeogInnerPoint::set<0>(double d, ObGeoWkbByteOrder bo /*= ObGeoWkbByteOrder::LittleEndian*/)
 {
-  char* ptr = reinterpret_cast<char*>(const_cast<ObWkbGeogInnerPoint*>(this));
-  ObGeoWkbByteOrderUtil::write<double>(ptr, d, bo);
+  write_wkb_coordinate(this, 0, d, bo);
 }
 
 template<>
 void ObWkbGeogInnerPoint::set<1>(double d, ObGeoWkbByteOrder bo /*= ObGeoWkbByteOrder::LittleEndian*/)
 {
-  char* ptr = reinterpret_cast<char*>(const_cast<ObWkbGeogInnerPoint*>(this));
-  ptr = ptr + sizeof(double);
-  ObGeoWkbByteOrderUtil::write<double>(ptr, d, bo);
+  write_wkb_coordinate(this, sizeof(double), d, bo);
 }
 
 ObWkbGeogInnerPoint::ObWkbGeogInnerPoint(const ObWkbGeogInnerPoint& p) {
@@ -653,9 +632,7 @@ uint32_t ObWkbGeogPolygon::size() const
 
 uint64_t ObWkbGeogPolygon::length() const
 {
-  uint64_t s = WKB_COMMON_WKB_HEADER_LEN;
-  s += exterior_ring().length(static_cast<ObGeoWkbByteOrder>(bo_)) + inner_rings().length();
-  return s;
+  return wkb_polygon_length(*this, static_cast<ObGeoWkbByteOrder>(bo_));
 }
 
 ObWkbGeogLinearRing& ObWkbGeogPolygon::exterior_ring()
@@ -693,10 +670,7 @@ uint32_t ObWkbGeogMultiPoint::size() const
 
 ObWkbGeogMultiPoint::size_type ObWkbGeogMultiPoint::length() const
 {
-  size_type s = WKB_COMMON_WKB_HEADER_LEN;
-  ObWkbGeogPoint p;
-  s += size() * p.length();
-  return s;
+  return WKB_COMMON_WKB_HEADER_LEN + size() * WKB_POINT_LENGTH;
 }
 
 // iter adaptor
@@ -723,9 +697,7 @@ uint32_t ObWkbGeogMultiLineString::size() const
 
 ObWkbGeogMultiLineString::size_type ObWkbGeogMultiLineString::length() const
 {
-  size_type s = WKB_COMMON_WKB_HEADER_LEN;
-  s += ObWkbUtils::sum_sub_size(*this);
-  return s;
+  return wkb_collection_length(*this);
 }
 
 // iter adaptor
@@ -743,9 +715,7 @@ uint32_t ObWkbGeogMultiPolygon::size() const
 
 ObWkbGeogMultiPolygon::size_type ObWkbGeogMultiPolygon::length() const
 {
-  size_type s = WKB_COMMON_WKB_HEADER_LEN;
-  s += ObWkbUtils::sum_sub_size(*this);
-  return s;
+  return wkb_collection_length(*this);
 }
 
 // iter adaptor
@@ -764,9 +734,7 @@ uint32_t ObWkbGeogCollection::size() const
 
 ObWkbGeogCollection::size_type ObWkbGeogCollection::length() const
 {
-  size_type s = WKB_COMMON_WKB_HEADER_LEN;
-  s += ObWkbUtils::sum_sub_size(*this);
-  return s;
+  return wkb_collection_length(*this);
 }
 
 // iter adaptor

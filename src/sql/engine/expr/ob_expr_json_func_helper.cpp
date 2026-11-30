@@ -1574,7 +1574,7 @@ int ObJsonExprHelper::set_dest_type(ObExprResType &type1,
         if (ObNumberTC == dst_type.get_type_class() && 0 == dst_type.get_precision()) {
           // A zero precision number uses the default accuracy for the current
           // compatibility mode.
-          type.set_precision(ObAccuracy::DDL_DEFAULT_ACCURACY2[0][ObNumberType].get_precision());
+          type.set_precision(ObAccuracy::DDL_DEFAULT_ACCURACY[ObNumberType].get_precision());
         } else if (ObDecimalIntTC == dst_type.get_type_class() && 0 == dst_type.get_precision()) {
           ret = OB_ERR_UNEXPECTED;
         } else if (ObIntTC == dst_type.get_type_class() || ObUIntTC == dst_type.get_type_class()) {

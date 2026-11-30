@@ -95,6 +95,16 @@ public:
                            ObDDLVector *&vector);
 
 protected:
+  template <typename CopyDatums>
+  static decltype(auto) copy_datum_vector(const ObDatumVector &source, CopyDatums copy_datums)
+  {
+    if (source.is_batch()) {
+      return copy_datums(source.datums_, std::false_type{});
+    } else {
+      return copy_datums(source.datums_, std::true_type{});
+    }
+  }
+
   template <typename CopyVector, typename CopyDatums>
   static int copy_varlen_vector(ObIVector *src, CopyVector copy_vector, CopyDatums copy_datums)
   {
