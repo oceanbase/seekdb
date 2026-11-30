@@ -18,6 +18,7 @@
 #include "rust/config.h"
 #include <vector>
 #include "sql/plan_cache/ob_values_table_compression.h"
+#include "sql/syntax.h"
 #include "sql/resolver/ob_resolver_utils.h"
 #include "sql/engine/expr/ob_expr_version.h"
 
@@ -31,7 +32,7 @@ namespace sql
 bool ObValuesTableCompression::is_support_compress_values_table(const ObString &stmt)
 {
   return peg::classify_statement(
-      rust::Slice<const uint8_t>(reinterpret_cast<const uint8_t *>(stmt.ptr()), stmt.length()),
+      sql_bytes(stmt),
       peg::SqlMode{}).supports_values_table;
 }
 
@@ -103,7 +104,7 @@ int ObValuesTableCompression::try_batch_exec_params(ObIAllocator &allocator,
         const ObString &source = parameter->literal_->source;
         parameters.push_back({static_cast<size_t>(parameter->sql_position_),
             static_cast<size_t>(total_delta_len),
-            rust::Slice<const uint8_t>(reinterpret_cast<const uint8_t *>(source.ptr()), source.length())});
+            sql_bytes(source)});
       }
     }
     return ret;
@@ -139,8 +140,7 @@ int ObValuesTableCompression::try_batch_exec_params(ObIAllocator &allocator,
       if (OB_FAIL(keep_parameters(last_raw_param_idx, fp_result.raw_params_.count()))) {
       } else {
         auto restored = peg::restore_parameter_sql(
-            rust::Slice<const uint8_t>(reinterpret_cast<const uint8_t *>(new_no_param_sql.ptr()),
-                                      new_no_param_sql.length()),
+            sql_bytes(new_no_param_sql),
             rust::Slice<const peg::RestoreParameter>(parameters.data(), parameters.size()), false);
         if (restored.error != peg::ParameterError::None) {
           ret = OB_ERR_UNEXPECTED;
@@ -455,7 +455,7 @@ int ObValuesTableCompression::parser_values_row_str(ObIAllocator &allocator,
   if (values_token_pos < removed_length) return OB_SUCCESS;
   const ObString &input = new_no_param_sql.empty() ? no_param_sql : new_no_param_sql;
   const auto result = peg::compress_values(
-      rust::Slice<const uint8_t>(reinterpret_cast<const uint8_t *>(input.ptr()), input.length()),
+      sql_bytes(input),
       values_token_pos - removed_length);
   if (!result.eligible) return OB_SUCCESS;
   char *buffer = static_cast<char *>(allocator.alloc(result.sql.size()));

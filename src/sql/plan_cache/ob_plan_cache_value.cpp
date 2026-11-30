@@ -17,6 +17,7 @@
 #define USING_LOG_PREFIX SQL_PC
 #include "share/rc/ob_server_runtime.h"
 #include "ob_plan_cache_value.h"
+#include "sql/plan_cache/ob_plan_cache_util.h"
 #include "sql/resolver/ob_resolver_utils.h"
 #include "sql/plan_cache/ob_pcv_set.h"
 #include "sql/plan_cache/ob_values_table_compression.h"
@@ -1610,13 +1611,7 @@ int ObPlanCacheValue::need_check_schema_version(ObPlanCacheCtx &pc_ctx,
 
 int ObPlanCacheValue::lift_runtime_schema_version(int64_t new_schema_version)
 {
-  int ret = OB_SUCCESS;
-  if (new_schema_version <= runtime_schema_version_) {
-    // do nothing
-  } else {
-    ATOMIC_STORE(&(runtime_schema_version_), new_schema_version);
-  }
-  return ret;
+  return sql::lift_cached_runtime_schema_version(runtime_schema_version_, new_schema_version);
 }
 
 int ObPlanCacheValue::check_contains_table(uint64_t db_id, common::ObString tab_name, bool &contains)

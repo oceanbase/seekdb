@@ -301,6 +301,10 @@ public:
   static int create_block_max_wand(
       const ObSparseRetrievalBlockMaxWandRequest &request,
       ObSparseRetrievalHandle &handle);
+
+private:
+  template <typename Cursor, typename Request>
+  static int create_cursor(const Request &request, ObSparseRetrievalHandle &handle);
 };
 
 } // namespace data_plane

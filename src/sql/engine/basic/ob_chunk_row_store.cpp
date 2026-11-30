@@ -1308,10 +1308,11 @@ int ObChunkStoreUtil::get_timeout(int64_t &timeout_ms)
   return ret;
 }
 
-bool ObChunkStoreUtil::need_dump(const int64_t mem_limit, const int64_t mem_used, const int64_t extra_size)
+bool ObChunkStoreUtil::need_dump(const int64_t mem_limit, const int64_t mem_used,
+                                const int64_t extra_size, const bool enable_dump)
 {
   bool dump = false;
-  if (!config::enable_sql_operator_dump()) {
+  if (!config::enable_sql_operator_dump() || !enable_dump) {
     // no dump
   } else if (mem_limit > 0) {
     if (mem_used + extra_size > mem_limit) {

@@ -17,76 +17,17 @@
 #define USING_LOG_PREFIX SQL_ENG
 
 #include "ob_all_virtual_sql_workarea_active.h"
-#include "share/rc/ob_server_runtime.h"
 
 using namespace oceanbase::common;
 using namespace oceanbase::sql;
 using namespace oceanbase::observer;
 using namespace oceanbase::share;
 
-ObSqlWorkareaActiveIterator::ObSqlWorkareaActiveIterator() :
-  wa_actives_(), cur_nth_wa_(0),
-  done_(false)
-{}
-
-void ObSqlWorkareaActiveIterator::destroy()
+int ObSqlWorkareaActiveIterator::get_next_wa_active(ObSqlWorkareaProfileInfo *&wa_active)
 {
-  reset();
-}
-
-void ObSqlWorkareaActiveIterator::reset()
-{
-  wa_actives_.reset();
-  cur_nth_wa_ = 0;
-  done_ = false;
-}
-
-int ObSqlWorkareaActiveIterator::init()
-{
-  int ret = OB_SUCCESS;
-  if (OB_ISNULL(
-          ::oceanbase::share::server_service<::oceanbase::sql::ObSqlMemoryManager>())) {
-    ret = OB_ERR_UNEXPECTED;
-  }
-  return ret;
-}
-
-int ObSqlWorkareaActiveIterator::get_next_batch_wa_active()
-{
-  int ret = OB_SUCCESS;
-  cur_nth_wa_ = 0;
-  wa_actives_.reset();
-  if (done_) {
-    ret = OB_ITER_END;
-  } else {
-    SERVER_MODULE_SCOPE {
-      ObSqlMemoryManager *sql_mem_mgr = nullptr;
-      sql_mem_mgr = ::oceanbase::share::server_service<::oceanbase::sql::ObSqlMemoryManager>();
-      if (nullptr != sql_mem_mgr && OB_FAIL(sql_mem_mgr->get_all_active_workarea(wa_actives_))) {
-      }
-    }
-    done_ = true;
-  }
-  return ret;
-}
-
-int ObSqlWorkareaActiveIterator::get_next_wa_active(
-  ObSqlWorkareaProfileInfo *&wa_active)
-{
-  int ret = OB_SUCCESS;
-  if (0 > cur_nth_wa_ || cur_nth_wa_ > wa_actives_.count()) {
-    ret = OB_ERR_UNEXPECTED;
-  } else {
-    while (OB_SUCC(ret) && cur_nth_wa_ >= wa_actives_.count()) {
-      if (OB_FAIL(get_next_batch_wa_active())) {
-      }
-    }
-  }
-  if (OB_SUCC(ret)) {
-    wa_active = &wa_actives_.at(cur_nth_wa_);
-    ++cur_nth_wa_;
-  }
-  return ret;
+  return next_workarea_row(wa_active, [this]() {
+    return fetch_workarea_batch(&ObSqlMemoryManager::get_all_active_workarea);
+  });
 }
 
 /////////////////////////////////////////////////////////////////////////////////////

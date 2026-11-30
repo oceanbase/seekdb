@@ -17,77 +17,22 @@
 #define USING_LOG_PREFIX SQL_ENG
 
 #include "ob_all_virtual_sql_workarea_histogram.h"
-#include "share/rc/ob_server_runtime.h"
 
 using namespace oceanbase::common;
 using namespace oceanbase::sql;
 using namespace oceanbase::observer;
 using namespace oceanbase::share;
 
-ObSqlWorkareaHistogramIterator::ObSqlWorkareaHistogramIterator() :
-  wa_histograms_(), cur_nth_wa_hist_(0), done_(false)
-{}
-
-void ObSqlWorkareaHistogramIterator::destroy()
+int ObSqlWorkareaHistogramIterator::get_next_wa_histogram(ObWorkareaHistogram *&wa_histogram)
 {
-  reset();
-}
-
-void ObSqlWorkareaHistogramIterator::reset()
-{
-  wa_histograms_.reset();
-  cur_nth_wa_hist_ = 0;
-  done_ = false;
-}
-
-int ObSqlWorkareaHistogramIterator::init()
-{
-  int ret = OB_SUCCESS;
-  if (OB_ISNULL(
-          ::oceanbase::share::server_service<::oceanbase::sql::ObSqlMemoryManager>())) {
-    ret = OB_ERR_UNEXPECTED;
-  }
-  return ret;
-}
-
-int ObSqlWorkareaHistogramIterator::get_next_batch_wa_histograms()
-{
-  int ret = OB_SUCCESS;
-  cur_nth_wa_hist_ = 0;
-  wa_histograms_.reset();
-  if (done_) {
-    ret = OB_ITER_END;
-  } else {
-    
-    SERVER_MODULE_SCOPE {
-      ObSqlMemoryManager *sql_mem_mgr = nullptr;
-      sql_mem_mgr = ::oceanbase::share::server_service<::oceanbase::sql::ObSqlMemoryManager>();
-      if (nullptr != sql_mem_mgr && OB_FAIL(sql_mem_mgr->get_workarea_histogram(wa_histograms_))) {
-      }
+  return next_workarea_row(wa_histogram, [this]() {
+    const bool was_done = done_;
+    const int ret = fetch_workarea_batch(&ObSqlMemoryManager::get_workarea_histogram);
+    if (!was_done) {
+      LOG_TRACE("get next workarea histogram batch", "wa_histograms_.count()", rows_.count());
     }
-    done_ = true;
-    LOG_TRACE("get next workarea histogram batch", K(wa_histograms_.count()));
-  }
-  return ret;
-}
-
-int ObSqlWorkareaHistogramIterator::get_next_wa_histogram(
-  ObWorkareaHistogram *&wa_histogram)
-{
-  int ret = OB_SUCCESS;
-  if (0 > cur_nth_wa_hist_ || cur_nth_wa_hist_ > wa_histograms_.count()) {
-    ret = OB_ERR_UNEXPECTED;
-  } else {
-    while (OB_SUCC(ret) && cur_nth_wa_hist_ >= wa_histograms_.count()) {
-      if (OB_FAIL(get_next_batch_wa_histograms())) {
-      }
-    }
-  }
-  if (OB_SUCC(ret)) {
-    wa_histogram = &wa_histograms_.at(cur_nth_wa_hist_);
-    ++cur_nth_wa_hist_;
-  }
-  return ret;
+    return ret;
+  });
 }
 
 /////////////////////////////////////////////////////////////////////////////////////

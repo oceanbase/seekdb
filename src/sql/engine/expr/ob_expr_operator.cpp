@@ -719,17 +719,15 @@ int ObExprOperator::aggregate_two_collation(const ObCollationLevel level1,
   return ret;
 }
 
+static constexpr uint32_t STRING_RESULT_COLLATION_FLAGS = OB_COLL_ALLOW_CONV | OB_COLL_ALLOW_NUMERIC_CONV;
+
 int ObExprOperator::aggregate_charsets_for_string_result(
   ObObjMeta &type,
   const ObObjMeta *types,
   int64_t param_num,
   common::ObExprTypeCtx &type_ctx)
 {
-  int ret = OB_SUCCESS;
-  uint32_t flags = OB_COLL_ALLOW_SUPERSET_CONV | OB_COLL_ALLOW_COERCIBLE_CONV |
-                   OB_COLL_ALLOW_NUMERIC_CONV;
-  ret = aggregate_charsets(type, types, param_num, flags, type_ctx);
-  return ret;
+  return aggregate_charsets(type, types, param_num, STRING_RESULT_COLLATION_FLAGS, type_ctx);
 }
 
 int ObExprOperator::aggregate_charsets_for_string_result(
@@ -738,11 +736,7 @@ int ObExprOperator::aggregate_charsets_for_string_result(
   int64_t param_num,
   common::ObExprTypeCtx &type_ctx)
 {
-  int ret = OB_SUCCESS;
-  uint32_t flags = OB_COLL_ALLOW_SUPERSET_CONV | OB_COLL_ALLOW_COERCIBLE_CONV |
-                   OB_COLL_ALLOW_NUMERIC_CONV;
-  ret = aggregate_charsets(type, types, param_num, flags, type_ctx);
-  return ret;
+  return aggregate_charsets(type, types, param_num, STRING_RESULT_COLLATION_FLAGS, type_ctx);
 }
 
 int ObExprOperator::aggregate_charsets_for_comparison(
@@ -751,11 +745,7 @@ int ObExprOperator::aggregate_charsets_for_comparison(
   int64_t param_num,
   common::ObExprTypeCtx &type_ctx)
 {
-  int ret = OB_SUCCESS;
-  uint32_t flags = OB_COLL_ALLOW_SUPERSET_CONV | OB_COLL_ALLOW_COERCIBLE_CONV |
-                   OB_COLL_DISALLOW_NONE;
-  ret = aggregate_charsets(type, types, param_num, flags, type_ctx);
-  return ret;
+  return aggregate_charsets(type, types, param_num, OB_COLL_CMP_CONV, type_ctx);
 }
 
 
@@ -765,11 +755,7 @@ int ObExprOperator::aggregate_charsets_for_comparison(
   int64_t param_num,
   common::ObExprTypeCtx &type_ctx)
 {
-  int ret = OB_SUCCESS;
-  uint32_t flags = OB_COLL_ALLOW_SUPERSET_CONV | OB_COLL_ALLOW_COERCIBLE_CONV |
-                   OB_COLL_DISALLOW_NONE;
-  ret = aggregate_charsets(type.get_calc_meta(), types, param_num, flags, type_ctx);
-  return ret;
+  return aggregate_charsets(type.get_calc_meta(), types, param_num, OB_COLL_CMP_CONV, type_ctx);
 }
 
 
@@ -779,11 +765,7 @@ int ObExprOperator::aggregate_charsets_for_string_result_with_comparison(
   int64_t param_num,
   common::ObExprTypeCtx &type_ctx)
 {
-  int ret = OB_SUCCESS;
-  uint32_t flags = OB_COLL_ALLOW_SUPERSET_CONV | OB_COLL_ALLOW_COERCIBLE_CONV |
-                   OB_COLL_ALLOW_NUMERIC_CONV | OB_COLL_DISALLOW_NONE;
-  ret = aggregate_charsets(type, types, param_num, flags, type_ctx);
-  return ret;
+  return aggregate_charsets(type, types, param_num, STRING_RESULT_COLLATION_FLAGS | OB_COLL_DISALLOW_NONE, type_ctx);
 }
 
 int ObExprOperator::aggregate_charsets(
@@ -2176,9 +2158,7 @@ int ObRelationalExprOperator::deduce_cmp_type(const ObExprOperator &expr,
                                          left_param->is_static_const_expr(),
                                          right_param->is_static_const_expr()))) {
 #endif
-    type.set_int32(); // not tinyint, compatible with MySQL
-    type.set_precision(DEFAULT_PRECISION_FOR_BOOL);
-    type.set_scale(DEFAULT_SCALE_FOR_INTEGER);
+    type.set_int32_bool(); // not tinyint, compatible with MySQL
     type.set_calc_collation(cmp_type);
     type.set_calc_type(cmp_type.get_calc_type());
     ObExprOperator::calc_result_flag2(type, type1, type2);
@@ -2295,9 +2275,7 @@ int ObRelationalExprOperator::calc_result_typeN(ObExprResType &type,
     }
     // overall result type
     if (OB_SUCC(ret)) {
-      type.set_int32();
-      type.set_precision(DEFAULT_PRECISION_FOR_BOOL);
-      type.set_scale(DEFAULT_SCALE_FOR_INTEGER);
+      type.set_int32_bool();
       ObExprOperator::calc_result_flagN(type, types, param_num);
     }
   }
@@ -2773,9 +2751,7 @@ int ObSubQueryRelationalExpr::calc_result_typeN(ObExprResType &type,
       }
     }
     if (OB_SUCC(ret)) {
-      type.set_int32();
-      type.set_precision(DEFAULT_PRECISION_FOR_BOOL);
-      type.set_scale(DEFAULT_SCALE_FOR_INTEGER);
+      type.set_int32_bool();
       ObExprOperator::calc_result_flagN(type, types, param_num);
     }
   }

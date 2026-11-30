@@ -41,15 +41,7 @@ int ObGroupResultSaveRows::init(const common::ObIArray<ObExpr*> &exprs,
     eval_ctx_ = &eval_ctx;
     max_size_ = max_size;
     group_id_idx_ = group_id_idx;
-    if (OB_ISNULL(store_rows_ =
-        static_cast<LastDASStoreRow*>(allocator.alloc(max_size * sizeof(LastDASStoreRow))))) {
-      ret = OB_ALLOCATE_MEMORY_FAILED;
-    } else {
-      for (int64_t i = 0; i < max_size_; i++) {
-        new (store_rows_ + i) LastDASStoreRow(allocator);
-        store_rows_[i].reuse_ = true;
-      }
-    }
+    ret = LastDASStoreRow::init_rows(allocator, max_size, store_rows_);
   }
 
   return ret;
@@ -122,12 +114,7 @@ void ObGroupResultSaveRows::reset()
   start_pos_ = 0;
   group_id_idx_ = 0;
   need_check_output_datum_ = false;
-  if (OB_NOT_NULL(store_rows_)) {
-    for (int64_t i = 0; i < max_size_; i++) {
-      store_rows_[i].~LastDASStoreRow();
-    }
-    store_rows_ = nullptr;
-  }
+  LastDASStoreRow::destroy_rows(store_rows_, max_size_);
 }
 
 int ObDASGroupFoldIter::set_scan_group(int64_t group_id)

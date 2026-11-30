@@ -28,28 +28,13 @@ namespace sql
 
 int MergeStoreRows::init(common::ObIAllocator &allocator)
 {
-  int ret = OB_SUCCESS;
-  if (OB_ISNULL(store_rows_ =
-      static_cast<LastDASStoreRow*>(allocator.alloc(max_size_ * sizeof(LastDASStoreRow))))) {
-    ret = OB_ALLOCATE_MEMORY_FAILED;
-  } else {
-    for (int64_t i = 0; i < max_size_; i++) {
-      new (store_rows_ + i) LastDASStoreRow(allocator);
-      store_rows_[i].reuse_ = true;
-    }
-  }
-
-  return ret;
+  return LastDASStoreRow::init_rows(allocator, max_size_, store_rows_);
 }
 
 int MergeStoreRows::save(bool is_vectorized, int64_t size)
 {
-  int ret = LastDASStoreRow::save_rows(store_rows_, max_size_, exprs_, eval_ctx_, is_vectorized, size);
-  if (OB_SUCC(ret)) {
-    cur_idx_ = 0;
-    saved_size_ = size;
-  }
-  return ret;
+  return LastDASStoreRow::save_rows(store_rows_, max_size_, exprs_, eval_ctx_, is_vectorized,
+                                    size, cur_idx_, saved_size_);
 }
 
 int MergeStoreRows::to_expr(bool is_vectorized, int64_t size)
@@ -112,12 +97,7 @@ void MergeStoreRows::reuse()
 
 void MergeStoreRows::reset()
 {
-  if (OB_NOT_NULL(store_rows_)) {
-    for (int64_t i = 0; i < max_size_; i++) {
-      store_rows_[i].~LastDASStoreRow();
-    }
-    store_rows_ = nullptr;
-  }
+  LastDASStoreRow::destroy_rows(store_rows_, max_size_);
   exprs_ = nullptr;
   eval_ctx_ = nullptr;
   group_id_idx_ = OB_INVALID_INDEX;

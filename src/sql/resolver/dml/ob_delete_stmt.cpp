@@ -56,24 +56,13 @@ int ObDeleteStmt::deep_copy_stmt_struct(ObIAllocator &allocator,
 
 int ObDeleteStmt::assign(const ObDeleteStmt &other)
 {
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(ObDelUpdStmt::assign(other))) {
-  } else if (OB_FAIL(table_info_.assign(other.table_info_))) {
-  } else { /*do nothing*/ }
-
-  return ret;
+  return assign_dml_table_infos(other, table_info_, other.table_info_);
 }
 
 int ObDeleteStmt::check_table_be_modified(uint64_t ref_table_id, bool& found) const
 {
-  int ret = OB_SUCCESS;
-  found = false;
-  for (int64_t i = 0; !found && i < table_info_.count(); i++) {
-    if (NULL != table_info_.at(i) && table_info_.at(i)->ref_table_id_ == ref_table_id) {
-      found = true;
-    }
-  }
-  return ret;
+  found = has_modified_table(table_info_, ref_table_id);
+  return OB_SUCCESS;
 }
 
 int ObDeleteStmt::remove_delete_table_info(int64_t table_id)
@@ -141,15 +130,7 @@ int ObDeleteStmt::get_dml_table_infos(ObIArray<const ObDmlTableInfo*>& dml_table
 
 int ObDeleteStmt::get_view_check_exprs(ObIArray<ObRawExpr*>& view_check_exprs) const
 {
-  int ret = OB_SUCCESS;
-  for (int64_t i = 0; OB_SUCC(ret) && i < table_info_.count(); ++i) {
-    ObDeleteTableInfo* table_info = table_info_.at(i);
-    if (OB_ISNULL(table_info))  {
-      ret = OB_ERR_UNEXPECTED;
-    } else if (OB_FAIL(append(view_check_exprs, table_info->view_check_exprs_))) {
-    }
-  }
-  return ret;
+  return append_view_check_exprs(table_info_, view_check_exprs);
 }
 
 int ObDeleteStmt::remove_table_item_dml_info(const TableItem* table)

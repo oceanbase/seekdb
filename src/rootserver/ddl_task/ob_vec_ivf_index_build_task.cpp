@@ -289,6 +289,25 @@ int ObVecIVFIndexBuildTask::check_health()
   return ret;
 }
 
+static int check_ivf_aux_tables_exist(ObSchemaGetterGuard &schema_guard,
+                                      std::initializer_list<uint64_t> table_ids,
+                                      bool &is_all_exist)
+{
+  int ret = OB_SUCCESS;
+  bool all_exist = true;
+  for (auto it = table_ids.begin(); OB_SUCC(ret) && it != table_ids.end(); ++it) {
+    bool exists = true;
+    if (OB_FAIL(schema_guard.check_table_exist(*it, exists))) {
+    } else {
+      all_exist &= exists;
+    }
+  }
+  if (OB_SUCC(ret)) {
+    is_all_exist = all_exist;
+  }
+  return ret;
+}
+
 int ObVecIVFIndexBuildTask::check_ivfflat_aux_table_schema_exist(bool &is_all_exist)
 {
   int ret = OB_SUCCESS;
@@ -296,10 +315,6 @@ int ObVecIVFIndexBuildTask::check_ivfflat_aux_table_schema_exist(bool &is_all_ex
   const ObDDLTaskStatus status = static_cast<ObDDLTaskStatus>(task_status_);
   ObMultiVersionSchemaService &schema_service = local_management_service_->get_schema_service();
   ObSchemaGetterGuard schema_guard;
-  const ObTableSchema *index_schema = nullptr;
-  bool centroid_table_exist = true;
-  bool cid_vector_table_exist = true;
-  bool rowkey_cid_table_exist = true;
 
   if (OB_FAIL(schema_service.get_runtime_schema_guard(schema_guard))) {
   } else {
@@ -308,21 +323,12 @@ int ObVecIVFIndexBuildTask::check_ivfflat_aux_table_schema_exist(bool &is_all_ex
         status == ObDDLTaskStatus::GENERATE_VEC_AUX_SCHEMA ||
         status == ObDDLTaskStatus::WAIT_VEC_AUX_TABLE_COMPLEMENT) {
       if (OB_INVALID_ID != centroid_table_id_) {
-        if (OB_FAIL(schema_guard.check_table_exist(centroid_table_id_, centroid_table_exist))) {
-        } else {
-          is_all_exist &= centroid_table_exist;
-        }
+        ret = check_ivf_aux_tables_exist(schema_guard, {centroid_table_id_}, is_all_exist);
       }
     } else if (status == ObDDLTaskStatus::VALIDATE_CHECKSUM) {
-      if (OB_FAIL(schema_guard.check_table_exist(centroid_table_id_, centroid_table_exist))) {
-      } else if (OB_FAIL(schema_guard.check_table_exist(cid_vector_table_id_, cid_vector_table_exist))) {
-      } else if (OB_FAIL(schema_guard.check_table_exist(rowkey_cid_table_id_, rowkey_cid_table_exist))) {
-      } else {
-        is_all_exist = (centroid_table_exist && cid_vector_table_exist && rowkey_cid_table_exist);
-      }
+      ret = check_ivf_aux_tables_exist(schema_guard,
+          {centroid_table_id_, cid_vector_table_id_, rowkey_cid_table_id_}, is_all_exist);
     }
-  }
-  if (!is_all_exist) {
   }
   return ret;
 }
@@ -334,41 +340,23 @@ int ObVecIVFIndexBuildTask::check_ivfpq_aux_table_schema_exist(bool &is_all_exis
   const ObDDLTaskStatus status = static_cast<ObDDLTaskStatus>(task_status_);
   ObMultiVersionSchemaService &schema_service = local_management_service_->get_schema_service();
   ObSchemaGetterGuard schema_guard;
-  const ObTableSchema *index_schema = nullptr;
-  bool centroid_table_exist = true;
-  bool pq_centroid_table_exist = true;
-  bool pq_code_table_exist = true;
-  bool pq_rowkey_cid_table_exist = true;
 
   if (OB_FAIL(schema_service.get_runtime_schema_guard(schema_guard))) {
   } else {
     if (status == ObDDLTaskStatus::GENERATE_PQ_CENTROID_TABLE_SCHEMA ||
         status == ObDDLTaskStatus::WAIT_PQ_CENTROID_TABLE_COMPLEMENT) {
       if (OB_INVALID_ID != centroid_table_id_) {
-        if (OB_FAIL(schema_guard.check_table_exist(centroid_table_id_, centroid_table_exist))) {
-        } else {
-          is_all_exist &= centroid_table_exist;
-        }
+        ret = check_ivf_aux_tables_exist(schema_guard, {centroid_table_id_}, is_all_exist);
       }
     } else if (status == ObDDLTaskStatus::GENERATE_VEC_AUX_SCHEMA ||
                status == ObDDLTaskStatus::WAIT_VEC_AUX_TABLE_COMPLEMENT) {
       if (OB_INVALID_ID != pq_centroid_table_id_) {
-        if (OB_FAIL(schema_guard.check_table_exist(pq_centroid_table_id_, pq_centroid_table_exist))) {
-        } else {
-          is_all_exist &= pq_centroid_table_exist;
-        }
+        ret = check_ivf_aux_tables_exist(schema_guard, {pq_centroid_table_id_}, is_all_exist);
       }
     } else if (status == ObDDLTaskStatus::VALIDATE_CHECKSUM) {
-      if (OB_FAIL(schema_guard.check_table_exist(centroid_table_id_, centroid_table_exist))) {
-      } else if (OB_FAIL(schema_guard.check_table_exist(pq_centroid_table_id_, pq_centroid_table_exist))) {
-      } else if (OB_FAIL(schema_guard.check_table_exist(pq_code_table_id_, pq_code_table_exist))) {
-      } else if (OB_FAIL(schema_guard.check_table_exist(pq_rowkey_cid_table_id_, pq_rowkey_cid_table_exist))) {
-      } else {
-        is_all_exist = (centroid_table_exist && pq_centroid_table_exist && pq_code_table_exist && pq_rowkey_cid_table_exist);
-      }
+      ret = check_ivf_aux_tables_exist(schema_guard,
+          {centroid_table_id_, pq_centroid_table_id_, pq_code_table_id_, pq_rowkey_cid_table_id_}, is_all_exist);
     }
-  }
-  if (!is_all_exist) {
   }
   return ret;
 }
@@ -380,43 +368,25 @@ int ObVecIVFIndexBuildTask::check_ivfsq8_aux_table_schema_exist(bool &is_all_exi
   const ObDDLTaskStatus status = static_cast<ObDDLTaskStatus>(task_status_);
   ObMultiVersionSchemaService &schema_service = local_management_service_->get_schema_service();
   ObSchemaGetterGuard schema_guard;
-  const ObTableSchema *index_schema = nullptr;
-  bool sq_meta_table_exist = true;
-  bool centroid_table_exist = true;
-  bool cid_vector_table_exist = true;
-  bool rowkey_cid_table_exist = true;
 
   if (OB_FAIL(schema_service.get_runtime_schema_guard(schema_guard))) {
   } else {
     if (status == ObDDLTaskStatus::GENERATE_CENTROID_TABLE_SCHEMA ||
         status == ObDDLTaskStatus::WAIT_CENTROID_TABLE_COMPLEMENT) {
       if (OB_INVALID_ID != sq_meta_table_id_) {
-        if (OB_FAIL(schema_guard.check_table_exist(sq_meta_table_id_, sq_meta_table_exist))) {
-        } else {
-          is_all_exist &= sq_meta_table_exist;
-        }
+        ret = check_ivf_aux_tables_exist(schema_guard, {sq_meta_table_id_}, is_all_exist);
       }
     } else if (status == ObDDLTaskStatus::GENERATE_PQ_CENTROID_TABLE_SCHEMA ||
                status == ObDDLTaskStatus::WAIT_PQ_CENTROID_TABLE_COMPLEMENT || 
                status == ObDDLTaskStatus::GENERATE_VEC_AUX_SCHEMA ||
                status == ObDDLTaskStatus::WAIT_VEC_AUX_TABLE_COMPLEMENT) {
       if (OB_INVALID_ID != centroid_table_id_) {
-        if (OB_FAIL(schema_guard.check_table_exist(centroid_table_id_, centroid_table_exist))) {
-        } else {
-          is_all_exist &= centroid_table_exist;
-        }
+        ret = check_ivf_aux_tables_exist(schema_guard, {centroid_table_id_}, is_all_exist);
       }
     } else if (status == ObDDLTaskStatus::VALIDATE_CHECKSUM) {
-      if (OB_FAIL(schema_guard.check_table_exist(sq_meta_table_id_, sq_meta_table_exist))) {
-      } else if (OB_FAIL(schema_guard.check_table_exist(centroid_table_id_, centroid_table_exist))) {
-      } else if (OB_FAIL(schema_guard.check_table_exist(cid_vector_table_id_, cid_vector_table_exist))) {
-      } else if (OB_FAIL(schema_guard.check_table_exist(rowkey_cid_table_id_, rowkey_cid_table_exist))) {
-      } else {
-        is_all_exist = (sq_meta_table_exist && centroid_table_exist && cid_vector_table_exist && rowkey_cid_table_exist);
-      }
+      ret = check_ivf_aux_tables_exist(schema_guard,
+          {sq_meta_table_id_, centroid_table_id_, cid_vector_table_id_, rowkey_cid_table_id_}, is_all_exist);
     }
-  }
-  if (!is_all_exist) {
   }
   return ret;
 }
@@ -509,85 +479,20 @@ int ObVecIVFIndexBuildTask::prepare_aux_table(
     uint64_t &aux_table_id,
     int64_t &res_task_id)
 {
-  int ret = OB_SUCCESS;
-  SMART_VAR(obcall::ObCreateIndexArg, index_arg) {
-    if (OB_FAIL(construct_create_index_arg(index_type, index_arg))) {
-    } else if (OB_FAIL(ObDomainIndexBuilderUtil::prepare_aux_table(task_submitted,
-                                                                   aux_table_id,
-                                                                   res_task_id,
-                                                                   lock_,
-                                                                   object_id_,
-                                                                   task_id_,
-                                                                   index_arg,
-                                                                   local_management_service_,
-                                                                   dependent_task_result_map_,
-                                                                   GCTX.self_addr(),
-                                                                   OB_VEC_IVF_MAX_BUILD_CHILD_TASK_NUM,
-                                                                   snapshot_version_))) {
-    }
-  } // samart var
-  return ret;
+  return ObDomainIndexBuilderUtil::prepare_vector_aux_table(
+      task_submitted, aux_table_id, res_task_id, lock_, object_id_, task_id_,
+      local_management_service_, dependent_task_result_map_, OB_VEC_IVF_MAX_BUILD_CHILD_TASK_NUM, snapshot_version_,
+      [this, index_type](obcall::ObCreateIndexArg &arg) { return construct_create_index_arg(index_type, arg); });
 }
 
-/*
-  cid_vector_table, rowkey_cid_table, 
-*/
-int ObVecIVFIndexBuildTask::prepare_aux_ivfflat_index_tables(bool &state_finished)
+int ObVecIVFIndexBuildTask::prepare_aux_table_pair(
+    const AuxTableBuild &first, const AuxTableBuild &second, bool &state_finished)
 {
   int ret = OB_SUCCESS;
-  if (OB_FAIL(prepare_aux_table(ObIndexType::INDEX_TYPE_VEC_IVFFLAT_CID_VECTOR_LOCAL,
-                                      cid_vector_table_task_submitted_,
-                                      cid_vector_table_id_,
-                                      cid_vector_table_task_id_))) {
-  } else if (OB_FAIL(prepare_aux_table(ObIndexType::INDEX_TYPE_VEC_IVFFLAT_ROWKEY_CID_LOCAL,
-                                      rowkey_cid_table_task_submitted_,
-                                      rowkey_cid_table_id_,
-                                      rowkey_cid_table_task_id_))) {
+  if (OB_FAIL(prepare_aux_table(first.type_, first.submitted_, first.table_id_, first.task_id_))) {
+  } else if (OB_FAIL(prepare_aux_table(second.type_, second.submitted_, second.table_id_, second.task_id_))) {
   }
-  if (OB_SUCC(ret) && cid_vector_table_task_submitted_ && rowkey_cid_table_task_submitted_) {
-    state_finished = true;
-  }
-  return ret;
-}
-
-/*
-  cid_vector_table, rowkey_cid_table
-*/
-int ObVecIVFIndexBuildTask::prepare_aux_ivfsq8_index_tables(bool &state_finished)
-{
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(prepare_aux_table(ObIndexType::INDEX_TYPE_VEC_IVFSQ8_CID_VECTOR_LOCAL,
-                                      cid_vector_table_task_submitted_,
-                                      cid_vector_table_id_,
-                                      cid_vector_table_task_id_))) {
-  } else if (OB_FAIL(prepare_aux_table(ObIndexType::INDEX_TYPE_VEC_IVFSQ8_ROWKEY_CID_LOCAL,
-                                      rowkey_cid_table_task_submitted_,
-                                      rowkey_cid_table_id_,
-                                      rowkey_cid_table_task_id_))) {
-  }
-  if (OB_SUCC(ret) && cid_vector_table_task_submitted_ && rowkey_cid_table_task_submitted_) {
-    state_finished = true;
-  }
-  return ret;
-}
-
-/*
-  pq_code_table, pq_rowkey_cid_table
-*/
-int ObVecIVFIndexBuildTask::prepare_aux_ivfpq_index_tables(bool &state_finished)
-{
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(prepare_aux_table(ObIndexType::INDEX_TYPE_VEC_IVFPQ_CODE_LOCAL,
-                                      pq_code_table_task_submitted_,
-                                      pq_code_table_id_,
-                                      pq_code_table_task_id_))) {
-  } else if (OB_FAIL(prepare_aux_table(ObIndexType::INDEX_TYPE_VEC_IVFPQ_ROWKEY_CID_LOCAL,
-                                      pq_rowkey_cid_table_task_submitted_,
-                                      pq_rowkey_cid_table_id_,
-                                      pq_rowkey_cid_table_task_id_))) {
-  }
-  if (OB_SUCC(ret) && 
-      pq_code_table_task_submitted_ && pq_rowkey_cid_table_task_submitted_) {
+  if (OB_SUCC(ret) && first.submitted_ && second.submitted_) {
     state_finished = true;
   }
   return ret;
@@ -604,32 +509,35 @@ int ObVecIVFIndexBuildTask::prepare_aux_index_tables()
   } else if (ObDDLTaskStatus::GENERATE_VEC_AUX_SCHEMA != task_status_) {
     ret = OB_STATE_NOT_MATCH;
   } else if (share::schema::is_vec_ivfflat_index(index_type)) {
-    if (OB_FAIL(prepare_aux_ivfflat_index_tables(state_finished))) {
+    if (OB_FAIL(prepare_aux_table_pair(
+        {ObIndexType::INDEX_TYPE_VEC_IVFFLAT_CID_VECTOR_LOCAL, cid_vector_table_task_submitted_,
+         cid_vector_table_id_, cid_vector_table_task_id_},
+        {ObIndexType::INDEX_TYPE_VEC_IVFFLAT_ROWKEY_CID_LOCAL, rowkey_cid_table_task_submitted_,
+         rowkey_cid_table_id_, rowkey_cid_table_task_id_},
+        state_finished))) {
     }
   } else if (share::schema::is_vec_ivfsq8_index(index_type)) {
-    if (OB_FAIL(prepare_aux_ivfsq8_index_tables(state_finished))) {
+    if (OB_FAIL(prepare_aux_table_pair(
+        {ObIndexType::INDEX_TYPE_VEC_IVFSQ8_CID_VECTOR_LOCAL, cid_vector_table_task_submitted_,
+         cid_vector_table_id_, cid_vector_table_task_id_},
+        {ObIndexType::INDEX_TYPE_VEC_IVFSQ8_ROWKEY_CID_LOCAL, rowkey_cid_table_task_submitted_,
+         rowkey_cid_table_id_, rowkey_cid_table_task_id_},
+        state_finished))) {
     }
   } else if (share::schema::is_vec_ivfpq_index(index_type)) {
-    if (OB_FAIL(prepare_aux_ivfpq_index_tables(state_finished))) {
+    if (OB_FAIL(prepare_aux_table_pair(
+        {ObIndexType::INDEX_TYPE_VEC_IVFPQ_CODE_LOCAL, pq_code_table_task_submitted_,
+         pq_code_table_id_, pq_code_table_task_id_},
+        {ObIndexType::INDEX_TYPE_VEC_IVFPQ_ROWKEY_CID_LOCAL, pq_rowkey_cid_table_task_submitted_,
+         pq_rowkey_cid_table_id_, pq_rowkey_cid_table_task_id_},
+        state_finished))) {
     }
   } else {
     ret = OB_ERR_UNEXPECTED;
   }
   DEBUG_SYNC(BUILD_VECTOR_INDEX_PREPARE_AUX_INDEX);
-  if (state_finished && OB_SUCC(ret)) {
-    ObDDLTaskStatus next_status;
-    if (OB_FAIL(get_next_status(next_status))) {
-    } else {
-      (void)switch_status(next_status, true, ret);
-      LOG_INFO("generate schema finished", K(ret), K(parent_task_id_), K(task_id_),
-          K(*this));
-    }
-  } else if (OB_FAIL(ret) && !ObIDDLTask::in_ddl_retry_white_list(ret)) {
-    (void)switch_status(ObDDLTaskStatus::FAIL, false, ret);  // allow clean up
-    LOG_INFO("prepare failed", K(ret), K(parent_task_id_), K(task_id_), K(*this));
-    ret = OB_SUCCESS;
-  }
-  return ret;
+  return finish_vec_index_schema_stage(state_finished, ret, *this,
+      [this](ObDDLTaskStatus &next_status) { return get_next_status(next_status); });
 }
 
 int ObVecIVFIndexBuildTask::construct_create_index_arg(
@@ -667,20 +575,8 @@ int ObVecIVFIndexBuildTask::prepare_sq_meta_table()
     state_finished = true;
   }
   DEBUG_SYNC(AFTER_SQ_META_TABLE);
-  if (state_finished && OB_SUCC(ret)) {
-    ObDDLTaskStatus next_status;
-    if (OB_FAIL(get_next_status(next_status))) {
-    } else {
-      (void)switch_status(next_status, true, ret);
-      LOG_INFO("generate schema finished", K(ret), K(parent_task_id_), K(task_id_),
-          K(*this));
-    }
-  } else if (OB_FAIL(ret) && !ObIDDLTask::in_ddl_retry_white_list(ret)) {
-    (void)switch_status(ObDDLTaskStatus::FAIL, false, ret);  // allow clean up
-    LOG_INFO("prepare failed", K(ret), K(parent_task_id_), K(task_id_), K(*this));
-    ret = OB_SUCCESS;
-  }
-  return ret;
+  return finish_vec_index_schema_stage(state_finished, ret, *this,
+      [this](ObDDLTaskStatus &next_status) { return get_next_status(next_status); });
 }
 
 int ObVecIVFIndexBuildTask::prepare_pq_centroid_table()
@@ -703,20 +599,8 @@ int ObVecIVFIndexBuildTask::prepare_pq_centroid_table()
     state_finished = true;
   }
   DEBUG_SYNC(AFTER_PQ_CENTROID_TABLE);
-  if (state_finished && OB_SUCC(ret)) {
-    ObDDLTaskStatus next_status;
-    if (OB_FAIL(get_next_status(next_status))) {
-    } else {
-      (void)switch_status(next_status, true, ret);
-      LOG_INFO("generate schema finished", K(ret), K(parent_task_id_), K(task_id_),
-          K(*this));
-    }
-  } else if (OB_FAIL(ret) && !ObIDDLTask::in_ddl_retry_white_list(ret)) {
-    (void)switch_status(ObDDLTaskStatus::FAIL, false, ret);  // allow clean up
-    LOG_INFO("prepare failed", K(ret), K(parent_task_id_), K(task_id_), K(*this));
-    ret = OB_SUCCESS;
-  }
-  return ret;
+  return finish_vec_index_schema_stage(state_finished, ret, *this,
+      [this](ObDDLTaskStatus &next_status) { return get_next_status(next_status); });
 }
 
 int ObVecIVFIndexBuildTask::get_centroid_table_index_type(ObIndexType &index_type)
@@ -753,20 +637,8 @@ int ObVecIVFIndexBuildTask::prepare_centroid_table()
     state_finished = true;
   }
   DEBUG_SYNC(AFTER_IVF_CENTROID_TABLE);
-  if (state_finished && OB_SUCC(ret)) {
-    ObDDLTaskStatus next_status;
-    if (OB_FAIL(get_next_status(next_status))) {
-    } else {
-      (void)switch_status(next_status, true, ret);
-      LOG_INFO("generate schema finished", K(ret), K(parent_task_id_), K(task_id_),
-          K(*this));
-    }
-  } else if (OB_FAIL(ret) && !ObIDDLTask::in_ddl_retry_white_list(ret)) {
-    (void)switch_status(ObDDLTaskStatus::FAIL, false, ret);  // allow clean up
-    LOG_INFO("prepare failed", K(ret), K(parent_task_id_), K(task_id_), K(*this));
-    ret = OB_SUCCESS;
-  }
-  return ret;
+  return finish_vec_index_schema_stage(state_finished, ret, *this,
+      [this](ObDDLTaskStatus &next_status) { return get_next_status(next_status); });
 }
 
 int ObVecIVFIndexBuildTask::CheckTaskStatusFn::operator()(common::hash::HashMapPair<uint64_t, rootserver::ObDomainDependTaskStatus> &entry)
@@ -1032,13 +904,24 @@ int ObVecIVFIndexBuildTask::deserialize_params_from_message(
     is_rebuild_index_ = is_rebuild_index;
    
     if (share::schema::is_vec_ivfflat_index(create_index_arg_.index_type_)) {
-      if (OB_FAIL(build_ivfflat_dependent_task_result_map())) {
+      if (OB_FAIL(build_dependent_task_result_map({
+          {centroid_table_id_, centroid_table_task_id_},
+          {cid_vector_table_id_, cid_vector_table_task_id_},
+          {rowkey_cid_table_id_, rowkey_cid_table_task_id_}}))) {
       }
     } else if (share::schema::is_vec_ivfsq8_index(create_index_arg_.index_type_)) {
-      if (OB_FAIL(build_ivfsq8_dependent_task_result_map())) {
+      if (OB_FAIL(build_dependent_task_result_map({
+          {sq_meta_table_id_, sq_meta_table_task_id_},
+          {centroid_table_id_, centroid_table_task_id_},
+          {cid_vector_table_id_, cid_vector_table_task_id_},
+          {rowkey_cid_table_id_, rowkey_cid_table_task_id_}}))) {
       }
     } else if (share::schema::is_vec_ivfpq_index(create_index_arg_.index_type_)) {
-      if (OB_FAIL(build_ivfpq_dependent_task_result_map())) {
+      if (OB_FAIL(build_dependent_task_result_map({
+          {centroid_table_id_, centroid_table_task_id_},
+          {pq_centroid_table_id_, pq_centroid_table_task_id_},
+          {pq_code_table_id_, pq_code_table_task_id_},
+          {pq_rowkey_cid_table_id_, pq_rowkey_cid_table_task_id_}}))) {
       }
     }
   }
@@ -1046,112 +929,14 @@ int ObVecIVFIndexBuildTask::deserialize_params_from_message(
   return ret;
 }
 
-int ObVecIVFIndexBuildTask::build_ivfflat_dependent_task_result_map()
+int ObVecIVFIndexBuildTask::build_dependent_task_result_map(
+    std::initializer_list<ObDomainIndexBuilderUtil::RecoveredTask> tasks)
 {
   int ret = OB_SUCCESS;
-  if (OB_FAIL(ret)) {
-  } else if (!dependent_task_result_map_.created() && 
-      OB_FAIL(dependent_task_result_map_.create(OB_VEC_IVF_MAX_BUILD_CHILD_TASK_NUM, lib::ObLabel("DepTasMap")))) {
-  } else {    
-    if (centroid_table_task_id_ > 0) {
-      rootserver::ObDomainDependTaskStatus centroid_table_task_status;
-      centroid_table_task_status.task_id_ = centroid_table_task_id_;
-      if (OB_FAIL(dependent_task_result_map_.set_refactored(centroid_table_id_,
-                                                            centroid_table_task_status))) {
-      }
-    }
-    if (OB_SUCC(ret) && cid_vector_table_task_id_ > 0) {
-      rootserver::ObDomainDependTaskStatus cid_vector_table_task_status;
-      cid_vector_table_task_status.task_id_ = cid_vector_table_task_id_;
-      if (OB_FAIL(dependent_task_result_map_.set_refactored(cid_vector_table_id_,
-                                                            cid_vector_table_task_status))) {
-      }
-    }
-    if (OB_SUCC(ret) && rowkey_cid_table_task_id_ > 0) {
-      rootserver::ObDomainDependTaskStatus rowkey_cid_table_task_status;
-      rowkey_cid_table_task_status.task_id_ = rowkey_cid_table_task_id_;
-      if (OB_FAIL(dependent_task_result_map_.set_refactored(rowkey_cid_table_id_,
-                                                            rowkey_cid_table_task_status))) {
-      }
-    }
-  }
-  return ret;
-}
-
-int ObVecIVFIndexBuildTask::build_ivfsq8_dependent_task_result_map()
-{
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(ret)) {
-  } else if (!dependent_task_result_map_.created() && 
-      OB_FAIL(dependent_task_result_map_.create(OB_VEC_IVF_MAX_BUILD_CHILD_TASK_NUM, lib::ObLabel("DepTasMap")))) {
-  } else {    
-    if (sq_meta_table_task_id_ > 0) {
-      rootserver::ObDomainDependTaskStatus sq_meta_table_task_status;
-      sq_meta_table_task_status.task_id_ = sq_meta_table_task_id_;
-      if (OB_FAIL(dependent_task_result_map_.set_refactored(sq_meta_table_id_,
-                                                            sq_meta_table_task_status))) {
-      }
-    }
-    if (OB_SUCC(ret) && centroid_table_task_id_ > 0) {
-      rootserver::ObDomainDependTaskStatus centroid_table_task_status;
-      centroid_table_task_status.task_id_ = centroid_table_task_id_;
-      if (OB_FAIL(dependent_task_result_map_.set_refactored(centroid_table_id_,
-                                                            centroid_table_task_status))) {
-      }
-    }
-    if (OB_SUCC(ret) && cid_vector_table_task_id_ > 0) {
-      rootserver::ObDomainDependTaskStatus cid_vector_table_task_status;
-      cid_vector_table_task_status.task_id_ = cid_vector_table_task_id_;
-      if (OB_FAIL(dependent_task_result_map_.set_refactored(cid_vector_table_id_,
-                                                            cid_vector_table_task_status))) {
-      }
-    }
-    if (OB_SUCC(ret) && rowkey_cid_table_task_id_ > 0) {
-      rootserver::ObDomainDependTaskStatus rowkey_cid_table_task_status;
-      rowkey_cid_table_task_status.task_id_ = rowkey_cid_table_task_id_;
-      if (OB_FAIL(dependent_task_result_map_.set_refactored(rowkey_cid_table_id_,
-                                                            rowkey_cid_table_task_status))) {
-      }
-    }
-  }
-  return ret;
-}
-
-int ObVecIVFIndexBuildTask::build_ivfpq_dependent_task_result_map()
-{
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(ret)) {
-  } else if (!dependent_task_result_map_.created() && 
+  if (!dependent_task_result_map_.created() &&
       OB_FAIL(dependent_task_result_map_.create(OB_VEC_IVF_MAX_BUILD_CHILD_TASK_NUM, lib::ObLabel("DepTasMap")))) {
   } else {
-    if (centroid_table_task_id_ > 0) {
-      rootserver::ObDomainDependTaskStatus centroid_table_task_status;
-      centroid_table_task_status.task_id_ = centroid_table_task_id_;
-      if (OB_FAIL(dependent_task_result_map_.set_refactored(centroid_table_id_,
-                                                            centroid_table_task_status))) {
-      }
-    }
-    if (OB_SUCC(ret) && pq_centroid_table_task_id_ > 0) {
-      rootserver::ObDomainDependTaskStatus pq_centroid_table_task_status;
-      pq_centroid_table_task_status.task_id_ = pq_centroid_table_task_id_;
-      if (OB_FAIL(dependent_task_result_map_.set_refactored(pq_centroid_table_id_,
-                                                            pq_centroid_table_task_status))) {
-      }
-    }
-    if (OB_SUCC(ret) && pq_code_table_task_id_ > 0) {
-      rootserver::ObDomainDependTaskStatus pq_code_table_task_status;
-      pq_code_table_task_status.task_id_ = pq_code_table_task_id_;
-      if (OB_FAIL(dependent_task_result_map_.set_refactored(pq_code_table_id_,
-                                                            pq_code_table_task_status))) {
-      }
-    }
-    if (OB_SUCC(ret) && pq_rowkey_cid_table_task_id_ > 0) {
-      rootserver::ObDomainDependTaskStatus pq_rowkey_cid_table_task_status;
-      pq_rowkey_cid_table_task_status.task_id_ = pq_rowkey_cid_table_task_id_;
-      if (OB_FAIL(dependent_task_result_map_.set_refactored(pq_rowkey_cid_table_id_,
-                                                            pq_rowkey_cid_table_task_status))) {
-      }
-    }
+    ret = ObDomainIndexBuilderUtil::restore_dependent_tasks(dependent_task_result_map_, tasks);
   }
   return ret;
 }

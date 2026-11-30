@@ -1170,12 +1170,6 @@ void ObDDLKV::set_allow_freeze(const bool allow_freeze)
   }
 }
 
-int ObDDLKV::get_frozen_schema_version(int64_t &schema_version) const
-{
-  UNUSED(schema_version);
-  return OB_NOT_SUPPORTED;
-}
-
 bool ObDDLKV::can_be_minor_merged()
 {
   return false;
@@ -1220,16 +1214,6 @@ int ObDDLKV::get(
 {
   UNUSEDx(param, context, rowkey);
   row_iter = nullptr;
-  return OB_NOT_SUPPORTED;
-}
-
-int ObDDLKV::get(
-    const ObTableIterParam &param,
-    ObTableAccessContext &context,
-    const ObDatumRowkey &rowkey,
-    ObDatumRow &row)
-{
-  UNUSEDx(param, context, rowkey, row);
   return OB_NOT_SUPPORTED;
 }
 

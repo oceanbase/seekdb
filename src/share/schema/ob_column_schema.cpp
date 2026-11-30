@@ -123,10 +123,7 @@ int64_t ObColumnSchemaV2::get_convert_size() const
   if (column_ref_idxs_ != NULL) {
     convert_size += sizeof(ColumnReferenceSet);
   }
-  convert_size += extended_type_info_.count() * static_cast<int64_t>(sizeof(ObString));
-  for (int64_t i = 0; i < extended_type_info_.count(); ++i) {
-    convert_size += extended_type_info_.at(i).length() + 1;
-  }
+  convert_size += get_string_array_convert_size(extended_type_info_);
   convert_size += local_session_vars_.get_deep_copy_size();
   return convert_size;
 }

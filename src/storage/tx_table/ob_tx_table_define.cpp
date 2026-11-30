@@ -70,10 +70,7 @@ int ObTxCtxTableCommonHeader::deserialize(const char *buf, const int64_t buf_len
 
 int64_t ObTxCtxTableCommonHeader::get_serialize_size() const
 {
-  int64_t len = 0;
-  len += serialization::encoded_length_vi64(MAGIC_VERSION_);
-  len += serialization::encoded_length_vi64(DATA_LEN_);
-  return len;
+  return serialization::encoded_length_versioned_header(MAGIC_VERSION_, DATA_LEN_);
 }
 
 int ObTxCtxTableInfo::serialize(char *buf,
@@ -144,14 +141,7 @@ int ObTxCtxTableInfo::deserialize_(const char *buf,
 
 int64_t ObTxCtxTableInfo::get_serialize_size(void) const
 {
-  int64_t data_len = get_serialize_size_();
-  ObTxCtxTableCommonHeader header(MAGIC_VERSION, data_len);
-
-  int64_t len = 0;
-  len += header.get_serialize_size();
-  len += data_len;
-
-  return len;
+  return serialization::encoded_length_versioned_record(MAGIC_VERSION, get_serialize_size_());
 }
 
 int64_t ObTxCtxTableInfo::get_serialize_size_(void) const
@@ -223,14 +213,7 @@ int ObTxCtxTableMeta::deserialize_(const char* buf, const int64_t buf_len, int64
 
 int64_t ObTxCtxTableMeta::get_serialize_size() const
 {
-  int64_t data_len = get_serialize_size_();
-  ObTxCtxTableCommonHeader header(MAGIC_VERSION, data_len);
-
-  int64_t len = 0;
-  len += header.get_serialize_size();
-  len += data_len;
-
-  return len;
+  return serialization::encoded_length_versioned_record(MAGIC_VERSION, get_serialize_size_());
 }
 
 int64_t ObTxCtxTableMeta::get_serialize_size_() const
@@ -318,12 +301,7 @@ int ObCommitVersionsArray::deserialize(const char *buf, const int64_t data_len, 
 
 int64_t ObCommitVersionsArray::get_serialize_size() const
 {
-  int64_t data_len = get_serialize_size_();
-  int64_t len = 0;
-  len += serialization::encoded_length_vi64(UNIS_VERSION);
-  len += serialization::encoded_length_vi64(data_len);
-  len += data_len;
-  return len;
+  return serialization::encoded_length_versioned_record(UNIS_VERSION, get_serialize_size_());
 }
 
 int ObCommitVersionsArray::serialize_(char *buf, const int64_t buf_len, int64_t &pos) const

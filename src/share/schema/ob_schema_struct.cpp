@@ -1293,6 +1293,15 @@ int ObSchema::deserialize_string_array(const char *buf, const int64_t data_len, 
   return ret;
 }
 
+int64_t ObSchema::get_string_array_convert_size(const ObIArray<ObString> &strings)
+{
+  int64_t size = strings.count() * static_cast<int64_t>(sizeof(ObString));
+  for (int64_t i = 0; i < strings.count(); ++i) {
+    size += strings.at(i).length() + 1;
+  }
+  return size;
+}
+
 int64_t ObSchema::get_string_array_serialize_size(
       const ObArrayHelper<ObString> &str_array) const
 {

@@ -238,7 +238,6 @@ public : // derived from ObITabletMemtable
 
 public:  // derived from ObITable
   virtual bool is_frozen_memtable() override;
-  virtual int get_frozen_schema_version(int64_t &schema_version) const;
 
   virtual int scan(
       const ObTableIterParam &param,
@@ -251,11 +250,6 @@ public:  // derived from ObITable
       const blocksstable::ObDatumRowkey &rowkey,
       ObStoreRowIterator *&row_iter) override;
 
-  // 正常情况不会被调到, 调用多了可能会爆内存
-  virtual int get(const storage::ObTableIterParam &param,
-                  storage::ObTableAccessContext &context,
-                  const blocksstable::ObDatumRowkey &rowkey,
-                  blocksstable::ObDatumRow &row) override;
   virtual int multi_get(
       const ObTableIterParam &param,
       ObTableAccessContext &context,

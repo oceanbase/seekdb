@@ -69,6 +69,13 @@ struct ObTmpFileGlobal final
     MAX
   };
   static const int64_t TMP_FILE_STAT_FREQUENCY = 1 * 1000 * 1000; // 1s
+
+  template <typename Remove>
+  static int remove_from_meta_and_data_lists(Remove remove)
+  {
+    const int ret = remove(true /* is_meta */);
+    return common::OB_SUCCESS == ret ? remove(false /* is_meta */) : ret;
+  }
 };
 
 }  // end namespace tmp_file

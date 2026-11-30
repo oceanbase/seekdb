@@ -453,25 +453,11 @@ int ObVecIndexBuildTask::prepare_aux_table(const ObIndexType index_type,
                                             uint64_t &aux_table_id,
                                             int64_t &res_task_id)
 {
-  int ret = OB_SUCCESS;
   int64_t map_num = is_post_create_hybrid_vector_ ? OB_HYBRID_VEC_INDEX_BUILD_CHILD_TASK_NUM : OB_VEC_INDEX_BUILD_CHILD_TASK_NUM;
-  SMART_VAR(obcall::ObCreateIndexArg, index_arg) {
-    if (OB_FAIL(construct_create_index_arg(index_type, index_arg))) {
-    } else if (OB_FAIL(ObDomainIndexBuilderUtil::prepare_aux_table(task_submitted,
-                                                                   aux_table_id,
-                                                                   res_task_id,
-                                                                   lock_,
-                                                                   object_id_,
-                                                                   task_id_,
-                                                                   index_arg,
-                                                                   local_management_service_,
-                                                                   dependent_task_result_map_,
-                                                                   GCTX.self_addr(),
-                                                                   map_num,
-                                                                   snapshot_version_))) {
-    }
-  } // samart var
-  return ret;
+  return ObDomainIndexBuilderUtil::prepare_vector_aux_table(
+      task_submitted, aux_table_id, res_task_id, lock_, object_id_, task_id_,
+      local_management_service_, dependent_task_result_map_, map_num, snapshot_version_,
+      [this, index_type](obcall::ObCreateIndexArg &arg) { return construct_create_index_arg(index_type, arg); });
 }
 
 int ObVecIndexBuildTask::prepare_rowkey_vid_table()
@@ -495,20 +481,8 @@ int ObVecIndexBuildTask::prepare_rowkey_vid_table()
     state_finished = true;
   }
   DEBUG_SYNC(BUILD_VECTOR_INDEX_PREPARE_ROWKEY_VID);
-  if (state_finished && OB_SUCC(ret)) {
-    ObDDLTaskStatus next_status;
-    if (OB_FAIL(get_next_status(next_status))) {
-    } else {
-      (void)switch_status(next_status, true, ret);
-      LOG_INFO("generate schema finished", K(ret), K(parent_task_id_), K(task_id_),
-          K(*this));
-    }
-  } else if (OB_FAIL(ret) && !ObIDDLTask::in_ddl_retry_white_list(ret)) {
-    (void)switch_status(ObDDLTaskStatus::FAIL, false, ret);  // allow clean up
-    LOG_INFO("prepare failed", K(ret), K(parent_task_id_), K(task_id_), K(*this));
-    ret = OB_SUCCESS;
-  }
-  return ret;
+  return finish_vec_index_schema_stage(state_finished, ret, *this,
+      [this](ObDDLTaskStatus &next_status) { return get_next_status(next_status); });
 }
 
 int ObVecIndexBuildTask::prepare_aux_index_tables()
@@ -537,20 +511,8 @@ int ObVecIndexBuildTask::prepare_aux_index_tables()
     state_finished = true;
   }
   DEBUG_SYNC(BUILD_VECTOR_INDEX_PREPARE_AUX_INDEX);
-  if (state_finished && OB_SUCC(ret)) {
-    ObDDLTaskStatus next_status;
-    if (OB_FAIL(get_next_status(next_status))) {
-    } else {
-      (void)switch_status(next_status, true, ret);
-      LOG_INFO("generate schema finished", K(ret), K(parent_task_id_), K(task_id_),
-          K(*this));
-    }
-  } else if (OB_FAIL(ret) && !ObIDDLTask::in_ddl_retry_white_list(ret)) {
-    (void)switch_status(ObDDLTaskStatus::FAIL, false, ret);  // allow clean up
-    LOG_INFO("prepare failed", K(ret), K(parent_task_id_), K(task_id_), K(*this));
-    ret = OB_SUCCESS;
-  }
-  return ret;
+  return finish_vec_index_schema_stage(state_finished, ret, *this,
+      [this](ObDDLTaskStatus &next_status) { return get_next_status(next_status); });
 }
 
 int ObVecIndexBuildTask::construct_create_index_arg(
@@ -618,20 +580,8 @@ int ObVecIndexBuildTask::prepare_vid_rowkey_table()
     state_finished = true;
   }
   DEBUG_SYNC(BUILD_VECTOR_INDEX_PREPARE_VID_ROWKEY);
-  if (state_finished && OB_SUCC(ret)) {
-    ObDDLTaskStatus next_status;
-    if (OB_FAIL(get_next_status(next_status))) {
-    } else {
-      (void)switch_status(next_status, true, ret);
-      LOG_INFO("generate schema finished", K(ret), K(parent_task_id_), K(task_id_),
-          K(*this));
-    }
-  } else if (OB_FAIL(ret) && !ObIDDLTask::in_ddl_retry_white_list(ret)) {
-    (void)switch_status(ObDDLTaskStatus::FAIL, false, ret);  // allow clean up
-    LOG_INFO("prepare failed", K(ret), K(parent_task_id_), K(task_id_), K(*this));
-    ret = OB_SUCCESS;
-  }
-  return ret;
+  return finish_vec_index_schema_stage(state_finished, ret, *this,
+      [this](ObDDLTaskStatus &next_status) { return get_next_status(next_status); });
 }
 
 int ObVecIndexBuildTask::construct_rowkey_vid_arg(obcall::ObCreateIndexArg &arg)
@@ -1091,48 +1041,13 @@ int ObVecIndexBuildTask::deserialize_params_from_message(
       use_vid_ = use_vid;
       is_post_create_hybrid_vector_ = is_post_create_hybrid_vector;
       is_retryable_ddl_ = is_retryable_ddl;
-      if (rowkey_vid_task_id_ > 0) {
-        rootserver::ObDomainDependTaskStatus rowkey_vid_status;
-        rowkey_vid_status.task_id_ = rowkey_vid_task_id_;
-        if (OB_FAIL(dependent_task_result_map_.set_refactored(rowkey_vid_aux_table_id_,
-                                                              rowkey_vid_status))) {
-        }
-      }
-      if (OB_SUCC(ret) && vid_rowkey_task_id_ > 0) {
-        rootserver::ObDomainDependTaskStatus vid_rowkey_status;
-        vid_rowkey_status.task_id_ = vid_rowkey_task_id_;
-        if (OB_FAIL(dependent_task_result_map_.set_refactored(vid_rowkey_aux_table_id_,
-                                                              vid_rowkey_status))) {
-        }
-      }
-      if (OB_SUCC(ret) && delta_buffer_task_id_ > 0) {
-        rootserver::ObDomainDependTaskStatus delta_buf_aux_status;
-        delta_buf_aux_status.task_id_ = delta_buffer_task_id_;
-        if (OB_FAIL(dependent_task_result_map_.set_refactored(delta_buffer_table_id_,
-                                                              delta_buf_aux_status))) {
-        }
-      }
-      if (OB_SUCC(ret) && index_id_task_id_ > 0) {
-        rootserver::ObDomainDependTaskStatus index_id_aux_status;
-        index_id_aux_status.task_id_ = index_id_task_id_;
-        if (OB_FAIL(dependent_task_result_map_.set_refactored(index_id_table_id_,
-                                                              index_id_aux_status))) {
-        }
-      }
-      if (OB_SUCC(ret) && index_snapshot_task_id_ > 0) {
-        rootserver::ObDomainDependTaskStatus index_snapshot_aux_status;
-        index_snapshot_aux_status.task_id_ = index_snapshot_task_id_;
-        if (OB_FAIL(dependent_task_result_map_.set_refactored(index_snapshot_data_table_id_,
-                                                              index_snapshot_aux_status))) {
-        }
-      }
-      if (OB_SUCC(ret) && hybrid_vector_embedded_vec_task_id_ > 0) {
-        rootserver::ObDomainDependTaskStatus hybrid_vector_embedded_vec_aux_status;
-        hybrid_vector_embedded_vec_aux_status.task_id_ = hybrid_vector_embedded_vec_task_id_;
-        if (OB_FAIL(dependent_task_result_map_.set_refactored(hybrid_vector_embedded_vec_table_id_,
-                                                              hybrid_vector_embedded_vec_aux_status))) {
-        }
-      }
+      ret = ObDomainIndexBuilderUtil::restore_dependent_tasks(dependent_task_result_map_, {
+          {rowkey_vid_aux_table_id_, rowkey_vid_task_id_},
+          {vid_rowkey_aux_table_id_, vid_rowkey_task_id_},
+          {delta_buffer_table_id_, delta_buffer_task_id_},
+          {index_id_table_id_, index_id_task_id_},
+          {index_snapshot_data_table_id_, index_snapshot_task_id_},
+          {hybrid_vector_embedded_vec_table_id_, hybrid_vector_embedded_vec_task_id_}});
     }
   }
   return ret;

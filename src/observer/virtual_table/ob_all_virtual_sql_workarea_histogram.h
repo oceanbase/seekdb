@@ -17,7 +17,7 @@
 #ifndef OB_ALL_VIRTUAL_SQL_WORKAREA_HISTOGRAM_H
 #define OB_ALL_VIRTUAL_SQL_WORKAREA_HISTOGRAM_H
 
-#include "sql/engine/ob_sql_memory_manager.h"
+#include "observer/virtual_table/ob_sql_workarea_iterator.h"
 #include "lib/utility/ob_macro_utils.h"
 #include "observer/virtual_table/ob_virtual_table_scanner_iterator.h"
 #include "common/row/ob_row.h"
@@ -27,22 +27,10 @@ namespace oceanbase
 namespace observer
 {
 
-class ObSqlWorkareaHistogramIterator
+class ObSqlWorkareaHistogramIterator : public SqlWorkareaBatchIterator<sql::ObWorkareaHistogram>
 {
 public:
-  ObSqlWorkareaHistogramIterator();
-  ~ObSqlWorkareaHistogramIterator() { destroy(); }
-public:
-  void destroy();
-  void reset();
-  int init();
   int get_next_wa_histogram(sql::ObWorkareaHistogram *&wa_histogram);
-private:
-  int get_next_batch_wa_histograms();
-private:
-  common::ObSEArray<sql::ObWorkareaHistogram, 32> wa_histograms_;
-  int64_t cur_nth_wa_hist_;
-  bool done_;
 };
 
 class ObSqlWorkareaHistogram : public common::ObVirtualTableScannerIterator

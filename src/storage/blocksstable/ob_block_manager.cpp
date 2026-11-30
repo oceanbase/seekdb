@@ -199,16 +199,21 @@ int ObBlockManager::submit_handle_read(
 }
 
 int ObBlockManager::submit_handle_write(
-    const MacroBlockId &macro_id, const int64_t offset, const char *buffer, const int64_t size,
-    const common::ObIOFlag &flag, const int64_t timeout_ms, common::ObIOHandle &io_handle)
+    const MacroBlockId &macro_id, const ObStorageObjectWriteInfo &write_info,
+    common::ObIOHandle &io_handle)
 {
   int ret = OB_SUCCESS;
-  const int64_t timeout_us = handle_io_timeout_us(timeout_ms);
-  if (OB_FAIL(OB_SERVER_BLOCK_MGR.submit_write(
-      macro_id, offset, buffer, size, flag, timeout_us, io_handle))) {
+  if (OB_UNLIKELY(!write_info.is_valid())) {
+    ret = OB_INVALID_ARGUMENT;
   } else {
-    int tmp_ret = OB_SUCCESS;
-    if (OB_TMP_FAIL(OB_SERVER_BLOCK_MGR.update_write_time(macro_id))) {
+    const int64_t timeout_us = handle_io_timeout_us(write_info.io_timeout_ms_);
+    if (OB_FAIL(OB_SERVER_BLOCK_MGR.submit_write(
+        macro_id, write_info.offset_, write_info.buffer_, write_info.size_, write_info.io_desc_,
+        timeout_us, io_handle))) {
+    } else {
+      int tmp_ret = OB_SUCCESS;
+      if (OB_TMP_FAIL(OB_SERVER_BLOCK_MGR.update_write_time(macro_id))) {
+      }
     }
   }
   return ret;

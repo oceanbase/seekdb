@@ -309,6 +309,13 @@ public:
   }
 
 
+  OB_INLINE void set_int32_bool()
+  {
+    set_int32();
+    set_precision(common::DEFAULT_PRECISION_FOR_BOOL);
+    set_scale(common::DEFAULT_SCALE_FOR_INTEGER);
+  }
+
   // calc_accuracy.
   OB_INLINE void set_calc_accuracy(const common::ObAccuracy &accuracy)
   {

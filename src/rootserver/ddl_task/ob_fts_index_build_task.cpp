@@ -1092,38 +1092,18 @@ int ObFtsIndexBuildTask::deserialize_params_from_message(
 
     if (OB_SUCC(ret) && !dependent_task_result_map_.created()
         && OB_FAIL(dependent_task_result_map_.create(num_fts_child_task, lib::ObLabel("DepTasMap")))) {
-    } else {
-      if (OB_SUCC(ret) && rowkey_doc_task_id_ > 0) {
-        DependTaskStatus rowkey_doc_status;
-        rowkey_doc_status.task_id_ = rowkey_doc_task_id_;
-        if (OB_FAIL(dependent_task_result_map_.set_refactored(rowkey_doc_aux_table_id_,
-                                                              rowkey_doc_status))) {
-        }
-      }
-    }
-    if (OB_SUCC(ret) && doc_rowkey_task_id_ > 0) {
-      DependTaskStatus doc_rowkey_status;
-      doc_rowkey_status.task_id_ = doc_rowkey_task_id_;
-      if (OB_FAIL(dependent_task_result_map_.set_refactored(doc_rowkey_aux_table_id_,
-                                                            doc_rowkey_status))) {
-      }
-    }
-    if (OB_SUCC(ret) && domain_index_aux_task_id_ > 0) {
-      DependTaskStatus fts_index_aux_status;
-      fts_index_aux_status.task_id_ = domain_index_aux_task_id_;
-      if (OB_FAIL(dependent_task_result_map_.set_refactored(domain_index_aux_table_id_,
-                                                            fts_index_aux_status))) {
-      }
+    } else if (OB_SUCC(ret)) {
+      ret = ObDomainIndexBuilderUtil::restore_dependent_tasks(dependent_task_result_map_, {
+          {rowkey_doc_aux_table_id_, rowkey_doc_task_id_},
+          {doc_rowkey_aux_table_id_, doc_rowkey_task_id_},
+          {domain_index_aux_table_id_, domain_index_aux_task_id_}});
     }
     if (OB_FAIL(ret)) {
-    } else if (!is_fts_task() ) {
+    } else if (!is_fts_task()) {
       fts_doc_word_submitted = true;
-    } else if (fts_doc_word_task_id_ > 0) {
-      DependTaskStatus fts_doc_word_status;
-      fts_doc_word_status.task_id_ = fts_doc_word_task_id_;
-      if (OB_FAIL(dependent_task_result_map_.set_refactored(fts_doc_word_aux_table_id_,
-                                                            fts_doc_word_status))) {
-      }
+    } else {
+      ret = ObDomainIndexBuilderUtil::restore_dependent_tasks(dependent_task_result_map_, {
+          {fts_doc_word_aux_table_id_, fts_doc_word_task_id_}});
     }
     rowkey_doc_task_submitted_ = rowkey_doc_submitted;
     doc_rowkey_task_submitted_ = doc_rowkey_submitted;

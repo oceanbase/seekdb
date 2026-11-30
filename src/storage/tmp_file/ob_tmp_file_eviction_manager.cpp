@@ -17,6 +17,7 @@
 #define USING_LOG_PREFIX STORAGE
 
 #include "storage/tmp_file/ob_tmp_file_eviction_manager.h"
+#include "storage/tmp_file/ob_tmp_file_global.h"
 
 namespace oceanbase
 {
@@ -73,11 +74,8 @@ int ObTmpFileEvictionManager::add_file(const bool is_meta, ObSharedNothingTmpFil
 
 int ObTmpFileEvictionManager::remove_file(ObSharedNothingTmpFile &file)
 {
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(remove_file(true, file))) {
-  } else if (OB_FAIL(remove_file(false, file))) {
-  }
-  return ret;
+  return ObTmpFileGlobal::remove_from_meta_and_data_lists(
+      [this, &file](const bool is_meta) { return remove_file(is_meta, file); });
 }
 
 int ObTmpFileEvictionManager::remove_file(const bool is_meta, ObSharedNothingTmpFile &file)

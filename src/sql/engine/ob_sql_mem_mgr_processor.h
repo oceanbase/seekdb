@@ -105,6 +105,8 @@ public:
   double get_data_ratio() const { return profile_.data_ratio_; }
   void set_data_ratio(double ratio) { profile_.data_ratio_ = ratio; }
 
+  static int init_work_area_context(lib::MemoryContext &context, const lib::ObLabel &label);
+
   void unregister_profile();
   void set_default_usable_mem_size(int64_t max_usable_mem_size)
   { default_available_mem_size_ = max_usable_mem_size; }

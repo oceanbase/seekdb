@@ -21,6 +21,7 @@
 #include "sql/optimizer/ob_log_table_scan.h"
 #include "sql/optimizer/ob_log_exchange.h"
 #include "sql/optimizer/ob_log_join.h"
+#include "sql/optimizer/ob_opt_est_cost.h"
 #include "sql/resolver/ddl/ob_fts_index_builder_util.h"
 
 using namespace oceanbase;
@@ -660,6 +661,37 @@ uint64_t ObLogDelUpd::get_index_tid() const
   return index_tid;
 }
 
+
+int ObLogDelUpd::estimate_update_delete_cost(double child_card, double &op_cost,
+                                             DmlCostEstimator estimate)
+{
+  int ret = OB_SUCCESS;
+  if (OB_ISNULL(get_plan())) {
+    ret = OB_ERR_UNEXPECTED;
+  } else {
+    ret = estimate_update_delete_cost(get_plan()->get_optimizer_context(), get_index_dml_infos(),
+                                      child_card, op_cost, estimate);
+  }
+  return ret;
+}
+
+int ObLogDelUpd::estimate_update_delete_cost(const ObOptimizerContext &opt_ctx,
+                                             const ObIArray<IndexDMLInfo *> &index_infos,
+                                             double child_card, double &op_cost, DmlCostEstimator estimate)
+{
+  int ret = OB_SUCCESS;
+  ObDelUpCostInfo cost_info(0, 0, 0);
+  cost_info.affect_rows_ = child_card;
+  cost_info.index_count_ = index_infos.count();
+  const IndexDMLInfo *dml_info = nullptr;
+  if (OB_UNLIKELY(cost_info.index_count_ <= 0) || OB_ISNULL(dml_info = index_infos.at(0))) {
+    ret = OB_ERR_UNEXPECTED;
+  } else {
+    cost_info.constraint_count_ = dml_info->ck_cst_exprs_.count();
+    ret = estimate(cost_info, op_cost, opt_ctx);
+  }
+  return ret;
+}
 
 int ObLogDelUpd::est_cost()
 {

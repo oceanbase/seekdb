@@ -3079,6 +3079,14 @@ int ObHashPartitionExtendHashTable<Item>::extend(const int64_t new_bucket_num)
 
 using HashPartInfras = ObHashPartInfrastructure<ObHashPartCols, ObHashPartStoredRow>;
 
+inline void destroy_hash_partition_work_area(
+    ObSqlMemMgrProcessor &memory_processor, HashPartInfras &partitions, lib::MemoryContext &context)
+{
+  memory_processor.unregister_profile_if_necessary();
+  partitions.~ObHashPartInfrastructure();
+  lib::destroy_and_reset_context(context);
+}
+
 
 }  // namespace sql
 }  // namespace oceanbase

@@ -717,6 +717,25 @@ protected:
   int advance_vec_index_build_stage(
       share::ObDDLTaskStatus expected_status,
       const common::ObFunction<int(share::ObDDLTaskStatus &)> &get_next_status);
+  template <typename Task, typename NextStage>
+  int finish_vec_index_schema_stage(
+      const bool state_finished, int ret, const Task &task, NextStage next_stage)
+  {
+    if (state_finished && OB_SUCC(ret)) {
+      share::ObDDLTaskStatus next_status;
+      if (OB_FAIL(next_stage(next_status))) {
+      } else {
+        (void)switch_status(next_status, true, ret);
+        RS_LOG(INFO, "generate schema finished", K(ret), K(parent_task_id_), K(task_id_),
+            "*this", common::check_char_array(task));
+      }
+    } else if (OB_FAIL(ret) && !share::ObIDDLTask::in_ddl_retry_white_list(ret)) {
+      (void)switch_status(share::ObDDLTaskStatus::FAIL, false, ret);  // allow clean up
+      RS_LOG(INFO, "prepare failed", K(ret), K(parent_task_id_), K(task_id_), "*this", common::check_char_array(task));
+      ret = common::OB_SUCCESS;
+    }
+    return ret;
+  }
   int init_ddl_task_monitor_info(const uint64_t target_table_id);
   virtual bool is_ddl_retryable() const { return true; }
   virtual int refresh_task_context(const share::ObDDLTaskStatus status) { return OB_SUCCESS; }

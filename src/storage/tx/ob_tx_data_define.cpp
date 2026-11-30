@@ -144,12 +144,7 @@ int ObUndoStatusList::deserialize_(const char *buf,
 int64_t ObUndoStatusList::get_serialize_size() const
 {
   SpinRLockGuard guard(lock_);
-  int64_t data_len = get_serialize_size_();
-  int64_t len = 0;
-  len += serialization::encoded_length_vi64(UNIS_VERSION);
-  len += serialization::encoded_length_vi64(data_len);
-  len += data_len;
-  return len;
+  return serialization::encoded_length_versioned_record(UNIS_VERSION, get_serialize_size_());
 }
 
 int64_t ObUndoStatusList::get_serialize_size_() const
@@ -300,12 +295,7 @@ int ObTxData::serialize_(char *buf, const int64_t buf_len, int64_t &pos) const
 
 int64_t ObTxData::get_serialize_size() const
 {
-  int64_t data_len = get_serialize_size_();
-  int64_t len = 0;
-  len += serialization::encoded_length_vi64(UNIS_VERSION);
-  len += serialization::encoded_length_vi64(data_len);
-  len += data_len;
-  return len;
+  return serialization::encoded_length_versioned_record(UNIS_VERSION, get_serialize_size_());
 }
 
 int64_t ObTxData::get_serialize_size_() const

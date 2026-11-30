@@ -17,6 +17,7 @@
 #ifndef OCEANBASE_SQL_PLAN_CACHE_OB_PLAN_CACHE_UTIL_
 #define OCEANBASE_SQL_PLAN_CACHE_OB_PLAN_CACHE_UTIL_
 
+#include "lib/atomic/ob_atomic.h"
 #include "lib/container/ob_iarray.h"
 #include "lib/container/ob_se_array.h"
 #include "lib/hash_func/murmur_hash.h"
@@ -60,6 +61,14 @@ class ObPlanCacheCtx;
 class DASRelatedTabletMap;
 
 typedef uint64_t ObCacheObjID;
+
+inline int lift_cached_runtime_schema_version(int64_t &cached_version, const int64_t new_version)
+{
+  if (new_version > cached_version) {
+    ATOMIC_STORE(&cached_version, new_version);
+  }
+  return common::OB_SUCCESS;
+}
 
 #define SERIALIZE_VERSION(arr, allocator, str)\
 do {                                      \

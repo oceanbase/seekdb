@@ -49,6 +49,8 @@ public:
   common::ObIOFlag io_desc_;
 };
 
+using ObMacroBlockWriteInfo = ObStorageObjectWriteInfo;
+
 struct ObStorageObjectReadInfo final
 {
 public:

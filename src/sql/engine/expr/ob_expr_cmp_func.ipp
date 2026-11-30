@@ -136,6 +136,13 @@ struct ObDatumCmpContextAdapter
   }
 };
 
+template <typename DatumCmp>
+inline int eval_relational_with_expr_op(const ObExpr &expr, ObEvalCtx &ctx, ObDatum &expr_datum)
+{
+  ObCmpOp cmp_op = ObExprCmpFuncsHelper::get_cmp_op(expr.type_);
+  return def_relational_eval_func<DatumCmp>(expr, ctx, expr_datum, cmp_op);
+}
+
 struct ObDummyRelationalFunc
 {
   inline static int eval(const ObExpr &, ObEvalCtx &, ObDatum &) { return 0;};
@@ -166,8 +173,7 @@ struct ObRelationalTypeFunc<true, L_T, R_T>
 
   inline static int eval(const ObExpr &expr, ObEvalCtx &ctx, ObDatum &expr_datum)
   {
-    ObCmpOp cmp_op = ObExprCmpFuncsHelper::get_cmp_op(expr.type_);
-    return def_relational_eval_func<DatumCmp>(expr, ctx, expr_datum, cmp_op);
+    return eval_relational_with_expr_op<DatumCmp>(expr, ctx, expr_datum);
   }
 
 
@@ -211,8 +217,7 @@ struct ObRelationalStrFunc<true, CS_TYPE, WITH_END_SPACE>
 
   inline static int eval(const ObExpr &expr, ObEvalCtx &ctx, ObDatum &expr_datum)
   {
-    ObCmpOp cmp_op = ObExprCmpFuncsHelper::get_cmp_op(expr.type_);
-    return def_relational_eval_func<DatumCmp>(expr, ctx, expr_datum, cmp_op);
+    return eval_relational_with_expr_op<DatumCmp>(expr, ctx, expr_datum);
   }
 
 

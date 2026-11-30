@@ -374,6 +374,42 @@ public:
   void set_pdml_disabled() { pdml_disabled_ = true; }
 protected:
   template <typename TableInfoArray>
+  int assign_dml_table_infos(const ObDelUpdStmt &other,
+                             TableInfoArray &tables, const TableInfoArray &other_tables)
+  {
+    int ret = ObDelUpdStmt::assign(other);
+    return OB_SUCC(ret) ? tables.assign(other_tables) : ret;
+  }
+
+  template <typename TableInfoArray>
+  static bool has_modified_table(const TableInfoArray &tables, const uint64_t ref_table_id)
+  {
+    bool found = false;
+    for (int64_t i = 0; !found && i < tables.count(); ++i) {
+      const auto *table = tables.at(i);
+      if (nullptr != table && table->ref_table_id_ == ref_table_id) {
+        found = true;
+      }
+    }
+    return found;
+  }
+
+  template <typename TableInfoArray>
+  static int append_view_check_exprs(const TableInfoArray &tables, ObIArray<ObRawExpr *> &exprs)
+  {
+    int ret = common::OB_SUCCESS;
+    for (int64_t i = 0; OB_SUCC(ret) && i < tables.count(); ++i) {
+      const auto *table = tables.at(i);
+      if (nullptr == table) {
+        ret = common::OB_ERR_UNEXPECTED;
+      } else {
+        ret = append(exprs, table->view_check_exprs_);
+      }
+    }
+    return ret;
+  }
+
+  template <typename TableInfoArray>
   static int remove_dml_table_info(const TableItem *table, TableInfoArray &table_info)
   {
     int ret = OB_SUCCESS;

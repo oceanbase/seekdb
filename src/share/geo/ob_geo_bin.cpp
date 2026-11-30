@@ -16,6 +16,8 @@
 
 #define USING_LOG_PREFIX LIB
 #include "ob_geo_bin.h"
+
+#include <type_traits>
 namespace oceanbase {
 namespace common {
 
@@ -42,6 +44,13 @@ static typename Collection::size_type wkb_collection_length(const Collection &co
   typename Collection::size_type length = WKB_COMMON_WKB_HEADER_LEN;
   length += ObWkbUtils::sum_sub_size(collection);
   return length;
+}
+
+template <typename Region, typename Polygon>
+static Region &wkb_polygon_region(Polygon *polygon, const uint64_t offset)
+{
+  using Byte = std::conditional_t<std::is_const_v<Polygon>, const char, char>;
+  return *reinterpret_cast<Region *>(reinterpret_cast<Byte *>(polygon) + offset);
 }
 
 template <typename Polygon>
@@ -291,28 +300,22 @@ uint64_t ObWkbGeomPolygon::length() const
 
 ObWkbGeomLinearRing& ObWkbGeomPolygon::exterior_ring()
 {
-  char *ptr = reinterpret_cast<char*>(const_cast<ObWkbGeomPolygon*>(this));
-  ptr += WKB_COMMON_WKB_HEADER_LEN; // move [bo][type][num]
-  return *reinterpret_cast<ObWkbGeomLinearRing*>(ptr);
+  return wkb_polygon_region<ObWkbGeomLinearRing>(this, WKB_COMMON_WKB_HEADER_LEN);
 }
 
 const ObWkbGeomLinearRing& ObWkbGeomPolygon::exterior_ring() const
 {
-  const char *ptr = reinterpret_cast<const char*>(this);
-  ptr += WKB_COMMON_WKB_HEADER_LEN; // move [bo][type][num]
-  return *reinterpret_cast<const ObWkbGeomLinearRing*>(ptr);
+  return wkb_polygon_region<const ObWkbGeomLinearRing>(this, WKB_COMMON_WKB_HEADER_LEN);
 }
 
 ObWkbGeomPolygonInnerRings& ObWkbGeomPolygon::inner_rings()
 {
-  char *ptr = reinterpret_cast<char*>(const_cast<ObWkbGeomPolygon*>(this));
-  return *reinterpret_cast<ObWkbGeomPolygonInnerRings*>(ptr);
+  return wkb_polygon_region<ObWkbGeomPolygonInnerRings>(this, 0);
 }
 
 const ObWkbGeomPolygonInnerRings& ObWkbGeomPolygon::inner_rings() const
 {
-  const char *ptr = reinterpret_cast<const char*>(this);
-  return *reinterpret_cast<const ObWkbGeomPolygonInnerRings*>(ptr);
+  return wkb_polygon_region<const ObWkbGeomPolygonInnerRings>(this, 0);
 }
 
 
@@ -637,28 +640,22 @@ uint64_t ObWkbGeogPolygon::length() const
 
 ObWkbGeogLinearRing& ObWkbGeogPolygon::exterior_ring()
 {
-  char *ptr = reinterpret_cast<char*>(const_cast<ObWkbGeogPolygon*>(this));
-  ptr += WKB_COMMON_WKB_HEADER_LEN; // move [bo][type][num]
-  return *reinterpret_cast<ObWkbGeogLinearRing*>(ptr);
+  return wkb_polygon_region<ObWkbGeogLinearRing>(this, WKB_COMMON_WKB_HEADER_LEN);
 }
 
 const ObWkbGeogLinearRing& ObWkbGeogPolygon::exterior_ring() const
 {
-  const char *ptr = reinterpret_cast<const char*>(this);
-  ptr += WKB_COMMON_WKB_HEADER_LEN; // move [bo][type][num]
-  return *reinterpret_cast<const ObWkbGeogLinearRing*>(ptr);
+  return wkb_polygon_region<const ObWkbGeogLinearRing>(this, WKB_COMMON_WKB_HEADER_LEN);
 }
 
 ObWkbGeogPolygonInnerRings& ObWkbGeogPolygon::inner_rings()
 {
-  char *ptr = reinterpret_cast<char*>(const_cast<ObWkbGeogPolygon*>(this));
-  return *reinterpret_cast<ObWkbGeogPolygonInnerRings*>(ptr);
+  return wkb_polygon_region<ObWkbGeogPolygonInnerRings>(this, 0);
 }
 
 const ObWkbGeogPolygonInnerRings& ObWkbGeogPolygon::inner_rings() const
 {
-  const char *ptr = reinterpret_cast<const char*>(this);
-  return *reinterpret_cast<const ObWkbGeogPolygonInnerRings*>(ptr);
+  return wkb_polygon_region<const ObWkbGeogPolygonInnerRings>(this, 0);
 }
 
 

@@ -427,7 +427,8 @@ public:
 
   static int get_timeout(int64_t &timeout_ms);
 
-  static bool need_dump(const int64_t mem_limit, const int64_t mem_used, const int64_t extra_size);
+  static bool need_dump(const int64_t mem_limit, const int64_t mem_used,
+                        const int64_t extra_size, const bool enable_dump = true);
 
   static int ensure_dir_id(int64_t &dir_id);
 

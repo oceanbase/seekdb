@@ -39,14 +39,8 @@ class ObLogSort;
 class ObSortSpec;
 class ObLogSet;
 class ObMergeSetSpec;
-class ObMergeUnionSpec;
-class ObMergeIntersectSpec;
-class ObMergeExceptSpec;
 class ObRecursiveUnionAllSpec;
 class ObHashSetSpec;
-class ObHashUnionSpec;
-class ObHashIntersectSpec;
-class ObHashExceptSpec;
 class ObExprValuesSpec;
 class ObTableMergeSpec;
 class ObTableInsertSpec;
@@ -69,15 +63,12 @@ class ObJoinFilterSpec;
 class ObGranuleIteratorSpec;
 class ObPxReceiveSpec;
 class ObPxTransmitSpec;
-class ObPxFifoReceiveSpec;
 class ObPxMSReceiveSpec;
 class ObPxDistTransmitSpec;
 class ObPxDistTransmitOp;
 class ObPxRepartTransmitSpec;
 class ObPxReduceTransmitSpec;
 class ObPxCoordSpec;
-class ObPxFifoCoordSpec;
-class ObPxOrderedCoordSpec;
 class ObPxMSCoordSpec;
 class ObLogSubPlanFilter;
 class ObSubPlanFilterSpec;
@@ -256,16 +247,10 @@ private:
   int generate_spec(ObLogDistinct &op, ObMergeDistinctSpec &spec, const bool in_root_job);
   int generate_spec(ObLogDistinct &op, ObHashDistinctSpec &spec, const bool in_root_job);
 
-  int generate_spec(ObLogSet &op, ObHashUnionSpec &spec, const bool in_root_job);
-  int generate_spec(ObLogSet &op, ObHashIntersectSpec &spec, const bool in_root_job);
-  int generate_spec(ObLogSet &op, ObHashExceptSpec &spec, const bool in_root_job);
-  int generate_hash_set_spec(ObLogSet &op, ObHashSetSpec &spec);
+  int generate_spec(ObLogSet &op, ObHashSetSpec &spec, const bool in_root_job);
 
-  int generate_spec(ObLogSet &op, ObMergeUnionSpec &spec, const bool in_root_job);
-  int generate_spec(ObLogSet &op, ObMergeIntersectSpec &spec, const bool in_root_job);
-  int generate_spec(ObLogSet &op, ObMergeExceptSpec &spec, const bool in_root_job);
   int generate_spec(ObLogSet &op, ObRecursiveUnionAllSpec &spec, const bool in_root_job);
-  int generate_merge_set_spec(ObLogSet &op, ObMergeSetSpec &spec);
+  int generate_spec(ObLogSet &op, ObMergeSetSpec &spec, const bool in_root_job);
   int generate_recursive_union_all_spec(ObLogSet &op, ObRecursiveUnionAllSpec &spec);
 
   int generate_spec(ObLogMaterial &op, ObMaterialSpec &spec, const bool in_root_job);
@@ -350,13 +335,11 @@ private:
   int generate_spec(ObLogGranuleIterator &op, ObGranuleIteratorSpec &spec, const bool in_root_job);
   int generate_dml_tsc_ids(const ObOpSpec &spec, const ObLogicalOperator &op,
                            ObIArray<int64_t> &dml_tsc_op_ids, ObIArray<int64_t> &dml_tsc_ref_ids);
-  int generate_spec(ObLogExchange &op, ObPxFifoReceiveSpec &spec, const bool in_root_job);
+  int generate_spec(ObLogExchange &op, ObPxReceiveSpec &spec, const bool in_root_job);
   int generate_spec(ObLogExchange &op, ObPxMSReceiveSpec &spec, const bool in_root_job);
   int generate_spec(ObLogExchange &op, ObPxDistTransmitSpec &spec, const bool in_root_job);
   int generate_spec(ObLogExchange &op, ObPxRepartTransmitSpec &spec, const bool in_root_job);
   int generate_spec(ObLogExchange &op, ObPxReduceTransmitSpec &spec, const bool in_root_job);
-  int generate_spec(ObLogExchange &op, ObPxFifoCoordSpec &spec, const bool in_root_job);
-  int generate_spec(ObLogExchange &op, ObPxOrderedCoordSpec &spec, const bool in_root_job);
   int generate_spec(ObLogExchange &op, ObPxMSCoordSpec &spec, const bool in_root_job);
 
   int generate_spec(ObLogWindowFunction &op, ObWindowFunctionSpec &spec, const bool in_root_job);
@@ -386,13 +369,16 @@ private:
   int add_update_set(ObSubPlanFilterSpec &spec);
   int generate_basic_transmit_spec(
       ObLogExchange &op, ObPxTransmitSpec &spec, const bool in_root_job);
-  int generate_basic_receive_spec(
-      ObLogExchange &op, ObPxReceiveSpec &spec, const bool in_root_job);
+  template <typename Spec>
+  int generate_sorted_receive_spec(ObLogExchange &op, Spec &spec, const bool in_root_job);
   int init_recieve_dynamic_exprs(const ObIArray<ObExpr *> &child_outputs,
                                  ObPxReceiveSpec &spec);
   int calc_equal_cond_opposite(const ObLogJoin &op,
                                const ObRawExpr &raw_expr,
                                bool &is_opposite);
+  int fill_sort_info_and_funcs(
+      const ObIArray<OrderItem> &sort_keys, ObSortCollations &collations,
+      ObSortFuncs &sort_funcs, ObIArray<ObExpr *> &sort_exprs);
   int fill_sort_info(
     const ObIArray<OrderItem> &sort_keys,
     ObSortCollations &collations,

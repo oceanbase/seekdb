@@ -41,9 +41,7 @@ int ObExprXor::calc_result_typeN(ObExprResType &type,
   UNUSED(type_ctx);
   int ret = OB_SUCCESS;
   //just keep enumset as origin
-  type.set_int32();
-  type.set_precision(DEFAULT_PRECISION_FOR_BOOL);
-  type.set_scale(DEFAULT_SCALE_FOR_INTEGER);
+  type.set_int32_bool();
   //for expr and/or/xor, we depend on expr bool to get correct params, 
   //no need to set calc type
   return ret;

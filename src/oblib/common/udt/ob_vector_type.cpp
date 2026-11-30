@@ -20,19 +20,37 @@
 
 namespace oceanbase {
 namespace common {
-//////////////////////////////////
-// implement of ObVectorF32Data //
-//////////////////////////////////
-int ObVectorF32Data::print(ObStringBuffer &format_str, uint32_t begin, uint32_t print_size, bool print_whole) const
+
+template <typename T>
+template <typename Vector>
+int ObVectorData<T>::clone_empty_vector(ObIAllocator &alloc, ObIArrayType *&output, bool read_only) const
 {
   int ret = OB_SUCCESS;
-  if (OB_FAIL(format_str.append("["))) {
-  } else if (OB_FAIL(print_element(format_str, begin, print_size, print_whole))) {
-  } else if (OB_FAIL(format_str.append("]"))) {
+  void *buf = alloc.alloc(sizeof(ObVectorData));
+  if (OB_ISNULL(buf)) {
+    ret = OB_ALLOCATE_MEMORY_FAILED;
+    OB_LOG(WARN, "alloc memory failed", K(ret));
+  } else {
+    Vector *arr_ptr = new (buf) Vector();
+    if (read_only) {
+    } else if (OB_ISNULL(buf = alloc.alloc(sizeof(ObArrayData<T>)))) {
+      ret = OB_ALLOCATE_MEMORY_FAILED;
+      OB_LOG(WARN, "alloc memory failed", K(ret));
+    } else {
+      ObArrayData<T> *arr_data = new (buf) ObArrayData<T>(alloc);
+      arr_ptr->set_array_data(arr_data);
+      arr_ptr->set_element_type(this->element_type_);
+    }
+    if (OB_SUCC(ret)) {
+      output = arr_ptr;
+    }
   }
   return ret;
 }
 
+//////////////////////////////////
+// implement of ObVectorF32Data //
+//////////////////////////////////
 int ObVectorF32Data::print_element(ObStringBuffer &format_str,
                                 uint32_t begin, uint32_t print_size,
                                 bool print_whole,
@@ -84,27 +102,7 @@ int ObVectorF32Data::print_element_at(ObStringBuffer &format_str, uint32_t idx) 
 
 int ObVectorF32Data::clone_empty(ObIAllocator &alloc, ObIArrayType *&output, bool read_only) const
 {
-  int ret = OB_SUCCESS;
-  void *buf = alloc.alloc(sizeof(ObVectorData));
-  if (OB_ISNULL(buf)) {
-    ret = OB_ALLOCATE_MEMORY_FAILED;
-    OB_LOG(WARN, "alloc memory failed", K(ret));
-  } else {
-    ObVectorF32Data *arr_ptr = new (buf) ObVectorF32Data();
-    if (read_only) {
-    } else if (OB_ISNULL(buf = alloc.alloc(sizeof(ObArrayData<float>)))) {
-      ret = OB_ALLOCATE_MEMORY_FAILED;
-      OB_LOG(WARN, "alloc memory failed", K(ret));
-    } else {
-      ObArrayData<float> *arr_data = new (buf) ObArrayData<float>(alloc);
-      arr_ptr->set_array_data(arr_data);
-      arr_ptr->set_element_type(this->element_type_);
-    }
-    if (OB_SUCC(ret)) {
-      output = arr_ptr;
-    }
-  }
-  return ret;
+  return clone_empty_vector<ObVectorF32Data>(alloc, output, read_only);
 }
 
 int ObVectorF32Data::elem_at(uint32_t idx, ObObj &elem_obj) const
@@ -122,16 +120,6 @@ int ObVectorF32Data::elem_at(uint32_t idx, ObObj &elem_obj) const
 /////////////////////////////////
 // implement of ObVectorU8Data //
 /////////////////////////////////
-int ObVectorU8Data::print(ObStringBuffer &format_str, uint32_t begin, uint32_t print_size, bool print_whole) const
-{
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(format_str.append("["))) {
-  } else if (OB_FAIL(print_element(format_str, begin, print_size, print_whole))) {
-  } else if (OB_FAIL(format_str.append("]"))) {
-  }
-  return ret;
-}
-
 int ObVectorU8Data::print_element(ObStringBuffer &format_str,
                                 uint32_t begin, uint32_t print_size,
                                 bool print_whole,
@@ -176,27 +164,7 @@ int ObVectorU8Data::print_element_at(ObStringBuffer &format_str, uint32_t idx) c
 
 int ObVectorU8Data::clone_empty(ObIAllocator &alloc, ObIArrayType *&output, bool read_only) const
 {
-  int ret = OB_SUCCESS;
-  void *buf = alloc.alloc(sizeof(ObVectorData));
-  if (OB_ISNULL(buf)) {
-    ret = OB_ALLOCATE_MEMORY_FAILED;
-    OB_LOG(WARN, "alloc memory failed", K(ret));
-  } else {
-    ObVectorU8Data *arr_ptr = new (buf) ObVectorU8Data();
-    if (read_only) {
-    } else if (OB_ISNULL(buf = alloc.alloc(sizeof(ObArrayData<uint8_t>)))) {
-      ret = OB_ALLOCATE_MEMORY_FAILED;
-      OB_LOG(WARN, "alloc memory failed", K(ret));
-    } else {
-      ObArrayData<uint8_t> *arr_data = new (buf) ObArrayData<uint8_t>(alloc);
-      arr_ptr->set_array_data(arr_data);
-      arr_ptr->set_element_type(this->element_type_);
-    }
-    if (OB_SUCC(ret)) {
-      output = arr_ptr;
-    }
-  }
-  return ret;
+  return clone_empty_vector<ObVectorU8Data>(alloc, output, read_only);
 }
 
 int ObVectorU8Data::elem_at(uint32_t idx, ObObj &elem_obj) const

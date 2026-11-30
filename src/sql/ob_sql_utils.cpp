@@ -150,7 +150,7 @@ int ObSQLUtils::md5(const ObString &stmt, char *sql_id, int32_t len)
   ObString::obstr_size_t md5_sum_len = MD5_LENGTH;
   if (OB_SUCC(ret)) {
     const auto result = crypto::digest_into(
-        static_cast<uint32_t>(share::OB_HASH_MD5), rust::Slice<const uint8_t>(reinterpret_cast<const uint8_t *>(stmt.ptr()), stmt.length()),
+        static_cast<uint32_t>(share::OB_HASH_MD5), sql_bytes(stmt),
         rust::Slice<uint8_t>(reinterpret_cast<uint8_t *>(md5_sum_buf), md5_sum_len));
     if (crypto::Code::Ok != result.code) {
       ret = OB_ERR_UNEXPECTED;
@@ -1411,11 +1411,9 @@ int ObSQLUtils::construct_outline_sql(ObIAllocator &allocator,
   } else {
     const auto mode = session.get_sql_mode();
     const auto rewritten = peg::insert_outline_hint(
-        rust::Slice<const uint8_t>(reinterpret_cast<const uint8_t *>(filter_sql.ptr()), filter_sql.length()),
-        rust::Slice<const uint8_t>(reinterpret_cast<const uint8_t *>(outline_content.ptr()), outline_content.length()),
-        peg::SqlMode{bool(mode & SMO_ANSI_QUOTES), bool(mode & SMO_NO_BACKSLASH_ESCAPES),
-                     bool(mode & SMO_PIPES_AS_CONCAT), bool(mode & SMO_HIGH_NOT_PRECEDENCE),
-                     bool(mode & SMO_REAL_AS_FLOAT)});
+        sql_bytes(filter_sql),
+        sql_bytes(outline_content),
+        parser_mode(mode));
     if (rewritten.empty()) {
       ret = OB_ERR_PARSE_SQL;
     } else if (OB_FAIL(ob_write_string(allocator,
@@ -3265,8 +3263,7 @@ int ObSQLUtils::print_identifier_require_quotes(ObCollationType collation_type,
     ret = OB_INVALID_ARGUMENT;
     OB_LOG(WARN, "argument is invalid", K(ret));
   } else {
-    require = peg::identifier_requires_quotes(rust::Slice<const uint8_t>(
-        reinterpret_cast<const uint8_t *>(ident.ptr()), ident.length()));
+    require = peg::identifier_requires_quotes(sql_bytes(ident));
   }
   return ret;
 }

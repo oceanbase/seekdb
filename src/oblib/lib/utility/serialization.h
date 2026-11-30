@@ -319,6 +319,16 @@ inline int64_t encoded_length_vi64(int64_t val)
   return need_bytes;
 }
 
+inline int64_t encoded_length_versioned_header(const int64_t version, const int64_t payload_length)
+{
+  return encoded_length_vi64(version) + encoded_length_vi64(payload_length);
+}
+
+inline int64_t encoded_length_versioned_record(const int64_t version, const int64_t payload_length)
+{
+  return encoded_length_versioned_header(version, payload_length) + payload_length;
+}
+
 /**
  * @brief Encode a integer (up to 64bit) in variable length encoding
  *

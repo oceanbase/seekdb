@@ -118,15 +118,7 @@ int ObLogUpdate::do_re_est_cost(EstimateCostInfo &param, double &card, double &o
 
 int ObLogUpdate::inner_est_cost(double child_card, double &op_cost)
 {
-  int ret = OB_SUCCESS;
-  if (OB_ISNULL(get_plan())) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(inner_est_cost(get_plan()->get_optimizer_context(),
-                                    get_index_dml_infos(),
-                                    child_card,
-                                    op_cost))) {
-  }
-  return ret;
+  return estimate_update_delete_cost(child_card, op_cost, ObOptEstCost::cost_update);
 }
 
 int ObLogUpdate::inner_est_cost(const ObOptimizerContext &opt_ctx,
@@ -134,18 +126,7 @@ int ObLogUpdate::inner_est_cost(const ObOptimizerContext &opt_ctx,
                                 const double child_card,
                                 double &op_cost)
 {
-  int ret = OB_SUCCESS;
-  ObDelUpCostInfo cost_info(0,0,0);
-  cost_info.affect_rows_ = child_card;
-  cost_info.index_count_ = index_infos.count();
-  const IndexDMLInfo *update_dml_info = nullptr;
-  if (OB_UNLIKELY(cost_info.index_count_ <= 0) ||
-      OB_ISNULL(update_dml_info = index_infos.at(0))) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FALSE_IT(cost_info.constraint_count_ = update_dml_info->ck_cst_exprs_.count())) {
-  } else if (OB_FAIL(ObOptEstCost::cost_update(cost_info, op_cost, opt_ctx))) {
-  }
-  return ret;
+  return estimate_update_delete_cost(opt_ctx, index_infos, child_card, op_cost, ObOptEstCost::cost_update);
 }
 
 int ObLogUpdate::generate_part_id_expr_for_foreign_key(ObIArray<ObRawExpr*> &all_exprs)

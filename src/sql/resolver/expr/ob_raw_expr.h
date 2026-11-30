@@ -2225,6 +2225,17 @@ private:
   void add_ref_count() { is_shared_reference_ = is_explicited_reference(); }
 
 protected:
+  template <typename Exprs>
+  static uint64_t hash_exprs(const Exprs &exprs, uint64_t seed)
+  {
+    for (int64_t i = 0; i < exprs.count(); ++i) {
+      if (OB_LIKELY(NULL != exprs.at(i))) {
+        seed = common::do_hash(*exprs.at(i), seed);
+      }
+    }
+    return seed;
+  }
+
   ObItemType  type_;
   ExprClass   expr_class_;
   sql::ObRawExprResType result_type_;
@@ -3442,13 +3453,7 @@ inline int64_t ObOpRawExpr::get_param_count() const
 
 inline uint64_t ObOpRawExpr::hash_internal(uint64_t seed) const
 {
-  uint64_t hash_value = seed;
-  for (int64_t i = 0; i < exprs_.count(); ++i) {
-    if (NULL != exprs_.at(i)) {
-      hash_value = common::do_hash(*(exprs_.at(i)), hash_value);
-    }
-  }
-  return hash_value;
+  return hash_exprs(exprs_, seed);
 }
 
 ////////////////////////////////////////////////////////////////
@@ -3653,16 +3658,8 @@ inline uint64_t ObCaseOpRawExpr::hash_internal(uint64_t seed) const
     seed = common::do_hash(*arg_expr_, seed);
   }
 
-  for (int64_t i = 0; i < when_exprs_.count(); ++i) {
-    if (OB_LIKELY(NULL != when_exprs_.at(i))) {
-      seed = common::do_hash(*(when_exprs_.at(i)), seed);
-    }
-  }
-  for (int64_t i = 0; i < then_exprs_.count(); ++i) {
-    if (OB_LIKELY(NULL != then_exprs_.at(i))) {
-      seed = common::do_hash(*(then_exprs_.at(i)), seed);
-    }
-  }
+  seed = hash_exprs(when_exprs_, seed);
+  seed = hash_exprs(then_exprs_, seed);
 
   if (NULL != default_expr_) {
     seed = common::do_hash(*default_expr_, seed);
@@ -3758,11 +3755,7 @@ public:
 
   virtual uint64_t hash_internal(uint64_t seed) const
   {
-    for (int64_t i = 0; i < real_param_exprs_.count(); ++i) {
-      if (OB_LIKELY(NULL != real_param_exprs_.at(i))) {
-        seed = common::do_hash(*real_param_exprs_.at(i), seed);
-      }
-    }
+    seed = hash_exprs(real_param_exprs_, seed);
     seed = common::do_hash(distinct_, seed);
     for (int64_t i = 0; i < order_items_.count(); ++i) {
       seed = common::do_hash(order_items_.at(i), seed);
@@ -5265,13 +5258,7 @@ inline int64_t ObPlQueryRefRawExpr::get_param_count() const
 
 inline uint64_t ObPlQueryRefRawExpr::hash_internal(uint64_t seed) const
 {
-  uint64_t hash_value = seed;
-  for (int64_t i = 0; i < exprs_.count(); ++i) {
-    if (NULL != exprs_.at(i)) {
-      hash_value = common::do_hash(*(exprs_.at(i)), hash_value);
-    }
-  }
-  return hash_value;
+  return hash_exprs(exprs_, seed);
 }
 
 }// end sql

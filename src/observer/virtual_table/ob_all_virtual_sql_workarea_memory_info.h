@@ -17,7 +17,7 @@
 #ifndef OB_ALL_VIRTUAL_SQL_WORKAREA_MEMORY_INFO_H
 #define OB_ALL_VIRTUAL_SQL_WORKAREA_MEMORY_INFO_H
 
-#include "sql/engine/ob_sql_memory_manager.h"
+#include "observer/virtual_table/ob_sql_workarea_iterator.h"
 #include "lib/utility/ob_macro_utils.h"
 #include "observer/virtual_table/ob_virtual_table_scanner_iterator.h"
 #include "common/row/ob_row.h"
@@ -27,7 +27,7 @@ namespace oceanbase
 namespace observer
 {
 
-class ObSqlWorkareaMemoryInfoIterator
+class ObSqlWorkareaMemoryInfoIterator : public SqlWorkareaIterator
 {
 public:
   ObSqlWorkareaMemoryInfoIterator();
@@ -35,13 +35,11 @@ public:
 public:
   void destroy();
   void reset();
-  int init();
   int get_next_wa_memory_info(sql::ObSqlWorkareaCurrentMemoryInfo *&wa_stat);
 private:
   int get_next_batch_wa_memory_info();
 private:
   sql::ObSqlWorkareaCurrentMemoryInfo memory_info_;
-  bool done_;
 };
 
 class ObSqlWorkareaMemoryInfo : public common::ObVirtualTableScannerIterator

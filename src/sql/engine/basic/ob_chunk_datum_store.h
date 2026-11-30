@@ -184,13 +184,18 @@ public:
     {}
     ~LastStoredRow() {}
 
+    static int init_rows(common::ObIAllocator &allocator, const int64_t count,
+                         LastStoredRow *&rows);
+    static void destroy_rows(LastStoredRow *&rows, const int64_t count);
     static int save_rows(
-      LastStoredRow *store_rows,
-      const int64_t max_size,
-      const common::ObIArray<ObExpr *> *exprs,
-      ObEvalCtx *eval_ctx,
-      const bool is_vectorized,
-      const int64_t size);
+        LastStoredRow *store_rows,
+        const int64_t max_size,
+        const common::ObIArray<ObExpr *> *exprs,
+        ObEvalCtx *eval_ctx,
+        const bool is_vectorized,
+        const int64_t size,
+        int64_t &cur_idx,
+        int64_t &saved_size);
 
     int save_store_row(const common::ObIArray<ObExpr*> &exprs,
       ObEvalCtx &ctx,

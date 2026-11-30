@@ -17,7 +17,6 @@
 #define USING_LOG_PREFIX SQL_ENG
 
 #include "ob_all_virtual_sql_workarea_memory_info.h"
-#include "share/rc/ob_server_runtime.h"
 
 using namespace oceanbase::common;
 using namespace oceanbase::sql;
@@ -25,7 +24,7 @@ using namespace oceanbase::observer;
 using namespace oceanbase::share;
 
 ObSqlWorkareaMemoryInfoIterator::ObSqlWorkareaMemoryInfoIterator() :
-  memory_info_(), done_(false)
+  memory_info_()
 {}
 
 void ObSqlWorkareaMemoryInfoIterator::destroy()
@@ -39,32 +38,9 @@ void ObSqlWorkareaMemoryInfoIterator::reset()
   done_ = false;
 }
 
-int ObSqlWorkareaMemoryInfoIterator::init()
-{
-  int ret = OB_SUCCESS;
-  if (OB_ISNULL(
-          ::oceanbase::share::server_service<::oceanbase::sql::ObSqlMemoryManager>())) {
-    ret = OB_ERR_UNEXPECTED;
-  }
-  return ret;
-}
-
 int ObSqlWorkareaMemoryInfoIterator::get_next_batch_wa_memory_info()
 {
-  int ret = OB_SUCCESS;
-  if (done_) {
-    ret = OB_ITER_END;
-  } else {
-    
-    SERVER_MODULE_SCOPE {
-      ObSqlMemoryManager *sql_mem_mgr = nullptr;
-      sql_mem_mgr = ::oceanbase::share::server_service<::oceanbase::sql::ObSqlMemoryManager>();
-      if (nullptr != sql_mem_mgr && OB_FAIL(sql_mem_mgr->get_workarea_memory_info(memory_info_))) {
-      }
-    }
-    done_ = true;
-  }
-  return ret;
+  return read_workarea_once(&ObSqlMemoryManager::get_workarea_memory_info, memory_info_);
 }
 
 int ObSqlWorkareaMemoryInfoIterator::get_next_wa_memory_info(

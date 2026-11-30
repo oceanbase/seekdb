@@ -17,7 +17,11 @@
 #ifndef OCEANBASE_SHARE_DOMAIN_INDEX_BUILDER_UTIL_H_
 #define OCEANBASE_SHARE_DOMAIN_INDEX_BUILDER_UTIL_H_
 
+#include <initializer_list>
+
+#include "lib/utility/ob_smart_var.h"
 #include "rootserver/ddl_task/ob_ddl_task.h"
+#include "share/ob_server_struct.h"
 
 namespace oceanbase
 {
@@ -40,6 +44,15 @@ int64_t task_id_;
 class ObDomainIndexBuilderUtil
 {
 public:
+  struct RecoveredTask
+  {
+    uint64_t table_id_;
+    int64_t task_id_;
+  };
+  static int restore_dependent_tasks(
+      common::hash::ObHashMap<uint64_t, ObDomainDependTaskStatus> &map,
+      std::initializer_list<RecoveredTask> tasks);
+
   static int record_domain_child_result(
       const bool is_inited,
       common::TCRWLock &lock,
@@ -58,6 +71,27 @@ public:
                                 const oceanbase::common::ObAddr &addr,
                                 int map_num,
                                 const int64_t snapshot_version);
+  template <typename ConstructIndexArg>
+  static int prepare_vector_aux_table(
+      bool &task_submitted, uint64_t &aux_table_id, int64_t &res_task_id,
+      const common::TCRWLock &lock, const uint64_t &data_table_id, const int64_t &task_id,
+      ObLocalManagementService *const &local_management_service,
+      common::hash::ObHashMap<uint64_t, ObDomainDependTaskStatus> &map, const int map_num,
+      const int64_t &snapshot_version, ConstructIndexArg construct_index_arg)
+  {
+    using namespace common;
+    int ret = OB_SUCCESS;
+    SMART_VAR(obcall::ObCreateIndexArg, index_arg) {
+      if (OB_FAIL(construct_index_arg(index_arg))) {
+      } else {
+        ret = prepare_aux_table(task_submitted, aux_table_id, res_task_id, lock, data_table_id,
+                                task_id, index_arg, local_management_service, map,
+                                GCTX.self_addr(), map_num, snapshot_version);
+      }
+    }
+    return ret;
+  }
+
   static int retrieve_complete_domain_index(const ObIArray<ObTableSchema> &shared_schema_array,
                                             const ObIArray<ObTableSchema> &domain_schema_array,
                                             const ObIArray<ObTableSchema> &aux_schema_array,

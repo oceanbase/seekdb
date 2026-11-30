@@ -34,16 +34,6 @@ SqlInfo::SqlInfo() : total_(0), last_active_time_(0), hit_count_(0),
 
 namespace oceanbase::sql {
 namespace {
-rust::Slice<const uint8_t> bytes(const ObString &text)
-{
-  return {reinterpret_cast<const uint8_t *>(text.ptr()), static_cast<size_t>(text.length())};
-}
-
-ObString text(const rust::Vec<uint8_t> &value)
-{
-  return ObString(value.size(), reinterpret_cast<const char *>(value.data()));
-}
-
 int parameter_error(peg::ParameterError error)
 {
   switch (error) {
@@ -93,7 +83,7 @@ int parameter_tokens(const ObIArray<ObPCParam *> &raw, std::vector<peg::Paramete
       tokens.push_back({literal.kind, literal.integer,
           static_cast<size_t>(parameter->source_offset_),
           static_cast<size_t>(parameter->source_offset_ + literal.source.length()),
-          static_cast<size_t>(parameter->sql_position_), bytes(literal.text), bytes(literal.source),
+          static_cast<size_t>(parameter->sql_position_), sql_bytes(literal.text), sql_bytes(literal.source),
           literal.concatenated, static_cast<size_t>(literal.first_part_length),
           info == nullptr ? parameter_action(parameter->flag_) : info->token_actions_.at(i)});
     }
@@ -105,7 +95,7 @@ int materialize_value(const peg::ParameterValue &descriptor, const LiteralDecode
                       ObIAllocator &allocator, ObObjParam &value)
 {
   int ret = OB_SUCCESS;
-  LiteralToken literal{descriptor.kind, descriptor.integer, text(descriptor.text), {},
+  LiteralToken literal{descriptor.kind, descriptor.integer, syntax_text(descriptor.text), {},
       descriptor.concatenated, static_cast<int32_t>(descriptor.first_part_length)};
   LiteralDecodeOptions effective = options;
   const ObString charset(descriptor.charset.size(), descriptor.charset.data());
@@ -185,7 +175,7 @@ int ObSqlParameterization::transform_syntax_tree(ObIAllocator &allocator,
       outline, from_pl, is_no_unsigned_subtraction(session.get_sql_mode()), projection_names != nullptr,
       SelectItemParamInfo::PARAMED_FIELD_BUF_LEN, static_cast<size_t>(parameter_base)};
   if (OB_SUCC(ret)) {
-    auto result = peg::parameterize(*parsed.statement(), bytes(parsed.original_source()),
+    auto result = peg::parameterize(*parsed.statement(), sql_bytes(parsed.original_source()),
         {tokens.data(), tokens.size()}, options);
     OZ (parameter_error(result.error));
     for (size_t i = 0; OB_SUCC(ret) && i < result.tokens.size(); ++i) {
@@ -310,7 +300,7 @@ int ObSqlParameterization::construct_sql(const ObString &sql, ObIArray<ObPCParam
   std::vector<peg::ParameterToken> tokens;
   OZ (parameter_tokens(parameters, tokens));
   if (OB_SUCC(ret)) {
-    const auto result = peg::rewrite_parameter_sql(bytes(sql), {tokens.data(), tokens.size()}, false);
+    const auto result = peg::rewrite_parameter_sql(sql_bytes(sql), {tokens.data(), tokens.size()}, false);
     OZ (parameter_error(result.error));
     if (OB_SUCC(ret)) {
       if (pos < 0 || pos > buf_len || result.sql.size() > static_cast<size_t>(buf_len - pos)) ret = OB_BUF_NOT_ENOUGH;
@@ -324,7 +314,7 @@ int ObSqlParameterization::try_format_in_expr(const ObString &sql, char *buf, in
                                               int32_t &pos, bool &can_format)
 {
   int ret = OB_SUCCESS;
-  const auto result = peg::fold_parameter_in_lists(bytes(sql));
+  const auto result = peg::fold_parameter_in_lists(sql_bytes(sql));
   OZ (parameter_error(result.error));
   can_format = result.folded_in_list;
   if (OB_SUCC(ret)) {
@@ -334,15 +324,6 @@ int ObSqlParameterization::try_format_in_expr(const ObString &sql, char *buf, in
   return ret;
 }
 
-namespace {
-peg::SqlMode parser_mode(ObSQLMode mode)
-{
-  return {bool(mode & SMO_ANSI_QUOTES), bool(mode & SMO_NO_BACKSLASH_ESCAPES),
-      bool(mode & SMO_PIPES_AS_CONCAT), bool(mode & SMO_HIGH_NOT_PRECEDENCE),
-      bool(mode & SMO_REAL_AS_FLOAT)};
-}
-}
-
 int ObSqlParameterization::formalize_fast_parameter_sql(ObIAllocator &allocator,
                                                         const ObString &src_sql, ObString &dest_sql,
                                                         ObIArray<ObPCParam *> &raw_params,
@@ -350,7 +331,7 @@ int ObSqlParameterization::formalize_fast_parameter_sql(ObIAllocator &allocator,
 {
   int ret = OB_SUCCESS;
   dest_sql = src_sql;
-  if (peg::fast_parameterization_allowed(bytes(src_sql), parser_mode(fp_ctx.sql_mode_))) {
+  if (peg::fast_parameterization_allowed(sql_bytes(src_sql), parser_mode(fp_ctx.sql_mode_))) {
     FPContext context = fp_ctx;
     context.is_format_ = true;
     ObFastParserResult result;
@@ -365,7 +346,7 @@ int ObSqlParameterization::formalize_sql_filter_hint(ObIAllocator &allocator,
                                                      ObIArray<ObPCParam *> &raw_params)
 {
   int ret = OB_SUCCESS;
-  if (peg::fast_parameterization_allowed(bytes(src_sql), peg::SqlMode{})) {
+  if (peg::fast_parameterization_allowed(sql_bytes(src_sql), peg::SqlMode{})) {
     FPContext context;
     context.is_format_ = true;
     ObFastParserResult result;
@@ -384,7 +365,7 @@ int ObSqlParameterization::formalize_sql_filter_hint(ObIAllocator &allocator,
 int ObSqlParameterization::fast_parser(ObIAllocator &allocator, const FPContext &context,
                                        const ObString &sql, ObFastParserResult &result)
 {
-  if (peg::fast_parameterization_allowed(bytes(sql), parser_mode(context.sql_mode_))) {
+  if (peg::fast_parameterization_allowed(sql_bytes(sql), parser_mode(context.sql_mode_))) {
     return ObFastParser::parse(sql, context, allocator, result);
   }
   result.pc_key_.name_ = sql;
@@ -397,7 +378,7 @@ int ObSqlParameterization::raw_fast_parameterize_sql(ObIAllocator &allocator,
                                                      ObIArray<ObPCParam *> &raw_params, ParseMode parse_mode)
 {
   int ret = OB_SUCCESS;
-  const auto length = peg::normalized_sql_length(bytes(sql));
+  const auto length = peg::normalized_sql_length(sql_bytes(sql));
   FPContext context;
   context.sql_mode_ = session.get_sql_mode();
   context.parameterize_ = parse_mode == FP_MODE || parse_mode == FP_PARAMERIZE_AND_FILTER_HINT_MODE;
@@ -428,9 +409,9 @@ int ObSqlParameterization::formalize_sql_text(ObIAllocator &allocator, const ObS
   std::vector<peg::ParameterToken> tokens;
   OZ (parameter_tokens(special_params, tokens));
   if (OB_SUCC(ret)) {
-    const auto result = peg::rewrite_parameter_sql(bytes(fmt_sql), {tokens.data(), tokens.size()}, true);
+    const auto result = peg::rewrite_parameter_sql(sql_bytes(fmt_sql), {tokens.data(), tokens.size()}, true);
     OZ (parameter_error(result.error));
-    OZ (ob_write_string(allocator, text(result.sql), fmt_sql));
+    OZ (ob_write_string(allocator, syntax_text(result.sql), fmt_sql));
   }
   return ret;
 }

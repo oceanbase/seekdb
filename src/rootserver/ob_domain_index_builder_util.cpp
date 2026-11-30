@@ -45,6 +45,21 @@ namespace rootserver
   } while (0)
 
 
+int ObDomainIndexBuilderUtil::restore_dependent_tasks(
+    common::hash::ObHashMap<uint64_t, ObDomainDependTaskStatus> &map,
+    std::initializer_list<RecoveredTask> tasks)
+{
+  int ret = OB_SUCCESS;
+  for (auto it = tasks.begin(); OB_SUCC(ret) && it != tasks.end(); ++it) {
+    if (it->task_id_ > 0) {
+      ObDomainDependTaskStatus status;
+      status.task_id_ = it->task_id_;
+      ret = map.set_refactored(it->table_id_, status);
+    }
+  }
+  return ret;
+}
+
 int ObDomainIndexBuilderUtil::record_domain_child_result(
     const bool is_inited,
     common::TCRWLock &lock,

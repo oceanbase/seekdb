@@ -17,6 +17,7 @@
 #define USING_LOG_PREFIX PL_CACHE
 #define LONG_COMPILE_TIME 10000000
 #include "ob_pl_cache.h"
+#include "sql/plan_cache/ob_plan_cache_util.h"
 #include "pl/ob_pl_stmt.h"
 #include "sql/resolver/ob_stmt_resolver.h"
 #include "src/sql/resolver/ob_resolver_utils.h"
@@ -296,13 +297,7 @@ int64_t ObPLObjectValue::get_mem_size()
 
 int ObPLObjectValue::lift_runtime_schema_version(int64_t new_schema_version)
 {
-  int ret = OB_SUCCESS;
-  if (new_schema_version <= runtime_schema_version_) {
-    // do nothing
-  } else {
-    ATOMIC_STORE(&(runtime_schema_version_), new_schema_version);
-  }
-  return ret;
+  return sql::lift_cached_runtime_schema_version(runtime_schema_version_, new_schema_version);
 }
 
 int ObPLObjectValue::obtain_new_column_infos(share::schema::ObSchemaGetterGuard &schema_guard,

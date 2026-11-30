@@ -291,7 +291,7 @@ int logdata_print_point_obj(char *buf, const int64_t buf_len, int64_t &pos, cons
   return logdata_printf(buf, buf_len, pos, "%p", obj);
 }
 template<class T>
-int logdata_print_obj(char *buf, const int64_t buf_len, int64_t &pos, T *obj)
+int logdata_print_pointer(char *buf, const int64_t buf_len, int64_t &pos, const T *obj)
 {
   int ret = OB_SUCCESS;
   if (NULL == obj) {
@@ -302,15 +302,14 @@ int logdata_print_obj(char *buf, const int64_t buf_len, int64_t &pos, T *obj)
   return ret;
 }
 template<class T>
+int logdata_print_obj(char *buf, const int64_t buf_len, int64_t &pos, T *obj)
+{
+  return common::logdata_print_pointer<T>(buf, buf_len, pos, obj);
+}
+template<class T>
 int logdata_print_obj(char *buf, const int64_t buf_len, int64_t &pos, const T *obj)
 {
-  int ret = OB_SUCCESS;
-  if (NULL == obj) {
-    ret = logdata_printf(buf, buf_len, pos, "NULL");
-  } else {
-    ret = logdata_print_point_obj(buf, buf_len, pos, obj, BoolType<HAS_MEMBER(T, to_string)>());
-  }
-  return ret;
+  return common::logdata_print_pointer<T>(buf, buf_len, pos, obj);
 }
 extern int logdata_print_obj(char *buf, const int64_t buf_len, int64_t &pos, const uint64_t obj);
 extern int logdata_print_obj(char *buf, const int64_t buf_len, int64_t &pos, const int64_t obj);
@@ -456,9 +455,9 @@ int logdata_print_key_obj(char *buf, const int64_t buf_len, int64_t &pos, const 
   }
   return ret;
 }
-template<class T>
-int logdata_print_key_obj(char *buf, const int64_t buf_len, int64_t &pos, const char *key,
-                          const bool with_comma, T *obj)
+template<typename Pointer>
+int logdata_print_key_pointer(char *buf, const int64_t buf_len, int64_t &pos, const char *key,
+                              const bool with_comma, Pointer obj)
 {
   int ret = OB_SUCCESS;
   if (NULL == obj) {
@@ -470,15 +469,15 @@ int logdata_print_key_obj(char *buf, const int64_t buf_len, int64_t &pos, const 
 }
 template<class T>
 int logdata_print_key_obj(char *buf, const int64_t buf_len, int64_t &pos, const char *key,
+                          const bool with_comma, T *obj)
+{
+  return common::logdata_print_key_pointer(buf, buf_len, pos, key, with_comma, obj);
+}
+template<class T>
+int logdata_print_key_obj(char *buf, const int64_t buf_len, int64_t &pos, const char *key,
                           const bool with_comma, const T *obj)
 {
-  int ret = OB_SUCCESS;
-  if (NULL == obj) {
-    ret = logdata_printf(buf, buf_len, pos, WITH_COMMA("%s=NULL"), key);
-  } else {
-    ret = logdata_printf(buf, buf_len, pos, WITH_COMMA("%s=%p"), key, obj);
-  }
-  return ret;
+  return common::logdata_print_key_pointer(buf, buf_len, pos, key, with_comma, obj);
 }
 inline int logdata_print_key_obj(char *buf, const int64_t buf_len, int64_t &pos, const char *key,
                                  const bool with_comma, const uint64_t obj)
@@ -611,7 +610,7 @@ inline int logdata_print_value(char *buf, const int64_t buf_len, int64_t &pos, T
   return logdata_print_obj(buf, buf_len, pos, obj);
 }
 template <>
-inline int logdata_print_value<char*>(char *buf, const int64_t buf_len, int64_t &pos, char *obj)
+inline int logdata_print_value<const char*>(char *buf, const int64_t buf_len, int64_t &pos, const char *obj)
 {
   int ret = OB_SUCCESS;
   if (NULL == obj) {
@@ -622,15 +621,9 @@ inline int logdata_print_value<char*>(char *buf, const int64_t buf_len, int64_t 
   return ret;
 }
 template <>
-inline int logdata_print_value<const char*>(char *buf, const int64_t buf_len, int64_t &pos, const char *obj)
+inline int logdata_print_value<char*>(char *buf, const int64_t buf_len, int64_t &pos, char *obj)
 {
-  int ret = OB_SUCCESS;
-  if (NULL == obj) {
-    ret = logdata_printf(buf, buf_len, pos, "NULL");
-  } else {
-    ret = logdata_printf(buf, buf_len, pos, "%s", obj);
-  }
-  return ret;
+  return logdata_print_value<const char*>(buf, buf_len, pos, obj);
 }
 
 class ObILogValue

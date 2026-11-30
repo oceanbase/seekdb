@@ -17,6 +17,7 @@
 #define USING_LOG_PREFIX STORAGE
 
 #include "storage/tmp_file/ob_tmp_file_flush_priority_manager.h"
+#include "storage/tmp_file/ob_tmp_file_global.h"
 #include "storage/tmp_file/ob_shared_nothing_tmp_file.h"
 #include "share/ob_errno.h"
 
@@ -213,11 +214,8 @@ int ObTmpFileFlushPriorityManager::update_flush_list_(const bool is_meta, ObShar
 
 int ObTmpFileFlushPriorityManager::remove_file(ObSharedNothingTmpFile &file)
 {
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(remove_file(true /*is_meta*/, file))) {
-  } else if (OB_FAIL(remove_file(false /*is_meta*/, file))) {
-  }
-  return ret;
+  return ObTmpFileGlobal::remove_from_meta_and_data_lists(
+      [this, &file](const bool is_meta) { return remove_file(is_meta, file); });
 }
 
 // attention:

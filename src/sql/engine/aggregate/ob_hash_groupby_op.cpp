@@ -197,7 +197,7 @@ int ObHashGroupByOp::inner_open()
   ObMemAttr node_attr("GbyPMapBktNod");
   if (OB_FAIL(ObGroupByOp::inner_open())) {
   } else if (OB_FAIL(eval_ctx_.get_datum_access_ctx(datum_access_ctx_))) {
-  } else if (OB_FAIL(init_mem_context())) {
+  } else if (OB_FAIL(ObSqlMemMgrProcessor::init_work_area_context(mem_context_, ObModIds::OB_HASH_NODE_GROUP_ROWS))) {
   } else if (!local_group_rows_.is_inited()) {
     //create bucket
     int64_t est_group_cnt = MY_SPEC.est_group_cnt_;
@@ -394,20 +394,6 @@ int ObHashGroupByOp::inner_close()
   distinct_sql_mem_processor_.unregister_profile();
   curr_group_id_ = common::OB_INVALID_INDEX;
   return ObGroupByOp::inner_close();
-}
-
-int ObHashGroupByOp::init_mem_context()
-{
-  int ret = OB_SUCCESS;
-  if (NULL == mem_context_) {
-    lib::ContextParam param;
-    param.set_mem_attr(ObModIds::OB_HASH_NODE_GROUP_ROWS,
-        ObCtxIds::WORK_AREA)
-        .set_malloc_backing(get_workarea_backing_allocator());
-    if (OB_FAIL(CURRENT_CONTEXT->CREATE_CONTEXT(mem_context_, param))) {
-    }
-  }
-  return ret;
 }
 
 void ObHashGroupByOp::destroy()

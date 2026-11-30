@@ -91,7 +91,7 @@ void ObIMicroBlockRowScanner::reuse()
   last_ = ObIMicroBlockReaderInfo::INVALID_ROW_INDEX;
 }
 
-int ObIMicroBlockRowScanner::init(
+int ObIMicroBlockRowScanner::init_scan(
     const ObTableIterParam &param,
     ObTableAccessContext &context,
     const ObSSTable *sstable)
@@ -116,6 +116,19 @@ int ObIMicroBlockRowScanner::init(
     if (NULL != reader_) {
       reader_->reset();
     }
+  }
+  return ret;
+}
+
+int ObIMicroBlockRowScanner::init(
+    const ObTableIterParam &param,
+    ObTableAccessContext &context,
+    const ObSSTable *sstable)
+{
+  int ret = OB_SUCCESS;
+  if (OB_FAIL(init_scan(param, context, sstable))) {
+  } else {
+    is_inited_ = true;
   }
   return ret;
 }
@@ -669,19 +682,6 @@ int ObIMicroBlockRowScanner::filter_truncate_evaluator(
 }
 
 ////////////////////////////////// ObMicroBlockRowDirectScanner ////////////////////////////////////////////
-int ObMicroBlockRowDirectScanner::init(
-    const storage::ObTableIterParam &param,
-    storage::ObTableAccessContext &context,
-    const blocksstable::ObSSTable *sstable)
-{
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(ObIMicroBlockRowScanner::init(param, context, sstable))) {
-  } else {
-    is_inited_ = true;
-  }
-  return ret;
-}
-
 int ObIMicroBlockRowScanner::filter_micro_block_in_blockscan(sql::PushdownFilterInfo &pd_filter_info)
 {
   int ret = OB_SUCCESS;
@@ -940,19 +940,6 @@ int ObIMicroBlockRowScanner::skip_to_range(
 }
 
 ////////////////////////////////// ObMicroBlockRowScanner ////////////////////////////////////////////
-int ObMicroBlockRowScanner::init(
-    const storage::ObTableIterParam &param,
-    storage::ObTableAccessContext &context,
-    const blocksstable::ObSSTable *sstable)
-{
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(ObIMicroBlockRowScanner::init(param, context, sstable))) {
-  } else {
-    is_inited_ = true;
-  }
-  return ret;
-}
-
 int ObMicroBlockRowScanner::open(
     const MacroBlockId &macro_id,
     const ObMicroBlockData &block_data,
@@ -1050,7 +1037,7 @@ int ObMultiVersionMicroBlockRowScanner::init(
 {
   int ret = OB_SUCCESS;
   reuse();
-  if (OB_FAIL(ObIMicroBlockRowScanner::init(param, context, sstable))) {
+  if (OB_FAIL(init_scan(param, context, sstable))) {
   } else if (!is_inited_) {
     cell_cnt_ = read_info_->get_request_count();
     const int64_t max_cell_cnt = param.get_buffered_request_cnt(read_info_);
@@ -1792,7 +1779,7 @@ int ObMultiVersionMicroBlockMinorMergeRowScanner::init(
     const ObSSTable *sstable)
 {
   int ret = OB_SUCCESS;
-  if (OB_FAIL(ObIMicroBlockRowScanner::init(param, context, sstable))) {
+  if (OB_FAIL(init_scan(param, context, sstable))) {
   } else {
     trans_version_col_idx_ = ObMultiVersionRowkeyHelpper::get_trans_version_col_store_index(
         read_info_->get_schema_rowkey_count(), true);

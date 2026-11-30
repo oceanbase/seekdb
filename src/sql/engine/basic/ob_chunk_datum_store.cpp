@@ -34,15 +34,41 @@ int ObChunkDatumStore::BlockBuffer::init(char *buf, const int64_t buf_size)
   return ObChunkStoreUtil::init_buffer(*this, buf, buf_size);
 }
 
+int ObChunkDatumStore::LastStoredRow::init_rows(
+    common::ObIAllocator &allocator, const int64_t count, LastStoredRow *&rows)
+{
+  int ret = OB_SUCCESS;
+  if (OB_ISNULL(rows = static_cast<LastStoredRow *>(allocator.alloc(count * sizeof(LastStoredRow))))) {
+    ret = OB_ALLOCATE_MEMORY_FAILED;
+  } else {
+    for (int64_t i = 0; i < count; ++i) {
+      new (rows + i) LastStoredRow(allocator);
+      rows[i].reuse_ = true;
+    }
+  }
+  return ret;
+}
+
+void ObChunkDatumStore::LastStoredRow::destroy_rows(LastStoredRow *&rows, const int64_t count)
+{
+  if (OB_NOT_NULL(rows)) {
+    for (int64_t i = 0; i < count; ++i) {
+      rows[i].~LastStoredRow();
+    }
+    rows = nullptr;
+  }
+}
+
 int ObChunkDatumStore::LastStoredRow::save_rows(
     LastStoredRow *store_rows,
     const int64_t max_size,
     const common::ObIArray<ObExpr *> *exprs,
     ObEvalCtx *eval_ctx,
     const bool is_vectorized,
-    const int64_t size)
+    const int64_t size,
+    int64_t &cur_idx,
+    int64_t &saved_size)
 {
-
   int ret = OB_SUCCESS;
   if (OB_UNLIKELY(size > max_size) || OB_ISNULL(store_rows)) {
     ret = OB_ERR_UNEXPECTED;
@@ -57,6 +83,10 @@ int ObChunkDatumStore::LastStoredRow::save_rows(
       }
     } else if (OB_FAIL(store_rows[0].save_store_row(*exprs, *eval_ctx))) {
     }
+  }
+  if (OB_SUCC(ret)) {
+    cur_idx = 0;
+    saved_size = size;
   }
   return ret;
 }

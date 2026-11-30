@@ -148,10 +148,7 @@ int64_t ObRoutineParam::get_convert_size() const
   len += default_value_.length() + 1;
   len += type_name_.length() + 1;
   len += type_subname_.length() + 1;
-  len += extended_type_info_.count() * static_cast<int64_t>(sizeof(ObString));
-  for (int64_t i = 0; i < extended_type_info_.count(); ++i) {
-    len += extended_type_info_.at(i).length() + 1;
-  }
+  len += get_string_array_convert_size(extended_type_info_);
   return len;
 }
 

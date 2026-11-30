@@ -127,11 +127,7 @@ int ObMacroBlockHandle::async_read(const ObMacroBlockReadInfo &read_info)
 int ObMacroBlockHandle::async_write(const ObMacroBlockWriteInfo &write_info)
 {
   int ret = OB_SUCCESS;
-  if (OB_UNLIKELY(!write_info.is_valid())) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(ObBlockManager::submit_handle_write(
-      macro_id_, write_info.offset_, write_info.buffer_, write_info.size_,
-      write_info.io_desc_, write_info.io_timeout_ms_, io_handle_))) {
+  if (OB_FAIL(ObBlockManager::submit_handle_write(macro_id_, write_info, io_handle_))) {
   } else {
     FLOG_INFO("Async write macro block", K(macro_id_));
   }

@@ -29,6 +29,63 @@ namespace oceanbase
 {
 namespace sql
 {
+namespace
+{
+
+int validate_count_reduction(const uint32_t requested,
+                             const share::aggregate::ObAggregateReduction &reduction)
+{
+  return OB_UNLIKELY((reduction.present_ & requested) != requested
+                     || reduction.row_count_ < 0
+                     || reduction.null_count_ < 0
+                     || reduction.null_count_ > reduction.row_count_)
+      ? OB_ERR_UNEXPECTED
+      : OB_SUCCESS;
+}
+
+int seal_aggregate_program(share::aggregate::ObPushdownAggregateProgramState &state)
+{
+  int ret = OB_SUCCESS;
+  if (share::aggregate::AGG_PROGRAM_NEW == state
+      || share::aggregate::AGG_PROGRAM_CONSUMING == state) {
+    state = share::aggregate::AGG_PROGRAM_SEALED;
+  } else {
+    ret = OB_STATE_NOT_MATCH;
+    state = share::aggregate::AGG_PROGRAM_FAILED;
+  }
+  return ret;
+}
+
+template <typename Materialize>
+int emit_scalar_aggregate(share::aggregate::ObPushdownAggregateProgramState &state,
+                          const int64_t max_rows, share::aggregate::ObAggregateEmitResult &result,
+                          Materialize materialize)
+{
+  int ret = OB_SUCCESS;
+  result = share::aggregate::ObAggregateEmitResult();
+  if (share::aggregate::AGG_PROGRAM_END == state) {
+    result.end_ = true;
+  } else if (OB_UNLIKELY(max_rows <= 0
+                         || (share::aggregate::AGG_PROGRAM_SEALED != state
+                             && share::aggregate::AGG_PROGRAM_EMITTING != state))) {
+    ret = OB_STATE_NOT_MATCH;
+    state = share::aggregate::AGG_PROGRAM_FAILED;
+  } else {
+    state = share::aggregate::AGG_PROGRAM_EMITTING;
+    if (OB_FAIL(materialize())) {
+      state = share::aggregate::AGG_PROGRAM_FAILED;
+    } else {
+      // A scalar aggregate always produces one row, including empty input.
+      result.row_count_ = 1;
+      result.end_ = true;
+      state = share::aggregate::AGG_PROGRAM_END;
+    }
+  }
+  return ret;
+}
+
+} // namespace
+
 ObCountPushdownAggregateProgramBase::ObCountPushdownAggregateProgramBase()
   : inputs_(), counts_(), deltas_(), state_(share::aggregate::AGG_PROGRAM_NEW)
 {}
@@ -71,20 +128,6 @@ int ObCountPushdownAggregateProgramBase::reset_scan()
   return OB_SUCCESS;
 }
 
-int ObCountPushdownAggregateProgramBase::validate_reduction(
-    const uint32_t requested,
-    const share::aggregate::ObAggregateReduction &reduction) const
-{
-  int ret = OB_SUCCESS;
-  if (OB_UNLIKELY((reduction.present_ & requested) != requested
-                  || reduction.row_count_ < 0
-                  || reduction.null_count_ < 0
-                  || reduction.null_count_ > reduction.row_count_)) {
-    ret = OB_ERR_UNEXPECTED;
-  }
-  return ret;
-}
-
 int ObCountPushdownAggregateProgramBase::can_consume(
     share::aggregate::ObIAggregateInputSegment &segment,
     bool &can_consume)
@@ -107,7 +150,7 @@ int ObCountPushdownAggregateProgramBase::can_consume(
       can_consume = false;
     } else if (OB_SUCCESS != reduce_ret) {
       ret = reduce_ret;
-    } else if (OB_FAIL(validate_reduction(requested, reduction))) {
+    } else if (OB_FAIL(validate_count_reduction(requested, reduction))) {
     }
   }
   return ret;
@@ -134,7 +177,7 @@ int ObCountPushdownAggregateProgramBase::consume(
     const int reduce_ret = segment.try_reduce(input.slot_, requested, reduction);
     int64_t delta = 0;
     if (OB_SUCCESS == reduce_ret) {
-      if (OB_FAIL(validate_reduction(requested, reduction))) {
+      if (OB_FAIL(validate_count_reduction(requested, reduction))) {
       } else {
         delta = reduction.row_count_ - (input.exclude_null_ ? reduction.null_count_ : 0);
       }
@@ -187,42 +230,14 @@ int ObCountPushdownAggregateProgramBase::consume(
 
 int ObCountPushdownAggregateProgramBase::seal()
 {
-  int ret = OB_SUCCESS;
-  if (share::aggregate::AGG_PROGRAM_NEW == state_
-      || share::aggregate::AGG_PROGRAM_CONSUMING == state_) {
-    state_ = share::aggregate::AGG_PROGRAM_SEALED;
-  } else {
-    ret = OB_STATE_NOT_MATCH;
-    state_ = share::aggregate::AGG_PROGRAM_FAILED;
-  }
-  return ret;
+  return seal_aggregate_program(state_);
 }
 
 int ObCountPushdownAggregateProgramBase::emit(
     const int64_t max_rows,
     share::aggregate::ObAggregateEmitResult &result)
 {
-  int ret = OB_SUCCESS;
-  result = share::aggregate::ObAggregateEmitResult();
-  if (share::aggregate::AGG_PROGRAM_END == state_) {
-    result.end_ = true;
-  } else if (OB_UNLIKELY(max_rows <= 0
-                         || (share::aggregate::AGG_PROGRAM_SEALED != state_
-                             && share::aggregate::AGG_PROGRAM_EMITTING != state_))) {
-    ret = OB_STATE_NOT_MATCH;
-    state_ = share::aggregate::AGG_PROGRAM_FAILED;
-  } else {
-    state_ = share::aggregate::AGG_PROGRAM_EMITTING;
-    if (OB_FAIL(materialize_counts(counts_))) {
-      state_ = share::aggregate::AGG_PROGRAM_FAILED;
-    } else {
-      // A scalar aggregate always produces one row, including empty input.
-      result.row_count_ = 1;
-      result.end_ = true;
-      state_ = share::aggregate::AGG_PROGRAM_END;
-    }
-  }
-  return ret;
+  return emit_scalar_aggregate(state_, max_rows, result, [&]() { return materialize_counts(counts_); });
 }
 
 namespace
@@ -505,56 +520,17 @@ public:
 
   int seal() override
   {
-    int ret = OB_SUCCESS;
-    if (share::aggregate::AGG_PROGRAM_NEW == state_
-        || share::aggregate::AGG_PROGRAM_CONSUMING == state_) {
-      state_ = share::aggregate::AGG_PROGRAM_SEALED;
-    } else {
-      ret = OB_STATE_NOT_MATCH;
-      state_ = share::aggregate::AGG_PROGRAM_FAILED;
-    }
-    return ret;
+    return seal_aggregate_program(state_);
   }
 
   int emit(
       const int64_t max_rows,
       share::aggregate::ObAggregateEmitResult &result) override
   {
-    int ret = OB_SUCCESS;
-    result = share::aggregate::ObAggregateEmitResult();
-    if (share::aggregate::AGG_PROGRAM_END == state_) {
-      result.end_ = true;
-    } else if (OB_UNLIKELY(max_rows <= 0
-                           || (share::aggregate::AGG_PROGRAM_SEALED != state_
-                               && share::aggregate::AGG_PROGRAM_EMITTING != state_))) {
-      ret = OB_STATE_NOT_MATCH;
-      state_ = share::aggregate::AGG_PROGRAM_FAILED;
-    } else {
-      state_ = share::aggregate::AGG_PROGRAM_EMITTING;
-      if (OB_FAIL(materialize())) {
-        state_ = share::aggregate::AGG_PROGRAM_FAILED;
-      } else {
-        result.row_count_ = 1;
-        result.end_ = true;
-        state_ = share::aggregate::AGG_PROGRAM_END;
-      }
-    }
-    return ret;
+    return emit_scalar_aggregate(state_, max_rows, result, [&]() { return materialize(); });
   }
 
 private:
-  int validate_count_reduction(
-      const uint32_t requested,
-      const share::aggregate::ObAggregateReduction &reduction) const
-  {
-    return OB_UNLIKELY((reduction.present_ & requested) != requested
-                       || reduction.row_count_ < 0
-                       || reduction.null_count_ < 0
-                       || reduction.null_count_ > reduction.row_count_)
-        ? OB_ERR_UNEXPECTED
-        : OB_SUCCESS;
-  }
-
   int validate_extreme_reduction(
       const ObScalarPushdownAggregateSpec &spec,
       const share::aggregate::ObAggregateReduction &reduction,

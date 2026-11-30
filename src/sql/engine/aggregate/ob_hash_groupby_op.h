@@ -419,7 +419,6 @@ public:
                        ObGbyBloomFilter *&bloom_filter);
   void destroy_all_parts();
   int restore_groupby_datum();
-  int init_mem_context(void);
 
 private:
   int get_next_distinct_row();

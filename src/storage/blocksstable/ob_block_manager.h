@@ -25,6 +25,7 @@
 #include "storage/blocksstable/ob_block_sstable_struct.h"
 #include "storage/blocksstable/ob_macro_block_checker.h"
 #include "storage/blocksstable/ob_storage_object_handle.h"
+#include "storage/blocksstable/ob_storage_object_rw_info.h"
 #include "storage/tablet/ob_tablet_block_aggregated_info.h"
 
 namespace oceanbase
@@ -77,28 +78,6 @@ public:
   char store_file_path_[MAX_PATH_SIZE];
   char error_msg_[common::OB_MAX_ERROR_MSG_LEN];
   int64_t check_time_;
-};
-
-struct ObMacroBlockWriteInfo final
-{
-public:
-  ObMacroBlockWriteInfo()
-    : buffer_(NULL), offset_(0), size_(0), io_timeout_ms_(DEFAULT_IO_WAIT_TIME_MS), io_desc_()
-  {}
-  ~ObMacroBlockWriteInfo() = default;
-  OB_INLINE bool is_valid() const
-  {
-    bool bret = false;
-    bret = io_desc_.is_valid() && NULL != buffer_ && offset_ >= 0 && size_ > 0 && io_timeout_ms_ > 0;
-    return bret;
-  }
-  TO_STRING_KV(KP_(buffer), K_(offset), K_(size), K_(io_timeout_ms), K_(io_desc));
-public:
-  const char *buffer_;
-  int64_t offset_;
-  int64_t size_;
-  int64_t io_timeout_ms_;
-  common::ObIOFlag io_desc_;
 };
 
 struct ObMacroBlockReadInfo final
@@ -170,8 +149,8 @@ public:
       const common::ObIOFlag &flag, const int64_t timeout_ms,
       std::unique_ptr<storage_io::CallbackAdapter> callback, common::ObIOHandle &io_handle);
   static int submit_handle_write(
-      const MacroBlockId &macro_id, const int64_t offset, const char *buffer, const int64_t size,
-      const common::ObIOFlag &flag, const int64_t timeout_ms, common::ObIOHandle &io_handle);
+      const MacroBlockId &macro_id, const ObStorageObjectWriteInfo &write_info,
+      common::ObIOHandle &io_handle);
   int submit_write(const MacroBlockId &id, int64_t offset, const char *buffer, int64_t size,
       const common::ObIOFlag &flag, int64_t timeout_us, common::ObIOHandle &handle);
   int start(const int64_t reserved_size);

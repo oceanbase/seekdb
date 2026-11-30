@@ -283,11 +283,12 @@ int ObWkbToJsonVisitor::appendPolygon(T_IBIN *geo)
     T_BIN& poly = *(T_BIN *)(geo->val());
     T_BIN_RING& exterior = poly.exterior_ring();
     T_BIN_INNER_RING& inner_rings = poly.inner_rings();
-    if (poly.size() != 0) {
-      typename T_BIN_RING::iterator iter = exterior.begin();
+    const auto append_ring = [this](T_BIN_RING &ring) {
+      INIT_SUCC(ret);
+      typename T_BIN_RING::iterator iter = ring.begin();
       if (OB_FAIL(buffer_.append(left_sq_bracket_))) {
       }
-      for (; OB_SUCC(ret) && iter != exterior.end(); ++iter) {
+      for (; OB_SUCC(ret) && iter != ring.end(); ++iter) {
         if (OB_FAIL(appendInnerPoint(iter->template get<0>(), iter->template get<1>()))) {
         } else if (OB_FAIL(buffer_.append(", "))) {
         }
@@ -297,23 +298,15 @@ int ObWkbToJsonVisitor::appendPolygon(T_IBIN *geo)
       } else if (OB_FAIL(buffer_.append(right_sq_bracket_))) {
       } else if (OB_FAIL(buffer_.append(", "))) {
       }
+      return ret;
+    };
+    if (poly.size() != 0) {
+      ret = append_ring(exterior);
     }
 
     typename T_BIN_INNER_RING::iterator iterInnerRing = inner_rings.begin();
     for (; OB_SUCC(ret) && iterInnerRing != inner_rings.end(); ++iterInnerRing) {
-      typename T_BIN_RING::iterator iter = (*iterInnerRing).begin();
-      if (OB_FAIL(buffer_.append(left_sq_bracket_))) {
-      }
-      for (; OB_SUCC(ret) && iter != (*iterInnerRing).end(); ++iter) {
-        if (OB_FAIL(appendInnerPoint(iter->template get<0>(), iter->template get<1>()))) {
-        } else if (OB_FAIL(buffer_.append(", "))) {
-        }
-      }
-      if (OB_FAIL(ret)) {
-      } else if (OB_FAIL(buffer_.set_length(buffer_.length() - 2))) {
-      } else if (OB_FAIL(buffer_.append(right_sq_bracket_))) {
-      } else if (OB_FAIL(buffer_.append(", "))) {
-      }
+      ret = append_ring(*iterInnerRing);
     }
     if (OB_FAIL(ret)) {
     } else if (OB_FAIL(buffer_.set_length(buffer_.length() - 2))) {

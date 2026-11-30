@@ -49,6 +49,32 @@ struct SourceState
 
 using RetrievalMatches = common::ObSEArray<ObSparseRetrievalMatch, 16>;
 
+template <typename Sources>
+int reuse_sources(const Sources &sources, const bool switch_source)
+{
+  int ret = OB_SUCCESS;
+  for (int64_t i = 0; OB_SUCC(ret) && i < sources.count(); ++i) {
+    ret = sources.at(i)->reuse(switch_source);
+  }
+  return ret;
+}
+
+template <typename Sources>
+void reset_sources(const Sources &sources)
+{
+  for (int64_t i = 0; i < sources.count(); ++i) {
+    sources.at(i)->reset();
+  }
+}
+
+template <typename Sources>
+void destroy_sources(const Sources &sources)
+{
+  for (int64_t i = 0; i < sources.count(); ++i) {
+    sources.at(i)->destroy();
+  }
+}
+
 int compare_matches(
     ObISparseRetrievalIdOps &id_ops,
     const ObSparseRetrievalMatch &left,
@@ -477,14 +503,7 @@ void ObSparseRetrievalDaaTCursor::clear_algorithm_state()
 
 int ObSparseRetrievalDaaTCursor::reuse(const bool switch_source)
 {
-  int ret = OB_SUCCESS;
-  if (!owns_ports_) {
-    ret = OB_NOT_INIT;
-  }
-  for (int64_t i = 0; OB_SUCC(ret) && i < sources_.count(); ++i) {
-    if (OB_FAIL(sources_.at(i)->reuse(switch_source))) {
-    }
-  }
+  int ret = owns_ports_ ? reuse_sources(sources_, switch_source) : OB_NOT_INIT;
   clear_algorithm_state();
   if (OB_SUCC(ret)) {
     state_ = CursorState::READY;
@@ -497,9 +516,7 @@ int ObSparseRetrievalDaaTCursor::reuse(const bool switch_source)
 void ObSparseRetrievalDaaTCursor::reset()
 {
   if (owns_ports_) {
-    for (int64_t i = 0; i < sources_.count(); ++i) {
-      sources_.at(i)->reset();
-    }
+    reset_sources(sources_);
   }
   clear_algorithm_state();
   state_ = CursorState::RESET;
@@ -510,9 +527,7 @@ void ObSparseRetrievalDaaTCursor::destroy()
   common::ObIAllocator *allocator = allocator_;
   reset();
   if (owns_ports_) {
-    for (int64_t i = 0; i < sources_.count(); ++i) {
-      sources_.at(i)->destroy();
-    }
+    destroy_sources(sources_);
     if (nullptr != id_ops_) {
       id_ops_->destroy();
     }
@@ -918,17 +933,9 @@ void ObSparseRetrievalBMWCursor::clear_algorithm_state()
 
 int ObSparseRetrievalBMWCursor::reuse(const bool switch_source)
 {
-  int ret = OB_SUCCESS;
-  if (!owns_ports_) {
-    ret = OB_NOT_INIT;
-  }
-  for (int64_t i = 0; OB_SUCC(ret) && i < sources_.count(); ++i) {
-    if (OB_FAIL(sources_.at(i)->reuse(switch_source))) {
-    }
-  }
-  for (int64_t i = 0; OB_SUCC(ret) && i < block_sources_.count(); ++i) {
-    if (OB_FAIL(block_sources_.at(i)->reuse(switch_source))) {
-    }
+  int ret = owns_ports_ ? reuse_sources(sources_, switch_source) : OB_NOT_INIT;
+  if (OB_SUCC(ret)) {
+    ret = reuse_sources(block_sources_, switch_source);
   }
   clear_algorithm_state();
   if (OB_SUCC(ret)) {
@@ -942,12 +949,8 @@ int ObSparseRetrievalBMWCursor::reuse(const bool switch_source)
 void ObSparseRetrievalBMWCursor::reset()
 {
   if (owns_ports_) {
-    for (int64_t i = 0; i < sources_.count(); ++i) {
-      sources_.at(i)->reset();
-    }
-    for (int64_t i = 0; i < block_sources_.count(); ++i) {
-      block_sources_.at(i)->reset();
-    }
+    reset_sources(sources_);
+    reset_sources(block_sources_);
   }
   clear_algorithm_state();
   state_ = CursorState::RESET;
@@ -958,12 +961,8 @@ void ObSparseRetrievalBMWCursor::destroy()
   common::ObIAllocator *allocator = allocator_;
   reset();
   if (owns_ports_) {
-    for (int64_t i = 0; i < sources_.count(); ++i) {
-      sources_.at(i)->destroy();
-    }
-    for (int64_t i = 0; i < block_sources_.count(); ++i) {
-      block_sources_.at(i)->destroy();
-    }
+    destroy_sources(sources_);
+    destroy_sources(block_sources_);
     if (OB_NOT_NULL(id_ops_)) {
       id_ops_->destroy();
     }
@@ -980,22 +979,21 @@ void ObSparseRetrievalBMWCursor::destroy()
 
 } // namespace
 
-int ObSparseRetrievalFactory::create_daat(
-    const ObSparseRetrievalDaaTRequest &request,
-    ObSparseRetrievalHandle &handle)
+template <typename Cursor, typename Request>
+int ObSparseRetrievalFactory::create_cursor(const Request &request, ObSparseRetrievalHandle &handle)
 {
   int ret = OB_SUCCESS;
   void *buffer = nullptr;
-  ObSparseRetrievalDaaTCursor *cursor = nullptr;
+  Cursor *cursor = nullptr;
   if (handle.is_valid()) {
     ret = OB_INIT_TWICE;
   } else if (OB_ISNULL(request.allocator_)) {
     ret = OB_INVALID_ARGUMENT;
-  } else if (OB_ISNULL(buffer = request.allocator_->alloc(sizeof(ObSparseRetrievalDaaTCursor)))) {
+  } else if (OB_ISNULL(buffer = request.allocator_->alloc(sizeof(Cursor)))) {
     ret = OB_ALLOCATE_MEMORY_FAILED;
-  } else if (FALSE_IT(cursor = new (buffer) ObSparseRetrievalDaaTCursor(*request.allocator_))) {
+  } else if (FALSE_IT(cursor = new (buffer) Cursor(*request.allocator_))) {
   } else if (OB_FAIL(cursor->init(request))) {
-    cursor->~ObSparseRetrievalDaaTCursor();
+    cursor->~Cursor();
     request.allocator_->free(buffer);
   } else {
     handle.adopt(cursor);
@@ -1003,27 +1001,18 @@ int ObSparseRetrievalFactory::create_daat(
   return ret;
 }
 
+int ObSparseRetrievalFactory::create_daat(
+    const ObSparseRetrievalDaaTRequest &request,
+    ObSparseRetrievalHandle &handle)
+{
+  return create_cursor<ObSparseRetrievalDaaTCursor>(request, handle);
+}
+
 int ObSparseRetrievalFactory::create_block_max_wand(
     const ObSparseRetrievalBlockMaxWandRequest &request,
     ObSparseRetrievalHandle &handle)
 {
-  int ret = OB_SUCCESS;
-  void *buffer = nullptr;
-  ObSparseRetrievalBMWCursor *cursor = nullptr;
-  if (handle.is_valid()) {
-    ret = OB_INIT_TWICE;
-  } else if (OB_ISNULL(request.allocator_)) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (OB_ISNULL(buffer = request.allocator_->alloc(sizeof(ObSparseRetrievalBMWCursor)))) {
-    ret = OB_ALLOCATE_MEMORY_FAILED;
-  } else if (FALSE_IT(cursor = new (buffer) ObSparseRetrievalBMWCursor(*request.allocator_))) {
-  } else if (OB_FAIL(cursor->init(request))) {
-    cursor->~ObSparseRetrievalBMWCursor();
-    request.allocator_->free(buffer);
-  } else {
-    handle.adopt(cursor);
-  }
-  return ret;
+  return create_cursor<ObSparseRetrievalBMWCursor>(request, handle);
 }
 
 } // namespace data_plane

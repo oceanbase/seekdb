@@ -24,6 +24,8 @@ namespace oceanbase
 namespace sql
 {
 
+struct ObDelUpCostInfo;
+
 struct IndexDMLInfo
 {
 public:
@@ -340,6 +342,12 @@ public:
 
 protected:
   int is_split_update_pk_with_dop(bool &is_update);
+
+  using DmlCostEstimator = int (*)(ObDelUpCostInfo &, double &, const ObOptimizerContext &);
+  int estimate_update_delete_cost(double child_card, double &op_cost, DmlCostEstimator estimate);
+  static int estimate_update_delete_cost(const ObOptimizerContext &opt_ctx,
+                                         const ObIArray<IndexDMLInfo *> &index_infos,
+                                         double child_card, double &op_cost, DmlCostEstimator estimate);
 
   template <typename DmlOperator>
   int estimate_dml_cost(DmlOperator &dml_operator)

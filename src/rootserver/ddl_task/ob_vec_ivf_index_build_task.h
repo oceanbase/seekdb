@@ -17,6 +17,8 @@
 #ifndef OCEANBASE_ROOTSERVER_OB_VEC_IVF_INDEX_BUILD_TASK_H_
 #define OCEANBASE_ROOTSERVER_OB_VEC_IVF_INDEX_BUILD_TASK_H_
 
+#include <initializer_list>
+
 #include "share/schema/ob_schema_getter_guard.h"
 #include "rootserver/ob_domain_index_builder_util.h"
 #include "rootserver/ddl_task/ob_ddl_task.h"
@@ -110,9 +112,14 @@ private:
   int prepare_centroid_table();
   int prepare_pq_centroid_table();
   int prepare_aux_index_tables();
-  int prepare_aux_ivfflat_index_tables(bool &state_finished);
-  int prepare_aux_ivfsq8_index_tables(bool &state_finished);
-  int prepare_aux_ivfpq_index_tables(bool &state_finished);
+  struct AuxTableBuild
+  {
+    ObIndexType type_;
+    bool &submitted_;
+    uint64_t &table_id_;
+    int64_t &task_id_;
+  };
+  int prepare_aux_table_pair(const AuxTableBuild &first, const AuxTableBuild &second, bool &state_finished);
 
   int check_ivfflat_aux_table_schema_exist(bool &is_all_exist);
   int check_ivfsq8_aux_table_schema_exist(bool &is_all_exist);
@@ -120,9 +127,7 @@ private:
 
   int get_centroid_table_index_type(ObIndexType &index_type);
 
-  int build_ivfflat_dependent_task_result_map();
-  int build_ivfsq8_dependent_task_result_map();
-  int build_ivfpq_dependent_task_result_map();
+  int build_dependent_task_result_map(std::initializer_list<ObDomainIndexBuilderUtil::RecoveredTask> tasks);
 
   int prepare();
   int wait_aux_table_complement();
