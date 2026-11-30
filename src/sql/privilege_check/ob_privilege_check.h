@@ -74,11 +74,10 @@ public:
   static int get_stmt_need_privs(const share::schema::ObSessionPrivInfo &session_priv,
                                  const ObStmt *basic_stmt,
                                  common::ObIArray<share::schema::ObNeedPriv> &stmt_need_priv);
-  static int get_cte_need_privs(const ObSQLSessionInfo &session_info,
-                                const ObDMLStmt &stmt,
-                                bool include_unreferenced_ctes,
-                                common::ObIArray<ObSelectStmt *> &visited_ctes,
-                                common::ObIArray<share::schema::ObNeedPriv> &need_privs);
+  static int get_cte_definition_need_privs(const ObSQLSessionInfo &session_info,
+                                           const ObDMLStmt &stmt,
+                                           common::ObIArray<ObSelectStmt *> &visited_ctes,
+                                           common::ObIArray<share::schema::ObNeedPriv> &need_privs);
   // Public invoker-rights maintenance packages must authorize their effective
   // caller rather than an internal SQL connection used for the operation.
   static int check_maintenance_priv(const ObSqlCtx &ctx,

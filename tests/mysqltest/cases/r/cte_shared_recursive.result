@@ -21,6 +21,15 @@ SELECT n FROM seq;
 SELECT n FROM cte_sequence_view ORDER BY n;
 n
 1
+CREATE USER cte_view_reader IDENTIFIED BY 'View_cte_123';
+GRANT SELECT ON test.cte_sequence_view TO cte_view_reader;
+GRANT CREATE VIEW ON test.* TO cte_view_reader;
+CREATE VIEW cte_nested_view AS SELECT n FROM cte_sequence_view;
+SELECT n FROM cte_nested_view ORDER BY n;
+n
+1
+DROP VIEW cte_nested_view;
 DROP VIEW cte_sequence_view;
+DROP USER cte_view_reader;
 DROP USER cte_sequence_reader;
 DROP TABLE cte_sequence_start;

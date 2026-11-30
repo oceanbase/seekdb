@@ -1756,15 +1756,15 @@ int ObPrivilegeCheck::append_cte_stmts(const ObDMLStmt &stmt,
   return ret;
 }
 
-int ObPrivilegeCheck::get_cte_need_privs(const ObSQLSessionInfo &session_info,
-                                       const ObDMLStmt &stmt,
-                                        bool include_unreferenced_ctes,
-                                       ObIArray<ObSelectStmt *> &visited_ctes,
-                                       ObIArray<ObNeedPriv> &need_privs)
+int ObPrivilegeCheck::get_cte_definition_need_privs(const ObSQLSessionInfo &session_info,
+                                                   const ObDMLStmt &stmt,
+                                                   ObIArray<ObSelectStmt *> &visited_ctes,
+                                                   ObIArray<ObNeedPriv> &need_privs)
 {
   int ret = OB_SUCCESS;
   ObSEArray<ObSelectStmt *, 4> cte_stmts;
   ObSessionPrivInfo session_priv;
+  const bool include_unreferenced_ctes = true;
   if (OB_FAIL(append_cte_stmts(stmt, include_unreferenced_ctes, visited_ctes, cte_stmts))) {
   } else if (!cte_stmts.empty() && OB_FAIL(session_info.get_session_priv_info(session_priv))) {
   }

@@ -340,8 +340,7 @@ int ObCreateViewResolver::check_view_columns(ObSelectStmt &select_stmt,
 // get all tables/view in subquery.
 int ObCreateViewResolver::get_sel_priv_tables_in_subquery(const ObSelectStmt *select_stmt,
                                          hash::ObHashMap<int64_t, const TableItem *> &select_tables,
-                                         CtePrivileges &cte_privs,
-                                         bool include_unreferenced_ctes)
+                                         CtePrivileges &cte_privs)
 {
   int ret = OB_SUCCESS;
   ObString info_schema(OB_INFORMATION_SCHEMA_NAME);
@@ -368,9 +367,7 @@ int ObCreateViewResolver::get_sel_priv_tables_in_subquery(const ObSelectStmt *se
         }
       }
     }
-    // The stored definition names existing views without expanding their definitions.
-    if (OB_SUCC(ret) && OB_FAIL(get_sel_priv_tables_in_children(
-        *select_stmt, select_tables, cte_privs, include_unreferenced_ctes && !select_stmt->is_view_stmt()))) {
+    if (OB_SUCC(ret) && OB_FAIL(get_sel_priv_tables_in_children(*select_stmt, select_tables, cte_privs))) {
     }
   }
   return ret;
@@ -378,22 +375,21 @@ int ObCreateViewResolver::get_sel_priv_tables_in_subquery(const ObSelectStmt *se
 
 int ObCreateViewResolver::get_sel_priv_tables_in_children(const ObSelectStmt &stmt,
                                          hash::ObHashMap<int64_t, const TableItem *> &select_tables,
-                                         CtePrivileges &cte_privs,
-                                         bool include_unreferenced_ctes)
+                                         CtePrivileges &cte_privs)
 {
   int ret = OB_SUCCESS;
   ObSEArray<ObSelectStmt *, 4> child_stmts;
   if (OB_FAIL(stmt.get_child_stmts(child_stmts))) {
-  } else if (OB_FAIL(ObPrivilegeCheck::get_cte_need_privs(*session_info_, stmt,
-                                                       include_unreferenced_ctes,
-                                                       cte_privs.visited_stmts_, cte_privs.need_privs_))) {
+  } else if (OB_FAIL(ObPrivilegeCheck::get_cte_definition_need_privs(*session_info_, stmt,
+                                                                   cte_privs.visited_stmts_, cte_privs.need_privs_))) {
   }
   for (int64_t i = 0; OB_SUCC(ret) && i < child_stmts.count(); ++i) {
-    if (OB_ISNULL(child_stmts.at(i))) {
+    const ObSelectStmt *child_stmt = child_stmts.at(i);
+    if (OB_ISNULL(child_stmt)) {
       ret = OB_ERR_UNEXPECTED;
-    } else if (OB_FAIL(SMART_CALL(get_sel_priv_tables_in_subquery(child_stmts.at(i),
-                                                                select_tables, cte_privs,
-                                                                include_unreferenced_ctes)))) {
+    } else if (child_stmt->is_view_stmt()) {
+      // The parent statement checks privileges on the named view.
+    } else if (OB_FAIL(SMART_CALL(get_sel_priv_tables_in_subquery(child_stmt, select_tables, cte_privs)))) {
     }
   }
   return ret;
@@ -441,9 +437,7 @@ int ObCreateViewResolver::get_need_priv_tables(ObSelectStmt &root_stmt,
       }
     }
   }
-  // The stored definition includes every CTE declared by this view.
-  if (OB_SUCC(ret) && OB_FAIL(get_sel_priv_tables_in_children(root_stmt, select_tables, cte_privs,
-                                                            true /* include_unreferenced_ctes */))) {
+  if (OB_SUCC(ret) && OB_FAIL(get_sel_priv_tables_in_children(root_stmt, select_tables, cte_privs))) {
   }
   // 4. get tables at from_scope tables/views, need any privileges
   if (OB_SUCC(ret)) {

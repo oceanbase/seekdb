@@ -104,12 +104,10 @@ private:
                                obcall::ObCreateTableArg &create_arg);
   int get_sel_priv_tables_in_subquery(const ObSelectStmt *child_stmt,
                                       hash::ObHashMap<int64_t, const TableItem *> &select_tables,
-                                      CtePrivileges &cte_privs,
-                                      bool include_unreferenced_ctes);
+                                      CtePrivileges &cte_privs);
   int get_sel_priv_tables_in_children(const ObSelectStmt &stmt,
                                       hash::ObHashMap<int64_t, const TableItem *> &select_tables,
-                                      CtePrivileges &cte_privs,
-                                      bool include_unreferenced_ctes);
+                                      CtePrivileges &cte_privs);
   int get_need_priv_tables(ObSelectStmt &select_stmt,
                            hash::ObHashMap<int64_t, const TableItem *> &select_tables,
                            hash::ObHashMap<int64_t, const TableItem *> &any_tables,
