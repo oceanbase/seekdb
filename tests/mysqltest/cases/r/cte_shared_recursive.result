@@ -1,5 +1,7 @@
 CREATE TABLE cte_sequence_start (n INT PRIMARY KEY);
 INSERT INTO cte_sequence_start VALUES (1);
+CREATE USER cte_sequence_reader IDENTIFIED BY 'Reader_cte_123';
+GRANT SELECT (n) ON test.cte_sequence_start TO cte_sequence_reader;
 WITH RECURSIVE seq(n) AS (
 SELECT n FROM cte_sequence_start
 UNION ALL
@@ -11,4 +13,5 @@ ORDER BY a.n;
 n	next_n
 1	2
 2	3
+DROP USER cte_sequence_reader;
 DROP TABLE cte_sequence_start;
