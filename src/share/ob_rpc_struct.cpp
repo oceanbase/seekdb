@@ -2304,8 +2304,6 @@ OB_SERIALIZE_MEMBER((ObUpdateIndexStatusArg, ObDDLArg),
                     status_,
                     convert_status_,
                     in_offline_ddl_white_list_,
-                    data_table_id_,
-                    database_name_,
                     task_id_,
                     error_code_);
 

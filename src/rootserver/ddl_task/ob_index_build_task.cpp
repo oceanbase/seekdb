@@ -1190,7 +1190,7 @@ int ObIndexBuildTask::enable_index()
         } else {
           ret = OB_ERR_UNEXPECTED;
         }
-      } else if (OB_FAIL(update_index_status_in_schema(*index_schema, INDEX_STATUS_AVAILABLE, schema_guard))) {
+      } else if (OB_FAIL(update_index_status_in_schema(*index_schema, INDEX_STATUS_AVAILABLE))) {
       } else {
         state_finished = true;
       }
@@ -1208,16 +1208,12 @@ int ObIndexBuildTask::enable_index()
   return ret;
 }
 
-int ObIndexBuildTask::update_index_status_in_schema(const ObTableSchema &index_schema, const ObIndexStatus new_status,
-                                                    ObSchemaGetterGuard &schema_guard)
+int ObIndexBuildTask::update_index_status_in_schema(const ObTableSchema &index_schema,
+                                                    const ObIndexStatus new_status)
 {
   int ret = OB_SUCCESS;
-  const ObDatabaseSchema *database_schema = nullptr;
   if (OB_UNLIKELY(!is_inited_)) {
     ret = OB_NOT_INIT;
-  } else if (OB_FAIL(schema_guard.get_database_schema( index_schema.get_database_id(), database_schema))) {
-  } else if (OB_ISNULL(database_schema)) {
-    ret = OB_ERR_UNEXPECTED;
   } else {
     obcall::ObUpdateIndexStatusArg arg;
     arg.index_table_id_ = index_schema.get_table_id();
@@ -1225,8 +1221,6 @@ int ObIndexBuildTask::update_index_status_in_schema(const ObTableSchema &index_s
 
     arg.in_offline_ddl_white_list_ = true;
     arg.task_id_ = task_id_;
-    arg.data_table_id_ = index_schema.get_data_table_id();
-    arg.database_name_ = database_schema->get_database_name();
     int64_t ddl_rpc_timeout = 0;
     int64_t tmp_timeout = 0;
     if (INDEX_STATUS_AVAILABLE == new_status) {
@@ -1287,7 +1281,7 @@ int ObIndexBuildTask::clean_on_failed()
     } else if (index_schema->is_in_recyclebin()) {
       // the index has been dropped, just finish this task
     } else if (ObIndexStatus::INDEX_STATUS_UNAVAILABLE == index_schema->get_index_status()
-               && OB_FAIL(update_index_status_in_schema(*index_schema, ObIndexStatus::INDEX_STATUS_INDEX_ERROR, schema_guard))) {
+               && OB_FAIL(update_index_status_in_schema(*index_schema, ObIndexStatus::INDEX_STATUS_INDEX_ERROR))) {
     } else if (drop_index_on_failed) {
       DEBUG_SYNC(CREATE_INDEX_FAILED);
       bool is_trans_end = false;
