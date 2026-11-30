@@ -1734,16 +1734,19 @@ int ObPrivilegeCheck::check_maintenance_priv(const ObSqlCtx &ctx,
 }
 
 int ObPrivilegeCheck::append_cte_stmts(const ObDMLStmt &stmt,
+                                      bool include_unreferenced_ctes,
                                       ObIArray<ObSelectStmt *> &visited_ctes,
                                       ObIArray<ObSelectStmt *> &child_stmts)
 {
   int ret = OB_SUCCESS;
-  // References to the same CTE share one definition.
-  for (int64_t i = 0; OB_SUCC(ret) && i < stmt.get_table_size(); ++i) {
-    const TableItem *table_item = stmt.get_table_item(i);
+  const ObIArray<TableItem *> &items = include_unreferenced_ctes
+      ? stmt.get_cte_definitions() : stmt.get_table_items();
+  for (int64_t i = 0; OB_SUCC(ret) && i < items.count(); ++i) {
+    const TableItem *table_item = items.at(i);
     if (OB_ISNULL(table_item)) {
       ret = OB_ERR_UNEXPECTED;
-    } else if (table_item->is_temp_table() && OB_NOT_NULL(table_item->ref_query_)
+    } else if ((include_unreferenced_ctes || table_item->is_temp_table())
+               && OB_NOT_NULL(table_item->ref_query_)
                && !has_exist_in_array(visited_ctes, table_item->ref_query_)) {
       if (OB_FAIL(visited_ctes.push_back(table_item->ref_query_))) {
       } else if (OB_FAIL(child_stmts.push_back(table_item->ref_query_))) {
@@ -1755,17 +1758,19 @@ int ObPrivilegeCheck::append_cte_stmts(const ObDMLStmt &stmt,
 
 int ObPrivilegeCheck::get_cte_need_privs(const ObSQLSessionInfo &session_info,
                                        const ObDMLStmt &stmt,
+                                        bool include_unreferenced_ctes,
                                        ObIArray<ObSelectStmt *> &visited_ctes,
                                        ObIArray<ObNeedPriv> &need_privs)
 {
   int ret = OB_SUCCESS;
   ObSEArray<ObSelectStmt *, 4> cte_stmts;
   ObSessionPrivInfo session_priv;
-  if (OB_FAIL(append_cte_stmts(stmt, visited_ctes, cte_stmts))) {
+  if (OB_FAIL(append_cte_stmts(stmt, include_unreferenced_ctes, visited_ctes, cte_stmts))) {
   } else if (!cte_stmts.empty() && OB_FAIL(session_info.get_session_priv_info(session_priv))) {
   }
   for (int64_t i = 0; OB_SUCC(ret) && i < cte_stmts.count(); ++i) {
-    if (OB_FAIL(SMART_CALL(get_stmt_need_privs(session_priv, cte_stmts.at(i), need_privs, visited_ctes)))) {
+    if (OB_FAIL(SMART_CALL(get_stmt_need_privs(session_priv, cte_stmts.at(i),
+                                               include_unreferenced_ctes, need_privs, visited_ctes)))) {
     }
   }
   return ret;
@@ -1776,11 +1781,13 @@ int ObPrivilegeCheck::get_stmt_need_privs(const ObSessionPrivInfo &session_priv,
                                           ObIArray<ObNeedPriv> &need_privs)
 {
   ObSEArray<ObSelectStmt *, 4> visited_ctes;
-  return get_stmt_need_privs(session_priv, basic_stmt, need_privs, visited_ctes);
+  return get_stmt_need_privs(session_priv, basic_stmt, false /* include_unreferenced_ctes */,
+                             need_privs, visited_ctes);
 }
 
 int ObPrivilegeCheck::get_stmt_need_privs(const ObSessionPrivInfo &session_priv,
                                           const ObStmt *basic_stmt,
+                                          bool include_unreferenced_ctes,
                                           ObIArray<ObNeedPriv> &need_privs,
                                           ObIArray<ObSelectStmt *> &visited_ctes)
 {
@@ -1796,7 +1803,7 @@ int ObPrivilegeCheck::get_stmt_need_privs(const ObSessionPrivInfo &session_priv,
   } else if ((dml_stmt = dynamic_cast<const ObDMLStmt*>(basic_stmt))) {
     ObArray<ObSelectStmt*> child_stmts;
     if (OB_FAIL(dml_stmt->get_child_stmts(child_stmts))) {
-    } else if (OB_FAIL(append_cte_stmts(*dml_stmt, visited_ctes, child_stmts))) {
+    } else if (OB_FAIL(append_cte_stmts(*dml_stmt, include_unreferenced_ctes, visited_ctes, child_stmts))) {
     }
     for (int64_t i = 0; OB_SUCC(ret) && i < child_stmts.count(); ++i) {
       const ObSelectStmt *sub_stmt = child_stmts.at(i);
@@ -1804,7 +1811,8 @@ int ObPrivilegeCheck::get_stmt_need_privs(const ObSessionPrivInfo &session_priv,
         ret = OB_ERR_UNEXPECTED;
       } else if (sub_stmt->is_view_stmt() && ObStmt::is_dml_stmt(basic_stmt->get_stmt_type())) {
         //do not check privilege of view stmt
-      } else if (OB_FAIL(SMART_CALL(get_stmt_need_privs(session_priv, sub_stmt, need_privs, visited_ctes)))) {
+      } else if (OB_FAIL(SMART_CALL(get_stmt_need_privs(session_priv, sub_stmt,
+                                                      include_unreferenced_ctes, need_privs, visited_ctes)))) {
       } else {
         //do nothing
       }

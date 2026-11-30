@@ -76,6 +76,7 @@ public:
                                  common::ObIArray<share::schema::ObNeedPriv> &stmt_need_priv);
   static int get_cte_need_privs(const ObSQLSessionInfo &session_info,
                                 const ObDMLStmt &stmt,
+                                bool include_unreferenced_ctes,
                                 common::ObIArray<ObSelectStmt *> &visited_ctes,
                                 common::ObIArray<share::schema::ObNeedPriv> &need_privs);
   // Public invoker-rights maintenance packages must authorize their effective
@@ -90,10 +91,12 @@ public:
                              const share::schema::ObStmtNeedPrivs &stmt_need_privs);
 private:
   static int append_cte_stmts(const ObDMLStmt &stmt,
+                              bool include_unreferenced_ctes,
                               common::ObIArray<ObSelectStmt *> &visited_ctes,
                               common::ObIArray<ObSelectStmt *> &child_stmts);
   static int get_stmt_need_privs(const share::schema::ObSessionPrivInfo &session_priv,
                                  const ObStmt *basic_stmt,
+                                 bool include_unreferenced_ctes,
                                  common::ObIArray<share::schema::ObNeedPriv> &need_privs,
                                  common::ObIArray<ObSelectStmt *> &visited_ctes);
 

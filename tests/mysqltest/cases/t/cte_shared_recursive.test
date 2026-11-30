@@ -16,7 +16,8 @@ FROM seq a JOIN seq b ON b.n = a.n + 1
 ORDER BY a.n;
 
 CREATE VIEW cte_sequence_view AS
-WITH seq AS (SELECT n FROM cte_sequence_start)
+WITH seq AS (SELECT n FROM cte_sequence_start),
+     unused_seq AS (SELECT n FROM cte_sequence_start)
 SELECT n FROM seq;
 
 connection default;
