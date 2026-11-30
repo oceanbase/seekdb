@@ -242,18 +242,7 @@ struct ObPartitionStatInfo
 
 struct StatTable
 {
-  StatTable() :
-    database_id_(OB_INVALID_ID),
-    table_id_(OB_INVALID_ID),
-    stale_percent_(0.0),
-    partition_stat_infos_(),
-    is_async_gather_(false),
-    async_partition_ids_(),
-    consecutive_failed_count_(0)
-  {
-    partition_stat_infos_.set_attr(lib::ObMemAttr("StatTable"));
-    async_partition_ids_.set_attr(lib::ObMemAttr("StatTable"));
-  }
+  StatTable() : StatTable(OB_INVALID_ID, OB_INVALID_ID) {}
   StatTable(uint64_t database_id, uint64_t table_id, bool is_async_gather = false) :
     database_id_(database_id),
     table_id_(table_id),

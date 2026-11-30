@@ -387,13 +387,18 @@ ObLSMeta::ObReentrantWLockGuard::ObReentrantWLockGuard(ObLatch &lock,
   time_guard_.click("after lock");
 }
 
-ObLSMeta::ObReentrantWLockGuard::~ObReentrantWLockGuard()
+static void unlock_reentrant_guard(ObLatch &lock, const bool first_locked, int &ret)
 {
-  if (OB_LIKELY(OB_SUCCESS == ret_) && first_locked_) {
-    if (OB_UNLIKELY(OB_SUCCESS != (ret_ = lock_.unlock()))) {
-      LOG_ERROR_RET(ret_, "Fail to unlock");
+  if (OB_LIKELY(OB_SUCCESS == ret) && first_locked) {
+    if (OB_UNLIKELY(OB_SUCCESS != (ret = lock.unlock()))) {
+      LOG_ERROR_RET(ret, "Fail to unlock");
     }
   }
+}
+
+ObLSMeta::ObReentrantWLockGuard::~ObReentrantWLockGuard()
+{
+  unlock_reentrant_guard(lock_, first_locked_, ret_);
 }
 
 ObLSMeta::ObReentrantRLockGuard::ObReentrantRLockGuard(ObLatch &lock,
@@ -426,11 +431,7 @@ ObLSMeta::ObReentrantRLockGuard::ObReentrantRLockGuard(ObLatch &lock,
 
 ObLSMeta::ObReentrantRLockGuard::~ObReentrantRLockGuard()
 {
-  if (OB_LIKELY(OB_SUCCESS == ret_) && first_locked_) {
-    if (OB_UNLIKELY(OB_SUCCESS != (ret_ = lock_.unlock()))) {
-      LOG_ERROR_RET(ret_, "Fail to unlock");
-    }
-  }
+  unlock_reentrant_guard(lock_, first_locked_, ret_);
 }
 
 OB_SERIALIZE_MEMBER(ObLSMeta,

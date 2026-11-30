@@ -16,6 +16,7 @@
 
 #define USING_LOG_PREFIX STORAGE
 #include "ob_compaction_progress.h"
+#include "storage/compaction/ob_compaction_util.h"
 #include "share/rc/ob_server_runtime.h"
 #include "storage/tablet/ob_tablet_iterator.h"
 #include "storage/tx_storage/ob_ls_service.h"
@@ -366,16 +367,7 @@ void ObCompactionProgressIterator::reset()
 
 int ObCompactionProgressIterator::get_next_info(ObCompactionProgress &info)
 {
-  int ret = OB_SUCCESS;
-  if (!is_opened_) {
-    ret = OB_NOT_INIT;
-  } else if (cur_idx_ >= progress_array_.count()) {
-    ret = OB_ITER_END;
-  } else {
-    info = progress_array_.at(cur_idx_);
-    ++cur_idx_;
-  }
-  return ret;
+  return read_compaction_snapshot_entry(is_opened_, progress_array_, cur_idx_, info);
 }
 
 /*

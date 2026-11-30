@@ -20,7 +20,6 @@
 #include "share/rc/ob_server_runtime.h"
 #include "share/ob_local_ddl_serial_call.h"
 #include "share/ob_ddl_error_message_table_operator.h"
-#include "rootserver/ddl_task/ob_sys_ddl_util.h" // for ObSysDDLSchedulerUtil
 #include "rootserver/ob_local_management_service.h"
 #include "share/ob_timezone_mgr.h"               // for OTTZ_MGR
 #include "query/vector/ob_vector_index_util.h"
@@ -439,17 +438,9 @@ int ObRebuildIndexTask::check_ddl_task_finish(int64_t &child_task_id, bool &is_f
     ret = OB_INVALID_ARGUMENT;
     LOG_INFO("invalid argument", K(ret), K(child_task_id));
   } else {
-    int64_t unused_user_msg_len = 0;
-    const int64_t target_object_id = -1;
-    const ObAddr unused_addr;
     ObDDLErrorMessageTableOperator::ObBuildDDLErrorMessage error_message;
-    if (OB_FAIL(ObDDLErrorMessageTableOperator::get_ddl_error_message(child_task_id,
-                                                                      target_object_id,
-                                                                      unused_addr,
-                                                                      false /* is_ddl_retry_task */,
-                                                                      *GCTX.sql_proxy_,
-                                                                      error_message,
-                                                                      unused_user_msg_len))) {
+    if (OB_FAIL(ObDDLErrorMessageTableOperator::get_ddl_error_message(
+        child_task_id, *GCTX.sql_proxy_, error_message))) {
       if (OB_ENTRY_NOT_EXIST == ret) {
         ret = OB_SUCCESS;
       } else {
@@ -534,13 +525,8 @@ int ObRebuildIndexTask::cleanup_impl()
   }
   if (OB_FAIL(ret)) {
   } else if (OB_FAIL(report_error_code(unused_str))) {
-  } else if (OB_FAIL(ObDDLTaskRecordOperator::delete_record(*GCTX.sql_proxy_, task_id_))) {
   } else {
-    need_retry_ = false;     // clean succ, stop the task
-  }
-  if (OB_SUCC(ret) && parent_task_id_ > 0) {
-    const ObDDLTaskID parent_task_id(parent_task_id_);
-    ObSysDDLSchedulerUtil::on_ddl_task_finish(parent_task_id, get_task_key(), ret_code_, trace_id_);
+    ret = finish_index_cleanup();
   }
   LOG_INFO("clean task finished", KR(ret), K(*this));
   return ret;

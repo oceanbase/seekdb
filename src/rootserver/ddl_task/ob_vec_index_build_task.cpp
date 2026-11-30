@@ -21,7 +21,6 @@
 #include "share/rc/ob_server_runtime.h"
 #include "share/ob_local_ddl_serial_call.h"
 #include "share/ob_ddl_error_message_table_operator.h"
-#include "rootserver/ddl_task/ob_sys_ddl_util.h" // for ObSysDDLSchedulerUtil
 #include "rootserver/ob_ddl_service_launcher.h" // for ObDDLServiceLauncher
 #include "rootserver/ob_local_management_service.h"
 #include "storage/ddl/ob_ddl_lock.h"
@@ -249,13 +248,7 @@ bool ObVecIndexBuildTask::is_valid() const
 int ObVecIndexBuildTask::check_health()
 {
   int ret = OB_SUCCESS;
-  if (OB_UNLIKELY(!is_inited_)) {
-    ret = OB_NOT_INIT;
-  } else if (!ObDDLServiceLauncher::is_ddl_service_started()) {
-    ret = OB_STATE_NOT_MATCH;
-    need_retry_ = false;
-  } else if (OB_FAIL(refresh_status())) {
-  } else if (OB_FAIL(refresh_schema_version())) {
+  if (OB_FAIL(refresh_task_status_and_schema())) {
   } else if (static_cast<ObDDLTaskStatus>(task_status_) == ObDDLTaskStatus::FAIL) {
     /*already failed, and have submitted drop index task, do nothing*/
   } else if (OB_ISNULL(GCTX.schema_service_)) {
@@ -661,54 +654,6 @@ int ObVecIndexBuildTask::construct_hybrid_vector_embedded_vec_arg(obcall::ObCrea
   return ret;
 }
 
-int ObVecIndexBuildTask::CheckTaskStatusFn::operator()(common::hash::HashMapPair<uint64_t, rootserver::ObDomainDependTaskStatus> &entry)
-{
-  int ret = OB_SUCCESS;
-  if (child_task_failed_ || state_finished_) {
-    // do nothing
-  } else {
-    const uint64_t task_key = entry.first;
-    const int64_t target_object_id = -1;
-    const int64_t child_task_id = entry.second.task_id_;
-    if (entry.second.ret_code_ == INT64_MAX) {
-      // maybe ddl already finish when switching rs
-      HEAP_VAR(ObDDLErrorMessageTableOperator::ObBuildDDLErrorMessage, error_message) {
-        int64_t unused_user_msg_len = 0;
-        ObAddr unused_addr;
-        if (OB_FAIL(ObDDLErrorMessageTableOperator::get_ddl_error_message(child_task_id,
-                                                    target_object_id,
-                                                    unused_addr,
-                                                    false, //is_ddl_retry_task
-                                                    *GCTX.sql_proxy_,
-                                                    error_message,
-                                                    unused_user_msg_len))) {
-          if (OB_ENTRY_NOT_EXIST == ret) {
-            ret = OB_SUCCESS;
-            LOG_INFO("ddl task not finish", K(task_key),
-                K(child_task_id), K(target_object_id));
-          } else {
-          }
-        } else {
-          finished_task_cnt_++;
-          if (error_message.ret_code_ != OB_SUCCESS) {
-            ret = error_message.ret_code_;
-            child_task_failed_ = true;
-            state_finished_ = true;
-          }
-        }
-      }
-    } else {
-      finished_task_cnt_++;
-      if (entry.second.ret_code_ != OB_SUCCESS) {
-        ret = entry.second.ret_code_;
-        child_task_failed_ = true;
-        state_finished_ = true;
-      }
-    }
-  }
-  return ret;
-}
-
 // wait data complement of aux index tables
 int ObVecIndexBuildTask::wait_aux_table_complement()
 {
@@ -727,41 +672,11 @@ int ObVecIndexBuildTask::wait_aux_table_complement()
   } else if (!use_vid_ && ObDDLTaskStatus::WAIT_ROWKEY_VID_TABLE_COMPLEMENT == task_status_) {
     state_finished = true;
   } else {
-    int64_t finished_task_cnt = 0;
-    CheckTaskStatusFn check_task_status_fn(dependent_task_result_map_, finished_task_cnt, child_task_failed, state_finished);
-    if (OB_FAIL(dependent_task_result_map_.foreach_refactored(check_task_status_fn))) {
-      if (OB_ITER_END != ret) {
-        if (!child_task_failed) {
-        }
-      } else {
-        ret = OB_SUCCESS; // reach max dump count
-      }
-    }
-    if (finished_task_cnt == dependent_task_result_map_.size() || OB_FAIL(ret)) {
-      // 1. all child tasks finish.
-      // 2. the parent task exits if any child task fails.
-      state_finished = true;
-    }
+    ret = ObDomainIndexBuilderUtil::poll_vector_child_tasks(
+        dependent_task_result_map_, false /* log_ret */, child_task_failed, state_finished);
   }
-  if (state_finished || OB_FAIL(ret)) {
-    ObDDLTaskStatus next_status;
-    if (child_task_failed || OB_FAIL(ret)) {
-      if (!ObIDDLTask::in_ddl_retry_white_list(ret)) {
-        const ObDDLTaskStatus old_status = static_cast<ObDDLTaskStatus>(task_status_);
-        const ObDDLTaskStatus new_status = ObDDLTaskStatus::FAIL;
-        (void)switch_status(new_status, false, ret);
-        ret = OB_SUCCESS; // allow clean up
-      }
-    } else if (OB_SUCC(ret)) {
-      if (OB_FAIL(get_next_status(next_status))) {
-      } else {
-        (void)switch_status(next_status, true, ret);
-        LOG_INFO("wait aux table complement finished", K(ret), K(parent_task_id_),
-            K(task_id_), K(*this));
-      }
-    }
-  }
-  return ret;
+  return finish_vec_index_complement_stage(state_finished, child_task_failed, ret, *this,
+      [this](ObDDLTaskStatus &next_status) { return get_next_status(next_status); });
 }
 
 int ObVecIndexBuildTask::on_child_task_finish(
@@ -1243,48 +1158,6 @@ int ObVecIndexBuildTask::collect_longops_stat(ObLongopsValue &value)
   return ret;
 }
 
-int ObVecIndexBuildTask::ChangeTaskStatusFn::operator()(common::hash::HashMapPair<uint64_t, rootserver::ObDomainDependTaskStatus> &entry)
-{
-  int ret = OB_SUCCESS;
-  const uint64_t task_key = entry.first;
-  const int64_t target_object_id = -1;
-  const int64_t child_task_id = entry.second.task_id_;
-  if (entry.second.ret_code_ == INT64_MAX) {
-    // maybe ddl already finish when switching rs
-    HEAP_VAR(ObDDLErrorMessageTableOperator::ObBuildDDLErrorMessage, error_message) {
-      int64_t unused_user_msg_len = 0;
-      ObAddr unused_addr;
-      if (OB_FAIL(ObDDLErrorMessageTableOperator::get_ddl_error_message(child_task_id,
-                                                  target_object_id,
-                                                  unused_addr,
-                                                  false /* is_ddl_retry_task */,
-                                                  *GCTX.sql_proxy_,
-                                                  error_message,
-                                                  unused_user_msg_len))) {
-        if (OB_ENTRY_NOT_EXIST == ret) {
-          // ongoing child task
-          ret = OB_SUCCESS;
-          not_finished_cnt_++;
-          ObMySQLTransaction trans;
-          if (OB_FAIL(trans.start(&local_management_service_->get_sql_proxy()))) {
-          } else if (OB_FAIL(ObDDLTaskRecordOperator::update_task_status(
-                              trans, child_task_id, ObDDLTaskStatus::FAIL))) {
-          } else {
-            int tmp_ret = trans.end(true/*commit*/);
-            if (OB_SUCCESS != tmp_ret) {
-              ret = (OB_SUCCESS == ret) ? tmp_ret : ret;
-            }
-            LOG_INFO("cancel not finished ddl task",
-                K(task_key), K(child_task_id), K(target_object_id));
-          }
-        } else {
-        }
-      }
-    }
-  }
-  return ret;
-}
-
 int ObVecIndexBuildTask::clean_on_failed()
 {
   int ret = OB_SUCCESS;
@@ -1296,13 +1169,8 @@ int ObVecIndexBuildTask::clean_on_failed()
   } else {
     // 1. cancel ongoing build index task
     int64_t not_finished_cnt = 0;
-    ChangeTaskStatusFn change_statu_fn(dependent_task_result_map_, local_management_service_, not_finished_cnt);
-    if (OB_FAIL(dependent_task_result_map_.foreach_refactored(change_statu_fn))) {
-      if (OB_ITER_END != ret) {
-      } else {
-        ret = OB_SUCCESS; // reach max dump count
-      }
-    }
+    ret = ObDomainIndexBuilderUtil::cancel_unfinished_vector_tasks(
+        dependent_task_result_map_, local_management_service_, not_finished_cnt);
     // 2. drop already built index
     if (OB_FAIL(ret)) {
     } else if (not_finished_cnt > 0) {
@@ -1456,17 +1324,8 @@ int ObVecIndexBuildTask::cleanup_impl()
   DEBUG_SYNC(CREATE_INDEX_SUCCESS);
 
   if (OB_FAIL(ret)) {
-  } else if (OB_FAIL(ObDDLTaskRecordOperator::delete_record(*GCTX.sql_proxy_,
-                                                            task_id_))) {
   } else {
-    need_retry_ = false;      // clean succ, stop the task
-  }
-
-  if (OB_SUCC(ret) && parent_task_id_ > 0) {
-    const ObDDLTaskID parent_task_id(parent_task_id_);
-    ObSysDDLSchedulerUtil::on_ddl_task_finish(parent_task_id,
-                                              get_task_key(),
-                                              ret_code_, trace_id_);
+    ret = finish_index_cleanup();
   }
   LOG_INFO("clean task finished", K(ret), K(*this));
   return ret;

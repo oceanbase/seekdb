@@ -26,6 +26,7 @@
 #include "lib/string/ob_string.h"
 #include "lib/utility/ob_print_utils.h"
 #include "common/object/ob_object.h"
+#include "data_plane/access/ob_tablet_scan.h"
 #include "sql/ob_sql_define.h"
 #include "sql/ob_sql_utils.h"
 #include "sql/syntax.h"
@@ -440,14 +441,7 @@ struct ObTableScanStat
   int64_t block_cache_miss_cnt_;
   void reset_cache_stat()
   {
-    bf_filter_cnt_ = 0;
-    bf_access_cnt_ = 0;
-    fuse_row_cache_hit_cnt_ = 0;
-    fuse_row_cache_miss_cnt_ = 0;
-    row_cache_hit_cnt_ = 0;
-    row_cache_miss_cnt_ = 0;
-    block_cache_hit_cnt_ = 0;
-    block_cache_miss_cnt_ = 0;
+    common::reset_table_scan_cache_stats(*this);
   }
   TO_STRING_KV(K_(query_range_row_count),
                K_(indexback_row_count),

@@ -553,6 +553,17 @@ public:
   int assign(const ObTransHint &other) { return ObHint::assign(other); }
   virtual ~ObTransHint() {}
   virtual bool is_explicit() const { return false; }
+
+protected:
+  template <typename Hint, typename TableList>
+  int assign_with_table_list(const Hint &other, TableList &table_list)
+  {
+    int ret = ObTransHint::assign(other);
+    if (OB_SUCC(ret)) {
+      ret = table_list.assign(other.get_tb_name_list());
+    }
+    return ret;
+  }
 };
 
 class ObOptHint : public ObHint

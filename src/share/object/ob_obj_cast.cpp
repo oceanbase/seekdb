@@ -8732,17 +8732,6 @@ static int geometry_geometry(const ObObjType expect_type, ObObjCastParams &param
   return ret;
 }
 
-////////////////////////////////////////////////////////////
-// XXX -> UDT
-static int cast_to_udt_not_support(const ObObjType expect_type, ObObjCastParams &params,
-                                   const ObObj &in, ObObj &out, const ObCastMode cast_mode)
-{
-  int ret = OB_SUCCESS;
-  ret = OB_ERR_UNEXPECTED;
-  LOG_WARN_RET(ret, "not expected obj type convert", K(expect_type), K(in), K(out), K(cast_mode));
-  return ret;
-}
-
 static int pl_extend_sql_udt(const ObObjType expect_type, ObObjCastParams &params,
                              const ObObj &in, ObObj &out, const ObCastMode cast_mode)
 {
@@ -8767,17 +8756,6 @@ int ob_objcast_string_collection(
   } else if (OB_FAIL(params.runtime_->cast_collection(
                  params, in, out, cast_mode))) {
   }
-  return ret;
-}
-
-////////////////////////////////////////////////////////////
-// UDT -> XXX
-static int cast_udt_to_other_not_support(const ObObjType expect_type, ObObjCastParams &params,
-                                         const ObObj &in, ObObj &out, const ObCastMode cast_mode)
-{
-  int ret = OB_SUCCESS;
-  ret = OB_ERR_UNEXPECTED;
-  LOG_WARN_RET(ret, "not expected obj type convert", K(expect_type), K(in), K(out), K(cast_mode));
   return ret;
 }
 

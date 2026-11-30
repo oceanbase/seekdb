@@ -23,7 +23,6 @@
 #include "share/ob_local_ddl_serial_call.h"
 #include "sql/resolver/ddl/ob_fts_index_builder_util.h"
 #include "share/ob_ddl_error_message_table_operator.h"
-#include "rootserver/ddl_task/ob_sys_ddl_util.h" // for ObSysDDLSchedulerUtil
 #include "rootserver/ob_ddl_service_launcher.h" // for ObDDLServiceLauncher
 #include "rootserver/ob_local_management_service.h"
 #include "storage/ddl/ob_ddl_lock.h"
@@ -286,13 +285,7 @@ int ObFtsIndexBuildTask::check_health()
 {
   int ret = OB_SUCCESS;
   const ObDDLTaskStatus status = static_cast<ObDDLTaskStatus>(task_status_);
-  if (OB_UNLIKELY(!is_inited_)) {
-    ret = OB_NOT_INIT;
-  } else if (!ObDDLServiceLauncher::is_ddl_service_started()) {
-    ret = OB_STATE_NOT_MATCH;
-    need_retry_ = false;
-  } else if (OB_FAIL(refresh_status())) {
-  } else if (OB_FAIL(refresh_schema_version())) {
+  if (OB_FAIL(refresh_task_status_and_schema())) {
   } else if (status == ObDDLTaskStatus::FAIL) {
     /*already failed, and have submitted drop index task, do nothing*/
   } else if (OB_ISNULL(GCTX.schema_service_)) {
@@ -784,15 +777,8 @@ int ObFtsIndexBuildTask::wait_aux_table_complement()
       if (iter->second.ret_code_ == INT64_MAX) {
         // maybe ddl already finish when switching rs
         HEAP_VAR(ObDDLErrorMessageTableOperator::ObBuildDDLErrorMessage, error_message) {
-          int64_t unused_user_msg_len = 0;
-          ObAddr unused_addr;
-          if (OB_FAIL(ObDDLErrorMessageTableOperator::get_ddl_error_message(child_task_id,
-                                                      target_object_id,
-                                                      unused_addr,
-                                                      false /* is_ddl_retry_task */,
-                                                      *GCTX.sql_proxy_,
-                                                      error_message,
-                                                      unused_user_msg_len))) {
+          if (OB_FAIL(ObDDLErrorMessageTableOperator::get_ddl_error_message(
+              child_task_id, *GCTX.sql_proxy_, error_message))) {
             if (OB_ENTRY_NOT_EXIST == ret) {
               ret = OB_SUCCESS;
               LOG_INFO("ddl task not finish", K(task_key),
@@ -1168,16 +1154,8 @@ int ObFtsIndexBuildTask::get_task_status(int64_t task_id, uint64_t aux_table_id,
 
   if (task_id != 0) {
     HEAP_VAR(ObDDLErrorMessageTableOperator::ObBuildDDLErrorMessage, error_message) {
-      int64_t unused_user_msg_len = 0;
-      ObAddr unused_addr;
-      const int64_t target_object_id = -1;
-      if (OB_FAIL(ObDDLErrorMessageTableOperator::get_ddl_error_message(task_id,
-                                                  target_object_id,
-                                                  unused_addr,
-                                                  false /* is_ddl_retry_task */,
-                                                  *GCTX.sql_proxy_,
-                                                  error_message,
-                                                  unused_user_msg_len))) {
+      if (OB_FAIL(ObDDLErrorMessageTableOperator::get_ddl_error_message(
+          task_id, *GCTX.sql_proxy_, error_message))) {
         if (OB_ENTRY_NOT_EXIST == ret) {
           ret = OB_SUCCESS;
           LOG_INFO("ddl task not finish", K(ret), K(aux_table_id), K(task_id), K(task_id_));
@@ -1320,15 +1298,8 @@ int ObFtsIndexBuildTask::clean_on_failed()
       if (iter->second.ret_code_ == INT64_MAX) {
         // maybe ddl already finish when switching rs
         HEAP_VAR(ObDDLErrorMessageTableOperator::ObBuildDDLErrorMessage, error_message) {
-          int64_t unused_user_msg_len = 0;
-          ObAddr unused_addr;
-          if (OB_FAIL(ObDDLErrorMessageTableOperator::get_ddl_error_message(child_task_id,
-                                                      target_object_id,
-                                                      unused_addr,
-                                                      false /* is_ddl_retry_task */,
-                                                      *GCTX.sql_proxy_,
-                                                      error_message,
-                                                      unused_user_msg_len))) {
+          if (OB_FAIL(ObDDLErrorMessageTableOperator::get_ddl_error_message(
+              child_task_id, *GCTX.sql_proxy_, error_message))) {
             if (OB_ENTRY_NOT_EXIST == ret) {
               // ongoing child task
               ret = OB_SUCCESS;
@@ -1454,16 +1425,8 @@ int ObFtsIndexBuildTask::wait_drop_index_finish(bool &is_finish)
      is_finish = true;
   } else {
     HEAP_VAR(ObDDLErrorMessageTableOperator::ObBuildDDLErrorMessage, error_message) {
-      const int64_t target_object_id = -1;
-      int64_t unused_user_msg_len = 0;
-      ObAddr unused_addr;
-      if (OB_FAIL(ObDDLErrorMessageTableOperator::get_ddl_error_message(drop_index_task_id_,
-                                                  target_object_id,
-                                                  unused_addr,
-                                                  false /* is_ddl_retry_task */,
-                                                  *GCTX.sql_proxy_,
-                                                  error_message,
-                                                  unused_user_msg_len))) {
+      if (OB_FAIL(ObDDLErrorMessageTableOperator::get_ddl_error_message(
+          drop_index_task_id_, *GCTX.sql_proxy_, error_message))) {
         if (OB_ENTRY_NOT_EXIST == ret) {
           ret = OB_SUCCESS;
           LOG_INFO("ddl task not finish", K(drop_index_task_id_));
@@ -1652,17 +1615,8 @@ int ObFtsIndexBuildTask::cleanup_impl()
   DEBUG_SYNC(CREATE_INDEX_SUCCESS);
 
   if(OB_FAIL(ret)) {
-  } else if (OB_FAIL(ObDDLTaskRecordOperator::delete_record(*GCTX.sql_proxy_,
-                                                            task_id_))) {
   } else {
-    need_retry_ = false;      // clean succ, stop the task
-  }
-
-  if (OB_SUCC(ret) && parent_task_id_ > 0) {
-    const ObDDLTaskID parent_task_id(parent_task_id_);
-    ObSysDDLSchedulerUtil::on_ddl_task_finish(parent_task_id,
-                                              get_task_key(),
-                                              ret_code_, trace_id_);
+    ret = finish_index_cleanup();
   }
   LOG_INFO("clean task finished", K(ret), K(*this));
   return ret;

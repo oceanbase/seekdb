@@ -353,6 +353,17 @@ struct DefHashMethod
   typedef T HashMethod;
 };
 
+template <typename Calculator>
+OB_INLINE int hash_datum_or_seed(const ObDatum &datum, const uint64_t seed, uint64_t &res,
+                                const ObDatumAccessContext *access_ctx)
+{
+  if (datum.is_null()) {
+    res = seed;
+    return OB_SUCCESS;
+  }
+  return Calculator::calc_datum_hash(datum, seed, res, access_ctx);
+}
+
 template <typename DatumHashFunc>
 struct DefHashFunc
 {
@@ -769,13 +780,7 @@ struct DatumHashCalculator : public DefHashMethod<T>
                                   uint64_t &res,                                         \
                                   const ObDatumAccessContext *access_ctx)                \
     {                                                                                   \
-      int ret = OB_SUCCESS;                                                             \
-      if (datum.is_null()) {                                                            \
-        res = seed;                                                                     \
-      } else {                                                                          \
-        ret = calc_datum_hash(datum, seed, res, access_ctx);                            \
-      }                                                                                 \
-      return ret;                                                                       \
+      return hash_datum_or_seed<DatumHashCalculator>(datum, seed, res, access_ctx);     \
     }                                                                                   \
   };
 
@@ -1069,13 +1074,7 @@ struct DatumJsonHashCalculator : public DefHashMethod<T>
 
   static int calc_datum_hash_v2(const ObDatum &datum, const uint64_t seed, uint64_t &res,
                                 const ObDatumAccessContext *access_ctx) {
-    int ret = OB_SUCCESS;
-    if (datum.is_null()) {
-      res = seed;
-    } else {
-      ret = calc_datum_hash(datum, seed, res, access_ctx);
-    }
-    return ret;
+    return hash_datum_or_seed<DatumJsonHashCalculator>(datum, seed, res, access_ctx);
   }
 };
 
@@ -1253,13 +1252,7 @@ struct DatumFixedDoubleHashCalculator : public DefHashMethod<T>
   static int calc_datum_hash_v2(const ObDatum &datum, const uint64_t seed, uint64_t &res,
                                 const ObDatumAccessContext *access_ctx)
   {
-    int ret = OB_SUCCESS;
-    if (datum.is_null()) {
-      res = seed;
-    } else {
-      ret = calc_datum_hash(datum, seed, res, access_ctx);
-    }
-    return ret;
+    return hash_datum_or_seed<DatumFixedDoubleHashCalculator>(datum, seed, res, access_ctx);
   }
 };
 

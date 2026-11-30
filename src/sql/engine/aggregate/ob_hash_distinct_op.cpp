@@ -81,13 +81,8 @@ int ObHashDistinctOp::inner_open()
 
 int ObHashDistinctOp::inner_close()
 {
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(ObOperator::inner_close())) {
-  } else {
-    reset();
-  }
-  sql_mem_processor_.unregister_profile();
-  return ret;
+  return finish_hash_partition_close(
+      ObOperator::inner_close(), sql_mem_processor_, [this]() { reset(); });
 }
 
 void ObHashDistinctOp::reset()

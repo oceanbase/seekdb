@@ -18,8 +18,7 @@
 #include "storage/ddl/ob_ddl_vector_utils.h"
 #include "share/ob_tablet_autoincrement_param.h"
 #include "storage/access/ob_table_param.h"
-#include "query/engine/vector/ob_uniform_format.h"
-#include "query/engine/vector/type_traits.h"
+#include "storage/ddl/uniform_ddl_vector.ipp"
 #include "storage/blocksstable/ob_storage_datum.h"
 #include "storage/ddl/ob_ddl_batch_rows.h"
 
@@ -33,65 +32,10 @@ using namespace share;
 using namespace share::schema;
 using namespace sql;
 
-int ObDDLVectorUtils::new_vector_uniform_const(VecValueTypeClass value_tc,
-                                        ObIAllocator &allocator, ObIVector *&vector)
+int ObDDLVectorUtils::new_vector_uniform_const(
+    VecValueTypeClass value_tc, ObIAllocator &allocator, ObIVector *&vector)
 {
-  int ret = OB_SUCCESS;
-  vector = nullptr;
-  ObEvalInfo *eval_info = nullptr;
-  if (OB_ISNULL(eval_info = OB_NEWx(ObEvalInfo, &allocator))) {
-    ret = OB_ALLOCATE_MEMORY_FAILED;
-  } else {
-    MEMSET(eval_info, 0, sizeof(ObEvalInfo));
-    switch (value_tc) {
-#define UNIFORM_CONST_VECTOR_INIT_SWITCH(value_tc)                      \
-  case value_tc: {                                                      \
-    using VecType = typename common::RTVectorTraits<VEC_UNIFORM_CONST, value_tc>::VectorType;       \
-    vector = OB_NEWx(VecType, &allocator, nullptr, eval_info);          \
-    break;                                                              \
-  }
-    UNIFORM_CONST_VECTOR_INIT_SWITCH(VEC_TC_NULL);
-    UNIFORM_CONST_VECTOR_INIT_SWITCH(VEC_TC_INTEGER);
-    UNIFORM_CONST_VECTOR_INIT_SWITCH(VEC_TC_UINTEGER);
-    UNIFORM_CONST_VECTOR_INIT_SWITCH(VEC_TC_FLOAT);
-    UNIFORM_CONST_VECTOR_INIT_SWITCH(VEC_TC_DOUBLE);
-    UNIFORM_CONST_VECTOR_INIT_SWITCH(VEC_TC_FIXED_DOUBLE);
-    UNIFORM_CONST_VECTOR_INIT_SWITCH(VEC_TC_DATETIME);
-    UNIFORM_CONST_VECTOR_INIT_SWITCH(VEC_TC_DATE);
-    UNIFORM_CONST_VECTOR_INIT_SWITCH(VEC_TC_TIME);
-    UNIFORM_CONST_VECTOR_INIT_SWITCH(VEC_TC_YEAR);
-    UNIFORM_CONST_VECTOR_INIT_SWITCH(VEC_TC_UNKNOWN);
-    UNIFORM_CONST_VECTOR_INIT_SWITCH(VEC_TC_BIT);
-    UNIFORM_CONST_VECTOR_INIT_SWITCH(VEC_TC_ENUM_SET);
-    UNIFORM_CONST_VECTOR_INIT_SWITCH(VEC_TC_TIMESTAMP_TZ);
-    UNIFORM_CONST_VECTOR_INIT_SWITCH(VEC_TC_TIMESTAMP_TINY);
-    UNIFORM_CONST_VECTOR_INIT_SWITCH(VEC_TC_INTERVAL_YM);
-    UNIFORM_CONST_VECTOR_INIT_SWITCH(VEC_TC_INTERVAL_DS);
-    UNIFORM_CONST_VECTOR_INIT_SWITCH(VEC_TC_DEC_INT32);
-    UNIFORM_CONST_VECTOR_INIT_SWITCH(VEC_TC_DEC_INT64);
-    UNIFORM_CONST_VECTOR_INIT_SWITCH(VEC_TC_DEC_INT128);
-    UNIFORM_CONST_VECTOR_INIT_SWITCH(VEC_TC_DEC_INT256);
-    UNIFORM_CONST_VECTOR_INIT_SWITCH(VEC_TC_DEC_INT512);
-    UNIFORM_CONST_VECTOR_INIT_SWITCH(VEC_TC_NUMBER);
-    UNIFORM_CONST_VECTOR_INIT_SWITCH(VEC_TC_EXTEND);
-    UNIFORM_CONST_VECTOR_INIT_SWITCH(VEC_TC_STRING);
-    UNIFORM_CONST_VECTOR_INIT_SWITCH(VEC_TC_ENUM_SET_INNER);
-    UNIFORM_CONST_VECTOR_INIT_SWITCH(VEC_TC_RAW);
-    UNIFORM_CONST_VECTOR_INIT_SWITCH(VEC_TC_ROWID);
-    UNIFORM_CONST_VECTOR_INIT_SWITCH(VEC_TC_LOB);
-    UNIFORM_CONST_VECTOR_INIT_SWITCH(VEC_TC_JSON);
-    UNIFORM_CONST_VECTOR_INIT_SWITCH(VEC_TC_GEO);
-    UNIFORM_CONST_VECTOR_INIT_SWITCH(VEC_TC_UDT);
-    UNIFORM_CONST_VECTOR_INIT_SWITCH(VEC_TC_COLLECTION);
-    UNIFORM_CONST_VECTOR_INIT_SWITCH(VEC_TC_MYSQL_DATETIME);
-    UNIFORM_CONST_VECTOR_INIT_SWITCH(VEC_TC_MYSQL_DATE);
-#undef UNIFORM_CONST_VECTOR_INIT_SWITCH
-      default:
-        ret = OB_ERR_UNEXPECTED;
-        break;
-    }
-  }
-  return ret;
+  return allocate_uniform_vector<VEC_UNIFORM_CONST>(value_tc, allocator, vector);
 }
 
 } // namespace storage

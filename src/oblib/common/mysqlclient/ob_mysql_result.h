@@ -95,61 +95,51 @@
     }\
   }
 
+#define EXTRACT_FIELD_TO_CLASS_MYSQL_WITH_DEFAULT_VALUE(result, column_name, obj, setter, value_type, getter, value_name, value, skip_null_error, skip_column_error, default_value) \
+  if (OB_SUCC(ret)) { \
+    value_type value_name = 0; \
+    if (OB_SUCCESS == (ret = (result).getter(column_name, value_name))) { \
+      (obj).setter(value); \
+    } else if (OB_ERR_NULL_VALUE == ret) { \
+      if (skip_null_error) { \
+        SQL_LOG(TRACE, "null value, ignore", "column_name", column_name); \
+        (obj).setter(default_value); \
+        ret = OB_SUCCESS; \
+      } else { \
+        SQL_LOG(WARN, "null value", "column_name", column_name, K(ret)); \
+      } \
+    } else if (OB_ERR_COLUMN_NOT_FOUND == ret) { \
+      if (skip_column_error) { \
+        SQL_LOG(INFO, "column not found, ignore", "column_name", column_name); \
+        (obj).setter(default_value); \
+        ret = OB_SUCCESS; \
+      } else { \
+        SQL_LOG(WARN, "column not found", "column_name", column_name, K(ret)); \
+      } \
+    } else { \
+      SQL_LOG(WARN, "fail to get column in row. ", "column_name", column_name, K(ret)); \
+    } \
+  }
+
 // Macro with default value
 // 1. skip_null_error: indicates whether to ignore NULL values
 // 2. skip_column_error: indicates whether to ignore missing-column errors
 // 3. default_value: indicates the default value passed in
 #define EXTRACT_BOOL_FIELD_TO_CLASS_MYSQL_WITH_DEFAULT_VALUE(result, column_name, obj, skip_null_error, skip_column_error, default_value) \
-  if (OB_SUCC(ret)) \
-  { \
-    bool bool_value = 0; \
-    if (OB_SUCCESS == (ret = (result).get_bool(#column_name, bool_value)))  \
-    { \
-      (obj).set_##column_name(bool_value); \
-    } \
-    else if (OB_ERR_NULL_VALUE == ret) \
-		{ \
-			if (skip_null_error) \
-			{ \
-				SQL_LOG(TRACE, "null value, ignore", "column_name", #column_name); \
-        (obj).set_##column_name(default_value); \
-				ret = OB_SUCCESS; \
-			} \
-			else \
-			{ \
-				SQL_LOG(WARN, "null value", "column_name", #column_name, K(ret)); \
-			} \
-		} \
-    else if (OB_ERR_COLUMN_NOT_FOUND == ret) \
-    { \
-			if (skip_column_error) \
-			{ \
-				SQL_LOG(INFO, "column not found, ignore", "column_name", #column_name); \
-        (obj).set_##column_name(default_value); \
-				ret = OB_SUCCESS; \
-			} \
-			else \
-			{ \
-				SQL_LOG(WARN, "column not found", "column_name", #column_name, K(ret)); \
-			} \
-    } \
-    else \
-    { \
-      SQL_LOG(WARN, "fail to get column in row. ", "column_name", #column_name, K(ret)); \
-    }\
-  }
+  EXTRACT_FIELD_TO_CLASS_MYSQL_WITH_DEFAULT_VALUE(result, #column_name, obj, set_##column_name, bool, get_bool, bool_value, \
+      bool_value, skip_null_error, skip_column_error, default_value)
 
 // Macro with default value
 // 1. skip_null_error: indicates whether to ignore NULL values
 // 2. skip_column_error: indicates whether to ignore missing-column errors
 // 3. default_value: indicates the default value passed in
-#define EXTRACT_INT_FIELD_MYSQL_WITH_DEFAULT_VALUE(result, column_name, field, type, skip_null_error, skip_column_error, default_value) \
+#define EXTRACT_NUMERIC_FIELD_MYSQL_WITH_DEFAULT_VALUE(result, column_name, field, type, value_type, getter, value_name, skip_null_error, skip_column_error, default_value) \
   if (OB_SUCC(ret)) \
   { \
-    int64_t int_value = 0; \
-    if (OB_SUCCESS == (ret = (result).get_int(column_name, int_value)))  \
+    value_type value_name = 0; \
+    if (OB_SUCCESS == (ret = (result).getter(column_name, value_name)))  \
     { \
-      field = static_cast<type>(int_value); \
+      field = static_cast<type>(value_name); \
     } \
     else if (OB_ERR_NULL_VALUE == ret) \
     { \
@@ -183,229 +173,94 @@
     }\
   }
 
+#define EXTRACT_INT_FIELD_MYSQL_WITH_DEFAULT_VALUE(result, column_name, field, type, skip_null_error, skip_column_error, default_value) \
+  EXTRACT_NUMERIC_FIELD_MYSQL_WITH_DEFAULT_VALUE(result, column_name, field, type, int64_t, get_int, int_value, \
+      skip_null_error, skip_column_error, default_value)
+
 #define EXTRACT_UINT_FIELD_MYSQL_WITH_DEFAULT_VALUE(result, column_name, field, type, skip_null_error, skip_column_error, default_value) \
+  EXTRACT_NUMERIC_FIELD_MYSQL_WITH_DEFAULT_VALUE(result, column_name, field, type, uint64_t, get_uint, int_value, \
+      skip_null_error, skip_column_error, default_value)
+
+#define EXTRACT_NUMERIC_FIELD_MYSQL_SKIP_RET(result, column_name, field, type, value_type, getter, value_name) \
   if (OB_SUCC(ret)) \
   { \
-    uint64_t int_value = 0; \
-    if (OB_SUCCESS == (ret = (result).get_uint(column_name, int_value)))  \
+    value_type value_name = 0; \
+    if (OB_SUCCESS == (ret = (result).getter(column_name, value_name))) \
     { \
-      field = static_cast<type>(int_value); \
+      field = static_cast<type>(value_name); \
     } \
-    else if (OB_ERR_NULL_VALUE == ret) \
+    else if (OB_ERR_NULL_VALUE == ret || OB_ERR_COLUMN_NOT_FOUND == ret) \
     { \
-      if (skip_null_error) \
-      { \
-        SQL_LOG(TRACE, "null value, ignore", K(column_name)); \
-        field = static_cast<type>(default_value); \
-        ret = OB_SUCCESS; \
-      } \
-      else \
-      { \
-        SQL_LOG(WARN, "null value", K(column_name), K(ret)); \
-      } \
-    } \
-    else if (OB_ERR_COLUMN_NOT_FOUND == ret) \
-    { \
-      if (skip_column_error) \
-      { \
-        SQL_LOG(INFO, "column not found, ignore", K(column_name)); \
-        field = static_cast<type>(default_value); \
-        ret = OB_SUCCESS; \
-      } \
-      else \
-      { \
-        SQL_LOG(WARN, "column not found", K(column_name), K(ret)); \
-      } \
+      ret = OB_SUCCESS; \
+      field = static_cast<type>(0); \
     } \
     else \
     { \
       SQL_LOG(WARN, "fail to get column in row. ", K(column_name), K(ret)); \
-    }\
+    } \
   }
 
 #define EXTRACT_INT_FIELD_MYSQL_SKIP_RET(result, column_name, field, type) \
-  if (OB_SUCC(ret)) \
-  { \
-    int64_t int_value = 0; \
-    if (OB_SUCCESS == (ret = (result).get_int(column_name, int_value))) \
-    { \
-      field = static_cast<type>(int_value); \
-    } \
-    else if (OB_ERR_NULL_VALUE == ret || OB_ERR_COLUMN_NOT_FOUND == ret) \
-    { \
-      ret = OB_SUCCESS; \
-      field = static_cast<type>(0); \
-    } \
-    else \
-    { \
-      SQL_LOG(WARN, "fail to get column in row. ", K(column_name), K(ret)); \
-    } \
-  }
+  EXTRACT_NUMERIC_FIELD_MYSQL_SKIP_RET(result, column_name, field, type, int64_t, get_int, int_value)
 
 #define EXTRACT_UINT_FIELD_MYSQL_SKIP_RET(result, column_name, field, type) \
-  if (OB_SUCC(ret)) \
-  { \
-    uint64_t uint_value = 0; \
-    if (OB_SUCCESS == (ret = (result).get_uint(column_name, uint_value))) \
-    { \
-      field = static_cast<type>(uint_value); \
-    } \
-    else if (OB_ERR_NULL_VALUE == ret || OB_ERR_COLUMN_NOT_FOUND == ret) \
-    { \
-      ret = OB_SUCCESS; \
-      field = static_cast<type>(0); \
-    } \
-    else \
-    { \
-      SQL_LOG(WARN, "fail to get column in row. ", K(column_name), K(ret)); \
-    } \
-  }
+  EXTRACT_NUMERIC_FIELD_MYSQL_SKIP_RET(result, column_name, field, type, uint64_t, get_uint, uint_value)
 
 #define EXTRACT_DATETIME_FIELD_MYSQL_SKIP_RET(result, column_name, field, type) \
-  if (OB_SUCC(ret)) \
-  { \
-    int64_t int_value = 0; \
-    if (OB_SUCCESS == (ret = (result).get_datetime(column_name, int_value))) \
-    { \
-      field = static_cast<type>(int_value); \
-    } \
-    else if (OB_ERR_NULL_VALUE == ret || OB_ERR_COLUMN_NOT_FOUND == ret) \
-    { \
-      ret = OB_SUCCESS; \
-      field = static_cast<type>(0); \
-    } \
-    else \
-    { \
-      SQL_LOG(WARN, "fail to get column in row. ", K(column_name), K(ret)); \
-    } \
-  }
+  EXTRACT_NUMERIC_FIELD_MYSQL_SKIP_RET(result, column_name, field, type, int64_t, get_datetime, int_value)
 
-#define EXTRACT_INT_FIELD_MYSQL(result, column_name, field, type) \
+#define EXTRACT_NUMERIC_FIELD_MYSQL(result, column_name, field, type, value_type, getter, value_name) \
   if (OB_SUCC(ret)) \
   { \
-    int64_t int_value = 0; \
-    if (OB_SUCCESS != (ret = (result).get_int(column_name, int_value)))  \
+    value_type value_name = 0; \
+    if (OB_SUCCESS != (ret = (result).getter(column_name, value_name)))  \
     { \
       SQL_LOG(WARN, "fail to get column in row. ", "column_name", column_name, K(ret)); \
     } \
     else \
     { \
-      field = static_cast<type>(int_value); \
+      field = static_cast<type>(value_name); \
     }\
   }
 
+#define EXTRACT_INT_FIELD_MYSQL(result, column_name, field, type) \
+  EXTRACT_NUMERIC_FIELD_MYSQL(result, column_name, field, type, int64_t, get_int, int_value)
+
 #define EXTRACT_UINT_FIELD_MYSQL(result, column_name, field, type) \
+  EXTRACT_NUMERIC_FIELD_MYSQL(result, column_name, field, type, uint64_t, get_uint, int_value)
+
+#define EXTRACT_NUMERIC_FIELD_TO_CLASS_MYSQL(result, column_name, obj, setter, type, value_type, getter, value_name) \
   if (OB_SUCC(ret)) \
   { \
-    uint64_t int_value = 0; \
-    if (OB_SUCCESS != (ret = (result).get_uint(column_name, int_value)))  \
+    value_type value_name = 0; \
+    if (OB_SUCCESS != (ret = (result).getter(column_name, value_name)))  \
     { \
       SQL_LOG(WARN, "fail to get column in row. ", "column_name", column_name, K(ret)); \
     } \
     else \
     { \
-      field = static_cast<type>(int_value); \
+      (obj).setter(static_cast<type>(value_name)); \
     }\
   }
 
 #define EXTRACT_INT_FIELD_TO_CLASS_MYSQL(result, column_name, obj, type) \
-  if (OB_SUCC(ret)) \
-  { \
-    int64_t int_value = 0; \
-    if (OB_SUCCESS != (ret = (result).get_int(#column_name, int_value)))  \
-    { \
-      SQL_LOG(WARN, "fail to get column in row. ", "column_name", #column_name, K(ret)); \
-    } \
-    else \
-    { \
-      (obj).set_##column_name(static_cast<type>(int_value)); \
-    }\
-  }
+  EXTRACT_NUMERIC_FIELD_TO_CLASS_MYSQL(result, #column_name, obj, set_##column_name, type, int64_t, get_int, int_value)
 #define EXTRACT_INT_FIELD_TO_CLASS_VALUE_MYSQL(result, column_name, value_name, obj, type) \
-  if (OB_SUCC(ret)) \
-  { \
-    int64_t int_value = 0; \
-    if (OB_SUCCESS != (ret = (result).get_int(#column_name, int_value)))  \
-    { \
-      SQL_LOG(WARN, "fail to get column in row. ", "column_name", #column_name, K(ret)); \
-    } \
-    else \
-    { \
-      (obj).set_##value_name(static_cast<type>(int_value)); \
-    }\
-  }
+  EXTRACT_NUMERIC_FIELD_TO_CLASS_MYSQL(result, #column_name, obj, set_##value_name, type, int64_t, get_int, int_value)
 
 #define EXTRACT_UINT_FIELD_TO_CLASS_MYSQL(result, column_name, obj, type) \
-  if (OB_SUCC(ret)) \
-  { \
-    uint64_t int_value = 0; \
-    if (OB_SUCCESS != (ret = (result).get_uint(#column_name, int_value)))  \
-    { \
-      SQL_LOG(WARN, "fail to get column in row. ", "column_name", #column_name, K(ret)); \
-    } \
-    else \
-    { \
-      (obj).set_##column_name(static_cast<type>(int_value)); \
-    }\
-  }
+  EXTRACT_NUMERIC_FIELD_TO_CLASS_MYSQL(result, #column_name, obj, set_##column_name, type, uint64_t, get_uint, int_value)
 
 #define EXTRACT_LAST_DDL_TIME_FIELD_TO_INT_MYSQL(result, column_name, obj, type) \
-  if (OB_SUCC(ret)) \
-  { \
-    int64_t int_value = 0; \
-    if (OB_SUCCESS != (ret = (result).get_datetime(#column_name, int_value)))  \
-    { \
-      SQL_LOG(WARN, "fail to get column in row. ", "column_name", #column_name, K(ret)); \
-    } \
-    else \
-    { \
-      (obj).set_##column_name(static_cast<type>(int_value)); \
-    }\
-  }
+  EXTRACT_NUMERIC_FIELD_TO_CLASS_MYSQL(result, #column_name, obj, set_##column_name, type, int64_t, get_datetime, int_value)
 
 // Macro with default value
 // 1. skip_null_error: indicates whether to ignore NULL values
 // 2. skip_column_error: indicates whether to ignore missing-column errors
 // 3. default_value: indicates the default value passed in
 #define EXTRACT_UINT_FIELD_TO_CLASS_MYSQL_WITH_DEFAULT_VALUE(result, column_name, obj, type, skip_null_error, skip_column_error, default_value) \
-  if (OB_SUCC(ret)) \
-  { \
-    uint64_t int_value = 0; \
-    if (OB_SUCCESS == (ret = (result).get_uint(#column_name, int_value)))  \
-    { \
-      (obj).set_##column_name(static_cast<type>(int_value)); \
-    } \
-    else if (OB_ERR_NULL_VALUE == ret) \
-		{ \
-			if (skip_null_error) \
-			{ \
-				SQL_LOG(TRACE, "null value, ignore", "column_name", #column_name); \
-        (obj).set_##column_name(static_cast<type>(default_value)); \
-				ret = OB_SUCCESS; \
-			} \
-			else \
-			{ \
-				SQL_LOG(WARN, "null value", "column_name", #column_name, K(ret)); \
-			} \
-		} \
-    else if (OB_ERR_COLUMN_NOT_FOUND == ret) \
-    { \
-			if (skip_column_error) \
-			{ \
-				SQL_LOG(INFO, "column not found, ignore", "column_name", #column_name); \
-        (obj).set_##column_name(static_cast<type>(default_value)); \
-				ret = OB_SUCCESS; \
-			} \
-			else \
-			{ \
-				SQL_LOG(WARN, "column not found", "column_name", #column_name, K(ret)); \
-			} \
-    } \
-    else \
-    { \
-      SQL_LOG(WARN, "fail to get column in row. ", "column_name", #column_name, K(ret)); \
-    }\
-  }
+  EXTRACT_FIELD_TO_CLASS_MYSQL_WITH_DEFAULT_VALUE(result, #column_name, obj, set_##column_name, uint64_t, get_uint, int_value, \
+      static_cast<type>(int_value), skip_null_error, skip_column_error, static_cast<type>(default_value))
 
 #define EXTRACT_INT_FIELD_TO_CLASS_MYSQL_SKIP_RET(result, column_name, obj, type) \
   if (OB_SUCC(ret)) \
@@ -431,135 +286,25 @@
 // 2. skip_column_error: indicates whether to ignore missing-column errors
 // 3. default_value: indicates the default value passed in
 #define EXTRACT_INT_FIELD_TO_CLASS_MYSQL_WITH_DEFAULT_VALUE(result, column_name, obj, type, skip_null_error, skip_column_error, default_value) \
-  if (OB_SUCC(ret)) \
-  { \
-    int64_t int_value = 0; \
-    if (OB_SUCCESS == (ret = (result).get_int(#column_name, int_value)))  \
-    { \
-      (obj).set_##column_name(static_cast<type>(int_value)); \
-    } \
-    else if (OB_ERR_NULL_VALUE == ret) \
-		{ \
-			if (skip_null_error) \
-			{ \
-				SQL_LOG(TRACE, "null value, ignore", "column_name", #column_name); \
-        (obj).set_##column_name(static_cast<type>(default_value)); \
-				ret = OB_SUCCESS; \
-			} \
-			else \
-			{ \
-				SQL_LOG(WARN, "null value", "column_name", #column_name, K(ret)); \
-			} \
-		} \
-    else if (OB_ERR_COLUMN_NOT_FOUND == ret) \
-    { \
-			if (skip_column_error) \
-			{ \
-				SQL_LOG(INFO, "column not found, ignore", "column_name", #column_name); \
-        (obj).set_##column_name(static_cast<type>(default_value)); \
-				ret = OB_SUCCESS; \
-			} \
-			else \
-			{ \
-				SQL_LOG(WARN, "column not found", "column_name", #column_name, K(ret)); \
-			} \
-    } \
-    else \
-    { \
-      SQL_LOG(WARN, "fail to get column in row. ", "column_name", #column_name, K(ret)); \
-    }\
-  }
+  EXTRACT_FIELD_TO_CLASS_MYSQL_WITH_DEFAULT_VALUE(result, #column_name, obj, set_##column_name, int64_t, get_int, int_value, \
+      static_cast<type>(int_value), skip_null_error, skip_column_error, static_cast<type>(default_value))
 
 #define EXTRACT_DOUBLE_FIELD_MYSQL_SKIP_RET(result, column_name, field, type) \
-  if (OB_SUCC(ret)) \
-  { \
-    double double_value = 0; \
-    if (OB_SUCCESS == (ret = (result).get_double(column_name, double_value))) \
-    { \
-      field = static_cast<type>(double_value); \
-    } \
-    else if (OB_ERR_NULL_VALUE == ret || OB_ERR_COLUMN_NOT_FOUND == ret) \
-    { \
-      ret = OB_SUCCESS; \
-      field = static_cast<type>(0); \
-    } \
-    else \
-    { \
-      SQL_LOG(WARN, "fail to get column in row. ", K(column_name), K(ret)); \
-    } \
-  }
+  EXTRACT_NUMERIC_FIELD_MYSQL_SKIP_RET(result, column_name, field, type, double, get_double, double_value)
 
 #define EXTRACT_DOUBLE_FIELD_MYSQL(result, column_name, field, type) \
-  if (OB_SUCC(ret)) \
-  { \
-    double double_value = 0; \
-    if (OB_SUCCESS != (ret = (result).get_double(column_name, double_value)))  \
-    { \
-      SQL_LOG(WARN, "fail to get column in row. ", "column_name", column_name, K(ret)); \
-    } \
-    else \
-    { \
-      field = static_cast<type>(double_value); \
-    }\
-  }
+  EXTRACT_NUMERIC_FIELD_MYSQL(result, column_name, field, type, double, get_double, double_value)
 
 #define EXTRACT_DOUBLE_FIELD_TO_CLASS_MYSQL(result, column_name, obj, type) \
-  if (OB_SUCC(ret)) \
-  { \
-    double double_value = 0; \
-    if (OB_SUCCESS != (ret = (result).get_double(#column_name, double_value)))  \
-    { \
-      SQL_LOG(WARN, "fail to get column in row. ", "column_name", #column_name, K(ret)); \
-    } \
-    else \
-    { \
-      (obj).set_##column_name(static_cast<type>(double_value)); \
-    }\
-  }
+  EXTRACT_NUMERIC_FIELD_TO_CLASS_MYSQL(result, #column_name, obj, set_##column_name, type, double, get_double, double_value)
 
 // Macro with default value
 // 1. skip_null_error: indicates whether to ignore NULL values
 // 2. skip_column_error: indicates whether to ignore missing-column errors
 // 3. default_value: indicates the default value passed in
 #define EXTRACT_DOUBLE_FIELD_TO_CLASS_MYSQL_WITH_DEFAULT_VALUE(result, column_name, obj, type, skip_null_error, skip_column_error, default_value) \
-  if (OB_SUCC(ret)) \
-  { \
-    double double_value = 0; \
-    if (OB_SUCCESS == (ret = (result).get_double(#column_name, double_value)))  \
-    { \
-      (obj).set_##column_name(static_cast<type>(double_value)); \
-    } \
-    else if (OB_ERR_NULL_VALUE == ret) \
-		{ \
-			if (skip_null_error) \
-			{ \
-				SQL_LOG(TRACE, "null value, ignore", "column_name", #column_name); \
-        (obj).set_##column_name(static_cast<type>(default_value)); \
-				ret = OB_SUCCESS; \
-			} \
-			else \
-			{ \
-				SQL_LOG(WARN, "null value", "column_name", #column_name, K(ret)); \
-			} \
-		} \
-    else if (OB_ERR_COLUMN_NOT_FOUND == ret) \
-    { \
-			if (skip_column_error) \
-			{ \
-				SQL_LOG(INFO, "column not found, ignore", "column_name", #column_name); \
-        (obj).set_##column_name(static_cast<type>(default_value)); \
-				ret = OB_SUCCESS; \
-			} \
-			else \
-			{ \
-				SQL_LOG(WARN, "column not found", "column_name", #column_name, K(ret)); \
-			} \
-    } \
-    else \
-    { \
-      SQL_LOG(WARN, "fail to get column in row. ", "column_name", #column_name, K(ret)); \
-    }\
-  }
+  EXTRACT_FIELD_TO_CLASS_MYSQL_WITH_DEFAULT_VALUE(result, #column_name, obj, set_##column_name, double, get_double, double_value, \
+      static_cast<type>(double_value), skip_null_error, skip_column_error, static_cast<type>(default_value))
 
 // TODO
 // Use stack memory first when the numeric value fits in int64_t.
@@ -1335,84 +1080,12 @@
 // 2. skip_column_error: indicates whether to ignore missing-column errors
 // 3. default_value: indicates the default value passed in
 #define EXTRACT_INT_FIELD_TO_CLASS_MYSQL_AND_DEFAULT_VALUE(result, column_name, obj, skip_null_error, skip_column_error, default_value) \
-  if (OB_SUCC(ret)) \
-  { \
-    int64_t int_value = 0; \
-    if (OB_SUCCESS == (ret = (result).get_int(#column_name, int_value)))  \
-    { \
-      (obj).set_##column_name(int_value); \
-    } \
-    else if (OB_ERR_NULL_VALUE == ret) \
-		{ \
-			if (skip_null_error) \
-			{ \
-				SQL_LOG(TRACE, "null value, ignore", "column_name", #column_name); \
-        (obj).set_##column_name(static_cast<uint64_t>(default_value)); \
-				ret = OB_SUCCESS; \
-			} \
-			else \
-			{ \
-				SQL_LOG(WARN, "null value", "column_name", #column_name, K(ret)); \
-			} \
-		} \
-    else if (OB_ERR_COLUMN_NOT_FOUND == ret) \
-    { \
-			if (skip_column_error) \
-			{ \
-				SQL_LOG(INFO, "column not found, ignore", "column_name", #column_name); \
-        (obj).set_##column_name(static_cast<uint64_t>(default_value)); \
-				ret = OB_SUCCESS; \
-			} \
-			else \
-			{ \
-				SQL_LOG(WARN, "column not found", "column_name", #column_name, K(ret)); \
-			} \
-    } \
-    else \
-    { \
-      SQL_LOG(WARN, "fail to get column in row. ", "column_name", #column_name, K(ret)); \
-    }\
-  }
+  EXTRACT_FIELD_TO_CLASS_MYSQL_WITH_DEFAULT_VALUE(result, #column_name, obj, set_##column_name, int64_t, get_int, int_value, \
+      int_value, skip_null_error, skip_column_error, static_cast<uint64_t>(default_value))
 
 #define EXTRACT_UINT_FIELD_TO_CLASS_MYSQL_AND_DEFAULT_VALUE(result, column_name, obj, skip_null_error, skip_column_error, default_value) \
-  if (OB_SUCC(ret)) \
-  { \
-    uint64_t uint_value = 0; \
-    if (OB_SUCCESS == (ret = (result).get_uint(#column_name, uint_value)))  \
-    { \
-      (obj).set_##column_name(uint_value); \
-    } \
-    else if (OB_ERR_NULL_VALUE == ret) \
-		{ \
-			if (skip_null_error) \
-			{ \
-				SQL_LOG(TRACE, "null value, ignore", "column_name", #column_name); \
-        (obj).set_##column_name(static_cast<uint64_t>(default_value)); \
-				ret = OB_SUCCESS; \
-			} \
-			else \
-			{ \
-				SQL_LOG(WARN, "null value", "column_name", #column_name, K(ret)); \
-			} \
-		} \
-    else if (OB_ERR_COLUMN_NOT_FOUND == ret) \
-    { \
-			if (skip_column_error) \
-			{ \
-				SQL_LOG(INFO, "column not found, ignore", "column_name", #column_name); \
-        (obj).set_##column_name(static_cast<uint64_t>(default_value)); \
-				ret = OB_SUCCESS; \
-			} \
-			else \
-			{ \
-				SQL_LOG(WARN, "column not found", "column_name", #column_name, K(ret)); \
-			} \
-    } \
-    else \
-    { \
-      SQL_LOG(WARN, "fail to get column in row. ", "column_name", #column_name, K(ret)); \
-    }\
-  }
+  EXTRACT_FIELD_TO_CLASS_MYSQL_WITH_DEFAULT_VALUE(result, #column_name, obj, set_##column_name, uint64_t, get_uint, uint_value, \
+      uint_value, skip_null_error, skip_column_error, static_cast<uint64_t>(default_value))
 
 // Extract a timestamp field.
 #define EXTRACT_TIMESTAMP_FIELD_TO_CLASS_MYSQL(result, column_name, obj, tz_info) \

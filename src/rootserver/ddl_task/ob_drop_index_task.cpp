@@ -19,7 +19,6 @@
 #include "ob_drop_index_task.h"
 #include "share/rc/ob_server_runtime.h"
 #include "share/ob_local_ddl_serial_call.h"
-#include "rootserver/ddl_task/ob_sys_ddl_util.h" // for ObSysDDLSchedulerUtil
 #include "rootserver/ob_local_management_service.h"
 
 using namespace oceanbase::rootserver;
@@ -149,26 +148,14 @@ int ObDropIndexTask::update_index_status(const ObIndexStatus new_status)
 
 int ObDropIndexTask::prepare(const ObDDLTaskStatus new_status)
 {
-  int ret = OB_SUCCESS;
-
   DEBUG_SYNC(BEFORE_DROP_INDEX);
-
-  if (OB_UNLIKELY(!is_inited_)) {
-    ret = OB_NOT_INIT;
-  } else if (OB_FAIL(switch_status(new_status, true, ret))) {
-  }
-  return ret;
+  return switch_status_if_inited(new_status);
 }
 
 // Disused stage, just for compatibility.
 int ObDropIndexTask::set_write_only(const share::ObDDLTaskStatus new_status)
 {
-  int ret = OB_SUCCESS;
-  if (OB_UNLIKELY(!is_inited_)) {
-    ret = OB_NOT_INIT;
-  } else if (OB_FAIL(switch_status(new_status, true, ret))) {
-  }
-  return ret;
+  return switch_status_if_inited(new_status);
 }
 
 int ObDropIndexTask::set_unusable(const ObDDLTaskStatus new_status)
@@ -259,14 +246,8 @@ int ObDropIndexTask::cleanup_impl()
   } else if (OB_FAIL(report_error_code(unused_str))) {
   } else if (OB_ISNULL(GCTX.sql_proxy_)) {
     ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(ObDDLTaskRecordOperator::delete_record(*GCTX.sql_proxy_, task_id_))) {
   } else {
-    need_retry_ = false;      // clean succ, stop the task
-  }
-
-  if (OB_SUCC(ret) && parent_task_id_ > 0) {
-    const ObDDLTaskID parent_task_id(parent_task_id_);
-    ObSysDDLSchedulerUtil::on_ddl_task_finish(parent_task_id, get_task_key(), ret_code_, trace_id_);
+    ret = finish_index_cleanup();
   }
   LOG_INFO("clean task finished", K(ret), K(*this));
   return ret;

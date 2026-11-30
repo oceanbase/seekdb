@@ -42,17 +42,7 @@ ObUniqueIndexChecker::ObUniqueIndexChecker()
 
 int ObUniqueIndexChecker::init(ObUniqueCheckingParam &param, ObUniqueCheckingContext &context)
 {
-  int ret = OB_SUCCESS;
-  if (OB_UNLIKELY(is_inited_)) {
-    ret = OB_INIT_TWICE;
-  } else if (OB_UNLIKELY(!param.is_valid())) {
-    ret = OB_INVALID_ARGUMENT;
-  } else {
-    param_ = &param;
-    context_ = &context;
-    is_inited_ = true;
-  }
-  return ret;
+  return ObDDLStorageUtil::init_task_context(param, context, is_inited_, param_, context_);
 }
 
 int ObUniqueIndexChecker::calc_column_checksum(
@@ -622,9 +612,7 @@ int ObUniqueCheckingDag::fill_dag_key(char *buf, const int64_t buf_len) const
 
 bool ObUniqueCheckingDag::ignore_warning()
 {
-  return OB_EAGAIN == dag_ret_
-    || OB_NEED_RETRY == dag_ret_
-    || OB_TASK_EXPIRED == dag_ret_;
+  return ObDDLStorageUtil::ignore_task_warning(dag_ret_);
 }
 
 bool ObUniqueCheckingDag::operator==(const ObIDag &other) const

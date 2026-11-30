@@ -2442,15 +2442,19 @@ DEF_UDT_CS_FUNCS(ObUserDefinedSQLType);
 // DEF_TEXT_PRINT_FUNCS(ObUserDefinedSQLType);
 // use clob for test currently
 // ToDo: @gehao XML will be blob later, need to convert to xml text(utf-8);
+inline int report_unsupported_udt_print(const ObObj &obj, const int64_t length, const int64_t pos)
+{
+  const int ret = OB_NOT_SUPPORTED;
+  COMMON_LOG(WARN, "unsupported udt type", K(ret), K(obj.get_meta()), K(length), K(pos));
+  return ret;
+}
+
 template <>
 inline int obj_print_sql<ObUserDefinedSQLType>(const ObObj &obj, char *buffer, int64_t length,
                                                int64_t &pos, const ObObjPrintParams &params)
 {
   UNUSED(params);
-  int ret = OB_SUCCESS;
-  ret = OB_NOT_SUPPORTED;
-  COMMON_LOG(WARN, "unsupported udt type", K(ret), K(obj.get_meta()), K(length), K(pos));
-  return ret;
+  return report_unsupported_udt_print(obj, length, pos);
 }
 
 template <>
@@ -2458,20 +2462,15 @@ inline int obj_print_str<ObUserDefinedSQLType>(const ObObj &obj, char *buffer, i
                                                int64_t &pos, const ObObjPrintParams &params)
 {
   UNUSED(params);
-  int ret = OB_SUCCESS;
-  ret = OB_NOT_SUPPORTED;
-  COMMON_LOG(WARN, "unsupported udt type", K(ret), K(obj.get_meta()), K(length), K(pos));
-  return ret;
+  return report_unsupported_udt_print(obj, length, pos);
 }
 
 template <>
 inline int obj_print_plain_str<ObUserDefinedSQLType>(const ObObj &obj, char *buffer, int64_t length,
                                            int64_t &pos, const ObObjPrintParams &params)
 {
-  int ret = OB_SUCCESS;
-  ret = OB_NOT_SUPPORTED;
-  COMMON_LOG(WARN, "unsupported udt type", K(ret), K(obj.get_meta()), K(length), K(pos));
-  return ret;
+  UNUSED(params);
+  return report_unsupported_udt_print(obj, length, pos);
 }
 template <>
 inline int obj_print_json<ObUserDefinedSQLType>(const ObObj &obj, char *buf, int64_t buf_len,
@@ -2484,9 +2483,7 @@ inline int obj_print_json<ObUserDefinedSQLType>(const ObObj &obj, char *buf, int
   return ret;
 }
 
-// DEF_TEXT_SERIALIZE_FUNCS(ObUserDefinedSQLType, TYPE, VTYPE)
-template <>
-inline int obj_val_serialize<ObUserDefinedSQLType>(const ObObj &obj, char* buf, const int64_t buf_len, int64_t& pos)
+inline int serialize_udt_payload(const ObObj &obj, char *buf, const int64_t buf_len, int64_t &pos)
 {
   int ret = OB_SUCCESS;
   OB_UNIS_ENCODE(obj.get_meta().get_subschema_id());
@@ -2495,31 +2492,48 @@ inline int obj_val_serialize<ObUserDefinedSQLType>(const ObObj &obj, char* buf, 
   return ret;
 }
 
-template <>
-inline int obj_val_deserialize<ObUserDefinedSQLType>(ObObj &obj, const char* buf, const int64_t data_len, int64_t& pos)
+inline int deserialize_udt_payload(
+    ObObj &obj, const char *buf, const int64_t data_len, int64_t &pos,
+    void (ObObj::*set_value)(const char *, int32_t, uint16_t, uint8_t))
 {
   int ret = OB_SUCCESS;
-  uint16_t subschema_id = uint16_t();
-  uint8_t udt_flags = uint16_t();
-
+  uint16_t subschema_id = 0;
+  uint8_t udt_flags = 0;
   OB_UNIS_DECODE(subschema_id);
   OB_UNIS_DECODE(udt_flags);
   ObString blob;
   OB_UNIS_DECODE(blob);
   if (OB_SUCC(ret)) {
-    obj.set_sql_udt(blob.ptr(), blob.length(), subschema_id, udt_flags);
+    (obj.*set_value)(blob.ptr(), blob.length(), subschema_id, udt_flags);
   }
   return ret;
 }
 
-template <>
-inline int64_t obj_val_get_serialize_size<ObUserDefinedSQLType>(const ObObj &obj)
+inline int64_t get_udt_payload_serialize_size(const ObObj &obj)
 {
   int64_t len = 0;
   OB_UNIS_ADD_LEN(obj.get_meta().get_subschema_id());
   OB_UNIS_ADD_LEN(obj.get_meta().get_udt_flags());
   OB_UNIS_ADD_LEN(obj.get_string());
   return len;
+}
+
+template <>
+inline int obj_val_serialize<ObUserDefinedSQLType>(const ObObj &obj, char* buf, const int64_t buf_len, int64_t& pos)
+{
+  return serialize_udt_payload(obj, buf, buf_len, pos);
+}
+
+template <>
+inline int obj_val_deserialize<ObUserDefinedSQLType>(ObObj &obj, const char* buf, const int64_t data_len, int64_t& pos)
+{
+  return deserialize_udt_payload(obj, buf, data_len, pos, &ObObj::set_sql_udt);
+}
+
+template <>
+inline int64_t obj_val_get_serialize_size<ObUserDefinedSQLType>(const ObObj &obj)
+{
+  return get_udt_payload_serialize_size(obj);
 }
 
 // DEF_TEXT_PRINT_FUNCS(ObCollectionSQLType);
@@ -2609,38 +2623,19 @@ inline int obj_print_json<ObCollectionSQLType>(const ObObj &obj, char *buf, int6
 template <>
 inline int obj_val_serialize<ObCollectionSQLType>(const ObObj &obj, char* buf, const int64_t buf_len, int64_t& pos)
 {
-  int ret = OB_SUCCESS;
-  OB_UNIS_ENCODE(obj.get_meta().get_subschema_id());
-  OB_UNIS_ENCODE(obj.get_meta().get_udt_flags());
-  OB_UNIS_ENCODE(obj.get_string());
-  return ret;
+  return serialize_udt_payload(obj, buf, buf_len, pos);
 }
 
 template <>
 inline int obj_val_deserialize<ObCollectionSQLType>(ObObj &obj, const char* buf, const int64_t data_len, int64_t& pos)
 {
-  int ret = OB_SUCCESS;
-  uint16_t subschema_id = uint16_t();
-  uint8_t udt_flags = uint8_t();
-
-  OB_UNIS_DECODE(subschema_id);
-  OB_UNIS_DECODE(udt_flags);
-  ObString blob;
-  OB_UNIS_DECODE(blob);
-  if (OB_SUCC(ret)) {
-    obj.set_sql_collection(blob.ptr(), blob.length(), subschema_id, udt_flags);
-  }
-  return ret;
+  return deserialize_udt_payload(obj, buf, data_len, pos, &ObObj::set_sql_collection);
 }
 
 template <>
 inline int64_t obj_val_get_serialize_size<ObCollectionSQLType>(const ObObj &obj)
 {
-  int64_t len = 0;
-  OB_UNIS_ADD_LEN(obj.get_meta().get_subschema_id());
-  OB_UNIS_ADD_LEN(obj.get_meta().get_udt_flags());
-  OB_UNIS_ADD_LEN(obj.get_string());
-  return len;
+  return get_udt_payload_serialize_size(obj);
 }
 
 DEF_UDT_CS_FUNCS(ObCollectionSQLType);

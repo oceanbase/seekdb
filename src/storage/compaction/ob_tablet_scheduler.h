@@ -107,12 +107,6 @@ public:
   void stop();
   void wait() { timer_task_mgr_.wait(); }
   int reload_runtime_config();
-  OB_INLINE bool schedule_ignore_error(const int ret)
-  {
-    return OB_ITER_END == ret
-      || OB_STATE_NOT_MATCH == ret
-      || OB_LS_NOT_EXIST == ret;
-  }
   int64_t get_bf_queue_size() const { return bf_queue_.task_count(); }
   virtual int schedule_merge(const int64_t broadcast_version) override;
   int update_upper_trans_version_and_gc_sstable();

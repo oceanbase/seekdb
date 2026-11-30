@@ -53,6 +53,14 @@ public:
       common::hash::ObHashMap<uint64_t, ObDomainDependTaskStatus> &map,
       std::initializer_list<RecoveredTask> tasks);
 
+  static int poll_vector_child_tasks(
+      common::hash::ObHashMap<uint64_t, ObDomainDependTaskStatus> &map,
+      bool log_ret, bool &child_task_failed, bool &state_finished);
+
+  static int cancel_unfinished_vector_tasks(
+      common::hash::ObHashMap<uint64_t, ObDomainDependTaskStatus> &map,
+      ObLocalManagementService *local_management_service, int64_t &not_finished_cnt);
+
   static int record_domain_child_result(
       const bool is_inited,
       common::TCRWLock &lock,

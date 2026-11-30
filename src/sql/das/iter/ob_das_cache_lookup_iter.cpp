@@ -129,10 +129,7 @@ int ObDASCacheLookupIter::inner_init(ObDASIterParam &param)
   int ret = OB_SUCCESS;
   ObDASCacheLookupIterParam &lookup_param = static_cast<ObDASCacheLookupIterParam&>(param);
   const int64_t default_batch_row_count = lookup_param.default_batch_row_count_;
-  const int64_t simulate_batch_row_cnt = - EVENT_CALL(EventTable::EN_TABLE_LOOKUP_BATCH_ROW_COUNT);
-  const bool use_simulate_batch_row_cnt = simulate_batch_row_cnt > 0 && simulate_batch_row_cnt < default_batch_row_count;
-
-  lookup_param.default_batch_row_count_  = use_simulate_batch_row_cnt ? simulate_batch_row_cnt : default_batch_row_count;
+  lookup_param.default_batch_row_count_ = lookup_row_batch_limit(default_batch_row_count);
 
   if (OB_FAIL(ObDASLocalLookupIter::inner_init(param))) {
   } else if (lookup_param.index_scan_proj_exprs_.count() > 0 &&
@@ -174,153 +171,23 @@ void ObDASCacheLookupIter::reset_lookup_state()
 
 int ObDASCacheLookupIter::inner_get_next_row()
 {
-  int ret = OB_SUCCESS;
-  bool got_next_row = false;
   const bool need_index_proj = index_proj_rows_.index_scan_proj_exprs_.count() > 0;
   OB_ASSERT(need_index_proj ? index_proj_rows_.max_size_ == default_batch_row_count_ : true);
-
-  do {
-    switch (state_) {
-      case INDEX_SCAN: {
-        reset_lookup_state();
-        while (OB_SUCC(ret) && !index_end_ && lookup_rowkey_cnt_ < default_batch_row_count_) {
-          index_table_iter_->clear_evaluated_flag();
-          if (OB_FAIL(index_table_iter_->get_next_row())) {
-            if (OB_UNLIKELY(OB_ITER_END != ret)) {
-            } else {
-              index_end_ = true;
-              ret = OB_SUCCESS;
-            }
-          } else if (OB_FAIL(add_rowkey())) {
-          } else if (need_index_proj && OB_FAIL(index_proj_rows_.save(false, 1))) { // if need to project, save it
-          } else {
-            ++lookup_rowkey_cnt_;
-          }
-        }
-
-        if (OB_SUCC(ret)) {
-          if (OB_LIKELY(lookup_rowkey_cnt_ > 0)) {
-            state_ = DO_LOOKUP;
-          } else {
-            state_ = FINISHED;
-          }
-        }
-        break;
-      }
-
-      case DO_LOOKUP: {
-        if (OB_FAIL(do_index_lookup())) {
-        } else {
-          state_ = OUTPUT_ROWS;
-        }
-        break;
-      }
-
-      case OUTPUT_ROWS: {
-        data_table_iter_->clear_evaluated_flag();
-        if (OB_FAIL(data_table_iter_->get_next_row())) {
-          if (OB_LIKELY(OB_ITER_END == ret)) {
-            ret = OB_SUCCESS;
-            if (OB_FAIL(check_index_lookup())) {
-            } else {
-              state_ = INDEX_SCAN;
-            }
-          } else {
-          }
-        } else {
-          got_next_row = true;
-          ++lookup_row_cnt_;
-          if (got_next_row && index_proj_rows_.have_data() &&
-              OB_FAIL(index_proj_rows_.to_expr(1))) {
-          }
-        }
-        break;
-      }
-
-      case FINISHED: {
-        ret = OB_ITER_END;
-        break;
-      }
-      default: {
-        ret = OB_ERR_UNEXPECTED;
-        LOG_WARN("unexpected lookup state", K_(state));
-      }
-    }
-  } while (!got_next_row && OB_SUCC(ret));
-
-  return ret;
+  return read_next_lookup_row(default_batch_row_count_,
+      [this, need_index_proj]() { return need_index_proj ? index_proj_rows_.save(false, 1) : OB_SUCCESS; },
+      [this]() { return index_proj_rows_.have_data() ? index_proj_rows_.to_expr(1) : OB_SUCCESS; });
 }
 
 int ObDASCacheLookupIter::inner_get_next_rows(int64_t &count, int64_t capacity)
 {
-  int ret = OB_SUCCESS;
-  bool get_next_rows = false;
   const bool need_index_proj = index_proj_rows_.index_scan_proj_exprs_.count() > 0;
-
-  do {
-    switch (state_) {
-      case INDEX_SCAN: {
-        reset_lookup_state();
-        int64_t storage_count = 0;
-        int64_t index_capacity = 0;
-        while (OB_SUCC(ret) && !index_end_ && lookup_rowkey_cnt_ < default_batch_row_count_) {
-          storage_count = 0;
-          index_capacity = std::min(capacity, std::min(max_size_, default_batch_row_count_ - lookup_rowkey_cnt_));
-          index_table_iter_->clear_evaluated_flag();
-          if (OB_FAIL(index_table_iter_->get_next_rows(storage_count, index_capacity))) {
-            if (OB_UNLIKELY(OB_ITER_END != ret)) {
-            } else {
-              if (storage_count == 0) {
-                index_end_ = true;
-              }
-              ret = OB_SUCCESS;
-            }
-          }
-          if (OB_SUCC(ret) && storage_count > 0) {
-            if (OB_FAIL(add_rowkeys(storage_count))) {
-            } else if (need_index_proj && OB_FAIL(index_proj_rows_.save(true, storage_count))) { // if need to project, save it
-            } else {
-              lookup_rowkey_cnt_ += storage_count;
-            } 
-          }
-        }
-
-        if (OB_SUCC(ret)) {
-          if (OB_LIKELY(lookup_rowkey_cnt_ > 0)) {
-            state_ = DO_LOOKUP;
-          } else {
-            state_ = FINISHED;
-          }
-        }
-        break;
-      }
-
-      case DO_LOOKUP: {
-        if (OB_FAIL(do_index_lookup())) {
-        } else {
-          state_ = OUTPUT_ROWS;
-        }
-        break;
-      }
-
-      case OUTPUT_ROWS: {
-        ret = read_lookup_batch(count, capacity, get_next_rows);
-
-        if (OB_FAIL(ret)) {
-        } else if (get_next_rows && index_proj_rows_.have_data() &&
-                   OB_FAIL(index_proj_rows_.to_expr(count))) {
-        }
-        break;
-      }
-
-      case FINISHED: {
-        ret = OB_ITER_END;
-        break;
-      }
-    }
-  } while (!get_next_rows && OB_SUCC(ret));
-
-  return ret;
+  return read_next_lookup_rows(count, capacity, default_batch_row_count_, capacity,
+      [this, need_index_proj](const int64_t rows) {
+        return need_index_proj ? index_proj_rows_.save(true, rows) : OB_SUCCESS;
+      },
+      [this](const int64_t rows) {
+        return index_proj_rows_.have_data() ? index_proj_rows_.to_expr(rows) : OB_SUCCESS;
+      });
 }
 
 }  // namespace sql

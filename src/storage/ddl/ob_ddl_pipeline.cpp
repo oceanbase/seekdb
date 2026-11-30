@@ -506,6 +506,7 @@ void ObIVFBaseRowIterator::init_row_layout(const ObVectorIndexTabletContext &con
   column_cnt_ = context.column_cnt_;
   snapshot_version_ = context.snapshot_version_;
   lob_inrow_threshold_ = context.lob_inrow_threshold_;
+  tablet_id_ = context.tablet_id_;
 }
 
 int ObIVFBaseRowIterator::ensure_row_buffer()
@@ -588,7 +589,6 @@ int ObIVFCenterRowIterator::init(
     index_type_ = context.index_type_;
     center_id_col_idx_ = context.center_id_col_idx_;
     center_vector_col_idx_ = context.center_vector_col_idx_;
-    tablet_id_ = context.tablet_id_;
     helper_ = static_cast<ObIvfFlatBuildHelper *>(context.helper_);
     vec_dim_ = context.vec_dim_;
     is_inited_ = true;
@@ -647,7 +647,6 @@ int ObIVFSq8MetaRowIterator::init(ObVectorIndexTabletContext &context)
     init_row_layout(context);
     meta_id_col_idx_ = context.meta_id_col_idx_;
     meta_vector_col_idx_ = context.meta_vector_col_idx_;
-    tablet_id_ = context.tablet_id_;
     vec_dim_ = context.vec_dim_;
     helper_ = static_cast<ObIvfSq8BuildHelper *>(context.helper_);
     is_inited_ = true;
@@ -696,7 +695,6 @@ int ObIVFPqRowIterator::init(
     pq_center_id_col_idx_ = context.pq_center_id_col_idx_;
     vec_dim_ = context.vec_dim_;
     helper_ = static_cast<ObIvfPqBuildHelper *>(context.helper_);
-    tablet_id_ = context.tablet_id_;
     is_inited_ = true;
   }
   return ret;

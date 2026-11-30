@@ -292,9 +292,7 @@ bool ObDDLTableMergeDag::ignore_warning()
 {
   return OB_LS_NOT_EXIST == dag_ret_
     || OB_TABLET_NOT_EXIST == dag_ret_
-    || OB_TASK_EXPIRED == dag_ret_
-    || OB_EAGAIN == dag_ret_
-    || OB_NEED_RETRY == dag_ret_;
+    || ObDDLStorageUtil::ignore_task_warning(dag_ret_);
 }
 
 ObDDLTableMergeTask::ObDDLTableMergeTask()

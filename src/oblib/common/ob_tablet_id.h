@@ -18,6 +18,7 @@
 #define OCEANBASE_COMMON_OB_TABLET_ID_H_
 
 #include <stdint.h>
+#include "lib/utility/ob_utility.h"
 #include "lib/utility/ob_print_utils.h"
 #include "lib/ob_define.h"
 #include "lib/container/ob_se_array.h"
@@ -100,13 +101,7 @@ public:
   bool operator>=(const ObTabletID &other) const { return id_ >= other.id_; }
   int compare(const ObTabletID &other) const
   {
-    if (id_ == other.id_) {
-      return 0;
-    } else if (id_ < other.id_) {
-      return -1;
-    } else {
-      return 1;
-    }
+    return common::compare_integer(id_, other.id_);
   }
 
   int hash(uint64_t &hash_val) const;

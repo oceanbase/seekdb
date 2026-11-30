@@ -140,28 +140,27 @@ public:
   int64_t autoinc_range_interval_;
 };
 
-struct ObFTSDDLChildTaskInfo final
+struct IndexDDLChildTaskInfo
 {
-public:
-  ObFTSDDLChildTaskInfo() : index_name_(), table_id_(OB_INVALID_ID), task_id_(0) {}
-  ObFTSDDLChildTaskInfo(
-      common::ObString &index_name,
-      const uint64_t table_id,
-      const int64_t task_id)
+  IndexDDLChildTaskInfo() : index_name_(), table_id_(OB_INVALID_ID), task_id_(0) {}
+  IndexDDLChildTaskInfo(common::ObString &index_name, const uint64_t table_id, const int64_t task_id)
     : index_name_(index_name),
       table_id_(table_id),
       task_id_(task_id)
   {}
-  ~ObFTSDDLChildTaskInfo() = default;
   bool is_valid() const { return OB_INVALID_ID != table_id_ && !index_name_.empty(); }
-  int deep_copy_from_other(const ObFTSDDLChildTaskInfo &other, common::ObIAllocator &allocator);
   TO_STRING_KV(K_(table_id), K_(task_id), K_(index_name));
-  OB_UNIS_VERSION(1);
-public:
+
   common::ObString index_name_;
   uint64_t table_id_;
-  // The following fields are not persisted to the `__all_ddl_task_status` system table.
   int64_t task_id_;
+};
+
+struct ObFTSDDLChildTaskInfo final : public IndexDDLChildTaskInfo
+{
+  using IndexDDLChildTaskInfo::IndexDDLChildTaskInfo;
+  int deep_copy_from_other(const ObFTSDDLChildTaskInfo &other, common::ObIAllocator &allocator);
+  OB_UNIS_VERSION(1);
 };
 
 enum ObDDLUpdateParentTaskIDType
@@ -172,28 +171,11 @@ enum ObDDLUpdateParentTaskIDType
   UPDATE_VEC_REBUILD_DROP_INDEX_TASK_ID
 };
 
-struct ObVecIndexDDLChildTaskInfo final
+struct ObVecIndexDDLChildTaskInfo final : public IndexDDLChildTaskInfo
 {
-public:
-  ObVecIndexDDLChildTaskInfo() : index_name_(), table_id_(OB_INVALID_ID), task_id_(0) {}
-  ObVecIndexDDLChildTaskInfo(
-      common::ObString &index_name,
-      const uint64_t table_id,
-      const int64_t task_id)
-    : index_name_(index_name),
-      table_id_(table_id),
-      task_id_(task_id)
-  {}
-  ~ObVecIndexDDLChildTaskInfo() = default;
-  bool is_valid() const { return OB_INVALID_ID != table_id_ && !index_name_.empty(); }
+  using IndexDDLChildTaskInfo::IndexDDLChildTaskInfo;
   int deep_copy_from_other(const ObVecIndexDDLChildTaskInfo &other, common::ObIAllocator &allocator);
-  TO_STRING_KV(K_(table_id), K_(task_id), K_(index_name));
   OB_UNIS_VERSION(1);
-public:
-  common::ObString index_name_;
-  uint64_t table_id_;
-  // The following fields are not persisted to the `__all_ddl_task_status` system table.
-  int64_t task_id_;
 };
 
 // for tablet execution id map serialization
@@ -670,6 +652,8 @@ public:
   static const int64_t DEFAULT_TASK_IDLE_TIME_US = 10L * 1000L; // 10ms
   static const int64_t MAX_IDLE_TIME_US = 30L * 1000L * 1000L; // 30s
 protected:
+  int switch_status_if_inited(share::ObDDLTaskStatus new_status);
+
   template <typename Arg>
   static int deep_copy_ddl_arg(common::ObIAllocator &allocator,
                               const Arg &source_arg,
@@ -691,6 +675,14 @@ protected:
     return ret;
   }
 
+  int submit_vector_index_child_drop(
+      share::schema::ObSchemaGetterGuard &guard, uint64_t index_tid, const common::ObString &index_name,
+      int64_t &task_id, bool is_domain_index, const obcall::ObDropIndexArg &parent_arg,
+      ObLocalManagementService *local_service);
+  int refresh_task_status_and_schema();
+  int delete_task_record_and_stop_retry();
+  void notify_parent_task_on_finish();
+  int finish_index_cleanup();
   int persist_task_message(const lib::ObLabel &label, common::ObISQLClient *proxy);
   int wait_failed_vec_index_drop(const int64_t drop_index_task_id,
                                  bool &drop_index_task_submitted,
@@ -741,6 +733,30 @@ protected:
     }
     return ret;
   }
+  template <typename Task, typename NextStage>
+  int finish_vec_index_complement_stage(
+      const bool state_finished, const bool child_task_failed, int ret, const Task &task, NextStage next_stage)
+  {
+    if (state_finished || OB_FAIL(ret)) {
+      share::ObDDLTaskStatus next_status;
+      if (child_task_failed || OB_FAIL(ret)) {
+        if (!share::ObIDDLTask::in_ddl_retry_white_list(ret)) {
+          const share::ObDDLTaskStatus new_status = share::ObDDLTaskStatus::FAIL;
+          (void)switch_status(new_status, false, ret);
+          ret = common::OB_SUCCESS; // allow clean up
+        }
+      } else if (OB_SUCC(ret)) {
+        if (OB_FAIL(next_stage(next_status))) {
+        } else {
+          (void)switch_status(next_status, true, ret);
+          RS_LOG(INFO, "wait aux table complement finished", K(ret), K(parent_task_id_),
+              K(task_id_), "*this", common::check_char_array(task));
+        }
+      }
+    }
+    return ret;
+  }
+
   int init_ddl_task_monitor_info(const uint64_t target_table_id);
   virtual bool is_ddl_retryable() const { return true; }
   virtual int refresh_task_context(const share::ObDDLTaskStatus status) { return OB_SUCCESS; }

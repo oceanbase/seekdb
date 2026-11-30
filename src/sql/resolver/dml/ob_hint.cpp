@@ -1467,11 +1467,7 @@ int QbNameList::print_qb_names(PlanText &plan_text, const bool print_quote) cons
 
 int TableListTransHint::assign_table_list(const TableListTransHint &other)
 {
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(ObTransHint::assign(other))) {
-  } else if (OB_FAIL(table_list_.assign(other.get_tb_name_list()))) {
-  }
-  return ret;
+  return assign_with_table_list(other, table_list_);
 }
 
 int TableListTransHint::get_all_table_in_hint(ObIArray<ObTableInHint*> &all_tables)
@@ -1589,11 +1585,7 @@ int ObCoalesceAggrHint::print_hint_desc(PlanText &plan_text) const
 
 int ObWinMagicHint::assign(const ObWinMagicHint &other)
 {
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(ObTransHint::assign(other))) {
-  } else if (OB_FAIL(table_list_.assign(other.get_tb_name_list()))) {
-  }
-  return ret;
+  return assign_with_table_list(other, table_list_);
 }
 
 int ObWinMagicHint::get_all_table_in_hint(ObIArray<ObTableInHint*> &all_tables)

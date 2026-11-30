@@ -202,7 +202,7 @@ class ObIVFCenterRowIterator : public ObIVFBaseRowIterator
 public:
   ObIVFCenterRowIterator()
     : index_type_(),
-      center_id_col_idx_(-1), center_vector_col_idx_(-1), tablet_id_(), helper_(nullptr)
+      center_id_col_idx_(-1), center_vector_col_idx_(-1), helper_(nullptr)
   {}
   ~ObIVFCenterRowIterator() = default;
   int init(
@@ -213,7 +213,6 @@ private:
   ObVectorIndexAlgorithmType index_type_;
   int32_t center_id_col_idx_;
   int32_t center_vector_col_idx_;
-  ObTabletID tablet_id_;
   ObIvfFlatBuildHelper *helper_;
 };
 

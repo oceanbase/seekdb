@@ -62,6 +62,7 @@ class ObIOEventObserver;
  */
 class ObTempBlockStore
 {
+  friend class ObChunkStoreUtil;
   OB_UNIS_VERSION_V(1);
   static const int64_t TRUNCATE_THRESHOLD = 2L << 20;
 public:

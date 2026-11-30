@@ -548,9 +548,8 @@ int ObDropFTSIndexTask::cleanup_impl()
       }
     }
   }
-  if (FAILEDx(ObDDLTaskRecordOperator::delete_record(*GCTX.sql_proxy_, task_id_))) {
-  } else {
-    need_retry_ = false;      // clean succ, stop the task
+  if (OB_SUCC(ret)) {
+    ret = delete_task_record_and_stop_retry();
   }
   LOG_INFO("clean task finished", K(ret), K(*this));
   return ret;

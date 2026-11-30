@@ -24,6 +24,15 @@ namespace oceanbase
 {
 namespace common
 {
+template <typename Integer>
+constexpr int compare_integer(const Integer lhs, const Integer rhs)
+{
+  if (lhs == rhs) {
+    return 0;
+  }
+  return lhs < rhs ? -1 : 1;
+}
+
 int64_t lower_align(int64_t input, int64_t align);
 inline int64_t upper_align(int64_t input, int64_t align)
 {

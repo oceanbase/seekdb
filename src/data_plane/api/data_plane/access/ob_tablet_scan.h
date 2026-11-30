@@ -238,6 +238,19 @@ struct ObTSCMonitorInfo
   )
 };
 
+template <typename Stats>
+OB_INLINE void reset_table_scan_cache_stats(Stats &stat)
+{
+  stat.bf_filter_cnt_ = 0;
+  stat.bf_access_cnt_ = 0;
+  stat.fuse_row_cache_hit_cnt_ = 0;
+  stat.fuse_row_cache_miss_cnt_ = 0;
+  stat.row_cache_hit_cnt_ = 0;
+  stat.row_cache_miss_cnt_ = 0;
+  stat.block_cache_hit_cnt_ = 0;
+  stat.block_cache_miss_cnt_ = 0;
+}
+
 struct ObTableScanStatistic
 {
   //storage access row cnt before filter
@@ -276,28 +289,14 @@ struct ObTableScanStatistic
   {
     access_row_cnt_ = 0;
     out_row_cnt_ = 0;
-    bf_filter_cnt_ = 0;
-    bf_access_cnt_ = 0;
     empty_read_cnt_ = 0;
-    fuse_row_cache_hit_cnt_ = 0;
-    fuse_row_cache_miss_cnt_ = 0;
-    row_cache_hit_cnt_ = 0;
-    row_cache_miss_cnt_ = 0;
-    block_cache_hit_cnt_ = 0;
-    block_cache_miss_cnt_ = 0;
+    reset_cache_stat();
     rowkey_prefix_ = 0;
   }
 
   OB_INLINE void reset_cache_stat()
   {
-    bf_filter_cnt_ = 0;
-    bf_access_cnt_ = 0;
-    fuse_row_cache_hit_cnt_ = 0;
-    fuse_row_cache_miss_cnt_ = 0;
-    row_cache_hit_cnt_ = 0;
-    row_cache_miss_cnt_ = 0;
-    block_cache_hit_cnt_ = 0;
-    block_cache_miss_cnt_ = 0;
+    common::reset_table_scan_cache_stats(*this);
   }
 
   TO_STRING_KV(

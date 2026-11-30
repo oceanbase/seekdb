@@ -2259,12 +2259,7 @@ int cast_not_expected_enum_set(const sql::ObExpr &expr,
                                sql::ObEvalCtx &ctx,
                                sql::ObDatum &res_datum)
 {
-  int ret = OB_ERR_UNEXPECTED;
-  UNUSED(ctx);
-  UNUSED(res_datum);
-  ObObjType in_type = expr.args_[0]->datum_meta_.type_;
-  ObObjType out_type = expr.datum_meta_.type_;
-  return ret;
+  return cast_not_expected(expr, ctx, res_datum);
 }
 
 CAST_FUNC_NAME(unknown, other)

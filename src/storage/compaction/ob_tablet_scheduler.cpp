@@ -458,7 +458,7 @@ int ObTabletScheduler::schedule_all_tablets_minor()
   if (OB_SUCC(ret) && !minor_tablet_iter_.is_scan_finish()) {
     if (OB_TMP_FAIL(schedule_minor_merge(minor_tablet_iter_.get_ls()))) {
       minor_tablet_iter_.finish_scan();
-      if (!schedule_ignore_error(tmp_ret)) {
+      if (!is_ignorable_schedule_error(tmp_ret)) {
         LOG_ERROR("failed to schedule minor merge", K(tmp_ret));
       }
     }

@@ -974,14 +974,7 @@ int ObTempBlockStore::read_file(void *buf, const int64_t size, const int64_t off
 
 int ObTempBlockStore::dump_block_if_need(const int64_t extra_size)
 {
-  int ret = OB_SUCCESS;
-  if (OB_UNLIKELY(need_dump(extra_size))) {
-    const int64_t target_dump_size = ObChunkStoreUtil::target_dump_size(
-        extra_size + mem_hold_ - mem_limit_, blocks_, DEFAULT_BLOCK_CNT, idx_blk_);
-    if (OB_FAIL(dump(false, std::max(target_dump_size, BIG_BLOCK_SIZE)))) {
-    }
-  }
-  return ret;
+  return ObChunkStoreUtil::dump_block_if_need(*this, extra_size);
 }
 
 bool ObTempBlockStore::need_dump(const int64_t extra_size)
@@ -1008,20 +1001,12 @@ int ObTempBlockStore::dump(const bool all_dump, const int64_t target_dump_size /
       }
       LOG_TRACE("dump all blocks", K(blk_mem_list_.get_size()));
     }
-    int64_t total_dumped_size = 0;
-    LinkNode *node = blk_mem_list_.get_first();
-    LinkNode *next_node = NULL;
-    void *mem = nullptr;
-    while (OB_SUCC(ret) && node != blk_mem_list_.get_header() &&
-        (all_dump || total_dumped_size < target_dump_size)) {
-      next_node = node->get_next();
-      if (OB_ISNULL(mem = static_cast<void *>(node + 1))) {
-        ret = OB_ERR_UNEXPECTED;
-      } else {
+    ret = ObChunkStoreUtil::dump_in_memory_blocks(
+        ret, *this, blk_mem_list_.get_first(), all_dump, target_dump_size,
+        [this](LinkNode *current, void *mem, int64_t &total_dumped_size) {
+        int ret = OB_SUCCESS;
         int64_t dumped_size = 0;
-        if (is_last_block(mem)) {
-          // skip the last block or index block
-        } else if (is_block(mem)) {
+        if (is_block(mem)) {
           if (OB_FAIL(dump_block(static_cast<Block *>(mem), dumped_size))) {
           }
         } else if (is_index_block(mem)) {
@@ -1033,19 +1018,16 @@ int ObTempBlockStore::dump(const bool all_dump, const int64_t target_dump_size /
                                                         K(blk_mem_list_.get_size()));
         }
         if (OB_SUCC(ret) && dumped_size > 0) {
-          if (OB_ISNULL(blk_mem_list_.remove(node))) {
+          if (OB_ISNULL(blk_mem_list_.remove(current))) {
             ret = OB_ERR_UNEXPECTED;
           } else {
-            node->~LinkNode();
-            allocator_->free(node);
+            current->~LinkNode();
+            allocator_->free(current);
             total_dumped_size += dumped_size;
           }
         }
-      }
-      if (OB_SUCC(ret)) {
-        node = next_node;
-      }
-    }
+        return ret;
+    });
     if (OB_SUCC(ret) && all_dump) {
       if (OB_UNLIKELY(!blk_mem_list_.is_empty())) {
         ret = OB_ERR_UNEXPECTED;

@@ -60,14 +60,7 @@ void ObAllVirtualTableMgr::reset()
 
 int ObAllVirtualTableMgr::init(common::ObIAllocator *allocator)
 {
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(ObVirtualTableTabletIter::allocate_iterator_buffer(
-      start_to_read_, allocator, iter_buf_))) {
-  } else {
-    allocator_ = allocator;
-    start_to_read_ = true;
-  }
-  return ret;
+  return ObVirtualTableTabletIter::init_iterator(allocator, start_to_read_, iter_buf_, allocator_);
 }
 
 int ObAllVirtualTableMgr::get_next_tablet()

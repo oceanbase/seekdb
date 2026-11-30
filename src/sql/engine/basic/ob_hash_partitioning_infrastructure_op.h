@@ -3079,6 +3079,17 @@ int ObHashPartitionExtendHashTable<Item>::extend(const int64_t new_bucket_num)
 
 using HashPartInfras = ObHashPartInfrastructure<ObHashPartCols, ObHashPartStoredRow>;
 
+template <typename Reset>
+int finish_hash_partition_close(
+    const int close_result, ObSqlMemMgrProcessor &memory_processor, Reset reset)
+{
+  if (OB_SUCCESS == close_result) {
+    reset();
+  }
+  memory_processor.unregister_profile();
+  return close_result;
+}
+
 inline void destroy_hash_partition_work_area(
     ObSqlMemMgrProcessor &memory_processor, HashPartInfras &partitions, lib::MemoryContext &context)
 {

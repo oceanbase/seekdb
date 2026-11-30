@@ -223,7 +223,12 @@ public:
   }
   inline bool is_distributed() const
   {
-    return TABLE_ACCESS_MULTI_TABLET == access_shape_;
+    return is_sharding();
+  }
+  static bool has_distributed_sharding(const ObShardingInfo *strong,
+                                       const common::ObIArray<ObShardingInfo *> &weak)
+  {
+    return (nullptr != strong && strong->is_distributed()) || !weak.empty();
   }
   inline void set_distributed()
   {

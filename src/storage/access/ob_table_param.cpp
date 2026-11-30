@@ -15,6 +15,8 @@
  */
 
 #define USING_LOG_PREFIX SHARE_SCHEMA
+#include "lib/hash/ob_hashutils.h"
+#include "lib/utility/ob_serialization_helper.h"
 #include "storage/access/ob_table_param.h"
 #include "storage/access/ob_table_read_info.h"
 #include "query/resolver/ob_raw_expr_traits.h"
@@ -68,22 +70,7 @@ int ColumnHashMap::set(const uint64_t key, const int32_t value)
     ret = OB_NOT_INIT;
   } else {
     HashNode *&bucket = buckets_[key % bucket_num_];
-    HashNode *dst_node = NULL;
-    if (OB_FAIL(find_node(key, bucket, dst_node))) {
-    } else if (NULL != dst_node) {
-      ret = OB_HASH_EXIST;
-    } else {
-      HashNode *new_node =
-        static_cast<HashNode *>(allocator_.alloc(sizeof(HashNode)));
-      if (NULL == new_node) {
-        ret = OB_ALLOCATE_MEMORY_FAILED;
-      } else {
-        new_node->key_ = key;
-        new_node->value_ = value;
-        new_node->next_ = bucket;
-        bucket = new_node;
-      }
-    }
+    ret = hash::insert_chained_hash_node(is_inited(), key, value, allocator_, bucket);
   }
   return ret;
 }
@@ -95,37 +82,8 @@ int ColumnHashMap::get(const uint64_t key, int32_t &value) const
     ret = OB_NOT_INIT;
   } else {
     HashNode *&bucket = buckets_[key % bucket_num_];
-    HashNode *dst_node = NULL;
-    if (OB_FAIL(find_node(key, bucket, dst_node))) {
-    } else if (NULL == dst_node) {
-      ret = OB_HASH_NOT_EXIST;
-    } else {
-      value = dst_node->value_;
-    }
+    ret = hash::get_chained_hash_value(is_inited(), key, bucket, value);
   }
-  return ret;
-}
-
-int ColumnHashMap::find_node(const uint64_t key, HashNode *head, HashNode *&node) const
-{
-  int ret = OB_SUCCESS;
-  node = NULL;
-
-  if (!is_inited()) {
-    ret = OB_NOT_INIT;
-  } else if (NULL == head) {
-    // do-nothing
-  } else {
-    HashNode *cur_node = head;
-    while (NULL != cur_node && NULL == node) {
-      if (cur_node->key_ == key) {
-        node = cur_node;
-      } else {
-        cur_node = cur_node->next_;
-      }
-    }
-  }
-
   return ret;
 }
 
@@ -758,16 +716,7 @@ int ObTableParam::get_columns_serialize_size(const Columns &columns, int64_t &si
 int ObTableParam::serialize_columns(const Columns &columns, char *buf, const int64_t data_len,
                                     int64_t &pos)
 {
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(serialization::encode_vi64(buf, data_len, pos, columns.count()))) {
-  }
-  for (int64_t i = 0; OB_SUCC(ret) && i < columns.count(); ++i) {
-    if (OB_ISNULL(columns.at(i))) {
-      ret = OB_ERR_UNEXPECTED;
-    } else if (OB_FAIL(columns.at(i)->serialize(buf, data_len, pos))) {
-    }
-  }
-  return ret;
+  return common::serialize_counted_pointer_array(columns, buf, data_len, pos);
 }
 
 int ObTableParam::deserialize_columns(const char *buf, const int64_t data_len,

@@ -706,7 +706,7 @@ int ObMemtableArray::rebuild(const common::ObIArray<ObITable *> &table_array)
     } else if (memtable->is_empty()) {
       FLOG_INFO("Empty memtable discarded", KPC(memtable));
     } else if (table->get_end_scn() < endscn) {
-    } else if (exist_memtable_with_end_scn(table, endscn)) {
+    } else if (contains_memtable_with_end_scn(memtable_array_, count_, table, endscn)) {
       FLOG_INFO("duplicated memtable with same end_scn discarded", KPC(table), K(endscn));
     } else if (OB_UNLIKELY(count_ == MAX_MEMSTORE_CNT)) {
       ret = OB_SIZE_OVERFLOW;
@@ -779,26 +779,19 @@ int ObMemtableArray::find(
   return ret;
 }
 
-bool ObMemtableArray::exist_memtable_with_end_scn(const ObITable *table, const SCN &end_scn)
+bool oceanbase::storage::contains_memtable_with_end_scn(
+    ObIMemtable *const *memtables, const int64_t count, const ObITable *table, const SCN &end_scn)
 {
-  // when frozen memtable's log was not committed, its right boundary is open (end_scn == MAX)
-  // the right boundary would be refined asynchronuously
-  // we need to make sure duplicate memtable was not added to tablet,
-  // and ensure active memtable could be added to tablet
-  bool is_exist = false;
-  if (0 >= count_) {
-  } else if (table->get_end_scn() == end_scn || end_scn.is_max()) {
-    // Pay Attention!!!
-    // The end scn of memtable can only be max or a certain value.
-    for (int64_t i = count_ - 1; i >= 0 ; --i) {
-      const ObITable *memtable = memtable_array_[i];
-      if (memtable == table) {
-        is_exist = true;
-        break;
+  // A frozen memtable's right boundary can remain open until its log is committed.
+  // In that case compare identity even if the exact end SCN has changed.
+  if (count > 0 && (table->get_end_scn() == end_scn || end_scn.is_max())) {
+    for (int64_t i = count - 1; i >= 0; --i) {
+      if (memtables[i] == table) {
+        return true;
       }
     }
   }
-  return is_exist;
+  return false;
 }
 
 int ObDDLKVArray::init(

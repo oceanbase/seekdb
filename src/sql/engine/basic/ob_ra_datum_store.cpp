@@ -574,10 +574,7 @@ int ObRADatumStore::build_idx_block()
 int ObRADatumStore::dump(const bool all_dump, const int64_t target_dump_size)
 {
   int ret = OB_SUCCESS;
-  int64_t tmp_dumped_size = 0;
   LinkNode *node = blk_mem_list_.get_first();
-  LinkNode *next_node = NULL;
-  void *mem = nullptr;
   Block *blk = nullptr;
   IndexBlock *idx_blk = nullptr;
 
@@ -592,14 +589,10 @@ int ObRADatumStore::dump(const bool all_dump, const int64_t target_dump_size)
 
   bool is_ib = false;
   int64_t row_id = 0;
-  while (OB_SUCC(ret) && node != blk_mem_list_.get_header() &&
-      (all_dump || tmp_dumped_size < target_dump_size)) {
-    next_node = node->get_next();
-    if (OB_ISNULL(mem = static_cast<void *>(node + 1))) {
-      ret = OB_ERR_UNEXPECTED;
-    } else if (is_last_block(mem)) {
-      // skip the last block or index block
-    } else {
+  ret = ObChunkStoreUtil::dump_in_memory_blocks(
+      ret, *this, node, all_dump, target_dump_size,
+      [&](LinkNode *current, void *mem, int64_t &tmp_dumped_size) {
+      int ret = OB_SUCCESS;
       // step 1 : find bi of blk
       // step 2 : write file and update bi
       // step 3 : free mem
@@ -631,7 +624,7 @@ int ObRADatumStore::dump(const bool all_dump, const int64_t target_dump_size)
         LOG_WARN("block on disk is unexpected", K(ret), KPC(bi));
       } else {
         // dump
-        if (OB_ISNULL(blk_mem_list_.remove(node))) {
+        if (OB_ISNULL(blk_mem_list_.remove(current))) {
           ret = OB_ERR_UNEXPECTED;
         } else if (!is_ib && OB_FAIL(blk->to_copyable())) {
         } else if (OB_FAIL(write_file(*bi, mem, bi->length_))) {
@@ -645,11 +638,8 @@ int ObRADatumStore::dump(const bool all_dump, const int64_t target_dump_size)
         }
         free_blk_mem(mem, bi->capacity_);
       }
-    }
-    if (OB_SUCC(ret)) {
-      node = next_node;
-    }
-  }
+      return ret;
+  });
   if (OB_SUCC(ret) && all_dump && blk_mem_list_.is_empty() && is_file_open()) {
     int64_t timeout_ms = 0;
     if (OB_FAIL(get_timeout(timeout_ms))) {
@@ -1120,14 +1110,7 @@ int ObRADatumStore::ensure_reader_buffer(Reader &reader, ShrinkBuffer &buf, cons
 
 int ObRADatumStore::dump_block_if_need(const int64_t extra_size)
 {
-  int ret = OB_SUCCESS;
-  if (OB_UNLIKELY(need_dump(extra_size))) {
-    const int64_t target_dump_size = ObChunkStoreUtil::target_dump_size(
-        extra_size + mem_hold_ - mem_limit_, blocks_, DEFAULT_BLOCK_CNT, idx_blk_);
-    if (OB_FAIL(dump(false, std::max(target_dump_size, BIG_BLOCK_SIZE)))) {
-    }
-  }
-  return ret;
+  return ObChunkStoreUtil::dump_block_if_need(*this, extra_size);
 }
 
 bool ObRADatumStore::need_dump(const int64_t extra_size)

@@ -90,8 +90,7 @@ public:
   ~ObMacroBlockReadInfo() = default;
   OB_INLINE bool is_valid() const
   {
-    return macro_block_id_.is_valid() && offset_ >= 0 && size_ > 0
-        && io_desc_.is_valid();
+    return is_valid_storage_read(macro_block_id_, offset_, size_, io_desc_);
   }
   TO_STRING_KV(K_(offset), K_(size), K_(io_timeout_ms), K_(io_desc),
       K_(macro_block_id));

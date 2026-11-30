@@ -274,6 +274,19 @@ int ObBasicSysVar::do_check_and_convert(ObExecContext &ctx,
   return ret;
 }
 
+int ObBasicSysVar::run_special_session_update(
+    SessionSpecialUpdateFunc update_func, ObExecContext &ctx, const ObSetVar &set_var, const ObObj &val)
+{
+  int ret = OB_SUCCESS;
+  if (OB_ISNULL(update_func)) {
+    ret = OB_ERR_UNEXPECTED;
+    SQL_SESSION_LOG(ERROR, "function ptr session_special_update_ is NULL", K(ret));
+  } else {
+    ret = update_func(ctx, set_var, val);
+  }
+  return ret;
+}
+
 int ObBasicSysVar::session_update(ObExecContext &ctx,
                                   const ObSetVar &set_var,
                                   const ObObj &val)

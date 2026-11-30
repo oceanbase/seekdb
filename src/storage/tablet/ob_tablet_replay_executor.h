@@ -19,6 +19,7 @@
 #include <type_traits>
 #include "lib/utility/ob_macro_utils.h"
 #include "storage/meta_mem/ob_tablet_handle.h"
+#include "storage/multi_data_source/mds_ctx.h"
 #include "storage/tablet/ob_tablet.h"
 #include "storage/tablet/ob_tablet_binding_mds_user_data.h"
 #include "storage/tablet/ob_tablet_create_delete_mds_user_data.h"
@@ -69,6 +70,13 @@ public:
 
 
 protected:
+  template <typename UserData>
+  int replay_mds_status(storage::ObTabletHandle &tablet_handle, const UserData &user_data,
+                        mds::BufferCtx &ctx, const share::SCN &scn)
+  {
+    return replay_to_mds_table_(tablet_handle, user_data, static_cast<mds::MdsCtx &>(ctx), scn);
+  }
+
   template <typename UserData>
   int init_mds_status_replay(
       mds::BufferCtx &user_ctx, const share::SCN &scn, const UserData &user_data,

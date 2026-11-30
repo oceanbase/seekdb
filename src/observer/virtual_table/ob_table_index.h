@@ -83,18 +83,13 @@ private:
                               common::ObObj *cells,
                               int64_t col_count,
                               bool &is_end);
-  int add_fulltext_index_column(const common::ObString &database_name,
-                                const share::schema::ObTableSchema &table_schema,
-                                const share::schema::ObTableSchema *index_schema,
-                                common::ObObj *cells,
-                                int64_t col_count,
-                                const uint64_t column_id);
-  int add_vec_index_column(const common::ObString &database_name,
-                           const share::schema::ObTableSchema &table_schema,
-                           const share::schema::ObTableSchema *index_schema,
-                           common::ObObj *cells,
-                           int64_t col_count,
-                           const uint64_t column_id);
+  int add_special_index_column(const common::ObString &database_name,
+                               const share::schema::ObTableSchema &table_schema,
+                               const share::schema::ObTableSchema *index_schema,
+                               common::ObObj *cells,
+                               int64_t col_count,
+                               uint64_t column_id,
+                               bool is_fulltext);
   int get_show_column_name(const share::schema::ObTableSchema &table_schema,
                            const share::schema::ObColumnSchemaV2 &column_schema,
                            common::ObString &column_name);

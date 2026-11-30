@@ -139,43 +139,6 @@ private:
   int check_aux_table_schemas_exist(bool &is_all_exist);
 
 private:
-  struct ChangeTaskStatusFn final
-  {
-  public:
-    ChangeTaskStatusFn(common::hash::ObHashMap<uint64_t, rootserver::ObDomainDependTaskStatus> &dependent_task_result_map, ObLocalManagementService *local_management_service, int64_t &not_finished_cnt) :
-      dependent_task_result_map_(dependent_task_result_map),
-      local_management_service_(local_management_service),
-      not_finished_cnt_(not_finished_cnt)
-    {}
-  public:
-    ~ChangeTaskStatusFn() = default;
-    int operator() (common::hash::HashMapPair<uint64_t, rootserver::ObDomainDependTaskStatus> &entry);
-  public:
-    common::hash::ObHashMap<uint64_t, rootserver::ObDomainDependTaskStatus> &dependent_task_result_map_;
-    ObLocalManagementService *local_management_service_;
-    
-    int64_t &not_finished_cnt_;
-  };
-  struct CheckTaskStatusFn final
-  {
-  public:
-    CheckTaskStatusFn(common::hash::ObHashMap<uint64_t, rootserver::ObDomainDependTaskStatus> &dependent_task_result_map,
-                      int64_t &finished_task_cnt, bool &child_task_failed, bool &state_finished) :
-      dependent_task_result_map_(dependent_task_result_map),
-      finished_task_cnt_(finished_task_cnt),
-      child_task_failed_(child_task_failed),
-      state_finished_(state_finished)
-    {}
-  public:
-    ~CheckTaskStatusFn() = default;
-    int operator() (common::hash::HashMapPair<uint64_t, rootserver::ObDomainDependTaskStatus> &entry);
-  public:
-    common::hash::ObHashMap<uint64_t, rootserver::ObDomainDependTaskStatus> &dependent_task_result_map_;
-    int64_t &finished_task_cnt_;
-    bool &child_task_failed_;
-    bool &state_finished_;
-    
-  };
   static const int64_t OB_VEC_IVF_INDEX_BUILD_TASK_VERSION = 1;
   static const int64_t OB_VEC_IVF_MAX_BUILD_CHILD_TASK_NUM = 4;
   

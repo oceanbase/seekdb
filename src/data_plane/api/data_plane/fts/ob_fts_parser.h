@@ -23,6 +23,7 @@
 #include "lib/string/ob_string.h"
 #include "lib/utility/ob_macro_utils.h"
 #include "lib/utility/ob_print_utils.h"
+#include "data_plane/fts/ob_fts_struct.h"
 
 struct ObCharsetInfo;
 
@@ -30,8 +31,6 @@ namespace oceanbase
 {
 namespace storage
 {
-class ObAddWordFlag;
-
 class ObFTIKParam final
 {
 public:

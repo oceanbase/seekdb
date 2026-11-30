@@ -17,6 +17,7 @@
 
 #pragma once
 
+#include <algorithm>
 #include "share/ob_define.h"
 #include "share/vector/ob_bit_vector.h"
 #include "lib/alloc/ob_iallocator.h"
@@ -126,16 +127,96 @@ public:
         reinterpret_cast<intptr_t>(src_pointer) - reinterpret_cast<const char *>(src_base) - len);
   }
 
-  static int64_t select_batch_rows(const ObBitVector &skip, const int64_t start_pos,
-                                   const int64_t batch_size, uint16_t *selector)
+  template <typename BatchCtx, typename Allocate>
+  static int init_batch_ctx(BatchCtx *&batch_ctx, const int64_t col_cnt,
+                            const int64_t max_batch_size, Allocate allocate)
   {
-    int64_t size = 0;
-    for (int64_t i = start_pos; i < batch_size; ++i) {
-      if (!skip.at(i)) {
-        selector[size++] = i;
+    int ret = OB_SUCCESS;
+    if (OB_UNLIKELY(NULL == batch_ctx)) {
+      const int64_t size = sizeof(*batch_ctx)
+          + sizeof(*batch_ctx->datums_) * col_cnt
+          + sizeof(*batch_ctx->row_size_array_) * max_batch_size
+          + sizeof(*batch_ctx->selector_) * max_batch_size
+          + sizeof(*batch_ctx->stored_rows_) * max_batch_size;
+      char *begin = static_cast<char *>(allocate(size));
+      if (OB_UNLIKELY(max_batch_size <= 0)) {
+        ret = OB_ERR_UNEXPECTED;
+      } else if (NULL == begin) {
+        ret = OB_ALLOCATE_MEMORY_FAILED;
+      } else {
+        batch_ctx = reinterpret_cast<BatchCtx *>(begin);
+        char *mem = begin + sizeof(*batch_ctx);
+        bind_batch_field(batch_ctx->datums_, mem, col_cnt);
+        bind_batch_field(batch_ctx->stored_rows_, mem, max_batch_size);
+        bind_batch_field(batch_ctx->row_size_array_, mem, max_batch_size);
+        bind_batch_field(batch_ctx->selector_, mem, max_batch_size);
+        if (mem - begin != size) {
+          ret = OB_ERR_UNEXPECTED;
+        }
       }
     }
-    return size;
+    return ret;
+  }
+
+  template <typename Exprs, typename EvalCtx, typename Datum>
+  static int eval_batch_datums(const Exprs &exprs, EvalCtx &ctx, const ObBitVector &skip,
+                               const int64_t batch_size, Datum **datums, bool &all_batch_res)
+  {
+    int ret = OB_SUCCESS;
+    for (int64_t i = 0; i < exprs.count() && OB_SUCC(ret); ++i) {
+      auto *expr = exprs.at(i);
+      if (OB_ISNULL(expr)) {
+        datums[i] = nullptr;
+      } else if (OB_FAIL(expr->eval_batch(ctx, skip, batch_size))) {
+      } else if (!expr->is_batch_result()) {
+        all_batch_res = false;
+        break;
+      } else {
+        datums[i] = expr->locate_batch_datums(ctx);
+      }
+    }
+    return ret;
+  }
+
+  template <typename Store, typename Exprs, typename EvalCtx, typename StoredRow>
+  static int add_batch_from_skip(
+      Store &store, const Exprs &exprs, EvalCtx &ctx, const ObBitVector &skip,
+      const int64_t start_pos, const int64_t batch_size, int64_t &stored_rows_count, StoredRow **stored_rows)
+  {
+    int ret = OB_SUCCESS;
+    if (!store.is_inited()) {
+      ret = OB_ERR_UNEXPECTED;
+      SQL_ENG_LOG(WARN, "invalid arguments", "is_inited()", store.is_inited());
+    } else if (OB_FAIL(store.init_batch_ctx(exprs.count(), ctx.max_batch_size_))) {
+      SQL_ENG_LOG(WARN, "fail to exec init_batch_ctx(exprs.count(), ctx.max_batch_size_)", K(ret));
+    } else {
+      uint16_t *selector = store.batch_ctx_->selector_;
+      int64_t size = 0;
+      for (int64_t i = start_pos; i < batch_size; ++i) {
+        if (!skip.at(i)) {
+          selector[size++] = i;
+        }
+      }
+      stored_rows_count = size;
+      ret = store.add_batch(exprs, ctx, skip, batch_size, selector, size, stored_rows);
+    }
+    return ret;
+  }
+
+  template <typename Store, typename Exprs, typename EvalCtx, typename StoredRow>
+  static int append_selected_batch(
+      Store &store, const Exprs &exprs, EvalCtx &ctx, const ObBitVector &skip, const int64_t batch_size,
+      const uint16_t selector[], const int64_t size, StoredRow **stored_rows, bool all_batch_res)
+  {
+    auto &batch_ctx = *store.batch_ctx_;
+    int ret = eval_batch_datums(exprs, ctx, skip, batch_size, batch_ctx.datums_, all_batch_res);
+    if (OB_SUCC(ret) && !all_batch_res) {
+      ret = store.add_batch_fallback(exprs, ctx, skip, batch_size, selector, size, stored_rows);
+    } else if (OB_SUCC(ret)) {
+      ret = store.inner_add_batch(batch_ctx.datums_, exprs, selector, size,
+                                  nullptr == stored_rows ? batch_ctx.stored_rows_ : stored_rows);
+    }
+    return ret;
   }
 
   template <typename EvalCtx, typename StoredRow, typename AddRow>
@@ -246,16 +327,41 @@ public:
     mem_hold += delta;
   }
 
-  template <typename Blocks, typename IndexBlock>
-  static int64_t target_dump_size(const int64_t requested, const Blocks &blocks,
-                                  const int64_t default_block_count, const IndexBlock *index_block)
+  template <typename Store>
+  static int dump_block_if_need(Store &store, const int64_t extra_size)
   {
-    int64_t target = requested;
-    if ((nullptr == index_block && blocks.count() >= default_block_count - 1) ||
-        (nullptr != index_block && index_block->is_full())) {
-      target += IndexBlock::INDEX_BLOCK_SIZE;
+    if (OB_UNLIKELY(store.need_dump(extra_size))) {
+      using IndexBlock = typename Store::IndexBlock;
+      const auto *index_block = store.idx_blk_;
+      int64_t target = extra_size + store.mem_hold_ - store.mem_limit_;
+      if ((nullptr == index_block && store.blocks_.count() >= Store::DEFAULT_BLOCK_CNT - 1) ||
+          (nullptr != index_block && index_block->is_full())) {
+        target += IndexBlock::INDEX_BLOCK_SIZE;
+      }
+      return store.dump(false, std::max(target, int64_t{Store::BIG_BLOCK_SIZE}));
     }
-    return target;
+    return OB_SUCCESS;
+  }
+
+  template <typename Store, typename LinkNode, typename DumpNode>
+  static int dump_in_memory_blocks(int ret, Store &store, LinkNode *node, const bool all_dump,
+                                   const int64_t target_dump_size, DumpNode dump_node)
+  {
+    int64_t total_dumped_size = 0;
+    while (OB_SUCC(ret) && node != store.blk_mem_list_.get_header() &&
+        (all_dump || total_dumped_size < target_dump_size)) {
+      LinkNode *next_node = node->get_next();
+      void *mem = static_cast<void *>(node + 1);
+      if (OB_ISNULL(mem)) {
+        ret = OB_ERR_UNEXPECTED;
+      } else if (!store.is_last_block(mem)) {
+        ret = dump_node(node, mem, total_dumped_size);
+      }
+      if (OB_SUCC(ret)) {
+        node = next_node;
+      }
+    }
+    return ret;
   }
 
   template <typename RowIterator>
@@ -438,6 +544,14 @@ public:
     store.blocks_.reset();
     store.n_blocks_ = 0;
     store.row_cnt_ = 0;
+  }
+
+private:
+  template <typename T>
+  static void bind_batch_field(T *&field, char *&mem, const int64_t count)
+  {
+    field = reinterpret_cast<T *>(mem);
+    mem += sizeof(T) * count;
   }
 };
 

@@ -17,6 +17,7 @@
 #ifndef OCEANBASE_ENGINE_OB_OPERATOR_H_
 #define OCEANBASE_ENGINE_OB_OPERATOR_H_
 
+#include <algorithm>
 #include "lib/time/ob_tsc_timestamp.h"
 #include "lib/container/ob_fixed_array.h"
 #include "query/engine/basic/ob_batch_result_holder.h"
@@ -472,6 +473,19 @@ public:
 protected:
   virtual int do_drain_exch();
   int init_skip_vector();
+
+  template <typename FetchRows>
+  int fetch_limited_batch(const int64_t max_row_cnt, FetchRows fetch_rows)
+  {
+    int ret = fetch_rows(std::min(max_row_cnt, spec_.max_batch_size_));
+    if (common::OB_ITER_END == ret) {
+      brs_.size_ = 0;
+      brs_.end_ = true;
+      ret = common::OB_SUCCESS;
+    }
+    return ret;
+  }
+
   // Execute filter
   // Calc buffer does not reset internally, you need to reset it appropriately.
   int filter(const common::ObIArray<ObExpr *> &exprs, bool &filtered);

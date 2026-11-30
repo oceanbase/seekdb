@@ -37,6 +37,10 @@ class ObTabletTablesSet;
 class ObStorageMetaMemMgr;
 class ObITableArray;
 
+bool contains_memtable_with_end_scn(
+    ObIMemtable *const *memtables, const int64_t count,
+    const ObITable *table, const share::SCN &end_scn);
+
 class ObSSTableWrapper
 {
 public:
@@ -152,7 +156,6 @@ public:
   int assign(ObMemtableArray &dst_array) const;
   TO_STRING_KV(K_(count));
 private:
-  bool exist_memtable_with_end_scn(const ObITable *table, const share::SCN &end_scn);
   ObIMemtable *memtable_array_[MAX_MEMSTORE_CNT];
   int64_t count_;
 private:

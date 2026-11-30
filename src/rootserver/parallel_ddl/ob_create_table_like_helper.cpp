@@ -333,13 +333,9 @@ int ObCreateTableLikeHelper::generate_foreign_keys_()
 }
 
 
-int ObCreateTableLikeHelper::operate_schemas_() {
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(check_inner_stat_())) {
-  } else if (OB_FAIL(inner_create_table_(&arg_.ddl_stmt_str_,
-                                         replace_mock_fk_parent_table_id_))) {
-  }
-  return ret;
+int ObCreateTableLikeHelper::operate_schemas_()
+{
+  return create_table_checked_(arg_.ddl_stmt_str_, replace_mock_fk_parent_table_id_);
 }
 
 

@@ -40,6 +40,7 @@ class ObIOEventObserver;
 // All row must have same cell count and  projector.
 class ObRADatumStore
 {
+  friend class ObChunkStoreUtil;
 public:
 
   using ShrinkBuffer = ObShrinkBuffer<true>;

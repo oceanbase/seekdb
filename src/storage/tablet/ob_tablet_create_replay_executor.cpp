@@ -38,13 +38,7 @@ int ObTabletCreateReplayExecutor::init(
 
 int ObTabletCreateReplayExecutor::do_replay_(ObTabletHandle &tablet_handle)
 {
-  int ret = OB_SUCCESS;
-  mds::MdsCtx &user_ctx = static_cast<mds::MdsCtx&>(*user_ctx_);
-
-  if (OB_FAIL(replay_to_mds_table_(tablet_handle, *user_data_, user_ctx, scn_))) {
-  }
-
-  return ret;
+  return replay_mds_status(tablet_handle, *user_data_, *user_ctx_, scn_);
 }
 } // namespace storage
 } // namespace oceanbase

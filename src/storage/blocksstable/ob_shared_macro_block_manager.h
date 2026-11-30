@@ -34,6 +34,12 @@ class ObIndexBlockRebuilder;
 class ObSSTableMergeRes;
 struct ObSSTableBasicMeta;
 struct ObWholeDataStoreDesc;
+
+inline bool is_retryable_macro_ref_error(const int ret)
+{
+  return common::OB_ALLOCATE_MEMORY_FAILED == ret || common::OB_TIMEOUT == ret || common::OB_DISK_HUNG == ret;
+}
+
 struct ObBlockInfo
 {
 public:

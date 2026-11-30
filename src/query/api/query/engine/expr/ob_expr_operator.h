@@ -1150,10 +1150,9 @@ public:
                    const common::ObObjType type2);
    common::obj_cmp_func get_cmp_fun() const { return cmp_op_func2_; }
 
-   // pure virtual but implemented, derived classes can use this implement.
-   virtual int cg_expr(ObExprCGCtx &op_cg_ctx,
-                       const ObRawExpr &raw_expr,
-                       ObExpr &rt_expr) const override = 0;
+  int cg_expr(ObExprCGCtx &op_cg_ctx,
+              const ObRawExpr &raw_expr,
+              ObExpr &rt_expr) const override;
 
    static int cg_row_cmp_expr(const int row_dim, common::ObIAllocator &allocator,
                               const ObRawExpr &raw_expr,

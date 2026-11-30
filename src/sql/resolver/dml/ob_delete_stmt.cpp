@@ -114,18 +114,12 @@ int64_t ObDeleteStmt::to_string(char *buf, const int64_t buf_len) const
 
 int ObDeleteStmt::get_dml_table_infos(ObIArray<ObDmlTableInfo*>& dml_table_info)
 {
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(append(dml_table_info, table_info_))) {
-  }
-  return ret;
+  return append(dml_table_info, table_info_);
 }
 
 int ObDeleteStmt::get_dml_table_infos(ObIArray<const ObDmlTableInfo*>& dml_table_info) const
 {
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(append(dml_table_info, table_info_))) {
-  }
-  return ret;
+  return append(dml_table_info, table_info_);
 }
 
 int ObDeleteStmt::get_view_check_exprs(ObIArray<ObRawExpr*>& view_check_exprs) const

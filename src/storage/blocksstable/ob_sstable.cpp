@@ -1092,11 +1092,6 @@ int64_t ObSSTable::get_ref() const
   return cnt;
 }
 
-bool ObSSTable::ignore_ret(const int ret)
-{
-  return OB_ALLOCATE_MEMORY_FAILED == ret || OB_TIMEOUT == ret || OB_DISK_HUNG == ret;
-}
-
 void ObSSTable::dec_macro_ref() const
 {
   int ret = OB_SUCCESS;
@@ -1111,7 +1106,7 @@ void ObSSTable::dec_macro_ref() const
   do {
     safe_allocator.reuse();
     ret = get_meta(meta_handle, &safe_allocator);
-  } while (ignore_ret(ret));
+  } while (is_retryable_macro_ref_error(ret));
   if (OB_FAIL(ret)) {
   } else if (OB_UNLIKELY(!meta_handle.is_valid())) {
     ret = OB_ERR_UNEXPECTED;
@@ -1120,7 +1115,7 @@ void ObSSTable::dec_macro_ref() const
     do {
       iterator.reset();
       ret = meta_handle.get_sstable_meta().get_macro_info().get_data_block_iter(iterator);
-    } while (ignore_ret(ret));
+    } while (is_retryable_macro_ref_error(ret));
     if (OB_FAIL(ret)) {
     } else {
       while (OB_SUCC(iterator.get_next_macro_id(macro_id))) {
@@ -1134,7 +1129,7 @@ void ObSSTable::dec_macro_ref() const
     do {
       iterator.reset();
       ret = meta_handle.get_sstable_meta().get_macro_info().get_other_block_iter(iterator);
-    } while (ignore_ret(ret));
+    } while (is_retryable_macro_ref_error(ret));
     if (OB_FAIL(ret)) {
     } else {
       while (OB_SUCC(iterator.get_next_macro_id(macro_id))) {

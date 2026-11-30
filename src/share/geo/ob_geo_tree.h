@@ -1086,6 +1086,18 @@ public:
 
 };
 
+template <typename Point>
+int64_t format_geo_box_corners(
+    char *buf, const int64_t buf_len, const Point &min_corner, const Point &max_corner)
+{
+  int64_t pos = 0;
+  J_KV("min_p_.get<0>()", min_corner.template get<0>(),
+       "min_p_.get<1>()", min_corner.template get<1>(),
+       "max_p_.get<0>()", max_corner.template get<0>(),
+       "max_p_.get<1>()", max_corner.template get<1>());
+  return pos;
+}
+
 // box class for bg
 class ObCartesianBox
 {
@@ -1109,9 +1121,7 @@ public:
            || (std::isnan(min_p_.get<1>()) && std::isnan(max_p_.get<1>())); }
   int64_t to_string(char *buf, const int64_t buf_len) const
   {
-    int64_t pos = 0;
-    J_KV(K(min_p_.get<0>()), K(min_p_.get<1>()), K(max_p_.get<0>()), K(max_p_.get<1>()));
-    return pos;
+    return common::format_geo_box_corners(buf, buf_len, min_p_, max_p_);
   }
   bool Contains(ObCartesianBox &other);
   bool Intersects(ObCartesianBox &other);
@@ -1140,9 +1150,7 @@ public:
            && std::isnan(max_p_.get<0>()) && std::isnan(max_p_.get<1>()); }
   int64_t to_string(char *buf, const int64_t buf_len) const
   {
-    int64_t pos = 0;
-    J_KV(K(min_p_.get<0>()), K(min_p_.get<1>()), K(max_p_.get<0>()), K(max_p_.get<1>()));
-    return pos;
+    return common::format_geo_box_corners(buf, buf_len, min_p_, max_p_);
   }
 private:
   ObWkbGeogInnerPoint min_p_; // point of minimal x,y

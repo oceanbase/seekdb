@@ -16,6 +16,7 @@
 
 #define USING_LOG_PREFIX COMMON
 #include "ob_datum_row_store.h"
+#include "common/row/ob_row_util.h"
 namespace oceanbase
 {
 namespace blocksstable
@@ -38,6 +39,7 @@ struct ObDatumRowStore::BlockInfo
   OB_INLINE void advance(const int64_t length) { curr_data_pos_ += length; }
   OB_INLINE BlockInfo *get_next_block() { return next_; }
   OB_INLINE const BlockInfo *get_next_block() const { return next_; }
+  OB_INLINE void set_next_block(BlockInfo *block) { next_ = block; }
   OB_INLINE int64_t get_block_size() const { return block_size_; };
 
   int append_row(const ObDatumRow &row, const int64_t length);
@@ -73,22 +75,6 @@ int ObDatumRowStore::BlockInfo::append_row(const ObDatumRow &row, const int64_t 
 }
 
 ////////////////////////////////////////////////////////////////
-ObDatumRowStore::BlockList::BlockList()
-    :first_(NULL),
-     last_(NULL),
-     count_(0),
-     used_mem_size_(0)
-{
-};
-
-void ObDatumRowStore::BlockList::reset()
-{
-  first_ = NULL;
-  last_ = NULL;
-  count_ = 0;
-  used_mem_size_ = 0;
-}
-
 int ObDatumRowStore::BlockList::add_last(BlockInfo *block)
 {
   int ret = OB_SUCCESS;
@@ -97,22 +83,9 @@ int ObDatumRowStore::BlockList::add_last(BlockInfo *block)
     STORAGE_LOG(WARN, "invalid argument", K(ret), K(block));
   } else {
     block->next_ = NULL;
-    if (OB_ISNULL(last_)) {
-      if (OB_ISNULL(first_)) {
-        first_ = block;
-        last_ = block;
-      } else {
-        ret = OB_ERR_UNEXPECTED;
-        STORAGE_LOG(WARN, "invalid block list", K(ret), K_(last), K_(first));
-      }
-    } else {
-      last_->next_ = block;
-      last_ = block;
+    if (OB_FAIL(append_nonnull_block(block))) {
+      STORAGE_LOG(WARN, "invalid block list", K(ret), K_(last), K_(first));
     }
-  }
-  if (OB_SUCC(ret)) {
-    used_mem_size_ += block->get_block_size();
-    ++count_;
   }
   return ret;
 }
@@ -176,14 +149,7 @@ void ObDatumRowStore::clear_rows()
 int ObDatumRowStore::new_block(int64_t block_size, ObDatumRowStore::BlockInfo *&block)
 {
   int ret = OB_SUCCESS;
-  // normalize block size
-  if (block_size > BIG_BLOCK_SIZE) {
-    block_size = OB_MAX_ROW_LENGTH_IN_MEMTABLE;
-  } else if (block_size > NORMAL_BLOCK_SIZE) {
-    block_size = BIG_BLOCK_SIZE;
-  } else {
-    block_size = NORMAL_BLOCK_SIZE;
-  }
+  block_size = common::ObRowUtil::normalize_store_block_size(block_size);
   // Ensure all memory is allocated in the active server runtime.
   block = static_cast<BlockInfo *>(inner_alloc_.alloc(block_size + sizeof(BlockInfo)));
   if (OB_ISNULL(block)) {

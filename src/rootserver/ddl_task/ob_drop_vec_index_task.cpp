@@ -538,61 +538,8 @@ int ObDropVecIndexTask::create_drop_index_task(
     int64_t &task_id,
     const bool is_domain_index)
 {
-  int ret = OB_SUCCESS;
-  ObSqlString drop_index_sql;
-  const ObTableSchema *index_schema = nullptr;
-  const ObDatabaseSchema *database_schema = nullptr;
-  const ObTableSchema *data_table_schema = nullptr;
-  bool is_index_exist = false;
-  if (OB_UNLIKELY(OB_INVALID_ID == index_tid || index_name.empty())) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(guard.check_table_exist(index_tid, is_index_exist))) {
-  } else if (!is_index_exist) {
-    // nothing to do, just by pass.
-    task_id = -1;
-  } else if (OB_FAIL(guard.get_table_schema( index_tid, index_schema))) {
-  } else if (OB_ISNULL(index_schema)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(guard.get_database_schema( index_schema->get_database_id(), database_schema))) {
-  } else if (OB_FAIL(guard.get_table_schema( index_schema->get_data_table_id(), data_table_schema))) {
-  } else if (OB_UNLIKELY(nullptr == database_schema || nullptr == data_table_schema)) {
-    if (OB_ISNULL(data_table_schema) && drop_index_arg_.is_hidden_) {
-      task_id = -1;
-      LOG_INFO("hidden data_table maybe removed when offline ddl is failed, skip drop", 
-        K(ret), K(index_tid), K(index_name));
-    } else {
-      ret = OB_ERR_UNEXPECTED;
-    }
-  } else if (is_domain_index && OB_FAIL(drop_index_sql.assign(drop_index_arg_.ddl_stmt_str_))) {
-  } else {
-    int64_t ddl_rpc_timeout_us = 0;
-    obcall::ObDropIndexArg arg;
-    obcall::ObDropIndexRes res;
-    arg.is_inner_            = true;
-    
-    
-    arg.index_table_id_      = index_tid;
-    arg.session_id_          = data_table_schema->get_session_id();
-    arg.index_name_          = index_name;
-    arg.table_name_          = data_table_schema->get_table_name();
-    arg.database_name_       = database_schema->get_database_name_str();
-    arg.index_action_type_   = obcall::ObIndexArg::DROP_INDEX;
-    arg.ddl_stmt_str_        = drop_index_sql.string();
-    arg.is_add_to_scheduler_ = true;
-    arg.task_id_             = task_id_;
-    arg.is_hidden_           = drop_index_arg_.is_hidden_;
-    if (OB_FAIL(ObDDLUtil::get_ddl_rpc_timeout(
-            index_schema->get_all_part_num() + data_table_schema->get_all_part_num(), ddl_rpc_timeout_us))) {
-      ret = OB_INVALID_ARGUMENT;
-    } else if (OB_FAIL(share::local_ddl_serial_call([&]{ return ::oceanbase::share::server_service<::oceanbase::rootserver::ObLocalManagementService>()->drop_index(arg, res); }))) {
-    } else {
-      task_id = res.task_id_;
-    }
-    LOG_INFO("drop index", K(ret), K(index_tid), K(index_name), K(task_id),
-        "data table name", data_table_schema->get_table_name_str(),
-        "database name", database_schema->get_database_name_str());
-  }
-  return ret;
+  return submit_vector_index_child_drop(
+      guard, index_tid, index_name, task_id, is_domain_index, drop_index_arg_, nullptr);
 }
 
 int ObDropVecIndexTask::create_drop_share_index_task()
@@ -676,9 +623,8 @@ int ObDropVecIndexTask::cleanup_impl()
     ret = OB_INVALID_ARGUMENT;
   } else if (OB_FAIL(finish())) {
   } else if (OB_FAIL(report_error_code(unused_str))) {
-  } else if (OB_FAIL(ObDDLTaskRecordOperator::delete_record(*GCTX.sql_proxy_, task_id_))) {
   } else {
-    need_retry_ = false;
+    ret = delete_task_record_and_stop_retry();
   }
   LOG_INFO("clean task finished", K(ret), K(*this));
   return ret;

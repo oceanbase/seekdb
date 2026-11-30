@@ -77,7 +77,7 @@ int ObIntegerBaseDiffDecoder::decode(const ObColumnDecoderCtx &ctx, common::ObDa
 
 int ObIntegerBaseDiffDecoder::update_pointer(const char *old_block, const char *cur_block)
 {
-  return update_header_pointer(is_inited(), header_, old_block, cur_block);
+  return relocate_block_pointers(is_inited(), old_block, cur_block, header_);
 }
 
 #define INT_DIFF_UNPACK_VALUES(ctx, row_ids, row_cap, datums, datum_len, data_offset, unpack_type) \

@@ -71,7 +71,7 @@ int ObMediumLoop::loop()
     if (OB_TMP_FAIL(loop_tablets(ls, func))) {
       tablet_iter_.finish_scan();
       tablet_iter_.update_merge_finish(false);
-      if (OB_SIZE_OVERFLOW != tmp_ret && !schedule_ignore_error(tmp_ret)) {
+      if (OB_SIZE_OVERFLOW != tmp_ret && !is_ignorable_schedule_error(tmp_ret)) {
         LOG_ERROR("failed to schedule merge", K(tmp_ret));
       }
     }

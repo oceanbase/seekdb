@@ -28,6 +28,11 @@ namespace oceanbase
 namespace compaction
 {
 
+inline bool is_ignorable_schedule_error(const int ret)
+{
+  return common::OB_ITER_END == ret || common::OB_STATE_NOT_MATCH == ret || common::OB_LS_NOT_EXIST == ret;
+}
+
 struct ObScheduleStatistics
 {
 public:

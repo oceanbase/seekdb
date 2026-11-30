@@ -17,6 +17,7 @@
 #ifndef OBDEV_SRC_SQL_DAS_ITER_OB_DAS_LOOKUP_ITER_H_
 #define OBDEV_SRC_SQL_DAS_ITER_OB_DAS_LOOKUP_ITER_H_
 
+#include <algorithm>
 #include "sql/das/iter/ob_das_iter.h"
 #include "lib/utility/ob_tracepoint.h"
 namespace oceanbase
@@ -100,6 +101,24 @@ protected:
   virtual int do_index_lookup() = 0;
   virtual int check_index_lookup() = 0;
   int read_lookup_batch(int64_t &count, int64_t capacity, bool &get_next_rows);
+  int start_lookup_output()
+  {
+    const int ret = do_index_lookup();
+    if (OB_SUCCESS == ret) {
+      state_ = OUTPUT_ROWS;
+    }
+    return ret;
+  }
+
+  template <typename SaveProjection, typename RestoreProjection>
+  int read_next_lookup_row(
+      int64_t row_batch_count, SaveProjection save_projection, RestoreProjection restore_projection);
+  template <typename SaveProjection, typename RestoreProjection>
+  int read_next_lookup_rows(
+      int64_t &count, int64_t capacity, int64_t row_batch_count, int64_t index_capacity_limit,
+      SaveProjection save_projection, RestoreProjection restore_projection);
+
+  static int64_t lookup_row_batch_limit(const int64_t &default_count);
 
 protected:
   enum LookupState : uint32_t
@@ -127,6 +146,147 @@ protected:
   common::ObArenaAllocator &get_arena_allocator() { return lookup_memctx_->get_arena_allocator(); }
   lib::MemoryContext lookup_memctx_;
 };
+
+template <typename SaveProjection, typename RestoreProjection>
+int ObDASLookupIter::read_next_lookup_row(
+    const int64_t row_batch_count, SaveProjection save_projection, RestoreProjection restore_projection)
+{
+  int ret = OB_SUCCESS;
+  bool got_next_row = false;
+  do {
+    switch (state_) {
+      case INDEX_SCAN: {
+        reset_lookup_state();
+        while (OB_SUCC(ret) && !index_end_ && lookup_rowkey_cnt_ < row_batch_count) {
+          index_table_iter_->clear_evaluated_flag();
+          if (OB_FAIL(index_table_iter_->get_next_row())) {
+            if (OB_UNLIKELY(OB_ITER_END != ret)) {
+            } else {
+              index_end_ = true;
+              ret = OB_SUCCESS;
+            }
+          } else if (OB_FAIL(add_rowkey())) {
+          } else if (OB_FAIL(save_projection())) {
+          } else {
+            ++lookup_rowkey_cnt_;
+          }
+        }
+
+        if (OB_SUCC(ret)) {
+          if (OB_LIKELY(lookup_rowkey_cnt_ > 0)) {
+            state_ = DO_LOOKUP;
+          } else {
+            state_ = FINISHED;
+          }
+        }
+        break;
+      }
+
+      case DO_LOOKUP: {
+        ret = start_lookup_output();
+        break;
+      }
+
+      case OUTPUT_ROWS: {
+        data_table_iter_->clear_evaluated_flag();
+        if (OB_FAIL(data_table_iter_->get_next_row())) {
+          if (OB_LIKELY(OB_ITER_END == ret)) {
+            ret = OB_SUCCESS;
+            if (OB_FAIL(check_index_lookup())) {
+            } else {
+              state_ = INDEX_SCAN;
+            }
+          } else {
+          }
+        } else {
+          got_next_row = true;
+          ++lookup_row_cnt_;
+          ret = restore_projection();
+        }
+        break;
+      }
+
+      case FINISHED: {
+        ret = OB_ITER_END;
+        break;
+      }
+      default: {
+        ret = OB_ERR_UNEXPECTED;
+        SQL_DAS_LOG(WARN, "unexpected lookup state", K_(state));
+      }
+    }
+  } while (!got_next_row && OB_SUCC(ret));
+
+  return ret;
+}
+
+template <typename SaveProjection, typename RestoreProjection>
+int ObDASLookupIter::read_next_lookup_rows(
+    int64_t &count, const int64_t capacity, const int64_t row_batch_count,
+    const int64_t index_capacity_limit, SaveProjection save_projection, RestoreProjection restore_projection)
+{
+  int ret = OB_SUCCESS;
+  bool get_next_rows = false;
+  do {
+    switch (state_) {
+      case INDEX_SCAN: {
+        reset_lookup_state();
+        int64_t storage_count = 0;
+        int64_t index_capacity = 0;
+        while (OB_SUCC(ret) && !index_end_ && lookup_rowkey_cnt_ < row_batch_count) {
+          storage_count = 0;
+          index_capacity = std::min(index_capacity_limit, std::min(max_size_, row_batch_count - lookup_rowkey_cnt_));
+          index_table_iter_->clear_evaluated_flag();
+          if (OB_FAIL(index_table_iter_->get_next_rows(storage_count, index_capacity))) {
+            if (OB_UNLIKELY(OB_ITER_END != ret)) {
+            } else {
+              if (storage_count == 0) {
+                index_end_ = true;
+              }
+              ret = OB_SUCCESS;
+            }
+          }
+          if (OB_SUCC(ret) && storage_count > 0) {
+            if (OB_FAIL(add_rowkeys(storage_count))) {
+            } else if (OB_FAIL(save_projection(storage_count))) {
+            } else {
+              lookup_rowkey_cnt_ += storage_count;
+            }
+          }
+        }
+
+        if (OB_SUCC(ret)) {
+          if (OB_LIKELY(lookup_rowkey_cnt_ > 0)) {
+            state_ = DO_LOOKUP;
+          } else {
+            state_ = FINISHED;
+          }
+        }
+        break;
+      }
+
+      case DO_LOOKUP: {
+        ret = start_lookup_output();
+        break;
+      }
+
+      case OUTPUT_ROWS: {
+        ret = read_lookup_batch(count, capacity, get_next_rows);
+        if (OB_SUCC(ret) && get_next_rows) {
+          ret = restore_projection(count);
+        }
+        break;
+      }
+
+      case FINISHED: {
+        ret = OB_ITER_END;
+        break;
+      }
+    }
+  } while (!get_next_rows && OB_SUCC(ret));
+
+  return ret;
+}
 
 }  // namespace sql
 }  // namespace oceanbase

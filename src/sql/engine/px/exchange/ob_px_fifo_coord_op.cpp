@@ -65,13 +65,7 @@ int ObPxFifoCoordOp::inner_get_next_row()
 
 int ObPxFifoCoordOp::inner_get_next_batch(const int64_t max_row_cnt)
 {
-  int ret = fetch_rows(std::min(max_row_cnt, MY_SPEC.max_batch_size_));
-  if (OB_ITER_END == ret) {
-    brs_.size_ = 0;
-    brs_.end_ = true;
-    ret = OB_SUCCESS;
-  }
-  return ret;
+  return fetch_limited_batch(max_row_cnt, [this](const int64_t count) { return fetch_rows(count); });
 }
 
 int ObPxFifoCoordOp::fetch_rows(const int64_t row_cnt)

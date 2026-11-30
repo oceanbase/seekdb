@@ -28,6 +28,7 @@
 #include "storage/blocksstable/ob_shared_macro_block_manager.h"
 #include "storage/ddl/ob_tablet_ddl_kv.h"
 #include "storage/tablet/ob_tablet_medium_info_reader.h"
+#include "storage/tablet/ob_table_store_util.h"
 #include "storage/tablet/ob_tablet_mds_node_dump_operator.h"
 #include "storage/tx_storage/ob_ls_service.h"
 #include "storage/tx/ob_ts_mgr.h"
@@ -1350,7 +1351,7 @@ int ObTablet::partial_deserialize(
     do {
       if (OB_FAIL(load_deserialize_current(allocator, buf, len, new_pos, false/*pull memtable*/))) {
       }
-    } while (ignore_ret(ret));
+    } while (is_retryable_macro_ref_error(ret));
   }
 
   if (OB_FAIL(ret)) {
@@ -2156,7 +2157,7 @@ void ObTablet::dec_table_store_ref_cnt()
   } else {
     do {
       ret = fetch_table_store(table_store_wrapper);
-    } while (ignore_ret(ret));
+    } while (is_retryable_macro_ref_error(ret));
     if (OB_FAIL(ret)) {
     } else {
       table_store_wrapper.get_member()->dec_macro_ref();
@@ -2207,7 +2208,7 @@ void ObTablet::dec_linked_block_ref_cnt(const ObMetaDiskAddr &head_addr)
           if (OB_ITER_END == ret) {
             ret = OB_SUCCESS;
             break;
-          } else if (ignore_ret(ret)) {
+          } else if (is_retryable_macro_ref_error(ret)) {
             ret = OB_SUCCESS;
             // retry
           } else {
@@ -2218,11 +2219,6 @@ void ObTablet::dec_linked_block_ref_cnt(const ObMetaDiskAddr &head_addr)
       }
     }
   }
-}
-
-bool ObTablet::ignore_ret(const int ret)
-{
-  return OB_ALLOCATE_MEMORY_FAILED == ret || OB_TIMEOUT == ret || OB_DISK_HUNG == ret;
 }
 
 void ObTablet::set_initial_addr()
@@ -4580,7 +4576,7 @@ int ObTablet::rebuild_memtable(common::ObIArray<ObTableHandleV2> &handle_array)
       } else if (memtable->is_empty()) {
         FLOG_INFO("Empty memtable discarded", KPC(memtable));
       } else if (table->get_end_scn() < end_scn) {
-      } else if (exist_memtable_with_end_scn(table, end_scn)) {
+      } else if (contains_memtable_with_end_scn(memtables_, memtable_count_, table, end_scn)) {
         FLOG_INFO("duplicated memtable with same end_scn discarded", KPC(table), K(end_scn));
       } else if (OB_FAIL(add_memtable(memtable))) {
       } else {
@@ -4636,28 +4632,6 @@ int ObTablet::add_memtable(ObIMemtable* const table)
     table->inc_ref();
   }
   return ret;
-}
-
-bool ObTablet::exist_memtable_with_end_scn(const ObITable *table, const SCN &end_scn)
-{
-  // when frozen memtable's log was not committed, its right boundary is open (end_scn == MAX)
-  // the right boundary would be refined asynchronuously
-  // we need to make sure duplicate memtable was not added to tablet,
-  // and ensure active memtable could be added to tablet
-  bool is_exist = false;
-  if (0 >= memtable_count_) {
-  } else if (table->get_end_scn() == end_scn || end_scn.is_max()) {
-    // Pay Attention!!!
-    // The end scn of memtable can only be max or a certain value.
-    for (int64_t i = memtable_count_ - 1; i >= 0 ; --i) {
-      const ObIMemtable *memtable = memtables_[i];
-      if (memtable == table) {
-        is_exist = true;
-        break;
-      }
-    }
-  }
-  return is_exist;
 }
 
 int ObTablet::assign_memtables(ObIMemtable * const * memtables, const int64_t memtable_count)

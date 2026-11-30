@@ -1090,20 +1090,8 @@ int ObChunkDatumStore::add_batch(
     StoredRow **stored_rows,
     const int64_t start_pos /* 0 */)
 {
-  int ret = OB_SUCCESS;
-  // FIXME bin.lb: adapt to selector version currently,
-  // may be need an optimized implementation for no skip.
-  CK(is_inited());
-  OZ(init_batch_ctx(exprs.count(), ctx.max_batch_size_));
-  if (OB_SUCC(ret)) {
-    const int64_t size = ObChunkStoreUtil::select_batch_rows(skip, start_pos, batch_size, batch_ctx_->selector_);
-    stored_rows_count = size;
-    if (OB_FAIL(add_batch(exprs, ctx, skip, batch_size,
-                          batch_ctx_->selector_, size, stored_rows))) {
-    }
-  }
-
-  return ret;
+  return ObChunkStoreUtil::add_batch_from_skip(
+      *this, exprs, ctx, skip, start_pos, batch_size, stored_rows_count, stored_rows);
 }
 
 int ObChunkDatumStore::add_batch(const common::ObIArray<ObExpr *> &exprs, ObEvalCtx &ctx,
@@ -1119,30 +1107,9 @@ int ObChunkDatumStore::add_batch(const common::ObIArray<ObExpr *> &exprs, ObEval
   if (OB_SUCC(ret) && need_dump(0) && OB_FAIL(dump(reuse_block, dump_last_block))) {
   }
   DisableDumpGuard disable_dump(*this);
-  bool all_batch_res = true;
-  for (int64_t i = 0; i < exprs.count() && OB_SUCC(ret); i++) {
-    ObExpr *e = exprs.at(i);
-    if (OB_ISNULL(e)) {
-      batch_ctx_->datums_[i] = nullptr;
-    } else if (OB_FAIL(e->eval_batch(ctx, skip, batch_size))) {
-    } else {
-      if (!e->is_batch_result()) {
-        all_batch_res = false;
-        break;
-      } else {
-        batch_ctx_->datums_[i] = e->locate_batch_datums(ctx);
-      }
-    }
-  }
-  if (OB_SUCC(ret) && !all_batch_res) {
-    if (OB_FAIL(add_batch_fallback(exprs, ctx, skip, batch_size, selector, size, stored_rows))) {
-    }
-  }
-
-  if (OB_SUCC(ret) && all_batch_res) {
-    if (OB_FAIL(inner_add_batch(batch_ctx_->datums_, exprs, selector, size,
-                                NULL == stored_rows ? batch_ctx_->stored_rows_ : stored_rows))) {
-    }
+  if (OB_SUCC(ret)) {
+    ret = ObChunkStoreUtil::append_selected_batch(
+        *this, exprs, ctx, skip, batch_size, selector, size, stored_rows, true /* all_batch_res */);
   }
   return ret;
 }
@@ -1899,38 +1866,8 @@ OB_DEF_SERIALIZE_SIZE(ObChunkDatumStore)
 
 int ObChunkDatumStore::init_batch_ctx(const int64_t col_cnt, const int64_t max_batch_size)
 {
-  int ret = OB_SUCCESS;
-  if (OB_UNLIKELY(NULL == batch_ctx_)) {
-    const int64_t size = sizeof(*batch_ctx_)
-        + sizeof(ObDatum *) * col_cnt
-        + sizeof(*batch_ctx_->row_size_array_) * max_batch_size
-        + sizeof(*batch_ctx_->selector_) * max_batch_size
-        + sizeof(*batch_ctx_->stored_rows_) * max_batch_size;
-    char *mem = static_cast<char *>(allocator_->alloc(size));
-    if (OB_UNLIKELY(max_batch_size <= 0)) {
-      ret = OB_ERR_UNEXPECTED;
-    } else if (NULL == mem) {
-      ret = OB_ALLOCATE_MEMORY_FAILED;
-    } else {
-      auto begin = mem;
-      batch_ctx_ = reinterpret_cast<BatchCtx *>(mem);
-      mem += sizeof(*batch_ctx_);
-#define SET_BATCH_CTX_FIELD(X, N) \
-      batch_ctx_->X = reinterpret_cast<typeof(batch_ctx_->X)>(mem); \
-      mem += sizeof(*batch_ctx_->X) * N;
-
-      SET_BATCH_CTX_FIELD(datums_, col_cnt);
-      SET_BATCH_CTX_FIELD(stored_rows_, max_batch_size);
-      SET_BATCH_CTX_FIELD(row_size_array_, max_batch_size);
-      SET_BATCH_CTX_FIELD(selector_, max_batch_size);
-#undef SET_BATCH_CTX_FIELD
-
-      if (mem - begin != size) {
-        ret = OB_ERR_UNEXPECTED;
-      }
-    }
-  }
-  return ret;
+  return ObChunkStoreUtil::init_batch_ctx(batch_ctx_, col_cnt, max_batch_size,
+      [this](const int64_t size) { return allocator_->alloc(size); });
 }
 
 void ObChunkDatumStore::free_tmp_dump_blk()

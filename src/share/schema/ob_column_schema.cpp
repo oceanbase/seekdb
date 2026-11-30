@@ -570,20 +570,14 @@ int ObColumnSchemaV2::convert_column_id(const hash::ObHashMap<uint64_t, uint64_t
 
 int ObColumnSchemaV2::serialize_extended_type_info(char *buf, const int64_t buf_len, int64_t &pos) const
 {
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(serialize_string_array(buf, buf_len, pos, extended_type_info_))) {
-  }
-  return ret;
+  return serialize_string_array(buf, buf_len, pos, extended_type_info_);
 }
 
 int ObColumnSchemaV2::deserialize_extended_type_info(const char *buf,
                                                       const int64_t data_len,
                                                       int64_t &pos)
 {
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(deserialize_string_array(buf, data_len, pos, extended_type_info_, get_allocator()))) {
-  }
-  return ret;
+  return deserialize_string_array(buf, data_len, pos, extended_type_info_, get_allocator());
 }
 
 int ObColumnSchemaV2::set_geo_type(const int32_t type_val)

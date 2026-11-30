@@ -153,6 +153,8 @@ public:
                               const ObSetVar &set_var,
                               const ObBasicSysVar &sys_var,
                               const common::ObObj &val);
+  using SessionSpecialUpdateFunc =
+      int (*)(sql::ObExecContext &ctx, const ObSetVar &set_var, const common::ObObj &val);
   typedef int (*ToStrFunc)(common::ObIAllocator &allocator,
                            const sql::ObBasicSessionInfo &session,
                            const ObBasicSysVar &sys_var,
@@ -261,6 +263,9 @@ public:
   DECLARE_TO_STRING;
 
 protected:
+  static int run_special_session_update(SessionSpecialUpdateFunc update_func, sql::ObExecContext &ctx,
+                                        const ObSetVar &set_var, const common::ObObj &val);
+
   // The current setting operation for base_value and inc_value follows a simple principle:
   // 1. Only base_value will be set together with min_value/max_value, and there is no need to check if base_value is valid.
   //    Currently only the init interface.
@@ -670,10 +675,6 @@ private:
 class ObSessionSpecialIntSysVar : public ObIntSysVar
 {
 public:
-  typedef int (*SessionSpecialUpdateFunc)(sql::ObExecContext &ctx,
-                                          const ObSetVar &set_var,
-                                          const common::ObObj &val);
-public:
   ObSessionSpecialIntSysVar(OnCheckAndConvertFunc on_check_and_convert = NULL,
                          SessionSpecialUpdateFunc session_special_update = NULL,
                          ToObjFunc to_select_obj = NULL,
@@ -689,15 +690,9 @@ public:
   }
   virtual ~ObSessionSpecialIntSysVar() {}
 
-  virtual int session_update(sql::ObExecContext &ctx, const ObSetVar &set_var, const common::ObObj &val)
+  int session_update(sql::ObExecContext &ctx, const ObSetVar &set_var, const common::ObObj &val) override
   {
-    int ret = common::OB_SUCCESS;
-    if (OB_ISNULL(session_special_update_)) {
-      ret = common::OB_ERR_UNEXPECTED;
-      SQL_SESSION_LOG(ERROR, "function ptr session_special_update_ is NULL", K(ret));
-    } else if (OB_FAIL(session_special_update_(ctx, set_var, val))) {
-    }
-    return ret;
+    return run_special_session_update(session_special_update_, ctx, set_var, val);
   }
 
 private:
@@ -708,10 +703,6 @@ private:
 
 class ObSessionSpecialVarcharSysVar : public ObVarcharSysVar
 {
-public:
-  typedef int (*SessionSpecialUpdateFunc)(sql::ObExecContext &ctx,
-                                          const ObSetVar &set_var,
-                                          const common::ObObj &val);
 public:
   ObSessionSpecialVarcharSysVar(OnCheckAndConvertFunc on_check_and_convert = NULL,
                          OnUpdateFunc on_update = NULL,
@@ -729,15 +720,9 @@ public:
   }
   virtual ~ObSessionSpecialVarcharSysVar() {}
 
-  virtual int session_update(sql::ObExecContext &ctx, const ObSetVar &set_var, const common::ObObj &val)
+  int session_update(sql::ObExecContext &ctx, const ObSetVar &set_var, const common::ObObj &val) override
   {
-    int ret = common::OB_SUCCESS;
-    if (OB_ISNULL(session_special_update_)) {
-      ret = common::OB_ERR_UNEXPECTED;
-      SQL_SESSION_LOG(ERROR, "function ptr session_special_update_ is NULL", K(ret));
-    } else if (OB_FAIL(session_special_update_(ctx, set_var, val))) {
-    }
-    return ret;
+    return run_special_session_update(session_special_update_, ctx, set_var, val);
   }
 
 private:
@@ -748,10 +733,6 @@ private:
 
 class ObSessionSpecialBoolSysVar : public ObBoolSysVar
 {
-public:
-  typedef int (*SessionSpecialUpdateFunc)(sql::ObExecContext &ctx,
-                                          const ObSetVar &set_var,
-                                          const common::ObObj &val);
 public:
   ObSessionSpecialBoolSysVar(OnCheckAndConvertFunc on_check_and_convert = NULL,
                          OnUpdateFunc on_update = NULL,
@@ -769,15 +750,9 @@ public:
   }
   virtual ~ObSessionSpecialBoolSysVar() {}
 
-  virtual int session_update(sql::ObExecContext &ctx, const ObSetVar &set_var, const common::ObObj &val)
+  int session_update(sql::ObExecContext &ctx, const ObSetVar &set_var, const common::ObObj &val) override
   {
-    int ret = common::OB_SUCCESS;
-    if (OB_ISNULL(session_special_update_)) {
-      ret = common::OB_ERR_UNEXPECTED;
-      SQL_SESSION_LOG(ERROR, "function ptr session_special_update_ is NULL", K(ret));
-    } else if (OB_FAIL(session_special_update_(ctx, set_var, val))) {
-    }
-    return ret;
+    return run_special_session_update(session_special_update_, ctx, set_var, val);
   }
 
 private:

@@ -209,7 +209,6 @@ public:
   int set(const ObTabletID key, DASRuntimeTabletAccess *value);
   int get(const ObTabletID key, DASRuntimeTabletAccess *&value);
 private:
-  int find_node(const ObTabletID key, TabletHashNode *head, TabletHashNode *&node) const;
 
   common::ObIAllocator &allocator_;
   int64_t bucket_num_;

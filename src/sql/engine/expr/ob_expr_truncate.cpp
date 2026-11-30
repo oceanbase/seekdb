@@ -17,6 +17,7 @@
 #define USING_LOG_PREFIX SQL_ENG
 
 #include "sql/engine/expr/ob_expr_truncate.h"
+#include "share/object/ob_decint_scale_util.h"
 #include "sql/engine/expr/ob_datum_cast.h"
 
 #define GET_SCALE_FOR_CALC(scale) (scale < 0 ? max((-1) * OB_MAX_DECIMAL_PRECISION, scale) : \
@@ -194,7 +195,7 @@ int ObExprTruncate::do_trunc_decimalint(
     // do nothing
   } else if (res_val.get_int_bytes() != expected_int_bytes) {
     ObDecimalIntBuilder tmp_val;
-    if (OB_FAIL(ObDatumCast::align_decint_precision_unsafe(
+    if (OB_FAIL(decint_scale::align_decint_precision_unsafe(
         res_val.get_decimal_int(), res_val.get_int_bytes(), expected_int_bytes, tmp_val))) {
     } else {
       res_val.from(tmp_val);

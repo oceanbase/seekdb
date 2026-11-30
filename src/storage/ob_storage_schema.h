@@ -210,7 +210,6 @@ private:
   template <typename T>
   int serialize_schema_array(
       char *buf, const int64_t data_len, int64_t &pos, const common::ObIArray<T> &array) const;
-  int serialize_column_array(char *buf, const int64_t data_len, int64_t &pos) const;
   int deserialize_rowkey_column_array(const char *buf, const int64_t data_len, int64_t &pos);
   int deserialize_column_array(ObIAllocator &allocator, const char *buf, const int64_t data_len, int64_t &pos);
   int deserialize_skip_idx_attr_array(const char *buf, const int64_t data_len, int64_t &pos);

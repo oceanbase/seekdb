@@ -428,7 +428,7 @@ int ObStorageSchema::serialize(char *buf, const int64_t buf_len, int64_t &pos) c
         compressor_type_);
     if (OB_FAIL(ret)) {
     } else if (OB_FAIL(serialize_schema_array(buf, buf_len, pos, rowkey_array_))){
-    } else if (!column_info_simplified_ && OB_FAIL(serialize_column_array(buf, buf_len, pos))){
+    } else if (!column_info_simplified_ && OB_FAIL(serialize_schema_array(buf, buf_len, pos, column_array_))) {
       STORAGE_LOG(WARN, "failed to serialize columns", K_(column_array));
     } else if (OB_FAIL(serialization::encode_i64(buf, buf_len, pos, store_column_cnt_))) {
     } else if (OB_FAIL(serialize_schema_array(buf, buf_len, pos, skip_idx_attr_array_))){
@@ -439,19 +439,6 @@ int ObStorageSchema::serialize(char *buf, const int64_t buf_len, int64_t &pos) c
 
   return ret;
 }
-
-int ObStorageSchema::serialize_column_array(char *buf, const int64_t data_len, int64_t &pos) const
-{
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(serialization::encode_vi64(buf, data_len, pos, column_array_.count()))) {
-  }
-  for (int64_t i = 0; OB_SUCC(ret) && i < column_array_.count(); ++i) {
-    if (OB_FAIL(column_array_.at(i).serialize(buf, data_len, pos))) {
-    }
-  }
-  return ret;
-}
-
 
 int ObStorageSchema::deserialize(
     common::ObIAllocator &allocator,

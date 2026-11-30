@@ -304,6 +304,25 @@ int mark_cursor_failed(const int error, CursorState &state, int &saved_error)
   return error;
 }
 
+int next_single_result(
+    ObSparseRetrievalCursor &cursor,
+    CursorState &state,
+    int &saved_error,
+    const ObSparseRetrievalMatch *&match)
+{
+  int ret = OB_SUCCESS;
+  int64_t count = 0;
+  const ObSparseRetrievalMatch *matches = nullptr;
+  match = nullptr;
+  if (OB_FAIL(cursor.next_batch(1, matches, count))) {
+  } else if (OB_UNLIKELY(1 != count || OB_ISNULL(matches))) {
+    ret = mark_cursor_failed(OB_ERR_UNEXPECTED, state, saved_error);
+  } else {
+    match = matches;
+  }
+  return ret;
+}
+
 template <typename Materialize>
 int next_result_batch(
     const int64_t capacity,
@@ -469,17 +488,7 @@ int ObSparseRetrievalDaaTCursor::materialize()
 
 int ObSparseRetrievalDaaTCursor::next(const ObSparseRetrievalMatch *&match)
 {
-  int ret = OB_SUCCESS;
-  int64_t count = 0;
-  const ObSparseRetrievalMatch *matches = nullptr;
-  match = nullptr;
-  if (OB_FAIL(next_batch(1, matches, count))) {
-  } else if (OB_UNLIKELY(1 != count || OB_ISNULL(matches))) {
-    ret = fail(OB_ERR_UNEXPECTED);
-  } else {
-    match = matches;
-  }
-  return ret;
+  return next_single_result(*this, state_, saved_error_, match);
 }
 
 int ObSparseRetrievalDaaTCursor::next_batch(
@@ -897,17 +906,7 @@ int ObSparseRetrievalBMWCursor::materialize()
 
 int ObSparseRetrievalBMWCursor::next(const ObSparseRetrievalMatch *&match)
 {
-  int ret = OB_SUCCESS;
-  int64_t count = 0;
-  const ObSparseRetrievalMatch *matches = nullptr;
-  match = nullptr;
-  if (OB_FAIL(next_batch(1, matches, count))) {
-  } else if (1 != count || OB_ISNULL(matches)) {
-    ret = fail(OB_ERR_UNEXPECTED);
-  } else {
-    match = matches;
-  }
-  return ret;
+  return next_single_result(*this, state_, saved_error_, match);
 }
 
 int ObSparseRetrievalBMWCursor::next_batch(

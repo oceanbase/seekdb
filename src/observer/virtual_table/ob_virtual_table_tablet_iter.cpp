@@ -70,6 +70,19 @@ int ObVirtualTableTabletIter::allocate_iterator_buffer(bool is_initialized, comm
   return ret;
 }
 
+int ObVirtualTableTabletIter::init_iterator(common::ObIAllocator *allocator,
+                                            bool &is_initialized,
+                                            void *&iter_buf,
+                                            common::ObIAllocator *&iter_allocator)
+{
+  const int ret = allocate_iterator_buffer(is_initialized, allocator, iter_buf);
+  if (OB_SUCCESS == ret) {
+    iter_allocator = allocator;
+    is_initialized = true;
+  }
+  return ret;
+}
+
 int ObVirtualTableTabletIter::init(
     common::ObIAllocator *allocator,
     common::ObAddr &addr)

@@ -2561,6 +2561,11 @@ public:
       : ObRawExpr(alloc, expr_type)
   {}
   virtual ~ObTerminalRawExpr() {}
+  int replace_expr(const common::ObIArray<ObRawExpr *> &other_exprs,
+                   const common::ObIArray<ObRawExpr *> &new_exprs) override
+  {
+    return ObRawExpr::replace_expr(other_exprs, new_exprs);
+  }
   virtual void clear_child() {}
 
   virtual int64_t get_param_count() const { return 0; }

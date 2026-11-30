@@ -265,6 +265,30 @@ inline int decode_i64(const char *buf, const int64_t data_len, int64_t &pos, int
   return ret;
 }
 
+inline int encode_checked_i64(char *buf, const int64_t len, int64_t &pos, const int64_t &value)
+{
+  int ret = OB_SUCCESS;
+  int64_t new_pos = pos;
+  if (OB_ISNULL(buf) || OB_UNLIKELY(len <= 0) || OB_UNLIKELY(pos < 0)) {
+    ret = OB_INVALID_ARGUMENT;
+  } else if (OB_SUCC(encode_i64(buf, len, new_pos, value))) {
+    pos = new_pos;
+  }
+  return ret;
+}
+
+inline int decode_checked_i64(const char *buf, const int64_t len, int64_t &pos, int64_t *value)
+{
+  int ret = OB_SUCCESS;
+  int64_t new_pos = pos;
+  if (OB_ISNULL(buf) || OB_UNLIKELY(len <= 0) || OB_UNLIKELY(pos < 0)) {
+    ret = OB_INVALID_ARGUMENT;
+  } else if (OB_SUCC(decode_i64(buf, len, new_pos, value))) {
+    pos = new_pos;
+  }
+  return ret;
+}
+
 inline int64_t encoded_length_bool(bool val)
 {
   UNUSED(val);

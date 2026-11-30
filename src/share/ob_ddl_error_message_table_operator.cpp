@@ -197,6 +197,14 @@ static int read_ddl_error_message_row(
   return ret;
 }
 
+int ObDDLErrorMessageTableOperator::get_ddl_error_message(
+    const int64_t task_id, ObMySQLProxy &sql_proxy, ObBuildDDLErrorMessage &error_message)
+{
+  const ObAddr addr;
+  int64_t unused_user_msg_len = 0;
+  return get_ddl_error_message(task_id, -1, addr, false, sql_proxy, error_message, unused_user_msg_len);
+}
+
 int ObDDLErrorMessageTableOperator::get_ddl_error_message(const int64_t task_id, const int64_t target_object_id,
     const ObAddr &addr, const bool is_ddl_retry_task, ObMySQLProxy &sql_proxy, 
     ObBuildDDLErrorMessage &error_message, int64_t &forward_user_msg_len)

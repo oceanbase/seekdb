@@ -843,9 +843,8 @@ int ObConstraintTask::cleanup_impl()
     need_retry_ = false;
   }
 
-  if (OB_SUCC(ret) && parent_task_id_ > 0) {
-    const ObDDLTaskID parent_task_id(parent_task_id_);
-    ObSysDDLSchedulerUtil::on_ddl_task_finish(parent_task_id, get_task_key(), ret_code_, trace_id_);
+  if (OB_SUCC(ret)) {
+    notify_parent_task_on_finish();
   }
   return ret;
 }

@@ -52,10 +52,7 @@ int ObDASMVILookupIter::inner_get_next_row()
         break;
       }
       case DO_LOOKUP: {
-        if (OB_FAIL(do_index_lookup())) {
-        } else {
-          state_ = LookupState::OUTPUT_ROWS;
-        }
+        ret = start_lookup_output();
         break;
       }
       case LookupState::OUTPUT_ROWS: {

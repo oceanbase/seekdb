@@ -34,6 +34,23 @@ class ObLinkedMacroBlockItemWriter;
 namespace blocksstable
 {
 
+template <typename Meta>
+int serialize_sstable_meta_payload(
+    char *buf, const int64_t buf_len, int64_t &pos, const int64_t len,
+    const Meta &meta, int (Meta::*serialize_payload)(char *, int64_t, int64_t &) const)
+{
+  int64_t tmp_pos = 0;
+  int ret = (meta.*serialize_payload)(buf + pos, buf_len, tmp_pos);
+  if (OB_SUCC(ret)) {
+    if (OB_UNLIKELY(len != tmp_pos)) {
+      ret = common::OB_ERR_UNEXPECTED;
+    } else {
+      pos += tmp_pos;
+    }
+  }
+  return ret;
+}
+
 class ObRootBlockInfo final
 {
 public:

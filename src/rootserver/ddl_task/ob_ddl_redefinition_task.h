@@ -135,6 +135,8 @@ public:
 protected:
   int prepare(const share::ObDDLTaskStatus next_task_status);
   int check_table_empty(const share::ObDDLTaskStatus next_task_status);
+  int finish_dependent_object_copy(
+      share::ObDDLTaskStatus next_task_status, int ret, const bool &ignore_child_errors);
   virtual int obtain_snapshot(const share::ObDDLTaskStatus next_task_status);
   virtual int wait_data_complement(const share::ObDDLTaskStatus next_task_status);
   int send_local_build_request();

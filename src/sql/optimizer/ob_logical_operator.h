@@ -1552,8 +1552,7 @@ public:
   }
   inline bool is_distributed() const
   {
-    return (NULL != strong_sharding_ && strong_sharding_->is_distributed())
-            || !weak_sharding_.empty();
+    return ObShardingInfo::has_distributed_sharding(strong_sharding_, weak_sharding_);
   }
   inline bool is_sharding() const
   {

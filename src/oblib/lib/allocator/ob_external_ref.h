@@ -18,6 +18,7 @@
 #define OCEANBASE_ALLOCATOR_OB_EXTERNAL_REF_H_
 
 #include "lib/atomic/ob_atomic.h"
+#include "lib/hash_func/murmur_hash.h"
 #include <sched.h>
 
 namespace oceanbase
@@ -72,15 +73,7 @@ private:
   void xref(void* addr, int x) { ATOMIC_FAA(locate(addr), x); }
   bool is_ref_clear(void* addr) { return get_ref(addr) == 0; }
   int64_t get_ref(void* addr) { return ATOMIC_LOAD(locate(addr)); }
-  int64_t* locate(void* addr) { return ref_array_ + (hash((uint64_t)addr) % REF_LIMIT); }
-  static uint64_t hash(uint64_t h) {
-    h ^= h >> 33;
-    h *= 0xff51afd7ed558ccd;
-    h ^= h >> 33;
-    h *= 0xc4ceb9fe1a85ec53;
-    h ^= h >> 33;
-    return h;
-  }
+  int64_t* locate(void* addr) { return ref_array_ + (murmurhash3_fmix64((uint64_t)addr) % REF_LIMIT); }
 private:
   int64_t ref_array_[REF_LIMIT];
 };

@@ -77,6 +77,33 @@ protected:
     });
   }
 
+  enum class SessionColumn : uint64_t
+  {
+    ID = OB_APP_MIN_COLUMN_ID,
+    USER,
+    HOST,
+    DB_NAME,
+    COMMAND,
+    SQL_ID,
+    TIME,
+    STATE,
+    INFO,
+    MASTER_SESSID,
+    USER_CLIENT_IP,
+    USER_HOST,
+    TRANS_ID,
+    THREAD_ID,
+    SSL_CIPHER,
+    TRACE_ID,
+    TRANS_STATE,
+  };
+
+  static int fill_shared_session_column(
+      uint64_t column_id, sql::ObSQLSessionInfo &session, ObObj &cell, char *peer_buf,
+      ObCollationType collation, bool type_is_double, int64_t current_time);
+  static void set_session_total_cpu_time(
+      ObObj &cell, const sql::ObSQLSessionInfo &session, int64_t current_time);
+
   static bool is_session_query_command(const sql::ObSQLSessionInfo &session);
   static void set_session_state_time(ObObj &cell, bool type_is_double, int64_t elapsed_us);
   static void set_session_query_info(

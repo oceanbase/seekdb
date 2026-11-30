@@ -277,6 +277,13 @@ private:
   DISALLOW_COPY_AND_ASSIGN(ObLatchMutexGuard);
 };
 
+inline void release_latch_guard(ObLatch &lock, int &ret_)
+{
+  if (OB_LIKELY(OB_SUCCESS == ret_) && OB_UNLIKELY(OB_SUCCESS != (ret_ = lock.unlock()))) {
+    COMMON_LOG_RET(ERROR, ret_, "unlock error, ", K(ret_));
+  }
+}
+
 class ObLatchRGuard
 {
 public:
@@ -288,14 +295,7 @@ public:
       COMMON_LOG_RET(ERROR, ret_, "lock error, ", K(latch_id), K(ret_));
     }
   }
-  ~ObLatchRGuard()
-  {
-    if (OB_LIKELY(OB_SUCCESS == ret_)) {
-      if (OB_UNLIKELY(OB_SUCCESS != (ret_ = lock_.unlock()))) {
-        COMMON_LOG_RET(ERROR, ret_, "unlock error, ", K(ret_));
-      }
-    }
-  }
+  ~ObLatchRGuard() { release_latch_guard(lock_, ret_); }
   int get_ret() const { return ret_; }
 
 private:
@@ -316,14 +316,7 @@ public:
       COMMON_LOG_RET(ERROR, ret_, "lock error, ", K(latch_id), K(ret_));
     }
   }
-  ~ObLatchWGuard()
-  {
-    if (OB_LIKELY(OB_SUCCESS == ret_)) {
-      if (OB_UNLIKELY(OB_SUCCESS != (ret_ = lock_.unlock()))) {
-        COMMON_LOG_RET(ERROR, ret_, "unlock error, ", K(ret_));
-      }
-    }
-  }
+  ~ObLatchWGuard() { release_latch_guard(lock_, ret_); }
   int get_ret() const { return ret_; }
 
 private:

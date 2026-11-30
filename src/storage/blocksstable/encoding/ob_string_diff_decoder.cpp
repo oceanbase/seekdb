@@ -117,7 +117,7 @@ int ObStringDiffDecoder::decode(const ObColumnDecoderCtx &ctx, common::ObDatum &
 
 int ObStringDiffDecoder::update_pointer(const char *old_block, const char *cur_block)
 {
-  return update_header_pointer(is_inited(), header_, old_block, cur_block);
+  return relocate_block_pointers(is_inited(), old_block, cur_block, header_);
 }
 
 // Internal call, not check parameters for performance

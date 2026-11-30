@@ -578,7 +578,6 @@ private:
       storage::ObTruncateInfoArray &truncate_info_array,
       ObMdsReadInfoCollector &collector) const;
 private:
-  static bool ignore_ret(const int ret);
   int inner_check_valid(const bool ignore_local_status = false) const;
   int self_serialize(char *buf, const int64_t len, int64_t &pos) const;
   int64_t get_self_serialize_size() const;
@@ -696,7 +695,6 @@ private:
       const share::SCN &clog_checkpoint_scn,
       common::ObIArray<ObTableHandleV2> &handle_array);
   int add_memtable(ObIMemtable* const table);
-  bool exist_memtable_with_end_scn(const ObITable *table, const share::SCN &end_scn);
   int assign_memtables(ObIMemtable * const *memtables, const int64_t memtable_count);
   int assign_ddl_kvs(ObDDLKV * const *ddl_kvs, const int64_t ddl_kv_count);
   int pull_ddl_memtables(ObArenaAllocator &allocator, ObDDLKV **&ddl_kvs_addr, int64_t &ddl_kv_count);

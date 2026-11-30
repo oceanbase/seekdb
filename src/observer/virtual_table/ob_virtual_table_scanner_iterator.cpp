@@ -36,6 +36,124 @@ ObVirtualTableScannerIterator::~ObVirtualTableScannerIterator()
 {
 }
 
+int ObVirtualTableScannerIterator::fill_shared_session_column(
+    const uint64_t column_id, sql::ObSQLSessionInfo &session, ObObj &cell, char *peer_buf,
+    const ObCollationType collation, const bool type_is_double, const int64_t current_time)
+{
+  int ret = OB_SUCCESS;
+  switch (static_cast<SessionColumn>(column_id)) {
+    case SessionColumn::ID: {
+      cell.set_uint64(static_cast<uint64_t>(session.get_sid()));
+      break;
+    }
+    case SessionColumn::USER: {
+      if (session.get_is_deserialized()) {
+        // The username cannot be read from a deserialized session.
+        cell.set_varchar("");
+      } else {
+        cell.set_varchar(session.get_user_name());
+      }
+      cell.set_collation_type(collation);
+      break;
+    }
+    case SessionColumn::HOST: {
+      if (OB_FAIL(session.get_peer_addr().ip_port_to_string(peer_buf, common::OB_IP_PORT_STR_BUFF))) {
+        ret = OB_ERR_UNEXPECTED;
+        SERVER_LOG(WARN, "fail to get ip string", K(ret), "sess_info->get_peer_addr()", session.get_peer_addr());
+      } else {
+        cell.set_varchar(ObString::make_string(peer_buf));
+        cell.set_collation_type(collation);
+      }
+      break;
+    }
+    case SessionColumn::DB_NAME: {
+      if (0 == session.get_database_name().length()) {//session don't select database
+        cell.set_varchar(ObString::make_string("NULL"));
+      } else {
+        cell.set_varchar(session.get_database_name());
+      }
+      cell.set_collation_type(collation);
+      break;
+    }
+    case SessionColumn::COMMAND: {
+      cell.set_varchar(ObString::make_string(session.get_mysql_cmd_str()));
+      cell.set_collation_type(collation);
+      break;
+    }
+    case SessionColumn::TIME: {
+      set_session_state_time(cell, type_is_double,
+          current_time - session.get_cur_state_start_time());
+      break;
+    }
+    case SessionColumn::STATE: {
+      cell.set_varchar(ObString::make_string(session.get_session_state_str()));
+      cell.set_collation_type(collation);
+      break;
+    }
+    case SessionColumn::INFO: {
+      set_session_query_info(cell, session, collation);
+      break;
+    }
+    case SessionColumn::MASTER_SESSID: {
+      set_session_master_id(cell, session);
+      break;
+    }
+    case SessionColumn::USER_CLIENT_IP: {
+      set_nullable_session_string(cell, collation,
+          [&session]() -> decltype(auto) { return session.get_client_ip(); });
+      break;
+    }
+    case SessionColumn::USER_HOST: {
+      set_nullable_session_string(cell, collation,
+          [&session]() -> decltype(auto) { return session.get_host_name(); });
+      break;
+    }
+    case SessionColumn::TRANS_ID: {
+      uint64_t tx_id = session.get_tx_id();
+      cell.set_uint64(tx_id);
+      break;
+    }
+    case SessionColumn::THREAD_ID: {
+      cell.set_uint64(
+          static_cast<uint64_t>(session.get_thread_id()));
+      break;
+    }
+    case SessionColumn::SSL_CIPHER: {
+      set_nullable_session_string(cell, collation,
+          [&session]() -> decltype(auto) { return session.get_ssl_cipher(); });
+      break;
+    }
+    case SessionColumn::TRANS_STATE: {
+      if (session.is_in_transaction()) {
+        cell.set_varchar(
+          session.get_tx_desc()->get_tx_state_str());
+      } else {
+        cell.set_varchar("");
+      }
+      cell.set_collation_type(collation);
+      break;
+    }
+    default:
+      ret = OB_ENTRY_NOT_EXIST;
+      break;
+  }
+  return ret;
+}
+
+void ObVirtualTableScannerIterator::set_session_total_cpu_time(
+    ObObj &cell, const sql::ObSQLSessionInfo &session, const int64_t current_time)
+{
+  if (sql::ObSQLSessionState::QUERY_ACTIVE == session.get_session_state()) {
+    const double time_sec = static_cast<double>(
+        session.get_retry_active_time() + current_time - session.get_cur_state_start_time()) / 1000000;
+    cell.set_double(time_sec);
+  } else {
+    const double time_sec = static_cast<double>(session.get_retry_active_time()) / 1000000;
+    cell.set_double(time_sec);
+  }
+  cell.set_scale(6);
+}
+
 bool ObVirtualTableScannerIterator::is_session_query_command(const sql::ObSQLSessionInfo &session)
 {
   return obmysql::COM_QUERY == session.get_mysql_cmd() ||
