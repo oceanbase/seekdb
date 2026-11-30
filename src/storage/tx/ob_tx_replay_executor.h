@@ -90,7 +90,6 @@ private:
         log_ts_ns_(log_timestamp),
         mmi_ptr_(nullptr),
         mt_ctx_(nullptr),
-        first_created_ctx_(false),
         has_redo_(false),
         tx_part_log_no_(0),
         mvcc_row_count_(0),
@@ -153,7 +152,6 @@ private:
   memtable::ObMemtableMutatorIterator * mmi_ptr_;
   memtable::ObMemtableCtx *mt_ctx_;
   // storage::ObTableHandleV2 mem_handle_;
-  bool first_created_ctx_;
   bool has_redo_;
 
   int64_t tx_part_log_no_;

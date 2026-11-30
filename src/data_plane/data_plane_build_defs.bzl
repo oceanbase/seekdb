@@ -36,7 +36,6 @@ DATA_PLANE_API_INTERFACE_HEADERS = [
     "api/data_plane/lob/ob_lob_value.h",
     "api/data_plane/ob_iter_cache_api.h",
     "api/data_plane/ob_tx_ctx_cache_api.h",
-    "api/data_plane/ob_i_data_validation_service.h",
     "api/data_plane/ob_i_dml_service.h",
     "api/data_plane/ob_i_memory_pressure_service.h",
     "api/data_plane/ob_i_range_service.h",

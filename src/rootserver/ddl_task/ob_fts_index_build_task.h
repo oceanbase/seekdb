@@ -182,7 +182,6 @@ private:
   };
 
 private:
-  int verify_children_checksum() const;
   int check_column_checksum(const ColumnChecksumInfo &a, const ColumnChecksumInfo &b) const;
   int try_release_snapshot(ObMySQLTransaction &trans);
 

@@ -260,7 +260,6 @@ grouped_unity_cc_library(
     name = "tablet_replica_types",
     unity_groups = [_TABLET_REPLICA_TYPES_UNITY_GROUP],
     public_hdrs = [
-        "compaction/ob_ckm_error_tablet_info.h",
         "compaction/ob_tablet_check_info.h",
         "tablet/ob_tablet_info.h",
     ],
@@ -393,15 +392,6 @@ cc_library(
 )
 
 cc_library(
-    name = "ttl_schedule_interface",
-    hdrs = ["table/ob_ttl_schedule.h"],
-    deps = ["//src/oblib:oblib_foundation"],
-    features = ["layering_check"],
-    tags = ["manual"],
-    visibility = ["//src:__subpackages__"],
-)
-
-cc_library(
     name = "io_request",
     srcs = ["io_request.cpp"],
     hdrs = ["io_request.h"],
@@ -501,7 +491,6 @@ grouped_unity_cc_library(
         ":resource_limit_interface",
         ":sql_persistence_support",
         ":task_control",
-        ":ttl_schedule_interface",
         ":unit_config_interface",
         "//src/oblib:oblib_common",
         "//src/oblib:oblib_base",
@@ -608,7 +597,6 @@ grouped_unity_cc_library(
         "schema/ob_priv_type.h",
         "schema/ob_sys_priv_type.h",
     ],
-    private_hdrs = ["schema/ob_context_type.h"],
     deps = [
         ":core_types",
         "//src/oblib:oblib_foundation",
@@ -1585,7 +1573,6 @@ _SHARE_RUNTIME_DEPS = _SHARE_RUNTIME_GENERATED_DEPS + [
     ":text_analysis",
     ":thread_pool_interface",
     ":time_wheel",
-    ":ttl_schedule_interface",
     ":unit_config_interface",
     ":vector",
     "//src/oblib/easy:easy",

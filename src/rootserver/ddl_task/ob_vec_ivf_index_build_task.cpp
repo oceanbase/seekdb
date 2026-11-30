@@ -1072,7 +1072,6 @@ int ObVecIVFIndexBuildTask::deserialize_params_from_message(
 
   int8_t drop_index_submitted = 0;
   int8_t is_rebuild_index = 0;
-  int64_t child_task_num = 0;
   HEAP_VAR(obcall::ObCreateIndexArg, tmp_arg) {
   if (OB_UNLIKELY(nullptr == buf || data_len <= 0)) {
     ret = OB_INVALID_ARGUMENT;
@@ -1512,7 +1511,6 @@ int ObVecIVFIndexBuildTask::submit_drop_vec_index_task()
   obcall::ObDropIndexRes drop_index_res;
   ObString index_name;
   ObSqlString drop_index_sql;
-  bool is_index_exist = true;
   ObMultiVersionSchemaService &schema_service = local_management_service_->get_schema_service();
   if (OB_ISNULL(local_management_service_)) {
     ret = OB_BAD_NULL_ERROR;
@@ -1659,7 +1657,6 @@ int ObVecIVFIndexBuildTask::cleanup_impl()
     const uint64_t index_table_id = index_table_id_;
     ObSchemaGetterGuard schema_guard;
     const ObTableSchema *data_schema = nullptr;
-    int64_t refreshed_schema_version = 0;
     ObTableLockOwnerID owner_id;
     ObMySQLTransaction trans;
     bool is_skip_unlock = false;

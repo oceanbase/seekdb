@@ -107,7 +107,6 @@ private:
                                 ObReplayServiceReplayTask &task_queue,
                                 ObLogReplayTask &replay_task);
   void revert_replay_status_(ObReplayStatus *replay_status);
-  int try_submit_remained_log_replay_task_(ObReplayServiceSubmitTask *submit_task);
   int fetch_and_submit_single_log_(ObReplayStatus &replay_status,
                                    ObReplayServiceSubmitTask *submit_task,
                                    wal::LSN &cur_lsn,
@@ -147,11 +146,6 @@ private:
   // Accumulate replay tasks to the threshold before submitting a batch.
   static const int64_t BATCH_PUSH_REPLAY_TASK_COUNT_THRESOLD = 1024;
   static const int64_t BATCH_PUSH_REPLAY_TASK_SIZE_THRESOLD = 16 * (1LL << 20); //16MB
-  // params of adaptive thread pool
-  const int64_t LEAST_THREAD_NUM = 8;
-  const int64_t ESTIMATE_TS = 200000;
-  const int64_t EXPAND_RATE = 90;
-  const int64_t SHRINK_RATE = 75;
 private:
   bool is_inited_;
   bool is_running_;

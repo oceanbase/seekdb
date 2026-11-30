@@ -265,9 +265,7 @@ int ObTablet::init_for_first_time_creation(
     const share::ObForkTabletInfo &fork_info)
 {
   int ret = OB_SUCCESS;
-  const int64_t default_max_sync_medium_scn = 0;
   ObTableHandleV2 table_handle;
-  bool is_table_row_store = false;
   ObTabletTableStoreFlag table_store_flag;
   table_store_flag.set_with_major_sstable();
 
@@ -4955,7 +4953,6 @@ int ObTablet::pull_ddl_memtables(ObArenaAllocator &allocator, ObDDLKV **&ddl_kvs
   int ret = OB_SUCCESS;
   ObArray<ObITable *> ddl_memtables;
   ObDDLKvMgrHandle kv_mgr_handle;
-  bool has_ddl_kv = false;
   ObArray<ObDDLKVHandle> ddl_kvs_handle;
   if (OB_UNLIKELY(0 != ddl_kv_count_)) {
     ret = OB_ERR_UNEXPECTED;

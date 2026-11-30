@@ -309,7 +309,6 @@ public:
                             AlterTableSchema &inc_table_schema,
                             share::schema::ObSchemaGetterGuard &schema_guard,
                             ObArenaAllocator &allocator);
-  bool is_add_and_drop_partition(const obcall::ObAlterTableArg::AlterPartitionType &op_type);
   // execute alter_table_partitions for some tables which are data table and its local indexes
   //
   // @param [in] op_type, modify part ddl op
@@ -433,13 +432,6 @@ public:
    */
   int swap_orig_and_hidden_table_state(obcall::ObAlterTableArg &alter_table_arg);
   
-  // To check whether to recover the foreign key by checking columns matched, PK/Unique matched, etc.
-  int check_rebuild_foreign_key_satisfy(
-      obcall::ObCreateForeignKeyArg &create_fk_arg,
-      const ObTableSchema &parent_table_schema,
-      const ObTableSchema &child_table_schema,
-      sql::ObSchemaChecker &schema_checker,
-      const ObForeignKeyRefType &expected_cst_type);
   /**
    * This function is called by the storage layer in the second stage of offline ddl
    * For foreign keys that refer to the columns of the original table, a corresponding hidden
@@ -557,7 +549,6 @@ public:
                                       bool &need_collect);
   int check_table_exist(share::schema::ObTableSchema &table_schema);
   int check_create_with_db_id(share::schema::ObDatabaseSchema &schema);
-  int replace_table_schema_type(share::schema::ObTableSchema &schema);
 
   //----Functions for recyclebin ----
 
@@ -631,13 +622,6 @@ public:
                                  share::schema::ObSchemaGetterGuard &schema_guard,
                                  const common::ObString &grantor = "",
                                  const common::ObString &grantor_host = "");
-  virtual int grant_table_and_col_privs_to_user(
-      const obcall::ObGrantArg &arg,
-      uint64_t grantee_id,
-      ObString &user_name,
-      ObString &host_name,
-      share::schema::ObNeedPriv &need_priv,
-      share::schema::ObSchemaGetterGuard &schema_guard);
   virtual int grant_revoke_user(const uint64_t user_id,
                                 const ObPrivSet priv_set,
                                 const bool grant,
@@ -672,10 +656,6 @@ public:
                              share::schema::ObSchemaGetterGuard &schema_guard);
   virtual int revoke_database(const share::schema::ObOriginalDBKey &db_key,
                               const ObPrivSet priv_set);
-  virtual int revoke_syspriv(const uint64_t grantee_id,
-                             const share::ObRawPrivArray &sys_priv_array,
-                             const common::ObSArray<uint64_t> &role_ids,
-                             const common::ObString *ddl_stmt_str);
   virtual int revoke_role_inner_trans(ObDDLOperator &ddl_operator,
                                       ObMySQLTransaction &trans,
                                       share::schema::ObSchemaGetterGuard &schema_guard,
@@ -727,10 +707,6 @@ public:
   virtual int alter_outline(const obcall::ObAlterOutlineArg &alter_outline_arg);
   virtual int drop_outline(const obcall::ObDropOutlineArg &drop_outline_arg);
   //----End of functions for managing outlines----
-
-  //----Functions for managing schema revise----
-  int do_schema_revise(const obcall::ObSchemaReviseArg &arg);
-  //----End of functions for managing schema revise----
 
   // refresh local schema busy wait
   virtual int refresh_schema(const bool inc_sequence_id = true, int64_t *refreshed_schema_version = nullptr,
@@ -1057,22 +1033,6 @@ int check_will_be_having_domain_index_operation(
   int do_offline_ddl_in_trans(obcall::ObAlterTableArg &alter_table_arg,
                               const uint64_t data_format_version,
                               obcall::ObAlterTableRes &res);
-  int add_not_null_column_to_table_schema(
-      obcall::ObAlterTableArg &alter_table_arg,
-      const uint64_t data_format_version,
-      const ObTableSchema &origin_table_schema,
-      ObTableSchema &new_table_schema,
-      ObSchemaGetterGuard &schema_guard,
-      ObDDLOperator &ddl_operator,
-      ObDDLSQLTransaction &trans);
-  int add_not_null_column_default_null_to_table_schema(
-      obcall::ObAlterTableArg &alter_table_arg,
-      const uint64_t data_format_version,
-      const ObTableSchema &origin_table_schema,
-      ObTableSchema &new_table_schema,
-      ObSchemaGetterGuard &schema_guard,
-      ObDDLOperator &ddl_operator,
-      ObDDLSQLTransaction &trans);
   int gen_new_index_table_name(
       const common::ObString &orig_index_table_name,
       const uint64_t orig_table_id,
@@ -1364,13 +1324,6 @@ int check_will_be_having_domain_index_operation(
                                   ObDDLSQLTransaction &trans,
                                   const ObString *ddl_stmt_str,
                                   obcall::ObDDLRes &ddl_res);
-  int restore_obj_priv_after_truncation(
-      ObDDLOperator &ddl_operator,
-      ObMySQLTransaction &trans,
-      common::ObIArray<share::schema::ObObjPriv> &orig_obj_privs_ora,
-      uint64_t new_table_id,
-      const common::ObString &database_name,
-      const common::ObString &table_name);
   int drop_aux_table_in_truncate(
       const share::schema::ObTableSchema &orig_table_schema,
       share::schema::ObSchemaGetterGuard &schema_guard,
@@ -1690,9 +1643,6 @@ private:
 public:
   // used only by create normal runtime
   const char* ddl_type_str(const share::ObDDLType ddl_type);
-  int ddl_rlock();
-  int ddl_wlock();
-  int ddl_unlock() { return ddl_lock_.unlock(); }
   template<typename SCHEMA, typename ALTER_SCHEMA>
   static int fill_part_name(
       const SCHEMA &orig_schema,
@@ -1708,13 +1658,6 @@ public:
       common::ObIAllocator &allocator,
       ObDDLTaskRecord &task_record);
 private:
-  int build_obj_key(
-      share::schema::ObObjPrivSortKey &obj_priv_key,
-      const uint64_t user_id,
-      const common::ObString &db,
-      const common::ObString &table,
-      const share::ObRawObjPrivArray &obj_priv_array,
-      share::schema::ObSchemaGetterGuard &schema_guard);
 
   //----Functions for managing privileges----
   int check_user_exist(const share::schema::ObUserInfo &user_info) const;
@@ -2046,7 +1989,6 @@ private:
   //TODO(jingqian): used to choose partition server, use load balancer finnally
   ObSnapshotInfoManager *snapshot_mgr_;
   ObRuntimeDDLService *runtime_ddl_service_;
-  ObLatch ddl_lock_; // for ddl concurrent control
 
 private:
   DISALLOW_COPY_AND_ASSIGN(ObDDLService);

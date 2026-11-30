@@ -28,7 +28,6 @@ namespace transaction
 {
 class ObTxDesc;
 class ObITxCallback;
-class ObXATransID;
 }
 namespace data_plane
 {

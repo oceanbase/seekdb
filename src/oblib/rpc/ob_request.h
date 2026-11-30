@@ -26,7 +26,6 @@
 #include "lib/profile/ob_trace_id.h"
 #include "rpc/ob_packet.h"
 #include "rpc/ob_lock_wait_node.h"
-#include "rpc/ob_reusable_mem.h"
 
 namespace oceanbase
 {
@@ -61,7 +60,7 @@ public:
         handle_ctx_(NULL), group_id_(0), pkt_(NULL),
         connection_phase_(ConnectionPhaseEnum::CPE_CONNECTED),
         recv_timestamp_(0), enqueue_timestamp_(0),
-        request_arrival_time_(0), traverse_index_(0), recv_mts_(), arrival_push_diff_(0),
+        request_arrival_time_(0), recv_mts_(), arrival_push_diff_(0),
         push_pop_diff_(0), pop_process_start_diff_(0),
         process_start_end_diff_(0), process_end_response_diff_(0),
         trace_id_(), discard_flag_(false), retry_times_(0)
@@ -99,7 +98,6 @@ public:
   int32_t get_pop_process_start_diff() const;
   int32_t get_process_start_end_diff() const;
   int32_t get_process_end_response_diff() const;
-  int64_t get_traverse_index() const { return traverse_index_; }
   bool get_discard_flag() const;
   int32_t get_retry_times() const;
   void set_connection_phase(ConnectionPhaseEnum connection_phase) { connection_phase_ = connection_phase; }
@@ -109,20 +107,17 @@ public:
     return ConnectionPhaseEnum::CPE_CONNECTED == connection_phase_
         || ConnectionPhaseEnum::CPE_AUTH_SWITCH == connection_phase_;
   }
-  void on_process_begin() { reusable_mem_.reuse(); }
 
   TraceId generate_trace_id(const ObAddr &addr);
   const TraceId &get_trace_id() const { return trace_id_; }
   void reset_trace_id() { trace_id_.reset(); }
   int set_trace_point(int trace_point = 0);
-  int set_traverse_index(int64_t index);
 
   ObLockWaitNode &get_lock_wait_node() { return lock_wait_node_; }
   bool is_retry_on_lock() const { return lock_wait_node_.try_lock_times_ > 0;}
   VIRTUAL_TO_STRING_KV("packet", pkt_, "type", type_, "group", group_id_, "connection_phase", connection_phase_, K(recv_timestamp_), K(enqueue_timestamp_), K(request_arrival_time_), K(trace_id_));
 
   ObLockWaitNode lock_wait_node_;
-  mutable ObReusableMem reusable_mem_;
 public:
   int32_t handling_state_;
 protected:
@@ -135,7 +130,6 @@ protected:
   int64_t recv_timestamp_;
   int64_t enqueue_timestamp_;
   int64_t request_arrival_time_;
-  int64_t traverse_index_;
   // only used by transaction
   common::ObMonotonicTs recv_mts_;
   int32_t arrival_push_diff_;

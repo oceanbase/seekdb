@@ -3842,11 +3842,6 @@ typedef int (*ob_obj_value_deserialize)(ObObj &obj, const char* buf, const int64
 typedef int64_t (*ob_obj_value_get_serialize_size)(const ObObj &obj);
 typedef uint64_t (*ob_obj_crc64_v3)(const ObObj &obj, const uint64_t hash);
 
-class ObObjUtil
-{
-public:
-};
-
 class ObHexEscapeSqlStr
 {
 public:

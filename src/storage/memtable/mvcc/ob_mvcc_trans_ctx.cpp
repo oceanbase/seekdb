@@ -992,7 +992,6 @@ int ObTransCallbackMgr::fill_from_all_list(ObTxFillRedoCtx &ctx, ObITxFillRedoFu
   }
 
 
-  int cur_index = -1;
   bool do_return = false;
   while (OB_SUCC(ret) && !do_return) {
     int index = 0;

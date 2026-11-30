@@ -31,7 +31,6 @@ ObKVCacheMap::ObKVCacheMap()
     : is_inited_(false),
       bucket_allocator_(ObMemAttr("CACHE_MAP_BKT", ObCtxIds::DEFAULT_CTX_ID)),
       node_allocator_(),
-      bucket_start_pos_(0),
       bucket_num_(0),
       bucket_size_(0),
       buckets_(NULL),

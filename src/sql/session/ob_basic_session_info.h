@@ -40,7 +40,6 @@
 #include "data_plane/transaction/ob_tx_desc_access.h"
 #include "data_plane/transaction/ob_tx_exec_result.h"
 #include "data_plane/transaction/ob_tx_options.h"
-#include "data_plane/transaction/ob_xa_id.h"
 #include "rpc/obmysql/ob_mysql_packet.h"
 #include "sql/session/ob_system_variable_factory.h"
 #include "share/system_variable/ob_system_variable_alias.h"

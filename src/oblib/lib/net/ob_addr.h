@@ -143,13 +143,7 @@ public:
   bool is_valid() const;
   int compare(const ObAddr &rv) const;
 private:
-  // depercate:
-  friend class  ObProposalID;
-  int64_t get_ipv4_server_id() const;
-  void set_ipv4_server_id(const int64_t ipv4_server_id);
   int compare_refactored(const ObAddr &rv) const;
-
-private:
   void reset_v4_extraneous()
   {
     uint32_t *p = &ip_.v4_;

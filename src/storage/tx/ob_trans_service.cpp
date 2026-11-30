@@ -51,7 +51,6 @@ ObTransService::ObTransService()
       tx_debug_seq_(0),
       read_only_checker_()
 {
-  check_env_();
 }
 
 int ObTransService::server_module_init(ObTransService *&it)
@@ -253,11 +252,6 @@ int ObTransService::get_trans_start_session_id(const ObTransID &tx_id, uint32_t 
 }
 
 
-void ObTransService::check_env_()
-{
-  // do nothing now
-}
-
 int ObTransService::push(LinkTask *task)
 {
   ATOMIC_FAA(&input_queue_count_, 1);
@@ -268,7 +262,6 @@ void ObTransService::handle(LinkTask *task)
 {
   int ret = OB_SUCCESS;
   ObTransTask *trans_task = NULL;
-  bool need_release_task = true;
   ATOMIC_FAA(&output_queue_count_, 1);
 
   if (OB_ISNULL(task)) {

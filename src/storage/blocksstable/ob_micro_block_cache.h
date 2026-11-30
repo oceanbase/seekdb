@@ -241,14 +241,6 @@ struct ObMultiBlockIOCtx
   TO_STRING_KV(K_(micro_block_count), KP_(micro_infos));
 };
 
-class ObIPutSizeStat
-{
-public:
-  ObIPutSizeStat() {}
-  virtual ~ObIPutSizeStat() {}
-  virtual int add_put_size(const int64_t put_size) = 0;
-};
-
 // New Block IO Callbacks for version 4.0
 class ObIMicroBlockIOCallback : public common::ObIOCallback
 {
@@ -290,7 +282,6 @@ private:
       common::ObKVCacheHandle &handle);
 protected:
   ObIMicroBlockCache *cache_;
-  ObIPutSizeStat *put_size_stat_;
   common::ObIAllocator *allocator_;
   MacroBlockId block_id_;
   int64_t offset_;
@@ -381,7 +372,7 @@ class ObMicroBlockBufTransformer final
 };
 
 
-class ObIMicroBlockCache : public ObIPutSizeStat
+class ObIMicroBlockCache
 {
 public:
   typedef common::ObIKVCache<ObMicroBlockCacheKey, ObMicroBlockCacheValue> BaseBlockCache;
@@ -424,12 +415,12 @@ public:
       ObKVCachePair *&kvpair,
       int64_t &kvpair_size) = 0;
   virtual ObMicroBlockData::Type get_type() = 0;
-  virtual int add_put_size(const int64_t put_size) override;
   virtual void cache_bypass() = 0;
   virtual void cache_hit(int64_t &hit_cnt) = 0;
   virtual void cache_miss(int64_t &miss_cnt) = 0;
 
 protected:
+  int add_put_size(const int64_t put_size);
   int prefetch(
       const MacroBlockId &macro_id,
       const ObMicroIndexInfo& idx_row,

@@ -144,7 +144,6 @@ int ObTabletMediumCompactionInfoRecorder::submit_medium_compaction_info(
     ObIAllocator &allocator)
 {
   int ret = OB_SUCCESS;
-  int64_t table_id = 0;
   if (IS_NOT_INIT) {
     ret = OB_NOT_INIT;
   } else if (ignore_medium_) {

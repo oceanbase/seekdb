@@ -50,8 +50,6 @@ namespace common
 class ObTabletID;
 class ObNewRowIterator;
 class ObNewIterIterator;
-class ObISqlExpression;
-class ObIColumnExpression;
 
 /** Record sampling information */
 struct SampleInfo
@@ -231,25 +229,6 @@ struct ObTSCMonitorInfo
     }
   }
 
-  void reset_stat()
-  {
-    if (OB_NOT_NULL(io_read_bytes_)) {
-      *io_read_bytes_ = 0;
-    }
-    if (OB_NOT_NULL(ssstore_read_bytes_)) {
-      *ssstore_read_bytes_ = 0;
-    }
-    if (OB_NOT_NULL(ssstore_read_row_cnt_)) {
-      *ssstore_read_row_cnt_ = 0;
-    }
-    if (OB_NOT_NULL(memstore_read_row_cnt_)) {
-      *memstore_read_row_cnt_ = 0;
-    }
-    if (OB_NOT_NULL(block_io_wait_time_us_)) {
-      *block_io_wait_time_us_ += 0;
-    }
-  }
-
   DEFINE_TO_STRING(
     OB_ISNULL(io_read_bytes_) ? J_KV(K(io_read_bytes_)) : J_KV(K(*io_read_bytes_));
     OB_ISNULL(ssstore_read_bytes_) ? J_KV(K(ssstore_read_bytes_)) : J_KV(K(*ssstore_read_bytes_));
@@ -335,11 +314,8 @@ struct ObTableScanStatistic
       KPC_(tsc_monitor_info));
 };
 
-static const int64_t OB_DEFAULT_FILTER_EXPR_COUNT = 4;
 static const int64_t OB_DEFAULT_RANGE_COUNT = 4;
 static const int64_t OB_DEFAULT_MBR_FILTER_COUNT = 1;
-typedef ObSEArray<ObISqlExpression*, OB_DEFAULT_FILTER_EXPR_COUNT, ModulePageAllocator> ObFilterArray;
-typedef ObSEArray<const ObIColumnExpression*, 4, ModulePageAllocator> ObColumnExprArray;
 typedef ObSEArray<ObNewRange, OB_DEFAULT_RANGE_COUNT, ModulePageAllocator> ObRangeArray;
 typedef ObSEArray<int64_t, OB_DEFAULT_RANGE_COUNT, ModulePageAllocator> ObPosArray;
 typedef ObSEArray<uint64_t, OB_PREALLOCATED_COL_ID_NUM, ModulePageAllocator> ObColumnIdArray;

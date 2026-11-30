@@ -70,7 +70,6 @@ struct ObGlobalContext
   int64_t start_time_;
   int64_t *warm_up_start_time_;
   ObServiceStatus status_;
-  share::RSServerStatus rs_server_status_;
   int64_t start_service_time_;
   common::ObMysqlRandom *scramble_rand_;
   bool inited_;

@@ -242,7 +242,6 @@ int ObDropLobTask::check_switch_succ_()
   int ret = OB_SUCCESS;
   ObSchemaGetterGuard schema_guard;
   const ObTableSchema *data_table_schema_ptr = nullptr;
-  bool is_index_exist = false;
   if (OB_UNLIKELY(!is_inited_)) {
     ret = OB_NOT_INIT;
   } else if (OB_ISNULL(local_management_service_)) {

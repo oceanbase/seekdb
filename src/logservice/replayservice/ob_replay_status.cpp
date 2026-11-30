@@ -201,10 +201,7 @@ int ObReplayServiceSubmitTask::next_log(const SCN &replayable_point,
         // replay lower bound until the iterator reaches that checkpoint.
       } else if (OB_UNLIKELY(next_min_scn < next_to_submit_scn)) {
         ret = OB_ERR_UNEXPECTED;
-        LSN unused_lsn;
-        // updating next to submit log info is failed, set fatal error for replay status.
-        replay_status_->set_err_info(unused_lsn, next_min_scn, ObLogBaseType::INVALID_LOG_BASE_TYPE,
-                                     0, true, ObClockGenerator::getClock(), ret);
+        replay_status_->set_replay_error(ret);
         CLOG_LOG(ERROR, "failed to update next_to_submit_scn", K(type_), K(replayable_point),
                  K(next_min_scn), K(next_to_submit_scn), K(ret), K(iterator_));
       } else {
@@ -286,11 +283,6 @@ void ObReplayServiceReplayTask::update_progress_()
   if (auto *task = static_cast<ObLogReplayTask *>(top())) {
     head.lsn_ = task->lsn_;
     head.scn_ = task->scn_;
-    head.replay_hint_ = task->replay_hint_;
-    head.log_type_ = task->log_type_;
-    head.first_handle_ts_ = task->first_handle_ts_;
-    head.replay_cost_ = task->replay_cost_;
-    head.retry_cost_ = task->retry_cost_;
   }
   replay_status_->set_queue_head(idx_, head);
 }
@@ -446,7 +438,6 @@ ObReplayStatus::ObReplayStatus():
     is_submit_blocked_(true),
     ref_cnt_(0),
     post_barrier_lsn_(),
-    last_check_memstore_lsn_(),
     rwlock_(common::ObLatchIds::REPLAY_STATUS_LOCK),
     local_replay_lock_(common::ObLatchIds::REPLAY_STATUS_LOCK),
     rp_sv_(NULL),
@@ -456,7 +447,7 @@ ObReplayStatus::ObReplayStatus():
     base_lsn_(),
     base_scn_(),
     queue_heads_(),
-    error_(),
+    replay_error_(OB_SUCCESS),
     replayable_point_(SCN::min_scn()),
     pending_size_(0),
     pending_count_(0),
@@ -464,7 +455,6 @@ ObReplayStatus::ObReplayStatus():
     wal_env_(NULL),
     wal_handle_(),
     fs_cb_(),
-    get_log_info_debug_time_(OB_INVALID_TIMESTAMP),
     try_wrlock_debug_time_(OB_INVALID_TIMESTAMP),
     check_enable_debug_time_(OB_INVALID_TIMESTAMP)
 {
@@ -488,7 +478,6 @@ int ObReplayStatus::init(Env *wal_env,
     CLOG_LOG(WARN, "invalid argument", K(rp_sv), KP(wal_env), K(ret));
   } else if (OB_FAIL(wal_env->open(wal_handle_))) {
   } else {
-    get_log_info_debug_time_ = OB_INVALID_TIMESTAMP;
     try_wrlock_debug_time_ = OB_INVALID_TIMESTAMP;
     check_enable_debug_time_ = OB_INVALID_TIMESTAMP;
     wal_env_ = wal_env;
@@ -529,9 +518,7 @@ void ObReplayStatus::destroy()
     }
     is_submit_blocked_ = true;
     post_barrier_lsn_.reset();
-    last_check_memstore_lsn_.reset();
     fs_cb_.destroy();
-    get_log_info_debug_time_ = OB_INVALID_TIMESTAMP;
     try_wrlock_debug_time_ = OB_INVALID_TIMESTAMP;
     check_enable_debug_time_ = OB_INVALID_TIMESTAMP;
     wal_env_ = NULL;
@@ -576,7 +563,6 @@ int ObReplayStatus::enable_(const LSN &base_lsn, const SCN &base_scn)
       }
     }
     if (OB_SUCCESS == ret) {
-      set_last_check_memstore_lsn(base_lsn);
       if (OB_FAIL(submit_task_to_replay_service_(submit_log_task_))) {
       }
     }
@@ -626,8 +612,6 @@ int ObReplayStatus::disable_()
   for (int64_t i = 0; i < REPLAY_TASK_QUEUE_SIZE; ++i) {
     task_queues_[i].reset();
   }
-  last_check_memstore_lsn_.reset();
-  get_log_info_debug_time_ = OB_INVALID_TIMESTAMP;
   ATOMIC_STORE(&post_barrier_lsn_.val_, LOG_INVALID_LSN_VAL);
   return ret;
 }
@@ -991,7 +975,7 @@ void ObReplayStatus::init_progress(const LSN &lsn, const SCN &scn)
   for (auto &head : queue_heads_) {
     head = LogInfo();
   }
-  error_ = ErrorInfo();
+  replay_error_ = OB_SUCCESS;
   replayable_point_.atomic_store(SCN::min_scn());
 }
 
@@ -1064,12 +1048,6 @@ void ObReplayStatus::set_queue_head(const int64_t index, const LogInfo &head)
   queue_heads_[index] = head;
 }
 
-void ObReplayStatus::set_queue_first_handle_ts(const int64_t index, const int64_t timestamp)
-{
-  ObLockGuard<ObSpinLock> guard(progress_lock_);
-  queue_heads_[index].first_handle_ts_ = timestamp;
-}
-
 ObReplayStatus::LogInfo ObReplayStatus::get_min_unreplayed_log_info_() const
 {
   LogInfo result;
@@ -1138,56 +1116,10 @@ int ObReplayStatus::stat(LSReplayStat &stat) const
   return OB_SUCCESS;
 }
 
-void ObReplayStatus::set_err_info(const LSN &lsn, const SCN &scn,
-                             const ObLogBaseType &type, const int64_t hint,
-                             const bool is_submit_err, const int64_t timestamp,
-                             const int ret)
+void ObReplayStatus::set_replay_error(const int err_ret)
 {
   ObLockGuard<ObSpinLock> guard(progress_lock_);
-  error_.log_.lsn_ = lsn;
-  error_.log_.scn_ = scn;
-  error_.log_.log_type_ = type;
-  error_.log_.replay_hint_ = hint;
-  error_.log_.first_handle_ts_ = timestamp;
-  error_.is_submit_err_ = is_submit_err;
-  error_.err_ret_ = ret;
-}
-
-int ObReplayStatus::diagnose(ReplayDiagnoseInfo &info) const
-{
-  LogInfo log;
-  bool enabled = false, submit_error = false;
-  int replay_ret = OB_SUCCESS;
-  {
-    ObLockGuard<ObSpinLock> guard(progress_lock_);
-    if (!is_active_) {
-      return OB_STATE_NOT_MATCH;
-    }
-    enabled = is_active_;
-    log = get_min_unreplayed_log_info_();
-    info.max_replayed_lsn_ = log.lsn_;
-    info.max_replayed_scn_ = log.scn_ > SCN::base_scn()
-        ? SCN::scn_dec(log.scn_) : SCN::min_scn();
-    if (OB_SUCCESS != error_.err_ret_) {
-      log = error_.log_;
-      replay_ret = error_.err_ret_;
-      submit_error = error_.is_submit_err_;
-    } else if (log.retry_cost_ > 0 || log.replay_cost_ > 0) {
-      replay_ret = OB_EAGAIN;
-    }
-  }
-  char type[MAX_SERVICE_TYPE_BUF_LENGTH] = {};
-  int ret = log_base_type_to_string(log.log_type_, type, sizeof(type));
-  info.diagnose_str_.reset();
-  if (OB_SUCC(ret)) {
-    ret = info.diagnose_str_.append_fmt(
-        "is_enabled:%s; ret:%d; min_unreplayed_lsn:%ld; min_unreplayed_scn:%lu; "
-        "replay_hint:%ld; log_type:%s; replay_cost:%ld; retry_cost:%ld; first_handle_time:%ld;",
-        enabled ? "true" : "false", replay_ret, log.lsn_.val_,
-        log.scn_.get_val_for_inner_table_field(), log.replay_hint_,
-        submit_error ? "REPLAY_SUBMIT" : type, log.replay_cost_, log.retry_cost_, log.first_handle_ts_);
-  }
-  return ret;
+  replay_error_ = err_ret;
 }
 
 bool ObReplayStatus::is_fatal_error(const int ret)
@@ -1199,7 +1131,7 @@ bool ObReplayStatus::is_fatal_error(const int ret)
 bool ObReplayStatus::has_fatal_error() const
 {
   ObLockGuard<ObSpinLock> guard(progress_lock_);
-  return is_active_ && is_fatal_error(error_.err_ret_);
+  return is_active_ && is_fatal_error(replay_error_);
 }
 
 void ObReplayStatus::inc_pending_size(const int64_t size)

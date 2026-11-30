@@ -16,7 +16,6 @@
 
 #include "ob_log_allocator.h"
 #include "logservice/replayservice/ob_replay_status.h"
-#include "share/rc/ob_server_runtime.h"
 
 namespace oceanbase
 {
@@ -26,14 +25,10 @@ namespace common
 {
 
 ObLogAllocator::ObLogAllocator()
-  : total_limit_(INT64_MAX), pending_replay_mutator_size_(0),
-    clog_blk_alloc_(),
+  : total_limit_(INT64_MAX),
     replay_log_task_blk_alloc_(REPLAY_MEM_LIMIT_THRESHOLD),
-    clog_ge_alloc_(ObMemAttr(ObModIds::OB_CLOG_GE), ObVSliceAlloc::DEFAULT_BLOCK_SIZE, clog_blk_alloc_),
     replay_log_task_alloc_(ObMemAttr(ObModIds::OB_LOG_REPLAY_TASK), common::OB_MALLOC_BIG_BLOCK_SIZE, replay_log_task_blk_alloc_)
-{
-  set_nway(static_cast<int32_t>(share::server_cpu_count()));
-}
+{}
 
 ObLogAllocator::~ObLogAllocator()
 {
@@ -44,20 +39,7 @@ ObLogAllocator::~ObLogAllocator()
 void ObLogAllocator::destroy()
 {
   OB_LOG(INFO, "ObLogAllocator destroy");
-  clog_ge_alloc_.destroy();
   replay_log_task_alloc_.destroy();
-}
-
-void *ObLogAllocator::ge_alloc(const int64_t size)
-{
-  void *ptr = NULL;
-  ptr = clog_ge_alloc_.alloc(size);
-  return ptr;
-}
-
-void ObLogAllocator::ge_free(void *ptr)
-{
-  clog_ge_alloc_.free(ptr);
 }
 
 void *ObLogAllocator::alloc(const int64_t size)
@@ -73,11 +55,6 @@ void *ObLogAllocator::alloc(const int64_t size, const lib::ObMemAttr &attr)
 void ObLogAllocator::free(void *ptr)
 {
   ob_free(ptr);
-}
-
-const ObBlockAllocMgr &ObLogAllocator::get_clog_blk_alloc_mgr() const
-{
-  return clog_blk_alloc_;
 }
 
 void *ObLogAllocator::alloc_replay_task(const int64_t size)
@@ -105,24 +82,13 @@ void ObLogAllocator::free_replay_log_buf(void *ptr)
   }
 }
 
-void ObLogAllocator::set_nway(const int32_t nway)
-{
-  if (nway > 0) {
-    clog_ge_alloc_.set_nway(nway);
-    OB_LOG(INFO, "finish set nway", K(nway));
-  }
-}
-
 void ObLogAllocator::set_limit(const int64_t total_limit)
 {
   if (total_limit > 0 && total_limit != ATOMIC_LOAD(&total_limit_)) {
     ATOMIC_STORE(&total_limit_, total_limit);
-    const int64_t clog_limit = total_limit / 100 * CLOG_MEM_LIMIT_PERCENT;
     const int64_t replay_limit = std::min(total_limit / 100 * REPLAY_MEM_LIMIT_PERCENT, REPLAY_MEM_LIMIT_THRESHOLD);
-    clog_blk_alloc_.set_limit(clog_limit);
     replay_log_task_alloc_.set_limit(replay_limit);
-    OB_LOG(INFO, "ObLogAllocator memory limit updated", K(total_limit), K(clog_limit),
-        K(replay_limit));
+    OB_LOG(INFO, "ObLogAllocator memory limit updated", K(total_limit), K(replay_limit));
   }
 }
 
@@ -130,20 +96,6 @@ int64_t ObLogAllocator::get_limit() const
 {
   return ATOMIC_LOAD(&total_limit_);
 }
-
-#define SLICE_FREE_OBJ(name, cls) \
-void ob_slice_free_##name(typeof(cls) *ptr) \
-  { \
-    if (NULL != ptr) { \
-      ObBlockSlicer::Item *item = (ObBlockSlicer::Item*)ptr - 1; \
-      if (NULL != item->host_) { \
-        ObLogAllocator *allocator = reinterpret_cast<ObLogAllocator*>(item->host_->get_owner()); \
-        if (NULL != allocator) { \
-          allocator->free_##name(ptr); \
-        } \
-      } \
-    } \
-  } \
 
 }
 }

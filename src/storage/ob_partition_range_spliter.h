@@ -238,7 +238,6 @@ private:
 
   // statistics
   int64_t visited_node_count_;
-  int64_t visited_macro_node_count_;
   double avg_range_visited_node_cnt_;
   double remain_can_visited_node_cnt_;
 
@@ -364,7 +363,6 @@ public:
 protected:
   ObSEArray<ObRangeInfo, 4> ranges_;
   uint64_t curr_range_idx_;
-  int64_t range_precision_;
   int64_t sample_step_;
   bool is_inited_;
 };

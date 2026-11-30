@@ -839,48 +839,6 @@ int ObTableSqlService::insert_single_constraint(ObISQLClient &sql_client,
   return ret;
 }
 
-int ObTableSqlService::revise_check_cst_column_info(
-    common::ObISQLClient &sql_client,
-    const ObTableSchema &table_schema,
-    const ObIArray<ObConstraint> &csts)
-{
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(check_ddl_allowed(table_schema))) {
-  } else if (0 == csts.count()) {
-    ret = OB_ERR_UNEXPECTED;
-  } else {
-    ObDMLSqlSplicer dml;
-    int64_t affected_rows = 0;
-    
-    
-    ObDMLExecHelper exec(sql_client);
-    for (int64_t i = 0; OB_SUCC(ret) && i < csts.count(); ++i) {
-      dml.reset();
-      for (ObConstraint::const_cst_col_iterator iter = csts.at(i).cst_col_begin();
-           OB_SUCC(ret) && (iter != csts.at(i).cst_col_end());
-           ++iter) {
-        dml.reset();
-        if (OB_FAIL(gen_constraint_column_dml(csts.at(i), *iter, dml))) {
-        } else if (OB_FAIL(exec.exec_insert(
-            OB_ALL_CONSTRAINT_COLUMN_TNAME, dml, affected_rows))) {
-        } else if (!is_single_row(affected_rows)) {
-          ret = OB_ERR_UNEXPECTED;
-        }
-        if (OB_SUCC(ret)) {
-          const int64_t is_deleted = 0;
-          if (OB_FAIL(dml.add_column("is_deleted", is_deleted))) {
-          } else if (OB_FAIL(exec.exec_insert(
-              OB_ALL_CONSTRAINT_COLUMN_HISTORY_TNAME, dml, affected_rows))) {
-          } else if (!is_single_row(affected_rows)) {
-            ret = OB_ERR_UNEXPECTED;
-          }
-        }
-      }
-    }
-  }
-  return ret;
-}
-
 int ObTableSqlService::insert_single_column(
     ObISQLClient &sql_client,
     const ObTableSchema &new_table_schema,
@@ -2092,8 +2050,6 @@ int ObTableSqlService::batch_create_table(ObIArray<ObTableSchema> &tables,
   int ret = OB_SUCCESS;
   common::ObTimeGuard time_guard("batch_create_table", 10_ms);
   int64_t start_usec = ObTimeUtility::current_time();
-  int64_t end_usec = 0;
-  int64_t cost_usec = 0;
   if (tables.empty()) {
   } else {
     ObDMLSqlSplicer ddl_operation_dml;

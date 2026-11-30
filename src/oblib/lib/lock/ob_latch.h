@@ -252,15 +252,6 @@ private:
   bool record_stat_;
 };
 
-struct ObLDLockType
-{
- enum Type
- {
-   rdlock = 0,
-   wrlock
- };
-};
-
 class ObLatchMutexGuard
 {
 public:

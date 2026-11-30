@@ -18,7 +18,6 @@
 #include "sql/optimizer/ob_log_table_scan.h"
 #include <inttypes.h>
 #include "sql/optimizer/ob_log_join.h"
-#include "data_plane/access/ob_tablet_split_type.h"
 #include "query/vector/ob_vector_index_util.h"
 #include "sql/das/ob_domain_id.h"
 

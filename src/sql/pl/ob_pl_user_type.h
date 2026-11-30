@@ -120,7 +120,6 @@ public:
   static int reset_composite(ObObj &value, sql::ObSQLSessionInfo *session);
   static int reset_record(ObObj &src, sql::ObSQLSessionInfo *session);
   static int destruct_obj(ObObj &src, sql::ObSQLSessionInfo *session = NULL, bool keep_composite_attr = false);
-  static int alloc_sub_composite(ObObj &dest_element, ObIAllocator &allocator);
   static int serialize_obj(const ObObj &obj, char* buf, const int64_t len, int64_t& pos);
   static int deserialize_obj(ObObj &obj, const char* buf, const int64_t len, int64_t& pos);
   static int64_t get_serialize_obj_size(const ObObj &obj);

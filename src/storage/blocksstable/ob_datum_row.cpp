@@ -269,7 +269,6 @@ int ObDatumRow::is_datums_changed(const ObDatumRow &other, bool &is_changed) con
   } else if (count_ != other.count_) {
     is_changed = true;
   } else {
-    int cmp_ret = 0;
     for (int64_t i = 0; OB_SUCC(ret) && i < count_; ++i) {
       if (storage_datums_[i].is_nop() || storage_datums_[i] == other.storage_datums_[i]) {
       } else {

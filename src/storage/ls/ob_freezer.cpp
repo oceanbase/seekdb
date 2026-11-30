@@ -1568,7 +1568,6 @@ public:
   {
     int ret = OB_SUCCESS;
     bool need_erase = false;
-    bool is_erased = false;
     AsyncFreezeTabletInfo &tablet_info = kv.first;
     if (ls_epoch_ != tablet_info.epoch_) {
       STORAGE_LOG(INFO, "this tablet no need merge because ls epoch has changed", K(ls_epoch_), K(tablet_info));

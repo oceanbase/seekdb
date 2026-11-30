@@ -112,7 +112,6 @@ public:
       need_scn_(false),
       need_switch_param_(false),
       is_mds_query_(false),
-      is_thread_scope_(true),
       tx_seq_base_(-1),
       read_version_range_(),
       need_update_tablet_param_(false),
@@ -147,7 +146,6 @@ public:
     ObVTableScanParam::destroy();
   }
 
-  bool is_thread_scope_;
   int64_t tx_seq_base_;
   common::ObVersionRange read_version_range_;
   bool need_update_tablet_param_;

@@ -155,15 +155,12 @@ public:
   transaction::ObDefensiveCheckMgr *get_defensive_check_mgr() { return defensive_check_mgr_; }
 #endif
 private:
-  void check_env_();
   int register_mds_into_ctx_(ObTxDesc &tx_desc,
                              const ObTxDataSourceType &type,
                              const char *buf,
                              const int64_t buf_len,
                              const transaction::ObTxSEQ seq_no,
                              const ObRegisterMdsFlag &register_flag);
-private:
-  int handle_batch_msg_(const int type, const char *buf, const int32_t size);
 public:
   int get_max_commit_version(share::SCN &commit_version) const;
   #include "ob_trans_service_v4.h"

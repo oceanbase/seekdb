@@ -1904,7 +1904,6 @@ int ObMultiVersionMicroBlockMinorMergeRowScanner::inner_get_next_row(const ObDat
 
   while (OB_SUCC(ret)) {
     bool skip_curr_row = false;
-    bool need_ghost = false;
     if (OB_FAIL(end_of_block())) {
       if (OB_UNLIKELY(OB_ITER_END != ret)) {
       }

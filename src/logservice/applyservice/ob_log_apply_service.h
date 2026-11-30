@@ -40,7 +40,6 @@ namespace logservice
 {
 class ObILogStorage;
 class AppendCb;
-class AppendCbTask;
 class ObApplyStatus;
 class ObLogApplyService;
 class ObApplyStatusGuard;
@@ -59,17 +58,6 @@ struct LSApplyStat
 
   TO_STRING_KV(K(end_lsn_),
                K(pending_cnt_));
-};
-
-struct ApplyDiagnoseInfo
-{
-  ApplyDiagnoseInfo() { reset(); }
-  ~ApplyDiagnoseInfo() { reset(); }
-  share::SCN max_applied_scn_;
-  TO_STRING_KV(K(max_applied_scn_));
-  void reset() {
-    max_applied_scn_.reset();
-  }
 };
 
 class ObApplyFsCb : public wal::FsyncCallback
@@ -175,7 +163,6 @@ public:
   int get_max_applied_scn(share::SCN &scn);
   int stat(LSApplyStat &stat) const;
   int handle_drop_cb();
-  int diagnose(ApplyDiagnoseInfo &diagnose_info);
   void reset_meta();
   TO_STRING_KV(K(accepting_append_),
                K(wal_committed_end_lsn_),
@@ -184,7 +171,6 @@ public:
                K(max_applied_cb_scn_));
 private:
   int submit_task_to_apply_service_(ObApplyServiceTask &task);
-  int check_and_update_max_applied_scn_(const share::SCN scn);
   int update_last_check_scn_();
   int handle_drop_cb_queue_(ObApplyServiceQueueTask &cb_queue);
   int stop_local_append_();
@@ -264,7 +250,6 @@ public:
   int push_task(ObApplyServiceTask *task);
   int wait_append_sync();
   int stat(LSApplyStat &apply_stat);
-  int diagnose(ApplyDiagnoseInfo &diagnose_info);
 private:
   int handle_cb_queue_(ObApplyStatus *apply_status,
                        ObApplyServiceQueueTask *cb_queue,

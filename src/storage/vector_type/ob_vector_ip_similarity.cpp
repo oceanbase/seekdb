@@ -24,7 +24,6 @@ int ObVectorIPSimilarity<float>::ip_similarity_func(const float *a, const float 
 {
   int ret = OB_SUCCESS;
   double distance = 0;
-  bool is_norm = true;
   if (OB_FAIL(ObVectorIpDistance<float>::ip_distance_func(a, b, len, distance))) {
     if (OB_ERR_NULL_VALUE != ret) {
       LIB_LOG(WARN, "failed to cal ip distance", K(ret));

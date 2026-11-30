@@ -220,7 +220,6 @@ ObDDLHelper::ObDDLHelper(
     ddl_trans_controller_(NULL),
     task_id_(common::OB_INVALID_ID),
     schema_version_cnt_(0),
-    object_id_cnt_(0),
     external_trans_(external_trans),
     lock_database_name_map_(),
     lock_object_name_map_(),
@@ -265,7 +264,6 @@ int ObDDLHelper::init(rootserver::ObDDLService &ddl_service)
     ddl_trans_controller_ = &(schema_service_->get_ddl_trans_controller());
     task_id_ = OB_INVALID_ID;
     schema_version_cnt_ = 0;
-    object_id_cnt_ = 0;
     if (OB_FAIL(schema_guard_wrapper_.init())) {
     } else {
       inited_ = true;

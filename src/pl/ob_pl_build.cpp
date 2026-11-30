@@ -1311,7 +1311,6 @@ void ObPLBuilderEnvGuard::init(const Info &info,
                                 const ObPLBlockNS *parent_ns)
 {
   ObExecEnv env;
-  bool need_set_db = true;
   bool is_invoker_right = OB_NOT_NULL(parent_ns) ? parent_ns->get_compile_flag().compile_with_invoker_right()
                                                  : info.is_invoker_right();
   OX (need_reset_exec_env_ = false);

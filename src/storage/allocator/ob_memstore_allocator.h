@@ -96,14 +96,6 @@ public:
       }
     }
     int64_t get_protection_clock() const { return get_clock(); }
-    int64_t get_retire_clock() const
-    {
-      int64_t retire_clock = INT64_MAX;
-      if (NULL != host_) {
-        retire_clock = host_->get_retire_clock();
-      }
-      return retire_clock;
-    }
     int64_t get_size() const { return arena_handle_.get_allocated(); }
     int64_t get_occupied_size() const { return get_size(); }
     void* alloc(const int64_t size) {

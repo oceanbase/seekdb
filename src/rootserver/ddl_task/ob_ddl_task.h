@@ -87,9 +87,6 @@ public:
       K_(schema_version), K_(target_object_id), K_(snapshot_version), K_(message), K_(task_version), K_(ret_code), K_(execution_id),
       K_(ddl_need_retry_at_executor), K_(published_schema_version));
 public:
-  static const int64_t MAX_MESSAGE_LENGTH = 4096;
-  typedef common::ObFixedLengthString<MAX_MESSAGE_LENGTH> TaskMessage;
-public:
   uint64_t gmt_create_;
   int64_t task_id_;
   int64_t parent_task_id_;
@@ -391,10 +388,6 @@ public:
       ObIAllocator &allocator,
       common::ObIArray<blocksstable::ObDatumRange> &store_ranges);
 
-  static int get_or_insert_tablet_schedule_info(const int64_t task_id,
-      const common::ObTabletID &tablet_id,
-      ObIAllocator &allocator,
-      common::ObIArray<blocksstable::ObDatumRange> &store_ranges);
 
   static int delete_record(
       common::ObMySQLProxy &proxy,
@@ -580,10 +573,10 @@ class ObDDLTask : public common::ObDLinkBase<ObDDLTask>
 {
 public:
   explicit ObDDLTask(const share::ObDDLType task_type)
-    : lock_(), is_inited_(false), need_retry_(true), is_running_(false), is_abort_(false),
+    : lock_(), is_inited_(false), need_retry_(true), is_abort_(false),
       task_type_(task_type), trace_id_(), sub_task_trace_id_(0), object_id_(0), schema_version_(0), dst_schema_version_(0),
       target_object_id_(0), task_status_(share::ObDDLTaskStatus::PREPARE), snapshot_version_(0), ret_code_(OB_SUCCESS), task_id_(0),
-      parent_task_id_(0), parent_task_key_(), task_version_(0), parallelism_(0),
+      parent_task_id_(0), task_version_(0), parallelism_(0),
       allocator_(lib::ObLabel("DdlTask")), err_code_occurence_cnt_(0),
       longops_stat_(nullptr), gmt_create_(0), stat_info_(), delay_schedule_time_(0), next_schedule_ts_(0),
       execution_id_(-1), start_time_(0), data_format_version_(0), is_pre_split_(false), wait_trans_ctx_(), is_unique_index_(false),
@@ -602,15 +595,12 @@ public:
   virtual int set_trace_id(const TraceId &trace_id) { return trace_id_.set(trace_id.get()); }
   virtual bool need_retry() const { return need_retry_; };
   share::ObDDLType get_task_type() const { return task_type_; }
-  void set_not_running() { ATOMIC_SET(&is_running_, false); }
   void set_task_status(const share::ObDDLTaskStatus new_status) {task_status_ = new_status; }
   void set_is_abort(const bool is_abort) { is_abort_ = is_abort; }
   bool get_is_abort() { return is_abort_; }
-  void set_sub_task_trace_id(const int32_t sub_task_trace_id) { sub_task_trace_id_ = sub_task_trace_id; }
   void add_event_info(const ObString &ddl_event_stmt);
   void add_event_info(const share::ObDDLTaskStatus status);
   bool is_inited() const { return is_inited_; }
-  bool try_set_running() { return !ATOMIC_CAS(&is_running_, false, true); }
   
   
   uint64_t get_object_id() const { return object_id_; }
@@ -622,7 +612,6 @@ public:
   int get_ddl_type_str(const int64_t ddl_type, const char *&ddl_type_str);
   int64_t get_ret_code() const { return ret_code_; }
   int64_t get_task_id() const { return task_id_; }
-  int64_t get_delay_schedule_time() const { return delay_schedule_time_;}
   void set_delay_schedule_time(int64_t delay_schedule_time) { delay_schedule_time_ = delay_schedule_time;}
   ObDDLWaitTransEndCtx* get_wait_trans_ctx() {return &wait_trans_ctx_;}
   ObDDLTaskID get_ddl_task_id() const { return ObDDLTaskID(task_id_); }
@@ -680,7 +669,6 @@ public:
   void check_ddl_task_execute_too_long();
   virtual bool support_longops_monitoring() const { return false; }
   int cleanup();
-  int update_task_record_status_and_msg(common::ObISQLClient &proxy, const share::ObDDLTaskStatus real_new_status);
   bool is_unique_index() { return is_unique_index_; }
   bool is_global_index() { return is_global_index_; }
   int64_t get_published_schema_version() { return published_schema_version_; }
@@ -690,7 +678,7 @@ public:
   VIRTUAL_TO_STRING_KV(
       K(is_inited_), K(need_retry_), K(is_abort_), K(task_type_), K(trace_id_), K(sub_task_trace_id_), K(object_id_), K(schema_version_),
       K(target_object_id_), K(task_status_), K(snapshot_version_),
-      K_(ret_code), K_(task_id), K_(parent_task_id), K_(parent_task_key),
+      K_(ret_code), K_(task_id), K_(parent_task_id),
       K_(task_version), K_(parallelism), K_(ddl_stmt_str),
       K_(sys_task_id), K_(err_code_occurence_cnt), K_(stat_info),
       K_(next_schedule_ts), K_(delay_schedule_time), K(execution_id_), K_(data_format_version),
@@ -718,7 +706,6 @@ protected:
   common::TCRWLock lock_;
   bool is_inited_;
   bool need_retry_;
-  bool is_running_;
   bool is_abort_;
   share::ObDDLType task_type_;
   TraceId trace_id_;
@@ -734,7 +721,6 @@ protected:
   int64_t ret_code_;
   int64_t task_id_;
   int64_t parent_task_id_;
-  ObDDLTaskKey parent_task_key_;
   int64_t task_version_;
   int64_t parallelism_;
   ObString ddl_stmt_str_;

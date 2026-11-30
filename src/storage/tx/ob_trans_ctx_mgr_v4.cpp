@@ -181,7 +181,6 @@ OB_WEAK_SYMBOL int ObLSTxCtxMgr::init(ObTxTable *tx_table,
     ts_mgr_ = ts_mgr;
     aggre_rec_scn_.reset();
     prev_aggre_rec_scn_.reset();
-    online_ts_ = 0;
     TRANS_LOG(INFO, "ObLSTxCtxMgr inited success", KP(this));
   }
   return ret;
@@ -211,7 +210,6 @@ void ObLSTxCtxMgr::reset()
   block_all_ = false;
   aggre_rec_scn_.reset();
   prev_aggre_rec_scn_.reset();
-  online_ts_ = 0;
   txs_ = NULL;
   ts_mgr_ = NULL;
 
@@ -393,7 +391,6 @@ int ObLSTxCtxMgr::get_tx_ctx_(const ObTransID &tx_id, const bool for_replay, ObT
   ObTransCtx *tmp_ctx = NULL;
   const int64_t MAX_LOOP_COUNT = 100;
   int64_t count = 0;
-  int64_t gts = 0;
 
   if (IS_NOT_INIT) {
     TRANS_LOG(WARN, "ObLSTxCtxMgr not inited");
@@ -624,7 +621,6 @@ int ObLSTxCtxMgr::online()
   ATOMIC_STORE(&stopped_, false);
   ATOMIC_STORE(&block_tx_, false);
   ATOMIC_STORE(&block_all_, false);
-  online_ts_ = ObTimeUtility::current_time();
   TRANS_LOG(INFO, "online ls", K(ret), "manager", *this);
   return ret;
 }

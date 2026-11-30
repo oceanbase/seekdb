@@ -63,7 +63,6 @@ private:
   
   int lock_tables_();
   int check_legitimacy_();
-  int gen_mock_fk_parent_table_schemas_();
   int drop_schemas_();
 
 private:
@@ -84,7 +83,6 @@ private:
   int lock_fk_tables_by_id_(const ObTableSchema &table_schema);
   int lock_aux_tables_by_id_(const ObTableSchema &table_schema);
   int lock_triggers_by_id_(const ObTableSchema &table_schema);
-  int lock_rls_by_id_(const ObTableSchema &table_schema);
   int add_table_to_tablet_autoinc_cleaner_(const ObTableSchema &table_schema);
   int construct_drop_table_sql_(const ObTableSchema &table_schema, const obcall::ObTableItem &table_item);
   int drop_table_(const ObTableSchema &table_schema, const ObString *ddl_stmt_str);

@@ -44,8 +44,7 @@ ObRowReader::ObRowReader()
      cluster_reader_(),
      cur_read_cluster_idx_(-1),
      cluster_cnt_(0),
-     rowkey_independent_cluster_(false),
-     is_setuped_(false)
+     rowkey_independent_cluster_(false)
 {
 }
 
@@ -61,7 +60,6 @@ void ObRowReader::reset()
   cur_read_cluster_idx_ = -1;
   cluster_cnt_ = 0;
   rowkey_independent_cluster_ = false;
-  is_setuped_ = false;
 }
 
 
@@ -358,10 +356,7 @@ inline int ObRowReader::setup_row(
     buf_ = buf;
     row_len_ = row_len;
     cur_read_cluster_idx_ = -1;
-    if (OB_FAIL(analyze_row_header())) {
-    } else {
-      is_setuped_ = true;
-    }
+    ret = analyze_row_header();
   }
   return ret;
 }

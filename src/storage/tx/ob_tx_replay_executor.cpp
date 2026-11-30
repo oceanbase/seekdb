@@ -79,7 +79,6 @@ int ObTxReplayExecutor::do_replay_(const char *buf, const int64_t size, const in
   } else if (OB_SUCC(prepare_replay_(buf, size, skip_pos))) {
     ObTxLogHeader header;
     ObTxLogType log_type;
-    first_created_ctx_ = false;
     while (OB_SUCC(ret)) {
       if (OB_FAIL(try_get_tx_ctx_())) {
       } else if (OB_FAIL(iter_next_log_for_replay_(header))) {
@@ -213,9 +212,7 @@ int ObTxReplayExecutor::try_get_tx_ctx_()
   int ret = OB_SUCCESS;
   ObTransID tx_id = log_block_.get_header().get_tx_id();
   // replay ls log without part_ctx
-  if (ctx_ != nullptr) {
-    first_created_ctx_ = false;
-  } else if (tx_id.is_valid() && nullptr == ctx_) {
+  if (nullptr == ctx_ && tx_id.is_valid()) {
     if (OB_FAIL(ls_tx_srv_->get_tx_ctx(tx_id, true, ctx_)) && OB_TRANS_CTX_NOT_EXIST != ret) {
       TRANS_LOG(WARN, "[Replay Tx] get tx ctx from ctx_mgr failed", K(ret), K(tx_id), KP(ctx_));
     } else if (OB_TRANS_CTX_NOT_EXIST == ret) {
@@ -230,10 +227,7 @@ int ObTxReplayExecutor::try_get_tx_ctx_()
       ObTxDataThrottleGuard tx_data_throttle_guard(
           true /* for_replay_ */,
           ObClockGenerator::getClock() + share::ObThrottleUnit<ObTxDataAllocator>::DEFAULT_MAX_THROTTLE_TIME);
-      if (OB_FAIL(ls_tx_srv_->create_tx_ctx(arg, tx_ctx_existed, ctx_))) {
-      } else {
-        first_created_ctx_ = !tx_ctx_existed;
-      }
+      ret = ls_tx_srv_->create_tx_ctx(arg, tx_ctx_existed, ctx_);
     }
     if (OB_SUCC(ret) && OB_NOT_NULL(ctx_)) {
       if (is_tx_log_replay_queue()) {

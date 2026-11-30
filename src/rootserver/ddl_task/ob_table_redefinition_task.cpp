@@ -800,11 +800,6 @@ int ObTableRedefinitionTask::repending(const share::ObDDLTaskStatus next_task_st
   return ret;
 }
 
-bool ObTableRedefinitionTask::check_task_status_is_pending(const share::ObDDLTaskStatus task_status)
-{
-  return task_status == ObDDLTaskStatus::REPENDING;
-}
-
 bool ObTableRedefinitionTask::is_ddl_task_can_be_cancelled() const
 {
   bool can_be_cancelled = true;

@@ -100,8 +100,6 @@ public:
   int stat_apply(LSApplyStat &apply_stat);
   int stat_replay(LSReplayStat &replay_stat);
 
-  int diagnose_replay(ReplayDiagnoseInfo &diagnose_info);
-  int diagnose_apply(ApplyDiagnoseInfo &diagnose_info);
 
   wal::Env *get_wal_env() { return wal_env_; }
   bool is_replay_enabled() const;
@@ -110,7 +108,6 @@ public:
   int get_max_decided_scn(share::SCN &scn);
   int get_max_replayed_scn(share::SCN &scn);
   int get_min_unreplayed_scn(share::SCN &scn);
-  int has_replay_fatal_error(bool &has_error);
   int enable_replay(const wal::LSN &lsn, const share::SCN &scn);
   int disable_replay();
   int finish_replay(int64_t deadline_us);
@@ -120,11 +117,7 @@ public:
   int unblock_submit_replay();
   ObLogApplyService *get_log_apply_service()  { return &apply_service_; }
   // Get restore net driver for standby log sync
-  // Returns the net driver from restore service if available
-  class ObLogRestoreNetDriver;
-  ObLogRestoreNetDriver *get_restore_net_driver();
   int check_need_do_checkpoint(bool &need_do_checkpoint);
-  ObILogStorage *get_log_storage() const { return log_storage_; }
 
 private:
   void destroy_replay_();
