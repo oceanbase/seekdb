@@ -95,56 +95,8 @@ int ObExprArraySetOperation::calc_result_typeN(ObExprResType& type,
                                 int64_t param_num,
                                 ObExprTypeCtx& type_ctx) const
 {
-  int ret = OB_SUCCESS;
-  ObSQLSessionInfo *session = const_cast<ObSQLSessionInfo *>(type_ctx.get_session());
-  ObExecContext *exec_ctx = OB_ISNULL(session) ? NULL : session->get_cur_exec_ctx();
-  bool is_null_res = false;
-  ObExprResType deduce_type = types_stack[0];
-
-  if (OB_ISNULL(exec_ctx)) {
-    ret = OB_ERR_UNEXPECTED;
-  }
-  for (int64_t i = 0; i < param_num && OB_SUCC(ret); i++) {
-    ObCollectionTypeBase *coll_type = NULL;
-    if (types_stack[i].is_null()) {
-      is_null_res = true;
-    } else if (!ob_is_collection_sql_type(types_stack[i].get_type())) {
-      ret = OB_ERR_INVALID_TYPE_FOR_OP;
-    } else if (OB_FAIL(ObArrayExprUtils::get_coll_type_by_subschema_id(exec_ctx, types_stack[i].get_subschema_id(), coll_type))) {
-    } else if (coll_type->type_id_ != ObNestedType::OB_ARRAY_TYPE && coll_type->type_id_ != ObNestedType::OB_VECTOR_TYPE) {
-      ret = OB_ERR_INVALID_TYPE_FOR_OP;
-    } else if (i > 0 
-              && !is_null_res 
-              && OB_FAIL(ObExprResultTypeUtil::get_array_calc_type(exec_ctx, 
-                                                  deduce_type, 
-                                                  types_stack[i], 
-                                                  deduce_type))) {
-    }
-  } // end for
-  if (OB_FAIL(ret)) {
-  } else if (is_null_res) {
-    type.set_null();
-  } else {
-    uint32_t depth = 0;
-    ObDataType res_elem_type;
-    bool is_vec = false;
-    if (OB_FAIL(ObArrayExprUtils::get_array_element_type(exec_ctx, 
-                                      deduce_type.get_subschema_id(), 
-                                      res_elem_type, 
-                                      depth, 
-                                      is_vec))) {
-    } else if (is_vec) {
-      ret = OB_ERR_INVALID_TYPE_FOR_OP;
-    } else {
-      type.set_collection(deduce_type.get_subschema_id());
-      for (int64_t i = 0; i < param_num; i++) {
-        types_stack[i].set_calc_meta(deduce_type);
-      }
-    }
-  }
-  return ret;
+  return ObArrayExprUtils::calc_array_combination_result_type(type, types_stack, param_num, type_ctx);
 }
-
 int ObExprArraySetOperation::eval_array_set_operation(const ObExpr &expr, 
                                 ObEvalCtx &ctx, 
                                 ObDatum &res, 

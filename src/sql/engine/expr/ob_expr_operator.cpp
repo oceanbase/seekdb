@@ -3126,8 +3126,8 @@ int ObSubQueryRelationalExpr::compare_single_row(const ObNewRow &left_row,
   return OB_NOT_IMPLEMENT;
 }
 
-int ObSubQueryRelationalExpr::get_param_types(
-    const ObRawExpr &param, const bool is_iter, ObIArray<ObExprResType> &types) const
+int ObExprOperator::get_subquery_param_types(
+    const ObRawExpr &param, bool is_iter, ObIArray<ObExprResType> &types)
 {
   int ret = OB_SUCCESS;
   if (param.get_expr_type() == T_OP_ROW) {
@@ -3162,8 +3162,8 @@ int ObSubQueryRelationalExpr::cg_expr(ObExprCGCtx &op_cg_ctx,
   CK(NULL != raw_expr.get_param_expr(1));
 
   // row_dimension_ is set for old expr engine in ObExprGeneratorImpl, can not used here
-  OZ(get_param_types(*raw_expr.get_param_expr(0), left_is_iter_, left_types));
-  OZ(get_param_types(*raw_expr.get_param_expr(1), right_is_iter_, right_types));
+  OZ(get_subquery_param_types(*raw_expr.get_param_expr(0), left_is_iter_, left_types));
+  OZ(get_subquery_param_types(*raw_expr.get_param_expr(1), right_is_iter_, right_types));
   if (OB_FAIL(ret)) {
   } else if (left_types.empty() || left_types.count() != right_types.count()) {
     ret = OB_ERR_UNEXPECTED;

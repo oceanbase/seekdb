@@ -225,7 +225,7 @@ int ObTransformGroupByPushdown::check_push_down_into_union_validity(
   } else if (0 != stmt->get_condition_size()) {
     is_valid = false;
     OPT_TRACE("stmt has condition, can not transform");
-  } else if (OB_FAIL(check_groupby_validity(*stmt, is_valid))) {
+  } else if (OB_FAIL(ObTransformUtils::check_stmt_is_only_full_group_by(stmt, is_valid))) {
   } else if (!is_valid) {
     // do nothing
     OPT_TRACE("not a valid group stmt, can not transform");
@@ -1068,7 +1068,7 @@ int ObTransformGroupByPushdown::check_push_down_into_join_validity(ObSelectStmt 
   } else if (OB_FAIL(stmt->is_query_deterministic(is_valid))) {
   } else if (!is_valid) {
     OPT_TRACE("stmt is not deterministic, can not transform");
-  } else if (OB_FAIL(check_groupby_validity(*stmt, is_valid))) {
+  } else if (OB_FAIL(ObTransformUtils::check_stmt_is_only_full_group_by(stmt, is_valid))) {
   } else if (!is_valid) {
     // do nothing
     OPT_TRACE("not a valid group stmt");
@@ -1096,52 +1096,6 @@ int ObTransformGroupByPushdown::check_push_down_into_join_validity(ObSelectStmt 
       OPT_TRACE("invalid aggregation type for group by placement", aggr_expr);
       LOG_TRACE("invalid aggregation type for group by placement", K(is_valid),
                 K(aggr_expr->get_expr_type()), K(aggr_expr->is_param_distinct()));
-    }
-  }
-  return ret;
-}
-
-int ObTransformGroupByPushdown::check_groupby_validity(const ObSelectStmt &stmt, bool &is_valid)
-{
-  int ret = OB_SUCCESS;
-  is_valid = true;
-  ObSEArray<ObRawExpr *, 4> exprs;
-  if (OB_FAIL(stmt.get_select_exprs(exprs))) {
-  } else if (OB_FAIL(stmt.get_order_exprs(exprs))) {
-  }
-  for (int64_t i = 0; OB_SUCC(ret) && is_valid && i < exprs.count(); i++) {
-    if (OB_FAIL(check_group_by_subset(exprs.at(i), stmt.get_group_exprs(), is_valid))) {
-    }
-  }
-  for (int64_t i = 0; OB_SUCC(ret) && is_valid && i < stmt.get_having_exprs().count(); i++) {
-    if (OB_FAIL(check_group_by_subset(stmt.get_having_exprs().at(i), stmt.get_group_exprs(), is_valid))) {
-    }
-  }
-  return ret;
-}
-
-int ObTransformGroupByPushdown::check_group_by_subset(ObRawExpr *expr,
-                                                       const ObIArray<ObRawExpr *> &group_exprs,
-                                                       bool &bret)
-{
-  int ret = OB_SUCCESS;
-  if (OB_ISNULL(expr)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else {
-    bret = true;
-    int64_t idx = -1;
-    if (expr->has_flag(IS_AGG) || expr->has_flag(IS_CONST)) {
-      //do nothing
-    } else if (OB_FAIL(ObTransformUtils::get_expr_idx(group_exprs, expr, idx))) {
-    } else if (idx == -1) { //not found
-      if (expr->get_param_count() == 0) {
-        bret = false;
-      } else {
-        for (int64_t i = 0; OB_SUCC(ret) && bret && i < expr->get_param_count(); i++) {
-          if (OB_FAIL(SMART_CALL(check_group_by_subset(expr->get_param_expr(i), group_exprs, bret)))) {
-          }
-        }
-      }
     }
   }
   return ret;

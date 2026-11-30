@@ -17,6 +17,7 @@
 #ifndef OCEANBASE_SQL_REWRITE_OB_TRANSFORM_UTILS_H_
 #define OCEANBASE_SQL_REWRITE_OB_TRANSFORM_UTILS_H_ 1
 
+#include "lib/container/ob_2d_array.h"
 #include "sql/resolver/expr/ob_raw_expr.h"
 #include "sql/resolver/dml/ob_dml_stmt.h"
 #include "sql/resolver/dml/ob_select_stmt.h"
@@ -1163,9 +1164,21 @@ public:
                                    ObIArray<ObRawExpr *> &other_conds);
   static int replace_columns_and_aggrs(ObRawExpr *&expr, ObTransformerCtx *ctx);
 
+  static int get_single_row_int_param(ObTransformerCtx *ctx, const ObDMLStmt *stmt,
+                                      ObRawExpr *param, bool require_plan_ctx,
+                                      bool &is_valid, int64_t &value);
+
+  static int build_single_row_aggr_expr(ObTransformerCtx *ctx, ObSelectStmt *select_stmt,
+                                        ObRawExpr *expr, bool require_plan_ctx,
+                                        ObRawExpr *&param_expr);
+
   static int build_const_expr_for_count(ObRawExprFactory &expr_factory,
                                         const int64_t value,
                                         ObConstRawExpr *&expr);
+
+  // Keep the projected expression null if the outer join null-extends the child row.
+  static int wrap_null_extended_expr(ObTransformerCtx *ctx, ObSelectStmt &child_stmt,
+                                     ObRawExpr *not_null_column, ObRawExpr *&expr);
 
   static int build_case_when_expr(ObDMLStmt &stmt,
                                   ObRawExpr *expr,
@@ -1726,6 +1739,8 @@ public:
 
   static int check_stmt_is_only_full_group_by(const ObSelectStmt *stmt,
                                               bool &is_only_full_group_by);
+
+  static int sort_stmt_groups(common::Ob2DArray<common::ObSEArray<ObSelectStmt *, 4> *> &stmt_groups);
 
   static int check_group_by_subset(ObRawExpr *expr, 
                                    const ObIArray<ObRawExpr *> &group_exprs, 

@@ -44,21 +44,7 @@ int ObExprSTWithin::calc_result_type2(ObExprResType &type,
                                       common::ObExprTypeCtx &type_ctx) const
 {
   UNUSED(type_ctx);
-  INIT_SUCC(ret);
-  if (type1.get_type() == ObNullType) {
-  } else if (!ob_is_geometry(type1.get_type()) && !ob_is_string_type(type1.get_type())) {
-    type1.set_calc_type(ObVarcharType);
-    type1.set_calc_collation_type(CS_TYPE_BINARY);
-  }
-  if (type2.get_type() == ObNullType) {
-  } else if (!ob_is_geometry(type2.get_type()) && !ob_is_string_type(type2.get_type())) {
-    type2.set_calc_type(ObVarcharType);
-    type2.set_calc_collation_type(CS_TYPE_BINARY);
-  }
-  type.set_int32();
-  type.set_scale(common::ObAccuracy::DDL_DEFAULT_ACCURACY[common::ObIntType].scale_);
-  type.set_precision(common::ObAccuracy::DDL_DEFAULT_ACCURACY[common::ObIntType].precision_);
-  return ret;
+  return ObGeoExprUtils::calc_binary_predicate_result_type(type, type1, type2, common::ObInt32Type);
 }
 
 int ObExprSTWithin::eval_st_within(const ObExpr &expr, ObEvalCtx &ctx, ObDatum &res)

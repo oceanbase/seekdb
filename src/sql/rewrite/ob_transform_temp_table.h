@@ -234,7 +234,6 @@ public:
                          QbNameList &qb_names,
                          bool &hint_force_no_trans);
 
-  int sort_materialize_stmts(Ob2DArray<MaterializeStmts *> &materialize_stmts);
 
   int get_stmt_pointers(ObDMLStmt &root_stmt,
                         ObIArray<ObSelectStmt *> &stmts,

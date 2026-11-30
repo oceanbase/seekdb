@@ -2427,6 +2427,41 @@ int ObCharset::init_charset()
 
 ObString ObCharsetUtils::const_str_for_ascii_[CHARSET_MAX][INT8_MAX + 1];
 
+int ObCharsetUtils::convert_with_replacement(const ObString &in_str,
+                                             ObCollationType in_cs_type,
+                                             ObCollationType out_cs_type,
+                                             char *buf, int32_t buf_len, uint32_t &result_len)
+{
+  int ret = OB_SUCCESS;
+  ret = ObCharset::charset_convert(in_cs_type, in_str.ptr(),
+        in_str.length(),out_cs_type, buf, buf_len, result_len);
+  if (OB_SUCCESS != ret) {
+    int32_t str_offset = 0;
+    int64_t buf_offset = 0;
+    ObString question_mark = ObCharsetUtils::get_const_str(out_cs_type, '?');
+    while (str_offset < in_str.length() && buf_offset + question_mark.length() <= buf_len) {
+      int64_t offset = ObCharset::charpos(in_cs_type, in_str.ptr() + str_offset,
+                                          in_str.length() - str_offset, 1);
+      ret = ObCharset::charset_convert(in_cs_type, in_str.ptr() + str_offset, offset, out_cs_type,
+                                       buf + buf_offset, buf_len - buf_offset, result_len);
+      str_offset += offset;
+      if (OB_SUCCESS == ret) {
+        buf_offset += result_len;
+      } else {
+        MEMCPY(buf + buf_offset, question_mark.ptr(), question_mark.length());
+        buf_offset += question_mark.length();
+      }
+    }
+    if (str_offset < in_str.length()) {
+      ret = OB_SIZE_OVERFLOW;
+    } else {
+      result_len = buf_offset;
+      ret = OB_SUCCESS;
+    }
+  }
+  return ret;
+}
+
 int ObCharsetUtils::remove_char_endspace(ObString &str,
                                          const ObCharsetInfo *charsetInfo) {
   int ret = OB_SUCCESS;

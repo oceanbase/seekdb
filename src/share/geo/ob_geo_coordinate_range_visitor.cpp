@@ -80,7 +80,8 @@ void ObGeoCoordinateRangeVisitor::get_coord_range_result(ObGeoCoordRangeResult &
 }
 
 
-int ObGeoCoordinateRangeVisitor::visit(ObIWkbGeogPoint *geo)
+template <typename Point>
+int ObGeoCoordinateRangeVisitor::visit_point(Point *geo)
 {
   int ret = OB_SUCCESS;
   ObGeoCoordRangeResult result;
@@ -98,22 +99,14 @@ int ObGeoCoordinateRangeVisitor::visit(ObIWkbGeogPoint *geo)
   return ret;
 }
 
+int ObGeoCoordinateRangeVisitor::visit(ObIWkbGeogPoint *geo)
+{
+  return visit_point(geo);
+}
+
 int ObGeoCoordinateRangeVisitor::visit(ObGeographPoint *geo)
 {
-  int ret = OB_SUCCESS;
-  ObGeoCoordRangeResult result;
-  if (OB_ISNULL(srs_) || OB_ISNULL(geo)) {
-    ret = OB_ERR_NULL_VALUE;
-  } else if (srs_->srs_type() == ObSrsType::PROJECTED_SRS) {
-    ret = OB_INVALID_ARGUMENT;
-    LOG_WARN("srs is projected type", K(srs_));
-  } else if (OB_FAIL(calculate_point_range(srs_, geo->x(), geo->y(), is_normalized_, result))) {
-  } else {
-    is_lati_out_range_ = result.is_lati_out_range_;
-    is_long_out_range_ = result.is_long_out_range_;
-    value_out_range_ = result.value_out_range_;
-  }
-  return ret;
+  return visit_point(geo);
 }
 
 void ObGeoCoordinateRangeVisitor::reset()

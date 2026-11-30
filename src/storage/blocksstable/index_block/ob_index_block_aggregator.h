@@ -18,7 +18,7 @@
 #define OCEANBASE_BLOCKSSTABLE_OB_INDEX_BLOCK_AGGREGATOR_
 
 #include "storage/access/ob_table_param.h"
-#include "ob_index_block_util.h"
+#include "data_plane/blocksstable/ob_index_block_util.h"
 #include "ob_index_block_row_struct.h"
 
 namespace oceanbase

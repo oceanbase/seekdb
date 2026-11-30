@@ -18,6 +18,7 @@
 #include "sql/engine/expr/cast_type_descriptor.h"
 #include "sql/pl/ob_pl.h"
 #include "ob_expr_json_utils.h"
+#include "sql/engine/expr/ob_datum_cast.h"
 #include "share/object/ob_obj_cast_util.h"
 
 using namespace oceanbase::common;
@@ -545,35 +546,6 @@ int ObJsonUtil::bit_length_check(const ObAccuracy &accuracy,
 // padding %padding_cnt character, we also need to convert collation type here.
 // eg: select cast('abc' as nchar(100)) from dual;
 //     the space must be in utf16, because dst_type is nchar
-int ObJsonUtil::padding_char_for_cast(int64_t padding_cnt, 
-                                      const ObCollationType &padding_cs_type,
-                                      ObIAllocator &alloc, 
-                                      ObString &padding_res)
-{
-  int ret = OB_SUCCESS;
-  padding_res.reset();
-  const ObCharsetType &cs = ObCharset::charset_type_by_coll(padding_cs_type);
-  char padding_char = (CHARSET_BINARY == cs) ? OB_PADDING_BINARY : OB_PADDING_CHAR;
-  int64_t padding_str_size = sizeof(padding_char) * padding_cnt;
-  char *padding_str_ptr = reinterpret_cast<char*>(alloc.alloc(padding_str_size));
-  if (OB_ISNULL(padding_str_ptr)) {
-    ret = OB_ALLOCATE_MEMORY_FAILED;
-  } else if (CHARSET_BINARY == cs) {
-    MEMSET(padding_str_ptr, padding_char, padding_str_size);
-    padding_res.assign_ptr(padding_str_ptr, padding_str_size);
-  } else {
-    MEMSET(padding_str_ptr, padding_char, padding_str_size);
-    ObString padding_str(padding_str_size, padding_str_ptr);
-    if (OB_FAIL(ObExprUtil::convert_string_collation(padding_str,
-                                                     ObCharset::get_system_collation(),
-                                                     padding_res,
-                                                     padding_cs_type,
-                                                     alloc))) {
-    }
-  }
-  return ret;
-}
-
 int cast_to_null(common::ObIAllocator *allocator,
                  ObEvalCtx &ctx,
                  ObIJsonBase *j_base,
@@ -820,7 +792,7 @@ int cast_to_string(common::ObIAllocator *allocator,
         if (max_accuracy_len > text_length) {
           int64_t padding_cnt = max_accuracy_len - text_length;
           ObString padding_res;
-          if (OB_FAIL(ObJsonUtil::padding_char_for_cast(padding_cnt, cast_param.dst_coll_type_, *allocator,
+          if (OB_FAIL(padding_char_for_cast(padding_cnt, cast_param.dst_coll_type_, *allocator,
                                             padding_res))) {
           } else {
             int64_t padding_size = padding_res.length() + val.length();

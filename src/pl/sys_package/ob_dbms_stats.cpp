@@ -6350,35 +6350,5 @@ int ObDbmsStats::gather_table_stats_by_parts(ObExecContext &ctx,
   return ret;
 }
 
-int ObDbmsStats::collect_executed_part_ids(const ObTableStatParam &stat_param,
-                                           ObSEArray<int64_t, 4> &part_ids)
-{
-  int ret = OB_SUCCESS;
-  if (OB_SUCC(ret) && stat_param.subpart_stat_param_.need_modify_) {  // process subpart stats
-    for (int64_t i = 0; OB_SUCC(ret) && i < stat_param.subpart_infos_.count(); i++) {
-      PartInfo part = stat_param.subpart_infos_.at(i);
-      if (OB_FAIL(part_ids.push_back(part.part_id_))) {
-      }
-    }
-  }
-  if (OB_SUCC(ret) && stat_param.part_stat_param_.need_modify_) {  // process part stats
-    for (int64_t i = 0; OB_SUCC(ret) && i < stat_param.part_infos_.count(); i++) {
-      PartInfo part = stat_param.part_infos_.at(i);
-      if (OB_FAIL(part_ids.push_back(part.part_id_))) {
-      }
-    }
-    for (int64_t i = 0; OB_SUCC(ret) && i < stat_param.approx_part_infos_.count(); i++) {
-      PartInfo part = stat_param.approx_part_infos_.at(i);
-      if (OB_FAIL(part_ids.push_back(part.part_id_))) {
-      }
-    }
-  }
-  if (OB_SUCC(ret) && stat_param.global_stat_param_.need_modify_) {  // process part stats
-    if (OB_FAIL(part_ids.push_back(stat_param.global_part_id_))) {
-    }
-  }
-  return ret;
-}
-
 }
 }

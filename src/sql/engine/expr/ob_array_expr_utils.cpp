@@ -704,6 +704,77 @@ int ObArrayExprUtils::get_array_type_by_subschema_id(ObEvalCtx &ctx, const uint1
   return ret;
 }
 
+int ObArrayExprUtils::calc_array_size_result_type(ObExprResType &type, ObExprResType &type1,
+                                 common::ObExprTypeCtx &type_ctx)
+{
+  int ret = OB_SUCCESS;
+  ObSQLSessionInfo *session = const_cast<ObSQLSessionInfo *>(type_ctx.get_session());
+  ObExecContext *exec_ctx = OB_ISNULL(session) ? NULL : session->get_cur_exec_ctx();
+  ObCollectionTypeBase *coll_type = NULL;
+  if (OB_ISNULL(exec_ctx)) {
+    ret = OB_ERR_UNEXPECTED;
+  } else if (type1.is_null()){
+    // do nothing
+  } else if (!ob_is_collection_sql_type(type1.get_type())) {
+    ret = OB_ERR_INVALID_TYPE_FOR_OP;
+    LOG_USER_ERROR(OB_ERR_INVALID_TYPE_FOR_OP, "ARRAY", ob_obj_type_str(type1.get_type()));
+  } else if (OB_FAIL(ObArrayExprUtils::get_coll_type_by_subschema_id(exec_ctx, type1.get_subschema_id(), coll_type))) {
+  } else if (coll_type->type_id_ != ObNestedType::OB_ARRAY_TYPE && coll_type->type_id_ != ObNestedType::OB_VECTOR_TYPE) {
+    ret = OB_ERR_INVALID_TYPE_FOR_OP;
+  }
+  if (OB_SUCC(ret)) {
+    type.set_uint32();
+    type.set_scale(common::ObAccuracy::DDL_DEFAULT_ACCURACY[common::ObUInt32Type].scale_);
+    type.set_precision(common::ObAccuracy::DDL_DEFAULT_ACCURACY[common::ObUInt32Type].precision_);
+  }
+  return ret;
+}
+
+int ObArrayExprUtils::calc_array_combination_result_type(ObExprResType &type, ObExprResType *types_stack,
+                                        int64_t param_num, common::ObExprTypeCtx &type_ctx)
+{
+  int ret = OB_SUCCESS;
+  ObSQLSessionInfo *session = const_cast<ObSQLSessionInfo *>(type_ctx.get_session());
+  ObExecContext *exec_ctx = OB_ISNULL(session) ? NULL : session->get_cur_exec_ctx();
+  bool is_null_res = false;
+  ObExprResType deduce_type = types_stack[0];
+
+  if (OB_ISNULL(exec_ctx)) {
+    ret = OB_ERR_UNEXPECTED;
+  }
+  for (int64_t i = 0; i < param_num && OB_SUCC(ret); i++) {
+    ObCollectionTypeBase *coll_type = NULL;
+    if (types_stack[i].is_null()) {
+      is_null_res = true;
+    } else if (!ob_is_collection_sql_type(types_stack[i].get_type())) {
+      ret = OB_ERR_INVALID_TYPE_FOR_OP;
+    } else if (OB_FAIL(ObArrayExprUtils::get_coll_type_by_subschema_id(exec_ctx, types_stack[i].get_subschema_id(), coll_type))) {
+    } else if (coll_type->type_id_ != ObNestedType::OB_ARRAY_TYPE && coll_type->type_id_ != ObNestedType::OB_VECTOR_TYPE) {
+      ret = OB_ERR_INVALID_TYPE_FOR_OP;
+    } else if (i > 0 && !is_null_res && OB_FAIL(ObExprResultTypeUtil::get_array_calc_type(exec_ctx, deduce_type, types_stack[i], deduce_type))) {
+    }
+  } // end for
+
+  if (OB_FAIL(ret)) {
+  } else if (is_null_res) {
+    type.set_null();
+  } else {
+    uint32_t depth = 0;
+    ObDataType res_elem_type;
+    bool is_vec = false;
+    if (OB_FAIL(ObArrayExprUtils::get_array_element_type(exec_ctx, deduce_type.get_subschema_id(), res_elem_type, depth, is_vec))) {
+    } else if (is_vec) {
+      ret = OB_ERR_INVALID_TYPE_FOR_OP;
+    } else {
+      type.set_collection(deduce_type.get_subschema_id());
+      for (int64_t i = 0; i < param_num; i++) {
+        types_stack[i].set_calc_meta(deduce_type);
+      }
+    }
+  }
+  return ret;
+}
+
 int ObArrayExprUtils::get_coll_type_by_subschema_id(ObExecContext *exec_ctx, const uint16_t subschema_id, ObCollectionTypeBase *&coll_type)
 {
   int ret = OB_SUCCESS;

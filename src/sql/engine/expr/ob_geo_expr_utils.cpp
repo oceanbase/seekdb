@@ -17,6 +17,7 @@
 #define USING_LOG_PREFIX SQL_ENG
 
 #include "sql/engine/expr/ob_geo_expr_utils.h"
+#include "query/engine/expr/ob_expr_res_type.h"
 #include "share/geo/ob_geo_func_register.h"
 #include "share/geo/ob_geo_wkb_size_visitor.h"
 #include "share/geo/ob_geo_wkb_visitor.h"
@@ -35,6 +36,30 @@ namespace oceanbase
 {
 namespace sql
 {
+int ObGeoExprUtils::calc_binary_predicate_result_type(ObExprResType &type, ObExprResType &type1,
+                                                     ObExprResType &type2, ObObjType result_type)
+{
+  INIT_SUCC(ret);
+  if (type1.get_type() == ObNullType) {
+  } else if (!ob_is_geometry(type1.get_type()) && !ob_is_string_type(type1.get_type())) {
+    type1.set_calc_type(ObVarcharType);
+    type1.set_calc_collation_type(CS_TYPE_BINARY);
+  }
+  if (type2.get_type() == ObNullType) {
+  } else if (!ob_is_geometry(type2.get_type()) && !ob_is_string_type(type2.get_type())) {
+    type2.set_calc_type(ObVarcharType);
+    type2.set_calc_collation_type(CS_TYPE_BINARY);
+  }
+  if (ObInt32Type == result_type) {
+    type.set_int32();
+  } else {
+    type.set_int();
+  }
+  type.set_scale(common::ObAccuracy::DDL_DEFAULT_ACCURACY[common::ObIntType].scale_);
+  type.set_precision(common::ObAccuracy::DDL_DEFAULT_ACCURACY[common::ObIntType].precision_);
+  return ret;
+}
+
 int ObGeoExprUtils::get_srs_item(ObEvalCtx &ctx,
                                  common::ObSrsCacheGuard &srs_guard,
                                  const uint32_t srid,

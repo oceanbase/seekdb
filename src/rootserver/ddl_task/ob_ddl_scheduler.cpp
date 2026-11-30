@@ -177,52 +177,26 @@ int ObDDLTaskQueue::add_task_to_last(ObDDLTask *task)
 template<typename F>
 int ObDDLTaskQueue::modify_task(const ObDDLTaskKey &task_key, F &&op)
 {
-  int ret = OB_SUCCESS;
-  common::ObSpinLockGuard guard(lock_);
-  ObDDLTask *task = nullptr;
-  if (OB_UNLIKELY(!is_inited_)) {
-    ret = common::OB_NOT_INIT;
-  } else if (OB_UNLIKELY(!task_key.is_valid())) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(task_map_.get_refactored(task_key, task))) {
-    ret = OB_HASH_NOT_EXIST == ret ? OB_ENTRY_NOT_EXIST : ret;
-  } else if (OB_ISNULL(task)) {
-    ret = OB_ERR_SYS;
-  } else if (OB_FAIL(op(*task))) {
-  }
-  return ret;
+  return modify_task_by_key(task_map_, task_key, op);
 }
 
 template<typename F>
 int ObDDLTaskQueue::modify_task(const ObDDLTaskID &task_id, F &&op)
 {
-  int ret = OB_SUCCESS;
-  common::ObSpinLockGuard guard(lock_);
-  ObDDLTask *task = nullptr;
-  if (OB_UNLIKELY(!is_inited_)) {
-    ret = common::OB_NOT_INIT;
-  } else if (OB_UNLIKELY(!task_id.is_valid())) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(task_id_map_.get_refactored(task_id, task))) {
-    ret = OB_HASH_NOT_EXIST == ret ? OB_ENTRY_NOT_EXIST : ret;
-  } else if (OB_ISNULL(task)) {
-    ret = OB_ERR_SYS;
-  } else if (OB_FAIL(op(*task))) {
-  }
-  return ret;
+  return modify_task_by_key(task_id_map_, task_id, op);
 }
 
-template<typename F>
-int ObDDLTaskQueue::get_task(const ObDDLTaskKey &task_key, F &&op)
+template<typename Map, typename Key, typename F>
+int ObDDLTaskQueue::modify_task_by_key(Map &map, const Key &key, F &op)
 {
   int ret = OB_SUCCESS;
   common::ObSpinLockGuard guard(lock_);
   ObDDLTask *task = nullptr;
   if (OB_UNLIKELY(!is_inited_)) {
     ret = common::OB_NOT_INIT;
-  } else if (OB_UNLIKELY(!task_key.is_valid())) {
+  } else if (OB_UNLIKELY(!key.is_valid())) {
     ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(task_map_.get_refactored(task_key, task))) {
+  } else if (OB_FAIL(map.get_refactored(key, task))) {
     ret = OB_HASH_NOT_EXIST == ret ? OB_ENTRY_NOT_EXIST : ret;
   } else if (OB_ISNULL(task)) {
     ret = OB_ERR_SYS;

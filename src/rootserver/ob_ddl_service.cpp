@@ -30,7 +30,7 @@
 #include "share/inner_table/ob_inner_table_schema_constants.h"
 #include "sql/printer/ob_schema_printer.h"
 #include "share/autoincrement/ob_i_tablet_autoincrement_admin.h"
-#include "storage/blocksstable/index_block/ob_index_block_util.h"
+#include "data_plane/blocksstable/ob_index_block_util.h"
 #include "sql/resolver/ddl/ob_index_builder_util.h"
 #include "sql/resolver/ddl/ob_fts_index_builder_util.h"
 #include "sql/resolver/expr/ob_raw_expr_util.h"

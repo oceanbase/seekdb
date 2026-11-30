@@ -942,7 +942,7 @@ int ObSharedTimer::schedule(common::ObTimerTask &task, const int64_t delay,
 
 int ObSharedTimer::cancel_task(const common::ObTimerTask &task)
 {
-  return timer_.cancel_task(task);
+  return timer_.cancel(task);
 }
 
 int ObSharedTimer::wait_task(const common::ObTimerTask &task)

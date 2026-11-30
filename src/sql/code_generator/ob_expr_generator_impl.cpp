@@ -507,12 +507,12 @@ int ObExprGeneratorImpl::visit_simple_op(ObNonTerminalRawExpr &expr)
         }
         case T_FUN_SYS_RAND: {
           ObExprRand *rand_op = static_cast<ObExprRand*> (op);
-          ret = visit_rand_expr(static_cast<ObOpRawExpr&> (expr), rand_op);
+          ret = visit_random_seed_expr(static_cast<ObOpRawExpr&> (expr), rand_op);
           break;
         }
         case T_FUN_SYS_RANDOM: {
           ObExprRandom *rand_op = static_cast<ObExprRandom*> (op);
-          ret = visit_random_expr(static_cast<ObOpRawExpr&> (expr), rand_op);
+          ret = visit_random_seed_expr(static_cast<ObOpRawExpr&> (expr), rand_op);
           break;
         }
         case T_FUN_COLUMN_CONV: {
@@ -1049,26 +1049,8 @@ inline int ObExprGeneratorImpl::visit_subquery_cmp_expr(ObOpRawExpr &expr, ObSub
   return ret;
 }
 
-inline int ObExprGeneratorImpl::visit_rand_expr(ObOpRawExpr &expr, ObExprRand * rand_op)
-{
-  int ret = OB_SUCCESS;
-  if (OB_ISNULL(rand_op)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else {
-    int64_t num_param = expr.get_param_exprs().count();
-    if (num_param > 1) {
-      ret = OB_ERR_UNEXPECTED;
-      LOG_ERROR("unexpected number of arguments", K(num_param));
-    } else if (num_param == 1) {
-      rand_op->set_seed_const(expr.get_param_expr(0)->is_const_expr());
-    } else {
-      rand_op->set_seed_const(true);
-    }
-  }
-  return ret;
-}
-
-inline int ObExprGeneratorImpl::visit_random_expr(ObOpRawExpr &expr, ObExprRandom * rand_op)
+template <typename RandomOperator>
+int ObExprGeneratorImpl::visit_random_seed_expr(ObOpRawExpr &expr, RandomOperator *rand_op)
 {
   int ret = OB_SUCCESS;
   if (OB_ISNULL(rand_op)) {

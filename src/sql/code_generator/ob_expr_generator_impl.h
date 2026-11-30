@@ -115,8 +115,8 @@ private:
   inline int visit_strcmp_expr(ObNonTerminalRawExpr &expr, ObExprStrcmp *strcmp_op);
   inline int visit_abs_expr(ObNonTerminalRawExpr &expr, ObExprAbs *abs_op);
   inline int visit_argcase_expr(ObNonTerminalRawExpr &expr, ObExprArgCase *argcase_op);
-  inline int visit_rand_expr(ObOpRawExpr &expr, ObExprRand * rand_op);
-  inline int visit_random_expr(ObOpRawExpr &expr, ObExprRandom * rand_op);
+  template <typename RandomOperator>
+  static int visit_random_seed_expr(ObOpRawExpr &expr, RandomOperator *rand_op);
   inline int visit_column_conv_expr(ObRawExpr &expr, ObBaseExprColumnConv *column_conv_op);
   inline int visit_enum_set_expr(ObNonTerminalRawExpr &expr, ObExprTypeToStr *enum_set_op);
   inline int visit_udf_expr(ObOpRawExpr &expr, ObExprUDF *udf);

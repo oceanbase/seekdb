@@ -40,6 +40,8 @@ class ObCachedGeom;
 }
 namespace sql
 {
+class ObExprResType;
+
 struct ObGeoUnit
 {
   const char *name;
@@ -112,6 +114,8 @@ class ObGeoExprUtils
 {
 public:
   ObGeoExprUtils();
+  static int calc_binary_predicate_result_type(ObExprResType &type, ObExprResType &type1,
+                                              ObExprResType &type2, common::ObObjType result_type);
   virtual ~ObGeoExprUtils() = default;
   static int get_srs_item(ObEvalCtx &ctx,
                           common::ObSrsCacheGuard &srs_guard,

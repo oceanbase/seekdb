@@ -1888,7 +1888,7 @@ int ObTransformTempTable::construct_transform_hint(ObDMLStmt &stmt, void *trans_
   } else if (OB_UNLIKELY(T_MATERIALIZE != params->trans_type_)) {
     ret = OB_ERR_UNEXPECTED;
   } else if (OB_FAIL(ObQueryHint::create_hint(ctx_->allocator_, T_MATERIALIZE, hint))) {
-  } else if (OB_FAIL(sort_materialize_stmts(params->materialize_stmts_))) {
+  } else if (OB_FAIL(ObTransformUtils::sort_stmt_groups(params->materialize_stmts_))) {
   } else {
     Ob2DArray<MaterializeStmts *> &child_stmts = params->materialize_stmts_;
     ObSelectStmt* subquery = NULL;
@@ -2031,53 +2031,6 @@ int ObTransformTempTable::get_hint_force_set(const ObDMLStmt &stmt,
       } else if (qb_names.empty()) {
         hint_force_no_trans = true;
       }
-    }
-  }
-  return ret;
-}
-
-int ObTransformTempTable::sort_materialize_stmts(Ob2DArray<MaterializeStmts *> &materialize_stmts)
-{
-  int ret = OB_SUCCESS;
-  ObSEArray<std::pair<int, int>, 4> index_map;
-  Ob2DArray<MaterializeStmts *> new_stmts;
-  auto cmp_func1 = [](ObSelectStmt* l_stmt, ObSelectStmt* r_stmt){
-    if (OB_ISNULL(l_stmt) || OB_ISNULL(r_stmt)) {
-      return false;
-    } else {
-      return l_stmt->get_stmt_id() < r_stmt->get_stmt_id();
-    }
-  };
-  auto cmp_func2 = [](std::pair<int,int> &lhs, std::pair<int,int> &rhs){
-    return lhs.second < rhs.second;
-  };
-  for (int64_t i = 0; OB_SUCC(ret) && i < materialize_stmts.count(); ++i) {
-    MaterializeStmts *subqueries = materialize_stmts.at(i);
-    if (OB_ISNULL(subqueries)) {
-      ret = OB_ERR_UNEXPECTED;
-    } else {
-      lib::ob_sort(subqueries->begin(), subqueries->end(), cmp_func1);
-    }
-  }
-  for (int64_t i = 0; OB_SUCC(ret) && i < materialize_stmts.count(); ++i) {
-    MaterializeStmts *subqueries = materialize_stmts.at(i);
-    if (OB_ISNULL(subqueries)) {
-      ret = OB_ERR_UNEXPECTED;
-    } else if (subqueries->empty() || OB_ISNULL(subqueries->at(0))) {
-      ret = OB_ERR_UNEXPECTED;
-    } else if (OB_FAIL(index_map.push_back(std::pair<int,int>(i, subqueries->at(0)->get_stmt_id())))) {
-    }
-  }
-  lib::ob_sort(index_map.begin(), index_map.end(), cmp_func2);
-  for (int64_t i = 0; OB_SUCC(ret) && i < index_map.count(); ++i) {
-    int index = index_map.at(i).first;
-    if (index < 0 || index >= materialize_stmts.count()) {
-      ret = OB_ERR_UNEXPECTED;
-    } else if (OB_FAIL(new_stmts.push_back(materialize_stmts.at(index)))) {
-    }
-  }
-  if (OB_SUCC(ret)) {
-    if (OB_FAIL(materialize_stmts.assign(new_stmts))) {
     }
   }
   return ret;

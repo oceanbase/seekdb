@@ -135,6 +135,7 @@ cc_library(
     features = ["layering_check"],
     tags = ["manual"],
     visibility = [
+        "//src/rootserver:__subpackages__",
         "//src/sql:__subpackages__",
         "//src/storage:__subpackages__",
     ],

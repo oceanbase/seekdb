@@ -20,9 +20,17 @@ pub use std::fs::{exists, metadata, remove_dir, remove_file, rename, symlink_met
 pub fn open_read_write(path: &Path, direct_io: bool) -> io::Result<std::fs::File> {
     let mut options = std::fs::OpenOptions::new();
     options.read(true).write(true);
+    open_with_options(&mut options, path, direct_io)
+}
+
+fn open_with_options(
+    options: &mut std::fs::OpenOptions,
+    path: &Path,
+    direct_io: bool,
+) -> io::Result<std::fs::File> {
     #[cfg(windows)]
     {
-        crate::open_with_direct_io(&mut options, path, direct_io)
+        crate::open_with_direct_io(options, path, direct_io)
     }
     #[cfg(not(windows))]
     {
@@ -123,34 +131,20 @@ pub fn create_new_read_write(path: &Path, mode: u32, direct_io: bool) -> io::Res
     }
     #[cfg(windows)]
     let _ = mode;
-    #[cfg(windows)]
-    {
-        crate::open_with_direct_io(&mut options, path, direct_io)
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = direct_io;
-        options.open(path)
-    }
+    open_with_options(&mut options, path, direct_io)
 }
 
 pub fn create_dir(path: &Path, mode: u32) -> io::Result<()> {
-    let builder = std::fs::DirBuilder::new();
-    #[cfg(unix)]
-    let builder = {
-        use std::os::unix::fs::DirBuilderExt;
-        let mut builder = builder;
-        builder.mode(mode);
-        builder
-    };
-    #[cfg(windows)]
-    let _ = mode;
-    builder.create(path)
+    create_dir_with_mode(path, mode, false)
 }
 
 pub fn create_dir_all(path: &Path, mode: u32) -> io::Result<()> {
+    create_dir_with_mode(path, mode, true)
+}
+
+fn create_dir_with_mode(path: &Path, mode: u32, recursive: bool) -> io::Result<()> {
     let mut builder = std::fs::DirBuilder::new();
-    builder.recursive(true);
+    builder.recursive(recursive);
     #[cfg(unix)]
     {
         use std::os::unix::fs::DirBuilderExt;

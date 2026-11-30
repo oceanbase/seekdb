@@ -581,6 +581,9 @@ public:
   DECLARE_SET_LOCAL_SESSION_VARS;
   static int add_local_var_to_expr(share::ObSysVarClassType var_type, const ObBasicSessionInfo *session, ObLocalSessionVar &local_vars);
 protected:
+  static int get_subquery_param_types(const ObRawExpr &param, bool is_iter,
+                                     common::ObIArray<ObExprResType> &types);
+
   ObExpr *get_rt_expr(const ObRawExpr &raw_expr) const;
 
   inline static void calc_result_flag1(ObExprResType &type,
@@ -1455,9 +1458,6 @@ protected:
                       const ObRawExpr &raw_expr,
                       ObExpr &rt_expr) const override = 0;
 
-   int get_param_types(const ObRawExpr &param,
-                       const bool is_iter,
-                       common::ObIArray<sql::ObExprResType> &types) const;
 
   static int setup_row(
       ObExpr **expr, ObEvalCtx &ctx, const bool is_iter, const int64_t cmp_func_cnt,

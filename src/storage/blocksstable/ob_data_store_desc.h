@@ -16,7 +16,7 @@
 #ifndef OB_STORAGE_BLOCK_SSTABLE_DATA_STORE_DESC_H_
 #define OB_STORAGE_BLOCK_SSTABLE_DATA_STORE_DESC_H_
 #include "storage/compaction/ob_compaction_util.h"
-#include "storage/blocksstable/index_block/ob_index_block_util.h"
+#include "data_plane/blocksstable/ob_index_block_util.h"
 #include "storage/blocksstable/ob_datum_row.h"
 #include "storage/blocksstable/ob_sstable_macro_block_header.h"
 #include "storage/blocksstable/ob_block_sstable_struct.h"

@@ -213,10 +213,6 @@ public:
   static bool is_number_item_method(ObJsonPath* j_path);
   static int bit_length_check(const ObAccuracy &accuracy,
                               uint64_t &value);
-  static int padding_char_for_cast(int64_t padding_cnt, 
-                                   const ObCollationType &padding_cs_type,
-                                   ObIAllocator &alloc, 
-                                   ObString &padding_res);
   static int set_mismatch_val(ObIArray<int8_t>& val, ObIArray<int8_t>& type, int64_t& opt_val, uint32_t& pos);
   template<typename T>
   static void wrapper_set_uint(ObObjType type, uint64_t val, T& obj);

@@ -42,6 +42,7 @@ protected:
   virtual int before_process();
   virtual int response(const int retcode) final;
   virtual int after_process(int error_code);
+  int deserialize_stmt_id(common::ObPsStmtId &stmt_id) const;
   void disconnect();
   void force_disconnect();
 

@@ -56,6 +56,9 @@ public:
   bool set_after_visitor() { return false; }
 
 private:
+  template <typename Point>
+  int visit_point(Point *geo);
+
   const ObSrsItem *srs_;
   bool is_lati_out_range_;
   bool is_long_out_range_;

@@ -749,6 +749,10 @@ private:
 class ObCharsetUtils
 {
 public:
+  static int convert_with_replacement(const ObString &in_str,
+                                      ObCollationType in_cs_type,
+                                      ObCollationType out_cs_type,
+                                      char *buf, int32_t buf_len, uint32_t &result_len);
   static int init_const_str(ObCollationType coll_type, int ascii);
   static ObString get_const_str(ObCollationType coll_type, int ascii)
   {

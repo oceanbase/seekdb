@@ -380,10 +380,6 @@ protected:
   inline bool is_param_all_ext_type() const;
   inline bool is_param_is_subquery() const;
   inline bool is_param_can_vectorized() const;
-  // Get subquery row type information
-  int get_param_types(const ObRawExpr &param,
-                       const bool is_iter,
-                       common::ObIArray<sql::ObExprResType> &types) const;
   // Get row from subquery iter
   static int setup_row(ObExpr **expr, ObEvalCtx &ctx, const bool is_iter,
                        const int64_t cmp_func_cnt, ObSubQueryIterator *&iter, ObExpr **&row);

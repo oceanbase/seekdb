@@ -85,52 +85,6 @@ int ObTransformGroupByPullup::adjust_transform_types(uint64_t &transform_types)
 }
 
 
-int ObTransformGroupByPullup::check_groupby_validity(const ObSelectStmt &stmt, bool &is_valid)
-{
-  int ret = OB_SUCCESS;
-  is_valid = true;
-  ObSEArray<ObRawExpr *, 4> exprs;
-  if (OB_FAIL(stmt.get_select_exprs(exprs))) {
-  } else if (OB_FAIL(stmt.get_order_exprs(exprs))) {
-  }
-  for (int64_t i = 0; OB_SUCC(ret) && is_valid && i < exprs.count(); i++) {
-    if (OB_FAIL(check_group_by_subset(exprs.at(i), stmt.get_group_exprs(), is_valid))) {
-    }
-  }
-  for (int64_t i = 0; OB_SUCC(ret) && is_valid && i < stmt.get_having_exprs().count(); i++) {
-    if (OB_FAIL(check_group_by_subset(stmt.get_having_exprs().at(i), stmt.get_group_exprs(), is_valid))) {
-    }
-  }
-  return ret;
-}
-
-int ObTransformGroupByPullup::check_group_by_subset(ObRawExpr *expr, 
-                                                       const ObIArray<ObRawExpr *> &group_exprs, 
-                                                       bool &bret)
-{
-  int ret = OB_SUCCESS;
-  if (OB_ISNULL(expr)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else {
-    bret = true;
-    int64_t idx = -1;
-    if (expr->has_flag(IS_AGG) || expr->has_flag(IS_CONST)) {
-      //do nothing
-    } else if (OB_FAIL(ObTransformUtils::get_expr_idx(group_exprs, expr, idx))) {
-    } else if (idx == -1) { //not found
-      if (expr->get_param_count() == 0) {
-        bret = false;
-      } else {
-        for (int64_t i = 0; OB_SUCC(ret) && bret && i < expr->get_param_count(); i++) {
-          if (OB_FAIL(SMART_CALL(check_group_by_subset(expr->get_param_expr(i), group_exprs, bret)))) {
-          }
-        }
-      }
-    }
-  }
-  return ret;
-}
-
 int ObTransformGroupByPullup::check_collation_validity(const ObDMLStmt &stmt, bool &is_valid)
 {
   int ret = OB_SUCCESS;
@@ -502,7 +456,7 @@ int ObTransformGroupByPullup::is_valid_group_stmt(ObSelectStmt *sub_stmt,
              sub_stmt->get_semi_infos().count() > 0 ||
              sub_stmt->is_contains_assignment()) {
     is_valid_group = false;
-  } else if (OB_FAIL(check_groupby_validity(*sub_stmt, is_valid_group))) {
+  } else if (OB_FAIL(ObTransformUtils::check_stmt_is_only_full_group_by(sub_stmt, is_valid_group))) {
   }
   return ret;
 }

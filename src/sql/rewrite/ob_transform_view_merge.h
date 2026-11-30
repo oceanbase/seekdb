@@ -127,17 +127,6 @@ private:
                                   ViewMergeHelper &helper,
                                   ObIArray<ObRawExpr *> &exprs);
 
-  /**
-   * @brief wrap_case_when
-   * If the current view is the right table of a left outer join or the left table of a right outer join
-   * need to wrap the new column expr for null reject with a case when
-   * need to find a non-null column in the view, if null_reject_columns is not empty,
-   * directly use the first one, otherwise need to find a non-null column in stmt,
-   * it can also be the pk of the base table within the view, but cannot be the null side of the outer join
-   */
-  int wrap_case_when(ObSelectStmt &child_stmt,
-                    ObRawExpr *not_null_column,
-                    ObRawExpr *&expr);
   int adjust_stmt_semi_infos(ObDMLStmt *parent_stmt,
                              ObSelectStmt *child_stmt,
                              uint64_t table_id);

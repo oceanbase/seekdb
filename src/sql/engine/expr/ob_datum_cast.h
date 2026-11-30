@@ -419,23 +419,6 @@ int check_decimalint_accuracy(const ObCastMode cast_mode,
                               const ObPrecision precision, const ObScale scale,
                               ObDecimalIntBuilder &res_val, int &warning);
 
-inline bool decimal_int_truncated_check(const ObDecimalInt *decint, const int32_t int_bytes,
-                                       const unsigned scale)
-{
-#define TRUNC_CHECK(int_type) \
-  if (wide::ObDecimalIntConstValue::get_int_bytes_by_precision(scale) > int_bytes) {  \
-    bret = (*reinterpret_cast<const int_type *>(decint)) != 0;              \
-  } else {                                                                  \
-    const int_type sf = get_scale_factor<int_type>(scale);                  \
-    bret = (((*reinterpret_cast<const int_type *>(decint)) % sf) != 0);     \
-  }
-
-  int ret = OB_SUCCESS;
-  bool bret = false;
-  DISPATCH_WIDTH_TASK(int_bytes, TRUNC_CHECK);
-  return bret;
-#undef TRUNC_CHECK
-}
 // copied from ob_obj_cast.cpp, function logic has not been modified, only changed the input parameter from ObObj to ObDatum
 class ObDatumHexUtils
 {

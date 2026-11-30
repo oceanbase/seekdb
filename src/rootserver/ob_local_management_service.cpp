@@ -1917,9 +1917,9 @@ int ObLocalManagementService::stop_timer_tasks()
   if (!inited_) {
     ret = OB_NOT_INIT;
   } else {
-    load_ddl_task_timer_.cancel_task(load_ddl_task_);
-    deadlock_event_clear_task_timer_.cancel_task(deadlock_event_clear_task_);
-    purge_recyclebin_task_timer_.cancel_task(purge_recyclebin_task_);
+    load_ddl_task_timer_.cancel(load_ddl_task_);
+    deadlock_event_clear_task_timer_.cancel(deadlock_event_clear_task_);
+    purge_recyclebin_task_timer_.cancel(purge_recyclebin_task_);
   }
 
   //stop other timer tasks here
@@ -2343,7 +2343,7 @@ void ObLocalManagementService::ObLoadDDLTask::runTimerTask()
   int ret = ObSysDDLSchedulerUtil::recover_task();
   if (OB_FAIL(ret)) {
   } else {
-    local_management_service_.load_ddl_task_timer_.cancel_task(*this);
+    local_management_service_.load_ddl_task_timer_.cancel(*this);
   }
 }
 

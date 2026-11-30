@@ -43,7 +43,6 @@ private:
       blocksstable::ObMicroBlockId &bound_block,
       bool &is_beyond_range);
   int generate_cur_range(const bool is_first_range, const bool is_last_range);
-  int deep_copy_rowkey(const blocksstable::ObDatumRowkey &src_key, blocksstable::ObDatumRowkey &dest_key, char *&key_buf);
 private:
   int64_t schema_rowkey_cnt_;
   blocksstable::ObIndexBlockTreeCursor tree_cursor_;

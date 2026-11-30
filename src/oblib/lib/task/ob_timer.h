@@ -63,7 +63,6 @@ public:
   int schedule(ObTimerTask &task, const int64_t delay, bool repeate = false, bool immediate = false);
   bool task_exist(const common::ObTimerTask &task);
   int cancel(const ObTimerTask &task);
-  int cancel_task(const ObTimerTask &task);
   int wait_task(const ObTimerTask &task);
   void cancel_all();
 private:

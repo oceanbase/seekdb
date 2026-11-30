@@ -86,7 +86,6 @@ private:
     uint64_t view_table_id_;
   };
 
-  int check_groupby_validity(const ObSelectStmt &stmt, bool &is_valid);
 
   int check_collation_validity(const ObDMLStmt &stmt, bool &is_valid);
 
@@ -164,7 +163,6 @@ private:
   int has_group_by_op(ObLogicalOperator *op,
                       bool &bret);
 
-  int check_group_by_subset(ObRawExpr *expr, const ObIArray<ObRawExpr *> &group_exprs, bool &bret);
 
   int check_hint_valid(const ObDMLStmt &stmt,
                         const ObSelectStmt &ref_query,
