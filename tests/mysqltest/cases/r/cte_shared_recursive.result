@@ -1,0 +1,14 @@
+CREATE TABLE cte_sequence_start (n INT PRIMARY KEY);
+INSERT INTO cte_sequence_start VALUES (1);
+WITH RECURSIVE seq(n) AS (
+SELECT n FROM cte_sequence_start
+UNION ALL
+SELECT n + 1 FROM seq WHERE n < 3
+)
+SELECT a.n, b.n AS next_n
+FROM seq a JOIN seq b ON b.n = a.n + 1
+ORDER BY a.n;
+n	next_n
+1	2
+2	3
+DROP TABLE cte_sequence_start;
