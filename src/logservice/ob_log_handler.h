@@ -84,7 +84,6 @@ public:
   virtual int offline() = 0;
   virtual int online(const wal::LSN &lsn, const share::SCN &scn) = 0;
   virtual bool is_offline() const = 0;
-  virtual int is_replay_fatal_error(bool &has_fatal_error) = 0;
 };
 
 class ObLogHandler : public ObILogHandler
@@ -271,9 +270,7 @@ public:
   // OB_NOT_INIT: not inited
   // OB_NOT_RUNNING: in stop state
   // OB_EAGAIN: try lock failed, need retry.
-  int is_replay_fatal_error(bool &has_fatal_error);
 private:
-  static constexpr int64_t MIN_CONN_TIMEOUT_US = 5 * 1000 * 1000;     // 5s
   typedef common::RWLock RWLock;
   typedef RWLock::RLockGuard RLockGuard;
   typedef RWLock::WLockGuard WLockGuard;
@@ -308,14 +305,6 @@ private:
   std::atomic<bool> local_append_enabled_;
   bool is_offline_;
   mutable int64_t get_max_decided_scn_debug_time_;
-};
-
-struct ObLogStat
-{
-public:
-  wal::Stat wal_stat_;
-  bool in_sync_;
-  TO_STRING_KV(K_(wal_stat), K_(in_sync))
 };
 
 // =============================== Iterator begin ===========================

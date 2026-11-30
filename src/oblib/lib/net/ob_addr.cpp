@@ -375,27 +375,6 @@ bool ObAddr::set_ip_addr(const ObString &ip, const int32_t port)
   return ret;
 }
 
-int64_t ObAddr::get_ipv4_server_id() const
-{
-  int64_t server_id = 0;
-  if (IPV4 == version_) {
-    server_id = ip_.v4_;
-    server_id <<= 32;
-    server_id |= port_;
-  } else {
-    LOG_ERROR_RET(OB_ERROR, "this is ipv6 addr", K(*this));
-  }
-  return server_id;
-}
-
-void ObAddr::set_ipv4_server_id(const int64_t ipv4_server_id)
-{
-  version_ = IPV4;
-  ip_.v4_ = static_cast<int32_t>(0x00000000ffffffff & (ipv4_server_id >> 32));
-  reset_v4_extraneous();
-  port_ = static_cast<int32_t>(0x00000000ffffffff & ipv4_server_id);
-}
-
 bool ObAddr::as_mask(int64_t mask_bits, int32_t version)
 {
   int ret = false;

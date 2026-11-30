@@ -28,9 +28,6 @@ namespace common
 class ObCpuShareCalculator
 {
 public:
-  /* Return value: The number of px threads assigned */
-  static int64_t calc_px_pool_share(int64_t min_cpu);
-
   // parallel_servers_target=0 means AUTO.  Resolve it before publishing the
   // value to runtime consumers so that no consumer treats AUTO as zero
   // capacity.

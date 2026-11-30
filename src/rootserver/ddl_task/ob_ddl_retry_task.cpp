@@ -572,7 +572,6 @@ int ObDDLRetryTask::update_task_status_wait_child_task_finish(
     const int64_t task_id)
 {
   int ret = OB_SUCCESS;
-  int64_t affected_rows = 0;
   ObSqlString sql_string;
   int64_t curr_task_status = 0;
   int64_t execution_id = -1; /*unused*/

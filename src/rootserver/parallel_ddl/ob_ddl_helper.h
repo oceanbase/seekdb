@@ -117,11 +117,6 @@ public:
   static int check_dep_objs_consistent(
              ObArray<std::pair<uint64_t, share::schema::ObObjectType>> &l,
              ObArray<std::pair<uint64_t, share::schema::ObObjectType>> &r);
-public:
-  int clean_on_fail_commit()
-  {
-    return clean_on_fail_commit_();
-  }
 protected:
   virtual int check_inner_stat_();
   virtual int init_() = 0;
@@ -208,7 +203,6 @@ protected:
 
   int64_t task_id_;             // allocated by ObDDLTransController
   int64_t schema_version_cnt_;  // used to allocate schema versions for this DDL
-  int64_t object_id_cnt_;       // used to allocate object ids for this DDL
   ObDDLSQLTransaction *external_trans_;
   // used to lock databases by name
   ObjectLockMap lock_database_name_map_;

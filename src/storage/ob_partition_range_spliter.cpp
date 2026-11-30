@@ -527,7 +527,6 @@ int ObMultiRangeRowEstimateContext::init(const ObIArray<ObPairStoreAndDatumRange
   } else if (OB_FAIL(ranges_.reserve(ranges.count()))) {
   } else {
     curr_range_idx_ = 0;
-    range_precision_ = range_precision;
     sample_step_ = max(1.0, 1.0 * 100 / range_precision);
     for (int64_t i = 0; OB_SUCC(ret) && i < ranges.count(); i++) {
       if (OB_FAIL(ranges_.push_back(ObRangeInfo(&ranges.at(i).datum_range_)))) {

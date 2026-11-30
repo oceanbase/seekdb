@@ -164,9 +164,7 @@ public:
   // set the global freeze process slowed. used while the tablet's max memtable
   // number meet.
   // @param[in] tablet_id, which tablet slow the freeze process.
-  // @param[in] retire_clock, the memtable's retire clock.
-  int set_slow_freeze(const common::ObTabletID &tablet_id,
-                             const int64_t retire_clock);
+  int set_slow_freeze(const common::ObTabletID &tablet_id);
   // uset the slow freeze flag.
   // if the global freeze process is slowed by this tablet, then unset it.
   // @param[in] tablet_id, the tablet who want to unset the slow freeze flag.

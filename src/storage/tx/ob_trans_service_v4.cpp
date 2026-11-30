@@ -849,7 +849,6 @@ int ObTransService::create_tx_ctx_(ObLS *ls,
                                    bool &exist)
 {
   int ret = OB_SUCCESS;
-  int64_t epoch = 0;
   TxCtxSource ctx_source = TxCtxSource::MVCC_WRITE;
   if(special) {
     ctx_source = TxCtxSource::REGISTER_MDS;

@@ -57,20 +57,6 @@ struct LSReplayStat
                K(unsubmitted_scn_), K(pending_cnt_));
 };
 
-struct ReplayDiagnoseInfo
-{
-  ReplayDiagnoseInfo() { reset(); }
-  ~ReplayDiagnoseInfo() { reset(); }
-  wal::LSN max_replayed_lsn_;
-  share::SCN max_replayed_scn_;
-  common::ObSqlString diagnose_str_;
-  TO_STRING_KV(K(max_replayed_lsn_), K(max_replayed_scn_));
-  void reset() {
-    max_replayed_lsn_.reset();
-    max_replayed_scn_.reset();
-  }
-};
-
 // replay status contains several task types, their meanings are as follows:
 // 1.ObReplayServiceTask: base class task, used to submit to the global queue of replay service
 // 2.ObLogReplayTask: The specific replay task generated for each log entry, each sub-log in the aggregated log corresponds to an independent ObLogReplayTask
@@ -274,7 +260,6 @@ public:
   // No rollback allowed
   int update_submit_log_meta_info(const wal::LSN &lsn, const share::SCN &scn);
   int get_next_to_submit_log_info(wal::LSN &lsn, share::SCN &scn) const;
-  int get_committed_end_lsn(wal::LSN &lsn) const;
   int get_base_lsn(wal::LSN &lsn) const;
   int get_base_scn(share::SCN &scn) const;
   int need_skip(const share::SCN &scn, bool &need_skip);
@@ -443,34 +428,19 @@ public:
     return replay_hint & (REPLAY_TASK_QUEUE_SIZE - 1);
   }
   // Used to record log stream level errors, this type of error is unrecoverable
-  void set_err_info(const wal::LSN &lsn,
-                    const share::SCN &scn,
-                    const ObLogBaseType &log_type,
-                    const int64_t replay_hint,
-                    const bool is_submit_err,
-                    const int64_t err_ts,
-                    const int err_ret);
+  void set_replay_error(int err_ret);
   bool has_fatal_error() const;
   static bool is_fatal_error(int ret);
   int is_replayed_to(const wal::LSN &target_lsn, bool &reached) const;
   int get_max_replayed_scn(share::SCN &scn) const;
   int get_min_unreplayed_scn(share::SCN &scn) const;
   int stat(LSReplayStat &stat) const;
-  int diagnose(ReplayDiagnoseInfo &info) const;
   void inc_pending_size(int64_t size);
   void dec_pending_size(int64_t size);
   int64_t get_pending_size() const;
   int64_t get_pending_count() const;
   void update_replayable_point(const share::SCN &scn);
   share::SCN get_replayable_point() const;
-  bool need_check_memstore(const wal::LSN &lsn)
-  {
-    return (lsn - last_check_memstore_lsn_) > LS_CHECK_MEMSTORE_INTERVAL_THRESHOLD;
-  }
-  void set_last_check_memstore_lsn(const wal::LSN &lsn)
-  {
-    last_check_memstore_lsn_ = lsn;
-  }
 
   TO_STRING_KV(K(is_active_),
                K(is_submit_blocked_),
@@ -486,15 +456,8 @@ private:
   int disable_();
 
 private:
-  static const int64_t PENDING_COUNT_THRESHOLD = 100;
-  static const int64_t EAGAIN_COUNT_THRESHOLD = 50000;
-  static const int64_t EAGAIN_INTERVAL_THRESHOLD = 10 * 60 * 1000 * 1000LL;
-  static const int64_t REPLAY_TASK_MAGNIFICATION_THRESHOLD = 10;
-  //Single log stream needs to check if the remaining value of the current tenant's memstore is exceeded when submitting 16MB of logs each time
-  static const int64_t LS_CHECK_MEMSTORE_INTERVAL_THRESHOLD = 16 * (1LL << 20);
   //Expect that the replay of a log will not exceed 1s
   static const int64_t WRLOCK_TRY_THRESHOLD = 1000 * 1000;
-  static const int64_t WRLOCK_RETRY_INTERVAL = 20 * 1000; //20ms
 
   bool is_inited_;
   bool is_active_;  // forbidden replay and fetch log if false
@@ -504,7 +467,6 @@ private:
   int64_t ref_cnt_;
   // used for barrier demand
   wal::LSN post_barrier_lsn_;
-  wal::LSN last_check_memstore_lsn_;
   // protect is_active_ and submit_log_task_
   // Hold the read lock until the log replay is complete when replaying a log entry
   // Ensure that no log replay will occur after write lock is disabled
@@ -516,17 +478,6 @@ private:
   {
     wal::LSN lsn_;
     share::SCN scn_;
-    int64_t replay_hint_ = 0;
-    ObLogBaseType log_type_ = ObLogBaseType::INVALID_LOG_BASE_TYPE;
-    int64_t first_handle_ts_ = 0;
-    int64_t replay_cost_ = 0;
-    int64_t retry_cost_ = 0;
-  };
-  struct ErrorInfo
-  {
-    LogInfo log_;
-    bool is_submit_err_ = false;
-    int err_ret_ = common::OB_SUCCESS;
   };
   void init_progress(const wal::LSN &base_lsn, const share::SCN &base_scn);
   void get_next_to_submit_log_info(wal::LSN &lsn, share::SCN &scn) const;
@@ -536,7 +487,6 @@ private:
   int update_submit_log_meta_info(const wal::LSN &lsn, const share::SCN &scn);
   int update_submit_scn(const share::SCN &scn);
   void set_queue_head(int64_t index, const LogInfo &head);
-  void set_queue_first_handle_ts(int64_t index, int64_t timestamp);
   LogInfo get_min_unreplayed_log_info_() const; // caller holds progress_lock_
   mutable common::ObSpinLock progress_lock_;
   wal::LSN next_to_submit_lsn_;
@@ -544,7 +494,7 @@ private:
   wal::LSN base_lsn_;
   share::SCN base_scn_;
   LogInfo queue_heads_[common::REPLAY_TASK_QUEUE_SIZE];
-  ErrorInfo error_;
+  int replay_error_;
   share::SCN replayable_point_;
   int64_t pending_size_;
   int64_t pending_count_;
@@ -556,7 +506,6 @@ private:
   wal::Env *wal_env_;
   wal::Handle wal_handle_;
   ObReplayFsCb fs_cb_;
-  mutable int64_t get_log_info_debug_time_;
   mutable int64_t try_wrlock_debug_time_;
   mutable int64_t check_enable_debug_time_;
   DISALLOW_COPY_AND_ASSIGN(ObReplayStatus);

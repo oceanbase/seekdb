@@ -205,8 +205,6 @@ int ObServerSchemaService::AllSchemaKeys::create(int64_t bucket_size)
   } else if (OB_FAIL(del_package_keys_.create(bucket_size))) {
   } else if (OB_FAIL(new_trigger_keys_.create(bucket_size))) {
   } else if (OB_FAIL(del_trigger_keys_.create(bucket_size))) {
-  } else if (OB_FAIL(new_udt_keys_.create(bucket_size))) {
-  } else if (OB_FAIL(del_udt_keys_.create(bucket_size))) {
   } else if (OB_FAIL(new_sys_variable_keys_.create(bucket_size))) {
   } else if (OB_FAIL(del_sys_variable_keys_.create(bucket_size))) {
   } else if (OB_FAIL(new_sys_priv_keys_.create(bucket_size))) {

@@ -38,12 +38,6 @@ using namespace sql;
 using namespace share;
 using namespace share::schema;
 using namespace transaction;
-namespace sql
-{
-extern int sys_pkg_need_priv_check(uint64_t pkg_id, ObSchemaGetterGuard *schema_guard,
-                                   bool &need_check, uint64_t &pkg_spec_id,
-                                   bool &need_only_obj_check);
-}
 namespace pl
 {
 
@@ -874,7 +868,6 @@ int ObPL::execute(ObExecContext &ctx,
   int64_t execute_start = ObTimeUtility::current_time();
   ObObj local_result(ObMaxType);
   int local_status = OB_SUCCESS;
-  ObPLASHGuard guard(routine.get_package_id(), routine.get_routine_id(), routine.get_function_name());
   ObArenaAllocator tmp_alloc(GET_PL_MOD_STRING(PL_MOD_IDX::OB_PL_ARENA), OB_MALLOC_NORMAL_BLOCK_SIZE);
   ObPLAllocator1 pl_sym_allocator(PL_MOD_IDX::OB_PL_SYMBOL_TABLE, &tmp_alloc);
   OZ (pl_sym_allocator.init(nullptr));
@@ -2179,96 +2172,6 @@ int ObPLExecState::init_complex_obj(ObIAllocator &allocator,
   return ret;
 }
 
-// This function is designed to defend against the modification of stored procedures during execution, which could lead
-// to unexpected parameters being passed to the stored procedure, resulting in unknown errors.
-// This function can be removed after the feature of defending the compilation cache of the executing stored procedure
-// from being eliminated on the PL cache side.
-int ObPLExecState::defend_stored_routine_change(const ObObjParam &actual_param, const ObPLDataType &formal_param_type)
-{
-  int ret = OB_SUCCESS;
-  if (actual_param.is_null() || actual_param.is_pl_mock_default_param()) {
-    // no actual param type info(eg: out params), skip check
-  } else if (!actual_param.is_ext()) {
-    if (!formal_param_type.is_obj_type()) {
-      ret = OB_INVALID_ARGUMENT;
-    }
-  } else {  // user defined type
-    uint64_t actual_udt_id = OB_INVALID_ID;
-    uint64_t formal_udt_id = OB_INVALID_ID;
-    const pl::ObPLComposite *actual_composite = reinterpret_cast<const ObPLComposite *>(actual_param.get_ext());
-
-    // get actual param type id
-    OX (actual_udt_id = actual_param.get_udt_id());
-    if (OB_SUCC(ret) && OB_INVALID_ID == actual_udt_id) {
-      if (PL_RECORD_TYPE == actual_param.get_meta().get_extend_type()
-          || PL_NESTED_TABLE_TYPE == actual_param.get_meta().get_extend_type()
-          || PL_ASSOCIATIVE_ARRAY_TYPE == actual_param.get_meta().get_extend_type()
-          || PL_VARRAY_TYPE == actual_param.get_meta().get_extend_type()) {
-        CK (OB_NOT_NULL(actual_composite));
-        OX (actual_udt_id = actual_composite->get_id());
-      } else {
-        ret = OB_ERR_UNEXPECTED;
-      }
-    }
-    // get formal param type id
-    OV (formal_param_type.is_composite_type(), OB_INVALID_ARGUMENT, formal_param_type);
-    OX (formal_udt_id = formal_param_type.get_user_type_id());
-    OV (OB_INVALID_ID != formal_udt_id, OB_ERR_UNEXPECTED, formal_param_type);
-
-    if (OB_FAIL(ret)) {
-    } else if (OB_INVALID_ID != actual_udt_id && formal_udt_id == actual_udt_id) {
-      // skip same valid udt id
-    } else if (OB_INVALID_ID == actual_udt_id
-               || (OB_NOT_NULL(actual_composite) && actual_composite->is_collection())) {
-      // check compatible for anonymous array which has invalid udt id
-      const ObUserDefinedType *formal_type = nullptr;
-      OZ (get_exec_ctx().get_user_type(formal_udt_id, formal_type));
-      OV (OB_NOT_NULL(formal_type), OB_ERR_UNEXPECTED, formal_udt_id);
-      if (formal_type->is_generic_varray_type()
-          || formal_type->is_generic_v2_table_type()
-          || formal_type->is_generic_table_type()
-          || formal_type->is_generic_collection_type()) {
-        // skip check for generic type
-      } else {
-        bool dummy;
-        CK (OB_NOT_NULL(actual_composite));
-        OZ (check_anonymous_collection_compatible(*actual_composite, formal_param_type, dummy));
-      }
-    } else {
-      const ObUserDefinedType *actual_type = nullptr;
-      const ObUserDefinedType *formal_type = nullptr;
-      bool is_compatible = true;
-      ObPLContext *pl_ctx = nullptr;
-
-      // fetch actual param type from caller or callee
-      CK (OB_NOT_NULL(ctx_.exec_ctx_));
-      CK (OB_NOT_NULL(ctx_.exec_ctx_->get_my_session()));
-      CK (OB_NOT_NULL(pl_ctx = ctx_.exec_ctx_->get_my_session()->get_pl_context()));
-      if (pl_ctx->get_exec_stack().count() >= 2) {
-        // from caller
-        ObPLExecState *caller = nullptr;
-        CK (OB_NOT_NULL(caller = pl_ctx->get_exec_stack().at(pl_ctx->get_exec_stack().count() - 2)));
-        OZ (caller->get_exec_ctx().get_user_type(actual_udt_id, actual_type));
-      } else {
-        // top call, from callee
-        OZ (get_exec_ctx().get_user_type(actual_udt_id, actual_type));
-      }
-      // fetch formal param type from callee
-      OZ (get_exec_ctx().get_user_type(formal_udt_id, formal_type));
-      OV (OB_NOT_NULL(formal_type) && OB_NOT_NULL(actual_type), OB_ERR_UNEXPECTED, formal_udt_id, actual_udt_id);
-      OZ (ObPLResolver::check_composite_compatible(actual_type, formal_type, is_compatible));
-      OV (is_compatible, OB_ERR_SP_WRONG_ARG_NUM, formal_udt_id, actual_udt_id, formal_param_type, actual_param);
-    }
-  }
-
-  if (OB_FAIL(ret) && OB_ERR_SP_WRONG_ARG_NUM != ret) {
-    ret = OB_ERR_UNEXPECTED;  // replace errno, indicating that it's an internal error
-    LOG_USER_ERROR(OB_ERR_UNEXPECTED, "param type not match, procedure/function could have been replaced");
-  }
-
-  return ret;
-}
-
 int ObPLExecState::check_anonymous_collection_compatible(const ObPLComposite &composite, const ObPLDataType &dest_type, bool &need_cast)
 {
   int ret = OB_SUCCESS;
@@ -2978,43 +2881,6 @@ int ObPL::check_exec_priv(
   return ret;
 }
 
-int ObPLExecState::check_pl_execute_priv(ObSchemaGetterGuard &guard,
-                                          const uint64_t user_id,
-                                          const ObSchemaObjVersion &schema_obj,
-                                          const ObIArray<uint64_t> &role_id_array)
-{
-  int ret = OB_SUCCESS;
-  uint64_t db_id = 0;
-  const ObRoutineInfo *routine_info = NULL;
-  const ObPackageInfo *package_info = NULL;
-  const ObUserInfo *user_info = NULL;
-  
-  
-  ObSchemaType schema_type = schema_obj.get_schema_type();
-  ObObjectType object_type = ObObjectType::INVALID;
-  int64_t obj_id = schema_obj.get_object_id();
-
-  if (ROUTINE_SCHEMA == schema_type) {
-    OZ (guard.get_routine_info( schema_obj.get_object_id(), routine_info));
-    OX (object_type =
-         DEPENDENCY_PROCEDURE == schema_obj.object_type_ ?
-         ObObjectType::PROCEDURE : ObObjectType::FUNCTION);
-    if (OB_NOT_NULL(routine_info)) {
-      OX (db_id = routine_info->get_database_id());
-      if (ROUTINE_PACKAGE_TYPE == routine_info->get_routine_type()) {
-        // for package routines, privilege of the package should be checked
-        OZ (guard.get_package_info( routine_info->get_package_id(), package_info));
-        if (OB_SUCC(ret) && OB_NOT_NULL(package_info)) {
-          object_type = ObObjectType::PACKAGE;
-          obj_id = routine_info->get_package_id();
-          db_id = package_info->get_database_id();
-        }
-      }
-    }
-  }
-  return ret;
-}
-
 int ObPLExecState::execute()
 {
   ObPLInterpreter interpreter(*this);
@@ -3292,24 +3158,6 @@ int ObPLINS::get_size(ObPLTypeSize type,
   return ret;
 }
 
-int ObPLINS::get_element_data_type(const ObPLDataType &pl_type,
-                                   ObDataType &elem_type,
-                                   ObIAllocator *allocator) const
-{
-  int ret = OB_SUCCESS;
-  UNUSEDx(pl_type, elem_type, allocator);
-  return ret;
-}
-
-int ObPLINS::get_not_null(const ObPLDataType &pl_type,
-                          bool &not_null,
-                          ObIAllocator *allocator) const
-{
-  int ret = OB_SUCCESS;
-  UNUSEDx(pl_type, not_null, allocator);
-  return ret;
-}
-
 int ObPL::check_session_alive(const ObBasicSessionInfo &session) {
   int ret = OB_SUCCESS;
   if (OB_UNLIKELY(session.is_query_killed())) {
@@ -3318,56 +3166,6 @@ int ObPL::check_session_alive(const ObBasicSessionInfo &session) {
     ret = OB_ERR_SESSION_INTERRUPTED;
   }
   return ret;
-}
-
-ObPLASHGuard::ObPLASHGuard(ObPLASHStatus status)
-    : plsql_current_subprogram_name_("\0"),
-      in_plsql_compilation_(false),
-      in_plsql_execution_(false),
-      plsql_entry_object_id_(0),
-      plsql_entry_subprogram_id_(0),
-      plsql_current_object_id_(0),
-      plsql_current_subprogram_id_(0),
-      set_entry_info_(0),
-      set_entry_name_(0),
-      set_current_name_(0),
-      pl_ash_status_(ObPLASHStatus::INVALID_ASH_STATUS)
-{
-  pl_ash_status_ = status;
-}
-
-ObPLASHGuard::ObPLASHGuard(int64_t package_id, int64_t routine_id)
-    : plsql_current_subprogram_name_("\0"),
-      in_plsql_compilation_(false),
-      in_plsql_execution_(false),
-      plsql_entry_object_id_(0),
-      plsql_entry_subprogram_id_(0),
-      plsql_current_object_id_(0),
-      plsql_current_subprogram_id_(0),
-      set_entry_info_(0),
-      set_entry_name_(0),
-      set_current_name_(0),
-      pl_ash_status_(ObPLASHStatus::INVALID_ASH_STATUS)
-{
-}
-
-ObPLASHGuard::ObPLASHGuard(int64_t package_id, int64_t routine_id, const ObString &routine_name)
-    : plsql_current_subprogram_name_("\0"),
-      in_plsql_compilation_(false),
-      in_plsql_execution_(false),
-      plsql_entry_object_id_(0),
-      plsql_entry_subprogram_id_(0),
-      plsql_current_object_id_(0),
-      plsql_current_subprogram_id_(0),
-      set_entry_info_(0),
-      set_entry_name_(0),
-      set_current_name_(0),
-      pl_ash_status_(ObPLASHStatus::INVALID_ASH_STATUS)
-{
-}
-
-ObPLASHGuard::~ObPLASHGuard()
-{
 }
 
 } // namespace pl

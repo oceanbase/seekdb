@@ -55,7 +55,6 @@ int ObLogHandler::init(const common::ObAddr &self,
                        Env *wal_env)
 {
   int ret = OB_SUCCESS;
-  ObApplyStatus *apply_status = NULL;
   ObApplyStatusGuard guard;
   if (IS_INIT) {
     ret = OB_INIT_TWICE;
@@ -428,21 +427,6 @@ int ObLogHandler::online(const LSN &lsn, const SCN &scn)
 bool ObLogHandler::is_offline() const
 {
   return true == ATOMIC_LOAD(&is_offline_);
-}
-
-int ObLogHandler::is_replay_fatal_error(bool &has_fatal_error)
-{
-  int ret = OB_SUCCESS;
-  if (IS_NOT_INIT) {
-    ret = OB_NOT_INIT;
-  } else if (true == is_in_stop_state_) {
-    ret = OB_NOT_RUNNING;
-  } else {
-    RLockGuard guard(lock_);
-    if (OB_FAIL(log_service_->has_replay_fatal_error(has_fatal_error))) {
-    }
-  }
-  return ret;
 }
 
 int ObLogHandler::advance_base_lsn_impl_(const LSN &lsn)

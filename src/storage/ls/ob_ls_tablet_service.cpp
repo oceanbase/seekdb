@@ -1313,9 +1313,7 @@ int ObLSTabletService::create_inner_tablet(
     ObTabletHandle &tablet_handle)
 {
   int ret = OB_SUCCESS;
-  uint64_t compat_version = 0;
   
-  bool need_create_empty_major_old_version = true;
   common::ObArenaAllocator allocator(common::ObMemAttr("LSCreateTab"));
   ObStorageMetaMemMgr *t3m = ::oceanbase::share::server_service<::oceanbase::storage::ObStorageMetaMemMgr>();
   const ObTabletMapKey key(tablet_id);
@@ -1685,7 +1683,6 @@ int ObLSTabletService::insert_rows(
                             ctx.mvcc_acc_ctx_.mem_ctx_->get_query_allocator(),
                             ObDmlFlag::DF_INSERT) {
     int64_t row_count = 0;
-    int64_t batch_idx = 0;
     ObDatumRow *rows = nullptr;
     if (OB_FAIL(prepare_dml_running_ctx(&column_ids, nullptr, tablet_handle, run_ctx))) {
     } else {
@@ -1937,7 +1934,6 @@ int ObLSTabletService::update_rows(
   NG_TRACE(S_update_rows_begin);
   const ObTabletID &data_tablet_id = ctx.tablet_id_;
   int64_t afct_num = 0;
-  int64_t dup_num = 0;
 
   if (OB_UNLIKELY(!is_inited_)) {
     ret = OB_NOT_INIT;
@@ -2329,7 +2325,6 @@ int ObLSTabletService::delete_rows(
          ObIAllocator &work_allocator = run_ctx.allocator_;
         int64_t cur_time = 0;
         ObTabletHandle tmp_handle;
-        int64_t max_row_cnt = 0;
 
         while (OB_SUCC(ret) && OB_SUCC(get_next_rows(row_iter, rows, row_count))) {
           // need to be called just after get_next_row to ensure that previous row's LOB memoroy is valid if get_next_row accesses it
@@ -2446,7 +2441,6 @@ int ObLSTabletService::lock_rows(
         }
         ObRelativeTable &relative_table = run_ctx.relative_table_;
         const ObStorageDatumUtils &datum_utils = dml_param.table_param_->get_data_table().get_read_info().get_datum_utils();
-        bool is_exists = true;
         if (ObTimeUtility::current_time() > dml_param.timeout_) {
           ret = OB_TIMEOUT;
           int64_t cur_time = ObClockGenerator::getClock();
@@ -5032,7 +5026,6 @@ int ObLSTabletService::offline_gc_uncommitted_tablets_()
   ObLSTabletIterator tablet_iter(ObMDSGetTabletMode::READ_WITHOUT_CHECK);
   bool tablet_status_is_written = false;
   ObTabletCreateDeleteMdsUserData data;
-  bool is_finish = false;
   // get deleted_tablets
   if (OB_FAIL(build_tablet_iter(tablet_iter))) {
   } else {

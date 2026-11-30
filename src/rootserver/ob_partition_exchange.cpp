@@ -1645,16 +1645,6 @@ bool ObPartitionExchange::in_supported_table_type_white_list_(const ObTableSchem
   return table_schema.is_user_table() && !table_schema.is_ctas_tmp_table();
 }
 
-bool ObPartitionExchange::in_find_same_aux_table_retry_white_list_(const int ret_code)
-{
-  return OB_ERR_PARTITION_EXCHANGE_DIFFERENT_OPTION == ret_code ||
-         OB_ERR_COLUMNS_NUMBER_MISMATCH_ALTER_TABLE_EXCHANGE_PARTITION == ret_code ||
-         OB_ERR_COLUMN_TYPE_OR_SIZE_MISMATCH_ALTER_TABLE_EXCHANGE_PARTITION == ret_code ||
-         OB_ERR_FOREIGN_KEY_MISMATCH_ALTER_TABLE_EXCHANGE_PARTITION == ret_code ||
-         OB_ERR_INDEX_MISMATCH_ALTER_TABLE_EXCHANGE_PARTITION == ret_code ||
-         OB_TABLES_DIFFERENT_DEFINITIONS == ret_code;
-}
-
 int ObPartitionExchange::generate_auxiliary_table_mapping_(const ObTableSchema &base_data_table_schema,
                                                            const ObTableSchema &inc_data_table_schema,
                                                            ObSchemaGetterGuard &schema_guard)

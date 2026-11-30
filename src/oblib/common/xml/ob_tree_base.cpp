@@ -336,7 +336,6 @@ int ObLibContainerNode::tree_iterator::next(ObLibContainerNode*& res)
   if (stack_.empty()) {
     ret = OB_ITER_END;
   } else if (type_ == POST_ORDER) {
-    bool is_iter_valid = true;
     iterator& cur_iter = stack_.top();
     ObLibContainerNode* node = cur_iter.current();
     ObLibContainerNode* tmp = nullptr;

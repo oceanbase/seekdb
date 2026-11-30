@@ -121,7 +121,6 @@ SHARE_UNITY_GROUPS = [
             "src/share/ob_max_id_cache.cpp",
             "src/share/ob_occam_time_guard.cpp",
             "src/share/ob_priv_common.cpp",
-            "src/share/ob_proposal_id.cpp",
             "src/share/ob_schema_status_proxy.cpp",
             "src/share/ob_server_struct.cpp",
             "src/share/ob_share_util.cpp",

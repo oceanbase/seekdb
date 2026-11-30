@@ -443,7 +443,6 @@ int oceanbase::storage::ObDDLStorageUtil::get_task_ranges(
 {
   int ret = OB_SUCCESS;
   ObFreezeInfo frozen_status;
-  const bool allow_not_ready = false;
   ObLS *ls = nullptr;
   ObLSService *ls_service =
       ::oceanbase::share::server_service<::oceanbase::storage::ObLSService>();

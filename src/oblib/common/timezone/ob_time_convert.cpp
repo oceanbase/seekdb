@@ -4661,8 +4661,6 @@ int ObTimeConverter::decode_otimestamp(const ObObjType obj_type,
   int32_t nanosecond = 0;
   int8_t offset_hour = 0;
   int8_t offset_min = 0;
-  int8_t tz_name_length = 0;
-  int8_t tz_abbr_length = 0;
   scale = -1;
   ObTime ob_time(DT_TYPE_NANO_TIMESTAMP);
   ObString tz_name;

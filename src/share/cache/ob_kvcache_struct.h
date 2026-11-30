@@ -121,7 +121,6 @@ struct ObKVMemBlockHandle : public common::ObDLink
   double score_;
   int64_t kv_cnt_;
   int64_t seq_num_;
-  int64_t last_modified_time_us_;
   ObKVMBHandleStatus status_;
   common::ObLink retire_link_;
 
@@ -196,14 +195,6 @@ public:
   int64_t lfu_mb_cnt_;
   int64_t last_hit_cnt_;
   double base_mb_score_;
-};
-
-struct ObKVCacheInfo
-{
-  ObKVCacheInstKey inst_key_;
-  ObKVCacheStatus status_;
-  ObKVCacheInfo() : inst_key_(), status_() {}
-  TO_STRING_KV(K_(inst_key), K_(status));
 };
 
 struct ObKVCacheStoreMemblockInfo 

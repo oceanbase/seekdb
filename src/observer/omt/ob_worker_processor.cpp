@@ -75,7 +75,6 @@ inline int ObWorkerProcessor::process_one(rpc::ObRequest &req)
     LOG_ERROR("unexpected condition", K(ret));
   } else {
     NG_TRACE(before_processor_run);
-    req.on_process_begin();
     req.set_trace_point(ObRequest::OB_REQUEST_WORKER_PROCESSOR_RUN);
     if (OB_FAIL(processor->run())) {
     }

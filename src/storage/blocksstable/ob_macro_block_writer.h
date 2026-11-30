@@ -316,7 +316,6 @@ private:
   ObMicroBlockBufferHelper micro_helper_;
   blocksstable::ObMacroSeqGenerator *macro_seq_generator_; // set by sstable layer;
   int64_t last_micro_size_;
-  int64_t last_micro_expand_pct_;
   ObMacroBlocksWriteCtx block_write_ctx_;
   ObStorageObjectHandle macro_handles_[2];
   ObDatumRowkey last_key_;

@@ -273,9 +273,6 @@ int ObMulSourceTxDataNotifier::notify_table_lock(
 {
   int ret = OB_SUCCESS;
   tablelock::ObTableLockOp lock_op;
-  bool need_replay = false;
-  const bool is_replay_multi_source = true;
-  const bool is_committed = true;
   int64_t pos = 0;
   const int64_t curr_timestamp = ObTimeUtility::current_time();
   if (OB_ISNULL(buf) || OB_UNLIKELY(len <= 0) || OB_ISNULL(mt_ctx)) {

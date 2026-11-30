@@ -45,7 +45,6 @@
 #include "sql/resolver/dml/ob_inlist_resolver.h"
 #include "sql/engine/expr/ob_expr_cast.h"
 #include "sql/pl/ob_pl_dependency_util.h"
-#include "data_plane/transaction/ob_xa_id.h"
 
 namespace oceanbase
 {

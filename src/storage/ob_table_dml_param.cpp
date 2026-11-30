@@ -742,7 +742,6 @@ OB_DEF_SERIALIZE_SIZE(ObTableDMLParam)
 {
   int ret = OB_SUCCESS;
   int64_t len = 0;
-  int64_t size = 0;
   LST_DO_CODE(OB_UNIS_ADD_LEN, runtime_schema_version_);
   len += data_table_.get_serialize_size();
   OB_UNIS_ADD_LEN(col_descs_);

@@ -237,10 +237,10 @@ int ObTableCreator::add_create_tablets_of_tables_arg_(
     }
 
     if (OB_SUCC(ret)) {
-      ObPartitionLevel part_level = table_schema.get_part_level();
-      if (part_level >= PARTITION_LEVEL_MAX) {
+      share::schema::ObPartitionLevel part_level = table_schema.get_part_level();
+      if (part_level >= share::schema::PARTITION_LEVEL_MAX) {
         ret = OB_INVALID_ARGUMENT;
-      } else if (PARTITION_LEVEL_ZERO == part_level) {
+      } else if (share::schema::PARTITION_LEVEL_ZERO == part_level) {
         if (OB_FAIL(generate_create_tablet_arg_(
                     schemas,
                     *data_table_schema,
@@ -253,7 +253,7 @@ int ObTableCreator::add_create_tablets_of_tables_arg_(
                     schema_guard))) {
         }
       } else {
-        ObPartition **part_array = table_schema.get_part_array();
+        share::schema::ObPartition **part_array = table_schema.get_part_array();
         int64_t part_num = table_schema.get_partition_num();
         if (OB_ISNULL(part_array)) {
           ret = OB_INVALID_ARGUMENT;
@@ -261,7 +261,7 @@ int ObTableCreator::add_create_tablets_of_tables_arg_(
           for (int64_t i = 0; i < part_num && OB_SUCC(ret); ++i) {
             if (OB_ISNULL(part_array[i])) {
               ret = OB_INVALID_ARGUMENT;
-            } else if (PARTITION_LEVEL_ONE == part_level) {
+            } else if (share::schema::PARTITION_LEVEL_ONE == part_level) {
               if (OB_FAIL(generate_create_tablet_arg_(
                           schemas,
                           *data_table_schema,
@@ -273,8 +273,8 @@ int ObTableCreator::add_create_tablets_of_tables_arg_(
                           need_create_empty_majors,
                           schema_guard))) {
               }
-            } else if (PARTITION_LEVEL_TWO == part_level) {
-              ObSubPartition **subpart_array = part_array[i]->get_subpart_array();
+            } else if (share::schema::PARTITION_LEVEL_TWO == part_level) {
+              share::schema::ObSubPartition **subpart_array = part_array[i]->get_subpart_array();
               int64_t sub_part_num = part_array[i]->get_subpartition_num();
               if (OB_ISNULL(subpart_array)) {
                 ret = OB_INVALID_ARGUMENT;
@@ -336,9 +336,9 @@ int ObTableCreator::generate_create_tablet_arg_(
   common::ObArray<share::ObForkTabletInfo> fork_tablet_infos;
   common::ObArray<int64_t> no_create_commit_versions;
   ObTabletID tablet_id;
-  ObBasePartition *data_part = NULL;
-  ObBasePartition *part = NULL;
-  if (PARTITION_LEVEL_ZERO == data_table_schema.get_part_level()) {
+  share::schema::ObBasePartition *data_part = NULL;
+  share::schema::ObBasePartition *part = NULL;
+  if (share::schema::PARTITION_LEVEL_ZERO == data_table_schema.get_part_level()) {
     data_tablet_id = data_table_schema.get_tablet_id();
   } else if (OB_FAIL(data_table_schema.get_part_by_idx(part_idx, subpart_idx, data_part))) {
   } else if (OB_ISNULL(data_part)) {
@@ -352,7 +352,7 @@ int ObTableCreator::generate_create_tablet_arg_(
     if (OB_ISNULL(table_schema_ptr)) {
       ret = OB_INVALID_ARGUMENT;
     } else if (FALSE_IT(table_id = table_schema_ptr->get_table_id())) {
-    } else if (PARTITION_LEVEL_ZERO == table_schema_ptr->get_part_level()) {
+    } else if (share::schema::PARTITION_LEVEL_ZERO == table_schema_ptr->get_part_level()) {
       tablet_id = table_schema_ptr->get_tablet_id();
     } else if (OB_FAIL(table_schema_ptr->get_part_by_idx(part_idx, subpart_idx, part))) {
     } else if (OB_ISNULL(data_part) || OB_ISNULL(part)) {

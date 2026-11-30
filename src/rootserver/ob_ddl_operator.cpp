@@ -984,24 +984,6 @@ int ObDDLOperator::update_boundary_schema_version(const uint64_t &boundary_schem
   return ret;
 }
 
-int ObDDLOperator::inc_table_schema_version(ObMySQLTransaction &trans,
-                                            const uint64_t table_id)
-{
-  int ret = OB_SUCCESS;
-  ObSchemaService *schema_service = schema_service_.get_schema_service();
-
-  if (OB_INVALID_ID == table_id) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (OB_ISNULL(schema_service)) {
-    ret = OB_ERR_SYS;
-  } else if (OB_FAIL(schema_service->get_table_sql_service().
-                                        update_data_table_schema_version(trans,
-                                                                         table_id,
-                                                                         false))) {
-  }
-  return ret;
-}
-
 // Truncating partitions updates __all_part and __all_table.
 int ObDDLOperator::truncate_table_partitions(const share::schema::ObTableSchema &orig_table_schema,
                                              share::schema::ObTableSchema &inc_table_schema,
@@ -1649,60 +1631,6 @@ int ObDDLOperator::deal_with_mock_fk_parent_tables(
   int ret = OB_SUCCESS;
   for (int64_t i = 0; OB_SUCC(ret) && i < mock_fk_parent_table_schema_array.count(); ++i) {
     if (OB_FAIL(deal_with_mock_fk_parent_table(trans, schema_guard, mock_fk_parent_table_schema_array.at(i)))) {
-    }
-  }
-  return ret;
-}
-
-int ObDDLOperator::alter_index_drop_options(const ObTableSchema &index_table_schema,
-                                            const ObString &table_name,
-                                            ObTableSchema &new_index_table_schema,
-                                            ObMySQLTransaction &trans) {
-  int ret = OB_SUCCESS;
-  const int INVISIBLE = 1;
-  const uint64_t DROPINDEX = 1;
-
-  int64_t new_schema_version = OB_INVALID_VERSION;
-  ObArenaAllocator allocator(ObModIds::OB_SCHEMA);
-  ObSchemaService *schema_service = schema_service_.get_schema_service();
-  if (OB_ISNULL(schema_service)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (!index_table_schema.is_index_table()) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(new_index_table_schema.assign(index_table_schema))) {
-  } else {
-    uint64_t INVISIBLEBEFORE = 0;
-    if (!new_index_table_schema.is_index_visible()) {
-      INVISIBLEBEFORE = 1;
-    } else {
-      INVISIBLEBEFORE = 0;
-      new_index_table_schema.set_index_visibility(INVISIBLE);
-    }
-    new_index_table_schema.set_invisible_before(INVISIBLEBEFORE);
-    new_index_table_schema.set_drop_index(DROPINDEX);
-
-    ObSqlString sql;
-    ObString index_name;
-    if (OB_FAIL(ObTableSchema::get_index_name(allocator,
-            index_table_schema.get_data_table_id(),
-            index_table_schema.get_table_name_str(),
-            index_name))) {
-    } else if (OB_FAIL(sql.append_fmt("DROP INDEX %.*s on %.*s",
-            index_name.length(),
-            index_name.ptr(),
-            table_name.length(),
-            table_name.ptr()))) {
-    } else if (OB_FAIL(schema_service_.gen_new_schema_version(new_schema_version))) {
-    } else {
-      ObString ddl_stmt_str = sql.string();
-      new_index_table_schema.set_schema_version(new_schema_version);
-      if (OB_FAIL(schema_service->get_table_sql_service().update_table_options(
-              trans,
-              index_table_schema,
-              new_index_table_schema,
-              OB_DDL_DROP_INDEX_TO_RECYCLEBIN,
-              &ddl_stmt_str))) {
-      }
     }
   }
   return ret;
@@ -2621,53 +2549,6 @@ int ObDDLOperator::update_single_column(common::ObMySQLTransaction &trans,
   return ret;
 }
 
-int ObDDLOperator::batch_update_system_table_columns(
-    common::ObMySQLTransaction &trans,
-    const share::schema::ObTableSchema &orig_table_schema,
-    share::schema::ObTableSchema &new_table_schema,
-    const common::ObIArray<uint64_t> &add_column_ids,
-    const common::ObIArray<uint64_t> &alter_column_ids,
-    const common::ObString *ddl_stmt_str/*=NULL*/)
-{
-  int ret = OB_SUCCESS;
-
-  const uint64_t table_id = new_table_schema.get_table_id();
-  int64_t new_schema_version = OB_INVALID_VERSION;
-  ObSchemaService *schema_service_impl = schema_service_.get_schema_service();
-  const bool need_del_stats = false;
-  if (OB_ISNULL(schema_service_impl)) {
-    ret = OB_ERR_SYS;
-  } else if (OB_FAIL(schema_service_.gen_new_schema_version(new_schema_version))) {
-  } else {
-    (void) new_table_schema.set_schema_version(new_schema_version);
-    ObColumnSchemaV2 *new_column = NULL;
-    for (int64_t i = 0; OB_SUCC(ret) && i < add_column_ids.count(); i++) {
-      const uint64_t column_id = add_column_ids.at(i);
-      if (OB_ISNULL(new_column = new_table_schema.get_column_schema(column_id))) {
-        ret = OB_ERR_UNEXPECTED;
-      } else if (FALSE_IT(new_column->set_schema_version(new_schema_version))) {
-      } else if (OB_FAIL(schema_service_impl->get_table_sql_service().insert_single_column(
-                 trans, new_table_schema, *new_column, false))) {
-      }
-    } // end for
-
-    for (int64_t i = 0; OB_SUCC(ret) && i < alter_column_ids.count(); i++) {
-      const uint64_t column_id = alter_column_ids.at(i);
-      if (OB_ISNULL(new_column = new_table_schema.get_column_schema(column_id))) {
-        ret = OB_ERR_UNEXPECTED;
-      } else if (FALSE_IT(new_column->set_schema_version(new_schema_version))) {
-      } else if (OB_FAIL(schema_service_impl->get_table_sql_service().update_single_column(
-                 trans, orig_table_schema, new_table_schema, *new_column, false, need_del_stats))) {
-      }
-    } // end for
-
-    if (FAILEDx(schema_service_impl->get_table_sql_service().update_table_options(trans,
-            orig_table_schema, new_table_schema, OB_DDL_ALTER_TABLE, ddl_stmt_str))) {
-    }
-  }
-  return ret;
-}
-
 int ObDDLOperator::update_partition_option(common::ObMySQLTransaction &trans,
                                            ObTableSchema &table_schema)
 {
@@ -2831,7 +2712,6 @@ int ObDDLOperator::drop_table(
     const bool is_force_drop_lonely_lob_aux_table /*false*/)
 {
   int ret = OB_SUCCESS;
-  bool tmp = false;
   if (OB_FAIL(ObDependencyDDLHelper::modify_dep_obj_status(trans, table_schema.get_table_id(),
                                                       *this, schema_service_))) {
   } else if (OB_FAIL(drop_table_for_not_dropped_schema(
@@ -3576,23 +3456,6 @@ RESOURCE CREATE OPERATOR                          NO  YES YES
 RESOURCE CREATE TRIGGER                           NO  YES YES
 RESOURCE CREATE INDEXTYPE                         NO  YES YES
 RESOURCE CREATE PROCEDURE                         NO  YES YES*/
-
-int ObDDLOperator::init_inner_user_privs(ObUserInfo &user,
-    ObMySQLTransaction &trans)
-{
-  int ret = OB_SUCCESS;
-  int64_t new_schema_version = OB_INVALID_VERSION;
-  uint64_t grantee_id = user.get_user_id();
-  uint64_t option = NO_OPTION;
-  ObRawPrivArray raw_priv_array;
-  ObSchemaService *schema_service = schema_service_.get_schema_service();
-
-  if (OB_ISNULL(schema_service)) {
-    ret = OB_ERR_SYS;
-    LOG_ERROR("schema_service must not null", K(ret));
-  }
-  return ret;
-}
 
 int ObDDLOperator::init_runtime_user(const ObString &user_name,
                                     const ObString &pwd_raw,
@@ -5557,149 +5420,6 @@ int ObDDLOperator::drop_inner_generated_domain_extra_column(
   return ret;
 }
 
-// revise column info of check constraints
-int ObDDLOperator::revise_constraint_column_info(
-    obcall::ObSchemaReviseArg arg,
-    common::ObMySQLTransaction &trans)
-{
-  int ret = OB_SUCCESS;
-
-  int64_t new_schema_version = OB_INVALID_VERSION;
-  ObSchemaService *schema_service = schema_service_.get_schema_service();
-  ObSchemaGetterGuard schema_guard;
-  const ObTableSchema *table_schema = nullptr;
-  if (OB_ISNULL(schema_service)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(schema_service_.gen_new_schema_version(new_schema_version))) {
-  } else {
-    for (int64_t i = 0; OB_SUCC(ret) && i < arg.csts_array_.count(); ++i) {
-      arg.csts_array_.at(i).set_schema_version(new_schema_version);
-    }
-  }
-  if (OB_SUCC(ret)) {
-    if (OB_FAIL(schema_service_.get_runtime_schema_guard(schema_guard))) {
-    } else if (OB_FAIL(schema_guard.get_table_schema( arg.table_id_, table_schema))) {
-    } else if (nullptr == table_schema) {
-      ret = OB_ERR_UNEXPECTED;
-    } else if (OB_FAIL(schema_service->get_table_sql_service().revise_check_cst_column_info(
-                trans, *table_schema, arg.csts_array_))) {
-    } else if (OB_FAIL(schema_service->get_table_sql_service().update_data_table_schema_version(
-               trans, arg.table_id_, table_schema->get_in_offline_ddl_white_list()))) {
-    }
-  }
-  return ret;
-}
-
-// revise info of not null constraints
-int ObDDLOperator::revise_not_null_constraint_info(
-    obcall::ObSchemaReviseArg arg,
-    share::schema::ObSchemaGetterGuard &schema_guard,
-    common::ObMySQLTransaction &trans)
-{
-  int ret = OB_SUCCESS;
-
-  const uint64_t table_id = arg.table_id_;
-  int64_t new_schema_version = OB_INVALID_VERSION;
-  ObSchemaService *schema_service = schema_service_.get_schema_service();
-  const ObTableSchema *ori_table_schema = NULL;
-  ObSEArray<const ObColumnSchemaV2 *, 16> not_null_cols;
-  const bool update_object_status_ignore_version = false;
-  const bool need_del_stats = false;
-  if (OB_ISNULL(schema_service)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(schema_guard.get_table_schema( table_id, ori_table_schema))) {
-  } else if (OB_ISNULL(ori_table_schema)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else {
-    bool is_table_with_hidden_pk_column = ori_table_schema->is_table_with_hidden_pk_column();
-    ObTableSchema::const_column_iterator col_iter = ori_table_schema->column_begin();
-    ObTableSchema::const_column_iterator col_iter_end = ori_table_schema->column_end();
-    for (; col_iter != col_iter_end && OB_SUCC(ret); col_iter++) {
-      if (OB_ISNULL(*col_iter)) {
-        ret = OB_ERR_UNEXPECTED;
-      } else if (!(*col_iter)->is_nullable() && !(*col_iter)->is_hidden()) {
-        // todo@lanyi conisder case when not null columns of order by table
-        if (!is_table_with_hidden_pk_column && (*col_iter)->is_rowkey_column()) {
-          // do nothing for rowkey columns.
-          // not filter rowkey column of no_pk_table since it may be partition key and can be null.
-        } else if (OB_UNLIKELY((*col_iter)->has_not_null_constraint())) {
-          ret = OB_ERR_UNEXPECTED;
-        } else if (OB_FAIL(not_null_cols.push_back(*col_iter))) {
-        }
-      }
-    }
-  }
-
-  if (OB_FAIL(ret) || 0 == not_null_cols.count()) {
-    // do nothing
-  } else if (OB_FAIL(schema_service_.gen_new_schema_version(new_schema_version))) {
-  } else {
-    uint64_t new_cst_id = OB_INVALID_ID;
-    for (int64_t i = 0; OB_SUCC(ret) && i < not_null_cols.count(); ++i) {
-      ObArenaAllocator allocator("ReviseNotNulCst");
-      ObString cst_name;
-      ObString check_expr_str;
-      ObConstraint cst;
-      const ObColumnSchemaV2 *col_schema = not_null_cols.at(i);
-      uint64_t column_id = col_schema->get_column_id();
-      bool cst_name_generated = false;
-      ObColumnSchemaV2 new_col_schema;
-      if (OB_FAIL(ObTableSchema::create_cons_name_automatically_with_dup_check(cst_name,
-            ori_table_schema->get_table_name_str(),
-            allocator,
-            CONSTRAINT_TYPE_NOT_NULL,
-            schema_guard,
-            ori_table_schema->get_database_id(),
-            10, /* retry_times */
-            cst_name_generated))) {
-      } else if (OB_UNLIKELY(!cst_name_generated)) {
-        ret = OB_ERR_UNEXPECTED;
-      } else if (OB_FAIL(ObResolverUtils::create_not_null_expr_str(
-                  col_schema->get_column_name_str(), allocator, check_expr_str))) {
-      } else if (OB_FAIL(schema_service->fetch_new_constraint_id(new_cst_id))) {
-      } else if (OB_FAIL(new_col_schema.assign(*col_schema))) {
-      } else {
-        const bool only_history = false;
-        const bool need_to_deal_with_cst_cols = true;
-        const bool do_cst_revise = true;
-
-        cst.set_table_id(table_id);
-        cst.set_constraint_id(new_cst_id);
-        cst.set_schema_version(new_schema_version);
-        cst.set_constraint_name(cst_name);
-        cst.set_name_generated_type(GENERATED_TYPE_SYSTEM);
-        cst.set_check_expr(check_expr_str);
-        cst.set_constraint_type(CONSTRAINT_TYPE_NOT_NULL);
-        cst.set_rely_flag(false);
-        cst.set_enable_flag(true);
-        cst.set_validate_flag(CST_FK_VALIDATED);
-
-        new_col_schema.set_schema_version(new_schema_version);
-        new_col_schema.add_not_null_cst();
-        new_col_schema.set_nullable(true);
-        if (OB_FAIL(cst.assign_not_null_cst_column_id(column_id))) {
-        } else if (OB_FAIL(schema_service->get_table_sql_service().add_single_constraint(
-                  trans, cst, only_history,need_to_deal_with_cst_cols, do_cst_revise))) {
-        } else if (OB_FAIL(schema_service->get_table_sql_service().update_single_column(
-          trans, *ori_table_schema, *ori_table_schema, new_col_schema, false, need_del_stats))) {
-        }
-      }
-    }
-    if (OB_SUCC(ret)) {
-      ObTableSchema new_table_schema;
-      if (OB_FAIL(new_table_schema.assign(*ori_table_schema))) {
-      } else {
-        new_table_schema.set_schema_version(new_schema_version);
-        if (OB_FAIL(schema_service->get_table_sql_service().update_table_attribute(
-            trans, new_table_schema, OB_DDL_ADD_CONSTRAINT, update_object_status_ignore_version))) {
-        }
-      }
-    }
-  }
-  LOG_INFO("revise not null constraint info", K(ret), K(arg));
-  return ret;
-}
-
 int ObDDLOperator::update_table_status(const ObTableSchema &orig_table_schema,
                                        const int64_t schema_version,
                                        const ObObjectStatus new_status,
@@ -5813,54 +5533,6 @@ int ObDDLOperator::exchange_table_subpartitions(const share::schema::ObTableSche
                      drop_new_schema_version,
                      add_new_schema_version,
                      is_subpart_idx_specified))) {
-  }
-  return ret;
-}
-
-int ObDDLOperator::get_target_auto_inc_sequence_value(const uint64_t table_id,
-                                                      const uint64_t column_id,
-                                                      uint64_t &sequence_value,
-                                                      common::ObMySQLTransaction &trans)
-{
-  int ret = OB_SUCCESS;
-  sequence_value = OB_INVALID_ID;
-  if (OB_UNLIKELY(OB_INVALID_ID == table_id || OB_INVALID_ID == column_id)) {
-    ret = OB_INVALID_ARGUMENT;
-  } else {
-    ObSqlString sql;
-
-    const char *table_name = OB_ALL_AUTO_INCREMENT_TNAME;
-    if (OB_FAIL(sql.assign_fmt(" SELECT  sequence_value FROM %s WHERE sequence_key = %" PRIu64 ""
-                               " AND column_id = %" PRIu64 " FOR UPDATE",
-                               table_name,
-                               ObSchemaUtils::get_extract_schema_id(table_id),
-                               column_id))) {
-    } else {
-      SMART_VAR(ObMySQLProxy::MySQLResult, res) {
-        common::sqlclient::ObMySQLResult *result = NULL;
-        uint64_t sequence_table_id = OB_ALL_AUTO_INCREMENT_TID;
-        if (OB_FAIL(trans.read(res, sql.ptr()))) {
-        } else if (NULL == (result = res.get_result())) {
-          ret = OB_ERR_UNEXPECTED;
-        } else if (OB_FAIL(result->next())) {
-          if (OB_ITER_END == ret) {
-            // auto-increment column has been deleted
-            ret = OB_SCHEMA_ERROR;
-          }
-        } else if (OB_FAIL(result->get_uint("sequence_value", sequence_value))) {
-        }
-        if (OB_SUCC(ret)) {
-          int tmp_ret = OB_SUCCESS;
-          if (OB_ITER_END != (tmp_ret = result->next())) {
-            if (OB_SUCCESS == tmp_ret) {
-              ret = OB_ERR_UNEXPECTED;
-            } else {
-              ret = tmp_ret;
-            }
-          }
-        }
-      }
-    }
   }
   return ret;
 }

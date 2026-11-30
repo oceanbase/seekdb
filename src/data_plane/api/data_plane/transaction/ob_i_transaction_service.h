@@ -35,7 +35,6 @@ class ObTxDesc;
 class ObTxExecResult;
 class ObTxReadSnapshot;
 class ObTxSEQ;
-class ObXATransID;
 }
 namespace data_plane
 {

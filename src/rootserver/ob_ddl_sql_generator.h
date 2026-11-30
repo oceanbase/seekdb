@@ -41,9 +41,6 @@ class ObDDLSqlGenerator
 public:
   ObDDLSqlGenerator() {}
 
-  static const char* ora_obj_priv_names[];
-  static int raw_privs_to_name_ora(const share::ObRawObjPrivArray &obj_priv_array, 
-                                   common::ObSqlString &priv_str);
   static int gen_create_user_sql(const obcall::ObAccountArg &account,
                                  const common::ObString &password,
                                  common::ObSqlString &sql_string);
@@ -88,12 +85,6 @@ public:
                                 const share::schema::ObNeedPriv &need_priv,
                                 const bool is_grant,
                                 common::ObSqlString &sql_string);
-  static int gen_table_priv_sql_ora(const obcall::ObAccountArg &account,
-                                    const share::schema::ObTablePrivSortKey &table_priv_key,
-                                    const bool revoke_all_flag,
-                                    const share::ObRawObjPrivArray &obj_priv_array,
-                                    const bool is_grant,
-                                    common::ObSqlString &sql_string);   
   static int gen_routine_priv_sql(const obcall::ObAccountArg &account,
                                   const share::schema::ObNeedPriv &need_priv,
                                   const bool is_grant,

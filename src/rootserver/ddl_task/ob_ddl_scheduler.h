@@ -256,7 +256,6 @@ public:
   int init();
   void stop();
   void destroy();
-  inline bool is_stoped() const { return is_stop_; }
 
   virtual void do_work() override;
   virtual share::SCN get_rec_scn() override { return share::SCN::max_scn(); }

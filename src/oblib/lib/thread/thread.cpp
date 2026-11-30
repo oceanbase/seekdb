@@ -57,7 +57,6 @@ Thread::Thread(Threads *threads, int64_t idx, int64_t stack_size)
       stack_addr_(nullptr),
       stack_size_(stack_size),
       stop_(true),
-      join_concurrency_(0),
       pid_before_stop_(0),
       tid_before_stop_(0),
       tid_(0),

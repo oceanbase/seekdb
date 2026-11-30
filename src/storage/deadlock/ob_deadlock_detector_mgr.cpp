@@ -384,7 +384,6 @@ int ObDeadLockDetectorMgr::init()
 {
   #define PRINT_WRAPPER KR(ret)
   int ret = OB_SUCCESS;
-  bool time_wheel_inited = false;
   bool detector_map_inited = false;
   
   if (is_inited_) {

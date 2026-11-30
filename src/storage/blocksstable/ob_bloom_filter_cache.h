@@ -124,16 +124,6 @@ private:
   DISALLOW_COPY_AND_ASSIGN(ObBloomFilterCacheValue);
 };
 
-class ObBFCacheKeyHashFunc
-{
-public:
-  uint64_t operator()(const ObBloomFilterCacheKey &cacheKey, const uint64_t hash)
-  {
-    UNUSED(hash);
-    return cacheKey.hash();
-  }
-};
-
 class ObBloomFilterCache : public common::ObKVCache<ObBloomFilterCacheKey, ObBloomFilterCacheValue>
 {
 public:

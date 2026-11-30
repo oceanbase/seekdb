@@ -159,7 +159,6 @@ int ObDMLRunningCtx::prepare_column_info(const common::ObIArray<uint64_t> &colum
         if (OB_FAIL(main_table_rowkey_col_flag_.init(col_descs_->count()))) {
         }
         for (int64_t i = 0; OB_SUCC(ret) && i < col_descs_->count(); ++i) {
-          bool is_main_table_rowkey_col = false;
           const ObColumnParam *column = dml_param_.table_param_->get_data_table().get_column(col_descs_->at(i).col_id_);
           if (OB_ISNULL(column)) {
             ret = OB_ERR_UNEXPECTED;

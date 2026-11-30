@@ -35,7 +35,6 @@ int ObGeoSegmentCollectVisitor::collect_line_segment(T_IBIN *geo)
   int ret = OB_SUCCESS;
   bool is_new_start = true;
   uint32_t start_idx = 0;
-  uint32_t end_idx = 0;
   ObPoint2d start;
   ObPoint2d end;
   QuadDirection last_dir = QuadDirection::INVALID_QUAD;

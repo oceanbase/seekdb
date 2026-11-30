@@ -715,17 +715,6 @@ int ObApplyStatus::handle_drop_cb()
   return ret;
 }
 
-int ObApplyStatus::diagnose(ApplyDiagnoseInfo &diagnose_info)
-{
-  int ret = OB_SUCCESS;
-  SCN max_applied_scn;
-  if (OB_FAIL(get_max_applied_scn(max_applied_scn))) {
-  } else {
-    diagnose_info.max_applied_scn_ = max_applied_scn;
-  }
-  return ret;
-}
-
 void ObApplyStatus::reset_meta()
 {
   RLockGuard rlock(lock_);
@@ -1211,7 +1200,6 @@ void ObLogApplyService::handle(common::LinkTask *task)
       ObApplyServiceQueueTask *cb_queue = static_cast<ObApplyServiceQueueTask *>(task_to_handle);
       ret = handle_cb_queue_(apply_status, cb_queue, is_timeslice_run_out);
     } else if (ObApplyServiceTaskType::SUBMIT_LOG_TASK == task_type) {
-      ObApplyServiceSubmitTask *submit_task = static_cast<ObApplyServiceSubmitTask *>(task_to_handle);
       ret = handle_submit_task_(apply_status);
     } else {
       ret = OB_ERR_UNEXPECTED;
@@ -1243,7 +1231,6 @@ void ObLogApplyService::handle_drop(common::LinkTask *task)
   int ret = OB_SUCCESS;
   ObApplyServiceTask *task_to_handle = static_cast<ObApplyServiceTask *>(task);
   ObApplyStatus *apply_status = NULL;
-  bool need_push_back = false;
   if (OB_UNLIKELY(IS_NOT_INIT)) {
     ret = OB_NOT_INIT;
     revert_apply_status(apply_status);
@@ -1289,24 +1276,6 @@ int ObLogApplyService::stat(LSApplyStat &apply_stat)
     ret = OB_ERR_UNEXPECTED;
     CLOG_LOG(WARN, "apply status is null", K(ret));
   } else if (OB_FAIL(apply_status->stat(apply_stat))) {
-  }
-  return ret;
-}
-
-int ObLogApplyService::diagnose(ApplyDiagnoseInfo &diagnose_info)
-{
-  int ret = OB_SUCCESS;
-  ObApplyStatus *apply_status = NULL;
-  ObApplyStatusGuard guard;
-  if (IS_NOT_INIT) {
-    ret = OB_NOT_INIT;
-    CLOG_LOG(ERROR, "apply service not init", K(ret));
-  } else if (OB_FAIL(get_apply_status(guard))) {
-  } else if (NULL == (apply_status = guard.get_apply_status())) {
-    ret = OB_ERR_UNEXPECTED;
-    CLOG_LOG(WARN, "apply status is not exist", K(ret));
-  } else if (OB_FAIL(apply_status->diagnose(diagnose_info))) {
-  } else {
   }
   return ret;
 }

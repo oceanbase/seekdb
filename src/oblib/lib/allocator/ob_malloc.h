@@ -453,35 +453,6 @@ private:
   lib::ObLabel label_;
 };
 
-class ObMemBufAllocatorWrapper : public ObIAllocator
-{
-public:
-  ObMemBufAllocatorWrapper(ObMemBuf &mem_buf, const lib::ObLabel &label = nullptr)
-      : mem_buf_(mem_buf), label_(label) {}
-public:
-  virtual void *alloc(int64_t sz) override
-  {
-    char *ptr = NULL;
-    if (OB_SUCCESS == mem_buf_.ensure_space(sz, label_)) {
-      ptr = mem_buf_.get_buffer();
-    }
-    return ptr;
-  }
-  virtual void *alloc(int64_t sz, const ObMemAttr &attr) override
-  {
-    UNUSEDx(attr);
-    return alloc(sz);
-  }
-  virtual void free(void *ptr) override
-  {
-    UNUSED(ptr);
-  }
-private:
-  ObMemBuf &mem_buf_;
-  lib::ObLabel label_;
-};
-
-
 class ObRawBufAllocatorWrapper : public ObIAllocator
 {
 public:

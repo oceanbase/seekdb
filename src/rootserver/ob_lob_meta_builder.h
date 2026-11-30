@@ -28,15 +28,6 @@ class ObDDLService;
 class ObLobMetaBuilder
 {
 public:
-  enum LOB_META_COLUMN {
-    LOB_ID = common::OB_APP_MIN_COLUMN_ID,
-    SEQ_ID,
-    BYTE_LEN,
-    CHAR_LEN,
-    PIECE_ID,
-    LOB_DATA
-  };
-public:
   explicit ObLobMetaBuilder(ObDDLService &ddl_service);
   virtual ~ObLobMetaBuilder();
 

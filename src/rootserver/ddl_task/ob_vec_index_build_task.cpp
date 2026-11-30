@@ -1571,7 +1571,6 @@ int ObVecIndexBuildTask::submit_drop_vec_index_task()
   obcall::ObDropIndexRes drop_index_res;
   ObString index_name;
   ObSqlString drop_index_sql;
-  bool is_index_exist = true;
   bool has_aux_table = (delta_buffer_table_id_ != OB_INVALID_ID);
   uint64_t index_table_id = has_aux_table ? delta_buffer_table_id_ : index_table_id_;
   if (OB_ISNULL(GCTX.schema_service_) ) {
@@ -1725,7 +1724,6 @@ int ObVecIndexBuildTask::cleanup_impl()
     const uint64_t index_table_id = index_table_id_;
     ObSchemaGetterGuard schema_guard;
     const ObTableSchema *data_schema = nullptr;
-    int64_t refreshed_schema_version = 0;
     ObTableLockOwnerID owner_id;
     ObMySQLTransaction trans;
     bool is_skip_unlock = false;

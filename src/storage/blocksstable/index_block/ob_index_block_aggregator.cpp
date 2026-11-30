@@ -140,7 +140,6 @@ int ObIColAggregator::copy_inrow_string_prefix(
     ObStorageDatum &prefix_datum)
 {
   int ret = OB_SUCCESS;
-  int64_t prefix_len = 0;
   if (OB_UNLIKELY(!prefix_datum.is_local_buf()
       || max_prefix_byte_len > ObSkipIndexColMeta::MAX_SKIP_INDEX_COL_LENGTH
       || orig_datum.is_null())) {
@@ -1544,7 +1543,6 @@ int ObSkipIndexDataAggregator::eval(const ObIMicroBlockWriter &data_micro_writer
     ObStorageDatum tmp_result;
     for (int64_t i = 0; OB_SUCC(ret) && i < full_agg_metas_->count(); ++i) {
       const ObSkipIndexColMeta &idx_col_meta = full_agg_metas_->at(i);
-      bool evaluated = false;
       const int32_t single_col_agg_idx = single_col_agg_idxes_.at(i);
       if (!full_agg_metas_->at(i).is_single_col_agg()) {
         // skip

@@ -26,7 +26,6 @@ LOGSERVICE_UNITY_GROUPS = [
         name = "ob_logservice_common_util_0",
         language = "c++",
         srcs = [
-            "src/logservice/common_util/ob_log_time_utils.cpp",
             "src/logservice/ob_log_allocator.cpp",
             "src/logservice/ob_log_allocator_mgr.cpp",
         ],

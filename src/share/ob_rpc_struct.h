@@ -3872,23 +3872,6 @@ public:
   ObSArray<uint64_t> view_ids_;
 };
 
-struct ObCancelGatherStatsArg
-{
-public:
-  ObCancelGatherStatsArg() : task_id_() {}
-  bool is_valid() const { return true; }
-
-  common::ObString task_id_;
-  TO_STRING_KV(K(task_id_));
-};
-
-
-
-
-
-
-
-
 struct ObCreateAiModelArg : public ObDDLArg
 {
   OB_UNIS_VERSION(1);

@@ -28,17 +28,6 @@ namespace oceanbase
 {
 namespace share
 {
-// Observer status recognized by LocalManagementService
-// RSS_IS_STOPPED after stopping the server,
-// RSS_IS_WORKING in other cases
-enum RSServerStatus
-{
-  RSS_INVALID,
-  RSS_IS_WORKING,
-  RSS_IS_STOPPED,
-  RSS_MAX,
-};
-
 struct ObServerResourceInfo
 {
   OB_UNIS_VERSION(1);

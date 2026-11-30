@@ -87,7 +87,6 @@ int ObLogicResourceStatIterator::get_next_type()
 void ObResourceConstraintIterator::reset()
 {
   is_ready_ = false;
-  res_type_ = 0;
   curr_constraint_type_ = 0;
   res_.reset();
 }
@@ -104,7 +103,6 @@ int ObResourceConstraintIterator::set_ready(
     ret = OB_INVALID_ARGUMENT;
   } else if (OB_FAIL(calculator.get_logic_resource_constraint_value(res_type, res_))) {
   } else {
-    res_type_ = res_type;
     is_ready_ = true;
   }
   return ret;

@@ -146,7 +146,6 @@ void ObTabletGCService::ObTabletChangeTask::runTimerTask()
           common::ObTabletIDArray unpersist_tablet_ids;
           common::ObSEArray<ObTabletHandle, 16> deleted_tablets;
           common::ObSEArray<ObTabletHandle, 16> immediately_deleted_tablets;
-          const bool is_deleted = true;
 
           if (OB_ISNULL(freezer)) {
             ret = OB_ERR_UNEXPECTED;

@@ -560,7 +560,6 @@ int ObGeoTypeUtil::construct_geometry(ObIAllocator &allocator,
   } else {
     ObGeoCRS crs = ObGeoCRS::Cartesian;
     ObGeoSrid srid = 0;
-    int tmp_ret = OB_SUCCESS;
     if (has_srid) {
       srid = static_cast<ObGeoSrid>(ObGeoWkbByteOrderUtil::read<uint32_t>(data, bo));
     }

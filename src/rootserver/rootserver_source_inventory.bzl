@@ -5,7 +5,6 @@ ROOTSERVER_UNITY_GROUPS = [
         srcs = [
             "src/rootserver/ob_ddl_sql_generator.cpp",
             "src/rootserver/ob_rs_reentrant_thread.cpp",
-            "src/rootserver/ob_schema2ddl_sql.cpp",
             "src/rootserver/ob_snapshot_info_manager.cpp",
             "src/rootserver/ob_thread_idling.cpp",
             "src/rootserver/ob_load_inner_table_schema_executor.cpp",
@@ -42,7 +41,6 @@ ROOTSERVER_UNITY_GROUPS = [
         language = "c++",
         srcs = [
             "src/rootserver/ob_root_minor_freeze.cpp",
-            "src/rootserver/ob_root_utils.cpp",
             "src/rootserver/ob_table_creator.cpp",
             "src/rootserver/ob_tablet_creator.cpp",
             "src/rootserver/ob_tablet_drop.cpp",

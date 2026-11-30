@@ -150,8 +150,6 @@ public:
   { return running_state_.is_offline(); }
   bool is_stopped() const
   { return running_state_.is_stopped(); }
-  int64_t get_state_seq() const
-  { return ATOMIC_LOAD(&state_seq_); }
   int64_t get_switch_epoch() const { return ATOMIC_LOAD(&switch_epoch_); }
   ObLSTxService *get_tx_svr() { return &ls_tx_svr_; }
   ObLockTable *get_lock_table() { return &lock_table_; }
@@ -234,7 +232,6 @@ private:
     REPLAY,
   };
 
-  void update_state_seq_();
   int stop_();
   void wait_();
   int prepare_for_safe_destroy_();
@@ -675,8 +672,6 @@ private:
   // set running state of ls.
   // WARN: MUST PROTECT WITH LS LOCK.
   ObLSRunningState running_state_;
-  // protected by lock_, and change while running/disk state changed
-  int64_t state_seq_;
   uint64_t switch_epoch_;// started from 0, odd means online, even means offline
   bool is_local_append_mode_;
   ObLSMeta ls_meta_;

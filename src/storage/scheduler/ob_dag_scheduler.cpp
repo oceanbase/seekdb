@@ -3070,7 +3070,6 @@ int ObDagPrioScheduler::cancel_dag(const ObIDag &dag, const bool force_cancel)
 {
   int ret = OB_SUCCESS;
   int hash_ret = OB_SUCCESS;
-  bool free_flag = false;
   ObIDag *cur_dag = nullptr;
   {
     ObMutexGuard guard(prio_lock_);

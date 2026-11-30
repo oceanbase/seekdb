@@ -71,9 +71,6 @@ private:
       const common::ObIArray<ObVecIndexDDLChildTaskInfo> &child_task_ids,
       bool &has_finished);
 
-  int wait_ivfflat_index_child_task_finish(bool &has_finished);
-  int wait_ivfsq8_index_child_task_finish(bool &has_finished);
-  int wait_ivfpq_index_child_task_finish(bool &has_finished);
 
   int create_drop_index_task(
       share::schema::ObSchemaGetterGuard &guard,
