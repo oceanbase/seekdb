@@ -2019,7 +2019,7 @@ int ObTscCgService::generate_index_merge_node_ctdef(const ObLogTableScan &op,
             if (OB_FAIL(generate_das_scan_ctdef(op, cg_ctx, *scan_ctdef, has_rowscn))) {
             } else if (OB_NOT_NULL(child->ap_->get_query_range_provider())) {
               if (NULL != child->ap_->pre_range_graph_) {
-                if (OB_FAIL(scan_ctdef->pre_range_graph_.deep_copy(*child->ap_->pre_range_graph_))) {
+                if (OB_FAIL(scan_ctdef->pre_range_graph_.copy_for_execution(*child->ap_->pre_range_graph_))) {
                 }
               }
               if (OB_FAIL(ret)) {

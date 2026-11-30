@@ -5052,7 +5052,10 @@ int ObRawExprUniqueSet::flatten_and_add_raw_exprs(ObRawExpr *raw_expr,
   } else if (OB_FAIL(append(raw_expr))) {
   } else if (need_attr && OB_FAIL(build_and_add_attr_exprs(raw_expr))) {
   } else {
-    for (int64_t i = 0;
+    const int64_t start = runtime_args_only_ && T_FUN_COLUMN_CONV == raw_expr->get_expr_type()
+        ? ObExprColumnConv::get_first_rt_arg(raw_expr->get_data_type(), raw_expr->get_param_count())
+        : 0;
+    for (int64_t i = start;
          OB_SUCC(ret) && i < raw_expr->get_param_count();
          i++) {
       if (OB_ISNULL(raw_expr->get_param_expr(i))) {

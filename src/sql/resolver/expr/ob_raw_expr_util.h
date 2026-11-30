@@ -115,6 +115,7 @@ public:
 
   ObRawExprUniqueSet(bool need_unique)
     : need_unique_(need_unique),
+      runtime_args_only_(false),
       expr_factory_(NULL),
       session_info_(NULL)
   {}
@@ -137,6 +138,7 @@ public:
                                   = [](ObRawExpr *e){ return NULL != e;});
 
   int flatten_temp_expr(ObRawExpr *raw_expr);
+  void set_runtime_args_only() { runtime_args_only_ = true; }
   void set_expr_factory(ObRawExprFactory *expr_factory)
   {
     expr_factory_ = expr_factory;
@@ -156,6 +158,7 @@ private:
 private:
   ObSEArray<ObRawExpr *, 16, common::ModulePageAllocator, true> expr_array_;
   bool need_unique_;
+  bool runtime_args_only_;
   ObRawExprFactory *expr_factory_;
   ObSQLSessionInfo *session_info_;
 };

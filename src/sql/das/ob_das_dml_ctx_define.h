@@ -112,7 +112,7 @@ protected:
       old_row_projector_(alloc),
       new_row_projector_(alloc),
       tz_info_(),
-      table_param_(alloc),
+      table_param_(alloc, DAS_OP_TABLE_UPDATE == op_type),
       flags_(0)
   {}
 };

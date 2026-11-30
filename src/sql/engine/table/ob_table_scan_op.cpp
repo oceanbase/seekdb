@@ -389,15 +389,6 @@ ObTableScanSpec::ObTableScanSpec(ObIAllocator &alloc, const ObPhyOperatorType ty
     limit_(NULL),
     offset_(NULL),
     frozen_version_(-1),
-    part_level_(ObPartitionLevel::PARTITION_LEVEL_MAX),
-    part_type_(ObPartitionFuncType::PARTITION_FUNC_TYPE_MAX),
-    subpart_type_(ObPartitionFuncType::PARTITION_FUNC_TYPE_MAX),
-    part_expr_(NULL),
-    subpart_expr_(NULL),
-    part_range_pos_(alloc),
-    subpart_range_pos_(alloc),
-    part_dep_cols_(alloc),
-    subpart_dep_cols_(alloc),
     table_row_count_(0),
     output_row_count_(0),
     phy_query_range_row_count_(0),
@@ -416,17 +407,52 @@ ObTableScanSpec::ObTableScanSpec(ObIAllocator &alloc, const ObPhyOperatorType ty
     parser_name_(),
     parser_properties_(),
     est_cost_simple_info_(),
-    lob_inrow_threshold_(OB_DEFAULT_LOB_INROW_THRESHOLD)
+    lob_inrow_threshold_(OB_DEFAULT_LOB_INROW_THRESHOLD),
+    partition_range_pruning_(nullptr)
 {
 }
 
-OB_SERIALIZE_MEMBER((ObTableScanSpec, ObOpSpec),
-                    table_ref_id_,
-                    ref_table_id_,
-                    flags_,
-                    limit_,
-                    offset_,
-                    frozen_version_,
+ObTableScanSpec::~ObTableScanSpec()
+{
+  release_partition_range_pruning();
+}
+
+ObTableScanSpec::PartitionRangePruning::PartitionRangePruning(ObIAllocator &alloc)
+  : part_level_(ObPartitionLevel::PARTITION_LEVEL_MAX),
+    part_type_(ObPartitionFuncType::PARTITION_FUNC_TYPE_MAX),
+    subpart_type_(ObPartitionFuncType::PARTITION_FUNC_TYPE_MAX),
+    part_expr_(nullptr),
+    subpart_expr_(nullptr),
+    part_range_pos_(alloc),
+    subpart_range_pos_(alloc),
+    part_dep_cols_(alloc),
+    subpart_dep_cols_(alloc)
+{
+}
+
+int ObTableScanSpec::init_partition_range_pruning(PartitionRangePruning *&pruning)
+{
+  int ret = OB_SUCCESS;
+  if (nullptr == partition_range_pruning_) {
+    ObIAllocator *allocator = est_records_.get_allocator();
+    if (OB_ISNULL(partition_range_pruning_ = OB_NEWx(PartitionRangePruning, allocator, *allocator))) {
+      ret = OB_ALLOCATE_MEMORY_FAILED;
+    }
+  }
+  pruning = partition_range_pruning_;
+  return ret;
+}
+
+void ObTableScanSpec::release_partition_range_pruning()
+{
+  if (nullptr != partition_range_pruning_) {
+    partition_range_pruning_->~PartitionRangePruning();
+    est_records_.get_allocator()->free(partition_range_pruning_);
+    partition_range_pruning_ = nullptr;
+  }
+}
+
+OB_SERIALIZE_MEMBER(ObTableScanSpec::PartitionRangePruning,
                     part_level_,
                     part_type_,
                     subpart_type_,
@@ -435,15 +461,57 @@ OB_SERIALIZE_MEMBER((ObTableScanSpec, ObOpSpec),
                     part_range_pos_,
                     subpart_range_pos_,
                     part_dep_cols_,
-                    subpart_dep_cols_,
-                    tsc_ctdef_,
-                    pdml_partition_id_,
-                    ddl_output_cids_,
-                    id_col_idx_,
-                    partition_id_calc_type_,
-                    parser_name_,
-                    parser_properties_,
-                    lob_inrow_threshold_);
+                    subpart_dep_cols_);
+
+#define TABLE_SCAN_SPEC_FIELDS table_ref_id_, ref_table_id_, flags_, limit_, offset_, \
+  frozen_version_, tsc_ctdef_, pdml_partition_id_, ddl_output_cids_, id_col_idx_, \
+  partition_id_calc_type_, parser_name_, parser_properties_, lob_inrow_threshold_
+
+OB_DEF_SERIALIZE(ObTableScanSpec)
+{
+  int ret = OB_SUCCESS;
+  BASE_SER((ObTableScanSpec, ObOpSpec));
+  LST_DO_CODE(OB_UNIS_ENCODE, TABLE_SCAN_SPEC_FIELDS);
+  const bool has_pruning = nullptr != partition_range_pruning_;
+  OB_UNIS_ENCODE(has_pruning);
+  if (has_pruning) {
+    OB_UNIS_ENCODE(*partition_range_pruning_);
+  }
+  return ret;
+}
+
+OB_DEF_DESERIALIZE(ObTableScanSpec)
+{
+  int ret = OB_SUCCESS;
+  release_partition_range_pruning();
+  BASE_DESER((ObTableScanSpec, ObOpSpec));
+  LST_DO_CODE(OB_UNIS_DECODE, TABLE_SCAN_SPEC_FIELDS);
+  bool has_pruning = false;
+  OB_UNIS_DECODE(has_pruning);
+  if (OB_SUCC(ret) && has_pruning) {
+    PartitionRangePruning *pruning = nullptr;
+    if (OB_FAIL(init_partition_range_pruning(pruning))) {
+    } else if (OB_FAIL(pruning->deserialize(buf, data_len, pos))) {
+      release_partition_range_pruning();
+    }
+  }
+  return ret;
+}
+
+OB_DEF_SERIALIZE_SIZE(ObTableScanSpec)
+{
+  int64_t len = 0;
+  BASE_ADD_LEN((ObTableScanSpec, ObOpSpec));
+  LST_DO_CODE(OB_UNIS_ADD_LEN, TABLE_SCAN_SPEC_FIELDS);
+  const bool has_pruning = nullptr != partition_range_pruning_;
+  OB_UNIS_ADD_LEN(has_pruning);
+  if (has_pruning) {
+    OB_UNIS_ADD_LEN(*partition_range_pruning_);
+  }
+  return len;
+}
+
+#undef TABLE_SCAN_SPEC_FIELDS
 
 DEF_TO_STRING(ObTableScanSpec)
 {
@@ -2223,21 +2291,20 @@ int ObTableScanOp::cherry_pick_range_by_tablet_id(ObDASScanOp *scan_op)
   ObIArray<ObSpatialMBR> &mbr_filters = scan_op->get_scan_param().mbr_filters_;
   const ObIArray<ObNewRange> &input_ranges = MY_INPUT.key_ranges_;
   const ObIArray<ObSpatialMBR> &input_filters = MY_INPUT.mbr_filters_;
-  bool add_all = false;
+  const auto *pruning = MY_SPEC.get_partition_range_pruning();
+  const bool add_all = nullptr == pruning
+      || ObPartitionLevel::PARTITION_LEVEL_MAX == pruning->part_level_
+      || ObPartitionLevel::PARTITION_LEVEL_ZERO == pruning->part_level_
+      || input_ranges.count() <= 1
+      || pruning->part_range_pos_.empty()
+      || (ObPartitionLevel::PARTITION_LEVEL_TWO == pruning->part_level_
+          && pruning->subpart_range_pos_.empty());
   bool prune_all = true;
-  if (ObPartitionLevel::PARTITION_LEVEL_MAX == MY_SPEC.part_level_
-      || ObPartitionLevel::PARTITION_LEVEL_ZERO == MY_SPEC.part_level_
-      || (input_ranges.count() <= 1)) {
-    add_all = true;
-  } else if (MY_SPEC.part_range_pos_.count() == 0 ||
-            (ObPartitionLevel::PARTITION_LEVEL_TWO == MY_SPEC.part_level_
-             && MY_SPEC.subpart_range_pos_.count() == 0)) {
-    add_all = true;
-  }
   for (int64_t i = 0; OB_SUCC(ret) && i < input_ranges.count(); ++i) {
     clear_evaluated_flag();
     bool can_prune = false;
-    if (!add_all && OB_FAIL(can_prune_by_tablet_id(scan_op->get_tablet_id(), input_ranges.at(i), can_prune))) {
+    if (!add_all && OB_FAIL(can_prune_by_tablet_id(
+        *pruning, scan_op->get_tablet_id(), input_ranges.at(i), can_prune))) {
     } else if (add_all || !can_prune) {
       prune_all = false;
       if (OB_FAIL(scan_ranges.push_back(input_ranges.at(i)))) {
@@ -2264,7 +2331,8 @@ int ObTableScanOp::cherry_pick_range_by_tablet_id(ObDASScanOp *scan_op)
   return ret;
 }
 
-int ObTableScanOp::can_prune_by_tablet_id(const ObTabletID &tablet_id,
+int ObTableScanOp::can_prune_by_tablet_id(const ObTableScanSpec::PartitionRangePruning &pruning,
+                                          const ObTabletID &tablet_id,
                                           const ObNewRange &scan_range,
                                           bool &can_prune)
 {
@@ -2276,12 +2344,12 @@ int ObTableScanOp::can_prune_by_tablet_id(const ObTabletID &tablet_id,
   can_prune = true;
   if (OB_FAIL(DAS_CTX(ctx_).get_das_tablet_mapper(MY_CTDEF.scan_ctdef_.ref_table_id_, tablet_mapper))) {
   } else if (OB_FAIL(construct_partition_range(
-              allocator, MY_SPEC.part_type_, MY_SPEC.part_range_pos_,
-              scan_range, MY_SPEC.part_expr_, MY_SPEC.part_dep_cols_,
+              allocator, pruning.part_type_, pruning.part_range_pos_,
+              scan_range, pruning.part_expr_, pruning.part_dep_cols_,
               can_prune, partition_range))) {
   } else if (can_prune && OB_FAIL(construct_partition_range(
-              allocator, MY_SPEC.subpart_type_, MY_SPEC.subpart_range_pos_,
-              scan_range, MY_SPEC.subpart_expr_, MY_SPEC.subpart_dep_cols_,
+              allocator, pruning.subpart_type_, pruning.subpart_range_pos_,
+              scan_range, pruning.subpart_expr_, pruning.subpart_dep_cols_,
               can_prune, subpartition_range))) {
   } else if (can_prune) {
     ObSEArray<ObObjectID, 4> partition_ids;
@@ -2296,7 +2364,7 @@ int ObTableScanOp::can_prune_by_tablet_id(const ObTabletID &tablet_id,
       /*do nothing*/
     } else if (partition_ids.count() != 1) {
       ret = OB_ERR_UNEXPECTED;
-    } else if (ObPartitionLevel::PARTITION_LEVEL_ONE == MY_SPEC.part_level_) {
+    } else if (ObPartitionLevel::PARTITION_LEVEL_ONE == pruning.part_level_) {
       if (tablet_ids.at(0) == tablet_id) {
         can_prune = false;
       }

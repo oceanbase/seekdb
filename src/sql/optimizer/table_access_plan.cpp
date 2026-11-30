@@ -446,7 +446,7 @@ int ObPLPreRangeGraphNode::deep_copy(
     LOG_ERROR("Allocate calc node failed", K(ret));
   } else {
     ObPLPreRangeGraphNode *node = static_cast<ObPLPreRangeGraphNode*>(other);
-    if (OB_FAIL(node->pre_range_graph_.deep_copy(pre_range_graph_))) {
+    if (OB_FAIL(node->pre_range_graph_.copy_for_execution(pre_range_graph_))) {
     }
   }
   return ret;

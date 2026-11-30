@@ -167,7 +167,8 @@ private:
 class ObDmlTablePlan
 {
 public:
-  explicit ObDmlTablePlan(common::ObIAllocator &allocator);
+  // UPDATE reconstructs its column-to-projection map from the decoded column descriptors.
+  explicit ObDmlTablePlan(common::ObIAllocator &allocator, const bool needs_update_col_map = false);
   ~ObDmlTablePlan();
 
   void reset();

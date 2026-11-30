@@ -20,6 +20,7 @@
 #include "lib/container/ob_fixed_array_iterator.h"
 #include "sql/resolver/expr/ob_raw_expr_util.h"
 #include "sql/code_generator/ob_expr_generator_impl.h"
+#include "sql/engine/expr/ob_expr_column_conv.h"
 #include "sql/engine/expr/ob_expr_lob_utils.h"
 
 namespace oceanbase
@@ -59,6 +60,7 @@ int ObStaticEngineExprCG::generate(const ObRawExprUniqueSet &all_raw_exprs,
   int ret = OB_SUCCESS;
   ObRawExprUniqueSet flattened_raw_exprs(true);
   ObRawExprFactory expr_factory(allocator_);
+  flattened_raw_exprs.set_runtime_args_only();
   flattened_raw_exprs.set_expr_factory(&expr_factory);
   flattened_raw_exprs.set_session_info(op_cg_ctx_.session_);
   if (all_raw_exprs.count() <= 0) {
@@ -81,6 +83,7 @@ int ObStaticEngineExprCG::generate(ObRawExpr *expr,
 {
   int ret = OB_SUCCESS;
   ObRawExprFactory expr_factory(allocator_);
+  flattened_raw_exprs.set_runtime_args_only();
   flattened_raw_exprs.set_expr_factory(&expr_factory);
   flattened_raw_exprs.set_session_info(op_cg_ctx_.session_);
   if (OB_FAIL(flattened_raw_exprs.flatten_temp_expr(expr))) {
@@ -308,7 +311,12 @@ int ObStaticEngineExprCG::cg_expr_basic(const ObIArray<ObRawExpr *> &raw_exprs)
     } else {
       // init arg_cnt_
       bool is_dyn_qm = is_dynamic_eval_qm(*raw_expr);
-      rt_expr->arg_cnt_ = raw_expr->get_param_count();
+      const int64_t raw_child_count = raw_expr->get_param_count();
+      const int64_t child_start = T_FUN_COLUMN_CONV == rt_expr->type_
+          ? ObExprColumnConv::get_first_rt_arg(raw_expr->get_data_type(), raw_child_count)
+          : 0;
+      const int64_t child_count = raw_child_count - child_start;
+      rt_expr->arg_cnt_ = child_count;
       if (is_dyn_qm) {
         rt_expr->arg_cnt_ = 1;
       }
@@ -321,10 +329,9 @@ int ObStaticEngineExprCG::cg_expr_basic(const ObIArray<ObRawExpr *> &raw_exprs)
         } else {
           memset(buf, 0, alloc_size);
           rt_expr->args_ = buf;
-          for (int64_t i = 0; OB_SUCC(ret) && i < raw_expr->get_param_count();
-               i++) {
+          for (int64_t i = 0; OB_SUCC(ret) && i < child_count; ++i) {
             ObRawExpr *child_expr = NULL;
-            if (OB_ISNULL(child_expr = raw_expr->get_param_expr(i))) {
+            if (OB_ISNULL(child_expr = raw_expr->get_param_expr(child_start + i))) {
               ret = OB_INVALID_ARGUMENT;
             } else if (OB_ISNULL(get_rt_expr(*child_expr))) {
               ret = OB_INVALID_ARGUMENT;

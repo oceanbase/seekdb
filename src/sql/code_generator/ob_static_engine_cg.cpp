@@ -3404,7 +3404,7 @@ int ObStaticEngineCG::generate_normal_tsc(ObLogTableScan &op, ObTableScanSpec &s
       : op.get_plan()->get_optimizer_context().get_sql_schema_guard();
   CK(OB_NOT_NULL(schema_guard));
   if (OB_SUCC(ret) && NULL != op.get_pre_graph()) {
-    OZ(spec.tsc_ctdef_.pre_range_graph_.deep_copy(*op.get_pre_range_graph()));
+    OZ(spec.tsc_ctdef_.pre_range_graph_.copy_for_execution(*op.get_pre_range_graph()));
     if (OB_FAIL(ret)) {
     } else if (OB_FAIL(op.get_pre_graph()->is_get(spec.tsc_ctdef_.scan_ctdef_.is_get_))) {
     }
@@ -4141,22 +4141,29 @@ int ObStaticEngineCG::set_partition_range_info(ObLogTableScan &op, ObTableScanSp
         is_valid = false;
       }
     }
-    OZ(generate_rt_exprs(part_dep_cols, spec.part_dep_cols_));
-    OZ(generate_rt_exprs(subpart_dep_cols, spec.subpart_dep_cols_));
     if (OB_SUCC(ret) && is_valid) {
-      if (NULL != part_expr) {
-        OZ(generate_rt_expr(*part_expr, spec.part_expr_));
+      ObTableScanSpec::PartitionRangePruning *pruning = nullptr;
+      OZ(spec.init_partition_range_pruning(pruning));
+      OZ(generate_rt_exprs(part_dep_cols, pruning->part_dep_cols_));
+      OZ(generate_rt_exprs(subpart_dep_cols, pruning->subpart_dep_cols_));
+      if (part_expr != nullptr) {
+        OZ(generate_rt_expr(*part_expr, pruning->part_expr_));
       }
-      if (NULL != subpart_expr) {
-        OZ(generate_rt_expr(*subpart_expr, spec.subpart_expr_));
+      if (subpart_expr != nullptr) {
+        OZ(generate_rt_expr(*subpart_expr, pruning->subpart_expr_));
       }
-      OZ(spec.part_range_pos_.assign(part_range_pos));
-      OZ(spec.subpart_range_pos_.assign(subpart_range_pos));
-      spec.part_level_ = table_schema->get_part_level();
-      spec.part_type_ = table_schema->get_part_option().get_part_func_type();
-      spec.subpart_type_ = table_schema->get_sub_part_option().get_part_func_type();
+      OZ(pruning->part_range_pos_.assign(part_range_pos));
+      OZ(pruning->subpart_range_pos_.assign(subpart_range_pos));
+      OX(pruning->part_level_ = table_schema->get_part_level());
+      OX(pruning->part_type_ = table_schema->get_part_option().get_part_func_type());
+      OX(pruning->subpart_type_ = table_schema->get_sub_part_option().get_part_func_type());
       LOG_DEBUG("partition range pos", K(table_schema->get_part_level()),
                 K(part_range_pos), K(subpart_range_pos), K(ret));
+    } else if (OB_SUCC(ret)) {
+      // Keep registering the dependent expressions already marked as produced by this scan.
+      ObSEArray<ObExpr *, 4> dep_cols;
+      OZ(generate_rt_exprs(part_dep_cols, dep_cols));
+      OZ(generate_rt_exprs(subpart_dep_cols, dep_cols));
     }
   }
   return ret;
@@ -4647,9 +4654,10 @@ int ObStaticEngineCG::fill_aggr_info(ObAggFunRawExpr &raw_expr,
     aggr_info.group_concat_param_count_ = group_concat_param_count;
 
     if (aggr_info.has_distinct_) {
-      if (OB_FAIL(aggr_info.distinct_collations_.init(group_concat_param_count))) {
-      } else if (OB_FAIL(aggr_info.distinct_cmp_funcs_.init(group_concat_param_count))) {
-      } else if (OB_FAIL(aggr_info.distinct_hash_funcs_.init(group_concat_param_count))) {
+      if (OB_FAIL(aggr_info.init_extra())) {
+      } else if (OB_FAIL(aggr_info.get_extra_for_codegen().distinct_collations_.init(group_concat_param_count))) {
+      } else if (OB_FAIL(aggr_info.get_extra_for_codegen().distinct_cmp_funcs_.init(group_concat_param_count))) {
+      } else if (OB_FAIL(aggr_info.get_extra_for_codegen().distinct_hash_funcs_.init(group_concat_param_count))) {
       }
     }
 
@@ -4658,11 +4666,12 @@ int ObStaticEngineCG::fill_aggr_info(ObAggFunRawExpr &raw_expr,
       if (OB_ISNULL(raw_expr.get_pl_agg_udf_expr()) ||
           OB_UNLIKELY(!raw_expr.get_pl_agg_udf_expr()->is_udf_expr())) {
         ret = OB_ERR_UNEXPECTED;
-      } else if (OB_FAIL(aggr_info.pl_agg_udf_params_type_.init(group_concat_param_count))) {
+      } else if (OB_FAIL(aggr_info.init_extra())) {
+      } else if (OB_FAIL(aggr_info.get_extra_for_codegen().pl_agg_udf_params_type_.init(group_concat_param_count))) {
       } else {
         ObUDFRawExpr *udf_expr = static_cast<ObUDFRawExpr *>(raw_expr.get_pl_agg_udf_expr());
-        aggr_info.pl_agg_udf_type_id_ = udf_expr->get_type_id();
-        aggr_info.pl_result_type_ = raw_expr.get_result_type();
+        aggr_info.get_extra_for_codegen().pl_agg_udf_type_id_ = udf_expr->get_type_id();
+        aggr_info.get_extra_for_codegen().pl_result_type_ = raw_expr.get_result_type();
       }
     }
 
@@ -4684,7 +4693,7 @@ int ObStaticEngineCG::fill_aggr_info(ObAggFunRawExpr &raw_expr,
           ret = OB_ERR_UNEXPECTED;
         } else if (OB_FAIL(all_param_exprs.push_back(expr))) {
         } else if (T_FUN_PL_AGG_UDF == raw_expr.get_expr_type() &&
-                   OB_FAIL(aggr_info.pl_agg_udf_params_type_.push_back(
+                   OB_FAIL(aggr_info.get_extra_for_codegen().pl_agg_udf_params_type_.push_back(
                                   param_raw_expr.get_result_type()))) {
         } else if (aggr_info.has_distinct_) {
           if (ob_is_user_defined_pl_type(expr->datum_meta_.type_)) {
@@ -4706,9 +4715,9 @@ int ObStaticEngineCG::fill_aggr_info(ObAggFunRawExpr &raw_expr,
             if (OB_ISNULL(cmp_func.cmp_func_) || OB_ISNULL(hash_func.hash_func_)
               || OB_ISNULL(hash_func.batch_hash_func_)) {
               ret = OB_ERR_UNEXPECTED;
-            } else if (OB_FAIL(aggr_info.distinct_collations_.push_back(field_collation))) {
-            } else if (OB_FAIL(aggr_info.distinct_cmp_funcs_.push_back(cmp_func))) {
-            } else if (OB_FAIL(aggr_info.distinct_hash_funcs_.push_back(hash_func))) {
+            } else if (OB_FAIL(aggr_info.get_extra_for_codegen().distinct_collations_.push_back(field_collation))) {
+            } else if (OB_FAIL(aggr_info.get_extra_for_codegen().distinct_cmp_funcs_.push_back(cmp_func))) {
+            } else if (OB_FAIL(aggr_info.get_extra_for_codegen().distinct_hash_funcs_.push_back(hash_func))) {
             } else {
             }
           }
@@ -4742,11 +4751,12 @@ int ObStaticEngineCG::fill_aggr_info(ObAggFunRawExpr &raw_expr,
 
       if (OB_SUCC(ret) && !raw_expr.get_order_items().empty()) {
         aggr_info.has_order_by_ = true;
-        if (OB_FAIL(fil_sort_info(raw_expr.get_order_items(),
+        if (OB_FAIL(aggr_info.init_extra())) {
+        } else if (OB_FAIL(fil_sort_info(raw_expr.get_order_items(),
                                   all_param_exprs,
                                   NULL,
-                                  aggr_info.sort_collations_,
-                                  aggr_info.sort_cmp_funcs_))) {
+                                  aggr_info.get_extra_for_codegen().sort_collations_,
+                                  aggr_info.get_extra_for_codegen().sort_cmp_funcs_))) {
         } else {/*do nothing*/}
       }//order item
     }//group concat
@@ -4781,18 +4791,19 @@ int ObStaticEngineCG::fill_aggr_info(ObAggFunRawExpr &raw_expr,
     }
 
     // The arguments of grouping_id are the indexs in rollup exprs.
-    aggr_info.grouping_idxs_.init(expr.arg_cnt_);
     if (OB_SUCC(ret) && OB_NOT_NULL(rollup_exprs) &&
         T_FUN_GROUPING_ID == raw_expr.get_expr_type() && rollup_exprs->count() > 0) {
+      OZ(aggr_info.init_extra());
+      OZ(aggr_info.get_extra_for_codegen().grouping_idxs_.init(expr.arg_cnt_));
       for (int64_t i = 0; OB_SUCC(ret) && i < expr.arg_cnt_; i++) {
         int64_t expr_idx = OB_INVALID_INDEX;
         ObExpr *arg_expr = expr.args_[i];
         if (has_exist_in_array(*group_exprs, arg_expr, &expr_idx)) {
-          if (OB_FAIL(aggr_info.grouping_idxs_.push_back(expr_idx))) {
+          if (OB_FAIL(aggr_info.get_extra_for_codegen().grouping_idxs_.push_back(expr_idx))) {
           }
         }
         if (expr_idx == OB_INVALID_INDEX && has_exist_in_array(*rollup_exprs, arg_expr, &expr_idx)) {
-          if (OB_FAIL(aggr_info.grouping_idxs_.push_back(group_exprs->count() + expr_idx))) {
+          if (OB_FAIL(aggr_info.get_extra_for_codegen().grouping_idxs_.push_back(group_exprs->count() + expr_idx))) {
           }
         }
       }
@@ -4821,9 +4832,12 @@ int ObStaticEngineCG::fill_aggr_info(ObAggFunRawExpr &raw_expr,
           }
         }
       }
-      aggr_info.group_idxs_.init(group_id_array.count());
+      if (OB_SUCC(ret) && !group_id_array.empty()) {
+        OZ(aggr_info.init_extra());
+        OZ(aggr_info.get_extra_for_codegen().group_idxs_.init(group_id_array.count()));
+      }
       for (int64_t i = 0; OB_SUCC(ret) && i < group_id_array.count(); i++) {
-        if (OB_FAIL(aggr_info.group_idxs_.push_back(group_id_array.at(i)))) {
+        if (OB_FAIL(aggr_info.get_extra_for_codegen().group_idxs_.push_back(group_id_array.at(i)))) {
         }
       }
     }

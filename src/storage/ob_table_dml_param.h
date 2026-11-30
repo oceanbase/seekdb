@@ -176,27 +176,27 @@ public:
   typedef common::ObFixedArray<ObTableSchemaParam *, common::ObIAllocator> TableSchemas;
   typedef common::ObFixedArray<ObColDesc, common::ObIAllocator> ObColDescArray;
 
-  explicit ObTableDMLParam(common::ObIAllocator &allocator);
+  explicit ObTableDMLParam(common::ObIAllocator &allocator,
+                           const bool needs_update_col_map = false);
   virtual ~ObTableDMLParam();
   void reset();
   int convert(const ObTableSchema *table_schema,
               const int64_t runtime_schema_version,
               const common::ObIArray<uint64_t> &column_ids);
-  // storage param is generated from other param, they won't be serialized.
-  // it is called in convert or after deserialization
-  int prepare_storage_param(const common::ObIArray<uint64_t> &column_ids);
   int set_data_table_rowkey_tags(share::schema::ObSchemaGetterGuard *guard,
                                  const ObTableSchema *index_schema);
   OB_INLINE bool is_valid() const { return data_table_.is_valid(); }
   OB_INLINE const ObTableSchemaParam & get_data_table() const { return data_table_; }
   OB_INLINE ObTableSchemaParam& get_data_table_ref() { return data_table_; }
   OB_INLINE const ObColDescArray & get_col_descs() const { return col_descs_; }
-  OB_INLINE const ColumnMap &get_col_map() const { return col_map_; }
+  OB_INLINE const ColumnMap *get_update_col_map() const { return update_col_map_; }
   DECLARE_TO_STRING;
 
 private:
   ObTableDMLParam();
   DISALLOW_COPY_AND_ASSIGN(ObTableDMLParam);
+  int prepare_storage_param(const common::ObIArray<uint64_t> &column_ids);
+  int prepare_update_col_map();
 
 private:
   common::ObIAllocator &allocator_;
@@ -205,7 +205,8 @@ private:
 
   //generated storage param from columns_ids_ in ObTableModify, for performance improvement
   ObColDescArray col_descs_;
-  ColumnMap col_map_;
+  ColumnMap *update_col_map_;
+  const bool needs_update_col_map_;
 };
 }//namespace oceanbase
 }//namespace share

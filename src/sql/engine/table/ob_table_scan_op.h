@@ -280,6 +280,27 @@ class ObTableScanSpec : public ObOpSpec
   OB_UNIS_VERSION_V(1);
 public:
   ObTableScanSpec(common::ObIAllocator &alloc, const ObPhyOperatorType type);
+  ~ObTableScanSpec() override;
+
+  struct PartitionRangePruning
+  {
+    OB_UNIS_VERSION(1);
+  public:
+    explicit PartitionRangePruning(common::ObIAllocator &alloc);
+    share::schema::ObPartitionLevel part_level_;
+    share::schema::ObPartitionFuncType part_type_;
+    share::schema::ObPartitionFuncType subpart_type_;
+    ObExpr *part_expr_;
+    ObExpr *subpart_expr_;
+    // Map the columns in the partition expressions to values in a scan range.
+    common::ObFixedArray<int64_t, common::ObIAllocator> part_range_pos_;
+    common::ObFixedArray<int64_t, common::ObIAllocator> subpart_range_pos_;
+    ExprFixedArray part_dep_cols_;
+    ExprFixedArray subpart_dep_cols_;
+  };
+
+  int init_partition_range_pruning(PartitionRangePruning *&pruning);
+  const PartitionRangePruning *get_partition_range_pruning() const { return partition_range_pruning_; }
 
   uint64_t get_scan_source_table_id() const { return tsc_ctdef_.scan_ctdef_.ref_table_id_; }
   common::ObTableID get_ref_table_id() const { return ref_table_id_; }
@@ -345,21 +366,6 @@ public:
   int64_t frozen_version_; // from hint
 
   //
-  // for dynamic query range prune
-  // part_expr_ and subpart_expr_ are partition expressions,
-  // part_dep_cols_ and subpart_dep_cols_ are the cols dependent on the partition expression,
-  // Before calculating the partition expression, these cols corresponding datum will be set, data source from
-  // The value of this col corresponds to the value in the primary key query range; the specific mapping relationship is recorded by part_range_pos_
-  share::schema::ObPartitionLevel part_level_;
-  share::schema::ObPartitionFuncType part_type_;
-  share::schema::ObPartitionFuncType subpart_type_;
-  ObExpr *part_expr_;
-  ObExpr *subpart_expr_;
-  common::ObFixedArray<int64_t, common::ObIAllocator> part_range_pos_;
-  common::ObFixedArray<int64_t, common::ObIAllocator> subpart_range_pos_;
-  ExprFixedArray part_dep_cols_;
-  ExprFixedArray subpart_dep_cols_;
-  //
   // for plan explain
   //
   int64_t table_row_count_;
@@ -423,6 +429,9 @@ public:
   common::ObString parser_properties_;
   ObCostTableScanSimpleInfo est_cost_simple_info_;
   int64_t lob_inrow_threshold_;
+private:
+  void release_partition_range_pruning();
+  PartitionRangePruning *partition_range_pruning_;
 };
 
 // for random batch_size & skip
@@ -529,7 +538,8 @@ protected:
   int set_stmt_allocator(ObDASBaseRtDef *rtdef, ObIAllocator *alloc);
 
   int cherry_pick_range_by_tablet_id(ObDASScanOp *scan_op);
-  int can_prune_by_tablet_id(const common::ObTabletID &tablet_id,
+  int can_prune_by_tablet_id(const ObTableScanSpec::PartitionRangePruning &pruning,
+                             const common::ObTabletID &tablet_id,
                                 const common::ObNewRange &scan_range,
                                 bool &can_prune);
   int construct_partition_range(ObArenaAllocator &allocator,

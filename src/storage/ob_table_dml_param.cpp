@@ -650,12 +650,13 @@ int ObTableSchemaParam::has_udf_column(bool &has_udf) const
 }
 
 // ------ ObTableDMLParam ------ //
-ObTableDMLParam::ObTableDMLParam(common::ObIAllocator &allocator)
+ObTableDMLParam::ObTableDMLParam(common::ObIAllocator &allocator, const bool needs_update_col_map)
   : allocator_(allocator),
     runtime_schema_version_(OB_INVALID_VERSION),
     data_table_(allocator),
     col_descs_(allocator),
-    col_map_(allocator)
+    update_col_map_(nullptr),
+    needs_update_col_map_(needs_update_col_map)
 {
 }
 
@@ -668,6 +669,11 @@ void ObTableDMLParam::reset()
 {
   runtime_schema_version_ = OB_INVALID_VERSION;
   data_table_.reset();
+  col_descs_.reset();
+  if (nullptr != update_col_map_) {
+    update_col_map_->clear();
+    OB_DELETEx(ColumnMap, &allocator_, update_col_map_);
+  }
 }
 
 int ObTableDMLParam::convert(const ObTableSchema *table_schema,
@@ -675,11 +681,11 @@ int ObTableDMLParam::convert(const ObTableSchema *table_schema,
                              const common::ObIArray<uint64_t> &column_ids)
 {
   int ret = OB_SUCCESS;
-  const ObTableSchema *schema = NULL;
   if (OB_ISNULL(table_schema) || OB_INVALID_VERSION == runtime_schema_version) {
     ret = OB_INVALID_ARGUMENT;
   } else if (OB_FAIL(data_table_.convert(table_schema))) {
   } else if (OB_FAIL(prepare_storage_param(column_ids))) {
+  } else if (OB_FAIL(prepare_update_col_map())) {
   } else {
     runtime_schema_version_ = runtime_schema_version;
   }
@@ -693,7 +699,7 @@ int64_t ObTableDMLParam::to_string(char *buf, const int64_t buf_len) const
   J_KV(K_(runtime_schema_version),
        K_(data_table),
        K_(col_descs),
-       K_(col_map)
+       KPC_(update_col_map)
        );
   J_OBJ_END();
 
@@ -731,9 +737,8 @@ OB_DEF_DESERIALIZE(ObTableDMLParam)
     }
   }
   OB_UNIS_DECODE(col_descs_);
-  if (OB_SUCC(ret) && !col_descs_.empty()) {
-    if (OB_FAIL(col_map_.init(col_descs_))) {
-    }
+  if (OB_SUCC(ret)) {
+    ret = prepare_update_col_map();
   }
   return ret;
 }
@@ -772,11 +777,24 @@ int ObTableDMLParam::prepare_storage_param(const ObIArray<uint64_t> &column_ids)
         }
       }
     }
+  }
+  return ret;
+}
 
-    // assign
-    if (OB_SUCC(ret)) {
-      if (OB_FAIL(col_map_.init(col_descs_))) {
-      }
+int ObTableDMLParam::prepare_update_col_map()
+{
+  int ret = OB_SUCCESS;
+  if (needs_update_col_map_ && !col_descs_.empty()) {
+    ColumnMap *map = nullptr;
+    if (nullptr != update_col_map_) {
+      ret = OB_INIT_TWICE;
+    } else if (OB_ISNULL(map = OB_NEWx(ColumnMap, &allocator_, allocator_))) {
+      ret = OB_ALLOCATE_MEMORY_FAILED;
+    } else if (OB_FAIL(map->init(col_descs_))) {
+      map->clear();
+      OB_DELETEx(ColumnMap, &allocator_, map);
+    } else {
+      update_col_map_ = map;
     }
   }
   return ret;
@@ -828,8 +846,8 @@ namespace data_plane
 class ObStorageDmlTablePlanState final : public ObIDmlTablePlanState
 {
 public:
-  explicit ObStorageDmlTablePlanState(common::ObIAllocator &allocator)
-    : allocator_(allocator), legacy_(allocator)
+  ObStorageDmlTablePlanState(common::ObIAllocator &allocator, const bool needs_update_col_map)
+    : allocator_(allocator), legacy_(allocator, needs_update_col_map)
   {}
   virtual ~ObStorageDmlTablePlanState() {}
 
@@ -953,12 +971,12 @@ const ObIDmlTablePlanState *table_view(const ObIDmlTablePlanState *state)
 }
 }
 
-ObDmlTablePlan::ObDmlTablePlan(common::ObIAllocator &allocator)
+ObDmlTablePlan::ObDmlTablePlan(common::ObIAllocator &allocator, const bool needs_update_col_map)
   : allocator_(allocator), state_(nullptr)
 {
   void *buf = allocator_.alloc(sizeof(ObStorageDmlTablePlanState));
   if (nullptr != buf) {
-    state_ = new (buf) ObStorageDmlTablePlanState(allocator_);
+    state_ = new (buf) ObStorageDmlTablePlanState(allocator_, needs_update_col_map);
   }
 }
 

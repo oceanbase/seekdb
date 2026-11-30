@@ -17,6 +17,7 @@
 #define USING_LOG_PREFIX SQL_ENG
 #include "rust/config.h"
 #include "sql/engine/dml/ob_dml_service.h"
+#include "sql/engine/expr/ob_expr_column_conv.h"
 #include "sql/engine/expr/ob_datum_cast.h"
 #include "share/rc/ob_server_runtime.h"
 #include "sql/das/ob_das_insert_op.h"
@@ -185,8 +186,8 @@ int ObDMLService::check_column_type(const ExprFixedArray &dml_row,
     ObDatum *datum = nullptr;
     ObExpr *value_expr = nullptr;
     bool value_evaluated_before = false;
-    if (T_FUN_COLUMN_CONV == expr->type_ && expr->arg_cnt_ > 4) {
-      value_expr = expr->args_[4];
+    if (T_FUN_COLUMN_CONV == expr->type_ && expr->arg_cnt_ > 0) {
+      value_expr = &ObExprColumnConv::get_rt_value_expr(*expr);
       value_evaluated_before = !value_expr->is_batch_result()
           && value_expr->get_eval_info(dml_op.get_eval_ctx()).evaluated_;
     }

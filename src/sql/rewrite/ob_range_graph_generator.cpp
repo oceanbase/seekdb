@@ -654,7 +654,7 @@ int ObRangeGraphGenerator::formalize_final_range_node(ObRangeNode *&range_node)
       pre_range_graph_->set_range_size(1);
     }
     if (OB_SUCC(ret)) {
-      pre_range_graph_->set_total_range_sizes(total_range_sizes, pre_range_graph_->get_column_count());
+      OZ(pre_range_graph_->set_total_range_sizes(total_range_sizes, pre_range_graph_->get_column_count()));
     }
   }
   if (OB_SUCC(ret)) {
