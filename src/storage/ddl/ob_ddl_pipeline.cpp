@@ -1269,7 +1269,7 @@ int ObIVFCenterIndexBuildOperator::execute(
     if (OB_FAIL(get_spec_ivf_helper(helper_, helper))) {
     } else if (OB_ISNULL(executor = helper->get_kmeans_ctx())) {
       ret = OB_ERR_UNEXPECTED;
-    } else if (OB_FAIL(executor->build())) {
+    } else if (!executor->is_empty() && OB_FAIL(executor->build())) {
     } else {
       output_chunk = input_chunk;
     }
@@ -1438,7 +1438,7 @@ int ObIVFPqIndexBuildOperator::execute(
     if (OB_FAIL(get_spec_ivf_helper<ObIvfPqBuildHelper>(helper_, helper))) {
     } else if (OB_ISNULL(executor = helper->get_kmeans_ctx())) {
       ret = OB_ERR_UNEXPECTED;
-    } else if (OB_FAIL(executor->build(nullptr/*insert_monitor*/))) {
+    } else if (!executor->is_empty() && OB_FAIL(executor->build(nullptr/*insert_monitor*/))) {
     } else {
       output_chunk = input_chunk;
     }
