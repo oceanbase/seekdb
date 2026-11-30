@@ -1,0 +1,84 @@
+--disable_query_log
+--disable_result_log
+connect (sys,$OBMYSQL_MS0,root@sys,,oceanbase,$OBMYSQL_PORT);
+connect (pin,$OBMYSQL_MS0,root@sys,,oceanbase,$OBMYSQL_PORT);
+connection sys;
+ALTER SYSTEM SET debug_sync_timeout = '90s';
+ALTER SYSTEM SET ob_compaction_schedule_interval = '3s';
+ALTER SYSTEM SET minor_compact_trigger = 16;
+CREATE TABLE test.fork_src(id INT PRIMARY KEY, a INT, b INT, pad VARCHAR(4096));
+INSERT INTO test.fork_src VALUES (1,10,20,'base'),(2,10,20,'base'),(3,10,20,'base'),(4,10,20,'base'),(5,10,20,'base');
+let $src= `SELECT tablet_id FROM oceanbase.__all_table WHERE table_name='fork_src'`;
+ALTER SYSTEM MINOR FREEZE;
+--eval ALTER SYSTEM MINOR FREEZE TABLET_ID = $src
+let $wait_condition= SELECT COUNT(*) > 0 FROM oceanbase.__all_virtual_tablet_compaction_history WHERE tablet_id=$src AND type='MINI_MERGE';
+--source include/wait_condition.inc
+
+connection pin;
+SET ob_trx_timeout=120000000;
+SET TRANSACTION ISOLATION LEVEL REPEATABLE READ;
+START TRANSACTION WITH CONSISTENT SNAPSHOT;
+SELECT a,b,pad FROM test.fork_src WHERE id=1;
+connection sys;
+# Keep old versions visible to the pinned transaction while building the version chain.
+let $version=1;
+while ($version < 97)
+{
+  --eval UPDATE test.fork_src SET a=IF(MOD($version,2),$version,a), b=IF(MOD($version,2),b,$version),pad=REPEAT(SHA2($version,256),32) WHERE id=1
+  inc $version;
+}
+UPDATE test.fork_src SET a=22 WHERE id=2;
+DELETE FROM test.fork_src WHERE id=3;
+UPDATE test.fork_src SET b=NULL WHERE id=4;
+SET ob_global_debug_sync = 'FORK_TABLE_BUILD_DATA SIGNAL fork_paused WAIT_FOR resume_fork EXECUTE 100';
+FORK TABLE test.fork_src TO test.fork_dst;
+SET ob_global_debug_sync = 'now WAIT_FOR fork_paused TIMEOUT 40000000';
+# Flush a source SSTable that crosses the fork snapshot before resuming the task.
+let $pre_fork_mini= `SELECT IFNULL(MAX(compaction_scn),0) FROM oceanbase.__all_virtual_tablet_compaction_history WHERE tablet_id=$src AND type='MINI_MERGE'`;
+UPDATE test.fork_src SET a=555 WHERE id=5;
+--eval ALTER SYSTEM MINOR FREEZE TABLET_ID = $src
+let $wait_condition= SELECT COUNT(*) > 0 FROM oceanbase.__all_virtual_tablet_compaction_history WHERE tablet_id=$src AND type='MINI_MERGE' AND compaction_scn > $pre_fork_mini;
+--source include/wait_condition.inc
+let $dst= `SELECT tablet_id FROM oceanbase.__all_table WHERE table_name='fork_dst'`;
+SET ob_global_debug_sync = 'FORK_TABLE_BUILD_DATA CLEAR';
+SET ob_global_debug_sync = 'now SIGNAL resume_fork';
+let $wait_condition= SELECT COUNT(*) = 0 FROM oceanbase.__all_ddl_task_status WHERE ddl_type=10009 AND target_object_id=(SELECT table_id FROM oceanbase.__all_table WHERE table_name='fork_dst');
+--source include/wait_condition.inc
+# Compare row counts and checksums because inline macro blocks can share an index.
+let $wait_condition= SELECT EXISTS(SELECT 1 FROM oceanbase.__all_virtual_tablet_sstable_macro_info AS dst WHERE dst.tablet_id=$dst AND dst.row_count >= 2 AND NOT EXISTS(SELECT 1 FROM oceanbase.__all_virtual_tablet_sstable_macro_info AS src WHERE src.tablet_id=$src AND src.data_checksum=dst.data_checksum AND src.row_count=dst.row_count));
+--source include/wait_condition.inc
+--echo Target has rewritten rows
+connection pin;
+let $old= `SELECT a=10 AND b=20 AND pad='base' FROM test.fork_src WHERE id=1`;
+if (!$old)
+{
+  die source snapshot changed;
+}
+ROLLBACK;
+connection sys;
+let $snapshot= `SELECT GROUP_CONCAT(CONCAT_WS(':',id,a,IFNULL(b,'NULL')) ORDER BY id)='1:95:96,2:22:20,4:10:NULL,5:10:20' FROM test.fork_dst`;
+if (!$snapshot)
+{
+  die incorrect fork snapshot;
+}
+let $previous_mini= `SELECT IFNULL(MAX(compaction_scn),0) FROM oceanbase.__all_virtual_tablet_compaction_history WHERE tablet_id=$dst AND type='MINI_MERGE'`;
+let $previous_minor= `SELECT IFNULL(MAX(compaction_scn),0) FROM oceanbase.__all_virtual_tablet_compaction_history WHERE tablet_id=$dst AND type='MINOR_MERGE'`;
+INSERT INTO test.fork_dst VALUES(6,60,60,'child');
+--eval ALTER SYSTEM MINOR FREEZE TABLET_ID = $dst
+let $wait_condition= SELECT COUNT(*) > 0 FROM oceanbase.__all_virtual_tablet_compaction_history WHERE tablet_id=$dst AND type='MINI_MERGE' AND compaction_scn > $previous_mini;
+--source include/wait_condition.inc
+ALTER SYSTEM SET minor_compact_trigger = 1;
+let $wait_timeout=25;
+let $wait_condition= SELECT COUNT(*) > 0 FROM oceanbase.__all_virtual_tablet_compaction_history WHERE tablet_id=$dst AND type='MINOR_MERGE' AND compaction_scn > $previous_minor;
+--source include/wait_condition.inc
+let $combined= `SELECT GROUP_CONCAT(CONCAT_WS(':',id,a,IFNULL(b,'NULL')) ORDER BY id)='1:95:96,2:22:20,4:10:NULL,5:10:20,6:60:60' FROM test.fork_dst`;
+if (!$combined)
+{
+  die incorrect fork data after minor merge;
+}
+--echo Target minor merge completed with correct rows
+DROP TABLE test.fork_dst;
+DROP TABLE test.fork_src;
+disconnect pin;
+disconnect sys;
+connection default;
