@@ -2041,6 +2041,29 @@ ObPrintTableStore::ObPrintTableStore(const ObTabletTableStore &table_store)
 {
 }
 
+template <typename Array>
+void ObPrintTableStore::print_arr(
+    const Array &tables,
+    const char* table_arr,
+    char *buf,
+    const int64_t buf_len,
+    int64_t &pos,
+    bool &is_print) const
+{
+  for (int64_t i = 0; i < tables.count(); ++i) {
+    if (is_print && 0 == i) {
+      J_NEWLINE();
+    }
+    table_to_string(tables[i], i == 0 ? table_arr : " ", buf, buf_len, pos);
+    if (i < tables.count() - 1) {
+      J_NEWLINE();
+    }
+  }
+  if (tables.count() > 0) {
+    is_print = true;
+  }
+}
+
 int64_t ObPrintTableStore::to_string(char *buf, const int64_t buf_len) const
 {
   int64_t pos = 0;
@@ -2070,8 +2093,8 @@ int64_t ObPrintTableStore::to_string(char *buf, const int64_t buf_len) const
       bool is_print = false;
       print_arr(major_tables_, "MAJOR", buf, buf_len, pos, is_print);
       print_arr(minor_tables_, "MINOR", buf, buf_len, pos, is_print);
-      print_ddl_mem(ddl_mem_sstables_, "DDL_MEM", buf, buf_len, pos, is_print);
-      print_mem(memtables_, "MEM", buf, buf_len, pos, is_print);
+      print_arr(ddl_mem_sstables_, "DDL_MEM", buf, buf_len, pos, is_print);
+      print_arr(memtables_, "MEM", buf, buf_len, pos, is_print);
       print_arr(ddl_sstables_, "DDL_SSTABLES", buf, buf_len, pos, is_print);
       print_arr(meta_major_tables_, "META_MAJOR", buf, buf_len, pos, is_print);
       print_arr(mds_sstables_, "MDS", buf, buf_len, pos, is_print);
@@ -2082,71 +2105,6 @@ int64_t ObPrintTableStore::to_string(char *buf, const int64_t buf_len) const
     J_OBJ_END();
   }
   return pos;
-}
-
-void ObPrintTableStore::print_mem(
-    const ObMemtableArray &tables,
-    const char* table_arr,
-    char *buf,
-    const int64_t buf_len,
-    int64_t &pos,
-    bool &is_print) const
-{
-  for (int64_t i = 0; i < tables.count(); ++i) {
-    if (is_print && 0 == i) {
-      J_NEWLINE();
-    }
-    table_to_string(tables[i], i == 0 ? table_arr : " ", buf, buf_len, pos);
-    if (i < tables.count() - 1) {
-      J_NEWLINE();
-    }
-  }
-  if (tables.count() > 0) {
-    is_print = true;
-  }
-}
-void ObPrintTableStore::print_ddl_mem(
-    const ObDDLKVArray &tables,
-    const char* table_arr,
-    char *buf,
-    const int64_t buf_len,
-    int64_t &pos,
-    bool &is_print) const
-{
-  for (int64_t i = 0; i < tables.count(); ++i) {
-    if (is_print && 0 == i) {
-      J_NEWLINE();
-    }
-    ddl_kv_to_string(tables[i], i == 0 ? table_arr : " ", buf, buf_len, pos);
-    if (i < tables.count() - 1) {
-      J_NEWLINE();
-    }
-  }
-  if (tables.count() > 0) {
-    is_print = true;
-  }
-}
-
-void ObPrintTableStore::print_arr(
-    const ObSSTableArray &tables,
-    const char* table_arr,
-    char *buf,
-    const int64_t buf_len,
-    int64_t &pos,
-    bool &is_print) const
-{
-  for (int64_t i = 0; i < tables.count(); ++i) {
-    if (is_print && 0 == i) {
-      J_NEWLINE();
-    }
-    table_to_string(tables[i], i == 0 ? table_arr : " ", buf, buf_len, pos);
-    if (i < tables.count() - 1) {
-      J_NEWLINE();
-    }
-  }
-  if (tables.count() > 0) {
-    is_print = true;
-  }
 }
 
 void ObPrintTableStore::table_to_string(
@@ -2182,7 +2140,7 @@ void ObPrintTableStore::table_to_string(
   }
 }
 
-void ObPrintTableStore::ddl_kv_to_string(
+void ObPrintTableStore::table_to_string(
      ObDDLKV *table,
      const char* table_arr,
      char *buf,

@@ -130,7 +130,7 @@ static const char *legacy_cast_error_type_name(const ObObjType type)
   return type_name;
 }
 
-static ObDateSqlMode get_date_sql_mode(const ObCastMode cast_mode) {
+ObDateSqlMode get_date_sql_mode(const ObCastMode cast_mode) {
   ObDateSqlMode date_sql_mode;
   date_sql_mode.allow_invalid_dates_ =
         CM_IS_EXPLICIT_CAST(cast_mode) ? false : CM_IS_ALLOW_INVALID_DATES(cast_mode);
@@ -393,23 +393,6 @@ static int convert_string_collation(const ObString &in,
 }
 
 ////////////////////////////////////////////////////////////////
-
-OB_INLINE int get_cast_ret(const ObCastMode cast_mode,
-                           int ret,
-                           int &warning)
-{
-  //compatibility for old ob
-  if (OB_UNLIKELY(OB_ERR_UNEXPECTED_TZ_TRANSITION == ret)
-      || OB_UNLIKELY(OB_ERR_UNKNOWN_TIME_ZONE == ret)) {
-    ret = OB_INVALID_DATE_VALUE;
-  } else if (OB_SUCCESS != ret &&
-  //OB_ERR_UNEXPECTED != ret &&
-      CM_IS_WARN_ON_FAIL(cast_mode)) {
-    warning = ret;
-    ret = OB_SUCCESS;
-  }
-  return ret;
-}
 
 #define CAST_FAIL(stmt) \
   (OB_UNLIKELY((OB_SUCCESS != (ret = get_cast_ret(cast_mode, (stmt), params.warning_)))))

@@ -143,46 +143,7 @@ int ObVecIVFIndexBuildTask::init(
 
 int ObVecIVFIndexBuildTask::init(const ObDDLTaskRecord &task_record)
 {
-  int ret = OB_SUCCESS;
-  const uint64_t data_table_id = task_record.object_id_;
-  const uint64_t index_table_id = task_record.target_object_id_;
-  const int64_t schema_version = task_record.schema_version_;
-  int64_t pos = 0;
-  const char *ddl_type_str = nullptr;
-  const char *target_name = nullptr;
-  if (OB_UNLIKELY(is_inited_)) {
-    ret = OB_INIT_TWICE;
-  } else if (OB_ISNULL(local_management_service_ = ::oceanbase::share::server_service<::oceanbase::rootserver::ObLocalManagementService>())) {
-    ret = OB_ERR_SYS;
-  } else if (!ObDDLServiceLauncher::is_ddl_service_started()) {
-    ret = OB_STATE_NOT_MATCH;
-  } else if (!task_record.is_valid()) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(deserialize_params_from_message(task_record.message_.ptr(),
-                                                     task_record.message_.length(),
-                                                     pos))) {
-  } else {
-  
-    task_id_ = task_record.task_id_;
-    schema_version_ = schema_version;
-    parent_task_id_ = task_record.parent_task_id_;
-    task_status_ = static_cast<ObDDLTaskStatus>(task_record.task_status_);
-    snapshot_version_ = task_record.snapshot_version_;
-    object_id_ = data_table_id;
-    target_object_id_ = index_table_id;
-    index_table_id_ = index_table_id;
-    execution_id_ = task_record.execution_id_;
-    ret_code_ = task_record.ret_code_;
-    start_time_ = ObTimeUtility::current_time();
-    
-    dst_schema_version_ = schema_version_;
-    if (OB_FAIL(ret)) {
-    } else if (OB_FAIL(init_ddl_task_monitor_info(index_table_id))) {
-    } else {
-      is_inited_ = true;
-    }
-  }
-  return ret;
+  return init_vec_index_from_record(task_record, local_management_service_, index_table_id_);
 }
 
 /*
@@ -538,29 +499,8 @@ int ObVecIVFIndexBuildTask::get_next_status(share::ObDDLTaskStatus &next_status)
 
 int ObVecIVFIndexBuildTask::prepare()
 {
-  int ret = OB_SUCCESS;
-  bool state_finished = false;
-  if (OB_UNLIKELY(!is_inited_)) {
-    ret = OB_NOT_INIT;
-  } else if (ObDDLTaskStatus::PREPARE != task_status_) {
-    ret = OB_STATE_NOT_MATCH;
-  } else {
-    state_finished = true;
-  }
-  DEBUG_SYNC(BUILD_VECTOR_INDEX_PREPARE_STATUS);
-  if (state_finished && OB_SUCC(ret)) {
-    ObDDLTaskStatus next_status;
-    if (OB_FAIL(get_next_status(next_status))) {
-    } else {
-      (void)switch_status(next_status, true, ret);
-      LOG_INFO("prepare finished", K(ret), K(parent_task_id_), K(task_id_), K(*this));
-    }
-  } else if (OB_FAIL(ret) && !ObIDDLTask::in_ddl_retry_white_list(ret)) {
-    (void)switch_status(ObDDLTaskStatus::FAIL, false, ret);  // allow clean up
-    LOG_INFO("prepare failed", K(ret), K(parent_task_id_), K(task_id_), K(*this));
-    ret = OB_SUCCESS;
-  }
-  return ret;
+  return advance_vec_index_build_stage(ObDDLTaskStatus::PREPARE,
+      [this](ObDDLTaskStatus &next_status) { return get_next_status(next_status); });
 }
 
 int ObVecIVFIndexBuildTask::prepare_aux_table(
@@ -1529,32 +1469,9 @@ int ObVecIVFIndexBuildTask::succ()
 
 int ObVecIVFIndexBuildTask::validate_checksum()
 {
-  int ret = OB_SUCCESS;
-  bool state_finished = false;
-  if (OB_UNLIKELY(!is_inited_)) {
-    ret = OB_NOT_INIT;
-  } else if (ObDDLTaskStatus::VALIDATE_CHECKSUM != task_status_) {
-    ret = OB_STATE_NOT_MATCH;
-  } else {
-    // TODO @wuxingying: validate checksum, set next status to FAIL if validation failed
-    if (OB_SUCC(ret)) {
-      state_finished = true;
-    }
-  }
-  if (state_finished && OB_SUCC(ret)) {
-    ObDDLTaskStatus next_status;
-    if (OB_FAIL(get_next_status(next_status))) {
-    } else {
-      (void)switch_status(next_status, true, ret);
-      LOG_INFO("validate checksum finished", K(ret), K(parent_task_id_),
-          K(task_id_), K(*this));
-    }
-  } else if (OB_FAIL(ret) && !ObIDDLTask::in_ddl_retry_white_list(ret)) {
-    (void)switch_status(ObDDLTaskStatus::FAIL, false, ret);  // allow clean up
-    LOG_INFO("prepare failed", K(ret), K(parent_task_id_), K(task_id_), K(*this));
-    ret = OB_SUCCESS;
-  }
-  return ret;
+  // TODO @wuxingying: validate checksum, set next status to FAIL if validation failed
+  return advance_vec_index_build_stage(ObDDLTaskStatus::VALIDATE_CHECKSUM,
+      [this](ObDDLTaskStatus &next_status) { return get_next_status(next_status); });
 }
 
 int ObVecIVFIndexBuildTask::cleanup_impl()

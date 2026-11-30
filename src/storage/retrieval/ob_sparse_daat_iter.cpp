@@ -198,21 +198,6 @@ void ObSRDaaTIterImpl::reuse(const bool switch_tablet)
     return ret;
   }
 
-int ObSRDaaTIterImpl::get_next_row()
-{
-  int ret = OB_SUCCESS;
-  int64_t count = 0;
-  if (OB_FAIL(get_next_rows(1, count))) {
-    if (OB_UNLIKELY(OB_ITER_END != ret)) {
-    } else if (OB_UNLIKELY(count != 0)) {
-      ret = OB_ERR_UNEXPECTED;
-    }
-  } else if (OB_UNLIKELY(count != 1)) {
-    ret = OB_ERR_UNEXPECTED;
-  }
-  return ret;
-}
-
 int ObSRDaaTIterImpl::get_next_rows(const int64_t capacity, int64_t &count)
 {
   int ret = OB_SUCCESS;

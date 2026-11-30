@@ -493,6 +493,12 @@ public:
   int do_diagnosis(ObExecContext &exec_ctx, ObBitVector &skip) override;
 
 protected:
+  int open_block_sample_scan(const common::SampleInfo &sample_info);
+  void set_block_sample_info(const common::SampleInfo &sample_info, bool enabled)
+  {
+    tsc_rtdef_.scan_rtdef_.sample_info_ = enabled ? &sample_info : nullptr;
+  }
+
   // Get GI task then update tablet_access_idx and $cur_access_tablet_
   // NOTE: set $iter_end_ if no task found.
   int get_access_tablet_access(ObGranuleTaskInfo &info);

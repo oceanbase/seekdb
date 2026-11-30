@@ -43,19 +43,7 @@ ObMergeIntersectOp::ObMergeIntersectOp(
 
 int ObMergeIntersectOp::inner_open()
 {
-  int ret = OB_SUCCESS;
-  if (OB_UNLIKELY(nullptr == left_ || nullptr == right_)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(ObMergeSetOp::inner_open())) {
-  } else {
-    need_skip_init_row_ = true;
-  }
-  return ret;
-}
-
-int ObMergeIntersectOp::inner_close()
-{
-  return ObMergeSetOp::inner_close();
+  return open_merge_set_with_skip();
 }
 
 int ObMergeIntersectOp::inner_rescan()
@@ -71,11 +59,6 @@ int ObMergeIntersectOp::inner_rescan()
     right_idx_ = 0;
   }
   return ret;
-}
-
-void ObMergeIntersectOp::destroy()
-{
-  ObMergeSetOp::destroy();
 }
 
 int ObMergeIntersectOp::inner_get_next_row()

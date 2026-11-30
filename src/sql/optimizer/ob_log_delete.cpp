@@ -145,17 +145,5 @@ int ObLogDelete::get_plan_item_info(PlanText &plan_text,
 
 int ObLogDelete::op_is_update_pk_with_dop(bool &is_update)
 {
-  int ret = OB_SUCCESS;
-  is_update = false;
-  if (!index_dml_infos_.empty()) {
-    IndexDMLInfo *index_dml_info = index_dml_infos_.at(0);
-    if (OB_ISNULL(index_dml_info)) {
-      ret = OB_ERR_UNEXPECTED;
-    } else if (!is_pdml_update_split_) {
-      // is_update = false;
-    } else if (index_dml_info->is_update_primary_key_ && (is_pdml() || get_das_dop() > 1)) {
-      is_update = true;
-    }
-  }
-  return ret;
+  return is_split_update_pk_with_dop(is_update);
 }

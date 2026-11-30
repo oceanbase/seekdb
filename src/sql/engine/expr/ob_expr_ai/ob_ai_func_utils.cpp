@@ -1101,19 +1101,6 @@ int ObAIFuncUtils::check_info_type_rerank(const ObAIFuncExprInfo *info)
   return ret;
 }
 
-int ObAIFuncUtils::set_string_result(const ObExpr &expr, ObEvalCtx &ctx, ObDatum &res, ObString &res_str)
-{
-  int ret = OB_SUCCESS;
-  ObTextStringDatumResult text_result(expr.datum_meta_.type_, &expr, &ctx, &res);
-  int64_t res_len = res_str.length();
-  if (OB_FAIL(text_result.init(res_len))) {
-  } else if (OB_FAIL(text_result.append(res_str))) {
-  } else {
-    text_result.set_result();
-  }
-  return ret;
-}
-
 int ObAIFuncUtils::get_ai_func_info(ObIAllocator &allocator, const ObString &model_id,
                                     share::schema::ObSchemaGetterGuard &guard,
                                     ObAIFuncExprInfo *&info)

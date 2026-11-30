@@ -159,30 +159,7 @@ int ObSqlStatInfo::assign(const ObSqlStatInfo& other)
 
 ObExecutingSqlStatRecord::ObExecutingSqlStatRecord()
 {
-  is_in_retry_ = false;
-  is_plan_cache_hit_ = false;
-#define DEF_SQL_STAT_ITEM_INIT(def_name)           \
-  def_name##_start_ = 0;                           \
-  def_name##_end_ = 0;
-  DEF_SQL_STAT_ITEM_INIT(disk_reads);
-  DEF_SQL_STAT_ITEM_INIT(buffer_gets);
-  DEF_SQL_STAT_ITEM_INIT(elapsed_time);
-  DEF_SQL_STAT_ITEM_INIT(cpu_time);
-  DEF_SQL_STAT_ITEM_INIT(ccwait);
-  DEF_SQL_STAT_ITEM_INIT(userio_wait);
-  DEF_SQL_STAT_ITEM_INIT(apwait);
-  DEF_SQL_STAT_ITEM_INIT(physical_read_requests);
-  DEF_SQL_STAT_ITEM_INIT(physical_read_bytes);
-  DEF_SQL_STAT_ITEM_INIT(write_throttle);
-  DEF_SQL_STAT_ITEM_INIT(rows_processed);
-  DEF_SQL_STAT_ITEM_INIT(memstore_read_rows);
-  DEF_SQL_STAT_ITEM_INIT(minor_ssstore_read_rows);
-  DEF_SQL_STAT_ITEM_INIT(major_ssstore_read_rows);
-  DEF_SQL_STAT_ITEM_INIT(rpc);
-  DEF_SQL_STAT_ITEM_INIT(fetches);
-  DEF_SQL_STAT_ITEM_INIT(partition);
-  DEF_SQL_STAT_ITEM_INIT(nested_sql);
-#undef DEF_SQL_STAT_ITEM_INIT
+  reset();
 }
 
 #define RECORD_ITEM(se, di, runtime_environment)                                                   \

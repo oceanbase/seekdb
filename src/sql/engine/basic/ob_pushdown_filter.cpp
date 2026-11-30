@@ -1658,7 +1658,7 @@ int ObPushdownFilterExecutor::prepare_skip_filter(bool disable_bypass)
   return ret;
 }
 // Initialize the markers that need to be cleaned
-int ObAndFilterExecutor::init_evaluated_datums(bool &is_valid)
+int ObPushdownFilterExecutor::init_children_evaluated_datums(bool &is_valid)
 {
   int ret = OB_SUCCESS;
   for (uint32_t i = 0; OB_SUCC(ret) && OB_LIKELY(is_valid) && i < n_child_; ++i) {
@@ -1668,14 +1668,14 @@ int ObAndFilterExecutor::init_evaluated_datums(bool &is_valid)
   return ret;
 }
 
+int ObAndFilterExecutor::init_evaluated_datums(bool &is_valid)
+{
+  return init_children_evaluated_datums(is_valid);
+}
+
 int ObOrFilterExecutor::init_evaluated_datums(bool &is_valid)
 {
-  int ret = OB_SUCCESS;
-  for (uint32_t i = 0; OB_SUCC(ret) && OB_LIKELY(is_valid) && i < n_child_; ++i) {
-    if (OB_FAIL(childs_[i]->init_evaluated_datums(is_valid))) {
-    }
-  }
-  return ret;
+  return init_children_evaluated_datums(is_valid);
 }
 
 ObPhysicalFilterExecutor::~ObPhysicalFilterExecutor()

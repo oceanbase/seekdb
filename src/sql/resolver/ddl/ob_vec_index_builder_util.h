@@ -410,10 +410,7 @@ private:
       const ObTableSchema &data_schema,
       const obcall::ObCreateIndexArg *index_arg,
       const ObColumnSchemaV2 *&chunk_col);
-  static int push_back_gen_col(
-      ObIArray<const ObColumnSchemaV2 *> &cols,
-      const ObColumnSchemaV2 *existing_col,
-      ObColumnSchemaV2 *generated_col);
+
   static int generate_vid_column(
       const obcall::ObCreateIndexArg *index_arg,
       const uint64_t col_id,

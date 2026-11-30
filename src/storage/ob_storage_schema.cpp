@@ -548,17 +548,6 @@ int ObStorageSchema::deserialize_rowkey_column_array(
   return ret;
 }
 
-int64_t ObStorageSchema::get_column_array_serialize_length(
-  const common::ObIArray<ObStorageColumnSchema> &array) const
-{
-  int64_t len = 0;
-  len += serialization::encoded_length_vi64(array.count());
-  for (int64_t i = 0; i < array.count(); ++i) {
-    len += array.at(i).get_serialize_size();
-  }
-  return len;
-}
-
 int ObStorageSchema::deserialize_column_array(
     ObIAllocator &allocator,
     const char *buf,
@@ -644,7 +633,7 @@ int64_t ObStorageSchema::get_serialize_size() const
   len += get_array_serialize_length(rowkey_array_);
   //get columms size
   if (!column_info_simplified_) {
-    len += get_column_array_serialize_length(column_array_);
+    len += get_array_serialize_length(column_array_);
   }
   len += serialization::encoded_length_i64(store_column_cnt_);
   len += get_array_serialize_length(skip_idx_attr_array_);

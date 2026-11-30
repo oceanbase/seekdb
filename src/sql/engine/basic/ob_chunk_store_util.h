@@ -18,6 +18,9 @@
 #pragma once
 
 #include "share/ob_define.h"
+#include "share/vector/ob_bit_vector.h"
+#include "lib/alloc/ob_iallocator.h"
+#include "lib/utility/ob_print_utils.h"
 
 namespace oceanbase
 {
@@ -27,7 +30,167 @@ namespace sql
 class ObChunkStoreUtil
 {
 public:
+  template <typename Row>
+  static int64_t row_copy_size(const Row &row)
+  {
+    int64_t size = sizeof(row.get_cell(0)) * row.get_count();
+    for (int64_t i = 0; i < row.get_count(); ++i) {
+      size += row.get_cell(i).get_deep_copy_size();
+    }
+    return size;
+  }
+
   static int alloc_dir_id(int64_t &dir_id);
+
+  template <typename T, typename B>
+  static void pointer_to_offset(T *&pointer, B *base)
+  {
+    pointer = reinterpret_cast<T *>(
+        reinterpret_cast<const char *>(pointer) - reinterpret_cast<const char *>(base));
+  }
+
+  template <typename T, typename B>
+  static void offset_to_pointer(T *&pointer, B *base)
+  {
+    pointer = reinterpret_cast<T *>(
+        reinterpret_cast<intptr_t>(pointer) + reinterpret_cast<char *>(base));
+  }
+
+  template <typename T, typename B>
+  static void relocate_pointer(T *&dst_pointer, B *dst_base, T *src_pointer,
+                               const B *src_base, const int64_t len = 0)
+  {
+    dst_pointer = reinterpret_cast<T *>(reinterpret_cast<char *>(dst_base) +
+        reinterpret_cast<intptr_t>(src_pointer) - reinterpret_cast<const char *>(src_base) - len);
+  }
+
+  static int64_t select_batch_rows(const ObBitVector &skip, const int64_t start_pos,
+                                   const int64_t batch_size, uint16_t *selector)
+  {
+    int64_t size = 0;
+    for (int64_t i = start_pos; i < batch_size; ++i) {
+      if (!skip.at(i)) {
+        selector[size++] = i;
+      }
+    }
+    return size;
+  }
+
+  template <typename EvalCtx, typename StoredRow, typename AddRow>
+  static int add_selected_rows(EvalCtx &ctx, const int64_t batch_size,
+                               const uint16_t *selector, const int64_t size,
+                               StoredRow **stored_rows, AddRow add_row)
+  {
+    int ret = OB_SUCCESS;
+    typename EvalCtx::BatchInfoScopeGuard batch_info_guard(ctx);
+    batch_info_guard.set_batch_size(batch_size);
+    for (int64_t i = 0; i < size && OB_SUCC(ret); ++i) {
+      batch_info_guard.set_batch_idx(selector[i]);
+      StoredRow *row = nullptr;
+      if (OB_FAIL(add_row(&row))) {
+      } else if (nullptr != stored_rows) {
+        stored_rows[i] = row;
+      }
+    }
+    return ret;
+  }
+
+  template <typename GetKey>
+  static bool block_index_matches(const int64_t key, const int64_t pos, const int64_t count, GetKey get_key)
+  {
+    bool in_pos = false;
+    if (count > 0 && pos >= 0 && pos < count) {
+      if (pos + 1 == count) {
+        in_pos = get_key(pos) == key;
+      } else {
+        in_pos = get_key(pos) <= key && key < get_key(pos + 1);
+      }
+    }
+    return in_pos;
+  }
+
+  template <typename Block, typename Buffer>
+  static int compact_indexed_block(Block &block, Buffer &buf)
+  {
+    int ret = OB_SUCCESS;
+    if (OB_UNLIKELY(!buf.is_inited())) {
+    } else if (OB_FAIL(buf.compact())) {
+    } else {
+      block.idx_off_ = static_cast<int32_t>(buf.head() - block.rows_ * Block::ROW_INDEX_SIZE - block.payload_);
+    }
+    return ret;
+  }
+
+  template <typename LinkNode, typename List>
+  static void *allocate_linked_block(common::ObIAllocator *allocator, const lib::ObMemAttr &attr,
+                                     const int64_t size, List *list)
+  {
+    void *block = nullptr;
+    if (OB_LIKELY(size >= 0)) {
+      void *mem = allocator->alloc(size + sizeof(LinkNode), attr);
+      if (nullptr != mem) {
+        LinkNode *node = new (mem) LinkNode;
+        if (nullptr != list && OB_UNLIKELY(!list->add_last(node))) {
+          node->~LinkNode();
+          allocator->free(mem);
+        } else {
+          block = static_cast<char *>(mem) + sizeof(LinkNode);
+        }
+      }
+    }
+    return block;
+  }
+
+  template <typename LinkNode, typename List>
+  static int link_index_block(void *block, List &list)
+  {
+    int ret = OB_SUCCESS;
+    if (OB_ISNULL(block)) {
+      ret = OB_ERR_UNEXPECTED;
+    } else {
+      LinkNode *node = static_cast<LinkNode *>(block) - 1;
+      if (OB_UNLIKELY(!list.add_last(node))) {
+        ret = OB_ERR_UNEXPECTED;
+      }
+    }
+    return ret;
+  }
+
+  template <typename LinkNode>
+  static void release_linked_block(void *block, common::ObIAllocator *allocator)
+  {
+    LinkNode *node = static_cast<LinkNode *>(block) - 1;
+    if (nullptr != node->get_next()) {
+      node->unlink();
+    }
+    node->~LinkNode();
+    allocator->free(node);
+  }
+
+  template <typename MemStat>
+  static void update_mem_hold(MemStat *mem_stat, const int64_t delta, int64_t &mem_hold)
+  {
+    if (nullptr != mem_stat) {
+      if (delta > 0) {
+        mem_stat->alloc(delta);
+      } else if (delta < 0) {
+        mem_stat->free(-delta);
+      }
+    }
+    mem_hold += delta;
+  }
+
+  template <typename Blocks, typename IndexBlock>
+  static int64_t target_dump_size(const int64_t requested, const Blocks &blocks,
+                                  const int64_t default_block_count, const IndexBlock *index_block)
+  {
+    int64_t target = requested;
+    if ((nullptr == index_block && blocks.count() >= default_block_count - 1) ||
+        (nullptr != index_block && index_block->is_full())) {
+      target += IndexBlock::INDEX_BLOCK_SIZE;
+    }
+    return target;
+  }
 
   template <typename Block, typename RowIterator, typename StoredRow>
   static int get_row(const bool is_initialized, RowIterator &it, const StoredRow *&sr)

@@ -71,17 +71,7 @@ int ObExprVecIVFMetaVector::generate_meta_vector(
     ObEvalCtx &eval_ctx,
     ObDatum &expr_datum)
 {
-  int ret = OB_SUCCESS;
-  ObDatum *datum = nullptr;
-  if (OB_FAIL(expr.args_[0]->eval(eval_ctx, datum))) {
-  } else if (OB_ISNULL(datum)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (datum->is_null()) {
-    expr_datum.set_null();
-  } else {
-    expr_datum.set_string(datum->get_string());
-  }
-  return ret;
+  return ObArrayExprUtils::eval_ivf_vector_arg(expr, eval_ctx, expr_datum);
 }
 
 }  // namespace sql

@@ -132,6 +132,11 @@ struct ObResolverUtils
   static const int NAMENODE = 1;
   static ObItemType item_type_;
 public:
+  static int append_generated_column(
+      common::ObIArray<const share::schema::ObColumnSchemaV2 *> &cols,
+      const share::schema::ObColumnSchemaV2 *existing_col,
+      share::schema::ObColumnSchemaV2 *generated_col);
+
   // Validate compatibility selectors such as TENANT = sys after TENANT was
   // removed as a global keyword in the standalone runtime.
   static int get_user_type(common::ObIAllocator *allocator,

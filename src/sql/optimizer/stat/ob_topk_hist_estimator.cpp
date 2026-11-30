@@ -502,17 +502,7 @@ int ObTopKFrequencyHistograms::shrink_memory_usage()
 
 int ObTopKFrequencyHistograms::read_result(const ObObj &result_obj)
 {
-  int ret = OB_SUCCESS;
-  ObString result_str;
-  int64_t pos = 0;
-  if (result_obj.is_null()) {
-    // do nothing
-  } else if (OB_UNLIKELY(!result_obj.is_lob())) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(result_obj.get_string(result_str))) {
-  } else if (OB_FAIL(deserialize(result_str.ptr(), result_str.length(), pos))) {
-  }
-  return ret;
+  return ObDbmsStatsUtils::read_histogram_result(result_obj, *this);
 }
 
 OB_DEF_SERIALIZE(ObTopKFrequencyHistograms)

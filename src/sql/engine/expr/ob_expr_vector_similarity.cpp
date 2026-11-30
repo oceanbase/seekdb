@@ -43,14 +43,7 @@ int ObExprVectorSimilarity::calc_result_typeN(
     int64_t param_num,
     common::ObExprTypeCtx &type_ctx) const
 {
-  int ret = OB_SUCCESS;
-  if (OB_UNLIKELY(param_num > 3)) {
-    ObString func_name_(get_name());
-    ret = OB_ERR_PARAM_SIZE;
-    LOG_USER_ERROR(OB_ERR_PARAM_SIZE, func_name_.length(), func_name_.ptr());
-  } else if (OB_FAIL(calc_result_type2(type, types_stack[0], types_stack[1], type_ctx))) {
-  }
-  return ret;
+  return calc_vector_metric_result_type(type, types_stack, param_num, type_ctx);
 }
 
 int ObExprVectorSimilarity::cg_expr(ObExprCGCtx &expr_cg_ctx, const ObRawExpr &raw_expr,

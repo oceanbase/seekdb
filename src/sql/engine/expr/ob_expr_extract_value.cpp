@@ -15,6 +15,7 @@
  */
 
 #include "ob_expr_extract_value.h"
+#include "sql/engine/expr/ob_expr_lob_utils.h"
 #include <inttypes.h>
 #include "sql/engine/expr/ob_expr_xml_func_helper.h"
 #include "sql/engine/ob_exec_context.h"
@@ -116,12 +117,12 @@ int ObExprExtractValue::eval_mysql_extract_value(const ObExpr &expr, ObEvalCtx &
   if (OB_FAIL(ret)) {
   } else if (OB_ISNULL(xml_base)) {
     if (xml_frag.empty()) {
-      if (OB_FAIL(ObXMLExprHelper::set_string_result(expr, ctx, res, value))) {
+      if (OB_FAIL(ObTextStringHelper::string_to_templob_result(expr, ctx, res, value))) {
       }
     } else {
       res.set_null();
     }
-  } else if (OB_FAIL(ObXMLExprHelper::set_string_result(expr, ctx, res, value))) {
+  } else if (OB_FAIL(ObTextStringHelper::string_to_templob_result(expr, ctx, res, value))) {
   }
 
   return ret;

@@ -85,6 +85,7 @@ private:
   virtual int visit(ObExecParamRawExpr &expr);
   virtual int visit(ObVarRawExpr &expr);
   virtual int visit(ObOpPseudoColumnRawExpr &expr);
+  int add_typed_expr_item(ObRawExpr &expr);
   virtual int visit(ObQueryRefRawExpr &expr);
   virtual int visit(ObColumnRefRawExpr &expr);
   virtual int visit(ObOpRawExpr &expr);

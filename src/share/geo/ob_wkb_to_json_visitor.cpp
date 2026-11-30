@@ -231,44 +231,33 @@ int ObWkbToJsonVisitor::appendLine(T_IBIN *geo)
   return ret;
 }
 
-int ObWkbToJsonVisitor::visit(ObIWkbGeogMultiPoint *geo)
+int ObWkbToJsonVisitor::start_multi_geometry(ObGeometry *geo, const char *type_name)
 {
   INIT_SUCC(ret);
-  const char *type_name = "MultiPoint";
   if (OB_FAIL(appendJsonFields(geo->type(), type_name, geo))) {
   } else if (OB_FAIL(buffer_.append(left_sq_bracket_))) {
   }
   return ret;
+}
+
+int ObWkbToJsonVisitor::visit(ObIWkbGeogMultiPoint *geo)
+{
+  return start_multi_geometry(geo, "MultiPoint");
 }
 
 int ObWkbToJsonVisitor::visit(ObIWkbGeomMultiPoint *geo)
 {
-  INIT_SUCC(ret);
-  const char *type_name = "MultiPoint";
-  if (OB_FAIL(appendJsonFields(geo->type(), type_name, geo))) {
-  } else if (OB_FAIL(buffer_.append(left_sq_bracket_))) {
-  }
-  return ret;
+  return start_multi_geometry(geo, "MultiPoint");
 }
 
 int ObWkbToJsonVisitor::visit(ObIWkbGeogMultiLineString *geo)
 {
-  INIT_SUCC(ret);
-  const char *type_name = "MultiLineString";
-  if (OB_FAIL(appendJsonFields(geo->type(), type_name, geo))) {
-  } else if (OB_FAIL(buffer_.append(left_sq_bracket_))) {
-  }
-  return ret;
+  return start_multi_geometry(geo, "MultiLineString");
 }
 
 int ObWkbToJsonVisitor::visit(ObIWkbGeomMultiLineString *geo)
 {
-  INIT_SUCC(ret);
-  const char *type_name = "MultiLineString";
-  if (OB_FAIL(appendJsonFields(geo->type(), type_name, geo))) {
-  } else if (OB_FAIL(buffer_.append(left_sq_bracket_))) {
-  }
-  return ret;
+  return start_multi_geometry(geo, "MultiLineString");
 }
 
 int ObWkbToJsonVisitor::visit(ObIWkbGeogPolygon *geo)

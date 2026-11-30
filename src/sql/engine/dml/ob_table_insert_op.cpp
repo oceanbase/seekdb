@@ -352,14 +352,9 @@ int ObTableInsertOp::inner_open()
 
 int ObTableInsertOp::inner_rescan()
 {
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(ObTableModifyOp::inner_rescan())) {
-  } else if (OB_UNLIKELY(iter_end_)) {
-    //do nothing
-  } else if (OB_FAIL(close_table_for_each())) {
-  } else if (OB_FAIL(open_table_for_each())) {
-  }
-  return ret;
+  return rescan_table_for_each(
+      [this]() { return close_table_for_each(); },
+      [this]() { return open_table_for_each(); });
 }
 
 int ObTableInsertOp::inner_close()

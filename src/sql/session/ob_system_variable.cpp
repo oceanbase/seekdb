@@ -933,23 +933,27 @@ int ObIntSysVar::check_update_type(const ObSetVar &set_var, const ObObj &val)
   return ret;
 }
 
+template <typename Convert>
+static int convert_numeric_sysvar(
+    ObExecContext &ctx, const ObSetVar &set_var, const ObObj &in_val, Convert convert)
+{
+  int ret = OB_SUCCESS;
+  bool is_converted = false;
+  if (!set_var.is_set_default_) {
+    if (OB_FAIL(convert(is_converted))) {
+    } else if (is_converted && OB_FAIL(ObSysVarUtils::log_bounds_error_or_warning(ctx, set_var, in_val))) {
+    }
+  }
+  return ret;
+}
+
 int ObIntSysVar::do_check_and_convert(ObExecContext &ctx,
                                       const ObSetVar &set_var,
                                       const ObObj &in_val,
                                       ObObj &out_val)
 {
-  int ret = OB_SUCCESS;
-  bool is_converted = false;
-  if (true == set_var.is_set_default_) {
-    // do nothing
-  } else if (OB_FAIL(do_convert(ctx, in_val, out_val, is_converted))) {
-  } else if (is_converted && OB_FAIL(ObSysVarUtils::log_bounds_error_or_warning(
-              ctx, set_var, in_val))) {
-    if (OB_UNLIKELY(OB_ERR_WRONG_VALUE_FOR_VAR != ret)) {
-    } else {
-    }
-  }
-  return ret;
+  return convert_numeric_sysvar(ctx, set_var, in_val,
+      [&](bool &converted) { return do_convert(ctx, in_val, out_val, converted); });
 }
 
 #define CHECK_DECIMAL_INT_VALID(TYPE)                      \
@@ -1191,18 +1195,8 @@ int ObNumericSysVar::do_check_and_convert(ObExecContext &ctx,
                                           const ObSetVar &set_var,
                                           const ObObj &in_val, ObObj &out_val)
 {
-  int ret = OB_SUCCESS;
-  bool is_converted = false;
-  if (true == set_var.is_set_default_) {
-    // do nothing
-  } else if (OB_FAIL(do_convert(ctx, in_val, out_val, is_converted))) {
-  } else if (is_converted && OB_FAIL(ObSysVarUtils::log_bounds_error_or_warning(
-              ctx, set_var, in_val))) {
-    if (OB_UNLIKELY(OB_ERR_WRONG_VALUE_FOR_VAR != ret)) {
-    } else {
-    }
-  }
-  return ret;
+  return convert_numeric_sysvar(ctx, set_var, in_val,
+      [&](bool &converted) { return do_convert(ctx, in_val, out_val, converted); });
 }
 
 int ObNumericSysVar::do_convert(ObExecContext &ctx,
@@ -1240,16 +1234,20 @@ int ObNumericSysVar::do_convert(ObExecContext &ctx,
   return ret;
 }
 
-int ObVarcharSysVar::check_update_type(const ObSetVar &set_var, const ObObj &val)
+static int check_string_sysvar_type(const ObSetVar &set_var, const ObObj &val, const int64_t flags)
 {
   int ret = OB_SUCCESS;
   if (true == set_var.is_set_default_
-      || (0 != (flags_ & share::ObSysVarFlag::NULLABLE) && ObNullType == val.get_type())) {
+      || (0 != (flags & share::ObSysVarFlag::NULLABLE) && ObNullType == val.get_type())) {
     // do nothing
   } else if (false == ob_is_string_type(val.get_type())) {
     ret = OB_ERR_WRONG_TYPE_FOR_VAR;
   }
   return ret;
+}
+int ObVarcharSysVar::check_update_type(const ObSetVar &set_var, const ObObj &val)
+{
+  return check_string_sysvar_type(set_var, val, flags_);
 }
 
 int ObVarcharSysVar::do_check_and_convert(ObExecContext &ctx,
@@ -1268,14 +1266,7 @@ int ObVarcharSysVar::do_check_and_convert(ObExecContext &ctx,
 
 int ObTimeZoneSysVar::check_update_type(const ObSetVar &set_var, const ObObj &val)
 {
-  int ret = OB_SUCCESS;
-  if (true == set_var.is_set_default_
-      || (0 != (flags_ & share::ObSysVarFlag::NULLABLE) && ObNullType == val.get_type())) {
-    // do nothing
-  } else if (false == ob_is_string_type(val.get_type())) {
-    ret = OB_ERR_WRONG_TYPE_FOR_VAR;
-  }
-  return ret;
+  return check_string_sysvar_type(set_var, val, flags_);
 }
 
 int ObTimeZoneSysVar::find_pos_time_zone(ObExecContext &ctx, const ObString &str_val)

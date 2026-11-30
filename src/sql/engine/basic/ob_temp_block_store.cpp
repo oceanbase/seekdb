@@ -30,20 +30,6 @@ namespace sql
 const int64_t ObTempBlockStore::IndexBlock::INDEX_BLOCK_SIZE;
 const int64_t ObTempBlockStore::BIG_BLOCK_SIZE;
 
-int ObTempBlockStore::ShrinkBuffer::init(char *buf, const int64_t buf_size)
-{
-  int ret = OB_SUCCESS;
-  if (OB_UNLIKELY(NULL == buf) || OB_UNLIKELY(buf_size <= 0)) {
-    ret = OB_INVALID_ARGUMENT;
-  } else {
-    data_ = buf;
-    head_ = 0;
-    tail_ = buf_size;
-    cap_ = buf_size;
-  }
-  return ret;
-}
-
 ObTempBlockStore::ObTempBlockStore(common::ObIAllocator *alloc /* = NULL */)
   : inited_(false), allocator_(NULL == alloc ? &inner_allocator_ : alloc), blk_(NULL), blk_buf_(),
     block_id_cnt_(0), saved_block_id_cnt_(0), dumped_block_id_cnt_(0), enable_dump_(true),
@@ -492,28 +478,12 @@ int ObTempBlockStore::alloc_block(Block *&blk, const int64_t min_size, const boo
 
 void *ObTempBlockStore::alloc_blk_mem(const int64_t size, ObDList<LinkNode> *list)
 {
-  void *blk = NULL;
-  int ret = OB_SUCCESS;
-  if (OB_UNLIKELY(size < 0)) {
-    ret = OB_INVALID_ARGUMENT;
-  } else {
-    ObMemAttr attr(label_, ctx_id_);
-    void *mem = allocator_->alloc(size + sizeof(LinkNode), attr);
-    if (OB_UNLIKELY(NULL == mem)) {
-      ret = OB_ALLOCATE_MEMORY_FAILED;
-    } else {
-      LinkNode *node = new (mem) LinkNode;
-      if (NULL != list && OB_UNLIKELY(!list->add_last(node))) {
-        ret = OB_ERR_UNEXPECTED;
-        node->~LinkNode();
-        allocator_->free(mem);
-      } else {
-        blk = static_cast<char *>(mem) + sizeof(LinkNode);
-        inc_mem_hold(size + sizeof(LinkNode));
-        max_block_size_ = MAX(max_block_size_, size);
-        max_hold_mem_ = MAX(mem_hold_, max_hold_mem_);
-      }
-    }
+  ObMemAttr attr(label_, ctx_id_);
+  void *blk = ObChunkStoreUtil::allocate_linked_block<LinkNode>(allocator_, attr, size, list);
+  if (nullptr != blk) {
+    inc_mem_hold(size + sizeof(LinkNode));
+    max_block_size_ = MAX(max_block_size_, size);
+    max_hold_mem_ = MAX(mem_hold_, max_hold_mem_);
   }
   return blk;
 }
@@ -679,17 +649,7 @@ int ObTempBlockStore::switch_idx_block(bool finish_add)
 
 int ObTempBlockStore::link_idx_block(IndexBlock *idx_blk)
 {
-  int ret = OB_SUCCESS;
-  if (OB_ISNULL(idx_blk)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else {
-    void *mem = idx_blk;
-    LinkNode *node = static_cast<LinkNode *>(mem) - 1;
-    if (OB_UNLIKELY(!blk_mem_list_.add_last(node))) {
-      ret = OB_ERR_UNEXPECTED;
-    }
-  }
-  return ret;
+  return ObChunkStoreUtil::link_index_block<LinkNode>(idx_blk, blk_mem_list_);
 }
 
 void ObTempBlockStore::set_mem_hold(int64_t hold)
@@ -699,25 +659,13 @@ void ObTempBlockStore::set_mem_hold(int64_t hold)
 
 void ObTempBlockStore::inc_mem_hold(int64_t hold)
 {
-  if (NULL != mem_stat_) {
-    if (hold > 0) {
-      mem_stat_->alloc(hold);
-    } else if (hold < 0) {
-      mem_stat_->free(-hold);
-    }
-  }
-  mem_hold_ += hold;
+  ObChunkStoreUtil::update_mem_hold(mem_stat_, hold, mem_hold_);
 }
 
 void ObTempBlockStore::free_blk_mem(void *mem, const int64_t size /* = 0 */)
 {
-  if (NULL != mem) {
-    LinkNode *node = static_cast<LinkNode *>(mem) - 1;
-    if (NULL != node->get_next()) {
-      node->unlink();
-    }
-    node->~LinkNode();
-    allocator_->free(node);
+  if (nullptr != mem) {
+    ObChunkStoreUtil::release_linked_block<LinkNode>(mem, allocator_);
     inc_mem_hold(-(size + sizeof(LinkNode)));
   }
 }
@@ -1038,12 +986,8 @@ int ObTempBlockStore::dump_block_if_need(const int64_t extra_size)
 {
   int ret = OB_SUCCESS;
   if (OB_UNLIKELY(need_dump(extra_size))) {
-    int64_t target_dump_size = extra_size + mem_hold_ - mem_limit_;
-    // Check whether an IndexBlock will be added, and pre-allocate the corresponding mem size
-    if ((NULL == idx_blk_ && blocks_.count() >= DEFAULT_BLOCK_CNT - 1) ||
-         (NULL != idx_blk_ && idx_blk_->is_full())) {
-      target_dump_size += IndexBlock::INDEX_BLOCK_SIZE;
-    }
+    const int64_t target_dump_size = ObChunkStoreUtil::target_dump_size(
+        extra_size + mem_hold_ - mem_limit_, blocks_, DEFAULT_BLOCK_CNT, idx_blk_);
     if (OB_FAIL(dump(false, std::max(target_dump_size, BIG_BLOCK_SIZE)))) {
     }
   }

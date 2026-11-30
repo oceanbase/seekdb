@@ -16,6 +16,7 @@
 
 #define USING_LOG_PREFIX COMMON
 #include "sql/resolver/ddl/ob_vec_index_builder_util.h"
+#include "sql/resolver/ob_resolver_utils.h"
 #include <inttypes.h>
 #include "sql/resolver/ddl/ob_index_builder_util.h"
 #include "sql/resolver/expr/ob_raw_expr_util.h"
@@ -1736,71 +1737,71 @@ int ObVecIndexBuilderUtil::adjust_vec_hnsw_args(
     if (OB_FAIL(ret)) {
     } else if (vid_type == ObDocIDType::TABLET_SEQUENCE) {
       if (is_rowkey_vid || is_vid_rowkey) {
-        if (OB_FAIL(push_back_gen_col(tmp_cols, existing_vid_col, generated_vid_col))) {
+        if (OB_FAIL(ObResolverUtils::append_generated_column(tmp_cols, existing_vid_col, generated_vid_col))) {
         } else if (OB_FAIL(adjust_vec_arg(&index_arg, data_schema, allocator, tmp_cols))) {
         }
       } else if (is_delta_buffer) {
-        if (OB_FAIL(push_back_gen_col(tmp_cols, existing_vid_col, generated_vid_col))) {
-        } else if (OB_FAIL(push_back_gen_col(tmp_cols, existing_type_col, generated_type_col))) {
-        } else if (OB_FAIL(push_back_gen_col(tmp_cols, existing_vector_col, generated_vector_col))) {
+        if (OB_FAIL(ObResolverUtils::append_generated_column(tmp_cols, existing_vid_col, generated_vid_col))) {
+        } else if (OB_FAIL(ObResolverUtils::append_generated_column(tmp_cols, existing_type_col, generated_type_col))) {
+        } else if (OB_FAIL(ObResolverUtils::append_generated_column(tmp_cols, existing_vector_col, generated_vector_col))) {
         } else if (OB_FAIL(adjust_vec_arg(&index_arg, data_schema, allocator, tmp_cols))) {
         }
       } else if (is_index_id) {
-        if (OB_FAIL(push_back_gen_col(tmp_cols, existing_scn_col, generated_scn_col))) {
-        } else if (OB_FAIL(push_back_gen_col(tmp_cols, existing_vid_col, generated_vid_col))) {
-        } else if (OB_FAIL(push_back_gen_col(tmp_cols, existing_type_col, generated_type_col))) {
-        } else if (OB_FAIL(push_back_gen_col(tmp_cols, existing_vector_col, generated_vector_col))) {
+        if (OB_FAIL(ObResolverUtils::append_generated_column(tmp_cols, existing_scn_col, generated_scn_col))) {
+        } else if (OB_FAIL(ObResolverUtils::append_generated_column(tmp_cols, existing_vid_col, generated_vid_col))) {
+        } else if (OB_FAIL(ObResolverUtils::append_generated_column(tmp_cols, existing_type_col, generated_type_col))) {
+        } else if (OB_FAIL(ObResolverUtils::append_generated_column(tmp_cols, existing_vector_col, generated_vector_col))) {
         } else if (OB_FAIL(adjust_vec_arg(&index_arg, data_schema, allocator, tmp_cols))) {
         }
       } else if (is_index_snapshot_data) {
-        if (OB_FAIL(push_back_gen_col(tmp_cols, existing_key_col, generated_key_col))) {
-        } else if (OB_FAIL(push_back_gen_col(tmp_cols, existing_data_col, generated_data_col))) {
-        } else if (OB_FAIL(push_back_gen_col(tmp_cols, existing_vid_col, generated_vid_col))) {
-        } else if (OB_FAIL(push_back_gen_col(tmp_cols, existing_vector_col, generated_vector_col))) {
+        if (OB_FAIL(ObResolverUtils::append_generated_column(tmp_cols, existing_key_col, generated_key_col))) {
+        } else if (OB_FAIL(ObResolverUtils::append_generated_column(tmp_cols, existing_data_col, generated_data_col))) {
+        } else if (OB_FAIL(ObResolverUtils::append_generated_column(tmp_cols, existing_vid_col, generated_vid_col))) {
+        } else if (OB_FAIL(ObResolverUtils::append_generated_column(tmp_cols, existing_vector_col, generated_vector_col))) {
         } else if (OB_FAIL(adjust_vec_arg(&index_arg, data_schema, allocator, tmp_cols))) {
         }
       } else if (is_vec_log) {
-        if (OB_FAIL(push_back_gen_col(tmp_cols, existing_vid_col, generated_vid_col))) {
-        } else if (OB_FAIL(push_back_gen_col(tmp_cols, existing_type_col, generated_type_col))) {
-        } else if (OB_FAIL(push_back_gen_col(tmp_cols, existing_chunk_col, generated_chunk_col))) {
+        if (OB_FAIL(ObResolverUtils::append_generated_column(tmp_cols, existing_vid_col, generated_vid_col))) {
+        } else if (OB_FAIL(ObResolverUtils::append_generated_column(tmp_cols, existing_type_col, generated_type_col))) {
+        } else if (OB_FAIL(ObResolverUtils::append_generated_column(tmp_cols, existing_chunk_col, generated_chunk_col))) {
         } else if (OB_FAIL(adjust_vec_arg(&index_arg, data_schema, allocator, tmp_cols))) {
         }
       } else if (is_embedded_vec) {
-        if (OB_FAIL(push_back_gen_col(tmp_cols, existing_vid_col, generated_vid_col))) {
-        } else if (OB_FAIL(push_back_gen_col(tmp_cols, existing_vector_col, generated_vector_col))) {
+        if (OB_FAIL(ObResolverUtils::append_generated_column(tmp_cols, existing_vid_col, generated_vid_col))) {
+        } else if (OB_FAIL(ObResolverUtils::append_generated_column(tmp_cols, existing_vector_col, generated_vector_col))) {
         } else if (OB_FAIL(adjust_vec_arg(&index_arg, data_schema, allocator, tmp_cols))) {
         }
       }
     } else {
       if (is_delta_buffer) {
-        if (OB_FAIL(push_back_gen_col(tmp_cols, existing_rowkey_col, nullptr))) {
-        } else if (OB_FAIL(push_back_gen_col(tmp_cols, existing_type_col, generated_type_col))) {
-        } else if (OB_FAIL(push_back_gen_col(tmp_cols, existing_vector_col, generated_vector_col))) {
+        if (OB_FAIL(ObResolverUtils::append_generated_column(tmp_cols, existing_rowkey_col, nullptr))) {
+        } else if (OB_FAIL(ObResolverUtils::append_generated_column(tmp_cols, existing_type_col, generated_type_col))) {
+        } else if (OB_FAIL(ObResolverUtils::append_generated_column(tmp_cols, existing_vector_col, generated_vector_col))) {
         } else if (OB_FAIL(adjust_vec_arg(&index_arg, data_schema, allocator, tmp_cols))) {
         }
       } else if (is_index_id) {
-        if (OB_FAIL(push_back_gen_col(tmp_cols, existing_scn_col, generated_scn_col))) {
-        } else if (OB_FAIL(push_back_gen_col(tmp_cols, existing_rowkey_col, nullptr))) {
-        } else if (OB_FAIL(push_back_gen_col(tmp_cols, existing_type_col, generated_type_col))) {
-        } else if (OB_FAIL(push_back_gen_col(tmp_cols, existing_vector_col, generated_vector_col))) {
+        if (OB_FAIL(ObResolverUtils::append_generated_column(tmp_cols, existing_scn_col, generated_scn_col))) {
+        } else if (OB_FAIL(ObResolverUtils::append_generated_column(tmp_cols, existing_rowkey_col, nullptr))) {
+        } else if (OB_FAIL(ObResolverUtils::append_generated_column(tmp_cols, existing_type_col, generated_type_col))) {
+        } else if (OB_FAIL(ObResolverUtils::append_generated_column(tmp_cols, existing_vector_col, generated_vector_col))) {
         } else if (OB_FAIL(adjust_vec_arg(&index_arg, data_schema, allocator, tmp_cols))) {
         }
       } else if (is_index_snapshot_data) {
-        if (OB_FAIL(push_back_gen_col(tmp_cols, existing_key_col, generated_key_col))) {
-        } else if (OB_FAIL(push_back_gen_col(tmp_cols, existing_data_col, generated_data_col))) {
-        } else if (OB_FAIL(push_back_gen_col(tmp_cols, existing_rowkey_col, nullptr))) {
-        } else if (OB_FAIL(push_back_gen_col(tmp_cols, existing_vector_col, generated_vector_col))) {
+        if (OB_FAIL(ObResolverUtils::append_generated_column(tmp_cols, existing_key_col, generated_key_col))) {
+        } else if (OB_FAIL(ObResolverUtils::append_generated_column(tmp_cols, existing_data_col, generated_data_col))) {
+        } else if (OB_FAIL(ObResolverUtils::append_generated_column(tmp_cols, existing_rowkey_col, nullptr))) {
+        } else if (OB_FAIL(ObResolverUtils::append_generated_column(tmp_cols, existing_vector_col, generated_vector_col))) {
         } else if (OB_FAIL(adjust_vec_arg(&index_arg, data_schema, allocator, tmp_cols))) {
         }
       } else if (is_vec_log) {
-        if (OB_FAIL(push_back_gen_col(tmp_cols, existing_rowkey_col, nullptr))) {
-        } else if (OB_FAIL(push_back_gen_col(tmp_cols, existing_type_col, generated_type_col))) {
-        } else if (OB_FAIL(push_back_gen_col(tmp_cols, existing_chunk_col, generated_chunk_col))) {
+        if (OB_FAIL(ObResolverUtils::append_generated_column(tmp_cols, existing_rowkey_col, nullptr))) {
+        } else if (OB_FAIL(ObResolverUtils::append_generated_column(tmp_cols, existing_type_col, generated_type_col))) {
+        } else if (OB_FAIL(ObResolverUtils::append_generated_column(tmp_cols, existing_chunk_col, generated_chunk_col))) {
         } else if (OB_FAIL(adjust_vec_arg(&index_arg, data_schema, allocator, tmp_cols))) {
         }
       } else if (is_embedded_vec) {
-        if (OB_FAIL(push_back_gen_col(tmp_cols, existing_rowkey_col, nullptr))) {
-        } else if (OB_FAIL(push_back_gen_col(tmp_cols, existing_vector_col, generated_vector_col))) {
+        if (OB_FAIL(ObResolverUtils::append_generated_column(tmp_cols, existing_rowkey_col, nullptr))) {
+        } else if (OB_FAIL(ObResolverUtils::append_generated_column(tmp_cols, existing_vector_col, generated_vector_col))) {
         } else if (OB_FAIL(adjust_vec_arg(&index_arg, data_schema, allocator, tmp_cols))) {
         }
       }
@@ -1868,16 +1869,16 @@ int ObVecIndexBuilderUtil::adjust_vec_spiv_args(
     // generate index_arg
     if (OB_FAIL(ret)) {
     } else if (doc_id_type == ObDocIDType::TABLET_SEQUENCE && (is_rowkey_docid || is_docid_rowkey)) {
-      if (OB_FAIL(push_back_gen_col(tmp_cols, existing_docid_col, generated_docid_col))) {
+      if (OB_FAIL(ObResolverUtils::append_generated_column(tmp_cols, existing_docid_col, generated_docid_col))) {
       }
     } else if (is_dim_docid_value) {
-      if (OB_FAIL(push_back_gen_col(tmp_cols, nullptr, generated_dim_col))) {
+      if (OB_FAIL(ObResolverUtils::append_generated_column(tmp_cols, nullptr, generated_dim_col))) {
       } else if (doc_id_type == ObDocIDType::TABLET_SEQUENCE
-                 && OB_FAIL(push_back_gen_col(tmp_cols, existing_docid_col, generated_docid_col))) {
+                 && OB_FAIL(ObResolverUtils::append_generated_column(tmp_cols, existing_docid_col, generated_docid_col))) {
       } else if (doc_id_type == ObDocIDType::HIDDEN_INC_PK
-                 && OB_FAIL(push_back_gen_col(tmp_cols, existing_rowkey_col, nullptr))) {
-      } else if (OB_FAIL(push_back_gen_col(tmp_cols, nullptr, generated_value_col))) {
-      } else if (OB_FAIL(push_back_gen_col(tmp_cols, sparse_vec_col, nullptr))) {
+                 && OB_FAIL(ObResolverUtils::append_generated_column(tmp_cols, existing_rowkey_col, nullptr))) {
+      } else if (OB_FAIL(ObResolverUtils::append_generated_column(tmp_cols, nullptr, generated_value_col))) {
+      } else if (OB_FAIL(ObResolverUtils::append_generated_column(tmp_cols, sparse_vec_col, nullptr))) {
       }
     }
 
@@ -1969,21 +1970,21 @@ int ObVecIndexBuilderUtil::adjust_vec_ivfflat_args(
     if (OB_FAIL(ret)) {
     } else if (is_centroid_table) {
       int64_t rowkey_size = 0;
-      if (OB_FAIL(push_back_gen_col(tmp_cols, existing_center_id_col, generated_center_id_col))) {
-      } else if (OB_FAIL(push_back_gen_col(tmp_cols, existing_center_vector_col, generated_center_vector_col))) {
+      if (OB_FAIL(ObResolverUtils::append_generated_column(tmp_cols, existing_center_id_col, generated_center_id_col))) {
+      } else if (OB_FAIL(ObResolverUtils::append_generated_column(tmp_cols, existing_center_vector_col, generated_center_vector_col))) {
       } else if (OB_FAIL(adjust_vec_ivf_arg(&index_arg, data_schema, rowkey_size, allocator, tmp_cols))) {
       }
     } else if (is_cid_vector_table) {
       int64_t rowkey_size = 0;
-      if (OB_FAIL(push_back_gen_col(tmp_cols, existing_center_id_col, generated_center_id_col))) {
+      if (OB_FAIL(ObResolverUtils::append_generated_column(tmp_cols, existing_center_id_col, generated_center_id_col))) {
       } else if (OB_FAIL(push_back_rowkey_col(tmp_cols, data_schema, rowkey_size))) {
-      } else if (OB_FAIL(push_back_gen_col(tmp_cols, existing_data_vector_col, generated_data_vector_col))) {
+      } else if (OB_FAIL(ObResolverUtils::append_generated_column(tmp_cols, existing_data_vector_col, generated_data_vector_col))) {
       } else if (OB_FAIL(adjust_vec_ivf_arg(&index_arg, data_schema, rowkey_size, allocator, tmp_cols))) {
       }
     } else if (is_rowkey_cid_table) {
       int64_t rowkey_size = 0;
       if (OB_FAIL(push_back_rowkey_col(tmp_cols, data_schema, rowkey_size))) {
-      } else if (OB_FAIL(push_back_gen_col(tmp_cols, existing_center_id_col, generated_center_id_col))) {
+      } else if (OB_FAIL(ObResolverUtils::append_generated_column(tmp_cols, existing_center_id_col, generated_center_id_col))) {
       } else if (OB_FAIL(adjust_vec_ivf_arg(&index_arg, data_schema, rowkey_size, allocator, tmp_cols))) {
       }
     }
@@ -2096,27 +2097,27 @@ int ObVecIndexBuilderUtil::adjust_vec_ivfsq8_args(
     if (OB_FAIL(ret)) {
     } else if (is_centroid_table) {
       int64_t rowkey_size = 0;
-      if (OB_FAIL(push_back_gen_col(tmp_cols, existing_center_id_col, generated_center_id_col))) {
-      } else if (OB_FAIL(push_back_gen_col(tmp_cols, existing_center_vector_col, generated_center_vector_col))) {
+      if (OB_FAIL(ObResolverUtils::append_generated_column(tmp_cols, existing_center_id_col, generated_center_id_col))) {
+      } else if (OB_FAIL(ObResolverUtils::append_generated_column(tmp_cols, existing_center_vector_col, generated_center_vector_col))) {
       } else if (OB_FAIL(adjust_vec_ivf_arg(&index_arg, data_schema, rowkey_size, allocator, tmp_cols))) {
       }
     } else if (is_cid_vector_table) {
       int64_t rowkey_size = 0;
-      if (OB_FAIL(push_back_gen_col(tmp_cols, existing_center_id_col, generated_center_id_col))) {
+      if (OB_FAIL(ObResolverUtils::append_generated_column(tmp_cols, existing_center_id_col, generated_center_id_col))) {
       } else if (OB_FAIL(push_back_rowkey_col(tmp_cols, data_schema, rowkey_size))) {
-      } else if (OB_FAIL(push_back_gen_col(tmp_cols, existing_data_vector_col, generated_data_vector_col))) {
+      } else if (OB_FAIL(ObResolverUtils::append_generated_column(tmp_cols, existing_data_vector_col, generated_data_vector_col))) {
       } else if (OB_FAIL(adjust_vec_ivf_arg(&index_arg, data_schema, rowkey_size, allocator, tmp_cols))) {
       }
     } else if (is_rowkey_cid_table) {
       int64_t rowkey_size = 0;
       if (OB_FAIL(push_back_rowkey_col(tmp_cols, data_schema, rowkey_size))) {
-      } else if (OB_FAIL(push_back_gen_col(tmp_cols, existing_center_id_col, generated_center_id_col))) {
+      } else if (OB_FAIL(ObResolverUtils::append_generated_column(tmp_cols, existing_center_id_col, generated_center_id_col))) {
       } else if (OB_FAIL(adjust_vec_ivf_arg(&index_arg, data_schema, rowkey_size, allocator, tmp_cols))) {
       }
     } else if (is_sq_meta_table) {
       int64_t rowkey_size = 0;
-      if (OB_FAIL(push_back_gen_col(tmp_cols, existing_meta_id_col, generated_meta_id_col))) {
-      } else if (OB_FAIL(push_back_gen_col(tmp_cols, existing_meta_vector_col, generated_meta_vector_col))) {
+      if (OB_FAIL(ObResolverUtils::append_generated_column(tmp_cols, existing_meta_id_col, generated_meta_id_col))) {
+      } else if (OB_FAIL(ObResolverUtils::append_generated_column(tmp_cols, existing_meta_vector_col, generated_meta_vector_col))) {
       } else if (OB_FAIL(adjust_vec_ivf_arg(&index_arg, data_schema, rowkey_size, allocator, tmp_cols))) {
       }
     }
@@ -2222,28 +2223,28 @@ int ObVecIndexBuilderUtil::adjust_vec_ivfpq_args(
     if (OB_FAIL(ret)) {
     } else if (is_centroid_table) {
       int64_t rowkey_size = 0;
-      if (OB_FAIL(push_back_gen_col(tmp_cols, existing_center_id_col, generated_center_id_col))) {
-      } else if (OB_FAIL(push_back_gen_col(tmp_cols, existing_center_vector_col, generated_center_vector_col))) {
+      if (OB_FAIL(ObResolverUtils::append_generated_column(tmp_cols, existing_center_id_col, generated_center_id_col))) {
+      } else if (OB_FAIL(ObResolverUtils::append_generated_column(tmp_cols, existing_center_vector_col, generated_center_vector_col))) {
       } else if (OB_FAIL(adjust_vec_ivf_arg(&index_arg, data_schema, rowkey_size, allocator, tmp_cols))) {
       }
     } else if (is_pq_centroid_table) {
       int64_t rowkey_size = 0;
-      if (OB_FAIL(push_back_gen_col(tmp_cols, existing_pq_center_id_col, generated_pq_center_id_col))) {
-      } else if (OB_FAIL(push_back_gen_col(tmp_cols, existing_pq_center_vector_col, generated_pq_center_vector_col))) {
+      if (OB_FAIL(ObResolverUtils::append_generated_column(tmp_cols, existing_pq_center_id_col, generated_pq_center_id_col))) {
+      } else if (OB_FAIL(ObResolverUtils::append_generated_column(tmp_cols, existing_pq_center_vector_col, generated_pq_center_vector_col))) {
       } else if (OB_FAIL(adjust_vec_ivf_arg(&index_arg, data_schema, rowkey_size, allocator, tmp_cols))) {
       }
     } else if (is_pq_code_table) {
       int64_t rowkey_size = 0;
-      if (OB_FAIL(push_back_gen_col(tmp_cols, existing_center_id_col, generated_center_id_col))) {
+      if (OB_FAIL(ObResolverUtils::append_generated_column(tmp_cols, existing_center_id_col, generated_center_id_col))) {
       } else if (OB_FAIL(push_back_rowkey_col(tmp_cols, data_schema, rowkey_size))) {
-      } else if (OB_FAIL(push_back_gen_col(tmp_cols, existing_pq_center_ids_col, generated_pq_center_ids_col))) {
+      } else if (OB_FAIL(ObResolverUtils::append_generated_column(tmp_cols, existing_pq_center_ids_col, generated_pq_center_ids_col))) {
       } else if (OB_FAIL(adjust_vec_ivf_arg(&index_arg, data_schema, rowkey_size, allocator, tmp_cols))) {
       }
     } else if (is_pq_rowkey_cid_table) {
       int64_t rowkey_size = 0;
       if (OB_FAIL(push_back_rowkey_col(tmp_cols, data_schema, rowkey_size))) {
-      } else if (OB_FAIL(push_back_gen_col(tmp_cols, existing_center_id_col, generated_center_id_col))) {
-      } else if (OB_FAIL(push_back_gen_col(tmp_cols, existing_pq_center_ids_col, generated_pq_center_ids_col))) {
+      } else if (OB_FAIL(ObResolverUtils::append_generated_column(tmp_cols, existing_center_id_col, generated_center_id_col))) {
+      } else if (OB_FAIL(ObResolverUtils::append_generated_column(tmp_cols, existing_pq_center_ids_col, generated_pq_center_ids_col))) {
       } else if (OB_FAIL(adjust_vec_ivf_arg(&index_arg, data_schema, rowkey_size, allocator, tmp_cols))) {
       }
     }
@@ -2624,24 +2625,6 @@ int ObVecIndexBuilderUtil::push_back_rowkey_col(
   return ret;
 }
 
-
-int ObVecIndexBuilderUtil::push_back_gen_col(
-    ObIArray<const ObColumnSchemaV2 *> &cols,
-    const ObColumnSchemaV2 *existing_col,
-    ObColumnSchemaV2 *generated_col)
-{
-  int ret = OB_SUCCESS;
-  if (OB_NOT_NULL(existing_col)) {
-    if (OB_FAIL(cols.push_back(existing_col))) {
-    }
-  } else {
-    if (OB_ISNULL(generated_col)) {
-      ret = OB_ERR_UNEXPECTED;
-    } else if (OB_FAIL(cols.push_back(generated_col))) {
-    }
-  }
-  return ret;
-}
 
 int ObVecIndexBuilderUtil::construct_ivf_partial_column_info(
     char *vec_expr_def,

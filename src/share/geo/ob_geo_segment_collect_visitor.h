@@ -49,6 +49,8 @@ public:
   bool is_end(ObIWkbGeogLinearRing *geo) override { UNUSED(geo); return true;}
   bool set_after_visitor() { return false; }
 private:
+  template <typename Geometry>
+  int collect_line_segments(Geometry *geo);
   template<typename T_IBIN>
   int collect_line_segment(T_IBIN *geo);
   template<typename T_IBIN>

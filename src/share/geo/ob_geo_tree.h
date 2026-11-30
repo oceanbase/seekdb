@@ -33,6 +33,7 @@ static const int64_t POLY_PAGE_SIZE_GEO = 2048; // 8 poly
 static const int64_t GEOM_PAGE_SIZE_GEO = 512; //  128 geometry *
 
 class ObIGeoVisitor;
+class ObCartesianGeometrycollection;
 
 template <typename T>
 class ObGeomConstIterator : public array::Iterator<common::ObArray<T, ModulePageAllocator, false>, T>
@@ -1095,6 +1096,8 @@ public:
 
   template <typename T_GEO>
   static int collection_do_visit(T_GEO *geo, ObIGeoVisitor &visitor);
+
+  static int visit_and_compact_collection(ObCartesianGeometrycollection &geo, ObIGeoVisitor &visitor);
 
 };
 

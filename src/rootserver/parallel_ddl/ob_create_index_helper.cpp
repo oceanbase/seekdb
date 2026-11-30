@@ -69,7 +69,7 @@ int ObCreateIndexHelper::lock_objects_()
   const ObSysVariableSchema *sysvar_schema = nullptr;
   DEBUG_SYNC(BEFORE_PARALLEL_DDL_LOCK);
   if (OB_FAIL(check_inner_stat_())) {
-  } else if (OB_FAIL(lock_database_by_obj_name_())) {
+  } else if (OB_FAIL(lock_shared_database_by_name_(arg_.database_name_))) {
   } else if (OB_FAIL(check_database_legitimacy_())) {
   } else if (OB_FAIL(lock_objects_by_name_())) {
   } else if (OB_FAIL(lock_objects_by_id_())) {
@@ -98,17 +98,6 @@ int ObCreateIndexHelper::lock_objects_()
   }
   DEBUG_SYNC(AFTER_PARALLEL_DDL_LOCK);
   RS_TRACE(lock_objects);
-  return ret;
-}
-
-int ObCreateIndexHelper::lock_database_by_obj_name_()
-{
-  int ret = OB_SUCCESS;
-  const ObString &database_name = arg_.database_name_;
-  if (OB_FAIL(check_inner_stat_())) {
-  } else if (OB_FAIL(add_lock_object_by_database_name_(database_name, transaction::tablelock::SHARE))) {
-  } else if (OB_FAIL(lock_databases_by_name_())) {
-  }
   return ret;
 }
 

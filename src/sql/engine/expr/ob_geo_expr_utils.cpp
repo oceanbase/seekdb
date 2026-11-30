@@ -837,18 +837,6 @@ int ObGeoExprUtils::zoom_in_geos_for_relation(const ObSrsItem *srs, ObGeometry &
   return ret;
 }
 
-int ObGeoExprUtils::pack_geo_res(const ObExpr &expr, ObEvalCtx &ctx, ObDatum &res, const ObString &str)
-{
-  int ret = OB_SUCCESS;
-  ObTextStringDatumResult text_result(expr.datum_meta_.type_, &expr, &ctx, &res);
-  if (OB_FAIL(text_result.init(str.length()))) {
-  } else if (OB_FAIL(text_result.append(str.ptr(), str.length()))) {
-  } else {
-    text_result.set_result();
-  }
-  return ret;
-}
-
 int ObGeoExprUtils::reverse_coordinate(ObGeometry *geo, const char *func_name)
 {
   int ret = OB_SUCCESS;

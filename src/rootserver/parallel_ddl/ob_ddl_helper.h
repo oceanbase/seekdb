@@ -139,6 +139,7 @@ protected:
   int add_lock_object_by_database_name_(
       const ObString &database_name,
       const transaction::tablelock::ObTableLockMode lock_mode);
+  int lock_shared_database_by_name_(const common::ObString &database_name);
   int lock_databases_by_name_();
   // lock object name
   int add_lock_object_by_name_(

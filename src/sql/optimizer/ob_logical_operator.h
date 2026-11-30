@@ -1282,6 +1282,7 @@ public:
 
   int re_est_cost(EstimateCostInfo &param, double &card, double &cost);
   virtual int do_re_est_cost(EstimateCostInfo &param, double &card, double &op_cost, double &cost);
+  int set_estimated_cost_from_reestimate();
 
   virtual int est_ambient_card();
   int inner_est_ambient_card_by_child(int64_t child_idx);

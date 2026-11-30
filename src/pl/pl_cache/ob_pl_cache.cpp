@@ -141,26 +141,8 @@ int PCVPlSchemaObj::deep_copy_column_infos(const ObTableSchema *schema)
 int PCVPlSchemaObj::init(const ObTableSchema *schema)
 {
   int ret = OB_SUCCESS;
-
-  if (OB_ISNULL(schema) || OB_ISNULL(inner_alloc_)) {
-    ret = OB_INVALID_ARGUMENT;
-  } else {
-    database_id_ = schema->get_database_id();
-    schema_id_ = schema->get_table_id();
-    schema_version_ = schema->get_schema_version();
-    schema_type_ = TABLE_SCHEMA;
-    table_type_ = schema->get_table_type();
-    is_tmp_table_ = schema->is_tmp_table();
-    // copy table name
-    char *buf = nullptr;
-    const ObString &tname = schema->get_table_name_str();
-    if (nullptr == (buf = static_cast<char *>(inner_alloc_->alloc(tname.length())))) {
-      ret = OB_ALLOCATE_MEMORY_FAILED;
-    } else {
-      MEMCPY(buf, tname.ptr(), tname.length());
-      table_name_.assign_ptr(buf, tname.length());
-    }
-    OZ (deep_copy_column_infos(schema));
+  if (OB_FAIL(sql::PCVSchemaObj::init(schema))) {
+  } else if (OB_FAIL(deep_copy_column_infos(schema))) {
   }
   return ret;
 }
@@ -180,60 +162,9 @@ bool PCVPlSchemaObj::match_columns(ObIArray<ObPLTableColumnInfo> &column_infos) 
   return is_match;
 }
 
-bool PCVPlSchemaObj::operator==(const PCVPlSchemaObj &other) const
-{
-  bool ret = true;
-  if (schema_type_ != other.schema_type_) {
-    ret = false;
-  } else if (TABLE_SCHEMA == other.schema_type_) {
-    ret = true &&
-          database_id_ == other.database_id_ &&
-          schema_id_ == other.schema_id_ &&
-          schema_version_ == other.schema_version_ &&
-          table_type_ == other.table_type_;
-  } else {
-    ret = schema_id_ == other.schema_id_ &&
-          schema_version_ == other.schema_version_;
-  }
-  return ret;
-}
-
-int PCVPlSchemaObj::init_without_copy_name(const ObSimpleTableSchemaV2 *schema)
-{
-  int ret = OB_SUCCESS;
-
-  if (OB_ISNULL(schema)) {
-    ret = OB_INVALID_ARGUMENT;
-  } else {
-    database_id_ = schema->get_database_id();
-    schema_id_ = schema->get_table_id();
-    schema_version_ = schema->get_schema_version();
-    schema_type_ = TABLE_SCHEMA;
-    table_type_ = schema->get_table_type();
-    is_tmp_table_ = schema->is_tmp_table();
-
-    table_name_ = schema->get_table_name_str();
-  }
-  return ret;
-}
-
-int PCVPlSchemaObj::init_with_version_obj(const ObSchemaObjVersion &schema_obj_version)
-{
-  int ret = OB_SUCCESS;
-  schema_type_ = schema_obj_version.get_schema_type();
-  schema_id_ = schema_obj_version.object_id_;
-  schema_version_ = schema_obj_version.version_;
-  return ret;
-}
-
 void PCVPlSchemaObj::reset()
 {
-  database_id_ = common::OB_INVALID_ID;
-  schema_id_ = common::OB_INVALID_ID;
-  schema_type_ = OB_MAX_SCHEMA;
-  schema_version_ = 0;
-  table_type_ = MAX_TABLE_TYPE;
-  is_tmp_table_ = false;
+  reset_schema_metadata();
   column_cnt_ = 0;
   if (inner_alloc_ != nullptr) {
     if (table_name_.ptr() != nullptr) {

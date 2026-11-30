@@ -115,7 +115,8 @@ int ObGeoSegmentCollectVisitor::collect_segment(T_IBIN *geo)
   return ret;
 }
 
-int ObGeoSegmentCollectVisitor::visit(ObIWkbGeomLineString *geo)
+template <typename Geometry>
+int ObGeoSegmentCollectVisitor::collect_line_segments(Geometry *geo)
 {
   int ret = OB_SUCCESS;
   if (is_collect_mono_) {
@@ -128,51 +129,26 @@ int ObGeoSegmentCollectVisitor::visit(ObIWkbGeomLineString *geo)
   } else if (OB_FAIL(collect_segment(geo))) {
   }
   return ret;
+}
+
+int ObGeoSegmentCollectVisitor::visit(ObIWkbGeomLineString *geo)
+{
+  return collect_line_segments(geo);
 }
 
 int ObGeoSegmentCollectVisitor::visit(ObIWkbGeogLineString *geo)
 {
-  int ret = OB_SUCCESS;
-  if (is_collect_mono_) {
-    if (OB_ISNULL(line_segments_)) {
-      ret = OB_ERR_NULL_VALUE;
-    } else if (OB_FAIL(collect_line_segment(geo))) {
-    }
-  } else if (OB_ISNULL(segments_)) {
-    ret = OB_ERR_NULL_VALUE;
-  } else if (OB_FAIL(collect_segment(geo))) {
-  }
-  return ret;
+  return collect_line_segments(geo);
 }
 
 int ObGeoSegmentCollectVisitor::visit(ObIWkbGeomLinearRing *geo)
 {
-  int ret = OB_SUCCESS;
-  if (is_collect_mono_) {
-    if (OB_ISNULL(line_segments_)) {
-      ret = OB_ERR_NULL_VALUE;
-    } else if (OB_FAIL(collect_line_segment(geo))) {
-    }
-  } else if (OB_ISNULL(segments_)) {
-    ret = OB_ERR_NULL_VALUE;
-  } else if (OB_FAIL(collect_segment(geo))) {
-  }
-  return ret;
+  return collect_line_segments(geo);
 }
 
 int ObGeoSegmentCollectVisitor::visit(ObIWkbGeogLinearRing *geo)
 {
-  int ret = OB_SUCCESS;
-  if (is_collect_mono_) {
-    if (OB_ISNULL(line_segments_)) {
-      ret = OB_ERR_NULL_VALUE;
-    } else if (OB_FAIL(collect_line_segment(geo))) {
-    }
-  } else if (OB_ISNULL(segments_)) {
-    ret = OB_ERR_NULL_VALUE;
-  } else if (OB_FAIL(collect_segment(geo))) {
-  }
-  return ret;
+  return collect_line_segments(geo);
 }
 
 } // namespace common

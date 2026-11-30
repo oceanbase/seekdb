@@ -140,6 +140,8 @@ public:
                                 const bool is_rollback,
                                 ObEndTransAsyncCallback *callback = NULL,
                                 bool reset_trans_variable = true);
+  static int implicit_end_trans_if_active(ObSQLSessionInfo &session, ObExecContext &ctx,
+                                          bool is_rollback, bool can_async = false);
   static int end_trans(ObSQLSessionInfo *session,
                        bool &need_disconnect,
                        TransState &trans_state,

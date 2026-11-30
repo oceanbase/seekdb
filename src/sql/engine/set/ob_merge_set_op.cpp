@@ -44,6 +44,18 @@ ObMergeSetOp::ObMergeSetOp(ObExecContext &exec_ctx, const ObOpSpec &spec, ObOpIn
     use_last_row_(false)
 {}
 
+int ObMergeSetOp::open_merge_set_with_skip()
+{
+  int ret = OB_SUCCESS;
+  if (OB_UNLIKELY(nullptr == left_ || nullptr == right_)) {
+    ret = OB_ERR_UNEXPECTED;
+  } else if (OB_FAIL(ObMergeSetOp::inner_open())) {
+  } else {
+    need_skip_init_row_ = true;
+  }
+  return ret;
+}
+
 int ObMergeSetOp::inner_open()
 {
   int ret = OB_SUCCESS;

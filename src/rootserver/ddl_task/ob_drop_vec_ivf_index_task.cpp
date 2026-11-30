@@ -310,23 +310,7 @@ int ObDropVecIVFIndexTask::check_switch_succ()
 */
 int ObDropVecIVFIndexTask::prepare(const share::ObDDLTaskStatus &new_status)
 {
-  int ret = OB_SUCCESS;
-  bool state_finished = false;
-  DEBUG_SYNC(DROP_VECTOR_INDEX_PREPARE_STATUS);
-  if (OB_UNLIKELY(!is_inited_)) {
-    ret = OB_NOT_INIT;
-  } else if (ObDDLTaskStatus::PREPARE != task_status_) {
-    ret = OB_STATE_NOT_MATCH;
-  } else {
-    state_finished = true;
-  }
-  if (state_finished) {
-    if (OB_FAIL(switch_status(new_status, true, ret))) {
-    } else {
-      LOG_INFO("prepare success", K(ret), K(parent_task_id_), K(task_id_), K(*this));
-    }
-  }
-  return ret;
+  return prepare_drop_vec_index(new_status);
 }
 
 int ObDropVecIVFIndexTask::drop_aux_index_table(const share::ObDDLTaskStatus &new_status)

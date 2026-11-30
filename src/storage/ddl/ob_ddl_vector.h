@@ -17,7 +17,11 @@
 #pragma once
 
 #include "common/datum/ob_datum.h"
+#include "query/engine/vector/ob_continuous_base.h"
+#include "query/engine/vector/ob_discrete_base.h"
 #include "query/engine/vector/ob_i_vector.h"
+#include "query/engine/vector/ob_uniform_base.h"
+#include <type_traits>
 #include "common/object/ob_object.h"
 
 namespace oceanbase
@@ -89,6 +93,24 @@ public:
   static int create_vector(const common::ObObjMeta &col_type, bool is_nullable,
                            const int64_t max_batch_size, ObIAllocator &allocator,
                            ObDDLVector *&vector);
+
+protected:
+  template <typename CopyVector, typename CopyDatums>
+  static int copy_varlen_vector(ObIVector *src, CopyVector copy_vector, CopyDatums copy_datums)
+  {
+    switch (src->get_format()) {
+      case VEC_CONTINUOUS:
+        return copy_vector(static_cast<ObContinuousBase *>(src));
+      case VEC_DISCRETE:
+        return copy_vector(static_cast<ObDiscreteBase *>(src));
+      case VEC_UNIFORM:
+        return copy_datums(static_cast<ObUniformBase *>(src)->get_datums(), std::false_type{});
+      case VEC_UNIFORM_CONST:
+        return copy_datums(static_cast<ObUniformBase *>(src)->get_datums(), std::true_type{});
+      default:
+        return OB_ERR_UNEXPECTED;
+    }
+  }
 };
 
 } // namespace storage

@@ -183,6 +183,29 @@ int ObSqlTransControl::implicit_end_trans(ObExecContext &exec_ctx,
                    reset_trans_variable);
 }
 
+int ObSqlTransControl::implicit_end_trans_if_active(
+    ObSQLSessionInfo &session_info, ObExecContext &ctx, bool is_rollback, bool can_async)
+{
+  int ret = OB_SUCCESS;
+  bool is_async = false;
+  if (session_info.is_in_transaction()) {
+    is_async = !is_rollback && ctx.is_end_trans_async() && can_async;
+    if (!is_async) {
+      if (OB_FAIL(ObSqlTransControl::implicit_end_trans(ctx, is_rollback))) {
+      }
+    } else {
+      ObEndTransAsyncCallback &callback = session_info.get_end_trans_cb();
+      if (OB_FAIL(ObSqlTransControl::implicit_end_trans(ctx, is_rollback, &callback))) {
+      }
+      ctx.get_trans_state().set_end_trans_executed(OB_SUCCESS == ret);
+    }
+  } else {
+    ObSqlTransControl::reset_session_tx_state(&session_info, true);
+    ctx.set_need_disconnect(false);
+  }
+  return ret;
+}
+
 int ObSqlTransControl::explicit_end_trans(ObExecContext &exec_ctx, const bool is_rollback, const ObString hint)
 {
   ObSQLSessionInfo *session = exec_ctx.get_my_session();

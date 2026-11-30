@@ -172,19 +172,7 @@ int ObLogSubPlanFilter::est_ambient_card()
 
 int ObLogSubPlanFilter::est_cost()
 {
-  int ret = OB_SUCCESS;
-  double card = 0.0;
-  double op_cost = 0.0;
-  double cost = 0.0;
-  EstimateCostInfo param;
-  param.need_parallel_ = get_parallel();
-  if (OB_FAIL(do_re_est_cost(param, card, op_cost, cost))) {
-  } else {
-    set_card(card);
-    set_op_cost(op_cost);
-    set_cost(cost);
-  }
-  return ret;
+  return set_estimated_cost_from_reestimate();
 }
 
 int ObLogSubPlanFilter::do_re_est_cost(EstimateCostInfo &param, double &card, double &op_cost, double &cost)

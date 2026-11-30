@@ -293,16 +293,7 @@ int ObDictEncoder::store_dict(const ObDatum &datum, char *buf, int64_t &len)
 
 int ObDictEncoder::get_row_checksum(int64_t &checksum) const
 {
-  int ret = OB_SUCCESS;
-  if (OB_UNLIKELY(!is_inited_)) {
-    ret = OB_NOT_INIT;
-  } else {
-    checksum = 0;
-    FOREACH(l, *ht_) {
-      checksum += l->header_->datum_->checksum(0) * l->size_;
-    }
-  }
-  return ret;
+  return get_dictionary_row_checksum(ht_, checksum);
 }
 
 bool ObDictEncoder::DictCmp::operator()(

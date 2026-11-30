@@ -38,6 +38,7 @@ class ObLS;
 namespace mds
 {
 class MdsCtx;
+class BufferCtx;
 }
 }
 
@@ -68,6 +69,26 @@ public:
 
 
 protected:
+  template <typename UserData>
+  int init_mds_status_replay(
+      mds::BufferCtx &user_ctx, const share::SCN &scn, const UserData &user_data,
+      mds::BufferCtx *&replay_ctx, share::SCN &replay_scn, const UserData *&replay_data)
+  {
+    int ret = OB_SUCCESS;
+    if (OB_UNLIKELY(is_inited_)) {
+      ret = OB_INIT_TWICE;
+      STORAGE_LOG(WARN, "tablet create replay executor init twice", KR(ret), K_(is_inited));
+    } else if (OB_UNLIKELY(!scn.is_valid())) {
+      ret = OB_INVALID_ARGUMENT;
+    } else {
+      replay_ctx = &user_ctx;
+      replay_scn = scn;
+      is_inited_ = true;
+      replay_data = &user_data;
+    }
+    return ret;
+  }
+
   // Check whether replay updates tablet create/delete/split MDS status.
   virtual bool is_replay_update_tablet_status_() const = 0;
 

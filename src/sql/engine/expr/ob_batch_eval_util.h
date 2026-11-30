@@ -19,6 +19,8 @@
 
 #include <type_traits>
 
+#include "common/wide_integer/ob_wide_integer.h"
+
 #include "sql/engine/expr/ob_expr.h"
 #include "sql/engine/expr/ob_array_expr_utils.h"
 
@@ -29,6 +31,8 @@ namespace sql
 
 using common::OB_SUCCESS;
 using common::number::ObNumber;
+
+int check_mysql_decimal_int_result(const common::int512_t &res);
 
 // Batch evaluate operand of binary operator
 int binary_operand_batch_eval(const ObExpr &expr,

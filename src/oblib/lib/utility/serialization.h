@@ -142,6 +142,28 @@ inline int decode_i8(const char *buf, const int64_t data_len, int64_t &pos, int8
   return ret;
 }
 
+inline int encode_checked_i8(char *buf, const int64_t len, int64_t &pos, const int8_t value)
+{
+  int ret = OB_SUCCESS;
+  if (OB_ISNULL(buf) || OB_UNLIKELY(len <= 0) || OB_UNLIKELY(pos < 0)) {
+    ret = OB_INVALID_ARGUMENT;
+  } else {
+    ret = encode_i8(buf, len, pos, value);
+  }
+  return ret;
+}
+
+inline int decode_checked_i8(const char *buf, const int64_t len, int64_t &pos, int8_t *value)
+{
+  int ret = OB_SUCCESS;
+  if (OB_ISNULL(buf) || OB_UNLIKELY(len <= 0) || OB_UNLIKELY(pos < 0)) {
+    ret = OB_INVALID_ARGUMENT;
+  } else {
+    ret = decode_i8(buf, len, pos, value);
+  }
+  return ret;
+}
+
 /**
  * @brief Enocde a 16-bit integer in big-endian order
  *
@@ -1539,20 +1561,7 @@ inline int encode_precise_datetime_type(char *buf, const int64_t buf_len, int64_
 inline int decode_precise_datetime_type(const char *buf, const int64_t data_len, int8_t first_byte,
                                         int64_t &pos, int64_t &val, bool &is_add)
 {
-  int ret = OB_DESERIALIZE_ERROR;
-  if ((NULL == buf) || (data_len - pos < 0)) {
-    ret = OB_DESERIALIZE_ERROR;
-  } else {
-    bool is_neg = test_bit(first_byte, OB_DATETIME_SIGN_BIT);
-    is_add = test_bit(first_byte, OB_DATETIME_OPERATION_BIT);
-
-    int64_t __v = 0;
-
-    if (OB_SUCCESS == (ret = __decode_time_type(buf, data_len, first_byte, pos, __v))) {
-      val = is_neg ? -__v : __v;
-    }
-  }
-  return ret;
+  return decode_datetime_type(buf, data_len, first_byte, pos, val, is_add);
 }
 
 inline int64_t encoded_length_modifytime(int64_t value)

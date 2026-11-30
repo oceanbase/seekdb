@@ -7332,22 +7332,32 @@ int ObMockFKParentTableSchema::set_foreign_key_infos(const ObIArray<ObForeignKey
   return ret;
 }
 
-int ObMockFKParentTableSchema::add_foreign_key_info(const ObForeignKeyInfo &foreign_key_info)
+int ObSchema::copy_foreign_key_info(const ObForeignKeyInfo &src, ObForeignKeyInfo &dst)
 {
   int ret = OB_SUCCESS;
-  int64_t new_fk_idx = foreign_key_infos_.count();
-  if (OB_FAIL(foreign_key_infos_.push_back(ObForeignKeyInfo()))) {
-  } else {
-    const ObString &foreign_key_name = foreign_key_info.foreign_key_name_;
-    ObForeignKeyInfo &foreign_info = foreign_key_infos_.at(new_fk_idx);
-    if (nullptr == new (&foreign_info) ObForeignKeyInfo(allocator_)) {
-      ret = OB_ERR_UNEXPECTED;
-    } else if (OB_FAIL(foreign_info.assign(foreign_key_info))) {
-    } else if (!foreign_key_name.empty()
-               && OB_FAIL(deep_copy_str(foreign_key_name, foreign_info.foreign_key_name_))) {
-    }
+  if (nullptr == new (&dst) ObForeignKeyInfo(allocator_)) {
+    ret = OB_ERR_UNEXPECTED;
+  } else if (OB_FAIL(dst.assign(src))) {
+  } else if (!src.foreign_key_name_.empty()
+             && OB_FAIL(deep_copy_str(src.foreign_key_name_, dst.foreign_key_name_))) {
   }
   return ret;
+}
+
+int ObSchema::append_foreign_key_info(
+    ObIArray<ObForeignKeyInfo> &foreign_key_infos, const ObForeignKeyInfo &foreign_key_info)
+{
+  int ret = OB_SUCCESS;
+  const int64_t new_fk_idx = foreign_key_infos.count();
+  if (OB_FAIL(foreign_key_infos.push_back(ObForeignKeyInfo()))) {
+  } else if (OB_FAIL(copy_foreign_key_info(foreign_key_info, foreign_key_infos.at(new_fk_idx)))) {
+  }
+  return ret;
+}
+
+int ObMockFKParentTableSchema::add_foreign_key_info(const ObForeignKeyInfo &foreign_key_info)
+{
+  return append_foreign_key_info(foreign_key_infos_, foreign_key_info);
 }
 
 int ObMockFKParentTableSchema::set_column_array(const ObMockFKParentTableColumnArray &other)

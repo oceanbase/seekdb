@@ -20,6 +20,7 @@
 #include "share/rc/ob_server_runtime.h"
 #include "ob_sql.h"
 #include "sql/ob_query_retry_ctrl.h"
+#include "sql/ob_sql_trans_control.h"
 #include "query/protocol/ob_client_protocol.h"
 #include "sql/resolver/expr/ob_raw_expr_util.h"
 #include "sql/resolver/ob_stmt_resolver.h"
@@ -859,13 +860,13 @@ int ObSPIService::spi_calc_expr(ObPLExecCtx *ctx,
                   (tmp_ret = ObSqlTransControl::rollback_savepoint(*ctx->exec_ctx_, PL_INNER_EXPR_SAVEPOINT))) {
               }
             } else if (ctx->exec_ctx_->get_my_session()->get_in_transaction()) {
-              tmp_ret = ObPLContext::implicit_end_trans(*ctx->exec_ctx_->get_my_session(), *ctx->exec_ctx_, true);
+              tmp_ret = ObSqlTransControl::implicit_end_trans_if_active(*ctx->exec_ctx_->get_my_session(), *ctx->exec_ctx_, true);
             }
             ret = OB_SUCCESS == ret ? tmp_ret : ret;
           } else if (ctx->exec_ctx_->get_my_session()->get_local_autocommit() && !explicit_trans) {
             int tmp_ret = OB_SUCCESS;
             if (OB_SUCCESS == ret) {
-              if (OB_SUCCESS != (tmp_ret = ObPLContext::implicit_end_trans(*ctx->exec_ctx_->get_my_session(), *ctx->exec_ctx_, false, true))) {
+              if (OB_SUCCESS != (tmp_ret = ObSqlTransControl::implicit_end_trans_if_active(*ctx->exec_ctx_->get_my_session(), *ctx->exec_ctx_, false, true))) {
               }
             }
             ret = OB_SUCCESS == ret ? tmp_ret : ret;

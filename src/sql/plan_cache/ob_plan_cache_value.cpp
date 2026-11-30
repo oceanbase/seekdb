@@ -30,6 +30,16 @@ namespace oceanbase
 namespace sql
 {
 
+void PCVSchemaObj::assign_table_schema_metadata(const ObSimpleTableSchemaV2 &schema)
+{
+  database_id_ = schema.get_database_id();
+  schema_id_ = schema.get_table_id();
+  schema_version_ = schema.get_schema_version();
+  schema_type_ = TABLE_SCHEMA;
+  table_type_ = schema.get_table_type();
+  is_tmp_table_ = schema.is_tmp_table();
+}
+
 int PCVSchemaObj::init(const ObTableSchema *schema)
 {
   int ret = OB_SUCCESS;
@@ -37,12 +47,7 @@ int PCVSchemaObj::init(const ObTableSchema *schema)
   if (OB_ISNULL(schema) || OB_ISNULL(inner_alloc_)) {
     ret = OB_INVALID_ARGUMENT;
   } else {
-    database_id_ = schema->get_database_id();
-    schema_id_ = schema->get_table_id();
-    schema_version_ = schema->get_schema_version();
-    schema_type_ = TABLE_SCHEMA;
-    table_type_ = schema->get_table_type();
-    is_tmp_table_ = schema->is_tmp_table();
+    assign_table_schema_metadata(*schema);
     // copy table name
     char *buf = nullptr;
     const ObString &tname = schema->get_table_name_str();
@@ -81,12 +86,7 @@ int PCVSchemaObj::init_without_copy_name(const ObSimpleTableSchemaV2 *schema)
   if (OB_ISNULL(schema)) {
     ret = OB_INVALID_ARGUMENT;
   } else {
-    database_id_ = schema->get_database_id();
-    schema_id_ = schema->get_table_id();
-    schema_version_ = schema->get_schema_version();
-    schema_type_ = TABLE_SCHEMA;
-    table_type_ = schema->get_table_type();
-    is_tmp_table_ = schema->is_tmp_table();
+    assign_table_schema_metadata(*schema);
 
     table_name_ = schema->get_table_name_str();
   }
@@ -102,7 +102,7 @@ int PCVSchemaObj::init_with_version_obj(const ObSchemaObjVersion &schema_obj_ver
   return ret;
 }
 
-void PCVSchemaObj::reset()
+void PCVSchemaObj::reset_schema_metadata()
 {
   database_id_ = common::OB_INVALID_ID;
   schema_id_ = common::OB_INVALID_ID;
@@ -110,6 +110,11 @@ void PCVSchemaObj::reset()
   schema_version_ = 0;
   table_type_ = MAX_TABLE_TYPE;
   is_tmp_table_ = false;
+}
+
+void PCVSchemaObj::reset()
+{
+  reset_schema_metadata();
   if (inner_alloc_ != nullptr && table_name_.ptr() != nullptr) {
     inner_alloc_->free(table_name_.ptr());
     table_name_.reset();

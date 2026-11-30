@@ -850,19 +850,6 @@ int ObConstraintTask::cleanup_impl()
   return ret;
 }
 
-int ObConstraintTask::remove_task_record()
-{
-  int ret = OB_SUCCESS;
-  if (OB_UNLIKELY(!is_inited_)) {
-    ret = OB_NOT_INIT;
-  } else if (OB_ISNULL(GCTX.sql_proxy_)) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(ObDDLTaskRecordOperator::delete_record(*GCTX.sql_proxy_,
-                                                            task_id_))) {
-  }
-  return ret;
-}
-
 int ObConstraintTask::fail()
 {
   int ret = OB_SUCCESS;
@@ -1687,29 +1674,15 @@ int ObConstraintTask::check_health()
 
 int ObConstraintTask::serialize_params_to_message(char *buf, const int64_t buf_len, int64_t &pos) const
 {
-  int ret = OB_SUCCESS;
-  if (OB_UNLIKELY(nullptr == buf || buf_len <= 0)) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(ObDDLTask::serialize_params_to_message(buf, buf_len, pos))) {
-  } else if (OB_FAIL(alter_table_arg_.serialize(buf, buf_len, pos))) {
-  }
-  return ret;
+  return serialize_alter_table_params(alter_table_arg_, buf, buf_len, pos);
 }
 
 int ObConstraintTask::deserialize_params_from_message(const char *buf, const int64_t data_len, int64_t &pos)
 {
-  int ret = OB_SUCCESS;
-  ObAlterTableArg tmp_arg;
-  if (OB_UNLIKELY(nullptr == buf || data_len <= 0)) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(ObDDLTask::deserialize_params_from_message(buf, data_len, pos))) {
-  } else if (OB_FAIL(tmp_arg.deserialize(buf, data_len, pos))) {
-  } else if (OB_FAIL(deep_copy_table_arg(allocator_, tmp_arg, alter_table_arg_))) {
-  }
-  return ret;
+  return deserialize_alter_table_params(allocator_, alter_table_arg_, buf, data_len, pos);
 }
 
 int64_t ObConstraintTask::get_serialize_param_size() const
 {
-  return alter_table_arg_.get_serialize_size() + ObDDLTask::get_serialize_param_size();
+  return alter_table_params_size(alter_table_arg_);
 }

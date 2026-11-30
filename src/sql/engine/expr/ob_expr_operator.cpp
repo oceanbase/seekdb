@@ -1949,6 +1949,67 @@ int ObExprOperator::calc_cmp_type3(ObExprResType &type,
   return ret;
 }
 // Used for type inference of trigonometric functions as well as square root, exponential, and logarithmic functions
+int ObExprOperator::calc_integer_result_type_with_enumset_arg(ObExprResType &type, ObExprResType &arg)
+{
+  type.set_int();
+  type.set_scale(common::DEFAULT_SCALE_FOR_INTEGER);
+  type.set_precision(common::ObAccuracy::DDL_DEFAULT_ACCURACY[common::ObIntType].precision_);
+  if (ob_is_enumset_tc(arg.get_type())) {
+    arg.set_calc_type(common::ObVarcharType);
+  }
+  return common::OB_SUCCESS;
+}
+
+void ObExprOperator::set_not_null_uint64_result_type(ObExprResType &type)
+{
+  const ObAccuracy &accuracy = ObAccuracy::DDL_DEFAULT_ACCURACY[ObUInt64Type];
+  type.set_uint64();
+  type.set_scale(accuracy.get_scale());
+  type.set_precision(accuracy.get_precision());
+  type.set_result_flag(NOT_NULL_FLAG);
+}
+
+int ObExprOperator::calc_unsigned_count_result_type(
+    ObExprResType &type, const ObExprResType *types, int64_t param_num)
+{
+  int ret = OB_SUCCESS;
+  if (OB_UNLIKELY(param_num < 1) || OB_ISNULL(types)) {
+    ret = OB_INVALID_ARGUMENT;
+  } else {
+    set_not_null_uint64_result_type(type);
+  }
+  return ret;
+}
+
+int ObExprOperator::calc_double_result_type_with_arg_cast(ObExprResType &type, ObExprResType &type1) const
+{
+  int ret = OB_SUCCESS;
+  if (NOT_ROW_DIMENSION != row_dimension_ || ObMaxType == type1.get_type()) {
+    ret = OB_ERR_INVALID_TYPE_FOR_OP;
+  } else {
+    type.set_double();
+    type1.set_calc_type(ObDoubleType);
+    ObExprOperator::calc_result_flag1(type, type1);
+  }
+  return ret;
+}
+
+int ObExprOperator::calc_trig_function_result_type(
+    ObExprResType &type, ObExprResType *types, int64_t type_num, common::ObExprTypeCtx &type_ctx) const
+{
+  int ret = OB_SUCCESS;
+  if (OB_UNLIKELY(NULL == types || type_num <= 0 || type_num > 2)) {
+    ret = OB_ERR_PARAM_SIZE;
+  } else {
+    if (1 == type_num) {
+      ret = calc_trig_function_result_type1(type, types[0], type_ctx);
+    } else {
+      ret = calc_trig_function_result_type2(type, types[0], types[1], type_ctx);
+    }
+  }
+  return ret;
+}
+
 int ObExprOperator::calc_trig_function_result_type1(ObExprResType &type,
                                                     ObExprResType &type1,
                                                     common::ObExprTypeCtx &type_ctx) const

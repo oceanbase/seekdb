@@ -540,9 +540,6 @@ public:
                                      const ObCastMode cast_mode, ObDecimalIntBuilder &val,
                                      const ObUserLoggingCtx *column_conv_ctx = NULL);
 
-  static int align_decint_precision_unsafe(const ObDecimalInt *decint, const int32_t int_bytes,
-                                           const int32_t expected_int_bytes,
-                                           ObDecimalIntBuilder &res);
   static void get_decint_cast(ObObjTypeClass in_tc, ObPrecision in_prec, ObScale in_scale,
                               ObPrecision out_prec, ObScale out_scale, bool is_explicit,
                               ObExpr::EvalBatchFunc &batch_cast_func, ObExpr::EvalFunc &cast_func);

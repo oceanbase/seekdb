@@ -36,16 +36,7 @@ ObPxOrderedCoordOp::ObPxOrderedCoordOp(ObExecContext &exec_ctx, const ObOpSpec &
     serial_scheduler_(coord_info_, *this, listener_),
     parallel_scheduler_(coord_info_, *this, listener_, msg_proc_),
     msg_proc_(coord_info_, listener_, *this),
-    sqc_finish_msg_proc_(exec_ctx, msg_proc_),
-    barrier_piece_msg_proc_(exec_ctx, msg_proc_),
-    winbuf_piece_msg_proc_(exec_ctx, msg_proc_),
-    interrupt_proc_(exec_ctx, msg_proc_),
-    sample_piece_msg_proc_(exec_ctx, msg_proc_),
-    rd_wf_piece_msg_proc_(exec_ctx, msg_proc_),
-    init_channel_piece_msg_proc_(exec_ctx, msg_proc_),
-    reporting_wf_piece_msg_proc_(exec_ctx, msg_proc_),
-    opt_stats_gather_piece_msg_proc_(exec_ctx, msg_proc_),
-    join_filter_count_row_piece_msg_proc_(exec_ctx, msg_proc_),
+    message_processors_(exec_ctx, msg_proc_),
     readers_(NULL),
     receive_order_(),
     reader_cnt_(0),
@@ -100,21 +91,7 @@ int ObPxOrderedCoordOp::inner_close()
 
 int ObPxOrderedCoordOp::setup_loop_proc()
 {
-  int ret = OB_SUCCESS;
-  msg_loop_.clear_all_proc();
-  (void)msg_loop_
-      .register_processor(px_row_msg_proc_)
-      .register_processor(sqc_finish_msg_proc_)
-      .register_processor(barrier_piece_msg_proc_)
-      .register_processor(winbuf_piece_msg_proc_)
-      .register_processor(sample_piece_msg_proc_)
-      .register_processor(rd_wf_piece_msg_proc_)
-      .register_processor(init_channel_piece_msg_proc_)
-      .register_processor(reporting_wf_piece_msg_proc_)
-      .register_processor(opt_stats_gather_piece_msg_proc_)
-      .register_processor(join_filter_count_row_piece_msg_proc_)
-      .register_interrupt_processor(interrupt_proc_);
-  return ret;
+  return message_processors_.setup(msg_loop_, px_row_msg_proc_);
 }
 
 int ObPxOrderedCoordOp::inner_get_next_row()

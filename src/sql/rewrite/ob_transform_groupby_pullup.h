@@ -155,8 +155,6 @@ private:
                     ObRawExpr *not_null_column,
                     ObRawExpr *&expr);
 
-  int has_group_by_op(ObLogicalOperator *op,
-                      bool &bret);
 
 
   int check_hint_valid(const ObDMLStmt &stmt,
@@ -201,23 +199,6 @@ private:
                                      const ObDMLStmt &stmt,
                                      uint64_t table_id,
                                      bool &is_inner_path);
-
-private:
-  // help functions
-  int64_t get_count_sum_num(const ObIArray<ObRawExpr *> &exprs)
-  {
-    int64_t num = 0;
-    for (int64_t i = 0; i < exprs.count(); ++i) {
-      if (OB_ISNULL(exprs.at(i))) {
-        // do nothing
-      } else if (exprs.at(i)->get_expr_type() == T_FUN_SUM ||
-                 exprs.at(i)->get_expr_type() == T_FUN_COUNT) {
-        ++num;
-      }
-    }
-    return num;
-  }
-
 
 };
 

@@ -252,6 +252,24 @@ int ObDASLookupIter::inner_get_next_rows(int64_t &count, int64_t capacity)
   return ret;
 }
 
+int ObDASLookupIter::add_rowkeys(int64_t count)
+{
+  int ret = OB_SUCCESS;
+  if (OB_ISNULL(eval_ctx_)) {
+    ret = OB_ERR_UNEXPECTED;
+  } else {
+    ObEvalCtx::BatchInfoScopeGuard batch_info_guard(*eval_ctx_);
+    batch_info_guard.set_batch_size(count);
+    for (int i = 0; OB_SUCC(ret) && i < count; i++) {
+      batch_info_guard.set_batch_idx(i);
+      if (OB_FAIL(add_rowkey())) {
+      }
+    }
+  }
+
+  return ret;
+}
+
 int ObDASLookupIter::build_lookup_range(ObNewRange &range)
 {
   int ret = OB_SUCCESS;

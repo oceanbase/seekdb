@@ -18,6 +18,8 @@
 #define OCEANBASE_BASIC_OB_RA_DATUM_STORE_H_
 
 #include "share/ob_define.h"
+#include "sql/engine/basic/ob_chunk_store_util.h"
+#include "sql/engine/basic/ob_shrink_buffer.h"
 #include "lib/container/ob_se_array.h"
 #include "lib/allocator/page_arena.h"
 #include "lib/utility/ob_print_utils.h"
@@ -40,34 +42,7 @@ class ObRADatumStore
 {
 public:
 
-  class ShrinkBuffer
-  {
-  public:
-    ShrinkBuffer() : data_(NULL), head_(0), tail_(0), cap_(0) {}
-
-    int init(char *buf, const int64_t buf_size);
-    inline int64_t remain() const { return tail_ - head_; }
-    inline char *data() { return data_; }
-    inline char *head() const { return data_ + head_; }
-    inline int64_t head_size() const { return head_; }
-    inline char *tail() const { return data_ + tail_; }
-    inline int64_t tail_size() const { return cap_ - tail_; }
-    inline int64_t capacity() const { return cap_; }
-    inline bool is_inited() const { return NULL != data_; }
-
-    inline void reset() { *this = ShrinkBuffer(); }
-    inline void reuse() { head_ = 0; tail_ = cap_; }
-    inline int fill_head(int64_t size);
-    inline int fill_tail(int64_t size);
-    inline int compact();
-
-    TO_STRING_KV(KP_(data), K_(head), K_(tail), K_(cap));
-  private:
-    char *data_;
-    int64_t head_;
-    int64_t tail_;
-    int64_t cap_;
-  };
+  using ShrinkBuffer = ObShrinkBuffer<true>;
 
   class LinkNode : public common::ObDLinkBase<LinkNode>
   {
@@ -455,61 +430,10 @@ private:
   DISALLOW_COPY_AND_ASSIGN(ObRADatumStore);
 };
 
-inline int ObRADatumStore::ShrinkBuffer::fill_head(int64_t size)
-{
-  int ret = common::OB_SUCCESS;
-  if (size < -head_) {
-    ret = common::OB_INVALID_ARGUMENT;
-    SQL_ENG_LOG(WARN, "invalid argument", K(size), K_(head));
-  } else if (size > remain()) {
-    ret = common::OB_BUF_NOT_ENOUGH;
-    SQL_ENG_LOG(WARN, "buffer not enough", K(size), "remain", remain());
-  } else {
-    head_ += size;
-  }
-  return ret;
-}
-
-inline int ObRADatumStore::ShrinkBuffer::fill_tail(int64_t size)
-{
-  int ret = common::OB_SUCCESS;
-  if (size < -tail_size()) {
-    ret = common::OB_INVALID_ARGUMENT;
-    SQL_ENG_LOG(WARN, "invalid argument", K(size), "tail_size", tail_size());
-  } else if (size > remain()) {
-    ret = common::OB_BUF_NOT_ENOUGH;
-    SQL_ENG_LOG(WARN, "buffer not enough", K(size), "remain", remain());
-  } else {
-    tail_ -= size;
-  }
-  return ret;
-}
-
-inline int ObRADatumStore::ShrinkBuffer::compact()
-{
-  int ret = common::OB_SUCCESS;
-  if (!is_inited()) {
-    ret = common::OB_NOT_INIT;
-    SQL_ENG_LOG(WARN, "not inited", K(ret));
-  } else {
-    MEMMOVE(head(), tail(), tail_size());
-    head_ += tail_size();
-    tail_ = cap_;
-  }
-  return ret;
-}
-
 inline bool ObRADatumStore::IndexBlock::row_in_pos(const int64_t row_id, const int64_t pos)
 {
-  bool in_pos = false;
-  if (cnt_ > 0 && pos >= 0 && pos < cnt_) {
-    if (pos + 1 == cnt_) {
-      in_pos = block_indexes_[pos].row_id_ == row_id;
-    } else {
-      in_pos = block_indexes_[pos].row_id_ <= row_id && row_id < block_indexes_[pos + 1].row_id_;
-    }
-  }
-  return in_pos;
+  return ObChunkStoreUtil::block_index_matches(row_id, pos, cnt_,
+      [this](const int64_t index) { return block_indexes_[index].row_id_; });
 }
 
 } // end namespace sql

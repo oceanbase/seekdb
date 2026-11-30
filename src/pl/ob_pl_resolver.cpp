@@ -325,13 +325,13 @@ int ObPLResolver::resolve(const peg::Node *parse_tree, ObPLFunctionAST &func)
       }
       case peg::NodeKind::PlWhile: {
         ++current_level_;
-        RESOLVE_STMT(PL_WHILE, resolve_while, ObPLWhileStmt);
+        RESOLVE_STMT(PL_WHILE, resolve_cond_loop, ObPLWhileStmt);
         --current_level_;
         break;
       }
       case peg::NodeKind::PlRepeat: {
         ++current_level_;
-        RESOLVE_STMT(PL_REPEAT, resolve_repeat, ObPLRepeatStmt);
+        RESOLVE_STMT(PL_REPEAT, resolve_cond_loop, ObPLRepeatStmt);
         --current_level_;
         break;
       }
@@ -2368,21 +2368,7 @@ int ObPLResolver::resolve_leave(const peg::Node *parse_tree, ObPLLeaveStmt *stmt
   return resolve_loop_control(parse_tree, stmt, false, func);
 }
 
-int ObPLResolver::resolve_while(const peg::Node *parse_tree, ObPLWhileStmt *stmt, ObPLFunctionAST &func)
-{
-  int ret = OB_SUCCESS;
-  if (OB_ISNULL(parse_tree)) {
-    ret = OB_INVALID_ARGUMENT;
-  } else {
-    const peg::Node *expr_node = &peg::control_condition(*parse_tree);
-    const peg::Node *body_node = &peg::control_body(*parse_tree);
-    if (OB_FAIL(resolve_cond_loop(expr_node, body_node, stmt, func))) {
-    }
-  }
-  return ret;
-}
-
-int ObPLResolver::resolve_repeat(const peg::Node *parse_tree, ObPLRepeatStmt *stmt, ObPLFunctionAST &func)
+int ObPLResolver::resolve_cond_loop(const peg::Node *parse_tree, ObPLCondLoop *stmt, ObPLFunctionAST &func)
 {
   int ret = OB_SUCCESS;
   if (OB_ISNULL(parse_tree)) {
@@ -3554,25 +3540,11 @@ int ObPLResolver::resolve_cparams(ObIArray<ObRawExpr*> &exprs,
   return ret;
 }
 
+template <typename Param>
 int ObPLResolver::resolve_call_param_list(ObIArray<ObRawExpr*> &params,
-                                          const common::ObIArray<ObPLRoutineParam *> &params_list,
-                                          ObPLCallStmt *stmt,
-                                          ObPLFunctionAST &func)
-{
-  int ret = OB_SUCCESS;
-  ObSEArray<ObIRoutineParam*, 16> iparams;
-  CK (OB_NOT_NULL(stmt));
-  for (int64_t i = 0; OB_SUCC(ret) && i < params_list.count(); ++i) {
-    OZ (iparams.push_back(params_list.at(i)));
-  }
-  OZ (resolve_cparams(params, iparams, stmt, func));
-  return ret;
-}
-
-int ObPLResolver::resolve_call_param_list(ObIArray<ObRawExpr*> &params,
-                                          const ObIArray<ObRoutineParam*> &params_list,
-                                          ObPLCallStmt *stmt,
-                                          ObPLFunctionAST &func)
+                                         const ObIArray<Param*> &params_list,
+                                         ObPLCallStmt *stmt,
+                                         ObPLFunctionAST &func)
 {
   int ret = OB_SUCCESS;
   ObSEArray<ObIRoutineParam*, 16> iparams;

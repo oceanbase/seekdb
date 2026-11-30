@@ -213,7 +213,6 @@ private:
   int serialize_column_array(char *buf, const int64_t data_len, int64_t &pos) const;
   int deserialize_rowkey_column_array(const char *buf, const int64_t data_len, int64_t &pos);
   int deserialize_column_array(ObIAllocator &allocator, const char *buf, const int64_t data_len, int64_t &pos);
-  int64_t get_column_array_serialize_length(const common::ObIArray<ObStorageColumnSchema> &array) const;
   int deserialize_skip_idx_attr_array(const char *buf, const int64_t data_len, int64_t &pos);
   template <typename T>
   int64_t get_array_serialize_length(const common::ObIArray<T> &array) const;

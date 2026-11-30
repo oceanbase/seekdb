@@ -34,16 +34,8 @@ int ObExprDocLength::calc_result_typeN(ObExprResType &type,
                                        int64_t param_num,
                                        ObExprTypeCtx &type_ctx) const
 {
-  int ret = OB_SUCCESS;
-  if (OB_UNLIKELY(param_num < 1) || OB_ISNULL(types)) {
-    ret = OB_INVALID_ARGUMENT;
-  } else {
-    type.set_uint64();
-    type.set_scale(ObAccuracy::DDL_DEFAULT_ACCURACY[ObUInt64Type].scale_);
-    type.set_precision(ObAccuracy::DDL_DEFAULT_ACCURACY[ObUInt64Type].precision_);
-    type.set_result_flag(NOT_NULL_FLAG);
-  }
-  return ret;
+  UNUSED(type_ctx);
+  return calc_unsigned_count_result_type(type, types, param_num);
 }
 
 int ObExprDocLength::calc_resultN(ObObj &result,

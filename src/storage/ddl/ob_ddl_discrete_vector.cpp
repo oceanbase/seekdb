@@ -348,29 +348,11 @@ int ObDDLDiscreteVector::append_batch(const int64_t batch_idx, const ObDDLVector
 int ObDDLDiscreteVector::append_batch(const int64_t batch_idx, ObIVector *src,
                                              const int64_t offset, const int64_t size)
 {
-  int ret = OB_SUCCESS;
-  const VectorFormat format = src->get_format();
-  switch (format) {
-    case VEC_CONTINUOUS:
-      ret = _append_batch(batch_idx, static_cast<ObContinuousBase *>(src), offset, size);
-      break;
-    case VEC_DISCRETE:
-      ret = _append_batch(batch_idx, static_cast<ObDiscreteBase *>(src), offset, size);
-      break;
-
-    case VEC_UNIFORM:
-      ret = _append_batch<false>(batch_idx, static_cast<ObUniformBase *>(src)->get_datums(), offset,
-                                 size);
-      break;
-    case VEC_UNIFORM_CONST:
-      ret = _append_batch<true>(batch_idx, static_cast<ObUniformBase *>(src)->get_datums(), offset,
-                                size);
-      break;
-    default:
-      ret = OB_ERR_UNEXPECTED;
-      break;
-  }
-  return ret;
+  return copy_varlen_vector(src,
+      [&](auto *vector) { return _append_batch(batch_idx, vector, offset, size); },
+      [&](const ObDatum *datums, auto is_constant) {
+        return _append_batch<decltype(is_constant)::value>(batch_idx, datums, offset, size);
+      });
 }
 
 int ObDDLDiscreteVector::append_batch(const int64_t batch_idx,
@@ -396,28 +378,11 @@ int ObDDLDiscreteVector::append_selective(const int64_t batch_idx,
 int ObDDLDiscreteVector::append_selective(const int64_t batch_idx, ObIVector *src,
                                                  const uint16_t *selector, const int64_t size)
 {
-  int ret = OB_SUCCESS;
-  const VectorFormat format = src->get_format();
-  switch (format) {
-    case VEC_CONTINUOUS:
-      ret = _append_selective(batch_idx, static_cast<ObContinuousBase *>(src), selector, size);
-      break;
-    case VEC_DISCRETE:
-      ret = _append_selective(batch_idx, static_cast<ObDiscreteBase *>(src), selector, size);
-      break;
-    case VEC_UNIFORM:
-      ret = _append_selective<false>(batch_idx, static_cast<ObUniformBase *>(src)->get_datums(),
-                                     selector, size);
-      break;
-    case VEC_UNIFORM_CONST:
-      ret = _append_selective<true>(batch_idx, static_cast<ObUniformBase *>(src)->get_datums(),
-                                    selector, size);
-      break;
-    default:
-      ret = OB_ERR_UNEXPECTED;
-      break;
-  }
-  return ret;
+  return copy_varlen_vector(src,
+      [&](auto *vector) { return _append_selective(batch_idx, vector, selector, size); },
+      [&](const ObDatum *datums, auto is_constant) {
+        return _append_selective<decltype(is_constant)::value>(batch_idx, datums, selector, size);
+      });
 }
 
 int ObDDLDiscreteVector::append_selective(const int64_t batch_idx,
@@ -435,26 +400,11 @@ int ObDDLDiscreteVector::append_selective(const int64_t batch_idx,
 
 int ObDDLDiscreteVector::shallow_copy(ObIVector *src, const int64_t batch_size)
 {
-  int ret = OB_SUCCESS;
-  const VectorFormat format = src->get_format();
-  switch (format) {
-    case VEC_CONTINUOUS:
-      ret = _shallow_copy(static_cast<ObContinuousBase *>(src), batch_size);
-      break;
-    case VEC_DISCRETE:
-      ret = _shallow_copy(static_cast<ObDiscreteBase *>(src), batch_size);
-      break;
-    case VEC_UNIFORM:
-      ret = _shallow_copy<false>(static_cast<ObUniformBase *>(src)->get_datums(), batch_size);
-      break;
-    case VEC_UNIFORM_CONST:
-      ret = _shallow_copy<true>(static_cast<ObUniformBase *>(src)->get_datums(), batch_size);
-      break;
-    default:
-      ret = OB_ERR_UNEXPECTED;
-      break;
-  }
-  return ret;
+  return copy_varlen_vector(src,
+      [&](auto *vector) { return _shallow_copy(vector, batch_size); },
+      [&](const ObDatum *datums, auto is_constant) {
+        return _shallow_copy<decltype(is_constant)::value>(datums, batch_size);
+      });
 }
 
 int ObDDLDiscreteVector::shallow_copy(const ObDatumVector &datum_vec,

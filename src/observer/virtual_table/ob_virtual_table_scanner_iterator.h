@@ -34,6 +34,28 @@ public:
   virtual void reset();
 protected:
   template <typename Fill>
+  int next_scanner_row(ObNewRow *&row, Fill fill)
+  {
+    int ret = OB_SUCCESS;
+    if (!start_to_read_) {
+      if (OB_FAIL(fill())) {
+      } else {
+        start_to_read_ = true;
+      }
+    }
+    if (OB_SUCC(ret)) {
+      if (OB_FAIL(scanner_it_.get_next_row(cur_row_))) {
+        if (OB_ITER_END != ret) {
+          SERVER_LOG(WARN, "fail to get next row", K(ret));
+        }
+      } else {
+        row = &cur_row_;
+      }
+    }
+    return ret;
+  }
+
+  template <typename Fill>
   int next_session_scanner_row(const bool has_session_mgr, ObNewRow *&row, Fill fill)
   {
     int ret = OB_SUCCESS;
@@ -41,22 +63,13 @@ protected:
       ret = OB_NOT_INIT;
       SERVER_LOG(WARN, "sessionMgr is NULL", K(ret));
     } else {
-      if (!start_to_read_) {
-        if (OB_FAIL(fill())) {
-        } else {
+      ret = next_scanner_row(row, [&]() {
+        int fill_ret = fill();
+        if (OB_SUCCESS == fill_ret) {
           scanner_it_ = scanner_.begin();
-          start_to_read_ = true;
         }
-      }
-      if (OB_SUCCESS == ret && start_to_read_) {
-        if (OB_FAIL(scanner_it_.get_next_row(cur_row_))) {
-          if (OB_UNLIKELY(OB_ITER_END != ret)) {
-            SERVER_LOG(WARN, "fail to get next row", K(ret));
-          }
-        } else {
-          row = &cur_row_;
-        }
-      }
+        return fill_ret;
+      });
     }
     return ret;
   }

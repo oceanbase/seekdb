@@ -807,20 +807,6 @@ int ObTransformGroupByPullup::is_expected_plan(ObLogPlan *plan, void *check_ctx,
 }
 
 
-int ObTransformGroupByPullup::has_group_by_op(ObLogicalOperator *op, bool &bret)
-{
-  int ret = OB_SUCCESS;
-  if (OB_ISNULL(op)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (log_op_def::LOG_GROUP_BY == op->get_type()) {
-    bret = true;
-  } else if (op->get_num_of_child() != 1) {
-    //do nothing
-  } else if (OB_FAIL(SMART_CALL(has_group_by_op(op->get_child(0), bret)))) {
-  }
-  return ret;
-}
-
 int ObTransformGroupByPullup::check_hint_valid(const ObDMLStmt &stmt,
                                                const ObSelectStmt &ref_query,
                                                bool &is_valid)

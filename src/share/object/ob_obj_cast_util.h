@@ -21,6 +21,7 @@
 #include "share/ob_errno.h"
 #include "common/object/ob_object.h"
 #include "common/object/ob_obj_type.h"
+#include "share/object/ob_obj_cast.h"
 
 namespace oceanbase
 {
@@ -38,6 +39,22 @@ struct ObJsonZeroVal
   ObLobCommon header_;
   char json_bin_[4];
 };
+
+inline int get_cast_ret(const ObCastMode cast_mode, int ret, int &warning)
+{
+  // Reject invalid time zone suffixes even if timestamp parsing produced a local datetime.
+  if (OB_UNLIKELY(OB_ERR_UNEXPECTED_TZ_TRANSITION == ret) ||
+      OB_UNLIKELY(OB_ERR_UNKNOWN_TIME_ZONE == ret)) {
+    ret = OB_INVALID_DATE_VALUE;
+  } else if (OB_SUCCESS != ret && CM_IS_WARN_ON_FAIL(cast_mode)) {
+    warning = ret;
+    ret = OB_SUCCESS;
+  }
+  return ret;
+}
+
+struct ObDateSqlMode;
+ObDateSqlMode get_date_sql_mode(uint64_t cast_mode);
 
 int common_double_int(const double in, int64_t &out,
                       const int64_t trunc_min_value, const int64_t trunc_max_value);

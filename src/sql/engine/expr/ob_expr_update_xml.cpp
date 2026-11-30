@@ -15,6 +15,7 @@
  */
 
 #include "ob_expr_update_xml.h"
+#include "sql/engine/expr/ob_expr_lob_utils.h"
 #include "sql/engine/expr/ob_expr_xml_func_helper.h"
 #include "sql/engine/ob_exec_context.h"
 #include "sql/engine/ob_exec_context.h"
@@ -118,10 +119,10 @@ int ObExprUpdateXml::eval_mysql_update_xml(const ObExpr &expr, ObEvalCtx &ctx, O
   } else if (return_null) {
     res.set_null();
   } else if (OB_ISNULL(xml_base)) {
-    if (OB_FAIL(ObXMLExprHelper::set_string_result(expr, ctx, res, xml_res))) {
+    if (OB_FAIL(ObTextStringHelper::string_to_templob_result(expr, ctx, res, xml_res))) {
     }
   } else if (res_origin == ObUpdateXMLRetType::ObRetInputStr) {
-    if (OB_FAIL(ObXMLExprHelper::set_string_result(expr, ctx, res, xml_target))) {
+    if (OB_FAIL(ObTextStringHelper::string_to_templob_result(expr, ctx, res, xml_target))) {
     }
   } else if (res_origin == ObUpdateXMLRetType::ObRetNullType) {
     res.set_null();
@@ -132,7 +133,7 @@ int ObExprUpdateXml::eval_mysql_update_xml(const ObExpr &expr, ObEvalCtx &ctx, O
     } else if (OB_FAIL(xml_doc->print_document(buff, CS_TYPE_INVALID, ObXmlFormatType::NO_FORMAT | ObXmlFormatType::NO_ENTITY_ESCAPE))) {
     } else {
       ObString res_str = buff.string();
-      if (OB_FAIL(ObXMLExprHelper::set_string_result(expr, ctx, res, res_str))) {
+      if (OB_FAIL(ObTextStringHelper::string_to_templob_result(expr, ctx, res, res_str))) {
       }
     }
   }

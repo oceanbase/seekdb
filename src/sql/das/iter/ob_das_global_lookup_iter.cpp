@@ -148,24 +148,6 @@ int ObDASGlobalLookupIter::add_rowkey()
   return ret;
 }
 
-int ObDASGlobalLookupIter::add_rowkeys(int64_t count)
-{
-  int ret = OB_SUCCESS;
-  if (OB_ISNULL(eval_ctx_)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else {
-    ObEvalCtx::BatchInfoScopeGuard batch_info_guard(*eval_ctx_);
-    batch_info_guard.set_batch_size(count);
-    for(int i = 0; OB_SUCC(ret) && i < count; i++) {
-      batch_info_guard.set_batch_idx(i);
-      if(OB_FAIL(add_rowkey())) {
-      }
-    }
-  }
-
-  return ret;
-}
-
 int ObDASGlobalLookupIter::do_index_lookup()
 {
   int ret = OB_SUCCESS;

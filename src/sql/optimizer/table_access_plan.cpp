@@ -458,19 +458,26 @@ int ObPLAndNode::deep_copy(
 
 }
 
-int ObPLAndNode::add_part_calc_node(common::ObIArray<PartitionCalcNode*> &calc_nodes)
+static int add_binary_part_calc_node(
+    PartitionCalcNode *left_node, PartitionCalcNode *right_node, PartitionCalcNode *node,
+    common::ObIArray<PartitionCalcNode*> &calc_nodes)
 {
   int ret = OB_SUCCESS;
-  if (OB_NOT_NULL(left_node_) && OB_NOT_NULL(right_node_)) {
-    if (OB_FAIL(SMART_CALL(left_node_->add_part_calc_node(calc_nodes)))) {
-    } else if (OB_FAIL(SMART_CALL(right_node_->add_part_calc_node(calc_nodes)))) {
+  if (OB_NOT_NULL(left_node) && OB_NOT_NULL(right_node)) {
+    if (OB_FAIL(SMART_CALL(left_node->add_part_calc_node(calc_nodes)))) {
+    } else if (OB_FAIL(SMART_CALL(right_node->add_part_calc_node(calc_nodes)))) {
     }
   }
   if (OB_SUCC(ret)) {
-    if (OB_FAIL(calc_nodes.push_back(this))) {
+    if (OB_FAIL(calc_nodes.push_back(node))) {
     }
   }
   return ret;
+}
+
+int ObPLAndNode::add_part_calc_node(common::ObIArray<PartitionCalcNode*> &calc_nodes)
+{
+  return add_binary_part_calc_node(left_node_, right_node_, this, calc_nodes);
 }
 
 int ObPLOrNode::deep_copy(
@@ -500,17 +507,7 @@ int ObPLOrNode::deep_copy(
 
 int ObPLOrNode::add_part_calc_node(common::ObIArray<PartitionCalcNode*> &calc_nodes)
 {
-  int ret = OB_SUCCESS;
-  if (OB_NOT_NULL(left_node_) && OB_NOT_NULL(right_node_)) {
-    if (OB_FAIL(SMART_CALL(left_node_->add_part_calc_node(calc_nodes)))) {
-    } else if (OB_FAIL(SMART_CALL(right_node_->add_part_calc_node(calc_nodes)))) {
-    }
-  }
-  if (OB_SUCC(ret)) {
-    if (OB_FAIL(calc_nodes.push_back(this))) {
-    }
-  }
-  return ret;
+  return add_binary_part_calc_node(left_node_, right_node_, this, calc_nodes);
 }
 
 int ObPLPreRangeGraphNode::deep_copy(

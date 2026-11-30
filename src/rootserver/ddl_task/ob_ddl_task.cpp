@@ -20,6 +20,7 @@
 #include "share/rc/ob_server_runtime.h"
 #include <inttypes.h>
 #include "share/ob_ddl_error_message_table_operator.h"
+#include "rootserver/ob_ddl_service_launcher.h"
 #include "rootserver/ob_local_management_service.h"
 #include "rootserver/ob_rootserver_local_runtime.h"
 #include "storage/ob_common_id_utils.h"
@@ -3273,6 +3274,133 @@ int ObDDLTaskRecordOperator::get_running_tasks_inner_sql(
     }
   }
   LOG_INFO("get running local sql info", K(ret), K(trace_id), K(task_id), K(snapshot_version), K(records));
+  return ret;
+}
+
+int ObDDLTask::serialize_alter_table_params(
+    const obcall::ObAlterTableArg &arg, char *buf, int64_t buf_len, int64_t &pos) const
+{
+  int ret = OB_SUCCESS;
+  if (OB_UNLIKELY(nullptr == buf || buf_len <= 0)) {
+    ret = OB_INVALID_ARGUMENT;
+  } else if (OB_FAIL(ObDDLTask::serialize_params_to_message(buf, buf_len, pos))) {
+  } else if (OB_FAIL(arg.serialize(buf, buf_len, pos))) {
+  }
+  return ret;
+}
+
+int ObDDLTask::deserialize_alter_table_params(
+    ObIAllocator &allocator, obcall::ObAlterTableArg &arg,
+    const char *buf, int64_t data_len, int64_t &pos)
+{
+  int ret = OB_SUCCESS;
+  obcall::ObAlterTableArg tmp_arg;
+  if (OB_UNLIKELY(nullptr == buf || data_len <= 0)) {
+    ret = OB_INVALID_ARGUMENT;
+  } else if (OB_FAIL(ObDDLTask::deserialize_params_from_message(buf, data_len, pos))) {
+  } else if (OB_FAIL(tmp_arg.deserialize(buf, data_len, pos))) {
+  } else if (OB_FAIL(deep_copy_table_arg(allocator, tmp_arg, arg))) {
+  }
+  return ret;
+}
+
+int64_t ObDDLTask::alter_table_params_size(const obcall::ObAlterTableArg &arg) const
+{
+  return arg.get_serialize_size() + ObDDLTask::get_serialize_param_size();
+}
+
+int ObDDLTask::init_vec_index_from_record(
+    const ObDDLTaskRecord &task_record,
+    ObLocalManagementService *&local_management_service, uint64_t &index_table_id)
+{
+  int ret = OB_SUCCESS;
+  const uint64_t data_table_id = task_record.object_id_;
+  const uint64_t target_table_id = task_record.target_object_id_;
+  const int64_t schema_version = task_record.schema_version_;
+  int64_t pos = 0;
+  if (OB_UNLIKELY(is_inited_)) {
+    ret = OB_INIT_TWICE;
+  } else if (OB_ISNULL(local_management_service = ::oceanbase::share::server_service<::oceanbase::rootserver::ObLocalManagementService>())) {
+    ret = OB_ERR_SYS;
+  } else if (!ObDDLServiceLauncher::is_ddl_service_started()) {
+    ret = OB_STATE_NOT_MATCH;
+  } else if (!task_record.is_valid()) {
+    ret = OB_INVALID_ARGUMENT;
+  } else if (OB_FAIL(deserialize_params_from_message(task_record.message_.ptr(),
+                                                     task_record.message_.length(),
+                                                     pos))) {
+  } else {
+    task_id_ = task_record.task_id_;
+    schema_version_ = schema_version;
+    parent_task_id_ = task_record.parent_task_id_;
+    task_status_ = static_cast<ObDDLTaskStatus>(task_record.task_status_);
+    snapshot_version_ = task_record.snapshot_version_;
+    object_id_ = data_table_id;
+    target_object_id_ = target_table_id;
+    index_table_id = target_table_id;
+    execution_id_ = task_record.execution_id_;
+    ret_code_ = task_record.ret_code_;
+    start_time_ = ObTimeUtility::current_time();
+
+    dst_schema_version_ = schema_version_;
+    if (OB_FAIL(init_ddl_task_monitor_info(target_table_id))) {
+    } else {
+      is_inited_ = true;
+    }
+  }
+  return ret;
+}
+
+int ObDDLTask::prepare_drop_vec_index(const ObDDLTaskStatus &new_status)
+{
+  int ret = OB_SUCCESS;
+  bool state_finished = false;
+  DEBUG_SYNC(DROP_VECTOR_INDEX_PREPARE_STATUS);
+  if (OB_UNLIKELY(!is_inited_)) {
+    ret = OB_NOT_INIT;
+  } else if (ObDDLTaskStatus::PREPARE != task_status_) {
+    ret = OB_STATE_NOT_MATCH;
+  } else {
+    state_finished = true;
+  }
+  if (state_finished) {
+    if (OB_FAIL(switch_status(new_status, true, ret))) {
+    } else {
+      COMMON_LOG(INFO, "prepare success", K(ret), K(parent_task_id_), K(task_id_), K(*this));
+    }
+  }
+  return ret;
+}
+
+int ObDDLTask::advance_vec_index_build_stage(
+    ObDDLTaskStatus expected_status,
+    const ObFunction<int(ObDDLTaskStatus &)> &get_next_status)
+{
+  int ret = OB_SUCCESS;
+  if (OB_UNLIKELY(!is_inited_)) {
+    ret = OB_NOT_INIT;
+  } else if (expected_status != task_status_) {
+    ret = OB_STATE_NOT_MATCH;
+  }
+  if (ObDDLTaskStatus::PREPARE == expected_status) {
+    DEBUG_SYNC(BUILD_VECTOR_INDEX_PREPARE_STATUS);
+  }
+  if (OB_SUCC(ret)) {
+    ObDDLTaskStatus next_status;
+    if (OB_FAIL(get_next_status(next_status))) {
+    } else {
+      (void)switch_status(next_status, true, ret);
+      if (ObDDLTaskStatus::PREPARE == expected_status) {
+        LOG_INFO("prepare finished", K(ret), K(parent_task_id_), K(task_id_), K(*this));
+      } else {
+        LOG_INFO("validate checksum finished", K(ret), K(parent_task_id_), K(task_id_), K(*this));
+      }
+    }
+  } else if (!ObIDDLTask::in_ddl_retry_white_list(ret)) {
+    (void)switch_status(ObDDLTaskStatus::FAIL, false, ret);  // allow clean up
+    LOG_INFO("prepare failed", K(ret), K(parent_task_id_), K(task_id_), K(*this));
+    ret = OB_SUCCESS;
+  }
   return ret;
 }
 

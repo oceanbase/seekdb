@@ -201,7 +201,7 @@ ObExprCurTimestamp::~ObExprCurTimestamp()
 {
 }
 
-int ObExprCurTimestamp::calc_result_type0(ObExprResType &type, ObExprTypeCtx &type_ctx) const
+static int calc_current_datetime_result_type(ObExprResType &type, ObExprTypeCtx &type_ctx)
 {
   UNUSED(type_ctx);
   if (type_ctx.enable_mysql_compatible_dates()) {
@@ -214,6 +214,11 @@ int ObExprCurTimestamp::calc_result_type0(ObExprResType &type, ObExprTypeCtx &ty
   }
   type.set_precision(ObAccuracy::MAX_ACCURACY2[0][type.get_type()].get_precision());
   return OB_SUCCESS;
+}
+
+int ObExprCurTimestamp::calc_result_type0(ObExprResType &type, ObExprTypeCtx &type_ctx) const
+{
+  return calc_current_datetime_result_type(type, type_ctx);
 }
 
 int ObExprCurTimestamp::eval_cur_timestamp(const ObExpr &expr, ObEvalCtx &ctx,
@@ -271,17 +276,7 @@ ObExprSysdate::~ObExprSysdate()
 
 int ObExprSysdate::calc_result_type0(ObExprResType &type, ObExprTypeCtx &type_ctx) const
 {
-  UNUSED(type_ctx);
-  if (type_ctx.enable_mysql_compatible_dates()) {
-    type.set_mysql_datetime();
-  } else {
-    type.set_datetime();
-  }
-  if (type.get_scale() < MIN_SCALE_FOR_TEMPORAL) {
-    type.set_scale(MIN_SCALE_FOR_TEMPORAL);
-  }
-  type.set_precision(ObAccuracy::MAX_ACCURACY2[0][type.get_type()].get_precision());
-  return OB_SUCCESS;
+  return calc_current_datetime_result_type(type, type_ctx);
 }
 
 int ObExprSysdate::eval_sysdate(const ObExpr &expr, ObEvalCtx &ctx,

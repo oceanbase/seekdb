@@ -17,6 +17,7 @@
 #define USING_LOG_PREFIX SQL_ENG
 
 #include "rust/config.h"
+#include "sql/engine/basic/ob_chunk_store_util.h"
 #include "ob_ra_datum_store.h"
 #include "data_plane/tmp_file/ob_tmp_file.h"
 #include "sql/engine/basic/ob_chunk_datum_store.h"
@@ -32,44 +33,6 @@ namespace sql
 const int64_t ObRADatumStore::IndexBlock::INDEX_BLOCK_SIZE;
 const int64_t ObRADatumStore::BIG_BLOCK_SIZE;
 
-int ObRADatumStore::ShrinkBuffer::init(char *buf, const int64_t buf_size)
-{
-  int ret = OB_SUCCESS;
-  if (OB_UNLIKELY(NULL == buf) || OB_UNLIKELY(buf_size <= 0)) {
-    ret = OB_INVALID_ARGUMENT;
-  } else {
-    data_ = buf;
-    head_ = 0;
-    tail_ = buf_size;
-    cap_ = buf_size;
-  }
-  return ret;
-}
-
-namespace ra_datum_store {
-
-template <typename T, typename B>
-void pointer2off(T *&pointer, B *base)
-{
-  pointer = reinterpret_cast<T *>(
-      reinterpret_cast<const char *>(pointer) - reinterpret_cast<const char *>(base));
-}
-
-template <typename T, typename B>
-void off2pointer(T *&pointer, B *base)
-{
-  pointer = reinterpret_cast<T *>(
-      reinterpret_cast<intptr_t>(pointer) + reinterpret_cast<char *>(base));
-}
-
-template <typename T, typename B>
-void point2pointer(T *&dst_pointer, B *dst_base, T *src_pointer, const B *src_base)
-{
-  dst_pointer = reinterpret_cast<T *>(reinterpret_cast<char *>(dst_base) +
-      reinterpret_cast<intptr_t>(src_pointer) - reinterpret_cast<const char *>(src_base));
-}
-
-}
 // Currently only ObIArray<ObExpr> way to write into Store
 // Other based on ObDatum pointer way to write, temporarily not used
 int ObRADatumStore::StoredRow::copy_datums(const common::ObIArray<ObExpr*> &exprs,
@@ -145,7 +108,7 @@ int ObRADatumStore::StoredRow::assign(const StoredRow *sr)
   MEMCPY(this, static_cast<const void*>(sr), sr->row_size_);
   ObDatum* src_cells = const_cast<ObDatum*>(sr->cells());
   for (int64_t i = 0; i < cnt_; ++i) {
-    ra_datum_store::point2pointer(*(const char **)&cells()[i].ptr_,
+    ObChunkStoreUtil::relocate_pointer(*(const char **)&cells()[i].ptr_,
                   this,
                   *(const char **)&src_cells[i].ptr_, sr);
   }
@@ -157,7 +120,7 @@ int ObRADatumStore::StoredRow::to_copyable()
   int ret = OB_SUCCESS;
   if (0 != readable_) {
     for (int64_t i = 0; i < cnt_; ++i) {
-      ra_datum_store::pointer2off(*(const char **)&cells()[i].ptr_, this);
+      ObChunkStoreUtil::pointer_to_offset(*(const char **)&cells()[i].ptr_, this);
     }
     readable_ = false;
   }
@@ -169,7 +132,7 @@ int ObRADatumStore::StoredRow::to_readable()
   int ret = OB_SUCCESS;
   if (0 == readable_) {
     for (int64_t i = 0; i < cnt_; ++i) {
-      ra_datum_store::off2pointer(*(const char **)&cells()[i].ptr_, this);
+      ObChunkStoreUtil::offset_to_pointer(*(const char **)&cells()[i].ptr_, this);
     }
     readable_ = true;
   }
@@ -301,13 +264,7 @@ int ObRADatumStore::Block::get_store_row(const int64_t row_id, const StoredRow *
 
 int ObRADatumStore::Block::compact(ShrinkBuffer &buf)
 {
-  int ret = OB_SUCCESS;
-  if (OB_UNLIKELY(!buf.is_inited())) {
-  } else if (OB_FAIL(buf.compact())) {
-  } else {
-    idx_off_ = static_cast<int32_t>(buf.head() - rows_ * ROW_INDEX_SIZE - payload_);
-  }
-  return ret;
+  return ObChunkStoreUtil::compact_indexed_block(*this, buf);
 }
 
 int ObRADatumStore::Block::to_copyable()
@@ -354,14 +311,7 @@ void ObRADatumStore::set_mem_hold(int64_t hold)
 
 void ObRADatumStore::inc_mem_hold(int64_t hold)
 {
-  if (NULL != mem_stat_) {
-    if (hold > 0) {
-      mem_stat_->alloc(hold);
-    } else if (hold < 0) {
-      mem_stat_->free(-hold);
-    }
-  }
-  mem_hold_ += hold;
+  ObChunkStoreUtil::update_mem_hold(mem_stat_, hold, mem_hold_);
 }
 
 void ObRADatumStore::reset()
@@ -462,53 +412,23 @@ int ObRADatumStore::setup_block(BlockBuffer &blkbuf) const
 // index block will add to list while idx_blk is full or finish_add
 int ObRADatumStore::link_idx_block(IndexBlock *idx_blk)
 {
-  int ret = OB_SUCCESS;
-  if (OB_ISNULL(idx_blk)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else {
-    void *mem = idx_blk;
-    LinkNode *node = static_cast<LinkNode *>(mem) - 1;
-    if (OB_UNLIKELY(!blk_mem_list_.add_last(node))) {
-      ret = OB_ERR_UNEXPECTED;
-    }
-  }
-  return ret;
+  return ObChunkStoreUtil::link_index_block<LinkNode>(idx_blk, blk_mem_list_);
 }
 
 void *ObRADatumStore::alloc_blk_mem(const int64_t size, const bool link_mem_list)
 {
-  void *blk = NULL;
-  int ret = OB_SUCCESS;
-  if (OB_UNLIKELY(size < 0)) {
-  } else {
-    ObMemAttr attr(label_, ctx_id_);
-    void *mem = allocator_->alloc(size + sizeof(LinkNode), attr);
-    if (OB_UNLIKELY(NULL == mem)) {
-      ret = OB_ALLOCATE_MEMORY_FAILED;
-    } else {
-      LinkNode *node = new (mem) LinkNode;
-      if (link_mem_list && OB_UNLIKELY(!blk_mem_list_.add_last(node))) {
-        ret = OB_ERR_UNEXPECTED;
-        node->~LinkNode();
-        allocator_->free(mem);
-      } else {
-        blk = static_cast<char *>(mem) + sizeof(LinkNode);
-        inc_mem_hold(size + sizeof(LinkNode));
-      }
-    }
+  ObMemAttr attr(label_, ctx_id_);
+  void *blk = ObChunkStoreUtil::allocate_linked_block<LinkNode>(allocator_, attr, size, link_mem_list ? &blk_mem_list_ : nullptr);
+  if (nullptr != blk) {
+    inc_mem_hold(size + sizeof(LinkNode));
   }
   return blk;
 }
 
 void ObRADatumStore::free_blk_mem(void *mem, const int64_t size /* = 0 */)
 {
-  if (NULL != mem) {
-    LinkNode *node = static_cast<LinkNode *>(mem) - 1;
-    if (NULL != node->get_next()) {
-      node->unlink();
-    }
-    node->~LinkNode();
-    allocator_->free(node);
+  if (nullptr != mem) {
+    ObChunkStoreUtil::release_linked_block<LinkNode>(mem, allocator_);
     inc_mem_hold(-(size + sizeof(LinkNode)));
   }
 }
@@ -1212,12 +1132,8 @@ int ObRADatumStore::dump_block_if_need(const int64_t extra_size)
 {
   int ret = OB_SUCCESS;
   if (OB_UNLIKELY(need_dump(extra_size))) {
-    int64_t target_dump_size = extra_size + mem_hold_ - mem_limit_;
-    // Check whether an IndexBlock will be added, and pre-allocate the corresponding mem size
-    if ((NULL == idx_blk_ && blocks_.count() >= DEFAULT_BLOCK_CNT - 1) ||
-         (NULL != idx_blk_ && idx_blk_->is_full())) {
-      target_dump_size += IndexBlock::INDEX_BLOCK_SIZE;
-    }
+    const int64_t target_dump_size = ObChunkStoreUtil::target_dump_size(
+        extra_size + mem_hold_ - mem_limit_, blocks_, DEFAULT_BLOCK_CNT, idx_blk_);
     if (OB_FAIL(dump(false, std::max(target_dump_size, BIG_BLOCK_SIZE)))) {
     }
   }

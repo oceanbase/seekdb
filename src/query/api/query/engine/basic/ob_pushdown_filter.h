@@ -827,6 +827,7 @@ public:
   bool is_padding_mode() const { return is_padding_mode_; }
   DECLARE_VIRTUAL_TO_STRING;
 protected:
+  int init_children_evaluated_datums(bool &is_valid);
   int find_evaluated_datums(
       ObExpr *expr, const common::ObIArray<ObExpr*> &calc_exprs, common::ObIArray<ObExpr*> &eval_exprs);
   int find_evaluated_datums(

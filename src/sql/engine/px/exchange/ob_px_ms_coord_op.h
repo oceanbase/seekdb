@@ -17,6 +17,7 @@
 #ifndef OCEANBASE_ENGINE_PX_EXCHANGE_OB_PX_MS_COORD_OP_H_
 #define OCEANBASE_ENGINE_PX_EXCHANGE_OB_PX_MS_COORD_OP_H_
 
+#include "sql/engine/px/exchange/ob_px_coord_message_processors.h"
 #include "sql/engine/px/ob_px_coord_op.h"
 #include "sql/engine/px/ob_dfo_mgr.h"
 #include "sql/engine/px/ob_px_data_ch_provider.h"
@@ -26,13 +27,7 @@
 #include "sql/dtl/ob_dtl_channel_loop.h"
 #include "sql/engine/px/ob_px_scheduler.h"
 #include "sql/engine/px/ob_dfo_scheduler.h"
-#include "sql/engine/px/datahub/components/ob_dh_barrier.h"
-#include "sql/engine/px/datahub/components/ob_dh_winbuf.h"
-#include "sql/engine/px/datahub/components/ob_dh_sample.h"
 #include "lib/container/ob_iarray.h"
-#include "sql/engine/px/datahub/components/ob_dh_init_channel.h"
-#include "sql/engine/px/datahub/components/ob_dh_second_stage_reporting_wf.h"
-#include "sql/engine/px/datahub/components/ob_dh_join_filter_count_row.h"
 
 
 namespace oceanbase
@@ -156,16 +151,7 @@ private:
   ObSerialDfoScheduler serial_scheduler_;
   ObParallelDfoScheduler parallel_scheduler_;
   ObPxMsgProc msg_proc_; // msg_loop processing message callback function
-  ObPxFinishSqcResultP sqc_finish_msg_proc_;
-  ObBarrierPieceMsgP barrier_piece_msg_proc_;
-  ObWinbufPieceMsgP winbuf_piece_msg_proc_;
-  ObPxQcInterruptedP interrupt_proc_;
-  ObDynamicSamplePieceMsgP sample_piece_msg_proc_;
-  ObRDWFPieceMsgP rd_wf_piece_msg_proc_;
-  ObInitChannelPieceMsgP init_channel_piece_msg_proc_;
-  ObReportingWFPieceMsgP reporting_wf_piece_msg_proc_;
-  ObOptStatsGatherPieceMsgP opt_stats_gather_piece_msg_proc_;
-  ObJoinFilterCountRowPieceMsgP join_filter_count_row_piece_msg_proc_;
+  ObPxCoordMessageProcessors message_processors_;
   // Store the current row of each run in merge sort
   ObArray<ObChunkDatumStore::LastStoredRow*> store_rows_;
   ObChunkDatumStore::LastStoredRow* last_pop_row_;

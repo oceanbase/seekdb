@@ -258,26 +258,6 @@ protected:
     ObMdsEventBuffer::append(key, event, this, file, line, function_name);
 
   }
-  template <int N>
-  void report_on_flush_event_(const char (&event_str)[N],
-                              share::SCN flush_scn,
-                              const char *file = __builtin_FILE(),
-                              const uint32_t line = __builtin_LINE(),
-                              const char *function_name = __builtin_FUNCTION()) {
-    int ret = OB_SUCCESS;
-    MdsEvent event;
-    constexpr int64_t buffer_size = 1_KB;
-    char stack_buffer[buffer_size] = { 0 };
-    int64_t pos = 0;
-    databuff_printf(stack_buffer, buffer_size, pos, "flush_scn:");
-    databuff_printf(stack_buffer, buffer_size, pos, flush_scn);
-    event.record_thread_info_();
-    event.info_str_.assign(stack_buffer, pos);
-    event.event_ = event_str;
-    MdsEventKey key(tablet_id_);
-    ObMdsEventBuffer::append(key, event, this, file, line, function_name);
-
-  }
   void report_recycle_event_(share::SCN recycle_scn,
                              const char *file = __builtin_FILE(),
                              const uint32_t line = __builtin_LINE(),

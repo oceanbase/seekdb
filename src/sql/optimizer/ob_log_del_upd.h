@@ -339,6 +339,8 @@ public:
   int check_fts_docid_expr(const ObColumnRefRawExpr *expr, const uint64_t table_id, bool &need_column_ref_expr);
 
 protected:
+  int is_split_update_pk_with_dop(bool &is_update);
+
   template <typename DmlOperator>
   int estimate_dml_cost(DmlOperator &dml_operator)
   {

@@ -305,19 +305,15 @@ int ObExprGeneratorImpl::visit(ObExecParamRawExpr &expr)
 
 int ObExprGeneratorImpl::visit(ObVarRawExpr &expr)
 {
-  int ret = OB_SUCCESS;
-  ObPostExprItem item;
-  item.set_accuracy(expr.get_accuracy());
-  if (OB_ISNULL(sql_expr_)) {
-    ret = OB_ERR_UNEXPECTED;
-    LOG_ERROR("sql_expr_ is NULL");
-  } else if (OB_FAIL(item.assign(static_cast<ObItemType>(expr.get_data_type())))) {
-  } else if (OB_FAIL(sql_expr_->add_expr_item(item, &expr))) {
-  }
-  return ret;
+  return add_typed_expr_item(expr);
 }
 
 int ObExprGeneratorImpl::visit(ObOpPseudoColumnRawExpr &expr)
+{
+  return add_typed_expr_item(expr);
+}
+
+int ObExprGeneratorImpl::add_typed_expr_item(ObRawExpr &expr)
 {
   int ret = OB_SUCCESS;
   ObPostExprItem item;

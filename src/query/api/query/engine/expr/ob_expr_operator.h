@@ -567,6 +567,14 @@ public:
                      const ObExprResType &type2,
                      const ObExprResType &type3,
                      common::ObExprTypeCtx &type_ctx) const;
+  static int calc_integer_result_type_with_enumset_arg(
+      ObExprResType &type, ObExprResType &arg);
+  static void set_not_null_uint64_result_type(ObExprResType &type);
+  static int calc_unsigned_count_result_type(
+      ObExprResType &type, const ObExprResType *types, int64_t param_num);
+  int calc_double_result_type_with_arg_cast(ObExprResType &type, ObExprResType &type1) const;
+  int calc_trig_function_result_type(
+      ObExprResType &type, ObExprResType *types, int64_t type_num, common::ObExprTypeCtx &type_ctx) const;
   int calc_trig_function_result_type1(ObExprResType &type,
                                       ObExprResType &type1,
                                       common::ObExprTypeCtx &type_ctx) const;

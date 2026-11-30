@@ -162,11 +162,10 @@ int ObTableUpdateOp::inner_rescan()
   if (!MY_SPEC.gi_above_) {
     ret = OB_NOT_SUPPORTED;
     LOG_USER_ERROR(OB_NOT_SUPPORTED, "table update rescan");
-  } else if (OB_FAIL(ObTableModifyOp::inner_rescan())) {
-  } else if (OB_UNLIKELY(iter_end_)) {
-    //do nothing
-  } else if (OB_FAIL(close_table_for_each())) {
-  } else if (OB_FAIL(open_table_for_each())) {
+  } else {
+    ret = rescan_table_for_each(
+        [this]() { return close_table_for_each(); },
+        [this]() { return open_table_for_each(); });
   }
   return ret;
 }

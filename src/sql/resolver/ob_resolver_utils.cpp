@@ -63,6 +63,24 @@ const ObString ObResolverUtils::stmt_type_string[] = {
 #undef OB_STMT_TYPE_DEF
 };
 
+int ObResolverUtils::append_generated_column(
+    ObIArray<const ObColumnSchemaV2 *> &cols,
+    const ObColumnSchemaV2 *existing_col,
+    ObColumnSchemaV2 *generated_col)
+{
+  int ret = OB_SUCCESS;
+  if (OB_NOT_NULL(existing_col)) {
+    if (OB_FAIL(cols.push_back(existing_col))) {
+    }
+  } else {
+    if (OB_ISNULL(generated_col)) {
+      ret = OB_ERR_UNEXPECTED;
+    } else if (OB_FAIL(cols.push_back(generated_col))) {
+    }
+  }
+  return ret;
+}
+
 int ObResolverUtils::get_user_type(ObIAllocator *allocator,
                                    ObSQLSessionInfo *session_info,
                                    ObPlanCache *plan_cache,

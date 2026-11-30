@@ -5710,14 +5710,7 @@ int ObTableSchema::set_foreign_key_infos(const ObIArray<ObForeignKeyInfo> &forei
   if (OB_FAIL(foreign_key_infos_.prepare_allocate(count))) {
   } else {
     for (int64_t i = 0; i < count && OB_SUCC(ret); i++) {
-      const ObForeignKeyInfo &src_foreign_key_info = foreign_key_infos.at(i);
-      ObForeignKeyInfo &foreign_info = foreign_key_infos_.at(i);
-      if (nullptr == new (&foreign_info) ObForeignKeyInfo(allocator_)) {
-        ret = OB_ERR_UNEXPECTED;
-      } else if (OB_FAIL(foreign_info.assign(src_foreign_key_info))) {
-      } else if (!src_foreign_key_info.foreign_key_name_.empty()
-                 && OB_FAIL(deep_copy_str(src_foreign_key_info.foreign_key_name_,
-                                          foreign_info.foreign_key_name_))) {
+      if (OB_FAIL(copy_foreign_key_info(foreign_key_infos.at(i), foreign_key_infos_.at(i)))) {
       }
     }
   }
@@ -5774,21 +5767,7 @@ int64_t ObTableSchema::get_foreign_key_real_count() const
 
 int ObTableSchema::add_foreign_key_info(const ObForeignKeyInfo &foreign_key_info)
 {
-  int ret = OB_SUCCESS;
-  int64_t new_fk_idx = foreign_key_infos_.count();
-  if (OB_FAIL(foreign_key_infos_.push_back(ObForeignKeyInfo()))) {
-  } else {
-    const ObString &foreign_key_name = foreign_key_info.foreign_key_name_;
-    ObForeignKeyInfo &foreign_info = foreign_key_infos_.at(new_fk_idx);
-    if (nullptr == new (&foreign_info) ObForeignKeyInfo(allocator_)) {
-      ret = OB_ERR_UNEXPECTED;
-    } else if (OB_FAIL(foreign_info.assign(foreign_key_info))) {
-    } else if (!foreign_key_name.empty()
-               && OB_FAIL(deep_copy_str(foreign_key_name, foreign_info.foreign_key_name_))) {
-    }
-  }
-
-  return ret;
+  return append_foreign_key_info(foreign_key_infos_, foreign_key_info);
 }
 
 int ObTableSchema::get_fk_check_index_tid(ObSchemaGetterGuard &schema_guard, const common::ObIArray<uint64_t> &parent_column_ids, uint64_t &scan_index_tid) const

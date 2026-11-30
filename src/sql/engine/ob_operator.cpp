@@ -165,26 +165,26 @@ DEF_TO_STRING(ObOpSpec)
   return pos;
 }
 
-int ObOpSpec::set_children_pointer(ObOpSpec **children, const uint32_t child_cnt)
+template <typename Node>
+static int assign_operator_children(
+    Node **children, const uint32_t child_cnt,
+    Node **&stored_children, uint32_t &stored_child_cnt, Node *&first, Node *&right)
 {
   int ret = OB_SUCCESS;
-  if (child_cnt > 0 && NULL == children) {
+  if (child_cnt > 0 && nullptr == children) {
     ret = OB_INVALID_ARGUMENT;
   } else {
-    children_ = children;
-    child_cnt_ = child_cnt;
-    if (child_cnt > 0) {
-      child_ = children[0];
-    } else {
-      child_ = NULL;
-    }
-    if (child_cnt > 1) {
-      right_ = children[1];
-    } else {
-      right_ = NULL;
-    }
+    stored_children = children;
+    stored_child_cnt = child_cnt;
+    first = child_cnt > 0 ? children[0] : nullptr;
+    right = child_cnt > 1 ? children[1] : nullptr;
   }
   return ret;
+}
+
+int ObOpSpec::set_children_pointer(ObOpSpec **children, const uint32_t child_cnt)
+{
+  return assign_operator_children(children, child_cnt, children_, child_cnt_, child_, right_);
 }
 
 int ObOpSpec::set_child(const uint32_t idx, ObOpSpec *child)
@@ -466,24 +466,7 @@ ObOperator::~ObOperator()
 
 int ObOperator::set_children_pointer(ObOperator **children, const uint32_t child_cnt)
 {
-  int ret = OB_SUCCESS;
-  if (child_cnt > 0 && NULL == children) {
-    ret = OB_INVALID_ARGUMENT;
-  } else {
-    children_ = children;
-    child_cnt_ = child_cnt;
-    if (child_cnt > 0) {
-      child_ = children[0];
-    } else {
-      child_ = NULL;
-    }
-    if (child_cnt > 1) {
-      right_ = children[1];
-    } else {
-      right_ = NULL;
-    }
-  }
-  return ret;
+  return assign_operator_children(children, child_cnt, children_, child_cnt_, child_, right_);
 }
 
 int ObOperator::set_child(const uint32_t idx, ObOperator *child)

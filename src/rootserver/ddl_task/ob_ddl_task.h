@@ -17,6 +17,7 @@
 #ifndef OCEANBASE_ROOTSERVER_OB_DDL_TASK_H_
 #define OCEANBASE_ROOTSERVER_OB_DDL_TASK_H_
 
+#include "lib/function/ob_function.h"
 #include "lib/container/ob_array.h"
 #include "lib/hash/ob_hashmap.h"
 #include "lib/thread/ob_async_task_queue.h"
@@ -703,6 +704,18 @@ protected:
     return task_can_retry() && (!share::ObIDDLTask::in_ddl_retry_black_list(ret_code) && (share::ObIDDLTask::in_ddl_retry_white_list(ret_code)
              || MAX_ERR_TOLERANCE_CNT > ++err_code_occurence_cnt_));
   }
+  int serialize_alter_table_params(
+      const obcall::ObAlterTableArg &arg, char *buf, int64_t buf_len, int64_t &pos) const;
+  int deserialize_alter_table_params(
+      common::ObIAllocator &allocator, obcall::ObAlterTableArg &arg,
+      const char *buf, int64_t data_len, int64_t &pos);
+  int64_t alter_table_params_size(const obcall::ObAlterTableArg &arg) const;
+  int init_vec_index_from_record(const ObDDLTaskRecord &task_record,
+                                 ObLocalManagementService *&local_management_service, uint64_t &index_table_id);
+  int prepare_drop_vec_index(const share::ObDDLTaskStatus &new_status);
+  int advance_vec_index_build_stage(
+      share::ObDDLTaskStatus expected_status,
+      const common::ObFunction<int(share::ObDDLTaskStatus &)> &get_next_status);
   int init_ddl_task_monitor_info(const uint64_t target_table_id);
   virtual bool is_ddl_retryable() const { return true; }
   virtual int refresh_task_context(const share::ObDDLTaskStatus status) { return OB_SUCCESS; }

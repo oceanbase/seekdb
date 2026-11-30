@@ -157,32 +157,6 @@ static const int64_t power_of_10[INT32_MAX_DIGITS_LEN] = {
 //2147483647
 };
 
-static OB_INLINE int get_cast_ret(const ObCastMode &cast_mode, int ret, int &warning)
-{
-  // Timestamp parsing can produce a valid local datetime before discovering that the
-  // remaining suffix is not a valid time zone.  Treat that as an invalid datetime so
-  // column conversion reports the normal 1292 error instead of storing the partial value.
-  if (OB_UNLIKELY(OB_ERR_UNEXPECTED_TZ_TRANSITION == ret) ||
-      OB_UNLIKELY(OB_ERR_UNKNOWN_TIME_ZONE == ret)) {
-    ret = OB_INVALID_DATE_VALUE;
-  } else if (OB_SUCCESS != ret && CM_IS_WARN_ON_FAIL(cast_mode)) {
-    warning = ret;
-    ret = OB_SUCCESS;
-  }
-  return ret;
-}
-
-static OB_INLINE ObDateSqlMode get_date_sql_mode(const ObCastMode cast_mode){
-  ObDateSqlMode date_sql_mode;
-  date_sql_mode.allow_invalid_dates_ =
-        CM_IS_EXPLICIT_CAST(cast_mode) ? false : CM_IS_ALLOW_INVALID_DATES(cast_mode);
-  date_sql_mode.no_zero_date_ =
-        CM_IS_EXPLICIT_CAST(cast_mode) ? false : CM_IS_NO_ZERO_DATE(cast_mode);
-  date_sql_mode.no_zero_in_date_ =
-        CM_IS_EXPLICIT_CAST(cast_mode) ? false : CM_IS_NO_ZERO_IN_DATE(cast_mode);
-  return date_sql_mode;
-}
-
 // Original static function get_cast_ret() cannot be called from util.ipp
 // A better solution is needed?
 int get_cast_ret_wrap(const ObCastMode &cast_mode, int ret, int &warning)
@@ -1705,22 +1679,6 @@ static OB_INLINE int common_decimalint_string(const ObExpr &expr, const ObDatum 
   return ret;
 }
 
-
-int ObDatumCast::align_decint_precision_unsafe(const ObDecimalInt *decint, const int32_t int_bytes,
-                                               const int32_t expected_int_bytes,
-                                               ObDecimalIntBuilder &res)
-{
-  int ret = OB_SUCCESS;
-  res.from(decint, int_bytes);
-  if (int_bytes > expected_int_bytes) {
-    res.truncate(expected_int_bytes);
-  } else if (int_bytes < expected_int_bytes) {
-    res.extend(expected_int_bytes);
-  } else {
-    // do nothing
-  }
-  return ret;
-}
 
 
 
@@ -8068,7 +8026,7 @@ CAST_FUNC_NAME(json, decimalint)
     ObDecimalIntBuilder res_val;
     if (OB_FAIL(common_json_number(*child_res, expr, ObNumberType, ctx, temp_allocator, out_nmb))) {
     } else if (OB_FAIL(wide::from_number(out_nmb, temp_allocator, out_scale, decint, int_bytes))) {
-    } else if (OB_FAIL(ObDatumCast::align_decint_precision_unsafe(decint, int_bytes,
+    } else if (OB_FAIL(decint_scale::align_decint_precision_unsafe(decint, int_bytes,
                                                                   expected_int_bytes, res_val))) {
     } else {
       res_datum.set_decimal_int(res_val.get_decimal_int(), res_val.get_int_bytes());

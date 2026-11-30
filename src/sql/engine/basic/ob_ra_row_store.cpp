@@ -17,6 +17,7 @@
 #define USING_LOG_PREFIX SQL_ENG
 
 #include "rust/config.h"
+#include "sql/engine/basic/ob_chunk_store_util.h"
 #include "ob_ra_row_store.h"
 #include "data_plane/tmp_file/ob_tmp_file.h"
 
@@ -28,45 +29,9 @@ using namespace common;
 namespace sql
 {
 
-int ObRARowStore::ShrinkBuffer::init(char *buf, const int64_t buf_size)
-{
-  int ret = OB_SUCCESS;
-  if (NULL == buf || buf_size <= 0) {
-    ret = OB_INVALID_ARGUMENT;
-  } else {
-    data_ = buf;
-    head_ = 0;
-    tail_ = buf_size;
-    cap_ = buf_size;
-  }
-  return ret;
-}
-
-namespace ra_row_store {
-
-template <typename T, typename B>
-void pointer2off(T *&pointer, B *base)
-{
-  pointer = reinterpret_cast<T *>(
-      reinterpret_cast<const char *>(pointer) - reinterpret_cast<const char *>(base));
-}
-
-template <typename T, typename B>
-void off2pointer(T *&pointer, B *base)
-{
-  pointer = reinterpret_cast<T *>(
-      reinterpret_cast<intptr_t>(pointer) + reinterpret_cast<char *>(base));
-}
-
-}
-
 int64_t ObRARowStore::StoreRow::row_copy_size(const ObNewRow &row)
 {
-  int64_t size = sizeof(common::ObObj) * row.get_count();
-  for (int64_t i = 0; i < row.get_count(); ++i) {
-    size += row.get_cell(i).get_deep_copy_size();
-  }
-  return size;
+  return ObChunkStoreUtil::row_copy_size(row);
 }
 
 int ObRARowStore::StoreRow::copy_row(const ObNewRow &r, char *buf, const int64_t size)
@@ -94,7 +59,7 @@ int ObRARowStore::StoreRow::to_copyable()
   if (0 != readable_) {
     for (int64_t i = 0; i < cnt_; ++i) {
       if (cells()[i].need_deep_copy()) {
-        ra_row_store::pointer2off(cells()[i].v_.string_, this);
+        ObChunkStoreUtil::pointer_to_offset(cells()[i].v_.string_, this);
       }
     }
     readable_ = false;
@@ -108,7 +73,7 @@ int ObRARowStore::StoreRow::to_readable()
   if (0 == readable_) {
     for (int64_t i = 0; i < cnt_; ++i) {
       if (cells()[i].need_deep_copy()) {
-        ra_row_store::off2pointer(cells()[i].v_.string_, this);
+        ObChunkStoreUtil::offset_to_pointer(cells()[i].v_.string_, this);
       }
     }
     readable_ = true;
@@ -165,13 +130,7 @@ int ObRARowStore::Block::get_store_row(const int64_t row_id, const StoreRow *&sr
 
 int ObRARowStore::Block::compact(ShrinkBuffer &buf)
 {
-  int ret = OB_SUCCESS;
-  if (!buf.is_inited()) {
-  } else if (OB_FAIL(buf.compact())) {
-  } else {
-    idx_off_ = static_cast<int32_t>(buf.head() - rows_ * ROW_INDEX_SIZE - payload_);
-  }
-  return ret;
+  return ObChunkStoreUtil::compact_indexed_block(*this, buf);
 }
 
 int ObRARowStore::Block::to_copyable()

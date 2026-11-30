@@ -312,7 +312,6 @@ public:
                                  const share::ObAiModelEndpointInfo &endpoint_info,
                                  ObIJsonBase *http_response,
                                  ObIJsonBase *&result);
-  static int set_string_result(const ObExpr &expr, ObEvalCtx &ctx, ObDatum &res, ObString &res_str);
   static int decode_base64_embedding_array(const ObIJsonBase &embedding_jbase, ObIAllocator &allocator,
                                            const int64_t dimension, float *&vector);
   static int decode_float_embedding_array(const ObIJsonBase &embedding_jbase, ObIAllocator &allocator,

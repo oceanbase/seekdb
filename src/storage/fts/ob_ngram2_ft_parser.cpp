@@ -66,19 +66,7 @@ int ObNgram2FTParser::get_next_token(const char *&word,
                                      int64_t &char_len,
                                      int64_t &word_freq)
 {
-  int ret = OB_SUCCESS;
-  word = nullptr;
-  word_len = 0;
-  char_len = 0;
-  word_freq = 0;
-  if (OB_UNLIKELY(!is_inited_)) {
-    ret = OB_NOT_INIT;
-  } else if (OB_FAIL(ngram_impl_.get_next_token(word, word_len, char_len, word_freq))) {
-    if (OB_ITER_END == ret) {
-    } else {
-    }
-  }
-  return ret;
+  return ngram_impl_.get_next_token(word, word_len, char_len, word_freq);
 }
 
 ObNgram2FTParserDesc::ObNgram2FTParserDesc() {}

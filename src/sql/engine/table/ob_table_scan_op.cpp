@@ -1319,6 +1319,19 @@ int ObTableScanOp::set_need_check_outrow_lob()
   return ret;
 }
 
+int ObTableScanOp::open_block_sample_scan(const common::SampleInfo &sample_info)
+{
+  int ret = OB_SUCCESS;
+  if (OB_FAIL(ObTableScanOp::inner_open())) {
+  } else if (MY_SPEC.use_dist_das()) {
+    ret = OB_NOT_SUPPORTED;
+    LOG_USER_ERROR(OB_NOT_SUPPORTED, "Block Sample Scan with dist DAS");
+  } else {
+    set_block_sample_info(sample_info, !sample_info.is_no_sample());
+  }
+  return ret;
+}
+
 int ObTableScanOp::inner_open()
 {
   int ret = OB_SUCCESS;

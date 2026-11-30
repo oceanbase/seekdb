@@ -239,10 +239,7 @@ private:
       const ObTableSchema &data_schema,
       const obcall::ObCreateIndexArg *index_arg,
       const share::schema::ObColumnSchemaV2 *&doc_len_col);
-  static int push_back_gen_col(
-      ObIArray<const schema::ObColumnSchemaV2 *> &cols,
-      const schema::ObColumnSchemaV2 *existing_col,
-      schema::ObColumnSchemaV2 *generated_col);
+
   static int get_index_column_ids(
       const ObTableSchema &data_schema,
       const obcall::ObCreateIndexArg &arg,

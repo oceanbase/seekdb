@@ -1363,14 +1363,13 @@ bool ObOptimizerUtil::find_equal_expr(const ObIArray<ObRawExpr*> &exprs,
    return found;
 }
 
-bool ObOptimizerUtil::find_equal_expr(const ObIArray<ObRawExpr *> &exprs,
-                                      const ObRawExpr *expr,
-                                      int64_t &idx)
+template <typename Expr>
+static bool find_first_equivalent_expr(const ObIArray<Expr *> &exprs, const ObRawExpr *expr, int64_t &idx)
 {
   bool found = false;
   int64_t N = exprs.count();
   for (int64_t i = 0; !found && i < N; ++i) {
-    if (is_expr_equivalent(exprs.at(i), expr)) {
+    if (ObOptimizerUtil::is_expr_equivalent(exprs.at(i), expr)) {
       found = true;
       idx = i;
     }
@@ -1378,20 +1377,19 @@ bool ObOptimizerUtil::find_equal_expr(const ObIArray<ObRawExpr *> &exprs,
   return found;
 }
 
+bool ObOptimizerUtil::find_equal_expr(const ObIArray<ObRawExpr *> &exprs,
+                                      const ObRawExpr *expr,
+                                      int64_t &idx)
+{
+  return find_first_equivalent_expr(exprs, expr, idx);
+}
+
 
 bool ObOptimizerUtil::find_equal_expr(const ObIArray<const ObRawExpr *> &exprs,
                                       const ObRawExpr *expr,
                                       int64_t &idx)
 {
-  bool found = false;
-  int64_t N = exprs.count();
-  for (int64_t i = 0; !found && i < N; ++i) {
-    if (is_expr_equivalent(exprs.at(i), expr)) {
-      found = true;
-      idx = i;
-    }
-  }
-  return found;
+  return find_first_equivalent_expr(exprs, expr, idx);
 }
 
 int ObOptimizerUtil::find_stmt_expr_direction(const ObDMLStmt &stmt,

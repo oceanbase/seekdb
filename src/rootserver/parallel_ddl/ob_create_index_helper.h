@@ -46,7 +46,6 @@ public:
 
 private:
   virtual int lock_objects_() override;
-  int lock_database_by_obj_name_();
   int lock_objects_by_name_();
   int check_database_legitimacy_();
   int lock_objects_by_id_();

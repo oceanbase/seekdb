@@ -127,21 +127,8 @@ int ObCompactStore::add_batch_fallback(const common::ObIArray<ObExpr *> &exprs, 
                                        const uint16_t selector[], const int64_t size,
                                        ObChunkDatumStore::StoredRow **stored_rows)
 {
-  int ret = OB_SUCCESS;
-  ObEvalCtx::BatchInfoScopeGuard batch_info_guard(ctx);
-  batch_info_guard.set_batch_size(batch_size);
-  for (int64_t i = 0; i < size && OB_SUCC(ret); i++) {
-    int64_t idx = selector[i];
-    batch_info_guard.set_batch_idx(idx);
-    ObChunkDatumStore::StoredRow *srow = NULL;
-    if (OB_FAIL(add_row(exprs, ctx, &srow))) {
-    } else {
-      if (NULL != stored_rows) {
-        stored_rows[i] = srow;
-      }
-    }
-  }
-  return ret;
+  return ObChunkStoreUtil::add_selected_rows(ctx, batch_size, selector, size, stored_rows,
+      [&](ObChunkDatumStore::StoredRow **row) { return add_row(exprs, ctx, row); });
 }
 
 int ObCompactStore::add_batch(const common::ObIArray<ObExpr *> &exprs, ObEvalCtx &ctx,
@@ -153,17 +140,8 @@ int ObCompactStore::add_batch(const common::ObIArray<ObExpr *> &exprs, ObEvalCtx
   int ret = OB_SUCCESS;
   CK(is_inited());
   OZ(init_batch_ctx(exprs.count(), ctx.max_batch_size_));
-  int64_t size = 0;
   if (OB_SUCC(ret)) {
-    for (int64_t i = start_pos; i < batch_size; i++) {
-      if (skip.at(i)) {
-        continue;
-      } else {
-        batch_ctx_->selector_[size++] = i;
-      }
-    }
-  }
-  if (OB_SUCC(ret)) {
+    const int64_t size = ObChunkStoreUtil::select_batch_rows(skip, start_pos, batch_size, batch_ctx_->selector_);
     stored_rows_count = size;
     if (OB_FAIL(add_batch(exprs, ctx, skip, batch_size,
                           batch_ctx_->selector_, size, stored_rows))) {

@@ -16,6 +16,7 @@
 
 #define USING_LOG_PREFIX SQL_ENG
 #include "sql/engine/expr/ob_expr_st_astext.h"
+#include "sql/engine/expr/ob_expr_lob_utils.h"
 #include "sql/engine/expr/ob_geo_expr_utils.h"
 #include "share/geo/ob_geo_to_wkt_visitor.h"
 #include "share/geo/ob_geo_3d.h"
@@ -173,7 +174,7 @@ int ObExprSTAsText::eval_st_astext_common(const ObExpr &expr,
   if (OB_FAIL(ret)) {
   } else if (is_null_result) {
     res.set_null();
-  } else if (OB_FAIL(ObGeoExprUtils::pack_geo_res(expr, ctx, res, res_wkt))) {
+  } else if (OB_FAIL(ObTextStringHelper::string_to_templob_result(expr, ctx, res, res_wkt))) {
   }
 
   return ret;

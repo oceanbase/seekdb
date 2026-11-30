@@ -225,6 +225,28 @@ int ObGeoTreeVisitorImplement::collection_do_visit(T_GEO *geo, ObIGeoVisitor &vi
   return ret;
 }
 
+int ObGeoTreeVisitorImplement::visit_and_compact_collection(
+    ObCartesianGeometrycollection &geo, ObIGeoVisitor &visitor)
+{
+  int ret = OB_SUCCESS;
+  int32_t valid_geo = 0;
+  for (int32_t i = 0; i < geo.size() && OB_SUCC(ret); i++) {
+    if (OB_FAIL(geo[i].do_visit(visitor))) {
+    } else if (!geo[i].is_empty()) {
+      if (valid_geo != i) {
+        geo[valid_geo] = geo[i];
+      }
+      ++valid_geo;
+    }
+  }
+  if (valid_geo) {
+    geo.resize(valid_geo);
+  } else {
+    geo.clear();
+  }
+  return ret;
+}
+
 int ObGeographLineString::do_visit(ObIGeoVisitor &visitor)
 {
   return ObGeoTreeVisitorImplement::line_do_visit<ObGeographLineString,
@@ -317,52 +339,49 @@ void ObCartesianBox::set_box(double min_x, double min_y, double max_x, double ma
   max_p_.set<1>(max_y);
 }
 
-int ObCartesianGeometrycollection::set(uint32_t index, ObGeometry *geo)
+static int set_geometry_collection(ObArray<ObGeometry *> &geoms, uint32_t index, ObGeometry *geo)
 {
   int ret = OB_SUCCESS;
-  if (index >= geoms_.size()) {
+  if (index >= geoms.size()) {
     ret = OB_ERR_ARGUMENT_OUT_OF_RANGE;
   } else {
-    geoms_[index] = geo;
+    geoms[index] = geo;
   }
   return ret;
+}
+
+int ObCartesianGeometrycollection::set(uint32_t index, ObGeometry *geo)
+{
+  return set_geometry_collection(geoms_, index, geo);
 }
 
 int ObGeographGeometrycollection::set(uint32_t index, ObGeometry *geo)
 {
-  int ret = OB_SUCCESS;
-  if (index >= geoms_.size()) {
-    ret = OB_ERR_ARGUMENT_OUT_OF_RANGE;
-  } else {
-    geoms_[index] = geo;
-  }
-  return ret;
+  return set_geometry_collection(geoms_, index, geo);
 }
 
-int ObCartesianGeometrycollection::resize(int64_t size) {
+static int resize_geometry_collection(ObArray<ObGeometry *> &geoms, int64_t size)
+{
   int ret = OB_SUCCESS;
-  if (size > geoms_.size()) {
-    if (OB_FAIL(geoms_.prepare_allocate(size))) {
+  if (size > geoms.size()) {
+    if (OB_FAIL(geoms.prepare_allocate(size))) {
     }
   } else {
-    while (size != geoms_.size()) {
-      geoms_.pop_back();
+    while (size != geoms.size()) {
+      geoms.pop_back();
     }
   }
   return ret;
 }
 
-int ObGeographGeometrycollection::resize(int64_t size) {
-  int ret = OB_SUCCESS;
-  if (size > geoms_.size()) {
-    if (OB_FAIL(geoms_.prepare_allocate(size))) {
-    }
-  } else {
-    while (size != geoms_.size()) {
-      geoms_.pop_back();
-    }
-  }
-  return ret;
+int ObCartesianGeometrycollection::resize(int64_t size)
+{
+  return resize_geometry_collection(geoms_, size);
+}
+
+int ObGeographGeometrycollection::resize(int64_t size)
+{
+  return resize_geometry_collection(geoms_, size);
 }
 
 bool ObCartesianBox::Contains(ObCartesianBox &other)

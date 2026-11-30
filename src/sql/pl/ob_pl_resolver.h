@@ -565,8 +565,7 @@ private:
   int resolve_case(const peg::Node *parse_tree, ObPLCaseStmt *stmt, ObPLFunctionAST &func);
   int resolve_iterate(const peg::Node *parse_tree, ObPLIterateStmt *stmt, ObPLFunctionAST &func);
   int resolve_leave(const peg::Node *parse_tree, ObPLLeaveStmt *stmt, ObPLFunctionAST &func);
-  int resolve_while(const peg::Node *parse_tree, ObPLWhileStmt *stmt, ObPLFunctionAST &func);
-  int resolve_repeat(const peg::Node *parse_tree, ObPLRepeatStmt *stmt, ObPLFunctionAST &func);
+  int resolve_cond_loop(const peg::Node *parse_tree, ObPLCondLoop *stmt, ObPLFunctionAST &func);
   int resolve_loop(const peg::Node *parse_tree, ObPLLoopStmt *stmt, ObPLFunctionAST &func);
   int resolve_return(const peg::Node *parse_tree, ObPLReturnStmt *stmt, ObPLFunctionAST &func);
   int resolve_do(const peg::Node *parse_tree, ObPLDoStmt *stmt, ObPLFunctionAST &func);
@@ -583,16 +582,13 @@ private:
                               const common::ObIArray<ObPLRoutineParam *> &param_list,
                               ObPLCallStmt *stmt,
                               ObPLFunctionAST &func);
+  template <typename Param>
   int resolve_call_param_list(common::ObIArray<ObRawExpr*> &params,
-                              const common::ObIArray<ObPLRoutineParam *> &param_list,
+                              const common::ObIArray<Param*> &param_list,
                               ObPLCallStmt *stmt,
                               ObPLFunctionAST &func);
   int resolve_call_param_list(const peg::Node *parse_tree,
                               const common::ObIArray<share::schema::ObRoutineParam *> &param_list,
-                              ObPLCallStmt *stmt,
-                              ObPLFunctionAST &func);
-  int resolve_call_param_list(common::ObIArray<ObRawExpr*> &params,
-                              const common::ObIArray<share::schema::ObRoutineParam*> &param_list,
                               ObPLCallStmt *stmt,
                               ObPLFunctionAST &func);
   int resolve_declare_cursor(const peg::Node *parse_tree, ObPLPackageAST &func);

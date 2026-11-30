@@ -376,30 +376,29 @@ int ObStaticEngineCG::mark_expr_self_produced(ObRawExpr *expr)
   return ret;
 }
 
-int ObStaticEngineCG::mark_expr_self_produced(const ObIArray<ObRawExpr *> &exprs)
+template <typename Expr>
+static int append_self_produced_exprs(const ObIArray<Expr *> &exprs, ObIArray<ObRawExpr *> &produced)
 {
   int ret = OB_SUCCESS;
 
   for (int64_t i = 0; OB_SUCC(ret) && i < exprs.count(); ++i) {
-    if (OB_FAIL(cur_op_self_produced_exprs_.push_back(exprs.at(i)))) {
+    if (OB_FAIL(produced.push_back(exprs.at(i)))) {
     }
   }
 
   return ret;
+}
+
+
+int ObStaticEngineCG::mark_expr_self_produced(const ObIArray<ObRawExpr *> &exprs)
+{
+  return append_self_produced_exprs(exprs, cur_op_self_produced_exprs_);
 }
 
 int ObStaticEngineCG::mark_expr_self_produced(const ObIArray<ObColumnRefRawExpr *> &exprs)
 {
-  int ret = OB_SUCCESS;
-
-  for (int64_t i = 0; OB_SUCC(ret) && i < exprs.count(); ++i) {
-    if (OB_FAIL(cur_op_self_produced_exprs_.push_back(exprs.at(i)))) {
-    }
-  }
-
-  return ret;
+  return append_self_produced_exprs(exprs, cur_op_self_produced_exprs_);
 }
-
 int ObStaticEngineCG::set_specific_flag_to_exprs(
     const ObIArray<ObRawExpr *> &exprs, ObExprInfoFlag flag)
 {

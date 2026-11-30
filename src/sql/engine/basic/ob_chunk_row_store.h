@@ -50,11 +50,7 @@ public:
 
     static inline int64_t row_copy_size(const common::ObNewRow &row)
     {
-      int64_t size = sizeof(common::ObObj) * row.get_count();
-      for (int64_t i = 0; i < row.get_count(); ++i) {
-        size += row.get_cell(i).get_deep_copy_size();
-      }
-      return size;
+      return ObChunkStoreUtil::row_copy_size(row);
     }
     inline int copy_row(const common::ObNewRow &row, char *buf, const int64_t size,
         const int64_t row_size, const uint32_t row_extend_size);

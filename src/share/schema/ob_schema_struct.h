@@ -1493,6 +1493,8 @@ private:
   uint64_t database_id_;
 };
 
+class ObForeignKeyInfo;
+
 class ObSchema
 {
 public:
@@ -1526,6 +1528,9 @@ protected:
   int deep_copy_str(const common::ObString &src, common::ObString &dest);
   static int deep_copy_str(const common::ObString &src, common::ObString &dest, ObIAllocator &alloc);
   int deep_copy_obj(const common::ObObj &src, common::ObObj &dest);
+  int copy_foreign_key_info(const ObForeignKeyInfo &src, ObForeignKeyInfo &dst);
+  int append_foreign_key_info(
+      common::ObIArray<ObForeignKeyInfo> &foreign_key_infos, const ObForeignKeyInfo &foreign_key_info);
   int deep_copy_string_array(const common::ObIArray<common::ObString> &src,
                              common::ObArrayHelper<common::ObString> &dst);
   int add_string_to_array(const common::ObString &str,

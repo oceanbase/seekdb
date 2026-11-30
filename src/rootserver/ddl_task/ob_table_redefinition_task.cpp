@@ -895,10 +895,7 @@ int ObTableRedefinitionTask::serialize_params_to_message(char *buf, const int64_
   int8_t copy_foreign_keys = static_cast<int8_t>(is_copy_foreign_keys_);
   int8_t ignore_errors = static_cast<int8_t>(is_ignore_errors_);
   int8_t do_finish = static_cast<int8_t>(is_do_finish_);
-  if (OB_UNLIKELY(nullptr == buf || buf_len <= 0)) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(ObDDLTask::serialize_params_to_message(buf, buf_len, pos))) {
-  } else if (OB_FAIL(alter_table_arg_.serialize(buf, buf_len, pos))) {
+  if (OB_FAIL(serialize_alter_table_params(alter_table_arg_, buf, buf_len, pos))) {
   } else if (OB_FAIL(serialization::encode_i8(buf, buf_len, pos, copy_indexes))) {
   } else if (OB_FAIL(serialization::encode_i8(buf, buf_len, pos, copy_triggers))) {
   } else if (OB_FAIL(serialization::encode_i8(buf, buf_len, pos, copy_constraints))) {
@@ -924,12 +921,7 @@ int ObTableRedefinitionTask::deserialize_params_from_message(const char *buf, co
   int8_t copy_foreign_keys = 0;
   int8_t ignore_errors = 0;
   int8_t do_finish = 0;
-  obcall::ObAlterTableArg tmp_arg;
-  if (OB_UNLIKELY(nullptr == buf || data_len <= 0)) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(ObDDLTask::deserialize_params_from_message(buf, data_len, pos))) {
-  } else if (OB_FAIL(tmp_arg.deserialize(buf, data_len, pos))) {
-  } else if (OB_FAIL(deep_copy_table_arg(allocator_, tmp_arg, alter_table_arg_))) {
+  if (OB_FAIL(deserialize_alter_table_params(allocator_, alter_table_arg_, buf, data_len, pos))) {
   } else if (pos < data_len) {
     if (OB_FAIL(serialization::decode_i8(buf, data_len, pos, &copy_indexes))) {
     } else if (OB_FAIL(serialization::decode_i8(buf, data_len, pos, &copy_triggers))) {

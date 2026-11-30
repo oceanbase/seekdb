@@ -96,7 +96,7 @@ protected:
   virtual int inner_get_next_rows(int64_t &count, int64_t capacity) override;
   virtual void reset_lookup_state();
   virtual int add_rowkey() = 0;
-  virtual int add_rowkeys(int64_t count) = 0;
+  virtual int add_rowkeys(int64_t count);
   virtual int do_index_lookup() = 0;
   virtual int check_index_lookup() = 0;
 

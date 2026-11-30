@@ -34,31 +34,6 @@ int ObChunkRowStore::BlockBuffer::init(char *buf, const int64_t buf_size)
   return ObChunkStoreUtil::init_buffer(*this, buf, buf_size);
 }
 
-namespace chunk_row_store {
-
-template <typename T, typename B>
-void pointer2off(T *&pointer, B *base)
-{
-  pointer = reinterpret_cast<T *>(
-      reinterpret_cast<const char *>(pointer) - reinterpret_cast<const char *>(base));
-}
-
-template <typename T, typename B>
-void off2pointer(T *&pointer, B *base)
-{
-  pointer = reinterpret_cast<T *>(
-      reinterpret_cast<intptr_t>(pointer) + reinterpret_cast<char *>(base));
-}
-
-template <typename T, typename B>
-void point2pointer(T *&dst_pointer, B *dst_base, T *src_pointer, const B *src_base)
-{
-  dst_pointer = reinterpret_cast<T *>(reinterpret_cast<char *>(dst_base) +
-      reinterpret_cast<intptr_t>(src_pointer) - reinterpret_cast<const char *>(src_base));
-}
-
-}
-
 inline int ObChunkRowStore::StoredRow::copy_row(const ObNewRow &r, char *buf,
     const int64_t size, const int64_t row_size, const uint32_t row_extend_size)
 {
@@ -87,7 +62,7 @@ int ObChunkRowStore::StoredRow::assign(const StoredRow *sr)
   ObObj* src_cells = const_cast<ObObj*>(sr->cells());
   for (int64_t i = 0; i < cnt_; ++i) {
     if (cells()[i].need_deep_copy()) {
-      chunk_row_store::point2pointer(cells()[i].v_.string_, this, src_cells[i].v_.string_, sr);
+      ObChunkStoreUtil::relocate_pointer(cells()[i].v_.string_, this, src_cells[i].v_.string_, sr);
     }
   }
 
@@ -101,7 +76,7 @@ void ObChunkRowStore::StoredRow::unswizzling(char *base/*= NULL*/)
   }
   for (int64_t i = 0; i < cnt_; ++i) {
     if (cells()[i].need_deep_copy()) {
-      chunk_row_store::pointer2off(cells()[i].v_.string_, base);
+      ObChunkStoreUtil::pointer_to_offset(cells()[i].v_.string_, base);
     }
   }
 }
@@ -110,7 +85,7 @@ void ObChunkRowStore::StoredRow::swizzling()
 {
   for (int64_t i = 0; i < cnt_; ++i) {
     if (cells()[i].need_deep_copy()) {
-      chunk_row_store::off2pointer(cells()[i].v_.string_, this);
+      ObChunkStoreUtil::offset_to_pointer(cells()[i].v_.string_, this);
     }
   }
 }

@@ -325,29 +325,6 @@ int ObPLContext::init(ObSQLSessionInfo &session_info,
   return ret;
 }
 
-int ObPLContext::implicit_end_trans(
-  ObSQLSessionInfo &session_info, ObExecContext &ctx, bool is_rollback, bool can_async)
-{
-  int ret = OB_SUCCESS;
-  bool is_async = false;
-  if (session_info.is_in_transaction()) {
-    is_async = !is_rollback && ctx.is_end_trans_async() && can_async;
-    if (!is_async) {
-      if (OB_FAIL(ObSqlTransControl::implicit_end_trans(ctx, is_rollback))) {
-      }
-    } else {
-      ObEndTransAsyncCallback &callback = session_info.get_end_trans_cb();
-      if (OB_FAIL(ObSqlTransControl::implicit_end_trans(ctx, is_rollback, &callback))) {
-      }
-      ctx.get_trans_state().set_end_trans_executed(OB_SUCCESS == ret);
-    }
-  } else {
-    ObSqlTransControl::reset_session_tx_state(&session_info, true);
-    ctx.set_need_disconnect(false);
-  }
-  return ret;
-}
-
 void ObPLContext::destory(
   ObSQLSessionInfo &session_info, ObExecContext &ctx, int &ret)
 {
@@ -420,7 +397,7 @@ void ObPLContext::destory(
           // Roll back if PL/SQL can retry after a row-lock conflict, or for function/trigger execution.
           if ((OB_TRY_LOCK_ROW_CONFLICT == ret && session_info.get_pl_can_retry()) ||
               is_function_or_trigger_) {
-            tmp_ret = implicit_end_trans(session_info, ctx, true);
+            tmp_ret = ObSqlTransControl::implicit_end_trans_if_active(session_info, ctx, true);
           } else {
             session_info.set_pl_can_retry(false);
           }
@@ -439,12 +416,12 @@ void ObPLContext::destory(
               // If the top-level call has out parameters, it does not go through asynchronous submission, because data needs to be returned to the client
               && !has_output_arguments()) {
             if (OB_SUCCESS !=
-                (tmp_ret = implicit_end_trans(session_info, ctx, false, true))) {
+                (tmp_ret = ObSqlTransControl::implicit_end_trans_if_active(session_info, ctx, false, true))) {
             } else {
             }
           } else { // Uncertain if the upper layer will requeue for retry, so failure must take the synchronous submission path
             // always call commit/rollback txn in order to reset txn because of autocommit
-            tmp_ret = implicit_end_trans(session_info, ctx, ret != OB_SUCCESS);
+            tmp_ret = ObSqlTransControl::implicit_end_trans_if_active(session_info, ctx, ret != OB_SUCCESS);
           }
           ret = OB_SUCCESS == ret ? tmp_ret : ret;
         }
@@ -471,7 +448,7 @@ void ObPLContext::destory(
         if (OB_SUCCESS != (tmp_ret = ObSqlTransControl::rollback_savepoint(ctx, PL_IMPLICIT_SAVEPOINT))) {
         }
       } else if (!in_nested_sql_ctrl() && session_info.get_in_transaction()) {
-        tmp_ret = implicit_end_trans(session_info, ctx, true);
+        tmp_ret = ObSqlTransControl::implicit_end_trans_if_active(session_info, ctx, true);
       }
       ret = OB_SUCCESS == ret ? tmp_ret : ret;
     }

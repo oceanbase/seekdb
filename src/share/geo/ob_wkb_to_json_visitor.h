@@ -99,6 +99,7 @@ private:
   template<typename T_IBIN>
   int appendCollectionSuffix(T_IBIN *geo);
   // common
+  int start_multi_geometry(ObGeometry *geo, const char *type_name);
   int appendJsonFields(ObGeoType type, const char *type_name, ObGeometry *geo);
   bool in_colloction_visit() { return colloction_level_ > 0; }
   int appendMySQLFlagInfo(ObGeometry *geo);

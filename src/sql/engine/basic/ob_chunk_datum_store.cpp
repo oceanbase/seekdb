@@ -34,31 +34,6 @@ int ObChunkDatumStore::BlockBuffer::init(char *buf, const int64_t buf_size)
   return ObChunkStoreUtil::init_buffer(*this, buf, buf_size);
 }
 
-namespace chunk_datum_store {
-
-template <typename T, typename B>
-void pointer2off(T *&pointer, B *base)
-{
-  pointer = reinterpret_cast<T *>(
-      reinterpret_cast<const char *>(pointer) - reinterpret_cast<const char *>(base));
-}
-
-template <typename T, typename B>
-void off2pointer(T *&pointer, B *base)
-{
-  pointer = reinterpret_cast<T *>(
-      reinterpret_cast<intptr_t>(pointer) + reinterpret_cast<char *>(base));
-}
-
-template <typename T, typename B>
-void point2pointer(T *&dst_pointer, B *dst_base, T *src_pointer, const B *src_base, int64_t len)
-{
-  dst_pointer = reinterpret_cast<T *>(reinterpret_cast<char *>(dst_base) +
-      reinterpret_cast<intptr_t>(src_pointer) - reinterpret_cast<const char *>(src_base) - len);
-}
-
-}
-
 int ObChunkDatumStore::LastStoredRow::save_rows(
     LastStoredRow *store_rows,
     const int64_t max_size,
@@ -113,7 +88,7 @@ int ObChunkDatumStore::StoredRow::assign(const StoredRow *sr)
   MEMCPY(this, static_cast<const void*>(sr), sr->row_size_);
   ObDatum* src_cells = const_cast<ObDatum*>(sr->cells());
   for (int64_t i = 0; i < cnt_; ++i) {
-    chunk_datum_store::point2pointer(*(const char **)&cells()[i].ptr_,
+    ObChunkStoreUtil::relocate_pointer(*(const char **)&cells()[i].ptr_,
                   this,
                   *(const char **)&src_cells[i].ptr_, sr, 0);
   }
@@ -140,7 +115,7 @@ int ObChunkDatumStore::StoredRow::set_null(int64_t nth_col)
       }
       cells()[i].set_null();
     } else {
-      chunk_datum_store::point2pointer(*(const char **)&cells()[i].ptr_,
+      ObChunkStoreUtil::relocate_pointer(*(const char **)&cells()[i].ptr_,
                   this,
                   *(const char **)&cells()[i].ptr_, this, len);
     }
@@ -160,7 +135,7 @@ void ObChunkDatumStore::StoredRow::unswizzling(char *base/*= NULL*/)
 void ObChunkDatumStore::StoredRow::unswizzling_datum(ObDatum *datum, uint32_t cnt, char *base)
 {
   for (int64_t i = 0; i < cnt; ++i) {
-    chunk_datum_store::pointer2off(*(const char **)(&(datum[i].ptr_)), base);
+    ObChunkStoreUtil::pointer_to_offset(*(const char **)(&(datum[i].ptr_)), base);
   }
 }
 
@@ -170,7 +145,7 @@ void ObChunkDatumStore::StoredRow::swizzling(char *base/*= NULL*/)
     base = (char *)this;
   }
   for (int64_t i = 0; i < cnt_; ++i) {
-    chunk_datum_store::off2pointer(*(const char **)&cells()[i].ptr_, base);
+    ObChunkStoreUtil::offset_to_pointer(*(const char **)&cells()[i].ptr_, base);
   }
 }
 
@@ -1090,17 +1065,8 @@ int ObChunkDatumStore::add_batch(
   // may be need an optimized implementation for no skip.
   CK(is_inited());
   OZ(init_batch_ctx(exprs.count(), ctx.max_batch_size_));
-  int64_t size = 0;
   if (OB_SUCC(ret)) {
-    for (int64_t i = start_pos; i < batch_size; i++) {
-      if (skip.at(i)) {
-        continue;
-      } else {
-        batch_ctx_->selector_[size++] = i;
-      }
-    }
-  }
-  if (OB_SUCC(ret)) {
+    const int64_t size = ObChunkStoreUtil::select_batch_rows(skip, start_pos, batch_size, batch_ctx_->selector_);
     stored_rows_count = size;
     if (OB_FAIL(add_batch(exprs, ctx, skip, batch_size,
                           batch_ctx_->selector_, size, stored_rows))) {
@@ -1303,21 +1269,8 @@ int ObChunkDatumStore::add_batch_fallback(
     const uint16_t selector[], const int64_t size,
     StoredRow **stored_rows)
 {
-  int ret = OB_SUCCESS;
-  ObEvalCtx::BatchInfoScopeGuard batch_info_guard(ctx);
-  batch_info_guard.set_batch_size(batch_size);
-  for (int64_t i = 0; i < size && OB_SUCC(ret); i++) {
-    int64_t idx = selector[i];
-    batch_info_guard.set_batch_idx(idx);
-    StoredRow *srow = NULL;
-    if (OB_FAIL(add_row(exprs, &ctx, &srow))) {
-    } else {
-      if (NULL != stored_rows) {
-        stored_rows[i] = srow;
-      }
-    }
-  }
-  return ret;
+  return ObChunkStoreUtil::add_selected_rows(ctx, batch_size, selector, size, stored_rows,
+      [&](StoredRow **row) { return add_row(exprs, &ctx, row); });
 }
 
 int ObChunkDatumStore::finish_add_row(bool need_dump)

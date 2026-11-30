@@ -273,15 +273,7 @@ void ObShowTableStatus::reset()
 
 int ObShowTableStatus::inner_get_next_row(common::ObNewRow *&row)
 {
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(inner_get_next_row())) {
-    if (OB_ITER_END != ret) {
-      SERVER_LOG(WARN, "fail to get next row", K(ret), K(cur_row_));
-    }
-  } else {
-    row = &cur_row_;
-  }
-  return ret;
+  return get_current_row(row, [this]() { return inner_get_next_row(); });
 }
 
 int ObShowTableStatus::inner_get_next_row()

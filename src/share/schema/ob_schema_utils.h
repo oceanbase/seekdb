@@ -25,6 +25,7 @@
 #include "share/ob_define.h"
 #include "share/ob_errno.h"
 #include "share/schema/ob_schema_struct.h"
+#include "share/schema/ob_partition_array_utils.h"
 #include "share/system_variable/ob_sys_var_class_type.h"
 #include "common/sql_mode/ob_sql_mode.h"
 #include "share/config/ob_parallel_ddl_control_mode.h"
@@ -302,16 +303,7 @@ int64_t ObSchemaUtils::get_partition_array_serialize_size(
   T **partition_array,
   const int64_t partition_num)
 {
-  int64_t len = 0;
-  len += serialization::encoded_length_vi64(partition_num);
-  if (OB_NOT_NULL(partition_array)) {
-    for (int64_t i = 0; i < partition_num; i++) {
-      if (OB_NOT_NULL(partition_array[i])) {
-        len += partition_array[i]->get_serialize_size();
-      }
-    }
-  }
-  return len;
+  return ObPartitionArrayUtils::get_serialize_size(partition_array, partition_num);
 }
 
 template<class T>
@@ -319,14 +311,7 @@ int64_t ObSchemaUtils::get_partition_array_convert_size(
   T **partition_array,
   const int64_t partition_num)
 {
-  int64_t convert_size = 0;
-  if (OB_NOT_NULL(partition_array)) {
-    for (int64_t i = 0; i < partition_num && OB_NOT_NULL(partition_array[i]); ++i) {
-      convert_size += partition_array[i]->get_convert_size();
-    }
-    convert_size += partition_num * sizeof(T*);
-  }
-  return convert_size;
+  return ObPartitionArrayUtils::get_convert_size(partition_array, partition_num);
 }
 
 } // end schema

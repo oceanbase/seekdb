@@ -259,6 +259,20 @@ protected:
   int resolve_single_table_access();
 
   virtual int inner_rescan() override;
+
+  template <typename Close, typename Open>
+  int rescan_table_for_each(Close close_table, Open open_table)
+  {
+    int ret = OB_SUCCESS;
+    if (OB_FAIL(ObTableModifyOp::inner_rescan())) {
+    } else if (OB_UNLIKELY(iter_end_)) {
+      //do nothing
+    } else if (OB_FAIL(close_table())) {
+    } else if (OB_FAIL(open_table())) {
+    }
+    return ret;
+  }
+
   virtual int inner_get_next_row() override;
   virtual int check_need_exec_single_row();
   int get_next_row_from_child();
