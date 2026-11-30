@@ -64,7 +64,7 @@ int ObRebuildIndexTask::init(
     ret = OB_INVALID_ARGUMENT;
   } else if (OB_ISNULL(local_management_service_ = ::oceanbase::share::server_service<::oceanbase::rootserver::ObLocalManagementService>())) {
     ret = OB_ERR_SYS;
-  } else if (OB_FAIL(deep_copy_index_arg(allocator_, rebuild_index_arg, rebuild_index_arg_))) {
+  } else if (OB_FAIL(deep_copy_ddl_arg(allocator_, rebuild_index_arg, rebuild_index_arg_))) {
   } else if (OB_FALSE_IT(tmp_table_name = index_schema.get_table_name())) {
   } else if (OB_FAIL(ob_write_string(allocator_, tmp_table_name, target_object_name_))) {
   } else {
@@ -339,24 +339,7 @@ int ObRebuildIndexTask::create_and_wait_rebuild_task_finish(const ObDDLTaskStatu
 
 int ObRebuildIndexTask::update_task_message(common::ObISQLClient &proxy)
 {
-  int ret = OB_SUCCESS;
-  char *buf = nullptr;
-  int64_t pos = 0;
-  ObString msg;
-  common::ObArenaAllocator allocator("ObVecReBuild");
-  const int64_t serialize_param_size = get_serialize_param_size();
-
-  if (OB_ISNULL(buf = static_cast<char *>(allocator.alloc(serialize_param_size)))) {
-    ret = OB_ALLOCATE_MEMORY_FAILED;
-  } else if (OB_FAIL(serialize_params_to_message(buf, serialize_param_size, pos))) {
-  } else if (OB_ISNULL(GCTX.sql_proxy_)) {
-    ret = OB_INVALID_ARGUMENT;
-  } else {
-    msg.assign(buf, serialize_param_size);
-    if (OB_FAIL(ObDDLTaskRecordOperator::update_message(*GCTX.sql_proxy_, task_id_, msg))) {
-    }
-  }
-  return ret;
+  return persist_task_message("ObVecReBuild", nullptr);
 }
 
 
@@ -608,28 +591,6 @@ int ObRebuildIndexTask::process()
   return ret;
 }
 
-int ObRebuildIndexTask::deep_copy_index_arg(
-    common::ObIAllocator &allocator,
-    const obcall::ObRebuildIndexArg &src_index_arg,
-    obcall::ObRebuildIndexArg &dst_index_arg)
-{
-  int ret = OB_SUCCESS;
-  int64_t pos = 0;
-  char *buf = nullptr;
-  const int64_t serialize_size = src_index_arg.get_serialize_size();
-  if (OB_ISNULL(buf = static_cast<char *>(allocator.alloc(serialize_size)))) {
-    ret = OB_ALLOCATE_MEMORY_FAILED;
-  } else if (OB_FAIL(src_index_arg.serialize(buf, serialize_size, pos))) {
-  } else if (OB_FALSE_IT(pos = 0)) {
-  } else if (OB_FAIL(dst_index_arg.deserialize(buf, serialize_size, pos))) {
-  }
-  if (OB_FAIL(ret) && nullptr != buf) {
-    allocator.free(buf);
-  }
-
-  return ret;
-}
-
 int ObRebuildIndexTask::serialize_params_to_message(char *buf, const int64_t buf_len, int64_t &pos) const
 {
   int ret = OB_SUCCESS;
@@ -651,7 +612,7 @@ int ObRebuildIndexTask::deserialize_params_from_message(const char *buf, const i
     ret = OB_INVALID_ARGUMENT;
   } else if (OB_FAIL(ObDDLTask::deserialize_params_from_message(buf, data_len, pos))) {
   } else if (OB_FAIL(tmp_rebuild_index_arg.deserialize(buf, data_len, pos))) {
-  } else if (OB_FAIL(deep_copy_index_arg(allocator_, tmp_rebuild_index_arg, rebuild_index_arg_))) {
+  } else if (OB_FAIL(deep_copy_ddl_arg(allocator_, tmp_rebuild_index_arg, rebuild_index_arg_))) {
   } else {
     ObString tmp_object_name;
     LST_DO_CODE(OB_UNIS_DECODE, index_build_task_id_, index_drop_task_id_, new_index_id_, tmp_object_name);

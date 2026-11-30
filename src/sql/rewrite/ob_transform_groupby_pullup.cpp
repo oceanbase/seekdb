@@ -85,28 +85,6 @@ int ObTransformGroupByPullup::adjust_transform_types(uint64_t &transform_types)
 }
 
 
-int ObTransformGroupByPullup::check_collation_validity(const ObDMLStmt &stmt, bool &is_valid)
-{
-  int ret = OB_SUCCESS;
-  bool has_str = false;
-  ObRawExpr *col_expr = NULL;
-  ObCollationType type = CS_TYPE_INVALID;
-  is_valid = true;
-  for (int64_t i = 0; OB_SUCC(ret) && is_valid && i < stmt.get_column_size(); ++i) {
-    if (OB_ISNULL(col_expr = stmt.get_column_items().at(i).expr_)) {
-      ret = OB_ERR_UNEXPECTED;
-    } else if (!ob_is_string_or_lob_type(col_expr->get_data_type())) {
-      // do nothing
-    } else if (!has_str) {
-      type = col_expr->get_collation_type();
-      has_str = true;
-    } else {
-      is_valid = (type == col_expr->get_collation_type());
-    }
-  }
-  return ret;
-}
-
 
 // one generated table is valid simple group by
 // the others must be has unique keys
@@ -132,7 +110,7 @@ int ObTransformGroupByPullup::check_groupby_pullup_validity(ObDMLStmt *stmt,
   } else if (stmt->get_from_item_size() == 1 &&
             !stmt->get_from_item(0).is_joined_) {
     //do nothing
-  } else if (OB_FAIL(check_collation_validity(*stmt, is_collation_valid))) {
+  } else if (OB_FAIL(ObTransformUtils::check_groupby_column_collations(*stmt, is_collation_valid))) {
   } else if (!is_collation_valid) {
     // do nothing
   } else if (OB_FAIL(stmt->check_if_contain_select_for_update(has_for_update))) {
@@ -573,37 +551,11 @@ int ObTransformGroupByPullup::find_not_null_column_with_condition(
                                                               has_null_reject))) {
       } else if (!has_null_reject) {
         //do nothing
-      } else if (OB_FAIL(find_null_propagate_column(new_column_exprs.at(i),
+      } else if (OB_FAIL(ObTransformUtils::find_null_propagate_column(new_column_exprs.at(i),
                                                     column_exprs,
                                                     not_null_column,
                                                     find))) {
       }
-    }
-  }
-  return ret;
-}
-
-int ObTransformGroupByPullup::find_null_propagate_column(ObRawExpr *condition,
-                                                            ObIArray<ObRawExpr*> &columns,
-                                                            ObRawExpr *&null_propagate_column,
-                                                            bool &is_valid)
-{
-  int ret = OB_SUCCESS;
-  is_valid = false;
-  null_propagate_column = NULL;
-  bool is_null_propagate = false;
-  ObSEArray<const ObRawExpr *, 4> dummy_exprs;
-  for (int64_t i = 0; OB_SUCC(ret) && !is_valid && i < columns.count(); ++i) {
-    dummy_exprs.reuse();
-    if (OB_FAIL(dummy_exprs.push_back(columns.at(i)))) {
-    } else if (OB_FAIL(ObTransformUtils::is_null_propagate_expr(condition,
-                                                                dummy_exprs,
-                                                                is_null_propagate))) {
-    } else if (!is_null_propagate) {
-      //do nothing
-    } else {
-      null_propagate_column = columns.at(i);
-      is_valid = true;
     }
   }
   return ret;

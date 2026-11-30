@@ -705,7 +705,7 @@ int ObTransformViewMerge::find_not_null_column_with_condition(
                                                               has_null_reject))) {
       } else if (!has_null_reject) {
         //do nothing
-      } else if (OB_FAIL(find_null_propagate_column(new_column_exprs.at(i),
+      } else if (OB_FAIL(ObTransformUtils::find_null_propagate_column(new_column_exprs.at(i),
                                                     column_exprs,
                                                     helper.not_null_column,
                                                     find))) {
@@ -713,32 +713,6 @@ int ObTransformViewMerge::find_not_null_column_with_condition(
         // Found null propagate column expr in the corresponding select expr
         //do nothing
       }
-    }
-  }
-  return ret;
-}
-
-int ObTransformViewMerge::find_null_propagate_column(ObRawExpr *condition,
-                                                    ObIArray<ObRawExpr*> &columns,
-                                                    ObRawExpr *&null_propagate_column,
-                                                    bool &is_valid)
-{
-  int ret = OB_SUCCESS;
-  is_valid = false;
-  null_propagate_column = NULL;
-  bool is_null_propagate = false;
-  ObSEArray<const ObRawExpr *, 4> dummy_exprs;
-  for (int64_t i = 0; OB_SUCC(ret) && !is_valid && i < columns.count(); ++i) {
-    dummy_exprs.reuse();
-    if (OB_FAIL(dummy_exprs.push_back(columns.at(i)))) {
-    } else if (OB_FAIL(ObTransformUtils::is_null_propagate_expr(condition,
-                                                                dummy_exprs,
-                                                                is_null_propagate))) {
-    } else if (!is_null_propagate) {
-      //do nothing
-    } else {
-      null_propagate_column = columns.at(i);
-      is_valid = true;
     }
   }
   return ret;

@@ -31,15 +31,7 @@ namespace sql
 
 int ObChunkDatumStore::BlockBuffer::init(char *buf, const int64_t buf_size)
 {
-  int ret = OB_SUCCESS;
-  if (NULL == buf || buf_size <= 0) {
-    ret = OB_INVALID_ARGUMENT;
-  } else {
-    data_ = buf;
-    cur_pos_ = 0;
-    cap_ = buf_size - sizeof(BlockBuffer);
-  }
-  return ret;
+  return ObChunkStoreUtil::init_buffer(*this, buf, buf_size);
 }
 
 namespace chunk_datum_store {
@@ -65,6 +57,33 @@ void point2pointer(T *&dst_pointer, B *dst_base, T *src_pointer, const B *src_ba
       reinterpret_cast<intptr_t>(src_pointer) - reinterpret_cast<const char *>(src_base) - len);
 }
 
+}
+
+int ObChunkDatumStore::LastStoredRow::save_rows(
+    LastStoredRow *store_rows,
+    const int64_t max_size,
+    const common::ObIArray<ObExpr *> *exprs,
+    ObEvalCtx *eval_ctx,
+    const bool is_vectorized,
+    const int64_t size)
+{
+
+  int ret = OB_SUCCESS;
+  if (OB_UNLIKELY(size > max_size) || OB_ISNULL(store_rows)) {
+    ret = OB_ERR_UNEXPECTED;
+  } else {
+    if (is_vectorized) {
+      ObEvalCtx::BatchInfoScopeGuard batch_info_guard(*eval_ctx);
+      batch_info_guard.set_batch_size(size);
+      for (int64_t i = 0; OB_SUCC(ret) && i < size; i++) {
+        batch_info_guard.set_batch_idx(i);
+        if (OB_FAIL(store_rows[i].save_store_row(*exprs, *eval_ctx))) {
+        }
+      }
+    } else if (OB_FAIL(store_rows[0].save_store_row(*exprs, *eval_ctx))) {
+    }
+  }
+  return ret;
 }
 
 int ObChunkDatumStore::StoredRow::to_expr(const common::ObIArray<ObExpr*> &exprs,
@@ -391,15 +410,7 @@ int ObChunkDatumStore::Block::add_shadow_stored_row(const StoredRow &stored_row,
 
 int ObChunkDatumStore::Block::get_store_row(int64_t &cur_pos, const StoredRow *&sr)
 {
-  int ret = OB_SUCCESS;
-  if (cur_pos >= blk_size_) {
-    ret = OB_INDEX_OUT_OF_RANGE;
-  } else {
-    StoredRow *row = reinterpret_cast<StoredRow *>(&payload_[cur_pos]);
-    cur_pos += row->row_size_;
-    sr = row;
-  }
-  return ret;
+  return ObChunkStoreUtil::read_block_row(*this, cur_pos, sr);
 }
 
 int ObChunkDatumStore::Block::gen_unswizzling_payload(char *unswizzling_payload, uint32_t size)
@@ -424,35 +435,12 @@ int ObChunkDatumStore::Block::gen_unswizzling_payload(char *unswizzling_payload,
 
 int ObChunkDatumStore::Block::unswizzling()
 {
-  int ret = OB_SUCCESS;
-  int64_t cur_pos = 0;
-  uint32_t i = 0;
-  while (OB_SUCC(ret) && cur_pos < blk_size_ && i < rows_) {
-    StoredRow *sr = reinterpret_cast<StoredRow *>(payload_ + cur_pos);
-    sr->unswizzling();
-    cur_pos += sr->row_size_;
-    i++;
-  }
-  return ret;
+  return ObChunkStoreUtil::unswizzle_rows<StoredRow>(*this);
 }
 
 int ObChunkDatumStore::Block::swizzling(int64_t *col_cnt)
 {
-  int ret = OB_SUCCESS;
-  int64_t cur_pos = 0;
-  uint32_t i = 0;
-  StoredRow *sr = NULL;
-  while (OB_SUCC(ret) && cur_pos < blk_size_ && i < rows_) {
-    sr = reinterpret_cast<StoredRow *>(&payload_[cur_pos]);
-    sr->swizzling();
-    cur_pos += sr->row_size_;
-    i++;
-  }
-
-  if (OB_SUCC(ret) && NULL != sr && NULL != col_cnt) {
-    *col_cnt = sr->cnt_;
-  }
-  return ret;
+  return ObChunkStoreUtil::swizzle_rows<StoredRow>(*this, col_cnt);
 }
 
 ObChunkDatumStore::ObChunkDatumStore(const lib::ObLabel &label, common::ObIAllocator *alloc /* = NULL */)
@@ -645,19 +633,7 @@ bool ObChunkDatumStore::shrink_block(int64_t size)
 
 int ObChunkDatumStore::init_block_buffer(void* mem, const int64_t size, Block *&block)
 {
-  int ret = OB_SUCCESS;
-  block = new(mem)Block;
-  BlockBuffer* blkbuf = new(static_cast<char *>(mem) + size - sizeof(BlockBuffer))BlockBuffer;
-  if (OB_FAIL(blkbuf->init(static_cast<char *>(mem), size))) {
-  } else {
-    if (OB_FAIL(blkbuf->advance(sizeof(Block)))) {
-    } else {
-      block->set_block_size(static_cast<uint32_t>(blkbuf->capacity()));
-      block->next_ = NULL;
-      block->rows_ = 0;
-    }
-  }
-  return ret;
+  return ObChunkStoreUtil::init_block_buffer<BlockBuffer>(mem, size, block);
 }
 
 int ObChunkDatumStore::alloc_block_buffer(Block *&block, const int64_t data_size,
@@ -798,21 +774,7 @@ int ObChunkDatumStore::dump(bool reuse, bool all_dump, int64_t dumped_size)
 
 bool ObChunkDatumStore::find_block_can_hold(const int64_t size, bool &need_shrink)
 {
-  bool found = false;
-  need_shrink = false;
-  if (NULL != cur_blk_ && size <= cur_blk_->get_buffer()->remain()) {
-    found = true;
-  } else if (free_list_.get_size() > 0 && default_block_size_ >= size) {
-    Block* next = free_list_.remove_first();
-    LOG_DEBUG("reuse block", K(next), K(*next), K(next->get_buffer()), K(*next->get_buffer()));
-    found = true;
-    use_block(next);
-    blocks_.add_last(next);
-    n_blocks_++;
-  } else if (mem_limit_ > 0 && mem_hold_ > mem_used_ && mem_hold_ + size > mem_limit_) {
-    need_shrink = true;
-  }
-  return found;
+  return ObChunkStoreUtil::find_block_can_hold(*this, size, need_shrink);
 }
 
 int ObChunkDatumStore::switch_block(const int64_t min_size)
@@ -1505,39 +1467,12 @@ int ObChunkDatumStore::append_block_payload(char *payload, int size, int rows, b
 
 void ObChunkDatumStore::remove_added_blocks()
 {
-  blocks_.reset();
-  n_blocks_ = 0;
-  row_cnt_ = 0;
+  ObChunkStoreUtil::remove_added_blocks(*this);
 }
 
 int ObChunkDatumStore::get_store_row(RowIterator &it, const StoredRow *&sr)
 {
-  int ret = OB_SUCCESS;
-  if (!is_inited() || NULL == it.cur_iter_blk_) {
-    ret = OB_NOT_INIT;
-  } else {
-    if (OB_UNLIKELY(!it.cur_blk_has_next())) {
-      if (OB_UNLIKELY(Block::MAGIC == it.cur_iter_blk_->magic_)) {
-        ret = OB_ERR_UNEXPECTED;
-      } else if (it.cur_iter_blk_->get_next() != NULL) {
-        it.cur_iter_blk_ = it.cur_iter_blk_->get_next();
-        it.cur_row_in_blk_ = 0;
-        it.cur_pos_in_blk_ = 0;
-        it.cur_nth_block_++;
-      } else if (it.cur_nth_block_ != it.n_blocks_ - 1) {
-        ret = OB_ERR_UNEXPECTED;
-      } else {
-        ret = OB_ITER_END;
-      }
-    }
-    if (OB_SUCC(ret)) {
-      if (OB_FAIL(it.cur_iter_blk_->get_store_row(it.cur_pos_in_blk_, sr))) {
-      } else {
-        it.cur_row_in_blk_++;
-      }
-    }
-  }
-  return ret;
+  return ObChunkStoreUtil::get_row<Block>(is_inited(), it, sr);
 }
 
 
@@ -1753,23 +1688,13 @@ int ObChunkDatumStore::RowIterator::get_next_batch(const StoredRow **rows,
 
 int ObChunkDatumStore::get_timeout(int64_t &timeout_ms)
 {
-  int ret = OB_SUCCESS;
-  const int64_t timeout_us = THIS_WORKER.get_timeout_remain();
-  if (timeout_us / 1000 <= 0) {
-    ret = OB_TIMEOUT;
-  } else {
-    timeout_ms = timeout_us / 1000;
-  }
-  return ret;
+  return ObChunkStoreUtil::get_timeout(timeout_ms);
 }
 
 
 int ObChunkDatumStore::alloc_dir_id()
 {
-  int ret = OB_SUCCESS;
-  if (-1 == io_.dir_id_ && OB_FAIL(ObChunkStoreUtil::alloc_dir_id(io_.dir_id_))) {
-  }
-  return ret;
+  return ObChunkStoreUtil::ensure_dir_id(io_.dir_id_);
 }
 
 int ObChunkDatumStore::write_file(void *buf, int64_t size)
@@ -1835,15 +1760,7 @@ int ObChunkDatumStore::aio_read_file(
 
 bool ObChunkDatumStore::need_dump(int64_t extra_size)
 {
-  bool dump = false;
-  if (!config::enable_sql_operator_dump()) {
-    // no dump
-  } else if (mem_limit_ > 0) {
-    if (mem_used_ + extra_size > mem_limit_) {
-      dump = true;
-    }
-  }
-  return dump;
+  return ObChunkStoreUtil::need_dump(mem_limit_, mem_used_, extra_size);
 }
 
 int ObChunkDatumStore::append_datum_store(const ObChunkDatumStore &other_store)

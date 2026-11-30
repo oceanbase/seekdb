@@ -115,10 +115,9 @@ int ObMacroBlockHandle::async_read(const ObMacroBlockReadInfo &read_info)
     ret = OB_INVALID_ARGUMENT;
   } else {
     reuse();
-    const int64_t real_timeout_ms = min(read_info.io_timeout_ms_, config::_data_storage_io_timeout() / 1000L);
-
-    if (FAILEDx(OB_SERVER_BLOCK_MGR.submit_read(read_info.macro_block_id_, read_info.offset_, read_info.size_,
-        read_info.io_desc_, real_timeout_ms * 1000L, nullptr, io_handle_))) {
+    if (OB_FAIL(ObBlockManager::submit_handle_read(
+        read_info.macro_block_id_, read_info.offset_, read_info.size_, read_info.io_desc_,
+        read_info.io_timeout_ms_, nullptr, io_handle_))) {
     } else if (OB_FAIL(set_macro_block_id(read_info.macro_block_id_))) {
     }
   }
@@ -130,17 +129,11 @@ int ObMacroBlockHandle::async_write(const ObMacroBlockWriteInfo &write_info)
   int ret = OB_SUCCESS;
   if (OB_UNLIKELY(!write_info.is_valid())) {
     ret = OB_INVALID_ARGUMENT;
+  } else if (OB_FAIL(ObBlockManager::submit_handle_write(
+      macro_id_, write_info.offset_, write_info.buffer_, write_info.size_,
+      write_info.io_desc_, write_info.io_timeout_ms_, io_handle_))) {
   } else {
-    const int64_t real_timeout_ms = min(write_info.io_timeout_ms_, config::_data_storage_io_timeout() / 1000L);
-
-    if (FAILEDx(OB_SERVER_BLOCK_MGR.submit_write(macro_id_, write_info.offset_, write_info.buffer_, write_info.size_,
-        write_info.io_desc_, real_timeout_ms * 1000L, io_handle_))) {
-    } else {
-      int tmp_ret = OB_SUCCESS;
-      if (OB_TMP_FAIL(OB_SERVER_BLOCK_MGR.update_write_time(macro_id_))) {
-      }
-      FLOG_INFO("Async write macro block", K(macro_id_));
-    }
+    FLOG_INFO("Async write macro block", K(macro_id_));
   }
   if (OB_FAIL(ret)) {
     reset();

@@ -229,6 +229,9 @@ struct ObPCMemPctConf
   int64_t high_pct_;  // eviction high water mark percentage of plan cache memory limit
   int64_t low_pct_; // eviction low water level percentage of plan cache memory upper limit
 
+  int load_from_global_variables(common::ObIAllocator &alloc);
+  void apply_to(int64_t &mem_limit_pct, int64_t &mem_high_pct, int64_t &mem_low_pct) const;
+
   ObPCMemPctConf() : limit_pct_(common::OB_PLAN_CACHE_PERCENTAGE),
                      high_pct_(common::OB_PLAN_CACHE_EVICT_HIGH_PERCENTAGE),
                      low_pct_(common::OB_PLAN_CACHE_EVICT_LOW_PERCENTAGE)

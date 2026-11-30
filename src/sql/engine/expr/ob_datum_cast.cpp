@@ -1316,35 +1316,6 @@ static OB_INLINE int common_bit_date(const ObExpr &expr, const ObDatum *child_re
   return ret;
 }
 
-static OB_INLINE int common_get_bit_len(const ObString &str, int32_t &bit_len)
-{
-  int ret = OB_SUCCESS;
-  if (str.empty()) {
-    bit_len = 1;
-  } else {
-    const char *ptr = str.ptr();
-    uint32_t uneven_value = reinterpret_cast<const unsigned char&>(ptr[0]);
-    int32_t len = str.length();
-    if (0 == uneven_value) {
-      if (len > 8) {
-        // Compatible with MySQL, if the length of bit string greater than 8 Bytes,
-        // it would be considered too long. We set bit_len to OB_MAX_BIT_LENGTH + 1.
-        bit_len = OB_MAX_BIT_LENGTH + 1;
-      } else {
-        bit_len = 1;
-      }
-    } else {
-      //Built-in Function: int __builtin_clz (unsigned int x).
-      //Returns the number of leading 0-bits in x, starting at the most significant bit position.
-      //If x is 0, the result is undefined.
-      int32_t uneven_len = static_cast<int32_t>(
-          sizeof(unsigned int) * 8 - __builtin_clz(uneven_value));
-      bit_len = uneven_len + 8 * (len - 1);
-    }
-  }
-  return ret;
-}
-
 static int common_string_bit(const ObExpr &expr,
                              const ObString &in_str,
                              ObEvalCtx &ctx,
@@ -1354,7 +1325,7 @@ static int common_string_bit(const ObExpr &expr,
   UNUSED(ctx);
   int warning = OB_SUCCESS;
   int32_t bit_len = 0;
-  if (OB_FAIL(common_get_bit_len(in_str, bit_len))) {
+  if (OB_FAIL(common::get_bit_len(in_str, bit_len))) {
   } else {
     ObObjType in_type = expr.args_[0]->datum_meta_.type_;
     uint64_t out_val = 0;
@@ -2159,31 +2130,6 @@ static int common_year_int(const ObExpr &expr,
 }
 // trunc_min_value and trunc_max_value are the values that in should be truncated to when it is less than the minimum value and greater than the maximum value, respectively.
 // float to int when exceeding LLONG_MAX should be truncated to LLONG_MIN, while double to int when exceeding LLONG_MAX should be truncated to LLONG_MAX
-int common_double_int(const double in, int64_t &out,
-                      const int64_t trunc_min_value,
-                      const int64_t trunc_max_value)
-{
-  int ret = OB_SUCCESS;
-  out = 0;
-  if (in <= static_cast<double>(LLONG_MIN)) {
-    out = trunc_min_value;
-    if (in < static_cast<double>(LLONG_MIN)) {
-      ret = OB_DATA_OUT_OF_RANGE;
-    }
-  } else if (in >= static_cast<double>(LLONG_MAX)) {
-    // Put the equal case here to handle it, because floating-point numbers equal to LLONG_MAX may result in LLONG_MIN or LLONG_MAX when converted to int.
-    // double to int, as well as float to int when used as insert value, the result is LLONG_MAX;
-    // In other cases, the result of float to int conversion is LLONG_MIN. The behavior without error is also compatible with mysql
-    out = trunc_max_value;
-    if (in > static_cast<double>(LLONG_MAX)) {
-      ret = OB_DATA_OUT_OF_RANGE;
-    }
-  } else {
-    out = static_cast<int64_t>(rint(in));
-  }
-  return ret;
-}
-
 // According to type, construct ObOTimestampData object from the space pointed by ptr
 // So the construction logic is different
 static OB_INLINE int common_construct_otimestamp(const ObObjType type,

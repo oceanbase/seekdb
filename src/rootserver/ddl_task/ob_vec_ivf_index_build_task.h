@@ -129,14 +129,9 @@ private:
   int validate_checksum();
   int clean_on_failed();
   int submit_drop_vec_index_task();
-  int wait_drop_index_finish(bool &is_finish);
   int succ();
   int check_health();
   int check_aux_table_schemas_exist(bool &is_all_exist);
-  int deep_copy_index_arg(
-      common::ObIAllocator &allocator,
-      const obcall::ObCreateIndexArg &source_arg,
-      obcall::ObCreateIndexArg &dest_arg);
 
 private:
   struct ChangeTaskStatusFn final

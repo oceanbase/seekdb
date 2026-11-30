@@ -23,6 +23,76 @@ namespace oceanbase
 namespace sql
 {
 
+namespace
+{
+constexpr int64_t INV_IDX_ROWKEY_COL_CNT = 2;
+}
+
+int ObDASIRScanCtDef::build_inv_idx_token_range(
+    common::ObArenaAllocator &ctx_alloc,
+    const common::ObString &query_token,
+    common::ObNewRange &scan_range) const
+{
+  int ret = OB_SUCCESS;
+  void *buf = nullptr;
+  common::ObObj *obj_ptr = nullptr;
+  constexpr int64_t obj_cnt = INV_IDX_ROWKEY_COL_CNT * 2;
+  common::ObObj tmp_obj;
+  tmp_obj.set_string(common::ObVarcharType, query_token);
+  // We need to ensure collation type / level between query text and token column is compatible
+  tmp_obj.set_meta_type(search_text_->obj_meta_);
+
+  if (OB_ISNULL(buf = ctx_alloc.alloc(sizeof(common::ObObj) * obj_cnt))) {
+    ret = OB_ALLOCATE_MEMORY_FAILED;
+  } else if (OB_ISNULL(obj_ptr = new (buf) common::ObObj[obj_cnt])) {
+    ret = OB_ERR_UNEXPECTED;
+  } else if (OB_FAIL(ob_write_obj(ctx_alloc, tmp_obj, obj_ptr[0]))) {
+  } else if (OB_FAIL(ob_write_obj(ctx_alloc, tmp_obj, obj_ptr[2]))) {
+  } else {
+    obj_ptr[1].set_min_value();
+    obj_ptr[3].set_max_value();
+    common::ObRowkey start_key(obj_ptr, INV_IDX_ROWKEY_COL_CNT);
+    common::ObRowkey end_key(&obj_ptr[2], INV_IDX_ROWKEY_COL_CNT);
+    common::ObTableID inv_table_id = get_inv_idx_scan_ctdef()->ref_table_id_;
+    scan_range.table_id_ = inv_table_id;
+    scan_range.start_key_.assign(obj_ptr, INV_IDX_ROWKEY_COL_CNT);
+    scan_range.end_key_.assign(&obj_ptr[2], INV_IDX_ROWKEY_COL_CNT);
+    scan_range.border_flag_.set_inclusive_start();
+    scan_range.border_flag_.set_inclusive_end();
+  }
+  return ret;
+}
+
+int ObDASIRScanCtDef::build_inv_idx_doc_range(
+    common::ObArenaAllocator &ctx_alloc,
+    const common::ObString &query_token,
+    const ObDocIdExt &doc_id,
+    common::ObNewRange &scan_range) const
+{
+  int ret = OB_SUCCESS;
+  void *buf = nullptr;
+  common::ObObj *obj_ptr = nullptr;
+  constexpr int64_t obj_cnt = INV_IDX_ROWKEY_COL_CNT;
+  common::ObObj tmp_obj;
+  tmp_obj.set_string(common::ObVarcharType, query_token);
+  // We need to ensure collation type / level between query text and token column is compatible
+  tmp_obj.set_meta_type(search_text_->obj_meta_);
+
+  if (OB_ISNULL(buf = ctx_alloc.alloc(sizeof(common::ObObj) * obj_cnt))) {
+    ret = OB_ALLOCATE_MEMORY_FAILED;
+  } else if (OB_ISNULL(obj_ptr = new (buf) common::ObObj[obj_cnt])) {
+    ret = OB_ERR_UNEXPECTED;
+  } else if (OB_FAIL(ob_write_obj(ctx_alloc, tmp_obj, obj_ptr[0]))) {
+  } else if (OB_FAIL(doc_id.get_datum().to_obj(obj_ptr[1], inv_scan_domain_id_col_->obj_meta_))) {
+  } else {
+    common::ObRowkey row_key(obj_ptr, obj_cnt);
+    common::ObTableID inv_table_id = get_inv_idx_scan_ctdef()->ref_table_id_;
+    if (OB_FAIL(scan_range.build_range(inv_table_id, row_key))) {
+    }
+  }
+  return ret;
+}
+
 ObTextBlockMaxSpec::ObTextBlockMaxSpec(common::ObIAllocator &alloc)
   : col_types_(alloc),
     col_store_idxes_(alloc),

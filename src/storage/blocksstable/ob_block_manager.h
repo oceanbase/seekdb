@@ -165,6 +165,13 @@ public:
   int submit_read(const MacroBlockId &id, int64_t offset, int64_t size,
       const common::ObIOFlag &flag, int64_t timeout_us,
       std::unique_ptr<storage_io::CallbackAdapter> callback, common::ObIOHandle &handle);
+  static int submit_handle_read(
+      const MacroBlockId &macro_id, const int64_t offset, const int64_t size,
+      const common::ObIOFlag &flag, const int64_t timeout_ms,
+      std::unique_ptr<storage_io::CallbackAdapter> callback, common::ObIOHandle &io_handle);
+  static int submit_handle_write(
+      const MacroBlockId &macro_id, const int64_t offset, const char *buffer, const int64_t size,
+      const common::ObIOFlag &flag, const int64_t timeout_ms, common::ObIOHandle &io_handle);
   int submit_write(const MacroBlockId &id, int64_t offset, const char *buffer, int64_t size,
       const common::ObIOFlag &flag, int64_t timeout_us, common::ObIOHandle &handle);
   int start(const int64_t reserved_size);

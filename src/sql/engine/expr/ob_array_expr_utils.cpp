@@ -35,6 +35,23 @@ namespace sql
 const char* ObArrayExprUtils::DEFAULT_CAST_TYPE_NAME = "ARRAY(FLOAT)";
 const ObString ObArrayExprUtils::DEFAULT_CAST_TYPE_STR = ObString::make_string(DEFAULT_CAST_TYPE_NAME);
 
+int ObArrayExprUtils::calc_vector_result_type(
+    ObExprResType &type, ObExprTypeCtx &type_ctx, const ObDataType &elem_type)
+{
+  int ret = OB_SUCCESS;
+  ObSQLSessionInfo *session = const_cast<ObSQLSessionInfo *>(type_ctx.get_session());
+  ObExecContext *exec_ctx = OB_ISNULL(session) ? NULL : session->get_cur_exec_ctx();
+  uint16_t subschema_id;
+  if (OB_ISNULL(exec_ctx)) {
+    ret = OB_ERR_UNEXPECTED;
+  } else if (OB_FAIL(exec_ctx->get_subschema_id_by_collection_elem_type(ObNestedType::OB_VECTOR_TYPE,
+                                                                        elem_type, subschema_id))) {
+  } else {
+    type.set_collection(subschema_id);
+  }
+  return ret;
+}
+
 int ObArrayExprUtils::get_type_vector(
     const ObExpr &expr,
     ObEvalCtx &ctx,

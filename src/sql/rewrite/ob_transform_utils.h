@@ -1742,6 +1742,16 @@ public:
 
   static int sort_stmt_groups(common::Ob2DArray<common::ObSEArray<ObSelectStmt *, 4> *> &stmt_groups);
 
+  static int find_null_propagate_column(
+      ObRawExpr *condition,
+      common::ObIArray<ObRawExpr *> &columns,
+      ObRawExpr *&null_propagate_column,
+      bool &is_valid);
+  static int append_transform_table_group(
+      const ObDMLStmt *stmt,
+      const TableItem *table,
+      common::ObIArray<common::ObSEArray<TableItem *, 4>> &trans_tables);
+  static int check_groupby_column_collations(const ObDMLStmt &stmt, bool &is_valid);
   static int check_group_by_subset(ObRawExpr *expr, 
                                    const ObIArray<ObRawExpr *> &group_exprs, 
                                    bool &bret);

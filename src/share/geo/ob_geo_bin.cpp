@@ -19,6 +19,21 @@
 namespace oceanbase {
 namespace common {
 
+
+static uint32_t read_wkb_element_count(const char *data)
+{
+  const ObGeoWkbByteOrder bo = static_cast<ObGeoWkbByteOrder>(*data);
+  char *count = const_cast<char *>(data) + sizeof(uint8_t) + sizeof(uint32_t);
+  return ObGeoWkbByteOrderUtil::read<uint32_t>(count, bo);
+}
+
+static ObGeoType read_wkb_geometry_type(const char *data)
+{
+  const ObGeoWkbByteOrder bo = static_cast<ObGeoWkbByteOrder>(*data);
+  char *type = const_cast<char *>(data) + sizeof(uint8_t);
+  return static_cast<ObGeoType>(ObGeoWkbByteOrderUtil::read<uint32_t>(type, bo));
+}
+
 /* CartesianPoint */
 uint64_t ObWkbGeomPoint::length() const
 {
@@ -183,10 +198,7 @@ bool ObWkbGeomInnerPoint::operator!=(const ObWkbGeomInnerPoint& p) const {
 // Cartesian linestring
 uint32_t ObWkbGeomLineString::size() const
 {
-  char *ptr = reinterpret_cast<char*>(const_cast<ObWkbGeomLineString*>(this));
-  ObGeoWkbByteOrder bo = static_cast<ObGeoWkbByteOrder>(*ptr);
-  ptr += sizeof(uint8_t) + sizeof(uint32_t); // move [bo][type]
-  return ObGeoWkbByteOrderUtil::read<uint32_t>(ptr, bo);
+  return read_wkb_element_count(reinterpret_cast<const char *>(this));
 }
 
 ObWkbGeomLineString::size_type ObWkbGeomLineString::length() const
@@ -241,10 +253,7 @@ void ObWkbGeomLinearRing::get_sub_addr(const_pointer last_addr, index_type last_
 // [bo][type][num][ex][inner_rings]
 uint32_t ObWkbGeomPolygonInnerRings::size() const
 {
-  char *ptr = reinterpret_cast<char*>(const_cast<ObWkbGeomPolygonInnerRings*>(this));
-  ObGeoWkbByteOrder bo = static_cast<ObGeoWkbByteOrder>(*ptr);
-  ptr += sizeof(uint8_t) + sizeof(uint32_t); // move [bo][type]
-  return ObGeoWkbByteOrderUtil::read<uint32_t>(ptr, bo) - 1;
+  return read_wkb_element_count(reinterpret_cast<const char *>(this)) - 1;
 }
 
 ObWkbGeomPolygonInnerRings::size_type ObWkbGeomPolygonInnerRings::length() const
@@ -264,10 +273,7 @@ void ObWkbGeomPolygonInnerRings::get_sub_addr(const_pointer last_addr, index_typ
 // [bo][type][num][ex][inner_rings]
 uint32_t ObWkbGeomPolygon::size() const
 {
-  char *ptr = reinterpret_cast<char*>(const_cast<ObWkbGeomPolygon*>(this));
-  ObGeoWkbByteOrder bo = static_cast<ObGeoWkbByteOrder>(*ptr);
-  ptr += sizeof(uint8_t) + sizeof(uint32_t); // move [bo][type]
-  return ObGeoWkbByteOrderUtil::read<uint32_t>(ptr, bo);
+  return read_wkb_element_count(reinterpret_cast<const char *>(this));
 }
 
 uint64_t ObWkbGeomPolygon::length() const
@@ -307,10 +313,7 @@ const ObWkbGeomPolygonInnerRings& ObWkbGeomPolygon::inner_rings() const
 // Cartesian MultiPoint
 uint32_t ObWkbGeomMultiPoint::size() const
 {
-  char *ptr = reinterpret_cast<char*>(const_cast<ObWkbGeomMultiPoint*>(this));
-  ObGeoWkbByteOrder bo = static_cast<ObGeoWkbByteOrder>(*ptr);
-  ptr += sizeof(uint8_t) + sizeof(uint32_t); // move [bo][type]
-  return ObGeoWkbByteOrderUtil::read<uint32_t>(ptr, bo);
+  return read_wkb_element_count(reinterpret_cast<const char *>(this));
 }
 
 ObWkbGeomMultiPoint::size_type ObWkbGeomMultiPoint::length() const
@@ -340,10 +343,7 @@ void ObWkbGeomMultiPoint::get_sub_addr(const_pointer last_addr, index_type last_
 // Cartesian MultiLineString
 uint32_t ObWkbGeomMultiLineString::size() const
 {
-  char *ptr = reinterpret_cast<char*>(const_cast<ObWkbGeomMultiLineString*>(this));
-  ObGeoWkbByteOrder bo = static_cast<ObGeoWkbByteOrder>(*ptr);
-  ptr += sizeof(uint8_t) + sizeof(uint32_t); // move [bo][type]
-  return ObGeoWkbByteOrderUtil::read<uint32_t>(ptr, bo);
+  return read_wkb_element_count(reinterpret_cast<const char *>(this));
 }
 
 ObWkbGeomMultiLineString::size_type ObWkbGeomMultiLineString::length() const
@@ -364,10 +364,7 @@ void ObWkbGeomMultiLineString::get_sub_addr(const_pointer last_addr, index_type 
 // Cartesian MultiPolygon
 uint32_t ObWkbGeomMultiPolygon::size() const
 {
-  char *ptr = reinterpret_cast<char*>(const_cast<ObWkbGeomMultiPolygon*>(this));
-  ObGeoWkbByteOrder bo = static_cast<ObGeoWkbByteOrder>(*ptr);
-  ptr += sizeof(uint8_t) + sizeof(uint32_t); // move [bo][type]
-  return ObGeoWkbByteOrderUtil::read<uint32_t>(ptr, bo);
+  return read_wkb_element_count(reinterpret_cast<const char *>(this));
 }
 
 ObWkbGeomMultiPolygon::size_type ObWkbGeomMultiPolygon::length() const
@@ -388,10 +385,7 @@ void ObWkbGeomMultiPolygon::get_sub_addr(const_pointer last_addr, index_type las
 // Cartesian GeometryCollection
 uint32_t ObWkbGeomCollection::size() const
 {
-  char *ptr = reinterpret_cast<char*>(const_cast<ObWkbGeomCollection*>(this));
-  ObGeoWkbByteOrder bo = static_cast<ObGeoWkbByteOrder>(*ptr);
-  ptr += sizeof(uint8_t) + sizeof(uint32_t); // move [bo][type]
-  return ObGeoWkbByteOrderUtil::read<uint32_t>(ptr, bo);
+  return read_wkb_element_count(reinterpret_cast<const char *>(this));
 }
 
 ObWkbGeomCollection::size_type ObWkbGeomCollection::length() const
@@ -408,45 +402,45 @@ void ObWkbGeomCollection::get_sub_addr(const_pointer last_addr, index_type last_
   ObWkbUtils::get_sub_addr_common(*this, last_addr, last_idx, cur_idx, offsets, data);
 }
 
-ObWkbGeomCollection::size_type ObWkbGeomCollection::get_sub_size(const_pointer data) const
+template <typename Point, typename LineString, typename Polygon, typename MultiPoint,
+          typename MultiLineString, typename MultiPolygon, typename Collection>
+static uint64_t wkb_collection_child_size(const char *data)
 {
-  size_type s = 0;
-  ObGeoWkbByteOrder bo = static_cast<ObGeoWkbByteOrder>(*data);
-  pointer ptr = const_cast<pointer>(data) + sizeof(uint8_t);
-  ObGeoType type = static_cast<ObGeoType>(ObGeoWkbByteOrderUtil::read<uint32_t>(ptr, bo));
+  uint64_t s = 0;
+  const ObGeoType type = read_wkb_geometry_type(data);
   switch (type) {
     case ObGeoType::POINT: {
-      const ObWkbGeomPoint* sub_geo = reinterpret_cast<const ObWkbGeomPoint*>(data);
+      const Point* sub_geo = reinterpret_cast<const Point*>(data);
       s = sub_geo->length();
       break;
     }
     case ObGeoType::LINESTRING: {
-      const ObWkbGeomLineString* sub_geo = reinterpret_cast<const ObWkbGeomLineString*>(data);
+      const LineString* sub_geo = reinterpret_cast<const LineString*>(data);
       s = sub_geo->length();
       break;
     }
     case ObGeoType::POLYGON: {
-      const ObWkbGeomPolygon* sub_geo = reinterpret_cast<const ObWkbGeomPolygon*>(data);
+      const Polygon* sub_geo = reinterpret_cast<const Polygon*>(data);
       s = sub_geo->length();
       break;
     }
     case ObGeoType::MULTIPOINT: {
-      const ObWkbGeomMultiPoint* sub_geo = reinterpret_cast<const ObWkbGeomMultiPoint*>(data);
+      const MultiPoint* sub_geo = reinterpret_cast<const MultiPoint*>(data);
       s = sub_geo->length();
       break;
     }
     case ObGeoType::MULTILINESTRING: {
-      const ObWkbGeomMultiLineString* sub_geo = reinterpret_cast<const ObWkbGeomMultiLineString*>(data);
+      const MultiLineString* sub_geo = reinterpret_cast<const MultiLineString*>(data);
       s = sub_geo->length();
       break;
     }
     case ObGeoType::MULTIPOLYGON: {
-      const ObWkbGeomMultiPolygon* sub_geo = reinterpret_cast<const ObWkbGeomMultiPolygon*>(data);
+      const MultiPolygon* sub_geo = reinterpret_cast<const MultiPolygon*>(data);
       s = sub_geo->length();
       break;
     }
     case ObGeoType::GEOMETRYCOLLECTION: {
-      const ObWkbGeomCollection* sub_geo = reinterpret_cast<const ObWkbGeomCollection*>(data);
+      const Collection* sub_geo = reinterpret_cast<const Collection*>(data);
       s = sub_geo->length();
       break;
     }
@@ -457,12 +451,15 @@ ObWkbGeomCollection::size_type ObWkbGeomCollection::get_sub_size(const_pointer d
   return s;
 }
 
+ObWkbGeomCollection::size_type ObWkbGeomCollection::get_sub_size(const_pointer data) const
+{
+  return wkb_collection_child_size<ObWkbGeomPoint, ObWkbGeomLineString, ObWkbGeomPolygon,
+      ObWkbGeomMultiPoint, ObWkbGeomMultiLineString, ObWkbGeomMultiPolygon, ObWkbGeomCollection>(data);
+}
+
 ObGeoType ObWkbGeomCollection::get_sub_type(const_pointer data) const
 {
-  ObGeoWkbByteOrder bo = static_cast<ObGeoWkbByteOrder>(*data);
-  pointer ptr = const_cast<pointer>(data) + sizeof(uint8_t);
-  ObGeoType type = static_cast<ObGeoType>(ObGeoWkbByteOrderUtil::read<uint32_t>(ptr, bo));
-  return type;
+  return read_wkb_geometry_type(data);
 }
 
 
@@ -587,10 +584,7 @@ bool ObWkbGeogInnerPoint::operator!=(const ObWkbGeogInnerPoint& p) const {
 // Geograph linestring
 uint32_t ObWkbGeogLineString::size() const
 {
-  char *ptr = reinterpret_cast<char*>(const_cast<ObWkbGeogLineString*>(this));
-  ObGeoWkbByteOrder bo = static_cast<ObGeoWkbByteOrder>(*ptr);
-  ptr += sizeof(uint8_t) + sizeof(uint32_t); // move [bo][type]
-  return ObGeoWkbByteOrderUtil::read<uint32_t>(ptr, bo);
+  return read_wkb_element_count(reinterpret_cast<const char *>(this));
 }
 
 ObWkbGeogLineString::size_type ObWkbGeogLineString::length() const
@@ -645,10 +639,7 @@ void ObWkbGeogLinearRing::get_sub_addr(const_pointer last_addr, index_type last_
 // [bo][type][num][ex][inner_rings]
 uint32_t ObWkbGeogPolygonInnerRings::size() const
 {
-  char *ptr = reinterpret_cast<char*>(const_cast<ObWkbGeogPolygonInnerRings*>(this));
-  ObGeoWkbByteOrder bo = static_cast<ObGeoWkbByteOrder>(*ptr);
-  ptr += sizeof(uint8_t) + sizeof(uint32_t); // move [bo][type]
-  return ObGeoWkbByteOrderUtil::read<uint32_t>(ptr, bo) - 1;
+  return read_wkb_element_count(reinterpret_cast<const char *>(this)) - 1;
 }
 
 ObWkbGeogPolygonInnerRings::size_type ObWkbGeogPolygonInnerRings::length() const
@@ -668,10 +659,7 @@ void ObWkbGeogPolygonInnerRings::get_sub_addr(const_pointer last_addr, index_typ
 // [bo][type][num][ex][inner_rings]
 uint32_t ObWkbGeogPolygon::size() const
 {
-  char *ptr = reinterpret_cast<char*>(const_cast<ObWkbGeogPolygon*>(this));
-  ObGeoWkbByteOrder bo = static_cast<ObGeoWkbByteOrder>(*ptr);
-  ptr += sizeof(uint8_t) + sizeof(uint32_t); // move [bo][type]
-  return ObGeoWkbByteOrderUtil::read<uint32_t>(ptr, bo);
+  return read_wkb_element_count(reinterpret_cast<const char *>(this));
 }
 
 uint64_t ObWkbGeogPolygon::length() const
@@ -711,10 +699,7 @@ const ObWkbGeogPolygonInnerRings& ObWkbGeogPolygon::inner_rings() const
 // Geograph MultiPoint
 uint32_t ObWkbGeogMultiPoint::size() const
 {
-  char *ptr = reinterpret_cast<char*>(const_cast<ObWkbGeogMultiPoint*>(this));
-  ObGeoWkbByteOrder bo = static_cast<ObGeoWkbByteOrder>(*ptr);
-  ptr += sizeof(uint8_t) + sizeof(uint32_t); // move [bo][type]
-  return ObGeoWkbByteOrderUtil::read<uint32_t>(ptr, bo);
+  return read_wkb_element_count(reinterpret_cast<const char *>(this));
 }
 
 ObWkbGeogMultiPoint::size_type ObWkbGeogMultiPoint::length() const
@@ -744,10 +729,7 @@ void ObWkbGeogMultiPoint::get_sub_addr(const_pointer last_addr, index_type last_
 // Geograph MultiLineString
 uint32_t ObWkbGeogMultiLineString::size() const
 {
-  char *ptr = reinterpret_cast<char*>(const_cast<ObWkbGeogMultiLineString*>(this));
-  ObGeoWkbByteOrder bo = static_cast<ObGeoWkbByteOrder>(*ptr);
-  ptr += sizeof(uint8_t) + sizeof(uint32_t); // move [bo][type]
-  return ObGeoWkbByteOrderUtil::read<uint32_t>(ptr, bo);
+  return read_wkb_element_count(reinterpret_cast<const char *>(this));
 }
 
 ObWkbGeogMultiLineString::size_type ObWkbGeogMultiLineString::length() const
@@ -767,10 +749,7 @@ void ObWkbGeogMultiLineString::get_sub_addr(const_pointer last_addr, index_type 
 // Geograph MultiPolygon
 uint32_t ObWkbGeogMultiPolygon::size() const
 {
-  char *ptr = reinterpret_cast<char*>(const_cast<ObWkbGeogMultiPolygon*>(this));
-  ObGeoWkbByteOrder bo = static_cast<ObGeoWkbByteOrder>(*ptr);
-  ptr += sizeof(uint8_t) + sizeof(uint32_t); // move [bo][type]
-  return ObGeoWkbByteOrderUtil::read<uint32_t>(ptr, bo);
+  return read_wkb_element_count(reinterpret_cast<const char *>(this));
 }
 
 ObWkbGeogMultiPolygon::size_type ObWkbGeogMultiPolygon::length() const
@@ -791,10 +770,7 @@ void ObWkbGeogMultiPolygon::get_sub_addr(const_pointer last_addr, index_type las
 // Geograph GeometryCollection
 uint32_t ObWkbGeogCollection::size() const
 {
-  char *ptr = reinterpret_cast<char*>(const_cast<ObWkbGeogCollection*>(this));
-  ObGeoWkbByteOrder bo = static_cast<ObGeoWkbByteOrder>(*ptr);
-  ptr += sizeof(uint8_t) + sizeof(uint32_t); // move [bo][type]
-  return ObGeoWkbByteOrderUtil::read<uint32_t>(ptr, bo);
+  return read_wkb_element_count(reinterpret_cast<const char *>(this));
 }
 
 ObWkbGeogCollection::size_type ObWkbGeogCollection::length() const
@@ -813,59 +789,13 @@ void ObWkbGeogCollection::get_sub_addr(const_pointer last_addr, index_type last_
 
 ObWkbGeogCollection::size_type ObWkbGeogCollection::get_sub_size(const_pointer data) const
 {
-  size_type s = 0;
-  ObGeoWkbByteOrder bo = static_cast<ObGeoWkbByteOrder>(*data);
-  pointer ptr = const_cast<pointer>(data) + sizeof(uint8_t);
-  ObGeoType type = static_cast<ObGeoType>(ObGeoWkbByteOrderUtil::read<uint32_t>(ptr, bo));
-  switch (type) {
-    case ObGeoType::POINT: {
-      const ObWkbGeogPoint* sub_geo = reinterpret_cast<const ObWkbGeogPoint*>(data);
-      s = sub_geo->length();
-      break;
-    }
-    case ObGeoType::LINESTRING: {
-      const ObWkbGeogLineString* sub_geo = reinterpret_cast<const ObWkbGeogLineString*>(data);
-      s = sub_geo->length();
-      break;
-    }
-    case ObGeoType::POLYGON: {
-      const ObWkbGeogPolygon* sub_geo = reinterpret_cast<const ObWkbGeogPolygon*>(data);
-      s = sub_geo->length();
-      break;
-    }
-    case ObGeoType::MULTIPOINT: {
-      const ObWkbGeogMultiPoint* sub_geo = reinterpret_cast<const ObWkbGeogMultiPoint*>(data);
-      s = sub_geo->length();
-      break;
-    }
-    case ObGeoType::MULTILINESTRING: {
-      const ObWkbGeogMultiLineString* sub_geo = reinterpret_cast<const ObWkbGeogMultiLineString*>(data);
-      s = sub_geo->length();
-      break;
-    }
-    case ObGeoType::MULTIPOLYGON: {
-      const ObWkbGeogMultiPolygon* sub_geo = reinterpret_cast<const ObWkbGeogMultiPolygon*>(data);
-      s = sub_geo->length();
-      break;
-    }
-    case ObGeoType::GEOMETRYCOLLECTION: {
-      const ObWkbGeogCollection* sub_geo = reinterpret_cast<const ObWkbGeogCollection*>(data);
-      s = sub_geo->length();
-      break;
-    }
-    default: {
-      LOG_WARN_RET(OB_INVALID_ARGUMENT, "Invalid geo type.", K(type));
-    }
-  }
-  return s;
+  return wkb_collection_child_size<ObWkbGeogPoint, ObWkbGeogLineString, ObWkbGeogPolygon,
+      ObWkbGeogMultiPoint, ObWkbGeogMultiLineString, ObWkbGeogMultiPolygon, ObWkbGeogCollection>(data);
 }
 
 ObGeoType ObWkbGeogCollection::get_sub_type(const_pointer data) const
 {
-  ObGeoWkbByteOrder bo = static_cast<ObGeoWkbByteOrder>(*data);
-  pointer ptr = const_cast<pointer>(data) + sizeof(uint8_t);
-  ObGeoType type = static_cast<ObGeoType>(ObGeoWkbByteOrderUtil::read<uint32_t>(ptr, bo));
-  return type;
+  return read_wkb_geometry_type(data);
 }
 
 } // namespace common

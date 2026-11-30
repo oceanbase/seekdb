@@ -45,36 +45,19 @@ void ObShowProcesslist::reset()
 
 int ObShowProcesslist::inner_get_next_row(ObNewRow *&row)
 {
-  int ret = OB_SUCCESS;
-  if (OB_ISNULL(session_mgr_)) {
-    ret = OB_NOT_INIT;
-    SERVER_LOG(WARN, "sessionMgr is NULL", K(ret));
-  } else {
-    if (!start_to_read_) {
-      if (OB_FAIL(fill_scanner_.init(allocator_,
-                                     &scanner_,
-                                     session_,
-                                     &cur_row_,
-                                     output_column_ids_,
-                                     schema_guard_,
-                                     table_schema_))) {
-      } else if (OB_FAIL(session_mgr_->for_each_session(fill_scanner_))) {
-      } else {
-        scanner_it_ = scanner_.begin();
-        start_to_read_ = true;
-      }
+  return next_session_scanner_row(nullptr != session_mgr_, row, [this]() {
+    int ret = OB_SUCCESS;
+    if (OB_FAIL(fill_scanner_.init(allocator_,
+                                   &scanner_,
+                                   session_,
+                                   &cur_row_,
+                                   output_column_ids_,
+                                   schema_guard_,
+                                   table_schema_))) {
+    } else if (OB_FAIL(session_mgr_->for_each_session(fill_scanner_))) {
     }
-    if (OB_SUCCESS == ret && start_to_read_) {
-      if (OB_FAIL(scanner_it_.get_next_row(cur_row_))) {
-        if (OB_UNLIKELY(OB_ITER_END != ret)) {
-          SERVER_LOG(WARN, "fail to get next row", K(ret));
-        }
-      } else {
-        row = &cur_row_;
-      }
-    }
-  }
-  return ret;
+    return ret;
+  });
 }
 
 bool ObShowProcesslist::FillScanner::operator()(sql::ObSQLSessionMgr::Key key, ObSQLSessionInfo *sess_info)

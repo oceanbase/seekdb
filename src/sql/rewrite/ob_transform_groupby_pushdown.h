@@ -218,7 +218,6 @@ private:
                                     bool &is_valid);
 
 
-  int check_collation_validity(const ObDMLStmt &stmt, bool &is_valid);
 
   int is_filterable_join(ObSelectStmt *stmt,
                          ObRawExpr *join_cond,

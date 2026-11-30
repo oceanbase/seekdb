@@ -65,9 +65,6 @@ public:
                       K_(vec_index_snapshot_data), K_(hybrid_embedded_vec), K(wait_trans_ctx_));
 private:
   static const int64_t OB_DROP_VEC_INDEX_TASK_VERSION = 1;
-  int deep_copy_index_arg(common::ObIAllocator &allocator,
-                          const obcall::ObDropIndexArg &src_index_arg,
-                          obcall::ObDropIndexArg &dst_index_arg);
   int check_switch_succ();
   int prepare(const share::ObDDLTaskStatus &status);
   int check_and_wait_finish(const share::ObDDLTaskStatus &status);
@@ -79,12 +76,6 @@ private:
   int check_and_cancel_del_dag(bool &all_dag_exit);
   int exit_all_dags_and_clean();
   int finish();
-  int check_drop_index_finish(const int64_t task_id,
-      const int64_t table_id,
-      bool &has_finished);
-  int wait_child_task_finish(
-      const common::ObIArray<ObVecIndexDDLChildTaskInfo> &child_task_ids,
-      bool &has_finished);
   int wait_none_share_index_child_task_finish(bool &has_finished);
   int wait_share_index_child_task_finish(bool &has_finished);
   int create_drop_index_task(

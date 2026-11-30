@@ -40,6 +40,12 @@ int64_t task_id_;
 class ObDomainIndexBuilderUtil
 {
 public:
+  static int record_domain_child_result(
+      const bool is_inited,
+      common::TCRWLock &lock,
+      common::hash::ObHashMap<uint64_t, ObDomainDependTaskStatus> &dependent_task_result_map,
+      const uint64_t child_task_key,
+      const int ret_code);
   static int prepare_aux_table(bool &task_submitted,
                                 uint64_t &aux_table_id,
                                 int64_t &res_task_id,

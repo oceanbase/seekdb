@@ -103,10 +103,6 @@ private:
                                           ViewMergeHelper &helper,
                                           ObIArray<ObRawExpr *> &column_exprs);
 
-  int find_null_propagate_column(ObRawExpr *condition,
-                                ObIArray<ObRawExpr*> &columns,
-                                ObRawExpr *&null_propagate_column,
-                                bool &is_valid);
 
   int do_view_merge(ObDMLStmt *parent_stmt,
                                    ObSelectStmt *child_stmt,

@@ -87,7 +87,6 @@ private:
   };
 
 
-  int check_collation_validity(const ObDMLStmt &stmt, bool &is_valid);
 
   /////////////////////    transform group by pull up    //////////////////////////////
 
@@ -131,10 +130,6 @@ private:
                                           ObIArray<ObRawExpr *> &column_exprs,
                                           ObRawExpr *&not_null_column);
                                           
-  int find_null_propagate_column(ObRawExpr *condition,
-                                ObIArray<ObRawExpr*> &columns,
-                                ObRawExpr *&null_propagate_column,
-                                bool &is_valid);
   int check_table_items(ObDMLStmt *stmt,
                         ObSelectStmt *child_stmt,
                         bool &is_valid);

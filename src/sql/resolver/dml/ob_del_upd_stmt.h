@@ -373,6 +373,31 @@ public:
   bool is_pdml_disabled() const { return pdml_disabled_; }
   void set_pdml_disabled() { pdml_disabled_ = true; }
 protected:
+  template <typename TableInfoArray>
+  static int remove_dml_table_info(const TableItem *table, TableInfoArray &table_info)
+  {
+    int ret = OB_SUCCESS;
+    int64_t idx = 0;
+    if (OB_ISNULL(table)) {
+      ret = OB_ERR_UNEXPECTED;
+    } else {
+      for (; idx < table_info.count(); ++idx) {
+        if (OB_ISNULL(table_info.at(idx))) {
+          ret = OB_ERR_UNEXPECTED;
+        } else if (table_info.at(idx)->table_id_ == table->table_id_) {
+          break;
+        }
+      }
+      if (idx >= table_info.count()) {
+        // not find, do nothing
+      } else if (table_info.count() == 1) {
+        ret = OB_ERR_UNEXPECTED;
+      } else if (OB_FAIL(table_info.remove(idx))) {
+      }
+    }
+    return ret;
+  }
+
   common::ObSEArray<ObRawExpr*, 16, common::ModulePageAllocator, true> group_param_exprs_;
   bool ignore_;
   bool has_global_index_;

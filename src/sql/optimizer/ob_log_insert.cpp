@@ -193,39 +193,12 @@ int ObLogInsert::compute_sharding_info()
 
 int ObLogInsert::est_cost()
 {
-  int ret = OB_SUCCESS;
-  ObLogicalOperator *child = NULL;
-  if (OB_ISNULL(child = get_child(ObLogicalOperator::first_child))) {
-    ret = OB_ERR_UNEXPECTED;
-  } else {
-    double op_cost = 0.0;
-    if (OB_FAIL(inner_est_cost(child->get_card(), op_cost))) {
-    } else {
-      set_op_cost(op_cost);
-      set_cost(child->get_cost() + get_op_cost());
-      set_card(child->get_card());
-    }
-  }
-  return ret;
+  return estimate_dml_cost(*this);
 }
 
 int ObLogInsert::do_re_est_cost(EstimateCostInfo &param, double &card, double &op_cost, double &cost)
 {
-  int ret = OB_SUCCESS;
-  ObLogicalOperator *child = NULL;
-  if (OB_ISNULL(child = get_child(ObLogicalOperator::first_child))) {
-    ret = OB_ERR_UNEXPECTED;
-  } else {
-    double child_card = child->get_card();
-    double child_cost = child->get_cost();
-    if (OB_FAIL(SMART_CALL(child->re_est_cost(param, child_card, child_cost)))) {
-    } else if (OB_FAIL(inner_est_cost(child_card, op_cost))) {
-    } else {
-      cost = child_cost + op_cost;
-      card = child_card;
-    }
-  }
-  return ret;
+  return reestimate_dml_cost(*this, param, card, op_cost, cost);
 }
 
 int ObLogInsert::inner_est_cost(double child_card, double &op_cost)

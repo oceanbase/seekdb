@@ -43,20 +43,6 @@ static void touches_with_point(const GeometryType1 *geo1, const GeometryType2 *g
   }
 }
 
-template<typename GeometryType1, typename GeometryType2>
-static void within_with_point(const GeometryType1 *geo1, const GeometryType2 *geo2,
-    ObBGStrategyType strategy, const ObGeoEvalCtx &context, bool &res)
-{
-  if (strategy == ObBGStrategyType::DEFAULT_NONE) {
-    res = bg::within(*geo1, *geo2);
-  } else {
-    const ObSrsItem *srs = context.get_srs();
-    bg::srs::spheroid<double> geog_sphere(srs->semi_major_axis(), srs->semi_minor_axis());
-    bg::strategy::within::geographic_winding<ObWkbGeogPoint> point_strategy(geog_sphere);
-    res = bg::within(*geo1, *geo2, point_strategy);
-  }
-}
-
 template<typename MptType, typename GeoType>
 static int eval_touches_mpt(const ObGeometry *mpt, const ObGeometry *geo, const ObGeoEvalCtx &context,
     ObBGStrategyType strategy, bool &result)
@@ -87,7 +73,7 @@ static int eval_touches_mpt(const ObGeometry *mpt, const ObGeometry *geo, const 
         result = pt_touches;
       }
       if (!pt_touches) {
-        within_with_point(&pt, geo_bin, strategy, context, pt_within);
+        ObGeoFuncUtils::within_with_point(&pt, geo_bin, strategy, context, pt_within);
       }
     }
     if (pt_within) {

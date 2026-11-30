@@ -574,18 +574,20 @@ int ObCountAggCell::collect_result(sql::ObEvalCtx &ctx)
   return ret;
 }
 
-ObMinAggCell::ObMinAggCell(const ObAggCellBasicInfo &basic_info, common::ObIAllocator &allocator)
+template <bool IsMin>
+ExtremumAggCell<IsMin>::ExtremumAggCell(const ObAggCellBasicInfo &basic_info, common::ObIAllocator &allocator)
     : ObAggCell(basic_info, allocator),
       cmp_fun_(nullptr),
       datum_access_ctx_(nullptr),
       group_by_ref_array_(nullptr),
       datum_allocator_("ObStorageAgg", OB_MALLOC_NORMAL_BLOCK_SIZE)
 {
-  agg_type_ =ObPDAggType::PD_MIN;
+  agg_type_ = IsMin ? ObPDAggType::PD_MIN : ObPDAggType::PD_MAX;
   result_datum_.set_null();
 }
 
-void ObMinAggCell::reset()
+template <bool IsMin>
+void ExtremumAggCell<IsMin>::reset()
 {
   ObAggCell::reset();
   cmp_fun_ = nullptr;
@@ -597,13 +599,15 @@ void ObMinAggCell::reset()
   datum_allocator_.reset();
 }
 
-void ObMinAggCell::reuse()
+template <bool IsMin>
+void ExtremumAggCell<IsMin>::reuse()
 {
   ObAggCell::reuse();
   datum_allocator_.reuse();
 }
 
-int ObMinAggCell::init(const bool is_group_by, sql::ObEvalCtx *eval_ctx)
+template <bool IsMin>
+int ExtremumAggCell<IsMin>::init(const bool is_group_by, sql::ObEvalCtx *eval_ctx)
 {
   int ret = OB_SUCCESS;
   if (OB_ISNULL(eval_ctx) ||
@@ -618,7 +622,8 @@ int ObMinAggCell::init(const bool is_group_by, sql::ObEvalCtx *eval_ctx)
   return ret;
 }
 
-int ObMinAggCell::eval(
+template <bool IsMin>
+int ExtremumAggCell<IsMin>::eval(
     blocksstable::ObStorageDatum &storage_datum,
     const int64_t row_count,
     const int64_t agg_row_idx)
@@ -636,7 +641,7 @@ int ObMinAggCell::eval(
     }
   } else if (OB_FAIL(cmp_fun_(
                  result_datum_, storage_datum, cmp_ret, datum_access_ctx_))) {
-  } else if (cmp_ret > 0 && OB_FAIL(deep_copy_datum(storage_datum, datum_allocator_))) {
+  } else if (is_better(cmp_ret) && OB_FAIL(deep_copy_datum(storage_datum, datum_allocator_))) {
   }
   if (OB_SUCC(ret)) {
     aggregated_ = true;
@@ -644,34 +649,35 @@ int ObMinAggCell::eval(
   return ret;
 }
 
-int ObMinAggCell::eval_batch(const common::ObDatum *datums, const int64_t count)
+template <bool IsMin>
+int ExtremumAggCell<IsMin>::eval_batch(const common::ObDatum *datums, const int64_t count)
 {
   int ret = OB_SUCCESS;
   if (OB_UNLIKELY(nullptr == datums || count < 0)) {
     ret = OB_INVALID_ARGUMENT;
   } else {
     int cmp_ret = 0;
-    blocksstable::ObStorageDatum tmp_min_datum;
-    tmp_min_datum.set_null();
+    blocksstable::ObStorageDatum candidate_datum;
+    candidate_datum.set_null();
     for (int64_t i = 0; OB_SUCC(ret) && i < count; ++i) {
       const common::ObDatum &datum = datums[i];
       if (datum.is_null()) {
-      } else if (tmp_min_datum.is_null()) {
-        tmp_min_datum.shallow_copy_from_datum(datum);
+      } else if (candidate_datum.is_null()) {
+        candidate_datum.shallow_copy_from_datum(datum);
       } else if (OB_FAIL(cmp_fun_(
-                     tmp_min_datum, datum, cmp_ret, datum_access_ctx_))) {
-      } else if (cmp_ret > 0) {
-        tmp_min_datum.shallow_copy_from_datum(datum);
+                     candidate_datum, datum, cmp_ret, datum_access_ctx_))) {
+      } else if (is_better(cmp_ret)) {
+        candidate_datum.shallow_copy_from_datum(datum);
       }
     }
-    if (OB_FAIL(ret) || tmp_min_datum.is_null()) {
+    if (OB_FAIL(ret) || candidate_datum.is_null()) {
     } else if (result_datum_.is_null()) {
-      if (OB_FAIL(deep_copy_datum(tmp_min_datum, datum_allocator_))) {
+      if (OB_FAIL(deep_copy_datum(candidate_datum, datum_allocator_))) {
       }
     } else if (OB_FAIL(cmp_fun_(
-                   result_datum_, tmp_min_datum, cmp_ret, datum_access_ctx_))) {
-    } else if (cmp_ret > 0) {
-      if (OB_FAIL(deep_copy_datum(tmp_min_datum, datum_allocator_))) {
+                   result_datum_, candidate_datum, cmp_ret, datum_access_ctx_))) {
+    } else if (is_better(cmp_ret)) {
+      if (OB_FAIL(deep_copy_datum(candidate_datum, datum_allocator_))) {
       }
     }
     if (OB_SUCC(ret)) {
@@ -681,7 +687,8 @@ int ObMinAggCell::eval_batch(const common::ObDatum *datums, const int64_t count)
   return ret;
 }
 
-int ObMinAggCell::eval_batch_in_group_by(
+template <bool IsMin>
+int ExtremumAggCell<IsMin>::eval_batch_in_group_by(
     const common::ObDatum *datums,
     const int64_t count,
     const uint32_t *refs,
@@ -717,9 +724,8 @@ int ObMinAggCell::eval_batch_in_group_by(
         int cmp_ret = 0;
         if (!result_datum.is_null() &&
             OB_FAIL(cmp_fun_(result_datum, datum, cmp_ret, datum_access_ctx_))) {
-        } else if (result_datum.is_null() || cmp_ret > 0) {
-          // This function may be invoked for many times in one micro block,
-          // so instead of '=', it's needed to use 'from_storage_datum' to avoid overrided prevous memory of datum
+        } else if (result_datum.is_null() || is_better(cmp_ret)) {
+          // Preserve the previous datum storage across calls within a micro block.
           if (OB_FAIL(result_datum.from_storage_datum(datum, basic_info_.agg_expr_->obj_datum_map_))) {
           } else if (need_deep_copy) {
             group_by_ref_array_[updated_cnt++] = distinct_ref;
@@ -727,8 +733,7 @@ int ObMinAggCell::eval_batch_in_group_by(
         }
       }
     }
-    // deep copy updated distinct values
-    // as there is no guarantee of the validness of the previous memory in next round
+    // Copy updated distinct values before their source buffers may be reused.
     if (OB_FAIL(ret)) {
     } else if (updated_cnt > 0) {
       lib::ob_sort(group_by_ref_array_, group_by_ref_array_ + updated_cnt);
@@ -751,195 +756,8 @@ int ObMinAggCell::eval_batch_in_group_by(
   return ret;
 }
 
-int ObMinAggCell::pad_column_in_group_by(const int64_t row_cap, common::ObIAllocator &allocator)
-{
-  int ret = OB_SUCCESS;
-  common::ObDatum *sql_result_datums = group_by_result_datum_buf_->get_basic_buf(); 
-  if (basic_info_.need_padding() && 
-      OB_FAIL(storage::pad_on_datums(
-              basic_info_.col_param_->get_accuracy(),
-              basic_info_.col_param_->get_meta_type().get_collation_type(),
-              allocator,
-              row_cap,
-              sql_result_datums))) {
-  }
-  return ret;
-}
-
-ObMaxAggCell::ObMaxAggCell(const ObAggCellBasicInfo &basic_info, common::ObIAllocator &allocator)
-    : ObAggCell(basic_info, allocator),
-      cmp_fun_(nullptr),
-      datum_access_ctx_(nullptr),
-      group_by_ref_array_(nullptr),
-      datum_allocator_("ObStorageAgg", OB_MALLOC_NORMAL_BLOCK_SIZE)
-{
-  agg_type_ = ObPDAggType::PD_MAX;
-  result_datum_.set_null();
-}
-
-void ObMaxAggCell::reset()
-{
-  ObAggCell::reset();
-  cmp_fun_ = nullptr;
-  datum_access_ctx_ = nullptr;
-  if (nullptr != group_by_ref_array_) {
-    allocator_.free(group_by_ref_array_);
-    group_by_ref_array_ = nullptr;
-  }
-  datum_allocator_.reset();
-}
-
-void ObMaxAggCell::reuse()
-{
-  ObAggCell::reuse();
-  datum_allocator_.reuse();
-}
-
-int ObMaxAggCell::init(const bool is_group_by, sql::ObEvalCtx *eval_ctx)
-{
-  int ret = OB_SUCCESS;
-  if (OB_ISNULL(eval_ctx) ||
-      OB_ISNULL(basic_info_.agg_expr_->basic_funcs_) ||
-      OB_ISNULL(basic_info_.agg_expr_->basic_funcs_->null_first_cmp_)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(ObAggCell::init(is_group_by, eval_ctx))) {
-  } else if (OB_FAIL(eval_ctx->get_datum_access_ctx(datum_access_ctx_))) {
-  } else {
-    cmp_fun_ = basic_info_.agg_expr_->basic_funcs_->null_first_cmp_;
-  }
-  return ret;
-}
-
-int ObMaxAggCell::eval(
-    blocksstable::ObStorageDatum &storage_datum,
-    const int64_t row_count,
-    const int64_t agg_row_idx)
-{
-  UNUSEDx(row_count, agg_row_idx);
-  int ret = OB_SUCCESS;
-  int cmp_ret = 0;
-  if (OB_UNLIKELY(row_count < 0)) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(fill_default_if_need(storage_datum))) {
-  } else if (storage_datum.is_null()) {
-  } else if (OB_FAIL(pad_column_if_need(storage_datum, padding_allocator_))) {
-  } else if (result_datum_.is_null()) {
-    if (OB_FAIL(result_datum_.deep_copy(storage_datum, datum_allocator_))) {
-    }
-  } else if (OB_FAIL(cmp_fun_(
-                 result_datum_, storage_datum, cmp_ret, datum_access_ctx_))) {
-  } else if (cmp_ret < 0 && OB_FAIL(deep_copy_datum(storage_datum, datum_allocator_))) {
-  }
-  if (OB_SUCC(ret)) {
-    aggregated_ = true;
-  }
-  return ret;
-}
-
-int ObMaxAggCell::eval_batch(const common::ObDatum *datums, const int64_t count)
-{
-  int ret = OB_SUCCESS;
-  if (OB_UNLIKELY(nullptr == datums || count < 0)) {
-    ret = OB_INVALID_ARGUMENT;
-  } else {
-    int cmp_ret = 0;
-    blocksstable::ObStorageDatum tmp_min_datum;
-    tmp_min_datum.set_null();
-    for (int64_t i = 0; OB_SUCC(ret) && i < count; ++i) {
-      const common::ObDatum &datum = datums[i];
-      if (datum.is_null()) {
-      } else if (tmp_min_datum.is_null()) {
-        tmp_min_datum.shallow_copy_from_datum(datum);
-      } else if (OB_FAIL(cmp_fun_(
-                     tmp_min_datum, datum, cmp_ret, datum_access_ctx_))) {
-      } else if (cmp_ret < 0) {
-        tmp_min_datum.shallow_copy_from_datum(datum);
-      }
-    }
-    if (OB_FAIL(ret) || tmp_min_datum.is_null()) {
-    } else if (result_datum_.is_null()) {
-      if (OB_FAIL(deep_copy_datum(tmp_min_datum, datum_allocator_))) {
-      }
-    } else if (OB_FAIL(cmp_fun_(
-                   result_datum_, tmp_min_datum, cmp_ret, datum_access_ctx_))) {
-    } else if (cmp_ret < 0) {
-      if (OB_FAIL(deep_copy_datum(tmp_min_datum, datum_allocator_))) {
-      }
-    }
-    if (OB_SUCC(ret)) {
-      aggregated_ = true;
-    }
-  }
-  return ret;
-}
-
-int ObMaxAggCell::eval_batch_in_group_by(
-    const common::ObDatum *datums,
-    const int64_t count,
-    const uint32_t *refs,
-    const int64_t distinct_cnt,
-    const bool is_group_by_col,
-    const bool is_default_datum)
-{
-  int ret = OB_SUCCESS;
-  if (OB_UNLIKELY(count > basic_info_.batch_size_)) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (OB_UNLIKELY(nullptr == cmp_fun_)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else {
-    const bool read_distinct_val = is_group_by_col || is_default_datum;
-    const bool need_deep_copy = !read_distinct_val && OBJ_DATUM_STRING == basic_info_.agg_expr_->obj_datum_map_;
-    if (need_deep_copy && nullptr == group_by_ref_array_) {
-      void *buf = nullptr;
-      if (OB_ISNULL(buf = allocator_.alloc(sizeof(uint32_t) * basic_info_.batch_size_))) {
-        ret = OB_ALLOCATE_MEMORY_FAILED;
-      } else {
-        group_by_ref_array_ = static_cast<uint32_t*>(buf);
-        MEMSET(group_by_ref_array_, -1, basic_info_.batch_size_);
-      }
-    }
-    int64_t updated_cnt = 0;
-    for (int64_t i = 0; OB_SUCC(ret) && i < count; ++i) {
-      const uint32_t distinct_ref = refs[i];
-      const uint32_t dictinct_datum_offset = is_default_datum ? 0 : refs[i];
-      const common::ObDatum &datum = read_distinct_val ? datums[dictinct_datum_offset] : datums[i];
-      if (datum.is_null()) {
-      } else {
-        common::ObDatum &result_datum = group_by_result_datum_buf_->at(distinct_ref);
-        int cmp_ret = 0;
-        if (!result_datum.is_null() &&
-            OB_FAIL(cmp_fun_(result_datum, datum, cmp_ret, datum_access_ctx_))) {
-        } else if (result_datum.is_null() || cmp_ret < 0) {
-          if (OB_FAIL(result_datum.from_storage_datum(datum, basic_info_.agg_expr_->obj_datum_map_))) {
-          } else if (need_deep_copy) {
-            group_by_ref_array_[updated_cnt++] = distinct_ref;
-          }
-        }
-      }
-    }
-    if (OB_FAIL(ret)) {
-    } else if (updated_cnt > 0) {
-      lib::ob_sort(group_by_ref_array_, group_by_ref_array_ + updated_cnt);
-      int64_t last_ref_cnt = -1;
-      for (int64_t i = 0; OB_SUCC(ret) && i < updated_cnt; ++i) {
-        if (-1 == group_by_ref_array_[i]) {
-        } else if (last_ref_cnt == group_by_ref_array_[i]) {
-          group_by_ref_array_[i] = -1;
-        } else {
-          common::ObDatum &result_datum = group_by_result_datum_buf_->at(group_by_ref_array_[i]);
-          if (OB_FAIL(result_datum.deep_copy(result_datum, datum_allocator_))) {
-          } else {
-            last_ref_cnt = group_by_ref_array_[i];
-            group_by_ref_array_[i] = -1;
-          }
-        }
-      }
-    }
-  }
-  return ret;
-}
-
-int ObMaxAggCell::pad_column_in_group_by(const int64_t row_cap, common::ObIAllocator &allocator)
+template <bool IsMin>
+int ExtremumAggCell<IsMin>::pad_column_in_group_by(const int64_t row_cap, common::ObIAllocator &allocator)
 {
   int ret = OB_SUCCESS;
   common::ObDatum *sql_result_datums = group_by_result_datum_buf_->get_basic_buf(); 
@@ -2600,8 +2418,8 @@ int ObPDAggFactory::alloc_cell(
         const ObDatumCmpFuncType cmp_fun = basic_info.agg_expr_->basic_funcs_->null_first_cmp_;
         if (OB_ISNULL(cmp_fun)) {
           ret = OB_ERR_UNEXPECTED;
-        } else if (OB_ISNULL(buf = allocator_.alloc(sizeof(ObMinAggCell))) ||
-            OB_ISNULL(cell = new(buf) ObMinAggCell(basic_info, allocator_))) {
+        } else if (OB_ISNULL(buf = allocator_.alloc(sizeof(ExtremumAggCell<true>))) ||
+            OB_ISNULL(cell = new(buf) ExtremumAggCell<true>(basic_info, allocator_))) {
           ret = OB_ALLOCATE_MEMORY_FAILED;
         }
         break;
@@ -2611,8 +2429,8 @@ int ObPDAggFactory::alloc_cell(
         const ObDatumCmpFuncType cmp_fun = basic_info.agg_expr_->basic_funcs_->null_first_cmp_;
         if (OB_ISNULL(cmp_fun)) {
           ret = OB_ERR_UNEXPECTED;
-        } else if (OB_ISNULL(buf = allocator_.alloc(sizeof(ObMaxAggCell))) ||
-            OB_ISNULL(cell = new(buf) ObMaxAggCell(basic_info, allocator_))) {
+        } else if (OB_ISNULL(buf = allocator_.alloc(sizeof(ExtremumAggCell<false>))) ||
+            OB_ISNULL(cell = new(buf) ExtremumAggCell<false>(basic_info, allocator_))) {
           ret = OB_ALLOCATE_MEMORY_FAILED;
         }
         break;

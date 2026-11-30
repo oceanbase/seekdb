@@ -1677,6 +1677,10 @@ public:
   ObSEArray<ObPCConstParamInfo, 4, common::ModulePageAllocator, true> const_param_constraints_;
   ObSEArray<ObExprConstraint, 4, common::ModulePageAllocator, true> expr_constraints_;
 protected:
+  int limit_partition_wise_parallelism(const bool is_push_down);
+  int get_width_estimate_output_exprs(ObIArray<ObRawExpr *> &output_exprs);
+  int append_explicit_table_columns(const uint64_t table_id, ObIArray<ObRawExpr *> &access_exprs);
+  int allocate_table_access_exprs_post(ObIArray<ObRawExpr *> &access_exprs, ObAllocExprContext &ctx);
   enum TraverseType
   {
     JOIN_METHOD,

@@ -2416,11 +2416,11 @@ bool ObTransformUtils::is_not_null_deduce_type(const ObItemType type)
          || is_valid_aggr_func(type);
 }
 
-int ObTransformUtils::find_expr(const ObIArray<const ObRawExpr *> &source,
-                                const ObRawExpr *target,
-                                bool &bret,
-                                ObExprEqualCheckContext *check_context)
+template <typename Source, typename Target>
+static int find_matching_expr(
+    Source &source, Target *target, bool &bret, ObExprEqualCheckContext *check_context)
 {
+
   int ret = OB_SUCCESS;
   bret = false;
   if (OB_ISNULL(target)) {
@@ -2436,24 +2436,20 @@ int ObTransformUtils::find_expr(const ObIArray<const ObRawExpr *> &source,
   return ret;
 }
 
+int ObTransformUtils::find_expr(const ObIArray<const ObRawExpr *> &source,
+                                const ObRawExpr *target,
+                                bool &bret,
+                                ObExprEqualCheckContext *check_context)
+{
+  return find_matching_expr(source, target, bret, check_context);
+}
+
 int ObTransformUtils::find_expr(ObIArray<ObRawExpr *> &source,
                                 ObRawExpr *target,
                                 bool &bret,
                                 ObExprEqualCheckContext *check_context)
 {
-  int ret = OB_SUCCESS;
-  bret = false;
-  if (OB_ISNULL(target)) {
-    ret = OB_ERR_UNEXPECTED;
-  }
-  for (int64_t i = 0; OB_SUCC(ret) && !bret && i < source.count(); ++i) {
-    if (OB_ISNULL(source.at(i))) {
-      ret = OB_ERR_UNEXPECTED;
-    } else if (source.at(i) == target || source.at(i)->same_as(*target, check_context)) {
-      bret = true;
-    }
-  }
-  return ret;
+  return find_matching_expr(source, target, bret, check_context);
 }
 
 /**
@@ -11329,6 +11325,80 @@ int ObTransformUtils::sort_stmt_groups(Ob2DArray<ObSEArray<ObSelectStmt *, 4> *>
   return ret;
 }
 
+
+int ObTransformUtils::find_null_propagate_column(
+    ObRawExpr *condition,
+    ObIArray<ObRawExpr *> &columns,
+    ObRawExpr *&null_propagate_column,
+    bool &is_valid)
+{
+  int ret = OB_SUCCESS;
+  is_valid = false;
+  null_propagate_column = NULL;
+  bool is_null_propagate = false;
+  ObSEArray<const ObRawExpr *, 4> dummy_exprs;
+  for (int64_t i = 0; OB_SUCC(ret) && !is_valid && i < columns.count(); ++i) {
+    dummy_exprs.reuse();
+    if (OB_FAIL(dummy_exprs.push_back(columns.at(i)))) {
+    } else if (OB_FAIL(ObTransformUtils::is_null_propagate_expr(condition,
+                                                                dummy_exprs,
+                                                                is_null_propagate))) {
+    } else if (!is_null_propagate) {
+      //do nothing
+    } else {
+      null_propagate_column = columns.at(i);
+      is_valid = true;
+    }
+  }
+  return ret;
+}
+
+int ObTransformUtils::append_transform_table_group(
+    const ObDMLStmt *stmt,
+    const TableItem *table,
+    ObIArray<ObSEArray<TableItem *, 4>> &trans_tables)
+{
+  int ret = OB_SUCCESS;
+  ObSEArray<TableItem *, 4> trans_table;
+  if (OB_ISNULL(stmt) || OB_ISNULL(table)) {
+    ret = OB_ERR_UNEXPECTED;
+  } else if (table->is_joined_table()) {
+    const JoinedTable *joined_table = static_cast<const JoinedTable *>(table);
+    for (int64_t i = 0; OB_SUCC(ret) && i < joined_table->single_table_ids_.count(); ++i) {
+      TableItem *table = stmt->get_table_item_by_id(joined_table->single_table_ids_.at(i));
+      if (OB_ISNULL(table)) {
+        ret = OB_ERR_UNEXPECTED;
+      } else if (OB_FAIL(trans_table.push_back(table))) {
+      }
+    }
+  } else if (OB_FAIL(trans_table.push_back(const_cast<TableItem *>(table)))) {
+  }
+  if (OB_SUCC(ret) && OB_FAIL(trans_tables.push_back(trans_table))) {
+  }
+  return ret;
+}
+
+int ObTransformUtils::check_groupby_column_collations(const ObDMLStmt &stmt, bool &is_valid)
+{
+  int ret = OB_SUCCESS;
+  bool has_str = false;
+  ObRawExpr *col_expr = NULL;
+  ObCollationType type = CS_TYPE_INVALID;
+  is_valid = true;
+  for (int64_t i = 0; OB_SUCC(ret) && is_valid && i < stmt.get_column_size(); ++i) {
+    if (OB_ISNULL(col_expr = stmt.get_column_items().at(i).expr_)) {
+      ret = OB_ERR_UNEXPECTED;
+    } else if (!ob_is_string_or_lob_type(col_expr->get_data_type())) {
+      // do nothing
+    } else if (!has_str) {
+      type = col_expr->get_collation_type();
+      has_str = true;
+    } else {
+      is_valid = (type == col_expr->get_collation_type());
+    }
+  }
+  return ret;
+}
 
 int ObTransformUtils::check_group_by_subset(ObRawExpr *expr,
                                             const ObIArray<ObRawExpr *> &group_exprs,

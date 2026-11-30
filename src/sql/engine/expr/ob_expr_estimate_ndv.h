@@ -42,7 +42,6 @@ public:
 private:
   // Calculate the function for alpha * m^2 in HyperLogLogCount. The calculation involves variable m(uint64_t)
   // Convert to double steps, caller needs to consider possible precision loss (currently m usually does not exceed 4096, no loss).
-  static inline double llc_alpha_times_m_square(const uint64_t m);
   // According to Google's HLLC paper, the number of buckets should be at least 2^4 (16) and at most 2^16 (65536).
   static const int LLC_NUM_BUCKETS_MIN = (1 << 4);
   static const int LLC_NUM_BUCKETS_MAX = (1 << 16);

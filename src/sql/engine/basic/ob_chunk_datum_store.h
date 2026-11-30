@@ -18,6 +18,7 @@
 #define OCEANBASE_BASIC_OB_DATUM_STORE2_H_
 
 #include "share/ob_define.h"
+#include "sql/engine/basic/ob_chunk_store_util.h"
 #include "lib/container/ob_se_array.h"
 #include "lib/allocator/page_arena.h"
 #include "lib/utility/ob_print_utils.h"
@@ -75,6 +76,7 @@ struct AssignDefaultDatumValue
 // All row must have same cell count and  projector.
 class ObChunkDatumStore
 {
+  friend class ObChunkStoreUtil;
   OB_UNIS_VERSION_V(1);
 public:
   static inline int deep_copy_unswizzling(
@@ -181,6 +183,14 @@ public:
        pre_alloc_row1_(nullptr), pre_alloc_row2_(nullptr)
     {}
     ~LastStoredRow() {}
+
+    static int save_rows(
+      LastStoredRow *store_rows,
+      const int64_t max_size,
+      const common::ObIArray<ObExpr *> *exprs,
+      ObEvalCtx *eval_ctx,
+      const bool is_vectorized,
+      const int64_t size);
 
     int save_store_row(const common::ObIArray<ObExpr*> &exprs,
       ObEvalCtx &ctx,
@@ -593,6 +603,7 @@ public:
    * */
   class BlockBuffer
   {
+    friend class ObChunkStoreUtil;
   public:
     static const int64_t HEAD_SIZE = sizeof(Block); /* n_rows, check_sum */
     BlockBuffer() : data_(NULL), cur_pos_(0), cap_(0){}
@@ -644,6 +655,7 @@ public:
   {
   public:
     friend class ObChunkDatumStore;
+    friend class ObChunkStoreUtil;
     RowIterator();
     virtual ~RowIterator() { reset(); }
     int init(ObChunkDatumStore *store);
@@ -1186,18 +1198,7 @@ typedef ObChunkDatumStore::StoredRow ObStoredDatumRow;
 
 inline int ObChunkDatumStore::BlockBuffer::advance(int64_t size)
 {
-  int ret = common::OB_SUCCESS;
-  if (size < -cur_pos_) {
-    //overflow
-    ret = common::OB_INVALID_ARGUMENT;
-    SQL_ENG_LOG(WARN, "invalid argument", K(size), K_(cur_pos));
-  } else if (size > remain()) {
-    ret = common::OB_BUF_NOT_ENOUGH;
-    SQL_ENG_LOG(WARN, "buffer not enough", K(size), "remain", remain());
-  } else {
-    cur_pos_ += size;
-  }
-  return ret;
+  return ObChunkStoreUtil::advance_buffer(*this, size);
 }
 
 //shadow_datums means that the memory of datum may come from other datum or ObObj

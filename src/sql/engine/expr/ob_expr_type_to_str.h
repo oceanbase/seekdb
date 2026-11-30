@@ -88,6 +88,9 @@ public:
   {
     str_values_.set_allocator(alloc);
   }
+  static int copy_str_values(common::ObIAllocator &allocator,
+                             const common::ObIArray<common::ObString> &str_values,
+                             ObStrValues &copied_values);
   static int init_enum_set_info(common::ObIAllocator *allocator,
                                 ObExpr &expr,
                                 const ObExprOperatorType type,

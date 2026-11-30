@@ -601,7 +601,6 @@ protected:
   int create_one_das_task(DASRuntimeTabletAccess *tablet_access);
   int pushdown_normal_lookup_to_das(ObDASScanOp &target_op);
   int pushdown_attach_task_to_das(ObDASScanOp &target_op);
-  int attach_related_taskinfo(ObDASScanOp &target_op, ObDASBaseRtDef *attach_rtdef);
   int do_table_scan();
   int get_next_row_with_das();
   bool need_init_checksum();

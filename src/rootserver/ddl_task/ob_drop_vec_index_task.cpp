@@ -77,7 +77,7 @@ int ObDropVecIndexTask::init(
     ret = OB_VERSION_NOT_MATCH;
   } else if (OB_ISNULL(local_management_service_ = ::oceanbase::share::server_service<::oceanbase::rootserver::ObLocalManagementService>())) {
     ret = OB_ERR_SYS;
-  } else if (OB_FAIL(deep_copy_index_arg(allocator_, drop_index_arg, drop_index_arg_))) {
+  } else if (OB_FAIL(deep_copy_ddl_arg(allocator_, drop_index_arg, drop_index_arg_))) {
   } else if (OB_FAIL(rowkey_vid_.deep_copy_from_other(rowkey_vid, allocator_))) {
   } else if (OB_FAIL(vid_rowkey_.deep_copy_from_other(vid_rowkey, allocator_))) {
   } else if (OB_FAIL(domain_index_.deep_copy_from_other(domain_index, allocator_))) {
@@ -326,27 +326,6 @@ int ObDropVecIndexTask::process()
   return ret;
 }
 
-int ObDropVecIndexTask::deep_copy_index_arg(common::ObIAllocator &allocator,
-                                            const obcall::ObDropIndexArg &src_index_arg,
-                                            obcall::ObDropIndexArg &dst_index_arg)
-{
-  int ret = OB_SUCCESS;
-  int64_t pos = 0;
-  char *buf = nullptr;
-  const int64_t serialize_size = src_index_arg.get_serialize_size();
-  if (OB_ISNULL(buf = static_cast<char *>(allocator.alloc(serialize_size)))) {
-    ret = OB_ALLOCATE_MEMORY_FAILED;
-  } else if (OB_FAIL(src_index_arg.serialize(buf, serialize_size, pos))) {
-  } else if (OB_FALSE_IT(pos = 0)) {
-  } else if (OB_FAIL(dst_index_arg.deserialize(buf, serialize_size, pos))) {
-  }
-  if (OB_FAIL(ret) && nullptr != buf) {
-    allocator.free(buf);
-  }
-
-  return ret;
-}
-
 int ObDropVecIndexTask::serialize_params_to_message(char *buf, const int64_t buf_size, int64_t &pos) const
 {
   int ret = OB_SUCCESS;
@@ -390,7 +369,7 @@ int ObDropVecIndexTask::deserialize_params_from_message(
   } else if (OB_FAIL(tmp_info.deserialize(buf, buf_size, pos))) {
   } else if (OB_FAIL(vec_index_snapshot_data_.deep_copy_from_other(tmp_info, allocator_))) {
   } else if (OB_FAIL(tmp_drop_index_arg.deserialize(buf, buf_size, pos))) {
-  } else if (OB_FAIL(deep_copy_index_arg(allocator_, tmp_drop_index_arg, drop_index_arg_))) {
+  } else if (OB_FAIL(deep_copy_ddl_arg(allocator_, tmp_drop_index_arg, drop_index_arg_))) {
   } else if (OB_FAIL(serialization::decode_i64(buf,
                                                buf_size,
                                                pos,
@@ -416,24 +395,7 @@ int64_t ObDropVecIndexTask::get_serialize_param_size() const
 
 int ObDropVecIndexTask::update_task_message()
 {
-  int ret = OB_SUCCESS;
-  char *buf = nullptr;
-  int64_t pos = 0;
-  ObString msg;
-  common::ObArenaAllocator allocator("ObVecReBuild");
-  const int64_t serialize_param_size = get_serialize_param_size();
-
-  if (OB_ISNULL(buf = static_cast<char *>(allocator.alloc(serialize_param_size)))) {
-    ret = OB_ALLOCATE_MEMORY_FAILED;
-  } else if (OB_FAIL(serialize_params_to_message(buf, serialize_param_size, pos))) {
-  } else if (OB_ISNULL(GCTX.sql_proxy_)) {
-    ret = OB_INVALID_ARGUMENT;
-  } else {
-    msg.assign(buf, serialize_param_size);
-    if (OB_FAIL(ObDDLTaskRecordOperator::update_message(*GCTX.sql_proxy_, task_id_, msg))) {
-    }
-  }
-  return ret;
+  return persist_task_message("ObVecReBuild", nullptr);
 }
 
 int ObDropVecIndexTask::check_switch_succ()
@@ -561,62 +523,6 @@ int ObDropVecIndexTask::check_and_wait_finish(const share::ObDDLTaskStatus &new_
   return ret;
 }
 
-int ObDropVecIndexTask::check_drop_index_finish(const int64_t task_id,
-    const int64_t table_id,
-    bool &has_finished)
-{
-  int ret = OB_SUCCESS;
-  const ObAddr unused_addr;
-  int64_t unused_user_msg_len = 0;
-  share::ObDDLErrorMessageTableOperator::ObBuildDDLErrorMessage error_message;
-  has_finished = false;
-  if (OB_UNLIKELY(task_id <= 0 || OB_INVALID_ID == table_id)) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(share::ObDDLErrorMessageTableOperator::get_ddl_error_message(task_id,
-                                                       -1/*target_object_id*/,
-                                                       table_id,
-                                                       *GCTX.sql_proxy_,
-                                                       error_message,
-                                                       unused_user_msg_len))) {
-    if (OB_ENTRY_NOT_EXIST == ret) {
-      ret = OB_SUCCESS;
-      LOG_INFO("ddl task not finish", K(ret),  K(task_id), K(table_id));
-    } else {
-    }
-  } else {
-    ret = error_message.ret_code_;
-    has_finished = true;
-  }
-  LOG_INFO("wait build index finish", K(ret), K(task_id), K(table_id), K(has_finished));
-  return ret;
-}
-
-int ObDropVecIndexTask::wait_child_task_finish(
-    const common::ObIArray<ObVecIndexDDLChildTaskInfo> &child_task_ids,
-    bool &has_finished)
-{
-  int ret = OB_SUCCESS;
-  if (0 == child_task_ids.count()) {
-    has_finished = true;
-  } else {
-    bool finished = true;
-    for (int64_t i = 0; OB_SUCC(ret) && finished && i < child_task_ids.count(); ++i) {
-      const ObVecIndexDDLChildTaskInfo &task_info = child_task_ids.at(i);
-      finished = false;
-      if (-1 == task_info.task_id_) {
-        finished = true;
-      } else if (OB_FAIL(check_drop_index_finish(task_info.task_id_, task_info.table_id_, finished))) {
-      } else if (!finished) { // nothing to do
-        LOG_INFO("child task hasn't been finished", K(task_info));
-      }
-    }
-    if (OB_SUCC(ret) && finished) {
-      has_finished = true;
-    }
-  }
-  return ret;
-}
-
 int ObDropVecIndexTask::wait_none_share_index_child_task_finish(bool &has_finished)
 {
   int ret = OB_SUCCESS;
@@ -625,7 +531,7 @@ int ObDropVecIndexTask::wait_none_share_index_child_task_finish(bool &has_finish
   } else if (vec_index_id_.is_valid() && OB_FAIL(vec_child_tasks.push_back(vec_index_id_))) {
   } else if (vec_index_snapshot_data_.is_valid() && OB_FAIL(vec_child_tasks.push_back(vec_index_snapshot_data_))) {
   } else if (hybrid_embedded_vec_.is_valid() && OB_FAIL(vec_child_tasks.push_back(hybrid_embedded_vec_))) {
-  } else if (OB_FAIL(wait_child_task_finish(vec_child_tasks, has_finished))) {
+  } else if (OB_FAIL(wait_vec_drop_child_tasks(vec_child_tasks, has_finished))) {
   }
   return ret;
 }
@@ -636,7 +542,7 @@ int ObDropVecIndexTask::wait_share_index_child_task_finish(bool &has_finished)
   ObSEArray<ObVecIndexDDLChildTaskInfo, 2> vec_child_tasks;
   if (vid_rowkey_.is_valid() && OB_FAIL(vec_child_tasks.push_back(vid_rowkey_))) {
   } else if (rowkey_vid_.is_valid() && OB_FAIL(vec_child_tasks.push_back(rowkey_vid_))) {
-  } else if (OB_FAIL(wait_child_task_finish(vec_child_tasks, has_finished))) {
+  } else if (OB_FAIL(wait_vec_drop_child_tasks(vec_child_tasks, has_finished))) {
   }
   return ret;
 }

@@ -69,7 +69,6 @@ private:
   int fill_row(
     sql::ObWorkareaHistogram &wa_histogram,
     common::ObNewRow *&row);
-  int get_server_ip_and_port();
 private:
   common::ObString ipstr_;
   int32_t port_;

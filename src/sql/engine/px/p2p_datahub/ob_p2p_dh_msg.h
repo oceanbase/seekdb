@@ -24,6 +24,10 @@
 
 namespace oceanbase
 {
+namespace common
+{
+struct ObDatum;
+}
 namespace sql
 {
 class ObDynamicFilterExecutor;
@@ -123,6 +127,7 @@ public:
   int64_t cas_ref_count(int64_t expect, int64_t new_val) { return ATOMIC_CAS(&ref_count_, expect, new_val); }
   TO_STRING_KV(K(p2p_datahub_id_), K_(px_sequence_id), K(timeout_ts_), K(is_active_), K(msg_type_));
 protected:
+  int copy_filter_cell(const common::ObDatum &src, common::ObDatum &target, int64_t &cell_size);
   int fill_empty_query_range(const ObPxQueryRangeInfo &query_range_info,
                              common::ObIAllocator &allocator, ObNewRange &query_range);
 

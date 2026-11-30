@@ -27,6 +27,7 @@
 #include "sql/engine/cmd/ob_load_data_parser.h"
 #include "sql/resolver/cmd/ob_load_data_stmt.h"
 #include "sql/resolver/ob_resolver_utils.h"
+#include "sql/resolver/ob_schema_checker.h"
 #include "sql/resolver/expr/numeric_literal.h"
 #include "sql/resolver/expr/literal_decode_options.h"
 #include "sql/plan_cache/literal_token.h"
@@ -6392,6 +6393,28 @@ int ObResolverUtils::advance_to_visible_column(
     }
     if ((*it)->is_user_visible_column()) break;
     ++it;
+  }
+  return ret;
+}
+
+int ObResolverUtils::get_comparison_table_schemas(
+    ObSchemaChecker *schema_checker,
+    const common::ObString &cur_db_name,
+    const common::ObString &cur_table_name,
+    const common::ObString &inc_db_name,
+    const common::ObString &inc_table_name,
+    const share::schema::ObTableSchema *&cur_schema,
+    const share::schema::ObTableSchema *&inc_schema)
+{
+  int ret = OB_SUCCESS;
+  if (OB_ISNULL(schema_checker)) {
+    ret = OB_ERR_UNEXPECTED;
+  } else if (OB_FAIL(schema_checker->get_table_schema(cur_db_name, cur_table_name, false, cur_schema))) {
+  } else if (OB_ISNULL(cur_schema)) {
+    ret = OB_TABLE_NOT_EXIST;
+  } else if (OB_FAIL(schema_checker->get_table_schema(inc_db_name, inc_table_name, false, inc_schema))) {
+  } else if (OB_ISNULL(inc_schema)) {
+    ret = OB_TABLE_NOT_EXIST;
   }
   return ret;
 }

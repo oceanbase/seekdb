@@ -861,6 +861,10 @@ enum ObRecordHeaderVersion
   RECORD_HEADER_VERSION_V3 = 3
 };
 
+int check_block_payload_checksum(
+    const char *buf, const int64_t len, const int64_t data_zlength,
+    const int64_t data_length, const int64_t stored_checksum);
+
 struct ObRecordHeaderV3
 {
 public:

@@ -36,20 +36,21 @@ namespace oceanbase
 {
 namespace sql
 {
+static void coerce_binary_geometry_arg(ObExprResType &arg)
+{
+  const ObObjType type = arg.get_type();
+  if (ObNullType != type && !ob_is_geometry(type) && !ob_is_string_type(type)) {
+    arg.set_calc_type(ObVarcharType);
+    arg.set_calc_collation_type(CS_TYPE_BINARY);
+  }
+}
+
 int ObGeoExprUtils::calc_binary_predicate_result_type(ObExprResType &type, ObExprResType &type1,
                                                      ObExprResType &type2, ObObjType result_type)
 {
   INIT_SUCC(ret);
-  if (type1.get_type() == ObNullType) {
-  } else if (!ob_is_geometry(type1.get_type()) && !ob_is_string_type(type1.get_type())) {
-    type1.set_calc_type(ObVarcharType);
-    type1.set_calc_collation_type(CS_TYPE_BINARY);
-  }
-  if (type2.get_type() == ObNullType) {
-  } else if (!ob_is_geometry(type2.get_type()) && !ob_is_string_type(type2.get_type())) {
-    type2.set_calc_type(ObVarcharType);
-    type2.set_calc_collation_type(CS_TYPE_BINARY);
-  }
+  coerce_binary_geometry_arg(type1);
+  coerce_binary_geometry_arg(type2);
   if (ObInt32Type == result_type) {
     type.set_int32();
   } else {
@@ -58,6 +59,83 @@ int ObGeoExprUtils::calc_binary_predicate_result_type(ObExprResType &type, ObExp
   type.set_scale(common::ObAccuracy::DDL_DEFAULT_ACCURACY[common::ObIntType].scale_);
   type.set_precision(common::ObAccuracy::DDL_DEFAULT_ACCURACY[common::ObIntType].precision_);
   return ret;
+}
+
+int ObGeoExprUtils::prepare_binary_geometry_inputs(
+    const char *func_name,
+    common::ObSrsCacheGuard &srs_guard,
+    const ObExpr &expr,
+    ObEvalCtx &ctx,
+    MultimodeAlloctor &allocator,
+    ObGeometry *&geo1,
+    ObGeometry *&geo2,
+    bool &is_null_res,
+    const ObSrsItem *&srs)
+{
+  int ret = OB_SUCCESS;
+  ObDatum *gis_datum1 = nullptr;
+  ObDatum *gis_datum2 = nullptr;
+  ObExpr *gis_arg1 = expr.args_[0];
+  ObExpr *gis_arg2 = expr.args_[1];
+  is_null_res = false;
+  if (OB_FAIL(allocator.eval_arg(gis_arg1, ctx, gis_datum1)) || OB_FAIL(allocator.eval_arg(gis_arg2, ctx, gis_datum2))) {
+  } else if (gis_datum1->is_null() || gis_datum2->is_null()) {
+    is_null_res = true;
+  } else {
+    ObGeoType type1;
+    ObGeoType type2;
+    uint32_t srid1;
+    uint32_t srid2;
+    ObString wkb1 = gis_datum1->get_string();
+    ObString wkb2 = gis_datum2->get_string();
+    if (OB_FAIL(ObTextStringHelper::read_real_string_data_with_copy(ctx.exec_ctx_, allocator,
+            *gis_datum1,
+            gis_arg1->datum_meta_,
+            gis_arg1->obj_meta_.has_lob_header(),
+            wkb1))) {
+    } else if (OB_FAIL(ObTextStringHelper::read_real_string_data_with_copy(ctx.exec_ctx_, allocator,
+                   *gis_datum2,
+                   gis_arg2->datum_meta_,
+                   gis_arg2->obj_meta_.has_lob_header(),
+                   wkb2))) {
+    } else if (OB_FAIL(ObGeoTypeUtil::get_type_srid_from_wkb(wkb1, type1, srid1))) {
+      if (ret == OB_ERR_GIS_INVALID_DATA) {
+        LOG_USER_ERROR(OB_ERR_GIS_INVALID_DATA, func_name);
+      }
+    } else if (OB_FAIL(ObGeoTypeUtil::get_type_srid_from_wkb(wkb2, type2, srid2))) {
+      if (ret == OB_ERR_GIS_INVALID_DATA) {
+        LOG_USER_ERROR(OB_ERR_GIS_INVALID_DATA, func_name);
+      }
+    } else if (srid1 != srid2) {
+      ret = OB_ERR_GIS_DIFFERENT_SRIDS;
+      LOG_USER_ERROR(OB_ERR_GIS_DIFFERENT_SRIDS, func_name, srid1, srid2);
+    } else if (OB_FAIL(ObGeoExprUtils::get_srs_item(
+                   ctx, srs_guard, wkb1, srs, true, func_name))) {
+    } else if (OB_FAIL(ObGeoExprUtils::build_geometry(allocator,
+                   wkb1,
+                   geo1,
+                   srs,
+                   func_name,
+                   ObGeoBuildFlag::GEO_ALLOW_3D_DEFAULT | GEO_RESERVE_3D | GEO_NOT_COPY_WKB))) {
+    } else if (OB_FAIL(ObGeoExprUtils::build_geometry(allocator,
+                   wkb2,
+                   geo2,
+                   srs,
+                   func_name,
+                   ObGeoBuildFlag::GEO_ALLOW_3D_DEFAULT | GEO_RESERVE_3D | GEO_NOT_COPY_WKB))) {
+    }
+  }
+  return ret;
+}
+
+int ObGeoExprUtils::calc_binary_geometry_result_type(
+    ObExprResType &type, ObExprResType &type1, ObExprResType &type2)
+{
+  coerce_binary_geometry_arg(type1);
+  coerce_binary_geometry_arg(type2);
+  type.set_geometry();
+  type.set_length(ObAccuracy::DDL_DEFAULT_ACCURACY[ObGeometryType].get_length());
+  return OB_SUCCESS;
 }
 
 int ObGeoExprUtils::get_srs_item(ObEvalCtx &ctx,

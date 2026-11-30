@@ -57,9 +57,6 @@ private:
   int succ();
   int fail();
   virtual int cleanup_impl() override;
-  int deep_copy_index_arg(common::ObIAllocator &allocator,
-                          const obcall::ObDropIndexArg &src_index_arg,
-                          obcall::ObDropIndexArg &dst_index_arg);
   virtual bool is_error_need_retry(const int ret_code) override
   {
     UNUSED(ret_code);

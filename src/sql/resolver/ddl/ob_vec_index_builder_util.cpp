@@ -2922,6 +2922,47 @@ int ObVecIndexBuilderUtil::generate_vid_column(
 }
 
 
+static int construct_vec_aux_col_name(
+    const ObCreateIndexArg *index_arg,
+    const ObTableSchema &data_schema,
+    const char *prefix,
+    char *col_name_buf,
+    const int64_t buf_len,
+    int64_t &name_pos)
+{
+  int ret = OB_SUCCESS;
+  name_pos = 0;
+  if (OB_ISNULL(index_arg) ||
+      !share::schema::is_vec_index(index_arg->index_type_) ||
+      !data_schema.is_valid() ||
+      OB_ISNULL(col_name_buf)) {
+    ret = OB_INVALID_ARGUMENT;
+  } else {
+    MEMSET(col_name_buf, 0, buf_len);
+    if (OB_FAIL(databuff_printf(col_name_buf, buf_len, name_pos,
+                                "%s", prefix))) {
+    }
+    const ObColumnSchemaV2 *col_schema = NULL;
+    // Include each indexed column ID in the auxiliary name.
+    for (int64_t i = 0; OB_SUCC(ret) && i < index_arg->index_columns_.count(); ++i) {
+      const ObString &column_name = index_arg->index_columns_.at(i).column_name_;
+      if (column_name.empty()) {
+        ret = OB_ERR_UNEXPECTED;
+      } else if (OB_ISNULL(col_schema = data_schema.get_column_schema(column_name))) {
+        ret = OB_ERR_KEY_COLUMN_DOES_NOT_EXITS;
+        LOG_USER_ERROR(OB_ERR_KEY_COLUMN_DOES_NOT_EXITS, column_name.length(),
+                       column_name.ptr());
+      } else if (OB_FAIL(databuff_printf(col_name_buf, buf_len, name_pos,
+                                         "_%" PRId64 "",
+                                         col_schema->get_column_id()))) {
+      }
+    }
+    if (FAILEDx(databuff_printf(col_name_buf, buf_len, name_pos, "_%" PRIu64 "", ObTimeUtility::current_time()))){
+    }
+  }
+  return ret;
+}
+
 int ObVecIndexBuilderUtil::generate_type_column(
     const ObCreateIndexArg *index_arg,
     const uint64_t col_id,
@@ -2938,7 +2979,7 @@ int ObVecIndexBuilderUtil::generate_type_column(
       !data_schema.is_valid() ||
       col_id == OB_INVALID_ID ) {
     ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(construct_type_col_name(index_arg, data_schema, col_name_buf,
+  } else if (OB_FAIL(construct_vec_aux_col_name(index_arg, data_schema, OB_VEC_TYPE_COLUMN_NAME_PREFIX, col_name_buf,
       OB_MAX_COLUMN_NAME_LENGTH, name_pos))) {
   } else if (OB_FAIL(check_vec_gen_col(data_schema, col_id, col_name_buf, name_pos, col_exists))) {
   } else if (!col_exists) {
@@ -3023,7 +3064,9 @@ int ObVecIndexBuilderUtil::generate_spiv_dim_column(
       || !data_schema.is_valid()
       || col_id == OB_INVALID_ID ) {
     ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(construct_spiv_col_name(index_arg, data_schema, col_name_buf, OB_MAX_COLUMN_NAME_LENGTH, name_pos, true))) {
+  } else if (OB_FAIL(construct_vec_aux_col_name(
+      index_arg, data_schema, OB_VEC_SPIV_DIM_COLUMN_NAME_PREFIX,
+      col_name_buf, OB_MAX_COLUMN_NAME_LENGTH, name_pos))) {
   } else if (OB_FAIL(check_vec_gen_col(data_schema, col_id, col_name_buf, name_pos, col_exists))) {
   } else if (!col_exists) {
     ObColumnSchemaV2 column_schema;
@@ -3103,7 +3146,9 @@ int ObVecIndexBuilderUtil::generate_spiv_value_column(
       || !data_schema.is_valid()
       || col_id == OB_INVALID_ID ) {
     ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(construct_spiv_col_name(index_arg, data_schema, col_name_buf, OB_MAX_COLUMN_NAME_LENGTH, name_pos, false))) {
+  } else if (OB_FAIL(construct_vec_aux_col_name(
+      index_arg, data_schema, OB_VEC_SPIV_VALUE_COLUMN_NAME_PREFIX,
+      col_name_buf, OB_MAX_COLUMN_NAME_LENGTH, name_pos))) {
   } else if (OB_FAIL(check_vec_gen_col(data_schema, col_id, col_name_buf, name_pos, col_exists))) {
   } else if (!col_exists) {
     ObColumnSchemaV2 column_schema;
@@ -3183,7 +3228,7 @@ int ObVecIndexBuilderUtil::generate_vector_column(
       !data_schema.is_valid() ||
       col_id == OB_INVALID_ID ) {
     ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(construct_vector_col_name(index_arg, data_schema, col_name_buf,
+  } else if (OB_FAIL(construct_vec_aux_col_name(index_arg, data_schema, OB_VEC_VECTOR_COLUMN_NAME_PREFIX, col_name_buf,
       OB_MAX_COLUMN_NAME_LENGTH, name_pos))) {
   } else if (OB_FAIL(check_vec_gen_col(data_schema, col_id, col_name_buf, name_pos, col_exists))) {
   } else if (!col_exists) {
@@ -3271,7 +3316,7 @@ int ObVecIndexBuilderUtil::generate_scn_column(
       !data_schema.is_valid() ||
       col_id == OB_INVALID_ID ) {
     ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(construct_scn_col_name(index_arg, data_schema, col_name_buf,
+  } else if (OB_FAIL(construct_vec_aux_col_name(index_arg, data_schema, OB_VEC_SCN_COLUMN_NAME_PREFIX, col_name_buf,
       OB_MAX_COLUMN_NAME_LENGTH, name_pos))) {
   } else if (OB_FAIL(check_vec_gen_col(data_schema, col_id, col_name_buf, name_pos, col_exists))) {
   } else if (!col_exists) {
@@ -3357,7 +3402,7 @@ int ObVecIndexBuilderUtil::generate_key_column(
       !data_schema.is_valid() ||
       col_id == OB_INVALID_ID ) {
     ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(construct_key_col_name(index_arg, data_schema, col_name_buf,
+  } else if (OB_FAIL(construct_vec_aux_col_name(index_arg, data_schema, OB_VEC_KEY_COLUMN_NAME_PREFIX, col_name_buf,
       OB_MAX_COLUMN_NAME_LENGTH, name_pos))) {
   } else if (OB_FAIL(check_vec_gen_col(data_schema, col_id, col_name_buf, name_pos, col_exists))) {
   } else if (!col_exists) {
@@ -3442,7 +3487,7 @@ int ObVecIndexBuilderUtil::generate_data_column(
       !data_schema.is_valid() ||
       col_id == OB_INVALID_ID ) {
     ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(construct_data_col_name(index_arg, data_schema, col_name_buf,
+  } else if (OB_FAIL(construct_vec_aux_col_name(index_arg, data_schema, OB_VEC_DATA_COLUMN_NAME_PREFIX, col_name_buf,
       OB_MAX_COLUMN_NAME_LENGTH, name_pos))) {
   } else if (OB_FAIL(check_vec_gen_col(data_schema, col_id, col_name_buf, name_pos, col_exists))) {
   } else if (!col_exists) {
@@ -3526,7 +3571,7 @@ int ObVecIndexBuilderUtil::generate_chunk_column(
       !data_schema.is_valid() ||
       col_id == OB_INVALID_ID ) {
     ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(construct_chunk_col_name(index_arg, data_schema, col_name_buf,
+  } else if (OB_FAIL(construct_vec_aux_col_name(index_arg, data_schema, OB_HYBRID_VEC_CHUNK_VALUE_COLUMN_NAME_PREFIX, col_name_buf,
       OB_MAX_COLUMN_NAME_LENGTH, name_pos))) {
   } else if (OB_FAIL(check_vec_gen_col(data_schema, col_id, col_name_buf, name_pos, col_exists))) {
   } else if (!col_exists) {
@@ -3614,7 +3659,7 @@ int ObVecIndexBuilderUtil::generate_embedded_vec_column(
       !data_schema.is_valid() ||
       col_id == OB_INVALID_ID ) {
     ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(construct_embedded_vector_col_name(index_arg, data_schema, col_name_buf,
+  } else if (OB_FAIL(construct_vec_aux_col_name(index_arg, data_schema, OB_HYBRID_VEC_EMBEDDED_VECTOR_COLUMN_NAME_PREFIX, col_name_buf,
       OB_MAX_COLUMN_NAME_LENGTH, name_pos))) {
   } else if (OB_FAIL(check_vec_gen_col(data_schema, col_id, col_name_buf, name_pos, col_exists))) {
   } else if (!col_exists) {
@@ -4008,335 +4053,8 @@ int ObVecIndexBuilderUtil::construct_vid_col_name(
 }
 
 
-int ObVecIndexBuilderUtil::construct_type_col_name(
-    const ObCreateIndexArg *index_arg,
-    const ObTableSchema &data_schema,
-    char *col_name_buf,
-    const int64_t buf_len,
-    int64_t &name_pos)
-{
-  int ret = OB_SUCCESS;
-  name_pos = 0;
-  if (OB_ISNULL(index_arg) ||
-      !share::schema::is_vec_index(index_arg->index_type_) ||
-      !data_schema.is_valid() ||
-      OB_ISNULL(col_name_buf)) {
-    ret = OB_INVALID_ARGUMENT;
-  } else {
-    MEMSET(col_name_buf, 0, buf_len);
-    if (OB_FAIL(databuff_printf(col_name_buf, buf_len, name_pos,
-                                OB_VEC_TYPE_COLUMN_NAME_PREFIX))) {
-    }
-    const ObColumnSchemaV2 *col_schema = NULL;
-    // Here index_arg->index_columns_ represents the vector index columns, when constructing the auxiliary table column names, the index column id needs to be added
-    for (int64_t i = 0; OB_SUCC(ret) && i < index_arg->index_columns_.count(); ++i) {
-      const ObString &column_name = index_arg->index_columns_.at(i).column_name_;
-      if (column_name.empty()) {
-        ret = OB_ERR_UNEXPECTED;
-      } else if (OB_ISNULL(col_schema = data_schema.get_column_schema(column_name))) {
-        ret = OB_ERR_KEY_COLUMN_DOES_NOT_EXITS;
-        LOG_USER_ERROR(OB_ERR_KEY_COLUMN_DOES_NOT_EXITS, column_name.length(),
-                       column_name.ptr());
-      } else if (OB_FAIL(databuff_printf(col_name_buf, buf_len, name_pos,
-                                         "_%" PRId64 "",
-                                         col_schema->get_column_id()))) {
-      }
-    }
-    if (FAILEDx(databuff_printf(col_name_buf, buf_len, name_pos, "_%" PRIu64 "", ObTimeUtility::current_time()))){
-    }
-  }
-  return ret;
-}
-
-int ObVecIndexBuilderUtil::construct_spiv_col_name(
-    const ObCreateIndexArg *index_arg,
-    const ObTableSchema &data_schema,
-    char *col_name_buf,
-    const int64_t buf_len,
-    int64_t &name_pos,
-    bool is_dim_col)
-{
-  int ret = OB_SUCCESS;
-  name_pos = 0;
-  if (OB_ISNULL(index_arg) ||
-      !share::schema::is_vec_index(index_arg->index_type_) ||
-      !data_schema.is_valid() ||
-      OB_ISNULL(col_name_buf)) {
-    ret = OB_INVALID_ARGUMENT;
-  } else {
-    MEMSET(col_name_buf, 0, buf_len);
-
-    if (is_dim_col) {
-      if (OB_FAIL(databuff_printf(col_name_buf, buf_len, name_pos, OB_VEC_SPIV_DIM_COLUMN_NAME_PREFIX))) {
-      }
-    } else {
-      if (OB_FAIL(databuff_printf(col_name_buf, buf_len, name_pos, OB_VEC_SPIV_VALUE_COLUMN_NAME_PREFIX))) {
-      }
-    }
-
-    const ObColumnSchemaV2 *col_schema = NULL;
-    // Here index_arg->index_columns_ represents the vector index columns, when constructing the auxiliary table column names, the index column id needs to be added
-    for (int64_t i = 0; OB_SUCC(ret) && i < index_arg->index_columns_.count(); ++i) {
-      const ObString &column_name = index_arg->index_columns_.at(i).column_name_;
-      if (column_name.empty()) {
-        ret = OB_ERR_UNEXPECTED;
-      } else if (OB_ISNULL(col_schema = data_schema.get_column_schema(column_name))) {
-        ret = OB_ERR_KEY_COLUMN_DOES_NOT_EXITS;
-        LOG_USER_ERROR(OB_ERR_KEY_COLUMN_DOES_NOT_EXITS, column_name.length(),
-                      column_name.ptr());
-      } else if (OB_FAIL(databuff_printf(col_name_buf, buf_len, name_pos,
-                                        "_%" PRId64 "",
-                                        col_schema->get_column_id()))) {
-      }
-    }
-    if (FAILEDx(databuff_printf(col_name_buf, buf_len, name_pos, "_%" PRIu64 "", ObTimeUtility::current_time()))){
-    }
-  }
-  return ret;
-}
-
-int ObVecIndexBuilderUtil::construct_vector_col_name(
-    const ObCreateIndexArg *index_arg,
-    const ObTableSchema &data_schema,
-    char *col_name_buf,
-    const int64_t buf_len,
-    int64_t &name_pos)
-{
-  int ret = OB_SUCCESS;
-  name_pos = 0;
-  if (OB_ISNULL(index_arg) ||
-      !share::schema::is_vec_index(index_arg->index_type_) ||
-      !data_schema.is_valid() ||
-      OB_ISNULL(col_name_buf)) {
-    ret = OB_INVALID_ARGUMENT;
-  } else {
-    MEMSET(col_name_buf, 0, buf_len);
-    if (OB_FAIL(databuff_printf(col_name_buf, buf_len, name_pos,
-                                OB_VEC_VECTOR_COLUMN_NAME_PREFIX))) {
-    }
-    const ObColumnSchemaV2 *col_schema = NULL;
-    // Here index_arg->index_columns_ represents the vector index columns, when constructing auxiliary table column names, the index column id needs to be added
-    for (int64_t i = 0; OB_SUCC(ret) && i < index_arg->index_columns_.count(); ++i) {
-      const ObString &column_name = index_arg->index_columns_.at(i).column_name_;
-      if (column_name.empty()) {
-        ret = OB_ERR_UNEXPECTED;
-      } else if (OB_ISNULL(col_schema = data_schema.get_column_schema(column_name))) {
-        ret = OB_ERR_KEY_COLUMN_DOES_NOT_EXITS;
-        LOG_USER_ERROR(OB_ERR_KEY_COLUMN_DOES_NOT_EXITS, column_name.length(),
-                       column_name.ptr());
-      } else if (OB_FAIL(databuff_printf(col_name_buf, buf_len, name_pos,
-                                         "_%" PRId64 "",
-                                         col_schema->get_column_id()))) {
-      }
-    }
-    if (FAILEDx(databuff_printf(col_name_buf, buf_len, name_pos, "_%" PRIu64 "", ObTimeUtility::current_time()))){
-    }
-  }
-  return ret;
-}
 
 
-int ObVecIndexBuilderUtil::construct_scn_col_name(
-    const ObCreateIndexArg *index_arg,
-    const ObTableSchema &data_schema,
-    char *col_name_buf,
-    const int64_t buf_len,
-    int64_t &name_pos)
-{
-  int ret = OB_SUCCESS;
-  name_pos = 0;
-  if (OB_ISNULL(index_arg) ||
-      !share::schema::is_vec_index(index_arg->index_type_) ||
-      !data_schema.is_valid() ||
-      OB_ISNULL(col_name_buf)) {
-    ret = OB_INVALID_ARGUMENT;
-  } else {
-    MEMSET(col_name_buf, 0, buf_len);
-    if (OB_FAIL(databuff_printf(col_name_buf, buf_len, name_pos,
-                                OB_VEC_SCN_COLUMN_NAME_PREFIX))) {
-    }
-    const ObColumnSchemaV2 *col_schema = NULL;
-    // Here index_arg->index_columns_ represents the vector index columns, when constructing the auxiliary table column names, the index column id needs to be added
-    for (int64_t i = 0; OB_SUCC(ret) && i < index_arg->index_columns_.count(); ++i) {
-      const ObString &column_name = index_arg->index_columns_.at(i).column_name_;
-      if (column_name.empty()) {
-        ret = OB_ERR_UNEXPECTED;
-      } else if (OB_ISNULL(col_schema = data_schema.get_column_schema(column_name))) {
-        ret = OB_ERR_KEY_COLUMN_DOES_NOT_EXITS;
-        LOG_USER_ERROR(OB_ERR_KEY_COLUMN_DOES_NOT_EXITS, column_name.length(),
-                       column_name.ptr());
-      } else if (OB_FAIL(databuff_printf(col_name_buf, buf_len, name_pos,
-                                         "_%" PRId64 "",
-                                         col_schema->get_column_id()))) {
-      }
-    }
-    if (FAILEDx(databuff_printf(col_name_buf, buf_len, name_pos, "_%" PRIu64 "", ObTimeUtility::current_time()))){
-    }
-  }
-  return ret;
-}
-
-
-int ObVecIndexBuilderUtil::construct_key_col_name(
-    const ObCreateIndexArg *index_arg,
-    const ObTableSchema &data_schema,
-    char *col_name_buf,
-    const int64_t buf_len,
-    int64_t &name_pos)
-{
-  int ret = OB_SUCCESS;
-  name_pos = 0;
-  if (OB_ISNULL(index_arg) ||
-      !share::schema::is_vec_index(index_arg->index_type_) ||
-      !data_schema.is_valid() ||
-      OB_ISNULL(col_name_buf)) {
-    ret = OB_INVALID_ARGUMENT;
-  } else {
-    MEMSET(col_name_buf, 0, buf_len);
-    if (OB_FAIL(databuff_printf(col_name_buf, buf_len, name_pos,
-                                OB_VEC_KEY_COLUMN_NAME_PREFIX))) {
-    }
-    const ObColumnSchemaV2 *col_schema = NULL;
-    // Here index_arg->index_columns_ represents the vector index columns, when constructing the auxiliary table column names, the index column id needs to be added
-    for (int64_t i = 0; OB_SUCC(ret) && i < index_arg->index_columns_.count(); ++i) {
-      const ObString &column_name = index_arg->index_columns_.at(i).column_name_;
-      if (column_name.empty()) {
-        ret = OB_ERR_UNEXPECTED;
-      } else if (OB_ISNULL(col_schema = data_schema.get_column_schema(column_name))) {
-        ret = OB_ERR_KEY_COLUMN_DOES_NOT_EXITS;
-        LOG_USER_ERROR(OB_ERR_KEY_COLUMN_DOES_NOT_EXITS, column_name.length(),
-                       column_name.ptr());
-      } else if (OB_FAIL(databuff_printf(col_name_buf, buf_len, name_pos,
-                                         "_%" PRId64 "",
-                                         col_schema->get_column_id()))) {
-      }
-    }
-    if (FAILEDx(databuff_printf(col_name_buf, buf_len, name_pos, "_%" PRIu64 "", ObTimeUtility::current_time()))){
-    }
-  }
-  return ret;
-}
-
-
-int ObVecIndexBuilderUtil::construct_data_col_name(
-    const ObCreateIndexArg *index_arg,
-    const ObTableSchema &data_schema,
-    char *col_name_buf,
-    const int64_t buf_len,
-    int64_t &name_pos)
-{
-  int ret = OB_SUCCESS;
-  name_pos = 0;
-  if (OB_ISNULL(index_arg) ||
-      !share::schema::is_vec_index(index_arg->index_type_) ||
-      !data_schema.is_valid() ||
-      OB_ISNULL(col_name_buf)) {
-    ret = OB_INVALID_ARGUMENT;
-  } else {
-    MEMSET(col_name_buf, 0, buf_len);
-    if (OB_FAIL(databuff_printf(col_name_buf, buf_len, name_pos,
-                                OB_VEC_DATA_COLUMN_NAME_PREFIX))) {
-    }
-    const ObColumnSchemaV2 *col_schema = NULL;
-    // Here index_arg->index_columns_ represents the vector index columns, when constructing auxiliary table column names, the index column id needs to be added
-    for (int64_t i = 0; OB_SUCC(ret) && i < index_arg->index_columns_.count(); ++i) {
-      const ObString &column_name = index_arg->index_columns_.at(i).column_name_;
-      if (column_name.empty()) {
-        ret = OB_ERR_UNEXPECTED;
-      } else if (OB_ISNULL(col_schema = data_schema.get_column_schema(column_name))) {
-        ret = OB_ERR_KEY_COLUMN_DOES_NOT_EXITS;
-        LOG_USER_ERROR(OB_ERR_KEY_COLUMN_DOES_NOT_EXITS, column_name.length(),
-                       column_name.ptr());
-      } else if (OB_FAIL(databuff_printf(col_name_buf, buf_len, name_pos,
-                                         "_%" PRId64 "",
-                                         col_schema->get_column_id()))) {
-      }
-    }
-    if (FAILEDx(databuff_printf(col_name_buf, buf_len, name_pos, "_%" PRIu64 "", ObTimeUtility::current_time()))){
-    }
-  }
-  return ret;
-}
-
-int ObVecIndexBuilderUtil::construct_chunk_col_name(
-  const ObCreateIndexArg *index_arg,
-  const ObTableSchema &data_schema,
-  char *col_name_buf,
-  const int64_t buf_len,
-  int64_t &name_pos)
-{
-  int ret = OB_SUCCESS;
-  name_pos = 0;
-  if (OB_ISNULL(index_arg) ||
-      !share::schema::is_vec_index(index_arg->index_type_) ||
-      !data_schema.is_valid() ||
-      OB_ISNULL(col_name_buf)) {
-    ret = OB_INVALID_ARGUMENT;
-  } else {
-    MEMSET(col_name_buf, 0, buf_len);
-    if (OB_FAIL(databuff_printf(col_name_buf, buf_len, name_pos,
-                                OB_HYBRID_VEC_CHUNK_VALUE_COLUMN_NAME_PREFIX))) {
-    }
-    const ObColumnSchemaV2 *col_schema = NULL;
-    // index_arg->index_columns_ means vector index columns here; add the index column id when building auxiliary-table column names
-    for (int64_t i = 0; OB_SUCC(ret) && i < index_arg->index_columns_.count(); ++i) {
-      const ObString &column_name = index_arg->index_columns_.at(i).column_name_;
-      if (column_name.empty()) {
-        ret = OB_ERR_UNEXPECTED;
-      } else if (OB_ISNULL(col_schema = data_schema.get_column_schema(column_name))) {
-        ret = OB_ERR_KEY_COLUMN_DOES_NOT_EXITS;
-        LOG_USER_ERROR(OB_ERR_KEY_COLUMN_DOES_NOT_EXITS, column_name.length(),
-                       column_name.ptr());
-      } else if (OB_FAIL(databuff_printf(col_name_buf, buf_len, name_pos,
-                                         "_%" PRId64 "",
-                                         col_schema->get_column_id()))) {
-      }
-    }
-    if (FAILEDx(databuff_printf(col_name_buf, buf_len, name_pos, "_%" PRIu64 "", ObTimeUtility::current_time()))){
-    }
-  }
-  return ret;
-}
-
-int ObVecIndexBuilderUtil::construct_embedded_vector_col_name(
-  const ObCreateIndexArg *index_arg,
-  const ObTableSchema &data_schema,
-  char *col_name_buf,
-  const int64_t buf_len,
-  int64_t &name_pos)
-{
-  int ret = OB_SUCCESS;
-  name_pos = 0;
-  if (OB_ISNULL(index_arg) ||
-      !share::schema::is_vec_index(index_arg->index_type_) ||
-      !data_schema.is_valid() ||
-      OB_ISNULL(col_name_buf)) {
-    ret = OB_INVALID_ARGUMENT;
-  } else {
-    MEMSET(col_name_buf, 0, buf_len);
-    if (OB_FAIL(databuff_printf(col_name_buf, buf_len, name_pos,
-                                OB_HYBRID_VEC_EMBEDDED_VECTOR_COLUMN_NAME_PREFIX))) {
-    }
-    const ObColumnSchemaV2 *col_schema = NULL;
-    // Here index_arg->index_columns_ represents the vector index columns, when constructing auxiliary table column names, the index column id needs to be added
-    for (int64_t i = 0; OB_SUCC(ret) && i < index_arg->index_columns_.count(); ++i) {
-      const ObString &column_name = index_arg->index_columns_.at(i).column_name_;
-      if (column_name.empty()) {
-        ret = OB_ERR_UNEXPECTED;
-      } else if (OB_ISNULL(col_schema = data_schema.get_column_schema(column_name))) {
-        ret = OB_ERR_KEY_COLUMN_DOES_NOT_EXITS;
-        LOG_USER_ERROR(OB_ERR_KEY_COLUMN_DOES_NOT_EXITS, column_name.length(),
-                       column_name.ptr());
-      } else if (OB_FAIL(databuff_printf(col_name_buf, buf_len, name_pos,
-                                         "_%" PRId64 "",
-                                         col_schema->get_column_id()))) {
-      }
-    }
-    if (FAILEDx(databuff_printf(col_name_buf, buf_len, name_pos, "_%" PRIu64 "", ObTimeUtility::current_time()))){
-    }
-  }
-  return ret;
-}
 
 int ObVecIndexBuilderUtil::check_vec_cols(
     const ObCreateIndexArg *index_arg,

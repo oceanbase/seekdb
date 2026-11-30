@@ -116,6 +116,18 @@ public:
   ObGeoExprUtils();
   static int calc_binary_predicate_result_type(ObExprResType &type, ObExprResType &type1,
                                               ObExprResType &type2, common::ObObjType result_type);
+  static int prepare_binary_geometry_inputs(
+      const char *func_name,
+      common::ObSrsCacheGuard &srs_guard,
+      const ObExpr &expr,
+      ObEvalCtx &ctx,
+      MultimodeAlloctor &allocator,
+      ObGeometry *&geo1,
+      ObGeometry *&geo2,
+      bool &is_null_res,
+      const ObSrsItem *&srs);
+  static int calc_binary_geometry_result_type(
+      ObExprResType &type, ObExprResType &type1, ObExprResType &type2);
   virtual ~ObGeoExprUtils() = default;
   static int get_srs_item(ObEvalCtx &ctx,
                           common::ObSrsCacheGuard &srs_guard,

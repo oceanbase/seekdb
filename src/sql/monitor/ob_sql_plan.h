@@ -245,6 +245,12 @@ private:
                               const ObExplainDisplayOpt& option,
                               PlanText &plan_text);
 
+  int format_plan_table_rows(
+      ObIArray<ObSqlPlanItem *> &sql_plan_infos,
+      PlanFormatHelper &format_helper,
+      PlanText &plan_text,
+      const bool with_real_info);
+
   int format_plan_table(ObIArray<ObSqlPlanItem*> &sql_plan_infos, 
                         const ObExplainDisplayOpt& option,
                         PlanText &plan_text);

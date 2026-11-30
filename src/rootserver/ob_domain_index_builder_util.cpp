@@ -45,6 +45,37 @@ namespace rootserver
   } while (0)
 
 
+int ObDomainIndexBuilderUtil::record_domain_child_result(
+    const bool is_inited,
+    common::TCRWLock &lock,
+    common::hash::ObHashMap<uint64_t, ObDomainDependTaskStatus> &dependent_task_result_map,
+    const uint64_t child_task_key,
+    const int ret_code)
+{
+  int ret = OB_SUCCESS;
+  if (OB_UNLIKELY(!is_inited)) {
+    ret = OB_NOT_INIT;
+  } else if (OB_UNLIKELY(common::OB_INVALID_ID == child_task_key)) {
+    ret = OB_INVALID_ARGUMENT;
+  } else {
+    TCWLockGuard guard(lock);
+    rootserver::ObDomainDependTaskStatus status;
+    if (OB_FAIL(dependent_task_result_map.get_refactored(child_task_key,
+                                                          status))) {
+      if (OB_HASH_NOT_EXIST == ret) {
+        ret = OB_ENTRY_NOT_EXIST;
+      }
+    } else if (FALSE_IT(status.ret_code_ = ret_code)) {
+    } else if (OB_FAIL(dependent_task_result_map.set_refactored(child_task_key,
+                                                                 status,
+                                                                 true/*overwrite*/))) {
+    } else {
+      RS_LOG(INFO, "child task finish successfully", K(child_task_key));
+    }
+  }
+  return ret;
+}
+
 int ObDomainIndexBuilderUtil::prepare_aux_table(bool &task_submitted,
                                                 uint64_t &aux_table_id,
                                                 int64_t &res_task_id,

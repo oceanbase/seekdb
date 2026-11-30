@@ -16,6 +16,7 @@
 
 #include "rust/config.h"
 #include "ob_all_virtual_tablet_sstable_macro_info.h"
+#include "observer/virtual_table/ob_virtual_table_tablet_iter.h"
 #include "share/rc/ob_server_runtime.h"
 #include "storage/meta_mem/ob_storage_meta_mem_mgr.h"
 #include "storage/tablet/ob_mds_schema_helper.h"
@@ -167,15 +168,8 @@ void ObAllVirtualTabletSSTableMacroInfo::reset()
 int ObAllVirtualTabletSSTableMacroInfo::init(common::ObIAllocator *allocator)
 {
   int ret = OB_SUCCESS;
-  if (start_to_read_) {
-    ret = OB_INIT_TWICE;
-    SERVER_LOG(WARN, "cannot init twice", K(ret));
-  } else if (OB_ISNULL(allocator)) {
-    ret = OB_INVALID_ARGUMENT;
-    SERVER_LOG(WARN, "invalid argument", K(ret), KP(allocator));
-  } else if (OB_ISNULL(iter_buf_ = allocator->alloc(sizeof(ObTabletIterator)))) {
-    ret = OB_ALLOCATE_MEMORY_FAILED;
-    SERVER_LOG(WARN, "fail to alloc tablet iter buf", K(ret));
+  if (OB_FAIL(ObVirtualTableTabletIter::allocate_iterator_buffer(
+      start_to_read_, allocator, iter_buf_))) {
   } else {
     allocator_ = allocator;
     start_to_read_ = true;

@@ -33,6 +33,35 @@ public:
   virtual ~ObVirtualTableScannerIterator();
   virtual void reset();
 protected:
+  template <typename Fill>
+  int next_session_scanner_row(const bool has_session_mgr, ObNewRow *&row, Fill fill)
+  {
+    int ret = OB_SUCCESS;
+    if (!has_session_mgr) {
+      ret = OB_NOT_INIT;
+      SERVER_LOG(WARN, "sessionMgr is NULL", K(ret));
+    } else {
+      if (!start_to_read_) {
+        if (OB_FAIL(fill())) {
+        } else {
+          scanner_it_ = scanner_.begin();
+          start_to_read_ = true;
+        }
+      }
+      if (OB_SUCCESS == ret && start_to_read_) {
+        if (OB_FAIL(scanner_it_.get_next_row(cur_row_))) {
+          if (OB_UNLIKELY(OB_ITER_END != ret)) {
+            SERVER_LOG(WARN, "fail to get next row", K(ret));
+          }
+        } else {
+          row = &cur_row_;
+        }
+      }
+    }
+    return ret;
+  }
+
+  int get_server_ip_and_port(ObString &ipstr, int32_t &port);
   common::ObScanner scanner_;
   common::ObScanner::Iterator scanner_it_;
   bool start_to_read_;

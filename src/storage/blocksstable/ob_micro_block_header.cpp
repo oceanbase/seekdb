@@ -132,18 +132,7 @@ int ObMicroBlockHeader::check_header_checksum() const
 
 int ObMicroBlockHeader::check_payload_checksum(const char *buf, const int64_t len) const
 {
-  int ret = OB_SUCCESS;
-  if (NULL == buf || len < 0 || data_zlength_ != len
-      || (0 == len && (0 != data_zlength_ || 0 != data_length_ || 0 != data_checksum_))) {
-    ret = OB_INVALID_ARGUMENT;
-  } else {
-    const int64_t data_checksum = ob_crc64_sse42(buf, len);
-    if (data_checksum != data_checksum_) {
-      ret = OB_PHYSIC_CHECKSUM_ERROR;
-      LOG_DBA_ERROR(OB_PHYSIC_CHECKSUM_ERROR, "msg","checksum error", K(ret), K(data_checksum_), K(data_checksum));
-    }
-  }
-  return ret;
+  return check_block_payload_checksum(buf, len, data_zlength_, data_length_, data_checksum_);
 }
 
 int ObMicroBlockHeader::deserialize_and_check_record(

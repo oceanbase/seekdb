@@ -66,6 +66,8 @@ public:
   static int get_array_element_type(ObExecContext *exec_ctx, uint16_t subid, ObObjType &obj_type, uint32_t &depth, bool &is_vec);
   static int get_array_element_type(ObExecContext *exec_ctx, uint16_t subid, ObDataType &elem_type, uint32_t &depth, bool &is_vec);
   static int get_array_type_by_subschema_id(ObEvalCtx &ctx, const uint16_t subschema_id, ObCollectionArrayType *&arr_type);
+  static int calc_vector_result_type(
+      ObExprResType &type, common::ObExprTypeCtx &type_ctx, const ObDataType &elem_type);
   static int calc_array_size_result_type(ObExprResType &type, ObExprResType &type1,
                                  common::ObExprTypeCtx &type_ctx);
   static int calc_array_combination_result_type(ObExprResType &type, ObExprResType *types_stack,

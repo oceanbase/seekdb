@@ -56,7 +56,7 @@ int ObDropIndexTask::init(
     ret = OB_INVALID_ARGUMENT;
   } else if (OB_ISNULL(local_management_service_ = ::oceanbase::share::server_service<::oceanbase::rootserver::ObLocalManagementService>())) {
     ret = OB_ERR_SYS;
-  } else if (OB_FAIL(deep_copy_index_arg(allocator_, drop_index_arg, drop_index_arg_))) {
+  } else if (OB_FAIL(deep_copy_ddl_arg(allocator_, drop_index_arg, drop_index_arg_))) {
   } else {
   
     object_id_ = data_table_id;
@@ -356,27 +356,6 @@ int ObDropIndexTask::check_switch_succ()
   return ret;
 }
 
-int ObDropIndexTask::deep_copy_index_arg(common::ObIAllocator &allocator,
-                                        const obcall::ObDropIndexArg &src_index_arg,
-                                        obcall::ObDropIndexArg &dst_index_arg)
-{
-  int ret = OB_SUCCESS;
-  int64_t pos = 0;
-  char *buf = nullptr;
-  const int64_t serialize_size = src_index_arg.get_serialize_size();
-  if (OB_ISNULL(buf = static_cast<char *>(allocator.alloc(serialize_size)))) {
-    ret = OB_ALLOCATE_MEMORY_FAILED;
-  } else if (OB_FAIL(src_index_arg.serialize(buf, serialize_size, pos))) {
-  } else if (OB_FALSE_IT(pos = 0)) {
-  } else if (OB_FAIL(dst_index_arg.deserialize(buf, serialize_size, pos))) {
-  }
-  if (OB_FAIL(ret) && nullptr != buf) {
-    allocator.free(buf);
-  }
-
-  return ret;
-}
-
 int ObDropIndexTask::serialize_params_to_message(char *buf, const int64_t buf_size, int64_t &pos) const
 {
   int ret = OB_SUCCESS;
@@ -396,7 +375,7 @@ int ObDropIndexTask::deserialize_params_from_message(const char *buf, const int6
     ret = OB_INVALID_ARGUMENT;
   } else if (OB_FAIL(ObDDLTask::deserialize_params_from_message(buf, buf_size, pos))) {
   } else if (OB_FAIL(tmp_drop_index_arg.deserialize(buf, buf_size, pos))) {
-  } else if (OB_FAIL(deep_copy_index_arg(allocator_, tmp_drop_index_arg, drop_index_arg_))) {
+  } else if (OB_FAIL(deep_copy_ddl_arg(allocator_, tmp_drop_index_arg, drop_index_arg_))) {
   }
   return ret;
 }

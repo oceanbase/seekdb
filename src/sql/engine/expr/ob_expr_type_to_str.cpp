@@ -83,13 +83,16 @@ int ObExprTypeToStr::shallow_copy_str_values(const common::ObIArray<common::ObSt
   return ret;
 }
 
-int ObExprTypeToStr::deep_copy_str_values(const ObIArray<ObString> &str_values)
+int ObEnumSetInfo::copy_str_values(
+    ObIAllocator &allocator,
+    const ObIArray<ObString> &str_values,
+    ObStrValues &copied_values)
 {
   int ret = OB_SUCCESS;
-  str_values_.reset();
+  copied_values.reset();
   if (OB_UNLIKELY(str_values.count() < 1)) {
     ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(str_values_.reserve(str_values.count()))) {
+  } else if (OB_FAIL(copied_values.reserve(str_values.count()))) {
   } else {/*do nothing*/}
 
   for (int64_t i = 0; OB_SUCC(ret) && i < str_values.count(); ++i) {
@@ -98,7 +101,7 @@ int ObExprTypeToStr::deep_copy_str_values(const ObIArray<ObString> &str_values)
     ObString str_tmp;
     if (str.empty()) {
       //just keep str_tmp empty
-    } else if (OB_UNLIKELY(NULL == (buf = static_cast<char *>(alloc_.alloc(str.length()))))) {
+    } else if (OB_UNLIKELY(NULL == (buf = static_cast<char *>(allocator.alloc(str.length()))))) {
       ret = common::OB_ALLOCATE_MEMORY_FAILED;
     } else {
       MEMCPY(buf, str.ptr(), str.length());
@@ -106,11 +109,16 @@ int ObExprTypeToStr::deep_copy_str_values(const ObIArray<ObString> &str_values)
     }
 
     if (OB_SUCC(ret)) {
-      if (OB_FAIL(str_values_.push_back(str_tmp))) {
+      if (OB_FAIL(copied_values.push_back(str_tmp))) {
       }
     }
   }
   return ret;
+}
+
+int ObExprTypeToStr::deep_copy_str_values(const ObIArray<ObString> &str_values)
+{
+  return ObEnumSetInfo::copy_str_values(alloc_, str_values, str_values_);
 }
 
 

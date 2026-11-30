@@ -18,6 +18,7 @@
 #define OCEANBASE_BASIC_OB_ROW_STORE2_H_
 
 #include "share/ob_define.h"
+#include "sql/engine/basic/ob_chunk_store_util.h"
 #include "lib/container/ob_se_array.h"
 #include "lib/allocator/page_arena.h"
 #include "lib/utility/ob_print_utils.h"
@@ -36,6 +37,7 @@ namespace sql
 // All row must have same cell count and  projector.
 class ObChunkRowStore
 {
+  friend class ObChunkStoreUtil;
   OB_UNIS_VERSION_V(1);
 public:
   enum STORE_MODE {           /* e.g. [0, 1, 2] with projector (0, 2) */
@@ -176,6 +178,7 @@ public:
    * */
   class BlockBuffer
   {
+    friend class ObChunkStoreUtil;
   public:
     static const int64_t HEAD_SIZE = sizeof(Block); /* n_rows, check_sum */
     BlockBuffer() : data_(NULL), cur_pos_(0), cap_(0){}
@@ -213,6 +216,7 @@ public:
   {
   public:
     friend class ObChunkRowStore;
+    friend class ObChunkStoreUtil;
     RowIterator();
     virtual ~RowIterator() { reset(); }
     int init(ChunkIterator *chunk_it);
@@ -516,25 +520,8 @@ private:
 
 inline int ObChunkRowStore::BlockBuffer::advance(int64_t size)
 {
-  int ret = common::OB_SUCCESS;
-  if (size < -cur_pos_) {
-    //overflow
-    ret = common::OB_INVALID_ARGUMENT;
-    SQL_ENG_LOG(WARN, "invalid argument", K(size), K_(cur_pos));
-  } else if (size > remain()) {
-    ret = common::OB_BUF_NOT_ENOUGH;
-    SQL_ENG_LOG(WARN, "buffer not enough", K(size), "remain", remain());
-  } else {
-    cur_pos_ += size;
-  }
-  return ret;
+  return ObChunkStoreUtil::advance_buffer(*this, size);
 }
-
-class ObChunkStoreUtil
-{
-public:
-  static int alloc_dir_id(int64_t &dir_id);
-};
 
 } // end namespace sql
 } // end namespace oceanbase

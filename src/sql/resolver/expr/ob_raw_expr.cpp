@@ -5733,19 +5733,22 @@ bool ObExprParamCheckContext::compare_const(const ObConstRawExpr &left, const Ob
   return bret;
 }
 
-int ObExprParamCheckContext::is_pre_calc_item(const ObConstRawExpr &const_expr, bool &is_calc)
+int ObExprEqualCheckContext::check_calculable_param(
+    const ObIArray<ObHiddenColumnItem> *items,
+    const ObConstRawExpr &const_expr, bool &is_calc)
 {
+
   int ret = OB_SUCCESS;
   int64_t calc_count = 0;
   is_calc = false;
-  if (OB_ISNULL(calculable_items_) || OB_UNLIKELY((calc_count = calculable_items_->count()) < 0
+  if (OB_ISNULL(items) || OB_UNLIKELY((calc_count = items->count()) < 0
       || const_expr.get_expr_type() != T_QUESTIONMARK)) {
     ret = OB_ERR_UNEXPECTED;
   } else if (const_expr.has_flag(IS_DYNAMIC_PARAM)) {
     is_calc = true;
   } else if (calc_count > 0) {
     int64_t q_idx = const_expr.get_value().get_unknown();
-    int64_t min_calc_index = calculable_items_->at(0).hidden_idx_;
+    int64_t min_calc_index = items->at(0).hidden_idx_;
     if (OB_UNLIKELY(q_idx < 0 || min_calc_index < 0)) {
       ret = OB_ERR_UNEXPECTED;
     } else if (q_idx - min_calc_index >= 0 && q_idx - min_calc_index < calc_count) {
@@ -5755,21 +5758,34 @@ int ObExprParamCheckContext::is_pre_calc_item(const ObConstRawExpr &const_expr, 
   return ret;
 }
 
-int ObExprParamCheckContext::get_calc_expr(const int64_t param_idx, const ObRawExpr *&expr)
+int ObExprEqualCheckContext::find_calculable_expr(
+    const ObIArray<ObHiddenColumnItem> *items,
+    const int64_t param_idx, const ObRawExpr *&expr)
 {
+
   int ret = OB_SUCCESS;
-  if (OB_ISNULL(calculable_items_) || calculable_items_->count() <= 0) {
+  if (OB_ISNULL(items) || items->count() <= 0) {
     ret = OB_ERR_UNEXPECTED;
   } else {
-    int64_t offset = param_idx - calculable_items_->at(0).hidden_idx_;
-    if (offset < 0 || offset >= calculable_items_->count() ||
-        param_idx != calculable_items_->at(offset).hidden_idx_) {
+    int64_t offset = param_idx - items->at(0).hidden_idx_;
+    if (offset < 0 || offset >= items->count() ||
+        param_idx != items->at(offset).hidden_idx_) {
       ret = OB_ERR_UNEXPECTED;
     } else {
-      expr = calculable_items_->at(offset).expr_;
+      expr = items->at(offset).expr_;
     }
   }
   return ret;
+}
+
+int ObExprParamCheckContext::is_pre_calc_item(const ObConstRawExpr &const_expr, bool &is_calc)
+{
+  return check_calculable_param(calculable_items_, const_expr, is_calc);
+}
+
+int ObExprParamCheckContext::get_calc_expr(const int64_t param_idx, const ObRawExpr *&expr)
+{
+  return find_calculable_expr(calculable_items_, param_idx, expr);
 }
 
 int ObPlQueryRefRawExpr::replace_expr(const ObIArray<ObRawExpr *> &other_exprs,

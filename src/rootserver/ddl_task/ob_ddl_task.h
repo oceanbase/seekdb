@@ -669,6 +669,34 @@ public:
   static const int64_t DEFAULT_TASK_IDLE_TIME_US = 10L * 1000L; // 10ms
   static const int64_t MAX_IDLE_TIME_US = 30L * 1000L * 1000L; // 30s
 protected:
+  template <typename Arg>
+  static int deep_copy_ddl_arg(common::ObIAllocator &allocator,
+                              const Arg &source_arg,
+                              Arg &dest_arg)
+  {
+    int ret = OB_SUCCESS;
+    const int64_t serialize_size = source_arg.get_serialize_size();
+    char *buf = nullptr;
+    int64_t pos = 0;
+    if (OB_ISNULL(buf = static_cast<char *>(allocator.alloc(serialize_size)))) {
+      ret = OB_ALLOCATE_MEMORY_FAILED;
+    } else if (OB_FAIL(source_arg.serialize(buf, serialize_size, pos))) {
+    } else if (FALSE_IT(pos = 0)) {
+    } else if (OB_FAIL(dest_arg.deserialize(buf, serialize_size, pos))) {
+    }
+    if (OB_FAIL(ret) && nullptr != buf) {
+      allocator.free(buf);
+    }
+    return ret;
+  }
+
+  int persist_task_message(const lib::ObLabel &label, common::ObISQLClient *proxy);
+  int wait_failed_vec_index_drop(const int64_t drop_index_task_id,
+                                 bool &drop_index_task_submitted,
+                                 bool &is_finish);
+  static int wait_vec_drop_child_tasks(
+      const common::ObIArray<ObVecIndexDDLChildTaskInfo> &child_task_ids,
+      bool &has_finished);
   int copy_longops_stat(share::ObLongopsValue &value);
   virtual bool is_error_need_retry(const int ret_code)
   {

@@ -44,21 +44,7 @@ int MergeStoreRows::init(common::ObIAllocator &allocator)
 
 int MergeStoreRows::save(bool is_vectorized, int64_t size)
 {
-  int ret = OB_SUCCESS;
-  if (OB_UNLIKELY(size > max_size_) || OB_ISNULL(store_rows_)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else {
-    if (is_vectorized) {
-      ObEvalCtx::BatchInfoScopeGuard batch_info_guard(*eval_ctx_);
-      batch_info_guard.set_batch_size(size);
-      for (int64_t i = 0; OB_SUCC(ret) && i < size; i++) {
-        batch_info_guard.set_batch_idx(i);
-        if (OB_FAIL(store_rows_[i].save_store_row(*exprs_, *eval_ctx_))) {
-        }
-      }
-    } else if (OB_FAIL(store_rows_[0].save_store_row(*exprs_, *eval_ctx_))) {
-    }
-  }
+  int ret = LastDASStoreRow::save_rows(store_rows_, max_size_, exprs_, eval_ctx_, is_vectorized, size);
   if (OB_SUCC(ret)) {
     cur_idx_ = 0;
     saved_size_ = size;

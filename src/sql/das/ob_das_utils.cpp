@@ -16,6 +16,7 @@
 
 #define USING_LOG_PREFIX SQL_DAS
 #include "sql/das/ob_das_utils.h"
+#include "sql/das/ob_das_scan_op.h"
 #include "data_plane/blocksstable/ob_datum_row.h"
 #include "share/ob_server_struct.h"
 #include "share/schema/ob_multi_version_schema_service.h"
@@ -30,6 +31,34 @@ using namespace share;
 using namespace share::schema;
 namespace sql
 {
+int ObDASUtils::attach_related_scan_tasks(ObDASScanOp &target_op, ObDASBaseRtDef *attach_rtdef)
+{
+  int ret = OB_SUCCESS;
+  if (OB_ISNULL(attach_rtdef) || OB_ISNULL(attach_rtdef->ctdef_)) {
+    ret = OB_ERR_UNEXPECTED;
+  } else if (attach_rtdef->op_type_ == DAS_OP_TABLE_SCAN) {
+    const ObDASScanCtDef *scan_ctdef = static_cast<const ObDASScanCtDef*>(attach_rtdef->ctdef_);
+    ObDASScanRtDef *scan_rtdef = static_cast<ObDASScanRtDef*>(attach_rtdef);
+    DASRuntimeTableAccess *table_access = scan_rtdef->table_access_;
+    DASRuntimeTabletAccess *tablet_access = ObDASUtils::get_related_tablet_access(
+        *target_op.get_tablet_access(), table_access->access_meta_->ref_table_id_);
+    if (OB_ISNULL(tablet_access)) {
+      ret = OB_ERR_UNEXPECTED;
+    } else if (OB_FAIL(target_op.set_related_task_info(scan_ctdef,
+                                                       scan_rtdef,
+                                                       tablet_access->tablet_id_))) {
+    } else {
+      table_access->is_reading_ = true;
+    }
+  } else {
+    for (int i = 0; OB_SUCC(ret) && i < attach_rtdef->children_cnt_; ++i) {
+      if (OB_FAIL(attach_related_scan_tasks(target_op, attach_rtdef->children_[i]))) {
+      }
+    }
+  }
+  return ret;
+}
+
 int ObDASUtils::check_nested_sql_mutating(ObTableID ref_table_id, ObExecContext &exec_ctx, bool is_reading)
 {
   int ret = OB_SUCCESS;

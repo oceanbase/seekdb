@@ -15,6 +15,7 @@
  */
 
 #include "observer/virtual_table/ob_virtual_table_scanner_iterator.h"
+#include "share/rc/ob_server_runtime.h"
 using namespace oceanbase::common;
 namespace oceanbase
 {
@@ -31,6 +32,24 @@ ObVirtualTableScannerIterator::ObVirtualTableScannerIterator()
 
 ObVirtualTableScannerIterator::~ObVirtualTableScannerIterator()
 {
+}
+
+int ObVirtualTableScannerIterator::get_server_ip_and_port(ObString &ipstr, int32_t &port)
+{
+
+  int ret = OB_SUCCESS;
+  char ipbuf[common::OB_IP_STR_BUFF];
+  const common::ObAddr &addr = GCTX.self_addr();
+  if (!addr.ip_to_string(ipbuf, sizeof(ipbuf))) {
+    SERVER_LOG(ERROR, "ip to string failed");
+    ret = OB_ERR_UNEXPECTED;
+  } else {
+    ipstr = ObString::make_string(ipbuf);
+    if (OB_FAIL(ob_write_string(*allocator_, ipstr, ipstr))) {
+    }
+    port = addr.get_port();
+  }
+  return ret;
 }
 
 void ObVirtualTableScannerIterator::reset()

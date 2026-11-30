@@ -183,6 +183,37 @@ int ObBlockManager::submit_read(const MacroBlockId &id, int64_t offset, int64_t 
   return accept_io_request(data_file_->submit_block(id.block_index(), options, {}, std::move(callback)), handle);
 }
 
+static int64_t handle_io_timeout_us(const int64_t timeout_ms)
+{
+  return std::min(timeout_ms, config::_data_storage_io_timeout() / 1000L) * 1000L;
+}
+
+int ObBlockManager::submit_handle_read(
+    const MacroBlockId &macro_id, const int64_t offset, const int64_t size,
+    const common::ObIOFlag &flag, const int64_t timeout_ms,
+    std::unique_ptr<storage_io::CallbackAdapter> callback, common::ObIOHandle &io_handle)
+{
+  const int64_t timeout_us = handle_io_timeout_us(timeout_ms);
+  return OB_SERVER_BLOCK_MGR.submit_read(
+      macro_id, offset, size, flag, timeout_us, std::move(callback), io_handle);
+}
+
+int ObBlockManager::submit_handle_write(
+    const MacroBlockId &macro_id, const int64_t offset, const char *buffer, const int64_t size,
+    const common::ObIOFlag &flag, const int64_t timeout_ms, common::ObIOHandle &io_handle)
+{
+  int ret = OB_SUCCESS;
+  const int64_t timeout_us = handle_io_timeout_us(timeout_ms);
+  if (OB_FAIL(OB_SERVER_BLOCK_MGR.submit_write(
+      macro_id, offset, buffer, size, flag, timeout_us, io_handle))) {
+  } else {
+    int tmp_ret = OB_SUCCESS;
+    if (OB_TMP_FAIL(OB_SERVER_BLOCK_MGR.update_write_time(macro_id))) {
+    }
+  }
+  return ret;
+}
+
 int ObBlockManager::submit_write(const MacroBlockId &id, int64_t offset, const char *buffer, int64_t size,
     const ObIOFlag &flag, int64_t timeout_us, ObIOHandle &handle)
 {

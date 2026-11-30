@@ -1504,6 +1504,14 @@ struct ObExprEqualCheckContext
   bool ignore_param_; // only compare structure of expr
   int64_t error_code_; //error code to return
 
+protected:
+  static int check_calculable_param(
+      const ObIArray<ObHiddenColumnItem> *items,
+      const ObConstRawExpr &const_expr, bool &is_calc);
+  static int find_calculable_expr(
+      const ObIArray<ObHiddenColumnItem> *items,
+      const int64_t param_idx, const ObRawExpr *&expr);
+
 private:
   DISABLE_COPY_ASSIGN(ObExprEqualCheckContext);
 };

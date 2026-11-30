@@ -67,7 +67,6 @@ private:
     WORKAREA_COUNT,
     MANUAL_CALC_COUNT,      // OB_APP_MIN_COLUMN_ID + 10
   };
-  int get_server_ip_and_port();
   int fill_row(
     sql::ObSqlWorkareaCurrentMemoryInfo &memory_info,
     common::ObNewRow *&row);

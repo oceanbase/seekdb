@@ -474,55 +474,6 @@ private:
       char *col_name_buf,
       const int64_t buf_len,
       int64_t &name_pos);
-  static int construct_type_col_name(
-      const obcall::ObCreateIndexArg *index_arg,
-      const ObTableSchema &data_schema,
-      char *col_name_buf,
-      const int64_t buf_len,
-      int64_t &name_pos);
-  static int construct_spiv_col_name(
-      const obcall::ObCreateIndexArg *index_arg,
-      const ObTableSchema &data_schema,
-      char *col_name_buf,
-      const int64_t buf_len,
-      int64_t &name_pos,
-      bool is_dim_col);
-  static int construct_vector_col_name(
-      const obcall::ObCreateIndexArg *index_arg,
-      const ObTableSchema &data_schema,
-      char *col_name_buf,
-      const int64_t buf_len,
-      int64_t &name_pos);
-  static int construct_scn_col_name(
-      const obcall::ObCreateIndexArg *index_arg,
-      const ObTableSchema &data_schema,
-      char *col_name_buf,
-      const int64_t buf_len,
-      int64_t &name_pos);
-  static int construct_key_col_name(
-      const obcall::ObCreateIndexArg *index_arg,
-      const ObTableSchema &data_schema,
-      char *col_name_buf,
-      const int64_t buf_len,
-      int64_t &name_pos);
-  static int construct_data_col_name(
-      const obcall::ObCreateIndexArg *index_arg,
-      const ObTableSchema &data_schema,
-      char *col_name_buf,
-      const int64_t buf_len,
-      int64_t &name_pos);
-  static int construct_chunk_col_name(
-      const obcall::ObCreateIndexArg *index_arg,
-      const ObTableSchema &data_schema,
-      char *col_name_buf,
-      const int64_t buf_len,
-      int64_t &name_pos);
-  static int construct_embedded_vector_col_name(
-      const obcall::ObCreateIndexArg *index_arg,
-      const ObTableSchema &data_schema,
-      char *col_name_buf,
-      const int64_t buf_len,
-      int64_t &name_pos);
   static int adjust_vec_arg(
       obcall::ObCreateIndexArg *index_arg,
       const ObTableSchema &data_schema,

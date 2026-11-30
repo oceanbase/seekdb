@@ -1439,8 +1439,10 @@ static int common_build_geometry(ObIAllocator &allocator,
   return ret;
 }
 
-static int int_geometry(const ObObjType expect_type, ObObjCastParams &params,
-                        const ObObj &in, ObObj &out, const ObCastMode cast_mode)
+template <typename ValueGetter>
+static int cast_integer_geometry(
+    const ObObjType expect_type, ObObjCastParams &params, const ObObj &in, ObObj &out,
+    const ObCastMode cast_mode, ValueGetter get_value)
 {
   int ret = OB_SUCCESS;
   ObLength res_length = -1;
@@ -1451,7 +1453,7 @@ static int int_geometry(const ObObjType expect_type, ObObjCastParams &params,
     ObGeometry *geo = NULL;
     ObSrsCacheGuard srs_guard;
     const ObSrsItem *srs = NULL;
-    int64_t in_val = in.get_int();
+    const auto in_val = get_value(in);
     ObFastFormatInt ffi(in_val);
     ObGeoType dst_geo_type = ObGeoCastUtils::get_geo_type_from_cast_mode(cast_mode);
     const char *cast_name = ObGeometryTypeCastUtil::get_cast_name(dst_geo_type);
@@ -1474,6 +1476,13 @@ static int int_geometry(const ObObjType expect_type, ObObjCastParams &params,
   }
   SET_RES_ACCURACY_STRING(expect_type, DEFAULT_PRECISION_FOR_STRING, res_length);
   return ret;
+}
+
+static int int_geometry(const ObObjType expect_type, ObObjCastParams &params,
+                        const ObObj &in, ObObj &out, const ObCastMode cast_mode)
+{
+  return cast_integer_geometry(
+      expect_type, params, in, out, cast_mode, [](const ObObj &obj) { return obj.get_int(); });
 }
 
 ////////////////////////////////////////////////////////////////
@@ -1825,38 +1834,8 @@ static int uint_json(const ObObjType expect_type, ObObjCastParams &params,
 static int uint_geometry(const ObObjType expect_type, ObObjCastParams &params,
                          const ObObj &in, ObObj &out, const ObCastMode cast_mode)
 {
-  int ret = OB_SUCCESS;
-  ObLength res_length = -1;
-  if (OB_ISNULL(params.allocator_v2_)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else {
-    ObIAllocator &temp_allocator = *params.allocator_v2_;
-    ObGeometry *geo = NULL;
-    ObSrsCacheGuard srs_guard;
-    const ObSrsItem *srs = NULL;
-    uint64_t in_val = in.get_uint64();
-    ObFastFormatInt ffi(in_val);
-    ObGeoType dst_geo_type = ObGeoCastUtils::get_geo_type_from_cast_mode(cast_mode);
-    const char *cast_name = ObGeometryTypeCastUtil::get_cast_name(dst_geo_type);
-    ObString str(ffi.length(), ffi.ptr());
-    if (OB_FAIL(common_get_srs_item(params, srs_guard, str, srs, cast_name))) {
-    } else if (OB_FAIL(common_build_geometry(temp_allocator, str, geo, srs, cast_name))) {
-    } else {
-      ObString res_wkb;
-      if (OB_FAIL(ObGeoTypeUtil::to_wkb(temp_allocator, *geo, srs, res_wkb))) {
-      } else if (OB_FAIL(set_geo_res(&params, &out, res_wkb))) {
-      } else {
-        res_length = static_cast<ObLength>(out.get_string_len());
-      }
-    }
-
-    if (OB_FAIL(ret) && CM_IS_COLUMN_CONVERT(cast_mode) && ObGeoType::GEOMETRY == dst_geo_type) { // adapt mysql
-      ret = OB_ERR_CANT_CREATE_GEOMETRY_OBJECT;
-      LOG_USER_ERROR(OB_ERR_CANT_CREATE_GEOMETRY_OBJECT);
-    }
-  }
-  SET_RES_ACCURACY_STRING(expect_type, DEFAULT_PRECISION_FOR_STRING, res_length);
-  return ret;
+  return cast_integer_geometry(
+      expect_type, params, in, out, cast_mode, [](const ObObj &obj) { return obj.get_uint64(); });
 }
 
 ////////////////////////////////////////////////////////////////
@@ -2267,8 +2246,10 @@ static int float_json(const ObObjType expect_type, ObObjCastParams &params,
   return ret;
 }
 
-static int float_geometry(const ObObjType expect_type, ObObjCastParams &params,
-                          const ObObj &in, ObObj &out, const ObCastMode cast_mode)
+template <typename ValueGetter>
+static int cast_floating_geometry(
+    const ObObjType expect_type, ObObjCastParams &params, const ObObj &in, ObObj &out,
+    const ObCastMode cast_mode, const ob_gcvt_arg_type gcvt_type, ValueGetter get_value)
 {
   int ret = OB_SUCCESS;
   ObLength res_length = -1;
@@ -2284,20 +2265,20 @@ static int float_geometry(const ObObjType expect_type, ObObjCastParams &params,
     int64_t length = 0;
     char buf[OB_CAST_TO_VARCHAR_MAX_LENGTH] = {0};
     ObScale scale = in.get_scale();
-    if (in.get_float() == -INFINITY) {
+    if (get_value(in) == -INFINITY) {
       length = strlen("-Inf");
       strncpy(buf, "-Inf", length);
-    } else if (in.get_float() == INFINITY) {
+    } else if (get_value(in) == INFINITY) {
       length = strlen("Inf");
       strncpy(buf, "Inf", length);
-    } else if (isnan(in.get_float())) {
+    } else if (isnan(get_value(in))) {
       length = strlen("Nan");
       strncpy(buf, "Nan", length);
     } else {
       if (0 <= scale) {
-        length = ob_fcvt(in.get_float(), scale, sizeof(buf) - 1, buf, NULL);
+        length = ob_fcvt(get_value(in), scale, sizeof(buf) - 1, buf, NULL);
       } else {
-        length = ob_gcvt_opt(in.get_float(), OB_GCVT_ARG_FLOAT, sizeof(buf) - 1,
+        length = ob_gcvt_opt(get_value(in), gcvt_type, sizeof(buf) - 1,
                              buf, NULL, TRUE);
       }
     }
@@ -2320,6 +2301,13 @@ static int float_geometry(const ObObjType expect_type, ObObjCastParams &params,
   }
   SET_RES_ACCURACY_STRING(expect_type, DEFAULT_PRECISION_FOR_STRING, res_length);
   return ret;
+}
+
+static int float_geometry(const ObObjType expect_type, ObObjCastParams &params,
+                          const ObObj &in, ObObj &out, const ObCastMode cast_mode)
+{
+  return cast_floating_geometry(
+      expect_type, params, in, out, cast_mode, OB_GCVT_ARG_FLOAT, [](const ObObj &obj) { return obj.get_float(); });
 }
 
 ////////////////////////////////////////////////////////////////
@@ -2755,56 +2743,8 @@ static int double_json(const ObObjType expect_type, ObObjCastParams &params,
 static int double_geometry(const ObObjType expect_type, ObObjCastParams &params,
                            const ObObj &in, ObObj &out, const ObCastMode cast_mode)
 {
-  int ret = OB_SUCCESS;
-  ObLength res_length = -1;
-  if (OB_ISNULL(params.allocator_v2_)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else {
-    ObIAllocator &temp_allocator = *params.allocator_v2_;
-    ObGeometry *geo = NULL;
-    ObSrsCacheGuard srs_guard;
-    const ObSrsItem *srs = NULL;
-    ObGeoType dst_geo_type = ObGeoCastUtils::get_geo_type_from_cast_mode(cast_mode);
-    const char *cast_name = ObGeometryTypeCastUtil::get_cast_name(dst_geo_type);
-    int64_t length = 0;
-    char buf[OB_CAST_TO_VARCHAR_MAX_LENGTH] = {0};
-    ObScale scale = in.get_scale();
-    if (in.get_double() == -INFINITY) {
-      length = strlen("-Inf");
-      strncpy(buf, "-Inf", length);
-    } else if (in.get_double() == INFINITY) {
-      length = strlen("Inf");
-      strncpy(buf, "Inf", length);
-    } else if (isnan(in.get_double())) {
-      length = strlen("Nan");
-      strncpy(buf, "Nan", length);
-    } else {
-      if (0 <= scale) {
-        length = ob_fcvt(in.get_double(), scale, sizeof(buf) - 1, buf, NULL);
-      } else {
-        length = ob_gcvt_opt(in.get_double(), OB_GCVT_ARG_DOUBLE,
-                              sizeof(buf) - 1, buf, NULL, TRUE);
-      }
-    }
-    ObString str(sizeof(buf), static_cast<int32_t>(length), buf);
-    if (OB_FAIL(common_get_srs_item(params, srs_guard, str, srs, cast_name))) {
-    } else if (OB_FAIL(common_build_geometry(temp_allocator, str, geo, srs, cast_name))) {
-    } else {
-      ObString res_wkb;
-      if (OB_FAIL(ObGeoTypeUtil::to_wkb(temp_allocator, *geo, srs, res_wkb))) {
-      } else if (OB_FAIL(set_geo_res(&params, &out, res_wkb))) {
-      } else {
-        res_length = static_cast<ObLength>(out.get_string_len());
-      }
-    }
-
-    if (OB_FAIL(ret) && CM_IS_COLUMN_CONVERT(cast_mode) && ObGeoType::GEOMETRY == dst_geo_type) { // adapt mysql
-      ret = OB_ERR_CANT_CREATE_GEOMETRY_OBJECT;
-      LOG_USER_ERROR(OB_ERR_CANT_CREATE_GEOMETRY_OBJECT);
-    }
-  }
-  SET_RES_ACCURACY_STRING(expect_type, DEFAULT_PRECISION_FOR_STRING, res_length);
-  return ret;
+  return cast_floating_geometry(
+      expect_type, params, in, out, cast_mode, OB_GCVT_ARG_DOUBLE, [](const ObObj &obj) { return obj.get_double(); });
 }
 
 ////////////////////////////////////////////////////////////////

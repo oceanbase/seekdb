@@ -157,6 +157,25 @@ private:
   DISALLOW_COPY_AND_ASSIGN(ObBucketWLockGuard);
 };
 
+template <typename Clock>
+OB_INLINE void release_bucket_guard_locks(
+    ObBucketLock &lock, int &ret, const int64_t lock_start_ts, Clock clock)
+{
+  if (OB_LIKELY(OB_SUCCESS == ret)) {
+    if (OB_UNLIKELY(OB_SUCCESS != (ret = lock.unlock_all()))) {
+      COMMON_LOG_RET(WARN, ret, "Fail to unlock all buckets, ", K(ret));
+    } else {
+      const int64_t lock_end_ts = clock();
+      if (lock_end_ts - lock_start_ts > 5 * 1000 * 1000) {
+        STORAGE_LOG(INFO, "bucket lock handle cost too much time",
+                                          K(lock_start_ts),
+                                          "cost_us", lock_end_ts - lock_start_ts,
+                                          KCSTRING(lbt()));
+      }
+    }
+  }
+}
+
 class ObBucketWLockAllGuard final
 {
 public:
@@ -173,19 +192,7 @@ public:
   };
   ~ObBucketWLockAllGuard()
   {
-    if (OB_LIKELY(OB_SUCCESS == ret_)) {
-      if (OB_UNLIKELY(OB_SUCCESS != (ret_ = lock_.unlock_all()))) {
-        COMMON_LOG_RET(WARN, ret_, "Fail to unlock all buckets, ", K_(ret));
-      } else {
-        const int64_t lock_end_ts = ObTimeUtility::current_time();
-        if (lock_end_ts - lock_start_ts_ > 5 * 1000 * 1000) {
-          STORAGE_LOG(INFO, "bucket lock handle cost too much time",
-                                            K_(lock_start_ts),
-                                            "cost_us", lock_end_ts - lock_start_ts_,
-                                            KCSTRING(lbt()));
-        }
-      }
-    }
+    release_bucket_guard_locks(lock_, ret_, lock_start_ts_, ObTimeUtility::current_time);
   };
   inline int get_ret() const { return ret_; }
 private:
@@ -218,19 +225,7 @@ public:
   };
   ~ObBucketTryWLockAllGuard()
   {
-    if (OB_LIKELY(OB_SUCCESS == ret_)) {
-      if (OB_UNLIKELY(OB_SUCCESS != (ret_ = lock_.unlock_all()))) {
-        COMMON_LOG_RET(WARN, ret_, "Fail to unlock all buckets, ", K_(ret));
-      } else {
-        const int64_t lock_end_ts = ObTimeUtility::current_time();
-        if (lock_end_ts - lock_start_ts_ > 5 * 1000 * 1000) {
-          STORAGE_LOG(INFO, "bucket lock handle cost too much time",
-                                            K_(lock_start_ts),
-                                            "cost_us", lock_end_ts - lock_start_ts_,
-                                            KCSTRING(lbt()));
-        }
-      }
-    }
+    release_bucket_guard_locks(lock_, ret_, lock_start_ts_, ObTimeUtility::current_time);
   };
   inline int get_ret() const { return ret_; }
 private:
@@ -263,19 +258,7 @@ public:
   };
   ~ObBucketTryRLockAllGuard()
   {
-    if (OB_LIKELY(OB_SUCCESS == ret_)) {
-      if (OB_UNLIKELY(OB_SUCCESS != (ret_ = lock_.unlock_all()))) {
-        COMMON_LOG_RET(WARN, ret_, "Fail to unlock all buckets, ", K_(ret));
-      } else {
-        const int64_t lock_end_ts = common::ObClockGenerator::getClock();
-        if (lock_end_ts - lock_start_ts_ > 5 * 1000 * 1000) {
-          STORAGE_LOG(INFO, "bucket lock handle cost too much time",
-                                            K_(lock_start_ts),
-                                            "cost_us", lock_end_ts - lock_start_ts_,
-                                            KCSTRING(lbt()));
-        }
-      }
-    }
+    release_bucket_guard_locks(lock_, ret_, lock_start_ts_, common::ObClockGenerator::getClock);
   };
   inline int get_ret() const { return ret_; }
 private:

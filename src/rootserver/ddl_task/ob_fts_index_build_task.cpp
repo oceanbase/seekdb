@@ -116,7 +116,7 @@ int ObFtsIndexBuildTask::init(
   if (OB_FAIL(ret)) {
   } else if (use_doc_id_ && index_schema->is_rowkey_doc_id() && (snapshot_version <= 0)) {
     ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(deep_copy_index_arg(allocator_,
+  } else if (OB_FAIL(deep_copy_ddl_arg(allocator_,
                                          create_index_arg,
                                          create_index_arg_))) {
   } else if (OB_FAIL(ObFtsIndexBuilderUtil::decide_parallelism(create_index_arg.index_type_, parallelism, parallelism_))) {
@@ -280,27 +280,6 @@ int ObFtsIndexBuildTask::process()
 bool ObFtsIndexBuildTask::is_valid() const
 {
   return is_inited_ && !trace_id_.is_invalid();
-}
-
-int ObFtsIndexBuildTask::deep_copy_index_arg(
-    common::ObIAllocator &allocator,
-    const obcall::ObCreateIndexArg &source_arg,
-    obcall::ObCreateIndexArg &dest_arg)
-{
-  int ret = OB_SUCCESS;
-  const int64_t serialize_size = source_arg.get_serialize_size();
-  char *buf = nullptr;
-  int64_t pos = 0;
-  if (OB_ISNULL(buf = static_cast<char *>(allocator.alloc(serialize_size)))) {
-    ret = OB_ALLOCATE_MEMORY_FAILED;
-  } else if (OB_FAIL(source_arg.serialize(buf, serialize_size, pos))) {
-  } else if (FALSE_IT(pos = 0)) {
-  } else if (OB_FAIL(dest_arg.deserialize(buf, serialize_size, pos))) {
-  }
-  if (OB_FAIL(ret) && nullptr != buf) {
-    allocator.free(buf);
-  }
-  return ret;
 }
 
 int ObFtsIndexBuildTask::check_health()
@@ -636,7 +615,7 @@ int ObFtsIndexBuildTask::construct_create_index_arg(
 int ObFtsIndexBuildTask::construct_rowkey_doc_arg(obcall::ObCreateIndexArg &arg)
 {
   int ret = OB_SUCCESS;
-  if (OB_FAIL(deep_copy_index_arg(allocator_, create_index_arg_, arg))) {
+  if (OB_FAIL(deep_copy_ddl_arg(allocator_, create_index_arg_, arg))) {
   } else if (FALSE_IT(arg.index_type_ = INDEX_TYPE_ROWKEY_DOC_ID_LOCAL)) {
   } else if (FALSE_IT(arg.index_option_.parser_name_.reset())) {
   } else if (OB_FAIL(ObFtsIndexBuilderUtil::generate_fts_aux_index_name(arg,
@@ -648,7 +627,7 @@ int ObFtsIndexBuildTask::construct_rowkey_doc_arg(obcall::ObCreateIndexArg &arg)
 int ObFtsIndexBuildTask::construct_doc_rowkey_arg(obcall::ObCreateIndexArg &arg)
 {
   int ret = OB_SUCCESS;
-  if (OB_FAIL(deep_copy_index_arg(allocator_, create_index_arg_, arg))) {
+  if (OB_FAIL(deep_copy_ddl_arg(allocator_, create_index_arg_, arg))) {
   } else if (FALSE_IT(arg.index_type_ = INDEX_TYPE_DOC_ID_ROWKEY_LOCAL)) {
   } else if (FALSE_IT(arg.index_option_.parser_name_.reset())) {
   } else if (OB_FAIL(ObFtsIndexBuilderUtil::generate_fts_aux_index_name(arg,
@@ -660,7 +639,7 @@ int ObFtsIndexBuildTask::construct_doc_rowkey_arg(obcall::ObCreateIndexArg &arg)
 int ObFtsIndexBuildTask::construct_domain_index_aux_arg(obcall::ObCreateIndexArg &arg)
 {
   int ret = OB_SUCCESS;
-  if (OB_FAIL(deep_copy_index_arg(allocator_, create_index_arg_, arg))) {
+  if (OB_FAIL(deep_copy_ddl_arg(allocator_, create_index_arg_, arg))) {
   } else if (is_fts_task()) {
     if (OB_FAIL(ObFtsIndexBuilderUtil::generate_fts_aux_index_name(arg, &allocator_))) {
     }
@@ -671,7 +650,7 @@ int ObFtsIndexBuildTask::construct_domain_index_aux_arg(obcall::ObCreateIndexArg
 int ObFtsIndexBuildTask::construct_fts_doc_word_arg(obcall::ObCreateIndexArg &arg)
 {
   int ret = OB_SUCCESS;
-  if (OB_FAIL(deep_copy_index_arg(allocator_, create_index_arg_, arg))) {
+  if (OB_FAIL(deep_copy_ddl_arg(allocator_, create_index_arg_, arg))) {
   } else if (FALSE_IT(arg.index_type_ = INDEX_TYPE_FTS_DOC_WORD_LOCAL)) {
   } else if (OB_FAIL(ObFtsIndexBuilderUtil::generate_fts_aux_index_name(arg,
                                                                         &allocator_))) {
@@ -872,31 +851,8 @@ int ObFtsIndexBuildTask::on_child_task_finish(
     const uint64_t child_task_key,
     const int ret_code)
 {
-  int ret = OB_SUCCESS;
-  if (OB_UNLIKELY(!is_inited_)) {
-    ret = OB_NOT_INIT;
-  } else if (OB_UNLIKELY(common::OB_INVALID_ID == child_task_key)) {
-    ret = OB_INVALID_ARGUMENT;
-  } else {
-    TCWLockGuard guard(lock_);
-    int64_t org_ret = INT64_MAX;
-    rootserver::ObDomainDependTaskStatus status;
-    if (OB_FAIL(dependent_task_result_map_.get_refactored(child_task_key,
-                                                          status))) {
-      if (OB_HASH_NOT_EXIST == ret) {
-        ret = OB_ENTRY_NOT_EXIST;
-      }
-    } else if (org_ret != INT64_MAX && org_ret != ret_code) {
-      ret = OB_ERR_UNEXPECTED;
-    } else if (FALSE_IT(status.ret_code_ = ret_code)) {
-    } else if (OB_FAIL(dependent_task_result_map_.set_refactored(child_task_key,
-                                                                 status,
-                                                                 true/*overwrite*/))) {
-    } else {
-      LOG_INFO("child task finish successfully", K(child_task_key));
-    }
-  }
-  return ret;
+  return ObDomainIndexBuilderUtil::record_domain_child_result(
+      is_inited_, lock_, dependent_task_result_map_, child_task_key, ret_code);
 }
 
 
@@ -1735,22 +1691,7 @@ int ObFtsIndexBuildTask::cleanup_impl()
 
 int ObFtsIndexBuildTask::update_task_message(common::ObISQLClient &proxy)
 {
-  int ret = OB_SUCCESS;
-  char *buf = nullptr;
-  int64_t pos = 0;
-  ObString msg;
-  common::ObArenaAllocator allocator("ObFtsIndexBuild");
-  const int64_t serialize_param_size = get_serialize_param_size();
-
-  if (OB_ISNULL(buf = static_cast<char *>(allocator.alloc(serialize_param_size)))) {
-    ret = OB_ALLOCATE_MEMORY_FAILED;
-  } else if (OB_FAIL(serialize_params_to_message(buf, serialize_param_size, pos))) {
-  } else {
-    msg.assign(buf, serialize_param_size);
-    if (OB_FAIL(ObDDLTaskRecordOperator::update_message(proxy, task_id_, msg))) {
-    }
-  }
-  return ret;
+  return persist_task_message("ObFtsIndexBuild", &proxy);
 }
 
 int ObFtsIndexBuildTask::wait_schema_refresh_and_trans_end()

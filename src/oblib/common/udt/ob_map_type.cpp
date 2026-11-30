@@ -97,18 +97,7 @@ int ObMapType::get_data_binary(char *res_buf, int64_t buf_len)
 
 int ObMapType::init(ObString &raw_data)
 {
-  int ret = OB_SUCCESS;
-  char *raw_str = raw_data.ptr();
-  if (raw_data.length() < sizeof(length_)) {
-    ret = OB_ERR_UNEXPECTED;
-    OB_LOG(WARN, "raw data len is invalid", K(ret), K(raw_data.length()));
-  } else {
-    length_ = *reinterpret_cast<uint32_t *>(raw_str);
-    ObString data_str(raw_data.length() - sizeof(length_), raw_data.ptr() + sizeof(length_));
-    if (OB_FAIL(init(length_, data_str))) {
-    }
-  }
-  return ret;
+  return init_length_prefixed(raw_data, length_);
 }
 
 int ObMapType::init(uint32_t length, ObString &data_binary)

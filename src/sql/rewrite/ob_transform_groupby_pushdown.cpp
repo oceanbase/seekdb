@@ -229,7 +229,7 @@ int ObTransformGroupByPushdown::check_push_down_into_union_validity(
   } else if (!is_valid) {
     // do nothing
     OPT_TRACE("not a valid group stmt, can not transform");
-  } else if (OB_FAIL(check_collation_validity(*stmt, is_valid))) {
+  } else if (OB_FAIL(ObTransformUtils::check_groupby_column_collations(*stmt, is_valid))) {
   } else if (!is_valid) {
     // do nothing
   } else if (OB_FAIL(check_union_stmt_valid(*stmt, union_stmt, is_valid))) {
@@ -1072,7 +1072,7 @@ int ObTransformGroupByPushdown::check_push_down_into_join_validity(ObSelectStmt 
   } else if (!is_valid) {
     // do nothing
     OPT_TRACE("not a valid group stmt");
-  } else if (OB_FAIL(check_collation_validity(*stmt, is_valid))) {
+  } else if (OB_FAIL(ObTransformUtils::check_groupby_column_collations(*stmt, is_valid))) {
   } else if (!is_valid) {
     // do nothing
   } else if (OB_FAIL(ObTransformUtils::check_contain_correlated_lateral_table(stmt,
@@ -1101,27 +1101,6 @@ int ObTransformGroupByPushdown::check_push_down_into_join_validity(ObSelectStmt 
   return ret;
 }
 
-int ObTransformGroupByPushdown::check_collation_validity(const ObDMLStmt &stmt, bool &is_valid)
-{
-  int ret = OB_SUCCESS;
-  bool has_str = false;
-  ObRawExpr *col_expr = NULL;
-  ObCollationType type = CS_TYPE_INVALID;
-  is_valid = true;
-  for (int64_t i = 0; OB_SUCC(ret) && is_valid && i < stmt.get_column_size(); ++i) {
-    if (OB_ISNULL(col_expr = stmt.get_column_items().at(i).expr_)) {
-      ret = OB_ERR_UNEXPECTED;
-    } else if (!ob_is_string_or_lob_type(col_expr->get_data_type())) {
-      // do nothing
-    } else if (!has_str) {
-      type = col_expr->get_collation_type();
-      has_str = true;
-    } else {
-      is_valid = (type == col_expr->get_collation_type());
-    }
-  }
-  return ret;
-}
 // According to group, aggregation exprs decide which views group by can be pushed to
 // If all the tables calculated at the end need to be put into one view, that means push down cannot be done
 int ObTransformGroupByPushdown::compute_push_down_param(ObSelectStmt *stmt,

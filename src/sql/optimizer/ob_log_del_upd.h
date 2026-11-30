@@ -339,6 +339,47 @@ public:
   int check_fts_docid_expr(const ObColumnRefRawExpr *expr, const uint64_t table_id, bool &need_column_ref_expr);
 
 protected:
+  template <typename DmlOperator>
+  int estimate_dml_cost(DmlOperator &dml_operator)
+  {
+
+    int ret = OB_SUCCESS;
+    ObLogicalOperator *child = NULL;
+    if (OB_ISNULL(child = get_child(ObLogicalOperator::first_child))) {
+      ret = OB_ERR_UNEXPECTED;
+    } else {
+      double op_cost = 0.0;
+      if (OB_FAIL(dml_operator.inner_est_cost(child->get_card(), op_cost))) {
+      } else {
+        set_op_cost(op_cost);
+        set_cost(child->get_cost() + get_op_cost());
+        set_card(child->get_card());
+      }
+    }
+    return ret;
+  }
+
+  template <typename DmlOperator>
+  int reestimate_dml_cost(DmlOperator &dml_operator, EstimateCostInfo &param, double &card, double &op_cost, double &cost)
+  {
+
+    int ret = OB_SUCCESS;
+    ObLogicalOperator *child = NULL;
+    if (OB_ISNULL(child = get_child(ObLogicalOperator::first_child))) {
+      ret = OB_ERR_UNEXPECTED;
+    } else {
+      double child_card = child->get_card();
+      double child_cost = child->get_cost();
+      if (OB_FAIL(SMART_CALL(child->re_est_cost(param, child_card, child_cost)))) {
+      } else if (OB_FAIL(dml_operator.inner_est_cost(child_card, op_cost))) {
+      } else {
+        cost = child_cost + op_cost;
+        card = child_card;
+      }
+    }
+    return ret;
+  }
+
   virtual int generate_part_id_expr_for_foreign_key(ObIArray<ObRawExpr*> &all_exprs) = 0;
   virtual int generate_multi_part_partition_id_expr() = 0;
   int generate_old_calc_partid_expr(IndexDMLInfo &index_info);

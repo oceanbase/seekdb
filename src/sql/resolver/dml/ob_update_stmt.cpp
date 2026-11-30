@@ -192,26 +192,7 @@ int ObUpdateStmt::get_view_check_exprs(ObIArray<ObRawExpr*>& view_check_exprs) c
 
 int ObUpdateStmt::remove_table_item_dml_info(const TableItem* table)
 {
-  int ret = OB_SUCCESS;
-  int64_t idx = 0;
-  if (OB_ISNULL(table)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else {
-    for (; idx < table_info_.count(); ++idx) {
-      if (OB_ISNULL(table_info_.at(idx))) {
-        ret = OB_ERR_UNEXPECTED;
-      } else if (table_info_.at(idx)->table_id_ == table->table_id_) {
-        break;
-      }
-    }
-    if (idx >= table_info_.count()) {
-      // not find, do nothing
-    } else if (table_info_.count() == 1) {
-      ret = OB_ERR_UNEXPECTED;
-    } else if (OB_FAIL(table_info_.remove(idx))) {
-    }
-  }
-  return ret;
+  return remove_dml_table_info(table, table_info_);
 }
 
 int ObUpdateStmt::remove_invalid_assignment()

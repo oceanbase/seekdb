@@ -423,18 +423,124 @@ void ObDDLTask::add_event_info(const share::ObDDLTaskStatus status)
 
 int ObDDLTask::deep_copy_table_arg(common::ObIAllocator &allocator, const ObDDLArg &source_arg, ObDDLArg &dest_arg)
 {
+  return deep_copy_ddl_arg(allocator, source_arg, dest_arg);
+}
+
+static int check_vec_drop_index_finish(const int64_t task_id,
+    const int64_t table_id,
+    bool &has_finished)
+{
   int ret = OB_SUCCESS;
-  const int64_t serialize_size = source_arg.get_serialize_size();
+  const ObAddr unused_addr;
+  int64_t unused_user_msg_len = 0;
+  share::ObDDLErrorMessageTableOperator::ObBuildDDLErrorMessage error_message;
+  has_finished = false;
+  if (OB_UNLIKELY(task_id <= 0 || OB_INVALID_ID == table_id)) {
+    ret = OB_INVALID_ARGUMENT;
+  } else if (OB_FAIL(share::ObDDLErrorMessageTableOperator::get_ddl_error_message(task_id,
+                                                       -1/*target_object_id*/,
+                                                       table_id,
+                                                       *GCTX.sql_proxy_,
+                                                       error_message,
+                                                       unused_user_msg_len))) {
+    if (OB_ENTRY_NOT_EXIST == ret) {
+      ret = OB_SUCCESS;
+      LOG_INFO("ddl task not finish", K(ret),  K(task_id), K(table_id));
+    } else {
+    }
+  } else {
+    ret = error_message.ret_code_;
+    has_finished = true;
+  }
+  LOG_INFO("wait build index finish", K(ret), K(task_id), K(table_id), K(has_finished));
+  return ret;
+}
+
+int ObDDLTask::persist_task_message(const lib::ObLabel &label, common::ObISQLClient *proxy)
+{
+  int ret = OB_SUCCESS;
+  common::ObArenaAllocator allocator(label);
+  const int64_t serialize_param_size = get_serialize_param_size();
   char *buf = nullptr;
   int64_t pos = 0;
-  if (OB_ISNULL(buf = static_cast<char *>(allocator.alloc(serialize_size)))) {
+  if (OB_ISNULL(buf = static_cast<char *>(allocator.alloc(serialize_param_size)))) {
     ret = OB_ALLOCATE_MEMORY_FAILED;
-  } else if (OB_FAIL(source_arg.serialize(buf, serialize_size, pos))) {
-  } else if (FALSE_IT(pos = 0)) {
-  } else if (OB_FAIL(dest_arg.deserialize(buf, serialize_size, pos))) {
+  } else if (OB_FAIL(serialize_params_to_message(buf, serialize_param_size, pos))) {
+  } else if (nullptr == proxy && OB_ISNULL(proxy = GCTX.sql_proxy_)) {
+    ret = OB_INVALID_ARGUMENT;
+  } else {
+    ObString msg;
+    msg.assign(buf, serialize_param_size);
+    if (OB_FAIL(ObDDLTaskRecordOperator::update_message(*proxy, task_id_, msg))) {
+    }
   }
-  if (OB_FAIL(ret) && nullptr != buf) {
-    allocator.free(buf);
+  return ret;
+}
+
+int ObDDLTask::wait_failed_vec_index_drop(
+    const int64_t drop_index_task_id,
+    bool &drop_index_task_submitted,
+    bool &is_finish)
+{
+  int ret = OB_SUCCESS;
+  if (OB_UNLIKELY(!is_inited_)) {
+    ret = OB_NOT_INIT;
+  } else if (ObDDLTaskStatus::FAIL != task_status_) {
+    ret = OB_STATE_NOT_MATCH;
+  } else if (-1 == drop_index_task_id) {
+    is_finish = true;
+  } else {
+    HEAP_VAR(ObDDLErrorMessageTableOperator::ObBuildDDLErrorMessage, error_message) {
+      const int64_t target_object_id = -1;
+      int64_t unused_user_msg_len = 0;
+      ObAddr unused_addr;
+      if (OB_FAIL(ObDDLErrorMessageTableOperator::get_ddl_error_message(drop_index_task_id,
+                                                  target_object_id,
+                                                  unused_addr,
+                                                  false /* is_ddl_retry_task */,
+                                                  *GCTX.sql_proxy_,
+                                                  error_message,
+                                                  unused_user_msg_len))) {
+        if (OB_ENTRY_NOT_EXIST == ret) {
+          ret = OB_SUCCESS;
+          LOG_INFO("ddl task not finish", "drop_index_task_id_", drop_index_task_id);
+        } else {
+        }
+      } else {
+        if (error_message.ret_code_ != OB_SUCCESS) {
+          ret = error_message.ret_code_;
+          drop_index_task_submitted = false; // retry
+        } else {
+          is_finish = true;
+        }
+      }
+    }
+  }
+  return ret;
+}
+
+int ObDDLTask::wait_vec_drop_child_tasks(
+    const common::ObIArray<ObVecIndexDDLChildTaskInfo> &child_task_ids,
+    bool &has_finished)
+{
+  int ret = OB_SUCCESS;
+  if (0 == child_task_ids.count()) {
+    has_finished = true;
+  } else {
+    bool finished = true;
+    for (int64_t i = 0; OB_SUCC(ret) && finished && i < child_task_ids.count(); ++i) {
+      const ObVecIndexDDLChildTaskInfo &task_info = child_task_ids.at(i);
+      finished = false;
+      if (-1 == task_info.task_id_) {
+        finished = true;
+      } else if (OB_FAIL(check_vec_drop_index_finish(task_info.task_id_, task_info.table_id_, finished))) {
+      } else if (!finished) { // nothing to do
+        LOG_INFO("child task hasn't been finished", K(task_info));
+      }
+    }
+    if (OB_SUCC(ret) && finished) {
+      has_finished = true;
+    }
   }
   return ret;
 }

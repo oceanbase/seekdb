@@ -37,20 +37,9 @@ int ObExprVecIVFCenterVector::calc_result_typeN(ObExprResType &type,
                                        int64_t param_num,
                                        ObExprTypeCtx &type_ctx) const
 {
-  int ret = OB_SUCCESS;
-  ObSQLSessionInfo *session = const_cast<ObSQLSessionInfo *>(type_ctx.get_session());
-  ObExecContext *exec_ctx = OB_ISNULL(session) ? NULL : session->get_cur_exec_ctx();
   ObDataType elem_type;
   elem_type.meta_.set_float();
-  uint16_t subschema_id;
-  if (OB_ISNULL(exec_ctx)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(exec_ctx->get_subschema_id_by_collection_elem_type(ObNestedType::OB_VECTOR_TYPE,
-                                                                        elem_type, subschema_id))) {
-  } else {
-    type.set_collection(subschema_id);
-  } 
-  return ret;
+  return ObArrayExprUtils::calc_vector_result_type(type, type_ctx, elem_type);
 }
 
 int ObExprVecIVFCenterVector::calc_resultN(ObObj &result,

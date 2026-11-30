@@ -267,6 +267,13 @@ struct ObDiscreteDatumRowkey
   TO_STRING_KV(K_(row_idx), KP_(rowkey_vector));
   int64_t row_idx_;
   const ObRowkeyVector *rowkey_vector_;
+private:
+  template <typename Rowkey>
+  int compare_rowkey(
+      const Rowkey &rhs,
+      const ObStorageDatumUtils &datum_utils,
+      int &cmp_ret,
+      const bool compare_datum_cnt) const;
 };
 
 struct ObCommonDatumRowkey

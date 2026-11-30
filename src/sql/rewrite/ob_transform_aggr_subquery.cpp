@@ -484,7 +484,7 @@ int ObTransformAggrSubquery::check_aggr_first_validity(ObDMLStmt &stmt,
              subquery->is_set_stmt()) {
     is_valid = false;
     OPT_TRACE("subquery has rollup/having/limit offset/limit percent/win_func/set op");
-  } else if (OB_FAIL(check_subquery_aggr_item(*subquery, is_valid))) {
+  } else if (OB_FAIL(ObTransformUtils::check_is_basic_aggr_item(*subquery, is_valid))) {
   } else if (!is_valid) {
     OPT_TRACE("has AVG aggregation");
   } else if (OB_FAIL(subquery->has_ref_assign_user_var(has_ref_assign_user_var))) {
@@ -1340,7 +1340,7 @@ int ObTransformAggrSubquery::check_join_first_validity(ObQueryRefRawExpr &query_
     LOG_TRACE("select item size is invalid",
               K(is_vector_assign), K(subquery->get_select_item_size()));
   // 2. check the aggr item
-  } else if (OB_FAIL(check_subquery_aggr_item(*subquery, is_valid))) {
+  } else if (OB_FAIL(ObTransformUtils::check_is_basic_aggr_item(*subquery, is_valid))) {
   } else if (!is_valid) {
     // do nothing
     OPT_TRACE("subquery has AVG aggregation");
@@ -1798,24 +1798,6 @@ int ObTransformAggrSubquery::check_single_set_subquery(const ObSelectStmt &subqu
     // 2. subquery is not group by but has limit 1 and is not with tie
     limit_single_set = !is_null_value && limit_value == 1 &&
                        !subquery.is_fetch_with_ties();
-  }
-  return ret;
-}
-
-int ObTransformAggrSubquery::check_subquery_aggr_item(const ObSelectStmt &subquery,
-                                                      bool &is_valid)
-{
-  int ret = OB_SUCCESS;
-  is_valid = true;
-  for (int64_t i = 0; OB_SUCC(ret) && is_valid && i< subquery.get_aggr_item_size(); i++) {
-    const ObAggFunRawExpr *agg_expr = subquery.get_aggr_item(i);
-    if (OB_ISNULL(agg_expr)) {
-      ret = OB_ERR_UNEXPECTED;
-    } else {
-      const ObItemType type = agg_expr->get_expr_type();
-      is_valid = (type == T_FUN_SUM || type == T_FUN_COUNT ||
-                  type == T_FUN_MIN || type == T_FUN_MAX);
-    }
   }
   return ret;
 }

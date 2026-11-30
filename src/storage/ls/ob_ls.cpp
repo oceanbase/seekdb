@@ -1003,19 +1003,24 @@ ObLS::RDLockGuard::RDLockGuard(RWLock &lock, const int64_t abs_timeout_us)
   }
 }
 
-ObLS::RDLockGuard::~RDLockGuard()
+static OB_INLINE void release_ls_guard_lock(common::ObLatch &lock, int &ret, int64_t &start_ts)
 {
-  if (OB_LIKELY(OB_SUCCESS == ret_)) {
-    if (OB_UNLIKELY(OB_SUCCESS != (ret_ = lock_.unlock()))) {
-      STORAGE_LOG_RET(WARN, ret_, "Fail to unlock, ", K_(ret));
+  if (OB_LIKELY(OB_SUCCESS == ret)) {
+    if (OB_UNLIKELY(OB_SUCCESS != (ret = lock.unlock()))) {
+      STORAGE_LOG_RET(WARN, ret, "Fail to unlock, ", K(ret));
     }
   }
   const int64_t end_ts = ObTimeUtility::current_time();
-  if (end_ts - start_ts_ > 5 * 1000 * 1000) {
-    STORAGE_LOG_RET(WARN, OB_ERR_TOO_MUCH_TIME, "ls lock cost too much time", K_(start_ts),
-                    "cost_us", end_ts - start_ts_, K(lbt()));
+  if (end_ts - start_ts > 5 * 1000 * 1000) {
+    STORAGE_LOG_RET(WARN, OB_ERR_TOO_MUCH_TIME, "ls lock cost too much time", K(start_ts),
+                    "cost_us", end_ts - start_ts, K(lbt()));
   }
-  start_ts_ = INT64_MAX;
+  start_ts = INT64_MAX;
+}
+
+ObLS::RDLockGuard::~RDLockGuard()
+{
+  release_ls_guard_lock(lock_, ret_, start_ts_);
 }
 
 ObLS::WRLockGuard::WRLockGuard(RWLock &lock, const int64_t abs_timeout_us)
@@ -1032,17 +1037,7 @@ ObLS::WRLockGuard::WRLockGuard(RWLock &lock, const int64_t abs_timeout_us)
 
 ObLS::WRLockGuard::~WRLockGuard()
 {
-  if (OB_LIKELY(OB_SUCCESS == ret_)) {
-    if (OB_UNLIKELY(OB_SUCCESS != (ret_ = lock_.unlock()))) {
-      STORAGE_LOG_RET(WARN, ret_, "Fail to unlock, ", K_(ret));
-    }
-  }
-  const int64_t end_ts = ObTimeUtility::current_time();
-  if (end_ts - start_ts_ > 5 * 1000 * 1000) {
-    STORAGE_LOG_RET(WARN, OB_ERR_TOO_MUCH_TIME, "ls lock cost too much time", K_(start_ts),
-                    "cost_us", end_ts - start_ts_, K(lbt()));
-  }
-  start_ts_ = INT64_MAX;
+  release_ls_guard_lock(lock_, ret_, start_ts_);
 }
 
 int ObLS::update_tablet_table_store(

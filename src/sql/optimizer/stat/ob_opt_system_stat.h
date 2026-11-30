@@ -60,18 +60,7 @@ public:
 
     int deep_copy(char *buf, const int64_t buf_len, ObIKVCacheKey *&key) const
     {
-      int ret = OB_SUCCESS;
-      Key *tmp = NULL;
-      if (NULL == buf || buf_len < size()) {
-        ret = OB_INVALID_ARGUMENT;
-        COMMON_LOG(WARN, "invalid argument.",
-            K(ret), KP(buf), K(buf_len), K(size()));
-      } else {
-        tmp = new (buf) Key();
-        *tmp = *this;
-        key = tmp;
-      }
-      return ret;
+      return copy_fixed_cache_key(*this, buf, buf_len, key);
     }
 
     bool is_valid() const

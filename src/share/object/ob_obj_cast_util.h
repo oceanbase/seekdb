@@ -39,6 +39,9 @@ struct ObJsonZeroVal
   char json_bin_[4];
 };
 
+int common_double_int(const double in, int64_t &out,
+                      const int64_t trunc_min_value, const int64_t trunc_max_value);
+
 // Floating-point values at and beyond these exact powers of two cannot be
 // converted to int64_t/uint64_t before checking the range. Such conversions
 // have undefined behavior in C++ and produce different results on x86_64 and

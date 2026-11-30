@@ -276,23 +276,6 @@ void ObAllVirtualSqlStat::reset()
   start_to_read_ = false;
 }
 
-int ObAllVirtualSqlStat::get_server_ip_and_port()
-{
-  int ret = OB_SUCCESS;
-  char ipbuf[common::OB_IP_STR_BUFF];
-  const common::ObAddr &addr = GCTX.self_addr();
-  if (!addr.ip_to_string(ipbuf, sizeof(ipbuf))) {
-    SERVER_LOG(ERROR, "ip to string failed");
-    ret = OB_ERR_UNEXPECTED;
-  } else {
-    ipstr_ = ObString::make_string(ipbuf);
-    if (OB_FAIL(ob_write_string(*allocator_, ipstr_, ipstr_))) {
-    }
-    port_ = addr.get_port();
-  }
-  return ret;
-}
-
 int ObAllVirtualSqlStat::fill_row(
   const ObExecutedSqlStatRecord *sql_stat_record,
   common::ObNewRow *&row)
@@ -596,7 +579,7 @@ int ObAllVirtualSqlStat::inner_get_next_row(common::ObNewRow *&row)
     if (OB_FAIL(iter_.init(allocator_))) {
     } else {
       start_to_read_ = true;
-      if (OB_FAIL(get_server_ip_and_port())) {
+      if (OB_FAIL(get_server_ip_and_port(ipstr_, port_))) {
       }
     }
   }

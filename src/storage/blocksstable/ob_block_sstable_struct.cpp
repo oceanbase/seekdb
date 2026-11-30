@@ -295,20 +295,27 @@ int ObRecordHeaderV3::check_header_checksum() const
   return ret;
 }
 
-int ObRecordHeaderV3::check_payload_checksum(const char *buf, const int64_t len) const
+int check_block_payload_checksum(
+    const char *buf, const int64_t len, const int64_t data_zlength,
+    const int64_t data_length, const int64_t stored_checksum)
 {
   int ret = OB_SUCCESS;
-  if (NULL == buf || len < 0 || data_zlength_ != len
-      || (0 == len && (0 != data_zlength_ || 0 != data_length_ || 0 != data_checksum_))) {
+  if (NULL == buf || len < 0 || data_zlength != len
+      || (0 == len && (0 != data_zlength || 0 != data_length || 0 != stored_checksum))) {
     ret = OB_INVALID_ARGUMENT;
   } else {
     const int64_t data_checksum = ob_crc64_sse42(buf, len);
-    if (data_checksum != data_checksum_) {
+    if (data_checksum != stored_checksum) {
       ret = OB_PHYSIC_CHECKSUM_ERROR;
-      LOG_DBA_ERROR(OB_PHYSIC_CHECKSUM_ERROR, "msg", "checksum error", K(ret), K(data_checksum_), K(data_checksum));
+      LOG_DBA_ERROR(OB_PHYSIC_CHECKSUM_ERROR, "msg", "checksum error", K(ret), "data_checksum_", stored_checksum, K(data_checksum));
     }
   }
   return ret;
+}
+
+int ObRecordHeaderV3::check_payload_checksum(const char *buf, const int64_t len) const
+{
+  return check_block_payload_checksum(buf, len, data_zlength_, data_length_, data_checksum_);
 }
 
 int ObRecordHeaderV3::deserialize_and_check_record(

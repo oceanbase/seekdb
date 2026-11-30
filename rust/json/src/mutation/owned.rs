@@ -704,12 +704,7 @@ impl OwnedValue {
 }
 
 fn copy_bytes(bytes: &[u8]) -> Result<Vec<u8>> {
-    let mut output = Vec::new();
-    output
-        .try_reserve_exact(bytes.len())
-        .map_err(|_| ValueError::Allocation)?;
-    output.extend_from_slice(bytes);
-    Ok(output)
+    super::try_copy_bytes(bytes).map_err(|_| ValueError::Allocation)
 }
 
 impl binary::ConstructedSource for OwnedValue {

@@ -299,7 +299,7 @@ int ObIndexBuildTask::init(
           && (task_status >= ObDDLTaskStatus::PREPARE && task_status <= ObDDLTaskStatus::SUCCESS)
           && task_id > 0))) {
     ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(deep_copy_index_arg(allocator_, create_index_arg, create_index_arg_))) {
+  } else if (OB_FAIL(deep_copy_ddl_arg(allocator_, create_index_arg, create_index_arg_))) {
   } else if (OB_ISNULL(index_schema)) {
     ret = OB_TABLE_NOT_EXIST;
   } else {
@@ -400,26 +400,6 @@ int ObIndexBuildTask::init(const ObDDLTaskRecord &task_record)
 bool ObIndexBuildTask::is_valid() const
 {
   return is_inited_ && !trace_id_.is_invalid();
-}
-
-int ObIndexBuildTask::deep_copy_index_arg(common::ObIAllocator &allocator,
-                                          const ObCreateIndexArg &source_arg,
-                                          ObCreateIndexArg &dest_arg)
-{
-  int ret = OB_SUCCESS;
-  const int64_t serialize_size = source_arg.get_serialize_size();
-  char *buf = nullptr;
-  int64_t pos = 0;
-  if (OB_ISNULL(buf = static_cast<char *>(allocator.alloc(serialize_size)))) {
-    ret = OB_ALLOCATE_MEMORY_FAILED;
-  } else if (OB_FAIL(source_arg.serialize(buf, serialize_size, pos))) {
-  } else if (FALSE_IT(pos = 0)) {
-  } else if (OB_FAIL(dest_arg.deserialize(buf, serialize_size, pos))) {
-  }
-  if (OB_FAIL(ret) && nullptr != buf) {
-    allocator.free(buf);
-  }
-  return ret;
 }
 
 int ObIndexBuildTask::check_health()
