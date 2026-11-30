@@ -812,7 +812,7 @@ int main(int argc, char *argv[])
         get_arg_value(argc, argv, "--remove-service"));
   }
 #endif
-  int ret = check_startup_stack();
+  int ret = check_startup_stack("main thread");
   if (OB_SUCCESS != ret) {
     return ret;
   }

@@ -149,7 +149,7 @@ static int get_native_stackattr(void *&stackaddr, size_t &stacksize)
 }
 #endif
 
-int check_startup_stack()
+int check_startup_stack(const char *startup_thread_name)
 {
   int ret = OB_SUCCESS;
 #if !defined(__EMSCRIPTEN__) && (defined(__linux__) || defined(__APPLE__) || defined(_WIN32)) \
@@ -168,7 +168,7 @@ int check_startup_stack()
     }
     return ret;
   };
-  ret = check_stack("main thread");
+  ret = check_stack(startup_thread_name);
   if (OB_SUCC(ret)) {
     static int worker_ret;
     pthread_attr_t attr;
@@ -192,6 +192,8 @@ int check_startup_stack()
       ret = worker_ret;
     }
   }
+#else
+  (void)startup_thread_name;
 #endif
   return ret;
 }
