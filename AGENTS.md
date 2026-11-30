@@ -82,7 +82,7 @@ and explain why their assertions still apply.
 Record the regression decision in `验证` even when the cases need no update.
 
 - **Run the relevant regression jobs.** Link the `seekdb_test` pipeline and
-  record the tested SeekDB SHA, the jobs or cases that ran, and their results.
+  record the tested seekdb SHA, the jobs or cases that ran, and their results.
   Choose jobs that exercise the affected behavior. Record relevant platforms
   and runtime conditions. If the tested SHA differs from the PR head, show
   that the tested source and relevant build inputs match the current head.

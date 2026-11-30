@@ -159,11 +159,11 @@ int check_startup_stack(const char *startup_thread_name)
     size_t stacksize = 0;
     int ret = get_native_stackattr(stackaddr, stacksize);
     if (OB_FAIL(ret)) {
-      fprintf(stderr, "SeekDB cannot start: could not query the %s stack (error %d).\n",
+      fprintf(stderr, "seekdb cannot start: could not query the %s stack (error %d).\n",
               thread_name, ret);
     } else if (stacksize < INITIAL_STACK_SIZE) {
       ret = OB_NOT_SUPPORTED;
-      fprintf(stderr, "SeekDB cannot start: %s stack has %zu bytes, requires at least %zu bytes.\n",
+      fprintf(stderr, "seekdb cannot start: %s stack has %zu bytes, requires at least %zu bytes.\n",
               thread_name, stacksize, INITIAL_STACK_SIZE);
     }
     return ret;
@@ -184,10 +184,10 @@ int check_startup_stack(const char *startup_thread_name)
     }
     if (err != 0) {
       ret = OB_ERR_SYS;
-      fprintf(stderr, "SeekDB cannot start: could not create the stack probe thread (pthread error %d).\n", err);
+      fprintf(stderr, "seekdb cannot start: could not create the stack probe thread (pthread error %d).\n", err);
     } else if (0 != (err = pthread_join(worker, nullptr))) {
       ret = OB_ERR_SYS;
-      fprintf(stderr, "SeekDB cannot start: could not join the stack probe thread (pthread error %d).\n", err);
+      fprintf(stderr, "seekdb cannot start: could not join the stack probe thread (pthread error %d).\n", err);
     } else {
       ret = worker_ret;
     }
