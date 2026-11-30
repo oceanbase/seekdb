@@ -189,18 +189,83 @@ OB_SERIALIZE_MEMBER(ColumnContent,
 
 
 
-OB_SERIALIZE_MEMBER(ObDMLBaseCtDef,
-                    check_cst_exprs_,
-                    fk_args_,
-                    trig_ctdef_,
-                    column_ids_,
-                    old_row_,
-                    new_row_,
-                    view_check_exprs_,
-                    is_primary_index_,
-                    is_table_without_pk_, // FARM COMPAT WHITELIST, renamed
-                    trans_info_expr_,
-                    is_vec_hnsw_index_vid_opt_);
+namespace
+{
+common::ObNullAllocator empty_trigger_allocator;
+}
+
+const ObTrigDMLCtDef ObDMLBaseCtDef::EMPTY_TRIGGER_CTDEF(empty_trigger_allocator);
+
+ObDMLBaseCtDef::~ObDMLBaseCtDef()
+{
+  if (trig_ctdef_ != nullptr) {
+    trig_ctdef_->trig_col_info_.reset();
+    trig_ctdef_->~ObTrigDMLCtDef();
+    check_cst_exprs_.get_allocator()->free(trig_ctdef_);
+  }
+}
+
+int ObDMLBaseCtDef::init_trigger_ctdef(ObTrigDMLCtDef *&ctdef)
+{
+  int ret = OB_SUCCESS;
+  if (trig_ctdef_ != nullptr) {
+    ret = OB_INIT_TWICE;
+  } else {
+    ObDMLCtDefAllocator<ObTrigDMLCtDef> allocator(*check_cst_exprs_.get_allocator());
+    if (OB_ISNULL(trig_ctdef_ = allocator.alloc())) {
+      ret = OB_ALLOCATE_MEMORY_FAILED;
+    } else {
+      ctdef = trig_ctdef_;
+    }
+  }
+  return ret;
+}
+
+OB_DEF_SERIALIZE(ObDMLBaseCtDef)
+{
+  int ret = OB_SUCCESS;
+  const bool has_trigger = trig_ctdef_ != nullptr;
+  LST_DO_CODE(OB_UNIS_ENCODE, check_cst_exprs_, fk_args_, has_trigger);
+  if (has_trigger) {
+    OB_UNIS_ENCODE(*trig_ctdef_);
+  }
+  LST_DO_CODE(OB_UNIS_ENCODE, column_ids_, old_row_, new_row_, view_check_exprs_,
+              is_primary_index_, is_table_without_pk_,
+              trans_info_expr_, is_vec_hnsw_index_vid_opt_);
+  return ret;
+}
+
+OB_DEF_DESERIALIZE(ObDMLBaseCtDef)
+{
+  int ret = OB_SUCCESS;
+  bool has_trigger = false;
+  LST_DO_CODE(OB_UNIS_DECODE, check_cst_exprs_, fk_args_, has_trigger);
+  if (OB_SUCC(ret) && has_trigger) {
+    ObTrigDMLCtDef *ctdef = nullptr;
+    if (OB_FAIL(init_trigger_ctdef(ctdef))) {
+    } else {
+      OB_UNIS_DECODE(*ctdef);
+    }
+  }
+  LST_DO_CODE(OB_UNIS_DECODE, column_ids_, old_row_, new_row_, view_check_exprs_,
+              is_primary_index_, is_table_without_pk_,
+              trans_info_expr_, is_vec_hnsw_index_vid_opt_);
+  return ret;
+}
+
+OB_DEF_SERIALIZE_SIZE(ObDMLBaseCtDef)
+{
+  int64_t len = 0;
+  const bool has_trigger = trig_ctdef_ != nullptr;
+  LST_DO_CODE(OB_UNIS_ADD_LEN, check_cst_exprs_, fk_args_, has_trigger);
+  if (has_trigger) {
+    OB_UNIS_ADD_LEN(*trig_ctdef_);
+  }
+  LST_DO_CODE(OB_UNIS_ADD_LEN, column_ids_, old_row_, new_row_, view_check_exprs_,
+              is_primary_index_, is_table_without_pk_,
+              trans_info_expr_, is_vec_hnsw_index_vid_opt_);
+  return len;
+}
 
 OB_SERIALIZE_MEMBER(ObMultiInsCtDef,
                     calc_part_id_expr_,

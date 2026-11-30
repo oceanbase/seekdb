@@ -1367,13 +1367,10 @@ public:
   ~ObPushdownExprSpec() = default;
   TO_STRING_KV(K_(calc_exprs),
                K_(access_exprs),
-               K_(ext_file_column_exprs),
-               K_(ext_column_convert_exprs),
                K_(max_batch_size),
                K_(pushdown_filters),
                K_(pd_storage_flag),
-               KPC_(trans_info_expr),
-               K_(ext_tbl_filter_pd_level));
+               KPC_(trans_info_expr));
 
   int set_calc_exprs(const ExprFixedArray &calc_exprs, int64_t max_batch_size)
   {
@@ -1392,11 +1389,7 @@ public:
   ObPushdownFilter pd_storage_filters_;
   // used to pushdown aggregate expression now.
   ExprFixedArray pd_storage_aggregate_output_;
-  // used by external table
-  ExprFixedArray ext_file_column_exprs_;
-  ExprFixedArray ext_column_convert_exprs_;
   ObExpr *trans_info_expr_;
-  int64_t ext_tbl_filter_pd_level_;
 };
 // Push down expression execution dependent op ctx
 class ObPushdownOperator

@@ -501,8 +501,6 @@ public:
     sub_gen_col_node_(NULL),
     calc_nodes_(common::OB_MALLOC_NORMAL_BLOCK_SIZE, common::ModulePageAllocator(allocator_)),
     stmt_type_(stmt::T_NONE),
-    vies_(common::OB_MALLOC_NORMAL_BLOCK_SIZE, common::ModulePageAllocator(allocator_)),
-    sub_vies_(common::OB_MALLOC_NORMAL_BLOCK_SIZE, common::ModulePageAllocator(allocator_)),
     se_part_expr_(NULL),
     se_gen_col_expr_(NULL),
     se_subpart_expr_(NULL),
@@ -1119,8 +1117,18 @@ private:
   common::ObSEArray<PartitionCalcNode *, 5, common::ModulePageAllocator, false> calc_nodes_;
   stmt::StmtType stmt_type_;
 
-  SeValueItemExprs vies_;
-  SeValueItemExprs sub_vies_;
+  struct PartitionInValues
+  {
+    explicit PartitionInValues(common::ObIAllocator &allocator)
+      : vies_(common::OB_MALLOC_NORMAL_BLOCK_SIZE, common::ModulePageAllocator(allocator)),
+        sub_vies_(common::OB_MALLOC_NORMAL_BLOCK_SIZE, common::ModulePageAllocator(allocator))
+    {}
+    SeValueItemExprs vies_;
+    SeValueItemExprs sub_vies_;
+  };
+  int ensure_partition_in_values();
+  void reset_partition_in_values();
+  PartitionInValues *in_values_ = nullptr;
 
   ObTempExpr *se_part_expr_;
   ObTempExpr *se_gen_col_expr_;

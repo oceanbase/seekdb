@@ -301,8 +301,8 @@ private:
                               uint64_t dml_event);
   int convert_trigger_rowid(ObLogDelUpd &log_op,
                             const IndexDMLInfo &dml_info,
-                            ObDMLBaseCtDef &dml_ctdef);
-  int add_trigger_arg(const ObTriggerInfo &trigger_info, ObDMLBaseCtDef &dml_ctdef);
+                            ObTrigDMLCtDef &trig_ctdef);
+  int add_trigger_arg(const ObTriggerInfo &trigger_info, ObTrigDMLCtDef &trig_ctdef);
   int convert_triggers(ObLogDelUpd &log_op,
                        const IndexDMLInfo &dml_info,
                        ObDMLBaseCtDef &dml_ctdef,
@@ -334,7 +334,7 @@ private:
                               const common::ObIArray<uint64_t> &value_column_ids,
                               const ObDASOpType &op_type,
                               bool &need_handle);
-  int generate_fk_arg(ObForeignKeyArg &fk_arg,
+  int generate_fk_arg(const ObForeignKeyArg &initial_arg,
                       bool check_parent_table,
                       const IndexDMLInfo &index_dml_info,
                       const ObForeignKeyInfo &fk_info,

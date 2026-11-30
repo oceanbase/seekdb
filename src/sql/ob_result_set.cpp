@@ -1246,10 +1246,9 @@ int ObResultSet::construct_field_name(const common::ObIArray<ObPCParam *> &raw_p
 {
   int ret = OB_SUCCESS;
   for (int64_t i = 0; OB_SUCC(ret) && i < field_columns_.count(); i++) {
-    if (OB_FAIL(construct_display_field_name(field_columns_.at(i), 
-                                             raw_params, 
-                                             is_first_parse, 
-                                             session_info))) {
+    ObField &field = field_columns_.at(i);
+    if (field.is_paramed_select_item_
+        && OB_FAIL(construct_display_field_name(field, raw_params, is_first_parse, session_info))) {
     } else {
       // do nothing
     }

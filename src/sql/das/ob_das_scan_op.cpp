@@ -29,32 +29,93 @@ using namespace transaction;
 namespace sql
 {
 
-OB_SERIALIZE_MEMBER(ObDASScanCtDef,
-                    ref_table_id_,
-                    access_column_ids_,
-                    schema_version_,
-                    table_param_,
-                    pd_expr_spec_,
-                    aggregate_column_ids_,
-                    group_id_expr_,
-                    result_output_,
-                    is_get_,
-                    trans_info_expr_,
-                    group_by_column_ids_,
-                    ir_scan_type_,
-                    rowkey_exprs_,
-                    table_scan_opt_,
-                    doc_id_idx_,
-                    vec_vid_idx_,
-                    multivalue_idx_,
-                    multivalue_type_,
-                    index_merge_idx_,
-                    flags_,
-                    domain_id_idxs_,
-                    domain_types_,
-                    domain_tids_,
-                    pre_range_graph_,
-                    semantic_index_info_);
+#define DAS_SCAN_CTDEF_FIELDS ref_table_id_, access_column_ids_, schema_version_, \
+  table_param_, pd_expr_spec_, aggregate_column_ids_, \
+  group_id_expr_, result_output_, is_get_, \
+  trans_info_expr_, group_by_column_ids_, ir_scan_type_, \
+  rowkey_exprs_, table_scan_opt_, doc_id_idx_, \
+  vec_vid_idx_, multivalue_idx_, multivalue_type_, \
+  index_merge_idx_, flags_, domain_id_idxs_, \
+  domain_types_, domain_tids_, semantic_index_info_
+
+OB_DEF_SERIALIZE(ObDASScanCtDef)
+{
+  int ret = OB_SUCCESS;
+  LST_DO_CODE(OB_UNIS_ENCODE, DAS_SCAN_CTDEF_FIELDS);
+  const bool has_range = nullptr != pre_range_graph_;
+  OB_UNIS_ENCODE(has_range);
+  if (has_range) {
+    OB_UNIS_ENCODE(*pre_range_graph_);
+  }
+  return ret;
+}
+
+OB_DEF_DESERIALIZE(ObDASScanCtDef)
+{
+  int ret = OB_SUCCESS;
+  release_pre_range_graph();
+  LST_DO_CODE(OB_UNIS_DECODE, DAS_SCAN_CTDEF_FIELDS);
+  bool has_range = false;
+  OB_UNIS_DECODE(has_range);
+  if (OB_SUCC(ret) && has_range) {
+    if (OB_FAIL(allocate_pre_range_graph())) {
+    } else if (OB_FAIL(pre_range_graph_->deserialize(buf, data_len, pos))) {
+      release_pre_range_graph();
+    }
+  }
+  return ret;
+}
+
+OB_DEF_SERIALIZE_SIZE(ObDASScanCtDef)
+{
+  int64_t len = 0;
+  LST_DO_CODE(OB_UNIS_ADD_LEN, DAS_SCAN_CTDEF_FIELDS);
+  const bool has_range = nullptr != pre_range_graph_;
+  OB_UNIS_ADD_LEN(has_range);
+  if (has_range) {
+    OB_UNIS_ADD_LEN(*pre_range_graph_);
+  }
+  return len;
+}
+
+#undef DAS_SCAN_CTDEF_FIELDS
+
+ObDASScanCtDef::~ObDASScanCtDef()
+{
+  release_pre_range_graph();
+}
+
+int ObDASScanCtDef::allocate_pre_range_graph()
+{
+  int ret = OB_SUCCESS;
+  ObIAllocator *allocator = access_column_ids_.get_allocator();
+  if (OB_ISNULL(allocator)) {
+    ret = OB_ERR_UNEXPECTED;
+  } else if (OB_ISNULL(pre_range_graph_ = OB_NEWx(ObPreRangeGraph, allocator, *allocator))) {
+    ret = OB_ALLOCATE_MEMORY_FAILED;
+  }
+  return ret;
+}
+
+void ObDASScanCtDef::release_pre_range_graph()
+{
+  if (nullptr != pre_range_graph_) {
+    pre_range_graph_->~ObPreRangeGraph();
+    access_column_ids_.get_allocator()->free(pre_range_graph_);
+    pre_range_graph_ = nullptr;
+  }
+}
+
+int ObDASScanCtDef::copy_pre_range_graph(const ObPreRangeGraph &graph)
+{
+  int ret = OB_SUCCESS;
+  release_pre_range_graph();
+  if (OB_FAIL(allocate_pre_range_graph())) {
+  } else if (OB_FAIL(pre_range_graph_->copy_for_execution(graph))) {
+    release_pre_range_graph();
+  }
+  return ret;
+}
 
 ObDASScanRtDef::~ObDASScanRtDef()
 {

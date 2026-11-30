@@ -251,8 +251,7 @@ OB_DEF_SERIALIZE_SIZE(ObExpr)
 }
 
 ObExpr::ObExpr()
-    : magic_(MAGIC_NUM),
-    type_(T_INVALID),
+    : type_(T_INVALID),
     datum_meta_(),
     obj_meta_(),
     max_length_(UINT32_MAX),
@@ -734,9 +733,11 @@ int expr_default_eval_batch_func(const ObExpr &expr,
 
       if (OB_FAIL(ret) && ctx.exec_ctx_.get_my_session()->is_diagnosis_enabled()) {
         // overwrite ret on diagnosis node
-        if (OB_FAIL(ctx.exec_ctx_.get_diagnosis_manager().add_warning_info(ret, i))) {
-        } else if (OB_FAIL(ObExprColumnConv::calc_column_name_for_diagnosis(expr, ctx,
-                                                          ctx.exec_ctx_.get_diagnosis_manager()))) {
+        const int warning = ret;
+        ObDiagnosisManager *manager = nullptr;
+        if (OB_FAIL(ctx.exec_ctx_.get_diagnosis_manager(manager))) {
+        } else if (OB_FAIL(manager->add_warning_info(warning, i))) {
+        } else if (OB_FAIL(ObExprColumnConv::calc_column_name_for_diagnosis(expr, ctx, *manager))) {
         } else {
           // set null to avoid accessing invalid data before setting skip
           // in ObTableScanOp::do_diagnosis

@@ -402,11 +402,16 @@ struct ObDMLBaseCtDef
 {
   OB_UNIS_VERSION(1);
 public:
-  virtual ~ObDMLBaseCtDef() = default;
+  virtual ~ObDMLBaseCtDef();
+  int init_trigger_ctdef(ObTrigDMLCtDef *&ctdef);
+  const ObTrigDMLCtDef &get_trigger_ctdef() const
+  {
+    return trig_ctdef_ == nullptr ? EMPTY_TRIGGER_CTDEF : *trig_ctdef_;
+  }
   VIRTUAL_TO_STRING_KV(K_(dml_type),
                        K_(check_cst_exprs),
                        K_(fk_args),
-                       K_(trig_ctdef),
+                       KPC_(trig_ctdef),
                        K_(column_ids),
                        K_(old_row),
                        K_(new_row),
@@ -419,7 +424,6 @@ public:
   ObDMLOpType dml_type_;
   ExprFixedArray check_cst_exprs_;
   ObForeignKeyArgArray fk_args_;
-  ObTrigDMLCtDef trig_ctdef_; //trigger compile context definition
   //dml column ids, corresponding with old_row or new_row, mainly used for problem diagnosis
   UIntFixedArray column_ids_;
   ExprFixedArray old_row_;
@@ -437,6 +441,10 @@ public:
   bool is_table_without_pk_;
   ObExpr *trans_info_expr_;
   bool is_vec_hnsw_index_vid_opt_;
+private:
+  DISALLOW_COPY_AND_ASSIGN(ObDMLBaseCtDef);
+  static const ObTrigDMLCtDef EMPTY_TRIGGER_CTDEF;
+  ObTrigDMLCtDef *trig_ctdef_;
 protected:
   ObDMLBaseCtDef(common::ObIAllocator &alloc,
                  ObDASDMLBaseCtDef &das_base_ctdef,
@@ -444,7 +452,6 @@ protected:
     : dml_type_(dml_type),
       check_cst_exprs_(alloc),
       fk_args_(alloc),
-      trig_ctdef_(alloc),
       column_ids_(alloc),
       old_row_(alloc),
       new_row_(alloc),
@@ -454,7 +461,8 @@ protected:
       is_primary_index_(false),
       is_table_without_pk_(false),
       trans_info_expr_(nullptr),
-      is_vec_hnsw_index_vid_opt_(false)
+      is_vec_hnsw_index_vid_opt_(false),
+      trig_ctdef_(nullptr)
   { }
 };
 

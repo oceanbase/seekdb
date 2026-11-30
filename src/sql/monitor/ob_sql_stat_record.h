@@ -82,8 +82,6 @@ class ObSqlStatInfo
 public:
   ObSqlStatInfo(): key_(), plan_id_(0), plan_type_(0), parsing_db_id_(0)
   {
-    query_sql_[0] = '\0';
-    query_sql_[OB_MAX_SQL_STAT_QUERY_SQL_LEN] = '\0';
     sql_cs_type_ = common::CS_TYPE_INVALID;
     sql_type_ = 0;
     parsing_db_name_[0] = '\0';
@@ -102,7 +100,13 @@ public:
   void set_key(ObSqlStatRecordKey& key) { key_.deep_copy(key); }
   int64_t get_plan_id() const { return plan_id_; }
   int64_t get_plan_type() const { return plan_type_;}
-  const char* get_query_sql() const {return query_sql_; }
+  const char *get_query_sql() const { return nullptr == query_sql_ ? "" : query_sql_; }
+  void set_query_sql_buffer(char (&buffer)[OB_MAX_SQL_STAT_QUERY_SQL_LEN + 1])
+  {
+    query_sql_ = buffer;
+    query_sql_[0] = '\0';
+  }
+  void copy_query_sql_from_plan(const ObPhysicalPlan &plan);
   int64_t get_sql_type() const { return sql_type_;}
   ObCollationType get_sql_cs_type() const {return sql_cs_type_; }
   int64_t get_parsing_db_id() const { return parsing_db_id_; }
@@ -112,10 +116,11 @@ public:
   void set_first_load_time(const int64_t first_load_time) { first_load_time_ = first_load_time; }
   TO_STRING_KV(K_(key), K_(plan_id), K_(plan_type), K_(query_sql), K_(sql_type), K_(parsing_db_id), K_(parsing_user_id));
 private:
+  void write_query_sql(const ObString &sql);
   ObSqlStatRecordKey key_;
   int64_t plan_id_;
   int64_t plan_type_;
-  char query_sql_[OB_MAX_SQL_STAT_QUERY_SQL_LEN+1];
+  char *query_sql_ = nullptr;
   common::ObCollationType sql_cs_type_;
   int64_t sql_type_;
   int64_t parsing_db_id_;
@@ -160,24 +165,10 @@ public:
       int64_t delta = def_name##_end_ - def_name##_start_;     \
       return delta>0? delta: 0;                                \
     }
-    DEF_SQL_STAT_ITEM_DELTA_FUNC(disk_reads);
-    DEF_SQL_STAT_ITEM_DELTA_FUNC(buffer_gets);
     DEF_SQL_STAT_ITEM_DELTA_FUNC(elapsed_time);
-    DEF_SQL_STAT_ITEM_DELTA_FUNC(cpu_time);
-    DEF_SQL_STAT_ITEM_DELTA_FUNC(ccwait);
-    DEF_SQL_STAT_ITEM_DELTA_FUNC(userio_wait);
-    DEF_SQL_STAT_ITEM_DELTA_FUNC(apwait);
-    DEF_SQL_STAT_ITEM_DELTA_FUNC(physical_read_requests);
-    DEF_SQL_STAT_ITEM_DELTA_FUNC(physical_read_bytes);
-    DEF_SQL_STAT_ITEM_DELTA_FUNC(write_throttle);
     DEF_SQL_STAT_ITEM_DELTA_FUNC(rows_processed);
-    DEF_SQL_STAT_ITEM_DELTA_FUNC(memstore_read_rows);
-    DEF_SQL_STAT_ITEM_DELTA_FUNC(minor_ssstore_read_rows);
-    DEF_SQL_STAT_ITEM_DELTA_FUNC(major_ssstore_read_rows);
-    DEF_SQL_STAT_ITEM_DELTA_FUNC(rpc);
     DEF_SQL_STAT_ITEM_DELTA_FUNC(fetches);
     DEF_SQL_STAT_ITEM_DELTA_FUNC(partition);
-    DEF_SQL_STAT_ITEM_DELTA_FUNC(nested_sql);
 #undef DEF_SQL_STAT_ITEM_DELTA_FUNC
 public:
   bool is_in_retry_;
@@ -185,24 +176,10 @@ public:
 #define DEF_SQL_STAT_ITEM(def_name)           \
   int64_t def_name##_start_;                  \
   int64_t def_name##_end_;
-  DEF_SQL_STAT_ITEM(disk_reads);
-  DEF_SQL_STAT_ITEM(buffer_gets);
   DEF_SQL_STAT_ITEM(elapsed_time);
-  DEF_SQL_STAT_ITEM(cpu_time);
-  DEF_SQL_STAT_ITEM(ccwait);
-  DEF_SQL_STAT_ITEM(userio_wait);
-  DEF_SQL_STAT_ITEM(apwait);
-  DEF_SQL_STAT_ITEM(physical_read_requests);
-  DEF_SQL_STAT_ITEM(physical_read_bytes);
-  DEF_SQL_STAT_ITEM(write_throttle);
   DEF_SQL_STAT_ITEM(rows_processed);
-  DEF_SQL_STAT_ITEM(memstore_read_rows);
-  DEF_SQL_STAT_ITEM(minor_ssstore_read_rows);
-  DEF_SQL_STAT_ITEM(major_ssstore_read_rows);
-  DEF_SQL_STAT_ITEM(rpc);
   DEF_SQL_STAT_ITEM(fetches);
   DEF_SQL_STAT_ITEM(partition);
-  DEF_SQL_STAT_ITEM(nested_sql);
 #undef DEF_SQL_STAT_ITEM
 };
 
@@ -212,28 +189,13 @@ public:
   ObExecutedSqlStatRecord(): sql_stat_info_()
   {
 #define DEF_SQL_STAT_ITEM_CONSTRUCT(def_name)           \
-    def_name##_total_ = 0;                              \
-    def_name##_last_snap_ = 0;
+    def_name##_total_ = 0;
     DEF_SQL_STAT_ITEM_CONSTRUCT(executions);
-    DEF_SQL_STAT_ITEM_CONSTRUCT(disk_reads);
-    DEF_SQL_STAT_ITEM_CONSTRUCT(buffer_gets);
     DEF_SQL_STAT_ITEM_CONSTRUCT(elapsed_time);
-    DEF_SQL_STAT_ITEM_CONSTRUCT(cpu_time);
-    DEF_SQL_STAT_ITEM_CONSTRUCT(ccwait);
-    DEF_SQL_STAT_ITEM_CONSTRUCT(userio_wait);
-    DEF_SQL_STAT_ITEM_CONSTRUCT(apwait);
-    DEF_SQL_STAT_ITEM_CONSTRUCT(physical_read_requests);
-    DEF_SQL_STAT_ITEM_CONSTRUCT(physical_read_bytes);
-    DEF_SQL_STAT_ITEM_CONSTRUCT(write_throttle);
     DEF_SQL_STAT_ITEM_CONSTRUCT(rows_processed);
-    DEF_SQL_STAT_ITEM_CONSTRUCT(memstore_read_rows);
-    DEF_SQL_STAT_ITEM_CONSTRUCT(minor_ssstore_read_rows);
-    DEF_SQL_STAT_ITEM_CONSTRUCT(major_ssstore_read_rows);
-    DEF_SQL_STAT_ITEM_CONSTRUCT(rpc);
     DEF_SQL_STAT_ITEM_CONSTRUCT(fetches);
     DEF_SQL_STAT_ITEM_CONSTRUCT(retry);
     DEF_SQL_STAT_ITEM_CONSTRUCT(partition);
-    DEF_SQL_STAT_ITEM_CONSTRUCT(nested_sql);
     DEF_SQL_STAT_ITEM_CONSTRUCT(plan_cache_hit);
 #undef DEF_SQL_STAT_ITEM_CONSTRUCT
   }
@@ -249,31 +211,16 @@ public:
   int reset();
   #define DEF_SQL_STAT_ITEM_DELTA_FUNC(def_name)                                           \
     int64_t get_##def_name##_total() const { return def_name##_total_;}                    \
-    int64_t get_##def_name##_last_snap() const { return def_name##_last_snap_;}            \
     int64_t get_##def_name##_delta() const {                                               \
-      int64_t delta = def_name##_total_ - def_name##_last_snap_;                           \
-      return delta > 0 ? delta: 0;                                                         \
+      const int64_t total = def_name##_total_;                                            \
+      return total > 0 ? total : 0;                                                         \
     }
     DEF_SQL_STAT_ITEM_DELTA_FUNC(executions);
-    DEF_SQL_STAT_ITEM_DELTA_FUNC(disk_reads);
-    DEF_SQL_STAT_ITEM_DELTA_FUNC(buffer_gets);
     DEF_SQL_STAT_ITEM_DELTA_FUNC(elapsed_time);
-    DEF_SQL_STAT_ITEM_DELTA_FUNC(cpu_time);
-    DEF_SQL_STAT_ITEM_DELTA_FUNC(ccwait);
-    DEF_SQL_STAT_ITEM_DELTA_FUNC(userio_wait);
-    DEF_SQL_STAT_ITEM_DELTA_FUNC(apwait);
-    DEF_SQL_STAT_ITEM_DELTA_FUNC(physical_read_requests);
-    DEF_SQL_STAT_ITEM_DELTA_FUNC(physical_read_bytes);
-    DEF_SQL_STAT_ITEM_DELTA_FUNC(write_throttle);
     DEF_SQL_STAT_ITEM_DELTA_FUNC(rows_processed);
-    DEF_SQL_STAT_ITEM_DELTA_FUNC(memstore_read_rows);
-    DEF_SQL_STAT_ITEM_DELTA_FUNC(minor_ssstore_read_rows);
-    DEF_SQL_STAT_ITEM_DELTA_FUNC(major_ssstore_read_rows);
-    DEF_SQL_STAT_ITEM_DELTA_FUNC(rpc);
     DEF_SQL_STAT_ITEM_DELTA_FUNC(fetches);
     DEF_SQL_STAT_ITEM_DELTA_FUNC(retry);
     DEF_SQL_STAT_ITEM_DELTA_FUNC(partition);
-    DEF_SQL_STAT_ITEM_DELTA_FUNC(nested_sql);
     DEF_SQL_STAT_ITEM_DELTA_FUNC(plan_cache_hit);
   #undef DEF_SQL_STAT_ITEM_DELTA_FUNC
   
@@ -281,28 +228,13 @@ public:
 private:
   ObSqlStatInfo sql_stat_info_;
   #define DEF_SQL_STAT_ITEM(def_name)           \
-    int64_t def_name##_total_;                  \
-    int64_t def_name##_last_snap_;
+    int64_t def_name##_total_;
     DEF_SQL_STAT_ITEM(executions);
-    DEF_SQL_STAT_ITEM(disk_reads);
-    DEF_SQL_STAT_ITEM(buffer_gets);
     DEF_SQL_STAT_ITEM(elapsed_time);
-    DEF_SQL_STAT_ITEM(cpu_time);
-    DEF_SQL_STAT_ITEM(ccwait);
-    DEF_SQL_STAT_ITEM(userio_wait);
-    DEF_SQL_STAT_ITEM(apwait);
-    DEF_SQL_STAT_ITEM(physical_read_requests);
-    DEF_SQL_STAT_ITEM(physical_read_bytes);
-    DEF_SQL_STAT_ITEM(write_throttle);
     DEF_SQL_STAT_ITEM(rows_processed);
-    DEF_SQL_STAT_ITEM(memstore_read_rows);
-    DEF_SQL_STAT_ITEM(minor_ssstore_read_rows);
-    DEF_SQL_STAT_ITEM(major_ssstore_read_rows);
-    DEF_SQL_STAT_ITEM(rpc);
     DEF_SQL_STAT_ITEM(fetches);
     DEF_SQL_STAT_ITEM(retry);
     DEF_SQL_STAT_ITEM(partition);
-    DEF_SQL_STAT_ITEM(nested_sql);
     DEF_SQL_STAT_ITEM(plan_cache_hit);
   #undef DEF_SQL_STAT_ITEM
 };
@@ -327,6 +259,18 @@ private:
   sql::ObILibCacheObject *cache_obj_;
 };
 
+// Standalone statistics and view snapshots own their SQL text.
+class OwnedSqlStatRecord : public ObExecutedSqlStatRecord
+{
+public:
+  OwnedSqlStatRecord() { get_sql_stat_info().set_query_sql_buffer(query_sql_buffer_); }
+  OwnedSqlStatRecord(const OwnedSqlStatRecord &) = delete;
+  OwnedSqlStatRecord &operator=(const OwnedSqlStatRecord &) = delete;
+
+private:
+  char query_sql_buffer_[OB_MAX_SQL_STAT_QUERY_SQL_LEN + 1];
+};
+
 class ObSqlStatRecordObj: public sql::ObILibCacheObject
 {
 public:
@@ -338,7 +282,7 @@ public:
   OB_INLINE sql::ObExecutedSqlStatRecord* get_record_value() { return &record_value_; }
   OB_INLINE const sql::ObExecutedSqlStatRecord* get_record_value() const { return &record_value_; }
 private:
-  sql::ObExecutedSqlStatRecord record_value_;
+  OwnedSqlStatRecord record_value_;
 };
 
 class ObSqlStatRecordUtil

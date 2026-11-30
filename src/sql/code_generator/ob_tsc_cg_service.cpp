@@ -2017,14 +2017,10 @@ int ObTscCgService::generate_index_merge_node_ctdef(const ObLogTableScan &op,
               scan_ctdef->ir_scan_type_ = ObTSCIRScanType::OB_IR_INV_IDX_SCAN;
             }
             if (OB_FAIL(generate_das_scan_ctdef(op, cg_ctx, *scan_ctdef, has_rowscn))) {
-            } else if (OB_NOT_NULL(child->ap_->get_query_range_provider())) {
-              if (NULL != child->ap_->pre_range_graph_) {
-                if (OB_FAIL(scan_ctdef->pre_range_graph_.copy_for_execution(*child->ap_->pre_range_graph_))) {
-                }
-              }
-              if (OB_FAIL(ret)) {
-              } else if (OB_FAIL(child->ap_->get_query_range_provider()->is_get(scan_ctdef->is_get_))) {
-              }
+            } else if (OB_NOT_NULL(child->ap_->pre_range_graph_) &&
+                       OB_FAIL(scan_ctdef->copy_pre_range_graph(*child->ap_->pre_range_graph_))) {
+            } else if (OB_NOT_NULL(child->ap_->get_query_range_provider()) &&
+                       OB_FAIL(child->ap_->get_query_range_provider()->is_get(scan_ctdef->is_get_))) {
             }
             if (OB_SUCC(ret)) {
               if (INDEX_MERGE_FTS_INDEX == child->node_type_) {

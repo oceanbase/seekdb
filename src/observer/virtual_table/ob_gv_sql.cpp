@@ -185,21 +185,10 @@ int ObGVSql::fill_cells(const ObILibCacheObject *cache_obj, const ObPlanCache &p
       }
       break;
     }
-    case share::ALL_VIRTUAL_PLAN_STAT_CDE::IS_BIND_SENSITIVE: {
-      if (!cache_stat_updated) {
-        cells[i].set_null();
-      } else if (cache_obj->is_sql_crsr()) {
-        cells[i].set_int(plan->stat_.is_bind_sensitive_);
-      } else {
-        cells[i].set_int(0);
-      }
-      break;
-    }
+    case share::ALL_VIRTUAL_PLAN_STAT_CDE::IS_BIND_SENSITIVE:
     case share::ALL_VIRTUAL_PLAN_STAT_CDE::IS_BIND_AWARE: {
       if (!cache_stat_updated) {
         cells[i].set_null();
-      } else if (cache_obj->is_sql_crsr()) {
-        cells[i].set_int(plan->stat_.is_bind_aware_);
       } else {
         cells[i].set_int(0);
       }
@@ -726,17 +715,9 @@ int ObGVSql::fill_cells(const ObILibCacheObject *cache_obj, const ObPlanCache &p
       if (!cache_stat_updated) {
         cells[i].set_null();
       } else if (cache_obj->is_sql_crsr()) {
-        ObString acs_info;
-        stmt.assign_ptr(plan->stat_.plan_sel_info_str_, plan->stat_.plan_sel_info_str_len_);
-        if (OB_FAIL(ob_write_string(*allocator_,
-                                    stmt,
-                                    acs_info))) {
-        } else {
-          cells[i].set_lob_value(ObLongTextType, acs_info.ptr(),
-                               static_cast<int32_t>(acs_info.length()));
-          cells[i].set_collation_type(ObCharset::get_default_collation(
-                                        ObCharset::get_default_charset()));
-        }
+        cells[i].set_lob_value(ObLongTextType, static_cast<const char *>(nullptr), 0);
+        cells[i].set_collation_type(ObCharset::get_default_collation(
+                                      ObCharset::get_default_charset()));
       } else {
         cells[i].set_null();
       }
@@ -807,9 +788,8 @@ int ObGVSql::fill_cells(const ObILibCacheObject *cache_obj, const ObPlanCache &p
         cells[i].set_null();
       } else if (cache_obj->is_sql_crsr()) {
         ObString tmp_tbls;
-        stmt.assign_ptr(plan->stat_.plan_tmp_tbl_name_str_, plan->stat_.plan_tmp_tbl_name_str_len_);
         if (OB_FAIL(ob_write_string(*allocator_,
-                                    stmt,
+                                    plan->stat_.plan_tmp_tbl_name_str_,
                                     tmp_tbls))) {
         } else {
           cells[i].set_lob_value(ObLongTextType, tmp_tbls.ptr(),

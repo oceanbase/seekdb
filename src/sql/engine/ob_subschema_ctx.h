@@ -182,15 +182,23 @@ OB_UNIS_VERSION(1);
   typedef common::hash::ObHashMap<ObSubSchemaReverseKey, uint64_t, common::hash::NoPthreadDefendMode> ObSubSchemaReverseMap;
   typedef common::hash::ObHashMap<ObEnumSetMetaReverseKey, uint64_t, common::hash::NoPthreadDefendMode> ObEnumSetMetaReverseMap;
 
+  struct Storage
+  {
+    ObSubSchemaArray subschema_array_; // subschema indexed by ID
+    ObSubSchemaReverseMap subschema_reverse_map_; // type and signature to subschema ID
+    ObEnumSetMetaReverseMap enum_set_meta_reverse_map_; // type and enum/set metadata to subschema ID
+  };
+
 public:
-  ObSubSchemaCtx(ObIAllocator &allocator) :
-    is_inited_(false), used_subschema_id_(MAX_NON_RESERVED_SUBSCHEMA_ID), 
-    reserved_(0), fields_(NULL), allocator_(allocator) {}
-  
+  ObSubSchemaCtx(ObIAllocator &allocator)
+    : used_subschema_id_(MAX_NON_RESERVED_SUBSCHEMA_ID),
+      fields_(nullptr), allocator_(allocator), storage_(nullptr)
+  {}
+
   ~ObSubSchemaCtx() { reset(); }
 
   int init();
-  bool is_inited() const { return is_inited_; }
+  bool is_inited() const { return nullptr != storage_; }
   void reset();
   void destroy() { reset(); }
   int assgin(const ObSubSchemaCtx &other);
@@ -202,8 +210,6 @@ public:
 
   int set_subschema(uint16_t subschema_id, ObSubSchemaValue &value);
   int get_subschema(uint16_t subschema_id, ObSubSchemaValue &value) const;
-  ObSubSchemaArray &get_subschema_array() { return subschema_array_; }
-  const ObSubSchemaArray &get_subschema_array() const { return subschema_array_; }
 
   int get_subschema_id(uint64_t value_signature, ObSubSchemaType type, uint16_t &subschema_id) const;
   int get_subschema_id_by_typedef(ObNestedType coll_type, const ObDataType &elem_type, uint16_t &subschema_id);
@@ -216,9 +222,10 @@ public:
   void set_fields(const common::ObIArray<common::ObField> *fields) { fields_ = fields; }
   ObIAllocator &get_allocator() { return allocator_; }
 
-  TO_STRING_KV(K_(is_inited), K_(used_subschema_id),
-               K(subschema_array_.count()), K(subschema_reverse_map_.size()));
+  TO_STRING_KV(K(is_inited()), K_(used_subschema_id), K(get_subschema_count()),
+               K(nullptr == storage_ ? 0 : storage_->subschema_reverse_map_.size()));
 private:
+  DISALLOW_COPY_AND_ASSIGN(ObSubSchemaCtx);
   inline int ensure_array_capacity(const uint16_t count);
   static bool is_type_info_subschema(const ObSubSchemaType type)
   {
@@ -226,15 +233,10 @@ private:
   }
 
 private:
-  bool is_inited_;
   uint16_t used_subschema_id_;
-  uint32_t reserved_;
   const common::ObIArray<common::ObField> *fields_; // resultset fields, no need to serialize
-
   ObIAllocator &allocator_;
-  ObSubSchemaArray subschema_array_; // subschema id (as array index) mapping to subschema (e.g. udt meta)
-  ObSubSchemaReverseMap subschema_reverse_map_; // subschema type+signature (e.g. udt_id) mapping to subschema id
-  ObEnumSetMetaReverseMap enum_set_meta_reverse_map_; // subschema type + meta_ mapping to subschema id
+  Storage *storage_;
 };
 
 }

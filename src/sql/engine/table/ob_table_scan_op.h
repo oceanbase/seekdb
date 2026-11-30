@@ -86,7 +86,7 @@ public:
       column_count_(0),
       record_count_(0),
       domain_column_idx_(-1),
-      alloc_()
+      alloc_(ObModIds::OB_LOB_ACCESS_BUFFER, OB_MALLOC_NORMAL_BLOCK_SIZE)
   {}
   ~ObDomainIndexCache() { alloc_.reset();  };
   ObDomainIndexRow *dom_rows_;
@@ -713,6 +713,7 @@ private:
   int inner_get_next_batch_for_tsc(const int64_t max_row_cnt);
   int inner_rescan_for_tsc();
 
+  void destroy_index_caches();
   int inner_get_next_fts_index_row();
   int fetch_next_fts_index_rows();
   int fill_generated_fts_cols(blocksstable::ObDatumRow *row);
@@ -744,8 +745,8 @@ protected:
   bool ddl_checksum_accumulated_;
   bool report_checksum_;
   bool in_rescan_;
-  ObDomainIndexCache domain_index_;
-  ObFTIndexRowCache fts_index_;
+  ObDomainIndexCache *domain_index_;
+  ObFTIndexRowCache *fts_index_;
 
   // output_ is used to output data, TSC operator directly invokes output_::get_next_row(s),
   // it points to fold_iter_ in group rescan and iter_tree_ in normal scan.

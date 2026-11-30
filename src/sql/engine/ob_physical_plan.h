@@ -30,7 +30,6 @@
 #include "sql/plan_cache/ob_plan_cache_util.h"
 #include "sql/plan_cache/ob_cache_object.h"
 #include "sql/engine/expr/ob_sql_expression_factory.h"
-#include "sql/monitor/ob_phy_operator_stats.h"
 #include "sql/monitor/ob_plan_info_manager.h"
 #include "sql/engine/ob_subschema_ctx.h"
 
@@ -62,10 +61,10 @@ public:
   static const int32_t SLOW_QUERY_TIME = 100000; //100ms
   static const int64_t SLOW_QUERY_TIME_FOR_PLAN_EXPIRE = 5000; // 5ms
   static const int64_t SLOW_QUERY_ROW_COUNT_THRESOLD = 5000;
-  static const int64_t SLOW_QUERY_SAMPLE_SIZE = 20; // smaller than ObPlanStat::MAX_SCAN_STAT_SIZE
+  static const int64_t SLOW_QUERY_SAMPLE_SIZE = 20;
   static const int64_t TABLE_ROW_CHANGE_THRESHOLD = 2;
   static const int64_t EXPIRED_PLAN_TABLE_ROW_THRESHOLD = 100;
-  OB_UNIS_VERSION(1);
+  OB_UNIS_VERSION(2);
 public:
   explicit ObPhysicalPlan(lib::MemoryContext &mem_context = CURRENT_CONTEXT);
   virtual ~ObPhysicalPlan();
@@ -74,7 +73,6 @@ public:
   virtual void reset();
   void set_is_last_exec_succ(bool val) { stat_.is_last_exec_succ_ = val; }
   bool is_last_exec_succ() const { return stat_.is_last_exec_succ_; }
-  const ObString &get_constructed_sql() const { return stat_.constructed_sql_; }
   bool with_rows() const
   { return ObStmt::is_select_stmt(stmt_type_) || need_drive_dml_query_; }
   //user var
@@ -159,7 +157,6 @@ public:
   {
     return next_expr_operator_id_;
   }
-  int init_operator_stats();
 
   inline void set_param_count(int64_t param_count) { param_count_ = param_count; }
   inline int64_t get_param_count() const { return param_count_; }
@@ -250,7 +247,7 @@ public:
   inline void set_is_affect_found_row(bool is_affect_found_row) { is_affect_found_row_ = is_affect_found_row; }
   inline bool is_affect_found_row() const { return is_affect_found_row_; }
   inline uint64_t get_plan_hash_value() const { return signature_; }
-  int init_params_info_str();
+  int init_params_info_str(const common::ObIArray<ObParamInfo> &param_infos);
   inline void set_is_batched_multi_stmt(bool is_batched_multi_stmt) {
     is_batched_multi_stmt_ = is_batched_multi_stmt;}
   inline bool get_is_batched_multi_stmt() const { return is_batched_multi_stmt_; }
@@ -331,7 +328,7 @@ public:
   inline const ObExprFrameInfo &get_expr_frame_info() const { return expr_frame_info_; }
 
   const ObOpSpec *get_root_op_spec() const { return root_op_spec_; }
-  void set_root_op_spec(ObOpSpec *spec) { root_op_spec_ = spec; is_new_engine_ = true; }
+  void set_root_op_spec(ObOpSpec *spec) { root_op_spec_ = spec; }
   inline bool need_consistent_snapshot() const { return need_consistent_snapshot_; }
   inline void set_need_consistent_snapshot(bool need_snapshot)
   { need_consistent_snapshot_ = need_snapshot; }
@@ -468,7 +465,6 @@ public:
   ObExprFrameInfo expr_frame_info_;
 
   ObPlanStat stat_;
-  ObPhyOperatorStats op_stats_;
   const int64_t MAX_BINARY_CODE_LEN = 1024 * 256; //256k
   //@todo: yuchen.wyc add a temporary member to mark whether
   //the DML statement needs to be executed through get_next_row
@@ -489,7 +485,6 @@ private:
 public:
   common::ObBitSet<common::OB_DEFAULT_BITSET_SIZE, common::ModulePageAllocator> bit_set_;
 #endif
-  int64_t is_new_engine_;
   bool use_pdml_; //is parallel dml plan
   bool use_temp_table_;
   bool has_link_sfd_;

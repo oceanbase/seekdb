@@ -65,9 +65,9 @@ public:
   ObPCVSet(ObPlanCache *lib_cache, lib::MemoryContext &mem_context)
     : ObILibCacheNode(lib_cache, mem_context),
       is_inited_(false),
-      pc_key_(),
+      key_db_id_(common::OB_INVALID_ID),
+      key_namespace_(NS_INVALID),
       pc_alloc_(NULL),
-      sql_(),
       normal_parse_const_cnt_(0),
       plan_num_(0),
       need_check_gen_tbl_col_(false),
@@ -91,13 +91,8 @@ public:
   int push_sql_id(common::ObString sql_id) { return sql_ids_.push_back(sql_id); }
   ObPlanCache *get_plan_cache() const { return lib_cache_; }
   common::ObIAllocator *get_pc_allocator() const { return pc_alloc_; }
-  void set_plan_cache_key(ObPlanCacheKey &key) { pc_key_ = key; }
-  // @shaoge
-  // plan cache, the same pcv_set object may exist with three records in the map at the same time, these three records have keys of
-  // old_stmt_id, new_stmt_id and sql, the key returned by the following interface is old_stmt_id
-  ObPlanCacheKey &get_plan_cache_key() { return pc_key_; }
-  const ObString &get_sql() { return sql_; }
-  int deep_copy_sql(const common::ObString &sql);
+  uint64_t get_key_db_id() const { return key_db_id_; }
+  ObLibCacheNameSpace get_key_namespace() const { return key_namespace_; }
   int check_contains_table(uint64_t db_id, common::ObString tab_name, bool &contains);
   bool set_expired_time();
 
@@ -120,9 +115,9 @@ private:
   int check_raw_param_for_dup_col(ObPlanCacheCtx &pc_ctx, bool &contain_dup_col);
 private:
   bool is_inited_;
-  ObPlanCacheKey pc_key_; //used for manager key memory
+  uint64_t key_db_id_;
+  ObLibCacheNameSpace key_namespace_;
   common::ObIAllocator *pc_alloc_;
-  common::ObString sql_;  // when adding a kv pair with sql as the key to the plan cache, this member is needed
   common::ObDList<ObPlanCacheValue> pcv_list_;
   // Number of constants that can be recognized by normal parser, used to verify if the number of constants recognized by faster parse is consistent with that recognized by normal parser.
   int64_t normal_parse_const_cnt_;

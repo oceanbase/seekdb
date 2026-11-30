@@ -580,7 +580,6 @@ int ObStaticEngineCG::generate_spec_basic(ObLogicalOperator &op,
     ObSubPlanFilterSpec *spf_spec = dynamic_cast<ObSubPlanFilterSpec *>(&spec);
     CK(NULL != spf_spec);
     OZ(generate_rt_exprs(op.get_filter_exprs(), spf_spec->filter_exprs_));
-    OZ(generate_rt_exprs(op.get_output_exprs(), spf_spec->output_exprs_));
   } else {
     OZ(generate_rt_exprs(op.get_filter_exprs(), spec.filters_));
   }
@@ -1722,7 +1721,7 @@ int ObStaticEngineCG::generate_insert_with_das(ObLogInsert &op, ObTableInsertSpe
     } else {
       spec.ins_ctdefs_.at(0).at(i) = ins_ctdef;
       spec.need_foreign_key_check_ |= (ins_ctdef->fk_args_.count() > 0);
-      spec.need_trigger_fire_ |= (ins_ctdef->trig_ctdef_.tg_args_.count() > 0);
+      spec.need_trigger_fire_ |= (ins_ctdef->get_trigger_ctdef().tg_args_.count() > 0);
       for (int64_t i = 0; i < ins_ctdef->fk_args_.count() && spec.check_fk_batch_; ++i) {
         const ObForeignKeyArg &fk_arg = ins_ctdef->fk_args_.at(i);
         if (!fk_arg.use_das_scan_) {
@@ -1780,7 +1779,7 @@ int ObStaticEngineCG::generate_delete_with_das(ObLogDelete &op, ObTableDeleteSpe
         ret = OB_ERR_UNEXPECTED;
       } else {
         spec.need_foreign_key_check_ |= (del_ctdef->fk_args_.count() > 0);
-        spec.need_trigger_fire_ |= (del_ctdef->trig_ctdef_.tg_args_.count() > 0);
+        spec.need_trigger_fire_ |= (del_ctdef->get_trigger_ctdef().tg_args_.count() > 0);
         ctdefs.at(j) = del_ctdef;
       }
     }  // for index_dml_infos end
@@ -1793,7 +1792,7 @@ int ObStaticEngineCG::generate_delete_with_das(ObLogDelete &op, ObTableDeleteSpe
     bool is_dup = false;
     for (int j = 0; !is_dup && OB_SUCC(ret) && j < delete_table_list.count(); ++j) {
       const uint64_t root_table_id = spec.del_ctdefs_.at(j).at(0)->das_base_ctdef_.index_tid_;
-      DASTableIdList parent_tables(phy_plan_->get_allocator());
+      ObSEArray<uint64_t, 8> parent_tables;
       if(OB_FAIL(check_fk_nested_dup_del(del_table_id, root_table_id, parent_tables, is_dup))) {
       } else if (is_dup) {
       }
@@ -1897,7 +1896,7 @@ int ObStaticEngineCG::generate_spec(ObLogInsert &op, ObTableReplaceSpec &spec, c
         } else {
           bool is_dup = false;
           const uint64_t replace_table_id = replace_ctdef->del_ctdef_->das_base_ctdef_.index_tid_;
-          DASTableIdList parent_tables(phy_plan_->get_allocator());
+          ObSEArray<uint64_t, 8> parent_tables;
           if(OB_FAIL(check_fk_nested_dup_del(replace_table_id, replace_table_id, parent_tables, is_dup))) {
           } else if (is_dup) {
             replace_ctdef->del_ctdef_->distinct_algo_ = T_HASH_DISTINCT;
@@ -1917,7 +1916,7 @@ int ObStaticEngineCG::generate_spec(ObLogInsert &op, ObTableReplaceSpec &spec, c
       const ObDelCtDef *del_ctdef = replace_ctdef->del_ctdef_;
       if (OB_NOT_NULL(ins_ctdef) && OB_NOT_NULL(del_ctdef)) {
         spec.need_foreign_key_check_ |= (del_ctdef->fk_args_.count() > 0 || ins_ctdef->fk_args_.count() > 0);
-        spec.need_trigger_fire_ |= (del_ctdef->trig_ctdef_.tg_args_.count() > 0 || ins_ctdef->trig_ctdef_.tg_args_.count() > 0);
+        spec.need_trigger_fire_ |= (del_ctdef->get_trigger_ctdef().tg_args_.count() > 0 || ins_ctdef->get_trigger_ctdef().tg_args_.count() > 0);
         if (del_ctdef->fk_args_.count() > 0) {
           spec.check_fk_batch_ = false;
         } else {
@@ -1988,7 +1987,7 @@ int ObStaticEngineCG::generate_update_with_das(ObLogUpdate &op, ObTableUpdateSpe
         ret = OB_ERR_UNEXPECTED;
       } else {
         spec.need_foreign_key_check_ |= (upd_ctdef->fk_args_.count() > 0);
-        spec.need_trigger_fire_ |= (upd_ctdef->trig_ctdef_.tg_args_.count() > 0);
+        spec.need_trigger_fire_ |= (upd_ctdef->get_trigger_ctdef().tg_args_.count() > 0);
         ctdefs.at(j) = upd_ctdef;
         for (int64_t j = 0; j < upd_ctdef->fk_args_.count() && !find; ++j) {
           const ObForeignKeyArg &fk_arg = upd_ctdef->fk_args_.at(j);
@@ -2233,7 +2232,7 @@ int ObStaticEngineCG::generate_spec(ObLogInsert &op, ObTableInsertUpSpec &spec, 
       } else {
         spec.check_fk_batch_ = true;
         spec.need_foreign_key_check_ |= (ins_ctdef->fk_args_.count() > 0 || upd_ctdef->fk_args_.count() > 0);
-        spec.need_trigger_fire_ |= (ins_ctdef->trig_ctdef_.tg_args_.count() > 0 || upd_ctdef->trig_ctdef_.tg_args_.count() > 0);
+        spec.need_trigger_fire_ |= (ins_ctdef->get_trigger_ctdef().tg_args_.count() > 0 || upd_ctdef->get_trigger_ctdef().tg_args_.count() > 0);
         for (int64_t i = 0; i < upd_ctdef->fk_args_.count() && spec.check_fk_batch_; ++i) {
           const ObForeignKeyArg &fk_arg = upd_ctdef->fk_args_.at(i);
           if (!fk_arg.use_das_scan_) {
@@ -4251,38 +4250,28 @@ int ObStaticEngineCG::generate_spec(
 
   //set exec_param idx depended
   if (OB_SUCC(ret)) {
-    //add all right children there
-    int64_t subquery_cnt = spec.get_child_cnt() - 1;
+    const int64_t subquery_cnt = spec.get_child_cnt() - 1;
     bool is_all_subquery_deterministic = true;
-    if (OB_FAIL(spec.exec_param_array_.init(subquery_cnt))) {
-    } else {
-      ObFixedArray<ObExpr *, ObIAllocator> cache_vec(phy_plan_->get_allocator());
-      for (int64_t child_idx = 1; OB_SUCC(ret) && child_idx < spec.get_child_cnt(); ++child_idx) {
-        const ObQueryRefRawExpr *subquery_expr = NULL;
-        if (OB_ISNULL(subquery_expr = op.get_subquery_expr(child_idx - 1))) {
-          ret = OB_ERR_UNEXPECTED;
-        } else {
-          cache_vec.reset();
-          if (OB_FAIL(cache_vec.init(subquery_expr->get_param_count()))) {
-          } else if (!subquery_expr->is_deterministic()) {
-            is_all_subquery_deterministic = false;
-          }
-          for (int64_t j = 0; OB_SUCC(ret) && j < subquery_expr->get_param_count(); ++j) {
-            const ObExecParamRawExpr *exec_param = subquery_expr->get_exec_param(j);
-            ObExpr *rt_expr = nullptr;
-            CK(nullptr != exec_param);
-            //OX(rt_expr = ObStaticEngineExprCG::get_rt_expr(*param_expr));
-            OZ(generate_rt_expr(*exec_param, rt_expr));
-            OZ(cache_vec.push_back(rt_expr));
-          }
-          if (OB_SUCC(ret)) {
-            OZ(spec.exec_param_array_.push_back(cache_vec));
-          }
+    OZ(spec.exec_param_array_.prepare_allocate(subquery_cnt, phy_plan_->get_allocator()));
+    for (int64_t i = 0; OB_SUCC(ret) && i < subquery_cnt; ++i) {
+      const ObQueryRefRawExpr *subquery_expr = op.get_subquery_expr(i);
+      if (OB_ISNULL(subquery_expr)) {
+        ret = OB_ERR_UNEXPECTED;
+      } else {
+        auto &params = spec.exec_param_array_.at(i);
+        OZ(params.init(subquery_expr->get_param_count()));
+        is_all_subquery_deterministic &= subquery_expr->is_deterministic();
+        for (int64_t j = 0; OB_SUCC(ret) && j < subquery_expr->get_param_count(); ++j) {
+          const ObExecParamRawExpr *exec_param = subquery_expr->get_exec_param(j);
+          ObExpr *rt_expr = nullptr;
+          CK(OB_NOT_NULL(exec_param));
+          OZ(generate_rt_expr(*exec_param, rt_expr));
+          OZ(params.push_back(rt_expr));
         }
       }
-      if (OB_SUCC(ret) && is_all_subquery_deterministic) {
-        spec.enable_subquery_result_cache_ = true;
-      }
+    }
+    if (OB_SUCC(ret) && is_all_subquery_deterministic) {
+      spec.enable_subquery_result_cache_ = true;
     }
   }
 
@@ -5581,8 +5570,6 @@ int ObStaticEngineCG::set_properties_post(const ObLogPlan &log_plan, ObPhysicalP
   } else if (OB_ISNULL(exec_ctx->get_stmt_factory())
              || OB_ISNULL(exec_ctx->get_stmt_factory()->get_query_ctx())) {
     ret = OB_ERR_UNEXPECTED;
-  } else {
-    ret = phy_plan.set_params_info(*(log_plan.get_optimizer_context().get_params()));
   }
 
   if (OB_SUCC(ret)) {
@@ -6145,20 +6132,6 @@ int ObStaticEngineCG::check_has_global_unique_index(ObLogPlan *log_plan, const u
   return ret;
 }
 
-bool ObStaticEngineCG::table_exists_in_list(DASTableIdList &parent_tables, const uint64_t table_id)
-{
-  bool ret = false;
-  if (!parent_tables.empty()) {
-    DASTableIdList::iterator iter = parent_tables.begin();
-    for (; !ret && iter != parent_tables.end(); iter++) {
-      if (*iter == table_id) {
-        ret = true;
-      }
-    }
-  }
-  return ret;
-}
-
 bool ObStaticEngineCG::column_exists_in_list(const ObIArray<std::pair<uint64_t, uint64_t>> &visited_columns, const uint64_t table_id, const uint64_t column_id)
 {
   bool ret = false;
@@ -6174,7 +6147,7 @@ bool ObStaticEngineCG::column_exists_in_list(const ObIArray<std::pair<uint64_t, 
 
 int ObStaticEngineCG::check_fk_nested_dup_del(const uint64_t table_id,
                               const uint64_t root_table_id,
-                              DASTableIdList &parent_tables,
+                              ObIArray<uint64_t> &parent_tables,
                               bool &is_dup)
 {
   int ret = OB_SUCCESS;
@@ -6194,13 +6167,14 @@ int ObStaticEngineCG::check_fk_nested_dup_del(const uint64_t table_id,
       if (root_table_id == parent_table_id && child_table_id != common::OB_INVALID_ID && del_act == ACTION_CASCADE) {
         if (child_table_id == table_id) {
           is_dup = true;
-        } else if (table_exists_in_list(parent_tables, child_table_id)) {
+        } else if (has_exist_in_array(parent_tables, child_table_id)) {
         } else if (OB_FAIL(SMART_CALL(check_fk_nested_dup_del(table_id, child_table_id, parent_tables, is_dup)))) {
         }
       }
     }
   }
-  if (OB_SUCC(ret) && OB_FAIL(parent_tables.pop_back())) {
+  if (OB_SUCC(ret)) {
+    parent_tables.pop_back();
   }
   return ret;
 }

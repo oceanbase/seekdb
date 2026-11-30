@@ -177,9 +177,6 @@ public:
   common::ObFixedArray<bool, common::ObIAllocator> enable_px_batch_rescans_;
   bool enable_das_group_rescan_;
   ExprFixedArray filter_exprs_;
-  ExprFixedArray output_exprs_;
-  common::ObFixedArray<ObDynamicParamSetter, common::ObIAllocator> left_rescan_params_;
-  common::ObFixedArray<ObDynamicParamSetter, common::ObIAllocator> right_rescan_params_;
 };
 
 class ObSubPlanFilterOp : public ObOperator

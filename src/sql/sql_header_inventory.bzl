@@ -295,7 +295,6 @@ SQL_INTERFACE_CLOSURE_HEADERS = [
     "hybrid_search/ob_query_request.h",
     "hybrid_search/ob_request_base.h",
     "monitor/ob_exec_stat_collector.h",
-    "monitor/ob_phy_operator_stats.h",
     "monitor/ob_sql_plan.h",
     "ob_end_trans_callback.h",
     "ob_end_trans_cb_packet_param.h",

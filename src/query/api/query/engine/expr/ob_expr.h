@@ -653,8 +653,6 @@ public:
                                   ObEvalCtx &ctx,
                                   ObDatum &expr_datum);
 
-  const static uint64_t MAGIC_NUM = 0x6367614D72707845L; // string of "ExprMagc"
-  uint64_t magic_;
   ObExprOperatorType type_;
   // meta data of datum
   ObDatumMeta datum_meta_;

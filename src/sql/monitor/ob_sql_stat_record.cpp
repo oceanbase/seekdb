@@ -98,29 +98,29 @@ int ObSqlStatInfo::init(
     }
 
     if (OB_ISNULL(plan)) {
-      if (!sql.empty()) {
-        sql.to_string(query_sql_, OB_MAX_SQL_STAT_QUERY_SQL_LEN);
-        int32_t size = MIN(sql.length(), OB_MAX_SQL_STAT_QUERY_SQL_LEN);
-        query_sql_[size] = '\0';
-      }
+      write_query_sql(sql);
     } else {
       plan_id_ = plan->get_plan_id();
       plan_type_ = plan->get_plan_type();
       first_load_time_ = plan->stat_.gen_time_;
-      ObString src_stmt;
-      if (plan->need_param()) {
-        src_stmt = plan->stat_.stmt_;
-      } else {
-        src_stmt = plan->stat_.raw_sql_;
-      }
-      if (!src_stmt.empty()) {
-        src_stmt.to_string(query_sql_, OB_MAX_SQL_STAT_QUERY_SQL_LEN);
-        int32_t size = MIN(src_stmt.length(), OB_MAX_SQL_STAT_QUERY_SQL_LEN);
-        query_sql_[size] = '\0';
-      }
     }
   }
   return ret;
+}
+
+void ObSqlStatInfo::write_query_sql(const ObString &sql)
+{
+  if (nullptr != query_sql_) {
+    query_sql_[0] = '\0';
+    if (!sql.empty()) {
+      sql.to_string(query_sql_, OB_MAX_SQL_STAT_QUERY_SQL_LEN);
+    }
+  }
+}
+
+void ObSqlStatInfo::copy_query_sql_from_plan(const ObPhysicalPlan &plan)
+{
+  write_query_sql(plan.need_param() ? plan.stat_.stmt_ : plan.stat_.raw_sql_);
 }
 
 void ObSqlStatInfo::reset()
@@ -129,8 +129,9 @@ void ObSqlStatInfo::reset()
   plan_id_ = 0;
   plan_type_ = 0;
   parsing_db_id_ = 0;
-  query_sql_[0] = '\0';
-  query_sql_[OB_MAX_SQL_STAT_QUERY_SQL_LEN] = '\0';
+  if (nullptr != query_sql_) {
+    query_sql_[0] = '\0';
+  }
   sql_cs_type_ = common::CS_TYPE_INVALID;
   sql_type_ = 0;
   parsing_db_name_[0] = '\0';
@@ -148,7 +149,9 @@ int ObSqlStatInfo::assign(const ObSqlStatInfo& other)
     plan_type_ = other.get_plan_type();
     parsing_db_id_ = other.get_parsing_db_id();
     parsing_user_id_ = other.get_parsing_user_id();
-    MEMCPY(query_sql_, other.get_query_sql(), static_cast<ObString::obstr_size_t>(STRLEN(other.get_query_sql()) + 1));
+    if (nullptr != query_sql_) {
+      MEMCPY(query_sql_, other.get_query_sql(), STRLEN(other.get_query_sql()) + 1);
+    }
     MEMCPY(parsing_db_name_, other.get_parsing_db_name(), static_cast<ObString::obstr_size_t>(STRLEN(other.get_parsing_db_name()) + 1));
     sql_cs_type_ = other.get_sql_cs_type();
     sql_type_ = other.get_sql_type();
@@ -175,24 +178,10 @@ void ObExecutingSqlStatRecord::reset()
 #define DEF_SQL_STAT_ITEM_INIT(def_name)           \
   def_name##_start_ = 0;                             \
   def_name##_end_ = 0;
-  DEF_SQL_STAT_ITEM_INIT(disk_reads);
-  DEF_SQL_STAT_ITEM_INIT(buffer_gets);
   DEF_SQL_STAT_ITEM_INIT(elapsed_time);
-  DEF_SQL_STAT_ITEM_INIT(cpu_time);
-  DEF_SQL_STAT_ITEM_INIT(ccwait);
-  DEF_SQL_STAT_ITEM_INIT(userio_wait);
-  DEF_SQL_STAT_ITEM_INIT(apwait);
-  DEF_SQL_STAT_ITEM_INIT(physical_read_requests);
-  DEF_SQL_STAT_ITEM_INIT(physical_read_bytes);
-  DEF_SQL_STAT_ITEM_INIT(write_throttle);
   DEF_SQL_STAT_ITEM_INIT(rows_processed);
-  DEF_SQL_STAT_ITEM_INIT(memstore_read_rows);
-  DEF_SQL_STAT_ITEM_INIT(minor_ssstore_read_rows);
-  DEF_SQL_STAT_ITEM_INIT(major_ssstore_read_rows);
-  DEF_SQL_STAT_ITEM_INIT(rpc);
   DEF_SQL_STAT_ITEM_INIT(fetches);
   DEF_SQL_STAT_ITEM_INIT(partition);
-  DEF_SQL_STAT_ITEM_INIT(nested_sql);
 #undef DEF_SQL_STAT_ITEM_INIT
 }
 
@@ -203,24 +192,10 @@ int ObExecutingSqlStatRecord::assign(const ObExecutingSqlStatRecord& other)
 #define DEF_SQL_STAT_ITEM_COPY(def_name)           \
   def_name##_start_ = other.def_name##_start_;     \
   def_name##_end_ = other.def_name##_end_;  
-  DEF_SQL_STAT_ITEM_COPY(disk_reads);
-  DEF_SQL_STAT_ITEM_COPY(buffer_gets);
   DEF_SQL_STAT_ITEM_COPY(elapsed_time);
-  DEF_SQL_STAT_ITEM_COPY(cpu_time);
-  DEF_SQL_STAT_ITEM_COPY(ccwait);
-  DEF_SQL_STAT_ITEM_COPY(userio_wait);
-  DEF_SQL_STAT_ITEM_COPY(apwait);
-  DEF_SQL_STAT_ITEM_COPY(physical_read_requests);
-  DEF_SQL_STAT_ITEM_COPY(physical_read_bytes);
-  DEF_SQL_STAT_ITEM_COPY(write_throttle);
   DEF_SQL_STAT_ITEM_COPY(rows_processed);
-  DEF_SQL_STAT_ITEM_COPY(memstore_read_rows);
-  DEF_SQL_STAT_ITEM_COPY(minor_ssstore_read_rows);
-  DEF_SQL_STAT_ITEM_COPY(major_ssstore_read_rows);
-  DEF_SQL_STAT_ITEM_COPY(rpc);
   DEF_SQL_STAT_ITEM_COPY(fetches);
   DEF_SQL_STAT_ITEM_COPY(partition);
-  DEF_SQL_STAT_ITEM_COPY(nested_sql);
 #undef DEF_SQL_STAT_ITEM_COPY
   return OB_SUCCESS;
 }
@@ -320,24 +295,10 @@ int ObExecutedSqlStatRecord::sum_stat_value(ObExecutingSqlStatRecord& executing_
   (void)ATOMIC_AAF(&executions_total_, executing_record.get_is_in_retry()? 0:1 );
   (void)ATOMIC_AAF(&retry_total_, executing_record.get_is_in_retry()? 1:0 );
   
-  (void)ATOMIC_AAF(&disk_reads_total_, executing_record.get_disk_reads_delta());
-  (void)ATOMIC_AAF(&buffer_gets_total_, executing_record.get_buffer_gets_delta());
   (void)ATOMIC_AAF(&elapsed_time_total_, executing_record.get_elapsed_time_delta());
-  (void)ATOMIC_AAF(&cpu_time_total_, executing_record.get_cpu_time_delta());
-  (void)ATOMIC_AAF(&ccwait_total_, executing_record.get_ccwait_delta());
-  (void)ATOMIC_AAF(&userio_wait_total_, executing_record.get_userio_wait_delta());
-  (void)ATOMIC_AAF(&apwait_total_, executing_record.get_apwait_delta());
-  (void)ATOMIC_AAF(&physical_read_requests_total_, executing_record.get_physical_read_requests_delta());
-  (void)ATOMIC_AAF(&physical_read_bytes_total_, executing_record.get_physical_read_bytes_delta());
-  (void)ATOMIC_AAF(&write_throttle_total_, executing_record.get_write_throttle_delta());
   (void)ATOMIC_AAF(&rows_processed_total_, executing_record.get_rows_processed_delta());
-  (void)ATOMIC_AAF(&memstore_read_rows_total_, executing_record.get_memstore_read_rows_delta());
-  (void)ATOMIC_AAF(&minor_ssstore_read_rows_total_, executing_record.get_minor_ssstore_read_rows_delta());
-  (void)ATOMIC_AAF(&major_ssstore_read_rows_total_, executing_record.get_major_ssstore_read_rows_delta());
-  (void)ATOMIC_AAF(&rpc_total_, executing_record.get_rpc_delta());
   (void)ATOMIC_AAF(&fetches_total_, executing_record.get_fetches_delta());
   (void)ATOMIC_AAF(&partition_total_, executing_record.get_partition_delta());
-  (void)ATOMIC_AAF(&nested_sql_total_, executing_record.get_nested_sql_delta());
   (void)ATOMIC_AAF(&plan_cache_hit_total_, executing_record.is_plan_cache_hit());
   return OB_SUCCESS;
 }
@@ -348,24 +309,10 @@ int ObExecutedSqlStatRecord::sum_stat_value(ObExecutedSqlStatRecord& executed_re
   (void)ATOMIC_AAF(&executions_total_, executed_record.get_executions_total() );
   (void)ATOMIC_AAF(&retry_total_, executed_record.get_retry_total() );
   
-  (void)ATOMIC_AAF(&disk_reads_total_, executed_record.get_disk_reads_total());
-  (void)ATOMIC_AAF(&buffer_gets_total_, executed_record.get_buffer_gets_total());
   (void)ATOMIC_AAF(&elapsed_time_total_, executed_record.get_elapsed_time_total());
-  (void)ATOMIC_AAF(&cpu_time_total_, executed_record.get_cpu_time_total());
-  (void)ATOMIC_AAF(&ccwait_total_, executed_record.get_ccwait_total());
-  (void)ATOMIC_AAF(&userio_wait_total_, executed_record.get_userio_wait_total());
-  (void)ATOMIC_AAF(&apwait_total_, executed_record.get_apwait_total());
-  (void)ATOMIC_AAF(&physical_read_requests_total_, executed_record.get_physical_read_requests_total());
-  (void)ATOMIC_AAF(&physical_read_bytes_total_, executed_record.get_physical_read_bytes_total());
-  (void)ATOMIC_AAF(&write_throttle_total_, executed_record.get_write_throttle_total());
   (void)ATOMIC_AAF(&rows_processed_total_, executed_record.get_rows_processed_total());
-  (void)ATOMIC_AAF(&memstore_read_rows_total_, executed_record.get_memstore_read_rows_total());
-  (void)ATOMIC_AAF(&minor_ssstore_read_rows_total_, executed_record.get_minor_ssstore_read_rows_total());
-  (void)ATOMIC_AAF(&major_ssstore_read_rows_total_, executed_record.get_major_ssstore_read_rows_total());
-  (void)ATOMIC_AAF(&rpc_total_, executed_record.get_rpc_total());
   (void)ATOMIC_AAF(&fetches_total_, executed_record.get_fetches_total());
   (void)ATOMIC_AAF(&partition_total_, executed_record.get_partition_total());
-  (void)ATOMIC_AAF(&nested_sql_total_, executed_record.get_nested_sql_total());
   return OB_SUCCESS;
 }
 int ObExecutedSqlStatRecord::assign(const ObExecutedSqlStatRecord& other)
@@ -374,28 +321,13 @@ int ObExecutedSqlStatRecord::assign(const ObExecutedSqlStatRecord& other)
   if (OB_FAIL(sql_stat_info_.assign(other.get_sql_stat_info()))){
   } else {
 #define DEF_ASSIGN_FUNC(def_name)                                           \
-    def_name##_total_ = other.get_##def_name##_total();                     \
-    def_name##_last_snap_ = other.get_##def_name##_last_snap();
+    def_name##_total_ = other.get_##def_name##_total();
     DEF_ASSIGN_FUNC(executions);
-    DEF_ASSIGN_FUNC(disk_reads);
-    DEF_ASSIGN_FUNC(buffer_gets);
     DEF_ASSIGN_FUNC(elapsed_time);
-    DEF_ASSIGN_FUNC(cpu_time);
-    DEF_ASSIGN_FUNC(ccwait);
-    DEF_ASSIGN_FUNC(userio_wait);
-    DEF_ASSIGN_FUNC(apwait);
-    DEF_ASSIGN_FUNC(physical_read_requests);
-    DEF_ASSIGN_FUNC(physical_read_bytes);
-    DEF_ASSIGN_FUNC(write_throttle);
     DEF_ASSIGN_FUNC(rows_processed);
-    DEF_ASSIGN_FUNC(memstore_read_rows);
-    DEF_ASSIGN_FUNC(minor_ssstore_read_rows);
-    DEF_ASSIGN_FUNC(major_ssstore_read_rows);
-    DEF_ASSIGN_FUNC(rpc);
     DEF_ASSIGN_FUNC(fetches);
     DEF_ASSIGN_FUNC(retry);
     DEF_ASSIGN_FUNC(partition);
-    DEF_ASSIGN_FUNC(nested_sql);
     DEF_ASSIGN_FUNC(plan_cache_hit);
 #undef DEF_ASSIGN_FUNC
   }
@@ -407,28 +339,13 @@ int ObExecutedSqlStatRecord::reset()
   int ret = OB_SUCCESS;
   sql_stat_info_.reset();
 #define DEF_RESET_FUNC(def_name)             \
-    def_name##_total_ = 0;                   \
-    def_name##_last_snap_ = 0;
+    def_name##_total_ = 0;
     DEF_RESET_FUNC(executions);
-    DEF_RESET_FUNC(disk_reads);
-    DEF_RESET_FUNC(buffer_gets);
     DEF_RESET_FUNC(elapsed_time);
-    DEF_RESET_FUNC(cpu_time);
-    DEF_RESET_FUNC(ccwait);
-    DEF_RESET_FUNC(userio_wait);
-    DEF_RESET_FUNC(apwait);
-    DEF_RESET_FUNC(physical_read_requests);
-    DEF_RESET_FUNC(physical_read_bytes);
-    DEF_RESET_FUNC(write_throttle);
     DEF_RESET_FUNC(rows_processed);
-    DEF_RESET_FUNC(memstore_read_rows);
-    DEF_RESET_FUNC(minor_ssstore_read_rows);
-    DEF_RESET_FUNC(major_ssstore_read_rows);
-    DEF_RESET_FUNC(rpc);
     DEF_RESET_FUNC(fetches);
     DEF_RESET_FUNC(retry);
     DEF_RESET_FUNC(partition);
-    DEF_RESET_FUNC(nested_sql);
     DEF_RESET_FUNC(plan_cache_hit);
 #undef DEF_RESET_FUNC
 

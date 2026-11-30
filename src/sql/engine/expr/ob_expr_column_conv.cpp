@@ -693,7 +693,7 @@ int ObExprColumnConv::column_convert_batch(const ObExpr &expr,
 
           if (OB_FAIL(ret) && ctx.exec_ctx_.get_my_session()->is_diagnosis_enabled()) {
             // overwrite ret on diagnosis node
-            if (OB_FAIL(ctx.exec_ctx_.get_diagnosis_manager().add_warning_info(ret, i))) {
+            if (OB_FAIL(ctx.exec_ctx_.add_diagnosis_warning(ret, i))) {
             } else {
               // set null to avoid accessing invalid data before setting skip
               // in ObTableScanOp::do_diagnosis
@@ -706,8 +706,9 @@ int ObExprColumnConv::column_convert_batch(const ObExpr &expr,
     }
 
     if (OB_SUCC(ret) && ctx.exec_ctx_.get_my_session()->is_diagnosis_enabled()) {
-      if (OB_FAIL(calc_column_name_for_diagnosis(expr, ctx,
-                                                ctx.exec_ctx_.get_diagnosis_manager()))) {
+      ObDiagnosisManager *manager = nullptr;
+      if (OB_FAIL(ctx.exec_ctx_.get_diagnosis_manager(manager))) {
+      } else if (OB_FAIL(calc_column_name_for_diagnosis(expr, ctx, *manager))) {
       }
     }
   }
@@ -875,7 +876,7 @@ int ObExprColumnConv::inner_loop_for_convert_batch(const ObExpr &expr,
 
       if (OB_FAIL(ret) && ctx.exec_ctx_.get_my_session()->is_diagnosis_enabled()) {
         // overwrite ret on diagnosis node
-        if (OB_FAIL(ctx.exec_ctx_.get_diagnosis_manager().add_warning_info(ret, i))) {
+        if (OB_FAIL(ctx.exec_ctx_.add_diagnosis_warning(ret, i))) {
         } else {
           results[i].set_null();
         }

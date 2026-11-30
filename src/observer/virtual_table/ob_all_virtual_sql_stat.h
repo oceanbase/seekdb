@@ -138,7 +138,7 @@ private:
   common::ObString ipstr_;
   int32_t port_;
   ObAllVirtualSqlStatIter iter_;
-  sql::ObExecutedSqlStatRecord *last_sql_stat_record_;
+  sql::OwnedSqlStatRecord *last_sql_stat_record_;
 };
 
 

@@ -845,14 +845,21 @@ int ObTableParam::construct_columns_and_projector(
     for (int32_t i = 0; OB_SUCC(ret) && i < access_col_ids->count(); ++i) {
       tmp_col_extend.reset();
       const uint64_t column_id = access_col_ids->at(i);
-      const ObColumnSchemaV2 *column_schema = NULL;
+      const bool is_hidden_scan_column = OB_UNLIKELY(
+          common::OB_HIDDEN_TRANS_VERSION_COLUMN_ID == column_id ||
+          common::OB_HIDDEN_SQL_SEQUENCE_COLUMN_ID == column_id ||
+          common::OB_HIDDEN_GROUP_IDX_COLUMN_ID == column_id);
+      const ObColumnSchemaV2 *column_schema = is_hidden_scan_column
+          ? nullptr : table_schema.get_column_schema(column_id);
       ObColumnParam *column = NULL;
       int32_t col_index = OB_INVALID_INDEX;
       int32_t mem_col_index = OB_INVALID_INDEX;
-      if (OB_FAIL(alloc_column(allocator_, column))) {
-      } else if (OB_UNLIKELY(common::OB_HIDDEN_TRANS_VERSION_COLUMN_ID == column_id) ||
-                 common::OB_HIDDEN_SQL_SEQUENCE_COLUMN_ID == column_id ||
-                 common::OB_HIDDEN_GROUP_IDX_COLUMN_ID == column_id) {
+      if (!is_hidden_scan_column && OB_ISNULL(column_schema)) {
+        ret = OB_ERR_UNEXPECTED;
+      } else if (!is_hidden_scan_column && column_schema->is_rowkey_column()) {
+        continue;
+      } else if (OB_FAIL(alloc_column(allocator_, column))) {
+      } else if (is_hidden_scan_column) {
         ObObjMeta meta_type;
         meta_type.set_int();
         column->set_column_id(column_id);
@@ -863,11 +870,6 @@ int ObTableParam::construct_columns_and_projector(
             common::OB_HIDDEN_SQL_SEQUENCE_COLUMN_ID != column_id) {
           access_virtual_col_cnt_++;
         }
-      } else if (OB_ISNULL(column_schema = table_schema.get_column_schema(column_id))) {
-        ret = OB_ERR_UNEXPECTED;
-      } else if (column_schema->is_rowkey_column()) {
-        // continue if is rowkeycolumn
-        continue;
       } else {
         if(OB_FAIL(convert_column_schema_to_param(*column_schema, *column))) {
         } else {

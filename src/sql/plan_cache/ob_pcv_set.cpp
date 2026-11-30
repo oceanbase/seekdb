@@ -41,13 +41,12 @@ int ObPCVSet::init(ObILibCacheCtx &ctx, const ObILibCacheObject *obj)
   } else if (NULL == (pc_alloc_ = lib_cache_->get_pc_allocator())) {
     ret = OB_INVALID_ARGUMENT;
   } else {
-    if (OB_FAIL(pc_key_.deep_copy(allocator_, pc_ctx.fp_result_.pc_key_))) {
-    } else if (OB_FAIL(deep_copy_sql(pc_ctx.raw_sql_))) {
-    } else {
-      is_inited_ = true;
-      normal_parse_const_cnt_ = pc_ctx.normal_parse_const_cnt_;
-      LOG_TRACE("inited pcv set", K(pc_key_), K(ObTimeUtility::current_time()));
-    }
+    const ObPlanCacheKey &key = pc_ctx.fp_result_.pc_key_;
+    key_db_id_ = key.db_id_;
+    key_namespace_ = key.namespace_;
+    is_inited_ = true;
+    normal_parse_const_cnt_ = pc_ctx.normal_parse_const_cnt_;
+    LOG_TRACE("inited pcv set", K(key), K(ObTimeUtility::current_time()));
   }
   return ret;
 }
@@ -65,11 +64,8 @@ void ObPCVSet::destroy()
         pcv = NULL;
       }
     }
-    pc_key_.destory(allocator_);
-    pc_key_.reset();
-    if (NULL != sql_.ptr()) {
-      allocator_.free(sql_.ptr());
-    }
+    key_db_id_ = common::OB_INVALID_ID;
+    key_namespace_ = NS_INVALID;
 
     // free sql_id list
     for (int64_t i = 0; i < sql_ids_.count(); i++) {
@@ -78,7 +74,6 @@ void ObPCVSet::destroy()
       }
     }
     sql_ids_.reset();
-    sql_.reset();
     normal_parse_const_cnt_ = 0;
     plan_num_ = 0;
     need_check_gen_tbl_col_ = false;
@@ -285,16 +280,6 @@ int ObPCVSet::create_pcv_and_add_plan(ObPlanCacheObject *cache_obj,
   return ret;
 }
 
-int ObPCVSet::deep_copy_sql(const ObString &sql)
-{
-  int ret = OB_SUCCESS;
-  if (OB_ISNULL(sql.ptr())) {
-    SQL_PC_LOG(TRACE, "sql is empty, ignore copy sql", K(ret), K(lbt()));
-  } else if (OB_FAIL(ob_write_string(allocator_, sql, sql_))) {
-  }
-  return ret;
-}
-
 int ObPCVSet::create_new_pcv(ObPlanCacheValue *&new_pcv)
 {
   int ret = OB_SUCCESS;
@@ -352,7 +337,9 @@ int ObPCVSet::set_raw_param_info_if_needed(ObPlanCacheObject *cache_obj)
   } else {
     for (int64_t i = 0; i < plan->get_field_columns().count(); i++) {
       const ObField &cur_field = plan->get_field_columns().at(i);
-      if (!cur_field.is_paramed_select_item_ || OB_ISNULL(cur_field.paramed_ctx_)) {
+      if (!cur_field.is_paramed_select_item_) {
+        // Static column names do not take part in parameterized duplicate checks.
+      } else if (OB_ISNULL(cur_field.paramed_ctx_)) {
         ret = OB_INVALID_ARGUMENT;
       } else if (visited_idx.has_member(i) || !cur_field.paramed_ctx_->need_check_dup_name_) {
         // do nothing
@@ -366,7 +353,9 @@ int ObPCVSet::set_raw_param_info_if_needed(ObPlanCacheObject *cache_obj)
         col_item.reset();
         for (int64_t j = i + 1; OB_SUCC(ret) && j < plan->get_field_columns().count(); j++) {
           const ObField &next_field = plan->get_field_columns().at(j);
-          if (!next_field.is_paramed_select_item_ || OB_ISNULL(next_field.paramed_ctx_)) {
+          if (!next_field.is_paramed_select_item_) {
+            // do nothing
+          } else if (OB_ISNULL(next_field.paramed_ctx_)) {
             ret = OB_INVALID_ARGUMENT;
           } else if (visited_idx.has_member(j) || !next_field.paramed_ctx_->need_check_dup_name_) {
             // do nothing

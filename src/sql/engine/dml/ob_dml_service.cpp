@@ -639,9 +639,9 @@ int ObDMLService::process_insert_row(const ObInsCtDef &ins_ctdef,
       ret = OB_ERR_UNEXPECTED;
     } else if (OB_FAIL(check_nested_sql_legality(dml_op.get_exec_ctx(), ins_ctdef.das_ctdef_.index_tid_))) {
     } else if (OB_FAIL(TriggerHandle::init_param_new_row(
-        eval_ctx, ins_ctdef.trig_ctdef_, ins_rtdef.trig_rtdef_))) {
+        eval_ctx, ins_ctdef.get_trigger_ctdef(), ins_rtdef.trig_rtdef_))) {
     } else if (OB_FAIL(TriggerHandle::do_handle_before_row(
-        dml_op, ins_ctdef.das_base_ctdef_, ins_ctdef.trig_ctdef_, ins_rtdef.trig_rtdef_))) {
+        dml_op, ins_ctdef.das_base_ctdef_, ins_ctdef.get_trigger_ctdef(), ins_rtdef.trig_rtdef_))) {
     }
     if (OB_FAIL(ret)) {
     } else if (OB_FAIL(check_row_null(ins_ctdef.new_row_,
@@ -748,9 +748,9 @@ int ObDMLService::process_delete_row(const ObDelCtDef &del_ctdef,
 
     if (OB_SUCC(ret) && !is_skipped) {
       if (OB_FAIL(TriggerHandle::init_param_old_row(
-        dml_op.get_eval_ctx(), del_ctdef.trig_ctdef_, del_rtdef.trig_rtdef_))) {
+        dml_op.get_eval_ctx(), del_ctdef.get_trigger_ctdef(), del_rtdef.trig_rtdef_))) {
       } else if (OB_FAIL(TriggerHandle::do_handle_before_row(
-          dml_op, del_ctdef.das_base_ctdef_, del_ctdef.trig_ctdef_, del_rtdef.trig_rtdef_))) {
+          dml_op, del_ctdef.das_base_ctdef_, del_ctdef.get_trigger_ctdef(), del_rtdef.trig_rtdef_))) {
       }
     }
     LOG_DEBUG("process delete row", K(ret), K(is_skipped),
@@ -811,9 +811,9 @@ int ObDMLService::process_update_row(const ObUpdCtDef &upd_ctdef,
         ret = OB_ERR_UNEXPECTED;
       } else if (OB_FAIL(check_nested_sql_legality(dml_op.get_exec_ctx(), upd_ctdef.dupd_ctdef_.index_tid_))) {
       } else if (OB_FAIL(TriggerHandle::init_param_rows(
-          dml_op.get_eval_ctx(), upd_ctdef.trig_ctdef_, upd_rtdef.trig_rtdef_))) {
+          dml_op.get_eval_ctx(), upd_ctdef.get_trigger_ctdef(), upd_rtdef.trig_rtdef_))) {
       } else if (OB_FAIL(TriggerHandle::do_handle_before_row(
-          dml_op, upd_ctdef.das_base_ctdef_, upd_ctdef.trig_ctdef_, upd_rtdef.trig_rtdef_))) {
+          dml_op, upd_ctdef.das_base_ctdef_, upd_ctdef.get_trigger_ctdef(), upd_rtdef.trig_rtdef_))) {
       }
       if (OB_FAIL(ret)) {
       } else if (OB_FAIL(check_row_null(upd_ctdef.new_row_,
@@ -1265,12 +1265,12 @@ int ObDMLService::init_trigger_for_insert(
   ObIArray<ObExpr*> &clear_exprs)
 {
   int ret = OB_SUCCESS;
-  if (!ins_ctdef.is_primary_index_ || 0 >= ins_ctdef.trig_ctdef_.tg_args_.count()) {
+  if (!ins_ctdef.is_primary_index_ || 0 >= ins_ctdef.get_trigger_ctdef().tg_args_.count()) {
     // nothing
-  } else if (OB_FAIL(TriggerHandle::init_trigger_params(dml_rtctx, ins_ctdef.trig_ctdef_.tg_event_,
-                          ins_ctdef.trig_ctdef_, ins_rtdef.trig_rtdef_))) {
+  } else if (OB_FAIL(TriggerHandle::init_trigger_params(dml_rtctx, ins_ctdef.get_trigger_ctdef().tg_event_,
+                          ins_ctdef.get_trigger_ctdef(), ins_rtdef.trig_rtdef_))) {
   } else {
-    append(clear_exprs, ins_ctdef.trig_ctdef_.new_row_exprs_);
+    append(clear_exprs, ins_ctdef.get_trigger_ctdef().new_row_exprs_);
   }
   return ret;
 }
@@ -1354,11 +1354,11 @@ int ObDMLService::init_trigger_for_delete(
   ObDMLRtCtx &dml_rtctx, const ObDelCtDef &del_ctdef, ObDelRtDef &del_rtdef)
 {
   int ret = OB_SUCCESS;
-  if (del_ctdef.is_primary_index_ && 0 < del_ctdef.trig_ctdef_.tg_args_.count()) {
-    OZ(TriggerHandle::init_trigger_params(dml_rtctx, del_ctdef.trig_ctdef_.tg_event_,
-                                del_ctdef.trig_ctdef_, del_rtdef.trig_rtdef_));
+  if (del_ctdef.is_primary_index_ && 0 < del_ctdef.get_trigger_ctdef().tg_args_.count()) {
+    OZ(TriggerHandle::init_trigger_params(dml_rtctx, del_ctdef.get_trigger_ctdef().tg_event_,
+                                del_ctdef.get_trigger_ctdef(), del_rtdef.trig_rtdef_));
     LOG_DEBUG("debug delete trigger init", K(ret), K(del_ctdef.is_primary_index_),
-      K(del_ctdef.trig_ctdef_.tg_args_.count()));
+      K(del_ctdef.get_trigger_ctdef().tg_args_.count()));
   }
   return ret;
 }
@@ -1467,15 +1467,15 @@ int ObDMLService::init_trigger_for_update(
 {
   UNUSED(dml_op);
   int ret = OB_SUCCESS;
-  if (!upd_ctdef.is_primary_index_ || 0 >= upd_ctdef.trig_ctdef_.tg_args_.count()) {
+  if (!upd_ctdef.is_primary_index_ || 0 >= upd_ctdef.get_trigger_ctdef().tg_args_.count()) {
     // nothing
-  } else if (OB_FAIL(TriggerHandle::init_trigger_params(dml_rtctx, upd_ctdef.trig_ctdef_.tg_event_,
-                          upd_ctdef.trig_ctdef_, upd_rtdef.trig_rtdef_))) {
+  } else if (OB_FAIL(TriggerHandle::init_trigger_params(dml_rtctx, upd_ctdef.get_trigger_ctdef().tg_event_,
+                          upd_ctdef.get_trigger_ctdef(), upd_rtdef.trig_rtdef_))) {
   } else {
     ObSEArray<ObExpr *, 4> new_exprs;
-    for (int64_t i = 0; i < upd_ctdef.trig_ctdef_.new_row_exprs_.count() && OB_SUCC(ret); ++i) {
-      if (upd_ctdef.trig_ctdef_.new_row_exprs_.at(i) != upd_ctdef.trig_ctdef_.old_row_exprs_.at(i)) {
-        OZ(new_exprs.push_back(upd_ctdef.trig_ctdef_.new_row_exprs_.at(i)));
+    for (int64_t i = 0; i < upd_ctdef.get_trigger_ctdef().new_row_exprs_.count() && OB_SUCC(ret); ++i) {
+      if (upd_ctdef.get_trigger_ctdef().new_row_exprs_.at(i) != upd_ctdef.get_trigger_ctdef().old_row_exprs_.at(i)) {
+        OZ(new_exprs.push_back(upd_ctdef.get_trigger_ctdef().new_row_exprs_.at(i)));
       }
     }
     if (OB_SUCC(ret)) {
@@ -2138,17 +2138,17 @@ int ObDMLService::handle_after_processing_multi_row(ObDMLModifyRowsList *dml_mod
           }
         }
         // process after row trigger
-        if (OB_SUCC(ret) && dml_ctdef.trig_ctdef_.all_tm_points_.has_after_row()) {
+        if (OB_SUCC(ret) && dml_ctdef.get_trigger_ctdef().all_tm_points_.has_after_row()) {
           ObEvalCtx &eval_ctx = op.get_eval_ctx();
           if (dml_event != t_insert && dml_event != t_update && dml_event != t_delete) {
             ret = OB_ERR_UNEXPECTED;
           } else if (t_insert == dml_event && OB_FAIL(TriggerHandle::init_param_new_row(
-              eval_ctx, dml_ctdef.trig_ctdef_, dml_rtdef.trig_rtdef_))) {
+              eval_ctx, dml_ctdef.get_trigger_ctdef(), dml_rtdef.trig_rtdef_))) {
           } else if (t_delete == dml_event && OB_FAIL(TriggerHandle::init_param_old_row(
-              eval_ctx, dml_ctdef.trig_ctdef_, dml_rtdef.trig_rtdef_))) {
+              eval_ctx, dml_ctdef.get_trigger_ctdef(), dml_rtdef.trig_rtdef_))) {
           } else if (t_update == dml_event && OB_FAIL(TriggerHandle::init_param_rows(
-              eval_ctx, dml_ctdef.trig_ctdef_, dml_rtdef.trig_rtdef_))) {
-          } else if (OB_FAIL(TriggerHandle::do_handle_after_row(op, dml_ctdef.trig_ctdef_, dml_rtdef.trig_rtdef_, dml_event))) {
+              eval_ctx, dml_ctdef.get_trigger_ctdef(), dml_rtdef.trig_rtdef_))) {
+          } else if (OB_FAIL(TriggerHandle::do_handle_after_row(op, dml_ctdef.get_trigger_ctdef(), dml_rtdef.trig_rtdef_, dml_event))) {
           }
         }
       }
@@ -2189,7 +2189,7 @@ int ObDMLService::handle_after_processing_single_row(ObDMLModifyRowNode &modify_
       } else if (OB_FAIL(ForeignKeyHandle::do_handle(op, dml_ctdef, dml_rtdef))) {
       }
     }
-    if (OB_SUCC(ret) && OB_FAIL(TriggerHandle::do_handle_after_row(op, dml_ctdef.trig_ctdef_, dml_rtdef.trig_rtdef_, dml_event))) {
+    if (OB_SUCC(ret) && OB_FAIL(TriggerHandle::do_handle_after_row(op, dml_ctdef.get_trigger_ctdef(), dml_rtdef.trig_rtdef_, dml_event))) {
     }
   }
   return ret;

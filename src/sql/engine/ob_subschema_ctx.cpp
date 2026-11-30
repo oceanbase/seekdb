@@ -204,17 +204,17 @@ OB_DEF_SERIALIZE_SIZE(ObSubSchemaValue)
 OB_DEF_SERIALIZE(ObSubSchemaCtx)
 {
   int ret = OB_SUCCESS;
-  if (!is_inited_ || subschema_array_.empty()) { // do nothing
+  if (!is_inited() || storage_->subschema_array_.empty()) { // do nothing
   } else { // subschema count more then zero
-    const uint32_t subschema_count = subschema_array_.count();
+    const uint32_t subschema_count = storage_->subschema_array_.count();
     OB_UNIS_ENCODE(subschema_count);
     OB_UNIS_ENCODE(used_subschema_id_);
     if (OB_FAIL(ret)) {
     } else {
-      for (int64_t i = 0; OB_SUCC(ret) && i < subschema_array_.count(); ++i) {
-        if (OB_LIKELY(subschema_array_.at(i).is_valid())) {
+      for (int64_t i = 0; OB_SUCC(ret) && i < storage_->subschema_array_.count(); ++i) {
+        if (OB_LIKELY(storage_->subschema_array_.at(i).is_valid())) {
           OB_UNIS_ENCODE(i);
-          OB_UNIS_ENCODE(subschema_array_.at(i));
+          OB_UNIS_ENCODE(storage_->subschema_array_.at(i));
         }
       }
     }
@@ -229,7 +229,7 @@ OB_DEF_DESERIALIZE(ObSubSchemaCtx)
   OB_UNIS_DECODE(subschema_count);
   if (OB_FAIL(ret)) {
   } else if (subschema_count > 0) {
-    if (!is_inited_ && OB_FAIL(init())) {
+    if (!is_inited() && OB_FAIL(init())) {
     } else {
       OB_UNIS_DECODE(used_subschema_id_);
       if (OB_FAIL(ret)) {
@@ -254,15 +254,15 @@ OB_DEF_DESERIALIZE(ObSubSchemaCtx)
 OB_DEF_SERIALIZE_SIZE(ObSubSchemaCtx)
 {
   int64_t len = 0;
-  if (!is_inited_ || subschema_array_.empty()) { // do nothing
+  if (!is_inited() || storage_->subschema_array_.empty()) { // do nothing
   } else { // subschema count more then zero
-    uint32_t subschema_count = subschema_array_.count();
+    uint32_t subschema_count = storage_->subschema_array_.count();
     OB_UNIS_ADD_LEN(subschema_count);
     OB_UNIS_ADD_LEN(used_subschema_id_);
-    for (int64_t i = 0; i < subschema_array_.count(); ++i) {
-      if (OB_LIKELY(subschema_array_.at(i).is_valid())) {
+    for (int64_t i = 0; i < storage_->subschema_array_.count(); ++i) {
+      if (OB_LIKELY(storage_->subschema_array_.at(i).is_valid())) {
         OB_UNIS_ADD_LEN(i);
-        OB_UNIS_ADD_LEN(subschema_array_.at(i));
+        OB_UNIS_ADD_LEN(storage_->subschema_array_.at(i));
       }
     }
   }
@@ -281,9 +281,9 @@ int ObSubSchemaCtx::assgin(const ObSubSchemaCtx &other)
     }
     if (!is_inited() && OB_FAIL(init())) {
     } else {
-      for (int64_t i = 0; OB_SUCC(ret) && i < other.get_subschema_array().count(); ++i) {
+      for (int64_t i = 0; OB_SUCC(ret) && i < other.storage_->subschema_array_.count(); ++i) {
         uint64_t subschema_id = i;
-        const ObSubSchemaValue src = other.get_subschema_array().at(subschema_id);
+        const ObSubSchemaValue src = other.storage_->subschema_array_.at(subschema_id);
         ObSubSchemaValue dst = src;
         if (OB_FAIL(dst.deep_copy_value(src.value_, allocator_))) {
         } else if (OB_FAIL(set_subschema(i, dst))) {
@@ -298,48 +298,41 @@ int ObSubSchemaCtx::assgin(const ObSubSchemaCtx &other)
 int ObSubSchemaCtx::init()
 {
   int ret = OB_SUCCESS;
-  if (is_inited_) {
+  Storage *storage = nullptr;
+  if (is_inited()) {
     ret = OB_ERR_UNEXPECTED;
+  } else if (OB_ISNULL(storage = OB_NEWx(Storage, &allocator_))) {
+    ret = OB_ALLOCATE_MEMORY_FAILED;
+  } else if (OB_FAIL(storage->subschema_reverse_map_.create(SUBSCHEMA_BUCKET_NUM,
+                                                           "SubSchemaRev",
+                                                           "SubSchemaRev"))) {
+  } else if (OB_FAIL(storage->enum_set_meta_reverse_map_.create(SUBSCHEMA_BUCKET_NUM,
+                                                               "SubSchemaRev",
+                                                               "SubSchemaRev"))) {
   } else {
-    
-    
-    if (OB_FAIL(subschema_reverse_map_.create(SUBSCHEMA_BUCKET_NUM,
-                                      "SubSchemaRev",
-                                      "SubSchemaRev"))) {
-    } else if (OB_FAIL(enum_set_meta_reverse_map_.create(SUBSCHEMA_BUCKET_NUM,
-                                                              "SubSchemaRev",
-                                                              "SubSchemaRev"))) {
-    } else {
-      subschema_array_.set_attr(ObMemAttr("SubSchemaHash"));
-      is_inited_ = true;
-      used_subschema_id_ = MAX_NON_RESERVED_SUBSCHEMA_ID;
-    }
+    storage->subschema_array_.set_attr(ObMemAttr("SubSchemaHash"));
+    used_subschema_id_ = MAX_NON_RESERVED_SUBSCHEMA_ID;
+    storage_ = storage;
+  }
+  if (OB_FAIL(ret)) {
+    OB_DELETEx(Storage, &allocator_, storage);
   }
   return ret;
 }
 
-void ObSubSchemaCtx::reset() {
-  // content in subschema value is alloc from plan object allocator? need a new allocator?
-  subschema_array_.destroy();
-  subschema_reverse_map_.destroy();
-  enum_set_meta_reverse_map_.destroy();
-  if (is_inited_) {
-    is_inited_ = false;
+void ObSubSchemaCtx::reset()
+{
+  if (is_inited()) {
+    OB_DELETEx(Storage, &allocator_, storage_);
     used_subschema_id_ = MAX_NON_RESERVED_SUBSCHEMA_ID;
-    reserved_ = 0;
-    fields_ = NULL;
+    fields_ = nullptr;
     LOG_DEBUG("subschema ctx reset", KP(this), K(lbt()));
   }
 }
 
 uint32_t ObSubSchemaCtx::get_subschema_count() const
 {
-  uint32_t subschema_count = 0;
-  if (!is_inited_) {
-  } else {
-    subschema_count = subschema_array_.count();
-  }
-  return subschema_count;
+  return is_inited() ? storage_->subschema_array_.count() : 0;
 }
 
 int ObSubSchemaCtx::get_new_subschema_id(uint16_t &subschema_id)
@@ -373,9 +366,9 @@ int ObSubSchemaCtx::get_subschema_id_from_fields(uint64_t udt_id, uint16_t &subs
 int ObSubSchemaCtx::ensure_array_capacity(const uint16_t count)
 {
   int ret = common::OB_SUCCESS;
-  if (OB_UNLIKELY(count >= subschema_array_.get_capacity()) &&
-        OB_FAIL(subschema_array_.reserve(next_pow2(count)))) {
-  } else if (OB_FAIL(subschema_array_.prepare_allocate(count))) {
+  if (OB_UNLIKELY(count >= storage_->subschema_array_.get_capacity()) &&
+        OB_FAIL(storage_->subschema_array_.reserve(next_pow2(count)))) {
+  } else if (OB_FAIL(storage_->subschema_array_.prepare_allocate(count))) {
   }
   return ret;
 }
@@ -386,7 +379,9 @@ int ObSubSchemaCtx::set_subschema(uint16_t subschema_id, ObSubSchemaValue &value
   uint64_t key = subschema_id;
   ObSubSchemaValue tmp_value;
   ObSubSchemaReverseKey rev_key(value.type_, value.signature_);
-  if (OB_FAIL(get_subschema(key, tmp_value))) {
+  if (!is_inited()) {
+    ret = OB_NOT_INIT;
+  } else if (OB_FAIL(get_subschema(key, tmp_value))) {
     if (OB_HASH_NOT_EXIST != ret) {
     } else if (value.type_ == ObSubSchemaType::OB_SUBSCHEMA_COLLECTION_TYPE) {
       ObSqlCollectionInfo *meta_info = static_cast<ObSqlCollectionInfo *>(value.value_);
@@ -395,25 +390,25 @@ int ObSubSchemaCtx::set_subschema(uint16_t subschema_id, ObSubSchemaValue &value
     if (OB_HASH_NOT_EXIST == ret) {
       // not exist
       ret = OB_SUCCESS;
-      LOG_DEBUG("add new subschema", K(ret), K(subschema_id), K(value), K(subschema_array_.count()));
+      LOG_DEBUG("add new subschema", K(ret), K(subschema_id), K(value), K(storage_->subschema_array_.count()));
       if (OB_FAIL(ensure_array_capacity(subschema_id + 1))) {
-      } else if (FALSE_IT(subschema_array_.at(subschema_id) = value)) {
-      } else if (OB_FAIL(subschema_reverse_map_.set_refactored(rev_key, key))) {
+      } else if (FALSE_IT(storage_->subschema_array_.at(subschema_id) = value)) {
+      } else if (OB_FAIL(storage_->subschema_reverse_map_.set_refactored(rev_key, key))) {
         if (OB_HASH_EXIST == ret) {
           ret = OB_SUCCESS;
         } else {
-          subschema_array_.at(subschema_id).reset();
+          storage_->subschema_array_.at(subschema_id).reset();
         }
       }
       if (OB_SUCC(ret) && value.type_ == OB_SUBSCHEMA_ENUM_SET_TYPE) {
         const ObEnumSetMeta* enumset_meta = reinterpret_cast<const ObEnumSetMeta*>(value.value_);
         ObEnumSetMetaReverseKey meta_rev_key(value.type_, enumset_meta);
-        if (OB_FAIL(enum_set_meta_reverse_map_.set_refactored(meta_rev_key, key))) {
+        if (OB_FAIL(storage_->enum_set_meta_reverse_map_.set_refactored(meta_rev_key, key))) {
           if (OB_HASH_EXIST == ret) {
             ret = OB_SUCCESS;
           } else {
-            subschema_array_.at(subschema_id).reset();
-            subschema_reverse_map_.erase_refactored(rev_key);
+            storage_->subschema_array_.at(subschema_id).reset();
+            storage_->subschema_reverse_map_.erase_refactored(rev_key);
           }
         }
       }
@@ -427,9 +422,9 @@ int ObSubSchemaCtx::set_subschema(uint16_t subschema_id, ObSubSchemaValue &value
 int ObSubSchemaCtx::get_subschema(uint16_t subschema_id, ObSubSchemaValue &value) const
 {
   int ret = OB_SUCCESS;
-  if (OB_LIKELY(subschema_id < subschema_array_.count() &&
-      subschema_array_.at(subschema_id).is_valid())) {
-    value = subschema_array_.at(subschema_id);
+  if (OB_LIKELY(is_inited() && subschema_id < storage_->subschema_array_.count()
+                && storage_->subschema_array_.at(subschema_id).is_valid())) {
+    value = storage_->subschema_array_.at(subschema_id);
   } else {
     ret = OB_HASH_NOT_EXIST;
   }
@@ -442,7 +437,7 @@ int ObSubSchemaCtx::get_subschema_id(uint64_t value_signature,
 {
   ObSubSchemaReverseKey rev_key(type, value_signature);
   uint64_t value = ObMaxSystemUDTSqlType; // init invalid subschema value
-  int ret = subschema_reverse_map_.get_refactored(rev_key, value);
+  int ret = is_inited() ? storage_->subschema_reverse_map_.get_refactored(rev_key, value) : OB_NOT_INIT;
   subschema_id = value;
   return ret;
 }
@@ -453,7 +448,9 @@ int ObSubSchemaCtx::get_subschema_id_by_typedef(const ObString &type_def,
   int ret = OB_SUCCESS;
   ObSubSchemaReverseKey rev_key(OB_SUBSCHEMA_COLLECTION_TYPE, type_def);
   uint64_t tmp_subid = ObMaxSystemUDTSqlType;
-  if (OB_FAIL(subschema_reverse_map_.get_refactored(rev_key, tmp_subid))) {
+  if (!is_inited()) {
+    ret = OB_NOT_INIT;
+  } else if (OB_FAIL(storage_->subschema_reverse_map_.get_refactored(rev_key, tmp_subid))) {
     if (OB_HASH_NOT_EXIST != ret) {
     } else {
       ObSqlCollectionInfo *buf = NULL;
@@ -479,9 +476,9 @@ int ObSubSchemaCtx::get_subschema_id_by_typedef(const ObString &type_def,
           uint64_t key = tmp_subid;
           rev_key.str_signature_.assign_ptr(type_info.ptr(), type_info.length());
           if (OB_FAIL(ensure_array_capacity(key + 1))) {
-          } else if (FALSE_IT(subschema_array_.at(key) = value)) {
-          } else if (OB_FAIL(subschema_reverse_map_.set_refactored(rev_key, key))) {
-            subschema_array_.at(key).reset();
+          } else if (FALSE_IT(storage_->subschema_array_.at(key) = value)) {
+          } else if (OB_FAIL(storage_->subschema_reverse_map_.set_refactored(rev_key, key))) {
+            storage_->subschema_array_.at(key).reset();
           }
         }
       }
@@ -499,7 +496,9 @@ int ObSubSchemaCtx::get_subschema_id_by_typedef(const ObString &type_def,
   int ret = OB_SUCCESS;
   ObSubSchemaReverseKey rev_key(OB_SUBSCHEMA_COLLECTION_TYPE, type_def);
   uint64_t tmp_subid = ObMaxSystemUDTSqlType;
-  if (OB_FAIL(subschema_reverse_map_.get_refactored(rev_key, tmp_subid))) {
+  if (!is_inited()) {
+    ret = OB_NOT_INIT;
+  } else if (OB_FAIL(storage_->subschema_reverse_map_.get_refactored(rev_key, tmp_subid))) {
   } else {
     subschema_id = tmp_subid;
   }
@@ -545,7 +544,7 @@ int ObSubSchemaCtx::get_subschema_id(const ObSubSchemaType type,
 {
   ObEnumSetMetaReverseKey rev_key(type, &meta);
   uint64_t value = ObMaxSystemUDTSqlType; // init invalid subschema value
-  int ret = enum_set_meta_reverse_map_.get_refactored(rev_key, value);
+  int ret = is_inited() ? storage_->enum_set_meta_reverse_map_.get_refactored(rev_key, value) : OB_NOT_INIT;
   subschema_id = value;
   return ret;
 }

@@ -440,29 +440,13 @@ ObVTableScanParam() :
             && schema_version_ >= 0);
   }
 
-  share::schema::ObSchemaGetterGuard &get_schema_guard()
-  {
-    if (OB_UNLIKELY(NULL == schema_guard_)) {
-      schema_guard_ = new (schema_guard_buf_) share::schema::ObSchemaGetterGuard(share::schema::ObSchemaMgrItem::MOD_VTABLE_SCAN_PARAM);
-    }
-    return *schema_guard_;
-  }
-
-  const share::schema::ObSchemaGetterGuard &get_schema_guard() const
-  {
-    return const_cast<ObVTableScanParam *>(this)->get_schema_guard();
-  }
-
-  void destroy_schema_guard()
-  {
-    call_dtor(schema_guard_);
-  }
+  int ensure_schema_guard(share::schema::ObSchemaGetterGuard *&schema_guard);
+  void destroy_schema_guard();
   DECLARE_VIRTUAL_TO_STRING;
 private:
-  // New schema, used throughout the life cycle of table_scan
+  // Only virtual table scans need a guard. It outlives their iterator.
   share::schema::ObSchemaGetterGuard *schema_guard_;
-  char schema_guard_buf_[sizeof(share::schema::ObSchemaGetterGuard)];
-
+  DISALLOW_COPY_AND_ASSIGN(ObVTableScanParam);
 };
 
 class ObITabletScan

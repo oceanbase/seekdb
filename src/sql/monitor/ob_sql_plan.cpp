@@ -21,6 +21,7 @@
 
 #include "data_plane/transaction/ob_i_transaction_service.h"
 #include "query/session/ob_inner_sql_connection_access.h"
+#include "sql/engine/ob_physical_plan.h"
 #include "sql/session/ob_inner_sql_connection.h"
 #include "sql/optimizer/ob_del_upd_log_plan.h"
 #include "ob_sql_plan.h"

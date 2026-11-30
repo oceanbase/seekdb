@@ -127,7 +127,7 @@ int TableAccessPlan::PartProjector::calc_part_row(ObExecContext &ctx,
                                                   ObNewRow *&part_row) const
 {
   int ret = OB_SUCCESS;
-  ObNewRow &cur_part_row = ctx.get_part_row_manager().get_part_row();
+  ObNewRow &cur_part_row = ctx.get_partition_pruning_row();
   int64_t virtual_col_size = se_virtual_column_exprs_.count();
   if (virtual_col_size <= 0) {
     cur_part_row.cells_ = input_row.cells_;
@@ -663,15 +663,18 @@ int TableAccessPlan::assign(const TableAccessPlan &other)
     if (OB_FAIL(ret)) {
     } else if (OB_FAIL(part_hint_ids_.assign(other.part_hint_ids_))) {
     }
-    for (int64_t i = 0; OB_SUCC(ret) && i < other.vies_.count(); i++) {
-      ValueItemExpr vie;
-      OZ(other.vies_.at(i).deep_copy(allocator_, vie));
-      OZ(vies_.push_back(vie));
-    }
-    for (int64_t i = 0; OB_SUCC(ret) && i < other.sub_vies_.count(); i++) {
-      ValueItemExpr vie;
-      OZ(other.sub_vies_.at(i).deep_copy(allocator_, vie));
-      OZ(sub_vies_.push_back(vie));
+    if (OB_SUCC(ret) && nullptr != other.in_values_) {
+      OZ(ensure_partition_in_values());
+      for (int64_t i = 0; OB_SUCC(ret) && i < other.in_values_->vies_.count(); i++) {
+        ValueItemExpr vie;
+        OZ(other.in_values_->vies_.at(i).deep_copy(allocator_, vie));
+        OZ(in_values_->vies_.push_back(vie));
+      }
+      for (int64_t i = 0; OB_SUCC(ret) && i < other.in_values_->sub_vies_.count(); i++) {
+        ValueItemExpr vie;
+        OZ(other.in_values_->sub_vies_.at(i).deep_copy(allocator_, vie));
+        OZ(in_values_->sub_vies_.push_back(vie));
+      }
     }
     if (OB_SUCC(ret) && OB_NOT_NULL(other.se_part_expr_)) {
       OZ(other.se_part_expr_->deep_copy(allocator_, se_part_expr_));
@@ -692,6 +695,27 @@ int TableAccessPlan::assign(const TableAccessPlan &other)
     inited_ = false;
   }
   return ret;
+}
+
+int TableAccessPlan::ensure_partition_in_values()
+{
+  int ret = OB_SUCCESS;
+  if (nullptr == in_values_) {
+    in_values_ = OB_NEWx(PartitionInValues, &allocator_, allocator_);
+    if (OB_ISNULL(in_values_)) {
+      ret = OB_ALLOCATE_MEMORY_FAILED;
+    }
+  }
+  return ret;
+}
+
+void TableAccessPlan::reset_partition_in_values()
+{
+  if (nullptr != in_values_) {
+    in_values_->~PartitionInValues();
+    allocator_.free(in_values_);
+    in_values_ = nullptr;
+  }
 }
 
 void TableAccessPlan::reset()
@@ -719,8 +743,7 @@ void TableAccessPlan::reset()
   }
   calc_nodes_.reset();
   stmt_type_ = stmt::T_NONE;
-  vies_.reset();
-  sub_vies_.reset();
+  reset_partition_in_values();
   se_part_expr_ = NULL;
   se_gen_col_expr_ = NULL;
   se_subpart_expr_ = NULL;
@@ -1576,14 +1599,12 @@ int TableAccessPlan::calc_partition_ids_by_in_expr(ObExecContext &exec_ctx,
 {
   UNUSED(dtc_params);
   int ret = OB_SUCCESS;
-  if (vies_.count() != sub_vies_.count()) {
+  if (nullptr != in_values_ && in_values_->vies_.count() != in_values_->sub_vies_.count()) {
     ret = OB_ERR_UNEXPECTED;
-    LOG_WARN("invalid key/subkey count", K(vies_.count()), K(sub_vies_.count()));
-  }
-  if (OB_FAIL(ret)) {
+    LOG_WARN("invalid key/subkey count", K(in_values_->vies_.count()), K(in_values_->sub_vies_.count()));
   } else if (!is_partitioned_) {
     OZ(tablet_mapper.get_non_partition_tablet_id(tablet_ids, partition_ids));
-  } else {
+  } else if (nullptr != in_values_) {
     ObArenaAllocator allocator(CURRENT_CONTEXT->get_malloc_allocator());
     allocator.set_label("CalcByInExpr");
     ObExprCtx expr_ctx;
@@ -1606,10 +1627,10 @@ int TableAccessPlan::calc_partition_ids_by_in_expr(ObExecContext &exec_ctx,
     }
 
     //calc ObNewRow for calc partition id
-    int64_t key_expr_cnt = vies_.count();
+    int64_t key_expr_cnt = in_values_->vies_.count();
     for (int64_t value_idx = 0; OB_SUCC(ret) && value_idx < key_expr_cnt; ++value_idx) {
-      OZ(se_calc_value_item_row(expr_ctx, exec_ctx, vies_, 1, value_idx, part_row, part_row));
-      OZ(se_calc_value_item_row(expr_ctx, exec_ctx, sub_vies_, 1, value_idx, subpart_row, subpart_row));
+      OZ(se_calc_value_item_row(expr_ctx, exec_ctx, in_values_->vies_, 1, value_idx, part_row, part_row));
+      OZ(se_calc_value_item_row(expr_ctx, exec_ctx, in_values_->sub_vies_, 1, value_idx, subpart_row, subpart_row));
 
       ObSEArray<ObObjectID, 5> part_ids;
       ObSEArray<ObTabletID, 5> tmp_tablet_ids;
@@ -1859,21 +1880,22 @@ int TableAccessPlan::record_in_dml_partition_info(const ObDMLStmt &stmt,
         break;
       }
 
+      OZ(ensure_partition_in_values());
       RowDesc value_row_desc;
       OZ(add_se_value_expr(value_expr->get_param_expr(pos1),
-                           value_row_desc, 0, exec_ctx, vies_));
+                           value_row_desc, 0, exec_ctx, in_values_->vies_));
       OZ(add_se_value_expr(value_expr->get_param_expr(pos2),
-                           value_row_desc, 0, exec_ctx, sub_vies_));
+                           value_row_desc, 0, exec_ctx, in_values_->sub_vies_));
     }
-    if (OB_SUCC(ret) && hit) {
-      for (int64_t i = 0; OB_SUCC(ret) && i < vies_.count(); i++) {
-        vies_.at(i).dst_type_ = op_left_expr->get_param_expr(pos1)->get_result_type().get_type();
-        vies_.at(i).dst_cs_type_ = op_left_expr->get_param_expr(pos1)
+    if (OB_SUCC(ret) && hit && nullptr != in_values_) {
+      for (int64_t i = 0; OB_SUCC(ret) && i < in_values_->vies_.count(); i++) {
+        in_values_->vies_.at(i).dst_type_ = op_left_expr->get_param_expr(pos1)->get_result_type().get_type();
+        in_values_->vies_.at(i).dst_cs_type_ = op_left_expr->get_param_expr(pos1)
                                                ->get_result_type().get_collation_type();
       }
-      for (int64_t i = 0; OB_SUCC(ret) && i < sub_vies_.count(); i++) {
-        sub_vies_.at(i).dst_type_ = op_left_expr->get_param_expr(pos2)->get_result_type().get_type();
-        sub_vies_.at(i).dst_cs_type_ = op_left_expr->get_param_expr(pos2)
+      for (int64_t i = 0; OB_SUCC(ret) && i < in_values_->sub_vies_.count(); i++) {
+        in_values_->sub_vies_.at(i).dst_type_ = op_left_expr->get_param_expr(pos2)->get_result_type().get_type();
+        in_values_->sub_vies_.at(i).dst_cs_type_ = op_left_expr->get_param_expr(pos2)
                                                    ->get_result_type().get_collation_type();
       }
     }
@@ -4006,13 +4028,15 @@ OB_DEF_SERIALIZE(TableAccessPlan)
   if (has_subpart_expr) { OB_UNIS_ENCODE(*se_subpart_expr_); }
   if (has_gen_col_expr) { OB_UNIS_ENCODE(*se_gen_col_expr_)}
   if (has_sub_gen_col_expr) { OB_UNIS_ENCODE(*se_sub_gen_col_expr_)}
-  OB_UNIS_ENCODE(vies_.count());
-  for (int64_t i = 0; OB_SUCC(ret) && i < vies_.count(); i++) {
-    OZ(vies_.at(i).serialize(buf, buf_len, pos));
+  const int64_t vie_count = nullptr == in_values_ ? 0 : in_values_->vies_.count();
+  OB_UNIS_ENCODE(vie_count);
+  for (int64_t i = 0; OB_SUCC(ret) && i < vie_count; i++) {
+    OZ(in_values_->vies_.at(i).serialize(buf, buf_len, pos));
   }
-  OB_UNIS_ENCODE(sub_vies_.count());
-  for (int64_t i = 0; OB_SUCC(ret) && i < vies_.count(); i++) {
-    OZ(sub_vies_.at(i).serialize(buf, buf_len, pos));
+  const int64_t sub_vie_count = nullptr == in_values_ ? 0 : in_values_->sub_vies_.count();
+  OB_UNIS_ENCODE(sub_vie_count);
+  for (int64_t i = 0; OB_SUCC(ret) && i < sub_vie_count; i++) {
+    OZ(in_values_->sub_vies_.at(i).serialize(buf, buf_len, pos));
   }
   if (OB_SUCC(ret)) {
     OB_UNIS_ENCODE(part_hint_ids_.count());
@@ -4096,13 +4120,15 @@ OB_DEF_SERIALIZE_SIZE(TableAccessPlan)
   if (has_subpart_expr) { OB_UNIS_ADD_LEN(*se_subpart_expr_); }
   if (has_gen_col_expr) { OB_UNIS_ADD_LEN(*se_gen_col_expr_); }
   if (has_sub_gen_col_expr) { OB_UNIS_ADD_LEN(*se_sub_gen_col_expr_); }
-  OB_UNIS_ADD_LEN(vies_.count());
-  for (int64_t i = 0; i < vies_.count(); i++) {
-    len += vies_.at(i).get_serialize_size();
+  const int64_t vie_count = nullptr == in_values_ ? 0 : in_values_->vies_.count();
+  OB_UNIS_ADD_LEN(vie_count);
+  for (int64_t i = 0; i < vie_count; i++) {
+    len += in_values_->vies_.at(i).get_serialize_size();
   }
-  OB_UNIS_ADD_LEN(sub_vies_.count());
-  for (int64_t i = 0; i < vies_.count(); i++) {
-    len += sub_vies_.at(i).get_serialize_size();
+  const int64_t sub_vie_count = nullptr == in_values_ ? 0 : in_values_->sub_vies_.count();
+  OB_UNIS_ADD_LEN(sub_vie_count);
+  for (int64_t i = 0; i < sub_vie_count; i++) {
+    len += in_values_->sub_vies_.at(i).get_serialize_size();
   }
   OB_UNIS_ADD_LEN(part_hint_ids_.count());
   for (int64_t i = 0; i < part_hint_ids_.count(); i++) {
@@ -4231,19 +4257,26 @@ OB_DEF_DESERIALIZE(TableAccessPlan)
       OX(se_sub_gen_col_expr_ = new(mem)ObTempExpr(allocator_));
       OB_UNIS_DECODE(*se_sub_gen_col_expr_);
     }
+    reset_partition_in_values();
     int64_t vie_count = 0;
     OB_UNIS_DECODE(vie_count);
+    if (OB_SUCC(ret) && vie_count > 0) {
+      OZ(ensure_partition_in_values());
+    }
     for (int64_t i = 0; OB_SUCC(ret) && i < vie_count; i++) {
       ValueItemExpr vie;
       OZ(vie.deserialize(allocator_, buf, data_len, pos));
-      OZ(vies_.push_back(vie));
+      OZ(in_values_->vies_.push_back(vie));
     }
     int64_t sub_vie_count = 0;
     OB_UNIS_DECODE(sub_vie_count);
+    if (OB_SUCC(ret) && sub_vie_count > 0) {
+      OZ(ensure_partition_in_values());
+    }
     for (int64_t i = 0; OB_SUCC(ret) && i < sub_vie_count; i++) {
       ValueItemExpr vie;
       OZ(vie.deserialize(allocator_, buf, data_len, pos));
-      OZ(sub_vies_.push_back(vie));
+      OZ(in_values_->sub_vies_.push_back(vie));
     }
   }
   if (OB_SUCC(ret)) {

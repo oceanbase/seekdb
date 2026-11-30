@@ -1020,7 +1020,6 @@ SQL_UNITY_GROUPS = [
         srcs = [
             "src/sql/monitor/ob_exec_stat_collector.cpp",
             "src/sql/monitor/ob_monitor_node.cpp",
-            "src/sql/monitor/ob_phy_operator_stats.cpp",
             "src/sql/monitor/show_trace/ob_show_trace.cpp",
             "src/sql/monitor/ob_sql_plan.cpp",
             "src/sql/monitor/ob_plan_info_manager.cpp",

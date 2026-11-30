@@ -34,7 +34,6 @@ ObPhysicalPlanCtx::ObPhysicalPlanCtx(common::ObIAllocator &allocator)
       param_store_( (ObWrapperAllocator(&allocator_)) ),
       datum_param_store_(ObWrapperAllocator(&allocator_)),
       original_param_cnt_(0),
-      param_frame_capacity_(0),
       sql_mode_(SMO_DEFAULT),
       autoinc_params_(allocator),
       last_insert_id_session_(0),
@@ -106,7 +105,6 @@ int ObPhysicalPlanCtx::init_datum_param_store()
   int ret = OB_SUCCESS;
   datum_param_store_.reuse();
   param_frame_ptrs_.reuse();
-  param_frame_capacity_ = 0;
   if (OB_FAIL(datum_param_store_.prepare_allocate(param_store_.count()))) {
   }
   // Through param_store, generate datum_param_store
@@ -119,10 +117,7 @@ int ObPhysicalPlanCtx::init_datum_param_store()
     }
   }
   // Allocate param frame memory, and set param datum
-  if (OB_SUCC(ret)) {
-    const int64_t old_size = 0;
-    if (OB_FAIL(extend_param_frame(old_size))) {
-    }
+  if (OB_SUCC(ret) && OB_FAIL(init_param_frames())) {
   }
 
   return ret;
@@ -276,106 +271,44 @@ int ObPhysicalPlanCtx::switch_implicit_cursor()
   return ret;
 }
 
-void ObPhysicalPlanCtx::reset_datum_frame(char *frame, int64_t expr_cnt)
-{
-  const int64_t item_size = sizeof(ObDatum) + sizeof(ObEvalInfo);
-  for (int64_t j = 0; j < expr_cnt; ++j) {
-    ObDatum *datum = reinterpret_cast<ObDatum *>(frame + j * item_size);
-    datum->set_null();
-  }
-}
-
-int ObPhysicalPlanCtx::reserve_param_frame(const int64_t input_capacity)
+int ObPhysicalPlanCtx::init_param_frames()
 {
   int ret = OB_SUCCESS;
-  if (input_capacity > param_frame_capacity_) {
+  const int64_t param_count = datum_param_store_.count();
+  if (param_count > 0) {
     const int64_t item_size = sizeof(ObDatum) + sizeof(ObEvalInfo);
-    int64_t cnt_per_frame = common::MAX_FRAME_SIZE / item_size;
-    auto calc_frame_cnt = [&](int64_t cap) { return (cap + cnt_per_frame - 1) / cnt_per_frame; };
-    // reserve original param frames first
-    if (param_frame_capacity_ < original_param_cnt_) {
-      if (param_frame_capacity_ > 0) {
-        ret = OB_ERR_UNEXPECTED;
-      } else {
-        int64_t total = original_param_cnt_;
-        while (total > 0 && OB_SUCC(ret)) {
-          int64_t cnt = std::min(total, cnt_per_frame);
-          char *frame = static_cast<char *>(allocator_.alloc(item_size * cnt));
-          OV(NULL != frame, OB_ALLOCATE_MEMORY_FAILED);
-          OX(MEMSET(frame, 0, item_size * cnt));
-          OX(reset_datum_frame(frame, cnt));
-          OZ(param_frame_ptrs_.push_back(frame));
-          total -= cnt;
-        }
-        OX(param_frame_capacity_ = original_param_cnt_);
-      }
-    }
-
-    // reserve frames beyond original param frames, align the last frame with pow of 2.
-    int64_t beyond = input_capacity - original_param_cnt_;
-    if (OB_SUCC(ret) && beyond > 0) {
-
-      int64_t frame_cnt = calc_frame_cnt(beyond);
-      int64_t last = beyond - (frame_cnt - 1) * cnt_per_frame;
-
-      // align last frame capacity to pow of 2.
-      last = std::min(cnt_per_frame, next_pow2(last));
-      beyond = (frame_cnt - 1) * cnt_per_frame + last;
-
-      const int64_t original_frame_cnt = original_param_cnt_ > 0
-          ? calc_frame_cnt(original_param_cnt_)
-          : 0;
-
-      const int64_t old_capacity = param_frame_capacity_ - original_param_cnt_;
-      const int64_t old_frame_cnt = calc_frame_cnt(old_capacity);
-      int64_t frame_idx = old_frame_cnt;
-      if (old_capacity % cnt_per_frame != 0) {
-        frame_idx--;
-      }
-
-      for (; OB_SUCC(ret) && frame_idx < frame_cnt; frame_idx++) {
-        const int64_t cnt = frame_idx + 1 == frame_cnt ? last : cnt_per_frame;
-        char *frame = static_cast<char *>(allocator_.alloc(item_size * cnt));
-        OV(NULL != frame, OB_ALLOCATE_MEMORY_FAILED);
-        if (OB_SUCC(ret)) {
-          const int64_t array_idx = original_frame_cnt + frame_idx;
-          MEMSET(frame, 0, item_size * cnt);
-          if (array_idx + 1 == param_frame_ptrs_.count()) {
-            // copy last frame data
-            int64_t old_last = (param_frame_capacity_ - original_param_cnt_) % cnt_per_frame;
-            MEMMOVE(frame, param_frame_ptrs_.at(array_idx), item_size * old_last);
-            param_frame_ptrs_.at(array_idx) = frame;
-          } else {
-            OX(reset_datum_frame(frame, cnt));
-            OZ(param_frame_ptrs_.push_back(frame));
+    const int64_t cnt_per_frame = common::MAX_FRAME_SIZE / item_size;
+    int64_t param_idx = 0;
+    ObDatum null_datum;
+    null_datum.set_null();
+    auto init_frames = [&](int64_t slots) {
+      for (; slots > 0 && OB_SUCC(ret);) {
+        const int64_t count = std::min(slots, cnt_per_frame);
+        char *frame = static_cast<char *>(allocator_.alloc(item_size * count));
+        if (OB_ISNULL(frame)) {
+          ret = OB_ALLOCATE_MEMORY_FAILED;
+        } else {
+          for (int64_t i = 0; i < count; ++i, ++param_idx) {
+            char *slot = frame + i * item_size;
+            const ObDatum &datum = param_idx < param_count
+                ? datum_param_store_.at(param_idx).datum_ : null_datum;
+            new (slot) ObDatum(datum);
+            new (slot + sizeof(ObDatum)) ObEvalInfo{};
           }
+          OZ(param_frame_ptrs_.push_back(frame));
         }
+        slots -= count;
       }
-      if (OB_SUCC(ret)) {
-        param_frame_capacity_ = original_param_cnt_ + beyond;
-      }
+    };
+
+    init_frames(original_param_cnt_);
+    const int64_t extra_count = param_count - original_param_cnt_;
+    if (OB_SUCC(ret) && extra_count > 0) {
+      // Keep the original and generated parameters in separate frames.
+      const int64_t last_count = (extra_count - 1) % cnt_per_frame + 1;
+      init_frames(extra_count - last_count + std::min(cnt_per_frame, next_pow2(last_count)));
     }
   }
-
-  return ret;
-}
-
-int ObPhysicalPlanCtx::extend_param_frame(const int64_t old_size)
-{
-  int ret = OB_SUCCESS;
-  if (old_size < 0) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(reserve_param_frame(datum_param_store_.count()))) {
-  } else {
-    for (int64_t i = old_size; i < datum_param_store_.count(); i++) {
-      ObDatum *datum = nullptr;
-      ObEvalInfo *eval_info = nullptr;
-      get_param_frame_info(i, datum, eval_info);
-      *datum = datum_param_store_.at(i).datum_;
-      eval_info->evaluated_ = false;
-    }
-  }
-
   return ret;
 }
 

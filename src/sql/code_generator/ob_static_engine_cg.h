@@ -465,7 +465,7 @@ private:
                                                                 || T_FUN_MIN == expr_type; }
   int check_fk_nested_dup_del(const uint64_t table_id,
                               const uint64_t root_table_id,
-                              DASTableIdList &parent_tables,
+                              ObIArray<uint64_t> &parent_tables,
                               bool &is_dup);
   int check_fk_nested_dup_upd(const ObIArray<uint64_t>& table_ids,
                           const uint64_t root_table_id,
@@ -473,7 +473,7 @@ private:
                           ObIArray<std::pair<uint64_t, uint64_t>> &visited_columns,
                           bool &is_dup);
 
-  bool table_exists_in_list(DASTableIdList &parent_tables, const uint64_t table_id);
+  bool table_exists_in_list(ObIArray<uint64_t> &parent_tables, const uint64_t table_id);
 
   bool column_exists_in_list(const ObIArray<std::pair<uint64_t, uint64_t>> &visited_columns, const uint64_t table_id, const uint64_t column_id);
 

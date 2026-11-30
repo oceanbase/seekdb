@@ -75,7 +75,6 @@ ObPhysicalPlan::ObPhysicalPlan(MemoryContext &mem_context /* = CURRENT_CONTEXT *
     non_strict_constrinats_(allocator_),
     expr_frame_info_(allocator_),
     stat_(),
-    op_stats_(),
     need_drive_dml_query_(false),
     var_init_exprs_(allocator_),
     is_late_materialized_(false),
@@ -83,7 +82,6 @@ ObPhysicalPlan::ObPhysicalPlan(MemoryContext &mem_context /* = CURRENT_CONTEXT *
     contain_paramed_column_field_(false),
     need_consistent_snapshot_(true),
     is_batched_multi_stmt_(false),
-    is_new_engine_(false),
     use_pdml_(false),
     use_temp_table_(false),
     has_link_sfd_(false),
@@ -165,7 +163,6 @@ void ObPhysicalPlan::reset()
   contain_paramed_column_field_ = false;
   need_consistent_snapshot_ = true;
   is_batched_multi_stmt_ = false;
-  is_new_engine_ = false;
 #ifndef NDEBUG
   bit_set_.reset();
 #endif
@@ -219,42 +216,31 @@ int ObPhysicalPlan::set_vars(const common::ObIArray<ObVarInfo> &vars)
   return ret;
 }
 
-int ObPhysicalPlan::init_params_info_str()
+int ObPhysicalPlan::init_params_info_str(const ObIArray<ObParamInfo> &param_infos)
 {
-  int ret = common::OB_SUCCESS;
-  int64_t N = params_info_.count();
-  int64_t buf_len = N * ObParamInfo::MAX_STR_DES_LEN + 1;
-  int64_t pos = 0;
-  char *buf = (char *)allocator_.alloc(buf_len);
-  if (OB_ISNULL(buf)) {
-    ret = OB_ALLOCATE_MEMORY_FAILED;
-    SQL_PC_LOG(WARN, "fail to alloc memory for param info", K(ret));
-  } else {
-    for (int64_t i = 0; OB_SUCC(ret) && i < N; i++) {
-      if (N - 1 != i) {
-        if (OB_FAIL(databuff_printf(buf, buf_len, pos, "{%d,%d,%d,%d,%d},",
-                                    params_info_.at(i).flag_.need_to_check_type_,
-                                    params_info_.at(i).flag_.need_to_check_bool_value_,
-                                    params_info_.at(i).flag_.expected_bool_value_,
-                                    params_info_.at(i).scale_,
-                                    params_info_.at(i).type_))) {
-        }
-      } else {
-        if (OB_FAIL(databuff_printf(buf, buf_len, pos, "{%d,%d,%d,%d,%d}",
-                                    params_info_.at(i).flag_.need_to_check_type_,
-                                    params_info_.at(i).flag_.need_to_check_bool_value_,
-                                    params_info_.at(i).flag_.expected_bool_value_,
-                                    params_info_.at(i).scale_,
-                                    params_info_.at(i).type_))) {
-        }
+  int ret = OB_SUCCESS;
+  const int64_t count = param_infos.count();
+  if (count > 0) {
+    const int64_t buf_len = count * ObParamInfo::MAX_STR_DES_LEN + 1;
+    int64_t pos = 0;
+    char *buf = static_cast<char *>(allocator_.alloc(buf_len));
+    if (OB_ISNULL(buf)) {
+      ret = OB_ALLOCATE_MEMORY_FAILED;
+      SQL_PC_LOG(WARN, "fail to alloc memory for param info", K(ret));
+    } else {
+      for (int64_t i = 0; OB_SUCC(ret) && i < count; ++i) {
+        const ObParamInfo &info = param_infos.at(i);
+        ret = databuff_printf(buf, buf_len, pos, "%s{%d,%d,%d,%d,%d}", i == 0 ? "" : ",",
+                              info.flag_.need_to_check_type_,
+                              info.flag_.need_to_check_bool_value_,
+                              info.flag_.expected_bool_value_,
+                              info.scale_, info.type_);
+      }
+      if (OB_SUCC(ret)) {
+        stat_.param_infos_.assign_ptr(buf, static_cast<int32_t>(pos));
       }
     }
   }
-  if (OB_SUCC(ret)) {
-    if (OB_FAIL(ob_write_string(allocator_, ObString(pos, buf), stat_.param_infos_))) {
-    }
-  }
-
   return ret;
 }
 
@@ -325,23 +311,13 @@ void ObPhysicalPlan::inc_delayed_px_querys()
   ATOMIC_INC(&(stat_.delayed_px_querys_));
 }
 
-int ObPhysicalPlan::init_operator_stats()
-{
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(op_stats_.init(&allocator_, next_phy_operator_id_))) {
-  }
-  return ret;
-}
-
 void ObPhysicalPlan::update_plan_stat(const ObAuditRecordData &record,
                                       const bool is_first,
                                       const ObIArray<ObTableRowCount> *table_row_count_list)
 {
   const int64_t current_time = ObClockGenerator::getClock();
-  int64_t execute_count = 0;
   if (record.is_timeout()) {
     ATOMIC_INC(&(stat_.timeout_count_));
-    ATOMIC_AAF(&(stat_.total_process_time_), record.get_process_time());
   }
   if (!config::enable_perf_event()) { // short route
     ATOMIC_AAF(&(stat_.elapsed_time_), record.get_elapsed_time());
@@ -354,8 +330,7 @@ void ObPhysicalPlan::update_plan_stat(const ObAuditRecordData &record,
       ATOMIC_INC(&(stat_.hit_count_));
     }
   } else { // long route stat begin
-    execute_count = ATOMIC_AAF(&stat_.execute_times_, 1);
-    ATOMIC_AAF(&(stat_.total_process_time_), record.get_process_time());
+    ATOMIC_INC(&stat_.execute_times_);
     ATOMIC_AAF(&(stat_.disk_reads_), record.exec_record_.get_io_read_count());
     ATOMIC_AAF(&(stat_.direct_writes_), record.exec_record_.get_io_write_count());
     ATOMIC_AAF(&(stat_.buffer_gets_), 2 * record.exec_record_.get_row_cache_hit()
@@ -388,15 +363,6 @@ void ObPhysicalPlan::update_plan_stat(const ObAuditRecordData &record,
     }
 
     ATOMIC_STORE(&(stat_.last_active_time_), current_time);
-    if (stat_.is_bind_sensitive_ && execute_count > 0) {
-      int64_t pos = execute_count % ObPlanStat::MAX_SCAN_STAT_SIZE;
-      ATOMIC_STORE(&(stat_.table_scan_stat_[pos].query_range_row_count_),
-                   record.table_scan_stat_.query_range_row_count_);
-      ATOMIC_STORE(&(stat_.table_scan_stat_[pos].indexback_row_count_),
-                   record.table_scan_stat_.indexback_row_count_);
-      ATOMIC_STORE(&(stat_.table_scan_stat_[pos].output_row_count_),
-                   record.table_scan_stat_.output_row_count_);
-    }
   } // long route stat ends
 
   if (!is_expired() && stat_.enable_plan_expiration_) {
@@ -618,7 +584,6 @@ OB_SERIALIZE_MEMBER(ObPhysicalPlan,
                     px_dop_,
                     has_nested_sql_,
                     use_pdml_,
-                    is_new_engine_,
                     use_temp_table_,
                     batch_size_,
                     need_drive_dml_query_,
@@ -648,10 +613,14 @@ int ObPhysicalPlan::set_table_access_plans(const ObTablePartitionInfoArray &info
   int ret = OB_SUCCESS;
   table_access_plans_.reset();
   das_table_access_plans_.reset();
-  if (OB_FAIL(table_access_plans_.prepare_allocate_and_keep_count(infos.count(),
-                                                 allocator_))) {
-  } else if (OB_FAIL(das_table_access_plans_.prepare_allocate_and_keep_count(infos.count(),
-                                                            allocator_))) {
+  int64_t das_count = 0;
+  for (int64_t i = 0; i < infos.count(); ++i) {
+    if (infos.at(i)->get_table_access_plan().use_das()) {
+      ++das_count;
+    }
+  }
+  if (OB_FAIL(table_access_plans_.prepare_allocate_and_keep_count(infos.count() - das_count, allocator_))) {
+  } else if (OB_FAIL(das_table_access_plans_.prepare_allocate_and_keep_count(das_count, allocator_))) {
   }
   for (int64_t i = 0; OB_SUCC(ret) && i < infos.count(); ++i) {
     TableAccessPlan &tl = infos.at(i)->get_table_access_plan();
@@ -955,7 +924,7 @@ int ObPhysicalPlan::update_cache_obj_stat(ObILibCacheCtx &ctx)
     } else if (OB_FAIL(ob_write_string(get_allocator(),
                                        pc_ctx.fp_result_.pc_key_.config_str_,
                                        stat_.config_str_))) {
-    } else if (OB_FAIL(init_params_info_str())) {
+    } else if (OB_FAIL(init_params_info_str(pc_ctx.compiled_param_infos_))) {
     } else if (OB_FAIL(ob_write_string(get_allocator(),
                                        trunc_raw_sql.string(),
                                        stat_.raw_sql_))) {
@@ -983,30 +952,34 @@ int ObPhysicalPlan::update_cache_obj_stat(ObILibCacheCtx &ctx)
     if (OB_FAIL(ret)) {
       // do nothing
     } else if (pc_ctx.tmp_table_names_.count() > 0) {
-      stat_.sessid_ = pc_ctx.sql_ctx_.session_info_->get_sid();\
-      int64_t pos = 0;
-      // fill temporary table name
-      for (int64_t i = 0; OB_SUCC(ret) && i < pc_ctx.tmp_table_names_.count(); i++) {
-        if (OB_ISNULL(stat_.plan_tmp_tbl_name_str_)) {
-          ret = OB_ERR_UNEXPECTED;
-        } else if (OB_FAIL(databuff_printf(stat_.plan_tmp_tbl_name_str_,
-                                           ObPlanStat::STMT_MAX_LEN,
-                                           pos,
-                                           "%.*s%s",
-                                           pc_ctx.tmp_table_names_.at(i).length(),
-                                           pc_ctx.tmp_table_names_.at(i).ptr(),
-                                           ((i == pc_ctx.tmp_table_names_.count() - 1) ? "" : ", ")))) {
-          if (OB_SIZE_OVERFLOW == ret) {
+      stat_.sessid_ = pc_ctx.sql_ctx_.session_info_->get_sid();
+      // Budget space for the terminator and keep the diagnostic output limit.
+      constexpr int64_t MAX_TEMP_TABLE_NAMES_LEN = 4096;
+      const auto &names = pc_ctx.tmp_table_names_;
+      int64_t size = 1;
+      for (int64_t i = 0; i < names.count() && size < MAX_TEMP_TABLE_NAMES_LEN; ++i) {
+        size += names.at(i).length() + (i + 1 == names.count() ? 0 : 2);
+      }
+      size = std::min(size, MAX_TEMP_TABLE_NAMES_LEN);
+      char *buf = static_cast<char *>(get_allocator().alloc(size));
+      if (OB_ISNULL(buf)) {
+        ret = OB_ALLOCATE_MEMORY_FAILED;
+        SQL_PC_LOG(WARN, "failed to allocate temporary table names", K(ret), K(size));
+      } else {
+        int64_t pos = 0;
+        for (int64_t i = 0; OB_SUCC(ret) && i < names.count(); ++i) {
+          const ObString &name = names.at(i);
+          if (OB_FAIL(databuff_printf(buf, size, pos, "%.*s%s",
+                                     name.length(), name.ptr(), i + 1 == names.count() ? "" : ", "))
+              && OB_SIZE_OVERFLOW == ret) {
             ret = OB_SUCCESS;
             break;
-          } else {
           }
         }
-      }
-      if (OB_SUCC(ret)) {
-        stat_.plan_tmp_tbl_name_str_[pos] = '\0';
-        pos += 1;
-        stat_.plan_tmp_tbl_name_str_len_ = static_cast<int32_t>(pos);
+        if (OB_SUCC(ret)) {
+          buf[pos] = '\0';
+          stat_.plan_tmp_tbl_name_str_.assign_ptr(buf, static_cast<int32_t>(pos + 1));
+        }
       }
     }
     if (OB_SUCC(ret)) {
