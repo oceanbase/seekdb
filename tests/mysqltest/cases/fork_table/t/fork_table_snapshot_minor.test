@@ -30,7 +30,8 @@ while ($version < 97)
 UPDATE test.fork_src SET a=22 WHERE id=2;
 DELETE FROM test.fork_src WHERE id=3;
 UPDATE test.fork_src SET b=NULL WHERE id=4;
-SET ob_global_debug_sync = 'FORK_TABLE_BUILD_DATA SIGNAL fork_paused WAIT_FOR resume_fork EXECUTE 100';
+# Pause before fork freezes the source, so the version chain and next write share a memtable.
+SET ob_global_debug_sync = 'FORK_TABLE_WAIT_FREEZE_END SIGNAL fork_paused WAIT_FOR resume_fork EXECUTE 100';
 FORK TABLE test.fork_src TO test.fork_dst;
 SET ob_global_debug_sync = 'now WAIT_FOR fork_paused TIMEOUT 40000000';
 # Flush a source SSTable that crosses the fork snapshot before resuming the task.
@@ -40,7 +41,7 @@ UPDATE test.fork_src SET a=555 WHERE id=5;
 let $wait_condition= SELECT COUNT(*) > 0 FROM oceanbase.__all_virtual_tablet_compaction_history WHERE tablet_id=$src AND type='MINI_MERGE' AND compaction_scn > $pre_fork_mini;
 --source include/wait_condition.inc
 let $dst= `SELECT tablet_id FROM oceanbase.__all_table WHERE table_name='fork_dst'`;
-SET ob_global_debug_sync = 'FORK_TABLE_BUILD_DATA CLEAR';
+SET ob_global_debug_sync = 'FORK_TABLE_WAIT_FREEZE_END CLEAR';
 SET ob_global_debug_sync = 'now SIGNAL resume_fork';
 let $wait_condition= SELECT COUNT(*) = 0 FROM oceanbase.__all_ddl_task_status WHERE ddl_type=10009 AND target_object_id=(SELECT table_id FROM oceanbase.__all_table WHERE table_name='fork_dst');
 --source include/wait_condition.inc
