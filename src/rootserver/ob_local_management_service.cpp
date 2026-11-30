@@ -1506,9 +1506,6 @@ int ObLocalManagementService::update_index_status(const obcall::ObUpdateIndexSta
   return ret;
 }
 
-  return ret;
-}
-
 int ObLocalManagementService::start_local_services_()
 {
   int ret = OB_SUCCESS;
