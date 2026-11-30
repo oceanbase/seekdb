@@ -17,10 +17,40 @@ Provenance:
 - COPYING.LIB and UPSTREAM-NOTICES.txt preserve the upstream license and
   source copyright notices, including the separate permissive notices.
 
+Verified compiler package and source recipe:
+- Package: gcc_impl_linux-64-12.4.0-h26ba24d_2.conda
+  https://conda.anaconda.org/conda-forge/linux-64/gcc_impl_linux-64-12.4.0-h26ba24d_2.conda
+  SHA256: 635cd3d70ca6f4c3ad3f4b5837b5badb058f2416392592bd5914aa805f0bc28e.
+- Original member: lib/gcc/x86_64-conda-linux-gnu/12.4.0/libquadmath.a
+  SHA256: 514fb519f6fcaf8fe8281fb36a5ca3ebd16c6a4bb0f6c91d2fd5be2f0194872a.
+- The package archive and original member match the published package digest
+  and info/paths.json. The SDK member matches the SDK manifest digest above.
+  Applying GNU strip 2.35 -D --strip-debug to each member produces
+  byte-identical archives, SHA256:
+  d96096bb1c294e26a5f3bfc0deb0b90566902d9962ec5fe18a34de1c5de8a28d.
+  -D normalizes archive metadata; --strip-debug matches the VSAG recipe's
+  removal of debug information. This comparison does not claim a rebuild of
+  GCC from source or a relink of the final engine.
+- Package info/recipe/meta.yaml identifies the feedstock revision:
+  https://github.com/conda-forge/ctng-compilers-feedstock/tree/8da70a056deac8170bd5fbdf93af535dc03c302b/recipe
+  The complete rendered recipe and parent build scripts are also present in
+  the checksum-verified conda package under info/recipe/.
+- That rendered recipe selects the following upstream source archive:
+  https://ftp.gnu.org/gnu/gcc/gcc-12.4.0/gcc-12.4.0.tar.gz
+  SHA256: 5a30de2be740062bb3ddd3fd13c9b1bb4584d8f85616d33f23a713439d714148.
+  This digest is from the verified rendered recipe, not a claim that this
+  source archive has been delivered with a particular engine release.
+- The rendered recipe applies exactly these two downstream patches:
+  patches/0002-allow-commands-in-main-specfile.patch
+    SHA256: 8698ea59ec0a206456fb4831c6ad58d8cbc6ee6d780647e36131624e79778837
+    Changes gcc/gcc.cc.
+  patches/0005-Hardcode-HAVE_ALIGNED_ALLOC-1-in-libstdc-v3-configur.patch
+    SHA256: 116fb374d50a096a80e213c7b2e90da537c80da053aca3aee35445c0d98165a7
+    Changes libstdc++-v3/configure.
+  Both patch texts are included in the conda package and pinned feedstock;
+  neither changes libquadmath source.
+
 Outstanding distribution materials (not supplied by this record):
-- Verify the exact conda-forge compiler source, downstream patches and build
-  recipe corresponding to the copied runtime, rather than assuming that an
-  upstream GCC archive alone reproduces the distributed library.
 - Provide corresponding machine-readable library source and the chosen
   LGPL-2.1 section 6 compliance route. For a static-link route, prepare the
   matching application object files or complete rebuildable application
