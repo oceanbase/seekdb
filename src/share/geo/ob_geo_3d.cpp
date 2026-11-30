@@ -915,28 +915,11 @@ int ObGeo3DReserverCoordinate::visit_pointz_start(ObGeometry3D *geo, bool is_inn
 
 /**************************************ObGeo3DCoordinateRangeVisitor**************************************/
 
-void ObGeo3DCoordinateRangeVisitor::get_coord_range_result(ObGeoCoordRangeResult &result)
-{
-  result.is_lati_out_range_ = is_lati_out_range_;
-  result.is_long_out_range_ = is_long_out_range_;
-  result.value_out_range_ = value_out_range_;
-}
-
 int ObGeo3DCoordinateRangeVisitor::visit_pointz_inner(double x, double y, double z)
 {
-  int ret = OB_SUCCESS;
-  ObGeoCoordRangeResult result;
-  if (OB_ISNULL(srs_)) {
-    ret = OB_ERR_NULL_VALUE;
-  } else if (srs_->srs_type() == ObSrsType::PROJECTED_SRS) {
-    ret = OB_INVALID_ARGUMENT;
-    LOG_WARN("srs is projected type", K(srs_));
-  } else if (OB_FAIL(ObGeoCoordinateRangeVisitor::calculate_point_range(srs_, x, y, 
-          is_normalized_, result))){
-  } else {
-    is_lati_out_range_ = result.is_lati_out_range_;
-    is_long_out_range_ = result.is_long_out_range_;
-    value_out_range_ = result.value_out_range_;
+  int ret = check_range_srs();
+  if (OB_SUCC(ret)) {
+    ret = update_point_range(x, y);
   }
   return ret;
 }

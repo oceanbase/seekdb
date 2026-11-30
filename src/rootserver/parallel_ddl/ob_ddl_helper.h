@@ -224,6 +224,17 @@ private:
   DISALLOW_COPY_AND_ASSIGN(ObDDLHelper);
 };
 
+template <typename Base>
+class CheckedDDLCommitHelper : public Base
+{
+public:
+  using Base::Base;
+
+protected:
+  int operation_before_commit_() override { return this->check_inner_stat_(); }
+  int clean_on_fail_commit_() override { return this->check_inner_stat_(); }
+};
+
 } // end namespace rootserver
 } // end namespace oceanbase
 

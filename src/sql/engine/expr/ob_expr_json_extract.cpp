@@ -87,11 +87,6 @@ int ObExprJsonExtract::calc_result_typeN(ObExprResType& type,
   return ret;
 }
 
-int ObExprJsonExtract::eval_json_extract_null(const ObExpr &, ObEvalCtx &, ObDatum &res)
-{
-  return ObExpr::set_null_result(res);
-}
-
 int ObExprJsonExtract::eval_json_extract(const ObExpr &expr, ObEvalCtx &ctx, ObDatum &res)
 {
   int ret = OB_SUCCESS;
@@ -198,7 +193,7 @@ int ObExprJsonExtract::cg_expr(ObExprCGCtx &expr_cg_ctx, const ObRawExpr &raw_ex
   UNUSED(expr_cg_ctx);
   UNUSED(raw_expr);
   if (rt_expr.datum_meta_.type_ == ObNullType) {
-      rt_expr.eval_func_ = eval_json_extract_null;
+      rt_expr.eval_func_ = ObExpr::eval_null;
   } else {
       rt_expr.eval_func_ = eval_json_extract;
   }

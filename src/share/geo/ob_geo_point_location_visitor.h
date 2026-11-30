@@ -23,14 +23,13 @@ namespace oceanbase
 {
 namespace common
 {
-class ObGeoPointLocationVisitor : public ObEmptyGeoVisitor
+class ObGeoPointLocationVisitor : public NonNullGeoVisitor
 {
 public:
   ObGeoPointLocationVisitor(ObPoint2d &test_point)
   : test_point_(test_point),
     point_location_(ObPointLocation::INVALID) {}
   virtual ~ObGeoPointLocationVisitor() {}
-  bool prepare(ObGeometry *geo);  
   int visit(ObIWkbGeomPolygon *geo);
   int visit(ObIWkbGeogPolygon *geo);
   int visit(ObIWkbPoint *geo);

@@ -63,18 +63,13 @@ int ObExprBitLength::cg_expr(ObExprCGCtx &op_cg_ctx, const ObRawExpr &raw_expr, 
     ObObjTypeClass type_class = ob_obj_type_class(text_type);
 
     if (!ob_is_castable_type_class(type_class)) {
-      rt_expr.eval_func_ = ObExprBitLength::calc_null;
+      rt_expr.eval_func_ = ObExpr::eval_null;
     } else {
       CK(ObVarcharType == text_type);
       rt_expr.eval_func_ = ObExprBitLength::calc_bit_length;
     }
   }
   return ret;
-}
-
-int ObExprBitLength::calc_null(const ObExpr &, ObEvalCtx &, ObDatum &expr_datum)
-{
-  return ObExpr::set_null_result(expr_datum);
 }
 
 int ObExprBitLength::calc_bit_length(const ObExpr &expr, ObEvalCtx &ctx, ObDatum &expr_datum)

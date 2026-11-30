@@ -29,26 +29,8 @@ using namespace common;
 namespace sql
 {
 ObExprVecIVFFlatDataVector::ObExprVecIVFFlatDataVector(ObIAllocator &allocator)
-  : ObFuncExprOperator(allocator, T_FUN_SYS_VEC_IVF_FLAT_DATA_VECTOR, N_VEC_IVF_FLAT_DATA_VECTOR, MORE_THAN_ZERO, VALID_FOR_GENERATED_COL, NOT_ROW_DIMENSION)
+  : VectorIvfFloatExpr(allocator, T_FUN_SYS_VEC_IVF_FLAT_DATA_VECTOR, N_VEC_IVF_FLAT_DATA_VECTOR)
 {
-  need_charset_convert_ = false;
-}
-
-int ObExprVecIVFFlatDataVector::calc_result_typeN(ObExprResType &type,
-                                       ObExprResType *types,
-                                       int64_t param_num,
-                                       ObExprTypeCtx &type_ctx) const
-{
-  return ObArrayExprUtils::calc_float_vector_result_type(type, type_ctx);
-}
-
-int ObExprVecIVFFlatDataVector::calc_resultN(ObObj &result,
-                                  const ObObj *objs_array,
-                                  int64_t param_num,
-                                  ObExprCtx &expr_ctx) const
-{
-  // TODO by query ivf index
-  return OB_NOT_SUPPORTED;
 }
 
 int ObExprVecIVFFlatDataVector::cg_expr(

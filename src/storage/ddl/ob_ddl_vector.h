@@ -123,5 +123,19 @@ protected:
   }
 };
 
+template <typename Derived, typename Storage>
+class VarlenDDLVector : public ObDDLVector
+{
+public:
+  int append_batch(int64_t batch_idx, const ObDDLVector &src, int64_t offset, int64_t size) override;
+  int append_batch(int64_t batch_idx, ObIVector *src, int64_t offset, int64_t size) override;
+  int append_batch(int64_t batch_idx, const ObDatumVector &src, int64_t offset, int64_t size) override;
+  int append_selective(int64_t batch_idx, const ObDDLVector &src, const uint16_t *selector, int64_t size) override;
+  int append_selective(int64_t batch_idx, ObIVector *src, const uint16_t *selector, int64_t size) override;
+  int append_selective(int64_t batch_idx, const ObDatumVector &src, const uint16_t *selector, int64_t size) override;
+  int shallow_copy(ObIVector *src, int64_t batch_size) override;
+  int shallow_copy(const ObDatumVector &src, int64_t batch_size) override;
+};
+
 } // namespace storage
 } // namespace oceanbase

@@ -36,7 +36,7 @@ class ObCreateTableRes;
 }
 namespace rootserver
 {
-class ObCreateTableHelper : public ObTableHelper
+class ObCreateTableHelper : public CheckedDDLCommitHelper<ObTableHelper>
 {
 public:
 
@@ -77,8 +77,6 @@ private:
   virtual int init_() override;
   virtual int lock_objects_() override;
   virtual int operate_schemas_() override;
-  virtual int operation_before_commit_() override;
-  virtual int clean_on_fail_commit_() override;
   virtual int construct_and_adjust_result_(int &return_ret) override;
   int lock_database_by_obj_name_();
   int lock_objects_by_name_();

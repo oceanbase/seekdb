@@ -39,7 +39,7 @@ ObCreateIndexHelper::ObCreateIndexHelper(
     rootserver::ObDDLService &ddl_service,
     const obcall::ObCreateIndexArg &arg,
     obcall::ObAlterTableRes &res)
-  : ObDDLHelper(schema_service, "[parallel create index]"),
+  : CheckedDDLCommitHelper(schema_service, "[parallel create index]"),
     arg_(arg),
     new_arg_(nullptr),
     res_(res),
@@ -557,21 +557,6 @@ int ObCreateIndexHelper::generate_schemas_()
   return ret;
 }
 
-
-int ObCreateIndexHelper::clean_on_fail_commit_()
-{
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(check_inner_stat_())) {
-  }
-  return ret;
-}
-
-int ObCreateIndexHelper::operation_before_commit_() {
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(check_inner_stat_())) {
-  }
-  return ret;
-}
 
 int ObCreateIndexHelper::construct_and_adjust_result_(int &return_ret) {
   int ret = return_ret;

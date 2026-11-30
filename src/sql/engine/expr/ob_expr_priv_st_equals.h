@@ -17,7 +17,7 @@
 #ifndef OCEANBASE_SQL_OB_EXPR_PRIV_ST_EQUALS_H_
 #define OCEANBASE_SQL_OB_EXPR_PRIV_ST_EQUALS_H_
 
-#include "sql/engine/expr/ob_expr_operator.h"
+#include "sql/engine/expr/geo_binary_predicate_expr.h"
 #include "share/geo/ob_srs_provider.h"
 #include "sql/engine/expr/ob_geo_expr_utils.h"
 
@@ -25,13 +25,11 @@ namespace oceanbase
 {
 namespace sql
 {
-class ObExprPrivSTEquals : public ObFuncExprOperator
+class ObExprPrivSTEquals : public GeoBinaryPredicateExpr<common::ObIntType>
 {
 public:
   explicit ObExprPrivSTEquals(common::ObIAllocator &alloc);
   virtual ~ObExprPrivSTEquals();
-  virtual int calc_result_type2(ObExprResType &type, ObExprResType &type1, ObExprResType &type2,
-      common::ObExprTypeCtx &type_ctx) const override;
   static int eval_priv_st_equals(const ObExpr &expr, ObEvalCtx &ctx, ObDatum &res);
   virtual int cg_expr(
       ObExprCGCtx &expr_cg_ctx, const ObRawExpr &raw_expr, ObExpr &rt_expr) const override;

@@ -241,11 +241,6 @@ int ObDropIndexTask::drop_index(const ObDDLTaskStatus new_status)
   return ret;
 }
 
-int ObDropIndexTask::succ()
-{
-  return cleanup();
-}
-
 int ObDropIndexTask::fail()
 {
   int ret = OB_SUCCESS;
@@ -317,7 +312,7 @@ int ObDropIndexTask::process()
         }
         break;
       case ObDDLTaskStatus::SUCCESS:
-        if (OB_FAIL(succ())) {
+        if (OB_FAIL(cleanup())) {
         }
         break;
       case ObDDLTaskStatus::FAIL:

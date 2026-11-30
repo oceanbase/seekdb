@@ -86,7 +86,6 @@ private:
       const bool is_domain_index = false);
   int create_drop_share_index_task();
   int update_task_message();
-  int succ();
   int send_local_build_request();
   int check_local_build(bool &is_end);
   int check_snapshot_table_exist(bool &is_exist);

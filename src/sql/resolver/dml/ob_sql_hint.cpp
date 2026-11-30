@@ -967,34 +967,34 @@ int ObStmtHint::merge_stmt_hint(const ObStmtHint &other,
   return ret;
 }
 
-const ObHint *ObStmtHint::get_normal_hint(ObItemType hint_type, int64_t *idx /* default NULL */) const
+template <typename HintPtr>
+static HintPtr find_normal_hint(const ObIArray<HintPtr> &hints,
+                                ObItemType hint_type,
+                                int64_t *idx = nullptr)
 {
-  const ObHint *hint = NULL;
-  if (NULL != idx) {  *idx = -1; }
-  for (int64_t i = 0; NULL == hint && i < normal_hints_.count(); ++i) {
-    if (OB_ISNULL(normal_hints_.at(i))) {
-      /* do nothing */
-    } else if (normal_hints_.at(i)->get_hint_type() == hint_type) {
-      hint = normal_hints_.at(i);
-      if (NULL != idx) {  *idx = i; }
+  if (nullptr != idx) {
+    *idx = -1;
+  }
+  for (int64_t i = 0; i < hints.count(); ++i) {
+    HintPtr hint = hints.at(i);
+    if (nullptr != hint && hint->get_hint_type() == hint_type) {
+      if (nullptr != idx) {
+        *idx = i;
+      }
+      return hint;
     }
   }
-  return hint;
+  return nullptr;
 }
 
-ObHint *ObStmtHint::get_normal_hint(ObItemType hint_type, int64_t *idx /* default NULL */)
+const ObHint *ObStmtHint::get_normal_hint(ObItemType hint_type, int64_t *idx) const
 {
-  ObHint *hint = NULL;
-  if (NULL != idx) {  *idx = -1; }
-  for (int64_t i = 0; NULL == hint && i < normal_hints_.count(); ++i) {
-    if (OB_ISNULL(normal_hints_.at(i))) {
-      /* do nothing */
-    } else if (normal_hints_.at(i)->get_hint_type() == hint_type) {
-      hint = normal_hints_.at(i);
-      if (NULL != idx) {  *idx = i; }
-    }
-  }
-  return hint;
+  return find_normal_hint(normal_hints_, hint_type, idx);
+}
+
+ObHint *ObStmtHint::get_normal_hint(ObItemType hint_type, int64_t *idx)
+{
+  return find_normal_hint(normal_hints_, hint_type, idx);
 }
 
 const ObHint *ObStmtHint::get_hint_by_idx(int64_t idx) const
@@ -1135,10 +1135,14 @@ int ObStmtHint::merge_normal_hint(ObHint &hint,
   return ret;
 }
 
+static bool is_normal_hint_enabled(const ObHint *hint)
+{
+  return nullptr != hint && hint->is_enable_hint();
+}
+
 bool ObStmtHint::has_enable_hint(ObItemType hint_type) const
 {
-  const ObHint *cur_hint = get_normal_hint(hint_type);
-  return NULL != cur_hint && cur_hint->is_enable_hint();
+  return is_normal_hint_enabled(get_normal_hint(hint_type));
 }
 
 bool ObStmtHint::has_disable_hint(ObItemType hint_type) const
@@ -1421,21 +1425,12 @@ int ObLogPlanHint::init_log_join_hints()
 
 const ObHint *ObLogPlanHint::get_normal_hint(ObItemType hint_type) const
 {
-  const ObHint *hint = NULL;
-  for (int64_t i = 0; NULL == hint && i < normal_hints_.count(); ++i) {
-    if (OB_ISNULL(normal_hints_.at(i))) {
-      /* do nothing */
-    } else if (normal_hints_.at(i)->get_hint_type() == hint_type) {
-      hint = normal_hints_.at(i);
-    }
-  }
-  return hint;
+  return find_normal_hint(normal_hints_, hint_type);
 }
 
 bool ObLogPlanHint::has_enable_hint(ObItemType hint_type) const
 {
-  const ObHint *cur_hint = get_normal_hint(hint_type);
-  return NULL != cur_hint && cur_hint->is_enable_hint();
+  return is_normal_hint_enabled(get_normal_hint(hint_type));
 }
 
 bool ObLogPlanHint::has_disable_hint(ObItemType hint_type) const

@@ -70,8 +70,6 @@ private:
       int64_t &task_id,
       const bool is_domain_index = false);
   int update_task_message();
-  int succ();
-  int fail();
   virtual int cleanup_impl() override;
   virtual bool is_error_need_retry(const int ret_code) override
   {

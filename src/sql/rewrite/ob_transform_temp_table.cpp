@@ -1911,7 +1911,7 @@ int ObTransformTempTable::construct_transform_hint(ObDMLStmt &stmt, void *trans_
         }
       }
       if (OB_FAIL(ret)) {
-      } else if (OB_FAIL(hint->add_qb_name_list(qb_names))) {
+      } else if (OB_FAIL(hint->get_qb_name_list().push_back(qb_names))) {
       } else if (NULL != myhint && myhint->enable_materialize_subquery(qb_names.qb_names_)) {
         use_hint = true;
       }

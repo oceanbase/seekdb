@@ -249,6 +249,62 @@ public:
   int perform_batch_fk_check();
 protected:
   OperatorOpenOrder get_operator_open_order() const;
+
+  template <typename CtDefGroups, typename RtDefGroups, typename InitRtDef, typename MarkWriting>
+  int open_das_tables(const CtDefGroups &ctdefs, RtDefGroups &rtdefs, bool reset_trigger_exprs,
+                      InitRtDef init_rtdef, MarkWriting mark_writing)
+  {
+    int ret = rtdefs.allocate_array(ctx_.get_allocator(), ctdefs.count());
+    if (reset_trigger_exprs) {
+      trigger_clear_exprs_.reset();
+    }
+    fk_checkers_.reset();
+    for (int64_t i = 0; OB_SUCC(ret) && i < rtdefs.count(); ++i) {
+      auto &runtime_group = rtdefs.at(i);
+      const auto &compile_group = ctdefs.at(i);
+      ret = runtime_group.allocate_array(ctx_.get_allocator(), compile_group.count());
+      for (int64_t j = 0; OB_SUCC(ret) && j < runtime_group.count(); ++j) {
+        ret = init_rtdef(runtime_group, j, *compile_group.at(j));
+      }
+      if (OB_SUCC(ret) && !runtime_group.empty()) {
+        mark_writing(compile_group, runtime_group.at(0));
+      }
+    }
+    return ret;
+  }
+
+  static void clear_table_writing_flag(DASRuntimeTableAccess *table_access)
+  {
+    if (OB_NOT_NULL(table_access)) {
+      table_access->is_writing_ = false;
+    }
+  }
+
+  template <typename RtDefGroups, typename CloseTable>
+  int close_das_tables(RtDefGroups &rtdefs, CloseTable close_table)
+  {
+    int ret = common::OB_SUCCESS;
+    if (common::OB_SUCCESS == ctx_.get_errcode()) {
+      for (int64_t i = 0; OB_SUCC(ret) && i < rtdefs.count(); ++i) {
+        if (!rtdefs.at(i).empty()) {
+          ret = close_table(i, rtdefs.at(i).at(0));
+        }
+      }
+    }
+    for (int64_t i = 0; i < rtdefs.count(); ++i) {
+      rtdefs.at(i).release_array();
+    }
+    return ret;
+  }
+
+  template <typename RtDefGroups>
+  int close_das_tables(RtDefGroups &rtdefs)
+  {
+    return close_das_tables(rtdefs, [](int64_t, auto &primary_rtdef) {
+      clear_table_writing_flag(primary_rtdef.das_rtdef_.table_access_);
+      return common::OB_SUCCESS;
+    });
+  }
   virtual int inner_open();
   virtual int inner_close();
   int close_after_table_cleanup(int table_ret);

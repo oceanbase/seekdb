@@ -386,6 +386,12 @@ public:
   virtual bool set_after_visitor() override { return true; }
 };
 
+class NonNullGeoVisitor : public ObEmptyGeoVisitor
+{
+public:
+  bool prepare(ObGeometry *geo) override { return nullptr != geo; }
+};
+
 class ObIWkbVisitorImplement {
 public:
   template<typename T_IBIN, typename T_BIN, typename T_IPOINT, typename T_POINT>

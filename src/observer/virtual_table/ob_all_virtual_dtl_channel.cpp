@@ -104,147 +104,121 @@ int ObVirtualDtlChannelIterator::get_next_channel(ObVirtualChannelInfo &chan_inf
   return ret;
 }
 
-ObAllVirtualDtlChannel::ObAllVirtualDtlChannel() :
-  ipstr_(),
-  port_(0),
-  arena_allocator_(ObModIds::OB_SQL_DTL),
-  iter_(&arena_allocator_)
-{}
-
-void ObAllVirtualDtlChannel::destroy()
-{
-  iter_.reset();
-  arena_allocator_.reuse();
-  arena_allocator_.reset();
-}
-
-void ObAllVirtualDtlChannel::reset()
-{
-  reset_server_scan(ipstr_, port_, iter_, &arena_allocator_);
-}
-
-int ObAllVirtualDtlChannel::inner_open()
-{
-  return init_server_scan(ipstr_, port_, [this]() { return iter_.init(); });
-}
-
 int ObAllVirtualDtlChannel::get_row(ObVirtualChannelInfo &chan_info, ObNewRow *&row)
 {
-  int ret = OB_SUCCESS;
-  ObObj *cells = cur_row_.cells_;
-  for (int64_t cell_idx = 0; OB_SUCC(ret) && cell_idx < output_column_ids_.count(); ++cell_idx) {
-    uint64_t col_id = output_column_ids_.at(cell_idx);
-    switch(col_id) {
+  return fill_dtl_row(row, [&](uint64_t col_id, ObObj &cell) {
+    int ret = OB_SUCCESS;
+    switch (col_id) {
       case CHANNEL_ID: {
-        cells[cell_idx].set_int(chan_info.channel_id_);
+        cell.set_int(chan_info.channel_id_);
         break;
       }
       case OP_ID: {
         if (-1 != chan_info.op_id_) {
-          cells[cell_idx].set_int(chan_info.op_id_);
+          cell.set_int(chan_info.op_id_);
         } else {
-          cells[cell_idx].set_null();
+          cell.set_null();
         }
         break;
       }
       case PEER_ID: {
-        cells[cell_idx].set_int(chan_info.peer_id_);
+        cell.set_int(chan_info.peer_id_);
         break;
       }
       case IS_LOCAL: {
-        cells[cell_idx].set_bool(chan_info.is_local_);
+        cell.set_bool(chan_info.is_local_);
         break;
       }
       case IS_DATA: {
-        cells[cell_idx].set_bool(chan_info.is_data_);
+        cell.set_bool(chan_info.is_data_);
         break;
       }
       case IS_TRANSMIT: {
-        cells[cell_idx].set_bool(chan_info.is_transmit_);
+        cell.set_bool(chan_info.is_transmit_);
         break;
       }
       case ALLOC_BUFFER_CNT: {
-        cells[cell_idx].set_int(chan_info.alloc_buffer_cnt_);
+        cell.set_int(chan_info.alloc_buffer_cnt_);
         break;
       }
       case FREE_BUFFER_CNT: {// OB_APP_MIN_COLUMN_ID + 10
-        cells[cell_idx].set_int(chan_info.free_buffer_cnt_);
+        cell.set_int(chan_info.free_buffer_cnt_);
         break;
       }
       case SEND_BUFFER_CNT: {
-        cells[cell_idx].set_int(chan_info.send_buffer_cnt_);
+        cell.set_int(chan_info.send_buffer_cnt_);
         break;
       }
       case RECV_BUFFER_CNT: {
-        cells[cell_idx].set_int(chan_info.recv_buffer_cnt_);
+        cell.set_int(chan_info.recv_buffer_cnt_);
         break;
       }
       case PROCESSED_BUFFER_CNT: {
-        cells[cell_idx].set_int(chan_info.processed_buffer_cnt_);
+        cell.set_int(chan_info.processed_buffer_cnt_);
         break;
       }
       case SEND_BUFFER_SIZE: {
-        cells[cell_idx].set_int(chan_info.send_buffer_size_);
+        cell.set_int(chan_info.send_buffer_size_);
         break;
       }
       case HASH_VAL: {// OB_APP_MIN_COLUMN_ID + 15
-        cells[cell_idx].set_int(chan_info.hash_val_);
+        cell.set_int(chan_info.hash_val_);
         break;
       }
       case BUFFER_POOL_ID:{
-        cells[cell_idx].set_int(chan_info.buffer_pool_id_);
+        cell.set_int(chan_info.buffer_pool_id_);
         break;
       }
       case PINS: {
-        cells[cell_idx].set_int(chan_info.pins_);
+        cell.set_int(chan_info.pins_);
         break;
       }
       case FIRST_IN_TS: {
         if (0 != chan_info.first_in_ts_) {
-          cells[cell_idx].set_timestamp(chan_info.first_in_ts_);
+          cell.set_timestamp(chan_info.first_in_ts_);
         } else {
-          cells[cell_idx].set_null();
+          cell.set_null();
         }
         break;
       }
       case FIRST_OUT_TS: {
         if (0 != chan_info.first_out_ts_) {
-          cells[cell_idx].set_timestamp(chan_info.first_out_ts_);
+          cell.set_timestamp(chan_info.first_out_ts_);
         } else {
-          cells[cell_idx].set_null();
+          cell.set_null();
         }
         break;
       }
       case LAST_IN_TS: {// OB_APP_MIN_COLUMN_ID + 20
         if (0 != chan_info.last_in_ts_) {
-          cells[cell_idx].set_timestamp(chan_info.last_in_ts_);
+          cell.set_timestamp(chan_info.last_in_ts_);
         } else {
-          cells[cell_idx].set_null();
+          cell.set_null();
         }
         break;
       }
       case LAST_OUT_TS: {
         if (0 != chan_info.last_out_ts_) {
-          cells[cell_idx].set_timestamp(chan_info.last_out_ts_);
+          cell.set_timestamp(chan_info.last_out_ts_);
         } else {
-          cells[cell_idx].set_null();
+          cell.set_null();
         }
         break;
       }
       case STATE: {
-        cells[cell_idx].set_int(chan_info.state_);
+        cell.set_int(chan_info.state_);
         break;
       }
       case THREAD_ID: {
-        cells[cell_idx].set_int(chan_info.thread_id_);
+        cell.set_int(chan_info.thread_id_);
         break;
       }
       case OWNER_MOD: {
-        cells[cell_idx].set_int(chan_info.owner_mod_);
+        cell.set_int(chan_info.owner_mod_);
         break;
       }
       case DTL_EOF: {
-        cells[cell_idx].set_bool(chan_info.eof_);
+        cell.set_bool(chan_info.eof_);
         break;
       }
       default: {
@@ -252,23 +226,12 @@ int ObAllVirtualDtlChannel::get_row(ObVirtualChannelInfo &chan_info, ObNewRow *&
         LOG_WARN("unexpected column id", K(col_id));
       }
     }
-  }
-  if (OB_SUCC(ret)) {
-    row = &cur_row_;
-  }
-  return ret;
+    return ret;
+  });
 }
 
 int ObAllVirtualDtlChannel::inner_get_next_row(ObNewRow *&row)
 {
-  int ret = OB_SUCCESS;
-  ObVirtualChannelInfo ch_info;
-  if (OB_FAIL(iter_.get_next_channel(ch_info))) {
-    if (OB_ITER_END != ret) {
-    } else {
-      arena_allocator_.reuse();
-    }
-  } else if (OB_FAIL(get_row(ch_info, row))) {
-  }
-  return ret;
+  return next_dtl_row(row, &ObVirtualDtlChannelIterator::get_next_channel,
+      [this](ObVirtualChannelInfo &info, ObNewRow *&next_row) { return get_row(info, next_row); });
 }

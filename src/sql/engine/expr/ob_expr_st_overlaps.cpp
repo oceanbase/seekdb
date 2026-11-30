@@ -29,19 +29,11 @@ namespace sql
 {
 
 ObExprSTOverlaps::ObExprSTOverlaps(ObIAllocator &alloc)
-    : ObFuncExprOperator(alloc, T_FUN_SYS_ST_OVERLAPS, N_ST_OVERLAPS, 2,
-        VALID_FOR_GENERATED_COL, NOT_ROW_DIMENSION)
+    : GeoBinaryPredicateExpr(alloc, T_FUN_SYS_ST_OVERLAPS, N_ST_OVERLAPS)
 {}
 
 ObExprSTOverlaps::~ObExprSTOverlaps()
 {}
-
-int ObExprSTOverlaps::calc_result_type2(ObExprResType &type, ObExprResType &type1,
-    ObExprResType &type2, common::ObExprTypeCtx &type_ctx) const
-{
-  UNUSED(type_ctx);
-  return ObGeoExprUtils::calc_binary_predicate_result_type(type, type1, type2, common::ObIntType);
-}
 
 int ObExprSTOverlaps::eval_st_overlaps(const ObExpr &expr, ObEvalCtx &ctx, ObDatum &res)
 {

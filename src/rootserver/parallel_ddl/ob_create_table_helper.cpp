@@ -61,7 +61,7 @@ ObCreateTableHelper::ObCreateTableHelper(
     ObDDLSQLTransaction *external_trans,
     bool enable_ddl_parallel)
   : ObDDLHelper(schema_service, "[parallel create table]", external_trans, enable_ddl_parallel),
-    ObTableHelper(schema_service, "[parallel create table]", external_trans, enable_ddl_parallel),
+    CheckedDDLCommitHelper(schema_service, "[parallel create table]", external_trans, enable_ddl_parallel),
     arg_(arg),
     res_(res),
     replace_mock_fk_parent_table_id_(common::OB_INVALID_ID),
@@ -863,21 +863,6 @@ int ObCreateTableHelper::operate_schemas_() {
   if (OB_FAIL(check_inner_stat_())) {
   } else if (OB_FAIL(inner_create_table_(&arg_.ddl_stmt_str_,
                                          replace_mock_fk_parent_table_id_))) {
-  }
-  return ret;
-}
-
-int ObCreateTableHelper::clean_on_fail_commit_()
-{
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(check_inner_stat_())) {
-  }
-  return ret;
-}
-
-int ObCreateTableHelper::operation_before_commit_() {
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(check_inner_stat_())) {
   }
   return ret;
 }

@@ -143,11 +143,8 @@ int ObDropFTSIndexTask::process()
         }
         break;
       case ObDDLTaskStatus::SUCCESS:
-        if (OB_FAIL(succ())) {
-        }
-        break;
       case ObDDLTaskStatus::FAIL:
-        if (OB_FAIL(fail())) {
+        if (OB_FAIL(cleanup())) {
         }
         break;
       default:
@@ -512,22 +509,6 @@ int ObDropFTSIndexTask::create_drop_index_task(
 
   DEBUG_SYNC(AFTER_DROP_FTS_SUBMIT_SUBTASK);
 
-  return ret;
-}
-
-int ObDropFTSIndexTask::succ()
-{
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(cleanup())) {
-  }
-  return ret;
-}
-
-int ObDropFTSIndexTask::fail()
-{
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(cleanup())) {
-  }
   return ret;
 }
 

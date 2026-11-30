@@ -30,24 +30,41 @@ struct ObGeoCoordRangeResult
   double value_out_range_ = NAN;
 };
 
-class ObGeoCoordinateRangeVisitor : public ObEmptyGeoVisitor
+class GeoCoordinateRangeState
+{
+public:
+  void get_coord_range_result(ObGeoCoordRangeResult &result) { result = range_result_; }
+
+protected:
+  GeoCoordinateRangeState(const ObSrsItem *srs, bool is_normalized)
+    : srs_(srs), is_normalized_(is_normalized)
+  {}
+
+  int check_range_srs() const;
+  int update_point_range(double longitude, double latitude);
+
+  const ObSrsItem *srs_;
+  bool is_normalized_;
+  ObGeoCoordRangeResult range_result_;
+};
+
+class ObGeoCoordinateRangeVisitor : public ObEmptyGeoVisitor, private GeoCoordinateRangeState
 {
 public:
   ObGeoCoordinateRangeVisitor(const ObSrsItem *srs, bool is_normalized = true)
-    : srs_(srs), is_lati_out_range_(false), is_long_out_range_(false),
-      value_out_range_(NAN), is_normalized_(is_normalized) {}
+    : GeoCoordinateRangeState(srs, is_normalized) {}
   virtual ~ObGeoCoordinateRangeVisitor() {}
-  bool is_latitude_out_of_range() { return is_lati_out_range_; }
-  bool is_longtitude_out_of_range() { return is_long_out_range_; }
-  double value_out_of_range() { return value_out_range_; }
+  bool is_latitude_out_of_range() { return range_result_.is_lati_out_range_; }
+  bool is_longtitude_out_of_range() { return range_result_.is_long_out_range_; }
+  double value_out_of_range() { return range_result_.value_out_range_; }
   bool prepare(ObGeometry *geo) override;
   int visit(ObIWkbGeogPoint *geo) override;
   int visit(ObGeometry *geo) override { UNUSED(geo); return OB_SUCCESS; } // all cartesian geometry is in range
-  bool is_end(ObGeometry *geo) override { UNUSED(geo); return is_lati_out_range_ || is_long_out_range_; }
+  bool is_end(ObGeometry *geo) override { UNUSED(geo); return range_result_.is_lati_out_range_ || range_result_.is_long_out_range_; }
   void reset();
 
   int visit(ObGeographPoint *geo) override;
-  void get_coord_range_result(ObGeoCoordRangeResult& result);
+  using GeoCoordinateRangeState::get_coord_range_result;
   static int calculate_point_range(const ObSrsItem *srs,
                                    double longti, 
                                    double lati, 
@@ -59,11 +76,6 @@ private:
   template <typename Point>
   int visit_point(Point *geo);
 
-  const ObSrsItem *srs_;
-  bool is_lati_out_range_;
-  bool is_long_out_range_;
-  double value_out_range_;
-  bool is_normalized_;
   DISALLOW_COPY_AND_ASSIGN(ObGeoCoordinateRangeVisitor);
 };
 

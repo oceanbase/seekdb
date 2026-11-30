@@ -24,10 +24,8 @@ using namespace common;
 namespace sql
 {
 ObExprSpivValue::ObExprSpivValue(ObIAllocator &allocator)
-  : ObFuncExprOperator(allocator, T_FUN_SYS_SPIV_VALUE, N_SPIV_VALUE, MORE_THAN_ZERO, VALID_FOR_GENERATED_COL, NOT_ROW_DIMENSION)
-{
-  need_charset_convert_ = false;
-}
+  : NullGeneratedColumnExpr(allocator, T_FUN_SYS_SPIV_VALUE, N_SPIV_VALUE)
+{}
 
 int ObExprSpivValue::calc_result_typeN(ObExprResType &type,
                                       ObExprResType *types,
@@ -41,37 +39,6 @@ int ObExprSpivValue::calc_result_typeN(ObExprResType &type,
     type.set_float();
   }
   return ret;
-}
-
-int ObExprSpivValue::calc_resultN(ObObj &result,
-                                const ObObj *objs_array,
-                                int64_t param_num,
-                                ObExprCtx &expr_ctx) const
-{
-  return OB_NOT_SUPPORTED;
-}
-
-int ObExprSpivValue::cg_expr(
-    ObExprCGCtx &expr_cg_ctx,
-    const ObRawExpr &raw_expr,
-    ObExpr &rt_expr) const
-{
-  int ret = OB_SUCCESS;
-  UNUSED(raw_expr);
-  UNUSED(expr_cg_ctx);
-  {
-    OB_ASSERT(rt_expr.arg_cnt_ >= 1 && rt_expr.args_ != nullptr);
-    rt_expr.eval_func_ = generate_spiv_value;
-  }
-  return ret;
-}
-
-int ObExprSpivValue::generate_spiv_value(
-    const ObExpr &,
-    ObEvalCtx &,
-    ObDatum &expr_datum)
-{
-  return ObExpr::set_null_result(expr_datum);
 }
 
 }  // namespace sql

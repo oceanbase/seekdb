@@ -75,7 +75,6 @@ public:
     // no need to reset msg_proc_
     // no need to reset listener_
   }
-  virtual int inner_close() override;
   virtual int inner_get_next_row() override;
 
   virtual int inner_get_next_batch(const int64_t max_row_cnt) override;

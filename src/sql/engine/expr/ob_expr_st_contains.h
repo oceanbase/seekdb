@@ -17,21 +17,17 @@
 #ifndef OCEANBASE_SQL_OB_EXPR_ST_CONTAINS_H_
 #define OCEANBASE_SQL_OB_EXPR_ST_CONTAINS_H_
 
-#include "sql/engine/expr/ob_expr_operator.h"
+#include "sql/engine/expr/geo_binary_predicate_expr.h"
 
 namespace oceanbase
 {
 namespace sql
 {
-class ObExprSTContains : public ObFuncExprOperator
+class ObExprSTContains : public GeoBinaryPredicateExpr<common::ObInt32Type>
 {
 public:
   explicit ObExprSTContains(common::ObIAllocator &alloc);
   virtual ~ObExprSTContains(); 
-  virtual int calc_result_type2(ObExprResType &type,
-                                ObExprResType &type1,
-                                ObExprResType &type2,
-                                common::ObExprTypeCtx &type_ctx) const override;
   static int eval_st_contains(const ObExpr &expr, ObEvalCtx &ctx, ObDatum &res);
   virtual int cg_expr(ObExprCGCtx &expr_cg_ctx,
                       const ObRawExpr &raw_expr,

@@ -256,6 +256,24 @@ int ObPxCoordOp::inner_open()
   return ret;
 }
 
+int ObPxCoordOp::open_and_setup_loop_proc()
+{
+  int ret = ObPxCoordOp::inner_open();
+  if (OB_SUCC(ret)) {
+    ret = setup_loop_proc();
+  }
+  return ret;
+}
+
+void ObPxCoordOp::select_scheduler(ObPxMsgProc &msg_proc,
+                                   ObDfoSchedulerBasic &serial_scheduler,
+                                   ObDfoSchedulerBasic &parallel_scheduler,
+                                   bool force_parallel) const
+{
+  msg_proc.set_scheduler(!force_parallel && use_serial_scheduler_
+                         ? &serial_scheduler : &parallel_scheduler);
+}
+
 int ObPxCoordOp::setup_loop_proc()
 {
   return OB_ERR_UNEXPECTED;

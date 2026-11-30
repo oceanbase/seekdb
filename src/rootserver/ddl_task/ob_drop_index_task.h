@@ -54,7 +54,6 @@ private:
   int update_index_status(const share::schema::ObIndexStatus new_status);
   int drop_index_impl();
   int drop_index(const share::ObDDLTaskStatus new_status);
-  int succ();
   int fail();
   virtual int cleanup_impl() override;
   virtual bool is_error_need_retry(const int ret_code) override

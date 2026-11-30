@@ -2051,7 +2051,7 @@ int ObTransformSubqueryCoalesce::construct_transform_hint(ObDMLStmt &stmt, void 
         }
       }
       if (OB_FAIL(ret)) {
-      } else if (OB_FAIL(hint->add_qb_name_list(qb_names))) {
+      } else if (OB_FAIL(hint->get_qb_name_list().push_back(qb_names))) {
       } else if (NULL != myhint && (myhint->get_qb_name_list().count() == 0 || 
                                     myhint->enable_coalesce_sq(qb_names.qb_names_))) {
         use_hint = true;

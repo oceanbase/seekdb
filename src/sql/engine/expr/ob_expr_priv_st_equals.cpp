@@ -29,19 +29,11 @@ namespace sql
 {
 
 ObExprPrivSTEquals::ObExprPrivSTEquals(ObIAllocator &alloc)
-    : ObFuncExprOperator(alloc, T_FUN_SYS_PRIV_ST_EQUALS, N_PRIV_ST_EQUALS, 2,
-          VALID_FOR_GENERATED_COL, NOT_ROW_DIMENSION)
+    : GeoBinaryPredicateExpr(alloc, T_FUN_SYS_PRIV_ST_EQUALS, N_PRIV_ST_EQUALS)
 {}
 
 ObExprPrivSTEquals::~ObExprPrivSTEquals()
 {}
-
-int ObExprPrivSTEquals::calc_result_type2(ObExprResType &type, ObExprResType &type1,
-    ObExprResType &type2, common::ObExprTypeCtx &type_ctx) const
-{
-  UNUSED(type_ctx);
-  return ObGeoExprUtils::calc_binary_predicate_result_type(type, type1, type2, common::ObIntType);
-}
 
 int ObExprPrivSTEquals::get_input_geometry(common::ObSrsCacheGuard &srs_guard, MultimodeAlloctor &allocator, ObEvalCtx &ctx, ObExpr *gis_arg, ObDatum *gis_datum,
     const ObSrsItem *&srs, ObGeometry *&geo, bool &is_geo_empty)

@@ -312,7 +312,7 @@ int ObDropVecIndexTask::process()
         }
         break;
       case ObDDLTaskStatus::SUCCESS:
-        if (OB_FAIL(succ())) {
+        if (OB_FAIL(cleanup())) {
         }
         break;
       case ObDDLTaskStatus::FAIL:
@@ -611,11 +611,6 @@ int ObDropVecIndexTask::create_drop_share_index_task()
   } else if (OB_FAIL(update_task_message())) {
   }
   return ret;
-}
-
-int ObDropVecIndexTask::succ()
-{
-  return cleanup();
 }
 
 

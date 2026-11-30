@@ -90,14 +90,9 @@ void ObPxMSCoordOp::destroy()
 int ObPxMSCoordOp::inner_open()
 {
   int ret = OB_SUCCESS;
-  if (OB_FAIL(ObPxCoordOp::inner_open())) {
-  } else if (OB_FAIL(setup_loop_proc())) {
+  if (OB_FAIL(open_and_setup_loop_proc())) {
   } else {
-    if (use_serial_scheduler_) {
-      msg_proc_.set_scheduler(&serial_scheduler_);
-    } else {
-      msg_proc_.set_scheduler(&parallel_scheduler_);
-    }
+    select_scheduler(msg_proc_, serial_scheduler_, parallel_scheduler_);
     alloc_.set_label(common::ObModIds::OB_SQL_PX);
     
     metric_.set_id(MY_SPEC.id_);

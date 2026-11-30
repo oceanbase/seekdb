@@ -69,7 +69,7 @@ int ObExprLength::cg_expr(ObExprCGCtx &op_cg_ctx, const ObRawExpr &raw_expr, ObE
     ObObjTypeClass type_class = ob_obj_type_class(text_type);
 
     if (!ob_is_castable_type_class(type_class)) {
-      rt_expr.eval_func_ = ObExprLength::calc_null;
+      rt_expr.eval_func_ = ObExpr::eval_null;
     } else {
       rt_expr.eval_func_ = ObExprLength::calc_mysql_mode;
     }
@@ -77,10 +77,6 @@ int ObExprLength::cg_expr(ObExprCGCtx &op_cg_ctx, const ObRawExpr &raw_expr, ObE
   return ret;
 }
 
-int ObExprLength::calc_null(const ObExpr &, ObEvalCtx &, ObDatum &expr_datum)
-{
-  return ObExpr::set_null_result(expr_datum);
-}
 int ObExprLength::calc_mysql_mode(const ObExpr &expr, ObEvalCtx &ctx, ObDatum &expr_datum)
 {
   int ret = OB_SUCCESS;

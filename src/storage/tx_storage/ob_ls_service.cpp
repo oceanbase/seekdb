@@ -708,7 +708,11 @@ namespace oceanbase
 namespace share
 {
 
-ObMdsThrottleGuard::~ObMdsThrottleGuard()
+template <typename Allocator>
+static void finish_tx_share_throttle(TxShareThrottleTool *throttle_tool_,
+                                     bool for_replay,
+                                     int64_t abs_expire_time,
+                                     int64_t &(*throttled_alloc)())
 {
   int ret = OB_SUCCESS;
   storage::ObLS *ls = nullptr;
@@ -717,72 +721,33 @@ ObMdsThrottleGuard::~ObMdsThrottleGuard()
 
   if (OB_ISNULL(throttle_tool_)) {
     MDS_LOG_RET(ERROR, OB_ERR_UNEXPECTED, "throttle tool is unexpected nullptr", KP(throttle_tool_));
-  } else if (throttle_tool_->is_throttling<ObMdsAllocator>(share_ti_guard, module_ti_guard)) {
-
-    if (OB_FAIL(::oceanbase::share::server_service<::oceanbase::storage::ObLSService>()->get_ls(ls))) {
+  } else if (throttle_tool_->is_throttling<Allocator>(share_ti_guard, module_ti_guard)) {
+    if (OB_FAIL(server_service<storage::ObLSService>()->get_ls(ls))) {
     } else {
-      (void)TxShareMemThrottleUtil::do_throttle<ObMdsAllocator>(for_replay_,
-                                                                      abs_expire_time_,
-                                                                      share::mds_throttled_alloc(),
-                                                                      ::oceanbase::share::server_service<::oceanbase::storage::ObMemstoreFreezer>()->exist_ls_throttle_is_skipping(),
-                                                                      ls->is_offline(),
-                                                                      *throttle_tool_,
-                                                                      share_ti_guard,
-                                                                      module_ti_guard);
+      (void)TxShareMemThrottleUtil::do_throttle<Allocator>(
+          for_replay, abs_expire_time, throttled_alloc(),
+          server_service<storage::ObMemstoreFreezer>()->exist_ls_throttle_is_skipping(),
+          ls->is_offline(), *throttle_tool_, share_ti_guard, module_ti_guard);
     }
 
-    if (throttle_tool_->still_throttling<ObMdsAllocator>(share_ti_guard, module_ti_guard)) {
-      (void)throttle_tool_->skip_throttle<ObMdsAllocator>(
-          share::mds_throttled_alloc(), share_ti_guard, module_ti_guard);
-
+    if (throttle_tool_->still_throttling<Allocator>(share_ti_guard, module_ti_guard)) {
+      (void)throttle_tool_->skip_throttle<Allocator>(throttled_alloc(), share_ti_guard, module_ti_guard);
       if (module_ti_guard.is_valid()) {
         module_ti_guard.throttle_info()->reset();
       }
     }
-
-    // reset mds throttled alloc size
-    share::mds_throttled_alloc() = 0;
-  } else {
-    // do not need throttle, exit directly
+    throttled_alloc() = 0;
   }
+}
+
+ObMdsThrottleGuard::~ObMdsThrottleGuard()
+{
+  finish_tx_share_throttle<ObMdsAllocator>(throttle_tool_, for_replay_, abs_expire_time_, mds_throttled_alloc);
 }
 
 ObTxDataThrottleGuard::~ObTxDataThrottleGuard()
 {
-  int ret = OB_SUCCESS;
-  storage::ObLS *ls = nullptr;
-  ObThrottleInfoGuard share_ti_guard;
-  ObThrottleInfoGuard module_ti_guard;
-
-  if (OB_ISNULL(throttle_tool_)) {
-    MDS_LOG_RET(ERROR, OB_ERR_UNEXPECTED, "throttle tool is unexpected nullptr", KP(throttle_tool_));
-  } else if (throttle_tool_->is_throttling<ObTxDataAllocator>(share_ti_guard, module_ti_guard)) {
-    if (OB_FAIL(::oceanbase::share::server_service<::oceanbase::storage::ObLSService>()->get_ls(ls))) {
-    } else {
-      (void)TxShareMemThrottleUtil::do_throttle<ObTxDataAllocator>(for_replay_,
-                                                                         abs_expire_time_,
-                                                                         share::tx_data_throttled_alloc(),
-                                                                         ::oceanbase::share::server_service<::oceanbase::storage::ObMemstoreFreezer>()->exist_ls_throttle_is_skipping(),
-                                                                      ls->is_offline(),
-                                                                         *throttle_tool_,
-                                                                         share_ti_guard,
-                                                                         module_ti_guard);
-    }
-
-    if (throttle_tool_->still_throttling<ObTxDataAllocator>(share_ti_guard, module_ti_guard)) {
-      (void)throttle_tool_->skip_throttle<ObTxDataAllocator>(
-          share::tx_data_throttled_alloc(), share_ti_guard, module_ti_guard);
-
-      if (module_ti_guard.is_valid()) {
-        module_ti_guard.throttle_info()->reset();
-      }
-    }
-
-    // reset tx data throttled alloc size
-    share::tx_data_throttled_alloc() = 0;
-  } else {
-    // do not need throttle, exit directly
-  }
+  finish_tx_share_throttle<ObTxDataAllocator>(throttle_tool_, for_replay_, abs_expire_time_, tx_data_throttled_alloc);
 }
 
 }  // namespace share
@@ -822,13 +787,8 @@ OB_WEAK_SYMBOL void *ObTxDataAllocator::alloc(const bool enable_throttle, const 
 {
   // do throttle if needed
   if (OB_LIKELY(enable_throttle)) {
-    bool is_throttled = false;
-    (void)throttle_tool_->alloc_resource<ObTxDataAllocator>(
-        storage::TX_DATA_SLICE_SIZE, abs_expire_time, is_throttled);
-
-    if (OB_UNLIKELY(is_throttled)) {
-      share::tx_data_throttled_alloc() += storage::TX_DATA_SLICE_SIZE;
-    }
+    throttle_tool_->alloc_and_record_resource<ObTxDataAllocator>(
+        storage::TX_DATA_SLICE_SIZE, abs_expire_time, tx_data_throttled_alloc);
   }
 
   // allocate memory

@@ -27,26 +27,8 @@ using namespace common;
 namespace sql
 {
 ObExprVecIVFMetaVector::ObExprVecIVFMetaVector(ObIAllocator &allocator)
-  : ObFuncExprOperator(allocator, T_FUN_SYS_VEC_IVF_META_VECTOR, N_VEC_IVF_META_VECTOR, MORE_THAN_ZERO, VALID_FOR_GENERATED_COL, NOT_ROW_DIMENSION)
+  : VectorIvfFloatExpr(allocator, T_FUN_SYS_VEC_IVF_META_VECTOR, N_VEC_IVF_META_VECTOR)
 {
-  need_charset_convert_ = false;
-}
-
-int ObExprVecIVFMetaVector::calc_result_typeN(ObExprResType &type,
-                                       ObExprResType *types,
-                                       int64_t param_num,
-                                       ObExprTypeCtx &type_ctx) const
-{
-  return ObArrayExprUtils::calc_float_vector_result_type(type, type_ctx);
-}
-
-int ObExprVecIVFMetaVector::calc_resultN(ObObj &result,
-                                  const ObObj *objs_array,
-                                  int64_t param_num,
-                                  ObExprCtx &expr_ctx) const
-{
-  // TODO by query ivf index
-  return OB_NOT_SUPPORTED;
 }
 
 int ObExprVecIVFMetaVector::cg_expr(
@@ -54,22 +36,7 @@ int ObExprVecIVFMetaVector::cg_expr(
     const ObRawExpr &raw_expr,
     ObExpr &rt_expr) const
 {
-  int ret = OB_SUCCESS;
-  UNUSED(raw_expr);
-  UNUSED(expr_cg_ctx);
-  {
-    OB_ASSERT(rt_expr.arg_cnt_ >= 1 && rt_expr.args_ != nullptr);
-    rt_expr.eval_func_ = generate_meta_vector;
-  }
-  return ret;
-}
-
-int ObExprVecIVFMetaVector::generate_meta_vector(
-    const ObExpr &expr,
-    ObEvalCtx &eval_ctx,
-    ObDatum &expr_datum)
-{
-  return ObArrayExprUtils::eval_ivf_vector_arg(expr, eval_ctx, expr_datum);
+  return set_checked_eval_func(rt_expr, ObArrayExprUtils::eval_ivf_vector_arg);
 }
 
 }  // namespace sql

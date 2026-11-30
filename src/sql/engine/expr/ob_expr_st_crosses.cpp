@@ -29,19 +29,11 @@ namespace sql
 {
 
 ObExprSTCrosses::ObExprSTCrosses(ObIAllocator &alloc)
-    : ObFuncExprOperator(alloc, T_FUN_SYS_ST_CROSSES, N_ST_CROSSES, 2,
-        VALID_FOR_GENERATED_COL, NOT_ROW_DIMENSION)
+    : GeoBinaryPredicateExpr(alloc, T_FUN_SYS_ST_CROSSES, N_ST_CROSSES)
 {}
 
 ObExprSTCrosses::~ObExprSTCrosses()
 {}
-
-int ObExprSTCrosses::calc_result_type2(ObExprResType &type, ObExprResType &type1,
-    ObExprResType &type2, common::ObExprTypeCtx &type_ctx) const
-{
-  UNUSED(type_ctx);
-  return ObGeoExprUtils::calc_binary_predicate_result_type(type, type1, type2, common::ObIntType);
-}
 
 int ObExprSTCrosses::eval_st_crosses(const ObExpr &expr, ObEvalCtx &ctx, ObDatum &res)
 {

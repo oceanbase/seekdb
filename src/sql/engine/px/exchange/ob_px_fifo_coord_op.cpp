@@ -42,27 +42,12 @@ int ObPxFifoCoordOp::inner_open()
 {
   int ret = OB_SUCCESS;
   ObSQLSessionInfo *session = GET_MY_SESSION(ctx_);
-  if (OB_FAIL(ObPxCoordOp::inner_open())) {
-  } else if (OB_FAIL(setup_loop_proc())) {
+  if (OB_FAIL(open_and_setup_loop_proc())) {
   } else {
-    if (OB_UNLIKELY(session->get_ddl_info().is_ddl())) {
-      // use parallel scheduler for ddl to avoid large memory usage because
-      // serial scheduler will hold the memory of intermediate result rows
-      msg_proc_.set_scheduler(&parallel_scheduler_);
-    } else if (use_serial_scheduler_) {
-      msg_proc_.set_scheduler(&serial_scheduler_);
-    } else {
-      msg_proc_.set_scheduler(&parallel_scheduler_);
-    }
+    // Use the parallel scheduler for DDL to avoid buffering intermediate rows.
+    select_scheduler(msg_proc_, serial_scheduler_, parallel_scheduler_,
+                     session->get_ddl_info().is_ddl());
     metric_.set_id(MY_SPEC.id_);
-  }
-  return ret;
-}
-
-int ObPxFifoCoordOp::inner_close()
-{
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(ObPxCoordOp::inner_close())) {
   }
   return ret;
 }

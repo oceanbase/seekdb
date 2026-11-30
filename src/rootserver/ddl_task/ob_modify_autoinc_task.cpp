@@ -322,12 +322,9 @@ int ObModifyAutoincTask::modify_autoinc()
         } else {
           const AlterTableSchema &alter_table_schema = alter_table_arg_.alter_table_schema_;
           ObObjType column_type = orig_table_schema->get_column_schema(alter_column_id)->get_data_type();
-          ObUpdateAutoincSequenceTask task(object_id_, target_object_id_, schema_version_,
-                                          alter_column_id, column_type, alter_table_arg_.sql_mode_,
-                                          trace_id_, task_id_);
-          if (OB_FAIL(local_management_service->submit_ddl_local_build_task(task))) {
+          if (OB_FAIL(submit_autoinc_update(*local_management_service, alter_column_id,
+                                           column_type, alter_table_arg_.sql_mode_, update_autoinc_job_time_))) {
           } else {
-            update_autoinc_job_time_ = ObTimeUtility::current_time();
             LOG_INFO("submit ObUpdateAutoincSequenceTask success", K(object_id_), K(alter_column_id));
           }
         }
@@ -478,10 +475,7 @@ int ObModifyAutoincTask::cleanup_impl()
 
 int ObModifyAutoincTask::notify_update_autoinc_finish(const uint64_t autoinc_val, const int ret_code)
 {
-  int ret = OB_SUCCESS;
-  update_autoinc_job_ret_code_ = ret_code;
-  alter_table_arg_.alter_table_schema_.set_auto_increment(autoinc_val);
-  return ret;
+  return record_autoinc_update_result(alter_table_arg_, update_autoinc_job_ret_code_, autoinc_val, ret_code);
 }
 
 int ObModifyAutoincTask::check_health()

@@ -705,6 +705,11 @@ protected:
              || MAX_ERR_TOLERANCE_CNT > ++err_code_occurence_cnt_));
   }
   int check_update_autoinc_end(const int64_t &job_ret_code, bool &is_end);
+  int submit_autoinc_update(ObLocalManagementService &service, uint64_t column_id,
+                            common::ObObjType column_type, ObSQLMode sql_mode,
+                            int64_t &job_time);
+  static int record_autoinc_update_result(obcall::ObAlterTableArg &arg, int64_t &job_ret_code,
+                                          uint64_t autoinc_val, int ret_code);
   int serialize_alter_table_params(
       const obcall::ObAlterTableArg &arg, char *buf, int64_t buf_len, int64_t &pos) const;
   int deserialize_alter_table_params(

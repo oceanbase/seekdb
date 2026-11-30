@@ -529,6 +529,11 @@ public:
     result.set_null();
     return common::OB_SUCCESS;
   }
+  static int eval_null(const ObExpr &, ObEvalCtx &, common::ObDatum &result)
+  {
+    return set_null_result(result);
+  }
+
   OB_INLINE int set_null_result_for_one_arg(common::ObDatum &result) const;
 
   // batch version for eval_param_value

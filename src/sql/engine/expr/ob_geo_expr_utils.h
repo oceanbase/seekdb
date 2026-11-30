@@ -115,8 +115,17 @@ class ObGeoExprUtils
 {
 public:
   ObGeoExprUtils();
+  static void set_geometry_output_arg_types(ObExprResType *types, int64_t param_num);
+  static int read_geometry_output_arg(
+      const ObExpr &expr, ObEvalCtx &ctx, MultimodeAlloctor &allocator,
+      common::ObSrsCacheGuard &srs_guard, const ObSrsItem *&srs,
+      ObGeometry *&geo, bool &is_null, const char *func_name);
+
   static int calc_binary_predicate_result_type(ObExprResType &type, ObExprResType &type1,
                                               ObExprResType &type2, common::ObObjType result_type);
+  static int eval_cached_geometry_relation(
+      const ObExpr &expr, ObEvalCtx &ctx, common::ObDatum &res, common::ObGeoPredicate predicate,
+      const char *func_name, const char *invalid_data_func_name);
   static int eval_nullable_geometry_relation(
       const ObExpr &expr, ObEvalCtx &ctx, common::ObDatum &res, const char *func_name,
       int (*eval_relation)(const common::ObGeoEvalCtx &, common::ObGeoFuncResWithNull &));

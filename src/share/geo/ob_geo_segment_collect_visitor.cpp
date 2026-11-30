@@ -20,15 +20,6 @@
 namespace oceanbase {
 namespace common {
 
-bool ObGeoSegmentCollectVisitor::prepare(ObGeometry *geo)
-{
-  bool bret = true;
-  if (OB_ISNULL(geo)) {
-    bret = false;
-  }
-  return bret;
-}
-
 template<typename T_IBIN>
 int ObGeoSegmentCollectVisitor::collect_line_segment(T_IBIN *geo) 
 {

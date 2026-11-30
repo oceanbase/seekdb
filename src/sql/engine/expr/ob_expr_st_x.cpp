@@ -62,6 +62,30 @@ int ObExprSTCoordinate::calc_result_typeN(ObExprResType& type,
   return ret;
 }
 
+static int check_geographic_coordinate(double radians, const ObSrsItem &srs,
+                                       double value, const char *func_name, bool longitude)
+{
+  int ret = OB_SUCCESS;
+  const double limit = longitude ? M_PI : M_PI_2;
+  const bool below_min = longitude ? radians <= -limit : radians < -limit;
+  if (below_min || radians > limit) {
+    double min_value = 0.0;
+    double max_value = 0.0;
+    const auto convert = longitude ? &ObSrsItem::longtitude_convert_from_radians
+                                   : &ObSrsItem::latitude_convert_from_radians;
+    if (OB_FAIL((srs.*convert)(-limit, min_value))) {
+    } else if (OB_FAIL((srs.*convert)(limit, max_value))) {
+    } else if (longitude) {
+      ret = OB_ERR_LONGITUDE_OUT_OF_RANGE;
+      LOG_USER_ERROR(OB_ERR_LONGITUDE_OUT_OF_RANGE, value, func_name, min_value, max_value);
+    } else {
+      ret = OB_ERR_LATITUDE_OUT_OF_RANGE;
+      LOG_USER_ERROR(OB_ERR_LATITUDE_OUT_OF_RANGE, value, func_name, min_value, max_value);
+    }
+  }
+  return ret;
+}
+
 int ObExprSTCoordinate::eval_common(const ObExpr &expr,
                                     ObEvalCtx &ctx,
                                     ObDatum &res,
@@ -133,14 +157,7 @@ int ObExprSTCoordinate::eval_common(const ObExpr &expr,
       if (is_geog) {
         double new_val_radian = 0.0;
         if (OB_FAIL(srs->from_srs_unit_to_radians(new_val, new_val_radian))) {
-        } else if (is_long_res) {
-          // check longitude
-          if (OB_FAIL(check_longitude(new_val_radian, srs, new_val, func_name))) {
-          }
-        } else {
-          // check latitude
-          if (OB_FAIL(check_latitude(new_val_radian, srs, new_val, func_name))) {
-          }
+        } else if (OB_FAIL(check_geographic_coordinate(new_val_radian, *srs, new_val, func_name, is_long_res))) {
         }
       }
       if (OB_SUCC(ret)) {
@@ -161,105 +178,35 @@ int ObExprSTCoordinate::eval_common(const ObExpr &expr,
   return ret;
 }
 
-int ObExprSTCoordinate::check_longitude(double new_val_radian,
-                                        const ObSrsItem *srs,
-                                        double new_val,
-                                        const char *func_name)
+template <ObItemType Type>
+static int eval_geometry_coordinate(const ObExpr &expr, ObEvalCtx &ctx, ObDatum &res)
 {
-  int ret = OB_SUCCESS;
-  double max_long_val = 0.0;
-  double min_long_val = 0.0;
+  constexpr bool is_first_coordinate = Type == T_FUN_SYS_ST_X || Type == T_FUN_SYS_ST_LONGITUDE;
+  constexpr bool geographic_only = Type == T_FUN_SYS_ST_LATITUDE || Type == T_FUN_SYS_ST_LONGITUDE;
+  constexpr const char *func_name = Type == T_FUN_SYS_ST_X ? N_ST_X
+      : Type == T_FUN_SYS_ST_Y ? N_ST_Y
+      : Type == T_FUN_SYS_ST_LATITUDE ? N_ST_LATITUDE : N_ST_LONGITUDE;
+  return ObExprSTCoordinate::eval_common(expr, ctx, res, is_first_coordinate, geographic_only, func_name);
+}
 
-  if (new_val_radian <= -M_PI || new_val_radian > M_PI) {
-    if (OB_FAIL(srs->longtitude_convert_from_radians(-M_PI, min_long_val))) {
-    } else if (OB_FAIL(srs->longtitude_convert_from_radians(M_PI, max_long_val))) {
-    } else {
-      ret = OB_ERR_LONGITUDE_OUT_OF_RANGE;
-      LOG_USER_ERROR(OB_ERR_LONGITUDE_OUT_OF_RANGE, new_val, func_name, min_long_val, max_long_val);
-    }
+int ObExprSTCoordinate::cg_expr(ObExprCGCtx &expr_cg_ctx, const ObRawExpr &raw_expr, ObExpr &rt_expr) const
+{
+  switch (get_type()) {
+    case T_FUN_SYS_ST_X:
+      rt_expr.eval_func_ = eval_geometry_coordinate<T_FUN_SYS_ST_X>;
+      break;
+    case T_FUN_SYS_ST_Y:
+      rt_expr.eval_func_ = eval_geometry_coordinate<T_FUN_SYS_ST_Y>;
+      break;
+    case T_FUN_SYS_ST_LATITUDE:
+      rt_expr.eval_func_ = eval_geometry_coordinate<T_FUN_SYS_ST_LATITUDE>;
+      break;
+    case T_FUN_SYS_ST_LONGITUDE:
+      rt_expr.eval_func_ = eval_geometry_coordinate<T_FUN_SYS_ST_LONGITUDE>;
+      break;
+    default:
+      return ObExprOperator::cg_expr(expr_cg_ctx, raw_expr, rt_expr);
   }
-
-  return ret;
-}
-
-int ObExprSTCoordinate::check_latitude(double new_val_radian,
-                                       const ObSrsItem *srs,
-                                       double new_val,
-                                       const char *func_name)
-{
-  int ret = OB_SUCCESS;
-  double max_lat_val = 0.0;
-  double min_lat_val = 0.0;
-
-  if (new_val_radian < -M_PI_2 || new_val_radian > M_PI_2) {
-    if (OB_FAIL(srs->latitude_convert_from_radians(-M_PI_2, min_lat_val))) {
-    } else if (OB_FAIL(srs->latitude_convert_from_radians(M_PI_2, max_lat_val))) {
-    } else {
-      ret = OB_ERR_LATITUDE_OUT_OF_RANGE;
-      LOG_USER_ERROR(OB_ERR_LATITUDE_OUT_OF_RANGE, new_val, func_name, min_lat_val, max_lat_val);
-    }
-  }
-
-  return ret;
-}
-
-int ObExprSTX::eval_st_x(const ObExpr &expr, ObEvalCtx &ctx, ObDatum &res)
-{
-  return eval_common(expr, ctx, res, true, false, N_ST_X); 
-}
-
-int ObExprSTX::cg_expr(ObExprCGCtx &expr_cg_ctx,
-                       const ObRawExpr &raw_expr,
-                       ObExpr &rt_expr) const
-{
-  UNUSED(expr_cg_ctx);
-  UNUSED(raw_expr);
-  rt_expr.eval_func_ = eval_st_x;
-  return OB_SUCCESS;
-}
-
-int ObExprSTY::eval_st_y(const ObExpr &expr, ObEvalCtx &ctx, ObDatum &res)
-{
-  return eval_common(expr, ctx, res, false, false, N_ST_Y); 
-}
-
-int ObExprSTY::cg_expr(ObExprCGCtx &expr_cg_ctx,
-                       const ObRawExpr &raw_expr,
-                       ObExpr &rt_expr) const
-{
-  UNUSED(expr_cg_ctx);
-  UNUSED(raw_expr);
-  rt_expr.eval_func_ = eval_st_y;
-  return OB_SUCCESS;
-}
-
-int ObExprSTLatitude::eval_st_latitude(const ObExpr &expr, ObEvalCtx &ctx, ObDatum &res)
-{
-  return eval_common(expr, ctx, res, false, true, N_ST_LATITUDE); 
-}
-
-int ObExprSTLatitude::cg_expr(ObExprCGCtx &expr_cg_ctx,
-                              const ObRawExpr &raw_expr,
-                              ObExpr &rt_expr) const
-{
-  UNUSED(expr_cg_ctx);
-  UNUSED(raw_expr);
-  rt_expr.eval_func_ = eval_st_latitude;
-  return OB_SUCCESS;
-}
-
-int ObExprSTLongitude::eval_st_longitude(const ObExpr &expr, ObEvalCtx &ctx, ObDatum &res)
-{
-  return eval_common(expr, ctx, res, true, true, N_ST_LONGITUDE); 
-}
-
-int ObExprSTLongitude::cg_expr(ObExprCGCtx &expr_cg_ctx,
-                               const ObRawExpr &raw_expr,
-                               ObExpr &rt_expr) const
-{
-  UNUSED(expr_cg_ctx);
-  UNUSED(raw_expr);
-  rt_expr.eval_func_ = eval_st_longitude;
   return OB_SUCCESS;
 }
 

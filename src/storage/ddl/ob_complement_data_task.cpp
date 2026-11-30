@@ -729,16 +729,6 @@ int ObComplementWriteMacroOperator::execute(
   return ret;
 }
 
-int ObComplementWriteMacroOperator::try_execute_finish(const ObChunk &input_chunk,
-                                                       ResultState &result_state,
-                                                       ObChunk &output_chunk)
-{
-  UNUSED(input_chunk);
-  UNUSED(result_state);
-  UNUSED(output_chunk);
-  return OB_SUCCESS;
-}
-
 int ObComplementRowIterator::init(ObScan *scan)
 {
   int ret = OB_SUCCESS;

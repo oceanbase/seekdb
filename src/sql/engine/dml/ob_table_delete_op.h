@@ -85,7 +85,6 @@ protected:
   virtual int inner_rescan() override;
   virtual int inner_close() override;
 protected:
-  int inner_open_with_das();
   int delete_row_to_das();
   virtual int write_rows_post_proc(int last_errno);
   int resolve_tablet_access(const ObDelCtDef &del_ctdef,

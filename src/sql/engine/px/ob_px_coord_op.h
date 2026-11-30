@@ -112,7 +112,12 @@ protected:
 
   virtual int wait_all_running_dfos_exit();
 
+  int open_and_setup_loop_proc();
   virtual int setup_loop_proc();
+  void select_scheduler(ObPxMsgProc &msg_proc,
+                        ObDfoSchedulerBasic &serial_scheduler,
+                        ObDfoSchedulerBasic &parallel_scheduler,
+                        bool force_parallel = false) const;
 
   int check_all_sqc(common::ObIArray<ObDfo *> &active_dfos,
       int64_t &time_offset,

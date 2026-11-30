@@ -1667,8 +1667,7 @@ void ObMemstoreAllocator::init_throttle_config(int64_t &resource_limit,
   const int64_t MEMSTORE_THROTTLE_TRIGGER_PERCENTAGE = 60;
   const int64_t MEMSTORE_THROTTLE_MAX_DURATION = 2LL * 60LL * 60LL * 1000LL * 1000LL;  // 2 hours
 
-  trigger_percentage = config::writing_throttling_trigger_percentage();
-  max_duration = config::writing_throttling_maximum_duration();
+  read_writing_throttle_config(trigger_percentage, max_duration);
   if (trigger_percentage <= 0 || max_duration <= 0) {
     COMMON_LOG_RET(WARN, OB_INVALID_CONFIG, "init throttle config with default value");
     trigger_percentage = MEMSTORE_THROTTLE_TRIGGER_PERCENTAGE;

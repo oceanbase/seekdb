@@ -178,11 +178,8 @@ int ObDropVecIVFIndexTask::process()
         }
         break;
       case ObDDLTaskStatus::SUCCESS:
-        if (OB_FAIL(succ())) {
-        }
-        break;
       case ObDDLTaskStatus::FAIL:
-        if (OB_FAIL(fail())) {
+        if (OB_FAIL(cleanup())) {
         }
         break;
       default:
@@ -507,16 +504,6 @@ int ObDropVecIVFIndexTask::create_drop_index_task(
         "database name", database_schema->get_database_name_str());
   }
   return ret;
-}
-
-int ObDropVecIVFIndexTask::succ()
-{
-  return cleanup();
-}
-
-int ObDropVecIVFIndexTask::fail()
-{
-  return cleanup();
 }
 
 int ObDropVecIVFIndexTask::cleanup_impl()

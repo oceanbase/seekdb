@@ -25,54 +25,25 @@ namespace oceanbase
 namespace sql
 {
 ObGrantStmt::ObGrantStmt(ObIAllocator *name_pool)
-    : ObDDLStmt(name_pool, stmt::T_GRANT),
-      priv_set_(0),
-      grant_level_(OB_PRIV_INVALID_LEVEL),
-      database_(),
-      table_(),
+    : AccessPrivilegeStmt(name_pool),
       need_create_user_(false),
       need_create_user_priv_(false),
       user_name_set_(),
       role_name_set_(),
-      object_type_(share::schema::ObObjectType::INVALID),
       object_id_(OB_INVALID_ID),
       grantor_id_(OB_INVALID_ID),
       option_(0),
-      sys_priv_array_(),
-      obj_priv_array_(),
       sel_col_ids_(),
       ins_col_ids_(),
       upd_col_ids_(),
       ref_col_ids_(),
       ref_query_(NULL),
-      is_grant_all_tab_priv_(false),
-      table_schema_version_(0)
+      is_grant_all_tab_priv_(false)
 {
 }
 
 ObGrantStmt::ObGrantStmt()
-    : ObDDLStmt(NULL, stmt::T_GRANT),
-      priv_set_(0),
-      grant_level_(OB_PRIV_INVALID_LEVEL),
-      database_(),
-      table_(),
-      need_create_user_(false),
-      need_create_user_priv_(false),
-      user_name_set_(),
-      role_name_set_(),
-      object_type_(share::schema::ObObjectType::INVALID),
-      object_id_(OB_INVALID_ID),
-      grantor_id_(OB_INVALID_ID),
-      option_(0),
-      sys_priv_array_(),
-      obj_priv_array_(),
-      sel_col_ids_(),
-      ins_col_ids_(),
-      upd_col_ids_(),
-      ref_col_ids_(),
-      ref_query_(NULL),
-      is_grant_all_tab_priv_(false),
-      table_schema_version_(0)
+    : ObGrantStmt(nullptr)
 {
 }
 
@@ -102,52 +73,18 @@ int ObGrantStmt::add_user(const common::ObString &user_name,
 // The remain_roles is used to keep compatibility with previous logic
 
 
-void ObGrantStmt::set_grant_level(ObPrivLevel grant_level)
-{
-  grant_level_ = grant_level;
-}
-
-void ObGrantStmt::set_priv_set(ObPrivSet priv_set)
-{
-  priv_set_ = priv_set;
-}
-
-int ObGrantStmt::set_database_name(const ObString &database)
-{
-  int ret = OB_SUCCESS;
-  database_ = database;
-  return ret;
-}
-
-int ObGrantStmt::set_table_name(const ObString &table)
-{
-  int ret = OB_SUCCESS;
-  table_ = table;
-  return ret;
-}
-
-
-
-int ObGrantStmt::add_grantee(const ObString &grantee)
-{
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(grantees_.add_string(grantee))) {
-  }
-  return ret;
-}
-
 int64_t ObGrantStmt::to_string(char *buf, const int64_t buf_len) const
 {
   int64_t pos = 0;
   if (NULL != buf) {
     J_OBJ_START();
     J_KV(N_STMT_TYPE, ((int)stmt_type_),
-         "priv_set", share::schema::ObPrintPrivSet(priv_set_),
-         "grant_level", ob_priv_level_str(grant_level_),
-         "database", database_,
-         "table", table_,
-         "grantees", grantees_,
-         "object_type", object_type_,
+         "priv_set", share::schema::ObPrintPrivSet(get_priv_set()),
+         "grant_level", ob_priv_level_str(get_grant_level()),
+         "database", get_database_name(),
+         "table", get_table_name(),
+         "grantees", get_grantees(),
+         "object_type", get_object_type(),
          "object_id", object_id_);
     J_OBJ_END();
   }

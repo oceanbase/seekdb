@@ -21,15 +21,6 @@
 namespace oceanbase {
 namespace common {
 
-bool ObGeoPointLocationVisitor::prepare(ObGeometry *geo)
-{
-  bool bret = true;
-  if (OB_ISNULL(geo)) {
-    bret = false;
-  }
-  return bret;
-}
-
 template<typename T>
 int ObGeoPointLocationVisitor::calculate_ring_intersects_cnt(T &ext, uint32_t &intersects_cnt, bool &is_on_boundary)
 {

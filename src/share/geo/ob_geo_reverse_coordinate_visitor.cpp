@@ -20,15 +20,6 @@
 namespace oceanbase {
 namespace common {
 
-bool ObGeoReverseCoordinateVisitor::prepare(ObGeometry *geo)
-{
-  bool bret = true;
-  if (OB_ISNULL(geo)) {
-    bret = false;
-  }
-  return bret;
-}
-
 int ObGeoReverseCoordinateVisitor::reverse_point_coordinate(ObIWkbGeogPoint *geo)
 {
   int ret = OB_SUCCESS;

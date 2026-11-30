@@ -37,6 +37,46 @@ namespace oceanbase
 {
 namespace sql
 {
+void ObGeoExprUtils::set_geometry_output_arg_types(ObExprResType *types, int64_t param_num)
+{
+  if (1 == param_num) {
+    const ObObjType data_type = types[0].get_type();
+    if (!ob_is_geometry(data_type) && !ob_is_null(data_type)) {
+      types[0].set_calc_type(ObLongTextType);
+      types[0].set_calc_collation_type(CS_TYPE_BINARY);
+      types[0].set_calc_collation_level(CS_LEVEL_IMPLICIT);
+    }
+  }
+  if (2 == param_num) {
+    const ObObjType option_type = types[1].get_type();
+    if (!ob_is_string_type(option_type) && !ob_is_null(option_type)) {
+      types[1].set_calc_type(ObVarcharType);
+      types[1].set_calc_collation_type(types[1].get_collation_type());
+      types[1].set_calc_collation_level(types[1].get_collation_level());
+    }
+  }
+}
+
+int ObGeoExprUtils::read_geometry_output_arg(
+    const ObExpr &expr, ObEvalCtx &ctx, MultimodeAlloctor &allocator,
+    common::ObSrsCacheGuard &srs_guard, const ObSrsItem *&srs,
+    ObGeometry *&geo, bool &is_null, const char *func_name)
+{
+  int ret = OB_SUCCESS;
+  ObDatum *datum = nullptr;
+  ObString wkb;
+  const ObExpr *arg = expr.args_[0];
+  if (OB_FAIL(allocator.eval_arg(arg, ctx, datum))) {
+  } else if (datum->is_null()) {
+    is_null = true;
+  } else if (FALSE_IT(wkb = datum->get_string())) {
+  } else if (OB_FAIL(ObTextStringHelper::read_real_string_data_with_copy(
+                 ctx.exec_ctx_, allocator, *datum, arg->datum_meta_, arg->obj_meta_.has_lob_header(), wkb))) {
+  } else if (OB_FAIL(construct_geometry(ctx, allocator, wkb, srs_guard, srs, geo, func_name, true, false))) {
+  }
+  return ret;
+}
+
 static void coerce_binary_geometry_arg(ObExprResType &arg)
 {
   const ObObjType type = arg.get_type();
@@ -131,6 +171,142 @@ int ObGeoExprUtils::prepare_binary_geometry_inputs(
                    srs,
                    func_name,
                    build_flags))) {
+    }
+  }
+  return ret;
+}
+
+int ObGeoExprUtils::eval_cached_geometry_relation(
+    const ObExpr &expr, ObEvalCtx &ctx, ObDatum &res, ObGeoPredicate predicate,
+    const char *func_name, const char *invalid_data_func_name)
+{
+  int ret = OB_SUCCESS;
+  ObDatum *gis_datum1 = NULL;
+  ObDatum *gis_datum2 = NULL;
+  ObExpr *gis_arg1 = expr.args_[0];
+  ObExpr *gis_arg2 = expr.args_[1];
+
+  ObEvalCtx::TempAllocGuard tmp_alloc_g(ctx);
+
+  MultimodeAlloctor temp_allocator(tmp_alloc_g.get_allocator());
+  if (OB_FAIL(temp_allocator.eval_arg(gis_arg1, ctx, gis_datum1)) || OB_FAIL(temp_allocator.eval_arg(gis_arg2, ctx, gis_datum2))) {
+  } else if (gis_datum1->is_null() || gis_datum2->is_null()) {
+    res.set_null();
+  } else {
+    ObGeoConstParamCache* const_param_cache = ObGeoExprUtils::get_geo_constParam_cache(expr.expr_ctx_id_, &ctx.exec_ctx_);
+    bool is_geo1_empty = false;
+    bool is_geo2_empty = false;
+    ObGeometry *geo1 = NULL;
+    ObGeometry *geo2 = NULL;
+    ObGeoType type1;
+    ObGeoType type2;
+    uint32_t srid1;
+    uint32_t srid2;
+    ObString wkb1 = gis_datum1->get_string();
+    ObString wkb2 = gis_datum2->get_string();
+    common::ObSrsCacheGuard srs_guard;
+    const ObSrsItem *srs = NULL;
+    ObGeoBoostAllocGuard guard{};
+    lib::MemoryContext *mem_ctx = nullptr;
+    bool is_geo1_cached = false;
+    bool is_geo2_cached = false;
+    ObSQLSessionInfo *session = ctx.exec_ctx_.get_my_session();
+
+    if (gis_arg1->is_static_const_) {
+      ObGeoExprUtils::expr_get_const_param_cache(const_param_cache, geo1, srid1, is_geo1_cached, 0);
+    }
+    if (gis_arg2->is_static_const_) {
+      ObGeoExprUtils::expr_get_const_param_cache(const_param_cache, geo2, srid2, is_geo2_cached, 1);
+    }
+    if (!is_geo1_cached && OB_FAIL(ObGeoExprUtils::expr_prepare_build_geometry(
+            ctx.exec_ctx_, temp_allocator, *gis_datum1, *gis_arg1, wkb1, type1, srid1))) {
+      if (ret == OB_ERR_GIS_INVALID_DATA) {
+        LOG_USER_ERROR(OB_ERR_GIS_INVALID_DATA, invalid_data_func_name);
+      }
+    } else if (!is_geo2_cached && OB_FAIL(ObGeoExprUtils::expr_prepare_build_geometry(
+                   ctx.exec_ctx_, temp_allocator, *gis_datum2, *gis_arg2, wkb2, type2, srid2))) {
+      if (ret == OB_ERR_GIS_INVALID_DATA) {
+        LOG_USER_ERROR(OB_ERR_GIS_INVALID_DATA, invalid_data_func_name);
+      }
+    } else if (srid1 != srid2) {
+      LOG_WARN("srid not the same", K(srid1), K(srid2));
+      ret = OB_ERR_GIS_DIFFERENT_SRIDS;
+    } else if (OB_ISNULL(session)) {
+      ret = OB_ERR_UNEXPECTED;
+    } else if (!is_geo1_cached && !is_geo2_cached && OB_FAIL(ObGeoExprUtils::get_srs_item(ctx, srs_guard, srid1, srs))) {
+    } else if (!is_geo1_cached && OB_FAIL(ObGeoExprUtils::build_geometry(temp_allocator, wkb1, geo1, nullptr, func_name, ObGeoBuildFlag::GEO_ALLOW_3D_CARTESIAN))) {
+    } else if (!is_geo2_cached && OB_FAIL(ObGeoExprUtils::build_geometry(temp_allocator, wkb2, geo2, nullptr, func_name, ObGeoBuildFlag::GEO_ALLOW_3D_CARTESIAN))) {
+    } else if ((!is_geo1_cached && OB_FAIL(ObGeoExprUtils::check_empty(geo1, is_geo1_empty)))
+        || (!is_geo2_cached && OB_FAIL(ObGeoExprUtils::check_empty(geo2, is_geo2_empty)))) {
+    } else if (is_geo1_empty || is_geo2_empty) {
+      res.set_null();
+    } else if (OB_FAIL(ObGeoExprUtils::zoom_in_geos_for_relation(srs, *geo1, *geo2, is_geo1_cached, is_geo2_cached))) {
+    } else if (OB_FAIL(guard.init())) {
+    } else if (OB_ISNULL(mem_ctx = guard.get_memory_ctx())) {
+      ret = OB_ERR_NULL_VALUE;
+    } else {
+      if (OB_NOT_NULL(const_param_cache)) {
+        if (gis_arg1->is_static_const_ && !is_geo1_cached &&
+            OB_FAIL(const_param_cache->add_const_param_cache(0, *geo1))) {
+        } else if (gis_arg2->is_static_const_ && !is_geo2_cached &&
+            OB_FAIL(const_param_cache->add_const_param_cache(1, *geo2))) {
+        }
+      }
+
+      if (ObGeoPredicate::INTERSECTS == predicate) {
+        bool intersects = false;
+        if (OB_FAIL(ret)) {
+        } else if (OB_FAIL(get_intersects_res(*geo1, *geo2, gis_arg1, gis_arg2,
+                                              const_param_cache, srs, mem_ctx, intersects))) {
+        } else {
+          res.set_bool(intersects);
+        }
+      } else {
+        const bool contains = ObGeoPredicate::CONTAINS == predicate;
+        const int64_t polygon_arg_idx = contains ? 0 : 1;
+        ObGeoEvalCtx gis_context(*mem_ctx);
+        ObGeometry *first_arg = contains ? geo2 : geo1;
+        ObGeometry *second_arg = contains ? geo1 : geo2;
+        const ObExpr *polygon_arg = contains ? gis_arg1 : gis_arg2;
+        bool result = false;
+        if (OB_FAIL(ret)) {
+        } else if (OB_FAIL(gis_context.append_geo_arg(first_arg)) || OB_FAIL(gis_context.append_geo_arg(second_arg))) {
+        } else {
+          ObCachedGeom *cache_geo = NULL;
+          ObGeometry *geo;
+          if (OB_NOT_NULL(const_param_cache)) {
+            if (polygon_arg->is_static_const_) {
+              cache_geo = const_param_cache->get_cached_geo(polygon_arg_idx);
+              if (cache_geo == NULL
+                  && OB_FAIL(ObGeoTypeUtil::create_cached_geometry(
+                      *const_param_cache->get_allocator(), temp_allocator,
+                      const_param_cache->get_const_param_cache(polygon_arg_idx), srs, cache_geo))) {
+              } else {
+                geo = first_arg;
+                const_param_cache->add_cached_geo(polygon_arg_idx, cache_geo);
+              }
+            }
+          }
+
+          if (OB_FAIL(ret)) {
+          } else if (OB_NOT_NULL(cache_geo)) {
+            if (OB_FAIL(cache_geo->contains(*geo, gis_context, result))) {
+            } else {
+              res.set_bool(result);
+            }
+          } else if (ObGeoTypeUtil::use_point_polygon_short_circuit(*geo1, *geo2, predicate)) {
+            bool result = false;
+            if (OB_FAIL(ObGeoTypeUtil::get_point_polygon_res(geo1, geo2, predicate, result))) {
+            } else {
+              res.set_bool(result);
+            }
+          } else if (OB_FAIL(ObGeoFunc<ObGeoFuncType::Within>::gis_func::eval(gis_context, result))) {
+            ObGeoExprUtils::geo_func_error_handle(ret, func_name);
+          } else {
+            res.set_bool(result);
+          }
+        }
+      }
     }
   }
   return ret;

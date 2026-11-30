@@ -338,76 +338,17 @@ int ObDDLDiscreteVector::append_datum(const int64_t batch_idx, const ObDatum &da
   return ret;
 }
 
-int ObDDLDiscreteVector::append_batch(const int64_t batch_idx, const ObDDLVector &src,
-                                             const int64_t offset, const int64_t size)
-{
-  return _append_batch(
-    batch_idx, static_cast<const ObDDLDiscreteVector &>(src).discrete_vector_, offset, size);
-}
+} // namespace storage
+} // namespace oceanbase
 
-int ObDDLDiscreteVector::append_batch(const int64_t batch_idx, ObIVector *src,
-                                             const int64_t offset, const int64_t size)
-{
-  return copy_varlen_vector(src,
-      [&](auto *vector) { return _append_batch(batch_idx, vector, offset, size); },
-      [&](const ObDatum *datums, auto is_constant) {
-        return _append_batch<decltype(is_constant)::value>(batch_idx, datums, offset, size);
-      });
-}
+#include "storage/ddl/varlen_ddl_vector.ipp"
 
-int ObDDLDiscreteVector::append_batch(const int64_t batch_idx,
-                                             const ObDatumVector &datum_vec, const int64_t offset,
-                                             const int64_t size)
+namespace oceanbase
 {
-  return copy_datum_vector(datum_vec, [&](auto *datums, auto is_constant) {
-    return _append_batch<decltype(is_constant)::value>(batch_idx, datums, offset, size);
-  });
-}
+namespace storage
+{
 
-int ObDDLDiscreteVector::append_selective(const int64_t batch_idx,
-                                                 const ObDDLVector &src,
-                                                 const uint16_t *selector, const int64_t size)
-{
-  return _append_selective(batch_idx,
-                           static_cast<const ObDDLDiscreteVector &>(src).discrete_vector_,
-                           selector, size);
-}
-
-int ObDDLDiscreteVector::append_selective(const int64_t batch_idx, ObIVector *src,
-                                                 const uint16_t *selector, const int64_t size)
-{
-  return copy_varlen_vector(src,
-      [&](auto *vector) { return _append_selective(batch_idx, vector, selector, size); },
-      [&](const ObDatum *datums, auto is_constant) {
-        return _append_selective<decltype(is_constant)::value>(batch_idx, datums, selector, size);
-      });
-}
-
-int ObDDLDiscreteVector::append_selective(const int64_t batch_idx,
-                                                 const ObDatumVector &datum_vec,
-                                                 const uint16_t *selector, const int64_t size)
-{
-  return copy_datum_vector(datum_vec, [&](auto *datums, auto is_constant) {
-    return _append_selective<decltype(is_constant)::value>(batch_idx, datums, selector, size);
-  });
-}
-
-int ObDDLDiscreteVector::shallow_copy(ObIVector *src, const int64_t batch_size)
-{
-  return copy_varlen_vector(src,
-      [&](auto *vector) { return _shallow_copy(vector, batch_size); },
-      [&](const ObDatum *datums, auto is_constant) {
-        return _shallow_copy<decltype(is_constant)::value>(datums, batch_size);
-      });
-}
-
-int ObDDLDiscreteVector::shallow_copy(const ObDatumVector &datum_vec,
-                                             const int64_t batch_size)
-{
-  return copy_datum_vector(datum_vec, [&](auto *datums, auto is_constant) {
-    return _shallow_copy<decltype(is_constant)::value>(datums, batch_size);
-  });
-}
+template class VarlenDDLVector<ObDDLDiscreteVector, ObDiscreteBase>;
 
 } // namespace storage
 } // namespace oceanbase

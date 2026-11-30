@@ -26,6 +26,7 @@
 #include "storage/ob_common_id_utils.h"
 #include "storage/tablet/ob_tablet_binding_helper.h"
 #include "storage/tx/ob_ts_mgr.h"
+#include "rootserver/ddl_task/ob_modify_autoinc_task.h"
 #include "rootserver/ddl_task/ob_rebuild_index_task.h"
 #include "rootserver/ddl_task/ob_vec_index_build_task.h"
 #include "rootserver/ddl_task/ob_vec_ivf_index_build_task.h"
@@ -3287,6 +3288,26 @@ int ObDDLTask::check_update_autoinc_end(const int64_t &job_ret_code, bool &is_en
     ret = ret_code_;
   }
   return ret;
+}
+
+int ObDDLTask::submit_autoinc_update(ObLocalManagementService &service, uint64_t column_id,
+                                     ObObjType column_type, ObSQLMode sql_mode, int64_t &job_time)
+{
+  ObUpdateAutoincSequenceTask task(object_id_, target_object_id_, schema_version_,
+                                   column_id, column_type, sql_mode, trace_id_, task_id_);
+  int ret = service.submit_ddl_local_build_task(task);
+  if (OB_SUCC(ret)) {
+    job_time = ObTimeUtility::current_time();
+  }
+  return ret;
+}
+
+int ObDDLTask::record_autoinc_update_result(obcall::ObAlterTableArg &arg, int64_t &job_ret_code,
+                                           uint64_t autoinc_val, int ret_code)
+{
+  job_ret_code = ret_code;
+  arg.alter_table_schema_.set_auto_increment(autoinc_val);
+  return OB_SUCCESS;
 }
 
 int ObDDLTask::serialize_alter_table_params(
