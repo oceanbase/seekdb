@@ -278,7 +278,7 @@ def system_packages():
         kind = os.environ["PACKAGE_FORMAT"]
         run([sys.executable, "package/package.py", kind, "--version", manifest["version"],
              "--package-timestamp", os.environ["PACKAGE_RELEASE"], "--distribution", distribution,
-             "--binary-package", bundle, "--obshell-bin", work / "obshell", "--output", ROOT / "dist"])
+             "--binary-package", archives[0], "--obshell-bin", work / "obshell", "--output", ROOT / "dist"])
     (ROOT / "dist/packaging-info.json").write_text(json.dumps({
         "binary_run_id": os.environ["BINARY_RUN_ID"],
         "binary_source_commit": manifest["source_commit"],
