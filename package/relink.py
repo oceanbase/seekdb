@@ -109,6 +109,11 @@ redistribution terms. No written source offer is substituted for these files.
 def create(output, source_commit, binary, version, release, metadata, build_config):
     import binary_distribution
 
+    lock = json.loads((ROOT / "deps.lock.json").read_text())
+    sdks = {packages["vsag"]["sha256"] for name, packages in lock["platforms"].items()
+            if name.startswith("linux-x86_64-")}
+    if sdks != {"d9b9d2d7f6122d6e4a2e60c46afa2ec7d3e3858db42c194687d234fd4f086a53"}:
+        raise ValueError("VSAG SDK changed; update and verify the libquadmath source delivery")
     subprocess.run(["git", "diff", "--quiet", source_commit, "--"], cwd=ROOT, check=True)
     with tempfile.TemporaryDirectory(prefix="seekdb-relink-sources-") as temporary:
         payload = Path(temporary)
@@ -128,7 +133,13 @@ def create(output, source_commit, binary, version, release, metadata, build_conf
 
 
 def verify(root):
+    checksums = dict(line.split("  ", 1)[::-1]
+                     for line in (root / "SHA256SUMS").read_text().splitlines())
+    if digest(root / "manifest.json") != checksums.get("manifest.json"):
+        raise ValueError("source bundle manifest checksum mismatch")
     manifest = json.loads((root / "manifest.json").read_text())
+    if manifest["format"] != "seekdb-relink-sources":
+        raise ValueError("not a source/relink bundle")
     for name, info in manifest["files"].items():
         path = root / name
         if path.parent != root or digest(path) != info["sha256"]:
@@ -171,10 +182,10 @@ def reuse(package, original, output):
 
 
 def prepare(root):
+    verify(root)
     work = root / "work"
     if (work / ".prepared").is_file():
         return work
-    verify(root)
     work.mkdir(exist_ok=True)
     for name in ("seekdb.tar.gz", "gcc.tar.gz", "recipe.tar.gz"):
         with tarfile.open(root / name) as archive:
