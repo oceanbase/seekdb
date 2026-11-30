@@ -35,8 +35,11 @@ namespace oceanbase
 {
 namespace common
 {
-_RLOCAL(char*, g_stackaddr);
-_RLOCAL(size_t, g_stacksize);
+#ifndef __EMSCRIPTEN__
+static _RLOCAL(StackBounds, native_stack_bounds);
+// Native callbacks reached through inline assembly observe this pointer.
+static _RLOCAL(const StackBounds *volatile, extended_stack_bounds);
+#endif
 
 constexpr static int64_t reserved_stack_size = 32L << 10;
 STATIC_ASSERT(reserved_stack_size < STACK_RESERVED_SIZE,
@@ -76,7 +79,7 @@ int check_stack_overflow(bool &is_overflow,
   char *stack_eof = NULL;
   void *cur_stack = NULL;
   void *stack_start = NULL;
-  if (OB_FAIL(get_stackattr(stack_start, stack_size))) {
+  if (OB_FAIL(get_stack_probe_bounds(stack_start, stack_size))) {
     LOG_ERROR("get stack attributes fail", K(ret));
     is_overflow = true;
   } else {
@@ -208,31 +211,43 @@ int get_stackattr(void *&stackaddr, size_t &stacksize)
   return stacksize > 0 ? OB_SUCCESS : OB_ERR_UNEXPECTED;
 #else
   int ret = OB_SUCCESS;
-  if (OB_LIKELY(g_stackaddr != nullptr)) {
-    stackaddr = g_stackaddr;
-    stacksize = g_stacksize;
+  const StackBounds &bounds = extended_stack_bounds == nullptr
+      ? native_stack_bounds : *extended_stack_bounds;
+  if (OB_LIKELY(bounds.address != nullptr)) {
+    stackaddr = bounds.address;
+    stacksize = bounds.size;
   }
 #if defined(__linux__) || defined(__APPLE__) || defined(_WIN32)
   else if (OB_SUCC(ret = get_native_stackattr(stackaddr, stacksize))) {
-#if defined(__x86_64__) || defined(__aarch64__)
-    // Keep the real stack top. Threads supplied by a host may have smaller bounds.
-    if (stacksize > INITIAL_STACK_SIZE) {
-      stackaddr = static_cast<char *>(stackaddr) + (stacksize - INITIAL_STACK_SIZE);
-      stacksize = INITIAL_STACK_SIZE;
-    }
-#endif
-    set_stackattr(stackaddr, stacksize);
+    native_stack_bounds = {stackaddr, stacksize};
   }
 #endif
   return ret;
 #endif
 }
 
-void set_stackattr(void *stackaddr, size_t stacksize)
+int get_stack_probe_bounds(void *&stackaddr, size_t &stacksize)
 {
-  g_stackaddr = (char*)stackaddr;
-  g_stacksize = stacksize;
+  const int ret = get_stackattr(stackaddr, stacksize);
+#if !defined(__EMSCRIPTEN__) && (defined(__linux__) || defined(__APPLE__) || defined(_WIN32)) \
+    && (defined(__x86_64__) || defined(__aarch64__))
+  if (ret == OB_SUCCESS && extended_stack_bounds == nullptr && stacksize > INITIAL_STACK_SIZE) {
+    // Keep the real stack top and limit only the initial probe window.
+    stackaddr = static_cast<char *>(stackaddr) + (stacksize - INITIAL_STACK_SIZE);
+    stacksize = INITIAL_STACK_SIZE;
+  }
+#endif
+  return ret;
 }
+
+#ifndef __EMSCRIPTEN__
+const StackBounds *exchange_extended_stack_bounds(const StackBounds *bounds)
+{
+  const StackBounds *previous = extended_stack_bounds;
+  extended_stack_bounds = bounds;
+  return previous;
+}
+#endif
 
 ObFatalErrExtraInfoGuard::ObFatalErrExtraInfoGuard()
 {

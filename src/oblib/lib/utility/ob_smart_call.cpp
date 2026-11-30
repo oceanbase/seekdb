@@ -94,27 +94,22 @@ int call_with_new_stack(void * arg_, int(*func_) (void*), void *stack_addr, size
 {
   int ret = OB_SUCCESS;
 #if defined(__x86_64__) || defined(__aarch64__)
-  void *ori_stack_addr = nullptr;
-  size_t ori_stack_size = 0;
-  if (OB_FAIL(get_stackattr(ori_stack_addr, ori_stack_size))) {
-  } else {
-    // To prevent the check_stack_overflow call before the jump
-    // Do not introduce other code between the two set_stackattr
-    set_stackattr(stack_addr, stack_size);
-    DEFER(set_stackattr(ori_stack_addr, ori_stack_size));
+  const StackBounds bounds{stack_addr, stack_size};
+  // Save the previous bounds on the old stack across the assembly callback.
+  const StackBounds *volatile previous = exchange_extended_stack_bounds(&bounds);
+  DEFER(exchange_extended_stack_bounds(previous));
 #ifdef _WIN32
-    // Windows SEH validates RSP against TIB StackBase/StackLimit when
-    // dispatching exceptions. Without updating TIB, any exception on the
-    // new heap-allocated stack is undispatchable, causing std::terminate.
-    NT_TIB *tib = reinterpret_cast<NT_TIB *>(NtCurrentTeb());
-    void *ori_tib_base = tib->StackBase;
-    void *ori_tib_limit = tib->StackLimit;
-    tib->StackBase = static_cast<char *>(stack_addr) + stack_size;
-    tib->StackLimit = stack_addr;
-    DEFER(tib->StackBase = ori_tib_base; tib->StackLimit = ori_tib_limit);
+  // Windows SEH validates RSP against TIB StackBase/StackLimit when
+  // dispatching exceptions. Without updating TIB, any exception on the
+  // new heap-allocated stack is undispatchable, causing std::terminate.
+  NT_TIB *tib = reinterpret_cast<NT_TIB *>(NtCurrentTeb());
+  void *ori_tib_base = tib->StackBase;
+  void *ori_tib_limit = tib->StackLimit;
+  tib->StackBase = static_cast<char *>(stack_addr) + stack_size;
+  tib->StackLimit = stack_addr;
+  DEFER(tib->StackBase = ori_tib_base; tib->StackLimit = ori_tib_limit);
 #endif
-    ret = jump_call(arg_, func_, (char *)stack_addr + stack_size);
-  }
+  ret = jump_call(arg_, func_, static_cast<char *>(stack_addr) + stack_size);
 #elif defined(__EMSCRIPTEN__)
   ret = wasm_call_with_new_stack(arg_, func_, stack_addr, stack_size);
 #else

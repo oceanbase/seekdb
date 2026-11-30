@@ -32,8 +32,16 @@ extern int check_stack_overflow(
     bool &is_overflow,
     int64_t reserved_stack_size = get_reserved_stack_size(),
     int64_t *used_size = nullptr);
+struct StackBounds
+{
+  void *address;
+  size_t size;
+};
+
 extern int get_stackattr(void *&stackaddr, size_t &stacksize);
-extern void set_stackattr(void *stackaddr, size_t stacksize);
+extern int get_stack_probe_bounds(void *&stackaddr, size_t &stacksize);
+// The caller keeps the bounds alive for the duration of the alternate-stack call.
+extern const StackBounds *exchange_extended_stack_bounds(const StackBounds *bounds);
 extern int check_startup_stack(const char *startup_thread_name);
 
 // return OB_SIZE_OVERFLOW if stack overflow

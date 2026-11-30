@@ -41,7 +41,8 @@ inline int alloc_stack(const size_t stack_size, void *&stack_addr)
   size_t ori_stack_size = 0;
   stack_addr = nullptr;
   
-  if (OB_FAIL(get_stackattr(ori_stack_addr, ori_stack_size))) {
+  // Charge the initial probe window against the per-thread expansion budget.
+  if (OB_FAIL(get_stack_probe_bounds(ori_stack_addr, ori_stack_size))) {
   } else if (FALSE_IT(all_stack_size = 0 == all_stack_size ?
     ori_stack_size : all_stack_size)) {
   } else if (all_stack_size + stack_size > ALL_STACK_LIMIT) {
