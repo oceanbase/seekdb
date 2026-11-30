@@ -15,7 +15,7 @@
  */
 
 #define USING_LOG_PREFIX RS
-#include "rootserver/parallel_ddl/ob_table_helper.h"
+#include "rootserver/ddl/ob_table_helper.h"
 #include "rootserver/ob_index_builder.h"
 #include "rootserver/ob_lob_meta_builder.h"
 #include "rootserver/ob_lob_piece_builder.h"
@@ -37,15 +37,6 @@ using namespace oceanbase::share::schema;
 using namespace oceanbase::rootserver;
 
 
-
-ObTableHelper::ObTableHelper(
-  share::schema::ObMultiVersionSchemaService *schema_service,
-  const char* parallel_ddl_type,
-  ObDDLSQLTransaction *external_trans,
-  bool enable_ddl_parallel)
-  : new_tables_(),
-    new_mock_fk_parent_tables_()
-{}
 
 int ObTableHelper::try_replace_mock_fk_parent_table_(
                    const uint64_t replace_mock_fk_parent_table_id,
@@ -311,20 +302,9 @@ int ObTableHelper::create_tablets_()
                    frozen_scn,
                    get_trans_());
 
-    // use the external_trans as sql_proxy if not null,
-    // to ensure that changes in the current DDL transaction can be queried
-    common::ObISQLClient *sql_proxy = get_external_trans_();
-    if (sql_proxy == NULL) {
-      sql_proxy = sql_proxy_;
-    }
     int64_t last_schema_version = OB_INVALID_VERSION;
-    ObSchemaVersionGenerator *tsi_generator = GET_TSI(TSISchemaVersionGenerator);
-    if (OB_FAIL(table_creator.init(true/*need_tablet_cnt_check*/))) {
-    } else if (OB_ISNULL(tsi_generator)) {
-      ret = OB_ERR_UNEXPECTED;
-    } else if (OB_FAIL(tsi_generator->get_current_version(last_schema_version))) {
-    } else if (OB_UNLIKELY(last_schema_version <= 0)) {
-      ret = OB_ERR_UNEXPECTED;
+    if (OB_FAIL(table_creator.init(true /*need_tablet_cnt_check*/))) {
+    } else if (OB_FAIL(ddl_service_->get_last_schema_version(last_schema_version))) {
     }
     if (OB_FAIL(ret)) {
     } else {
@@ -363,77 +343,6 @@ int ObTableHelper::create_tablets_()
   return ret;
 }
 
-
-int ObTableHelper::calc_schema_version_cnt_()
-{
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(check_inner_stat_())) {
-  } else if (OB_UNLIKELY(new_tables_.count() <= 0)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else {
-    const ObTableSchema &data_table = new_tables_.at(0);
-    // 0. data table
-    schema_version_cnt_ = 1; // init
-
-    // 3. create index/lob table
-    if (new_tables_.count() > 1) {
-      schema_version_cnt_ += (new_tables_.count() - 1);
-      // update data table schema version
-      schema_version_cnt_++;
-    }
-
-    // 2. foreign key (without mock fk parent table)
-
-    // this logic is duplicated because of add_foreign_key() will also update data table's schema_version.
-    // schema_version_cnt_ += data_table.get_depend_table_ids();
-    const ObIArray<ObForeignKeyInfo> &foreign_key_infos = data_table.get_foreign_key_infos();
-    for (int64_t i = 0; OB_SUCC(ret) && i < foreign_key_infos.count(); i++) {
-      const ObForeignKeyInfo &foreign_key_info = foreign_key_infos.at(i);
-      if (foreign_key_info.is_modify_fk_state_) {
-        continue;
-      } else if (!foreign_key_info.is_parent_table_mock_) {
-        schema_version_cnt_++;
-        // TODO(yanmu.ztl): can be optimized in the following cases:
-        // - self reference
-        // - foreign keys has same parent table.
-      }
-    } // end for
-
-    // 5. mock fk parent table
-    // schema version for new mock fk parent tables
-    schema_version_cnt_ += new_mock_fk_parent_tables_.count();
-    for (int64_t i = 0; OB_SUCC(ret) && i < new_mock_fk_parent_tables_.count(); i++) {
-      const ObMockFKParentTableSchema *new_mock_fk_parent_table = new_mock_fk_parent_tables_.at(i);
-      if (OB_ISNULL(new_mock_fk_parent_table)) {
-        ret = OB_ERR_UNEXPECTED;
-      } else if (MOCK_FK_PARENT_TABLE_OP_CREATE_TABLE_BY_ADD_FK_IN_CHILD_TBALE
-                 == new_mock_fk_parent_table->get_operation_type()) {
-        // skip
-      } else if (MOCK_FK_PARENT_TABLE_OP_UPDATE_SCHEMA_VERSION
-                 == new_mock_fk_parent_table->get_operation_type()
-                 || MOCK_FK_PARENT_TABLE_OP_ADD_COLUMN
-                 == new_mock_fk_parent_table->get_operation_type()) {
-        // update new mock fk parent table(is useless here, just to be compatible with other logic)
-        schema_version_cnt_++;
-      } else if (MOCK_FK_PARENT_TABLE_OP_REPLACED_BY_REAL_PREANT_TABLE
-                 == new_mock_fk_parent_table->get_operation_type()) {
-        // update foreign keys' schema version.
-        schema_version_cnt_++;
-        // update child tables' schema version.
-        // TODO(yanmu.ztl): can be optimized when child table is duplicated.
-        schema_version_cnt_ += (new_mock_fk_parent_table->get_foreign_key_infos().count());
-        // update data table's schema version at last.
-        schema_version_cnt_++;
-      } else {
-        ret = OB_NOT_SUPPORTED;
-      }
-    } // end for
-
-    // 6. for 1503 boundary ddl operation
-    schema_version_cnt_++;
-  }
-  return ret;
-}
 
 int ObTableHelper::create_schemas_(const ObString *ddl_stmt_str,
                                    const uint64_t replace_mock_fk_parent_table_id)
@@ -502,9 +411,6 @@ int ObTableHelper::inner_generate_table_schema_(const ObCreateTableArg &arg, ObT
 
   if (FALSE_IT(new_table.set_table_id(mock_table_id))) {
   } else if (FAILEDx(ddl_service_->try_format_partition_schema(new_table))) {
-  }
-
-  if (FAILEDx(check_table_udt_exist_(new_table))) {
   }
 
   // check if constraint name duplicated

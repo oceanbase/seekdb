@@ -16,7 +16,7 @@
 
  #define USING_LOG_PREFIX RS
  #include "rust/config.h"
-#include "rootserver/parallel_ddl/ob_create_view_helper.h"
+#include "rootserver/ddl/ob_create_view_helper.h"
  #include "rootserver/ob_table_creator.h"
  #include "sql/resolver/ddl/ob_create_view_resolver.h"
  #include "share/schema/ob_multi_version_schema_service.h"
@@ -36,10 +36,8 @@
 ObCreateViewHelper::ObCreateViewHelper(
     share::schema::ObMultiVersionSchemaService *schema_service,
     const obcall::ObCreateTableArg &arg_,
-    obcall::ObCreateTableRes &res,
-    ObDDLSQLTransaction *external_trans,
-    bool enable_ddl_parallel)
-  : ObDDLHelper(schema_service, "[parallel create view]", external_trans, enable_ddl_parallel),
+    obcall::ObCreateTableRes &res)
+  : ObDDLHelper(schema_service, "create view"),
     arg_(arg_),
     res_(res),
     new_view_schema_(nullptr),
@@ -75,37 +73,19 @@ ObCreateViewHelper::~ObCreateViewHelper()
    return ret;
  }
 
- int ObCreateViewHelper::lock_objects_()
- {
-   int ret = OB_SUCCESS;
-   DEBUG_SYNC(BEFORE_PARALLEL_DDL_LOCK);
-   if (OB_FAIL(check_inner_stat_())) {
-   } else if (OB_FAIL(lock_and_check_database_())) {
-   } else if (OB_FAIL(lock_and_check_view_name_())) {
-   } else if (OB_FAIL(lock_object_id_())) {
-   } else if (OB_FAIL(check_parallel_ddl_conflict_())) {
-   }
-   DEBUG_SYNC(AFTER_PARALLEL_DDL_LOCK);
-   RS_TRACE(lock_objects);
-   return ret;
- }
-
- int ObCreateViewHelper::lock_and_check_database_()
- {
-   int ret = OB_SUCCESS;
-   const ObString &database_name = arg_.db_name_;
-   uint64_t database_id = OB_INVALID_ID;
-   if (OB_FAIL(check_inner_stat_())) {
-   } else if (OB_FAIL(add_lock_object_by_database_name_(database_name, transaction::tablelock::SHARE))) {
-   } else if (OB_FAIL(lock_databases_by_name_())) {
-   } else if (OB_FAIL(check_database_legitimacy_(database_name, database_id))) {
-   } else if (OB_UNLIKELY(database_id != arg_.schema_.get_database_id())) {
-     ret = OB_ERR_PARALLEL_DDL_CONFLICT;
-   } else {
-     (void) const_cast<ObTableSchema&>(arg_.schema_).set_database_id(database_id);
-   }
-   return ret;
- }
+int ObCreateViewHelper::check_schemas_()
+{
+  int ret = OB_SUCCESS;
+  uint64_t database_id = OB_INVALID_ID;
+  if (OB_FAIL(check_database_legitimacy_(arg_.db_name_, database_id))) {
+  } else if (database_id != arg_.schema_.get_database_id()) {
+    ret = OB_ERR_PARALLEL_DDL_CONFLICT;
+  } else if (OB_FAIL(check_view_name_())) {
+  } else if (OB_FAIL(fetch_view_dependencies_())) {
+  } else if (OB_FAIL(check_view_dependencies_())) {
+  }
+  return ret;
+}
 
  /* check view name confilict
  -- !arg_.if_not_exist
@@ -121,18 +101,12 @@ ObCreateViewHelper::~ObCreateViewHelper()
    get table id with name
 */
 
-int ObCreateViewHelper::lock_and_check_view_name_()
+int ObCreateViewHelper::check_view_name_()
 {
   int ret = OB_SUCCESS;
   const ObString &database_name = arg_.db_name_;
   const ObString &table_name = arg_.schema_.get_table_name();
   const uint64_t database_id = arg_.schema_.get_database_id();
-  if (OB_FAIL(check_inner_stat_())) {
-  } else if (OB_FAIL(add_lock_object_by_name_(database_name, table_name, share::schema::TABLE_SCHEMA,
-             transaction::tablelock::EXCLUSIVE))) {
-  } else if (OB_FAIL(lock_existed_objects_by_name_())) {
-  }
-  const ObTableSchema* table_schema = nullptr;
   ObTableType table_type = MAX_TABLE_TYPE;
   int64_t schema_version = OB_INVALID_VERSION;
   const uint64_t session_id = arg_.schema_.get_session_id();
@@ -191,89 +165,25 @@ int ObCreateViewHelper::lock_and_check_view_name_()
   return ret;
 }
 
-int ObCreateViewHelper::lock_object_id_()
+int ObCreateViewHelper::fetch_view_dependencies_()
 {
   int ret = OB_SUCCESS;
-  if (OB_FAIL(check_inner_stat_())) {
-  } else if (OB_FAIL(add_lock_object_by_id_(arg_.schema_.get_database_id(),
-             share::schema::DATABASE_SCHEMA, transaction::tablelock::SHARE))) {
-  } else if (OB_INVALID_ID != orig_table_id_
-             && OB_FAIL(add_lock_object_by_id_(orig_table_id_, VIEW_SCHEMA, transaction::tablelock::EXCLUSIVE))) {
-  } else if (OB_FAIL(lock_existed_objects_by_id_())) {
-  } else if (OB_INVALID_ID != orig_table_id_) {
+  if (OB_INVALID_ID != orig_table_id_) {
     if (OB_FAIL(schema_guard_wrapper_.get_table_schema(orig_table_id_, orig_table_schema_))) {
     } else if (OB_ISNULL(orig_table_schema_)) {
       ret = OB_ERR_UNEXPECTED;
-    }
-  }
-  for (int64_t i = 0; OB_SUCC(ret) && (i < arg_.dep_infos_.count()); ++i) {
-    const ObDependencyInfo &dep = arg_.dep_infos_.at(i);
-    ObSchemaType schema_type = transfer_obj_type_to_schema_type_for_dep_(dep.get_ref_obj_type());
-    if (OB_UNLIKELY(OB_MAX_SCHEMA == schema_type)) {
-      ret = OB_INVALID_ARGUMENT;
-    } else if (OB_FAIL(add_lock_object_by_id_(dep.get_ref_obj_id(), schema_type, transaction::tablelock::SHARE))) {
-    }
-  }
-  for (int64_t i = 0; OB_SUCC(ret) && (i < arg_.based_schema_object_infos_.count()); ++i) {
-    const ObBasedSchemaObjectInfo &info = arg_.based_schema_object_infos_.at(i);
-    if (is_inner_pl_udt_id(info.schema_id_) || is_inner_pl_object_id(info.schema_id_)) {
-      // do nothing
-    } else if (OB_FAIL(add_lock_object_by_id_(info.schema_id_,
-                                              info.schema_type_,
-                                              transaction::tablelock::SHARE))) {
-    }
-  }
-  ObArray<std::pair<uint64_t, share::schema::ObObjectType>> dep_objs_before_lock;
-  if (OB_FAIL(ret)) {
-  } else if (OB_NOT_NULL(orig_table_schema_)) {
-    if (OB_FAIL(ObDependencyInfo::collect_all_dep_objs(orig_table_schema_->get_table_id(),
-                                                       *sql_proxy_, dep_objs_before_lock))) {
-    } else {
-      for (int64_t i = 0; OB_SUCC(ret) && i < dep_objs_before_lock.count(); ++i) {
-        ObSchemaType schema_type = transfer_obj_type_to_schema_type_for_dep_(dep_objs_before_lock.at(i).second);
-        if (ObObjectType::VIEW == dep_objs_before_lock.at(i).second) {
-          if (OB_FAIL(add_lock_object_by_id_(dep_objs_before_lock.at(i).first,
-                                             VIEW_SCHEMA, transaction::tablelock::EXCLUSIVE))) {
-          }
-        }
-      }
-    }
-    const ObIArray<uint64_t> &trigger_list = orig_table_schema_->get_trigger_list();
-    for (int64_t i = 0; OB_SUCC(ret) && i < trigger_list.count(); ++i) {
-      if (OB_FAIL(add_lock_object_by_id_(trigger_list.at(i), TRIGGER_SCHEMA, transaction::tablelock::EXCLUSIVE))) {
-      }
-    }
-  }
-
-  if (FAILEDx(add_lock_table_udt_id_(arg_.schema_))) {
-  }
-
-  if (FAILEDx(lock_existed_objects_by_id_())) {
-  } else if (OB_NOT_NULL(orig_table_schema_)) {
-    if (OB_FAIL(ObDependencyInfo::collect_all_dep_objs(orig_table_schema_->get_table_id(), *sql_proxy_, dep_objs_))) {
-    } else if (dep_objs_.count() != dep_objs_before_lock.count()) {
-      ret = OB_ERR_PARALLEL_DDL_CONFLICT;
-    } else {
-      lib::ob_sort(dep_objs_before_lock.begin(), dep_objs_before_lock.end(), dep_compare_func_);
-      lib::ob_sort(dep_objs_.begin(), dep_objs_.end(), dep_compare_func_);
-      for (int64_t i = 0; OB_SUCC(ret) && i < dep_objs_.count(); ++i) {
-        if (dep_objs_before_lock.at(i).first != dep_objs_.at(i).first) {
-          ret = OB_ERR_PARALLEL_DDL_CONFLICT;
-        } else if (dep_objs_before_lock.at(i).second != dep_objs_.at(i).second) {
-          ret = OB_ERR_UNEXPECTED;
-        }
-      }
+    } else if (OB_FAIL(ObDependencyInfo::collect_all_dep_objs(
+                   orig_table_id_, *sql_proxy_, dep_objs_))) {
     }
   }
   return ret;
 }
 
-int ObCreateViewHelper::check_parallel_ddl_conflict_()
+int ObCreateViewHelper::check_view_dependencies_()
 {
   int ret = OB_SUCCESS;
   if (OB_FAIL(check_inner_stat_())) {
-  } else if (OB_FAIL(ObDDLHelper::check_parallel_ddl_conflict_(arg_.based_schema_object_infos_))) {
-  } else if (OB_FAIL(check_table_udt_exist_(arg_.schema_))) {
+  } else if (OB_FAIL(check_based_schema_objects_(arg_.based_schema_object_infos_))) {
   } else {
     bool exist = true;
     ObArray<uint64_t> table_ids;
@@ -431,39 +341,6 @@ int ObCreateViewHelper::print_view_expanded_definition_()
 
 
 
-int ObCreateViewHelper::calc_schema_version_cnt_()
-{
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(check_inner_stat_())) {
-  } else {
-    schema_version_cnt_ = 0;
-    if (OB_NOT_NULL(orig_table_schema_)) {
-      // drop trigger
-      schema_version_cnt_ += trigger_infos_.count();
-      // modify status
-      schema_version_cnt_ += dep_views_.count();
-      // drop privs
-      schema_version_cnt_ += obj_privs_.count();
-      // drop orig view
-      schema_version_cnt_ ++;
-      // restore privs
-      for (int64_t i = 0; i < raw_obj_privs_.count(); ++i) {
-        if (raw_obj_privs_.at(i).first.count() > 0) {
-          schema_version_cnt_ ++;
-        }
-        if (raw_obj_privs_.at(i).second.count() > 0) {
-          schema_version_cnt_ ++;
-        }
-      }
-    }
-    // create view
-    schema_version_cnt_ += 1;
-    // 1503
-    schema_version_cnt_ ++;
-  }
-  return ret;
-}
-
 int ObCreateViewHelper::create_schemas_()
 {
   int ret = OB_SUCCESS;
@@ -476,14 +353,11 @@ int ObCreateViewHelper::create_schemas_()
     int64_t last_schema_version = OB_INVALID_VERSION;
     ObDDLOperator ddl_operator(*schema_service_, *sql_proxy_);
     ObSchemaService *schema_service_impl = schema_service_->get_schema_service();
-    ObSchemaVersionGenerator *tsi_generator = GET_TSI(TSISchemaVersionGenerator);
-    if (OB_ISNULL(tsi_generator)) {
-      ret = OB_ERR_UNEXPECTED;
-    } else if (OB_ISNULL(schema_service_impl)) {
+    if (OB_ISNULL(schema_service_impl)) {
       ret = OB_ERR_UNEXPECTED;
     } else if (OB_UNLIKELY(OB_ISNULL(new_view_schema_))) {
       ret = OB_ERR_UNEXPECTED;
-    } else if (OB_FAIL(tsi_generator->get_current_version(last_schema_version))) {
+    } else if (OB_FAIL(ddl_service_->get_last_schema_version(last_schema_version))) {
     } else if (OB_UNLIKELY(last_schema_version <= 0)) {
       ret = OB_ERR_UNEXPECTED;
     } else if (OB_FAIL(ddl_operator.insert_ori_schema_version(get_trans_(), new_view_schema_->get_table_id(), last_schema_version))) {
@@ -728,22 +602,14 @@ int ObCreateViewHelper::operate_schemas_()
   }
   return ret;
 }
-int ObCreateViewHelper::construct_and_adjust_result_(int &return_ret)
+int ObCreateViewHelper::construct_and_adjust_result_(int ret)
 {
-  int ret = return_ret;
-  if (FAILEDx(check_inner_stat_())) {
+  if (OB_FAIL(ret)) {
+  } else if (OB_ISNULL(new_view_schema_) || !new_view_schema_->is_valid()) {
+    ret = OB_ERR_UNEXPECTED;
+  } else if (OB_FAIL(ddl_service_->get_last_schema_version(res_.schema_version_))) {
   } else {
-    ObSchemaVersionGenerator *tsi_generator = GET_TSI(TSISchemaVersionGenerator);
-    if (OB_ISNULL(tsi_generator)) {
-      ret = OB_ERR_UNEXPECTED;
-    } else if (OB_UNLIKELY(OB_ISNULL(new_view_schema_))) {
-      ret = OB_ERR_UNEXPECTED;
-    } else if (!new_view_schema_->is_valid()) {
-      ret = OB_NOT_INIT;
-    } else {
-      tsi_generator->get_current_version(res_.schema_version_);
-      res_.table_id_ = new_view_schema_->get_table_id();
-    }
+    res_.table_id_ = new_view_schema_->get_table_id();
   }
   return ret;
 }

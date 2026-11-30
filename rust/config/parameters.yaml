@@ -678,13 +678,6 @@
   edit_level: DYNAMIC_EFFECTIVE
   description: "the time interval that observer compares tablet meta table with local ls replica info and make adjustments to ensure the correctness of tablet meta table. Range: [1m,+∞)"
 
-- name: _enable_parallel_table_creation
-  type: BOOL
-  default: "True"
-  section: ROOT_SERVICE
-  edit_level: DYNAMIC_EFFECTIVE
-  description: "specifies whether create table parallelly. Value:  True: create table parallelly;  False: create table serially"
-
 - name: enable_major_freeze
   type: BOOL
   default: "True"
@@ -707,14 +700,6 @@
   section: ROOT_SERVICE
   edit_level: DYNAMIC_EFFECTIVE
   description: "recyclebin object expire time, default 0 that means auto purge recyclebin off. Range: [0s, +∞)"
-
-- name: _parallel_ddl_control
-  type: MODE
-  default: ""
-  section: ROOT_SERVICE
-  edit_level: DYNAMIC_EFFECTIVE
-  description: "switch for parallel capability of parallel DDL"
-  checker: "common::ObParallelDDLControlChecker"
 
 - name: log_disk_size
   type: CAP

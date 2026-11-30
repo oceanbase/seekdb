@@ -254,8 +254,8 @@ fn rust_validation_checks_types_and_ranges_without_business_checkers() {
     assert!(crate::config::validate("_force_skip_encoding_partition_id", "200001").is_ok());
     assert!(crate::config::validate("_force_skip_encoding_partition_id", "200001@1").is_err());
     assert!(crate::config::validate("_force_skip_encoding_partition_id", "-1").is_err());
-    assert!(crate::config::validate("_parallel_ddl_control", "CREATE_INDEX:on").is_ok());
-    assert!(crate::config::validate("_parallel_ddl_control", "UNKNOWN:on").is_ok());
+    assert!(crate::config::validate("_parallel_ddl_control", "CREATE_INDEX:on").is_err());
+    assert!(crate::config::validate("_enable_parallel_table_creation", "True").is_err());
     assert!(crate::config::validate("default_table_organization", "HEAP").is_ok());
     assert!(crate::config::validate("default_table_organization", "UNKNOWN").is_ok());
     assert!(crate::config::validate("syslog_level", "share.pt:trace").is_ok());

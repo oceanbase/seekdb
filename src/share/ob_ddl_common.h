@@ -638,7 +638,7 @@ public:
    * The caller can not obtain the schema via the hold_buf_src_tenant_schema_guard.
    *
    * This interface provides the schema guard for the source and destination,
-   * to avoid using two different versions of the guard caused by the parallel ddl.
+   * to avoid using two different versions of the guard while a schema change is being published.
    *
    * @param [in] hold_buf_src_tenant_schema_guard: hold buf.
    * @param [in] hold_buf_dst_tenant_schema_guard: hold buf.

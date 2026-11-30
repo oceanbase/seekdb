@@ -1,0 +1,70 @@
+CREATE DATABASE serial_ddl;
+USE serial_ddl;
+CREATE TABLE indexed (id INT PRIMARY KEY, payload INT);
+INSERT INTO indexed VALUES (1, 10), (2, 20);
+SET @db_id = (SELECT database_id FROM oceanbase.__all_database WHERE database_name = 'serial_ddl');
+# A staged schema change excludes both same-table and different-table DDL.
+SET @watermark = (SELECT column_value FROM oceanbase.__all_core_table
+WHERE table_name = '__all_global_stat' AND column_name = 'normal_schema_version');
+SET ob_global_debug_sync = 'BEFORE_CREATE_TABLE_TRANS_COMMIT signal ddl_staged wait_for ddl_commit';
+CREATE TABLE held (id INT);
+SET ob_global_debug_sync = 'now wait_for ddl_staged';
+ALTER SYSTEM SET _ob_ddl_timeout = '1s';
+CREATE TABLE IF NOT EXISTS held (id INT);
+CREATE TABLE other_table (id INT);
+ALTER SYSTEM SET _ob_ddl_timeout = '30s';
+SELECT COUNT(*) AS uncommitted_tables FROM oceanbase.__all_table
+WHERE database_id = @db_id AND table_name IN ('held', 'other_table');
+uncommitted_tables
+0
+SELECT column_value = @watermark AS version_unchanged FROM oceanbase.__all_core_table
+WHERE table_name = '__all_global_stat' AND column_name = 'normal_schema_version';
+version_unchanged
+1
+SET ob_global_debug_sync = 'now signal ddl_commit';
+SELECT COUNT(*) AS committed_tables FROM oceanbase.__all_table
+WHERE database_id = @db_id AND table_name = 'held';
+committed_tables
+1
+SELECT CAST(column_value AS UNSIGNED) > CAST(@watermark AS UNSIGNED) AS version_advanced
+FROM oceanbase.__all_core_table WHERE table_name = '__all_global_stat' AND column_name = 'normal_schema_version';
+version_advanced
+1
+CREATE TABLE other_table (id INT);
+# A timeout after schema writes rolls back the table and releases the lock.
+SET @watermark = (SELECT column_value FROM oceanbase.__all_core_table
+WHERE table_name = '__all_global_stat' AND column_name = 'normal_schema_version');
+ALTER SYSTEM SET _ob_ddl_timeout = '2s';
+SET ob_global_debug_sync = 'BEFORE_CREATE_TABLE_TRANS_COMMIT signal ddl_rollback_staged wait_for ddl_rollback_resume';
+CREATE TABLE rolled_back (id INT);
+SET ob_global_debug_sync = 'now wait_for ddl_rollback_staged';
+SET ob_global_debug_sync = 'now signal ddl_rollback_resume';
+ALTER SYSTEM SET _ob_ddl_timeout = '30s';
+SELECT COUNT(*) AS rolled_back_tables FROM oceanbase.__all_table
+WHERE database_id = @db_id AND table_name = 'rolled_back';
+rolled_back_tables
+0
+SELECT column_value = @watermark AS version_unchanged FROM oceanbase.__all_core_table
+WHERE table_name = '__all_global_stat' AND column_name = 'normal_schema_version';
+version_unchanged
+1
+CREATE TABLE rolled_back (id INT);
+# Backfill allows DML and another schema transaction.
+SET ob_global_debug_sync = 'CREATE_INDEX_LOCAL_BUILD signal ddl_backfill wait_for ddl_backfill_resume';
+CREATE INDEX payload_idx ON indexed (payload) PARALLEL 2;
+SET ob_global_debug_sync = 'now wait_for ddl_backfill';
+INSERT INTO indexed VALUES (3, 30);
+CREATE TABLE during_backfill (id INT);
+SET ob_global_debug_sync = 'now signal ddl_backfill_resume';
+SELECT index_status = 2 AS index_available FROM oceanbase.__all_table
+WHERE database_id = @db_id AND data_table_id =
+(SELECT table_id FROM oceanbase.__all_table WHERE database_id = @db_id AND table_name = 'indexed')
+AND table_name LIKE '%payload_idx';
+index_available
+1
+SELECT id, payload FROM indexed FORCE INDEX (payload_idx) WHERE payload BETWEEN 10 AND 30 ORDER BY id;
+id	payload
+1	10
+2	20
+3	30
+DROP DATABASE serial_ddl;

@@ -412,7 +412,6 @@ _SHARE_SEMANTIC_HEADER_TARGETS = {
     "schema_access": struct(
         hdrs = [
             "schema/ob_dependency_info.h",
-            "schema/ob_latest_schema_guard.h",
             "schema/ob_multi_version_schema_service.h",
             "schema/ob_schema_getter_guard.h",
             "schema/ob_schema_guard_wrapper.h",
@@ -509,7 +508,6 @@ _SHARE_SEMANTIC_HEADER_TARGETS = {
     "schema_transaction_control": struct(
         hdrs = [
             "schema/ob_ddl_epoch.h",
-            "schema/ob_ddl_trans_controller.h",
         ],
         deps = [
             "//src/oblib:oblib_foundation",

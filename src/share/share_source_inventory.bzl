@@ -345,13 +345,11 @@ SHARE_UNITY_GROUPS = [
             "src/share/schema/ob_trigger_sql_service.cpp",
             "src/share/schema/ob_user_sql_service.cpp",
             "src/share/schema/ob_ddl_epoch.cpp",
-            "src/share/schema/ob_ddl_trans_controller.cpp",
             "src/share/schema/ob_schema_getter_guard.cpp",
             "src/share/schema/ob_schema_getter_guard_priv.cpp",
             "src/share/schema/ob_schema_struct.cpp",
             "src/share/schema/ob_server_schema_service.cpp",
             "src/share/schema/ob_table_schema.cpp",
-            "src/share/schema/ob_latest_schema_guard.cpp",
         ],
     ),
     struct(

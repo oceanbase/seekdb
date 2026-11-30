@@ -13,10 +13,9 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-#ifndef OCEANBASE_ROOTSERVER_OB_CREATE_TABLE_HELPER_H_
-#define OCEANBASE_ROOTSERVER_OB_CREATE_TABLE_HELPER_H_
+#pragma once
 
-#include "rootserver/parallel_ddl/ob_table_helper.h"
+#include "rootserver/ddl/ob_table_helper.h"
 #include "lib/hash/ob_hashmap.h"
 
 namespace oceanbase
@@ -36,7 +35,7 @@ class ObCreateTableRes;
 }
 namespace rootserver
 {
-class ObCreateTableHelper : public CheckedDDLCommitHelper<ObTableHelper>
+class ObCreateTableHelper : public ObTableHelper
 {
 public:
 
@@ -64,9 +63,7 @@ public:
   ObCreateTableHelper(
     share::schema::ObMultiVersionSchemaService *schema_service,
     const obcall::ObCreateTableArg &arg,
-    obcall::ObCreateTableRes &res,
-    ObDDLSQLTransaction *external_trans = nullptr,
-    bool enable_ddl_parallel = true);
+    obcall::ObCreateTableRes &res);
   virtual ~ObCreateTableHelper();
   TO_STRING_KV(K_(arg),
                K_(res),
@@ -75,13 +72,9 @@ public:
                K_(new_mock_fk_parent_tables));
 private:
   virtual int init_() override;
-  virtual int lock_objects_() override;
+  virtual int check_schemas_() override;
   virtual int operate_schemas_() override;
-  virtual int construct_and_adjust_result_(int &return_ret) override;
-  int lock_database_by_obj_name_();
-  int lock_objects_by_name_();
-  int lock_objects_by_id_();
-  int post_lock_objects_by_id_();
+  virtual int construct_and_adjust_result_(int ret) override;
   int check_ddl_conflict_();
 
   int prefetch_schemas_();
@@ -109,6 +102,3 @@ private:
 
 } // end namespace rootserver
 } // end namespace oceanbase
-
-
-#endif//OCEANBASE_ROOTSERVER_OB_CREATE_TABLE_HELPER_H_

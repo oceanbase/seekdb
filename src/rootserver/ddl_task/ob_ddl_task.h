@@ -86,7 +86,7 @@ public:
   void reset();
   TO_STRING_KV(K_(task_id), K_(parent_task_id), K_(ddl_type), K_(trace_id), K_(task_status), K_(object_id),
       K_(schema_version), K_(target_object_id), K_(snapshot_version), K_(message), K_(task_version), K_(ret_code), K_(execution_id),
-      K_(ddl_need_retry_at_executor), K_(published_schema_version));
+      K_(ddl_need_retry_at_executor));
 public:
   uint64_t gmt_create_;
   int64_t task_id_;
@@ -105,7 +105,6 @@ public:
   int64_t execution_id_;
   ObString ddl_stmt_str_;
   bool ddl_need_retry_at_executor_;
-  int64_t published_schema_version_;
 };
 
 
@@ -324,10 +323,6 @@ public:
       const int ret_code,
       ObString &message);
 
-  static int update_published_schema_version(
-             common::ObISQLClient &proxy,
-             const int64_t task_id,
-             const int64_t published_schema_version);
   static int update_parent_task_message(
       const int64_t parent_task_id,
       const ObTableSchema &index_schema,
@@ -549,7 +544,7 @@ public:
       allocator_(lib::ObLabel("DdlTask")), err_code_occurence_cnt_(0),
       longops_stat_(nullptr), gmt_create_(0), stat_info_(), delay_schedule_time_(0), next_schedule_ts_(0),
       execution_id_(-1), start_time_(0), data_format_version_(0), is_pre_split_(false), wait_trans_ctx_(), is_unique_index_(false),
-      is_global_index_(false), published_schema_version_(OB_INVALID_VERSION)
+      is_global_index_(false)
   {}
   ObDDLTask():
     ObDDLTask(share::DDL_INVALID)
@@ -640,7 +635,6 @@ public:
   int cleanup();
   bool is_unique_index() { return is_unique_index_; }
   bool is_global_index() { return is_global_index_; }
-  int64_t get_published_schema_version() { return published_schema_version_; }
   VIRTUAL_TO_STRING_KV(
       K(is_inited_), K(need_retry_), K(is_abort_), K(task_type_), K(trace_id_), K(sub_task_trace_id_), K(object_id_), K(schema_version_),
       K(target_object_id_), K(task_status_), K(snapshot_version_),
@@ -648,7 +642,7 @@ public:
       K_(task_version), K_(parallelism), K_(ddl_stmt_str),
       K_(sys_task_id), K_(err_code_occurence_cnt), K_(stat_info),
       K_(next_schedule_ts), K_(delay_schedule_time), K(execution_id_), K_(data_format_version),
-      K_(dst_schema_version), K_(is_pre_split), K_(is_unique_index), K_(is_global_index), K_(published_schema_version));  static const int64_t MAX_ERR_TOLERANCE_CNT = 3L; // Max torlerance count for error code.
+      K_(dst_schema_version), K_(is_pre_split), K_(is_unique_index), K_(is_global_index));  static const int64_t MAX_ERR_TOLERANCE_CNT = 3L; // Max torlerance count for error code.
   static const int64_t DEFAULT_TASK_IDLE_TIME_US = 10L * 1000L; // 10ms
   static const int64_t MAX_IDLE_TIME_US = 30L * 1000L * 1000L; // 30s
 protected:
@@ -804,7 +798,6 @@ protected:
   ObDDLWaitTransEndCtx wait_trans_ctx_;
   bool is_unique_index_;
   bool is_global_index_;
-  int64_t published_schema_version_;
 };
 
 enum ColChecksumStat

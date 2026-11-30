@@ -919,67 +919,10 @@ int ObDDLOperator::add_table_subpartitions(const ObTableSchema &orig_table_schem
   return ret;
 }
 
-int ObDDLOperator::truncate_table(const ObString *ddl_stmt_str,
-                                  const share::schema::ObTableSchema &orig_table_schema,
-                                  const share::schema::ObTableSchema &new_table_schema,
-                                  common::ObMySQLTransaction &trans)
-{
-  int ret = OB_SUCCESS;
-  bool is_truncate_table = true;
-  bool is_truncate_partition = false;
-  uint64_t table_id = new_table_schema.get_table_id();
-  uint64_t schema_version = new_table_schema.get_schema_version();
-  ObSchemaOperationType operation_type = OB_DDL_TRUNCATE_TABLE;
-  ObSchemaService *schema_service = schema_service_.get_schema_service();
-  if (OB_ISNULL(schema_service)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (new_table_schema.is_partitioned_table()) {
-    if (OB_INVALID_VERSION == schema_version) {
-      ret  = OB_ERR_UNEXPECTED;
-    } else if (OB_FAIL(schema_service->get_table_sql_service()
-                                      .drop_inc_part_info(trans,
-                                                          orig_table_schema,
-                                                          orig_table_schema,
-                                                          schema_version,
-                                                          is_truncate_partition,
-                                                          is_truncate_table))) {
-    } else if (OB_FAIL(schema_service->get_table_sql_service()
-                                      .add_inc_part_info(trans,
-                                                        orig_table_schema,
-                                                        new_table_schema,
-                                                        schema_version,
-                                                        is_truncate_table))) {
-    }
-  }
-  if (FAILEDx(schema_service->get_table_sql_service()
-                            .update_table_attribute(trans,
-                                                    new_table_schema,
-                                                    operation_type,
-                                                    false,
-                                                    ddl_stmt_str))) {
-  }
-  return ret;
-}
-
-int ObDDLOperator::update_boundary_schema_version(const uint64_t &boundary_schema_version,
-                                                  common::ObMySQLTransaction &trans)
 {
   int ret = OB_SUCCESS;
   ObSchemaService *schema_service = schema_service_.get_schema_service();
 
-  if (OB_ISNULL(schema_service)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else {
-    ObSchemaOperation schema_operation;
-
-    schema_operation.op_type_ = OB_DDL_END_SIGN;
-    share::schema::ObDDLSqlService ddl_sql_service(*schema_service);
-
-    if (OB_FAIL(ddl_sql_service.log_nop_operation(schema_operation,
-                                                  boundary_schema_version,
-                                                  NULL,
-                                                  trans))) {
-    }
   }
   return ret;
 }
