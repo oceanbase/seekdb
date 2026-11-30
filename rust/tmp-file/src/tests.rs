@@ -445,3 +445,44 @@ fn cached_positioned_reads_respect_prefix_reclamation_and_close() {
     assert_eq!(engine.usage().cache_bytes, 0);
     assert_eq!(engine.usage().disk_bytes, 0);
 }
+
+#[test]
+fn limits_open_segments_and_reuses_reclaimed_slots() {
+    let root = TestDir::new();
+    let engine = Engine::new(
+        &root.0,
+        Options {
+            segment_size: 1,
+            ..options()
+        },
+    )
+    .unwrap();
+    let file = engine.open(0).unwrap();
+    let bytes = vec![3; MAX_RETAINED_SEGMENT_FILES as usize + 1];
+    engine
+        .append(file, &bytes, deadline())
+        .unwrap()
+        .wait()
+        .unwrap();
+    assert_eq!(
+        engine.directory.retained_files.used(),
+        MAX_RETAINED_SEGMENT_FILES
+    );
+
+    let mut last = [0];
+    let offset = MAX_RETAINED_SEGMENT_FILES;
+    engine.read_at(file, offset, &mut last, deadline()).unwrap();
+    assert_eq!(last, [3]);
+    assert_eq!(
+        engine.directory.retained_files.used(),
+        MAX_RETAINED_SEGMENT_FILES
+    );
+
+    engine.reclaim_prefix(file, offset).unwrap();
+    assert_eq!(engine.directory.retained_files.used(), 0);
+    engine.read_at(file, offset, &mut last, deadline()).unwrap();
+    assert_eq!(last, [3]);
+    assert_eq!(engine.directory.retained_files.used(), 1);
+    engine.close(file).unwrap();
+    assert_eq!(engine.directory.retained_files.used(), 0);
+}

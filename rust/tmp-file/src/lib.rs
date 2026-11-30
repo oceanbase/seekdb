@@ -112,10 +112,13 @@ impl Drop for Charge {
     }
 }
 
+const MAX_RETAINED_SEGMENT_FILES: u64 = 64;
+
 struct Directory {
     path: PathBuf,
     _lock: file_io::ExclusiveFile,
     disk: Quota,
+    retained_files: Quota,
     min_free_space: u64,
 }
 
@@ -130,9 +133,31 @@ struct Segment {
     path: PathBuf,
     directory: Arc<Directory>,
     charged: AtomicU64,
+    file: Mutex<Option<File>>,
 }
 
 impl Segment {
+    fn with_file<T>(&self, create: bool, io: impl FnOnce(&File) -> io::Result<T>) -> io::Result<T> {
+        let mut retained = self.file.lock().unwrap();
+        if let Some(file) = retained.as_ref() {
+            return io(file);
+        }
+        let file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(create)
+            .truncate(false)
+            .open(&self.path)?;
+        if self.directory.retained_files.reserve(1) {
+            // Keep operations serialized on the retained handle, including platforms
+            // whose positioned operations also update the file cursor.
+            io(retained.insert(file))
+        } else {
+            drop(retained);
+            io(&file)
+        }
+    }
+
     // Only the file's single admitted append can grow any of its segments.
     fn reserve_through(&self, end: u64) -> Result<()> {
         let charged = self.charged.load(Ordering::Relaxed);
@@ -159,13 +184,7 @@ impl Segment {
 
     fn rollback_to(&self, len: u64) {
         let charged = self.charged.load(Ordering::Relaxed);
-        if charged > len
-            && OpenOptions::new()
-                .write(true)
-                .open(&self.path)
-                .and_then(|file| file.set_len(len))
-                .is_ok()
-        {
+        if charged > len && self.with_file(false, |file| file.set_len(len)).is_ok() {
             self.charged.store(len, Ordering::Relaxed);
             self.directory.disk.release(charged - len);
         }
@@ -174,6 +193,10 @@ impl Segment {
 
 impl Drop for Segment {
     fn drop(&mut self) {
+        if let Some(file) = self.file.get_mut().unwrap().take() {
+            drop(file);
+            self.directory.retained_files.release(1);
+        }
         // Keep the charge when deletion fails. The directory owner will retry.
         match fs::remove_file(&self.path) {
             Ok(()) => self
@@ -311,8 +334,9 @@ impl ReadPlan {
             let offset = pos % self.segment_size;
             let size = (self.end - pos).min(self.segment_size - offset);
             let first = (pos - self.start) as usize;
-            let source = File::open(&segment.path)?;
-            file_io::read_exact_at(&source, &mut dst[first..first + size as usize], offset)?;
+            segment.with_file(false, |source| {
+                file_io::read_exact_at(source, &mut dst[first..first + size as usize], offset)
+            })?;
             pos += size;
         }
         check()
@@ -380,6 +404,7 @@ impl Engine {
             path,
             _lock: lock,
             disk: Quota::new(options.disk_limit),
+            retained_files: Quota::new(MAX_RETAINED_SEGMENT_FILES),
             min_free_space: options.min_free_space,
         });
         let runtime = Builder::new_current_thread()
@@ -559,21 +584,19 @@ impl Engine {
                                     path: directory.path.join(format!("{}-{index}", file.id.0)),
                                     directory: directory.clone(),
                                     charged: AtomicU64::new(0),
+                                    file: Mutex::new(None),
                                 })
                             })
                             .clone();
                         segment.reserve_through(offset + size)?;
-                        let target = OpenOptions::new()
-                            .write(true)
-                            .create(true)
-                            .truncate(false)
-                            .open(&segment.path)?;
                         let first = (pos - start) as usize;
-                        file_io::write_all_at(
-                            &target,
-                            &buffer.bytes[first..first + size as usize],
-                            offset,
-                        )?;
+                        segment.with_file(true, |target| {
+                            file_io::write_all_at(
+                                target,
+                                &buffer.bytes[first..first + size as usize],
+                                offset,
+                            )
+                        })?;
                         pos += size;
                     }
                     Ok(buffer.bytes.len())
