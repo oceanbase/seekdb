@@ -114,34 +114,28 @@ struct ModulePageAllocator: public ObIAllocator
   const lib::ObMemAttr &get_attr() const { return attr_; }
   
   lib::ObLabel get_label() const { return attr_.label_; }
+  MemoryUsageTracker *resolve_owner_tracker() const
+  {
+    // Borrowed backing storage is accounted by its allocator.
+    return nullptr == allocator_ ? resolve_workarea_memory_tracker(attr_.ctx_id_) : nullptr;
+  }
+
   void *alloc(const int64_t sz)
   {
-    MemoryUsageTracker *tracker = resolve_memory_usage_tracker(attr_.ctx_id_);
-    return nullptr != tracker
-        ? tracked_alloc(sz, attr_, tracker)
-        : ((nullptr != allocator_
-            && !attr_.label_.is_valid()
-            && 0 == attr_.ctx_id_)
-                ? allocator_->alloc(sz) : alloc(sz, attr_));
+    return (nullptr != allocator_ && !attr_.label_.is_valid() && 0 == attr_.ctx_id_)
+        ? allocator_->alloc(sz) : alloc(sz, attr_);
   }
   void *alloc(const int64_t size, const ObMemAttr &attr)
   {
-    MemoryUsageTracker *tracker = resolve_memory_usage_tracker(attr_.ctx_id_);
-    return nullptr != tracker
-        ? tracked_alloc(size, attr, tracker)
-        : ((NULL == allocator_) ? ob_malloc(size, attr) : allocator_->alloc(size, attr));
+    return nullptr == allocator_ ? ob_malloc(size, attr) : allocator_->alloc(size, attr);
   }
   void free(void *p)
   {
-    MemoryUsageTracker *tracker = resolve_memory_usage_tracker(attr_.ctx_id_);
-    if (nullptr != tracker) {
-      tracked_free(p, tracker);
-    } else if (NULL == allocator_) {
+    if (nullptr == allocator_) {
       ob_free(p);
     } else {
       allocator_->free(p);
     }
-    p = NULL;
   }
   void freed(const int64_t sz) {UNUSED(sz); /* mostly for effcient bulk stat reporting */ }
   void set_allocator(ObIAllocator *allocator) { allocator_ = allocator; }
@@ -153,34 +147,6 @@ struct ModulePageAllocator: public ObIAllocator
     return *this;
   }
 protected:
-  void *tracked_alloc(const int64_t size,
-                      const ObMemAttr &attr,
-                      MemoryUsageTracker *tracker)
-  {
-    void *ptr = nullptr;
-    if (NULL == allocator_) {
-      ObMalloc fallback_allocator(attr);
-      TrackedAllocator tracked_allocator(fallback_allocator, tracker, attr);
-      ptr = tracked_allocator.alloc(size, attr);
-    } else {
-      TrackedAllocator tracked_allocator(*allocator_, tracker, attr);
-      ptr = tracked_allocator.alloc(size, attr);
-    }
-    return ptr;
-  }
-
-  void tracked_free(void *ptr, MemoryUsageTracker *tracker)
-  {
-    if (NULL == allocator_) {
-      ObMalloc fallback_allocator(attr_);
-      TrackedAllocator tracked_allocator(fallback_allocator, tracker, attr_);
-      tracked_allocator.free(ptr);
-    } else {
-      TrackedAllocator tracked_allocator(*allocator_, tracker, attr_);
-      tracked_allocator.free(ptr);
-    }
-  }
-
   ObIAllocator *allocator_;
   lib::ObMemAttr attr_;
 };
@@ -979,23 +945,20 @@ public:
   ObArenaAllocator(const lib::ObLabel &label = ObModIds::OB_MODULE_PAGE_ALLOCATOR,
                    const int64_t page_size = OB_MALLOC_NORMAL_BLOCK_SIZE,
                    int64_t ctx_id = 0)
-    : arena_(page_size, ModulePageAllocator(label, ctx_id)), tracker_(nullptr) {}
+    : arena_(page_size, ModulePageAllocator(label, ctx_id)), tracker_(nullptr), explicit_tracker_(false) {}
   ObArenaAllocator(ObIAllocator &allocator,
                    const int64_t page_size = OB_MALLOC_NORMAL_BLOCK_SIZE)
-    : arena_(page_size, ModulePageAllocator(allocator)), tracker_(nullptr) {};
+    : arena_(page_size, ModulePageAllocator(allocator)), tracker_(nullptr), explicit_tracker_(false) {};
   ObArenaAllocator(const lib::ObMemAttr &attr,
                    const int64_t page_size = OB_MALLOC_NORMAL_BLOCK_SIZE)
-    : arena_(page_size, ModulePageAllocator(attr)), tracker_(nullptr) {}
-  virtual ~ObArenaAllocator()
-  {
-    update_tracker(-arena_.total());
-  };
+    : arena_(page_size, ModulePageAllocator(attr)), tracker_(nullptr), explicit_tracker_(false) {}
+  virtual ~ObArenaAllocator() { clear(); }
 public:
   virtual void *alloc(const int64_t sz)
   {
     const int64_t old_total = arena_.total();
     void *ptr = arena_.alloc_aligned(sz);
-    update_tracker(arena_.total() - old_total);
+    update_tracked_capacity(old_total);
     return ptr;
   }
   void *alloc(const int64_t size, const ObMemAttr &attr)
@@ -1007,14 +970,14 @@ public:
   {
     const int64_t old_total = arena_.total();
     void *ptr = arena_.alloc_aligned(sz, align);
-    update_tracker(arena_.total() - old_total);
+    update_tracked_capacity(old_total);
     return ptr;
   }
   virtual void *realloc(void *ptr, const int64_t oldsz, const int64_t newsz)
   {
     const int64_t old_total = arena_.total();
     void *new_ptr = arena_.realloc(reinterpret_cast<char*>(ptr), oldsz, newsz);
-    update_tracker(arena_.total() - old_total);
+    update_tracked_capacity(old_total);
     return new_ptr;
   }
   //[[deprecated("Arena is not allowed to call free(ptr), use clear() instead")]]
@@ -1023,7 +986,7 @@ public:
   {
     const int64_t old_total = arena_.total();
     arena_.free();
-    update_tracker(arena_.total() - old_total);
+    update_tracked_capacity(old_total);
   }
   int64_t used() const { return arena_.used(); }
   int64_t total() const { return arena_.total(); }
@@ -1032,9 +995,14 @@ public:
   {
     const int64_t old_total = arena_.total();
     arena_.free_remain_one_page();
-    update_tracker(arena_.total() - old_total);
+    update_tracked_capacity(old_total);
   }
-  void reuse() override { arena_.reuse(); }
+  void reuse() override
+  {
+    const int64_t old_total = arena_.total();
+    arena_.reuse();
+    update_tracked_capacity(old_total);
+  }
   virtual void set_label(const lib::ObLabel &label) { arena_.set_label(label); }
   virtual lib::ObLabel get_label() const { return arena_.get_label(); }
   
@@ -1043,16 +1011,22 @@ public:
   {
     const int64_t old_total = arena_.total();
     const bool reverted = arena_.revert_tracer();
-    update_tracker(arena_.total() - old_total);
+    update_tracked_capacity(old_total);
     return reverted;
   }
   void set_ctx_id(int64_t ctx_id) { arena_.set_ctx_id(ctx_id); }
   void set_memory_tracker(MemoryUsageTracker *tracker)
   {
+    explicit_tracker_ = true;
     if (tracker_ != tracker) {
-      update_tracker(-arena_.total());
+      const int64_t total = arena_.total();
+      if (nullptr != tracker_) {
+        tracker_->free(total);
+      }
       tracker_ = tracker;
-      update_tracker(arena_.total());
+      if (nullptr != tracker_) {
+        tracker_->alloc(total);
+      }
     }
   }
   void set_attr(const ObMemAttr &attr) override
@@ -1068,15 +1042,27 @@ public:
   }
   int mprotect_arena_allocator(int prot) { return arena_.mprotect_page_arena(prot); }
 private:
-  void update_tracker(const int64_t delta)
+  void update_tracked_capacity(const int64_t old_total)
   {
-    if (nullptr != tracker_ && 0 != delta) {
-      tracker_->adjust(delta);
+    const int64_t total = arena_.total();
+    if (total != old_total) {
+      if (nullptr != tracker_) {
+        tracker_->adjust(total - old_total);
+      } else if (!explicit_tracker_ && total > old_total) {
+        tracker_ = arena_.get_page_allocator().resolve_owner_tracker();
+        if (nullptr != tracker_) {
+          tracker_->alloc(total);
+        }
+      }
+      if (!explicit_tracker_ && 0 == total) {
+        tracker_ = nullptr;
+      }
     }
   }
 
   ModuleArena arena_;
   MemoryUsageTracker *tracker_;
+  bool explicit_tracker_;
 };
 
 class ObSafeArenaAllocator : public ObIAllocator

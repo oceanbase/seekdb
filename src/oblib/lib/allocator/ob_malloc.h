@@ -115,149 +115,12 @@ private:
   std::atomic<int64_t> live_bytes_;
 };
 
-typedef MemoryUsageTracker *(*MemoryUsageTrackerResolver)(const int64_t ctx_id);
-void set_memory_usage_tracker_resolver(const int64_t ctx_id,
-                                       MemoryUsageTrackerResolver resolver);
-MemoryUsageTracker *resolve_memory_usage_tracker(const int64_t ctx_id);
+MemoryUsageTracker &get_workarea_memory_tracker();
 
-class TrackedAllocator final : public ObIAllocator
+inline MemoryUsageTracker *resolve_workarea_memory_tracker(const int64_t ctx_id)
 {
-public:
-  TrackedAllocator()
-    : allocator_(nullptr), tracker_(nullptr), attr_()
-  {}
-
-  TrackedAllocator(ObIAllocator &allocator,
-                   MemoryUsageTracker *tracker,
-                   const ObMemAttr &attr = ObMemAttr())
-    : allocator_(&allocator), tracker_(tracker), attr_(attr)
-  {}
-
-  ~TrackedAllocator() override = default;
-
-  void configure(ObIAllocator &allocator,
-                 MemoryUsageTracker *tracker,
-                 const ObMemAttr &attr)
-  {
-    allocator_ = &allocator;
-    tracker_ = tracker;
-    attr_ = attr;
-  }
-
-  void set_tracker(MemoryUsageTracker *tracker) { tracker_ = tracker; }
-  void set_attr(const ObMemAttr &attr) { attr_ = attr; }
-  bool is_tracking() const { return nullptr != tracker_; }
-  MemoryUsageTracker *get_tracker() const { return tracker_; }
-
-  void *alloc(const int64_t size) override
-  {
-    return alloc(size, attr_);
-  }
-
-  void *alloc(const int64_t size, const ObMemAttr &attr) override
-  {
-    void *ptr = nullptr;
-    if (OB_ISNULL(allocator_)) {
-    } else if (OB_ISNULL(tracker_)) {
-      ptr = allocator_->alloc(size, attr);
-    } else if (size > 0 && size <= INT64_MAX - static_cast<int64_t>(sizeof(Header))) {
-      void *raw_ptr = allocator_->alloc(size + sizeof(Header), attr);
-      if (OB_NOT_NULL(raw_ptr)) {
-        Header *header = new (raw_ptr) Header(tracker_, size);
-        ptr = header + 1;
-        tracker_->alloc(size);
-      }
-    }
-    return ptr;
-  }
-
-  void *realloc(const void *ptr, const int64_t size, const ObMemAttr &attr) override
-  {
-    return realloc_with_attr(const_cast<void *>(ptr), size, attr);
-  }
-
-  void *realloc(void *ptr, const int64_t old_size, const int64_t new_size) override
-  {
-    UNUSED(old_size);
-    return realloc_with_attr(ptr, new_size, attr_);
-  }
-
-  void free(void *ptr) override
-  {
-    if (OB_ISNULL(allocator_) || OB_ISNULL(ptr)) {
-    } else if (OB_ISNULL(tracker_)) {
-      allocator_->free(ptr);
-    } else {
-      Header *header = static_cast<Header *>(ptr) - 1;
-      abort_unless(header->is_valid());
-      MemoryUsageTracker *allocation_tracker = header->tracker_;
-      const int64_t requested_size = header->requested_size_;
-      header->invalidate();
-      allocator_->free(header);
-      allocation_tracker->free(requested_size);
-    }
-  }
-
-  int64_t total() const override { return nullptr != allocator_ ? allocator_->total() : 0; }
-  int64_t used() const override { return nullptr != allocator_ ? allocator_->used() : 0; }
-
-  void *raw_pointer(void *ptr) const
-  {
-    return nullptr != ptr && nullptr != tracker_
-        ? static_cast<void *>(static_cast<Header *>(ptr) - 1)
-        : ptr;
-  }
-
-  static constexpr int64_t header_size() { return sizeof(Header); }
-
-private:
-  struct alignas(std::max_align_t) Header
-  {
-    static constexpr uint64_t MAGIC = 0x545241434b454431ULL;
-    Header(MemoryUsageTracker *tracker, const int64_t requested_size)
-      : magic_(MAGIC), tracker_(tracker), requested_size_(requested_size)
-    {}
-    bool is_valid() const { return MAGIC == magic_ && nullptr != tracker_; }
-    void invalidate() { magic_ = 0; }
-
-    uint64_t magic_;
-    MemoryUsageTracker *tracker_;
-    int64_t requested_size_;
-  };
-
-  void *realloc_with_attr(void *ptr, const int64_t size, const ObMemAttr &attr)
-  {
-    void *new_ptr = nullptr;
-    if (OB_ISNULL(ptr)) {
-      new_ptr = alloc(size, attr);
-    } else if (0 == size) {
-      free(ptr);
-    } else if (OB_ISNULL(allocator_)) {
-    } else if (OB_ISNULL(tracker_)) {
-      new_ptr = allocator_->realloc(ptr, size, attr);
-    } else if (size > 0 && size <= INT64_MAX - static_cast<int64_t>(sizeof(Header))) {
-      Header *old_header = static_cast<Header *>(ptr) - 1;
-      abort_unless(old_header->is_valid());
-      const int64_t old_size = old_header->requested_size_;
-      MemoryUsageTracker *allocation_tracker = old_header->tracker_;
-      void *raw_ptr = allocator_->realloc(old_header, size + sizeof(Header), attr);
-      if (OB_NOT_NULL(raw_ptr)) {
-        Header *new_header = static_cast<Header *>(raw_ptr);
-        new_header->magic_ = Header::MAGIC;
-        new_header->tracker_ = allocation_tracker;
-        new_header->requested_size_ = size;
-        allocation_tracker->adjust(size - old_size);
-        new_ptr = new_header + 1;
-      }
-    }
-    return new_ptr;
-  }
-
-private:
-  ObIAllocator *allocator_;
-  MemoryUsageTracker *tracker_;
-  ObMemAttr attr_;
-};
+  return ObCtxIds::WORK_AREA == ctx_id ? &get_workarea_memory_tracker() : nullptr;
+}
 
 void *ob_malloc_align(
     const int64_t alignment, const int64_t nbyte,
@@ -321,7 +184,8 @@ class MemoryContextMalloc final : public ObIAllocator
 public:
   explicit MemoryContextMalloc(const ObMemAttr &attr)
     : allocator_(attr),
-      live_bytes_(0)
+      live_bytes_(0),
+      tracker_(resolve_workarea_memory_tracker(attr.ctx_id_))
   {}
   ~MemoryContextMalloc() override = default;
 
@@ -364,7 +228,7 @@ public:
     if (nullptr != ptr) {
       const int64_t allocation_size = usable_size(ptr);
       allocator_.free(ptr);
-      live_bytes_.fetch_sub(allocation_size, std::memory_order_relaxed);
+      account_delta(-allocation_size);
     }
   }
 
@@ -389,13 +253,21 @@ private:
   void account_alloc(void *ptr)
   {
     if (nullptr != ptr) {
-      live_bytes_.fetch_add(usable_size(ptr), std::memory_order_relaxed);
+      account_delta(usable_size(ptr));
     }
   }
 
   void account_realloc(const int64_t old_usable_size, const int64_t new_usable_size)
   {
-    live_bytes_.fetch_add(new_usable_size - old_usable_size, std::memory_order_relaxed);
+    account_delta(new_usable_size - old_usable_size);
+  }
+
+  void account_delta(const int64_t delta)
+  {
+    live_bytes_.fetch_add(delta, std::memory_order_relaxed);
+    if (nullptr != tracker_) {
+      tracker_->adjust(delta);
+    }
   }
 
   int64_t usable_size(void *ptr) const
@@ -406,6 +278,7 @@ private:
 private:
   ObMalloc allocator_;
   std::atomic<int64_t> live_bytes_;
+  MemoryUsageTracker *const tracker_;
 };
 
 class ObMemBuf

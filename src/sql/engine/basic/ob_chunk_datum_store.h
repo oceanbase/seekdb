@@ -1098,7 +1098,8 @@ private:
                          StoredRow **stored_rows);
   static int get_timeout(int64_t &timeout_ms);
   void *alloc_blk_mem(const int64_t size, const bool for_iterator);
-  void free_blk_mem(void *mem, const int64_t size = 0);
+  void free_blk_mem(void *mem, const int64_t size);
+  void release_blk_mem(void *mem, const int64_t size);
   void free_block(Block *item);
   bool shrink_block(int64_t size);
   int alloc_block_buffer(Block *&block, const int64_t min_size, const bool for_iterator);
@@ -1173,6 +1174,7 @@ private:
   int64_t max_hold_mem_;
   common::DefaultPageAllocator inner_allocator_;
   common::ObIAllocator *allocator_;
+  common::MemoryUsageTracker *block_tracker_;
 
   uint32_t row_extend_size_;
   ObSqlMemoryCallback *callback_;
