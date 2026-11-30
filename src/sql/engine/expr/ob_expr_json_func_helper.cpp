@@ -1751,39 +1751,6 @@ int ObJsonExprHelper::get_cast_string_len(ObExprResType &type1,
   return ret;
 }
 
-int ObJsonExprHelper::parse_res_type(ObExprResType& type1,
-                                     ObExprResType& res_type,
-                                     ObExprResType& result_type,
-                                     ObExprTypeCtx& type_ctx)
-{
-  INIT_SUCC(ret);
-  const int32_t VARCHAR2_DEFAULT_LEN = 4000;
-  ObExprResType dst_type;
-  const ObObj &param = res_type.get_param();
-
-  if (param.get_int() == 0) {
-    //     result_type.set_type(type1.get_type());
-    //     result_type.set_collation_type(type1.get_collation_type());
-    //     result_type.set_accuracy(type1.get_accuracy());
-    //     ObObjType obj_type = type1.get_type();
-
-    ObObjType obj_type = ObJsonType;
-    result_type.set_type(ObJsonType);
-    result_type.set_collation_type(CS_TYPE_UTF8MB4_BIN);
-    int16_t length_semantics = (OB_NOT_NULL(type_ctx.get_session())
-                ? type_ctx.get_session()->get_actual_length_semantics() : LS_BYTE);
-    result_type.set_length((ObAccuracy::DDL_DEFAULT_ACCURACY[ObJsonType]).get_length());
-
-    result_type.set_collation_level(CS_LEVEL_IMPLICIT);
-  } else if (OB_FAIL(ObJsonExprHelper::get_cast_type(res_type, dst_type, type_ctx))) {
-  } else if (OB_FAIL(ObJsonExprHelper::set_dest_type(type1, result_type, dst_type, type_ctx))) {
-  } else {
-    result_type.set_calc_collation_type(result_type.get_collation_type());
-  }
-
-  return ret;
-}
-
 int ObJsonExprHelper::eval_and_check_res_type(int64_t value, ObObjType& type, int32_t& dst_len)
 {
   INIT_SUCC(ret);
@@ -2014,61 +1981,6 @@ int ObJsonExprHelper::character2_ascii_string(common::ObIAllocator *allocator,
   } else {
     buf[length] = 0;
     result.assign_ptr(buf, length);
-  }
-  return ret;
-}
-
-int ObJsonExprHelper::pre_default_value_check(ObObjType dst_type, ObString val_str, ObObjType val_type, size_t length) {
-  INIT_SUCC(ret);
-  size_t len;
-  switch (dst_type) {
-    case ObTinyTextType:
-    case ObTextType:
-    case ObMediumTextType:
-    case ObLongTextType:
-    case ObVarcharType:
-    case ObCharType:
-    case ObHexStringType: {
-      break;
-    }
-    case ObNumberType:
-    case ObDecimalIntType: {
-      if (val_type == ObNumberType || val_type == ObDecimalIntType) {
-      } else {
-        len = val_str.length();
-        for(size_t i = 0; i < len; i++) {
-          if (val_str[i] == '-' || val_str[i] == '+') {
-          } else if (val_str[i] > '9' || val_str[i] < '0') {
-            ret = OB_ERR_INVALID_DEFAULT_VALUE_PROVIDED;
-            LOG_WARN("number check fail");
-          }
-        }
-      }
-      break;
-    }
-    case ObDateType:
-    case ObDateTimeType: {
-      if (dst_type == val_type) {
-      } else if (val_type != ObCharType) {
-        ret = OB_ERR_INVALID_DEFAULT_VALUE_PROVIDED;
-      } else {
-        len = val_str.length();
-        if(len >= 5 && val_str[4] != '-') {
-          ret = OB_ERR_INVALID_DEFAULT_VALUE_PROVIDED;
-        } else if(len >= 8 && val_str[7] != '-') {
-          ret = OB_ERR_INVALID_DEFAULT_VALUE_PROVIDED;
-        }
-      }
-      break;
-    }
-    case ObJsonType: {
-      if (ob_is_number_tc(val_type)) {
-        ret = OB_ERR_DEFAULT_VALUE_NOT_MATCH;
-      }
-      break;
-    }
-    default:
-      break;
   }
   return ret;
 }

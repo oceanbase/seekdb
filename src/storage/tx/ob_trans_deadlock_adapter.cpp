@@ -82,30 +82,6 @@ int ObTransDeadlockDetectorAdapter::kill_tx(
   return ret;
 }
 
-int ObTransDeadlockDetectorAdapter::kill_stmt(
-    query::ObIDeadlockSessionService &session_service,
-    const uint32_t sess_id)
-{
-  int ret = OB_SUCCESS;
-  memtable::ObLockWaitMgr *mgr = nullptr;
-  if (OB_UNLIKELY(sess_id == 0)) {
-    ret = OB_INVALID_ARGUMENT;
-    DETECT_LOG(WARN, "invalid argument", K(ret), K(sess_id));
-  } else if (OB_ISNULL(mgr = ::oceanbase::share::server_service<::oceanbase::memtable::ObLockWaitMgr>())) {
-    ret = OB_ERR_UNEXPECTED;
-    DETECT_LOG(WARN, "can't get lock wait mgr", K(ret), K(sess_id));
-  } else {
-    query::ObDeadlockSessionGuard session_guard(session_service);
-    if (OB_FAIL(session_guard.acquire(sess_id))) {
-    } else if (OB_FAIL(session_guard.mark_statement_victim())) {
-    } else {
-      mgr->notify_deadlocked_session(sess_id);
-      TRANS_LOG(INFO, "set query deadlocked success", K(ret), K(sess_id));
-    }
-  }
-  return ret;
-}
-
 // Remote execution retries each time when the lock needed is held by others.
 // Before each retry, the remote execution will rollback previous operations
 // through end_stmt.

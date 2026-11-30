@@ -14,9 +14,8 @@
  * limitations under the License.
  */
 
-function scanStatements(sql, { noBackslashEscapes = false, ansiQuotes = false } = {}, firstOnly = false) {
+export function takeStatement(sql, { noBackslashEscapes = false, ansiQuotes = false } = {}) {
   if (typeof sql !== 'string') throw new TypeError('SQL must be a string.');
-  const statements = [];
   let start = 0;
   let hasContent = false;
   let index = 0;
@@ -27,8 +26,7 @@ function scanStatements(sql, { noBackslashEscapes = false, ansiQuotes = false } 
       index++;
     } else if (character === ';') {
       if (hasContent) {
-        statements.push(sql.slice(start, index).trim());
-        if (firstOnly) return { statements, complete: true, rest: sql.slice(index + 1) };
+        return { statement: sql.slice(start, index).trim(), rest: sql.slice(index + 1) };
       }
       hasContent = false;
       start = ++index;
@@ -73,28 +71,8 @@ function scanStatements(sql, { noBackslashEscapes = false, ansiQuotes = false } 
     }
   }
 
-  const complete = statements.length > 0 && !hasContent;
-  if (hasContent) statements.push(sql.slice(start).trim());
-  return { statements, complete };
-}
-
-export function splitStatements(sql, options) {
-  return scanStatements(sql, options).statements;
-}
-
-export function takeStatement(sql, options) {
-  const result = scanStatements(sql, options, true);
-  if (!result.statements.length) return undefined;
-  return { statement: result.statements[0], rest: result.rest ?? '' };
-}
-
-export function isComplete(sql, options) {
-  try {
-    return scanStatements(sql, options).complete;
-  } catch (error) {
-    if (error instanceof SyntaxError) return false;
-    throw error;
-  }
+  if (hasContent) return { statement: sql.slice(start).trim(), rest: '' };
+  return undefined;
 }
 
 function scanInteractiveInput(sql, { noBackslashEscapes = false, ansiQuotes = false, delimiter = ';' } = {}, firstOnly = false) {

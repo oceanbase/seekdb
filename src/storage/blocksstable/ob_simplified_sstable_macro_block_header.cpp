@@ -136,39 +136,5 @@ bool ObSimplifiedSSTableMacroBlockHeader::is_valid() const
       && compressor_type_ < ObCompressorType::MAX_COMPRESSOR;
 }
 
-int ObSimplifiedSSTableMacroBlockHeader::simplify_macro_block(
-      char *macro_block_buf,
-      const int64_t macro_block_buf_size,
-      const char *&simplified_buffer,
-      int64_t &simplified_buffer_size)
-{
-  int ret = OB_SUCCESS;
-  int64_t read_pos = 0;
-  int64_t macro_header_pos = 0;
-  ObMacroBlockCommonHeader common_header;
-  ObSSTableMacroBlockHeader macro_header;
-  ObSimplifiedSSTableMacroBlockHeader simplified_macro_header;
-  if (OB_FAIL(common_header.deserialize(macro_block_buf, macro_block_buf_size, read_pos))) {
-  } else if (OB_FAIL(common_header.check_integrity())) {
-  } else if (FALSE_IT(macro_header_pos = read_pos)) {
-  } else if (OB_FAIL(macro_header.deserialize(macro_block_buf, macro_block_buf_size, read_pos))) {
-  } else if (OB_FAIL(simplified_macro_header.init(macro_header, macro_header_pos))) {
-  } else if (OB_UNLIKELY(!simplified_macro_header.is_valid())) {
-  } else if (macro_header.get_serialize_size() < simplified_macro_header.get_serialize_size()) {
-    //Ensure that the allocated buffer can accommodate the serialized structure.
-    ret = OB_ERR_UNEXPECTED;
-  } else {
-    const int64_t simplified_macro_header_pos =
-            macro_header_pos + macro_header.get_serialize_size() - simplified_macro_header.get_serialize_size();
-    int64_t pos = simplified_macro_header_pos;
-    if (OB_FAIL(simplified_macro_header.serialize(macro_block_buf, macro_block_buf_size, pos))) {
-    } else {
-      simplified_buffer = macro_block_buf + simplified_macro_header_pos;
-      simplified_buffer_size = macro_header.fixed_header_.idx_block_offset_ + macro_header.fixed_header_.idx_block_size_ - simplified_macro_header_pos;
-    }
-  }
-  return ret;
-}
-
 } // end namespace blocksstable
 } // end namespace oceanbase

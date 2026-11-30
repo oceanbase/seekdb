@@ -736,7 +736,6 @@ public:
   int get_semi_right_subquery_stmts(ObIArray<ObSelectStmt*> &child_stmts,
                                     bool contain_lateral_table = true) const;
   int get_exists_any_all_subquery(ObIArray<ObSelectStmt*> &subquerys);
-  virtual int get_subquery_stmts(common::ObIArray<ObSelectStmt*> &child_stmts) const;
   int generated_column_depend_column_is_referred(ObRawExpr *expr, bool &has_no_dep);
   int is_referred_by_partitioning_expr(const ObRawExpr *expr,
                                        bool &is_referred);
@@ -843,7 +842,6 @@ public:
   int generate_view_name(ObIAllocator &allocator, ObString &view_name, bool is_temp = false);
   int generate_anonymous_view_name(ObIAllocator &allocator, ObString &view_name);
   int generate_func_table_name(ObIAllocator &allocator, ObString &table_name);
-  int generate_json_table_name(ObIAllocator &allocator, ObString &table_name);
   int generate_values_table_name(ObIAllocator &allocator, ObString &table_name);
   int append_id_to_view_name(char *buf,
                              int64_t buf_len,

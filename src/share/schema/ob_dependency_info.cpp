@@ -398,43 +398,6 @@ int ObDependencyInfo::collect_dep_infos(
   return ret;
 }
 
-int ObDependencyInfo::collect_ref_infos(uint64_t dep_obj_id,
-                                        common::ObISQLClient &sql_proxy,
-                                        common::ObIArray<ObDependencyInfo> &deps)
-{
-  int ret = OB_SUCCESS;
-  deps.reset();
-  
-  SMART_VAR(common::ObMySQLProxy::MySQLResult, res)
-  {
-    common::sqlclient::ObMySQLResult *result = nullptr;
-    ObSqlString sql;
-    if (OB_FAIL(sql.assign_fmt("SELECT * FROM %s WHERE dep_obj_id = %" PRIu64 " ORDER BY dep_order",
-                               OB_ALL_DEPENDENCY_TNAME,
-                               dep_obj_id))) {
-    } else if (OB_FAIL(sql_proxy.read(res, sql.ptr()))) {
-    } else if (OB_ISNULL(result = res.get_result())) {
-      ret = OB_ERR_UNEXPECTED;
-    } else {
-      while (OB_SUCC(ret)) {
-        if (OB_FAIL(result->next())) {
-          if (OB_UNLIKELY(OB_ITER_END != ret)) {
-          } else {
-            ret = OB_SUCCESS;
-            break;
-          }
-        } else {
-          ObDependencyInfo dep;
-          if (OB_FAIL(dep.parse_from(*result))) {
-          } else if (OB_FAIL(deps.push_back(dep))) {
-          }
-        }
-      }
-    }
-  }
-  return ret;
-}
-
 int ObDependencyInfo::collect_dep_infos(uint64_t ref_obj_id,
                                         common::ObISQLClient &sql_proxy,
                                         common::ObIArray<ObDependencyInfo> &deps)
@@ -614,54 +577,6 @@ int ObDependencyInfo::collect_all_dep_objs(
     }
     OZ (SMART_CALL(collect_all_dep_objs(new_ref_obj_infos, sql_proxy, objs)),
         init_count, new_ref_obj_infos, objs);
-  }
-  return ret;
-}
-
-int ObDependencyInfo::batch_invalidate_dependents(const common::ObIArray<CriticalDepInfo> &objs,
-                                                  common::ObMySQLTransaction &trans,
-                                                  uint64_t ref_obj_id)
-{
-  int ret = OB_SUCCESS;
-  if (objs.empty()) {
-    // no dependents
-  } else {
-    share::ObDMLSqlSplicer dml;
-    
-    ObString err_info_text("has a non-existing reference object");
-    for (int64_t i = 0; OB_SUCC(ret) && i < objs.count(); i++) {
-      ObObjectType obj_type = static_cast<ObObjectType>(objs.at(i).element<1>());
-      if (ObObjectType::PACKAGE != obj_type
-          && ObObjectType::PACKAGE_BODY != obj_type
-          && ObObjectType::FUNCTION != obj_type
-          && ObObjectType::PROCEDURE != obj_type
-          && ObObjectType::TRIGGER != obj_type) {
-        // types other than the above have different strategies for implementing INVALID status
-        LOG_DEBUG("omitted object", K(i), K(objs.at(i)));
-      } else if (OB_FAIL(dml.add_pk_column("obj_id", objs.at(i).element<0>()))
-          || OB_FAIL(dml.add_pk_column("obj_type", objs.at(i).element<1>()))
-          || OB_FAIL(dml.add_pk_column("obj_seq", 0))
-          || OB_FAIL(dml.add_column("line", 0))
-          || OB_FAIL(dml.add_column("position", 0))
-          || OB_FAIL(dml.add_column("text_length", err_info_text.length()))
-          || OB_FAIL(dml.add_column("property", 0))
-          || OB_FAIL(dml.add_column("error_number", 0))
-          || OB_FAIL(dml.add_column("text", ObHexEscapeSqlStr(err_info_text)))
-          || OB_FAIL(dml.add_column("schema_version", objs.at(i).element<2>()))
-          || OB_FAIL(dml.add_gmt_create())
-          || OB_FAIL(dml.add_gmt_modified())
-          || OB_FAIL(dml.finish_row())) {
-      }
-    }
-
-    int64_t affected_rows = 0;
-    ObSqlString sql;
-    if (OB_FAIL(ret) || dml.get_row_count() <= 0) {
-    } else if (OB_FAIL(dml.splice_batch_insert_update_sql(OB_ALL_ERROR_TNAME, sql))) {
-    } else if (OB_FAIL(trans.write(sql.ptr(), affected_rows))) {
-    } else {
-      // insert or update __all_error succeed!
-    }
   }
   return ret;
 }
@@ -1037,20 +952,6 @@ int ObReferenceObjTable::add_ref_obj_version(const uint64_t dep_obj_id,
   OZ (get_or_add_def_obj_item(dep_obj_id, dep_db_id, dep_obj_type, dep_obj_item, allocator));
   CK (OB_NOT_NULL(dep_obj_item));
   OZ (dep_obj_item->add_ref_obj_version(ref_obj_version));
-  return ret;
-}
-
-int ObReferenceObjTable::get_dep_obj_item(const uint64_t dep_obj_id,
-                                          const uint64_t dep_db_id,
-                                          const ObObjectType dep_obj_type,
-                                          ObDependencyObjItem *&dep_obj_item)
-{
-  int ret = OB_SUCCESS;
-  ObDependencyObjKey dep_obj_key(dep_obj_id, dep_db_id, dep_obj_type);
-  if (!is_inited()) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(ref_obj_version_table_.get_refactored(dep_obj_key, dep_obj_item))) {
-  }
   return ret;
 }
 

@@ -931,17 +931,6 @@ int ObOptParamHint::has_opt_param(const OptParamType param_type, bool &has_hint)
   return ret;
 }
 
-int ObOptParamHint::check_and_get_bool_opt_param(const OptParamType param_type, bool &has_opt_param_v,
-                                                 bool &val) const
-{
-  int ret = OB_SUCCESS;
-  has_opt_param_v = false, val = false;
-  if (OB_FAIL(has_opt_param(param_type, has_opt_param_v))) {
-  } else if (OB_FAIL(has_enable_opt_param(param_type, val))) {
-  }
-  return ret;
-}
-
 template<typename T, ObOptParamHint::GET_PARAM_FUNC<T> PARAM_FUNC>
 int ObOptParamHint::inner_get_sys_var(const OptParamType param_type,
                                       const ObSQLSessionInfo *session,

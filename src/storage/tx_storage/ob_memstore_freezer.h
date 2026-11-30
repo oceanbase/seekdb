@@ -181,11 +181,6 @@ public:
   // @param[in] upper_limit, the max memory limit will be set.
   int set_memory_limit(const int64_t lower_limit,
                            const int64_t upper_limit);
-  // get the runtime mem limit, both min and max memory limit.
-  // @param[out] lower_limit, the min memory limit set now.
-  // @param[out] upper_limit, the max memory limit set now.
-  int get_server_mem_limit(int64_t &lower_limit,
-                           int64_t &upper_limit) const;
   // get the memstore info.
   int get_memstore_condition(int64_t &active_memstore_used,
                                int64_t &total_memstore_used,
@@ -223,7 +218,6 @@ public:
   static int64_t get_freeze_trigger_interval() { return FREEZE_TRIGGER_INTERVAL; }
   bool exist_ls_freezing();
   bool exist_ls_throttle_is_skipping();
-  bool memstore_remain_memory_is_exhausting();
 
   // freezer stat collector and generator
   void add_merge_event(const compaction::ObMergeType type, const int64_t cost)

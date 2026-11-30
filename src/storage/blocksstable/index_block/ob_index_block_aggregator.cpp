@@ -1838,26 +1838,5 @@ int ObIndexBlockAggregator::get_index_agg_result(ObIndexBlockRowDesc &row_desc)
   return ret;
 }
 
-int ObIndexBlockAggregator::get_index_row_agg_info(ObIndexRowAggInfo &index_row_agg_info,
-                                                   ObIAllocator &allocator)
-{
-  int ret = OB_SUCCESS;
-  const ObSkipIndexAggResult *agg_row = nullptr;
-  index_row_agg_info.reset();
-  if (IS_NOT_INIT) {
-    ret = OB_NOT_INIT;
-  } else if (need_data_aggregate()) {
-    if (OB_FAIL(skip_index_aggregator_.get_aggregated_row(agg_row))) {
-    } else if (OB_FAIL(index_row_agg_info.aggregated_row_.init(agg_row->get_agg_col_cnt(), allocator))) {
-    } else if (OB_FAIL(index_row_agg_info.aggregated_row_.deep_copy(*agg_row, allocator))) {
-    }
-  }
-  if (OB_SUCC(ret)) {
-    index_row_agg_info.aggregate_info_ = aggregate_info_;
-    index_row_agg_info.need_data_aggregate_ = need_data_aggregate_;
-  }
-  return ret;
-}
-
 } // namespace blocksstable
 } // namespace oceanbase

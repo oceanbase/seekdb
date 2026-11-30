@@ -205,43 +205,6 @@ bool ObMemstoreFreezer::exist_ls_throttle_is_skipping()
   return throttle_is_skipping_cache_.value_;
 }
 
-bool ObMemstoreFreezer::memstore_remain_memory_is_exhausting()
-{
-  int ret = OB_SUCCESS;
-  int64_t cur_ts = ObClockGenerator::getClock();
-  int64_t last_update_ts = memstore_remain_memory_is_exhausting_cache_.update_ts_;
-
-  if ((cur_ts - last_update_ts > UPDATE_INTERVAL) &&
-      ATOMIC_BCAS(&memstore_remain_memory_is_exhausting_cache_.update_ts_, last_update_ts, cur_ts)) {
-    bool remain_mem_exhausting = false;
-    if (false == memstore_info_.is_loaded_) {
-      LOG_INFO("[MemstoreFreezer] runtime is unavailable", KR(ret));
-    } else {
-      const int64_t MEMORY_IS_EXHAUSTING_PERCENTAGE = 10;
-      ObMemstoreAllocator &memstore_allocator =
-          share::server_service<share::ObSharedMemAllocMgr>()->memstore_allocator();
-      const int64_t memstore_limit = memstore_info_.get_memstore_limit();
-      const int64_t memstore_used = memstore_allocator.get_memstore_quota_used();
-      const int64_t memstore_remain = memstore_limit - memstore_used;
-      remain_mem_exhausting =
-          memstore_remain < lib::get_memory_by_percentage(
-              memstore_limit, MEMORY_IS_EXHAUSTING_PERCENTAGE);
-
-      if (remain_mem_exhausting && REACH_TIME_INTERVAL(1LL * 1000LL * 1000LL /* 1 second */)) {
-        STORAGE_LOG(INFO,
-                    "[MemstoreFreezer] memstore remain memory is exhausting",
-                    K(memstore_limit),
-                    K(memstore_remain),
-                    K(memstore_used));
-      }
-    }
-
-    memstore_remain_memory_is_exhausting_cache_.value_ = remain_mem_exhausting;
-  }
-
-  return memstore_remain_memory_is_exhausting_cache_.value_;
-}
-
 int ObMemstoreFreezer::ls_freeze_data_(ObLS *ls)
 {
   int ret = OB_SUCCESS;
@@ -838,26 +801,6 @@ int ObMemstoreFreezer::set_memory_limit(const int64_t lower_limit,
                  share::server_service<share::ObSharedMemAllocMgr>()
                      ->memstore_allocator().get_memstore_quota_used());
       }
-    }
-  }
-  return ret;
-}
-
-int ObMemstoreFreezer::get_server_mem_limit(
-    int64_t &lower_limit,
-    int64_t &upper_limit) const
-{
-  int ret = OB_SUCCESS;
-  lower_limit = 0;
-  upper_limit = 0;
-  if (!is_inited_) {
-    ret = OB_NOT_INIT;
-  } else {
-
-    if (false == memstore_info_.is_loaded_) {
-      ret = OB_NOT_REGISTERED;
-    } else {
-      memstore_info_.get_mem_limit(lower_limit, upper_limit);
     }
   }
   return ret;

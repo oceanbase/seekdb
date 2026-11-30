@@ -222,12 +222,6 @@ public:
                            const ObPlanCacheObject &cache_obj,
                            common::ObIAllocator* pc_alloc_);
   virtual bool is_sql_planset() = 0;
-/*  static int check_array_bind_same_bool_param(*/
-               //const Ob2DArray<ObParamInfo,
-                                 //OB_MALLOC_BIG_BLOCK_SIZE,
-                                 //ObWrapperAllocator, false> &param_infos,
-               //const ParamStore & param_store,
-               /*bool &same_bool_param);*/
   inline bool is_multi_stmt_plan() const { return !multi_stmt_rowkey_pos_.empty(); }
   int remove_cache_obj_entry(const ObCacheObjID obj_id);
 

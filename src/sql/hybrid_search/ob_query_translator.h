@@ -58,7 +58,6 @@ public :
   int translate_having();
   // translate order_items_ to string
   int translate_order_by();
-  int translate_order(const OrderInfo *order_info);
 };
 
 }  // namespace share

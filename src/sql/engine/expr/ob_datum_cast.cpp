@@ -260,26 +260,6 @@ int get_cast_ret_wrap(const ObCastMode &cast_mode, int ret, int &warning)
 
 static const int64_t MAX_DOUBLE_STRICT_PRINT_SIZE = 512;
 
-
-static OB_INLINE int serialize_obnumber(number::ObNumber &nmb,
-                                        ObIAllocator &allocator,
-                                        ObString &out_str)
-{
-  int ret = OB_SUCCESS;
-  const number::ObNumber::Desc &nmb_desc = nmb.get_desc();
-  uint32_t *digits = nmb.get_digits();
-  char *buf = NULL;
-  int64_t buf_len = sizeof(nmb_desc) + nmb_desc.len_ * sizeof(uint32_t);
-  if (OB_ISNULL(buf = reinterpret_cast<char*>(allocator.alloc(buf_len)))) {
-    ret = OB_ALLOCATE_MEMORY_FAILED;
-  } else {
-    MEMCPY(buf, &nmb_desc, sizeof(nmb_desc));
-    MEMCPY(buf + sizeof(nmb_desc), digits, nmb_desc.len_ * sizeof(uint32_t));
-    out_str.assign_ptr(buf, static_cast<int32_t>(buf_len));
-  }
-  return ret;
-}
-
 int ObDatumHexUtils::hex(const ObExpr &expr, const ObString &in_str, ObEvalCtx &ctx,
                          ObIAllocator &calc_alloc, ObDatum &res_datum, bool upper_case)
 {
@@ -354,20 +334,6 @@ int ObDatumHexUtils::hex(const ObExpr &expr, const ObString &in_str, ObEvalCtx &
 static OB_INLINE int common_construct_otimestamp(const ObObjType type,
                                                  const ObDatum &in_datum,
                                                  ObOTimestampData &out_val);
-
-int ObDatumHexUtils::hextoraw_string(const ObExpr &expr,
-                              const ObString &in_str,
-                              ObEvalCtx &ctx,
-                              ObDatum &res_datum,
-                              bool &has_set_res)
-{
-  int ret = OB_SUCCESS;
-  if (0 == in_str.length()) {
-    res_datum.set_null();
-  } else if (OB_FAIL(unhex(expr, in_str, ctx, res_datum, has_set_res))) {
-  }
-  return ret;
-}
 
 static int common_json_bin(const ObExpr &expr, ObEvalCtx &ctx, ObDatum &res_datum, ObString &raw_bin)
 {
@@ -711,16 +677,6 @@ static OB_INLINE int common_uint_int(const ObExpr &expr,
   return common_uint_int(expr, out_type, in_val, ctx, out_val, warning);
 }
 
-int ObDataTypeCastUtil::common_uint_int_wrap(
-    const ObExpr &expr,
-    const ObObjType &out_type,
-    uint64_t in_val,
-    ObEvalCtx &ctx,
-    int64_t &out_val)
-{
-  return common_uint_int(expr, out_type, in_val, ctx, out_val);
-}
-
 static int common_string_int(const ObExpr &expr,
                              const uint64_t &extra,
                              const ObString &in_str,
@@ -846,14 +802,6 @@ static OB_INLINE int common_double_float(const ObExpr &expr,
   return ret;
 }
 
-int ObDataTypeCastUtil::common_double_float_wrap(
-    const ObExpr &expr,
-    const double in_val,
-    float &out_val)
-{
-  return common_double_float(expr, in_val, out_val);
-}
-
 static OB_INLINE int common_string_float(const ObExpr &expr,
                                const ObString &in_str,
                                float &out_val)
@@ -868,14 +816,6 @@ static OB_INLINE int common_string_float(const ObExpr &expr,
   } else if (OB_FAIL(common_double_float(expr, tmp_double, out_val))) {
   }
   return ret;
-}
-
-int ObDataTypeCastUtil::common_string_float_wrap(
-    const ObExpr &expr,
-    const ObString &in_str,
-    float &out_val)
-{
-  return common_string_float(expr, in_str, out_val);
 }
 
 static OB_INLINE int common_string_date(const ObExpr &expr,
@@ -1045,15 +985,6 @@ static OB_INLINE int common_string_number(const ObExpr &expr,
   return ret;
 }
 
-int ObDataTypeCastUtil::common_string_number_wrap(const ObExpr &expr,
-                                                  const ObString &in_str,
-                                                  const ObUserLoggingCtx *user_logging_ctx,
-                                                  ObIAllocator &alloc,
-                                                  number::ObNumber &nmb)
-{
-  return common_string_number(expr, in_str, user_logging_ctx, alloc, nmb);
-}
-
 static int common_string_decimalint(const ObExpr &expr, const ObString &in_str,
                                     const ObUserLoggingCtx *user_logging_ctx,
                                     ObDecimalIntBuilder &res_val)
@@ -1186,13 +1117,6 @@ static int common_string_decimalint(const ObExpr &expr, const ObString &in_str,
   }
   return ret;
 #undef SET_ZERO
-}
-
-int ObDataTypeCastUtil::common_string_decimalint_wrap(const ObExpr &expr, const ObString &in_str,
-                                                      const ObUserLoggingCtx *user_logging_ctx,
-                                                      ObDecimalIntBuilder &res_val)
-{
-  return common_string_decimalint(expr, in_str, user_logging_ctx, res_val);
 }
 
 static OB_INLINE int common_string_datetime(const ObExpr &expr,
@@ -2260,13 +2184,6 @@ int common_double_int(const double in, int64_t &out,
   return ret;
 }
 
-int ObDataTypeCastUtil::common_double_int_wrap(
-    const double in, int64_t &out,
-    const int64_t trunc_min_value,
-    const int64_t trunc_max_value)
-{
-  return common_double_int(in, out, trunc_min_value, trunc_max_value);
-}
 // According to type, construct ObOTimestampData object from the space pointed by ptr
 // So the construction logic is different
 static OB_INLINE int common_construct_otimestamp(const ObObjType type,
@@ -2326,16 +2243,6 @@ static int common_number_datetime(const number::ObNumber nmb,
   return ret;
 }
 
-int ObDataTypeCastUtil::common_number_datetime_wrap(
-    const number::ObNumber nmb,
-    const ObTimeConvertCtx &cvrt_ctx,
-    int64_t &out_val,
-    const ObCastMode cast_mode,
-    bool is_mysql_compat_dates)
-{
-  return common_number_datetime(nmb, cvrt_ctx, out_val, cast_mode, is_mysql_compat_dates);
-}
-
 static int common_number_date(const number::ObNumber &nmb, const ObCastMode cast_mode,
                               int32_t &out_val, bool is_mysql_compat_dates)
 {
@@ -2359,15 +2266,6 @@ static int common_number_date(const number::ObNumber &nmb, const ObCastMode cast
     }
   }
   return ret;
-}
-
-int ObDataTypeCastUtil::common_number_date_wrap(
-    const number::ObNumber &nmb,
-    const ObCastMode cast_mode,
-    int32_t &out_val,
-    bool is_mysql_compat_dates)
-{
-  return common_number_date(nmb, cast_mode, out_val, is_mysql_compat_dates);
 }
 
 int cast_not_expected(const sql::ObExpr &expr,

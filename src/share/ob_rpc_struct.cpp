@@ -3023,14 +3023,6 @@ int ObInitRuntimeConfigArg::assign(const ObInitRuntimeConfigArg &other)
 }
 
 
-int ObInitRuntimeConfigArg::add_config(const ObRuntimeConfigArg &arg)
-{
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(configs_.push_back(arg))) {
-  }
-  return ret;
-}
-
 OB_SERIALIZE_MEMBER(ObInitRuntimeConfigRes, ret_);
 
 OB_SERIALIZE_MEMBER((ObRecompileAllViewsBatchArg, ObDDLArg),

@@ -421,22 +421,6 @@ uint64_t ObExecContext::get_ser_version() const
   return SER_VERSION_1;
 }
 
-int ObExecContext::get_exec_stat_collector(ObExecStatCollector *&collector)
-{
-  int ret = OB_SUCCESS;
-  collector = exec_stat_collector_;
-  if (OB_ISNULL(collector)) {
-    void *buf = allocator_.alloc(sizeof(ObExecStatCollector));
-    if (OB_ISNULL(buf)) {
-      ret = OB_ALLOCATE_MEMORY_FAILED;
-    } else {
-      collector = new (buf) ObExecStatCollector();
-      exec_stat_collector_ = collector;
-    }
-  }
-  return ret;
-}
-
 void ObExecContext::reset_op_ctx()
 {
   reset_expr_op();

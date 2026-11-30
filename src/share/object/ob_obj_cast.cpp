@@ -197,20 +197,6 @@ static int cast_inconsistent_types(const ObObjType expect_type,
   return OB_ERR_INVALID_TYPE_FOR_OP;
 }
 
-static int cast_extend_types_not_support(const ObObjType expect_type,
-                                         ObObjCastParams &params,
-                                         const ObObj &in,
-                                         ObObj &out,
-                                         const ObCastMode cast_mode)
-{
-  UNUSED(params);
-  UNUSED(out);
-  UNUSED(cast_mode);
-  int ret = OB_SUCCESS;
-  ret = OB_ERR_UNEXPECTED;
-  return ret;
-}
-
 static int cast_inconsistent_types_json(const ObObjType expect_type,
                                             ObObjCastParams &params,
                                             const ObObj &in,
@@ -226,19 +212,6 @@ static int cast_inconsistent_types_json(const ObObjType expect_type,
     LOG_ERROR("inconsistent datatypes", "expected", expect_type, "got", in.get_type());
     ret = OB_ERR_INVALID_TYPE_FOR_OP;
   }
-  return ret;
-}
-
-static int cast_inconsistent_type_json_explicit(const ObObjType expect_type,
-                                            ObObjCastParams &params,
-                                            const ObObj &in,
-                                            ObObj &out,
-                                            const ObCastMode cast_mode)
-{
-  UNUSED(params);
-  UNUSED(out);
-  int ret = OB_ERR_INVALID_TYPE_FOR_OP;
-  LOG_ERROR("inconsistent datatypes", "expected", expect_type, "got", in.get_type());
   return ret;
 }
 
@@ -712,32 +685,6 @@ int ObHexUtils::hex(const ObString &text, ObCastCtx &cast_ctx, ObObj &result)
     str_result.assign_ptr(buf, pos);
     result.set_varchar(str_result);
     LOG_DEBUG("succ to hex", K(text), "length", text.length(), K(str_result));
-  }
-  return ret;
-}
-
-int ObHexUtils::hex_for_mysql(const uint64_t uint_val, common::ObCastCtx &cast_ctx, common::ObObj &result)
-{
-
-  int ret = OB_SUCCESS;
-  char *buf = NULL;
-  const int32_t MAX_INT64_LEN = 20;
-  if (OB_ISNULL(cast_ctx.allocator_v2_)) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (OB_ISNULL(buf = static_cast<char *>(
-              cast_ctx.allocator_v2_->alloc(MAX_INT64_LEN)))) {
-    result.set_null();
-    ret = OB_ALLOCATE_MEMORY_FAILED;
-    LOG_ERROR("alloc memory failed", K(ret));
-  } else {
-    int pos = snprintf(buf, MAX_INT64_LEN, "%" PRIX64, uint_val);
-    if (OB_UNLIKELY(pos <= 0) || OB_UNLIKELY(pos >= MAX_INT64_LEN)) {
-      ret = OB_SIZE_OVERFLOW;
-      LOG_ERROR("size is overflow", K(ret), K(uint_val));
-    } else {
-      ObString str_result(pos, buf);
-      result.set_varchar(str_result);
-    }
   }
   return ret;
 }
@@ -6383,26 +6330,6 @@ static int text_##TYPE(const ObExpectType &expect_type, ObObjCastParams &params,
 CAST_TEXT_TO_ENUMSET(enum, ObEnumType);
 CAST_TEXT_TO_ENUMSET(set, ObSetType);
 
-static int string_raw(const ObObjType expect_type, ObObjCastParams &params,
-                      const ObObj &in, ObObj &out, const ObCastMode cast_mode)
-{
-  UNUSED(cast_mode);
-  int ret = OB_SUCCESS;
-  ObLength res_length = -1;
-
-  if (OB_UNLIKELY(ObStringTC != in.get_type_class() && ObTextTC != in.get_type_class())
-      || OB_UNLIKELY(ObRawTC != ob_obj_type_class(expect_type))) {
-     ret = OB_ERR_UNEXPECTED;
-     LOG_ERROR("invalid input type", K(ret), K(in), K(expect_type));
-  } else if (OB_FAIL(ObHexUtils::hextoraw(in, params, out))) {
-  } else {
-    res_length = static_cast<ObLength>(out.get_string_len());
-  }
-  SET_RES_ACCURACY_STRING(expect_type, DEFAULT_PRECISION_FOR_STRING, res_length);
-
-  return ret;
-}
-
 static int string_text(const ObObjType expect_type, ObObjCastParams &params,
                        const ObObj &in, ObObj &out, const ObCastMode cast_mode,
                        const ObLobLocatorV2 *lob_locator)
@@ -7192,106 +7119,6 @@ static int enumset_enumset(const ObExpectType &expect_type, ObObjCastParams &par
   return ret;
 }
 
-////////////////////////////////////////////////////////////////
-// enum -> XXX
-/*//Conversion of obj from the same enum column should use this interface, conversion from different enum columns should use enumsetinner_enum
-static int enumset_enum(const ObExpectType &expect_type, ObObjCastParams &params, const ObObj &in, ObObj &out)
-{
-  int ret = OB_SUCCESS;
-  uint64_t value = static_cast<uint64_t>(in.get_enum());
-  ObCastMode cast_mode = params.cast_mode_;
-  const ObIArray<ObString> * type_infos = NULL;
-  if (OB_UNLIKELY(ObEnumType != expect_type.get_type())
-      || OB_UNLIKELY(ObEnumType != in.get_type())
-      || OB_ISNULL(type_infos = expect_type.get_type_infos())) {
-    ret = OB_INVALID_ARGUMENT;
-    LOG_WARN("invalid argument", K(expect_type), K(in), K(ret));
-  } else if (OB_UNLIKELY(value > type_infos->count())){
-    ret = OB_ERR_UNEXPECTED;
-    LOG_WARN("unexpected value", K(in), K(out), K(expect_type), K(ret));
-  } else {
-    SET_RES_ENUM(out);
-  }
-  return ret;
-}
-
-////////////////////////////////////////////////////////////////
-// set -> XXX
-//Conversion of obj from the same set column should use this interface, conversion from different set columns should use enumsetinner_set
-static int enumset_set(const ObExpectType &expect_type, ObObjCastParams &params, const ObObj &in, ObObj &out)
-{
-  int ret = OB_SUCCESS;
-  uint64_t value = static_cast<uint64_t>(in.get_set());
-  ObCastMode cast_mode = params.cast_mode_;
-  const ObIArray<ObString> * type_infos = NULL;
-  if (OB_UNLIKELY(ObSetType != expect_type.get_type())
-      || OB_UNLIKELY(ObSetType != in.get_type())
-      || OB_ISNULL(type_infos = expect_type.get_type_infos())) {
-    ret = OB_INVALID_ARGUMENT;
-    LOG_WARN("invalid argument", K(expect_type), K(in), K(ret));
-  } else {
-    int64_t val_cnt = type_infos->count();
-    if (OB_UNLIKELY(val_cnt > 64 || val_cnt <= 0)) {
-      ret = OB_ERR_UNEXPECTED;
-      LOG_WARN("unexpect val_cnt", K(in), K(out), K(expect_type), K(ret));
-    } else if (OB_UNLIKELY(val_cnt < 64 && value > ((1ULL << val_cnt) - 1))){
-      ret = OB_ERR_UNEXPECTED;
-      LOG_WARN("unexpected value", K(in), K(out), K(expect_type), K(ret));
-    } else {
-      SET_RES_SET(out);
-    }
-  }
-  return ret;
-}
-
-static int enumsetinner_enum(const ObExpectType &expect_type, ObObjCastParams &params, const ObObj &in, ObObj &out)
-{
-  int ret = OB_SUCCESS;
-  if (OB_UNLIKELY(ObEnumSetInnerTC != in.get_type_class())
-      || OB_UNLIKELY(ObEnumType != expect_type.get_type())) {
-    ret = OB_ERR_UNEXPECTED;
-    LOG_WARN("unexpected type", K(expect_type), K(in), K(ret));
-  } else {
-    ObString inner_str = in.get_string();
-    ObEnumSetInnerValue inner_val;
-    int64_t pos = 0;
-    if (OB_FAIL(inner_val.deserialize(inner_str.ptr(), inner_str.length(), pos))) {
-      LOG_WARN("fail to deserialize", K(inner_str), K(pos), K(in), K(ret));
-    } else {
-      ObObj str_val;
-      str_val.set_varchar(inner_val.string_value_);
-      if (OB_FAIL(string_enum(expect_type, params, str_val, out))) {
-        LOG_WARN("fail to cast string to varchar", K(ret));
-      }
-    }
-  }
-  return ret;
-}
-
-static int enumsetinner_set(const ObExpectType &expect_type, ObObjCastParams &params, const ObObj &in, ObObj &out)
-{
-  int ret = OB_SUCCESS;
-  if (OB_UNLIKELY(ObEnumSetInnerTC != in.get_type_class())
-      || OB_UNLIKELY(ObSetType != expect_type.get_type())) {
-    ret = OB_ERR_UNEXPECTED;
-    LOG_WARN("unexpected type", K(expect_type), K(in), K(ret));
-  } else {
-    ObString inner_str = in.get_string();
-    ObEnumSetInnerValue inner_val;
-    int64_t pos = 0;
-    if (OB_FAIL(inner_val.deserialize(inner_str.ptr(), inner_str.length(), pos))) {
-      LOG_WARN("fail to deserialize", K(inner_str), K(pos), K(in), K(ret));
-    } else {
-      ObObj str_val;
-      str_val.set_varchar(inner_val.string_value_);
-      if (OB_FAIL(string_set(expect_type, params, str_val, out))) {
-        LOG_WARN("fail to cast string to varchar", K(ret));
-      }
-    }
-  }
-  return ret;
-  }*/
-
 
 ObCastEnumOrSetFunc OB_CAST_ENUM_OR_SET[ObMaxTC][2] =
 {
@@ -7793,102 +7620,6 @@ static int get_string_from_enumset_inner(const ObObj &in, ObObj &out)
   }
   return ret;
 }
-  /* used for case when or in , comment temporary */
-
-  //static int enumset_inner_int(const ObObjType expect_type, ObObjCastParams &params,
-  //                          const ObObj &in, ObObj &out, const ObCastMode cast_mode)
-  //{
-  //  //we regard enum as uint16 when int_value is needed
-  //  int ret = OB_SUCCESS;
-  //  ObObj uint64;
-  //  if (OB_UNLIKELY(ObEnumSetInnerTC != in.get_type_class()
-  //                  || ObIntTC != ob_obj_type_class(expect_type))) {
-  //    ret = OB_ERR_UNEXPECTED;
-  //    LOG_ERROR("invalid input type",
-  //        K(ret), K(in), K(expect_type));
-  //  } else if (OB_FAIL(get_uint64_from_enumset_inner(in, uint64))) {
-//    LOG_WARN("failed to get_uint64_from_enumset_inner", K(in), K(ret));
-//  } else if (OB_FAIL(uint_int(expect_type, params, uint64, out, cast_mode))) {
-//    LOG_WARN("failed to cast uint to int", K(in), K(uint64), K(ret));
-//  } else {/*do nothing*/}
-//  return ret;
-//}
-//
-//static int enumset_inner_uint(const ObObjType expect_type, ObObjCastParams &params,
-//                           const ObObj &in, ObObj &out, const ObCastMode cast_mode)
-//{
-//  //we regard enum as uint16 when int_value is needed
-//  int ret = OB_SUCCESS;
-//  ObObj uint64;
-//  if (OB_UNLIKELY(ObEnumSetInnerTC != in.get_type_class()
-//                  || ObUIntTC != ob_obj_type_class(expect_type))) {
-//    ret = OB_ERR_UNEXPECTED;
-//    LOG_ERROR("invalid input type",
-//        K(ret), K(in), K(expect_type));
-//  } else if (OB_FAIL(get_uint64_from_enumset_inner(in, uint64))) {
-//    LOG_WARN("failed to get_uint64_from_enumset_inner", K(in), K(ret));
-//  } else if (OB_FAIL(uint_uint(expect_type, params, uint64, out, cast_mode))) {
-//    LOG_WARN("failed to cast uint to uint", K(in), K(uint64), K(ret));
-//  } else {/*do nothing*/}
-//  return ret;
-//}
-//
-//static int enumset_inner_float(const ObObjType expect_type, ObObjCastParams &params,
-//                            const ObObj &in, ObObj &out, const ObCastMode cast_mode)
-//{
-//  //we regard enum as uint16 when int_value is needed
-//  int ret = OB_SUCCESS;
-//  ObObj uint64;
-//  if (OB_UNLIKELY(ObEnumSetInnerTC != in.get_type_class()
-//                  || ObFloatTC != ob_obj_type_class(expect_type))) {
-//    ret = OB_ERR_UNEXPECTED;
-//    LOG_ERROR("invalid input type",
-//        K(ret), K(in), K(expect_type));
-//  } else if (OB_FAIL(get_uint64_from_enumset_inner(in, uint64))) {
-//    LOG_WARN("failed to get_uint64_from_enumset_inner", K(in), K(ret));
-//  } else if (OB_FAIL(uint_float(expect_type, params, uint64, out, cast_mode))) {
-//    LOG_WARN("failed to cast uint to float", K(in), K(uint64), K(ret));
-//  } else {/*do nothing*/}
-//  return ret;
-//}
-//
-//static int enumset_inner_double(const ObObjType expect_type, ObObjCastParams &params,
-//                             const ObObj &in, ObObj &out, const ObCastMode cast_mode)
-//{
-//  //we regard enum as uint16 when int_value is needed
-//  int ret = OB_SUCCESS;
-//  ObObj uint64;
-//  if (OB_UNLIKELY(ObEnumSetInnerTC != in.get_type_class()
-//                  || ObDoubleTC != ob_obj_type_class(expect_type))) {
-//    ret = OB_ERR_UNEXPECTED;
-//    LOG_ERROR("invalid input type",
-//        K(ret), K(in), K(expect_type));
-//  } else if (OB_FAIL(get_uint64_from_enumset_inner(in, uint64))) {
-//    LOG_WARN("failed to get_uint64_from_enumset_inner", K(in), K(ret));
-//  } else if (OB_FAIL(uint_double(expect_type, params, uint64, out, cast_mode))) {
-//    LOG_WARN("failed to cast uint to double", K(in), K(uint64), K(ret));
-//  } else {/*do nothing*/}
-//  return ret;
-//}
-//
-//static int enumset_inner_number(const ObObjType expect_type, ObObjCastParams &params,
-//                             const ObObj &in, ObObj &out, const ObCastMode cast_mode)
-//{
-//  //we regard enum as uint16 when int_value is needed
-//  int ret = OB_SUCCESS;
-//  ObObj uint64;
-//  if (OB_UNLIKELY(ObEnumSetInnerTC != in.get_type_class()
-//                  || ObNumberTC != ob_obj_type_class(expect_type))) {
-//    ret = OB_ERR_UNEXPECTED;
-//    LOG_ERROR("invalid input type", K(in), K(expect_type), K(ret));
-//  } else if (OB_FAIL(get_uint64_from_enumset_inner(in, uint64))) {
-//    LOG_WARN("failed to get_uint64_from_enumset_inner", K(in), K(ret));
-//  } else if (OB_FAIL(uint_number(expect_type, params, uint64, out, cast_mode))) {
-//    LOG_WARN("failed to cast uint to number", K(in), K(uint64), K(ret));
-//  } else {/*do nothing*/}
-//  return ret;
-//}
-
 static int enumset_inner_int(const ObObjType expect_type, ObObjCastParams &params,
                              const ObObj &in, ObObj &out, const ObCastMode cast_mode)
 {
@@ -9089,15 +8820,6 @@ static int cast_to_udt_not_support(const ObObjType expect_type, ObObjCastParams 
   return ret;
 }
 
-
-static int sql_udt_pl_extend(const ObObjType expect_type, ObObjCastParams &params,
-                             const ObObj &in, ObObj &out, const ObCastMode cast_mode)
-{
-  int ret = OB_SUCCESS;
-  ret = OB_NOT_SUPPORTED;
-  return ret;
-}
-
 static int pl_extend_sql_udt(const ObObjType expect_type, ObObjCastParams &params,
                              const ObObj &in, ObObj &out, const ObCastMode cast_mode)
 {
@@ -9125,29 +8847,6 @@ int ob_objcast_string_collection(
   return ret;
 }
 
-static int pl_extend_geometry(const ObObjType expect_type, ObObjCastParams &params,
-                              const ObObj &in, ObObj &out, const ObCastMode cast_mode)
-{
-  int ret = OB_SUCCESS;
-  ret = OB_NOT_SUPPORTED;
-  return ret;
-}
-
-static int geometry_pl_extend(const ObObjType expect_type, ObObjCastParams &params,
-                             const ObObj &in, ObObj &out, const ObCastMode cast_mode)
-{
-  int ret = OB_SUCCESS;
-  ret = OB_NOT_SUPPORTED;
-  return ret;
-}
-
-static int pl_extend_string(const ObObjType expect_type, ObObjCastParams &params,
-                            const ObObj &in, ObObj &out, const ObCastMode cast_mode)
-{
-  int ret = OB_SUCCESS;
-  ret = OB_NOT_SUPPORTED;
-  return ret;
-}
 ////////////////////////////////////////////////////////////
 // UDT -> XXX
 static int cast_udt_to_other_not_support(const ObObjType expect_type, ObObjCastParams &params,

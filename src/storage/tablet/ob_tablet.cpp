@@ -1331,21 +1331,6 @@ int ObTablet::self_serialize(char *buf, const int64_t len, int64_t &pos) const
   return ret;
 }
 
-int ObTablet::release_ref_cnt(
-    common::ObArenaAllocator &allocator,
-    const char *buf,
-    const int64_t len,
-    int64_t &pos)
-{
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(partial_deserialize(allocator, buf, len, pos))) {
-  } else {
-    hold_ref_cnt_ = true;
-    dec_macro_ref_cnt();
-  }
-  return ret;
-}
-
 int ObTablet::partial_deserialize(
     common::ObArenaAllocator &allocator,
     const char *buf,
@@ -2209,48 +2194,6 @@ void ObTablet::dec_addr_ref_cnt(const ObMetaDiskAddr &addr)
   }
 }
 
-int ObTablet::inc_linked_block_ref_cnt(const ObMetaDiskAddr &head_addr, bool &inc_success)
-{
-  int ret = OB_SUCCESS;
-  inc_success = false;
-  ObObjectLinkIter iter;
-  MacroBlockId macro_id;
-  int64_t block_cnt = 0;
-
-  if (head_addr.is_block()) {
-    if (OB_FAIL(iter.init(head_addr))) {
-    } else {
-      while (OB_SUCC(ret)) {
-        if (OB_FAIL(iter.get_next_macro_id(macro_id))) {
-          if (OB_ITER_END == ret) {
-            ret = OB_SUCCESS;
-            break;
-          } else {
-          }
-        } else if (OB_FAIL(OB_STORAGE_OBJECT_MGR.inc_ref(macro_id))) {
-        } else {
-          block_cnt++;
-        }
-      }
-    }
-  }
-  if (OB_FAIL(ret) && 0 != block_cnt) {
-    int tmp_ret = OB_SUCCESS;
-    if (OB_TMP_FAIL(iter.reuse())) {
-    } else {
-      for (int64_t i = 0; i < block_cnt; i++) {
-        if (OB_TMP_FAIL(iter.get_next_macro_id(macro_id))) {
-        } else if (OB_TMP_FAIL(OB_STORAGE_OBJECT_MGR.dec_ref(macro_id))) {
-        }
-      }
-    }
-  }
-  if (OB_SUCC(ret)) {
-    inc_success = true;
-  }
-  return ret;
-}
-
 void ObTablet::dec_linked_block_ref_cnt(const ObMetaDiskAddr &head_addr)
 {
   int ret = OB_SUCCESS;
@@ -2392,12 +2335,6 @@ int ObTablet::set_macro_info_addr(
   } else if (OB_FAIL(macro_info_addr_.addr_.set_block_addr(macro_id, offset, size, block_type))) {
   }
   return ret;
-}
-
-void ObTablet::trim_tablet_list()
-{
-  tablet_meta_.has_next_tablet_ = false;
-  next_tablet_guard_.reset();
 }
 
 int ObTablet::get_max_sync_medium_scn(int64_t &max_medium_snapshot) const
@@ -4244,28 +4181,6 @@ int ObTablet::scan_mds_table_with_op(
   return ret;
 }
 
-int ObTablet::get_valid_last_major_column_count(int64_t &last_major_column_cnt) const
-{
-  int ret = OB_SUCCESS;
-  last_major_column_cnt = 0;
-  if (IS_NOT_INIT) {
-    ret = OB_NOT_INIT;
-  } else if (OB_UNLIKELY(get_last_major_column_count() < 0)) {
-    ret = OB_ERR_UNEXPECTED;
-    STORAGE_LOG(WARN, "invalid last major column count", K(ret), KPC(this));
-  } else if (get_last_major_column_count() == 0) {
-    if (tablet_meta_.table_store_flag_.with_major_sstable()) {
-      ret = OB_EAGAIN;
-    } else {
-      ret = OB_ERR_UNEXPECTED;
-    }
-    STORAGE_LOG(WARN, "tablet has no major sstable", K(ret), KPC(this));
-  } else {
-    last_major_column_cnt = get_last_major_column_count();
-  }
-  return ret;
-}
-
 int ObTablet::get_updating_tablet_pointer_param(
     ObUpdateTabletPointerParam &param,
     const bool need_tablet_attr /*= true*/) const
@@ -4625,40 +4540,6 @@ int ObTablet::build_memtable(common::ObIArray<ObTableHandleV2> &handle_array, co
       reset_memtable();
     }
   }
-  return ret;
-}
-
-int ObTablet::read_mds_table(common::ObIAllocator &allocator,
-                             ObTabletMdsData &mds_data,
-                             const bool for_flush,
-                             const int64_t mds_construct_sequence) const
-{
-  TIMEGUARD_INIT(STORAGE, 10_ms);
-  int ret = OB_SUCCESS;
-  const common::ObTabletID &tablet_id = tablet_meta_.tablet_id_;
-  mds_data.reset();
-  mds::MdsTableHandle mds_table_handle;
-
-  if (OB_UNLIKELY(!is_inited_)) {
-    ret = OB_NOT_INIT;
-  } else if (CLICK_FAIL(mds_data.init_for_first_creation())) {
-  } else if (CLICK_FAIL(inner_get_mds_table(mds_table_handle))) {
-    if (OB_ENTRY_NOT_EXIST == ret) {
-      ret = OB_EMPTY_RESULT;
-      LOG_INFO("mds table does not exist, may be released", K(ret), K(tablet_id));
-    } else {
-    }
-  } else {
-    ObTabletDumpMdsNodeOperator op(mds_data, allocator);
-    if (CLICK_FAIL((mds_table_handle.scan_all_nodes_to_dump<mds::ScanRowOrder::ASC,
-                                                            mds::ScanNodeOrder::FROM_OLD_TO_NEW>(op,
-                                                                                                 mds_construct_sequence,
-                                                                                                 for_flush)))) {
-    } else if (!op.dumped()) {
-      ret = OB_EMPTY_RESULT;
-    }
-  }
-
   return ret;
 }
 
@@ -5582,14 +5463,6 @@ ObTabletPointer* ObTablet::get_tablet_pointer_() const {
     LOG_WARN("is_external_tablet, should not hold tablet_pointer", K(pointer_hdl_), K(lbt()));
   }
   return static_cast<ObTabletPointer*>(pointer_hdl_.get_resource_ptr());
-}
-
-int ObTablet::get_ready_for_read_param(ObReadyForReadParam &param) const
-{
-  int ret = OB_SUCCESS;
-  param.ddl_commit_scn_ = tablet_meta_.ddl_commit_scn_;
-  param.clog_checkpoint_scn_ = tablet_meta_.clog_checkpoint_scn_;
-  return ret;
 }
 
 int ObTablet::check_ready_for_read_if_need(const ObTablet &old_tablet)

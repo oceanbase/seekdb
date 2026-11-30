@@ -109,10 +109,6 @@ using namespace share::schema;
 namespace sql
 {
 
-struct ObFilterTSC
-{
-};
-
 int ObStaticEngineCG::generate(const ObLogPlan &log_plan, ObPhysicalPlan &phy_plan)
 {
   int ret = OB_SUCCESS;
@@ -1504,27 +1500,6 @@ int ObStaticEngineCG::fill_compress_type(ObLogSort &op, ObCompressorType &compr_
     if (OB_FAIL(ObDDLUtil::get_temp_store_compress_type(table_schema,
                                               op.get_parallel(),
                                               compr_type))) {
-    }
-  }
-  return ret;
-}
-
-int ObStaticEngineCG::append_child_output_no_dup(const bool is_store_sortkey_separately,
-                                                 const ObIArray<ObExpr *> &child_output_exprs,
-                                                 ObIArray<ObExpr *> &sk_exprs,
-                                                 ObIArray<ObExpr *> &addon_exprs)
-{
-  int ret = OB_SUCCESS;
-  for (int64_t idx = 0; OB_SUCC(ret) && idx < child_output_exprs.count(); ++idx) {
-    ObExpr *expr = child_output_exprs.at(idx);
-    if (has_exist_in_array(sk_exprs, expr) || has_exist_in_array(addon_exprs, expr)) {
-      // do nothing
-    } else if (is_store_sortkey_separately) {
-      if (OB_FAIL(addon_exprs.push_back(expr))) {
-      }
-    } else {
-      if (OB_FAIL(sk_exprs.push_back(expr))) {
-      }
     }
   }
   return ret;

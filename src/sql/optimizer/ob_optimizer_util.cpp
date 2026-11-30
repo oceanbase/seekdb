@@ -1589,52 +1589,6 @@ int ObOptimizerUtil::extract_equal_exec_params(const ObIArray<ObRawExpr *> &expr
 }
 
 
-int ObOptimizerUtil::generate_rowkey_exprs(const ObDMLStmt* cstmt,
-                                           ObRawExprFactory &expr_factory,
-                                           uint64_t table_id,
-                                           const ObTableSchema &index_table_schema,
-                                           ObIArray<ObRawExpr*> &index_keys,
-                                           ObIArray<ObRawExpr*> &index_ordering,
-                                           ObSQLSessionInfo *session)
-{
-  int ret = OB_SUCCESS;
-  ObDMLStmt *stmt = const_cast<ObDMLStmt *>(cstmt);
-  if (OB_ISNULL(stmt)) {
-    ret = OB_INVALID_ARGUMENT;
-  } else {
-    // get all the index keys
-    const ObRowkeyInfo &rowkey_info = index_table_schema.get_rowkey_info();
-    const ObColumnSchemaV2 *column_schema = NULL;
-    ObColumnRefRawExpr *expr = NULL;
-    for (int col_idx = 0; OB_SUCC(ret) && col_idx < rowkey_info.get_size(); ++col_idx) {
-      uint64_t  column_id = OB_INVALID_ID;
-      if (OB_FAIL(rowkey_info.get_column_id(col_idx, column_id))) {
-      } else if (OB_ISNULL(column_schema = (index_table_schema.get_column_schema(column_id)))) {
-        ret = OB_ERR_UNEXPECTED;
-      } else {
-        ObRawExpr *raw_expr = NULL;
-        //!!!Dangerous. Different Unique indexes' hidden columns have the same column ids.
-        //Now, we haven't thought the trouble this may cause. But, if we do multi-index scan
-        //or other opt need to use different indexes in one logical plan, remember this problem.
-        if (NULL != (raw_expr = stmt->get_column_expr_by_id(table_id, column_id))) {
-          expr = static_cast<ObColumnRefRawExpr*>(raw_expr);
-        } else if (OB_FAIL(generate_rowkey_expr(stmt, expr_factory, table_id, *column_schema, expr,
-                                                session))) {
-        } else { /*do nothing*/ }
-
-        if (OB_SUCC(ret)) {
-          if (OB_FAIL(index_keys.push_back(expr))) {
-          } else if (index_table_schema.is_ordered() && OB_FAIL(index_ordering.push_back(expr))) {
-            // for virtual table, we have HASH index which offers no ordering on index keys
-          } else {
-          }
-        }
-      }
-    }
-  }
-  return ret;
-}
-
 
 
 int ObOptimizerUtil::extract_row_col_idx_for_in(const common::ObIArray<uint64_t> &column_ids,
@@ -8051,36 +8005,6 @@ int ObOptimizerUtil::get_rescan_path_index_id(const ObLogicalOperator *op,
     table_id = table_scan->get_table_id();
     index_id = table_scan->get_index_table_id();
     range_row_count = table_scan->get_logical_query_range_row_count();
-  }
-  return ret;
-}
-
-int ObOptimizerUtil::find_joined_table(ObDMLStmt *stmt,
-                                       const uint64_t table_id,
-                                       JoinedTable *&joined_table)
-{
-  int ret = OB_SUCCESS;
-  ObSEArray<JoinedTable*, 4> table_stack;
-  joined_table = NULL;
-  if (OB_ISNULL(stmt)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(table_stack.assign(stmt->get_joined_tables()))) {
-  }
-  while (OB_SUCC(ret) && NULL == joined_table && !table_stack.empty()) {
-    JoinedTable *cur_table = NULL;
-    if (OB_FAIL(table_stack.pop_back(cur_table))) {
-    } else if (OB_ISNULL(cur_table)) {
-      ret = OB_ERR_UNEXPECTED;
-    } else if (cur_table->table_id_ == table_id) {
-      joined_table = cur_table;
-      break;
-    } else if (OB_ISNULL(cur_table->left_table_) || OB_ISNULL(cur_table->right_table_)) {
-      ret = OB_ERR_UNEXPECTED;
-    } else if (cur_table->left_table_->is_joined_table()
-               && OB_FAIL(table_stack.push_back(static_cast<JoinedTable*>(cur_table->left_table_)))) {
-    } else if (cur_table->right_table_->is_joined_table()
-               && OB_FAIL(table_stack.push_back(static_cast<JoinedTable*>(cur_table->right_table_)))) {
-    }
   }
   return ret;
 }

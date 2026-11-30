@@ -1047,38 +1047,6 @@ void ObGeoExprUtils::init_box_by_cache(ObGeogBox *&box_ptr, ObGeogBox& box, ObCa
   }
 }
 
-void ObGeoExprUtils::init_boxes_by_cache(ObGeogBox *&box_ptr1, ObGeogBox& box1, 
-                                        ObGeogBox *&box_ptr2, ObGeogBox& box2, 
-                                        ObGeoConstParamCache* const_param_cache, 
-                                        bool is_geo1_cached, bool is_geo2_cached)
-{
-  if (OB_NOT_NULL(const_param_cache) && (is_geo1_cached || is_geo2_cached)) {
-    if (is_geo1_cached) {
-      ObCachedGeom *cache_geo = const_param_cache->get_cached_geo(0);
-      if (cache_geo != nullptr && cache_geo->is_inited()) {
-        init_box_by_cache(box_ptr1, box1, cache_geo);
-      }
-    }
-    if (is_geo2_cached) {
-      ObCachedGeom *cache_geo = const_param_cache->get_cached_geo(1);
-      if (cache_geo != nullptr && cache_geo->is_inited()) {
-        init_box_by_cache(box_ptr2, box2, cache_geo);
-      }
-    }
-  }
-}
-
-int ObGeoExprUtils::init_box_by_geo(ObGeometry &geo, lib::MemoryContext& ctx, ObGeogBox *&box_ptr)
-{
-  int ret = OB_SUCCESS;
-  ObGeoEvalCtx gis_context(ctx);
-  bool result = false;
-  if (OB_FAIL(gis_context.append_geo_arg(&geo))) {
-  } else if (OB_FAIL(ObGeoFunc<ObGeoFuncType::Box>::geo_func::eval(gis_context, box_ptr))) {
-  }
-  return ret;
-}
-
 
 ObGeoConstParamCache::~ObGeoConstParamCache()
 {

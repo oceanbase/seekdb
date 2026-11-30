@@ -563,23 +563,6 @@ int ObPathArgNode::node_to_string(ObStringBuffer& str)
 }
 
 
-int ObPathUtil::alloc_seek_result(ObIAllocator *allocator, ObPathArgNode* arg, ObSeekResult*& res)
-{
-  INIT_SUCC(ret);
-  if (OB_ISNULL(allocator)) {
-    ret = OB_BAD_NULL_ERROR;
-  } else {
-    res = static_cast<ObSeekResult*> (allocator->alloc(sizeof(ObSeekResult)));
-    if (OB_ISNULL(res)) {
-      ret = OB_ALLOCATE_MEMORY_FAILED;
-    } else {
-      res = new (res) ObSeekResult(true);
-      res->result_.scalar_ = arg;
-    }
-  }
-  return ret;
-}
-
 int ObPathUtil::trans_scalar_to_base(ObIAllocator *allocator, ObPathArgNode* arg, ObIMulModeBase*& base)
 {
   INIT_SUCC(ret);
@@ -1703,43 +1686,6 @@ int ObPathExprIter::get_first_node(ObPathNode*& loc)
   return ret;
 }
 
-int ObPathExprIter::get_first_axis(ObPathNodeAxis& first_axis)
-{
-  INIT_SUCC(ret);
-  ObPathNode* first = nullptr;
-  if (OB_FAIL(get_first_node(first))) {
-  } else if (OB_ISNULL(first)) {
-    first_axis = ObPathNodeAxis::ERROR_AXIS;
-  } else if (first->get_node_type().is_location() 
-    && first->get_node_type().get_location_type() == PN_ELLIPSIS) { 
-    first_axis = ObPathNodeAxis::DESCENDANT_OR_SELF;
-  } else if (first->get_node_type().is_location()) {
-    ObPathLocationNode* loc = static_cast<ObPathLocationNode*>(first);
-    first_axis = loc->get_axis();
-  } else {
-    first_axis = ObPathNodeAxis::ERROR_AXIS;
-  }
-  return ret;
-}
-int ObPathExprIter::get_first_seektype(ObSeekType& first_seektype)
-{
-  INIT_SUCC(ret);
-  ObPathNode* first = nullptr;
-  if (OB_FAIL(get_first_node(first))) {
-  } else if (OB_ISNULL(first)) {
-    first_seektype = ObSeekType::ERROR_SEEK;
-  } else if (first->get_node_type().is_location() 
-    && first->get_node_type().get_location_type() == PN_ELLIPSIS) { 
-    first_seektype = ObSeekType::NODES;
-  } else if (first->get_node_type().is_location()) {
-    ObPathLocationNode* loc = static_cast<ObPathLocationNode*>(first);
-    first_seektype = loc->get_seek_type();
-  } else {
-    first_seektype = ObSeekType::ERROR_SEEK;
-  }
-  return ret;
-}
-
 ObIMulModeBase* ObPathExprIter::get_cur_res_parent()
 {
   return path_ctx_.ancestor_record_.size() > 0 ? path_ctx_.ancestor_record_.top() : nullptr;
@@ -1797,10 +1743,6 @@ int ObPathExprIter::reset(ObIMulModeBase* doc, ObIAllocator *tmp_allocator)
     ret = path_ctx_.reinit(doc, tmp_allocator);
   }
   return ret;
-}
-
-void ObPathExprIter::set_add_ns(bool add_ns) { 
-  add_ns_ = add_ns;
 }
 
 

@@ -54,9 +54,6 @@ struct ObLSStatusCache final
   void reset();
   int check_restore_status(storage::ObLS &ls);
   static void check_ls_state(storage::ObLS &ls, LSState &state);
-  static bool check_weak_read_ts_ready(
-      const int64_t &merge_version,
-      storage::ObLS &ls);
   bool is_valid() const { return OB_NOT_NULL(ls_); }
   storage::ObLS &get_ls()
   {

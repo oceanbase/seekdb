@@ -860,18 +860,6 @@ int ObTxLogBlock::seal(const int64_t replay_hint, const ObReplayBarrierType barr
   return ret;
 }
 
-int ObTxLogBlock::set_prev_big_segment_scn(const share::SCN prev_scn)
-{
-  int ret = OB_SUCCESS;
-  if (OB_ISNULL(big_segment_buf_)) {
-    ret = OB_NOT_INIT;
-    TRANS_LOG(WARN, "invalid big segment buf", K(ret), KPC(this));
-  } else if (OB_FAIL(
-                 big_segment_buf_->set_prev_part_id(prev_scn.get_val_for_inner_table_field()))) {
-  }
-  return ret;
-}
-
 int ObTxLogBlock::acquire_segment_log_buf(const ObTxLogType big_segment_log_type, ObTxBigSegmentBuf *big_segment_buf)
 {
   int ret = OB_SUCCESS;

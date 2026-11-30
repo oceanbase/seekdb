@@ -304,55 +304,6 @@ int ObAggCell::deep_copy_datum(const blocksstable::ObStorageDatum &src, common::
   return ret;
 }
 
-int ObAggCell::read_agg_datum(
-    const blocksstable::ObMicroIndexInfo &index_info)
-{
-  int ret = OB_SUCCESS;
-  if (nullptr == agg_row_reader_) {
-    void *buf = nullptr;
-    if (OB_ISNULL(buf = allocator_.alloc(sizeof(blocksstable::ObAggRowReader)))) {
-      ret = common::OB_ALLOCATE_MEMORY_FAILED;
-    } else {
-      agg_row_reader_ = new (buf) blocksstable::ObAggRowReader();
-    }
-  }
-  if (OB_SUCC(ret)) {
-    skip_index_datum_.reuse();
-    skip_index_datum_.set_null();
-    skip_index_datum_is_prefix_ = false;
-    blocksstable::ObSkipIndexColMeta meta;
-    meta.col_idx_ = static_cast<uint32_t>(basic_info_.col_index_);
-    switch (agg_type_) {
-      case ObPDAggType::PD_SUM_OP_SIZE:
-      case ObPDAggType::PD_COUNT: {
-        meta.col_type_ = blocksstable::SK_IDX_NULL_COUNT;
-        break;
-      }
-      case ObPDAggType::PD_MIN: {
-        meta.col_type_ = blocksstable::SK_IDX_MIN;
-        break;
-      }
-      case ObPDAggType::PD_MAX: {
-        meta.col_type_ = blocksstable::SK_IDX_MAX;
-        break;
-      }
-      case ObPDAggType::PD_SUM: {
-        meta.col_type_ = blocksstable::SK_IDX_SUM;
-        break;
-      }
-      default: {
-        ret = OB_ERR_UNEXPECTED;
-        LOG_WARN("Unexpected agg type", K(agg_type_));
-      }
-    }
-    agg_row_reader_->reset();
-    if (OB_FAIL(agg_row_reader_->init(index_info.agg_row_buf_, index_info.agg_buf_size_))) {
-    } else if (OB_FAIL(agg_row_reader_->read(meta, skip_index_datum_, skip_index_datum_is_prefix_))) {
-    }
-  }
-  return ret;
-}
-
 ObCountAggCell::ObCountAggCell(
     const ObAggCellBasicInfo &basic_info,
     common::ObIAllocator &allocator,

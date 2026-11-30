@@ -37,47 +37,6 @@ int ObParallelTaskController::init(int64_t max_parallelism)
   return ret;
 }
 
-int ObParallelTaskController::on_next_task()
-{
-  int ret = OB_SUCCESS;
-  ObThreadCondGuard guard(vacant_cond_);
-  if (ATOMIC_AAF(&processing_cnt_, 1) > max_parallelism_) {
-    ret = vacant_cond_.wait();
-  }
-  return ret;
-}
-
-int ObParallelTaskController::on_task_finished()
-{
-  int ret = OB_SUCCESS;
-  if (max_parallelism_ == ATOMIC_AAF(&processing_cnt_, -1)) {
-    ObThreadCondGuard guard(vacant_cond_);
-    ret = vacant_cond_.signal();
-  }
-  return ret;
-}
-
-void ObParallelTaskController::wait_all_task_finish(const char *task_name, int64_t until_ts)
-{
-  int64_t wait_duration_ms = 0;
-  const int64_t begin_ts = ObTimeUtil::current_time();
-  bool is_too_long = false;
-  while (get_processing_task_cnt() > 0) {
-    ob_usleep(10 * 1000);
-    wait_duration_ms += 10;
-    if (0 == wait_duration_ms % 1000 && ObTimeUtil::current_time() > until_ts) {
-      LOG_ERROR_RET(OB_TIMEOUT, "waiting local load data task exceeded deadline",
-                    K(task_name), K(begin_ts), K(until_ts));
-    }
-    if (!is_too_long && wait_duration_ms > 10 * 1000) {
-      is_too_long = true;
-      LOG_WARN_RET(OB_ERR_UNEXPECTED, "waiting local load data task too long",
-                   K(task_name), "processing_count", get_processing_task_cnt(),
-                   K(wait_duration_ms), K(until_ts));
-    }
-  }
-}
-
 int ObLoadDataUtils::build_insert_sql_string_head(ObLoadDupActionType insert_mode,
                                                   const ObString &table_name,
                                                   const ObIArray<ObString> &insert_keys,
@@ -247,18 +206,6 @@ int ObGlobalLoadDataStatMap::unregister_job(const ObLoadDataGID &id, ObLoadDataS
     ret = OB_NOT_INIT;
   }
   OZ (map_.erase_refactored(id, &job_status));
-  return ret;
-}
-
-int ObGlobalLoadDataStatMap::get_job_status(const ObLoadDataGID &id, ObLoadDataStat *&job_status)
-{
-  int ret = OB_SUCCESS;
-  auto get_and_add_ref = [&](hash::HashMapPair<ObLoadDataGID, ObLoadDataStat*> &entry) -> void
-  {
-    entry.second->aquire();
-    job_status = entry.second;
-  };
-  OZ (map_.read_atomic(id, get_and_add_ref));
   return ret;
 }
 

@@ -1021,7 +1021,6 @@ public:
   int init(const int64_t rate);
   int set_rate(const int64_t rate);
   int get_rate(int64_t &rate);
-  int limit_in_and_sleep(const int64_t bytes, const int64_t last_active_time, const int64_t max_idle_time);
   int limit_out_and_sleep(const int64_t bytes, const int64_t last_active_time, const int64_t max_idle_time, int64_t *need_sleep_us = nullptr);
   void destroy();
 

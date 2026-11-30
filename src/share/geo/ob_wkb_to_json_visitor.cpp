@@ -502,11 +502,6 @@ int ObWkbToJsonVisitor::finish(ObIWkbGeogCollection *geo)
   return appendCollectionSuffix(geo);
 }
 
-void ObWkbToJsonVisitor::get_geojson(ObString &geojson)
-{
-  geojson.assign(buffer_.ptr(), static_cast<int32_t>(buffer_.length()));
-}
-
 void ObWkbToJsonVisitor::reset() 
 { 
   buffer_.reset();

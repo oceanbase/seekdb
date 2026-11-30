@@ -581,12 +581,6 @@ int ObLogSort::try_allocate_pushdown_topn_runtime_filter()
             expr_factory.create_raw_expr(T_OP_PUSHDOWN_TOPN_FILTER, pushdown_topn_filter_expr))) {
     } else {
       // TODO: TopN Filter is not support white filter now.
-      // bool only_white_filter =
-      //     T_REF_COLUMN == candidate_sk_exprs.at(0)->get_expr_type() && effective_sk_cnt > 1;
-      // if (only_white_filter) {
-      //    OPT_TRACE("[TopN Filter] multi sort keys, and the first column can be pushdown as white");
-      //   effective_sk_cnt = 1;
-      // }
       if (OB_FAIL(pushdown_topn_filter_expr->init_param_exprs(effective_sk_cnt))) {
       }
       for (int64_t i = 0; i < effective_sk_cnt && OB_SUCC(ret); ++i) {

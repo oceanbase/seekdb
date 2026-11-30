@@ -91,7 +91,6 @@ public:
   bool is_reserve_mode() const { return is_reserve_mode_; }
   int64_t get_ctx_id() const { return ctx_id_; }
   void *local_alloc(const int64_t size);
-  void local_free(void *ptr);
   ObSafeArenaAllocator &get_safe_arena() { return safe_arena_; }
   void mem_click();
   int64_t get_total_mem_peak() const { return mem_peak_total_; }

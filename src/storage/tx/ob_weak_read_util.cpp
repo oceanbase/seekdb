@@ -25,24 +25,6 @@ using namespace common;
 using namespace share;
 namespace transaction
 {
-// 1. follower readability depends on its readable snapshot and weak-read freshness
-//    and correspond to clog keepalive msg interval and weak read version refresh interval respectively
-// 2. weak-read freshness depends on the readable snapshot and max stable time
-// 3. so keepalive msg interval should bigger than weak read version refresh interval
-// 4. keepalive msg interval set DEAULT  if weak read version refresh interval
-int64_t ObWeakReadUtil::replica_keepalive_interval()
-{
-  int64_t interval = 0;
-  int64_t weak_read_refresh_interval = GCTX.in_bootstrap_ ? BOOTSTRAP_REPLICA_KEEPALIVE_INTERVAL
-    : config::weak_read_version_refresh_interval();
-  if (weak_read_refresh_interval <= 0
-      || weak_read_refresh_interval > DEFAULT_REPLICA_KEEPALIVE_INTERVAL) {
-    interval = DEFAULT_REPLICA_KEEPALIVE_INTERVAL;
-  } else {
-    interval = weak_read_refresh_interval;
-  }
-  return interval;
-}
 
 // following bellow, weak read version calulate as 'now - max_stale_time', to support weak read version increase
 // 1. no partitions in server
@@ -88,11 +70,6 @@ bool ObWeakReadUtil::enable_monotonic_weak_read()
 int64_t ObWeakReadUtil::max_stale_time_for_weak_consistency()
 {
   return config::max_stale_time_for_weak_consistency();
-}
-
-bool ObWeakReadUtil::check_weak_read_service_available()
-{
-  return true;
 }
 
 }// transaction

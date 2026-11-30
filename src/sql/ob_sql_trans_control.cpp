@@ -692,22 +692,6 @@ int ObSqlTransControl::stmt_setup_snapshot_(ObSQLSessionInfo *session,
   return ret;
 }
 
-int ObSqlTransControl::stmt_refresh_snapshot(ObExecContext &exec_ctx) {
-  int ret = OB_SUCCESS;
-  ObSQLSessionInfo *session = GET_MY_SESSION(exec_ctx);
-  ObDASCtx &das_ctx = DAS_CTX(exec_ctx);
-  ObPhysicalPlanCtx *plan_ctx = GET_PHY_PLAN_CTX(exec_ctx);
-  const ObPhysicalPlan *plan = plan_ctx->get_phy_plan();
-  data_plane::ObITransactionService *txs = NULL;
-  if (sql::stmt::T_INSERT == plan->get_stmt_type()) {
-    // INSERT statements do not see the evaluated results of before statement triggers,
-    // so there is no need to refresh the snapshot.
-  } else if (OB_FAIL(get_tx_service(session, txs))) {
-  } else if (OB_FAIL(stmt_setup_snapshot_(session, das_ctx, plan, plan_ctx, txs, exec_ctx))) {
-  }
-  return ret;
-}
-
 int ObSqlTransControl::set_fk_check_snapshot(ObExecContext &exec_ctx)
 {
   int ret = OB_SUCCESS;

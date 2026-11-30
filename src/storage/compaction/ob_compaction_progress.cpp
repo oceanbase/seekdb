@@ -318,32 +318,6 @@ int ObCompactionProgressMgr::update_progress(
   return ret;
 }
 
-int ObCompactionProgressMgr::update_unfinish_tablet(
-    const int64_t major_snapshot_version,
-    const int64_t reduce_tablet_cnt,
-    const int64_t reduce_data_size)
-{
-  int ret = OB_SUCCESS;
-  if (OB_UNLIKELY(major_snapshot_version < 0 || reduce_tablet_cnt < 0 || reduce_data_size < 0)) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (reduce_tablet_cnt > 0) {
-    int64_t pos = -1;
-    SpinWLockGuard guard(lock_);
-    if (OB_FAIL(get_pos_(major_snapshot_version, pos))) {
-    } else if (OB_UNLIKELY(0 == array_[pos].unfinished_tablet_cnt_
-            || array_[pos].unfinished_tablet_cnt_ < reduce_tablet_cnt
-            || array_[pos].unfinished_data_size_ < reduce_data_size)) { // wait for calling finish merge progress
-      if (REACH_TIME_INTERVAL(1000 * 1000)) {
-      }
-    } else {
-      array_[pos].unfinished_tablet_cnt_ -= reduce_tablet_cnt;
-      array_[pos].real_finish_cnt_ += reduce_tablet_cnt;
-      array_[pos].unfinished_data_size_ -= reduce_data_size;
-    }
-  }
-  return ret;
-}
-
 int ObCompactionProgressMgr::update_compression_ratio(
     const int64_t major_snapshot_version,
     compaction::ObSSTableMergeHistory &merge_history)

@@ -365,28 +365,6 @@ int ObSQLUtils::calc_const_expr(const ObRawExpr *expr,
   return ret;
 }
 
-int ObSQLUtils::calc_calculable_expr(ObSQLSessionInfo *session,
-                                     const ObRawExpr *expr,
-                                     ObObj &result,
-                                     ObIAllocator *allocator,
-                                     const ParamStore &params_array)
-{
-  int ret = OB_SUCCESS;
-  if (OB_ISNULL(expr) || OB_ISNULL(allocator)) {
-    ret = OB_INVALID_ARGUMENT;
-    SQL_LOG(WARN, "Invalid arguments", K(expr), K(allocator));
-  } else if (!expr->is_static_scalar_const_expr()) {
-    ret = OB_INVALID_ARGUMENT;
-    SQL_LOG(WARN, "expr should be calculable expr", K(*expr), K(ret));
-  } else if (OB_FAIL(calc_const_expr(session,
-                                     *expr,
-                                     result,
-                                     *allocator,
-                                     params_array))) {
-  } else { /*do nothing*/ }
-  return ret;
-}
-
 int ObSQLUtils::calc_const_expr(ObExecContext &exec_ctx,
                                 const ObRawExpr *expr,
                                 ObObj &result,
@@ -1004,17 +982,6 @@ int ObSQLUtils::make_field_name(const char *src,
         name.assign_ptr(buf, static_cast<int32_t>(final_len));
       }
     }
-  }
-  return ret;
-}
-
-int ObSQLUtils::set_compatible_cast_mode(const ObSQLSessionInfo *session, ObCastMode &cast_mode)
-{
-  int ret = OB_SUCCESS;
-  if (OB_ISNULL(session)) {
-    ret = OB_INVALID_ARGUMENT;
-  } else {
-    UNUSED(cast_mode);
   }
   return ret;
 }
@@ -2488,194 +2455,12 @@ void ObVirtualTableResultConverter::destroy()
   init_alloc_ = nullptr;
 }
 
-int ObVirtualTableResultConverter::get_need_convert_key_ranges_pos(ObNewRange &key_range, int64_t &pos)
-{
-  int ret = OB_SUCCESS;
-  pos = INT64_MAX;
-  const ObRowkey &start_key = key_range.start_key_;
-  const ObRowkey &end_key = key_range.end_key_;
-  if (start_key.get_obj_cnt() != end_key.get_obj_cnt()) {
-    ret = OB_ERR_UNEXPECTED;
-    LOG_WARN("start key is not match with end key", K(ret),
-      "start key cnt", start_key.get_obj_cnt(),
-      "end key cnt", end_key.get_obj_cnt());
-  } else if (start_key.get_obj_cnt() > 0) {
-    const ObObj *start_key_objs = start_key.get_obj_ptr();
-    const ObObj *end_key_objs = end_key.get_obj_ptr();
-    for (uint64_t nth_obj = 0; OB_SUCC(ret) && nth_obj < start_key.get_obj_cnt(); ++nth_obj) {
-      if ((start_key_objs[nth_obj].is_ext() || start_key_objs[nth_obj].is_null()) &&
-          !end_key_objs[nth_obj].is_ext()) {
-        pos = nth_obj;
-        break;
-      } else if ((end_key_objs[nth_obj].is_ext() || end_key_objs[nth_obj].is_null()) &&
-          !start_key_objs[nth_obj].is_ext()) {
-        pos = nth_obj;
-        break;
-      }
-    }
-  }
-  return ret;
-}
-
-
-int ObVirtualTableResultConverter::get_all_columns_schema()
-{
-  int ret = OB_SUCCESS;
-  if (OB_ISNULL(table_schema_) || OB_ISNULL(output_column_ids_)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (0 < output_column_ids_->count()
-      && OB_FAIL(cols_schema_.reserve(output_column_ids_->count()))) {
-  }
-  for (int64_t i = 0; OB_SUCC(ret) && i < output_column_ids_->count(); ++i) {
-    const uint64_t column_id = output_column_ids_->at(i);
-    if (OB_HIDDEN_TRANS_VERSION_COLUMN_ID == column_id) {
-      continue;
-    }
-    const ObColumnSchemaV2 *col_schema = table_schema_->get_column_schema(column_id);
-    if (OB_ISNULL(col_schema)) {
-      ret = OB_ERR_UNEXPECTED;
-      LOG_ERROR("col_schema is NULL", K(ret), K(column_id));
-    } else if (OB_FAIL(cols_schema_.push_back(col_schema))) {
-    } else {
-      LOG_TRACE("trace column type", K(col_schema->get_data_type()), K(col_schema->get_collation_type()));
-    }
-  }
-  return ret;
-}
-
-int ObVirtualTableResultConverter::init_output_row(int64_t cell_cnt)
-{
-  int ret = OB_SUCCESS;
-  void *tmp_ptr = nullptr;
-  ObObj *cells = NULL;
-  int64_t max_cell_cnt = INT64_MAX != max_col_cnt_ ? max_col_cnt_ : cell_cnt;
-  if (max_cell_cnt <= 0) {
-    max_cell_cnt = 1;
-  }
-  if (max_col_cnt_ < cell_cnt) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_ISNULL(tmp_ptr = init_alloc_->alloc(max_cell_cnt * sizeof(ObObj)))) {
-      ret = OB_ALLOCATE_MEMORY_FAILED;
-  } else if (OB_ISNULL(cells = new (tmp_ptr) ObObj[max_cell_cnt])) {
-    ret = OB_ERR_UNEXPECTED;
-  } else {
-    convert_row_.cells_ = cells;
-    convert_row_.count_ = cell_cnt;
-    inited_row_ = true;
-  }
-  return ret;
-}
 
 
 // only for stat collect
 
 
-int ObVirtualTableResultConverter::convert_key(const ObRowkey &src, ObRowkey &dst,
-                                               bool is_start_key, int64_t pos)
-{
-  int ret = OB_SUCCESS;
-  UNUSED(is_start_key);
-  if (src.get_obj_cnt() > 0) {
-    const ObObj *src_key_objs = src.get_obj_ptr();
-    void *tmp_ptr = NULL;
-    ObObj *new_key_obj = NULL;
-    tmp_ptr = key_alloc_->alloc(src.get_obj_cnt() * sizeof(ObObj));
-    if (OB_ISNULL(tmp_ptr)) {
-      ret = OB_ALLOCATE_MEMORY_FAILED;
-    } else if (OB_ISNULL(new_key_obj = new (tmp_ptr) ObObj[src.get_obj_cnt()])) {
-      ret = OB_ALLOCATE_MEMORY_FAILED;
-    } else if (src.get_obj_cnt() != key_types_->count()) {
-      ret = OB_ERR_UNEXPECTED;
-    }
-    for (int64_t nth_obj = 0; OB_SUCC(ret) && nth_obj < src.get_obj_cnt(); ++nth_obj) {
-      const ObObj &src_obj = src_key_objs[nth_obj];
-      if (pos == nth_obj && (src_obj.is_ext() || src_obj.is_null())) {
-        /**
-         * explain extended select * from t1 where c1<1;
-          mysql: range(NULL,MAX,MAX ; 1,MIN,MIN)
-          explain extended select * from t1 where c1<=1;
-          mysql:range(NULL,MAX,MAX ; 1,MAX,MAX)
-
-          explain extended select * from t1 where c1>1;
-          mysql:range(1,MAX,MAX ; MAX,MAX,MAX)
-
-          explain extended select * from t1 where c1>=1;
-          mysql:range(1,MIN,MIN ; MAX,MAX,MAX)
-
-          explain extended select * from t1 where c1=1 and c2<1;
-          mysql:range(1,NULL,MAX ; 1,1,MIN)
-         **/
-        if (is_start_key) {
-          if (src_obj.is_min_value()) {
-            for (int64_t null_pos = nth_obj; null_pos < src.get_obj_cnt() && OB_SUCC(ret); ++null_pos) {
-              if (src_key_objs[null_pos].is_min_value()) {
-                if (null_pos == nth_obj) {
-                  new_key_obj[nth_obj].set_null();
-                } else {
-                  new_key_obj[nth_obj].set_max_value();
-                }
-              }
-            }
-          }
-        } else {
-          if (src_obj.is_null()) {
-            for (int64_t null_pos = nth_obj; null_pos < src.get_obj_cnt() && OB_SUCC(ret); ++null_pos) {
-              if (src_key_objs[null_pos].is_null()) {
-                if (pos != nth_obj) {
-                  ret = OB_ERR_UNEXPECTED;
-                } else {
-                  new_key_obj[nth_obj].set_max_value();
-                }
-              } else if (src_key_objs[null_pos].is_min_value()) {
-                new_key_obj[nth_obj].set_max_value();
-              }
-            }
-          }
-        }
-        break;
-      } else if (src_obj.is_min_value()) {
-        new_key_obj[nth_obj].set_min_value();
-      } else if (src_obj.is_max_value()) {
-        new_key_obj[nth_obj].set_max_value();
-      } else if (src_obj.is_null()) {
-        ret = OB_ERR_UNEXPECTED;
-      } else {
-        const ObObjMeta &obj_meta = key_types_->at(nth_obj);
-        if (OB_FAIL(ObObjCaster::to_type(obj_meta.get_type(),
-                                        obj_meta.get_collation_type(),
-                                        key_cast_ctx_,
-                                        src_key_objs[nth_obj],
-                                        new_key_obj[nth_obj]))) {
-        }
-      }
-    }//end for
-    if (OB_SUCC(ret)) {
-      dst.assign(new_key_obj, src.get_obj_cnt());
-    }
-  }
-  return ret;
-}
-
 //attention!!!, following function is inited to convert range only, can't do other operator.
-
-int ObSQLUtils::check_table_version(bool &equal,
-    const DependenyTableStore &dependency_tables,
-    share::schema::ObSchemaGetterGuard &schema_guard) {
-  int ret = OB_SUCCESS;
-  equal = true;
-  int64_t latest_table_version = -1;
-  for (int64_t i = 0; i < dependency_tables.count(); i++) {
-    const share::schema::ObSchemaObjVersion &table_version = dependency_tables.at(i);
-    
-    if (OB_FAIL(schema_guard.get_schema_version(
-        TABLE_SCHEMA, table_version.get_object_id(), latest_table_version))) {
-    }
-    if (table_version.get_version() != latest_table_version) {
-      equal = false;
-    }
-  }
-  return ret;
-}
 
 int ObSQLUtils::generate_view_definition_for_resolve(ObIAllocator &allocator,
                                                      ObCollationType connection_collation,
@@ -2873,22 +2658,6 @@ int64_t ObSqlFatalErrExtraInfoGuard::to_string(char *buf, const int64_t buf_len)
   J_NEWLINE();
   J_OBJ_END();
   return pos;
-}
-
-void ObSQLUtils::record_execute_time(const ObPhyPlanType type,
-                                     const int64_t time_cost)
-{
-  #define ADD_EXECUTE_TIME(type)                  \
-    case OB_PHY_PLAN_##type:                      \
-      EVENT_ADD(SQL_##type##_TIME, time_cost);    \
-      break
-  switch(type)
-  {
-    ADD_EXECUTE_TIME(LOCAL);
-    ADD_EXECUTE_TIME(DISTRIBUTED);
-    default: {}
-  }
-  #undef ADD_EXECUTE_TIME
 }
 
 
@@ -3117,14 +2886,6 @@ int ObPreCalcExprConstraint::check_is_match(ObDatumObjParam &datum_param,
 
 
 
-bool ObSQLUtils::is_support_batch_exec(ObItemType type)
-{
-  bool is_support = false;
-  if (T_UPDATE == type || T_INSERT == type || T_DELETE == type) {
-    is_support = true;
-  }
-  return is_support;
-}
 //this sql is triggered by pl(trigger, procedure, pl udf etc.)
 bool ObSQLUtils::is_pl_nested_sql(ObExecContext *cur_ctx)
 {

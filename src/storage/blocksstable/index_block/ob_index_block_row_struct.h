@@ -868,7 +868,6 @@ public:
   int init(const int64_t rowkey_column_count, const ObDatumRow &index_row);
   int init(const char *data_buf, const int64_t data_len);
   int get_header(const ObIndexBlockRowHeader *&header) const;
-  int get_minor_meta(const ObIndexBlockRowMinorMetaInfo *&meta) const;
   int get_agg_row(const char *&row_buf, int64_t &buf_size) const;
   int get_start_row_offset(int64_t &start_row_offset) const;
   int parse_minor_meta_and_agg_row(const ObIndexBlockRowMinorMetaInfo *&meta, const char *&agg_row_buf, int64_t &agg_buf_size) const;

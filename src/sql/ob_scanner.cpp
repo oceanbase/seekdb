@@ -89,14 +89,6 @@ ObScanner::~ObScanner()
   // empty
 }
 
-int ObScanner::set_extend_info(const ObString &extend_info)
-{
-  int ret = OB_SUCCESS;
-  if OB_FAIL(ob_write_string(inner_allocator_, extend_info, extend_info_)) {
-  }
-  return ret;
-}
-
 void ObScanner::reuse()
 {
   row_store_.reuse();
@@ -129,13 +121,6 @@ int ObScanner::init(int64_t mem_size_limit /*= DEFAULT_MAX_SERIALIZE_SIZE*/)
   } else if (OB_FAIL(datum_store_.init(UINT64_MAX,
                                        ObCtxIds::DEFAULT_CTX_ID, label_, false/*enable_dump*/))) {
   } else {
-    //FIXME qianfu is too big, optimized away
-//    ret = user_var_map_.init(1024 * 1024 * 2, 256, NULL);
-//    if (OB_FAIL(ret)) {
-//      LOG_WARN("init user var map failed.", K(ret));
-//    } else {
-//      is_inited_ = true;
-//    }
     mem_size_limit_ = mem_size_limit;
     is_inited_ = true;
   }
@@ -252,27 +237,6 @@ int ObScanner::assign(const ObScanner &other)
   OZ(fb_info_.assign(other.fb_info_));
   memstore_read_row_count_ = other.memstore_read_row_count_;
   ssstore_read_row_count_ = other.ssstore_read_row_count_;
-  return ret;
-}
-
-int ObScanner::set_session_var_map(const sql::ObSQLSessionInfo *p_session_info)
-{
-  int ret = OB_SUCCESS;
-  if (OB_ISNULL(p_session_info)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else {
-    const sql::ObSessionValMap &current_map = p_session_info->get_user_var_val_map();
-    if (current_map.size() > 0) {
-      //Init user var map on demand when setting to avoid wasting CPU and memory when there is no user var synchronization
-      if (!user_var_map_.get_val_map().created()) {
-        OZ (user_var_map_.init(1024 * 1024 * 2, 256, NULL));
-      }
-      for (sql::ObSessionValMap::VarNameValMap::const_iterator iter = current_map.get_val_map().begin();
-        OB_SUCC(ret) && iter != current_map.get_val_map().end(); ++iter) {
-        OZ (user_var_map_.set_refactored(iter->first, iter->second));
-      }
-    }
-  }
   return ret;
 }
 

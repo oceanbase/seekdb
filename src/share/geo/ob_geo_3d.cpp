@@ -941,20 +941,6 @@ int ObGeo3DCoordinateRangeVisitor::visit_pointz_inner(double x, double y, double
   return ret;
 }
 
-int ObGeometry3D::to_geo_json(ObIAllocator *allocator, common::ObString &geo_json)
-{
-  int ret = OB_SUCCESS;
-  ObGeo3DWkbToJsonVisitor visitor(allocator);
-  set_pos(0);
-  if (OB_FAIL(visit_wkb_inner(visitor))) {
-  } else if (!is_end()) {
-    ret = OB_ERR_GIS_INVALID_DATA;
-  } else {
-    geo_json.assign(visitor.get_result().ptr(), static_cast<int32_t>(visitor.get_result().length()));
-  }
-  return ret;
-}
-
   // pointz
 int ObGeo3DWkbToJsonVisitor::visit_pointz_start(ObGeometry3D *geo, bool is_inner)
 {

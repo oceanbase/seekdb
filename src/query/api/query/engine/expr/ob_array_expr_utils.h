@@ -74,15 +74,6 @@ public:
   static int add_elem_to_nested_array(ObIAllocator &tmp_allocator, ObEvalCtx &ctx, uint16_t subschema_id,
                                       const ObDatum &datum, ObArrayNested *nest_array);
   static int get_child_subschema_id(ObExecContext *exec_ctx, uint16_t subid, uint16_t &child_subid);
-  static int calc_collection_hash_val(
-      const ObObjMeta &meta, const void *data, ObLength len,
-      hash_algo hash_func, uint64_t seed, uint64_t &hash_val,
-      const common::ObDatumAccessContext *access_ctx);
-  static int collection_compare(const ObObjMeta &l_meta, const ObObjMeta &r_meta,
-                                const void *l_v, const ObLength l_len,
-                                const void *r_v, const ObLength r_len,
-                                int &cmp_ret,
-                                const common::ObDatumAccessContext *access_ctx);
   // collection object is read only
   static int get_collection_obj(ObEvalCtx &ctx, const uint16_t subschema_id, ObIArrayType *&res);
   template <typename T1, typename T>
@@ -216,9 +207,6 @@ public:
 
   template<typename T>
   static int raw_check_minus(const T &res, const T &l, const T &r);
-  template <typename T>
-  static int calc_fixed_size_key_index(ObIArrayType *src_key_arr, uint32_t *idx_arr, uint32_t &idx_count);
-  static int calc_string_key_index(ObIArrayType *src_key_arr, uint32_t *idx_arr, uint32_t &idx_count);
 
 private:
   static const char* DEFAULT_CAST_TYPE_NAME;

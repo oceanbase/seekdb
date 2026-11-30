@@ -154,17 +154,6 @@ int ObXmlParserBase::processing_instruction(ObXmlAttribute* node)
   return ret;
 }
 
-int ObXmlParserBase::cdata_block(ObXmlText* node) 
-{
-  INIT_SUCC(ret);
-  if (OB_ISNULL(cur_node_)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(remove_prev_empty_text())) {
-  } else if (OB_FAIL(cur_node_->append(node))) {
-  }
-  return ret;
-}
-
 int ObXmlParserBase::start_document(ObXmlDocument* node) 
 {
   INIT_SUCC(ret);
@@ -289,17 +278,6 @@ int ObXmlParserUtils::get_xml_escape_char_length(const char c)
     }
   }
   return len;
-}
-
-int ObXmlParserUtils::get_xml_escape_str_length(const ObString &str)
-{
-  const char *ptr = str.ptr();
-  int len = str.length();
-  int res_len = 0;
-  for (int i = 0; i < len; i++) {
-    res_len += get_xml_escape_char_length(ptr[i]);
-  }
-  return res_len;
 }
 
 int ObXmlParserUtils::escape_xml_text(const ObString &src, ObStringBuffer &dst)

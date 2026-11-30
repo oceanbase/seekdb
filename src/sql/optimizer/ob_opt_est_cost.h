@@ -231,9 +231,6 @@ public:
 
   static int calculate_filter_selectivity(AccessPath &path);
 
-  static int stat_estimate_single_range_rc(const ObCostTableScanInfo &est_cost_info,
-                                           const ObNewRange &range,
-                                           double &count);
 
   static double get_estimate_width_from_type(const ObRawExprResType &type);
   static double calc_pred_cost_per_row(const ObRawExpr *expr,

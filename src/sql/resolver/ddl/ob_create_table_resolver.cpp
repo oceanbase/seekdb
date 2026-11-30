@@ -61,11 +61,6 @@ uint64_t ObCreateTableResolver::gen_column_id()
   return ++cur_column_id_;
 }
 
-uint64_t ObCreateTableResolver::gen_udt_set_id()
-{
-  return ++cur_udt_set_id_;
-}
-
 int64_t ObCreateTableResolver::get_primary_key_size() const
 {
   return primary_keys_.count();

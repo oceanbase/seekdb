@@ -189,7 +189,6 @@ public:
   int switch_to_leader();
   int switch_to_follower();
 
-  void enable_check_tablet_status(const bool need_check);
 
   INHERIT_TO_STRING_KV("ObITable", ObITable, KP(this), K_(snapshot_version));
 private:

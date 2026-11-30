@@ -652,21 +652,6 @@ int ObExprMul::mul_number_batch(BATCH_EVAL_FUNC_ARG_DECL)
 
 }
 
-struct NmbTryFastMultiplyOp
-{
-  OB_INLINE bool operator()(ObNumber &l_num, ObNumber &r_num, uint32_t *res_digit,
-                            ObNumberDesc &res_desc)
-  {
-    return ObNumber::try_fast_mul(l_num, r_num, res_digit, res_desc);
-  }
-
-  OB_INLINE int operator()(const ObNumber &left, const ObNumber &right, ObNumber &value,
-                           ObIAllocator &allocator)
-  {
-    return ObNumber::mul_v3(left, right, value, allocator);
-  }
-};
-
 
 template<typename Res, typename Left, typename Righ>
 struct ObDecimalIntBatchMulRaw : public ObArithOpRawType<Res, Left, Righ>
@@ -750,25 +735,6 @@ struct ObDecimalIntBatchMulRawWithRoundCheck : public ObDecimalIntBatchMulRawWit
       LOG_USER_ERROR(OB_OPERATE_OVERFLOW, "DECIMAL", expr_str);
     }
     return ret;
-  }
-};
-
-struct ObDecint128TO256: public ObArithOpRawType<int256_t, int128_t, int128_t>
-{
-  inline static void raw_op(int256_t &res, const int128_t &l, const int128_t &r)
-  {
-    uint64_t tmp_res[sizeof(int128_t)] = {0};
-    if (OB_OPERATE_OVERFLOW == l.multiply<wide::CheckOverFlow>(r, *reinterpret_cast<int128_t *>(tmp_res))) {
-      res = l;
-      res = res * r;
-    } else {
-      res = *reinterpret_cast<int128_t *>(tmp_res);
-    }
-  }
-
-  inline static int raw_check(const int256_t &res, const int128_t &l, const int128_t &r)
-  {
-    return OB_SUCCESS;
   }
 };
 

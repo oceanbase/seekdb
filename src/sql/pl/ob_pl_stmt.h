@@ -81,15 +81,6 @@ struct AccessorItem
   TO_STRING_KV(K_(kind), K_(schema), K_(name));
 };
 
-// struct SourceLocation
-// {
-// public:
-//   SourceLocation() : line_(0), col_(0) {}
-//   virtual ~SourceLocation() {}
-//   int64_t line_;
-//   int64_t col_;
-//   TO_STRING_KV(K_(line), K_(col));
-// };
 
 union SourceLocation
 {

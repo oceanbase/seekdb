@@ -107,28 +107,6 @@ int ObRelativeTable::get_col_desc(
 }
 
 
-int ObRelativeTable::get_rowkey_col_desc_by_idx(
-    const int64_t idx,
-    share::schema::ObColDesc &col_desc) const
-{
-  int ret = OB_SUCCESS;
-  int64_t rowkey_size = 0;
-  col_desc.reset();
-  if (idx < 0 || idx >= (rowkey_size = get_rowkey_column_num())) {
-    ret = OB_ARRAY_OUT_OF_RANGE;
-  } else {
-    const ObColumnParam *param = NULL;
-    if (NULL == (param = schema_param_->get_column_by_idx(idx))) {
-      ret = OB_INVALID_ARGUMENT;
-    } else {
-      col_desc.col_id_ = param->get_column_id();
-      col_desc.col_type_ = param->get_meta_type();
-      col_desc.col_order_ = param->get_column_order();
-    }
-  }
-  return ret;
-}
-
 int ObRelativeTable::get_rowkey_col_id_by_idx(const int64_t idx, uint64_t &col_id) const
 {
   int ret = OB_SUCCESS;
@@ -166,22 +144,6 @@ int ObRelativeTable::get_rowkey_column_ids(ObIArray<uint64_t> &column_ids) const
   if (!is_valid()) {
       ret = OB_ERR_UNEXPECTED;
   } else if (OB_FAIL(schema_param_->get_rowkey_column_ids(column_ids))) {
-  }
-  return ret;
-}
-
-int ObRelativeTable::get_column_data_length(const uint64_t column_id, int32_t &len) const
-{
-  int ret = OB_SUCCESS;
-  if (!is_valid()) {
-      ret = OB_ERR_UNEXPECTED;
-  } else {
-    const ObColumnParam *param = NULL;
-    if (NULL == (param = schema_param_->get_column(column_id))) {
-      ret = OB_ERR_UNEXPECTED;
-    } else {
-      len = param->get_data_length();
-    }
   }
   return ret;
 }
@@ -325,19 +287,6 @@ int ObRelativeTable::get_index_name(ObString &index_name) const
   return ret;
 }
 
-int ObRelativeTable::get_primary_key_name(ObString &pk_name) const
-{
-  int ret = OB_SUCCESS;
-
-  if (!is_valid()) {
-    ret = OB_ERR_UNEXPECTED;
-  } else {
-    pk_name = schema_param_->get_pk_name();
-  }
-
-  return ret;
-}
-
 bool ObRelativeTable::is_index_table() const
 {
   return schema_param_->is_index_table();
@@ -389,44 +338,6 @@ DEF_TO_STRING(ObRelativeTable)
        K_(tablet_iter));
   J_OBJ_END();
   return pos;
-}
-
-int ObRelativeTable::set_index_value(
-    const ObNewRow &table_row,
-    const share::schema::ColumnMap &col_map,
-    const ObColDesc &col_desc,
-    const int64_t rowkey_size,
-    ObNewRow &index_row,
-    ObIArray<share::schema::ObColDesc> *idx_columns)
-{
-  int ret = OB_SUCCESS;
-  int32_t idx = -1;
-  uint64_t id = is_shadow_column(col_desc.col_id_) ?
-                col_desc.col_id_ - OB_MIN_SHADOW_COLUMN_ID :
-                col_desc.col_id_;
-  if (table_row.is_invalid() || !col_map.is_inited() || rowkey_size <= 0) {
-    ret = OB_INVALID_ARGUMENT;
-  } else {
-    if (OB_FAIL(col_map.get(id, idx)) || idx < 0) {
-      ret = OB_ENTRY_NOT_EXIST;
-      LOG_WARN("failed to get column index",
-                  "column_id", id, "index", idx);
-    } else if (idx >= table_row.count_) {
-      ret = OB_ENTRY_NOT_EXIST;
-      ObCStringHelper helper;
-      LOG_WARN("can not get row value",
-                  "table_row", helper.convert(table_row), "column_id", id, "index", idx);
-    } else {
-      *(index_row.cells_ + index_row.count_++) = table_row.cells_[idx];
-    }
-  }
-  if (OB_SUCC(ret)) {
-    if (idx_columns) {
-      if (OB_FAIL(idx_columns->push_back(col_desc))) {
-      }
-    }
-  }
-  return ret;
 }
 
 int ObRelativeTable::prepare_truncate_part_filter(

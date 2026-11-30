@@ -212,47 +212,6 @@ int ObRowsInfo::assign_rows(const int64_t row_count, blocksstable::ObDatumRow *r
   return ret;
 }
 
-int ObRowsInfo::assign_duplicate_splitted_rows_info(
-    const bool is_first_splitted_rows_info,
-    ObIArray<int64_t> &row_idxs, // row_idx of rows_ in origin rows_info
-    ObRowsInfo &splitted_rows_info)
-{
-  int ret = OB_SUCCESS;
-  const int64_t origin_row_cnt = get_rowkey_cnt();
-  const int64_t splitted_row_cnt = splitted_rows_info.get_rowkey_cnt();
-
-  if (OB_UNLIKELY(!is_inited_)) {
-    ret = OB_NOT_INIT;
-    STORAGE_LOG(WARN, "ObRowsInfo not init", K(ret));
-  } else if (OB_UNLIKELY(splitted_rows_info.get_error_code() != OB_ERR_PRIMARY_KEY_DUPLICATE ||
-      row_idxs.count() != splitted_row_cnt || origin_row_cnt < splitted_row_cnt)) {
-    ret = OB_INVALID_ARGUMENT;
-    STORAGE_LOG(WARN, "invalid args", K(row_idxs.count()), K(origin_row_cnt), K(splitted_rows_info), K(ret));
-  } else {
-    // rows_info needs to be reset to a non-sorted state
-    if (is_first_splitted_rows_info && is_sorted_) {
-      for (int64_t i = 0; i < origin_row_cnt; i++) {
-        permutation_[i] = i;
-        rowkeys_.at(i).row_idx_ = i;
-      }
-      is_sorted_ = false;
-    }
-    for (int64_t i = 0; OB_SUCC(ret) && i < splitted_row_cnt; i++) {
-      if (splitted_rows_info.rowkeys_.at(i).marked_rowkey_.is_row_duplicate()) {
-        const int64_t origin_row_idx = row_idxs.at(splitted_rows_info.rowkeys_.at(i).row_idx_);
-        rowkeys_.at(origin_row_idx) = splitted_rows_info.rowkeys_.at(i);
-        // obj_ptr of store_rowkey is allocated by allocator in tmp_rows_info, so it need to be reset, 
-        // otherwise later printting store_rowkey will core.
-        rowkeys_.at(origin_row_idx).marked_rowkey_.get_rowkey().store_rowkey_.reset();
-        rowkeys_.at(origin_row_idx).row_idx_ = origin_row_idx;
-        set_row_conflict_error(origin_row_idx, OB_ERR_PRIMARY_KEY_DUPLICATE);
-        STORAGE_LOG(DEBUG, "assign duplicate rowkey", K(i), K(splitted_rows_info.rowkeys_.at(i)), K(origin_row_idx), K(rowkeys_.at(origin_row_idx)));
-      }
-    }
-  }
-  return ret;
-}
-
 int ObRowsInfo::set_need_find_all_duplicate_rows(
     const bool need_find_all_duplicate_key,
     const common::ObIArray<uint64_t> *dup_row_column_ids,

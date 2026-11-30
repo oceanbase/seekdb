@@ -703,9 +703,6 @@ int ObDDLTask::report_error_code(const ObString &forward_user_message, const int
               *GCTX.sql_proxy_, error_message))) {
         if (OB_ITER_END == ret) {     // no local build error message found, use ret_code_
           ret = OB_SUCCESS;
-          if (false && DDL_CREATE_INDEX != task_type_ && DDL_CREATE_PARTITIONED_LOCAL_INDEX != task_type_ && OB_ERR_DUPLICATED_UNIQUE_KEY == ret_code_) {
-            ret_code_ = OB_ERR_PRIMARY_KEY_DUPLICATE;
-          }
           const char *ddl_type_str = nullptr;
           const char *str_user_error = ob_errpkt_str_user_error(ret_code_);
           const char *str_error = ob_errpkt_strerror(ret_code_);
@@ -720,14 +717,6 @@ int ObDDLTask::report_error_code(const ObString &forward_user_message, const int
             MEMCPY(error_message.user_message_, forward_user_message.ptr(), forward_user_message.length());
           } else if (OB_FAIL(databuff_printf(error_message.user_message_, buf_size, "%s", str_error))) {
           }
-        }
-      } else if (false && DDL_CREATE_INDEX != task_type_ && DDL_CREATE_PARTITIONED_LOCAL_INDEX != task_type_ && OB_ERR_DUPLICATED_UNIQUE_KEY == error_message.ret_code_) {
-        error_message.ret_code_ = OB_ERR_PRIMARY_KEY_DUPLICATE;
-        const char *str_user_error = ob_errpkt_str_user_error(ret_code_);
-        const char *str_error = ob_errpkt_strerror(error_message.ret_code_);
-        const int64_t buf_size = OB_MAX_ERROR_MSG_LEN;
-        if (OB_FAIL(error_message.prepare_user_message_buf(buf_size))) {
-        } else if (OB_FAIL(databuff_printf(error_message.user_message_, buf_size, "%s", str_error))) {
         }
       }
     } else {
@@ -1942,28 +1931,6 @@ int ObDDLTaskRecordOperator::update_message(
   return ret;
 }
 
-int ObDDLTaskRecordOperator::update_status_and_message(
-      common::ObISQLClient &proxy,
-      const int64_t task_id,
-      const int64_t task_status,
-      ObString &message)
-{
-  int ret = OB_SUCCESS;
-  ObSqlString sql_string;
-  ObSqlString message_string;
-  int64_t affected_rows = 0;
-  if (OB_UNLIKELY(task_id <= 0 || task_status <= 0)) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(to_hex_str(message, message_string))) {
-  } else if (OB_FAIL(sql_string.assign_fmt(" UPDATE %s SET status = %" PRId64 ", message = \"%.*s\"  WHERE task_id = %" PRId64,
-          OB_ALL_DDL_TASK_STATUS_TNAME, task_status, static_cast<int>(message_string.length()), message_string.ptr(), task_id))) {
-  } else if (OB_FAIL(proxy.write(sql_string.ptr(), affected_rows))) {
-  } else if (OB_UNLIKELY(affected_rows < 0)) {
-    ret = OB_ERR_UNEXPECTED;
-  }
-  return ret;
-}
-
 
 int ObDDLTaskRecordOperator::update_parent_task_message(
     const int64_t parent_task_id,
@@ -2405,30 +2372,6 @@ static int convert_sql_rowkey(
   return ret;
 }
 
-int ObDDLTaskRecordOperator::transform_tablet_ranges(
-    const common::ObTabletID &tablet_id,
-    const common::ObIArray<blocksstable::ObDatumRange> &store_ranges,
-    ObIAllocator &allocator,
-    sql::ObPxTabletRange &tablet_range)
-{
-  int ret = OB_SUCCESS;
-  tablet_range.reset();
-  if (OB_UNLIKELY(!tablet_id.is_valid() || store_ranges.empty())) {
-    ret = OB_INVALID_ARGUMENT;
-  } else {
-    tablet_range.tablet_id_ = tablet_id.id();
-  }
-  for (int64_t i = 0; OB_SUCC(ret) && i < store_ranges.count() - 1; ++i) {
-    // store_ranges is sorted in ASC, so the right border is the cut key, except the last range, ignore border flag
-    const ObDatumRowkey &right_border = store_ranges.at(i).get_end_key();
-    ObPxTabletRange::DatumKey sql_key;
-    if (OB_FAIL(convert_sql_rowkey(right_border, allocator, sql_key))) {
-    } else if (OB_FAIL(tablet_range.range_cut_.push_back(sql_key))) {
-    }
-  }
-  return ret;
-}
-
 static int convert_storage_rowkey(
     const sql::ObPxTabletRange::DatumKey &sql_key,
     ObIAllocator &allocator,
@@ -2456,41 +2399,6 @@ static int convert_storage_rowkey(
   }
   if (nullptr != tmp_datums) { // ignore ret
     allocator.free(tmp_datums);
-  }
-  return ret;
-}
-
-int ObDDLTaskRecordOperator::transform_store_ranges(
-    const sql::ObPxTabletRange &tablet_range,
-    ObIAllocator &allocator,
-    common::ObIArray<blocksstable::ObDatumRange> &store_ranges)
-{
-  int ret = OB_SUCCESS;
-  store_ranges.reset();
-  if (OB_UNLIKELY(!tablet_range.is_valid())) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(store_ranges.reserve(tablet_range.range_cut_.count() + 1))) {
-  } else {
-    ObDatumRange last_range;
-    last_range.set_start_key(ObDatumRowkey::MIN_ROWKEY);
-    last_range.set_left_open();
-    for (int64_t i = 0; OB_SUCC(ret) && i < tablet_range.range_cut_.count(); ++i) {
-      const sql::ObPxTabletRange::DatumKey &sql_key = tablet_range.range_cut_.at(i);
-      ObDatumRowkey storage_key;
-      if (OB_FAIL(convert_storage_rowkey(sql_key, allocator, storage_key))) {
-      } else if (FALSE_IT(last_range.set_end_key(storage_key))) {
-      } else if (FALSE_IT(last_range.set_right_closed())) {
-      } else if (OB_FAIL(store_ranges.push_back(last_range))) {
-      } else {
-        last_range.set_start_key(storage_key);
-      }
-    }
-    if (OB_SUCC(ret)) {
-      last_range.set_end_key(ObDatumRowkey::MAX_ROWKEY);
-      last_range.set_right_open();
-      if (OB_FAIL(store_ranges.push_back(last_range))) {
-      }
-    }
   }
   return ret;
 }

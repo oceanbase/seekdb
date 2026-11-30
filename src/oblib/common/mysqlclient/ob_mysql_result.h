@@ -1617,15 +1617,12 @@ public:
 
   template <class Allocator>
   int get_number(const char *col_name, common::number::ObNumber &nmb_val, Allocator &allocator) const;
-  // single row get value
-  int get_single_int(const int64_t row_idx, const int64_t col_idx, int64_t &int_val);
 
   virtual const ObNewRow *get_row() const { return NULL; }
   virtual int set_expected_charset_id(uint16_t charset_id, uint16_t ncharset_id)
   { UNUSEDx(charset_id, ncharset_id); return OB_SUCCESS; }
 protected:
   static const int64_t FAKE_TABLE_ID = 1;
-  int varchar2datetime(const ObString &varchar, int64_t &datetime) const;
 private:
   virtual int inner_get_number(const int64_t col_idx, common::number::ObNumber &nmb_val,
                                IAllocator &allocator) const = 0;

@@ -50,8 +50,6 @@ public:
   // destructors, so the last user releases the condition explicitly.
   void destroy() { cond_.destroy(); }
   int reset_for_rescan();
-  int wait_constructed(ObOperator *join_filter_op, ObRFBloomFilterMsg *bf_msg);
-  int notify_constructed();
 private:
   static constexpr uint64_t COND_WAIT_TIME_USEC = 100; // 100 us
   ObThreadCond cond_;

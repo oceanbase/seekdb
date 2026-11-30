@@ -3837,7 +3837,6 @@ public:
   ~ObInitRuntimeConfigArg() {}
   bool is_valid() const { return configs_.count() > 0; }
   int assign(const ObInitRuntimeConfigArg &other);
-  int add_config(const ObRuntimeConfigArg &arg);
   const common::ObSArray<ObRuntimeConfigArg> &get_configs() const { return configs_; }
   TO_STRING_KV(K_(configs));
 private:

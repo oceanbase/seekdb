@@ -244,52 +244,6 @@ int ObTabletLocalStatus::get_restore_status(ObTabletRestoreStatus::STATUS &resto
   return ret;
 }
 
-int ObTabletLocalStatus::set_data_status(const ObTabletDataStatus::STATUS &data_status)
-{
-  int ret = OB_SUCCESS;
-
-  if (!ObTabletDataStatus::is_valid(data_status)) {
-    ret = OB_INVALID_ARGUMENT;
-  } else {
-    data_status_ = data_status;
-  }
-  return ret;
-}
-
-int ObTabletLocalStatus::get_data_status(ObTabletDataStatus::STATUS &data_status) const
-{
-  int ret = OB_SUCCESS;
-  if (!is_valid()) {
-    ret = OB_NOT_INIT;
-  } else {
-    data_status = data_status_;
-  }
-  return ret;
-}
-
-int ObTabletLocalStatus::set_expected_status(const ObTabletExpectedStatus::STATUS &expected_status)
-{
-  int ret = OB_SUCCESS;
-  if (!ObTabletExpectedStatus::is_valid(expected_status)) {
-    ret = OB_INVALID_ARGUMENT;
-  } else {
-    expected_status_ = expected_status;
-  }
-  return ret;
-}
-
-int ObTabletLocalStatus::get_expected_status(ObTabletExpectedStatus::STATUS &expected_status) const
-{
-  int ret = OB_SUCCESS;
-  expected_status = ObTabletExpectedStatus::EXPECTED_STATUS_MAX;
-  if (!is_valid()) {
-    ret = OB_NOT_INIT;
-  } else {
-    expected_status = expected_status_;
-  }
-  return ret;
-}
-
 int ObTabletLocalStatus::init_status()
 {
   int ret = OB_SUCCESS;

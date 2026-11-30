@@ -1442,17 +1442,5 @@ RawAggFunctionFactory &RawAggFunctionFactory::instance()
   return ret;
 }
 
-raw_min_max_function RawAggFunctionFactory::get_min_max_function(
-    const int32_t fix_len_tag,
-    const bool is_min)
-{
-  raw_min_max_function min_max_function = nullptr;
-  if (OB_UNLIKELY(fix_len_tag < 0 || fix_len_tag >= FIX_LEN_TAG_CNT)) {
-  } else {
-    min_max_function = min_max_functions_array_[fix_len_tag][is_min ? 0 : 1];
-  }
-  return min_max_function;
-}
-
 } // end namespace blocksstable
 } // end namespace oceanbase

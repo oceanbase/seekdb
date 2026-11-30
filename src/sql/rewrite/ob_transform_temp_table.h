@@ -240,14 +240,6 @@ public:
                         ObIArray<ObSelectStmt *> &stmts,
                         hash::ObHashMap<uint64_t, ObParentDMLStmt, common::hash::NoPthreadDefendMode> &parent_map,
                         ObIArray<ObSelectStmtPointer> &stmt_ptrs);
-  int accept_cte_transform(ObDMLStmt &origin_root_stmt,
-                           TableItem *temp_table,
-                           common::ObIArray<ObSelectStmt *> &origin_stmts,
-                           common::ObIArray<ObSelectStmt *> &trans_stmts,
-                           common::ObIArray<ObSelectStmt *> &accept_stmts,
-                           hash::ObHashMap<uint64_t, ObParentDMLStmt, common::hash::NoPthreadDefendMode> &parent_map,
-                           bool force_accept,
-                           bool &trans_happened);
   int accept_cte_transform_v2(ObDMLStmt &origin_root_stmt,
                               TableItem *temp_table,
                               common::ObIArray<ObSelectStmt *> &origin_stmts,
@@ -256,21 +248,6 @@ public:
                               hash::ObHashMap<uint64_t, ObParentDMLStmt, common::hash::NoPthreadDefendMode> &parent_map,
                               bool force_accept,
                               bool &trans_happened);
-  int prepare_eval_cte_cost_stmt(ObDMLStmt &root_stmt,
-                                 ObIArray<ObSelectStmt *> &trans_stmts,
-                                 ObSelectStmt *cte_query,
-                                 ObIArray<ObSelectStmtPointer> &stmt_ptrs,
-                                 ObDMLStmt *&copied_stmt,
-                                 ObIArray<ObSelectStmt *> &copied_trans_stmts,
-                                 ObSelectStmt *&copied_cte_query,
-                                 bool is_trans_stmt);
-  int evaluate_cte_cost(ObDMLStmt &root_stmt,
-                        bool is_trans_stmt,
-                        ObIArray<ObSelectStmt *> &stmts,
-                        ObIArray<ObSelectStmtPointer> &stmt_ptrs,
-                        ObIArray<double> &costs,
-                        TableItem *temp_table,
-                        double &temp_table_cost);
   int evaluate_cte_cost_partially(ObDMLStmt *root_stmt,
                                   ObIArray<ObSelectStmt *> &stmts,
                                   ObIArray<double> &costs,

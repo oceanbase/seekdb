@@ -1213,12 +1213,6 @@ bool ObAdaptiveMergePolicy::is_user_request_merge_reason(const AdaptiveMergeReas
 }
 
 
-bool ObAdaptiveMergePolicy::is_skip_merge_reason(const AdaptiveMergeReason &reason)
-{
-  return reason == AdaptiveMergeReason::NO_INC_DATA ||
-         reason == AdaptiveMergeReason::DURING_DDL;
-}
-
 bool ObAdaptiveMergePolicy::is_recycle_truncate_info_merge_reason(const AdaptiveMergeReason &reason)
 {
   return AdaptiveMergeReason::RECYCLE_TRUNCATE_INFO == reason;

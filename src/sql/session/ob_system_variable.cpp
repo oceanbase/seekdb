@@ -223,26 +223,6 @@ const ObString ObBasicSysVar::get_name() const
   return share::ObSysVarMeta::get_sys_var_name_by_id(get_type());
 }
 
-/*
-int ObBasicSysVar::is_need_serialize(bool &need_serialize) const
-{
-  // hard code, do not use the value saved in the internal table __all_sys_variable
-  int ret = OB_SUCCESS;
-  int64_t sys_var_idx = -1;
-  if (OB_FAIL(share::ObSysVarMeta::calc_sys_var_store_idx(get_type(), sys_var_idx))) {
-    LOG_WARN("fail to calc sys var store idx", K(ret), K(sys_var_idx));
-  } else if (OB_UNLIKELY(sys_var_idx < 0) ||
-             OB_UNLIKELY(sys_var_idx >= share::ObSysVariables::get_all_sys_var_count())) {
-    ret = OB_ERR_UNEXPECTED;
-    LOG_ERROR("invalid sys var idx", K(ret),
-              K(sys_var_idx), K(share::ObSysVariables::get_all_sys_var_count()));
-  } else {
-    need_serialize = (0 != (share::ObSysVariables::get_flags(sys_var_idx) & share::ObSysVarFlag::NEED_SERIALIZE));
-  }
-  return ret;
-}
-*/
-
 int ObBasicSysVar::log_err_wrong_value_for_var(int error_no, const ObObj &val) const
 {
   int ret = OB_SUCCESS;
@@ -2146,52 +2126,6 @@ int ObSysVarOnUpdateFuncs::update_tx_read_only_no_scope(ObExecContext &ctx,
       // nothing.
     }
     LOG_DEBUG("update tx_read only, while scope=none", K(ret), K(val.get_bool()));
-  }
-  return ret;
-}
-
-int ObSysVarOnUpdateFuncs::start_trans_by_set_trans_char_(
-    sql::ObExecContext &ctx)
-{
-  int ret = OB_SUCCESS;
-  auto &session = *GET_MY_SESSION(ctx);
-  auto isolation = session.get_tx_isolation();
-  if (OB_FAIL(ObSqlTransControl::explicit_start_trans(ctx,
-                                 session.get_tx_read_only()))) {
-  } else if (ObTxIsolationLevel::SERIAL == isolation ||
-             ObTxIsolationLevel::RR == isolation) {
-    int64_t query_timeout = 0;
-    session.get_query_timeout(query_timeout);
-    int64_t stmt_expire_ts = session.get_query_start_time() + query_timeout;
-    transaction::ObTxReadSnapshot snapshot;
-    if (OB_FAIL(data_plane::query_transaction_service()
-                ->get_read_snapshot(*session.get_tx_desc(),
-                                    isolation,
-                                    stmt_expire_ts,
-                                    snapshot))) {
-      LOG_WARN("fail to get snapshot for serializable / repeatable read", K(ret),
-               "tx_desc", data_plane::ObTxDescLogView(session.get_tx_desc()),
-               K(isolation), K(stmt_expire_ts));
-      // rollback tx because of prepare snapshot fail
-      int save_ret = ret;
-      if (OB_FAIL(ObSqlTransControl::end_trans(ctx.get_my_session(),
-                                               ctx.get_need_disconnect_for_update(),
-                                               ctx.get_trans_state(),
-                                               true,
-                                               true,
-                                               NULL))) {
-      }
-      // rollback tx fail, need report to user, because session is corrupt
-      ret = COVER_SUCC(save_ret);
-    } else {
-      LOG_TRACE("succeed get snapshot for set transaction isolation stmt",
-                "tx_desc", data_plane::ObTxDescLogView(session.get_tx_desc()),
-                K(isolation), K(snapshot));
-    }
-  } else {
-    LOG_TRACE("set trans charactor done for RC isolation",
-              K(isolation), "tx_desc",
-              data_plane::ObTxDescLogView(session.get_tx_desc()));
   }
   return ret;
 }

@@ -918,8 +918,6 @@ public:
                                           const common::ObObj &val);
 private:
   // start trans helper use by set transaction charactors
-  static int start_trans_by_set_trans_char_(
-                             sql::ObExecContext &ctx);
   DISALLOW_COPY_AND_ASSIGN(ObSysVarOnUpdateFuncs);
 };
 

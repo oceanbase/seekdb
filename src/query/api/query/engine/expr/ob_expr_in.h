@@ -350,7 +350,6 @@ public:
                                         ObEvalCtx &ctx,
                                         ObDatum &expr_datum,
                                         ObExpr **l_row);
-  static int eval_pl_udt_in(EVAL_FUNC_ARG_DECL);
   static int build_right_hash_without_row(const int64_t in_id,
                                           const int64_t right_param_num,
                                           const ObExpr &expr,

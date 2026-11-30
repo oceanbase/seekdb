@@ -79,7 +79,6 @@ public:
   virtual int finish(ObIWkbGeogCollection *geo) override;
   virtual int finish(ObIWkbGeomCollection *geo) override;
 
-  void get_geojson(ObString &geojson);
   void reset();
 private:
   // for Point

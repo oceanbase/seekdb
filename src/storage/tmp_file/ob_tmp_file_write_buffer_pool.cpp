@@ -1280,37 +1280,6 @@ int ObTmpWriteBufferPool::notify_write_back_succ(
   return ret;
 }
 
-int ObTmpWriteBufferPool::notify_write_back_fail(int64_t fd, uint32_t page_id,
-                                                 const ObTmpFilePageUniqKey page_key)
-{
-  int ret = OB_SUCCESS;
-  bool is_write_back = false;
-  common::TCRWLock::RLockGuard guard(lock_);
-  if (OB_UNLIKELY(!is_valid_page_id_(page_id))) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (OB_UNLIKELY(INVALID_FD == fd
-                  || fd != fat_[page_id].fd_
-                  || OB_ISNULL(fat_[page_id].buf_)
-                  || !page_key.is_valid()
-                  || page_key != fat_[page_id].page_key_)) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (FALSE_IT(is_write_back = (ObPageEntry::State::WRITE_BACK == fat_[page_id].state_))) {
-  } else if (OB_FAIL(fat_[page_id].switch_state(ObPageEntry::Ops::WRITE_BACK_FAILED))) {
-  } else if (is_write_back) {
-    ATOMIC_INC(&dirty_page_num_);
-    if (PageEntryType::DATA == fat_[page_id].page_key_.type_) {
-      ATOMIC_INC(&dirty_data_page_cnt_);
-      ATOMIC_DEC(&write_back_data_cnt_);
-      LOG_DEBUG("notify data write back fail", K(fd), K(page_id), K(fat_[page_id]));
-    } else if (PageEntryType::META == fat_[page_id].page_key_.type_) {
-      ATOMIC_INC(&dirty_meta_page_cnt_);
-      ATOMIC_DEC(&write_back_meta_cnt_);
-      LOG_INFO("notify meta write back fail", K(fd), K(page_id), K(fat_[page_id]));
-    }
-  }
-  return ret;
-}
-
 // Return the maximum page count derived from runtime memory and configuration.
 int64_t ObTmpWriteBufferPool::get_max_page_num()
 {

@@ -117,13 +117,6 @@ private:
                                         ObIArray<ObGroupbyExpr> &groupby_exprs_list,
                                         ObIArray<ObGroupbyExpr> &rollup_exprs_list);
   // calc 'grouping', 'grouping id', 'group id'
-  int calc_group_type_aggr_func(const ObIArray<ObRawExpr*> &groupby_exprs,
-                                const ObIArray<ObRawExpr*> &rollup_exprs,
-                                const ObIArray<ObGroupbyExpr> &groupby_exprs_list,
-                                const int64_t cur_index,
-                                const int64_t origin_groupby_num,
-                                ObAggFunRawExpr *expr,
-                                ObRawExpr *&new_expr);
   int calc_grouping_in_grouping_sets(const ObIArray<ObRawExpr*> &groupby_exprs,
                                      const ObIArray<ObRawExpr*> &rollup_exprs,
                                      ObAggFunRawExpr *expr,
@@ -258,7 +251,6 @@ private:
 
   int check_stmt_contain_param_expr(ObDMLStmt *stmt, bool &contain);
 
-  int check_stmt_can_batch(ObDMLStmt *batch_stmt, bool &can_batch);
 
   int check_contain_param_expr(ObDMLStmt *stmt, TableItem *table_item, bool &contain_param);
 

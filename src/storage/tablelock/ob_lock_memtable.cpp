@@ -1144,13 +1144,6 @@ int ObLockMemtable::switch_to_follower()
   return ret;
 }
 
-void ObLockMemtable::enable_check_tablet_status(const bool need_check)
-{
-  // the order must be ensured
-  ATOMIC_INC(&tablet_status_check_counter_);
-  ATOMIC_STORE(&need_check_tablet_status_, need_check);
-}
-
 } // tablelock
 } // transaction
 } // oceanbase

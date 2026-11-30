@@ -1692,11 +1692,6 @@ struct NullAwareAntiJoinInfo {
                               PathHelper &helper,
                               AccessPath &access_path,
                               const QueryRangeInfo &range_info);
-    int process_basic_vec_info_for_index_merge_node(const ObDMLStmt *stmt,
-                                                  const uint64_t table_id,
-                                                  const uint64_t ref_table_id,
-                                                  IndexMergePath* index_merge_path,
-                                                  ObIndexMergeNode* root_node);
     int create_access_paths(const uint64_t table_id,
                             const uint64_t ref_table_id,
                             PathHelper &helper,

@@ -39,20 +39,6 @@ int ObDeadLockInnerTableService::init()
   return ret;
 }
 
-#define INSERT_DEADLOCK_EVENT_SQL "\
-  insert into %s \
-  values (%" PRIu64 ", %" PRIu64 ", '%.*s', %d, %" PRIu64 ", \
-  '%s', %" PRId64 ", %" PRId64 ", '%.*s', '%.*s', %" PRIu64 ", '%s', %" PRIu64 ",\
-  '%.*s', '%.*s', '%.*s',\
-  '%.*s', '%.*s', '%.*s', '%.*s', '%.*s', '%.*s')"
-
-#define LIMIT_VARCHAR_LEN 128
-
-static const char* extra_info_if_exist(const ObIArray<ObString> &extra_info, int64_t idx)
-{
-  return idx < extra_info.count() ? extra_info.at(idx).ptr() : "";
-}
-
 int ObDeadLockInnerTableService::insert(const ObDetectorInnerReportInfo &inner_info,
                                         int64_t idx,
                                         int64_t size,

@@ -182,8 +182,6 @@ class ObEmbeddingTask
   template <typename ThreadPoolType>
   int do_work(ThreadPoolType *thread_pool);
   int64_t get_task_id() const { return task_id_; }
-  // thread-safe accessors for virtual-table queries
-  int get_task_info_for_virtual_table(ObEmbeddingTaskInfo &task_info);
   
   TO_STRING_KV(K_(is_inited),
                 K_(task_id),
@@ -387,8 +385,6 @@ public:
     common::ObSpinLockGuard guard(const_cast<common::ObSpinLock&>(task_list_lock_));
     return active_tasks_.count(); 
   }
-  // get all active tasks for virtual table query
-  int get_all_active_tasks(common::ObArray<ObEmbeddingTask*> &task_list) const;
   // reset statistics counters
   void reset_statistics() { 
     ATOMIC_STORE(&task_ref_cnt_, 0); 

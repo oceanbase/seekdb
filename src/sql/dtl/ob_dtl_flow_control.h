@@ -161,7 +161,6 @@ public:
     is_init_ = false;
   }
 
-  virtual int final_check();
 
   int get_channel(int64_t idx, ObDtlChannel *&ch);
   int find(ObDtlChannel* ch, int64_t &out_idx);

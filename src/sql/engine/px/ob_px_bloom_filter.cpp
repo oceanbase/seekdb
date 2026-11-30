@@ -181,47 +181,6 @@ int ObPxBloomFilter::put(uint64_t hash)
   return ret;
 }
 
-int ObPxBloomFilter::put_batch(uint64_t *batch_hash_values, const EvalBound &bound,
-                               const ObBitVector &skip, bool &is_empty)
-{
-  int ret = OB_SUCCESS;
-  if (OB_UNLIKELY(!is_inited_)) {
-    ret = OB_NOT_INIT;
-  } else if (bound.get_all_rows_active()) {
-    uint32_t hash_high = 0;
-    uint8_t *block_hash_vals = (uint8_t *)&hash_high;
-    for (int64_t i = bound.start(); i < bound.end(); ++i) {
-      uint64_t block_begin = (batch_hash_values[i] & block_mask_) << LOG_HASH_COUNT;
-      hash_high = ((uint32_t)(batch_hash_values[i] >> 32) & BLOCK_FILTER_HASH_MASK);
-      (void)set(block_begin, 1ULL << block_hash_vals[0]);
-      (void)set(block_begin + 1, 1ULL << block_hash_vals[1]);
-      (void)set(block_begin + 2, 1ULL << block_hash_vals[2]);
-      (void)set(block_begin + 3, 1ULL << block_hash_vals[3]);
-    }
-    if (is_empty && bound.end() - bound.start() > 0) {
-      is_empty = false;
-    }
-  } else {
-    uint32_t hash_high = 0;
-    uint8_t *block_hash_vals = (uint8_t *)&hash_high;
-    for (int64_t i = bound.start(); i < bound.end(); ++i) {
-      if (skip.at(i)) {
-      } else {
-        uint64_t block_begin = (batch_hash_values[i] & block_mask_) << LOG_HASH_COUNT;
-        hash_high = ((uint32_t)(batch_hash_values[i] >> 32) & BLOCK_FILTER_HASH_MASK);
-        (void)set(block_begin, 1ULL << block_hash_vals[0]);
-        (void)set(block_begin + 1, 1ULL << block_hash_vals[1]);
-        (void)set(block_begin + 2, 1ULL << block_hash_vals[2]);
-        (void)set(block_begin + 3, 1ULL << block_hash_vals[3]);
-        if (is_empty) {
-          is_empty = false;
-        }
-      }
-    }
-  }
-  return ret;
-}
-
 int ObPxBloomFilter::might_contain_nonsimd(uint64_t hash, bool &is_match)
 {
   int ret = OB_SUCCESS;

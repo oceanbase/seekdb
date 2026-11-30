@@ -68,8 +68,6 @@ int ObVecIndexBuilderUtil::append_vec_args(
   
   if (OB_ISNULL(allocator) || OB_ISNULL(session_info)) {
     ret = OB_ERR_UNEXPECTED;
-  } else if (OB_UNLIKELY(false)) {
-    ret = OB_INVALID_ARGUMENT;
   } else {
     if (index_arg.index_type_ == INDEX_TYPE_VEC_DELTA_BUFFER_LOCAL &&
         OB_FAIL(ObVecIndexBuilderUtil::append_vec_hnsw_args(data_schema,
@@ -2250,30 +2248,6 @@ int ObVecIndexBuilderUtil::adjust_vec_ivfpq_args(
       }
     }
   }
-  return ret;
-}
-
-int ObVecIndexBuilderUtil::get_spiv_column_cnt(
-    const ObIndexType index_type,
-    const int64_t main_table_rowkey_size,
-    int64_t &total_column_cnt,
-    int64_t &index_column_cnt)
-{
-  int ret = OB_SUCCESS;
-
-  if (share::schema::is_vec_dim_docid_value_type(index_type)) {
-    total_column_cnt = 3;                           /* no redundant main-table primary key; three columns total */
-    index_column_cnt = 2;                           /* only two index columns */
-  } else if (share::schema::is_doc_rowkey_aux(index_type)) {
-    total_column_cnt = main_table_rowkey_size + 1;  /* one auxiliary index-table column besides the main-table primary key*/
-    index_column_cnt = 1;        /* one non-primary-key column in the auxiliary index table */
-  } else if (share::schema::is_rowkey_doc_aux(index_type)) {
-    total_column_cnt = main_table_rowkey_size + 1;  /* one auxiliary index-table column besides the main-table primary key */
-    index_column_cnt = main_table_rowkey_size;        /* one non-primary-key column in the auxiliary index table */
-  } else {
-    ret = OB_ERR_UNEXPECTED;
-  }
-
   return ret;
 }
 

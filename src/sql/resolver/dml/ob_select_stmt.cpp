@@ -693,22 +693,6 @@ bool ObSelectStmt::is_spj() const
   return bret;
 }
 
-bool ObSelectStmt::is_spjg() const
-{
-  int ret = OB_SUCCESS;
-  bool bret = false;
-  bret = !(has_distinct()
-           || has_having()
-           || is_set_stmt()
-           || has_rollup()
-           || has_order_by()
-           || has_limit()
-           || get_from_item_size() == 0
-           || is_contains_assignment()
-           || has_window_function());
-  return bret;
-}
-
 int ObSelectStmt::get_select_exprs(ObIArray<ObRawExpr*> &select_exprs)
 {
   int ret = OB_SUCCESS;

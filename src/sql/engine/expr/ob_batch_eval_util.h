@@ -156,23 +156,6 @@ struct ObArithOpBase : public ObArithOpRawType<char, char, char>
   }
 };
 
-template <typename Res, typename Left, typename Right>
-struct ObArithTypedBase : public ObArithOpRawType<Res, Left, Right>
-{
-  constexpr static bool is_raw_op_supported()
-  {
-    return false;
-  }
-
-  template <typename... Args>
-  static void raw_op(Res &, const Left &, const Right, Args &...args)
-  {}
-  static int raw_check(const Res &, const Left &, const Right &)
-  {
-    return common::OB_ERR_UNEXPECTED;
-  }
-};
-
 // Wrap arith operate with null check.
 template <typename DatumFunctor>
 struct ObWrapArithOpNullCheck: public ObArithOpBase

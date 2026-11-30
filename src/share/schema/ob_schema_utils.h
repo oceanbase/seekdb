@@ -188,33 +188,7 @@ public:
 
   // wait_local_schema_visible has been demoted to ObDDLExecutorUtil::(sql)
 
-  // Use to check if the column of sys table (exclude core table) does exist
-  // by querying __all_column when the column is not accessible.
-  // (attention: the func contains an inner sql)
-  //
-  // @param[in] table_id:   sys table_id (exclude core table)
-  // @param[in] column_name:   target column name
-  // @param[out] exist:  whether the column really exists
-  // @return: OB_SUCCESS if success
-  static int check_whether_column_exist(common::ObISQLClient &sql_client,
-      const ObObjectID &table_id,
-      const ObString &column_name,
-      bool &exist);
 
-  // Use to check if the sys table (exclude core table) does exist
-  // by querying __all_table when the table is not accessible.
-  //
-  // @param[in] sql_client: ObISQLClient
-  // @param[in] table_id:   sys table_id (exclude core table)
-  // @param[out] exist:  whether the table really exists
-  // @return: OB_SUCCESS if success
-  static int check_sys_table_exist_by_sql(
-      common::ObISQLClient &sql_client,
-      const ObObjectID &table_id,
-      bool &exist);
-  static int is_drop_column_only(
-      const schema::AlterTableSchema &alter_table_schema,
-      bool &is_drop_col_only);
 
 private:
   static int get_runtime_variable(ObMultiVersionSchemaService &schema_service,

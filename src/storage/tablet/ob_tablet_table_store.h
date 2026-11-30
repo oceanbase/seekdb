@@ -311,11 +311,6 @@ private:
       const ObSSTableArray &old_tables,
       ObSSTableArray &new_tables) const;
   int get_mini_minor_sstables_(ObTableStoreIterator &iter) const;
-  static int adjust_sstable_start_scn_(
-      ObSSTable &sstable,
-      ObArenaAllocator &allocator,
-      const share::SCN start_scn,
-      ObSSTable *&copied_sstable);
 
 public:
   static const int64_t TABLE_STORE_VERSION = 0x0105;

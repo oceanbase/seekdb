@@ -1035,21 +1035,6 @@ int ObTabletScheduler::user_request_schedule_medium_merge(
   return ret;
 }
 
-int ObTabletScheduler::get_min_dependent_schema_version(int64_t &min_schema_version)
-{
-  int ret = OB_SUCCESS;
-  min_schema_version = OB_INVALID_VERSION;
-  share::ObFreezeInfo freeze_info;
-  if (OB_FAIL(::oceanbase::share::server_service<::oceanbase::storage::ObFreezeInfoMgr>()->get_min_dependent_freeze_info(freeze_info))) {
-    if (OB_ENTRY_NOT_EXIST == ret) {
-    } else {
-    }
-  } else {
-    min_schema_version = freeze_info.schema_version_;
-  }
-  return ret;
-}
-
 
 int ObTabletScheduler::try_schedule_adaptive_merge(
     ObLS *ls,

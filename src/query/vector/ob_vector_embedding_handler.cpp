@@ -1032,35 +1032,6 @@ int ObEmbeddingTask::mark_task_failed(int error_code)
   return complete_task(OB_EMBEDDING_TASK_DONE, error_code, true);
 }
 
-// placeholder for virtual table
-int ObEmbeddingTask::get_task_info_for_virtual_table(ObEmbeddingTaskInfo &task_info)
-{
-  int ret = OB_SUCCESS;
-  ObThreadCondGuard guard(task_cond_);
-  
-  task_info.reset();
-  
-  task_info.task_id_ = task_id_;
-  task_info.model_name_ = model_name_;
-  task_info.model_url_ = model_url_;
-  task_info.processed_chunks_ = processed_chunks_;
-  task_info.total_chunks_ = total_chunks_;
-  task_info.task_start_time_ = process_start_time_us_;
-  task_info.task_end_time_ = process_end_time_us_;
-  task_info.status_ = ObEmbeddingTaskPhaseManager::map_phase_to_status(phase_, is_completed(), internal_error_code_);
-
-  if (process_end_time_us_ > 0 && process_start_time_us_ > 0) {
-    task_info.processing_time_us_ = process_end_time_us_ - process_start_time_us_;
-  }
-  
-  task_info.error_code_ = internal_error_code_;
-  task_info.error_message_ = internal_error_message_;
-  task_info.http_error_code_ = http_error_code_;
-  task_info.http_error_message_ = http_error_message_;
-  task_info.retry_count_ = http_total_retry_count_;
-  return ret;
-}
-
 //=============================================== ObEmbeddingTaskHandler ================================================
 
 ObEmbeddingTaskHandler::ObEmbeddingTaskHandler() : common::ObSimpleThreadPool(),
@@ -1194,23 +1165,6 @@ int ObEmbeddingTaskHandler::force_drop_all_remaining_tasks()
     ATOMIC_STORE(&task_ref_cnt_, 0);
     for (int64_t i = 0; i < remaining_tasks; i++) {
       ATOMIC_INC(&dropped_task_cnt_);
-    }
-  }
-  
-  return ret;
-}
-
-int ObEmbeddingTaskHandler::get_all_active_tasks(common::ObArray<ObEmbeddingTask*> &task_list) const
-{
-  int ret = OB_SUCCESS;
-  common::ObSpinLockGuard guard(const_cast<common::ObSpinLock&>(task_list_lock_));
-  
-  task_list.reset();
-  for (int64_t i = 0; i < active_tasks_.count(); i++) {
-    ObEmbeddingTask *task = active_tasks_.at(i);
-    if (OB_NOT_NULL(task)) {
-      if (OB_FAIL(task_list.push_back(task))) {
-      }
     }
   }
   

@@ -270,17 +270,6 @@ public:
       common::ObObj &default_value,
       const common::ObTimeZoneInfoWrap &tz_info_wrap,
       common::ObIAllocator &allocator);
-  static int check_udt_default_value(ObObj &default_value,
-                                     const common::ObTimeZoneInfoWrap &tz_info_wrap,
-                                     ObIAllocator &allocator,
-                                     ObTableSchema &table_schema,
-                                     ObColumnSchemaV2 &column,
-                                     const ObSQLMode sql_mode,
-                                     ObSQLSessionInfo *session_info,
-                                     ObSchemaChecker *schema_checker,
-                                     common::ObISrsProvider *srs_provider,
-                                     common::ObILobReadService *lob_read_service,
-                                     obcall::ObDDLArg &ddl_arg);
   static int get_udt_column_default_values(const ObObj &default_value,
                                            const common::ObTimeZoneInfoWrap &tz_info_wrap,
                                            ObIAllocator &allocator,
@@ -409,10 +398,6 @@ public:
       const share::schema::ObColumnSchemaV2 &column_schema,
       const int64_t index_keyname_value,
       rust::Slice<const peg::Node> options);
-  static int get_partition_keys_by_part_func_expr(
-      const ObString &part_func_expr_str,
-      ObIAllocator &allocator,
-      ObIArray<ObString> &partkey_strs);
 protected:
   static INDEX_KEYNAME index_keyname(peg::IndexKind kind);
   static int append_vec_hnsw_args(
@@ -445,10 +430,6 @@ protected:
       ObIArray<obcall::ObCreateIndexArg> &index_arg_list,
       ObIAllocator *allocator);
 
-  static int get_part_str_with_type(
-      share::schema::ObPartitionFuncType part_func_type,
-      common::ObString &func_str,
-      common::ObSqlString &part_str);
   int resolve_hints(rust::Slice<const peg::Node> hints, ObDDLStmt &stmt, const ObTableSchema &table_schema);
   int calc_ddl_parallelism(const uint64_t hint_parallelism, const uint64_t table_dop, uint64_t &parallelism);
   int deep_copy_str(const common::ObString &src, common::ObString &dest);

@@ -4758,7 +4758,6 @@ public:
   virtual int do_visit(ObRawExprVisitor &visitor) override;
 
   virtual uint64_t hash_internal(uint64_t seed) const;
-  int64_t get_partition_param_index(int64_t index);
 
   int get_name_internal(char *buf, const int64_t buf_len, int64_t &pos, ExplainType type) const;
   int get_order_exprs(ObIArray<ObRawExpr*> &order_exprs) const;

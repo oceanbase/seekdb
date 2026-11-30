@@ -495,9 +495,6 @@ private:
 
   int prepare_topn_runtime_filter_info(ObLogSort &op, ObOpSpec &spec);
 
-  int append_child_output_no_dup(const bool is_store_sortkey_separately,
-                                 const ObIArray<ObExpr *> &child_output_exprs,
-                                 ObIArray<ObExpr *> &sk_exprs, ObIArray<ObExpr *> &addon_exprs);
 private:
   struct BatchExecParamCache {
     BatchExecParamCache(ObExecParamRawExpr* expr, ObOpSpec* spec, bool is_left)

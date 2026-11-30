@@ -70,7 +70,6 @@ STORAGE_PUBLIC_HEADER_ROOTS = [
     "ob_disk_usage_reporter.h",
     "ob_file_system_router.h",
     "ob_i_table.h",
-    "ob_micro_block_format_version_helper.h",
     "ob_storage_rpc_arg.h",
     "ob_table_dml_param.h",
     "ob_table_store_stat_mgr.h",

@@ -533,7 +533,6 @@ public:
       ObExprTypeCtx &type_ctx
       );
 
-  static int is_same_kind_type_for_case(const ObExprResType &type1, const ObExprResType &type2, bool &match);
   static int aggregate_numeric_accuracy_for_merge(ObExprResType &type,
                                                   const ObExprResType *types,
                                                   int64_t param_num);
@@ -1194,7 +1193,6 @@ public:
                       const common::ObObj &obj2, ObExecContext &exec_ctx,
                       const common::ObCmpOp cmp_op);
 
-  static int eval_pl_udt_compare(const ObExpr &expr, ObEvalCtx &ctx, ObDatum &expr_datum);
 
   // get_const_cast_mode returns cast_mode for const/calculated params when compares with decimal type column
   // col is defined as number(10, 3)

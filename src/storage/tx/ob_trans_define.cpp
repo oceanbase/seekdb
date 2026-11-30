@@ -52,12 +52,6 @@ void ObStartTransParam::reset()
 
 
 
-bool ObStartTransParam::is_serializable_isolation() const
-{
-  return ObTransIsolation::SERIALIZABLE == isolation_
-    || ObTransIsolation::REPEATABLE_READ == isolation_;
-}
-
 int64_t ObStartTransParam::to_string(char *buf, const int64_t buf_len) const
 {
   int64_t pos = 0;

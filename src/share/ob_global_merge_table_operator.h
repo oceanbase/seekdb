@@ -52,8 +52,6 @@ public:
                                               const share::ObGlobalMergeInfo &info);
 
 private:
-  static int check_scn_revert(common::ObISQLClient &sql_client,
-                              const share::ObGlobalMergeInfo &info);
 
 private:
   static ObMergeInfoTableStorage storage_;

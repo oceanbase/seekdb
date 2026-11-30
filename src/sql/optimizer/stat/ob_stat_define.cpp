@@ -81,26 +81,6 @@ bool ObColumnStatParam::is_valid_avglen_type(const ObObjType type)
   return ret;
 }
 
-bool ObColumnStatParam::is_valid_refine_min_max_type(const ObObjType type)
-{
-  bool ret = false;
-  ColumnTypeClass type_class = ob_obj_type_class(type);
-  if (type_class == ColumnTypeClass::ObIntTC ||
-      type_class == ColumnTypeClass::ObUIntTC ||
-      type_class == ColumnTypeClass::ObFloatTC ||
-      type_class == ColumnTypeClass::ObDoubleTC ||
-      type_class == ColumnTypeClass::ObNumberTC ||
-      type_class == ColumnTypeClass::ObDateTimeTC ||
-      type_class == ColumnTypeClass::ObDateTC ||
-      type_class == ColumnTypeClass::ObTimeTC ||
-      type_class == ColumnTypeClass::ObYearTC ||
-      type_class == ColumnTypeClass::ObOTimestampTC ||
-      type_class == ColumnTypeClass::ObDecimalIntTC) {
-    ret = true;
-  } 
-  return ret;
-}
-
 
 int StatTable::assign(const StatTable &other)
 {
@@ -652,21 +632,6 @@ int ObOptStatGatherAudit::add_flush_block_count_audit(int64_t cost_time)
     if (OB_ISNULL(ptr = allocator_.alloc(sizeof(FlushBlockCountAuditItem)))) {
       ret = OB_ALLOCATE_MEMORY_FAILED;
     } else if (OB_FALSE_IT(item = new(ptr) FlushBlockCountAuditItem(cost_time))) {
-    } else if (OB_FAIL(audit_items_.push_back(item))) {
-    }
-  }
-  return ret;
-}
-
-int ObOptStatGatherAudit::add_flush_skip_rate_audit(int64_t cost_time)
-{
-  int ret = OB_SUCCESS;
-  FlushSkipRateAuditItem *item = NULL;
-  void *ptr = NULL;
-  if (need_audit(cost_time)) {
-    if (OB_ISNULL(ptr = allocator_.alloc(sizeof(FlushSkipRateAuditItem)))) {
-      ret = OB_ALLOCATE_MEMORY_FAILED;
-    } else if (OB_FALSE_IT(item = new(ptr) FlushSkipRateAuditItem(cost_time))) {
     } else if (OB_FAIL(audit_items_.push_back(item))) {
     }
   }

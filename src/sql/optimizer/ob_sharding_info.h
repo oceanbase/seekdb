@@ -271,7 +271,6 @@ public:
   int get_all_partition_keys(common::ObIArray<ObRawExpr*> &out_part_keys,
                              bool ignore_single_partition = false) const;
 
-  int copy_with_part_keys(const ObShardingInfo &other);
   int copy_without_part_keys(const ObShardingInfo &other);
   int get_total_part_cnt(int64_t &total_part_cnt) const;
   static int get_all_partition_key(ObOptimizerContext &ctx,

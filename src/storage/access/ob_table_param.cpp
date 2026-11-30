@@ -1174,41 +1174,6 @@ int ObTableParam::construct_lob_locator_param(const ObTableSchema &table_schema,
     }
   }
 
-  // generate rowid_projector
-  // if (use_lob_locator && OB_SUCC(ret)) {
-  //   ObSEArray<uint64_t, 4> rowid_col_ids;
-  //   // The lob type generates column no need partition info in rowkey table.
-  //   if (OB_FAIL(table_schema.get_rowkey_column_ids(rowid_col_ids))) {
-  //     LOG_WARN("Failed to get rowkey column ids", K(ret));
-  //   } else if (OB_FAIL(rowid_projector.init(rowid_col_ids.count()))) {
-  //     LOG_WARN("Failed to init rowid projector", K(ret));
-  //   } else {
-  //     for (int64_t i = 0; OB_SUCC(ret) && i < rowid_col_ids.count(); i++) {
-  //       bool exist = false;
-  //       for (int64_t j = 0; OB_SUCC(ret) && !exist && j < access_projector.count(); j++) {
-  //         int32_t idx = access_projector.at(j);
-  //         if (OB_ISNULL(col_param = storage_project_columns.at(idx))) {
-  //           ret = OB_ERR_UNEXPECTED;
-  //           LOG_WARN("Unexpected null col param", K(ret), K(j), K(storage_project_columns));
-  //         } else if (rowid_col_ids.at(i) == col_param->get_column_id())  {
-  //           if (OB_FAIL(rowid_projector.push_back(static_cast<int32_t>(j)))) {
-  //             LOG_WARN("Failed to push back rowid project", K(ret));
-  //           } else {
-  //             exist = true;
-  //           }
-  //         }
-  //       } // access projector end
-  //       if (!exist) {
-  //         ret = OB_INVALID_ARGUMENT;
-  //         LOG_WARN("column which rowid dependent is not exist",
-  //                  K(rowid_col_ids.at(i)), K(rowid_col_ids), K(ret));
-  //       }
-  //     }
-  //   }
-    // LOG_TRACE("construct lob locator param", K(use_lob_locator), K(rowid_projector),
-    //           K(rowid_col_ids));
-  // }
-
   return ret;
 }
 

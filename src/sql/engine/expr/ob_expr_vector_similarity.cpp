@@ -188,13 +188,5 @@ int ObExprVectorIPSimilarity::calc_ip_similarity(const ObExpr &expr, ObEvalCtx &
   return ObExprVectorSimilarity::calc_similarity(expr, ctx, res_datum, ObVecSimilarityType::DOT);
 }
 
-int ObExprVectorSimilarity::calc_similarity_from_distance(const ObExprVectorDistance::ObVecDisType dis_type, const float &distance, float &similarity)
-{
-  int ret = share::vector_similarity_from_distance(dis_type, distance, similarity);
-  if (OB_FAIL(ret)) {
-  }
-  return ret;
-}
-
 } // sql
 } // oceanbase

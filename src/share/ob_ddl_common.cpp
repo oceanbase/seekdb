@@ -773,21 +773,6 @@ int ObDDLUtil::check_need_acquire_lob_snapshot(
   return ret;
 }
 
-int ObDDLUtil::get_table_lob_col_idx(const ObTableSchema &table_schema, ObIArray<uint64_t> &lob_col_idxs)
-{
-  int ret = OB_SUCCESS;
-  lob_col_idxs.reuse();
-  ObArray<ObColDesc> all_column_ids;
-  if (OB_FAIL(table_schema.get_store_column_ids(all_column_ids))) {
-  }
-  for (int64_t i = 0; OB_SUCC(ret) && i < all_column_ids.count(); ++i) {
-    if (all_column_ids.at(i).col_type_.is_lob_storage() &&
-        OB_FAIL(lob_col_idxs.push_back(i))) {
-    }
-  }
-  return ret;
-}
-
 int ObDDLUtil::get_index_table_batch_partition_names(
     ObMultiVersionSchemaService &schema_service,
     const int64_t &data_table_id,
@@ -1148,19 +1133,6 @@ int ObDDLUtil::check_schema_version_refreshed(ObMultiVersionSchemaService &schem
   return ret;
 }
 
-bool ObDDLUtil::reach_time_interval(const int64_t i, volatile int64_t &last_time)
-{
-  bool bret = false;
-  const int64_t old_time = last_time;
-  const int64_t cur_time = common::ObTimeUtility::fast_current_time();
-  if (OB_UNLIKELY((i + last_time) < cur_time)
-      && old_time == ATOMIC_CAS(&last_time, old_time, cur_time))
-  {
-    bret = true;
-  }
-  return bret;
-}
-
 int ObDDLUtil::get_temp_store_compress_type(const share::schema::ObTableSchema *table_schema,
                                             const int64_t parallel,
                                             ObCompressorType &compr_type)
@@ -1251,30 +1223,6 @@ int ObDDLUtil::check_table_column_checksum_error(common::ObISQLClient &sql_clien
 bool ObDDLUtil::use_idempotent_mode()
 {
   return true;
-}
-
-int ObDDLUtil::get_global_index_table_ids(const schema::ObTableSchema &table_schema, ObIArray<uint64_t> &global_index_table_ids, ObSchemaGetterGuard &schema_guard)
-{
-  int ret = OB_SUCCESS;
-  ObSEArray<ObAuxTableMetaInfo, 16> simple_index_infos;
-  global_index_table_ids.reset();
-  if (OB_UNLIKELY(!table_schema.is_valid())) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(table_schema.get_simple_index_infos(simple_index_infos))) {
-  } else {
-
-    for (int64_t i = 0; OB_SUCC(ret) && i < simple_index_infos.count(); i++) {
-      const ObTableSchema *aux_table_schema = NULL;
-      if (OB_FAIL(schema_guard.get_table_schema( simple_index_infos.at(i).table_id_, aux_table_schema))) {
-      } else if (OB_ISNULL(aux_table_schema)) {
-        ret = OB_ERR_UNEXPECTED;
-      } else if (aux_table_schema->is_global_index_table()) {
-        if (OB_FAIL(global_index_table_ids.push_back(aux_table_schema->get_table_id()))) {
-        }
-      }
-    }
-  }
-  return ret;
 }
 
 bool ObDDLUtil::is_vector_index_complement(const ObIndexType index_type)

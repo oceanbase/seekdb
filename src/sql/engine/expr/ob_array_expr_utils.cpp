@@ -1087,27 +1087,6 @@ template int ObArrayExprUtils::raw_check_minus<int8_t>(const int8_t &res, const 
 template int ObArrayExprUtils::raw_check_minus<int16_t>(const int16_t &res, const int16_t &l, const int16_t &r);
 template int ObArrayExprUtils::raw_check_minus<int32_t>(const int32_t &res, const int32_t &l, const int32_t &r);
 
-template <typename T>
-int ObArrayExprUtils::calc_fixed_size_key_index(ObIArrayType *src_key_arr, uint32_t *idx_arr, uint32_t &idx_count)
-{
-  int ret = OB_SUCCESS;
-  std::map<T, uint32_t> key_idx;
-  ObArrayFixedSize<T> *key_arr = static_cast<ObArrayFixedSize<T> *>(src_key_arr);
-  for (uint32_t i = 0; i < src_key_arr->size(); i++) {
-    if (key_arr->is_null(i)) {
-      idx_arr[0] = i;
-      idx_count = 1;
-    } else {
-      key_idx[(*key_arr)[i]] = i;
-    }
-  }
-  typename std::map<T, uint32_t>::iterator it = key_idx.begin();
-  for (; it != key_idx.end() && OB_SUCC(ret); ++it) {
-    idx_arr[idx_count++] = it->second;
-  }
-  return ret;
-}
-
 int ObArrayExprUtils::get_collection_raw_data(
     ObIAllocator &allocator,
     const ObObjMeta &meta,
@@ -1143,47 +1122,6 @@ int ObArrayExprUtils::convert_to_string(common::ObIAllocator &allocator, ObEvalC
   return ret;
 }
 
-int ObArrayExprUtils::calc_collection_hash_val(
-    const ObObjMeta &meta, const void *data, ObLength len,
-    hash_algo hash_func, uint64_t seed, uint64_t &hash_val,
-    const ObDatumAccessContext *access_ctx)
-{
-  int ret = OB_SUCCESS;
-  ObString bin_str;
-  common::ObArenaAllocator allocator(ObModIds::OB_LOB_READER, OB_MALLOC_NORMAL_BLOCK_SIZE);
-  if (OB_FAIL(get_collection_raw_data(
-          allocator, meta, data, len, bin_str, access_ctx))) {
-  } else {
-     hash_val = seed;
-    if (bin_str.length() > 0) {
-      hash_val = ObCharset::hash(CS_TYPE_BINARY, bin_str.ptr(), bin_str.length(), seed, false, hash_func);
-    }
-  }
-  return ret;
-}
-
-int ObArrayExprUtils::collection_compare(const ObObjMeta &l_meta, const ObObjMeta &r_meta,
-                                         const void *l_v, const ObLength l_len,
-                                         const void *r_v, const ObLength r_len,
-                                         int &cmp_ret,
-                                         const ObDatumAccessContext *access_ctx)
-{
-  int ret = OB_SUCCESS;
-  ObString l_data;
-  ObString r_data;
-  common::ObArenaAllocator allocator(ObModIds::OB_LOB_READER, OB_MALLOC_NORMAL_BLOCK_SIZE);
-  if (OB_FAIL(get_collection_raw_data(
-          allocator, l_meta, l_v, l_len, l_data, access_ctx))) {
-  } else if (OB_FAIL(get_collection_raw_data(
-                 allocator, r_meta, r_v, r_len, r_data, access_ctx))) {
-  } else {
-    cmp_ret = ObCharset::strcmpsp(CS_TYPE_BINARY, l_data.ptr(), l_data.length(), r_data.ptr(),
-                                    r_data.length(), false);
-    cmp_ret = (cmp_ret > 0 ? 1 : (cmp_ret < 0 ? -1 : 0));
-  }
-  return ret;
-}
-
 
 // collection object is read only
 int ObArrayExprUtils::get_collection_obj(ObEvalCtx &ctx, const uint16_t subschema_id, ObIArrayType *&res)
@@ -1206,26 +1144,6 @@ int ObArrayExprUtils::get_collection_obj(ObEvalCtx &ctx, const uint16_t subschem
   return ret;
 }
 
-
-int ObArrayExprUtils::calc_string_key_index(ObIArrayType *src_key_arr, uint32_t *idx_arr, uint32_t &idx_count)
-{
-  int ret = OB_SUCCESS;
-  std::map<ObString, uint32_t> key_idx;
-  ObArrayBinary *key_arr = static_cast<ObArrayBinary *>(src_key_arr);
-  for (uint32_t i = 0; i < src_key_arr->size() && OB_SUCC(ret); i++) {
-    if (key_arr->is_null(i)) {
-      idx_arr[0] = i;
-      idx_count = 1;
-    } else {
-      key_idx[(*key_arr)[i]] = i;
-    }
-  }
-  std::map<ObString, uint32_t>::iterator it = key_idx.begin();
-  for (; it != key_idx.end() && OB_SUCC(ret); ++it) {
-    idx_arr[idx_count++] = it->second;
-  }
-  return ret;
-}
 
 
 } // sql

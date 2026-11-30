@@ -181,7 +181,6 @@ public:
       const uint32_t latch_id,
       const int64_t abs_timeout_us = INT64_MAX,
       const uint32_t *puid = NULL);
-  int wr2rdlock(const uint32_t *puid = NULL);
   int unlock(const uint32_t *puid = NULL);
   inline bool is_locked() const;
   inline bool is_rdlocked() const;

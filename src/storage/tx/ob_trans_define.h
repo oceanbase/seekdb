@@ -356,7 +356,6 @@ public:
   {
     return ObTransConsistencyType::CURRENT_READ == consistency_type_ && need_consistent_snapshot();
   }
-  bool is_serializable_isolation() const;
 public:
   bool is_readonly() const { return ObTransAccessMode::READ_ONLY == access_mode_; }
 
@@ -518,54 +517,7 @@ private:
   bool is_cursor_or_nested_;
 };
 
-class ObStmtPair //unused , to be removed
-{
-  OB_UNIS_VERSION(1);
-public:
-  ObStmtPair() : from_(0), to_(0) {}
-  ObStmtPair(const int64_t from, const int64_t to) : from_(from), to_(to) {}
-  ~ObStmtPair() {}
-  bool is_valid() const { return (from_ > to_) && (to_ >= 0); }
-  int64_t get_from() const { return from_; }
-  int64_t &get_from() { return from_; }
-  int64_t get_to() const { return to_; }
-  TO_STRING_KV(K_(from), K_(to));
-private:
-  int64_t from_;
-  int64_t to_;
-};
-
-class ObStmtRollbackInfo //unused , to be removed
-{
-  OB_UNIS_VERSION(1);
-public:
-  ObStmtRollbackInfo() {}
-  ~ObStmtRollbackInfo() {}
-  void reset();
-public:
-  int push(const ObStmtPair &stmt_pair);
-  int search(const int64_t sql_no, ObStmtPair &stmt_pair) const;
-  int assign(const ObStmtRollbackInfo &other);
-  TO_STRING_KV(K_(stmt_pair_array));
-private:
-  common::ObSArray<ObStmtPair> stmt_pair_array_;
-};
-
 class ObTransDesc;
-
-class ObSQLTransAction
-{
-public:
-  static const int64_t UNKNOWN = -1;
-  static const int64_t START_TRANS = 0;
-  static const int64_t END_TRANS = 1;
-  static const int64_t MAX = 2;
-public:
-  static bool is_valid(const int64_t action)
-  { return action >= START_TRANS && action <= END_TRANS; }
-  static bool is_in_transaction(const int64_t action)
-  { return action == START_TRANS; }
-};
 
 static const int64_t DEFAULT_BLOCKED_TRANS_ID_COUNT = 1;
 typedef common::ObSEArray<ObTransID, DEFAULT_BLOCKED_TRANS_ID_COUNT> ObBlockedTransArray;
@@ -580,8 +532,6 @@ public:
   TO_STRING_KV("hello", "world");
   int a_;
 };
-
-struct ObTransExecResult {};
 
 class ObPartTransAction
 {
@@ -682,19 +632,6 @@ private:
 
     BitFlag() { reset(); }
   } flag_;
-};
-
-class ObTransSubmitLogState
-{
-public:
-  static const int64_t INIT = 0;
-  static const int64_t SUBMIT_LOG = 1;
-  static const int64_t SUBMIT_LOG_PENDING = 2;
-  static const int64_t SUBMIT_LOG_SUCCESS = 3;
-public:
-  bool is_valid(const int64_t state)
-  { return INIT == state || SUBMIT_LOG == state
-      || SUBMIT_LOG_PENDING == state || SUBMIT_LOG_SUCCESS == state; }
 };
 
 class ObTransRetryTaskType

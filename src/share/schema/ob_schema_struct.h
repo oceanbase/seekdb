@@ -518,7 +518,6 @@ public:
 
   int init(const int64_t start_version, const int64_t end_version);
   int next_version(int64_t &current_version);
-  int get_start_version(int64_t &start_version) const;
   int get_current_version(int64_t &current_version) const;
   int get_end_version(int64_t &end_version) const;
   int get_version_cnt(int64_t &version_cnt) const;
@@ -1503,10 +1502,6 @@ public:
   virtual ~ObSchema();
   virtual void reset();
   virtual bool is_valid() const { return common::OB_SUCCESS == error_ret_; }
-  virtual int string_array2str(const common::ObIArray<common::ObString> &string_array,
-                               char *buf, const int64_t buf_size) const;
-  virtual int str2string_array(const char *str,
-                               common::ObIArray<common::ObString> &string_array) const;
 
   virtual int64_t get_convert_size() const { return 0;};
   template<typename DSTSCHEMA>
@@ -1636,7 +1631,6 @@ public:
   void reset();
   int64_t get_convert_size() const;
   bool is_equal_except_value(const ObSysVarSchema &other) const;
-  bool is_equal_for_add(const ObSysVarSchema &other) const;
   
   
   const common::ObString &get_name() const { return name_; }
@@ -2419,8 +2413,6 @@ public:
   int try_generate_subpart_by_template(bool &generated);
   int try_init_partition_idx();
 
-  int deserialize_partitions(const char *buf, const int64_t data_len, int64_t &pos);
-  int deserialize_def_subpartitions(const char *buf, const int64_t data_len, int64_t &pos);
 
   int get_partition_by_part_id(const int64_t part_id,
                                const ObCheckPartitionMode check_partition_mode,
@@ -2523,8 +2515,6 @@ public:
 
   // only used for virtual table
   int mock_list_partition_array();
-  // only used for generate part_name
-  int get_max_part_id(int64_t &part_id) const;
   int get_max_part_idx(int64_t &part_idx) const;
   //@param[in] name: the partition name which you want to get partition by
   //@param[out] part: the partition get by the name, when this function could not find the partition
@@ -2804,7 +2794,6 @@ public:
     common::ObObjectID &subpart_id,
     RelatedTableInfo *related_table /*= NULL*/);
 
-  static bool is_default_list_part(const ObPartition &part);
 
   static int check_param_valid(
         const share::schema::ObTableSchema &table_schema,
@@ -5133,7 +5122,6 @@ public:
   int get_visible_signature(common::ObString &visiable_signature) const;
   bool is_format() { return format_outline_; }
   bool is_format() const { return format_outline_; }
-  int gen_valid_allocator();
   VIRTUAL_TO_STRING_KV(K_(database_id), K_(outline_id), K_(schema_version),
                        K_(name), K_(signature), K_(sql_id), K_(outline_content), K_(sql_text),
                        K_(owner_id), K_(owner), K_(used), K_(compatible),

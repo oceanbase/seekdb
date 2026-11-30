@@ -243,11 +243,6 @@ public:
                                  bool &has_nested);
 
 
-  static int is_columns_unique(const ObIArray<ObRawExpr *> &exprs,
-                               uint64_t table_id,
-                               ObSchemaChecker *schema_checker,
-                               ObSQLSessionInfo *session_info,
-                               bool &is_unique);
 
   static int exprs_has_unique_subset(const common::ObIArray<ObRawExpr*> &full,
                                      const common::ObRowkeyInfo &sub,
@@ -1120,9 +1115,6 @@ public:
                                                bool &need_pushdown);
 
 
-  static int transform_aggregation_exprs(ObTransformerCtx *ctx,
-                                         ObSelectStmt *select_stmt,
-                                         TableItem &view_item);
   static int transform_aggregation_expr(ObTransformerCtx *ctx,
                                         ObSelectStmt *select_stmt,
                                         TableItem &view_item,
@@ -1326,11 +1318,6 @@ public:
 
   static int free_stmt(ObStmtFactory &stmt_factory, ObDMLStmt *stmt);
 
-  static int extract_shared_expr(ObDMLStmt *upper_stmt,
-                                 ObDMLStmt *child_stmt,
-                                 ObIArray<ObRawExpr*> &shared_exprs,
-                                 ObIArray<DmlStmtScope> *upper_scopes = NULL,
-                                 ObIArray<DmlStmtScope> *child_scopes = NULL);
 
   static int check_for_update_validity(ObSelectStmt *stmt);
 
@@ -1381,16 +1368,10 @@ public:
                                                   ObTransformerCtx *trans_ctx);
 
 
-  static bool check_objparam_abs_equal(const ObObjParam &obj1, const ObObjParam &obj2,
-                                       const bool ovrride_ora_const_numeric_cmp = false);
   static int add_compare_int_constraint(ObTransformerCtx *trans_ctx,
                                         ObRawExpr *expr,
                                         const ObItemType op_type,
                                         int64_t val);
-  static int add_equal_expr_value_constraint(ObTransformerCtx *trans_ctx,
-                                             ObRawExpr *left,
-                                             ObRawExpr *right);
-  static bool check_objparam_negative(const ObObjParam &obj1);
   static int add_param_bool_constraint(ObTransformerCtx *ctx,
                                        ObRawExpr *bool_expr,
                                        const bool is_true,
@@ -1700,7 +1681,6 @@ public:
 
   static int check_has_assignment(const ObDMLStmt &stmt, bool &has_assignment);
 
-  static int check_exprs_contain_lob_type(ObIArray<ObRawExpr *> &exprs, bool &has_lob);
   
 
 

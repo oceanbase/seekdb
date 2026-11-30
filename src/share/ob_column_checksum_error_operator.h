@@ -74,12 +74,6 @@ public:
   static int delete_column_checksum_err_info(
       common::ObISQLClient &sql_client,
       const SCN &min_frozen_scn);
-  // delete records whose 'frozen_scn' = compaction_scn
-  static int delete_column_checksum_err_info_by_scn(
-      common::ObISQLClient &sql_client,
-      const int64_t compaction_scn);
-  static int check_exist_ckm_error_table(const int64_t compaction_scn,
-                                          bool &exist);
 
 private:
   static ObColumnChecksumErrorInfoTableStorage storage_;

@@ -45,28 +45,6 @@ namespace transaction
 
 class ObTxSchedulerStat;
 
-template<typename T, int N = 4>
-class ObRefList
-{
-private:
-  ObSEArray<T*, N> ref_list_;
-public:
-  T& operator [](int index) { return *ref_list_[index]; }
-  const T& operator [](int index) const { return *ref_list_[index]; }
-  int push_back(T &p) { return ref_list_.push_back(&p); }
-  int64_t count() const { return ref_list_.count(); }
-  DECLARE_TO_STRING {
-    int64_t pos = 0;
-    J_ARRAY_START();
-    ARRAY_FOREACH_NORET(ref_list_, i) {
-      pos += ref_list_[i]->to_string(buf + pos, buf_len - pos);
-      J_COMMA();
-    }
-    J_ARRAY_END();
-    return pos;
-  }
-};
-
 
 #define OB_TX_ABORT_CAUSE_LIST                          \
   _XX(WRITE_STATE_IS_CLEAN)                       \
@@ -363,8 +341,6 @@ public:
   int fetch_conflict_txs(ObIArray<ObTransID> &array);
   void reset_conflict_txs()
   { ObSpinLockGuard guard(lock_); conflict_txs_.reset(); }
-  int add_conflict_tx(const ObTransID &conflict_tx);
-  int merge_conflict_txs(const ObIArray<ObTransID> &conflict_ids);
   bool has_conflict_txs() const { return conflict_txs_.count() > 0; }
   bool contain(const ObTransID &trans_id) const { return tx_id_ == trans_id; } /*used by TransHashMap*/
 
@@ -460,7 +436,6 @@ public:
   ObITxCallback *cancel_commit_cb();
   int get_write_state_copy(ObTxWriteState &write_state, bool &has_write_state) const;
   void reset_write_state();
-  int assign_write_state(const ObTxWriteState &participant);
   int fill_read_snapshot_write_state(ObTxReadSnapshot &snapshot) const;
   int find_write_state_after(ObTxWriteState *&part, const ObTxSEQ scn);
   int get_abort_write_state(const ObTxWriteState *&part) const;
@@ -495,7 +470,6 @@ LST_DO(DEF_FREE_ROUTE_DECODE, (;), static, dynamic, parts, extra);
   int clear_state_for_autocommit_retry();
   int64_t get_seq_base() const { return seq_base_; }
   DISABLE_COPY_ASSIGN(ObTxDesc);
-  bool is_write_state_clean() const;
   bool is_write_state_without_valid_write() const;
 };
 

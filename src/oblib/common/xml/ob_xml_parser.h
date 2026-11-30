@@ -81,7 +81,6 @@ public:
   virtual int comment(ObXmlText* node);
 
   virtual int processing_instruction(ObXmlAttribute* node);
-  virtual int cdata_block(ObXmlText* node);
 
   ObXmlDocument* document() {return document_;}
   void set_cur_node(ObXmlNode* node) {cur_node_ = node;}
@@ -224,7 +223,6 @@ public:
   // or return size overflow error
   static int escape_xml_text(const ObString &src, ObString &dst);
   static int get_xml_escape_char_length(const char c);
-  static int get_xml_escape_str_length(const ObString &str);
 
   // just set ptr, no content copy
   static int get_prefix_and_localname(const ObString& qname, ObString& prefix, ObString& localname);

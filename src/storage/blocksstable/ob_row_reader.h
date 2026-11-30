@@ -70,8 +70,6 @@ public:
   TO_STRING_KV(KP_(cluster_buf), K_(cell_end_pos), K_(column_cnt),
       K_(is_sparse_row), K_(offset_bytes), K_(col_idx_bytes), KP_(special_vals));
 private:
-  int sequence_deep_copy_datums_of_sparse(const int64_t start_idx, ObStorageDatum *datums);
-  int sequence_deep_copy_datums_of_dense(const int64_t start_idx, ObStorageDatum *datums);
   int read_8_bytes_column(
       const char *buf,
       const int64_t buf_len,

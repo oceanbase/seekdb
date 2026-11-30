@@ -725,38 +725,6 @@ int ObPsCache::deref_stmt_info(const ObPsStmtId stmt_id)
   return ret;
 }
 
-struct ObDumpPsItem
-{
-  int operator()(common::hash::HashMapPair<ObPsSqlKey, ObPsStmtItem *>&entry)
-  {
-    int ret = common::OB_SUCCESS;
-
-    if (OB_ISNULL(entry.second)) {
-      LOG_INFO("ps item is null", "stmt_key", entry.first);
-    } else {
-      LOG_INFO("dump ps item", "ps_item", *entry.second);
-    }
-
-    return ret;
-  }
-};
-
-struct ObDumpPsInfo
-{
-  int operator()(common::hash::HashMapPair<ObPsStmtId, ObPsStmtInfo *>&entry)
-  {
-    int ret = common::OB_SUCCESS;
-
-    if (OB_ISNULL(entry.second)) {
-      LOG_INFO("ps info is null", "stmt_id", entry.first);
-    } else {
-      LOG_INFO("dump ps info", "stmt_id", entry.first, "ps_info", *entry.second);
-    }
-
-    return ret;
-  }
-};
-
 class PsTimeCmp
 {
 public:

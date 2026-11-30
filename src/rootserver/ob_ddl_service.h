@@ -1329,8 +1329,7 @@ int check_will_be_having_domain_index_operation(
       share::schema::ObSchemaGetterGuard &schema_guard,
       ObMySQLTransaction &trans,
       ObDDLOperator &ddl_operator,
-      const share::schema::ObTableType table_type,
-      const bool to_recyclebin);
+      const share::schema::ObTableType table_type);
   int generate_tmp_idx_schemas(
       const share::schema::ObTableSchema &new_table_schema,
       ObIArray<share::schema::ObTableSchema> &idx_schemas,

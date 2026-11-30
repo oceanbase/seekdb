@@ -186,9 +186,6 @@ public:
       const share::SCN &start_scn,
       const share::SCN &end_scn);
   const ObBlockMetaTree *get_block_meta_tree() { return &block_meta_tree_; }
-  int init_ddl_index_iterator(const blocksstable::ObStorageDatumUtils *datum_utils,
-                              const bool is_reverse_scan,
-                              blocksstable::ObDDLIndexBlockRowIterator *ddl_kv_index_iter);
   int64_t get_memory_used() const { return block_meta_tree_.get_memory_used(); }
   INHERIT_TO_STRING_KV("ObSSTable", ObSSTable, K(is_inited_), K(block_meta_tree_));
 private:
@@ -309,10 +306,6 @@ public:
   OB_INLINE const ObDDLKVType &get_ddl_kv_type() const { return ddl_kv_type_; }
 
   int64_t get_row_count() const;
-  int get_block_count_and_row_count(
-    int64_t &macro_block_count,
-    int64_t &micro_block_count,
-    int64_t &row_count) const;
 
   int64_t get_merge_slice_idx() const { return merge_slice_idx_; }
 

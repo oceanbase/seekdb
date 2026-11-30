@@ -71,20 +71,9 @@ bool ObXmlUtil::is_container_tc(ObMulModeNodeType type)
       || type == M_UNPARESED_DOC || type == M_ELEMENT;
 }
 
-bool ObXmlUtil::is_node(ObMulModeNodeType type)
-{
-  return type == M_INSTRUCT || type == M_ELEMENT || type == M_TEXT
-      || type == M_CDATA || type == M_COMMENT;
-}
-
 bool ObXmlUtil::is_text(ObMulModeNodeType type)
 {
   return type == M_TEXT || type == M_CDATA;
-}
-
-bool ObXmlUtil::is_comment(ObMulModeNodeType type)
-{
-  return type == M_COMMENT;
 }
 
 bool ObXmlUtil::is_element(ObMulModeNodeType type)
@@ -95,21 +84,6 @@ bool ObXmlUtil::is_element(ObMulModeNodeType type)
 bool ObXmlUtil::is_pi(ObMulModeNodeType type)
 {
   return type == M_INSTRUCT;
-}
-
-bool ObXmlUtil::use_text_serializer(ObMulModeNodeType type)
-{
-  return type == M_TEXT || type == M_COMMENT || type == M_CDATA;
-}
-
-bool ObXmlUtil::use_attribute_serializer(ObMulModeNodeType type)
-{
-  return type == M_ATTRIBUTE || type == M_NAMESPACE || type == M_INSTRUCT;
-}
-
-bool ObXmlUtil::use_element_serializer(ObMulModeNodeType type)
-{
-  return is_container_tc(type);
 }
 
 

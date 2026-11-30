@@ -53,7 +53,6 @@ int ObCreateViewResolver::resolve(const peg::Node &statement)
     ObString view_name;
     ObString view_define;
     ObString expanded_view;
-    const bool is_force_view = false;
     stmt->set_allocator(*allocator_);
     stmt_ = stmt;
     stmt->set_is_view_stmt(true);
@@ -66,10 +65,10 @@ int ObCreateViewResolver::resolve(const peg::Node &statement)
     // resolve view name; create view [ or replace] view <view_name>[column_list]
     create_arg.if_not_exist_ = view.replace || view.alter;
     create_arg.is_alter_view_ = view.alter;
-    table_schema.set_force_view(is_force_view);
+    table_schema.set_force_view(false);
     
     table_schema.set_define_user_id(session_info_->get_priv_user_id());
-    table_schema.set_view_created_method_flag((ObViewCreatedMethodFlag)(create_arg.if_not_exist_ || is_force_view));
+    table_schema.set_view_created_method_flag(static_cast<ObViewCreatedMethodFlag>(create_arg.if_not_exist_));
     const int64_t max_user_table_name_length = OB_MAX_USER_TABLE_NAME_LENGTH_MYSQL;
     ObNameCaseMode mode = OB_NAME_CASE_INVALID;
     bool perserve_lettercase = false; // (mode != OB_LOWERCASE_AND_INSENSITIVE);
@@ -79,9 +78,6 @@ int ObCreateViewResolver::resolve(const peg::Node &statement)
     uint64_t database_id = OB_INVALID_ID;
     ObString old_database_name;
     uint64_t old_database_id = session_info_->get_database_id();
-    bool resolve_succ = true;
-    bool can_expand_star = true;
-    bool add_undefined_columns = false;
     const peg::Node *select_stmt_node = &view.query;
     if (OB_FAIL(ret)) {
       // do nothing
@@ -131,13 +127,6 @@ int ObCreateViewResolver::resolve(const peg::Node &statement)
                           *allocator_, session_info_->get_dtc_params(), view_define,
                           ObCharset::COPY_STRING_ON_SAME_CHARSET))) {
       } else if (OB_FAIL(view_table_resolver.resolve(*select_stmt_node))) {
-        resolve_succ = false;
-        if (is_force_view) {
-          // create force view, ignore resolve error
-          if (OB_FAIL(try_add_error_info(ret, create_arg.error_info_))) {
-          }
-        } else {
-        }
       } else if (!has_column && OB_FAIL(view_table_resolver.check_auto_gen_column_names())) {
       } else if (OB_FAIL(params_.query_ctx_->query_hint_.init_query_hint(params_.allocator_,
                                                                           params_.session_info_,
@@ -155,24 +144,8 @@ int ObCreateViewResolver::resolve(const peg::Node &statement)
       } else if (OB_ISNULL(select_stmt = view_table_resolver.get_select_stmt())) {
         ret = OB_ERR_UNEXPECTED;
       } else if (OB_ISNULL(select_stmt->get_real_stmt())) {
-        if (!resolve_succ) {
-          //if the first child stmt of set query resolve failed, real stmt is null
-          ObArray<SelectItem> select_items;
-          if (!column_list.empty() && OB_FAIL(add_undefined_column_infos(select_items,
-                                                          table_schema,
-                                                          column_list))) {
-            if (OB_FAIL(try_add_error_info(ret, create_arg.error_info_))) {
-            }
-          }
-        } else {
-          ret = OB_ERR_UNEXPECTED;
-        }
-      } else if (OB_FAIL(check_view_columns(*select_stmt,
-                                            view_columns,
-                                            create_arg.error_info_,
-                                            is_force_view,
-                                            can_expand_star,
-                                            add_undefined_columns))) {
+        ret = OB_ERR_UNEXPECTED;
+      } else if (OB_FAIL(check_view_columns(*select_stmt, view_columns))) {
       } else if (OB_FAIL(add_column_infos(*select_stmt,
                                              table_schema,
                                              *allocator_,
@@ -182,8 +155,6 @@ int ObCreateViewResolver::resolve(const peg::Node &statement)
       }
       if (OB_FAIL(ret)) {
       } else if (OB_FAIL(collect_dependency_infos(params_.query_ctx_, create_arg))) {
-      } else if (is_force_view && (!resolve_succ || add_undefined_columns)
-                 && FALSE_IT(table_schema.set_object_status(ObObjectStatus::INVALID))) {
       } else {
         bool is_updatable = true;
         ViewCheckOption check_option = VIEW_CHECK_OPTION_NONE;
@@ -204,29 +175,24 @@ int ObCreateViewResolver::resolve(const peg::Node &statement)
           view_schema.set_collation_connection(coll_connection_type);
           // Check whether the view is allowed to be created with check option.
           // MySQL syntax supports create view as ... with check option.
-          if (with_check_option && !(select_stmt == NULL && !resolve_succ)
+          if (with_check_option
               && OB_FAIL(ObResolverUtils::view_with_check_option_allowed(select_stmt,
-                                                                          with_check_option))) {
+                                                                         with_check_option))) {
           }
         }
       }
     }
 
     if (OB_SUCC(ret)) {
-      if (!is_force_view) {
-        // The view definition was directly set using the SQL for creating the view in table_schema.set_view_definition
-        // Baseline backup when creating view must all use the view definition inside show create view
-        // create force view use origin view_define
-        if (OB_FAIL(print_rebuilt_view_stmt(select_stmt,
-                                            0 == column_list.count() ? NULL : &column_list,
-                                            expanded_view))) {
-        } else if (OB_FAIL(table_schema.set_view_definition(expanded_view))) {
-        }
+      // Store the rebuilt definition for SHOW CREATE VIEW and backup.
+      if (OB_FAIL(print_rebuilt_view_stmt(select_stmt,
+                                         column_list.empty() ? nullptr : &column_list,
+                                         expanded_view))) {
+      } else if (OB_FAIL(table_schema.set_view_definition(expanded_view))) {
       }
     }
     // Permission addition requires complete stmt information, adjust the position of this code segment with caution
-    if (OB_SUCC(ret) && !(select_stmt == NULL && !resolve_succ)
-        && OB_FAIL(check_privilege_needed(*stmt, *select_stmt, is_force_view))) {
+    if (OB_SUCC(ret) && OB_FAIL(check_privilege_needed(*stmt, *select_stmt))) {
       LOG_WARN("fail to check privilege needed", K(ret));
     }
   }
@@ -234,35 +200,8 @@ int ObCreateViewResolver::resolve(const peg::Node &statement)
   return ret;
 }
 
-int ObCreateViewResolver::try_add_error_info(const uint64_t error_number,
-                                             share::schema::ObErrorInfo &error_info)
-{
-  int ret = OB_SUCCESS;
-  if (ERROR_STATUS_HAS_ERROR == error_info.get_error_status()) {
-    /* do nothing */
-  } else {
-    ObString err_txt(common::ob_errpkt_strerror(static_cast<int>(error_number)));
-    error_info.set_error_number(error_number);
-    error_info.set_error_status(ERROR_STATUS_HAS_ERROR);
-    if (err_txt.empty()) {
-      ObString err_unknown("unknown error message. the system doesn't declare this msg.");
-      error_info.set_text_length(err_unknown.length());
-      ret = error_info.set_text(err_unknown);
-    } else {
-      error_info.set_text_length(err_txt.length());
-      ret = error_info.set_text(err_txt);
-    }
-    LOG_USER_WARN(OB_ERR_RESOLVE_SQL);
-  }
-  return ret;
-}
-
 int ObCreateViewResolver::check_view_columns(ObSelectStmt &select_stmt,
-                                             rust::Slice<const peg::Node> view_columns,
-                                             share::schema::ObErrorInfo &error_info,
-                                             const bool is_force_view,
-                                             bool &can_expand_star,
-                                             bool &add_undefined_columns)
+                                             rust::Slice<const peg::Node> view_columns)
 {
   int ret = OB_SUCCESS;
   // Create view requires every select expr to have an explicit alias:
@@ -276,17 +215,9 @@ int ObCreateViewResolver::check_view_columns(ObSelectStmt &select_stmt,
   int64_t select_item_size = select_stmt.get_select_item_size();
   bool has_view_columns_node = false;
   ObCollationType cs_type = CS_TYPE_INVALID;
-  if ((!is_force_view || select_item_size > 0)
-      && OB_FAIL(view_col_names.create(select_item_size))) {
+  if (OB_FAIL(view_col_names.create(select_item_size))) {
   } else if (view_columns.empty()) {
     /* do nothing */
-  } else if (is_force_view && select_item_size != view_columns.size()) {
-    has_view_columns_node = true;
-    if (OB_FAIL(try_add_error_info(OB_ERR_VIEW_WRONG_LIST, error_info))) {
-    } else {
-      can_expand_star = false;
-      add_undefined_columns = true;
-    }
   } else if (OB_FAIL(session_info_->get_collation_connection(cs_type))) {
   } else {
     int64_t col_cnt_from_node = 0;
@@ -315,10 +246,6 @@ int ObCreateViewResolver::check_view_columns(ObSelectStmt &select_stmt,
   }
 
   if (OB_FAIL(ret) || has_view_columns_node) {
-  } else if (OB_UNLIKELY(is_force_view && 0 == select_item_size)) {
-    if (OB_FAIL(try_add_error_info(OB_ERR_ONLY_HAVE_INVISIBLE_COL_IN_TABLE, error_info))) {
-    } else {
-    }
   } else {
     ObArray<int64_t> index_array;
     if (OB_FAIL(check_view_stmt_col_name(select_stmt,
@@ -478,8 +405,7 @@ int ObCreateViewResolver::get_need_priv_tables(ObSelectStmt &root_stmt,
 
 // MySQL5.7 privilege check refrence https://dev.mysql.com/doc/refman/5.7/en/create-view.html
 int ObCreateViewResolver::check_privilege_needed(ObCreateTableStmt &stmt,
-                                                 ObSelectStmt &select_stmt,
-                                                 const bool is_force_view)
+                                                 ObSelectStmt &select_stmt)
 {
   int ret = OB_SUCCESS;
   const bool is_sys_table = false;
@@ -493,18 +419,16 @@ int ObCreateViewResolver::check_privilege_needed(ObCreateTableStmt &stmt,
     ret = OB_ERR_UNEXPECTED;
   } else if (OB_FAIL(select_tables.create(8, "DDLResolver"))) {
   } else if (OB_FAIL(any_tables.create(8, "DDLResolver"))) {
-  } else if (!is_force_view &&
-             OB_FAIL(get_need_priv_tables(select_stmt, select_tables, any_tables, cte_privs))) {
+  } else if (OB_FAIL(get_need_priv_tables(select_stmt, select_tables, any_tables, cte_privs))) {
   }
   if (OB_SUCC(ret)) {
-    int64_t need_privs_size = is_force_view ? 2
-        : 2 + select_tables.size() + any_tables.size() + cte_privs.need_privs_.count();
+    int64_t need_privs_size = 2 + select_tables.size() + any_tables.size() + cte_privs.need_privs_.count();
     if (OB_FAIL(stmt.get_view_need_privs().reserve(need_privs_size))) {
     } else if (stmt.get_create_table_arg().if_not_exist_ &&
                OB_FAIL(stmt.add_view_need_priv(need_priv))) {
     } else if (OB_FALSE_IT(need_priv.priv_set_ = OB_PRIV_CREATE_VIEW)) {
     } else if (OB_FAIL(stmt.add_view_need_priv(need_priv))) {
-    } else if (!is_force_view) {
+    } else {
       if (!any_tables.empty()) {
         hash::ObHashMap<int64_t, const TableItem *>::iterator iter = any_tables.begin();
         for (; OB_SUCC(ret) && iter != any_tables.end(); iter++) {
@@ -767,14 +691,6 @@ int ObCreateViewResolver::collect_dependency_infos(ObQueryCtx *query_ctx,
 
   return ret;
 }
-int ObCreateViewResolver::add_undefined_column_infos(ObIArray<SelectItem> &select_items,
-                                                     ObTableSchema &table_schema,
-                                                     const common::ObIArray<ObString> &column_list)
-{
-  int ret = OB_SUCCESS;
-  return ret;
-}
-
 int ObCreateViewResolver::add_column_infos(ObSelectStmt &select_stmt,
                                            ObTableSchema &table_schema,
                                            ObIAllocator &alloc,

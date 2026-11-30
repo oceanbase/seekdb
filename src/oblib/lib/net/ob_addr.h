@@ -116,7 +116,6 @@ public:
   bool set_ipv6_addr(const uint64_t ipv6_high, const uint64_t ipv6_low, const int32_t port);
   bool set_unix_addr(const char *unix_path);
 
-  int parse_from_cstring(const char *ip_str);
   int parse_from_string(const ObString &str);
   bool as_mask(int64_t mask_bits, int32_t version = IPV4);
   ObAddr &as_subnet(const ObAddr &mask);
@@ -128,14 +127,12 @@ public:
   bool operator ==(const ObAddr &rv) const;
   bool operator < (const ObAddr &rv) const;
   bool operator > (const ObAddr &rv) const;
-  bool is_equal_except_port(const ObAddr &rv) const;
   inline int32_t get_version() const { return version_; }
   inline int32_t get_port() const { return port_; }
   inline uint32_t get_ipv4() const { return ip_.v4_; }
   inline const char* get_unix_path() const { return ip_.unix_path_; }
   uint64_t get_ipv6_high() const;
   uint64_t get_ipv6_low() const;
-  void set_port(int32_t port);
   void set_max();
   bool is_valid() const;
   int compare(const ObAddr &rv) const;

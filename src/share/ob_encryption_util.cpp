@@ -88,23 +88,6 @@ int cipher_error(const crypto::OperationResult &result, const int backend_error)
 }
 } // namespace
 
-int ObBlockCipher::get_key_length(const ObCipherOpMode opmode)
-{
-  const crypto::CipherInfo info = crypto::cipher_info(static_cast<uint32_t>(opmode));
-  return info.result.code == crypto::Code::Ok ? static_cast<int>(info.key_len) : 0;
-}
-
-bool ObBlockCipher::is_need_iv(const ObCipherOpMode opmode)
-{
-  return get_iv_length(opmode) != 0;
-}
-
-bool ObBlockCipher::is_need_aead(const ObCipherOpMode opmode)
-{
-  const crypto::CipherInfo info = crypto::cipher_info(static_cast<uint32_t>(opmode));
-  return info.result.code == crypto::Code::Ok && info.aead;
-}
-
 bool ObBlockCipher::is_need_padding(const ObCipherOpMode opmode)
 {
   const crypto::CipherInfo info = crypto::cipher_info(static_cast<uint32_t>(opmode));
@@ -115,22 +98,6 @@ int64_t ObBlockCipher::get_iv_length(const ObCipherOpMode opmode)
 {
   const crypto::CipherInfo info = crypto::cipher_info(static_cast<uint32_t>(opmode));
   return info.result.code == crypto::Code::Ok ? static_cast<int64_t>(info.iv_len) : 0;
-}
-
-int64_t ObBlockCipher::get_ciphertext_length(const ObCipherOpMode opmode, const int64_t data_len)
-{
-  int64_t size = data_len;
-  if (is_need_padding(opmode)) {
-    size = -1;
-    if (data_len >= 0 && static_cast<uint64_t>(data_len) <= std::numeric_limits<size_t>::max()) {
-      const crypto::OperationResult result =
-          crypto::ciphertext_size(static_cast<uint32_t>(opmode), static_cast<size_t>(data_len));
-      if (result.code == crypto::Code::Ok && result.size <= static_cast<uint64_t>(INT64_MAX)) {
-        size = static_cast<int64_t>(result.size);
-      }
-    }
-  }
-  return size;
 }
 
 bool ObBlockCipher::is_valid_cipher_opmode(const ObCipherOpMode opmode)

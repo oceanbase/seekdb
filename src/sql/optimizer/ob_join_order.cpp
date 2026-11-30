@@ -1328,52 +1328,6 @@ int ObJoinOrder::check_can_use_vec_primary_opt(const uint64_t ref_table_id,
   return ret;
 }
 
-int ObJoinOrder::process_basic_vec_info_for_index_merge_node(const ObDMLStmt *stmt,
-                                                            const uint64_t table_id,
-                                                            const uint64_t ref_table_id,
-                                                            IndexMergePath* index_merge_path,
-                                                            ObIndexMergeNode* root_node)
-{
-  int ret = OB_SUCCESS;
-  ObSqlSchemaGuard *schema_guard = nullptr;
-  const ObTableSchema *index_schema = nullptr;
-  const ObTableSchema *vec_index_schema = nullptr;
-  const ObSelectStmt *select_stmt = NULL;
-  uint64_t vec_index_id = OB_INVALID_ID;
-  bool has_aggr = false;
-  bool vector_index_match = false;
-  ObRawExpr *vector_expr = nullptr;
-  ObIndexType index_type = INDEX_TYPE_MAX;
-
-  if (OB_ISNULL(stmt) || OB_ISNULL(index_merge_path) || OB_ISNULL(root_node)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if ((OB_ISNULL(schema_guard = OPT_CTX.get_sql_schema_guard()))) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (stmt->is_select_stmt() && FALSE_IT(select_stmt = static_cast<const ObSelectStmt*>(stmt))) {
-  } else if (nullptr != select_stmt && FALSE_IT(has_aggr = select_stmt->get_aggr_item_size() > 0)) {
-  } else if (OB_FALSE_IT(vector_expr = stmt->get_first_vector_expr())) {
-  } else if (OB_FAIL(get_vector_index_tid_from_expr(schema_guard, vector_expr, table_id, ref_table_id, has_aggr, vector_index_match, vec_index_id, index_type))) {
-  } else if (vec_index_id == OB_INVALID_ID || !vector_index_match) {
-    // not vec expr column, ignore
-  } else if (OB_FAIL(index_merge_path->vec_idx_info_.vec_index_ids_.push_back(vec_index_id))) {
-  } else if (OB_FAIL(schema_guard->get_table_schema(vec_index_id, vec_index_schema))) {
-  } else if (OB_ISNULL(vec_index_schema)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (vec_index_schema->is_vec_hnsw_index()) {
-    index_merge_path->vec_idx_info_.inited_ = true;
-    index_merge_path->vec_idx_info_.vec_extra_info_.set_vec_idx_type(ObVecIndexType::VEC_INDEX_ADAPTIVE_SCAN);
-    double selectivity = 0.5;
-    if (FAILEDx(ObVectorIndexUtil::set_vector_index_param(vec_index_schema,
-                                                                index_merge_path->vec_idx_info_.vec_extra_info_,
-                                                                selectivity,
-                                                                vector_expr,
-                                                                stmt))) {
-    } else if (OB_FAIL(ObVectorIndexUtil::set_adaptive_try_path(index_merge_path->vec_idx_info_.vec_extra_info_, false))) {
-    }
-  }
-  return ret;
-}
-
 int ObJoinOrder::process_vec_index_info(const ObDMLStmt *stmt,
                                         const uint64_t table_id,
                                         const uint64_t ref_table_id,

@@ -334,11 +334,6 @@ public:
       const int64_t task_id,
       const ObString &message);
 
-  static int update_status_and_message(
-      common::ObISQLClient &proxy,
-      const int64_t task_id,
-      const int64_t task_status,
-      ObString &message);
 
   static int update_ret_code_and_message(
       common::ObISQLClient &proxy,
@@ -377,16 +372,7 @@ public:
       ObDDLSliceInfo &ddl_slice_info,
       bool &is_idempotence_mode);
 
-  static int transform_tablet_ranges(
-      const common::ObTabletID &tablet_id,
-      const common::ObIArray<blocksstable::ObDatumRange> &store_ranges,
-      ObIAllocator &allocator,
-      sql::ObPxTabletRange &tablet_range);
 
-  static int transform_store_ranges(
-      const sql::ObPxTabletRange &tablet_range,
-      ObIAllocator &allocator,
-      common::ObIArray<blocksstable::ObDatumRange> &store_ranges);
 
 
   static int delete_record(

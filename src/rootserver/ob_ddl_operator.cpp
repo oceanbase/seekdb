@@ -2033,23 +2033,6 @@ int ObDDLOperator::alter_index_table_parallel(
   return ret;
 }
 
-//hualong delete later
-//int ObDDLOperator::log_ddl_operation(ObSchemaOperation &ddl_operation,
-//                                     ObMySQLTransaction &trans)
-//{
-//  int ret = OB_SUCCESS;
-//  ObSchemaService *schema_service = schema_service_.get_schema_service();
-//  if (OB_ISNULL(schema_service)) {
-//    ret = OB_ERR_UNEXPECTED;
-//    LOG_WARN("schema_service is NULL", K(ret));
-//  } else if (OB_FAIL(schema_service->log_operation(ddl_operation, &trans))) {
-//    RS_LOG(WARN, "failed to log ddl operation!", K(ret));
-//  } else {
-//    // do-nothing
-//  }
-//  return ret;
-//}
-
 int ObDDLOperator::alter_table_options(
     ObSchemaGetterGuard &schema_guard,
     ObTableSchema &new_table_schema,

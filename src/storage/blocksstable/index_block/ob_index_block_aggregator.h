@@ -456,7 +456,6 @@ public:
   int init(const ObDataStoreDesc &store_desc, ObIAllocator &allocator);
   int eval(const ObIndexBlockRowDesc &row_desc);
   int get_index_agg_result(ObIndexBlockRowDesc &row_desc);
-  int get_index_row_agg_info(ObIndexRowAggInfo &index_row_agg_info, ObIAllocator &allocator);
   inline bool need_data_aggregate() const { return need_data_aggregate_ && !has_reused_null_agg_in_this_micro_block_; };
   inline int64_t get_max_agg_size() { return skip_index_aggregator_.get_max_agg_size(); }
   inline int64_t get_row_count() const { return aggregate_info_.row_count_; }

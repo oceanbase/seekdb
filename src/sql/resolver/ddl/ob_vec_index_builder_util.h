@@ -288,11 +288,6 @@ private:
       const int64_t main_table_rowkey_size,
       int64_t &total_column_cnt, 
       int64_t &index_column_cnt);
-  static int get_spiv_column_cnt(
-      const ObIndexType index_type,
-      const int64_t main_table_rowkey_size,
-      int64_t &total_column_cnt,
-      int64_t &index_column_cnt);
   static int push_back_rowkey_col(
       ObIArray<const ObColumnSchemaV2 *> &cols,
       const ObTableSchema &data_schema,

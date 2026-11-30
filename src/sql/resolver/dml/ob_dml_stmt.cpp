@@ -2037,20 +2037,6 @@ int ObDMLStmt::get_semi_right_subquery_stmts(ObIArray<ObSelectStmt*> &child_stmt
   return ret;
 }
 
-int ObDMLStmt::get_subquery_stmts(common::ObIArray<ObSelectStmt*> &child_stmts) const
-{
-  int ret = OB_SUCCESS;
-  for (int64_t j = 0; OB_SUCC(ret) && j < get_subquery_expr_size(); ++j) {
-    ObQueryRefRawExpr *subquery_ref = subquery_exprs_.at(j);
-    if (OB_ISNULL(subquery_ref) ||
-        OB_ISNULL(subquery_ref->get_ref_stmt())) {
-      ret = OB_ERR_UNEXPECTED;
-    } else if (OB_FAIL(child_stmts.push_back(subquery_ref->get_ref_stmt()))) {
-    }
-  }
-  return ret;
-}
-
 int ObDMLStmt::get_table_item(const ObSQLSessionInfo *session_info,
                               const ObString &database_name,
                               const ObString &object_name,
@@ -2329,24 +2315,6 @@ int ObDMLStmt::generate_func_table_name(ObIAllocator &allocator, ObString &table
   int64_t pos = 0;
   const uint64_t OB_MAX_SUBQUERY_NAME_LENGTH = 64;
   const char *SUBQUERY_VIEW = "FUNC_TABLE";
-  char buf[OB_MAX_SUBQUERY_NAME_LENGTH];
-  int64_t buf_len = OB_MAX_SUBQUERY_NAME_LENGTH;
-  if (OB_FAIL(BUF_PRINTF("%s", SUBQUERY_VIEW))) {
-  } else if (OB_FAIL(append_id_to_view_name(buf, OB_MAX_SUBQUERY_NAME_LENGTH, pos, false))) {
-  } else {
-    ObString generate_name(pos, buf);
-    if (OB_FAIL(ob_write_string(allocator, generate_name, table_name))) {
-    }
-  }
-  return ret;
-}
-
-int ObDMLStmt::generate_json_table_name(ObIAllocator &allocator, ObString &table_name)
-{
-  int ret = OB_SUCCESS;
-  int64_t pos = 0;
-  const uint64_t OB_MAX_SUBQUERY_NAME_LENGTH = 64;
-  const char *SUBQUERY_VIEW = "JSON_TABLE";
   char buf[OB_MAX_SUBQUERY_NAME_LENGTH];
   int64_t buf_len = OB_MAX_SUBQUERY_NAME_LENGTH;
   if (OB_FAIL(BUF_PRINTF("%s", SUBQUERY_VIEW))) {

@@ -1270,39 +1270,6 @@ int ObVectorIndexUtil::check_distance_algorithm_match(
   return ret;
 }
 
-int ObVectorIndexUtil::get_index_name_prefix(
-  const schema::ObTableSchema &index_schema,
-  ObString &prefix)
-{
-  int ret = OB_SUCCESS;
-  if (!index_schema.is_vec_index()) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (index_schema.is_vec_rowkey_vid_type() || index_schema.is_vec_vid_rowkey_type()) {
-    ret = OB_ERR_UNEXPECTED;
-  } else {
-    ObString tmp_table_name = index_schema.get_table_name();
-    const int64_t table_name_len = tmp_table_name.length();
-    const char* delta_buffer_table = "";
-    const char* index_id_table = "_index_id_table";
-    const char* index_snapshot_data_table = "_index_snapshot_data_table";
-    int64_t assign_len = 0;
-
-    if (index_schema.is_vec_delta_buffer_type()) {
-      assign_len = table_name_len - strlen(delta_buffer_table);
-    } else if (index_schema.is_vec_index_id_type()) {
-      assign_len = table_name_len - strlen(index_id_table);
-    } else if (index_schema.is_vec_index_snapshot_data_type()) {
-      assign_len = table_name_len - strlen(index_snapshot_data_table);
-    } else {
-      ret = OB_ERR_UNEXPECTED;
-    }
-    if (OB_SUCC(ret)) {
-      prefix.assign_ptr(tmp_table_name.ptr(), assign_len);
-    }
-  }
-  return ret;
-}
-
 int ObVectorIndexUtil::check_ivf_lob_inrow_threshold(
     const ObString &database_name,
     const ObString &table_name,
@@ -1896,37 +1863,6 @@ int ObVectorIndexUtil::check_rowkey_cid_table_readable(
   return ret;
 }
 
-int ObVectorIndexUtil::check_hybrid_embedded_vec_table_readable(
-  share::schema::ObSchemaGetterGuard *schema_guard,
-  const ObTableSchema &data_table_schema,
-  uint64_t &tid,
-  const bool allow_unavailable)
-{
-  int ret = OB_SUCCESS;
-  ObSEArray<ObAuxTableMetaInfo, 16> simple_index_infos;
-  
-  tid = OB_INVALID_ID;
-  
-  if (OB_ISNULL(schema_guard) || !data_table_schema.is_user_table()) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(data_table_schema.get_simple_index_infos(simple_index_infos))) {
-  } else {
-    for (int64_t i = 0; OB_SUCC(ret) && i < simple_index_infos.count() && tid == OB_INVALID_ID; ++i) {
-      const ObTableSchema *index_table_schema = nullptr;
-      if (OB_FAIL(schema_guard->get_table_schema( simple_index_infos.at(i).table_id_, index_table_schema))) {
-      } else if (OB_ISNULL(index_table_schema)) {
-        ret = OB_TABLE_NOT_EXIST;
-      } else if (!allow_unavailable && !index_table_schema->can_read_index()) {
-      } else if (!index_table_schema->is_hybrid_vec_index_embedded_type()) {
-        // skip not spec index type
-      } else {
-        tid = simple_index_infos.at(i).table_id_;
-      }
-    }
-  }
-  return ret;
-}
-
 int ObVectorIndexUtil::check_hybrid_embedded_vec_cid_table_readable(
   share::schema::ObSchemaGetterGuard *schema_guard,
   const ObTableSchema &data_table_schema,
@@ -2174,48 +2110,6 @@ int ObVectorIndexUtil::get_vector_index_tid(
           } else if (OB_FAIL(has_same_cascaded_col_id(data_table_schema, *col_schema, col_id, has_same_col_id))) {
           } else if (has_same_col_id) {
             tid = simple_index_infos.at(i).table_id_;
-          }
-        }
-      }
-    }
-  }
-  return ret;
-}
-
-// Notice: only used in ivf dml
-int ObVectorIndexUtil::get_vector_index_tids(share::schema::ObSchemaGetterGuard *schema_guard,
-                                            const ObTableSchema &data_table_schema,
-                                            const ObIndexType index_type,
-                                            const int64_t col_id,
-                                            ObIArray<IvfIndexTableInfo> &tids)
-{
-  int ret = OB_SUCCESS;
-  ObSEArray<ObAuxTableMetaInfo, 16> simple_index_infos;
-  
-  if (OB_ISNULL(schema_guard) || !share::schema::is_local_vec_ivf_index(index_type) || !data_table_schema.is_user_table()) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(data_table_schema.get_simple_index_infos(simple_index_infos))) {
-  }
-  for (int64_t i = 0; OB_SUCC(ret) && i < simple_index_infos.count(); ++i) {
-    const ObTableSchema *index_table_schema = nullptr;
-    if (OB_FAIL(schema_guard->get_table_schema( simple_index_infos.at(i).table_id_, index_table_schema))) {
-    } else if (OB_ISNULL(index_table_schema)) {
-      ret = OB_TABLE_NOT_EXIST;
-    } else if (index_table_schema->get_index_type() != index_type) {
-    } else {
-      bool has_same_col_id = false;
-      for (int64_t j = 0; OB_SUCC(ret) && j < index_table_schema->get_column_count() && !has_same_col_id; j++) {
-        const ObColumnSchemaV2 *col_schema = nullptr;
-        if (OB_ISNULL(col_schema = index_table_schema->get_column_schema_by_idx(j))) {
-          ret = OB_ERR_UNEXPECTED;
-        } else if (!col_schema->is_vec_ivf_center_id_column() &&
-                  !index_table_schema->is_vec_ivfsq8_meta_index() &&
-                  !index_table_schema->is_vec_ivfpq_pq_centroid_index() &&
-                  !index_table_schema->is_vec_ivfpq_code_index() &&
-                  !index_table_schema->is_vec_ivfpq_rowkey_cid_index()) {
-        } else if (OB_FAIL(has_same_cascaded_col_id(data_table_schema, *col_schema, col_id, has_same_col_id))) {
-        } else if (has_same_col_id) {
-          if (OB_FAIL(tids.push_back(IvfIndexTableInfo(simple_index_infos.at(i).table_id_, index_table_schema->get_schema_version())))) {
           }
         }
       }

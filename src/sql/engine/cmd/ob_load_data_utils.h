@@ -64,10 +64,7 @@ public:
   ObParallelTaskController() : max_parallelism_(0), task_cnt_(0), processing_cnt_(0) {}
   ~ObParallelTaskController() {}
   int init(int64_t max_parallelism);
-  int on_next_task();
-  int on_task_finished();
   int64_t get_next_task_id() { return task_cnt_++; }
-  void wait_all_task_finish(const char *task_name = NULL, int64_t until_ts = INT64_MAX);
   int64_t get_processing_task_cnt() { return ATOMIC_LOAD(&processing_cnt_); }
   int64_t get_total_task_cnt() { return task_cnt_; }
   int64_t get_max_parallelism() { return max_parallelism_; }
@@ -232,7 +229,6 @@ public:
   int init();
   int register_job(const ObLoadDataGID &id, ObLoadDataStat *job_status);
   int unregister_job(const ObLoadDataGID &id, ObLoadDataStat *&job_status);
-  int get_job_status(const ObLoadDataGID &id, ObLoadDataStat *&job_status);
   int get_all_job_status(ObGetAllJobStatusOp &job_status_op);
 private:
   typedef common::hash::ObHashMap<ObLoadDataGID, ObLoadDataStat*,

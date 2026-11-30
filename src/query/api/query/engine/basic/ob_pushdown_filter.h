@@ -428,7 +428,6 @@ public:
   virtual OB_INLINE int set_op_type(const ObRawExpr &raw_expr);
   OB_INLINE ObWhiteFilterOperatorType get_op_type() const { return op_type_; }
   virtual int get_filter_val_meta(common::ObObjMeta &obj_meta) const;
-  int get_filter_in_val_meta(int64_t arg_idx, common::ObObjMeta &obj_meta) const;
   inline virtual ObObjType get_filter_arg_obj_type(int64_t arg_idx) const
   {
     const ObExpr *expr = WHITE_OP_IN == op_type_ ? expr_->args_[1] : expr_;
@@ -809,9 +808,6 @@ public:
       const common::ObIArray<share::schema::ObColumnParam *> &col_params,
       const common::ObIArray<int32_t> &output_projector,
       const bool need_padding);
-  int pull_up_common_node(
-      const common::ObIArray<uint32_t> &filter_indexes,
-      ObPushdownFilterExecutor *&common_filter_executor);
   virtual int init_evaluated_datums(bool &is_valid) { return common::OB_NOT_SUPPORTED; }
   virtual int execute_external_filter(ObExternalFilterExecutionContext &context)
   {
@@ -1148,7 +1144,6 @@ public:
   { return datum_params_.at(datum_params_.count() - 1); }
   OB_INLINE bool null_param_contained() const { return null_param_contained_; }
   virtual int exist_in_set(const common::ObDatum &datum, bool &is_exist) const;
-  int exist_in_datum_array(const common::ObDatum &datum, bool &is_exist, const int64_t offset = 0) const;
   // Evaluate one materialized datum with this white-filter predicate.  The
   // predicate owns comparison semantics; readers only materialize datums.
   int filter_datum(const common::ObDatum &datum, bool &filtered) const;

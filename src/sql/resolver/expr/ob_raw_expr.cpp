@@ -5151,15 +5151,6 @@ int ObWinFunRawExpr::inner_deep_copy(ObIRawExprCopier &copier)
   return ret;
 }
 
-int64_t ObWinFunRawExpr::get_partition_param_index(int64_t index)
-{
-  int64_t count = agg_expr_ != NULL ? agg_expr_->get_param_count() : 0;
-  count = pl_agg_udf_expr_ != NULL ? count + 1 : count;
-  count += func_params_.count();
-  count += index;
-  return count;
-}
-
 
 int ObWinFunRawExpr::replace_expr(const ObIArray<ObRawExpr *> &other_exprs,
                                   const ObIArray<ObRawExpr *> &new_exprs)

@@ -60,7 +60,6 @@ public:
       ObIArray<int64_t> &schema_version_res);
   int wait_task_ready(const int64_t task_id, const int64_t wait_us);
   int remove_task(const int64_t task_id);
-  int reserve_schema_version(const uint64_t schema_version_count);
 private:
   virtual void run1() override;
   int check_task_ready_(const int64_t task_id, bool &ready);

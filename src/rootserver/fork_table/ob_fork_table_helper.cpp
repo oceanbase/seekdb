@@ -415,35 +415,6 @@ int ObForkTableHelper::copy_table_autoinc_seq_info_()
 
 // TODO(fankun.fan): copy table statistics
 // TODO(fankun.fan): copy table statistics
-int ObForkTableHelper::copy_stat_info_(const char *table_name,
-                                       const uint64_t src_table_id,
-                                       const int64_t src_part_id,
-                                       const uint64_t dst_table_id,
-                                       const int64_t dst_part_id)
-{
-  int ret = OB_SUCCESS;
-  int64_t affected_rows = 0;
-  const char *table_schema = get_table_schema_(table_name);
-  ObSqlString sql_string;
-
-  if (OB_ISNULL(table_name) || OB_ISNULL(table_schema)) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (
-      OB_FAIL(sql_string.assign_fmt(
-          "REPLACE INTO %s (table_id, partition_id, %s) "
-          "SELECT %" PRIu64 ", %" PRId64 ", %s FROM %s "
-          "WHERE table_id = %" PRIu64 " AND partition_id = %" PRId64 "",
-          table_name, table_schema, dst_table_id, dst_part_id, table_schema,
-          table_name, src_table_id, src_part_id))) {
-  } else if (OB_FAIL(
-                 trans_.write(sql_string.ptr(), affected_rows))) {
-  } else if (OB_UNLIKELY(affected_rows < 0)) {
-    ret = OB_ERR_UNEXPECTED;
-  }
-
-  return ret;
-}
-
 // TODO(fankun.fan): copy table statistics
 const char *ObForkTableHelper::get_table_schema_(const char *table_name)
 {

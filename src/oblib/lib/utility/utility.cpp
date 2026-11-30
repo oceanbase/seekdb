@@ -1961,18 +1961,6 @@ int ObInOutBandwidthThrottle::get_rate(int64_t &rate)
   return ret;
 }
 
-int ObInOutBandwidthThrottle::limit_in_and_sleep(
-    const int64_t bytes, const int64_t last_active_time, const int64_t max_idle_time)
-{
-  int ret = OB_SUCCESS;
-  int64_t sleep_us = 0;
-
-  if (OB_FAIL(in_throttle_.limit_and_sleep(bytes, last_active_time, max_idle_time, sleep_us))) {
-  }
-
-  return ret;
-}
-
 int ObInOutBandwidthThrottle::limit_out_and_sleep(
     const int64_t bytes, const int64_t last_active_time, const int64_t max_idle_time, int64_t *need_sleep_us)
 {

@@ -104,12 +104,6 @@ public:
   int assign(const ObRowDesc &other);
 
 private:
-  struct DescIndex
-  {
-    Desc desc_;
-    int64_t idx_;
-  };
-private:
   static const int64_t MAX_COLUMNS_COUNT = common::OB_ROW_MAX_COLUMNS_COUNT; // 4224
   static uint64_t HASH_COLLISIONS_COUNT;
   // data members

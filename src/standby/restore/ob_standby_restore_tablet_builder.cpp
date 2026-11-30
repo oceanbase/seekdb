@@ -272,32 +272,6 @@ void ObStandbyRestoreTableInfoMgr::reuse()
   }
 }
 
-int ObStandbyRestoreTableInfoMgr::remove_tablet_table_info(const common::ObTabletID &tablet_id)
-{
-  int ret = OB_SUCCESS;
-  ObStandbyRestoreTabletTableInfoMgr *tablet_table_info_mgr = nullptr;
-
-  if (!is_inited_) {
-    ret = OB_NOT_INIT;
-    LOG_WARN("storage ha table info mgr do not init", K(ret));
-  } else if (!tablet_id.is_valid()) {
-    ret = OB_INVALID_ARGUMENT;
-    LOG_WARN("remove tablet table key mgr get invalid argument", K(ret), K(tablet_id));
-  } else {
-    common::SpinWLockGuard guard(lock_);
-    if (OB_FAIL(table_info_mgr_map_.erase_refactored(tablet_id, &tablet_table_info_mgr))) {
-      LOG_WARN("failed to erase tablet table key mgr", K(ret), K(tablet_id));
-    } else if (nullptr == tablet_table_info_mgr) {
-      //do nothing
-    } else {
-      tablet_table_info_mgr->~ObStandbyRestoreTabletTableInfoMgr();
-      ob_free(tablet_table_info_mgr);
-      tablet_table_info_mgr = nullptr;
-    }
-  }
-  return ret;
-}
-
 int ObStandbyRestoreTableInfoMgr::get_table_keys(
     const common::ObTabletID &tablet_id,
     common::ObIArray<ObITable::TableKey> &table_keys)

@@ -136,14 +136,6 @@ public:
       const ObStorageSchema *storage_schema,
       blocksstable::ObWholeDataStoreDesc &data_desc);
 
-  static int get_compact_meta_array(
-      ObTablet &tablet,
-      ObIArray<blocksstable::ObSSTable *> &sstables,
-      const ObTabletDDLParam &ddl_param,
-      const ObITableReadInfo &read_info,
-      const ObStorageSchema *storage_schema,
-      common::ObArenaAllocator &allocator,
-      ObArray<ObDDLBlockMeta> &sorted_metas);
   static int create_ddl_sstable(
       ObTablet &tablet,
       const ObTabletDDLParam &ddl_param,
@@ -185,12 +177,6 @@ public:
       const blocksstable::ObSSTable *&first_major_sstable,
       ObTabletMemberWrapper<ObTabletTableStore> &table_store_wrapper);
 
-  static int get_compact_scn(
-      const share::SCN &ddl_start_scn,
-      ObTableStoreIterator &ddl_sstable_iter,
-      const ObIArray<ObDDLKVHandle> &frozen_ddl_kvs,
-      share::SCN &compact_start_scn,
-      share::SCN &compact_end_scn);
 
   static int freeze_ddl_kv(const ObDDLTableMergeDagParam &param);
 

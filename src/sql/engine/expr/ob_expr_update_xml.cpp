@@ -287,82 +287,6 @@ int ObExprUpdateXml::update_xml_child_text(ObXmlNode *old_node, ObXmlNode *text_
 }
 
 
-int ObExprUpdateXml::update_xml_node(ObMulModeMemCtx* xml_mem_ctx, 
-                                     const ObExpr *expr, 
-                                     ObEvalCtx &ctx, 
-                                     ObXmlUpdateNodeInfoArray &update_array,
-                                     ObIMulModeBase *node)
-{
-  int ret = OB_SUCCESS;
-  ObXmlNode *xml_node = static_cast<ObXmlNode *>(node);
-  ObMulModeNodeType xml_type = xml_node->type();
-  bool is_empty_content = false;
-  if (OB_ISNULL(xml_node)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (xml_type == M_DOCUMENT) {
-    int64_t child_size = xml_node->size();
-    bool is_found = false;
-    for (int64_t i = 0; OB_SUCC(ret) && !is_found && i < child_size ; i++) {
-      ObXmlNode *child_node = xml_node->at(i);
-      if (OB_ISNULL(child_node)) {
-        ret = OB_ERR_UNEXPECTED;
-      } else if (child_node->type() == M_ELEMENT) {
-        xml_node = child_node;
-        is_found = true;
-      }
-    }
-    if (!is_found) {
-      ret = OB_ERR_UNEXPECTED;
-    }
-  } else if (xml_type == M_CONTENT) {
-    if (xml_node->size() > 0) {
-      xml_node = xml_node->at(xml_node->size() - 1);
-    } else {
-      is_empty_content = true;
-    }
-  }
-  if (!is_empty_content) {
-    switch (xml_node->type()) {
-      case M_TEXT: {
-        if (OB_FAIL(update_text_or_attribute_node(xml_mem_ctx, xml_node, expr, ctx, true, update_array[ObUpdateTextType]))) {
-        }
-        break;
-      }
-      case M_ATTRIBUTE: {
-        if (OB_FAIL(update_text_or_attribute_node(xml_mem_ctx, xml_node, expr, ctx, false, update_array[ObUpdateAttributeType]))) {
-        }
-        break;
-      }
-      case M_NAMESPACE: {
-        if (OB_FAIL(update_namespace_node(xml_mem_ctx, xml_node, expr, ctx, update_array[ObUpdateNamespaceType]))) {
-        }
-        break;
-      }
-      case M_COMMENT:
-      case M_CDATA: {
-        if (OB_FAIL(update_cdata_and_comment_node(xml_mem_ctx, xml_node, expr, ctx, update_array[ObUpdateCdateCommentType]))) {
-        }
-        break;
-      }
-      case M_ELEMENT: {
-        if (OB_FAIL(update_element_node(xml_mem_ctx, xml_node, expr, ctx, update_array[ObUpdateElementType]))) {
-        }
-        break;
-      }
-      case M_INSTRUCT: {
-        if (OB_FAIL(update_pi_node(xml_mem_ctx, xml_node, expr, ctx, update_array[ObUpdateInstructType]))) {
-        }
-        break;
-      }
-      default: {
-        ret = OB_NOT_SUPPORTED;
-        break;
-      }
-    }
-  }
-  return ret;
-}
-
 int ObExprUpdateXml::update_pi_node(ObMulModeMemCtx* xml_mem_ctx, 
                                     ObXmlNode *xml_node, 
                                     const ObExpr *expr, 
@@ -573,24 +497,6 @@ int ObExprUpdateXml::get_update_parse_str_info(ObMulModeMemCtx* xml_mem_ctx,
   return ret;
 }
 
-int ObExprUpdateXml::get_update_xml_info(ObMulModeMemCtx* xml_mem_ctx, 
-                                          const ObExpr *expr,
-                                          ObEvalCtx &ctx, 
-                                          ObXmlUpdateNodeInfo *&update_info)
-{
-  INIT_SUCC(ret);
-  ObDatum *datum = nullptr;
-  ObString value_str;
-  ObXmlDocument *xml_doc = NULL;
-  ObObjType val_type = expr->datum_meta_.type_;
-  uint16_t sub_schema_id = expr->obj_meta_.get_subschema_id();
-  if (OB_ISNULL(update_info = static_cast<ObXmlUpdateNodeInfo*>(xml_mem_ctx->allocator_->alloc(sizeof(ObXmlUpdateNodeInfo))))) {
-    ret = OB_ALLOCATE_MEMORY_FAILED;
-  } else if (OB_FAIL(expr->eval(ctx, datum))) {
-  }
-  return ret;
-}
-
 int ObExprUpdateXml::update_namespace_value(ObIAllocator &allocator, ObXmlNode *xml_node, const ObString &ns_value)
 {
   int ret = OB_SUCCESS;
@@ -665,63 +571,6 @@ int ObExprUpdateXml::clear_element_child_node(ObXmlElement *ele_node)
         }
       } else if (OB_FAIL(ele_node->add_attribute(ns, false, 0))) {
       }
-    }
-  }
-  return ret;
-}
-
-int ObExprUpdateXml::update_attribute_xml_node(ObXmlNode *old_node, ObXmlNode *update_node)
-{
-  int ret = OB_SUCCESS;
-  int64_t pos = -1;
-  ObXmlNode *parent = NULL;
-  ObString key;
-  ObXmlElement *ele_node = NULL;
-  if (OB_ISNULL(old_node) || OB_ISNULL(update_node)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_ISNULL(parent = old_node->get_parent())) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (FALSE_IT(key = old_node->get_key())) {
-  } else if (parent->type() != M_ELEMENT) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (FALSE_IT(ele_node = static_cast<ObXmlElement *>(parent))) {
-  } else if (OB_FAIL(ele_node->get_attribute_pos(old_node->type(), key, pos))) {
-  } else if (OB_FAIL(ele_node->remove_attribute(pos))) {
-  } else if (OB_FAIL(remove_and_insert_element_node(ele_node, update_node, 0, false))) {
-  }
-  return ret;
-}
-
-int ObExprUpdateXml::update_namespace_xml_node(ObIAllocator &allocator, ObXmlNode *old_node, ObXmlNode *update_node)
-{
-  int ret = OB_SUCCESS;
-  int64_t pos = -1;
-  ObXmlNode *parent = NULL;
-  ObXmlElement *ele_node = NULL;
-  ObXmlAttribute *ns_node = NULL;
-  ObString key;
-  bool is_default_ns = false;
-  if (OB_ISNULL(old_node) || OB_ISNULL(update_node)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (FALSE_IT(ns_node = static_cast<ObXmlAttribute *>(old_node))) {
-  } else if (OB_ISNULL(parent = ns_node->get_parent())) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (FALSE_IT(key = ns_node->get_key())) {
-  } else if (FALSE_IT(is_default_ns = 0 == key.compare(ObXmlConstants::XMLNS_STRING))) {
-  } else if (parent->type() != M_ELEMENT) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (FALSE_IT(ele_node = static_cast<ObXmlElement *>(parent))) {
-  } else if (OB_FAIL(ele_node->get_attribute_pos(ns_node->type(), key, pos))) {
-  } else if (!is_default_ns && OB_FAIL(update_exist_nodes_ns(ele_node, ns_node))) {
-  } else if (OB_FAIL(ObXMLExprHelper::update_new_nodes_ns(allocator, ele_node, update_node))) {
-  } else {
-    // remove prefix ns: not default ns && ns of element is not this prefix && attr of element not use, remove the prefix xmlns
-    if (!is_default_ns && ele_node->get_ns() != ns_node  && !ele_node->has_attribute_with_ns(ns_node)) {
-      if (OB_FAIL(ele_node->remove_namespace(pos))) {
-      }
-    }
-    if (OB_FAIL(ret)) {
-    } else if (OB_FAIL(remove_and_insert_element_node(ele_node, update_node, 0, false))) {
     }
   }
   return ret;

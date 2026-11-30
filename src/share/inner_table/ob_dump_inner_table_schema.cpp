@@ -133,22 +133,6 @@ int ObDumpInnerTableSchemaUtils::table_name2tname(const ObString &table_name, Ob
   return ret;
 }
 
-int ObDumpInnerTableSchemaUtils::table_name2schema_version(const ObTableSchema &table, ObSqlString &schema_version)
-{
-  int ret = OB_SUCCESS;
-  ObSqlString tmp;
-  OZ (tmp.assign(table.get_table_name()));
-  OZ (replace(tmp, '$', '_'));
-  OZ (upper(tmp));
-  OZ (strip(tmp, '_'));
-  OZ (schema_version.append("OB_"));
-  OZ (schema_version.append(tmp.string()));
-  if ((is_extended_virtual_table(table.get_table_id()) || is_extended_sys_view_table(table.get_table_id()))) {
-    OZ (schema_version.append("_EXTENDED"));
-  }
-  OZ (schema_version.append("_SCHEMA_VERSION"));
-  return ret;
-}
 ///////////////////////////////////////////////////////////////////////////////////////////
 
 int ObInnerTableSchemaDumper::get_schema_pointers_(

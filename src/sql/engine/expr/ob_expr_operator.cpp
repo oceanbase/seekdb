@@ -39,28 +39,6 @@ using namespace common::number;
 using namespace oceanbase::lib;
 namespace sql
 {
-#if defined(__ANDROID__)
-static const ObRawExpr *get_real_cmp_operand_expr(const ObRawExpr *expr)
-{
-  const ObRawExpr *real_expr = expr;
-  while (OB_NOT_NULL(real_expr)
-         && T_FUN_SYS_CAST == real_expr->get_expr_type()
-         && real_expr->has_flag(IS_OP_OPERAND_IMPLICIT_CAST)
-         && real_expr->get_param_count() > 0) {
-    real_expr = real_expr->get_param_expr(0);
-  }
-  return real_expr;
-}
-
-static bool is_string_literal_cmp_operand(const ObRawExpr *expr)
-{
-  const ObRawExpr *real_expr = get_real_cmp_operand_expr(expr);
-  return OB_NOT_NULL(real_expr)
-         && real_expr->is_const_raw_expr()
-         && ob_is_string_type(real_expr->get_data_type());
-}
-#endif
-
 // TODO: use ObRawExprResType instead of ObExprResType in sql executor
 OB_DEF_SERIALIZE_SIMPLE(ObExprResType)
 {
@@ -400,15 +378,12 @@ int ObExprOperator::cast_operand_type(ObObj *params,
    * 2. The path for cast and conv in the CG stage is a bit abnormal, haven't figured it out yet
    * 3. How to handle vectors, how to handle multi-row data? Skip for now, don't convert
    */
-  const bool fallback_old_mode = false;
   if (OB_ISNULL(params) || OB_UNLIKELY(param_num < 0)
       || OB_UNLIKELY(param_num != real_param_num_)) {
     ret = OB_ERR_UNEXPECTED;
     LOG_ERROR("NULL param or invalid number",
         K(params), K(param_num), K(real_param_num_), K(ret));
-  } else if (fallback_old_mode) {
-    // fallback
-  }  else if (OB_UNLIKELY(real_param_num_ <= 0 ||
+  } else if (OB_UNLIKELY(real_param_num_ <= 0 ||
               0 == input_types_.count() ||
               NOT_ROW_DIMENSION != row_dimension_ ||
               /* insert default time, expr generation is not standardized */
@@ -976,39 +951,6 @@ int ObExprOperator::deduce_string_param_calc_type_and_charset(
     OZ(ObExprResultTypeUtil::deduce_max_string_length_extended( session.get_dtc_params(),
         *param_meta, result, length, calc_ls));
     OX (param_meta->set_calc_length(length));
-  }
-  return ret;
-}
-
-int ObExprOperator::is_same_kind_type_for_case(const ObExprResType &type1, const ObExprResType &type2, bool &match)
-{
-  int ret = OB_SUCCESS;
-  match = false;
-  if (OB_UNLIKELY(type1.get_type() >= ObMaxType || type2.get_type() >= ObMaxType)) {
-    ret = OB_ERR_UNEXPECTED;
-    LOG_ERROR("the wrong type", K(type1), K(type2), K(ret));
-  } else {
-    if (ob_is_null(type1.get_type()) || ob_is_null(type2.get_type())) {
-      match = true;
-    } else if (ob_is_varchar_char_type(type1.get_type(), type1.get_collation_type())) {
-      match = ob_is_varchar_char_type(type2.get_type(), type2.get_collation_type());
-    } else if (ob_is_numeric_type(type1.get_type())) {
-      match = ob_is_numeric_type(type2.get_type());
-    } else if (ob_is_datetime_tc(type1.get_type()) || ob_is_otimestampe_tc(type1.get_type())) {
-      match = ob_is_datetime_tc(type2.get_type()) || ob_is_otimestampe_tc(type2.get_type());
-    } else if (ob_is_blob(type1.get_type(), type1.get_collation_type())) {
-      match = ob_is_blob(type2.get_type(), type2.get_collation_type());
-    } else if (ob_is_text(type1.get_type(), type1.get_collation_type())) {
-      match = ob_is_text(type2.get_type(), type2.get_collation_type());
-    } else if (ob_is_varbinary_type(type1.get_type(), type1.get_collation_type())) {
-      match = ob_is_varbinary_type(type2.get_type(), type2.get_collation_type());
-    } else if (ob_is_extend(type1.get_type()) && ob_is_extend(type2.get_type())) {
-      match = (type1.get_accuracy() == type2.get_accuracy());
-    } else if (ob_is_json(type1.get_type())) {
-      match = ob_is_json(type2.get_type());
-    } else if (type1.is_geometry()) {
-      match = type2.is_geometry();
-    }
   }
   return ret;
 }
@@ -2672,41 +2614,6 @@ int ObRelationalExprOperator::pl_udt_compare2(CollectionPredRes &cmp_result,
               }
             }
           }
-        }
-      }
-    }
-  }
-  return ret;
-}
-
-int ObRelationalExprOperator::eval_pl_udt_compare(const ObExpr &expr,
-                                                  ObEvalCtx &ctx,
-                                                  ObDatum &expr_datum)
-{
-  int ret = OB_SUCCESS;
-  ObDatum *l = NULL;
-  ObDatum *r = NULL;
-  OZ(expr.eval_param_value(ctx, l, r));
-  if (OB_SUCC(ret)) {
-    if (l->is_null() || r->is_null()) {
-      expr_datum.set_null();
-    } else {
-      CollectionPredRes cmp_res = CollectionPredRes::COLL_PRED_INVALID;
-      OZ(pl_udt_compare2(cmp_res, *l->extend_obj_, *r->extend_obj_,
-                         ctx.exec_ctx_, get_cmp_op(expr.type_)));
-      if (OB_SUCC(ret)) {
-        switch (cmp_res) {
-          case COLL_PRED_NULL: {
-            expr_datum.set_null();
-            break;
-          }
-          case COLL_PRED_TRUE:
-          case COLL_PRED_FALSE: {
-            expr_datum.set_int32(cmp_res);
-            break;
-          }
-          default:
-            expr_datum.set_int32(0);
         }
       }
     }

@@ -125,7 +125,6 @@ public:
   { return last_; }
   ObIMicroBlockReader *get_reader() const
   { return reader_; }
-  int get_next_border_rows(const ObDatumRowkey &rowkey);
   OB_INLINE bool can_blockscan() const
   { return can_blockscan_ && can_ignore_multi_version_; }
   OB_INLINE bool is_filter_applied() const

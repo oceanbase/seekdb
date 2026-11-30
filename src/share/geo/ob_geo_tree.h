@@ -338,8 +338,6 @@ public:
   virtual void pop_front() = 0;
   virtual int64_t size() const = 0;
   virtual void clear() = 0;
-  static int create_linestring(ObGeoCRS crs, uint32_t srid,
-                               ObIAllocator &allocator, ObLineString*& output);
 };
 
 
@@ -451,8 +449,6 @@ private:
 class ObLinearring : public ObLineString
 {
 public:
-  static int create_linearring(ObGeoCRS crs, uint32_t srid,
-                               ObIAllocator &allocator, ObLinearring*& output);
 };
 
 class ObCartesianLinearring : public ObCartesianLineString, public ObLinearring
@@ -546,8 +542,6 @@ public:
   bool is_tree() const override { return true; }
   void set_data(const ObString& wkb) override { UNUSED(wkb); }
   uint32_t dimension() const { return 2; }
-  static int create_polygon(ObGeoCRS crs, uint32_t srid,
-                            ObIAllocator &allocator, ObPolygon*& output);
   virtual bool empty() const = 0;
   // Total number of inner and outer boundaries
   virtual uint64_t size() const = 0;
@@ -673,8 +667,6 @@ public:
   virtual int resize(int64_t count) = 0;
   virtual void clear() = 0;
   virtual int push_back(const ObGeometry &g) = 0;
-  static int create_collection(ObGeoCRS crs, uint32_t srid,
-                               ObIAllocator &allocator, ObGeometrycollection*& output);
 };
 
 class ObMultipoint : public ObGeometrycollection
@@ -689,8 +681,6 @@ public:
   ~ObMultipoint() {};
 	ObGeoType type() const override { return ObGeoType::MULTIPOINT; }
   int push_back(const ObGeometry& g) { UNUSED(g); return OB_SUCCESS; }
-  static int create_multipoint(ObGeoCRS crs, uint32_t srid,
-                               ObIAllocator &allocator, ObMultipoint*& output);
 };
 
 
@@ -827,8 +817,6 @@ class ObMultilinestring : public ObMulticurve
   ~ObMultilinestring() {};
 	ObGeoType type() const override { return ObGeoType::MULTILINESTRING; }
 
-  static int create_multilinestring(ObGeoCRS crs, uint32_t srid,
-                                    ObIAllocator &allocator, ObMultilinestring*& output);
 };
 
 class ObCartesianMultilinestring : public ObMultilinestring
@@ -969,8 +957,6 @@ public:
   ~ObMultipolygon() {};
 	ObGeoType type() const override { return ObGeoType::MULTIPOLYGON; }
 
-  static int create_multipolygon(ObGeoCRS crs, uint32_t srid,
-                                 ObIAllocator &allocator, ObMultipolygon*& output);
 };
 
 class ObCartesianMultipolygon : public ObMultipolygon

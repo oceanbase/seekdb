@@ -92,47 +92,6 @@ int SharedJoinFilterConstructor::reset_for_rescan()
   return ret;
 }
 
-int SharedJoinFilterConstructor::wait_constructed(ObOperator *join_filter_op,
-                                                      ObRFBloomFilterMsg *bf_msg)
-{
-  int ret = OB_SUCCESS;
-  int64_t loop_time = 0;
-  while (OB_SUCC(ret)) {
-    {
-      ObThreadCondGuard guard(cond_);
-      if (is_bloom_filter_constructed_) {
-        break;
-      }
-      // wait for timeout or until notified.
-      cond_.wait_us(COND_WAIT_TIME_USEC);
-      if (is_bloom_filter_constructed_) {
-        break;
-      }
-    }
-    ++loop_time;
-    if (OB_FAIL(join_filter_op->try_check_status())) {
-    }
-  }
-  if (OB_FAIL(ret)) {
-  } else if (!bf_msg->bloom_filter_.is_inited()) {
-    ret = OB_ERR_UNEXPECTED;
-    LOG_WARN("bloom filter initialized failed, please check the leader worker's error report");
-  }
-  return ret;
-}
-
-int SharedJoinFilterConstructor::notify_constructed()
-{
-  int ret = OB_SUCCESS;
-  {
-    ObThreadCondGuard guard(cond_);
-    is_bloom_filter_constructed_ = true;
-  }
-  if (OB_FAIL(cond_.broadcast())) {
-  }
-  return ret;
-}
-
 bool ObJoinFilterOpInput::check_release()
 {
   bool res = false;

@@ -189,7 +189,6 @@ struct ObOptParamHint
                        const share::ObSysVarClassType sys_var_id,
                        int64_t &val) const;
   bool empty() const { return param_types_.empty();  }
-  int check_and_get_bool_opt_param(const OptParamType param_type, bool &has_opt_param, bool &val) const;
   void reset();
   TO_STRING_KV(K_(param_types), K_(param_vals));
   common::ObSEArray<OptParamType, 1, common::ModulePageAllocator, true> param_types_;

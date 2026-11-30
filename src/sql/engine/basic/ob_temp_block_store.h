@@ -424,7 +424,6 @@ public:
   inline common::DefaultPageAllocator& get_inner_allocator() { return inner_allocator_; }
   inline int64_t has_dumped() const { return block_cnt_on_disk_ > 0; }
   inline int64_t get_last_buffer_mem_size() const { return blk_buf_.capacity(); }
-  static int init_dtl_block_buffer(void* mem, const int64_t size, Block *&block);
   int append_block(const char *buf, const int64_t size);
   int append_block_payload(const char *buf, const int64_t size, const int64_t cnt);
   int alloc_dir_id();

@@ -852,20 +852,6 @@ bool ObBlockManager::DoBlockSweepFunctor::operator()(
   return true;
 }
 
-int ObBlockManager::get_limited_iter_macro_ids(ObArray<MacroBlockId> &ids_array, int max_iteration)
-{
-  int ret = OB_SUCCESS;
-  ObBlockManager::LimitedIterGetBlockFunctor getter(ids_array, max_iteration);
-  if (OB_FAIL(block_map_.for_each(getter))) {
-    if (OB_EAGAIN == ret && OB_SUCCESS == getter.get_ret_code()) {
-      // reach target iteration and early exit
-      ret = OB_SUCCESS;
-    } else {
-    }
-  }
-  return ret;
-}
-
 bool ObBlockManager::LimitedIterGetBlockFunctor::operator()(const MacroBlockId &key, const BlockInfo &value)
 {
   int ret = OB_SUCCESS;

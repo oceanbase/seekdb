@@ -154,11 +154,6 @@ private:
   private:
     ObTabletCreateDeleteMdsUserData &user_data_;
   };
-  class DummyReadMdsFunctor
-  {
-  public:
-    int operator()(const ObTabletCreateDeleteMdsUserData &) { return common::OB_SUCCESS; }
-  };
 };
 
 template <typename T>

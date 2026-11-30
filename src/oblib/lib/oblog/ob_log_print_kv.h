@@ -74,17 +74,6 @@ int logdata_vprintf(char *buf, const int64_t buf_len, int64_t &pos, const char *
 template <typename T>
 constexpr const T & check_char_array(const T &v)
 {
-  #if 0
-  static_assert((false == std::is_array<T>::value
-		 || false == std::is_same<char, typename std::remove_all_extents<T>::type>::value
-		 )
-		&&
-		(false == std::is_pointer<T>::value
-		  || (false == std::is_same<char *, typename std::remove_cv<T>::type>::value
-		    && false == std::is_same<const char *, typename std::remove_cv<T>::type>::value)
-		 ),
-                "logging zero terminated string by K is not supported any more and use KCSTRING instead");
-  #endif
   return v;
 }
 

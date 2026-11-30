@@ -94,44 +94,6 @@ void ObMicroBlockChecksumHelper::reset()
   allocator_.reset();
 }
 
-int ObMicroBlockChecksumHelper::cal_rows_checksum(
-    const common::ObArray<ObColDatums *> &all_col_datums,
-    const int64_t row_count)
-{
-  int ret = OB_SUCCESS;
-  const int64_t col_cnt = all_col_datums.count();
-  if (OB_ISNULL(integer_col_buf_) || OB_ISNULL(integer_col_idx_)) {
-    for (int64_t row_idx = 0; row_idx < row_count; row_idx++) {
-      for (int64_t i = 0; i < col_cnt; ++i) {
-        micro_block_row_checksum_ = all_col_datums[i]->at(row_idx).checksum(micro_block_row_checksum_);
-      }
-    }
-  } else if (OB_ISNULL(col_descs_) || col_cnt != col_descs_->count()) { // defense
-    ret = OB_ERR_UNEXPECTED;
-    STORAGE_LOG(WARN, "unexpect error", K(ret), KPC(col_descs_), K_(integer_col_cnt), K(col_cnt));
-  } else {
-    for (int64_t row_idx = 0; row_idx < row_count; row_idx++) {
-      for (int64_t i = 0, idx = 0; i < col_cnt; ++i) {
-        if (idx < integer_col_cnt_ && integer_col_idx_[idx] == i) {
-          if (all_col_datums[i]->at(row_idx).is_nop()) {
-            integer_col_buf_[idx] = MAGIC_NOP_NUMBER;
-          } else if (all_col_datums[i]->at(row_idx).is_null()) {
-            integer_col_buf_[idx] = MAGIC_NULL_NUMBER;
-          } else {
-            integer_col_buf_[idx] = all_col_datums[i]->at(row_idx).get_int();
-          }
-          ++idx;
-        } else {
-          micro_block_row_checksum_ = all_col_datums[i]->at(row_idx).checksum(micro_block_row_checksum_);
-        }
-      }
-      micro_block_row_checksum_ = ob_crc64_sse42(micro_block_row_checksum_,
-          static_cast<void*>(integer_col_buf_), sizeof(int64_t) * integer_col_cnt_);
-    }
-  }
-  return ret;
-}
-
 int ObMicroBlockChecksumHelper::cal_column_checksum(
     const ObIArray<ObIVector *> &vectors, 
     const int64_t start, 

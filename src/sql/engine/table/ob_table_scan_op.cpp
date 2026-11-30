@@ -2128,13 +2128,6 @@ int ObTableScanOp::inner_get_next_row_for_tsc()
     }
   }
   if (OB_UNLIKELY(OB_ITER_END == ret && OB_NOT_NULL(scan_iter_) && scan_iter_->has_task())) {
-//    ObIPartitionGroup *partition = NULL;
-//    ObIPartitionGroupGuard *guard = NULL;
-//    if (OB_ISNULL(guard)) {
-//    } else if (OB_ISNULL(partition = guard->get_partition_group())) {
-//    } else if (DAS_SCAN_OP->get_scan_param().main_table_scan_stat_.bf_access_cnt_ > 0) {
-//      partition->feedback_scan_access_stat(DAS_SCAN_OP->get_scan_param());
-//    }
     ObDASScanOp *scan_op = DAS_SCAN_OP(*scan_iter_->begin_task_iter());
     if (OB_ISNULL(scan_op)) {
       ret = OB_ERR_UNEXPECTED;
@@ -2239,13 +2232,6 @@ int ObTableScanOp::inner_get_next_batch_for_tsc(const int64_t max_row_cnt)
   }
 
   if (OB_SUCC(ret) && brs_.end_ && OB_NOT_NULL(scan_iter_) && scan_iter_->has_task()) {
-//    ObIPartitionGroup *partition = NULL;
-//    ObIPartitionGroupGuard *guard = NULL;
-//    if (OB_ISNULL(guard)) {
-//    } else if (OB_ISNULL(partition = guard->get_partition_group())) {
-//    } else if (DAS_SCAN_OP->get_scan_param().main_table_scan_stat_.bf_access_cnt_ > 0) {
-//      partition->feedback_scan_access_stat(DAS_SCAN_OP->get_scan_param());
-//    }
     ObDASScanOp *scan_op = DAS_SCAN_OP(*scan_iter_->begin_task_iter());
     ObTableScanParam &scan_param = scan_op->get_scan_param();
     ObTableScanStat &table_scan_stat = GET_PHY_PLAN_CTX(ctx_)->get_table_scan_stat();

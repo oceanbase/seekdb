@@ -291,7 +291,6 @@ class ObMultiBucketLockGuard final
 public:
   [[nodiscard]] ObMultiBucketLockGuard(ObBucketLock &lock, const bool is_write_lock);
   ~ObMultiBucketLockGuard();
-  int lock_multi_buckets(ObIArray<uint64_t> &hash_array);
 private:
   ObBucketLock &lock_;
   bool is_write_lock_;

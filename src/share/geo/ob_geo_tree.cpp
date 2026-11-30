@@ -155,62 +155,6 @@ template int ObGeoTreeUtil::create_geometry<ObGeographMultilinestring>(uint32_t 
 template int ObGeoTreeUtil::create_geometry<ObGeographMultipolygon>(uint32_t srid, ObIAllocator &allocator, ObGeographMultipolygon*& output);
 template int ObGeoTreeUtil::create_geometry<ObGeographGeometrycollection>(uint32_t srid, ObIAllocator &allocator, ObGeographGeometrycollection*& output);
 
-int ObLineString::create_linestring(ObGeoCRS crs, uint32_t srid,
-                                    ObIAllocator &allocator, ObLineString*& output)
-{
-  return ObGeoTreeUtil::create_geometry<ObLineString,
-                                        ObCartesianLineString,
-                                        ObGeographLineString>(crs, srid, allocator, output);
-}
-
-int ObLinearring::create_linearring(ObGeoCRS crs, uint32_t srid,
-                                    ObIAllocator &allocator, ObLinearring*& output)
-{
-  return ObGeoTreeUtil::create_geometry<ObLinearring,
-                                        ObCartesianLinearring,
-                                        ObGeographLinearring>(crs, srid, allocator, output);
-}
-
-int ObPolygon::create_polygon(ObGeoCRS crs, uint32_t srid,
-                              ObIAllocator &allocator, ObPolygon*& output)
-{
-  return ObGeoTreeUtil::create_geometry<ObPolygon,
-                                        ObCartesianPolygon,
-                                        ObGeographPolygon>(crs, srid, allocator, output);
-}
-
-int ObGeometrycollection::create_collection(ObGeoCRS crs, uint32_t srid,
-                                            ObIAllocator &allocator, ObGeometrycollection*& output)
-{
-  return ObGeoTreeUtil::create_geometry<ObGeometrycollection,
-                                        ObCartesianGeometrycollection,
-                                        ObGeographGeometrycollection>(crs, srid, allocator, output);
-}
-
-int ObMultipoint::create_multipoint(ObGeoCRS crs, uint32_t srid,
-                                    ObIAllocator &allocator, ObMultipoint*& output)
-{
-  return ObGeoTreeUtil::create_geometry<ObMultipoint,
-                                        ObCartesianMultipoint,
-                                        ObGeographMultipoint>(crs, srid, allocator, output);
-}
-
-int ObMultilinestring::create_multilinestring(ObGeoCRS crs, uint32_t srid,
-                                              ObIAllocator &allocator, ObMultilinestring*& output)
-{
-  return ObGeoTreeUtil::create_geometry<ObMultilinestring,
-                                        ObCartesianMultilinestring,
-                                        ObGeographMultilinestring>(crs, srid, allocator, output);
-}
-
-int ObMultipolygon::create_multipolygon(ObGeoCRS crs, uint32_t srid,
-                                        ObIAllocator &allocator, ObMultipolygon*& output)
-{
-  return ObGeoTreeUtil::create_geometry<ObMultipolygon,
-                                        ObCartesianMultipolygon,
-                                        ObGeographMultipolygon>(crs, srid, allocator, output);
-}
-
 int ObCartesianPoint::do_visit(ObIGeoVisitor &visitor)
 {
   return visitor.visit(this);

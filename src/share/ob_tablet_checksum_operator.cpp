@@ -63,30 +63,6 @@ ObTabletChecksumItem &ObTabletChecksumItem::operator=(const ObTabletChecksumItem
 
 
 
-int ObTabletChecksumItem::verify_tablet_column_checksum(const ObTabletLocalChecksumItem &local_item) const
-{
-  int ret = OB_SUCCESS;
-
-  // __all_tablet_checksum is keyed by compaction_scn and tablet_id; runtime LS
-  // placement is deliberately not part of the cross-cluster checksum identity.
-  if (tablet_id_ != local_item.tablet_id_) {
-    ret = OB_INVALID_ARGUMENT;
-  } else {
-    // Only compare row_count and column_checksum in the same compaction_scn. The
-    // data checksum may differ between primary and restored copies after medium
-    // compaction, so it is deliberately excluded here.
-    if (compaction_scn_ == local_item.compaction_scn_) {
-      bool is_same_column_checksum = false;
-      if (OB_FAIL(column_meta_.check_equal(local_item.column_meta_, is_same_column_checksum))) {
-      } else if ((row_count_ != local_item.row_count_) || !is_same_column_checksum) {
-        ret = OB_CHECKSUM_ERROR;
-        LOG_DBA_ERROR(OB_CHECKSUM_ERROR, "msg", "fatal checksum error", KR(ret), K(is_same_column_checksum), K(local_item), K(*this));
-      }
-    }
-  }
-  return ret;
-}
-
 int ObTabletChecksumItem::assign(const ObTabletLocalChecksumItem &local_item)
 {
   int ret = OB_SUCCESS;
@@ -229,13 +205,6 @@ int ObTabletChecksumOperator::construct_load_sql_str_(const common::ObIArray<ObT
   return ret;
 }
 
-
-int ObTabletChecksumOperator::update_tablet_checksum_items(
-    ObISQLClient &sql_client,
-    ObIArray<ObTabletChecksumItem> &items)
-{
-  return insert_or_update_tablet_checksum_items_(sql_client, items, true/*is_update*/);
-}
 
 int ObTabletChecksumOperator::insert_or_update_tablet_checksum_items_(
     ObISQLClient &sql_client,
@@ -408,48 +377,6 @@ int ObTabletChecksumOperator::load_all_compaction_scn(
   int64_t cost_time_us = ObTimeUtility::current_time() - start_time_us;
   LOG_INFO("finish to load all compaction_scn", KR(ret), K(cost_time_us),
            K(estimated_timeout_us), K(sql), K(compaction_scn_arr));
-  return ret;
-}
-
-int ObTabletChecksumOperator::is_first_tablet_checksum_exist(
-    common::ObISQLClient &sql_client,
-    const SCN &compaction_scn,
-    bool &is_exist)
-{
-  int ret = OB_SUCCESS;
-  if (OB_UNLIKELY(!compaction_scn.is_valid())) {
-    ret = OB_INVALID_ARGUMENT;
-  }
-  if (OB_SUCC(ret)) {
-    is_exist = false;
-
-    ObSqlString sql;
-    SMART_VAR(ObMySQLProxy::MySQLResult, res) {
-      ObMySQLResult *result = nullptr;
-      uint64_t compaction_scn_val = compaction_scn.get_val_for_inner_table_field();
-      if (OB_FAIL(sql.assign_fmt("SELECT COUNT(*) AS cnt FROM %s WHERE "
-            "compaction_scn >= %" PRIu64 " AND tablet_id = %" PRIu64 "", OB_ALL_TABLET_CHECKSUM_TNAME,
-            compaction_scn_val, ObTabletID::MIN_VALID_TABLET_ID))) {
-      } else if (OB_FAIL(sql_client.read(res, sql.ptr()))) {
-      } else if (OB_ISNULL(result = res.get_result())) {
-        ret = OB_ERR_UNEXPECTED;
-      } else if (OB_FAIL(result->next())) {
-      } else {
-        int64_t cnt = 0;
-        EXTRACT_INT_FIELD_MYSQL(*result, "cnt", cnt, int64_t);
-        if (OB_SUCC(ret)) {
-          if (cnt >= 1) {
-            is_exist = true;
-          } else if (0 == cnt) {
-            is_exist = false;
-          } else {
-            ret = OB_ERR_UNEXPECTED;
-            LOG_WARN("unexpected first tablet checksum count", KR(ret), K(sql), K(cnt));
-          }
-        }
-      }
-    }
-  }
   return ret;
 }
 

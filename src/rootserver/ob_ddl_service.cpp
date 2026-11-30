@@ -67,7 +67,6 @@
 #include "rootserver/ob_objpriv_mysql_ddl_service.h"
 #include "share/tablet/ob_tablet_mapping_operator.h"
 #include "share/ob_autoincrement_service.h"
-#include "storage/ob_micro_block_format_version_helper.h"
 #include "rootserver/ob_create_index_on_empty_table_helper.h"
 #include "share/schema/ob_schema_guard_wrapper.h"  // relocated-definition owner
 #include "share/schema/ob_table_sql_service.h"
@@ -12812,7 +12811,6 @@ int ObDDLService::truncate_table_in_trans(const obcall::ObTruncateTableArg &arg,
     ObSchemaService *schema_service = schema_service_->get_schema_service();
     ObArenaAllocator allocator(ObModIds::OB_RS_PARTITION_TABLE_TEMP);
     ObArray<ObObjPriv> orig_obj_privs_ora;
-    const bool to_recyclebin = false;
     if (table_schemas.count() < 1) {
       ret = OB_ERR_UNEXPECTED;
     } else if (OB_ISNULL(schema_service)) {
@@ -12827,35 +12825,21 @@ int ObDDLService::truncate_table_in_trans(const obcall::ObTruncateTableArg &arg,
     }
     if (OB_SUCC(ret) && OB_FAIL(drop_aux_table_in_truncate(
         orig_table_schema, schema_guard, trans, ddl_operator,
-        USER_INDEX, to_recyclebin))) {
+        USER_INDEX))) {
     } else if (OB_FAIL(drop_aux_table_in_truncate(
         orig_table_schema, schema_guard, trans, ddl_operator,
-        AUX_LOB_META, to_recyclebin))) {
+        AUX_LOB_META))) {
     } else if (OB_FAIL(drop_aux_table_in_truncate(
         orig_table_schema, schema_guard, trans, ddl_operator,
-        AUX_LOB_PIECE, to_recyclebin))) {
+        AUX_LOB_PIECE))) {
     } else {
-      // Two conditions need to be met for placing in the recycle bin:
-      // 1. to_recyclebin is marked
-      // 2. it is not inner table
       if (OB_FAIL(ObPLDDLService::drop_trigger_in_drop_table(trans,
                                                              ddl_operator,
                                                              schema_guard,
                                                              orig_table_schema,
-                                                             to_recyclebin))) {
-      }
-      if (OB_SUCC(ret)) {
-        if (to_recyclebin && !is_inner_table(orig_table_schema.get_table_id())) {
-          if (OB_FAIL(ddl_operator.drop_table_to_recyclebin(orig_table_schema,
-                                                            schema_guard, trans,
-                                                            ddl_stmt_str, true))) {
-          }
-        } else {
-          if (OB_FAIL(ddl_operator.drop_table(orig_table_schema,
-                                              trans, ddl_stmt_str,
-                                              true/*is_truncate_table*/))) {
-          }
-        }
+                                                             false /* to_recyclebin */))) {
+      } else if (OB_FAIL(ddl_operator.drop_table(orig_table_schema, trans, ddl_stmt_str,
+                                                 true /* is_truncate_table */))) {
       }
 
       bool is_truncate_table = false;
@@ -13113,8 +13097,7 @@ int ObDDLService::drop_aux_table_in_truncate(
     ObSchemaGetterGuard &schema_guard,
     ObMySQLTransaction &trans,
     ObDDLOperator &ddl_operator,
-    const ObTableType table_type,
-    const bool to_recyclebin)
+    const ObTableType table_type)
 {
   int ret = OB_SUCCESS;
   
@@ -13149,15 +13132,6 @@ int ObDDLService::drop_aux_table_in_truncate(
     if (OB_FAIL(schema_guard.get_table_schema( tid, aux_table_schema))) {
     } else if (OB_ISNULL(aux_table_schema)) {
       ret = OB_ERR_UNEXPECTED;
-    } else if (to_recyclebin && !is_inner_table(orig_table_schema.get_table_id())) {
-      // support truncate table when recyclebin on
-      if (aux_table_schema->is_in_recyclebin()) {
-        LOG_WARN("the aux table is already in recyclebin");
-      } else if (OB_FAIL(ddl_operator.drop_table_to_recyclebin(*aux_table_schema,
-              schema_guard,
-              trans,
-              NULL))) {
-      }
     } else if (aux_table_schema->is_in_recyclebin()) {
       // if aux table is in recyclebin (not support now), can purge
       if (OB_FAIL(ddl_operator.purge_table_in_recyclebin(

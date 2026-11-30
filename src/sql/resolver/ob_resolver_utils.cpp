@@ -4481,18 +4481,6 @@ bool ObResolverUtils::is_restore_user(ObSQLSessionInfo &session_info)
   return bret;
 }
 
-bool ObResolverUtils::is_drc_user(ObSQLSessionInfo &session_info)
-{
-  int bret = false;
-  const ObString current_user(session_info.get_user_name());
-  if (ObCharset::case_insensitive_equal(current_user, OB_DRC_USER_NAME)) {
-    bret = true;
-  } else {
-    bret = false;
-  }
-  return bret;
-}
-
 int ObResolverUtils::resolve_udf_name(const ObString &name, const ObString &database,
                                       const ObString &package, ObNameCaseMode case_mode,
                                       ObIAllocator &allocator, ObUDFInfo &udf_info)
@@ -4893,77 +4881,6 @@ int ObResolverUtils::check_partial_match_columns(const ObIArray<ObString> &paren
       is_match = true;
     }
   }
-  return ret;
-}
-// description: used to check if the primary key columns and unique constraint
-// columns in the same table are completely matched; the order of each column
-// must be consistent to be considered a complete match.
-//              eg: index(c1, c2) and index(c2, c1) are considered mismatched
-//                  index(c1, c2) and index(c1, c2) are considered a match
-//
-// @return oceanbase error code defined in lib/ob_errno.def
-int ObResolverUtils::check_match_columns_strict(const ObIArray<ObString> &columns_array_1,
-                                                const ObIArray<ObString> &columns_array_2,
-                                                bool &is_match)
-{
-  int ret = OB_SUCCESS;
-  bool is_tmp_match = true;
-  is_match = false;
-  if (columns_array_1.count() == columns_array_2.count() && columns_array_1.count() > 0) {
-    for (int64_t i = 0; is_tmp_match && i < columns_array_1.count(); ++i) {
-      if (columns_array_1.at(i) != columns_array_2.at(i)) {
-        is_tmp_match = false;
-      }
-    }
-    if (is_tmp_match) {
-      is_match = true;
-    }
-  }
-  return ret;
-}
-// description: used to check if two indexes in the same table are completely
-// matched, with columns in the same order and each column's order sequence
-// consistent to be considered a complete match.
-//              eg: index(c1, c2) and index(c2, c1) are considered two different indices
-//                  index(c1, c2 asc) and index(c1, c2 desc) are considered two different indexes
-//                  index(c1 desc, c2) and index(c1 desc, c2) are considered two identical indexes
-//                  index(c1) and index(C1) are considered two different indexes
-//
-// @return oceanbase error code defined in lib/ob_errno.def
-int ObResolverUtils::check_match_columns_strict_with_order(const ObTableSchema *index_table_schema,
-                                                           const ObCreateIndexArg &create_index_arg,
-                                                           bool &is_match)
-{
-  int ret = OB_SUCCESS;
-  bool is_tmp_match = true;
-  ObString tmp_col_name_1;
-  ObString tmp_col_name_2;
-  ObOrderType tmp_order_type_1;
-  ObOrderType tmp_order_type_2;
-  const ObColumnSchemaV2 *tmp_index_col = NULL;
-  const ObIndexInfo &index_info = index_table_schema->get_index_info();
-  is_match = false;
-  if (index_info.get_size() == create_index_arg.index_columns_.count()
-      && create_index_arg.index_columns_.count() > 0) {
-    for (int64_t idx = 0; is_tmp_match && idx < index_info.get_size(); ++idx) {
-      if (OB_ISNULL(tmp_index_col = index_table_schema->get_column_schema(index_info.get_column(idx)->column_id_))) {
-        ret = OB_ERR_UNEXPECTED;
-      } else {
-        tmp_col_name_1 = tmp_index_col->get_column_name_str();
-        tmp_order_type_1 = tmp_index_col->get_order_in_rowkey();
-        tmp_col_name_2 = create_index_arg.index_columns_.at(idx).column_name_;
-        tmp_order_type_2 = create_index_arg.index_columns_.at(idx).order_type_;
-        const bool name_eq = 0 == tmp_col_name_1.case_compare(tmp_col_name_2);
-        if (!name_eq || (tmp_order_type_1 != tmp_order_type_2)) {
-          is_tmp_match = false;
-        }
-      }
-    }
-    if (is_tmp_match) {
-      is_match = true;
-    }
-  }
-
   return ret;
 }
 // description: check the number and type of foreign key columns in the parent and child tables when creating a foreign key

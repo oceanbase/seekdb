@@ -579,13 +579,6 @@ int ObTabletDDLKvMgr::alloc_ddl_kv(
   return ret;
 }
 
-void ObTabletDDLKvMgr::set_ddl_kv(const int64_t idx, ObDDLKVHandle &kv_handle)
-{
-  //only for unittest
-  ddl_kv_handles_[idx] = kv_handle;
-  tail_++;
-}
-
 void ObTabletDDLKvMgr::free_ddl_kv(const int64_t idx)
 {
   int ret = OB_SUCCESS;

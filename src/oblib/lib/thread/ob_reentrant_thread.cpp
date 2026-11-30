@@ -199,12 +199,5 @@ int ObReentrantThread::idle_wait(const int64_t idle_time_ms)
   return ret;
 }
 
-int ObReentrantThread::idle_wait_us(const int64_t idle_time_us)
-{
-  int ret = OB_SUCCESS;
-  ret = get_cond().wait_us(idle_time_us);
-  return ret;
-}
-
 } // end namespace share
 } // end namespace oceanbase

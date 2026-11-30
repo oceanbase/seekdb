@@ -1128,20 +1128,6 @@ int ObTableSqlService::add_columns_for_not_core(ObISQLClient &sql_client,
   return ret;
 }
 
-int ObTableSqlService::add_constraints(ObISQLClient &sql_client,
-                                       const ObTableSchema &table)
-{
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(check_ddl_allowed(table))) {
-  } else if (is_core_table(table.get_table_id())) {
-    // ignore
-  } else if (table.get_constraint_count() > 0) {
-    if (OB_FAIL(add_constraints_for_not_core(sql_client, table))) {
-    }
-  }
-  return ret;
-}
-
 int ObTableSqlService::add_constraints_dml(
     const ObTableSchema &table,
     ObDMLSqlSplicer &cst_dml,
@@ -3410,26 +3396,6 @@ int ObTableSqlService::add_inc_part_info(ObISQLClient &sql_client,
       opt.schema_version_ = schema_version;
       if (OB_FAIL(log_operation_wrapper(opt, sql_client))) {
       }
-    }
-  }
-  return ret;
-}
-
-int ObTableSqlService::update_part_info(ObISQLClient &sql_client,
-                                        const ObTableSchema &ori_table,
-                                        const ObTableSchema &upd_table,
-                                        const int64_t schema_version)
-{
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(check_ddl_allowed(ori_table))) {
-  } else if (is_inner_table(ori_table.get_table_id())) {
-    ret = OB_INVALID_ARGUMENT;
-  } else {
-    const ObPartitionSchema *ori_table_schema = &ori_table;
-    const ObPartitionSchema *upd_table_schema = &upd_table;
-    ObUpdatePartHelper part_helper(ori_table_schema, upd_table_schema,
-                                   schema_version, sql_client);
-    if (OB_FAIL(part_helper.update_partition_info())) {
     }
   }
   return ret;

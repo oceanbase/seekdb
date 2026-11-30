@@ -574,10 +574,6 @@ public:
   static int mb_wc(ObCollationType collation_type,
                    const char *mb, const int64_t mb_size, int32_t &length, int32_t &wc);
   static int wc_mb(ObCollationType collation_type, int32_t wc, char *buff, int32_t buff_len, int32_t &length);
-  static int display_len(ObCollationType collation_type, const ObString &mb, int64_t &width);
-  static int max_display_width_charpos(ObCollationType collation_type, const char *mb, const int64_t mb_size,
-                                       const int64_t max_width, int64_t &char_pos,
-                                       int64_t *total_widta = NULL);
   static const char *charset_name(ObCharsetType charset_type);
   static const char *charset_name(ObCollationType coll_type);
   static const char *collation_name(ObCollationType collation_type);
@@ -603,12 +599,6 @@ public:
   static int check_valid_implicit_convert(ObCollationType src_type, ObCollationType dst_type);
   static int charset_name_by_coll(const ObString &coll_name, common::ObString &cs_name);
   static int charset_name_by_coll(ObCollationType coll_type, common::ObString &cs_name);
-  static int result_collation(const ObCollationLevel level1,
-                              const ObCollationType type1,
-                              const ObCollationLevel level2,
-                              const ObCollationType type2,
-                              ObCollationLevel &res_level,
-                              ObCollationType &res_type);
   static int aggregate_collation_new(
                                 const ObCollationLevel collation_level1,
                                 const ObCollationType collation_type1,
@@ -734,8 +724,6 @@ public:
   static bool is_cjk_charset(ObCollationType collation_type);
   static bool is_valid_connection_collation(ObCollationType collation_type);
   static int trim_end_of_str(const char *buf, int length, char *&trim_end, ObCharsetType ctype);
-  static bool is_valid_nls_collation(ObNLSCollation nls_collation);
-  static ObCollationType ora_charset_type_to_coll_type(ObNlsCharsetId charset_id);
 private:
   static int init_charset_and_arr();
   static int init_charset_info_coll_info(ObCharsetInfo *cs, ObCharsetLoader& loader);

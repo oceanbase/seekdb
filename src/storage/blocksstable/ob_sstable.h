@@ -197,10 +197,6 @@ public:
   int set_upper_trans_version(
       common::ObArenaAllocator &allocator,
       const int64_t upper_trans_version);
-  int backfill_commit_version(
-      common::ObArenaAllocator &allocator,
-      const int64_t commit_version,
-      const share::SCN &filled_tx_scn);
   virtual int64_t get_upper_trans_version() const override
   {
     return meta_cache_.upper_trans_version_;
@@ -301,13 +297,6 @@ public:
     return size;
   }
 
-  /*
-   * Attention! this func will update TableKey::snapshot_version_ & ObSSTableBasicMeta::root_macro_seq_
-   * only call this func for update skip major tablet
-  */
-  int modify_snapshot_and_seq(
-    const int64_t new_major_snapshot,
-    const int64_t new_root_macro_seq);
 public:
   int dump2text(
       const char *dir_name,

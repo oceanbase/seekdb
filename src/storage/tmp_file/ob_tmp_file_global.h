@@ -55,7 +55,6 @@ struct ObTmpFileGlobal final
     FSM_F5 = 4,  // flush meta list rightmost pages
     FSM_FINISHED = 5
   };
-  static int advance_flush_ctx_state(const FlushCtxState cur_stage, FlushCtxState &next_stage);
   static const int64_t INVALID_FLUSH_SEQUENCE = -1;
   static const int32_t FLUSH_TIMER_CNT = 4;
   static const int64_t MAX_FLUSHING_BLOCK_NUM = 200;
@@ -69,7 +68,6 @@ struct ObTmpFileGlobal final
     L5,     // data_list: (0, 8KB); meta_list: 0KB
     MAX
   };
-  static int switch_data_list_level_to_flush_state(const FileList list_level, FlushCtxState &flush_state);
   static const int64_t TMP_FILE_STAT_FREQUENCY = 1 * 1000 * 1000; // 1s
 };
 

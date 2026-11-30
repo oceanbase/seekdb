@@ -756,21 +756,6 @@ int ObPLResolver::check_declare_order(ObPLStmtType type)
 }
 
 
-int ObPLResolver::build_pl_integer_type(ObPLIntegerType type, ObPLDataType &data_type)
-{
-  int ret = OB_SUCCESS;
-  ObDataType scalar_data_type;
-  const ObAccuracy &default_accuracy = ObAccuracy::DDL_DEFAULT_ACCURACY[ObInt32Type];
-  scalar_data_type.set_obj_type(ObInt32Type);
-  scalar_data_type.set_precision(default_accuracy.get_precision());
-  scalar_data_type.set_scale(0);
-  scalar_data_type.set_zero_fill(false);
-  scalar_data_type.meta_.set_scale(scalar_data_type.get_scale());
-  data_type.set_pl_integer_type(type, scalar_data_type);
-  OZ (resolve_sp_integer_constraint(data_type), data_type);
-  return ret;
-}
-
 
 int ObPLResolver::resolve_sp_integer_constraint(ObPLDataType &pls_type)
 {
@@ -8259,35 +8244,6 @@ int ObPLResolver::resolve_cursor(const peg::Node *name, const ObPLBlockNS &ns,
   const auto name_text = name->text();
   return resolve_local_cursor(syntax_text(name_text),
                                ns, index, func, false, false);
-}
-
-int ObPLResolver::resolve_package_cursor(
-  uint64_t package_id, const ObString &cursor_name, int64_t &index, ObPLAstUnit &func)
-{
-  int ret = OB_SUCCESS;
-  int64_t idx = OB_INVALID_INDEX;
-  const ObPLCursor *cursor = NULL;
-  const ObPackageInfo *package_info = NULL;
-  ObPLPackageManager &package_manager = resolve_ctx_.params_.pl_engine_->get_package_manager();
-  OZ (package_manager.get_package_cursor(resolve_ctx_, package_id, cursor_name, cursor, idx));
-  if (OB_SUCC(ret) && OB_ISNULL(cursor)) {
-    ret = OB_ERR_SP_CURSOR_MISMATCH;
-    LOG_WARN("can not found cursor", K(resolve_ctx_.session_info_.get_database_name()), K(cursor_name), K(package_id));
-    LOG_USER_ERROR(OB_ERR_SP_CURSOR_MISMATCH, cursor_name.length(), cursor_name.ptr());
-  }
-  
-  OZ (resolve_ctx_.schema_guard_.get_package_info( package_id, package_info));
-  CK (OB_NOT_NULL(package_info));
-  OZ (ObPLDependencyUtil::add_dependency_object_impl(func.get_dependency_table(),
-                                                     ObSchemaObjVersion(package_info->get_package_id(),
-                                                                        package_info->get_schema_version(),
-                                                                        DEPENDENCY_PACKAGE)));
-  OZ (ObPLDependencyUtil::add_dependency_objects(&func.get_dependency_table(), cursor->get_value().get_ref_objects()));
-  OX (func.set_rps());
-  CK (OB_NOT_NULL(cursor));
-  CK (OB_NOT_NULL(current_block_));
-  OZ (add_external_cursor(current_block_->get_namespace(), NULL, *cursor, index, func));
-  return ret;
 }
 
 int ObPLResolver::resolve_local_cursor(

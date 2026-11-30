@@ -227,27 +227,6 @@ int ObExprNvlUtil::calc_nvl_expr_batch(const ObExpr &expr,
   return ret;
 }
 
-int ObExprNvlUtil::calc_nvl_expr2(const ObExpr &expr, ObEvalCtx &ctx,
-                                  ObDatum &res_datum)
-{
-  int ret = OB_SUCCESS;
-  // nvl(arg0, arg1, arg2)
-  ObDatum *arg0 = NULL;
-  ObDatum *arg1 = NULL;
-  ObDatum *arg2 = NULL;
-  constexpr bool is_udt_type = false;
-  bool v = false;
-
-  if (OB_FAIL(expr.eval_param_value(ctx, arg0, arg1, arg2))) {
-  } else if (OB_FAIL(pl::ObPLDataType::datum_is_null(arg0, is_udt_type, v))) {
-  } else if (!v) {
-    res_datum.set_datum(*arg1);
-  } else {
-    res_datum.set_datum(*arg2);
-  }
-  return ret;
-}
-
 int ObExprNvl::cg_expr(ObExprCGCtx &expr_cg_ctx, const ObRawExpr &raw_expr,
                        ObExpr &rt_expr) const
 {

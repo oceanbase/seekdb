@@ -71,7 +71,6 @@ public:
 
   TO_STRING_KV(K_(macro_handle), K_(offset), K_(header_size));
 
-  static int module_init(ObSharedMacroBlockMgr* &shared_block_mgr);
 
 private:
   class ObBlockDefragmentationTask : public common::ObTimerTask

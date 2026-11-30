@@ -216,11 +216,6 @@ public:
                                 lib::MemoryContext *mem_ctx, bool& res);
 private:
   static int ob_geo_find_unit(const ObGeoUnit *units, const ObString &name, double &factor);
-  static int init_box_by_geo(ObGeometry &geo, lib::MemoryContext& ctx, ObGeogBox *&box_ptr);
-  static void init_boxes_by_cache(ObGeogBox *&box_ptr1, ObGeogBox& box1, 
-                                  ObGeogBox *&box_ptr2, ObGeogBox& box2, 
-                                  ObGeoConstParamCache* const_param_cache, 
-                                  bool is_geo1_cached, bool is_geo2_cached);
   static void init_box_by_cache(ObGeogBox *&box_ptr, ObGeogBox& box, ObCachedGeom* cache);
 };
 

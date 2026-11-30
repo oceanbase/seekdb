@@ -2094,19 +2094,6 @@ void ObOBJLockMap::print()
   lock_map_.for_each(fn);
 }
 
-SCN ObOBJLockMap::get_min_ddl_committed_scn(SCN &flushed_scn)
-{
-  int ret = OB_SUCCESS;
-  SCN min_ddl_committed_scn = SCN::max_scn();
-  GetMinCommittedDDLLogtsFunctor fn(flushed_scn);
-  if (OB_FAIL(lock_map_.for_each(fn))) {
-  } else {
-    min_ddl_committed_scn = fn.get_min_committed_scn();
-  }
-
-  return min_ddl_committed_scn;
-}
-
 int ObOBJLockMap::get_or_create_obj_lock_with_ref_(
     const ObLockID &lock_id,
     ObOBJLock *&obj_lock)
@@ -2251,45 +2238,6 @@ void ObOBJLockMap::remove_lock_record(const ObTableLockOp &lock_op)
     obj_lock->remove_lock_op(lock_op, allocator_);
     lock_map_.revert(obj_lock);
   }
-}
-
-int ObOBJLockMap::remove_lock(const ObLockID &lock_id)
-{
-  int ret = OB_SUCCESS;
-  ObOBJLock *obj_lock = NULL;
-  if (IS_NOT_INIT) {
-    ret = OB_NOT_INIT;
-  } else if (!lock_id.is_valid()) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(get_obj_lock_with_ref_(lock_id, obj_lock))) {
-    if (ret != OB_OBJ_LOCK_NOT_EXIST) {
-    }
-  } else {
-    // WRLockGuard guard(obj_lock->rwlock_);
-    int abs_timeout_us = ObTimeUtility::current_time() + DEFAULT_RWLOCK_TIMEOUT_US;
-    WRLockGuardWithTimeout guard(obj_lock->rwlock_, abs_timeout_us, ret);
-    if (OB_FAIL(ret)) {
-      if (OB_TIMEOUT == ret) {
-        ret = OB_EAGAIN;
-      }
-    } else {
-      obj_lock->set_deleted();
-      obj_lock->reset_without_lock(allocator_);
-      if (OB_FAIL(lock_map_.del(lock_id, obj_lock))) {
-        if (ret != OB_ENTRY_NOT_EXIST) {
-        } else {
-          ret = OB_OBJ_LOCK_NOT_EXIST;
-        }
-      }
-    }
-  }
-  if (OB_NOT_NULL(obj_lock)) {
-    lock_map_.revert(obj_lock);
-  }
-  if (ret == OB_OBJ_LOCK_NOT_EXIST) {
-    ret = OB_SUCCESS;
-  }
-  return ret;
 }
 
 int ObOBJLockMap::recover_obj_lock(const ObTableLockOp &lock_op)

@@ -52,25 +52,6 @@ struct ObUserLoggingCtx;
 class ObDataTypeCastUtil
 {
 public:
-  static int common_string_decimalint_wrap(const ObExpr &expr, const ObString &in_str,
-                                          const ObUserLoggingCtx *user_logging_ctx,
-                                          ObDecimalIntBuilder &res_val);
-  static int common_string_number_wrap(const ObExpr &expr,
-                                      const ObString &in_str,
-                                      const ObUserLoggingCtx *user_logging_ctx,
-                                      ObIAllocator &alloc,
-                                      number::ObNumber &nmb);
-  static int common_uint_int_wrap(const ObExpr &expr, const ObObjType &out_type, uint64_t in_val,
-                                  ObEvalCtx &ctx, int64_t &out_val);
-  static int common_double_float_wrap(const ObExpr &expr, const double in_val, float &out_val);
-  static int common_double_int_wrap(const double in, int64_t &out,
-                                    const int64_t trunc_min_value, const int64_t trunc_max_value);
-  static int common_number_datetime_wrap(const number::ObNumber nmb, const ObTimeConvertCtx &cvrt_ctx,
-                                         int64_t &out_val, const ObCastMode cast_mode,
-                                         bool is_mysql_compat_dates);
-  static int common_number_date_wrap(const number::ObNumber &nmb, const ObCastMode cast_mode,
-                                     int32_t &out_val, bool is_mysql_compat_dates);
-  static int common_string_float_wrap(const ObExpr &expr, const ObString &in_str, float &out_val);
 
   template <typename IN_TYPE>
   static int common_floating_number_wrap(const IN_TYPE in_val,
@@ -459,11 +440,6 @@ inline bool decimal_int_truncated_check(const ObDecimalInt *decint, const int32_
 class ObDatumHexUtils
 {
 public:
-static int hextoraw_string(const ObExpr &expr,
-                    const common::ObString &in_str,
-                    ObEvalCtx &ctx,
-                    ObDatum &res_datum,
-                    bool &has_set_res);
 static int get_uint(const common::ObObjType &in_type,
                     const int8_t scale,
                     const common::ObDatum &in,

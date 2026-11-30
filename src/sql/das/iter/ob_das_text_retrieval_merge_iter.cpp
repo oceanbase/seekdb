@@ -326,37 +326,6 @@ int ObDASTextRetrievalMergeIter::inner_get_next_rows(int64_t &count, int64_t cap
   return ret;
 }
 
-int ObDASTextRetrievalMergeIter::set_rangkey_and_selector(const common::ObIArray<std::pair<ObDocIdExt, int>> &virtual_rangkeys)
-{
-  int ret = OB_SUCCESS;
-  rangekey_size_ = virtual_rangkeys.count();
-  if (OB_UNLIKELY(!force_return_docid_)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (rangekey_size_ > OB_MAX(ir_rtdef_->eval_ctx_->max_batch_size_, 1)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (0 != token_iters_.count()) {
-    int64_t max_size = ir_ctdef_->inv_scan_domain_id_col_->is_batch_result() ? ir_rtdef_->eval_ctx_->max_batch_size_ : 1;
-    if (rangekey_size_ > cache_doc_ids_.count() || rangekey_size_ > max_size) {
-      ret = OB_ERR_UNEXPECTED;
-    }
-    for (int64_t i = 0; OB_SUCC(ret) && i < virtual_rangkeys.count(); ++i) {
-      cache_doc_ids_[i] = virtual_rangkeys.at(i).first;
-      hints_[i] = virtual_rangkeys.at(i).second;
-      cache_relevances_[i] = 0.0;
-      if (OB_UNLIKELY(virtual_rangkeys.at(i).second >= max_size)) {
-        ret = OB_ERR_UNEXPECTED;
-      } else {
-        reverse_hints_[virtual_rangkeys.at(i).second] = i;
-      }
-    }
-    for (int64_t i = 0; OB_SUCC(ret) && i < token_iters_.count(); ++i) {
-      if (OB_FAIL(token_iters_.at(i)->set_query_token_and_rangekey(query_tokens_.at(i), cache_doc_ids_, rangekey_size_))) {
-      }
-    }
-  }
-  return ret;
-}
-
 int ObDASTextRetrievalMergeIter::check_and_prepare()
 {
   int ret = OB_SUCCESS;

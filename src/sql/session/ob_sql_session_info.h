@@ -485,7 +485,6 @@ public:
   void set_affected_rows(const int64_t count) { affected_rows_ = count; }
   int64_t get_affected_rows() const { return affected_rows_; }
   bool has_user_super_privilege() const;
-  bool has_user_process_privilege() const;
   int check_read_only_privilege(const bool read_only,
                                 const ObSqlTraits &sql_traits);
   int check_global_read_only_privilege(const bool read_only,
@@ -538,7 +537,6 @@ public:
 
   bool has_pl_implicit_savepoint();
   void clear_pl_implicit_savepoint();
-  void set_has_pl_implicit_savepoint(bool v);
 
   inline pl::ObPLContext *get_pl_context() { return pl_context_; }
   inline const pl::ObPLContext *get_pl_context() const { return pl_context_; }
@@ -639,8 +637,6 @@ public:
   // This method will retrieve some session data that can be obtained and will not change during the retry process
   // Field initialization
   ObSessionStat &get_session_stat() { return session_stat_; }
-  void update_stat_from_exec_record();
-  void update_stat_from_exec_timestamp();
 
   int save_session(StmtSavedValue &saved_value);
   int save_sql_session(StmtSavedValue &saved_value);

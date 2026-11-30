@@ -263,7 +263,6 @@ class ObAIFuncPromptUtils
 public:
   ObAIFuncPromptUtils() {}
   virtual ~ObAIFuncPromptUtils() {}
-  static int replace_meta_prompt(ObIAllocator &allocator, ObString &meta_prompt, ObString &key, ObString &content, ObString &result);
   DISALLOW_COPY_AND_ASSIGN(ObAIFuncPromptUtils);
 };
 
@@ -293,8 +292,6 @@ public:
   static bool is_completion_type(const ObAIFuncExprInfo *info) {return info->type_ == share::EndpointType::COMPLETION;}
   static bool is_dense_embedding_type(const ObAIFuncExprInfo *info) {return info->type_ == share::EndpointType::DENSE_EMBEDDING;}
   static bool is_rerank_type(const ObAIFuncExprInfo *info) {return info->type_ == share::EndpointType::RERANK;}
-  static int check_info_type_completion(const ObAIFuncExprInfo *info);
-  static int check_info_type_dense_embedding(const ObAIFuncExprInfo *info);
   static int check_info_type_rerank(const ObAIFuncExprInfo *info);
   static bool ob_provider_check(const ObString &provider, const char *str_const) { return provider.case_compare(str_const) == 0; }
   static int get_complete_provider(ObIAllocator &allocator, const ObString &provider, ObAIFuncIComplete *&complete_provider);
@@ -304,20 +301,6 @@ public:
                         const ObAIFuncExprInfo &info,
                         const share::ObAiModelEndpointInfo &endpoint_info,
                         ObArray<ObString> &headers);
-  static int get_complete_body(ObIAllocator &allocator, 
-                               const ObAIFuncExprInfo &info,
-                               const share::ObAiModelEndpointInfo &endpoint_info,
-                               ObString &prompt,
-                               ObString &content, 
-                               ObIJsonBase *&config,
-                               ObIJsonBase *&body);
-  static int set_json_format_config(ObIAllocator &allocator, const ObString &provider, ObIJsonBase *&config);
-  static int get_embed_body(ObIAllocator &allocator, 
-                            const ObAIFuncExprInfo &info,
-                            const share::ObAiModelEndpointInfo &endpoint_info,
-                            ObArray<ObString> &contents,
-                            ObIJsonBase *&config,
-                            ObIJsonBase *&body);
   static int get_rerank_body(ObIAllocator &allocator, 
                              const ObAIFuncExprInfo &info,
                              const share::ObAiModelEndpointInfo &endpoint_info,
@@ -325,20 +308,11 @@ public:
                              ObIJsonBase *document_array,
                              ObIJsonBase *&config,
                              ObIJsonBase *&body);
-  static int parse_complete_output(ObIAllocator &allocator, 
-                                   const share::ObAiModelEndpointInfo &endpoint_info,
-                                   ObIJsonBase *http_response,
-                                   ObIJsonBase *&result);
-  static int parse_embed_output(ObIAllocator &allocator, 
-                                const share::ObAiModelEndpointInfo &endpoint_info,
-                                ObIJsonBase *http_response,
-                                ObIJsonBase *&result);
   static int parse_rerank_output(ObIAllocator &allocator, 
                                  const share::ObAiModelEndpointInfo &endpoint_info,
                                  ObIJsonBase *http_response,
                                  ObIJsonBase *&result);
   static int set_string_result(const ObExpr &expr, ObEvalCtx &ctx, ObDatum &res, ObString &res_str);
-  static bool is_provider_support_base64(const ObString &provider);
   static int decode_base64_embedding_array(const ObIJsonBase &embedding_jbase, ObIAllocator &allocator,
                                            const int64_t dimension, float *&vector);
   static int decode_float_embedding_array(const ObIJsonBase &embedding_jbase, ObIAllocator &allocator,
@@ -362,10 +336,8 @@ public:
    virtual ~ObAIFuncModel() {}
    // completion
    int call_completion(ObString &prompt, ObIJsonBase *&config, ObString &result);
-   int call_completion_vector(ObArray<ObString> &prompts, ObIJsonBase *&config, ObArray<ObString> &results);
    // dense_embedding
    int call_dense_embedding(ObString &content, ObIJsonBase *&config, ObString &result);
-   int call_dense_embedding_vector(ObArray<ObString> &contents, ObIJsonBase *&config, ObArray<ObString> &results);
    int call_dense_embedding_vector_v2(ObArray<ObString> &contents, ObIJsonBase *&config, ObArray<ObString> &results);
    // rerank
    int call_rerank(ObString &query, ObIJsonBase *contents, ObIJsonBase *&results);

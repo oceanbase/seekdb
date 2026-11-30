@@ -693,21 +693,6 @@ int ObKVGlobalCache::get_cache_id(const char *cache_name, int64_t &cache_id)
   return ret;
 }
 
-int ObKVGlobalCache::get_cache_name(const int64_t cache_id, char *cache_name)
-{
-  int ret = OB_SUCCESS;
-  if (OB_UNLIKELY(!inited_)) {
-    ret = OB_NOT_INIT;
-    COMMON_LOG(WARN, "The ObKVGlobalCache is not inited", K(ret));
-  } else if (cache_id < 0 || cache_id > cache_num_ || nullptr == cache_name) {
-    ret = OB_INVALID_ARGUMENT;
-    COMMON_LOG(WARN, "Invalid argument", K(ret), K(cache_id), KP(cache_name));
-  } else {
-    MEMCPY(cache_name, configs_[cache_id].cache_name_, MAX_CACHE_NAME_LENGTH);
-  }
-  return ret;
-}
-
 
 } // namespace common
 } // namespace oceanbase

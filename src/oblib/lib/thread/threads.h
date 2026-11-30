@@ -61,7 +61,6 @@ public:
   int set_thread_count(int64_t n_threads);
   int inc_thread_count(int64_t inc = 1);
   int thread_recycle();
-  int try_thread_recycle();
 
   int init();
   // IRunWrapper specifies the runtime context inherited by worker threads.

@@ -724,29 +724,6 @@ int ObDMLStmtPrinter::print_json_table_nested_column(const TableItem *table_item
   return ret;
 }
 
-int ObDMLStmtPrinter::print_xml_namespace(const TableItem *table_item)
-{
-  INIT_SUCC(ret);
-  DATA_PRINTF("XMLNAMESPACES( ");
-  bool is_default = false;
-  for (int64_t i = 0; OB_SUCC(ret) && i < table_item->json_table_def_->namespace_arr_.count(); i ++) {
-    if (i % 2 == 0) {  // first value is uri
-      if (i > 0) {
-        DATA_PRINTF(", ");
-      }
-      if (table_item->json_table_def_->namespace_arr_.at(i + 1).empty()) {
-        DATA_PRINTF("DEFAULT \'%.*s\' ", LEN_AND_PTR(table_item->json_table_def_->namespace_arr_.at(i)));
-      } else {
-        DATA_PRINTF("\'%.*s\' AS ", LEN_AND_PTR(table_item->json_table_def_->namespace_arr_.at(i)));
-      }
-    } else if (!table_item->json_table_def_->namespace_arr_.at(i).empty()) {
-      DATA_PRINTF("%.*s ", LEN_AND_PTR(table_item->json_table_def_->namespace_arr_.at(i)));
-    }
-  }
-  DATA_PRINTF("),");
-  return ret;
-}
-
 int ObDMLStmtPrinter::print_json_table(const TableItem *table_item)
 {
   int ret = OB_SUCCESS;

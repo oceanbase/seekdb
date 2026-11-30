@@ -145,11 +145,6 @@ int ObTimer::schedule(ObTimerTask &task, const int64_t delay, const bool repeate
   return ret;
 }
 
-int ObTimer::schedule_repeate_task_immediately(ObTimerTask &task, const int64_t delay)
-{
-  return schedule(task, delay, true, true);
-}
-
 int ObTimer::cancel_task(const ObTimerTask &task)
 {
   int ret = OB_SUCCESS;

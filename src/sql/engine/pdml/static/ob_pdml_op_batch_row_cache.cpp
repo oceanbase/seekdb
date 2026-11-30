@@ -224,14 +224,6 @@ int ObPDMLOpBatchRowCache::get_row_iterator(ObTabletID tablet_id, ObPDMLOpRowIte
   return ret;
 }
 
-// int ObPDMLOpBatchRowCache::free_rows(int64_t part_id)
-// {
-//   int ret = OB_NOT_SUPPORTED;
-//   LOG_USER_ERROR(OB_NOT_SUPPORTED, "free rows in pdml");
-//   UNUSED(part_id);
-//   LOG_INFO("TODO:free batch row cache row", K(ret), K(part_id));
-//   return ret;
-// }
 
 void ObPDMLOpBatchRowCache::destroy()
 {

@@ -38,12 +38,6 @@ enum ObDmlSnapshotOptState
 class ForeignKeyHandle
 {
 public:
-  struct ObFkRowResInfo
-  {
-    ObExpr* rt_expr_;
-    ObDatum ori_datum_;
-    TO_STRING_KV(K_(rt_expr), K_(ori_datum));
-  };
   static int do_handle(ObTableModifyOp &op,
                        const ObDMLBaseCtDef &dml_ctdef,
                        ObDMLBaseRtDef &dml_rtdef);

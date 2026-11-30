@@ -4592,37 +4592,6 @@ int ObDbmsStats::check_statistic_table_writeable(sql::ObExecContext &ctx)
   return ret;
 }
 
-//Maybe following code will be useful in the future, keep it temporarily.
-//gather granularity depending on partition type
-// int ObDbmsStats::set_default_gather_granularity(share::schema::ObPartitionLevel part_level,
-//                                                 bool &need_global,
-//                                                 bool &need_approx_global,
-//                                                 bool &need_part,
-//                                                 bool &need_subpart)
-// {
-//   int ret = OB_SUCCESS;
-//   if (part_level == share::schema::PARTITION_LEVEL_ZERO) {
-//     need_global = true;
-//     need_approx_global = false;
-//     need_part = false;
-//     need_subpart = false;
-//   } else if (part_level == share::schema::PARTITION_LEVEL_ONE) {
-//     need_global = false;
-//     need_approx_global = true;
-//     need_part = true;
-//     need_subpart = false;
-//   } else if (part_level == share::schema::PARTITION_LEVEL_TWO) {
-//     need_global = false;
-//     need_approx_global = true;
-//     need_part = false;
-//     need_subpart = true;
-//   } else {
-//     ret = OB_ERR_UNEXPECTED;
-//     LOG_WARN("get unexpected error, expected valid part level", K(part_level));
-//   }
-//   return ret;
-// }
-
 int ObDbmsStats::parse_column_info(sql::ObExecContext &ctx,
                                    const ObObjParam &column_name,
                                    ObTableStatParam &param)

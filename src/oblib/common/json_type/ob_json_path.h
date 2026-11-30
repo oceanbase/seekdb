@@ -106,7 +106,6 @@ public:
   int parse_path();
   ObJsonPathNodeType get_last_node_type() const { return last_node_; }
   bool is_last_func() const { return last_node_ > JPN_BEGIN_FUNC_FLAG && last_node_ < JPN_END_FUNC_FLAG; }
-  bool path_not_str() const;
   bool can_match_many() const { return can_match_many_; }
   ObString &get_path_string() { return expression_; }
 private:
@@ -152,7 +151,6 @@ public:
 
   ObJsonPath* path_at(size_t idx);
 
-  ObPathParseStat path_stat_at(size_t idx);
   
   size_t size();
   void reset();

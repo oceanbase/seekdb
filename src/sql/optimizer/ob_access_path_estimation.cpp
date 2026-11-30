@@ -1367,19 +1367,6 @@ int ObAccessPathEstimation::process_statistics_estimation(AccessPath *path)
     double &logical_row_count = est_cost_info.logical_query_range_row_count_;
     double &physical_row_count = est_cost_info.phy_query_range_row_count_;
 
-    // if (OB_FAIL(ObOptimizerUtil::classify_get_scan_ranges(est_cost_info.ranges_,
-    //                                                       get_ranges,
-    //                                                       scan_ranges))) {
-    //   LOG_WARN("failed to classify get scan ranges", K(ret));
-    // } else if (!scan_ranges.empty()) {
-    //   if (OB_FAIL(ObOptEstCost::stat_estimate_partition_batch_rowcount(est_cost_info,
-    //                                                                    scan_ranges,
-    //                                                                    logical_row_count))) {
-    //     LOG_WARN("failed to estimate partition batch row count", K(ret));
-    //   }
-    // }
-    // logical_row_count += get_ranges.count();
-
     // TODO: @yibo need refine for unprecise query range
     logical_row_count = table_meta_info->table_row_count_ * est_cost_info.prefix_filter_sel_;
     physical_row_count = logical_row_count;

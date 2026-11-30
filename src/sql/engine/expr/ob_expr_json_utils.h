@@ -122,8 +122,6 @@ public:
 class ObJsonUtil final
 {
 public:
-  static int get_query_item_method_null_option(ObJsonPath* j_path,
-                                            ObIJsonBase* j_base);
   static int cast_to_res(common::ObIAllocator *allocator,
                          ObEvalCtx &ctx,
                          ObIJsonBase *j_base,
@@ -207,12 +205,6 @@ public:
   static ObJsonUtil::ObJsonCastSqlObj get_json_obj_cast_func(ObObjType dst_type);
   static ObJsonUtil::ObJsonCastSqlDatum get_json_datum_cast_func(ObObjType dst_type);
   static ObJsonUtil::ObJsonCastSqlScalar get_json_cast_func(ObObjType dst_type);
-  static int get_json_path(ObExpr* expr,
-                          ObEvalCtx &ctx, 
-                          bool &is_null_result, 
-                          ObJsonParamCacheCtx *&param_ctx,
-                          MultimodeAlloctor &temp_allocator, 
-                          bool &is_cover_by_error);
   static int get_json_doc(ObExpr *expr,
                           ObEvalCtx &ctx,
                           MultimodeAlloctor &allocator,

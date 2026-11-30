@@ -472,7 +472,6 @@ public:
       const ObTableLockOp &lock_op,
       const bool is_try_lock,
       const int64_t expired_time);
-  int remove_lock(const ObLockID &lock_id);
   void remove_lock_record(const ObTableLockOp &lock_op);
   int recover_obj_lock(
       const ObTableLockOp &lock_op);
@@ -490,7 +489,6 @@ public:
       const bool include_finish_tx = true,
       const bool only_check_dml_lock = false);
   void print();
-  share::SCN get_min_ddl_committed_scn(share::SCN &flushed_scn);
   int get_table_lock_store_info(ObIArray<ObTableLockOp> &store_arr, share::SCN freeze_scn);
   // get all the lock id in the lock map
   // @param[out] iter, the iterator returned.

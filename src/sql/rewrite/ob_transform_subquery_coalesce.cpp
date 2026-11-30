@@ -714,15 +714,6 @@ int ObTransformSubqueryCoalesce::compare_any_all_subqueries(ObDMLStmt *stmt,
       OPT_TRACE("all stmt contain any stmt, will coalesce");
     }
   } else if (can_coalesce && relation == QUERY_LEFT_SUBSET) {
-    // is_used = true;
-    // if (OB_FAIL(trans_params.push_back(param))) {
-    //   LOG_WARN("failed to push back transform param", K(ret));
-    // } else if (OB_FAIL(add_coalesce_stmt(first_query_ref->get_ref_stmt(), 
-    //                                      second_query_ref->get_ref_stmt()))) {
-    //   LOG_WARN("failed to add coalesce stmts", K(ret));
-    // } else {
-    //   OPT_TRACE("any stmt contain all stmt, will coalesce");
-    // }
   } else {
     OPT_TRACE("stmt not contain each other, will not coalesce");
   }

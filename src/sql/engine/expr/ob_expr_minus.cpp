@@ -892,20 +892,6 @@ int ObExprMinus::minus_number_number_batch(BATCH_EVAL_FUNC_ARG_DECL)
   return ret;
 }
 
-struct NmbTryFastMinusOp
-{
-  OB_INLINE bool operator()(ObNumber &l_num, ObNumber &r_num, uint32_t *res_digit,
-                            ObNumberDesc &res_desc)
-  {
-    return ObNumber::try_fast_minus(l_num, r_num, res_digit, res_desc);
-  }
-  OB_INLINE int operator()(const ObNumber &left, const ObNumber &right, ObNumber &value,
-                           ObIAllocator &allocator)
-  {
-    return ObNumber::sub_v3(left, right, value, allocator);
-  }
-};
-
 
 struct ObDatetimeNumberMinusFunc
 {

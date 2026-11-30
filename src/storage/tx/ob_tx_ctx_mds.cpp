@@ -372,11 +372,6 @@ void ObTxMDSRange::reset()
   range_array_.reset();
 }
 
-// void ObTxMDSRange::clear()
-// {
-//   list_ptr_ = nullptr;
-//   start_iter_ = ObTxBufferNodeList::iterator();
-// }
 
 int ObTxMDSRange::init(ObTxCtx *tx_ctx)
 {

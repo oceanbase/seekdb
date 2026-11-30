@@ -1258,45 +1258,6 @@ int ObDelUpdResolver::add_all_index_rowkey_to_stmt(const TableItem &table_item,
   return ret;
 }
 
-int ObDelUpdResolver::add_all_partition_key_columns_to_stmt(const TableItem &table_item,
-                                                            ObIArray<ObColumnRefRawExpr*> &column_exprs,
-                                                            ObDMLStmt *stmt /*= NULL*/)
-{
-  int ret = OB_SUCCESS;
-  const ObTableSchema *table_schema = NULL;
-  const ObColumnSchemaV2 *column_schema = NULL;
-  uint64_t rowkey_column_id = 0;
-  uint64_t base_table_id = table_item.get_base_table_item().ref_id_;
-  stmt = (NULL == stmt) ? get_stmt() : stmt;
-  if (OB_ISNULL(stmt) || OB_ISNULL(schema_checker_)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_ISNULL(params_.session_info_)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(schema_checker_->get_table_schema( base_table_id, table_schema))) {
-  } else if (NULL == table_schema) {
-    ret = OB_ERR_UNEXPECTED;
-    LOG_WARN("get invalid table schema", K(table_item));
-  } else if (table_schema->is_table_without_pk()) {
-    const ObPartitionKeyInfo &partition_keys = table_schema->get_partition_key_info();
-    const ObPartitionKeyInfo &subpartition_keys = table_schema->get_subpartition_key_info();
-    ObSEArray<uint64_t, 2> column_ids;
-    if (partition_keys.is_valid() && OB_FAIL(partition_keys.get_column_ids(column_ids))) {
-    } else if (subpartition_keys.is_valid() && OB_FAIL(subpartition_keys.get_column_ids(column_ids))) {
-    } else {
-      for (int64_t i = 0; OB_SUCC(ret) && i < column_ids.count(); ++i) {
-        uint64_t rowkey_column_id = column_ids.at(i);
-        if (OB_FAIL(get_column_schema(base_table_id,
-                                      rowkey_column_id,
-                                      column_schema,
-                                      true))) {
-        } else if (OB_FAIL(add_column_to_stmt(table_item, *column_schema, column_exprs, stmt))) {
-        }
-      }
-    }
-  }
-  return ret;
-}
-
 
 int ObDelUpdResolver::check_need_fired_trigger(const TableItem* table_item)
 {

@@ -63,7 +63,6 @@ public:
   int reverse_coordinate();
   int check_wkb_valid();
   int check_3d_coordinate_range(const ObSrsItem *srs, const bool is_normalized, ObGeoCoordRangeResult &result);
-  int to_geo_json(ObIAllocator *allocator, common::ObString &geo_json);
   int create_elevation_extent(ObGeoElevationExtent &extent);
   int normalize(const ObSrsItem *srs);
   int check_empty(bool &is_empty);

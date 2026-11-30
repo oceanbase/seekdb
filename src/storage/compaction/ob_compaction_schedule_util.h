@@ -94,7 +94,6 @@ public:
   void set_inner_table_merged_scn(const int64_t merged_scn) { ATOMIC_STORE(&inner_table_merged_scn_, merged_scn); }
   int64_t get_inner_table_merged_scn() const { return ATOMIC_LOAD(&inner_table_merged_scn_); }
   int64_t get_frozen_version() const;
-  bool is_compacting() const;
   int during_restore(bool &during_restore) { return runtime_status_.during_restore(during_restore); }
   virtual int schedule_merge(const int64_t broadcast_version) = 0;
   void update_merged_version(const int64_t merged_version);

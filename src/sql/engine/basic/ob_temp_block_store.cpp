@@ -203,31 +203,6 @@ int ObTempBlockStore::finish_add_row(bool need_dump /*true*/)
   return ret;
 }
 
-int ObTempBlockStore::init_dtl_block_buffer(void* mem, const int64_t size, Block *&block)
-{
-  int ret = OB_SUCCESS;
-  ShrinkBuffer *buf = NULL;
-  if (OB_ISNULL(mem)) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (OB_UNLIKELY(size <= Block::min_blk_size<true>(0))) {
-    ret = OB_BUF_NOT_ENOUGH;
-    LOG_WARN("buffer is not enough", K(size));
-  } else if (OB_ISNULL(buf = new (Block::buffer_position(mem, size))ShrinkBuffer)) {
-    ret = OB_ALLOCATE_MEMORY_FAILED;
-  } else if (OB_FAIL(buf->init(static_cast<char *>(mem), size))) {
-  } else {
-    block = new (buf->head()) Block;
-    if (OB_FAIL(buf->fill_head(sizeof(Block)))) {
-    } else if (OB_FAIL(buf->fill_tail(sizeof(ShrinkBuffer)))) {
-    } else {
-      block->block_id_ = 0; // unused
-      block->cnt_ = 0;
-      block->buf_off_ = buf->capacity() - buf->tail_size();
-    }
-  }
-  return ret;
-}
-
 /*
  * Append block to store.
  * The `buf` is the pointer to block, and the `size` is the size of the block header and

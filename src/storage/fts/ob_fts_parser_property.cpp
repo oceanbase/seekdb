@@ -387,28 +387,6 @@ int ObFTParserJsonProps::config_get_dict_table(ObString &str) const
   return ret;
 }
 
-int ObFTParserJsonProps::config_get_stopword_table(ObString &str) const
-{
-  int ret = OB_SUCCESS;
-  if (!IS_INIT) {
-    ret = OB_NOT_INIT;
-  } else {
-    ObIJsonBase *value = nullptr;
-    if (OB_FAIL(
-            root_->get_object_value(ObString(ObFTSLiteral::CONFIG_NAME_STOPWORD_TABLE), value))) {
-      if (OB_SEARCH_NOT_FOUND == ret) {
-      } else {
-      }
-    } else if (OB_ISNULL(value)) {
-      ret = OB_ERR_UNEXPECTED;
-    } else if (value->json_type() != ObJsonNodeType::J_STRING) {
-    } else {
-      str.assign_ptr(value->get_data(), value->get_data_length());
-    }
-  }
-  return ret;
-}
-
 int ObFTParserJsonProps::config_get_quantifier_table(ObString &str) const
 {
   int ret = OB_SUCCESS;

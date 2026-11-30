@@ -796,37 +796,6 @@ int ObDfoMgr::find_dfo_edge(int64_t id, ObDfo *&edge)
   return ret;
 }
 
-int ObDfoMgr::get_active_dfos(ObIArray<ObDfo*> &dfos) const
-{
-  int ret = OB_SUCCESS;
-  dfos.reset();
-  // edges have already been sorted by scheduling order, those listed first are scheduled first
-  for (int64_t i = 0; OB_SUCC(ret) && i < edges_.count(); ++i) {
-    ObDfo *edge = edges_.at(i);
-    // edge not completed, the scheduling goal is to facilitate the completion of this edge as soon as possible
-    if (edge->is_active()) {
-      if (OB_FAIL(dfos.push_back(edge))) {
-      }
-    }
-  }
-  return ret;
-}
-
-int ObDfoMgr::get_scheduled_dfos(ObIArray<ObDfo*> &dfos) const
-{
-  int ret = OB_SUCCESS;
-  dfos.reset();
-  for (int64_t i = 0; OB_SUCC(ret) && i < edges_.count(); ++i) {
-    ObDfo *edge = edges_.at(i);
-    // Called the schedule_dfo interface, regardless of success or failure, dfo will be set to scheduled state
-    if (edge->is_scheduled()) {
-      if (OB_FAIL(dfos.push_back(edge))) {
-      }
-    }
-  }
-  return ret;
-}
-
 int ObDfoMgr::get_running_dfos(ObIArray<ObDfo*> &dfos) const
 {
   int ret = OB_SUCCESS;

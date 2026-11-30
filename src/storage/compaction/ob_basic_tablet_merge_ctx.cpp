@@ -940,29 +940,6 @@ int ObBasicTabletMergeCtx::update_tablet(
   return ret;
 }
 
-int ObBasicTabletMergeCtx::try_set_upper_trans_version(blocksstable::ObSSTable &sstable)
-{
-  int ret = OB_SUCCESS;
-  const ObMergeType merge_type = get_inner_table_merge_type();
-  // update upper_trans_version for param.sstable_, and then update table store
-  if (is_mini_merge(merge_type) || is_minor_merge(merge_type)) {
-    int tmp_ret = OB_SUCCESS;
-    ObLS *ls = get_ls();
-    int64_t new_upper_trans_version = INT64_MAX;
-
-    if (INT64_MAX != sstable.get_upper_trans_version()) {
-      // all row committed, has set as max_merged_trans_version
-    } else if (OB_TMP_FAIL(ObGCUpperTransHelper::try_get_sstable_upper_trans_version(*ls, sstable, new_upper_trans_version))) {
-    } else if (INT64_MAX != new_upper_trans_version
-            && OB_TMP_FAIL(sstable.set_upper_trans_version(mem_ctx_.get_allocator(), new_upper_trans_version))) {
-      LOG_WARN("failed to set upper trans version", K(tmp_ret), K(sstable));
-    } else {
-      time_guard_click(ObStorageCompactionTimeGuard::UPDATE_UPPER_TRANS);
-    }
-  }
-  return ret;
-}
-
 int ObBasicTabletMergeCtx::update_tablet_after_merge()
 {
   int ret = OB_SUCCESS;

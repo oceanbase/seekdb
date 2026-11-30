@@ -1505,60 +1505,6 @@ ObJsonUtil::ObJsonCastSqlScalar OB_JSON_CAST_SQL_EXPLICIT[ObMaxTC] =
 #undef CAST_FAIL
 #undef GET_SESSION
 
-int ObJsonUtil::get_json_path(ObExpr* expr,
-                              ObEvalCtx &ctx, 
-                              bool &is_null_result, 
-                              ObJsonParamCacheCtx *&param_ctx,
-                              MultimodeAlloctor &temp_allocator, 
-                              bool &is_cover_by_error)
-{
-  INIT_SUCC(ret);
-  ObDatum *json_datum = NULL;
-  ObObjType type = expr->datum_meta_.type_;
-  ObJsonPathCache ctx_cache(&temp_allocator);
-  ObJsonPath* j_path = nullptr;
-  ObString j_path_text;
-  ObJsonPathCache* path_cache = param_ctx->get_path_cache();
-  // parse json path 
-  if (!param_ctx->is_first_exec_ && param_ctx->is_json_path_const_ 
-      && OB_NOT_NULL(path_cache)) {
-  } else {
-    type = expr->datum_meta_.type_;
-    if (OB_FAIL(temp_allocator.eval_arg(expr, ctx, json_datum))) {
-      is_cover_by_error = false;
-    } else if (type == ObNullType || json_datum->is_null()) {
-      is_null_result = true;
-    } else if (!ob_is_string_type(type)) {
-      ret = OB_ERR_UNEXPECTED;
-      LOG_WARN("input type error", K(type));
-    }
-
-    if OB_SUCC(ret) {
-      j_path_text = json_datum->get_string();
-      if (OB_FAIL(ObJsonExprHelper::get_json_or_str_data(expr, ctx, temp_allocator, j_path_text, is_null_result))) {
-      } else if (j_path_text.length() == 0) { // maybe input json doc is null type
-        is_null_result = true;
-      } else if (OB_FAIL(ObJsonExprHelper::convert_string_collation_type(expr->datum_meta_.cs_type_,
-                                                       CS_TYPE_UTF8MB4_BIN,
-                                                       &ctx.exec_ctx_.get_allocator(),
-                                                       j_path_text,
-                                                       j_path_text))) {
-      }
-      path_cache = ((path_cache != NULL) ? path_cache : &ctx_cache);
-    }
-  }
-  if (OB_SUCC(ret)) {
-    if (j_path_text.empty()) {
-        param_ctx->json_param_.json_path_ = nullptr;
-    } else if (OB_FAIL(ObJsonExprHelper::find_and_add_cache(path_cache, j_path, j_path_text, 0, true, param_ctx->is_json_path_const_))) {
-      is_cover_by_error = false;
-    } else {
-      param_ctx->json_param_.json_path_ = j_path;
-    }
-  }
-  return ret;
-}
-
 int ObJsonUtil::get_json_doc(ObExpr *expr,
                              ObEvalCtx &ctx,
                              MultimodeAlloctor &allocator,
@@ -2164,21 +2110,6 @@ int OB_JSON_QUERY_ITEM_METHOD_NULL_OPTION[ObMaxItemMethod][ObMaxJsonType] =
     0, // oyearmonth
   },
 };
-
-int ObJsonUtil::get_query_item_method_null_option(ObJsonPath* j_path,
-                                               ObIJsonBase* j_base)
-{
-  size_t item_method = static_cast<uint8_t>(j_path->get_last_node_type());
-  size_t json_type = static_cast<uint8_t>(j_base->json_type());
-  int is_null_res = 0;
-  // first item method pos is JPN_ABS
-  if (!j_path->is_last_func()) {
-    // do nothing
-  } else {
-    is_null_res = OB_JSON_QUERY_ITEM_METHOD_NULL_OPTION[item_method - ObJsonPathNodeType::JPN_ABS][json_type];
-  }
-  return is_null_res;
-}
 
 
 

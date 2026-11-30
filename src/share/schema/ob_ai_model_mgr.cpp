@@ -342,28 +342,6 @@ int ObAiModelMgr::del_ai_model(const ObAiModelId &ai_model_id)
   return ret;
 }
 
-int ObAiModelMgr::get_ai_model_schemas_in_runtime(common::ObIArray<const ObAiModelSchema *> &ai_model_schemas) const
-{
-  int ret = OB_SUCCESS;
-
-  if (!is_inited_) {
-    ret = OB_NOT_INIT;
-  } else {
-    ai_model_schemas.reuse();
-
-    for (AiModelConstIter iter = ai_model_infos_.begin();
-         OB_SUCC(ret) && iter != ai_model_infos_.end();
-         iter++) {
-      const ObAiModelSchema *schema = *iter;
-      if (OB_ISNULL(schema)) {
-        ret = OB_ERR_UNEXPECTED;
-      } else if (OB_FAIL(ai_model_schemas.push_back(schema))) {
-      }
-    }
-  }
-  return ret;
-}
-
 int ObAiModelMgr::rebuild_ai_model_hashmap()
 {
   int ret = OB_SUCCESS;

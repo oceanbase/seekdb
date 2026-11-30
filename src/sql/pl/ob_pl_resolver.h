@@ -447,7 +447,6 @@ public:
                                share::schema::ObIRoutineInfo *routine_info,
                                ObProcType &routine_type,
                                const ObPLDataType &ret_type);
-  static int build_pl_integer_type(ObPLIntegerType type, ObPLDataType &data_type);
   static bool is_question_mark_value(ObRawExpr *into_expr, ObPLBlockNS *ns);
   static int set_question_mark_type(ObRawExpr *into_expr,
                                     ObPLBlockNS *ns,
@@ -687,10 +686,6 @@ private:
                      const ObPLBlockNS &ns,
                      int64_t &index,
                      ObPLAstUnit &func);
-  int resolve_package_cursor(uint64_t package_id,
-                             const ObString &cursor_name,
-                             int64_t &index,
-                             ObPLAstUnit &func);
   int resolve_local_cursor(const common::ObString &name,
                            const ObPLBlockNS &ns,
                            int64_t &cursor,

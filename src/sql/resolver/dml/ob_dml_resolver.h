@@ -234,13 +234,6 @@ public:
    */
   int alloc_joined_table_item(JoinedTable *&joined_table);
 
-  /**
-   * Create a joined table item
-   */
-  int create_joined_table_item(const ObJoinType joined_type,
-                               const TableItem *left_table,
-                               const TableItem *right_table,
-                               JoinedTable* &joined_table);
 
   int resolve_table_partition_expr(const TableItem &table_item, const share::schema::ObTableSchema &table_schema);
   int resolve_fk_table_partition_expr(const TableItem &table_item, const ObTableSchema &table_schema);
@@ -287,12 +280,6 @@ public:
                               ObRawExpr *&new_expr);
 
 
-  int add_object_version_to_dependency(share::schema::ObDependencyTableType table_type,
-                                       share::schema::ObSchemaType schema_type,
-                                       uint64_t object_id,
-                                       uint64_t database_id,
-                                       uint64_t dep_obj_id,
-                                       bool is_db_expilicit = false);
   ObDMLStmt *get_stmt();
   void set_upper_insert_resolver(ObInsertResolver *insert_resolver) {
     upper_insert_resolver_ = insert_resolver; }
@@ -621,7 +608,6 @@ protected:
   int check_table_item_with_gen_col_using_udf(const TableItem *table_item, bool &ans);
 
   bool get_joininfo_by_id(int64_t table_id, ResolverJoinInfo *&join_info);
-  int get_json_table_column_by_id(uint64_t table_id, ObDmlJtColDef *&col_def);
 
   int generate_check_constraint_exprs(const TableItem *table_item,
                                       const share::schema::ObTableSchema *table_schema,
@@ -640,7 +626,6 @@ private:
   int check_table_exist_or_not(uint64_t &database_id,
                                common::ObString &table_name,
                                common::ObString &db_name);
-  int find_const_params_for_gen_column(const ObRawExpr &expr);
   int check_order_by_for_subquery_stmt(const ObSubQueryInfo &info);
   int check_stmt_order_by(const ObSelectStmt *stmt);
 

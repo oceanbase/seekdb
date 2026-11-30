@@ -492,7 +492,6 @@ struct ObColumnStatParam {
 
   static bool is_valid_opt_col_type(const ObObjType type, bool is_online_stat = false);
   static bool is_valid_avglen_type(const ObObjType type);
-  static bool is_valid_refine_min_max_type(const ObObjType type);
   static const int64_t DEFAULT_HISTOGRAM_BUCKET_NUM;
 
   TO_STRING_KV(K_(column_name),
@@ -1074,7 +1073,6 @@ public:
   int add_refine_estimate_audit(bool use_skip_index, uint64_t part_id, int64_t cost_time);
   int add_flush_stats_audit(int64_t cost_time);
   int add_flush_block_count_audit(int64_t cost_time);
-  int add_flush_skip_rate_audit(int64_t cost_time);
   DECLARE_TO_STRING;
 private:
   int64_t inner_to_string(const ObIArray<AuditBaseItem*> &items, char* buf, const int64_t buf_len) const;

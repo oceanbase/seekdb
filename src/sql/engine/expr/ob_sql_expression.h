@@ -336,8 +336,6 @@ private:
   DISALLOW_COPY_AND_ASSIGN(ObSqlExpressionUtil);
   ObSqlExpressionUtil();
   ~ObSqlExpressionUtil();
-  template <class T>
-  static int make_expr(ObPhysicalPlan *physical_plan, T *&expr);
 };
 
 } // end namespace sql

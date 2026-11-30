@@ -103,11 +103,6 @@ void ObQueryRetryInfo::clear()
   //last_query_retry_err_ = OB_SUCCESS;
 }
 
-void ObQueryRetryInfo::set_is_rpc_timeout(bool is_rpc_timeout)
-{
-  is_rpc_timeout_ = is_rpc_timeout;
-}
-
 bool ObQueryRetryInfo::is_rpc_timeout() const
 {
   return is_rpc_timeout_;

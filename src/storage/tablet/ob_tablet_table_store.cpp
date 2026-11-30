@@ -2211,32 +2211,5 @@ void ObPrintTableStore::ddl_kv_to_string(
   }
 }
 
-int ObTabletTableStore::adjust_sstable_start_scn_(
-    ObSSTable &sstable,
-    ObArenaAllocator &allocator,
-    const share::SCN start_scn,
-    ObSSTable *&copied_sstable)
-{
-  int ret = OB_SUCCESS;
-  ObStorageMetaHandle sstable_handle;
-  ObSSTable *src = NULL;
-  if (sstable.is_loaded()) {
-    src = &sstable;
-  } else if (OB_FAIL(ObCacheSSTableHelper::load_sstable(sstable.get_addr(), sstable_handle))) {
-  } else if (OB_FAIL(sstable_handle.get_sstable(src))) {
-  }
-  ObMetaDiskAddr addr;
-  addr.set_mem_addr(0, sizeof(ObSSTable));
-  if (FAILEDx(ObSSTable::copy_from_old_sstable(*src, allocator, copied_sstable))) {
-  } else if (OB_FAIL(copied_sstable->set_addr(addr))) {
-  } else {
-    copied_sstable->get_scn_range().start_scn_ = start_scn;
-    FLOG_INFO("adjust sstable's start_scn equals to new table's end_scn to avoid range crossing",
-              "table_key", sstable.get_key(),
-              "orig_scn_range", sstable.get_scn_range(),
-              "new_scn_range", copied_sstable->get_scn_range());
-  }
-  return ret;
-}
 } // namespace storage
 } // namespace oceanbase

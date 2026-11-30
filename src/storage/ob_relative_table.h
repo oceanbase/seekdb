@@ -68,7 +68,6 @@ public:
   int get_rowkey_col_id_by_idx(const int64_t idx, uint64_t &col_id) const;
   int get_rowkey_column_ids(common::ObIArray<share::schema::ObColDesc> &column_ids) const;
   int get_rowkey_column_ids(common::ObIArray<uint64_t> &column_ids) const;
-  int get_column_data_length(const uint64_t column_id, int32_t &len) const;
   int is_rowkey_column_id(const uint64_t column_id, bool &is_rowkey) const;
   int is_column_nullable_for_write(const uint64_t column_id, bool &is_nullable_for_write) const;
   int is_column_nullable_for_read(const uint64_t column_id, bool &is_nullable_for_read) const;
@@ -81,7 +80,6 @@ public:
   int64_t get_shadow_rowkey_column_num() const;
   int64_t get_column_count() const;
   int get_index_name(common::ObString &index_name) const;
-  int get_primary_key_name(common::ObString &pk_name) const;
   bool is_index_table() const;
   bool is_storage_index_table() const;
   bool is_index_local_storage() const;
@@ -96,14 +94,7 @@ public:
   DECLARE_TO_STRING;
 
 private:
-  int get_rowkey_col_desc_by_idx(const int64_t idx, share::schema::ObColDesc &col_desc) const;
   // must follow index column order
-  int set_index_value(const common::ObNewRow &table_row,
-                      const share::schema::ColumnMap &col_map,
-                      const share::schema::ObColDesc &col_desc,
-                      const int64_t rowkey_size,
-                      common::ObNewRow &index_row,
-                      common::ObIArray<share::schema::ObColDesc> *idx_columns);
 
 private:
   bool allow_not_ready_;

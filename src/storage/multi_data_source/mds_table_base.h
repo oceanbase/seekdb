@@ -191,7 +191,6 @@ protected:
   void try_advance_rec_scn(const share::SCN scn);
   void try_decline_rec_scn(const share::SCN scn);
   void try_advance_max_aborted_scn(const share::SCN scn);
-  int get_ls_max_consequent_callbacked_scn_(share::SCN &max_consequent_callbacked_scn) const;
   int register_to_mds_table_mgr();
   int unregister_from_mds_table_mgr();// call when marked deleted or released directly
   int unregister_from_removed_recorder();// call when marked deleted

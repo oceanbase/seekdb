@@ -26,12 +26,6 @@
 namespace oceanbase {
 namespace common {
 
-// enum ObOptDSType
-// {
-//    TABLE_DYNAMIC_SAMPLE,  //table dynamic sampling
-//    JOIN_DYNAMIC_SAMPLE, //join dynamic sampling
-//    MAX_DYNAMIC_SAMPLE
-// };
 enum ObDynamicSamplingLevel
 {
   NO_DYNAMIC_SAMPLING = 0,

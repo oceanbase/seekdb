@@ -866,12 +866,6 @@ bool ObSharedNothingTmpFile::is_deleting()
   return is_deleting_;
 }
 
-bool ObSharedNothingTmpFile::is_sealed()
-{
-  ObSpinLockGuard guard(multi_write_lock_);
-  return is_sealed_;
-}
-
 bool ObSharedNothingTmpFile::is_flushing()
 {
   common::TCRWLock::RLockGuard guard(meta_lock_);
@@ -882,12 +876,6 @@ int64_t ObSharedNothingTmpFile::get_file_size()
 {
   common::TCRWLock::RLockGuard guard(meta_lock_);
   return file_size_;
-}
-
-int64_t ObSharedNothingTmpFile::cal_wbp_begin_offset()
-{
-  common::TCRWLock::RLockGuard guard(meta_lock_);
-  return cal_wbp_begin_offset_();
 }
 
 int64_t ObSharedNothingTmpFile::cal_wbp_begin_offset_() const

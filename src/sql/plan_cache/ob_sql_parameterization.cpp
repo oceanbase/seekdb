@@ -455,11 +455,6 @@ bool ObSqlParameterization::is_execute_mode(SQL_EXECUTION_MODE mode)
   return mode == PS_EXECUTE_MODE || mode == PL_EXECUTE_MODE;
 }
 
-bool ObSqlParameterization::is_text_mode(SQL_EXECUTION_MODE mode)
-{
-  return mode == TEXT_MODE;
-}
-
 
 // Long path SQL parameterization
 int ObSqlParameterization::parameterize_syntax_tree(common::ObIAllocator &allocator,

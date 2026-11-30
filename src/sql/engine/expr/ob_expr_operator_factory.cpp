@@ -1109,20 +1109,6 @@ int ObExprOperatorFactory::alloc_fast_expr(ObExprOperatorType type, ObFastExprOp
 #undef ALLOC_FAST_EXPR
 }
 
-//int ObExprOperatorFactory::free(ObExprOperator *&expr_op)
-//{
-//  int ret = OB_SUCCESS;
-//  if (OB_ISNULL(expr_op)) {
-//    ret = OB_INVALID_ARGUMENT;
-//    OB_LOG(WARN, "invalid argument", K(ret), K(expr_op));
-//  } else {
-//    expr_op->~ObExprOperator();
-//    alloc_.free(expr_op);
-//    expr_op = NULL;
-//  }
-//  return ret;
-//}
-
 template <typename ClassT>
 int ObExprOperatorFactory::alloc(common::ObIAllocator &alloc, ObExprOperator *&expr_op)
 {

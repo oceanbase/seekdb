@@ -775,32 +775,6 @@ int ObQueryHint::get_table_item_by_hint_table(const ObDMLStmt &stmt,
   return ret;
 }
 
-int ObQueryHint::get_basic_table_without_index_by_hint_table(const ObDMLStmt &stmt,
-                                                             const ObTableInHint &table,
-                                                             TableItem *&table_item) const
-{
-  int ret = OB_SUCCESS;
-  table_item = NULL;
-  const ObIArray<TableItem*> &table_items = stmt.get_table_items();
-  int64_t num = table_items.count();
-  TableItem *item = NULL;
-  table_item = NULL;
-  for (int64_t i = 0; OB_SUCC(ret) && NULL == table_item && i < num; ++i) {
-    if (OB_ISNULL(item = table_items.at(i))) {
-      ret = OB_ERR_UNEXPECTED;
-    } else if (!item->is_basic_table()) {
-      /* do nothing */
-    } else if (OB_LIKELY(item->ddl_table_id_ != OB_INVALID_ID) && OB_UNLIKELY(item->ddl_table_id_ != item->ref_id_)) {
-      // do nothing
-    } else if (!table.is_match_physical_table_item(cs_type_, *item)) {
-      /* do nothing */
-    } else {
-      table_item = item;
-    }
-  }
-  return ret;
-}
-
 int ObQueryHint::get_qb_name(int64_t stmt_id, ObString &qb_name) const
 {
   int ret = OB_SUCCESS;

@@ -1409,25 +1409,6 @@ int ObFreezer::get_newest_clog_checkpoint_scn(const ObTabletID &tablet_id,
   return ret;
 }
 
-int ObFreezer::get_newest_snapshot_version(const ObTabletID &tablet_id,
-                                           SCN &snapshot_version)
-{
-  int ret = OB_SUCCESS;
-  ObTabletHandle handle;
-  snapshot_version.reset();
-
-  if (IS_NOT_INIT) {
-    ret = OB_NOT_INIT;
-    TRANS_LOG(WARN, "[Freezer] not inited", K(ret));
-  } else if (OB_FAIL(get_ls_tablet_svr()->get_tablet(tablet_id,
-      handle, 0, ObMDSGetTabletMode::READ_WITHOUT_CHECK))) {
-  } else if (OB_FAIL(snapshot_version.convert_for_tx(handle.get_obj()->get_snapshot_version()))) {
-  } else {
-  }
-
-  return ret;
-}
-
 void ObFreezer::inc_empty_memtable_cnt()
 {
   ATOMIC_INC(&empty_memtable_cnt_);
@@ -1497,51 +1478,6 @@ void ObFreezer::set_ls_freeze_begin_()
                K(low_priority_freeze_cnt_), K(retry_times));
     }
   }
-}
-
-int ObFreezer::pend_ls_replay()
-{
-  int ret = OB_SUCCESS;
-  common::ObByteLockGuard guard(byte_lock_, ObWaitEventIds::LS_REPLAY_CTRL_LOCK);
-  if (IS_NOT_INIT) {
-    ret = OB_NOT_INIT;
-    TRANS_LOG(WARN, "[Freezer] not inited", KR(ret), KP(this));
-  } else if (pend_replay_cnt_ < 0) {
-    TRANS_LOG(ERROR, "[Freezer] invalid pend_replay_cnt", KR(ret), KP(this), K(pend_replay_cnt_));
-  } else if (FALSE_IT(pend_replay_cnt_++)) {
-  } else if (1 == pend_replay_cnt_) {
-    if (OB_FAIL(get_ls_log_handler()->pend_submit_replay_log())) {
-      pend_replay_cnt_--;
-      TRANS_LOG(WARN, "[Freezer] pend ls replay failed", KR(ret), KP(this));
-    }
-  }
-  return ret;
-}
-
-int ObFreezer::restore_ls_replay()
-{
-  int ret = OB_SUCCESS;
-  common::ObByteLockGuard guard(byte_lock_, ObWaitEventIds::LS_REPLAY_CTRL_LOCK);
-  if (IS_NOT_INIT) {
-    ret = OB_NOT_INIT;
-    TRANS_LOG(WARN, "[Freezer] not inited", KR(ret), KP(this));
-  } else if (0 >= pend_replay_cnt_) {
-    TRANS_LOG(INFO,
-              "[Freezer] no need restore replay cause pend replay may failed",
-              KR(ret),
-              KP(this),
-              K(pend_replay_cnt_));
-  } else if (FALSE_IT(pend_replay_cnt_--)) {
-  } else if (0 == pend_replay_cnt_) {
-    if (OB_FAIL(get_ls_log_handler()->restore_submit_replay_log())) {
-      if (get_ls_log_handler()->is_valid()) {
-        TRANS_LOG(ERROR, "restore replay failed. please check if logstream is removed", KR(ret));
-      } else {
-        TRANS_LOG(WARN, "restore replay failed. ls log handler is invalid", KR(ret));
-      }
-    }
-  }
-  return ret;
 }
 
 struct EraseTabletInfoCmpFunctor {

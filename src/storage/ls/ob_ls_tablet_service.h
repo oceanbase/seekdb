@@ -376,7 +376,6 @@ public:
   int build_tablet_iter(ObLSTabletIterator &iter, const bool except_ls_inner_tablet = false);
   int build_tablet_iter(ObLSTabletAddrIterator &iter);
 
-  int is_tablet_exist(const common::ObTabletID &tablet_id, bool &is_exist);
 
   int build_tablet_with_batch_tables(
       const ObTabletID &tablet_id,

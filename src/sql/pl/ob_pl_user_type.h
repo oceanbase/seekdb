@@ -212,9 +212,6 @@ public:
 
   inline sql::ObRawExpr* get_default_expr() const { return default_raw_expr_; }
 
-  // int deep_copy_default_expr(const ObRecordMember &member, ObIAllocator &allocator,
-  //                            sql::ObRawExprFactory &expr_factory, bool deep_copy_expr = false);
-
   TO_STRING_KV(K_(member_name), K_(member_type), K_(default_expr), KP_(default_raw_expr));
 
   common::ObString member_name_;

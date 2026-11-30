@@ -111,50 +111,6 @@ int ObEncryptedHelper::encrypt_passwd_to_stage2(const ObString &password, ObStri
  *  When login, server sends random scramble str.
  *  Client gets the scramble, use this logic to generate login rsp:
  *    stage1 = sha1(passwd)
- *    stage2 = sha1(stage1)
- *    scrambled_stage2 = sha1(scramble_got_from_server, stage2)
- *    login_rsp = xor(stage1, scrambled_stage2)
- *
- **/
-int ObEncryptedHelper::encrypt_password(const ObString &raw_pwd, const ObString &scramble_str,
-                                        char *pwd_buf, const int64_t buf_len, int64_t &copy_len)
-{
-  int ret = OB_SUCCESS;
-  copy_len = 0;
-  if (raw_pwd.empty()) {
-    LOG_INFO("empty password");
-  } else if (OB_UNLIKELY(scramble_str.empty())
-             || OB_UNLIKELY(SCRAMBLE_LENGTH != scramble_str.length())
-             || OB_ISNULL(pwd_buf) || (buf_len <= SHA1_HASH_SIZE)) {
-    ret = OB_INVALID_ARGUMENT;
-  } else {
-    SHA1_CONTEXT sha1_context;
-    MEMSET(static_cast<void *>(&sha1_context), 0, sizeof(SHA1_CONTEXT));
-    unsigned char stage1_client[SHA1_HASH_SIZE] = {0};
-
-    // 1. stage1 = sha1(passwd)
-    if (OB_FAIL(mysql_sha1_reset_wrap(&sha1_context))) {
-    } else if (OB_FAIL(mysql_sha1_input_wrap(&sha1_context,
-            reinterpret_cast<const unsigned char *>(raw_pwd.ptr()), raw_pwd.length()))) {
-    } else if (OB_FAIL(mysql_sha1_result_wrap(&sha1_context, stage1_client))) {
-    }
-
-    // 2. stage2 = sha1(stage1)
-    if (OB_SUCC(ret)) {
-      const ObString stage1_str(SHA1_HASH_SIZE, reinterpret_cast<const char *>(stage1_client));
-      if (OB_FAIL(encrypt_stage1_hex(stage1_str, scramble_str, pwd_buf, buf_len, copy_len))) {
-      }
-    }
-  }
-  return ret;
-}
-
-/*
- * MySQL validation logic:
- *  Server stores the 'stage2' hash, which is cleartext password calc-ed sha1 twice.
- *  When login, server sends random scramble str.
- *  Client gets the scramble, use this logic to generate login rsp:
- *    stage1 = sha1(passwd)
  *    stage2 = sha1(stage1_hex)
  *    scrambled_stage2 = sha1(scramble_got_from_server, stage2_hex)
  *    login_rsp = xor(stage1_hex, scrambled_stage2)

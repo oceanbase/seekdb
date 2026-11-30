@@ -231,31 +231,6 @@ int ObIncrementalStatEstimator::generate_all_opt_stat(ObIArray<ObOptTableStat *>
   return ret;
 }
 
-int ObIncrementalStatEstimator::get_table_and_column_stats(
-                                                       ObOptStat &src_opt_stat,
-                                                       const ObTableStatParam &param,
-                                                       ObIArray<ObOptTableStat> &table_stats,
-                                                       ObIArray<ObOptColumnStatHandle> &col_handles)
-{
-  int ret = OB_SUCCESS;
-  int64_t table_id = param.table_id_;
-  ObSEArray<int64_t, 4> part_ids;
-  ObSEArray<uint64_t, 4> column_ids;
-  if (OB_FAIL(get_part_ids_and_column_ids_info(src_opt_stat, param, part_ids, column_ids))) {
-  } else if (OB_FAIL(ObOptStatManager::get_instance().get_table_stat(table_id,
-                                                                     part_ids,
-                                                                     table_stats))) {
-  } else if (OB_FAIL(ObOptStatManager::get_instance().get_column_stat(table_id,
-                                                                      part_ids,
-                                                                      column_ids,
-                                                                      col_handles))) {
-  } else {
-    LOG_TRACE("Succeed to get table and column stats", K(table_stats.count()),
-                                                       K(col_handles.count()));
-  }
-  return ret;
-}
-
 int ObIncrementalStatEstimator::get_part_ids_and_column_ids_info(ObOptStat &src_opt_stat,
                                                                  const ObTableStatParam &param,
                                                                  ObIArray<int64_t> &part_ids,
@@ -663,67 +638,6 @@ int ObIncrementalStatEstimator::get_column_ids(const ObIArray<ObColumnStatParam>
   return ret;
 }
 
-
-int ObIncrementalStatEstimator::get_no_regather_subpart_stats(
-    const ObTableStatParam &param,
-    ObIArray<ObOptTableStat> &no_regather_table_stats,
-    ObIArray<ObOptColumnStatHandle> &no_regather_col_handles,
-    ObIArray<ObOptStat> &subpart_opt_stats)
-{
-  int ret = OB_SUCCESS;
-  ObSEArray<int64_t, 4> derive_need_no_regather_subpart_ids;
-  int64_t part_id = OB_INVALID_ID;
-  for (int64_t i = 0; OB_SUCC(ret) && i < param.approx_part_infos_.count(); ++i) {
-    if (OB_FAIL(ObDbmsStatsUtils::get_no_need_collect_part_ids(param,
-                                                               param.approx_part_infos_.at(i).part_id_,
-                                                               derive_need_no_regather_subpart_ids))) {
-    }
-  }
-
-  if (OB_SUCC(ret)) {
-    ObSEArray<uint64_t, 4> column_ids;
-    if (OB_FAIL(get_column_ids(param.column_params_, column_ids))) {
-    } else if (OB_FAIL(get_no_regather_partition_stats(param.table_id_,
-                                                       column_ids,
-                                                       derive_need_no_regather_subpart_ids,
-                                                       no_regather_table_stats,
-                                                       no_regather_col_handles,
-                                                       subpart_opt_stats))) {
-    } else {/*do nothing*/}
-  }
-  return ret;
-}
-
-int ObIncrementalStatEstimator::get_all_part_opt_stats(
-    const ObTableStatParam param,
-    const ObIArray<PartInfo> &partition_infos,
-    ObIArray<ObOptTableStat> &part_tab_stats,
-    ObIArray<ObOptColumnStatHandle> &part_col_handles,
-    ObIArray<ObOptStat> &part_opt_stats)
-{
-  int ret = OB_SUCCESS;
-  ObSEArray<int64_t ,4> partition_ids;
-  ObSEArray<uint64_t, 4> column_ids;
-  if (OB_UNLIKELY(param.part_level_ != share::schema::PARTITION_LEVEL_ONE &&
-                  param.part_level_ != share::schema::PARTITION_LEVEL_TWO)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(get_partition_ids(partition_infos, partition_ids))) {
-  } else if (OB_FAIL(get_column_ids(param.column_params_, column_ids))) {
-  } else if (OB_FAIL(ObOptStatManager::get_instance().get_table_stat(param.table_id_,
-                                                                     partition_ids,
-                                                                     part_tab_stats))) {
-  } else if (OB_FAIL(ObOptStatManager::get_instance().get_column_stat(param.table_id_,
-                                                                      partition_ids,
-                                                                      column_ids,
-                                                                      part_col_handles))) {
-  } else if (OB_FAIL(generate_all_opt_stat(part_tab_stats,
-                                           part_col_handles,
-                                           column_ids.count(),
-                                           part_opt_stats))) {
-  } else {
-  }
-  return ret;
-}
 
 int ObIncrementalStatEstimator::get_partition_ids(const ObIArray<PartInfo> &partition_infos,
                                                   ObIArray<int64_t> &partition_ids)

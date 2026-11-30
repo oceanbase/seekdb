@@ -334,8 +334,6 @@ public:
   virtual void set_read_only();
   virtual void inc_ref();
   virtual void dec_ref();
-  void wait_pending_write();
-  void wait_write_end();
   virtual int write_auth(const bool exclusive);
   virtual int write_done();
   virtual int trans_begin();
@@ -520,8 +518,6 @@ public:
   int add_priority_record(const transaction::tablelock::ObTableLockPrioArg &arg,
                           const transaction::tablelock::ObTableLockOp &lock_op);
   int remove_priority_record(const transaction::tablelock::ObTableLockOp &lock_op);
-  int get_prio_op_array(transaction::tablelock::ObTableLockPrioOpArray &prio_op_array);
-  int prepare_prio_op_list(const transaction::tablelock::ObTableLockPrioOpArray &prio_op_array);
 private:
   int do_trans_end(
       const bool commit,

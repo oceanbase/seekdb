@@ -59,7 +59,6 @@ public:
   }
   int check_bitmap_pos(uint32_t pos, bool &is_set);
   int set_bitmap_pos(uint32_t pos);
-  int reset_bitmap_pos(uint32_t pos);
 
   int set_current_bitmap_pos();
   int assign(ObSqlUdtNullBitMap &src, uint32_t pos, uint32_t bit_len);
@@ -88,44 +87,12 @@ public:
                                        const ColumnsFieldIArray *fields = NULL,
                                        share::schema::ObSchemaGetterGuard *schema_guard = NULL);
 
-  // functions to flattern nested udt to a single object array
-  static int ob_udt_flattern_pl_extend(const ObObj **flattern_objs,
-                                       const int32_t &flattern_object_count,
-                                       int32_t &pos,
-                                       ObSqlUdtNullBitMap &nested_udt_bitmap,
-                                       const ObObj *pl_ext_addr,
-                                       ObExecContext &exec_context,
-                                       ObSqlUDT &sql_udt);
 
 
 
-  // functions to reorder object array
-  static int ob_udt_reordering_leaf_objects(const ObObj **flattern_objs,
-                                            const ObObj **sorted_objs,
-                                            const int32_t &flattern_object_count,
-                                            ObSqlUDT &sql_udt);
 
-  // functions to calc sql udt length (from nested pl extend objects)
-  static int ob_udt_calc_total_len(const ObObj **sorted_objs,
-                                   const int32_t &flattern_object_count,
-                                   int64_t &sql_udt_total_len,
-                                   ObSqlUDT &sql_udt);
-  static int ob_udt_calc_sql_varray_length(const ObObj *cur_obj,
-                                           int64_t &sql_udt_total_len,
-                                           bool with_lob_header = true);
 
-  // functions to convert objects (basic type, varray) to sql udt type
-  static int ob_udt_convert_pl_varray_to_sql_varray(const ObObj *cur_obj,
-                                                    char *buf,
-                                                    const int64_t buf_len,
-                                                    int64_t &pos,
-                                                    bool with_lob_header = true);
 
-  static int ob_udt_convert_sorted_objs_array_to_udf_format(const ObObj **sorted_objs,
-                                                            char *buf,
-                                                            const int64_t buf_len,
-                                                            int64_t &pos, 
-                                                            ObSqlUDT &sql_udt);
 
   // functions to convert sql udt to string (only used in text protocal)
 

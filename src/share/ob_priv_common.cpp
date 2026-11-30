@@ -118,56 +118,8 @@ int ObPrivPacker::raw_obj_priv_to_packed_info(
 }
 
 /* Determine if a relative priv id is in the privset, and output option information */
-int ObPrivPacker::has_raw_priv(
-    const ObRawPriv raw_priv,
-    const ObPrivSet priv_set,
-    bool &exists,
-    uint64_t &option)
-{
-  int ret = OB_SUCCESS;
-  ObPrivSet packed_priv;
-  exists = false;
-  CK (raw_priv >= 0 && raw_priv <= PRIV_ID_MAX);
-  if (OB_SUCC(ret)) {
-    packed_priv = NTHID_TO_PACKED(th_in_group_arr[raw_priv]);
-    if (packed_priv & priv_set) {
-      exists = true;
-      if ((packed_priv << 1) & priv_set) {
-        option = 1;
-      }
-    }
-  }
-  return ret;
-}
-
 /* Restore relative raw priv and group idx to raw priv, according to option, push back to the corresponding list */
-int ObPrivPacker::push_back_raw_priv_array(
-    ObRawPriv raw_priv,
-    bool exists,
-    uint64_t option,
-    ObRawPrivArray &raw_priv_array,
-    ObRawPrivArray &raw_priv_array_with_option)
-{
-  int ret = OB_SUCCESS;
-  if (exists) {
-    if (option) {
-      OZ (raw_priv_array_with_option.push_back(raw_priv));
-    }
-    else {
-      OZ (raw_priv_array.push_back(raw_priv));
-    }
-  }
-  return ret;
-}
-
 /* Parse packed_array to raw privs array, output two lists based on whether there is an option */
-
-bool ObOraPrivCheck::user_is_owner(
-   const ObString &user_name,
-   const ObString &db_name)
-{
-  return ObCharset::case_sensitive_equal(user_name, db_name);
-}
 
 int ObPrivPacker::pack_raw_priv(
     const uint64_t option,

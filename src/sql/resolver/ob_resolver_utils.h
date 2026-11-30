@@ -575,7 +575,6 @@ public:
                                              const bool is_string_lob = false);
   static bool is_partition_range_column_type(const common::ObObjType type);
   static bool is_restore_user(ObSQLSessionInfo &session_info);
-  static bool is_drc_user(ObSQLSessionInfo &session_info);
   static int resolve_udf_name(const common::ObString &name,
                               const common::ObString &database,
                               const common::ObString &package,
@@ -618,12 +617,6 @@ public:
   static int check_match_columns(const common::ObIArray<uint64_t> &parent_columns,
                                  const common::ObIArray<uint64_t> &key_columns,
                                  bool &is_match);
-  static int check_match_columns_strict(const ObIArray<ObString> &columns_array_1,
-                                        const ObIArray<ObString> &columns_array_2,
-                                        bool &is_match);
-  static int check_match_columns_strict_with_order(const share::schema::ObTableSchema *index_table_schema,
-                                                   const obcall::ObCreateIndexArg &create_index_arg,
-                                                   bool &is_match);
   static int check_partial_match_columns(const ObIArray<ObString> &parent_columns,
                                          const ObIArray<ObString> &key_columns,
                                          bool &is_match);
