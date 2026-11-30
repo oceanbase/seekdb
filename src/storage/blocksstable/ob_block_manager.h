@@ -368,17 +368,9 @@ private:
       storage::ObTabletHandle &handle,
       common::hash::ObHashSet<MacroBlockId, common::hash::NoPthreadDefendMode> &macro_id_set,
       ObMacroBlockMarkerStatus &tmp_status);
-  int mark_tmp_file_blocks(
-      MacroBlkIdMap &mark_info,
-      common::hash::ObHashSet<MacroBlockId, common::hash::NoPthreadDefendMode> &macro_id_set,
-      ObMacroBlockMarkerStatus &tmp_status);
   int do_sweep(MacroBlkIdMap &mark_info);
   int sweep_one_block(const MacroBlockId& macro_id);
 
-  int update_mark_info(
-      const common::ObIArray<MacroBlockId> &macro_block_list,
-      common::hash::ObHashSet<MacroBlockId, common::hash::NoPthreadDefendMode> &macro_id_set,
-      MacroBlkIdMap &mark_info);
   int update_mark_info(
       const MacroBlockId &macro_id,
       MacroBlkIdMap &mark_info);

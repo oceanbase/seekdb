@@ -46,6 +46,7 @@
 #include "share/ob_merge_info.h"
 #include "share/ob_column_checksum_error_operator.h"
 #include "storage/meta_store/storage_meta_service.h"
+#include "storage/tmp_file/tmp_file_service.h"
 #include "share/ob_server_struct.h"    // GCTX
 #include "storage/tx_storage/ob_ls_service.h"  // ObLSService
 #include "storage/ls/ob_ls.h"
@@ -721,6 +722,13 @@ int ObService::get_server_resource_info(share::ObServerResourceInfo &resource_in
           = OB_STORAGE_OBJECT_MGR.get_max_macro_block_count(reserved_size) * OB_STORAGE_OBJECT_MGR.get_macro_block_size();
       resource_info.data_disk_in_use_
           = OB_STORAGE_OBJECT_MGR.get_used_macro_block_count() * OB_STORAGE_OBJECT_MGR.get_macro_block_size();
+      if (auto *tmp_files = share::server_service<tmp_file::ObTmpFileManager>(); OB_NOT_NULL(tmp_files)) {
+        int64_t tmp_data_bytes = 0;
+        int64_t tmp_occupied_bytes = 0;
+        if (OB_SUCCESS == tmp_files->get_tmp_file_disk_usage(tmp_data_bytes, tmp_occupied_bytes)) {
+          resource_info.data_disk_in_use_ += tmp_occupied_bytes;
+        }
+      }
     }
   }
   return ret;

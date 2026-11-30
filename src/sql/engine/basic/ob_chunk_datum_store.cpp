@@ -1658,7 +1658,6 @@ int ObChunkDatumStore::write_file(void *buf, int64_t size)
       } else if (OB_FAIL(data_plane::tmp_file_open(io_.fd_, io_.dir_id_))) {
       } else {
         file_size_ = 0;
-        io_.io_timeout_ms_ = timeout_ms;
         LOG_INFO("open file success", K_(io_.fd), K_(io_.dir_id));
       }
     }
@@ -1666,6 +1665,7 @@ int ObChunkDatumStore::write_file(void *buf, int64_t size)
   }
   if (OB_SUCC(ret) && size > 0) {
     set_io(size, static_cast<char *>(buf));
+    io_.io_timeout_ms_ = timeout_ms;
     if (aio_write_handle_.is_valid() && OB_FAIL(aio_write_handle_.wait())) {
     } else if (OB_FAIL(data_plane::tmp_file_aio_write(io_, aio_write_handle_))) {
     }

@@ -26,6 +26,7 @@
 #include "storage/allocator/ob_shared_memory_allocator_mgr.h"
 #include "storage/compaction/ob_tablet_scheduler.h"
 #include "storage/meta_store/storage_meta_service.h"
+#include "storage/tmp_file/tmp_file_service.h"
 
 #include <string>
 
@@ -63,6 +64,9 @@ int ObServerReloadConfig::operator()()
   }
   {
     GMEMCONF.reload_config();
+    if (auto *tmp_files = OBSERVER.tmp_file_manager(); OB_NOT_NULL(tmp_files)) {
+      tmp_files->reload_config();
+    }
     OB_LOGGER.set_info_as_wdiag(false);
     // Reload log configuration after applying the latest configuration values.
     if (OB_TMP_FAIL(ObReloadConfig::operator()())) {

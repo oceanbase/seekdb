@@ -36,17 +36,12 @@ struct ObTmpFileIOInfo final
   bool is_valid() const;
 
   TO_STRING_KV(K(fd_), K(dir_id_), KP(buf_), K(size_),
-               K(disable_page_cache_), K(disable_block_cache_), K(prefetch_),
-               K(io_timeout_ms_), K(io_desc_));
+               K(io_timeout_ms_));
 
   int64_t fd_;
   int64_t dir_id_;
   char *buf_;
   int64_t size_;
-  bool disable_page_cache_;
-  bool disable_block_cache_;
-  bool prefetch_;
-  common::ObIOFlag io_desc_;
   int64_t io_timeout_ms_;
 };
 
@@ -64,7 +59,6 @@ public:
   bool is_valid() const;
   char *get_buffer();
   int64_t get_done_size() const;
-  int64_t get_buf_size() const;
   bool is_finished() const;
 
   TO_STRING_KV(KP_(impl));
@@ -74,10 +68,13 @@ private:
   ObTmpFileIOHandle(const ObTmpFileIOHandle &) = delete;
   ObTmpFileIOHandle &operator=(const ObTmpFileIOHandle &) = delete;
   void *impl_;
+  char *buf_;
+  int64_t size_;
+  int64_t fd_;
 };
 
 int tmp_file_alloc_dir(int64_t &dir_id);
-int tmp_file_open(int64_t &fd, int64_t dir_id, const char *label = nullptr);
+int tmp_file_open(int64_t &fd, int64_t dir_id);
 int tmp_file_remove(int64_t fd);
 int tmp_file_aio_read(const ObTmpFileIOInfo &io_info, ObTmpFileIOHandle &io_handle);
 int tmp_file_aio_pread(const ObTmpFileIOInfo &io_info,

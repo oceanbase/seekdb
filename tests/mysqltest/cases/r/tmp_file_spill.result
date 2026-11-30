@@ -1,0 +1,7 @@
+SELECT COUNT(*), COUNT(next_id), MIN(next_id), MAX(next_id), SUM(next_id)
+FROM (SELECT LEAD(id, 128) OVER (ORDER BY sort_key) AS next_id FROM tmp_spill_rows) ordered_rows;
+ERROR HY000: tmp file exceeds disk quota
+SELECT COUNT(*), COUNT(next_id), MIN(next_id), MAX(next_id), SUM(next_id)
+FROM (SELECT LEAD(id, 128) OVER (ORDER BY sort_key) AS next_id FROM tmp_spill_rows) ordered_rows;
+COUNT(*)	COUNT(next_id)	MIN(next_id)	MAX(next_id)	SUM(next_id)
+100000	99872	0	99871	4987158256

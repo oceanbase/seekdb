@@ -22,7 +22,6 @@
 #include <algorithm>
 #include "share/rc/ob_server_runtime.h"
 #include "storage/blocksstable/ob_shared_macro_block_manager.h"
-#include "storage/tmp_file/ob_tmp_file_manager.h"
 #include "storage/meta_mem/ob_storage_meta_mem_mgr.h"
 #include "storage/meta_store/storage_meta_service.h"
 #include "storage/meta_store/ob_local_storage_meta_service.h"
@@ -31,7 +30,6 @@
 using namespace oceanbase::common;
 using namespace oceanbase::common::hash;
 using namespace oceanbase::blocksstable;
-using namespace oceanbase::tmp_file;
 using namespace oceanbase::storage;
 using namespace oceanbase::share;
 
@@ -805,7 +803,6 @@ void ObBlockManager::update_marker_status(const ObMacroBlockMarkerStatus &tmp_st
     marker_status_.linked_block_count_ = tmp_status.linked_block_count_;
     marker_status_.index_block_count_ = tmp_status.index_block_count_;
     marker_status_.ids_block_count_ = tmp_status.ids_block_count_;
-    marker_status_.tmp_file_count_ = tmp_status.tmp_file_count_;
     marker_status_.data_block_count_ = tmp_status.data_block_count_;
     marker_status_.pending_free_count_ = tmp_status.pending_free_count_;
     marker_status_.hold_info_ = tmp_status.hold_info_;
@@ -815,7 +812,6 @@ void ObBlockManager::update_marker_status(const ObMacroBlockMarkerStatus &tmp_st
     marker_status_.linked_block_count_ = prev_result.linked_block_count_;
     marker_status_.index_block_count_ = prev_result.index_block_count_;
     marker_status_.ids_block_count_ = prev_result.ids_block_count_;
-    marker_status_.tmp_file_count_ = prev_result.tmp_file_count_;
     marker_status_.data_block_count_ = prev_result.data_block_count_;
     marker_status_.pending_free_count_ = prev_result.pending_free_count_;
     marker_status_.hold_info_ = prev_result.hold_info_;
@@ -1023,7 +1019,6 @@ int ObBlockManager::mark_macro_blocks(
   if (0 == mark_info.count() && 0 == alloc_num_) {
     tmp_status.mark_finished_ = false;
     LOG_INFO("no block alloc/free, no need to mark blocks", K(ret));
-  } else if (OB_FAIL(mark_tmp_file_blocks(mark_info, macro_id_set, tmp_status))) {
   } else {
     MacroBlockId macro_id;
     if (OB_FAIL(mark_local_storage_blocks(mark_info, macro_id_set, tmp_status))) {
@@ -1171,38 +1166,6 @@ int ObBlockManager::do_mark_tablet_block(
     }
     if (OB_SUCC(ret)) {
       tmp_status.hold_count_--;
-    }
-  }
-  return ret;
-}
-
-int ObBlockManager::mark_tmp_file_blocks(
-    MacroBlkIdMap &mark_info,
-    common::hash::ObHashSet<MacroBlockId, common::hash::NoPthreadDefendMode>
-        &macro_id_set,
-    ObMacroBlockMarkerStatus &tmp_status) {
-  int ret = OB_SUCCESS;
-
-  ObArray<MacroBlockId> macro_block_list;
-  if (OB_FAIL(::oceanbase::share::server_service<::oceanbase::tmp_file::ObTmpFileManager>()->get_macro_block_list(macro_block_list))) {
-  } else if (OB_FAIL(update_mark_info(macro_block_list, macro_id_set, mark_info))){
-  } else {
-    tmp_status.tmp_file_count_ += macro_block_list.count();
-    tmp_status.hold_count_ -= macro_block_list.count();
-  }
-  return ret;
-}
-
-int ObBlockManager::update_mark_info(
-    const ObIArray<MacroBlockId> &macro_block_list,
-    common::hash::ObHashSet<MacroBlockId, common::hash::NoPthreadDefendMode>
-        &macro_id_set,
-    MacroBlkIdMap &mark_info) {
-  int ret = OB_SUCCESS;
-  for (int64_t i = 0; OB_SUCC(ret) && i < macro_block_list.count(); i++) {
-    const MacroBlockId &macro_id = macro_block_list.at(i);
-    if (OB_FAIL(update_mark_info(macro_id, mark_info))) {
-    } else if (OB_FAIL(macro_id_set.set_refactored(macro_id))) {
     }
   }
   return ret;

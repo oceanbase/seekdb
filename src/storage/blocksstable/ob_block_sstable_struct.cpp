@@ -180,7 +180,6 @@ ObMacroBlockMarkerStatus::ObMacroBlockMarkerStatus()
   : total_block_count_(0),
     reserved_block_count_(0),
     linked_block_count_(0),
-    tmp_file_count_(0),
     data_block_count_(0),
     index_block_count_(0),
     ids_block_count_(0),
@@ -224,7 +223,6 @@ void ObMacroBlockMarkerStatus::reuse()
 {
   reserved_block_count_ = 0;
   linked_block_count_ = 0;
-  tmp_file_count_ = 0;
   data_block_count_ = 0;
   index_block_count_ = 0;
   ids_block_count_ = 0;

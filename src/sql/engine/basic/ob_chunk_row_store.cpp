@@ -1239,13 +1239,13 @@ int ObChunkRowStore::write_file(void *buf, int64_t size)
       } else if (OB_FAIL(data_plane::tmp_file_open(io_.fd_, io_.dir_id_))) {
       } else {
         file_size_ = 0;
-        io_.io_timeout_ms_ = timeout_ms;
       }
     }
     ret = OB_E(EventTable::EN_8) ret;
   }
   if (OB_SUCC(ret) && size > 0) {
     set_io(size, static_cast<char *>(buf));
+    io_.io_timeout_ms_ = timeout_ms;
     if (OB_FAIL(data_plane::tmp_file_write(io_))) {
     }
   }

@@ -821,7 +821,6 @@ public:
   TO_STRING_KV(K_(total_block_count),
                K_(reserved_block_count),
                K_(linked_block_count),
-               K_(tmp_file_count),
                K_(data_block_count),
                K_(index_block_count),
                K_(ids_block_count),
@@ -839,7 +838,6 @@ public:
   int64_t total_block_count_;
   int64_t reserved_block_count_;
   int64_t linked_block_count_;
-  int64_t tmp_file_count_;
   int64_t data_block_count_;
   int64_t index_block_count_;
   int64_t ids_block_count_;
