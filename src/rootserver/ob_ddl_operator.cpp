@@ -919,14 +919,6 @@ int ObDDLOperator::add_table_subpartitions(const ObTableSchema &orig_table_schem
   return ret;
 }
 
-{
-  int ret = OB_SUCCESS;
-  ObSchemaService *schema_service = schema_service_.get_schema_service();
-
-  }
-  return ret;
-}
-
 // Truncating partitions updates __all_part and __all_table.
 int ObDDLOperator::truncate_table_partitions(const share::schema::ObTableSchema &orig_table_schema,
                                              share::schema::ObTableSchema &inc_table_schema,
