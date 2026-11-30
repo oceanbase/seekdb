@@ -18,6 +18,7 @@
 
 #include "rust/config.h"
 #include "sql/engine/aggregate/ob_hash_groupby_op.h"
+#include "sql/engine/ob_sql_workarea_allocator.h"
 #include "sql/engine/expr/ob_expr_estimate_ndv.h"
 #include "share/rc/ob_server_runtime.h"
 #include "sql/engine/px/ob_px_util.h"
@@ -407,7 +408,8 @@ int ObHashGroupByOp::init_mem_context()
   if (NULL == mem_context_) {
     lib::ContextParam param;
     param.set_mem_attr(ObModIds::OB_HASH_NODE_GROUP_ROWS,
-        ObCtxIds::WORK_AREA);
+        ObCtxIds::WORK_AREA)
+        .set_malloc_backing(get_workarea_backing_allocator());
     if (OB_FAIL(CURRENT_CONTEXT->CREATE_CONTEXT(mem_context_, param))) {
     }
   }

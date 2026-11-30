@@ -18,6 +18,7 @@
 
 #include "rust/config.h"
 #include "sql/engine/set/ob_hash_set_op.h"
+#include "sql/engine/ob_sql_workarea_allocator.h"
 #include "sql/engine/px/ob_px_util.h"
 
 namespace oceanbase
@@ -355,7 +356,8 @@ int ObHashSetOp::init_mem_context()
   if (NULL == mem_context_) {
     lib::ContextParam param;
     param.set_mem_attr("ObHashSetRows",
-        ObCtxIds::WORK_AREA);
+        ObCtxIds::WORK_AREA)
+        .set_malloc_backing(get_workarea_backing_allocator());
     if (OB_FAIL(CURRENT_CONTEXT->CREATE_CONTEXT(mem_context_, param))) {
     }
   }

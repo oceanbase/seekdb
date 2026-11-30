@@ -18,6 +18,7 @@
 
 #include "rust/config.h"
 #include "ob_px_dist_transmit_op.h"
+#include "sql/engine/ob_sql_workarea_allocator.h"
 #include "sql/engine/px/ob_px_sqc_handler.h"
 
 namespace oceanbase
@@ -485,7 +486,8 @@ int ObPxDistTransmitOp::build_row_sample_piece_msg(int64_t expected_range_count,
           &ctx_, MY_SPEC.px_est_size_factor_, row_count, row_count));
 
   lib::ContextParam param;
-  param.set_mem_attr("PxSampleRow", ObCtxIds::WORK_AREA);
+  param.set_mem_attr("PxSampleRow", ObCtxIds::WORK_AREA)
+      .set_malloc_backing(get_workarea_backing_allocator());
   OZ(CURRENT_CONTEXT->CREATE_CONTEXT(mem_context_, param));
   sampled_input_rows_.set_mem_stat(&sql_mem_processor_);
   OZ(sql_mem_processor_.init(

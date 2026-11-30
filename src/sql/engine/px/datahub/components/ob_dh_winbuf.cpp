@@ -15,6 +15,7 @@
  */
 
 #define USING_LOG_PREFIX SQL_ENG
+#include "sql/engine/ob_sql_workarea_allocator.h"
 #include "sql/engine/px/ob_px_util.h"
 #include "sql/engine/px/datahub/components/ob_dh_winbuf.h"
 
@@ -22,6 +23,13 @@ using namespace oceanbase::sql;
 using namespace oceanbase::common;
 
 #define UNLIMITED_MEM 0
+
+ObWinbufWholeMsg::ObWinbufWholeMsg()
+  : ready_state_(0), is_empty_(true), is_datum_(false),
+    row_store_(&get_workarea_backing_allocator()),
+    datum_store_("PXDhWinbuf", &get_workarea_backing_allocator()),
+    assign_allocator_()
+{}
 
 int ObWinbufPieceMsgListener::on_message(
     ObWinbufPieceMsgCtx &ctx,

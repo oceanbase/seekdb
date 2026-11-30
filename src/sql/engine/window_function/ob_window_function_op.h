@@ -19,6 +19,7 @@
 
 #include "rust/config.h"
 #include "lib/container/ob_array.h"
+#include "sql/engine/ob_sql_workarea_allocator.h"
 #include "lib/container/ob_fixed_array.h"
 #include "lib/lock/ob_scond.h"
 #include "query/engine/expr/ob_item_type.h"
@@ -767,9 +768,8 @@ public:
 public:
   ObWindowFunctionOp(ObExecContext &exec_ctx, const ObOpSpec &spec, ObOpInput *input)
     : ObOperator(exec_ctx, spec, input),
-      local_allocator_(ObModIds::OB_SQL_WINDOW_LOCAL,
-                       OB_MALLOC_NORMAL_BLOCK_SIZE,
-                       ObCtxIds::WORK_AREA),
+      local_allocator_(lib::ObMemAttr(ObModIds::OB_SQL_WINDOW_LOCAL, ObCtxIds::WORK_AREA),
+                       OB_MALLOC_NORMAL_BLOCK_SIZE, &get_workarea_backing_allocator()),
       stat_(ProcessStatus::PARTIAL),
       input_rows_(),
       wf_list_(),
