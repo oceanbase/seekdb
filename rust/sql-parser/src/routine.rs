@@ -207,6 +207,23 @@ pub(crate) fn routine_call_arguments(node: &Node) -> &[Node] {
     &node.children[1].children
 }
 
+pub(crate) fn contains_sensitive_routine_call(root: &Node) -> bool {
+    let mut pending = vec![root];
+    while let Some(node) = pending.pop() {
+        if node.kind == Kind::PlCall {
+            let name = routine_call_names(node).last().unwrap().as_text();
+            if name.eq_ignore_ascii_case(b"create_ai_model_endpoint")
+                || name.eq_ignore_ascii_case(b"alter_ai_model_endpoint")
+            {
+                return true;
+            }
+        } else {
+            pending.extend(&node.children);
+        }
+    }
+    false
+}
+
 pub(crate) fn routine_sql_statement(node: &Node) -> &Node {
     &node.children[0]
 }

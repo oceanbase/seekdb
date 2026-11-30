@@ -585,7 +585,7 @@ int64_t ObPsStmtInfo::to_string(char *buf, const int64_t buf_len) const
        K_(question_mark_count),
        K_(last_closed_timestamp),
        K_(runtime_schema_version),
-       K_(no_param_sql));
+       "no_param_sql_length", no_param_sql_.length());
   J_COMMA();
   J_NAME("columns");
   J_COLON();

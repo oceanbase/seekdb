@@ -291,7 +291,8 @@ int ObParser::parse_entry(const ObString &query, ParsedSql &owner, peg::ParseMod
     const auto kind = parsed->root().kind();
     result.contain_sensitive_data_ = kind == Kind::SetConfig
         || kind == Kind::CreateUser || kind == Kind::SetPassword || kind == Kind::Grant
-        || (kind == Kind::LoadData && peg::load_data_definition(parsed->root()).contains_sensitive_data);
+        || (kind == Kind::LoadData && peg::load_data_definition(parsed->root()).contains_sensitive_data)
+        || parsed->contains_sensitive_routine_call();
     const auto parameters = parsed->parameters();
     result.question_mark_ctx_.count_ = parameters;
     result.question_mark_ctx_.by_ordinal_ = parsed->has_ordinal_parameters();

@@ -964,9 +964,11 @@ int ObSql::do_real_prepare(const ObString &sql,
       }
     }
 
-    LOG_INFO("generate new stmt", K(ret), K(param_cnt), K(stmt_type), K(info_ctx.no_param_sql_),
-             K(info_ctx.normalized_sql_),
-             "sql", context.is_sensitive_ ? ObString(OB_MASKED_STR) : sql);
+    const ObString masked_sql(OB_MASKED_STR);
+    LOG_INFO("generate new stmt", K(ret), K(param_cnt), K(stmt_type),
+             "info_ctx.no_param_sql_", context.is_sensitive_ ? masked_sql : info_ctx.no_param_sql_,
+             "info_ctx.normalized_sql_", context.is_sensitive_ ? masked_sql : info_ctx.normalized_sql_,
+             "sql", context.is_sensitive_ ? masked_sql : sql);
   }
   if (OB_SUCC(ret)) {
     info_ctx.param_cnt_ = param_cnt;
@@ -983,7 +985,7 @@ int ObSql::do_real_prepare(const ObString &sql,
   if (OB_UNLIKELY(OB_TIMEOUT == ret && session.is_user_session())) {
     LOG_USER_ERROR(OB_TIMEOUT, THIS_WORKER.get_timeout_ts() - session.get_query_start_time());
   }
-  LOG_INFO("add ps cache", K(info_ctx.normalized_sql_), K(param_cnt), K(ret));
+  LOG_INFO("add ps cache", "normalized_sql_length", info_ctx.normalized_sql_.length(), K(param_cnt), K(ret));
   return ret;
 }
 
@@ -1291,7 +1293,6 @@ int ObSql::execute_pl_sql(const ObString &sql,
   }
 
   LOG_TRACE("arrive handle pl execute", K(ret),
-            "sql", context.is_sensitive_ ? ObString(OB_MASKED_STR) : sql,
             K(is_prepare_protocol), K(is_dynamic_sql), K(lbt()));
   int64_t start_time = ObTimeUtility::current_time();
   if (OB_FAIL(ret)) {
@@ -1352,7 +1353,7 @@ int ObSql::handle_ps_prepare(const ObString &stmt,
     ectx.set_is_ps_prepare_stage(true);
 
 #ifndef NDEBUG
-    LOG_INFO("Begin to handle prepare statement", "sess_id", session.get_server_sid(), K(stmt));
+    LOG_INFO("Begin to handle prepare statement", "sess_id", session.get_server_sid(), "sql_length", stmt.length());
 #endif
 
     if (OB_ISNULL(ps_cache) || OB_ISNULL(pctx) || OB_ISNULL(schema_guard)) {
@@ -1386,7 +1387,7 @@ int ObSql::handle_ps_prepare(const ObString &stmt,
         need_do_real_prepare = true;
         if (REACH_TIME_INTERVAL(1000000)) {
           LOG_INFO("need do real prepare",
-                   K(db_id), K(stmt), K(need_do_real_prepare), K(context.secondary_namespace_),
+                   K(db_id), "sql_length", stmt.length(), K(need_do_real_prepare), K(context.secondary_namespace_),
                    K(result.is_simple_ps_protocol()));
         }
       } else if (OB_FAIL(ps_cache->ref_stmt_item(ps_key, stmt_item))) {
@@ -1394,7 +1395,7 @@ int ObSql::handle_ps_prepare(const ObString &stmt,
           ret = OB_SUCCESS;
           need_do_real_prepare = true;
           if (REACH_TIME_INTERVAL(1000000)) {
-            LOG_INFO("stmt id not exist", K(db_id), K(stmt), K(need_do_real_prepare));
+            LOG_INFO("stmt id not exist", K(db_id), "sql_length", stmt.length(), K(need_do_real_prepare));
           }
         } else {
         }
@@ -1406,7 +1407,7 @@ int ObSql::handle_ps_prepare(const ObString &stmt,
         if (OB_HASH_NOT_EXIST == ret) {
           need_do_real_prepare = true;
           if (REACH_TIME_INTERVAL(1000000)) {
-            LOG_INFO("stmt info not exist", K(db_id), K(stmt), K(inner_stmt_id), K(ret));
+            LOG_INFO("stmt info not exist", K(db_id), "sql_length", stmt.length(), K(inner_stmt_id), K(ret));
           }
           ret = OB_SUCCESS;
         } else {

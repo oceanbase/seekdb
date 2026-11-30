@@ -56,7 +56,7 @@ public:
     inc_id_ = OB_INVALID_ID;
     ps_sql_.reset();
   }
-  TO_STRING_KV(K_(db_id), K_(inc_id), K_(ps_sql));
+  TO_STRING_KV(K_(db_id), K_(inc_id), "sql_length", ps_sql_.length());
 
 public:
   uint64_t db_id_;
