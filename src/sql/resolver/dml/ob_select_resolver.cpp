@@ -258,7 +258,6 @@ int ObSelectResolver::do_resolve_set_query_in_recursive_cte(const peg::Node &par
 
   } else if (OB_FAIL(resolve_set_query_hint())) {
   } else if (OB_FAIL(select_stmt->formalize_stmt(session_info_))) {
-  } else if (OB_FAIL(check_order_by())) {
   } else if (OB_FAIL(check_udt_set_query())) {
   } else if (has_top_limit_) {
     has_top_limit_ = false;
@@ -304,7 +303,6 @@ int ObSelectResolver::do_resolve_set_query_in_normal(const peg::Node &parse_tree
     for (int64_t i = 0; OB_SUCC(ret) && i < num_child; i++) {
       const peg::Node *child_node = &operands[i];
       ObSelectStmt *child_stmt = NULL;
-      bool is_type_same = false;
       bool enable_pullup = false;
       if (OB_ISNULL(child_node) ||
           OB_UNLIKELY(peg::NodeKind::Select != child_node->kind())) {
@@ -312,21 +310,7 @@ int ObSelectResolver::do_resolve_set_query_in_normal(const peg::Node &parse_tree
       } else if (OB_FAIL(do_resolve_set_query(*child_node, child_stmt, i == 0))) {
       } else if (OB_FAIL(check_set_child_into_pullup(*select_stmt, *child_stmt, i == 0))) {
       } else if (OB_FAIL(check_set_child_stmt_pullup(*child_stmt, enable_pullup))) {
-      } else if (!enable_pullup) {
-        if (0 != i && OB_FAIL(ObOptimizerUtil::try_add_cast_to_set_child_list(allocator_,
-                                               session_info_, params_.expr_factory_,
-                                               select_stmt->is_set_distinct(),
-                                               select_stmt->get_set_query(), child_stmt))) {
-        } else if (OB_FAIL(select_stmt->get_set_query().push_back(child_stmt))) {
-        }
-      }else {
-        if (0 != i && OB_FAIL(ObOptimizerUtil::try_add_cast_to_set_child_list(allocator_,
-                                               session_info_, params_.expr_factory_,
-                                               select_stmt->is_set_distinct(),
-                                               select_stmt->get_set_query(),
-                                               child_stmt->get_set_query()))) {
-        } else if (OB_FAIL(append(select_stmt->get_set_query(), child_stmt->get_set_query()))) {
-        }
+      } else if (OB_FAIL(append_set_branch(*select_stmt, *child_stmt, enable_pullup))) {
       }
     }
   }
@@ -354,11 +338,30 @@ int ObSelectResolver::do_resolve_set_query_in_normal(const peg::Node &parse_tree
 
   } else if (OB_FAIL(resolve_set_query_hint())) {
   } else if (OB_FAIL(select_stmt->formalize_stmt(session_info_))) {
-  } else if (OB_FAIL(check_order_by())) {
   } else if (OB_FAIL(check_udt_set_query())) {
   } else if (has_top_limit_) {
     has_top_limit_ = false;
     select_stmt->set_has_top_limit(peg::query_has_limit(parse_tree));
+  }
+  return ret;
+}
+
+int ObSelectResolver::append_set_branch(ObSelectStmt &statement, ObSelectStmt &child, bool pull_up)
+{
+  int ret = OB_SUCCESS;
+  auto &children = statement.get_set_query();
+  if (pull_up) {
+    if (!children.empty()) {
+      OZ(ObOptimizerUtil::try_add_cast_to_set_child_list(allocator_, session_info_,
+          params_.expr_factory_, statement.is_set_distinct(), children, child.get_set_query()));
+    }
+    OZ(append(children, child.get_set_query()));
+  } else {
+    if (!children.empty()) {
+      OZ(ObOptimizerUtil::try_add_cast_to_set_child_list(allocator_, session_info_,
+          params_.expr_factory_, statement.is_set_distinct(), children, &child));
+    }
+    OZ(children.push_back(&child));
   }
   return ret;
 }
@@ -556,16 +559,6 @@ int ObSelectResolver::check_group_by()
 
 // 1. lob or udt type can't be ordered
 // 2. the order item should be exists in select items if has distinct
-int ObSelectResolver::check_order_by()
-{
-  int ret = OB_SUCCESS;
-  ObSelectStmt *select_stmt = get_select_stmt();
-  if (OB_ISNULL(select_stmt)) {
-    ret = OB_ERR_UNEXPECTED;
-  }
-  return ret;
-}
-
 int ObSelectResolver::check_and_mark_aggr_in_having_scope(ObSelectStmt *select_stmt) {
   int ret = OB_SUCCESS;
   if (OB_ISNULL(select_stmt)) {
@@ -1138,6 +1131,13 @@ int binding::report_error(const Diagnostic &result)
       return OB_ERR_VIEW_WRONG_LIST;
     case Status::CommonTableColumnCount:
       return OB_ERR_CTE_COLUMN_NUMBER_NOT_MATCH;
+    case Status::SetColumnCount:
+      return OB_ERR_COLUMN_SIZE;
+    case Status::SetOrderTable: {
+      const ObString name = syntax_text(result.name);
+      LOG_USER_ERROR(OB_ERR_TABLENAME_NOT_ALLOWED_HERE, name.length(), name.ptr());
+      return OB_ERR_TABLENAME_NOT_ALLOWED_HERE;
+    }
     case Status::SubqueryColumnCount:
       LOG_USER_ERROR(OB_ERR_INVALID_COLUMN_NUM, static_cast<int64_t>(result.catalog_error));
       return OB_ERR_INVALID_COLUMN_NUM;
@@ -1930,6 +1930,49 @@ int ObSelectResolver::lower_bound_query_relation(const binding::DerivedBinding &
   return ret;
 }
 
+int ObSelectResolver::lower_bound_set(const binding::StatementBinding &bound,
+                                      const binding::CatalogReader &catalog,
+                                      const binding::OuterScope *outer,
+                                      const binding::CteScope *ctes)
+{
+  int ret = OB_SUCCESS;
+  ObSelectStmt *statement = get_select_stmt();
+  CK(OB_NOT_NULL(statement));
+  OZ(set_stmt_set_type(statement, bound.set_operator));
+  for (size_t i = 0; OB_SUCC(ret) && i < bound.set_branches.size(); ++i) {
+    const auto &branch = bound.set_branches[i];
+    ObSelectResolver child(params_);
+    child.set_current_level(current_level_);
+    child.set_current_view_level(current_view_level_);
+    child.set_in_set_query(true);
+    child.set_is_left_child(i == 0);
+    child.set_parent_namespace_resolver(get_parent_namespace_resolver());
+    ObSelectStmt *query = child.create_stmt<ObSelectStmt>();
+    CK(OB_NOT_NULL(query));
+    OZ(child.resolve_outline_data_hints());
+    OZ(SMART_CALL(child.lower_bound_query(branch.query, catalog, false, outer, ctes)));
+    OZ(append_set_branch(*statement, *query, branch.pull_up));
+  }
+  OZ(ObOptimizerUtil::gen_set_target_list(allocator_, session_info_, params_.expr_factory_, statement));
+  OX(statement->set_calc_found_rows(statement->get_set_query(0)->is_calc_found_rows()));
+  BoundExpressions expressions{catalog, *statement, params_, bound, *this, {}, outer, {}, ctes};
+  current_scope_ = T_ORDER_SCOPE;
+  for (const auto &key : bound.order) {
+    if (OB_FAIL(ret)) { break; }
+    OrderItem item;
+    OZ(expressions.lower_order(key, item));
+    OZ(statement->add_order_item(item));
+  }
+  OZ(expressions.lower_limit());
+  OZ(resolve_set_query_hint());
+  OZ(statement->formalize_stmt(session_info_));
+  if (has_top_limit_) {
+    OX(statement->set_has_top_limit(!bound.limit.empty()));
+    has_top_limit_ = false;
+  }
+  return ret;
+}
+
 int ObSelectResolver::lower_bound_query(const binding::StatementBinding &result,
                                         const binding::CatalogReader &catalog,
                                         bool insert_source, const binding::OuterScope *outer,
@@ -1947,7 +1990,9 @@ int ObSelectResolver::lower_bound_query(const binding::StatementBinding &result,
   if (strict_group) {
     OZ(standard_group_checker_.init(select_stmt, session_info_, params_.schema_checker_));
   }
-  OZ(resolve_hints({}));
+  if (result.set_operator == peg::SetOperator::None) {
+    OZ(resolve_hints({}));
+  }
   const binding::CteScope local_ctes{select_stmt->get_cte_definitions(), ctes};
   for (const auto &definition : result.common_tables) {
     if (OB_FAIL(ret)) { break; }
@@ -1967,6 +2012,10 @@ int ObSelectResolver::lower_bound_query(const binding::StatementBinding &result,
       OZ(select_stmt->add_cte_definition(item));
     }
     ctes = &local_ctes;
+  }
+  if (result.set_operator != peg::SetOperator::None) {
+    OZ(lower_bound_set(result, catalog, outer, ctes));
+    return ret;
   }
   BoundExpressions expressions{catalog, *select_stmt, params_, result, *this, {}, outer, {}, ctes};
   ObSEArray<uint64_t, 8> occurrence_ids;
@@ -2148,21 +2197,10 @@ int ObSelectResolver::lower_bound_query(const binding::StatementBinding &result,
   return ret;
 }
 
-int ObSelectResolver::resolve_normal_query(const peg::Node &parse_tree)
+int ObSelectResolver::try_bind_query(const peg::Node &parse_tree, bool &handled)
 {
   int ret = OB_SUCCESS;
-  // ObStmt *st = NULL;
-  // ObSelectStmt *s_t = static_cast<ObSelectStmt *>(st);
-  // used to record name win expr count
-  int64_t count_name_win_expr = 0;
-  const peg::Node *group_by = nullptr;
-  const peg::Node *having = nullptr;
-  ObSelectStmt *select_stmt = get_select_stmt();
-  bool has_rollup = false;
-  CK(OB_NOT_NULL(select_stmt),
-     OB_NOT_NULL(session_info_),
-     OB_NOT_NULL(select_stmt->get_query_ctx()));
-
+  handled = false;
   // INSERT SELECT has a separate source namespace with no outer tables.
   const bool insert_source = upper_insert_resolver_ != nullptr;
   if (OB_SUCC(ret) && (has_top_limit_ || insert_source)
@@ -2174,11 +2212,27 @@ int ObSelectResolver::resolve_normal_query(const peg::Node &parse_tree)
       return ret;
     }
     if (result.diagnostic.status == binding::BindStatus::Bound) {
+      handled = true;
       return lower_bound_query(result, catalog, insert_source);
     } else if (result.diagnostic.status != binding::BindStatus::Unsupported) {
       return binding::report_error(result.diagnostic);
     }
   }
+  return ret;
+}
+
+int ObSelectResolver::resolve_normal_query(const peg::Node &parse_tree)
+{
+  int ret = OB_SUCCESS;
+  // used to record name win expr count
+  int64_t count_name_win_expr = 0;
+  const peg::Node *group_by = nullptr;
+  const peg::Node *having = nullptr;
+  ObSelectStmt *select_stmt = get_select_stmt();
+  bool has_rollup = false;
+  CK(OB_NOT_NULL(select_stmt),
+     OB_NOT_NULL(session_info_),
+     OB_NOT_NULL(select_stmt->get_query_ctx()));
 
   /**
    * @muhang.zb
@@ -2277,7 +2331,6 @@ int ObSelectResolver::resolve_normal_query(const peg::Node &parse_tree)
   }
   // Unify the only full group by validation for expressions at this layer to avoidscattered the logic of checks
   OZ( check_group_by() );
-  OZ( check_order_by() );
   OZ( check_window_exprs() );
   OZ( check_unsupported_operation_in_recursive_branch() );
   if (OB_SUCC(ret)) {
@@ -2376,8 +2429,11 @@ int ObSelectResolver::resolve(const peg::Node &parse_tree)
      * -----------------------------------------------------------------
      */
 
+    bool bound = false;
     // resolve outline data hint first
     if (OB_FAIL(resolve_outline_data_hints())) {
+    } else if (OB_FAIL(try_bind_query(parse_tree, bound))) {
+    } else if (bound) {
     } else if (peg::query_set_operator(parse_tree) != peg::SetOperator::None) {
       /* resolve set clause */
       if (OB_FAIL(SMART_CALL(resolve_set_query(parse_tree)))) {
@@ -5186,7 +5242,6 @@ int ObSelectResolver::try_resolve_values_table_from_union(const peg::Node &parse
     } else if (OB_FAIL(resolve_limit_clause((peg::query_has_limit(parse_node) ? &peg::query_limit(parse_node) : nullptr)))) {
 
     } else if (OB_FAIL(select_stmt->formalize_stmt(session_info_))) {
-    } else if (OB_FAIL(check_order_by())) {
     } else if (has_top_limit_) {
       has_top_limit_ = false;
       select_stmt->set_has_top_limit(peg::query_has_limit(parse_node));

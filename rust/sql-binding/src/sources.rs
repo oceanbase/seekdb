@@ -588,6 +588,7 @@ impl<'sql> JoinInput<'sql> {
                     output: None,
                     grouping: None,
                     query_aggregates: false,
+                    set_output: false,
                     query: Some(frame),
                 };
                 return conditions

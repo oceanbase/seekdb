@@ -57,6 +57,8 @@ mod ffi {
         DuplicateDerivedColumn,
         DerivedColumnCount,
         CommonTableColumnCount,
+        SetColumnCount,
+        SetOrderTable,
         SubqueryColumnCount,
         NoTablesUsed,
         DuplicateStar,
@@ -262,6 +264,7 @@ mod ffi {
         write_columns: Vec<u64>,
         explicit_write_columns: bool,
         has_aggregate: bool,
+        set_operator: SetOperator,
         filter: Vec<OperationBinding>,
         sources: Vec<SourceBinding>,
         from: Vec<usize>,
@@ -271,6 +274,7 @@ mod ffi {
         derived: Vec<DerivedBinding>,
         subqueries: Vec<StatementBinding>,
         common_tables: Vec<CommonTableBinding>,
+        set_branches: Vec<SetBranchBinding>,
     }
 
     struct DerivedBinding {
@@ -281,6 +285,11 @@ mod ffi {
     struct CommonTableBinding {
         name: Vec<u8>,
         query: DerivedBinding,
+    }
+
+    struct SetBranchBinding {
+        query: StatementBinding,
+        pull_up: bool,
     }
 
     struct DerivedColumnAlias {
@@ -382,6 +391,8 @@ mod ffi {
         type Node = sql_parser::Node;
         #[namespace = "oceanbase::sql::peg"]
         type ParameterEffects = sql_parser::ParameterEffects;
+        #[namespace = "oceanbase::sql::peg"]
+        type SetOperator = sql_parser::SetOperator;
 
         include!("rust/sql-binding/include/catalog_reader.h");
         type CatalogReader;
@@ -587,6 +598,11 @@ fn diagnostic(error: BindError<i32>) -> ffi::Diagnostic {
         }
         BindError::DerivedColumnCount => BindStatus::DerivedColumnCount,
         BindError::CommonTableColumnCount => BindStatus::CommonTableColumnCount,
+        BindError::SetColumnCount => BindStatus::SetColumnCount,
+        BindError::SetOrderTable(table) => {
+            diagnostic.name = table;
+            BindStatus::SetOrderTable
+        }
         BindError::SubqueryColumnCount(width) => {
             diagnostic.catalog_error = width as i32;
             BindStatus::SubqueryColumnCount
@@ -665,6 +681,7 @@ fn empty_binding() -> ffi::StatementBinding {
         write_columns: Vec::new(),
         explicit_write_columns: false,
         has_aggregate: false,
+        set_operator: sql_parser::SetOperator::None,
         filter: Vec::new(),
         sources: Vec::new(),
         from: Vec::new(),
@@ -674,6 +691,7 @@ fn empty_binding() -> ffi::StatementBinding {
         derived: Vec::new(),
         subqueries: Vec::new(),
         common_tables: Vec::new(),
+        set_branches: Vec::new(),
     }
 }
 
@@ -693,6 +711,13 @@ fn encode_statement(statement: BoundStatement<'_, i32>) -> ffi::StatementBinding
     let mut expressions = EncodedExpressions::default();
     let (relations, projection, filter) = match statement {
         BoundStatement::Query(query) => {
+            if let Some(set) = query.set {
+                result.set_operator = set.operator;
+                result.set_branches = set.branches.into_iter().map(|branch| ffi::SetBranchBinding {
+                    query: encode_statement(BoundStatement::Query(branch.query)),
+                    pull_up: branch.pull_up,
+                }).collect();
+            }
             result.common_tables = query.common_tables.into_iter().map(|definition| {
                 ffi::CommonTableBinding {
                     name: definition.name.to_vec(),

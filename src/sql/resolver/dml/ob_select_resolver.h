@@ -121,10 +121,15 @@ protected:
   int set_stmt_set_type(ObSelectStmt *select_stmt, peg::SetOperator operation);
   int check_recursive_cte_limited();
   int resolve_normal_query(const peg::Node &parse_node);
+  int try_bind_query(const peg::Node &parse_tree, bool &handled);
   int lower_bound_query(const binding::StatementBinding &result,
                         const binding::CatalogReader &catalog,
                         bool insert_source, const binding::OuterScope *outer = nullptr,
                         const binding::CteScope *ctes = nullptr);
+  int lower_bound_set(const binding::StatementBinding &bound,
+                      const binding::CatalogReader &catalog,
+                      const binding::OuterScope *outer,
+                      const binding::CteScope *ctes);
   int lower_bound_query_relation(const binding::DerivedBinding &bound,
                                  const binding::CatalogReader &catalog,
                                  const binding::OuterScope *outer,
@@ -221,7 +226,6 @@ protected:
   int wrap_alias_column_ref(const ObQualifiedName &q_name, ObRawExpr *&real_ref_expr);
   virtual int check_in_sysview(bool &in_sysview) const override;
   int check_group_by();
-  int check_order_by();
   int check_grouping_columns();
   int check_grouping_columns(ObSelectStmt &stmt, ObRawExpr *&expr);
   int check_window_exprs();
@@ -233,6 +237,7 @@ protected:
   int check_query_is_recursive_union(const peg::Node &parse_tree, bool &recursive_union);
   int do_check_node_in_cte_recursive_union(const peg::Node* node, bool &recursive_union);
   int check_set_child_stmt_pullup(const ObSelectStmt &child_stmt, bool &enable_pullup);
+  int append_set_branch(ObSelectStmt &statement, ObSelectStmt &child, bool pull_up);
   int check_set_child_into_pullup(ObSelectStmt &select_stmt, ObSelectStmt &child_stmt, bool is_first_child);
 private:
   int resolve_file_output(const peg::FileOutputDefinition &output, ObSelectIntoItem &into_item);

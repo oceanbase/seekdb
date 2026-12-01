@@ -73,6 +73,11 @@ pub struct CommonTable<'a> {
     pub query: &'a Node,
 }
 
+pub struct SetQuery<'a> {
+    pub operator: SetOperator,
+    pub operands: &'a [Node],
+}
+
 pub struct JoinedTable<'a> {
     pub kind: JoinKind,
     pub left: &'a Node,
@@ -255,6 +260,10 @@ impl<'a> Query<'a> {
                     | Kind::Limit
                     | Kind::CommaLimit
                     | Kind::WithClause
+                    | Kind::Union
+                    | Kind::UnionAll
+                    | Kind::Intersect
+                    | Kind::Except
             )
         })
     }
@@ -297,6 +306,25 @@ impl<'a> Query<'a> {
 
     pub fn is_recursive(self) -> bool {
         query_recursive(self.0)
+    }
+
+    pub fn set_query(self) -> Option<SetQuery<'a>> {
+        let operator = query_set_operator(self.0);
+        (operator != SetOperator::None).then(|| SetQuery {
+            operator,
+            operands: query_set_operands(self.0),
+        })
+    }
+
+    pub fn is_literal_query(self, effects: Option<&crate::ParameterEffects>) -> bool {
+        let [projection] = self.0.children.as_slice() else {
+            return false;
+        };
+        projection.kind == Kind::ProjectList && self.projections().all(|item| {
+            let expression = item.expression();
+            expression.literal().is_some()
+                || effects.is_some_and(|effects| effects.binding(expression).is_some())
+        })
     }
 }
 

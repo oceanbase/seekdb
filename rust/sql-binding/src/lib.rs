@@ -22,6 +22,7 @@ mod namespace;
 mod parameters;
 mod predicate;
 mod scalar;
+mod set;
 mod sources;
 mod tail;
 pub mod types;
@@ -50,6 +51,7 @@ pub use parameters::{
 use predicate::Conditions;
 pub use predicate::{Comparison, LogicalOperator, Predicate};
 use scalar::OperandInput;
+pub use set::BoundSet;
 use sources::{BoundFrom, SourceInput};
 pub use sources::{Source, SourceId, Sources};
 pub use tail::{BoundLimit, BoundOrder, BoundTail, LimitValue, OrderParameter};
@@ -129,6 +131,7 @@ pub struct BoundQuery<'sql> {
     pub limit: Option<BoundLimit>,
     pub subqueries: Vec<BoundQuery<'sql>>,
     pub common_tables: Vec<BoundCommonTable<'sql>>,
+    pub set: Option<Box<BoundSet<'sql>>>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -261,6 +264,8 @@ pub enum BindError<CatalogError> {
     DuplicateDerivedColumn(Vec<u8>),
     DerivedColumnCount,
     CommonTableColumnCount,
+    SetColumnCount,
+    SetOrderTable(Vec<u8>),
     SubqueryColumnCount(usize),
     NoTablesUsed,
     DuplicateStar,
@@ -448,6 +453,13 @@ fn bind_query_block<'sql, C: BindingCatalog>(
     if query.is_recursive() {
         return Ok(None);
     }
+    let subqueries = RefCell::new(Vec::new());
+    let query_scope = namespace::QueryScope {
+        original_sql, depth, deferred_child_checks, parent, ctes, subqueries: &subqueries,
+    };
+    if let Some(set) = query.set_query() {
+        return set::bind_set(query, set, query_scope, context, catalog);
+    }
     let Some(filter) = Conditions::read(query.filter(), context) else {
         return Ok(None);
     };
@@ -498,10 +510,7 @@ fn bind_query_block<'sql, C: BindingCatalog>(
             return Ok(None);
         }
     }
-    let subqueries = RefCell::new(Vec::new());
-    let mut query_scope = namespace::QueryScope {
-        original_sql, depth, deferred_child_checks, parent, ctes, subqueries: &subqueries,
-    };
+    let mut query_scope = query_scope;
     let Some(common_tables) = cte::bind_common_tables(query.common_tables(), query_scope, context, catalog)?
     else {
         return Ok(None);
@@ -525,6 +534,7 @@ fn bind_query_block<'sql, C: BindingCatalog>(
         output: None,
         grouping: None,
         query_aggregates: true,
+        set_output: false,
         query: Some(query_scope),
     };
     let Some(filter) = filter.bind(&namespace, context, ColumnScope::Where, catalog)? else {
@@ -695,6 +705,7 @@ fn bind_query_block<'sql, C: BindingCatalog>(
         limit,
         subqueries: subqueries.into_inner(),
         common_tables,
+        set: None,
     }))
 }
 

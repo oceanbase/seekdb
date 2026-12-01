@@ -70,6 +70,7 @@ pub(crate) struct Namespace<'scope, 'sql> {
     pub(crate) output: Option<&'scope [OutputColumn<'sql>]>,
     pub(crate) grouping: Option<GroupScope<'scope>>,
     pub(crate) query_aggregates: bool,
+    pub(crate) set_output: bool,
     pub(crate) query: Option<QueryScope<'scope, 'sql>>,
 }
 
@@ -82,6 +83,7 @@ impl<'scope, 'sql> Namespace<'scope, 'sql> {
             output: None,
             grouping: None,
             query_aggregates: false,
+            set_output: false,
             query: None,
         }
     }
@@ -234,6 +236,11 @@ pub(crate) fn bind_column<E>(
     let [qualifier @ .., name] = path else {
         unreachable!("nonempty column path")
     };
+    if scope.set_output {
+        if let Some(table) = qualifier.last() {
+            return Err(BindError::SetOrderTable(table.as_text().to_vec()));
+        }
+    }
     let name = name.as_text();
     let diagnostic = || {
         qualified_name(

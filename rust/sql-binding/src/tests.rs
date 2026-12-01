@@ -916,6 +916,52 @@ fn checks_unused_definitions_and_keeps_explicit_cte_alias_case() {
 }
 
 #[test]
+fn binds_set_branches_with_common_tables_and_orders_by_the_first_output() {
+    let sql = b"WITH q AS (SELECT Id FROM db.tab)
+        SELECT Id AS k FROM q
+        UNION ALL
+        (WITH r AS (SELECT Id FROM q) SELECT Id FROM r UNION ALL SELECT NULL FROM db.tab)
+        ORDER BY k DESC LIMIT 3";
+    let parsed = parse_query(sql);
+    let bound = bind_query(parsed.root(), sql, QueryContext::default(), &TestCatalog)
+        .unwrap()
+        .unwrap();
+    let set = bound.set.as_ref().expect("set query");
+    assert!(set.operator == sql_parser::SetOperator::UnionAll);
+    assert_eq!(set.branches.len(), 2);
+    assert!(set.branches[1].pull_up);
+    assert!(matches!(
+        &set.branches[0].query.relations[0],
+        BoundRelation::CommonTable { reference: CommonTableRef { index: 0, .. }, .. }
+    ));
+    assert_eq!(bound.projection[0].display_name.as_ref(), b"k");
+    assert!(matches!(
+        &bound.order[0].expression,
+        Expression::OutputColumn { index: 0, ty: Some(ty) }
+            if ty.scalar == ScalarType::Signed32 && ty.nullable
+    ));
+    assert!(bound.order[0].descending);
+    assert!(bound.limit.is_some());
+}
+
+#[test]
+fn diagnoses_set_width_and_rejects_table_qualifiers_in_global_order() {
+    let sql = b"SELECT Id FROM db.tab UNION SELECT Id, secret FROM db.tab";
+    let parsed = parse_query(sql);
+    assert!(matches!(
+        bind_query(parsed.root(), sql, QueryContext::default(), &TestCatalog),
+        Err(BindError::SetColumnCount)
+    ));
+
+    let sql = b"SELECT Id FROM db.tab UNION SELECT Id FROM db.tab ORDER BY db.tab.Id";
+    let parsed = parse_query(sql);
+    assert!(matches!(
+        bind_query(parsed.root(), sql, QueryContext::default(), &TestCatalog),
+        Err(BindError::SetOrderTable(name)) if name == b"tab"
+    ));
+}
+
+#[test]
 fn binds_the_nearest_outer_relation_with_a_scope_distance() {
     let sql = b"SELECT outer_t.Id, (SELECT (SELECT outer_t.Id + inner_t.Id) FROM db.tab inner_t WHERE inner_t.Id=outer_t.Id) AS v FROM db.tab outer_t";
     let parsed = parse_query(sql);
