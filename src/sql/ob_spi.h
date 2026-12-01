@@ -672,6 +672,18 @@ public:
   static int open_server_cursor(pl::ObPLExecCtx *ctx,
                                 pl::ObPLServerCursorInfo &cursor,
                                 int64_t max_result_rows = INT64_MAX);
+  static int open_bound_cursor(pl::ObPLExecCtx &ctx,
+                                pl::ObPLCursorInfo &cursor,
+                                const ObString &sql,
+                                const ObString &prepared_sql,
+                                const ParamStore &bindings,
+                                bool for_update,
+                                bool hidden_rowid);
+  static int fetch_bound_cursor(pl::ObPLExecCtx &ctx,
+                                  pl::ObPLCursorInfo &cursor,
+                                  const ObDataType *output_types,
+                                  int64_t output_count,
+                                  ParamStore &outputs);
   static int fetch_server_cursor(pl::ObPLExecCtx *ctx,
                                  pl::ObPLServerCursorInfo &cursor);
   static int spi_cursor_fetch(pl::ObPLExecCtx *ctx,
@@ -1064,7 +1076,8 @@ private:
                                      const int64_t *pl_integer_ranges,
                                      const ObDataType *return_types = nullptr,
                                      int64_t return_type_count = 0,
-                                     bool is_type_record = false);
+                                     bool is_type_record = false,
+                                     ParamStore *evaluated_outputs = nullptr);
 
   static int prepare_cursor_parameters(pl::ObPLExecCtx *ctx,
                                     ObSQLSessionInfo &session_info,
@@ -1101,7 +1114,8 @@ private:
                                      bool for_update,
                                      bool has_hidden_rowid,
                                      bool is_prepared_stmt_cursor = false,
-                                     int64_t max_result_rows = INT64_MAX);
+                                     int64_t max_result_rows = INT64_MAX,
+                                     const ParamStore *evaluated_bindings = nullptr);
 
   static int setup_cursor_snapshot_verify_(pl::ObPLCursorInfo *cursor, ObSPIResultSet *spi_result);
   static int save_unstreaming_cursor_sql(pl::ObPLCursorInfo &cursor, const ObString &sql_text);

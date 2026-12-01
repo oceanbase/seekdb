@@ -1,0 +1,10 @@
+CALL cursor_collect(2, @total);
+SELECT @total AS total;
+total
+12
+CALL cursor_double_open();
+ERROR 24000: Cursor is already open
+CALL cursor_collect(2, @total);
+SELECT @total AS after_error;
+after_error
+12

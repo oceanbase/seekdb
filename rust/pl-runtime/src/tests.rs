@@ -390,3 +390,40 @@ fn sqlwarning_and_sqlexception_use_severity_independently_of_sqlstate() {
         })))
     );
 }
+
+#[test]
+fn cursor_transitions_follow_host_completion_and_stop_invalid_fetches() {
+    let cursor = |action, command, outputs: Box<[Slot]>| Instruction::Cursor {
+        slot: 1,
+        action,
+        command,
+        bindings: Box::new([]),
+        outputs,
+    };
+    let program = Program::prepare(
+        vec![
+            cursor(CursorAction::Open, 1, Box::new([])),
+            cursor(CursorAction::Fetch, 2, Box::new([0])),
+            cursor(CursorAction::Close, 3, Box::new([])),
+            cursor(CursorAction::Fetch, 4, Box::new([0])),
+        ],
+        expressions(),
+        vec![0],
+        2,
+    )
+    .unwrap();
+    let mut runtime = Runtime::default();
+    let frame = runtime.enter(Arc::new(program), vec![]).unwrap();
+    for (command, reply) in [(1, vec![]), (2, vec![Value::Signed(42)]), (3, vec![])] {
+        let request = run_to_query(&mut runtime, frame);
+        assert_eq!(request.command, command);
+        assert_eq!(
+            runtime.resume(request.id, SqlReply::Values(reply)),
+            Ok(None)
+        );
+    }
+    assert_eq!(
+        runtime.step(frame, 100),
+        Ok(Event::Complete(Err(Fault::Cursor(CursorError::NotOpen))))
+    );
+}

@@ -114,3 +114,20 @@ pub(crate) fn scalar_condition(error: sql_scalar::Error) -> Option<Condition> {
         internal: false,
     })
 }
+
+impl crate::CursorError {
+    pub(crate) fn condition(self) -> Condition {
+        let (mysql_errno, message): (u32, &[u8]) = match self {
+            Self::AlreadyOpen => (1325, b"Cursor is already open"),
+            Self::NotOpen => (1326, b"Cursor is not open"),
+        };
+        Condition {
+            code: 0,
+            mysql_errno,
+            sqlstate: *b"24000",
+            message: Box::from(message),
+            severity: Severity::Error,
+            internal: false,
+        }
+    }
+}

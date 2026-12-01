@@ -68,9 +68,20 @@ struct NativeSignal
   int64_t message_expression_;
 };
 
+struct NativeCursor
+{
+  size_t slot_;
+  runtime::StatementOp action_;
+  ObString sql_;
+  ObString prepared_sql_;
+  bool for_update_;
+  bool hidden_rowid_;
+  std::vector<ObDataType> output_types_;
+};
+
 struct NativeCommand
 {
-  std::variant<NativeSql, NativeCall, NativeSignal> operation_;
+  std::variant<NativeSql, NativeCall, NativeSignal, NativeCursor> operation_;
   std::vector<NativeBinding> bind_types_;
 };
 
@@ -79,15 +90,17 @@ struct NativeRoutine
   NativeRoutine(rust::Box<runtime::PreparedRoutine> &&program,
                 rust::Vec<size_t> &&outputs,
                 std::vector<NativeCommand> &&commands,
-                bool has_handlers)
+                bool has_handlers,
+                size_t cursor_slots)
     : program_(std::move(program)), outputs_(std::move(outputs)), commands_(std::move(commands)),
-      has_handlers_(has_handlers)
+      has_handlers_(has_handlers), cursor_slots_(cursor_slots)
   {}
 
   rust::Box<runtime::PreparedRoutine> program_;
   rust::Vec<size_t> outputs_;
   std::vector<NativeCommand> commands_;
   bool has_handlers_;
+  size_t cursor_slots_;
 };
 
 namespace
@@ -138,7 +151,8 @@ public:
       return nullptr;
     }
     for (int64_t slot = 0; slot < variables.count(); ++slot) {
-      if (!supported_slot_type(variables.at(slot))) {
+      if (!supported_slot_type(variables.at(slot))
+          && !(slot >= function_.get_arg_count() && variables.at(slot).is_cursor_type())) {
         LOG_TRACE("PL slot needs legacy type handling", K(slot), "type", variables.at(slot));
         return nullptr;
       }
@@ -160,7 +174,7 @@ public:
     if (!program->is_valid()) {
       return nullptr;
     }
-    return OB_NEWx(NativeRoutine, (&allocator), std::move(program), std::move(outputs), std::move(commands_), !handlers_.empty());
+    return OB_NEWx(NativeRoutine, (&allocator), std::move(program), std::move(outputs), std::move(commands_), !handlers_.empty(), cursor_slots_);
   }
 
 private:
@@ -415,7 +429,7 @@ private:
       return false;
     }
     slot = static_cast<size_t>(value.get_unknown());
-    return true;
+    return supported_slot_type(function_.get_variables().at(slot));
   }
 
   bool expression(const ObRawExpr *expr, size_t &root, int depth = 0)
@@ -593,6 +607,75 @@ private:
     return true;
   }
 
+  bool cursor_slot(int64_t index, uint64_t package_id, uint64_t routine_id) const
+  {
+    return index >= function_.get_arg_count()
+        && index < function_.get_variables().count()
+        && function_.get_variables().at(index).is_cursor_type()
+        && package_id == OB_INVALID_ID
+        && (routine_id == OB_INVALID_ID || routine_id == function_.get_routine_id());
+  }
+
+  bool lower_open(const ObPLOpenStmt &statement)
+  {
+    const ObPLCursor *cursor = statement.get_cursor();
+    if (cursor == nullptr || !statement.get_params().empty() || !cursor->get_formal_params().empty()
+        || cursor->get_stmt_type() != stmt::T_SELECT || commands_.size() >= UINT32_MAX
+        || !cursor_slot(statement.get_index(), statement.get_package_id(), statement.get_routine_id())) {
+      return false;
+    }
+    const size_t slot = static_cast<size_t>(statement.get_index());
+    NativeCommand command{NativeCursor{slot, StatementOp::CursorOpen, cursor->get_sql(), cursor->get_ps_sql(),
+        cursor->is_for_update(), cursor->has_hidden_rowid(), {}}, {}};
+    runtime::StatementSpec spec{};
+    spec.cursor = slot;
+    for (int64_t index = 0; index < cursor->get_sql_params().count(); ++index) {
+      if (!bind(statement.get_expr(cursor->get_sql_params().at(index)), command, spec)) {
+        return false;
+      }
+    }
+    cursor_slots_ = MAX(cursor_slots_, slot + 1);
+    emit_command(std::move(command), std::move(spec), StatementOp::CursorOpen);
+    return true;
+  }
+
+  bool lower_fetch(const ObPLFetchStmt &statement)
+  {
+    if (statement.get_into().count() != 1 || statement.get_data_type().count() != 1
+        || statement.is_type_record() || commands_.size() >= UINT32_MAX
+        || !cursor_slot(statement.get_index(), statement.get_package_id(), statement.get_routine_id())) {
+      return false;
+    }
+    size_t output = 0;
+    const auto &type = statement.get_data_type(0);
+    if (!ob_is_int_tc(type.get_obj_type()) || !local_slot(statement.get_expr(statement.get_into(0)), output)) {
+      return false;
+    }
+    const size_t slot = static_cast<size_t>(statement.get_index());
+    runtime::StatementSpec spec{};
+    spec.cursor = slot;
+    spec.outputs.push_back(output);
+    cursor_slots_ = MAX(cursor_slots_, slot + 1);
+    emit_command(NativeCommand{NativeCursor{slot, StatementOp::CursorFetch, {}, {}, false, false, {type}}, {}},
+        std::move(spec), StatementOp::CursorFetch);
+    return true;
+  }
+
+  bool lower_close(const ObPLCloseStmt &statement)
+  {
+    if (commands_.size() >= UINT32_MAX
+        || !cursor_slot(statement.get_index(), statement.get_package_id(), statement.get_routine_id())) {
+      return false;
+    }
+    const size_t slot = static_cast<size_t>(statement.get_index());
+    runtime::StatementSpec spec{};
+    spec.cursor = slot;
+    cursor_slots_ = MAX(cursor_slots_, slot + 1);
+    emit_command(NativeCommand{NativeCursor{slot, StatementOp::CursorClose, {}, {}, false, false, {}}, {}},
+        std::move(spec), StatementOp::CursorClose);
+    return true;
+  }
+
   bool lower_signal(const ObPLSignalStmt &signal)
   {
     if (signal.is_resignal_stmt() || signal.get_cond_type() != SQL_STATE
@@ -691,9 +774,9 @@ private:
     return true;
   }
 
-  void emit_command(NativeCommand &&command, runtime::StatementSpec &&spec)
+  void emit_command(NativeCommand &&command, runtime::StatementSpec &&spec, StatementOp op = StatementOp::Sql)
   {
-    spec.op = StatementOp::Sql;
+    spec.op = op;
     spec.sql = static_cast<uint32_t>(commands_.size());
     statements_.push_back(std::move(spec));
     commands_.push_back(std::move(command));
@@ -776,6 +859,18 @@ private:
         return lower_call(static_cast<const ObPLCallStmt &>(statement));
       case PL_SIGNAL:
         return lower_signal(static_cast<const ObPLSignalStmt &>(statement));
+      case PL_OPEN:
+        return lower_open(static_cast<const ObPLOpenStmt &>(statement));
+      case PL_FETCH:
+        return lower_fetch(static_cast<const ObPLFetchStmt &>(statement));
+      case PL_CLOSE:
+        return lower_close(static_cast<const ObPLCloseStmt &>(statement));
+      case PL_CURSOR: {
+        const auto &declaration = static_cast<const ObPLDeclareCursorStmt &>(statement);
+        const auto *cursor = declaration.get_cursor();
+        return cursor != nullptr
+            && cursor_slot(cursor->get_index(), cursor->get_package_id(), cursor->get_routine_id());
+      }
       case PL_COND:
       case PL_HANDLER:
         return true;
@@ -792,6 +887,7 @@ private:
   std::vector<HandlerBody> handler_bodies_;
   std::vector<ProtectedBlock> protections_;
   std::vector<runtime::HandlerSpec> handlers_;
+  size_t cursor_slots_ = 0;
 };
 
 bool read_scalar(const ObObj &object, runtime::Scalar &value)
@@ -836,6 +932,53 @@ int invoke_routine(ObPLExecCtx &ctx, const NativeCall &routine, ParamStore &args
   }
   return ret;
 }
+
+class CursorResources
+{
+public:
+  CursorResources(ObPLExecCtx &ctx, size_t slots) : ctx_(ctx), cursors_(slots, nullptr)
+  {}
+
+  ~CursorResources()
+  {
+    for (auto *cursor : cursors_) {
+      if (cursor != nullptr) {
+        if (cursor->isopen()) {
+          cursor->close(*ctx_.exec_ctx_->get_my_session(), false);
+        }
+        cursor->~ObPLCursorInfo();
+      }
+    }
+  }
+
+  int execute(const NativeCursor &request, const ParamStore &bindings, ParamStore &outputs)
+  {
+    ObPLCursorInfo *&cursor = cursors_[request.slot_];
+    if (request.action_ == StatementOp::CursorOpen) {
+      if (cursor == nullptr) {
+        auto *allocator = ctx_.get_top_expr_allocator();
+        cursor = OB_NEWx(ObPLCursorInfo, allocator, allocator);
+        if (cursor == nullptr) {
+          return OB_ALLOCATE_MEMORY_FAILED;
+        }
+      }
+      return ObSPIService::open_bound_cursor(ctx_, *cursor, request.sql_, request.prepared_sql_, bindings,
+          request.for_update_, request.hidden_rowid_);
+    }
+    if (cursor == nullptr || !cursor->isopen()) {
+      return OB_ERR_UNEXPECTED;
+    }
+    if (request.action_ == StatementOp::CursorFetch) {
+      return ObSPIService::fetch_bound_cursor(ctx_, *cursor, request.output_types_.data(),
+          static_cast<int64_t>(request.output_types_.size()), outputs);
+    }
+    return cursor->close(*ctx_.exec_ctx_->get_my_session(), false);
+  }
+
+private:
+  ObPLExecCtx &ctx_;
+  std::vector<ObPLCursorInfo *> cursors_;
+};
 
 int raise_signal(ObPLExecCtx &ctx, const NativeSignal &signal)
 {
@@ -993,6 +1136,7 @@ int ObPLExecState::execute_native(bool &used)
     return OB_ERR_UNEXPECTED;
   }
   const FrameGuard frame_guard{executor, frame};
+  CursorResources cursors(ctx, routine->cursor_slots_);
 
   using Kind = runtime::StepKind;
   constexpr size_t STEP_BUDGET = 10000;
@@ -1044,8 +1188,10 @@ int ObPLExecState::execute_native(bool &used)
         } else {
           if (const auto *call = std::get_if<NativeCall>(&command.operation_); call != nullptr) {
             code = invoke_routine(ctx, *call, bindings, values);
+          } else if (const auto *signal = std::get_if<NativeSignal>(&command.operation_); signal != nullptr) {
+            code = raise_signal(ctx, *signal);
           } else {
-            code = raise_signal(ctx, std::get<NativeSignal>(command.operation_));
+            code = cursors.execute(std::get<NativeCursor>(command.operation_), bindings, values);
           }
           if (code != OB_SUCCESS) {
             failure.condition = sql_error(code);
@@ -1095,6 +1241,14 @@ int ObPLExecState::execute_native(bool &used)
         break;
       case Kind::SqlError:
         ret = result.error_code;
+        break;
+      case Kind::CursorAlreadyOpen:
+        ret = OB_ER_SP_CURSOR_ALREADY_OPEN;
+        LOG_USER_ERROR(OB_ER_SP_CURSOR_ALREADY_OPEN);
+        break;
+      case Kind::CursorNotOpen:
+        ret = OB_ER_SP_CURSOR_NOT_OPEN;
+        LOG_USER_ERROR(OB_ER_SP_CURSOR_NOT_OPEN);
         break;
       case Kind::IntegerOutOfRange:
         ret = OB_DATA_OUT_OF_RANGE;

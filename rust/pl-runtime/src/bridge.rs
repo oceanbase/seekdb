@@ -71,6 +71,9 @@ mod ffi {
         Branch,
         Jump,
         Sql,
+        CursorOpen,
+        CursorFetch,
+        CursorClose,
         Return,
         ReturnVoid,
         EndHandler,
@@ -81,6 +84,7 @@ mod ffi {
         expression: usize,
         destination: usize,
         sql: u32,
+        cursor: usize,
         bindings: Vec<usize>,
         outputs: Vec<usize>,
     }
@@ -95,6 +99,8 @@ mod ffi {
         ReturnValue,
         Overflow,
         IntegerOutOfRange,
+        CursorAlreadyOpen,
+        CursorNotOpen,
         DivisionByZero,
         SqlError,
         Cancelled,
@@ -306,6 +312,21 @@ fn instruction(spec: &ffi::StatementSpec) -> Option<Instruction> {
             bindings: spec.bindings.clone().into_boxed_slice(),
             outputs: spec.outputs.clone().into_boxed_slice(),
         },
+        Op::CursorOpen | Op::CursorFetch | Op::CursorClose => {
+            let action = match spec.op {
+                Op::CursorOpen => crate::CursorAction::Open,
+                Op::CursorFetch => crate::CursorAction::Fetch,
+                Op::CursorClose => crate::CursorAction::Close,
+                _ => unreachable!(),
+            };
+            Instruction::Cursor {
+                slot: spec.cursor,
+                action,
+                command: spec.sql,
+                bindings: spec.bindings.clone().into_boxed_slice(),
+                outputs: spec.outputs.clone().into_boxed_slice(),
+            }
+        }
         Op::Return => Instruction::Return(Some(spec.expression)),
         Op::ReturnVoid => Instruction::Return(None),
         Op::EndHandler => Instruction::EndHandler,
@@ -469,6 +490,12 @@ impl From<Event> for ffi::StepResult {
                 ..Self::new(Kind::SqlError)
             },
             Event::Complete(Err(Fault::Cancelled)) => Self::new(Kind::Cancelled),
+            Event::Complete(Err(Fault::Cursor(crate::CursorError::AlreadyOpen))) => {
+                Self::new(Kind::CursorAlreadyOpen)
+            }
+            Event::Complete(Err(Fault::Cursor(crate::CursorError::NotOpen))) => {
+                Self::new(Kind::CursorNotOpen)
+            }
             Event::Complete(Err(Fault::Scalar(_) | Fault::InvalidProgram)) => {
                 Self::new(Kind::Invalid)
             }

@@ -2630,7 +2630,8 @@ int ObSPIService::unstreaming_cursor_open(ObPLExecCtx *ctx,
                                           bool for_update,
                                           bool has_hidden_rowid,
                                           bool is_prepared_stmt_cursor,
-                                          int64_t max_result_rows)
+                                          int64_t max_result_rows,
+                                          const ParamStore *evaluated_bindings)
 {
   int ret = OB_SUCCESS;
 
@@ -2651,25 +2652,34 @@ int ObSPIService::unstreaming_cursor_open(ObPLExecCtx *ctx,
       do {
         ret = OB_SUCCESS;
         uint64_t size = 0;
+        ObArenaAllocator bind_allocator("PlCursorBind", OB_MALLOC_NORMAL_BLOCK_SIZE);
+        std::optional<ParamStore> execution_params;
         {
           ObPLSubPLSqlTimeGuard guard(ctx);
           ObPLSPITraceIdGuard trace_id_guard(sql, ps_sql, session_info, ret);
           ObSPIRetryCtrlGuard retry_guard(retry_ctrl, spi_result, session_info, ret);
 
           CK (OB_NOT_NULL(spi_result.get_memory_ctx()));
-          OZ (inner_open(ctx,
-                         spi_result.get_memory_ctx()->get_arena_allocator(),
-                         sql,
-                         ps_sql,
-                         type,
-                         params,
-                         sql_param_count,
-                         NULL,
-                         0,
-                         spi_result,
-                         spi_result.get_out_params(),
-                         false, /*is_dynamic_sql*/
-                         is_prepared_stmt_cursor /*is_cursor_params*/));
+          if (evaluated_bindings != nullptr) {
+            execution_params.emplace(ObWrapperAllocator(bind_allocator));
+            OZ (execution_params->assign(*evaluated_bindings));
+            OZ (inner_open(ctx, sql, ps_sql, type, *execution_params,
+                spi_result, spi_result.get_out_params(), false));
+          } else {
+            OZ (inner_open(ctx,
+                           spi_result.get_memory_ctx()->get_arena_allocator(),
+                           sql,
+                           ps_sql,
+                           type,
+                           params,
+                           sql_param_count,
+                           NULL,
+                           0,
+                           spi_result,
+                           spi_result.get_out_params(),
+                           false, /*is_dynamic_sql*/
+                           is_prepared_stmt_cursor /*is_cursor_params*/));
+          }
           OZ (session_info.get_tmp_table_size(size));
           OZ (cursor.prepare_spi_cursor(spi_cursor,
                                         size,
@@ -2716,9 +2726,16 @@ int ObSPIService::unstreaming_cursor_open(ObPLExecCtx *ctx,
       }
     }
     if (OB_FAIL(ret) && OB_NOT_NULL(spi_cursor)) {
+      if (evaluated_bindings != nullptr && cursor.get_spi_cursor() == spi_cursor) {
+        cursor.set_spi_cursor(nullptr);
+        cursor.reset();
+      }
       spi_cursor->~ObSPICursor();
     }
     spi_result.end_nested_stmt_if_need(ctx, ret);
+    if (OB_FAIL(ret) && evaluated_bindings != nullptr && cursor.isopen()) {
+      cursor.close(session_info, false);
+    }
   }
   return ret;
 }
@@ -2894,7 +2911,8 @@ int ObSPIService::do_cursor_fetch(ObPLExecCtx *ctx,
                                   const int64_t *pl_integer_ranges,
                                   const ObDataType *return_types,
                                   int64_t return_type_count,
-                                  bool is_type_record)
+                                  bool is_type_record,
+                                  ParamStore *evaluated_outputs)
 {
   int ret = OB_SUCCESS;
 
@@ -2964,7 +2982,8 @@ int ObSPIService::do_cursor_fetch(ObPLExecCtx *ctx,
                    true/*for_cursor*/,                                                \
                    return_types,                                                      \
                    return_type_count,                                                 \
-                   is_type_record);                                                   \
+                   is_type_record,                                                    \
+                   evaluated_outputs);                                                   \
     } else {                                                                          \
       ObString sql;                                                                   \
       ObString ps_sql;                                                                \
@@ -3022,6 +3041,39 @@ int ObSPIService::do_cursor_fetch(ObPLExecCtx *ctx,
     }
   }
 
+  return ret;
+}
+
+int ObSPIService::open_bound_cursor(ObPLExecCtx &ctx,
+                                    ObPLCursorInfo &cursor,
+                                    const ObString &sql,
+                                    const ObString &prepared_sql,
+                                    const ParamStore &bindings,
+                                    bool for_update,
+                                    bool hidden_rowid)
+{
+  int ret = OB_SUCCESS;
+  ObSQLSessionInfo &session = *ctx.exec_ctx_->get_my_session();
+  ret = unstreaming_cursor_open(&ctx, cursor, session,
+      bindings.empty() ? sql : ObString(), prepared_sql, stmt::T_SELECT,
+      nullptr, bindings.count(), false, for_update, hidden_rowid, false, INT64_MAX, &bindings);
+  if (OB_SUCCESS != ret) {
+    session.set_show_warnings_buf(ret);
+  }
+  return ret;
+}
+
+int ObSPIService::fetch_bound_cursor(ObPLExecCtx &ctx,
+                                      ObPLCursorInfo &cursor,
+                                      const ObDataType *output_types,
+                                      int64_t output_count,
+                                      ParamStore &outputs)
+{
+  int ret = do_cursor_fetch(&ctx, &cursor, false, nullptr, output_count,
+      output_types, output_count, nullptr, nullptr, nullptr, 0, false, &outputs);
+  if (OB_SUCCESS != ret) {
+    ctx.exec_ctx_->get_my_session()->set_show_warnings_buf(ret);
+  }
   return ret;
 }
 

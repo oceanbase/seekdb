@@ -40,10 +40,30 @@ pub enum Instruction {
         bindings: Box<[NodeId]>,
         outputs: Box<[Slot]>,
     },
+    Cursor {
+        slot: Slot,
+        action: CursorAction,
+        command: SqlId,
+        bindings: Box<[NodeId]>,
+        outputs: Box<[Slot]>,
+    },
     Return(Option<NodeId>),
     Raise(Condition),
     Resignal,
     EndHandler,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CursorAction {
+    Open,
+    Fetch,
+    Close,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CursorError {
+    AlreadyOpen,
+    NotOpen,
 }
 
 #[derive(Debug)]
@@ -53,6 +73,7 @@ pub struct Program {
     outputs: Box<[Slot]>,
     handlers: Box<[Handler]>,
     slots: usize,
+    cursor_slots: usize,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -69,6 +90,7 @@ impl Program {
         let valid_expr = |root| expressions.contains(root);
         // The address following the last instruction is implicit fallthrough.
         let valid_address = |address| address <= instructions.len();
+        let mut cursor_slots = 0;
         for statement in &instructions {
             let valid = match statement {
                 Instruction::Assign { slot, expression } => {
@@ -84,6 +106,27 @@ impl Program {
                 } => {
                     bindings.iter().copied().all(valid_expr)
                         && outputs.iter().copied().all(valid_slot)
+                }
+                Instruction::Cursor {
+                    slot,
+                    action,
+                    bindings,
+                    outputs,
+                    ..
+                } => {
+                    if !valid_slot(*slot) {
+                        return Err(InvalidProgram);
+                    }
+                    cursor_slots = cursor_slots.max(slot + 1);
+                    match action {
+                        CursorAction::Open => {
+                            outputs.is_empty() && bindings.iter().copied().all(valid_expr)
+                        }
+                        CursorAction::Fetch => {
+                            bindings.is_empty() && outputs.iter().copied().all(valid_slot)
+                        }
+                        CursorAction::Close => bindings.is_empty() && outputs.is_empty(),
+                    }
                 }
                 Instruction::Return(expression) => expression.is_none_or(valid_expr),
                 Instruction::Raise(_) | Instruction::Resignal | Instruction::EndHandler => true,
@@ -101,6 +144,7 @@ impl Program {
             outputs: outputs.into_boxed_slice(),
             handlers: Box::new([]),
             slots,
+            cursor_slots,
         })
     }
 
@@ -148,6 +192,7 @@ pub enum Fault {
     Scalar(sql_scalar::Error),
     Sql(Condition),
     Cancelled,
+    Cursor(CursorError),
     InvalidProgram,
 }
 
@@ -189,6 +234,7 @@ struct Frame {
     pending: Option<RequestId>,
     ordinal: u64,
     handlers: Vec<ActiveHandler>,
+    open_cursors: Vec<bool>,
 }
 
 struct ActiveHandler {
@@ -247,7 +293,21 @@ impl Frame {
             }
             Instruction::Sql {
                 command, bindings, ..
+            }
+            | Instruction::Cursor {
+                command, bindings, ..
             } => {
+                if let Instruction::Cursor { slot, action, .. } = statement {
+                    match (*action, self.open_cursors[*slot]) {
+                        (CursorAction::Open, true) => {
+                            return Err(Fault::Cursor(CursorError::AlreadyOpen))
+                        }
+                        (CursorAction::Fetch | CursorAction::Close, false) => {
+                            return Err(Fault::Cursor(CursorError::NotOpen));
+                        }
+                        _ => {}
+                    }
+                }
                 let bindings = bindings
                     .iter()
                     .copied()
@@ -335,6 +395,7 @@ impl Runtime {
             .checked_add(1)
             .ok_or(ProtocolError::IdentifierExhausted)?;
         let id = FrameId(self.last_frame);
+        let open_cursors = vec![false; program.cursor_slots];
         inputs.resize(program.slots, Value::Null);
         self.frames.push(Frame {
             id,
@@ -344,6 +405,7 @@ impl Runtime {
             pending: None,
             ordinal: 0,
             handlers: Vec::new(),
+            open_cursors,
         });
         Ok(id)
     }
@@ -384,6 +446,13 @@ impl Runtime {
                     self.frames.pop();
                     return Ok(Event::Complete(Err(Fault::Scalar(error))));
                 }
+                Err(Fault::Cursor(error)) => {
+                    if frame.handle(error.condition()).is_ok() {
+                        return Ok(Event::HandlerBoundary);
+                    }
+                    self.frames.pop();
+                    return Ok(Event::Complete(Err(Fault::Cursor(error))));
+                }
                 Err(fault) => {
                     self.frames.pop();
                     return Ok(Event::Complete(Err(fault)));
@@ -402,8 +471,15 @@ impl Runtime {
         if frame.pending != Some(request) {
             return Err(ProtocolError::WrongReply);
         }
-        let Instruction::Sql { outputs, .. } = &frame.program.instructions[frame.next] else {
-            unreachable!("only the SQL instruction can issue a request");
+        let (outputs, cursor) = match &frame.program.instructions[frame.next] {
+            Instruction::Sql { outputs, .. } => (outputs, None),
+            Instruction::Cursor {
+                outputs,
+                slot,
+                action,
+                ..
+            } => (outputs, Some((*slot, *action))),
+            _ => unreachable!("only host effects can issue a request"),
         };
         if matches!(&result, SqlReply::Values(values) | SqlReply::Warnings {values, ..}
             if values.len() != outputs.len())
@@ -415,6 +491,15 @@ impl Runtime {
             .checked_add(1)
             .ok_or(ProtocolError::IdentifierExhausted)?;
         frame.pending = None;
+        if matches!(&result, SqlReply::Values(_) | SqlReply::Warnings { .. }) {
+            if let Some((slot, action)) = cursor {
+                match action {
+                    CursorAction::Open => frame.open_cursors[slot] = true,
+                    CursorAction::Close => frame.open_cursors[slot] = false,
+                    CursorAction::Fetch => {}
+                }
+            }
+        }
         match result {
             SqlReply::Values(values) => {
                 for (&slot, value) in outputs.iter().zip(values) {
