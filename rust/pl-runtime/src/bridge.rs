@@ -135,6 +135,9 @@ mod ffi {
         CastDecimal,
         FirstNonNull,
         ByteLength,
+        CharacterLength,
+        ToDouble,
+        Sqrt,
         Substring,
         Concat,
         ToUtf8Text,
@@ -644,6 +647,9 @@ fn expression(spec: &ffi::ExpressionSpec, slots: usize) -> Option<Node> {
             text_type: text_type(),
         }),
         Op::ByteLength => unary(Node::ByteLength),
+        Op::CharacterLength => unary(Node::CharacterLength),
+        Op::ToDouble => unary(Node::ToDouble),
+        Op::Sqrt => unary(Node::Sqrt),
         Op::Substring => {
             let (input, position, length) = match *operands {
                 [input, position] => (input, position, None),

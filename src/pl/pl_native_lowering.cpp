@@ -706,6 +706,21 @@ private:
       const bool floating = ob_is_real_type(target.get_type()) && !has_fixed_scale(target.get_scale());
       const bool temporal = is_native_temporal(target.get_type());
       const bool bit = target.get_obj_meta().is_bit();
+      if (floating && target.get_type() == ObDoubleType && expr->get_param_count() > input) {
+        const auto *child = expr->get_param_expr(input);
+        if (child != nullptr && (child->get_result_type().is_integer_type()
+            || ob_is_real_type(child->get_data_type()) || child->get_result_type().is_null())) {
+          size_t operand = 0;
+          if (!expression(child, operand, depth + 1)) {
+            return false;
+          }
+          spec.op = ExpressionOp::ToDouble;
+          spec.operands.push_back(operand);
+          root = expressions_.size();
+          expressions_.push_back(std::move(spec));
+          return true;
+        }
+      }
       if (!column_conversion && target_meta.is_varchar() && is_native_text(target_meta)
           && (expr->has_flag(IS_OP_OPERAND_IMPLICIT_CAST) || CM_IS_IMPLICIT_CAST(expr->get_cast_mode()))) {
         const auto *child = expr->get_param_count() > 0 ? expr->get_param_expr(0) : nullptr;
@@ -886,6 +901,8 @@ private:
           || truth_test;
       const bool concatenate = spec.op == ExpressionOp::Concat;
       const bool byte_length = spec.op == ExpressionOp::ByteLength;
+      const bool character_length = spec.op == ExpressionOp::CharacterLength;
+      const bool sqrt = spec.op == ExpressionOp::Sqrt;
       const bool substring = spec.op == ExpressionOp::Substring;
       const bool first_value = spec.op == ExpressionOp::FirstNonNull;
       const auto &result_meta = expr->get_result_type().get_obj_meta();
@@ -972,6 +989,10 @@ private:
           }
         } else if (byte_length) {
           allowed = is_native_text(type) || is_native_binary(type);
+        } else if (character_length) {
+          allowed = (is_native_text(type) && !type.is_char()) || is_native_binary(type);
+        } else if (sqrt) {
+          allowed = ob_is_double_type(type.get_type());
         } else if (substring && index == 0) {
           allowed = spec.text_kind == runtime::ScalarKind::Binary ? is_native_binary(type) : is_native_text(type);
         } else if (first_value) {
@@ -1115,6 +1136,12 @@ private:
       case T_FUN_SYS_LENGTH:
         op = ExpressionOp::ByteLength;
         return expr.get_param_count() == 1 && expr.get_data_type() == ObIntType;
+      case T_FUN_SYS_CHAR_LENGTH:
+        op = ExpressionOp::CharacterLength;
+        return expr.get_param_count() == 1 && expr.get_data_type() == ObIntType;
+      case T_FUN_SYS_SQRT:
+        op = ExpressionOp::Sqrt;
+        return expr.get_param_count() == 1 && expr.get_data_type() == ObDoubleType;
       case T_FUN_SYS_SUBSTR: {
         const auto &meta = expr.get_result_type().get_obj_meta();
         op = ExpressionOp::Substring;

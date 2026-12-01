@@ -622,6 +622,9 @@ pub enum Node {
         text_type: Option<TextType>,
     },
     ByteLength(NodeId),
+    CharacterLength(NodeId),
+    ToDouble(NodeId),
+    Sqrt(NodeId),
     Substring {
         input: NodeId,
         position: NodeId,
@@ -727,7 +730,10 @@ impl Program {
                 | Node::NegateInteger(child)
                 | Node::InvertBits(child)
                 | Node::TryInteger(child)
-                | Node::ByteLength(child) => {
+                | Node::ByteLength(child)
+                | Node::CharacterLength(child)
+                | Node::ToDouble(child)
+                | Node::Sqrt(child) => {
                     visit(*child)?;
                 }
                 Node::IsTruth { input, .. } => visit(*input)?,
@@ -882,11 +888,31 @@ impl Program {
                 }
                 Ok(Value::Null)
             }
-            Node::ByteLength(id) => match child(*id)? {
+            Node::ByteLength(id) | Node::CharacterLength(id) => {
+                let length = match child(*id)? {
+                    Value::Null => return Ok(Value::Null),
+                    Value::Text(bytes, text) if matches!(&self.nodes[root], Node::CharacterLength(_)) =>
+                        match text.collation {
+                            SqlCollation::Native(_) => utf8_character_widths(&bytes).count(),
+                            SqlCollation::Other(_) => return Err(Error::TypeMismatch),
+                        },
+                    Value::Binary(bytes) | Value::Text(bytes, _) => bytes.len(),
+                    _ => return Err(Error::TypeMismatch),
+                };
+                Ok(Value::Signed(i64::try_from(length).map_err(|_| Error::StringTooLong)?))
+            }
+            Node::ToDouble(id) => match child(*id)? {
                 Value::Null => Ok(Value::Null),
-                Value::Binary(bytes) | Value::Text(bytes, _) => {
-                    Ok(Value::Signed(i64::try_from(bytes.len()).map_err(|_| Error::StringTooLong)?))
-                }
+                Value::Signed(value) => Ok(Value::Float64(value as f64)),
+                Value::Unsigned(value) => Ok(Value::Float64(value as f64)),
+                Value::Float32(value) => Ok(Value::Float64(f64::from(value))),
+                Value::Float64(value) => Ok(Value::Float64(value)),
+                _ => Err(Error::TypeMismatch),
+            },
+            Node::Sqrt(id) => match child(*id)? {
+                Value::Null => Ok(Value::Null),
+                Value::Float64(value) if value < 0.0 => Ok(Value::Null),
+                Value::Float64(value) => Ok(Value::Float64(value.sqrt())),
                 _ => Err(Error::TypeMismatch),
             },
             Node::Substring { input, position, length, text_type } => {
