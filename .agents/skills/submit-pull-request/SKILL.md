@@ -24,11 +24,9 @@ language.
    explain the mechanism; do not explain implementation from the title.
 2. If the change has an associated Multica issue, include its link or
    identifier (for example, `SEEK-xxx`) in the Task Description section.
-3. Use the task's work record when available. Explain the decisions that
-   shaped the change in `解决方案`, and link relevant results and artifacts
-   accessible to reviewers in `验证`. Reuse verifiable original logs and
-   upstream test cases when available. See
-   [Keep a Work Log](../../../AGENTS.md#keep-a-work-log).
+3. Use the work log to explain decisions in `解决方案` and link evidence
+   reviewers can access in `验证`. Reuse verifiable original logs and
+   upstream test cases. See [Keep a Work Log](../../../AGENTS.md#keep-a-work-log).
 4. Label four evidence classes separately: prior measurement, current
    re-verification, source-level inference, and unverified.
 5. Keep the change focused. Do not expand a description task into code

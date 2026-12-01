@@ -34,41 +34,29 @@
 
 ### Keep a Work Log
 
-- Record each action and why you took it as the task progresses. Capture
-  results that shaped decisions, including failed attempts. Keep the log
-  in the task notes or with the validation artifacts.
-- For checks used as evidence, record the tested revision and any local
-  changes, the case or command, relevant inputs and runtime conditions,
-  the observed result, and where to find the output.
-- Share the work log at completion. For a long log, provide a short
-  summary and a reference to the full record.
+- Log each action, reason, and result in task notes or artifacts. For
+  checks, record the tested revision and any local changes, case or
+  command, inputs, runtime conditions, and output location.
+- Share the log when done. Summarize long logs and link to the full record.
 
 ### Guard the Context Window
 
-- Keep the main thread short by focusing on decisions, results, and
-  pending work. Store long command output and raw logs with the run and
-  reference them from the summary.
-- In a handoff summary, include the current branch and revision, key
-  decisions, evidence locations, and pending checks. When resuming, compare
-  the recorded revision and inputs with the current change before relying
-  on a result.
+- Keep the main thread short. Hand off the branch, revision, decisions,
+  evidence, and pending checks.
+- Save long output with the run and link it from the summary. Check the
+  revision and inputs before reusing results.
 
 ### Worktree Cleanup
 
-- Confirm that no active task needs a worktree before removing it.
-  Preserve evidence needed to reproduce or review the change and update
-  its location in the work log if it moves.
-- Keep worktrees with uncommitted changes until there is a decision about
-  how to handle those changes.
+- Confirm a worktree is unused before removal. Preserve evidence and
+  update its links if it moves.
+- Keep worktrees with uncommitted changes pending a decision.
 
 ### Commit and Push
 
-- Make frequent, small commits as reviewable steps are completed. Put
-  prerequisites first. In each commit message, explain why the change was
-  made, what changed, and how you verified it.
-- For PR delivery, push the topic branch and submit the change to
-  `oceanbase/seekdb:master` through the repository's PR workflow. See
-  [Pull Request Submission](#pull-request-submission).
+- Commit often in small steps. Put prerequisites first.
+- In every commit message, say why, what changed, and how you verified it.
+- For PR delivery, push the topic branch and target `oceanbase/seekdb:master`.
 
 ## Code Review
 
