@@ -331,7 +331,10 @@ fn read_boolean(
         }
         Boolean::Term(node.term as usize)
     } else {
-        let mut children = Vec::new();
+        if node.children as usize > nodes.len() {
+            return Err(ranker::Error::Invalid);
+        }
+        let mut children = ranker::reserved(node.children as usize)?;
         for _ in 0..node.children {
             children.push(read_boolean(nodes, depth + 1)?);
         }
@@ -363,17 +366,24 @@ fn build_ranking(
         ffi::RankMode::Accumulate => Mode::Accumulate,
         _ => return Err(ranker::Error::Invalid),
     };
+    let mut weights = ranker::reserved(boosts.len())?;
+    weights.extend_from_slice(boosts);
+    let lookup = if options.lookup {
+        let mut ids = ranker::reserved(keys.len())?;
+        ids.extend(keys.iter().map(|key| key.bytes));
+        Some(ids)
+    } else {
+        None
+    };
     Ranker::new(Query {
-        boosts: boosts.to_vec(),
+        boosts: weights,
         field_boost: options.field_boost,
         rule,
         score: options.scored,
         mode,
         offset: options.offset,
         limit: options.has_limit.then_some(options.limit),
-        lookup: options
-            .lookup
-            .then(|| keys.iter().map(|key| key.bytes).collect()),
+        lookup,
     })
 }
 

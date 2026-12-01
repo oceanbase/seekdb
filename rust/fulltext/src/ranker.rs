@@ -14,7 +14,7 @@
 
 use std::{
     cmp::Reverse,
-    collections::{BTreeMap, BinaryHeap, VecDeque},
+    collections::{BinaryHeap, HashMap, VecDeque},
 };
 
 use crate::bm25::{CorpusStats, DocumentCount, TermScorer};
@@ -165,6 +165,14 @@ const POSTING_ROWS: usize = 64;
 const FILTER_ROWS: usize = 64;
 const ACCUMULATE_ROWS: usize = 4096;
 
+pub(super) fn reserved<T>(capacity: usize) -> Result<Vec<T>, Error> {
+    let mut values = Vec::new();
+    values
+        .try_reserve_exact(capacity)
+        .map_err(|_| Error::NoMemory)?;
+    Ok(values)
+}
+
 struct Cursor {
     rows: Vec<Posting>,
     index: usize,
@@ -244,13 +252,17 @@ struct Ordered {
 }
 
 impl Ordered {
-    fn new(terms: usize) -> Self {
-        Self {
-            cursors: (0..terms).map(|_| Cursor::new()).collect(),
-            heap: BinaryHeap::with_capacity(terms),
+    fn new(terms: usize) -> Result<Self, Error> {
+        let mut cursors = reserved(terms)?;
+        cursors.resize_with(terms, Cursor::new);
+        let mut heap = BinaryHeap::new();
+        heap.try_reserve_exact(terms).map_err(|_| Error::NoMemory)?;
+        Ok(Self {
+            cursors,
+            heap,
             started: false,
-            matching: Vec::with_capacity(terms),
-        }
+            matching: reserved(terms)?,
+        })
     }
 
     fn init_or_advance(&mut self, source: &mut impl Source) -> Result<(), Error> {
@@ -414,6 +426,8 @@ struct Accumulate {
     cursor: Cursor,
     last: Option<DocId>,
     results: VecDeque<Hit>,
+    scores: HashMap<DocId, (f64, usize)>,
+    keys: BinaryHeap<DocId>,
     window_rows: usize,
     end: bool,
 }
@@ -424,46 +438,60 @@ impl Accumulate {
             cursor: Cursor::new(),
             last: None,
             results: VecDeque::new(),
+            scores: HashMap::new(),
+            keys: BinaryHeap::new(),
             window_rows,
             end: false,
         }
     }
 
     fn refill(&mut self, source: &mut impl Source, scoring: &Scoring) -> Result<(), Error> {
-        let mut scores = BTreeMap::<DocId, (f64, usize)>::new();
         let mut later = false;
         for term in 0..scoring.boosts.len() {
             self.cursor.read(source, term, Start::Restart(self.last))?;
             while let Some(posting) = self.cursor.current() {
-                if scores.len() == self.window_rows {
-                    let last = *scores.last_key_value().ok_or(Error::Invalid)?.0;
+                if self.scores.len() == self.window_rows {
+                    let last = *self.keys.peek().ok_or(Error::Invalid)?;
                     if posting.id > last {
                         later = true;
                         break;
                     }
-                    if !scores.contains_key(&posting.id) {
-                        scores.pop_last();
+                    if !self.scores.contains_key(&posting.id) {
+                        self.keys.pop();
+                        self.scores.remove(&last);
                         later = true;
                     }
                 }
-                let score = scores.entry(posting.id).or_default();
-                score.0 += scoring.contribution(term, posting.frequency, posting.length);
-                score.1 += 1;
+                let contribution = scoring.contribution(term, posting.frequency, posting.length);
+                if let Some(score) = self.scores.get_mut(&posting.id) {
+                    score.0 += contribution;
+                    score.1 += 1;
+                } else {
+                    self.scores.try_reserve(1).map_err(|_| Error::NoMemory)?;
+                    self.keys.try_reserve(1).map_err(|_| Error::NoMemory)?;
+                    self.scores.insert(posting.id, (contribution, 1));
+                    self.keys.push(posting.id);
+                }
                 self.cursor.advance(source, term)?;
             }
         }
         self.end = !later;
-        if let Some((id, _)) = scores.last_key_value() {
-            self.last = Some(*id);
+        if let Some(&id) = self.keys.peek() {
+            self.last = Some(id);
         }
         let MatchRule::Minimum(minimum) = scoring.rule else {
             return Err(Error::Invalid);
         };
         self.results
-            .extend(scores.into_iter().map(|(id, (score, count))| Hit {
+            .try_reserve(self.keys.len())
+            .map_err(|_| Error::NoMemory)?;
+        while let Some(id) = self.keys.pop() {
+            let (score, count) = self.scores.remove(&id).ok_or(Error::Invalid)?;
+            self.results.push_front(Hit {
                 id,
                 score: if count >= minimum { score } else { -1.0 },
-            }));
+            });
+        }
         Ok(())
     }
 
@@ -583,29 +611,28 @@ impl Ranker {
             .lookup
             .as_ref()
             .map_or(ACCUMULATE_ROWS, |keys| ACCUMULATE_ROWS.max(keys.len()));
+        let boolean_terms = if is_boolean { terms } else { 0 };
+        let mut boolean_scores = reserved(boolean_terms)?;
+        boolean_scores.resize(boolean_terms, 0.0);
         Ok(Self {
             ordered: Ordered::new(if query.mode == Mode::Accumulate {
                 0
             } else {
                 terms
-            }),
+            })?,
             accumulate: Accumulate::new(window_rows),
             scoring: Scoring {
                 rule: query.rule,
                 scorers: Vec::new(),
                 boosts: query.boosts,
                 field_boost: query.field_boost,
-                boolean_scores: if is_boolean {
-                    vec![0.0; terms]
-                } else {
-                    Vec::new()
-                },
+                boolean_scores,
             },
             mode: query.mode,
             need_score: query.score,
             stats_ready: false,
             top: TopHits::default(),
-            staged: Vec::with_capacity(FILTER_ROWS),
+            staged: reserved(FILTER_ROWS)?,
             staged_index: 0,
             offset: query.offset,
             remaining: query.limit,
@@ -714,21 +741,27 @@ impl Ranker {
         if keys.is_empty() {
             self.end = true;
         }
-        let mut positions = BTreeMap::<DocId, Vec<usize>>::new();
+        let mut positions = reserved(keys.len())?;
         self.lookup_results
             .try_reserve_exact(keys.len())
             .map_err(|_| Error::NoMemory)?;
         for (index, id) in keys.into_iter().enumerate() {
-            positions.entry(id).or_default().push(index);
+            positions.push((id, index));
             self.lookup_results.push(Hit { id, score: 0.0 });
         }
-        while !self.end && !positions.is_empty() {
+        positions.sort_unstable();
+        let mut next = 0;
+        while !self.end && next < positions.len() {
             self.stage(source, None, FILTER_ROWS)?;
             for hit in &self.staged {
-                if let Some(indexes) = positions.remove(&hit.id) {
-                    for index in indexes {
+                while let Some(&(key, index)) = positions.get(next) {
+                    if key > hit.id {
+                        break;
+                    }
+                    if key == hit.id {
                         self.lookup_results[index].score = hit.score;
                     }
+                    next += 1;
                 }
             }
         }
