@@ -16,6 +16,7 @@ rust_static_library(
         "//rust/wal",
         "//rust/fulltext",
         "//rust/tmp-file:tmp_file",
+        "//rust/fulltext-analysis:fulltext_analysis",
         "//rust/mvt",
         "//rust/file-io:file_io",
         "//rust/storage-io:storage_io",

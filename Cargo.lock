@@ -597,6 +597,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "fulltext-analysis"
+version = "0.1.0"
+dependencies = [
+ "cxx",
+ "serde_json",
+]
+
+[[package]]
 name = "futures-channel"
 version = "0.3.32"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1662,6 +1670,7 @@ dependencies = [
  "crypto",
  "file-io",
  "fulltext",
+ "fulltext-analysis",
  "http-client",
  "in-process",
  "json",

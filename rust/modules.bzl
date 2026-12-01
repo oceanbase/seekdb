@@ -12,6 +12,7 @@ MODULES = {
         "features": IO_FEATURES,
     },
     "tmp-file": {"bridge": "src/bridge.rs"},
+    "fulltext-analysis": {"bridge": "src/bridge.rs", "headers": ["include/charset.h"]},
     "wal": {"bridge": "src/bridge.rs", "headers": ["include/callbacks.h"]},
     "mvt": {"bridge": "src/bridge.rs"},
     "fulltext": {"bridge": "src/bridge.rs"},
