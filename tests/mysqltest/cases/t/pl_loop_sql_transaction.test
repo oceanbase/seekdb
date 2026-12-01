@@ -1,0 +1,38 @@
+--disable_query_log
+CREATE TABLE pl_loop_writes (id BIGINT PRIMARY KEY);
+DELIMITER //;
+CREATE PROCEDURE pl_loop_and_write(IN lim BIGINT, OUT out_count BIGINT)
+BEGIN
+  DECLARE i BIGINT DEFAULT 0;
+  WHILE i < lim DO
+    SET i = i + 1;
+  END WHILE;
+  IF i = lim THEN
+    INSERT INTO pl_loop_writes VALUES (1);
+  END IF;
+  SET out_count = i;
+END//
+CREATE FUNCTION pl_double_value(n BIGINT) RETURNS BIGINT DETERMINISTIC
+BEGIN
+  IF n = 0 THEN
+    RETURN 0;
+  END IF;
+  RETURN n + n;
+END//
+DELIMITER ;//
+START TRANSACTION;
+SAVEPOINT before_call;
+CALL pl_loop_and_write(10000, @out_count);
+--enable_query_log
+SELECT @out_count AS iterations, COUNT(*) AS writes FROM pl_loop_writes;
+--disable_query_log
+ROLLBACK TO SAVEPOINT before_call;
+--enable_query_log
+SELECT COUNT(*) AS writes_after_rollback FROM pl_loop_writes;
+SELECT pl_double_value(7) AS doubled, pl_double_value(NULL) AS null_result;
+--disable_query_log
+ROLLBACK;
+DROP PROCEDURE pl_loop_and_write;
+DROP FUNCTION pl_double_value;
+DROP TABLE pl_loop_writes;
+--enable_query_log

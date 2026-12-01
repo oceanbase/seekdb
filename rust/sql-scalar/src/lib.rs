@@ -71,8 +71,20 @@ pub enum Error {
     InvalidProgram,
     MissingInput,
     TypeMismatch,
-    Overflow,
+    Overflow {
+        operation: SignedOperation,
+        left: i64,
+        right: i64,
+    },
     DivisionByZero,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SignedOperation {
+    Add,
+    Sub,
+    Mul,
+    Div,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -126,20 +138,24 @@ impl BinaryOp {
                 let (Value::Signed(left), Value::Signed(right)) = (left, right) else {
                     return Err(Error::TypeMismatch);
                 };
-                let result = match self {
-                    AddSigned => left.checked_add(*right),
-                    SubSigned => left.checked_sub(*right),
-                    MulSigned => left.checked_mul(*right),
+                let (operation, result) = match self {
+                    AddSigned => (SignedOperation::Add, left.checked_add(*right)),
+                    SubSigned => (SignedOperation::Sub, left.checked_sub(*right)),
+                    MulSigned => (SignedOperation::Mul, left.checked_mul(*right)),
                     DivSigned(policy) if *right == 0 => {
                         return match policy {
                             DivisionByZero::Null => Ok(Value::Null),
                             DivisionByZero::Error => Err(Error::DivisionByZero),
                         };
                     }
-                    DivSigned(_) => left.checked_div(*right),
+                    DivSigned(_) => (SignedOperation::Div, left.checked_div(*right)),
                     _ => unreachable!(),
                 };
-                return result.map(Value::Signed).ok_or(Error::Overflow);
+                return result.map(Value::Signed).ok_or(Error::Overflow {
+                    operation,
+                    left: *left,
+                    right: *right,
+                });
             }
         };
         Ok(Truth::from(predicate).into())

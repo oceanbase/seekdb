@@ -1,0 +1,455 @@
+/*
+ * Copyright (c) 2026 OceanBase.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+#define USING_LOG_PREFIX PL
+
+#include "ob_pl.h"
+#include "ob_pl_stmt.h"
+#include "rust/pl_runtime.h"
+#include "sql/engine/expr/ob_expr_column_conv.h"
+#include "sql/ob_spi.h"
+#include "sql/resolver/expr/ob_raw_expr.h"
+
+#include <utility>
+#include <vector>
+
+namespace oceanbase::pl
+{
+using namespace common;
+using namespace sql;
+
+struct NativeRoutine
+{
+  NativeRoutine(rust::Box<runtime::PreparedRoutine> &&program,
+                rust::Vec<size_t> &&outputs,
+                std::vector<const ObPLSqlStmt *> &&sql)
+    : program_(std::move(program)), outputs_(std::move(outputs)), sql_(std::move(sql))
+  {}
+
+  rust::Box<runtime::PreparedRoutine> program_;
+  rust::Vec<size_t> outputs_;
+  std::vector<const ObPLSqlStmt *> sql_;
+};
+
+namespace
+{
+
+using runtime::ExpressionOp;
+using runtime::StatementOp;
+
+bool supported_slot_type(const ObPLDataType &type)
+{
+  return type.is_obj_type()
+      && !type.get_not_null()
+      && type.get_data_type()->get_obj_type() == ObIntType;
+}
+
+class NativeLowering
+{
+public:
+  explicit NativeLowering(const ObPLFunction &function)
+    : function_(function)
+  {}
+
+  NativeRoutine *prepare(ObIAllocator &allocator, ObPLStmtBlock *body)
+  {
+    const auto &variables = function_.get_variables();
+    if (function_.get_proc_type() == STANDALONE_FUNCTION && !supported_slot_type(function_.get_ret_type())) {
+      return nullptr;
+    }
+    for (int64_t slot = 0; slot < variables.count(); ++slot) {
+      if (!supported_slot_type(variables.at(slot))) {
+        LOG_TRACE("PL slot needs legacy type handling", K(slot), "type", variables.at(slot));
+        return nullptr;
+      }
+    }
+    if (!block(body, 0)) {
+      return nullptr;
+    }
+    rust::Vec<size_t> outputs;
+    for (int64_t slot = 0; slot < variables.count(); ++slot) {
+      if (function_.get_out_args().has_member(slot)) {
+        outputs.push_back(static_cast<size_t>(slot));
+      }
+    }
+
+    auto program = runtime::prepare(
+        {expressions_.data(), expressions_.size()}, {statements_.data(), statements_.size()},
+        {outputs.data(), outputs.size()}, static_cast<size_t>(variables.count()));
+    if (!program->is_valid()) {
+      return nullptr;
+    }
+    return OB_NEWx(NativeRoutine, (&allocator), std::move(program), std::move(outputs), std::move(sql_));
+  }
+
+private:
+  static constexpr int MAX_DEPTH = 64;
+
+  bool local_slot(const ObRawExpr *expr, size_t &slot) const
+  {
+    if (expr == nullptr || !expr->is_const_raw_expr()) {
+      return false;
+    }
+    const ObObj &value = static_cast<const ObConstRawExpr *>(expr)->get_value();
+    if (!value.is_unknown()
+        || value.get_unknown() < 0
+        || value.get_unknown() >= function_.get_variables().count()) {
+      return false;
+    }
+    slot = static_cast<size_t>(value.get_unknown());
+    return true;
+  }
+
+  bool expression(const ObRawExpr *expr, size_t &root, int depth = 0)
+  {
+    if (expr == nullptr || depth >= MAX_DEPTH) {
+      return false;
+    }
+    runtime::ExpressionSpec spec{};
+    if (expr->is_const_raw_expr()) {
+      const auto &value = static_cast<const ObConstRawExpr *>(expr)->get_value();
+      if (value.is_unknown()) {
+        spec.op = ExpressionOp::Input;
+        if (!local_slot(expr, spec.input)) {
+          return false;
+        }
+      } else if (value.is_null()) {
+        spec.op = ExpressionOp::Constant;
+        spec.value.kind = runtime::ScalarKind::Null;
+      } else if (value.is_signed_integer()) {
+        spec.op = ExpressionOp::Constant;
+        spec.value.kind = runtime::ScalarKind::Signed;
+        spec.value.signed_value = value.get_int();
+      } else {
+        return false;
+      }
+    } else if (T_FUN_COLUMN_CONV == expr->get_expr_type()
+               || T_FUN_SYS_CAST == expr->get_expr_type()) {
+      const int64_t input = T_FUN_COLUMN_CONV == expr->get_expr_type()
+          ? static_cast<int64_t>(ObExprColumnConv::VALUE_EXPR) : 0;
+      if (expr->get_param_count() <= input || expr->get_data_type() != ObIntType) {
+        return false;
+      }
+      const ObRawExpr *child = expr->get_param_expr(input);
+      if (child == nullptr
+          || (!ob_is_int_tc(child->get_data_type()) && child->get_data_type() != ObNullType)) {
+        LOG_TRACE("PL cast needs legacy evaluation", "cast", *expr);
+        return false;
+      }
+      return expression(child, root, depth + 1);
+    } else {
+      if (!expression_op(*expr, spec.op)) {
+        LOG_TRACE("PL operator needs legacy evaluation", "expression", *expr);
+        return false;
+      }
+      for (int64_t index = 0; index < expr->get_param_count(); ++index) {
+        const ObRawExpr *operand = expr->get_param_expr(index);
+        size_t child = 0;
+        if (operand == nullptr
+            || (!ob_is_int_tc(operand->get_data_type()) && operand->get_data_type() != ObNullType)
+            || !expression(operand, child, depth + 1)) {
+          return false;
+        }
+        spec.operands.push_back(child);
+      }
+    }
+    root = expressions_.size();
+    expressions_.push_back(std::move(spec));
+    return true;
+  }
+
+  static bool expression_op(const ObRawExpr &expr, ExpressionOp &op)
+  {
+    const bool signed_result = expr.get_data_type() == ObIntType && expr.get_param_count() == 2;
+    switch (expr.get_expr_type()) {
+      case T_OP_ADD: op = ExpressionOp::AddSigned; return signed_result;
+      case T_OP_MINUS: op = ExpressionOp::SubSigned; return signed_result;
+      case T_OP_MUL: op = ExpressionOp::MulSigned; return signed_result;
+      case T_OP_EQ: op = ExpressionOp::Eq; return true;
+      case T_OP_NE: op = ExpressionOp::Ne; return true;
+      case T_OP_LT: op = ExpressionOp::Lt; return true;
+      case T_OP_LE: op = ExpressionOp::Le; return true;
+      case T_OP_GT: op = ExpressionOp::Gt; return true;
+      case T_OP_GE: op = ExpressionOp::Ge; return true;
+      case T_OP_NSEQ: op = ExpressionOp::NullSafeEq; return true;
+      case T_OP_AND: op = ExpressionOp::And; return true;
+      case T_OP_OR: op = ExpressionOp::Or; return true;
+      case T_OP_NOT: op = ExpressionOp::Not; return true;
+      case T_OP_BOOL: op = ExpressionOp::Truth; return true;
+      default: return false;
+    }
+  }
+
+  size_t emit(StatementOp op, size_t value = 0, size_t destination = 0)
+  {
+    runtime::StatementSpec spec{};
+    spec.op = op;
+    spec.expression = value;
+    spec.destination = destination;
+    const size_t address = statements_.size();
+    statements_.push_back(std::move(spec));
+    return address;
+  }
+
+  bool block(const ObPLStmtBlock *body, int depth)
+  {
+    if (body == nullptr) {
+      return true;
+    }
+    if (depth >= MAX_DEPTH
+        || const_cast<ObPLStmtBlock *>(body)->get_eh() != nullptr
+        || body->get_label_cnt() != 0) {
+      return false;
+    }
+    const auto &statements = body->get_stmts();
+    for (int64_t index = 0; index < statements.count(); ++index) {
+      const ObPLStmt *statement = statements.at(index);
+      if (statement == nullptr || !lower(*statement, depth + 1)) {
+        LOG_TRACE("PL statement needs legacy evaluation", KP(statement));
+        return false;
+      }
+    }
+    return true;
+  }
+
+  bool lower(const ObPLStmt &statement, int depth)
+  {
+    size_t value = 0;
+    switch (statement.get_type()) {
+      case PL_BLOCK:
+        return block(&static_cast<const ObPLStmtBlock &>(statement), depth);
+      case PL_VAR: {
+        const auto &declaration = static_cast<const ObPLDeclareVarStmt &>(statement);
+        if (declaration.get_default() != OB_INVALID_INDEX) {
+          if (!expression(declaration.get_default_expr(), value)) {
+            return false;
+          }
+          for (int64_t index = 0; index < declaration.get_index().count(); ++index) {
+            emit(StatementOp::Assign, value, static_cast<size_t>(declaration.get_index(index)));
+          }
+        }
+        return true;
+      }
+      case PL_ASSIGN: {
+        const auto &assignment = static_cast<const ObPLAssignStmt &>(statement);
+        for (int64_t index = 0; index < assignment.get_into().count(); ++index) {
+          size_t slot = 0;
+          if (!local_slot(assignment.get_into_expr(index), slot)
+              || !expression(assignment.get_value_expr(index), value)) {
+            return false;
+          }
+          emit(StatementOp::Assign, value, slot);
+        }
+        return true;
+      }
+      case PL_IF: {
+        const auto &branch = static_cast<const ObPLIfStmt &>(statement);
+        if (!expression(branch.get_cond_expr(), value)) {
+          return false;
+        }
+        const size_t condition = emit(StatementOp::Branch, value);
+        if (!block(branch.get_then(), depth)) {
+          return false;
+        }
+        if (branch.get_else() == nullptr) {
+          statements_[condition].destination = statements_.size();
+        } else {
+          const size_t jump = emit(StatementOp::Jump);
+          statements_[condition].destination = statements_.size();
+          if (!block(branch.get_else(), depth)) {
+            return false;
+          }
+          statements_[jump].destination = statements_.size();
+        }
+        return true;
+      }
+      case PL_WHILE: {
+        const auto &loop = static_cast<const ObPLWhileStmt &>(statement);
+        if (!expression(loop.get_cond_expr(), value)) {
+          return false;
+        }
+        const size_t condition = emit(StatementOp::Branch, value);
+        if (!block(loop.get_body(), depth)) {
+          return false;
+        }
+        emit(StatementOp::Jump, 0, condition);
+        statements_[condition].destination = statements_.size();
+        return true;
+      }
+      case PL_RETURN: {
+        const auto &return_statement = static_cast<const ObPLReturnStmt &>(statement);
+        if (return_statement.get_ret() == OB_INVALID_INDEX) {
+          emit(StatementOp::ReturnVoid);
+        } else if (expression(return_statement.get_ret_expr(), value)) {
+          emit(StatementOp::Return, value);
+        } else {
+          return false;
+        }
+        return true;
+      }
+      case PL_SQL: {
+        const auto &sql = static_cast<const ObPLSqlStmt &>(statement);
+        const auto kind = sql.get_stmt_type();
+        if (!sql.get_params().empty() || !sql.get_into().empty()
+            || (kind != stmt::T_INSERT && kind != stmt::T_UPDATE && kind != stmt::T_DELETE)
+            || sql.is_type_record() || sql.is_for_update()) {
+          return false;
+        }
+        const size_t address = emit(StatementOp::Sql);
+        statements_[address].sql = static_cast<uint32_t>(sql_.size());
+        sql_.push_back(&sql);
+        return true;
+      }
+      default:
+        return false;
+    }
+  }
+
+  const ObPLFunction &function_;
+  std::vector<runtime::ExpressionSpec> expressions_;
+  std::vector<runtime::StatementSpec> statements_;
+  std::vector<const ObPLSqlStmt *> sql_;
+};
+
+void write_scalar(const runtime::Scalar &value, ObObj &target)
+{
+  if (value.kind == runtime::ScalarKind::Signed) {
+    target.set_int(value.signed_value);
+  } else {
+    target.set_null();
+  }
+}
+
+} // namespace
+
+ObPLFunction::~ObPLFunction()
+{
+  if (native_routine_ != nullptr) {
+    native_routine_->~NativeRoutine();
+  }
+}
+
+void ObPLFunction::set_ast(ObPLFunctionAST *ast)
+{
+  ast_ = ast;
+  if (native_routine_ == nullptr && ast != nullptr
+      && (get_proc_type() == STANDALONE_PROCEDURE || get_proc_type() == STANDALONE_FUNCTION)) {
+    NativeLowering lowering(*this);
+    native_routine_ = lowering.prepare(get_allocator(), ast->get_body());
+    LOG_TRACE("prepared native PL routine", "routine", get_function_name(),
+        "prepared", native_routine_ != nullptr);
+  }
+}
+
+int ObPLExecState::execute_native(bool &used)
+{
+  int ret = OB_SUCCESS;
+  used = false;
+  const NativeRoutine *routine = get_function().get_native_routine();
+  ObPLExecCtx &ctx = get_exec_ctx();
+  if (routine == nullptr || ctx.params_ == nullptr
+      || ctx.params_->count() != get_function().get_variables().count()) {
+    return ret;
+  }
+
+  rust::Vec<runtime::Scalar> inputs;
+  for (int64_t slot = 0; slot < ctx.params_->count(); ++slot) {
+    const ObObj &object = ctx.params_->at(slot);
+    runtime::Scalar value{};
+    if (object.is_null()) {
+      value.kind = runtime::ScalarKind::Null;
+    } else if (object.get_type() == ObIntType) {
+      value.kind = runtime::ScalarKind::Signed;
+      value.signed_value = object.get_int();
+    } else {
+      return ret;
+    }
+    inputs.push_back(std::move(value));
+  }
+
+  used = true;
+  auto executor = runtime::new_runtime();
+  const uint64_t frame = runtime::enter(*executor, *routine->program_, std::move(inputs));
+  if (frame == 0) {
+    return OB_ERR_UNEXPECTED;
+  }
+
+  using Kind = runtime::StepKind;
+  constexpr size_t STEP_BUDGET = 10000;
+  ret = ObSPIService::spi_check_early_exit(&ctx);
+  auto result = ret == OB_SUCCESS ? runtime::step(*executor, frame, STEP_BUDGET)
+                                  : runtime::cancel(*executor, frame);
+  size_t sql_requests = 0;
+  while (ret == OB_SUCCESS && (result.kind == Kind::CheckStatus || result.kind == Kind::Sql)) {
+    if (result.kind == Kind::CheckStatus) {
+      ret = ObSPIService::spi_check_early_exit(&ctx);
+      result = ret == OB_SUCCESS ? runtime::step(*executor, frame, STEP_BUDGET)
+                                 : runtime::cancel(*executor, frame);
+    } else if (result.command >= routine->sql_.size() || !result.values.empty()) {
+      ret = OB_ERR_UNEXPECTED;
+    } else {
+      ++sql_requests;
+      const ObPLSqlStmt &sql = *routine->sql_[result.command];
+      runtime::SqlFailure failure{};
+      failure.error_code = ObSPIService::spi_query(
+          &ctx, sql.get_sql(), static_cast<int64_t>(sql.get_stmt_type()));
+      result = runtime::resume(*executor, frame, result.ordinal, {}, std::move(failure));
+    }
+  }
+
+  if (ret == OB_SUCCESS) {
+    switch (result.kind) {
+      case Kind::FellThrough:
+      case Kind::ReturnVoid:
+      case Kind::ReturnValue:
+        if (result.values.size() != routine->outputs_.size()) {
+          ret = OB_ERR_UNEXPECTED;
+        } else if (result.kind != Kind::ReturnValue && get_function().is_function()) {
+          ret = OB_ER_SP_NORETURNEND;
+        } else {
+          if (result.kind == Kind::ReturnValue && ctx.result_ != nullptr) {
+            write_scalar(result.returned, *ctx.result_);
+          }
+          for (size_t i = 0; i < result.values.size(); ++i) {
+            ObObjParam &target = ctx.params_->at(routine->outputs_[i]);
+            write_scalar(result.values[i], target);
+            target.set_param_meta();
+          }
+        }
+        break;
+      case Kind::SqlError:
+        ret = result.error_code;
+        break;
+      case Kind::Overflow: {
+        char expression[80];
+        int64_t position = 0;
+        databuff_printf(expression, sizeof(expression), position, "'(%" PRId64 " %c %" PRId64 ")'",
+            result.overflow_left, result.overflow_op, result.overflow_right);
+        ret = OB_OPERATE_OVERFLOW;
+        LOG_USER_ERROR(OB_OPERATE_OVERFLOW, "BIGINT", expression);
+        break;
+      }
+      default:
+        ret = OB_ERR_UNEXPECTED;
+        break;
+    }
+  }
+  LOG_TRACE("executed native PL routine", K(ret), K(sql_requests),
+      "routine", get_function().get_function_name());
+  return ret;
+}
+
+} // namespace oceanbase::pl

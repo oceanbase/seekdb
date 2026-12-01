@@ -25,6 +25,7 @@ rust_static_library(
         "//rust/number-parser:number_parser",
         "//rust/sql-nio:sql_nio",
         "//rust/sql-parser:sql_parser",
+        "//rust/pl-runtime:pl_runtime",
         "//rust/regex-engine:regex_engine",
         "//rust/xml-parser:xml_parser",
         "//rust/compression",

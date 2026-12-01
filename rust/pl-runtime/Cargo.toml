@@ -6,3 +6,4 @@ publish = false
 
 [dependencies]
 sql-scalar = { path = "../sql-scalar" }
+cxx = "1"

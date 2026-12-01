@@ -1,0 +1,392 @@
+// Copyright (c) 2026 OceanBase.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+
+use crate::{Completion, Event, Fault, FrameId, Instruction, Program, RequestId, Return, Runtime};
+use sql_scalar::{BinaryOp, Node, Value};
+use std::sync::Arc;
+
+#[cxx::bridge(namespace = "oceanbase::pl::runtime")]
+mod ffi {
+    enum ScalarKind {
+        Null,
+        Signed,
+        Unsigned,
+        Binary,
+    }
+
+    struct Scalar {
+        kind: ScalarKind,
+        signed_value: i64,
+        unsigned_value: u64,
+        bytes: Vec<u8>,
+    }
+
+    enum ExpressionOp {
+        Input,
+        Constant,
+        AddSigned,
+        SubSigned,
+        MulSigned,
+        Eq,
+        Ne,
+        Lt,
+        Le,
+        Gt,
+        Ge,
+        NullSafeEq,
+        And,
+        Or,
+        Not,
+        Truth,
+        IsNull,
+        IsNotNull,
+    }
+
+    struct ExpressionSpec {
+        op: ExpressionOp,
+        value: Scalar,
+        input: usize,
+        operands: Vec<usize>,
+    }
+
+    enum StatementOp {
+        Assign,
+        Branch,
+        Jump,
+        Sql,
+        Return,
+        ReturnVoid,
+    }
+
+    struct StatementSpec {
+        op: StatementOp,
+        expression: usize,
+        destination: usize,
+        sql: u32,
+        bindings: Vec<usize>,
+        outputs: Vec<usize>,
+    }
+
+    enum StepKind {
+        Invalid,
+        CheckStatus,
+        Sql,
+        FellThrough,
+        ReturnVoid,
+        ReturnValue,
+        Overflow,
+        DivisionByZero,
+        SqlError,
+        Cancelled,
+    }
+
+    struct StepResult {
+        kind: StepKind,
+        returned: Scalar,
+        values: Vec<Scalar>,
+        command: u32,
+        ordinal: u64,
+        error_code: i32,
+        overflow_op: u8,
+        overflow_left: i64,
+        overflow_right: i64,
+    }
+
+    struct SqlFailure {
+        error_code: i32,
+        mysql_errno: u32,
+        sqlstate: [u8; 5],
+        message: Vec<u8>,
+    }
+
+    extern "Rust" {
+        type PreparedRoutine;
+        type Runtime;
+
+        fn prepare(
+            expressions: &[ExpressionSpec],
+            statements: &[StatementSpec],
+            outputs: &[usize],
+            slots: usize,
+        ) -> Box<PreparedRoutine>;
+        fn is_valid(self: &PreparedRoutine) -> bool;
+
+        fn new_runtime() -> Box<Runtime>;
+        fn enter(runtime: &mut Runtime, routine: &PreparedRoutine, inputs: Vec<Scalar>) -> u64;
+        fn step(runtime: &mut Runtime, frame: u64, budget: usize) -> StepResult;
+        fn resume(
+            runtime: &mut Runtime,
+            frame: u64,
+            ordinal: u64,
+            outputs: Vec<Scalar>,
+            failure: SqlFailure,
+        ) -> StepResult;
+        fn cancel(runtime: &mut Runtime, frame: u64) -> StepResult;
+    }
+}
+
+impl ffi::Scalar {
+    fn to_native(&self) -> Option<Value> {
+        Some(match self.kind {
+            ffi::ScalarKind::Null => Value::Null,
+            ffi::ScalarKind::Signed => Value::Signed(self.signed_value),
+            ffi::ScalarKind::Unsigned => Value::Unsigned(self.unsigned_value),
+            ffi::ScalarKind::Binary => Value::Binary(Arc::from(self.bytes.as_slice())),
+            _ => return None,
+        })
+    }
+}
+
+impl From<Value> for ffi::Scalar {
+    fn from(value: Value) -> Self {
+        let mut scalar = Self {
+            kind: ffi::ScalarKind::Null,
+            signed_value: 0,
+            unsigned_value: 0,
+            bytes: Vec::new(),
+        };
+        match value {
+            Value::Null => {}
+            Value::Signed(value) => {
+                scalar.kind = ffi::ScalarKind::Signed;
+                scalar.signed_value = value;
+            }
+            Value::Unsigned(value) => {
+                scalar.kind = ffi::ScalarKind::Unsigned;
+                scalar.unsigned_value = value;
+            }
+            Value::Binary(value) => {
+                scalar.kind = ffi::ScalarKind::Binary;
+                scalar.bytes = value.to_vec();
+            }
+        }
+        scalar
+    }
+}
+
+fn expression(spec: &ffi::ExpressionSpec, slots: usize) -> Option<Node> {
+    use ffi::ExpressionOp as Op;
+    let operands = spec.operands.as_slice();
+    let binary = |op| {
+        let [left, right] = *operands else {
+            return None;
+        };
+        Some(Node::Binary(op, left, right))
+    };
+    let unary = |node: fn(usize) -> Node| {
+        let [child] = *operands else { return None };
+        Some(node(child))
+    };
+    match spec.op {
+        Op::Input if spec.input < slots && operands.is_empty() => Some(Node::Input(spec.input)),
+        Op::Constant if operands.is_empty() => Some(Node::Constant(spec.value.to_native()?)),
+        Op::AddSigned => binary(BinaryOp::AddSigned),
+        Op::SubSigned => binary(BinaryOp::SubSigned),
+        Op::MulSigned => binary(BinaryOp::MulSigned),
+        Op::Eq => binary(BinaryOp::Eq),
+        Op::Ne => binary(BinaryOp::Ne),
+        Op::Lt => binary(BinaryOp::Lt),
+        Op::Le => binary(BinaryOp::Le),
+        Op::Gt => binary(BinaryOp::Gt),
+        Op::Ge => binary(BinaryOp::Ge),
+        Op::NullSafeEq => binary(BinaryOp::NullSafeEq),
+        Op::And => Some(Node::And(operands.to_vec())),
+        Op::Or => Some(Node::Or(operands.to_vec())),
+        Op::Not => unary(Node::Not),
+        Op::Truth => unary(Node::Truth),
+        Op::IsNull => unary(Node::IsNull),
+        Op::IsNotNull => unary(Node::IsNotNull),
+        _ => None,
+    }
+}
+
+fn instruction(spec: &ffi::StatementSpec) -> Option<Instruction> {
+    use ffi::StatementOp as Op;
+    Some(match spec.op {
+        Op::Assign => Instruction::Assign {
+            slot: spec.destination,
+            expression: spec.expression,
+        },
+        Op::Branch => Instruction::Branch {
+            condition: spec.expression,
+            otherwise: spec.destination,
+        },
+        Op::Jump => Instruction::Jump(spec.destination),
+        Op::Sql => Instruction::Sql {
+            command: spec.sql,
+            bindings: spec.bindings.clone().into_boxed_slice(),
+            outputs: spec.outputs.clone().into_boxed_slice(),
+        },
+        Op::Return => Instruction::Return(Some(spec.expression)),
+        Op::ReturnVoid => Instruction::Return(None),
+        _ => return None,
+    })
+}
+
+struct PreparedRoutine(Option<Arc<Program>>);
+
+impl PreparedRoutine {
+    fn is_valid(&self) -> bool {
+        self.0.is_some()
+    }
+}
+
+fn prepare(
+    expressions: &[ffi::ExpressionSpec],
+    statements: &[ffi::StatementSpec],
+    outputs: &[usize],
+    slots: usize,
+) -> Box<PreparedRoutine> {
+    let program = (|| {
+        let nodes = expressions
+            .iter()
+            .map(|spec| expression(spec, slots))
+            .collect::<Option<_>>()?;
+        let expressions = sql_scalar::Program::prepare(nodes).ok()?;
+        let instructions = statements.iter().map(instruction).collect::<Option<_>>()?;
+        Program::prepare(instructions, expressions, outputs.to_vec(), slots)
+            .ok()
+            .map(Arc::new)
+    })();
+    Box::new(PreparedRoutine(program))
+}
+
+fn new_runtime() -> Box<Runtime> {
+    Box::default()
+}
+
+fn enter(runtime: &mut Runtime, routine: &PreparedRoutine, inputs: Vec<ffi::Scalar>) -> u64 {
+    let Some(program) = &routine.0 else { return 0 };
+    let Some(inputs) = inputs
+        .iter()
+        .map(ffi::Scalar::to_native)
+        .collect::<Option<_>>()
+    else {
+        return 0;
+    };
+    runtime.enter(program.clone(), inputs).map_or(0, |id| id.0)
+}
+
+impl ffi::StepResult {
+    fn new(kind: ffi::StepKind) -> Self {
+        Self {
+            kind,
+            returned: Value::Null.into(),
+            values: Vec::new(),
+            command: 0,
+            ordinal: 0,
+            error_code: 0,
+            overflow_op: 0,
+            overflow_left: 0,
+            overflow_right: 0,
+        }
+    }
+}
+
+impl From<Event> for ffi::StepResult {
+    fn from(event: Event) -> Self {
+        use ffi::StepKind as Kind;
+        match event {
+            Event::CheckStatus => Self::new(Kind::CheckStatus),
+            Event::Sql(request) => Self {
+                values: request.bindings.into_iter().map(Into::into).collect(),
+                command: request.command,
+                ordinal: request.id.ordinal,
+                ..Self::new(Kind::Sql)
+            },
+            Event::Complete(Ok(Completion { returned, outputs })) => {
+                let mut result = match returned {
+                    Return::FellThrough => Self::new(Kind::FellThrough),
+                    Return::Procedure => Self::new(Kind::ReturnVoid),
+                    Return::Value(value) => Self {
+                        returned: value.into(),
+                        ..Self::new(Kind::ReturnValue)
+                    },
+                };
+                result.values = outputs.into_iter().map(Into::into).collect();
+                result
+            }
+            Event::Complete(Err(Fault::Scalar(sql_scalar::Error::Overflow {
+                operation,
+                left,
+                right,
+            }))) => Self {
+                overflow_op: match operation {
+                    sql_scalar::SignedOperation::Add => b'+',
+                    sql_scalar::SignedOperation::Sub => b'-',
+                    sql_scalar::SignedOperation::Mul => b'*',
+                    sql_scalar::SignedOperation::Div => b'/',
+                },
+                overflow_left: left,
+                overflow_right: right,
+                ..Self::new(Kind::Overflow)
+            },
+            Event::Complete(Err(Fault::Scalar(sql_scalar::Error::DivisionByZero))) => {
+                Self::new(Kind::DivisionByZero)
+            }
+            Event::Complete(Err(Fault::Sql(condition))) => Self {
+                error_code: condition.code,
+                ..Self::new(Kind::SqlError)
+            },
+            Event::Complete(Err(Fault::Cancelled)) => Self::new(Kind::Cancelled),
+            Event::Complete(Err(Fault::Scalar(_))) => Self::new(Kind::Invalid),
+        }
+    }
+}
+
+fn step(runtime: &mut Runtime, frame: u64, budget: usize) -> ffi::StepResult {
+    runtime
+        .step(FrameId(frame), budget)
+        .map_or_else(|_| ffi::StepResult::new(ffi::StepKind::Invalid), Into::into)
+}
+
+fn resume(
+    runtime: &mut Runtime,
+    frame: u64,
+    ordinal: u64,
+    outputs: Vec<ffi::Scalar>,
+    failure: ffi::SqlFailure,
+) -> ffi::StepResult {
+    let reply = if failure.error_code == 0 {
+        let Some(values) = outputs
+            .iter()
+            .map(ffi::Scalar::to_native)
+            .collect::<Option<_>>()
+        else {
+            return ffi::StepResult::new(ffi::StepKind::Invalid);
+        };
+        Ok(values)
+    } else {
+        Err(crate::Condition {
+            code: failure.error_code,
+            mysql_errno: failure.mysql_errno,
+            sqlstate: failure.sqlstate,
+            message: failure.message.into_boxed_slice(),
+        })
+    };
+    let request = RequestId {
+        frame: FrameId(frame),
+        ordinal,
+    };
+    match runtime.resume(request, reply) {
+        Ok(Some(event)) => event.into(),
+        Ok(None) => ffi::StepResult::new(ffi::StepKind::CheckStatus),
+        Err(_) => ffi::StepResult::new(ffi::StepKind::Invalid),
+    }
+}
+
+fn cancel(runtime: &mut Runtime, frame: u64) -> ffi::StepResult {
+    runtime
+        .cancel(FrameId(frame))
+        .map_or_else(|_| ffi::StepResult::new(ffi::StepKind::Invalid), Into::into)
+}

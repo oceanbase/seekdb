@@ -2854,8 +2854,13 @@ int ObPL::check_exec_priv(
 
 int ObPLExecState::execute()
 {
-  ObPLInterpreter interpreter(*this);
-  return interpreter.execute();
+  bool used = false;
+  int ret = execute_native(used);
+  if (OB_SUCC(ret) && !used) {
+    ObPLInterpreter interpreter(*this);
+    ret = interpreter.execute();
+  }
+  return ret;
 }
 
 ObPLExecutableUnit::~ObPLExecutableUnit()

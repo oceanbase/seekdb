@@ -72,10 +72,21 @@ fn signed_arithmetic_reports_overflow_and_handles_division_mode() {
     assert_eq!(program.evaluate(4, &[Value::Null]), Ok(Value::Null));
     assert_eq!(
         program.evaluate(4, &[Value::Signed(i64::MIN)]),
-        Err(Error::Overflow)
+        Err(Error::Overflow {
+            operation: SignedOperation::Add,
+            left: i64::MIN,
+            right: -1
+        })
     );
     assert_eq!(program.evaluate(5, &[]), Ok(Value::Null));
-    assert_eq!(program.evaluate(6, &[]), Err(Error::Overflow));
+    assert_eq!(
+        program.evaluate(6, &[]),
+        Err(Error::Overflow {
+            operation: SignedOperation::Div,
+            left: i64::MIN,
+            right: -1
+        })
+    );
 }
 
 #[test]

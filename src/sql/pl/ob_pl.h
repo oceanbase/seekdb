@@ -242,6 +242,7 @@ protected:
 
 class ObPLSymbolTable;
 class ObPLFunctionAST;
+struct NativeRoutine;
 
 class ObPLFunction : public ObPLFunctionBase, public ObPLExecutableUnit
 {
@@ -253,11 +254,12 @@ public:
     in_args_(),
     out_args_(),
     ast_(NULL),
+    native_routine_(NULL),
     is_all_sql_stmt_(true),
     is_invoker_right_(false),
     function_name_(),
     has_parallel_affect_factor_(false) { }
-  virtual ~ObPLFunction() = default;
+  virtual ~ObPLFunction();
 
   inline const common::ObIArray<ObPLDataType> &get_variables() const { return variables_; }
   inline const common::ObIArray<int64_t> &get_default_idxs() const { return default_idxs_; }
@@ -277,7 +279,8 @@ public:
   // Resolved AST retained for the tree-walking interpreter (non-owning: lives on
   // this func's allocator / the test's scope).
   inline ObPLFunctionAST *get_ast() const { return ast_; }
-  inline void set_ast(ObPLFunctionAST *ast) { ast_ = ast; }
+  void set_ast(ObPLFunctionAST *ast);
+  const NativeRoutine *get_native_routine() const { return native_routine_; }
 
   inline bool get_is_all_sql_stmt() const { return is_all_sql_stmt_; }
   inline void set_is_all_sql_stmt(bool is_all_sql_stmt) { is_all_sql_stmt_ = is_all_sql_stmt; }
@@ -331,6 +334,7 @@ private:
   common::ObBitSet<common::OB_DEFAULT_BITSET_SIZE> in_args_;
   common::ObBitSet<common::OB_DEFAULT_BITSET_SIZE> out_args_;
   ObPLFunctionAST *ast_;  // retained resolved AST for the interpreter (non-owning)
+  NativeRoutine *native_routine_;
   bool is_all_sql_stmt_;
   bool is_invoker_right_;
 
@@ -568,6 +572,7 @@ public:
   int convert_composite(ObObjParam &param, const ObPLDataType &dest_type);
   int init_params(const ParamStore *params = NULL, bool is_anonymous = false);
   int execute();
+  int execute_native(bool &used);
   int final(int ret);
   int deep_copy_result_if_need(common::ObIAllocator &allocator);
   int init_complex_obj(common::ObIAllocator &allocator, const ObPLDataType &pl_type, common::ObObjParam &obj, bool set_null = true);
