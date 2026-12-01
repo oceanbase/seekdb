@@ -30,7 +30,7 @@
 
 - Unless a task explicitly states otherwise, all features target newly deployed clusters and do not require backward compatibility with previous product versions. This applies to persisted data and indexes, storage formats, interfaces, protocols, configuration, and observable behavior. Do not preserve legacy designs solely for compatibility or treat the absence of backward compatibility alone as a defect or migration blocker; evaluate new designs on their own correctness, simplicity, and maintainability.
 
-## Work Records and Handoff
+## Development Records
 
 - Keep a short record in the task notes or with the validation artifacts
   as you work through investigations and multi-step changes. Capture

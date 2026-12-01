@@ -28,7 +28,7 @@ language.
    shaped the change in `解决方案`, and link relevant results and artifacts
    accessible to reviewers in `验证`. Reuse verifiable original logs and
    upstream test cases when available. See
-   [Work Records and Handoff](../../../AGENTS.md#work-records-and-handoff).
+   [Development Records](../../../AGENTS.md#development-records).
 4. Label four evidence classes separately: prior measurement, current
    re-verification, source-level inference, and unverified.
 5. Keep the change focused. Do not expand a description task into code
