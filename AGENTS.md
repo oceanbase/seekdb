@@ -38,8 +38,6 @@
 
 ## Code Quality Checks
 
-- On supported code, Crapper can flag complex functions with low coverage.
-  Simplify control flow or test the behavior at risk.
 - On supported code, Dryer can flag structurally similar code. Share an
   implementation when the paths follow the same rule.
 
@@ -81,9 +79,9 @@
 
 - Test through the entry point callers use and assert the observable result.
   Make sure the test fails if the behavior it checks is missing.
-- Try Mutator for focused mutation testing on supported code. Fill coverage
-  gaps, catch surviving changes that affect behavior, and remove confirmed
-  dead code.
+- Try focused mutation testing on supported code. Fill coverage gaps,
+  catch surviving changes that affect behavior, and remove confirmed dead
+  code.
 - Add unit tests only for the internal Rust implementation of the seekdb product.
 - Do not add unit tests for any other component, including C++ code and Rust FFI or CXX bridge layers exposed to C++, even when those layers live in a product Rust crate.
 - Validate other components through integration tests, mysqltest cases, or actual execution instead of adding unit tests. Use the repository's established test suites and test directories where applicable.
