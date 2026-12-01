@@ -15,6 +15,7 @@
 //! Full-text analysis and retrieval kernels.
 
 pub mod bm25;
+pub mod query;
 
 #[cfg(feature = "cxx")]
 mod bridge;

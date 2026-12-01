@@ -17,6 +17,7 @@
 #define USING_LOG_PREFIX SQL_DAS
 
 #include "sql/das/iter/sparse_retrieval/ob_das_tr_merge_iter.h"
+#include "sql/das/iter/sparse_retrieval/ob_das_fts_query.h"
 
 #include <mutex>
 
@@ -48,6 +49,70 @@ ObDASTextRetrievalProviderSlot &provider_slot()
 }
 
 } // namespace
+
+int prepare_special_fts_query(
+    const ObString &text,
+    const ObCollationType collation,
+    const fulltext::QuerySyntax syntax,
+    const bool compact,
+    ObIAllocator &allocator,
+    ObIArray<ObString> &tokens,
+    ObIArray<double> *boosts,
+    rust::Vec<fulltext::QueryBooleanNode> *boolean,
+    bool *has_duplicate_terms)
+{
+  int ret = OB_SUCCESS;
+  constexpr auto utf8 = ObCollationType::CS_TYPE_UTF8MB4_GENERAL_CI;
+  ObString lowered;
+  ObString input;
+  if (text.empty()) {
+  } else if (OB_FAIL(ObCharset::tolower(collation, text, lowered, allocator))) {
+  } else if (OB_FAIL(ObCharset::charset_convert(allocator, lowered, collation, utf8, input))) {
+  } else {
+    auto parsed = fulltext::compile_query(rust::Slice<const uint8_t>(
+        reinterpret_cast<const uint8_t *>(input.ptr()), input.length()), syntax, compact);
+    switch (parsed.code) {
+      case fulltext::QueryCode::Ok:
+        break;
+      case fulltext::QueryCode::InvalidBoost:
+        ret = OB_NOT_SUPPORTED;
+        LOG_USER_ERROR(OB_NOT_SUPPORTED, "invalid field boost");
+        break;
+      case fulltext::QueryCode::NoMemory:
+        ret = OB_ALLOCATE_MEMORY_FAILED;
+        break;
+      case fulltext::QueryCode::Syntax:
+        ret = OB_ERR_PARSER_SYNTAX;
+        break;
+      default:
+        ret = OB_ERR_UNEXPECTED;
+        break;
+    }
+
+    for (const auto &term : parsed.terms) {
+      ObString converted;
+      const char *bytes = term.length == 0
+          ? "" : reinterpret_cast<const char *>(parsed.bytes.data() + term.offset);
+      const ObString utf8_term(term.length, bytes);
+      if (OB_FAIL(ret)) {
+        break;
+      } else if (OB_FAIL(ObCharset::charset_convert(allocator, utf8_term, utf8, collation, converted,
+                  ObCharset::CONVERT_FLAG::COPY_STRING_ON_SAME_CHARSET))) {
+      } else if (OB_FAIL(tokens.push_back(converted))) {
+      } else if (nullptr != boosts && OB_FAIL(boosts->push_back(term.boost))) {
+      }
+    }
+    if (OB_SUCC(ret)) {
+      if (nullptr != boolean) {
+        *boolean = std::move(parsed.boolean);
+      }
+      if (nullptr != has_duplicate_terms) {
+        *has_duplicate_terms = parsed.repeated_boolean_terms;
+      }
+    }
+  }
+  return ret;
+}
 
 int install_das_text_retrieval_engine_factory(
     ObDASTextRetrievalEngineFactory factory,

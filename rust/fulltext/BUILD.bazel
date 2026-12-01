@@ -12,7 +12,7 @@ rust_library(
     edition = crate_edition(),
     version = "0.1.0",
     crate_features = ["cxx"],
-    deps = all_crate_deps(normal = True),
+    deps = all_crate_deps(normal = True) + ["//rust/sql-parser:sql_parser"],
     proc_macro_deps = all_crate_deps(proc_macro = True),
     aliases = aliases(),
     tags = ["no-remote"],

@@ -593,6 +593,7 @@ version = "0.1.0"
 dependencies = [
  "cxx",
  "libm",
+ "sql-parser",
 ]
 
 [[package]]
