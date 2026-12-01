@@ -45,8 +45,9 @@ int ForeignKeyHandle::do_handle(ObTableModifyOp &op,
     op.get_exec_ctx().get_das_ctx().in_ignore_cascading_ = dml_ctdef.das_base_ctdef_.is_ignore_;
     if (OB_FAIL(op.check_stack())) {
     }
-    for (int i = 0; OB_SUCC(ret) && i < dml_ctdef.fk_args_.count(); i++) {
-      const ObForeignKeyArg &fk_arg = dml_ctdef.fk_args_.at(i);
+    const auto &foreign_keys = dml_ctdef.get_constraint_checks().foreign_keys_;
+    for (int i = 0; OB_SUCC(ret) && i < foreign_keys.count(); i++) {
+      const ObForeignKeyArg &fk_arg = foreign_keys.at(i);
       ObForeignKeyChecker *fk_checker = dml_rtdef.fk_checker_array_.at(i);
       if (OB_SUCC(ret) && !new_row.empty()) {
         if (ACTION_CHECK_EXIST == fk_arg.ref_action_) {

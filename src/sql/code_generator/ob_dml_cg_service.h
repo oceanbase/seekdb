@@ -342,7 +342,8 @@ private:
                       const ObLogDelUpd &op,
                       ObRawExpr* fk_part_id_expr,
                       share::schema::ObSchemaGetterGuard &schema_guard,
-                      ObDMLBaseCtDef &dml_ctdef);
+                      ObDMLBaseCtDef &dml_ctdef,
+                      const int64_t fk_capacity);
   
   int get_fk_check_scan_table_id(const uint64_t parent_table_id,
                                  const common::ObIArray<uint64_t> &name_column_ids,

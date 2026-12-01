@@ -402,28 +402,42 @@ struct ObDMLBaseCtDef
 {
   OB_UNIS_VERSION(1);
 public:
+  struct ConstraintChecks
+  {
+    explicit ConstraintChecks(common::ObIAllocator &alloc)
+      : check_exprs_(alloc), foreign_keys_(alloc), view_check_exprs_(alloc)
+    {}
+
+    ExprFixedArray check_exprs_;
+    ObForeignKeyArgArray foreign_keys_;
+    ExprFixedArray view_check_exprs_;
+  };
+
   virtual ~ObDMLBaseCtDef();
+  int ensure_constraint_checks(ConstraintChecks *&checks);
+  const ConstraintChecks &get_constraint_checks() const
+  {
+    return constraint_checks_ == nullptr ? EMPTY_CONSTRAINT_CHECKS : *constraint_checks_;
+  }
   int init_trigger_ctdef(ObTrigDMLCtDef *&ctdef);
   const ObTrigDMLCtDef &get_trigger_ctdef() const
   {
     return trig_ctdef_ == nullptr ? EMPTY_TRIGGER_CTDEF : *trig_ctdef_;
   }
   VIRTUAL_TO_STRING_KV(K_(dml_type),
-                       K_(check_cst_exprs),
-                       K_(fk_args),
+                       "check_cst_exprs", get_constraint_checks().check_exprs_,
+                       "fk_args", get_constraint_checks().foreign_keys_,
                        KPC_(trig_ctdef),
                        K_(column_ids),
                        K_(old_row),
                        K_(new_row),
                        K_(full_row),
-                       K_(view_check_exprs),
+                       "view_check_exprs", get_constraint_checks().view_check_exprs_,
                        K_(is_primary_index),
                        K_(is_table_without_pk),
                        KPC_(trans_info_expr));
 
   ObDMLOpType dml_type_;
-  ExprFixedArray check_cst_exprs_;
-  ObForeignKeyArgArray fk_args_;
   //dml column ids, corresponding with old_row or new_row, mainly used for problem diagnosis
   UIntFixedArray column_ids_;
   ExprFixedArray old_row_;
@@ -436,28 +450,29 @@ public:
   // used by check_rowkey_whether_distinct
   static const int64_t MIN_ROWKEY_DISTINCT_BUCKET_NUM = 1 * 1024;
   static const int64_t MAX_ROWKEY_DISTINCT_BUCKET_NUM = 1 * 1024 * 1024;
-  ExprFixedArray view_check_exprs_;
   bool is_primary_index_;
   bool is_table_without_pk_;
   ObExpr *trans_info_expr_;
   bool is_vec_hnsw_index_vid_opt_;
 private:
   DISALLOW_COPY_AND_ASSIGN(ObDMLBaseCtDef);
+  template <typename Array>
+  int deserialize_constraint_array(const char *buf, const int64_t data_len, int64_t &pos,
+                                   Array ConstraintChecks::*member);
+  static const ConstraintChecks EMPTY_CONSTRAINT_CHECKS;
   static const ObTrigDMLCtDef EMPTY_TRIGGER_CTDEF;
+  ConstraintChecks *constraint_checks_ = nullptr;
   ObTrigDMLCtDef *trig_ctdef_;
 protected:
   ObDMLBaseCtDef(common::ObIAllocator &alloc,
                  ObDASDMLBaseCtDef &das_base_ctdef,
                  ObDMLOpType dml_type)
     : dml_type_(dml_type),
-      check_cst_exprs_(alloc),
-      fk_args_(alloc),
       column_ids_(alloc),
       old_row_(alloc),
       new_row_(alloc),
       full_row_(alloc),
       das_base_ctdef_(das_base_ctdef),
-      view_check_exprs_(alloc),
       is_primary_index_(false),
       is_table_without_pk_(false),
       trans_info_expr_(nullptr),

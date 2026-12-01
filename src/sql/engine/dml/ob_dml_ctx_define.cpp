@@ -191,18 +191,56 @@ OB_SERIALIZE_MEMBER(ColumnContent,
 
 namespace
 {
-common::ObNullAllocator empty_trigger_allocator;
+common::ObNullAllocator empty_dml_ctdef_allocator;
 }
 
-const ObTrigDMLCtDef ObDMLBaseCtDef::EMPTY_TRIGGER_CTDEF(empty_trigger_allocator);
+const ObDMLBaseCtDef::ConstraintChecks ObDMLBaseCtDef::EMPTY_CONSTRAINT_CHECKS(empty_dml_ctdef_allocator);
+const ObTrigDMLCtDef ObDMLBaseCtDef::EMPTY_TRIGGER_CTDEF(empty_dml_ctdef_allocator);
 
 ObDMLBaseCtDef::~ObDMLBaseCtDef()
 {
   if (trig_ctdef_ != nullptr) {
     trig_ctdef_->trig_col_info_.reset();
     trig_ctdef_->~ObTrigDMLCtDef();
-    check_cst_exprs_.get_allocator()->free(trig_ctdef_);
+    column_ids_.get_allocator()->free(trig_ctdef_);
   }
+  OB_DELETEx(ConstraintChecks, column_ids_.get_allocator(), constraint_checks_);
+}
+
+int ObDMLBaseCtDef::ensure_constraint_checks(ConstraintChecks *&checks)
+{
+  int ret = OB_SUCCESS;
+  ObIAllocator *allocator = column_ids_.get_allocator();
+  if (constraint_checks_ == nullptr
+      && OB_ISNULL(constraint_checks_ = OB_NEWx(ConstraintChecks, allocator, *allocator))) {
+    ret = OB_ALLOCATE_MEMORY_FAILED;
+  } else {
+    checks = constraint_checks_;
+  }
+  return ret;
+}
+
+template <typename Array>
+int ObDMLBaseCtDef::deserialize_constraint_array(const char *buf, const int64_t data_len,
+                                               int64_t &pos, Array ConstraintChecks::*member)
+{
+  int ret = OB_SUCCESS;
+  int64_t count = 0;
+  OB_UNIS_DECODE(count);
+  if (OB_SUCC(ret) && count > 0) {
+    ConstraintChecks *checks = nullptr;
+    if (OB_FAIL(ensure_constraint_checks(checks))) {
+    } else {
+      Array &array = checks->*member;
+      if (OB_FAIL(array.prepare_allocate(count))) {
+      } else {
+        for (int64_t i = 0; OB_SUCC(ret) && i < count; ++i) {
+          OB_UNIS_DECODE(array.at(i));
+        }
+      }
+    }
+  }
+  return ret;
 }
 
 int ObDMLBaseCtDef::init_trigger_ctdef(ObTrigDMLCtDef *&ctdef)
@@ -211,7 +249,7 @@ int ObDMLBaseCtDef::init_trigger_ctdef(ObTrigDMLCtDef *&ctdef)
   if (trig_ctdef_ != nullptr) {
     ret = OB_INIT_TWICE;
   } else {
-    ObDMLCtDefAllocator<ObTrigDMLCtDef> allocator(*check_cst_exprs_.get_allocator());
+    ObDMLCtDefAllocator<ObTrigDMLCtDef> allocator(*column_ids_.get_allocator());
     if (OB_ISNULL(trig_ctdef_ = allocator.alloc())) {
       ret = OB_ALLOCATE_MEMORY_FAILED;
     } else {
@@ -225,11 +263,12 @@ OB_DEF_SERIALIZE(ObDMLBaseCtDef)
 {
   int ret = OB_SUCCESS;
   const bool has_trigger = trig_ctdef_ != nullptr;
-  LST_DO_CODE(OB_UNIS_ENCODE, check_cst_exprs_, fk_args_, has_trigger);
+  const ConstraintChecks &checks = get_constraint_checks();
+  LST_DO_CODE(OB_UNIS_ENCODE, checks.check_exprs_, checks.foreign_keys_, has_trigger);
   if (has_trigger) {
     OB_UNIS_ENCODE(*trig_ctdef_);
   }
-  LST_DO_CODE(OB_UNIS_ENCODE, column_ids_, old_row_, new_row_, view_check_exprs_,
+  LST_DO_CODE(OB_UNIS_ENCODE, column_ids_, old_row_, new_row_, checks.view_check_exprs_,
               is_primary_index_, is_table_without_pk_,
               trans_info_expr_, is_vec_hnsw_index_vid_opt_);
   return ret;
@@ -239,7 +278,10 @@ OB_DEF_DESERIALIZE(ObDMLBaseCtDef)
 {
   int ret = OB_SUCCESS;
   bool has_trigger = false;
-  LST_DO_CODE(OB_UNIS_DECODE, check_cst_exprs_, fk_args_, has_trigger);
+  OB_DELETEx(ConstraintChecks, column_ids_.get_allocator(), constraint_checks_);
+  OZ(deserialize_constraint_array(buf, data_len, pos, &ConstraintChecks::check_exprs_));
+  OZ(deserialize_constraint_array(buf, data_len, pos, &ConstraintChecks::foreign_keys_));
+  OB_UNIS_DECODE(has_trigger);
   if (OB_SUCC(ret) && has_trigger) {
     ObTrigDMLCtDef *ctdef = nullptr;
     if (OB_FAIL(init_trigger_ctdef(ctdef))) {
@@ -247,7 +289,9 @@ OB_DEF_DESERIALIZE(ObDMLBaseCtDef)
       OB_UNIS_DECODE(*ctdef);
     }
   }
-  LST_DO_CODE(OB_UNIS_DECODE, column_ids_, old_row_, new_row_, view_check_exprs_,
+  LST_DO_CODE(OB_UNIS_DECODE, column_ids_, old_row_, new_row_);
+  OZ(deserialize_constraint_array(buf, data_len, pos, &ConstraintChecks::view_check_exprs_));
+  LST_DO_CODE(OB_UNIS_DECODE,
               is_primary_index_, is_table_without_pk_,
               trans_info_expr_, is_vec_hnsw_index_vid_opt_);
   return ret;
@@ -257,11 +301,12 @@ OB_DEF_SERIALIZE_SIZE(ObDMLBaseCtDef)
 {
   int64_t len = 0;
   const bool has_trigger = trig_ctdef_ != nullptr;
-  LST_DO_CODE(OB_UNIS_ADD_LEN, check_cst_exprs_, fk_args_, has_trigger);
+  const ConstraintChecks &checks = get_constraint_checks();
+  LST_DO_CODE(OB_UNIS_ADD_LEN, checks.check_exprs_, checks.foreign_keys_, has_trigger);
   if (has_trigger) {
     OB_UNIS_ADD_LEN(*trig_ctdef_);
   }
-  LST_DO_CODE(OB_UNIS_ADD_LEN, column_ids_, old_row_, new_row_, view_check_exprs_,
+  LST_DO_CODE(OB_UNIS_ADD_LEN, column_ids_, old_row_, new_row_, checks.view_check_exprs_,
               is_primary_index_, is_table_without_pk_,
               trans_info_expr_, is_vec_hnsw_index_vid_opt_);
   return len;

@@ -228,7 +228,10 @@ public:
   bool need_foreign_key_checks() { return need_foreign_key_check_; }
   bool has_before_row_trigger(const ObDMLBaseCtDef &dml_ctdef) { return dml_ctdef.is_primary_index_ && dml_ctdef.get_trigger_ctdef().all_tm_points_.has_before_row(); }
   bool has_after_row_trigger(const ObDMLBaseCtDef &dml_ctdef) { return dml_ctdef.is_primary_index_ && dml_ctdef.get_trigger_ctdef().all_tm_points_.has_after_row(); }
-  bool need_foreign_key_check(const ObDMLBaseCtDef &dml_ctdef) { return dml_ctdef.is_primary_index_ && dml_ctdef.fk_args_.count() > 0; }
+  bool need_foreign_key_check(const ObDMLBaseCtDef &dml_ctdef)
+  {
+    return dml_ctdef.is_primary_index_ && !dml_ctdef.get_constraint_checks().foreign_keys_.empty();
+  }
   bool need_after_row_process(const ObDMLBaseCtDef &dml_ctdef) { return need_foreign_key_check(dml_ctdef) || has_after_row_trigger(dml_ctdef); }
   void set_execute_single_row() { execute_single_row_ = true; }
   void unset_execute_single_row() { execute_single_row_ = false; }

@@ -1744,10 +1744,11 @@ int ObStaticEngineCG::generate_insert_with_das(ObLogInsert &op, ObTableInsertSpe
         ret = OB_ERR_UNEXPECTED;
     } else {
       spec.ins_ctdefs_.at(0).at(i) = ins_ctdef;
-      spec.need_foreign_key_check_ |= (ins_ctdef->fk_args_.count() > 0);
+      const auto &insert_foreign_keys = ins_ctdef->get_constraint_checks().foreign_keys_;
+      spec.need_foreign_key_check_ |= !insert_foreign_keys.empty();
       spec.need_trigger_fire_ |= (ins_ctdef->get_trigger_ctdef().tg_args_.count() > 0);
-      for (int64_t i = 0; i < ins_ctdef->fk_args_.count() && spec.check_fk_batch_; ++i) {
-        const ObForeignKeyArg &fk_arg = ins_ctdef->fk_args_.at(i);
+      for (int64_t i = 0; i < insert_foreign_keys.count() && spec.check_fk_batch_; ++i) {
+        const ObForeignKeyArg &fk_arg = insert_foreign_keys.at(i);
         if (!fk_arg.use_das_scan_) {
           spec.check_fk_batch_ = false;
           break;
@@ -1802,7 +1803,7 @@ int ObStaticEngineCG::generate_delete_with_das(ObLogDelete &op, ObTableDeleteSpe
       } else if (OB_ISNULL(del_ctdef)) {
         ret = OB_ERR_UNEXPECTED;
       } else {
-        spec.need_foreign_key_check_ |= (del_ctdef->fk_args_.count() > 0);
+        spec.need_foreign_key_check_ |= !del_ctdef->get_constraint_checks().foreign_keys_.empty();
         spec.need_trigger_fire_ |= (del_ctdef->get_trigger_ctdef().tg_args_.count() > 0);
         ctdefs.at(j) = del_ctdef;
       }
@@ -1939,15 +1940,17 @@ int ObStaticEngineCG::generate_spec(ObLogInsert &op, ObTableReplaceSpec &spec, c
       const ObInsCtDef *ins_ctdef = replace_ctdef->ins_ctdef_;
       const ObDelCtDef *del_ctdef = replace_ctdef->del_ctdef_;
       if (OB_NOT_NULL(ins_ctdef) && OB_NOT_NULL(del_ctdef)) {
-        spec.need_foreign_key_check_ |= (del_ctdef->fk_args_.count() > 0 || ins_ctdef->fk_args_.count() > 0);
+        const auto &insert_foreign_keys = ins_ctdef->get_constraint_checks().foreign_keys_;
+        const auto &delete_foreign_keys = del_ctdef->get_constraint_checks().foreign_keys_;
+        spec.need_foreign_key_check_ |= !delete_foreign_keys.empty() || !insert_foreign_keys.empty();
         spec.need_trigger_fire_ |= (del_ctdef->get_trigger_ctdef().tg_args_.count() > 0 || ins_ctdef->get_trigger_ctdef().tg_args_.count() > 0);
-        if (del_ctdef->fk_args_.count() > 0) {
+        if (!delete_foreign_keys.empty()) {
           spec.check_fk_batch_ = false;
         } else {
           spec.check_fk_batch_ = true;
         }
-        for (int64_t i = 0; i < ins_ctdef->fk_args_.count() && spec.check_fk_batch_; ++i) {
-          const ObForeignKeyArg &fk_arg = ins_ctdef->fk_args_.at(i);
+        for (int64_t i = 0; i < insert_foreign_keys.count() && spec.check_fk_batch_; ++i) {
+          const ObForeignKeyArg &fk_arg = insert_foreign_keys.at(i);
           if (!fk_arg.use_das_scan_) {
             spec.check_fk_batch_ = false;
             break;
@@ -2010,11 +2013,12 @@ int ObStaticEngineCG::generate_update_with_das(ObLogUpdate &op, ObTableUpdateSpe
       } else if (OB_ISNULL(upd_ctdef)) {
         ret = OB_ERR_UNEXPECTED;
       } else {
-        spec.need_foreign_key_check_ |= (upd_ctdef->fk_args_.count() > 0);
+        const auto &update_foreign_keys = upd_ctdef->get_constraint_checks().foreign_keys_;
+        spec.need_foreign_key_check_ |= !update_foreign_keys.empty();
         spec.need_trigger_fire_ |= (upd_ctdef->get_trigger_ctdef().tg_args_.count() > 0);
         ctdefs.at(j) = upd_ctdef;
-        for (int64_t j = 0; j < upd_ctdef->fk_args_.count() && !find; ++j) {
-          const ObForeignKeyArg &fk_arg = upd_ctdef->fk_args_.at(j);
+        for (int64_t j = 0; j < update_foreign_keys.count() && !find; ++j) {
+          const ObForeignKeyArg &fk_arg = update_foreign_keys.at(j);
           if (!fk_arg.use_das_scan_) {
             find = true;
           }
@@ -2045,7 +2049,7 @@ int ObStaticEngineCG::generate_update_with_das(ObLogUpdate &op, ObTableUpdateSpe
       ObTableUpdateSpec::UpdCtDefArray &ctdefs = spec.upd_ctdefs_.at(i);
       ObUpdCtDef &upd_ctdef = *ctdefs.at(0);
       const uint64_t table_id = upd_ctdef.das_base_ctdef_.index_tid_;
-      const ObForeignKeyArgArray& fk_args = upd_ctdef.fk_args_;
+      const ObForeignKeyArgArray& fk_args = upd_ctdef.get_constraint_checks().foreign_keys_;
       for (int64_t j = 0; OB_SUCC(ret) && j < fk_args.count() && !is_dup; ++j) {
         for (int64_t k = 0; OB_SUCC(ret) && k < fk_args.at(j).columns_.count() && !is_dup; ++k) {
           const ObForeignKeyColumn& fk_col = fk_args.at(j).columns_.at(k);
@@ -2255,10 +2259,12 @@ int ObStaticEngineCG::generate_spec(ObLogInsert &op, ObTableInsertUpSpec &spec, 
         ret = OB_ERR_UNEXPECTED;
       } else {
         spec.check_fk_batch_ = true;
-        spec.need_foreign_key_check_ |= (ins_ctdef->fk_args_.count() > 0 || upd_ctdef->fk_args_.count() > 0);
+        const auto &insert_foreign_keys = ins_ctdef->get_constraint_checks().foreign_keys_;
+        const auto &update_foreign_keys = upd_ctdef->get_constraint_checks().foreign_keys_;
+        spec.need_foreign_key_check_ |= !insert_foreign_keys.empty() || !update_foreign_keys.empty();
         spec.need_trigger_fire_ |= (ins_ctdef->get_trigger_ctdef().tg_args_.count() > 0 || upd_ctdef->get_trigger_ctdef().tg_args_.count() > 0);
-        for (int64_t i = 0; i < upd_ctdef->fk_args_.count() && spec.check_fk_batch_; ++i) {
-          const ObForeignKeyArg &fk_arg = upd_ctdef->fk_args_.at(i);
+        for (int64_t i = 0; i < update_foreign_keys.count() && spec.check_fk_batch_; ++i) {
+          const ObForeignKeyArg &fk_arg = update_foreign_keys.at(i);
           if (!fk_arg.use_das_scan_) {
             spec.check_fk_batch_ = false;
             break;

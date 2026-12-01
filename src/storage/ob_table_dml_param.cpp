@@ -34,6 +34,59 @@ namespace share
 namespace schema
 {
 // ------ ObTableSchemaParam ------ //
+const ObTableSchemaParam::SpecializedIndexMetadata ObTableSchemaParam::EMPTY_SPECIALIZED_INDEX_METADATA;
+
+bool ObTableSchemaParam::SpecializedIndexMetadata::empty() const
+{
+  return doc_id_col_id_ == OB_INVALID_ID
+      && fulltext_col_id_ == OB_INVALID_ID
+      && spatial_geo_col_id_ == OB_INVALID_ID
+      && spatial_cellid_col_id_ == OB_INVALID_ID
+      && spatial_mbr_col_id_ == OB_INVALID_ID
+      && multivalue_col_id_ == OB_INVALID_ID
+      && multivalue_arr_col_id_ == OB_INVALID_ID
+      && vec_id_col_id_ == OB_INVALID_ID
+      && vec_index_param_.empty()
+      && vec_dim_ == 0
+      && vec_vector_col_id_ == OB_INVALID_ID
+      && inc_pk_doc_id_col_id_ == OB_INVALID_ID
+      && vec_chunk_col_id_ == OB_INVALID_ID
+      && vec_embedded_col_id_ == OB_INVALID_ID;
+}
+
+int ObTableSchemaParam::set_specialized_index_metadata(const SpecializedIndexMetadata &metadata,
+                                                     const ObString &parser_name,
+                                                     const ObString &parser_properties)
+{
+  int ret = OB_SUCCESS;
+  if (!metadata.empty() || !parser_name.empty() || !parser_properties.empty()) {
+    if (OB_ISNULL(specialized_index_metadata_ = OB_NEWx(SpecializedIndexMetadata, (&allocator_), metadata))) {
+      ret = OB_ALLOCATE_MEMORY_FAILED;
+    } else if (OB_FAIL(ob_write_string(allocator_, metadata.vec_index_param_,
+                                       specialized_index_metadata_->vec_index_param_))) {
+    } else if ((!parser_name.empty() || !parser_properties.empty())
+               && OB_FAIL(storage::FtsParserConfig::set(allocator_, parser_name, parser_properties,
+                                                        specialized_index_metadata_->fts_parser_config_))) {
+    }
+    if (OB_FAIL(ret)) {
+      release_specialized_index_metadata();
+    }
+  }
+  return ret;
+}
+
+void ObTableSchemaParam::release_specialized_index_metadata()
+{
+  if (specialized_index_metadata_ != nullptr) {
+    SpecializedIndexMetadata &metadata = *specialized_index_metadata_;
+    storage::FtsParserConfig::release(allocator_, metadata.fts_parser_config_);
+    if (metadata.vec_index_param_.ptr() != nullptr) {
+      allocator_.free(metadata.vec_index_param_.ptr());
+    }
+    OB_DELETEx(SpecializedIndexMetadata, (&allocator_), specialized_index_metadata_);
+  }
+}
+
 ObTableSchemaParam::ObTableSchemaParam(ObIAllocator &allocator)
   : allocator_(allocator),
     table_id_(OB_INVALID_ID),
@@ -42,28 +95,13 @@ ObTableSchemaParam::ObTableSchemaParam(ObIAllocator &allocator)
     index_type_(INDEX_TYPE_IS_NOT),
     index_status_(INDEX_STATUS_NOT_FOUND),
     shadow_rowkey_column_num_(0),
-    doc_id_col_id_(OB_INVALID_ID),
-    fulltext_col_id_(OB_INVALID_ID),
-    spatial_geo_col_id_(OB_INVALID_ID),
-    spatial_cellid_col_id_(OB_INVALID_ID),
-    spatial_mbr_col_id_(OB_INVALID_ID),
     index_name_(),
-    fts_parser_config_(nullptr),
     columns_(allocator),
     col_map_(allocator),
     pk_name_(),
     read_info_(),
     lob_inrow_threshold_(OB_DEFAULT_LOB_INROW_THRESHOLD),
-    multivalue_col_id_(OB_INVALID_ID),
-    multivalue_arr_col_id_(OB_INVALID_ID),
     data_table_rowkey_column_num_(0),
-    vec_id_col_id_(OB_INVALID_ID),
-    vec_index_param_(),
-    vec_dim_(0),
-    vec_vector_col_id_(OB_INVALID_ID),
-    inc_pk_doc_id_col_id_(OB_INVALID_ID),
-    vec_chunk_col_id_(OB_INVALID_ID),
-    vec_embedded_col_id_(OB_INVALID_ID),
     has_async_index_(false)
 {
 }
@@ -81,35 +119,24 @@ void ObTableSchemaParam::reset()
   index_type_ = INDEX_TYPE_IS_NOT;
   index_status_ = INDEX_STATUS_NOT_FOUND;
   shadow_rowkey_column_num_ = 0;
-  doc_id_col_id_ = OB_INVALID_ID;
-  fulltext_col_id_ = OB_INVALID_ID;
-  spatial_geo_col_id_ = OB_INVALID_ID;
-  spatial_cellid_col_id_ = OB_INVALID_ID;
-  spatial_mbr_col_id_ = OB_INVALID_ID;
   index_name_.reset();
-  storage::FtsParserConfig::release(allocator_, fts_parser_config_);
+  release_specialized_index_metadata();
   columns_.reset();
   col_map_.clear();
   pk_name_.reset();
   read_info_.reset();
   lob_inrow_threshold_ = OB_DEFAULT_LOB_INROW_THRESHOLD;
-  multivalue_col_id_ = OB_INVALID_ID;
-  multivalue_arr_col_id_ = OB_INVALID_ID;
   data_table_rowkey_column_num_ =0 ;
-  vec_id_col_id_ = OB_INVALID_ID;
-  vec_chunk_col_id_ = OB_INVALID_ID;
-  vec_embedded_col_id_ = OB_INVALID_ID;
-  vec_index_param_.reset();
-  vec_dim_ = 0;
-  vec_vector_col_id_ = OB_INVALID_ID;
-  inc_pk_doc_id_col_id_ = OB_INVALID_ID;
   has_async_index_ = false;
 }
 
 int ObTableSchemaParam::convert(const ObTableSchema *schema)
 {
   int ret = OB_SUCCESS;
-  storage::FtsParserConfig::release(allocator_, fts_parser_config_);
+  release_specialized_index_metadata();
+  SpecializedIndexMetadata metadata;
+  ObString parser_name;
+  ObString parser_properties;
   static const int64_t COMMON_COLUMN_NUM = 16;
   ObSEArray<ObColumnParam *, COMMON_COLUMN_NUM> tmp_cols;
   ObSEArray<ObColDesc, COMMON_COLUMN_NUM> all_column_ids;
@@ -138,21 +165,25 @@ int ObTableSchemaParam::convert(const ObTableSchema *schema)
     ObString tmp_name;
 
     if (schema->is_spatial_index()) {
-      if (OB_FAIL(schema->get_spatial_geo_column_id(spatial_geo_col_id_))) {
-      } else if (OB_FAIL(schema->get_index_info().get_spatial_cellid_col_id(spatial_cellid_col_id_))) {
-      } else if (OB_FAIL(schema->get_index_info().get_spatial_mbr_col_id(spatial_mbr_col_id_))) {
+      if (OB_FAIL(schema->get_spatial_geo_column_id(metadata.spatial_geo_col_id_))) {
+      } else if (OB_FAIL(schema->get_index_info().get_spatial_cellid_col_id(metadata.spatial_cellid_col_id_))) {
+      } else if (OB_FAIL(schema->get_index_info().get_spatial_mbr_col_id(metadata.spatial_mbr_col_id_))) {
       }
     } else if (schema->is_fts_index_aux() || schema->is_fts_doc_word_aux()) {
       ObDocIDType doc_id_type;
       uint64_t docid_col_id;
-      if (OB_FAIL(schema->get_fulltext_typed_col_ids(docid_col_id, doc_id_type, fulltext_col_id_))) {
+      if (OB_FAIL(schema->get_fulltext_typed_col_ids(docid_col_id, doc_id_type, metadata.fulltext_col_id_))) {
       } else if (OB_UNLIKELY(!ObDocIDUtils::is_docid_col_id_valid(docid_col_id)
-                             || fulltext_col_id_ <= OB_APP_MIN_COLUMN_ID || OB_INVALID_ID == fulltext_col_id_)) {
+                             || metadata.fulltext_col_id_ <= OB_APP_MIN_COLUMN_ID || OB_INVALID_ID == metadata.fulltext_col_id_)) {
         ret = OB_INVALID_ARGUMENT;
-      } else if (doc_id_type == ObDocIDType::TABLET_SEQUENCE && FALSE_IT(doc_id_col_id_ = docid_col_id)) {
-      } else if (doc_id_type == ObDocIDType::HIDDEN_INC_PK && FALSE_IT(inc_pk_doc_id_col_id_ = docid_col_id)) {
-      } else if (OB_FAIL(storage::FtsParserConfig::set(
-          allocator_, schema->get_parser_name_str(), schema->get_parser_property_str(), fts_parser_config_))) {
+      } else {
+        if (doc_id_type == ObDocIDType::TABLET_SEQUENCE) {
+          metadata.doc_id_col_id_ = docid_col_id;
+        } else if (doc_id_type == ObDocIDType::HIDDEN_INC_PK) {
+          metadata.inc_pk_doc_id_col_id_ = docid_col_id;
+        }
+        parser_name = schema->get_parser_name_str();
+        parser_properties = schema->get_parser_property_str();
       }
     } else if (schema->is_multivalue_index_aux()) {
       for (int64_t i = 0; OB_SUCC(ret) && i < schema->get_column_count(); ++i) {
@@ -160,11 +191,11 @@ int ObTableSchemaParam::convert(const ObTableSchema *schema)
         if (OB_ISNULL(column_schema)) {
           ret = OB_ERR_UNEXPECTED;
         } else if (column_schema->is_doc_id_column()) {
-          doc_id_col_id_ = column_schema->get_column_id();
+          metadata.doc_id_col_id_ = column_schema->get_column_id();
         } else if (column_schema->is_multivalue_generated_column()) {
-          multivalue_col_id_ = column_schema->get_column_id();
+          metadata.multivalue_col_id_ = column_schema->get_column_id();
         } else if (column_schema->is_multivalue_generated_array_column()) {
-          multivalue_arr_col_id_ = column_schema->get_column_id();
+          metadata.multivalue_arr_col_id_ = column_schema->get_column_id();
         }
       }
     } else if (schema->is_vec_delta_buffer_type()
@@ -175,10 +206,10 @@ int ObTableSchemaParam::convert(const ObTableSchema *schema)
       if (schema->is_vec_delta_buffer_type()
         || schema->is_hybrid_vec_index_embedded_type()
         || schema->is_hybrid_vec_index_log_type()) {
-        if (OB_FAIL(ob_write_string(allocator_, schema->get_index_params(), vec_index_param_))) {
-        } else if (OB_FAIL(data_plane::resolve_vector_index_column_dimension(
-                       *schema, vec_dim_))) {
-        } else if (vec_dim_ == 0) {
+        metadata.vec_index_param_ = schema->get_index_params();
+        if (OB_FAIL(data_plane::resolve_vector_index_column_dimension(
+                       *schema, metadata.vec_dim_))) {
+        } else if (metadata.vec_dim_ == 0) {
           ret = OB_ERR_UNEXPECTED;
         }
       }
@@ -188,23 +219,23 @@ int ObTableSchemaParam::convert(const ObTableSchema *schema)
         if (OB_ISNULL(column_schema)) {
           ret = OB_ERR_UNEXPECTED;
         } else if (column_schema->is_vec_hnsw_vid_column()) {
-          vec_id_col_id_ = col_id;
+          metadata.vec_id_col_id_ = col_id;
         } else if (column_schema->is_hybrid_embedded_vec_column()) {
-          vec_embedded_col_id_ = column_schema->get_column_id();
+          metadata.vec_embedded_col_id_ = column_schema->get_column_id();
         } else if (schema->is_vec_delta_buffer_type()) {
           if (column_schema->is_vec_hnsw_vector_column()) {
-            vec_vector_col_id_ = col_id;
+            metadata.vec_vector_col_id_ = col_id;
           }
         } else if (schema->is_hybrid_vec_index_log_type()) {
           if (column_schema->get_column_name_str().prefix_match(OB_HYBRID_VEC_CHUNK_VALUE_COLUMN_NAME_PREFIX)) {
-            vec_chunk_col_id_ = column_schema->get_column_id();
+            metadata.vec_chunk_col_id_ = column_schema->get_column_id();
           }
         }
         if (OB_SUCC(ret) && (schema->is_vec_delta_buffer_type() || schema->is_hybrid_vec_index_log_type()
                               || schema->is_hybrid_vec_index_embedded_type())) {
           if (column_schema->is_hidden_pk_column_id(col_id)) {
-            if (vec_id_col_id_ == OB_INVALID_ID) {
-              vec_id_col_id_ = col_id;
+            if (metadata.vec_id_col_id_ == OB_INVALID_ID) {
+              metadata.vec_id_col_id_ = col_id;
             } else {
               ret = OB_ERR_UNEXPECTED;
             }
@@ -212,19 +243,17 @@ int ObTableSchemaParam::convert(const ObTableSchema *schema)
         }
       }
     } else if (schema->is_vec_dim_docid_value_type()) {
-      if (OB_FAIL(ob_write_string(allocator_, schema->get_index_params(), vec_index_param_))) {
-      }
+      metadata.vec_index_param_ = schema->get_index_params();
       for (int64_t i = 0; OB_SUCC(ret) && i < schema->get_column_count(); ++i) {
         const ObColumnSchemaV2 *column_schema = schema->get_column_schema_by_idx(i);
         if (OB_ISNULL(column_schema)) {
           ret = OB_ERR_UNEXPECTED;
         } else if (column_schema->is_doc_id_column()) {
-          doc_id_col_id_ = column_schema->get_column_id();
+          metadata.doc_id_col_id_ = column_schema->get_column_id();
         }
       }
     } else if (schema->is_vec_index_id_type()) {
-      if (OB_FAIL(ob_write_string(allocator_, schema->get_index_params(), vec_index_param_))) {
-      }
+      metadata.vec_index_param_ = schema->get_index_params();
     }
 
     if (OB_FAIL(ret)) {
@@ -292,6 +321,9 @@ int ObTableSchemaParam::convert(const ObTableSchema *schema)
       if (OB_FAIL(col_map_.init(tmp_cols))) {
       }
     }
+  }
+  if (OB_SUCC(ret)) {
+    ret = set_specialized_index_metadata(metadata, parser_name, parser_properties);
   }
   return ret;
 }
@@ -428,14 +460,15 @@ const ObString &ObTableSchemaParam::get_pk_name() const
 int ObTableSchemaParam::get_typed_doc_id_col_id(uint64_t &doc_id_col_id, ObDocIDType &type) const
 {
   int ret = OB_SUCCESS;
-  if ((doc_id_col_id_ != OB_INVALID_ID && inc_pk_doc_id_col_id_ != OB_INVALID_ID)
-      || (doc_id_col_id_ == OB_INVALID_ID && inc_pk_doc_id_col_id_ == OB_INVALID_ID)) {
+  const SpecializedIndexMetadata &metadata = get_specialized_index_metadata();
+  if ((metadata.doc_id_col_id_ != OB_INVALID_ID && metadata.inc_pk_doc_id_col_id_ != OB_INVALID_ID)
+      || (metadata.doc_id_col_id_ == OB_INVALID_ID && metadata.inc_pk_doc_id_col_id_ == OB_INVALID_ID)) {
     ret = OB_ERR_UNEXPECTED;
-  } else if (doc_id_col_id_ != OB_INVALID_ID) {
-    doc_id_col_id = doc_id_col_id_;
+  } else if (metadata.doc_id_col_id_ != OB_INVALID_ID) {
+    doc_id_col_id = metadata.doc_id_col_id_;
     type = ObDocIDType::TABLET_SEQUENCE;
-  } else if (inc_pk_doc_id_col_id_ != OB_INVALID_ID) {
-    doc_id_col_id = inc_pk_doc_id_col_id_;
+  } else if (metadata.inc_pk_doc_id_col_id_ != OB_INVALID_ID) {
+    doc_id_col_id = metadata.inc_pk_doc_id_col_id_;
     type = ObDocIDType::HIDDEN_INC_PK;
   }
   return ret;
@@ -444,6 +477,7 @@ int ObTableSchemaParam::get_typed_doc_id_col_id(uint64_t &doc_id_col_id, ObDocID
 int64_t ObTableSchemaParam::to_string(char *buf, const int64_t buf_len) const
 {
   int64_t pos = 0;
+  const SpecializedIndexMetadata &metadata = get_specialized_index_metadata();
   J_OBJ_START();
   J_KV(K_(table_id),
        K_(schema_version),
@@ -451,8 +485,8 @@ int64_t ObTableSchemaParam::to_string(char *buf, const int64_t buf_len) const
        K_(index_type),
        K_(index_status),
        K_(shadow_rowkey_column_num),
-       K_(doc_id_col_id),
-       K_(fulltext_col_id),
+       "doc_id_col_id", metadata.doc_id_col_id_,
+       "fulltext_col_id", metadata.fulltext_col_id_,
        K_(index_name),
        "fts_parser_name", get_fts_parser_name(),
        "fts_parser_properties", get_fts_parser_property(),
@@ -460,7 +494,7 @@ int64_t ObTableSchemaParam::to_string(char *buf, const int64_t buf_len) const
        K_(columns),
        K_(read_info),
        K_(lob_inrow_threshold),
-       K_(inc_pk_doc_id_col_id));
+       "inc_pk_doc_id_col_id", metadata.inc_pk_doc_id_col_id_);
 
   J_OBJ_END();
   return pos;
@@ -469,6 +503,7 @@ int64_t ObTableSchemaParam::to_string(char *buf, const int64_t buf_len) const
 OB_DEF_SERIALIZE(ObTableSchemaParam)
 {
   int ret = OB_SUCCESS;
+  const SpecializedIndexMetadata &metadata = get_specialized_index_metadata();
   LST_DO_CODE(OB_UNIS_ENCODE,
               table_id_,
               schema_version_,
@@ -476,7 +511,7 @@ OB_DEF_SERIALIZE(ObTableSchemaParam)
               index_type_,
               index_status_,
               shadow_rowkey_column_num_,
-              fulltext_col_id_);
+              metadata.fulltext_col_id_);
 
   if (OB_SUCC(ret)) {
     if (OB_FAIL(index_name_.serialize(buf, buf_len, pos))) {
@@ -488,30 +523,30 @@ OB_DEF_SERIALIZE(ObTableSchemaParam)
     if (OB_FAIL(pk_name_.serialize(buf, buf_len, pos))) {
     }
   }
-  OB_UNIS_ENCODE(spatial_geo_col_id_);
-  OB_UNIS_ENCODE(spatial_cellid_col_id_);
-  OB_UNIS_ENCODE(spatial_mbr_col_id_);
+  OB_UNIS_ENCODE(metadata.spatial_geo_col_id_);
+  OB_UNIS_ENCODE(metadata.spatial_cellid_col_id_);
+  OB_UNIS_ENCODE(metadata.spatial_mbr_col_id_);
   OB_UNIS_ENCODE(lob_inrow_threshold_);
-  OB_UNIS_ENCODE(multivalue_col_id_);
-  OB_UNIS_ENCODE(multivalue_arr_col_id_);
+  OB_UNIS_ENCODE(metadata.multivalue_col_id_);
+  OB_UNIS_ENCODE(metadata.multivalue_arr_col_id_);
   OB_UNIS_ENCODE(data_table_rowkey_column_num_);
-  OB_UNIS_ENCODE(doc_id_col_id_);
+  OB_UNIS_ENCODE(metadata.doc_id_col_id_);
   if (OB_SUCC(ret)) {
     if (OB_FAIL(get_fts_parser_name().serialize(buf, buf_len, pos))) {
     }
   }
-  OB_UNIS_ENCODE(vec_id_col_id_);
+  OB_UNIS_ENCODE(metadata.vec_id_col_id_);
   if (OB_SUCC(ret)) {
-    if (OB_FAIL(vec_index_param_.serialize(buf, buf_len, pos))) {
+    if (OB_FAIL(metadata.vec_index_param_.serialize(buf, buf_len, pos))) {
     }
   }
-  OB_UNIS_ENCODE(vec_dim_);
-  OB_UNIS_ENCODE(vec_vector_col_id_);
+  OB_UNIS_ENCODE(metadata.vec_dim_);
+  OB_UNIS_ENCODE(metadata.vec_vector_col_id_);
   if (FAILEDx(get_fts_parser_property().serialize(buf, buf_len, pos))) {
   }
-  OB_UNIS_ENCODE(inc_pk_doc_id_col_id_);
-  OB_UNIS_ENCODE(vec_chunk_col_id_);
-  OB_UNIS_ENCODE(vec_embedded_col_id_);
+  OB_UNIS_ENCODE(metadata.inc_pk_doc_id_col_id_);
+  OB_UNIS_ENCODE(metadata.vec_chunk_col_id_);
+  OB_UNIS_ENCODE(metadata.vec_embedded_col_id_);
   OB_UNIS_ENCODE(has_async_index_);
   return ret;
 }
@@ -519,7 +554,8 @@ OB_DEF_SERIALIZE(ObTableSchemaParam)
 OB_DEF_DESERIALIZE(ObTableSchemaParam)
 {
   int ret = OB_SUCCESS;
-  storage::FtsParserConfig::release(allocator_, fts_parser_config_);
+  release_specialized_index_metadata();
+  SpecializedIndexMetadata metadata;
   LST_DO_CODE(OB_UNIS_DECODE,
               table_id_,
               schema_version_,
@@ -527,7 +563,7 @@ OB_DEF_DESERIALIZE(ObTableSchemaParam)
               index_type_,
               index_status_,
               shadow_rowkey_column_num_,
-              fulltext_col_id_);
+              metadata.fulltext_col_id_);
 
   if (OB_SUCC(ret)) {
     ObString tmp_name;
@@ -547,39 +583,34 @@ OB_DEF_DESERIALIZE(ObTableSchemaParam)
     } else if (OB_FAIL(ob_write_string(allocator_, tmp_name, pk_name_))) {
     }
   }
-  OB_UNIS_DECODE(spatial_geo_col_id_);
-  OB_UNIS_DECODE(spatial_cellid_col_id_);
-  OB_UNIS_DECODE(spatial_mbr_col_id_);
+  OB_UNIS_DECODE(metadata.spatial_geo_col_id_);
+  OB_UNIS_DECODE(metadata.spatial_cellid_col_id_);
+  OB_UNIS_DECODE(metadata.spatial_mbr_col_id_);
   OB_UNIS_DECODE(lob_inrow_threshold_);
 
-  OB_UNIS_DECODE(multivalue_col_id_);
-  OB_UNIS_DECODE(multivalue_arr_col_id_);
+  OB_UNIS_DECODE(metadata.multivalue_col_id_);
+  OB_UNIS_DECODE(metadata.multivalue_arr_col_id_);
   OB_UNIS_DECODE(data_table_rowkey_column_num_);
-  OB_UNIS_DECODE(doc_id_col_id_);
+  OB_UNIS_DECODE(metadata.doc_id_col_id_);
 
   ObString parser_name;
   OB_UNIS_DECODE(parser_name);
-  OB_UNIS_DECODE(vec_id_col_id_);
+  OB_UNIS_DECODE(metadata.vec_id_col_id_);
   if (OB_SUCC(ret)) {
-    ObString tmp_vec_index_param;
-    if (OB_FAIL(tmp_vec_index_param.deserialize(buf, data_len, pos))) {
-    } else if (OB_FAIL(ob_write_string(allocator_, tmp_vec_index_param, vec_index_param_))) {
-    }
+    ret = metadata.vec_index_param_.deserialize(buf, data_len, pos);
   }
-  OB_UNIS_DECODE(vec_dim_);
-  OB_UNIS_DECODE(vec_vector_col_id_);
+  OB_UNIS_DECODE(metadata.vec_dim_);
+  OB_UNIS_DECODE(metadata.vec_vector_col_id_);
   ObString parser_properties;
   OB_UNIS_DECODE(parser_properties);
-  if (OB_SUCC(ret) && (!parser_name.empty() || !parser_properties.empty()) &&
-      OB_FAIL(storage::FtsParserConfig::set(
-          allocator_, parser_name, parser_properties, fts_parser_config_))) {
-  }
-  OB_UNIS_DECODE(inc_pk_doc_id_col_id_);
-  OB_UNIS_DECODE(vec_chunk_col_id_);
-  OB_UNIS_DECODE(vec_embedded_col_id_);
+  OB_UNIS_DECODE(metadata.inc_pk_doc_id_col_id_);
+  OB_UNIS_DECODE(metadata.vec_chunk_col_id_);
+  OB_UNIS_DECODE(metadata.vec_embedded_col_id_);
   if (OB_SUCC(ret) && OB_FAIL(serialization::decode_bool(buf, data_len, pos, &has_async_index_))) {
   } else if (OB_SUCC(ret) && OB_UNLIKELY(pos != data_len)) {
     ret = OB_VERSION_NOT_MATCH;
+  } else if (OB_SUCC(ret)) {
+    ret = set_specialized_index_metadata(metadata, parser_name, parser_properties);
   }
   return ret;
 }
@@ -587,6 +618,7 @@ OB_DEF_DESERIALIZE(ObTableSchemaParam)
 OB_DEF_SERIALIZE_SIZE(ObTableSchemaParam)
 {
   int ret = OB_SUCCESS;
+  const SpecializedIndexMetadata &metadata = get_specialized_index_metadata();
   int64_t len = 0;
 
   LST_DO_CODE(OB_UNIS_ADD_LEN,
@@ -596,7 +628,7 @@ OB_DEF_SERIALIZE_SIZE(ObTableSchemaParam)
               index_type_,
               index_status_,
               shadow_rowkey_column_num_,
-              fulltext_col_id_);
+              metadata.fulltext_col_id_);
   len += index_name_.get_serialize_size();
 
   if (OB_SUCC(ret)) {
@@ -608,24 +640,24 @@ OB_DEF_SERIALIZE_SIZE(ObTableSchemaParam)
   }
   OB_UNIS_ADD_LEN(read_info_);
   len += pk_name_.get_serialize_size();
-  OB_UNIS_ADD_LEN(spatial_geo_col_id_);
-  OB_UNIS_ADD_LEN(spatial_cellid_col_id_);
-  OB_UNIS_ADD_LEN(spatial_mbr_col_id_);
+  OB_UNIS_ADD_LEN(metadata.spatial_geo_col_id_);
+  OB_UNIS_ADD_LEN(metadata.spatial_cellid_col_id_);
+  OB_UNIS_ADD_LEN(metadata.spatial_mbr_col_id_);
   OB_UNIS_ADD_LEN(lob_inrow_threshold_);
 
-  OB_UNIS_ADD_LEN(multivalue_col_id_);
-  OB_UNIS_ADD_LEN(multivalue_arr_col_id_);
+  OB_UNIS_ADD_LEN(metadata.multivalue_col_id_);
+  OB_UNIS_ADD_LEN(metadata.multivalue_arr_col_id_);
   OB_UNIS_ADD_LEN(data_table_rowkey_column_num_);
-  OB_UNIS_ADD_LEN(doc_id_col_id_);
+  OB_UNIS_ADD_LEN(metadata.doc_id_col_id_);
   len += get_fts_parser_name().get_serialize_size();
-  OB_UNIS_ADD_LEN(vec_id_col_id_);
-  len += vec_index_param_.get_serialize_size();
-  OB_UNIS_ADD_LEN(vec_dim_);
-  OB_UNIS_ADD_LEN(vec_vector_col_id_);
+  OB_UNIS_ADD_LEN(metadata.vec_id_col_id_);
+  len += metadata.vec_index_param_.get_serialize_size();
+  OB_UNIS_ADD_LEN(metadata.vec_dim_);
+  OB_UNIS_ADD_LEN(metadata.vec_vector_col_id_);
   len += get_fts_parser_property().get_serialize_size();
-  OB_UNIS_ADD_LEN(inc_pk_doc_id_col_id_);
-  OB_UNIS_ADD_LEN(vec_chunk_col_id_);
-  OB_UNIS_ADD_LEN(vec_embedded_col_id_);
+  OB_UNIS_ADD_LEN(metadata.inc_pk_doc_id_col_id_);
+  OB_UNIS_ADD_LEN(metadata.vec_chunk_col_id_);
+  OB_UNIS_ADD_LEN(metadata.vec_embedded_col_id_);
   OB_UNIS_ADD_LEN(has_async_index_);
   return len;
 }

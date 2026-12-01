@@ -665,11 +665,12 @@ int ObDMLService::check_filter_row(
 {
   int ret = OB_SUCCESS;
   bool is_filtered = false;
-  if (OB_FAIL(filter_row_for_view_check(ins_ctdef.view_check_exprs_,
+  const auto &checks = ins_ctdef.get_constraint_checks();
+  if (OB_FAIL(filter_row_for_view_check(checks.view_check_exprs_,
                                         eval_ctx, is_filtered))) {
   } else if (OB_UNLIKELY(is_filtered)) {
     ret = OB_ERR_CHECK_OPTION_VIOLATED;
-  } else if (OB_FAIL(filter_row_for_check_cst(ins_ctdef.check_cst_exprs_,
+  } else if (OB_FAIL(filter_row_for_check_cst(checks.check_exprs_,
                                               eval_ctx, is_filtered))) {
   } else if (OB_UNLIKELY(is_filtered)) {
     if (ins_ctdef.das_ctdef_.is_ignore_) {
@@ -802,6 +803,7 @@ int ObDMLService::process_update_row(const ObUpdCtDef &upd_ctdef,
     }
     if (OB_SUCC(ret) && !is_skipped) {
       bool is_filtered = false;
+      const auto &checks = upd_ctdef.get_constraint_checks();
       //first, check assignment column whether matched column type
       if (OB_FAIL(check_column_type(upd_ctdef.new_row_,
                                     upd_rtdef.cur_row_num_,
@@ -826,10 +828,10 @@ int ObDMLService::process_update_row(const ObUpdCtDef &upd_ctdef,
       } else if (OB_FAIL(check_row_whether_changed(upd_ctdef, upd_rtdef, dml_op.get_eval_ctx()))) {
       } else if (OB_UNLIKELY(!upd_rtdef.is_row_changed_)) {
         //do nothing
-      } else if (OB_FAIL(filter_row_for_view_check(upd_ctdef.view_check_exprs_, dml_op.get_eval_ctx(), is_filtered))) {
+      } else if (OB_FAIL(filter_row_for_view_check(checks.view_check_exprs_, dml_op.get_eval_ctx(), is_filtered))) {
       } else if (OB_UNLIKELY(is_filtered)) {
         ret = OB_ERR_CHECK_OPTION_VIOLATED;
-      } else if (OB_FAIL(filter_row_for_check_cst(upd_ctdef.check_cst_exprs_, dml_op.get_eval_ctx(), is_filtered))) {
+      } else if (OB_FAIL(filter_row_for_check_cst(checks.check_exprs_, dml_op.get_eval_ctx(), is_filtered))) {
       } else if (OB_UNLIKELY(is_filtered)) {
         if (upd_ctdef.dupd_ctdef_.is_ignore_) {
           is_skipped = true;
@@ -1281,7 +1283,7 @@ int ObDMLService::init_fk_checker_array(ObDMLRtCtx &dml_rtctx,
 {
   int ret = OB_SUCCESS;
   ObIAllocator &allocator = dml_rtctx.get_exec_ctx().get_allocator();
-  const ObForeignKeyArgArray &fk_args = dml_ctdef.fk_args_;
+  const ObForeignKeyArgArray &fk_args = dml_ctdef.get_constraint_checks().foreign_keys_;
   if (!fk_args.empty()) {
     if (OB_FAIL(fk_checker_array.allocate_array(allocator, fk_args.count()))) {
     } else {
@@ -2234,12 +2236,13 @@ int ObDMLService::build_batch_fk_check_tasks(const ObDMLBaseCtDef &dml_ctdef,
                                              ObDMLBaseRtDef &dml_rtdef)
 {
   int ret = OB_SUCCESS;
-  if (dml_rtdef.fk_checker_array_.count() != dml_ctdef.fk_args_.count()) {
+  const auto &foreign_keys = dml_ctdef.get_constraint_checks().foreign_keys_;
+  if (dml_rtdef.fk_checker_array_.count() != foreign_keys.count()) {
     ret = OB_ERR_UNEXPECTED;
   } else {
     for (int i = 0; OB_SUCC(ret) && i < dml_rtdef.fk_checker_array_.count(); ++i) {
       ObForeignKeyChecker *fk_checker = dml_rtdef.fk_checker_array_.at(i);
-      const ObForeignKeyArg &fk_arg = dml_ctdef.fk_args_.at(i);
+      const ObForeignKeyArg &fk_arg = foreign_keys.at(i);
       bool need_check = true;
       if (OB_ISNULL(fk_checker)) {
         ret = OB_ERR_UNEXPECTED;

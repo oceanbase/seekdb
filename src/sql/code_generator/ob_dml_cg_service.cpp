@@ -2557,9 +2557,12 @@ int ObDmlCgService::convert_check_constraint(ObLogDelUpd &log_op,
     LOG_DEBUG("skip convert constraint",
               "table_id", table_schema->get_table_name_str(),
               "table_type", table_schema->get_table_type());
-  } else {
-    OZ(cg_.generate_rt_exprs(index_dml_info.ck_cst_exprs_, dml_base_ctdef.check_cst_exprs_));
-    OZ(cg_.generate_rt_exprs(log_op.get_view_check_exprs(), dml_base_ctdef.view_check_exprs_));
+  } else if (!index_dml_info.ck_cst_exprs_.empty() || !log_op.get_view_check_exprs().empty()) {
+    ObDMLBaseCtDef::ConstraintChecks *checks = nullptr;
+    if (OB_FAIL(dml_base_ctdef.ensure_constraint_checks(checks))) {
+    } else if (OB_FAIL(cg_.generate_rt_exprs(index_dml_info.ck_cst_exprs_, checks->check_exprs_))) {
+    } else if (OB_FAIL(cg_.generate_rt_exprs(log_op.get_view_check_exprs(), checks->view_check_exprs_))) {
+    }
   }
 
   return ret;
@@ -2726,7 +2729,8 @@ int ObDmlCgService::generate_fk_arg(const ObForeignKeyArg &initial_arg,
                                     const ObLogDelUpd &op,
                                     ObRawExpr* fk_part_id_expr,
                                     ObSchemaGetterGuard &schema_guard,
-                                    ObDMLBaseCtDef &dml_ctdef)
+                                    ObDMLBaseCtDef &dml_ctdef,
+                                    const int64_t fk_capacity)
 {
   int ret = OB_SUCCESS;
   bool need_handle = true;
@@ -2759,10 +2763,17 @@ int ObDmlCgService::generate_fk_arg(const ObForeignKeyArg &initial_arg,
   if (OB_FAIL(ret) || !need_handle) {
     return ret;
   }
-  if (OB_FAIL(dml_ctdef.fk_args_.push_back(initial_arg))) {
+  ObDMLBaseCtDef::ConstraintChecks *checks = nullptr;
+  if (OB_FAIL(dml_ctdef.ensure_constraint_checks(checks))) {
     return ret;
   }
-  ObForeignKeyArg &fk_arg = dml_ctdef.fk_args_.at(dml_ctdef.fk_args_.count() - 1);
+  ObForeignKeyArgArray &foreign_keys = checks->foreign_keys_;
+  if (foreign_keys.empty() && OB_FAIL(foreign_keys.init(fk_capacity))) {
+    return ret;
+  } else if (OB_FAIL(foreign_keys.push_back(initial_arg))) {
+    return ret;
+  }
+  ObForeignKeyArg &fk_arg = foreign_keys.at(foreign_keys.count() - 1);
   fk_arg.use_das_scan_ = check_parent_table && fk_info.is_ref_unique_index();
   fk_arg.table_id_ = name_table_id;
   if (OB_FAIL(deep_copy_ob_string(allocator,
@@ -2978,8 +2989,8 @@ int ObDmlCgService::convert_foreign_keys(ObLogDelUpd &op,
               "table_type", table_schema->get_table_type());
   } else if (OB_ISNULL(fk_infos = &table_schema->get_foreign_key_infos())) {
     ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(dml_ctdef.fk_args_.init(table_schema->get_foreign_key_real_count()))) {
   } else {
+    const int64_t fk_capacity = table_schema->get_foreign_key_real_count();
     for (int64_t i = 0; OB_SUCC(ret) && i < fk_infos->count(); i++) {
       const ObForeignKeyInfo &fk_info = fk_infos->at(i);
       ObForeignKeyArg fk_arg(cg_.phy_plan_->get_allocator());
@@ -3017,7 +3028,7 @@ int ObDmlCgService::convert_foreign_keys(ObLogDelUpd &op,
                    OB_FAIL(generate_fk_arg(fk_arg, check_parent_table, index_dml_info, fk_info, op,
                                           index_dml_info.fk_lookup_part_id_expr_.at(i),
                                           *schema_guard->get_schema_guard(),
-                                          dml_ctdef))) {
+                                          dml_ctdef, fk_capacity))) {
         }
       }
       if (OB_SUCC(ret) && fk_info.table_id_ == fk_info.parent_table_id_) {
@@ -3035,7 +3046,7 @@ int ObDmlCgService::convert_foreign_keys(ObLogDelUpd &op,
                                                             fk_info, op,
                                                             nullptr, // fk_lookup_part_id_expr_, for parent table, don't use scan task to perform foreign key check
                                                             *schema_guard->get_schema_guard(),
-                                                            dml_ctdef))) {
+                                                            dml_ctdef, fk_capacity))) {
         }
       }
     } // for

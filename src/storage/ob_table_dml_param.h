@@ -58,30 +58,32 @@ public:
   OB_INLINE int64_t get_shadow_rowkey_column_num() const { return shadow_rowkey_column_num_; }
   OB_INLINE int64_t get_data_table_rowkey_column_num() const { return data_table_rowkey_column_num_; }
   OB_INLINE void set_data_table_rowkey_column_num(int64_t cnt) { data_table_rowkey_column_num_ = cnt; }
-  OB_INLINE int64_t get_doc_id_col_id() const { return doc_id_col_id_; }
+  OB_INLINE int64_t get_doc_id_col_id() const { return get_specialized_index_metadata().doc_id_col_id_; }
   int get_typed_doc_id_col_id(uint64_t &doc_id_col_id, ObDocIDType &type) const;
-  OB_INLINE int64_t get_fulltext_col_id() const { return fulltext_col_id_; }
+  OB_INLINE int64_t get_fulltext_col_id() const { return get_specialized_index_metadata().fulltext_col_id_; }
   OB_INLINE const common::ObString &get_fts_parser_name() const
   {
     static const common::ObString empty;
-    return nullptr == fts_parser_config_ ? empty : fts_parser_config_->name_;
+    const auto *config = get_specialized_index_metadata().fts_parser_config_;
+    return config == nullptr ? empty : config->name_;
   }
   OB_INLINE const common::ObString &get_fts_parser_property() const
   {
     static const common::ObString empty;
-    return nullptr == fts_parser_config_ ? empty : fts_parser_config_->properties_;
+    const auto *config = get_specialized_index_metadata().fts_parser_config_;
+    return config == nullptr ? empty : config->properties_;
   }
-  OB_INLINE uint64_t get_spatial_geo_col_id() const { return spatial_geo_col_id_; }
-  OB_INLINE uint64_t get_spatial_cellid_col_id() const { return spatial_cellid_col_id_; }
-  OB_INLINE uint64_t get_spatial_mbr_col_id() const { return spatial_mbr_col_id_; }
-  OB_INLINE int64_t get_multivalue_col_id() const { return multivalue_col_id_; }
-  OB_INLINE int64_t get_multivalue_array_col_id() const { return multivalue_arr_col_id_; }
-  OB_INLINE int64_t get_vec_id_col_id() const { return vec_id_col_id_; }
-  OB_INLINE int64_t get_vec_chunk_col_id() const { return vec_chunk_col_id_; }
-  OB_INLINE int64_t get_embedded_vec_col_id() const { return vec_embedded_col_id_; }
-  OB_INLINE int64_t get_vec_vector_col_id() const { return vec_vector_col_id_; }
-  OB_INLINE ObString get_vec_index_param() const { return vec_index_param_; }
-  OB_INLINE int64_t get_vec_dim() const { return vec_dim_; }
+  OB_INLINE uint64_t get_spatial_geo_col_id() const { return get_specialized_index_metadata().spatial_geo_col_id_; }
+  OB_INLINE uint64_t get_spatial_cellid_col_id() const { return get_specialized_index_metadata().spatial_cellid_col_id_; }
+  OB_INLINE uint64_t get_spatial_mbr_col_id() const { return get_specialized_index_metadata().spatial_mbr_col_id_; }
+  OB_INLINE int64_t get_multivalue_col_id() const { return get_specialized_index_metadata().multivalue_col_id_; }
+  OB_INLINE int64_t get_multivalue_array_col_id() const { return get_specialized_index_metadata().multivalue_arr_col_id_; }
+  OB_INLINE int64_t get_vec_id_col_id() const { return get_specialized_index_metadata().vec_id_col_id_; }
+  OB_INLINE int64_t get_vec_chunk_col_id() const { return get_specialized_index_metadata().vec_chunk_col_id_; }
+  OB_INLINE int64_t get_embedded_vec_col_id() const { return get_specialized_index_metadata().vec_embedded_col_id_; }
+  OB_INLINE int64_t get_vec_vector_col_id() const { return get_specialized_index_metadata().vec_vector_col_id_; }
+  OB_INLINE ObString get_vec_index_param() const { return get_specialized_index_metadata().vec_index_param_; }
+  OB_INLINE int64_t get_vec_dim() const { return get_specialized_index_metadata().vec_dim_; }
   OB_INLINE int64_t get_lob_inrow_threshold() const { return lob_inrow_threshold_; }
   OB_INLINE int64_t get_column_count() const { return columns_.count(); }
   OB_INLINE const Columns &get_columns() const { return columns_; }
@@ -143,6 +145,39 @@ private:
   ObTableSchemaParam();
   DISALLOW_COPY_AND_ASSIGN(ObTableSchemaParam);
 
+  struct SpecializedIndexMetadata
+  {
+    bool empty() const;
+
+    uint64_t doc_id_col_id_ = common::OB_INVALID_ID;
+    uint64_t fulltext_col_id_ = common::OB_INVALID_ID;
+    uint64_t spatial_geo_col_id_ = common::OB_INVALID_ID;
+    uint64_t spatial_cellid_col_id_ = common::OB_INVALID_ID;
+    uint64_t spatial_mbr_col_id_ = common::OB_INVALID_ID;
+    storage::FtsParserConfig *fts_parser_config_ = nullptr;
+    uint64_t multivalue_col_id_ = common::OB_INVALID_ID;
+    uint64_t multivalue_arr_col_id_ = common::OB_INVALID_ID;
+    uint64_t vec_id_col_id_ = common::OB_INVALID_ID;
+    ObString vec_index_param_;
+    int64_t vec_dim_ = 0;
+    uint64_t vec_vector_col_id_ = common::OB_INVALID_ID;
+    uint64_t inc_pk_doc_id_col_id_ = common::OB_INVALID_ID;
+    uint64_t vec_chunk_col_id_ = common::OB_INVALID_ID;
+    uint64_t vec_embedded_col_id_ = common::OB_INVALID_ID;
+  };
+
+  const SpecializedIndexMetadata &get_specialized_index_metadata() const
+  {
+    return specialized_index_metadata_ == nullptr
+        ? EMPTY_SPECIALIZED_INDEX_METADATA : *specialized_index_metadata_;
+  }
+  int set_specialized_index_metadata(const SpecializedIndexMetadata &metadata,
+                                     const common::ObString &parser_name,
+                                     const common::ObString &parser_properties);
+  void release_specialized_index_metadata();
+
+  static const SpecializedIndexMetadata EMPTY_SPECIALIZED_INDEX_METADATA;
+
 private:
   common::ObIAllocator &allocator_;
   uint64_t table_id_;
@@ -151,29 +186,15 @@ private:
   ObIndexType index_type_;
   ObIndexStatus index_status_;
   int64_t shadow_rowkey_column_num_;
-  uint64_t doc_id_col_id_;
-  uint64_t fulltext_col_id_;
-  uint64_t spatial_geo_col_id_; // geometry column id in data table_schema.
-  uint64_t spatial_cellid_col_id_; // cellid column id in index table_schema.
-  uint64_t spatial_mbr_col_id_; // mbr column id in index table_schema.
   common::ObString index_name_;
-  storage::FtsParserConfig *fts_parser_config_;
   //generated storage param from columns_ids_ in ObTableModify, for performance improvement
   Columns columns_;
   ColumnMap col_map_;
   common::ObString pk_name_; // used for printing primary-key error messages
   storage::ObTableReadInfo read_info_;
   int64_t lob_inrow_threshold_;
-  uint64_t multivalue_col_id_;
-  uint64_t multivalue_arr_col_id_;
   int64_t data_table_rowkey_column_num_;
-  uint64_t vec_id_col_id_;
-  ObString vec_index_param_;
-  int64_t vec_dim_;
-  uint64_t vec_vector_col_id_;
-  uint64_t inc_pk_doc_id_col_id_;
-  uint64_t vec_chunk_col_id_;
-  uint64_t vec_embedded_col_id_;
+  SpecializedIndexMetadata *specialized_index_metadata_ = nullptr;
   bool has_async_index_;  // data table has vector/FTS async index → set HAS_ASYNC_INDEX in redo
 };
 
