@@ -1072,7 +1072,6 @@ int ObPLExecState::execute()
   const NativeRoutine *routine = get_function().get_native_routine();
   ObPLExecCtx &ctx = get_exec_ctx();
   const int64_t declared_slots = get_function().get_variables().count();
-  const bool trigger = is_native_trigger_body(get_function());
   if (routine == nullptr || ctx.params_ == nullptr
       || ctx.params_->count() < get_function().get_arg_count()
       || ctx.params_->count() > declared_slots) {
@@ -1083,7 +1082,7 @@ int ObPLExecState::execute()
   ObArenaAllocator lob_inputs("PlLobInput", OB_MALLOC_NORMAL_BLOCK_SIZE);
   for (int64_t slot = 0; slot < ctx.params_->count(); ++slot) {
     runtime::Scalar value{};
-    if (trigger && is_trigger_row_argument(get_function(), slot)) {
+    if (is_host_record_argument(get_function(), slot)) {
       value.kind = runtime::ScalarKind::Null;
     } else {
       const int code = read_runtime_scalar(ctx, lob_inputs, ctx.params_->at(slot), value);
@@ -1388,12 +1387,17 @@ int ObPLExecState::execute()
         const char *operation = result.overflow_op == 'd' ? "div"
             : result.overflow_op == 'm' ? "mod" : symbol;
         int64_t position = 0;
-        if (result.overflow_unsigned) {
-          databuff_printf(expression, sizeof(expression), position, "'(%" PRIu64 " %s %" PRIu64 ")'",
-              static_cast<uint64_t>(result.overflow_left), operation, static_cast<uint64_t>(result.overflow_right));
+        if (result.overflow_left_unsigned) {
+          databuff_printf(expression, sizeof(expression), position, "'(%" PRIu64 " %s ",
+              static_cast<uint64_t>(result.overflow_left), operation);
         } else {
-          databuff_printf(expression, sizeof(expression), position, "'(%" PRId64 " %s %" PRId64 ")'",
-              result.overflow_left, operation, result.overflow_right);
+          databuff_printf(expression, sizeof(expression), position, "'(%" PRId64 " %s ", result.overflow_left, operation);
+        }
+        if (result.overflow_right_unsigned) {
+          databuff_printf(expression, sizeof(expression), position, "%" PRIu64 ")'",
+              static_cast<uint64_t>(result.overflow_right));
+        } else {
+          databuff_printf(expression, sizeof(expression), position, "%" PRId64 ")'", result.overflow_right);
         }
         ret = OB_OPERATE_OVERFLOW;
         LOG_USER_ERROR(OB_OPERATE_OVERFLOW, result.overflow_unsigned ? "BIGINT UNSIGNED" : "BIGINT", expression);

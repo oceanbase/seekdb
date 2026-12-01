@@ -235,6 +235,8 @@ mod ffi {
         condition: ConditionSpec,
         overflow_op: u8,
         overflow_unsigned: bool,
+        overflow_left_unsigned: bool,
+        overflow_right_unsigned: bool,
         overflow_left: i64,
         overflow_right: i64,
     }
@@ -1004,6 +1006,8 @@ impl ffi::StepResult {
             },
             overflow_op: 0,
             overflow_unsigned: false,
+            overflow_left_unsigned: false,
+            overflow_right_unsigned: false,
             overflow_left: 0,
             overflow_right: 0,
         }
@@ -1060,11 +1064,30 @@ impl From<Event> for ffi::StepResult {
             }))) => Self {
                 overflow_op: operation.sql_operator().as_bytes()[0],
                 overflow_unsigned: true,
+                overflow_left_unsigned: true,
+                overflow_right_unsigned: true,
                 // Use the same two wire fields for both widths.
                 overflow_left: left as i64,
                 overflow_right: right as i64,
                 ..Self::new(Kind::Overflow)
             },
+            Event::Complete(Err(Fault::Scalar(sql_scalar::Error::MixedIntegerOverflow {
+                operation,
+                signed,
+                unsigned,
+                signed_left,
+            }))) => {
+                let (left, right) = if signed_left { (signed, unsigned as i64) } else { (unsigned as i64, signed) };
+                Self {
+                    overflow_op: operation.sql_operator().as_bytes()[0],
+                    overflow_unsigned: true,
+                    overflow_left_unsigned: !signed_left,
+                    overflow_right_unsigned: signed_left,
+                    overflow_left: left,
+                    overflow_right: right,
+                    ..Self::new(Kind::Overflow)
+                }
+            }
             Event::Complete(Err(Fault::Scalar(sql_scalar::Error::DivisionByZero))) => {
                 Self::new(Kind::DivisionByZero)
             }

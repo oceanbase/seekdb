@@ -257,6 +257,12 @@ pub enum Error {
         left: u64,
         right: u64,
     },
+    MixedIntegerOverflow {
+        operation: IntegerOperation,
+        signed: i64,
+        unsigned: u64,
+        signed_left: bool,
+    },
     DivisionByZero,
     StringTooLong,
     DataTruncated,
@@ -362,6 +368,19 @@ impl IntegerOperation {
             Self::Div => left.checked_div(right),
             Self::Mod => left.checked_rem(right),
         }
+    }
+
+    pub fn checked_mixed_unsigned(self, signed: i64, unsigned: u64, signed_left: bool) -> Option<u64> {
+        let signed = i128::from(signed);
+        let unsigned = i128::from(unsigned);
+        let result = match self {
+            Self::Add => signed + unsigned,
+            Self::Sub if signed_left => signed - unsigned,
+            Self::Sub => unsigned - signed,
+            Self::Mul => signed * unsigned,
+            Self::Div | Self::Mod => return None,
+        };
+        u64::try_from(result).ok()
     }
 }
 
@@ -510,6 +529,20 @@ impl BinaryOp {
                     .ok_or(Error::Overflow { operation, left: *left, right: *right });
             }
             Unsigned(operation, policy) => {
+                let mixed = match (left, right) {
+                    (Value::Signed(signed), Value::Unsigned(unsigned)) => Some((*signed, *unsigned, true)),
+                    (Value::Unsigned(unsigned), Value::Signed(signed)) => Some((*signed, *unsigned, false)),
+                    _ => None,
+                };
+                if let Some((signed, unsigned, signed_left)) = mixed {
+                    if matches!(operation, IntegerOperation::Div | IntegerOperation::Mod) {
+                        return Err(Error::TypeMismatch);
+                    }
+                    return operation
+                        .checked_mixed_unsigned(signed, unsigned, signed_left)
+                        .map(Value::Unsigned)
+                        .ok_or(Error::MixedIntegerOverflow { operation, signed, unsigned, signed_left });
+                }
                 let (Value::Unsigned(left), Value::Unsigned(right)) = (left, right) else {
                     return Err(Error::TypeMismatch);
                 };

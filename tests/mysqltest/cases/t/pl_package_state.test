@@ -1,7 +1,12 @@
 --disable_query_log
 DELIMITER //;
+CREATE PROCEDURE pl_counter_bump(INOUT value INT)
+BEGIN
+  SET value=value+1;
+END//
 CREATE PACKAGE pl_counter
   PROCEDURE add_to_count(IN amount INT, OUT result INT);
+  PROCEDURE call_with_package_var(OUT result INT);
   FUNCTION current_count() RETURN INT;
 END//
 CREATE PACKAGE BODY pl_counter
@@ -14,6 +19,11 @@ CREATE PACKAGE BODY pl_counter
   FUNCTION current_count() RETURN INT
   BEGIN
     RETURN value;
+  END;
+  PROCEDURE call_with_package_var(OUT result INT)
+  BEGIN
+    CALL pl_counter_bump(value);
+    SET result=value;
   END;
   SET value=value+3;
 END//
@@ -34,5 +44,8 @@ disconnect other;
 connection default;
 --enable_query_log
 SELECT @total,pl_counter.current_count() AS count;
+CALL pl_counter.call_with_package_var(@still_total);
+SELECT @still_total,pl_counter.current_count() AS count;
 --disable_query_log
 DROP PACKAGE pl_counter;
+DROP PROCEDURE pl_counter_bump;

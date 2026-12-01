@@ -1,0 +1,24 @@
+--disable_query_log
+CREATE TABLE pl_record_rows(id INT, quantity INT);
+DELIMITER //;
+CREATE PACKAGE pl_record_receiver
+  PROCEDURE receive_row(IN incoming pl_record_rows%ROWTYPE, OUT quantity_out INT);
+END//
+CREATE PACKAGE BODY pl_record_receiver
+  PROCEDURE receive_row(IN incoming pl_record_rows%ROWTYPE, OUT quantity_out INT)
+  BEGIN
+    SET quantity_out=9;
+  END;
+END//
+CREATE TRIGGER pl_record_forward BEFORE INSERT ON pl_record_rows FOR EACH ROW
+BEGIN
+  CALL pl_record_receiver.receive_row(NEW,@received);
+END//
+DELIMITER ;//
+--enable_query_log
+INSERT INTO pl_record_rows VALUES (1,9);
+SELECT @received;
+--disable_query_log
+DROP TRIGGER pl_record_forward;
+DROP PACKAGE pl_record_receiver;
+DROP TABLE pl_record_rows;

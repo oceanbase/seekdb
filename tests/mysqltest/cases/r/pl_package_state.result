@@ -15,3 +15,7 @@ SELECT @total,pl_counter.current_count() AS count;
 SELECT @total,pl_counter.current_count() AS count;
 @total	count
 15	15
+CALL pl_counter.call_with_package_var(@still_total);
+SELECT @still_total,pl_counter.current_count() AS count;
+@still_total	count
+15	15

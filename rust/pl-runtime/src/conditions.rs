@@ -290,6 +290,16 @@ pub(crate) fn scalar_condition(error: sql_scalar::Error) -> Option<Condition> {
                 format!("BIGINT UNSIGNED value is out of range in ''({left} {operator} {right})''");
             (1690, *b"22003", message.into_bytes().into_boxed_slice())
         }
+        Error::MixedIntegerOverflow { operation, signed, unsigned, signed_left } => {
+            let operator = operation.sql_operator();
+            let expression = if signed_left {
+                format!("{signed} {operator} {unsigned}")
+            } else {
+                format!("{unsigned} {operator} {signed}")
+            };
+            let message = format!("BIGINT UNSIGNED value is out of range in ''({expression})''");
+            (1690, *b"22003", message.into_bytes().into_boxed_slice())
+        }
         Error::DivisionByZero => (1365, *b"22012", Box::from(&b"Divided by zero"[..])),
         Error::DataTruncated => (1265, *b"01000", Box::from(&b"Data truncated for argument"[..])),
         Error::NegationOverflow => (1690, *b"22003", Box::from(&b"value is out of range"[..])),

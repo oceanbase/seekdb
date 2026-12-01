@@ -194,9 +194,9 @@ NativeRoutine *prepare_native_routine(ObPLFunction &function, ObPLStmtBlock *bod
                                       const sql::ObSQLSessionInfo &session);
 bool is_native_trigger_body(const ObPLFunction &function);
 
-inline bool is_trigger_row_argument(const ObPLFunction &function, int64_t slot)
+inline bool is_host_record_argument(const ObPLFunction &function, int64_t slot)
 {
-  return slot < function.get_arg_count() && function.get_variables().at(slot).is_record_type();
+  return slot >= 0 && slot < function.get_arg_count() && function.get_variables().at(slot).is_record_type();
 }
 
 inline runtime::ScalarKind native_text_kind(common::ObCollationType collation)

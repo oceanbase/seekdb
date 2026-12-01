@@ -27,3 +27,17 @@ NULL
 SET @right = CAST(4 AS UNSIGNED);
 SELECT @left + @right AS overflow_value;
 ERROR 22003: BIGINT UNSIGNED value is out of range in ''(18446744073709551612 + 4)''
+CALL mixed_unsigned_math(20, 3, @add, @sub, @mul);
+SELECT @add, @sub, @mul;
+@add	@sub	@mul
+23	17	60
+CALL mixed_unsigned_math(20, NULL, @add, @sub, @mul);
+SELECT @add, @sub, @mul;
+@add	@sub	@mul
+NULL	NULL	NULL
+CALL mixed_unsigned_math(0, -1, @add, @sub, @mul);
+ERROR 22003: BIGINT UNSIGNED value is out of range in ''(0 + -1)''
+CALL mixed_unsigned_math(18446744073709551615, 1, @add, @sub, @mul);
+ERROR 22003: BIGINT UNSIGNED value is out of range in ''(18446744073709551615 + 1)''
+CALL mixed_unsigned_math(3, -1, @add, @sub, @mul);
+ERROR 22003: BIGINT UNSIGNED value is out of range in ''(-1 * 3)''

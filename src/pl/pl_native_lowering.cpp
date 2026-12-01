@@ -107,6 +107,21 @@ uint8_t integer_width(ObObjType type)
   }
 }
 
+ObLength integer_text_length(const ObObjMeta &type)
+{
+  switch (type.get_type()) {
+    case ObTinyIntType: return 4;
+    case ObSmallIntType: return 6;
+    case ObMediumIntType: return 9;
+    case ObInt32Type: return 11;
+    case ObUTinyIntType: return 3;
+    case ObUSmallIntType: return 5;
+    case ObUMediumIntType: return 8;
+    case ObUInt32Type: return 10;
+    default: return 20;
+  }
+}
+
 class NativeLowering
 {
 public:
@@ -127,7 +142,8 @@ public:
     }
     for (int64_t slot = 0; slot < variables.count(); ++slot) {
       if (!supported_slot_type(variables.at(slot), !interface_body)
-          && !(trigger_body_ && is_trigger_row_argument(function_, slot))
+          && !(is_host_record_argument(function_, slot)
+               && (trigger_body_ || !function_.get_out_args().has_member(slot)))
           && !(slot >= function_.get_arg_count() && variables.at(slot).is_cursor_type())) {
         LOG_TRACE("PL slot needs legacy type handling", K(slot), "type", variables.at(slot));
         return nullptr;
@@ -143,7 +159,7 @@ public:
     }
     rust::Vec<size_t> outputs;
     for (int64_t slot = 0; slot < variables.count(); ++slot) {
-      if (function_.get_out_args().has_member(slot) && !(trigger_body_ && is_trigger_row_argument(function_, slot))) {
+      if (function_.get_out_args().has_member(slot) && !is_host_record_argument(function_, slot)) {
         outputs.push_back(static_cast<size_t>(slot));
       }
     }
@@ -749,7 +765,7 @@ private:
         if (source_bytes < 0 && OB_SUCCESS != source.get_length_for_meta_in_bytes(source_bytes)) {
           source_bytes = -1;
         }
-        const bool fits = (source_meta.is_integer_type() && target.get_length() >= 20)
+        const bool fits = (source_meta.is_integer_type() && target.get_length() >= integer_text_length(source_meta))
             || (source_meta.is_varchar() && is_native_text(source_meta)
                 && (target.get_length_semantics() == LS_CHAR
                     ? source.get_length() >= 0 && source.get_length() <= target.get_length()
@@ -853,6 +869,19 @@ private:
       }
       size_t operand = 0;
       const bool is_unsigned = target.get_obj_meta().is_unsigned_integer();
+      if (column_conversion && is_unsigned && width > 0 && literal(child)
+          && child->get_result_type().is_signed_integer()) {
+        const auto value = static_cast<const ObConstRawExpr *>(child)->get_value().get_int();
+        const auto maximum = UINT64_MAX >> (64 - width);
+        if (value >= 0 && static_cast<uint64_t>(value) <= maximum) {
+          spec.op = ExpressionOp::Constant;
+          spec.value.kind = runtime::ScalarKind::Unsigned;
+          spec.value.unsigned_value = static_cast<uint64_t>(value);
+          root = expressions_.size();
+          expressions_.push_back(std::move(spec));
+          return true;
+        }
+      }
       if (!column_conversion && width == 64 && child != nullptr
           && child->get_result_type().is_integer_type()
           && child->get_result_type().is_signed_integer() == is_unsigned
@@ -893,9 +922,9 @@ private:
           || spec.op == ExpressionOp::NullSafeEq;
       const bool decimal = spec.op == ExpressionOp::AddDecimal || spec.op == ExpressionOp::SubDecimal
           || spec.op == ExpressionOp::MulDecimal;
-      const bool unsigned_arithmetic = spec.op == ExpressionOp::AddUnsigned || spec.op == ExpressionOp::SubUnsigned
-          || spec.op == ExpressionOp::MulUnsigned || spec.op == ExpressionOp::DivUnsigned
-          || spec.op == ExpressionOp::ModUnsigned;
+      const bool mixed_unsigned_arithmetic = spec.op == ExpressionOp::AddUnsigned
+          || spec.op == ExpressionOp::SubUnsigned || spec.op == ExpressionOp::MulUnsigned;
+      const bool unsigned_division = spec.op == ExpressionOp::DivUnsigned || spec.op == ExpressionOp::ModUnsigned;
       const bool integer_bits = spec.op == ExpressionOp::BitAnd || spec.op == ExpressionOp::BitOr
           || spec.op == ExpressionOp::BitXor || spec.op == ExpressionOp::BitLeftShift
           || spec.op == ExpressionOp::BitRightShift || spec.op == ExpressionOp::InvertBits
@@ -972,7 +1001,9 @@ private:
         }
         size_t child = 0;
         bool allowed = type.is_signed_integer();
-        if (unsigned_arithmetic) {
+        if (mixed_unsigned_arithmetic) {
+          allowed = type.is_integer_type();
+        } else if (unsigned_division) {
           allowed = type.is_unsigned_integer();
         } else if (integer_bits) {
           allowed = type.is_integer_type() || type.is_bit();
@@ -1035,7 +1066,7 @@ private:
     }
     const int64_t parameter = access.at(0).var_index_;
     const int64_t member = access.at(1).var_index_;
-    if (parameter < 0 || !is_trigger_row_argument(function_, parameter) || member < 0) {
+    if (!is_host_record_argument(function_, parameter) || member < 0) {
       return false;
     }
     size_t index = 0;
@@ -1521,15 +1552,19 @@ private:
     for (int64_t index = 0; index < statement.get_params().count(); ++index) {
       const auto *expr = statement.get_param_expr(index);
       size_t row_slot = SIZE_MAX;
-      bool session_output = false;
+      bool external_argument = false;
       if (statement.is_out(index)) {
         const int64_t slot = statement.get_out_index(index);
         if (slot >= 0 && slot < function_.get_variables().count()) {
           spec.outputs.push_back(static_cast<size_t>(slot));
           call.outputs_.push_back({index, NativeCall::LocalOutput{slot}});
         } else if (expr != nullptr && expr->get_expr_type() == T_OP_GET_USER_VAR) {
-          session_output = true;
+          external_argument = true;
           call.outputs_.push_back({index, NativeCall::SessionOutput{statement.get_param(index)}});
+        } else if (expr != nullptr && expr->get_expr_type() == T_OP_GET_PACKAGE_VAR) {
+          // CALL evaluates this argument but only session variables and row fields
+          // are writable external targets in the existing SQL interface.
+          external_argument = true;
         } else if (trigger_body_ && expr != nullptr && expr->is_obj_access_expr()) {
           const auto &field = static_cast<const ObObjAccessRawExpr &>(*expr);
           if (!trigger_field(field, true, row_slot)) {
@@ -1543,7 +1578,7 @@ private:
           return false;
         }
       }
-      const bool empty_argument = statement.is_pure_out(index) && !session_output;
+      const bool empty_argument = statement.is_pure_out(index) && !external_argument;
       call.sql_arguments_.push_back({
           empty_argument || row_slot != SIZE_MAX ? OB_INVALID_INDEX : statement.get_param(index),
           empty_argument ? SIZE_MAX : row_slot});
@@ -1572,9 +1607,12 @@ private:
             slots.push_back(argument.row_slot_);
             bind_row_slot(argument.row_slot_, command, spec);
           }
-        } else if (argument.expression_ != OB_INVALID_INDEX
-            && !bind_sql_scalar(statement.get_param_expr(index), command, spec, call.sql_input_slots_)) {
-          return false;
+        } else if (argument.expression_ != OB_INVALID_INDEX) {
+          const auto *expr = statement.get_param_expr(index);
+          if (!is_record_call_input(expr)
+              && !bind_sql_scalar(expr, command, spec, call.sql_input_slots_)) {
+            return false;
+          }
         }
       }
     } else {
@@ -1592,6 +1630,17 @@ private:
     const auto &type = row_fields_[slot - row_start()].type_;
     spec.bindings.push_back(slot_expression(slot));
     command.bind_types_.push_back({type.get_meta_type(), type.get_accuracy()});
+  }
+
+  bool is_record_call_input(const ObRawExpr *expr) const
+  {
+    if (expr == nullptr || !expr->is_obj_access_expr()) {
+      return false;
+    }
+    const auto &access = static_cast<const ObObjAccessRawExpr &>(*expr);
+    const auto &steps = access.get_orig_access_idxs();
+    return !access.for_write() && steps.count() == 1 && steps.at(0).is_local()
+        && is_host_record_argument(function_, steps.at(0).var_index_);
   }
 
   bool lower_interface(const ObPLInterfaceStmt &statement)
@@ -1751,7 +1800,8 @@ private:
         return false;
       }
     } else if (expr->is_const_raw_expr()) {
-      if (!static_cast<const ObConstRawExpr *>(expr)->get_value().is_unknown()) {
+      const auto &value = static_cast<const ObConstRawExpr *>(expr)->get_value();
+      if (!value.is_unknown() || is_host_record_argument(function_, value.get_unknown())) {
         return true;
       } else if (!local_slot(expr, slot)) {
         return false;
