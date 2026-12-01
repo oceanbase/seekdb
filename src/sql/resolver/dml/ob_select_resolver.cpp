@@ -1136,6 +1136,9 @@ int binding::report_error(const Diagnostic &result)
     }
     case Status::DerivedColumnCount:
       return OB_ERR_VIEW_WRONG_LIST;
+    case Status::SubqueryColumnCount:
+      LOG_USER_ERROR(OB_ERR_INVALID_COLUMN_NUM, static_cast<int64_t>(result.catalog_error));
+      return OB_ERR_INVALID_COLUMN_NUM;
     case Status::NoTablesUsed:
       return OB_ERR_NO_TABLES_USED;
     case Status::DuplicateStar:
@@ -1214,9 +1217,14 @@ int binding::lower_column(uint64_t column_id, const ObTableSchema &schema, Table
   return ret;
 }
 
-namespace {
+namespace binding {
 
-int apply_group_ordering(ObSelectStmt &stmt, const ObIArray<OrderItem> &order_items)
+struct OuterScope {
+  BoundExpressions &parent;
+  ObQueryRefRawExpr &reference;
+};
+
+static int apply_group_ordering(ObSelectStmt &stmt, const ObIArray<OrderItem> &order_items)
 {
   int ret = OB_SUCCESS;
   bool sort_output = true;
@@ -1246,8 +1254,12 @@ struct BoundExpressions {
   const binding::StatementBinding &bound;
   ObDMLResolver &resolver;
   ObSEArray<ObRawExpr *, 4> coalesced;
+  const OuterScope *outer = nullptr;
+  ObSEArray<ObQueryRefRawExpr *, 4> subquery_refs;
 
   int lower(const binding::ExpressionBinding &expression, ObRawExpr *&expr);
+  int lower_outer(binding::ExpressionBinding expression, ObRawExpr *&expr);
+  int lower_subquery(const binding::ExpressionBinding &expression, ObRawExpr *&expr);
   int share(ObRawExpr *&expr);
   int lower_operation(const binding::OperationBinding &operation, ObRawExpr *&expr);
   int lower_aggregate(const binding::OperationBinding &operation, ObItemType type, ObRawExpr *&expr);
@@ -1302,6 +1314,14 @@ int BoundExpressions::lower(const binding::ExpressionBinding &value, ObRawExpr *
       OX(expr = query.get_select_item(value.relation).expr_);
       break;
     }
+    case Kind::OuterColumn:
+    case Kind::OuterCoalesced:
+    case Kind::OuterOutput:
+      OZ(lower_outer(value, expr));
+      break;
+    case Kind::Subquery:
+      OZ(lower_subquery(value, expr));
+      break;
     case Kind::Default: {
       ObConstRawExpr *value_expr = nullptr;
       OZ(params.expr_factory_->create_raw_expr(T_DEFAULT, value_expr));
@@ -1317,6 +1337,60 @@ int BoundExpressions::lower(const binding::ExpressionBinding &value, ObRawExpr *
       ret = OB_ERR_UNEXPECTED;
       break;
   }
+  return ret;
+}
+
+int BoundExpressions::lower_outer(binding::ExpressionBinding value, ObRawExpr *&expr)
+{
+  using Kind = binding::ExpressionKind;
+  int ret = OB_SUCCESS;
+  const OuterScope *scope = outer;
+  for (uint8_t levels = 1; scope != nullptr && levels < value.levels; ++levels) {
+    scope = scope->parent.outer;
+  }
+  CK(value.levels > 0, OB_NOT_NULL(scope));
+  value.kind = value.kind == Kind::OuterColumn ? Kind::Column
+      : value.kind == Kind::OuterCoalesced ? Kind::Coalesced : Kind::OutputColumn;
+  ObRawExpr *column = nullptr;
+  ObRawExpr *parameter = nullptr;
+  OZ(scope->parent.lower(value, column));
+  OZ(ObRawExprUtils::get_exec_param_expr(*params.expr_factory_,
+      &scope->reference.get_exec_params(), column, parameter));
+  OZ(parameter->formalize(params.session_info_));
+  OX(expr = parameter);
+  return ret;
+}
+
+int BoundExpressions::lower_subquery(const binding::ExpressionBinding &value, ObRawExpr *&expr)
+{
+  int ret = OB_SUCCESS;
+  CK(stmt.is_select_stmt(), value.relation < bound.subqueries.size());
+  if (OB_SUCC(ret) && subquery_refs.empty()) {
+    for (size_t i = 0; OB_SUCC(ret) && i < bound.subqueries.size(); ++i) {
+      OZ(subquery_refs.push_back(nullptr));
+    }
+  }
+  ObQueryRefRawExpr *reference = OB_SUCC(ret) ? subquery_refs.at(value.relation) : nullptr;
+  if (OB_SUCC(ret) && reference == nullptr) {
+    OZ(params.expr_factory_->create_raw_expr(T_REF_QUERY, reference));
+    CK(OB_NOT_NULL(reference));
+    if (OB_SUCC(ret)) {
+      reference->set_is_set(value.integer != 0);
+      const OuterScope scope{*this, *reference};
+      ObSelectResolver child(params);
+      child.set_current_level(resolver.get_current_level() + 1);
+      child.set_current_view_level(resolver.get_current_view_level());
+      child.set_parent_namespace_resolver(&resolver);
+      child.set_is_sub_stmt(true);
+      ObSelectStmt *query = child.create_stmt<ObSelectStmt>();
+      CK(OB_NOT_NULL(query));
+      OZ(child.resolve_outline_data_hints());
+      OZ(SMART_CALL(child.lower_bound_query(bound.subqueries[value.relation], catalog, false, &scope)));
+      OZ(resolver.attach_subquery(*reference, *query));
+      OX(subquery_refs.at(value.relation) = reference);
+    }
+  }
+  OX(expr = reference);
   return ret;
 }
 
@@ -1393,6 +1467,10 @@ ObItemType bound_operation_type(binding::OperationKind kind)
     case Kind::In: return T_OP_IN;
     case Kind::NotIn: return T_OP_NOT_IN;
     case Kind::Row: return T_OP_ROW;
+    case Kind::Exists: return T_OP_EXISTS;
+    case Kind::NotExists: return T_OP_NOT_EXISTS;
+    case Kind::Any: return T_ANY;
+    case Kind::All: return T_ALL;
     case Kind::Count: return T_FUN_COUNT;
     case Kind::Sum: return T_FUN_SUM;
     case Kind::Avg: return T_FUN_AVG;
@@ -1446,6 +1524,11 @@ int BoundExpressions::lower_operation(const binding::OperationBinding &operation
       OZ(params.expr_factory_->create_raw_expr(type, node));
       OZ(node->set_param_expr(left));
       OZ(ObRawExprUtils::try_add_bool_expr(node, *params.expr_factory_));
+      OX(expr = node);
+    } else if (kind == Kind::Exists || kind == Kind::NotExists
+               || kind == Kind::Any || kind == Kind::All) {
+      OZ(params.expr_factory_->create_raw_expr(type, node));
+      OZ(node->set_param_expr(left));
       OX(expr = node);
     } else if (kind == Kind::In || kind == Kind::NotIn) {
       ObOpRawExpr *row = nullptr;
@@ -1581,7 +1664,11 @@ int lower_join(const binding::SourceBinding &source, uint64_t id,
   return ret;
 }
 
-} // namespace
+} // namespace binding
+
+using binding::BoundExpressions;
+using binding::apply_group_ordering;
+using binding::lower_join;
 
 int binding::lower_filter(const StatementBinding &result, const CatalogReader &catalog,
                           ObDMLStmt &stmt, ObResolverParams &params,
@@ -1656,7 +1743,7 @@ void binding::apply_scalar_parameter(const ObObjParam &param, bool binary_protoc
   }
 }
 
-namespace {
+namespace binding {
 
 int lower_bound_parameter(const binding::ExpressionBinding &expression, ObResolverParams &params,
                           ObRawExpr *&output)
@@ -1787,11 +1874,15 @@ void inherit_projection_template(const SelectItem &source, SelectItem &output)
   output.need_check_dup_name_ = source.need_check_dup_name_;
 }
 
-} // namespace
+} // namespace binding
+
+using binding::inherit_projection_template;
+using binding::lower_projection_names;
 
 int ObSelectResolver::lower_bound_derived(const binding::DerivedBinding &bound,
                                           const binding::CatalogReader &catalog,
-                                          const ObString &alias, uint64_t table_id, TableItem *&item)
+                                          const ObString &alias, uint64_t table_id, TableItem *&item,
+                                          const binding::OuterScope *outer)
 {
   int ret = OB_SUCCESS;
   ObSelectResolver child(params_);
@@ -1802,7 +1893,7 @@ int ObSelectResolver::lower_bound_derived(const binding::DerivedBinding &bound,
   ObSelectStmt *query = child.create_stmt<ObSelectStmt>();
   CK(OB_NOT_NULL(query));
   OZ(child.resolve_outline_data_hints());
-  OZ(SMART_CALL(child.lower_bound_query(bound.query, catalog, false)));
+  OZ(SMART_CALL(child.lower_bound_query(bound.query, catalog, false, outer)));
   CK(bound.column_aliases.empty()
      || bound.column_aliases.size() == static_cast<size_t>(query->get_select_item_size()));
   for (size_t i = 0; OB_SUCC(ret) && i < bound.column_aliases.size(); ++i) {
@@ -1820,7 +1911,7 @@ int ObSelectResolver::lower_bound_derived(const binding::DerivedBinding &bound,
 
 int ObSelectResolver::lower_bound_query(const binding::StatementBinding &result,
                                         const binding::CatalogReader &catalog,
-                                        bool insert_source)
+                                        bool insert_source, const binding::OuterScope *outer)
 {
   int ret = OB_SUCCESS;
   ObSelectStmt *select_stmt = get_select_stmt();
@@ -1835,7 +1926,7 @@ int ObSelectResolver::lower_bound_query(const binding::StatementBinding &result,
     OZ(standard_group_checker_.init(select_stmt, session_info_, params_.schema_checker_));
   }
   OZ(resolve_hints({}));
-  BoundExpressions expressions{catalog, *select_stmt, params_, result, *this, {}};
+  BoundExpressions expressions{catalog, *select_stmt, params_, result, *this, {}, outer, {}};
   ObSEArray<uint64_t, 8> occurrence_ids;
   ObSEArray<TableItem *, 8> sources;
   for (size_t i = 0; OB_SUCC(ret) && i < result.sources.size(); ++i) {
@@ -1854,7 +1945,7 @@ int ObSelectResolver::lower_bound_query(const binding::StatementBinding &result,
         if (relation.derived_index != 0) {
           CK(relation.derived_index <= result.derived.size());
           OZ(lower_bound_derived(result.derived[relation.derived_index - 1], catalog,
-                                 syntax_text(relation.alias), table_id, item));
+                                 syntax_text(relation.alias), table_id, item, outer));
         } else {
           const ObTableSchema *schema = catalog.table_by_id(relation.id, source.table);
           CK(OB_NOT_NULL(schema));
@@ -1896,7 +1987,8 @@ int ObSelectResolver::lower_bound_query(const binding::StatementBinding &result,
     if (OB_FAIL(ret)) { break; }
     SelectItem item;
     OZ(expressions.lower(column.expression, item.expr_));
-    if (column.expression.kind == binding::ExpressionKind::Operation) {
+    if (column.expression.kind == binding::ExpressionKind::Operation
+        || column.expression.kind == binding::ExpressionKind::Subquery) {
       OZ(expressions.share(item.expr_));
       formalize_projections = true;
     }
@@ -1979,7 +2071,8 @@ int ObSelectResolver::lower_bound_query(const binding::StatementBinding &result,
     OZ(check_group_by());
   } else if (formalize_projections) {
     for (size_t i = 0; OB_SUCC(ret) && i < result.projection.size(); ++i) {
-      if (result.projection[i].expression.kind == binding::ExpressionKind::Operation) {
+      if (result.projection[i].expression.kind == binding::ExpressionKind::Operation
+          || result.projection[i].expression.kind == binding::ExpressionKind::Subquery) {
         OZ(select_stmt->get_select_item(i).expr_->formalize(session_info_));
       }
     }

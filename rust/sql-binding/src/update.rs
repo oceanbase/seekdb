@@ -50,7 +50,7 @@ pub enum AssignmentValue {
 pub(crate) fn bind_update<'sql, C: CatalogSnapshot + ParameterFacts>(
     syntax: &'sql Node,
     context: QueryContext<'_>,
-    catalog: &mut C,
+    catalog: &C,
 ) -> Result<Option<BoundUpdate<'sql, C::Error>>, BindError<C::Error>> {
     let Some(update) = syntax.simple_update() else {
         return Ok(None);

@@ -23,7 +23,7 @@ struct TestCatalog;
 impl CatalogSnapshot for TestCatalog {
     type Error = Infallible;
 
-    fn read_tables(&mut self, names: &[TableName<'_>]) -> Vec<Result<RelationLookup, Self::Error>> {
+    fn read_tables(&self, names: &[TableName<'_>]) -> Vec<Result<RelationLookup, Self::Error>> {
         names.iter().map(|name| Ok(test_table(*name))).collect()
     }
 }
@@ -110,7 +110,7 @@ fn binds_visible_column_and_keeps_spelling_and_dependency() {
             lowercase_table_names: true,
             ..QueryContext::default()
         },
-        &mut TestCatalog,
+        &TestCatalog,
     )
     .unwrap()
     .unwrap();
@@ -150,7 +150,7 @@ fn alias_shadows_original_table_name() {
             default_database: b"db",
             ..QueryContext::default()
         },
-        &mut TestCatalog,
+        &TestCatalog,
     );
     assert!(matches!(
         failure,
@@ -166,7 +166,7 @@ fn resolves_two_aliases_of_the_same_table_to_distinct_occurrences() {
         parsed.root(),
         sql,
         QueryContext::default(),
-        &mut TestCatalog,
+        &TestCatalog,
     )
     .unwrap()
     .unwrap();
@@ -213,7 +213,7 @@ fn keeps_pseudo_columns_on_legacy_resolution_during_migration() {
             default_database: b"db",
             ..QueryContext::default()
         },
-        &mut TestCatalog,
+        &TestCatalog,
     );
     assert!(matches!(bound, Ok(None)));
 }
@@ -229,7 +229,7 @@ fn wildcard_uses_catalog_order_and_does_not_expand_invisible_columns() {
             default_database: b"db",
             ..QueryContext::default()
         },
-        &mut TestCatalog,
+        &TestCatalog,
     )
     .unwrap()
     .unwrap();
@@ -255,7 +255,7 @@ fn rejects_duplicate_unqualified_star() {
             default_database: b"db",
             ..QueryContext::default()
         },
-        &mut TestCatalog,
+        &TestCatalog,
     );
     assert!(matches!(result, Err(BindError::DuplicateStar)));
 }
@@ -272,7 +272,7 @@ fn unfiltered_delete_honors_safe_updates() {
                 query: QueryContext::default(),
                 safe_updates,
             },
-            &mut TestCatalog,
+            &TestCatalog,
         )
     };
     assert!(matches!(
@@ -301,7 +301,7 @@ fn where_null_test_binds_the_qualified_occurrence_before_projection() {
         parsed.root(),
         sql,
         QueryContext::default(),
-        &mut TestCatalog,
+        &TestCatalog,
     )
     .unwrap()
     .unwrap();
@@ -323,7 +323,7 @@ fn where_null_test_binds_the_qualified_occurrence_before_projection() {
         parsed.root(),
         sql,
         QueryContext::default(),
-        &mut TestCatalog,
+        &TestCatalog,
     );
     assert!(matches!(
         result,
@@ -339,7 +339,7 @@ fn outer_join_applies_null_extension_after_binding_its_on_clause() {
         parsed.root(),
         sql,
         QueryContext::default(),
-        &mut TestCatalog,
+        &TestCatalog,
     )
     .unwrap()
     .unwrap();
@@ -370,7 +370,7 @@ fn join_on_scope_does_not_include_other_from_roots() {
         parsed.root(),
         sql,
         QueryContext::default(),
-        &mut TestCatalog,
+        &TestCatalog,
     );
     assert!(matches!(
         result,
@@ -395,7 +395,7 @@ fn insert_target_keeps_explicit_order_and_skips_invisible_columns_by_default() {
                 query: QueryContext::default(),
                 safe_updates: false,
             },
-            &mut TestCatalog,
+            &TestCatalog,
         ) else {
             panic!("expected an insert target")
         };
@@ -419,7 +419,7 @@ fn explicit_parameters_keep_ordinal_and_output_name() {
         parsed.root(),
         sql,
         QueryContext::default(),
-        &mut TestCatalog,
+        &TestCatalog,
     )
     .unwrap()
     .unwrap();
@@ -443,7 +443,7 @@ fn full_join_exposes_merged_keys_to_outer_using_and_where() {
         parsed.root(),
         sql,
         QueryContext::default(),
-        &mut TestCatalog,
+        &TestCatalog,
     )
     .unwrap()
     .unwrap();
@@ -470,7 +470,7 @@ fn full_join_using_disallows_qualifying_the_merged_key() {
             parsed.root(),
             sql,
             QueryContext::default(),
-            &mut TestCatalog
+            &TestCatalog
         ),
         Err(BindError::QualifiedUsingColumn)
     ));
@@ -484,7 +484,7 @@ fn binds_native_literals_and_parameters_in_predicates() {
         parsed.root(),
         sql,
         QueryContext::default(),
-        &mut TestCatalog,
+        &TestCatalog,
     )
     .unwrap()
     .unwrap();
@@ -518,7 +518,7 @@ fn update_binds_ordered_assignments_before_filter_diagnostics() {
             query: QueryContext::default(),
             safe_updates: false,
         },
-        &mut TestCatalog,
+        &TestCatalog,
     )
     .unwrap()
     .unwrap();
@@ -565,7 +565,7 @@ fn arithmetic_keeps_operands_scoped_and_infers_nested_result() {
         parsed.root(),
         sql,
         QueryContext::default(),
-        &mut TestCatalog,
+        &TestCatalog,
     )
     .unwrap()
     .unwrap();
@@ -604,7 +604,7 @@ fn arithmetic_uses_unsigned_subtraction_mode() {
                 no_unsigned_subtraction: mode,
                 ..QueryContext::default()
             },
-            &mut TestCatalog,
+            &TestCatalog,
         )
         .unwrap()
         .unwrap();
@@ -620,7 +620,7 @@ fn division_uses_session_precision_and_can_return_null() {
         div_precision_increment: 2,
         ..QueryContext::default()
     };
-    let query = bind_query(parsed.root(), sql, context, &mut TestCatalog)
+    let query = bind_query(parsed.root(), sql, context, &TestCatalog)
         .unwrap()
         .unwrap();
     let types: Vec<_> = query
@@ -646,7 +646,7 @@ fn binds_nested_row_membership_with_null_elements() {
         parsed.root(),
         sql,
         QueryContext::default(),
-        &mut TestCatalog,
+        &TestCatalog,
     )
     .unwrap()
     .unwrap();
@@ -680,7 +680,7 @@ fn checks_all_logical_operands_for_unknown_columns() {
     let sql = b"SELECT id FROM db.tab WHERE TRUE OR (FALSE AND missing=1)";
     let parsed = parse_query(sql);
     assert!(matches!(
-        bind_query(parsed.root(), sql, QueryContext::default(), &mut TestCatalog),
+        bind_query(parsed.root(), sql, QueryContext::default(), &TestCatalog),
         Err(BindError::UnknownColumn(name, ColumnScope::Where)) if name == b"missing"
     ));
 }
@@ -693,7 +693,7 @@ fn preserves_the_root_in_list_rewrite_threshold() {
         inlist_rewrite_threshold: 3,
         ..QueryContext::default()
     };
-    assert!(bind_query(parsed.root(), sql, context, &mut TestCatalog)
+    assert!(bind_query(parsed.root(), sql, context, &TestCatalog)
         .unwrap()
         .is_none());
 }
@@ -702,7 +702,7 @@ fn preserves_the_root_in_list_rewrite_threshold() {
 fn binds_order_scope_and_keeps_comma_limit_parameter_positions() {
     let sql = b"SELECT 0-Id AS Id FROM db.tab ORDER BY Id DESC, Id+1 LIMIT ?,?";
     let parsed = parse_query(sql);
-    let query = bind_query(parsed.root(), sql, QueryContext::default(), &mut TestCatalog)
+    let query = bind_query(parsed.root(), sql, QueryContext::default(), &TestCatalog)
         .unwrap()
         .unwrap();
     assert!(matches!(
@@ -732,7 +732,7 @@ fn safe_delete_with_limit_requires_a_column_filter() {
         bind_statement(parsed.root(), sql, StatementContext {
             query: QueryContext::default(),
             safe_updates: true,
-        }, &mut TestCatalog),
+        }, &TestCatalog),
         Err(BindError::SafeUpdatesRequiresFilter)
     ));
 }
@@ -741,7 +741,7 @@ fn safe_delete_with_limit_requires_a_column_filter() {
 fn binds_group_conflicts_and_having_in_clause_order() {
     let sql = b"SELECT secret AS Id, COUNT(*) AS n FROM db.tab GROUP BY Id HAVING Id>0 AND n>=?";
     let parsed = parse_query(sql);
-    let query = bind_query(parsed.root(), sql, QueryContext::default(), &mut TestCatalog)
+    let query = bind_query(parsed.root(), sql, QueryContext::default(), &TestCatalog)
         .unwrap()
         .unwrap();
     let grouping = query.grouping.unwrap();
@@ -780,7 +780,7 @@ fn checks_group_positions_and_having_visibility() {
     ] {
         let parsed = parse_query(sql);
         assert!(matches!(
-            bind_query(parsed.root(), sql, QueryContext::default(), &mut TestCatalog),
+            bind_query(parsed.root(), sql, QueryContext::default(), &TestCatalog),
             Err(BindError::UnknownColumn(_, location)) if location == scope
         ));
     }
@@ -790,7 +790,7 @@ fn checks_group_positions_and_having_visibility() {
 fn binds_a_numeric_having_comparison_against_an_aggregate() {
     let sql = b"SELECT Id AS bucket, SUM(secret) AS total FROM db.tab GROUP BY bucket HAVING total>1";
     let parsed = parse_query(sql);
-    let query = bind_query(parsed.root(), sql, QueryContext::default(), &mut TestCatalog)
+    let query = bind_query(parsed.root(), sql, QueryContext::default(), &TestCatalog)
         .unwrap()
         .unwrap();
     assert!(matches!(
@@ -807,7 +807,7 @@ fn binds_a_numeric_having_comparison_against_an_aggregate() {
 fn keeps_derived_outputs_and_catalog_columns_in_their_own_scopes() {
     let sql = b"SELECT q.renamed, t.Id FROM (SELECT Id, secret FROM db.tab) q(k, renamed) LEFT JOIN db.tab t ON t.Id=q.k ORDER BY q.k";
     let parsed = parse_query(sql);
-    let bound = bind_query(parsed.root(), sql, QueryContext::default(), &mut TestCatalog)
+    let bound = bind_query(parsed.root(), sql, QueryContext::default(), &TestCatalog)
         .unwrap()
         .unwrap();
     let [BoundRelation::Derived { query, column_aliases, .. }, BoundRelation::Table(table)] =
@@ -845,8 +845,48 @@ fn checks_derived_column_names_after_applying_the_alias_list() {
     ] {
         let parsed = parse_query(sql);
         assert!(matches!(
-            bind_query(parsed.root(), sql, QueryContext::default(), &mut TestCatalog),
+            bind_query(parsed.root(), sql, QueryContext::default(), &TestCatalog),
             Err(BindError::DuplicateDerivedColumn(name)) if name == duplicate
+        ));
+    }
+}
+
+#[test]
+fn binds_the_nearest_outer_relation_with_a_scope_distance() {
+    let sql = b"SELECT outer_t.Id, (SELECT (SELECT outer_t.Id + inner_t.Id) FROM db.tab inner_t WHERE inner_t.Id=outer_t.Id) AS v FROM db.tab outer_t";
+    let parsed = parse_query(sql);
+    let bound = bind_query(parsed.root(), sql, QueryContext::default(), &TestCatalog)
+        .unwrap()
+        .unwrap();
+    let [inner] = bound.subqueries.as_slice() else {
+        panic!("expected the scalar child");
+    };
+    let [deep] = inner.subqueries.as_slice() else {
+        panic!("expected the nested scalar child");
+    };
+    let Expression::Arithmetic(ref op) = deep.projection[0].expression else {
+        panic!("expected the expression referencing two outer blocks");
+    };
+    assert!(matches!(
+        op.left,
+        Expression::OuterColumn { levels: 2, value: ValueRef::Column(ColumnRef { id: 19, .. }) }
+    ));
+    assert!(matches!(
+        op.right,
+        Expression::OuterColumn { levels: 1, value: ValueRef::Column(ColumnRef { id: 19, .. }) }
+    ));
+}
+
+#[test]
+fn checks_query_operand_width_before_encoding() {
+    for (sql, width) in [
+        (b"SELECT (SELECT Id, secret FROM db.tab)".as_slice(), 1),
+        (b"SELECT Id FROM db.tab WHERE (Id, secret) IN (SELECT Id FROM db.tab)".as_slice(), 2),
+    ] {
+        let parsed = parse_query(sql);
+        assert!(matches!(
+            bind_query(parsed.root(), sql, QueryContext::default(), &TestCatalog),
+            Err(BindError::SubqueryColumnCount(n)) if n == width
         ));
     }
 }

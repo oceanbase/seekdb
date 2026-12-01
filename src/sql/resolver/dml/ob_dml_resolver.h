@@ -325,6 +325,7 @@ public:
   int lower_stored_column(const TableItem &table, const share::schema::ObColumnSchemaV2 &column,
                           ObDMLStmt &stmt, ObRawExpr *&expr);
   int lower_derived_column(const TableItem &table, uint64_t ordinal, ObRawExpr *&expr);
+  int attach_subquery(ObQueryRefRawExpr &reference, ObSelectStmt &query);
   int share_resolved_expr(ObRawExpr *&expr);
   int resolve_all_basic_table_columns(const TableItem &table_item,
                                       bool included_hidden,
@@ -631,7 +632,6 @@ private:
   int check_table_exist_or_not(uint64_t &database_id,
                                common::ObString &table_name,
                                common::ObString &db_name);
-  int check_order_by_for_subquery_stmt(const ObSubQueryInfo &info);
   int check_stmt_order_by(const ObSelectStmt *stmt);
 
   int resolve_ora_rowscn_pseudo_column(const ObQualifiedName &q_name, ObRawExpr *&real_ref_expr);

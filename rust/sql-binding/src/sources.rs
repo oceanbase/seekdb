@@ -13,7 +13,6 @@
 // limitations under the License.
 
 use std::{
-    cell::Cell,
     collections::{HashMap, HashSet},
     ops::Range,
 };
@@ -23,13 +22,13 @@ use sql_parser::{
     JoinKind, Node,
 };
 
-use crate::namespace::{unique, FullJoinKeys, Namespace, RowColumn};
+use crate::namespace::{defer_host_group_checks, unique, FullJoinKeys, Namespace, QueryScope, RowColumn};
 use crate::predicate::{comparable_columns, Comparison, Conditions, Predicate};
 use crate::types::ScalarType;
 use crate::{
     append_relation, bind_query_block, ordinary_identifier, read_relations, table_name_matches,
     BindError, BoundRelation, CatalogSnapshot, Column, ColumnScope, ColumnType, Expression,
-    ParameterFacts, QueryContext, RelationId, Scope, ScopedTable, ValueRef,
+    ParameterFacts, QueryContext, QueryUse, RelationId, Scope, ScopedTable, ValueRef,
 };
 
 #[derive(Clone, Copy)]
@@ -286,11 +285,9 @@ impl<'sql> SourceInput<'sql> {
 
     pub(crate) fn bind<C: CatalogSnapshot + ParameterFacts>(
         self,
-        original_sql: &'sql [u8],
+        frame: QueryScope<'_, 'sql>,
         context: QueryContext<'_>,
-        catalog: &mut C,
-        depth: usize,
-        deferred_child_checks: &Cell<bool>,
+        catalog: &C,
     ) -> Result<Option<BoundFrom<'sql>>, BindError<C::Error>> {
         let count = self.leaves;
         let Some(mut lookups) = read_relations(self.names, context, catalog) else {
@@ -317,8 +314,7 @@ impl<'sql> SourceInput<'sql> {
                 }
                 SourceInputNode::Derived(table) => {
                     let Some(relation) = bind_derived_table(
-                        table, &mut scope, original_sql, context, catalog, depth + 1,
-                        deferred_child_checks,
+                        table, &mut scope, frame, context, catalog,
                     )? else {
                         return Ok(None);
                     };
@@ -329,7 +325,7 @@ impl<'sql> SourceInput<'sql> {
                 }
                 SourceInputNode::Join(join) => {
                     let Some(source) =
-                        join.bind(id, &mut scope, rows.as_mut(), context, catalog)?
+                        join.bind(id, &mut scope, rows.as_mut(), frame, context, catalog)?
                     else {
                         return Ok(None);
                     };
@@ -353,31 +349,21 @@ impl<'sql> SourceInput<'sql> {
 fn bind_derived_table<'sql, C: CatalogSnapshot + ParameterFacts>(
     table: DerivedTable<'sql>,
     scope: &mut Vec<ScopedTable<'sql>>,
-    original_sql: &'sql [u8],
+    frame: QueryScope<'_, 'sql>,
     context: QueryContext<'_>,
-    catalog: &mut C,
-    depth: usize,
-    deferred_child_checks: &Cell<bool>,
+    catalog: &C,
 ) -> Result<Option<RelationId>, BindError<C::Error>> {
     let alias = table.alias.map(Node::as_text);
     if alias.is_some_and(|name| !ordinary_identifier(name)) {
         return Ok(None);
     }
-    let Some(query) = bind_query_block(table.query, original_sql, context, catalog, depth, deferred_child_checks)? else {
+    let Some(query) = bind_query_block(
+        table.query, frame.original_sql, context, catalog, frame.depth + 1,
+        frame.deferred_child_checks, frame.parent, QueryUse::Select,
+    )? else {
         return Ok(None);
     };
-    if !deferred_child_checks.get() {
-        let output = Namespace {
-            output: Some(&query.projection),
-            ..Namespace::from_tables(&[])
-        };
-        deferred_child_checks.set(
-            query.grouping.is_some()
-                || !query.having.is_empty()
-                || query.projection.iter().any(|column| column.expression.has_aggregate(&output))
-                || query.order.iter().any(|key| key.expression.has_aggregate(&output)),
-        );
-    }
+    defer_host_group_checks(&query, frame.deferred_child_checks);
     if !table.columns.is_empty() && table.columns.len() != query.projection.len() {
         return Err(BindError::DerivedColumnCount);
     }
@@ -434,14 +420,15 @@ fn bind_derived_table<'sql, C: CatalogSnapshot + ParameterFacts>(
     Ok(Some(id))
 }
 
-impl JoinInput<'_> {
+impl<'sql> JoinInput<'sql> {
     fn bind<E>(
         self,
         id: SourceId,
-        scope: &mut Scope<'_>,
+        scope: &mut Scope<'sql>,
         rows: Option<&mut JoinRows>,
+        frame: QueryScope<'_, 'sql>,
         context: QueryContext<'_>,
-        parameters: &impl ParameterFacts,
+        parameters: &impl crate::BindingCatalog<Error = E>,
     ) -> Result<Option<Source>, BindError<E>> {
         let kind = self.kind;
         let left = self.left;
@@ -458,6 +445,7 @@ impl JoinInput<'_> {
                 scope,
                 [&left_row, &right_row],
                 &full_keys,
+                frame,
                 context,
                 &mut rows.next_coalesced,
                 parameters,
@@ -500,7 +488,7 @@ impl JoinInput<'_> {
                 unreachable!("USING requires row outputs");
             };
             let Some(conditions) = conditions.bind(
-                &Namespace::from_tables(&scope[self.tables.clone()]),
+                &Namespace { query: Some(frame), ..Namespace::from_tables(&scope[self.tables.clone()]) },
                 context,
                 ColumnScope::On,
                 parameters,
@@ -528,14 +516,16 @@ impl JoinInput<'_> {
         }))
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn bind_constraint<E>(
         &self,
-        scope: &Scope<'_>,
+        scope: &Scope<'sql>,
         inputs: [&JoinRow; 2],
         full_keys: &[FullJoinKeys],
+        frame: QueryScope<'_, 'sql>,
         context: QueryContext<'_>,
         next_coalesced: &mut usize,
-        parameters: &impl ParameterFacts,
+        parameters: &impl crate::BindingCatalog<Error = E>,
     ) -> Result<Option<JoinConstraintBinding>, BindError<E>> {
         let [left_row, right_row] = inputs;
         let names: Vec<&[u8]> = match &self.constraint {
@@ -547,6 +537,7 @@ impl JoinInput<'_> {
                     output: None,
                     grouping: None,
                     query_aggregates: false,
+                    query: Some(frame),
                 };
                 return conditions
                     .bind(&namespace, context, ColumnScope::On, parameters)

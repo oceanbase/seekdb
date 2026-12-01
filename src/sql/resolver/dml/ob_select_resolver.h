@@ -34,6 +34,8 @@ namespace binding {
 class CatalogReader;
 struct StatementBinding;
 struct DerivedBinding;
+struct BoundExpressions;
+struct OuterScope;
 }
 
 // Provide an interface class for parsing various subqueries, including where subqueries, union subqueries, view subqueries, generated table subqueries
@@ -120,10 +122,12 @@ protected:
   int resolve_normal_query(const peg::Node &parse_node);
   int lower_bound_query(const binding::StatementBinding &result,
                         const binding::CatalogReader &catalog,
-                        bool insert_source);
+                        bool insert_source, const binding::OuterScope *outer = nullptr);
   int lower_bound_derived(const binding::DerivedBinding &bound,
                           const binding::CatalogReader &catalog,
-                          const ObString &alias, uint64_t table_id, TableItem *&item);
+                          const ObString &alias, uint64_t table_id, TableItem *&item,
+                          const binding::OuterScope *outer);
+  friend struct binding::BoundExpressions;
   virtual int check_special_join_table(const TableItem &join_table, bool is_left_child, peg::JoinKind join_type) override;
   int add_parent_cte_table_item(TableItem *table_item);
   int resolve_from_clause(rust::Slice<const peg::Node> sources);

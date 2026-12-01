@@ -17,7 +17,7 @@ use sql_parser::{AggregateQuantifier, Node, NodeKind};
 use crate::scalar::{OperandInput, MAX_EXPRESSION_DEPTH};
 use crate::types::{ColumnType, ScalarType};
 use crate::{
-    BindError, BoundParameter, ColumnScope, Expression, Namespace, ParameterFacts, ParameterType,
+    BindError, BoundParameter, ColumnScope, Expression, Namespace, ParameterType,
     QueryContext,
 };
 
@@ -87,10 +87,10 @@ impl<'sql> AggregateInput<'sql> {
 
     pub(crate) fn bind<E>(
         &self,
-        scope: &Namespace<'_, '_>,
+        scope: &Namespace<'_, 'sql>,
         context: QueryContext<'_>,
         location: ColumnScope,
-        parameters: &impl ParameterFacts,
+        parameters: &impl crate::BindingCatalog<Error = E>,
     ) -> Result<Option<Expression>, BindError<E>> {
         if !scope.query_aggregates {
             return Ok(None);
@@ -109,7 +109,7 @@ impl<'sql> AggregateInput<'sql> {
             if matches!(argument, Expression::Row(_)) {
                 return Ok(None);
             }
-            if argument.has_aggregate(scope) {
+            if argument.has_aggregate(scope) || argument.uses_query_scope(scope) {
                 return Ok(None);
             }
             arguments.push(argument);

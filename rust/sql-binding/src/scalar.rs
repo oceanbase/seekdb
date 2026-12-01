@@ -16,13 +16,13 @@ use sql_parser::{LiteralKind, Node, ParameterLoweringKind};
 
 use crate::aggregate::AggregateInput;
 use crate::grouping::bind_column_reference;
-use crate::namespace::{bind_column, Namespace};
+use crate::namespace::{bind_column, bind_outer_column, bind_subquery, Namespace};
 use crate::predicate::PredicateInput;
 use crate::tail::{output_column, OutputReference};
 use crate::types::{ColumnType, ScalarType};
 use crate::{
     integral_literal_precision, ordinary_column_path, Arithmetic, ArithmeticOperator, BindError,
-    BoundParameter, ColumnScope, Expression, ParameterFacts, ParameterLookup, ParameterType,
+    BoundParameter, ColumnScope, Expression, ParameterLookup, ParameterType,
     QueryContext,
 };
 
@@ -37,6 +37,7 @@ pub(crate) enum OperandInput<'sql> {
     Aggregate(AggregateInput<'sql>),
     Predicate(Box<PredicateInput<'sql>>),
     Row(Vec<Self>),
+    Subquery(&'sql Node),
 }
 
 impl<'sql> OperandInput<'sql> {
@@ -113,6 +114,9 @@ impl<'sql> OperandInput<'sql> {
         if let Some(path) = ordinary_column_path(node) {
             return Some(Self::Column(path));
         }
+        if let Some(query) = node.scalar_query() {
+            return Some(Self::Subquery(query));
+        }
         if depth == MAX_EXPRESSION_DEPTH {
             return None;
         }
@@ -154,26 +158,33 @@ impl<'sql> OperandInput<'sql> {
 
     pub(crate) fn bind<E>(
         &self,
-        scope: &Namespace<'_, '_>,
+        scope: &Namespace<'_, 'sql>,
         context: QueryContext<'_>,
         location: ColumnScope,
-        parameters: &impl ParameterFacts,
+        parameters: &impl crate::BindingCatalog<Error = E>,
     ) -> Result<Option<Expression>, BindError<E>> {
         let value = match self {
             Self::Column(path) if matches!(
                 location, ColumnScope::Group | ColumnScope::Having | ColumnScope::HavingAggregate
-            ) => return bind_column_reference(path, scope, context, location),
+            ) => {
+                return match bind_column_reference(path, scope, context, location) {
+                    Err(error @ BindError::UnknownColumn(..)) => {
+                        bind_outer_column(path, scope, context, location, error)
+                    }
+                    result => result,
+                };
+            }
             Self::Column(path) => match bind_column(path, scope, context, location) {
                 Ok(column) => Expression::Column(column),
-                Err(error @ BindError::UnknownColumn(..)) if location == ColumnScope::Order => {
-                    let [name] = *path else {
-                        return Err(error);
-                    };
-                    match output_column(scope, name.as_text(), location)? {
-                        OutputReference::Found(expression) => expression,
-                        OutputReference::NeedsParameterEquality => return Ok(None),
-                        OutputReference::Missing => return Err(error),
+                Err(error @ BindError::UnknownColumn(..)) => {
+                    if let (ColumnScope::Order, [name]) = (location, *path) {
+                        match output_column(scope, name.as_text(), location)? {
+                            OutputReference::Found(expression) => return Ok(Some(expression)),
+                            OutputReference::NeedsParameterEquality => return Ok(None),
+                            OutputReference::Missing => (),
+                        }
                     }
+                    return bind_outer_column(path, scope, context, location, error);
                 }
                 Err(error) => return Err(error),
             },
@@ -199,6 +210,9 @@ impl<'sql> OperandInput<'sql> {
                 return Ok(Arithmetic::bind(*operator, left, right, context));
             }
             Self::Aggregate(aggregate) => return aggregate.bind(scope, context, location, parameters),
+            Self::Subquery(query) => {
+                return bind_subquery(query, scope, context, location, parameters, crate::QueryUse::Scalar, 1);
+            }
             Self::Predicate(predicate) => {
                 return predicate
                     .bind(scope, context, location, parameters)
@@ -224,13 +238,25 @@ impl<'sql> OperandInput<'sql> {
 impl Expression {
     pub(crate) fn uses_parameter(&self) -> bool {
         match self {
-            Self::Parameter(_) => true,
+            Self::Parameter(_) | Self::Subquery { .. } => true,
+            Self::Quantified { query, .. } => query.uses_parameter(),
             Self::Arithmetic(expression) => {
                 expression.left.uses_parameter() || expression.right.uses_parameter()
             }
             Self::Aggregate(aggregate) => aggregate.arguments.iter().any(Expression::uses_parameter),
             Self::Predicate(predicate) => predicate.uses_parameter(),
             Self::Row(items) => items.iter().any(Expression::uses_parameter),
+            _ => false,
+        }
+    }
+
+    pub(crate) fn uses_query_scope(&self, scope: &Namespace<'_, '_>) -> bool {
+        match scope.target(self) {
+            Self::OuterColumn { .. } | Self::OuterOutput { .. } |
+            Self::Subquery { .. } | Self::Quantified { .. } => true,
+            Self::Arithmetic(operation) => operation.left.uses_query_scope(scope) || operation.right.uses_query_scope(scope),
+            Self::Predicate(test) => test.any_operand(|expr| expr.uses_query_scope(scope)),
+            Self::Row(items) => items.iter().any(|expr| expr.uses_query_scope(scope)),
             _ => false,
         }
     }
@@ -249,7 +275,7 @@ impl Expression {
 
     pub fn scalar_type(&self) -> Option<ColumnType> {
         let (scalar, length, precision) = match self {
-            Self::Column(value) => {
+            Self::Column(value) | Self::OuterColumn { value, .. } => {
                 let ty = value.ty();
                 return (ty.scalar != ScalarType::Untyped).then_some(ty);
             }
@@ -265,10 +291,10 @@ impl Expression {
             } => (ScalarType::Unsigned64, *length, *precision),
             Self::Arithmetic(expression) => return Some(expression.ty),
             Self::Aggregate(aggregate) => return aggregate.ty,
-            Self::OutputColumn { ty, .. } => return *ty,
+            Self::OutputColumn { ty, .. } | Self::OuterOutput { ty, .. } | Self::Subquery { ty, .. } => return *ty,
             Self::Predicate(predicate) => return Some(predicate.ty()),
             Self::Boolean(_) => (ScalarType::Signed8, 1, 1),
-            Self::Null | Self::Parameter(_) | Self::Row(_) => return None,
+            Self::Null | Self::Parameter(_) | Self::Row(_) | Self::Quantified { .. } => return None,
         };
         Some(ColumnType {
             scalar,

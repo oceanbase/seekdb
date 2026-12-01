@@ -52,6 +52,9 @@ pub use sources::{Source, SourceId, Sources};
 pub use tail::{BoundLimit, BoundOrder, BoundTail, LimitValue, OrderParameter};
 pub use update::{AssignmentValue, BoundAssignment, BoundUpdate};
 
+pub(crate) trait BindingCatalog: CatalogSnapshot + ParameterFacts {}
+impl<C: CatalogSnapshot + ParameterFacts> BindingCatalog for C {}
+
 #[derive(Clone, Copy)]
 pub struct QueryContext<'a> {
     pub decimal_integers: bool,
@@ -121,6 +124,15 @@ pub struct BoundQuery<'sql> {
     pub warnings: Vec<BindingWarning>,
     pub order: Vec<BoundOrder>,
     pub limit: Option<BoundLimit>,
+    pub subqueries: Vec<BoundQuery<'sql>>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum QueryUse {
+    Select,
+    Scalar,
+    Set,
+    Exists,
 }
 
 pub enum BoundRelation<'sql> {
@@ -159,6 +171,10 @@ pub enum Expression {
     Boolean(bool),
     Parameter(BoundParameter),
     Column(ValueRef),
+    OuterColumn { levels: usize, value: ValueRef },
+    OuterOutput { levels: usize, index: usize, ty: Option<ColumnType> },
+    Subquery { index: usize, ty: Option<ColumnType>, set: bool },
+    Quantified { query: Box<Expression>, any: bool },
     SignedInteger {
         value: i64,
         length: i16,
@@ -235,6 +251,7 @@ pub enum BindError<CatalogError> {
     DuplicateWriteColumn(Vec<u8>),
     DuplicateDerivedColumn(Vec<u8>),
     DerivedColumnCount,
+    SubqueryColumnCount(usize),
     NoTablesUsed,
     DuplicateStar,
     UnknownStarTable(Vec<u8>),
@@ -249,7 +266,7 @@ pub fn bind_statement<'sql, C: CatalogSnapshot + ParameterFacts>(
     syntax: &'sql Node,
     original_sql: &'sql [u8],
     context: StatementContext<'_>,
-    catalog: &mut C,
+    catalog: &C,
 ) -> Result<Option<BoundStatement<'sql, C::Error>>, BindError<C::Error>> {
     match syntax.kind() {
         NodeKind::Select => bind_query(syntax, original_sql, context.query, catalog)
@@ -268,7 +285,7 @@ pub fn bind_statement<'sql, C: CatalogSnapshot + ParameterFacts>(
 fn bind_delete<'sql, C: CatalogSnapshot + ParameterFacts>(
     syntax: &'sql Node,
     context: StatementContext<'_>,
-    catalog: &mut C,
+    catalog: &C,
 ) -> Result<Option<BoundDelete<'sql>>, BindError<C::Error>> {
     let Some(delete) = syntax.simple_delete() else {
         return Ok(None);
@@ -312,7 +329,7 @@ fn bind_delete<'sql, C: CatalogSnapshot + ParameterFacts>(
 fn bind_insert_target<'sql, C: CatalogSnapshot>(
     syntax: &'sql Node,
     context: QueryContext<'_>,
-    catalog: &mut C,
+    catalog: &C,
 ) -> Result<Option<BoundInsertTarget<'sql>>, BindError<C::Error>> {
     let Some((target, columns)) = syntax.simple_insert_target() else {
         return Ok(None);
@@ -383,10 +400,12 @@ pub fn bind_query<'sql, C: CatalogSnapshot + ParameterFacts>(
     syntax: &'sql Node,
     original_sql: &'sql [u8],
     context: QueryContext<'_>,
-    catalog: &mut C,
+    catalog: &C,
 ) -> Result<Option<BoundQuery<'sql>>, BindError<C::Error>> {
     let deferred_child_checks = Cell::new(false);
-    let result = bind_query_block(syntax, original_sql, context, catalog, 0, &deferred_child_checks);
+    let result = bind_query_block(
+        syntax, original_sql, context, catalog, 0, &deferred_child_checks, None, QueryUse::Select,
+    );
     if result.is_err() && deferred_child_checks.get() {
         // Child grouping validation and warnings must precede any enclosing diagnostic.
         Ok(None)
@@ -395,13 +414,16 @@ pub fn bind_query<'sql, C: CatalogSnapshot + ParameterFacts>(
     }
 }
 
-fn bind_query_block<'sql, C: CatalogSnapshot + ParameterFacts>(
+#[allow(clippy::too_many_arguments)]
+fn bind_query_block<'sql, C: BindingCatalog>(
     syntax: &'sql Node,
     original_sql: &'sql [u8],
     context: QueryContext<'_>,
-    catalog: &mut C,
+    catalog: &C,
     depth: usize,
     deferred_child_checks: &Cell<bool>,
+    parent: Option<namespace::ParentScope<'_, 'sql>>,
+    usage: QueryUse,
 ) -> Result<Option<BoundQuery<'sql>>, BindError<C::Error>> {
     if depth >= 32 {
         return Ok(None);
@@ -439,14 +461,18 @@ fn bind_query_block<'sql, C: CatalogSnapshot + ParameterFacts>(
         return Ok(None);
     };
     let has_sources = !query.sources().is_empty();
-    if !has_sources && filter.references_column() {
+    if !has_sources && parent.is_none() && filter.references_column() {
         return Ok(None);
     }
     let mut expressions = Vec::with_capacity(query.projections().len());
     for item in query.projections() {
         let node = item.expression();
-        if let Some(operand) = OperandInput::read(node, context) {
-            if !has_sources && operand.references_column() {
+        if usage == QueryUse::Exists
+            && node.wildcard_path().is_some_and(|path| !path.is_empty() || !has_sources)
+        {
+            expressions.push(ProjectionInput::ExistsStar);
+        } else if let Some(operand) = OperandInput::read(node, context) {
+            if !has_sources && parent.is_none() && operand.references_column() {
                 return Ok(None);
             }
             expressions.push(ProjectionInput::Expression(operand));
@@ -458,11 +484,15 @@ fn bind_query_block<'sql, C: CatalogSnapshot + ParameterFacts>(
             return Ok(None);
         }
     }
+    let subqueries = RefCell::new(Vec::new());
+    let query_scope = namespace::QueryScope {
+        original_sql, depth, deferred_child_checks, parent, subqueries: &subqueries,
+    };
     let Some(BoundFrom {
         scope,
         sources,
         row,
-    }) = sources.bind(original_sql, context, catalog, depth, deferred_child_checks)?
+    }) = sources.bind(query_scope, context, catalog)?
     else {
         return Ok(None);
     };
@@ -473,6 +503,7 @@ fn bind_query_block<'sql, C: CatalogSnapshot + ParameterFacts>(
         output: None,
         grouping: None,
         query_aggregates: true,
+        query: Some(query_scope),
     };
     let Some(filter) = filter.bind(&namespace, context, ColumnScope::Where, catalog)? else {
         return Ok(None);
@@ -481,9 +512,21 @@ fn bind_query_block<'sql, C: CatalogSnapshot + ParameterFacts>(
     let mut has_bare_star = false;
     for (item, input) in query.projections().zip(expressions) {
         let (expression, column_name) = match input {
+            ProjectionInput::ExistsStar => {
+                projection.push(OutputColumn {
+                    expression: Expression::SignedInteger { value: 1, length: 1, precision: 1 },
+                    source_name: Cow::Borrowed(b"1"),
+                    display_name: Cow::Borrowed(b"1"),
+                    from_star: false,
+                    explicit_alias: false,
+                    parameter_template: None,
+                });
+                continue;
+            }
             ProjectionInput::Expression(input) => {
+                let fields = Namespace { output: Some(&projection), ..namespace };
                 let Some(value) =
-                    input.bind(&namespace, context, ColumnScope::FieldList, catalog)?
+                    input.bind(&fields, context, ColumnScope::FieldList, catalog)?
                 else {
                     return Ok(None);
                 };
@@ -628,6 +671,7 @@ fn bind_query_block<'sql, C: CatalogSnapshot + ParameterFacts>(
         warnings: warnings.into_inner(),
         order,
         limit,
+        subqueries: subqueries.into_inner(),
     }))
 }
 
@@ -684,7 +728,7 @@ struct SourceName<'sql> {
 fn bind_relations<'sql, C: CatalogSnapshot>(
     sources: impl IntoIterator<Item = NamedTable<'sql>>,
     context: QueryContext<'_>,
-    catalog: &mut C,
+    catalog: &C,
 ) -> Result<Option<Vec<ScopedTable<'sql>>>, BindError<C::Error>> {
     let Some(lookups) = read_relations(sources, context, catalog) else {
         return Ok(None);
@@ -706,7 +750,7 @@ type RelationLookups<'sql, E> = std::iter::Zip<
 fn read_relations<'sql, C: CatalogSnapshot>(
     sources: impl IntoIterator<Item = NamedTable<'sql>>,
     context: QueryContext<'_>,
-    catalog: &mut C,
+    catalog: &C,
 ) -> Option<RelationLookups<'sql, C::Error>> {
     let sources = sources
         .into_iter()
@@ -811,6 +855,7 @@ fn source_names<'sql>(
 enum ProjectionInput<'a> {
     Expression(OperandInput<'a>),
     Star(&'a [Node]),
+    ExistsStar,
 }
 
 fn ordinary_column_path(node: &Node) -> Option<&[Node]> {

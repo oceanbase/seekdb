@@ -24,7 +24,7 @@ use crate::scalar::{OperandInput, MAX_EXPRESSION_DEPTH};
 use crate::tail::{output_column, OutputReference};
 use crate::{
     matches_qualifiers, qualified_name, BindError, BoundOrder, ColumnScope, Expression, Namespace,
-    OutputColumn, ParameterFacts, QueryContext, ValueRef,
+    OutputColumn, QueryContext, ValueRef,
 };
 
 pub struct BindingWarning {
@@ -89,9 +89,9 @@ impl<'sql> GroupingInput<'sql> {
 
     pub(crate) fn bind<E>(
         &self,
-        scope: &Namespace<'_, '_>,
+        scope: &Namespace<'_, 'sql>,
         context: QueryContext<'_>,
-        parameters: &impl ParameterFacts,
+        parameters: &impl crate::BindingCatalog<Error = E>,
     ) -> Result<Option<BoundGrouping>, BindError<E>> {
         let mut keys = Vec::with_capacity(self.keys.len());
         let mut explicit_direction = false;

@@ -18,7 +18,7 @@ use sql_parser::{
 };
 
 use crate::namespace::Namespace;
-use crate::{BindError, ColumnScope, Expression, OperandInput, ParameterFacts, QueryContext};
+use crate::{BindError, ColumnScope, Expression, OperandInput, QueryContext};
 
 #[derive(Clone, Copy)]
 pub enum OrderParameter {
@@ -141,9 +141,9 @@ impl<'sql> TailInput<'sql> {
 
     pub(crate) fn bind<E>(
         &self,
-        scope: &Namespace<'_, '_>,
+        scope: &Namespace<'_, 'sql>,
         context: QueryContext<'_>,
-        parameters: &impl ParameterFacts,
+        parameters: &impl crate::BindingCatalog<Error = E>,
     ) -> Result<Option<BoundTail>, BindError<E>> {
         let output = scope.output.unwrap_or_default();
         if !self.order.is_empty() && output.iter().any(|column| !column.display_name.is_ascii()) {
@@ -192,7 +192,7 @@ impl<'sql> TailInput<'sql> {
             });
         }
         let limit = if let Some((count, offset)) = &self.limit {
-            let value = |input: &OperandInput<'_>| {
+            let value = |input: &OperandInput<'sql>| {
                 input
                     .bind(scope, context, ColumnScope::Order, parameters)
                     .map(|bound| {

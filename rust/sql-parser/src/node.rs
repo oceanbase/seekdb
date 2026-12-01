@@ -266,6 +266,31 @@ impl Node {
             ))
     }
 
+    pub fn scalar_query(&self) -> Option<&Self> {
+        let node = self.unparenthesized();
+        (node.kind == Kind::Select).then_some(node)
+    }
+
+    pub fn exists_query(&self) -> Option<&Self> {
+        let node = self.unparenthesized();
+        (node.kind == Kind::Exists).then(|| crate::expression::exists_query(node))
+    }
+
+    pub fn membership_subquery(&self) -> Option<(&Self, &Self, bool)> {
+        let node = self.unparenthesized();
+        (node.kind == Kind::In
+            && crate::expression::membership_source(node) == ffi::MembershipSource::Query)
+            .then(|| (crate::expression::predicate_subject(node),
+                crate::expression::membership_query(node),
+                crate::expression::predicate_negated(node)))
+    }
+
+    pub fn quantified_subquery(&self) -> Option<(&Self, bool)> {
+        let node = self.unparenthesized();
+        matches!(node.kind, Kind::Any | Kind::All)
+            .then(|| (crate::expression::quantified_query(node), node.kind == Kind::Any))
+    }
+
     pub fn row_expression(&self) -> Option<&[Self]> {
         let node = self.unparenthesized();
         matches!(node.kind, Kind::ExprList | Kind::ValueVector).then(|| crate::query::row_elements(node))

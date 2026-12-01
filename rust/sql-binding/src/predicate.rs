@@ -18,7 +18,7 @@ use crate::namespace::Namespace;
 use crate::scalar::{OperandInput, MAX_EXPRESSION_DEPTH};
 use crate::types::{ColumnType, ScalarType};
 use crate::{
-    BindError, BoundParameter, ColumnScope, Expression, ParameterFacts, ParameterType,
+    BindError, BoundParameter, ColumnScope, Expression, ParameterType,
     QueryContext, ValueRef,
 };
 
@@ -67,13 +67,15 @@ pub enum Predicate {
         values: Vec<Expression>,
         negated: bool,
     },
+    Exists { query: Expression, negated: bool },
     Truth(Expression),
 }
 
 impl Predicate {
     pub(crate) fn any_operand(&self, test: impl Fn(&Expression) -> bool) -> bool {
         match self {
-            Self::NullTest { operand, .. } | Self::Not(operand) | Self::Truth(operand) => {
+            Self::NullTest { operand, .. } | Self::Not(operand) | Self::Truth(operand)
+            | Self::Exists { query: operand, .. } => {
                 test(operand)
             }
             Self::Compare { left, right, .. } => test(left) || test(right),
@@ -97,7 +99,7 @@ impl Predicate {
     pub(crate) fn ty(&self) -> ColumnType {
         let nullable = !matches!(
             self,
-            Self::NullTest { .. }
+            Self::NullTest { .. } | Self::Exists { .. }
                 | Self::Compare {
                     operator: Comparison::NullSafeEqual,
                     ..
@@ -123,6 +125,8 @@ pub(crate) enum PredicateInput<'sql> {
     Not(OperandInput<'sql>),
     Between([OperandInput<'sql>; 3], bool),
     Membership(OperandInput<'sql>, Vec<OperandInput<'sql>>, bool),
+    Exists(&'sql Node),
+    QueryComparison(Comparison, OperandInput<'sql>, &'sql Node, bool),
     Truth(OperandInput<'sql>),
 }
 
@@ -132,6 +136,16 @@ impl<'sql> PredicateInput<'sql> {
             return None;
         }
         let read = |operand| OperandInput::read_nested(operand, context, false, depth + 1);
+        if let Some(query) = node.exists_query() {
+            return Some(Self::Exists(query));
+        }
+        if let Some((subject, query, negated)) = node.membership_subquery() {
+            return Some(Self::QueryComparison(
+                if negated { Comparison::NotEqual } else { Comparison::Equal },
+                OperandInput::read_membership_operand(subject, context, depth + 1)?,
+                query, !negated,
+            ));
+        }
         if let Some((subject, negated)) = node.null_test() {
             return Some(Self::NullTest(read(subject)?, negated));
         }
@@ -181,7 +195,14 @@ impl<'sql> PredicateInput<'sql> {
             BinaryOperator::GreaterEqual => Comparison::GreaterEqual,
             _ => return None,
         };
-        Some(Self::Compare(comparison, [read(left)?, read(right)?]))
+        if let Some((query, any)) = right.quantified_subquery() {
+            Some(Self::QueryComparison(
+                comparison, OperandInput::read_membership_operand(left, context, depth + 1)?,
+                query, any,
+            ))
+        } else {
+            Some(Self::Compare(comparison, [read(left)?, read(right)?]))
+        }
     }
 
     fn any_operand(&self, test: impl Fn(&OperandInput<'sql>) -> bool) -> bool {
@@ -191,6 +212,8 @@ impl<'sql> PredicateInput<'sql> {
             Self::Logical(_, operands) => operands.iter().any(test),
             Self::Between(operands, _) => operands.iter().any(test),
             Self::Membership(subject, values, _) => test(subject) || values.iter().any(test),
+            Self::Exists(_) => false,
+            Self::QueryComparison(_, subject, _, _) => test(subject),
         }
     }
 
@@ -208,10 +231,10 @@ impl<'sql> PredicateInput<'sql> {
 
     pub(crate) fn bind<E>(
         &self,
-        scope: &Namespace<'_, '_>,
+        scope: &Namespace<'_, 'sql>,
         context: QueryContext<'_>,
         location: ColumnScope,
-        parameters: &impl ParameterFacts,
+        parameters: &impl crate::BindingCatalog<Error = E>,
     ) -> Result<Option<Predicate>, BindError<E>> {
         macro_rules! bind {
             ($expr:expr) => {
@@ -227,7 +250,33 @@ impl<'sql> PredicateInput<'sql> {
                 negated: *negated,
             },
             Self::Truth(value) => Predicate::Truth(bind!(value)),
-            Self::Not(value) => Predicate::Not(bind!(value)),
+            Self::Not(value) => {
+                let value = bind!(value);
+                if let Expression::Predicate(test) = &value {
+                    if let Predicate::Exists { query, negated } = test.as_ref() {
+                        return Ok(Some(Predicate::Exists { query: query.clone(), negated: !negated }));
+                    }
+                }
+                Predicate::Not(value)
+            }
+            Self::Exists(syntax) => {
+                let Some(query) = crate::namespace::bind_subquery(
+                    syntax, scope, context, location, parameters, crate::QueryUse::Exists, 0,
+                )? else { return Ok(None); };
+                Predicate::Exists { query, negated: false }
+            }
+            Self::QueryComparison(operator, subject, syntax, any) => {
+                let left = bind!(subject);
+                let width = if let Expression::Row(items) = &left { items.len() } else { 1 };
+                let Some(query) = crate::namespace::bind_subquery(
+                    syntax, scope, context, location, parameters, crate::QueryUse::Set, width,
+                )? else { return Ok(None); };
+                Predicate::Compare {
+                    operator: *operator,
+                    left,
+                    right: Expression::Quantified { query: Box::new(query), any: *any },
+                }
+            }
             Self::Compare(operator, [left, right]) => {
                 let (left, right) = (bind!(left), bind!(right));
                 if !comparable_expressions(&left, &right) {
@@ -398,10 +447,10 @@ impl<'sql> Conditions<'sql> {
 
     pub(crate) fn bind<E>(
         &self,
-        scope: &Namespace<'_, '_>,
+        scope: &Namespace<'_, 'sql>,
         context: QueryContext<'_>,
         location: ColumnScope,
-        parameters: &impl ParameterFacts,
+        parameters: &impl crate::BindingCatalog<Error = E>,
     ) -> Result<Option<Vec<Predicate>>, BindError<E>> {
         if location == ColumnScope::Where {
             let size: usize = self.0.iter().map(PredicateInput::membership_size).sum();

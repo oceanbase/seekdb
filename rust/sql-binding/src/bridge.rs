@@ -36,6 +36,10 @@ mod ffi {
         Operation,
         Boolean,
         OutputColumn,
+        OuterColumn,
+        OuterCoalesced,
+        OuterOutput,
+        Subquery,
     }
 
     enum BindStatus {
@@ -52,6 +56,7 @@ mod ffi {
         DuplicateWriteColumn,
         DuplicateDerivedColumn,
         DerivedColumnCount,
+        SubqueryColumnCount,
         NoTablesUsed,
         DuplicateStar,
         UnknownStarTable,
@@ -120,6 +125,10 @@ mod ffi {
         NotIn,
         Truth,
         Row,
+        Exists,
+        NotExists,
+        Any,
+        All,
         Count,
         Sum,
         Avg,
@@ -257,6 +266,7 @@ mod ffi {
         limit: Vec<LimitValueBinding>,
         grouping: Vec<QueryGrouping>,
         derived: Vec<DerivedBinding>,
+        subqueries: Vec<StatementBinding>,
     }
 
     struct DerivedBinding {
@@ -320,6 +330,7 @@ mod ffi {
     #[derive(Clone, Copy)]
     struct ExpressionBinding {
         kind: ExpressionKind,
+        levels: u8,
         relation: usize,
         integer: u64,
         length: i16,
@@ -395,12 +406,12 @@ mod ffi {
     }
 }
 
-struct Catalog<'a>(core::pin::Pin<&'a mut ffi::CatalogReader>);
+struct Catalog<'a>(std::cell::RefCell<core::pin::Pin<&'a mut ffi::CatalogReader>>);
 
 impl CatalogSnapshot for Catalog<'_> {
     type Error = i32;
 
-    fn read_tables(&mut self, names: &[TableName<'_>]) -> Vec<Result<RelationLookup, Self::Error>> {
+    fn read_tables(&self, names: &[TableName<'_>]) -> Vec<Result<RelationLookup, Self::Error>> {
         let requests: Vec<_> = names
             .iter()
             .map(|name| ffi::TableRequest {
@@ -409,6 +420,7 @@ impl CatalogSnapshot for Catalog<'_> {
             })
             .collect();
         self.0
+            .borrow_mut()
             .as_mut()
             .read_tables(&requests)
             .into_iter()
@@ -489,7 +501,7 @@ fn column_type(fact: ffi::TypeFacts) -> ColumnType {
 
 impl ParameterFacts for Catalog<'_> {
     fn parameter(&self, index: usize) -> ParameterLookup {
-        let fact = self.0.as_ref().get_ref().read_parameter(index);
+        let fact = self.0.borrow().as_ref().get_ref().read_parameter(index);
         match fact.status {
             ffi::ParameterStatus::Prepare => ParameterLookup::Prepare,
             ffi::ParameterStatus::Null => ParameterLookup::Value(ParameterType::Null),
@@ -504,6 +516,7 @@ impl ParameterFacts for Catalog<'_> {
     fn projection_template(&self, projection: &sql_parser::Node) -> Option<ProjectionTemplate> {
         let template = self
             .0
+            .borrow()
             .as_ref()
             .get_ref()
             .read_projection_template(projection);
@@ -564,6 +577,10 @@ fn diagnostic(error: BindError<i32>) -> ffi::Diagnostic {
             BindStatus::DuplicateDerivedColumn
         }
         BindError::DerivedColumnCount => BindStatus::DerivedColumnCount,
+        BindError::SubqueryColumnCount(width) => {
+            diagnostic.catalog_error = width as i32;
+            BindStatus::SubqueryColumnCount
+        }
         BindError::NoTablesUsed => BindStatus::NoTablesUsed,
         BindError::DuplicateStar => BindStatus::DuplicateStar,
         BindError::UnknownStarTable(name) => {
@@ -613,7 +630,7 @@ unsafe fn bind_statement(
         },
         safe_updates: modes.safe_updates,
     };
-    match bind_native_statement(syntax, original_sql, context, &mut Catalog(reader)) {
+    match bind_native_statement(syntax, original_sql, context, &Catalog(std::cell::RefCell::new(reader))) {
         Ok(Some(statement)) => encode_statement(statement),
         Ok(None) => empty_binding(),
         Err(error) => ffi::StatementBinding {
@@ -645,6 +662,7 @@ fn empty_binding() -> ffi::StatementBinding {
         limit: Vec::new(),
         grouping: Vec::new(),
         derived: Vec::new(),
+        subqueries: Vec::new(),
     }
 }
 
@@ -655,6 +673,8 @@ fn encode_statement(statement: BoundStatement<'_, i32>) -> ffi::StatementBinding
     let mut expressions = EncodedExpressions::default();
     let (relations, projection, filter) = match statement {
         BoundStatement::Query(query) => {
+            result.subqueries = query.subqueries.into_iter()
+                .map(|child| encode_statement(BoundStatement::Query(child))).collect();
             if query.grouping.is_some() || !query.having.is_empty() {
                 let (keys, present, rollup, explicit_direction) = match query.grouping {
                     Some(group) => (
@@ -884,6 +904,7 @@ struct EncodedExpressions {
 impl EncodedExpressions {
     fn expression(&mut self, expression: Expression) -> ffi::ExpressionBinding {
         use ffi::ExpressionKind;
+        let mut levels = 0;
         let (kind, relation, integer, length, precision) = match expression {
             Expression::OutputColumn { index, .. } => {
                 (ExpressionKind::OutputColumn, index, 0, 0, 0)
@@ -901,6 +922,25 @@ impl EncodedExpressions {
             })) => (ExpressionKind::Column, relation.0, id, 0, ty.precision),
             Expression::Column(ValueRef::Coalesced { index, ty }) => {
                 (ExpressionKind::Coalesced, index, 0, 0, ty.precision)
+            }
+            Expression::OuterColumn { levels: depth, value } => {
+                levels = depth as u8;
+                match value {
+                    ValueRef::Column(column) => (ExpressionKind::OuterColumn, column.relation.0, column.id, 0, 0),
+                    ValueRef::Coalesced { index, .. } => (ExpressionKind::OuterCoalesced, index, 0, 0, 0),
+                }
+            }
+            Expression::OuterOutput { levels: depth, index, .. } => {
+                levels = depth as u8;
+                (ExpressionKind::OuterOutput, index, 0, 0, 0)
+            }
+            Expression::Subquery { index, set, .. } => {
+                (ExpressionKind::Subquery, index, u64::from(set), 0, 0)
+            }
+            Expression::Quantified { query, any } => {
+                let kind = if any { ffi::OperationKind::Any } else { ffi::OperationKind::All };
+                let binding = self.operation(kind, *query, Expression::Null, Vec::new());
+                return self.push_operation(binding);
             }
             Expression::SignedInteger {
                 value,
@@ -960,6 +1000,7 @@ impl EncodedExpressions {
         };
         ffi::ExpressionBinding {
             kind,
+            levels,
             relation,
             integer,
             length,
@@ -995,6 +1036,7 @@ impl EncodedExpressions {
     fn push_operation(&mut self, binding: ffi::OperationBinding) -> ffi::ExpressionBinding {
         let reference = ffi::ExpressionBinding {
             kind: ffi::ExpressionKind::Operation,
+            levels: 0,
             relation: self.operations.len(),
             integer: 0,
             length: 0,
@@ -1094,6 +1136,10 @@ impl EncodedExpressions {
                 subject,
                 Null,
                 values,
+            ),
+            Predicate::Exists { query, negated } => (
+                if negated { K::NotExists } else { K::Exists },
+                query, Null, Vec::new(),
             ),
         };
         self.operation(kind, left, right, extra)

@@ -4324,12 +4324,6 @@ int ObDMLResolver::resolve_limit_clause(const peg::Node *node, bool disable_offs
 // eg: select 1 from t1 where c1 in (select d1 from t2 order by c1); --error
 // If subquery contains both fetch clause, then order by is allowed:
 // eg: select 1 from t1 where c1 in (select d1 from t2 order by c1 fetch next 1 rows only); --right
-int ObDMLResolver::check_order_by_for_subquery_stmt(const ObSubQueryInfo &info)
-{
-  int ret = OB_SUCCESS;
-  return ret;
-}
-
 int ObDMLResolver::check_stmt_order_by(const ObSelectStmt *stmt)
 {
   int ret = OB_SUCCESS;
@@ -4399,46 +4393,41 @@ int ObDMLResolver::resolve_subquery_info(const ObIArray<ObSubQueryInfo> &subquer
 int ObDMLResolver::do_resolve_subquery_info(const ObSubQueryInfo &subquery_info, ObChildStmtResolver &child_resolver)
 {
   int ret = OB_SUCCESS;
-  ObDMLStmt *stmt = get_stmt();
-  ObSelectStmt *sub_stmt = NULL;
-
   if (OB_ISNULL(subquery_info.sub_query_) || OB_ISNULL(subquery_info.ref_expr_)) {
     ret = OB_ERR_UNEXPECTED;
     LOG_WARN("subquery info is invalid", K_(subquery_info.sub_query), K_(subquery_info.ref_expr));
   } else if (OB_UNLIKELY(peg::NodeKind::Select != subquery_info.sub_query_->kind())) {
     ret = OB_ERR_ILLEGAL_TYPE;
     LOG_WARN("Unknown statement type in subquery", "stmt_type", static_cast<int32_t>(subquery_info.sub_query_->kind()));
-  }
-
-  if (OB_FAIL(ret)) {
   } else if (OB_FAIL(child_resolver.resolve_child_stmt(*(subquery_info.sub_query_)))) {
   } else {
-    sub_stmt = child_resolver.get_child_stmt();
-    subquery_info.ref_expr_->set_output_column(sub_stmt->get_select_item_size());
-    // Save the result type of subquery select item to ObUnaryRef
-    for (int64_t i = 0; OB_SUCC(ret) && i < sub_stmt->get_select_item_size(); ++i) {
-      ObRawExpr *target_expr = sub_stmt->get_select_item(i).expr_;
-      if (OB_ISNULL(target_expr)) {
-        ret = OB_ERR_UNEXPECTED;
-      } else {
-        const ObRawExprResType &column_type = target_expr->get_result_type();
-        if (OB_FAIL(subquery_info.ref_expr_->add_column_type(column_type))) {
-        } else if (column_type.is_lob_storage()) {
-          ObRawExprResType &last_item = subquery_info.ref_expr_->get_column_types().
-                                     at(subquery_info.ref_expr_->get_column_types().count() - 1);
-          last_item.set_has_lob_header();
-        }
+    ObSelectStmt *query = child_resolver.get_child_stmt();
+    CK(OB_NOT_NULL(query));
+    OZ(attach_subquery(*subquery_info.ref_expr_, *query));
+  }
+  return ret;
+}
+
+int ObDMLResolver::attach_subquery(ObQueryRefRawExpr &reference, ObSelectStmt &query)
+{
+  int ret = OB_SUCCESS;
+  ObDMLStmt *stmt = get_stmt();
+  CK(OB_NOT_NULL(stmt));
+  reference.set_output_column(query.get_select_item_size());
+  for (int64_t i = 0; OB_SUCC(ret) && i < query.get_select_item_size(); ++i) {
+    const ObRawExpr *target = query.get_select_item(i).expr_;
+    CK(OB_NOT_NULL(target));
+    if (OB_SUCC(ret)) {
+      const ObRawExprResType &type = target->get_result_type();
+      OZ(reference.add_column_type(type));
+      if (OB_SUCC(ret) && type.is_lob_storage()) {
+        auto &types = reference.get_column_types();
+        types.at(types.count() - 1).set_has_lob_header();
       }
     }
   }
-  if (OB_SUCC(ret)) {
-    subquery_info.ref_expr_->set_ref_stmt(sub_stmt);
-    if (OB_FAIL(stmt->add_subquery_ref(const_cast<ObSubQueryInfo&>(subquery_info).ref_expr_))) {
-    } else {
-      if (OB_FAIL(check_order_by_for_subquery_stmt(subquery_info))) {
-      }
-    }
-  }
+  OX(reference.set_ref_stmt(&query));
+  OZ(stmt->add_subquery_ref(&reference));
   return ret;
 }
 
