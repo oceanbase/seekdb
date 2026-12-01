@@ -118,6 +118,30 @@ pub enum CredentialSyntax<'a> {
     Encoded(&'a [u8]),
 }
 
+pub struct RoleActivationSyntax<'a> {
+    pub session_only: bool,
+    pub alter_user: bool,
+    pub selection: RoleSelection,
+    pub accounts: &'a [Node],
+    pub roles: &'a [Node],
+}
+
+impl Node {
+    pub fn role_activation(&self) -> Option<RoleActivationSyntax<'_>> {
+        matches!(
+            self.kind,
+            Kind::SetRole | Kind::SetDefaultRole | Kind::AlterUserDefaultRole
+        )
+        .then(|| RoleActivationSyntax {
+            session_only: self.kind == Kind::SetRole,
+            alter_user: self.kind == Kind::AlterUserDefaultRole,
+            selection: access_role_selection(self),
+            accounts: access_accounts(self),
+            roles: access_roles(self),
+        })
+    }
+}
+
 pub struct PasswordChangeSyntax<'a> {
     pub account: &'a Node,
     pub current: bool,

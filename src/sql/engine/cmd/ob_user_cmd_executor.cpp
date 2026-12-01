@@ -458,88 +458,86 @@ int AccountLockExecutor::execute(ObExecContext &ctx, AccountLockStmt &stmt)
   return ret;
 }
 
-int ObAlterUserRoleExecutor::set_role_exec(ObExecContext &ctx, ObAlterUserRoleStmt &stmt)
+int RoleActivationExecutor::execute(ObExecContext &ctx, RoleActivationStmt &stmt)
 {
   int ret = OB_SUCCESS;
-  ObSQLSessionInfo *session = NULL;
-  uint64_t role_id = OB_INVALID_ID;
-  CK (ObAlterUserRoleStmt::SET_ROLE == stmt.get_set_role_flag());
-  if (OB_ISNULL(session = ctx.get_my_session())) {
+  const auto *request = stmt.request();
+  if (OB_ISNULL(GET_SQL_EXECUTOR_CTX(ctx))) {
+    ret = OB_NOT_INIT;
+  } else if (OB_ISNULL(request)) {
     ret = OB_ERR_UNEXPECTED;
   } else {
-    const uint64_t user_id = session->get_priv_user_id();
-    const ObUserInfo * user_info = NULL;
-    common::ObArray<uint64_t> enable_role_id_array;
-    ObSchemaGetterGuard schema_guard;
-
-    obcall::ObAlterUserRoleArg &arg = static_cast<obcall::ObAlterUserRoleArg &>(stmt.get_ddl_arg());
-    OZ (GCTX.schema_service_->get_runtime_schema_guard(
-                  schema_guard));
-    OZ (schema_guard.get_user_info(user_id, user_info));
-    if (OB_SUCC(ret) && NULL == user_info) {
-      ret = OB_ERR_UNEXPECTED;
-    }
-    if (OB_SUCC(ret)) {
-      switch (arg.default_role_flag_) {
-      case OB_DEFAULT_ROLE_ALL:
-        //OZ (session->set_enable_role_array(user_info->get_role_id_array()));
-        OZ (append(enable_role_id_array, user_info->get_role_id_array()));
-        break;
-      case OB_DEFAULT_ROLE_NONE:
-        OX (enable_role_id_array.reset());
-        break;
-      case OB_DEFAULT_ROLE_LIST:
-        OX (enable_role_id_array.reset());
-        for (int i = 0; OB_SUCC(ret) && i < arg.role_id_array_.count(); i++) {
-          OX (role_id = arg.role_id_array_.at(i));
-          OZ (enable_role_id_array.push_back(role_id));
-        }
-        break;
-      case OB_DEFAULT_ROLE_ALL_EXCEPT:
-        OX (enable_role_id_array.reset());
-        /* scan all role granted to the user */
-        for (int i = 0; OB_SUCC(ret) && i < user_info->get_role_id_array().count(); i++) {
-          OX (role_id = user_info->get_role_id_array().at(i));
-          /* if not in execpt set, then push back */
-          if (OB_SUCC(ret) && !has_exist_in_array(arg.role_id_array_, role_id)) {
-            OZ (enable_role_id_array.push_back(role_id));
-          }
-        }
-        break;
-      case OB_DEFAULT_ROLE_DEFAULT:
-        OX (enable_role_id_array.reset());
-        for (int i = 0; OB_SUCC(ret) && i < user_info->get_role_id_array().count(); i++) {
-          if (user_info->get_disable_option(user_info->get_role_id_option_array().at(i)) == 0) {
-            OZ (enable_role_id_array.push_back(user_info->get_role_id_array().at(i)));
-          }
-        }
-        break;
-      }
-      OZ (session->set_enable_role_array(enable_role_id_array));
-    }
+    ret = request->execute_role_activation(ctx, sql_bytes(stmt.get_ddl_arg().ddl_stmt_str_));
   }
   return ret;
 }
 
-int ObAlterUserRoleExecutor::execute(ObExecContext &ctx, ObAlterUserRoleStmt &stmt)
+namespace command
+{
+SessionRoles read_session_role_defaults(const ObExecContext &ctx) noexcept
 {
   int ret = OB_SUCCESS;
-  ObSqlExecutorCtx *task_exec_ctx = NULL;
-
-  if (OB_ISNULL(task_exec_ctx = GET_SQL_EXECUTOR_CTX(ctx))) {
-    ret = OB_NOT_INIT;
-  } else if (ObAlterUserRoleStmt::SET_ROLE == stmt.get_set_role_flag()) {
-    OZ (set_role_exec(ctx, stmt));
-  } else if (ObAlterUserRoleStmt::SET_DEFAULT_ROLE == stmt.get_set_role_flag()) {
-    if (OB_FAIL(share::local_ddl_serial_call([&] {
-          return ctx.root_command_service().alter_user_default_role(
-              stmt.get_ddl_arg());
-        }))) {
-    }
-  } else {
+  SessionRoles result{};
+  ObSchemaGetterGuard guard;
+  const auto *session = ctx.get_my_session();
+  const ObUserInfo *user = nullptr;
+  if (session == nullptr) {
     ret = OB_ERR_UNEXPECTED;
+  } else if (OB_FAIL(GCTX.schema_service_->get_runtime_schema_guard(guard))) {
+  } else if (OB_FAIL(guard.get_user_info(session->get_priv_user_id(), user))) {
+  } else if (user == nullptr) {
+    ret = OB_ERR_UNEXPECTED;
+  } else {
+    const auto &ids = user->get_role_id_array();
+    const auto &options = user->get_role_id_option_array();
+    for (int64_t i = 0; i < ids.count(); ++i) {
+      result.roles.push_back({ids.at(i), user->get_disable_option(options.at(i)) == 0});
+    }
   }
+  result.code = ret;
+  return result;
+}
+
+int32_t use_session_roles(const ObExecContext &ctx, rust::Slice<const uint64_t> roles) noexcept
+{
+  int ret = OB_SUCCESS;
+  ObArray<uint64_t> active;
+  for (const auto role : roles) {
+    if (OB_FAIL(active.push_back(role))) {
+      break;
+    }
+  }
+  OZ(ctx.get_my_session()->set_enable_role_array(active));
   return ret;
+}
+
+int32_t write_default_roles(const ObExecContext &ctx, rust::Slice<const uint64_t> members,
+    DefaultRoleSelection selection, rust::Slice<const uint64_t> roles,
+    rust::Slice<const uint8_t> ddl_sql) noexcept
+{
+  int ret = OB_SUCCESS;
+  ObAlterUserRoleArg request;
+  request.ddl_stmt_str_ = syntax_text(ddl_sql);
+  switch (selection) {
+    case DefaultRoleSelection::All: request.default_role_flag_ = OB_DEFAULT_ROLE_ALL; break;
+    case DefaultRoleSelection::None: request.default_role_flag_ = OB_DEFAULT_ROLE_NONE; break;
+    case DefaultRoleSelection::Listed: request.default_role_flag_ = OB_DEFAULT_ROLE_LIST; break;
+  }
+  for (const auto member : members) {
+    if (OB_FAIL(request.user_ids_.push_back(member))) {
+      break;
+    }
+  }
+  for (const auto role : roles) {
+    if (OB_FAIL(ret) || OB_FAIL(request.role_id_array_.push_back(role))) {
+      break;
+    }
+  }
+  OZ(share::local_ddl_serial_call([&] {
+    return ctx.root_command_service().alter_user_default_role(request);
+  }));
+  return ret;
+}
 }
 
 }// ns sql

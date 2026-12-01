@@ -73,17 +73,11 @@ public:
   int execute(ObExecContext &ctx, AccountLockStmt &stmt);
 };
 
-class ObAlterUserRoleStmt;
-class ObAlterUserRoleExecutor
+class RoleActivationStmt;
+class RoleActivationExecutor
 {
-private:
-  int set_role_exec(ObExecContext &ctx, ObAlterUserRoleStmt &stmt);
 public:
-  ObAlterUserRoleExecutor() {}
-  virtual ~ObAlterUserRoleExecutor() {}
-  int execute(ObExecContext &ctx, ObAlterUserRoleStmt &stmt);
-
-  DISALLOW_COPY_AND_ASSIGN(ObAlterUserRoleExecutor);
+  int execute(ObExecContext &ctx, RoleActivationStmt &stmt);
 };
 
 

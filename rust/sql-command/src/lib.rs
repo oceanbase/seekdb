@@ -35,6 +35,7 @@ pub mod task;
 pub mod trigger_binding;
 pub mod trigger_lifecycle;
 pub mod password_change;
+pub mod role_activation;
 pub mod user_creation;
 pub mod view_definition;
 

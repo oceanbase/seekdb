@@ -252,7 +252,7 @@ int ObCmdExecutor::execute(ObExecContext &ctx, ObICmd &cmd)
       }
       case stmt::T_ALTER_USER_ROLE:
       case stmt::T_ALTER_USER: {
-        DEFINE_EXECUTE_CMD(ObAlterUserRoleStmt, ObAlterUserRoleExecutor);
+        DEFINE_EXECUTE_CMD(RoleActivationStmt, RoleActivationExecutor);
         break;
       }
 

@@ -56,6 +56,10 @@ use crate::password_change::{
 use crate::recycle_objects::{
     self, RecycleBatch, RecycleCatalog, RecycleService, RecycledType, ResolvedRecycleName,
 };
+use crate::role_activation::{
+    AccountLookup as RoleLookup, ActivationScope, MemberRoles, RoleAccount, RoleActivation,
+    RoleActivationError, RoleActivationService, RoleCatalog, SessionRole,
+};
 use crate::routine_definition::{
     BindError as RoutineDefinitionError, CreateRoutine, RoutineActor, RoutineCreationService,
     RoutineDefiner, RoutineDefinitionCapability, RoutineOutcome, RoutineSubmission,
@@ -460,6 +464,55 @@ mod ffi {
         cipher: &'a [u8],
         issuer: &'a [u8],
         subject: &'a [u8],
+    }
+
+    enum RoleCatalogState {
+        Found,
+        Missing,
+        Empty,
+    }
+
+    struct RoleCatalogEntry {
+        code: i32,
+        state: RoleCatalogState,
+        id: u64,
+        name: Vec<u8>,
+        host: Vec<u8>,
+        granted: Vec<u64>,
+    }
+
+    enum RoleActivationStatus {
+        Bound,
+        WrongStatement,
+        CatalogError,
+        UnknownAccount,
+        MissingMember,
+        MissingRole,
+        MissingSessionRole,
+        RoleNotGranted,
+    }
+
+    struct RoleActivationDiagnostic {
+        name: Vec<u8>,
+        host: Vec<u8>,
+        member_name: Vec<u8>,
+        member_host: Vec<u8>,
+    }
+
+    struct SessionRoleFact {
+        id: u64,
+        default_enabled: bool,
+    }
+
+    struct SessionRoles {
+        code: i32,
+        roles: Vec<SessionRoleFact>,
+    }
+
+    enum DefaultRoleSelection {
+        All,
+        None,
+        Listed,
     }
 
     struct PasswordUpdate<'a> {
@@ -1270,6 +1323,27 @@ mod ffi {
             account: &Node,
         ) -> UserIdentityFact;
         fn check_account_password(ctx: Pin<&mut ObResolverParams>, password: &[u8]) -> i32;
+        fn role_activation_actor(ctx: &ObResolverParams) -> u64;
+        fn read_role_session_member(ctx: &ObResolverParams) -> RoleCatalogEntry;
+        fn lookup_default_role_member(
+            ctx: Pin<&mut ObResolverParams>,
+            spec: &Node,
+            alter_user: bool,
+        ) -> RoleCatalogEntry;
+        fn lookup_activation_role(ctx: Pin<&mut ObResolverParams>, spec: &Node)
+            -> RoleCatalogEntry;
+        fn check_default_role_authorization(ctx: Pin<&mut ObResolverParams>, external: bool)
+            -> i32;
+        fn read_session_role_defaults(ctx: &ObExecContext) -> SessionRoles;
+        fn use_session_roles(ctx: &ObExecContext, roles: &[u64]) -> i32;
+        fn write_default_roles(
+            ctx: &ObExecContext,
+            members: &[u64],
+            selection: DefaultRoleSelection,
+            roles: &[u64],
+            ddl_sql: &[u8],
+        ) -> i32;
+
         fn resolve_password_account(
             ctx: Pin<&mut ObResolverParams>,
             account: &Node,
@@ -1491,6 +1565,21 @@ mod ffi {
             mode: TaskWaitMode,
             retry_at_executor: bool,
         ) -> TaskWaitResult;
+
+        type RoleActivationBinding;
+        fn bind_role_activation(
+            statement: &Node,
+            ctx: Pin<&mut ObResolverParams>,
+        ) -> Box<RoleActivationBinding>;
+        fn role_activation_status(self: &RoleActivationBinding) -> RoleActivationStatus;
+        fn role_activation_code(self: &RoleActivationBinding) -> i32;
+        fn role_activation_diagnostic(self: &RoleActivationBinding) -> RoleActivationDiagnostic;
+        fn session_role_activation(self: &RoleActivationBinding) -> bool;
+        fn execute_role_activation(
+            self: &RoleActivationBinding,
+            ctx: &ObExecContext,
+            ddl_sql: &[u8],
+        ) -> i32;
 
         type PasswordChangeBinding;
         fn bind_password_change(
@@ -4444,6 +4533,189 @@ fn user_tls_input(tls: &TlsPolicy) -> ffi::UserTlsInput<'_> {
         cipher: tls.cipher.as_deref().unwrap_or_default(),
         issuer: tls.issuer.as_deref().unwrap_or_default(),
         subject: tls.subject.as_deref().unwrap_or_default(),
+    }
+}
+
+struct RoleCatalogWire<'a>(Pin<&'a mut ffi::ObResolverParams>);
+
+fn member_roles(fact: ffi::RoleCatalogEntry) -> Result<RoleLookup<MemberRoles>, i32> {
+    service_result(fact.code)?;
+    let account = Account {
+        name: fact.name.into_boxed_slice(),
+        host: fact.host.into_boxed_slice(),
+    };
+    match fact.state {
+        ffi::RoleCatalogState::Found => Ok(RoleLookup::Found(MemberRoles {
+            member: RoleAccount {
+                id: fact.id,
+                account,
+            },
+            granted: fact.granted,
+        })),
+        ffi::RoleCatalogState::Missing => Ok(RoleLookup::Missing(account)),
+        ffi::RoleCatalogState::Empty => Ok(RoleLookup::Empty(account)),
+        _ => Err(ERR_UNEXPECTED),
+    }
+}
+
+impl RoleCatalog for RoleCatalogWire<'_> {
+    type Error = i32;
+
+    fn actor(&self) -> u64 {
+        ffi::role_activation_actor(&self.0)
+    }
+
+    fn session_member(&mut self) -> Result<MemberRoles, i32> {
+        match member_roles(ffi::read_role_session_member(&self.0))? {
+            RoleLookup::Found(member) => Ok(member),
+            _ => Err(ERR_UNEXPECTED),
+        }
+    }
+
+    fn default_member(
+        &mut self,
+        spec: &Node,
+        alter_user: bool,
+    ) -> Result<RoleLookup<MemberRoles>, i32> {
+        member_roles(ffi::lookup_default_role_member(
+            self.0.as_mut(),
+            spec,
+            alter_user,
+        ))
+    }
+
+    fn role(&mut self, spec: &Node) -> Result<RoleLookup<RoleAccount>, i32> {
+        match member_roles(ffi::lookup_activation_role(self.0.as_mut(), spec))? {
+            RoleLookup::Found(role) => Ok(RoleLookup::Found(role.member)),
+            RoleLookup::Missing(name) => Ok(RoleLookup::Missing(name)),
+            RoleLookup::Empty(name) => Ok(RoleLookup::Empty(name)),
+        }
+    }
+
+    fn check_default_role_privilege(&mut self, external: bool) -> Result<(), i32> {
+        service_result(ffi::check_default_role_authorization(
+            self.0.as_mut(),
+            external,
+        ))
+    }
+}
+
+struct RoleActivationWire<'a> {
+    ctx: &'a ffi::ObExecContext,
+    ddl_sql: &'a [u8],
+}
+
+impl RoleActivationService for RoleActivationWire<'_> {
+    type Error = i32;
+
+    fn session_roles(&mut self) -> Result<Vec<SessionRole>, i32> {
+        let result = ffi::read_session_role_defaults(self.ctx);
+        service_result(result.code)?;
+        Ok(result
+            .roles
+            .into_iter()
+            .map(|role| SessionRole {
+                id: role.id,
+                default_enabled: role.default_enabled,
+            })
+            .collect())
+    }
+
+    fn set_session_roles(&mut self, roles: &[u64]) -> Result<(), i32> {
+        service_result(ffi::use_session_roles(self.ctx, roles))
+    }
+
+    fn set_default_roles(
+        &mut self,
+        members: &[u64],
+        selection: sql_parser::RoleSelection,
+        roles: &[u64],
+    ) -> Result<(), i32> {
+        use ffi::DefaultRoleSelection as WireSelection;
+        use sql_parser::RoleSelection;
+        let selection = match selection {
+            RoleSelection::All => WireSelection::All,
+            RoleSelection::None => WireSelection::None,
+            RoleSelection::Listed => WireSelection::Listed,
+            _ => return Err(ERR_UNEXPECTED),
+        };
+        service_result(ffi::write_default_roles(
+            self.ctx,
+            members,
+            selection,
+            roles,
+            self.ddl_sql,
+        ))
+    }
+}
+
+struct RoleActivationBinding(Result<Option<RoleActivation>, RoleActivationError<i32>>);
+
+fn bind_role_activation(
+    statement: &Node,
+    ctx: Pin<&mut ffi::ObResolverParams>,
+) -> Box<RoleActivationBinding> {
+    Box::new(RoleActivationBinding(RoleActivation::bind(
+        statement,
+        &mut RoleCatalogWire(ctx),
+    )))
+}
+
+impl RoleActivationBinding {
+    fn role_activation_status(&self) -> ffi::RoleActivationStatus {
+        use ffi::RoleActivationStatus as Status;
+        use RoleActivationError::*;
+        match &self.0 {
+            Ok(Some(_)) => Status::Bound,
+            Ok(None) => Status::WrongStatement,
+            Err(Catalog(_)) => Status::CatalogError,
+            Err(UnknownAccount(_)) => Status::UnknownAccount,
+            Err(MissingMember(_)) => Status::MissingMember,
+            Err(MissingRole(_)) => Status::MissingRole,
+            Err(MissingSessionRole(_)) => Status::MissingSessionRole,
+            Err(RoleNotGranted { .. }) => Status::RoleNotGranted,
+        }
+    }
+
+    fn role_activation_code(&self) -> i32 {
+        match self.0 {
+            Err(RoleActivationError::Catalog(code)) => code,
+            _ => ERR_UNEXPECTED,
+        }
+    }
+
+    fn role_activation_diagnostic(&self) -> ffi::RoleActivationDiagnostic {
+        use RoleActivationError::*;
+        let (account, member) = match &self.0 {
+            Err(
+                UnknownAccount(account)
+                | MissingMember(account)
+                | MissingRole(account)
+                | MissingSessionRole(account),
+            ) => (Some(account), None),
+            Err(RoleNotGranted { role, member }) => (Some(role), Some(member)),
+            _ => (None, None),
+        };
+        ffi::RoleActivationDiagnostic {
+            name: account.map_or_else(Vec::new, |account| account.name.to_vec()),
+            host: account.map_or_else(Vec::new, |account| account.host.to_vec()),
+            member_name: member.map_or_else(Vec::new, |member| member.name.to_vec()),
+            member_host: member.map_or_else(Vec::new, |member| member.host.to_vec()),
+        }
+    }
+
+    fn session_role_activation(&self) -> bool {
+        matches!(&self.0, Ok(Some(request)) if matches!(request.scope, ActivationScope::Session))
+    }
+
+    fn execute_role_activation(&self, ctx: &ffi::ObExecContext, ddl_sql: &[u8]) -> i32 {
+        match &self.0 {
+            Ok(Some(request)) => request
+                .execute(&mut RoleActivationWire { ctx, ddl_sql })
+                .err()
+                .unwrap_or(0),
+            _ => ERR_UNEXPECTED,
+        }
     }
 }
 

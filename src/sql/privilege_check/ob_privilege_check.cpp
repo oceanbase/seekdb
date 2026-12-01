@@ -881,7 +881,7 @@ int get_create_user_privs(
         if (stmt::T_SET_PASSWORD == stmt_type
             && static_cast<const PasswordChangeStmt*>(basic_stmt)->request()->password_for_current_account()) {
         } else if (stmt::T_ALTER_USER_ROLE == stmt_type
-                   && !!static_cast<const ObAlterUserRoleStmt*>(basic_stmt)->get_set_role_flag()) {
+                   && static_cast<const RoleActivationStmt*>(basic_stmt)->request() != nullptr) {
         } else {
           need_priv.priv_set_ = OB_PRIV_CREATE_USER;
           need_priv.priv_level_ = OB_PRIV_USER_LEVEL;

@@ -158,6 +158,19 @@ struct UserIdentityFact;
 struct NewUserInput;
 struct UserTlsInput;
 struct UserConnectionLimits;
+struct RoleCatalogEntry;
+struct SessionRoles;
+enum class DefaultRoleSelection : uint8_t;
+uint64_t role_activation_actor(const ObResolverParams &ctx) noexcept;
+RoleCatalogEntry read_role_session_member(const ObResolverParams &ctx) noexcept;
+RoleCatalogEntry lookup_default_role_member(ObResolverParams &ctx, const peg::Node &spec, bool alter_user) noexcept;
+RoleCatalogEntry lookup_activation_role(ObResolverParams &ctx, const peg::Node &spec) noexcept;
+int32_t check_default_role_authorization(ObResolverParams &ctx, bool external) noexcept;
+SessionRoles read_session_role_defaults(const ObExecContext &ctx) noexcept;
+int32_t use_session_roles(const ObExecContext &ctx, rust::Slice<const uint64_t> roles) noexcept;
+int32_t write_default_roles(const ObExecContext &ctx, rust::Slice<const uint64_t> members,
+    DefaultRoleSelection selection, rust::Slice<const uint64_t> roles,
+    rust::Slice<const uint8_t> ddl_sql) noexcept;
 struct PasswordUpdate;
 struct PasswordWrite;
 UserIdentityFact resolve_password_account(ObResolverParams &ctx, const peg::Node &account) noexcept;

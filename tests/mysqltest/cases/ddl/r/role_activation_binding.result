@@ -1,0 +1,55 @@
+CREATE TABLE role_activation_data (n INT PRIMARY KEY);
+INSERT INTO role_activation_data VALUES (1);
+CREATE ROLE activation_reader, activation_writer, activation_ungranted;
+CREATE USER activation_user;
+GRANT SELECT ON test.role_activation_data TO activation_reader;
+GRANT INSERT ON test.role_activation_data TO activation_writer;
+GRANT SELECT ON test.* TO activation_user;
+GRANT activation_reader, activation_writer TO activation_user;
+SET DEFAULT ROLE activation_reader TO activation_user;
+SELECT CURRENT_ROLE() AS active_roles;
+active_roles
+`activation_reader`@`%`
+SET ROLE NONE;
+SELECT CURRENT_ROLE() AS active_roles;
+active_roles
+NONE
+INSERT INTO role_activation_data VALUES (2);
+ERROR 42000: INSERT command denied to user 'activation_user'@'%' for table 'role_activation_data'
+SET ROLE activation_writer;
+BEGIN;
+INSERT INTO role_activation_data VALUES (3);
+SET ROLE ALL EXCEPT activation_writer, activation_ungranted, activation_absent;
+SELECT CURRENT_ROLE() AS active_roles;
+active_roles
+`activation_reader`@`%`
+ROLLBACK;
+SELECT COUNT(*) AS persisted_rows FROM role_activation_data;
+persisted_rows
+1
+SET ROLE DEFAULT;
+SELECT CURRENT_ROLE() AS active_roles;
+active_roles
+`activation_reader`@`%`
+SET ROLE activation_ungranted;
+ERROR HY000: `activation_ungranted`@`%` is not granted to `activation_user`@`%`
+SET ROLE activation_absent;
+ERROR HY000: Unknown authorization ID `activation_absent`@`%`
+BEGIN;
+INSERT INTO role_activation_data VALUES (4);
+ALTER USER activation_user DEFAULT ROLE ALL;
+ROLLBACK;
+SELECT COUNT(*) AS persisted_rows FROM role_activation_data;
+persisted_rows
+2
+SELECT DEFAULT_ROLE_USER FROM mysql.default_roles WHERE USER = 'activation_user' ORDER BY DEFAULT_ROLE_USER;
+DEFAULT_ROLE_USER
+activation_reader
+activation_writer
+SET DEFAULT ROLE NONE TO activation_user;
+SELECT COUNT(*) AS defaults_remaining FROM mysql.default_roles WHERE USER = 'activation_user';
+defaults_remaining
+0
+DROP USER activation_user;
+DROP ROLE activation_reader, activation_writer, activation_ungranted;
+DROP TABLE role_activation_data;

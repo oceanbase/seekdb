@@ -21,6 +21,7 @@
 #include "sql/resolver/dcl/ob_grant_stmt.h"
 #include "sql/resolver/dcl/ob_revoke_stmt.h"
 #include "sql/engine/ob_exec_context.h"
+#include "sql/syntax.h"
 
 namespace oceanbase::sql::access_control
 {
@@ -195,129 +196,54 @@ int resolve_revoke_roles(const peg::Node &node, ObResolverParams &params, ObStmt
   return ret;
 }
 
-int resolve_selected_roles(const peg::Node &node, ObResolverParams &params,
-                           obcall::ObAlterUserRoleArg &arg, const ObIArray<uint64_t> &granted_roles,
-                           bool for_default)
-{
-  int ret = OB_SUCCESS;
-  switch (peg::access_role_selection(node)) {
-    case peg::RoleSelection::All: arg.default_role_flag_ = obcall::OB_DEFAULT_ROLE_ALL; break;
-    case peg::RoleSelection::None: arg.default_role_flag_ = obcall::OB_DEFAULT_ROLE_NONE; break;
-    case peg::RoleSelection::Default: arg.default_role_flag_ = obcall::OB_DEFAULT_ROLE_DEFAULT; break;
-    case peg::RoleSelection::Listed: arg.default_role_flag_ = obcall::OB_DEFAULT_ROLE_LIST; break;
-    case peg::RoleSelection::AllExcept: arg.default_role_flag_ = obcall::OB_DEFAULT_ROLE_ALL_EXCEPT; break;
-    default: ret = OB_ERR_UNDEFINED;
-  }
-  const bool except = arg.default_role_flag_ == obcall::OB_DEFAULT_ROLE_ALL_EXCEPT;
-  for (const auto &account : peg::access_roles(node)) {
-    if (OB_FAIL(ret)) { break; }
-    ObString name;
-    ObString host;
-    const ObUserInfo *role = nullptr;
-    OZ (resolve_role_account(account, params, name, host));
-    if (OB_FAIL(ret)) {
-    } else if (OB_FAIL(params.schema_checker_->get_user_info(name, host, role))) {
-      if (ret == OB_USER_NOT_EXIST) {
-        if (except) {
-          ret = OB_SUCCESS;
-        } else {
-          ret = OB_ERR_UNKNOWN_AUTHID;
-          LOG_USER_ERROR(OB_ERR_UNKNOWN_AUTHID, name.length(), name.ptr(), host.length(), host.ptr());
-        }
-      }
-    } else if (role == nullptr) {
-      ret = for_default ? OB_ROLE_NOT_EXIST : OB_ERR_ROLE_NOT_GRANTED_OR_DOES_NOT_EXIST;
-      if (for_default) {
-        LOG_USER_ERROR(OB_ROLE_NOT_EXIST, name.length(), name.ptr());
-      } else {
-        LOG_USER_ERROR(OB_ERR_ROLE_NOT_GRANTED_OR_DOES_NOT_EXIST, name.length(), name.ptr());
-      }
-    } else if (!has_exist_in_array(arg.role_id_array_, role->get_user_id())) {
-      const uint64_t role_id = role->get_user_id();
-      ObString user_name;
-      ObString user_host;
-      if (!for_default) {
-        if (!has_exist_in_array(granted_roles, role_id)) {
-          ret = OB_ERR_ROLE_NOT_GRANTED_TO;
-          user_name = params.session_info_->get_user_name();
-          user_host = params.session_info_->get_host_name();
-        }
-      } else {
-        for (int64_t i = 0; OB_SUCC(ret) && i < arg.user_ids_.count(); ++i) {
-          const ObUserInfo *user = nullptr;
-          OZ (params.schema_checker_->get_user_info(arg.user_ids_.at(i), user));
-          if (OB_SUCC(ret) && OB_ISNULL(user)) {
-            ret = OB_ERR_UNEXPECTED;
-          } else if (OB_SUCC(ret) && !has_exist_in_array(user->get_role_id_array(), role_id)) {
-            ret = OB_ERR_ROLE_NOT_GRANTED_TO;
-            user_name = user->get_user_name_str();
-            user_host = user->get_host_name_str();
-          }
-        }
-      }
-      if (ret == OB_ERR_ROLE_NOT_GRANTED_TO) {
-        if (except) {
-          ret = OB_SUCCESS;
-        } else {
-          LOG_USER_ERROR(OB_ERR_ROLE_NOT_GRANTED_TO,
-                         name.length(), name.ptr(), host.length(), host.ptr(),
-                         user_name.length(), user_name.ptr(), user_host.length(), user_host.ptr());
-        }
-      } else {
-        OZ (arg.role_id_array_.push_back(role_id));
-      }
-    }
-  }
-  return ret;
-}
-
 int resolve_role_activation(const peg::Node &node, ObResolverParams &params, ObStmt *&stmt)
 {
   int ret = OB_SUCCESS;
-  ObAlterUserRoleStmt *changed = nullptr;
-  OZ (create_resolved_statement(params, changed));
-  if (OB_SUCC(ret)) {
-    auto &arg = changed->get_ddl_arg();
-    const ObUserInfo *user = nullptr;
-    if (node.kind() == peg::NodeKind::SetRole) {
-      changed->set_set_role_flag(ObAlterUserRoleStmt::SET_ROLE);
-      OZ (params.schema_checker_->get_user_info(params.session_info_->get_priv_user_id(), user));
-      if (OB_SUCC(ret) && OB_ISNULL(user)) { ret = OB_ERR_UNEXPECTED; }
-      OZ (resolve_selected_roles(node, params, arg, user->get_role_id_array(), false));
-    } else {
-      changed->set_set_role_flag(ObAlterUserRoleStmt::SET_DEFAULT_ROLE);
-      const bool alter_user = node.kind() == peg::NodeKind::AlterUserDefaultRole;
-      for (const auto &account : peg::access_accounts(node)) {
-        if (OB_FAIL(ret)) { break; }
-        ObString name;
-        ObString host;
-        user = nullptr;
-        if (alter_user) {
-          OZ (resolve_account(account, params, AccountNameMode::Verbatim, name, host));
-        } else {
-          OZ (resolve_dropped_account(account, params, false, name, host));
-        }
-        OZ (params.schema_checker_->get_user_info(name, host, user));
-        if (ret == OB_USER_NOT_EXIST || (!alter_user && user == nullptr)) {
-          ret = OB_ERR_UNKNOWN_AUTHID;
-          LOG_USER_ERROR(OB_ERR_UNKNOWN_AUTHID, name.length(), name.ptr(), host.length(), host.ptr());
-        } else if (OB_SUCC(ret) && user == nullptr) {
-          ret = OB_USER_NOT_EXIST;
-          LOG_USER_ERROR(OB_USER_NOT_EXIST, name.length(), name.ptr());
-        }
-        OZ (arg.user_ids_.push_back(user->get_user_id()));
+  RoleActivationStmt *changed = nullptr;
+  if (OB_FAIL(create_resolved_statement(params, changed))) {
+  } else {
+    auto request = command::bind_role_activation(node, params);
+    using Status = command::RoleActivationStatus;
+    const auto detail = request->role_activation_diagnostic();
+    const ObString name = syntax_text(rust::Slice<const uint8_t>(detail.name.data(), detail.name.size()));
+    const ObString host = syntax_text(rust::Slice<const uint8_t>(detail.host.data(), detail.host.size()));
+    switch (request->role_activation_status()) {
+      case Status::Bound:
+        changed->set_request(std::move(request));
+        stmt = changed;
+        break;
+      case Status::CatalogError:
+        ret = request->role_activation_code();
+        break;
+      case Status::UnknownAccount:
+        ret = OB_ERR_UNKNOWN_AUTHID;
+        LOG_USER_ERROR(OB_ERR_UNKNOWN_AUTHID, name.length(), name.ptr(), host.length(), host.ptr());
+        break;
+      case Status::MissingMember:
+        ret = OB_USER_NOT_EXIST;
+        LOG_USER_ERROR(OB_USER_NOT_EXIST, name.length(), name.ptr());
+        break;
+      case Status::MissingRole:
+        ret = OB_ROLE_NOT_EXIST;
+        LOG_USER_ERROR(OB_ROLE_NOT_EXIST, name.length(), name.ptr());
+        break;
+      case Status::MissingSessionRole:
+        ret = OB_ERR_ROLE_NOT_GRANTED_OR_DOES_NOT_EXIST;
+        LOG_USER_ERROR(OB_ERR_ROLE_NOT_GRANTED_OR_DOES_NOT_EXIST, name.length(), name.ptr());
+        break;
+      case Status::RoleNotGranted: {
+        const ObString member = syntax_text(rust::Slice<const uint8_t>(detail.member_name.data(), detail.member_name.size()));
+        const ObString member_host = syntax_text(rust::Slice<const uint8_t>(detail.member_host.data(), detail.member_host.size()));
+        ret = OB_ERR_ROLE_NOT_GRANTED_TO;
+        LOG_USER_ERROR(OB_ERR_ROLE_NOT_GRANTED_TO, name.length(), name.ptr(), host.length(), host.ptr(),
+            member.length(), member.ptr(), member_host.length(), member_host.ptr());
+        break;
       }
-      OZ (resolve_selected_roles(node, params, arg, user->get_role_id_array(), true));
-      ObSqlCtx *context = nullptr;
-      OZ (role_sql_context(params, context));
-      for (int64_t i = 0; OB_SUCC(ret) && i < arg.user_ids_.count(); ++i) {
-        if (arg.user_ids_.at(i) != params.session_info_->get_priv_user_id()) {
-          OZ (params.schema_checker_->check_set_default_role_priv(*context));
-        }
-      }
+      default:
+        ret = OB_ERR_UNEXPECTED;
+        break;
     }
   }
-  if (OB_SUCC(ret)) { stmt = changed; }
   return ret;
 }
 }
@@ -334,6 +260,105 @@ int resolve_roles(const peg::Node &node, ObResolverParams &params, ObStmt *&stmt
       ret = resolve_role_activation(node, params, stmt);
       break;
     default: ret = OB_INVALID_ARGUMENT;
+  }
+  return ret;
+}
+}
+
+namespace oceanbase::sql::command
+{
+using namespace common;
+using namespace share::schema;
+
+static RoleCatalogEntry role_entry(int code, const ObUserInfo *user,
+    const ObString &name, const ObString &host, bool include_roles)
+{
+  RoleCatalogEntry entry{};
+  if (code == OB_USER_NOT_EXIST) {
+    entry.state = RoleCatalogState::Missing;
+  } else if (code != OB_SUCCESS) {
+    entry.code = code;
+  } else if (user == nullptr) {
+    entry.state = RoleCatalogState::Empty;
+  } else {
+    entry.state = RoleCatalogState::Found;
+    entry.id = user->get_user_id();
+    if (include_roles) {
+      for (int64_t i = 0; i < user->get_role_id_array().count(); ++i) {
+        entry.granted.push_back(user->get_role_id_array().at(i));
+      }
+    }
+  }
+  if (entry.code == OB_SUCCESS) {
+    for (const auto byte : sql_bytes(name)) {
+      entry.name.push_back(byte);
+    }
+    for (const auto byte : sql_bytes(host)) {
+      entry.host.push_back(byte);
+    }
+  }
+  return entry;
+}
+
+uint64_t role_activation_actor(const ObResolverParams &ctx) noexcept
+{
+  return ctx.session_info_->get_priv_user_id();
+}
+
+RoleCatalogEntry read_role_session_member(const ObResolverParams &ctx) noexcept
+{
+  const ObUserInfo *user = nullptr;
+  const int code = ctx.schema_checker_->get_user_info(role_activation_actor(ctx), user);
+  return role_entry(code, user, ctx.session_info_->get_user_name(), ctx.session_info_->get_host_name(), true);
+}
+
+RoleCatalogEntry lookup_default_role_member(ObResolverParams &ctx, const peg::Node &spec,
+    bool alter_user) noexcept
+{
+  int ret = OB_SUCCESS;
+  ObString name;
+  ObString host;
+  const ObUserInfo *user = nullptr;
+  if (alter_user) {
+    OZ(access_control::resolve_account(spec, ctx, access_control::AccountNameMode::Verbatim, name, host));
+  } else {
+    OZ(access_control::resolve_dropped_account(spec, ctx, false, name, host));
+  }
+  if (OB_SUCC(ret)) {
+    ret = ctx.schema_checker_->get_user_info(name, host, user);
+    if (OB_SUCC(ret) && user != nullptr) {
+      name = user->get_user_name_str();
+      host = user->get_host_name_str();
+    }
+  }
+  if (!alter_user && user == nullptr) {
+    ret = OB_USER_NOT_EXIST;
+  }
+  return role_entry(ret, user, name, host, true);
+}
+
+RoleCatalogEntry lookup_activation_role(ObResolverParams &ctx, const peg::Node &spec) noexcept
+{
+  int ret = OB_SUCCESS;
+  ObString name;
+  ObString host;
+  const ObUserInfo *role = nullptr;
+  if (OB_FAIL(access_control::resolve_role_account(spec, ctx, name, host))) {
+    RoleCatalogEntry failure{};
+    failure.code = ret;
+    return failure;
+  }
+  ret = ctx.schema_checker_->get_user_info(name, host, role);
+  return role_entry(ret, role, name, host, false);
+}
+
+int32_t check_default_role_authorization(ObResolverParams &ctx, bool external) noexcept
+{
+  int ret = OB_SUCCESS;
+  ObSqlCtx *sql = nullptr;
+  OZ(access_control::role_sql_context(ctx, sql));
+  if (external) {
+    OZ(ctx.schema_checker_->check_set_default_role_priv(*sql));
   }
   return ret;
 }

@@ -1269,7 +1269,6 @@ SQL_UNITY_GROUPS = [
             "src/sql/resolver/dcl/access_roles.cpp",
             "src/sql/resolver/dcl/ob_grant_stmt.cpp",
             "src/sql/resolver/dcl/ob_revoke_stmt.cpp",
-            "src/sql/resolver/dcl/ob_alter_user_role_stmt.cpp",
         ],
     ),
     struct(
