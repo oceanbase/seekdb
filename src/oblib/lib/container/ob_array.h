@@ -329,7 +329,7 @@ public:
     }
     return ret;
   }
-  void extra_access_check(void ) const override { OB_ASSERT(OB_SUCCESS == error_); }
+  void extra_access_check(void ) const override {}
 
   inline T &operator[](int64_t idx)  // dangerous
   {
@@ -369,7 +369,6 @@ public:
       }
     }
     count_ = 0;
-    error_ = OB_SUCCESS;
   }
   inline void reset() { destroy(); }
   void destroy();
@@ -421,7 +420,6 @@ public:
   {
     return array::block_aligned_data_size<T>(capacity_, LOCAL_ARRAY_SIZE, block_size_);
   }
-  inline bool error() const {return error_ != OB_SUCCESS;}
   inline int64_t get_capacity() const
   {
     return capacity_;
@@ -435,7 +433,6 @@ public:
   static uint32_t count_offset_bits() { return offsetof(ObSEArrayImpl, count_) * 8; }
   static uint32_t capacity_offset_bits() { return offsetof(ObSEArrayImpl, capacity_) * 8; }
   static uint32_t max_print_count_offset_bits() { return offsetof(ObSEArrayImpl, max_print_count_) * 8; }
-  static uint32_t error_offset_bits() { return offsetof(ObSEArrayImpl, error_) * 8; }
   static uint32_t allocator_offset_bits() { return offsetof(ObSEArrayImpl, block_allocator_) * 8; }
   static uint32_t has_alloc_offset_bits() { return offsetof(ObSEArrayImpl, has_alloc_) * 8; }
   static uint32_t mem_context_offset_bits() { return offsetof(ObSEArrayImpl, mem_context_) * 8; }
@@ -517,7 +514,6 @@ private:
   int64_t block_size_;
   int64_t capacity_;
   int64_t max_print_count_; //max count that needs to be printed
-  int error_;
   BlockAllocatorT block_allocator_;
   bool has_alloc_;
   lib::MemoryContext mem_context_;
@@ -574,7 +570,6 @@ ObSEArrayImpl<T, LOCAL_ARRAY_SIZE, BlockAllocatorT, auto_free>::ObSEArrayImpl(
       block_size_(block_size),
       capacity_(LOCAL_ARRAY_SIZE),
       max_print_count_(DEFAULT_MAX_PRINT_COUNT),
-      error_(OB_SUCCESS),
       block_allocator_(alloc),
       has_alloc_(false),
       mem_context_(nullptr)
@@ -590,7 +585,6 @@ ObSEArrayImpl<T, LOCAL_ARRAY_SIZE, BlockAllocatorT, auto_free>::ObSEArrayImpl(
       block_size_(block_size),
       capacity_(LOCAL_ARRAY_SIZE),
       max_print_count_(DEFAULT_MAX_PRINT_COUNT),
-      error_(OB_SUCCESS),
       block_allocator_(label),
       has_alloc_(false),
       mem_context_(nullptr)
@@ -721,7 +715,6 @@ void ObSEArrayImpl<T, LOCAL_ARRAY_SIZE, BlockAllocatorT, auto_free>::destroy()
   count_ = 0;
   capacity_ = LOCAL_ARRAY_SIZE;
   max_print_count_ = DEFAULT_MAX_PRINT_COUNT;
-  error_ = OB_SUCCESS;
 }
 
 template<typename T, int64_t LOCAL_ARRAY_SIZE, typename BlockAllocatorT, bool auto_free>
@@ -780,7 +773,8 @@ ObSEArrayImpl<T, LOCAL_ARRAY_SIZE, BlockAllocatorT, auto_free>
 &ObSEArrayImpl<T, LOCAL_ARRAY_SIZE, BlockAllocatorT, auto_free>::operator=
 (const ObSEArrayImpl<T, LOCAL_ARRAY_SIZE, BlockAllocatorT, auto_free> &other)
 {
-  error_ = assign(other);
+  // Fallible copy; prefer assign() when the return code matters.
+  (void)assign(other);
   return *this;
 }
 
@@ -824,12 +818,12 @@ ObSEArrayImpl<T, LOCAL_ARRAY_SIZE, BlockAllocatorT, auto_free>::ObSEArrayImpl(
       block_size_(other.block_size_),
       capacity_(LOCAL_ARRAY_SIZE),
       max_print_count_(DEFAULT_MAX_PRINT_COUNT),
-      error_(OB_SUCCESS),
       block_allocator_(other.block_allocator_),
       has_alloc_(false),
       mem_context_(nullptr)
 {
-  error_ = assign(other);
+  // Fallible copy; prefer construct_assign()/assign() when the return code matters.
+  (void)assign(other);
 }
 
 template <typename T,

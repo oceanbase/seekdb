@@ -1088,7 +1088,7 @@ inline int construct_assign_with_assign(T &dest, const T &src, TrueType /*copy_c
 {
   int ret = OB_SUCCESS;
   // Copy-construct first so allocator / construction state matches the old
-  // get_copy_assign_ret path, then assign() once more for a fallible status.
+  // copy-ctor path, then assign() once more for a fallible status.
   new(&dest) T(src);
   if (OB_FAIL(dest.assign(src))) {
     dest.~T();
