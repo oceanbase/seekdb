@@ -1,0 +1,17 @@
+{
+  "name": "OpenSSL",
+  "version": "3.5.9 (linux x86_64/aarch64, macos arm64, ios arm64 device/simulator, android arm64, wasm32)",
+  "source": "https://github.com/openssl/openssl/tree/45e844fa2a14ec92d146bd8f5778ac130b6625fb",
+  "packaged_as": "Static libssl.a and libcrypto.a from the locked SDK on Linux, macOS, iOS, Android and WASM; Windows uses the separate OpenSSL 3.6.1 DLL record (openssl-3)",
+  "license": "Apache-2.0",
+  "modified": "No source patches; seekdb-deps manifest patches is empty",
+  "license_files": [
+    "openssl-LICENSE.txt",
+    "openssl-AUTHORS.md"
+  ],
+  "redistribution": "Retain the upstream Apache-2.0 license text, authors attribution and any applicable notices.",
+  "evidence": "deps.lock.json platforms.*.openssl (3.5.9, non-Windows); locked SDK manifest.json version/upstream.revision/license/patches from seekdb-deps c79e60669ad86dcfb74ddd078d071b0637f05a49; bazel/third_party/repositories.bzl locked_libraries precedence; bazel/third_party/targets.bzl SDK_IMPORTS libssl/libcrypto; upstream openssl-3.5.9 revision 45e844fa2a14ec92d146bd8f5778ac130b6625fb LICENSE.txt and AUTHORS.md",
+  "shipped_in": [
+    "engine"
+  ]
+}

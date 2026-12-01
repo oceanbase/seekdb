@@ -1,0 +1,22 @@
+{
+  "name": "libaio",
+  "version": "0.3.112",
+  "source": "https://pagure.io/libaio",
+  "packaged_as": "Shared library in portable Linux archives; Linux system packages depend on the distribution libaio",
+  "license": "LGPL-2.1-or-later",
+  "modified": "Unmodified upstream 0.3.112; both locked Linux SDK manifests record an empty patch list.",
+  "license_files": [
+    "libaio-COPYING.txt"
+  ],
+  "redistribution": "Retain the LGPL-2.1 text and supplied source archive with portable packages that bundle libaio. See SOURCE-AND-REBUILD.txt for source provenance and replacement instructions.",
+  "evidence": "deps.lock.json; bazel/third_party/targets.bzl NATIVE_LINK_FILES; package/package.py excludes bundled libaio from system packages; upstream 0.3.112 COPYING",
+  "shipped_in": [
+    "engine"
+  ],
+  "source_offer": "Complete corresponding source is included as libaio/libaio_0.3.112.orig.tar.xz (SHA256 f69e5800425f4ea957426693ac09f9896bb993db5490fa021644454adcc72a32). See libaio/SOURCE-AND-REBUILD.txt for exact provenance and shared-library rebuild/replacement instructions; no downstream patches.",
+  "source_files": [
+    "libaio_0.3.112.orig.tar.xz",
+    "SOURCE-AND-REBUILD.txt"
+  ],
+  "source_archive_sha256": "f69e5800425f4ea957426693ac09f9896bb993db5490fa021644454adcc72a32"
+}

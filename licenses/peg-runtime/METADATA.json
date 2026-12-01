@@ -1,0 +1,16 @@
+{
+  "name": "peg-runtime",
+  "version": "0.8.6",
+  "source": "https://crates.io/crates/peg-runtime/0.8.6",
+  "packaged_as": "Rust SQL parser dependency linked into the engine",
+  "license": "MIT",
+  "modified": "No local source patch",
+  "license_files": [
+    "LICENSE"
+  ],
+  "redistribution": "Retain the upstream license text and copyright notices.",
+  "evidence": "Cargo.lock checksum 7011d97b484a5ebdc4b1fdb3b12d5e4bbbea56e9d22b688f2e79e04b65a7d8a6; rust/sql-parser/Cargo.toml; checksum-verified upstream crate archive",
+  "shipped_in": [
+    "engine"
+  ]
+}

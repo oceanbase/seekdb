@@ -39,8 +39,7 @@ ObDDLIndependentDag::ObDDLIndependentDag()
     arena_(ObMemAttr("ddl_dag")),
     direct_load_type_(ObDirectLoadType::DIRECT_LOAD_INVALID),
     ddl_thread_count_(0),
-    pipeline_count_(0),
-    ret_code_(OB_SUCCESS)
+    pipeline_count_(0)
 {
 
 }
@@ -75,7 +74,6 @@ void ObDDLIndependentDag::reuse()
   }
   IGNORE_RETURN tablet_context_map_.destroy();
   pipeline_count_ = 0;
-  ret_code_ = OB_SUCCESS;
   arena_.reset();
 }
 
@@ -334,13 +332,6 @@ int ObDDLIndependentDag::add_pipeline(ObDDLTabletContext *tablet_context, ObDDLS
     }
   }
   return ret;
-}
-
-void ObDDLIndependentDag::set_ret_code(const int ret_code)
-{
-  if (OB_SUCCESS == ret_code_) {
-    ATOMIC_SET(&ret_code_, ret_code);
-  }
 }
 
 int ObDDLIndependentDag::full_generate_write_macro_block_tasks(ObIArray<ObITask *> &write_macro_block_tasks, ObITask *next_task)

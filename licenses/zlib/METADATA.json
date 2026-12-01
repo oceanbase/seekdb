@@ -1,0 +1,17 @@
+{
+  "name": "zlib",
+  "version": "1.4 (windows x86_64, locked SDK)",
+  "source": "https://github.com/madler/zlib/tree/99623ef7097352da7993ba614161fd6a311e046e",
+  "packaged_as": "Static libzs.lib from the locked Windows x86_64 /MD SDK, linked through libcurl; the native engine compression implementation uses the separately recorded zlib-rs crate",
+  "license": "Zlib",
+  "modified": "No source patches in the locked zlib 1.4 SDK (manifest patches is empty); the existing in-tree zlib-derived CRC implementation has its own modifications and legacy attribution",
+  "license_files": [
+    "zlib-1.4-LICENSE.txt",
+    "zlib.txt"
+  ],
+  "redistribution": "Retain the notice, do not misrepresent origin, and mark altered source versions.",
+  "evidence": "deps.lock.json platforms.windows-x86_64-md.zlib archive SHA256 dcb67fdba7ab3c827329bf90f11cdcca57ae5d30fa8482a3804c4b2c1fecd681; SDK manifest version 1.4, patches [], runtime MD and lib/libzs.lib; seekdb-deps 011c485ba4bf1cc28a9823dcd468cc1427384f85; bazel/third_party/repositories.bzl locked library precedence and targets.bzl _zlib_archive; zlib-1.4-LICENSE.txt matches SDK share/licenses/zlib/LICENSE and upstream revision 99623ef7097352da7993ba614161fd6a311e046e; zlib.txt is retained legacy attribution for src/oblib/lib/checksum/ob_crc64.cpp, not the current SDK license; rust/compression/Cargo.toml separately records zlib-rs 0.6.8",
+  "shipped_in": [
+    "engine"
+  ]
+}

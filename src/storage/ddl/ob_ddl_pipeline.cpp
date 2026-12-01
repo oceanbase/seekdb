@@ -1276,7 +1276,7 @@ int ObIVFCenterIndexBuildOperator::build_index()
   int ret = OB_SUCCESS;
   ObSingleKmeansExecutor *executor = nullptr;
   if (OB_FAIL(get_ivf_kmeans_executor<ObIvfFlatBuildHelper>(helper_, executor))) {
-  } else if (OB_FAIL(executor->build())) {
+  } else if (!executor->is_empty() && OB_FAIL(executor->build())) {
   }
   return ret;
 }
@@ -1322,7 +1322,7 @@ int ObIVFPqIndexBuildOperator::build_index()
   int ret = OB_SUCCESS;
   ObMultiKmeansExecutor *executor = nullptr;
   if (OB_FAIL(get_ivf_kmeans_executor<ObIvfPqBuildHelper>(helper_, executor))) {
-  } else if (OB_FAIL(executor->build(nullptr /* insert_monitor */))) {
+  } else if (!executor->is_empty() && OB_FAIL(executor->build(nullptr /* insert_monitor */))) {
   }
   return ret;
 }

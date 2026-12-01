@@ -1,0 +1,22 @@
+{
+  "name": "GCC libquadmath",
+  "version": "12.4.0 (conda-forge gcc 12.4.0-2)",
+  "source": "https://github.com/gcc-mirror/gcc/tree/releases/gcc-12.4.0/libquadmath",
+  "packaged_as": "Static libquadmath_static.a from the locked VSAG 0.16.20 SDK on Linux x86_64 only",
+  "license": "LGPL-2.1-or-later; additional permissive notices are preserved in UPSTREAM-NOTICES.txt",
+  "modified": "GCC 12.4.0 from conda-forge gcc_impl_linux-64 12.4.0 h26ba24d_2; the recorded two downstream patches affect gcc/gcc.cc and libstdc++-v3/configure, not libquadmath. The VSAG recipe copies the runtime and strips debug information; no seekdb runtime source patch.",
+  "redistribution": "Retain the LGPL-2.1 text and upstream copyright/permission notices. Linux x86_64 packages must be distributed with their matching seekdb-relink-sources archive and SHA256 file; DELIVERY.json identifies that archive. The GCC Runtime Library Exception does not apply to this component. See SOURCE-AND-RELINK.txt.",
+  "source_offer": "The packaging command supplies the complete pinned GCC source, downstream patch/build recipe, matching SeekDB source and a standalone rebuild program in the companion source archive. Publish that archive alongside the binary/system packages. This is actual source delivery, not a written source offer.",
+  "evidence": "src/observer/observer_link_deps.bzl linux_x86_64; deps.lock.json VSAG 0.16.20 archive SHA256 d9b9d2d7f6122d6e4a2e60c46afa2ec7d3e3858db42c194687d234fd4f086a53; SDK manifest runtime SHA256 52c29d04c8e22190b8d0cc8a5803767bf878d61b6c60e0554d87b29d7f8ebf8f; runtime .comment identifies conda-forge GCC 12.4.0-2; GCC 12.4.0 COPYING.LIB and verbatim leading notices from 127 libquadmath source files; conda-forge gcc_impl_linux-64-12.4.0-h26ba24d_2.conda SHA256 635cd3d70ca6f4c3ad3f4b5837b5badb058f2416392592bd5914aa805f0bc28e, original libquadmath.a SHA256 514fb519f6fcaf8fe8281fb36a5ca3ebd16c6a4bb0f6c91d2fd5be2f0194872a; both original and SDK archives become byte-identical with GNU strip 2.35 -D --strip-debug, SHA256 d96096bb1c294e26a5f3bfc0deb0b90566902d9962ec5fe18a34de1c5de8a28d; exact source and recipe identities in SOURCE-AND-RELINK.txt",
+  "targets": [
+    "x86_64-unknown-linux-gnu"
+  ],
+  "license_files": [
+    "COPYING.LIB",
+    "UPSTREAM-NOTICES.txt",
+    "SOURCE-AND-RELINK.txt"
+  ],
+  "shipped_in": [
+    "engine"
+  ]
+}
