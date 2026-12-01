@@ -18,6 +18,7 @@
 
 #include "rust/config.h"
 #include "storage/blocksstable/ob_shared_macro_block_manager.h"
+#include "storage/blocksstable/ob_macro_block_checker.h"
 #include "share/rc/ob_server_runtime.h"
 
 #include "storage/tablet/ob_mds_schema_helper.h"
