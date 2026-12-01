@@ -491,7 +491,7 @@ int ObLobManager::compare(ObLobAccessParam& param_left,
   } else if (OB_FAIL(query(param_left, iter_left))) {
   } else if (OB_FAIL(query(param_right, iter_right))) {
   } else {
-    uint64_t read_buff_size = OB_MALLOC_MIDDLE_BLOCK_SIZE; // 64KB
+    uint64_t read_buff_size = MIDDLE_BLOCK_SIZE;
     char *read_buff = nullptr;
     char *charset_convert_buff_ptr = nullptr;
     bool need_convert_charset = (collation_left != CS_TYPE_BINARY);
