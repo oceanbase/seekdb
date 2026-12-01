@@ -640,21 +640,6 @@ impl BlockFile {
         self.inner.lock().allocated_mut(id).is_ok()
     }
 
-    /// Uses the caller's existing maintenance schedule; no worker is created.
-    pub fn extend_if_needed(
-        &self,
-        policy: GrowthPolicy,
-        budget: SpaceBudget,
-    ) -> Result<(), BlockError> {
-        policy.validate()?;
-        let mut state = self.inner.lock();
-        self.inner.reclaim_retired(&mut state);
-        if policy.needs_growth(state.slots.len() as u64, state.free.len() as u64) {
-            self.inner.extend(&mut state, policy, budget)?;
-        }
-        Ok(())
-    }
-
     #[cfg(test)]
     pub(crate) fn allocate_many(&self, count: usize) -> Result<Vec<BlockId>, BlockError> {
         let mut state = self.inner.lock();

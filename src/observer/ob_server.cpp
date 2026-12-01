@@ -1566,11 +1566,6 @@ int ObServer::stop()
     net_frame_.sql_nio_stop();
     FLOG_INFO("sql nio stopped");
 
-
-    FLOG_INFO("begin to stop storage object mgr");
-    OB_SERVER_BLOCK_MGR.stop();
-    FLOG_INFO("storage object mgr stopped");
-
     FLOG_INFO("begin to stop timer monitor");
     ObTimerMonitor::get_instance().stop();
     FLOG_INFO("timer monitor stopped");

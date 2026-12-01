@@ -45,14 +45,6 @@
   edit_level: DYNAMIC_EFFECTIVE
   description: "the percentage of disk space used by the data files. Range: [0,99] in integer"
 
-- name: _datafile_usage_upper_bound_percentage
-  type: INT
-  default: "90"
-  range: "[5,99]"
-  section: SSTABLE
-  edit_level: DYNAMIC_EFFECTIVE
-  description: "the percentage of disk space usage upper bound to trigger datafile extend. Range: [5,99] in integer"
-
 - name: enable_rpc_service
   type: BOOL
   default: "False"

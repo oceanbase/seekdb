@@ -124,7 +124,6 @@ pub mod ffi {
         max_bytes: u64,
         next_bytes: u64,
         reserved_bytes: u64,
-        usage_upper_percent: u8,
     }
 
     struct BlockOpenResult {
@@ -354,7 +353,6 @@ pub mod ffi {
         fn block_live(self: &BlockOwner, address: BlockAddress) -> bool;
         fn finish_marking(self: &BlockOwner) -> BlockStatus;
         fn sync_blocks(self: &BlockOwner) -> BlockStatus;
-        fn extend_blocks(self: &BlockOwner, policy: &BlockGrowth) -> BlockStatus;
         fn resize_blocks(
             self: &BlockOwner,
             bytes: u64,

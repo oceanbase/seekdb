@@ -20,7 +20,6 @@
 #include "rust/config.h"
 #include "ob_block_manager.h"
 #include <algorithm>
-#include "share/rc/ob_server_runtime.h"
 #include "storage/meta_store/storage_meta_service.h"
 
 using namespace oceanbase::common;
@@ -39,8 +38,7 @@ storage_io::BlockAddress block_address(const MacroBlockId &id)
 }
 
 ObBlockManager::ObBlockManager()
-    : default_block_size_(0), maintain_block_file_task_(*this),
-      timer_(), bad_block_lock_(),
+    : default_block_size_(0), bad_block_lock_(),
       data_file_(storage_io::new_block_owner()), data_path_{},
       initial_file_size_(0), disk_percentage_(0), is_inited_(false), is_started_(false) {}
 
@@ -199,7 +197,6 @@ int ObBlockManager::make_growth_policy(storage_io::BlockGrowth &policy) const
   } else {
     policy.max_bytes = config::datafile_maxsize();
     policy.next_bytes = config::datafile_next();
-    policy.usage_upper_percent = config::_datafile_usage_upper_bound_percentage();
     policy.reserved_bytes = reserved;
   }
   return ret;
@@ -240,8 +237,6 @@ int ObBlockManager::init(const int64_t block_size) {
   } else if (data_path_[0] == '\0' || block_size != default_block_size_
       || OB_UNLIKELY(block_size < DIO_READ_ALIGN_SIZE)) {
     ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(timer_.set_run_wrapper_with_ret(share::server_runtime()))) {
-  } else if (OB_FAIL(timer_.init("BlkMgr"))) {
   } else {
     default_block_size_ = block_size;
     is_inited_ = true;
@@ -261,14 +256,8 @@ int ObBlockManager::start(const int64_t reserved_size) {
 
   if (IS_NOT_INIT) {
     ret = OB_NOT_INIT;
-  } else if (OB_FAIL(open_file(reserved_size))) {
   } else {
-    if (!timer_.task_exist(maintain_block_file_task_)) {
-      if (OB_FAIL(timer_.schedule(maintain_block_file_task_, RECYCLE_DELAY_US, true))) {
-      }
-    }
-    if (OB_SUCC(ret) && OB_FAIL(timer_.start())) {
-    }
+    ret = open_file(reserved_size);
   }
   if (OB_FAIL(ret)) {
     LOG_DBA_ERROR_V2(OB_SERVER_BLOCK_MANAGER_START_FAIL, ret,
@@ -287,15 +276,7 @@ int ObBlockManager::start(const int64_t reserved_size) {
   return ret;
 }
 
-void ObBlockManager::stop() { timer_.stop(); }
-
-void ObBlockManager::wait() {
-  timer_.wait();
-  LOG_INFO("the block manager finish wait");
-}
-
 void ObBlockManager::destroy() {
-  timer_.destroy();
   {
     lib::ObMutexGuard bad_block_guard(bad_block_lock_);
     bad_block_infos_.destroy();
@@ -490,19 +471,6 @@ bool ObBlockManager::is_bad_block(const MacroBlockId &macro_block_id) {
     }
   }
   return is_exist;
-}
-
-void ObBlockManager::MaintainBlockFileTask::runTimerTask()
-{
-  blk_mgr_.extend_file_size_if_need();
-}
-
-int ObBlockManager::extend_file_size_if_need() {
-  if (IS_NOT_INIT) { return OB_NOT_INIT; }
-  storage_io::BlockGrowth policy{};
-  const int ret = make_growth_policy(policy);
-  return ret == OB_SUCCESS
-      ? convert_block_status(data_file_->extend_blocks(policy)) : ret;
 }
 
 ObBlockManager &ObBlockManager::get_instance() {

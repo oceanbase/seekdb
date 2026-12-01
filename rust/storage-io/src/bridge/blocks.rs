@@ -76,7 +76,6 @@ fn growth_policy(policy: &ffi::BlockGrowth) -> GrowthPolicy {
     GrowthPolicy {
         max_bytes: policy.max_bytes,
         next_bytes: policy.next_bytes,
-        usage_upper_percent: policy.usage_upper_percent,
     }
 }
 
@@ -419,16 +418,6 @@ impl BlockOwner {
             State::Marking(file) => file.sync(),
             State::Ready(file) => file.sync(),
         })
-    }
-
-    pub fn extend_blocks(&self, policy: &ffi::BlockGrowth) -> ffi::BlockStatus {
-        if matches!(*self.lock(), State::Marking(_)) {
-            return code_status(ffi::BlockCode::Ok);
-        }
-        self.with_ready(|file| {
-            file.extend_if_needed(growth_policy(policy), space_budget(policy.reserved_bytes))
-        })
-        .map_or_else(|status| status, |()| code_status(ffi::BlockCode::Ok))
     }
 
     pub fn resize_blocks(&self, bytes: u64, percentage: u8, reserved: u64) -> ffi::BlockStatus {

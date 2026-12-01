@@ -19,7 +19,6 @@
 
 #include "share/io_request.h"
 #include "lib/lock/ob_mutex.h"
-#include "lib/task/ob_timer.h"
 #include "storage/blocksstable/ob_block_sstable_struct.h"
 #include "storage/blocksstable/ob_storage_object_handle.h"
 #include "storage/blocksstable/ob_storage_object_rw_info.h"
@@ -79,8 +78,6 @@ public:
   int submit_write(const MacroBlockId &id, int64_t offset, const char *buffer, int64_t size,
       const common::ObIOFlag &flag, int64_t timeout_us, common::ObIOHandle &handle);
   int start(const int64_t reserved_size);
-  void stop();
-  void wait();
   void destroy();
   int alloc_object(ObStorageObjectHandle &object_handle);
   int async_write_object(const ObStorageObjectWriteInfo &write_info, ObStorageObjectHandle &handle);
@@ -117,34 +114,13 @@ private:
   ~ObBlockManager();
 
   int64_t get_total_block_size() const;
-  static const int64_t RECYCLE_DELAY_US = 30 * 1000 * 1000;
 
   bool is_bad_block(const MacroBlockId &macro_block_id);
-  int extend_file_size_if_need();
   int open_file(int64_t reserved_size);
   int make_growth_policy(storage_io::BlockGrowth &policy) const;
   int64_t get_max_block_size(int64_t reserved_size) const;
 
-private:
-  class MaintainBlockFileTask : public common::ObTimerTask
-  {
-  public:
-    MaintainBlockFileTask(ObBlockManager &blk_mgr)
-        : blk_mgr_(blk_mgr)
-    {
-      disable_timeout_check();
-    }
-    virtual ~MaintainBlockFileTask() = default;
-    virtual void runTimerTask() override;
-
-  private:
-    ObBlockManager &blk_mgr_;
-  };
-
   int64_t default_block_size_;
-
-  MaintainBlockFileTask maintain_block_file_task_;
-  common::ObTimer timer_;
 
   lib::ObMutex bad_block_lock_;
   common::ObArray<ObBadBlockInfo> bad_block_infos_;

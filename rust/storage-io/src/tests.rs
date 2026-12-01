@@ -1136,7 +1136,6 @@ fn growth_policy(max_blocks: u64) -> GrowthPolicy {
     GrowthPolicy {
         max_bytes: BLOCK * max_blocks,
         next_bytes: 0,
-        usage_upper_percent: 90,
     }
 }
 
@@ -1346,26 +1345,6 @@ fn manual_resize_rounds_preserves_data_and_does_not_require_auto_growth() {
     assert_eq!(&bytes, b"keep");
     drop(owner);
     assert_eq!(directory.open(2, false).snapshot().capacity, BLOCK * 5);
-}
-
-#[test]
-fn periodic_growth_leaves_healthy_capacity_unchanged_then_refills_low_space() {
-    let directory = Directory::new();
-    let owner = directory.open(20, false).finish_marking().unwrap();
-    owner
-        .extend_if_needed(growth_policy(40), SpaceBudget::default())
-        .unwrap();
-    assert_eq!(owner.snapshot().capacity, BLOCK * 20);
-    let allocated = owner.allocate_many(12).unwrap();
-    assert_eq!(allocated.len(), 12);
-    owner
-        .extend_if_needed(growth_policy(40), SpaceBudget::default())
-        .unwrap();
-    assert_eq!(owner.snapshot().capacity, BLOCK * 40);
-    assert_eq!(owner.snapshot().free_blocks, 27);
-    for block in allocated {
-        assert!(owner.region(block, 0..BLOCK).is_ok());
-    }
 }
 
 #[test]
