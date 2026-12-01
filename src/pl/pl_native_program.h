@@ -72,6 +72,12 @@ struct NativeSessionAssignment
   int64_t target_expression_;
 };
 
+struct NativeSqlScalar
+{
+  int64_t expression_;
+  std::vector<size_t> input_slots_;
+};
+
 struct NativeCursor
 {
   size_t slot_;
@@ -85,7 +91,7 @@ struct NativeCursor
 
 struct NativeCommand
 {
-  std::variant<NativeSql, NativeCall, NativeSignal, NativeCursor, NativeSessionAssignment> operation_;
+  std::variant<NativeSql, NativeCall, NativeSignal, NativeCursor, NativeSessionAssignment, NativeSqlScalar> operation_;
   std::vector<NativeBinding> bind_types_;
 };
 

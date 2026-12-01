@@ -23,6 +23,8 @@
 #include "sql/engine/expr/ob_expr_column_conv.h"
 #include "sql/resolver/expr/ob_raw_expr.h"
 
+#include <algorithm>
+
 namespace oceanbase::pl
 {
 using namespace common;
@@ -893,6 +895,54 @@ private:
     return true;
   }
 
+  bool bind_sql_scalar_inputs(const ObRawExpr *expr, NativeCommand &command, runtime::StatementSpec &spec,
+                              bool &requires_sql, int depth = 0)
+  {
+    if (expr == nullptr || depth >= MAX_DEPTH || expr->is_obj_access_expr() || expr->has_flag(CNT_ASSIGN_EXPR)) {
+      return false;
+    }
+    requires_sql |= expr->has_flag(CNT_PL_UDF) || expr->has_flag(CNT_SUB_QUERY)
+        || expr->get_expr_type() == T_FUN_UDF || expr->get_expr_type() == T_FUN_SUBQUERY
+        || expr->get_expr_type() == T_OP_GET_USER_VAR || expr->get_expr_type() == T_OP_GET_SYS_VAR;
+    if (expr->is_const_raw_expr()) {
+      if (static_cast<const ObConstRawExpr *>(expr)->get_value().is_unknown()) {
+        size_t slot = 0;
+        if (!local_slot(expr, slot)) {
+          return false;
+        }
+        auto &slots = std::get<NativeSqlScalar>(command.operation_).input_slots_;
+        if (std::find(slots.begin(), slots.end(), slot) == slots.end()) {
+          slots.push_back(slot);
+          return bind(expr, command, spec);
+        }
+      }
+      return true;
+    }
+    for (int64_t index = 0; index < expr->get_param_count(); ++index) {
+      if (!bind_sql_scalar_inputs(expr->get_param_expr(index), command, spec, requires_sql, depth + 1)) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  bool assign_sql_scalar(const ObRawExpr *expr, int64_t expression_index, size_t destination)
+  {
+    if (trigger_body_ || expr == nullptr || commands_.size() >= UINT32_MAX
+        || !supported_value(expr->get_result_type().get_obj_meta())) {
+      return false;
+    }
+    NativeCommand command{NativeSqlScalar{expression_index, {}}, {}};
+    runtime::StatementSpec spec{};
+    bool requires_sql = false;
+    if (!bind_sql_scalar_inputs(expr, command, spec, requires_sql) || !requires_sql) {
+      return false;
+    }
+    spec.outputs.push_back(destination);
+    emit_command(std::move(command), std::move(spec));
+    return true;
+  }
+
   void emit_command(NativeCommand &&command, runtime::StatementSpec &&spec, StatementOp op = StatementOp::Sql)
   {
     spec.op = op;
@@ -925,10 +975,11 @@ private:
           const auto *source = assignment.get_value_expr(index);
           size_t slot = 0;
           if (assignment_slot(assignment.get_into_expr(index), source, slot)) {
-            if (!expression(source, value)) {
+            if (expression(source, value)) {
+              emit(StatementOp::Assign, value, slot);
+            } else if (!assign_sql_scalar(source, assignment.get_value_index(index), slot)) {
               return false;
             }
-            emit(StatementOp::Assign, value, slot);
           } else if (!assign_session_variable(assignment, index)) {
             return false;
           }

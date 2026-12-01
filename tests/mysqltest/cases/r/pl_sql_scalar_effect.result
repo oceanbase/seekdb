@@ -1,0 +1,8 @@
+CALL scalar_caller(4, @native_result);
+SELECT @native_result;
+@native_result
+42
+CALL scalar_caller(NULL, @native_result);
+SELECT @native_result;
+@native_result
+NULL

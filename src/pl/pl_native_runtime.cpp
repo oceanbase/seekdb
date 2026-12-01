@@ -153,6 +153,52 @@ int invoke_routine(ObPLExecCtx &ctx, const NativeCall &routine, ParamStore &args
   return ret;
 }
 
+class ScalarBindings
+{
+public:
+  ScalarBindings(ParamStore &params, const std::vector<size_t> &slots) : params_(params), slots_(slots)
+  {}
+
+  ~ScalarBindings()
+  {
+    for (int64_t index = 0; index < original_.count(); ++index) {
+      params_.at(slots_[index]) = original_.at(index);
+    }
+  }
+
+  int install(const ParamStore &values)
+  {
+    int ret = OB_SUCCESS;
+    CK (slots_.size() == static_cast<size_t>(values.count()));
+    for (size_t index = 0; OB_SUCC(ret) && index < slots_.size(); ++index) {
+      const auto slot = slots_[index];
+      CK (slot < static_cast<size_t>(params_.count()));
+      if (OB_SUCC(ret)) {
+        OZ (original_.push_back(params_.at(slot)));
+        OX (params_.at(slot) = values.at(index));
+      }
+    }
+    return ret;
+  }
+
+private:
+  ParamStore &params_;
+  const std::vector<size_t> &slots_;
+  ObSEArray<ObObjParam, 4> original_;
+};
+
+int evaluate_sql_scalar(ObPLExecCtx &ctx, const NativeSqlScalar &request, const ParamStore &bindings,
+                        ParamStore &outputs)
+{
+  int ret = OB_SUCCESS;
+  ScalarBindings inputs(*ctx.params_, request.input_slots_);
+  ObObjParam value;
+  OZ (inputs.install(bindings));
+  OZ (ObSPIService::spi_calc_expr_at_idx(&ctx, request.expression_, OB_INVALID_INDEX, &value));
+  OZ (outputs.push_back(value));
+  return ret;
+}
+
 class CursorResources
 {
 public:
@@ -457,6 +503,8 @@ int ObPLExecState::execute_native(bool &used)
             code = ObSPIService::spi_set_variable_to_expr(&ctx, assignment->target_expression_, &bindings.at(0), false);
           } else if (const auto *cursor = std::get_if<NativeCursor>(&command.operation_); cursor != nullptr) {
             code = cursors.execute(*cursor, bindings, values);
+          } else if (const auto *scalar = std::get_if<NativeSqlScalar>(&command.operation_); scalar != nullptr) {
+            code = evaluate_sql_scalar(ctx, *scalar, bindings, values);
           } else {
             code = OB_ERR_UNEXPECTED;
           }
