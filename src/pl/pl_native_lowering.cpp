@@ -607,6 +607,53 @@ private:
     return otherwise == nullptr || add_arm_value(otherwise);
   }
 
+  bool compound_predicate(const ObRawExpr &expr, runtime::ExpressionSpec &spec, int depth)
+  {
+    const auto kind = expr.get_expr_type();
+    const bool range = kind == T_OP_BTW || kind == T_OP_NOT_BTW;
+    if (expr.get_param_count() != (range ? 3 : 2)) {
+      return false;
+    }
+    const auto *input = expr.get_param_expr(0);
+    const auto *operands = range ? &expr : expr.get_param_expr(1);
+    if (input == nullptr || operands == nullptr
+        || (!range && (operands->get_expr_type() != T_OP_ROW || operands->get_param_count() == 0))) {
+      return false;
+    }
+    const auto comparable = [](const ObObjMeta &type) {
+      return !type.is_lob() && (type.is_null() || type.is_integer_type() || is_native_decimal(type)
+          || is_native_binary(type) || is_native_text(type));
+    };
+    const auto &input_type = input->get_result_type().get_obj_meta();
+    size_t value = 0;
+    if (!comparable(input_type) || !expression(input, value, depth + 1)) {
+      return false;
+    }
+    spec.operands.push_back(value);
+    if (is_native_text(input_type)) {
+      spec.text_kind = string_kind(input_type);
+    }
+    for (int64_t index = range ? 1 : 0; index < operands->get_param_count(); ++index) {
+      const auto *member = operands->get_param_expr(index);
+      if (member == nullptr) {
+        return false;
+      }
+      const auto &type = member->get_result_type().get_obj_meta();
+      if (!comparable(type)
+          || !(input_type.is_null() || type.is_null()
+              || (input_type.is_integer_type() && type.is_integer_type())
+              || (is_native_decimal(input_type) && is_native_decimal(type))
+              || same_string_type(input_type, type))
+          || !expression(member, value, depth + 1)) {
+        return false;
+      }
+      spec.operands.push_back(value);
+    }
+    spec.op = range ? (kind == T_OP_BTW ? ExpressionOp::Between : ExpressionOp::NotBetween)
+                    : (kind == T_OP_IN ? ExpressionOp::In : ExpressionOp::NotIn);
+    return true;
+  }
+
   bool expression(const ObRawExpr *expr, size_t &root, int depth = 0)
   {
     if (expr == nullptr || depth >= MAX_DEPTH) {
@@ -636,6 +683,11 @@ private:
       return child != nullptr && enum_representation(*child, expr->get_result_type().get_obj_meta(), root, depth + 1);
     } else if (expr->get_expr_class() == ObRawExpr::EXPR_CASE_OPERATOR) {
       if (!case_expression(static_cast<const ObCaseOpRawExpr &>(*expr), spec, depth)) {
+        return false;
+      }
+    } else if (expr->get_expr_type() == T_OP_BTW || expr->get_expr_type() == T_OP_NOT_BTW
+               || expr->get_expr_type() == T_OP_IN || expr->get_expr_type() == T_OP_NOT_IN) {
+      if (!compound_predicate(*expr, spec, depth)) {
         return false;
       }
     } else if (T_FUN_COLUMN_CONV == expr->get_expr_type()
@@ -812,8 +864,11 @@ private:
           || spec.op == ExpressionOp::MulUnsigned || spec.op == ExpressionOp::DivUnsigned
           || spec.op == ExpressionOp::ModUnsigned;
       const bool null_test = spec.op == ExpressionOp::IsNull || spec.op == ExpressionOp::IsNotNull;
+      const bool truth_test = spec.op == ExpressionOp::IsTrue || spec.op == ExpressionOp::IsFalse
+          || spec.op == ExpressionOp::IsNotTrue || spec.op == ExpressionOp::IsNotFalse;
       const bool logical = spec.op == ExpressionOp::And || spec.op == ExpressionOp::Or
-          || spec.op == ExpressionOp::Not || spec.op == ExpressionOp::Truth;
+          || spec.op == ExpressionOp::Xor || spec.op == ExpressionOp::Not || spec.op == ExpressionOp::Truth
+          || truth_test;
       const bool concatenate = spec.op == ExpressionOp::Concat;
       const bool byte_length = spec.op == ExpressionOp::ByteLength;
       const bool first_value = spec.op == ExpressionOp::FirstNonNull;
@@ -830,7 +885,7 @@ private:
       ObScale comparison_scale = -1;
       ObCollationType comparison_collation = CS_TYPE_INVALID;
       size_t concat_bound = 0;
-      const int64_t operands = null_test ? 1 : expr->get_param_count();
+      const int64_t operands = null_test || truth_test ? 1 : expr->get_param_count();
       for (int64_t index = 0; index < operands; ++index) {
         const ObRawExpr *operand = expr->get_param_expr(index);
         if (operand == nullptr) {
@@ -1005,11 +1060,24 @@ private:
       case T_OP_IS:
       case T_OP_IS_NOT: {
         const auto *right = expr.get_param_count() == 2 ? expr.get_param_expr(1) : nullptr;
-        op = expr.get_expr_type() == T_OP_IS ? ExpressionOp::IsNull : ExpressionOp::IsNotNull;
-        return right != nullptr && right->get_expr_type() == T_NULL;
+        if (right == nullptr || !right->is_const_raw_expr()) {
+          return false;
+        }
+        const bool negated = expr.get_expr_type() == T_OP_IS_NOT;
+        if (right->get_expr_type() == T_NULL) {
+          op = negated ? ExpressionOp::IsNotNull : ExpressionOp::IsNull;
+        } else if (right->get_expr_type() == T_BOOL) {
+          const auto &value = static_cast<const ObConstRawExpr *>(right)->get_value();
+          op = value.is_true() ? (negated ? ExpressionOp::IsNotTrue : ExpressionOp::IsTrue)
+                               : (negated ? ExpressionOp::IsNotFalse : ExpressionOp::IsFalse);
+        } else {
+          return false;
+        }
+        return true;
       }
       case T_OP_AND: op = ExpressionOp::And; return true;
       case T_OP_OR: op = ExpressionOp::Or; return true;
+      case T_OP_XOR: op = ExpressionOp::Xor; return true;
       case T_OP_NOT: op = ExpressionOp::Not; return true;
       case T_OP_BOOL: op = ExpressionOp::Truth; return true;
       case T_FUN_SYS_COALESCE:

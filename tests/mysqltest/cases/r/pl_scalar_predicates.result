@@ -1,0 +1,27 @@
+SELECT numeric_between(1,1,4) AS inclusive, numeric_between(7,NULL,4) AS false_result,
+numeric_between(4,NULL,7) AS unknown_bound, numeric_between(NULL,2,3) AS unknown_value;
+inclusive	false_result	unknown_bound	unknown_value
+1	0	NULL	NULL
+SELECT text_not_between('BC','b','d') AS case_insensitive, text_not_between('z','q','A') AS outside_range;
+case_insensitive	outside_range
+0	1
+SELECT bound_order(NULL,10,9223372036854775807) AS skip_bounds;
+skip_bounds
+NULL
+SELECT bound_order(1,10,9223372036854775807);
+ERROR 22003: BIGINT value is out of range in ''(9223372036854775807 + 1)''
+SELECT list_order(1,9223372036854775807) AS first_match, list_order(NULL,9223372036854775807) AS null_input,
+list_order(10,3) AS null_member, list_negative(2,5) AS absent;
+first_match	null_input	null_member	absent
+1	NULL	NULL	1
+SELECT list_order(2,9223372036854775807);
+ERROR 22003: BIGINT value is out of range in ''(9223372036854775807 + 1)''
+SELECT truth_bits(NULL) AS null_value, truth_bits(0) AS false_value, truth_bits(-2) AS true_value;
+null_value	false_value	true_value
+12	6	9
+SELECT xor_order(NULL,9223372036854775807) AS short_circuit, xor_order(1,1) AS even_parity,
+xor_order(0,1) AS odd_parity;
+short_circuit	even_parity	odd_parity
+NULL	0	1
+SELECT xor_order(1,9223372036854775807);
+ERROR 22003: BIGINT value is out of range in ''(9223372036854775807 + 1)''

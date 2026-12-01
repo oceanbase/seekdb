@@ -19,7 +19,7 @@ use sql_scalar::{
     BinaryOp, CalendarDate, CalendarDateTime, CaseSelector, CollationCoercibility, Comparison,
     DecimalDisplay, DecimalOp, DecimalType, DivisionByZero, EnumSetInner, EnumSetKind, EnumSetType,
     IntegerOperation, IntegerType, IntegerWidth, Node, OverflowPolicy, SqlCollation, Temporal,
-    TextCollation, TextType, Value,
+    TextCollation, TextType, Truth, Value,
 };
 use std::sync::Arc;
 
@@ -106,10 +106,19 @@ mod ffi {
         NullSafeEq,
         And,
         Or,
+        Xor,
         Not,
         Truth,
         IsNull,
         IsNotNull,
+        IsTrue,
+        IsFalse,
+        IsNotTrue,
+        IsNotFalse,
+        Between,
+        NotBetween,
+        In,
+        NotIn,
         CastSigned,
         CastUnsigned,
         CastDecimal,
@@ -573,10 +582,38 @@ fn expression(spec: &ffi::ExpressionSpec, slots: usize) -> Option<Node> {
         Op::NullSafeEq => compare(Comparison::NullSafeEq),
         Op::And => Some(Node::And(operands.to_vec())),
         Op::Or => Some(Node::Or(operands.to_vec())),
+        Op::Xor if operands.len() >= 2 => Some(Node::Xor(operands.to_vec())),
         Op::Not => unary(Node::Not),
         Op::Truth => unary(Node::Truth),
         Op::IsNull => unary(Node::IsNull),
         Op::IsNotNull => unary(Node::IsNotNull),
+        Op::IsTrue | Op::IsFalse | Op::IsNotTrue | Op::IsNotFalse => {
+            let [input] = *operands else { return None };
+            Some(Node::IsTruth {
+                input,
+                expected: Truth::from(matches!(spec.op, Op::IsTrue | Op::IsNotTrue)),
+                negated: matches!(spec.op, Op::IsNotTrue | Op::IsNotFalse),
+            })
+        }
+        Op::Between | Op::NotBetween => {
+            let [input, lower, upper] = *operands else { return None };
+            Some(Node::Between {
+                input,
+                lower,
+                upper,
+                collation: native_collation(spec.text_kind),
+                negated: spec.op == Op::NotBetween,
+            })
+        }
+        Op::In | Op::NotIn if operands.len() >= 2 => {
+            let (input, members) = operands.split_first()?;
+            Some(Node::In {
+                input: *input,
+                members: members.to_vec(),
+                collation: native_collation(spec.text_kind),
+                negated: spec.op == Op::NotIn,
+            })
+        }
         Op::FirstNonNull if !operands.is_empty() => Some(Node::FirstNonNull {
             inputs: operands.to_vec(),
             text_type: text_type(),

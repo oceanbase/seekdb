@@ -204,6 +204,16 @@ pub enum Truth {
     Unknown,
 }
 
+impl Truth {
+    fn negated(self) -> Self {
+        match self {
+            Self::False => Self::True,
+            Self::True => Self::False,
+            Self::Unknown => Self::Unknown,
+        }
+    }
+}
+
 impl From<bool> for Truth {
     fn from(value: bool) -> Self {
         if value {
@@ -510,10 +520,29 @@ pub enum Node {
     Binary(BinaryOp, NodeId, NodeId),
     And(Vec<NodeId>),
     Or(Vec<NodeId>),
+    Xor(Vec<NodeId>),
     Not(NodeId),
     Truth(NodeId),
     IsNull(NodeId),
     IsNotNull(NodeId),
+    IsTruth {
+        input: NodeId,
+        expected: Truth,
+        negated: bool,
+    },
+    Between {
+        input: NodeId,
+        lower: NodeId,
+        upper: NodeId,
+        collation: Option<TextCollation>,
+        negated: bool,
+    },
+    In {
+        input: NodeId,
+        members: Vec<NodeId>,
+        collation: Option<TextCollation>,
+        negated: bool,
+    },
     FirstNonNull {
         inputs: Vec<NodeId>,
         text_type: Option<TextType>,
@@ -597,6 +626,7 @@ impl Program {
                 }
                 Node::And(children)
                 | Node::Or(children)
+                | Node::Xor(children)
                 | Node::FirstNonNull { inputs: children, .. }
                 | Node::Concat { inputs: children, .. } => {
                     for &child in children {
@@ -609,6 +639,18 @@ impl Program {
                 | Node::IsNotNull(child)
                 | Node::ByteLength(child) => {
                     visit(*child)?;
+                }
+                Node::IsTruth { input, .. } => visit(*input)?,
+                Node::Between { input, lower, upper, .. } => {
+                    visit(*input)?;
+                    visit(*lower)?;
+                    visit(*upper)?;
+                }
+                Node::In { input, members, .. } => {
+                    visit(*input)?;
+                    for &member in members {
+                        visit(member)?;
+                    }
                 }
                 Node::Case { selector, arms, otherwise, .. } => {
                     if let Some(selector) = selector {
@@ -673,15 +715,63 @@ impl Program {
                 }
                 .into())
             }
-            Node::Not(id) => Ok(match child(*id)?.truth()? {
-                Truth::False => Truth::True,
-                Truth::True => Truth::False,
-                Truth::Unknown => Truth::Unknown,
+            Node::Xor(children) => {
+                let mut parity = false;
+                for &id in children {
+                    match child(id)?.truth()? {
+                        Truth::Unknown => return Ok(Value::Null),
+                        Truth::True => parity = !parity,
+                        Truth::False => {}
+                    }
+                }
+                Ok(Truth::from(parity).into())
             }
-            .into()),
+            Node::Not(id) => Ok(child(*id)?.truth()?.negated().into()),
             Node::Truth(id) => Ok(child(*id)?.truth()?.into()),
             Node::IsNull(id) => Ok(Truth::from(child(*id)?.is_null()).into()),
             Node::IsNotNull(id) => Ok(Truth::from(!child(*id)?.is_null()).into()),
+            Node::IsTruth { input, expected, negated } => {
+                let matches = child(*input)?.truth()? == *expected;
+                Ok(Truth::from(matches ^ *negated).into())
+            }
+            Node::Between { input, lower, upper, collation, negated } => {
+                let value = child(*input)?;
+                if value.is_null() {
+                    return Ok(Value::Null);
+                }
+                // Both bounds are evaluated for a non-NULL value.
+                let lower = child(*lower)?;
+                let upper = child(*upper)?;
+                let value = value.as_ref();
+                let result = if (!lower.is_null()
+                    && value.compare_with_collation(lower.as_ref(), *collation)?.is_lt())
+                    || (!upper.is_null()
+                        && value.compare_with_collation(upper.as_ref(), *collation)?.is_gt())
+                {
+                    Truth::False
+                } else if lower.is_null() || upper.is_null() {
+                    Truth::Unknown
+                } else {
+                    Truth::True
+                };
+                Ok(if *negated { result.negated() } else { result }.into())
+            }
+            Node::In { input, members, collation, negated } => {
+                let value = child(*input)?;
+                if value.is_null() {
+                    return Ok(Value::Null);
+                }
+                let mut contains_null = false;
+                for &id in members {
+                    let member = child(id)?;
+                    if member.is_null() {
+                        contains_null = true;
+                    } else if value.as_ref().compare_with_collation(member.as_ref(), *collation)?.is_eq() {
+                        return Ok(Truth::from(!*negated).into());
+                    }
+                }
+                Ok(if contains_null { Truth::Unknown } else { Truth::from(*negated) }.into())
+            }
             Node::FirstNonNull { inputs, text_type } => {
                 for &id in inputs {
                     let mut value = child(id)?;
