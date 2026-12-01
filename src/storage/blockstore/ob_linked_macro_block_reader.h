@@ -17,7 +17,7 @@
 #pragma once
 
 #include "storage/blocksstable/ob_block_sstable_struct.h"
-#include "storage/blocksstable/ob_macro_block_handle.h"
+#include "storage/blocksstable/ob_storage_object_handle.h"
 #include "storage/blockstore/ob_linked_macro_block_struct.h"
 #include "storage/meta_mem/ob_meta_obj_struct.h"
 

@@ -41,7 +41,6 @@ struct ObTabletBlockInfo;
 namespace blocksstable
 {
 
-class ObMacroBlockHandle;
 struct ObMacroBlocksWriteCtx;
 class ObObjectManager;
 
@@ -80,28 +79,6 @@ public:
   int64_t check_time_;
 };
 
-struct ObMacroBlockReadInfo final
-{
-public:
-  ObMacroBlockReadInfo()
-    : macro_block_id_(), offset_(), size_(), io_timeout_ms_(DEFAULT_IO_WAIT_TIME_MS),
-    io_desc_()
-  {}
-  ~ObMacroBlockReadInfo() = default;
-  OB_INLINE bool is_valid() const
-  {
-    return is_valid_storage_read(macro_block_id_, offset_, size_, io_desc_);
-  }
-  TO_STRING_KV(K_(offset), K_(size), K_(io_timeout_ms), K_(io_desc),
-      K_(macro_block_id));
-public:
-  blocksstable::MacroBlockId macro_block_id_;
-  int64_t offset_;
-  int64_t size_;
-  int64_t io_timeout_ms_;
-  common::ObIOFlag io_desc_;
-};
-
 class ObBlockManager
 {
 public:
@@ -133,22 +110,6 @@ public:
   void wait();
   void destroy();
   int alloc_object(ObStorageObjectHandle &object_handle);
-
-  // block interfaces
-  int alloc_block(
-      ObMacroBlockHandle &macro_handle);
-  static int async_read_block(
-      const ObMacroBlockReadInfo &read_info,
-      ObMacroBlockHandle &macro_handle);
-  static int async_write_block(
-      const ObMacroBlockWriteInfo &write_info,
-      ObMacroBlockHandle &macro_handle);
-  static int write_block(
-      const ObMacroBlockWriteInfo &write_info,
-      ObMacroBlockHandle &macro_handle);
-  static int read_block(
-      const ObMacroBlockReadInfo &read_info,
-      ObMacroBlockHandle &macro_handle);
 
   int64_t get_free_macro_block_count() const;
   int64_t get_used_macro_block_count() const;
@@ -304,7 +265,7 @@ private:
 private:
   int get_macro_block_info(const MacroBlockId &macro_id,
                            ObMacroBlockInfo &macro_block_info,
-                           ObMacroBlockHandle &macro_block_handle);
+                           ObStorageObjectHandle &macro_block_handle);
   bool is_bad_block(const MacroBlockId &macro_block_id);
   int mark_macro_blocks(
       MacroBlkIdMap &mark_info,
@@ -387,7 +348,7 @@ private:
     void reset();
 
   private:
-    int check_block(ObMacroBlockHandle &macro_block_handle);
+    int check_block(ObStorageObjectHandle &macro_block_handle);
     void inspect_bad_block();
 
   private:

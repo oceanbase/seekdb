@@ -56,7 +56,7 @@ struct ObMicroBlockDataHandle {
   blocksstable::ObMicroBlockInfo micro_info_;
   blocksstable::ObMicroBlockDesMeta des_meta_;
   blocksstable::ObMicroBlockBufferHandle cache_handle_;
-  blocksstable::ObMacroBlockHandle io_handle_;
+  blocksstable::ObStorageObjectHandle io_handle_;
   ObIAllocator *allocator_;
   blocksstable::ObMicroBlockData loaded_index_block_data_;
   bool is_loaded_index_block_;

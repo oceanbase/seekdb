@@ -229,7 +229,6 @@ STORAGE_INTERFACE_CLOSURE_HEADERS = [
     "blocksstable/ob_macro_block_checker.h",
     "blocksstable/ob_macro_block_common_header.h",
     "blocksstable/ob_macro_block_flusher.h",
-    "blocksstable/ob_macro_block_handle.h",
     "blocksstable/ob_macro_block_id.h",
     "blocksstable/ob_macro_block_meta.h",
     "blocksstable/ob_macro_block_reader.h",

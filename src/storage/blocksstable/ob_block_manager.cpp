@@ -364,55 +364,6 @@ int ObBlockManager::alloc_object(ObStorageObjectHandle &handle)
   return ret;
 }
 
-int ObBlockManager::alloc_block(ObMacroBlockHandle &handle)
-{
-  MacroBlockId id;
-  int ret = allocate_id(id);
-  if (OB_SUCC(ret)) {
-    if (OB_FAIL(handle.set_macro_block_id(id))) {
-      release_block(id);
-    } else {
-      ATOMIC_AAF(&alloc_num_, 1);
-      FLOG_INFO("successfully alloc block", K(id));
-    }
-  }
-  return ret;
-}
-
-int ObBlockManager::async_read_block(const ObMacroBlockReadInfo &read_info,
-                                     ObMacroBlockHandle &macro_handle) {
-  return macro_handle.async_read(read_info);
-}
-
-int ObBlockManager::async_write_block(const ObMacroBlockWriteInfo &write_info,
-                                      ObMacroBlockHandle &macro_handle) {
-  int ret = OB_SUCCESS;
-  if (OB_UNLIKELY(!write_info.is_valid())) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(OB_SERVER_BLOCK_MGR.alloc_block(macro_handle))) {
-  } else if (OB_FAIL(macro_handle.async_write(write_info))) {
-  }
-  return ret;
-}
-
-int ObBlockManager::read_block(const ObMacroBlockReadInfo &read_info,
-                               ObMacroBlockHandle &macro_handle) {
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(async_read_block(read_info, macro_handle))) {
-  } else if (OB_FAIL(macro_handle.wait())) {
-  }
-  return ret;
-}
-
-int ObBlockManager::write_block(const ObMacroBlockWriteInfo &write_info,
-                                ObMacroBlockHandle &macro_handle) {
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(async_write_block(write_info, macro_handle))) {
-  } else if (OB_FAIL(macro_handle.wait())) {
-  }
-  return ret;
-}
-
 int ObBlockManager::first_mark_device() {
   int ret = OB_SUCCESS;
   if (IS_NOT_INIT) { return OB_NOT_INIT; }
@@ -466,7 +417,7 @@ int64_t ObBlockManager::get_total_block_size() const {
 
 int ObBlockManager::get_macro_block_info(
     const MacroBlockId &macro_id, ObMacroBlockInfo &macro_block_info,
-    ObMacroBlockHandle &macro_block_handle) {
+    ObStorageObjectHandle &macro_block_handle) {
   int ret = OB_SUCCESS;
   BlockInfo block_info;
   bool has_inc_ref = false;
@@ -1190,13 +1141,13 @@ void ObBlockManager::InspectBadBlockTask::runTimerTask() {
 }
 
 int ObBlockManager::InspectBadBlockTask::check_block(
-    ObMacroBlockHandle &macro_block_handle) {
+    ObStorageObjectHandle &macro_block_handle) {
   int ret = OB_SUCCESS;
   if (OB_UNLIKELY(!macro_block_handle.is_valid())) {
     ret = OB_INVALID_ARGUMENT;
   } else {
     const MacroBlockId &macro_id = macro_block_handle.get_macro_id();
-    ObMacroBlockReadInfo read_info;
+    ObStorageObjectReadInfo read_info;
     read_info.io_timeout_ms_ = std::max(config::_data_storage_io_timeout() / 1000,
                                         DEFAULT_IO_WAIT_TIME_MS);
     read_info.macro_block_id_ = macro_id;
@@ -1204,8 +1155,7 @@ int ObBlockManager::InspectBadBlockTask::check_block(
     read_info.size_ = OB_STORAGE_OBJECT_MGR.get_macro_block_size();
     read_info.io_desc_.set_sys_module_id(ObIOModule::INSPECT_BAD_BLOCK_IO);
 
-    if (OB_FAIL(ObBlockManager::async_read_block(read_info,
-                                                        macro_block_handle))) {
+    if (OB_FAIL(macro_block_handle.async_read(read_info))) {
     } else if (OB_FAIL(macro_block_handle.wait())) {
     } else if (macro_block_handle.get_data_size() != read_info.size_) {
       ret = OB_ERR_UNEXPECTED;
@@ -1299,7 +1249,7 @@ void ObBlockManager::InspectBadBlockTask::inspect_bad_block() {
 
       const MacroBlockId &macro_id = macro_ids.at(last_macro_idx_);
       ObMacroBlockInfo block_info;
-      ObMacroBlockHandle macro_block_handle;
+      ObStorageObjectHandle macro_block_handle;
       if (OB_FAIL(blk_mgr_.get_macro_block_info(macro_id, block_info,
                                                 macro_block_handle))) {
       } else if (OB_UNLIKELY(block_info.is_free_)) {

@@ -94,7 +94,6 @@ STORAGE_UNITY_GROUPS = [
             "src/storage/blocksstable/ob_macro_block_checker.cpp",
             "src/storage/blocksstable/ob_macro_block_common_header.cpp",
             "src/storage/blocksstable/ob_macro_block_flusher.cpp",
-            "src/storage/blocksstable/ob_macro_block_handle.cpp",
             "src/storage/blocksstable/ob_macro_block_id.cpp",
             "src/storage/blocksstable/ob_macro_block_meta_mgr.cpp",
             "src/storage/blocksstable/ob_macro_block_meta.cpp",

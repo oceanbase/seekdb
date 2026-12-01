@@ -105,33 +105,7 @@ int ObStorageObjectHandle::report_bad_block() const
 }
 
 
-
 int ObStorageObjectHandle::async_read(const ObStorageObjectReadInfo &read_info,
-    std::unique_ptr<storage_io::CallbackAdapter> callback)
-{
-  int ret = OB_SUCCESS;
-  if (OB_UNLIKELY(!read_info.is_valid())) {
-    ret = OB_INVALID_ARGUMENT;
-  } else {
-    if (OB_FAIL(sn_async_read(read_info, std::move(callback)))) {
-    }
-  }
-  return ret;
-}
-
-int ObStorageObjectHandle::async_write(const ObStorageObjectWriteInfo &write_info)
-{
-  int ret = OB_SUCCESS;
-  if (OB_UNLIKELY(!write_info.is_valid())) {
-    ret = OB_INVALID_ARGUMENT;
-  } else {
-    if (OB_FAIL(sn_async_write(write_info))) {
-    }
-  }
-  return ret;
-}
-
-int ObStorageObjectHandle::sn_async_read(const ObStorageObjectReadInfo &read_info,
     std::unique_ptr<storage_io::CallbackAdapter> callback)
 {
   int ret = OB_SUCCESS;
@@ -148,19 +122,18 @@ int ObStorageObjectHandle::sn_async_read(const ObStorageObjectReadInfo &read_inf
   return ret;
 }
 
-int ObStorageObjectHandle::sn_async_write(const ObStorageObjectWriteInfo &write_info)
+int ObStorageObjectHandle::async_write(const ObStorageObjectWriteInfo &write_info)
 {
   int ret = OB_SUCCESS;
-  if (OB_FAIL(ObBlockManager::submit_handle_write(macro_id_, write_info, io_handle_))) {
+  if (OB_UNLIKELY(!write_info.is_valid())) {
+    ret = OB_INVALID_ARGUMENT;
+  } else if (OB_FAIL(ObBlockManager::submit_handle_write(macro_id_, write_info, io_handle_))) {
+    reset();
   } else {
     FLOG_INFO("Async write macro block", K(macro_id_));
   }
-  if (OB_FAIL(ret)) {
-    reset();
-  }
   return ret;
 }
-
 
 int ObStorageObjectHandle::wait()
 {
@@ -199,6 +172,38 @@ int ObStorageObjectHandle::set_macro_block_id(const MacroBlockId &macro_block_id
     }
   }
   return ret;
+}
+
+ObStorageObjectsHandle::ObStorageObjectsHandle()
+{
+  macro_id_list_.set_attr(ObMemAttr("MacroIdList"));
+}
+
+ObStorageObjectsHandle::~ObStorageObjectsHandle()
+{
+  reset();
+}
+
+int ObStorageObjectsHandle::add(const MacroBlockId &macro_id)
+{
+  int ret = OB_SUCCESS;
+  if (OB_FAIL(macro_id_list_.push_back(macro_id))) {
+  } else if (OB_FAIL(OB_SERVER_BLOCK_MGR.inc_ref(macro_id))) {
+    macro_id_list_.pop_back();
+  }
+  return ret;
+}
+
+void ObStorageObjectsHandle::reset()
+{
+  for (int64_t i = 0; i < macro_id_list_.count(); ++i) {
+    const auto &macro_id = macro_id_list_.at(i);
+    const int ret = OB_SERVER_BLOCK_MGR.dec_ref(macro_id);
+    if (OB_SUCCESS != ret) {
+      LOG_ERROR_RET(ret, "failed to dec macro block ref cnt", K(macro_id));
+    }
+  }
+  macro_id_list_.reset();
 }
 
 } // namespace blocksstable

@@ -18,7 +18,6 @@
 #define OCEANBASE_STORAGE_BLOCKSTORE_OB_OBJECT_READER_WRITER_H_
 
 #include "storage/meta_mem/ob_meta_obj_struct.h"
-#include "storage/blocksstable/ob_macro_block_handle.h"
 #include "storage/blocksstable/ob_macro_block_id.h"
 #include "storage/blocksstable/ob_data_buffer.h"
 #include "storage/blocksstable/ob_storage_object_handle.h"

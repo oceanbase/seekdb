@@ -17,7 +17,7 @@
 #ifndef OCEANBASE_BLOCKSSTABLE_OB_SHARED_MACRO_BLOCK_MANAGER
 #define OCEANBASE_BLOCKSSTABLE_OB_SHARED_MACRO_BLOCK_MANAGER
 
-#include "storage/blocksstable/ob_macro_block_handle.h"
+#include "storage/blocksstable/ob_storage_object_handle.h"
 #include "lib/hash/ob_linear_hash_map.h"
 #include "storage/blocksstable/ob_block_manager.h"
 #include "lib/task/ob_timer.h"
@@ -163,7 +163,7 @@ private:
       ObIndexBlockRebuilder *&index_block_rebuilder);
   int read_sstable_block(
       const ObSSTable &sstable,
-      ObMacroBlockHandle &block_handle);
+      ObStorageObjectHandle &block_handle);
   int create_new_sstable(
       common::ObArenaAllocator &allocator,
       const ObSSTableMergeRes &res,
@@ -178,7 +178,7 @@ private:
     const int64_t size);
   static int do_write_block(
       const MacroBlockId& macro_id,
-      const ObMacroBlockWriteInfo &write_info,
+      const ObStorageObjectWriteInfo &write_info,
       ObBlockInfo &block_info);
   DISALLOW_COPY_AND_ASSIGN(ObSharedMacroBlockMgr);
 
@@ -190,7 +190,7 @@ private:
   const static int64_t FAILURE_COUNT_INTERVAL = 10;
 
 private:
-  ObMacroBlockHandle macro_handle_;
+  ObStorageObjectHandle macro_handle_;
   int64_t offset_;
   char *common_header_buf_;
   int64_t header_size_;

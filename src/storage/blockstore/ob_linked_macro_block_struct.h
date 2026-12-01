@@ -18,7 +18,6 @@
 
 #include "lib/utility/ob_print_utils.h"
 #include "storage/blocksstable/ob_macro_block_id.h"
-#include "storage/blocksstable/ob_macro_block_handle.h"
 
 namespace oceanbase
 {

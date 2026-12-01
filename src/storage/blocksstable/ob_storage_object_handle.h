@@ -17,6 +17,7 @@
 #ifndef OCEANBASE_STORAGE_BLOCKSSTABLE_OB_OBJECT_HANDLE_H_
 #define OCEANBASE_STORAGE_BLOCKSSTABLE_OB_OBJECT_HANDLE_H_
 
+#include "lib/container/ob_array.h"
 #include "share/io_request.h"
 #include "storage/blocksstable/ob_macro_block_id.h"
 namespace oceanbase
@@ -29,13 +30,14 @@ namespace blocksstable
 {
 struct ObStorageObjectReadInfo;
 struct ObStorageObjectWriteInfo;
-class ObMacroBlockWriter;
+class ObSharedMacroBlockMgr;
 
 class ObStorageObjectHandle final
 {
   // for call set_macro_block_id
   friend class ObObjectManager; // in ObObjectManager::ss_get_object_id
-  friend class ObBlockManager; // in ObBlockManager::alloc_object
+  friend class ObBlockManager;
+  friend class ObSharedMacroBlockMgr;
   friend class storage::ObBloomFilterBuildTask; // keeps the macro block alive while the task is queued
 public:
   ObStorageObjectHandle() = default;
@@ -44,7 +46,6 @@ public:
   ObStorageObjectHandle &operator=(const ObStorageObjectHandle &other);
   void reset();
   void reuse();
-  void reset_macro_id();
   bool is_valid() const { return io_handle_.is_valid(); }
   bool is_empty() const { return io_handle_.is_empty(); }
   OB_INLINE bool is_finished() const { return io_handle_.is_empty() || io_handle_.is_finished(); }
@@ -60,7 +61,6 @@ public:
     return callback != nullptr ? callback->micro_blocks() : nullptr;
   }
   const MacroBlockId& get_macro_id() const { return macro_id_; }
-  common::ObIOHandle &get_io_handle() { return io_handle_; }
   int64_t get_data_size() const { return io_handle_.get_data_size(); }
   int async_read(const ObStorageObjectReadInfo &read_info,
       std::unique_ptr<storage_io::CallbackAdapter> callback = nullptr);
@@ -71,15 +71,28 @@ public:
 
 private:
   int set_macro_block_id(const MacroBlockId &macro_block_id);
+  void reset_macro_id();
   int report_bad_block() const;
-  
-  int sn_async_read(const ObStorageObjectReadInfo &read_info,
-      std::unique_ptr<storage_io::CallbackAdapter> callback);
-  int sn_async_write(const ObStorageObjectWriteInfo &write_info);
 
-private:
   MacroBlockId macro_id_;
   common::ObIOHandle io_handle_;
+};
+
+class ObStorageObjectsHandle final
+{
+public:
+  ObStorageObjectsHandle();
+  ~ObStorageObjectsHandle();
+  int add(const MacroBlockId &macro_id);
+  int64_t count() const { return macro_id_list_.count(); }
+  MacroBlockId at(const int64_t i) const { return macro_id_list_.at(i); }
+  common::ObIArray<MacroBlockId> &get_macro_id_list() { return macro_id_list_; }
+  void reset();
+  TO_STRING_KV(K_(macro_id_list));
+
+private:
+  common::ObArray<MacroBlockId> macro_id_list_;
+  DISALLOW_COPY_AND_ASSIGN(ObStorageObjectsHandle);
 };
 
 } // namespace blocksstable
