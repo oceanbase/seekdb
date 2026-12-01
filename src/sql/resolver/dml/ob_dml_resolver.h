@@ -323,6 +323,7 @@ public:
   virtual int resolve_table(const peg::Node &parse_tree, TableItem *&table_item);
   int lower_stored_column(const TableItem &table, const share::schema::ObColumnSchemaV2 &column,
                           ObDMLStmt &stmt, ObRawExpr *&expr);
+  int share_resolved_expr(ObRawExpr *&expr);
   int resolve_all_basic_table_columns(const TableItem &table_item,
                                       bool included_hidden,
                                       common::ObIArray<ColumnItem> *column_items);

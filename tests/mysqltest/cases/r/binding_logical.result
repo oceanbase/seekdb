@@ -57,3 +57,13 @@ id	amount
 2	99
 ROLLBACK;
 DROP TABLE logical_rows;
+CREATE TABLE logical_warnings (input BLOB);
+INSERT INTO logical_warnings VALUES ('blob type');
+SET ob_enable_plan_cache = OFF;
+SELECT input OR input AS first, input OR input AS second FROM logical_warnings;
+first	second
+0	0
+SHOW WARNINGS;
+Level	Code	Message
+Warning	1292	Truncated incorrect DOUBLE value: 'blob type'
+DROP TABLE logical_warnings;

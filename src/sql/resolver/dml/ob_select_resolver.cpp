@@ -1187,10 +1187,11 @@ struct BoundExpressions {
   ObDMLStmt &stmt;
   ObResolverParams &params;
   const binding::StatementBinding &bound;
+  ObDMLResolver &resolver;
   ObSEArray<ObRawExpr *, 4> coalesced;
-  ObDMLResolver *stored_column_resolver = nullptr;
 
   int lower(const binding::ExpressionBinding &expression, ObRawExpr *&expr);
+  int share(ObRawExpr *&expr);
   int lower_operation(const binding::OperationBinding &operation, ObRawExpr *&expr);
   int lower_operands(const binding::OperationBinding &operation, ObOpRawExpr &expr);
   int predicates(const rust::Vec<binding::OperationBinding> &predicates,
@@ -1212,7 +1213,7 @@ int BoundExpressions::lower(const binding::ExpressionBinding &value, ObRawExpr *
       TableItem *table = value.relation < static_cast<size_t>(stmt.get_table_size())
           ? stmt.get_table_item(value.relation) : nullptr;
       CK(OB_NOT_NULL(schema), OB_NOT_NULL(table));
-      OZ(binding::lower_column(value.integer, *schema, *table, stmt, params, expr, stored_column_resolver));
+      OZ(binding::lower_column(value.integer, *schema, *table, stmt, params, expr, &resolver));
       break;
     }
     case Kind::PrepareParameter:
@@ -1244,6 +1245,15 @@ int BoundExpressions::lower(const binding::ExpressionBinding &value, ObRawExpr *
       ret = OB_ERR_UNEXPECTED;
       break;
   }
+  return ret;
+}
+
+int BoundExpressions::share(ObRawExpr *&expr)
+{
+  int ret = OB_SUCCESS;
+  OZ(expr->extract_info());
+  OZ(expr->calc_hash());
+  OZ(resolver.share_resolved_expr(expr));
   return ret;
 }
 
@@ -1351,6 +1361,7 @@ int BoundExpressions::predicates(const rust::Vec<binding::OperationBinding> &pre
     ObRawExpr *predicate = nullptr;
     ObRawExpr *condition = nullptr;
     OZ(lower_operation(test, predicate));
+    OZ(share(predicate));
     OZ(predicate->formalize(params.session_info_));
     OZ(ObRawExprUtils::try_create_bool_expr(predicate, condition, *params.expr_factory_));
     OZ(condition->formalize(params.session_info_));
@@ -1435,9 +1446,9 @@ int lower_join(const binding::SourceBinding &source, uint64_t id,
 
 int binding::lower_filter(const StatementBinding &result, const CatalogReader &catalog,
                           ObDMLStmt &stmt, ObResolverParams &params,
-                          ObDMLResolver *stored_column_resolver)
+                          ObDMLResolver &resolver)
 {
-  BoundExpressions expressions{catalog, stmt, params, result, {}, stored_column_resolver};
+  BoundExpressions expressions{catalog, stmt, params, result, resolver, {}};
   return expressions.predicates(result.filter, stmt.get_condition_exprs());
 }
 
@@ -1446,13 +1457,16 @@ int binding::lower_assignments(const StatementBinding &result, const CatalogRead
                                ObIArray<ObColumnRefRawExpr *> &targets, ObIArray<ObRawExpr *> &values)
 {
   int ret = OB_SUCCESS;
-  BoundExpressions expressions{catalog, stmt, params, result, {}, &resolver};
+  BoundExpressions expressions{catalog, stmt, params, result, resolver, {}};
   for (const auto &assignment : result.assignments) {
     ObRawExpr *target = nullptr;
     ObRawExpr *value = nullptr;
     CK(assignment.target.kind == binding::ExpressionKind::Column);
     OZ(expressions.lower(assignment.target, target));
     OZ(expressions.lower(assignment.value, value));
+    if (assignment.value.kind == binding::ExpressionKind::Operation) {
+      OZ(expressions.share(value));
+    }
     OZ(value->formalize(params.session_info_));
     OZ(targets.push_back(static_cast<ObColumnRefRawExpr *>(target)));
     OZ(values.push_back(value));
@@ -1639,7 +1653,7 @@ int ObSelectResolver::resolve_normal_query(const peg::Node &parse_tree)
       select_stmt->assign_set_op(ObSelectStmt::NONE);
       select_stmt->assign_all();
       OZ(resolve_hints({}));
-      BoundExpressions expressions{catalog, *select_stmt, params_, result, {}};
+      BoundExpressions expressions{catalog, *select_stmt, params_, result, *this, {}};
       ObSEArray<uint64_t, 8> occurrence_ids;
       ObSEArray<TableItem *, 8> sources;
       for (size_t i = 0; OB_SUCC(ret) && i < result.sources.size(); ++i) {
@@ -1682,16 +1696,25 @@ int ObSelectResolver::resolve_normal_query(const peg::Node &parse_tree)
       }
       OZ(expressions.predicates(result.filter, select_stmt->get_condition_exprs()));
       current_scope_ = T_FIELD_LIST_SCOPE;
+      bool formalize_projections = false;
       for (const auto &column : result.projection) {
         if (OB_FAIL(ret)) { break; }
         SelectItem item;
         OZ(expressions.lower(column.expression, item.expr_));
         if (column.expression.kind == binding::ExpressionKind::Operation) {
-          OZ(item.expr_->formalize(session_info_));
+          OZ(expressions.share(item.expr_));
+          formalize_projections = true;
         }
         OZ(lower_projection_names(column, result.projection_templates, params_, item));
         OZ(set_select_item(item, !column.explicit_alias));
         OZ(item.expr_->fast_check_status());
+      }
+      if (formalize_projections) {
+        for (size_t i = 0; OB_SUCC(ret) && i < result.projection.size(); ++i) {
+          if (result.projection[i].expression.kind == binding::ExpressionKind::Operation) {
+            OZ(select_stmt->get_select_item(i).expr_->formalize(session_info_));
+          }
+        }
       }
       has_top_limit_ = false;
       select_stmt->set_has_top_limit(false);

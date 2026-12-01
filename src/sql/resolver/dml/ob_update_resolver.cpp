@@ -145,7 +145,7 @@ int ObUpdateResolver::resolve(const peg::Node &query)
     if (OB_SUCC(ret) && bound_in_rust && bound.filter_diagnostic.status == binding::BindStatus::Bound) {
       if (!bound.filter.empty()) {
         current_scope_ = T_WHERE_SCOPE;
-        OZ(binding::lower_filter(bound, catalog, *update_stmt, params_, this));
+        OZ(binding::lower_filter(bound, catalog, *update_stmt, params_, *this));
       }
     } else if (OB_SUCC(ret) && bound_in_rust &&
                bound.filter_diagnostic.status != binding::BindStatus::Unsupported) {

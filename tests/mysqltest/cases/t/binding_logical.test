@@ -35,3 +35,12 @@ DELETE FROM logical_rows WHERE id BETWEEN 1 AND 3 AND amount IS NULL;
 SELECT * FROM logical_rows ORDER BY id;
 ROLLBACK;
 DROP TABLE logical_rows;
+
+CREATE TABLE logical_warnings (input BLOB);
+INSERT INTO logical_warnings VALUES ('blob type');
+SET ob_enable_plan_cache = OFF;
+--disable_warnings
+SELECT input OR input AS first, input OR input AS second FROM logical_warnings;
+--enable_warnings
+SHOW WARNINGS;
+DROP TABLE logical_warnings;

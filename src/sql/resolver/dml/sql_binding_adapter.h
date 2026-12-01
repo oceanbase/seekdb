@@ -62,7 +62,7 @@ int lower_column(uint64_t column_id, const share::schema::ObTableSchema &schema,
 
 int lower_filter(const StatementBinding &result, const CatalogReader &catalog,
                  ObDMLStmt &stmt, ObResolverParams &params,
-                 ObDMLResolver *stored_column_resolver = nullptr);
+                 ObDMLResolver &resolver);
 
 int lower_assignments(const StatementBinding &result, const CatalogReader &catalog,
                       ObDMLStmt &stmt, ObResolverParams &params, ObDMLResolver &resolver,

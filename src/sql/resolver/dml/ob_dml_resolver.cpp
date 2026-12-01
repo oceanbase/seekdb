@@ -331,10 +331,6 @@ int ObDMLResolver::resolve_sql_expr(const peg::Node &node, ObRawExpr *&expr,
     ctx.is_need_print_ = params_.is_from_create_view_ || params_.is_from_create_table_;
     ObRawExprResolverImpl expr_resolver(ctx);
     ObIArray<ObUserVarIdentRawExpr *> &user_var_exprs = get_stmt()->get_user_vars();
-    bool is_multi_stmt = session_info_->get_cur_exec_ctx() != NULL &&
-        session_info_->get_cur_exec_ctx()->get_sql_ctx() != NULL &&
-        session_info_->get_cur_exec_ctx()->get_sql_ctx()->is_batch_params_execute();
-
     OC( (session_info_->get_name_case_mode)(ctx.case_mode_));
     if (OB_SUCC(ret)) {
       if (OB_FAIL(expr_resolver.resolve(node, expr, *output_columns, sys_vars,
@@ -418,15 +414,7 @@ int ObDMLResolver::resolve_sql_expr(const peg::Node &node, ObRawExpr *&expr,
       } else if (OB_FAIL(expr->calc_hash())) {
       }
     }
-    if (OB_SUCC(ret) &&
-        current_scope_ != T_INSERT_SCOPE &&
-        !is_multi_stmt &&
-        !params_.is_resolve_table_function_expr_) {
-      bool is_new = false;
-      bool dummp_bool = false;
-      if (OB_FAIL(expr_resv_ctx_.get_shared_instance(expr, expr, is_new, dummp_bool))) {
-      }
-    }
+    OZ(share_resolved_expr(expr));
     //LOG_DEBUG("resolve_sql_expr:5", "usec", ObSQLUtils::get_usec());
     // refresh info again
     if (OB_SUCC(ret)) {
@@ -436,6 +424,20 @@ int ObDMLResolver::resolve_sql_expr(const peg::Node &node, ObRawExpr *&expr,
       } else if (OB_FAIL(ObRawExprUtils::check_composite_cast(expr, *schema_checker_, session_info_->is_varparams_sql_prepare(), skip_check))) {
       }
     }
+  }
+  return ret;
+}
+
+int ObDMLResolver::share_resolved_expr(ObRawExpr *&expr)
+{
+  int ret = OB_SUCCESS;
+  const auto *exec_ctx = session_info_->get_cur_exec_ctx();
+  const bool is_multi_stmt = exec_ctx != nullptr && exec_ctx->get_sql_ctx() != nullptr
+      && exec_ctx->get_sql_ctx()->is_batch_params_execute();
+  if (current_scope_ != T_INSERT_SCOPE && !is_multi_stmt && !params_.is_resolve_table_function_expr_) {
+    bool is_new = false;
+    bool disable_share = false;
+    OZ(expr_resv_ctx_.get_shared_instance(expr, expr, is_new, disable_share));
   }
   return ret;
 }
