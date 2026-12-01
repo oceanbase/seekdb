@@ -31,17 +31,31 @@ namespace oceanbase::pl
 using namespace common;
 using namespace sql;
 
+struct NativeSql
+{
+  struct BindType
+  {
+    ObObjMeta meta_;
+    ObAccuracy accuracy_;
+  };
+
+  ObString text_;
+  ObString prepared_text_;
+  stmt::StmtType kind_;
+  std::vector<BindType> bind_types_;
+};
+
 struct NativeRoutine
 {
   NativeRoutine(rust::Box<runtime::PreparedRoutine> &&program,
                 rust::Vec<size_t> &&outputs,
-                std::vector<const ObPLSqlStmt *> &&sql)
+                std::vector<NativeSql> &&sql)
     : program_(std::move(program)), outputs_(std::move(outputs)), sql_(std::move(sql))
   {}
 
   rust::Box<runtime::PreparedRoutine> program_;
   rust::Vec<size_t> outputs_;
-  std::vector<const ObPLSqlStmt *> sql_;
+  std::vector<NativeSql> sql_;
 };
 
 namespace
@@ -303,14 +317,29 @@ private:
       case PL_SQL: {
         const auto &sql = static_cast<const ObPLSqlStmt &>(statement);
         const auto kind = sql.get_stmt_type();
-        if (!sql.get_params().empty() || !sql.get_into().empty()
+        if (!sql.get_into().empty()
             || (kind != stmt::T_INSERT && kind != stmt::T_UPDATE && kind != stmt::T_DELETE)
-            || sql.is_type_record() || sql.is_for_update()) {
+            || sql.is_type_record() || sql.is_for_update()
+            || sql_.size() >= UINT32_MAX) {
           return false;
         }
-        const size_t address = emit(StatementOp::Sql);
-        statements_[address].sql = static_cast<uint32_t>(sql_.size());
-        sql_.push_back(&sql);
+        NativeSql command{sql.get_sql(), sql.get_ps_sql(), kind, {}};
+        runtime::StatementSpec spec{};
+        spec.op = StatementOp::Sql;
+        spec.sql = static_cast<uint32_t>(sql_.size());
+        for (int64_t index = 0; index < sql.get_params().count(); ++index) {
+          const ObRawExpr *bind = sql.get_expr(sql.get_params().at(index));
+          if (bind == nullptr
+              || (!ob_is_int_tc(bind->get_data_type()) && bind->get_data_type() != ObNullType)
+              || !expression(bind, value)) {
+            return false;
+          }
+          spec.bindings.push_back(value);
+          command.bind_types_.push_back({
+              bind->get_result_type().get_obj_meta(), bind->get_result_type().get_accuracy()});
+        }
+        statements_.push_back(std::move(spec));
+        sql_.push_back(std::move(command));
         return true;
       }
       default:
@@ -321,7 +350,7 @@ private:
   const ObPLFunction &function_;
   std::vector<runtime::ExpressionSpec> expressions_;
   std::vector<runtime::StatementSpec> statements_;
-  std::vector<const ObPLSqlStmt *> sql_;
+  std::vector<NativeSql> sql_;
 };
 
 void write_scalar(const runtime::Scalar &value, ObObj &target)
@@ -398,15 +427,30 @@ int ObPLExecState::execute_native(bool &used)
       ret = ObSPIService::spi_check_early_exit(&ctx);
       result = ret == OB_SUCCESS ? runtime::step(*executor, frame, STEP_BUDGET)
                                  : runtime::cancel(*executor, frame);
-    } else if (result.command >= routine->sql_.size() || !result.values.empty()) {
+    } else if (result.command >= routine->sql_.size()) {
       ret = OB_ERR_UNEXPECTED;
     } else {
-      ++sql_requests;
-      const ObPLSqlStmt &sql = *routine->sql_[result.command];
-      runtime::SqlFailure failure{};
-      failure.error_code = ObSPIService::spi_query(
-          &ctx, sql.get_sql(), static_cast<int64_t>(sql.get_stmt_type()));
-      result = runtime::resume(*executor, frame, result.ordinal, {}, std::move(failure));
+      const NativeSql &sql = routine->sql_[result.command];
+      if (result.values.size() != sql.bind_types_.size()) {
+        ret = OB_ERR_UNEXPECTED;
+      }
+      ObArenaAllocator bind_allocator("PlSqlBind", OB_MALLOC_NORMAL_BLOCK_SIZE);
+      ParamStore bindings{ObWrapperAllocator(bind_allocator)};
+      for (size_t index = 0; OB_SUCC(ret) && index < result.values.size(); ++index) {
+        ObObjParam binding;
+        write_scalar(result.values[index], binding);
+        binding.set_param_meta(sql.bind_types_[index].meta_);
+        binding.set_accuracy(sql.bind_types_[index].accuracy_);
+        binding.set_need_to_check_type(true);
+        ret = bindings.push_back(binding);
+      }
+      if (OB_SUCC(ret)) {
+        ++sql_requests;
+        runtime::SqlFailure failure{};
+        failure.error_code = ObSPIService::execute_pl_dml(
+            ctx, sql.text_, sql.prepared_text_, sql.kind_, bindings);
+        result = runtime::resume(*executor, frame, result.ordinal, {}, std::move(failure));
+      }
     }
   }
 

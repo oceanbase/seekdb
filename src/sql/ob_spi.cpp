@@ -16,6 +16,8 @@
 
 #define USING_LOG_PREFIX SQL
 #include "ob_spi.h"
+
+#include <optional>
 #include "sql/syntax.h"
 #include "share/rc/ob_server_runtime.h"
 #include "ob_sql.h"
@@ -1477,7 +1479,8 @@ int ObSPIService::spi_inner_execute(ObPLExecCtx *ctx,
                                     bool is_type_record,
                                     bool for_update,
                                     bool is_dynamic_sql,
-                                    bool is_cursor_params)
+                                    bool is_cursor_params,
+                                    const ParamStore *evaluated_bindings)
 {
   int ret = OB_SUCCESS;
   CK (OB_NOT_NULL(ctx));
@@ -1509,6 +1512,7 @@ int ObSPIService::spi_inner_execute(ObPLExecCtx *ctx,
           bool can_retry = true;
           int64_t row_count = 0;
           ObArenaAllocator allocator(GET_PL_MOD_STRING(PL_MOD_IDX::OB_PL_STATIC_SQL_EXEC), OB_MALLOC_NORMAL_BLOCK_SIZE);
+          std::optional<ParamStore> execution_params;
           {
             ObPLSPITraceIdGuard trace_id_guard(sql, ps_sql, *session, ret);
             ObPLSubPLSqlTimeGuard guard(ctx);
@@ -1526,19 +1530,26 @@ int ObSPIService::spi_inner_execute(ObPLExecCtx *ctx,
               ob_reset_tsi_warning_buffer();
             }
 
-            OZ (inner_open(ctx,
-                           allocator,
-                           sql,
-                           ps_sql,
-                           type,
-                           params,
-                           param_count,
-                           into_exprs,
-                           into_count,
-                           spi_result,
-                           spi_result.get_out_params(),
-                           is_dynamic_sql,
-                           is_cursor_params), K(sql), K(ps_sql));
+            if (evaluated_bindings != nullptr) {
+              execution_params.emplace(ObWrapperAllocator(allocator));
+              OZ (execution_params->assign(*evaluated_bindings));
+              OZ (inner_open(ctx, sql, ps_sql, type, *execution_params,
+                    spi_result, spi_result.get_out_params(), false));
+            } else {
+              OZ (inner_open(ctx,
+                             allocator,
+                             sql,
+                             ps_sql,
+                             type,
+                             params,
+                             param_count,
+                             into_exprs,
+                             into_count,
+                             spi_result,
+                             spi_result.get_out_params(),
+                             is_dynamic_sql,
+                             is_cursor_params), K(sql), K(ps_sql));
+            }
             OZ (inner_fetch(ctx,
                             can_retry,
                             spi_result,
@@ -1610,6 +1621,21 @@ int ObSPIService::spi_inner_execute(ObPLExecCtx *ctx,
     }
   }
   return ret;
+}
+
+int ObSPIService::execute_pl_dml(ObPLExecCtx &ctx,
+                                 const ObString &sql,
+                                 const ObString &prepared_sql,
+                                 stmt::StmtType type,
+                                 const ParamStore &bindings)
+{
+  if (bindings.empty()) {
+    return spi_query(&ctx, sql, static_cast<int64_t>(type));
+  }
+  return spi_inner_execute(&ctx, *ctx.get_top_expr_allocator(),
+      ObString(), prepared_sql, static_cast<int64_t>(type),
+      nullptr, bindings.count(), nullptr, 0, nullptr, 0, nullptr, nullptr,
+      false, false, false, false, &bindings);
 }
 
 int ObSPIService::spi_query_into_expr_idx(ObPLExecCtx *ctx,

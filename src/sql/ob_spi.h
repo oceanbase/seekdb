@@ -484,6 +484,11 @@ public:
                        const int64_t *pl_integer_ranges = NULL,
                        bool is_type_record = false,
                        bool for_update = false);
+  static int execute_pl_dml(pl::ObPLExecCtx &ctx,
+                            const ObString &sql,
+                            const ObString &prepared_sql,
+                            stmt::StmtType type,
+                            const ParamStore &bindings);
   static int spi_prepare(common::ObIAllocator &allocator,
                          ObSQLSessionInfo &session,
                          ObMySQLProxy &sql_proxy,
@@ -855,7 +860,8 @@ private:
                                bool is_type_record = false,
                                bool for_update = false,
                                bool is_dynamic_sql = false,
-                               bool is_cursor_params = false);
+                               bool is_cursor_params = false,
+                               const ParamStore *evaluated_bindings = nullptr);
 
   static int adjust_out_params(ObResultSet &result_set,
                                ObSPIOutParams &out_params);

@@ -8,7 +8,7 @@ BEGIN
     SET i = i + 1;
   END WHILE;
   IF i = lim THEN
-    INSERT INTO pl_loop_writes VALUES (1);
+    INSERT INTO pl_loop_writes VALUES (i);
   END IF;
   SET out_count = i;
 END//
@@ -24,7 +24,7 @@ START TRANSACTION;
 SAVEPOINT before_call;
 CALL pl_loop_and_write(10000, @out_count);
 --enable_query_log
-SELECT @out_count AS iterations, COUNT(*) AS writes FROM pl_loop_writes;
+SELECT @out_count AS iterations, COUNT(*) AS writes, MAX(id) AS written_value FROM pl_loop_writes;
 --disable_query_log
 ROLLBACK TO SAVEPOINT before_call;
 --enable_query_log

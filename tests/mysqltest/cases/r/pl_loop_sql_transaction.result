@@ -1,6 +1,6 @@
-SELECT @out_count AS iterations, COUNT(*) AS writes FROM pl_loop_writes;
-iterations	writes
-10000	1
+SELECT @out_count AS iterations, COUNT(*) AS writes, MAX(id) AS written_value FROM pl_loop_writes;
+iterations	writes	written_value
+10000	1	10000
 SELECT COUNT(*) AS writes_after_rollback FROM pl_loop_writes;
 writes_after_rollback
 0
