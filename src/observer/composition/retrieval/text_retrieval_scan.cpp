@@ -373,9 +373,12 @@ int TextRetrievalScan::init_ranking()
   if (OB_NOT_NULL(ir_ctdef_->field_boost_expr_)) {
     ObDatum *boost = nullptr;
     if (OB_FAIL(ir_ctdef_->field_boost_expr_->eval(*ir_rtdef_->eval_ctx_, boost))) {
-    } else if (OB_ISNULL(boost) || boost->is_null() || boost->get_double() <= 0.0) {
+    } else if (OB_ISNULL(boost) || boost->is_null()) {
       ret = OB_NOT_SUPPORTED;
-      LOG_USER_ERROR(OB_NOT_SUPPORTED, "non-positive field boost is");
+      LOG_USER_ERROR(OB_NOT_SUPPORTED, "null field boost is");
+    } else if (boost->get_double() <= 0.0) {
+      ret = OB_NOT_SUPPORTED;
+      LOG_USER_ERROR(OB_NOT_SUPPORTED, "field boost < 0 is");
     } else {
       options.field_boost = boost->get_double();
     }

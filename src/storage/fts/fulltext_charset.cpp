@@ -33,7 +33,7 @@ using namespace common;
 
 struct Charset::Keys
 {
-  ObArenaAllocator allocator_{"FtsCollationKeys"};
+  ObArenaAllocator allocator_{"FtsColKeys"};
   storage::ObFTWordMap classes_;
 };
 

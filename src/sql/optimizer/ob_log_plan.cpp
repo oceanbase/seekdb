@@ -12679,11 +12679,13 @@ int ObLogPlan::try_push_topn_into_text_retrieval_scan(ObLogicalOperator *&top,
   } else if (table_scan->get_filter_exprs().count() != 0 ||
              table_scan->get_pushdown_filter_exprs().count() != 0) {
     // do nothing, topn pushdown requires that only match filter exists on the base table.
-  } else if (sort_keys.count() == 1 && !is_fetch_with_ties && OB_NOT_NULL(sort_keys.at(0).expr_) &&
-             sort_keys.at(0).expr_ == table_scan->get_text_retrieval_info().match_expr_) {
-    // The retrieval heap keeps at most k scores. SQL must see every tied
-    // candidate when a secondary key or WITH TIES determines the result.
-    need_further_sort = table_scan->use_das() || need_exchange;
+  } else if (sort_keys.count() >= 1 && OB_NOT_NULL(sort_keys.at(0).expr_) &&
+             sort_keys.at(0).expr_ == table_scan->get_text_retrieval_info().match_expr_ &&
+             (!sort_keys.at(0).is_descending() || (sort_keys.count() == 1 && !is_fetch_with_ties))) {
+    // Descending retrieval uses a bounded score heap. Ascending retrieval
+    // sends every candidate to the existing DAS sort, which handles ties.
+    const bool has_secondary_key = sort_keys.count() > 1;
+    need_further_sort = has_secondary_key || table_scan->use_das() || need_exchange;
     pushed_limit_expr = need_further_sort ? topn_expr : limit_expr;
     pushed_offset_expr = need_further_sort ? NULL : offset_expr;
     ObSEArray<OrderItem, 1> tmp_sort_keys;
@@ -12691,6 +12693,7 @@ int ObLogPlan::try_push_topn_into_text_retrieval_scan(ObLogicalOperator *&top,
     table_scan->get_text_retrieval_info().topk_offset_expr_ = pushed_offset_expr;
     table_scan->get_text_retrieval_info().sort_key_.expr_ = sort_keys.at(0).expr_;
     table_scan->get_text_retrieval_info().sort_key_.order_type_ = sort_keys.at(0).order_type_;
+    table_scan->get_text_retrieval_info().with_ties_ = has_secondary_key || is_fetch_with_ties;
     if (OB_FAIL(tmp_sort_keys.push_back(sort_keys.at(0)))) {
     } else if (OB_FAIL(table_scan->set_op_ordering(tmp_sort_keys))) {
     }
