@@ -807,7 +807,7 @@ int ObObjectReaderWriter::switch_object(
 
     // do not use object_handle_ to write, since it will be reset if failed
     object_handle = object_handle_;
-    if (OB_FAIL(object_handle.async_write(*blocks_, write_info))) {
+    if (OB_FAIL(object_handle.async_write(write_info))) {
     }
   }
   if (OB_SUCC(ret)) {
@@ -941,7 +941,7 @@ int ObObjectReaderWriter::inner_write_block(
         }
         if (OB_SUCC(ret) && need_flush) {
           object_handle = object_handle_;
-          if (OB_FAIL(object_handle.async_write(*blocks_, object_info))) {
+          if (OB_FAIL(object_handle.async_write(object_info))) {
           } else if (OB_FAIL(object_io_handle.add_object_handle(object_handle))) {
           } else {
             hanging_ = false;

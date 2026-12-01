@@ -98,7 +98,7 @@ public:
       std::unique_ptr<storage_io::CallbackAdapter> callback = nullptr);
   int read(storage_io::BlockOwner &blocks, const ObStorageObjectReadInfo &read_info,
       std::unique_ptr<storage_io::CallbackAdapter> callback = nullptr);
-  int async_write(storage_io::BlockOwner &blocks, const ObStorageObjectWriteInfo &write_info);
+  int async_write(const ObStorageObjectWriteInfo &write_info);
   int wait();
   int get_io_time_us(int64_t &io_time_us) const;
   TO_STRING_KV(K_(macro_id), K_(io_handle));
@@ -106,6 +106,7 @@ public:
 private:
   int adopt(const MacroBlockId &id, rust::Box<storage_io::BlockGroupHandle> group);
   int set_macro_block_id(storage_io::BlockOwner &blocks, const MacroBlockId &macro_block_id);
+  int submit_write(const ObStorageObjectWriteInfo &write_info);
   void report_bad_block(int error_type) const;
 
   BlockHold group_;

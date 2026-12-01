@@ -356,7 +356,6 @@ private:
   int init_server_runtime();
   int init_sql_proxy();
   int init_io();
-  int open_block_file(int64_t reserved_size);
   int start_block_file(int64_t reserved_size);
   int init_schema();
   int init_autoincrement_service();

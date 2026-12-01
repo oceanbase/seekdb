@@ -212,7 +212,7 @@ int ObSharedMacroBlockMgr::do_write_block(
   const int64_t offset = write_info.offset_;
   const int64_t size = write_info.size_;
 
-  if (OB_FAIL(write_macro_handle.async_write(*blocks_, write_info))) {
+  if (OB_FAIL(write_macro_handle.async_write(write_info))) {
   } else if (OB_FAIL(write_macro_handle.wait())) {
   }
 

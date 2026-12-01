@@ -377,7 +377,7 @@ int ObMacroBlockWriter::ObDefaultMacroBlockFlusher::write_disk(ObMacroBlock& mac
 
     }
     
-    if (OB_FAIL(macro_handle_->async_write(macro_block_writer_->data_store_desc_->block_file(), object_info))) {
+    if (OB_FAIL(macro_handle_->async_write(object_info))) {
     }
   }
   if (OB_FAIL(ret)) {

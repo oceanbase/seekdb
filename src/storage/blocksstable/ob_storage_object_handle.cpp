@@ -165,7 +165,7 @@ int ObStorageObjectHandle::allocate_and_write(
 {
   if (!write_info.is_valid()) { return OB_INVALID_ARGUMENT; }
   const int ret = allocate(blocks);
-  return ret == OB_SUCCESS ? async_write(blocks, write_info) : ret;
+  return ret == OB_SUCCESS ? submit_write(write_info) : ret;
 }
 
 int ObStorageObjectHandle::async_read(storage_io::BlockOwner &blocks,
@@ -202,29 +202,31 @@ int ObStorageObjectHandle::read(storage_io::BlockOwner &blocks,
   return ret == OB_SUCCESS ? wait() : ret;
 }
 
-int ObStorageObjectHandle::async_write(storage_io::BlockOwner &blocks,
-    const ObStorageObjectWriteInfo &write_info)
+int ObStorageObjectHandle::async_write(const ObStorageObjectWriteInfo &write_info)
 {
-  int ret = OB_SUCCESS;
   if (OB_UNLIKELY(!write_info.is_valid())) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (!macro_id_.is_valid() || blocks_ != &blocks) {
+    return OB_INVALID_ARGUMENT;
+  } else if (blocks_ == nullptr) {
     reset();
-    ret = OB_INVALID_ARGUMENT;
+    return OB_INVALID_ARGUMENT;
+  }
+  return submit_write(write_info);
+}
+
+int ObStorageObjectHandle::submit_write(const ObStorageObjectWriteInfo &write_info)
+{
+  io_handle_.reset();
+  const auto options = common::make_request_options(
+      write_info.io_desc_, storage_io::RequestMode::Write,
+      write_info.offset_, write_info.size_, handle_io_timeout_us(write_info.io_timeout_ms_));
+  const rust::Slice<const uint8_t> bytes{
+      reinterpret_cast<const uint8_t *>(write_info.buffer_), static_cast<size_t>(write_info.size_)};
+  const int ret = common::accept_io_request(
+      blocks_->submit_block(block_address(macro_id_), options, bytes, nullptr), io_handle_);
+  if (ret != OB_SUCCESS) {
+    reset();
   } else {
-    io_handle_.reset();
-    const auto options = common::make_request_options(
-        write_info.io_desc_, storage_io::RequestMode::Write,
-        write_info.offset_, write_info.size_, handle_io_timeout_us(write_info.io_timeout_ms_));
-    const rust::Slice<const uint8_t> bytes{
-        reinterpret_cast<const uint8_t *>(write_info.buffer_), static_cast<size_t>(write_info.size_)};
-    if (OB_FAIL(common::accept_io_request(
-        blocks.submit_block(block_address(macro_id_), options, bytes, nullptr), io_handle_))) {
-      reset();
-    } else {
-      blocks_ = &blocks;
-      FLOG_INFO("Async write macro block", K(macro_id_));
-    }
+    FLOG_INFO("Async write macro block", K(macro_id_));
   }
   return ret;
 }

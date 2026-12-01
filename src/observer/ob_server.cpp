@@ -2087,58 +2087,55 @@ int ObServer::init_io()
   return ret;
 }
 
-int ObServer::open_block_file(int64_t reserved_size)
+int ObServer::start_block_file(const int64_t reserved_size)
 {
-  int ret = OB_SUCCESS;
-  if (reserved_size < 0) { return OB_INVALID_ARGUMENT; }
-  char path[common::OB_MAX_FILE_NAME_LENGTH];
-  if (OB_FAIL(databuff_printf(path, sizeof(path), "%s/%s/%s",
-      storage_env_.data_dir_, BLOCK_SSTBALE_DIR_NAME, BLOCK_SSTBALE_FILE_NAME))) {
-    return ret;
-  }
-  storage_io::BlockOptions options{};
-  options.block_size = OB_DEFAULT_MACRO_BLOCK_SIZE;
-  options.initial_size = storage_env_.data_disk_size_;
-  options.initial_percentage = storage_env_.data_disk_percentage_;
-  options.reserved_bytes = reserved_size;
-  options.punch_holes = config::_enable_block_file_punch_hole();
-  auto opened = block_file_->open_blocks(
-      {reinterpret_cast<const uint8_t *>(path), STRLEN(path)}, options);
-  ret = convert_block_status(opened.status);
-  if (ret != OB_SUCCESS) {
-    LOG_WARN("data file open failed", K(ret), K(path),
-        "native_error", opened.primary_error.native_code, "error", opened.primary_error.message.c_str());
-  }
-  auto &summary = opened.directory_summary;
-  if (summary.count != 0) {
-    LOG_WARN("directory durability unconfirmed; only first failure detail retained", K(ret),
-        "failed_flush_count", summary.count, "count_is_lower_bound", summary.count == UINT64_MAX,
-        "first_path", ObString(static_cast<int32_t>(summary.first_path.size()),
-            reinterpret_cast<const char *>(summary.first_path.data())),
-        "native_error", summary.first_error.native_code, "error", summary.first_error.message.c_str());
-  }
-  if (opened.sync.stage != file_io::SyncStage::Complete) {
-    LOG_WARN("data file creation directory sync failed", K(ret), K(path),
-        "stage", static_cast<int>(opened.sync.stage), "native_error", opened.sync.primary.native_code,
-        "error", opened.sync.primary.message.c_str(), "close_error", opened.sync.close.native_code);
-  }
-  if (opened.cleanup_close.domain != file_io::ErrorDomain::None
-      || opened.cleanup_remove.domain != file_io::ErrorDomain::None
-      || opened.cleanup_sync.stage != file_io::SyncStage::Complete) {
-    LOG_WARN("data file creation cleanup failed", K(ret), K(path),
-        "close_error", opened.cleanup_close.native_code, "remove_error", opened.cleanup_remove.native_code,
-        "sync_error", opened.cleanup_sync.primary.native_code, "sync_close_error", opened.cleanup_sync.close.native_code);
-  }
-  return ret;
-}
-
-int ObServer::start_block_file(const int64_t reserved_size) {
   int ret = OB_SUCCESS;
   LOG_DBA_INFO_V2(OB_SERVER_BLOCK_MANAGER_START_BEGIN,
                   DBA_STEP_INC_INFO(server_start),
                   "block file open begin.");
 
-  if (OB_FAIL(open_block_file(reserved_size))) {
+  char path[common::OB_MAX_FILE_NAME_LENGTH];
+  if (reserved_size < 0) {
+    ret = OB_INVALID_ARGUMENT;
+  } else if (OB_FAIL(databuff_printf(path, sizeof(path), "%s/%s/%s",
+      storage_env_.data_dir_, BLOCK_SSTBALE_DIR_NAME, BLOCK_SSTBALE_FILE_NAME))) {
+  } else {
+    storage_io::BlockOptions options{};
+    options.block_size = OB_DEFAULT_MACRO_BLOCK_SIZE;
+    options.initial_size = storage_env_.data_disk_size_;
+    options.initial_percentage = storage_env_.data_disk_percentage_;
+    options.reserved_bytes = reserved_size;
+    options.punch_holes = config::_enable_block_file_punch_hole();
+    auto opened = block_file_->open_blocks(
+        {reinterpret_cast<const uint8_t *>(path), STRLEN(path)}, options);
+    ret = convert_block_status(opened.status);
+    if (ret != OB_SUCCESS) {
+      LOG_WARN("data file open failed", K(ret), K(path),
+          "native_error", opened.primary_error.native_code, "error", opened.primary_error.message.c_str());
+    }
+    auto &summary = opened.directory_summary;
+    if (summary.count != 0) {
+      LOG_WARN("directory durability unconfirmed; only first failure detail retained", K(ret),
+          "failed_flush_count", summary.count, "count_is_lower_bound", summary.count == UINT64_MAX,
+          "first_path", ObString(static_cast<int32_t>(summary.first_path.size()),
+              reinterpret_cast<const char *>(summary.first_path.data())),
+          "native_error", summary.first_error.native_code, "error", summary.first_error.message.c_str());
+    }
+    if (opened.sync.stage != file_io::SyncStage::Complete) {
+      LOG_WARN("data file creation directory sync failed", K(ret), K(path),
+          "stage", static_cast<int>(opened.sync.stage), "native_error", opened.sync.primary.native_code,
+          "error", opened.sync.primary.message.c_str(), "close_error", opened.sync.close.native_code);
+    }
+    if (opened.cleanup_close.domain != file_io::ErrorDomain::None
+        || opened.cleanup_remove.domain != file_io::ErrorDomain::None
+        || opened.cleanup_sync.stage != file_io::SyncStage::Complete) {
+      LOG_WARN("data file creation cleanup failed", K(ret), K(path),
+          "close_error", opened.cleanup_close.native_code, "remove_error", opened.cleanup_remove.native_code,
+          "sync_error", opened.cleanup_sync.primary.native_code, "sync_close_error", opened.cleanup_sync.close.native_code);
+    }
+  }
+
+  if (ret != OB_SUCCESS) {
     LOG_DBA_ERROR_V2(OB_SERVER_BLOCK_MANAGER_START_FAIL, ret,
                      DBA_STEP_INC_INFO(server_start),
                      "block file open failed. ",
