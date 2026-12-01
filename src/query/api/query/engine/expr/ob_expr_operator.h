@@ -55,16 +55,6 @@ class ObRawExpr;
 class ObExprCGCtx;
 class ObSubQueryIterator;
 
-enum CollectionPredRes {
-  COLL_PRED_INVALID = -1,
-  COLL_PRED_FALSE,
-  COLL_PRED_TRUE,
-  COLL_PRED_NULL,
-  COLL_PRED_FIRST_COLL_ZERO,
-  COLL_PRED_SECOND_COLL_ZERO,
-  COLL_PRED_BOTH_COLL_ZERO,
-};
-
 // Adaptive filter:
 // In every slide window with window_size_, we check the realtime filter rate of the filter,
 // if the realtime filter rate is too low, we disable it in the following slide window.
@@ -1005,15 +995,6 @@ public:
    static int get_equal_meta(common::ObObjMeta &meta,
                              const common::ObObjMeta &meta1,
                              const common::ObObjMeta &meta2);
-  // This function is added for UDT comparison in pl, UDT comparison does not require cast, the behavior of this function is consistent with set_cmp_func.
-  // The reason for adding this function instead of using set_cmp_func is because this function is called in calc_reult_2, and this function is
-  // const modified, adding this function is for compatibility with the former. At the same time, modify cmp_op_func2_ to mutable.
-  // Prepare for pl's udt comparison, when comparing udt, compare the values of its internal elements rather than the udt itself.
-  static int pl_udt_compare2(CollectionPredRes &cmp_result, const common::ObObj &obj1,
-                      const common::ObObj &obj2, ObExecContext &exec_ctx,
-                      const common::ObCmpOp cmp_op);
-
-
   // get_const_cast_mode returns cast_mode for const/calculated params when compares with decimal type column
   // col is defined as number(10, 3)
   // 1. col >= 12.2341  <=> col >= 12.235
@@ -1058,12 +1039,6 @@ public:
     ObCmpOp cmp_op = get_cmp_op(op_type);
     return get_const_cast_mode(cmp_op, right_const_param);
   }
-
-  static int eval_compare_composite(CollectionPredRes &cmp_result,
-                                    const common::ObObj &obj1,
-                                    const common::ObObj &obj2,
-                                    ObExecContext &exec_ctx,
-                                    const ObCmpOp cmp_op);
 
   OB_INLINE static common::ObCmpOp get_cmp_op(const ObExprOperatorType type) {
     /*
