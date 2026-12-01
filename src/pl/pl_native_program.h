@@ -142,8 +142,14 @@ inline bool is_trigger_row_argument(const ObPLFunction &function, int64_t slot)
 
 inline bool is_native_text(const common::ObObjMeta &meta)
 {
-  return (meta.is_varchar() || meta.is_char()) && (meta.get_collation_type() == common::CS_TYPE_UTF8MB4_BIN
+  return (meta.is_varchar() || meta.is_char() || meta.is_text())
+      && (meta.get_collation_type() == common::CS_TYPE_UTF8MB4_BIN
       || meta.get_collation_type() == common::CS_TYPE_UTF8MB4_GENERAL_CI);
+}
+
+inline bool is_native_binary(const common::ObObjMeta &meta)
+{
+  return meta.is_varbinary_or_binary() || meta.is_blob();
 }
 
 inline bool is_native_decimal(const common::ObObjMeta &meta)

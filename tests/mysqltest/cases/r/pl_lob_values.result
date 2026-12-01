@@ -1,0 +1,12 @@
+CALL lob_values_copy(1, REPEAT('A海', 20000), REPEAT(0x00FF4142, 20000), @text, @raw, @isnull);
+SELECT LENGTH(@text), SHA2(@text, 256), LENGTH(@raw), SHA2(@raw, 256), @isnull;
+LENGTH(@text)	SHA2(@text, 256)	LENGTH(@raw)	SHA2(@raw, 256)	@isnull
+80000	60fc9b061f331e245dbbaaa3bcf6f9c8e772500fc16205706a2cbf4cac2e0b62	80000	49caa01db0d0d4de93bb0acd1d1dae23988d0a45fe0a2664497302dc62a389ca	0
+CALL lob_values_copy(2, '', 0x00, @text, @raw, @isnull);
+SELECT HEX(@text), HEX(@raw), @isnull;
+HEX(@text)	HEX(@raw)	@isnull
+	00	0
+CALL lob_values_copy(3, NULL, NULL, @text, @raw, @isnull);
+SELECT @text, @raw, @isnull;
+@text	@raw	@isnull
+NULL	NULL	1

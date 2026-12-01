@@ -23,7 +23,9 @@
 #include "lib/string/ob_sql_string.h"
 #include "lib/utility/ob_defer.h"
 #include "share/mysql_errno.h"
+#include "share/ob_lob_access_utils.h"
 #include "sql/engine/dml/ob_trigger_handler.h"
+#include "sql/engine/expr/ob_expr_lob_utils.h"
 
 #include <algorithm>
 #include "sql/ob_spi.h"
@@ -53,7 +55,7 @@ bool is_native_trigger_body(const ObPLFunction &function)
 
 static runtime::ScalarKind native_string_kind(const ObObjMeta &meta)
 {
-  if (meta.is_varbinary_or_binary()) {
+  if (is_native_binary(meta)) {
     return runtime::ScalarKind::Binary;
   }
   if (!is_native_text(meta)) {
@@ -61,6 +63,15 @@ static runtime::ScalarKind native_string_kind(const ObObjMeta &meta)
   }
   return meta.get_collation_type() == CS_TYPE_UTF8MB4_BIN
       ? runtime::ScalarKind::Utf8mb4Bin : runtime::ScalarKind::Utf8mb4GeneralCi;
+}
+
+static void copy_scalar_bytes(runtime::Scalar &value, runtime::ScalarKind kind, const ObString &bytes)
+{
+  value.kind = kind;
+  value.bytes.reserve(bytes.length());
+  for (int32_t index = 0; index < bytes.length(); ++index) {
+    value.bytes.push_back(static_cast<uint8_t>(bytes.ptr()[index]));
+  }
 }
 
 static bool read_native_temporal(const ObObj &object, runtime::Scalar &value)
@@ -139,13 +150,9 @@ bool read_native_scalar(const ObObj &object, runtime::Scalar &value)
     for (int64_t index = 0; index < length; ++index) {
       value.bytes.push_back(static_cast<uint8_t>(text[index]));
     }
-  } else if (const auto kind = native_string_kind(object.get_meta()); kind != runtime::ScalarKind::Null) {
-    value.kind = kind;
-    const ObString bytes = object.get_string();
-    value.bytes.reserve(bytes.length());
-    for (int32_t i = 0; i < bytes.length(); ++i) {
-      value.bytes.push_back(static_cast<uint8_t>(bytes.ptr()[i]));
-    }
+  } else if (const auto kind = native_string_kind(object.get_meta());
+             kind != runtime::ScalarKind::Null && !object.has_lob_header()) {
+    copy_scalar_bytes(value, kind, object.get_string());
   } else {
     return false;
   }
@@ -154,6 +161,19 @@ bool read_native_scalar(const ObObj &object, runtime::Scalar &value)
 
 namespace
 {
+int read_runtime_scalar(ObPLExecCtx &ctx, ObIAllocator &allocator, const ObObj &object, runtime::Scalar &value)
+{
+  int ret = OB_SUCCESS;
+  if (object.has_lob_header() && native_string_kind(object.get_meta()) != runtime::ScalarKind::Null) {
+    ObString data;
+    OZ (ObTextStringHelper::read_real_string_data(*ctx.exec_ctx_, &allocator, object, data));
+    OX (copy_scalar_bytes(value, native_string_kind(object.get_meta()), data));
+  } else if (!read_native_scalar(object, value)) {
+    ret = OB_NOT_SUPPORTED;
+  }
+  return ret;
+}
+
 
 using runtime::StatementOp;
 
@@ -255,15 +275,16 @@ int write_scalar(const runtime::Scalar &value, const ObObjMeta &meta, ObIAllocat
     const ObString view(static_cast<int32_t>(value.bytes.size()),
         reinterpret_cast<const char *>(value.bytes.data()));
     ObString owned;
-    OZ (ob_write_string(allocator, view, owned));
-    if (OB_SUCC(ret)) {
-      if (meta.get_type() == ObCharType) {
-        target.set_char(owned);
-      } else {
-        target.set_varchar(owned);
-      }
-      target.set_meta_type(meta);
+    if (meta.has_lob_header()) {
+      ObTextStringResult lob(meta.get_type(), true, &allocator);
+      OZ (lob.init(view.length()));
+      OZ (lob.append(view));
+      OX (lob.get_result_buffer(owned));
+    } else {
+      OZ (ob_write_string(allocator, view, owned));
     }
+    OX (target.set_string(meta.get_type(), owned));
+    OX (target.set_meta_type(meta));
   } else {
     ret = OB_ERR_UNEXPECTED;
   }
@@ -657,12 +678,16 @@ int ObPLExecState::execute_native(bool &used)
   }
 
   rust::Vec<runtime::Scalar> inputs;
+  ObArenaAllocator lob_inputs("PlLobInput", OB_MALLOC_NORMAL_BLOCK_SIZE);
   for (int64_t slot = 0; slot < ctx.params_->count(); ++slot) {
     runtime::Scalar value{};
     if (trigger && is_trigger_row_argument(get_function(), slot)) {
       value.kind = runtime::ScalarKind::Null;
-    } else if (!read_native_scalar(ctx.params_->at(slot), value)) {
-      return ret;
+    } else {
+      const int code = read_runtime_scalar(ctx, lob_inputs, ctx.params_->at(slot), value);
+      if (code != OB_SUCCESS) {
+        return code == OB_NOT_SUPPORTED ? OB_SUCCESS : code;
+      }
     }
     inputs.push_back(std::move(value));
   }
@@ -670,12 +695,16 @@ int ObPLExecState::execute_native(bool &used)
     const auto *record = trigger_row(ctx, field);
     ObObj object;
     runtime::Scalar value{};
-    if (record == nullptr || record->get_element(field.member_, object) != OB_SUCCESS
-        || !read_native_scalar(object, value)) {
+    if (record == nullptr || record->get_element(field.member_, object) != OB_SUCCESS) {
       return ret;
+    }
+    const int code = read_runtime_scalar(ctx, lob_inputs, object, value);
+    if (code != OB_SUCCESS) {
+      return code == OB_NOT_SUPPORTED ? OB_SUCCESS : code;
     }
     inputs.push_back(std::move(value));
   }
+  lob_inputs.reset();
 
   used = true;
   ObPLContext *session_pl = ctx.exec_ctx_->get_my_session()->get_pl_context();
@@ -791,13 +820,14 @@ int ObPLExecState::execute_native(bool &used)
         rust::Vec<runtime::Scalar> outputs;
         for (int64_t index = 0; code == OB_SUCCESS && OB_SUCC(ret) && index < values.count(); ++index) {
           runtime::Scalar value{};
-          if (read_native_scalar(values.at(index), value)) {
+          ret = read_runtime_scalar(ctx, bind_allocator, values.at(index), value);
+          if (OB_SUCC(ret)) {
             outputs.push_back(std::move(value));
             // A package callback can return a scalar whose SQL type differs from its declaration.
             if (std::holds_alternative<NativeInterface>(command.operation_)) {
               OZ (interface_outputs.push_back(values.at(index).get_meta()));
             }
-          } else {
+          } else if (ret == OB_NOT_SUPPORTED) {
             ret = OB_ERR_UNEXPECTED;
           }
         }

@@ -38,7 +38,7 @@ using runtime::StatementOp;
 
 bool supported_value(const ObObjMeta &type)
 {
-  return type.is_integer_type() || type.is_bit() || type.is_varbinary_or_binary() || is_native_text(type)
+  return type.is_integer_type() || type.is_bit() || is_native_binary(type) || is_native_text(type)
       || is_native_decimal(type) || ob_is_real_type(type.get_type()) || is_native_temporal(type.get_type());
 }
 
@@ -60,7 +60,7 @@ bool bounded_decimal_type(const ObExprResType &type)
 
 bool same_string_type(const ObObjMeta &left, const ObObjMeta &right)
 {
-  return (left.is_varbinary_or_binary() && right.is_varbinary_or_binary())
+  return (is_native_binary(left) && is_native_binary(right))
       || (is_native_text(left) && is_native_text(right)
           && left.get_collation_type() == right.get_collation_type());
 }
@@ -443,7 +443,7 @@ private:
       const uint8_t width = integer_width(expr->get_data_type());
       const auto &target = expr->get_result_type();
       const auto &target_meta = target.get_obj_meta();
-      const bool string = target_meta.is_varbinary_or_binary() || is_native_text(target_meta);
+      const bool string = is_native_binary(target_meta) || is_native_text(target_meta);
       const bool decimal = bounded_decimal_type(target);
       const bool floating = ob_is_real_type(target.get_type()) && !has_fixed_scale(target.get_scale());
       const bool temporal = is_native_temporal(target.get_type());
@@ -469,7 +469,7 @@ private:
         if (!(source_meta.is_null()
               || (same_string_type(source_meta, target_meta)
                   && source_meta.get_type() == target_meta.get_type()
-                  && (target_meta.is_varbinary_or_binary()
+                  && (is_native_binary(target_meta)
                       || source.get_length_semantics() == target.get_length_semantics())
                   && source.get_length() >= 0
                   && (fixed ? source.get_length() == target.get_length()
@@ -559,6 +559,9 @@ private:
         }
         const auto &type = operand->get_result_type().get_obj_meta();
         if (comparison && !type.is_null()) {
+          if (type.is_lob()) {
+            return false;
+          }
           const ObScale scale = operand->get_result_type().get_scale();
           const bool float_comparison = comparison_type != nullptr
               && ((ob_is_float_type(type.get_type()) && ob_is_float_type(comparison_type->get_type()))
@@ -892,7 +895,8 @@ private:
     }
     if (message_index != nullptr) {
       const auto *expr = signal.get_expr(*message_index);
-      if (expr == nullptr || (!is_native_text(expr->get_result_type().get_obj_meta())
+      if (expr == nullptr || expr->get_result_type().get_obj_meta().is_lob()
+          || (!is_native_text(expr->get_result_type().get_obj_meta())
           && expr->get_data_type() != ObNullType) || !expression(expr, spec.message_expression)) {
         return false;
       }
