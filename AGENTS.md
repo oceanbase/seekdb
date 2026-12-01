@@ -32,8 +32,12 @@
 
 ## Refactoring
 
-- Record observable behavior before changing the structure. Rerun the same
-  checks afterward and compare the results.
+- Pin what the code does.
+- Change the structure.
+- Prove the behavior did not change.
+
+## Code Quality Checks
+
 - On supported code, Crapper can flag complex functions with low coverage.
   Simplify control flow or test the behavior at risk.
 - On supported code, Dryer can flag structurally similar code. Share an
