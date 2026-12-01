@@ -352,7 +352,7 @@ class ObFixedArray final : public ObFixedArrayImpl<T, AllocatorT>
 {
 public:
   using Base = ObFixedArrayImpl<T, AllocatorT>;
-  using Base::ObFixedArrayImpl;
+  using Base::Base;
   using Base::assign;
   int assign(const ObFixedArray &other)
   {

@@ -850,7 +850,7 @@ class ObSEArray final : public ObSEArrayImpl<T,
 {
 public:
   using Base = ObSEArrayImpl<T, LOCAL_ARRAY_SIZE, BlockAllocatorT, auto_free>;
-  using Base::ObSEArrayImpl;
+  using Base::Base;
   using Base::assign;
   int assign(const ObSEArray &other)
   {
@@ -872,7 +872,7 @@ class ObArray final : public ObSEArrayImpl<T, 0, BlockAllocatorT, auto_free>
 {
 public:
   using Base = ObSEArrayImpl<T, 0, BlockAllocatorT, auto_free>;
-  using Base::ObSEArrayImpl;
+  using Base::Base;
   using Base::assign;
   int assign(const ObArray &other)
   {
