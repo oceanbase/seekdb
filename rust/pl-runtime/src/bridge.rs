@@ -381,7 +381,9 @@ impl From<Event> for ffi::StepResult {
                 ..Self::new(Kind::SqlError)
             },
             Event::Complete(Err(Fault::Cancelled)) => Self::new(Kind::Cancelled),
-            Event::Complete(Err(Fault::Scalar(_))) => Self::new(Kind::Invalid),
+            Event::Complete(Err(Fault::Scalar(_) | Fault::InvalidProgram)) => {
+                Self::new(Kind::Invalid)
+            }
         }
     }
 }
@@ -400,7 +402,7 @@ fn resume(
     failure: ffi::SqlFailure,
 ) -> ffi::StepResult {
     let reply = if failure.leave_outputs_unchanged {
-        SqlReply::Unchanged
+        SqlReply::Unchanged(None)
     } else if failure.error_code == 0 {
         let Some(values) = outputs
             .iter()
@@ -416,6 +418,8 @@ fn resume(
             mysql_errno: failure.mysql_errno,
             sqlstate: failure.sqlstate,
             message: failure.message.into_boxed_slice(),
+            severity: crate::Severity::Error,
+            internal: false,
         })
     };
     let request = RequestId {

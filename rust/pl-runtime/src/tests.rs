@@ -169,6 +169,8 @@ fn host_conditions_preserve_identity_and_message() {
         mysql_errno: 1644,
         sqlstate: *b"45000",
         message: Box::from(b"host condition".as_slice()),
+        severity: Severity::Error,
+        internal: false,
     };
     assert_eq!(
         runtime.resume(query.id, SqlReply::Failure(condition())),
@@ -187,12 +189,195 @@ fn a_query_without_a_row_leaves_its_destinations_unchanged() {
         )
         .unwrap();
     let query = run_to_query(&mut runtime, frame);
-    assert_eq!(runtime.resume(query.id, SqlReply::Unchanged), Ok(None));
+    assert_eq!(
+        runtime.resume(query.id, SqlReply::Unchanged(None)),
+        Ok(None)
+    );
     assert_eq!(
         runtime.step(frame, 100),
         Ok(Event::Complete(Ok(Completion {
             returned: Return::Value(Value::Signed(1)),
             outputs: vec![Value::Signed(7)],
         }))),
+    );
+}
+
+fn duplicate_key() -> Condition {
+    Condition {
+        code: -5024,
+        mysql_errno: 1062,
+        sqlstate: *b"23000",
+        message: Box::from(b"duplicate key".as_slice()),
+        severity: Severity::Error,
+        internal: false,
+    }
+}
+
+#[test]
+fn inner_handler_takes_precedence_and_the_next_statement_resumes() {
+    let program = Program::prepare(
+        vec![
+            Instruction::Sql {
+                command: 1,
+                bindings: Box::new([]),
+                outputs: Box::new([]),
+            },
+            Instruction::Return(Some(0)),
+            Instruction::Assign {
+                slot: 0,
+                expression: 5,
+            },
+            Instruction::EndHandler,
+            Instruction::Assign {
+                slot: 0,
+                expression: 2,
+            },
+            Instruction::EndHandler,
+        ],
+        expressions(),
+        vec![],
+        2,
+    )
+    .unwrap()
+    .with_handlers(vec![
+        Handler {
+            protected: 0..1,
+            depth: 1,
+            entry: 2,
+            resume: 1,
+            conditions: Box::new([Matcher::ErrorNumber(1062)]),
+        },
+        Handler {
+            protected: 0..1,
+            depth: 2,
+            entry: 4,
+            resume: 1,
+            conditions: Box::new([Matcher::Exception]),
+        },
+    ])
+    .unwrap();
+
+    let mut runtime = Runtime::default();
+    let frame = runtime.enter(Arc::new(program), vec![]).unwrap();
+    let request = run_to_query(&mut runtime, frame);
+    assert_eq!(
+        runtime.resume(request.id, SqlReply::Failure(duplicate_key())),
+        Ok(None)
+    );
+    assert_eq!(
+        runtime.step(frame, 100),
+        Ok(Event::Complete(Ok(Completion {
+            returned: Return::Value(Value::Signed(1)),
+            outputs: vec![],
+        })))
+    );
+}
+
+#[test]
+fn resignal_keeps_the_condition_and_an_exit_handler_skips_the_body() {
+    let program = Program::prepare(
+        vec![
+            Instruction::Raise(duplicate_key()),
+            Instruction::Return(Some(5)),
+            Instruction::Resignal,
+            Instruction::EndHandler,
+            Instruction::Assign {
+                slot: 0,
+                expression: 2,
+            },
+            Instruction::EndHandler,
+            Instruction::Return(Some(0)),
+        ],
+        expressions(),
+        vec![],
+        2,
+    )
+    .unwrap()
+    .with_handlers(vec![
+        Handler {
+            protected: 0..4,
+            depth: 1,
+            entry: 4,
+            resume: 6,
+            conditions: Box::new([Matcher::SqlState(*b"23000")]),
+        },
+        Handler {
+            protected: 0..1,
+            depth: 2,
+            entry: 2,
+            resume: 1,
+            conditions: Box::new([Matcher::ErrorNumber(1062)]),
+        },
+    ])
+    .unwrap();
+    let mut runtime = Runtime::default();
+    let frame = runtime.enter(Arc::new(program), vec![]).unwrap();
+    assert_eq!(
+        runtime.step(frame, 100),
+        Ok(Event::Complete(Ok(Completion {
+            returned: Return::Value(Value::Signed(1)),
+            outputs: vec![],
+        })))
+    );
+}
+
+#[test]
+fn sqlwarning_and_sqlexception_use_severity_independently_of_sqlstate() {
+    let mut warning = duplicate_key();
+    warning.severity = Severity::Warning;
+    let program = Program::prepare(
+        vec![
+            Instruction::Sql {
+                command: 1,
+                bindings: Box::new([]),
+                outputs: Box::new([]),
+            },
+            Instruction::Return(Some(0)),
+            Instruction::Assign {
+                slot: 0,
+                expression: 5,
+            },
+            Instruction::EndHandler,
+            Instruction::Assign {
+                slot: 0,
+                expression: 2,
+            },
+            Instruction::EndHandler,
+        ],
+        expressions(),
+        vec![],
+        2,
+    )
+    .unwrap()
+    .with_handlers(vec![
+        Handler {
+            protected: 0..1,
+            depth: 1,
+            entry: 2,
+            resume: 1,
+            conditions: Box::new([Matcher::Exception]),
+        },
+        Handler {
+            protected: 0..1,
+            depth: 1,
+            entry: 4,
+            resume: 1,
+            conditions: Box::new([Matcher::Warning]),
+        },
+    ])
+    .unwrap();
+    let mut runtime = Runtime::default();
+    let frame = runtime.enter(Arc::new(program), vec![]).unwrap();
+    let request = run_to_query(&mut runtime, frame);
+    assert_eq!(
+        runtime.resume(request.id, SqlReply::Unchanged(Some(warning))),
+        Ok(None)
+    );
+    assert_eq!(
+        runtime.step(frame, 100),
+        Ok(Event::Complete(Ok(Completion {
+            returned: Return::Value(Value::Signed(1)),
+            outputs: vec![],
+        })))
     );
 }

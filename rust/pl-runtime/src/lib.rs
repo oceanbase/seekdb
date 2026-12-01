@@ -17,6 +17,9 @@
 use sql_scalar::{NodeId, Program as Expressions, Truth, Value};
 use std::sync::Arc;
 
+mod conditions;
+pub use conditions::{Condition, Handler, Matcher, Severity};
+
 pub type Slot = usize;
 pub type Address = usize;
 pub type SqlId = u32;
@@ -38,6 +41,9 @@ pub enum Instruction {
         outputs: Box<[Slot]>,
     },
     Return(Option<NodeId>),
+    Raise(Condition),
+    Resignal,
+    EndHandler,
 }
 
 #[derive(Debug)]
@@ -45,6 +51,7 @@ pub struct Program {
     instructions: Box<[Instruction]>,
     expressions: Expressions,
     outputs: Box<[Slot]>,
+    handlers: Box<[Handler]>,
     slots: usize,
 }
 
@@ -79,6 +86,7 @@ impl Program {
                         && outputs.iter().copied().all(valid_slot)
                 }
                 Instruction::Return(expression) => expression.is_none_or(valid_expr),
+                Instruction::Raise(_) | Instruction::Resignal | Instruction::EndHandler => true,
             };
             if !valid {
                 return Err(InvalidProgram);
@@ -91,8 +99,20 @@ impl Program {
             instructions: instructions.into_boxed_slice(),
             expressions,
             outputs: outputs.into_boxed_slice(),
+            handlers: Box::new([]),
             slots,
         })
+    }
+
+    pub fn with_handlers(mut self, handlers: Vec<Handler>) -> Result<Self, InvalidProgram> {
+        if !handlers
+            .iter()
+            .all(|handler| handler.valid(self.instructions.len()))
+        {
+            return Err(InvalidProgram);
+        }
+        self.handlers = handlers.into_boxed_slice();
+        Ok(self)
     }
 }
 
@@ -113,17 +133,9 @@ pub struct SqlRequest {
 }
 
 #[derive(Debug, PartialEq)]
-pub struct Condition {
-    pub code: i32,
-    pub mysql_errno: u32,
-    pub sqlstate: [u8; 5],
-    pub message: Box<[u8]>,
-}
-
-#[derive(Debug, PartialEq)]
 pub enum SqlReply {
     Values(Vec<Value>),
-    Unchanged,
+    Unchanged(Option<Condition>),
     Failure(Condition),
 }
 
@@ -132,6 +144,7 @@ pub enum Fault {
     Scalar(sql_scalar::Error),
     Sql(Condition),
     Cancelled,
+    InvalidProgram,
 }
 
 #[derive(Debug, PartialEq)]
@@ -170,6 +183,14 @@ struct Frame {
     next: Address,
     pending: Option<RequestId>,
     ordinal: u64,
+    handlers: Vec<ActiveHandler>,
+}
+
+struct ActiveHandler {
+    entry: Address,
+    depth: usize,
+    resume: Address,
+    condition: Condition,
 }
 
 enum Progress {
@@ -208,6 +229,15 @@ impl Frame {
                 };
                 return Ok(Progress::Return(result));
             }
+            Instruction::Raise(condition) => return Err(Fault::Sql(condition.clone())),
+            Instruction::Resignal => {
+                let handler = self.handlers.last().ok_or(Fault::InvalidProgram)?;
+                return Err(Fault::Sql(handler.condition.clone()));
+            }
+            Instruction::EndHandler => {
+                let handler = self.handlers.pop().ok_or(Fault::InvalidProgram)?;
+                next = handler.resume;
+            }
             Instruction::Sql {
                 command, bindings, ..
             } => {
@@ -231,6 +261,43 @@ impl Frame {
         }
         self.next = next;
         Ok(Progress::Running)
+    }
+
+    fn handle(&mut self, condition: Condition) -> Result<(), Condition> {
+        let mut best = None;
+        for handler in &self.program.handlers {
+            if self
+                .handlers
+                .iter()
+                .any(|active| active.entry == handler.entry)
+            {
+                continue;
+            }
+            let Some(rank) = handler.rank(self.next, &condition) else {
+                continue;
+            };
+            if best.is_none_or(|(previous, _)| rank > previous) {
+                best = Some((rank, handler));
+            }
+        }
+        let Some((_, handler)) = best else {
+            return Err(condition);
+        };
+        while self
+            .handlers
+            .last()
+            .is_some_and(|active| active.depth >= handler.depth)
+        {
+            self.handlers.pop();
+        }
+        self.handlers.push(ActiveHandler {
+            entry: handler.entry,
+            depth: handler.depth,
+            resume: handler.resume,
+            condition,
+        });
+        self.next = handler.entry;
+        Ok(())
     }
 }
 
@@ -269,6 +336,7 @@ impl Runtime {
             next: 0,
             pending: None,
             ordinal: 0,
+            handlers: Vec::new(),
         });
         Ok(id)
     }
@@ -292,6 +360,12 @@ impl Runtime {
                     self.frames.pop();
                     return Ok(Event::Complete(Ok(Completion { returned, outputs })));
                 }
+                Err(Fault::Sql(condition)) => {
+                    if let Err(unhandled) = frame.handle(condition) {
+                        self.frames.pop();
+                        return Ok(Event::Complete(Err(Fault::Sql(unhandled))));
+                    }
+                }
                 Err(fault) => {
                     self.frames.pop();
                     return Ok(Event::Complete(Err(fault)));
@@ -310,33 +384,36 @@ impl Runtime {
         if frame.pending != Some(request) {
             return Err(ProtocolError::WrongReply);
         }
-        let values = match result {
-            SqlReply::Values(values) => Some(values),
-            SqlReply::Unchanged => None,
-            SqlReply::Failure(condition) => {
-                self.frames.pop();
-                return Ok(Some(Event::Complete(Err(Fault::Sql(condition)))));
-            }
-        };
         let Instruction::Sql { outputs, .. } = &frame.program.instructions[frame.next] else {
             unreachable!("only the SQL instruction can issue a request");
         };
-        if values
-            .as_ref()
-            .is_some_and(|values| values.len() != outputs.len())
-        {
+        if matches!(&result, SqlReply::Values(values) if values.len() != outputs.len()) {
             return Err(ProtocolError::InvalidOutputCount);
         }
         frame.ordinal = frame
             .ordinal
             .checked_add(1)
             .ok_or(ProtocolError::IdentifierExhausted)?;
-        if let Some(values) = values {
-            for (&slot, value) in outputs.iter().zip(values) {
-                frame.locals[slot] = value;
+        frame.pending = None;
+        match result {
+            SqlReply::Values(values) => {
+                for (&slot, value) in outputs.iter().zip(values) {
+                    frame.locals[slot] = value;
+                }
+            }
+            SqlReply::Unchanged(condition) => {
+                if condition.is_some_and(|condition| frame.handle(condition).is_ok()) {
+                    return Ok(None);
+                }
+            }
+            SqlReply::Failure(condition) => {
+                if let Err(unhandled) = frame.handle(condition) {
+                    self.frames.pop();
+                    return Ok(Some(Event::Complete(Err(Fault::Sql(unhandled)))));
+                }
+                return Ok(None);
             }
         }
-        frame.pending = None;
         frame.next += 1;
         Ok(None)
     }
