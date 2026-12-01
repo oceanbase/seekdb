@@ -94,3 +94,23 @@ impl Handler {
             .map(|specificity| (self.depth, u8::MAX - specificity))
     }
 }
+
+pub(crate) fn scalar_condition(error: sql_scalar::Error) -> Option<Condition> {
+    use sql_scalar::Error;
+    let (mysql_errno, sqlstate) = match error {
+        Error::Overflow { .. } => (1690, *b"22003"),
+        Error::DivisionByZero => (1365, *b"22012"),
+        Error::SignedOutOfRange { .. } | Error::Decimal(sql_scalar::DecimalError::OutOfRange) => {
+            (1264, *b"22003")
+        }
+        _ => return None,
+    };
+    Some(Condition {
+        code: 0,
+        mysql_errno,
+        sqlstate,
+        message: Box::new([]),
+        severity: Severity::Error,
+        internal: false,
+    })
+}

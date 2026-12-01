@@ -135,6 +135,10 @@ pub struct SqlRequest {
 #[derive(Debug, PartialEq)]
 pub enum SqlReply {
     Values(Vec<Value>),
+    Warnings {
+        values: Vec<Value>,
+        conditions: Vec<Condition>,
+    },
     Unchanged(Option<Condition>),
     Failure(Condition),
 }
@@ -164,6 +168,7 @@ pub struct Completion {
 pub enum Event {
     Sql(SqlRequest),
     CheckStatus,
+    HandlerBoundary,
     Complete(Result<Completion, Fault>),
 }
 
@@ -195,6 +200,7 @@ struct ActiveHandler {
 
 enum Progress {
     Running,
+    HandlerBoundary,
     Sql(SqlRequest),
     Return(Return),
 }
@@ -236,7 +242,8 @@ impl Frame {
             }
             Instruction::EndHandler => {
                 let handler = self.handlers.pop().ok_or(Fault::InvalidProgram)?;
-                next = handler.resume;
+                self.next = handler.resume;
+                return Ok(Progress::HandlerBoundary);
             }
             Instruction::Sql {
                 command, bindings, ..
@@ -349,6 +356,7 @@ impl Runtime {
         for _ in 0..budget {
             match frame.run_one() {
                 Ok(Progress::Running) => {}
+                Ok(Progress::HandlerBoundary) => return Ok(Event::HandlerBoundary),
                 Ok(Progress::Sql(request)) => return Ok(Event::Sql(request)),
                 Ok(Progress::Return(returned)) => {
                     let outputs = frame
@@ -365,6 +373,16 @@ impl Runtime {
                         self.frames.pop();
                         return Ok(Event::Complete(Err(Fault::Sql(unhandled))));
                     }
+                    return Ok(Event::HandlerBoundary);
+                }
+                Err(Fault::Scalar(error)) => {
+                    if let Some(condition) = conditions::scalar_condition(error) {
+                        if frame.handle(condition).is_ok() {
+                            return Ok(Event::HandlerBoundary);
+                        }
+                    }
+                    self.frames.pop();
+                    return Ok(Event::Complete(Err(Fault::Scalar(error))));
                 }
                 Err(fault) => {
                     self.frames.pop();
@@ -387,7 +405,9 @@ impl Runtime {
         let Instruction::Sql { outputs, .. } = &frame.program.instructions[frame.next] else {
             unreachable!("only the SQL instruction can issue a request");
         };
-        if matches!(&result, SqlReply::Values(values) if values.len() != outputs.len()) {
+        if matches!(&result, SqlReply::Values(values) | SqlReply::Warnings {values, ..}
+            if values.len() != outputs.len())
+        {
             return Err(ProtocolError::InvalidOutputCount);
         }
         frame.ordinal = frame
@@ -401,9 +421,19 @@ impl Runtime {
                     frame.locals[slot] = value;
                 }
             }
+            SqlReply::Warnings { values, conditions } => {
+                for (&slot, value) in outputs.iter().zip(values) {
+                    frame.locals[slot] = value;
+                }
+                for condition in conditions {
+                    if frame.handle(condition).is_ok() {
+                        return Ok(Some(Event::HandlerBoundary));
+                    }
+                }
+            }
             SqlReply::Unchanged(condition) => {
                 if condition.is_some_and(|condition| frame.handle(condition).is_ok()) {
-                    return Ok(None);
+                    return Ok(Some(Event::HandlerBoundary));
                 }
             }
             SqlReply::Failure(condition) => {
@@ -411,7 +441,7 @@ impl Runtime {
                     self.frames.pop();
                     return Ok(Some(Event::Complete(Err(Fault::Sql(unhandled)))));
                 }
-                return Ok(None);
+                return Ok(Some(Event::HandlerBoundary));
             }
         }
         frame.next += 1;

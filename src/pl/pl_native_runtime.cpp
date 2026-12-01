@@ -19,6 +19,8 @@
 #include "ob_pl.h"
 #include "ob_pl_exception_handling.h"
 #include "ob_pl_stmt.h"
+#include "parser/parse_stmt_item_type.h"
+#include "lib/oblog/ob_warning_buffer.h"
 #include "rust/pl_runtime.h"
 #include "sql/engine/expr/ob_expr_column_conv.h"
 #include "sql/ob_spi.h"
@@ -59,9 +61,16 @@ struct NativeCall
   std::vector<Output> outputs_;
 };
 
+struct NativeSignal
+{
+  const char *sqlstate_;
+  int64_t errno_expression_;
+  int64_t message_expression_;
+};
+
 struct NativeCommand
 {
-  std::variant<NativeSql, NativeCall> operation_;
+  std::variant<NativeSql, NativeCall, NativeSignal> operation_;
   std::vector<NativeBinding> bind_types_;
 };
 
@@ -69,13 +78,16 @@ struct NativeRoutine
 {
   NativeRoutine(rust::Box<runtime::PreparedRoutine> &&program,
                 rust::Vec<size_t> &&outputs,
-                std::vector<NativeCommand> &&commands)
-    : program_(std::move(program)), outputs_(std::move(outputs)), commands_(std::move(commands))
+                std::vector<NativeCommand> &&commands,
+                bool has_handlers)
+    : program_(std::move(program)), outputs_(std::move(outputs)), commands_(std::move(commands)),
+      has_handlers_(has_handlers)
   {}
 
   rust::Box<runtime::PreparedRoutine> program_;
   rust::Vec<size_t> outputs_;
   std::vector<NativeCommand> commands_;
+  bool has_handlers_;
 };
 
 namespace
@@ -131,7 +143,7 @@ public:
         return nullptr;
       }
     }
-    if (!block(body, 0)) {
+    if (!block(body, 0) || !compile_handlers()) {
       return nullptr;
     }
     rust::Vec<size_t> outputs;
@@ -143,15 +155,125 @@ public:
 
     auto program = runtime::prepare(
         {expressions_.data(), expressions_.size()}, {statements_.data(), statements_.size()},
-        {outputs.data(), outputs.size()}, static_cast<size_t>(variables.count()));
+        {outputs.data(), outputs.size()}, static_cast<size_t>(variables.count()),
+        {handlers_.data(), handlers_.size()});
     if (!program->is_valid()) {
       return nullptr;
     }
-    return OB_NEWx(NativeRoutine, (&allocator), std::move(program), std::move(outputs), std::move(commands_));
+    return OB_NEWx(NativeRoutine, (&allocator), std::move(program), std::move(outputs), std::move(commands_), !handlers_.empty());
   }
 
 private:
   static constexpr int MAX_DEPTH = 64;
+
+  using HandlerDesc = ObPLDeclareHandlerStmt::DeclareHandler::HandlerDesc;
+  struct HandlerBody
+  {
+    const HandlerDesc *description_;
+    size_t entry_;
+    size_t exit_;
+  };
+
+  struct ProtectedBlock
+  {
+    size_t body_;
+    size_t begin_;
+    size_t end_;
+    size_t depth_;
+  };
+
+  size_t handler_index(const HandlerDesc *description)
+  {
+    for (size_t index = 0; index < handler_bodies_.size(); ++index) {
+      if (handler_bodies_[index].description_ == description) {
+        return index;
+      }
+    }
+    handler_bodies_.push_back({description, 0, SIZE_MAX});
+    return handler_bodies_.size() - 1;
+  }
+
+  bool protect(const ObPLDeclareHandlerStmt &statement, size_t begin, size_t end, int64_t depth)
+  {
+    for (int64_t i = 0; i < statement.get_handlers().count(); ++i) {
+      const auto &attached = statement.get_handler(i);
+      const HandlerDesc *desc = attached.get_desc();
+      if (desc == nullptr) {
+        return false;
+      }
+      const size_t index = handler_index(desc);
+      if (attached.is_original()) {
+        handler_bodies_[index].exit_ = end;
+      }
+      if (begin < end) {
+        const int64_t level = attached.is_original() ? depth : attached.get_level();
+        protections_.push_back({index, begin, end, static_cast<size_t>(MAX(level, 0))});
+      }
+    }
+    return true;
+  }
+
+  static bool prepare_filter(const ObPLConditionValue &condition, runtime::HandlerFilter &filter)
+  {
+    using Filter = runtime::FilterKind;
+    switch (condition.type_) {
+      case ERROR_CODE:
+        filter.kind = Filter::ErrorNumber;
+        filter.number = static_cast<uint32_t>(condition.error_code_);
+        return true;
+      case SQL_STATE:
+        if (condition.sql_state_ == nullptr || condition.str_len_ != 5) {
+          return false;
+        }
+        filter.kind = Filter::SqlState;
+        MEMCPY(filter.state.data(), condition.sql_state_, filter.state.size());
+        return true;
+      case SQL_EXCEPTION: filter.kind = Filter::Exception; return true;
+      case SQL_WARNING: filter.kind = Filter::Warning; return true;
+      case NOT_FOUND: filter.kind = Filter::NotFound; return true;
+      case OTHERS: filter.kind = Filter::Others; return true;
+      default: return false;
+    }
+  }
+
+  bool compile_handlers()
+  {
+    if (handler_bodies_.empty()) {
+      return true;
+    }
+    const size_t skip = emit(StatementOp::Jump);
+    for (size_t i = 0; i < handler_bodies_.size(); ++i) {
+      const HandlerDesc *desc = handler_bodies_[i].description_;
+      handler_bodies_[i].entry_ = statements_.size();
+      if (!block(desc->get_body(), 0)) {
+        return false;
+      }
+      emit(StatementOp::EndHandler);
+    }
+    statements_[skip].destination = statements_.size();
+
+    for (const auto &protection : protections_) {
+      const HandlerBody &body = handler_bodies_[protection.body_];
+      runtime::HandlerSpec spec{};
+      spec.start = protection.begin_;
+      spec.end = protection.end_;
+      spec.depth = protection.depth_;
+      spec.entry = body.entry_;
+      spec.resume = body.description_->is_continue() ? protection.end_ : body.exit_;
+      if (spec.resume == SIZE_MAX) {
+        return false;
+      }
+      for (int64_t i = 0; i < body.description_->get_conditions().count(); ++i) {
+        runtime::HandlerFilter filter{};
+        if (!prepare_filter(body.description_->get_condition(i), filter)) {
+          return false;
+        }
+        spec.filters.push_back(filter);
+      }
+      handlers_.push_back(std::move(spec));
+    }
+    return true;
+  }
 
   struct Scope
   {
@@ -410,10 +532,10 @@ private:
     if (body == nullptr) {
       return true;
     }
-    if (depth >= MAX_DEPTH
-        || const_cast<ObPLStmtBlock *>(body)->get_eh() != nullptr) {
+    if (depth >= MAX_DEPTH) {
       return false;
     }
+    const size_t begin = statements_.size();
     const bool labeled = body->get_label_cnt() > 0;
     if (labeled) {
       scopes_.push_back({body, false, {}, {}});
@@ -432,7 +554,9 @@ private:
     if (labeled) {
       end_scope();
     }
-    return true;
+    const auto *handler = static_cast<const ObPLDeclareHandlerStmt *>(
+        const_cast<ObPLStmtBlock *>(body)->get_eh());
+    return handler == nullptr || protect(*handler, begin, statements_.size(), body->get_level());
   }
 
   bool lower_sql(const ObPLSqlStmt &statement)
@@ -467,6 +591,32 @@ private:
     }
     emit_command(std::move(command), std::move(spec));
     return true;
+  }
+
+  bool lower_signal(const ObPLSignalStmt &signal)
+  {
+    if (signal.is_resignal_stmt() || signal.get_cond_type() != SQL_STATE
+        || signal.get_sql_state() == nullptr || signal.get_str_len() != 5
+        || commands_.size() >= UINT32_MAX) {
+      return false;
+    }
+    const int64_t *errno_index = signal.get_expr_idx(static_cast<int64_t>(SignalCondInfoItem::DIAG_MYSQL_ERRNO));
+    const int64_t *message_index = signal.get_expr_idx(static_cast<int64_t>(SignalCondInfoItem::DIAG_MESSAGE_TEXT));
+    if ((errno_index != nullptr && !literal(signal.get_expr(*errno_index)))
+        || (message_index != nullptr && !literal(signal.get_expr(*message_index)))) {
+      return false;
+    }
+    NativeCommand command{NativeSignal{signal.get_sql_state(),
+        errno_index == nullptr ? static_cast<int64_t>(OB_INVALID_ID) : *errno_index,
+        message_index == nullptr ? static_cast<int64_t>(OB_INVALID_ID) : *message_index}, {}};
+    emit_command(std::move(command), runtime::StatementSpec{});
+    return true;
+  }
+
+  static bool literal(const ObRawExpr *expr)
+  {
+    return expr != nullptr && expr->is_const_raw_expr()
+        && !static_cast<const ObConstRawExpr *>(expr)->get_value().is_unknown();
   }
 
   bool lower_call(const ObPLCallStmt &statement)
@@ -624,6 +774,11 @@ private:
         return lower_sql(static_cast<const ObPLSqlStmt &>(statement));
       case PL_CALL:
         return lower_call(static_cast<const ObPLCallStmt &>(statement));
+      case PL_SIGNAL:
+        return lower_signal(static_cast<const ObPLSignalStmt &>(statement));
+      case PL_COND:
+      case PL_HANDLER:
+        return true;
       default:
         return false;
     }
@@ -634,6 +789,9 @@ private:
   std::vector<runtime::StatementSpec> statements_;
   std::vector<NativeCommand> commands_;
   std::vector<Scope> scopes_;
+  std::vector<HandlerBody> handler_bodies_;
+  std::vector<ProtectedBlock> protections_;
+  std::vector<runtime::HandlerSpec> handlers_;
 };
 
 bool read_scalar(const ObObj &object, runtime::Scalar &value)
@@ -679,20 +837,95 @@ int invoke_routine(ObPLExecCtx &ctx, const NativeCall &routine, ParamStore &args
   return ret;
 }
 
-bool sql_completion(int code)
+int raise_signal(ObPLExecCtx &ctx, const NativeSignal &signal)
 {
-  if (code == OB_SUCCESS) {
-    return false;
+  int raised = OB_SUCCESS;
+  const int ret = ObSPIService::spi_process_resignal(&ctx,
+      signal.errno_expression_, signal.message_expression_, signal.sqlstate_, &raised, nullptr, true);
+  return ret == OB_SUCCESS && raised != OB_SUCCESS ? OB_ERR_SIGNAL_EXCEPTION : ret;
+}
+
+runtime::ConditionSpec condition(int code, runtime::ConditionSeverity severity,
+    const char *state, const char *message, int mysql_errno)
+{
+  runtime::ConditionSpec result{};
+  result.error_code = code;
+  result.severity = severity;
+  result.mysql_errno = mysql_errno > 0 ? static_cast<uint32_t>(mysql_errno) : 0;
+  result.internal = code == OB_TRY_LOCK_ROW_CONFLICT || code == OB_ERR_UNEXPECTED
+      || code == OB_EAGAIN || code == OB_NOT_MASTER || code == OB_SNAPSHOT_DISCARDED;
+  if (state != nullptr && state[0] != '\0') {
+    MEMCPY(result.sqlstate.data(), state, result.sqlstate.size());
   }
-  const char *state = ob_sqlstate(code);
-  if (code == OB_ERR_SIGNAL_EXCEPTION) {
-    if (const auto *warnings = ob_get_tsi_warning_buffer(); warnings != nullptr) {
-      state = warnings->get_sql_state();
+  if (message != nullptr) {
+    for (const char *byte = message; *byte != '\0'; ++byte) {
+      result.message.push_back(static_cast<uint8_t>(*byte));
     }
   }
-  const auto condition = ObPLEH::eh_classify_exception(state);
-  return condition == NOT_FOUND || condition == SQL_WARNING;
+  return result;
 }
+
+runtime::ConditionSpec sql_error(int code)
+{
+  const auto *warnings = ob_get_tsi_warning_buffer();
+  if (code == OB_ERR_SIGNAL_EXCEPTION && warnings != nullptr) {
+    return condition(code, runtime::ConditionSeverity::Error, warnings->get_sql_state(),
+        warnings->get_err_msg(), warnings->get_err_code());
+  }
+  return condition(code, runtime::ConditionSeverity::Error, ob_sqlstate(code), ob_strerror(code),
+      ob_mysql_errno(code));
+}
+
+bool sql_completion(const runtime::ConditionSpec &condition)
+{
+  return condition.sqlstate[0] == '0'
+      && (condition.sqlstate[1] == '1' || condition.sqlstate[1] == '2');
+}
+
+struct WarningSnapshot
+{
+  const ObWarningBuffer *buffer_ = nullptr;
+  uint32_t total_ = 0;
+  uint64_t generation_ = 0;
+
+  explicit WarningSnapshot(bool enabled)
+  {
+    if (enabled) {
+      buffer_ = ob_get_tsi_warning_buffer();
+      if (buffer_ != nullptr) {
+        total_ = buffer_->get_total_warning_count();
+        generation_ = buffer_->get_warning_reset_generation();
+      }
+    }
+  }
+
+  rust::Vec<runtime::ConditionSpec> changes() const
+  {
+    rust::Vec<runtime::ConditionSpec> warnings;
+    const auto *buffer = ob_get_tsi_warning_buffer();
+    if (buffer != nullptr) {
+      const bool reset = buffer != buffer_ || buffer->get_warning_reset_generation() != generation_;
+      const uint32_t count = buffer->get_readable_warning_count();
+      const uint32_t total = buffer->get_total_warning_count();
+      if (reset || total > total_) {
+        const uint32_t added = reset ? count : total - total_;
+        const uint32_t first = count > added ? count - added : 0;
+        for (uint32_t i = first; i < count; ++i) {
+          if (const auto *item = buffer->get_warning_item(i); item != nullptr) {
+            const int code = item->get_code();
+            const auto severity = item->log_level_ == USER_WARN
+                ? runtime::ConditionSeverity::Warning : runtime::ConditionSeverity::Note;
+            const char *state = item->get_sql_state();
+            warnings.push_back(condition(code, severity,
+                state == nullptr || state[0] == '\0' ? ob_sqlstate(code) : state,
+                item->get(), code < 0 ? ob_mysql_errno(code) : code));
+          }
+        }
+      }
+    }
+    return warnings;
+  }
+};
 
 } // namespace
 
@@ -767,8 +1000,13 @@ int ObPLExecState::execute_native(bool &used)
   auto result = ret == OB_SUCCESS ? runtime::step(executor, frame, STEP_BUDGET)
                                   : runtime::cancel(executor, frame);
   size_t sql_requests = 0;
-  while (ret == OB_SUCCESS && (result.kind == Kind::CheckStatus || result.kind == Kind::Sql)) {
-    if (result.kind == Kind::CheckStatus) {
+  while (ret == OB_SUCCESS && (result.kind == Kind::CheckStatus || result.kind == Kind::Sql
+      || result.kind == Kind::HandlerBoundary)) {
+    if (result.kind == Kind::HandlerBoundary) {
+      ob_reset_tsi_warning_buffer();
+      ctx.exec_ctx_->get_my_session()->set_show_warnings_buf(OB_SUCCESS);
+      result = runtime::step(executor, frame, STEP_BUDGET);
+    } else if (result.kind == Kind::CheckStatus) {
       ret = ObSPIService::spi_check_early_exit(&ctx);
       result = ret == OB_SUCCESS ? runtime::step(executor, frame, STEP_BUDGET)
                                  : runtime::cancel(executor, frame);
@@ -793,17 +1031,28 @@ int ObPLExecState::execute_native(bool &used)
         ++sql_requests;
         runtime::SqlFailure failure{};
         ParamStore values{ObWrapperAllocator(bind_allocator)};
+        const WarningSnapshot warnings(routine->has_handlers_);
+        int code = OB_SUCCESS;
         if (const auto *sql = std::get_if<NativeSql>(&command.operation_); sql != nullptr) {
-          failure.error_code = ObSPIService::execute_bound_sql(
+          code = ObSPIService::execute_bound_sql(
               ctx, sql->text_, sql->prepared_text_, sql->kind_, bindings,
               sql->output_types_.data(), static_cast<int64_t>(sql->output_types_.size()), values);
-          failure.leave_outputs_unchanged = sql_completion(failure.error_code);
+          if (code != OB_SUCCESS) {
+            failure.condition = sql_error(code);
+            failure.leave_outputs_unchanged = sql_completion(failure.condition);
+          }
         } else {
-          failure.error_code = invoke_routine(
-              ctx, std::get<NativeCall>(command.operation_), bindings, values);
+          if (const auto *call = std::get_if<NativeCall>(&command.operation_); call != nullptr) {
+            code = invoke_routine(ctx, *call, bindings, values);
+          } else {
+            code = raise_signal(ctx, std::get<NativeSignal>(command.operation_));
+          }
+          if (code != OB_SUCCESS) {
+            failure.condition = sql_error(code);
+          }
         }
         rust::Vec<runtime::Scalar> outputs;
-        for (int64_t index = 0; failure.error_code == OB_SUCCESS && OB_SUCC(ret) && index < values.count(); ++index) {
+        for (int64_t index = 0; code == OB_SUCCESS && OB_SUCC(ret) && index < values.count(); ++index) {
           runtime::Scalar value{};
           if (read_scalar(values.at(index), value)) {
             outputs.push_back(std::move(value));
@@ -813,7 +1062,9 @@ int ObPLExecState::execute_native(bool &used)
         }
         if (OB_SUCC(ret)) {
           result = runtime::resume(executor, frame, result.ordinal,
-              std::move(outputs), std::move(failure));
+              std::move(outputs), std::move(failure),
+              code == OB_SUCCESS && routine->has_handlers_ ? warnings.changes()
+                  : rust::Vec<runtime::ConditionSpec>{});
         }
       }
     }

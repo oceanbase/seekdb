@@ -1,0 +1,42 @@
+--disable_query_log
+DELIMITER //;
+CREATE PROCEDURE native_handler(OUT total BIGINT)
+BEGIN
+  DECLARE CONTINUE HANDLER FOR SQLSTATE '45000' SET total = total + 10;
+  SET total = 1;
+  SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='test condition';
+  SET total = total + 1;
+END//
+CREATE PROCEDURE native_exit_handler(OUT total BIGINT)
+BEGIN
+  SET total = 1;
+  BEGIN
+    DECLARE EXIT HANDLER FOR SQLSTATE '45000' SET total = total + 10;
+    SIGNAL SQLSTATE '45000';
+    SET total = 99;
+  END;
+  SET total = total + 1;
+END//
+CREATE PROCEDURE native_warning_handler(OUT total BIGINT)
+BEGIN
+  DECLARE CONTINUE HANDLER FOR SQLWARNING SET total = total + 10;
+  SET total = 1;
+  SIGNAL SQLSTATE '01000' SET MESSAGE_TEXT='test warning';
+  SET total = total + 1;
+END//
+DELIMITER ;//
+--enable_query_log
+CALL native_handler(@total);
+SHOW WARNINGS;
+SELECT @total AS continued;
+CALL native_exit_handler(@total);
+SHOW WARNINGS;
+SELECT @total AS exited_block;
+CALL native_warning_handler(@total);
+SHOW WARNINGS;
+SELECT @total AS caught_warning;
+--disable_query_log
+DROP PROCEDURE native_handler;
+DROP PROCEDURE native_exit_handler;
+DROP PROCEDURE native_warning_handler;
+--enable_query_log

@@ -202,6 +202,15 @@ fn a_query_without_a_row_leaves_its_destinations_unchanged() {
     );
 }
 
+fn after_handling(runtime: &mut Runtime, frame: FrameId) -> Result<Event, ProtocolError> {
+    loop {
+        let event = runtime.step(frame, 100)?;
+        if event != Event::HandlerBoundary {
+            return Ok(event);
+        }
+    }
+}
+
 fn duplicate_key() -> Condition {
     Condition {
         code: -5024,
@@ -262,10 +271,10 @@ fn inner_handler_takes_precedence_and_the_next_statement_resumes() {
     let request = run_to_query(&mut runtime, frame);
     assert_eq!(
         runtime.resume(request.id, SqlReply::Failure(duplicate_key())),
-        Ok(None)
+        Ok(Some(Event::HandlerBoundary))
     );
     assert_eq!(
-        runtime.step(frame, 100),
+        after_handling(&mut runtime, frame),
         Ok(Event::Complete(Ok(Completion {
             returned: Return::Value(Value::Signed(1)),
             outputs: vec![],
@@ -313,7 +322,7 @@ fn resignal_keeps_the_condition_and_an_exit_handler_skips_the_body() {
     let mut runtime = Runtime::default();
     let frame = runtime.enter(Arc::new(program), vec![]).unwrap();
     assert_eq!(
-        runtime.step(frame, 100),
+        after_handling(&mut runtime, frame),
         Ok(Event::Complete(Ok(Completion {
             returned: Return::Value(Value::Signed(1)),
             outputs: vec![],
@@ -371,10 +380,10 @@ fn sqlwarning_and_sqlexception_use_severity_independently_of_sqlstate() {
     let request = run_to_query(&mut runtime, frame);
     assert_eq!(
         runtime.resume(request.id, SqlReply::Unchanged(Some(warning))),
-        Ok(None)
+        Ok(Some(Event::HandlerBoundary))
     );
     assert_eq!(
-        runtime.step(frame, 100),
+        after_handling(&mut runtime, frame),
         Ok(Event::Complete(Ok(Completion {
             returned: Return::Value(Value::Signed(1)),
             outputs: vec![],

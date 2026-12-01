@@ -73,6 +73,7 @@ mod ffi {
         Sql,
         Return,
         ReturnVoid,
+        EndHandler,
     }
 
     struct StatementSpec {
@@ -87,6 +88,7 @@ mod ffi {
     enum StepKind {
         Invalid,
         CheckStatus,
+        HandlerBoundary,
         Sql,
         FellThrough,
         ReturnVoid,
@@ -112,10 +114,46 @@ mod ffi {
 
     struct SqlFailure {
         leave_outputs_unchanged: bool,
+        condition: ConditionSpec,
+    }
+
+    enum ConditionSeverity {
+        Error,
+        Warning,
+        Note,
+    }
+
+    struct ConditionSpec {
         error_code: i32,
         mysql_errno: u32,
         sqlstate: [u8; 5],
         message: Vec<u8>,
+        severity: ConditionSeverity,
+        internal: bool,
+    }
+
+    enum FilterKind {
+        ErrorNumber,
+        SqlState,
+        Exception,
+        Warning,
+        NotFound,
+        Others,
+    }
+
+    struct HandlerFilter {
+        kind: FilterKind,
+        number: u32,
+        state: [u8; 5],
+    }
+
+    struct HandlerSpec {
+        start: usize,
+        end: usize,
+        depth: usize,
+        entry: usize,
+        resume: usize,
+        filters: Vec<HandlerFilter>,
     }
 
     extern "Rust" {
@@ -127,6 +165,7 @@ mod ffi {
             statements: &[StatementSpec],
             outputs: &[usize],
             slots: usize,
+            handlers: &[HandlerSpec],
         ) -> Box<PreparedRoutine>;
         fn is_valid(self: &PreparedRoutine) -> bool;
 
@@ -139,6 +178,7 @@ mod ffi {
             ordinal: u64,
             outputs: Vec<Scalar>,
             failure: SqlFailure,
+            diagnostics: Vec<ConditionSpec>,
         ) -> StepResult;
         fn cancel(runtime: &mut Runtime, frame: u64) -> StepResult;
     }
@@ -268,6 +308,7 @@ fn instruction(spec: &ffi::StatementSpec) -> Option<Instruction> {
         },
         Op::Return => Instruction::Return(Some(spec.expression)),
         Op::ReturnVoid => Instruction::Return(None),
+        Op::EndHandler => Instruction::EndHandler,
         _ => return None,
     })
 }
@@ -285,6 +326,7 @@ fn prepare(
     statements: &[ffi::StatementSpec],
     outputs: &[usize],
     slots: usize,
+    handlers: &[ffi::HandlerSpec],
 ) -> Box<PreparedRoutine> {
     let program = (|| {
         let nodes = expressions
@@ -293,11 +335,56 @@ fn prepare(
             .collect::<Option<_>>()?;
         let expressions = sql_scalar::Program::prepare(nodes).ok()?;
         let instructions = statements.iter().map(instruction).collect::<Option<_>>()?;
+        let handlers = handlers.iter().map(handler).collect::<Option<_>>()?;
         Program::prepare(instructions, expressions, outputs.to_vec(), slots)
             .ok()
+            .and_then(|program| program.with_handlers(handlers).ok())
             .map(Arc::new)
     })();
     Box::new(PreparedRoutine(program))
+}
+
+fn handler(spec: &ffi::HandlerSpec) -> Option<crate::Handler> {
+    use crate::Matcher;
+    use ffi::FilterKind as Kind;
+    let conditions = spec
+        .filters
+        .iter()
+        .map(|filter| {
+            Some(match filter.kind {
+                Kind::ErrorNumber => Matcher::ErrorNumber(filter.number),
+                Kind::SqlState => Matcher::SqlState(filter.state),
+                Kind::Exception => Matcher::Exception,
+                Kind::Warning => Matcher::Warning,
+                Kind::NotFound => Matcher::NotFound,
+                Kind::Others => Matcher::Others,
+                _ => return None,
+            })
+        })
+        .collect::<Option<Vec<_>>>()?;
+    Some(crate::Handler {
+        protected: spec.start..spec.end,
+        depth: spec.depth,
+        entry: spec.entry,
+        resume: spec.resume,
+        conditions: conditions.into_boxed_slice(),
+    })
+}
+
+fn condition(spec: ffi::ConditionSpec) -> crate::Condition {
+    let severity = match spec.severity {
+        ffi::ConditionSeverity::Warning => crate::Severity::Warning,
+        ffi::ConditionSeverity::Note => crate::Severity::Note,
+        _ => crate::Severity::Error,
+    };
+    crate::Condition {
+        code: spec.error_code,
+        mysql_errno: spec.mysql_errno,
+        sqlstate: spec.sqlstate,
+        message: spec.message.into_boxed_slice(),
+        severity,
+        internal: spec.internal,
+    }
 }
 
 fn new_runtime() -> Box<Runtime> {
@@ -337,6 +424,7 @@ impl From<Event> for ffi::StepResult {
         use ffi::StepKind as Kind;
         match event {
             Event::CheckStatus => Self::new(Kind::CheckStatus),
+            Event::HandlerBoundary => Self::new(Kind::HandlerBoundary),
             Event::Sql(request) => Self {
                 values: request.bindings.into_iter().map(Into::into).collect(),
                 command: request.command,
@@ -400,10 +488,11 @@ fn resume(
     ordinal: u64,
     outputs: Vec<ffi::Scalar>,
     failure: ffi::SqlFailure,
+    diagnostics: Vec<ffi::ConditionSpec>,
 ) -> ffi::StepResult {
     let reply = if failure.leave_outputs_unchanged {
-        SqlReply::Unchanged(None)
-    } else if failure.error_code == 0 {
+        SqlReply::Unchanged(Some(condition(failure.condition)))
+    } else if failure.condition.error_code == 0 {
         let Some(values) = outputs
             .iter()
             .map(ffi::Scalar::to_native)
@@ -411,16 +500,16 @@ fn resume(
         else {
             return ffi::StepResult::new(ffi::StepKind::Invalid);
         };
-        SqlReply::Values(values)
+        if diagnostics.is_empty() {
+            SqlReply::Values(values)
+        } else {
+            SqlReply::Warnings {
+                values,
+                conditions: diagnostics.into_iter().map(condition).collect(),
+            }
+        }
     } else {
-        SqlReply::Failure(crate::Condition {
-            code: failure.error_code,
-            mysql_errno: failure.mysql_errno,
-            sqlstate: failure.sqlstate,
-            message: failure.message.into_boxed_slice(),
-            severity: crate::Severity::Error,
-            internal: false,
-        })
+        SqlReply::Failure(condition(failure.condition))
     };
     let request = RequestId {
         frame: FrameId(frame),
