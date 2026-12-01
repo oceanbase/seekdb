@@ -239,22 +239,16 @@ int ObMacroInfoIterator::read_from_disk()
     ret = OB_ERR_UNEXPECTED;
   } else if (OB_UNLIKELY(ObTabletMacroType::LINKED_BLOCK == target_type_)) {
     ret = OB_NOT_SUPPORTED;
-  } else if (ObTabletMacroType::SHARED_DATA_BLOCK == cur_type_) {
-    ObTabletMacroInfo::ObBlockInfoArray<ObSharedBlockInfo> tmp_arr;
-    if (OB_FAIL(tmp_arr.deserialize(allocator, buf, buf_len, pos))) {
-    } else if (OB_FAIL(reuse_info_arr(tmp_arr.cnt_))) {
-    } else if (OB_FAIL(convert_to_block_info(tmp_arr))) {
-    }
   } else {
     do {
       pos = 0;
       buf = nullptr;
       buf_len = 0;
+      int16_t type = 0;
       if (OB_FAIL(block_reader_.get_next_item(buf, buf_len, addr))) {
-        if (OB_ITER_END != ret) {
-        }
-      } else if (OB_FAIL(serialization::decode_i16(buf, buf_len, pos, reinterpret_cast<int16_t *>(&cur_type_)))) {
-      } else if (OB_UNLIKELY(ObTabletMacroType::INVALID_TYPE == cur_type_ || ObTabletMacroType::MAX == cur_type_)) {
+      } else if (OB_FAIL(serialization::decode_i16(buf, buf_len, pos, &type))) {
+      } else if (FALSE_IT(cur_type_ = static_cast<ObTabletMacroType>(type))) {
+      } else if (OB_UNLIKELY(cur_type_ < ObTabletMacroType::META_BLOCK || cur_type_ > ObTabletMacroType::SHARED_DATA_BLOCK)) {
         ret = OB_ERR_UNEXPECTED;
       } else if (target_iter && prev_type == target_type_ && cur_type_ != target_type_) {
         ret = OB_ITER_END; // if ObTabletMacroType::MAX is not equal to target_type_, we only need to iterate targeted ids
@@ -263,7 +257,12 @@ int ObMacroInfoIterator::read_from_disk()
   }
   
   if (OB_FAIL(ret)) {
-    // do nothing
+  } else if (ObTabletMacroType::SHARED_DATA_BLOCK == cur_type_) {
+    ObTabletMacroInfo::ObBlockInfoArray<ObSharedBlockInfo> tmp_arr;
+    if (OB_FAIL(tmp_arr.deserialize(allocator, buf, buf_len, pos))) {
+    } else if (OB_FAIL(reuse_info_arr(tmp_arr.cnt_))) {
+    } else if (OB_FAIL(convert_to_block_info(tmp_arr))) {
+    }
   } else {
     ObTabletMacroInfo::ObBlockInfoArray<MacroBlockId> tmp_arr;
     if (OB_FAIL(tmp_arr.deserialize(allocator, buf, buf_len, pos))) {
