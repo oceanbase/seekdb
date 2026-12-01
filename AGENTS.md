@@ -30,6 +30,23 @@
 
 - Unless a task explicitly states otherwise, all features target newly deployed clusters and do not require backward compatibility with previous product versions. This applies to persisted data and indexes, storage formats, interfaces, protocols, configuration, and observable behavior. Do not preserve legacy designs solely for compatibility or treat the absence of backward compatibility alone as a defect or migration blocker; evaluate new designs on their own correctness, simplicity, and maintainability.
 
+## Work Records and Handoff
+
+- Keep a short record in the task notes or with the validation artifacts
+  as you work through investigations and multi-step changes. Capture
+  decisions that shape the change, the evidence behind them, and any
+  failed attempts that explain why the approach changed.
+- When running a check that will support the change, record the tested
+  revision and any local changes, the case or command, relevant inputs and
+  runtime conditions, the observed result, and where to find the output.
+- Keep full logs with the run. In a short handoff summary, include the
+  current branch and revision, key decisions, locations of the evidence,
+  and pending checks. When resuming, compare the recorded revision and
+  inputs with the current change before relying on a result.
+- Before removing a worktree, check that it is idle and has no uncommitted
+  work. Preserve evidence needed to reproduce or review the change and
+  update its location in the record if it moves.
+
 ## Code Review
 
 - For pull request or diff review tasks, read and follow `.agents/skills/code-review/SKILL.md`.
