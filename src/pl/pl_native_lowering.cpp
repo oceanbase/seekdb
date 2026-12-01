@@ -37,7 +37,7 @@ using runtime::StatementOp;
 
 bool supported_value(const ObObjMeta &type)
 {
-  return type.is_integer_type() || type.is_varbinary() || is_native_text(type)
+  return type.is_integer_type() || type.is_bit() || type.is_varbinary() || is_native_text(type)
       || is_native_decimal(type) || ob_is_real_type(type.get_type()) || is_native_temporal(type.get_type());
 }
 
@@ -449,8 +449,9 @@ private:
       const bool decimal = bounded_decimal_type(target);
       const bool floating = ob_is_real_type(target.get_type()) && !has_fixed_scale(target.get_scale());
       const bool temporal = is_native_temporal(target.get_type());
+      const bool bit = target.get_obj_meta().is_bit();
       if (expr->get_param_count() <= input
-          || (string || floating || temporal ? !column_conversion
+          || (string || floating || temporal || bit ? !column_conversion
                                              : !decimal && (width == 0 || (!column_conversion && width != 64)))) {
         return false;
       }
@@ -485,7 +486,7 @@ private:
                 && source.get_precision() - source.get_scale() <= target.get_precision() - target.get_scale()))
             && expression(child, root, depth + 1);
       }
-      if (floating || temporal) {
+      if (floating || temporal || bit) {
         if (child == nullptr) {
           return false;
         }
@@ -547,6 +548,7 @@ private:
               && !(type.is_integer_type() && comparison_type->is_integer_type())
               && !(is_native_decimal(type) && is_native_decimal(*comparison_type))
               && !(is_native_temporal(type.get_type()) && type.get_type() == comparison_type->get_type())
+              && !(type.is_bit() && comparison_type->is_bit())
               && !float_comparison
               && !same_string_type(type, *comparison_type)) {
             return false;

@@ -27,6 +27,7 @@ mod ffi {
         Null,
         Signed,
         Unsigned,
+        Bit,
         Float32,
         Float64,
         Date,
@@ -264,6 +265,7 @@ impl ffi::Scalar {
             ffi::ScalarKind::Null => Value::Null,
             ffi::ScalarKind::Signed => Value::Signed(self.signed_value),
             ffi::ScalarKind::Unsigned => Value::Unsigned(self.unsigned_value),
+            ffi::ScalarKind::Bit => Value::Bit(self.unsigned_value),
             ffi::ScalarKind::Float32 => Value::Float32(self.float_value as f32),
             ffi::ScalarKind::Float64 => Value::Float64(self.float_value),
             ffi::ScalarKind::Date => Value::Temporal(Temporal::Date(if self.zero_date {
@@ -342,6 +344,10 @@ impl From<Value> for ffi::Scalar {
             }
             Value::Unsigned(value) => {
                 scalar.kind = ffi::ScalarKind::Unsigned;
+                scalar.unsigned_value = value;
+            }
+            Value::Bit(value) => {
+                scalar.kind = ffi::ScalarKind::Bit;
                 scalar.unsigned_value = value;
             }
             Value::Float32(value) => {

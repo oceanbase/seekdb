@@ -115,6 +115,9 @@ bool read_native_scalar(const ObObj &object, runtime::Scalar &value)
   } else if (object.is_unsigned_integer()) {
     value.kind = runtime::ScalarKind::Unsigned;
     value.unsigned_value = object.get_uint64();
+  } else if (object.is_bit()) {
+    value.kind = runtime::ScalarKind::Bit;
+    value.unsigned_value = object.get_bit();
   } else if (ob_is_float_type(object.get_type())) {
     value.kind = runtime::ScalarKind::Float32;
     value.float_value = object.get_float();
@@ -242,6 +245,9 @@ int write_scalar(const runtime::Scalar &value, const ObObjMeta &meta, ObIAllocat
     }
   } else if (value.kind == runtime::ScalarKind::Null) {
     target.set_null();
+  } else if (meta.is_bit() && value.kind == runtime::ScalarKind::Bit) {
+    target.set_bit(value.unsigned_value);
+    target.set_meta_type(meta);
   } else if (value.kind == native_temporal_kind(meta.get_type())) {
     ret = write_native_temporal(value, meta, target);
   } else if (value.kind == native_string_kind(meta)) {

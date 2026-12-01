@@ -31,6 +31,7 @@ pub enum Value {
     Null,
     Signed(i64),
     Unsigned(u64),
+    Bit(u64),
     Float32(f32),
     Float64(f64),
     Temporal(Temporal),
@@ -45,6 +46,7 @@ impl Value {
             Self::Null => ValueRef::Null,
             Self::Signed(value) => ValueRef::Signed(*value),
             Self::Unsigned(value) => ValueRef::Unsigned(*value),
+            Self::Bit(value) => ValueRef::Bit(*value),
             Self::Float32(value) => ValueRef::Float32(*value),
             Self::Float64(value) => ValueRef::Float64(*value),
             Self::Temporal(value) => ValueRef::Temporal(*value),
@@ -68,6 +70,7 @@ pub enum ValueRef<'a> {
     Null,
     Signed(i64),
     Unsigned(u64),
+    Bit(u64),
     Float32(f32),
     Float64(f64),
     Temporal(Temporal),
@@ -88,6 +91,7 @@ impl ValueRef<'_> {
             Self::Null => Value::Null,
             Self::Signed(value) => Value::Signed(value),
             Self::Unsigned(value) => Value::Unsigned(value),
+            Self::Bit(value) => Value::Bit(value),
             Self::Float32(value) => Value::Float32(value),
             Self::Float64(value) => Value::Float64(value),
             Self::Temporal(value) => Value::Temporal(value),
@@ -101,7 +105,7 @@ impl ValueRef<'_> {
         match self {
             Self::Null => Ok(Truth::Unknown),
             Self::Signed(value) => Ok(Truth::from(value != 0)),
-            Self::Unsigned(value) => Ok(Truth::from(value != 0)),
+            Self::Unsigned(value) | Self::Bit(value) => Ok(Truth::from(value != 0)),
             Self::Float32(value) => Ok(Truth::from(value != 0.0)),
             Self::Float64(value) => Ok(Truth::from(value != 0.0)),
             Self::Decimal(value) => Ok(Truth::from(!value.is_zero())),
@@ -114,7 +118,8 @@ impl ValueRef<'_> {
     pub fn compare(self, right: ValueRef<'_>) -> Result<Ordering, Error> {
         Ok(match (self, right) {
             (Self::Signed(left), ValueRef::Signed(right)) => left.cmp(&right),
-            (Self::Unsigned(left), ValueRef::Unsigned(right)) => left.cmp(&right),
+            (Self::Unsigned(left), ValueRef::Unsigned(right))
+            | (Self::Bit(left), ValueRef::Bit(right)) => left.cmp(&right),
             (Self::Signed(left), ValueRef::Unsigned(right)) => compare_signed_unsigned(left, right),
             (Self::Unsigned(left), ValueRef::Signed(right)) => {
                 compare_signed_unsigned(right, left).reverse()

@@ -96,6 +96,7 @@ fn signed_arithmetic_reports_overflow_and_handles_division_mode() {
 
 #[test]
 fn resolved_comparisons_keep_integer_precision_and_binary_bytes() {
+    assert_eq!(ValueRef::Bit(0x101).compare(ValueRef::Bit(1)), Ok(Ordering::Greater));
     let program = Program::prepare(vec![
         signed(-1),
         signed(i64::MAX),
