@@ -391,16 +391,26 @@ private:
 };
 
 int evaluate_sql_scalar(ObPLExecCtx &ctx, const NativeSqlScalar &request, const ParamStore &bindings,
-                        ParamStore &outputs)
+                        ObObjParam &value)
 {
   int ret = OB_SUCCESS;
   ScalarBindings inputs(*ctx.params_, request.input_slots_);
-  ObObjParam value;
   OZ (inputs.install(bindings));
   OZ (ObSPIService::spi_calc_expr_at_idx(&ctx, request.expression_, OB_INVALID_INDEX, &value));
-  if (request.returns_value_) {
-    OZ (outputs.push_back(value));
+  return ret;
+}
+
+int assign_session_variable(ObPLExecCtx &ctx, const NativeSessionAssignment &request, const ParamStore &bindings)
+{
+  int ret = OB_SUCCESS;
+  ObObjParam value;
+  if (request.sql_value_.has_value()) {
+    OZ (evaluate_sql_scalar(ctx, *request.sql_value_, bindings, value));
+  } else {
+    CK (bindings.count() == 1);
+    OX (value = bindings.at(0));
   }
+  OZ (ObSPIService::spi_set_variable_to_expr(&ctx, request.target_expression_, &value, false));
   return ret;
 }
 
@@ -831,12 +841,16 @@ int ObPLExecState::execute_native(bool &used)
           } else if (const auto *interface = std::get_if<NativeInterface>(&command.operation_); interface != nullptr) {
             code = invoke_interface(ctx, *interface, bindings, bind_allocator, values);
           } else if (const auto *assignment = std::get_if<NativeSessionAssignment>(&command.operation_);
-                     assignment != nullptr && bindings.count() == 1) {
-            code = ObSPIService::spi_set_variable_to_expr(&ctx, assignment->target_expression_, &bindings.at(0), false);
+                     assignment != nullptr) {
+            code = assign_session_variable(ctx, *assignment, bindings);
           } else if (const auto *cursor = std::get_if<NativeCursor>(&command.operation_); cursor != nullptr) {
             code = cursors.execute(*cursor, bindings, values);
           } else if (const auto *scalar = std::get_if<NativeSqlScalar>(&command.operation_); scalar != nullptr) {
-            code = evaluate_sql_scalar(ctx, *scalar, bindings, values);
+            ObObjParam value;
+            code = evaluate_sql_scalar(ctx, *scalar, bindings, value);
+            if (code == OB_SUCCESS && scalar->returns_value_) {
+              code = values.push_back(value);
+            }
           } else if (const auto *dynamic = std::get_if<NativeDynamicSql>(&command.operation_); dynamic != nullptr) {
             code = execute_dynamic_sql(ctx, *dynamic, bindings);
           } else {

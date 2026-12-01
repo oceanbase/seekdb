@@ -19,6 +19,7 @@
 #include "ob_pl.h"
 #include "rust/pl_runtime.h"
 
+#include <optional>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -70,16 +71,17 @@ struct NativeInterface
   bool returns_value_;
 };
 
-struct NativeSessionAssignment
-{
-  int64_t target_expression_;
-};
-
 struct NativeSqlScalar
 {
   int64_t expression_;
   std::vector<size_t> input_slots_;
   bool returns_value_;
+};
+
+struct NativeSessionAssignment
+{
+  int64_t target_expression_;
+  std::optional<NativeSqlScalar> sql_value_;
 };
 
 struct NativeDynamicSql
