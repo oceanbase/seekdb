@@ -25,6 +25,7 @@
 #include "sql/resolver/expr/ob_raw_expr.h"
 
 #include <utility>
+#include <variant>
 #include <vector>
 
 namespace oceanbase::pl
@@ -32,32 +33,49 @@ namespace oceanbase::pl
 using namespace common;
 using namespace sql;
 
+struct NativeBinding
+{
+  ObObjMeta meta_;
+  ObAccuracy accuracy_;
+};
+
 struct NativeSql
 {
-  struct BindType
-  {
-    ObObjMeta meta_;
-    ObAccuracy accuracy_;
-  };
-
   ObString text_;
   ObString prepared_text_;
   stmt::StmtType kind_;
-  std::vector<BindType> bind_types_;
   std::vector<ObDataType> output_types_;
+};
+
+struct NativeCall
+{
+  struct Output
+  {
+    int64_t argument_;
+    int64_t slot_;
+  };
+
+  uint64_t routine_id_;
+  std::vector<Output> outputs_;
+};
+
+struct NativeCommand
+{
+  std::variant<NativeSql, NativeCall> operation_;
+  std::vector<NativeBinding> bind_types_;
 };
 
 struct NativeRoutine
 {
   NativeRoutine(rust::Box<runtime::PreparedRoutine> &&program,
                 rust::Vec<size_t> &&outputs,
-                std::vector<NativeSql> &&sql)
-    : program_(std::move(program)), outputs_(std::move(outputs)), sql_(std::move(sql))
+                std::vector<NativeCommand> &&commands)
+    : program_(std::move(program)), outputs_(std::move(outputs)), commands_(std::move(commands))
   {}
 
   rust::Box<runtime::PreparedRoutine> program_;
   rust::Vec<size_t> outputs_;
-  std::vector<NativeSql> sql_;
+  std::vector<NativeCommand> commands_;
 };
 
 namespace
@@ -129,7 +147,7 @@ public:
     if (!program->is_valid()) {
       return nullptr;
     }
-    return OB_NEWx(NativeRoutine, (&allocator), std::move(program), std::move(outputs), std::move(sql_));
+    return OB_NEWx(NativeRoutine, (&allocator), std::move(program), std::move(outputs), std::move(commands_));
   }
 
 private:
@@ -417,6 +435,120 @@ private:
     return true;
   }
 
+  bool lower_sql(const ObPLSqlStmt &statement)
+  {
+    const auto kind = statement.get_stmt_type();
+    const bool select_into = kind == stmt::T_SELECT && statement.get_into().count() == 1;
+    const bool dml = statement.get_into().empty()
+        && (kind == stmt::T_INSERT || kind == stmt::T_UPDATE || kind == stmt::T_DELETE);
+    if ((!select_into && !dml) || statement.is_type_record() || statement.is_for_update()
+        || commands_.size() >= UINT32_MAX
+        || statement.get_into().count() != statement.get_data_type().count()) {
+      return false;
+    }
+    NativeCommand command{NativeSql{
+        statement.get_sql(), statement.get_ps_sql(), kind, {}}, {}};
+    auto &sql = std::get<NativeSql>(command.operation_);
+    runtime::StatementSpec spec{};
+    for (int64_t index = 0; index < statement.get_params().count(); ++index) {
+      if (!bind(statement.get_expr(statement.get_params().at(index)), command, spec)) {
+        return false;
+      }
+    }
+    for (int64_t index = 0; index < statement.get_into().count(); ++index) {
+      size_t slot = 0;
+      const auto &type = statement.get_data_type(index);
+      if (!ob_is_int_tc(type.get_obj_type())
+          || !local_slot(statement.get_expr(statement.get_into(index)), slot)) {
+        return false;
+      }
+      spec.outputs.push_back(slot);
+      sql.output_types_.push_back(type);
+    }
+    emit_command(std::move(command), std::move(spec));
+    return true;
+  }
+
+  bool lower_call(const ObPLCallStmt &statement)
+  {
+    if (statement.get_package_id() != OB_INVALID_ID || !statement.get_subprogram_path().empty()
+        || statement.get_is_object_udf() || commands_.size() >= UINT32_MAX) {
+      return false;
+    }
+    NativeCommand command{NativeCall{static_cast<uint64_t>(statement.get_proc_id()), {}}, {}};
+    auto &call = std::get<NativeCall>(command.operation_);
+    runtime::StatementSpec spec{};
+    for (int64_t index = 0; index < statement.get_params().count(); ++index) {
+      if (statement.is_pure_out(index)) {
+        runtime::ExpressionSpec empty{};
+        empty.op = ExpressionOp::Constant;
+        empty.value.kind = runtime::ScalarKind::Null;
+        spec.bindings.push_back(expressions_.size());
+        expressions_.push_back(std::move(empty));
+        command.bind_types_.emplace_back();
+      } else {
+        const ObRawExpr *expr = statement.get_param_expr(index);
+        if (!safe_call_input(expr) || !bind(expr, command, spec)) {
+          return false;
+        }
+      }
+      if (statement.is_out(index)) {
+        const int64_t slot = statement.get_out_index(index);
+        if (slot < 0 || slot >= function_.get_variables().count()) {
+          return false;
+        }
+        spec.outputs.push_back(static_cast<size_t>(slot));
+        call.outputs_.push_back({index, slot});
+      }
+    }
+    emit_command(std::move(command), std::move(spec));
+    return true;
+  }
+
+  static bool safe_call_input(const ObRawExpr *expr, int depth = 0)
+  {
+    if (expr == nullptr || depth >= MAX_DEPTH) {
+      return false;
+    }
+    if (expr->is_const_raw_expr()) {
+      return true;
+    }
+    const bool column_conversion = expr->get_expr_type() == T_FUN_COLUMN_CONV;
+    if (!column_conversion && expr->get_expr_type() != T_FUN_SYS_CAST) {
+      return false;
+    }
+    const int64_t index = column_conversion
+        ? static_cast<int64_t>(ObExprColumnConv::VALUE_EXPR) : 0;
+    if (expr->get_param_count() <= index) {
+      return false;
+    }
+    const auto *child = expr->get_param_expr(index);
+    const uint8_t width = signed_width(expr->get_data_type());
+    return child != nullptr && width != 0 && width >= signed_width(child->get_data_type())
+        && safe_call_input(child, depth + 1);
+  }
+
+  bool bind(const ObRawExpr *expr, NativeCommand &command, runtime::StatementSpec &spec)
+  {
+    size_t value = 0;
+    if (expr == nullptr || (!ob_is_int_tc(expr->get_data_type()) && expr->get_data_type() != ObNullType)
+        || !expression(expr, value)) {
+      return false;
+    }
+    spec.bindings.push_back(value);
+    command.bind_types_.push_back({
+        expr->get_result_type().get_obj_meta(), expr->get_result_type().get_accuracy()});
+    return true;
+  }
+
+  void emit_command(NativeCommand &&command, runtime::StatementSpec &&spec)
+  {
+    spec.op = StatementOp::Sql;
+    spec.sql = static_cast<uint32_t>(commands_.size());
+    statements_.push_back(std::move(spec));
+    commands_.push_back(std::move(command));
+  }
+
   bool lower(const ObPLStmt &statement, int depth)
   {
     size_t value = 0;
@@ -488,46 +620,10 @@ private:
         }
         return true;
       }
-      case PL_SQL: {
-        const auto &sql = static_cast<const ObPLSqlStmt &>(statement);
-        const auto kind = sql.get_stmt_type();
-        const bool select_into = kind == stmt::T_SELECT && sql.get_into().count() == 1;
-        const bool dml = sql.get_into().empty()
-            && (kind == stmt::T_INSERT || kind == stmt::T_UPDATE || kind == stmt::T_DELETE);
-        if ((!select_into && !dml) || sql.is_type_record() || sql.is_for_update()
-            || sql_.size() >= UINT32_MAX
-            || sql.get_into().count() != sql.get_data_type().count()) {
-          return false;
-        }
-        NativeSql command{sql.get_sql(), sql.get_ps_sql(), kind, {}, {}};
-        runtime::StatementSpec spec{};
-        spec.op = StatementOp::Sql;
-        spec.sql = static_cast<uint32_t>(sql_.size());
-        for (int64_t index = 0; index < sql.get_params().count(); ++index) {
-          const ObRawExpr *bind = sql.get_expr(sql.get_params().at(index));
-          if (bind == nullptr
-              || (!ob_is_int_tc(bind->get_data_type()) && bind->get_data_type() != ObNullType)
-              || !expression(bind, value)) {
-            return false;
-          }
-          spec.bindings.push_back(value);
-          command.bind_types_.push_back({
-              bind->get_result_type().get_obj_meta(), bind->get_result_type().get_accuracy()});
-        }
-        for (int64_t index = 0; index < sql.get_into().count(); ++index) {
-          size_t slot = 0;
-          const auto &type = sql.get_data_type(index);
-          if (!ob_is_int_tc(type.get_obj_type())
-              || !local_slot(sql.get_expr(sql.get_into(index)), slot)) {
-            return false;
-          }
-          spec.outputs.push_back(slot);
-          command.output_types_.push_back(type);
-        }
-        statements_.push_back(std::move(spec));
-        sql_.push_back(std::move(command));
-        return true;
-      }
+      case PL_SQL:
+        return lower_sql(static_cast<const ObPLSqlStmt &>(statement));
+      case PL_CALL:
+        return lower_call(static_cast<const ObPLCallStmt &>(statement));
       default:
         return false;
     }
@@ -536,7 +632,7 @@ private:
   const ObPLFunction &function_;
   std::vector<runtime::ExpressionSpec> expressions_;
   std::vector<runtime::StatementSpec> statements_;
-  std::vector<NativeSql> sql_;
+  std::vector<NativeCommand> commands_;
   std::vector<Scope> scopes_;
 };
 
@@ -563,6 +659,24 @@ int write_scalar(const runtime::Scalar &value, ObObjType type, ObObj &target)
     return OB_ERR_UNEXPECTED;
   }
   return OB_SUCCESS;
+}
+
+int invoke_routine(ObPLExecCtx &ctx, const NativeCall &routine, ParamStore &args, ParamStore &outputs)
+{
+  int ret = OB_SUCCESS;
+  ObSEArray<ObObjParam *, 4> argv;
+  ob_reset_tsi_warning_buffer();
+  for (int64_t i = 0; OB_SUCC(ret) && i < args.count(); ++i) {
+    OZ (argv.push_back(&args.at(i)));
+  }
+  OZ (SMART_CALL(ObPL::execute_proc(ctx, OB_INVALID_ID, routine.routine_id_, nullptr, 0, 0,
+      argv.count(), argv.empty() ? nullptr : &argv.at(0))));
+  for (const auto &output : routine.outputs_) {
+    ObObjParam param;
+    OZ (ObSPIService::spi_convert_objparam(&ctx, &args.at(output.argument_), output.slot_, &param, false));
+    OZ (outputs.push_back(param));
+  }
+  return ret;
 }
 
 bool sql_completion(int code)
@@ -658,20 +772,20 @@ int ObPLExecState::execute_native(bool &used)
       ret = ObSPIService::spi_check_early_exit(&ctx);
       result = ret == OB_SUCCESS ? runtime::step(executor, frame, STEP_BUDGET)
                                  : runtime::cancel(executor, frame);
-    } else if (result.command >= routine->sql_.size()) {
+    } else if (result.command >= routine->commands_.size()) {
       ret = OB_ERR_UNEXPECTED;
     } else {
-      const NativeSql &sql = routine->sql_[result.command];
-      if (result.values.size() != sql.bind_types_.size()) {
+      const NativeCommand &command = routine->commands_[result.command];
+      if (result.values.size() != command.bind_types_.size()) {
         ret = OB_ERR_UNEXPECTED;
       }
       ObArenaAllocator bind_allocator("PlSqlBind", OB_MALLOC_NORMAL_BLOCK_SIZE);
       ParamStore bindings{ObWrapperAllocator(bind_allocator)};
       for (size_t index = 0; OB_SUCC(ret) && index < result.values.size(); ++index) {
         ObObjParam binding;
-        OZ (write_scalar(result.values[index], sql.bind_types_[index].meta_.get_type(), binding));
-        OX (binding.set_param_meta(sql.bind_types_[index].meta_));
-        OX (binding.set_accuracy(sql.bind_types_[index].accuracy_));
+        OZ (write_scalar(result.values[index], command.bind_types_[index].meta_.get_type(), binding));
+        OX (binding.set_param_meta(command.bind_types_[index].meta_));
+        OX (binding.set_accuracy(command.bind_types_[index].accuracy_));
         OX (binding.set_need_to_check_type(true));
         OZ (bindings.push_back(binding));
       }
@@ -679,10 +793,15 @@ int ObPLExecState::execute_native(bool &used)
         ++sql_requests;
         runtime::SqlFailure failure{};
         ParamStore values{ObWrapperAllocator(bind_allocator)};
-        failure.error_code = ObSPIService::execute_bound_sql(
-            ctx, sql.text_, sql.prepared_text_, sql.kind_, bindings,
-            sql.output_types_.data(), static_cast<int64_t>(sql.output_types_.size()), values);
-        failure.leave_outputs_unchanged = sql_completion(failure.error_code);
+        if (const auto *sql = std::get_if<NativeSql>(&command.operation_); sql != nullptr) {
+          failure.error_code = ObSPIService::execute_bound_sql(
+              ctx, sql->text_, sql->prepared_text_, sql->kind_, bindings,
+              sql->output_types_.data(), static_cast<int64_t>(sql->output_types_.size()), values);
+          failure.leave_outputs_unchanged = sql_completion(failure.error_code);
+        } else {
+          failure.error_code = invoke_routine(
+              ctx, std::get<NativeCall>(command.operation_), bindings, values);
+        }
         rust::Vec<runtime::Scalar> outputs;
         for (int64_t index = 0; failure.error_code == OB_SUCCESS && OB_SUCC(ret) && index < values.count(); ++index) {
           runtime::Scalar value{};
