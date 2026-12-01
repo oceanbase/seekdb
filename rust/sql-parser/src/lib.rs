@@ -71,7 +71,7 @@ pub use bridge::ffi::{
     ShowFilter, LiteralReference, StatisticsScope, StatisticsSizeKind, StatisticsColumnKind,
 };
 pub use access::{AccountLockSyntax, AccountPrincipal};
-pub use ddl::{DatabaseRecycleSyntax, ForkDatabaseSyntax};
+pub use ddl::{DatabaseRecycleSyntax, DropDatabaseSyntax, ForkDatabaseSyntax};
 pub use node::Node;
 pub use parser::{parse, Parsed};
 pub use diagnostic::ParseFailure;

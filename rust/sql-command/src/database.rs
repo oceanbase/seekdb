@@ -118,6 +118,7 @@ pub trait ForkDatabaseService {
 pub enum DatabaseCommand {
     Recycle(DatabaseRecycleCommand),
     Fork(ForkDatabaseNames),
+    Drop(DropDatabase),
 }
 
 pub enum DatabaseBindError<E> {
@@ -128,19 +129,32 @@ pub enum DatabaseBindError<E> {
 pub enum DatabaseOutcome {
     Recycled,
     ForkSubmitted(ForkSubmission),
+    Dropped(i64),
 }
 
 impl DatabaseCommand {
-    pub fn bind<N: ForkNameRules>(
+    pub fn bind<N, E>(
         statement: &Node,
         max_name_len: usize,
         name_rules: &mut N,
-    ) -> Result<Option<Self>, DatabaseBindError<N::Error>> {
+    ) -> Result<Option<Self>, DatabaseBindError<E>>
+    where
+        N: ForkNameRules<Error = E> + DropDatabaseCatalog<Error = E>,
+    {
         if let Some(syntax) = statement.fork_database() {
             return name_rules
                 .normalize(syntax)
                 .map(|names| Some(Self::Fork(names)))
                 .map_err(DatabaseBindError::NameRules);
+        }
+        if let Some(syntax) = statement.drop_database() {
+            let facts = name_rules
+                .drop_facts(syntax.name)
+                .map_err(DatabaseBindError::NameRules)?;
+            return Ok(Some(Self::Drop(DropDatabase {
+                facts,
+                if_exists: syntax.if_exists,
+            })));
         }
         DatabaseRecycleCommand::bind(statement, max_name_len)
             .map(|result| result.map(Self::Recycle))
@@ -149,13 +163,60 @@ impl DatabaseCommand {
 
     pub fn execute<S, E>(&self, service: &mut S) -> Result<DatabaseOutcome, E>
     where
-        S: RecycleDatabaseService<Error = E> + ForkDatabaseService<Error = E>,
+        S: RecycleDatabaseService<Error = E>
+            + ForkDatabaseService<Error = E>
+            + DropDatabaseService<Error = E>,
     {
         match self {
             Self::Recycle(command) => command.execute(service).map(|()| DatabaseOutcome::Recycled),
             Self::Fork(names) => service
                 .submit_fork_database(names)
                 .map(DatabaseOutcome::ForkSubmitted),
+            Self::Drop(command) => command.execute(service).map(DatabaseOutcome::Dropped),
         }
     }
+}
+
+pub struct DropDatabaseFacts {
+    pub name: Box<[u8]>,
+    pub to_recyclebin: bool,
+    pub server_collation: Box<[u8]>,
+}
+
+pub trait DropDatabaseCatalog {
+    type Error;
+    fn drop_facts(&mut self, name: &[u8]) -> Result<DropDatabaseFacts, Self::Error>;
+}
+
+pub struct DropDatabase {
+    facts: DropDatabaseFacts,
+    if_exists: bool,
+}
+
+impl DropDatabase {
+    pub fn name(&self) -> &[u8] {
+        &self.facts.name
+    }
+
+    pub fn execute<S: DropDatabaseService>(&self, service: &mut S) -> Result<i64, S::Error> {
+        let affected_rows =
+            service.drop_database(self.name(), self.if_exists, self.facts.to_recyclebin)?;
+        if service.current_database_matches(self.name())? {
+            service.clear_current_database(&self.facts.server_collation)?;
+        }
+        Ok(affected_rows)
+    }
+}
+
+pub trait DropDatabaseService {
+    type Error;
+
+    fn drop_database(
+        &mut self,
+        name: &[u8],
+        if_exists: bool,
+        to_recyclebin: bool,
+    ) -> Result<i64, Self::Error>;
+    fn current_database_matches(&mut self, name: &[u8]) -> Result<bool, Self::Error>;
+    fn clear_current_database(&mut self, server_collation: &[u8]) -> Result<(), Self::Error>;
 }

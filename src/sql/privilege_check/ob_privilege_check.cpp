@@ -26,7 +26,6 @@
 #include "sql/resolver/ddl/ob_create_outline_stmt.h"
 #include "sql/resolver/ddl/ob_alter_outline_stmt.h"
 #include "sql/resolver/ddl/ob_drop_outline_stmt.h"
-#include "sql/resolver/ddl/ob_drop_database_stmt.h"
 #include "sql/resolver/ddl/ob_drop_index_stmt.h"
 #include "sql/resolver/ddl/ob_drop_table_stmt.h"
 #include "sql/resolver/dcl/ob_revoke_stmt.h"
@@ -511,11 +510,16 @@ int get_drop_database_stmt_need_privs(
   } else if (OB_UNLIKELY(stmt::T_DROP_DATABASE != basic_stmt->get_stmt_type())) {
     ret = OB_INVALID_ARGUMENT;
   } else {
-    ObNeedPriv need_priv;
-    const ObDropDatabaseStmt *stmt = static_cast<const ObDropDatabaseStmt*>(basic_stmt);
-    if (OB_FAIL(ObPrivilegeCheck::can_do_drop_operation_on_db(session_priv, stmt->get_database_name()))) {
+    const auto *stmt = static_cast<const DatabaseCommandStmt *>(basic_stmt);
+    const auto *request = stmt->request();
+    if (OB_ISNULL(request)) {
+      ret = OB_ERR_UNEXPECTED;
+    } else if (const auto name = syntax_text(request->drop_name()); name.empty()) {
+      ret = OB_ERR_UNEXPECTED;
+    } else if (OB_FAIL(ObPrivilegeCheck::can_do_drop_operation_on_db(session_priv, name))) {
     } else {
-      need_priv.db_ = stmt->get_database_name();
+      ObNeedPriv need_priv;
+      need_priv.db_ = name;
       need_priv.priv_set_ = OB_PRIV_DROP;
       need_priv.priv_level_ = OB_PRIV_DB_LEVEL;
       ADD_NEED_PRIV(need_priv);

@@ -55,6 +55,18 @@ int32_t clear_merge_error(const ObExecContext &ctx) noexcept;
 int32_t cancel_task(const ObExecContext &ctx, rust::Slice<const uint8_t> id) noexcept;
 struct DatabaseNameResult;
 struct ForkResult;
+struct DatabaseDropFacts;
+struct DropResult;
+struct CurrentDatabaseMatch;
+DatabaseDropFacts read_drop_database_facts(const ObResolverParams &ctx,
+    rust::Slice<const uint8_t> name) noexcept;
+DropResult submit_drop_database(const ObExecContext &ctx,
+    rust::Slice<const uint8_t> name, bool if_exists, bool to_recyclebin,
+    rust::Slice<const uint8_t> ddl_sql) noexcept;
+CurrentDatabaseMatch drop_database_matches_current(const ObExecContext &ctx,
+    rust::Slice<const uint8_t> name) noexcept;
+int32_t clear_current_database(const ObExecContext &ctx,
+    rust::Slice<const uint8_t> collation) noexcept;
 DatabaseNameResult normalize_fork_databases(const ObResolverParams &ctx,
     rust::Slice<const uint8_t> source, rust::Slice<const uint8_t> destination) noexcept;
 ForkResult submit_fork_database(const ObExecContext &ctx,

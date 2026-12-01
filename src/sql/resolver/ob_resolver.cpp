@@ -40,7 +40,6 @@
 #include "sql/resolver/ddl/ob_drop_index_resolver.h"
 #include "sql/resolver/ddl/ob_create_database_resolver.h"
 #include "sql/resolver/ddl/ob_use_database_resolver.h"
-#include "sql/resolver/ddl/ob_drop_database_resolver.h"
 #include "sql/resolver/ddl/ob_create_view_resolver.h"
 #include "sql/resolver/ddl/outline_resolver.h"
 #include "sql/resolver/ddl/lock_table_resolver.h"
@@ -351,7 +350,7 @@ int ObResolver::resolve(const peg::Node &statement, ObStmt *&stmt)
         break;
       case peg::NodeKind::DropDatabase:
         params_.resolver_scope_stmt_type_ = T_DROP_DATABASE;
-        ret = stmt_resolver_func<ObDropDatabaseResolver>(params_, statement, stmt);
+        ret = stmt_resolver_func<DatabaseCommandResolver>(params_, statement, stmt);
         break;
       case peg::NodeKind::RenameTables:
         params_.resolver_scope_stmt_type_ = T_RENAME_TABLE;

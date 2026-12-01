@@ -23,7 +23,6 @@
 #include "share/ob_ex_rpc.h"
 #include "sql/resolver/ddl/ob_use_database_stmt.h"
 #include "sql/resolver/ddl/ob_alter_database_stmt.h"
-#include "sql/resolver/ddl/ob_drop_database_stmt.h"
 #include "sql/resolver/ddl/database_command_stmt.h"
 #include "share/ob_structured_event_logger.h"
 
@@ -148,73 +147,63 @@ int ObAlterDatabaseExecutor::execute(ObExecContext &ctx, ObAlterDatabaseStmt &st
 }
 
 
-//////////////////
-ObDropDatabaseExecutor::ObDropDatabaseExecutor()
+namespace command
 {
-}
-
-ObDropDatabaseExecutor::~ObDropDatabaseExecutor()
-{
-}
-
-int ObDropDatabaseExecutor::execute(ObExecContext &ctx, ObDropDatabaseStmt &stmt)
+DropResult submit_drop_database(const ObExecContext &ctx,
+    rust::Slice<const uint8_t> name, bool if_exists, bool to_recyclebin,
+    rust::Slice<const uint8_t> ddl_sql) noexcept
 {
   int ret = OB_SUCCESS;
-  ObSqlExecutorCtx *task_exec_ctx = NULL;
-  const obcall::ObDropDatabaseArg &drop_database_arg = stmt.get_drop_database_arg();
-  obcall::ObDropDatabaseArg &tmp_arg = const_cast<obcall::ObDropDatabaseArg&>(drop_database_arg);
-  ObString first_stmt;
-  uint64_t database_id = 0;
-  if (OB_FAIL(stmt.get_first_stmt(first_stmt))) {
-  } else {
-    tmp_arg.ddl_stmt_str_ = first_stmt;
-  }
-  if (OB_FAIL(ret)) {
-  } else if (OB_ISNULL(task_exec_ctx = GET_SQL_EXECUTOR_CTX(ctx))) {
-    ret = OB_NOT_INIT;
-    SQL_ENG_LOG(WARN, "get task executor context failed");
-  } else if (OB_ISNULL(ctx.get_my_session())) {
+  obcall::ObDropDatabaseRes res;
+  if (ctx.get_my_session() == nullptr) {
     ret = OB_ERR_UNEXPECTED;
     SQL_ENG_LOG(WARN, "fail to get my session", K(ctx));
   } else {
-    obcall::UInt64 affected_row(0);
-    obcall::ObDropDatabaseRes drop_database_res;
-    if (OB_FAIL(share::local_ddl_serial_call([&]{ return ctx.root_command_service().drop_database(drop_database_arg, drop_database_res); }))) {
-    } else if (OB_ISNULL(ctx.get_physical_plan_ctx())) {
-      ret = OB_ERR_UNEXPECTED;
-      SQL_ENG_LOG(WARN, "fail to get physical plan ctx", K(ret), K(ctx));
-    } else {
-      ObString null_string;
-      ObNameCaseMode case_mode = OB_NAME_CASE_INVALID;
-      if (OB_FAIL(ctx.get_my_session()->get_name_case_mode(case_mode))) {
-      } else if (ObCharset::case_mode_equal(case_mode,
-                                            ctx.get_my_session()->get_database_name(),
-                                            drop_database_arg.database_name_)) {
-        ObCollationType server_coll_type = ObCharset::collation_type(stmt.get_server_collation());
-        if (OB_UNLIKELY(CS_TYPE_INVALID == server_coll_type)) {
-          ret = OB_ERR_UNEXPECTED;
-          SQL_ENG_LOG(ERROR, "invalid collation", K(ret), K(stmt.get_server_collation()));
-        } else if (OB_FAIL(ctx.get_my_session()->set_default_database(null_string, server_coll_type))) {
-        } else {
-          ctx.get_my_session()->set_database_id(OB_INVALID_ID);
-        }
-      }
-    }
-    if (OB_SUCC(ret)) {
-      ctx.get_physical_plan_ctx()->set_affected_rows(drop_database_res.affected_row_);
-    }
+    obcall::ObDropDatabaseArg arg;
+    arg.database_name_ = syntax_text(name);
+    arg.if_exist_ = if_exists;
+    arg.to_recyclebin_ = to_recyclebin;
+    arg.ddl_stmt_str_ = syntax_text(ddl_sql);
+    ret = share::local_ddl_serial_call([&] {
+      return ctx.root_command_service().drop_database(arg, res);
+    });
   }
-  SERVER_EVENT_ADD("ddl", "drop database execute finish",
-    "ret", ret,
-    "trace_id", *ObCurTraceId::get_trace_id(),
-    "rpc_dst", GCTX.self_addr(),
-    "database_info", database_id);
-  SQL_ENG_LOG(INFO, "finish execute drop database.", K(ret), "ddl_event_info", ObDDLEventInfo(GCTX.self_addr()));
+  return {ret, static_cast<int64_t>(res.affected_row_)};
+}
+
+CurrentDatabaseMatch drop_database_matches_current(const ObExecContext &ctx,
+    rust::Slice<const uint8_t> name) noexcept
+{
+  int ret = OB_SUCCESS;
+  bool matches = false;
+  ObNameCaseMode mode = OB_NAME_CASE_INVALID;
+  if (ctx.get_physical_plan_ctx() == nullptr) {
+    ret = OB_ERR_UNEXPECTED;
+    SQL_ENG_LOG(WARN, "fail to get physical plan ctx", K(ret), K(ctx));
+  } else if (OB_FAIL(ctx.get_my_session()->get_name_case_mode(mode))) {
+  } else {
+    matches = ObCharset::case_mode_equal(
+        mode, ctx.get_my_session()->get_database_name(), syntax_text(name));
+  }
+  return {ret, matches};
+}
+
+int32_t clear_current_database(const ObExecContext &ctx,
+    rust::Slice<const uint8_t> collation) noexcept
+{
+  int ret = OB_SUCCESS;
+  const auto collation_name = syntax_text(collation);
+  const ObCollationType type = ObCharset::collation_type(collation_name);
+  if (type == CS_TYPE_INVALID) {
+    ret = OB_ERR_UNEXPECTED;
+    SQL_ENG_LOG(ERROR, "invalid collation", K(ret), K(collation_name));
+  } else if (OB_FAIL(ctx.get_my_session()->set_default_database(ObString(), type))) {
+  } else {
+    ctx.get_my_session()->set_database_id(OB_INVALID_ID);
+  }
   return ret;
 }
 
-namespace command
-{
 ForkResult submit_fork_database(const ObExecContext &ctx,
     rust::Slice<const uint8_t> source, rust::Slice<const uint8_t> destination,
     rust::Slice<const uint8_t> ddl_sql) noexcept
@@ -295,7 +284,19 @@ int DatabaseCommandExecutor::execute(ObExecContext &ctx, DatabaseCommandStmt &st
     ret = OB_NOT_INIT;
     SQL_ENG_LOG(WARN, "get task executor context failed");
   } else {
-    ret = request->execute_database(ctx, sql_bytes(first_stmt));
+    const auto result = request->execute_database(ctx, sql_bytes(first_stmt));
+    ret = result.code;
+    if (result.update_affected_rows) {
+      ctx.get_physical_plan_ctx()->set_affected_rows(result.affected_rows);
+    }
+  }
+  if (stmt.get_stmt_type() == stmt::T_DROP_DATABASE) {
+    SERVER_EVENT_ADD("ddl", "drop database execute finish",
+        "ret", ret,
+        "trace_id", *ObCurTraceId::get_trace_id(),
+        "rpc_dst", GCTX.self_addr(),
+        "database_info", uint64_t{0});
+    SQL_ENG_LOG(INFO, "finish execute drop database.", K(ret), "ddl_event_info", ObDDLEventInfo(GCTX.self_addr()));
   }
   return ret;
 }

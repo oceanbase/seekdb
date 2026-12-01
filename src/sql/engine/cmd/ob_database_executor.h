@@ -25,7 +25,6 @@ namespace sql
 {
 class ObExecContext;
 class ObCreateDatabaseStmt;
-class ObDropDatabaseStmt;
 class ObUseDatabaseStmt;
 class ObAlterDatabaseStmt;
 class DatabaseCommandStmt;
@@ -62,17 +61,6 @@ private:
 };
 
 /////////////////////
-class ObDropDatabaseExecutor
-{
-public:
-  ObDropDatabaseExecutor();
-  virtual ~ObDropDatabaseExecutor();
-  int execute(ObExecContext &ctx, ObDropDatabaseStmt &stmt);
-private:
-  DISALLOW_COPY_AND_ASSIGN(ObDropDatabaseExecutor);
-};
-
-
 class DatabaseCommandExecutor
 {
 public:

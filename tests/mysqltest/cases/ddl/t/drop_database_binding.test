@@ -1,0 +1,21 @@
+SET SESSION recyclebin = OFF;
+CREATE DATABASE drop_bound_keep;
+CREATE DATABASE drop_bound_other;
+CREATE USER drop_bound_actor;
+connect (actor,$OBMYSQL_MS0,drop_bound_actor,,information_schema,$OBMYSQL_PORT);
+--error 1044
+DROP DATABASE drop_bound_other;
+disconnect actor;
+
+connection default;
+USE drop_bound_keep;
+SELECT DATABASE();
+DROP DATABASE drop_bound_other;
+SELECT DATABASE(), ROW_COUNT();
+DROP DATABASE drop_bound_keep;
+SELECT DATABASE(), ROW_COUNT();
+SELECT COUNT(*) AS remaining_databases FROM information_schema.schemata
+  WHERE schema_name IN ('drop_bound_keep', 'drop_bound_other');
+DROP DATABASE IF EXISTS drop_bound_absent;
+SHOW WARNINGS;
+DROP USER drop_bound_actor;

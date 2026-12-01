@@ -665,6 +665,20 @@ pub(crate) fn database_name(node: &Node) -> &Node {
         0
     }]
 }
+pub struct DropDatabaseSyntax<'a> {
+    pub name: &'a [u8],
+    pub if_exists: bool,
+}
+
+impl Node {
+    pub fn drop_database(&self) -> Option<DropDatabaseSyntax<'_>> {
+        (self.kind == Kind::DropDatabase).then(|| DropDatabaseSyntax {
+            name: database_name(self).as_text(),
+            if_exists: drop_if_exists(self),
+        })
+    }
+}
+
 pub(crate) fn database_has_name(node: &Node) -> bool {
     database_name(node).kind != Kind::Missing
 }

@@ -1,0 +1,29 @@
+SET SESSION recyclebin = OFF;
+CREATE DATABASE drop_bound_keep;
+CREATE DATABASE drop_bound_other;
+CREATE USER drop_bound_actor;
+DROP DATABASE drop_bound_other;
+ERROR 42000: Access denied for user 'drop_bound_actor'@'%' to database 'drop_bound_other'
+USE drop_bound_keep;
+SELECT DATABASE();
+DATABASE()
+drop_bound_keep
+DROP DATABASE drop_bound_other;
+SELECT DATABASE(), ROW_COUNT();
+DATABASE()	ROW_COUNT()
+drop_bound_keep	0
+DROP DATABASE drop_bound_keep;
+SELECT DATABASE(), ROW_COUNT();
+DATABASE()	ROW_COUNT()
+NULL	0
+SELECT COUNT(*) AS remaining_databases FROM information_schema.schemata
+WHERE schema_name IN ('drop_bound_keep', 'drop_bound_other');
+remaining_databases
+0
+DROP DATABASE IF EXISTS drop_bound_absent;
+Warnings:
+Note	1008	Can't drop database 'drop_bound_absent'; database doesn't exist
+SHOW WARNINGS;
+Level	Code	Message
+Note	1008	Can't drop database 'drop_bound_absent'; database doesn't exist
+DROP USER drop_bound_actor;

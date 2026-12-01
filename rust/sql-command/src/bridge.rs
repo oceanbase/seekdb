@@ -17,8 +17,9 @@ use crate::account_lock::{
     LockError, LockOutcome,
 };
 use crate::database::{
-    BindError, DatabaseBindError, DatabaseCommand, ForkDatabaseNames, ForkDatabaseService,
-    ForkNameRules, ForkSubmission, RecycleDatabaseService,
+    BindError, DatabaseBindError, DatabaseCommand, DatabaseOutcome, DropDatabaseCatalog,
+    DropDatabaseFacts, DropDatabaseService, ForkDatabaseNames, ForkDatabaseService, ForkNameRules,
+    ForkSubmission, RecycleDatabaseService,
 };
 use crate::ddl_wait::{
     wait_for_task, DdlTaskId, DdlTaskObserver, TaskCompletion, UnknownStatus, WaitOutcome,
@@ -130,6 +131,29 @@ mod ffi {
         destination: Vec<u8>,
     }
 
+    struct DatabaseDropFacts {
+        code: i32,
+        name: Vec<u8>,
+        to_recyclebin: bool,
+        server_collation: Vec<u8>,
+    }
+
+    struct DropResult {
+        code: i32,
+        affected_rows: i64,
+    }
+
+    struct CurrentDatabaseMatch {
+        code: i32,
+        matches: bool,
+    }
+
+    struct DatabaseExecution {
+        code: i32,
+        update_affected_rows: bool,
+        affected_rows: i64,
+    }
+
     struct ForkResult {
         code: i32,
         database_id: u64,
@@ -193,6 +217,16 @@ mod ffi {
             source: &[u8],
             destination: &[u8],
         ) -> DatabaseNameResult;
+        fn read_drop_database_facts(ctx: &ObResolverParams, name: &[u8]) -> DatabaseDropFacts;
+        fn submit_drop_database(
+            ctx: &ObExecContext,
+            name: &[u8],
+            if_exists: bool,
+            to_recyclebin: bool,
+            ddl_sql: &[u8],
+        ) -> DropResult;
+        fn drop_database_matches_current(ctx: &ObExecContext, name: &[u8]) -> CurrentDatabaseMatch;
+        fn clear_current_database(ctx: &ObExecContext, collation: &[u8]) -> i32;
         fn submit_fork_database(
             ctx: &ObExecContext,
             source: &[u8],
@@ -236,7 +270,12 @@ mod ffi {
         unsafe fn fork_privileges<'a>(self: &'a DatabaseBinding) -> ForkPrivilegeInput<'a>;
         fn status(self: &DatabaseBinding) -> DatabaseBindStatus;
         fn rejected_name(self: &DatabaseBinding) -> &[u8];
-        fn execute_database(self: &DatabaseBinding, ctx: &ObExecContext, ddl_sql: &[u8]) -> i32;
+        fn drop_name(self: &DatabaseBinding) -> &[u8];
+        fn execute_database(
+            self: &DatabaseBinding,
+            ctx: &ObExecContext,
+            ddl_sql: &[u8],
+        ) -> DatabaseExecution;
 
         type ManagementBinding;
         fn bind_management(statement: &Node) -> Box<ManagementBinding>;
@@ -334,9 +373,9 @@ impl ManagementBinding {
 
 struct DatabaseBinding(Result<Option<DatabaseCommand>, DatabaseBindError<i32>>);
 
-struct ForkNameAdapter<'a>(&'a ffi::ObResolverParams);
+struct DatabaseCatalogAdapter<'a>(&'a ffi::ObResolverParams);
 
-impl ForkNameRules for ForkNameAdapter<'_> {
+impl ForkNameRules for DatabaseCatalogAdapter<'_> {
     type Error = i32;
 
     fn normalize(&mut self, syntax: ForkDatabaseSyntax<'_>) -> Result<ForkDatabaseNames, i32> {
@@ -349,6 +388,20 @@ impl ForkNameRules for ForkNameAdapter<'_> {
     }
 }
 
+impl DropDatabaseCatalog for DatabaseCatalogAdapter<'_> {
+    type Error = i32;
+
+    fn drop_facts(&mut self, name: &[u8]) -> Result<DropDatabaseFacts, i32> {
+        let result = ffi::read_drop_database_facts(self.0, name);
+        service_result(result.code)?;
+        Ok(DropDatabaseFacts {
+            name: result.name.into_boxed_slice(),
+            to_recyclebin: result.to_recyclebin,
+            server_collation: result.server_collation.into_boxed_slice(),
+        })
+    }
+}
+
 fn bind_database(
     statement: &Node,
     max_name_len: usize,
@@ -357,7 +410,7 @@ fn bind_database(
     Box::new(DatabaseBinding(DatabaseCommand::bind(
         statement,
         max_name_len,
-        &mut ForkNameAdapter(ctx),
+        &mut DatabaseCatalogAdapter(ctx),
     )))
 }
 
@@ -405,7 +458,40 @@ impl ForkDatabaseService for DatabaseServiceAdapter<'_> {
     }
 }
 
+impl DropDatabaseService for DatabaseServiceAdapter<'_> {
+    type Error = i32;
+
+    fn drop_database(
+        &mut self,
+        name: &[u8],
+        if_exists: bool,
+        to_recyclebin: bool,
+    ) -> Result<i64, i32> {
+        let result =
+            ffi::submit_drop_database(self.ctx, name, if_exists, to_recyclebin, self.ddl_sql);
+        service_result(result.code)?;
+        Ok(result.affected_rows)
+    }
+
+    fn current_database_matches(&mut self, name: &[u8]) -> Result<bool, i32> {
+        let result = ffi::drop_database_matches_current(self.ctx, name);
+        service_result(result.code)?;
+        Ok(result.matches)
+    }
+
+    fn clear_current_database(&mut self, server_collation: &[u8]) -> Result<(), i32> {
+        service_result(ffi::clear_current_database(self.ctx, server_collation))
+    }
+}
+
 impl DatabaseBinding {
+    fn drop_name(&self) -> &[u8] {
+        match &self.0 {
+            Ok(Some(DatabaseCommand::Drop(command))) => command.name(),
+            _ => &[],
+        }
+    }
+
     fn name_rules_error(&self) -> i32 {
         match self.0 {
             Err(DatabaseBindError::NameRules(code)) => code,
@@ -449,13 +535,20 @@ impl DatabaseBinding {
         }
     }
 
-    fn execute_database(&self, ctx: &ffi::ObExecContext, ddl_sql: &[u8]) -> i32 {
-        match &self.0 {
-            Ok(Some(command)) => command
-                .execute(&mut DatabaseServiceAdapter { ctx, ddl_sql })
-                .err()
-                .unwrap_or(0),
-            _ => ERR_UNEXPECTED,
+    fn execute_database(&self, ctx: &ffi::ObExecContext, ddl_sql: &[u8]) -> ffi::DatabaseExecution {
+        let outcome = match &self.0 {
+            Ok(Some(command)) => command.execute(&mut DatabaseServiceAdapter { ctx, ddl_sql }),
+            _ => Err(ERR_UNEXPECTED),
+        };
+        let (code, affected_rows) = match outcome {
+            Ok(DatabaseOutcome::Dropped(rows)) => (0, Some(rows)),
+            Ok(_) => (0, None),
+            Err(code) => (code, None),
+        };
+        ffi::DatabaseExecution {
+            code,
+            update_affected_rows: affected_rows.is_some(),
+            affected_rows: affected_rows.unwrap_or_default(),
         }
     }
 }
