@@ -814,6 +814,15 @@ template<typename T, int64_t LOCAL_ARRAY_SIZE, typename BlockAllocatorT, bool au
 int ObSEArrayImpl<T, LOCAL_ARRAY_SIZE, BlockAllocatorT, auto_free>::assign(
     const ObSEArrayImpl<T, LOCAL_ARRAY_SIZE, BlockAllocatorT, auto_free> &other)
 {
+  if (this == &other) {
+    return OB_SUCCESS;
+  }
+  if (!has_alloc_) {
+    // construct_assign default-constructs then assign(); adopt source allocator
+    // and block size the same way the copy constructor does.
+    block_allocator_ = other.block_allocator_;
+    block_size_ = other.block_size_;
+  }
   return assign(static_cast<const ObIArray<T> &>(other));
 }
 

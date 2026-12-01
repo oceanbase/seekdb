@@ -1034,14 +1034,15 @@ template<bool, typename T> struct __has_assign__;
 template <typename T>
 struct __has_assign__<true, T>
 {
-  typedef int (T::*Sign)(const T &);
-  typedef char yes[1];
-  typedef char no[2];
-  template <typename U, U>
-  struct type_check;
-  template <typename _1> static yes &chk(type_check<Sign, &_1::assign> *);
-  template <typename> static no &chk(...);
-  static bool const value = sizeof(chk<T>(0)) == sizeof(yes);
+  // Prefer expression SFINAE over an exact member-pointer match so derived
+  // containers (e.g. ObTMArray) that inherit assign(const Base &) are detected.
+  template <typename U>
+  static auto check(int) -> typename std::enable_if<
+      std::is_same<decltype(std::declval<U &>().assign(std::declval<const U &>())), int>::value,
+      std::true_type>::type;
+  template <typename>
+  static std::false_type check(...);
+  static bool const value = decltype(check<T>(0))::value;
 };
 
 template <typename T>
