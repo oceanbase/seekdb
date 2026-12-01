@@ -24,6 +24,7 @@
 #include "sql/resolver/expr/ob_raw_expr.h"
 
 #include <algorithm>
+#include <optional>
 
 namespace oceanbase::pl
 {
@@ -1093,19 +1094,22 @@ private:
     return true;
   }
 
-  bool assign_sql_scalar(const ObRawExpr *expr, int64_t expression_index, size_t destination)
+  bool evaluate_sql_scalar(const ObRawExpr *expr, int64_t expression_index,
+                           std::optional<size_t> destination)
   {
     if (trigger_body_ || expr == nullptr || commands_.size() >= UINT32_MAX
-        || !supported_value(expr->get_result_type().get_obj_meta())) {
+        || (destination.has_value() && !supported_value(expr->get_result_type().get_obj_meta()))) {
       return false;
     }
-    NativeCommand command{NativeSqlScalar{expression_index, {}}, {}};
+    NativeCommand command{NativeSqlScalar{expression_index, {}, destination.has_value()}, {}};
     runtime::StatementSpec spec{};
     bool requires_sql = false;
     if (!bind_sql_scalar_inputs(expr, command, spec, requires_sql) || !requires_sql) {
       return false;
     }
-    spec.outputs.push_back(destination);
+    if (destination.has_value()) {
+      spec.outputs.push_back(*destination);
+    }
     emit_command(std::move(command), std::move(spec));
     return true;
   }
@@ -1118,7 +1122,7 @@ private:
     // SQL-backed control expressions share one temporary because each result
     // is consumed before the next instruction may evaluate another expression.
     const size_t temporary = static_cast<size_t>(function_.get_variables().count());
-    if (!assign_sql_scalar(expr, expression_index, temporary)) {
+    if (!evaluate_sql_scalar(expr, expression_index, temporary)) {
       return false;
     }
     uses_sql_control_ = true;
@@ -1179,12 +1183,17 @@ private:
       case PL_VAR: {
         const auto &declaration = static_cast<const ObPLDeclareVarStmt &>(statement);
         if (declaration.get_default() != OB_INVALID_INDEX) {
-          if (!expression(declaration.get_default_expr(), value)) {
-            return false;
-          }
+          const auto *expr = declaration.get_default_expr();
+          const bool native = expression(expr, value);
           for (int64_t index = 0; index < declaration.get_index().count(); ++index) {
-            emit(StatementOp::Assign, value, static_cast<size_t>(declaration.get_index(index)));
+            const size_t slot = static_cast<size_t>(declaration.get_index(index));
+            if (native) {
+              emit(StatementOp::Assign, value, slot);
+            } else if (!evaluate_sql_scalar(expr, declaration.get_default(), slot)) {
+              return false;
+            }
           }
+          uses_sql_control_ |= !native && declaration.get_index().count() > 1;
         }
         return true;
       }
@@ -1203,7 +1212,7 @@ private:
           if (assignment_slot(assignment.get_into_expr(index), source, slot)) {
             if (expression(source, value)) {
               emit(StatementOp::Assign, value, slot);
-            } else if (!assign_sql_scalar(source, assignment.get_value_index(index), slot)) {
+            } else if (!evaluate_sql_scalar(source, assignment.get_value_index(index), slot)) {
               return false;
             }
           } else if (!assign_session_variable(assignment, index)) {
@@ -1278,10 +1287,14 @@ private:
       case PL_DO: {
         const auto &evaluate = static_cast<const ObPLDoStmt &>(statement);
         for (int64_t i = 0; i < evaluate.get_value().count(); ++i) {
-          if (!expression(evaluate.get_value_expr(i), value)) {
+          const auto *expr = evaluate.get_value_expr(i);
+          if (expression(expr, value)) {
+            emit(StatementOp::Evaluate, value);
+          } else if (!evaluate_sql_scalar(expr, evaluate.get_value_index(i), std::nullopt)) {
             return false;
+          } else {
+            uses_sql_control_ |= evaluate.get_value().count() > 1;
           }
-          emit(StatementOp::Evaluate, value);
         }
         return true;
       }

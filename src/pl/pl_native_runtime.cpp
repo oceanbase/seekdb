@@ -349,7 +349,9 @@ int evaluate_sql_scalar(ObPLExecCtx &ctx, const NativeSqlScalar &request, const 
   ObObjParam value;
   OZ (inputs.install(bindings));
   OZ (ObSPIService::spi_calc_expr_at_idx(&ctx, request.expression_, OB_INVALID_INDEX, &value));
-  OZ (outputs.push_back(value));
+  if (request.returns_value_) {
+    OZ (outputs.push_back(value));
+  }
   return ret;
 }
 
