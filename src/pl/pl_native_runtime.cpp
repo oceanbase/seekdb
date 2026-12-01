@@ -66,6 +66,14 @@ namespace
 using runtime::ExpressionOp;
 using runtime::StatementOp;
 
+struct FrameGuard
+{
+  runtime::Runtime &runtime_;
+  uint64_t frame_;
+
+  ~FrameGuard() { runtime::cancel(runtime_, frame_); }
+};
+
 bool supported_slot_type(const ObPLDataType &type)
 {
   return type.is_obj_type()
@@ -428,6 +436,20 @@ void ObPLFunction::set_ast(ObPLFunctionAST *ast)
   }
 }
 
+runtime::Runtime &ObPLContext::native_runtime()
+{
+  if (native_runtime_ == nullptr) {
+    native_runtime_ = runtime::new_runtime().into_raw();
+  }
+  return *native_runtime_;
+}
+
+void ObPLContext::reset_native_runtime()
+{
+  auto owner = rust::Box<runtime::Runtime>::from_raw(native_runtime_);
+  native_runtime_ = nullptr;
+}
+
 int ObPLExecState::execute_native(bool &used)
 {
   int ret = OB_SUCCESS;
@@ -449,23 +471,28 @@ int ObPLExecState::execute_native(bool &used)
   }
 
   used = true;
-  auto executor = runtime::new_runtime();
-  const uint64_t frame = runtime::enter(*executor, *routine->program_, std::move(inputs));
+  ObPLContext *session_pl = ctx.exec_ctx_->get_my_session()->get_pl_context();
+  if (session_pl == nullptr) {
+    return OB_ERR_UNEXPECTED;
+  }
+  auto &executor = session_pl->native_runtime();
+  const uint64_t frame = runtime::enter(executor, *routine->program_, std::move(inputs));
   if (frame == 0) {
     return OB_ERR_UNEXPECTED;
   }
+  const FrameGuard frame_guard{executor, frame};
 
   using Kind = runtime::StepKind;
   constexpr size_t STEP_BUDGET = 10000;
   ret = ObSPIService::spi_check_early_exit(&ctx);
-  auto result = ret == OB_SUCCESS ? runtime::step(*executor, frame, STEP_BUDGET)
-                                  : runtime::cancel(*executor, frame);
+  auto result = ret == OB_SUCCESS ? runtime::step(executor, frame, STEP_BUDGET)
+                                  : runtime::cancel(executor, frame);
   size_t sql_requests = 0;
   while (ret == OB_SUCCESS && (result.kind == Kind::CheckStatus || result.kind == Kind::Sql)) {
     if (result.kind == Kind::CheckStatus) {
       ret = ObSPIService::spi_check_early_exit(&ctx);
-      result = ret == OB_SUCCESS ? runtime::step(*executor, frame, STEP_BUDGET)
-                                 : runtime::cancel(*executor, frame);
+      result = ret == OB_SUCCESS ? runtime::step(executor, frame, STEP_BUDGET)
+                                 : runtime::cancel(executor, frame);
     } else if (result.command >= routine->sql_.size()) {
       ret = OB_ERR_UNEXPECTED;
     } else {
@@ -501,7 +528,7 @@ int ObPLExecState::execute_native(bool &used)
           }
         }
         if (OB_SUCC(ret)) {
-          result = runtime::resume(*executor, frame, result.ordinal,
+          result = runtime::resume(executor, frame, result.ordinal,
               std::move(outputs), std::move(failure));
         }
       }
@@ -545,7 +572,7 @@ int ObPLExecState::execute_native(bool &used)
         break;
     }
   }
-  LOG_TRACE("executed native PL routine", K(ret), K(sql_requests),
+  LOG_TRACE("executed native PL routine", K(ret), K(frame), K(sql_requests),
       "routine", get_function().get_function_name());
   return ret;
 }

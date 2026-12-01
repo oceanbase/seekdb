@@ -243,6 +243,7 @@ protected:
 class ObPLSymbolTable;
 class ObPLFunctionAST;
 struct NativeRoutine;
+namespace runtime { struct Runtime; }
 
 class ObPLFunction : public ObPLFunctionBase, public ObPLExecutableUnit
 {
@@ -667,6 +668,9 @@ public:
   virtual ~ObPLContext() { reset(); }
   void reset()
   {
+    if (native_runtime_ != nullptr) {
+      reset_native_runtime();
+    }
     inc_recursion_depth_ = false;
     reset_autocommit_ = false;
     has_stash_savepoint_ = false;
@@ -713,6 +717,7 @@ public:
   inline void set_has_implicit_savepoint(bool v) { has_implicit_savepoint_ = v; }
 
   bool is_top_stack() { return is_top_stack_; }
+  runtime::Runtime &native_runtime();
 
   inline bool is_exception_handler_illegal() const { return exception_handler_illegal_; }
   inline void set_exception_handler_illegal() { exception_handler_illegal_ = true; }
@@ -790,6 +795,7 @@ public:
 
 private:
   ObPLContext* get_stack_pl_ctx();
+  void reset_native_runtime();
   void set_parent_stack_ctx(pl::ObPLContext *parent_stack_ctx)
   {
     parent_stack_ctx_ = parent_stack_ctx;
@@ -800,6 +806,7 @@ private:
   ObPLCursorInfo cursor_info_;
   ObPLSqlCodeInfo sqlcode_info_;
   ObPLExecRecursionCtx recursion_ctx_;
+  runtime::Runtime *native_runtime_ = nullptr;
   bool inc_recursion_depth_;
   bool reset_autocommit_;
   bool has_stash_savepoint_;
