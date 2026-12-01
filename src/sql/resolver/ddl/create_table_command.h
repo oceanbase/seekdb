@@ -26,6 +26,7 @@ namespace oceanbase::sql
 class CreateTableCommandStmt final : public ObCreateTableStmt
 {
 public:
+  command::DispatchRoute dispatch_route() const override { return command::DispatchRoute::CreateTableOrView; }
   void set_creation_request(rust::Box<command::TableCreationBinding> request)
   {
     request_.emplace(std::move(request));

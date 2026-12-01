@@ -25,6 +25,7 @@ namespace oceanbase::sql
 class RoleMembershipStmt final : public DdlCommandStmt<command::RoleMembershipBinding>
 {
 public:
+  command::DispatchRoute dispatch_route() const override { return command::DispatchRoute::RoleMembership; }
   RoleMembershipStmt() : DdlCommandStmt(stmt::T_GRANT_ROLE) {}
 };
 } // namespace oceanbase::sql

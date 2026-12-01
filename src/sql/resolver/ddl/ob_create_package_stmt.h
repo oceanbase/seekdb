@@ -25,6 +25,7 @@ namespace oceanbase::sql
 class PackageCommandStmt : public DdlCommandStmt<command::PackageBinding>
 {
 public:
+  command::DispatchRoute dispatch_route() const override { return command::DispatchRoute::Package; }
   PackageCommandStmt() : PackageCommandStmt(stmt::T_DROP_PACKAGE) {}
 
 protected:

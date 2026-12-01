@@ -39,6 +39,11 @@ ObCreateViewResolver::~ObCreateViewResolver()
 {
 }
 
+command::DispatchRoute CreateViewStmt::dispatch_route() const
+{
+  return command::DispatchRoute::CreateTableOrView;
+}
+
 CreateViewStmt::CreateViewStmt()
 {
   set_is_view_stmt(true);

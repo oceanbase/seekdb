@@ -22,6 +22,7 @@ namespace oceanbase::sql
 class AccountLockStmt : public DdlCommandStmt<command::AccountLockBinding>
 {
 public:
+  command::DispatchRoute dispatch_route() const override { return command::DispatchRoute::AccountLock; }
   AccountLockStmt() : DdlCommandStmt(stmt::T_LOCK_USER) {}
 };
 } // namespace oceanbase::sql

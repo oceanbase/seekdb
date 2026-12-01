@@ -48,6 +48,7 @@ struct AnalyzeTableStats
 class AnalyzeTableStmt final : public ObStmt, public ObICmd
 {
 public:
+  command::DispatchRoute dispatch_route() const override { return command::DispatchRoute::Analyze; }
   AnalyzeTableStmt() : ObStmt(nullptr, stmt::T_ANALYZE) {}
   int get_cmd_type() const override { return get_stmt_type(); }
 

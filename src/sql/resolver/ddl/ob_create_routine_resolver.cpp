@@ -512,6 +512,11 @@ int ObCreateRoutineResolver::resolve_ret_type(const peg::Node *ret_type_node,
 
 
 
+command::DispatchRoute ObCreateRoutineStmt::dispatch_route() const
+{
+  return command::DispatchRoute::CreateRoutine;
+}
+
 ObCreateRoutineStmt::ObCreateRoutineStmt(common::ObIAllocator *name_pool)
     : ObDDLStmt(name_pool, stmt::T_CREATE_ROUTINE)
 {}

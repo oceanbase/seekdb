@@ -25,6 +25,7 @@ namespace oceanbase::sql
 class PasswordChangeStmt final : public DdlCommandStmt<command::PasswordChangeBinding, obcall::ObSetPasswdArg>
 {
 public:
+  command::DispatchRoute dispatch_route() const override { return command::DispatchRoute::PasswordChange; }
   PasswordChangeStmt() : DdlCommandStmt(stmt::T_SET_PASSWORD) {}
 };
 } // namespace oceanbase::sql

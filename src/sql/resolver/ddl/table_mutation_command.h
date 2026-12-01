@@ -23,6 +23,7 @@ namespace oceanbase::sql
 class TableMutationStmt : public DdlCommandStmt<command::TableMutationBinding>
 {
 public:
+  command::DispatchRoute dispatch_route() const override { return command::DispatchRoute::TableMutation; }
   TableMutationStmt() : DdlCommandStmt(stmt::T_NONE) {}
   // Temporary DROP also commits because replay must finish the current
   // transaction before removing the temporary table.

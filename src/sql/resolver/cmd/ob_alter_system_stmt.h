@@ -31,6 +31,7 @@ namespace sql
 class RustManagementStmt : public ObSystemCmdStmt
 {
 public:
+  command::DispatchRoute dispatch_route() const override { return command::DispatchRoute::Management; }
   RustManagementStmt() : ObSystemCmdStmt(stmt::T_NONE) {}
   std::optional<rust::Box<command::ManagementBinding>> request_;
 };

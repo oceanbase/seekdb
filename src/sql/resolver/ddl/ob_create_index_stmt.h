@@ -38,6 +38,7 @@ class ObCreateIndexStmt : public ObPartitionedStmt
 {
   const static int OB_DEFAULT_ARRAY_SIZE = 16;
 public:
+  command::DispatchRoute dispatch_route() const override;
   explicit ObCreateIndexStmt(common::ObIAllocator *name_pool);
   ObCreateIndexStmt();
   virtual ~ObCreateIndexStmt();

@@ -25,6 +25,7 @@ namespace oceanbase::sql
 class TriggerMutationStmt : public DdlCommandStmt<command::TriggerBinding>
 {
 public:
+  command::DispatchRoute dispatch_route() const override { return command::DispatchRoute::Trigger; }
   TriggerMutationStmt() : TriggerMutationStmt(stmt::T_DROP_TRIGGER) {}
 
 protected:

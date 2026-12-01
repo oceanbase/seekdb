@@ -23,6 +23,11 @@ namespace oceanbase
 using namespace common;
 namespace sql
 {
+command::DispatchRoute ObVariableSetStmt::dispatch_route() const
+{
+  return global_update() == nullptr ? command::DispatchRoute::None : command::DispatchRoute::GlobalVariables;
+}
+
 void ObVariableSetStmt::ReleaseGlobalUpdate::operator()(command::GlobalVariableBinding *binding) const noexcept
 {
   auto request = rust::Box<command::GlobalVariableBinding>::from_raw(binding);

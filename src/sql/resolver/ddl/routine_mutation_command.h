@@ -24,6 +24,7 @@ namespace oceanbase::sql
 class RoutineMutationStmt : public DdlCommandStmt<command::RoutineMutationBinding>
 {
 public:
+  command::DispatchRoute dispatch_route() const override { return command::DispatchRoute::RoutineMutation; }
   RoutineMutationStmt() : RoutineMutationStmt(stmt::T_DROP_ROUTINE) {}
 
 protected:

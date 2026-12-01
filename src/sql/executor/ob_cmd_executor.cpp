@@ -91,6 +91,65 @@ namespace sql
         ret = executor.execute(ctx, stmt); \
         }()
 
+namespace command
+{
+struct DispatchAdapter
+{
+  ObExecContext &execution;
+  ObICmd &command;
+  ObString &sql_text;
+
+  template <typename Statement, typename Executor>
+  __attribute__((noinline)) int execute(bool record = true)
+  {
+    auto &statement = static_cast<Statement &>(command);
+    if (record && statement.get_query_ctx() != nullptr) {
+      sql_text = statement.get_query_ctx()->get_sql_stmt();
+    }
+    Executor executor;
+    return executor.execute(execution, statement);
+  }
+};
+
+#define DEFINE_COMMAND_DISPATCH(Name, Statement, Executor) \
+  int32_t dispatch_##Name(DispatchAdapter &ctx) noexcept \
+  { \
+    return ctx.execute<Statement, Executor>(); \
+  }
+
+DEFINE_COMMAND_DISPATCH(create_table_or_view, ObCreateTableStmt, ObCreateTableExecutor)
+DEFINE_COMMAND_DISPATCH(alter_table, ObAlterTableStmt, ObAlterTableExecutor)
+DEFINE_COMMAND_DISPATCH(table_mutation, TableMutationStmt, TableMutationExecutor)
+DEFINE_COMMAND_DISPATCH(create_index, ObCreateIndexStmt, ObCreateIndexExecutor)
+DEFINE_COMMAND_DISPATCH(table_copy, TableCopyStmt, TableCopyExecutor)
+DEFINE_COMMAND_DISPATCH(table_merge, TableMergeStmt, TableMergeExecutor)
+DEFINE_COMMAND_DISPATCH(database, DatabaseCommandStmt, DatabaseCommandExecutor)
+DEFINE_COMMAND_DISPATCH(create_user, UserCreationStmt, UserCreationExecutor)
+DEFINE_COMMAND_DISPATCH(role_activation, RoleActivationStmt, RoleActivationExecutor)
+DEFINE_COMMAND_DISPATCH(account_management, AccountManagementStmt, AccountManagementExecutor)
+DEFINE_COMMAND_DISPATCH(password_change, PasswordChangeStmt, PasswordChangeExecutor)
+DEFINE_COMMAND_DISPATCH(account_lock, AccountLockStmt, AccountLockExecutor)
+DEFINE_COMMAND_DISPATCH(role_membership, RoleMembershipStmt, RoleMembershipExecutor)
+DEFINE_COMMAND_DISPATCH(privilege_change, PrivilegeChangeStmt, PrivilegeChangeExecutor)
+DEFINE_COMMAND_DISPATCH(management, RustManagementStmt, RustManagementExecutor)
+DEFINE_COMMAND_DISPATCH(session_kill, ObKillStmt, ObKillExecutor)
+DEFINE_COMMAND_DISPATCH(table_lock, ObLockTableStmt, ObLockTableExecutor)
+DEFINE_COMMAND_DISPATCH(outline, OutlineCommandStmt, OutlineCommandExecutor)
+DEFINE_COMMAND_DISPATCH(create_routine, ObCreateRoutineStmt, ObCreateRoutineExecutor)
+DEFINE_COMMAND_DISPATCH(routine_mutation, RoutineMutationStmt, RoutineMutationExecutor)
+DEFINE_COMMAND_DISPATCH(package, PackageCommandStmt, PackageCommandExecutor)
+DEFINE_COMMAND_DISPATCH(trigger, TriggerMutationStmt, TriggerMutationExecutor)
+DEFINE_COMMAND_DISPATCH(analyze, AnalyzeTableStmt, AnalyzeTableExecutor)
+
+#undef DEFINE_COMMAND_DISPATCH
+
+int32_t dispatch_global_variables(DispatchAdapter &ctx) noexcept
+{
+  return ctx.execute<ObVariableSetStmt, ObVariableSetExecutor>(false);
+}
+
+} // namespace command
+
 int ObCmdExecutor::execute(ObExecContext &ctx, ObICmd &cmd)
 {
   int ret = OB_SUCCESS;
@@ -155,227 +214,99 @@ int ObCmdExecutor::execute(ObExecContext &ctx, ObICmd &cmd)
   }
 
   if (OB_SUCC(ret)) {
-    switch (cmd.get_cmd_type()) {
-      case stmt::T_CREATE_VIEW: // fall through
-      case stmt::T_CREATE_TABLE: {
-        DEFINE_EXECUTE_CMD(ObCreateTableStmt, ObCreateTableExecutor);
-        break;
-      }
-      case stmt::T_ALTER_TABLE: {
-        DEFINE_EXECUTE_CMD(ObAlterTableStmt, ObAlterTableExecutor);
-        break;
-      }
-      case stmt::T_START_TRANS: {
-        DEFINE_EXECUTE_CMD(ObStartTransStmt, ObStartTransExecutor);
-        sql_text = ObString::make_empty_string();  // do not record
-        break;
-      }
-      case stmt::T_END_TRANS: {
-        DEFINE_EXECUTE_CMD(ObEndTransStmt, ObEndTransExecutor);
-        sql_text = ObString::make_empty_string();  // do not record
-        break;
-      }
-      case stmt::T_CREATE_SAVEPOINT: {
-        DEFINE_EXECUTE_CMD(ObCreateSavePointStmt, ObCreateSavePointExecutor);
-        sql_text = ObString::make_empty_string();  // do not record
-        break;
-      }
-      case stmt::T_ROLLBACK_SAVEPOINT: {
-        DEFINE_EXECUTE_CMD(ObRollbackSavePointStmt, ObRollbackSavePointExecutor);
-        sql_text = ObString::make_empty_string();  // do not record
-        break;
-      }
-      case stmt::T_RELEASE_SAVEPOINT: {
-        DEFINE_EXECUTE_CMD(ObReleaseSavePointStmt, ObReleaseSavePointExecutor);
-        sql_text = ObString::make_empty_string();  // do not record
-        break;
-      }
-      case stmt::T_DROP_TABLE:
-      case stmt::T_RENAME_TABLE:
-      case stmt::T_TRUNCATE_TABLE:
-      case stmt::T_DROP_INDEX:
-      case stmt::T_RECYCLEBIN_RESTORE_TABLE:
-      case stmt::T_PURGE_TABLE:
-      case stmt::T_PURGE_INDEX:
-      case stmt::T_PURGE_RECYCLEBIN: {
-        DEFINE_EXECUTE_CMD(TableMutationStmt, TableMutationExecutor);
-        break;
-      }
-      case stmt::T_VARIABLE_SET: {
-        DEFINE_EXECUTE_CMD(ObVariableSetStmt, ObVariableSetExecutor);
-        sql_text = ObString::make_empty_string();  // do not record
-        break;
-      }
-      case stmt::T_DIAGNOSTICS: {
-        DEFINE_EXECUTE_CMD(ObGetDiagnosticsStmt, ObGetDiagnosticsExecutor);
-        sql_text = ObString::make_empty_string();  // do not record
-        break;
-      }
-      case stmt::T_USE_DATABASE: {
-        DEFINE_EXECUTE_CMD(ObUseDatabaseStmt, ObUseDatabaseExecutor);
-        sql_text = ObString::make_empty_string();  // do not record
-        break;
-      }
-      case stmt::T_CREATE_INDEX: {
-        DEFINE_EXECUTE_CMD(ObCreateIndexStmt, ObCreateIndexExecutor);
-        break;
-      }
-      case stmt::T_CREATE_TABLE_LIKE:
-      case stmt::T_FORK_TABLE: {
-        DEFINE_EXECUTE_CMD(TableCopyStmt, TableCopyExecutor);
-        break;
-      }
-      case stmt::T_MERGE_TABLE: {
-        DEFINE_EXECUTE_CMD(TableMergeStmt, TableMergeExecutor);
-        break;
-      }
-      case stmt::T_CREATE_DATABASE:
-      case stmt::T_ALTER_DATABASE:
-      case stmt::T_DROP_DATABASE:
-      case stmt::T_FORK_DATABASE:
-      case stmt::T_RECYCLEBIN_RESTORE_DATABASE:
-      case stmt::T_PURGE_DATABASE: {
-        DEFINE_EXECUTE_CMD(DatabaseCommandStmt, DatabaseCommandExecutor);
-        break;
-      }
-      case stmt::T_OPTIMIZE_TABLE: {
-        DEFINE_EXECUTE_CMD(TableMutationStmt, TableMutationExecutor);
-        break;
-      }
-      case stmt::T_CREATE_USER: {
-        DEFINE_EXECUTE_CMD(UserCreationStmt, UserCreationExecutor);
-        break;
-      }
-      case stmt::T_ALTER_USER_ROLE: {
-        DEFINE_EXECUTE_CMD(RoleActivationStmt, RoleActivationExecutor);
-        break;
-      }
-
-      case stmt::T_DROP_USER:
-      case stmt::T_RENAME_USER:
-      case stmt::T_CREATE_ROLE:
-      case stmt::T_DROP_ROLE: {
-        DEFINE_EXECUTE_CMD(AccountManagementStmt, AccountManagementExecutor);
-        break;
-      }
-      case stmt::T_SET_PASSWORD: {
-        DEFINE_EXECUTE_CMD(PasswordChangeStmt, PasswordChangeExecutor);
-        break;
-      }
-      case stmt::T_LOCK_USER: {
-        DEFINE_EXECUTE_CMD(AccountLockStmt, AccountLockExecutor);
-        break;
-      }
-      case stmt::T_GRANT_ROLE:
-      case stmt::T_REVOKE_ROLE: {
-        DEFINE_EXECUTE_CMD(RoleMembershipStmt, RoleMembershipExecutor);
-        break;
-      }
-      case stmt::T_GRANT:
-      case stmt::T_REVOKE: {
-        DEFINE_EXECUTE_CMD(PrivilegeChangeStmt, PrivilegeChangeExecutor);
-        break;
-      }
-      case stmt::T_PREPARE: {
-        DEFINE_EXECUTE_CMD(ObPrepareStmt, ObPrepareExecutor);
-        break;
-      }
-      case stmt::T_EXECUTE: {
-        // only call procedure run this logic, text ps mode execute call procedure,
-        // if procedure has out param, it should return result to argument
-        ObExecuteStmt &stmt = *(static_cast<ObExecuteStmt*>(&cmd));
-        if (stmt::T_CALL_PROCEDURE != stmt.get_prepare_type()) {
-          ret = OB_ERR_UNEXPECTED;
-        } else {
-          DEFINE_EXECUTE_CMD(ObExecuteStmt, ObExecuteExecutor);
+    if (const auto route = cmd.dispatch_route(); route != command::DispatchRoute::None) {
+      command::DispatchAdapter adapter{ctx, cmd, sql_text};
+      ret = command::dispatch_command(route, adapter);
+    } else {
+      switch (cmd.get_cmd_type()) {
+        case stmt::T_START_TRANS: {
+          DEFINE_EXECUTE_CMD(ObStartTransStmt, ObStartTransExecutor);
+          sql_text = ObString::make_empty_string();  // do not record
+          break;
         }
-        break;
-      }
-      case stmt::T_DEALLOCATE: {
-        DEFINE_EXECUTE_CMD(ObDeallocateStmt, ObDeallocateExecutor);
-        break;
-      }
-      case stmt::T_FLUSH_PRIVILEGES:
-      case stmt::T_FLUSH_CACHE:
-      case stmt::T_FLUSH_KVCACHE:
-      case stmt::T_FLUSH_DAG_WARNINGS:
-      case stmt::T_FREEZE:
-      case stmt::T_SWITCHOVER_TO_STANDBY:
-      case stmt::T_SWITCHOVER_TO_PRIMARY:
-      case stmt::T_ACTIVATE_STANDBY:
-      case stmt::T_ALTER_SYSTEM_SET_PARAMETER:
-      case stmt::T_ALTER_SYSTEM_RESET_PARAMETER:
-      case stmt::T_ALTER_SYSTEM_SETTP:
-      case stmt::T_ADMIN_MERGE:
-      case stmt::T_CLEAR_MERGE_ERROR:
-      case stmt::T_CANCEL_TASK: {
-        DEFINE_EXECUTE_CMD(RustManagementStmt, RustManagementExecutor);
-        break;
-      }
-      case stmt::T_SET_NAMES: {
-        DEFINE_EXECUTE_CMD(ObSetNamesStmt, ObSetNamesExecutor);
-        sql_text = ObString::make_empty_string();  // do not record
-        break;
-      }
-      case stmt::T_LOAD_DATA: {
-        DEFINE_EXECUTE_CMD(ObLoadDataStmt, ObLoadDataExecutor);
-        break;
-      }
-      case stmt::T_KILL: {
-        DEFINE_EXECUTE_CMD(ObKillStmt, ObKillExecutor);
-        break;
-      }
-      case stmt::T_EMPTY_QUERY: {
-        DEFINE_EXECUTE_CMD(ObEmptyQueryStmt, ObEmptyQueryExecutor);
-        break;
-      }
-      case stmt::T_LOCK_TABLE: {
-        DEFINE_EXECUTE_CMD(ObLockTableStmt, ObLockTableExecutor);
-        break;
-      }
-      case stmt::T_CREATE_OUTLINE:
-      case stmt::T_ALTER_OUTLINE:
-      case stmt::T_DROP_OUTLINE: {
-        DEFINE_EXECUTE_CMD(OutlineCommandStmt, OutlineCommandExecutor);
-        break;
-      }
-      case stmt::T_CREATE_ROUTINE: {
-        DEFINE_EXECUTE_CMD(ObCreateRoutineStmt, ObCreateRoutineExecutor);
-        break;
-      }
-      case stmt::T_ALTER_ROUTINE:
-      case stmt::T_DROP_ROUTINE: {
-        DEFINE_EXECUTE_CMD(RoutineMutationStmt, RoutineMutationExecutor);
-        break;
-      }
-      case stmt::T_CALL_PROCEDURE: {
-        DEFINE_EXECUTE_CMD(ObCallProcedureStmt, ObCallProcedureExecutor);
-        sql_text = ObString::make_empty_string();  // do not record
-        break;
-      }
-      case stmt::T_ANONYMOUS_BLOCK: {
-        DEFINE_EXECUTE_CMD(ObAnonymousBlockStmt, ObAnonymousBlockExecutor);
-        sql_text = ObString::make_empty_string();  // do not record
-        break;
-      }
-      case stmt::T_CREATE_PACKAGE:
-      case stmt::T_DROP_PACKAGE: {
-        DEFINE_EXECUTE_CMD(PackageCommandStmt, PackageCommandExecutor);
-        break;
-      }
-      case stmt::T_CREATE_TRIGGER:
-      case stmt::T_DROP_TRIGGER: {
-        DEFINE_EXECUTE_CMD(TriggerMutationStmt, TriggerMutationExecutor);
-        break;
-      }
-      case stmt::T_ANALYZE: {
-        DEFINE_EXECUTE_CMD(AnalyzeTableStmt, AnalyzeTableExecutor);
-        break;
-      }
-      default: {
-        ret = OB_ERR_UNEXPECTED;
-        LOG_WARN("unknow cmd type", "cmd_type", cmd.get_cmd_type(), "T_MAX", T_MAX);
-        break;
+        case stmt::T_END_TRANS: {
+          DEFINE_EXECUTE_CMD(ObEndTransStmt, ObEndTransExecutor);
+          sql_text = ObString::make_empty_string();  // do not record
+          break;
+        }
+        case stmt::T_CREATE_SAVEPOINT: {
+          DEFINE_EXECUTE_CMD(ObCreateSavePointStmt, ObCreateSavePointExecutor);
+          sql_text = ObString::make_empty_string();  // do not record
+          break;
+        }
+        case stmt::T_ROLLBACK_SAVEPOINT: {
+          DEFINE_EXECUTE_CMD(ObRollbackSavePointStmt, ObRollbackSavePointExecutor);
+          sql_text = ObString::make_empty_string();  // do not record
+          break;
+        }
+        case stmt::T_RELEASE_SAVEPOINT: {
+          DEFINE_EXECUTE_CMD(ObReleaseSavePointStmt, ObReleaseSavePointExecutor);
+          sql_text = ObString::make_empty_string();  // do not record
+          break;
+        }
+        case stmt::T_VARIABLE_SET: {
+          DEFINE_EXECUTE_CMD(ObVariableSetStmt, ObVariableSetExecutor);
+          sql_text = ObString::make_empty_string();  // do not record
+          break;
+        }
+        case stmt::T_DIAGNOSTICS: {
+          DEFINE_EXECUTE_CMD(ObGetDiagnosticsStmt, ObGetDiagnosticsExecutor);
+          sql_text = ObString::make_empty_string();  // do not record
+          break;
+        }
+        case stmt::T_USE_DATABASE: {
+          DEFINE_EXECUTE_CMD(ObUseDatabaseStmt, ObUseDatabaseExecutor);
+          sql_text = ObString::make_empty_string();  // do not record
+          break;
+        }
+
+        case stmt::T_PREPARE: {
+          DEFINE_EXECUTE_CMD(ObPrepareStmt, ObPrepareExecutor);
+          break;
+        }
+        case stmt::T_EXECUTE: {
+          // only call procedure run this logic, text ps mode execute call procedure,
+          // if procedure has out param, it should return result to argument
+          ObExecuteStmt &stmt = *(static_cast<ObExecuteStmt*>(&cmd));
+          if (stmt::T_CALL_PROCEDURE != stmt.get_prepare_type()) {
+            ret = OB_ERR_UNEXPECTED;
+          } else {
+            DEFINE_EXECUTE_CMD(ObExecuteStmt, ObExecuteExecutor);
+          }
+          break;
+        }
+        case stmt::T_DEALLOCATE: {
+          DEFINE_EXECUTE_CMD(ObDeallocateStmt, ObDeallocateExecutor);
+          break;
+        }
+        case stmt::T_SET_NAMES: {
+          DEFINE_EXECUTE_CMD(ObSetNamesStmt, ObSetNamesExecutor);
+          sql_text = ObString::make_empty_string();  // do not record
+          break;
+        }
+        case stmt::T_LOAD_DATA: {
+          DEFINE_EXECUTE_CMD(ObLoadDataStmt, ObLoadDataExecutor);
+          break;
+        }
+        case stmt::T_EMPTY_QUERY: {
+          DEFINE_EXECUTE_CMD(ObEmptyQueryStmt, ObEmptyQueryExecutor);
+          break;
+        }
+        case stmt::T_CALL_PROCEDURE: {
+          DEFINE_EXECUTE_CMD(ObCallProcedureStmt, ObCallProcedureExecutor);
+          sql_text = ObString::make_empty_string();  // do not record
+          break;
+        }
+        case stmt::T_ANONYMOUS_BLOCK: {
+          DEFINE_EXECUTE_CMD(ObAnonymousBlockStmt, ObAnonymousBlockExecutor);
+          sql_text = ObString::make_empty_string();  // do not record
+          break;
+        }
+        default: {
+          ret = OB_ERR_UNEXPECTED;
+          LOG_WARN("unknow cmd type", "cmd_type", cmd.get_cmd_type(), "T_MAX", T_MAX);
+          break;
+        }
       }
     }
   }
