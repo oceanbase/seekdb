@@ -16,8 +16,8 @@ use crate::types::ScalarType;
 use crate::{
     bind_statement as bind_native_statement,
     catalog::{CatalogSnapshot, Column, ColumnType, RelationLookup, Table, TableName},
-    integral_literal_precision, BindError, BoundStatement, ColumnRef, ColumnScope, Expression,
-    QueryContext, StatementContext,
+    integral_literal_precision, BindError, BoundStatement, ColumnRef, ColumnScope, Comparison,
+    Expression, Predicate, QueryContext, Source, StatementContext,
 };
 
 #[cxx::bridge(namespace = "oceanbase::sql::binding")]
@@ -56,6 +56,28 @@ mod ffi {
     enum ColumnScope {
         FieldList,
         Where,
+        On,
+    }
+
+    enum SourceKind {
+        Table,
+        Inner,
+        Straight,
+        Left,
+        Right,
+        Full,
+    }
+
+    enum PredicateKind {
+        IsNull,
+        IsNotNull,
+        Equal,
+        NullSafeEqual,
+        NotEqual,
+        Less,
+        LessEqual,
+        Greater,
+        GreaterEqual,
     }
 
     enum CatalogScalar {
@@ -140,13 +162,30 @@ mod ffi {
         projection: Vec<Projection>,
         write_columns: Vec<u64>,
         explicit_write_columns: bool,
-        filter: Vec<NullTestBinding>,
+        filter: Vec<PredicateBinding>,
+        sources: Vec<SourceBinding>,
+        from: Vec<usize>,
     }
 
-    struct NullTestBinding {
+    struct SourceBinding {
+        id: usize,
+        kind: SourceKind,
+        table: usize,
+        left: usize,
+        right: usize,
+        conditions: Vec<PredicateBinding>,
+    }
+
+    #[derive(Default)]
+    struct ColumnBinding {
         relation: usize,
         column_id: u64,
-        negated: bool,
+    }
+
+    struct PredicateBinding {
+        kind: PredicateKind,
+        left: ColumnBinding,
+        right: ColumnBinding,
     }
 
     struct Projection {
@@ -316,6 +355,8 @@ fn bind_statement(
         write_columns: Vec::new(),
         explicit_write_columns: false,
         filter: Vec::new(),
+        sources: Vec::new(),
+        from: Vec::new(),
     };
     let statement = match bind_native_statement(syntax, original_sql, context, &mut Catalog(reader))
     {
@@ -364,21 +405,53 @@ fn bind_statement(
         }
     };
     let (relations, projection, filter) = match statement {
-        BoundStatement::Query(query) => (query.relations, query.projection, query.filter),
+        BoundStatement::Query(query) => {
+            result.from = query.sources.roots.into_iter().map(|id| id.0).collect();
+            result.sources = query
+                .sources
+                .nodes
+                .into_iter()
+                .map(|(id, node)| match node {
+                    Source::Table(table) => ffi::SourceBinding {
+                        id: id.0,
+                        kind: ffi::SourceKind::Table,
+                        table: table.0,
+                        left: 0,
+                        right: 0,
+                        conditions: Vec::new(),
+                    },
+                    Source::Join {
+                        kind,
+                        left,
+                        right,
+                        conditions,
+                    } => ffi::SourceBinding {
+                        id: id.0,
+                        kind: match kind {
+                            sql_parser::JoinKind::Inner => ffi::SourceKind::Inner,
+                            sql_parser::JoinKind::Straight => ffi::SourceKind::Straight,
+                            sql_parser::JoinKind::Left => ffi::SourceKind::Left,
+                            sql_parser::JoinKind::Right => ffi::SourceKind::Right,
+                            sql_parser::JoinKind::Full => ffi::SourceKind::Full,
+                            _ => unreachable!("parser produced a join kind"),
+                        },
+                        table: 0,
+                        left: left.0,
+                        right: right.0,
+                        conditions: conditions.into_iter().map(lower_predicate).collect(),
+                    },
+                })
+                .collect();
+            (query.relations, query.projection, query.filter)
+        }
         BoundStatement::Delete(delete) => (vec![delete.relation], Vec::new(), delete.filter),
         BoundStatement::InsertTarget(target) => {
             result.write_columns = target.columns.into_iter().map(|column| column.id).collect();
             result.explicit_write_columns = target.explicit_columns;
-            (vec![target.relation], Vec::new(), None)
+            (vec![target.relation], Vec::new(), Vec::new())
         }
     };
-    if let Some(test) = filter {
-        result.filter.push(ffi::NullTestBinding {
-            relation: test.column.relation.0,
-            column_id: test.column.id,
-            negated: test.negated,
-        });
-    }
+    result.filter = filter.into_iter().map(lower_predicate).collect();
     result.relations = relations
         .into_iter()
         .map(|relation| ffi::TableBinding {
@@ -437,6 +510,43 @@ impl From<ColumnScope> for ffi::ColumnScope {
         match scope {
             ColumnScope::FieldList => Self::FieldList,
             ColumnScope::Where => Self::Where,
+            ColumnScope::On => Self::On,
         }
+    }
+}
+
+fn lower_predicate(predicate: Predicate) -> ffi::PredicateBinding {
+    use ffi::PredicateKind;
+    let column_binding = |column: ColumnRef| ffi::ColumnBinding {
+        relation: column.relation.0,
+        column_id: column.id,
+    };
+    match predicate {
+        Predicate::NullTest { column, negated } => ffi::PredicateBinding {
+            kind: if negated {
+                PredicateKind::IsNotNull
+            } else {
+                PredicateKind::IsNull
+            },
+            left: column_binding(column),
+            right: ffi::ColumnBinding::default(),
+        },
+        Predicate::Compare {
+            operator,
+            left,
+            right,
+        } => ffi::PredicateBinding {
+            kind: match operator {
+                Comparison::Equal => PredicateKind::Equal,
+                Comparison::NullSafeEqual => PredicateKind::NullSafeEqual,
+                Comparison::NotEqual => PredicateKind::NotEqual,
+                Comparison::Less => PredicateKind::Less,
+                Comparison::LessEqual => PredicateKind::LessEqual,
+                Comparison::Greater => PredicateKind::Greater,
+                Comparison::GreaterEqual => PredicateKind::GreaterEqual,
+            },
+            left: column_binding(left),
+            right: column_binding(right),
+        },
     }
 }

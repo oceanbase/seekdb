@@ -268,8 +268,8 @@ fn unfiltered_delete_honors_safe_updates() {
                 version: 13,
                 ..
             },
-            filter: None,
-        })))
+            filter,
+        }))) if filter.is_empty()
     ));
 }
 
@@ -286,15 +286,15 @@ fn where_null_test_binds_the_qualified_occurrence_before_projection() {
     .unwrap()
     .unwrap();
     assert!(matches!(
-        bound.filter,
-        Some(NullTest {
+        bound.filter.as_slice(),
+        [Predicate::NullTest {
             column: ColumnRef {
                 relation: RelationId(1),
                 id: 20,
                 ..
             },
             negated: true,
-        })
+        }]
     ));
 
     let sql = b"SELECT bad_field FROM db.tab WHERE bad_filter IS NULL";
@@ -308,6 +308,50 @@ fn where_null_test_binds_the_qualified_occurrence_before_projection() {
     assert!(matches!(
         result,
         Err(BindError::UnknownColumn(name, ColumnScope::Where)) if name == b"bad_filter"
+    ));
+}
+
+#[test]
+fn outer_join_applies_null_extension_after_binding_its_on_clause() {
+    let sql = b"SELECT a.secret, b.secret FROM db.tab a LEFT JOIN db.tab b ON a.secret=b.secret";
+    let parsed = parse_query(sql);
+    let bound = bind_query(
+        parsed.root(),
+        sql,
+        QueryContext::default(),
+        &mut TestCatalog,
+    )
+    .unwrap()
+    .unwrap();
+    let [a, b] = bound.projection.as_slice() else {
+        panic!("expected two projected columns")
+    };
+    assert!(matches!(&a.expression, Expression::Column(column) if !column.ty.nullable));
+    assert!(matches!(&b.expression, Expression::Column(column) if column.ty.nullable));
+    let Some((root, Source::Join { conditions, .. })) = bound.sources.nodes.last() else {
+        panic!("expected a join")
+    };
+    assert_eq!(root.0, bound.sources.roots[0].0);
+    assert!(matches!(
+        conditions.as_slice(),
+        [Predicate::Compare { left, right, .. }]
+            if !left.ty.nullable && !right.ty.nullable && left.relation != right.relation
+    ));
+}
+
+#[test]
+fn join_on_scope_does_not_include_other_from_roots() {
+    let sql = b"SELECT a.id FROM db.tab a, db.tab b JOIN db.tab c ON a.id = c.id";
+    let parsed = parse_query(sql);
+    let result = bind_query(
+        parsed.root(),
+        sql,
+        QueryContext::default(),
+        &mut TestCatalog,
+    );
+    assert!(matches!(
+        result,
+        Err(BindError::UnknownColumn(name, ColumnScope::On)) if name == b"a.id"
     ));
 }
 

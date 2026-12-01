@@ -23,7 +23,7 @@ pub struct ColumnType {
     pub collation: u16,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum ScalarType {
     Signed8,
     Signed16,

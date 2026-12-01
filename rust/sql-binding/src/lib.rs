@@ -14,6 +14,8 @@
 
 mod bridge;
 pub mod catalog;
+mod predicate;
+mod sources;
 pub mod types;
 
 #[cfg(test)]
@@ -23,6 +25,11 @@ use std::borrow::Cow;
 
 use catalog::{CatalogSnapshot, Column, ColumnType, RelationLookup, Table, TableName};
 use sql_parser::{query::NamedTable, LiteralKind, Node, NodeKind};
+
+use predicate::Conditions;
+pub use predicate::{Comparison, Predicate};
+use sources::{BoundFrom, SourceInput};
+pub use sources::{Source, SourceId, Sources};
 
 #[derive(Clone, Copy, Default)]
 pub struct QueryContext<'a> {
@@ -46,7 +53,7 @@ pub enum BoundStatement<'sql> {
 
 pub struct BoundDelete<'sql> {
     pub relation: BoundTable<'sql>,
-    pub filter: Option<NullTest>,
+    pub filter: Vec<Predicate>,
 }
 
 pub struct BoundInsertTarget<'sql> {
@@ -63,7 +70,8 @@ pub struct WriteColumn {
 pub struct BoundQuery<'sql> {
     pub projection: Vec<OutputColumn<'sql>>,
     pub relations: Vec<BoundTable<'sql>>,
-    pub filter: Option<NullTest>,
+    pub sources: Sources,
+    pub filter: Vec<Predicate>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -107,15 +115,11 @@ pub struct ColumnRef {
     pub ty: ColumnType,
 }
 
-pub struct NullTest {
-    pub column: ColumnRef,
-    pub negated: bool,
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ColumnScope {
     FieldList,
     Where,
+    On,
 }
 
 #[derive(Debug)]
@@ -160,20 +164,22 @@ fn bind_delete<'sql, C: CatalogSnapshot>(
     let Some((target, filter)) = syntax.simple_delete() else {
         return Ok(None);
     };
-    let Some(filter) = FilterInput::read(filter) else {
+    let Some(filter) = Conditions::read(filter) else {
         return Ok(None);
     };
     let Some(mut scope) = bind_relations([target], context.query, catalog)? else {
         return Ok(None);
     };
-    if scope[0].1.has_triggers {
+    if scope[0].facts.has_triggers {
         return Ok(None);
     }
-    let filter = filter.bind(&scope, context.query)?;
-    if context.safe_updates && filter.is_none() {
+    let Some(filter) = filter.bind(&scope, context.query, ColumnScope::Where)? else {
+        return Ok(None);
+    };
+    if context.safe_updates && filter.is_empty() {
         return Err(BindError::SafeUpdatesRequiresFilter);
     }
-    let (relation, _) = scope.pop().expect("one delete target");
+    let relation = scope.pop().expect("one delete target").relation;
     Ok(Some(BoundDelete { relation, filter }))
 }
 
@@ -200,7 +206,11 @@ fn bind_insert_target<'sql, C: CatalogSnapshot>(
     let Some(mut scope) = bind_relations([target], context, catalog)? else {
         return Ok(None);
     };
-    let (relation, table) = scope.pop().expect("one insert target");
+    let ScopedTable {
+        relation,
+        facts: table,
+        ..
+    } = scope.pop().expect("one insert target");
     if table.has_triggers {
         return Ok(None);
     }
@@ -256,18 +266,14 @@ pub fn bind_query<'sql, C: CatalogSnapshot>(
     else {
         return Ok(None);
     };
-    let Some(filter) = FilterInput::read(query.filter()) else {
+    let Some(filter) = Conditions::read(query.filter()) else {
         return Ok(None);
     };
-    let Some(sources) = query
-        .sources()
-        .iter()
-        .map(Node::as_named_table)
-        .collect::<Option<Vec<_>>>()
-    else {
+    let Some(sources) = SourceInput::read(query.sources()) else {
         return Ok(None);
     };
-    if sources.is_empty() && !matches!(filter, FilterInput::Absent) {
+    let has_sources = !query.sources().is_empty();
+    if !has_sources && !filter.is_empty() {
         return Ok(None);
     }
     let mut expressions = Vec::with_capacity(query.projections().len());
@@ -278,7 +284,7 @@ pub fn bind_query<'sql, C: CatalogSnapshot>(
                 return Ok(None);
             }
             expressions.push(ProjectionInput::Literal(literal));
-        } else if let Some(path) = ordinary_column_path(node).filter(|_| !sources.is_empty()) {
+        } else if let Some(path) = ordinary_column_path(node).filter(|_| has_sources) {
             expressions.push(ProjectionInput::Column(path));
         } else if let Some(qualifiers) = node.wildcard_path().filter(|path| {
             path.len() <= 2 && path.iter().all(|part| ordinary_identifier(part.as_text()))
@@ -288,10 +294,12 @@ pub fn bind_query<'sql, C: CatalogSnapshot>(
             return Ok(None);
         }
     }
-    let Some(scope) = bind_relations(sources, context, catalog)? else {
+    let Some(BoundFrom { scope, sources }) = sources.bind(context, catalog)? else {
         return Ok(None);
     };
-    let filter = filter.bind(&scope, context)?;
+    let Some(filter) = filter.bind(&scope, context, ColumnScope::Where)? else {
+        return Ok(None);
+    };
     let mut projection = Vec::with_capacity(expressions.len());
     let mut has_bare_star = false;
     for (item, input) in query.projections().zip(expressions) {
@@ -309,22 +317,19 @@ pub fn bind_query<'sql, C: CatalogSnapshot>(
                     return Err(BindError::NoTablesUsed);
                 }
                 let mut matched = false;
-                for (index, (relation, table)) in scope.iter().enumerate() {
-                    if !matches_qualifiers(qualifiers, relation, context) {
+                for table in &scope {
+                    if !matches_qualifiers(qualifiers, &table.relation, context) {
                         continue;
                     }
                     matched = true;
                     projection.extend(
                         table
+                            .facts
                             .columns
                             .iter()
                             .filter(|column| column.star_visible)
                             .map(|column| OutputColumn {
-                                expression: Expression::Column(ColumnRef {
-                                    relation: RelationId(index),
-                                    id: column.id,
-                                    ty: column.ty,
-                                }),
+                                expression: Expression::Column(table.column_ref(column)),
                                 source_name: Cow::Owned(column.name.clone()),
                                 display_name: Cow::Owned(column.name.clone()),
                                 from_star: true,
@@ -364,12 +369,32 @@ pub fn bind_query<'sql, C: CatalogSnapshot>(
     }
     Ok(Some(BoundQuery {
         projection,
-        relations: scope.into_iter().map(|(relation, _)| relation).collect(),
+        relations: scope.into_iter().map(|table| table.relation).collect(),
+        sources,
         filter,
     }))
 }
 
-type Scope<'sql> = Vec<(BoundTable<'sql>, Table)>;
+type Scope<'sql> = [ScopedTable<'sql>];
+
+struct ScopedTable<'sql> {
+    id: RelationId,
+    relation: BoundTable<'sql>,
+    facts: Table,
+    null_extended: bool,
+}
+
+impl ScopedTable<'_> {
+    fn column_ref(&self, column: &Column) -> ColumnRef {
+        let mut ty = column.ty;
+        ty.nullable |= self.null_extended;
+        ColumnRef {
+            relation: self.id,
+            id: column.id,
+            ty,
+        }
+    }
+}
 
 struct SourceName<'sql> {
     database: Vec<u8>,
@@ -382,14 +407,33 @@ fn bind_relations<'sql, C: CatalogSnapshot>(
     sources: impl IntoIterator<Item = NamedTable<'sql>>,
     context: QueryContext<'_>,
     catalog: &mut C,
-) -> Result<Option<Scope<'sql>>, BindError<C::Error>> {
-    let Some(sources) = sources
-        .into_iter()
-        .map(|source| source_names(source, context))
-        .collect::<Option<Vec<_>>>()
-    else {
+) -> Result<Option<Vec<ScopedTable<'sql>>>, BindError<C::Error>> {
+    let Some(lookups) = read_relations(sources, context, catalog) else {
         return Ok(None);
     };
+    let mut scope = Vec::with_capacity(lookups.len());
+    for (source, lookup) in lookups {
+        if append_relation(&mut scope, source, lookup, context)?.is_none() {
+            return Ok(None);
+        }
+    }
+    Ok(Some(scope))
+}
+
+type RelationLookups<'sql, E> = std::iter::Zip<
+    std::vec::IntoIter<SourceName<'sql>>,
+    std::vec::IntoIter<Result<RelationLookup, E>>,
+>;
+
+fn read_relations<'sql, C: CatalogSnapshot>(
+    sources: impl IntoIterator<Item = NamedTable<'sql>>,
+    context: QueryContext<'_>,
+    catalog: &mut C,
+) -> Option<RelationLookups<'sql, C::Error>> {
+    let sources = sources
+        .into_iter()
+        .map(|source| source_names(source, context))
+        .collect::<Option<Vec<_>>>()?;
     let names: Vec<_> = sources
         .iter()
         .map(|source| TableName {
@@ -403,49 +447,58 @@ fn bind_relations<'sql, C: CatalogSnapshot>(
         catalog.read_tables(&names)
     };
     assert_eq!(names.len(), lookups.len());
-    let mut scope = Scope::with_capacity(sources.len());
-    for (source, lookup) in sources.into_iter().zip(lookups) {
-        let SourceName {
+    Some(sources.into_iter().zip(lookups))
+}
+
+fn append_relation<'sql, E>(
+    scope: &mut Vec<ScopedTable<'sql>>,
+    source: SourceName<'sql>,
+    lookup: Result<RelationLookup, E>,
+    context: QueryContext<'_>,
+) -> Result<Option<RelationId>, BindError<E>> {
+    let SourceName {
+        database,
+        name,
+        alias,
+        database_explicit,
+    } = source;
+    if database.is_empty() {
+        return Err(BindError::NoDatabase);
+    }
+    let table = match lookup.map_err(BindError::Catalog)? {
+        RelationLookup::Table(table) => table,
+        RelationLookup::Missing => return Err(BindError::MissingTable { database, name }),
+        RelationLookup::Unsupported => return Ok(None),
+    };
+    if table
+        .columns
+        .iter()
+        .any(|column| !ordinary_identifier(&column.name))
+    {
+        return Ok(None);
+    }
+    let visible_name = alias.unwrap_or(&name);
+    if scope.iter().any(|other| {
+        table_name_matches(&database, &other.relation.database, context)
+            && table_name_matches(visible_name, other.relation.visible_name(), context)
+    }) {
+        return Err(BindError::DuplicateTable(visible_name.to_vec()));
+    }
+    let id = RelationId(scope.len());
+    scope.push(ScopedTable {
+        id,
+        relation: BoundTable {
+            id: table.id,
+            version: table.version,
             database,
             name,
             alias,
             database_explicit,
-        } = source;
-        if database.is_empty() {
-            return Err(BindError::NoDatabase);
-        }
-        let table = match lookup.map_err(BindError::Catalog)? {
-            RelationLookup::Table(table) => table,
-            RelationLookup::Missing => return Err(BindError::MissingTable { database, name }),
-            RelationLookup::Unsupported => return Ok(None),
-        };
-        if table
-            .columns
-            .iter()
-            .any(|column| !ordinary_identifier(&column.name))
-        {
-            return Ok(None);
-        }
-        let visible_name = alias.unwrap_or(&name);
-        if scope.iter().any(|(other, _)| {
-            table_name_matches(&database, &other.database, context)
-                && table_name_matches(visible_name, other.visible_name(), context)
-        }) {
-            return Err(BindError::DuplicateTable(visible_name.to_vec()));
-        }
-        scope.push((
-            BoundTable {
-                id: table.id,
-                version: table.version,
-                database,
-                name,
-                alias,
-                database_explicit,
-            },
-            table,
-        ));
-    }
-    Ok(Some(scope))
+        },
+        facts: table,
+        null_extended: false,
+    });
+    Ok(Some(id))
 }
 
 fn source_names<'sql>(
@@ -482,38 +535,6 @@ enum ProjectionInput<'a> {
     Star(&'a [Node]),
 }
 
-enum FilterInput<'a> {
-    Absent,
-    NullTest { path: &'a [Node], negated: bool },
-}
-
-impl<'a> FilterInput<'a> {
-    fn read(node: Option<&'a Node>) -> Option<Self> {
-        let Some(node) = node else {
-            return Some(Self::Absent);
-        };
-        let (subject, negated) = node.null_test()?;
-        Some(Self::NullTest {
-            path: ordinary_column_path(subject)?,
-            negated,
-        })
-    }
-
-    fn bind<E>(
-        self,
-        scope: &Scope<'_>,
-        context: QueryContext<'_>,
-    ) -> Result<Option<NullTest>, BindError<E>> {
-        match self {
-            Self::Absent => Ok(None),
-            Self::NullTest { path, negated } => Ok(Some(NullTest {
-                column: bind_column(path, scope, context, ColumnScope::Where)?,
-                negated,
-            })),
-        }
-    }
-}
-
 fn ordinary_column_path(node: &Node) -> Option<&[Node]> {
     node.column_path().filter(|path| {
         (1..=3).contains(&path.len())
@@ -542,19 +563,12 @@ fn bind_column<E>(
     let [qualifier @ .., name] = path else {
         unreachable!("nonempty column path")
     };
-    let mut matches = scope
-        .iter()
-        .enumerate()
-        .filter_map(|(index, (relation, table))| {
-            if !matches_qualifiers(qualifier, relation, context) {
-                return None;
-            }
-            column_named(table, name.as_text()).map(|column| ColumnRef {
-                relation: RelationId(index),
-                id: column.id,
-                ty: column.ty,
-            })
-        });
+    let mut matches = scope.iter().filter_map(|table| {
+        if !matches_qualifiers(qualifier, &table.relation, context) {
+            return None;
+        }
+        column_named(&table.facts, name.as_text()).map(|column| table.column_ref(column))
+    });
     let diagnostic = || {
         qualified_name(
             path,

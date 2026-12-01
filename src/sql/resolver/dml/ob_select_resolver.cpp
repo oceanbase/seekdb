@@ -986,8 +986,9 @@ int binding::bind(const peg::Node &syntax, const ObResolverParams &params,
 int binding::report_error(const StatementBinding &result)
 {
   using Status = binding::BindStatus;
-  const ObString scope = ObString::make_string(result.diagnostic_scope == ColumnScope::Where
-      ? get_scope_name(T_WHERE_SCOPE) : get_scope_name(T_FIELD_LIST_SCOPE));
+  const auto scope_name = result.diagnostic_scope == ColumnScope::On ? T_ON_SCOPE
+      : result.diagnostic_scope == ColumnScope::Where ? T_WHERE_SCOPE : T_FIELD_LIST_SCOPE;
+  const ObString scope = ObString::make_string(get_scope_name(scope_name));
   switch (result.status) {
     case Status::NoDatabase:
       return OB_ERR_NO_DB_SELECTED;
@@ -1093,27 +1094,111 @@ int binding::lower_column(uint64_t column_id, const ObTableSchema &schema, Table
   return ret;
 }
 
-int binding::lower_filter(const StatementBinding &result, const CatalogReader &catalog,
-                          ObDMLStmt &stmt, ObResolverParams &params)
+namespace {
+
+int lower_column_ref(const binding::ColumnBinding &column, const binding::CatalogReader &catalog,
+                     ObDMLStmt &stmt, ObResolverParams &params, ObRawExpr *&expr)
 {
   int ret = OB_SUCCESS;
-  for (const auto &test : result.filter) {
-    const ObTableSchema *schema = catalog.table(test.relation);
-    TableItem *table = test.relation < static_cast<size_t>(stmt.get_table_size())
-        ? stmt.get_table_item(test.relation) : nullptr;
-    ObRawExpr *column = nullptr;
+  const ObTableSchema *schema = catalog.table(column.relation);
+  TableItem *table = column.relation < static_cast<size_t>(stmt.get_table_size())
+      ? stmt.get_table_item(column.relation) : nullptr;
+  CK(OB_NOT_NULL(schema), OB_NOT_NULL(table));
+  OZ(binding::lower_column(column.column_id, *schema, *table, stmt, params, expr));
+  return ret;
+}
+
+ObItemType comparison_item_type(binding::PredicateKind kind)
+{
+  using Kind = binding::PredicateKind;
+  switch (kind) {
+    case Kind::Equal: return T_OP_EQ;
+    case Kind::NullSafeEqual: return T_OP_NSEQ;
+    case Kind::NotEqual: return T_OP_NE;
+    case Kind::Less: return T_OP_LT;
+    case Kind::LessEqual: return T_OP_LE;
+    case Kind::Greater: return T_OP_GT;
+    case Kind::GreaterEqual: return T_OP_GE;
+    default: return T_INVALID;
+  }
+}
+
+int lower_predicates(const rust::Vec<binding::PredicateBinding> &predicates,
+                     const binding::CatalogReader &catalog, ObDMLStmt &stmt,
+                     ObResolverParams &params, ObIArray<ObRawExpr *> &conditions)
+{
+  using Kind = binding::PredicateKind;
+  int ret = OB_SUCCESS;
+  for (const auto &test : predicates) {
+    ObRawExpr *left = nullptr;
     ObRawExpr *predicate = nullptr;
     ObRawExpr *condition = nullptr;
-    CK(OB_NOT_NULL(schema), OB_NOT_NULL(table));
-    OZ(lower_column(test.column_id, *schema, *table, stmt, params, column));
-    OZ(ObRawExprUtils::build_is_not_null_expr(*params.expr_factory_, column, test.negated, predicate));
+    OZ(lower_column_ref(test.left, catalog, stmt, params, left));
+    if (test.kind == Kind::IsNull || test.kind == Kind::IsNotNull) {
+      OZ(ObRawExprUtils::build_is_not_null_expr(
+          *params.expr_factory_, left, test.kind == Kind::IsNotNull, predicate));
+    } else {
+      ObRawExpr *right = nullptr;
+      const ObItemType type = comparison_item_type(test.kind);
+      CK(type != T_INVALID);
+      OZ(lower_column_ref(test.right, catalog, stmt, params, right));
+      OZ(ObRawExprUtils::build_common_binary_op_expr(*params.expr_factory_, type, left, right, predicate));
+    }
     OZ(predicate->formalize(params.session_info_));
     OZ(ObRawExprUtils::try_create_bool_expr(predicate, condition, *params.expr_factory_));
     OZ(condition->formalize(params.session_info_));
-    OZ(stmt.add_condition_expr(condition));
+    OZ(conditions.push_back(condition));
     if (OB_FAIL(ret)) { break; }
   }
   return ret;
+}
+
+int lower_join(const binding::SourceBinding &source, uint64_t id,
+               const ObIArray<TableItem *> &items, const binding::CatalogReader &catalog,
+               ObDMLStmt &stmt, ObResolverParams &params, TableItem *&item)
+{
+  using Kind = binding::SourceKind;
+  int ret = OB_SUCCESS;
+  JoinedTable *joined = stmt.create_joined_table(*params.allocator_);
+  if (OB_ISNULL(joined)) {
+    return OB_ALLOCATE_MEMORY_FAILED;
+  }
+  CK(source.left < static_cast<size_t>(items.count()),
+     source.right < static_cast<size_t>(items.count()));
+  if (OB_SUCC(ret)) {
+    joined->table_id_ = id;
+    joined->left_table_ = items.at(source.left);
+    joined->right_table_ = items.at(source.right);
+    CK(OB_NOT_NULL(joined->left_table_), OB_NOT_NULL(joined->right_table_));
+  }
+  switch (source.kind) {
+    case Kind::Inner:
+    case Kind::Straight: joined->joined_type_ = INNER_JOIN; break;
+    case Kind::Left: joined->joined_type_ = LEFT_OUTER_JOIN; break;
+    case Kind::Right: joined->joined_type_ = RIGHT_OUTER_JOIN; break;
+    case Kind::Full: joined->joined_type_ = FULL_OUTER_JOIN; break;
+    default: ret = OB_ERR_UNEXPECTED; break;
+  }
+  joined->is_straight_join_ = source.kind == Kind::Straight;
+  for (const TableItem *child : {joined->left_table_, joined->right_table_}) {
+    if (OB_FAIL(ret)) { break; }
+    if (child->is_joined_table()) {
+      OZ(append(joined->single_table_ids_, static_cast<const JoinedTable *>(child)->single_table_ids_));
+    } else {
+      OZ(joined->single_table_ids_.push_back(child->table_id_));
+    }
+  }
+  OZ(lower_predicates(source.conditions, catalog, stmt, params, joined->join_conditions_));
+  item = joined;
+  return ret;
+}
+
+} // namespace
+
+int binding::lower_filter(const StatementBinding &result, const CatalogReader &catalog,
+                          ObDMLStmt &stmt, ObResolverParams &params)
+{
+  return lower_predicates(result.filter, catalog, stmt, params, stmt.get_condition_exprs());
 }
 
 namespace {
@@ -1208,19 +1293,38 @@ int ObSelectResolver::resolve_normal_query(const peg::Node &parse_tree)
       select_stmt->assign_set_op(ObSelectStmt::NONE);
       select_stmt->assign_all();
       OZ(resolve_hints({}));
-      ObSEArray<TableItem *, 4> tables;
-      for (size_t index = 0; OB_SUCC(ret) && index < result.relations.size(); ++index) {
-        const ObTableSchema *schema = catalog.table(index);
-        TableItem *table = nullptr;
-        const uint64_t occurrence_id = generate_table_id();
-        CK(OB_NOT_NULL(schema));
-        OZ(binding::lower_table(result.relations[index], *schema, occurrence_id,
-                               *select_stmt, params_, table));
-        OZ(select_stmt->add_from_item(occurrence_id, false));
-        OZ(tables.push_back(table));
+      ObSEArray<uint64_t, 8> occurrence_ids;
+      ObSEArray<TableItem *, 8> sources;
+      for (size_t i = 0; OB_SUCC(ret) && i < result.sources.size(); ++i) {
+        OZ(occurrence_ids.push_back(generate_table_id()));
+        OZ(sources.push_back(nullptr));
+      }
+      for (const auto &source : result.sources) {
+        if (OB_FAIL(ret)) { break; }
+        CK(source.id < static_cast<size_t>(sources.count()));
+        TableItem *item = nullptr;
+        if (source.kind == binding::SourceKind::Table) {
+          const ObTableSchema *schema = catalog.table(source.table);
+          CK(OB_NOT_NULL(schema), source.table < result.relations.size());
+          OZ(binding::lower_table(result.relations[source.table], *schema, occurrence_ids.at(source.id),
+                                  *select_stmt, params_, item));
+        } else {
+          OZ(lower_join(source, occurrence_ids.at(source.id), sources, catalog, *select_stmt, params_, item));
+        }
+        OX(sources.at(source.id) = item);
+      }
+      for (const size_t root : result.from) {
+        if (OB_FAIL(ret)) { break; }
+        CK(root < static_cast<size_t>(sources.count()));
+        TableItem *item = OB_SUCC(ret) ? sources.at(root) : nullptr;
+        CK(OB_NOT_NULL(item));
+        if (OB_SUCC(ret) && item->is_joined_table()) {
+          OZ(select_stmt->add_joined_table(static_cast<JoinedTable *>(item)));
+        }
+        OZ(select_stmt->add_from_item(item->table_id_, item->is_joined_table()));
         if (insert_source) {
           // Duplicate-key assignments can reference source columns outside the projection.
-          OZ(column_namespace_checker_.add_reference_table(table));
+          OZ(column_namespace_checker_.add_reference_table(item));
         }
       }
       OZ(binding::lower_filter(result, catalog, *select_stmt, params_));
@@ -1229,10 +1333,8 @@ int ObSelectResolver::resolve_normal_query(const peg::Node &parse_tree)
         if (OB_FAIL(ret)) { break; }
         SelectItem item;
         if (column.kind == binding::ExpressionKind::Column) {
-          const ObTableSchema *schema = catalog.table(column.relation);
-          CK(OB_NOT_NULL(schema), column.relation < static_cast<size_t>(tables.count()));
-          OZ(binding::lower_column(column.integer, *schema, *tables.at(column.relation),
-                                  *select_stmt, params_, item.expr_));
+          OZ(lower_column_ref(binding::ColumnBinding{column.relation, column.integer}, catalog,
+                              *select_stmt, params_, item.expr_));
         } else {
           OZ(lower_bound_constant(column, params_, item));
         }

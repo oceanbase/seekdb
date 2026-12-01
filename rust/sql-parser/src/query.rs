@@ -32,6 +32,20 @@ pub struct NamedTable<'a> {
     pub alias: Option<&'a Node>,
 }
 
+pub struct JoinedTable<'a> {
+    pub kind: JoinKind,
+    pub left: &'a Node,
+    pub right: &'a Node,
+    pub constraint: JoinConstraint<'a>,
+}
+
+pub enum JoinConstraint<'a> {
+    None,
+    On(&'a Node),
+    Using(&'a [Node]),
+    Natural,
+}
+
 impl Node {
     pub fn as_query(&self) -> Option<Query<'_>> {
         (self.kind == Kind::Select).then_some(Query(self))
@@ -83,6 +97,24 @@ impl Node {
             database: relation_has_database(relation).then(|| relation_database(relation)),
             name: relation_name(relation),
             alias: table_has_alias(self).then(|| table_alias(self)),
+        })
+    }
+
+    pub fn as_joined_table(&self) -> Option<JoinedTable<'_>> {
+        if self.kind != Kind::JoinedTable {
+            return None;
+        }
+        Some(JoinedTable {
+            kind: join_kind(self),
+            left: join_left(self),
+            right: join_right(self),
+            constraint: match join_condition(self) {
+                JoinCondition::None => JoinConstraint::None,
+                JoinCondition::On => JoinConstraint::On(join_predicate(self)),
+                JoinCondition::Using => JoinConstraint::Using(join_columns(self)),
+                JoinCondition::Natural => JoinConstraint::Natural,
+                _ => unreachable!(),
+            },
         })
     }
 }

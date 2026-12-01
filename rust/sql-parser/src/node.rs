@@ -229,6 +229,17 @@ impl Node {
         }
     }
 
+    pub fn binary_expression(&self) -> Option<(ffi::BinaryOperator, &Self, &Self)> {
+        let node = self.unparenthesized();
+        (node.kind == Kind::Binary).then(|| {
+            (
+                node.binary_operator(),
+                crate::expression::binary_left(node),
+                crate::expression::binary_right(node),
+            )
+        })
+    }
+
     pub fn wildcard_path(&self) -> Option<&[Self]> {
         match self.kind {
             Kind::Star => Some(&[]),
