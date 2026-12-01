@@ -89,6 +89,7 @@ fn native_loop_yields_one_query_and_resumes_with_its_owned_result() {
             returned: Return::Value(Value::Signed(10000)),
             outputs: vec![bytes],
             restore_diagnostics: false,
+            consume_warning: false,
         }))),
     );
 }
@@ -133,6 +134,7 @@ fn reentry_keeps_the_parent_suspended_and_replies_are_frame_scoped() {
             returned: Return::Value(Value::Signed(1)),
             outputs: vec![Value::Null],
             restore_diagnostics: false,
+            consume_warning: false,
         }))),
     );
 }
@@ -156,6 +158,7 @@ fn distinguishing_null_return_from_absent_return() {
                 returned: expected,
                 outputs: vec![],
                 restore_diagnostics: false,
+                consume_warning: false,
             }))),
         );
     }
@@ -203,6 +206,7 @@ fn a_query_without_a_row_leaves_its_destinations_unchanged() {
             returned: Return::Value(Value::Signed(1)),
             outputs: vec![Value::Signed(7)],
             restore_diagnostics: false,
+            consume_warning: false,
         }))),
     );
 }
@@ -286,6 +290,7 @@ fn inner_handler_takes_precedence_and_the_next_statement_resumes() {
             returned: Return::Value(Value::Signed(1)),
             outputs: vec![],
             restore_diagnostics: false,
+            consume_warning: false,
         })))
     );
 }
@@ -337,6 +342,7 @@ fn resignal_keeps_the_condition_and_an_exit_handler_skips_the_body() {
             returned: Return::Value(Value::Signed(1)),
             outputs: vec![],
             restore_diagnostics: false,
+            consume_warning: false,
         })))
     );
 }
@@ -462,6 +468,7 @@ fn deferred_warnings_fire_at_the_statement_end_while_still_readable() {
                 returned: Return::Procedure,
                 outputs: vec![if caught { Value::Signed(9) } else { Value::Null }],
                 restore_diagnostics: false,
+                consume_warning: false,
             }))),
         );
     }
@@ -527,6 +534,7 @@ fn sqlwarning_and_sqlexception_use_severity_independently_of_sqlstate() {
             returned: Return::Value(Value::Signed(1)),
             outputs: vec![],
             restore_diagnostics: false,
+            consume_warning: false,
         })))
     );
 }

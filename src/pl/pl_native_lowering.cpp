@@ -1329,9 +1329,8 @@ private:
     }
     for (size_t index = begin; index < statements_.size(); ++index) {
       const auto &statement = statements_[index];
-      if (statement.op == StatementOp::Return || statement.op == StatementOp::ReturnVoid
-          || (statement.op == StatementOp::Jump
-              && (statement.destination < begin || statement.destination > statements_.size()))) {
+      if (statement.op == StatementOp::Jump
+          && (statement.destination < begin || statement.destination > statements_.size())) {
         return true;
       }
     }
@@ -1481,10 +1480,15 @@ private:
         return loop_control(static_cast<const ObPLLoopControl &>(statement));
       case PL_RETURN: {
         const auto &return_statement = static_cast<const ObPLReturnStmt &>(statement);
+        std::vector<size_t> warning_requests;
         if (return_statement.get_ret() == OB_INVALID_INDEX) {
           emit(StatementOp::ReturnVoid);
-        } else if (control_expression(return_statement.get_ret_expr(), return_statement.get_ret(), value)) {
-          emit(StatementOp::Return, value);
+        } else if (control_expression(return_statement.get_ret_expr(), return_statement.get_ret(), value,
+                                      &warning_requests)) {
+          const size_t address = emit(StatementOp::Return, value);
+          for (size_t request : warning_requests) {
+            statements_[request].warning_boundary = address;
+          }
         } else {
           return false;
         }

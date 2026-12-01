@@ -1,0 +1,44 @@
+--disable_query_log
+SET @old_creators = @@global.log_bin_trust_function_creators;
+SET GLOBAL log_bin_trust_function_creators = 1;
+DELIMITER //;
+CREATE FUNCTION warn_and_value(n BIGINT) RETURNS BIGINT
+BEGIN
+  SIGNAL SQLSTATE '01000' SET MYSQL_ERRNO = 33105, MESSAGE_TEXT = 'return warning';
+  RETURN n + 1;
+END//
+CREATE FUNCTION return_warn(n BIGINT) RETURNS BIGINT
+BEGIN
+  DECLARE CONTINUE HANDLER FOR 33105 SET @handled_return = 1;
+  RETURN warn_and_value(n);
+END//
+CREATE FUNCTION if_return_warn(n BIGINT) RETURNS BIGINT
+BEGIN
+  DECLARE CONTINUE HANDLER FOR 33105 SET @handled_if = 1;
+  IF warn_and_value(n) > 0 THEN
+    RETURN n + 100;
+  END IF;
+  RETURN -1;
+END//
+CREATE FUNCTION return_unhandled(n BIGINT) RETURNS BIGINT
+BEGIN
+  RETURN warn_and_value(n);
+END//
+DELIMITER ;//
+--enable_query_log
+SET @handled_return = 0, @handled_if = 0;
+SELECT return_warn(7);
+SHOW WARNINGS;
+SELECT @handled_return;
+SELECT if_return_warn(7);
+SHOW WARNINGS;
+SELECT @handled_if;
+SELECT return_unhandled(7);
+SHOW WARNINGS;
+--disable_query_log
+DROP FUNCTION return_unhandled;
+DROP FUNCTION return_warn;
+DROP FUNCTION if_return_warn;
+DROP FUNCTION warn_and_value;
+SET GLOBAL log_bin_trust_function_creators = @old_creators;
+--enable_query_log

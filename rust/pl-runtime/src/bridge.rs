@@ -180,6 +180,7 @@ mod ffi {
         ordinal: u64,
         error_code: i32,
         restore_diagnostics: bool,
+        consume_warning: bool,
         condition: ConditionSpec,
         overflow_op: u8,
         overflow_unsigned: bool,
@@ -742,6 +743,7 @@ impl ffi::StepResult {
             ordinal: 0,
             error_code: 0,
             restore_diagnostics: false,
+            consume_warning: false,
             condition: ffi::ConditionSpec {
                 error_code: 0,
                 mysql_errno: 0,
@@ -776,7 +778,7 @@ impl From<Event> for ffi::StepResult {
                 ordinal: request.id.ordinal,
                 ..Self::new(Kind::Sql)
             },
-            Event::Complete(Ok(Completion { returned, outputs, restore_diagnostics })) => {
+            Event::Complete(Ok(Completion { returned, outputs, restore_diagnostics, consume_warning })) => {
                 let mut result = match returned {
                     Return::FellThrough => Self::new(Kind::FellThrough),
                     Return::Procedure => Self::new(Kind::ReturnVoid),
@@ -787,6 +789,7 @@ impl From<Event> for ffi::StepResult {
                 };
                 result.values = outputs.into_iter().map(Into::into).collect();
                 result.restore_diagnostics = restore_diagnostics;
+                result.consume_warning = consume_warning;
                 result
             }
             Event::Complete(Err(Fault::Scalar(sql_scalar::Error::Overflow {

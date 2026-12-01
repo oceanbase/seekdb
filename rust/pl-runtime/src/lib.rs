@@ -188,7 +188,10 @@ impl Program {
             || boundaries.iter().any(|&(request, boundary)| {
                 request >= boundary
                     || !matches!(self.instructions.get(request), Some(Instruction::Sql { .. }))
-                    || !matches!(self.instructions.get(boundary), Some(Instruction::ApplyDeferredWarnings))
+                    || !matches!(
+                        self.instructions.get(boundary),
+                        Some(Instruction::ApplyDeferredWarnings | Instruction::Return(_))
+                    )
             })
         {
             return Err(InvalidProgram);
@@ -267,6 +270,7 @@ pub struct Completion {
     pub returned: Return,
     pub outputs: Vec<Value>,
     pub restore_diagnostics: bool,
+    pub consume_warning: bool,
 }
 
 #[derive(Debug, PartialEq)]
@@ -333,13 +337,13 @@ enum Progress {
     HandlerExited,
     Warning(Condition),
     Sql(SqlRequest),
-    Return(Return),
+    Return { returned: Return, consume_warning: bool },
 }
 
 impl Frame {
     fn run_one(&mut self) -> Result<Progress, Fault> {
         let Some(statement) = self.program.instructions.get(self.next) else {
-            return Ok(Progress::Return(Return::FellThrough));
+            return Ok(Progress::Return { returned: Return::FellThrough, consume_warning: false });
         };
         let eval = |expression| self.program.expressions.evaluate(expression, &self.locals);
         let mut next = self.next + 1;
@@ -378,11 +382,16 @@ impl Frame {
                 }
             }
             Instruction::Return(expression) => {
-                let result = match expression {
+                let returned = match expression {
                     Some(expression) => Return::Value(eval(*expression).map_err(Fault::Scalar)?),
                     None => Return::Procedure,
                 };
-                return Ok(Progress::Return(result));
+                // RETURN has already initiated control transfer. A matching
+                // warning is consumed without running the handler body.
+                let consume_warning = self.deferred_warnings.iter().any(|warning| {
+                    self.matching_handler(warning.boundary, &warning.condition).is_some()
+                });
+                return Ok(Progress::Return { returned, consume_warning });
             }
             Instruction::Raise(condition) => return Err(Fault::Sql(condition.clone())),
             Instruction::Signal(signal) => return Self::raise_user_condition(signal.condition()),
@@ -446,7 +455,7 @@ impl Frame {
         }
     }
 
-    fn handle(&mut self, condition: Condition, unpublished_warning: bool) -> Result<(), Condition> {
+    fn matching_handler(&self, address: Address, condition: &Condition) -> Option<&Handler> {
         let mut best = None;
         for handler in &self.program.handlers {
             if self
@@ -457,14 +466,14 @@ impl Frame {
                 continue;
             }
             let rank = handler
-                .rank(self.next, &condition)
+                .rank(address, condition)
                 .map(|rank| (true, rank))
                 .or_else(|| {
                     // An enclosing handler can catch a failure from a relocated handler body.
                     // Give precedence to bindings for the actual statement and its continuation.
                     self.handlers.iter().rev().find_map(|active| {
                         if handler.depth < active.depth {
-                            handler.rank(active.origin, &condition).map(|rank| (false, rank))
+                            handler.rank(active.origin, condition).map(|rank| (false, rank))
                         } else {
                             None
                         }
@@ -477,27 +486,33 @@ impl Frame {
                 best = Some((rank, handler));
             }
         }
-        let Some((_, handler)) = best else {
+        best.map(|(_, handler)| handler)
+    }
+
+    fn handle(&mut self, condition: Condition, unpublished_warning: bool) -> Result<(), Condition> {
+        let Some((entry, body_end, resume, depth)) = self.matching_handler(self.next, &condition)
+            .map(|handler| (handler.entry, handler.body_end, handler.resume, handler.depth))
+        else {
             return Err(condition);
         };
         self.deferred_warnings.clear();
         while self
             .handlers
             .last()
-            .is_some_and(|active| !active.body.contains(&handler.resume))
+            .is_some_and(|active| !active.body.contains(&resume))
         {
             self.handlers.pop();
         }
         self.handlers.push(ActiveHandler {
-            body: handler.entry..handler.body_end,
+            body: entry..body_end,
             origin: self.next,
-            depth: handler.depth,
-            resume: handler.resume,
+            depth,
+            resume,
             condition,
             warning_count: 0,
             unpublished_warning,
         });
-        self.next = handler.entry;
+        self.next = entry;
         Ok(())
     }
 
@@ -572,8 +587,8 @@ impl Runtime {
                     }
                 },
                 Ok(Progress::Sql(request)) => return Ok(Event::Sql(request)),
-                Ok(Progress::Return(returned)) => {
-                    let restore_diagnostics = !frame.handlers.is_empty();
+                Ok(Progress::Return { returned, consume_warning }) => {
+                    let restore_diagnostics = consume_warning || !frame.handlers.is_empty();
                     let outputs = frame
                         .program
                         .outputs
@@ -581,7 +596,12 @@ impl Runtime {
                         .map(|&slot| frame.locals[slot].clone())
                         .collect();
                     self.frames.pop();
-                    return Ok(Event::Complete(Ok(Completion { returned, outputs, restore_diagnostics })));
+                    return Ok(Event::Complete(Ok(Completion {
+                        returned,
+                        outputs,
+                        restore_diagnostics,
+                        consume_warning,
+                    })));
                 }
                 Err(Fault::Sql(condition)) => {
                     if let Err(unhandled) = frame.handle(condition, false) {

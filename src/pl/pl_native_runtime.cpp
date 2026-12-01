@@ -927,6 +927,11 @@ int ObPLExecState::execute_native(bool &used)
   }
 
   if (ret == OB_SUCCESS) {
+    if (result.consume_warning) {
+      if (auto *buffer = ob_get_tsi_warning_buffer(); buffer != nullptr) {
+        buffer->reset_warning();
+      }
+    }
     if (result.restore_diagnostics) {
       ctx.exec_ctx_->get_my_session()->set_show_warnings_buf(OB_SUCCESS);
     }
