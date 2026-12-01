@@ -16,7 +16,7 @@ use sql_parser::{BinaryOperator, Node};
 
 use crate::namespace::Namespace;
 use crate::scalar::OperandInput;
-use crate::types::{ColumnType, ScalarType};
+use crate::types::ColumnType;
 use crate::{BindError, ColumnScope, Expression, ParameterFacts, QueryContext, ValueRef};
 
 #[derive(Clone, Copy)]
@@ -134,7 +134,7 @@ impl<'sql> Conditions<'sql> {
                     let Some(right) = right.bind(scope, context, location, parameters)? else {
                         return Ok(None);
                     };
-                    if !comparable_expressions(left, right) {
+                    if !comparable_expressions(&left, &right) {
                         return Ok(None);
                     }
                     Predicate::Compare {
@@ -161,27 +161,13 @@ fn same_comparison_type(left: ColumnType, right: ColumnType) -> bool {
         && left.length_in_characters == right.length_in_characters
 }
 
-fn comparable_expressions(left: Expression, right: Expression) -> bool {
+fn comparable_expressions(left: &Expression, right: &Expression) -> bool {
     let (Some(left), Some(right)) = (left.scalar_type(), right.scalar_type()) else {
         return true;
     };
     same_comparison_type(left, right)
-        || integer_signedness(left.scalar)
-            .is_some_and(|signed| integer_signedness(right.scalar) == Some(signed))
-}
-
-fn integer_signedness(scalar: ScalarType) -> Option<bool> {
-    match scalar {
-        ScalarType::Signed8
-        | ScalarType::Signed16
-        | ScalarType::Signed24
-        | ScalarType::Signed32
-        | ScalarType::Signed64 => Some(true),
-        ScalarType::Unsigned8
-        | ScalarType::Unsigned16
-        | ScalarType::Unsigned24
-        | ScalarType::Unsigned32
-        | ScalarType::Unsigned64 => Some(false),
-        _ => None,
-    }
+        || left
+            .scalar
+            .integer_signedness()
+            .is_some_and(|signed| right.scalar.integer_signedness() == Some(signed))
 }

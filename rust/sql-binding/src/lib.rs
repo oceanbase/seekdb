@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+mod arithmetic;
 mod bridge;
 pub mod catalog;
 mod namespace;
@@ -30,6 +31,7 @@ use std::borrow::Cow;
 use catalog::{CatalogSnapshot, Column, ColumnType, RelationLookup, Table, TableName};
 use sql_parser::{query::NamedTable, Node, NodeKind, ParameterEffects};
 
+pub use arithmetic::{Arithmetic, ArithmeticOperator};
 use namespace::Namespace;
 pub use parameters::{
     BoundParameter, ParameterFacts, ParameterLookup, ParameterType, ProjectionTemplate,
@@ -41,15 +43,32 @@ use sources::{BoundFrom, SourceInput};
 pub use sources::{Source, SourceId, Sources};
 pub use update::{AssignmentValue, BoundAssignment, BoundUpdate};
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy)]
 pub struct QueryContext<'a> {
     pub decimal_integers: bool,
+    pub min_integer_precision: i16,
+    pub no_unsigned_subtraction: bool,
+    pub div_precision_increment: i16,
     pub parameterization: Option<&'a ParameterEffects>,
     pub default_database: &'a [u8],
     pub case_sensitive_table_names: bool,
     pub lowercase_table_names: bool,
 }
 
+impl Default for QueryContext<'_> {
+    fn default() -> Self {
+        Self {
+            decimal_integers: false,
+            min_integer_precision: 0,
+            no_unsigned_subtraction: false,
+            div_precision_increment: 4,
+            parameterization: None,
+            default_database: &[],
+            case_sensitive_table_names: false,
+            lowercase_table_names: false,
+        }
+    }
+}
 pub struct StatementContext<'a> {
     pub query: QueryContext<'a>,
     pub safe_updates: bool,
@@ -106,7 +125,7 @@ pub struct OutputColumn<'sql> {
     pub parameter_template: Option<Box<ProjectionTemplate>>,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub enum Expression {
     Null,
     Parameter(BoundParameter),
@@ -121,6 +140,7 @@ pub enum Expression {
         length: i16,
         precision: i16,
     },
+    Arithmetic(Box<Arithmetic>),
 }
 
 #[derive(Clone, Copy)]
@@ -367,7 +387,7 @@ pub fn bind_query<'sql, C: CatalogSnapshot + ParameterFacts>(
                 else {
                     return Ok(None);
                 };
-                let name = match (input, value) {
+                let name = match (&input, &value) {
                     (OperandInput::Column(path), Expression::Column(ValueRef::Column(_))) => {
                         path.last().map(Node::as_text)
                     }
@@ -431,7 +451,7 @@ pub fn bind_query<'sql, C: CatalogSnapshot + ParameterFacts>(
         let source = original_sql
             .get(span.start..span.end)
             .ok_or(BindError::InvalidSourceSpan)?;
-        let parameter_template = if matches!(expression, Expression::Parameter(_)) {
+        let parameter_template = if expression.uses_parameter() {
             catalog.projection_template(item.node()).map(Box::new)
         } else {
             None

@@ -12,53 +12,106 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use sql_parser::{LiteralKind, Node};
+use sql_parser::{LiteralKind, Node, ParameterLoweringKind};
 
 use crate::namespace::{bind_column, Namespace};
 use crate::types::{ColumnType, ScalarType};
 use crate::{
-    integral_literal_precision, ordinary_column_path, BindError, BoundParameter, ColumnScope,
-    Expression, ParameterFacts, ParameterLookup, ParameterType, QueryContext,
+    integral_literal_precision, ordinary_column_path, Arithmetic, ArithmeticOperator, BindError,
+    BoundParameter, ColumnScope, Expression, ParameterFacts, ParameterLookup, ParameterType,
+    QueryContext,
 };
 
 const BINARY_COLLATION: u16 = 63;
+const MAX_ARITHMETIC_DEPTH: usize = 64;
 
-#[derive(Clone, Copy)]
 pub(crate) enum OperandInput<'sql> {
     Column(&'sql [Node]),
     Constant(Expression),
     Parameter(usize),
+    Arithmetic(ArithmeticOperator, Box<[Self; 2]>),
 }
 
 impl<'sql> OperandInput<'sql> {
     pub(crate) fn read(node: &'sql Node, context: QueryContext<'_>) -> Option<Self> {
+        Self::read_nested(node, context, false, 0)
+    }
+
+    fn read_nested(
+        node: &'sql Node,
+        context: QueryContext<'_>,
+        arithmetic_precision: bool,
+        depth: usize,
+    ) -> Option<Self> {
+        if let Some(binding) = context
+            .parameterization
+            .and_then(|effects| effects.literal_binding(node))
+        {
+            return Some(Self::Parameter(binding.parameter_index));
+        }
+        let lowering = context
+            .parameterization
+            .and_then(|effects| effects.literal_lowering(node));
+        if let Some(lowering) = lowering
+            .filter(|lowering| lowering.operation != ParameterLoweringKind::AddNegatedOperand)
+        {
+            let value = &lowering.value;
+            return integer_literal(
+                value.kind,
+                value.integer,
+                &value.text,
+                context,
+                arithmetic_precision,
+            )
+            .map(Self::Constant);
+        }
         if let Some(literal) = node.literal() {
-            if let Some(binding) = context
-                .parameterization
-                .and_then(|effects| effects.literal_binding(node))
-            {
-                Some(Self::Parameter(binding.parameter_index))
-            } else if literal.kind == LiteralKind::Placeholder {
-                Some(Self::Parameter(literal.integer as usize))
-            } else if context
-                .parameterization
-                .is_some_and(|effects| effects.lowers_literal(node))
-            {
-                None
-            } else {
-                bind_literal(literal, context).map(Self::Constant)
+            if literal.kind == LiteralKind::Placeholder {
+                return Some(Self::Parameter(literal.integer as usize));
             }
+            if literal.hidden {
+                return None;
+            }
+            if literal.kind == LiteralKind::Null && literal.integer == 0 {
+                return Some(Self::Constant(Expression::Null));
+            }
+            return integer_literal(
+                literal.kind,
+                literal.integer,
+                literal.text,
+                context,
+                arithmetic_precision,
+            )
+            .map(Self::Constant);
+        }
+        if let Some(path) = ordinary_column_path(node) {
+            return Some(Self::Column(path));
+        }
+        if depth == MAX_ARITHMETIC_DEPTH {
+            return None;
+        }
+        let (operator, left, right) = node.binary_expression()?;
+        let operator = if lowering.is_some() {
+            ArithmeticOperator::Add
         } else {
-            ordinary_column_path(node).map(Self::Column)
+            ArithmeticOperator::from_syntax(operator)?
+        };
+        let precision = operator.adjusts_literal_precision();
+        let left = Self::read_nested(left, context, precision, depth + 1)?;
+        let right = Self::read_nested(right, context, precision, depth + 1)?;
+        Some(Self::Arithmetic(operator, Box::new([left, right])))
+    }
+
+    pub(crate) fn references_column(&self) -> bool {
+        match self {
+            Self::Column(_) => true,
+            Self::Arithmetic(_, operands) => operands.iter().any(Self::references_column),
+            _ => false,
         }
     }
 
-    pub(crate) fn references_column(self) -> bool {
-        matches!(self, Self::Column(_))
-    }
-
     pub(crate) fn bind<E>(
-        self,
+        &self,
         scope: &Namespace<'_, '_>,
         context: QueryContext<'_>,
         location: ColumnScope,
@@ -66,8 +119,9 @@ impl<'sql> OperandInput<'sql> {
     ) -> Result<Option<Expression>, BindError<E>> {
         let value = match self {
             Self::Column(path) => Expression::Column(bind_column(path, scope, context, location)?),
-            Self::Constant(value) => value,
+            Self::Constant(value) => value.clone(),
             Self::Parameter(index) => {
+                let index = *index;
                 let parameter = match parameters.parameter(index) {
                     ParameterLookup::Prepare => BoundParameter::Prepare { index },
                     ParameterLookup::Value(ty) => BoundParameter::Value { index, ty },
@@ -76,25 +130,46 @@ impl<'sql> OperandInput<'sql> {
                 };
                 Expression::Parameter(parameter)
             }
+            Self::Arithmetic(operator, operands) => {
+                let [left, right] = &**operands;
+                let Some(left) = left.bind(scope, context, location, parameters)? else {
+                    return Ok(None);
+                };
+                let Some(right) = right.bind(scope, context, location, parameters)? else {
+                    return Ok(None);
+                };
+                return Ok(Arithmetic::bind(*operator, left, right, context));
+            }
         };
         Ok(Some(value))
     }
 }
 
 impl Expression {
-    pub(crate) fn scalar_type(self) -> Option<ColumnType> {
+    pub(crate) fn uses_parameter(&self) -> bool {
+        match self {
+            Self::Parameter(_) => true,
+            Self::Arithmetic(expression) => {
+                expression.left.uses_parameter() || expression.right.uses_parameter()
+            }
+            _ => false,
+        }
+    }
+
+    pub fn scalar_type(&self) -> Option<ColumnType> {
         let (scalar, length, precision) = match self {
             Self::Column(value) => return Some(value.ty()),
             Self::Parameter(BoundParameter::Value {
                 ty: ParameterType::Scalar(ty),
                 ..
-            }) => return Some(ty),
+            }) => return Some(*ty),
             Self::SignedInteger {
                 length, precision, ..
-            } => (ScalarType::Signed64, length, precision),
+            } => (ScalarType::Signed64, *length, *precision),
             Self::UnsignedInteger {
                 length, precision, ..
-            } => (ScalarType::Unsigned64, length, precision),
+            } => (ScalarType::Unsigned64, *length, *precision),
+            Self::Arithmetic(expression) => return Some(expression.ty),
             Self::Null | Self::Parameter(_) => return None,
         };
         Some(ColumnType {
@@ -109,32 +184,31 @@ impl Expression {
     }
 }
 
-fn bind_literal(
-    literal: sql_parser::ExpressionLiteral<'_>,
+fn integer_literal(
+    kind: LiteralKind,
+    integer: u64,
+    text: &[u8],
     context: QueryContext<'_>,
+    arithmetic_precision: bool,
 ) -> Option<Expression> {
-    if literal.hidden {
-        return None;
-    }
-    match literal.kind {
-        LiteralKind::Null if literal.integer == 0 => Some(Expression::Null),
-        LiteralKind::Integer | LiteralKind::Unsigned => {
-            let length = i16::try_from(literal.text.len()).ok()?;
-            let precision = integral_literal_precision(length, context.decimal_integers, false, 0);
-            if literal.kind == LiteralKind::Integer {
-                Some(Expression::SignedInteger {
-                    value: literal.integer as i64,
-                    length,
-                    precision,
-                })
-            } else {
-                Some(Expression::UnsignedInteger {
-                    value: literal.integer,
-                    length,
-                    precision,
-                })
-            }
-        }
+    let length = i16::try_from(text.len()).ok()?;
+    let precision = integral_literal_precision(
+        length,
+        context.decimal_integers,
+        arithmetic_precision,
+        context.min_integer_precision,
+    );
+    match kind {
+        LiteralKind::Integer => Some(Expression::SignedInteger {
+            value: integer as i64,
+            length,
+            precision,
+        }),
+        LiteralKind::Unsigned => Some(Expression::UnsignedInteger {
+            value: integer,
+            length,
+            precision,
+        }),
         _ => None,
     }
 }

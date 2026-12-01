@@ -551,3 +551,84 @@ fn update_binds_ordered_assignments_before_filter_diagnostics() {
         Err(BindError::UnknownColumn(name, ColumnScope::Where)) if name == b"missing"
     ));
 }
+
+#[test]
+fn arithmetic_keeps_operands_scoped_and_infers_nested_result() {
+    let sql =
+        b"SELECT (a.id + 2) * 3 FROM db.tab a JOIN db.tab b ON a.id + 1 = b.id WHERE b.id - 2 > 1";
+    let parsed = parse_query(sql);
+    let query = bind_query(
+        parsed.root(),
+        sql,
+        QueryContext::default(),
+        &mut TestCatalog,
+    )
+    .unwrap()
+    .unwrap();
+    let output = &query.projection[0];
+    assert_eq!(output.display_name.as_ref(), b"(a.id + 2) * 3");
+    let outer = match &output.expression {
+        Expression::Arithmetic(operation) => operation,
+        _ => panic!("expected multiplication"),
+    };
+    assert!(matches!(outer.operator, ArithmeticOperator::Multiply));
+    assert!(matches!(outer.left, Expression::Arithmetic(_)));
+    assert!(matches!(outer.ty.scalar, ScalarType::Signed64));
+    assert!(outer.ty.nullable);
+    assert_eq!(outer.ty.precision, 13);
+    assert!(matches!(
+        query.filter.as_slice(),
+        [Predicate::Compare {
+            left: Expression::Arithmetic(_),
+            ..
+        }]
+    ));
+}
+
+#[test]
+fn arithmetic_uses_unsigned_subtraction_mode() {
+    let sql = b"SELECT 1 - 9223372036854775808";
+    let parsed = parse_query(sql);
+    for (mode, expected) in [
+        (false, ScalarType::Unsigned64),
+        (true, ScalarType::Signed64),
+    ] {
+        let query = bind_query(
+            parsed.root(),
+            sql,
+            QueryContext {
+                no_unsigned_subtraction: mode,
+                ..QueryContext::default()
+            },
+            &mut TestCatalog,
+        )
+        .unwrap()
+        .unwrap();
+        assert!(query.projection[0].expression.scalar_type().unwrap().scalar == expected);
+    }
+}
+
+#[test]
+fn division_uses_session_precision_and_can_return_null() {
+    let sql = b"SELECT id/2, id DIV 2, id % 2, (id/2)*3 FROM db.tab";
+    let parsed = parse_query(sql);
+    let context = QueryContext {
+        div_precision_increment: 2,
+        ..QueryContext::default()
+    };
+    let query = bind_query(parsed.root(), sql, context, &mut TestCatalog)
+        .unwrap()
+        .unwrap();
+    let types: Vec<_> = query
+        .projection
+        .iter()
+        .map(|output| output.expression.scalar_type().unwrap())
+        .collect();
+    assert!(types[0].scalar == ScalarType::Decimal && types[0].scale == 2);
+    assert_eq!(types[0].precision, 13);
+    assert!(types[1..3]
+        .iter()
+        .all(|ty| ty.scalar == ScalarType::Signed64 && ty.scale == 0));
+    assert!(types[3].scalar == ScalarType::Decimal && types[3].scale == 2);
+    assert!(types.iter().all(|ty| ty.nullable));
+}

@@ -1030,11 +1030,14 @@ int binding::bind(const peg::Node &syntax, const ObResolverParams &params,
 {
   int ret = OB_SUCCESS;
   bool decimal_integers = false;
+  int64_t div_precision_increment = 0;
   ObNameCaseMode case_mode = OB_NAME_CASE_INVALID;
   OZ(ObSQLUtils::check_enable_decimalint(params.session_info_, decimal_integers));
   OZ(params.session_info_->get_name_case_mode(case_mode));
+  OZ(params.session_info_->get_div_precision_increment(div_precision_increment));
   const auto *effects = params.parameterization_ != nullptr ? params.parameterization_->effects() : nullptr;
-  const Context context{decimal_integers,
+  const Context context{decimal_integers, params.session_info_->get_min_const_integer_precision(),
+      is_no_unsigned_subtraction(params.session_info_->get_sql_mode()), static_cast<int16_t>(div_precision_increment),
       case_mode == OB_ORIGIN_AND_SENSITIVE, case_mode == OB_LOWERCASE_AND_INSENSITIVE, safe_updates};
   OX(result = bind_statement(syntax, effects, sql_bytes(params.syntax_->original_source()),
       sql_bytes(params.session_info_->get_database_name()), context, catalog));
@@ -1177,10 +1180,12 @@ struct BoundExpressions {
   const binding::CatalogReader &catalog;
   ObDMLStmt &stmt;
   ObResolverParams &params;
+  const rust::Vec<binding::ArithmeticBinding> &arithmetic;
   ObSEArray<ObRawExpr *, 4> coalesced;
   ObDMLResolver *stored_column_resolver = nullptr;
 
   int lower(const binding::ExpressionBinding &expression, ObRawExpr *&expr);
+  int lower_arithmetic(size_t index, ObRawExpr *&expr);
   int predicates(const rust::Vec<binding::PredicateBinding> &predicates,
                  ObIArray<ObRawExpr *> &conditions);
   int join_keys(const rust::Vec<binding::JoinKeyBinding> &keys, ResolverJoinInfo *compatibility);
@@ -1212,6 +1217,9 @@ int BoundExpressions::lower(const binding::ExpressionBinding &value, ObRawExpr *
     case Kind::UnsignedInteger:
       OZ(lower_bound_constant(value, params, expr));
       break;
+    case Kind::Arithmetic:
+      OZ(lower_arithmetic(value.relation, expr));
+      break;
     case Kind::Default: {
       ObConstRawExpr *value_expr = nullptr;
       OZ(params.expr_factory_->create_raw_expr(T_DEFAULT, value_expr));
@@ -1227,6 +1235,32 @@ int BoundExpressions::lower(const binding::ExpressionBinding &value, ObRawExpr *
       ret = OB_ERR_UNEXPECTED;
       break;
   }
+  return ret;
+}
+
+int BoundExpressions::lower_arithmetic(size_t index, ObRawExpr *&expr)
+{
+  using Kind = binding::ArithmeticKind;
+  if (index >= arithmetic.size()) {
+    return OB_ERR_UNEXPECTED;
+  }
+  const auto &operation = arithmetic[index];
+  ObItemType type = T_INVALID;
+  switch (operation.kind) {
+    case Kind::Add: type = T_OP_ADD; break;
+    case Kind::Subtract: type = T_OP_MINUS; break;
+    case Kind::Multiply: type = T_OP_MUL; break;
+    case Kind::Divide: type = T_OP_DIV; break;
+    case Kind::IntegerDivide: type = T_OP_INT_DIV; break;
+    case Kind::Modulo: type = T_OP_MOD; break;
+    default: return OB_ERR_UNEXPECTED;
+  }
+  int ret = OB_SUCCESS;
+  ObRawExpr *left = nullptr;
+  ObRawExpr *right = nullptr;
+  OZ(lower(operation.left, left));
+  OZ(lower(operation.right, right));
+  OZ(ObRawExprUtils::build_common_binary_op_expr(*params.expr_factory_, type, left, right, expr));
   return ret;
 }
 
@@ -1351,7 +1385,7 @@ int binding::lower_filter(const StatementBinding &result, const CatalogReader &c
                           ObDMLStmt &stmt, ObResolverParams &params,
                           ObDMLResolver *stored_column_resolver)
 {
-  BoundExpressions expressions{catalog, stmt, params, {}, stored_column_resolver};
+  BoundExpressions expressions{catalog, stmt, params, result.arithmetic, {}, stored_column_resolver};
   return expressions.predicates(result.filter, stmt.get_condition_exprs());
 }
 
@@ -1360,7 +1394,7 @@ int binding::lower_assignments(const StatementBinding &result, const CatalogRead
                                ObIArray<ObColumnRefRawExpr *> &targets, ObIArray<ObRawExpr *> &values)
 {
   int ret = OB_SUCCESS;
-  BoundExpressions expressions{catalog, stmt, params, {}, &resolver};
+  BoundExpressions expressions{catalog, stmt, params, result.arithmetic, {}, &resolver};
   for (const auto &assignment : result.assignments) {
     ObRawExpr *target = nullptr;
     ObRawExpr *value = nullptr;
@@ -1548,7 +1582,7 @@ int ObSelectResolver::resolve_normal_query(const peg::Node &parse_tree)
       select_stmt->assign_set_op(ObSelectStmt::NONE);
       select_stmt->assign_all();
       OZ(resolve_hints({}));
-      BoundExpressions expressions{catalog, *select_stmt, params_, {}};
+      BoundExpressions expressions{catalog, *select_stmt, params_, result.arithmetic, {}};
       ObSEArray<uint64_t, 8> occurrence_ids;
       ObSEArray<TableItem *, 8> sources;
       for (size_t i = 0; OB_SUCC(ret) && i < result.sources.size(); ++i) {
@@ -1595,6 +1629,9 @@ int ObSelectResolver::resolve_normal_query(const peg::Node &parse_tree)
         if (OB_FAIL(ret)) { break; }
         SelectItem item;
         OZ(expressions.lower(column.expression, item.expr_));
+        if (column.expression.kind == binding::ExpressionKind::Arithmetic) {
+          OZ(item.expr_->formalize(session_info_));
+        }
         OZ(lower_projection_names(column, result.projection_templates, params_, item));
         OZ(set_select_item(item, !column.explicit_alias));
         OZ(item.expr_->fast_check_status());

@@ -56,7 +56,11 @@ impl ParameterEffects {
     }
 
     pub fn lowers_literal(&self, node: &Node) -> bool {
-        self.lowering(node.unparenthesized()).is_some()
+        self.literal_lowering(node).is_some()
+    }
+
+    pub fn literal_lowering(&self, node: &Node) -> Option<&ParameterLowering> {
+        self.lowering(node.unparenthesized())
     }
 
     pub fn binding(&self, node: &Node) -> Option<&ParameterBinding> {

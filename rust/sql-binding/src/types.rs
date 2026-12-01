@@ -58,3 +58,19 @@ pub enum ScalarType {
     Bit,
     Json,
 }
+
+impl ScalarType {
+    pub(crate) fn integer_signedness(self) -> Option<bool> {
+        match self {
+            Self::Signed8 | Self::Signed16 | Self::Signed24 | Self::Signed32 | Self::Signed64 => {
+                Some(true)
+            }
+            Self::Unsigned8
+            | Self::Unsigned16
+            | Self::Unsigned24
+            | Self::Unsigned32
+            | Self::Unsigned64 => Some(false),
+            _ => None,
+        }
+    }
+}
