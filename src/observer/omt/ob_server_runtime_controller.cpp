@@ -77,7 +77,6 @@
 #include "storage/blocksstable/ob_shared_macro_block_manager.h"
 // Single-runtime resource bring-up and refresh dependencies.
 #include "share/resource/ob_server_resource_config.h"
-#include "logservice/ob_log_allocator_mgr.h"        // LOG_ALLOCATOR_MGR_INSTANCE
 #include "logservice/ob_server_log_block_mgr.h"
 
 using namespace oceanbase;
@@ -819,8 +818,12 @@ int ObServerRuntimeController::refresh_server_config_()
   } else {
     FLOG_INFO("refresh runtime resource config", K(runtime_config), KR(ret));
     if (OB_SUCC(ret)) {
-      // Keep the log allocator sizing aligned with the current runtime memory budget.
-      IGNORE_RETURN LOG_ALLOCATOR_MGR_INSTANCE.update_memory_limit(runtime_config);
+      SERVER_MODULE_SCOPE {
+        auto *memstore = share::server_service<share::ObIMemstoreRuntime>();
+        if (nullptr != memstore) {
+          IGNORE_RETURN memstore->set_memstore_threshold();
+        }
+      }
     }
     FLOG_INFO("refresh runtime config", K(ret));
   }

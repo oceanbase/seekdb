@@ -80,6 +80,22 @@ int Env::start()
   return ret;
 }
 
+int Env::start_replay(const wal_rs::ReplayPosition checkpoint, const uint64_t upper_scn,
+                      const size_t max_bytes, const size_t max_records,
+                      std::optional<::rust::Box<wal_rs::ReplayHandle>> &replay)
+{
+  RLockGuard guard(lock_);
+  if (!is_inited_) {
+    return OB_NOT_INIT;
+  }
+  auto runtime = wal_rs::start_replay_ffi(**rust_env_, checkpoint, upper_scn, max_bytes, max_records);
+  const int ret = from_rust_code(wal_rs::replay_status_ffi(*runtime));
+  if (OB_SUCCESS == ret) {
+    replay.emplace(std::move(runtime));
+  }
+  return ret;
+}
+
 void Env::stop_()
 {
   WLockGuard guard(lock_);
