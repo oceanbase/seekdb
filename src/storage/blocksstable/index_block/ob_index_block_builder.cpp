@@ -16,7 +16,6 @@
 
 #define USING_LOG_PREFIX STORAGE
 
-#include "storage/blocksstable/ob_block_manager.h"
 #include "rust/config.h"
 #include "ob_index_block_builder.h"
 #include "share/rc/ob_server_runtime.h"
@@ -633,6 +632,7 @@ int ObSSTableIndexBuilder::trim_empty_roots()
 }
 
 int ObSSTableIndexBuilder::ObMacroMetaIter::init(
+    storage_io::BlockOwner &blocks,
     common::ObIAllocator &allocator,
     IndexTreeRootCtxList &roots,
     const int64_t meta_row_column_count,
@@ -642,7 +642,7 @@ int ObSSTableIndexBuilder::ObMacroMetaIter::init(
   if (IS_INIT) {
     ret = OB_INIT_TWICE;
     STORAGE_LOG(WARN, "Init twice", K(ret));
-  } else if (OB_FAIL(index_block_loader_.init(allocator, data_version))) {
+  } else if (OB_FAIL(index_block_loader_.init(blocks, allocator, data_version))) {
   } else if (OB_FAIL(meta_row_.init(allocator, meta_row_column_count))) {
   } else {
     for (int64_t i = 0; OB_SUCC(ret) && i < roots.count(); ++i) {
@@ -707,7 +707,7 @@ int ObSSTableIndexBuilder::init_meta_iter(common::ObIAllocator &allocator, ObMac
     STORAGE_LOG(WARN, "invalid sstable builder", K(ret), K_(is_inited));
   } else if (OB_FAIL(trim_empty_roots())) {
   } else if (OB_FAIL(sort_roots())) {
-  } else if (OB_FAIL(iter.init(allocator,
+  } else if (OB_FAIL(iter.init(data_store_desc_.get_desc().block_file(), allocator,
                                roots_,
                                container_store_desc_.get_row_column_count(),
                                data_version))) {
@@ -1123,7 +1123,7 @@ int ObSSTableIndexBuilder::fsync_block()
   }
   if (in_array || all_in_mem) {
     // do nothing
-  } else if (OB_FAIL(OB_SERVER_BLOCK_MGR.fsync_block())) {
+  } else if (OB_FAIL(convert_block_status(data_store_desc_.get_desc().block_file().sync_blocks()))) {
   }
   return ret;
 }
@@ -1174,7 +1174,7 @@ int ObSSTableIndexBuilder::close_with_macro_seq_inner(
   } else if (OB_UNLIKELY(is_closed_)) {
     if (OB_FAIL(res.assign(res_))) {
     }
-  } else if (OB_FAIL(index_block_loader_.init(load_allocator, data_version))) {
+  } else if (OB_FAIL(index_block_loader_.init(data_store_desc_.get_desc().block_file(), load_allocator, data_version))) {
   } else if (OB_FAIL(res.prepare_column_checksum_array(index_store_desc_.get_desc().get_full_stored_col_cnt()))) {
   } else if (OB_FAIL(trim_empty_roots())) {
   } else if (OB_UNLIKELY(roots_.empty())) {
@@ -1305,8 +1305,8 @@ int ObSSTableIndexBuilder::rewrite_small_sstable(ObSSTableMergeRes &res)
                  row_allocator_, index_block_loader_, container_store_desc_,
                  roots_, macro_meta))) {
   } else if (FALSE_IT(read_info.macro_block_id_ = macro_meta.val_.macro_id_)) {
-  } else if (OB_FAIL(OB_SERVER_BLOCK_MGR.fsync_block())) {
-  } else if (OB_FAIL(read_handle.async_read(read_info))) {
+  } else if (OB_FAIL(convert_block_status(data_store_desc_.get_desc().block_file().sync_blocks()))) {
+  } else if (OB_FAIL(read_handle.async_read(data_store_desc_.get_desc().block_file(), read_info))) {
   } else if (OB_FAIL(read_handle.wait())) {
   } else {
     ObSharedMacroBlockMgr *shared_block_mgr = ::oceanbase::share::server_service<::oceanbase::blocksstable::ObSharedMacroBlockMgr>();
@@ -1357,7 +1357,7 @@ int ObSSTableIndexBuilder::do_check_and_rewrite_sstable(ObBlockInfo &block_info)
   if (OB_FAIL(get_single_macro_meta(row_allocator_, index_block_loader_,
           container_store_desc_, roots_, macro_meta))) {
   } else if (OB_FAIL(load_single_macro_block(
-                 macro_meta, macro_block_size, 0, self_allocator_, data_buf))) {
+                 container_store_desc_.block_file(), macro_meta, macro_block_size, 0, self_allocator_, data_buf))) {
   } else if (OB_FAIL(parse_macro_header(data_buf, macro_block_size, macro_header))) {
   } else {
     roots_[0]->meta_block_offset_ = macro_header.fixed_header_.meta_block_offset_;
@@ -1386,6 +1386,7 @@ int ObSSTableIndexBuilder::do_check_and_rewrite_sstable(ObBlockInfo &block_info)
 }
 
 int ObSSTableIndexBuilder::load_single_macro_block(
+    storage_io::BlockOwner &blocks,
     const ObDataMacroBlockMeta &macro_meta,
     const int64_t nested_size,
     const int64_t nested_offset,
@@ -1410,8 +1411,8 @@ int ObSSTableIndexBuilder::load_single_macro_block(
     ret = OB_ALLOCATE_MEMORY_FAILED;
     STORAGE_LOG(WARN, "failed to alloc macro read info buffer", K(ret),
                 K(read_info.size_));
-  } else if (OB_FAIL(OB_SERVER_BLOCK_MGR.fsync_block())) {
-  } else if (OB_FAIL(read_handle.async_read(read_info))) {
+  } else if (OB_FAIL(convert_block_status(blocks.sync_blocks()))) {
+  } else if (OB_FAIL(read_handle.async_read(blocks, read_info))) {
   } else if (OB_FAIL(read_handle.wait())) {
   } else {
     MEMCPY(buffer, read_handle.get_buffer(), read_handle.get_data_size());
@@ -2915,7 +2916,7 @@ int ObMetaIndexBlockBuilder::build_single_macro_row_desc(
     ObSSTableMacroBlockHeader macro_header;
     const char *data_buf = nullptr;
     if (OB_FAIL(ObSSTableIndexBuilder::load_single_macro_block(
-            macro_meta, nested_size, nested_offset, allocator, data_buf))) {
+            index_store_desc_->block_file(), macro_meta, nested_size, nested_offset, allocator, data_buf))) {
     } else if (OB_FAIL(ObSSTableIndexBuilder::parse_macro_header(
                    data_buf, nested_size, macro_header))) {
     } else {
@@ -3369,7 +3370,7 @@ int ObIndexBlockRebuilder::inner_append_macro_row(
   } else {
     lib::ObMutexGuard guard(mutex_); // callers may append concurrently
     if (OB_FAIL(add_macro_block_meta(macro_meta))) {
-    } else if (OB_FAIL(data_write_ctx_.add_macro_block_id(macro_meta.val_.macro_id_))) {
+    } else if (OB_FAIL(data_write_ctx_.add_macro_block_id(index_store_desc_->block_file(), macro_meta.val_.macro_id_))) {
     } else if (index_tree_root_ctx_->use_absolute_offset() && OB_FAIL(index_tree_root_ctx_->add_absolute_row_offset(abs_offset))) {
       STORAGE_LOG(WARN, "failed to add abs row offset", K(ret), K(abs_offset));
     } else {

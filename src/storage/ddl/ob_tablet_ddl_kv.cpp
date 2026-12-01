@@ -643,6 +643,7 @@ int ObDDLMemtable::init(
           && OB_FAIL(ddl_table_iter.get_boundary_table(false/*is_last*/, first_ddl_sstable))) {
       } else if (OB_FAIL(block_meta_tree_.init(tablet, table_key, ddl_start_scn, data_format_version, storage_schema, static_cast<ObSSTable *>(first_ddl_sstable)))) {
       } else if (OB_FAIL(init_sstable_param(*storage_schema, table_key, ddl_start_scn, sstable_param))) {
+      } else if (FALSE_IT(bind_block_file(tablet.block_file()))) {
       } else if (OB_FAIL(ObSSTable::init(sstable_param, &allocator))) {
       } else {
         ddl_kv_type_ = ddl_kv_type;

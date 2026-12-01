@@ -16,7 +16,6 @@
 
 #define USING_LOG_PREFIX STORAGE
 
-#include "storage/blocksstable/ob_block_manager.h"
 #include "rust/config.h"
 #include "ob_ddl_replay_executor.h"
 #include "share/rc/ob_server_runtime.h"
@@ -227,9 +226,10 @@ int ObDDLRedoReplayExecutor::do_full_replay_(
     write_info.io_timeout_ms_ = max(DDL_FLUSH_MACRO_BLOCK_TIMEOUT / 1000L, config::_data_storage_io_timeout() / 1000L);
     
 
-    if (OB_FAIL(OB_SERVER_BLOCK_MGR.async_write_object(write_info, macro_handle))) {
+    auto &blocks = tablet_handle.get_obj()->block_file();
+    if (OB_FAIL(macro_handle.allocate_and_write(blocks, write_info))) {
     } else if (OB_FAIL(macro_handle.wait())) {
-    } else if (OB_FAIL(macro_block.block_handle_.set_block_id(macro_handle.get_macro_id()))) {
+    } else if (OB_FAIL(macro_block.block_handle_.set_block_id(blocks, macro_handle.get_macro_id()))) {
     } 
 
     if (OB_FAIL(ret)) {

@@ -312,7 +312,7 @@ int ObMdsTableMiniMerger::init(compaction::ObTabletMergeCtx &ctx, ObMdsMiniMerge
       ret = OB_ERR_UNEXPECTED;
     } else if (OB_UNLIKELY(!storage_schema->is_valid())) {
       ret = OB_ERR_UNEXPECTED;
-    } else if (OB_FAIL(data_desc_.init(false/*is ddl*/, *storage_schema, tablet_id,
+    } else if (OB_FAIL(data_desc_.init(ctx.get_tablet()->block_file(), false/*is ddl*/, *storage_schema, tablet_id,
         ctx.get_merge_type(), ctx.get_snapshot(), data_version, ctx.static_desc_.micro_index_clustered_,
         ctx.get_concurrent_cnt(), ctx.static_param_.scn_range_.end_scn_))) {
     } else if (OB_FAIL(macro_start_seq.set_parallel_degree(0))) {

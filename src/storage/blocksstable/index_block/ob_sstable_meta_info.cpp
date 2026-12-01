@@ -16,7 +16,6 @@
 
 #define USING_LOG_PREFIX STORAGE
 
-#include "storage/blocksstable/ob_block_manager.h"
 #include "rust/config.h"
 #include "ob_sstable_meta_info.h"
 #include "storage/blocksstable/ob_macro_block_reader.h"
@@ -73,6 +72,7 @@ int ObRootBlockInfo::serialize(char *buf, const int64_t buf_len, int64_t &pos) c
 }
 
 int ObRootBlockInfo::deserialize(
+    storage_io::BlockOwner &blocks,
     common::ObArenaAllocator &allocator,
     const ObMicroBlockDesMeta &des_meta,
     const char *buf,
@@ -94,7 +94,7 @@ int ObRootBlockInfo::deserialize(
     if (OB_FAIL(ret)) {
     } else if (OB_UNLIKELY(version != ROOT_BLOCK_INFO_VERSION)) {
       ret = OB_NOT_SUPPORTED;
-    } else if (OB_FAIL(deserialize_(allocator, des_meta, buf + pos, data_len, tmp_pos))) {
+    } else if (OB_FAIL(deserialize_(blocks, allocator, des_meta, buf + pos, data_len, tmp_pos))) {
     } else if (OB_UNLIKELY(len != tmp_pos)) {
       ret = OB_ERR_UNEXPECTED;
     } else {
@@ -163,6 +163,7 @@ int ObRootBlockInfo::init_root_block_info(
 }
 
 int ObRootBlockInfo::load_root_block_data(
+    storage_io::BlockOwner &blocks,
     common::ObArenaAllocator &allocator,
     const ObMicroBlockDesMeta &des_meta)
 {
@@ -177,7 +178,7 @@ int ObRootBlockInfo::load_root_block_data(
     const ObMemAttr mem_attr("RootBlkInfo");
     if (OB_ISNULL(orig_buf = static_cast<char *>(ob_malloc(addr_.size(), mem_attr)))) {
       ret = OB_ALLOCATE_MEMORY_FAILED;
-    } else if (OB_FAIL(read_block_data(addr_, orig_buf, addr_.size()))) {
+    } else if (OB_FAIL(read_block_data(blocks, addr_, orig_buf, addr_.size()))) {
     } else {
       ObMacroBlockReader reader;
       bool is_compressed = false;
@@ -228,6 +229,7 @@ int ObRootBlockInfo::transform_root_block_extra_buf(common::ObArenaAllocator &al
 }
 
 int ObRootBlockInfo::read_block_data(
+    storage_io::BlockOwner &blocks,
     const storage::ObMetaDiskAddr &addr,
     char *buf,
     const int64_t buf_len)
@@ -249,7 +251,7 @@ int ObRootBlockInfo::read_block_data(
     
     read_info.io_desc_.set_sys_module_id(ObIOModule::ROOT_BLOCK_IO);
     if (OB_FAIL(addr.get_block_addr(read_info.macro_block_id_, read_info.offset_, read_info.size_))) {
-    } else if (OB_FAIL(handle.read(read_info))) {
+    } else if (OB_FAIL(handle.read(blocks, read_info))) {
     } else {
       MEMCPY(buf, handle.get_buffer(), handle.get_data_size());
     }
@@ -287,6 +289,7 @@ int ObRootBlockInfo::serialize_(
 }
 
 int ObRootBlockInfo::deserialize_(
+    storage_io::BlockOwner &blocks,
     common::ObArenaAllocator &allocator,
     const ObMicroBlockDesMeta &des_meta,
     const char *buf,
@@ -312,7 +315,7 @@ int ObRootBlockInfo::deserialize_(
     char *orig_buf = nullptr;
     if (OB_ISNULL(orig_buf = static_cast<char *>(ob_malloc(addr_.size(), mem_attr)))) {
       ret = OB_ALLOCATE_MEMORY_FAILED;
-    } else if (OB_FAIL(read_block_data(addr_, orig_buf, addr_.size()))) {
+    } else if (OB_FAIL(read_block_data(blocks, addr_, orig_buf, addr_.size()))) {
     } else {
       ObMacroBlockReader reader;
       bool is_compressed = false;
@@ -465,7 +468,7 @@ ObMacroIdIterator::ObMacroIdIterator()
 {
 }
 
-int ObMacroIdIterator::init(const Type type, const MacroBlockId &entry_id, const int64_t pos)
+int ObMacroIdIterator::init(storage_io::BlockOwner &blocks, const Type type, const MacroBlockId &entry_id, const int64_t pos)
 {
   int ret = OB_SUCCESS;
   MacroBlockId *data_blk_ids = nullptr;
@@ -476,7 +479,7 @@ int ObMacroIdIterator::init(const Type type, const MacroBlockId &entry_id, const
     ret = OB_INIT_TWICE;
   } else if (OB_UNLIKELY(type >= Type::MAX || !entry_id.is_valid() || pos < 0 || count_ < 0)) {
     ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(ObSSTableMacroInfo::read_block_ids(entry_id, allocator_, data_blk_ids,
+  } else if (OB_FAIL(ObSSTableMacroInfo::read_block_ids(blocks, entry_id, allocator_, data_blk_ids,
       data_blk_cnt, other_blk_ids, other_blk_cnt))) {
   } else {
     if (Type::DATA_BLOCK == type) {
@@ -561,6 +564,7 @@ ObSSTableMacroInfo::~ObSSTableMacroInfo()
 }
 
 int ObSSTableMacroInfo::init_macro_info(
+    storage_io::BlockOwner &blocks,
     common::ObArenaAllocator &allocator,
     const storage::ObTabletCreateSSTableParam &param)
 {
@@ -594,6 +598,7 @@ int ObSSTableMacroInfo::init_macro_info(
   if (OB_FAIL(ret)) {
     reset();
   } else {
+    blocks_ = &blocks;
     is_meta_root_ = param.is_meta_root_;
     nested_offset_ = param.nested_offset_;
     nested_size_ = 0 == param.nested_size_ ? OB_DEFAULT_MACRO_BLOCK_SIZE : param.nested_size_;
@@ -602,10 +607,11 @@ int ObSSTableMacroInfo::init_macro_info(
 }
 
 int ObSSTableMacroInfo::load_root_block_data(
+    storage_io::BlockOwner &blocks,
     common::ObArenaAllocator &allocator,
     const ObMicroBlockDesMeta &des_meta)
 {
-  return macro_meta_info_.load_root_block_data(allocator, des_meta);
+  return macro_meta_info_.load_root_block_data(blocks, allocator, des_meta);
 }
 
 bool ObSSTableMacroInfo::is_valid() const
@@ -615,6 +621,7 @@ bool ObSSTableMacroInfo::is_valid() const
 
 void ObSSTableMacroInfo::reset()
 {
+  blocks_ = nullptr;
   macro_meta_info_.reset();
   if (nullptr != data_block_ids_) {
     for (int64_t i = 0; i < data_block_count_; i++) {
@@ -696,7 +703,7 @@ int ObSSTableMacroInfo::persist_block_ids(
     for (int64_t i = 0; 
          OB_SUCC(ret) && i < block_writer.get_meta_block_list().count();
          i++) {
-      if (OB_FAIL(linked_block_write_ctx.add_object_id(block_writer.get_meta_block_list().at(i)))) {
+      if (OB_FAIL(linked_block_write_ctx.add_object_id(*blocks_, block_writer.get_meta_block_list().at(i)))) {
       }
     }
     if (OB_SUCC(ret)) {
@@ -712,7 +719,7 @@ int ObSSTableMacroInfo::persist_block_ids(
       LOG_WARN("fail to close block_writer", K(tmp_ret));
     }
     for (int64_t i = 0; i < block_writer.get_meta_block_list().count(); ++i) {
-      if (OB_TMP_FAIL(linked_block_write_ctx.add_object_id(block_writer.get_meta_block_list().at(i)))) {
+      if (OB_TMP_FAIL(linked_block_write_ctx.add_object_id(*blocks_, block_writer.get_meta_block_list().at(i)))) {
       }
     }
   }
@@ -739,6 +746,7 @@ int ObSSTableMacroInfo::save_linked_block_list(
 }
 
 int ObSSTableMacroInfo::deserialize(
+    storage_io::BlockOwner &blocks,
     common::ObArenaAllocator &allocator,
     const ObMicroBlockDesMeta &des_meta,
     const char *buf,
@@ -762,10 +770,11 @@ int ObSSTableMacroInfo::deserialize(
       ret = OB_NOT_SUPPORTED;
     } else if (OB_UNLIKELY(data_len - pos < len)) {
       ret = OB_ERR_UNEXPECTED;
-    } else if (OB_FAIL(deserialize_(allocator, des_meta, buf + pos, len, tmp_pos))) {
+    } else if (OB_FAIL(deserialize_(blocks, allocator, des_meta, buf + pos, len, tmp_pos))) {
     } else if (OB_UNLIKELY(len != tmp_pos)) {
       ret = OB_ERR_UNEXPECTED;
     } else {
+      blocks_ = &blocks;
       pos += tmp_pos;
     }
   }
@@ -773,6 +782,7 @@ int ObSSTableMacroInfo::deserialize(
 }
 
 int ObSSTableMacroInfo::deserialize_(
+    storage_io::BlockOwner &blocks,
     common::ObArenaAllocator &allocator,
     const ObMicroBlockDesMeta &des_meta,
     const char *buf,
@@ -782,7 +792,7 @@ int ObSSTableMacroInfo::deserialize_(
   int ret = OB_SUCCESS;
   nested_size_ = OB_DEFAULT_MACRO_BLOCK_SIZE;
 
-  if (OB_FAIL(macro_meta_info_.deserialize(allocator, des_meta, buf, data_len, pos))) {
+  if (OB_FAIL(macro_meta_info_.deserialize(blocks, allocator, des_meta, buf, data_len, pos))) {
   } else if (OB_FAIL(entry_id_.deserialize(buf, data_len, pos))) {
   } else if (!entry_id_.is_empty_list_entry()) {
     ObLinkedMacroBlockItemReader block_reader;
@@ -791,7 +801,7 @@ int ObSSTableMacroInfo::deserialize_(
     int64_t pos = 0;
     int64_t reader_len = 0;
     ObMemAttr mem_attr("SSTableBlockId");
-    if (OB_FAIL(block_reader.init(entry_id_, mem_attr))) {
+    if (OB_FAIL(block_reader.init(blocks, entry_id_, mem_attr))) {
     } else if (OB_FAIL(block_reader.get_next_item(reader_buf, reader_len, addr))) {
     } else if (OB_FAIL(serialization::decode(reader_buf, reader_len, pos, data_block_count_))) {
     } else if (OB_FAIL(block_reader.get_next_item(reader_buf, reader_len, addr))) {
@@ -817,6 +827,7 @@ int ObSSTableMacroInfo::deserialize_(
 }
 
 int ObSSTableMacroInfo::read_block_ids(
+    storage_io::BlockOwner &blocks,
     const MacroBlockId &entry_id,
     common::ObArenaAllocator &allocator,
     MacroBlockId *&data_blk_ids,
@@ -829,7 +840,7 @@ int ObSSTableMacroInfo::read_block_ids(
   ObMemAttr mem_attr("SSTableBlockId");
   if (OB_UNLIKELY(!entry_id.is_valid())) {
     ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(block_reader.init(entry_id, mem_attr))) {
+  } else if (OB_FAIL(block_reader.init(blocks, entry_id, mem_attr))) {
   } else if (OB_FAIL(read_block_ids(allocator, block_reader, data_blk_ids, data_blk_cnt,
       other_blk_ids, other_blk_cnt))) {
   }
@@ -876,7 +887,7 @@ int ObSSTableMacroInfo::get_data_block_iter(ObMacroIdIterator &iterator) const
   if (entry_id_.is_empty_list_entry()) {
     if (OB_FAIL(iterator.init(data_block_ids_, data_block_count_))) {
     }
-  } else if (OB_FAIL(iterator.init(ObMacroIdIterator::DATA_BLOCK, entry_id_))) {
+  } else if (OB_FAIL(iterator.init(*blocks_, ObMacroIdIterator::DATA_BLOCK, entry_id_))) {
   }
   return ret;
 }
@@ -887,7 +898,7 @@ int ObSSTableMacroInfo::get_other_block_iter(ObMacroIdIterator &iterator) const
   if (entry_id_.is_empty_list_entry()) {
     if (OB_FAIL(iterator.init(other_block_ids_, other_block_count_))) {
     }
-  } else if (OB_FAIL(iterator.init(ObMacroIdIterator::OTHER_BLOCK, entry_id_))) {
+  } else if (OB_FAIL(iterator.init(*blocks_, ObMacroIdIterator::OTHER_BLOCK, entry_id_))) {
   }
   return ret;
 }
@@ -935,7 +946,7 @@ int ObSSTableMacroInfo::write_block_ids(
       OB_UNLIKELY((0 != data_block_count_ && OB_ISNULL(data_block_ids_)) ||
       OB_UNLIKELY((0 != other_block_count_ && OB_ISNULL(other_block_ids_))))) {
     ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(writer.init(false, ObMemAttr("SSTableBlockId")))) {
+  } else if (OB_FAIL(writer.init(*blocks_, false, ObMemAttr("SSTableBlockId")))) {
   } else if (OB_FAIL(flush_ids(data_block_ids_, data_block_count_, writer))) {
   } else if (OB_FAIL(flush_ids(other_block_ids_, other_block_count_, writer))) {
   } else if (OB_FAIL(writer.close())) {
@@ -1027,6 +1038,7 @@ int ObSSTableMacroInfo::deep_copy(
     } else {
       dest.data_block_ids_ = nullptr;
     }
+    dest.blocks_ = blocks_;
     dest.data_block_count_ = data_block_count_;
     if (OB_NOT_NULL(other_block_ids_)) {
       dest.other_block_ids_ = reinterpret_cast<MacroBlockId *>(buf + pos);

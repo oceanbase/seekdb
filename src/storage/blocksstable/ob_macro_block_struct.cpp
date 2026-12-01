@@ -16,7 +16,6 @@
 
 #define USING_LOG_PREFIX STORAGE
 
-#include "storage/blocksstable/ob_block_manager.h"
 #include "storage/blocksstable/ob_macro_block_struct.h"
 
 namespace oceanbase
@@ -103,13 +102,18 @@ int ObMacroBlocksWriteCtx::append_blocks(ObIArray<MacroBlockId> &ids, ObIArray<B
   return ret;
 }
 
-int ObMacroBlocksWriteCtx::add_macro_block_id(const MacroBlockId &id, const BlockHold &existing)
+int ObMacroBlocksWriteCtx::add_macro_block_id(storage_io::BlockOwner &blocks, const MacroBlockId &id)
+{
+  BlockHold hold;
+  const int ret = retain_block(blocks, id, hold);
+  return ret == OB_SUCCESS ? add_macro_block_id(id, hold) : ret;
+}
+
+int ObMacroBlocksWriteCtx::add_macro_block_id(const MacroBlockId &id, const BlockHold &hold)
 {
   int ret = OB_SUCCESS;
-  BlockHold hold = existing;
-  if (!id.is_valid()) {
+  if (!id.is_valid() || !hold) {
     ret = OB_INVALID_ARGUMENT;
-  } else if (!hold && OB_FAIL(retain_block(id, hold))) {
   } else if (OB_FAIL(macro_block_list_.push_back(id))) {
   } else if (OB_FAIL(holds_.push_back(hold))) {
     macro_block_list_.pop_back();

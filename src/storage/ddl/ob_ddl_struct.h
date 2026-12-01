@@ -51,7 +51,7 @@ class ObDDLMacroHandle final
 {
 public:
   bool is_valid() const { return get_block_id().is_valid(); }
-  int set_block_id(const blocksstable::MacroBlockId &block_id);
+  int set_block_id(storage_io::BlockOwner &blocks, const blocksstable::MacroBlockId &block_id);
   const blocksstable::MacroBlockId &get_block_id() const { return handle_.get_macro_id(); }
   TO_STRING_KV("block_id", get_block_id());
 private:
@@ -400,16 +400,18 @@ struct ObWriteTabletParam
 public:
   ObWriteTabletParam() :
     is_micro_index_clustered_(false),
-    storage_schema_(nullptr) { }
+    storage_schema_(nullptr), blocks_(nullptr) { }
   void reset()
   {
     is_micro_index_clustered_ = false;
     storage_schema_ = nullptr;
+    blocks_ = nullptr;
   }
   TO_STRING_KV(K_(is_micro_index_clustered), KP_(storage_schema));
 public:
   bool is_micro_index_clustered_; // get from tablet meta
   ObStorageSchema *storage_schema_; // references to ObDDLTableSchema
+  storage_io::BlockOwner *blocks_;
 };
 
 struct ObWriteMacroParam final

@@ -83,9 +83,9 @@ int ObDDLMacroBlockClogCb::init(const storage::ObDDLMacroBlockRedoInfo &redo_inf
   if (OB_UNLIKELY(is_inited_)) {
     ret = OB_INIT_TWICE;
   } else if (OB_UNLIKELY(!redo_info.is_valid() || !macro_block_id.is_valid()
-                         || !is_valid_direct_load(direct_load_type))) {
+                         || !tablet_handle.is_valid() || !is_valid_direct_load(direct_load_type))) {
     ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(ddl_macro_block_.block_handle_.set_block_id(macro_block_id))) {
+  } else if (OB_FAIL(ddl_macro_block_.block_handle_.set_block_id(tablet_handle.get_obj()->block_file(), macro_block_id))) {
   } else if (OB_FAIL(ddl_macro_block_.set_data_macro_meta(macro_block_id,
       redo_info.data_buffer_.ptr(), redo_info.data_buffer_.length(), redo_info.block_type_))) {
   } else {

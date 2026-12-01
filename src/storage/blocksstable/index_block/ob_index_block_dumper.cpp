@@ -397,6 +397,7 @@ void ObIndexBlockLoader::reset()
   data_version_ = 0;
   macro_id_array_ = nullptr;
   io_allocator_ = nullptr;
+  blocks_ = nullptr;
   is_inited_ = false;
 }
 
@@ -412,7 +413,8 @@ void ObIndexBlockLoader::reuse()
   macro_id_array_ = nullptr;
 }
 
-int ObIndexBlockLoader::init(common::ObIAllocator &allocator, const uint64_t data_version)
+int ObIndexBlockLoader::init(storage_io::BlockOwner &blocks,
+    common::ObIAllocator &allocator, const uint64_t data_version)
 {
   int ret = OB_SUCCESS;
   if (IS_INIT) {
@@ -432,6 +434,7 @@ int ObIndexBlockLoader::init(common::ObIAllocator &allocator, const uint64_t dat
       cur_block_idx_ = -1;
       prefetch_idx_ = -1;
       data_version_ = data_version;
+      blocks_ = &blocks;
       is_inited_ = true;
     }
   }
@@ -568,7 +571,7 @@ int ObIndexBlockLoader::prefetch()
       read_info.offset_ = 0;
       read_info.size_ = common::OB_DEFAULT_MACRO_BLOCK_SIZE;
       
-      if (OB_FAIL(macro_io_handle.async_read(read_info))) {
+      if (OB_FAIL(macro_io_handle.async_read(*blocks_, read_info))) {
       }
     } else {
       break;

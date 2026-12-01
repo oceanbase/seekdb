@@ -16,7 +16,6 @@
 
 #define USING_LOG_PREFIX STORAGE
 
-#include "storage/blocksstable/ob_block_manager.h"
 #include "rust/config.h"
 #include "ob_macro_block_writer.h"
 #include "ob_imacro_block_flush_callback.h"
@@ -377,7 +376,7 @@ int ObMacroBlockWriter::ObDefaultMacroBlockFlusher::write_disk(ObMacroBlock& mac
 
     }
     
-    if (OB_FAIL(macro_handle_->async_write(object_info))) {
+    if (OB_FAIL(macro_handle_->async_write(macro_block_writer_->data_store_desc_->block_file(), object_info))) {
     }
   }
   if (OB_FAIL(ret)) {
@@ -1817,7 +1816,7 @@ int ObMacroBlockWriter::flush_reuse_macro_block(const ObDataMacroBlockMeta &macr
 {
   int ret = OB_SUCCESS;
   const MacroBlockId &macro_id = macro_meta.get_macro_id();
-  if (OB_FAIL(block_write_ctx_.add_macro_block_id(macro_id))) {
+  if (OB_FAIL(block_write_ctx_.add_macro_block_id(data_store_desc_->block_file(), macro_id))) {
   } else {
     block_write_ctx_.increment_old_block_count();
     FLOG_INFO("Async reuse macro block", K(macro_meta.end_key_), "macro_block_id", macro_id, K(macro_meta));
@@ -1854,8 +1853,8 @@ int ObMacroBlockWriter::check_write_complete(const MacroBlockId &macro_block_id)
   
 
   ObStorageObjectHandle read_handle;
-  if (OB_FAIL(OB_SERVER_BLOCK_MGR.fsync_block())) {
-  } else if (OB_FAIL(read_handle.async_read(read_info))) {
+  if (OB_FAIL(convert_block_status(data_store_desc_->block_file().sync_blocks()))) {
+  } else if (OB_FAIL(read_handle.async_read(data_store_desc_->block_file(), read_info))) {
   } else if (OB_FAIL(read_handle.wait())) {
   } else if (OB_FAIL(ObSSTableMacroBlockChecker::check(
       read_handle.get_buffer(),
@@ -1972,7 +1971,7 @@ int ObMacroBlockWriter::alloc_block()
     ret = OB_ERR_UNEXPECTED;
     STORAGE_LOG(INFO, "block maybe wrong", K(macro_handle));
 
-  } else if (OB_FAIL(OB_SERVER_BLOCK_MGR.alloc_object(macro_handle))) {
+  } else if (OB_FAIL(macro_handle.allocate(data_store_desc_->block_file()))) {
   }
   return ret;
 }

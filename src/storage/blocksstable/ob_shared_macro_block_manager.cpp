@@ -16,7 +16,6 @@
 
 #define USING_LOG_PREFIX STORAGE_BLKMGR
 
-#include "storage/blocksstable/ob_block_manager.h"
 #include "rust/config.h"
 #include "storage/blocksstable/ob_shared_macro_block_manager.h"
 #include "share/rc/ob_server_runtime.h"
@@ -628,6 +627,7 @@ int ObSharedMacroBlockMgr::create_new_sstable(
                                                   meta_handle.get_sstable_meta(), block_info))) {
   } else if (OB_UNLIKELY(!param.is_valid())) {
     ret = OB_INVALID_ARGUMENT;
+  } else if (FALSE_IT(new_sstable.bind_block_file(*blocks_))) {
   } else if (OB_FAIL(new_sstable.init(param, &allocator))) {
   }
 
@@ -652,7 +652,7 @@ int ObSharedMacroBlockMgr::prepare_data_desc(
     } else if (OB_UNLIKELY(!storage_schema->is_valid())) {
       ret = OB_ERR_UNEXPECTED;
     } else if (OB_FAIL(data_desc.init(
-          false/*is_ddl*/,
+          *blocks_, false/*is_ddl*/,
           *storage_schema,
           tablet.get_tablet_meta().tablet_id_,
           merge_type,
@@ -669,7 +669,7 @@ int ObSharedMacroBlockMgr::prepare_data_desc(
     }
 
     if (FAILEDx(data_desc.init(
-          false/*is_ddl*/,
+          *blocks_, false/*is_ddl*/,
           *storage_schema,
           tablet.get_tablet_meta().tablet_id_,
           merge_type,

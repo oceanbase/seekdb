@@ -28,14 +28,14 @@ using namespace oceanbase::storage;
 using namespace oceanbase::blocksstable;
 using namespace oceanbase::share;
 
-int ObDDLMacroHandle::set_block_id(const blocksstable::MacroBlockId &block_id)
+int ObDDLMacroHandle::set_block_id(storage_io::BlockOwner &blocks, const blocksstable::MacroBlockId &block_id)
 {
   int ret = OB_SUCCESS;
   ObStorageObjectHandle next;
   if (OB_UNLIKELY(!block_id.is_valid())) {
     ret = OB_INVALID_ARGUMENT;
   } else if (block_id == get_block_id()) {
-  } else if (OB_FAIL(next.set_macro_block_id(block_id))) {
+  } else if (OB_FAIL(next.set_macro_block_id(blocks, block_id))) {
   } else {
     handle_ = next;
   }

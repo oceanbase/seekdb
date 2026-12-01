@@ -540,6 +540,7 @@ public:
     {}
     ~ObMacroMetaIter() = default;
     int init(
+        storage_io::BlockOwner &blocks,
         common::ObIAllocator &allocator,
         IndexTreeRootCtxList &roots,
         const int64_t meta_row_column_count,
@@ -608,6 +609,7 @@ public:
 
 public:
   static int load_single_macro_block(
+      storage_io::BlockOwner &blocks,
       const ObDataMacroBlockMeta &macro_meta,
       const int64_t nested_size,
       const int64_t nested_offset,

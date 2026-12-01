@@ -251,7 +251,7 @@ int ObClusteredIndexBlockWriter::rewrite_and_append_clustered_index_micro_block(
     read_info.io_desc_.set_sys_module_id(ObIOModule::SSTABLE_INDEX_BUILDER_IO);
     read_info.io_timeout_ms_ = config::_data_storage_io_timeout() / 1000L;
     
-    if (OB_FAIL(object_handle.read(read_info))) {
+    if (OB_FAIL(object_handle.read(data_store_desc_->block_file(), read_info))) {
     }
   }
   // Make clustered index micro block.

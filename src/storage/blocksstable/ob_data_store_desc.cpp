@@ -37,7 +37,8 @@ ObStaticDataStoreDesc::ObStaticDataStoreDesc()
 bool ObStaticDataStoreDesc::is_valid() const
 {
   bool is_valid = 
-         tablet_id_.is_valid()
+         blocks_ != nullptr
+         && tablet_id_.is_valid()
          && compressor_type_ > ObCompressorType::INVALID_COMPRESSOR
          && snapshot_version_ > 0
          && schema_version_ >= 0;
@@ -53,6 +54,7 @@ void ObStaticDataStoreDesc::reset()
 int ObStaticDataStoreDesc::assign(const ObStaticDataStoreDesc &desc)
 {
   int ret = OB_SUCCESS;
+  blocks_ = desc.blocks_;
   is_ddl_ = desc.is_ddl_;
   merge_type_ = desc.merge_type_;
   compressor_type_ = desc.compressor_type_;
@@ -89,6 +91,7 @@ void ObStaticDataStoreDesc::init_block_size(const ObMergeSchema &merge_schema)
 }
 
 int ObStaticDataStoreDesc::init(
+    storage_io::BlockOwner &blocks,
     const bool is_ddl,
     const ObMergeSchema &merge_schema,
     const common::ObTabletID tablet_id,
@@ -109,6 +112,7 @@ int ObStaticDataStoreDesc::init(
     STORAGE_LOG(WARN, "arguments is invalid", K(ret), K(merge_schema), K(snapshot_version), K(end_scn), K(data_format_version));
   } else {
     reset();
+    blocks_ = &blocks;
     is_ddl_ = is_ddl;
     merge_type_ = merge_type;
     tablet_id_ = tablet_id;
@@ -588,6 +592,7 @@ int ObWholeDataStoreDesc::init(
 }
 
 int ObWholeDataStoreDesc::init(
+    storage_io::BlockOwner &blocks,
     const bool is_ddl,
     const ObMergeSchema &merge_schema,
     const common::ObTabletID tablet_id,
@@ -610,7 +615,7 @@ int ObWholeDataStoreDesc::init(
 
   }
 
-  if (OB_FAIL(static_desc_.init(is_ddl, merge_schema, tablet_id, merge_type,
+  if (OB_FAIL(static_desc_.init(blocks, is_ddl, merge_schema, tablet_id, merge_type,
                                 snapshot_version, end_scn, data_format_version,
                                 micro_index_clustered, concurrent_cnt,
                                 need_submit_io, encoding_granularity))) {

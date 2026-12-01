@@ -36,7 +36,8 @@ public:
   int set(ObMacroBlocksWriteCtx &src);
   int deep_copy(ObMacroBlocksWriteCtx *&dst, ObIAllocator &allocator);
   int append_blocks(common::ObIArray<MacroBlockId> &ids, common::ObIArray<BlockHold> &holds) const;
-  int add_macro_block_id(const MacroBlockId &id, const BlockHold &hold = {});
+  int add_macro_block_id(const MacroBlockId &id, const BlockHold &hold);
+  int add_macro_block_id(storage_io::BlockOwner &blocks, const MacroBlockId &id);
   int add_macro_block(const ObStorageObjectHandle &handle)
   {
     return add_macro_block_id(handle.get_macro_id(), handle.block_hold());

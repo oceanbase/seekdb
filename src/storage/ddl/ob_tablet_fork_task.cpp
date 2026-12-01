@@ -494,7 +494,7 @@ int ObTabletForkCtx::prepare_index_builder(const ObTabletForkParam &param)
       const int64_t snapshot_version = param.fork_snapshot_version_;
 
       if (OB_FAIL(data_desc.init(
-          true/*is_ddl*/, *storage_schema,
+          dst_tablet_handle_.get_obj()->block_file(), true/*is_ddl*/, *storage_schema,
           param.dest_tablet_id_, merge_type, snapshot_version, param.data_format_version_,
           dst_tablet_handle_.get_obj()->get_tablet_meta().micro_index_clustered_,
           0/*concurrent_cnt*/,
@@ -950,7 +950,7 @@ int ObTabletForkRewriteTask::prepare_macro_block_writer(
     const int64_t snapshot_version = param_->fork_snapshot_version_;
     const bool micro_index_clustered = context_->dst_tablet_handle_.get_obj()->get_tablet_meta().micro_index_clustered_;
     if (OB_FAIL(data_desc.init(
-        true/*is_ddl*/, clipped_storage_schema,
+        context_->dst_tablet_handle_.get_obj()->block_file(), true/*is_ddl*/, clipped_storage_schema,
         param_->dest_tablet_id_,
         merge_type,
         snapshot_version,

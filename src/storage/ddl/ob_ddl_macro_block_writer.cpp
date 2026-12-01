@@ -66,7 +66,7 @@ int ObDDLMacroBlockWriter::init(
         || !start_sequence.is_valid()
         || row_offset < 0)) {
     ret = OB_INVALID_ARGUMENT;
-  } else if (OB_ISNULL(tablet_param.storage_schema_)) {
+  } else if (OB_ISNULL(tablet_param.storage_schema_) || OB_ISNULL(tablet_param.blocks_)) {
     ret = OB_ERR_UNEXPECTED;
   } else {
     share::SCN mock_start_scn;
@@ -85,7 +85,7 @@ int ObDDLMacroBlockWriter::init(
     macro_seq_param.start_ = start_sequence.macro_data_seq_;
 
     if (OB_FAIL(pre_warm_param.init(table_key.tablet_id_))) {
-    } else if (OB_FAIL(data_desc_.init(true/*is ddl*/,
+    } else if (OB_FAIL(data_desc_.init(*tablet_param.blocks_, true/*is ddl*/,
                                        *tablet_param.storage_schema_,
                                        table_key.get_tablet_id(),
                                        compaction::ObMergeType::MAJOR_MERGE,
