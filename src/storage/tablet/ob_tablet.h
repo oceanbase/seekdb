@@ -41,6 +41,7 @@
 #include "storage/tx/ob_trans_define.h"
 #include "share/scn.h"
 #include "ob_i_tablet_mds_customized_interface.h"
+#include <memory>
 #include <type_traits>
 
 namespace oceanbase
@@ -81,6 +82,8 @@ class ObTransID;
 namespace storage
 {
 class ObTabletReplayExecutor;
+class StorageMetaService;
+class TabletBlockGroup;
 class ObLS;
 class ObIMemtable;
 class ObStoreCtx;
@@ -134,6 +137,7 @@ class ObTablet final : public ObITabletMdsCustomizedInterface
   friend class ObTabletTruncateInfoReader;
   friend class ObTabletReplayExecutor;
   friend class ObTabletPersister;
+  friend class StorageMetaService;
   friend class ObTabletPointerMap;
   friend class ObTabletTableIterator;
 public:
@@ -555,13 +559,13 @@ private:
   void set_initial_addr();
   int check_meta_addr() const;
   static int parse_meta_addr(const ObMetaDiskAddr &addr, ObIArray<blocksstable::MacroBlockId> &meta_ids);
-  void dec_ref_with_aggregated_info();
   void dec_ref_without_aggregated_info();
-  void dec_ref_with_macro_iter(ObMacroInfoIterator &macro_iter) const;
   int inner_inc_macro_ref_cnt();
   int inc_ref_with_aggregated_info();
   int inc_ref_without_aggregated_info();
-  int inc_ref_with_macro_iter(ObMacroInfoIterator &macro_iter, bool &inc_success) const;
+  int hold_aggregated_blocks(ObMacroInfoIterator &macro_iter);
+  bool holds_macro_blocks() const { return block_group_ || hold_ref_cnt_; }
+  static void set_group_published(const std::shared_ptr<TabletBlockGroup> &group, bool published);
   void dec_table_store_ref_cnt();
   int inc_table_store_ref_cnt(bool &inc_success);
   static int inc_addr_ref_cnt(const ObMetaDiskAddr &addr, bool &inc_success);
@@ -730,7 +734,6 @@ private:
   // ObTabletDDLKvMgr::MAX_DDL_KV_CNT_IN_STORAGE
   // Array size is too large, need to shrink it if possible
   static const int64_t DDL_KV_ARRAY_SIZE = 64;
-  static const int64_t MAX_PRINT_COUNT = 100;
 private:
   int32_t version_;                                          // size: 4B, alignment: 4B
   int32_t length_;                                           // size: 4B, alignment: 4B
@@ -768,9 +771,8 @@ private:
   ObTruncateInfoCache truncate_info_cache_;                  // size: 8B, alignment: 8B
   ObTableStoreCache table_store_cache_; // no need to serialize, should be initialized after table store is initialized.
                                                              // size: 48B, alignment: 8B
-  // whether hold ref cnt
-  // when destroying tablet, only if hold_ref_cnt_ is true do we decrease meta blocks' ref cnt
-  // we need to set it to true after increasing meta blocks' ref cnt or deserializing tablet
+  std::shared_ptr<TabletBlockGroup> block_group_;
+  // Only the non-aggregated path retains manual block references.
   bool gc_occupy_flag_;                                      // size: 4B, alignment: 1B
   bool hold_ref_cnt_;                                        // size: 4B, alignment: 1B
   bool is_inited_;                                           // size: 4B, alignment: 1B

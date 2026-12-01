@@ -392,6 +392,7 @@ int ObTabletPointerMap::load_meta_obj(
       } else if (OB_FAIL(t->assign_pointer_handle(tmp_ptr_hdl))) {
       } else {
         t->tablet_addr_ = load_addr;
+        t->block_group_ = meta_pointer->block_group_;
         if (OB_FAIL(meta_pointer->deserialize(allocator, buf, buf_len, t))) {
         }
       }
@@ -462,6 +463,7 @@ int ObTabletPointerMap::load_meta_obj(
       } else if (OB_FAIL(t->assign_pointer_handle(tmp_ptr_hdl))) {
       } else {
         t->tablet_addr_ = load_addr;
+        t->block_group_ = meta_pointer->block_group_;
         if (OB_FAIL(meta_pointer->deserialize(buf, buf_len, t))) {
         } else if (OB_FAIL(t->get_updating_tablet_pointer_param(update_pointer_param))) {
         }
@@ -683,6 +685,7 @@ int ObTabletPointerMap::compare_and_swap_addr_and_object(
       if (OB_SUCC(ret)) {
         t_ptr->set_addr_with_reset_obj(new_addr);
         t_ptr->set_obj(new_guard);
+        t_ptr->block_group_ = new_addr.is_block() ? new_guard.get_obj()->block_group_ : nullptr;
       }
     }
   }
@@ -695,7 +698,8 @@ int ObTabletPointerMap::compare_and_swap_address_without_object(
     const ObMetaDiskAddr &old_addr,
     const ObMetaDiskAddr &new_addr,
     const bool set_pool /* whether to set pool */,
-    ObIStorageMetaObjPool *pool)
+    ObIStorageMetaObjPool *pool,
+    const std::shared_ptr<TabletBlockGroup> &block_group)
 {
   int ret = common::OB_SUCCESS;
   uint64_t hash_val = 0;
@@ -720,6 +724,7 @@ int ObTabletPointerMap::compare_and_swap_address_without_object(
       STORAGE_LOG(WARN, "old address has changed, need to get again", K(ret), KPC(t_ptr), K(old_addr));
     } else {
       t_ptr->set_addr_with_reset_obj(new_addr);
+      t_ptr->block_group_ = block_group;
       if (set_pool) {
         t_ptr->set_obj_pool(*pool);
       }

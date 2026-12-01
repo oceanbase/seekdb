@@ -22,7 +22,7 @@ use statistics::{
 };
 mod requests;
 use crate::Request;
-use blocks::{new_block_owner, BlockOwner};
+use blocks::{new_block_group, new_block_owner, BlockGroupHandle, BlockOwner};
 pub use ffi::RequestOptions;
 use file_io::toggle_worker_fault_delay;
 pub use requests::{new_service_handle, ServiceHandle};
@@ -105,6 +105,16 @@ pub mod ffi {
         generation: u64,
     }
 
+    enum BlockKind {
+        Metadata,
+        Data,
+    }
+
+    struct BlockMember {
+        address: BlockAddress,
+        kind: BlockKind,
+    }
+
     struct BlockGrowth {
         max_bytes: u64,
         next_bytes: u64,
@@ -131,12 +141,15 @@ pub mod ffi {
     }
 
     struct BlockStats {
+        ready: bool,
         block_size: u64,
         capacity: u64,
         total_blocks: u64,
         free_blocks: u64,
         pending_release_blocks: u64,
         reclamation_failures: u64,
+        published_data_blocks: u64,
+        published_metadata_blocks: u64,
     }
 
     enum RequestMode {
@@ -301,6 +314,9 @@ pub mod ffi {
         ) -> Box<Request>;
         fn read_named(self: &NamedFile, bytes: &mut [u8], offset: u64) -> IoResult;
         fn resize_named(self: &NamedFile, length: u64) -> i32;
+        type BlockGroupHandle;
+        fn new_block_group() -> Box<BlockGroupHandle>;
+        fn set_published(self: &BlockGroupHandle, published: bool);
         type BlockOwner;
         fn new_block_owner() -> Box<BlockOwner>;
         fn open_blocks(self: &BlockOwner, path: &[u8], options: &BlockOptions) -> BlockOpenResult;
@@ -319,6 +335,27 @@ pub mod ffi {
             bytes: &[u8],
             callback: UniquePtr<CallbackAdapter>,
         ) -> Box<Request>;
+        fn hold_blocks(
+            self: &BlockOwner,
+            members: &[BlockMember],
+            out: &mut BlockGroupHandle,
+        ) -> BlockStatus;
+        fn allocate_held_block(
+            self: &BlockOwner,
+            policy: &BlockGrowth,
+            out: &mut BlockAddress,
+            group: &mut BlockGroupHandle,
+        ) -> BlockStatus;
+        fn retain_legacy(self: &BlockOwner, address: BlockAddress) -> BlockStatus;
+        fn release_legacy(self: &BlockOwner, address: BlockAddress) -> BlockStatus;
+        fn block_live(self: &BlockOwner, address: BlockAddress) -> bool;
+        fn inspect_blocks(
+            self: &BlockOwner,
+            start: u64,
+            written_before: i64,
+            output: &mut [BlockAddress],
+            count: &mut usize,
+        ) -> BlockStatus;
         fn mark_blocks(self: &BlockOwner, ids: &[BlockAddress]) -> BlockStatus;
         fn restart_marking(self: &BlockOwner) -> BlockStatus;
         fn finish_marking(self: &BlockOwner) -> BlockStatus;

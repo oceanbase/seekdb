@@ -22,10 +22,10 @@ use std::fs::File;
 use std::io;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 const MAX_GENERATION: u64 = (1 << 60) - 1;
-const UNMARKED: u64 = u64::MAX;
 
 /// The identity recorded in persistent metadata. An index alone cannot address
 /// a block once that position has been reused.
@@ -59,6 +59,18 @@ impl BlockId {
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub enum BlockKind {
+    Metadata,
+    Data,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct BlockMember {
+    pub id: BlockId,
+    pub kind: BlockKind,
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct BlockConfig {
     pub block_size: u64,
@@ -80,6 +92,8 @@ pub struct BlockSnapshot {
     pub free_blocks: u64,
     pub pending_release_blocks: u64,
     pub reclamation_failures: u64,
+    pub published_data_blocks: u64,
+    pub published_metadata_blocks: u64,
 }
 
 #[derive(Debug)]
@@ -92,8 +106,17 @@ pub enum ReleaseOutcome {
 
 enum Slot {
     Header,
-    Unmarked { generation: u64, leases: u32 },
-    Allocated { generation: u64, leases: u32 },
+    Unknown { leases: u32 },
+    Live {
+        generation: u64,
+        raw_owner: bool,
+        owners: u32,
+        legacy: u32,
+        leases: u32,
+        published_data: u32,
+        published_metadata: u32,
+        last_write_us: i64,
+    },
     Pending { leases: u32 },
     Free,
 }
@@ -101,6 +124,7 @@ enum Slot {
 struct State {
     slots: Vec<Slot>,
     last_generation: u64,
+    recovering: bool,
     free: VecDeque<usize>,
     retired: VecDeque<usize>,
     punch_holes: bool,
@@ -121,6 +145,51 @@ pub struct UnmarkedBlockFile {
 
 pub struct BlockFile {
     inner: Arc<Inner>,
+}
+
+/// Keeps a set of blocks readable until its last owner drops it.
+#[derive(Clone)]
+pub struct BlockGroup(Arc<GroupHold>);
+
+struct GroupHold {
+    inner: Arc<Inner>,
+    blocks: HeldBlocks,
+    published: AtomicBool,
+}
+
+enum HeldBlocks {
+    Single([BlockMember; 1]),
+    Many(Vec<BlockMember>),
+}
+
+impl HeldBlocks {
+    fn new(members: &[BlockMember]) -> Result<Self, BlockError> {
+        if let [member] = members {
+            return Ok(Self::Single([*member]));
+        }
+        let mut blocks = Vec::new();
+        blocks.try_reserve_exact(members.len())?;
+        blocks.extend_from_slice(members);
+        // Prefer the data classification if an identity is used in both roles.
+        blocks.sort_unstable_by_key(|block| {
+            (block.id.index, block.id.generation, std::cmp::Reverse(block.kind))
+        });
+        blocks.dedup_by_key(|block| block.id);
+        for pair in blocks.windows(2) {
+            if pair[0].id.index == pair[1].id.index {
+                return Err(BlockError::StaleBlock(pair[0].id.index));
+            }
+        }
+        Ok(Self::Many(blocks))
+    }
+
+    fn members(&self) -> &[BlockMember] {
+        match self {
+            Self::Single(members) => members,
+            Self::Many(members) => members,
+        }
+    }
+
 }
 
 struct RegionLease {
@@ -323,13 +392,11 @@ impl UnmarkedBlockFile {
             free.try_reserve_exact(count)?;
             retired.try_reserve_exact(count)?;
             slots.push(Slot::Header);
-            slots.resize_with(count, || Slot::Unmarked {
-                generation: UNMARKED,
-                leases: 0,
-            });
+            slots.resize_with(count, || Slot::Unknown { leases: 0 });
             Ok(State {
                 slots,
                 last_generation: 0,
+                recovering: true,
                 free,
                 retired,
                 punch_holes: config.punch_holes,
@@ -359,27 +426,34 @@ impl UnmarkedBlockFile {
         self.check_marking()?;
         let mut state = self.inner.lock();
         for &id in used {
-            let result = (|| {
-                let slot = state
-                    .slots
-                    .get_mut(id.position()?)
-                    .ok_or(BlockError::InvalidBlock(id.index))?;
-                let Slot::Unmarked { generation, .. } = slot else {
-                    unreachable!("unmarked owner holds unmarked slots");
-                };
-                if *generation != UNMARKED && *generation != id.generation {
-                    return Err(BlockError::StaleBlock(id.index));
-                }
-                *generation = id.generation;
-                state.last_generation = state.last_generation.max(id.generation);
-                Ok(())
-            })();
-            if result.is_err() {
+            if let Err(error) = state.register(id, true) {
                 self.marking_valid = false;
-                return result;
+                return Err(error);
             }
         }
         Ok(())
+    }
+
+    /// Registers the identities of one recovered object and keeps them live.
+    /// Allocation remains disabled until every persistent object is registered.
+    pub fn recover(&mut self, members: &[BlockMember]) -> Result<BlockGroup, BlockError> {
+        self.check_marking()?;
+        let result = HeldBlocks::new(members).and_then(|blocks| self.inner.hold(blocks));
+        if result.is_err() {
+            self.marking_valid = false;
+        }
+        result
+    }
+
+    #[cfg(feature = "cxx")]
+    pub(crate) fn retain_legacy(&mut self, id: BlockId) -> Result<(), BlockError> {
+        self.check_marking()?;
+        self.inner.retain_legacy(id)
+    }
+
+    #[cfg(feature = "cxx")]
+    pub(crate) fn release_legacy(&self, id: BlockId) -> Result<(), BlockError> {
+        self.inner.release_legacy(id)
     }
 
     pub fn abort_marking(&mut self) {
@@ -389,11 +463,11 @@ impl UnmarkedBlockFile {
     pub fn restart_marking(&mut self) {
         let mut state = self.inner.lock();
         for slot in &mut state.slots {
-            if let Slot::Unmarked { generation, .. } = slot {
-                *generation = UNMARKED;
+            if let Slot::Live { raw_owner, .. } = slot {
+                *raw_owner = false;
+                slot.retire_if_unowned(true);
             }
         }
-        state.last_generation = 0;
         self.marking_valid = true;
     }
 
@@ -409,17 +483,13 @@ impl UnmarkedBlockFile {
         self.check_marking()?;
         {
             let mut state = self.inner.lock();
+            state.recovering = false;
             for index in 1..state.slots.len() {
-                let Slot::Unmarked { generation, leases } = state.slots[index] else {
-                    unreachable!("unmarked owner holds unmarked slots");
-                };
-                state.slots[index] = if generation != UNMARKED {
-                    Slot::Allocated { generation, leases }
-                } else {
-                    Slot::Pending { leases }
-                };
-                if generation == UNMARKED && leases == 0 {
-                    self.inner.reclaim(&mut state, index);
+                if let Slot::Unknown { leases } = state.slots[index] {
+                    state.slots[index] = Slot::Pending { leases };
+                    if leases == 0 {
+                        self.inner.reclaim(&mut state, index);
+                    }
                 }
             }
         }
@@ -526,7 +596,7 @@ impl BlockFile {
     pub fn allocate(&self) -> Result<BlockId, BlockError> {
         let mut state = self.inner.lock();
         self.inner.reclaim_retired(&mut state);
-        state.allocate()
+        state.allocate(true)
     }
 
     /// Allocates one block, growing the file when reusable blocks are exhausted.
@@ -535,6 +605,15 @@ impl BlockFile {
         &self,
         policy: GrowthPolicy,
         budget: SpaceBudget,
+    ) -> Result<BlockId, BlockError> {
+        self.allocate_with_policy(policy, budget, true)
+    }
+
+    fn allocate_with_policy(
+        &self,
+        policy: GrowthPolicy,
+        budget: SpaceBudget,
+        raw_owner: bool,
     ) -> Result<BlockId, BlockError> {
         policy.validate()?;
         let mut state = self.inner.lock();
@@ -545,7 +624,68 @@ impl BlockFile {
         if state.free.is_empty() {
             self.inner.extend(&mut state, policy, budget)?;
         }
-        state.allocate()
+        state.allocate(raw_owner)
+    }
+
+    /// Allocates a block and returns a hold that will return it when dropped.
+    pub fn allocate_owned(
+        &self,
+        policy: GrowthPolicy,
+        budget: SpaceBudget,
+    ) -> Result<(BlockId, BlockGroup), BlockError> {
+        let id = self.allocate_with_policy(policy, budget, false)?;
+        let member = BlockMember { id, kind: BlockKind::Metadata };
+        Ok((id, self.inner.group(HeldBlocks::Single([member]))))
+    }
+
+    /// Acquires every identity in one operation. Repeated IDs need only one hold.
+    pub fn hold(&self, members: &[BlockMember]) -> Result<BlockGroup, BlockError> {
+        self.inner.hold(HeldBlocks::new(members)?)
+    }
+
+    #[cfg(feature = "cxx")]
+    pub(crate) fn retain_legacy(&self, id: BlockId) -> Result<(), BlockError> {
+        self.inner.retain_legacy(id)
+    }
+
+    #[cfg(feature = "cxx")]
+    pub(crate) fn release_legacy(&self, id: BlockId) -> Result<(), BlockError> {
+        self.inner.release_legacy(id)
+    }
+
+    #[cfg(feature = "cxx")]
+    pub(crate) fn is_live(&self, id: BlockId) -> bool {
+        self.inner.lock().allocated_mut(id).is_ok()
+    }
+
+    #[cfg(feature = "cxx")]
+    pub(crate) fn inspect(
+        &self,
+        start: u64,
+        end: u64,
+        written_before: i64,
+        mut visit: impl FnMut(BlockId),
+    ) {
+        let state = self.inner.lock();
+        let end = end.min(state.slots.len() as u64);
+        for index in start..end {
+            if let Slot::Live { generation, last_write_us, .. } = state.slots[index as usize] {
+                if last_write_us < written_before {
+                    visit(BlockId { index, generation });
+                }
+            }
+        }
+    }
+
+    #[cfg(feature = "cxx")]
+    pub(crate) fn writable_region(
+        &self,
+        id: BlockId,
+        range: Range<u64>,
+    ) -> Result<BlockRegion, BlockError> {
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |elapsed| elapsed.as_micros().min(i64::MAX as u128) as i64);
+        self.inner.region_at(id, range, Some(now))
     }
 
     /// Uses the caller's existing maintenance schedule; no worker is created.
@@ -573,30 +713,27 @@ impl BlockFile {
         let mut result = Vec::new();
         result.try_reserve_exact(count)?;
         for _ in 0..count {
-            result.push(state.allocate()?);
+            result.push(state.allocate(true)?);
         }
         Ok(result)
     }
 
     pub fn release(&self, id: BlockId) -> Result<ReleaseOutcome, BlockError> {
         let mut state = self.inner.lock();
-        let position = id.position()?;
-        let slot = state
-            .slots
-            .get_mut(position)
-            .ok_or(BlockError::InvalidBlock(id.index))?;
-        let Slot::Allocated { generation, leases } = *slot else {
-            return Err(BlockError::NotAllocated(id.index));
+        let slot = state.allocated_mut(id)?;
+        let Slot::Live { raw_owner, .. } = slot else {
+            unreachable!("validated block slot");
         };
-        if generation != id.generation {
-            return Err(BlockError::StaleBlock(id.index));
+        if !*raw_owner {
+            return Err(BlockError::NotAllocated(id.index));
         }
-        *slot = Slot::Pending { leases };
-        if leases != 0 {
-            Ok(ReleaseOutcome::Pending)
-        } else {
+        *raw_owner = false;
+        if slot.retire_if_unowned(false) {
+            let position = id.index as usize;
             let reclamation_error = self.inner.reclaim(&mut state, position);
             Ok(ReleaseOutcome::Reusable { reclamation_error })
+        } else {
+            Ok(ReleaseOutcome::Pending)
         }
     }
 
@@ -692,25 +829,151 @@ fn extend_and_sync(file: &File, range: Range<u64>) -> io::Result<()> {
 }
 
 impl State {
-    fn allocate(&mut self) -> Result<BlockId, BlockError> {
+    fn allocate(&mut self, raw_owner: bool) -> Result<BlockId, BlockError> {
         if self.last_generation == MAX_GENERATION {
             return Err(BlockError::GenerationExhausted);
         }
         let index = self.free.pop_front().ok_or(BlockError::Exhausted)?;
         self.last_generation += 1;
         let generation = self.last_generation;
-        self.slots[index] = Slot::Allocated {
+        self.slots[index] = Slot::Live {
             generation,
+            raw_owner,
+            owners: u32::from(!raw_owner),
+            legacy: 0,
             leases: 0,
+            published_data: 0,
+            published_metadata: 0,
+            last_write_us: i64::MAX,
         };
         Ok(BlockId {
             index: index as u64,
             generation,
         })
     }
+
+    fn check_hold(&self, id: BlockId) -> Result<(), BlockError> {
+        let slot = self.slots.get(id.position()?)
+            .ok_or(BlockError::InvalidBlock(id.index))?;
+        match slot {
+            Slot::Live { generation, .. } if *generation != id.generation => {
+                Err(BlockError::StaleBlock(id.index))
+            }
+            Slot::Live { owners, .. } if *owners == u32::MAX => {
+                Err(BlockError::InvalidInput("too many block owners"))
+            }
+            Slot::Live { .. } | Slot::Unknown { .. } => Ok(()),
+            _ => Err(BlockError::NotAllocated(id.index)),
+        }
+    }
+
+    fn register(&mut self, id: BlockId, raw: bool) -> Result<(), BlockError> {
+        self.check_hold(id)?;
+        let slot = &mut self.slots[id.index as usize];
+        match slot {
+            Slot::Unknown { leases } => {
+                *slot = Slot::Live {
+                    generation: id.generation,
+                    raw_owner: raw,
+                    owners: u32::from(!raw),
+                    legacy: 0,
+                    leases: *leases,
+                    published_data: 0,
+                    published_metadata: 0,
+                    last_write_us: 0,
+                };
+                self.last_generation = self.last_generation.max(id.generation);
+            }
+            Slot::Live { raw_owner, owners, .. } => {
+                *raw_owner |= raw;
+                *owners += u32::from(!raw);
+            }
+            _ => unreachable!("checked block slot"),
+        }
+        Ok(())
+    }
+
+    fn allocated_mut(&mut self, id: BlockId) -> Result<&mut Slot, BlockError> {
+        let slot = self.slots.get_mut(id.position()?)
+            .ok_or(BlockError::InvalidBlock(id.index))?;
+        match slot {
+            Slot::Live { generation, .. } if *generation == id.generation => Ok(slot),
+            Slot::Live { .. } => Err(BlockError::StaleBlock(id.index)),
+            _ => Err(BlockError::NotAllocated(id.index)),
+        }
+    }
+
+}
+
+impl Slot {
+    // The caller either reclaims a newly idle slot or queues it for maintenance.
+    fn retire_if_unowned(&mut self, recovering: bool) -> bool {
+        if let Self::Live { raw_owner: false, owners: 0, legacy: 0, leases, .. } = *self {
+            *self = if recovering { Self::Unknown { leases } } else { Self::Pending { leases } };
+            !recovering && leases == 0
+        } else {
+            false
+        }
+    }
 }
 
 impl Inner {
+    #[cfg(feature = "cxx")]
+    fn retain_legacy(&self, id: BlockId) -> Result<(), BlockError> {
+        let mut state = self.lock();
+        if state.recovering && matches!(state.slots.get(id.position()?), Some(Slot::Unknown { .. })) {
+            state.register(id, false)?;
+            let Slot::Live { owners, legacy, .. } = &mut state.slots[id.index as usize] else {
+                unreachable!("registered block slot");
+            };
+            *owners = 0;
+            *legacy = 1;
+        } else {
+            let Slot::Live { legacy, .. } = state.allocated_mut(id)? else {
+                unreachable!("validated block slot");
+            };
+            *legacy = legacy.checked_add(1)
+                .ok_or(BlockError::InvalidInput("too many legacy block owners"))?;
+        }
+        Ok(())
+    }
+
+    #[cfg(feature = "cxx")]
+    fn release_legacy(&self, id: BlockId) -> Result<(), BlockError> {
+        let mut state = self.lock();
+        let recovering = state.recovering;
+        let slot = state.allocated_mut(id)?;
+        let Slot::Live { legacy, .. } = slot else {
+            unreachable!("validated block slot");
+        };
+        *legacy = legacy.checked_sub(1).ok_or(BlockError::NotAllocated(id.index))?;
+        if slot.retire_if_unowned(recovering) {
+            state.retired.push_back(id.index as usize);
+        }
+        Ok(())
+    }
+
+    fn hold(self: &Arc<Self>, blocks: HeldBlocks) -> Result<BlockGroup, BlockError> {
+        {
+            let mut state = self.lock();
+            for block in blocks.members() {
+                state.check_hold(block.id)?;
+            }
+            for block in blocks.members() {
+                state.register(block.id, false).expect("validated block identities");
+            }
+        }
+        Ok(self.group(blocks))
+    }
+
+    fn group(self: &Arc<Self>, blocks: HeldBlocks) -> BlockGroup {
+        BlockGroup(Arc::new(GroupHold {
+            inner: Arc::clone(self),
+            blocks,
+            published: AtomicBool::new(false),
+        }))
+    }
+
     fn capacity(&self, state: &State) -> u64 {
         state.slots.len() as u64 * self.block_size
     }
@@ -779,6 +1042,15 @@ impl Inner {
     }
 
     fn region(self: &Arc<Self>, id: BlockId, range: Range<u64>) -> Result<BlockRegion, BlockError> {
+        self.region_at(id, range, None)
+    }
+
+    fn region_at(
+        self: &Arc<Self>,
+        id: BlockId,
+        range: Range<u64>,
+        write_us: Option<i64>,
+    ) -> Result<BlockRegion, BlockError> {
         if range.start > range.end || range.end > self.block_size {
             return Err(BlockError::InvalidInput("range exceeds physical block"));
         }
@@ -788,22 +1060,21 @@ impl Inner {
             .slots
             .get_mut(position)
             .ok_or(BlockError::InvalidBlock(id.index))?;
-        match slot {
-            Slot::Allocated { generation, .. } if *generation != id.generation => {
-                return Err(BlockError::StaleBlock(id.index));
+        let leases = match slot {
+            Slot::Live { generation, leases, last_write_us, .. } => {
+                if *generation != id.generation {
+                    return Err(BlockError::StaleBlock(id.index));
+                }
+                if let Some(time) = write_us {
+                    *last_write_us = time;
+                }
+                leases
             }
-            Slot::Unmarked { generation, .. }
-                if *generation != UNMARKED && *generation != id.generation =>
-            {
-                return Err(BlockError::StaleBlock(id.index));
-            }
-            Slot::Allocated { leases, .. } | Slot::Unmarked { leases, .. } => {
-                *leases = leases
-                    .checked_add(1)
-                    .ok_or(BlockError::InvalidInput("too many region leases"))?;
-            }
+            Slot::Unknown { leases } => leases,
             _ => return Err(BlockError::NotAllocated(id.index)),
-        }
+        };
+        *leases = leases.checked_add(1)
+            .ok_or(BlockError::InvalidInput("too many region leases"))?;
         Ok(BlockRegion {
             lease: Arc::new(RegionLease {
                 inner: Arc::clone(self),
@@ -849,17 +1120,26 @@ impl Inner {
 
     fn snapshot(&self) -> BlockSnapshot {
         let state = self.lock();
+        let mut pending_release_blocks = 0;
+        let mut published_data_blocks = 0;
+        let mut published_metadata_blocks = 0;
+        for slot in &state.slots {
+            match slot {
+                Slot::Pending { .. } => pending_release_blocks += 1,
+                Slot::Live { published_data, .. } if *published_data != 0 => published_data_blocks += 1,
+                Slot::Live { published_metadata, .. } if *published_metadata != 0 => published_metadata_blocks += 1,
+                _ => {}
+            }
+        }
         BlockSnapshot {
             block_size: self.block_size,
-            capacity: state.slots.len() as u64 * self.block_size,
+            capacity: self.capacity(&state),
             total_blocks: state.slots.len() as u64,
             free_blocks: state.free.len() as u64,
-            pending_release_blocks: state
-                .slots
-                .iter()
-                .filter(|slot| matches!(slot, Slot::Pending { .. }))
-                .count() as u64,
             reclamation_failures: state.reclamation_failures,
+            pending_release_blocks,
+            published_data_blocks,
+            published_metadata_blocks,
         }
     }
 }
@@ -938,7 +1218,7 @@ impl Drop for RegionLease {
         let _witness = self.drop_witness.enter();
         let mut state = self.inner.lock();
         match &mut state.slots[self.index] {
-            Slot::Allocated { leases, .. } | Slot::Unmarked { leases, .. } => *leases -= 1,
+            Slot::Live { leases, .. } | Slot::Unknown { leases } => *leases -= 1,
             Slot::Pending { leases } => {
                 *leases -= 1;
                 if *leases == 0 {
@@ -946,6 +1226,58 @@ impl Drop for RegionLease {
                 }
             }
             _ => unreachable!("leased region cannot be free"),
+        }
+    }
+}
+
+impl BlockGroup {
+    /// Marks a group's current durable publication. Old readers can keep the
+    /// same blocks alive after the publication is replaced.
+    pub fn set_published(&self, published: bool) {
+        let mut state = self.0.inner.lock();
+        self.0.set_published(&mut state, published);
+    }
+}
+
+impl GroupHold {
+    fn set_published(&self, state: &mut State, published: bool) {
+        if self.published.swap(published, Ordering::Relaxed) == published {
+            return;
+        }
+        for block in self.blocks.members() {
+            let Slot::Live { published_data, published_metadata, .. } =
+                &mut state.slots[block.id.index as usize]
+            else {
+                unreachable!("published group owns its blocks");
+            };
+            let counter = match block.kind {
+                BlockKind::Data => published_data,
+                BlockKind::Metadata => published_metadata,
+            };
+            if published {
+                *counter += 1;
+            } else {
+                *counter -= 1;
+            }
+        }
+    }
+}
+
+impl Drop for GroupHold {
+    fn drop(&mut self) {
+        let mut state = self.inner.lock();
+        self.set_published(&mut state, false);
+        let recovering = state.recovering;
+        for block in self.blocks.members() {
+            let position = block.id.index as usize;
+            let slot = &mut state.slots[position];
+            let Slot::Live { owners, .. } = slot else {
+                unreachable!("group owns its blocks");
+            };
+            *owners -= 1;
+            if slot.retire_if_unowned(recovering) {
+                state.retired.push_back(position);
+            }
         }
     }
 }

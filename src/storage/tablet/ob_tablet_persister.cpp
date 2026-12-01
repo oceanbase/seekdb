@@ -332,7 +332,7 @@ int ObTabletPersister::inner_persist_and_transform_tablet(
     ret = OB_INVALID_ARGUMENT;
   } else if (OB_UNLIKELY(old_tablet.allocator_)) {
     ret = OB_NOT_SUPPORTED;
-  } else if (OB_UNLIKELY(!old_tablet.hold_ref_cnt_)) {
+  } else if (OB_UNLIKELY(!old_tablet.holds_macro_blocks())) {
     ret = OB_ERR_UNEXPECTED;
   } else if (OB_FAIL(persister.multi_stats_.acquire_stats("persist_and_transform_only_tablet_meta", time_stats))) {
   } else if (OB_FAIL(old_tablet.load_macro_info(persister.allocator_, macro_info, in_memory))) {
@@ -393,7 +393,7 @@ int ObTabletPersister::modify_and_fill_tablet(
   int ret = OB_SUCCESS;
   if (OB_NOT_NULL(old_tablet.allocator_)) {
     ret = OB_NOT_SUPPORTED;
-  } else if (OB_UNLIKELY(!old_tablet.hold_ref_cnt_)) {
+  } else if (OB_UNLIKELY(!old_tablet.holds_macro_blocks())) {
     ret = OB_ERR_UNEXPECTED;
   } else {
     const ObTabletMeta &tablet_meta = old_tablet.get_tablet_meta();
@@ -418,7 +418,9 @@ int ObTabletPersister::modify_and_fill_tablet(
       persister.print_time_stats(*time_stats, 20_ms, 1_s);
       new_handle.get_obj()->set_next_tablet_guard(old_tablet.next_tablet_guard_);
       new_handle.get_obj()->set_tablet_addr(old_tablet.get_tablet_addr());
-      if (OB_FAIL(new_handle.get_obj()->inc_macro_ref_cnt())) {
+      if (old_tablet.block_group_) {
+        new_handle.get_obj()->block_group_ = old_tablet.block_group_;
+      } else if (OB_FAIL(new_handle.get_obj()->inc_macro_ref_cnt())) {
       }
     }
   }
@@ -680,37 +682,10 @@ int ObTabletPersister::persist_aggregated_meta(
   } else if (OB_FAIL(write_ctx.addr_.get_block_addr(macro_id, offset, size))) {
   } else if (OB_FAIL(new_tablet->set_macro_info_addr(macro_id, offset + (size - secondary_meta_size), secondary_meta_size, ObMetaDiskAddr::DiskType::RAW_BLOCK))) {
   } else if (OB_FAIL(macro_iter.init(ObTabletMacroType::MAX, tablet_macro_info))) {
-  } else if (OB_FAIL(inc_ref_with_macro_iter(*new_tablet, macro_iter))) {
+  } else if (OB_FAIL(new_tablet->hold_aggregated_blocks(macro_iter))) {
   } else {
     space_usage.tablet_clustered_meta_size_ += upper_align(write_ctx.addr_.size(), DIO_READ_ALIGN_SIZE);
     new_tablet->tablet_meta_.space_usage_ = space_usage;
-  }
-  return ret;
-}
-
-int ObTabletPersister::inc_ref_with_macro_iter(ObTablet &tablet, ObMacroInfoIterator &macro_iter)
-{
-  int ret = OB_SUCCESS;
-  bool inc_tablet_macro_ref_success = false;
-  bool inc_other_macro_ref_success = false;
-  const ObMetaDiskAddr &tablet_addr = tablet.tablet_addr_;
-
-  if (OB_FAIL(ObTablet::inc_addr_ref_cnt(tablet_addr, inc_tablet_macro_ref_success))) {
-  } else if (OB_FAIL(tablet.inc_ref_with_macro_iter(macro_iter, inc_other_macro_ref_success))) {
-  }
-  if (OB_FAIL(ret)) {
-    if (inc_tablet_macro_ref_success) {
-      ObTablet::dec_addr_ref_cnt(tablet_addr);
-    }
-    if (inc_other_macro_ref_success) {
-      int tmp_ret = OB_SUCCESS;
-      if (OB_TMP_FAIL(macro_iter.reuse())) {
-      } else {
-        tablet.dec_ref_with_macro_iter(macro_iter);
-      }
-    }
-  } else {
-    tablet.hold_ref_cnt_ = true;
   }
   return ret;
 }
@@ -1334,7 +1309,7 @@ int ObTabletPersister::transform_tablet_memory_footprint(
   ObTabletPersister persister(param, DEFAULT_CTX_ID);
   ObMultiTimeStats::TimeStats *time_stats = nullptr;
   if (OB_FAIL(persister.multi_stats_.acquire_stats("transform_tablet_memory_footprint", time_stats))) {
-  } else if (OB_UNLIKELY(!old_tablet.hold_ref_cnt_)) {
+  } else if (OB_UNLIKELY(!old_tablet.holds_macro_blocks())) {
     ret = OB_ERR_UNEXPECTED;
   } else if (OB_FAIL(convert_tablet_to_mem_arg(old_tablet, arg))) {
   } else if (FALSE_IT(time_stats->click("convert_tablet_to_mem_arg"))) {
@@ -1344,6 +1319,7 @@ int ObTabletPersister::transform_tablet_memory_footprint(
     ObTablet *tablet = reinterpret_cast<ObTablet *>(buf);
     tablet->set_next_tablet_guard(old_tablet.next_tablet_guard_);
     tablet->set_tablet_addr(old_tablet.get_tablet_addr());
+    tablet->block_group_ = old_tablet.block_group_;
     tablet->hold_ref_cnt_ = old_tablet.hold_ref_cnt_;
     persister.print_time_stats(*time_stats, 20_ms, 1_s);
   }

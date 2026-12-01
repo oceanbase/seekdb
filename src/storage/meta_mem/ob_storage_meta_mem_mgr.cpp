@@ -1712,7 +1712,8 @@ int ObStorageMetaMemMgr::compare_and_swap_tablet(
     const ObMetaDiskAddr &old_addr,
     const ObMetaDiskAddr &new_addr,
     const ObTabletPoolType &pool_type,
-    const bool set_pool /* whether to set tablet pool */)
+    const bool set_pool,
+    const std::shared_ptr<TabletBlockGroup> &block_group)
 {
   int ret = OB_SUCCESS;
   bool is_exist = false;
@@ -1742,7 +1743,8 @@ int ObStorageMetaMemMgr::compare_and_swap_tablet(
                                                                            old_addr,
                                                                            new_addr,
                                                                            set_pool,
-                                                                           pool))) {
+                                                                           pool,
+                                                                           block_group))) {
     }
   }
   LOG_DEBUG("compare and swap object", K(ret), K(old_addr), K(new_addr), K(lbt()));

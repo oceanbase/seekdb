@@ -269,8 +269,9 @@ public:
       const ObTabletMapKey &key,
       const ObMetaDiskAddr &old_addr,
       const ObMetaDiskAddr &new_addr,
-      const ObTabletPoolType &pool_type = ObTabletPoolType::TP_MAX,
-      const bool set_pool = false /* whether to set tablet pool */);
+      const ObTabletPoolType &pool_type,
+      const bool set_pool,
+      const std::shared_ptr<TabletBlockGroup> &block_group);
   int compare_and_swap_tablet(
       const ObTabletMapKey &key,
       const ObTabletHandle &old_handle,

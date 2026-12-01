@@ -289,11 +289,6 @@ int ObSharedMacroBlockMgr::try_switch_macro_block()
 }
 
 
-void ObSharedMacroBlockMgr::get_cur_shared_block(MacroBlockId &macro_id)
-{
-  lib::ObMutexGuard guard(mutex_);
-  macro_id = macro_handle_.get_macro_id();
-}
 
 bool ObSharedMacroBlockMgr::is_recyclable(const MacroBlockId &macro_id, const int64_t &used_size) const
 {

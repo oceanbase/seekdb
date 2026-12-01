@@ -15,6 +15,9 @@
  */
 #pragma once
 
+#include <map>
+#include <memory>
+#include <mutex>
 #include "share/storage/local_store.h"
 #include "share/resource/ob_server_runtime_config.h"
 #include "storage/meta_mem/ob_meta_obj_struct.h"
@@ -23,6 +26,7 @@ namespace oceanbase { namespace storage {
 class ObIServerRuntime;
 class ObLSMeta;
 class ObTablet;
+class TabletBlockGroup;
 
 // Process-owned recovery state; the LocalStore is supplied by Observer.
 class StorageMetaService
@@ -38,7 +42,8 @@ public:
   int commit_bootstrap();
   int write_resources(const share::ObServerRuntimeConfig &config);
   int update_ls_meta(const ObLSMeta &meta);
-  int update_tablet(const common::ObTabletID &id, const ObMetaDiskAddr &addr);
+  int update_tablet(const ObTablet &tablet, const ObMetaDiskAddr &addr);
+  int register_recovered_tablet(const ObTablet &tablet);
   int write_empty_shell_tablet(ObTablet *tablet, ObMetaDiskAddr &addr);
   int remove_tablet(const common::ObTabletID &id);
   int read_empty_shell(const ObMetaDiskAddr &addr, common::ObArenaAllocator &allocator,
@@ -48,6 +53,11 @@ private:
   int recover(bool bootstrap);
   int write_tablet(const common::ObTabletID &id, int64_t kind, const share::LocalValue &payload);
   static int check_commit(int ret);
+  int stage_tablet_root(uint64_t id, bool &inserted);
+  void set_tablet_root(uint64_t id, const std::shared_ptr<TabletBlockGroup> &group);
+  void discard_tablet_root(uint64_t id);
+  std::mutex roots_mutex_;
+  std::map<uint64_t, std::shared_ptr<TabletBlockGroup>> tablet_roots_;
   share::LocalStore *store_ = nullptr;
   ObIServerRuntime *runtime_ = nullptr;
   bool is_started_ = false;

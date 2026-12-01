@@ -21,14 +21,9 @@
 #include "ob_block_manager.h"
 #include <algorithm>
 #include "share/rc/ob_server_runtime.h"
-#include "storage/blocksstable/ob_shared_macro_block_manager.h"
-#include "storage/meta_mem/ob_storage_meta_mem_mgr.h"
 #include "storage/meta_store/storage_meta_service.h"
-#include "storage/meta_store/ob_local_storage_meta_service.h"
-#include "storage/tablet/ob_tablet_macro_info_iterator.h"
 
 using namespace oceanbase::common;
-using namespace oceanbase::common::hash;
 using namespace oceanbase::blocksstable;
 using namespace oceanbase::storage;
 using namespace oceanbase::share;
@@ -36,13 +31,18 @@ using namespace oceanbase::share;
 
 namespace oceanbase {
 namespace blocksstable {
+namespace {
+storage_io::BlockAddress block_address(const MacroBlockId &id)
+{
+  return {static_cast<uint64_t>(id.block_index()), id.write_seq()};
+}
+}
+
 ObBlockManager::ObBlockManager()
-    : bucket_lock_(), block_map_(), default_block_size_(0),
-      marker_status_(), marker_lock_(), is_mark_sweep_enabled_(false),
-      sweep_lock_(), mark_block_task_(*this), inspect_bad_block_task_(*this),
-      timer_(), bad_block_lock_(), data_file_(storage_io::new_block_owner()),
-      data_path_{}, initial_file_size_(0), disk_percentage_(0),
-      alloc_num_(0), is_inited_(false), is_started_(false) {}
+    : default_block_size_(0), maintain_block_file_task_(*this),
+      inspect_bad_block_task_(*this), timer_(), bad_block_lock_(),
+      data_file_(storage_io::new_block_owner()), data_path_{},
+      initial_file_size_(0), disk_percentage_(0), is_inited_(false), is_started_(false) {}
 
 ObBlockManager::~ObBlockManager() { destroy(); }
 
@@ -144,7 +144,7 @@ int ObBlockManager::submit_read(const MacroBlockId &id, int64_t offset, int64_t 
   handle.reset();
   if (!id.is_valid() || offset < 0 || size <= 0 || !flag.is_valid()) { return OB_INVALID_ARGUMENT; }
   const auto options = make_request_options(flag, storage_io::RequestMode::Read, offset, size, timeout_us);
-  return accept_io_request(data_file_->submit_block({static_cast<uint64_t>(id.block_index()), id.write_seq()}, options, {}, std::move(callback)), handle);
+  return accept_io_request(data_file_->submit_block(block_address(id), options, {}, std::move(callback)), handle);
 }
 
 static int64_t handle_io_timeout_us(const int64_t timeout_ms)
@@ -166,21 +166,10 @@ int ObBlockManager::submit_handle_write(
     const MacroBlockId &macro_id, const ObStorageObjectWriteInfo &write_info,
     common::ObIOHandle &io_handle)
 {
-  int ret = OB_SUCCESS;
-  if (OB_UNLIKELY(!write_info.is_valid())) {
-    ret = OB_INVALID_ARGUMENT;
-  } else {
-    const int64_t timeout_us = handle_io_timeout_us(write_info.io_timeout_ms_);
-    if (OB_FAIL(OB_SERVER_BLOCK_MGR.submit_write(
-        macro_id, write_info.offset_, write_info.buffer_, write_info.size_, write_info.io_desc_,
-        timeout_us, io_handle))) {
-    } else {
-      int tmp_ret = OB_SUCCESS;
-      if (OB_TMP_FAIL(OB_SERVER_BLOCK_MGR.update_write_time(macro_id))) {
-      }
-    }
-  }
-  return ret;
+  if (!write_info.is_valid()) { return OB_INVALID_ARGUMENT; }
+  return OB_SERVER_BLOCK_MGR.submit_write(
+      macro_id, write_info.offset_, write_info.buffer_, write_info.size_, write_info.io_desc_,
+      handle_io_timeout_us(write_info.io_timeout_ms_), io_handle);
 }
 
 int ObBlockManager::submit_write(const MacroBlockId &id, int64_t offset, const char *buffer, int64_t size,
@@ -191,18 +180,8 @@ int ObBlockManager::submit_write(const MacroBlockId &id, int64_t offset, const c
     return OB_INVALID_ARGUMENT;
   }
   const auto options = make_request_options(flag, storage_io::RequestMode::Write, offset, size, timeout_us);
-  return accept_io_request(data_file_->submit_block({static_cast<uint64_t>(id.block_index()), id.write_seq()}, options,
+  return accept_io_request(data_file_->submit_block(block_address(id), options,
       {reinterpret_cast<const uint8_t *>(buffer), static_cast<size_t>(size)}, nullptr), handle);
-}
-
-void ObBlockManager::release_block(const MacroBlockId &id)
-{
-  const auto result = data_file_->release_block({static_cast<uint64_t>(id.block_index()), id.write_seq()});
-  const int ret = convert_block_status(result.status);
-  if (ret != OB_SUCCESS || result.reclamation_error != 0) {
-    LOG_WARN("block release or reclamation failed", K(ret), K(id),
-        "reclamation_error", result.reclamation_error, "os_error", result.reclamation_os_error);
-  }
 }
 
 int ObBlockManager::make_growth_policy(storage_io::BlockGrowth &policy) const
@@ -232,7 +211,6 @@ int64_t ObBlockManager::get_max_block_size(int64_t reserved_size) const
 
 int ObBlockManager::check_space_full(int64_t required_size, bool alarm_if_space_full) const
 {
-  if (!is_mark_sweep_enabled()) { return OB_NOT_INIT; }
   if (required_size < 0) { return OB_INVALID_ARGUMENT; }
   int ret = OB_SUCCESS;
   int64_t reserved = 0;
@@ -257,13 +235,8 @@ int ObBlockManager::init(const int64_t block_size) {
     ret = OB_INVALID_ARGUMENT;
   } else if (OB_FAIL(timer_.set_run_wrapper_with_ret(share::server_runtime()))) {
   } else if (OB_FAIL(timer_.init("BlkMgr"))) {
-  } else if (OB_FAIL(bucket_lock_.init(DEFAULT_LOCK_BUCKET_COUNT,
-                                       ObLatchIds::BLOCK_MANAGER_LOCK))) {
-  } else if (OB_FAIL(block_map_.init(
-                 ObMemAttr("BlockMap")))) {
   } else {
     default_block_size_ = block_size;
-    ATOMIC_STORE(&alloc_num_, 0);
     is_inited_ = true;
   }
 
@@ -288,8 +261,8 @@ int ObBlockManager::start(const int64_t reserved_size) {
                                   true))) {
       }
     }
-    if (OB_SUCC(ret) && !timer_.task_exist(mark_block_task_)) {
-      if (OB_FAIL(timer_.schedule(mark_block_task_, RECYCLE_DELAY_US, true))) {
+    if (OB_SUCC(ret) && !timer_.task_exist(maintain_block_file_task_)) {
+      if (OB_FAIL(timer_.schedule(maintain_block_file_task_, RECYCLE_DELAY_US, true))) {
       }
     }
     if (OB_SUCC(ret) && OB_FAIL(timer_.start())) {
@@ -322,8 +295,6 @@ void ObBlockManager::wait() {
 void ObBlockManager::destroy() {
   timer_.destroy();
   inspect_bad_block_task_.reset();
-  bucket_lock_.destroy();
-  block_map_.destroy();
   {
     lib::ObMutexGuard bad_block_guard(bad_block_lock_);
     bad_block_infos_.destroy();
@@ -331,68 +302,36 @@ void ObBlockManager::destroy() {
   const int close_ret = close_file();
   if (close_ret != OB_SUCCESS) { LOG_ERROR_RET(close_ret, "data file close failed", K(close_ret)); }
   default_block_size_ = 0;
-  is_mark_sweep_enabled_ = false;
-  marker_status_.reset();
-  ATOMIC_STORE(&alloc_num_, 0);
   is_inited_ = false;
-}
-
-int ObBlockManager::allocate_id(MacroBlockId &id)
-{
-  if (IS_NOT_INIT || !is_started()) { return OB_NOT_INIT; }
-  storage_io::BlockGrowth policy{};
-  int ret = make_growth_policy(policy);
-  storage_io::BlockAddress block{};
-  if (OB_SUCC(ret) && OB_SUCC(ret = convert_block_status(data_file_->allocate_block(policy, block)))) {
-    id = MacroBlockId(block.generation, block.index, 0);
-  }
-  return ret;
 }
 
 int ObBlockManager::alloc_object(ObStorageObjectHandle &handle)
 {
-  MacroBlockId id;
-  int ret = allocate_id(id);
+  if (IS_NOT_INIT || !is_started()) { return OB_NOT_INIT; }
+  if (handle.macro_id_.is_valid()) { return OB_ERR_SYS; }
+  storage_io::BlockGrowth policy{};
+  int ret = make_growth_policy(policy);
   if (OB_SUCC(ret)) {
-    if (OB_FAIL(handle.set_macro_block_id(id))) {
-      release_block(id);
+    auto group = storage_io::new_block_group();
+    storage_io::BlockAddress block{};
+    if (OB_FAIL(convert_block_status(data_file_->allocate_held_block(policy, block, *group)))) {
     } else {
-      ATOMIC_AAF(&alloc_num_, 1);
-      FLOG_INFO("successfully alloc block", K(id));
+      handle.group_ = std::make_shared<rust::Box<storage_io::BlockGroupHandle>>(std::move(group));
+      handle.macro_id_ = MacroBlockId(block.generation, block.index, 0);
     }
   }
   return ret;
 }
 
-int ObBlockManager::first_mark_device() {
-  int ret = OB_SUCCESS;
+int ObBlockManager::first_mark_device()
+{
   if (IS_NOT_INIT) { return OB_NOT_INIT; }
-  if (is_mark_sweep_enabled()) { return OB_INIT_TWICE; }
-  ret = convert_block_status(data_file_->restart_marking());
-  BlockMap::BlurredIterator iter(block_map_);
-  MacroBlockId id;
-  BlockInfo info;
-  storage_io::BlockAddress batch[256];
-  size_t count = 0;
-  while (OB_SUCC(ret) && OB_SUCC(ret = iter.next(id, info))) {
-    batch[count++] = {static_cast<uint64_t>(id.block_index()), id.write_seq()};
-    if (count == sizeof(batch) / sizeof(batch[0])) {
-      ret = convert_block_status(data_file_->mark_blocks({batch, count}));
-      count = 0;
-    }
-  }
-  if (ret == OB_ITER_END) {
-    ret = convert_block_status(data_file_->mark_blocks({batch, count}));
-  }
-  if (OB_SUCC(ret)) { ret = convert_block_status(data_file_->finish_marking()); }
-  if (OB_SUCC(ret)) {
-    enable_mark_sweep();
-    storage_io::BlockStats stats{};
-    if (convert_block_status(data_file_->block_stats(stats)) == OB_SUCCESS && stats.reclamation_failures > 0) {
-      LOG_WARN("block reclamation failed during marking", "failures", stats.reclamation_failures);
-    }
-  } else {
-    data_file_->restart_marking();
+  const int ret = convert_block_status(data_file_->finish_marking());
+  storage_io::BlockStats stats{};
+  if (ret == OB_SUCCESS &&
+      convert_block_status(data_file_->block_stats(stats)) == OB_SUCCESS &&
+      stats.reclamation_failures > 0) {
+    LOG_WARN("block reclamation failed during recovery", "failures", stats.reclamation_failures);
   }
   return ret;
 }
@@ -407,7 +346,11 @@ int64_t ObBlockManager::get_free_macro_block_count() const {
 }
 
 int64_t ObBlockManager::get_used_macro_block_count() const {
-  return block_map_.count();
+  storage_io::BlockStats stats{};
+  if (convert_block_status(data_file_->block_stats(stats)) != OB_SUCCESS || !stats.ready) {
+    return 0;
+  }
+  return stats.total_blocks - 1 - stats.free_blocks - stats.pending_release_blocks;
 }
 
 int64_t ObBlockManager::get_total_block_size() const {
@@ -415,80 +358,12 @@ int64_t ObBlockManager::get_total_block_size() const {
   return convert_block_status(data_file_->block_stats(stats)) == OB_SUCCESS ? stats.capacity : 0;
 }
 
-int ObBlockManager::get_macro_block_info(
-    const MacroBlockId &macro_id, ObMacroBlockInfo &macro_block_info,
-    ObStorageObjectHandle &macro_block_handle) {
-  int ret = OB_SUCCESS;
-  BlockInfo block_info;
-  bool has_inc_ref = false;
-
-  if (IS_NOT_INIT) {
-    ret = OB_NOT_INIT;
-  } else if (OB_UNLIKELY(!macro_id.is_valid())) {
-    ret = OB_INVALID_ARGUMENT;
-  } else {
-    ObBucketHashWLockGuard lock_guard(bucket_lock_, macro_id.hash());
-    if (OB_FAIL(block_map_.get(macro_id, block_info)) &&
-        ret != OB_HASH_NOT_EXIST) {
-      // BUG, should not happen
-      LOG_ERROR("fatal error, this block should be in block map", K(ret),
-                K(macro_id));
-    } else if (OB_UNLIKELY(OB_SUCCESS == ret && block_info.ref_cnt_ < 0)) {
-      ret = OB_ERR_UNEXPECTED;
-      LOG_ERROR("fatal error, invalid refcnt", K(ret), K(macro_id),
-                K(block_info));
-    } else if (OB_UNLIKELY(OB_HASH_NOT_EXIST == ret ||
-                           0 == block_info.ref_cnt_)) {
-      // set `is_free_` to true, skip this MacroBlock in upper layer.
-      ret = OB_SUCCESS;
-      macro_block_info.is_free_ = true;
-    } else {
-      macro_block_info.is_free_ = false;
-      macro_block_info.ref_cnt_ = block_info.ref_cnt_;
-      macro_block_info.access_time_ = block_info.last_write_time_;
-      block_info.access_time_ = ObTimeUtility::fast_current_time();
-      block_info.ref_cnt_++;
-      if (OB_FAIL(block_map_.insert_or_update(macro_id, block_info))) {
-      } else {
-        has_inc_ref = true;
-        LOG_DEBUG("debug ref_cnt: inc_ref in memory", K(ret), K(macro_id),
-                  K(block_info), K(lbt()));
-      }
-    }
-  }
-  if (OB_SUCC(ret) && !macro_block_info.is_free_) {
-    if (OB_FAIL(macro_block_handle.set_macro_block_id(macro_id))) {
-    }
-  }
-  if (has_inc_ref) {
-    int tmp_ret = OB_SUCCESS;
-    if (OB_TMP_FAIL(dec_ref(macro_id))) {
-    }
-  }
-
-  return ret;
-}
-
-int ObBlockManager::check_macro_block_free(const MacroBlockId &macro_id,
-                                           bool &is_free) const {
-  int ret = OB_SUCCESS;
-  is_free = false;
-  BlockInfo block_info;
-
-  if (IS_NOT_INIT) {
-    ret = OB_NOT_INIT;
-  } else if (OB_UNLIKELY(!macro_id.is_valid())) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(block_map_.get(macro_id, block_info))) {
-    if (OB_ENTRY_NOT_EXIST != ret) {
-    } else {
-      is_free = true;
-      ret = OB_SUCCESS;
-    }
-  } else {
-    is_free = 0 == block_info.ref_cnt_;
-  }
-  return ret;
+int ObBlockManager::check_macro_block_free(const MacroBlockId &macro_id, bool &is_free) const
+{
+  if (IS_NOT_INIT) { return OB_NOT_INIT; }
+  if (!macro_id.is_valid()) { return OB_INVALID_ARGUMENT; }
+  is_free = !data_file_->block_live(block_address(macro_id));
+  return OB_SUCCESS;
 }
 
 int ObBlockManager::get_bad_block_infos(
@@ -552,239 +427,54 @@ int ObBlockManager::resize_file(const int64_t new_data_file_size,
     ret = OB_NOT_INIT;
   } else if (OB_UNLIKELY(reserved_size < 0)) {
     ret = OB_INVALID_ARGUMENT;
-  } else if (!is_mark_sweep_enabled()) {
-    LOG_INFO("mark and sweep is disabled, do not resize file at present");
-  } else {
-    SpinWLockGuard sweep_guard(sweep_lock_);
-    if (new_data_file_size < 0 || new_data_file_disk_percentage < 0
-        || new_data_file_disk_percentage >= 100) {
-      ret = OB_INVALID_ARGUMENT;
-    } else {
-      ret = convert_block_status(data_file_->resize_blocks(
-          new_data_file_size, new_data_file_disk_percentage, reserved_size));
-    }
-  }
-  return ret;
-}
-
-int ObBlockManager::inc_ref(const MacroBlockId &macro_id) {
-  int ret = OB_SUCCESS;
-  BlockInfo block_info;
-
-  if (IS_NOT_INIT) {
-    ret = OB_NOT_INIT;
-    LOG_ERROR("not init", K(ret));
-  } else if (OB_UNLIKELY(!macro_id.is_valid())) {
+  } else if (new_data_file_size < 0 || new_data_file_disk_percentage < 0
+      || new_data_file_disk_percentage >= 100) {
     ret = OB_INVALID_ARGUMENT;
-    LOG_ERROR("Invalid argument, ", K(ret), K(macro_id));
   } else {
-    ObBucketHashWLockGuard lock_guard(bucket_lock_, macro_id.hash());
-    if (OB_FAIL(block_map_.get(macro_id, block_info))) {
-      if (OB_ENTRY_NOT_EXIST == ret) {
-        block_info.reset();
-        ret = OB_SUCCESS;
-      } else {
-        LOG_ERROR("get block_info fail", K(ret), K(macro_id));
-      }
-    } else if (OB_UNLIKELY(
-                   block_info.ref_cnt_ < 0 ||
-                   (0 == block_info.ref_cnt_ && is_mark_sweep_enabled()))) {
-      ret = OB_ERR_UNEXPECTED;
-      LOG_ERROR("un-expected MacroBlock refcnt", K(ret), K(macro_id),
-                K(block_info));
-    }
-
-    if (OB_SUCC(ret)) {
-      block_info.access_time_ = ObTimeUtility::fast_current_time();
-      block_info.ref_cnt_++;
-      if (OB_FAIL(block_map_.insert_or_update(macro_id, block_info))) {
-      } else {
-        LOG_DEBUG("debug ref_cnt: inc_ref in memory", K(ret), K(macro_id),
-                  K(block_info), K(lbt()));
-      }
-    }
+    ret = convert_block_status(data_file_->resize_blocks(
+        new_data_file_size, new_data_file_disk_percentage, reserved_size));
   }
   return ret;
 }
 
-int ObBlockManager::dec_ref(const MacroBlockId &macro_id) {
-  int ret = OB_SUCCESS;
-  BlockInfo block_info;
-
-  if (IS_NOT_INIT) {
-    ret = OB_NOT_INIT;
-    LOG_ERROR("not init", K(ret));
-  } else if (OB_UNLIKELY(!macro_id.is_valid())) {
-    ret = OB_INVALID_ARGUMENT;
-    LOG_ERROR("Invalid argument, ", K(ret), K(macro_id));
-  } else {
-    ObBucketHashWLockGuard lock_guard(bucket_lock_, macro_id.hash());
-    if (OB_FAIL(block_map_.get(macro_id, block_info))) {
-    } else if (OB_UNLIKELY(0 == block_info.ref_cnt_)) {
-      // BUG, should not happen
-      ret = OB_ERR_SYS;
-      LOG_ERROR("fatal error, ref cnt must not less than 0", K(ret),
-                K(macro_id), K(block_info));
-    } else {
-      block_info.access_time_ = ObTimeUtility::fast_current_time();
-      block_info.ref_cnt_--;
-      if (OB_FAIL(block_map_.insert_or_update(macro_id, block_info))) {
-      } else {
-        LOG_DEBUG("debug ref_cnt: dec_ref in memory", K(ret), K(macro_id),
-                  K(block_info), K(lbt()));
-      }
-    }
-  }
-  return ret;
-}
-
-int ObBlockManager::update_write_time(const MacroBlockId &macro_id,
-                                      const bool update_to_max_time) {
-  int ret = OB_SUCCESS;
-  BlockInfo block_info;
-  if (IS_NOT_INIT) {
-    ret = OB_NOT_INIT;
-    LOG_ERROR("not init", K(ret));
-  } else if (OB_UNLIKELY(!macro_id.is_valid())) {
-    ret = OB_INVALID_ARGUMENT;
-    LOG_ERROR("invalid argument", K(ret), K(macro_id));
-  } else {
-    ObBucketHashWLockGuard lock_guard(bucket_lock_, macro_id.hash());
-    if (OB_FAIL(block_map_.get(macro_id, block_info))) {
-    } else {
-      block_info.last_write_time_ =
-          update_to_max_time ? INT64_MAX : ObTimeUtility::fast_current_time();
-      if (OB_FAIL(block_map_.insert_or_update(macro_id, block_info))) {
-      }
-    }
-  }
-  return ret;
-}
-
-int ObBlockManager::get_marker_status(ObMacroBlockMarkerStatus &status) {
-  int ret = OB_SUCCESS;
-  if (IS_NOT_INIT) {
-    ret = OB_NOT_INIT;
-  } else {
-    SpinRLockGuard guard(marker_lock_);
-    status = marker_status_;
-  }
-  return ret;
-}
-
-void ObBlockManager::update_marker_status(const ObMacroBlockMarkerStatus &tmp_status)
+int ObBlockManager::hold_blocks(rust::Slice<const storage_io::BlockMember> members,
+    storage_io::BlockGroupHandle &group) const
 {
-  SpinWLockGuard guard(marker_lock_);
-  ObMacroBlockMarkerStatus prev_result = marker_status_;
-  marker_status_.reset();
-  marker_status_.total_block_count_ = OB_STORAGE_OBJECT_MGR.get_total_macro_block_count();
-  constexpr int64_t FILE_HEADER_BLOCK_COUNT = 1;
-  marker_status_.reserved_block_count_ = FILE_HEADER_BLOCK_COUNT + tmp_status.reserved_block_count_;
-  marker_status_.free_count_ = get_free_macro_block_count();
-  marker_status_.hold_count_ = tmp_status.hold_count_;
-  marker_status_.mark_cost_time_ = tmp_status.mark_cost_time_;
-  marker_status_.sweep_cost_time_ = tmp_status.sweep_cost_time_;
-  marker_status_.start_time_ = tmp_status.start_time_;
-  marker_status_.mark_finished_ = tmp_status.mark_finished_;
-  if (tmp_status.mark_finished_) {
-    // Mark succeed, update marker status with new result.
-    marker_status_.last_end_time_ = tmp_status.last_end_time_;
-    marker_status_.linked_block_count_ = tmp_status.linked_block_count_;
-    marker_status_.index_block_count_ = tmp_status.index_block_count_;
-    marker_status_.ids_block_count_ = tmp_status.ids_block_count_;
-    marker_status_.data_block_count_ = tmp_status.data_block_count_;
-    marker_status_.pending_free_count_ = tmp_status.pending_free_count_;
-    marker_status_.hold_info_ = tmp_status.hold_info_;
-  } else {
-    // Mark skipped, update marker status with previous result.
-    marker_status_.last_end_time_ = prev_result.last_end_time_;
-    marker_status_.linked_block_count_ = prev_result.linked_block_count_;
-    marker_status_.index_block_count_ = prev_result.index_block_count_;
-    marker_status_.ids_block_count_ = prev_result.ids_block_count_;
-    marker_status_.data_block_count_ = prev_result.data_block_count_;
-    marker_status_.pending_free_count_ = prev_result.pending_free_count_;
-    marker_status_.hold_info_ = prev_result.hold_info_;
-  }
+  return convert_block_status(data_file_->hold_blocks(members, group));
 }
 
-bool ObBlockManager::GetOldestHoldBlockFunctor::operator()(
-    const MacroBlockId &key, const BlockInfo &value) {
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(macro_id_set_.exist_refactored(key))) {
-    if (OB_HASH_EXIST == ret) {
-      ret = OB_SUCCESS;
-    } else if (OB_HASH_NOT_EXIST == ret) {
-      // TODO yunshan.tys : add new solutions to find leaked macro blocks
-      if (0 != value.ref_cnt_ // not wash tablet block
-          && (!oldest_hold_block_info_.macro_id_.is_valid() ||
-              value.access_time_ < oldest_hold_block_info_.last_access_time_)) {
-        oldest_hold_block_info_.macro_id_ = key;
-        oldest_hold_block_info_.last_access_time_ = value.access_time_;
-        oldest_hold_block_info_.ref_cnt_ = value.ref_cnt_;
-      }
-      ret = OB_SUCCESS;
-    } else {
+int ObBlockManager::inc_ref(const MacroBlockId &macro_id)
+{
+  if (!macro_id.is_valid()) { return OB_INVALID_ARGUMENT; }
+  return convert_block_status(data_file_->retain_legacy(block_address(macro_id)));
+}
+
+int ObBlockManager::dec_ref(const MacroBlockId &macro_id)
+{
+  if (!macro_id.is_valid()) { return OB_INVALID_ARGUMENT; }
+  return convert_block_status(data_file_->release_legacy(block_address(macro_id)));
+}
+
+int ObBlockManager::get_marker_status(ObMacroBlockMarkerStatus &status)
+{
+  if (IS_NOT_INIT) { return OB_NOT_INIT; }
+  storage_io::BlockStats stats{};
+  const int ret = convert_block_status(data_file_->block_stats(stats));
+  if (ret == OB_SUCCESS) {
+    status.reset();
+    status.total_block_count_ = stats.total_blocks;
+    status.reserved_block_count_ = 1;
+    status.free_count_ = stats.free_blocks;
+    status.pending_free_count_ = stats.pending_release_blocks;
+    status.data_block_count_ = stats.published_data_blocks;
+    status.index_block_count_ = stats.published_metadata_blocks;
+    status.mark_finished_ = stats.ready;
+    if (stats.ready) {
+      status.hold_count_ = stats.total_blocks - 1 - stats.free_blocks - stats.pending_release_blocks
+          - stats.published_data_blocks - stats.published_metadata_blocks;
     }
   }
-  ret_code_ = ret;
-  return OB_SUCCESS == ret;
-}
-
-bool ObBlockManager::GetPendingFreeBlockFunctor::operator()(
-    const MacroBlockId &key, const BlockInfo &value) {
-  int ret = OB_SUCCESS;
-  if (value.ref_cnt_ > 0) {
-    hold_count_++;
-  } else if (OB_UNLIKELY(value.ref_cnt_ < 0)) {
-    ret = OB_ERR_UNEXPECTED;
-    LOG_ERROR("fatal error, macro block ref cnt less than 0", K(ret), K(key),
-              K(value));
-  } else if (OB_UNLIKELY(blk_map_.count() >= max_free_blk_cnt_)) {
-    // skip inserting more free block
-  } else if (OB_FAIL(blk_map_.insert(key, true))) {
-  }
-  ret_code_ = ret;
-  return OB_SUCCESS == ret;
-}
-
-bool ObBlockManager::GetAllMacroBlockIdFunctor::operator()(
-    const MacroBlockId &key, const BlockInfo &value) {
-  int ret = OB_SUCCESS;
-  if (OB_UNLIKELY(value.ref_cnt_ < 0)) {
-    ret = OB_ERR_UNEXPECTED;
-    LOG_ERROR("fatal error, macro block ref cnt less than 0", K(ret), K(key),
-              K(value));
-  } else if (OB_FAIL(block_ids_.push_back(key))) {
-  }
-  ret_code_ = ret;
-  return OB_SUCCESS == ret;
-}
-
-bool ObBlockManager::DoBlockSweepFunctor::operator()(
-    const MacroBlockId &macro_id, const bool can_free) {
-  int ret = OB_SUCCESS;
-  if (OB_UNLIKELY(!can_free)) {
-    // ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(block_manager_.sweep_one_block(macro_id))) {
-  }
-  // record last failure ret
-  ret_code_ = OB_SUCCESS == ret ? ret_code_ : ret;
-  // ignore ret to sweep all blocks
-  return true;
-}
-
-bool ObBlockManager::LimitedIterGetBlockFunctor::operator()(const MacroBlockId &key, const BlockInfo &value)
-{
-  int ret = OB_SUCCESS;
-  if (OB_UNLIKELY(value.ref_cnt_ < 0)) {
-    ret = OB_ERR_UNEXPECTED;
-    LOG_ERROR("fatal error, macro block ref cnt less than 0", K(ret), K(key),
-              K(value));
-  } else if (OB_FAIL(block_ids_.push_back(key))) {
-  }
-  ret_code_ = ret;
-  max_iteration_--;
-  return max_iteration_ > 0 && OB_SUCCESS == ret;
+  return ret;
 }
 
 bool ObBlockManager::is_bad_block(const MacroBlockId &macro_block_id) {
@@ -799,314 +489,11 @@ bool ObBlockManager::is_bad_block(const MacroBlockId &macro_block_id) {
   return is_exist;
 }
 
-int ObBlockManager::do_sweep(MacroBlkIdMap &mark_info) {
-  int ret = OB_SUCCESS;
-  DoBlockSweepFunctor functor(*this);
-  if (0 == mark_info.count()) {
-    // do nothing
-  } else if (OB_FAIL(mark_info.for_each(functor))) {
-    ret = functor.get_ret_code();
-  }
-  return ret;
-}
-
-int ObBlockManager::sweep_one_block(const MacroBlockId &macro_id) {
-  int ret = OB_SUCCESS;
-  ObBucketHashWLockGuard lock_guard(bucket_lock_, macro_id.hash());
-  BlockInfo block_info;
-  if (OB_FAIL(block_map_.get(macro_id, block_info))) {
-  } else if (OB_UNLIKELY(block_info.ref_cnt_ > 0)) {
-    // skip using block.
-  } else if (OB_FAIL(block_map_.erase(macro_id))) {
-  } else {
-    release_block(macro_id);
-    FLOG_INFO("block manager free block", K(macro_id));
-  }
-  return ret;
-}
-
-void ObBlockManager::mark_and_sweep()
+void ObBlockManager::MaintainBlockFileTask::runTimerTask()
 {
-  int ret = OB_SUCCESS;
-  ObHashSet<MacroBlockId, NoPthreadDefendMode> macro_id_set;
-  MacroBlkIdMap mark_info;
-  ObMacroBlockMarkerStatus tmp_status;
-  // we must assign alloc_num_ before mark_macro_blocks, because it will be set to 0 in this func
-  int64_t alloc_num = 0;
-  // recycle maximum 400 GB space, but no more than 8MB memory consumption for mark_info
-  const int64_t MAX_FREE_BLOCK_COUNT_PER_ROUND = 200000;
-
-  if (IS_NOT_INIT) {
-    ret = OB_NOT_INIT;
-  } else if (!is_mark_sweep_enabled()) {
-    LOG_INFO("mark and sweep is disabled, do not mark and sweep this round");
-  } else {
-    if (OB_FAIL(mark_info.init(ObModIds::OB_STORAGE_FILE_BLOCK_REF))) {
-    } else if (OB_FAIL(macro_id_set.create(MAX(2, MIN(MAX_FREE_BLOCK_COUNT_PER_ROUND, block_map_.get_bkt_cnt())),
-                                           "BlkIdSetBkt",
-                                           "BlkIdSetNode"))) {
-    } else {
-      GetPendingFreeBlockFunctor pending_free_functor(
-          MAX_FREE_BLOCK_COUNT_PER_ROUND, mark_info, tmp_status.hold_count_);
-      tmp_status.start_time_ = ObTimeUtility::fast_current_time();
-      if (OB_FAIL(block_map_.for_each(pending_free_functor))) {
-        ret = pending_free_functor.get_ret_code();
-      } else if ((mark_info.count() < MAX_FREE_BLOCK_COUNT_PER_ROUND)) {
-        // Only try to set alloc_num_ to 0 when macro info is complete, else do mark and sweep again.
-        if (0 != (alloc_num = ATOMIC_SET(&alloc_num_, 0))) {
-          // Some one alloc block after GetPendingFreeBlockFunctor concurrently. let mark and sweep do again next round
-          // whatever mark_info is empty or not
-          ATOMIC_SET(&alloc_num_, alloc_num);
-        }
-      }
-
-      if (OB_FAIL(ret)) {
-      } else if (OB_FAIL(mark_macro_blocks(mark_info, macro_id_set, tmp_status))) {
-        if (OB_ALLOCATE_MEMORY_FAILED == ret) {
-          LOG_INFO("mark blocks meet memory issue, still countinue sweep to lease compaction space");
-          ret = OB_SUCCESS;
-        } else {
-        }
-      }
-
-      if (OB_FAIL(ret)) {
-        ATOMIC_FAA(&alloc_num_, alloc_num); // add alloc_num back to trigger next round mark
-      } else {
-        tmp_status.pending_free_count_ += mark_info.count();
-        tmp_status.mark_cost_time_ = ObTimeUtility::fast_current_time() - tmp_status.start_time_;
-        // sweep
-        SpinWLockGuard guard(sweep_lock_);
-        if (OB_FAIL(do_sweep(mark_info))) {
-        } else if (tmp_status.mark_finished_) {
-          tmp_status.last_end_time_ = ObTimeUtility::fast_current_time();
-          tmp_status.sweep_cost_time_ = tmp_status.last_end_time_ - tmp_status.start_time_ - tmp_status.mark_cost_time_;
-
-          GetOldestHoldBlockFunctor hold_info_functor(macro_id_set, tmp_status.hold_info_);
-          if (OB_FAIL(block_map_.for_each(hold_info_functor))) {
-            ret = hold_info_functor.get_ret_code();
-          }
-        }
-      }
-      if (OB_SUCC(ret)) {
-        update_marker_status(tmp_status);
-      }
-      FLOG_INFO("finish once mark and sweep", K(ret), K(alloc_num),
-                K(mark_info.count()), K_(marker_status), "map_cnt",
-                block_map_.count());
-    }
-  }
-  macro_id_set.destroy();
+  blk_mgr_.extend_file_size_if_need();
 }
 
-int ObBlockManager::mark_macro_blocks(
-    MacroBlkIdMap &mark_info,
-    common::hash::ObHashSet<MacroBlockId, common::hash::NoPthreadDefendMode> &macro_id_set,
-    ObMacroBlockMarkerStatus &tmp_status)
-{
-  int ret = OB_SUCCESS;
-  if (0 == mark_info.count() && 0 == alloc_num_) {
-    tmp_status.mark_finished_ = false;
-    LOG_INFO("no block alloc/free, no need to mark blocks", K(ret));
-  } else {
-    MacroBlockId macro_id;
-    if (OB_FAIL(mark_local_storage_blocks(mark_info, macro_id_set, tmp_status))) {
-    } else if (OB_FALSE_IT(
-                   ::oceanbase::share::server_service<::oceanbase::blocksstable::ObSharedMacroBlockMgr>()->get_cur_shared_block(
-                       macro_id))) {
-    } else if (OB_FAIL(
-                   mark_held_block(
-                       macro_id, mark_info, macro_id_set, tmp_status))) {
-    } else if (OB_FALSE_IT(::oceanbase::share::server_service<::oceanbase::storage::ObLocalStorageMetaService>()
-                               ->get_object_reader_writer()
-                               .get_cur_block(macro_id))) {
-    } else if (OB_FAIL(mark_held_block(macro_id, mark_info, macro_id_set, tmp_status))) {
-    }
-    if (OB_SUCC(ret)) {
-      tmp_status.mark_finished_ = true;
-    }
-  }
-  return ret;
-}
-
-int ObBlockManager::mark_held_block(
-    const MacroBlockId &macro_id, MacroBlkIdMap &mark_info,
-    common::hash::ObHashSet<MacroBlockId, common::hash::NoPthreadDefendMode>
-        &macro_id_set,
-    ObMacroBlockMarkerStatus &tmp_status) {
-  int ret = OB_SUCCESS;
-
-  if (!macro_id.is_valid()) {
-    // no block is currently held
-  } else if (OB_FAIL(update_mark_info(macro_id, mark_info))) {
-  } else if (OB_FAIL(
-                 macro_id_set.set_refactored(macro_id, 0 /*no override*/))) {
-    if (OB_HASH_EXIST != ret) {
-    } else {
-      ret = OB_SUCCESS;
-    }
-  } else {
-    tmp_status.hold_count_--;
-    tmp_status.reserved_block_count_++;
-  }
-  return ret;
-}
-
-int ObBlockManager::mark_local_storage_blocks(
-    MacroBlkIdMap &mark_info,
-    common::hash::ObHashSet<MacroBlockId, common::hash::NoPthreadDefendMode>
-        &macro_id_set,
-    ObMacroBlockMarkerStatus &tmp_status) {
-  int ret = OB_SUCCESS;
-  ObLocalStorageMetaService *meta_service = ::oceanbase::share::server_service<::oceanbase::storage::ObLocalStorageMetaService>();
-  ObStorageMetaMemMgr *t3m = ::oceanbase::share::server_service<::oceanbase::storage::ObStorageMetaMemMgr>();
-  if (OB_ISNULL(t3m) || OB_ISNULL(meta_service)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else {
-    ObArenaAllocator iter_allocator("MarkIter", OB_MALLOC_NORMAL_BLOCK_SIZE);
-    ObTabletIterator tablet_iter(*t3m, iter_allocator, nullptr /*no op*/);
-    ObTabletHandle handle;
-    while (OB_SUCC(ret)) {
-      handle.reset();
-      iter_allocator.reuse();
-      if (OB_FAIL(tablet_iter.get_next_tablet(handle))) {
-        if (OB_ITER_END == ret) {
-          ret = OB_SUCCESS;
-          break;
-        } else {
-        }
-      } else if (OB_FAIL(mark_tablet_block(mark_info, handle, macro_id_set,
-                                          tmp_status))) {
-      }
-    }
-  }
-  return ret;
-}
-
-int ObBlockManager::mark_tablet_block(
-    MacroBlkIdMap &mark_info, storage::ObTabletHandle &handle,
-    common::hash::ObHashSet<MacroBlockId, common::hash::NoPthreadDefendMode>
-        &macro_id_set,
-    ObMacroBlockMarkerStatus &tmp_status) {
-  int ret = OB_SUCCESS;
-  const ObTablet *tablet = handle.get_obj();
-  ObTabletBlockInfo block_info(tablet->get_tablet_addr().block_id(),
-                               ObTabletMacroType::META_BLOCK,
-                               0 /*useless param*/);
-
-  if (tablet->get_tablet_addr().is_block() &&
-      OB_FAIL(do_mark_tablet_block(block_info, mark_info, macro_id_set,
-                                   tmp_status))) {
-  } else if (!tablet
-                  ->is_empty_shell()) { // empty shell may don't have macro info
-    ObArenaAllocator allocator("MarkTabletBlock");
-    ObTabletMacroInfo *macro_info = nullptr;
-    bool in_memory = true;
-    ObMacroInfoIterator macro_iter;
-    if (OB_FAIL(tablet->load_macro_info(
-                                        allocator, macro_info, in_memory))) {
-    } else if (OB_FAIL(macro_iter.init(ObTabletMacroType::MAX, *macro_info))) {
-    }
-    while (OB_SUCC(ret)) {
-      block_info.reset();
-      if (OB_FAIL(macro_iter.get_next(block_info))) {
-        if (OB_ITER_END != ret) {
-        } else {
-          ret = OB_SUCCESS;
-          break;
-        }
-      } else if (OB_FAIL(do_mark_tablet_block(block_info, mark_info, macro_id_set, tmp_status))) {
-      }
-    }
-    if (OB_NOT_NULL(macro_info) && !in_memory) {
-      macro_info->reset();
-    }
-  }
-  return ret;
-}
-
-int ObBlockManager::do_mark_tablet_block(
-    const ObTabletBlockInfo &block_info, MacroBlkIdMap &mark_info,
-    common::hash::ObHashSet<MacroBlockId, common::hash::NoPthreadDefendMode>
-        &macro_id_set,
-    ObMacroBlockMarkerStatus &tmp_status) {
-  int ret = OB_SUCCESS;
-  const MacroBlockId &macro_id = block_info.macro_id_;
-  if (OB_FAIL(update_mark_info(macro_id, mark_info))) {
-  } else if (OB_FAIL(macro_id_set.set_refactored(macro_id,
-                                                 0 /* not overwrite */))) {
-    if (OB_HASH_EXIST != ret) {
-    } else {
-      ret = OB_SUCCESS;
-    }
-  } else {
-    switch (block_info.block_type_) {
-    case ObTabletMacroType::META_BLOCK:
-    case ObTabletMacroType::LINKED_BLOCK:
-      tmp_status.index_block_count_++;
-      break;
-    case ObTabletMacroType::DATA_BLOCK:
-    case ObTabletMacroType::SHARED_DATA_BLOCK:
-      tmp_status.data_block_count_++;
-      break;
-    default:
-      ret = OB_INVALID_ARGUMENT;
-      break;
-    }
-    if (OB_SUCC(ret)) {
-      tmp_status.hold_count_--;
-    }
-  }
-  return ret;
-}
-
-int ObBlockManager::update_mark_info(const MacroBlockId &macro_id,
-                                     MacroBlkIdMap &mark_info) {
-  int ret = OB_SUCCESS;
-  BlockInfo block_info;
-  bool can_free = false;
-  if (OB_UNLIKELY(!macro_id.is_valid())) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(block_map_.get(macro_id, block_info))) { // double check.
-    if (OB_ENTRY_NOT_EXIST == ret) {
-      // BUG, should not happen
-      LOG_ERROR("macro block is using, not exist in block map, fatal error",
-                K(ret), K(macro_id), K(block_info));
-    } else {
-    }
-  } else if (OB_UNLIKELY(block_info.ref_cnt_ < 0)) {
-    LOG_ERROR("macro block should is using, ref cnt shouldn't be less than or "
-              "equal to 0, "
-              "fatal error",
-              K(ret), K(macro_id), K(block_info));
-  } else if (OB_FAIL(mark_info.get(macro_id, can_free))) {
-    if (OB_ENTRY_NOT_EXIST == ret) {
-      ret = OB_SUCCESS;
-    } else {
-    }
-  } else if (!can_free) {
-    // do nothing.
-  } else {
-    if (OB_UNLIKELY(0 == block_info.ref_cnt_)) {
-      // BUG, should not happen
-      LOG_ERROR("macro block is using, should not mark sweep, fatal error",
-                K(ret), K(macro_id), K(block_info));
-    } else {
-      LOG_INFO("macro block is using, and ref cnt is more than 0", K(macro_id),
-               K(block_info));
-    }
-
-    if (OB_FAIL(mark_info.insert_or_update(macro_id, false))) {
-    }
-  }
-  return ret;
-}
-
-void ObBlockManager::MarkBlockTask::runTimerTask() {
-  blk_mgr_.mark_and_sweep();
-  (void)blk_mgr_.extend_file_size_if_need(); // auto extend
-}
-
-// 2 days
 const int64_t ObBlockManager::InspectBadBlockTask::ACCESS_TIME_INTERVAL =
     2 * 86400 * 1000000ull;
 // block count inspected per round
@@ -1141,45 +528,42 @@ void ObBlockManager::InspectBadBlockTask::runTimerTask() {
 }
 
 int ObBlockManager::InspectBadBlockTask::check_block(
-    ObStorageObjectHandle &macro_block_handle) {
+    const MacroBlockId &macro_id)
+{
   int ret = OB_SUCCESS;
-  if (OB_UNLIKELY(!macro_block_handle.is_valid())) {
-    ret = OB_INVALID_ARGUMENT;
-  } else {
-    const MacroBlockId &macro_id = macro_block_handle.get_macro_id();
-    ObStorageObjectReadInfo read_info;
-    read_info.io_timeout_ms_ = std::max(config::_data_storage_io_timeout() / 1000,
-                                        DEFAULT_IO_WAIT_TIME_MS);
-    read_info.macro_block_id_ = macro_id;
-    read_info.offset_ = 0;
-    read_info.size_ = OB_STORAGE_OBJECT_MGR.get_macro_block_size();
-    read_info.io_desc_.set_sys_module_id(ObIOModule::INSPECT_BAD_BLOCK_IO);
+  ObStorageObjectHandle macro_block_handle;
+  ObStorageObjectReadInfo read_info;
+  read_info.io_timeout_ms_ = std::max(config::_data_storage_io_timeout() / 1000,
+                                      DEFAULT_IO_WAIT_TIME_MS);
+  read_info.macro_block_id_ = macro_id;
+  read_info.offset_ = 0;
+  read_info.size_ = OB_STORAGE_OBJECT_MGR.get_macro_block_size();
+  read_info.io_desc_.set_sys_module_id(ObIOModule::INSPECT_BAD_BLOCK_IO);
 
-    if (OB_FAIL(macro_block_handle.async_read(read_info))) {
-    } else if (OB_FAIL(macro_block_handle.wait())) {
-    } else if (macro_block_handle.get_data_size() != read_info.size_) {
-      ret = OB_ERR_UNEXPECTED;
-    } else if (OB_FAIL(ObSSTableMacroBlockChecker::check(
-                   macro_block_handle.get_buffer(), read_info.size_,
-                   ObMacroBlockCheckLevel::CHECK_LEVEL_PHYSICAL))) {
-      LOG_ERROR("fail to check sstable macro block", K(ret), K(macro_id),
-                KP(macro_block_handle.get_buffer()), K(read_info.size_));
-      char error_msg[common::OB_MAX_ERROR_MSG_LEN];
-      char macro_id_str[128];
-      MEMSET(error_msg, 0, sizeof(error_msg));
-      MEMSET(macro_id_str, 0, sizeof(macro_id_str));
-      int tmp_ret = OB_SUCCESS;
-      macro_id.to_string(macro_id_str, sizeof(macro_id_str));
-      if (OB_SUCCESS != (tmp_ret = databuff_printf(
-                             error_msg, sizeof(error_msg),
-                             "Bad data block: macro id=%s", macro_id_str))) {
-      } else if (OB_SUCCESS !=
-                 (tmp_ret = blk_mgr_.report_bad_block(macro_id, ret, error_msg,
-                                                      config::data_dir().c_str()))) {
-      } else {
-        ret = OB_SUCCESS; // after report bad block, overwrite ret code and
-                          // continue to check.
-      }
+  if (OB_FAIL(macro_block_handle.async_read(read_info))) {
+  } else if (OB_FAIL(macro_block_handle.wait())) {
+  } else if (macro_block_handle.get_data_size() != read_info.size_) {
+    ret = OB_ERR_UNEXPECTED;
+  } else if (OB_FAIL(ObSSTableMacroBlockChecker::check(
+                 macro_block_handle.get_buffer(), read_info.size_,
+                 ObMacroBlockCheckLevel::CHECK_LEVEL_PHYSICAL))) {
+    LOG_ERROR("fail to check sstable macro block", K(ret), K(macro_id),
+              KP(macro_block_handle.get_buffer()), K(read_info.size_));
+    char error_msg[common::OB_MAX_ERROR_MSG_LEN];
+    char macro_id_str[128];
+    MEMSET(error_msg, 0, sizeof(error_msg));
+    MEMSET(macro_id_str, 0, sizeof(macro_id_str));
+    int tmp_ret = OB_SUCCESS;
+    macro_id.to_string(macro_id_str, sizeof(macro_id_str));
+    if (OB_SUCCESS != (tmp_ret = databuff_printf(
+                           error_msg, sizeof(error_msg),
+                           "Bad data block: macro id=%s", macro_id_str))) {
+    } else if (OB_SUCCESS !=
+               (tmp_ret = blk_mgr_.report_bad_block(macro_id, ret, error_msg,
+                                                    config::data_dir().c_str()))) {
+    } else {
+      ret = OB_SUCCESS; // after report bad block, overwrite ret code and
+                        // continue to check.
     }
   }
   return ret;
@@ -1187,7 +571,6 @@ int ObBlockManager::InspectBadBlockTask::check_block(
 
 int ObBlockManager::extend_file_size_if_need() {
   if (IS_NOT_INIT) { return OB_NOT_INIT; }
-  if (!is_mark_sweep_enabled()) { return OB_SUCCESS; }
   storage_io::BlockGrowth policy{};
   const int ret = make_growth_policy(policy);
   return ret == OB_SUCCESS
@@ -1207,19 +590,11 @@ void ObBlockManager::InspectBadBlockTask::inspect_bad_block() {
   const int64_t sec_per_day = 24 * 3600;
   const int64_t check_times_per_day =
       sec_per_day * 1000 * 1000 / ObBlockManager::INSPECT_DELAY_US;
-  ObArray<MacroBlockId> macro_ids;
-  GetAllMacroBlockIdFunctor getter(macro_ids);
-
-  if (OB_UNLIKELY(verify_cycle <= 0)) {
-    // macro block inspection is disabled, do nothing
-  } else if (OB_UNLIKELY(!blk_mgr_.is_inited_)) {
-    ret = OB_NOT_INIT;
-  } else if (OB_FAIL(macro_ids.reserve(blk_mgr_.block_map_.count()))) {
-  } else if (OB_FAIL(blk_mgr_.block_map_.for_each(getter))) {
-  } else if (OB_UNLIKELY(0 == macro_ids.size())) {
-    // nothing to do.
-  } else {
-    const int64_t total_used_macro_block_count = macro_ids.size();
+  storage_io::BlockStats stats{};
+  if (verify_cycle <= 0 || !blk_mgr_.is_inited_) {
+  } else if (OB_FAIL(convert_block_status(blk_mgr_.data_file_->block_stats(stats)))) {
+  } else if (stats.ready && stats.total_blocks > 1) {
+    const int64_t total_used_macro_block_count = stats.total_blocks - stats.free_blocks - 1;
     const int64_t check_blk_cnt_per_day = std::max(
         MIN_OPEN_BLOCKS_PER_ROUND, total_used_macro_block_count / verify_cycle);
     const int64_t blk_cnt_per_round =
@@ -1236,32 +611,34 @@ void ObBlockManager::InspectBadBlockTask::inspect_bad_block() {
     const int64_t begin_time = ObTimeUtility::current_time();
     int64_t check_count = 0;
 
-    for (int64_t i = 0;
-         i < MAX_SEARCH_COUNT_PER_ROUND &&
-         check_count < max_check_count_per_round &&
-         (ObTimeUtility::current_time() - begin_time) < inspect_timeout_us;
-         ++i) {
-      ++last_macro_idx_;
-      if (last_macro_idx_ >= total_used_macro_block_count) {
-        last_macro_idx_ = -1; // finished this round
+    int64_t remaining = MAX_SEARCH_COUNT_PER_ROUND;
+    while (remaining > 0 && check_count < max_check_count_per_round
+        && ObTimeUtility::current_time() - begin_time < inspect_timeout_us) {
+      const uint64_t start = last_macro_idx_ + 1;
+      if (start >= stats.total_blocks) {
+        last_macro_idx_ = -1;
         break;
       }
-
-      const MacroBlockId &macro_id = macro_ids.at(last_macro_idx_);
-      ObMacroBlockInfo block_info;
-      ObStorageObjectHandle macro_block_handle;
-      if (OB_FAIL(blk_mgr_.get_macro_block_info(macro_id, block_info,
-                                                macro_block_handle))) {
-      } else if (OB_UNLIKELY(block_info.is_free_)) {
-        // do nothing, this MacroBlock has been released. skip this MacroBlock
-        // and continue.
-      } else if (!block_info.is_free_ && block_info.ref_cnt_ > 0
-                 && (begin_time - block_info.access_time_) >
-                        ACCESS_TIME_INTERVAL) {
+      storage_io::BlockAddress candidates[128]{};
+      const size_t span = std::min<int64_t>(remaining, sizeof(candidates) / sizeof(candidates[0]));
+      size_t count = 0;
+      if (OB_FAIL(convert_block_status(blk_mgr_.data_file_->inspect_blocks(
+          start, begin_time - ACCESS_TIME_INTERVAL, {candidates, span}, count)))) {
+        break;
+      }
+      last_macro_idx_ = start + span - 1;
+      remaining -= span;
+      for (size_t i = 0; i < count; ++i) {
+        const auto &block = candidates[i];
+        const MacroBlockId macro_id(block.generation, block.index, 0);
         ++check_count;
-        LOG_INFO("check macro block", K(block_info), "time_interval",
-                 begin_time - block_info.access_time_);
-        if (OB_FAIL(check_block(macro_block_handle))) {
+        const int check_ret = check_block(macro_id);
+        if (check_ret != OB_SUCCESS && check_ret != OB_ENTRY_NOT_EXIST && check_ret != OB_STATE_NOT_MATCH) {
+          LOG_WARN("failed to inspect data block", K(check_ret), K(macro_id));
+        }
+        if (check_count >= max_check_count_per_round) {
+          last_macro_idx_ = block.index;
+          break;
         }
       }
     }

@@ -293,6 +293,7 @@ int oceanbase::common::convert_block_status(const storage_io::BlockStatus &statu
     case storage_io::BlockCode::InvalidArgument: return OB_INVALID_ARGUMENT;
     case storage_io::BlockCode::InvalidHeader: return OB_INVALID_DATA;
     case storage_io::BlockCode::ChecksumMismatch: return OB_PHYSIC_CHECKSUM_ERROR;
+    case storage_io::BlockCode::NotAllocated: return OB_ENTRY_NOT_EXIST;
     case storage_io::BlockCode::StaleBlock: return OB_STATE_NOT_MATCH;
     case storage_io::BlockCode::GenerationExhausted: return OB_ERROR_OUT_OF_RANGE;
     case storage_io::BlockCode::Exhausted: return OB_SERVER_OUTOF_DISK_SPACE;

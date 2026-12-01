@@ -1036,11 +1036,6 @@ int ObObjectReaderWriter::inner_write_block(
   return ret;
 }
 
-void ObObjectReaderWriter::get_cur_block(blocksstable::MacroBlockId &macro_id)
-{
-  lib::ObMutexGuard guard(mutex_);
-  macro_id = object_handle_.get_macro_id();
-}
 
 int ObObjectReaderWriter::write_block(
     ObObjectWriteSession &write_session,

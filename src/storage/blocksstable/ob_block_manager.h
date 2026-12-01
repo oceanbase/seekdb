@@ -19,42 +19,16 @@
 
 #include "share/io_request.h"
 #include "lib/atomic/ob_atomic.h"
-#include "lib/hash/ob_hashset.h"
-#include "lib/hash/ob_linear_hash_map.h"
-#include "lib/lock/ob_bucket_lock.h"
 #include "storage/blocksstable/ob_block_sstable_struct.h"
 #include "storage/blocksstable/ob_macro_block_checker.h"
 #include "storage/blocksstable/ob_storage_object_handle.h"
 #include "storage/blocksstable/ob_storage_object_rw_info.h"
-#include "storage/tablet/ob_tablet_block_aggregated_info.h"
 
 namespace oceanbase
 {
 
-namespace storage
-{
-class ObLocalStorageMetaService;
-class ObTabletHandle;
-struct ObTabletBlockInfo;
-}
-
 namespace blocksstable
 {
-
-struct ObMacroBlocksWriteCtx;
-class ObObjectManager;
-
-struct ObMacroBlockInfo final
-{
-public:
-  ObMacroBlockInfo() : ref_cnt_(0),  is_free_(false), access_time_(0) {}
-  ~ObMacroBlockInfo() = default;
-  TO_STRING_KV(K_(ref_cnt), K_(is_free), K_(access_time));
-public:
-  int32_t ref_cnt_;
-  bool is_free_;
-  int64_t access_time_;
-};
 
 struct ObBadBlockInfo final
 {
@@ -129,210 +103,36 @@ public:
       const int64_t new_data_file_disk_percentage,
       const int64_t reserved_size);
 
-  // reference count interfaces
+  int hold_blocks(rust::Slice<const storage_io::BlockMember> members,
+      storage_io::BlockGroupHandle &group) const;
   int inc_ref(const MacroBlockId &macro_id);
   int dec_ref(const MacroBlockId &macro_id);
-  // If update_to_max_time is true, it means modify the last_write_time_ of the block to max,
-  // which is used to skip the bad block inspection.
-  int update_write_time(const MacroBlockId &macro_id, const bool update_to_max_time = false);
 
-  // mark and sweep
   int get_marker_status(ObMacroBlockMarkerStatus &status);
-  void mark_and_sweep();
   int first_mark_device();
 
   bool is_started() { return is_started_; }
-private:
-  struct BlockInfo
-  {
-    int64_t ref_cnt_;
-    int64_t access_time_;
-    int64_t last_write_time_;
-    BlockInfo() : ref_cnt_(0), access_time_(0), last_write_time_(INT64_MAX) {}
-    void reset()
-    {
-      ref_cnt_ = 0;
-      access_time_ = 0;
-      last_write_time_ = INT64_MAX;
-    }
-    TO_STRING_KV(K_(ref_cnt), K_(access_time), K_(last_write_time));
-  };
-
-  class GetAllMacroBlockIdFunctor final
-  {
-  public:
-    GetAllMacroBlockIdFunctor(common::ObIArray<MacroBlockId> &block_ids)
-      : ret_code_(common::OB_SUCCESS), block_ids_(block_ids) {}
-    ~GetAllMacroBlockIdFunctor() = default;
-
-    bool operator()(const MacroBlockId &key, const BlockInfo &value);
-    int get_ret_code() const { return ret_code_; }
-
-  private:
-    int ret_code_;
-    common::ObIArray<MacroBlockId> &block_ids_;
-  };
-
-  class LimitedIterGetBlockFunctor final
-  {
-  public:
-    LimitedIterGetBlockFunctor(common::ObIArray<MacroBlockId> &block_ids, int64_t max_iteration)
-        : ret_code_(common::OB_SUCCESS), block_ids_(block_ids), max_iteration_(max_iteration)
-    {}
-    ~LimitedIterGetBlockFunctor() = default;
-
-    bool operator()(const MacroBlockId &key, const BlockInfo &value);
-    int get_ret_code() const
-    {
-      return ret_code_;
-    }
-    int ret_code_;
-    common::ObIArray<MacroBlockId> &block_ids_;
-    int64_t max_iteration_;
-  };
 
 private:
-  static constexpr double MARK_THRESHOLD = 0.2;
-  static const int64_t DEFAULT_LOCK_BUCKET_COUNT = 2048;
-  static const int64_t DEFAULT_PENDING_FREE_COUNT = 1024;
+  static const int64_t RECYCLE_DELAY_US = 30 * 1000 * 1000;
+  static const int64_t INSPECT_DELAY_US = 1 * 1000 * 1000;
 
-  static const int64_t RECYCLE_DELAY_US = 30 * 1000 * 1000; // 30s
-  static const int64_t INSPECT_DELAY_US = 1  * 1000 * 1000; // 1s
-
-  typedef common::ObLinearHashMap<MacroBlockId, BlockInfo, common::UniqueMemMgrTag> BlockMap;
-  typedef common::ObLinearHashMap<MacroBlockId, bool> MacroBlkIdMap;
-
-  class GetOldestHoldBlockFunctor final
-  {
-  public:
-    GetOldestHoldBlockFunctor(
-        common::hash::ObHashSet<MacroBlockId, common::hash::NoPthreadDefendMode> &id_set,
-        ObSimpleMacroBlockInfo &info)
-      : ret_code_(common::OB_SUCCESS),
-        macro_id_set_(id_set),
-        oldest_hold_block_info_(info)
-    {}
-    ~GetOldestHoldBlockFunctor() = default;
-    bool operator()(const MacroBlockId &key, const BlockInfo &value);
-    int get_ret_code() const { return ret_code_; }
-  private:
-    int ret_code_;
-    common::hash::ObHashSet<MacroBlockId, common::hash::NoPthreadDefendMode> &macro_id_set_;
-    ObSimpleMacroBlockInfo &oldest_hold_block_info_;
-  };
-
-  class GetPendingFreeBlockFunctor final
-  {
-  public:
-    GetPendingFreeBlockFunctor(
-        const int64_t max_free_blk_cnt,
-        MacroBlkIdMap &blk_map,
-        int64_t &hold_count)
-      : ret_code_(common::OB_SUCCESS),
-        max_free_blk_cnt_(max_free_blk_cnt),
-        blk_map_(blk_map),
-        hold_count_(hold_count)
-    {}
-    ~GetPendingFreeBlockFunctor() = default;
-
-    bool operator()(const MacroBlockId &key, const BlockInfo &value);
-    int get_ret_code() const { return ret_code_; }
-
-  private:
-    int ret_code_;
-    int64_t max_free_blk_cnt_;
-    MacroBlkIdMap &blk_map_;
-    int64_t &hold_count_;
-  };
-
-  class DoBlockSweepFunctor final
-  {
-  public:
-    DoBlockSweepFunctor(ObBlockManager& block_manager)
-      : ret_code_(common::OB_SUCCESS),
-        block_manager_(block_manager)
-    {}
-    ~DoBlockSweepFunctor() = default;
-
-    bool operator()(const MacroBlockId &macro_id, const bool can_free);
-    int get_ret_code() const { return ret_code_; }
-
-  private:
-    int ret_code_;
-    ObBlockManager& block_manager_;
-  };
-
-private:
-  int get_macro_block_info(const MacroBlockId &macro_id,
-                           ObMacroBlockInfo &macro_block_info,
-                           ObStorageObjectHandle &macro_block_handle);
   bool is_bad_block(const MacroBlockId &macro_block_id);
-  int mark_macro_blocks(
-      MacroBlkIdMap &mark_info,
-      common::hash::ObHashSet<MacroBlockId, common::hash::NoPthreadDefendMode> &macro_id_set,
-      ObMacroBlockMarkerStatus &tmp_status);
-  int mark_held_block(
-      const MacroBlockId &macro_id,
-      MacroBlkIdMap &mark_info,
-      common::hash::ObHashSet<MacroBlockId, common::hash::NoPthreadDefendMode> &macro_id_set,
-      ObMacroBlockMarkerStatus &tmp_status);
-  int mark_local_storage_blocks(
-      MacroBlkIdMap &mark_info,
-      common::hash::ObHashSet<MacroBlockId, common::hash::NoPthreadDefendMode> &macro_id_set,
-      ObMacroBlockMarkerStatus &tmp_status);
-  int mark_tablet_block(
-      MacroBlkIdMap &mark_info,
-      storage::ObTabletHandle &handle,
-      common::hash::ObHashSet<MacroBlockId, common::hash::NoPthreadDefendMode> &macro_id_set,
-      ObMacroBlockMarkerStatus &tmp_status);
-  int do_mark_tablet_block(
-      const ObTabletBlockInfo &block_info,
-      MacroBlkIdMap &mark_info,
-      common::hash::ObHashSet<MacroBlockId, common::hash::NoPthreadDefendMode> &macro_id_set,
-      ObMacroBlockMarkerStatus &tmp_status);
-  int mark_sstable_blocks(
-      MacroBlkIdMap &mark_info,
-      storage::ObTabletHandle &handle,
-      common::hash::ObHashSet<MacroBlockId, common::hash::NoPthreadDefendMode> &macro_id_set,
-      ObMacroBlockMarkerStatus &tmp_status);
-  int mark_sstable_meta_block(
-      const blocksstable::ObSSTable &sstable,
-      MacroBlkIdMap &mark_info,
-      common::hash::ObHashSet<MacroBlockId, common::hash::NoPthreadDefendMode> &macro_id_set,
-      ObMacroBlockMarkerStatus &tmp_status);
-  int mark_tablet_meta_blocks(
-      MacroBlkIdMap &mark_info,
-      storage::ObTabletHandle &handle,
-      common::hash::ObHashSet<MacroBlockId, common::hash::NoPthreadDefendMode> &macro_id_set,
-      ObMacroBlockMarkerStatus &tmp_status);
-  int do_sweep(MacroBlkIdMap &mark_info);
-  int sweep_one_block(const MacroBlockId& macro_id);
-
-  int update_mark_info(
-      const MacroBlockId &macro_id,
-      MacroBlkIdMap &mark_info);
-  void update_marker_status(const ObMacroBlockMarkerStatus &tmp_status);
-  void disable_mark_sweep() { ATOMIC_SET(&is_mark_sweep_enabled_, false); }
-  void enable_mark_sweep() { ATOMIC_SET(&is_mark_sweep_enabled_, true); }
-  bool is_mark_sweep_enabled() const { return ATOMIC_LOAD(&is_mark_sweep_enabled_); }
-
   int extend_file_size_if_need();
-  int allocate_id(MacroBlockId &id);
-  void release_block(const MacroBlockId &id);
   int open_file(int64_t reserved_size);
   int make_growth_policy(storage_io::BlockGrowth &policy) const;
   int64_t get_max_block_size(int64_t reserved_size) const;
 
 private:
-  class MarkBlockTask : public common::ObTimerTask
+  class MaintainBlockFileTask : public common::ObTimerTask
   {
   public:
-    MarkBlockTask(ObBlockManager &blk_mgr)
+    MaintainBlockFileTask(ObBlockManager &blk_mgr)
         : blk_mgr_(blk_mgr)
     {
       disable_timeout_check();
     }
-    virtual ~MarkBlockTask() = default;
+    virtual ~MaintainBlockFileTask() = default;
     virtual void runTimerTask() override;
 
   private:
@@ -348,7 +148,7 @@ private:
     void reset();
 
   private:
-    int check_block(ObStorageObjectHandle &macro_block_handle);
+    int check_block(const MacroBlockId &macro_id);
     void inspect_bad_block();
 
   private:
@@ -366,17 +166,9 @@ private:
 private:
   friend class InspectBadBlockTask;
 
-  ObBucketLock bucket_lock_;
-  BlockMap block_map_;
-
   int64_t default_block_size_;
-  ObMacroBlockMarkerStatus marker_status_;
-  common::SpinRWLock marker_lock_;
 
-  bool is_mark_sweep_enabled_;
-  common::SpinRWLock sweep_lock_;
-
-  MarkBlockTask mark_block_task_;
+  MaintainBlockFileTask maintain_block_file_task_;
   InspectBadBlockTask inspect_bad_block_task_;
   common::ObTimer timer_;
 
@@ -387,7 +179,6 @@ private:
   char data_path_[common::OB_MAX_FILE_NAME_LENGTH];
   int64_t initial_file_size_;
   int64_t disk_percentage_;
-  int64_t alloc_num_;
 
   bool is_inited_;
   bool is_started_;

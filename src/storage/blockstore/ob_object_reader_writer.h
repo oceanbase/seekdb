@@ -265,7 +265,6 @@ public:
   ~ObObjectReaderWriter();
   int init();
   void reset();
-  void get_cur_block(blocksstable::MacroBlockId &macro_id);
   static int async_read(const ObObjectReadInfo &read_info, ObObjectReadHandle &object_io_handle,
       std::unique_ptr<storage_io::CallbackAdapter> callback = nullptr);
   static int parse_data_from_object(

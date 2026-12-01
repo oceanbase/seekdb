@@ -228,6 +228,28 @@ fn conflicting_recovery_identities_prevent_reuse() {
     ));
 }
 
+#[test]
+fn recovered_group_owns_blocks_across_startup_and_reader_lifetimes() {
+    let directory = Directory::new();
+    let mut recovery = directory.open(2, false);
+    let id = BlockId::new(1, 70).unwrap();
+    let durable = recovery.recover(&[data_member(id)]).unwrap();
+    let reader = durable.clone();
+    let ready = recovery.finish_marking().unwrap();
+    assert!(matches!(ready.allocate(), Err(BlockError::Exhausted)));
+    drop(durable);
+    assert!(ready.region(id, 0..1).is_ok());
+    drop(reader);
+    let replacement = ready.allocate().unwrap();
+    assert_eq!(replacement.index(), id.index());
+    assert_eq!(replacement.generation(), id.generation() + 1);
+    assert!(matches!(ready.region(id, 0..1), Err(BlockError::StaleBlock(1))));
+}
+
+fn data_member(id: BlockId) -> BlockMember {
+    BlockMember { id, kind: BlockKind::Data }
+}
+
 fn indices(blocks: &[BlockId]) -> Vec<u64> {
     blocks.iter().map(|block| block.index()).collect()
 }
@@ -1171,6 +1193,44 @@ fn allocation_reclaims_retired_lease_before_trying_growth() {
         first.index()
     );
     assert_eq!(owner.snapshot().capacity, BLOCK * 2);
+}
+
+#[test]
+fn published_group_and_inflight_read_keep_block_alive_after_writer_drops() {
+    let directory = Directory::new();
+    let owner = directory.open(2, false).finish_marking().unwrap();
+    let (id, writer) = owner
+        .allocate_owned(growth_policy(2), SpaceBudget::default())
+        .unwrap();
+    owner.region(id, 0..4).unwrap().write_at(b"keep", 0).result.unwrap();
+    let published = owner.hold(&[data_member(id), data_member(id)]).unwrap();
+    let reader = published.clone();
+    drop(writer);
+    drop(published);
+    assert!(matches!(owner.allocate(), Err(BlockError::Exhausted)));
+    let read = owner.region(id, 0..4).unwrap();
+    drop(reader);
+    assert!(matches!(owner.allocate(), Err(BlockError::Exhausted)));
+    let mut bytes = [0; 4];
+    read.read_at(&mut bytes, 0).result.unwrap();
+    assert_eq!(&bytes, b"keep");
+    drop(read);
+    let next = owner.allocate().unwrap();
+    assert_eq!(next.index(), id.index());
+    assert_ne!(next, id);
+}
+
+#[test]
+fn failed_group_hold_does_not_keep_earlier_blocks() {
+    let directory = Directory::new();
+    let owner = directory.open(3, false).finish_marking().unwrap();
+    let (first, writer) = owner
+        .allocate_owned(growth_policy(3), SpaceBudget::default())
+        .unwrap();
+    let later = BlockId::new(2, first.generation()).unwrap();
+    assert!(matches!(owner.hold(&[data_member(first), data_member(later)]), Err(BlockError::NotAllocated(2))));
+    drop(writer);
+    assert_eq!(indices(&owner.allocate_many(2).unwrap()), [2, 1]);
 }
 
 #[test]

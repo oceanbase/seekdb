@@ -29,55 +29,22 @@ namespace blocksstable
 
 using namespace oceanbase::storage;
 
-ObStorageObjectHandle::~ObStorageObjectHandle()
-{
-  reset();
-}
+ObStorageObjectHandle::~ObStorageObjectHandle() = default;
 
-ObStorageObjectHandle::ObStorageObjectHandle(const ObStorageObjectHandle &other)
-{
-  *this = other;
-}
+ObStorageObjectHandle::ObStorageObjectHandle(const ObStorageObjectHandle &other) = default;
 
-ObStorageObjectHandle &ObStorageObjectHandle::operator=(const ObStorageObjectHandle &other)
-{
-  int ret = OB_SUCCESS;
-  if (&other != this) {
-    reset();
-    io_handle_ = other.io_handle_;
-    macro_id_ = other.macro_id_;
-    if (macro_id_.is_valid()) {
-      if (OB_FAIL(OB_SERVER_BLOCK_MGR.inc_ref(macro_id_))) {
-      }
-      if (OB_FAIL(ret)) {
-        macro_id_.reset();
-      }
-    }
-  }
-  return *this;
-}
+ObStorageObjectHandle &ObStorageObjectHandle::operator=(const ObStorageObjectHandle &other) = default;
 
 void ObStorageObjectHandle::reset()
 {
   io_handle_.reset();
-  reset_macro_id();
+  group_.reset();
+  macro_id_.reset();
 }
 
 void ObStorageObjectHandle::reuse()
 {
   reset();
-}
-
-void ObStorageObjectHandle::reset_macro_id()
-{
-  int ret = OB_SUCCESS;
-  if (macro_id_.is_valid()) {
-    if (OB_FAIL(OB_SERVER_BLOCK_MGR.dec_ref(macro_id_))) {
-    } else {
-      macro_id_.reset();
-    }
-  }
-  abort_unless(OB_SUCCESS == ret);
 }
 
 int ObStorageObjectHandle::report_bad_block() const
@@ -112,11 +79,13 @@ int ObStorageObjectHandle::async_read(const ObStorageObjectReadInfo &read_info,
   if (OB_UNLIKELY(!read_info.is_valid())) {
     ret = OB_INVALID_ARGUMENT;
   } else {
-    reuse();
-    if (OB_FAIL(ObBlockManager::submit_handle_read(
+    ObStorageObjectHandle next;
+    ret = next.set_macro_block_id(read_info.macro_block_id_);
+    reset();
+    if (OB_SUCC(ret) && OB_SUCC(ret = ObBlockManager::submit_handle_read(
         read_info.macro_block_id_, read_info.offset_, read_info.size_, read_info.io_desc_,
-        read_info.io_timeout_ms_, std::move(callback), io_handle_))) {
-    } else if (OB_FAIL(set_macro_block_id(read_info.macro_block_id_))) {
+        read_info.io_timeout_ms_, std::move(callback), next.io_handle_))) {
+      *this = next;
     }
   }
   return ret;
@@ -156,20 +125,16 @@ int ObStorageObjectHandle::get_io_time_us(int64_t &io_time_us) const
 
 int ObStorageObjectHandle::set_macro_block_id(const MacroBlockId &macro_block_id)
 {
-  int ret = common::OB_SUCCESS;
-
-  if (macro_id_.is_valid()) {
-    ret = common::OB_ERR_SYS;
-    LOG_ERROR("cannot set macro block id twice", K(ret), K(macro_block_id), K(*this));
-  } else if (!macro_block_id.is_valid()) {
-    ret = common::OB_INVALID_ARGUMENT;
-  } else {
+  if (macro_id_.is_valid()) { return OB_ERR_SYS; }
+  if (!macro_block_id.is_valid()) { return OB_INVALID_ARGUMENT; }
+  const storage_io::BlockMember member{
+      {static_cast<uint64_t>(macro_block_id.block_index()), macro_block_id.write_seq()},
+      storage_io::BlockKind::Metadata};
+  auto group = storage_io::new_block_group();
+  const int ret = OB_SERVER_BLOCK_MGR.hold_blocks({&member, 1}, *group);
+  if (ret == OB_SUCCESS) {
+    group_ = std::make_shared<rust::Box<storage_io::BlockGroupHandle>>(std::move(group));
     macro_id_ = macro_block_id;
-    if (OB_FAIL(OB_SERVER_BLOCK_MGR.inc_ref(macro_id_))) {
-    }
-    if (OB_FAIL(ret)) {
-      macro_id_.reset();
-    }
   }
   return ret;
 }

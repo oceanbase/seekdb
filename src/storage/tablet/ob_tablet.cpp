@@ -25,6 +25,7 @@
 #include "storage/compaction/ob_tablet_scheduler.h"
 #include "storage/access/ob_table_scan_iterator.h"
 #include "storage/access/ob_rows_info.h"
+#include "storage/blocksstable/ob_block_manager.h"
 #include "storage/blocksstable/ob_shared_macro_block_manager.h"
 #include "storage/ddl/ob_tablet_ddl_kv.h"
 #include "storage/tablet/ob_tablet_medium_info_reader.h"
@@ -47,6 +48,7 @@
 #include "storage/tablet/ob_tablet_mds_table_mini_merger.h"
 #include "share/ob_tablet_local_checksum_operator.h"
 #include "share/ob_structured_event_logger.h"
+#include <vector>
 namespace oceanbase
 {
 using namespace memtable;
@@ -152,6 +154,72 @@ int ObTableStoreCache::init(
   return ret;
 }
 
+class TabletBlockGroup final
+{
+public:
+  TabletBlockGroup() : blocks_(storage_io::new_block_group()) {}
+  ~TabletBlockGroup()
+  {
+    if (counted_shared_ == 0) {
+      return;
+    }
+    auto *manager = server_service<ObSharedMacroBlockMgr>();
+    if (manager != nullptr) {
+      for (size_t i = 0; i < counted_shared_; ++i) {
+        const auto &entry = shared_[i];
+        const int ret = manager->free_block(entry.shared_macro_id_, entry.occupy_size_);
+        if (OB_SUCCESS != ret) {
+          LOG_ERROR_RET(ret, "failed to release shared block occupancy", K(entry));
+        }
+      }
+    }
+  }
+
+  int add_shared(const ObTabletBlockInfo &entry)
+  {
+    try {
+      shared_.emplace_back(entry.macro_id_, entry.occupy_size_);
+    } catch (const std::bad_alloc &) {
+      return OB_ALLOCATE_MEMORY_FAILED;
+    }
+    return OB_SUCCESS;
+  }
+
+  int hold(rust::Slice<const storage_io::BlockMember> members)
+  {
+    int ret = OB_SERVER_BLOCK_MGR.hold_blocks(members, *blocks_);
+    if (OB_SUCC(ret) && !shared_.empty()) {
+      auto *manager = server_service<ObSharedMacroBlockMgr>();
+      if (OB_ISNULL(manager)) {
+        ret = OB_ERR_UNEXPECTED;
+      } else {
+        while (OB_SUCC(ret) && counted_shared_ < shared_.size()) {
+          const auto &entry = shared_[counted_shared_];
+          if (OB_FAIL(manager->add_block(entry.shared_macro_id_, entry.occupy_size_))) {
+          } else {
+            ++counted_shared_;
+          }
+        }
+      }
+    }
+    return ret;
+  }
+
+  void set_published(bool published) { blocks_->set_published(published); }
+
+private:
+  rust::Box<storage_io::BlockGroupHandle> blocks_;
+  std::vector<ObSharedBlockInfo> shared_;
+  size_t counted_shared_ = 0;
+};
+
+void ObTablet::set_group_published(const std::shared_ptr<TabletBlockGroup> &group, bool published)
+{
+  if (group) {
+    group->set_published(published);
+  }
+}
+
 template <typename T1,
           typename T2,
           std::size_t expected_size,
@@ -188,13 +256,14 @@ ObTablet::ObTablet(const bool is_external_tablet)
     ddl_data_cache_(),
     truncate_info_cache_(),
     table_store_cache_(),
+    block_group_(),
     gc_occupy_flag_(false),
     hold_ref_cnt_(false),
     is_inited_(false),
     is_external_tablet_(is_external_tablet)
 {
 #if defined(__x86_64__) && !defined(_WIN32)
-  check_size<ObTablet, ObRowkeyReadInfo, 1360>();
+  check_size<ObTablet, ObRowkeyReadInfo, 1376>();
 #endif
   MEMSET(memtables_, 0x0, sizeof(memtables_));
 }
@@ -233,6 +302,7 @@ void ObTablet::reset()
   version_ = TABLET_PAYLOAD_VERSION;
   length_ = 0;
   next_tablet_ = nullptr;
+  block_group_.reset();
   hold_ref_cnt_ = false;
   is_inited_ = false;
 }
@@ -1768,8 +1838,7 @@ int ObTablet::deserialize(
     if (OB_SUCC(ret)) {
       pos = new_pos;
       is_inited_ = true;
-      // must succeed if hold_ref_cnt_ has been set to true
-      hold_ref_cnt_ = true;
+      hold_ref_cnt_ = !block_group_;
       LOG_INFO("succeed to deserialize current tablet format", K(ret), KPC(this), K(header));
     }
   }
@@ -1887,19 +1956,18 @@ int ObTablet::inc_macro_ref_cnt()
 int ObTablet::inner_inc_macro_ref_cnt()
 {
   int ret = OB_SUCCESS;
-  if (OB_FAIL(check_meta_addr())) {
+  if (block_group_) {
+    // A persisted Tablet reloads with the ownership of the same disk version.
+  } else if (OB_FAIL(check_meta_addr())) {
   } else if (OB_UNLIKELY(!is_empty_shell() && macro_info_addr_.is_none_object())) {
     ret = OB_ERR_UNEXPECTED;
     LOG_ERROR("normal tablet's macro_info_addr_ shouldn't be none object", K(ret), KPC(this));
   } else if (macro_info_addr_.is_none_object() || is_empty_shell()) {
     if (OB_FAIL(inc_ref_without_aggregated_info())) {
+    } else {
+      hold_ref_cnt_ = true;
     }
-  } else {
-    if (OB_FAIL(inc_ref_with_aggregated_info())) {
-    }
-  }
-  if (OB_SUCC(ret)) {
-    hold_ref_cnt_ = true;
+  } else if (OB_FAIL(inc_ref_with_aggregated_info())) {
   }
   return ret;
 }
@@ -1907,107 +1975,59 @@ int ObTablet::inner_inc_macro_ref_cnt()
 int ObTablet::inc_ref_with_aggregated_info()
 {
   int ret = OB_SUCCESS;
-    ObArenaAllocator allocator("IncMacroRef", OB_MALLOC_NORMAL_BLOCK_SIZE);
-    ObTabletMacroInfo *macro_info = nullptr;
-    bool in_memory = true;
-    bool inc_tablet_ref = false;
-    bool inc_other_ref = false;
-    ObMacroInfoIterator info_iter;
-
-    if (OB_FAIL(load_macro_info(allocator, macro_info, in_memory))) {
-    } else if (OB_FAIL(info_iter.init(ObTabletMacroType::MAX, *macro_info))) {
-    } else if (OB_FAIL(inc_addr_ref_cnt(tablet_addr_, inc_tablet_ref))) {
-    } else if (OB_FAIL(inc_ref_with_macro_iter(info_iter, inc_other_ref))) {
-    }
-    if (OB_FAIL(ret)) {
-      if (inc_tablet_ref) {
-        dec_addr_ref_cnt(tablet_addr_);
-      }
-      if (inc_other_ref) {
-        int tmp_ret = OB_SUCCESS;
-        if (OB_TMP_FAIL(info_iter.reuse())) {
-        } else {
-          dec_ref_with_macro_iter(info_iter);
-        }
-      }
-    }
-    if (OB_NOT_NULL(macro_info) && !in_memory) {
-      macro_info->reset();
-    }
-
+  ObArenaAllocator allocator("TabletBlocks");
+  ObTabletMacroInfo *macro_info = nullptr;
+  bool in_memory = true;
+  ObMacroInfoIterator iter;
+  if (OB_FAIL(load_macro_info(allocator, macro_info, in_memory))) {
+  } else if (OB_FAIL(iter.init(ObTabletMacroType::MAX, *macro_info))) {
+  } else if (OB_FAIL(hold_aggregated_blocks(iter))) {
+  }
+  if (macro_info != nullptr && !in_memory) {
+    macro_info->reset();
+  }
   return ret;
 }
 
-int ObTablet::inc_ref_with_macro_iter(ObMacroInfoIterator &macro_iter, bool &inc_success) const
+int ObTablet::hold_aggregated_blocks(ObMacroInfoIterator &iter)
 {
   int ret = OB_SUCCESS;
-  int inc_other_ref_cnt = 0;
-  ObTabletBlockInfo block_info;
-  inc_success = false;
-  ObSArray<MacroBlockId> print_arr;
-  print_arr.set_attr(ObMemAttr("PrintId", ObCtxIds::DEFAULT_CTX_ID));
+  std::shared_ptr<TabletBlockGroup> group;
+  ObSEArray<storage_io::BlockMember, 16> members;
+  try {
+    group = std::make_shared<TabletBlockGroup>();
+  } catch (const std::bad_alloc &) {
+    return OB_ALLOCATE_MEMORY_FAILED;
+  }
+
+  const auto add = [&](const MacroBlockId &id, storage_io::BlockKind kind) -> int {
+    if (id.block_index() <= 0) {
+      return OB_INVALID_DATA;
+    }
+    return members.push_back(storage_io::BlockMember{
+        {static_cast<uint64_t>(id.block_index()), id.write_seq()}, kind});
+  };
+  if (tablet_addr_.is_block()) {
+    ret = add(tablet_addr_.block_id(), storage_io::BlockKind::Metadata);
+  }
+
+  ObTabletBlockInfo entry;
   while (OB_SUCC(ret)) {
-    block_info.reset();
-    if (OB_FAIL(macro_iter.get_next(block_info))) {
-      if (OB_ITER_END != ret) {
+    if (OB_FAIL(iter.get_next(entry))) {
+      if (OB_ITER_END == ret) {
+        ret = OB_SUCCESS;
       }
-    } else if (OB_FAIL(OB_STORAGE_OBJECT_MGR.inc_ref(block_info.macro_id_))) {
-    } else if (FALSE_IT(inc_other_ref_cnt++)) {
-    } else if (ObTabletMacroType::SHARED_DATA_BLOCK == block_info.block_type_
-        && (OB_ISNULL(::oceanbase::share::server_service<::oceanbase::blocksstable::ObSharedMacroBlockMgr>())
-            || OB_FAIL(::oceanbase::share::server_service<::oceanbase::blocksstable::ObSharedMacroBlockMgr>()->add_block(
-                block_info.macro_id_, block_info.occupy_size_)))) {
-      if (OB_SUCC(ret)) {
-        ret = OB_ERR_UNEXPECTED;
-      }
+      break;
     }
-    int tmp_ret = OB_SUCCESS;
-    if (OB_FAIL(ret)) {
-      // do nothing
-    } else if (OB_TMP_FAIL(print_arr.push_back(block_info.macro_id_))) {
-    } else if (MAX_PRINT_COUNT == print_arr.size()) {
-      print_arr.reuse();
+    const bool shared = entry.block_type_ == ObTabletMacroType::SHARED_DATA_BLOCK;
+    const bool data = shared || entry.block_type_ == ObTabletMacroType::DATA_BLOCK;
+    if (OB_FAIL(add(entry.macro_id_, data ? storage_io::BlockKind::Data : storage_io::BlockKind::Metadata))) {
+    } else if (shared && OB_FAIL(group->add_shared(entry))) {
     }
   }
-  if (0 != print_arr.count()) {
-    print_arr.reuse();
+  if (OB_SUCC(ret) && OB_SUCC(ret = group->hold({members.get_data(), static_cast<size_t>(members.count())}))) {
+    block_group_ = std::move(group);
   }
-
-  if (OB_LIKELY(OB_ITER_END == ret) || OB_SUCC(ret)) {
-    inc_success = true;
-    ret = OB_SUCCESS;
-  } else if (inc_other_ref_cnt > 0) {
-    int tmp_ret = OB_SUCCESS;
-    if (OB_TMP_FAIL(macro_iter.reuse())) {
-    } else {
-      for (int64_t i = 0; i < inc_other_ref_cnt; i++) {
-        block_info.reset();
-        if (OB_TMP_FAIL(macro_iter.get_next(block_info))) {
-        } else if (OB_TMP_FAIL(OB_STORAGE_OBJECT_MGR.dec_ref(block_info.macro_id_))) {
-        } else if (ObTabletMacroType::SHARED_DATA_BLOCK == block_info.block_type_
-            && OB_NOT_NULL(::oceanbase::share::server_service<::oceanbase::blocksstable::ObSharedMacroBlockMgr>())
-            && OB_TMP_FAIL(::oceanbase::share::server_service<::oceanbase::blocksstable::ObSharedMacroBlockMgr>()->free_block(
-                block_info.macro_id_, block_info.occupy_size_))) {
-          LOG_WARN("fail to rollback shared macro block accounting", K(tmp_ret), K(block_info));
-        }
-        if (OB_TMP_FAIL(tmp_ret)) {
-          // do nothing
-        } else if (OB_TMP_FAIL(print_arr.push_back(block_info.macro_id_))) {
-        } else if (MAX_PRINT_COUNT == print_arr.size()) {
-          print_arr.reuse();
-        }
-      }
-      if (0 != print_arr.count()) {
-        print_arr.reuse();
-      }
-    }
-  }
-
-  FLOG_INFO("the tablet that inner increases ref cnt is",
-      K(ret), K(hold_ref_cnt_), "tablet_id", tablet_meta_.tablet_id_,
-      K(table_store_addr_.addr_), K(storage_schema_addr_.addr_),
-      K(tablet_addr_), KP(this), K(macro_iter), K(lbt()));
-
   return ret;
 }
 
@@ -2044,19 +2064,11 @@ int ObTablet::inc_ref_without_aggregated_info()
 
 void ObTablet::dec_macro_ref_cnt()
 {
-  int ret = OB_SUCCESS;
-  if (OB_UNLIKELY(!hold_ref_cnt_)) {
-    FLOG_INFO("tablet doesn't hold ref cnt, no need to dec ref cnt",
-      K(is_inited_), K(tablet_meta_.tablet_id_),
-      K(table_store_addr_.addr_), K(tablet_addr_), KP(this), K(lbt()));
-  } else if (OB_FAIL(check_meta_addr())) {
-  } else if (OB_UNLIKELY(!is_empty_shell() && macro_info_addr_.is_none_object())) {
-    ret = OB_ERR_UNEXPECTED;
-    LOG_ERROR("normal tablet's macro_info_addr_ shouldn't be none object", K(ret), KPC(this));
-  } else if (macro_info_addr_.is_none_object() || is_empty_shell()) {
+  if (block_group_) {
+    block_group_.reset();
+  } else if (hold_ref_cnt_ && OB_SUCCESS == check_meta_addr()) {
     dec_ref_without_aggregated_info();
-  } else {
-    dec_ref_with_aggregated_info();
+    hold_ref_cnt_ = false;
   }
 }
 
@@ -2069,67 +2081,6 @@ void ObTablet::dec_ref_without_aggregated_info()
   dec_addr_ref_cnt(table_store_addr_.addr_);
   dec_addr_ref_cnt(storage_schema_addr_.addr_);
   dec_addr_ref_cnt(tablet_addr_);
-}
-
-void ObTablet::dec_ref_with_aggregated_info()
-{
-  int ret = OB_SUCCESS;
-    ObArenaAllocator allocator("DecMacroRef", OB_MALLOC_NORMAL_BLOCK_SIZE);
-    ObTabletMacroInfo *macro_info = nullptr;
-    bool in_memory = true;
-    ObMacroInfoIterator info_iter;
-    if (OB_FAIL(load_macro_info(allocator, macro_info, in_memory))) {
-    } else if (OB_FAIL(info_iter.init(ObTabletMacroType::MAX, *macro_info))) {
-    } else {
-      dec_addr_ref_cnt(tablet_addr_);
-      dec_ref_with_macro_iter(info_iter);
-    }
-    if (OB_NOT_NULL(macro_info) && !in_memory) {
-      macro_info->reset();
-    }
-
-    FLOG_INFO("the tablet that decreases ref cnt is",
-        K(is_inited_), K(tablet_meta_.tablet_id_), K(table_store_addr_.addr_),
-        K(storage_schema_addr_.addr_), K(tablet_addr_), KP(this), K(info_iter), K(lbt()));
-}
-
-void ObTablet::dec_ref_with_macro_iter(ObMacroInfoIterator &macro_iter) const
-{
-  int ret = OB_SUCCESS;
-  ObTabletBlockInfo block_info;
-  ObSArray<MacroBlockId> print_arr;
-  print_arr.set_attr(ObMemAttr("PrintId", ObCtxIds::DEFAULT_CTX_ID));
-  while (OB_SUCC(ret)) {
-    block_info.reset();
-    if (OB_FAIL(macro_iter.get_next(block_info))) {
-      if (OB_ITER_END != ret) {
-        LOG_ERROR("fail to get next block info, macro block may leak", K(ret));
-      }
-    } else {
-      if (OB_FAIL(OB_STORAGE_OBJECT_MGR.dec_ref(block_info.macro_id_))) {
-      } else if (ObTabletMacroType::SHARED_DATA_BLOCK == block_info.block_type_
-          && (OB_ISNULL(::oceanbase::share::server_service<::oceanbase::blocksstable::ObSharedMacroBlockMgr>())
-              || OB_FAIL(::oceanbase::share::server_service<::oceanbase::blocksstable::ObSharedMacroBlockMgr>()->free_block(
-                  block_info.macro_id_, block_info.occupy_size_)))) {
-        if (OB_SUCC(ret)) {
-          ret = OB_ERR_UNEXPECTED;
-        }
-      }
-      int tmp_ret = OB_SUCCESS;
-      if (OB_FAIL(ret)) {
-        ret = OB_SUCCESS;
-        // ignore ret, continue
-      } else {
-        if (OB_TMP_FAIL(print_arr.push_back(block_info.macro_id_))) {
-        } else if (MAX_PRINT_COUNT == print_arr.size()) {
-          print_arr.reuse();
-        }
-      }
-    }
-  }
-  if (0 != print_arr.size()) {
-    print_arr.reuse();
-  }
 }
 
 int ObTablet::inc_table_store_ref_cnt(bool &inc_success)

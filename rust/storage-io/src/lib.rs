@@ -32,7 +32,8 @@ mod service;
 pub mod statistics;
 
 pub use block_file::{
-    BlockConfig, BlockFile, BlockId, BlockRegion, BlockSnapshot, ReleaseOutcome, SpaceBudget,
+    BlockConfig, BlockFile, BlockGroup, BlockId, BlockKind, BlockMember, BlockRegion, BlockSnapshot,
+    ReleaseOutcome, SpaceBudget,
     UnmarkedBlockFile,
 };
 pub use header::{encode_block_header, validate_block_header, HEADER_PAGE_SIZE};

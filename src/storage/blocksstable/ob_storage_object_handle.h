@@ -71,9 +71,9 @@ public:
 
 private:
   int set_macro_block_id(const MacroBlockId &macro_block_id);
-  void reset_macro_id();
   int report_bad_block() const;
 
+  std::shared_ptr<rust::Box<storage_io::BlockGroupHandle>> group_;
   MacroBlockId macro_id_;
   common::ObIOHandle io_handle_;
 };
