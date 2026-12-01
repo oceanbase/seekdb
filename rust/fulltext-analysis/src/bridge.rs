@@ -53,6 +53,7 @@ mod ffi {
         document_length: usize,
         error: i32,
         invalid_encoding: bool,
+        allocation_failed: bool,
     }
 
     enum ConfigStatus {
@@ -81,7 +82,8 @@ mod ffi {
 
         type Charset;
 
-        fn scan(self: &Charset, text: &[u8], units: &mut Vec<Unit>) -> i32;
+        fn case_expansion(self: &Charset) -> usize;
+        fn scan(self: &Charset, text: &[u8], limit: usize, units: &mut Vec<Unit>) -> i32;
 
         fn normalize(
             self: &Charset,
@@ -154,28 +156,40 @@ fn validate_properties(name: &[u8], json: &[u8], is_utf8mb4: bool) -> ffi::Confi
 
 struct CharsetAdapter<'a>(&'a ffi::Charset);
 
-impl TextSemantics for CharsetAdapter<'_> {
-    type Error = i32;
+enum AdapterError {
+    Database(i32),
+    Allocation,
+}
 
-    fn characters(&mut self, text: &[u8]) -> Result<Vec<Character>, Self::Error> {
+impl From<std::collections::TryReserveError> for AdapterError {
+    fn from(_: std::collections::TryReserveError) -> Self {
+        Self::Allocation
+    }
+}
+
+impl TextSemantics for CharsetAdapter<'_> {
+    type Error = AdapterError;
+
+    fn characters(&mut self, text: &[u8], limit: usize) -> Result<Vec<Character>, Self::Error> {
         let mut units = Vec::new();
-        let error = self.0.scan(text, &mut units);
+        units.try_reserve(text.len().min(limit))?;
+        let error = self.0.scan(text, limit, &mut units);
         if error != 0 {
-            return Err(error);
+            return Err(AdapterError::Database(error));
         }
 
-        Ok(units
-            .into_iter()
-            .map(|unit| Character {
-                start: unit.start,
-                end: unit.end,
-                word: unit.word,
-                english_delimiter: unit.english_delimiter,
-                first_alnum: (unit.first_alnum != usize::MAX).then_some(unit.first_alnum),
-                last_alnum: (unit.last_alnum != usize::MAX).then_some(unit.last_alnum),
-                valid: unit.valid,
-            })
-            .collect())
+        let mut characters = Vec::new();
+        characters.try_reserve(units.len())?;
+        characters.extend(units.into_iter().map(|unit| Character {
+            start: unit.start,
+            end: unit.end,
+            word: unit.word,
+            english_delimiter: unit.english_delimiter,
+            first_alnum: (unit.first_alnum != usize::MAX).then_some(unit.first_alnum),
+            last_alnum: (unit.last_alnum != usize::MAX).then_some(unit.last_alnum),
+            valid: unit.valid,
+        }));
+        Ok(characters)
     }
 
     fn normalize(
@@ -184,49 +198,55 @@ impl TextSemantics for CharsetAdapter<'_> {
         spans: &[Range<usize>],
         stop_words: &[&[u8]],
     ) -> Result<NormalizedBatch, Self::Error> {
-        let spans: Vec<_> = spans
+        let capacity = spans
             .iter()
-            .map(|span| ffi::Span {
-                start: span.start,
-                end: span.end,
-            })
-            .collect();
+            .try_fold(0usize, |total, span| total.checked_add(span.len()))
+            .and_then(|total| total.checked_mul(self.0.case_expansion()))
+            .ok_or(AdapterError::Allocation)?;
+        let mut offsets = Vec::new();
+        offsets.try_reserve(spans.len())?;
+        offsets.extend(spans.iter().map(|span| ffi::Span {
+            start: span.start,
+            end: span.end,
+        }));
         let mut stop_text = Vec::new();
-        let stop_spans: Vec<_> = stop_words
-            .iter()
-            .map(|word| {
-                let start = stop_text.len();
-                stop_text.extend_from_slice(word);
-                ffi::Span {
-                    start,
-                    end: stop_text.len(),
-                }
-            })
-            .collect();
+        let mut stop_spans = Vec::new();
+        stop_text.try_reserve(stop_words.iter().map(|word| word.len()).sum())?;
+        stop_spans.try_reserve(stop_words.len())?;
+        for word in stop_words {
+            let start = stop_text.len();
+            stop_text.extend_from_slice(word);
+            stop_spans.push(ffi::Span {
+                start,
+                end: stop_text.len(),
+            });
+        }
         let mut bytes = Vec::new();
         let mut terms = Vec::new();
+        bytes.try_reserve(capacity)?;
+        terms.try_reserve(offsets.len())?;
         let error = self.0.normalize(
             text,
-            &spans,
+            &offsets,
             &stop_text,
             &stop_spans,
             &mut bytes,
             &mut terms,
         );
         if error != 0 {
-            return Err(error);
+            return Err(AdapterError::Database(error));
         }
 
+        let mut normalized = Vec::new();
+        normalized.try_reserve(terms.len())?;
+        normalized.extend(terms.into_iter().map(|term| NormalizedTerm {
+            span: term.span.start..term.span.end,
+            equality_key: term.equality_key,
+            stop_key: (term.stop_key != usize::MAX).then_some(term.stop_key),
+        }));
         Ok(NormalizedBatch {
             bytes,
-            terms: terms
-                .into_iter()
-                .map(|term| NormalizedTerm {
-                    span: term.span.start..term.span.end,
-                    equality_key: term.equality_key,
-                    stop_key: (term.stop_key != usize::MAX).then_some(term.stop_key),
-                })
-                .collect(),
+            terms: normalized,
         })
     }
 }
@@ -262,12 +282,22 @@ impl Analysis {
             document_length: 0,
             error: 0,
             invalid_encoding: false,
+            allocation_failed: false,
         };
         let Some(config) = self.0 else { return result };
         match config.analyze(text, &mut CharsetAdapter(charset)) {
             Ok(batch) => {
+                let bytes = batch
+                    .terms
+                    .iter()
+                    .try_fold(0usize, |total, term| total.checked_add(term.bytes.len()));
+                if bytes.is_none_or(|bytes| result.bytes.try_reserve(bytes).is_err())
+                    || result.terms.try_reserve(batch.terms.len()).is_err()
+                {
+                    result.allocation_failed = true;
+                    return result;
+                }
                 result.document_length = batch.document_length;
-                result.terms.reserve(batch.terms.len());
                 for term in batch.terms {
                     let start = result.bytes.len();
                     result.bytes.extend_from_slice(&term.bytes);
@@ -281,7 +311,14 @@ impl Analysis {
                 }
             }
             Err(AnalysisError::InvalidEncoding) => result.invalid_encoding = true,
-            Err(AnalysisError::TextSemantics(error)) => result.error = error,
+            Err(
+                AnalysisError::Allocation | AnalysisError::TextSemantics(AdapterError::Allocation),
+            ) => {
+                result.allocation_failed = true;
+            }
+            Err(AnalysisError::TextSemantics(AdapterError::Database(error))) => {
+                result.error = error
+            }
         }
         result
     }

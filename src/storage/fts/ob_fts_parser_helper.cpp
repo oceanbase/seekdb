@@ -177,16 +177,26 @@ int ObFTParseHelper::segment(
     words.reuse();
     const fulltext_analysis::Charset charset(meta.get_type(), collation);
     const auto batch = analysis_->analyze(analysis_bytes(fulltext, fulltext_len), charset);
-    ret = batch.invalid_encoding ? OB_INVALID_ARGUMENT : batch.error;
-    common::ObString encoded;
-    if (OB_SUCC(ret) && !batch.terms.empty() &&
-        OB_FAIL(ob_write_string(*allocator_, common::ObString(batch.bytes.size(),
-            reinterpret_cast<const char *>(batch.bytes.data())), encoded))) {
+    if (batch.allocation_failed) {
+      ret = OB_ALLOCATE_MEMORY_FAILED;
+    } else if (batch.invalid_encoding) {
+      ret = OB_INVALID_ARGUMENT;
+    } else {
+      ret = batch.error;
+    }
+    char *encoded = nullptr;
+    if (OB_SUCC(ret) && !batch.bytes.empty()) {
+      encoded = static_cast<char *>(allocator_->alloc(batch.bytes.size()));
+      if (nullptr == encoded) {
+        ret = OB_ALLOCATE_MEMORY_FAILED;
+      } else {
+        MEMCPY(encoded, batch.bytes.data(), batch.bytes.size());
+      }
     }
     for (size_t i = 0; OB_SUCC(ret) && i < batch.terms.size(); ++i) {
       const auto &term = batch.terms[i];
       const ObFTWord word(term.span.end - term.span.start,
-                          encoded.ptr() + term.span.start, meta);
+                          encoded + term.span.start, meta);
       ret = words.set_refactored(word, term.frequency);
     }
     if (OB_SUCC(ret)) {

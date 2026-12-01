@@ -24,23 +24,46 @@
 #include <algorithm>
 #include <cstdlib>
 #include <limits>
+#include <new>
 
 namespace oceanbase::fulltext_analysis
 {
 
 using namespace common;
 
-int32_t Charset::scan(rust::Slice<const uint8_t> text, rust::Vec<Unit> &units) const
+struct Charset::Keys
+{
+  ObArenaAllocator allocator_{"FtsCollationKeys"};
+  storage::ObFTWordMap classes_;
+};
+
+Charset::Charset(int32_t type, int32_t collation)
+    : type_(type), collation_(collation)
+{
+}
+
+Charset::~Charset() = default;
+
+size_t Charset::case_expansion() const
 {
   const auto *cs = ObCharset::get_charset(static_cast<ObCollationType>(collation_));
-  if (nullptr == cs) {
+  return nullptr == cs ? 0 : cs->casedn_multiply;
+}
+
+int32_t Charset::scan(
+    rust::Slice<const uint8_t> text,
+    size_t limit,
+    rust::Vec<Unit> &units) const
+{
+  const auto *cs = ObCharset::get_charset(static_cast<ObCollationType>(collation_));
+  if (nullptr == cs || units.capacity() < std::min(limit, text.size())) {
     return OB_INVALID_ARGUMENT;
   }
 
   const char *const begin = reinterpret_cast<const char *>(text.data());
   const char *const end = begin + text.size();
   const size_t no_alnum = std::numeric_limits<size_t>::max();
-  for (const char *cur = begin; cur < end;) {
+  for (const char *cur = begin; cur < end && units.size() < limit;) {
     int ctype = 0;
     const int ctype_width = cs->cset->ctype(cs, &ctype,
         reinterpret_cast<const unsigned char *>(cur), reinterpret_cast<const unsigned char *>(end));
@@ -99,10 +122,17 @@ int32_t Charset::normalize(
   stop_meta.set_collation_type(CS_TYPE_UTF8MB4_GENERAL_CI);
 
   ObArenaAllocator allocator("FtsCharset");
-  storage::ObFTWordMap keys;
   storage::ObFTWordMap stop_keys;
-  const auto initial_buckets = std::min<size_t>(std::max<size_t>(spans.size(), 2), 997);
-  ret = keys.create(initial_buckets, ObMemAttr("FtsCollation"));
+  if (!keys_) {
+    std::unique_ptr<Keys> new_keys(new (std::nothrow) Keys());
+    if (!new_keys) {
+      ret = OB_ALLOCATE_MEMORY_FAILED;
+    } else if (OB_FAIL(new_keys->classes_.create(std::max<size_t>(spans.size(), 2),
+                                                  ObMemAttr("FtsCollation")))) {
+    } else {
+      keys_ = std::move(new_keys);
+    }
+  }
 
   for (size_t i = 0; OB_SUCC(ret) && i < spans.size(); ++i) {
     const ObString source = slice_string(text, spans[i]);
@@ -113,10 +143,15 @@ int32_t Charset::normalize(
     } else {
       const storage::ObFTWord word(encoded.length(), encoded.ptr(), meta);
       int64_t equality_key = 0;
-      ret = keys.get_refactored(word, equality_key);
+      ret = keys_->classes_.get_refactored(word, equality_key);
       if (OB_HASH_NOT_EXIST == ret) {
-        equality_key = static_cast<int64_t>(i);
-        ret = keys.set_refactored(word, equality_key);
+        equality_key = keys_->classes_.size();
+        ObString representative;
+        if (OB_FAIL(ob_write_string(keys_->allocator_, encoded, representative))) {
+        } else {
+          const storage::ObFTWord stable(representative.length(), representative.ptr(), meta);
+          ret = keys_->classes_.set_refactored(stable, equality_key);
+        }
       }
 
       int64_t stop_key = static_cast<int64_t>(stop_spans.size());
@@ -149,6 +184,9 @@ int32_t Charset::normalize(
         const auto start = bytes.size();
         const auto *first = reinterpret_cast<const uint8_t *>(encoded.ptr());
         const auto length = static_cast<size_t>(encoded.length());
+        if (length > bytes.capacity() - start || terms.size() == terms.capacity()) {
+          return OB_ERR_UNEXPECTED;
+        }
         for (size_t j = 0; j < length; ++j) {
           bytes.push_back(first[j]);
         }

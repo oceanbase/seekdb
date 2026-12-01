@@ -367,7 +367,11 @@ fn resolve(symbols: &[Symbol], mut chains: BTreeMap<usize, Vec<Token>>) -> Vec<T
     output
 }
 
-pub(super) fn segment(input: &str, smart: bool, output: &mut Vec<Range<usize>>) {
+pub(super) fn segment<E>(
+    input: &str,
+    smart: bool,
+    mut emit: impl FnMut(Range<usize>) -> Result<(), E>,
+) -> Result<(), E> {
     let symbols: Vec<_> = input
         .char_indices()
         .map(|(i, c)| Symbol::new(c, i))
@@ -396,8 +400,9 @@ pub(super) fn segment(input: &str, smart: bool, output: &mut Vec<Range<usize>>) 
                 token.end = words.next().unwrap().end;
             }
         }
-        output.push(offsets[token.start]..offsets[token.end]);
+        emit(offsets[token.start]..offsets[token.end])?;
     }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -406,7 +411,11 @@ mod tests {
 
     fn analyze(input: &str, smart: bool) -> Vec<&str> {
         let mut spans = Vec::new();
-        segment(input, smart, &mut spans);
+        segment(input, smart, |span| {
+            spans.push(span);
+            Ok::<_, ()>(())
+        })
+        .unwrap();
         spans.into_iter().map(|span| &input[span]).collect()
     }
 

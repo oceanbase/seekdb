@@ -17,6 +17,7 @@
 
 #include "rust/cxx.h"
 #include <cstdint>
+#include <memory>
 
 namespace oceanbase::fulltext_analysis {
 
@@ -28,10 +29,14 @@ struct EncodedTerm;
 class Charset final
 {
 public:
-  explicit Charset(int32_t type, int32_t collation) : type_(type), collation_(collation) {}
+  explicit Charset(int32_t type, int32_t collation);
+  ~Charset();
+
+  size_t case_expansion() const;
 
   int32_t scan(
       rust::Slice<const uint8_t> text,
+      size_t limit,
       rust::Vec<Unit> &units) const;
 
   int32_t normalize(
@@ -43,6 +48,8 @@ public:
       rust::Vec<EncodedTerm> &terms) const;
 
 private:
+  struct Keys;
+  mutable std::unique_ptr<Keys> keys_;
   int32_t type_;
   int32_t collation_;
 };
