@@ -1,0 +1,38 @@
+--disable_query_log
+DELIMITER //;
+CREATE PACKAGE pl_counter
+  PROCEDURE add_to_count(IN amount INT, OUT result INT);
+  FUNCTION current_count() RETURN INT;
+END//
+CREATE PACKAGE BODY pl_counter
+  DECLARE value INT DEFAULT 7;
+  PROCEDURE add_to_count(IN amount INT, OUT result INT)
+  BEGIN
+    SET value=value+amount;
+    SET result=value;
+  END;
+  FUNCTION current_count() RETURN INT
+  BEGIN
+    RETURN value;
+  END;
+  SET value=value+3;
+END//
+DELIMITER ;//
+--enable_query_log
+SELECT pl_counter.current_count() AS count;
+CALL pl_counter.add_to_count(5,@total);
+SELECT @total,pl_counter.current_count() AS count;
+--disable_query_log
+connect (other,$OBMYSQL_MS0,$OBMYSQL_USR,$OBMYSQL_PWD,test,$OBMYSQL_PORT);
+connection other;
+--enable_query_log
+SELECT pl_counter.current_count() AS count;
+CALL pl_counter.add_to_count(20,@total);
+SELECT @total,pl_counter.current_count() AS count;
+--disable_query_log
+disconnect other;
+connection default;
+--enable_query_log
+SELECT @total,pl_counter.current_count() AS count;
+--disable_query_log
+DROP PACKAGE pl_counter;

@@ -1,0 +1,17 @@
+SELECT pl_counter.current_count() AS count;
+count
+10
+CALL pl_counter.add_to_count(5,@total);
+SELECT @total,pl_counter.current_count() AS count;
+@total	count
+15	15
+SELECT pl_counter.current_count() AS count;
+count
+10
+CALL pl_counter.add_to_count(20,@total);
+SELECT @total,pl_counter.current_count() AS count;
+@total	count
+30	30
+SELECT @total,pl_counter.current_count() AS count;
+@total	count
+15	15

@@ -1537,8 +1537,11 @@ private:
   bool assign_session_variable(const ObPLAssignStmt &assignment, int64_t index)
   {
     const auto *target = assignment.get_into_expr(index);
-    if (target == nullptr || commands_.size() >= UINT32_MAX
-        || (target->get_expr_type() != T_OP_GET_USER_VAR && target->get_expr_type() != T_OP_GET_SYS_VAR)) {
+    if (target == nullptr || commands_.size() >= UINT32_MAX) {
+      return false;
+    }
+    const auto kind = target->get_expr_type();
+    if (kind != T_OP_GET_USER_VAR && kind != T_OP_GET_SYS_VAR && kind != T_OP_GET_PACKAGE_VAR) {
       return false;
     }
     const auto *source = assignment.get_value_expr(index);
@@ -1569,6 +1572,7 @@ private:
     requires_sql |= expr->has_flag(CNT_PL_UDF) || expr->has_flag(CNT_SUB_QUERY)
         || expr->has_flag(IS_STATE_FUNC)
         || item == T_FUN_UDF || item == T_FUN_SUBQUERY || item == T_OP_GET_USER_VAR || item == T_OP_GET_SYS_VAR
+        || item == T_OP_GET_PACKAGE_VAR
         || item == T_FUN_SYS_ROW_COUNT || item == T_FUN_SYS_FOUND_ROWS || item == T_FUN_SYS_LAST_INSERT_ID
         || item == T_FUN_SYS_CONNECTION_ID;
     if (expr->is_const_raw_expr()) {
