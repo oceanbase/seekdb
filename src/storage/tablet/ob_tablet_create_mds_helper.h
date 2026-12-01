@@ -19,9 +19,10 @@
 
 #include "storage/tablet/ob_batch_create_tablet_arg.h"
 #include <stdint.h>
+#include <vector>
 #include "lib/worker.h"
 #include "lib/container/ob_iarray.h"
-#include "storage/tx/ob_trans_define.h"
+#include "storage/concurrency_control/ob_transaction_types.h"
 #include "storage/tablet/ob_tablet_create_delete_mds_user_data.h"
 #include "storage/ob_storage_schema.h"
 
@@ -57,8 +58,10 @@ struct BufferCtx;
 }
 
 class ObLS;
+class TransactionEffectSource;
 class ObTabletHandle;
 class ObLSTabletService;
+struct LobTabletBinding;
 
 #ifdef _WIN32
 // minwindef.h defines STRICT=1. Permanently undef to avoid conflict.
@@ -93,8 +96,13 @@ public:
       const obcall::ObBatchCreateTabletArg &arg,
       const share::SCN &scn,
       mds::BufferCtx &ctx);
+  static int prepare_create_effect(const char *buf, int64_t len, std::vector<uint8_t> &fork_effect);
+  static int install_create_effect(const char *buf, int64_t len,
+                                   const share::SCN &scn, const TransactionEffectSource &source,
+                                   bool has_source_schemas);
   static int check_create_new_tablets(const int64_t inc_tablet_cnt, const ObTabletCreateThrottlingLevel level);
 private:
+  static int decode_create_effect(const char *buf, int64_t len, obcall::ObBatchCreateTabletArg &arg, common::ObIArray<LobTabletBinding> &bindings);
   static int check_create_new_tablets(const obcall::ObBatchCreateTabletArg &arg, const bool is_replay = false);
   static int check_create_arg(
       const obcall::ObBatchCreateTabletArg &arg,

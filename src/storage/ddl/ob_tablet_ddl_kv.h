@@ -26,7 +26,7 @@
 #include "storage/blocksstable/index_block/ob_index_block_builder.h"
 #include "storage/blocksstable/index_block/ob_ddl_index_block_row_iterator.h"
 #include "storage/checkpoint/ob_freeze_checkpoint.h"
-#include "storage/memtable/mvcc/ob_keybtree.h"
+#include "storage/ob_keybtree.h"
 #include "storage/blocksstable/ob_logic_macro_id.h"
 #include "storage/ddl/ob_ddl_struct.h"
 #include "storage/blocksstable/ob_sstable.h"
@@ -108,10 +108,6 @@ public:
                    const bool is_reverse_scan,
                    blocksstable::DDLBtreeIterator &iter,
                    ObBlockMetaTreeValue *&cur_tree_value) const;
-  int skip_to_next_valid_position(const blocksstable::ObDatumRowkey &rowkey,
-                                  const blocksstable::ObStorageDatumUtils &datum_utils,
-                                  blocksstable::DDLBtreeIterator &iter,
-                                  ObBlockMetaTreeValue *&tree_value) const;
   int get_next_tree_value(blocksstable::DDLBtreeIterator &iter,
                           const int64_t step,
                           ObBlockMetaTreeValue *&tree_value) const;

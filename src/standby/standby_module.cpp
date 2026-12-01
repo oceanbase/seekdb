@@ -70,6 +70,7 @@ private:
   RpcServer *rpc_server_;
   ObStandbySchemaRefreshTrigger schema_refresh_trigger_;
   ObStandbyLogSyncService log_sync_service_;
+  std::unique_ptr<rpc::Reader> bootstrap_wal_lease_;
   ObStandbyRoleTransitionService role_transition_service_;
 };
 
@@ -266,6 +267,7 @@ void StandbyModule::Impl::destroy()
   }
   (void)stop();
   (void)wait();
+  bootstrap_wal_lease_.reset();
   log_sync_service_.destroy();
   schema_refresh_trigger_.destroy();
   if (share::server_service<share::ObITenantRoleTransitionService>() == &role_transition_service_) {
@@ -385,7 +387,8 @@ int StandbyModule::Impl::bootstrap_standby_()
   if (OB_FAIL(ret)) {
   } else if (OB_FAIL(ObStandbyTimestampProvider::enable())) {
     LOG_WARN("failed to prepare standby timestamp provider for bootstrap", KR(ret));
-  } else if (OB_FAIL(ObStandbyBootstrapService::bootstrap(param, source_end_scn))) {
+  } else if (OB_FAIL(ObStandbyBootstrapService::bootstrap(
+                     param, source_end_scn, bootstrap_wal_lease_))) {
     LOG_WARN("failed to bootstrap standby", KR(ret));
   } else if (OB_FAIL(log_sync_service_.set_startup_target_scn(source_end_scn))) {
     LOG_WARN("failed to record standby startup replay target", KR(ret), K(source_end_scn));
@@ -430,13 +433,21 @@ int StandbyModule::Impl::wait_replay_ready(const std::function<bool()> &is_stopp
   if (!is_inited_) {
     ret = OB_NOT_INIT;
   } else if (!config_.embedded_mode_ && standby_profile_) {
-    if (!resume_pending_promotion_
-        && OB_FAIL(log_sync_service_.wait_startup_replay(is_stopping))) {
-      LOG_WARN("failed to wait standby startup replay", KR(ret));
-    } else if (resume_pending_promotion_
-               && OB_FAIL(role_transition_service_.resume_pending_promotion())) {
+    auto lease = std::move(bootstrap_wal_lease_);
+    const auto lease_lost = [&lease]() { return lease != nullptr && !lease->is_open(); };
+    if (!resume_pending_promotion_) {
+      if (!is_stopping) {
+        ret = OB_INVALID_ARGUMENT;
+      } else if (OB_FAIL(log_sync_service_.wait_startup_replay(
+                     [&]() { return is_stopping() || lease_lost(); }))) {
+        LOG_WARN("failed to wait standby startup replay", KR(ret));
+      } else if (lease_lost()) {
+        ret = OB_CANCELED;
+        LOG_WARN("source WAL lease closed before startup replay completed", KR(ret));
+      }
+    } else if (OB_FAIL(role_transition_service_.resume_pending_promotion())) {
       LOG_WARN("failed to resume persisted standby promotion", KR(ret));
-    } else if (resume_pending_promotion_) {
+    } else {
       standby_profile_ = false;
       resume_pending_promotion_ = false;
     }

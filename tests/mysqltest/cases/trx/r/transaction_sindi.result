@@ -1,0 +1,41 @@
+CREATE TABLE tx_sindi (
+id INT PRIMARY KEY,
+v VECTOR(4) NOT NULL,
+z SPARSEVECTOR,
+VECTOR INDEX sparse_idx (z) WITH (distance=inner_product,type=sindi,lib=vsag),
+VECTOR INDEX dense_idx (v) WITH (distance=l2,type=hnsw,lib=vsag,sync_mode=async)
+) ORGANIZATION HEAP;
+INSERT INTO tx_sindi VALUES (1,'[1,0,0,0]','{0: 5.0}'), (2,'[0,4,0,0]','{0: 4.0}');
+SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ;
+START TRANSACTION;
+SELECT id FROM tx_sindi ORDER BY negative_inner_product(z,'{0: 1.0}') APPROXIMATE LIMIT 1;
+id
+1
+START TRANSACTION;
+UPDATE tx_sindi SET z='{0: 2.0}' WHERE id=1;
+SELECT id FROM tx_sindi ORDER BY negative_inner_product(z,'{0: 1.0}') APPROXIMATE LIMIT 1;
+id
+2
+SELECT id FROM tx_sindi ORDER BY negative_inner_product(z,'{0: 1.0}') APPROXIMATE LIMIT 1;
+id
+1
+ROLLBACK;
+SELECT id FROM tx_sindi ORDER BY negative_inner_product(z,'{0: 1.0}') APPROXIMATE LIMIT 1;
+id
+1
+UPDATE tx_sindi SET z='{0: 2.0}' WHERE id=1;
+SELECT id FROM tx_sindi ORDER BY negative_inner_product(z,'{0: 1.0}') APPROXIMATE LIMIT 1;
+id
+2
+SELECT id FROM tx_sindi ORDER BY negative_inner_product(z,'{0: 1.0}') APPROXIMATE LIMIT 1;
+id
+1
+COMMIT;
+SELECT id FROM tx_sindi ORDER BY negative_inner_product(z,'{0: 1.0}') APPROXIMATE LIMIT 1;
+id
+2
+DELETE FROM tx_sindi WHERE id=2;
+SELECT id FROM tx_sindi ORDER BY negative_inner_product(z,'{0: 1.0}') APPROXIMATE LIMIT 1;
+id
+1
+DROP TABLE tx_sindi;

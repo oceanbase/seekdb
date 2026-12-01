@@ -16,6 +16,8 @@
 
 #define USING_LOG_PREFIX SHARE
 
+#include "data_plane/transaction/ob_tx_control.h"
+#include "data_plane/transaction/ob_tx_read_snapshot.h"
 #include "share/ob_ddl_common.h"
 #include "share/rc/ob_server_runtime.h"
 #include "rootserver/ddl_task/ob_ddl_task_util.h"
@@ -385,6 +387,7 @@ int ObForkTableUtil::obtain_snapshot(
     common::ObMySQLTransaction &trans,
     schema::ObSchemaGetterGuard &schema_guard,
     const common::ObIArray<const ObTableSchema*> &data_table_schemas,
+    transaction::ObTxReadSnapshot &native_snapshot,
     int64_t &new_fetched_snapshot,
     int64_t &source_schema_version)
 {
@@ -398,10 +401,6 @@ int ObForkTableUtil::obtain_snapshot(
 
   if (OB_UNLIKELY(data_table_schemas.empty())) {
     ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(ObDDLTaskUtil::calc_snapshot_with_gts(new_fetched_snapshot))) {
-  } else if (new_fetched_snapshot <= 0) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(snapshot_scn.convert_for_tx(new_fetched_snapshot))) {
   } else {
     // Collect tablet ids from all tables
     for (int64_t i = 0; OB_SUCC(ret) && i < data_table_schemas.count(); ++i) {
@@ -417,12 +416,24 @@ int ObForkTableUtil::obtain_snapshot(
   }
 
   if (OB_SUCC(ret)) {
+    const bool local_engine = data_plane::local_transaction_engine_selected();
+    const int64_t deadline = THIS_WORKER.is_timeout_ts_valid() ? THIS_WORKER.get_timeout_ts()
+        : ObTimeUtility::current_time() + ObDDLUtil::get_default_ddl_rpc_timeout();
+    if (!local_engine) {
+      if (OB_FAIL(ObDDLTaskUtil::calc_snapshot_with_gts(new_fetched_snapshot))) {
+      } else if (new_fetched_snapshot <= 0) {
+        ret = OB_ERR_UNEXPECTED;
+      } else if (OB_FAIL(snapshot_scn.convert_for_tx(new_fetched_snapshot))) {
+      }
+    }
     const int64_t retry_interval_us = 10 * 1000; // 10ms
     int64_t retry_count = 0;
     while (OB_SUCC(ret)) {
-      if (OB_FAIL(ddl_service.get_snapshot_mgr().batch_acquire_snapshot(
-              trans, SNAPSHOT_FOR_DDL, max_schema_version,
-              snapshot_scn, nullptr, tablet_ids))) {
+      auto &manager = ddl_service.get_snapshot_mgr();
+      ret = local_engine
+          ? manager.acquire_local_ddl_snapshot(trans, max_schema_version, tablet_ids, deadline, native_snapshot)
+          : manager.batch_acquire_snapshot(trans, SNAPSHOT_FOR_DDL, max_schema_version, snapshot_scn, nullptr, tablet_ids);
+      if (OB_FAIL(ret)) {
         if (OB_ERR_EXCLUSIVE_LOCK_CONFLICT_NOWAIT == ret) {
           const bool has_timeout = THIS_WORKER.is_timeout_ts_valid();
           const bool timeouted = has_timeout ? THIS_WORKER.is_timeout() : true;
@@ -445,6 +456,10 @@ int ObForkTableUtil::obtain_snapshot(
       break;
     }
     if (OB_SUCC(ret)) {
+      if (local_engine) {
+        snapshot_scn = native_snapshot.version();
+        new_fetched_snapshot = snapshot_scn.get_val_for_tx();
+      }
       source_schema_version = max_schema_version;
       LOG_INFO("hold snapshot finished for multiple tables", K(snapshot_scn), K(max_schema_version),
                "table_cnt", data_table_schemas.count(), "tablet_cnt", tablet_ids.count());

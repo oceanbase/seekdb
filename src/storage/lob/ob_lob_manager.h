@@ -43,7 +43,6 @@ namespace storage
 {
 
 class ObLobDiskLocatorBuilder;
-class ObLobDataInsertTask;
 
 struct ObLobCtx
 {
@@ -89,18 +88,9 @@ public:
                              blocksstable::ObDatumRow &datum_row);
   // fill lob locator
 
-  // Tmp Delta Lob locator interface
-  int process_delta(ObLobAccessParam& param,
-                    ObLobLocatorV2& lob_locator);
-
-  // Lob data interface
-  int append(ObLobAccessParam& param,
-             ObString& data);
   int append(ObLobAccessParam& param,
              ObLobLocatorV2& lob,
              ObLobMetaWriteIter &iter);
-  int append(ObLobAccessParam& param,
-             ObLobLocatorV2 &lob);
   int query(ObLobAccessParam& param,
             ObString& data);
   int query(ObLobAccessParam& param,
@@ -116,9 +106,6 @@ public:
       ObLobPartialData *partial_data,
       ObLobCursor *&cursor);
 
-  int write(ObLobAccessParam& param,
-            ObLobLocatorV2& lob,
-            uint64_t offset);
 
   // compare lob byte wise, collation type is binary
   // @param [in] lob_left lob param of left operand for comparison
@@ -139,9 +126,6 @@ public:
             ObLobLocatorV2& lob_right,
             ObLobCompareParams& cmp_params,
             bool& result);
-  // int insert(const common::ObTabletID &tablet_id, ObObj *obj, uint64_t offset, char *data, uint64_t len);
-  // int erase(const common::ObTabletID &tablet_id, ObObj *obj, uint64_t offset, uint64_t len);
-  int erase(ObLobAccessParam& param);
   int getlength(ObLobAccessParam& param, uint64_t &len);
   int build_lob_param(ObLobAccessParam& param,
                       ObIAllocator &allocator,
@@ -188,36 +172,21 @@ public:
                                   int64_t &char_length) override;
   virtual void free_lob_query_iter(common::ObLobTextIterCtx &ctx) override;
 
-  common::ObIAllocator& get_ext_info_log_allocator() { return ext_info_log_allocator_; }
   inline bool can_write_inrow(uint64_t len, int64_t inrow_threshold) { return len <= inrow_threshold; }
 
   static void transform_lob_id(uint64_t src, uint64_t &dst);
-  int insert(ObLobAccessParam& param, const ObLobLocatorV2 &src_data_locator, ObArray<ObLobMetaInfo> &lob_meta_list);
-  int prepare_insert_task(
-      ObLobAccessParam& param,
-      bool &is_outrow,
-      ObLobDataInsertTask &task);
 
 private:
   // private function
-  int write_inrow_inner(ObLobAccessParam& param, ObString& data, ObString& old_data);
-  int write_inrow(ObLobAccessParam& param, ObLobLocatorV2& lob, uint64_t offset, ObString& old_data);
-  int write_outrow(ObLobAccessParam& param, ObLobLocatorV2& lob, uint64_t offset, ObString& old_data);
 
   int query_inrow_get_iter(ObLobAccessParam& param, ObString &data, uint32_t offset, bool scan_backward, ObLobQueryIter *&result);
-  int erase_outrow(ObLobAccessParam& param);
   int check_need_out_row(ObLobAccessParam& param,
                          int64_t add_len,
                          ObString &data,
                          bool need_combine_data,
                          bool alloc_inside,
                          bool &need_out_row);
-  int prepare_for_write(ObLobAccessParam& param,
-                        ObString &old_data,
-                        bool &need_out_row);
 
-  int fill_zero(char *ptr, uint64_t length, bool is_char,
-                const ObCollationType coll_type, uint32_t byte_len, uint32_t byte_offset, uint32_t &char_len);
   int prepare_lob_common(ObLobAccessParam& param, bool &alloc_inside);
   int fill_lob_locator_extern(ObLobAccessParam& param);
 
@@ -225,19 +194,10 @@ private:
               ObLobAccessParam& param_right,
               int64_t& result);
   int load_all(ObLobAccessParam &param, ObLobPartialData &partial_data);
-  int append_outrow(ObLobAccessParam& param, ObLobLocatorV2& lob, int64_t append_lob_len, ObString& ori_inrow_data);
-  int append_outrow(ObLobAccessParam& param, bool ori_is_inrow, ObString &data);
 
   int query_outrow(ObLobAccessParam& param, ObLobQueryIter *&result);
   int query_outrow(ObLobAccessParam& param, ObString &data);
-  int process_diff(ObLobAccessParam& param,
-                   ObLobLocatorV2& lob_locator,
-                   common::ObLobDiffHeader *diff_header);
-  int prepare_outrow_locator(ObLobAccessParam& param, ObLobDataInsertTask &task);
-  int prepare_char_len(ObLobAccessParam& param, ObLobDiskLocatorBuilder &locator_builder, ObLobDataInsertTask &task);
-  int prepare_lob_id(ObLobAccessParam& param, ObLobDiskLocatorBuilder &locator_builder);
   int alloc_lob_id(ObLobAccessParam& param, ObLobId &lob_id);
-  int prepare_seq_no(ObLobAccessParam& param, ObLobDiskLocatorBuilder &locator_builder, ObLobDataInsertTask &task);
 private:
   bool is_inited_;
   common::ObFIFOAllocator allocator_;
@@ -245,7 +205,6 @@ private:
   ObLobCtx lob_ctx_;
   ObLobMetaManager meta_manager_;
   ObLobPieceManager piece_manager_;
-  common::ObFIFOAllocator ext_info_log_allocator_;
 };
 
 } // storage

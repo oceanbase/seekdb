@@ -84,7 +84,7 @@ inline bool is_valid_log_base_type(const ObCommonCheckpointType &type)
 }
 
 // checkpoint unit inherit from CommonCheckpoint
-// and register into ls_tx_service's common_list
+// and register with the LS checkpoint units
 // the checkpoint units:
 // 1. write TRANS_SERVICE_LOG_BASE_TYPE clog
 // 2. have no freeze operation and rec_scn can't become smaller

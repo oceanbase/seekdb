@@ -18,6 +18,7 @@
 
 #include "rust/config.h"
 #include <inttypes.h>
+#include "data_plane/transaction/ob_tx_control.h"
 #include "rootserver/fork_table/ob_fork_table_task.h"
 #include "share/rc/ob_server_runtime.h"
 #include "rootserver/ob_ddl_service.h"
@@ -317,6 +318,10 @@ int ObForkTableTask::deep_copy_fork_table_arg(const obcall::ObForkTableArg &arg)
 
 int ObForkTableTask::wait_freeze_end(const ObDDLTaskStatus next_task_status)
 {
+  if (data_plane::local_transaction_engine_selected()) {
+    // The committed create effect has already written the source snapshot to its SSTables.
+    return switch_status(next_task_status, true, OB_SUCCESS);
+  }
   int ret = OB_SUCCESS;
   ObSchemaGetterGuard schema_guard;
   ObSEArray<ObTabletID, 4> src_tablet_ids;  
@@ -544,16 +549,7 @@ int ObForkTableTask::cleanup_impl()
       } else if (OB_FAIL(ObShareUtil::set_default_timeout_ctx(ctx, config::rpc_timeout()))) {
       } else if (OB_ISNULL(conn = trans.get_connection())) {
         ret = OB_ERR_UNEXPECTED;
-      } else {
-        ObLockObjRequest lock_arg;
-        lock_arg.obj_type_ = ObLockOBJType::OBJ_TYPE_RUNTIME;
-        lock_arg.obj_id_ = 1;
-        lock_arg.owner_id_.set_default();
-        lock_arg.lock_mode_ = EXCLUSIVE;  // Use EXCLUSIVE lock for cleanup operation
-        lock_arg.op_type_ = ObTableLockOpType::IN_TRANS_COMMON_LOCK;
-        lock_arg.timeout_us_ = ctx.get_timeout();
-        if (OB_FAIL(ObInnerConnectionLockUtil::lock_obj(lock_arg, conn))) {
-        }
+      } else if (OB_FAIL(ObInnerConnectionLockUtil::lock_schema(conn, EXCLUSIVE, ctx.get_timeout()))) {
       }
 
       if (OB_FAIL(ret)) {

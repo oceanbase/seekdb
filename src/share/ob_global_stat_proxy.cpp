@@ -106,6 +106,31 @@ int ObGlobalStatProxy::set_normal_schema_version(const int64_t normal_schema_ver
   return ret;
 }
 
+int ObGlobalStatProxy::advance_normal_schema_version(ObISQLClient &sql_client, const int64_t version)
+{
+  int ret = OB_SUCCESS;
+  int64_t affected_rows = 0;
+  ObSqlString sql;
+  if (version <= 0) {
+    ret = OB_INVALID_ARGUMENT;
+  } else if (OB_FAIL(sql.assign_fmt(
+      "UPDATE %s SET column_value = '%" PRId64 "' WHERE table_name = '__all_global_stat'"
+      " AND column_name = 'normal_schema_version' AND CAST(column_value AS SIGNED) < %" PRId64,
+      OB_ALL_CORE_TABLE_TNAME, version, version))) {
+  } else if (OB_FAIL(sql_client.write(sql.ptr(), affected_rows))) {
+  } else if (affected_rows == 0) {
+    ObGlobalStatProxy proxy(sql_client);
+    int64_t current = 0;
+    if (OB_FAIL(proxy.get_normal_schema_version(current))) {
+    } else if (current < version) {
+      ret = OB_STATE_NOT_MATCH;
+    }
+  } else if (affected_rows != 1) {
+    ret = OB_ERR_UNEXPECTED;
+  }
+  return ret;
+}
+
 int ObGlobalStatProxy::set_baseline_schema_version(const int64_t baseline_schema_version)
 {
   int ret = OB_SUCCESS;
@@ -136,13 +161,31 @@ int ObGlobalStatProxy::get_snapshot_gc_scn(SCN &snapshot_gc_scn)
   return ret;
 }
 
-int ObGlobalStatProxy::set_ddl_epoch(const int64_t ddl_epoch, bool is_incremental)
+int ObGlobalStatProxy::insert_ddl_epoch(const int64_t ddl_epoch)
 {
   int ret = OB_SUCCESS;
   if (ddl_epoch < 0) {
     ret = OB_INVALID_ARGUMENT;
   } else {
-    SET_ITEM("ddl_epoch", ddl_epoch, is_incremental);
+    SET_ITEM("ddl_epoch", ddl_epoch, false);
+  }
+  return ret;
+}
+
+int ObGlobalStatProxy::advance_ddl_epoch(ObISQLClient &sql_client, const int64_t previous_epoch)
+{
+  int ret = OB_SUCCESS;
+  int64_t affected_rows = 0;
+  ObSqlString sql;
+  if (previous_epoch < 0 || previous_epoch == INT64_MAX) {
+    ret = OB_INVALID_ARGUMENT;
+  } else if (OB_FAIL(sql.assign_fmt(
+      "UPDATE %s SET column_value = '%" PRId64 "' WHERE table_name = '__all_global_stat'"
+      " AND column_name = 'ddl_epoch' AND column_value = '%" PRId64 "'",
+      OB_ALL_CORE_TABLE_TNAME, previous_epoch + 1, previous_epoch))) {
+  } else if (OB_FAIL(sql_client.write(sql.ptr(), affected_rows))) {
+  } else if (affected_rows != 1) {
+    ret = affected_rows == 0 ? OB_EAGAIN : OB_ERR_UNEXPECTED;
   }
   return ret;
 }

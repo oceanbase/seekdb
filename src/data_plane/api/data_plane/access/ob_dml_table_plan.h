@@ -65,6 +65,8 @@ public:
 
   virtual uint64_t get_table_id() const = 0;
   virtual int64_t get_schema_version() const = 0;
+  virtual int64_t get_lob_inrow_threshold() const = 0;
+  virtual bool is_data_table_rowkey(uint64_t column_id) const = 0;
   virtual share::schema::ObIndexType get_index_type() const = 0;
   virtual int64_t get_rowkey_column_num() const = 0;
   virtual int64_t get_data_table_rowkey_column_num() const = 0;
@@ -114,6 +116,8 @@ public:
   bool is_valid() const;
   uint64_t get_table_id() const;
   int64_t get_schema_version() const;
+  int64_t get_lob_inrow_threshold() const;
+  bool is_data_table_rowkey(uint64_t column_id) const;
   share::schema::ObIndexType get_index_type() const;
   int64_t get_rowkey_column_num() const;
   int64_t get_data_table_rowkey_column_num() const;

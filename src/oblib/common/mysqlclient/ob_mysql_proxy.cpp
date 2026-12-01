@@ -40,7 +40,7 @@ int OB_WEAK_SYMBOL create_inner_sql_connection_for_proxy(
 } // end namespace oceanbase
 
 OB_SERIALIZE_MEMBER(ObSessionDDLInfo, ddl_info_.ddl_info_, // FARM COMPAT WHITELIST
-                                      session_id_);
+                                      session_id_, snapshot_hold_id_);
 
 ObCommonSqlProxy::ObCommonSqlProxy()
     : inited_(false),

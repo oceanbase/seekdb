@@ -356,8 +356,7 @@ private:
   int exec_dml(common::ObISQLClient &sql_client,
       const char *table_name,
       const ObDMLSqlSplicer &dml,
-      const int64_t target_affected_row_count = -1, // -1 means not check
-      const bool insert_ignore = false);
+      const int64_t target_affected_row_count = -1); // -1 means not check
   int add_columns(common::ObISQLClient &sql_client, const ObTableSchema &table);
   int add_columns_dml(const ObTableSchema &table,
       share::ObDMLSqlSplicer &all_column_dml,

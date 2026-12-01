@@ -95,7 +95,7 @@ int ObPartitionMergePolicy::get_medium_merge_tables(
         ret = OB_ERR_UNEXPECTED;
         LOG_ERROR("table must not null", K(ret), K(i), K(minor_tables));
       // TODO: add right boundary for major
-      } else if (!start_add_table_flag && minor_tables[i]->get_upper_trans_version() >= base_table->get_snapshot_version()) {
+      } else if (!start_add_table_flag && minor_tables[i]->get_upper_trans_version() >= tablet.get_major_data_version(*base_table)) {
         start_add_table_flag = true;
       }
       if (OB_SUCC(ret) && start_add_table_flag) {
@@ -1352,7 +1352,7 @@ int ObAdaptiveMergePolicy::find_adaptive_merge_tables(
     const ObSSTableArray &minor_tables = table_store->get_minor_sstables();
     for (int64_t i = 0; OB_SUCC(ret) && i < minor_tables.count(); ++i) {
       const int64_t cur_upper_trans_version = minor_tables[i]->get_upper_trans_version();
-      if (cur_upper_trans_version <= base_table->get_snapshot_version()) {
+      if (cur_upper_trans_version <= tablet.get_major_data_version(*base_table)) {
         continue;
       } else if (cur_upper_trans_version > tablet.get_snapshot_version()) {
         ret = OB_NO_NEED_MERGE;
@@ -1380,7 +1380,7 @@ int ObAdaptiveMergePolicy::find_adaptive_merge_tables(
       if (OB_UNLIKELY(NULL == table || !table->is_multi_version_minor_sstable())) {
         ret = OB_ERR_UNEXPECTED;
         LOG_WARN("get unexpected table", K(ret), K(i), K(PRINT_TS_WRAPPER(table_store_wrapper)));
-      } else if (result.handle_.get_count() <= 1 && table->get_upper_trans_version() <= base_table->get_snapshot_version()) {
+      } else if (result.handle_.get_count() <= 1 && table->get_upper_trans_version() <= tablet.get_major_data_version(*base_table)) {
         continue; // skip minor sstable which has been merged
       } else if (!table->is_trans_state_deterministic()) {
         found_undeterm_table = true;

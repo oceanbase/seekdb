@@ -405,7 +405,11 @@ bool ObUpdateTableStoreParam::is_valid() const
       && snapshot_version_ >= ObVersionRange::MIN_VERSION
       && nullptr != storage_schema_
       && storage_schema_->is_valid()
-      && compaction_info_.is_valid();
+      && compaction_info_.is_valid()
+      && (transaction_row_coverage_.is_empty()
+          ? (expected_tablet_ == nullptr || (sstable_ != nullptr && compaction::is_major_or_meta_merge_type(get_merge_type())))
+          : transaction_row_coverage_.is_valid() && expected_tablet_ != nullptr
+            && sstable_ != nullptr && get_merge_type() == compaction::MINI_MERGE);
   return bret;
 }
 

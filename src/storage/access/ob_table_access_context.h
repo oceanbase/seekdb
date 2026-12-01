@@ -20,17 +20,12 @@
 #include "ob_table_access_param.h"
 #include "ob_sample_filter.h"
 #include "storage/lob/ob_lob_locator.h"
-#include "storage/tx/ob_defensive_check_mgr.h"
 #include "share/scn.h"
 #include "storage/access/ob_micro_block_handle_mgr.h"
 #include "share/ob_fork_table_info.h"
 
 namespace oceanbase
 {
-namespace compaction
-{
-struct ObCachedTransStateMgr;
-}
 namespace common
 {
 class ObIOCallback;
@@ -215,14 +210,12 @@ struct ObTableAccessContext
            common::ObIAllocator &allocator,
            common::ObIAllocator &stmt_allocator,
            const common::ObVersionRange &trans_version_range,
-           memtable::ObMvccMdsFilter *mds_filter = nullptr,
            const bool for_exist = false);
   // used for exist or simple scan
   int init(const common::ObQueryFlag &query_flag,
            ObStoreCtx &ctx,
            common::ObIAllocator &allocator,
            const common::ObVersionRange &trans_version_range,
-           memtable::ObMvccMdsFilter *mds_filter = nullptr,
            CachedIteratorNode *cached_iter_node = nullptr);
   // used for fork table scan
   int init_for_fork(ObTableAccessContext &other,
@@ -361,7 +354,6 @@ public:
   ObStoreRowIterPool<ObStoreRowIterator> *stmt_iter_pool_;
   ObBlockRowStore *block_row_store_;
   ObRowSampleFilter *sample_filter_;
-  compaction::ObCachedTransStateMgr *trans_state_mgr_;
   ScanResumePoint *scan_resume_point_; // for scan pause
   ObTruncatePartitionFilter *truncate_part_filter_;
   ObMdsReadInfoCollector *mds_collector_; // used for collect mds info when query mds sstable

@@ -43,15 +43,6 @@ namespace compaction
     LOG_DEBUG("success to schedule tablet merge dag", K(ret), K(param));       \
   }
 
-int ObScheduleDagFunc::schedule_tx_table_merge_dag(
-    ObTabletMergeDagParam &param,
-    const bool is_emergency)
-{
-  int ret = OB_SUCCESS;
-  CREATE_DAG(ObTxTableMergeDag);
-  return ret;
-}
-
 int ObScheduleDagFunc::schedule_tablet_merge_dag(
     ObTabletMergeDagParam &param,
     const bool is_emergency)

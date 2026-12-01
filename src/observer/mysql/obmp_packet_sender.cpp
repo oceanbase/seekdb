@@ -693,23 +693,6 @@ int ObMPPacketSender::send_error_packet(int err,
     }
   }
 
-  // rollback autocommit transaction which is active
-  if (OB_SUCC(ret) && is_conn_valid()
-      && conn_->is_sess_alloc_.load(std::memory_order_acquire)
-      && !conn_->is_sess_free_.load(std::memory_order_acquire)) {
-    transaction::ObTransID trans_id;
-    if (OB_ISNULL(session) && OB_FAIL(get_session(session))) {
-    } else {
-      ObSQLSessionInfo::LockGuard lock_guard(session->get_query_lock());
-      if (session->has_active_autocommit_trans(trans_id)) {
-        bool need_disconnect = false;
-        if (OB_FAIL(ObSqlTransControl::rollback_trans(session, need_disconnect))) {
-        } else {
-          LOG_INFO("rollback autocommit trans succeed", K(trans_id));
-        }
-      }
-    }
-  }
   // TODO: Should separate the logic below from send_error_packet because connect fails,
   // Also need to call send_error_packet, but there is no session at this time
   if (is_conn_valid()) {

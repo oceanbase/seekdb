@@ -2725,7 +2725,8 @@ struct NullAwareAntiJoinInfo {
                                 const uint64_t ref_table_id,
                                 const bool has_aggr,
                                 ObIArray<uint64_t> &index_ids,
-                                PathHelper &helper);
+                                PathHelper &helper,
+                                uint64_t &required_vec_index_id);
     int add_valid_vec_index_ids(const ObDMLStmt &stmt,
                                 ObSqlSchemaGuard *schema_guard,
                                 const uint64_t table_id,

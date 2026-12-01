@@ -376,7 +376,17 @@ int ObTextRetrievalTokenIter::estimate_token_doc_cnt()
   est_param.tx_id_ = inv_idx_agg_param_->tx_id_;
   est_param.schema_version_ = inv_idx_agg_param_->schema_version_;
   est_param.frozen_version_ = GET_BATCH_ROWS_READ_SNAPSHOT_VERSION;
-  if (OB_ISNULL(access_service = ::oceanbase::share::server_service<::oceanbase::storage::ObAccessService>())) {
+  if (inv_idx_agg_param_->snapshot_.local_read_view() != nullptr) {
+    ObEvalCtx::BatchInfoScopeGuard guard(*eval_ctx_);
+    guard.set_batch_idx(0);
+    if (OB_FAIL(query::das_scan_next_row(inv_idx_agg_iter_))) {
+      if (OB_ITER_END == ret) {
+        ret = OB_SUCCESS;
+      }
+    } else {
+      logical_row_cnt = inv_idx_agg_expr_->locate_expr_datum(*eval_ctx_, 0).get_int();
+    }
+  } else if (OB_ISNULL(access_service = ::oceanbase::share::server_service<::oceanbase::storage::ObAccessService>())) {
     ret = OB_ERR_UNEXPECTED;
   } else if (OB_FAIL(table_scan_range.init(*inv_idx_agg_param_, batch, allocator))) {
   } else if (OB_FAIL(access_service->estimate_row_count(est_param,
@@ -385,7 +395,8 @@ int ObTextRetrievalTokenIter::estimate_token_doc_cnt()
                                                         est_records,
                                                         logical_row_cnt,
                                                         physical_row_cnt))) {
-  } else {
+  }
+  if (OB_SUCC(ret)) {
     token_doc_cnt_ = logical_row_cnt;
     token_doc_cnt_calculated_ = true;
     sql::ObExpr *total_doc_cnt_param_expr = relevance_expr_->args_[sql::ObExprBM25::TOTAL_DOC_CNT_PARAM_IDX];

@@ -38,7 +38,6 @@ ObLogHandler::ObLogHandler() : self_(),
                                log_service_(NULL),
                                deps_lock_(),
                                append_cost_stat_("[WAL STAT APPEND COST TIME]", 1 * 1000 * 1000),
-                               local_append_enabled_(false),
                                is_offline_(false),
                                get_max_decided_scn_debug_time_(OB_INVALID_TIMESTAMP)
 {
@@ -74,7 +73,6 @@ int ObLogHandler::init(const common::ObAddr &self,
     log_service_ = log_service;
     apply_status_->inc_ref();
     append_cost_stat_.set_extra_info("");
-    local_append_enabled_.store(false, std::memory_order_release);
     self_ = self;
     wal_env_ = wal_env;
     is_in_stop_state_ = false;
@@ -106,7 +104,9 @@ int ObLogHandler::stop()
   ObTimeGuard tg("ObLogHandler::stop", 5 * 1000000);
   WLockGuard guard(lock_);
   tg.click("wrlock succ");
-  if (IS_INIT) {
+  if (wal_handle_.is_valid() && OB_FAIL(wal_handle_.set_local_append_enabled(false))) {
+    CLOG_LOG(WARN, "failed to fence local append during stop", K(ret));
+  } else if (IS_INIT) {
     is_in_stop_state_ = true;
     common::TCWLockGuard deps_guard(deps_lock_);
     //unregister_file_size_cb cannot be inside the apply status lock, it may cause a deadlock
@@ -126,7 +126,9 @@ int ObLogHandler::stop()
 void ObLogHandler::destroy()
 {
   WLockGuard guard(lock_);
-  local_append_enabled_.store(false, std::memory_order_release);
+  if (wal_handle_.is_valid()) {
+    (void)wal_handle_.set_local_append_enabled(false);
+  }
   is_inited_ = false;
   is_offline_ = false;
   is_in_stop_state_ = true;
@@ -144,22 +146,38 @@ void ObLogHandler::destroy()
   get_max_decided_scn_debug_time_ = OB_INVALID_TIMESTAMP;
 }
 
-int ObLogHandler::append(const void *buffer,
-                         const int64_t nbytes,
-                         const SCN &ref_scn,
-                         AppendCb *cb,
-                         LSN &lsn,
-                         SCN &scn)
+int ObLogHandler::clone_wal_stream(std::optional<::rust::Box<wal::wal_rs::Stream>> &stream) const
 {
-  int ret = OB_SUCCESS;
-  if (!local_append_enabled_.load(std::memory_order_acquire)) {
-    ret = OB_NOT_MASTER;
-    if (REACH_TIME_INTERVAL(1 * 1000 * 1000)) {
-      CLOG_LOG(INFO, "local append is disabled", K(ret), K(nbytes), K(ref_scn));
+  RLockGuard guard(lock_);
+  return wal_handle_.clone_stream(stream);
+}
+
+int ObLogHandler::retain_wal_base(
+    std::optional<::rust::Box<wal::wal_rs::ReadRetentionHandle>> &retention) const
+{
+  std::optional<::rust::Box<wal::wal_rs::Stream>> stream;
+  int ret = clone_wal_stream(stream);
+  if (OB_SUCC(ret)) {
+    auto pin = wal::wal_rs::retain_from_base_ffi(**stream);
+    ret = wal::from_rust_code(wal::wal_rs::read_retention_status_ffi(*pin));
+    if (OB_SUCC(ret)) {
+      retention.emplace(std::move(pin));
     }
-  } else if (OB_FAIL(append_(buffer, nbytes, ref_scn, cb, lsn, scn))) {
   }
   return ret;
+}
+
+int ObLogHandler::set_local_append_enabled(const bool enabled)
+{
+  RLockGuard guard(lock_);
+  return wal_handle_.set_local_append_enabled(enabled);
+}
+
+int ObLogHandler::wait_fenced_local_append(const int64_t deadline_us)
+{
+  RLockGuard guard(lock_);
+  const int64_t remaining_us = deadline_us - ObTimeUtility::current_time();
+  return wal_handle_.wait_fenced_local_append(std::max(int64_t{0}, remaining_us));
 }
 
 int ObLogHandler::append_imported_groups(const wal::ImportedGroups &groups)
@@ -265,7 +283,7 @@ int ObLogHandler::get_wal_base_info(const LSN &base_lsn, BaseInfo &wal_base_info
   return ret;
 }
 
-int ObLogHandler::append_(const void *buffer,
+int ObLogHandler::append(const void *buffer,
                           const int64_t nbytes,
                           const share::SCN &ref_scn,
                           AppendCb *cb,
@@ -282,18 +300,6 @@ int ObLogHandler::append_(const void *buffer,
       ret = OB_NOT_INIT;
     } else if (is_in_stop_state_ || is_offline_) {
       ret = OB_NOT_RUNNING;
-    } else if (!local_append_enabled_.load(std::memory_order_acquire)) {
-      // Re-check inside the quiescent critical section so that
-      // fence_local_append_ (set_local_append_enabled(false) +
-      // WaitQuiescent(ls_qs_)) closes the window where a caller that
-      // already passed the entry check still commits via wal_handle_,
-      // advancing end_scn past the cutover_scn captured by
-      // prepare_to_standby and tripping the durably-fenced promotion check.
-      ret = OB_NOT_MASTER;
-      if (REACH_TIME_INTERVAL(1 * 1000 * 1000)) {
-        CLOG_LOG(INFO, "local append is disabled (checked in critical section)",
-            K(ret), K(nbytes), K(ref_scn));
-      }
     } else if (OB_FAIL(wal_handle_.append(buffer, nbytes, ref_scn, lsn, scn))) {
       if (REACH_TIME_INTERVAL(1*1000*1000)) {
         CLOG_LOG(WARN, "wal_handle_ append failed", K(ret), KPC(this));
@@ -399,8 +405,12 @@ int ObLogHandler::offline()
   } else if (OB_FAIL(disable_replay())) {
   } else {
     WLockGuard guard(lock_);
-    is_offline_ = true;
-    CLOG_LOG(INFO, "LogHandler offline success", K(ret), KPC(this));
+    if (OB_FAIL(wal_handle_.set_local_append_enabled(false))) {
+      CLOG_LOG(WARN, "failed to fence local append while going offline", K(ret));
+    } else {
+      is_offline_ = true;
+      CLOG_LOG(INFO, "LogHandler offline success", K(ret), KPC(this));
+    }
   }
   return ret;
 }

@@ -165,9 +165,6 @@ int ObSql::stmt_prepare(const common::ObString &stmt,
   if (OB_FAIL(ret) && OB_SUCCESS == result.get_errcode()) {
     result.set_errcode(ret);
   }
-  if (OB_FAIL(ret)) {
-    rollback_implicit_trans_when_fail(result, ret);
-  }
   return ret;
 }
 
@@ -202,9 +199,6 @@ int ObSql::stmt_query(const common::ObString &stmt, ObSqlCtx &context, ObResultS
                context.is_sensitive_ ? ObString(OB_MASKED_STR) : trunc_stmt.string(),
                OB_ID(stmt_len), stmt.length());
 
-  if (OB_FAIL(ret)) {
-    rollback_implicit_trans_when_fail(result, ret);
-  }
   return ret;
 }
 
@@ -223,9 +217,6 @@ int ObSql::stmt_execute(const ObPsStmtId stmt_id,
   }
   if (OB_FAIL(ret) && OB_SUCCESS == result.get_errcode()) {
     result.set_errcode(ret);
-  }
-  if (OB_FAIL(ret)) {
-    rollback_implicit_trans_when_fail(result, ret);
   }
   return ret;
 }
@@ -1737,13 +1728,13 @@ int ObSql::check_read_only_privilege(ParseResult &parse_result,
   sql_traits.stmt_type_ = ObSQLUtils::get_sql_item_type(parse_result);
   const bool is_write_enabled = share::server_is_write_enabled();
   const bool is_standby_control_stmt = !is_write_enabled
-      && ObSQLUtils::is_allowed_on_standby(sql_traits.stmt_type_);
+      && ObSQLUtils::is_allowed_on_standby(sql_traits.stmt_type_, session);
   if (OB_ISNULL(pctx) || OB_ISNULL(session)) {
     ret = OB_INVALID_ARGUMENT;
   } else if (!(session->is_inner() && !session->is_user_session())
              && !is_write_enabled
              && !sql_traits.is_readonly_stmt_
-             && !ObSQLUtils::is_allowed_on_standby(sql_traits.stmt_type_)) {
+             && !is_standby_control_stmt) {
     ret = OB_STANDBY_DATABASE_READ_ONLY;
     LOG_WARN("standby server is read only", KR(ret), K(sql_traits));
   } else if (!is_standby_control_stmt
@@ -4082,33 +4073,6 @@ int ObSql::get_reconstructed_batch_stmt(ObPlanCacheCtx &pc_ctx, ObString& stmt_s
   }
   return ret;
 }
-
-// If handel failed, rollback implicit started txn by current stmt
-// if autocommit is on.
-// this is because the txn may be started during generate plan for some
-// strange Query.
-// We have found one situation:
-// udf contains DML stmt and with deterministic property in MySQL mode
-void ObSql::rollback_implicit_trans_when_fail(ObResultSet &result, int &ret)
-{
-  bool ac = false;
-  result.get_session().get_autocommit(ac);
-  transaction::ObTxDesc *tx = result.get_session().get_tx_desc();
-  if (ac && tx && data_plane::tx_desc_id(tx).is_valid()
-      && !data_plane::tx_desc_is_explicit(tx)) {
-    const transaction::ObTransID txid = data_plane::tx_desc_id(tx);
-    int tmp_ret = OB_SUCCESS;
-    bool need_disconnect = false;
-    if (OB_TMP_FAIL(ObSqlTransControl::rollback_trans(&result.get_session(), need_disconnect))) {
-      LOG_WARN("rollback transaction fail, will disconnect", K(tmp_ret), K(result.get_session()), K(txid));
-      result.get_exec_context().set_need_disconnect(true);
-      ret = tmp_ret;
-    } else {
-      LOG_INFO("rollback transaction started during get-plan success", K(ret), K(txid));
-    }
-  }
-}
-
 
 }//end of namespace sql
 }//end of namespace oceanbase

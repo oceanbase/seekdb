@@ -203,11 +203,16 @@ int ObLogUpdate::generate_multi_part_partition_id_expr()
 {
   int ret = OB_SUCCESS;
   for (int64_t i = 0; OB_SUCC(ret) && i < get_index_dml_infos().count(); ++i) {
-    if (OB_ISNULL(get_index_dml_infos().at(i))) {
+    IndexDMLInfo *info = get_index_dml_infos().at(i);
+    if (OB_ISNULL(info)) {
       ret = OB_ERR_UNEXPECTED;
-    } else if (OB_FAIL(generate_old_calc_partid_expr(*get_index_dml_infos().at(i)))) {
-    } else if (OB_FAIL(generate_update_new_calc_partid_expr(*get_index_dml_infos().at(i)))) {
-    } else { /*do nothing*/ }
+    } else if (OB_FAIL(generate_old_calc_partid_expr(*info))) {
+    } else if (OB_FAIL(generate_update_new_calc_partid_expr(*info))) {
+    } else if (OB_FAIL(use_scanned_tablet_for_old_row(*info))) {
+    } else if (!info->is_update_part_key_ &&
+               info->old_part_id_expr_->get_expr_type() == T_PDML_PARTITION_ID) {
+      info->new_part_id_expr_ = info->old_part_id_expr_;
+    }
   }
   return ret;
 }

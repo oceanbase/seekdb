@@ -21,7 +21,7 @@
 #include "ob_bloom_filter_cache.h"
 #include "share/rc/ob_server_runtime.h"
 #include "storage/compaction/ob_tablet_scheduler.h"
-#include "storage/access/ob_rows_info.h"
+#include "storage/ob_i_store.h"
 #include "storage/access/ob_empty_read_bucket.h"
 
 namespace oceanbase
@@ -477,58 +477,6 @@ int ObBloomFilterCache::may_contain(
     } else if (OB_FAIL(rowkey.murmurhash(0, datum_utils, key_hash))) {
     } else if (OB_FAIL(bf_value->may_contain(static_cast<uint32_t>(key_hash), is_contain))) {
     } else {
-    }
-  }
-  return ret;
-}
-
-int ObBloomFilterCache::may_contain(
-    const MacroBlockId &macro_block_id,
-    const storage::ObRowsInfo *rows_info,
-    const int64_t rowkey_begin_idx,
-    const int64_t rowkey_end_idx,
-    const ObStorageDatumUtils &datum_utils,
-    bool &is_contain)
-{
-  int ret = OB_SUCCESS;
-  is_contain = false;
-  auto *my_rows_info = const_cast<storage::ObRowsInfo *>(rows_info);
-  ObBloomFilterCacheKey bf_key(macro_block_id, static_cast<int8_t>(my_rows_info->get_datum_cnt()));
-  const ObBloomFilterCacheValue *bf_value = NULL;
-  ObKVCacheHandle handle;
-  uint64_t key_hash = 0;
-  if (OB_UNLIKELY(!bf_key.is_valid())) {
-    ret = OB_INVALID_ARGUMENT;
-    STORAGE_LOG(WARN, "Invalid argument", K(bf_key), K(ret));
-  } else if (0 == bf_cache_miss_count_threshold_) {
-    is_contain = true;
-  } else if (OB_FAIL(get(bf_key, bf_value, handle))) {
-    if (OB_UNLIKELY(OB_ENTRY_NOT_EXIST != ret)) {
-      STORAGE_LOG(WARN, "Fail to get bloom filter cache, ", K(ret));
-    }
-  } else {
-    if (OB_ISNULL(bf_value)) {
-      ret = OB_ERR_UNEXPECTED;
-      STORAGE_LOG(WARN, "Unexpected null bf value", K(ret));
-    } else {
-      for (int64_t i = rowkey_begin_idx; OB_SUCC(ret) && i < rowkey_end_idx; ++i) {
-        bool tmp_contain = false;
-        const ObDatumRowkey &rowkey = rows_info->get_rowkey(i);
-        if (rows_info->is_row_skipped(i)) {
-          continue;
-        } else if (OB_FAIL(rowkey.murmurhash(0, datum_utils, key_hash))) {
-        } else if (OB_FAIL(bf_value->may_contain(static_cast<uint32_t>(key_hash), tmp_contain))) {
-        } else {
-          if (tmp_contain) {
-            is_contain = true;
-          } else {
-            if (!my_rows_info->is_row_bf_checked(i)) {
-              my_rows_info->set_row_non_existent(i);
-            }
-          }
-          my_rows_info->set_row_bf_checked(i);
-        }
-      }
     }
   }
   return ret;

@@ -180,7 +180,7 @@ int ObTabletEmptyShellHandler::update_tablets_to_empty_shell(ObLS *ls, const com
   int ret = OB_SUCCESS;
   for (int64_t i = 0; OB_SUCC(ret) && i < tablet_ids.count(); ++i) {
     const ObTabletID &tablet_id = tablet_ids.at(i);
-    if (OB_FAIL(ls->get_tablet_svr()->update_tablet_to_empty_shell(tablet_id))) {
+    if (OB_FAIL(ls->update_tablet_to_empty_shell(tablet_id))) {
     } else {
     #ifdef ERRSIM
       SERVER_EVENT_ADD("gc", "turn_into_empty_shell",  "tablet_id", tablet_id);
@@ -226,8 +226,15 @@ int ObTabletEmptyShellHandler::check_candidate_tablet_(const ObTablet &tablet, b
     } else if (mds::TwoPhaseCommitState::ON_COMMIT == trans_stat && data.tablet_status_.is_deleted_for_gc()) {
       STORAGE_LOG(INFO, "delete tx is committed", K(ret), K(tablet_id), K(trans_stat), K(data));
 
-      can_become_shell = true;
-      STORAGE_LOG(INFO, "inner tablet can become shell", KR(ret), K(tablet_id));
+      int64_t rust_floor = 0;
+      auto *service = ::oceanbase::share::server_service<ObLSService>();
+      if (service->get_rust_read_retention_floor(rust_floor)
+          && (rust_floor == 0 || data.delete_commit_version_ > rust_floor)) {
+        need_retry = true;
+      } else {
+        can_become_shell = true;
+        STORAGE_LOG(INFO, "inner tablet can become shell", KR(ret), K(tablet_id));
+      }
     }
   }
 

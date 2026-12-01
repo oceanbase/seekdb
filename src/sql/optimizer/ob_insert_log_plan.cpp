@@ -470,7 +470,7 @@ int ObInsertLogPlan::create_insert_plans(ObIArray<CandidatePlan> &candi_plans,
     is_multi_part_dml = force_multi_part;
     input_shardings.reuse();
     insert_op_sharding = NULL;
-    int64_t distributed_methods = DIST_BASIC_METHOD | DIST_PARTITION_WISE | DIST_PULL_TO_LOCAL;
+    int64_t distributed_methods = DIST_BASIC_METHOD | DIST_PULL_TO_LOCAL | DIST_PARTITION_WISE;
     if (OB_ISNULL(candi_plan.plan_tree_)) {
       ret = OB_ERR_UNEXPECTED;
     } else if (OB_FAIL(get_best_insert_dist_method(*candi_plan.plan_tree_,

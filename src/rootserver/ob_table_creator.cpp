@@ -16,6 +16,7 @@
 
 #define USING_LOG_PREFIX RS
 #include "rootserver/ob_table_creator.h"
+#include "data_plane/transaction/ob_tx_control.h"
 #include "share/tablet/ob_tablet_to_table_history_operator.h" // ObTabletToTableHistoryOperator
 #include <algorithm>
 
@@ -64,7 +65,8 @@ int ObTableCreator::execute()
   int ret = OB_SUCCESS;
   if (OB_FAIL(tablet_creator_.execute())) {
   } else if (tablet_infos_.count() > 0
-             && OB_FAIL(share::ObTabletMappingTableOperator::batch_update(trans_, tablet_infos_))) {
+             && OB_FAIL(share::ObTabletMappingTableOperator::batch_update(
+                 trans_, tablet_infos_, !data_plane::local_transaction_engine_selected()))) {
     LOG_ERROR("fail to batch update tablet info", KR(ret));
   }
   return ret;

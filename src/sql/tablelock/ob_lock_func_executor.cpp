@@ -47,7 +47,6 @@ int ObGetLockExecutor::execute(ObExecContext &ctx,
   uint64_t session_create_ts = sess->get_sess_create_time();
   uint64_t lock_id = 0;
   bool is_rollback = false;
-  ObTxParam tx_param;
   query::ObSessionInnerSql session_io(sess);
   const data_plane::ObSessionLockOwner owner(session_id, session_create_ts);
 
@@ -73,11 +72,9 @@ int ObGetLockExecutor::execute(ObExecContext &ctx,
   if (OB_SUCC(ret)) {
     SMART_VAR(ObLockContext, stack_ctx2) {
       OZ (stack_ctx2.init(ctx, timeout_us));
-      OZ (ObSqlTransControl::build_tx_param(sess, tx_param));
-      CK (OB_NOT_NULL(sess->get_tx_desc()));
+      CK (OB_NOT_NULL(sess->local_transaction()));
       OZ (data_plane::acquire_named_lock(session_io,
-                                         *sess->get_tx_desc(),
-                                         tx_param,
+                                         *sess->local_transaction(),
                                          owner,
                                          lock_id,
                                          timeout_us));
@@ -183,7 +180,6 @@ int ObReleaseLockExecutor::execute(ObExecContext &ctx,
       OZ (stack_ctx.init(ctx));
       if (OB_SUCC(ret)) {
         ObSQLSessionInfo *session = GET_MY_SESSION(ctx);
-        ObTxParam tx_param;
         query::ObSessionInnerSql session_io(session);
         const data_plane::ObSessionLockOwner owner(session_id,
                                                     session_create_ts);
@@ -193,11 +189,9 @@ int ObReleaseLockExecutor::execute(ObExecContext &ctx,
         if (OB_EMPTY_RESULT == ret) {
           release_cnt = LOCK_NOT_EXIST_RELEASE_CNT;
         }
-        OZ (ObSqlTransControl::build_tx_param(session, tx_param));
-        CK (OB_NOT_NULL(session->get_tx_desc()));
+        CK (OB_NOT_NULL(session->local_transaction()));
         OZ (data_plane::release_named_lock(session_io,
-                                           *session->get_tx_desc(),
-                                           tx_param,
+                                           *session->local_transaction(),
                                            owner,
                                            lock_id,
                                            release_cnt));

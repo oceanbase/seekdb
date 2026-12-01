@@ -277,12 +277,8 @@ bool ObShowProcesslist::FillScanner::operator()(sql::ObSQLSessionMgr::Key key, O
             break;
           }
           case TRANS_STATE: {
-            if (sess_info->is_in_transaction()) {
-              cur_row_->cells_[cell_idx].set_varchar(
-                sess_info->get_tx_desc()->get_tx_state_str());
-            } else {
-              cur_row_->cells_[cell_idx].set_varchar("");
-            }
+            const char *local_state = sess_info->local_transaction_state_name();
+            cur_row_->cells_[cell_idx].set_varchar(local_state == nullptr ? "" : local_state);
             cur_row_->cells_[cell_idx].set_collation_type(default_collation);
             break;
           }

@@ -25,10 +25,6 @@
 
 namespace oceanbase
 {
-namespace transaction
-{
-class ObTxDesc;
-}
 namespace blocksstable
 {
 struct ObDatumRange;
@@ -40,6 +36,10 @@ namespace schema
 {
 class ObTableParam;
 }
+}
+namespace data_plane
+{
+class ILocalStatementWriter;
 }
 namespace storage
 {
@@ -103,7 +103,6 @@ class ObTableScanParam : public common::ObVTableScanParam
 public:
   ObTableScanParam()
     : common::ObVTableScanParam(),
-      trans_desc_(nullptr),
       snapshot_(),
       tx_id_(),
       tx_lock_timeout_(-1),
@@ -125,7 +124,6 @@ public:
   {}
   virtual ~ObTableScanParam() {}
 
-  transaction::ObTxDesc *trans_desc_;
   transaction::ObTxReadSnapshot snapshot_;
   transaction::ObTransID tx_id_;
   int64_t tx_lock_timeout_;
@@ -144,6 +142,7 @@ public:
   void destroy() override
   {
     datum_lookup_keys_ = nullptr;
+    locking_read_writer_ = nullptr;
     ObVTableScanParam::destroy();
   }
 
@@ -159,6 +158,9 @@ public:
   // Local point lookups use exactly one representation, never both this and
   // key_ranges_. Null retains the existing range/virtual-table interface.
   const common::ObIArray<DatumLookupKey> *datum_lookup_keys_;
+
+  // Borrowed from the local statement for a locking range check.
+  data_plane::ILocalStatementWriter *locking_read_writer_ = nullptr;
 
   DECLARE_VIRTUAL_TO_STRING;
 private:

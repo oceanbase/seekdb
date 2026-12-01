@@ -15,13 +15,13 @@
  */
 
 #include "observer/virtual_table/ob_all_virtual_timestamp_service.h"
-#include "share/rc/ob_server_runtime.h"
-#include "storage/tx/ob_timestamp_access.h"
+#include "data_plane/transaction/ob_tx_control.h"
+#include "lib/time/ob_time_utility.h"
+#include "share/scn.h"
 
 using namespace oceanbase::common;
 using namespace oceanbase::share;
 using namespace oceanbase::share::schema;
-using namespace oceanbase::transaction;
 
 namespace oceanbase
 {
@@ -41,9 +41,12 @@ int ObAllVirtualTimestampService::inner_get_next_row(ObNewRow *&row)
   if (start_to_read_) {
     ret = OB_ITER_END;
   } else {
-    start_to_read_ = true;
-    SERVER_MODULE_SCOPE {
-      ::oceanbase::share::server_service<::oceanbase::transaction::ObTimestampAccess>()->get_virtual_info(ts_value_);
+    SCN version;
+    const int64_t now = ObTimeUtility::current_time();
+    if (OB_FAIL(data_plane::local_current_scn(now, now + 1000000, version))) {
+    } else {
+      ts_value_ = version.get_val_for_tx();
+      start_to_read_ = true;
     }
   }
   if (OB_SUCC(ret)) {

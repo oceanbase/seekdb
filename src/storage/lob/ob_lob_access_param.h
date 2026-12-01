@@ -17,8 +17,9 @@
 #ifndef OCEANBASE_STORAGE_OB_LOB_ACCESS_PARAM_H_
 #define OCEANBASE_STORAGE_OB_LOB_ACCESS_PARAM_H_
 
+#include "data_plane/transaction/ob_tx_seq.h"
+#include "share/transaction/ob_tx_id.h"
 #include "common/sql_mode/ob_sql_mode.h"
-#include "storage/tx/ob_trans_define_v4.h"
 #include "share/ob_tablet_autoincrement_param.h"
 
 namespace oceanbase
@@ -31,7 +32,6 @@ class ObDatumRow;
 namespace storage
 {
 
-class ObDMLBaseParam;
 struct ObLobAccessCtx;
 class ObLobMetaInfo;
 
@@ -43,8 +43,8 @@ public:
 
   ObLobAccessParam()
     : tmp_allocator_(nullptr), allocator_(nullptr),
-      tx_desc_(nullptr), snapshot_(), tx_id_(),
-      sql_mode_(SMO_DEFAULT), dml_base_param_(nullptr), 
+      snapshot_(), tx_id_(),
+      sql_mode_(SMO_DEFAULT),
       tablet_id_(), lob_meta_tablet_id_(), lob_piece_tablet_id_(),
       coll_type_(), lob_locator_(nullptr), lob_common_(nullptr),
       lob_data_(nullptr), byte_size_(0), handle_size_(0), timeout_(0),
@@ -129,12 +129,10 @@ private:
 public:
   ObIAllocator *allocator_;
   // transaction
-  transaction::ObTxDesc *tx_desc_; // for insert/update/delete
   transaction::ObTxReadSnapshot snapshot_; // for read
   // TODO real need?
   transaction::ObTransID tx_id_; // used when read-latest
   ObSQLMode sql_mode_;
-  ObDMLBaseParam* dml_base_param_;
   // Some LOB operations read data from another LOB in the same database.
   
   common::ObTabletID tablet_id_;
@@ -215,8 +213,7 @@ struct ObLobCompareParams {
       offset_left_(0),
       offset_right_(0), 
       compare_len_(0),
-      timeout_(0),
-      tx_desc_(nullptr)
+      timeout_(0)
   {
   }
 
@@ -225,8 +222,7 @@ struct ObLobCompareParams {
                K(offset_left_),
                K(offset_right_),
                K(compare_len_),
-               K(timeout_),
-               K(tx_desc_));
+               K(timeout_));
 
   ObCollationType collation_left_;
   ObCollationType collation_right_;
@@ -236,7 +232,6 @@ struct ObLobCompareParams {
   // compare length
   uint64_t compare_len_;
   int64_t timeout_;
-  transaction::ObTxDesc *tx_desc_;
 };
 
 struct ObLobStorageParam

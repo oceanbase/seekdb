@@ -28,7 +28,6 @@ using namespace share;
 namespace storage
 {
 
-static int do_tx_data_table_freeze_(const ObMemstoreFreezeArg &arg);
 static int do_major_freeze_(const ObMemstoreFreezeArg &arg);
 static int do_mds_table_freeze_(const ObMemstoreFreezeArg &arg);
 
@@ -37,9 +36,6 @@ int dispatch_freeze(const ObMemstoreFreezeArg &arg)
   int ret = OB_SUCCESS;
   if (storage::MINOR_FREEZE == arg.freeze_type_) {
     LOG_ERROR("should not be here");
-  } else if (storage::TX_DATA_TABLE_FREEZE == arg.freeze_type_) {
-    if (OB_FAIL(do_tx_data_table_freeze_(arg))) {
-    }
   } else if (storage::MAJOR_FREEZE == arg.freeze_type_) {
     if (OB_FAIL(do_major_freeze_(arg))) {
     }
@@ -49,35 +45,6 @@ int dispatch_freeze(const ObMemstoreFreezeArg &arg)
   } else {
     ret = OB_INVALID_ARGUMENT;
   }
-  return ret;
-}
-
-static int do_tx_data_table_freeze_(const ObMemstoreFreezeArg &arg)
-{
-  int ret = OB_SUCCESS;
-
-  LOG_INFO("start tx data table self freeze task", K(arg));
-
-  ObTxDataFreezeGuard freeze_guard;
-  ObLSService *ls_srv = ::oceanbase::share::server_service<::oceanbase::storage::ObLSService>();
-  ObMemstoreFreezer *freezer = ::oceanbase::share::server_service<::oceanbase::storage::ObMemstoreFreezer>();
-  ObLS *ls = nullptr;
-  ObTxTableGuard tx_table_guard;
-
-  if (OB_ISNULL(ls_srv)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(freeze_guard.init(freezer))) {
-  } else if (!freeze_guard.can_freeze()) {
-    // skip tx data self freeze due to another freeze task is running
-  } else if (OB_FAIL(ls_srv->get_ls(ls))) {
-  } else if (OB_ISNULL(ls)) {
-    ret = OB_ERR_UNEXPECTED;
-    LOG_WARN("local log stream is unexpected nullptr", KR(ret), K(arg));
-  } else if (OB_FAIL(ls->get_tx_table_guard(tx_table_guard))) {
-  } else if (OB_FAIL(tx_table_guard.self_freeze_task())) {
-  }
-
-  LOG_INFO("finish tx data table self freeze task", KR(ret), K(arg));
   return ret;
 }
 

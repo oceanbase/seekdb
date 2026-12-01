@@ -18,6 +18,8 @@
 
 #include <inttypes.h>
 
+#include "data_plane/transaction/ob_tx_control.h"
+#include "query/session/ob_inner_sql_connection_access.h"
 #include "share/tablet/ob_tablet_mapping_operator.h"
 #include "storage/ddl/ob_ddl_lock.h"
 #include "storage/tablelock/ob_lock_inner_connection_util.h"
@@ -626,6 +628,17 @@ int ObDDLLock::lock_for_offline_ddl(
   const int64_t timeout_us = DEFAULT_TIMEOUT;
   if (!need_lock(table_schema)) {
     LOG_INFO("skip ddl lock for non-user table", K(table_id));
+  } else if (data_plane::local_transaction_engine_selected()) {
+    ObSEArray<ObTabletID, 1> tablets;
+    int64_t owner = 0;
+    if (OB_FAIL(lock_owner.get_ddl_owner_id(owner))) {
+    } else if (OB_FAIL(table_schema.get_tablet_ids(tablets))) {
+    } else if (!tablets.empty()) {
+      ret = query::ObInnerSQLConnectionAccess::stage_write_reservation(trans.get_connection(), owner, tablets);
+      if (OB_TRY_LOCK_ROW_CONFLICT == ret) {
+        ret = OB_EAGAIN;
+      }
+    }
   } else if (OB_FAIL(do_table_lock(table_id, EXCLUSIVE, lock_owner, timeout_us, true/*is_lock*/, trans))) {
   }
   UNUSED(hidden_table_schema_to_check_bind);
@@ -639,7 +652,16 @@ int ObDDLLock::unlock_for_offline_ddl(const uint64_t table_id,
 {
   int ret = OB_SUCCESS;
   const int64_t timeout_us = DEFAULT_TIMEOUT;
-  if (OB_FAIL(do_table_lock(table_id, EXCLUSIVE, lock_owner, timeout_us, false/*is_lock*/, trans))) {
+  if (data_plane::local_transaction_engine_selected()) {
+    ObSEArray<ObTabletID, 1> tablets;
+    int64_t owner = 0;
+    if (OB_FAIL(lock_owner.get_ddl_owner_id(owner))) {
+    } else if (hidden_tablet_ids_alone != nullptr && !hidden_tablet_ids_alone->empty()) {
+      ret = OB_NOT_SUPPORTED;
+    } else {
+      ret = query::ObInnerSQLConnectionAccess::stage_write_reservation(trans.get_connection(), owner, tablets);
+    }
+  } else if (OB_FAIL(do_table_lock(table_id, EXCLUSIVE, lock_owner, timeout_us, false/*is_lock*/, trans))) {
   } else if (nullptr != hidden_tablet_ids_alone) {
     if (OB_FAIL(do_table_lock(OB_INVALID_ID/*table_id*/, *hidden_tablet_ids_alone, EXCLUSIVE, lock_owner, timeout_us, false/*is_lock*/, trans))) {
     }
@@ -773,60 +795,6 @@ int ObDDLLock::do_table_lock(const uint64_t table_id,
   }
   return ret;
 }
-
-
-int ObDDLLock::replace_tablet_lock(const uint64_t table_id,
-    const ObIArray<ObTabletID> &tablet_ids,
-    const transaction::tablelock::ObTableLockMode old_lock_mode,
-    const transaction::tablelock::ObTableLockOwnerID old_lock_owner,
-    const transaction::tablelock::ObTableLockMode new_lock_mode,
-    const transaction::tablelock::ObTableLockOwnerID new_lock_owner,
-    const int64_t timeout_us,
-    ObMySQLTransaction &trans)
-{
-  int ret = OB_SUCCESS;
-  const ObTableLockOpType op_type = ObTableLockOpType::OUT_TRANS_UNLOCK;
-  ObISQLConnection *iconn = nullptr;
-  ObUnLockAloneTabletRequest unlock_arg;
-  if (OB_ISNULL(iconn = trans.get_connection())) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_UNLIKELY(OB_INVALID_ID == table_id || tablet_ids.count() < 1)) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(get_unlock_alone_tablet_request_arg(old_lock_mode, old_lock_owner, timeout_us, tablet_ids, unlock_arg))) {
-  } else {
-    ObReplaceLockRequest replace_req;
-    replace_req.new_lock_mode_ = new_lock_mode;
-    replace_req.new_lock_owner_ = new_lock_owner;
-    replace_req.unlock_req_ = &unlock_arg;
-    if (OB_FAIL(ObInnerConnectionLockUtil::replace_lock(replace_req, iconn))) {
-    }
-  }
-  return ret;
-}
-
-int ObDDLLock::get_unlock_alone_tablet_request_arg(const transaction::tablelock::ObTableLockMode lock_mode,
-    const transaction::tablelock::ObTableLockOwnerID lock_owner,
-    const int64_t timeout_us,
-    const ObIArray<ObTabletID> &tablet_ids,
-    transaction::tablelock::ObUnLockAloneTabletRequest &unlock_arg)
-{
-  int ret = OB_SUCCESS;
-  unlock_arg.reset();
-  const ObTableLockOpType op_type = ObTableLockOpType::OUT_TRANS_UNLOCK;
-  if (OB_UNLIKELY(tablet_ids.count() < 1)) {
-    ret = OB_INVALID_ARGUMENT;
-  } else {
-    unlock_arg.owner_id_ = lock_owner;
-    unlock_arg.lock_mode_ = lock_mode;
-    unlock_arg.op_type_ = op_type;
-    unlock_arg.timeout_us_ = timeout_us;
-    if (OB_FAIL(append(unlock_arg.tablet_ids_, tablet_ids))) {
-    }
-  }
-  return ret;
-}
-
-
 
 
 int ObOnlineDDLLock::lock_table_in_trans(

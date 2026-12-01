@@ -177,7 +177,6 @@ int ObDASIndexMergeIter::inner_init(ObDASIterParam &param)
     rowkey_exprs_ = index_merge_param.rowkey_exprs_;
     merge_ctdef_ = index_merge_param.ctdef_;
     merge_rtdef_ = index_merge_param.rtdef_;
-    tx_desc_ = index_merge_param.tx_desc_;
     snapshot_ = index_merge_param.snapshot_;
     is_reverse_ = index_merge_param.is_reverse_;
     
@@ -274,11 +273,7 @@ int ObDASIndexMergeIter::init_scan_param(const common::ObTabletID &tablet_id,
       scan_param.op_filters_ = &ctdef->pd_expr_spec_.pushdown_filters_;
     }
     scan_param.pd_storage_filters_ = rtdef->p_pd_expr_op_->pd_storage_filters_;
-    if (OB_NOT_NULL(tx_desc_)) {
-      scan_param.tx_id_ = data_plane::tx_desc_id(tx_desc_);
-    } else {
-      scan_param.tx_id_.reset();
-    }
+    scan_param.tx_id_.reset();
 
     if (OB_NOT_NULL(snapshot_)) {
       if (OB_FAIL(scan_param.snapshot_.assign(*snapshot_))) {

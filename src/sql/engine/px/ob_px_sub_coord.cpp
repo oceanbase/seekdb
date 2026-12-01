@@ -481,7 +481,6 @@ int ObPxSubCoord::create_tasks(ObPxInitSqcArgs &sqc_arg, ObSqcCtx &sqc_ctx, bool
     task.set_qc_id(sqc.get_qc_id());
     task.set_interrupt_id(sqc.get_interrupt_id());
     task.set_fulltree(sqc.is_fulltree());
-    task.set_use_local_thread(is_fast_sqc);
     if (OB_SUCC(ret)) {
       ObPxTask *task_ptr = nullptr;
       if (OB_FAIL(sqc_ctx.add_task(task, task_ptr))) {

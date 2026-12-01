@@ -2176,6 +2176,7 @@ int ObStaticEngineCG::get_all_auto_inc_cids(const ObIArray<share::AutoincParam> 
 int ObStaticEngineCG::generate_spec(ObLogInsert &op, ObTableInsertUpSpec &spec, const bool)
 {
   int ret = OB_SUCCESS;
+  spec.has_tablet_hash_input_ = op.has_tablet_hash_input();
   if (op.get_index_dml_infos().empty()) {
     ret = OB_ERR_UNEXPECTED;
   } else if (OB_ISNULL(op.get_index_dml_infos().at(0))) {
@@ -6136,7 +6137,8 @@ int ObStaticEngineCG::generate_calc_part_id_expr(const ObRawExpr &src,
 {
   int ret = OB_SUCCESS;
   if (OB_FAIL(generate_rt_expr(src, dst))) {
-  } else if (access_meta != nullptr && !access_meta->unuse_related_pruning_) {
+  } else if (src.get_expr_type() != T_PDML_PARTITION_ID &&
+             access_meta != nullptr && !access_meta->unuse_related_pruning_) {
     // Related local index tablet_id pruning can only be used in a local plan (all operators
     //use the same das context),
     //because the distributed plan will pass tablet_id through exchange operator,

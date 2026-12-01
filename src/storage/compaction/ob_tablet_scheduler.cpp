@@ -40,195 +40,10 @@ using namespace share;
 namespace compaction
 {
 ERRSIM_POINT_DEF(EN_COMPACTION_DISABLE_META_MERGE_AFTER_MINI);
-/********************************************ObFastFreezeChecker impl******************************************/
-ObFastFreezeChecker::ObFastFreezeChecker()
-  : store_map_(),
-    enable_fast_freeze_(false)
-{
-}
-
-ObFastFreezeChecker::~ObFastFreezeChecker()
-{
-  reset();
-}
-
-int ObFastFreezeChecker::init()
-{
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(store_map_.create(FAST_FREEZE_TABLET_STAT_KEY_BUCKET_NUM, "FastFrezCkr", "FastFrezCkr"))) {
-  }
-  return ret;
-}
-
-void ObFastFreezeChecker::reset()
-{
-  enable_fast_freeze_ = false;
-  store_map_.destroy();
-}
-
-void ObFastFreezeChecker::reload_config(const bool enable_fast_freeze)
-{
-  enable_fast_freeze_ = enable_fast_freeze;
-}
-
-int ObFastFreezeChecker::check_need_fast_freeze(
-    const ObTablet &tablet,
-    bool &need_fast_freeze)
-{
-  int ret = OB_SUCCESS;
-  int tmp_ret = OB_SUCCESS;
-  need_fast_freeze = false;
-  ObTableHandleV2 table_handle;
-  ObITabletMemtable *memtable = nullptr;
-  const common::ObTabletID &tablet_id = tablet.get_tablet_meta().tablet_id_;
-  ObTableQueuingModeCfg queuing_cfg;
-  if (OB_TMP_FAIL(::oceanbase::share::server_service<::oceanbase::storage::ObTabletStatMgr>()->get_queuing_cfg(tablet_id, queuing_cfg))) {
-    LOG_WARN_RET(tmp_ret, "[FastFreeze] failed to get table queuing mode, treat it as normal table", K(tablet_id));
-  }
-  const int64_t memtable_alive_threshold = queuing_cfg.get_memtable_alive_threshold(FAST_FREEZE_INTERVAL_US);
-  if (OB_FAIL(tablet.get_active_memtable(table_handle))) {
-    if (OB_ENTRY_NOT_EXIST == ret) {
-      ret = OB_SUCCESS;
-    } else {
-    }
-  } else if (OB_FAIL(table_handle.get_tablet_memtable(memtable))) {
-  } else if (OB_ISNULL(memtable)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (!memtable->is_active_memtable()) {
-    // do nothing
-  } else if (!memtable->is_data_memtable()) {
-    // do nothing
-  } else if (ObTimeUtility::current_time() < memtable->get_timestamp() + memtable_alive_threshold) {
-    if (REACH_THREAD_TIME_INTERVAL(PRINT_LOG_INTERVAL)) {
-      LOG_INFO("[FastFreeze] memtable is just created, no need to check", K(memtable_alive_threshold), K(tablet_id), KPC(memtable));
-    }
-  } else {
-    memtable::ObMemtable *mt = static_cast<memtable::ObMemtable *>(memtable);
-    check_hotspot_need_fast_freeze(*mt, need_fast_freeze);
-    if (need_fast_freeze) {
-      FLOG_INFO("[FastFreeze] tablet detects hotspot row, need fast freeze", K(tablet_id));
-    } else {
-      // Only queuing table need tombstone fast freeze in 4.2.x, but 4.3.0 has this before, so open it
-      check_tombstone_need_fast_freeze(tablet, queuing_cfg, *mt, need_fast_freeze);
-      if (need_fast_freeze) {
-        FLOG_INFO("[FastFreeze] tablet detects tombstone, need fast freeze", K(tablet_id));
-      }
-    }
-  }
-  return ret;
-}
-
-void ObFastFreezeChecker::check_hotspot_need_fast_freeze(
-    memtable::ObMemtable &memtable,
-    bool &need_fast_freeze)
-{
-  need_fast_freeze = false;
-  if (memtable.is_active_memtable()) {
-    need_fast_freeze = memtable.has_hotspot_row();
-  }
-}
-
-void ObFastFreezeChecker::check_tombstone_need_fast_freeze(
-    const ObTablet &tablet,
-    const ObTableQueuingModeCfg &queuing_cfg,
-    memtable::ObMemtable &memtable,
-    bool &need_fast_freeze)
-{
-  need_fast_freeze = false;
-  if (memtable.is_active_memtable()) {
-    const common::ObTabletID &tablet_id = tablet.get_tablet_meta().tablet_id_;
-    const ObMtStat &mt_stat = memtable.get_mt_stat(); // dirty read
-    int64_t adaptive_threshold = queuing_cfg.get_tombstone_row_threshold(TOMBSTONE_DEFAULT_ROW_COUNT);
-    if (!queuing_cfg.is_queuing_mode()) {
-      // dynamically change adaptive_threshold by merge cnt in recent 10 mins
-      try_update_tablet_threshold(ObTabletStatKey(tablet_id), mt_stat, memtable.get_timestamp(), queuing_cfg, adaptive_threshold);
-    }
-    need_fast_freeze = (mt_stat.update_row_count_ + mt_stat.delete_row_count_) >= adaptive_threshold
-                     || mt_stat.delete_row_count_ > queuing_cfg.total_delete_row_cnt_;
-
-    if (!need_fast_freeze) {
-      need_fast_freeze =
-        // tombstoned row count(empty ObMvccRow) is larger than 1000(hardcoded)
-        (mt_stat.empty_mvcc_row_count_ >= EMPTY_MVCC_ROW_COUNT)
-        // tombstoned row precentage(empty ObMvccRow) is larger than 50%(hardcoded)
-        && (mt_stat.empty_mvcc_row_count_ >= INT64_MAX / 100 // prevent numerical overflow
-            || mt_stat.empty_mvcc_row_count_ * 100 / memtable.get_physical_row_cnt()
-               >= EMPTY_MVCC_ROW_PERCENTAGE);
-      if (need_fast_freeze) {
-        LOG_INFO("[FastFreeze] trigger by empty mvcc row tombstone", K(memtable), K(mt_stat),
-                 K(memtable.get_physical_row_cnt()));
-      } else {
-        ObAdaptiveMergePolicy::AdaptiveMergeReason adaptive_merge_reason = ObAdaptiveMergePolicy::NONE;
-        int tmp_ret = OB_SUCCESS;
-        if (OB_TMP_FAIL(ObAdaptiveMergePolicy::check_tombstone_reason(tablet, adaptive_merge_reason))) {
-          LOG_WARN_RET(tmp_ret, "failed to check tombstone by historical stats");
-        } else if (ObAdaptiveMergePolicy::NONE != adaptive_merge_reason) {
-          need_fast_freeze = true;
-        }
-      }
-    }
-  }
-}
-
-void ObFastFreezeChecker::try_update_tablet_threshold(
-    const ObTabletStatKey &key,
-    const ObMtStat &mt_stat,
-    const int64_t memtable_create_timestamp,
-    const ObTableQueuingModeCfg &queuing_cfg,
-    int64_t &adaptive_threshold)
-{
-  int tmp_ret = OB_SUCCESS;
-  const int64_t base_adaptive_threshold = queuing_cfg.get_tombstone_row_threshold(TOMBSTONE_DEFAULT_ROW_COUNT);
-  adaptive_threshold = base_adaptive_threshold;
-  int64_t old_threshold = adaptive_threshold;
-
-  if (OB_TMP_FAIL(store_map_.get_refactored(key, adaptive_threshold))) {
-    // use default threshold at first
-    if (OB_HASH_NOT_EXIST != tmp_ret) {
-      LOG_WARN_RET(tmp_ret, "[FastFreeze] failed to find store map", K(key));
-    }
-  } else {
-    old_threshold = adaptive_threshold;
-  }
-
-  ObTabletStat tablet_stat;
-  ObTabletStat total_stat;
-  ObTableModeFlag mode = ObTableModeFlag::TABLE_MODE_NORMAL;
-  if (OB_TMP_FAIL(::oceanbase::share::server_service<::oceanbase::storage::ObTabletStatMgr>()->get_latest_tablet_stat(key.tablet_id_, tablet_stat, total_stat, mode))) {
-    if (OB_HASH_NOT_EXIST != tmp_ret) {
-      LOG_WARN_RET(tmp_ret, "[FastFreeze] failed to get tablet stat", K(key));
-    }
-    // not hot tablet, reset threshold
-    adaptive_threshold = base_adaptive_threshold;
-  } else if (tablet_stat.merge_cnt_ >= 2) {
-    // too many mini compaction occurs during the past 10 mins, inc threshold to dec mini merge count
-    adaptive_threshold = MIN(adaptive_threshold + TOMBSTONE_STEP_ROW_COUNT, TOMBSTONE_MAX_ROW_COUNT);
-  } else if (0 == tablet_stat.merge_cnt_) {
-    const int64_t inc_row_cnt = mt_stat.update_row_count_ + mt_stat.delete_row_count_;
-    if (inc_row_cnt >= adaptive_threshold) {
-      // do nothing
-    } else if (inc_row_cnt >= TOMBSTONE_DEFAULT_ROW_COUNT && ObTimeUtility::fast_current_time() - memtable_create_timestamp >= FAST_FREEZE_INTERVAL_US * 4) {
-      adaptive_threshold = base_adaptive_threshold;
-    }
-  }
-
-  if (old_threshold != adaptive_threshold) {
-    if (base_adaptive_threshold == adaptive_threshold) {
-      (void) store_map_.erase_refactored(key);
-    } else {
-      (void) store_map_.set_refactored(key, adaptive_threshold);
-    }
-  }
-}
-
-/********************************************ObTabletScheduler impl******************************************/
-constexpr ObMergeType ObTabletScheduler::MERGE_TYPES[];
-
 ObTabletScheduler::ObTabletScheduler()
  : ObBasicMergeScheduler(),
    is_inited_(false),
    bf_queue_(),
-   fast_freeze_checker_(),
    minor_tablet_iter_(false/*is_major*/),
    gc_sst_tablet_iter_(false/*is_major*/),
    timer_task_mgr_(),
@@ -270,7 +85,6 @@ int ObTabletScheduler::init()
 
   schedule_interval = config::ob_compaction_schedule_interval();
   enable_adaptive_compaction = config::_enable_adaptive_compaction();
-  fast_freeze_checker_.reload_config(config::_ob_enable_fast_freeze());
   schedule_batch_size = config::compaction_schedule_tablet_batch_cnt();
 #ifdef ERRSIM
   schedule_interval = 1000L * 1000L; // 1s
@@ -286,7 +100,6 @@ int ObTabletScheduler::init()
                                     BF_TASK_HOLD_LIMIT,
                                     BF_TASK_PAGE_SIZE,
                                     "bf_queue"))) {
-  } else if (OB_FAIL(fast_freeze_checker_.init())) {
   } else {
     IGNORE_RETURN runtime_status_.refresh_runtime_config(enable_adaptive_compaction);
     timer_task_mgr_.set_scheduler_interval(schedule_interval);
@@ -321,7 +134,6 @@ int ObTabletScheduler::reload_runtime_config()
     int64_t schedule_batch_size = ObScheduleBatchSizeMgr::DEFAULT_TABLET_BATCH_CNT;
     merge_schedule_interval = config::ob_compaction_schedule_interval();
     enable_adaptive_compaction = config::_enable_adaptive_compaction();
-    fast_freeze_checker_.reload_config(config::_ob_enable_fast_freeze());
     schedule_batch_size = config::compaction_schedule_tablet_batch_cnt();
     (void) runtime_status_.refresh_runtime_config(enable_adaptive_compaction);
 
@@ -840,15 +652,10 @@ int ObTabletScheduler::schedule_minor_merge(
     // no need to merge, do nothing
     ret = OB_STATE_NOT_MATCH;
   } else {
-    ObTabletID tablet_id;
     ObTabletHandle tablet_handle;
     int tmp_ret = OB_SUCCESS;
     bool schedule_minor_flag = true;
-    ObSEArray<ObTabletID, MERGE_BACTH_FREEZE_CNT> need_fast_freeze_tablets;
-    need_fast_freeze_tablets.set_attr(ObMemAttr("MinorBatch"));
-    int64_t start_time_us = 0;
     while (OB_SUCC(ret)) { // process the remaining tablets
-      bool need_fast_freeze_flag = false;
       if (OB_FAIL(minor_tablet_iter_.get_next_tablet(tablet_handle))) {
         if (OB_ITER_END == ret) {
           ret = OB_SUCCESS;
@@ -857,56 +664,22 @@ int ObTabletScheduler::schedule_minor_merge(
         }
       } else if (OB_UNLIKELY(!tablet_handle.is_valid())) {
         ret = OB_ERR_UNEXPECTED;
-      } else if (FALSE_IT(tablet_id = tablet_handle.get_obj()->get_tablet_meta().tablet_id_)) {
-      } else if (OB_TMP_FAIL(schedule_tablet_minor(ls, tablet_handle, schedule_minor_flag, need_fast_freeze_flag))) {
-      }
-      if (need_fast_freeze_flag) {
-        if (OB_TMP_FAIL(need_fast_freeze_tablets.push_back(tablet_id))) {
-        }
+      } else if (OB_TMP_FAIL(schedule_tablet_minor(ls, tablet_handle, schedule_minor_flag))) {
       }
     } // end of while
-
-    // ATTENTION! : do not use sync freeze because cyclic dependencies exist
-    const bool is_sync = false;
-    start_time_us = ObClockGenerator::getClock();
-    if (need_fast_freeze_tablets.empty()) {
-      // empty array. do not need freeze
-    } else if (OB_TMP_FAIL(ls->tablet_freeze(need_fast_freeze_tablets,
-                                            is_sync,
-                                            0, /*timeout, useless for async one*/
-                                            false, /*need_rewrite_meta*/
-                                            ObFreezeSourceFlag::FAST_FREEZE))) {
-    } else {
-      LOG_INFO("fast freeze by batch_tablet_freeze finish",
-               KR(tmp_ret),
-               "freeze cnt",
-               need_fast_freeze_tablets.count(),
-               "cost time(ns)",
-               common::ObTimeUtility::current_time() - start_time_us);
-
-      // Trigger TxData freeze after fast freeze
-      ObTxTableGuard tx_table_guard;
-      LOG_INFO("Trigger tx data freeze by fast freeze", K(tablet_id));
-      if (OB_TMP_FAIL(ls->get_tx_table()->get_tx_table_guard(tx_table_guard))) {
-      } else {
-        (void)tx_table_guard.self_freeze_task();
-      }
-    }
   } // else
   return ret;
 }
 
 // schedule_minor_flag = false means minor dag array is full
-// but still need to loop tablet for ddl major & fast freeze
+// Continue scheduling DDL merges when the minor queue is full.
 int ObTabletScheduler::schedule_tablet_minor(
   ObLS *ls,
   ObTabletHandle tablet_handle,
-  bool &schedule_minor_flag,
-  bool &need_fast_freeze_flag)
+  bool &schedule_minor_flag)
 {
   int ret = OB_SUCCESS;
   int tmp_ret = OB_SUCCESS;
-  need_fast_freeze_flag = false;
   ObTablet *tablet = tablet_handle.get_obj();
   ObTabletID tablet_id;
   if (OB_UNLIKELY(OB_ISNULL(ls) || OB_ISNULL(tablet))) {
@@ -929,10 +702,6 @@ int ObTabletScheduler::schedule_tablet_minor(
       if (OB_SIZE_OVERFLOW != tmp_ret && OB_EAGAIN != tmp_ret) {
         LOG_ERROR("failed to schedule tablet ddl merge", K(tmp_ret), K(tablet_handle));
       }
-    }
-
-    if (!fast_freeze_checker_.need_check() || tablet_id.is_inner_tablet() || tablet_id.is_ls_inner_tablet()) {
-    } else if (OB_TMP_FAIL(fast_freeze_checker_.check_need_fast_freeze(*tablet, need_fast_freeze_flag))) {
     }
 
     if (::oceanbase::share::server_service<::oceanbase::storage::ObTabletStatMgr>()->contain_extreme_tablet()) {

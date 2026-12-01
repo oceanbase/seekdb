@@ -1735,6 +1735,7 @@ void ObCalcColumnChecksumRequestArg::reset()
   execution_id_ = -1;
   task_id_ = 0;
   user_parallelism_ = 0;
+  validation_hold_id_ = 0;
 }
 
 bool ObCalcColumnChecksumResponseArg::is_valid() const
@@ -2324,7 +2325,8 @@ OB_SERIALIZE_MEMBER((ObUpdateIndexStatusArg, ObDDLArg),
                     data_table_id_,
                     database_name_,
                     task_id_,
-                    error_code_);
+                    error_code_,
+                    build_snapshot_hold_id_);
 
 OB_SERIALIZE_MEMBER(ObMergeFinishArg, server_, frozen_version_);
 

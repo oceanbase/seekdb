@@ -169,7 +169,6 @@ private:
   compaction::ObLocalArena allocator_;
   blocksstable::ObDatumRow row_;
   char *hex_print_buf_;
-  bool is_trans_sstable_;
   bool is_inited_;
   int64_t column_type_array_cnt_;
   ObSSTablePrinter printer_;

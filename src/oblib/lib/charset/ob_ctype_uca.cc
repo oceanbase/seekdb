@@ -61,6 +61,7 @@ template <class Mb_wc> struct uca_scanner_any : public ob_uca_scanner {
                   const unsigned char *str, size_t length)
       : ob_uca_scanner(cs_arg, str, length), mb_wc(mb_wc) {}
   unsigned int get_char_index() const { return char_index; }
+  bool at_end() const { return sbeg == send; }
   inline int next();
 
 private:
@@ -278,6 +279,42 @@ ob_strnxfrm_uca(const ObCharsetInfo *cs, Mb_wc mb_wc, unsigned char *dst,
   }
   return dst - d0;
 }
+template <class Mb_wc>
+static size_t ob_strnxfrm_uca_pad_space(const ObCharsetInfo *cs, Mb_wc mb_wc,
+                                      unsigned char *dst, size_t dst_len,
+                                      const unsigned char *src, size_t src_len,
+                                      bool *is_valid_unicode)
+{
+  auto *out = dst;
+  auto *end = dst + dst_len;
+  const int space = ob_space_weight(cs);
+  uca_scanner_any<Mb_wc> scanner(mb_wc, cs, src, src_len);
+  uint32_t spaces = 0;
+  int weight;
+  *is_valid_unicode = false;
+  while ((weight = scanner.next()) > 0) {
+    if (weight == space) {
+      ++spaces;
+    } else if (end - out < 7) {
+      return 0;
+    } else {
+      // The comparator pads with space weights. For a weight below space,
+      // delaying it sorts later. For a weight above space, delaying it sorts earlier.
+      const bool below = weight < space;
+      *out++ = below ? 0 : 2;
+      out = store32be(out, below ? spaces : ~spaces);
+      out = store16be(out, weight);
+      spaces = 0;
+    }
+  }
+  if (out == end || !scanner.at_end()) {
+    return 0;
+  }
+  *out++ = 1;
+  *is_valid_unicode = true;
+  return out - dst;
+}
+
 static int ob_uca_charcmp(const ObCharsetInfo *cs, ob_wc_t wc1, ob_wc_t wc2) {
   if (wc1 == wc2)
     return 0;
@@ -501,6 +538,22 @@ static size_t ob_strnxfrm_any_uca(const ObCharsetInfo *cs, unsigned char *dst,
   return ob_strnxfrm_uca(cs, mb_wc, dst, dstlen, num_codepoints, src, srclen,
                          flags);
 }
+static size_t ob_strnxfrm_any_uca_varlen(const ObCharsetInfo *cs, unsigned char *dst,
+                                        size_t dst_len, unsigned int,
+                                        const unsigned char *src, size_t src_len,
+                                        bool is_memcmp, bool *is_valid_unicode)
+{
+  if (is_memcmp) {
+    *is_valid_unicode = false;
+    return 0;
+  }
+  if (cs->cset->mb_wc == ob_mb_wc_utf8mb4_thunk) {
+    return ob_strnxfrm_uca_pad_space(cs, Mb_wc_utf8mb4(), dst, dst_len, src, src_len,
+                                   is_valid_unicode);
+  }
+  return ob_strnxfrm_uca_pad_space(cs, Mb_wc_through_function_pointer(cs), dst, dst_len,
+                                 src, src_len, is_valid_unicode);
+}
 } // extern "C"
 
 extern "C" {
@@ -522,7 +575,7 @@ ObCollationHandler ob_collation_any_uca_handler = {ob_coll_init_uca,
                                                    ob_strnncollsp_any_uca,
                                                    ob_strnxfrm_any_uca,
                                                    ob_strnxfrmlen_simple,
-                                                   NULL,
+                                                   ob_strnxfrm_any_uca_varlen,
                                                    ob_like_range_mb,
                                                    ob_wildcmp_uca,
                                                    ob_strcasecmp_uca,

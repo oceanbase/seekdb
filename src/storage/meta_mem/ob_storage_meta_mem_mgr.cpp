@@ -21,7 +21,6 @@
 #include "lib/alloc/alloc_func.h"
 #include "lib/stat/ob_diagnostic_info_guard.h"
 #include "share/rc/ob_server_runtime.h"
-#include "storage/tablelock/ob_lock_memtable.h"
 #include "storage/tx_storage/ob_ls_service.h"
 #include "storage/ddl/ob_tablet_ddl_kv.h"
 
@@ -162,16 +161,10 @@ ObStorageMetaMemMgr::ObStorageMetaMemMgr()
     tablet_gc_queue_(),
     free_tables_queue_(),
     gc_queue_lock_(common::ObLatchIds::STORAGE_META_MEM_MGR_LOCK),
-    gc_memtable_set_(nullptr),
-    gc_uninit_memtable_set_(nullptr),
-    memtable_pool_(get_default_memtable_pool_count(), "MemTblObj", ObCtxIds::DEFAULT_CTX_ID),
     tablet_buffer_pool_(get_default_normal_tablet_pool_count(), "N_TabletPool", ObCtxIds::META_OBJ_CTX_ID, &wash_func_),
     large_tablet_buffer_pool_(get_default_large_tablet_pool_count(), "L_TabletPool", ObCtxIds::META_OBJ_CTX_ID, &wash_func_, false/*allow_over_max_free_num*/),
     ddl_kv_pool_(MAX_DDL_KV_IN_OBJ_POOL, "DDLKVObj", ObCtxIds::DEFAULT_CTX_ID),
     tablet_ddl_kv_mgr_pool_(get_default_tablet_pool_count(), "DDLKvMgrObj", ObCtxIds::DEFAULT_CTX_ID),
-    tx_data_memtable_pool_(MAX_TX_DATA_MEMTABLE_CNT_IN_OBJ_POOL, "TxDataMemObj", ObCtxIds::DEFAULT_CTX_ID),
-    tx_ctx_memtable_pool_(MAX_TX_CTX_MEMTABLE_CNT_IN_OBJ_POOL, "TxCtxMemObj", ObCtxIds::DEFAULT_CTX_ID),
-    lock_memtable_pool_(MAX_LOCK_MEMTABLE_CNT_IN_OBJ_POOL, "LockMemObj", ObCtxIds::DEFAULT_CTX_ID),
     meta_cache_io_allocator_(),
     t3m_limit_calculator_(*this),
     is_inited_(false)
@@ -250,10 +243,6 @@ int ObStorageMetaMemMgr::check_allow_tablet_gc(
 
 void ObStorageMetaMemMgr::init_pool_arr()
 {
-  pool_arr_[static_cast<int>(ObITable::TableType::DATA_MEMTABLE)] = &memtable_pool_;
-  pool_arr_[static_cast<int>(ObITable::TableType::TX_DATA_MEMTABLE)] = &tx_data_memtable_pool_;
-  pool_arr_[static_cast<int>(ObITable::TableType::TX_CTX_MEMTABLE)] = &tx_ctx_memtable_pool_;
-  pool_arr_[static_cast<int>(ObITable::TableType::LOCK_MEMTABLE)] = &lock_memtable_pool_;
 }
 
 int ObStorageMetaMemMgr::start()
@@ -307,8 +296,6 @@ void ObStorageMetaMemMgr::destroy()
   flying_tablet_map_.destroy();
   external_tablet_cnt_map_.destroy();
   tablet_map_.destroy();
-  destroy_gc_memtable_set_(gc_memtable_set_);
-  destroy_gc_memtable_set_(gc_uninit_memtable_set_);
   bucket_lock_.destroy();
   for (int64_t i = 0; i < ObITable::TableType::MAX_TABLE_TYPE; i++) {
     pool_arr_[i] = nullptr;
@@ -368,18 +355,6 @@ int ObStorageMetaMemMgr::push_table_into_gc_queue(ObITable *table, const ObITabl
         ret = OB_ALLOCATE_MEMORY_FAILED;
         LOG_ERROR("fail to allocate memory for TableGCItem", K(ret), K(size));
       } else {
-        if (ObITable::TableType::DATA_MEMTABLE == table_type) {
-          ObMemtable *memtable = static_cast<ObMemtable *>(table);
-          ObMtStat& mt_stat = memtable->get_mt_stat();
-          if (0 == mt_stat.push_table_into_gc_queue_time_) {
-            mt_stat.push_table_into_gc_queue_time_ = ObTimeUtility::current_time();
-            if (0 != mt_stat.release_time_
-                && mt_stat.push_table_into_gc_queue_time_ -
-                   mt_stat.release_time_ >= 10 * 1000 * 1000 /*10s*/) {
-            }
-          }
-        }
-
         item->table_ = table;
         item->table_type_ = table_type;
         if (OB_FAIL(free_tables_queue_.push((ObLink *)item))) {
@@ -435,16 +410,8 @@ int ObStorageMetaMemMgr::gc_tables_in_queue(bool &all_table_cleaned)
             ret = OB_ERR_UNEXPECTED;
             LOG_ERROR("the table type is invalid", K(ret), KP(item), KPC(item), KPC(table), K(table->get_key()));
           } else {
-            if (ObITable::TableType::DATA_MEMTABLE == table_type) {
-              if (OB_FAIL(push_memtable_into_gc_set_(static_cast<memtable::ObMemtable *>(table)))) {
-              }
-            } else {
-              pool_arr_[index]->free_obj(static_cast<void *>(table));
-            }
-
-            if (OB_SUCC(ret)) {
-              table_cnt_arr[index]++;
-            }
+            pool_arr_[index]->free_obj(static_cast<void *>(table));
+            ++table_cnt_arr[index];
           }
         } else if (TC_REACH_TIME_INTERVAL(1000 * 1000)) {
           LOG_INFO("the table is unsafe to destroy", KPC(table));
@@ -464,9 +431,6 @@ int ObStorageMetaMemMgr::gc_tables_in_queue(bool &all_table_cleaned)
       }
     }
 
-    // batch gc memtable will handle error gracefully
-    batch_gc_memtable_();
-
     if (OB_SUCC(ret)) {
       all_table_cleaned = (0 == free_tables_queue_.size());
     }
@@ -475,10 +439,6 @@ int ObStorageMetaMemMgr::gc_tables_in_queue(bool &all_table_cleaned)
   // no matter success or failure, print GC result
   {
     int64_t sstable_cnt = 0;
-    const int64_t data_memtable_cnt = table_cnt_arr[static_cast<int>(ObITable::TableType::DATA_MEMTABLE)];
-    const int64_t tx_data_memtable_cnt = table_cnt_arr[static_cast<int>(ObITable::TableType::TX_DATA_MEMTABLE)];
-    const int64_t tx_ctx_memtable_cnt = table_cnt_arr[static_cast<int>(ObITable::TableType::TX_CTX_MEMTABLE)];
-    const int64_t lock_memtable_cnt = table_cnt_arr[static_cast<int>(ObITable::TableType::LOCK_MEMTABLE)];
     for (int64_t i = static_cast<int>(ObITable::TableType::MAJOR_SSTABLE);
         i < static_cast<int>(ObITable::TableType::MAX_TABLE_TYPE);
         i++) {
@@ -486,155 +446,19 @@ int ObStorageMetaMemMgr::gc_tables_in_queue(bool &all_table_cleaned)
         sstable_cnt += table_cnt_arr[i];
       }
     }
-    const int64_t recycled_cnt = sstable_cnt + data_memtable_cnt + tx_data_memtable_cnt + tx_ctx_memtable_cnt +
-        lock_memtable_cnt;
     const int64_t tablets_mem = tablet_buffer_pool_.total() + large_tablet_buffer_pool_.total() + full_tablet_creator_.total();
-    if (recycled_cnt > 0) {
-      FLOG_INFO("gc tables in queue", K(sstable_cnt), K(data_memtable_cnt),
-        K(tx_data_memtable_cnt), K(tx_ctx_memtable_cnt), K(lock_memtable_cnt), K(pending_cnt), K(recycled_cnt),
+    if (sstable_cnt > 0) {
+      FLOG_INFO("gc tables in queue", K(sstable_cnt),
+        K(pending_cnt),
         K(tablet_buffer_pool_), K(large_tablet_buffer_pool_), K(full_tablet_creator_), K(tablets_mem),
-        K(ddl_kv_pool_), K(memtable_pool_), "wait_gc_count", free_tables_queue_.size(),
+        K(ddl_kv_pool_), "wait_gc_count", free_tables_queue_.size(),
         "tablet count", tablet_map_.count());
     } else if (REACH_COUNT_INTERVAL(100)) {
       FLOG_INFO("gc tables in queue: recycle 0 table", K(ret),
           K(tablet_buffer_pool_), K(large_tablet_buffer_pool_), K(full_tablet_creator_), K(tablets_mem),
-          K(ddl_kv_pool_), K(memtable_pool_), K(pending_cnt), "wait_gc_count", free_tables_queue_.size(),
+          K(ddl_kv_pool_), K(pending_cnt), "wait_gc_count", free_tables_queue_.size(),
           "tablet count", tablet_map_.count());
     }
-  }
-
-  return ret;
-}
-
-void ObStorageMetaMemMgr::batch_destroy_memtable_(memtable::ObMemtableSet *memtable_set)
-{
-  for (common::hash::ObHashSet<uint64_t>::iterator set_iter = memtable_set->begin();
-       set_iter != memtable_set->end();
-       ++set_iter) {
-    (void)(((memtable::ObMemtable *)set_iter->first)->pre_batch_destroy_keybtree());
-  }
-  memtable::ObMemtableKeyBtree::batch_destroy();
-}
-
-void ObStorageMetaMemMgr::destroy_gc_memtable_set_(memtable::ObMemtableSet *&memtable_set)
-{
-  int ret = OB_SUCCESS;
-  if (OB_NOT_NULL(memtable_set)) {
-    if (0 != memtable_set->size()) {
-      LOG_ERROR("leaked memtable", KPC(memtable_set));
-    }
-    if (OB_FAIL(memtable_set->destroy())) {
-    }
-    ob_free(memtable_set);
-    memtable_set = nullptr;
-  }
-}
-
-int ObStorageMetaMemMgr::prepare_gc_memtable_set_(memtable::ObMemtableSet *&memtable_set)
-{
-  int ret = OB_SUCCESS;
-  if (OB_ISNULL(memtable_set)) {
-    const ObMemAttr attr("memtable_set");
-    void *buf = nullptr;
-    memtable::ObMemtableSet *tmp_memtable_set = nullptr;
-    if (OB_ISNULL(buf = ob_malloc(sizeof(memtable::ObMemtableSet), attr))) {
-      ret = OB_ALLOCATE_MEMORY_FAILED;
-    } else if (OB_ISNULL(tmp_memtable_set = new (buf) ObMemtableSet())) {
-      ret = OB_ALLOCATE_MEMORY_FAILED;
-    } else if (OB_FAIL(tmp_memtable_set->create(1024,
-                                                "MemtableSetBkt",
-                                                "MemtableSetNode"))) {
-    } else {
-      memtable_set = tmp_memtable_set;
-    }
-    if (OB_FAIL(ret)) {
-      if (OB_NOT_NULL(tmp_memtable_set)) {
-        int tmp_ret = OB_SUCCESS;
-        if (OB_TMP_FAIL(tmp_memtable_set->destroy())) {
-        }
-        ob_free(tmp_memtable_set);
-      } else if (OB_NOT_NULL(buf)) {
-        ob_free(buf);
-      }
-    }
-  }
-  return ret;
-}
-
-void ObStorageMetaMemMgr::batch_gc_memtable_set_(
-    memtable::ObMemtableSet *memtable_set,
-    const bool remove_tx_callbacks)
-{
-  int ret = OB_SUCCESS;
-  int tmp_ret = OB_SUCCESS;
-  if (OB_NOT_NULL(memtable_set)
-      && 0 != memtable_set->size()) {
-    if (remove_tx_callbacks) {
-      if (OB_TMP_FAIL(ObMemtable::batch_remove_unused_callback_for_uncommited_txn(memtable_set))) {
-        if (OB_NOT_RUNNING != tmp_ret) {
-          LOG_ERROR("batch remove memtable set failed", K(tmp_ret), KPC(memtable_set));
-        } else {
-          LOG_WARN("batch remove memtable set failed", K(tmp_ret), KPC(memtable_set));
-        }
-        for (common::hash::ObHashSet<uint64_t>::iterator set_iter = memtable_set->begin();
-             set_iter != memtable_set->end();
-             ++set_iter) {
-          if (OB_TMP_FAIL(push_table_into_gc_queue((ObITable *)(set_iter->first), ObITable::TableType::DATA_MEMTABLE))) {
-          }
-        }
-
-        LOG_INFO("batch gc memtable failed and push into gc queue again", K(memtable_set->size()));
-        while (OB_TMP_FAIL(memtable_set->clear())) {
-          LOG_ERROR("clear memtable set failed", K(tmp_ret), KPC(memtable_set));
-        }
-      } else {
-        (void)batch_destroy_memtable_(memtable_set);
-
-        int64_t batch_destroyed_occupy_size = 0;
-        for (common::hash::ObHashSet<uint64_t>::iterator set_iter = memtable_set->begin();
-             set_iter != memtable_set->end();
-             ++set_iter) {
-          batch_destroyed_occupy_size += ((ObMemtable *)(set_iter->first))->get_occupied_size();
-          pool_arr_[static_cast<int>(ObITable::TableType::DATA_MEMTABLE)]->free_obj((void *)(set_iter->first));
-        }
-
-        FLOG_INFO("batch gc memtable successfully", K(memtable_set->size()), K(batch_destroyed_occupy_size));
-        while (OB_TMP_FAIL(memtable_set->clear())) {
-          LOG_ERROR("clear memtable set failed", K(tmp_ret), KPC(memtable_set));
-        }
-      }
-    } else {
-      for (common::hash::ObHashSet<uint64_t>::iterator set_iter = memtable_set->begin();
-           set_iter != memtable_set->end();
-           ++set_iter) {
-        pool_arr_[static_cast<int>(ObITable::TableType::DATA_MEMTABLE)]->free_obj((void *)(set_iter->first));
-      }
-
-      LOG_INFO("batch gc memtable successfully", K(memtable_set->size()));
-      while (OB_TMP_FAIL(memtable_set->clear())) {
-        LOG_ERROR("clear memtable set failed", K(tmp_ret), KPC(memtable_set));
-      }
-    }
-  }
-}
-
-void ObStorageMetaMemMgr::batch_gc_memtable_()
-{
-  batch_gc_memtable_set_(gc_memtable_set_, true);
-  batch_gc_memtable_set_(gc_uninit_memtable_set_, false);
-  if (REACH_THREAD_TIME_INTERVAL(1_hour)) {
-    destroy_gc_memtable_set_(gc_memtable_set_);
-    destroy_gc_memtable_set_(gc_uninit_memtable_set_);
-  }
-}
-
-int ObStorageMetaMemMgr::push_memtable_into_gc_set_(memtable::ObMemtable *memtable)
-{
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(prepare_gc_memtable_set_(gc_memtable_set_))) {
-  } else if (OB_ISNULL(gc_memtable_set_)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(gc_memtable_set_->set_refactored((uint64_t)(memtable), 0/*flag, not overwrite*/))) {
   }
 
   return ret;
@@ -926,115 +750,6 @@ void ObStorageMetaMemMgr::release_ddl_kv(ObDDLKV *ddl_kv)
   }
 }
 
-int ObStorageMetaMemMgr::acquire_data_memtable(ObTableHandleV2 &handle)
-{
-  int ret = OB_SUCCESS;
-  ObMemtable *memtable = nullptr;
-
-  handle.reset();
-  if (OB_UNLIKELY(!is_inited_)) {
-    ret = OB_NOT_INIT;
-  } else if (OB_FAIL(memtable_pool_.acquire(memtable))) {
-  } else {
-    handle.set_table(memtable, this, ObITable::TableType::DATA_MEMTABLE);
-    memtable = nullptr;
-  }
-
-  if (OB_FAIL(ret)) {
-    handle.reset();
-    if (OB_NOT_NULL(memtable)) {
-      release_memtable(memtable);
-    }
-  }
-  return ret;
-}
-
-int ObStorageMetaMemMgr::acquire_tx_data_memtable(ObTableHandleV2 &handle)
-{
-  int ret = OB_SUCCESS;
-  ObTxDataMemtable *tx_data_memtable = nullptr;
-  if (IS_NOT_INIT) {
-    ret = OB_NOT_INIT;
-  } else if (OB_FAIL(tx_data_memtable_pool_.acquire(tx_data_memtable))) {
-  } else {
-    handle.set_table(tx_data_memtable, this, ObITable::TableType::TX_DATA_MEMTABLE);
-    tx_data_memtable = nullptr;
-  }
-
-  if (OB_SUCCESS != ret) {
-    handle.reset();
-    if (OB_NOT_NULL(tx_data_memtable)) {
-      release_tx_data_memtable_(tx_data_memtable);
-    }
-  }
-  return  ret;
-}
-
-int ObStorageMetaMemMgr::acquire_tx_ctx_memtable(ObTableHandleV2 &handle)
-{
-  int ret = OB_SUCCESS;
-  ObTxCtxMemtable *tx_ctx_memtable = NULL;
-
-  if (IS_NOT_INIT) {
-    ret = OB_NOT_INIT;
-  } else if (OB_FAIL(tx_ctx_memtable_pool_.acquire(tx_ctx_memtable))) {
-  } else {
-    handle.set_table(tx_ctx_memtable, this, ObITable::TableType::TX_CTX_MEMTABLE);
-    tx_ctx_memtable = nullptr;
-  }
-
-  if (OB_SUCCESS != ret) {
-    handle.reset();
-    if (OB_NOT_NULL(tx_ctx_memtable)) {
-      release_tx_ctx_memtable_(tx_ctx_memtable);
-    }
-  }
-  return  ret;
-}
-
-int ObStorageMetaMemMgr::acquire_lock_memtable(ObTableHandleV2 &handle)
-{
-  int ret = OB_SUCCESS;
-  ObLockMemtable *memtable = nullptr;
-  if (IS_NOT_INIT) {
-    ret = OB_NOT_INIT;
-  } else if (OB_FAIL(lock_memtable_pool_.acquire(memtable))) {
-  } else {
-    handle.set_table(memtable, this, ObITable::TableType::LOCK_MEMTABLE);
-    memtable = nullptr;
-  }
-
-  if (OB_SUCCESS != ret) {
-    handle.reset();
-    if (OB_NOT_NULL(memtable)) {
-      release_lock_memtable_(memtable);
-    }
-  }
-  return  ret;
-}
-
-void ObStorageMetaMemMgr::release_memtable(ObMemtable *memtable)
-{
-  if (OB_NOT_NULL(memtable)) {
-    if (0 != memtable->get_ref()) {
-      LOG_ERROR_RET(OB_ERR_UNEXPECTED, "ObSSTable reference count may be leak", KPC(memtable));
-    } else {
-      memtable_pool_.release(memtable);
-    }
-  }
-}
-
-void ObStorageMetaMemMgr::release_tx_data_memtable_(ObTxDataMemtable *memtable)
-{
-  if (OB_NOT_NULL(memtable)) {
-    if (0 != memtable->get_ref()) {
-      LOG_ERROR_RET(OB_ERR_UNEXPECTED, "ObTxDataMemtable reference count may be leak", KP(memtable));
-    } else {
-      tx_data_memtable_pool_.release(memtable);
-    }
-  }
-}
-
 int ObStorageMetaMemMgr::acquire_tablet_ddl_kv_mgr(ObDDLKvMgrHandle &handle)
 {
   int ret = OB_SUCCESS;
@@ -1069,28 +784,6 @@ void ObStorageMetaMemMgr::release_tablet_ddl_kv_mgr(ObTabletDDLKvMgr *ddl_kv_mgr
       LOG_ERROR_RET(OB_ERR_UNEXPECTED, "ObTabletDDLKvMgr reference count may be leak", KPC(ddl_kv_mgr));
     } else {
       tablet_ddl_kv_mgr_pool_.release(ddl_kv_mgr);
-    }
-  }
-}
-
-void ObStorageMetaMemMgr::release_tx_ctx_memtable_(ObTxCtxMemtable *memtable)
-{
-  if (OB_NOT_NULL(memtable)) {
-    if (0 != memtable->get_ref()) {
-      LOG_ERROR_RET(OB_ERR_UNEXPECTED, "ObTxCtxMemtable reference count may be leak", KPC(memtable));
-    } else {
-      tx_ctx_memtable_pool_.release(memtable);
-    }
-  }
-}
-
-void ObStorageMetaMemMgr::release_lock_memtable_(ObLockMemtable *memtable)
-{
-  if (OB_NOT_NULL(memtable)) {
-    if (0 != memtable->get_ref()) {
-      LOG_ERROR_RET(OB_ERR_UNEXPECTED, "ObLockMemtable reference count may be leak", KPC(memtable));
-    } else {
-      lock_memtable_pool_.release(memtable);
     }
   }
 }
@@ -1351,15 +1044,6 @@ int ObStorageMetaMemMgr::create_tablet(
     ret = OB_NOT_INIT;
   } else if (OB_UNLIKELY(!key.is_valid() || OB_ISNULL(tenant_ls) || !tablet_handle.is_valid())) {
     ret = OB_INVALID_ARGUMENT;
-  } else if (key.tablet_id_.is_ls_tx_data_tablet()) {
-    if (OB_FAIL(tenant_ls->get_tablet_svr()->get_tx_data_memtable_mgr(memtable_mgr_hdl))) {
-    }
-  } else if (key.tablet_id_.is_ls_tx_ctx_tablet()) {
-    if (OB_FAIL(tenant_ls->get_tablet_svr()->get_tx_ctx_memtable_mgr(memtable_mgr_hdl))) {
-    }
-  } else if (key.tablet_id_.is_ls_lock_tablet()) {
-    if (OB_FAIL(tenant_ls->get_tablet_svr()->get_lock_memtable_mgr(memtable_mgr_hdl))) {
-    }
   }
   if (OB_SUCC(ret)) {
     ObTabletPointerHandle ptr_handle(tablet_map_);
@@ -1623,14 +1307,10 @@ int64_t ObStorageMetaMemMgr::cal_adaptive_bucket_num()
 int ObStorageMetaMemMgr::get_meta_mem_status(common::ObIArray<ObStorageMetaMemStatus> &info) const
 {
   int ret = OB_SUCCESS;
-  if (OB_FAIL(get_obj_pool_info(memtable_pool_, "MEMTABLE POOL", info))) {
-  } else if (OB_FAIL(get_obj_pool_info(ddl_kv_pool_, "DDL KV POOL", info))) {
+  if (OB_FAIL(get_obj_pool_info(ddl_kv_pool_, "DDL KV POOL", info))) {
   } else if (OB_FAIL(get_obj_pool_info(tablet_buffer_pool_, "NORMAL TABLET BUF POOL", info))) {
   } else if (OB_FAIL(get_obj_pool_info(large_tablet_buffer_pool_, "LARGE TABLET BUF POOL", info))) {
   } else if (OB_FAIL(get_obj_pool_info(tablet_ddl_kv_mgr_pool_, "KV MGR POOL", info))) {
-  } else if (OB_FAIL(get_obj_pool_info(tx_data_memtable_pool_, "TX DATA MEMTABLE POOL", info))) {
-  } else if (OB_FAIL(get_obj_pool_info(tx_ctx_memtable_pool_, "TX CTX MEMTABLE POOL", info))) {
-  } else if (OB_FAIL(get_obj_pool_info(lock_memtable_pool_, "LOCK MEMTABLE POOL", info))) {
   } else if (OB_FAIL(get_full_tablets_info(full_tablet_creator_, "MSTX TABLET ALLOCATOR", info))) {
   }
   return ret;
@@ -1878,20 +1558,15 @@ int ObStorageMetaMemMgr::check_all_meta_mem_released(bool &is_released, const ch
   if (OB_UNLIKELY(!is_inited_)) {
     ret = OB_NOT_INIT;
   } else {
-    const int64_t memtable_cnt = memtable_pool_.get_used_obj_cnt();
     const int64_t ddl_kv_cnt = ddl_kv_pool_.get_used_obj_cnt();
     const int64_t tablet_cnt = tablet_buffer_pool_.get_used_obj_cnt();
     const int64_t large_tablet_cnt = large_tablet_buffer_pool_.get_used_obj_cnt();
     const int64_t ddl_kv_mgr_cnt = tablet_ddl_kv_mgr_pool_.get_used_obj_cnt();
-    const int64_t tx_data_memtable_cnt_ = tx_data_memtable_pool_.get_used_obj_cnt();
-    const int64_t tx_ctx_memtable_cnt_ = tx_ctx_memtable_pool_.get_used_obj_cnt();
-    const int64_t lock_memtable_cnt_ = lock_memtable_pool_.get_used_obj_cnt();
     const int64_t full_tablet_cnt = full_tablet_creator_.get_used_obj_cnt();
     const int64_t external_tablet_cnt = external_tablet_cnt_map_.count();
     const int64_t flying_tablet_pointer_cnt = flying_tablet_map_.count();
-    if (memtable_cnt != 0 || ddl_kv_cnt != 0 || tablet_cnt != 0 || 0 != large_tablet_cnt || ddl_kv_mgr_cnt != 0
-        || tx_data_memtable_cnt_ != 0 || tx_ctx_memtable_cnt_ != 0
-        || lock_memtable_cnt_ != 0 || full_tablet_cnt != 0
+    if (ddl_kv_cnt != 0 || tablet_cnt != 0 || 0 != large_tablet_cnt || ddl_kv_mgr_cnt != 0
+        || full_tablet_cnt != 0
         || external_tablet_cnt != 0 || flying_tablet_pointer_cnt != 0) {
       is_released = false;
     } else {
@@ -1900,9 +1575,9 @@ int ObStorageMetaMemMgr::check_all_meta_mem_released(bool &is_released, const ch
     const int64_t wait_gc_tablets_cnt = tablet_gc_queue_.count();
     const int64_t wait_gc_tables_cnt = free_tables_queue_.size();
     const int64_t tablet_cnt_in_map = tablet_map_.count();
-    LOG_INFO("check all meta mem in t3m", K(module), K(is_released), K(memtable_cnt), K(ddl_kv_cnt),
-        K(tablet_cnt), K(large_tablet_cnt), K(ddl_kv_mgr_cnt), K(tx_data_memtable_cnt_),
-        K(tx_ctx_memtable_cnt_), K(lock_memtable_cnt_), K(full_tablet_cnt),
+    LOG_INFO("check all meta mem in t3m", K(module), K(is_released), K(ddl_kv_cnt),
+        K(tablet_cnt), K(large_tablet_cnt), K(ddl_kv_mgr_cnt),
+        K(full_tablet_cnt),
         K(wait_gc_tablets_cnt), K(wait_gc_tables_cnt), K(tablet_cnt_in_map), K(external_tablet_cnt),
         K(flying_tablet_pointer_cnt));
   }

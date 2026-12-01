@@ -6085,6 +6085,18 @@ def_local_table(
 )
 
 def_local_table(
+  table_name = '__all_storage_transaction_checkpoint',
+  namespace = 'storage_transaction_checkpoint',
+  namespace_id = 11,
+  columns = [
+    ('chunk_id', 'int', 'false'),
+    ('replay_lsn', 'int', 'false'),
+    ('payload', 'varbinary:1048576', 'false'),
+  ],
+  primary_key = ['chunk_id'],
+)
+
+def_local_table(
   table_name = '__all_telemetry',
   namespace = 'telemetry',
   namespace_id = 10,

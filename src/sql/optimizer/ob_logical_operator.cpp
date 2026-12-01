@@ -1205,7 +1205,14 @@ int ObLogicalOperator::get_plan_item_info(PlanText &plan_text,
       plan_item.cost_ = 0;
     }
   }
-  const ObIArray<ObRawExpr*> &output = output_exprs_;
+  ObSEArray<ObRawExpr *, 8> projection;
+  for (int64_t i = 0; OB_SUCC(ret) && i < output_exprs_.count(); ++i) {
+    ObRawExpr *expr = output_exprs_.at(i);
+    if (expr == nullptr || !expr->has_flag(IS_DML_ROW_ROUTING)) {
+      ret = projection.push_back(expr);
+    }
+  }
+  const ObIArray<ObRawExpr*> &output = projection;
   const ObIArray<ObRawExpr*> &startup_filter = startup_exprs_;
   if (OB_SUCC(ret)) {
     BEGIN_BUF_PRINT;

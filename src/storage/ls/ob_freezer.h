@@ -17,6 +17,7 @@
 #ifndef OCEABASE_STORAGE_FREEZER_
 #define OCEABASE_STORAGE_FREEZER_
 
+#include "lib/lock/ob_small_spin_lock.h"
 #include "lib/utility/utility.h"
 #include "lib/utility/ob_print_utils.h"
 #include "lib/string/ob_string_holder.h"
@@ -40,13 +41,11 @@ class ObILogHandler;
 };
 namespace memtable
 {
-class ObMemtable;
 }
 namespace storage
 {
 class ObITabletMemtable;  // previously hidden behind the ddl_common->block_sstable_struct include chain
 class ObIMemtable;
-class ObLSTxService;
 class ObLSTabletService;
 class ObTablet;
 class ObLSWRSHandler;
@@ -227,7 +226,6 @@ public:
 
   /* ls info */
   checkpoint::ObDataCheckpoint *get_ls_data_checkpoint();
-  ObLSTxService *get_ls_tx_svr();
   ObLSTabletService *get_ls_tablet_svr();
   logservice::ObILogHandler *get_ls_log_handler();
   ObLSWRSHandler *get_ls_wrs_handler();
@@ -246,7 +244,6 @@ public:
   void print_freezer_statistics();
 
   /* others */
-  bool need_resubmit_log() { return ATOMIC_LOAD(&need_resubmit_log_); }
   void set_throttle_is_skipping() { throttle_is_skipping_ = true; }
   void unset_throttle_is_skipping() { throttle_is_skipping_ = false; }
   bool throttle_is_skipping() { return throttle_is_skipping_; }
@@ -264,7 +261,6 @@ public:
   int get_newest_snapshot_version(const ObTabletID &tablet_id,
                                   share::SCN &snapshot_version);
   ObFreezerStat& get_stat() { return stat_; }
-  void set_need_resubmit_log(bool flag) { return ATOMIC_STORE(&need_resubmit_log_, flag); }
   int pend_ls_replay();
   int restore_ls_replay();
 
@@ -293,16 +289,12 @@ private:
   int set_freeze_flag_without_inc_freeze_clock();
   int loop_set_freeze_flag(const int64_t max_loop_time);
   void unset_freeze_();
-  void try_freeze_tx_data_();
 
   /* inner subfunctions for freeze process */
-  int submit_log_for_freeze(const bool is_tablet_freeze, const bool is_try);
-  void submit_log_if_needed_(ObIArray<ObTableHandleV2> &frozen_memtable_handles);
-  void try_submit_log_for_freeze_(const bool is_tablet_freeze);
-  void resubmit_log_if_needed_(const int64_t start_time,
-                               const bool is_tablet_freeze,
-                               const bool is_try,
-                               const ObITabletMemtable *freeze_memtable = nullptr /* used for tablet freeze */);
+  void mark_waiting_for_data_flush_(ObIArray<ObTableHandleV2> &frozen_memtable_handles);
+  void diagnose_slow_freeze_(const int64_t start_time,
+                             const bool is_tablet_freeze,
+                             const ObITabletMemtable *freeze_memtable = nullptr);
   int wait_data_memtable_freeze_finish_(ObITabletMemtable *tablet_memtable);
   int set_tablet_freeze_flag_(const ObTabletID tablet_id,
                               const bool need_rewrite_meta,
@@ -360,7 +352,6 @@ private:
   int64_t low_priority_freeze_cnt_; // freeze tablet cnt
   int64_t pend_replay_cnt_;
   common::ObByteLock byte_lock_; // only used to control pend_replay_cnt_
-  bool need_resubmit_log_;
   bool enable_;                     // whether we can do freeze now
   bool is_inited_;
   bool is_async_tablet_freeze_task_existing_;

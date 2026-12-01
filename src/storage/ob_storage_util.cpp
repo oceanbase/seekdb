@@ -15,6 +15,11 @@
  */
 
 #include "ob_storage_util.h"
+#include "data_plane/access/ob_table_param.h"
+#include "data_plane/blocksstable/ob_storage_datum.h"
+#include "query/engine/basic/ob_pushdown_filter.h"
+#include "storage/access/ob_table_access_context.h"
+#include "storage/lob/ob_lob_locator.h"
 #include "query/engine/expr/ob_array_expr_utils.h"
 
 #include "query/engine/vector/ob_fixed_length_base.h"

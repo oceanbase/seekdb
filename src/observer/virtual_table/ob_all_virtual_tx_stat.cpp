@@ -15,11 +15,8 @@
  */
 
 #include "observer/virtual_table/ob_all_virtual_tx_stat.h"
+#include "storage/concurrency_control/ob_transaction_stat_state.h"
 #include <inttypes.h>
-#include "share/rc/ob_server_runtime.h"
-
-#include "observer/ob_server.h"
-#include "storage/tx/ob_trans_service.h"
 
 using namespace oceanbase::common;
 using namespace oceanbase::transaction;
@@ -50,15 +47,7 @@ int ObGVTxStat::prepare_start_to_read_()
   if (OB_ISNULL(allocator_)) {
     ret = OB_NOT_INIT;
     SERVER_LOG(WARN, "allocator is null", K(ret));
-  } else {
-    SERVER_MODULE_SCOPE {
-      transaction::ObTransService *txs = ::oceanbase::share::server_service<::oceanbase::transaction::ObTransService>();
-      if (OB_ISNULL(txs)) {
-        ret = OB_ERR_UNEXPECTED;
-        SERVER_LOG(WARN, "transaction service is null", K(ret));
-      } else if (OB_FAIL(txs->iterate_all_observer_tx_stat(tx_stat_iter_))) {
-      }
-    }
+  } else if (OB_FAIL(data_plane::iterate_local_observer_tx_stat(tx_stat_iter_))) {
   }
   if (OB_SUCC(ret) && OB_FAIL(tx_stat_iter_.set_ready())) {
     SERVER_LOG(WARN, "ObTransStatIterator set ready error", K(ret));
@@ -199,6 +188,76 @@ bool ObGVTxStat::is_valid_timestamp_(const int64_t timestamp) const
     ret_bool = false;
   }
   return ret_bool;
+}
+
+void ObVirtualTransactionSchedulers::reset()
+{
+  transactions_.reset();
+  ObVirtualTableScannerIterator::reset();
+}
+
+int ObVirtualTransactionSchedulers::inner_get_next_row(ObNewRow *&row)
+{
+  int ret = OB_SUCCESS;
+  if (!transactions_.is_ready()) {
+    if (OB_FAIL(data_plane::iterate_local_observer_tx_stat(transactions_))) {
+      transactions_.reset();
+    } else if (OB_FAIL(transactions_.set_ready())) {
+    }
+  }
+  ObTxStat tx;
+  if (OB_FAIL(ret)) {
+  } else if (OB_FAIL(transactions_.get_next(tx))) {
+  } else {
+    start_to_read_ = true;
+    enum SchedulerState { EXPLICIT_ACTIVE = 2, IMPLICIT_ACTIVE = 3, IN_TERMINATE = 5 };
+    for (int64_t i = 0; OB_SUCC(ret) && i < output_column_ids_.count(); ++i) {
+      ObObj &cell = cur_row_.cells_[i];
+      switch (output_column_ids_.at(i)) {
+        case SESSION_ID: cell.set_int(tx.session_id_); break;
+        case TX_ID: cell.set_int(tx.tx_id_.get_id()); break;
+        case STATE:
+          cell.set_int(tx.state_ == static_cast<int64_t>(ObTxState::PREPARE) ? IN_TERMINATE
+              : (tx.explicit_start_ ? EXPLICIT_ACTIVE : IMPLICIT_ACTIVE));
+          break;
+        case WRITE_STATE:
+          if (tx.has_write_state_) {
+            cell.set_varchar("WRITING");
+            cell.set_default_collation_type();
+          } else {
+            cell.set_null();
+          }
+          break;
+        case SNAPSHOT_VERSION:
+          if (tx.has_read_version_) {
+            cell.set_uint64(tx.read_version_);
+          } else {
+            cell.set_null();
+          }
+          break;
+        case ACCESS_MODE: cell.set_int(tx.read_only_ ? 1 : 0); break;
+        case TX_OP_SN: cell.set_int(tx.last_op_sn_); break;
+        case CAN_EARLY_LOCK_RELEASE: cell.set_bool(false); break;
+        case ISOLATION_LEVEL:
+        case FLAG:
+        case ACTIVE_TIME:
+        case EXPIRE_TIME:
+        case TIMEOUT_US:
+        case REF_COUNT:
+        case TX_DESC_ADDR:
+        case SAVEPOINTS:
+        case SAVEPOINTS_TOTAL_COUNT:
+        case ABORT_CAUSE:
+          cell.set_null();
+          break;
+        default: ret = OB_ERR_UNEXPECTED; break;
+      }
+    }
+    if (OB_SUCC(ret)) {
+      row = &cur_row_;
+    }
+  }
+  return ret;
 }
 
 }/* ns observer*/

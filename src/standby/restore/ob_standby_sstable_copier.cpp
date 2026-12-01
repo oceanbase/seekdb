@@ -110,7 +110,8 @@ int ObStandbySSTableCopier::init(
 int ObStandbySSTableCopier::prepare_replay_base(
     share::SCN &restore_checkpoint_scn,
     wal::BaseInfo &wal_base_info,
-    share::SCN &source_end_scn)
+    share::SCN &source_end_scn,
+    TransactionFormat &source_transaction_format)
 {
   int ret = OB_SUCCESS;
   static const int64_t RPC_TIMEOUT_US = 60L * 1000L * 1000L;
@@ -132,7 +133,7 @@ int ObStandbySSTableCopier::prepare_replay_base(
   } else if (OB_FAIL(ls_view_helper_.init_for_ls_view())) {
     LOG_WARN("failed to initialize source ls view", K(ret), K_(src));
   } else if (OB_FAIL(ls_view_helper_.fetch_ls_meta(
-                 source_ls_meta_, physical_checkpoint_scn_))) {
+                 source_ls_meta_, physical_checkpoint_scn_, transaction_checkpoint_))) {
     LOG_WARN("failed to fetch source ls meta", K(ret), K_(src));
   } else if (FALSE_IT(restore_checkpoint_scn = physical_checkpoint_scn_)) {
   } else if (!restore_checkpoint_scn.is_valid()) {
@@ -146,9 +147,17 @@ int ObStandbySSTableCopier::prepare_replay_base(
   } else if (!result.is_valid()) {
     ret = OB_ERR_UNEXPECTED;
     LOG_WARN("source returned invalid wal replay base", K(ret), K_(src), K(arg), K(result));
+  } else if (source_ls_meta_.get_transaction_format() == TransactionFormat::RUST_V1
+             && source_ls_meta_.get_clog_base_lsn() < result.wal_base_info_.curr_lsn_
+             && restore_checkpoint_scn <= result.wal_base_info_.prev_log_info_.scn_) {
+    // The source recycled WAL past the checkpoint captured with this LS view.
+    ret = OB_ERR_OUT_OF_LOWER_BOUND;
+    LOG_WARN("source WAL no longer covers the captured standby LS view",
+        K(ret), K_(src), K(restore_checkpoint_scn), K(source_ls_meta_), K(result));
   } else {
     wal_base_info = result.wal_base_info_;
     source_end_scn = result.source_end_scn_;
+    source_transaction_format = source_ls_meta_.get_transaction_format();
     replay_base_prepared_ = true;
     LOG_INFO("prepared standby physical replay base",
         K_(src), K(restore_checkpoint_scn), K(wal_base_info), K(result.source_end_scn_));
@@ -463,7 +472,9 @@ int ObStandbySSTableCopier::finish_ls_restore_(
     LOG_WARN("invalid finish ls restore argument", K(ret), KP(ls), K(restore_checkpoint_scn));
   } else {
     ObLSLockGuard lock_ls(ls);
-    if (OB_FAIL(ls->set_restore_status(
+    if (OB_FAIL(ls->prepare_restored_transaction_runtime())) {
+      LOG_ERROR("failed to validate transaction checkpoint after standby tablet restore", KR(ret));
+    } else if (OB_FAIL(ls->set_restore_status(
                    ObRestoreStatus(ObRestoreStatus::Status::NONE)))) {
       LOG_WARN("failed to finish standby ls restore status", K(ret), K(restore_checkpoint_scn));
     } else if (OB_FAIL(ls->online_in_replay_mode_without_lock())) {

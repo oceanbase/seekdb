@@ -350,46 +350,5 @@ int ObHNSWDeserializeCallback::operator()(char*& data, const int64_t data_size, 
   return ret;
 }
 
-int ObHNSWSerializeCallback::operator()(const char *data, const int64_t data_size, share::ObOStreamBuf::CbParam &cb_param)
-{
-  int ret = OB_SUCCESS;
-  ObLobLocatorV2 src_lob(const_cast<char*>(data), data_size, false); // data from vsag must has no header
-  ObHNSWSerializeCallback::CbParam &param = static_cast<ObHNSWSerializeCallback::CbParam&>(cb_param);
-  ObVecIdxSnapshotDataWriteCtx *vctx = reinterpret_cast<ObVecIdxSnapshotDataWriteCtx*>(param.vctx_);
-  ObLobManager *lob_mngr = ::oceanbase::share::server_service<::oceanbase::storage::ObLobManager>();
-  ObLobAccessParam lob_param;
-  lob_param.set_tmp_allocator(param.tmp_allocator_);
-  lob_param.allocator_ = param.allocator_;
-  lob_param.tablet_id_ = vctx->get_data_tablet_id();
-  lob_param.lob_meta_tablet_id_ = vctx->get_lob_meta_tablet_id();
-  lob_param.lob_piece_tablet_id_ = vctx->get_lob_piece_tablet_id();
-  lob_param.inrow_threshold_ = param.lob_inrow_threshold_;
-  // Data supplementation stays within the current runtime.
-  lob_param.coll_type_ = CS_TYPE_BINARY;
-  lob_param.offset_ = 0;
-  lob_param.scan_backward_ = false;
-  lob_param.is_total_quantity_log_ = true;
-  lob_param.sql_mode_ = SMO_DEFAULT;
-  lob_param.timeout_ = param.timeout_;
-  lob_param.lob_common_ = nullptr;
-  ret = lob_param.snapshot_.assign(*reinterpret_cast<transaction::ObTxReadSnapshot*>(param.snapshot_));
-  if (OB_FAIL(ret)) {
-  } else {
-    lob_param.tx_desc_ = reinterpret_cast<transaction::ObTxDesc*>(param.tx_desc_);
-  }
-  if (OB_FAIL(ret)) {
-  } else if (OB_ISNULL(lob_mngr)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(lob_mngr->append(lob_param, src_lob))) {
-  } else {
-    LOG_INFO("[vec index debug] success write one data into lob tablet", K(src_lob),
-              K(lob_param.lob_meta_tablet_id_), KPC(lob_param.tx_desc_));
-    ObString dest_str(lob_param.handle_size_, (char*)lob_param.lob_common_);
-    if (OB_FAIL(vctx->get_vals().push_back(dest_str))) {
-    }
-  }
-  return ret;
-}
-
 };
 };

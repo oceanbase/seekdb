@@ -18,9 +18,11 @@
 #include "ob_delete_lob_meta_row_task.h"
 #include <inttypes.h>
 #include "data_plane/ddl/ob_ddl_coordinator.h"
+#include "data_plane/transaction/ob_tx_control.h"
 #include "share/rc/ob_server_runtime.h"
 #include "storage/scheduler/ob_dag_warning_history_mgr.h"
 #include "storage/access/ob_table_scan_iterator.h"
+#include "storage/ls/ob_ls.h"
 
 namespace oceanbase
 {
@@ -242,6 +244,7 @@ int ObDeleteLobMetaRowTask::init_scan_param(ObTableScanParam& scan_param)
 {
   int ret = OB_SUCCESS;
   const ObTableSchema *table_schema = nullptr;
+  const ObTableSchema *data_table_schema = nullptr;
   ObSchemaGetterGuard schema_guard;
   if (OB_UNLIKELY(!is_inited_)) {
     ret = OB_NOT_INIT;
@@ -253,6 +256,9 @@ int ObDeleteLobMetaRowTask::init_scan_param(ObTableScanParam& scan_param)
                                             schema_guard))) {
     } else if (OB_FAIL(schema_guard.get_table_schema( table_id, table_schema))) {
     } else if (OB_ISNULL(table_schema)) {
+      ret = OB_TABLE_NOT_EXIST;
+    } else if (OB_FAIL(schema_guard.get_table_schema(table_schema->get_data_table_id(), data_table_schema))) {
+    } else if (OB_ISNULL(data_table_schema)) {
       ret = OB_TABLE_NOT_EXIST;
     } else {
       scan_param.tablet_id_ = param_->tablet_id_;
@@ -271,15 +277,19 @@ int ObDeleteLobMetaRowTask::init_scan_param(ObTableScanParam& scan_param)
       scan_param.key_ranges_.set_attr(ObMemAttr("ScanParamKR"));
       scan_param.index_id_ = 0;
       for (uint32_t i = 0; OB_SUCC(ret) && i < table_schema->get_column_count(); i++) {
-        const ObColumnSchemaV2 *column_schema = table_schema->get_column_schema_by_idx(i);
+        const auto *index_column = table_schema->get_column_schema_by_idx(i);
+        const auto *column_schema = index_column == nullptr ? nullptr
+            : data_table_schema->get_column_schema(index_column->get_column_id());
         if (OB_ISNULL(column_schema)) {
           ret = OB_ERR_UNEXPECTED;
-        } else if (!column_schema->is_vec_hnsw_key_column() && !column_schema->is_vec_hnsw_data_column()) {
+        } else if (!column_schema->is_vec_hnsw_data_column()) {
           // do nothing
         } else if (OB_FAIL(scan_param.column_ids_.push_back(column_schema->get_column_id()))) {
         } else {
-          collation_type_ = column_schema->get_collation_type();
         }
+      }
+      if (OB_SUCC(ret) && scan_param.column_ids_.count() != 1) {
+        ret = OB_ERR_UNEXPECTED;
       }
       if (OB_SUCC(ret)) {
         scan_param.reserved_cell_count_ = scan_param.column_ids_.count();
@@ -334,85 +344,65 @@ int ObDeleteLobMetaRowTask::init_scan_param(ObTableScanParam& scan_param)
 int ObDeleteLobMetaRowTask::process()
 {
   int ret = OB_SUCCESS;
-  int end_trans_ret = OB_SUCCESS;
-  int tmp_ret = OB_SUCCESS;
-   if (OB_UNLIKELY(!is_inited_)) {
+  if (OB_UNLIKELY(!is_inited_)) {
+    return OB_NOT_INIT;
+  }
+  ObTableScanParam scan_param;
+  auto *access = ::oceanbase::share::server_service<ObAccessService>();
+  const int64_t deadline = ObTimeUtility::current_time() + ObInsertLobColumnHelper::LOB_TX_TIMEOUT;
+  ObNewRowIterator *scan = nullptr;
+  if (OB_ISNULL(access)) {
     ret = OB_NOT_INIT;
+  } else if (OB_FAIL(init_scan_param(scan_param))) {
+  } else if (OB_FAIL(oceanbase::data_plane::open_local_read(nullptr, deadline, scan_param.snapshot_))) {
+  }
+  if (OB_FAIL(ret)) {
+  } else if (OB_FAIL(access->table_scan(scan_param, scan))) {
+    LOG_WARN("could not open vector snapshot cleanup scan", K(ret), K(param_->tablet_id_));
+    if (ret == OB_SNAPSHOT_DISCARDED && scan_param.fb_snapshot_.is_valid()) {
+      ret = OB_INVALID_QUERY_TIMESTAMP;
+    }
+  } else if (OB_ISNULL(scan)) {
+    ret = OB_ERR_UNEXPECTED;
   } else {
-    ObTableScanParam scan_param;
-    transaction::ObTxDesc *tx_desc = nullptr;
-    transaction::ObTransService *txs = ::oceanbase::share::server_service<::oceanbase::transaction::ObTransService>();
-    ObNewRowIterator *scan_iter = nullptr;
-    ObAccessService *tsc_service = ::oceanbase::share::server_service<::oceanbase::storage::ObAccessService>();
-    blocksstable::ObDatumRow *datum_row = nullptr;
-    ObTableScanIterator *table_scan_iter = nullptr;
-    storage::ObLobManager* lob_mngr = ::oceanbase::share::server_service<::oceanbase::storage::ObLobManager>();
-    ObIDag *tmp_dag = get_dag();
-    const uint64_t timeout_us = ObTimeUtility::current_time() + ObInsertLobColumnHelper::LOB_TX_TIMEOUT;
-    if (OB_ISNULL(txs) || OB_ISNULL(tsc_service) || OB_ISNULL(lob_mngr)) {
-      ret = OB_ERR_UNEXPECTED;
-    } else if (OB_FAIL(ObInsertLobColumnHelper::start_trans(true/*is_for_read*/, timeout_us, tx_desc))) {
-    } else if (OB_FAIL(txs->get_read_snapshot(*tx_desc, transaction::ObTxIsolationLevel::RC, timeout_us, scan_param.snapshot_))) {
-    } else if (OB_FAIL(init_scan_param(scan_param))) {
-    } else if (OB_FAIL(tsc_service->table_scan(scan_param, scan_iter))) {
-      if (OB_SNAPSHOT_DISCARDED == ret && scan_param.fb_snapshot_.is_valid()) {
-        ret = OB_INVALID_QUERY_TIMESTAMP;
-      } else if (OB_TRY_LOCK_ROW_CONFLICT != ret) {
-      }
-    } else if (OB_FALSE_IT(table_scan_iter = static_cast<ObTableScanIterator *>(scan_iter))) {
-    } else if (OB_ISNULL(table_scan_iter)) {
-      ret = OB_BAD_NULL_ERROR;
-    } else {
-      while (OB_SUCC(ret)) {
-        if (OB_FAIL(table_scan_iter->get_next_row(datum_row))) {
-          if (OB_ITER_END != ret) {
+    auto &table_scan = *static_cast<ObTableScanIterator *>(scan);
+    while (OB_SUCC(ret)) {
+      blocksstable::ObDatumRow *row = nullptr;
+      if (OB_FAIL(table_scan.get_next_row(row))) {
+      } else if (row == nullptr || row->get_column_count() != 1) {
+        ret = OB_ERR_UNEXPECTED;
+        LOG_WARN("unexpected vector snapshot cleanup projection", K(ret), K(param_->tablet_id_),
+                 "column_count", row == nullptr ? 0 : row->get_column_count());
+      } else {
+        auto &data = row->storage_datums_[0];
+        if (!data.is_null()) {
+          const ObString bytes = data.get_string();
+          ObLobLocatorV2 locator(bytes, !bytes.empty());
+          if (!locator.has_inrow_data()) {
+            ret = OB_INVALID_DATA;
+            LOG_WARN("vector snapshot row contains an out-of-row payload", KR(ret), K(param_->tablet_id_));
           }
-        } else if (datum_row->get_column_count() != 1) { 
-          ret = OB_ERR_UNEXPECTED;
-        } else if (OB_FAIL(ObInsertLobColumnHelper::delete_lob_column(param_->allocator_,
-                                                                      param_->tablet_id_,
-                                                                      collation_type_,
-                                                                      datum_row->storage_datums_[0],
-                                                                      timeout_us,
-                                                                      true))) {
         }
       }
-      if (ret == OB_ITER_END) {
-        ret = OB_SUCCESS;
-      }
     }
-
-    if (nullptr != tx_desc) {
-      if (OB_SUCCESS != (end_trans_ret = ObInsertLobColumnHelper::end_trans(tx_desc, OB_SUCCESS != ret, INT64_MAX))) {
-        ret = end_trans_ret;
-      }
-    }
-
-    // revert_scan_iter if it is not null, even though ret != OB_SUCCESS
-    if (nullptr != scan_iter && nullptr != tsc_service) {
-      if (OB_SUCCESS != tsc_service->revert_scan_iter(scan_iter)) {
-      }
-    }
-
-    if (OB_NOT_NULL(tmp_dag)) {
-      ObDeleteLobMetaRowDag *dag = nullptr;
-      if (OB_ISNULL(tmp_dag) || ObDagType::DAG_TYPE_DDL_DEL_LOB_META != tmp_dag->get_type()) {
-        ret = OB_ERR_UNEXPECTED;
-      } else if (FALSE_IT(dag = static_cast<ObDeleteLobMetaRowDag *>(tmp_dag))) {
-      } else if (OB_SUCCESS != (tmp_ret = dag->report_local_build_status())) {
-        // do not override ret if it has already failed.
-        ret = OB_SUCCESS == ret ? tmp_ret : ret;
-        LOG_WARN("fail to report local build status", K(ret), K(tmp_ret));
-      }
-    }
-
-    if (OB_FAIL(ret)) {
-      param_->delete_lob_meta_ret_ = ret;
+    if (ret == OB_ITER_END) {
       ret = OB_SUCCESS;
     }
   }
-  return ret;
+  if (scan != nullptr) {
+    const int close_ret = access->revert_scan_iter(scan);
+    if (OB_SUCC(ret)) {
+      ret = close_ret;
+    }
+  }
+  auto *dag = get_dag();
+  if (dag == nullptr || dag->get_type() != ObDagType::DAG_TYPE_DDL_DEL_LOB_META) {
+    return OB_ERR_UNEXPECTED;
+  }
+  param_->delete_lob_meta_ret_ = ret;
+  return static_cast<ObDeleteLobMetaRowDag *>(dag)->report_local_build_status();
 }
+
 
 } //end namespace stroage
 } //end namespace oceanbase

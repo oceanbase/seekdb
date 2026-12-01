@@ -16,7 +16,6 @@
 
 #ifndef OCEANBASE_LOGSERVICE_OB_LOG_HANDLER_
 #define OCEANBASE_LOGSERVICE_OB_LOG_HANDLER_
-#include <atomic>
 #include <cstdint>
 #include "lib/utility/ob_macro_utils.h"
 #include "lib/lock/ob_tc_rwlock.h"
@@ -120,10 +119,10 @@ public:
              share::SCN &scn) override final;
   
   int append_imported_groups(const wal::ImportedGroups &groups);
-  void set_local_append_enabled(const bool enabled)
-  {
-    local_append_enabled_.store(enabled, std::memory_order_release);
-  }
+  int clone_wal_stream(std::optional<::rust::Box<wal::wal_rs::Stream>> &stream) const;
+  int retain_wal_base(std::optional<::rust::Box<wal::wal_rs::ReadRetentionHandle>> &retention) const;
+  int set_local_append_enabled(bool enabled);
+  int wait_fenced_local_append(int64_t deadline_us);
 
   // @desc: seek a log buffer iterator by lsn, the first log A in iterator must meet
   //        the start lsn of log A must equal to 'start_lsn'.
@@ -278,13 +277,6 @@ private:
   typedef RWLock::RLockGuard RLockGuard;
   typedef RWLock::WLockGuard WLockGuard;
 private:
-  int append_(const void *buffer,
-              const int64_t nbytes,
-              const share::SCN &ref_scn,
-              AppendCb *cb,
-              wal::LSN &lsn,
-              share::SCN &scn);
-
   template<typename StartPoint, typename IteratorType>
   int seek_log_iterator_dispatch_(const StartPoint &start_point,
                                   IteratorType &iterator);
@@ -305,7 +297,6 @@ private:
   common::TCRWLock deps_lock_;
   common::ObQSync ls_qs_;
   ObMiniStat::ObStatItem append_cost_stat_;
-  std::atomic<bool> local_append_enabled_;
   bool is_offline_;
   mutable int64_t get_max_decided_scn_debug_time_;
 };

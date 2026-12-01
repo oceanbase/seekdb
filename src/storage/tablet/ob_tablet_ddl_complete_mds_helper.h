@@ -20,7 +20,7 @@
 #include <stdint.h>
 #include "lib/worker.h"
 #include "lib/container/ob_iarray.h"
-#include "storage/tx/ob_trans_define.h"
+#include "storage/concurrency_control/ob_transaction_types.h"
 #include "common/ob_tablet_id.h"
 #include "storage/ddl/ob_ddl_struct.h"
 #include "share/ob_rpc_struct.h"
@@ -86,6 +86,8 @@ private:
 class ObTabletDDLCompleteMdsHelper
 {
 public:
+  static int decode_complete_effect(const char *buf, int64_t len, ObTabletDDLCompleteArg &arg);
+  static int install_complete_effect(const char *buf, int64_t len, const share::SCN &scn);
   static int on_register(const char* buf, const int64_t len, mds::BufferCtx &ctx);
   static int on_replay(const char* buf, const int64_t len, const share::SCN scn, mds::BufferCtx &ctx);
   static int process(const char* buf, const int64_t len, const share::SCN &scn,

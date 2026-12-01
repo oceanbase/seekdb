@@ -19,8 +19,6 @@
 #include <inttypes.h>
 #include "ob_dynamic_sampling.h"
 #include "lib/oblog/ob_warning_buffer.h"
-#include "data_plane/transaction/ob_i_transaction_service.h"
-#include "data_plane/transaction/ob_tx_desc_access.h"
 #include "query/session/ob_inner_sql_connection_access.h"
 #include "sql/optimizer/stat/ob_dbms_stats_utils.h"
 #include "sql/optimizer/stat/ob_basic_stats_estimator.h"
@@ -499,7 +497,6 @@ int ObDynamicSampling::estimte_rowcount(int64_t max_ds_timeout,
   int64_t start_time = ObTimeUtility::current_time();
   ObSQLSessionInfo *session_info = ctx_->get_session_info();
   bool need_restore_session = false;
-  transaction::ObTxDesc *tx_desc = NULL;
   bool is_sess_in_retry = false;
   int last_query_retry_err = OB_SUCCESS;
   if (!is_big_table_ && OB_FAIL(add_block_sample_info(sample_block_ratio_, seed_, sample_str))) {
@@ -507,7 +504,7 @@ int ObDynamicSampling::estimte_rowcount(int64_t max_ds_timeout,
   } else if (OB_FAIL(add_table_clause(table_str))) {
   } else if (OB_FAIL(pack(raw_sql_str))) {
   } else if (OB_FAIL(prepare_and_store_session(session_info, session_value,
-                                               nested_count, is_no_backslash_escapes, tx_desc,
+                                               nested_count, is_no_backslash_escapes,
                                                is_sess_in_retry,
                                                last_query_retry_err))) {
     throw_ds_error = true;//here we must throw error, because the session may be unavailable.
@@ -521,6 +518,7 @@ int ObDynamicSampling::estimte_rowcount(int64_t max_ds_timeout,
     // diagnostics out of the user's statement, including EXPLAIN. Session
     // preparation/restoration errors remain outside this scope.
     ObWarningBufferIgnoreScope ignore_sampling_diagnostics;
+    ObSQLSessionInfo::OptimizerReadScope sampling_read(*session_info);
     if (OB_FAIL(do_estimate_rowcount(session_info, raw_sql_str))) {
     }
     RESUME_OPT_TRACE;
@@ -529,7 +527,7 @@ int ObDynamicSampling::estimte_rowcount(int64_t max_ds_timeout,
   if (need_restore_session) {
     int tmp_ret = OB_SUCCESS;
     if (OB_SUCCESS != (tmp_ret = restore_session(session_info, session_value,
-                                                 nested_count, is_no_backslash_escapes, tx_desc,
+                                                 nested_count, is_no_backslash_escapes,
                                                  is_sess_in_retry,
                                                  last_query_retry_err))) {
       throw_ds_error = true;//here we must throw error, because the session may be unavailable.
@@ -966,7 +964,6 @@ int ObDynamicSampling::prepare_and_store_session(ObSQLSessionInfo *session,
                                                  sql::ObSQLSessionInfo::StmtSavedValue *&session_value,
                                                  int64_t &nested_count,
                                                  bool &is_no_backslash_escapes,
-                                                 transaction::ObTxDesc *&tx_desc,
                                                  bool &is_sess_in_retry,
                                                  int &last_query_retry_err)
 {
@@ -991,11 +988,7 @@ int ObDynamicSampling::prepare_and_store_session(ObSQLSessionInfo *session,
       session->set_nested_count(-1);
       //bug:
       session->set_autocommit(session_value->inc_autocommit_);
-      //ac is true, dynamic sampling select query no need tx desc.
-      if (session_value->inc_autocommit_ && session->get_tx_desc() != NULL) {
-        tx_desc = session->get_tx_desc();
-        session->get_tx_desc() = NULL;
-      }
+
     }
   }
   return ret;
@@ -1005,7 +998,6 @@ int ObDynamicSampling::restore_session(ObSQLSessionInfo *session,
                                        sql::ObSQLSessionInfo::StmtSavedValue *session_value,
                                        int64_t nested_count,
                                        bool is_no_backslash_escapes,
-                                       transaction::ObTxDesc *tx_desc,
                                        bool &is_sess_in_retry,
                                        int &last_query_retry_err)
 {
@@ -1020,21 +1012,7 @@ int ObDynamicSampling::restore_session(ObSQLSessionInfo *session,
     if (is_no_backslash_escapes) {
       session->set_sql_mode(session->get_sql_mode() | SMO_NO_BACKSLASH_ESCAPES);
     }
-    if (tx_desc != NULL) {//reset origin tx desc.
-      // release curr
-      if (OB_NOT_NULL(session->get_tx_desc())) {
-        data_plane::ObITransactionService *txs =
-            data_plane::query_transaction_service();
-        if (OB_ISNULL(txs)) {
-          ret = OB_ERR_UNEXPECTED;
-          LOG_ERROR("can not acquire server TransService", KR(ret));
-          data_plane::dump_tx_desc_trace(session->get_tx_desc());
-        } else {
-          txs->release_tx(*session->get_tx_desc());
-        }
-      }
-      session->get_tx_desc() = tx_desc;
-    }
+
   }
   return ret;
 }

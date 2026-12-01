@@ -17,6 +17,7 @@
 #ifndef OCEANBASE_SQL_SESSION_OB_BASIC_SESSION_INFO_H_
 #define OCEANBASE_SQL_SESSION_OB_BASIC_SESSION_INFO_H_
 
+#include <memory>
 #include "share/ob_define.h"
 #include "share/allocator/ob_reserve_arena.h"
 #include "lib/atomic/ob_atomic.h"
@@ -37,8 +38,6 @@
 #include "share/schema/ob_schema_getter_guard.h"
 #include "share/ob_time_zone_info_manager.h"
 #include "data_plane/transaction/ob_i_tx_callback.h"
-#include "data_plane/transaction/ob_tx_desc_access.h"
-#include "data_plane/transaction/ob_tx_exec_result.h"
 #include "data_plane/transaction/ob_tx_options.h"
 #include "data_plane/transaction/ob_xa_id.h"
 #include "rpc/obmysql/ob_mysql_packet.h"
@@ -53,11 +52,13 @@
 
 namespace oceanbase
 {
+namespace data_plane {
+class ILocalTransaction;
+}
 namespace observer {
 class ObSMConnection;
 }
 namespace transaction {
-class ObTxDesc;
 }
 namespace sql
 {
@@ -311,9 +312,7 @@ public:
     char *cur_query_;
   public:
     // Original TransSavedValue properties
-//  transaction::ObTxDesc trans_desc_;   // Both have trans_desc, but the operations performed are completely different, so it is not placed in the base class.
 //  TransFlags trans_flags_;                // Corresponds to StmtSavedValue's in_transaction_, not placed in the base class.
-//  TransResult tx_result_;              // Both have tx_result_, but the operations performed are completely different, so it is not placed in the base class.
 //  int64_t nested_count_;                  // Specific attribute, not placed in the base class.
   };
   // for switch stmt.
@@ -331,13 +330,13 @@ public:
     inline void reset()
     {
       BaseSavedValue::reset();
-      tx_result_.reset();
+      task_cleanup_incomplete_ = false;
       cur_query_start_time_ = 0;
       in_transaction_ = false;
       stmt_type_ = sql::stmt::StmtType::T_NONE;
     }
   public:
-    transaction::ObTxExecResult tx_result_;
+    bool task_cleanup_incomplete_ = false;
     int64_t cur_query_start_time_;
     bool in_transaction_;
     sql::stmt::StmtType stmt_type_;
@@ -346,22 +345,13 @@ public:
   class TransSavedValue : public BaseSavedValue
   {
   public:
-    TransSavedValue()
-    {
-      reset();
-    }
-    void reset()
-    {
-      BaseSavedValue::reset();
-      tx_desc_ = NULL;
-      trans_flags_.reset();
-      tx_result_.reset();
-      nested_count_ = -1;
-    }
+    TransSavedValue();
+    ~TransSavedValue();
+    void reset();
   public:
-    transaction::ObTxDesc *tx_desc_;
+    std::unique_ptr<data_plane::ILocalTransaction> local_tx_;
     TransFlags trans_flags_;
-    transaction::ObTxExecResult tx_result_;
+    bool task_cleanup_incomplete_ = false;
     int64_t nested_count_;
   };
 
@@ -716,7 +706,6 @@ public:
   const common::ObString get_top_query_string() const;
   uint64_t get_current_statement_id() const { return thread_data_.cur_statement_id_; }
   int is_timeout(bool &is_timeout);
-  int is_trx_commit_timeout(transaction::ObITxCallback *&callback, int &retcode);
   int is_trx_idle_timeout(bool &is_timeout);
   int64_t get_wait_timeout() { return thread_data_.wait_timeout_; }
   int64_t get_interactive_timeout() { return thread_data_.interactive_timeout_; }
@@ -1079,9 +1068,8 @@ public:
 
   bool is_server_status_in_transaction() const;
 
-  bool has_explicit_start_trans() const { return data_plane::tx_desc_is_explicit(tx_desc_); }
-  bool is_in_transaction() const { return data_plane::tx_desc_is_in_tx(tx_desc_); }
-  bool has_active_autocommit_trans(transaction::ObTransID &trans_id);
+  bool has_explicit_start_trans() const;
+  bool is_in_transaction() const;
   bool get_in_transaction() const { return is_in_transaction(); }
   uint64_t get_trans_flags() const { return trans_flags_.get_flags(); }
   void set_has_exec_inner_dml(bool value) { trans_flags_.set_has_exec_inner_dml(value); }
@@ -1683,7 +1671,7 @@ private:
   static const int64_t CACHED_SYS_VAR_VERSION = 721;// a magic num
   // data structure related:
   common::ObRecursiveMutex query_mutex_;//mutex multiple query requests on the same session
-  common::ObRecursiveMutex thread_data_mutex_;//mutex multiple threads for concurrent read and write to the same session member, protecting the consistency of thread_data_
+  mutable common::ObRecursiveMutex thread_data_mutex_;//mutex multiple threads for concurrent read and write to the same session member, protecting the consistency of thread_data_
   bool is_valid_;  // is valid session entry
   bool is_deserialized_; // whether the session is obtained through deserialization, currently only used for data cleanup when releasing temporary table sessions
   // session properties:
@@ -1702,18 +1690,21 @@ private:
    * transaction ctrl relative for session
    *******************************************/
 protected:
-  transaction::ObTxDesc *tx_desc_;
-  transaction::ObTxExecResult tx_result_; // TODO: move to QueryCtx/ExecCtx
+  std::unique_ptr<data_plane::ILocalTransaction> local_tx_;
+  bool task_cleanup_incomplete_ = false;
   // reserved read snapshot version for current or previous stmt in the txn. And
   // it is used by multi-version garbage collection. Use it only while the query
   // is active and the version is valid.
   share::SCN reserved_read_snapshot_version_;
   int64_t cached_runtime_config_version_;
 public:
-  transaction::ObTransID get_tx_id() const { return data_plane::tx_desc_id(tx_desc_); }
-  transaction::ObTxDesc /*Nullable*/ *&get_tx_desc() { return tx_desc_; }
-  const transaction::ObTxDesc /*Nullable*/ *get_tx_desc() const { return tx_desc_; }
-  transaction::ObTxExecResult &get_trans_result() { return tx_result_; }
+  transaction::ObTransID get_tx_id() const;
+  bool has_local_transaction() const;
+  const char *local_transaction_state_name() const;
+  // Borrow or replace only while holding get_thread_data_lock().
+  std::unique_ptr<data_plane::ILocalTransaction> &local_transaction() { return local_tx_; }
+  bool task_cleanup_incomplete() const { return task_cleanup_incomplete_; }
+  void set_task_cleanup_incomplete(bool incomplete) { task_cleanup_incomplete_ = incomplete; }
 private:
   common::ObSEArray<TableStmtType, 2> total_stmt_tables_;
   common::ObSEArray<TableStmtType, 1> cur_stmt_tables_;

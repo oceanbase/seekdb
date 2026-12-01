@@ -151,6 +151,8 @@ int ObKmeansAlgo::build(const ObIArray<float*> &input_vectors)
   if (IS_NOT_INIT) {
     ret = OB_NOT_INIT;
     SHARE_LOG(WARN, "kmeans ctx is not inited", K(ret));
+  } else if (input_vectors.empty()) {
+    status_ = FINISH;
   } else {
     ObKMeansStatus last_status = status_;
     int64_t status_start_time = ObTimeUtility::current_time_ms();

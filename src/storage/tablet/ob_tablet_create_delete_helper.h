@@ -22,7 +22,7 @@
 #include "lib/container/ob_array_serialization.h"
 #include "lib/hash/ob_hashset.h"
 #include "common/ob_tablet_id.h"
-#include "storage/memtable/ob_memtable.h"
+#include "storage/ob_i_tablet_memtable.h"
 #include "storage/meta_mem/ob_tablet_handle.h"
 #include "storage/meta_mem/ob_storage_meta_mem_mgr.h"
 #include "share/scn.h"

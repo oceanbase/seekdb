@@ -32,7 +32,7 @@
 #include "storage/tablet/ob_tablet_fork_mds_helper.h"
 #include "storage/truncate_info/ob_truncate_info.h"
 #include "storage/truncate_info/ob_truncate_info_array.h"
-#include "storage/tx/ob_ts_mgr.h"
+#include "storage/ls/ob_ts_mgr.h"
 #include "storage/ls/ob_ls.h"
 #include "storage/tx_storage/ob_ls_service.h"
 

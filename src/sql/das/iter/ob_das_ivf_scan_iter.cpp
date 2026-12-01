@@ -98,7 +98,7 @@ int ObDASIvfBaseScanIter::do_table_full_scan(bool is_vectorized,
 
   if (first_scan) {
     ObNewRange scan_range;
-    if (OB_FAIL(ObDasVecScanUtils::init_scan_param(tablet_id, ctdef, rtdef, tx_desc_, snapshot_, scan_param,
+    if (OB_FAIL(ObDasVecScanUtils::init_scan_param(tablet_id, ctdef, rtdef, snapshot_, scan_param,
                                                    false /*is_get*/, &mem_context_->get_arena_allocator()))) {
     } else if (OB_FALSE_IT(ObDasVecScanUtils::set_whole_range(scan_range, ctdef->ref_table_id_))) {
     } else if (OB_FAIL(scan_param.key_ranges_.push_back(scan_range))) {
@@ -135,7 +135,7 @@ int ObDASIvfBaseScanIter::do_aux_table_scan(bool &first_scan,
   if (first_scan) {
     scan_param.need_switch_param_ = false;
     if (OB_FAIL(ObDasVecScanUtils::init_scan_param(
-            tablet_id, ctdef, rtdef, tx_desc_, snapshot_, scan_param, false/*is_get*/, &mem_context_->get_arena_allocator()))) {
+            tablet_id, ctdef, rtdef, snapshot_, scan_param, false/*is_get*/, &mem_context_->get_arena_allocator()))) {
     } else if (OB_FALSE_IT(iter->set_scan_param(scan_param))) {
     } else if (OB_FAIL(iter->do_table_scan())) {
     } else {
@@ -191,7 +191,6 @@ int ObDASIvfBaseScanIter::inner_init(ObDASIterParam &param)
     ret = OB_INVALID_ARGUMENT;
   } else {
     ObDASIvfScanIterParam &ivf_scan_param = static_cast<ObDASIvfScanIterParam &>(param);
-    tx_desc_ = ivf_scan_param.tx_desc_;
     snapshot_ = ivf_scan_param.snapshot_;
 
     inv_idx_scan_iter_ = ivf_scan_param.inv_idx_scan_iter_;
@@ -317,7 +316,6 @@ int ObDASIvfBaseScanIter::inner_release()
   }
   vec_op_alloc_.reset();
   persist_alloc_.reset();
-  tx_desc_ = nullptr;
   snapshot_ = nullptr;
 
   ObDasVecScanUtils::release_scan_param(centroid_scan_param_);
@@ -462,7 +460,6 @@ int ObDASIvfBaseScanIter::do_rowkey_cid_table_scan()
                                                    rowkey_cid_tablet_id_,
                                                    rowkey_cid_ctdef,
                                                    rowkey_cid_rtdef,
-                                                   tx_desc_,
                                                    snapshot_,
                                                    rowkey_cid_scan_param_,
                                                    true,
@@ -1107,11 +1104,8 @@ int ObDASIvfScanIter::inner_reuse()
 
 int ObDASIvfScanIter::inner_release()
 {
-  if (vec_aux_ctdef_->is_post_filter()) {
-    near_cid_.reset();
-  } else {
-    near_cid_dist_.reset();
-  }
+  near_cid_.reset();
+  near_cid_dist_.reset();
   return ObDASIvfBaseScanIter::inner_release();
 }
 

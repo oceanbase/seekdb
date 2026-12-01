@@ -36,13 +36,6 @@ ObIInnerConnectionLockRuntime *runtime()
   ObIInnerConnectionLockRuntime *adapter = runtime();       \
   return OB_ISNULL(adapter) ? common::OB_NOT_INIT : adapter->call
 
-int ObInnerConnectionLockUtil::process_lock_rpc(
-    const obcall::ObInnerSQLTransmitArg &arg,
-    common::sqlclient::ObISQLConnection *conn)
-{
-  FORWARD_INNER_LOCK_CALL(process_lock_rpc(arg, conn));
-}
-
 int ObInnerConnectionLockUtil::lock_table(
     uint64_t table_id,
     ObTableLockMode lock_mode,
@@ -105,6 +98,21 @@ int ObInnerConnectionLockUtil::unlock_tablet(
   FORWARD_INNER_LOCK_CALL(unlock_tablet(arg, conn));
 }
 
+int ObInnerConnectionLockUtil::lock_schema(
+    common::sqlclient::ObISQLConnection *conn, ObTableLockMode mode, int64_t timeout_us)
+{
+  if (conn == nullptr) {
+    return common::OB_INVALID_ARGUMENT;
+  }
+  ObLockObjRequest arg;
+  arg.obj_type_ = ObLockOBJType::OBJ_TYPE_RUNTIME;
+  arg.obj_id_ = SCHEMA_LOCK_OBJECT_ID;
+  arg.lock_mode_ = mode;
+  arg.op_type_ = ObTableLockOpType::IN_TRANS_COMMON_LOCK;
+  arg.timeout_us_ = timeout_us;
+  return lock_obj(arg, conn);
+}
+
 int ObInnerConnectionLockUtil::lock_obj(
     const ObLockObjRequest &arg,
     common::sqlclient::ObISQLConnection *conn)
@@ -131,20 +139,6 @@ int ObInnerConnectionLockUtil::unlock_obj(
     common::sqlclient::ObISQLConnection *conn)
 {
   FORWARD_INNER_LOCK_CALL(unlock_obj(arg, conn));
-}
-
-int ObInnerConnectionLockUtil::replace_lock(
-    const ObReplaceLockRequest &req,
-    common::sqlclient::ObISQLConnection *conn)
-{
-  FORWARD_INNER_LOCK_CALL(replace_lock(req, conn));
-}
-
-int ObInnerConnectionLockUtil::replace_lock(
-    const ObReplaceAllLocksRequest &req,
-    common::sqlclient::ObISQLConnection *conn)
-{
-  FORWARD_INNER_LOCK_CALL(replace_lock(req, conn));
 }
 
 int ObInnerConnectionLockUtil::execute_write_sql(

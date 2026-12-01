@@ -38,6 +38,7 @@ ObMultipleGetMerge::~ObMultipleGetMerge()
 
 int ObMultipleGetMerge::open(const common::ObIArray<ObDatumRowkey> &rowkeys)
 {
+  local_changes_.clear();
   int ret = OB_SUCCESS;
 
   if (OB_UNLIKELY(rowkeys.count() <= 0)) {
@@ -55,8 +56,14 @@ int ObMultipleGetMerge::open(const common::ObIArray<ObDatumRowkey> &rowkeys)
   return ret;
 }
 
+void ObMultipleGetMerge::set_local_point_changes(std::vector<data_plane::LocalPointChange> &&changes)
+{
+  local_changes_ = std::move(changes);
+}
+
 void ObMultipleGetMerge::reset()
 {
+  local_changes_ = std::vector<data_plane::LocalPointChange>{};
   ObMultipleMerge::reset();
   rowkeys_ = NULL;
   cow_rowkeys_.reset();
@@ -65,12 +72,14 @@ void ObMultipleGetMerge::reset()
 
 void ObMultipleGetMerge::reuse()
 {
+  local_changes_.clear();
   ObMultipleMerge::reuse();
   get_row_range_idx_ = 0;
 }
 
 void ObMultipleGetMerge::reclaim()
 {
+  local_changes_ = std::vector<data_plane::LocalPointChange>{};
   ObMultipleMerge::reclaim();
   rowkeys_ = NULL;
   cow_rowkeys_.reuse();
@@ -173,10 +182,14 @@ int ObMultipleGetMerge::inner_get_next_row(ObDatumRow &row)
   const ObDatumRow *tmp_row = NULL;
   bool final_result = false;
 
-  if (OB_UNLIKELY(0 == iters_.count())) {
+  if (OB_UNLIKELY(0 == iters_.count()) && local_changes_.empty()) {
     ret = OB_ITER_END;
   } else {
     while (OB_SUCC(ret)) {
+      if (!local_changes_.empty() && get_row_range_idx_ == rowkeys_->count()) {
+        ret = OB_ITER_END;
+        break;
+      }
       final_result = false;
       ObDatumRow &fuse_row = row;
       nop_pos_.reset();
@@ -205,6 +218,22 @@ int ObMultipleGetMerge::inner_get_next_row(ObDatumRow &row)
             if (OB_FAIL(ObRowFuse::fuse_row(*tmp_row, fuse_row, nop_pos_, final_result))) {
             } else {
             }
+          }
+        }
+      }
+      if (!local_changes_.empty() && (OB_ITER_END == ret || (OB_SUCC(ret) && reach_end))) {
+        // Each physical multi-get provides one row or placeholder per key.
+        ret = OB_ERR_UNEXPECTED;
+      } else if (OB_SUCC(ret) && !local_changes_.empty()) {
+        const size_t index = range_idx_delta_ + get_row_range_idx_;
+        if (index >= local_changes_.size()) {
+          ret = OB_ERR_UNEXPECTED;
+        } else {
+          const auto &change = local_changes_[index];
+          bool use_local = false;
+          if (OB_FAIL(select_local_point_change(change, &rowkeys_->at(get_row_range_idx_), use_local))) {
+          } else if (use_local) {
+            ret = apply_local_point_change(change, fuse_row);
           }
         }
       }

@@ -17,7 +17,6 @@
 #ifndef _OB_SQL_PX_DTL_MSG_H_
 #define _OB_SQL_PX_DTL_MSG_H_
 
-#include "data_plane/transaction/ob_tx_exec_result.h"
 #include "share/interrupt/ob_global_interrupt_call.h"
 #include "sql/dtl/ob_dtl_channel.h"
 #include "sql/dtl/ob_dtl_msg_type.h"
@@ -337,15 +336,12 @@ public:
         sqc_memstore_row_read_count_(0),
         sqc_ssstore_row_read_count_(0) {}
   virtual ~ObPxFinishSqcResultMsg() = default;
-  const transaction::ObTxExecResult &get_trans_result() const { return trans_result_; }
-  transaction::ObTxExecResult &get_trans_result() { return trans_result_; }
   void reset()
   {
     dfo_id_ = common::OB_INVALID_ID;
     sqc_id_ = common::OB_INVALID_ID;
     rc_ = common::OB_SUCCESS;
     das_retry_rc_ = common::OB_SUCCESS;
-    trans_result_.reset();
     dml_row_info_.reset();
     interm_result_ids_.reset();
     fb_info_.reset();
@@ -359,7 +355,6 @@ public:
   int64_t sqc_id_;
   int rc_; // error code
   int das_retry_rc_; //record the error code that cause DAS to retry
-  transaction::ObTxExecResult trans_result_;
   int64_t sqc_affected_rows_; // pdml case, the number of rows affected by an sqc
   ObPxDmlRowInfo dml_row_info_; // SQC exists DML operator, need to statistics row information
   uint64_t temp_table_id_;

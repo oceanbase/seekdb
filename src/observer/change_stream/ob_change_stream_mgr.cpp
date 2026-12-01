@@ -25,7 +25,7 @@
 #include "storage/tx_storage/ob_ls_service.h"
 #include "logservice/ob_log_handler.h"
 #include "share/ob_debug_sync.h"
-#include "storage/tx/ob_ts_mgr.h"
+#include "storage/ls/ob_ts_mgr.h"
 
 namespace oceanbase
 {
@@ -147,13 +147,14 @@ int ObChangeStreamMgr::update_refresh_scn(const int64_t refresh_scn)
   return ret;
 }
 
-int ObChangeStreamMgr::get_min_dep_lsn(wal::LSN &min_dep_lsn) const
+int ObChangeStreamMgr::get_min_dep_lsn(wal::LSN &min_dep_lsn, const bool rust_transactions) const
 {
   int ret = OB_SUCCESS;
   if (!is_inited_) {
     ret = OB_NOT_INIT;
   } else {
-    ret = fetcher_.get_min_dep_lsn(min_dep_lsn);
+    ret = rust_transactions ? fetcher_.get_rust_wal_recycle_limit(min_dep_lsn)
+                            : fetcher_.get_min_dep_lsn(min_dep_lsn);
   }
   return ret;
 }

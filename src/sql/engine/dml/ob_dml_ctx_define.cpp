@@ -265,8 +265,10 @@ OB_DEF_SERIALIZE_SIZE(ObInsCtDef)
   return len;
 }
 
+OB_SERIALIZE_MEMBER(DmlOldRowRoute, expression_, from_scan_);
+
 OB_SERIALIZE_MEMBER(ObMultiDelCtDef,
-                    calc_part_id_expr_,
+                    old_row_route_,
                     access_meta_);
 
 OB_DEF_SERIALIZE(ObDelCtDef)
@@ -389,7 +391,7 @@ OB_DEF_SERIALIZE_SIZE(ObLockCtDef)
 }
 
 OB_SERIALIZE_MEMBER(ObMultiUpdCtDef,
-                    calc_part_id_old_,
+                    old_row_route_,
                     calc_part_id_new_,
                     is_enable_row_movement_,
                     access_meta_);

@@ -23,25 +23,18 @@ namespace storage
 {
 
 int ObGCUpperTransHelper::try_get_sstable_upper_trans_version(
-    ObLS &ls,
-    const blocksstable::ObSSTable &sstable, 
+    const blocksstable::ObSSTable &sstable,
     int64_t &new_upper_trans_version)
 {
   int ret = OB_SUCCESS;
-  const ObTabletID &tablet_id = sstable.get_key().get_tablet_id();
-  new_upper_trans_version = INT64_MAX;
-  if (INT64_MAX == sstable.get_upper_trans_version()) {
-    int64_t max_trans_version = INT64_MAX;
-    SCN tmp_scn = SCN::max_scn();
-    if (OB_FAIL(ls.get_upper_trans_version_before_given_scn(sstable.get_end_scn(), tmp_scn))) {
-    } else if (FALSE_IT(max_trans_version = tmp_scn.get_val_for_tx())) {
-    } else if (0 == max_trans_version) {
-      ret = OB_ERR_UNEXPECTED;
-      LOG_WARN("max trans version should not be 0", K(sstable));
-    } else if (INT64_MAX != max_trans_version) {
-      new_upper_trans_version = MAX(max_trans_version, sstable.get_max_merged_trans_version());
-      FLOG_INFO("success to get new upper trans version", K(ret), K(tablet_id), K(max_trans_version), K(sstable));
-    } else {
+  new_upper_trans_version = sstable.get_upper_trans_version();
+  if (sstable.contain_uncommitted_row()) {
+    ret = OB_INVALID_DATA;
+    LOG_WARN("cannot derive a version bound for an uncommitted physical SSTable", KR(ret), K(sstable));
+  } else if (new_upper_trans_version == INT64_MAX) {
+    const int64_t max_version = sstable.get_max_merged_trans_version();
+    if (max_version > 0) {
+      new_upper_trans_version = max_version;
     }
   }
   return ret;
@@ -85,7 +78,7 @@ int ObGCUpperTransHelper::check_need_gc_or_update_upper_trans_version(
       } else if (INT64_MAX != new_upper_trans_version) {
         if (OB_FAIL(new_upper_trans->push_back(new_upper_trans_version))) {
         }
-      } else if (OB_FAIL(try_get_sstable_upper_trans_version(ls, *sstable, new_upper_trans_version))) {
+      } else if (OB_FAIL(try_get_sstable_upper_trans_version(*sstable, new_upper_trans_version))) {
       } else {
         need_update = need_update || (INT64_MAX != new_upper_trans_version);
         if (INT64_MAX != new_upper_trans_version) {
@@ -106,7 +99,7 @@ int ObGCUpperTransHelper::check_need_gc_or_update_upper_trans_version(
   } else if (FALSE_IT(multi_version_start = snapshot_info.snapshot_)) {
   } else if (need_update) {
     // need to update table store so skip checking gc status 
-  } else if (OB_FAIL(table_store_wrapper.get_member()->need_remove_old_table(multi_version_start, need_update))) {
+  } else if (OB_FAIL(table_store_wrapper.get_member()->need_remove_old_table(tablet, multi_version_start, need_update))) {
   } else {
     upper_trans_param.reset(); // no need to update upper trans version
   }

@@ -16,6 +16,7 @@
 
 #define USING_LOG_PREFIX SQL_ENG
 #include "sql/engine/px/ob_px_sqc_handler.h"
+#include "data_plane/transaction/ob_tx_control.h"
 #include "share/rc/ob_server_runtime.h"
 #include "sql/engine/px/ob_px_admission.h"
 #include "sql/dtl/ob_dtl_channel_group.h"
@@ -214,6 +215,7 @@ void ObPxSqcHandler::reset()
   reference_count_ = 1;
   is_session_query_locked_ = false;
   part_ranges_.reset();
+  local_launch_.reset();
   call_dtor(sub_coord_);
   call_dtor(sqc_init_args_);
   call_dtor(des_phy_plan_);
@@ -290,6 +292,9 @@ int ObPxSqcHandler::destroy_sqc(int &report_ret)
   if (OB_SUCCESS != (tmp_ret = sub_coord_->end_ddl(false))) { //for ddl px, don't call close() again in close_direct_load()
     LOG_WARN("end ddl failed", K(tmp_ret));
     end_ret = OB_SUCCESS == end_ret ? tmp_ret : end_ret;
+  }
+  if (local_launch_) {
+    local_launch_->finish(end_ret == OB_SUCCESS && has_flag(OB_SQC_HANDLER_QC_SQC_LINKED));
   }
   if (has_flag(OB_SQC_HANDLER_QC_SQC_LINKED)) {
     /**

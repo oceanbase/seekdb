@@ -22,7 +22,7 @@
 #include "storage/ob_tablet_autoinc_seq_service.h"
 #include "storage/tx_storage/ob_ls_service.h"
 #include "common/mysqlclient/ob_isql_connection.h"
-#include "storage/tx/ob_multi_data_source.h"
+#include "storage/multi_data_source/ob_transaction_data_source.h"
 
 using namespace oceanbase::common;
 using namespace oceanbase::share;
@@ -165,6 +165,89 @@ int ObTabletForkMdsHelper::register_mds(
     } else if (OB_FAIL(arg.serialize(buf, size, pos))) {
     } else if (OB_FAIL(query::ObInnerSQLConnectionAccess::register_multi_data_source(
                    isql_conn, ObTxDataSourceType::TABLET_FORK, buf, pos, flag))) {
+    }
+  }
+  return ret;
+}
+
+int ObTabletForkMdsHelper::decode_fork_effect(const char *buf, int64_t len, ObTabletForkMdsArg &arg)
+{
+  int ret = OB_SUCCESS;
+  int64_t pos = 0;
+  if (buf == nullptr || len <= 0) {
+    ret = OB_INVALID_ARGUMENT;
+  } else if (OB_FAIL(arg.deserialize(buf, len, pos))) {
+  } else if (pos != len || !arg.is_valid()) {
+    ret = OB_INVALID_ARGUMENT;
+  } else {
+    const auto &params = arg.autoinc_seq_arg_.autoinc_params_;
+    for (int64_t i = 0; OB_SUCC(ret) && i < params.count(); ++i) {
+      const auto &param = params.at(i);
+      if (!param.dest_tablet_id_.is_valid() || param.dest_tablet_id_.is_ls_inner_tablet()
+          || !param.src_tablet_id_.is_valid() || param.src_tablet_id_.is_ls_inner_tablet()
+          || param.dest_tablet_id_ == param.src_tablet_id_ || param.autoinc_seq_ == 0) {
+        ret = OB_INVALID_ARGUMENT;
+      }
+    }
+    if (OB_SUCC(ret) && arg.truncate_arg_.is_valid()
+        && arg.truncate_arg_.index_tablet_id_.is_ls_inner_tablet()) {
+      ret = OB_INVALID_ARGUMENT;
+    }
+  }
+  return ret;
+}
+
+int ObTabletForkMdsHelper::install_fork_effect(const char *buf, int64_t len, const share::SCN &scn)
+{
+  int ret = OB_SUCCESS;
+  ObTabletForkMdsArg arg;
+  ObLS *ls = nullptr;
+  if (OB_FAIL(decode_fork_effect(buf, len, arg))) {
+  } else if (OB_FAIL(share::server_service<ObLSService>()->get_ls(ls))) {
+  } else {
+    const auto load_target = [&](const ObTabletID &id, ObTabletHandle &tablet) {
+      int status = ls->get_tablet(id, tablet, 0, ObMDSGetTabletMode::READ_WITHOUT_CHECK);
+      if (status == OB_TABLET_NOT_EXIST && ls->get_tablet_change_checkpoint_scn() >= scn) {
+        status = OB_SUCCESS;
+      }
+      return status;
+    };
+    ObArenaAllocator allocator(ObMemAttr("ForkTabletMds"));
+    const auto &params = arg.autoinc_seq_arg_.autoinc_params_;
+    for (int64_t i = 0; OB_SUCC(ret) && i < params.count(); ++i) {
+      allocator.reuse();
+      const auto &param = params.at(i);
+      ObTabletHandle handle;
+      ObTabletAutoincSeq current;
+      uint64_t sequence = 0;
+      if (OB_FAIL(load_target(param.dest_tablet_id_, handle))) {
+      } else if (!handle.is_valid() || handle.get_obj()->is_empty_shell()) {
+      } else if (OB_FAIL(handle.get_obj()->get_autoinc_seq(current, allocator))) {
+      } else if (OB_FAIL(current.get_autoinc_seq_value(sequence))) {
+      } else if (sequence < param.autoinc_seq_) {
+        ObTabletAutoincSeq value;
+        mds::MdsCtx context{mds::MdsWriter(mds::WriterType::AUTO_INC_SEQ,
+                                         static_cast<int64_t>(param.autoinc_seq_))};
+        if (OB_FAIL(value.set_autoinc_seq_value(allocator, param.autoinc_seq_))) {
+        } else if (OB_FAIL(handle.get_obj()->ObITabletMdsInterface::replay(value, context, scn))) {
+        } else {
+          context.single_log_commit(scn, scn);
+        }
+      }
+    }
+    if (OB_SUCC(ret) && arg.truncate_arg_.is_valid()) {
+      const auto &truncate = arg.truncate_arg_;
+      ObTabletHandle handle;
+      if (OB_FAIL(load_target(truncate.index_tablet_id_, handle))) {
+      } else if (handle.is_valid() && !handle.get_obj()->is_empty_shell()
+                 && handle.get_obj()->get_tablet_meta().mds_checkpoint_scn_ <= scn) {
+        mds::MdsCtx context{mds::MdsWriter(mds::WriterType::DDL_COMPLETE)};
+        if (OB_FAIL(handle.get_obj()->replay_set_truncate_info(
+                scn, truncate.truncate_info_.key_, truncate.truncate_info_, context))) {
+        } else {
+          context.single_log_commit(scn, scn);
+        }
+      }
     }
   }
   return ret;

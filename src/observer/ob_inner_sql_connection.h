@@ -19,7 +19,7 @@
 
 #include "common/mysqlclient/ob_isql_connection.h"
 #include "lib/guard/ob_weak_guard.h"
-#include "storage/tx/ob_multi_data_source.h"  // ObRegisterMdsFlag complete type(previously hidden behind the rpc_struct include chain)
+#include "storage/multi_data_source/ob_transaction_data_source.h"  // ObRegisterMdsFlag complete type(previously hidden behind the rpc_struct include chain)
 #include "lib/container/ob_2d_array.h"
 #include "sql/session/ob_inner_sql_connection.h"
 #include "sql/session/ob_sql_session_info.h"

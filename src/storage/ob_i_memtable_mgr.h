@@ -34,7 +34,6 @@ namespace storage
 {
 class ObIMemtable;
 class ObFreezer;
-class CreateMemtableArg;
 class ObTabletMemtableMgrPool;
 
 
@@ -244,7 +243,6 @@ public:
       ObStorageMetaMemMgr *t3m);
 
   virtual void destroy() = 0;
-  virtual int create_memtable(const CreateMemtableArg &arg) = 0;
 
   virtual int get_active_memtable(ObTableHandleV2 &handle) const;
 

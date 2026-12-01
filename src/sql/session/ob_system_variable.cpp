@@ -19,7 +19,6 @@
 #include "data_plane/transaction/ob_transaction_isolation.h"
 #include "ob_system_variable.h"
 #include "share/config/ob_config_helper.h"
-#include "data_plane/transaction/ob_i_transaction_service.h"
 #include "share/system_variable/ob_sys_var_meta.h"
 #include "sql/engine/ob_exec_context.h"
 #include "share/ob_version.h"
@@ -2136,47 +2135,7 @@ int ObSysVarOnUpdateFuncs::update_tx_read_only_no_scope(ObExecContext &ctx,
 int ObSysVarOnUpdateFuncs::start_trans_by_set_trans_char_(
     sql::ObExecContext &ctx)
 {
-  int ret = OB_SUCCESS;
-  auto &session = *GET_MY_SESSION(ctx);
-  auto isolation = session.get_tx_isolation();
-  if (OB_FAIL(ObSqlTransControl::explicit_start_trans(ctx,
-                                 session.get_tx_read_only()))) {
-  } else if (ObTxIsolationLevel::SERIAL == isolation ||
-             ObTxIsolationLevel::RR == isolation) {
-    int64_t query_timeout = 0;
-    session.get_query_timeout(query_timeout);
-    int64_t stmt_expire_ts = session.get_query_start_time() + query_timeout;
-    transaction::ObTxReadSnapshot snapshot;
-    if (OB_FAIL(data_plane::query_transaction_service()
-                ->get_read_snapshot(*session.get_tx_desc(),
-                                    isolation,
-                                    stmt_expire_ts,
-                                    snapshot))) {
-      LOG_WARN("fail to get snapshot for serializable / repeatable read", K(ret),
-               "tx_desc", data_plane::ObTxDescLogView(session.get_tx_desc()),
-               K(isolation), K(stmt_expire_ts));
-      // rollback tx because of prepare snapshot fail
-      int save_ret = ret;
-      if (OB_FAIL(ObSqlTransControl::end_trans(ctx.get_my_session(),
-                                               ctx.get_need_disconnect_for_update(),
-                                               ctx.get_trans_state(),
-                                               true,
-                                               true,
-                                               NULL))) {
-      }
-      // rollback tx fail, need report to user, because session is corrupt
-      ret = COVER_SUCC(save_ret);
-    } else {
-      LOG_TRACE("succeed get snapshot for set transaction isolation stmt",
-                "tx_desc", data_plane::ObTxDescLogView(session.get_tx_desc()),
-                K(isolation), K(snapshot));
-    }
-  } else {
-    LOG_TRACE("set trans charactor done for RC isolation",
-              K(isolation), "tx_desc",
-              data_plane::ObTxDescLogView(session.get_tx_desc()));
-  }
-  return ret;
+  return ObSqlTransControl::explicit_start_trans(ctx, GET_MY_SESSION(ctx)->get_tx_read_only());
 }
 
 int ObSysVarToObjFuncs::to_obj_charset(ObIAllocator &allocator,

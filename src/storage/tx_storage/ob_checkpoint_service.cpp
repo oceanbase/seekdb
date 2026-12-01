@@ -130,13 +130,15 @@ void ObCheckPointService::ObCheckpointTask::runTimerTask()
   query::ObIChangeStreamService *cs_service = nullptr;
   wal::LSN checkpoint_lsn;
   wal::LSN cs_min_dep_lsn;
+  wal::LSN current_base_lsn;
   if (OB_FAIL(::oceanbase::share::server_service<::oceanbase::storage::ObLSService>()->get_ls(tenant_ls))) {
   } else if (OB_FAIL(tenant_ls->get_data_checkpoint()->check_can_move_to_active_in_newcreate())) {
   } else if (OB_FAIL(tenant_ls->get_checkpoint_executor()->update_clog_checkpoint())) {
   } else if (OB_ISNULL(cs_service =
           share::server_service<query::ObIChangeStreamService>())) {
     ret = OB_NOT_INIT;
-  } else if (OB_FAIL(cs_service->get_min_dep_lsn(cs_min_dep_lsn))) {
+  } else if (OB_FAIL(cs_service->get_min_dep_lsn(cs_min_dep_lsn,
+                 tenant_ls->get_ls_meta().get_transaction_format() == TransactionFormat::RUST_V1))) {
   } else {
     checkpoint_lsn = tenant_ls->get_clog_base_lsn();
     if (cs_min_dep_lsn < checkpoint_lsn) {
@@ -145,7 +147,9 @@ void ObCheckPointService::ObCheckpointTask::runTimerTask()
       checkpoint_lsn = cs_min_dep_lsn;
     }
 
-    if (OB_FAIL(tenant_ls->get_log_handler()->advance_base_lsn(checkpoint_lsn))) {
+    if (OB_FAIL(tenant_ls->get_log_handler()->get_base_lsn(current_base_lsn))) {
+    } else if (checkpoint_lsn <= current_base_lsn) {
+    } else if (OB_FAIL(tenant_ls->get_log_handler()->advance_base_lsn(checkpoint_lsn))) {
     } else {
       FLOG_INFO("[CHECKPOINT] advance wal base lsn successfully", K(checkpoint_lsn));
       STORAGE_LOG(INFO, "succeed to update_clog_checkpoint");

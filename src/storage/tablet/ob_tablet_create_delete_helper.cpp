@@ -16,8 +16,6 @@
 
 #include "storage/tablet/ob_tablet_create_delete_helper.h"
 #include "share/rc/ob_server_runtime.h"
-#include "storage/tx/ob_tx_ctx.h"
-#include "storage/tx/ob_trans_service.h"
 #include "storage/tx_storage/ob_ls_service.h"
 
 #define USING_LOG_PREFIX STORAGE
@@ -331,9 +329,8 @@ int ObTabletCreateDeleteHelper::check_read_snapshot_for_deleted(
           K(ret), K(tablet_id), K(trans_state), K(read_snapshot), K(trans_version));
     }
   } else if (mds::TwoPhaseCommitState::ON_COMMIT == trans_state) {
-    if (read_snapshot < trans_version) {
-      // allow to read
-    } else {
+    if (user_data.delete_commit_version_ != ObTransVersion::INVALID_TRANS_VERSION
+        ? snapshot_version >= user_data.delete_commit_version_ : read_snapshot >= trans_version) {
       ret = OB_TABLET_NOT_EXIST;
       LOG_WARN("read snapshot is no smaller than delete transaction commit version",
           K(ret), K(tablet_id), K(read_snapshot), K(trans_version));

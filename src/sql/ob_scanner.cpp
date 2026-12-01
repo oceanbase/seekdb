@@ -115,7 +115,6 @@ void ObScanner::reuse()
   inner_allocator_.reuse();
   table_row_counts_.reset();
   is_result_accurate_ = true;
-  trans_result_.reset();
   fb_info_.reset();
   memstore_read_row_count_ = 0;
   ssstore_read_row_count_ = 0;
@@ -160,7 +159,6 @@ void ObScanner::reset()
   inner_allocator_.reset();
   table_row_counts_.reset();
   is_result_accurate_ = true;
-  trans_result_.reset();
   fb_info_.reset();
   memstore_read_row_count_ = 0;
   ssstore_read_row_count_ = 0;
@@ -245,7 +243,6 @@ int ObScanner::assign(const ObScanner &other)
   }
   is_inited_ = other.is_inited_;
   is_result_accurate_ = other.is_result_accurate_;
-  OZ(trans_result_.assign(other.trans_result_), other);
   OZ(implicit_cursors_.assign(other.implicit_cursors_));
   STRNCPY(rcode_.msg_, other.rcode_.msg_, common::MAX_SQL_ERR_MSG_LENGTH - 1);
   rcode_.rcode_ = other.rcode_.rcode_;

@@ -17,6 +17,7 @@
 #define USING_LOG_PREFIX TABLELOCK
 
 #include "storage/tablelock/ob_lock_utils.h"
+#include "common/mysqlclient/ob_mysql_transaction.h"
 #include "share/ob_share_util.h"
 #include "storage/tablelock/ob_lock_inner_connection_util.h"
 

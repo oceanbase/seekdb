@@ -126,7 +126,6 @@ int ObDASIterUtils::create_das_scan_iter_tree(ObDASIterTreeType tree_type,
                                               const ObDASBaseCtDef *attach_ctdef,
                                               ObDASBaseRtDef *attach_rtdef,
                                               const ObDASRelatedTabletID &related_tablet_ids,
-                                              transaction::ObTxDesc *trans_desc,
                                               transaction::ObTxReadSnapshot *snapshot,
                                               common::ObIAllocator &alloc,
                                               ObDASIter *&iter_tree)
@@ -134,39 +133,39 @@ int ObDASIterUtils::create_das_scan_iter_tree(ObDASIterTreeType tree_type,
   int ret = OB_SUCCESS;
   switch (tree_type) {
     case ITER_TREE_PARTITION_SCAN: {
-      ret = create_partition_scan_tree(scan_param, alloc, scan_ctdef, scan_rtdef, attach_ctdef, attach_rtdef, related_tablet_ids, trans_desc, snapshot, iter_tree);
+      ret = create_partition_scan_tree(scan_param, alloc, scan_ctdef, scan_rtdef, attach_ctdef, attach_rtdef, related_tablet_ids, snapshot, iter_tree);
       break;
     }
     case ITER_TREE_LOCAL_LOOKUP: {
-      ret = create_local_lookup_tree(scan_param, alloc, scan_ctdef, scan_rtdef, lookup_ctdef, lookup_rtdef, attach_ctdef, attach_rtdef, related_tablet_ids, trans_desc, snapshot, iter_tree);
+      ret = create_local_lookup_tree(scan_param, alloc, scan_ctdef, scan_rtdef, lookup_ctdef, lookup_rtdef, attach_ctdef, attach_rtdef, related_tablet_ids, snapshot, iter_tree);
       break;
     }
     case ITER_TREE_TEXT_RETRIEVAL: {
-      ret = create_text_retrieval_tree(scan_param, alloc, attach_ctdef, attach_rtdef, related_tablet_ids, trans_desc, snapshot, iter_tree);
+      ret = create_text_retrieval_tree(scan_param, alloc, attach_ctdef, attach_rtdef, related_tablet_ids, snapshot, iter_tree);
       break;
     }
     case ITER_TREE_INDEX_MERGE: {
-      ret = create_index_merge_iter_tree(scan_param, alloc, attach_ctdef, attach_rtdef, related_tablet_ids, trans_desc, snapshot, iter_tree);
+      ret = create_index_merge_iter_tree(scan_param, alloc, attach_ctdef, attach_rtdef, related_tablet_ids, snapshot, iter_tree);
       break;
     }
     case ITER_TREE_FUNC_LOOKUP: {
-      ret = create_function_lookup_tree(scan_param, alloc, attach_ctdef, attach_rtdef, related_tablet_ids, trans_desc, snapshot, iter_tree);
+      ret = create_function_lookup_tree(scan_param, alloc, attach_ctdef, attach_rtdef, related_tablet_ids, snapshot, iter_tree);
       break;
     }
     case ITER_TREE_MATCH: {
-      ret = create_match_iter_tree(scan_param, alloc, attach_ctdef, attach_rtdef, related_tablet_ids, trans_desc, snapshot, iter_tree);
+      ret = create_match_iter_tree(scan_param, alloc, attach_ctdef, attach_rtdef, related_tablet_ids, snapshot, iter_tree);
       break;
     }
     case ITER_TREE_MVI_LOOKUP: {
-      ret = create_mvi_lookup_tree(scan_param, alloc, attach_ctdef, attach_rtdef, related_tablet_ids, trans_desc, snapshot, iter_tree);
+      ret = create_mvi_lookup_tree(scan_param, alloc, attach_ctdef, attach_rtdef, related_tablet_ids, snapshot, iter_tree);
       break;
     }
     case ITER_TREE_GIS_LOOKUP: {
-      ret = create_gis_lookup_tree(scan_param, alloc, attach_ctdef, attach_rtdef, related_tablet_ids, trans_desc, snapshot, iter_tree);
+      ret = create_gis_lookup_tree(scan_param, alloc, attach_ctdef, attach_rtdef, related_tablet_ids, snapshot, iter_tree);
       break;
     }
     case ITER_TREE_VEC_LOOKUP: {
-      ret = create_vec_lookup_tree(scan_param, alloc, attach_ctdef, attach_rtdef, related_tablet_ids, trans_desc, snapshot, iter_tree);
+      ret = create_vec_lookup_tree(scan_param, alloc, attach_ctdef, attach_rtdef, related_tablet_ids, snapshot, iter_tree);
       break;
     }
     default: {
@@ -827,7 +826,6 @@ int ObDASIterUtils::create_das_scan_with_merge_iter(storage::ObTableScanParam &s
                                                     const ObDASBaseCtDef *input_ctdef,
                                                     ObDASBaseRtDef *input_rtdef,
                                                     const ObDASRelatedTabletID &related_tablet_ids,
-                                                    transaction::ObTxDesc *trans_desc,
                                                     transaction::ObTxReadSnapshot *snapshot,
                                                     ObDASScanIter *&data_table_tree,
                                                     ObDASIter *&iter_tree)
@@ -843,17 +841,17 @@ int ObDASIterUtils::create_das_scan_with_merge_iter(storage::ObTableScanParam &s
     ObDASDocIdMergeRtDef *docid_merge_rtdef = static_cast<ObDASDocIdMergeRtDef *>(input_rtdef);
 
     if (OB_FAIL(create_doc_id_scan_sub_tree(scan_param, alloc, docid_merge_ctdef, docid_merge_rtdef,
-                                            related_tablet_ids, trans_desc, snapshot, data_table_tree, iter_tree))) {
+                                            related_tablet_ids, snapshot, data_table_tree, iter_tree))) {
     }
   } else if (DAS_OP_VID_MERGE == input_ctdef->op_type_) {
     const ObDASVIdMergeCtDef *vid_merge_ctdef = static_cast<const ObDASVIdMergeCtDef *>(input_ctdef);
     ObDASVIdMergeRtDef *vid_merge_rtdef = static_cast<ObDASVIdMergeRtDef *>(input_rtdef);
     if (OB_FAIL(create_vid_scan_sub_tree(scan_param, alloc, vid_merge_ctdef, vid_merge_rtdef,
-                                         related_tablet_ids, trans_desc, snapshot, data_table_tree, iter_tree))) {
+                                         related_tablet_ids, snapshot, data_table_tree, iter_tree))) {
     }
   } else if (ObDASOpType::DAS_OP_DOMAIN_ID_MERGE == input_ctdef->op_type_) {
     if (OB_FAIL(create_domain_id_scan_sub_tree(scan_param, alloc, static_cast<const ObDASDomainIdMergeCtDef *>(input_ctdef),
-          static_cast<ObDASDomainIdMergeRtDef *>(input_rtdef), related_tablet_ids, trans_desc, snapshot, data_table_tree, iter_tree))) {
+          static_cast<ObDASDomainIdMergeRtDef *>(input_rtdef), related_tablet_ids, snapshot, data_table_tree, iter_tree))) {
     }
   }
 
@@ -867,7 +865,6 @@ int ObDASIterUtils::create_partition_scan_tree(storage::ObTableScanParam &scan_p
                                                const ObDASBaseCtDef *attach_ctdef,
                                                ObDASBaseRtDef *attach_rtdef,
                                                const ObDASRelatedTabletID &related_tablet_ids,
-                                               transaction::ObTxDesc *trans_desc,
                                                transaction::ObTxReadSnapshot *snapshot,
                                                ObDASIter *&iter_tree)
 {
@@ -882,7 +879,7 @@ int ObDASIterUtils::create_partition_scan_tree(storage::ObTableScanParam &scan_p
     }
   } else {
     if (OB_FAIL(create_das_scan_with_merge_iter(scan_param, alloc, attach_ctdef, attach_rtdef, related_tablet_ids,
-                                                     trans_desc, snapshot, data_table_iter, iter_tree))) {
+                                                     snapshot, data_table_iter, iter_tree))) {
     } else {
       data_table_iter->set_scan_param(scan_param);
     }
@@ -920,7 +917,6 @@ int ObDASIterUtils::create_local_lookup_sub_tree(ObTableScanParam &scan_param,
                                                  const ObDASBaseCtDef *attach_ctdef,
                                                  ObDASBaseRtDef *attach_rtdef,
                                                  const ObDASRelatedTabletID &related_tablet_ids,
-                                                 transaction::ObTxDesc *trans_desc,
                                                  transaction::ObTxReadSnapshot *snapshot,
                                                  const ObTabletID &lookup_tablet_id,
                                                  ObDASIter *index_table_sub_tree,
@@ -963,7 +959,7 @@ int ObDASIterUtils::create_local_lookup_sub_tree(ObTableScanParam &scan_param,
           data_table_sub_tree = data_table_iter;
         }
       } else if (OB_FAIL(create_das_scan_with_merge_iter(scan_param, alloc, ctdef, rtdef, related_tablet_ids,
-                                                         trans_desc, snapshot, data_table_iter, data_table_sub_tree))) {
+                                                         snapshot, data_table_iter, data_table_sub_tree))) {
       }
     }
   }
@@ -981,7 +977,6 @@ int ObDASIterUtils::create_local_lookup_sub_tree(ObTableScanParam &scan_param,
     lookup_param.lookup_rtdef_ = lookup_rtdef;
     lookup_param.index_table_iter_ = index_table_sub_tree;
     lookup_param.data_table_iter_ = data_table_sub_tree;
-    lookup_param.trans_desc_ = trans_desc;
     lookup_param.snapshot_ = snapshot;
     lookup_param.rowkey_exprs_ = &lookup_ctdef->rowkey_exprs_;
     lookup_param.default_batch_row_count_ = batch_row_count;
@@ -1010,7 +1005,6 @@ int ObDASIterUtils::create_local_lookup_tree(ObTableScanParam &scan_param,
                                              const ObDASBaseCtDef *attach_ctdef,
                                              ObDASBaseRtDef *attach_rtdef,
                                              const ObDASRelatedTabletID &related_tablet_ids,
-                                             transaction::ObTxDesc *trans_desc,
                                              transaction::ObTxReadSnapshot *snapshot,
                                              ObDASIter *&iter_tree)
 {
@@ -1020,7 +1014,7 @@ int ObDASIterUtils::create_local_lookup_tree(ObTableScanParam &scan_param,
   if (OB_FAIL(create_das_scan_iter(alloc, scan_ctdef, scan_rtdef, index_table_iter))) {
   } else if (OB_FALSE_IT(index_table_iter->set_scan_param(scan_param))) {
   } else if (OB_FAIL(create_local_lookup_sub_tree(scan_param, alloc, scan_ctdef, scan_rtdef, lookup_ctdef, lookup_rtdef, attach_ctdef, attach_rtdef,
-                                                  related_tablet_ids, trans_desc, snapshot, related_tablet_ids.lookup_tablet_id_, index_table_iter, iter_tree))) {
+                                                  related_tablet_ids, snapshot, related_tablet_ids.lookup_tablet_id_, index_table_iter, iter_tree))) {
   }
 
   return ret;
@@ -1031,7 +1025,6 @@ int ObDASIterUtils::create_text_retrieval_tree(ObTableScanParam &scan_param,
                                                const ObDASBaseCtDef *attach_ctdef,
                                                ObDASBaseRtDef *attach_rtdef,
                                                const ObDASRelatedTabletID &related_tablet_ids,
-                                               transaction::ObTxDesc *trans_desc,
                                                transaction::ObTxReadSnapshot *snapshot,
                                                ObDASIter *&iter_tree,
                                                bool is_vec_pre_filter)
@@ -1066,7 +1059,6 @@ int ObDASIterUtils::create_text_retrieval_tree(ObTableScanParam &scan_param,
       ir_scan_rtdef,
       related_tablet_ids.fts_tablet_ids_.at(ir_scan_rtdef->fts_idx_),
       false,
-      trans_desc,
       snapshot,
       text_retrieval_result))) {
   } else {
@@ -1125,7 +1117,6 @@ int ObDASIterUtils::create_text_retrieval_tree(ObTableScanParam &scan_param,
           alloc,
           table_lookup_ctdef,
           table_lookup_rtdef,
-          trans_desc,
           snapshot,
           root_iter,
           related_tablet_ids,
@@ -1149,7 +1140,7 @@ int ObDASIterUtils::create_text_retrieval_tree(ObTableScanParam &scan_param,
         main_lookup_keep_order = true;
       }
       if (!has_lookup && OB_FAIL((create_cache_lookup_sub_tree(scan_param, alloc, attach_ctdef, attach_rtdef,
-                                  trans_desc, snapshot, root_iter, related_tablet_ids, lookup_iter, doc_id_lookup_keep_order)))) {
+                                  snapshot, root_iter, related_tablet_ids, lookup_iter, doc_id_lookup_keep_order)))) {
       } else if (has_lookup && OB_FAIL(create_domain_lookup_sub_tree(
           scan_param,
           alloc,
@@ -1158,7 +1149,6 @@ int ObDASIterUtils::create_text_retrieval_tree(ObTableScanParam &scan_param,
           related_tablet_ids,
           doc_id_lookup_keep_order,
           main_lookup_keep_order,
-          trans_desc,
           snapshot,
           root_iter,
           domain_lookup_result))) {
@@ -1185,7 +1175,6 @@ int ObDASIterUtils::create_match_iter_tree(ObTableScanParam &scan_param,
                                                const ObDASBaseCtDef *attach_ctdef,
                                                ObDASBaseRtDef *attach_rtdef,
                                                const ObDASRelatedTabletID &related_tablet_ids,
-                                               transaction::ObTxDesc *trans_desc,
                                                transaction::ObTxReadSnapshot *snapshot,
                                                ObDASIter *&iter_tree)
 {
@@ -1210,7 +1199,7 @@ int ObDASIterUtils::create_match_iter_tree(ObTableScanParam &scan_param,
       ObDASOpType::DAS_OP_IR_ES_SCORE,
       match_scan_ctdef,
       match_scan_rtdef))) {
-  } else if (OB_FAIL(create_match_sub_tree(scan_param, alloc, match_scan_ctdef, match_scan_rtdef, related_tablet_ids, trans_desc, snapshot, match_result))) {
+  } else if (OB_FAIL(create_match_sub_tree(scan_param, alloc, match_scan_ctdef, match_scan_rtdef, related_tablet_ids, snapshot, match_result))) {
   } else {
     root_iter = match_result;
     if (has_lookup) {
@@ -1263,7 +1252,6 @@ int ObDASIterUtils::create_match_iter_tree(ObTableScanParam &scan_param,
           alloc,
           table_lookup_ctdef,
           table_lookup_rtdef,
-          trans_desc,
           snapshot,
           root_iter,
           related_tablet_ids,
@@ -1290,7 +1278,6 @@ int ObDASIterUtils::create_match_iter_tree(ObTableScanParam &scan_param,
           related_tablet_ids,
           doc_id_lookup_keep_order,
           main_lookup_keep_order,
-          trans_desc,
           snapshot,
           root_iter,
           domain_lookup_result))) {
@@ -1317,7 +1304,6 @@ int ObDASIterUtils::create_match_sub_tree(ObTableScanParam &scan_param,
                                           const ObDASIREsScoreCtDef *match_score_ctdef,
                                           ObDASIREsScoreRtDef *match_score_rtdef,
                                           const ObDASRelatedTabletID &related_tablet_ids,
-                                          transaction::ObTxDesc *trans_desc,
                                           transaction::ObTxReadSnapshot *snapshot,
                                           ObDASIter *&match_result)
 {
@@ -1332,7 +1318,7 @@ int ObDASIterUtils::create_match_sub_tree(ObTableScanParam &scan_param,
     ObExpr *domain_id_expr = nullptr;
     for (int64_t i = 0; OB_SUCC(ret) && i < match_score_ctdef->children_cnt_; ++i) {
       ObDASIter *port_match_result = nullptr;
-      if (OB_FAIL(create_match_part_score_sub_tree(scan_param,alloc, static_cast<const ObDASIREsMatchCtDef *>(match_score_ctdef->children_[i]), static_cast<ObDASIREsMatchRtDef *>(match_score_rtdef->children_[i]), related_tablet_ids, trans_desc, snapshot, port_match_result))) {
+      if (OB_FAIL(create_match_part_score_sub_tree(scan_param,alloc, static_cast<const ObDASIREsMatchCtDef *>(match_score_ctdef->children_[i]), static_cast<ObDASIREsMatchRtDef *>(match_score_rtdef->children_[i]), related_tablet_ids, snapshot, port_match_result))) {
       } else if (OB_FAIL(iters.push_back(port_match_result))) {
       } else if (OB_FAIL(match_iter_param.children_relevance_exprs_.push_back(static_cast<const ObDASIREsMatchCtDef *>(match_score_ctdef->children_[i])->relevance_proj_col_))) {
       } else if (OB_FAIL(match_iter_param.children_domain_id_exprs_.push_back(static_cast<const ObDASIREsMatchCtDef *>(match_score_ctdef->children_[i])->inv_scan_domain_id_col_))) {
@@ -1373,7 +1359,6 @@ int ObDASIterUtils::create_match_part_score_sub_tree(ObTableScanParam &scan_para
                                                      const ObDASIREsMatchCtDef *es_match_ctdef,
                                                      ObDASIREsMatchRtDef *es_match_rtdef,
                                                      const ObDASRelatedTabletID &related_tablet_ids,
-                                                     transaction::ObTxDesc *trans_desc,
                                                      transaction::ObTxReadSnapshot *snapshot,
                                                      ObDASIter *&match_result)
 {
@@ -1404,7 +1389,6 @@ int ObDASIterUtils::create_match_part_score_sub_tree(ObTableScanParam &scan_para
                                                              ir_scan_rtdef,
                                                              related_tablet_ids.fts_tablet_ids_.at(ir_scan_rtdef->fts_idx_),
                                                              false,
-                                                             trans_desc,
                                                              snapshot,
                                                              text_retrieval_result))) {
     } else if (OB_FAIL(iters.push_back(text_retrieval_result))) {
@@ -1458,7 +1442,6 @@ int ObDASIterUtils::create_text_retrieval_sub_tree(
     ObDASIRScanRtDef *ir_scan_rtdef,
     const ObDASFTSTabletID &related_tablet_ids,
     const bool is_func_lookup,
-    transaction::ObTxDesc *trans_desc,
     transaction::ObTxReadSnapshot *snapshot,
     ObDASIter *&retrieval_result)
 {
@@ -1474,7 +1457,6 @@ int ObDASIterUtils::create_text_retrieval_sub_tree(
   merge_iter_param.output_ = &ir_scan_ctdef->result_output_;
   merge_iter_param.ir_ctdef_ = ir_scan_ctdef;
   merge_iter_param.ir_rtdef_ = ir_scan_rtdef;
-  merge_iter_param.tx_desc_ = trans_desc;
   merge_iter_param.snapshot_ = snapshot;
   merge_iter_param.max_batch_size_ = merge_iter_param.max_size_;
   merge_iter_param.flags_ = 0;
@@ -1493,7 +1475,9 @@ int ObDASIterUtils::create_text_retrieval_sub_tree(
     ret = OB_ERR_UNEXPECTED;
   } else {
     merge_iter_param.function_lookup_mode_ = is_func_lookup ? 1 : 0;
-    if (ir_scan_ctdef->has_pushdown_topk() && !has_duplicate_boolean_tokens) {
+    // Block-max bounds only cover the physical index. A Rust view can add postings.
+    const bool has_local_read = snapshot != nullptr && snapshot->local_read_view() != nullptr;
+    if (ir_scan_ctdef->has_pushdown_topk() && !has_duplicate_boolean_tokens && !has_local_read) {
       merge_iter_param.topk_mode_ = 1;
       merge_iter_param.daat_mode_ = 1;
     } else if (merge_iter_param.query_tokens_.count() > OB_MAX_TEXT_RETRIEVAL_TOKEN_CNT
@@ -1570,7 +1554,6 @@ int ObDASIterUtils::create_doc_id_scan_sub_tree(
     const ObDASDocIdMergeCtDef *merge_ctdef,
     ObDASDocIdMergeRtDef *merge_rtdef,
     const ObDASRelatedTabletID &related_tablet_ids,
-    transaction::ObTxDesc *trans_desc,
     transaction::ObTxReadSnapshot *snapshot,
     ObDASScanIter *&data_table_iter,
     ObDASIter *&iter_tree)
@@ -1617,7 +1600,6 @@ int ObDASIterUtils::create_doc_id_scan_sub_tree(
         domain_id_merge_param.data_table_iter_     = data_table_iter;
         domain_id_merge_param.data_table_ctdef_    = data_ctdef;
         domain_id_merge_param.data_table_rtdef_    = data_rtdef;
-        domain_id_merge_param.trans_desc_          = trans_desc;
         domain_id_merge_param.snapshot_            = snapshot;
         if (OB_FAIL(create_das_iter(alloc, domain_id_merge_param, domain_id_merge_iter))) {
         } else if (OB_FAIL(create_iter_children_array(merge_ctdef->children_cnt_, alloc, domain_id_merge_iter))) {
@@ -1642,7 +1624,6 @@ int ObDASIterUtils::create_vid_scan_sub_tree(
     const ObDASVIdMergeCtDef *merge_ctdef,
     ObDASVIdMergeRtDef *merge_rtdef,
     const ObDASRelatedTabletID &related_tablet_ids,
-    transaction::ObTxDesc *trans_desc,
     transaction::ObTxReadSnapshot *snapshot,
     ObDASScanIter *&data_table_iter,
     ObDASIter *&iter_tree)
@@ -1691,7 +1672,6 @@ int ObDASIterUtils::create_vid_scan_sub_tree(
         domain_id_merge_param.data_table_iter_     = data_table_iter;
         domain_id_merge_param.data_table_ctdef_    = data_ctdef;
         domain_id_merge_param.data_table_rtdef_    = data_rtdef;
-        domain_id_merge_param.trans_desc_          = trans_desc;
         domain_id_merge_param.snapshot_            = snapshot;
         if (OB_FAIL(create_das_iter(alloc, domain_id_merge_param, domain_id_merge_iter))) {
         } else if (OB_FAIL(create_iter_children_array(merge_ctdef->children_cnt_, alloc, domain_id_merge_iter))) {
@@ -1715,7 +1695,6 @@ int ObDASIterUtils::create_domain_id_scan_sub_tree(
     const ObDASDomainIdMergeCtDef *merge_ctdef,
     ObDASDomainIdMergeRtDef *merge_rtdef,
     const ObDASRelatedTabletID &related_tablet_ids,
-    transaction::ObTxDesc *trans_desc,
     transaction::ObTxReadSnapshot *snapshot,
     ObDASScanIter *&data_table_iter,
     ObDASIter *&iter_tree)
@@ -1749,7 +1728,6 @@ int ObDASIterUtils::create_domain_id_scan_sub_tree(
       domain_id_merge_param.data_table_iter_     = data_table_iter;
       domain_id_merge_param.data_table_ctdef_    = data_ctdef;
       domain_id_merge_param.data_table_rtdef_    = data_rtdef;
-      domain_id_merge_param.trans_desc_          = trans_desc;
       domain_id_merge_param.snapshot_            = snapshot;
       if (OB_FAIL(create_das_iter(alloc, domain_id_merge_param, domain_id_merge_iter))) {
       } else if (OB_FAIL(create_iter_children_array(merge_ctdef->children_cnt_, alloc, domain_id_merge_iter))) {
@@ -1774,7 +1752,6 @@ int ObDASIterUtils::create_domain_lookup_sub_tree(ObTableScanParam &scan_param,
                                                   const ObDASRelatedTabletID &related_tablet_ids,
                                                   const bool &doc_id_lookup_keep_order,
                                                   const bool &main_lookup_keep_order,
-                                                  transaction::ObTxDesc *trans_desc,
                                                   transaction::ObTxReadSnapshot *snapshot,
                                                   ObDASIter *doc_id_iter,
                                                   ObDASIter *&domain_lookup_result)
@@ -1791,7 +1768,7 @@ int ObDASIterUtils::create_domain_lookup_sub_tree(ObTableScanParam &scan_param,
     ret = OB_ERR_UNEXPECTED;
   } else {
     ObDASCacheLookupIter *lookup_iter = nullptr;
-    if (OB_FAIL(create_cache_lookup_sub_tree(scan_param, alloc, table_lookup_ctdef->get_rowkey_scan_ctdef(), table_lookup_rtdef->get_rowkey_scan_rtdef(), trans_desc, snapshot, doc_id_iter, related_tablet_ids,
+    if (OB_FAIL(create_cache_lookup_sub_tree(scan_param, alloc, table_lookup_ctdef->get_rowkey_scan_ctdef(), table_lookup_rtdef->get_rowkey_scan_rtdef(), snapshot, doc_id_iter, related_tablet_ids,
                                              lookup_iter, doc_id_lookup_keep_order))) {
     } else {
       doc_id_lookup_iter = lookup_iter;
@@ -1813,13 +1790,13 @@ int ObDASIterUtils::create_domain_lookup_sub_tree(ObTableScanParam &scan_param,
 
       if (OB_FAIL(create_local_lookup_sub_tree(scan_param, alloc, table_lookup_ctdef->get_rowkey_scan_ctdef(), table_lookup_rtdef->get_rowkey_scan_rtdef(),
                                                table_lookup_ctdef->get_lookup_scan_ctdef(), table_lookup_rtdef->get_lookup_scan_rtdef(), table_lookup_ctdef,
-                                               table_lookup_rtdef, related_tablet_ids, trans_desc, snapshot, related_tablet_ids.lookup_tablet_id_, doc_id_lookup_iter,
+                                               table_lookup_rtdef, related_tablet_ids, snapshot, related_tablet_ids.lookup_tablet_id_, doc_id_lookup_iter,
                                                domain_lookup_result, batch_row_count))) {
       }
     } else {
       ObDASCacheLookupIter *lookup_iter = nullptr;
       if (OB_FAIL(create_cache_lookup_sub_tree(scan_param, alloc, table_lookup_ctdef,
-                                               table_lookup_rtdef, trans_desc, snapshot,
+                                               table_lookup_rtdef, snapshot,
                                                doc_id_lookup_iter, related_tablet_ids,
                                                lookup_iter, main_lookup_keep_order))) {
       } else {
@@ -1836,7 +1813,6 @@ int ObDASIterUtils::create_function_lookup_tree(ObTableScanParam &scan_param,
                                                const ObDASBaseCtDef *attach_ctdef,
                                                ObDASBaseRtDef *attach_rtdef,
                                                const ObDASRelatedTabletID &related_tablet_ids,
-                                               transaction::ObTxDesc *trans_desc,
                                                transaction::ObTxReadSnapshot *snapshot,
                                                ObDASIter *&iter_tree)
 {
@@ -1913,7 +1889,6 @@ int ObDASIterUtils::create_function_lookup_tree(ObTableScanParam &scan_param,
         ir_scan_rtdef,
         related_tablet_ids.fts_tablet_ids_.at(ir_scan_rtdef->fts_idx_),
         false,
-        trans_desc,
         snapshot,
         text_retrieval_result))) {
     } else if (FALSE_IT(rowkey_scan_iter = text_retrieval_result)) {
@@ -1952,7 +1927,6 @@ int ObDASIterUtils::create_function_lookup_tree(ObTableScanParam &scan_param,
         doc_id_lookup_param.lookup_rtdef_ = aux_lookup_rtdef->get_lookup_scan_rtdef();
         doc_id_lookup_param.index_table_iter_ = rowkey_scan_iter;
         doc_id_lookup_param.data_table_iter_ = docid_rowkey_table_iter;
-        doc_id_lookup_param.trans_desc_ = trans_desc;
         doc_id_lookup_param.snapshot_ = snapshot;
         doc_id_lookup_param.rowkey_exprs_ = &aux_lookup_ctdef->get_lookup_scan_ctdef()->rowkey_exprs_;
         ObDASTRMergeIter *tr_merge_iter = static_cast<ObDASTRMergeIter *>(text_retrieval_result);
@@ -1983,7 +1957,6 @@ int ObDASIterUtils::create_function_lookup_tree(ObTableScanParam &scan_param,
         ir_scan_rtdef,
         related_tablet_ids.fts_tablet_ids_.at(ir_scan_rtdef->fts_idx_),
         false,
-        trans_desc,
         snapshot,
         text_retrieval_result))) {
     } else {
@@ -2032,7 +2005,6 @@ int ObDASIterUtils::create_function_lookup_tree(ObTableScanParam &scan_param,
           ir_scan_rtdef,
           related_tablet_ids.fts_tablet_ids_.at(ir_scan_rtdef->fts_idx_),
           false,
-          trans_desc,
           snapshot,
           child_iter))) {
       } else {
@@ -2076,7 +2048,6 @@ int ObDASIterUtils::create_function_lookup_tree(ObTableScanParam &scan_param,
                                             rowkey_scan_ctdef,
                                             rowkey_scan_rtdef,
                                             related_tablet_ids,
-                                            trans_desc,
                                             snapshot,
                                             index_merge_root))) {
     } else {
@@ -2161,7 +2132,6 @@ int ObDASIterUtils::create_function_lookup_tree(ObTableScanParam &scan_param,
       func_lookup_rtdef,
       related_tablet_ids,
       true,
-      trans_desc,
       snapshot,
       func_lookup_result))) {
   } else {
@@ -2177,7 +2147,6 @@ int ObDASIterUtils::create_function_lookup_tree(ObTableScanParam &scan_param,
     root_lookup_param.index_rtdef_ = idx_proj_lookup_rtdef->get_rowkey_scan_rtdef();
     root_lookup_param.index_table_iter_ = rowkey_scan_iter;
     root_lookup_param.data_table_iter_ = func_lookup_result;
-    root_lookup_param.trans_desc_ = trans_desc;
     root_lookup_param.snapshot_ = snapshot;
     if (func_lookup_ctdef->has_doc_id_lookup()) {
       root_lookup_param.lookup_ctdef_ = static_cast<const ObDASScanCtDef *>(func_lookup_ctdef->get_doc_id_lookup_scan_ctdef());
@@ -2212,7 +2181,6 @@ int ObDASIterUtils::create_functional_lookup_sub_tree(ObTableScanParam &scan_par
                                                       ObDASFuncLookupRtDef *func_lookup_rtdef,
                                                       const ObDASRelatedTabletID &related_tablet_ids,
                                                       const bool &lookup_keep_order,
-                                                      transaction::ObTxDesc *trans_desc,
                                                       transaction::ObTxReadSnapshot *snapshot,
                                                       ObDASIter *&fun_lookup_result)
 {
@@ -2247,7 +2215,6 @@ int ObDASIterUtils::create_functional_lookup_sub_tree(ObTableScanParam &scan_par
                                                  ir_rtdef,
                                                  related_tablet_ids.fts_tablet_ids_.at(ir_rtdef->fts_idx_),
                                                  true,
-                                                 trans_desc,
                                                  snapshot,
                                                  data_table_iters[i]))) {
       }
@@ -2261,7 +2228,6 @@ int ObDASIterUtils::create_functional_lookup_sub_tree(ObTableScanParam &scan_par
       fts_merge_iter_param.tr_merge_iters_ = data_table_iters;
       fts_merge_iter_param.iter_count_ = func_lookup_cnt;
       fts_merge_iter_param.doc_id_expr_ = func_lookup_ctdef->lookup_domain_id_expr_;
-      fts_merge_iter_param.trans_desc_ = trans_desc;
       fts_merge_iter_param.snapshot_ = snapshot;
       if (func_lookup_ctdef->has_main_table_lookup()) {
         ObDASScanIterParam main_table_param;
@@ -2338,7 +2304,6 @@ int ObDASIterUtils::create_functional_lookup_sub_tree(ObTableScanParam &scan_par
       func_lookup_param.lookup_rtdef_ = nullptr;
       func_lookup_param.index_table_iter_ = rowkey_docid_iter;
       func_lookup_param.data_table_iter_ = fts_merge_iter;
-      func_lookup_param.trans_desc_ = trans_desc;
       func_lookup_param.snapshot_ = snapshot;
       func_lookup_param.doc_id_expr_ = func_lookup_ctdef->lookup_domain_id_expr_;
       if (lookup_keep_order) {
@@ -2376,7 +2341,6 @@ int ObDASIterUtils::create_mvi_lookup_tree(ObTableScanParam &scan_param,
                                            const ObDASBaseCtDef *attach_ctdef,
                                            ObDASBaseRtDef *attach_rtdef,
                                            const ObDASRelatedTabletID &related_tablet_ids,
-                                           transaction::ObTxDesc *trans_desc,
                                            transaction::ObTxReadSnapshot *snapshot,
                                            ObDASIter *&iter_tree,
                                            const bool in_vec_pre_filter)
@@ -2438,7 +2402,6 @@ int ObDASIterUtils::create_mvi_lookup_tree(ObTableScanParam &scan_param,
         mvi_lookup_param.lookup_rtdef_ = docid_table_rtdef;
         mvi_lookup_param.index_table_iter_ = index_table_iter;
         mvi_lookup_param.data_table_iter_ = docid_rowkey_table_iter;
-        mvi_lookup_param.trans_desc_ = trans_desc;
         mvi_lookup_param.snapshot_ = snapshot;
         mvi_lookup_param.rowkey_exprs_ = &mvi_lookup_ctdef->get_lookup_scan_ctdef()->rowkey_exprs_;
         if (OB_FAIL(create_das_iter(alloc, mvi_lookup_param, mvi_lookup_iter))) {
@@ -2479,7 +2442,7 @@ int ObDASIterUtils::create_mvi_lookup_tree(ObTableScanParam &scan_param,
     }
   } else if (!in_vec_pre_filter && OB_FAIL(create_local_lookup_sub_tree(scan_param, alloc, lookup_ctdef->get_rowkey_scan_ctdef(), lookup_rtdef->get_rowkey_scan_rtdef(),
                                                   lookup_ctdef->get_lookup_scan_ctdef(), lookup_rtdef->get_lookup_scan_rtdef(), lookup_ctdef,
-                                                  lookup_rtdef, related_tablet_ids, trans_desc, snapshot, related_tablet_ids.lookup_tablet_id_, sort_iter, iter_tree))) {
+                                                  lookup_rtdef, related_tablet_ids, snapshot, related_tablet_ids.lookup_tablet_id_, sort_iter, iter_tree))) {
   }
 
   return ret;
@@ -2490,7 +2453,6 @@ int ObDASIterUtils::create_gis_lookup_tree(ObTableScanParam &scan_param,
                                            const ObDASBaseCtDef *attach_ctdef,
                                            ObDASBaseRtDef *attach_rtdef,
                                            const ObDASRelatedTabletID &related_tablet_ids,
-                                           transaction::ObTxDesc *trans_desc,
                                            transaction::ObTxReadSnapshot *snapshot,
                                            ObDASIter *&iter_tree,
                                            const bool in_vec_pre_filter)
@@ -2521,7 +2483,7 @@ int ObDASIterUtils::create_gis_lookup_tree(ObTableScanParam &scan_param,
                                             true/*need_distinct*/, index_table_iter, sort_iter))) {
     } else if (!in_vec_pre_filter && OB_FAIL(create_local_lookup_sub_tree(scan_param, alloc, index_ctdef, index_rtdef, lookup_ctdef->get_lookup_scan_ctdef(),
                                                     lookup_rtdef->get_lookup_scan_rtdef(), lookup_ctdef, lookup_rtdef, related_tablet_ids,
-                                                    trans_desc, snapshot, related_tablet_ids.lookup_tablet_id_, sort_iter, iter_tree))) {
+                                                    snapshot, related_tablet_ids.lookup_tablet_id_, sort_iter, iter_tree))) {
     } else if (in_vec_pre_filter) {
       iter_tree = sort_iter;
     }
@@ -2687,7 +2649,6 @@ int ObDASIterUtils::create_index_merge_iter_tree(ObTableScanParam &scan_param,
                                                  const ObDASBaseCtDef *attach_ctdef,
                                                  ObDASBaseRtDef *attach_rtdef,
                                                  const ObDASRelatedTabletID &related_tablet_ids,
-                                                 transaction::ObTxDesc *tx_desc,
                                                  transaction::ObTxReadSnapshot *snapshot,
                                                  ObDASIter *&iter_tree)
 {
@@ -2705,7 +2666,6 @@ int ObDASIterUtils::create_index_merge_iter_tree(ObTableScanParam &scan_param,
                                             index_merge_ctdef,
                                             index_merge_rtdef,
                                             related_tablet_ids,
-                                            tx_desc,
                                             snapshot,
                                             index_merge_root))) {
     } else if (OB_ISNULL(index_merge_root)) {
@@ -2721,7 +2681,6 @@ int ObDASIterUtils::create_index_merge_iter_tree(ObTableScanParam &scan_param,
                                                 index_merge_rtdef,
                                                 lookup_ctdef,
                                                 lookup_rtdef,
-                                                tx_desc,
                                                 snapshot,
                                                 index_merge_root,
                                                 related_tablet_ids.lookup_tablet_id_,
@@ -2735,7 +2694,6 @@ int ObDASIterUtils::create_index_merge_iter_tree(ObTableScanParam &scan_param,
                                                 alloc,
                                                 attach_ctdef,
                                                 attach_rtdef,
-                                                tx_desc,
                                                 snapshot,
                                                 index_merge_root,
                                                 related_tablet_ids,
@@ -2758,7 +2716,6 @@ int ObDASIterUtils::create_local_lookup_sub_tree(ObTableScanParam &scan_param,
                                                  ObDASBaseRtDef *index_rtdef,
                                                  const ObDASScanCtDef *lookup_ctdef,
                                                  ObDASScanRtDef *lookup_rtdef,
-                                                 transaction::ObTxDesc *trans_desc,
                                                  transaction::ObTxReadSnapshot *snapshot,
                                                  ObDASIter *index_iter,
                                                  const ObTabletID &lookup_tablet_id,
@@ -2788,7 +2745,6 @@ int ObDASIterUtils::create_local_lookup_sub_tree(ObTableScanParam &scan_param,
     lookup_param.lookup_rtdef_ = lookup_rtdef;
     lookup_param.index_table_iter_ = index_iter;
     lookup_param.data_table_iter_ = data_table_iter;
-    lookup_param.trans_desc_ = trans_desc;
     lookup_param.snapshot_ = snapshot;
     lookup_param.rowkey_exprs_ = &lookup_ctdef->rowkey_exprs_;
     if (OB_LIKELY(lookup_keep_order)) {
@@ -2810,7 +2766,6 @@ int ObDASIterUtils::create_cache_lookup_sub_tree(ObTableScanParam &scan_param,
                                                  common::ObIAllocator &alloc,
                                                  const ObDASBaseCtDef *attach_ctdef,
                                                  ObDASBaseRtDef *attach_rtdef,
-                                                 transaction::ObTxDesc *trans_desc,
                                                  transaction::ObTxReadSnapshot *snapshot,
                                                  ObDASIter *index_iter,
                                                  const ObDASRelatedTabletID &related_tablet_ids,
@@ -2874,7 +2829,7 @@ int ObDASIterUtils::create_cache_lookup_sub_tree(ObTableScanParam &scan_param,
         data_table_sub_tree = data_table_iter;
       }
     } else if (OB_FAIL(create_das_scan_with_merge_iter(scan_param, alloc, ctdef, rtdef, related_tablet_ids,
-                                                       trans_desc, snapshot, data_table_iter, data_table_sub_tree))) {
+                                                       snapshot, data_table_iter, data_table_sub_tree))) {
     }
   }
 
@@ -2891,7 +2846,6 @@ int ObDASIterUtils::create_cache_lookup_sub_tree(ObTableScanParam &scan_param,
     lookup_param.lookup_rtdef_ = lookup_rtdef;
     lookup_param.index_table_iter_ = index_iter;
     lookup_param.data_table_iter_ = data_table_sub_tree;
-    lookup_param.trans_desc_ = trans_desc;
     lookup_param.snapshot_ = snapshot;
     lookup_param.rowkey_exprs_ = &lookup_ctdef->rowkey_exprs_;
     if (OB_LIKELY(lookup_keep_order)) {
@@ -2933,7 +2887,6 @@ int ObDASIterUtils::create_index_merge_sub_tree(ObTableScanParam &scan_param,
                                                 const ObDASBaseCtDef *ctdef,
                                                 ObDASBaseRtDef *rtdef,
                                                 const ObDASRelatedTabletID &related_tablet_ids,
-                                                transaction::ObTxDesc *tx_desc,
                                                 transaction::ObTxReadSnapshot *snapshot,
                                                 ObDASIter *&iter)
 {
@@ -2962,7 +2915,6 @@ if (OB_ISNULL(ctdef) || OB_ISNULL(rtdef) || ctdef->op_type_ != DAS_OP_INDEX_MERG
                                                 child_ctdef,
                                                 child_rtdef,
                                                 related_tablet_ids,
-                                                tx_desc,
                                                 snapshot,
                                                 child_iter))) {
         }
@@ -3011,7 +2963,6 @@ if (OB_ISNULL(ctdef) || OB_ISNULL(rtdef) || ctdef->op_type_ != DAS_OP_INDEX_MERG
                                                           ir_rtdef,
                                                           related_tablet_ids.fts_tablet_ids_.at(ir_rtdef->fts_idx_),
                                                           false,
-                                                          tx_desc,
                                                           snapshot,
                                                           ir_iter))) {
         } else if (rtdef->op_type_ == DAS_OP_IR_AUX_LOOKUP) {
@@ -3024,7 +2975,6 @@ if (OB_ISNULL(ctdef) || OB_ISNULL(rtdef) || ctdef->op_type_ != DAS_OP_INDEX_MERG
                                                     alloc,
                                                     ctdef,
                                                     rtdef,
-                                                    tx_desc,
                                                     snapshot,
                                                     ir_iter,
                                                     related_tablet_ids,
@@ -3040,7 +2990,6 @@ if (OB_ISNULL(ctdef) || OB_ISNULL(rtdef) || ctdef->op_type_ != DAS_OP_INDEX_MERG
                                                      ir_rtdef,
                                                      static_cast<const ObDASScanCtDef*>(lookup_rtdef->ctdef_),
                                                      lookup_rtdef,
-                                                     tx_desc,
                                                      snapshot,
                                                      ir_iter,
                                                      related_tablet_ids.doc_rowkey_tablet_id_,
@@ -3095,7 +3044,6 @@ if (OB_ISNULL(ctdef) || OB_ISNULL(rtdef) || ctdef->op_type_ != DAS_OP_INDEX_MERG
       merge_param.rtdef_ = merge_rtdef;
       merge_param.child_iters_ = &child_iters;
       merge_param.child_scan_rtdefs_ = &child_scan_rtdefs;
-      merge_param.tx_desc_ = tx_desc;
       merge_param.snapshot_ = snapshot;
       merge_param.is_reverse_ = merge_ctdef->is_reverse_;
       merge_param.rowkey_exprs_ = &merge_ctdef->rowkey_exprs_;
@@ -3146,7 +3094,6 @@ int ObDASIterUtils::create_vec_lookup_tree(ObTableScanParam &scan_param,
                                            const ObDASBaseCtDef *attach_ctdef,
                                            ObDASBaseRtDef *attach_rtdef,
                                            const ObDASRelatedTabletID &related_tablet_ids,
-                                           transaction::ObTxDesc *trans_desc,
                                            transaction::ObTxReadSnapshot *snapshot,
                                            ObDASIter *&iter_tree)
 {
@@ -3156,13 +3103,13 @@ int ObDASIterUtils::create_vec_lookup_tree(ObTableScanParam &scan_param,
 
   if (is_spiv) {
     ret = create_vec_spiv_lookup_tree(
-        scan_param, alloc, attach_ctdef, attach_rtdef, related_tablet_ids, trans_desc, snapshot, iter_tree);
+        scan_param, alloc, attach_ctdef, attach_rtdef, related_tablet_ids, snapshot, iter_tree);
   } else if (!is_ivf) {
     ret = create_vec_hnsw_lookup_tree(
-        scan_param, alloc, attach_ctdef, attach_rtdef, related_tablet_ids, trans_desc, snapshot, iter_tree);
+        scan_param, alloc, attach_ctdef, attach_rtdef, related_tablet_ids, snapshot, iter_tree);
   } else {
     ret = create_vec_ivf_lookup_tree(
-        scan_param, alloc, attach_ctdef, attach_rtdef, related_tablet_ids, trans_desc, snapshot, iter_tree);
+        scan_param, alloc, attach_ctdef, attach_rtdef, related_tablet_ids, snapshot, iter_tree);
   }
   return ret;
 }
@@ -3172,7 +3119,6 @@ int ObDASIterUtils::create_vec_spiv_lookup_tree(ObTableScanParam &scan_param,
                                                 const ObDASBaseCtDef *attach_ctdef,
                                                 ObDASBaseRtDef *attach_rtdef,
                                                 const ObDASRelatedTabletID &related_tablet_ids,
-                                                transaction::ObTxDesc *trans_desc,
                                                 transaction::ObTxReadSnapshot *snapshot,
                                                 ObDASIter *&iter_tree)
 {
@@ -3247,10 +3193,10 @@ int ObDASIterUtils::create_vec_spiv_lookup_tree(ObTableScanParam &scan_param,
     if (OB_FAIL(ret)) {
     } else if (OB_FAIL(create_das_scan_iter(alloc, aux_data_table_ctdef, aux_data_table_rtdef, aux_data_table_iter))) {
     } else if (scan_param.table_param_->is_spatial_index()) {
-      if (OB_FAIL(create_gis_lookup_tree(scan_param, alloc, inv_idx_ctdef, inv_idx_rtdef, related_tablet_ids, trans_desc, snapshot, inv_idx_iter, true))) {
+      if (OB_FAIL(create_gis_lookup_tree(scan_param, alloc, inv_idx_ctdef, inv_idx_rtdef, related_tablet_ids, snapshot, inv_idx_iter, true))) {
       }
     } else if (scan_param.table_param_->is_multivalue_index()) {
-      if (OB_FAIL(create_mvi_lookup_tree(scan_param, alloc, inv_idx_ctdef, inv_idx_rtdef, related_tablet_ids, trans_desc, snapshot, inv_idx_iter, true))) {
+      if (OB_FAIL(create_mvi_lookup_tree(scan_param, alloc, inv_idx_ctdef, inv_idx_rtdef, related_tablet_ids, snapshot, inv_idx_iter, true))) {
       }
     } else {
       ObDASScanIter *inv_idx_scan_iter = nullptr;
@@ -3273,7 +3219,7 @@ int ObDASIterUtils::create_vec_spiv_lookup_tree(ObTableScanParam &scan_param,
     if (OB_FAIL(ret)) {
     } else if (need_pre_lookup) {
       if (OB_FAIL(create_local_lookup_sub_tree(scan_param, alloc, inv_idx_ctdef, inv_idx_rtdef, data_table_ctdef, data_table_rtdef,
-                                               nullptr, nullptr, related_tablet_ids, trans_desc, snapshot,
+                                               nullptr, nullptr, related_tablet_ids, snapshot,
                                                related_tablet_ids.lookup_tablet_id_, inv_idx_iter, inv_idx_scan_iter_sub_tree))) {
       }
     } else {
@@ -3300,7 +3246,6 @@ int ObDASIterUtils::create_vec_spiv_lookup_tree(ObTableScanParam &scan_param,
       spiv_merge_param.block_max_scan_rtdef_ = block_max_scan_rtdef;
       spiv_merge_param.vec_aux_ctdef_ = vec_aux_ctdef;
       spiv_merge_param.vec_aux_rtdef_ = vec_aux_rtdef;
-      spiv_merge_param.tx_desc_ = trans_desc;
       spiv_merge_param.snapshot_ = snapshot;
       uint64_t batch_count = spiv_merge_param.max_size_;
 
@@ -3323,15 +3268,15 @@ int ObDASIterUtils::create_vec_spiv_lookup_tree(ObTableScanParam &scan_param,
 
       if (OB_FAIL(ret)){
       } else if (use_docid && OB_FAIL(create_local_lookup_sub_tree(scan_param, alloc, vec_aux_ctdef, vec_aux_rtdef, docid_rowkey_ctdef, docid_rowkey_rtdef,
-                                                                                 nullptr, nullptr, related_tablet_ids, trans_desc, snapshot,
+                                                                                 nullptr, nullptr, related_tablet_ids, snapshot,
                                                                                  related_tablet_ids.doc_rowkey_tablet_id_, spiv_merge_iter, aux_lookup_iter,
                                                                                  batch_count))) {
       } else if (use_docid && OB_FAIL(create_local_lookup_sub_tree(scan_param, alloc, aux_lookup_ctdef, aux_lookup_rtdef, data_table_ctdef, data_table_rtdef,
-                                                                                 attach_ctdef, attach_rtdef, related_tablet_ids, trans_desc, snapshot,
+                                                                                 attach_ctdef, attach_rtdef, related_tablet_ids, snapshot,
                                                                                  related_tablet_ids.lookup_tablet_id_, aux_lookup_iter, iter_tree,
                                                                                  batch_count))) {
       } else if (!use_docid && OB_FAIL(create_local_lookup_sub_tree(scan_param, alloc, vec_aux_ctdef, vec_aux_rtdef, data_table_ctdef, data_table_rtdef,
-                                                                                attach_ctdef, attach_rtdef, related_tablet_ids, trans_desc, snapshot,
+                                                                                attach_ctdef, attach_rtdef, related_tablet_ids, snapshot,
                                                                                 related_tablet_ids.lookup_tablet_id_, spiv_merge_iter, iter_tree,
                                                                                 batch_count))) {
       }
@@ -3349,7 +3294,6 @@ int ObDASIterUtils::create_vec_pre_filter_tree(ObTableScanParam &scan_param,
                                               ObDASBaseRtDef *inv_idx_rtdef,
                                               const ObDASScanCtDef *data_table_ctdef,
                                               const ObDASRelatedTabletID &related_tablet_ids,
-                                              transaction::ObTxDesc *trans_desc,
                                               transaction::ObTxReadSnapshot *snapshot,
                                               ObDASIter *&pre_iter_tree,
                                               bool& need_index_back)
@@ -3361,27 +3305,27 @@ int ObDASIterUtils::create_vec_pre_filter_tree(ObTableScanParam &scan_param,
   } else {
     bool is_idx_merge = ObDASUtils::is_index_merge(inv_idx_ctdef);
     if (is_idx_merge) {
-      if (OB_FAIL(create_index_merge_iter_tree(scan_param, alloc, inv_idx_ctdef, inv_idx_rtdef, related_tablet_ids, trans_desc, snapshot, pre_iter_tree))) {
+      if (OB_FAIL(create_index_merge_iter_tree(scan_param, alloc, inv_idx_ctdef, inv_idx_rtdef, related_tablet_ids, snapshot, pre_iter_tree))) {
       } else {
         need_index_back = true;
       }
     } else if (ObDASUtils::is_func_lookup(inv_idx_ctdef)) {
-      if (OB_FAIL(create_function_lookup_tree(scan_param, alloc, inv_idx_ctdef, inv_idx_rtdef,  related_tablet_ids, trans_desc, snapshot, pre_iter_tree))) {
+      if (OB_FAIL(create_function_lookup_tree(scan_param, alloc, inv_idx_ctdef, inv_idx_rtdef,  related_tablet_ids, snapshot, pre_iter_tree))) {
       } else {
         need_index_back = true;
       }
     } else if (OB_NOT_NULL(scan_param.table_param_) && scan_param.table_param_->is_fts_index()) {
-      if (OB_FAIL(create_text_retrieval_tree(scan_param, alloc, inv_idx_ctdef, inv_idx_rtdef, related_tablet_ids, trans_desc, snapshot, pre_iter_tree, true))) {
+      if (OB_FAIL(create_text_retrieval_tree(scan_param, alloc, inv_idx_ctdef, inv_idx_rtdef, related_tablet_ids, snapshot, pre_iter_tree, true))) {
       } else {
         need_index_back = true;
       }
     } else if (OB_NOT_NULL(scan_param.table_param_) && scan_param.table_param_->is_spatial_index()) {
-      if (OB_FAIL(create_gis_lookup_tree(scan_param, alloc, inv_idx_ctdef, inv_idx_rtdef, related_tablet_ids, trans_desc, snapshot, pre_iter_tree, true))) {
+      if (OB_FAIL(create_gis_lookup_tree(scan_param, alloc, inv_idx_ctdef, inv_idx_rtdef, related_tablet_ids, snapshot, pre_iter_tree, true))) {
       } else {
         need_index_back = true;
       }
     } else if (OB_NOT_NULL(scan_param.table_param_) && scan_param.table_param_->is_multivalue_index()) {
-      if (OB_FAIL(create_mvi_lookup_tree(scan_param, alloc, inv_idx_ctdef, inv_idx_rtdef, related_tablet_ids, trans_desc, snapshot, pre_iter_tree, true))) {
+      if (OB_FAIL(create_mvi_lookup_tree(scan_param, alloc, inv_idx_ctdef, inv_idx_rtdef, related_tablet_ids, snapshot, pre_iter_tree, true))) {
       } else {
         need_index_back = true;
       }
@@ -3409,7 +3353,6 @@ int ObDASIterUtils::create_vec_func_indexback_sub_tree(ObTableScanParam &scan_pa
                                                       const ObDASBaseCtDef *attach_ctdef,
                                                       ObDASBaseRtDef *attach_rtdef,
                                                       const ObDASRelatedTabletID &related_tablet_ids,
-                                                      transaction::ObTxDesc *trans_desc,
                                                       transaction::ObTxReadSnapshot *snapshot,
                                                       ObDASIter *index_iter,
                                                       ObDASCacheLookupIter *&lookup_iter,
@@ -3465,7 +3408,6 @@ int ObDASIterUtils::create_vec_func_indexback_sub_tree(ObTableScanParam &scan_pa
     lookup_param.lookup_rtdef_ = lookup_rtdef;
     lookup_param.index_table_iter_ = index_iter;
     lookup_param.data_table_iter_ = data_table_sub_tree;
-    lookup_param.trans_desc_ = trans_desc;
     lookup_param.snapshot_ = snapshot;
     lookup_param.rowkey_exprs_ = &lookup_ctdef->rowkey_exprs_;
     if (OB_LIKELY(lookup_keep_order)) {
@@ -3499,7 +3441,6 @@ int ObDASIterUtils::create_vec_hnsw_lookup_tree(ObTableScanParam &scan_param,
                                            const ObDASBaseCtDef *attach_ctdef,
                                            ObDASBaseRtDef *attach_rtdef,
                                            const ObDASRelatedTabletID &related_tablet_ids,
-                                           transaction::ObTxDesc *trans_desc,
                                            transaction::ObTxReadSnapshot *snapshot,
                                            ObDASIter *&iter_tree)
 {
@@ -3579,7 +3520,7 @@ int ObDASIterUtils::create_vec_hnsw_lookup_tree(ObTableScanParam &scan_param,
     bool need_func_cache_lookup = lookup_ctdef->op_type_ == DAS_OP_INDEX_PROJ_LOOKUP;
     if (OB_FAIL(create_vec_pre_filter_tree(scan_param, alloc, attach_ctdef, attach_rtdef,
                                           inv_idx_ctdef, inv_idx_rtdef, data_table_ctdef,
-                                          related_tablet_ids, trans_desc, snapshot,
+                                          related_tablet_ids, snapshot,
                                           inv_idx_iter, need_index_back))) {
     }
 
@@ -3593,14 +3534,14 @@ int ObDASIterUtils::create_vec_hnsw_lookup_tree(ObTableScanParam &scan_param,
       if (need_func_cache_lookup) {
         ObDASCacheLookupIter *func_index_back_iter = nullptr;
         if (OB_FAIL(create_vec_func_indexback_sub_tree(scan_param, alloc, inv_idx_ctdef, inv_idx_rtdef, data_table_ctdef, data_table_rtdef,
-                                               lookup_ctdef, lookup_rtdef, related_tablet_ids, trans_desc, snapshot,
+                                               lookup_ctdef, lookup_rtdef, related_tablet_ids, snapshot,
                                                inv_idx_iter, func_index_back_iter, true,
                                                vec_aux_rtdef->eval_ctx_->is_vectorized() ? vec_aux_rtdef->eval_ctx_->max_batch_size_ : 1))) {
         } else {
           inv_idx_scan_iter_sub_tree = func_index_back_iter;
         }
       } else if (OB_FAIL(create_local_lookup_sub_tree(scan_param, alloc, inv_idx_ctdef, inv_idx_rtdef, data_table_ctdef, data_table_rtdef,
-                                               nullptr, nullptr, related_tablet_ids, trans_desc, snapshot,
+                                               nullptr, nullptr, related_tablet_ids, snapshot,
                                                related_tablet_ids.lookup_tablet_id_, inv_idx_iter, inv_idx_scan_iter_sub_tree))) {
       }
     } else {
@@ -3624,7 +3565,7 @@ int ObDASIterUtils::create_vec_hnsw_lookup_tree(ObTableScanParam &scan_param,
       && OB_FAIL(create_das_scan_iter(alloc, data_table_ctdef, data_table_rtdef, data_filter_iter))) {
     } else if (OB_NOT_NULL(func_lookup_ctdef) && OB_NOT_NULL(func_lookup_rtdef) &&
               OB_FAIL(create_functional_lookup_sub_tree(scan_param, alloc,
-              func_lookup_ctdef, func_lookup_rtdef, related_tablet_ids, true, trans_desc, snapshot, func_lookup_iter))) {
+              func_lookup_ctdef, func_lookup_rtdef, related_tablet_ids, true, snapshot, func_lookup_iter))) {
     }
 
     // create vid-rowkey/rowkey-vid iter
@@ -3660,7 +3601,6 @@ int ObDASIterUtils::create_vec_hnsw_lookup_tree(ObTableScanParam &scan_param,
       hnsw_scan_param.vid_rowkey_rtdef_ = vid_rowkey_rtdef;
       hnsw_scan_param.sort_ctdef_ = sort_ctdef;
       hnsw_scan_param.sort_rtdef_ = sort_rtdef;
-      hnsw_scan_param.tx_desc_ = trans_desc;
       hnsw_scan_param.snapshot_ = snapshot;
       hnsw_scan_param.pre_scan_param_ = &scan_param;
       hnsw_scan_param.use_vid_ = use_vid;
@@ -3698,20 +3638,20 @@ int ObDASIterUtils::create_vec_hnsw_lookup_tree(ObTableScanParam &scan_param,
         iter_tree = hnsw_scan_iter;
       } else if (OB_FAIL(create_local_lookup_sub_tree(
                      scan_param, alloc, vec_aux_ctdef, vec_aux_rtdef, data_table_ctdef, data_table_rtdef,
-                     attach_ctdef, attach_rtdef, related_tablet_ids, trans_desc, snapshot,
+                     attach_ctdef, attach_rtdef, related_tablet_ids, snapshot,
                      related_tablet_ids.lookup_tablet_id_, hnsw_scan_iter, iter_tree, batch_count))) {
       }
     } else {
       ObDASIter *aux_lookup_iter = nullptr;
       // need lookup vid_rowkey
       if (OB_FAIL(create_local_lookup_sub_tree(scan_param, alloc, vec_aux_ctdef, vec_aux_rtdef, vid_rowkey_ctdef,
-                                                vid_rowkey_rtdef, nullptr, nullptr, related_tablet_ids, trans_desc,
+                                                vid_rowkey_rtdef, nullptr, nullptr, related_tablet_ids,
                                                 snapshot, related_tablet_ids.vid_rowkey_tablet_id_, hnsw_scan_iter,
                                                 aux_lookup_iter, batch_count))) {
       } else if (hnsw_scan_iter->enable_using_simplified_scan() && vec_aux_ctdef->access_pk_) {
         iter_tree = aux_lookup_iter;
       } else if (OB_FAIL(create_local_lookup_sub_tree(scan_param, alloc, aux_lookup_ctdef, aux_lookup_rtdef, data_table_ctdef, data_table_rtdef,
-                                                      attach_ctdef, attach_rtdef, related_tablet_ids, trans_desc, snapshot,
+                                                      attach_ctdef, attach_rtdef, related_tablet_ids, snapshot,
                                                       related_tablet_ids.lookup_tablet_id_, aux_lookup_iter, iter_tree, batch_count))) {
       }
     }
@@ -3731,7 +3671,6 @@ int ObDASIterUtils::create_vec_ivf_lookup_tree(ObTableScanParam &scan_param,
                                                const ObDASBaseCtDef *attach_ctdef,
                                                ObDASBaseRtDef *attach_rtdef,
                                                const ObDASRelatedTabletID &related_tablet_ids,
-                                               transaction::ObTxDesc *trans_desc,
                                                transaction::ObTxReadSnapshot *snapshot,
                                                ObDASIter *&iter_tree)
 {
@@ -3780,7 +3719,6 @@ int ObDASIterUtils::create_vec_ivf_lookup_tree(ObTableScanParam &scan_param,
                                          inv_idx_ctdef,
                                          inv_idx_rtdef,
                                          related_tablet_ids,
-                                         trans_desc,
                                          snapshot,
                                          inv_idx_iter,
                                          true))) {
@@ -3850,7 +3788,6 @@ int ObDASIterUtils::create_vec_ivf_lookup_tree(ObTableScanParam &scan_param,
                                                  nullptr/*attach_ctdef*/,
                                                  nullptr/*attach_rtdef*/,
                                                  related_tablet_ids,
-                                                 trans_desc,
                                                  snapshot,
                                                  related_tablet_ids.lookup_tablet_id_,
                                                  inv_idx_iter,
@@ -3881,7 +3818,6 @@ int ObDASIterUtils::create_vec_ivf_lookup_tree(ObTableScanParam &scan_param,
         ivf_scan_param.vec_aux_rtdef_ = vec_aux_rtdef;
         ivf_scan_param.sort_ctdef_ = sort_ctdef;
         ivf_scan_param.sort_rtdef_ = sort_rtdef;
-        ivf_scan_param.tx_desc_ = trans_desc;
         ivf_scan_param.snapshot_ = snapshot;
         ivf_scan_param.brute_iter_ = brute_iter;
         if (vec_aux_ctdef->algorithm_type_ == ObVectorIndexAlgorithmType::VIAT_IVF_SQ8) {
@@ -3902,7 +3838,6 @@ int ObDASIterUtils::create_vec_ivf_lookup_tree(ObTableScanParam &scan_param,
                        nullptr,
                        nullptr,
                        related_tablet_ids,
-                       trans_desc,
                        snapshot,
                        related_tablet_ids.lookup_tablet_id_,
                        ivf_scan_iter,

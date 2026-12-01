@@ -17,6 +17,8 @@
 #ifndef OCEANBASE_STANDBY_OB_STANDBY_BOOTSTRAP_SERVICE_H_
 #define OCEANBASE_STANDBY_OB_STANDBY_BOOTSTRAP_SERVICE_H_
 
+#include <memory>
+#include <vector>
 #include "lib/net/ob_addr.h"
 #include "share/log/types/base_info.h"
 #include "share/scn.h"
@@ -26,6 +28,14 @@ namespace oceanbase
 namespace common
 {
 class ObInOutBandwidthThrottle;
+}
+namespace storage
+{
+enum class TransactionFormat : int64_t;
+}
+namespace rpc
+{
+class Reader;
 }
 namespace standby
 {
@@ -48,7 +58,8 @@ class ObStandbyBootstrapService final
 public:
   static int bootstrap(
       const ObStandbyBootstrapParam &param,
-      share::SCN &source_end_scn);
+      share::SCN &source_end_scn,
+      std::unique_ptr<rpc::Reader> &source_wal_lease);
   static int check_bootstrap_source(
       const ObStandbyBootstrapParam &param,
       common::ObAddr &primary_addr);
@@ -56,7 +67,9 @@ private:
   static int create_sys_ls_(
       const ObStandbyBootstrapParam &param,
       const wal::BaseInfo &wal_base_info,
-      const share::SCN &restore_checkpoint_scn);
+      const share::SCN &restore_checkpoint_scn,
+      storage::TransactionFormat transaction_format,
+      const std::vector<uint8_t> &transaction_checkpoint);
 };
 
 } // namespace standby

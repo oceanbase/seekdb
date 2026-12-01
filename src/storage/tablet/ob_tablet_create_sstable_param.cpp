@@ -57,6 +57,9 @@ ObTabletCreateSSTableParam::ObTabletCreateSSTableParam()
     occupy_size_(-1),
     original_size_(-1),
     max_merged_trans_version_(0),
+    physical_write_upper_(-1),
+    transaction_coverage_through_(0),
+    logical_row_delta_(blocksstable::ObSSTableBasicMeta::UNKNOWN_LOGICAL_ROW_DELTA),
     ddl_scn_(),
     filled_tx_scn_(),
     tx_data_recycle_scn_(),
@@ -179,6 +182,9 @@ void ObTabletCreateSSTableParam::inner_init_for_physical_restore(
   rowkey_column_cnt_ = basic_meta.rowkey_column_count_;
   column_cnt_ = basic_meta.column_cnt_;
   max_merged_trans_version_ = basic_meta.max_merged_trans_version_;
+  physical_write_upper_ = basic_meta.physical_write_upper_;
+  transaction_coverage_through_ = basic_meta.transaction_coverage_through_;
+  logical_row_delta_ = basic_meta.logical_row_delta_;
   ddl_scn_ = basic_meta.ddl_scn_;
   filled_tx_scn_ = basic_meta.filled_tx_scn_;
   tx_data_recycle_scn_ = basic_meta.tx_data_recycle_scn_;
@@ -366,6 +372,9 @@ int ObTabletCreateSSTableParam::init_for_small_sstable(
 {
   int ret = OB_SUCCESS;
   const blocksstable::ObSSTableBasicMeta &basic_meta = sstable_meta.get_basic_meta();
+  physical_write_upper_ = basic_meta.physical_write_upper_;
+  transaction_coverage_through_ = basic_meta.transaction_coverage_through_;
+  logical_row_delta_ = basic_meta.logical_row_delta_;
   filled_tx_scn_ = basic_meta.filled_tx_scn_;
   tx_data_recycle_scn_ = basic_meta.tx_data_recycle_scn_;
   ddl_scn_ = basic_meta.ddl_scn_;
@@ -399,6 +408,97 @@ int ObTabletCreateSSTableParam::init_for_small_sstable(
   return ret;
 }
 
+static int64_t major_physical_write_upper(const compaction::ObBasicTabletMergeCtx &ctx,
+                                         uint64_t &coverage_through)
+{
+  const auto &param = ctx.static_param_;
+  const int64_t snapshot = param.version_range_.snapshot_version_;
+  coverage_through = 0;
+  const auto *filter = ctx.filter_ctx_.compaction_filter_;
+  // The truncate filter only drops input rows. It cannot introduce a newer
+  // physical row version, so the bound still comes from the merge inputs.
+  if (filter != nullptr
+      ? filter->get_filter_type() != compaction::ObICompactionFilter::MDS_IN_MEDIUM_INFO
+      : ctx.filter_ctx_.mds_filter_info_.has_truncate_info()) {
+    return -1;
+  }
+  int64_t upper = 0;
+  const auto *tablet = ctx.get_tablet();
+  const TransactionRowCoverage coverage = tablet == nullptr
+      ? TransactionRowCoverage{} : tablet->get_tablet_meta().transaction_row_coverage_;
+  // Track the consumed SCN intervals separately from the versions of their
+  // rows. An interval can be empty after truncation or contain pre-activation
+  // rows whose write versions are below its publication boundary.
+  uint64_t reached = coverage.from_version_;
+  const auto &inputs = param.tables_handle_;
+  for (int64_t i = 0; i < inputs.get_count(); ++i) {
+    const ObITable *table = inputs.get_table(i);
+    if (table == nullptr || (!table->is_major_sstable() && !table->is_minor_sstable())) {
+      return -1;
+    }
+    const auto &sstable = static_cast<const blocksstable::ObSSTable &>(*table);
+    if (sstable.contain_uncommitted_row()) {
+      return -1;
+    }
+    upper = MAX(upper, sstable.get_physical_write_upper());
+    if (coverage.is_valid() && table->get_key().get_tablet_id() == tablet->get_tablet_id()) {
+      if (table->is_major_sstable()) {
+        const uint64_t covered = sstable.get_transaction_coverage_through();
+        if (covered <= coverage.through_version_) {
+          reached = MAX(reached, covered);
+        }
+      } else {
+        const auto start = table->get_start_scn();
+        const auto end = table->get_end_scn();
+        if (start.is_valid() && end.is_valid() && start.get_val_for_logservice() <= reached) {
+          reached = MAX(reached, MIN(coverage.through_version_, end.get_val_for_logservice()));
+        }
+      }
+    }
+  }
+  // Publication can advance past this major snapshot without adding rows.
+  // Keep that interval only when every input write fits in this major.
+  if (snapshot > 0 && upper > snapshot) {
+    reached = MIN(reached, static_cast<uint64_t>(snapshot));
+  }
+  if (snapshot > 0 && reached > coverage.from_version_) {
+    coverage_through = reached;
+  }
+  return MIN(upper, snapshot);
+}
+
+static int64_t merge_minor_logical_row_delta(const compaction::ObBasicTabletMergeCtx &ctx)
+{
+  using namespace blocksstable;
+  constexpr auto unknown = ObSSTableBasicMeta::UNKNOWN_LOGICAL_ROW_DELTA;
+  if (ctx.filter_ctx_.compaction_filter_ != nullptr || ctx.filter_ctx_.mds_filter_info_.has_truncate_info()) {
+    return unknown;
+  }
+  const auto &inputs = ctx.static_param_.tables_handle_;
+  const auto &range = ctx.static_param_.scn_range_;
+  auto through = range.start_scn_;
+  int64_t sum = 0;
+  for (int64_t i = 0; i < inputs.get_count(); ++i) {
+    const auto *table = inputs.get_table(i);
+    if (table == nullptr || !table->is_minor_sstable()
+        || table->get_key().get_tablet_id() != ctx.get_tablet_id()
+        || table->get_start_scn() != through || table->get_end_scn() > range.end_scn_) {
+      return unknown;
+    }
+    const auto &sstable = static_cast<const ObSSTable &>(*table);
+    ObSSTableMetaHandle meta;
+    if (sstable.contain_uncommitted_row() || sstable.get_meta(meta) != OB_SUCCESS) {
+      return unknown;
+    }
+    const int64_t delta = meta.get_sstable_meta().get_basic_meta().logical_row_delta_;
+    if (delta == unknown || __builtin_add_overflow(sum, delta, &sum)) {
+      return unknown;
+    }
+    through = table->get_end_scn();
+  }
+  return through == range.end_scn_ ? sum : unknown;
+}
+
 int ObTabletCreateSSTableParam::init_for_merge(const compaction::ObBasicTabletMergeCtx &ctx,
                                                const blocksstable::ObSSTableMergeRes &res)
 {
@@ -409,8 +509,12 @@ int ObTabletCreateSSTableParam::init_for_merge(const compaction::ObBasicTabletMe
   table_key.tablet_id_ = ctx.get_tablet_id();
   if (is_major_or_meta_merge_type(static_param.get_merge_type())) {
     table_key.version_range_.snapshot_version_ = static_param.version_range_.snapshot_version_;
+    physical_write_upper_ = major_physical_write_upper(ctx, transaction_coverage_through_);
   } else {
     table_key.scn_range_ = static_param.scn_range_;
+    if (is_minor_merge_type(static_param.get_merge_type()) && !res.contain_uncommitted_row_) {
+      logical_row_delta_ = merge_minor_logical_row_delta(ctx);
+    }
   }
   uncommitted_tx_id_ = is_minor_merge_type(static_param.get_merge_type()) && res.contain_uncommitted_row_
                      ? static_param.tx_id_
@@ -445,6 +549,45 @@ int ObTabletCreateSSTableParam::init_for_merge(const compaction::ObBasicTabletMe
   }
 
   if (OB_SUCC(ret) && !is_valid()) {
+    ret = OB_INVALID_ARGUMENT;
+  }
+  return ret;
+}
+
+int ObTabletCreateSSTableParam::init_for_frozen_rows(
+    const ObTabletID &tablet_id,
+    const share::SCN &start_scn,
+    const share::SCN &end_scn,
+    const ObStorageSchema &schema,
+    const int64_t snapshot_version,
+    const blocksstable::ObSSTableMergeRes &res)
+{
+  int ret = OB_SUCCESS;
+  table_key_.table_type_ = ObITable::TableType::MINI_SSTABLE;
+  table_key_.tablet_id_ = tablet_id;
+  table_key_.scn_range_.start_scn_ = start_scn;
+  table_key_.scn_range_.end_scn_ = end_scn;
+  sstable_logic_seq_ = 0;
+  filled_tx_scn_ = end_scn;
+  table_mode_ = schema.get_table_mode_struct();
+  index_type_ = schema.get_index_type();
+  rowkey_column_cnt_ = schema.get_rowkey_column_num()
+      + ObMultiVersionRowkeyHelpper::get_extra_rowkey_col_cnt();
+  latest_row_store_type_ = schema.get_row_store_type();
+  recycle_version_ = 0;
+  schema_version_ = schema.get_schema_version();
+  create_snapshot_version_ = snapshot_version;
+  progressive_merge_round_ = 0;
+  progressive_merge_step_ = 0;
+  column_cnt_ = res.data_column_cnt_;
+  max_merged_trans_version_ = res.max_merged_trans_version_;
+  ddl_scn_.set_min();
+  tx_data_recycle_scn_.set_min();
+
+  if (OB_UNLIKELY(res.contain_uncommitted_row_ || res.row_count_ <= 0)) {
+    ret = OB_INVALID_ARGUMENT;
+  } else if (OB_FAIL(inner_init_with_merge_res(res))) {
+  } else if (OB_UNLIKELY(!is_valid())) {
     ret = OB_INVALID_ARGUMENT;
   }
   return ret;

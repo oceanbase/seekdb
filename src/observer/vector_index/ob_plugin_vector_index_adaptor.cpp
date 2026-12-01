@@ -19,7 +19,7 @@
 #include "rust/config.h"
 #include <inttypes.h>
 #include "query/vector/ob_vector_index_adaptor.h"
-#include "storage/tx/ob_ts_mgr.h"
+#include "storage/ls/ob_ts_mgr.h"
 #include "share/rc/ob_server_runtime.h"
 #include "storage/access/ob_table_scan_iterator.h"
 #include "observer/vector_index/ob_vector_index_util.h"
@@ -31,9 +31,6 @@
 #include "share/schema/ob_schema_getter_guard.h"
 #include "share/tablet/ob_tablet_mapping_operator.h"
 #include "share/ob_server_struct.h"
-#include "share/ob_share_util.h"
-#include "common/ob_timeout_ctx.h"
-#include "storage/tx/ob_ts_mgr.h"
 
 namespace oceanbase
 {
@@ -304,6 +301,13 @@ bool ObVectorQueryAdaptorResultContext::is_prefilter_valid()
     bret = pre_filter_->is_valid();
   }
   return bret;
+}
+
+bool ObVectorQueryAdaptorResultContext::is_vid_visible(int64_t vid, bool in_snapshot_index) const
+{
+  return !bitmap_view_ready_ || snapshot_ == nullptr || snapshot_->local_read_view() == nullptr ||
+         ((in_snapshot_index || roaring64_bitmap_contains(bitmaps_->insert_bitmap_, vid)) &&
+          !roaring64_bitmap_contains(bitmaps_->delete_bitmap_, vid));
 }
 
 bool ObVectorQueryAdaptorResultContext::is_range_prefilter()
@@ -1042,20 +1046,10 @@ int ObPluginVectorIndexAdaptor::check_tablet_valid(ObVectorIndexRecordType type)
 
 int ObPluginVectorIndexAdaptor::get_current_scn(share::SCN &current_scn)
 {
-  int ret = OB_SUCCESS;
-  
-  transaction::ObTransService *txs = ::oceanbase::share::server_service<::oceanbase::transaction::ObTransService>();
-
   current_scn.set_invalid();
-  int64_t start_us = ObTimeUtility::fast_current_time();
-  const transaction::MonotonicTs stc = transaction::MonotonicTs(start_us);
-  transaction::MonotonicTs rts(0);
-
-  if (OB_ISNULL(txs)) {
-    ret = OB_ERR_SYS;
-  } else if (OB_FAIL(txs->get_ts_mgr()->get_gts(stc, current_scn, rts))) {
-  }
-  return ret;
+  const transaction::MonotonicTs start(ObTimeUtility::fast_current_time());
+  transaction::MonotonicTs received(0);
+  return OB_TS_MGR.get_gts(start, current_scn, received);
 }
 
 bool ObPluginVectorIndexAdaptor::is_hybrid_index()
@@ -2333,6 +2327,8 @@ int ObPluginVectorIndexAdaptor::check_index_id_table_readnext_status(ObVectorQue
   SCN read_scn = SCN::min_scn();
   ObArray<uint64_t> i_vids;
   ObTableScanIterator *table_scan_iter = static_cast<ObTableScanIterator *>(row_iter);
+  const bool native_snapshot = ctx != nullptr && ctx->snapshot_ != nullptr
+      && ctx->snapshot_->local_read_view() != nullptr;
   bool is_skip_4th_index = false;
   // TODO First determine if waiting for PVQ_WAIT is needed
   if (OB_ISNULL(ctx) || OB_ISNULL(table_scan_iter)) {
@@ -2348,7 +2344,7 @@ int ObPluginVectorIndexAdaptor::check_index_id_table_readnext_status(ObVectorQue
   // Freeze a reusable bitmap while its watermark and contents are protected by
   // the same lock order as write_into_index_mem. Later queries must not change
   // this query's candidates after its index-id scan has finished.
-  if (OB_SUCC(ret) && !is_async_mode) {
+  if (OB_SUCC(ret) && !is_async_mode && !native_snapshot) {
     if (OB_ISNULL(ctx->bitmaps_) || OB_ISNULL(ctx->bitmaps_->insert_bitmap_) ||
         OB_ISNULL(ctx->bitmaps_->delete_bitmap_)) {
       ret = OB_ERR_UNEXPECTED;
@@ -2377,7 +2373,7 @@ int ObPluginVectorIndexAdaptor::check_index_id_table_readnext_status(ObVectorQue
   } else if (OB_FAIL(table_scan_iter->get_next_row(datum_row))) {
     if (ret == OB_ITER_END) {
       ret = OB_SUCCESS;
-      if (get_can_skip() == NOT_INITED) {
+      if (!native_snapshot && get_can_skip() == NOT_INITED) {
         update_can_skip(SKIP);
       }
     } else {
@@ -2396,7 +2392,7 @@ int ObPluginVectorIndexAdaptor::check_index_id_table_readnext_status(ObVectorQue
   } else if (!is_async_mode) {
     // Original logic: non-async mode (sync mode or non-heap table: no incremental path)
     bool bitmap_from_cache = false;
-    if (is_mem_data_init_atomic(VIRT_BITMAP)) {
+    if (!native_snapshot && is_mem_data_init_atomic(VIRT_BITMAP)) {
       lib::ObMallocHookAttrGuard malloc_guard(lib::ObMemAttr("VIBitmapADPQ"));
       TCRLockGuard rd_mem_lock_guard(vbitmap_data_->mem_data_rwlock_);
       TCRLockGuard rd_bitmap_lock_guard(vbitmap_data_->bitmap_rwlock_);
@@ -2416,7 +2412,9 @@ int ObPluginVectorIndexAdaptor::check_index_id_table_readnext_status(ObVectorQue
     } else if (OB_ISNULL(ctx->bitmaps_) || OB_ISNULL(ctx->bitmaps_->insert_bitmap_)) {
       ret = OB_ERR_UNEXPECTED;
     } else {
-      bool need_check_if_complete_delta = is_hybrid_index() ? is_sync_index() : true;
+      // Rust publishes bitmap rows and embeddings together. Load any missing
+      // vectors through this query's snapshot, including for manual refresh.
+      const bool need_check_if_complete_delta = native_snapshot || !is_hybrid_index() || is_sync_index();
       if (need_check_if_complete_delta && check_if_complete_delta(ctx->bitmaps_->insert_bitmap_, i_vids.count())) {
         if (OB_FAIL(prepare_delta_mem_data(ctx->bitmaps_->insert_bitmap_, i_vids, ctx))) {
         } else if (ctx->vec_data_.count_ > 0) {
@@ -2427,7 +2425,8 @@ int ObPluginVectorIndexAdaptor::check_index_id_table_readnext_status(ObVectorQue
   }
 
   // Async path handles update_index_id_read_scn internally
-  if (OB_SUCC(ret) && !is_async_mode && check_if_complete_index(read_scn) && !is_skip_4th_index) {
+  if (OB_SUCC(ret) && !is_async_mode && !native_snapshot && !is_skip_4th_index
+      && check_if_complete_index(read_scn)) {
     update_index_id_read_scn();
   }
   if (OB_SUCC(ret)) {
@@ -2448,8 +2447,10 @@ int ObPluginVectorIndexAdaptor::check_index_id_table_readnext_status_async(
   blocksstable::ObDatumRow *datum_row = nullptr;
   ObArray<uint64_t> i_vids;
   ObTableScanIterator *table_scan_iter = static_cast<ObTableScanIterator *>(row_iter);
+  const bool native_snapshot = ctx != nullptr && ctx->snapshot_ != nullptr
+      && ctx->snapshot_->local_read_view() != nullptr;
   SCN bitmap_scn = SCN::min_scn();
-  {
+  if (!native_snapshot) {
     TCRLockGuard rd_mem_lock_guard(vbitmap_data_->mem_data_rwlock_);
     bitmap_scn = vbitmap_data_->scn_;
   }
@@ -2458,7 +2459,7 @@ int ObPluginVectorIndexAdaptor::check_index_id_table_readnext_status_async(
     ret = OB_ERR_UNEXPECTED;
   } else if ((OB_ISNULL(ctx->bitmaps_) || OB_ISNULL(ctx->bitmaps_->insert_bitmap_)) &&
              OB_FAIL(ctx->init_bitmaps())) {
-  } else if (query_scn >= bitmap_scn) {
+  } else if (!native_snapshot && query_scn >= bitmap_scn) {
     // No need for datum_row: complete_index_mem_data_incremental reads index_id_table directly
     if ((OB_ISNULL(ctx->bitmaps_) || OB_ISNULL(ctx->bitmaps_->insert_bitmap_)) &&
         OB_FAIL(ctx->init_bitmaps())) {
@@ -2490,11 +2491,12 @@ int ObPluginVectorIndexAdaptor::check_index_id_table_readnext_status_async(
       }
     }
   } else {
-    // query_scn < bitmap_scn: need datum_row for build_temp_bitmap_from_index_id_table
+    // The source SCN in the shared bitmap does not cover the destination commit SCN.
+    // Use the snapshot's own index-ID rows for native reads or an older legacy read.
     if (OB_FAIL(table_scan_iter->get_next_row(datum_row))) {
       if (ret == OB_ITER_END) {
         ret = OB_SUCCESS;
-        if (get_can_skip() == NOT_INITED) {
+        if (!native_snapshot && get_can_skip() == NOT_INITED) {
           update_can_skip(SKIP);
         }
       } else {
@@ -2729,10 +2731,12 @@ int ObPluginVectorIndexAdaptor::complete_index_mem_data(SCN read_scn,
 {
   INIT_SUCC(ret);
   int64_t dim = 0;
+  const bool native_snapshot = ctx != nullptr && ctx->snapshot_ != nullptr
+      && ctx->snapshot_->local_read_view() != nullptr;
   ObArray<uint64_t> d_vids;
   if (OB_ISNULL(row_iter) || OB_ISNULL(ctx) || OB_ISNULL(ctx->bitmaps_)) {
     ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(try_init_mem_data(VIRT_BITMAP))) {
+  } else if (!native_snapshot && OB_FAIL(try_init_mem_data(VIRT_BITMAP))) {
   } else if (OB_FAIL(add_datum_row_into_array(last_row, i_vids, d_vids))) {
   } else {
     ObTableScanIterator *table_scan_iter = static_cast<ObTableScanIterator *>(row_iter);
@@ -2761,9 +2765,10 @@ int ObPluginVectorIndexAdaptor::complete_index_mem_data(SCN read_scn,
       }
     }
 
-    if (OB_FAIL(ret)) {
-    } else if (OB_FAIL(get_dim(dim))) {
-    } else if (OB_FAIL(write_into_index_mem(dim, read_scn, i_vids, d_vids))) {
+    if (OB_SUCC(ret) && !native_snapshot) {
+      if (OB_FAIL(get_dim(dim))) {
+      } else if (OB_FAIL(write_into_index_mem(dim, read_scn, i_vids, d_vids))) {
+      }
     }
   }
 
@@ -2886,7 +2891,8 @@ int ObPluginVectorIndexAdaptor::complete_index_mem_data_incremental(ObVectorQuer
                                                               nullptr,
                                                               false,
                                                               false,
-                                                              &base_scn))) {
+                                                              &base_scn,
+                                                              ctx->snapshot_))) {
       } else {
         ObTableScanIterator *table_scan_iter = static_cast<ObTableScanIterator *>(incr_iter);
         while (OB_SUCC(ret)) {
@@ -2966,34 +2972,6 @@ int ObPluginVectorIndexAdaptor::complete_index_mem_data_incremental(ObVectorQuer
       if (tmp_ret != OB_SUCCESS) {
       }
     }
-  }
-  return ret;
-}
-
-// ---------------------------------------------------------------------------
-// refresh_bitmap_background(): background bitmap refresh that mirrors the
-// query-time path (complete_index_mem_data_incremental) without a live query
-// context. The result bitmaps written into the synthetic ctx
-// are discarded; the valuable side-effect is the update to vbitmap_data_.
-// ---------------------------------------------------------------------------
-int ObPluginVectorIndexAdaptor::refresh_bitmap_background()
-{
-  INIT_SUCC(ret);
-  common::ObArenaAllocator tmp_alloc(common::ObMemAttr("BGBitmapRefresh"));
-  ObVectorQueryAdaptorResultContext ctx(0, &tmp_alloc, &tmp_alloc);
-  ObArray<uint64_t> i_vids;
-  share::SCN snapshot_scn;
-  const int64_t DEFAULT_TIMEOUT = config::internal_sql_execute_timeout();
-  transaction::ObTransService *txs = ::oceanbase::share::server_service<::oceanbase::transaction::ObTransService>();
-  ObTimeoutCtx timeout_ctx;
-  if (OB_ISNULL(txs)) {
-    ret = OB_ERR_SYS;
-  } else if (OB_FAIL(ObShareUtil::set_default_timeout_ctx(timeout_ctx, DEFAULT_TIMEOUT))) {
-  } else if (OB_FAIL(txs->get_read_snapshot_version(timeout_ctx.get_abs_timeout(), snapshot_scn))) {
-  } else if (OB_FAIL(ctx.init_bitmaps())) {
-  } else if (OB_FAIL(complete_index_mem_data_incremental(&ctx, snapshot_scn, i_vids))) {
-  } else {
-    FLOG_INFO("refresh_bitmap_background", K(snapshot_scn), K(i_vids.count()));
   }
   return ret;
 }
@@ -3153,7 +3131,8 @@ int ObPluginVectorIndexAdaptor::prepare_delta_mem_data(roaring::api::roaring64_b
   return ret;
 }
 
-int ObPluginVectorIndexAdaptor::serialize(ObIAllocator *allocator, ObOStreamBuf::CbParam &cb_param, ObOStreamBuf::Callback &cb)
+int ObPluginVectorIndexAdaptor::serialize(ObIAllocator *allocator, ObOStreamBuf::CbParam &cb_param,
+                                          ObOStreamBuf::Callback &cb, const int64_t capacity)
 {
   int ret = OB_SUCCESS;
   ObVectorIndexSerializer index_seri(*allocator);
@@ -3164,7 +3143,7 @@ int ObPluginVectorIndexAdaptor::serialize(ObIAllocator *allocator, ObOStreamBuf:
   } else if (snap_index_size == 0) {
     // do nothing
     LOG_INFO("[vec index] empty snap index, do not need to serialize");
-  } else if (OB_FAIL(index_seri.serialize(snap_data_->index_, cb_param, cb))) {
+  } else if (OB_FAIL(index_seri.serialize(snap_data_->index_, cb_param, cb, capacity))) {
   } else {
     // for multi-version snapshot
     // rb_flag is true means need check snapshot next query.
@@ -3223,6 +3202,10 @@ int ObPluginVectorIndexAdaptor::merge_and_generate_bitmap(ObVectorQueryAdaptorRe
   } else if (ctx->is_prefilter_valid()) {
     iFilter = *(ctx->pre_filter_);
     dFilter = iFilter;
+    if (ctx->bitmap_view_ready_ && ctx->snapshot_ != nullptr && ctx->snapshot_->local_read_view() != nullptr) {
+      iFilter.restrict_to_visible(ctx->bitmaps_->insert_bitmap_, ctx->bitmaps_->delete_bitmap_);
+      dFilter.restrict_to_visible(nullptr, ctx->bitmaps_->delete_bitmap_);
+    }
   } else if (ctx->bitmap_view_ready_ || !is_mem_data_init_atomic(VIRT_BITMAP)) {
     lib::ObMallocHookAttrGuard malloc_guard(lib::ObMemAttr("VIBitmapADPP"));
     ibitmap = ctx->bitmaps_->insert_bitmap_;
@@ -4551,13 +4534,18 @@ void ObHnswBitmapFilter::reset()
   extra_buffer_ = nullptr;
   tmp_objs_ = nullptr;
   extra_in_rowkey_idxs_ = nullptr;
+  visible_inserts_ = nullptr;
+  visible_deletes_ = nullptr;
 }
 
 bool ObHnswBitmapFilter::test(int64_t id)
 {
   int ret = OB_SUCCESS;
   bool bret = false;
-  if (type_ == FilterType::ROARING_BITMAP) {
+  if ((visible_inserts_ != nullptr && !roaring64_bitmap_contains(visible_inserts_, id)) ||
+      (visible_deletes_ != nullptr && roaring64_bitmap_contains(visible_deletes_, id))) {
+    return false;
+  } else if (type_ == FilterType::ROARING_BITMAP) {
     bret = roaring::api::roaring64_bitmap_contains(roaring_bitmap_, id);
   } else if (type_ == FilterType::BYTE_ARRAY) {
     if (id >= base_ && id - base_ < capacity_) {

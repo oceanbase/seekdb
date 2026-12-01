@@ -17,6 +17,9 @@
 #ifndef OCEANBASE_STORAGE_OB_MULTIPLE_MERGE_
 #define OCEANBASE_STORAGE_OB_MULTIPLE_MERGE_
 
+#include <memory>
+#include <span>
+
 #include "lib/utility/ob_tracepoint.h"
 #include "lib/allocator/ob_allocator.h"
 #include "lib/container/ob_se_array.h"
@@ -32,6 +35,13 @@
 
 namespace oceanbase
 {
+namespace data_plane
+{
+struct LocalPointChange;
+struct LocalTabletCoverage;
+class ILocalPhysicalRead;
+class ILocalReadView;
+}
 namespace storage
 {
 class ObBlockRowStore;
@@ -80,8 +90,12 @@ public:
   OB_INLINE void set_iter_del_row(const bool iter_del_row) { iter_del_row_ = iter_del_row; }
   OB_INLINE bool need_iter_del_row() const { return iter_del_row_; }
   OB_INLINE blocksstable::ObDatumRow &get_unprojected_row() { return unprojected_row_; }
+  int pin_local_read(const data_plane::ILocalReadView &view);
+  const data_plane::ILocalPhysicalRead *local_physical_read() const { return local_physical_read_.get(); }
 protected:
-  int open();
+  int open(const data_plane::ILocalReadView *view = nullptr,
+           std::span<const blocksstable::ObDatumRange> physical_ranges = {},
+           bool *needs_overlay = nullptr);
   virtual int calc_scan_range() = 0;
   virtual int construct_iters() = 0;
   virtual int is_range_valid() const = 0;
@@ -101,7 +115,6 @@ protected:
   void reuse_iter_array();
   void reclaim_iter_array();
   int handle_4377(const char* func);
-  void dump_tx_statistic_for_4377(ObStoreCtx *store_ctx);
   void dump_table_statistic_for_4377();
   void set_base_version() const;
   int is_paused(bool& do_pause) const;
@@ -111,7 +124,14 @@ protected:
   virtual int get_range_count() const { return 1; }
   int build_extra_access_ctx();
   int get_access_ctx(ObTabletID tablet_id, ObTableAccessContext *&access_ctx);
+  int select_local_point_change(const data_plane::LocalPointChange &change,
+                                const blocksstable::ObDatumRowkey *physical_key,
+                                bool &use_local);
+  int apply_local_point_change(const data_plane::LocalPointChange &change,
+                               blocksstable::ObDatumRow &row);
 private:
+  int probe_local_minor_version(const blocksstable::ObDatumRowkey &key,
+                                uint64_t &version, bool &deleted);
   int get_next_normal_row(blocksstable::ObDatumRow *&row);
   int get_next_normal_rows(int64_t &count, int64_t capacity);
   int get_next_aggregate_row(blocksstable::ObDatumRow *&row);
@@ -147,10 +167,13 @@ private:
   int update_and_report_tablet_stat();
   void inner_reset();
   int prepare_truncate_filter();
+  data_plane::LocalTabletCoverage local_tablet_coverage_() const;
   void reset_extra_access_ctx();
 
 protected:
   common::ObArenaAllocator padding_allocator_;
+  common::ObArenaAllocator local_row_allocator_;
+  std::unique_ptr<data_plane::ILocalPhysicalRead> local_physical_read_;
   MergeIterators iters_;
   ObTableAccessParam *access_param_;
   ObTableAccessContext *access_ctx_;
@@ -164,6 +187,7 @@ protected:
   int64_t range_idx_delta_;
   int64_t curr_scan_index_;
   int64_t major_table_version_;
+  int64_t major_physical_write_upper_;
   bool need_padding_;
   bool need_fill_default_;
   bool need_fill_virtual_columns_;
@@ -171,6 +195,7 @@ protected:
   bool inited_;
   bool iter_del_row_;
   bool read_memtable_only_;
+  bool bypass_row_sampling_ = false;
   bool is_unprojected_row_valid_; // whether unprojected_row_ is ready for refresh_table_on_demand currently
   ObGetTableParam *get_table_param_;
   ObBlockRowStore *block_row_store_;
@@ -188,6 +213,10 @@ private:
 OB_INLINE int ObMultipleMerge::check_need_refresh_table(bool &need_refresh)
 {
   int ret = OB_SUCCESS;
+  if (get_table_param_->pin_tables_) {
+    need_refresh = false;
+    return OB_SUCCESS;
+  }
 
   if (access_param_->iter_param_.is_mds_query_) {
     need_refresh = false;

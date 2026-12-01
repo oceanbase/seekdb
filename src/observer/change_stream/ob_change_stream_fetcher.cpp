@@ -20,13 +20,10 @@
 #include "share/ob_debug_sync.h"
 #include "lib/allocator/ob_malloc.h"
 #include "lib/thread/ob_thread_name.h"
-#include "lib/utility/serialization.h"
 #include "observer/change_stream/ob_change_stream_fetcher.h"
 #include "observer/change_stream/ob_change_stream_mgr.h"
+#include "observer/change_stream/ob_cs_plugin_async_index.h"
 #include "share/ob_global_stat_proxy.h"
-#include "storage/tx/ob_tx_log.h"
-#include "storage/tx/ob_multi_data_source.h"
-#include "storage/memtable/ob_memtable_mutator.h"
 #include "share/inner_table/ob_inner_table_schema_constants.h"
 #include "share/schema/ob_multi_version_schema_service.h"
 #include "share/schema/ob_schema_service.h"
@@ -34,18 +31,65 @@
 #include "share/schema/ob_schema_getter_guard.h"
 #include "share/schema/ob_schema_publish_signal.h"
 #include "observer/vector_index/ob_vector_index_util.h"
-#include "share/log/ob_log_base_header.h"
 #include "storage/ls/ob_ls.h"
+#include "storage/ls/rust_transaction_runtime.h"
 #include "storage/tx_storage/ob_ls_service.h"
 #include "logservice/ob_log_handler.h"
 #include "logservice/wal_adapter/env.h"
-#include "storage/tx/ob_ts_mgr.h"
+#include "storage/ls/ob_ts_mgr.h"
+#include "rust/transaction.h"
 #include <algorithm>
+#include <limits>
+#include <new>
 
 namespace oceanbase
 {
 namespace share
 {
+
+namespace native_tx = transaction::transaction_rs;
+
+namespace
+{
+// This Rust metadata Tablet has no SQL schema or physical Tablet root.
+constexpr uint64_t CHANGE_POSITION_TABLET = common::ObTabletID::MAX_USER_TABLET_ID + 1;
+constexpr uint8_t CHANGE_POSITION_KEY[] = "async-index";
+constexpr int64_t NATIVE_SCAN_CHECKPOINT_INTERVAL_US = 1000 * 1000;
+
+::rust::Slice<const uint8_t> change_position_key()
+{
+  return {CHANGE_POSITION_KEY, sizeof(CHANGE_POSITION_KEY) - 1};
+}
+
+int native_source_error(const native_tx::Code code)
+{
+  switch (code) {
+    case native_tx::Code::Ok: return OB_SUCCESS;
+    case native_tx::Code::AdmissionClosed:
+    case native_tx::Code::ReplayIncomplete: return OB_EAGAIN;
+    case native_tx::Code::Fenced:
+    case native_tx::Code::LocalAppendDisabled: return OB_NOT_MASTER;
+    case native_tx::Code::InvalidCheckpoint:
+    case native_tx::Code::InvalidLog: return OB_INVALID_DATA;
+    case native_tx::Code::Conflict:
+    case native_tx::Code::StaleWrite: return OB_EAGAIN;
+    default: return OB_IO_ERROR;
+  }
+}
+}
+
+struct NativeChangeSource
+{
+  explicit NativeChangeSource(::rust::Box<native_tx::RowChangeCursorHandle> cursor)
+    : cursor_(std::move(cursor)), durable_(cursor_->initial_position())
+  {}
+
+  ::rust::Box<native_tx::RowChangeCursorHandle> cursor_;
+  native_tx::LoadedChangePosition durable_;
+  int64_t completion_sn_ = 0;
+  uint64_t commit_scn_ = 0;
+  std::shared_ptr<const NativeChangeCheckpoint> outstanding_;
+};
 
 ObCSFetcher::ObCSFetcher()
   : share::ObThreadPool(1),
@@ -53,7 +97,6 @@ ObCSFetcher::ObCSFetcher()
     dispatcher_(nullptr),
     wal_env_(nullptr),
     read_handle_(),
-    iter_(),
     log_ready_(),
     wake_armed_(0),
     current_lsn_(),
@@ -116,13 +159,19 @@ int ObCSFetcher::init_consumption_position_()
   wal::LSN cached_min_dep_lsn;
   storage::ObLS *ls = nullptr;
   logservice::ObLogHandler *log_handler = nullptr;
+  if (OB_FAIL(share::server_service<storage::ObLSService>()->get_ls(ls))) {
+    return ret;
+  }
+  const int open_ret = open_native_source_();
+  if (open_ret != OB_ENTRY_NOT_EXIST) {
+    return open_ret;
+  }
+  // A passive replica follows catalog changes through the replay frontier.
   if (OB_ISNULL(GCTX.sql_proxy_)) {
     ret = OB_ERR_UNEXPECTED;
   } else if (OB_FAIL(ObGlobalStatProxy::get_change_stream_min_dep_lsn(
                  *GCTX.sql_proxy_, false, persisted_min_dep_lsn))) {
     LOG_WARN("CSFetcher: fail to load change_stream_min_dep_lsn", KR(ret));
-  } else if (OB_FAIL(share::server_service<storage::ObLSService>()->get_ls(ls))) {
-    LOG_WARN("CSFetcher: fail to get log stream for consumption position", KR(ret));
   } else if (OB_ISNULL(log_handler = ls->get_log_handler())) {
     ret = OB_ERR_UNEXPECTED;
     LOG_WARN("CSFetcher: log handler is null", KR(ret));
@@ -176,61 +225,20 @@ int ObCSFetcher::init_consumption_position_()
     }
 
     if (OB_SUCC(ret)) {
-      if (OB_FAIL(read_handle_.seek(start_lsn, iter_))) {
-        LOG_WARN("CSFetcher: fail to seek log iterator by restart boundary", KR(ret), K(start_lsn));
+      std::optional<::rust::Box<wal::wal_rs::Stream>> stream;
+      if (OB_FAIL(read_handle_.clone_stream(stream))) {
       } else {
+        native_cursor_.emplace(native_tx::open_catalog_cursor(**stream, start_lsn.val_));
+        if ((*native_cursor_)->status() != native_tx::Code::Ok) {
+          ret = OB_IO_ERROR;
+        }
+      }
+      if (OB_SUCC(ret)) {
         current_lsn_ = start_lsn;
         ATOMIC_STORE(&processed_end_lsn_, static_cast<int64_t>(start_lsn.val_));
         FLOG_INFO("CSFetcher: initialized consumption position",
                   K(start_lsn), K(base_lsn), K(end_lsn),
                   K(persisted_min_dep_lsn), K(cached_min_dep_lsn));
-      }
-    }
-  }
-  if (OB_SUCC(ret)) {
-    if (OB_ISNULL(GCTX.schema_service_)) {
-      ret = OB_ERR_UNEXPECTED;
-    } else if (current_schema_version_ > 0) {
-      // ACTIVE is entered only after an exact runtime schema version is ready.
-      // Keep that version even when CREATE DDL logs were already reclaimed.
-      LOG_INFO("CSFetcher: keep ready runtime schema version for iterator init",
-               K(current_schema_version_));
-    } else if (0 == start_lsn.val_) {
-      current_scn_.set_min();
-      LOG_INFO("CSFetcher: min_dep_lsn is 0, schema_version stays 0");
-    } else {
-      int64_t timestamp_us = 0;
-      const char *peek_buf = nullptr;
-      int64_t peek_buf_len = 0;
-      wal::LSN peek_lsn;
-      if (OB_FAIL(iter_.next())) {
-        if (OB_ITER_END == ret) {
-          ret = OB_SUCCESS;
-          current_scn_.set_min();
-          LOG_INFO("CSFetcher: no logs at min_dep_lsn, schema_version stays 0");
-        } else {
-        }
-      } else if (OB_FAIL(iter_.get_entry(peek_buf, peek_buf_len, current_scn_, peek_lsn))) {
-        LOG_WARN("CSFetcher: fail to get_entry for schema init", KR(ret));
-      } else {
-        timestamp_us = current_scn_.convert_to_ts(true /* ignore_invalid */);
-        if (timestamp_us <= 0) {
-          LOG_WARN("CSFetcher: scn convert_to_ts invalid, schema_version stays 0");
-        } else {
-          schema::ObRefreshSchemaStatus schema_status;
-          
-          
-          if (OB_FAIL(GCTX.schema_service_->get_schema_version_by_timestamp(
-                          schema_status, timestamp_us, current_schema_version_))) {
-            LOG_WARN("CSFetcher: get_schema_version_by_timestamp failed", KR(ret), K(timestamp_us));
-          } else if (current_schema_version_ <= 0 || !ObSchemaService::is_formal_version(current_schema_version_)) {
-            ret = OB_SCHEMA_EAGAIN;
-          } else {
-            LOG_INFO("CSFetcher: schema version initialized by SCN", K(current_schema_version_));
-          }
-        }
-        if (OB_SUCC(ret) && OB_FAIL(read_handle_.seek(start_lsn, iter_))) {
-        }
       }
     }
   }
@@ -252,24 +260,282 @@ int ObCSFetcher::bind_log_()
 void ObCSFetcher::unbind_log_()
 {
   ATOMIC_STORE(&wake_armed_, 0);
-  iter_.destroy();
+  native_cursor_.reset();
+  native_source_.reset();
+  ATOMIC_STORE(&native_pending_transactions_, 0);
+  publish_native_replay_lsn_();
+  native_applied_scn_.set_min();
   if (read_handle_.is_valid()) {
     // close unregisters and drains callbacks before the condition can be destroyed.
     wal_env_->close(read_handle_);
   }
 }
 
-int ObCSFetcher::next_log_()
+int ObCSFetcher::next_log_(native_tx::CatalogPoll &entry)
 {
   const uint32_t key_before_arm = log_ready_.get_key();
   ATOMIC_STORE(&wake_armed_, 1);
   int ret = OB_SUCCESS;
   if (has_set_stop()) {
     ret = OB_CANCELED;
-  } else if (OB_ITER_END == (ret = iter_.next()) && !has_set_stop()) {
-    (void)log_ready_.wait(key_before_arm, CS_FETCHER_ITER_END_SLEEP_US);
+  } else {
+    if (native_source_) {
+      ret = consume_native_source_();
+    } else {
+      ret = next_applied_log_(entry);
+    }
+    if (ret == OB_ITER_END && !has_set_stop()) {
+      (void)log_ready_.wait(key_before_arm, CS_FETCHER_ITER_END_SLEEP_US);
+    }
   }
   ATOMIC_STORE(&wake_armed_, 0);
+  return ret;
+}
+
+int ObCSFetcher::publish_native_progress_(const uint64_t end_lsn, const uint64_t version)
+{
+  int ret = OB_SUCCESS;
+  if (end_lsn > current_lsn_.val_) {
+    SCN scn;
+    if (OB_FAIL(scn.convert_for_logservice(version))) {
+    } else {
+      current_scn_ = scn;
+      current_lsn_ = wal::LSN(end_lsn);
+      ATOMIC_STORE(&processed_end_lsn_, static_cast<int64_t>(end_lsn));
+    }
+  }
+  return ret;
+}
+
+int ObCSFetcher::open_native_source_()
+{
+  int ret = OB_SUCCESS;
+  auto *service = share::server_service<storage::ObLSService>();
+  storage::TransactionEngineLease lease;
+  if (OB_ISNULL(service)) {
+    ret = OB_NOT_INIT;
+  } else if (OB_FAIL(service->lease_transaction_engine(
+      lease, ObTimeUtility::current_time() + CS_FETCHER_INIT_RETRY_SLEEP_US))) {
+    if (ret == OB_EAGAIN) {
+      ret = OB_ENTRY_NOT_EXIST;
+    }
+  } else {
+    auto cursor = lease.get()->open_seeded_row_change_cursor(
+        CHANGE_POSITION_TABLET, change_position_key(), {});
+    if (OB_FAIL(native_source_error(cursor->status()))) {
+      LOG_WARN("CSFetcher: could not open durable row source", KR(ret), "code", cursor->status());
+    } else {
+      native_source_.reset(new (std::nothrow) NativeChangeSource(std::move(cursor)));
+      if (!native_source_) {
+        ret = OB_ALLOCATE_MEMORY_FAILED;
+      } else {
+        native_cursor_.reset();
+        publish_native_replay_lsn_();
+        native_applied_scn_.set_min();
+        current_lsn_ = wal::LSN(native_source_->durable_.position.delivered_through_lsn);
+        ATOMIC_STORE(&processed_end_lsn_, static_cast<int64_t>(current_lsn_.val_));
+        FLOG_INFO("CSFetcher: opened native row source", K(current_lsn_),
+                  "replay_lsn", native_source_->durable_.position.replay_lsn);
+      }
+    }
+  }
+  return ret;
+}
+
+int ObCSFetcher::retire_native_position_()
+{
+  int ret = OB_SUCCESS;
+  auto *service = share::server_service<storage::ObLSService>();
+  std::optional<::rust::Box<native_tx::SnapshotHandle>> snapshot;
+  const auto deadline = ObTimeUtility::current_time() + CS_FETCHER_INIT_RETRY_SLEEP_US;
+  if (OB_ISNULL(service)) {
+    ret = OB_NOT_INIT;
+  } else if (OB_FAIL(service->admit_transaction_read(snapshot, deadline))) {
+  } else {
+    const auto stored = native_tx::load_change_position(
+        **snapshot, CHANGE_POSITION_TABLET, change_position_key());
+    if (OB_FAIL(native_source_error(stored.code))) {
+    } else if (stored.found) {
+      storage::TransactionEngineLease lease;
+      if (OB_FAIL(service->lease_transaction_engine(lease, deadline))) {
+      } else if (OB_FAIL(native_source_error(lease.get()->forget_row_change_cursor(
+          CHANGE_POSITION_TABLET, change_position_key())))) {
+      } else {
+        FLOG_INFO("CSFetcher: retired durable row source position");
+      }
+    }
+  }
+  return ret;
+}
+
+int ObCSFetcher::finish_native_delivery_()
+{
+  auto &source = *native_source_;
+  if (dispatcher_->get_next_commit_sn() < source.completion_sn_) {
+    ob_usleep(1000);
+    return OB_EAGAIN;
+  }
+  int ret = native_source_error(source.cursor_->acknowledge_batch(*source.outstanding_->proposal_));
+  if (OB_SUCC(ret)) {
+    source.durable_ = source.outstanding_->proposal_->position();
+    publish_native_replay_lsn_();
+    source.outstanding_.reset();
+    ++total_tx_committed_;
+    ret = publish_native_progress_(source.durable_.position.delivered_through_lsn, source.commit_scn_);
+    FLOG_INFO("CSFetcher: acknowledged native row delivery",
+              "replay_lsn", source.durable_.position.replay_lsn,
+              "delivered_lsn", source.durable_.position.delivered_through_lsn);
+  }
+  return ret;
+}
+
+void ObCSFetcher::publish_native_replay_lsn_()
+{
+  ObThreadCondGuard guard(schema_state_cond_);
+  const bool was_ready = async_schema_state_.native_replay_lsn_.is_valid();
+  async_schema_state_.native_replay_lsn_ = native_source_
+      ? wal::LSN(native_source_->durable_.position.replay_lsn) : wal::LSN();
+  if (was_ready != async_schema_state_.native_replay_lsn_.is_valid()) {
+    schema_state_cond_.broadcast();
+  }
+}
+
+int ObCSFetcher::checkpoint_native_scan_()
+{
+  int ret = OB_SUCCESS;
+  if (REACH_TIME_INTERVAL(NATIVE_SCAN_CHECKPOINT_INTERVAL_US)) {
+    auto *service = share::server_service<storage::ObLSService>();
+    storage::TransactionEngineLease lease;
+    auto &source = *native_source_;
+    if (OB_ISNULL(service)) {
+      ret = OB_NOT_INIT;
+    } else if (OB_FAIL(service->lease_transaction_engine(
+        lease, ObTimeUtility::current_time() + CS_FETCHER_INIT_RETRY_SLEEP_US))) {
+    } else {
+      const auto position = source.cursor_->checkpoint_scan(
+          *lease.get(), CHANGE_POSITION_TABLET, change_position_key(), source.durable_.position);
+      if (OB_FAIL(native_source_error(position.code))) {
+      } else if (position.position.replay_lsn > source.durable_.position.replay_lsn) {
+        source.durable_ = position;
+        publish_native_replay_lsn_();
+        FLOG_INFO("CSFetcher: checkpointed native scan progress",
+                  "replay_lsn", position.position.replay_lsn,
+                  "delivered_lsn", position.position.delivered_through_lsn);
+      }
+    }
+  }
+  return ret;
+}
+
+bool ObCSFetcher::is_native_base_tablet_(const uint64_t tablet) const
+{
+  return std::binary_search(native_base_tablets_.begin(), native_base_tablets_.end(), tablet);
+}
+
+int ObCSFetcher::consume_native_source_()
+{
+  int ret = OB_SUCCESS;
+  auto &source = *native_source_;
+  auto entry = source.cursor_->poll(native_applied_scn_.get_val_for_logservice());
+  if (entry.code == native_tx::Code::Ok && entry.kind == native_tx::RowPollKind::CaughtUp) {
+    storage::ObLS *ls = nullptr;
+    SCN frontier;
+    if (OB_FAIL(share::server_service<storage::ObLSService>()->get_ls(ls))) {
+    } else if (OB_FAIL(ls->get_log_handler()->get_max_decided_scn(frontier))) {
+    } else if (frontier > native_applied_scn_) {
+      native_applied_scn_ = frontier;
+      entry = source.cursor_->poll(frontier.get_val_for_logservice());
+    }
+  }
+  if (OB_FAIL(ret) || OB_FAIL(native_source_error(entry.code))) {
+    return ret;
+  }
+  const auto *tablets = native_base_tablets_.empty() ? nullptr : &native_base_tablets_.at(0);
+  ATOMIC_STORE(&native_pending_transactions_, static_cast<int64_t>(
+      source.cursor_->pending_row_transactions({tablets, static_cast<size_t>(native_base_tablets_.count())})));
+  if (entry.kind == native_tx::RowPollKind::CaughtUp || entry.kind == native_tx::RowPollKind::Yielded) {
+    if (OB_FAIL(checkpoint_native_scan_())) {
+    } else if (OB_FAIL(publish_native_progress_(entry.end_lsn, entry.scn))) {
+    } else if (entry.kind == native_tx::RowPollKind::CaughtUp) {
+      ret = OB_ITER_END;
+    }
+    return ret;
+  }
+  if (entry.kind != native_tx::RowPollKind::Commit
+      || entry.catalog_version > static_cast<uint64_t>(std::numeric_limits<int64_t>::max())) {
+    return OB_INVALID_DATA;
+  }
+  const int64_t catalog_version = static_cast<int64_t>(entry.catalog_version);
+  current_schema_version_ = std::max(current_schema_version_, catalog_version);
+  bool relevant = false;
+  for (const uint64_t tablet : entry.tablets) {
+    if (is_native_base_tablet_(tablet)) {
+      relevant = true;
+      break;
+    }
+  }
+  if (!relevant) {
+    if (OB_FAIL(native_source_error(source.cursor_->skip(entry.lsn)))) {
+    } else if (OB_FAIL(checkpoint_native_scan_())) {
+    } else {
+      ret = publish_native_progress_(entry.end_lsn, entry.scn);
+    }
+    return ret;
+  }
+
+  if (!ObSchemaService::is_formal_version(catalog_version)
+      || catalog_version <= 0) {
+    LOG_WARN("CSFetcher: indexed row has no catalog version",
+             "version", catalog_version, "lsn", entry.lsn);
+    return OB_INVALID_DATA;
+  }
+  if (OB_SUCC(ret)) {
+    auto reader = source.cursor_->dispatch(entry.lsn);
+    auto proposal = source.cursor_->prepare_batch(1, entry);
+    if (OB_FAIL(native_source_error(reader->status()))) {
+    } else if (OB_FAIL(native_source_error(proposal->status()))) {
+    } else {
+      auto checkpoint = std::shared_ptr<NativeChangeCheckpoint>(new (std::nothrow) NativeChangeCheckpoint(
+          common::ObTabletID(CHANGE_POSITION_TABLET), std::move(proposal), source.durable_));
+      if (!checkpoint) {
+        ret = OB_ALLOCATE_MEMORY_FAILED;
+      } else if (OB_FAIL(checkpoint->key_.assign(reinterpret_cast<const char *>(CHANGE_POSITION_KEY)))) {
+      } else if (OB_FAIL(enqueue_native_commit(catalog_version, reader, checkpoint))) {
+      } else {
+        source.outstanding_ = std::move(checkpoint);
+        source.completion_sn_ = dispatcher_->get_next_sn();
+        source.commit_scn_ = entry.scn;
+      }
+    }
+  }
+  return ret;
+}
+
+int ObCSFetcher::next_applied_log_(native_tx::CatalogPoll &entry)
+{
+  int ret = OB_SUCCESS;
+  auto &cursor = **native_cursor_;
+  entry = cursor.poll(native_applied_scn_.get_val_for_logservice());
+  if (entry.code == native_tx::Code::Ok && entry.kind == native_tx::CatalogPollKind::CaughtUp) {
+    storage::ObLS *ls = nullptr;
+    SCN applied_scn;
+    if (OB_FAIL(share::server_service<storage::ObLSService>()->get_ls(ls))) {
+    } else if (OB_FAIL(ls->get_log_handler()->get_max_decided_scn(applied_scn))) {
+    } else if (applied_scn > native_applied_scn_) {
+      native_applied_scn_ = applied_scn;
+      entry = cursor.poll(native_applied_scn_.get_val_for_logservice());
+    }
+  }
+  if (OB_FAIL(ret)) {
+  } else if (entry.code != native_tx::Code::Ok) {
+    ret = OB_IO_ERROR;
+    LOG_WARN("CSFetcher: native WAL poll failed", KR(ret), K(entry.code), K(current_lsn_));
+  } else if (entry.kind == native_tx::CatalogPollKind::CaughtUp) {
+    if (OB_FAIL(publish_native_progress_(entry.end_lsn, entry.scn))) {
+    } else {
+      ret = OB_ITER_END;
+    }
+  }
   return ret;
 }
 
@@ -322,7 +588,6 @@ void ObCSFetcher::destroy()
     for (common::hash::ObHashMap<int64_t, ObCSTxInfo *>::iterator it = tx_info_.begin();
          it != tx_info_.end(); ++it) {
       if (OB_NOT_NULL(it->second)) {
-        it->second->destroy();
         OB_DELETE(ObCSTxInfo, "CSTxInfo", it->second);
       }
     }
@@ -342,21 +607,13 @@ void ObCSFetcher::destroy()
   }
 }
 
-void ObCSTxInfo::destroy()
-{
-  for (int64_t i = 0; i < redo_list_.count(); ++i) {
-    if (redo_list_.at(i).redo_buf_ != nullptr) {
-      common::ob_free(redo_list_.at(i).redo_buf_);
-      redo_list_.at(i).redo_buf_ = nullptr;
-    }
-  }
-  redo_list_.reset();
-  reset();
-}
+ObCSTxInfo::ObCSTxInfo() = default;
+
+ObCSTxInfo::~ObCSTxInfo() = default;
 
 // ---------------------------------------------------------------------------
 // calc_min_dep_lsn_: capture end_lsn first, then use a version-matched ready proof.
-//   With async-index tables: min(tx_info_.start_lsn) if non-empty, else current_lsn_.
+//   With async-index tables: durable row cursor on the primary, catalog position on standby.
 //   Without async-index tables: end_lsn — allow WAL to reclaim up to the log tail.
 //   A schema mismatch/error is fail-closed: caller must not advance.
 // ---------------------------------------------------------------------------
@@ -367,6 +624,29 @@ int ObCSFetcher::get_min_dep_lsn(wal::LSN &min_lsn) const
   min_lsn.val_ = ATOMIC_LOAD(&min_dep_lsn_.val_);
   if (!min_lsn.is_valid()) {
     ret = OB_EAGAIN;
+  }
+  return ret;
+}
+
+int ObCSFetcher::get_rust_wal_recycle_limit(wal::LSN &min_lsn) const
+{
+  int ret = OB_SUCCESS;
+  int64_t schema_version = 0;
+  ObCSAsyncSchemaState state;
+  min_lsn.reset();
+  if (OB_FAIL(get_runtime_schema_version_(schema_version))) {
+  } else if (OB_FAIL(get_async_schema_state(state))) {
+  } else if (state.error_code_ != OB_SUCCESS
+             || state.ready_schema_version_ != schema_version) {
+    ret = OB_EAGAIN;
+  } else if (state.has_async_index_) {
+    // Only a live row source publishes the replay floor of a durable position.
+    min_lsn = state.native_replay_lsn_;
+    ret = min_lsn.is_valid() ? OB_SUCCESS : OB_EAGAIN;
+  } else if (state.last_no_async_index_drained_schema_version_ != schema_version) {
+    ret = OB_EAGAIN;
+  } else {
+    ret = get_min_dep_lsn(min_lsn);
   }
   return ret;
 }
@@ -414,22 +694,12 @@ int ObCSFetcher::calc_min_dep_lsn_(wal::LSN &min_lsn)
     return OB_SUCCESS;
   }
 
-  // Has async-index tables: retain logs up to the earliest in-flight transaction.
-  if (!tx_info_.empty()) {
-    wal::LSN tx_min;
-    tx_min.reset();
-    for (common::hash::ObHashMap<int64_t, ObCSTxInfo *>::const_iterator it = tx_info_.begin();
-         it != tx_info_.end(); ++it) {
-      if (OB_NOT_NULL(it->second) && it->second->start_lsn_.is_valid()) {
-        if (!tx_min.is_valid() || it->second->start_lsn_ < tx_min) {
-          tx_min = it->second->start_lsn_;
-        }
-      }
-    }
-    min_lsn = tx_min.is_valid() ? tx_min : current_lsn_;
-  } else {
-    min_lsn = current_lsn_;
+  // The row source's restart position is independent of its scan position.
+  if (native_source_) {
+    min_lsn = wal::LSN(native_source_->durable_.position.replay_lsn);
+    return OB_SUCCESS;
   }
+  min_lsn = current_lsn_;
   if (!min_lsn.is_valid()) {
     ret = OB_EAGAIN;
     LOG_INFO("CSFetcher: current_lsn is not ready, do not advance min_dep_lsn", KR(ret), K(state));
@@ -465,7 +735,7 @@ int ObCSFetcher::get_runtime_schema_version_(int64_t &schema_version) const
   return ret;
 }
 
-int ObCSFetcher::get_async_schema_state(ObCSAsyncSchemaState &state)
+int ObCSFetcher::get_async_schema_state(ObCSAsyncSchemaState &state) const
 {
   int ret = OB_SUCCESS;
   if (!is_inited_) {
@@ -516,6 +786,39 @@ int ObCSFetcher::wait_async_schema_ready(
   return ret;
 }
 
+int ObCSFetcher::wait_for_native_index_writes(
+    const common::ObTabletID &tablet, const int64_t schema_version, const int64_t abs_timeout_us)
+{
+  if (!is_inited_) {
+    return OB_NOT_INIT;
+  }
+  if (!tablet.is_valid() || schema_version <= 0) {
+    return OB_INVALID_ARGUMENT;
+  }
+  ObThreadCondGuard guard(schema_state_cond_);
+  while (!has_set_stop()) {
+    // The table's write schema is the minimum consumer configuration it needs.
+    // Readiness certifies the cursor and membership for the same publication.
+    if (async_schema_state_.ready_schema_version_ >= schema_version
+        && async_schema_state_.ready_schema_version_ == native_base_tablets_schema_version_
+        && async_schema_state_.has_async_index_
+        && async_schema_state_.error_code_ == OB_SUCCESS
+        && async_schema_state_.native_replay_lsn_.is_valid()
+        && is_native_base_tablet_(tablet.id())) {
+      return OB_SUCCESS;
+    }
+    const int64_t remaining = abs_timeout_us - ObTimeUtility::current_time();
+    if (remaining <= 0) {
+      return OB_TIMEOUT;
+    }
+    const int wait_ret = schema_state_cond_.wait_us(std::min<int64_t>(100 * 1000, remaining));
+    if (wait_ret != OB_SUCCESS && wait_ret != OB_TIMEOUT) {
+      return wait_ret;
+    }
+  }
+  return OB_IN_STOP_STATE;
+}
+
 void ObCSFetcher::reset_async_schema_state()
 {
   {
@@ -536,6 +839,8 @@ void ObCSFetcher::publish_schema_state_(
   ObThreadCondGuard guard(schema_state_cond_);
   async_schema_state_.ready_schema_version_ = schema_version;
   async_schema_state_.has_async_index_ = has_async_index;
+  async_schema_state_.native_replay_lsn_ = native_source_
+      ? wal::LSN(native_source_->durable_.position.replay_lsn) : wal::LSN();
   async_schema_state_.error_code_ = OB_SUCCESS;
   if (advance_drained_version
       && schema_version > async_schema_state_.last_no_async_index_drained_schema_version_) {
@@ -555,7 +860,8 @@ void ObCSFetcher::publish_schema_error_(const int error_code)
 // as proof for refresh/min_dep decisions.
 int ObCSFetcher::check_has_async_index_tables_(
     const int64_t schema_version,
-    bool &has_async)
+    bool &has_async,
+    common::ObIArray<uint64_t> &base_tablets)
 {
   int ret = OB_SUCCESS;
   has_async = false;
@@ -578,7 +884,7 @@ int ObCSFetcher::check_has_async_index_tables_(
       if (OB_FAIL(guard.get_vector_info_index_ids_in_runtime( has_ivf_index, table_ids))) {
         LOG_WARN("CSFetcher: fail to get_vector_info_index_ids_in_runtime", KR(ret));
       } else {
-        for (int64_t i = 0; !has_async && i < table_ids.count(); ++i) {
+        for (int64_t i = 0; OB_SUCC(ret) && i < table_ids.count(); ++i) {
           const schema::ObTableSchema *table_schema = nullptr;
           if (OB_FAIL(guard.get_table_schema( table_ids.at(i), table_schema))) {
             LOG_WARN("CSFetcher: fail to get_table_schema for vector index", KR(ret), K(table_ids.at(i)));
@@ -604,6 +910,16 @@ int ObCSFetcher::check_has_async_index_tables_(
                 LOG_WARN("CSFetcher: fail to parser_params_from_string", KR(ret), K(table_ids.at(i)));
               } else if (param.sync_mode_async_) {
                 has_async = true;
+                if (!table_schema->is_in_deleting()) {
+                  const schema::ObTableSchema *base = nullptr;
+                  common::ObSEArray<common::ObTabletID, 8> tablets;
+                  if (OB_FAIL(guard.get_table_schema(table_schema->get_data_table_id(), base))) {
+                  } else if (OB_NOT_NULL(base) && OB_FAIL(base->get_tablet_ids(tablets))) {
+                  }
+                  for (int64_t j = 0; OB_SUCC(ret) && j < tablets.count(); ++j) {
+                    ret = base_tablets.push_back(tablets.at(j).id());
+                  }
+                }
               }
             }
           }
@@ -624,48 +940,24 @@ int ObCSFetcher::drain_to_idle_(const int64_t schema_version)
   unbind_log_();
   pending_ready_schema_version_ = 0;
 
-  // Entries not yet handed to Dispatcher cannot complete once Fetcher is IDLE.
-  common::ObSEArray<int64_t, 16> stale_tx_ids;
-  for (common::hash::ObHashMap<int64_t, ObCSTxInfo *>::iterator it = tx_info_.begin();
-       OB_SUCC(ret) && it != tx_info_.end(); ++it) {
-    if (OB_NOT_NULL(it->second) && it->second->in_dispatch_time_ == 0) {
-      if (OB_FAIL(stale_tx_ids.push_back(it->first))) {
-        LOG_WARN("CSFetcher: fail to collect undispatched tx while draining", KR(ret));
-      }
+  DEBUG_SYNC(CS_FETCHER_BEFORE_NO_ASYNC_DRAIN);
+  const int64_t drain_sn = dispatcher_->get_next_sn();
+  while (!has_set_stop() && dispatcher_->get_next_commit_sn() < drain_sn) {
+    usleep(1000);
+    if (REACH_TIME_INTERVAL(1 * 1000 * 1000)) {
+      LOG_INFO("CSFetcher: waiting for no-async drain",
+               K(schema_version), K(drain_sn),
+               "next_commit_sn", dispatcher_->get_next_commit_sn());
     }
   }
-  for (int64_t i = 0; OB_SUCC(ret) && i < stale_tx_ids.count(); ++i) {
-    ObCSTxInfo *tx = nullptr;
-    const int erase_ret = tx_info_.erase_refactored(stale_tx_ids.at(i), &tx);
-    if (erase_ret != OB_SUCCESS && erase_ret != OB_HASH_NOT_EXIST) {
-      ret = erase_ret;
-      LOG_WARN("CSFetcher: fail to erase undispatched tx while draining",
-               KR(ret), "tx_id", stale_tx_ids.at(i));
-    } else if (OB_NOT_NULL(tx)) {
-      tx->destroy();
-      OB_DELETE(ObCSTxInfo, "CSTxInfo", tx);
-    }
-  }
-
-  if (OB_SUCC(ret)) {
-    DEBUG_SYNC(CS_FETCHER_BEFORE_NO_ASYNC_DRAIN);
-    const int64_t drain_sn = dispatcher_->get_next_sn();
-    while (!has_set_stop() && dispatcher_->get_next_commit_sn() < drain_sn) {
-      usleep(1000);
-      if (REACH_TIME_INTERVAL(1 * 1000 * 1000)) {
-        LOG_INFO("CSFetcher: waiting for no-async drain",
-                 K(schema_version), K(drain_sn),
-                 "next_commit_sn", dispatcher_->get_next_commit_sn());
-      }
-    }
-    if (has_set_stop()) {
-      ret = OB_IN_STOP_STATE;
-    } else {
-      DEBUG_SYNC(CS_FETCHER_AFTER_NO_ASYNC_DRAIN);
-      publish_schema_state_(schema_version, false, true);
-      LOG_INFO("CSFetcher: no-async schema is ready and drained",
-               K(schema_version), K(drain_sn));
-    }
+  if (has_set_stop()) {
+    ret = OB_IN_STOP_STATE;
+  } else if (OB_FAIL(retire_native_position_())) {
+  } else {
+    DEBUG_SYNC(CS_FETCHER_AFTER_NO_ASYNC_DRAIN);
+    publish_schema_state_(schema_version, false, true);
+    LOG_INFO("CSFetcher: no-async schema is ready and drained",
+             K(schema_version), K(drain_sn));
   }
   if (OB_FAIL(ret)) {
     publish_schema_error_(ret);
@@ -687,13 +979,30 @@ int ObCSFetcher::refresh_async_schema_state_(bool &iter_ready)
     // Already prepared exactly this runtime schema version.
   } else {
     bool has_async = false;
-    if (OB_FAIL(check_has_async_index_tables_(runtime_schema_version, has_async))) {
+    common::ObArray<uint64_t> base_tablets;
+    if (OB_FAIL(check_has_async_index_tables_(runtime_schema_version, has_async, base_tablets))) {
       LOG_WARN("CSFetcher: fail to check async indexes for exact schema",
                KR(ret), K(runtime_schema_version));
+    } else if (has_async) {
+      std::sort(base_tablets.begin(), base_tablets.end());
+      ObThreadCondGuard guard(schema_state_cond_);
+      ret = native_base_tablets_.assign(base_tablets);
+      native_base_tablets_schema_version_ = OB_SUCC(ret) ? runtime_schema_version : 0;
+    }
+    if (OB_FAIL(ret)) {
       publish_schema_error_(ret);
     } else if (!has_async) {
-      iter_ready = false;
-      ret = drain_to_idle_(runtime_schema_version);
+      // The cursor must acknowledge its outstanding batch before it is released.
+      if (!native_source_ || !native_source_->outstanding_) {
+        {
+          ObThreadCondGuard guard(schema_state_cond_);
+          native_base_tablets_.reset();
+          native_base_tablets_schema_version_ = 0;
+          ATOMIC_STORE(&native_pending_transactions_, 0);
+        }
+        iter_ready = false;
+        ret = drain_to_idle_(runtime_schema_version);
+      }
     } else if (IDLE == running_mode_) {
       // A new async-index generation starts from the already-ready runtime
       // schema, not from a CREATE DDL log that min_dep_lsn may have reclaimed.
@@ -719,7 +1028,7 @@ transaction::ObTransID ObCSFetcher::get_current_processing_tx_id() const
 
 int64_t ObCSFetcher::get_current_processing_tx_count() const
 {
-  return tx_info_.size();
+  return tx_info_.size() + ATOMIC_LOAD(&native_pending_transactions_);
 }
 
 wal::LSN ObCSFetcher::get_current_lsn() const
@@ -748,268 +1057,71 @@ void ObCSFetcher::try_update_min_dep_lsn_()
   wal::LSN published_min_lsn;
   if (OB_FAIL(get_min_dep_lsn(published_min_lsn))) {
     LOG_WARN("CSFetcher: published min_dep_lsn is not available", KR(ret), K(candidate_min_lsn));
-  } else if (ACTIVE == running_mode_) {
-    if (OB_ISNULL(GCTX.sql_proxy_)) {
-      LOG_WARN_RET(OB_ERR_UNEXPECTED,
-                   "CSFetcher: sql_proxy is null, skip persisting active min_dep_lsn",
-                   K(published_min_lsn));
-    } else {
-      int64_t affected = 0;
-      if (OB_FAIL(ObGlobalStatProxy::advance_change_stream_min_dep_lsn(
-                      *GCTX.sql_proxy_, static_cast<int64_t>(published_min_lsn.val_), affected))) {
-        LOG_WARN("CSFetcher: fail to persist active min_dep_lsn",
-                 KR(ret), K(published_min_lsn));
-      } else {
-        LOG_INFO("CSFetcher: active min_dep_lsn refreshed",
-                 K(candidate_min_lsn), K(published_min_lsn), K(affected),
-                 K(current_lsn_), "inflight_tx_count", tx_info_.size());
-      }
-    }
   } else {
-    LOG_INFO("CSFetcher: idle min_dep_lsn refreshed in memory",
+    LOG_INFO("CSFetcher: min_dep_lsn refreshed in memory",
              K(candidate_min_lsn), K(published_min_lsn));
   }
 }
 
-int ObCSFetcher::release_committed_tx(int64_t tx_id)
+int ObCSFetcher::release_committed_tx(const ObCSTxInfo &committed)
 {
   int ret = common::OB_SUCCESS;
   ObCSTxInfo *tx = nullptr;
-  if (OB_FAIL(tx_info_.erase_refactored(tx_id, &tx))) {
-    LOG_WARN("CSFetcher: fail to release_committed_tx erase", KR(ret), K(tx_id));
+  const int64_t key = committed.tx_id_;
+  if (OB_FAIL(tx_info_.erase_refactored(key, &tx))) {
+    LOG_WARN("CSFetcher: fail to release committed tx", KR(ret), K(key));
   } else if (OB_NOT_NULL(tx)) {
-    tx->destroy();
     OB_DELETE(ObCSTxInfo, "CSTxInfo", tx);
   }
   return ret;
 }
 
-// ---------------------------------------------------------------------------
-// extract_ddl_schema_version_// ---------------------------------------------------------------------------
-// extract_ddl_schema_version_: scan DDL tx redo for __all_ddl_operation rows,
-// extract schema_version from the rowkey (single int64 column).
-// ---------------------------------------------------------------------------
-int ObCSFetcher::extract_ddl_schema_version_(ObCSTxInfo *tx, int64_t &schema_version)
-{
-  int ret = common::OB_SUCCESS;
-  schema_version = 0;
-  if (OB_ISNULL(tx)) {
-    ret = OB_INVALID_ARGUMENT;
-    return ret;
-  }
-  for (int64_t r = 0; OB_SUCC(ret) && r < tx->redo_list_.count(); ++r) {
-    const char *buf = tx->redo_list_.at(r).redo_buf_;
-    const int64_t buf_len = tx->redo_list_.at(r).redo_len_;
-    int64_t pos = 0;
-    memtable::ObMemtableMutatorMeta meta;
-    if (OB_FAIL(meta.deserialize(buf, buf_len, pos))) {
-      break;
-    }
-    while (OB_SUCC(ret) && pos < buf_len) {
-      memtable::ObMutatorRowHeader row_header;
-      if (OB_FAIL(row_header.deserialize(buf, buf_len, pos))) {
-        break;
-      }
-      const int64_t row_payload_start = pos;
-      if (row_header.tablet_id_.id() == OB_ALL_DDL_OPERATION_TID) {
-        memtable::ObMemtableMutatorRow mut_row;
-        if (OB_FAIL(mut_row.deserialize(buf, buf_len, pos))) {
-          break;
-        }
-        if (mut_row.rowkey_.get_obj_cnt() >= 1) {
-          int64_t sv = 0;
-          if (OB_FAIL(mut_row.rowkey_.get_obj_ptr()[0].get_int(sv))) {
-            LOG_WARN("CSFetcher: fail to get_int from rowkey", KR(ret));
-          } else if (sv > schema_version) {
-            schema_version = sv;
-          }
-        }
-      } else {
-        int32_t entry_len = 0;
-        if (OB_FAIL(common::serialization::decode_i32(buf, buf_len, pos, &entry_len))) {
-          break;
-        }
-        pos = row_payload_start + static_cast<int64_t>(entry_len);
-        if (OB_UNLIKELY(pos < 0 || pos > buf_len)) {
-          ret = common::OB_ERR_UNEXPECTED;
-        }
-      }
-    }
-  }
-  if (OB_SUCC(ret) && schema_version <= 0) {
-    ret = OB_ENTRY_NOT_EXIST;
-    LOG_DEBUG("CSFetcher: no __all_ddl_operation row found in DDL redo", KR(ret), K(tx->tx_id_));
-  }
-  return ret;
-}
-
-// ---------------------------------------------------------------------------
-// get_or_create_tx_info_: shared by handle_redo_log_ and MDS DDL branch.
-// ---------------------------------------------------------------------------
-int ObCSFetcher::get_or_create_tx_info_(int64_t tid, const wal::LSN &lsn, ObCSTxInfo *&tx)
+int ObCSFetcher::enqueue_native_commit(
+    const int64_t schema_version,
+    ::rust::Box<native_tx::ChangeRowReaderHandle> &reader,
+    const std::shared_ptr<const NativeChangeCheckpoint> &checkpoint)
 {
   int ret = OB_SUCCESS;
-  tx = nullptr;
-  if (OB_FAIL(tx_info_.get_refactored(tid, tx))) {
-    if (OB_HASH_NOT_EXIST == ret) {
-      ret = OB_SUCCESS;
-      tx = OB_NEW(ObCSTxInfo, "CSTxInfo");
-      if (OB_ISNULL(tx)) {
-        ret = OB_ALLOCATE_MEMORY_FAILED;
-      } else {
-        tx->tx_id_ = tid;
-        tx->start_lsn_ = lsn;
-        if (OB_FAIL(tx_info_.set_refactored(tid, tx))) {
-          tx->destroy();
-          OB_DELETE(ObCSTxInfo, "CSTxInfo", tx);
-          tx = nullptr;
-        }
-      }
-    } else {
-    }
-  }
-  return ret;
-}
-
-// ---------------------------------------------------------------------------
-// Transaction log handlers
-// ---------------------------------------------------------------------------
-
-int ObCSFetcher::handle_redo_log_(
-    const transaction::ObTransID &tx_id,
-    const char *mutator_buf,
-    int64_t mutator_size,
-    const wal::LSN &lsn)
-{
-  int ret = common::OB_SUCCESS;
   ObCSTxInfo *tx = nullptr;
-  int64_t tid = tx_id.get_id();
-
-  if (mutator_size <= 0 || mutator_size > CS_FETCHER_MAX_REDO_MUTATOR_SIZE) {
+  const auto entry = reader->commit_info();
+  const wal::LSN first_lsn(entry.first_lsn);
+  constexpr uint64_t max_signed = std::numeric_limits<int64_t>::max();
+  if (!is_inited_ || OB_ISNULL(dispatcher_)) {
+    ret = OB_NOT_INIT;
+  } else if (!checkpoint || !checkpoint->tablet_.is_valid() || checkpoint->key_.empty()
+             || !reader->is_exact_batch(*checkpoint->proposal_)
+             || checkpoint->expected_.code != native_tx::Code::Ok || !checkpoint->expected_.found
+             || entry.code != native_tx::Code::Ok
+             || entry.tx_id == 0 || entry.tx_id > max_signed
+             || entry.commit_version == 0 || entry.commit_version > max_signed
+             || schema_version <= 0
+             || !first_lsn.is_valid()) {
     ret = OB_INVALID_ARGUMENT;
-    return ret;
-  }
-
-  if (OB_FAIL(get_or_create_tx_info_(tid, lsn, tx))) {
-    // error already logged
-  } else if (OB_NOT_NULL(tx)) {
-    char *buf = static_cast<char *>(common::ob_malloc(mutator_size, "CSRedoBuf"));
-    if (OB_ISNULL(buf)) {
-      ret = OB_ALLOCATE_MEMORY_FAILED;
-      LOG_WARN("CSFetcher: fail to alloc redo buf", KR(ret), K(mutator_size));
-    } else {
-      MEMCPY(buf, mutator_buf, mutator_size);
-      ObCSRedoRecord rec;
-      rec.redo_buf_ = buf;
-      rec.redo_len_ = mutator_size;
-      if (OB_FAIL(tx->redo_list_.push_back(rec))) {
-        LOG_WARN("CSFetcher: fail to push redo record", KR(ret), K(tid));
-        common::ob_free(buf);
+  } else if (OB_ISNULL(tx = OB_NEW(ObCSTxInfo, common::ObMemAttr("CSTxInfo")))) {
+    ret = OB_ALLOCATE_MEMORY_FAILED;
+  } else {
+    tx->tx_id_ = entry.tx_id;
+    tx->commit_version_ = entry.commit_version;
+    tx->start_lsn_ = first_lsn;
+    tx->schema_version_ = schema_version;
+    tx->native_reader_.emplace(std::move(reader));
+    tx->native_checkpoint_ = checkpoint;
+    const int64_t key = tx->tx_id_;
+    if (OB_FAIL(tx_info_.set_refactored(key, tx))) {
+    } else if (OB_FAIL(dispatcher_->push(tx))) {
+      const int erase_ret = tx_info_.erase_refactored(key);
+      if (OB_SUCCESS != erase_ret) {
+        LOG_ERROR("CSFetcher: failed to undo native queue registration", KR(erase_ret), K(key));
+        ob_abort();
       }
     }
-  }
-  return ret;
-}
-
-int ObCSFetcher::handle_commit_log_(
-    const transaction::ObTransID &tx_id,
-    const SCN &commit_version)
-{
-  int ret = common::OB_SUCCESS;
-  ObCSTxInfo *tx = nullptr;
-  int64_t tid = tx_id.get_id();
-
-  if (OB_FAIL(tx_info_.get_refactored(tid, tx))) {
-    if (OB_HASH_NOT_EXIST == ret) {
-      ret = OB_SUCCESS;
-    } else {
-      LOG_WARN("CSFetcher: fail to get tx_info on commit", KR(ret), K(tid));
-    }
-  } else if (OB_NOT_NULL(tx)) {
-    tx->commit_version_ = commit_version.get_val_for_gts();
-    if (tx->is_ddl_) {
-      // DDL transaction: extract schema_version from __all_ddl_operation redo, then discard.
-      int64_t ddl_schema_version = 0;
-      int ddl_ret = extract_ddl_schema_version_(tx, ddl_schema_version);
-      if (OB_SUCCESS == ddl_ret && ddl_schema_version > 0) {
-        current_schema_version_ = ddl_schema_version;
-        LOG_INFO("CSFetcher: DDL commit, schema_version advanced",
-                 K(tid), K(ddl_schema_version), K(current_schema_version_));
-      } else {
-        LOG_DEBUG("CSFetcher: DDL commit, extract schema_version failed, unchanged",
-                  KR(ddl_ret), K(tid), K(current_schema_version_));
-      }
-      tx_info_.erase_refactored(tid);
-      tx->destroy();
+    if (OB_FAIL(ret)) {
+      reader = std::move(*tx->native_reader_);
       OB_DELETE(ObCSTxInfo, "CSTxInfo", tx);
-      total_tx_committed_++;
-    } else {
-      // DML transaction: assign current schema_version and push to Dispatcher.
-      // tx_info_ erase is deferred to release_committed_tx() called by Dispatcher
-      // after Worker finishes processing the batch.
-      tx->schema_version_ = current_schema_version_;
-      if (OB_ISNULL(dispatcher_)) {
-        ret = OB_ERR_UNEXPECTED;
-        LOG_ERROR("CSFetcher: dispatcher_ is null", KR(ret));
-      } else if (OB_FAIL(dispatcher_->push(tx))) {
-        // Keep tx_info_ intact.  The iterator is rewound to current_lsn_ and
-        // retries this commit; deleting here would turn that retry into a
-        // successful no-op and lose the transaction.
-        LOG_WARN("CSFetcher: fail to push tx to dispatcher, keep tx for retry", KR(ret), K(tid));
-      } else {
-        total_tx_committed_++;
-      }
     }
   }
   return ret;
 }
-
-int ObCSFetcher::handle_abort_log_(const transaction::ObTransID &tx_id)
-{
-  int ret = common::OB_SUCCESS;
-  ObCSTxInfo *tx = nullptr;
-  int64_t tid = tx_id.get_id();
-
-  if (OB_FAIL(tx_info_.erase_refactored(tid, &tx))) {
-    if (OB_HASH_NOT_EXIST == ret) {
-      ret = OB_SUCCESS; // Skip silently.
-    } else {
-      LOG_WARN("CSFetcher: fail to erase tx on abort", KR(ret), K(tid));
-    }
-  } else if (OB_NOT_NULL(tx)) {
-    tx->destroy();
-    OB_DELETE(ObCSTxInfo, "CSTxInfo", tx);
-  }
-  return ret;
-}
-
-int ObCSFetcher::handle_rollback_to_log_(
-    const transaction::ObTransID &tx_id,
-    const transaction::ObTxSEQ &from,
-    const transaction::ObTxSEQ &to)
-{
-  int ret = common::OB_SUCCESS;
-  ObCSTxInfo *tx = nullptr;
-  int64_t tid = tx_id.get_id();
-
-  if (OB_FAIL(tx_info_.get_refactored(tid, tx))) {
-    if (OB_HASH_NOT_EXIST == ret) {
-      ret = OB_SUCCESS; // Skip silently.
-    } else {
-      LOG_WARN("CSFetcher: fail to get tx_info on rollback_to", KR(ret), K(tid));
-    }
-  } else if (OB_NOT_NULL(tx)) {
-    ObCSRollbackRange range(to, from);
-    if (OB_FAIL(tx->rollback_list_.push_back(range))) {
-      LOG_WARN("CSFetcher: fail to push rollback range", KR(ret), K(tid), K(from), K(to));
-    }
-  }
-  return ret;
-}
-
-// ---------------------------------------------------------------------------
-// Main Fetcher loop
-// ---------------------------------------------------------------------------
 
 void ObCSFetcher::run1()
 {
@@ -1046,6 +1158,18 @@ void ObCSFetcher::run1()
       } else if (schema_ret != OB_IN_STOP_STATE) {
         LOG_WARN("CSFetcher: refresh async schema state failed", KR(schema_ret));
       }
+    }
+
+    // An outstanding dispatch serializes row delivery, but foreground writes
+    // can use a refreshed schema while the durable replay position stays pinned.
+    if (native_source_ && native_source_->outstanding_) {
+      const int completed = finish_native_delivery_();
+      if (completed != OB_SUCCESS && completed != OB_EAGAIN) {
+        LOG_WARN("CSFetcher: reopening after native acknowledgement failure", KR(completed));
+        unbind_log_();
+        iter_ready = false;
+      }
+      continue;
     }
 
     // Refresh the cached min_dep_lsn regardless of mode.  ACTIVE also persists
@@ -1094,192 +1218,45 @@ void ObCSFetcher::run1()
       }
     }
 
-    if (OB_FAIL(next_log_())) {
+    // The standby catalog cursor can be replaced when promotion publishes an Engine.
+    if (!native_source_ && REACH_TIME_INTERVAL(CS_FETCHER_INIT_FAIL_SLEEP_US)) {
+      const int open_ret = open_native_source_();
+      if (open_ret != OB_SUCCESS && open_ret != OB_ENTRY_NOT_EXIST) {
+        LOG_WARN("CSFetcher: native source promotion not ready", KR(open_ret));
+      }
+    }
+    native_tx::CatalogPoll native_entry{};
+    if (OB_FAIL(next_log_(native_entry))) {
       if (OB_ITER_END == ret || has_set_stop()) {
         continue;
       }
+      if (native_source_) {
+        LOG_WARN("CSFetcher: reopening native row source from durable position", KR(ret));
+      }
       unbind_log_();
       iter_ready = false;
       usleep(CS_FETCHER_ITER_ERR_SLEEP_US);
       continue;
-    }
-
-    const char *buf = nullptr;
-    int64_t buf_len = 0;
-    SCN scn;
-    wal::LSN lsn;
-    if (OB_FAIL(iter_.get_entry(buf, buf_len, scn, lsn))) {
-      unbind_log_();
-      iter_ready = false;
+    } else if (native_source_) {
       continue;
     }
 
-    const wal::LSN entry_end_lsn = iter_.get_entry_end_lsn();
-
-    // Pre-check: only process transaction logs.
-    logservice::ObLogBaseHeader base_header;
-    int64_t header_pos = 0;
-    if (OB_FAIL(base_header.deserialize(buf, buf_len, header_pos))) {
-      unbind_log_();
-      iter_ready = false;
-      continue;
-    }
-    if (base_header.get_log_type() != logservice::ObLogBaseType::TRANS_SERVICE_LOG_BASE_TYPE) {
-      // Not a transaction log — skip.
-      current_lsn_ = entry_end_lsn;
-      current_scn_ = scn;
-      ATOMIC_STORE(&processed_end_lsn_, static_cast<int64_t>(entry_end_lsn.val_));
-      continue;
-    }
-
-    // Deserialize the transaction log block.
-    transaction::ObTxLogBlock tx_log_block;
-    if (OB_FAIL(tx_log_block.init_for_replay(buf, buf_len))) {
-      LOG_WARN("CSFetcher: fail to init_for_replay", KR(ret), K(lsn));
-      unbind_log_();
-      iter_ready = false;
-      continue;
-    }
-
-    const transaction::ObTxLogBlockHeader &block_header = tx_log_block.get_header();
-    // Log filter: only consume logs with has_async_index (tables with async vector index or DDL).
-    if (!block_header.has_async_index()) {
-      LOG_DEBUG("CSFetcher: skip log without has_async_index", K(lsn));
-      current_lsn_ = entry_end_lsn;
-      current_scn_ = scn;
-      ATOMIC_STORE(&processed_end_lsn_, static_cast<int64_t>(entry_end_lsn.val_));
-      continue;
-    }
-
-    const transaction::ObTransID tx_id = block_header.get_tx_id();
-    current_processing_tx_id_ = tx_id;
-
-    // Iterate transaction log entries within this block.
-    transaction::ObTxLogHeader tx_header;
-    while (OB_SUCC(ret)) {
-      if (OB_FAIL(tx_log_block.get_next_log(tx_header))) {
-        if (OB_ITER_END == ret) {
-          ret = OB_SUCCESS;
-          break;
-        }
-        break;
+    if (native_entry.schema_version > INT64_MAX) {
+      ret = OB_INVALID_DATA;
+    } else {
+      if (native_entry.kind == native_tx::CatalogPollKind::Schema) {
+        const int64_t committed_version = static_cast<int64_t>(native_entry.schema_version);
+        current_schema_version_ = std::max(current_schema_version_, committed_version);
+        LOG_INFO("CSFetcher: applied native catalog boundary",
+                 "lsn", native_entry.lsn, "scn", native_entry.scn,
+                 K(committed_version), K(current_schema_version_));
       }
-
-      const transaction::ObTxLogType log_type = tx_header.get_tx_log_type();
-      switch (log_type) {
-        case transaction::ObTxLogType::TX_REDO_LOG: {
-          transaction::ObTxRedoLog redo_log;
-          if (OB_FAIL(tx_log_block.deserialize_log_body(redo_log))) {
-            LOG_WARN("CSFetcher: fail to deserialize redo", KR(ret), K(lsn));
-          } else {
-            const char *mutator_buf = redo_log.get_replay_mutator_buf();
-            const int64_t mutator_size = redo_log.get_mutator_size();
-            if (OB_NOT_NULL(mutator_buf) && mutator_size > 0) {
-              if (OB_FAIL(handle_redo_log_(tx_id, mutator_buf, mutator_size, lsn))) {
-                LOG_WARN("CSFetcher: fail to handle_redo_log", KR(ret), K(tx_id), K(lsn));
-              } else {
-                // Fires after a DML redo log is processed; tx_info_ entry (in_dispatch_time_==0)
-                // exists and commit log not yet consumed.  Used in regression tests for the
-                // ACTIVE->IDLE cleanup of orphaned DML tx_info_.
-                DEBUG_SYNC(CS_FETCHER_AFTER_DML_REDO_LOG);
-              }
-            }
-          }
-          break;
-        }
-        case transaction::ObTxLogType::TX_MULTI_DATA_SOURCE_LOG: {
-          transaction::ObTxMultiDataSourceLog mds_log;
-          if (OB_FAIL(tx_log_block.deserialize_log_body(mds_log))) {
-            LOG_WARN("CSFetcher: fail to deserialize MDS log", KR(ret), K(lsn));
-          } else {
-            const transaction::ObTxBufferNodeArray &mds_data = mds_log.get_data();
-            for (int64_t i = 0; i < mds_data.count(); ++i) {
-              if (mds_data.at(i).get_data_source_type()
-                  == transaction::ObTxDataSourceType::DDL_TRANS) {
-                ObCSTxInfo *tx = nullptr;
-                int64_t tid = tx_id.get_id();
-                if (OB_FAIL(get_or_create_tx_info_(tid, lsn, tx))) {
-                  LOG_WARN("CSFetcher: fail to get tx_info on MDS DDL", KR(ret), K(tid));
-                } else if (OB_NOT_NULL(tx)) {
-                  tx->is_ddl_ = true;
-                  // Fires after DDL_TRANS MDS log is processed; tx_info_ entry (is_ddl_=true,
-                  // in_dispatch_time_==0) exists and commit log not yet consumed.  Used in
-                  // regression tests for the ACTIVE->IDLE cleanup of orphaned DDL tx_info_.
-                  DEBUG_SYNC(CS_FETCHER_AFTER_DDL_MDS_LOG);
-                }
-                break;
-              }
-            }
-          }
-          break;
-        }
-        case transaction::ObTxLogType::TX_COMMIT_LOG: {
-          transaction::ObTxCommitLogTempRef tmp_ref;
-          transaction::ObTxCommitLog commit_log(tmp_ref);
-          if (OB_FAIL(tx_log_block.deserialize_log_body(commit_log))) {
-            LOG_WARN("CSFetcher: fail to deserialize commit", KR(ret), K(lsn));
-          } else {
-            const int64_t cv_in_log = commit_log.get_commit_version().get_val_for_logservice();
-            SCN commit_version;
-            if (transaction::ObTransVersion::INVALID_TRANS_VERSION == cv_in_log) {
-              commit_version = scn;
-            } else {
-              commit_version = commit_log.get_commit_version();
-            }
-            if (OB_FAIL(handle_commit_log_(tx_id, commit_version))) {
-              LOG_WARN("CSFetcher: fail to handle_commit_log", KR(ret), K(tx_id), K(lsn));
-            }
-          }
-          break;
-        }
-        case transaction::ObTxLogType::TX_ABORT_LOG: {
-          transaction::ObTxAbortLogTempRef tmp_ref;
-          transaction::ObTxAbortLog abort_log(tmp_ref);
-          if (OB_FAIL(tx_log_block.deserialize_log_body(abort_log))) {
-            LOG_WARN("CSFetcher: fail to deserialize abort", KR(ret), K(lsn));
-          } else if (OB_FAIL(handle_abort_log_(tx_id))) {
-            LOG_WARN("CSFetcher: fail to handle_abort_log", KR(ret), K(tx_id), K(lsn));
-          }
-          break;
-        }
-        case transaction::ObTxLogType::TX_ROLLBACK_TO_LOG: {
-          transaction::ObTxRollbackToLog rollback_log;
-          if (OB_FAIL(tx_log_block.deserialize_log_body(rollback_log))) {
-            LOG_WARN("CSFetcher: fail to deserialize rollback_to", KR(ret), K(lsn));
-          } else {
-            if (OB_FAIL(handle_rollback_to_log_(tx_id,
-                                                 rollback_log.get_from(),
-                                                 rollback_log.get_to()))) {
-              LOG_WARN("CSFetcher: fail to handle_rollback_to", KR(ret), K(tx_id), K(lsn));
-            }
-          }
-          break;
-        }
-        default:
-          break;
-      }
+      ret = publish_native_progress_(native_entry.end_lsn, native_entry.scn);
     }
-
-    // Publish progress only after every operation in this log entry succeeds.
-    // On failure re-seek from the last successfully published end LSN.
     if (OB_FAIL(ret)) {
       unbind_log_();
       iter_ready = false;
-      LOG_WARN("CSFetcher: log entry processing failed, retry from last processed LSN",
-               KR(ret), K(lsn), K(current_lsn_));
       usleep(CS_FETCHER_ITER_ERR_SLEEP_US);
-      continue;
-    } else {
-      current_lsn_ = entry_end_lsn;
-      current_scn_ = scn;
-      ATOMIC_STORE(&processed_end_lsn_, static_cast<int64_t>(entry_end_lsn.val_));
-    }
-
-    if (REACH_TIME_INTERVAL(CS_FETCHER_PROGRESS_LOG_INTERVAL_US)) {
-      LOG_INFO("CSFetcher: progress",
-               "mode", running_mode_ == ACTIVE ? "ACTIVE" : "IDLE",
-               K(current_lsn_), K(current_scn_), K(total_tx_committed_),
-               K(current_schema_version_), "inflight_tx_count", tx_info_.size());
     }
   }
 

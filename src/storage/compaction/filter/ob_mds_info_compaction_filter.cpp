@@ -57,7 +57,7 @@ int ObMdsInfoCompactionFilter::filter(
     filter_ret = FILTER_RET_NOT_CHANGE;
      // for debug, remove later
   }
-  return OB_SUCCESS;
+  return ret;
 }
 
 

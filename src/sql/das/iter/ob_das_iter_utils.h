@@ -57,7 +57,6 @@ public:
                                        const ObDASBaseCtDef *attach_ctdef,
                                        ObDASBaseRtDef *attach_rtdef,
                                        const ObDASRelatedTabletID &related_tablet_ids,
-                                       transaction::ObTxDesc *trans_desc,
                                        transaction::ObTxReadSnapshot *snapshot,
                                        common::ObIAllocator &alloc,
                                        ObDASIter *&iter_tree);
@@ -127,7 +126,6 @@ private:
                                              const ObDASBaseCtDef *input_ctdef,
                                              ObDASBaseRtDef *input_rtdef,
                                              const ObDASRelatedTabletID &related_tablet_ids,
-                                             transaction::ObTxDesc *trans_desc,
                                              transaction::ObTxReadSnapshot *snapshot,
                                              ObDASScanIter *&data_table_tree,
                                              ObDASIter *&iter_tree);
@@ -138,7 +136,6 @@ private:
                                         const ObDASBaseCtDef *attach_ctdef,
                                         ObDASBaseRtDef *attach_rtdef,
                                         const ObDASRelatedTabletID &related_tablet_ids,
-                                        transaction::ObTxDesc *trans_desc,
                                         transaction::ObTxReadSnapshot *snapshot,
                                         ObDASIter *&iter_tree);
 
@@ -151,7 +148,6 @@ private:
                                           const ObDASBaseCtDef *attach_ctdef,
                                           ObDASBaseRtDef *attach_rtdef,
                                           const ObDASRelatedTabletID &related_tablet_ids,
-                                          transaction::ObTxDesc *trans_desc,
                                           transaction::ObTxReadSnapshot *snapshot,
                                           const ObTabletID &lookup_tablet_id,
                                           ObDASIter *index_table_sub_tree,
@@ -167,7 +163,6 @@ private:
                                       const ObDASBaseCtDef *attach_ctdef,
                                       ObDASBaseRtDef *attach_rtdef,
                                       const ObDASRelatedTabletID &related_tablet_ids,
-                                      transaction::ObTxDesc *trans_desc,
                                       transaction::ObTxReadSnapshot *snapshot,
                                       ObDASIter *&iter_tree);
 
@@ -182,7 +177,6 @@ private:
                                         const ObDASBaseCtDef *attach_ctdef,
                                         ObDASBaseRtDef *attach_rtdef,
                                         const ObDASRelatedTabletID &related_tablet_ids,
-                                        transaction::ObTxDesc *trans_desc,
                                         transaction::ObTxReadSnapshot *snapshot,
                                         ObDASIter *&iter_tree,
                                         bool is_vec_pre_filter = false);
@@ -191,7 +185,6 @@ private:
                                         const ObDASBaseCtDef *attach_ctdef,
                                         ObDASBaseRtDef *attach_rtdef,
                                         const ObDASRelatedTabletID &related_tablet_ids,
-                                        transaction::ObTxDesc *trans_desc,
                                         transaction::ObTxReadSnapshot *snapshot,
                                         ObDASIter *&iter_tree);
   static int create_function_lookup_tree(ObTableScanParam &scan_param,
@@ -199,7 +192,6 @@ private:
                                          const ObDASBaseCtDef *attach_ctdef,
                                          ObDASBaseRtDef *attach_rtdef,
                                          const ObDASRelatedTabletID &related_tablet_ids,
-                                         transaction::ObTxDesc *trans_desc,
                                          transaction::ObTxReadSnapshot *snapshot,
                                          ObDASIter *&iter_tree);
   static int create_match_iter_tree(ObTableScanParam &scan_param,
@@ -207,7 +199,6 @@ private:
                                     const ObDASBaseCtDef *attach_ctdef,
                                     ObDASBaseRtDef *attach_rtdef,
                                     const ObDASRelatedTabletID &related_tablet_ids,
-                                    transaction::ObTxDesc *trans_desc,
                                     transaction::ObTxReadSnapshot *snapshot,
                                     ObDASIter *&iter_tree);
   static int create_doc_id_scan_sub_tree(ObTableScanParam &scan_param,
@@ -215,7 +206,6 @@ private:
                                          const ObDASDocIdMergeCtDef *merge_ctdef,
                                          ObDASDocIdMergeRtDef *merge_rtdef,
                                          const ObDASRelatedTabletID &related_tablet_ids,
-                                         transaction::ObTxDesc *trans_desc,
                                          transaction::ObTxReadSnapshot *snapshot,
                                          ObDASScanIter *&data_table_tree,
                                          ObDASIter *&iter_tree);
@@ -225,7 +215,6 @@ private:
                                       const ObDASVIdMergeCtDef *merge_ctdef,
                                       ObDASVIdMergeRtDef *merge_rtdef,
                                       const ObDASRelatedTabletID &related_tablet_ids,
-                                      transaction::ObTxDesc *trans_desc,
                                       transaction::ObTxReadSnapshot *snapshot,
                                       ObDASScanIter *&data_table_tree,
                                       ObDASIter *&iter_tree);
@@ -235,7 +224,6 @@ private:
                                             const ObDASDomainIdMergeCtDef *merge_ctdef,
                                             ObDASDomainIdMergeRtDef *merge_rtdef,
                                             const ObDASRelatedTabletID &related_tablet_ids,
-                                            transaction::ObTxDesc *trans_desc,
                                             transaction::ObTxReadSnapshot *snapshot,
                                             ObDASScanIter *&data_table_tree,
                                             ObDASIter *&iter_tree);
@@ -247,7 +235,6 @@ private:
                                            const ObDASRelatedTabletID &related_tablet_ids,
                                            const bool &doc_id_lookup_keep_order,
                                            const bool &main_lookup_keep_order,
-                                           transaction::ObTxDesc *trans_desc,
                                            transaction::ObTxReadSnapshot *snapshot,
                                            ObDASIter *doc_id_iter,
                                            ObDASIter *&domain_lookup_result);
@@ -257,7 +244,6 @@ private:
                                     const ObDASBaseCtDef *attach_ctdef,
                                     ObDASBaseRtDef *attach_rtdef,
                                     const ObDASRelatedTabletID &related_tablet_ids,
-                                    transaction::ObTxDesc *trans_desc,
                                     transaction::ObTxReadSnapshot *snapshot,
                                     ObDASIter *&iter_tree,
                                     const bool in_vec_pre_filter = false);
@@ -267,7 +253,6 @@ private:
                                     const ObDASBaseCtDef *attach_ctdef,
                                     ObDASBaseRtDef *attach_rtdef,
                                     const ObDASRelatedTabletID &related_tablet_ids,
-                                    transaction::ObTxDesc *trans_desc,
                                     transaction::ObTxReadSnapshot *snapshot,
                                     ObDASIter *&iter_tree,
                                     const bool in_vec_pre_filter = false);
@@ -276,7 +261,6 @@ private:
                                     const ObDASBaseCtDef *attach_ctdef,
                                     ObDASBaseRtDef *attach_rtdef,
                                     const ObDASRelatedTabletID &related_tablet_ids,
-                                    transaction::ObTxDesc *trans_desc,
                                     transaction::ObTxReadSnapshot *snapshot,
                                     ObDASIter *&iter_tree);
   static int create_vec_func_indexback_sub_tree(ObTableScanParam &scan_param,
@@ -288,7 +272,6 @@ private:
                                                 const ObDASBaseCtDef *attach_ctdef,
                                                 ObDASBaseRtDef *attach_rtdef,
                                                 const ObDASRelatedTabletID &related_tablet_ids,
-                                                transaction::ObTxDesc *trans_desc,
                                                 transaction::ObTxReadSnapshot *snapshot,
                                                 ObDASIter *index_iter,
                                                 ObDASCacheLookupIter *&lookup_iter,
@@ -299,7 +282,6 @@ private:
                                     const ObDASBaseCtDef *attach_ctdef,
                                     ObDASBaseRtDef *attach_rtdef,
                                     const ObDASRelatedTabletID &related_tablet_ids,
-                                    transaction::ObTxDesc *trans_desc,
                                     transaction::ObTxReadSnapshot *snapshot,
                                     ObDASIter *&iter_tree);
   static int create_vec_pre_filter_tree(ObTableScanParam &scan_param,
@@ -310,7 +292,6 @@ private:
                                         ObDASBaseRtDef *inv_idx_rtdef,
                                         const ObDASScanCtDef *data_table_ctdef,
                                         const ObDASRelatedTabletID &related_tablet_ids,
-                                        transaction::ObTxDesc *trans_desc,
                                         transaction::ObTxReadSnapshot *snapshot,
                                         ObDASIter *&pre_iter_tree,
                                         bool& need_index_back);
@@ -319,7 +300,6 @@ private:
                                         const ObDASBaseCtDef *attach_ctdef,
                                         ObDASBaseRtDef *attach_rtdef,
                                         const ObDASRelatedTabletID &related_tablet_ids,
-                                        transaction::ObTxDesc *trans_desc,
                                         transaction::ObTxReadSnapshot *snapshot,
                                         ObDASIter *&iter_tree);
   static int create_vec_spiv_lookup_tree(ObTableScanParam &scan_param,
@@ -327,7 +307,6 @@ private:
                                          const ObDASBaseCtDef *attach_ctdef,
                                          ObDASBaseRtDef *attach_rtdef,
                                          const ObDASRelatedTabletID &related_tablet_ids,
-                                         transaction::ObTxDesc *trans_desc,
                                          transaction::ObTxReadSnapshot *snapshot,
                                          ObDASIter *&iter_tree);
   static int create_text_retrieval_sub_tree(common::ObIAllocator &alloc,
@@ -335,7 +314,6 @@ private:
                                             ObDASIRScanRtDef *ir_scan_rtdef,
                                             const ObDASFTSTabletID &related_tablet_ids,
                                             const bool is_func_lookup,
-                                            transaction::ObTxDesc *trans_desc,
                                             transaction::ObTxReadSnapshot *snapshot,
                                             ObDASIter *&retrieval_result);
 
@@ -344,7 +322,6 @@ private:
                                    const ObDASIREsScoreCtDef *match_ctdef,
                                    ObDASIREsScoreRtDef *match_rtdef,
                                    const ObDASRelatedTabletID &related_tablet_ids,
-                                   transaction::ObTxDesc *trans_desc,
                                    transaction::ObTxReadSnapshot *snapshot,
                                    ObDASIter *&match_result);
 
@@ -353,7 +330,6 @@ private:
                                               const ObDASIREsMatchCtDef *match_part_score_ctdef,
                                               ObDASIREsMatchRtDef *match_part_score_rtdef,
                                               const ObDASRelatedTabletID &related_tablet_ids,
-                                              transaction::ObTxDesc *trans_desc,
                                               transaction::ObTxReadSnapshot *snapshot,
                                               ObDASIter *&match_result);
 
@@ -388,7 +364,6 @@ private:
                                           const ObDASBaseCtDef *attach_ctdef,
                                           ObDASBaseRtDef *attach_rtdef,
                                           const ObDASRelatedTabletID &related_tablet_ids,
-                                          transaction::ObTxDesc *tx_desc,
                                           transaction::ObTxReadSnapshot *snapshot,
                                           ObDASIter *&iter_tree);
 
@@ -397,7 +372,6 @@ private:
                                          const ObDASBaseCtDef *ctdef,
                                          ObDASBaseRtDef *rtdef,
                                          const ObDASRelatedTabletID &related_tablet_ids,
-                                         transaction::ObTxDesc *tx_desc,
                                          transaction::ObTxReadSnapshot *snapshot,
                                          ObDASIter *&iter);
   static int create_functional_lookup_sub_tree(ObTableScanParam &scan_param,
@@ -406,7 +380,6 @@ private:
                                                ObDASFuncLookupRtDef *table_lookup_rtdef,
                                                const ObDASRelatedTabletID &related_tablet_ids,
                                                const bool &lookup_keep_order,
-                                               transaction::ObTxDesc *trans_desc,
                                                transaction::ObTxReadSnapshot *snapshot,
                                                ObDASIter *&fun_lookup_result);
 
@@ -416,7 +389,6 @@ private:
                                           ObDASBaseRtDef *index_rtdef,
                                           const ObDASScanCtDef *lookup_ctdef,
                                           ObDASScanRtDef *lookup_rtdef,
-                                          transaction::ObTxDesc *trans_desc,
                                           transaction::ObTxReadSnapshot *snapshot,
                                           ObDASIter *index_iter,
                                           const ObTabletID &lookup_tablet_id,
@@ -429,7 +401,6 @@ private:
                                           common::ObIAllocator &alloc,
                                           const ObDASBaseCtDef *attach_ctdef,
                                           ObDASBaseRtDef *attach_rtdef,
-                                          transaction::ObTxDesc *trans_desc,
                                           transaction::ObTxReadSnapshot *snapshot,
                                           ObDASIter *index_iter,
                                           const ObDASRelatedTabletID &related_tablet_ids,

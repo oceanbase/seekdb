@@ -17,7 +17,6 @@
 #define USING_LOG_PREFIX SQL_ENG
 #include "sql/engine/expr/ob_expr_transaction_id.h"
 #include "sql/engine/ob_exec_context.h"
-#include "sql/engine/ob_exec_context.h"
 
 using namespace oceanbase::common;
 namespace oceanbase
@@ -55,8 +54,7 @@ int ObExprTransactionId::eval_transaction_id(const ObExpr &expr, ObEvalCtx &ctx,
   if (OB_ISNULL(session_info = ctx.exec_ctx_.get_my_session())) {
     ret = OB_ERR_UNEXPECTED;
   } else {
-    const transaction::ObTxDesc *txdesc = session_info->get_tx_desc();
-    const int64_t tx_id = data_plane::tx_desc_id(txdesc).get_id();
+    const int64_t tx_id = session_info->get_tx_id().get_id();
     if (ObUInt64Type == expr.datum_meta_.type_) { // unsigned integer result
       expr_datum.set_uint(tx_id);
     } else { // numeric result

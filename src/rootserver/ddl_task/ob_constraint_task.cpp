@@ -15,7 +15,9 @@
  */
 
 #define USING_LOG_PREFIX RS
+#include "storage/tablelock/ob_table_lock_owner_id.h"
 #include "ob_constraint_task.h"
+#include "data_plane/transaction/ob_tx_control.h"
 #include <inttypes.h>
 #include "share/rc/ob_server_runtime.h"
 #include "share/ob_local_ddl_serial_call.h"
@@ -633,7 +635,10 @@ int ObConstraintTask::wait_trans_end()
     } else if (persisted_snapshot > 0) {
       // a persisted snapshot found, do not hold the new one repeatedly.
       FLOG_INFO("found a persisted snapshot in inner table", K(task_id_), K(persisted_snapshot), K(new_fetched_snapshot));
-    } else if (OB_FAIL(hold_snapshot(trans, new_fetched_snapshot))) {
+    // The write-schema floor has drained writers using the old schema.
+    // Validation can use a fresh read view because subsequent writes enforce the check.
+    } else if (!(task_type_ == DDL_CHECK_CONSTRAINT && oceanbase::data_plane::local_transaction_engine_selected())
+               && OB_FAIL(hold_snapshot(trans, new_fetched_snapshot))) {
       if (OB_SNAPSHOT_DISCARDED == ret) {
         wait_trans_ctx_.reset();
       } else {
@@ -807,7 +812,7 @@ int ObConstraintTask::release_ddl_locks()
   } else if (OB_ISNULL(GCTX.sql_proxy_)) {
     ret = OB_INVALID_ARGUMENT;
   } else if (OB_FAIL(trans.start(GCTX.sql_proxy_))) {
-  } else if (OB_FAIL(owner_id.convert_from_value(ObLockOwnerType::DEFAULT_OWNER_TYPE,
+  } else if (OB_FAIL(owner_id.convert_from_value(transaction::tablelock::ObLockOwnerType::DEFAULT_OWNER_TYPE,
                                                  task_id_))) {
   } else if (OB_FAIL(ObDDLLock::unlock_for_common_ddl(*table_schema,
                                                       owner_id,
@@ -833,11 +838,12 @@ int ObConstraintTask::release_ddl_locks()
 int ObConstraintTask::cleanup_impl()
 {
   int ret = OB_SUCCESS;
-  int tmp_ret = OB_SUCCESS;
+  const bool local_check = task_type_ == DDL_CHECK_CONSTRAINT
+      && oceanbase::data_plane::local_transaction_engine_selected();
   if (OB_UNLIKELY(!is_inited_)) {
     ret = OB_NOT_INIT;
-  } else if (snapshot_version_ > 0 && OB_FAIL(release_snapshot(snapshot_version_))) {
-  } else if (OB_FAIL(release_ddl_locks())) {
+  } else if (!local_check && snapshot_version_ > 0 && OB_FAIL(release_snapshot(snapshot_version_))) {
+  } else if (!local_check && OB_FAIL(release_ddl_locks())) {
   } else if (OB_FAIL(report_error_code())) {
   }
 
@@ -1155,7 +1161,9 @@ int ObConstraintTask::set_check_constraint_validated()
             }
             DEBUG_SYNC(CONSTRAINT_BEFORE_SET_CHECK_CONSTRAINT_VALIDATED_BEFORE_ALTER_TABLE);
             if (OB_FAIL(ret)) {
-            } else if (OB_FAIL(share::local_ddl_serial_call([&]{ return ::oceanbase::share::server_service<::oceanbase::rootserver::ObLocalManagementService>()->                alter_table(alter_table_arg, res); }))) {
+            } else if (OB_FAIL(share::local_ddl_serial_call([&] {
+              return share::server_service<ObLocalManagementService>()->alter_table(alter_table_arg, res, task_id_);
+            }))) {
             }
             if (OB_NO_NEED_UPDATE == ret) {
               ret = OB_SUCCESS;

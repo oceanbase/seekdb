@@ -19,9 +19,10 @@
 #include "share/ob_ddl_common.h"  // reuses its types(ObMacroDataSeq/ObDatumRow/ObBatchDatumRows/ObStorageSchema/ObWriteMacroParam/ObTableSchema etc.) for forward declarations
 namespace oceanbase
 {
-namespace blocksstable { class ObDatumRowkey; }
+namespace blocksstable { class ObBatchDatumRows; class ObDatumRowkey; }
 namespace storage
 {
+class ObTabletHandle;
 class ObDDLBatchRows;
 class ObDDLMacroBlockWriter;
 class ObLobMacroBlockWriter;
@@ -37,7 +38,6 @@ public:
   static int get_tablet_physical_row_cnt(
       const ObTabletID &tablet_id,
       const bool calc_sstable,
-      const bool calc_memtable,
       int64_t &physical_row_count);
   static int is_major_exist(const ObTabletID &tablet_id, bool &is_exist);
   static int set_tablet_autoinc_seq(const ObTabletID &tablet_id, const int64_t seq_value);

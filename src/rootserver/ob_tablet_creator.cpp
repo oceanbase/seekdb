@@ -15,12 +15,15 @@
  */
 
 #define USING_LOG_PREFIX RS
+#include "share/schema/ob_table_schema.h"
+#include "storage/tablet/ob_tablet_binding_helper.h"
+#include "storage/multi_data_source/ob_transaction_data_source.h"
 #include "rust/config.h"
+#include "lib/utility/ob_smart_var.h"
 #include "ob_tablet_creator.h"
+#include "data_plane/transaction/ob_tx_control.h"
 #include "share/ob_share_util.h"
-#include "storage/tx/ob_trans_service.h"
 #include "query/session/ob_inner_sql_connection_access.h"
-#include "storage/tx/ob_tx_log.h"
 #include "storage/tablet/ob_tablet_ddl_complete_mds_helper.h"
 
 namespace oceanbase
@@ -161,19 +164,19 @@ int ObBatchCreateTabletHelper::add_table_schema_(
     int64_t &index)
 {
   int ret = OB_SUCCESS;
-  HEAP_VAR(ObTableSchema, table_schema) {
+  HEAP_VAR(share::schema::ObTableSchema, table_schema) {
   if (OB_FAIL(table_schema.assign(const_table_schema))) {
   }
 
   if (OB_FAIL(ret)) {
   } else {
     index = batch_arg_.create_tablet_schemas_.count();
-    ObCreateTabletSchema *create_tablet_schema = NULL;
-    void *create_tablet_schema_ptr = batch_arg_.allocator_.alloc(sizeof(ObCreateTabletSchema));
+    storage::ObCreateTabletSchema *create_tablet_schema = NULL;
+    void *create_tablet_schema_ptr = batch_arg_.allocator_.alloc(sizeof(storage::ObCreateTabletSchema));
     obcall::ObCreateTabletExtraInfo create_tablet_extr_info;
     if (OB_ISNULL(create_tablet_schema_ptr)) {
       ret = OB_ALLOCATE_MEMORY_FAILED;
-    } else if (FALSE_IT(create_tablet_schema = new (create_tablet_schema_ptr)ObCreateTabletSchema())) {
+    } else if (FALSE_IT(create_tablet_schema = new (create_tablet_schema_ptr)storage::ObCreateTabletSchema())) {
     } else if (OB_FAIL(create_tablet_schema->init(batch_arg_.allocator_, table_schema,
                                                   false /*skip_column_info*/))) {
     } else if (OB_FAIL(batch_arg_.create_tablet_schemas_.push_back(create_tablet_schema))) {
@@ -328,7 +331,9 @@ int ObTabletCreator::execute()
                                         K(batch_arg->batch_arg_), "cost_ts", end_time - start_time);
         if (OB_SUCC(ret) && batch_arg->batch_arg_.set_binding_info_outside_create()) {
           const int64_t start_time = ObTimeUtility::current_time();
-          if (OB_FAIL(ObTabletBindingMdsHelper::modify_tablet_binding_for_create(batch_arg->batch_arg_, ctx.get_abs_timeout(), trans_))) {
+          const bool existing_lob_only = data_plane::local_transaction_engine_selected();
+          if (OB_FAIL(storage::ObTabletBindingMdsHelper::modify_tablet_binding_for_create(
+              batch_arg->batch_arg_, ctx.get_abs_timeout(), trans_, existing_lob_only))) {
           }
           const int64_t end_time = ObTimeUtility::current_time();
           LOG_INFO("modify binding for create", KR(ret), K(buf_len), K(batch_arg->batch_arg_.tablets_.count()),

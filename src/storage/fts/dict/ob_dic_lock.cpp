@@ -25,68 +25,6 @@ namespace oceanbase
 {
 namespace storage
 {
-int ObDicLock::lock_dic_tables_out_trans(const ObDicLoader &dic_loader,
-    const transaction::tablelock::ObTableLockMode lock_mode, 
-    const transaction::tablelock::ObTableLockOwnerID &lock_owner)
-{
-  int ret = OB_SUCCESS;
-  ObMySQLTransaction trans;
-  const ObArray<ObDicLoader::ObDicTableInfo> &dic_tables_info = dic_loader.get_dic_tables_info();
-  if (OB_UNLIKELY(dic_tables_info.count() <= 0)) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (OB_ISNULL(GCTX.sql_proxy_)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(trans.start(GCTX.sql_proxy_))) {
-  } else if (OB_FAIL(lock_dic_tables_out_trans(dic_loader, lock_mode, lock_owner, trans))) {
-  }
-  if (trans.is_started()) {
-    int tmp_ret = OB_SUCCESS;
-    if (OB_SUCCESS != (tmp_ret = trans.end(OB_SUCC(ret)))) {
-      LOG_ERROR("failed to commit trans", K(ret), K(tmp_ret));
-      ret = OB_SUCC(ret) ? tmp_ret : ret;
-    }
-  }
-  return ret;
-}
-
-int ObDicLock::lock_dic_tables_out_trans(const ObDicLoader &dic_loader,
-    const transaction::tablelock::ObTableLockMode lock_mode, 
-    const transaction::tablelock::ObTableLockOwnerID &lock_owner,
-    ObMySQLTransaction &trans)
-{
-  int ret = OB_SUCCESS;
-  const ObArray<ObDicLoader::ObDicTableInfo> &dic_tables_info = dic_loader.get_dic_tables_info();
-  if (OB_UNLIKELY(dic_tables_info.count() <= 0)) {
-    ret = OB_INVALID_ARGUMENT;
-  } else {
-    for (int64_t i = 0; OB_SUCC(ret) && i < dic_tables_info.count(); ++i) {
-      const uint64_t table_id = dic_tables_info.at(i).table_id_;
-      if (OB_FAIL(do_table_lock(table_id, lock_mode, lock_owner, DEFAULT_TIMEOUT, true/*is_lock*/, trans))) {
-      }
-    }
-  }
-  return ret;
-}
-
-int ObDicLock::unlock_dic_tables(const ObDicLoader &dic_loader,
-    const transaction::tablelock::ObTableLockMode lock_mode, 
-    const transaction::tablelock::ObTableLockOwnerID lock_owner,
-    ObMySQLTransaction &trans)
-{
-  int ret = OB_SUCCESS;
-  const ObArray<ObDicLoader::ObDicTableInfo> &dic_tables_info = dic_loader.get_dic_tables_info();
-  if (OB_UNLIKELY(dic_tables_info.empty())) {
-    ret = OB_INVALID_ARGUMENT;
-  } else {
-    for (int64_t i = 0; OB_SUCC(ret) && i < dic_tables_info.count(); ++i) {
-      const uint64_t table_id = dic_tables_info.at(i).table_id_;
-      if (OB_FAIL(do_table_lock(table_id, lock_mode, lock_owner, DEFAULT_TIMEOUT, false/*is_lock*/, trans))) {
-      }
-    }
-  }
-  return ret;
-}
-
 int ObDicLock::lock_dic_tables_in_trans(
     const ObDicLoader &dic_loader,
     const transaction::tablelock::ObTableLockMode lock_mode, 

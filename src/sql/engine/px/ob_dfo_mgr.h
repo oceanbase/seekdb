@@ -60,12 +60,13 @@ public:
 
   DECLARE_TO_STRING;
 private:
+  struct LocalWrites;
   int do_split(ObExecContext &exec_ctx,
                common::ObIAllocator &allocator,
                const ObOpSpec *phy_op,
                ObDfo *&parent_dfo,
                const ObDfoInterruptIdGen &dfo_id_gen,
-               ObPxCoordInfo &px_coord_info) const;
+               ObPxCoordInfo &px_coord_info, LocalWrites &writes, bool partitioned) const;
   int create_dfo(common::ObIAllocator &allocator,
                  const ObOpSpec *dfo_root_op,
                  ObDfo *&dfo) const;

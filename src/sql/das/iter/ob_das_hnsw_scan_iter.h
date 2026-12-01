@@ -54,7 +54,6 @@ struct ObDASHNSWScanIterParam : public ObDASIterParam
 public:
   ObDASHNSWScanIterParam()
     : ObDASIterParam(ObDASIterType::DAS_ITER_HNSW_SCAN),
-      tx_desc_(nullptr),
       snapshot_(nullptr),
       inv_idx_scan_iter_(nullptr),
       delta_buf_iter_(nullptr),
@@ -90,8 +89,8 @@ public:
     // skip_delta_buffer_: HNSW+heap+async has no delta_buffer table, delta_buf_iter_ is not created.
     // When skip_delta_buffer_=false, delta_buf_iter_ must be initialized.
     bool delta_buf_ready = skip_delta_buffer_ ? true : (nullptr != delta_buf_iter_);
-    bool valid = nullptr != tx_desc_ &&
-           nullptr != snapshot_ &&
+    bool valid = nullptr != snapshot_ &&
+           nullptr != snapshot_->local_read_view() &&
            delta_buf_ready &&
            nullptr != index_id_iter_ &&
            nullptr != snapshot_iter_ &&
@@ -122,7 +121,6 @@ public:
                K_(can_extract_range),
                K_(is_primary_index));
 
-  transaction::ObTxDesc *tx_desc_;
   transaction::ObTxReadSnapshot *snapshot_;
 
   ObDASIter *inv_idx_scan_iter_;
@@ -238,7 +236,6 @@ public:
       mem_context_(nullptr),
       vec_op_alloc_("HNSW", OB_MALLOC_NORMAL_BLOCK_SIZE),
       hnsw_iter_alloc_("HNSWITER", OB_MALLOC_NORMAL_BLOCK_SIZE),
-      tx_desc_(nullptr),
       snapshot_(nullptr),
       inv_idx_scan_iter_(nullptr),
       delta_buf_iter_(nullptr),
@@ -451,6 +448,7 @@ private:
 
   int get_extra_idx_in_outexprs(ObIArray<int64_t> &extra_in_rowkey_idxs);
   bool can_be_last_search(int64_t old_ef, int64_t need_cnt_next, float select_ratio);
+  bool uses_snapshot_bound_pre_filter() const;
   int init_pre_filter(ObPluginVectorIndexAdaptor *adaptor, ObVectorQueryAdaptorResultContext *ada_ctx);
   int check_is_simple_cmp_filter();
   int get_simple_cmp_filter_res(ObNewRow *row, bool& res);
@@ -516,7 +514,6 @@ private:
   lib::MemoryContext mem_context_;
   ObArenaAllocator vec_op_alloc_;
   ObArenaAllocator hnsw_iter_alloc_; //  lifetime is same with hnsw iter
-  transaction::ObTxDesc *tx_desc_;
   transaction::ObTxReadSnapshot *snapshot_;
 
   ObDASIter *inv_idx_scan_iter_;
@@ -631,7 +628,8 @@ private:
                                   int brute_cnt,
                                   DistanceResult& dist_result);
 
-  int merge_and_sort_brute_force_results_bq(const DistanceResult& dist_result,
+  int merge_and_sort_brute_force_results_bq(ObVectorQueryAdaptorResultContext &ada_ctx,
+                                             const DistanceResult& dist_result,
                                             int64_t* brute_vids,
                                             int brute_cnt,
                                             ObSimpleMaxHeap& snap_heap,

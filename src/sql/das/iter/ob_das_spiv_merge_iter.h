@@ -51,7 +51,6 @@ struct ObDASSPIVMergeIterParam : public ObDASIterParam
 public:
   ObDASSPIVMergeIterParam()
     : ObDASIterParam(ObDASIterType::DAS_ITER_SPIV_MERGE),
-      tx_desc_(nullptr),
       snapshot_(nullptr),
       inv_idx_scan_iter_(nullptr),
       rowkey_docid_iter_(nullptr),
@@ -67,13 +66,12 @@ public:
 
   virtual bool is_valid() const override
   {
-    return nullptr != tx_desc_ &&
+    return snapshot_ != nullptr && snapshot_->local_read_view() != nullptr &&
            nullptr != snapshot_ && 
            nullptr != vec_aux_ctdef_ &&
            nullptr != vec_aux_rtdef_;
   }
 
-  transaction::ObTxDesc *tx_desc_;
   transaction::ObTxReadSnapshot *snapshot_;
 
   ObDASIter *inv_idx_scan_iter_;
@@ -97,7 +95,6 @@ public:
     : ObDASIter(ObDASIterType::DAS_ITER_SPIV_MERGE),
       mem_context_(nullptr),
       allocator_(lib::ObMemAttr("SPIVMergeIter"), OB_MALLOC_NORMAL_BLOCK_SIZE), 
-      tx_desc_(nullptr),
       snapshot_(nullptr),
       inv_idx_scan_iter_(nullptr),
       rowkey_docid_iter_(nullptr),
@@ -240,7 +237,6 @@ private:
 
   lib::MemoryContext mem_context_;
   ObArenaAllocator allocator_;
-  transaction::ObTxDesc *tx_desc_;
   transaction::ObTxReadSnapshot *snapshot_;
 
   ObDASIter *inv_idx_scan_iter_;

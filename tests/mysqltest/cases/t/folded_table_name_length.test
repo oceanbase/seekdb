@@ -1,0 +1,12 @@
+SET NAMES utf8;
+--disable_warnings
+DROP TABLE IF EXISTS `İ`, `İİ`;
+--enable_warnings
+CREATE TABLE `İ` (v INT);
+CREATE TABLE `İİ` (v INT);
+INSERT INTO i VALUES (1);
+INSERT INTO ii VALUES (2);
+SELECT v FROM `İ`;
+SELECT v FROM `İİ`;
+DROP TABLE `İ`, `İİ`;
+SET NAMES utf8mb4;

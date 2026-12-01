@@ -542,23 +542,31 @@ struct ObInsRtDef : ObDMLBaseRtDef
   DASInsRtDefArray related_rtdefs_;
 };
 
+struct DmlOldRowRoute
+{
+  OB_UNIS_VERSION(1);
+public:
+  ObExpr *expression_ = nullptr;
+  bool from_scan_ = false;
+  TO_STRING_KV(KPC_(expression), K_(from_scan));
+};
+
 struct ObMultiUpdCtDef
 {
   OB_UNIS_VERSION(1);
 public:
   ObMultiUpdCtDef(common::ObIAllocator &alloc)
-    : calc_part_id_old_(nullptr),
-      calc_part_id_new_(nullptr),
+    : calc_part_id_new_(nullptr),
       hint_part_ids_(alloc),
       is_enable_row_movement_(false),
       access_meta_(alloc)
   {
   }
-  TO_STRING_KV(KPC_(calc_part_id_old),
+  TO_STRING_KV(K_(old_row_route),
                KPC_(calc_part_id_new),
                K_(is_enable_row_movement),
                K_(access_meta));
-  ObExpr *calc_part_id_old_; //calc partition id for old_row
+  DmlOldRowRoute old_row_route_;
   ObExpr *calc_part_id_new_; //calc partition id for new_row
   ObjectIDFixedArray hint_part_ids_;
   bool is_enable_row_movement_;
@@ -747,14 +755,10 @@ struct ObMultiDelCtDef
   OB_UNIS_VERSION(1);
 public:
   ObMultiDelCtDef(common::ObIAllocator &alloc)
-    : calc_part_id_expr_(nullptr),
-      access_meta_(alloc)
-  {
-    UNUSED(alloc);
-  }
-  TO_STRING_KV(KPC_(calc_part_id_expr),
-               K_(access_meta));
-  ObExpr *calc_part_id_expr_; //used to calc the partition id of the target row
+    : access_meta_(alloc)
+  {}
+  TO_STRING_KV(K_(old_row_route), K_(access_meta));
+  DmlOldRowRoute old_row_route_;
   DASTableAccessMeta access_meta_;
 };
 

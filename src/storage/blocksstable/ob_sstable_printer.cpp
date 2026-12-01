@@ -16,7 +16,6 @@
 
 #include "ob_sstable_printer.h"
 #include <inttypes.h>
-#include "storage/tx_table/ob_tx_table_iterator.h"
 #include "storage/blocksstable/ob_macro_block_meta.h"
 #include "storage/blocksstable/index_block/ob_index_block_row_struct.h"
 
@@ -453,69 +452,27 @@ void ObSSTablePrinter::print_store_row(
     const ObDatumRow *row,
     const ObObjMeta *obj_metas,
     const int64_t type_array_column_cnt,
-    const bool is_index_block,
-    const bool is_trans_sstable)
+    const bool is_index_block)
 {
   int ret = OB_SUCCESS;
-  if (is_trans_sstable) {
-    transaction::ObTransID tx_id = row->storage_datums_[TX_DATA_ID_COLUMN].get_int();
-    // TODO : @gengli There may be multiple rows belong to one tx data. Handle this situation
-    const ObString str
-      = row
-          ->storage_datums_[TX_DATA_VAL_COLUMN
-                            + ObMultiVersionRowkeyHelpper::get_extra_rowkey_col_cnt()]
-          .get_string();
-    int64_t pos = 0;
-
-    if (OB_LIKELY(tx_id.get_id() != INT64_MAX)) {
-      ObMemAttr mem_attr;
-      mem_attr.label_ = "TX_DATA_TABLE";
-      void *p = op_alloc(ObTxDataAllocator);
-      if (OB_NOT_NULL(p)) {
-        ObTxDataAllocator *tx_data_allocator = new (p) ObTxDataAllocator();
-
-        ObTxData tx_data;
-        tx_data.tx_id_ = tx_id;
-        if (OB_FAIL(tx_data_allocator->init("PRINT_TX_DATA_SST"))) {
-        } else if (OB_FAIL(tx_data.deserialize(str.ptr(), str.length(), pos, *tx_data_allocator))) {
-          STORAGE_LOG(WARN, "deserialize tx data failed", KR(ret), K(str));
-          hex_dump(str.ptr(), str.length(), true, OB_LOG_LEVEL_WARN);
-        } else {
-          ObTxData::print_to_stderr(tx_data);
-        }
-      }
+  ObObj obj;
+  for (int64_t i = 0; i < type_array_column_cnt; ++i) {
+    ObObjMeta column_meta = obj_metas[i];
+    if (OB_FAIL(row->storage_datums_[i].to_obj_enhance(obj, column_meta))) {
     } else {
-      // pre-process data for upper trans version calculation
-      void *p = op_alloc(ObCommitVersionsArray);
-      ObCommitVersionsArray *commit_versions = new (p) ObCommitVersionsArray();
-
-      if (OB_FAIL(commit_versions->deserialize(str.ptr(), str.length(), pos))) {
-        STORAGE_LOG(WARN, "deserialize commit versions failed", KR(ret), K(str));
-        hex_dump(str.ptr(), str.length(), true, OB_LOG_LEVEL_WARN);
-      } else {
-        ObCommitVersionsArray::print_to_stderr(*commit_versions);
-      }
+      print_cell(obj);
     }
-  } else {
-    ObObj obj;
-    for (int64_t i = 0; i < type_array_column_cnt; ++i) {
-      ObObjMeta column_meta = obj_metas[i];
+  }
+  for (int64_t i = type_array_column_cnt; i < row->get_column_count(); ++i) {
+    if (is_index_block && i == type_array_column_cnt) {
+      ObObjMeta column_meta;
+      column_meta.set_varbinary();
       if (OB_FAIL(row->storage_datums_[i].to_obj_enhance(obj, column_meta))) {
       } else {
         print_cell(obj);
       }
-    }
-    for (int64_t i = type_array_column_cnt; i < row->get_column_count(); ++i) {
-      if (is_index_block && i == type_array_column_cnt) {
-        ObObjMeta column_meta;
-        column_meta.set_varbinary();
-        if (OB_FAIL(row->storage_datums_[i].to_obj_enhance(obj, column_meta))) {
-        } else {
-          print_cell(obj);
-        }
-      } else {
-        print_cell(row->storage_datums_[i]);
-      }
+    } else {
+      print_cell(row->storage_datums_[i]);
     }
   }
   P_END();

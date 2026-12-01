@@ -52,6 +52,10 @@ public:
   void set_source_lsn(uint64_t value) { frame_.source_lsn = value; }
   uint64_t end_scn() const { return frame_.end_scn; }
   void set_end_scn(uint64_t value) { frame_.end_scn = value; }
+  bool retain_base() const { return frame_.retain_base; }
+  void set_retain_base() { frame_.retain_base = true; }
+  bool base_retained() const { return frame_.base_retained; }
+  void set_base_retained() { frame_.base_retained = true; }
   uint32_t zero_padding_before() const { return frame_.zero_padding_before; }
   void set_zero_padding_before(uint32_t value) { frame_.zero_padding_before = value; }
   Control &control() { return frame_.control; }
@@ -65,6 +69,7 @@ public:
   explicit Reader(rust::Box<ClientStream> stream) : stream_(std::move(stream)) {}
   bool read(Message &message);
   void cancel() { stream_->cancel(); }
+  bool is_open() const { return !stream_->is_finished(); }
   int finish() { cancel(); return error_; }
 private:
   rust::Box<ClientStream> stream_;

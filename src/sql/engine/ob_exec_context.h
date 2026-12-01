@@ -491,7 +491,9 @@ public:
   // set write branch id for DML write
   void set_branch_id(const int16_t branch_id) { das_ctx_.set_write_branch_id(branch_id); }
   VIRTUAL_NEED_SERIALIZE_AND_DESERIALIZE;
+  int serialize_for_local_px(char *buf, int64_t buf_len, int64_t &pos) const;
 protected:
+  int serialize_context_(char *buf, int64_t buf_len, int64_t &pos, bool local_px) const;
   uint64_t get_ser_version() const;
   const static uint64_t SER_VERSION_0 = 0;
   const static uint64_t SER_VERSION_1 = 1;

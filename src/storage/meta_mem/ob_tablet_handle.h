@@ -170,6 +170,7 @@ public:
     sample_info_.reset();
     tablet_iter_.reset();
     refreshed_merge_ = nullptr;
+    pin_tables_ = false;
   }
   TO_STRING_KV(K_(frozen_version), K_(sample_info), K_(tablet_iter));
 public:
@@ -180,6 +181,7 @@ public:
   // when tablet has been refreshed, to notify other ObMultipleMerge in ObTableScanIterator re-inited
   // before rescan.
   void *refreshed_merge_;
+  bool pin_tables_ = false;
 
   DISALLOW_COPY_AND_ASSIGN(ObGetTableParam);
 };

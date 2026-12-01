@@ -17,7 +17,7 @@
 #ifndef SHARE_STORAGE_MULTI_DATA_SOURCE_MDS_TLOCAL_INFO_H
 #define SHARE_STORAGE_MULTI_DATA_SOURCE_MDS_TLOCAL_INFO_H
 
-#include "storage/tx/ob_multi_data_source.h"
+#include "storage/multi_data_source/ob_transaction_data_source.h"
 
 namespace oceanbase
 {

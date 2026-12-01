@@ -36,7 +36,10 @@ use std::{
     },
     time::{Duration, Instant},
 };
-use tokio::{sync::mpsc, task::AbortHandle};
+use tokio::{
+    sync::{mpsc, watch, Semaphore},
+    task::AbortHandle,
+};
 use tokio_stream::{wrappers::ReceiverStream, Stream, StreamExt};
 use tonic::{transport::Channel, Request, Response, Status};
 impl Frame {
@@ -65,6 +68,8 @@ impl Frame {
             source_lsn: 0,
             end_scn: 0,
             zero_padding_before: 0,
+            retain_base: false,
+            base_retained: false,
         }
     }
 }
@@ -132,9 +137,12 @@ unsafe impl Sync for Service {}
 struct Handler {
     service: cxx::SharedPtr<Service>,
     active: Arc<Dispatches>,
+    stopping: watch::Receiver<bool>,
+    wal_leases: Arc<Semaphore>,
 }
 pub struct Writer {
     sender: mpsc::Sender<Result<Frame, Status>>,
+    stopping: watch::Receiver<bool>,
 }
 impl Writer {
     fn write(&self, frame: Frame) -> bool {
@@ -142,6 +150,16 @@ impl Writer {
     }
     fn cancelled(&self) -> bool {
         self.sender.is_closed()
+    }
+
+    fn wait_for_close(&self) {
+        let mut stopping = self.stopping.clone();
+        runtime().block_on(async {
+            tokio::select! {
+                _ = self.sender.closed() => {}
+                _ = stopping.wait_for(|stopping| *stopping) => {}
+            }
+        });
     }
 }
 impl Handler {
@@ -154,9 +172,10 @@ impl Handler {
         let (sender, receiver) = mpsc::channel(2);
         let service = self.service.clone();
         let active = self.active.enter();
+        let stopping = self.stopping.clone();
         runtime().spawn_blocking(move || {
             let _active = active;
-            let writer = Writer { sender };
+            let writer = Writer { sender, stopping };
             let mut completion = Completion::new(method, String::new(), trace.id.clone(), true);
             let error = service.dispatch(method, request, &trace, &writer);
             completion.report.error = error;
@@ -365,22 +384,35 @@ impl StandbyService for Handler {
     ) -> Result<Response<Self::fetch_logStream>, Status> {
         let trace = request_trace(request.metadata());
         let request = request.into_inner();
+        let lease_slot = if request.retain_base {
+            Some(
+                self.wal_leases
+                    .clone()
+                    .try_acquire_owned()
+                    .map_err(|_| Status::resource_exhausted("too many standby WAL leases"))?,
+            )
+        } else {
+            None
+        };
         let stream = self.stream(
             Method::fetch_log,
             Frame {
                 start_lsn: request.start_lsn,
                 max_bytes: request.max_bytes,
+                retain_base: request.retain_base,
                 ..Frame::empty()
             },
             trace,
         );
-        Ok(Response::new(Box::pin(stream.map(|item| {
+        Ok(Response::new(Box::pin(stream.map(move |item| {
+            let _ = &lease_slot;
             item.map(|frame| FetchLogRes {
                 buf: frame.buf,
                 size: frame.size,
                 source_lsn: frame.source_lsn,
                 end_scn: frame.end_scn,
                 zero_padding_before: frame.zero_padding_before,
+                base_retained: frame.base_retained,
             })
         }))))
     }
@@ -405,7 +437,10 @@ impl StandbyService for Handler {
         Ok(Response::new(boundary_response(frame)?))
     }
 }
-pub struct ServerHandle(rpc::RpcServer);
+pub struct ServerHandle {
+    server: rpc::RpcServer,
+    stopping: watch::Sender<bool>,
+}
 fn start_server(
     port: u16,
     tls: bool,
@@ -415,22 +450,33 @@ fn start_server(
         return Err("missing standby service".into());
     }
     let active = Arc::new(Dispatches::default());
+    let (stopping, stop_signal) = watch::channel(false);
     let service = StandbyServiceServer::new(Handler {
         service,
         active: active.clone(),
+        stopping: stop_signal,
+        wal_leases: Arc::new(Semaphore::new(16)),
     })
     .max_decoding_message_size(MAX_MESSAGE)
     .max_encoding_message_size(MAX_MESSAGE);
-    Ok(Box::new(ServerHandle(rpc::start_server(
-        port, tls, service, active,
-    )?)))
+    Ok(Box::new(ServerHandle {
+        server: rpc::start_server(port, tls, service, active)?,
+        stopping,
+    }))
 }
 impl ServerHandle {
     fn stop(&mut self) {
-        self.0.stop();
+        self.stopping.send_replace(true);
+        self.server.stop();
     }
     fn cert_expire_time(&self) -> i64 {
-        self.0.cert_expire_time()
+        self.server.cert_expire_time()
+    }
+}
+
+impl Drop for ServerHandle {
+    fn drop(&mut self) {
+        self.stop();
     }
 }
 pub struct ClientStream {
@@ -462,8 +508,12 @@ impl ClientStream {
             },
         }
     }
+    fn is_finished(&self) -> bool {
+        self.task.is_finished()
+    }
+
     fn cancel(&self) {
-        if !self.task.is_finished() {
+        if !self.is_finished() {
             let _ = self
                 .status
                 .compare_exchange(0, -4072, Ordering::AcqRel, Ordering::Acquire);
@@ -495,11 +545,13 @@ impl ClientHandle {
         let (sender, receiver) = mpsc::channel(2);
         let task = runtime().spawn(async move {
             let mut completion = completion;
-            let result = rpc::with_timeout(
-                timeout,
-                client_call(channel, method, request, &trace, timeout, &sender),
-            )
-            .await;
+            let retain_base = request.retain_base;
+            let call = client_call(channel, method, request, &trace, timeout, &sender);
+            let result = if retain_base {
+                call.await
+            } else {
+                rpc::with_timeout(timeout, call).await
+            };
             completion.report.error = result.as_ref().err().map_or(0, status_error);
             if let Err(status) = result {
                 let _ = sender.send(Err(status)).await;
@@ -695,17 +747,26 @@ async fn client_call(
             let mut request = Request::new(FetchLogReq {
                 start_lsn: frame.start_lsn,
                 max_bytes: frame.max_bytes,
+                retain_base: frame.retain_base,
             });
-            request.set_timeout(timeout);
-            let mut stream = client.fetch_log(request).await?.into_inner();
-            while let Some(response) = stream.message().await? {
+            if !frame.retain_base {
+                request.set_timeout(timeout);
+            }
+            let open = async {
+                let mut stream = client.fetch_log(request).await?.into_inner();
+                let first = stream.message().await?;
+                Ok((stream, first))
+            };
+            let (mut stream, mut response) = rpc::with_timeout(timeout, open).await?;
+            while let Some(item) = response {
                 if sender
                     .send(Ok(Frame {
-                        buf: response.buf,
-                        size: response.size,
-                        source_lsn: response.source_lsn,
-                        end_scn: response.end_scn,
-                        zero_padding_before: response.zero_padding_before,
+                        buf: item.buf,
+                        size: item.size,
+                        source_lsn: item.source_lsn,
+                        end_scn: item.end_scn,
+                        zero_padding_before: item.zero_padding_before,
+                        base_retained: item.base_retained,
                         ..Frame::empty()
                     }))
                     .await
@@ -713,6 +774,7 @@ async fn client_call(
                 {
                     return Ok(());
                 }
+                response = stream.message().await?;
             }
         }
         Method::get_promotion_boundary => {

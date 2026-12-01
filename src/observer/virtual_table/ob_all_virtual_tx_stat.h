@@ -22,22 +22,17 @@
 #include "common/row/ob_row.h"
 #include "lib/container/ob_se_array.h"
 #include "common/ob_simple_iterator.h"
-#include "storage/tx/ob_trans_ctx.h"
-#include "storage/tx/ob_trans_ctx_mgr_v4.h"
 #include "lib/time/ob_clock_generator.h"
-#include "storage/tx/ob_tx_stat.h"
+#include "storage/concurrency_control/ob_tx_stat.h"
 
 namespace oceanbase
 {
 namespace memtable
 {
-class ObMemtable;
 }
 namespace transaction
 {
-class ObTransService;
 class ObTransID;
-class ObStartTransParam;
 class ObTxStat;
 }
 namespace observer
@@ -88,6 +83,38 @@ private:
   ObCStringHelper cstring_helper_;
 private:
   DISALLOW_COPY_AND_ASSIGN(ObGVTxStat);
+};
+
+class ObVirtualTransactionSchedulers final : public common::ObVirtualTableScannerIterator
+{
+public:
+  int inner_get_next_row(common::ObNewRow *&row) override;
+  void reset() override;
+
+private:
+  enum Column
+  {
+    SESSION_ID = common::OB_APP_MIN_COLUMN_ID,
+    TX_ID,
+    STATE,
+    WRITE_STATE,
+    ISOLATION_LEVEL,
+    SNAPSHOT_VERSION,
+    ACCESS_MODE,
+    TX_OP_SN,
+    FLAG,
+    ACTIVE_TIME,
+    EXPIRE_TIME,
+    TIMEOUT_US,
+    REF_COUNT,
+    TX_DESC_ADDR,
+    SAVEPOINTS,
+    SAVEPOINTS_TOTAL_COUNT,
+    ABORT_CAUSE,
+    CAN_EARLY_LOCK_RELEASE,
+  };
+
+  transaction::ObTxStatIterator transactions_;
 };
 
 }

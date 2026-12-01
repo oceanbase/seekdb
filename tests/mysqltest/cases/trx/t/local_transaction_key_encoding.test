@@ -1,0 +1,13 @@
+--disable_warnings
+drop table if exists native_ci_key;
+--enable_warnings
+create table native_ci_key (a char(20), b char(20), c bigint, key idx_a(a), key idx_b(b));
+insert into native_ci_key values ('abc', 'def', 1);
+insert into native_ci_key select * from native_ci_key;
+insert into native_ci_key select * from native_ci_key;
+insert into native_ci_key select * from native_ci_key;
+insert into native_ci_key select * from native_ci_key;
+insert into native_ci_key select * from native_ci_key;
+insert into native_ci_key select * from native_ci_key;
+select * from native_ci_key force index (idx_a) where a = X'ffffffff';
+drop table native_ci_key;

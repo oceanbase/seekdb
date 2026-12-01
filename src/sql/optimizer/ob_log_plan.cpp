@@ -9067,7 +9067,7 @@ int ObLogPlan::check_need_multi_partition_dml(const ObDMLStmt &stmt,
                                                              is_multi_part_dml,
                                                              is_result_local,
                                                              source_sharding))) {
-  } else { /*do nothing*/ }
+  }
   return ret;
 }
 

@@ -18,7 +18,7 @@
 #define OCEANBASE_STORAGE_OB_TABLET_DELETE_MDS_HELPER
 
 #include <stdint.h>
-#include "storage/tx/ob_trans_define.h"
+#include "storage/concurrency_control/ob_transaction_types.h"
 
 namespace oceanbase
 {

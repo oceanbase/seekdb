@@ -63,8 +63,7 @@ int ObServer::get_lower_bound_freeze_info(const int64_t snapshot_version, share:
 #include "sql/ob_sql_init.h"
 #include "sql/ob_sql_task.h"
 #include "sql/engine/cmd/ob_load_data_utils.h"
-#include "storage/tx_table/ob_tx_data_cache.h"
-#include "storage/tx/ob_ts_mgr.h"
+#include "storage/ls/ob_ts_mgr.h"
 #include "storage/ob_file_system_router.h"
 #include "sql/engine/px/ob_px_target_monitor.h"
 #include "storage/blocksstable/ob_block_manager.h"
@@ -257,17 +256,7 @@ data_plane::ObIRangeService *ObServer::range_service()
   return mods_access_service_;
 }
 
-data_plane::ObIWriteContextService *ObServer::write_context_service()
-{
-  return mods_access_service_;
-}
-
 common::ObITabletScan *ObServer::tablet_scan_service()
-{
-  return mods_access_service_;
-}
-
-data_plane::ObIDmlService *ObServer::dml_service()
 {
   return mods_access_service_;
 }
@@ -372,11 +361,19 @@ int ObServer::wait_until_refreshed(
       abs_timeout_us);
 }
 
-int ObServer::get_min_dep_lsn(wal::LSN &min_dep_lsn)
+int ObServer::wait_for_native_index_writes(
+    const common::ObTabletID &tablet, const int64_t schema_version, const int64_t abs_timeout_us)
 {
   return OB_ISNULL(mods_change_stream_mgr_)
       ? common::OB_NOT_INIT
-      : mods_change_stream_mgr_->get_min_dep_lsn(min_dep_lsn);
+      : mods_change_stream_mgr_->get_fetcher().wait_for_native_index_writes(tablet, schema_version, abs_timeout_us);
+}
+
+int ObServer::get_min_dep_lsn(wal::LSN &min_dep_lsn, const bool rust_transactions)
+{
+  return OB_ISNULL(mods_change_stream_mgr_)
+      ? common::OB_NOT_INIT
+      : mods_change_stream_mgr_->get_min_dep_lsn(min_dep_lsn, rust_transactions);
 }
 } // namespace observer
 } // namespace oceanbase
@@ -408,6 +405,7 @@ namespace observer
 
 void ObServer::reset_current_wait()
 {
+  memtable::ObLockWaitMgr::reset_pending_native_wait();
   if (OB_NOT_NULL(mods_lock_wait_mgr_)) {
     rpc::ObLockWaitNode *node = mods_lock_wait_mgr_->get_thread_node();
     if (OB_NOT_NULL(node)) {
@@ -894,9 +892,7 @@ int ObServer::init(const ObServerOptions &opts)
       LOG_ERROR("init storage failed", KR(ret));
     }
     if (OB_SUCC(ret)) {
-    if (OB_FAIL(init_tx_data_cache())) {
-      LOG_ERROR("init tx data cache failed", KR(ret));
-    } else if (OB_FAIL(tmp_file::ObTmpBlockCache::get_instance().init("tmp_block_cache"))) {
+    if (OB_FAIL(tmp_file::ObTmpBlockCache::get_instance().init("tmp_block_cache"))) {
       LOG_ERROR("init tmp block cache failed", KR(ret));
     } else if (OB_FAIL(tmp_file::ObTmpPageCache::get_instance().init("tmp_page_cache"))) {
       LOG_ERROR("init tmp page cache failed", KR(ret));
@@ -1092,10 +1088,6 @@ void ObServer::destroy()
     FLOG_INFO("begin to destroy store cache");
     OB_STORE_CACHE.destroy();
     FLOG_INFO("store cache destroyed");
-
-    FLOG_INFO("begin to destroy tx data kv cache");
-    OB_TX_DATA_KV_CACHE.destroy();
-    FLOG_INFO("tx data kv cache destroyed");
 
     FLOG_INFO("begin to destroy tmp block cache");
     tmp_file::ObTmpBlockCache::get_instance().destroy();
@@ -2489,14 +2481,6 @@ int ObServer::init_storage()
   if (OB_SUCC(ret)) {
     if (OB_FAIL(ObDDLCtrlSpeedHandle::get_instance().init(server_gtimer_))) {
     }
-  }
-  return ret;
-}
-
-int ObServer::init_tx_data_cache()
-{
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(OB_TX_DATA_KV_CACHE.init("tx_data_kv_cache"))) {
   }
   return ret;
 }

@@ -12,6 +12,7 @@ MODULES = {
         "features": IO_FEATURES,
     },
     "wal": {"bridge": "src/bridge.rs", "headers": ["include/callbacks.h"]},
+    "transaction": {"bridge": "src/bridge.rs", "deps": [":wal_headers"]},
     "mvt": {"bridge": "src/bridge.rs"},
     "standby-rpc": {
         "bridge": "src/bridge.rs",

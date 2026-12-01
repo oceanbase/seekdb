@@ -24,6 +24,11 @@
 #include "sql/engine/dml/ob_dml_ctx_define.h"
 namespace oceanbase
 {
+namespace data_plane
+{
+class ILocalStatementWriter;
+class ILocalTransaction;
+}
 namespace sql
 {
 class ObDASTabletMapper;
@@ -131,7 +136,15 @@ public:
                             const DASTableIDArrayWrap *related_table_ids = nullptr);
   int64_t get_related_tablet_cnt() const;
   int set_snapshot(const transaction::ObTxReadSnapshot &snapshot) { return snapshot_.assign(snapshot); }
+  void set_local_write(data_plane::ILocalTransaction *tx, bool started_transaction = false);
+  void set_local_writer(data_plane::ILocalStatementWriter *writer) { local_write_ = writer; }
+  bool local_write_started_transaction() const { return local_write_started_transaction_; }
+  void set_session_statement_started(bool started) { session_statement_started_ = started; }
+  bool session_statement_started() const { return session_statement_started_; }
+  data_plane::ILocalTransaction *get_local_transaction() const { return local_transaction_; }
+  data_plane::ILocalStatementWriter *get_local_write() const { return local_write_; }
   transaction::ObTxReadSnapshot &get_snapshot() { return snapshot_; }
+  const transaction::ObTxReadSnapshot &get_snapshot() const { return snapshot_; }
   transaction::ObTxSEQ get_savepoint() const { return savepoint_; }
   void set_savepoint(const transaction::ObTxSEQ savepoint) { savepoint_ = savepoint; }
   void set_write_branch_id(const int16_t branch_id) { write_branch_id_ = branch_id; }
@@ -192,6 +205,10 @@ private:
   ObDASTaskFactory das_factory_;
   DASRelatedTabletMap related_tablet_map_;
   common::ObIAllocator &allocator_;
+  data_plane::ILocalTransaction *local_transaction_ = nullptr;
+  data_plane::ILocalStatementWriter *local_write_ = nullptr;
+  bool local_write_started_transaction_ = false;
+  bool session_statement_started_ = false;
   transaction::ObTxReadSnapshot snapshot_;           // Mvcc snapshot
   transaction::ObTxSEQ savepoint_;                   // DML savepoint
   // for DML like `insert update` and `replace`, which use savepoint to

@@ -56,6 +56,12 @@ int ObScheduleTabletFunc::schedule_tablet(
     ret = OB_INVALID_ARGUMENT;
   } else if (FALSE_IT(tablet = tablet_handle.get_obj())) {
   } else if (FALSE_IT(tablet_id = tablet->get_tablet_id())) {
+  } else if (tablet->get_tablet_meta().last_persisted_committed_tablet_status_
+                 .tablet_status_.is_deleted_for_gc()) {
+    // Retired roots may still serve historical reads. Their physical cleanup
+    // must not hold up compaction of the live catalog.
+    tablet_merge_finish = true;
+    ++tablet_cnt_.finish_cnt_;
   } else if (OB_FAIL(tablet_status_.init_for_major(
                  ls_status_.get_ls(), merge_version_, *tablet,
                  should_skip_merge_, ls_could_schedule_new_round_))) {

@@ -44,6 +44,11 @@ create table t1 (
 insert into t1 values (1, 'Original', 100);
 insert into t1 values (101, 'Original2', 200);
 
+--disable_query_log
+connection obsys;
+SET ob_global_debug_sync = 'FORK_TABLE_BUILD_DATA wait_for fork_chain_parent_build execute 10000';
+connection default;
+--enable_query_log
 --echo # 第一次Fork: t1 -> t1_fork1
 fork table t1 to t1_fork1;
 
@@ -64,6 +69,12 @@ select 't1' as table_name, * from t1 order by id;
 select 't1_fork1' as table_name, * from t1_fork1 order by id;
 select 't1_fork2' as table_name, * from t1_fork2 order by id;
 
+--disable_query_log
+connection obsys;
+SET ob_global_debug_sync = 'FORK_TABLE_BUILD_DATA clear';
+SET ob_global_debug_sync = 'now broadcast fork_chain_parent_build';
+connection default;
+--enable_query_log
 --echo # 等待所有fork任务完成
 --source cases/fork_table/include/wait_fork_table.inc
 

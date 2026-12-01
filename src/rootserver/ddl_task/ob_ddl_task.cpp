@@ -17,6 +17,8 @@
 #define USING_LOG_PREFIX RS
 
 #include "ob_ddl_task.h"
+#include "data_plane/transaction/ob_tx_control.h"
+#include "data_plane/transaction/ob_transaction_version.h"
 #include "share/rc/ob_server_runtime.h"
 #include <inttypes.h>
 #include "share/ob_ddl_error_message_table_operator.h"
@@ -24,7 +26,8 @@
 #include "rootserver/ob_rootserver_local_runtime.h"
 #include "storage/ob_common_id_utils.h"
 #include "storage/tablet/ob_tablet_binding_helper.h"
-#include "storage/tx/ob_ts_mgr.h"
+#include "query/session/ob_inner_sql_connection_access.h"
+#include "storage/ls/ob_ts_mgr.h"
 #include "share/ob_ddl_sim_point.h"
 #include "rootserver/ddl_task/ob_rebuild_index_task.h"
 #include "rootserver/ddl_task/ob_vec_index_build_task.h"
@@ -587,7 +590,8 @@ int ObDDLTask::update_task_record_status_and_msg(common::ObISQLClient &proxy, co
   return ret;
 }
 
-int ObDDLTask::switch_status(const ObDDLTaskStatus new_status, const bool enable_flt, const int ret_code)
+int ObDDLTask::switch_status(const ObDDLTaskStatus new_status, const bool enable_flt,
+                             const int ret_code, const bool persist_parameters)
 {
   int ret = OB_SUCCESS;
   UNUSED(enable_flt);
@@ -639,8 +643,11 @@ int ObDDLTask::switch_status(const ObDDLTaskStatus new_status, const bool enable
     } else if (old_status == real_new_status) {
       // do nothing
     } else {
-      if (OB_FAIL(ObDDLTaskRecordOperator::update_task_status(
-              trans, task_id_, static_cast<int64_t>(real_new_status)))) {
+      if (persist_parameters && FAIL != real_new_status) {
+        ret = update_task_record_status_and_msg(trans, real_new_status);
+      } else {
+        ret = ObDDLTaskRecordOperator::update_task_status(
+            trans, task_id_, static_cast<int64_t>(real_new_status));
       }
       if (OB_SUCC(ret) && FAIL == real_new_status) {
         if (OB_FAIL(ObDDLTaskRecordOperator::update_ret_code(trans, task_id_, ret_code_))) {
@@ -1372,6 +1379,30 @@ int ObDDLWaitTransEndCtx::try_wait(bool &is_trans_end, int64_t &snapshot_version
   int64_t tablet_count = 0;
   is_trans_end = false;
   snapshot_version = 0;
+  if (is_inited_ && wait_type_ == WAIT_SCHEMA_TRANS && need_wait_trans_end
+      && data_plane::local_transaction_engine_selected()) {
+    ObArray<ObTabletID> tablets;
+    ObArray<int64_t> positions;
+    transaction::ObTxReadSnapshot view;
+    if (!is_write_defensive_done_) {
+      if (OB_FAIL(get_snapshot_check_list(tablets, positions))) {
+      } else if (!tablets.empty()
+                 && OB_FAIL(do_write_defensive(ddl_task_id_, ddl_task_status_, tablets, wait_version_))) {
+      } else {
+        // Rust publishes the floor only after all writers on these Tablets have drained.
+        is_write_defensive_done_ = true;
+      }
+    }
+    if (OB_SUCC(ret)) {
+      const int64_t deadline = ObTimeUtility::current_time() + ObDDLUtil::calc_inner_sql_execute_timeout();
+      if (OB_FAIL(data_plane::open_local_read(nullptr, deadline, view))) {
+      } else {
+        snapshot_version = view.version().get_val_for_tx();
+        is_trans_end = is_trans_end_ = true;
+      }
+    }
+    return ret;
+  }
   if (OB_UNLIKELY(!is_inited_)) {
     ret = OB_NOT_INIT;
   } else if (is_trans_end_) {
@@ -1541,7 +1572,8 @@ int ObDDLWaitColumnChecksumCtx::init(
     const int64_t snapshot_version,
     const int64_t execution_id,
     const int64_t timeout_us,
-    const int64_t parallelism)
+    const int64_t parallelism,
+    const uint64_t validation_hold_id)
 {
   int ret = OB_SUCCESS;
   if (OB_UNLIKELY(is_inited_)) {
@@ -1594,6 +1626,7 @@ int ObDDLWaitColumnChecksumCtx::init(
       task_id_ = task_id;
       is_inited_ = true;
       parallelism_ = parallelism;
+      validation_hold_id_ = validation_hold_id;
     }
   }
   return ret;
@@ -1612,6 +1645,7 @@ void ObDDLWaitColumnChecksumCtx::reset()
   stat_array_.reset();
   task_id_ = 0;
   parallelism_ = 0;
+  validation_hold_id_ = 0;
 }
 
 int ObDDLWaitColumnChecksumCtx::try_wait(bool &is_column_checksum_ready)
@@ -1789,6 +1823,7 @@ int ObDDLWaitColumnChecksumCtx::send_calc_rpc(int64_t &send_succ_count)
     arg.execution_id_ = execution_id_;
     arg.snapshot_version_ = snapshot_version_;
     arg.user_parallelism_ = parallelism_;
+    arg.validation_hold_id_ = validation_hold_id_;
     for (int64_t i = 0; OB_SUCC(ret) && i < stat_array_.count(); ++i) {
       PartitionColChecksumStat &item = stat_array_.at(i);
       if (!item.is_valid()) {
@@ -2598,16 +2633,22 @@ int ObDDLTaskRecordOperator::get_or_insert_tablet_schedule_info(const int64_t ta
 
 int ObDDLTaskRecordOperator::delete_record(common::ObMySQLProxy &proxy, const int64_t task_id)
 {
+  return proxy.is_inited() ? delete_record(static_cast<common::ObISQLClient &>(proxy), task_id)
+                          : OB_INVALID_ARGUMENT;
+}
+
+int ObDDLTaskRecordOperator::delete_record(common::ObISQLClient &client, const int64_t task_id)
+{
   int ret = OB_SUCCESS;
   ObSqlString sql_string;
   int64_t affected_rows = 0;
-  if (OB_UNLIKELY(!proxy.is_inited() || task_id <= 0)) {
+  if (OB_UNLIKELY(task_id <= 0)) {
     ret = OB_INVALID_ARGUMENT;
   } else if (OB_FAIL(sql_string.assign_fmt(" DELETE FROM %s WHERE task_id=%" PRId64,
           OB_ALL_DDL_TASK_STATUS_TNAME, task_id))) {
   } else if (OB_FAIL(DDL_SIM(task_id, TASK_STATUS_OPERATOR_SLOW))) {
   } else if (OB_FAIL(DDL_SIM(task_id, DELETE_TASK_RECORD_FAILED))) {
-  } else if (OB_FAIL(proxy.write(sql_string.ptr(), affected_rows))) {
+  } else if (OB_FAIL(client.write(sql_string.ptr(), affected_rows))) {
   } else if (OB_UNLIKELY(affected_rows < 0)) {
     ret = OB_ERR_UNEXPECTED;
   }
@@ -2655,15 +2696,14 @@ int ObDDLTaskRecordOperator::check_is_adding_constraint(
 
 // check whether there are some long running ddl on the specified table.
 int ObDDLTaskRecordOperator::check_has_long_running_ddl(
-    common::ObMySQLProxy *proxy,
+    common::ObISQLClient &client,
     const uint64_t table_id,
     const share::ObCheckExistedDDLMode check_mode,
     bool &has_long_running_ddl)
 {
   int ret = OB_SUCCESS;
   has_long_running_ddl = false;
-  if (OB_UNLIKELY(nullptr == proxy || !proxy->is_inited() 
-    || OB_INVALID_ID == table_id
+  if (OB_UNLIKELY(OB_INVALID_ID == table_id
     || ObCheckExistedDDLMode::INVALID_DDL_MODE == check_mode)) {
     ret = OB_INVALID_ARGUMENT;
   } else {
@@ -2679,7 +2719,7 @@ int ObDDLTaskRecordOperator::check_has_long_running_ddl(
       if (OB_FAIL(sql_string.assign_fmt(" SELECT * FROM %s "
           "WHERE object_id = %" PRIu64 " AND ddl_type > %d AND ddl_type < %d", OB_ALL_DDL_TASK_STATUS_TNAME,
           table_id, lower_bound_type, upper_bound_type))) {
-      } else if (OB_FAIL(proxy->read(res, sql_string.ptr()))) {
+      } else if (OB_FAIL(client.read(res, sql_string.ptr()))) {
       } else if (OB_ISNULL(result = res.get_result())) {
         ret = OB_ERR_UNEXPECTED;
       } else if (OB_FAIL(result->next())) {
@@ -2853,6 +2893,54 @@ int ObDDLTaskRecordOperator::check_has_index_task(
         }
       }
     }
+  }
+  return ret;
+}
+
+int ObDDLTaskRecordOperator::check_no_check_validation(
+    ObMySQLTransaction &trans, const uint64_t table_id, const int64_t check_task_id)
+{
+  int ret = OB_SUCCESS;
+  ObSqlString sql;
+  SMART_VAR(ObMySQLProxy::MySQLResult, res) {
+    sqlclient::ObMySQLResult *result = nullptr;
+    if (OB_FAIL(sql.assign_fmt("SELECT task_id, status FROM %s WHERE object_id = %" PRIu64 " AND ddl_type = %d",
+        OB_ALL_DDL_TASK_STATUS_TNAME, table_id, ObDDLType::DDL_CHECK_CONSTRAINT))) {
+    } else if (OB_FAIL(trans.read(res, sql.ptr()))) {
+    } else if (OB_ISNULL(result = res.get_result())) {
+      ret = OB_ERR_UNEXPECTED;
+    } else {
+      bool found_current_task = false;
+      while (OB_SUCC(ret) && OB_SUCC(ret = result->next())) {
+        int64_t task_id = 0;
+        int64_t status = 0;
+        EXTRACT_INT_FIELD_MYSQL(*result, "task_id", task_id, int64_t);
+        EXTRACT_INT_FIELD_MYSQL(*result, "status", status, int64_t);
+        if (OB_FAIL(ret)) {
+        } else if (check_task_id <= 0 || task_id != check_task_id) {
+          ret = OB_EAGAIN;
+        } else if (status != ObDDLTaskStatus::SET_CONSTRAINT_VALIDATE) {
+          ret = OB_STATE_NOT_MATCH;
+        } else {
+          found_current_task = true;
+        }
+      }
+      if (OB_ITER_END == ret) {
+        ret = check_task_id > 0 && !found_current_task ? OB_STATE_NOT_MATCH : OB_SUCCESS;
+      }
+    }
+  }
+  return ret;
+}
+
+int ObDDLTaskRecordOperator::check_no_index_build(ObMySQLTransaction &trans, const uint64_t table_id)
+{
+  int ret = OB_SUCCESS;
+  int64_t task_count = 0;
+  if (OB_FAIL(get_create_index_task_cnt(trans, table_id, task_count))) {
+  } else if (task_count > 0) {
+    ret = OB_EAGAIN;
+    LOG_WARN("table has an index build task", K(ret), K(table_id), K(task_count));
   }
   return ret;
 }
@@ -3217,6 +3305,123 @@ int ObDDLTaskRecordOperator::select_for_update(
   return ret;
 }
 
+
+int ObDDLTaskRecordOperator::stage_index_build_snapshot(
+    ObMySQLTransaction &trans,
+    const ObTableSchema &data_schema,
+    const int64_t schema_version,
+    const int64_t hold_id)
+{
+  int ret = OB_SUCCESS;
+  ObArray<ObTabletID> tablets;
+  if (OB_FAIL(data_schema.get_tablet_ids(tablets))) {
+  } else if (tablets.empty()) {
+    ret = OB_STATE_NOT_MATCH;
+  } else if (OB_FAIL(storage::ObTabletBindingMdsHelper::modify_tablet_binding_for_write_defensive(
+      tablets, schema_version, 0, trans))) {
+  } else if (OB_FAIL(query::ObInnerSQLConnectionAccess::stage_snapshot_hold(
+      trans.get_connection(), hold_id, true))) {
+  }
+  return ret;
+}
+
+int ObDDLTaskRecordOperator::get_index_snapshot_hold_id(
+    common::ObISQLClient &client,
+    const ObIndexType index_type,
+    const int64_t task_id,
+    uint64_t &hold_id)
+{
+  int ret = OB_SUCCESS;
+  hold_id = task_id;
+  if (is_local_fts_index(index_type) || is_multivalue_index_aux(index_type)) {
+    ObSqlString sql;
+    SMART_VAR(ObMySQLProxy::MySQLResult, res) {
+      sqlclient::ObMySQLResult *result = nullptr;
+      if (OB_FAIL(sql.assign_fmt(
+          "SELECT CAST(COALESCE(parent.task_id, child.task_id) AS SIGNED) AS hold_id "
+          "FROM %s child LEFT JOIN %s parent ON parent.task_id=child.parent_task_id "
+          "AND parent.ddl_type IN (%d,%d) AND parent.object_id=child.object_id "
+          "AND parent.target_object_id=child.target_object_id WHERE child.task_id=%" PRId64,
+          OB_ALL_DDL_TASK_STATUS_TNAME, OB_ALL_DDL_TASK_STATUS_TNAME,
+          DDL_CREATE_FTS_INDEX, DDL_CREATE_MULTIVALUE_INDEX, task_id))) {
+      } else if (OB_FAIL(client.read(res, sql.ptr()))) {
+      } else if (OB_ISNULL(result = res.get_result())) {
+        ret = OB_ERR_UNEXPECTED;
+      } else if (OB_FAIL(result->next())) {
+      } else {
+        EXTRACT_INT_FIELD_MYSQL(*result, "hold_id", hold_id, uint64_t);
+      }
+    }
+  }
+  return ret;
+}
+
+int ObDDLTaskRecordOperator::lock_index_build_task(
+    ObMySQLTransaction &trans,
+    const ObTableSchema &index_schema,
+    const int64_t task_id,
+    const ObDDLTaskStatus expected,
+    bool &native_task,
+    const int64_t build_snapshot_hold_id)
+{
+  const auto type = index_schema.get_index_type();
+  const bool build_owns_publication = build_snapshot_hold_id >= 0;
+  native_task = data_plane::local_transaction_engine_selected() && task_id > 0
+      && (build_owns_publication ? build_snapshot_hold_id > 0
+          : (is_index_support_empty_table_opt(type) || index_schema.is_spatial_index()
+              || is_local_fts_index(type) || is_multivalue_index_aux(type)));
+  if (!native_task) {
+    return OB_SUCCESS;
+  }
+
+  int ret = OB_SUCCESS;
+  int64_t snapshot_version = 0;
+  ObSqlString sql;
+  SMART_VAR(ObMySQLProxy::MySQLResult, res) {
+    sqlclient::ObMySQLResult *result = nullptr;
+    if (OB_FAIL(sql.assign_fmt(
+        "SELECT snapshot_version, ret_code FROM %s WHERE task_id=%" PRId64
+        " AND object_id=%" PRIu64 " AND target_object_id=%" PRIu64
+        " AND status=%d AND ddl_type IN (%d,%d) FOR UPDATE",
+        OB_ALL_DDL_TASK_STATUS_TNAME, task_id,
+        index_schema.get_data_table_id(), index_schema.get_table_id(), expected,
+        build_owns_publication ? DDL_CREATE_INDEX : get_create_index_type(DATA_CURRENT_VERSION, index_schema),
+        build_owns_publication ? DDL_CREATE_PARTITIONED_LOCAL_INDEX : get_create_index_type(DATA_CURRENT_VERSION, index_schema)))) {
+    } else if (OB_FAIL(trans.read(res, sql.ptr()))) {
+    } else if (OB_ISNULL(result = res.get_result())) {
+      ret = OB_ERR_UNEXPECTED;
+    } else if (OB_FAIL(result->next())) {
+      if (ret == OB_ITER_END) {
+        ret = OB_STATE_NOT_MATCH;
+      }
+    } else {
+      EXTRACT_UINT_FIELD_MYSQL(*result, "snapshot_version", snapshot_version, int64_t);
+      int64_t task_ret = OB_SUCCESS;
+      EXTRACT_INT_FIELD_MYSQL(*result, "ret_code", task_ret, int64_t);
+      if (OB_SUCC(ret) && expected == ObDDLTaskStatus::TAKE_EFFECT && task_ret != OB_SUCCESS) {
+        ret = OB_STATE_NOT_MATCH;
+      }
+    }
+  }
+
+  // A failed task may be cleaned up before it has taken a snapshot.
+  if (OB_FAIL(ret) || expected == ObDDLTaskStatus::FAIL) {
+    return ret;
+  }
+
+  ObTimeoutCtx timeout;
+  transaction::ObTxReadSnapshot held;
+  uint64_t hold_id = build_owns_publication ? build_snapshot_hold_id : 0;
+  if (OB_FAIL(ObShareUtil::set_default_timeout_ctx(timeout, config::rpc_timeout()))) {
+  } else if (!build_owns_publication && OB_ISNULL(GCTX.sql_proxy_)) {
+    ret = OB_NOT_INIT;
+  } else if (!build_owns_publication && OB_FAIL(get_index_snapshot_hold_id(*GCTX.sql_proxy_, type, task_id, hold_id))) {
+  } else if (OB_FAIL(data_plane::open_held_local_snapshot(hold_id, timeout.get_abs_timeout(), held))) {
+  } else if (held.version().get_val_for_tx() != snapshot_version) {
+    ret = OB_SNAPSHOT_DISCARDED;
+  }
+  return ret;
+}
 
 int ObDDLTaskRecordOperator::kill_inner_sql(
     common::ObMySQLProxy &proxy, 

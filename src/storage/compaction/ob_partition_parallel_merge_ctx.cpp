@@ -271,8 +271,6 @@ int ObParallelMergeCtx::init_parallel_mini_merge(compaction::ObBasicTabletMergeC
     ret = OB_INVALID_ARGUMENT;
     STORAGE_LOG(WARN, "Invalid argument to init parallel mini merge", K(ret), K(merge_ctx));
   } else if (OB_FAIL(merge_ctx.get_tables_handle().get_first_memtable(memtable))) {
-  } else if (memtable->is_data_memtable()) { // only data memtable has mt stat
-    total_bytes = static_cast<memtable::ObMemtable *>(memtable)->get_mt_stat().row_size_;
   } else if (OB_FAIL(memtable->estimate_phy_size(nullptr, nullptr, total_bytes, total_rows))) {
   }
 

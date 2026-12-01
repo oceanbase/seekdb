@@ -31,7 +31,9 @@ int ObDDLBlockSampleScanOp::inner_open()
     ret = OB_NOT_SUPPORTED;
     LOG_USER_ERROR(OB_NOT_SUPPORTED, "Block Sample Scan with dist DAS");
   } else {
-    need_sample_ = !MY_SPEC.get_sample_info().is_no_sample();
+    // Block sampling sees only physical rows. PX still needs the scan operator.
+    need_sample_ = !MY_SPEC.get_sample_info().is_no_sample()
+        && DAS_CTX(ctx_).get_snapshot().local_read_view() == nullptr;
     tsc_rtdef_.scan_rtdef_.sample_info_ = need_sample_ ? &(MY_SPEC.get_sample_info()) : nullptr;
   }
   return ret;

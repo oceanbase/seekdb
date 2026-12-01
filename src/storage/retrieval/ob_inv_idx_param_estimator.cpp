@@ -40,7 +40,14 @@ int ObTextAvgDocLenEstimator::estimate_avg_doc_len(
   number::ObNumber zero_num;
   zero_num.set_zero();
   tmp_result.set_number(zero_num);
-  if (OB_FAIL(::oceanbase::share::server_service<::oceanbase::storage::ObAccessService>()->scan_block_stat(doc_length_est_param_, stat_iter))) {
+  ret = ::oceanbase::share::server_service<::oceanbase::storage::ObAccessService>()
+      ->scan_block_stat(doc_length_est_param_, stat_iter);
+  if (ret == OB_NOT_SUPPORTED && doc_length_est_param_.get_scan_param() != nullptr
+      && doc_length_est_param_.get_scan_param()->snapshot_.local_read_view() != nullptr) {
+    // Block statistics can miss transactional rows. Use the fallback estimate.
+    result = sql::ObExprBM25::DEFAULT_AVG_DOC_TOKEN_CNT;
+    avg_doc_token_cnt_expr.locate_datum_for_write(eval_ctx).set_double(result);
+    return OB_SUCCESS;
   }
   sql::ObNumStackAllocator<2> tmp_alloc;
 

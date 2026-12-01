@@ -1713,7 +1713,8 @@ int ObDDLScheduler::create_build_index_task(
   int64_t task_id = 0;
 
   share::ObDDLTaskStatus task_status =
-    (index_schema->is_rowkey_doc_id() || index_schema->is_vec_rowkey_vid_type()) && !create_index_arg->is_offline_rebuild_ ?
+    snapshot_version > 0 && (index_schema->is_rowkey_doc_id() || index_schema->is_vec_rowkey_vid_type())
+        && !create_index_arg->is_offline_rebuild_ ?
     share::ObDDLTaskStatus::REDEFINITION : share::ObDDLTaskStatus::PREPARE;
 
   SMART_VAR(ObIndexBuildTask, index_task) {

@@ -42,12 +42,6 @@ void ObPersistentLobApator::destroy()
     allocator_.free(meta_table_param_);
     meta_table_param_ = nullptr;
   }
-  if (OB_NOT_NULL(meta_table_dml_param_)) {
-    meta_table_dml_param_->reset();
-    meta_table_dml_param_->~ObTableDMLParam();
-    allocator_.free(meta_table_dml_param_);
-    meta_table_dml_param_ = nullptr;
-  }
   allocator_.reset();
 }
 
@@ -78,24 +72,6 @@ int ObPersistentLobApator::get_meta_table_param(const ObTableParam *&table_param
   }
   return ret;
 }
-int ObPersistentLobApator::get_meta_table_dml_param(const ObTableDMLParam *&table_param)
-{
-  int ret = OB_SUCCESS;
-  if (! ATOMIC_LOAD(&table_param_inited_)) {
-    ObLockGuard<ObSpinLock> guard(lock_);
-    if (! ATOMIC_LOAD(&table_param_inited_)) {
-      if (OB_FAIL(init_table_param())) {
-      } else {
-        LOG_INFO("init_table_param success", KR(ret));
-      }
-    }
-  }
-  if (OB_SUCC(ret)) {
-    table_param = ATOMIC_LOAD(&meta_table_dml_param_);
-  }
-  return ret;
-}
-
 int ObPersistentLobApator::init_table_param()
 {
   int ret = OB_SUCCESS;
@@ -105,9 +81,9 @@ int ObPersistentLobApator::init_table_param()
     if (ATOMIC_LOAD(&table_param_inited_)) {
       ret = OB_ERR_UNEXPECTED;
       LOG_ERROR("init again", KR(ret), K(table_param_inited_));
-    } else if (nullptr != meta_table_param_ || nullptr != meta_table_dml_param_) {
+    } else if (nullptr != meta_table_param_) {
       ret = OB_ERR_UNEXPECTED;
-      LOG_ERROR("init again", KR(ret), KP(meta_table_param_), KP(meta_table_dml_param_));
+      LOG_ERROR("init again", KR(ret), KP(meta_table_param_));
     } else if (OB_FAIL(share::ObInnerTableSchema::all_column_aux_lob_meta_schema(meta_schema))) {
     } else if (OB_FAIL(init_meta_column_ids(meta_column_ids))) {
     } else if (OB_FALSE_IT(ATOMIC_STORE(&meta_table_param_, OB_NEWx(ObTableParam, &allocator_, allocator_)))) {
@@ -115,11 +91,6 @@ int ObPersistentLobApator::init_table_param()
       ret = OB_ALLOCATE_MEMORY_FAILED;
       LOG_ERROR("alloc meta_table_param fail", KR(ret), "size", sizeof(ObTableParam));
     } else if (OB_FAIL(meta_table_param_->convert(meta_schema, meta_column_ids, sql::ObStoragePushdownFlag()))) {
-    } else if (OB_FALSE_IT(ATOMIC_STORE(&meta_table_dml_param_, OB_NEWx(ObTableDMLParam, &allocator_, allocator_)))) {
-    } else if (OB_ISNULL(meta_table_dml_param_)) {
-      ret = OB_ALLOCATE_MEMORY_FAILED;
-      LOG_ERROR("alloc meta_table_param fail", KR(ret), "size", sizeof(ObTableDMLParam));
-    } else if (OB_FAIL(meta_table_dml_param_->convert(&meta_schema, meta_schema.get_schema_version(), meta_column_ids))) {
     } else {
       ATOMIC_STORE(&table_param_inited_, true);
     }
@@ -179,67 +150,6 @@ int ObPersistentLobApator::fetch_lob_id(ObLobAccessParam& param, uint64_t &lob_i
   }
   return ret;
 }
-
-int ObPersistentLobApator::prepare_lob_meta_dml(ObLobAccessParam& param)
-{
-  int ret = OB_SUCCESS;
-  if (param.dml_base_param_ == nullptr) {
-    ObStoreCtxGuard *store_ctx_guard = nullptr;
-    void *buf = param.allocator_->alloc(sizeof(ObDMLBaseParam) + sizeof(ObStoreCtxGuard));
-
-    if (OB_ISNULL(buf)) {
-      ret = OB_ALLOCATE_MEMORY_FAILED;
-    } else {
-      param.dml_base_param_ = new(buf)ObDMLBaseParam();
-      store_ctx_guard = new((char*)buf + sizeof(ObDMLBaseParam)) ObStoreCtxGuard();
-    }
-    if (OB_FAIL(ret)) {
-    } else if (OB_FAIL(build_lob_meta_table_dml(param, *param.dml_base_param_, store_ctx_guard))) {
-    }
-  }
-
-  if (OB_SUCC(ret) && OB_FAIL(set_dml_seq_no(param))) {
-  }
-
-  if (OB_SUCC(ret)) {
-    param.dml_base_param_->store_ctx_guard_->reset();
-    ObAccessService *oas = ::oceanbase::share::server_service<::oceanbase::storage::ObAccessService>();
-    if (OB_FAIL(oas->get_write_store_ctx_guard(param.timeout_,
-                                               *param.tx_desc_,
-                                               param.snapshot_,
-                                               0,/*branch_id*/
-                                               param.dml_base_param_->write_flag_,
-                                               *param.dml_base_param_->store_ctx_guard_,
-                                               param.dml_base_param_->spec_seq_no_ ))) {
-    }
-  }
-  return ret;
-}
-
-int ObPersistentLobApator::build_lob_meta_table_dml(
-    ObLobAccessParam& param,
-    ObDMLBaseParam &dml_base_param,
-    ObStoreCtxGuard *store_ctx_guard)
-{
-  int ret = OB_SUCCESS;
-  // dml base
-  dml_base_param.timeout_ = param.timeout_;
-  dml_base_param.is_total_quantity_log_ = param.is_total_quantity_log_;
-  dml_base_param.tz_info_ = NULL;
-  dml_base_param.sql_mode_ = SMO_DEFAULT;
-  dml_base_param.check_schema_version_ = false; // lob tablet should not check schema version
-  dml_base_param.schema_version_ = 0;
-  dml_base_param.store_ctx_guard_ = store_ctx_guard;
-  dml_base_param.write_flag_.reset();
-  dml_base_param.write_flag_.set_is_insert_up();
-  if (param.skip_flush_redo()) dml_base_param.write_flag_.set_skip_flush_redo();
-  dml_base_param.dml_allocator_ = param.allocator_;
-  if (OB_FAIL(get_meta_table_dml_param(dml_base_param.table_param_))) {
-  } else if (OB_FAIL(dml_base_param.snapshot_.assign(param.snapshot_))) {
-  }
-  return ret;
-}
-
 
 int ObPersistentLobApator::prepare_table_scan_param(
     const ObLobAccessParam &param,
@@ -486,155 +396,5 @@ int ObPersistentLobApator::prepare_lob_tablet_id(ObLobAccessParam& param)
   return ret;
 }
 
-int ObPersistentLobApator::set_dml_seq_no(ObLobAccessParam &param)
-{
-  int ret = OB_SUCCESS;
-  if (param.seq_no_st_.is_valid()) {
-    if (param.used_seq_cnt_ < param.total_seq_cnt_) {
-      param.dml_base_param_->spec_seq_no_ = param.seq_no_st_ + param.used_seq_cnt_;
-      // param.used_seq_cnt_++;
-    } else {
-      ret = OB_INVALID_ARGUMENT;
-    }
-  } else {
-    ret = OB_INVALID_ARGUMENT;
-  }
-  return ret;
-}
-
-int ObPersistentLobApator::erase_lob_meta(ObLobAccessParam &param, ObDatumRowIterator& row_iter)
-{
-  int ret = OB_SUCCESS;
-  int64_t affected_rows = 0;
-  ObAccessService *oas = ::oceanbase::share::server_service<::oceanbase::storage::ObAccessService>();
-  if (OB_ISNULL(oas)) {
-    ret = OB_ERR_INTERVAL_INVALID;
-  } else if (OB_ISNULL(param.tx_desc_)) {
-    ret = OB_ERR_NULL_VALUE;
-  } else if (OB_FAIL(prepare_lob_tablet_id(param))) {
-  } else if (OB_FAIL(prepare_lob_meta_dml(param))) {
-  } else {
-    ObSEArray<uint64_t, 6> column_ids;
-    for (int i = 0; OB_SUCC(ret) && i < ObLobMetaUtil::LOB_META_COLUMN_CNT; ++i) {
-      if (OB_FAIL(column_ids.push_back(OB_APP_MIN_COLUMN_ID + i))) {
-      }
-    }
-    if (OB_FAIL(ret)) {
-    } else if (OB_FAIL(oas->delete_rows(param.lob_meta_tablet_id_,
-        *param.tx_desc_,
-        *param.dml_base_param_,
-        column_ids,
-        &row_iter,
-        affected_rows))) {
-    }
-  }
-  return ret;
-}
-
-int ObPersistentLobApator::write_lob_meta(ObLobAccessParam& param, ObDatumRowIterator& row_iter)
-{
-  int ret = OB_SUCCESS;
-  int64_t affected_rows = 0;
-  ObAccessService *oas = ::oceanbase::share::server_service<::oceanbase::storage::ObAccessService>();
-  if (OB_ISNULL(oas)) {
-    ret = OB_ERR_INTERVAL_INVALID;
-  } else if (OB_ISNULL(param.tx_desc_)) {
-    ret = OB_ERR_NULL_VALUE;
-  } else if (OB_FAIL(prepare_lob_tablet_id(param))) {
-  } else if (OB_FAIL(prepare_lob_meta_dml(param))) {
-  } else {
-    ObSEArray<uint64_t, 6> column_ids;
-    for (int i = 0; OB_SUCC(ret) && i < ObLobMetaUtil::LOB_META_COLUMN_CNT; ++i) {
-      if (OB_FAIL(column_ids.push_back(OB_APP_MIN_COLUMN_ID + i))) {
-      }
-    }
-    if (OB_FAIL(ret)) {
-    } else if (OB_FAIL(oas->insert_rows(param.lob_meta_tablet_id_,
-        *param.tx_desc_,
-        *param.dml_base_param_,
-        column_ids,
-        &row_iter,
-        affected_rows))) {
-    }
-  }
-  return ret;
-}
-
-int ObPersistentLobApator::update_lob_meta(ObLobAccessParam& param, ObDatumRowIterator &row_iter)
-{
-  int ret = OB_SUCCESS;
-  int64_t affected_rows = 0;
-  ObAccessService *oas = ::oceanbase::share::server_service<::oceanbase::storage::ObAccessService>();
-  if (OB_ISNULL(oas)) {
-    ret = OB_ERR_INTERVAL_INVALID;
-  } else if (OB_ISNULL(param.tx_desc_)) {
-    ret = OB_ERR_NULL_VALUE;
-  } else if (OB_FAIL(prepare_lob_tablet_id(param))) {
-  } else if (OB_FAIL(prepare_lob_meta_dml(param))) {
-  } else {
-    ObSEArray<uint64_t, 6> column_ids;
-    for (int i = 0; OB_SUCC(ret) && i < ObLobMetaUtil::LOB_META_COLUMN_CNT; ++i) {
-      if (OB_FAIL(column_ids.push_back(OB_APP_MIN_COLUMN_ID + i))) {
-      }
-    }
-    ObSEArray<uint64_t, 6> update_column_ids;
-    for (int i = 2; OB_SUCC(ret) && i < ObLobMetaUtil::LOB_META_COLUMN_CNT; ++i) {
-      if (OB_FAIL(update_column_ids.push_back(OB_APP_MIN_COLUMN_ID + i))) {
-      }
-    }
-    if (OB_FAIL(ret)) {
-    } else if (OB_FAIL(oas->update_rows(param.lob_meta_tablet_id_,
-        *param.tx_desc_,
-        *param.dml_base_param_,
-        column_ids,
-        update_column_ids,
-        &row_iter,
-        affected_rows))) {
-    }
-  }
-  return ret;
-}
-
-int ObPersistentLobApator::write_lob_meta(ObLobAccessParam &param, ObLobMetaInfo& row_info)
-{
-  int ret = OB_SUCCESS;
-  ObDatumRow new_row;
-  ObLobPersistInsertSingleRowIter single_iter;
-  if (OB_FAIL(new_row.init(ObLobMetaUtil::LOB_META_COLUMN_CNT))) {
-  } else if (FALSE_IT(set_lob_meta_row(new_row, row_info))) {
-  } else if (OB_FAIL(single_iter.init(&param, &new_row))) {
-  } else if (OB_FAIL(write_lob_meta(param, single_iter))) {
-  }
-  return ret;
-}
-
-int ObPersistentLobApator::erase_lob_meta(ObLobAccessParam &param, ObLobMetaInfo& row_info)
-{
-  int ret = OB_SUCCESS;
-  ObDatumRow new_row;
-  ObLobPersistDeleteSingleRowIter single_iter;
-  if (OB_FAIL(new_row.init(ObLobMetaUtil::LOB_META_COLUMN_CNT))) {
-  } else if (FALSE_IT(set_lob_meta_row(new_row, row_info))) {
-  } else if (OB_FAIL(single_iter.init(&param, &new_row))) {
-  } else if (OB_FAIL(erase_lob_meta(param, single_iter))) {
-  }
-  return ret;
-}
-
-int ObPersistentLobApator::update_lob_meta(ObLobAccessParam& param, ObLobMetaInfo& old_row, ObLobMetaInfo& new_row)
-{
-  int ret = OB_SUCCESS;
-  ObDatumRow new_datum_row;
-  ObDatumRow old_datum_row;
-  ObLobPersistUpdateSingleRowIter upd_iter;
-  if (OB_FAIL(new_datum_row.init(ObLobMetaUtil::LOB_META_COLUMN_CNT))) {
-  } else if (OB_FAIL(old_datum_row.init(ObLobMetaUtil::LOB_META_COLUMN_CNT))) {
-  } else if (FALSE_IT(set_lob_meta_row(new_datum_row, new_row))) {
-  } else if (FALSE_IT(set_lob_meta_row(old_datum_row, old_row))) {
-  } else if (OB_FAIL(upd_iter.init(&param, &old_datum_row, &new_datum_row))) {
-  } else if (OB_FAIL(update_lob_meta(param, upd_iter))) {
-  }
-  return ret;
-}
 } // storage
 } // oceanbase

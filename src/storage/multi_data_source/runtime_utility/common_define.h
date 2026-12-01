@@ -164,6 +164,7 @@ enum class WriterType : uint8_t
   TRANSACTION,
   AUTO_INC_SEQ,
   MEDIUM_INFO,
+  DDL_COMPLETE,
   END,
 };
 
@@ -178,6 +179,9 @@ static inline const char *obj_to_string(WriterType type) {
       break;
     case WriterType::MEDIUM_INFO:
       ret = "MEDIUM_INFO";
+      break;
+    case WriterType::DDL_COMPLETE:
+      ret = "DDL_COMPLETE";
       break;
     default:
       break;

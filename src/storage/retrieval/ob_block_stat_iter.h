@@ -23,6 +23,7 @@
 #include "storage/access/ob_table_access_context.h"
 #include "storage/tx_storage/ob_access_service.h"
 #include "ob_block_stat_collector.h"
+#include "data_plane/transaction/ob_tx_control.h"
 
 namespace oceanbase
 {
@@ -204,6 +205,7 @@ private:
   ObTableAccessContext main_table_ctx_;
   ObSSTableIndexScanParam sstable_idx_scan_param_;
   common::ObSEArray<ObITable *, 4> scan_tables_;
+  std::unique_ptr<data_plane::ILocalPhysicalRead> transaction_read_;
   common::ObSEArray<MemTableIter, 4> memtable_iters_;
   common::ObSEArray<SSTableIter, 4>sstable_iters_;
   ObBlockStatKeyCmp key_cmp_;

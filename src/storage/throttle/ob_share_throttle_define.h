@@ -68,21 +68,9 @@ namespace share {
 //   static void init_throttle_config(int64_t &resource_limit, int64_t &trigger_percentage, int64_t &max_duration);
 // };
 //
-// class ObMemstoreAllocator;
-// class ObTxDataAllocator;
-// class ObMdsAllocator;
-//
-// template <typename FakeAllocator, typename... Args>
-// class ObShareResourceThrottleTool;
-//
-// using TxShareThrottleTool = ObShareResourceThrottleTool<FakeAllocatorForTxShare,
-//                                                         ObMemstoreAllocator,
-//                                                         ObTxDataAllocator,
-//                                                         ObMdsAllocator>;
 // Vector has an independent memory limit and does not contribute to TxShare.
 DEFINE_SHARE_THROTTLE(TxShare,
                       ObMemstoreAllocator,
-                      ObTxDataAllocator,
                       ObMdsAllocator)
 
 int64_t get_tx_share_memory_limit();

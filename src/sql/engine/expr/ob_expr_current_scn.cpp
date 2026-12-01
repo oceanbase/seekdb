@@ -16,7 +16,8 @@
 
 #define USING_LOG_PREFIX SQL_ENG
 #include "sql/engine/expr/ob_expr_current_scn.h"
-#include "data_plane/transaction/ob_i_transaction_service.h"
+#include "data_plane/transaction/ob_tx_control.h"
+#include "share/scn.h"
 #include "sql/engine/ob_exec_context.h"
 
 namespace oceanbase
@@ -52,16 +53,15 @@ int ObExprCurrentScn::eval_current_scn(const ObExpr &expr, ObEvalCtx &ctx, ObDat
   if (OB_ISNULL(session = ctx.exec_ctx_.get_my_session())) {
     ret = OB_ERR_UNEXPECTED;
   } else {
-    share::SCN current_scn;
-    data_plane::ObITransactionService *txs = data_plane::query_transaction_service();
+    SCN version;
     int64_t query_timeout = 0;
     session->get_query_timeout(query_timeout);
-    int64_t expire_ts = session->get_query_start_time() + query_timeout;
-    if (OB_FAIL(txs->get_read_snapshot_version(expire_ts, current_scn))) {
+    const int64_t start_ts = session->get_query_start_time();
+    if (OB_FAIL(data_plane::local_current_scn(start_ts, start_ts + query_timeout, version))) {
     } else if (ObUInt64Type == expr.datum_meta_.type_) {
-      expr_datum.set_uint(current_scn.get_val_for_sql());
+      expr_datum.set_uint(version.get_val_for_sql());
     } else {
-      uint64_t scn_version = current_scn.get_val_for_sql();
+      uint64_t scn_version = version.get_val_for_sql();
       ObNumStackOnceAlloc tmp_alloc;
       number::ObNumber num;
       if (OB_FAIL(num.from(scn_version, tmp_alloc))) {

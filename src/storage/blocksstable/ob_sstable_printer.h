@@ -86,8 +86,7 @@ public:
       const blocksstable::ObDatumRow *row,
       const ObObjMeta *obj_metas,
       const int64_t type_array_column_cnt,
-      const bool is_index_block,
-      const bool is_trans_sstable);
+      const bool is_index_block);
   void print_store_row_hex(const blocksstable::ObDatumRow *row, const ObObjMeta *obj_metas, const int64_t buf_size, char *hex_print_buf);
   void print_micro_header(const ObMicroBlockHeader *micro_block_header);
   void print_encoding_column_header(const ObColumnHeader *col_header, const int64_t col_id);

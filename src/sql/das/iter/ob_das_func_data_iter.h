@@ -49,7 +49,6 @@ public:
   ObDASScanRtDef *main_lookup_rtdef_;
   ObDASIter *main_lookup_iter_;
   ObExpr *doc_id_expr_;
-  transaction::ObTxDesc *trans_desc_;
   transaction::ObTxReadSnapshot *snapshot_;
 };
 
@@ -114,7 +113,6 @@ private:
         ObTableScanParam &param,
         const ObDASScanCtDef *ctdef,
         ObDASScanRtDef *rtdef,
-        transaction::ObTxDesc *trans_desc,
         transaction::ObTxReadSnapshot *snapshot);
   int build_tr_merge_iters_rangekey();
   struct FtsDocIdCmp

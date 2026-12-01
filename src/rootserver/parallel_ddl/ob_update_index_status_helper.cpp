@@ -126,6 +126,7 @@ int ObUpdateIndexStatusHelper::operate_schemas_()
   int64_t new_schema_version = OB_INVALID_VERSION;
   ObSchemaService *schema_service = schema_service_->get_schema_service();
   const ObString *ddl_stmt_str = arg_.ddl_stmt_str_.empty() ? nullptr : &arg_.ddl_stmt_str_;
+  bool native_task = false;
   if (OB_FAIL(check_inner_stat_())) {
   } else if (OB_ISNULL(schema_service)) {
     ret = OB_ERR_UNEXPECTED;
@@ -137,6 +138,9 @@ int ObUpdateIndexStatusHelper::operate_schemas_()
     if (OB_ISNULL(schema_service)) {
       ret = OB_ERR_UNEXPECTED;
     } else if (OB_FAIL(schema_service_->gen_new_schema_version(new_schema_version))) {
+    } else if (new_status_ == INDEX_STATUS_AVAILABLE && OB_FAIL(
+        ObDDLTaskRecordOperator::lock_index_build_task(
+            get_trans_(), *orig_index_table_schema_, arg_.task_id_, ObDDLTaskStatus::TAKE_EFFECT, native_task, arg_.build_snapshot_hold_id_))) {
     } else if (OB_FAIL(schema_service->get_table_sql_service().update_index_status(
       *new_data_table_schema_, arg_.index_table_id_, new_status_, new_schema_version, get_trans_(), ddl_stmt_str))) {
     } else if (arg_.task_id_ != 0) {
@@ -145,7 +149,8 @@ int ObUpdateIndexStatusHelper::operate_schemas_()
       if (OB_FAIL(tsi_generator->get_end_version(published_schema_version))) {
       } else if (OB_FAIL(ObDDLTaskRecordOperator::update_published_schema_version(
                          get_trans_(), arg_.task_id_, published_schema_version))) {
-      } else if (orig_index_table_schema_->get_index_status() != new_status_ && new_status_ == INDEX_STATUS_AVAILABLE) {
+      } else if (!native_task && orig_index_table_schema_->get_index_status() != new_status_
+                 && new_status_ == INDEX_STATUS_AVAILABLE) {
         ObTableLockOwnerID owner_id;
         if (OB_ISNULL(new_data_table_schema_)) {
           ret = OB_ERR_UNEXPECTED;

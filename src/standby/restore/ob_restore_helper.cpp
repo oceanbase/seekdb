@@ -229,7 +229,8 @@ int ObStandbyRestoreHelper::get_ls_view_rpc_timeout_(int64_t &rpc_timeout_us)
 
 int ObStandbyRestoreHelper::fetch_ls_meta(
     storage::ObLSMeta &ls_meta,
-    share::SCN &physical_checkpoint_scn)
+    share::SCN &physical_checkpoint_scn,
+    std::vector<uint8_t> &transaction_checkpoint)
 {
   int ret = OB_SUCCESS;
   int64_t rpc_timeout_us = 0;
@@ -251,7 +252,7 @@ int ObStandbyRestoreHelper::fetch_ls_meta(
       LOG_WARN("failed to get ls view rpc timeout", K(ret), K_(src));
     } else if (OB_FAIL(oceanbase::standby::StandbyRpcClient::init_ls_view_stream(
                           src_, rpc_timeout_us, config_->rpc_tls_enabled_, ls_meta,
-                          physical_checkpoint_scn, *ls_view_ctx))) {
+                          physical_checkpoint_scn, transaction_checkpoint, *ls_view_ctx))) {
       LOG_WARN("failed to init ls view stream", K(ret), K_(src), K(rpc_timeout_us));
     }
   }

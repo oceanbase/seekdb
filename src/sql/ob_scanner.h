@@ -26,7 +26,6 @@
 #include "sql/plan_cache/ob_plan_cache_util.h"
 #include "sql/ob_sql_trans_util.h"
 #include "sql/engine/ob_exec_feedback_info.h"
-#include "data_plane/transaction/ob_tx_exec_result.h"
 namespace oceanbase
 {
 namespace sql
@@ -126,8 +125,6 @@ public:
   void set_ssstore_read_row_count(int64_t ssstore_read_row_count) { ssstore_read_row_count_ = ssstore_read_row_count; }
   int64_t get_ssstore_read_row_count() const { return ssstore_read_row_count_; }
 
-  const transaction::ObTxExecResult &get_trans_result() const { return trans_result_; }
-  transaction::ObTxExecResult &get_trans_result() { return trans_result_; }
   /**
    * set error message
    * @param msg [in]
@@ -158,7 +155,6 @@ public:
                N_LAST_INSERT_ID_TO_CLIENT, last_insert_id_to_client_,
                N_LAST_INSERT_ID_SESSION, last_insert_id_session_,
                K_(is_result_accurate),
-               K_(trans_result),
                K_(implicit_cursors),
                K_(rcode),
                K_(memstore_read_row_count),
@@ -183,7 +179,6 @@ protected:
   ObArenaAllocator inner_allocator_;
   //used for approximate calculation
   bool is_result_accurate_;
-  transaction::ObTxExecResult trans_result_;
   common::ObSEArray<sql::ObTableRowCount, 4> table_row_counts_;
   common::ObFixedArray<sql::ObImplicitCursorInfo, common::ObIAllocator> implicit_cursors_;
   sql::ObChunkDatumStore datum_store_;

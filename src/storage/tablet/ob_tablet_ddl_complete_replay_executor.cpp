@@ -35,14 +35,15 @@ namespace storage
 {
 ObTabletDDLCompleteReplayExecutor::ObTabletDDLCompleteReplayExecutor()
   : ObTabletReplayExecutor(),
-    user_ctx_(nullptr), user_data_(nullptr)
+    user_ctx_(nullptr), user_data_(nullptr), committed_(false)
 {
 }
 
 int ObTabletDDLCompleteReplayExecutor::init(
     mds::BufferCtx &user_ctx,
     const share::SCN &scn,
-    const ObTabletDDLCompleteMdsUserData &user_data)
+    const ObTabletDDLCompleteMdsUserData &user_data,
+    const bool committed)
 {
   int ret = OB_SUCCESS;
   if (OB_UNLIKELY(is_inited_)) {
@@ -55,6 +56,7 @@ int ObTabletDDLCompleteReplayExecutor::init(
     scn_ = scn;
     is_inited_ = true;
     user_data_ = &user_data;
+    committed_ = committed;
   }
   return ret;
 }
@@ -74,9 +76,14 @@ int ObTabletDDLCompleteReplayExecutor::do_replay_(ObTabletHandle &tablet_handle)
 
   if (OB_FAIL(ret)) {
   } else if (OB_FAIL(replay_to_mds_table_(tablet_handle, *user_data_, user_ctx, scn_))) {
-  } else if (user_data_->has_complete_) {
-    /* use tmp ret to avoid pending replay */
-    if (OB_TMP_FAIL(schedule_merge(*tablet_handle.get_obj(), *user_data_))) {
+  } else {
+    if (committed_) {
+      user_ctx.single_log_commit(scn_, scn_);
+    }
+    if (user_data_->has_complete_) {
+      /* use tmp ret to avoid pending replay */
+      if (OB_TMP_FAIL(schedule_merge(*tablet_handle.get_obj(), *user_data_))) {
+      }
     }
   }
   return ret;

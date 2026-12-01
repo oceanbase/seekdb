@@ -18,7 +18,6 @@
 #define OBDEV_SRC_SQL_DAS_OB_DAS_SCAN_OP_H_
 #include "data_plane/access/ob_table_param.h"
 #include "data_plane/access/ob_table_scan_param.h"
-#include "data_plane/transaction/ob_tx_desc_access.h"
 #include "query/engine/basic/ob_row_to_expr_projector.h"
 #include "sql/das/ob_das_task.h"
 #include "sql/engine/table/ob_index_lookup_op_impl.h"
@@ -345,7 +344,6 @@ public:
       lookup_rtdef_(nullptr),
       index_ctdef_(nullptr),
       index_rtdef_(nullptr),
-      tx_desc_(nullptr),
       snapshot_(nullptr),
       rowkey_iter_(nullptr),
       lookup_iter_(),
@@ -388,7 +386,6 @@ public:
   virtual int revert_iter();
   VIRTUAL_TO_STRING_KV(KPC_(lookup_ctdef),
                        KPC_(lookup_rtdef),
-                       "tx_desc", data_plane::ObTxDescLogView(tx_desc_),
                        KPC_(snapshot),
                        K_(tablet_id),
                        K_(state),
@@ -403,7 +400,6 @@ protected:
   ObDASScanRtDef *lookup_rtdef_; //lookup rtdef
   const ObDASScanCtDef *index_ctdef_;
   ObDASScanRtDef *index_rtdef_;
-  transaction::ObTxDesc *tx_desc_;
   transaction::ObTxReadSnapshot *snapshot_;
   // Both index scan and lookup are completed within the same local DAS task.
   common::ObNewRowIterator *rowkey_iter_;

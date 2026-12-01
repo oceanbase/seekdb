@@ -49,7 +49,7 @@ public:
   virtual int do_table_scan() override;
   virtual int rescan() override;
 
-  INHERIT_TO_STRING_KV("ObDASIter", ObDASIter, K_(ir_ctdef), K_(ir_rtdef), K_(tx_desc),
+  INHERIT_TO_STRING_KV("ObDASIter", ObDASIter, K_(ir_ctdef), K_(ir_rtdef),
       K_(snapshot), K_(query_tokens), K_(sr_iter_param), K_(sparse_retrieval_iter), K_(dim_iters),
       K_(total_doc_cnt_tablet_id), K_(inv_idx_tablet_id),
       K_(flags), K_(check_rangekey_inited), K_(is_inited));
@@ -90,7 +90,6 @@ private:
       const ObTabletID &tablet_id,
       const ObDASScanCtDef *ctdef,
       ObDASScanRtDef *rtdef,
-      transaction::ObTxDesc *tx_desc,
       transaction::ObTxReadSnapshot *snapshot,
       common::ObArenaAllocator &allocator,
       ObTableScanParam &scan_param);
@@ -115,7 +114,6 @@ private:
   common::ObArenaAllocator myself_allocator_; // clean after release
   const ObDASIRScanCtDef *ir_ctdef_;
   ObDASIRScanRtDef *ir_rtdef_;
-  transaction::ObTxDesc *tx_desc_;
   transaction::ObTxReadSnapshot *snapshot_;
   ObArray<ObString> query_tokens_;
   ObArray<double> dim_weights_;

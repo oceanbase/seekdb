@@ -136,7 +136,8 @@ public:
   static int read_vector_info(ObPluginVectorIndexAdaptor *adapter,
                               ObIAllocator &allocator,
                               SCN target_scn,
-                              ObVectorQueryAdaptorResultContext &ada_ctx);
+                              ObVectorQueryAdaptorResultContext &ada_ctx,
+                              const transaction::ObTxReadSnapshot &snapshot);
   static int read_local_tablet(ObPluginVectorIndexAdaptor* adapter,
                                SCN target_scn,
                                schema::ObIndexType type,
@@ -148,7 +149,8 @@ public:
                                ObIArray<uint64_t> *out_column_ids = nullptr,
                                const bool need_all_columns = false,
                                const bool need_ora_scn = false,
-                               const SCN *min_scn = nullptr);
+                               const SCN *min_scn = nullptr,
+                               const transaction::ObTxReadSnapshot *snapshot = nullptr);
 
   static int erase_ivf_build_helper(const ObIvfHelperKey &key);
   static int get_mem_context_detail_info(ObPluginVectorIndexService *service,
@@ -166,7 +168,8 @@ private:
                                     ObIAllocator *allocator,
                                     ObIAllocator *scan_allocator,
                                     schema::ObIndexType type,
-                                    uint64_t table_id);
+                                    uint64_t table_id,
+                                    const transaction::ObTxReadSnapshot *snapshot);
   static int init_table_param(ObTableParam *table_param,
                               uint64_t inc_table_id,
                               uint64_t data_table_id,
@@ -189,11 +192,13 @@ private:
                                        const bool create_new_adp,
                                        SCN &target_scn,
                                        ObIAllocator &allocator,
-                                       const common::ObLobReadOptions &lob_read_options);
+                                       const common::ObLobReadOptions &lob_read_options,
+                                       const transaction::ObTxReadSnapshot &snapshot);
   static int try_sync_vbitmap_memdata(ObPluginVectorIndexAdaptor *adapter,
                                       SCN &target_scn,
                                       ObIAllocator &allocator,
-                                      ObVectorQueryAdaptorResultContext &ada_ctx);
+                                      ObVectorQueryAdaptorResultContext &ada_ctx,
+                                      const transaction::ObTxReadSnapshot &snapshot);
   static int fill_mem_context_detail_info(ObPluginVectorIndexService *service, ObIArray<obcall::ObTabletPair> &tablet_ids, char *buf, int64_t buf_len, int64_t &pos);
   static int fill_ivf_mem_context_detail_info(ObPluginVectorIndexService *service, ObIArray<obcall::ObTabletPair> &tablet_ids, char *buf, int64_t buf_len, int64_t &pos);
 

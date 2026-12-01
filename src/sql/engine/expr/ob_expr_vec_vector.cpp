@@ -119,8 +119,7 @@ int ObExprVecVector::cg_expr(
         } else if (OB_FAIL(text_result.get_reserved_buffer(vec_buff_ptr, buff_len))) {
         } else if (FALSE_IT(vector_buff.assign_buffer(vec_buff_ptr, buff_len))) {
         } else if (OB_FAIL(data_plane::read_lob_to_buffer(
-                       ctx_allocator, lob, timeout,
-                       eval_ctx.exec_ctx_.get_my_session()->get_tx_desc(), vector_buff))) {
+                       ctx_allocator, lob, timeout, vector_buff))) {
         } else if (OB_FAIL(text_result.lseek(vector_buff.length(), 0))) {
         } else {
           ObString res_str;

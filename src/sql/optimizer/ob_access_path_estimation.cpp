@@ -14,6 +14,8 @@
  * limitations under the License.
  */
 
+#include <optional>
+
 #define USING_LOG_PREFIX SQL_OPT
 #include "sql/optimizer/ob_access_path_estimation.h"
 #include "sql/optimizer/ob_storage_estimator.h"
@@ -681,17 +683,14 @@ int ObAccessPathEstimation::process_storage_estimation(ObOptimizerContext &ctx,
         ret = OB_SUCCESS;
       }
       break;
-    } else if (!tasks.at(i)->check_result_reliable()) {
+    } else if (tasks.at(i)->res_.index_param_res_.count() != tasks.at(i)->paths_.count()) {
       need_fallback = true;
-      OPT_TRACE("storage estimation result is not reliable");
-      OPT_TRACE(*tasks.at(i));
-      LOG_WARN("storage estimation result is not reliable", KPC(tasks.at(i)));
     }
   }
   NG_TRACE(storage_estimation_end);
 
   if (OB_SUCC(ret) && !need_fallback &&
-      OB_FAIL(process_storage_estimation_result(tasks, result_helpers, is_success))) {
+      OB_FAIL(process_storage_estimation_result(ctx, tasks, result_helpers, is_success))) {
   }
 
   // deconstruct ObBatchEstTasks
@@ -899,12 +898,75 @@ int ObAccessPathEstimation::get_storage_estimation_task(ObOptimizerContext &ctx,
   return ret;
 }
 
-int ObAccessPathEstimation::process_storage_estimation_result(ObIArray<ObBatchEstTasks *> &tasks,
+// Use a partition's own row count and key distribution when a bounded
+// storage estimate for one routed range is unavailable.
+static std::optional<double> estimate_partition_key_range(
+    ObOptimizerContext &ctx, const AccessPath &path, const obcall::ObEstPartArgElement &arg)
+{
+  const auto &columns = path.est_cost_info_.range_columns_;
+  const auto &batch = arg.batch_;
+  auto *stat_mgr = ctx.get_opt_stat_manager();
+  if (stat_mgr == nullptr || path.table_partition_info_ == nullptr
+      || path.index_id_ != path.ref_table_id_ || path.est_cost_info_.index_meta_info_.index_part_count_ <= 1
+      || columns.count() != 1 || batch.type_ != ObSimpleBatch::T_SCAN || batch.range_ == nullptr) {
+    return std::nullopt;
+  }
+  const auto &range = *batch.range_;
+  const auto &start_key = range.get_start_key();
+  const auto &end_key = range.get_end_key();
+  if (start_key.get_obj_cnt() != 1 || end_key.get_obj_cnt() != 1) {
+    return std::nullopt;
+  }
+  const auto &start = start_key.get_obj_ptr()[0];
+  const auto &end = end_key.get_obj_ptr()[0];
+  if ((!start.is_min_value() && !start.is_signed_integer())
+      || (!end.is_max_value() && !end.is_signed_integer())) {
+    return std::nullopt;
+  }
+  const auto &targets = path.table_partition_info_->get_access_targets().get_tablets();
+  for (int64_t i = 0; i < targets.count(); ++i) {
+    const auto &target = targets.at(i);
+    if (target.get_tablet_id() != arg.tablet_id_) {
+      continue;
+    }
+    ObGlobalTableStat table;
+    ObOptColumnStatHandle column;
+    const auto partition = target.get_partition_id();
+    if (stat_mgr->get_table_stat(path.ref_table_id_, partition, 1.0, table) != OB_SUCCESS
+        || table.get_last_analyzed() <= 0
+        || stat_mgr->get_column_stat(path.ref_table_id_, partition, columns.at(0).column_id_, column) != OB_SUCCESS
+        || column.stat_ == nullptr || column.stat_->get_last_analyzed() <= 0) {
+      return std::nullopt;
+    }
+    const auto &min = column.stat_->get_min_value();
+    const auto &max = column.stat_->get_max_value();
+    if (!min.is_signed_integer() || !max.is_signed_integer() || min.get_int() > max.get_int()) {
+      return std::nullopt;
+    }
+
+    // Integer-domain width, including both endpoints. Keep arithmetic within
+    // the exact integer range of double on all supported platforms.
+    constexpr int64_t max_exact = int64_t{1} << 52;
+    if (min.get_int() < -max_exact || max.get_int() >= max_exact) {
+      return std::nullopt;
+    }
+    const double lower = start.is_min_value() || start.get_int() < min.get_int()
+        ? min.get_int() : static_cast<double>(start.get_int()) + !range.border_flag_.inclusive_start();
+    const double upper = end.is_max_value() || end.get_int() > max.get_int()
+        ? max.get_int() : static_cast<double>(end.get_int()) - !range.border_flag_.inclusive_end();
+    const double width = std::max(0.0, upper - lower + 1.0);
+    return static_cast<double>(table.get_row_count()) * width / (max.get_int() - min.get_int() + 1.0);
+  }
+  return std::nullopt;
+}
+
+int ObAccessPathEstimation::process_storage_estimation_result(ObOptimizerContext &ctx,
+                                                              ObIArray<ObBatchEstTasks *> &tasks,
                                                               ObIArray<EstResultHelper> &result_helpers,
                                                               bool &is_reliable)
 {
   int ret = OB_SUCCESS;
-  is_reliable = true;
+  is_reliable = false;
   OPT_TRACE("Process storage estimation result");
   OPT_TRACE_BEGIN_SECTION;
 
@@ -924,24 +986,30 @@ int ObAccessPathEstimation::process_storage_estimation_result(ObIArray<ObBatchEs
       if (OB_ISNULL(path) || OB_UNLIKELY(j >= task->arg_.index_params_.count()) ||
           OB_UNLIKELY(j >= task->range_idx_.count())) {
         ret = OB_ERR_UNEXPECTED;
-      } else if (OB_FAIL(append(path->est_records_, res.est_records_))) {
-      } else if (!res.reliable_) {
-        // do nothing
       } else if (OB_FAIL(get_result_helper(result_helpers, path, idx))) {
-      } else if (task->range_idx_.at(j) < 0) {
-        EstResultHelper &helper = result_helpers.at(idx);
-        helper.result_.logical_row_count_ += res.logical_row_count_;
-        helper.result_.physical_row_count_ += res.physical_row_count_;
-        helper.result_.est_partition_count_ += 1;
-      } else if (task->range_idx_.at(j) >= result_helpers.at(idx).range_result_.count()) {
-        ret = OB_ERR_UNEXPECTED;
-        LOG_WARN("unexpected idx", K(task->range_idx_.at(j)), K(result_helpers.at(idx)));
       } else {
-        int64_t range_idx = task->range_idx_.at(j);
-        EstResultHelper &helper = result_helpers.at(idx);
-        helper.range_result_.at(range_idx).logical_row_count_ += res.logical_row_count_;
-        helper.range_result_.at(range_idx).physical_row_count_ += res.physical_row_count_;
-        helper.range_result_.at(range_idx).est_partition_count_ += 1.0;
+        auto &helper = result_helpers.at(idx);
+        const int64_t range_idx = task->range_idx_.at(j);
+        std::optional<double> fallback;
+        if (!res.reliable_) {
+          if (range_idx >= 0) {
+            fallback = estimate_partition_key_range(ctx, *path, index_param);
+          }
+          helper.incomplete_ |= !fallback.has_value();
+        }
+        if (!res.reliable_ && !fallback.has_value()) {
+          continue;
+        }
+        if (range_idx >= helper.range_result_.count()) {
+          ret = OB_ERR_UNEXPECTED;
+        } else if (res.reliable_ && OB_FAIL(append(path->est_records_, res.est_records_))) {
+        } else {
+          helper.has_lower_bound_ |= res.lower_bound_;
+          auto &estimate = range_idx < 0 ? helper.result_ : helper.range_result_.at(range_idx);
+          estimate.logical_row_count_ += fallback.value_or(res.logical_row_count_);
+          estimate.physical_row_count_ += fallback.value_or(res.physical_row_count_);
+          estimate.est_partition_count_++;
+        }
       }
     }
   }
@@ -983,36 +1051,33 @@ int ObAccessPathEstimation::process_storage_estimation_result(ObIArray<ObBatchEs
     }
   }
 
-  // Check whether results are reliable 
-  for (int64_t i = 0; OB_SUCC(ret) && is_reliable && i < result_helpers.count(); ++i) {
-    // all choosed partitions are empty, do not use the result
-    if ((result_helpers.at(i).path_->is_global_index_ &&
-        result_helpers.at(i).path_->est_cost_info_.ranges_.count() == 1 &&
-        result_helpers.at(i).path_->est_cost_info_.ranges_.at(0).is_whole_range() &&
-        result_helpers.at(i).result_.logical_row_count_ == 0) ||
-        result_helpers.at(i).result_.logical_row_count_ < 0) {
-      is_reliable = false;
-      LOG_WARN("storage estimation result is not reliable", K(result_helpers.at(i)), K(tasks));
-      OPT_TRACE("storage estimation result is not reliable for index ", result_helpers.at(i).path_->index_id_);
+  // Keep the statistics estimate for paths with incomplete coverage.
+  for (int64_t i = 0; OB_SUCC(ret) && i < result_helpers.count(); ++i) {
+    const auto &helper = result_helpers.at(i);
+    AccessPath *path = helper.path_;
+    if (helper.incomplete_ || helper.result_.logical_row_count_ < 0
+        || (path->is_global_index_ && path->est_cost_info_.ranges_.count() == 1
+            && path->est_cost_info_.ranges_.at(0).is_whole_range()
+            && helper.result_.logical_row_count_ == 0)) {
+      path->est_records_.reuse();
+      continue;
     }
-  }
-
-  // Put results into paths
-  if (is_reliable) {
-    for (int64_t i = 0; OB_SUCC(ret) && i < result_helpers.count(); ++i) {
-      AccessPath *path = result_helpers.at(i).path_;
-      bool range_graph_with_exec_param = (path->get_query_range_provider() != NULL &&
-                                          path->get_query_range_provider()->has_exec_param());
-      if (result_helpers.at(i).result_.logical_row_count_ >= 0 &&
-          OB_FAIL(estimate_prefix_range_rowcount(result_helpers.at(i).result_.logical_row_count_,
-                                                 result_helpers.at(i).result_.physical_row_count_,
-                                                 range_graph_with_exec_param,
-                                                 path->est_cost_info_))) {
-      } else if (OB_FAIL(fill_cost_table_scan_info(path->est_cost_info_))) {
+    auto &cost = path->est_cost_info_;
+    const double stats_logical_count = cost.logical_query_range_row_count_;
+    const double stats_physical_count = cost.phy_query_range_row_count_;
+    const auto *range_provider = path->get_query_range_provider();
+    if (OB_FAIL(estimate_prefix_range_rowcount(helper.result_.logical_row_count_,
+                                               helper.result_.physical_row_count_,
+                                               range_provider != nullptr && range_provider->has_exec_param(),
+                                               cost))) {
+    } else {
+      if (helper.has_lower_bound_) {
+        cost.logical_query_range_row_count_ = std::max(cost.logical_query_range_row_count_, stats_logical_count);
+        cost.phy_query_range_row_count_ = std::max(cost.phy_query_range_row_count_, stats_physical_count);
       }
-      OPT_TRACE("The storage estimation result of index", result_helpers.at(i).path_->index_id_, "is",
-                result_helpers.at(i).result_.logical_row_count_, "(logical) and",
-                result_helpers.at(i).result_.physical_row_count_, "(physical)");
+      if (OB_SUCC(ret = fill_cost_table_scan_info(cost))) {
+        is_reliable = true;
+      }
     }
   }
   return ret;

@@ -247,6 +247,7 @@ ObApplyStatus::ObApplyStatus()
       is_in_stop_state_(true),
       ref_cnt_(0),
       accepting_append_(false),
+      pending_native_apply_at_stop_(false),
       ap_sv_(NULL),
       wal_committed_end_lsn_(0),
       wal_committed_end_scn_(),
@@ -293,6 +294,7 @@ int ObApplyStatus::init(wal::Env *wal_env,
     }
     if (OB_SUCCESS == ret) {
       accepting_append_ = false;
+      pending_native_apply_at_stop_ = false;
       ap_sv_ = ap_sv;
       wal_env_ = wal_env;
       last_check_scn_.reset();
@@ -345,6 +347,15 @@ int ObApplyStatus::stop()
   } else {
     int64_t abs_timeout_us = ObTimeUtility::current_time() + WRLOCK_RETRY_INTERVAL_US;
     if (OB_SUCC(lock_.wrlock(abs_timeout_us))) {
+      if (wal_handle_.is_valid()) {
+        SCN native_end_scn;
+        const int progress_ret =
+            wal_handle_.get_apply_progress(native_end_scn, pending_native_apply_at_stop_);
+        if (OB_SUCCESS != progress_ret) {
+          pending_native_apply_at_stop_ = true;
+          CLOG_LOG(WARN, "failed to capture native apply status before stop", K(progress_ret));
+        }
+      }
       is_in_stop_state_ = true;
       close_wal_handle();
       stop_local_append_();
@@ -506,8 +517,13 @@ int ObApplyStatus::try_handle_cb_queue(ObApplyServiceQueueTask *cb_queue,
   return ret;
 }
 
-int ObApplyStatus::is_apply_done(bool &is_done,
-                                 wal::LSN &end_lsn)
+int ObApplyStatus::is_apply_done(bool &is_done, wal::LSN &end_lsn)
+{
+  RLockGuard guard(lock_);
+  return is_apply_done_(is_done, end_lsn);
+}
+
+int ObApplyStatus::is_apply_done_(bool &is_done, wal::LSN &end_lsn)
 {
   int ret = OB_SUCCESS;
   if (IS_NOT_INIT) {
@@ -519,8 +535,16 @@ int ObApplyStatus::is_apply_done(bool &is_done,
       if (OB_FAIL(cb_queues_[i].is_apply_done(is_done))) {
       }
     }
-    if (is_done) {
-      end_lsn.val_ = ATOMIC_LOAD(&wal_committed_end_lsn_.val_);
+    if (OB_SUCC(ret) && is_done) {
+      SCN native_end_scn;
+      bool native_pending = pending_native_apply_at_stop_;
+      if (!is_in_stop_state_
+          && OB_FAIL(wal_handle_.get_apply_progress(native_end_scn, native_pending))) {
+      } else if (native_pending) {
+        is_done = false;
+      } else {
+        end_lsn.val_ = ATOMIC_LOAD(&wal_committed_end_lsn_.val_);
+      }
     }
   }
   return ret;
@@ -650,7 +674,7 @@ int ObApplyStatus::get_max_applied_scn(SCN &scn)
     const SCN cur_wal_committed_end_scn = wal_committed_end_scn_.atomic_load();
     if (max_applied_cb_scn_ == cur_wal_committed_end_scn) {
       //no need to push up
-    } else if (OB_FAIL(is_apply_done(is_done, apply_end_lsn))) {
+    } else if (OB_FAIL(is_apply_done_(is_done, apply_end_lsn))) {
     } else if (!is_done) {
       // Do not update until all callbacks are complete.
       // All cb callbacks completed, attempt to advance the maximum consecutive callback point once
@@ -757,7 +781,8 @@ int ObApplyStatus::update_last_check_scn_()
 {
   int ret = OB_SUCCESS;
   SCN wal_end_scn;
-  if (OB_FAIL(wal_handle_.get_end_scn(wal_end_scn))) {
+  bool native_pending = false;
+  if (OB_FAIL(wal_handle_.get_apply_progress(wal_end_scn, native_pending))) {
   } else if (OB_FAIL(ap_sv_->wait_append_sync())) {
   } else {
     for (int64_t i = 0; i < APPLY_TASK_QUEUE_SIZE; ++i) {

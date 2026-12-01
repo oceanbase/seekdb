@@ -24,20 +24,36 @@
 #include "share/scn.h"
 #include "lib/thread/ob_simple_thread_pool.h"
 #include "storage/access/ob_dml_param.h"
-#include "storage/tx/ob_trans_define_v4.h"
 #include "storage/ob_value_row_iterator.h"
 
 namespace oceanbase
 {
+namespace data_plane
+{
+  class ILocalTransaction;
+  enum class LocalWriteMode;
+}
 namespace storage
 {
   class ObValueRowIterator;
 }
 namespace share
 {
+namespace schema { class ObTableSchema; }
 typedef common::ObCurTraceId::TraceId TraceId;
 const static int64_t VEC_ASYNC_TASK_DEFAULT_ERR_CODE = -1;
 class ObPluginVectorIndexMgr;
+
+// UPDATE uses the storage iterator convention of an old row followed by its replacement.
+int write_vector_tablet_rows(
+    data_plane::ILocalTransaction &tx,
+    data_plane::LocalWriteMode mode,
+    const common::ObTabletID &tablet,
+    const schema::ObTableSchema &schema,
+    const common::ObIArray<uint64_t> &column_ids,
+    const transaction::ObTxReadSnapshot &snapshot,
+    int64_t deadline,
+    blocksstable::ObDatumRowIterator &input);
 
 
 #define CHECK_TASK_CANCELLED_IN_PROCESS(ret, loop_cnt, ctx_)  \
@@ -350,30 +366,35 @@ public:
 private:
   static const int BATCH_CNT = 2000; // 8M / 4(sizeof(float)) / 1000(dim)
   int build_inc_index(ObPluginVectorIndexAdaptor &adaptor);
-  int process_data_for_index(ObPluginVectorIndexAdaptor &adaptor);
+  int process_data_for_index(ObPluginVectorIndexAdaptor &adaptor,
+                             const transaction::ObTxReadSnapshot *snapshot);
   int optimize_vector_index(ObPluginVectorIndexAdaptor &adaptor);
-  int refresh_snapshot_index_data(ObPluginVectorIndexAdaptor &adaptor, transaction::ObTxDesc *tx_desc, transaction::ObTxReadSnapshot &snapshot);
+  int refresh_snapshot_index_data(ObPluginVectorIndexAdaptor &adaptor,
+                                  const transaction::ObTxReadSnapshot &snapshot,
+                                  int64_t timeout_us,
+                                  data_plane::ILocalTransaction &local_tx);
   int get_old_snapshot_data(
-      ObPluginVectorIndexAdaptor &adaptor, 
-      transaction::ObTxDesc *tx_desc, 
-      const int64_t snapshot_column_count, 
-      common::ObCollationType cs_type,
-      int64_t vector_key_col_idx, 
-      int64_t vector_data_col_idx, 
-      int64_t vector_vid_col_idx, 
-      int64_t vector_col_idx, 
+      int64_t snapshot_column_count,
+      int64_t vector_key_col_idx,
+      int64_t vector_data_col_idx,
+      int64_t vector_vid_col_idx,
+      int64_t vector_col_idx,
       ObSEArray<int64_t, 4> &extra_column_idxs,
-      storage::ObTableScanIterator *table_scan_iter, 
+      storage::ObTableScanIterator *table_scan_iter,
       storage::ObValueRowIterator &delete_row_iter);
   int delete_tablet_data(
-      ObPluginVectorIndexAdaptor &adaptor, 
-      ObTabletID& tablet_id,
-      storage::ObDMLBaseParam &dml_param, 
-      transaction::ObTxDesc *tx_desc,
+      const ObTabletID &tablet_id,
+      const transaction::ObTxReadSnapshot &snapshot,
+      int64_t timeout_us,
       storage::ObTableScanIterator *table_scan_iter,
       ObSEArray<uint64_t, 4> &dml_column_ids,
+      const schema::ObTableSchema &table_schema,
+      data_plane::ILocalTransaction &local_tx,
       bool check_null_chunk = false);
-  int delete_incr_table_data(ObPluginVectorIndexAdaptor &adaptor, storage::ObDMLBaseParam &dml_param, transaction::ObTxDesc *tx_desc);
+  int delete_incr_table_data(ObPluginVectorIndexAdaptor &adaptor,
+                             const transaction::ObTxReadSnapshot &snapshot,
+                             int64_t timeout_us,
+                             data_plane::ILocalTransaction &local_tx);
   bool check_task_satisfied_memory_limited(ObPluginVectorIndexAdaptor &adaptor);
 private:
   DISALLOW_COPY_AND_ASSIGN(ObVecIndexAsyncTask);

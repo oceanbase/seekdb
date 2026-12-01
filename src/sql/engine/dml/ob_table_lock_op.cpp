@@ -16,6 +16,7 @@
 
 #define USING_LOG_PREFIX SQL_ENG
 #include "ob_table_lock_op.h"
+#include "data_plane/transaction/ob_tx_control.h"
 #include "sql/engine/dml/ob_dml_service.h"
 
 namespace oceanbase
@@ -120,7 +121,6 @@ ObTableLockOp::ObTableLockOp(ObExecContext &exec_ctx,
                              const ObOpSpec &spec,
                              ObOpInput *input)
   : ObTableModifyOp(exec_ctx, spec, input),
-    savepoint_no_(),
     need_return_row_(false)
 {
 }
@@ -270,8 +270,11 @@ OB_INLINE int ObTableLockOp::lock_one_row_post_proc()
 {
   int ret = OB_SUCCESS;
 
-  if (MY_SPEC.is_multi_table_skip_locked_ &&
-      OB_FAIL(ObSqlTransControl::create_anonymous_savepoint(ctx_, savepoint_no_))) {
+  auto *writer = DAS_CTX(ctx_).get_local_write();
+  const bool multi_table = MY_SPEC.is_multi_table_skip_locked_;
+  if (multi_table && writer == nullptr) {
+    ret = OB_ERR_UNEXPECTED;
+  } else if (multi_table && OB_FAIL(writer->begin_statement_savepoint())) {
   } else if (OB_FAIL(submit_all_dml_task())) {
     if (OB_TRY_LOCK_ROW_CONFLICT != ret &&
         OB_TRANSACTION_SET_VIOLATION != ret &&
@@ -286,9 +289,8 @@ OB_INLINE int ObTableLockOp::lock_one_row_post_proc()
   }
 
   // if fail must rollback to save point
-  if (OB_SUCC(ret) && !need_return_row_ && MY_SPEC.is_multi_table_skip_locked_) {
-    if (OB_FAIL(ObSqlTransControl::rollback_savepoint(ctx_, savepoint_no_))) {
-    }
+  if (OB_SUCC(ret) && multi_table) {
+    ret = writer->finish_statement_savepoint(!need_return_row_);
   }
   return ret;
 }

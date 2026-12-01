@@ -50,7 +50,6 @@
 #include "share/ob_server_struct.h"    // GCTX
 #include "storage/tx_storage/ob_ls_service.h"  // ObLSService
 #include "storage/ls/ob_ls.h"
-#include "storage/tx/ob_trans_service.h"
 #include "data_plane/scheduler/ob_sys_task_stat.h"
 #include "sql/optimizer/stat/ob_opt_stat_manager.h"
 #include "sql/optimizer/stat/ob_opt_stat_monitor_manager.h"
@@ -369,7 +368,8 @@ int ObService::calc_column_checksum_request(const obcall::ObCalcColumnChecksumRe
                                            arg.task_id_,
                                            arg.execution_id_,
                                            arg.snapshot_version_,
-                                           arg.user_parallelism_))) {
+                                           arg.user_parallelism_,
+                                           arg.validation_hold_id_))) {
           } else if (OB_TMP_FAIL(dag->alloc_global_index_task_callback(calc_item.tablet_id_,
                                                                        arg.target_table_id_,
                                                                        arg.source_table_id_,
@@ -538,8 +538,6 @@ int ObService::check_modify_time_elapsed(
     ret = OB_INVALID_ARGUMENT;
   } else {
     SERVER_MODULE_SCOPE {
-      SCN tmp_scn;
-      transaction::ObTransService *txs = ::oceanbase::share::server_service<::oceanbase::transaction::ObTransService>();
       ObLSService *ls_service = ::oceanbase::share::server_service<::oceanbase::storage::ObLSService>();
       if (OB_FAIL(result.results_.reserve(arg.tablets_.count()))) {
       }
@@ -559,7 +557,7 @@ int ObService::check_modify_time_elapsed(
           if (OB_EAGAIN != tmp_ret) {
             LOG_WARN("check schema version elapsed failed", K(tmp_ret), K(arg));
           }
-        } else if (OB_TMP_FAIL(txs->get_max_commit_version(snapshot_version))) {
+        } else if (OB_TMP_FAIL(ls_service->get_transaction_snapshot_version(snapshot_version))) {
         } else {
           single_result.snapshot_ = snapshot_version.get_val_for_tx();
         }

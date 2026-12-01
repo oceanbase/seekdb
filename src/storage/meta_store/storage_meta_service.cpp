@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 #define USING_LOG_PREFIX STORAGE
+#include <cstring>
 #ifndef _WIN32
 #include <sys/statvfs.h>
 #endif
@@ -27,6 +28,8 @@
 #include "storage/tx_storage/ob_ls_service.h"
 #include "storage/ls/ob_ls.h"
 #include "lib/checksum/ob_crc64.h"
+#include "lib/utility/serialization.h"
+#include "share/ob_server_struct.h"
 
 namespace oceanbase { namespace storage {
 using namespace common;
@@ -34,6 +37,127 @@ using namespace share;
 namespace {
 constexpr int64_t NORMAL_TABLET = 0;
 constexpr int64_t EMPTY_TABLET = 1;
+constexpr size_t TRANSACTION_CHECKPOINT_CHUNK_SIZE = 1024 * 1024;
+
+constexpr int64_t CHECKPOINT_HEAD = -1;
+constexpr int64_t CHECKPOINT_SLOT_SIZE = INT64_C(1) << 48;
+constexpr int64_t CHECKPOINT_WRITE_BATCH = 8;
+
+struct CheckpointHead {
+  int64_t first_chunk = 0;
+  int64_t replay_lsn = -1;
+  // A headless image determines its size from its contiguous chunks.
+  int64_t size = 0;
+};
+
+int decode_checkpoint_head(LocalRowReader &row, CheckpointHead &head)
+{
+  int ret = OB_SUCCESS;
+  int len = 0;
+  int64_t pos = 0;
+  const auto *data = static_cast<const char *>(row.get_blob(2, &len));
+  head.replay_lsn = row.get_int64(1);
+  if (data == nullptr || head.replay_lsn < 0) {
+    ret = OB_CHECKSUM_ERROR;
+  } else if (OB_FAIL(serialization::decode_i64(data, len, pos, &head.first_chunk))) {
+  } else if (OB_FAIL(serialization::decode_i64(data, len, pos, &head.size))) {
+  } else if (pos != len || head.size <= 0
+             || (head.first_chunk != 0 && head.first_chunk != CHECKPOINT_SLOT_SIZE)) {
+    ret = OB_CHECKSUM_ERROR;
+  }
+  return ret;
+}
+
+LocalRequest checkpoint_rows()
+{
+  using namespace storage_transaction_checkpoint;
+  return LocalRequest::select(storage_transaction_checkpoint::schema(), {ChunkId, ReplayLsn, Payload}).order(ChunkId);
+}
+
+int read_checkpoint_head(LocalStore &store, CheckpointHead &head)
+{
+  const int ret = store.query(checkpoint_rows().le(storage_transaction_checkpoint::ChunkId, int64_t(0)).take(1),
+      [&](LocalRowReader &row) {
+        if (row.get_int64(0) == CHECKPOINT_HEAD) {
+          return decode_checkpoint_head(row, head);
+        } else if (row.get_int64(0) != 0 || row.get_int64(1) < 0) {
+          return OB_CHECKSUM_ERROR;
+        } else {
+          head.replay_lsn = row.get_int64(1);
+          return OB_SUCCESS;
+        }
+      });
+  return ret == OB_ENTRY_NOT_EXIST ? OB_SUCCESS : ret;
+}
+
+template <class Visitor>
+int visit_checkpoint(LocalStore &store, Visitor &&visit)
+{
+  CheckpointHead head;
+  int64_t next_chunk = 0;
+  int64_t total = 0;
+  int previous_len = TRANSACTION_CHECKPOINT_CHUNK_SIZE;
+  const int ret = store.query(checkpoint_rows(), [&](LocalRowReader &row) {
+    const int64_t chunk = row.get_int64(0);
+    if (chunk == CHECKPOINT_HEAD && next_chunk == 0 && head.replay_lsn < 0) {
+      const int status = decode_checkpoint_head(row, head);
+      next_chunk = head.first_chunk;
+      return status;
+    }
+    if (chunk < head.first_chunk) {
+      return chunk < 0 ? OB_CHECKSUM_ERROR : OB_SUCCESS;
+    }
+    if (chunk >= head.first_chunk + CHECKPOINT_SLOT_SIZE || (head.size != 0 && total == head.size)) {
+      return OB_ITER_END;
+    }
+    int len = 0;
+    const auto *data = static_cast<const uint8_t *>(row.get_blob(2, &len));
+    const int64_t lsn = row.get_int64(1);
+    if (data == nullptr || len <= 0 || static_cast<size_t>(len) > TRANSACTION_CHECKPOINT_CHUNK_SIZE
+        || static_cast<size_t>(previous_len) != TRANSACTION_CHECKPOINT_CHUNK_SIZE
+        || chunk != next_chunk || lsn < 0 || (head.replay_lsn >= 0 && lsn != head.replay_lsn)
+        || len > INT64_MAX - total || (head.size != 0 && len > head.size - total)) {
+      return OB_CHECKSUM_ERROR;
+    }
+    visit(data, static_cast<size_t>(len));
+    total += len;
+    previous_len = len;
+    head.replay_lsn = lsn;
+    ++next_chunk;
+    return OB_SUCCESS;
+  });
+  if (ret == OB_ENTRY_NOT_EXIST) {
+    return OB_SUCCESS;
+  }
+  if (ret == OB_SUCCESS && head.size != 0 && total != head.size) {
+    return OB_CHECKSUM_ERROR;
+  }
+  return ret;
+}
+
+int erase_checkpoint_chunks(LocalStore &store, int64_t first, const int64_t end)
+{
+  using namespace storage_transaction_checkpoint;
+  int ret = OB_SUCCESS;
+  while (OB_SUCC(ret) && first < end) {
+    int64_t last = first - 1;
+    ret = store.write([&](LocalTransaction &tx) {
+      const int status = tx.query(LocalRequest::select(storage_transaction_checkpoint::schema(), {ChunkId})
+          .ge(ChunkId, first).lt(ChunkId, end).order(ChunkId).take(CHECKPOINT_WRITE_BATCH),
+          [&](LocalRowReader &row) { last = row.get_int64(0); return OB_SUCCESS; });
+      if (status == OB_ENTRY_NOT_EXIST) {
+        return OB_SUCCESS;
+      }
+      return status == OB_SUCCESS
+          ? tx.execute(LocalRequest::erase(storage_transaction_checkpoint::schema()).ge(ChunkId, first).le(ChunkId, last)) : status;
+    });
+    if (last < first) {
+      break;
+    }
+    first = last + 1;
+  }
+  return ret;
+}
 
 template <class T>
 int encode_record(const T &object, LocalValue &value)
@@ -200,6 +324,104 @@ int StorageMetaService::update_ls_meta(const ObLSMeta &meta)
   return ret;
 }
 
+int StorageMetaService::read_transaction_checkpoint(std::vector<uint8_t> &image)
+{
+  if (store_ == nullptr) {
+    return OB_NOT_INIT;
+  }
+  image.clear();
+  return visit_checkpoint(*store_, [&](const uint8_t *data, size_t len) {
+    image.insert(image.end(), data, data + len);
+  });
+}
+
+int StorageMetaService::write_transaction_checkpoint(const uint64_t replay_lsn,
+                                                      const ::rust::Slice<const uint8_t> image,
+                                                      const bool refresh_at_same_lsn)
+{
+  using namespace storage_transaction_checkpoint;
+  if (store_ == nullptr) {
+    return OB_NOT_INIT;
+  }
+  if (replay_lsn > INT64_MAX || image.empty() || image.size() > INT64_MAX) {
+    return OB_INVALID_ARGUMENT;
+  }
+  const std::lock_guard guard(transaction_checkpoint_writer_);
+  const int64_t lsn = static_cast<int64_t>(replay_lsn);
+  CheckpointHead previous;
+  int ret = read_checkpoint_head(*store_, previous);
+  if (OB_FAIL(ret)) {
+    return ret;
+  }
+  if (previous.replay_lsn > lsn) {
+    return refresh_at_same_lsn ? OB_STATE_NOT_MATCH : OB_SUCCESS;
+  }
+  if (previous.replay_lsn == lsn && !refresh_at_same_lsn) {
+    return OB_SUCCESS;
+  }
+  const int64_t first = previous.first_chunk == 0 ? CHECKPOINT_SLOT_SIZE : 0;
+  auto retire = [&](int64_t base) {
+    const int cleanup = check_commit(erase_checkpoint_chunks(*store_, base, base + CHECKPOINT_SLOT_SIZE));
+    if (cleanup != OB_SUCCESS) {
+      LOG_WARN("failed to erase inactive transaction checkpoint", K(cleanup), K(lsn), K(base));
+    }
+  };
+  if (previous.replay_lsn == lsn) {
+    size_t matched = 0;
+    bool identical = true;
+    ret = visit_checkpoint(*store_, [&](const uint8_t *data, size_t len) {
+      if (identical && len <= image.size() - matched
+          && std::memcmp(data, image.data() + matched, len) == 0) {
+        matched += len;
+      } else {
+        identical = false;
+      }
+    });
+    if (OB_FAIL(ret)) {
+      return ret;
+    }
+    if (identical && matched == image.size()) {
+      retire(first);
+      return OB_SUCCESS;
+    }
+  }
+
+  int64_t chunk = first;
+  size_t offset = 0;
+  while (OB_SUCC(ret) && offset < image.size()) {
+    ret = check_commit(store_->write([&](LocalTransaction &tx) {
+      int status = OB_SUCCESS;
+      for (int64_t part = 0; status == OB_SUCCESS && part < CHECKPOINT_WRITE_BATCH
+           && offset < image.size(); ++part, ++chunk) {
+        const size_t len = std::min(TRANSACTION_CHECKPOINT_CHUNK_SIZE, image.size() - offset);
+        status = tx.execute(LocalRequest::upsert(storage_transaction_checkpoint::schema()).set(ChunkId, chunk).set(ReplayLsn, lsn)
+            .set(Payload, LocalValue::blob(image.data() + offset, len)));
+        offset += len;
+      }
+      return status;
+    }));
+    if (OB_SUCC(ret) && chunk <= first + CHECKPOINT_WRITE_BATCH) {
+      DEBUG_SYNC(AFTER_TRANSACTION_CHECKPOINT_CHUNK_BATCH);
+    }
+  }
+  if (OB_FAIL(ret)) {
+  } else if (OB_FAIL(check_commit(erase_checkpoint_chunks(*store_, chunk, first + CHECKPOINT_SLOT_SIZE)))) {
+  } else {
+    char bytes[2 * sizeof(int64_t)];
+    int64_t pos = 0;
+    if (OB_FAIL(serialization::encode_i64(bytes, sizeof(bytes), pos, first))) {
+    } else if (OB_FAIL(serialization::encode_i64(bytes, sizeof(bytes), pos, static_cast<int64_t>(image.size())))) {
+    } else {
+      ret = check_commit(store_->execute(LocalRequest::upsert(storage_transaction_checkpoint::schema()).set(ChunkId, CHECKPOINT_HEAD)
+          .set(ReplayLsn, lsn).set(Payload, LocalValue::blob(bytes, pos))));
+    }
+  }
+  if (OB_SUCC(ret)) {
+    retire(previous.first_chunk);
+  }
+  return ret;
+}
+
 int StorageMetaService::write_tablet(const ObTabletID &id, int64_t kind, const LocalValue &payload)
 {
   using namespace storage_tablet;
@@ -297,7 +519,7 @@ int StorageMetaService::recover(bool bootstrap)
     if (OB_ENTRY_NOT_EXIST == ret) {
       ret = OB_SUCCESS;
       // No prior recovery records may be paired with a newly formatted data file.
-      for (const auto *schema : {&storage_ls::schema(), &storage_tablet::schema()}) {
+      for (const auto *schema : {&storage_ls::schema(), &storage_tablet::schema(), &storage_transaction_checkpoint::schema()}) {
         const int found = store_->query(LocalRequest::select(*schema, {0}).take(1),
             [](LocalRowReader &) { return OB_SUCCESS; });
         if (OB_ENTRY_NOT_EXIST != found) { ret = OB_SUCCESS == found ? OB_STATE_NOT_MATCH : found; break; }

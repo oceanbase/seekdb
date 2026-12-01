@@ -38,7 +38,6 @@ class MacroBlockId;
 }
 namespace memtable
 {
-class ObMemtable;
 }
 namespace storage
 {
@@ -50,48 +49,6 @@ struct ObTabletStatKey;
 namespace compaction
 {
 struct ObTabletSchedulePair;
-
-class ObFastFreezeChecker
-{
-public:
-  ObFastFreezeChecker();
-  virtual ~ObFastFreezeChecker();
-  int init();
-  void reset();
-  OB_INLINE bool need_check() const { return enable_fast_freeze_; }
-  void reload_config(const bool enable_fast_freeze);
-  int check_need_fast_freeze(const storage::ObTablet &tablet, bool &need_fast_freeze);
-  TO_STRING_KV(K_(enable_fast_freeze));
-private:
-  void check_hotspot_need_fast_freeze(
-      memtable::ObMemtable &memtable,
-      bool &need_fast_freeze);
-  void check_tombstone_need_fast_freeze(
-      const storage::ObTablet &tablet,
-      const ObTableQueuingModeCfg &queuing_cfg,
-      memtable::ObMemtable &memtable,
-      bool &need_fast_freeze);
-  void try_update_tablet_threshold(
-      const storage::ObTabletStatKey &key,
-      const storage::ObMtStat &mt_stat,
-      const int64_t memtable_create_timestamp,
-      const ObTableQueuingModeCfg &queuing_cfg,
-      int64_t &adaptive_threshold);
-private:
-  static const int64_t FAST_FREEZE_INTERVAL_US = 300 * 1000 * 1000L;  //300s
-  static const int64_t PRINT_LOG_INTERVAL = 2 * 60 * 1000 * 1000L; // 2m
-  static const int64_t TOMBSTONE_DEFAULT_ROW_COUNT = 250000;
-  static const int64_t EMPTY_MVCC_ROW_COUNT = 1000;
-  static const int64_t EMPTY_MVCC_ROW_PERCENTAGE = 50;
-  static const int64_t TOMBSTONE_MAX_ROW_COUNT = 500000;
-  static const int64_t TOMBSTONE_STEP_ROW_COUNT = 50000;
-  // entry is a subset of ObTabletStatMgr::stream_map_ (capped at 20000),
-  // align bucket count with stream_map_ to share the same prime sizing.
-  static const int64_t FAST_FREEZE_TABLET_STAT_KEY_BUCKET_NUM = 1543;
-  common::hash::ObHashMap<ObTabletStatKey, int64_t> store_map_;
-  bool enable_fast_freeze_;
-};
-
 
 class ObTabletScheduler : public ObBasicMergeScheduler
 {
@@ -189,8 +146,7 @@ private:
   OB_INLINE int schedule_tablet_minor(
     ObLS *ls,
     ObTabletHandle tablet_handle,
-    bool &schedule_minor_flag,
-    bool &need_fast_freeze_flag);
+    bool &schedule_minor_flag);
   int schedule_ddl_tablet_merge(
     ObLS *ls,
     ObTabletHandle &tablet_handle);
@@ -212,7 +168,6 @@ private:
 private:
   bool is_inited_;
   common::ObDedupQueue bf_queue_;
-  ObFastFreezeChecker fast_freeze_checker_;
   ObCompactionScheduleIterator minor_tablet_iter_;
   ObCompactionScheduleIterator gc_sst_tablet_iter_;
   ObTabletSchedulerTaskMgr timer_task_mgr_;

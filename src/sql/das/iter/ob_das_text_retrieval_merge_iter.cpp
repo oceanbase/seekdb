@@ -94,7 +94,6 @@ ObDASTextRetrievalMergeIter::ObDASTextRetrievalMergeIter()
     processing_type_(MAX_PROC_TYPE),
     ir_ctdef_(nullptr),
     ir_rtdef_(nullptr),
-    tx_desc_(nullptr),
     snapshot_(nullptr),
     domain_id_idx_tablet_id_(),
     query_tokens_(),
@@ -308,7 +307,6 @@ int ObDASTextRetrievalMergeIter::inner_init(ObDASIterParam &param)
     ir_ctdef_ = retrieval_param.ir_ctdef_;
     ir_rtdef_ = retrieval_param.ir_rtdef_;
     whole_doc_cnt_iter_ = static_cast<ObDASScanIter *>(retrieval_param.doc_cnt_iter_);
-    tx_desc_ = retrieval_param.tx_desc_;
     snapshot_ = retrieval_param.snapshot_;
 
     relation_type_ = ir_ctdef_->mode_flag_ == BOOLEAN_MODE ? BOOLEAN : DISJUNCTIVE;
@@ -618,7 +616,6 @@ int ObDASTextRetrievalMergeIter::init_query_tokens(const ObArray<ObString> &quer
 }
 
 int ObDASTextRetrievalMergeIter::init_total_doc_cnt_param(
-    transaction::ObTxDesc *tx_desc,
     transaction::ObTxReadSnapshot *snapshot)
 {
   int ret = OB_SUCCESS;
@@ -659,11 +656,7 @@ int ObDASTextRetrievalMergeIter::init_total_doc_cnt_param(
       scan_param.op_filters_ = &ctdef->pd_expr_spec_.pushdown_filters_;
     }
     scan_param.pd_storage_filters_ = rtdef->p_pd_expr_op_->pd_storage_filters_;
-    if (OB_NOT_NULL(tx_desc)) {
-      scan_param.tx_id_ = data_plane::tx_desc_id(tx_desc);
-    } else {
-      scan_param.tx_id_.reset();
-    }
+    scan_param.tx_id_.reset();
 
     if (OB_NOT_NULL(snapshot)) {
       if (OB_FAIL(scan_param.snapshot_.assign(*snapshot))) {
@@ -688,7 +681,7 @@ int ObDASTextRetrievalMergeIter::do_total_doc_cnt()
     bool get_next = false;
     // When estimation info not exist, or we found estimation info not accurate, calculate document count by scan
     if (!doc_cnt_iter_acquired_) {
-      if (OB_FAIL(init_total_doc_cnt_param(tx_desc_, snapshot_))) {
+      if (OB_FAIL(init_total_doc_cnt_param(snapshot_))) {
       } else if (FALSE_IT(whole_doc_cnt_iter_->set_scan_param(whole_doc_agg_param_))) {
       } else if (OB_FAIL(whole_doc_cnt_iter_->do_table_scan())) {
       } else {

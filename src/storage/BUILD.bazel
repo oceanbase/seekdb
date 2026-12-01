@@ -26,7 +26,7 @@ package(default_visibility = ["//visibility:private"])
 # Public Storage headers include this implementation file textually.
 cc_library(
     name = "_textual_ob_keybtree",
-    textual_hdrs = ["memtable/mvcc/ob_keybtree.cpp"],
+    textual_hdrs = ["ob_keybtree.cpp"],
     visibility = ["//src:__subpackages__"],
 )
 
@@ -175,11 +175,9 @@ _STORAGE_RUNTIME_NATIVE_DEPS = [
     "//src/data_plane:transaction_statistic_interface",
     "//src/data_plane:transaction_isolation_interface",
     "//src/data_plane:transaction_version_interface",
-    "//src/data_plane:tx_desc_access_interface",
     "//src/data_plane:tx_read_snapshot_interface",
     "//src/data_plane:xa_id_interface",
     "//src/data_plane:tablet_report",
-    "//src/data_plane:virtual_tx_data",
     "//src/data_plane:write_flag_interface",
     "//src/logservice:logservice",
     "//src/share:log_protocol",
@@ -432,6 +430,7 @@ grouped_unity_cc_library(
         ":storage_runtime_interface",
         ":storage_runtime_internal_headers",
         "//rust:config_headers",
+        "//rust:transaction_headers",
     ] + _STORAGE_EXACT_HEADER_DEPS + _STORAGE_RUNTIME_NON_SHARE_DEPS + [
         "//src/oblib:common_sql_mode",
         "//src/oblib:oblib_base",
@@ -547,25 +546,4 @@ cc_library(
     ],
     tags = ["manual"],
     visibility = ["//src/observer:__pkg__"],
-)
-
-
-cc_library(
-    name = "memtable_mutator_test_headers",
-    testonly = True,
-    deps = [":storage_runtime_interface"] + _STORAGE_INTERFACE_NATIVE_DEPS,
-    tags = ["manual"],
-    visibility = ["//unittest/storage/memtable:__pkg__"],
-)
-
-cc_library(
-    name = "tx_replay_test_headers",
-    testonly = True,
-    hdrs = ["tx/ob_tx_replay_executor.h"],
-    deps = [
-        ":storage_runtime_interface",
-        "//src/logservice:logservice",
-    ] + _STORAGE_INTERFACE_NATIVE_DEPS,
-    tags = ["manual"],
-    visibility = ["//unittest/storage/tx:__pkg__"],
 )

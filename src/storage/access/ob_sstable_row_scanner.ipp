@@ -17,7 +17,6 @@
 #define USING_LOG_PREFIX STORAGE
 #include "ob_sstable_row_scanner.h"
 #include "ob_aggregated_store.h"
-#include "storage/blocksstable/ob_micro_block_row_lock_checker.h"
 
 namespace oceanbase
 {
@@ -376,11 +375,6 @@ inline int ObSSTableRowScanner<PrefetchType>::fetch_row(ObSSTableReadHandle &rea
         if (OB_UNLIKELY(OB_ITER_END != ret)) {
         } else if (prefetcher_.cur_micro_data_fetch_idx_ >= read_handle.micro_end_idx_) {
           ret = OB_ITER_END;
-          if (ObStoreRowIterator::IteratorRowLockAndDuplicationCheck == type_
-              || ObStoreRowIterator::IteratorRowLockCheck == type_) {
-            ObMicroBlockRowLockChecker *checker = static_cast<ObMicroBlockRowLockChecker *>(micro_scanner_);
-            checker->inc_empty_read(read_handle);
-          }
         } else if (FALSE_IT(prefetcher_.inc_cur_micro_data_fetch_idx())) {
         } else if (OB_FAIL(open_cur_data_block(read_handle))) {
           if (OB_UNLIKELY(OB_ITER_END != ret)) {

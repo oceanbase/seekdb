@@ -15,6 +15,7 @@
  */
 
 #define USING_LOG_PREFIX STORAGE
+#include "data_plane/transaction/ob_tx_control.h"
 #include "rust/config.h"
 #include "common/mysqlclient/ob_mysql_proxy.h"
 #include "ob_freeze_info_mgr.h"
@@ -358,6 +359,11 @@ int ObFreezeInfoMgr::get_min_reserved_snapshot(
   int64_t duration = 0;
   bool unused = false;
   snapshot_info.reset();
+  // Take the engine lease before acquiring the freeze-info lock.
+  int64_t rust_snapshot = 0;
+  auto *ls_service = ::oceanbase::share::server_service<ObLSService>();
+  const bool rust_transactions = ls_service != nullptr
+      && ls_service->get_rust_read_retention_floor(rust_snapshot);
   const int64_t abs_timeout_us = common::ObTimeUtility::current_time() + RLOCK_TIMEOUT_US;
   RLockGuardWithTimeout lock_guard(lock_, abs_timeout_us, ret);
   ObIArray<ObSnapshotInfo> &snapshots = snapshots_[cur_idx_];
@@ -379,7 +385,7 @@ int ObFreezeInfoMgr::get_min_reserved_snapshot(
 
     const int64_t snapshot_gc_ts = freeze_info_mgr_.get_snapshot_gc_scn().get_val_for_tx();
     const int64_t snapshot_for_undo_retention = MAX(0, snapshot_gc_ts - duration * 1000L * 1000L * 1000L);
-    const int64_t snapshot_for_tx = get_min_reserved_snapshot_for_tx();
+    const int64_t snapshot_for_tx = rust_transactions ? rust_snapshot : get_min_reserved_snapshot_for_tx();
     snapshot_info.update_by_smaller_snapshot(ObStorageSnapshotInfo::SNAPSHOT_FOR_UNDO_RETENTION, snapshot_for_undo_retention);
     snapshot_info.update_by_smaller_snapshot(ObStorageSnapshotInfo::SNAPSHOT_FOR_TX, snapshot_for_tx);
     snapshot_info.update_by_smaller_snapshot(ObStorageSnapshotInfo::SNAPSHOT_FOR_MAJOR_FREEZE_TS, freeze_info.frozen_scn_.get_val_for_tx());
@@ -587,6 +593,11 @@ int ObFreezeInfoMgr::try_update_reserved_snapshot()
   } else {
     int tmp_ret = OB_SUCCESS;
     if (OB_TMP_FAIL(ls->try_sync_reserved_snapshot(reserved_snapshot, true/*update_flag*/))) {
+    } else if (OB_TMP_FAIL(data_plane::advance_local_history_floor(
+        ls->get_min_reserved_snapshot(), ObTimeUtility::current_time() + 100000))) {
+      if (tmp_ret != OB_EAGAIN && tmp_ret != OB_NOT_MASTER) {
+        LOG_WARN("failed to advance the Rust history floor", KR(tmp_ret), K(reserved_snapshot));
+      }
     }
   }
   cost_ts = ObTimeUtility::fast_current_time() - cost_ts;

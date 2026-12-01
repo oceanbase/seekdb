@@ -618,7 +618,23 @@ int ObLogDelUpd::allocate_expr_post(ObAllocExprContext &ctx)
   if (OB_FAIL(ret)) {
     /*do nothing*/
   } else if (OB_FAIL(ObLogicalOperator::allocate_expr_post(ctx))) {
-  } else { /*do nothing*/}
+  } else if (get_type() == log_op_def::LOG_DELETE || get_type() == log_op_def::LOG_UPDATE) {
+    for (int64_t i = 0; OB_SUCC(ret) && i < index_dml_infos_.count(); ++i) {
+      const IndexDMLInfo *index_info = index_dml_infos_.at(i);
+      const ObRawExpr *old_part_id_expr = nullptr;
+      const ObLogicalOperator *child = get_child(first_child);
+      if (OB_ISNULL(index_info) || OB_ISNULL(child)) {
+        ret = OB_ERR_UNEXPECTED;
+      } else if (!index_info->is_primary_index_ || is_pdml() ||
+                 nullptr == (old_part_id_expr = index_info->old_part_id_expr_) ||
+                 old_part_id_expr->get_expr_type() != T_PDML_PARTITION_ID) {
+      } else if (!ObOptimizerUtil::find_item(child->get_output_exprs(), old_part_id_expr)) {
+        ret = OB_ERR_UNEXPECTED;
+        LOG_ERROR("scanned tablet id is not delivered to DML", K(ret), K(id_),
+                  K(child->get_operator_id()), K(child->get_type()), KP(old_part_id_expr));
+      }
+    }
+  }
   return ret;
 }
 
@@ -938,6 +954,52 @@ int ObLogDelUpd::generate_old_calc_partid_expr(IndexDMLInfo &index_info)
                                                       index_info.ref_table_id_,
                                                       CALC_PARTITION_TABLET_ID,
                                                       index_info.old_part_id_expr_))) {
+  }
+  return ret;
+}
+
+int ObLogDelUpd::use_scanned_tablet_for_old_row(IndexDMLInfo &index_info)
+{
+  int ret = OB_SUCCESS;
+  ObLogExchange *exchange = nullptr;
+  ObLogTableScan *scan = nullptr;
+  ObLogicalOperator *scan_root = nullptr;
+  ObOpPseudoColumnRawExpr *tablet_id = nullptr;
+  if (!index_info.is_primary_index_ || is_pdml()) {
+  } else if (OB_FAIL(find_pdml_part_id_producer(get_child(first_child),
+                                               index_info.target_table_ref_id_,
+                                               index_info.ref_table_id_,
+                                               exchange,
+                                               scan))) {
+  } else if (scan == nullptr || scan->get_tablet_id_type() != 0) {
+  } else {
+    // A set or subquery projects its own row. A tablet from one inner scan
+    // cannot describe every row delivered to this DML.
+    ObLogicalOperator *op = scan;
+    for (; op != nullptr && op != this; op = op->get_parent()) {
+      if (op->get_plan() != get_plan() || op->get_type() == log_op_def::LOG_SET ||
+          op->get_type() == log_op_def::LOG_SUBPLAN_SCAN) {
+        break;
+      } else if (op->is_plan_root()) {
+        if (op != scan && op->get_type() != log_op_def::LOG_GRANULE_ITERATOR) {
+          break;
+        }
+        scan_root = op;
+      }
+    }
+    if (op != this) {
+    } else if ((tablet_id = scan->get_tablet_id_expr()) == nullptr &&
+               (OB_FAIL(generate_pseudo_partition_id_expr(tablet_id)) ||
+                OB_FAIL(tablet_id->add_flag(IS_DML_ROW_ROUTING)))) {
+    } else if (tablet_id->get_expr_type() != T_PDML_PARTITION_ID) {
+    } else if (scan_root != nullptr &&
+               OB_FAIL(add_var_to_array_no_dup(scan_root->get_output_exprs(),
+                                              static_cast<ObRawExpr *>(tablet_id)))) {
+    } else {
+      // The scan owns the old row's location, including after partition exchange.
+      scan->set_tablet_id_expr(tablet_id);
+      index_info.old_part_id_expr_ = tablet_id;
+    }
   }
   return ret;
 }

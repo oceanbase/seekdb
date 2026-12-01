@@ -20,7 +20,6 @@
 #include "data_plane/vector/ob_i_vector_index_runtime.h"
 #include "storage/ddl/ob_ddl_vector_utils.h"
 #include "storage/ddl/ob_ddl_storage_util.h"
-#include "storage/tx/ob_trans_service.h"
 #include "share/rc/ob_server_runtime.h"
 #include "share/ob_ddl_error_message_table_operator.h"
 #include "storage/ob_tablet_autoincrement_service.h"

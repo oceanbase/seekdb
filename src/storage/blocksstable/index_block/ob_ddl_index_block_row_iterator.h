@@ -55,8 +55,6 @@ public:
                            const bool is_left_border,
                            const bool is_right_border) override;
   virtual int locate_range() override;
-  virtual int skip_to_next_valid_position(const ObDatumRowkey &rowkey) override;
-  virtual int find_rowkeys_belong_to_same_idx_row(ObMicroIndexInfo &idx_block_row, int64_t &rowkey_begin_idx, int64_t &rowkey_end_idx, const ObRowsInfo *&rows_info) override;
   virtual int check_blockscan(const ObDatumRowkey &rowkey, bool &can_blockscan) override;
   virtual bool end_of_block() const override;
   virtual int get_index_row_count(const ObDatumRange &range,

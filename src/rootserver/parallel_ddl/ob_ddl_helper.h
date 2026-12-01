@@ -16,6 +16,7 @@
 #ifndef OCEANBASE_ROOTSERVER_OB_DDL_HELPER_H_
 #define OCEANBASE_ROOTSERVER_OB_DDL_HELPER_H_
 
+#include "storage/tablelock/ob_table_lock_common.h"
 #include "lib/hash/ob_hashmap.h"
 #include "rootserver/ob_ddl_service.h"           // ObDDLTransController
 #include "share/schema/ob_latest_schema_guard.h" // ObLatestSchemaGuard
@@ -191,7 +192,7 @@ private:
              ObDDLSQLTransaction &trans,
              const uint64_t obj_id,
              const transaction::tablelock::ObTableLockMode lock_mode,
-             const ObLockOBJType obj_type);
+             const transaction::tablelock::ObLockOBJType obj_type);
   static bool dep_compare_func_(const std::pair<uint64_t, share::schema::ObObjectType> &a,
                                 const std::pair<uint64_t, share::schema::ObObjectType> &b)
   { return a.first > b.first || (a.first == b.first && a.second > b.second); }

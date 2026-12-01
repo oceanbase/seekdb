@@ -16,6 +16,7 @@
 
 #define USING_LOG_PREFIX SQL_ENG
 #include "ob_index_executor.h"
+#include "data_plane/transaction/ob_tx_control.h"
 #include "share/ob_local_ddl_serial_call.h"
 #include "query/command/ob_root_command_service.h"
 
@@ -82,9 +83,13 @@ int ObCreateIndexExecutor::execute(ObExecContext &ctx, ObCreateIndexStmt &stmt)
   } else if (FALSE_IT(create_index_arg.data_version_ = DATA_CURRENT_VERSION)) {
   } else {
     bool is_parallel_ddl = true;
+    const auto type = create_index_arg.index_type_;
+    const bool native_global = data_plane::local_transaction_engine_selected()
+        && !create_index_arg.is_inner_
+        && (type == INDEX_TYPE_NORMAL_GLOBAL || type == INDEX_TYPE_UNIQUE_GLOBAL);
     if (OB_FAIL(ObParallelDDLControlMode::is_parallel_ddl_enable(
                 ObParallelDDLControlMode::CREATE_INDEX, is_parallel_ddl))) {
-    } else if (!is_parallel_ddl
+    } else if (!is_parallel_ddl || native_global
               || share::schema::is_fts_or_multivalue_index(create_index_arg.index_type_)
               || share::schema::is_vec_index(create_index_arg.index_type_)) {
       start_time = ObTimeUtility::current_time();
@@ -331,7 +336,8 @@ int ObDropIndexExecutor::execute(ObExecContext &ctx, ObDropIndexStmt &stmt)
     //impossible
   } else if (OB_FAIL(share::local_ddl_serial_call(
       [&]{ return ctx.root_command_service().drop_index(drop_index_arg, res); }))) {
-  } else if (OB_FAIL(wait_drop_index_finish(res.task_id_, *my_session))) {
+  } else if ((res.task_id_ != 0 || res.index_table_id_ == OB_INVALID_ID)
+             && OB_FAIL(wait_drop_index_finish(res.task_id_, *my_session))) {
   }
   SERVER_EVENT_ADD("ddl", "drop index execute finish",
     "ret", ret,

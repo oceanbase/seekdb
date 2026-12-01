@@ -16,7 +16,7 @@
 #include "ob_all_virtual_tx_data.h"
 #include "share/rc/ob_server_runtime.h"
 
-#include "storage/ls/ob_ls.h"
+#include "rust/transaction.h"
 #include "storage/tx_storage/ob_ls_service.h"
 
 namespace oceanbase {
@@ -25,33 +25,34 @@ namespace observer {
 using namespace share;
 using namespace storage;
 using namespace transaction;
-using namespace omt;
+namespace native_tx = transaction::transaction_rs;
 
 int ObAllVirtualTxData::inner_get_next_row(common::ObNewRow *&row)
 {
   int ret = OB_SUCCESS;
 
-  if (false == start_to_read_) {
-    if (OB_FAIL(get_primary_key_())) {
-    } else if (OB_FAIL(generate_virtual_tx_data_row_(tx_data_row_))) {
-      if (OB_ITER_END == ret) {
-      } else if (OB_TRANS_CTX_NOT_EXIST == ret) {
-        ret = OB_ITER_END;
-      } else {
-        SERVER_LOG(WARN, "generate virtual tx data row failed", KR(ret));
-      }
-    } else if (OB_FAIL(fill_in_row_(tx_data_row_, row))) {
-    } else {
-      start_to_read_ = true;
-    }
-  } else {
+  auto *service = share::server_service<ObLSService>();
+  native_tx::TransactionResult outcome{};
+  if (start_to_read_) {
     ret = OB_ITER_END;
+  } else if (OB_FAIL(get_primary_key_())) {
+  } else if (!tx_id_.is_valid()) {
+    ret = OB_ITER_END;
+  } else if (OB_ISNULL(service)) {
+    ret = OB_NOT_INIT;
+  } else if (OB_FAIL(service->lookup_transaction_outcome(
+                 tx_id_.get_id(), outcome, ObTimeUtility::current_time() + 100000))) {
+  } else if (outcome.state == native_tx::ResultState::Unknown) {
+    ret = OB_ITER_END;
+  } else if (OB_FAIL(fill_in_row_(outcome, row))) {
+  } else {
+    start_to_read_ = true;
   }
   return ret;
 }
 
 int ObAllVirtualTxData::fill_in_row_(
-    const data_plane::ObVirtualTxDataRow &row_data,
+    const native_tx::TransactionResult &outcome,
     common::ObNewRow *&row)
 {
   int ret = OB_SUCCESS;
@@ -62,32 +63,29 @@ int ObAllVirtualTxData::fill_in_row_(
       case TX_ID_COL:
         cur_row_.cells_[i].set_int(tx_id_.get_id());
         break;
-      case STATE_COL:
-        cur_row_.cells_[i].set_varchar(ObTxCommitData::get_state_string(row_data.state_));
+      case STATE_COL: {
+        const char *state = "RUNNING";
+        if (outcome.state == native_tx::ResultState::Committed) {
+          state = "COMMIT";
+        } else if (outcome.state == native_tx::ResultState::Aborted) {
+          state = "ABORT";
+        }
+        cur_row_.cells_[i].set_varchar(state);
         cur_row_.cells_[i].set_collation_type(ObCharset::get_default_collation(ObCharset::get_default_charset()));
         break;
-      case START_SCN_COL: {
-        uint64_t v = row_data.start_scn_.get_val_for_inner_table_field();
-        cur_row_.cells_[i].set_uint64(v);
-        break;
       }
-      case END_SCN_COL: {
-        uint64_t v = row_data.end_scn_.get_val_for_inner_table_field();
-        cur_row_.cells_[i].set_uint64(v);
-        break;
-      }
-      case COMMIT_VERSION_COL: {
-        uint64_t v = row_data.commit_version_.get_val_for_inner_table_field();
-        cur_row_.cells_[i].set_uint64(v);
-        break;
-      }
+      case START_SCN_COL:
+      case END_SCN_COL:
       case UNDO_STATUS_COL:
-        cur_row_.cells_[i].set_varchar(row_data.undo_status_list_str_);
-        cur_row_.cells_[i].set_collation_type(ObCharset::get_default_collation(ObCharset::get_default_charset()));
-        break;
       case TX_OP_COL:
-        cur_row_.cells_[i].set_varchar(row_data.tx_op_str_);
-        cur_row_.cells_[i].set_collation_type(ObCharset::get_default_collation(ObCharset::get_default_charset()));
+        cur_row_.cells_[i].set_null();
+        break;
+      case COMMIT_VERSION_COL:
+        if (outcome.state == native_tx::ResultState::Committed) {
+          cur_row_.cells_[i].set_uint64(outcome.version);
+        } else {
+          cur_row_.cells_[i].set_null();
+        }
         break;
       default:
         ret = OB_ERR_UNEXPECTED;
@@ -148,25 +146,6 @@ int ObAllVirtualTxData::handle_key_range_(ObNewRange &key_range)
     tx_id_ = tx_id_low;
   }
 
-  return ret;
-}
-
-int ObAllVirtualTxData::generate_virtual_tx_data_row_(
-    data_plane::ObVirtualTxDataRow &tx_data_row)
-{
-  int ret = OB_SUCCESS;
-  SERVER_MODULE_SCOPE
-  {
-    ObLS *ls = nullptr;
-    ObLSService *ls_service = ::oceanbase::share::server_service<::oceanbase::storage::ObLSService>();
-    if (OB_ISNULL(ls_service)) {
-      ret = OB_ERR_UNEXPECTED;
-      SERVER_LOG(WARN, "ls service is null", KR(ret));
-    } else if (OB_FAIL(ls_service->get_ls(ls))) {
-    } else if (OB_FAIL(ls->generate_virtual_tx_data_row(tx_id_, tx_data_row))) {
-    } else {
-    }
-  }
   return ret;
 }
 

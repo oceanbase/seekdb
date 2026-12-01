@@ -40,7 +40,8 @@ ObLSMeta::ObLSMeta()
     clog_base_lsn_(WAL_INITIAL_LSN_VAL),
     restore_status_(ObRestoreStatus::Status::RESTORE_STATUS_MAX),
     tablet_change_checkpoint_scn_(SCN::min_scn()),
-    all_id_meta_()
+    all_id_meta_(),
+    transaction_format_(static_cast<int64_t>(TransactionFormat::LEGACY))
 {
 }
 
@@ -51,7 +52,8 @@ ObLSMeta::ObLSMeta(const ObLSMeta &ls_meta)
     clog_checkpoint_scn_(ls_meta.clog_checkpoint_scn_),
     clog_base_lsn_(ls_meta.clog_base_lsn_),
     restore_status_(ls_meta.restore_status_),
-    tablet_change_checkpoint_scn_(ls_meta.tablet_change_checkpoint_scn_)
+    tablet_change_checkpoint_scn_(ls_meta.tablet_change_checkpoint_scn_),
+    transaction_format_(ls_meta.transaction_format_)
 {
   int ret = OB_SUCCESS;
   all_id_meta_.update_all_id_meta(ls_meta.all_id_meta_);
@@ -117,6 +119,7 @@ ObLSMeta &ObLSMeta::operator=(const ObLSMeta &other)
     restore_status_ = other.restore_status_;
     tablet_change_checkpoint_scn_ = other.tablet_change_checkpoint_scn_;
     all_id_meta_.update_all_id_meta(other.all_id_meta_);
+    transaction_format_ = other.transaction_format_;
   }
   return *this;
 }
@@ -130,6 +133,7 @@ void ObLSMeta::reset()
   clog_checkpoint_scn_ = ObScnRange::MIN_SCN;
   restore_status_ = ObRestoreStatus::Status::RESTORE_STATUS_MAX;
   tablet_change_checkpoint_scn_ = SCN::min_scn();
+  transaction_format_ = static_cast<int64_t>(TransactionFormat::LEGACY);
 }
 
 LSN ObLSMeta::get_clog_base_lsn() const
@@ -204,7 +208,9 @@ int ObLSMeta::set_tablet_change_checkpoint_scn(
 
 bool ObLSMeta::is_valid() const
 {
-  return restore_status_.is_valid();
+  return restore_status_.is_valid()
+      && (get_transaction_format() == TransactionFormat::LEGACY
+          || get_transaction_format() == TransactionFormat::RUST_V1);
 }
 
 int ObLSMeta::set_restore_status(const ObRestoreStatus &restore_status)
@@ -259,6 +265,9 @@ int ObLSMeta::update_for_physical_restore(
   } else if (!source_meta.is_valid()) {
     ret = OB_INVALID_ARGUMENT;
     LOG_WARN("invalid source ls meta for physical restore", K(ret), K(source_meta));
+  } else if (get_transaction_format() != source_meta.get_transaction_format()) {
+    ret = OB_STATE_NOT_MATCH;
+    LOG_WARN("transaction format differs from restore source", K(ret), K(source_meta), K(*this));
   } else {
     ObLSMeta tmp(*this);
     tmp.tablet_change_checkpoint_scn_ = source_meta.tablet_change_checkpoint_scn_;
@@ -280,16 +289,20 @@ int ObLSMeta::update_for_physical_restore(
 int ObLSMeta::init(
     const ObRestoreStatus &restore_status,
     const SCN &create_scn,
-    const wal::LSN &clog_base_lsn)
+    const wal::LSN &clog_base_lsn,
+    const TransactionFormat transaction_format)
 {
   int ret = OB_SUCCESS;
-  if (!restore_status.is_valid()) {
+  if (!restore_status.is_valid()
+      || (transaction_format != TransactionFormat::LEGACY
+          && transaction_format != TransactionFormat::RUST_V1)) {
     ret = OB_INVALID_ARGUMENT;
   } else {
     ls_persistent_state_ = ObLSPersistentState::State::LS_INIT;
     clog_checkpoint_scn_ = create_scn;
     clog_base_lsn_ = clog_base_lsn;
     restore_status_ = restore_status;
+    transaction_format_ = static_cast<int64_t>(transaction_format);
   }
   return ret;
 }
@@ -433,13 +446,81 @@ ObLSMeta::ObReentrantRLockGuard::~ObReentrantRLockGuard()
   }
 }
 
-OB_SERIALIZE_MEMBER(ObLSMeta,
-                    ls_persistent_state_,   // FARM COMPAT WHITELIST
-                    clog_checkpoint_scn_,
-                    clog_base_lsn_,
-                    restore_status_,
-                    tablet_change_checkpoint_scn_,
-                    all_id_meta_);
+int ObLSMeta::serialize(char *buf, const int64_t buf_len, int64_t &pos) const
+{
+  int ret = OB_SUCCESS;
+  const auto format = get_transaction_format();
+  if (format != TransactionFormat::LEGACY && format != TransactionFormat::RUST_V1) {
+    return OB_INVALID_ARGUMENT;
+  }
+  const int64_t version = format == TransactionFormat::RUST_V1 ? RUST_TRANSACTION_VERSION : UNIS_VERSION;
+  OB_UNIS_ENCODE(version);
+  if (OB_SUCC(ret)) {
+    const int64_t length_pos = pos;
+    pos += serialization::OB_SERIALIZE_SIZE_NEED_BYTES;
+    const int64_t payload_pos = pos;
+    if (OB_FAIL(serialize_(buf, buf_len, pos))) {
+    } else {
+      int64_t len_offset = 0;
+      ret = serialization::encode_fixed_bytes_i64(
+          buf + length_pos, serialization::OB_SERIALIZE_SIZE_NEED_BYTES, len_offset, pos - payload_pos);
+    }
+  }
+  return ret;
+}
+
+int ObLSMeta::deserialize(const char *buf, const int64_t data_len, int64_t &pos)
+{
+  int ret = OB_SUCCESS;
+  int64_t version = 0;
+  int64_t length = 0;
+  if (buf == nullptr || pos < 0 || pos > data_len) {
+    return OB_INVALID_ARGUMENT;
+  }
+  OB_UNIS_DECODE(version);
+  OB_UNIS_DECODE(length);
+  if (OB_FAIL(ret)) {
+  } else if (version != UNIS_VERSION && version != RUST_TRANSACTION_VERSION) {
+    ret = OB_NOT_SUPPORTED;
+  } else if (length < 0 || length > data_len - pos) {
+    ret = OB_DESERIALIZE_ERROR;
+  } else {
+    int64_t payload_pos = 0;
+    transaction_format_ = static_cast<int64_t>(TransactionFormat::LEGACY);
+    if (OB_FAIL(deserialize_(buf + pos, length, payload_pos))) {
+    } else if (version == RUST_TRANSACTION_VERSION
+               && get_transaction_format() != TransactionFormat::RUST_V1) {
+      ret = OB_DESERIALIZE_ERROR;
+    } else if (version == UNIS_VERSION && get_transaction_format() != TransactionFormat::LEGACY) {
+      ret = OB_DESERIALIZE_ERROR;
+    } else {
+      pos += length;
+    }
+  }
+  return ret;
+}
+
+OB_UNIS_SERIALIZE_SIZE(ObLSMeta);
+int ObLSMeta::serialize_(char *buf, const int64_t buf_len, int64_t &pos) const
+{
+  int ret = OB_SUCCESS;
+  LST_DO_CODE(OB_UNIS_ENCODE, ls_persistent_state_, clog_checkpoint_scn_, clog_base_lsn_,
+              restore_status_, tablet_change_checkpoint_scn_, all_id_meta_);
+  OB_UNIS_ENCODE_IF(transaction_format_, get_transaction_format() == TransactionFormat::RUST_V1);
+  return ret;
+}
+OB_DESERIALIZE_NOHEADER(ObLSMeta, EmptyParent, _,
+                        ls_persistent_state_, clog_checkpoint_scn_, clog_base_lsn_, restore_status_,
+                        tablet_change_checkpoint_scn_, all_id_meta_, transaction_format_);
+int64_t ObLSMeta::get_serialize_size_() const
+{
+  int64_t len = 0;
+  LST_DO_CODE(OB_UNIS_ADD_LEN, ls_persistent_state_, clog_checkpoint_scn_, clog_base_lsn_,
+              restore_status_, tablet_change_checkpoint_scn_, all_id_meta_);
+  OB_UNIS_ADD_LEN_IF(transaction_format_, get_transaction_format() == TransactionFormat::RUST_V1);
+  return len;
+}
+
 
 }
 }

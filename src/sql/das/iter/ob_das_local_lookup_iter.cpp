@@ -37,7 +37,6 @@ int ObDASLocalLookupIter::inner_init(ObDASIterParam &param)
     ret = OB_ERR_UNEXPECTED;
   } else {
     ObDASLocalLookupIterParam &lookup_param = static_cast<ObDASLocalLookupIterParam&>(param);
-    trans_desc_ = lookup_param.trans_desc_;
     snapshot_ = lookup_param.snapshot_;
     if (lookup_param.rowkey_exprs_->empty()) {
       // for compatibility
@@ -123,20 +122,13 @@ int ObDASLocalLookupIter::init_scan_param(ObTableScanParam &param, const ObDASSc
     param.need_scn_ = rtdef->need_scn_;
     param.pd_storage_flag_ = ctdef->pd_expr_spec_.pd_storage_flag_.pd_flag_;
     param.fb_snapshot_ = rtdef->fb_snapshot_;
-    if (rtdef->is_for_foreign_check_) {
-      param.trans_desc_ = trans_desc_;
-    }
     if (OB_NOT_NULL(snapshot_)) {
       if (OB_FAIL(param.snapshot_.assign(*snapshot_))) {
       }
     } else {
       ret = OB_ERR_UNEXPECTED;
     }
-    if (OB_NOT_NULL(trans_desc_)) {
-      param.tx_id_ = data_plane::tx_desc_id(trans_desc_);
-    } else {
-      param.tx_id_.reset();
-    }
+    param.tx_id_.reset();
     if (!ctdef->pd_expr_spec_.pushdown_filters_.empty()) {
       param.op_filters_ = &ctdef->pd_expr_spec_.pushdown_filters_;
     }
@@ -280,11 +272,11 @@ int ObDASLocalLookupIter::check_index_lookup()
             K(ret), K_(lookup_rowkey_cnt), K_(lookup_row_cnt),
             "main table id", lookup_ctdef_->ref_table_id_,
             "main tablet id", lookup_tablet_id_,
-            "trans_desc", data_plane::ObTxDescLogView(trans_desc_), KPC_(snapshot));
+            KPC_(snapshot));
         } else {
           LOG_ERROR("Fatal Error!!! Catch a defensive error!",
             K(ret), K_(lookup_rowkey_cnt), K_(lookup_row_cnt),
-            "trans_desc", data_plane::ObTxDescLogView(trans_desc_), KPC_(snapshot));
+            KPC_(snapshot));
         }
         const ObIArray<std::pair<ObDocIdExt, int>> &doc_ids = static_cast<ObDASFuncDataIter *>(data_table_iter_)->get_doc_ids();
         for (int64_t i = 0; i < doc_ids.count(); i++) {
@@ -304,7 +296,6 @@ int ObDASLocalLookupIter::check_index_lookup()
             K(ret), K_(lookup_rowkey_cnt), K_(lookup_row_cnt),
             "main table id", lookup_ctdef_->ref_table_id_,
             "main tablet id", lookup_tablet_id_,
-            "trans_desc", data_plane::ObTxDescLogView(trans_desc_),
             KPC_(snapshot));
         const ObTableScanParam &scan_param = scan_iter->get_scan_param();
         if (nullptr != scan_param.datum_lookup_keys_) {

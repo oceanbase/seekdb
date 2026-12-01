@@ -44,15 +44,20 @@ void ObMultipleMultiScanMerge::reset()
   cow_ranges_.reset();
 }
 
-int ObMultipleMultiScanMerge::open(const ObIArray<ObDatumRange> &ranges)
+int ObMultipleMultiScanMerge::open(const ObIArray<ObDatumRange> &ranges,
+                                  const data_plane::ILocalReadView *local_view,
+                                  bool check_physical_coverage)
 {
   int ret = OB_SUCCESS;
+  bool needs_overlay = local_view != nullptr;
 
   if (OB_UNLIKELY(ranges.count() <= 0)) {
     STORAGE_LOG(WARN, "Invalid range count ", K(ret), K(ranges.count()));
-  } else if (OB_FAIL(ObMultipleMerge::open())) {
+  } else if (OB_FAIL(ObMultipleMerge::open(
+      local_view, std::span<const ObDatumRange>(ranges.get_data(), ranges.count()), check_physical_coverage ? &needs_overlay : nullptr))) {
   } else {
     ranges_ = &ranges;
+    set_local_ranges(needs_overlay ? local_view : nullptr, needs_overlay ? &ranges : nullptr);
     if (OB_FAIL(ObMultipleMultiScanMerge::prepare())) {
     } else if (OB_FAIL(construct_iters())) {
     }

@@ -129,6 +129,7 @@ public:
   }
   void set_has_dynamic_tablets(bool v) { has_dynamic_tablets_ = v; }
   bool has_dynamic_tablets() const { return has_dynamic_tablets_; }
+  bool forwards_pdml_rows() const { return is_pdml_operator() && is_returning_; }
   inline bool use_dist_das() const { return use_dist_das_; }
 public:
   // Expr frame info for partial expr serialization. (serialize is not need for it self)
@@ -148,7 +149,8 @@ public:
       uint64_t is_pdml_                         : 1;
       uint64_t need_foreign_key_check_          : 1; // mark if need foreign key check  
       uint64_t need_trigger_fire_               : 1; // mark if need trigger fire
-      uint64_t reserved_                        : 53;
+      uint64_t has_tablet_hash_input_           : 1;
+      uint64_t reserved_                        : 52;
     };
   };
   int64_t das_dop_; // default is 0

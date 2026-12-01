@@ -63,6 +63,12 @@ public:
   OB_INLINE int hash(const ObStorageDatumUtils &datum_utils, uint64_t &hash) const { return murmurhash(hash, datum_utils, hash); }
   static int ext_safe_compare(const ObStorageDatum &left, const ObStorageDatum &right, const common::ObCmpFunc &cmp_func, int &cmp_ret);
 
+  // Returns the stored locator with SQL's in-memory wrapper removed.
+  static bool is_inrow_lob_locator(const char *data, int64_t length);
+  static common::ObString inrow_lob_locator(const ObStorageDatum &datum);
+  static bool fits_inline_lob(const common::ObString &locator, int64_t threshold);
+  static int check_lob_key_size(int64_t bytes);
+
   OB_INLINE void set_max_rowkey() { *this = MAX_ROWKEY; store_rowkey_.set_max(); }
   OB_INLINE void set_min_rowkey() { *this = MIN_ROWKEY; store_rowkey_.set_min(); }
   OB_INLINE bool is_static_rowkey() const { return datums_ == &MIN_DATUM || datums_ == &MAX_DATUM; }

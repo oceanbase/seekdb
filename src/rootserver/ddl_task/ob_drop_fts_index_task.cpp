@@ -16,6 +16,7 @@
 
 #define USING_LOG_PREFIX STORAGE_FTS
 
+#include "storage/tablelock/ob_table_lock_owner_id.h"
 #include "rootserver/ddl_task/ob_drop_fts_index_task.h"
 #include "share/rc/ob_server_runtime.h"
 #include "share/ob_local_ddl_serial_call.h"
@@ -558,7 +559,7 @@ int ObDropFTSIndexTask::cleanup_impl()
   } else {
     ObSchemaGetterGuard schema_guard;
     const ObTableSchema *data_table_schema = nullptr;
-    ObTableLockOwnerID owner_id;
+    transaction::tablelock::ObTableLockOwnerID owner_id;
     ObMySQLTransaction trans;
     if (OB_FAIL(GCTX.schema_service_->get_runtime_schema_guard(schema_guard))) {
     } else if (OB_FAIL(schema_guard.get_table_schema(
@@ -567,7 +568,7 @@ int ObDropFTSIndexTask::cleanup_impl()
     } else if (OB_UNLIKELY(nullptr == data_table_schema)) {
       ret = OB_ERR_UNEXPECTED;
     } else if (OB_FAIL(trans.start(GCTX.sql_proxy_))) {
-    } else if (OB_FAIL(owner_id.convert_from_value(ObLockOwnerType::DEFAULT_OWNER_TYPE, task_id_))) {
+    } else if (OB_FAIL(owner_id.convert_from_value(transaction::tablelock::ObLockOwnerType::DEFAULT_OWNER_TYPE, task_id_))) {
     } else if (OB_FAIL(ObDDLLock::unlock_for_add_drop_index(*data_table_schema,
                                                             0 /* index_table_id */, // not support global fulltext index
                                                             false /* is_global_index = false */,

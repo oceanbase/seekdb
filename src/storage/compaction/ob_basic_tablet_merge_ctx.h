@@ -59,7 +59,7 @@ struct ObStaticMergeParam final
   void reset();
   int init_static_info(ObTabletHandle &tablet_handle);
   int init_sstable_logic_seq();
-  int get_basic_info_from_result(const ObGetMergeTablesResult &get_merge_table_result);
+  int get_basic_info_from_result(const ObGetMergeTablesResult &get_merge_table_result, const ObTablet &tablet);
   int64_t get_compaction_scn() const {
     return is_multi_version_merge(get_merge_type()) ?
       scn_range_.end_scn_.get_val_for_tx() : version_range_.snapshot_version_;
@@ -228,7 +228,6 @@ public:
   int try_set_upper_trans_version(blocksstable::ObSSTable &sstable);
   ObITable::TableType get_merged_table_type() const;
 
-  void collect_tnode_dml_stat(const ObTransNodeDMLStat tnode_stat);
   void add_sstable_merge_info(ObSSTableMergeHistory &merge_history,
                               const share::ObDagId &dag_id,
                               const int64_t hash,
@@ -273,9 +272,6 @@ public:
   OB_INLINE const SCN & get_end_scn() const { return static_param_.scn_range_.end_scn_; }
   virtual const share::ObPreWarmerParam &get_pre_warm_param() const { return static_param_.pre_warm_param_; }
   int get_storage_schema();
-  int update_storage_schema_by_memtable(
-    const ObStorageSchema &schema_on_tablet,
-    const ObTablesHandleArray &merge_tables_handle);
   static bool need_swap_tablet(
     storage::ObProtectedMemtableMgrHandle &memtable_mgr_handle,
     const int64_t row_count,
@@ -310,11 +306,6 @@ protected:
   virtual int prepare_index_tree() = 0;
   virtual void update_and_analyze_progress() {}
   virtual int create_sstable(const blocksstable::ObSSTable *&new_sstable) = 0;
-  OB_INLINE int get_schema_info_from_tables(
-    const ObTablesHandleArray &merge_tables_handle,
-    const int64_t column_cnt_in_schema,
-    int64_t &max_column_cnt_in_memtable,
-    int64_t &max_schema_version_in_memtable);
   virtual int update_tablet_directly(ObGetMergeTablesResult &get_merge_table_result)
   {
     UNUSED(get_merge_table_result);

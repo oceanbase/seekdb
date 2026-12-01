@@ -20,7 +20,7 @@
 #include "ob_ddl_redo_log_writer.h"
 #include "logservice/ob_log_service.h"
 #include "storage/tx_storage/ob_ls_service.h"
-#include "storage/tx/ob_ts_mgr.h"
+#include "storage/ls/ob_ts_mgr.h"
 #include "storage/ddl/ob_ddl_merge_task.h"
 #include "share/ob_structured_event_logger.h"
 #include "share/ob_ddl_sim_point.h"

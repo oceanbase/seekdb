@@ -90,7 +90,7 @@ public:
   virtual int inner_close() override;
   virtual int inner_get_next_row() override;
   // Materialize all rows to be replace into to replace_row_store_
-  int load_all_replace_row(bool &is_iter_end, transaction::ObTxSEQ &savepoint_no);
+  int load_all_replace_row(data_plane::ILocalStatementWriter &writer, bool &is_iter_end, bool &trial_started);
   int get_next_row_from_child();
   // Execute all attempted insert das tasks, fetch primary key of the main table for conflicting rows
   int fetch_conflict_rowkey(int64_t replace_row_cnt);
@@ -109,7 +109,6 @@ protected:
 
   int do_replace_into();
 
-  int rollback_savepoint(const transaction::ObTxSEQ &savepoint_no);
   // Check for duplicated key error occurrence
   bool check_is_duplicated();
   // Traverse all rows in replace_row_store_ and update the conflict map,

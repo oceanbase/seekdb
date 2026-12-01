@@ -16,6 +16,7 @@
 #define USING_LOG_PREFIX SERVER
 #include "observer/vector_index/ob_plugin_vector_index_utils.h"
 #include <inttypes.h>
+#include "data_plane/transaction/ob_tx_control.h"
 #include "share/rc/ob_server_runtime.h"
 #include "observer/vector_index/ob_plugin_vector_index_service.h"
 #include "sql/resolver/ddl/ob_vec_index_builder_util.h"
@@ -394,7 +395,8 @@ int ObPluginVectorIndexUtils::get_data_table_out_column_id(
 int ObPluginVectorIndexUtils::read_vector_info(ObPluginVectorIndexAdaptor *adapter, 
                                                ObIAllocator &allocator, 
                                                SCN target_scn, 
-                                               ObVectorQueryAdaptorResultContext &ada_ctx)
+                                               ObVectorQueryAdaptorResultContext &ada_ctx,
+                                               const transaction::ObTxReadSnapshot &snapshot)
 {
   INIT_SUCC(ret);
   const bool is_hybrid_vector = adapter->is_hybrid_index();
@@ -430,7 +432,7 @@ int ObPluginVectorIndexUtils::read_vector_info(ObPluginVectorIndexAdaptor *adapt
                                         vid_id_scan_allocator,
                                         vid_id_scan_param,
                                         vid_table_param,
-                                        vid_id_iter))) {
+                                        vid_id_iter, nullptr, false, false, nullptr, &snapshot))) {
     } else if (OB_FAIL(read_local_tablet(adapter,
                                         target_scn, 
                                         data_table_type,
@@ -440,7 +442,7 @@ int ObPluginVectorIndexUtils::read_vector_info(ObPluginVectorIndexAdaptor *adapt
                                         data_table_param,
                                         data_iter,
                                         nullptr,
-                                        is_hybrid_vector))) {
+                                        is_hybrid_vector, false, nullptr, &snapshot))) {
     } else if (OB_FAIL(get_extra_column_count(*adapter, extra_column_count))) {
     } else if (extra_column_count > 0) {
       if (OB_ISNULL(output_extra_info_obj = static_cast<ObVecExtraInfoObj *>(allocator.alloc(sizeof(ObVecExtraInfoObj) * extra_column_count * alloc_size)))) { // use lots of memory
@@ -603,7 +605,8 @@ int ObPluginVectorIndexUtils::read_vector_info(ObPluginVectorIndexAdaptor *adapt
 int ObPluginVectorIndexUtils::try_sync_vbitmap_memdata(ObPluginVectorIndexAdaptor *adapter,
                                                        SCN &target_scn,
                                                        ObIAllocator &allocator,
-                                                       ObVectorQueryAdaptorResultContext &ada_ctx)
+                                                       ObVectorQueryAdaptorResultContext &ada_ctx,
+                                                       const transaction::ObTxReadSnapshot &snapshot)
 {
   int ret = OB_SUCCESS;
   schema::ObIndexType index_type = INDEX_TYPE_VEC_INDEX_ID_LOCAL;
@@ -619,7 +622,7 @@ int ObPluginVectorIndexUtils::try_sync_vbitmap_memdata(ObPluginVectorIndexAdapto
                                 allocator,
                                 vbitmap_scan_param,
                                 vbitmap_table_param,
-                                index_id_iter))) {
+                                index_id_iter, nullptr, false, false, nullptr, &snapshot))) {
   } else if (OB_FAIL(adapter->check_index_id_table_readnext_status(&ada_ctx, index_id_iter, target_scn))) {
   } // ToDo: may also need to sync vector to incr memdata
 
@@ -637,7 +640,8 @@ int ObPluginVectorIndexUtils::try_sync_snapshot_memdata(ObPluginVectorIndexAdapt
                                                         const bool create_new_adp,
                                                         SCN &target_scn,
                                                         ObIAllocator &allocator,
-                                                        const common::ObLobReadOptions &lob_read_options)
+                                                        const common::ObLobReadOptions &lob_read_options,
+                                                        const transaction::ObTxReadSnapshot &snapshot)
 {
   int ret = OB_SUCCESS;
   schema::ObIndexType index_type = INDEX_TYPE_VEC_INDEX_SNAPSHOT_DATA_LOCAL;
@@ -658,7 +662,7 @@ int ObPluginVectorIndexUtils::try_sync_snapshot_memdata(ObPluginVectorIndexAdapt
                                 allocator,
                                 snapshot_scan_param,
                                 snapshot_table_param,
-                                snapshot_idx_iter))) {
+                                snapshot_idx_iter, nullptr, false, false, nullptr, &snapshot))) {
   } else {
     blocksstable::ObDatumRow *row = nullptr;
     ObTableScanIterator *table_scan_iter = static_cast<ObTableScanIterator *>(snapshot_idx_iter);
@@ -767,11 +771,21 @@ int ObPluginVectorIndexUtils::refresh_adp_from_table(
     const common::ObLobReadOptions &lob_read_options)
 {
   int ret = OB_SUCCESS;
+  transaction::ObTxReadSnapshot snapshot;
   if (OB_ISNULL(adapter)) {
     ret = OB_ERR_UNEXPECTED;
   } else if (adapter->get_create_type() != CreateTypeComplete) {
     // skip not complete adapter.
+  } else if (OB_FAIL(data_plane::open_local_read(nullptr,
+      ObTimeUtility::current_time() + 1000000, snapshot))) {
+  } else if (snapshot.local_read_view() != nullptr && target_scn.is_valid_and_not_min()
+      && target_scn < snapshot.version()
+      && OB_FAIL(data_plane::open_retained_local_snapshot(target_scn.get_val_for_tx(),
+          ObTimeUtility::current_time() + 1000000, snapshot))) {
   } else {
+    if (snapshot.local_read_view() != nullptr) {
+      target_scn = snapshot.version();
+    }
     common::ObNewRowIterator *delta_buf_iter = nullptr; 
     ObAccessService *tsc_service = ::oceanbase::share::server_service<::oceanbase::storage::ObAccessService>();
     storage::ObTableScanParam inc_scan_param;
@@ -779,7 +793,7 @@ int ObPluginVectorIndexUtils::refresh_adp_from_table(
     int64_t extra_info_actual_size = 0;
     schema::ObIndexType delta_type = adapter->is_hybrid_index()? INDEX_TYPE_HYBRID_INDEX_LOG_LOCAL: INDEX_TYPE_VEC_DELTA_BUFFER_LOCAL;
     if (OB_FAIL(try_sync_snapshot_memdata(
-            adapter, create_new_adapter, target_scn, allocator, lob_read_options))) {
+            adapter, create_new_adapter, target_scn, allocator, lob_read_options, snapshot))) {
     } else if (OB_FAIL(read_local_tablet(adapter,
                                   target_scn,
                                   delta_type,
@@ -787,7 +801,7 @@ int ObPluginVectorIndexUtils::refresh_adp_from_table(
                                   allocator,
                                   inc_scan_param,
                                   inc_table_param,
-                                  delta_buf_iter))) {
+                                  delta_buf_iter, nullptr, false, false, nullptr, &snapshot))) {
     } else if (OB_FAIL(adapter->get_extra_info_actual_size(extra_info_actual_size))) {
     } else {
       int64_t extra_info_column_count =
@@ -797,9 +811,9 @@ int ObPluginVectorIndexUtils::refresh_adp_from_table(
       ObArenaAllocator tmp_allocator("VectorAdaptor", OB_MALLOC_NORMAL_BLOCK_SIZE);
       ObVectorQueryAdaptorResultContext ada_ctx(extra_info_column_count, &allocator, &tmp_allocator);
       if (OB_FAIL(adapter->check_delta_buffer_table_readnext_status(&ada_ctx, delta_buf_iter,target_scn))) {
-      } else if (OB_FAIL(try_sync_vbitmap_memdata(adapter, target_scn, allocator, ada_ctx))) {
+      } else if (OB_FAIL(try_sync_vbitmap_memdata(adapter, target_scn, allocator, ada_ctx, snapshot))) {
       } else if (ada_ctx.get_status() == PVQ_COM_DATA) {
-        if (OB_FAIL(read_vector_info(adapter, allocator, target_scn, ada_ctx))) {
+        if (OB_FAIL(read_vector_info(adapter, allocator, target_scn, ada_ctx, snapshot))) {
         }
       }
     }
@@ -899,7 +913,8 @@ int ObPluginVectorIndexUtils::read_local_tablet(ObPluginVectorIndexAdaptor* adap
                                                 ObIArray<uint64_t> *out_column_ids,
                                                 const bool need_all_columns,
                                                 const bool need_ora_scn,
-                                                const SCN *min_scn)
+                                                const SCN *min_scn,
+                                                const transaction::ObTxReadSnapshot *snapshot)
 {
   int ret = OB_SUCCESS;
   ObAccessService *tsc_service = ::oceanbase::share::server_service<::oceanbase::storage::ObAccessService>();
@@ -958,7 +973,8 @@ int ObPluginVectorIndexUtils::read_local_tablet(ObPluginVectorIndexAdaptor* adap
   } else {
     scan_param.tablet_id_ = tablet_id;
     scan_param.schema_version_ = tablet_handle.get_obj()->get_tablet_meta().max_sync_storage_schema_version_;
-    if (OB_FAIL(init_common_scan_param(scan_param, adapter, target_scn, &allocator, &scan_allocator, type, table_id))) {
+    if (OB_FAIL(init_common_scan_param(scan_param, adapter, target_scn,
+                                        &allocator, &scan_allocator, type, table_id, snapshot))) {
     } else if (OB_FAIL(init_table_param(&table_param,
                                         adapter->get_inc_table_id(),
                                         adapter->get_data_table_id(),
@@ -1055,7 +1071,8 @@ int ObPluginVectorIndexUtils::init_common_scan_param(storage::ObTableScanParam& 
                                                      ObIAllocator *allocator,
                                                      ObIAllocator *scan_allocator,
                                                      ObIndexType type,
-                                                     uint64_t table_id)
+                                                     uint64_t table_id,
+                                                     const transaction::ObTxReadSnapshot *snapshot)
 {
   // fix validate adapter & allocator
   // refer to ObPersistentLobApator::build_common_scan_param
@@ -1095,14 +1112,6 @@ int ObPluginVectorIndexUtils::init_common_scan_param(storage::ObTableScanParam& 
     // scan_param.virtual_column_exprs_
     scan_param.limit_param_.limit_ = -1;
     scan_param.limit_param_.offset_ = 0;
-    // sessions
-
-    scan_param.snapshot_.init_weak_read(target_scn); 
-
-    // never read_latest
-    // if(param.read_latest_) {
-    //  scan_param.tx_id_ = param.snapshot_.core_.tx_id_;
-    // }
     scan_param.sql_mode_ = SMO_DEFAULT;
     // common set
     scan_param.allocator_ = allocator;
@@ -1117,6 +1126,15 @@ int ObPluginVectorIndexUtils::init_common_scan_param(storage::ObTableScanParam& 
     scan_param.need_scn_ = false;
     scan_param.pd_storage_flag_ = false;
     // scan_param.fb_snapshot_ = param.fb_snapshot_;
+  }
+  if (OB_SUCC(ret)) {
+    if (snapshot == nullptr || snapshot->local_read_view() == nullptr) {
+      scan_param.snapshot_.init_weak_read(target_scn);
+    } else if (snapshot->version() != target_scn) {
+      ret = OB_INVALID_ARGUMENT;
+    } else {
+      ret = scan_param.snapshot_.assign(*snapshot);
+    }
   }
   return ret;
 }

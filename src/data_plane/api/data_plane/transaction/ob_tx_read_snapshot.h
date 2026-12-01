@@ -17,6 +17,7 @@
 #ifndef OCEANBASE_DATA_PLANE_API_TRANSACTION_OB_TX_READ_SNAPSHOT_H_
 #define OCEANBASE_DATA_PLANE_API_TRANSACTION_OB_TX_READ_SNAPSHOT_H_
 
+#include <memory>
 #include "share/transaction/ob_tx_id.h"
 #include "data_plane/transaction/ob_tx_seq.h"
 #include "lib/utility/ob_macro_utils.h"
@@ -26,17 +27,19 @@
 
 namespace oceanbase
 {
+namespace data_plane
+{
+class ILocalReadView;
+}
 namespace transaction
 {
 
-class ObTransService;
 
 // Core MVCC snapshot value.  It is part of the query/data-plane protocol, not
 // an implementation object owned by either side.
 class ObTxSnapshot
 {
   friend class ObTxReadSnapshot;
-  friend class ObTransService;
 public:
   share::SCN version_;
   ObTransID tx_id_;
@@ -61,7 +64,6 @@ public:
 
 class ObTxReadSnapshot
 {
-  friend class ObTransService;
 public:
   enum class SRC {
     INVL = 0,
@@ -80,8 +82,10 @@ public:
   bool has_write_state_;
 
   void init_weak_read(share::SCN snapshot);
-  void init_none_read() { valid_ = true; source_ = SRC::NONE; }
+  void init_none_read() { local_read_view_.reset(); valid_ = true; source_ = SRC::NONE; }
   void init_ls_read(const ObTxSnapshot &core);
+  void init_local_read(share::SCN version, std::shared_ptr<const data_plane::ILocalReadView> view);
+  const data_plane::ILocalReadView *local_read_view() const { return local_read_view_.get(); }
   void specify_snapshot_scn(share::SCN snapshot);
   void reset_write_state();
   void mark_write_state() { has_write_state_ = true; }
@@ -125,6 +129,9 @@ public:
                K_(has_write_state),
                K_(committed));
   OB_UNIS_VERSION(1);
+private:
+  std::shared_ptr<const data_plane::ILocalReadView> local_read_view_;
+
   DISABLE_COPY_ASSIGN(ObTxReadSnapshot);
 };
 

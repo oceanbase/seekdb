@@ -204,15 +204,21 @@ void ObLogService::destroy_replay_()
   }
 }
 
-int ObLogService::finish_replay(const int64_t deadline_us)
+int ObLogService::finish_replay(const LSN &target_lsn, const int64_t deadline_us)
 {
   lib::ObMutexGuard guard(replay_lock_);
   int ret = OB_SUCCESS;
   if (nullptr != replay_service_) {
     ObReplayStatusGuard status_guard;
     SCN recovered_scn;
-    if (OB_FAIL(replay_service_->finish(deadline_us))) {
+    bool reached = false;
+    if (!target_lsn.is_valid()) {
+      ret = OB_INVALID_ARGUMENT;
+    } else if (OB_FAIL(replay_service_->finish(deadline_us))) {
     } else if (OB_FAIL(replay_service_->get_replay_status(status_guard))) {
+    } else if (OB_FAIL(status_guard.get_replay_status()->is_replayed_to(target_lsn, reached))) {
+    } else if (!reached) {
+      ret = OB_STATE_NOT_MATCH;
     } else if (OB_FAIL(status_guard.get_replay_status()->get_max_replayed_scn(recovered_scn))) {
     } else if (OB_FAIL(apply_service_.start_local_append(recovered_scn))) {
     } else {

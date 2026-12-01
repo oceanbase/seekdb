@@ -406,7 +406,7 @@ int ObPxCoordOp::inner_close()
     if (OB_SUCCESS != (terminate_ret = terminate_running_dfos(coord_info_.dfo_mgr_))) {
       // #issue/44180396
       if (OB_NOT_NULL(ctx_.get_my_session()) &&
-          ctx_.get_my_session()->get_trans_result().is_incomplete()) {
+          ctx_.get_my_session()->task_cleanup_incomplete()) {
         ret = terminate_ret;
       } else {
         LOG_WARN("fail to terminate running dfo, ignore ret", K(terminate_ret));
@@ -524,11 +524,11 @@ int ObPxCoordOp::wait_all_running_dfos_exit()
   ObSEArray<ObDfo *, 32> active_dfos;
   bool all_dfo_terminate = false;
   int64_t nth_channel = OB_INVALID_INDEX_INT64;
-  bool collect_trans_result_ok = false;
+  bool workers_drained = false;
   if (OB_FAIL(coord_info_.dfo_mgr_.get_running_dfos(active_dfos))) {
   } else if (OB_UNLIKELY(!first_row_fetched_)) {
     // No dfo was sent out, no further processing is needed.
-    collect_trans_result_ok = true;
+    workers_drained = true;
     ret = OB_ITER_END;
   }
 
@@ -577,7 +577,7 @@ int ObPxCoordOp::wait_all_running_dfos_exit()
                                 last_timestamp))) {
       } else if (all_dfo_terminate) {
         wait_msg = false;
-        collect_trans_result_ok = true;
+        workers_drained = true;
         break;
       } else if (OB_FAIL(ctx_.fast_check_status_ignore_interrupt())) {
         if (OB_TIMEOUT == ret) {
@@ -629,10 +629,9 @@ int ObPxCoordOp::wait_all_running_dfos_exit()
       && OB_ERR_SIGNALED_IN_PARALLEL_QUERY_SERVER != coord_info_.first_error_code_) {
     ret = coord_info_.first_error_code_;
   }
-  if (!collect_trans_result_ok) {
+  if (!workers_drained) {
     ObSQLSessionInfo *session = ctx_.get_my_session();
-    session->get_trans_result().set_incomplete();
-
+    session->set_task_cleanup_incomplete(true);
   }
   return ret;
 }

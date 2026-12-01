@@ -2022,7 +2022,6 @@ public:
 
 
 
-// ObCreateTabletBatchInTransRes/ObRemoveTabletsInTransRes moved to storage/tx/ob_tx_result_struct.h(holds ObTxExecResult by value, share must not depend upward on storage/tx)
 
 struct ObFetchTabletSeqArg
 {
@@ -2069,7 +2068,8 @@ public:
   void reset();
   int assign(const ObCalcColumnChecksumRequestArg &other);
   TO_STRING_KV(K_(target_table_id), K_(schema_version), K_(execution_id),
-      K_(snapshot_version), K_(source_table_id), K_(task_id), K_(calc_items), K_(user_parallelism));
+      K_(snapshot_version), K_(source_table_id), K_(task_id), K_(calc_items), K_(user_parallelism),
+      K_(validation_hold_id));
   struct SingleItem final
   {
   public:
@@ -2092,6 +2092,7 @@ public:
   int64_t task_id_;
   common::ObSEArray<SingleItem, 10> calc_items_;
   int64_t user_parallelism_;
+  uint64_t validation_hold_id_;
 private:
   DISALLOW_COPY_AND_ASSIGN(ObCalcColumnChecksumRequestArg);
 };
@@ -2734,7 +2735,8 @@ public:
     data_table_id_(common::OB_INVALID_ID),
     database_name_(),
     task_id_(0),
-    error_code_(OB_SUCCESS)
+    error_code_(OB_SUCCESS),
+    build_snapshot_hold_id_(-1)
   {}
   bool is_valid() const;
   virtual bool is_allow_when_disable_ddl() const;
@@ -2749,6 +2751,8 @@ public:
   ObString database_name_;
   int64_t task_id_;
   int error_code_;
+  // -1 leaves ownership with the calling domain task. Zero selects a legacy build.
+  int64_t build_snapshot_hold_id_;
 };
 
 struct ObMergeFinishArg
@@ -3284,6 +3288,7 @@ struct ObEstPartResElement
    * we use ndv to estimate row count in the following
    */
   bool reliable_;
+  bool lower_bound_;
   common::ObSEArray<common::ObEstRowCountRecord, 2, common::ModulePageAllocator, true> est_records_;
 
   ObEstPartResElement() {
@@ -3295,10 +3300,11 @@ struct ObEstPartResElement
     logical_row_count_ = common::OB_INVALID_COUNT;
     physical_row_count_ = common::OB_INVALID_COUNT;
     reliable_ = false;
+    lower_bound_ = false;
     est_records_.reset();
   }
 
-  TO_STRING_KV(K(logical_row_count_), K(physical_row_count_), K(reliable_), K(est_records_));
+  TO_STRING_KV(K(logical_row_count_), K(physical_row_count_), K(reliable_), K(lower_bound_), K(est_records_));
 };
 
 struct ObEstPartRes

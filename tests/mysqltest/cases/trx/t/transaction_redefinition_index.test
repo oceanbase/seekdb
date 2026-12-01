@@ -1,0 +1,28 @@
+CREATE TABLE tx_redefine_index (removed CHAR(20) NOT NULL, v INT);
+INSERT INTO tx_redefine_index VALUES ('first', 10);
+CREATE INDEX obsolete_index ON tx_redefine_index (removed);
+CREATE INDEX surviving_index ON tx_redefine_index (removed, v);
+
+ALTER TABLE tx_redefine_index DROP COLUMN removed;
+SELECT * FROM tx_redefine_index FORCE INDEX (surviving_index) ORDER BY v;
+INSERT INTO tx_redefine_index VALUES (20);
+SELECT * FROM tx_redefine_index FORCE INDEX (surviving_index) ORDER BY v;
+DROP TABLE tx_redefine_index;
+CREATE TABLE tx_redefine_columns (
+  id INT PRIMARY KEY, doc JSON, removed CHAR(10)
+) PARTITION BY RANGE (id) (
+  PARTITION p0 VALUES LESS THAN (10),
+  PARTITION p1 VALUES LESS THAN MAXVALUE
+);
+INSERT INTO tx_redefine_columns VALUES (1, '{"v":7}', 'first'), (11, '{"v":9}', 'second');
+ALTER TABLE tx_redefine_columns DROP removed, ADD added CHAR(10) DEFAULT 'kept';
+SELECT id, JSON_EXTRACT(doc, '$.v') AS payload, added FROM tx_redefine_columns ORDER BY id;
+DROP TABLE tx_redefine_columns;
+CREATE TABLE tx_redefine_document (id INT PRIMARY KEY, doc JSON, removed INT, INDEX tags ((CAST(doc->'$.v' AS UNSIGNED ARRAY))));
+INSERT INTO tx_redefine_document VALUES (1, '{"v":[7]}', 10), (2, '{"v":[9]}', 20);
+ALTER TABLE tx_redefine_document DROP removed, ADD added CHAR(10) DEFAULT 'kept';
+SELECT id, added FROM tx_redefine_document ORDER BY id;
+SELECT id FROM tx_redefine_document FORCE INDEX(tags) WHERE 7 MEMBER OF(doc->'$.v') ORDER BY id;
+UPDATE tx_redefine_document SET doc='{"v":[7,9]}' WHERE id=2;
+SELECT id FROM tx_redefine_document FORCE INDEX(tags) WHERE 7 MEMBER OF(doc->'$.v') ORDER BY id;
+DROP TABLE tx_redefine_document;

@@ -14,15 +14,18 @@
  * limitations under the License.
  */
 
+#include <limits>
+#include <new>
+
 #define USING_LOG_PREFIX SHARE
 #include "lib/oblog/ob_log_module.h"
 #include "share/rc/ob_server_runtime.h"
 #include "lib/thread/ob_thread_name.h"
 #include "lib/allocator/ob_malloc.h"
 #include "lib/utility/serialization.h"
-#include "storage/memtable/ob_memtable_mutator.h"
 #include "observer/change_stream/ob_change_stream_dispatcher.h"
 #include "observer/change_stream/ob_change_stream_plugin.h"
+#include "observer/change_stream/ob_cs_plugin_async_index.h"
 #include "observer/change_stream/ob_change_stream_worker.h"
 #include "observer/change_stream/ob_change_stream_mgr.h"
 #include "share/schema/ob_schema_runtime_service.h"
@@ -220,10 +223,10 @@ int ObCSDispatcher::push(ObCSTxInfo *tx)
     }
     // Assign sn AFTER set() succeeds to avoid leaving gaps in the ring buffer.
     const int64_t sn = ATOMIC_LOAD(&next_sn_);
+    tx->in_dispatch_time_ = ObTimeUtil::current_time();
     if (OB_FAIL(tx_ring_.set(sn, tx))) {
     } else {
       ATOMIC_STORE(&next_sn_, sn + 1);
-      tx->in_dispatch_time_ = ObTimeUtil::current_time();
       ObThreadCondGuard cond_guard(dispatch_cond_);
       dispatch_cond_.signal();
     }
@@ -231,140 +234,90 @@ int ObCSDispatcher::push(ObCSTxInfo *tx)
   return ret;
 }
 
-// ---------------------------------------------------------------------------
-// Parse one redo record buffer (may contain multiple rows).
-//
-// For each MUTATOR_ROW / MUTATOR_ROW_EXT_INFO entry:
-//   1) deserialize ObMutatorRowHeader → tablet_id, mutator_type
-//   2) deserialize ObMemtableMutatorRow → table_id, rowkey, seq_no
-//      (ObRowData::deserialize is zero-copy, so this is already lightweight)
-//   3) check visibility (seq_no vs rollback_list)
-//   4) slice by heap_pk range, keeping adjacent rows in the same subtask
-//
-// Non-data entries (table locks, etc.) are skipped by reading their entry length
-// and advancing pos.
-// ---------------------------------------------------------------------------
-static int parse_redo_record(ObCSRedoRecord &redo,
-                             ObCSTxInfo &tx_info,
-                             ObCSExecCtx &exec_ctx,
-                             int64_t &row_count)
+namespace
 {
-  int ret = common::OB_SUCCESS;
-  const char *buf = redo.redo_buf_;
-  const int64_t buf_len = redo.redo_len_;
-  int64_t pos = 0;
-  int64_t slice_count = exec_ctx.sub_tasks_.count();
-  if (OB_UNLIKELY(slice_count <= 0)) {
-    ret = common::OB_ERR_UNEXPECTED;
-    LOG_WARN("parse_redo_record: slice_count is zero", K(ret), K(slice_count));
-    return ret;
-  }
+namespace native_tx = transaction::transaction_rs;
 
-  // Skip ObMemtableMutatorMeta header (magic, crc, data_size, etc.)
-  memtable::ObMemtableMutatorMeta meta;
-  if (OB_FAIL(meta.deserialize(buf, buf_len, pos))) {
-    LOG_WARN("parse_redo_record: deserialize mutator meta failed", K(ret), K(buf_len));
-    return ret;
-  }
-
-  while (OB_SUCC(ret) && pos < buf_len) {
-    // 1. Deserialize ObMutatorRowHeader → mutator_type, tablet_id.
-    memtable::ObMutatorRowHeader row_header;
-    if (OB_FAIL(row_header.deserialize(buf, buf_len, pos))) {
-      LOG_WARN("parse_redo_record: deserialize row_header failed", K(ret), K(pos), K(buf_len));
-      break;
-    }
-
-    // Record payload start (entry length is the first field of all entry types).
-    const int64_t row_payload_start = pos;
-
-    // 2a. Inner-table filter: skip rows with tablet_id < OB_MAX_INNER_TABLE_ID.
-    //     Read row_size (int32) and advance pos without deserializing full row.
-    if (row_header.tablet_id_.id() < OB_MAX_INNER_TABLE_ID) {
-      int32_t row_size = 0;
-      if (OB_FAIL(common::serialization::decode_i32(buf, buf_len, pos, &row_size))) {
-        LOG_WARN("parse_redo_record: decode row_size for inner-table skip", K(ret), K(pos));
-        break;
-      }
-      pos = row_payload_start + static_cast<int64_t>(row_size);
-      if (OB_UNLIKELY(pos < 0 || pos > buf_len)) {
-        ret = common::OB_ERR_UNEXPECTED;
-        LOG_WARN("parse_redo_record: inner-table skip overflow", K(ret), K(pos), K(buf_len), K(row_size));
-        break;
-      }
-      continue;
-    }
-
-    // 2b. For non-data entries, skip by reading the entry length.
-    if (row_header.mutator_type_ != memtable::MutatorType::MUTATOR_ROW &&
-        row_header.mutator_type_ != memtable::MutatorType::MUTATOR_ROW_EXT_INFO) {
-      int32_t entry_len = 0;
-      if (OB_FAIL(common::serialization::decode_i32(buf, buf_len, pos, &entry_len))) {
-        LOG_WARN("parse_redo_record: decode entry_len for skip", K(ret), K(pos));
-        break;
-      }
-      pos = row_payload_start + static_cast<int64_t>(entry_len);
-      if (OB_UNLIKELY(pos < 0 || pos > buf_len)) {
-        ret = common::OB_ERR_UNEXPECTED;
-        LOG_WARN("parse_redo_record: skip overflow", K(ret), K(pos), K(buf_len), K(entry_len));
-      }
-      continue;
-    }
-
-    // 3. Deserialize ObMemtableMutatorRow (ObRowData is zero-copy: pointer + size).
-    memtable::ObMemtableMutatorRow mut_row;
-    if (OB_FAIL(mut_row.deserialize(buf, buf_len, pos))) {
-      LOG_WARN("parse_redo_record: deserialize mut_row failed", K(ret));
-      break;
-    }
-    if (row_header.tablet_id_.id() > ObTabletID::MAX_USER_TABLET_ID) {
-      continue;
-    }
-    // 4. Visibility check: skip rows rolled back within this transaction.
-    if (mut_row.seq_no_.is_valid() && !is_row_visible(mut_row.seq_no_, tx_info.rollback_list_)) {
-      continue;
-    }
-
-    // 6. Build ObCSRow from parsed fields and add to the subtask.
-    //    rowkey_ / new_row_ / old_row_ are zero-copy into the redo buffer.
-    ObCSRow cs_row;
-    cs_row.tablet_id_      = row_header.tablet_id_;
-    cs_row.commit_version_ = tx_info.commit_version_;
-    cs_row.dml_flag_       = mut_row.dml_flag_;
-    if (mut_row.rowkey_.get_obj_cnt() > 0 && OB_NOT_NULL(mut_row.rowkey_.get_obj_ptr())) {
-      cs_row.heap_pk_ = mut_row.rowkey_.get_obj_ptr()[0].get_int();
-    }
-    cs_row.new_row_        = mut_row.new_row_;
-    cs_row.old_row_        = mut_row.old_row_;
-    cs_row.seq_no_         = mut_row.seq_no_;
-    cs_row.column_cnt_     = mut_row.get_column_cnt();
-    int64_t slice_id = (cs_row.heap_pk_ % slice_count + slice_count) % slice_count;
-    if (OB_FAIL(exec_ctx.sub_tasks_.at(slice_id).add_row(cs_row))) {
-      LOG_WARN("parse_redo_record: add_row failed", K(ret));
-      break;
-    }
-    ++row_count;
-  }
-  return ret;
+bool valid_change_range(const native_tx::ByteRange &range, const size_t size)
+{
+  return range.offset <= size && range.len <= size - range.offset
+      && range.len <= static_cast<size_t>(std::numeric_limits<int32_t>::max());
+}
 }
 
-// ---------------------------------------------------------------------------
-// Add one tx's redo records into existing subtasks.
-// Iterates redo_list_, parses each redo record, dispatches rows by heap_pk range.
-// Passes tx reference so parse_redo_record can check rollback visibility.
-// ---------------------------------------------------------------------------
-static int add_tx_redo_to_subtasks(ObCSTxInfo &tx,
-                                   ObCSExecCtx &exec_ctx,
-                                   int64_t &row_count)
+int materialize_native_rows(
+    native_tx::ChangeRowReaderHandle &reader, const int64_t commit_version,
+    common::ObArenaAllocator &row_storage, common::ObIArray<ObCSExecSubTask> &sub_tasks,
+    int64_t &row_count)
 {
-  int ret = common::OB_SUCCESS;
   row_count = 0;
-  for (int64_t i = 0; OB_SUCC(ret) && i < tx.redo_list_.count(); ++i) {
-    ObCSRedoRecord &redo = tx.redo_list_.at(i);
-    int64_t added = 0;
-    if (OB_FAIL(parse_redo_record(redo, tx, exec_ctx, added))) {
-    } else {
-      row_count += added;
+  if (sub_tasks.empty()) {
+    return OB_INVALID_ARGUMENT;
+  }
+  const auto prepared = reader.prepare_net_changes();
+  if (prepared != native_tx::Code::Ok) {
+    return prepared == native_tx::Code::WalError ? OB_IO_ERROR : OB_CHECKSUM_ERROR;
+  }
+  int ret = OB_SUCCESS;
+  while (OB_SUCC(ret)) {
+    auto batch = reader.next_batch();
+    if (batch.code != native_tx::Code::Ok) {
+      ret = batch.code == native_tx::Code::WalError ? OB_IO_ERROR : OB_CHECKSUM_ERROR;
+      break;
+    } else if (batch.rows.empty()) {
+      break;
+    } else if (batch.tablet < OB_MAX_INNER_TABLE_ID || batch.tablet > ObTabletID::MAX_USER_TABLET_ID) {
+      continue;
+    }
+    const size_t size = batch.bytes.size();
+    if (size == 0 || size > static_cast<size_t>(std::numeric_limits<int64_t>::max())) {
+      return OB_CHECKSUM_ERROR;
+    }
+    char *const bytes = static_cast<char *>(row_storage.alloc(static_cast<int64_t>(size)));
+    if (OB_ISNULL(bytes)) {
+      return OB_ALLOCATE_MEMORY_FAILED;
+    }
+    MEMCPY(bytes, batch.bytes.data(), size);
+    for (const auto &change : batch.rows) {
+      if (change.key.len == 0 || !valid_change_range(change.key, size)
+          || !valid_change_range(change.payload, size) || !valid_change_range(change.before, size)) {
+        return OB_CHECKSUM_ERROR;
+      }
+      ObCSRow row;
+      row.tablet_id_ = ObTabletID(batch.tablet);
+      row.commit_version_ = commit_version;
+      row.column_id_row_ = true;
+      row.encoded_key_.assign_ptr(bytes + change.key.offset, static_cast<int32_t>(change.key.len));
+      row.native_sequence_ = change.sequence;
+      switch (change.kind) {
+        case native_tx::ChangeRowKind::Insert:
+          row.dml_flag_ = blocksstable::DF_INSERT;
+          break;
+        case native_tx::ChangeRowKind::Update:
+          row.dml_flag_ = blocksstable::DF_UPDATE;
+          break;
+        case native_tx::ChangeRowKind::DeleteWithBefore:
+          row.dml_flag_ = blocksstable::DF_DELETE;
+          break;
+        case native_tx::ChangeRowKind::Put:
+        case native_tx::ChangeRowKind::Delete:
+          // Generic Rust mutations do not identify a SQL DML operation.
+          row.dml_flag_ = blocksstable::DF_NOT_EXIST;
+          break;
+        default:
+          return OB_CHECKSUM_ERROR;
+      }
+      if (change.payload.len != 0) {
+        row.new_row_.assign_ptr(bytes + change.payload.offset, static_cast<int32_t>(change.payload.len));
+      }
+      if (change.before.len != 0) {
+        row.old_row_.assign_ptr(bytes + change.before.offset, static_cast<int32_t>(change.before.len));
+      }
+      const int64_t slice_id = row.encoded_key_.hash(batch.tablet) % sub_tasks.count();
+      if (OB_FAIL(sub_tasks.at(slice_id).add_row(row))) {
+        return ret;
+      }
+      ++row_count;
     }
   }
   return ret;
@@ -513,25 +466,6 @@ int ObCSDispatcher::do_dispatch_()
           break;
         }
       }
-    } else if (tx->commit_version_ <= get_applied_scn()) {
-      LOG_WARN("CSDispatcher: skip tx (commit_version <= applied_scn)",
-               K(exec_ctx->batch_sn_), K(dispatch_sn_), K(tx->tx_id_),
-               K(tx->commit_version_), "applied_scn", get_applied_scn());
-      if (ATOMIC_BCAS(&next_commit_sn_, dispatch_sn_, dispatch_sn_ + 1)) {
-        bool popped = false;
-        ObCSTxInfo *pop_tx = nullptr;
-        struct AlwaysTrue { bool operator()(int64_t, ObCSTxInfo *) const { return true; } } cond;
-        (void)tx_ring_.pop(cond, pop_tx, popped, false);
-        if (popped && OB_NOT_NULL(pop_tx)) {
-          ::oceanbase::share::server_service<::oceanbase::share::ObChangeStreamMgr>()->get_fetcher().release_committed_tx(pop_tx->tx_id_);
-        }
-        dispatch_sn_++;
-        if (exec_ctx->tx_list_.count() == 0) {
-          exec_ctx->batch_sn_ = dispatch_sn_;
-        }
-      } else {
-        break;
-      }
     } else if (exec_ctx->schema_version_ <= 0 && FALSE_IT(exec_ctx->schema_version_ = tx->schema_version_)) {
     } else if (tx->schema_version_ != exec_ctx->schema_version_) {
       LOG_WARN("CSDispatcher: schema_version mismatch",
@@ -539,13 +473,15 @@ int ObCSDispatcher::do_dispatch_()
       break;
     } else if (tx->commit_version_ > exec_ctx->max_commit_scn_
                && FALSE_IT(exec_ctx->max_commit_scn_ = tx->commit_version_)) {
-    } else if (OB_FAIL(add_tx_redo_to_subtasks(*tx, *exec_ctx, added))) {
+    } else if (OB_FAIL(materialize_native_rows(**tx->native_reader_, tx->commit_version_,
+                 exec_ctx->native_row_storage_, exec_ctx->sub_tasks_, added))) {
     } else if (OB_FAIL(exec_ctx->tx_list_.push_back(tx))) {
     } else {
       exec_ctx->row_count_ += added;
       dispatch_sn_++;
       LOG_INFO("add tx", K(tx->tx_id_), K(added), K(exec_ctx->batch_sn_), K(dispatch_sn_),
           K(tx->commit_version_), K(tx->in_dispatch_time_), "delay", tx->in_dispatch_time_ - tx->commit_version_/1000);
+      break;
     }
   }
 
@@ -573,7 +509,8 @@ int ObCSDispatcher::do_dispatch_()
   } else if (OB_FAIL(exec_ctx->init_plugins())) {
   } else if (OB_ISNULL(schema_service = ::oceanbase::share::server_service<::oceanbase::share::schema::ObSchemaRuntimeService>()->get_schema_service())) {
     ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(exec_ctx->trans_.start(GCTX.sql_proxy_))) {
+  } else if (OB_FAIL(exec_ctx->begin_native_destination(
+                 THIS_WORKER.get_timeout_ts(), exec_ctx->tx_list_.at(0)->native_checkpoint_))) {
   } else {
     trans_started = true;
   }
@@ -619,7 +556,7 @@ int ObCSDispatcher::do_dispatch_()
       if (finished == exec_ctx->task_count_) {
         // All pushed workers already finished — dispatcher is last finisher.
         if (trans_started) {
-          (void)exec_ctx->trans_.end(false);
+          (void)exec_ctx->end_destination(false);
         }
         inc_epoch();  // Signal subsequent batches to abort.
         dec_active_batch_count();
@@ -635,7 +572,7 @@ int ObCSDispatcher::do_dispatch_()
   if (OB_FAIL(ret) && !batch_in_flight && OB_NOT_NULL(exec_ctx)) {
     dispatch_sn_ = exec_ctx->batch_sn_;
     if (trans_started) {
-      (void)exec_ctx->trans_.end(false);
+      (void)exec_ctx->end_destination(false);
     }
     // destroy_plugins() is called by ~ObCSExecCtx() -> reset().
     OB_DELETE(ObCSExecCtx, "CSExecCtx", exec_ctx);
@@ -644,8 +581,54 @@ int ObCSDispatcher::do_dispatch_()
   return ret;
 }
 
+ObCSExecCtx::ObCSExecCtx()
+  : native_row_storage_("CSNativeRows"), plugin_cnt_(0)
+{
+  reset();
+}
+
+ObCSExecCtx::~ObCSExecCtx()
+{
+  reset();
+}
+
+int ObCSExecCtx::begin_native_destination(
+    const int64_t deadline_us, const std::shared_ptr<const NativeChangeCheckpoint> &checkpoint)
+{
+  int ret = OB_SUCCESS;
+  if (native_index_destination_ || !checkpoint) {
+    return OB_INVALID_ARGUMENT;
+  }
+  auto destination = std::unique_ptr<AsyncIndexDestination>(new (std::nothrow) AsyncIndexDestination());
+  if (!destination) {
+    ret = OB_ALLOCATE_MEMORY_FAILED;
+  } else if (OB_FAIL(data_plane::begin_change_stream_transaction(deadline_us, destination->transaction_))) {
+  } else if (OB_FAIL(destination->transaction_->begin_statement(destination->snapshot_))) {
+  } else {
+    destination->checkpoint_ = checkpoint;
+    destination->deadline_us_ = deadline_us;
+    native_index_destination_ = std::move(destination);
+  }
+  return ret;
+}
+
+int ObCSExecCtx::end_destination(const bool commit)
+{
+  if (!native_index_destination_) {
+    return OB_NOT_INIT;
+  }
+  auto &destination = *native_index_destination_;
+  if (!commit) {
+    return destination.transaction_->finish(true);
+  }
+  const auto &checkpoint = *destination.checkpoint_;
+  return destination.transaction_->commit_change_batch(
+      checkpoint.tablet_, checkpoint.key_.string(), *checkpoint.proposal_, checkpoint.expected_);
+}
+
 void ObCSExecCtx::reset()
 {
+  native_index_destination_.reset();
   task_count_ = 0;
   task_finish_ = 0;
   task_fail_ = 0;
@@ -656,6 +639,7 @@ void ObCSExecCtx::reset()
   batch_sn_ = 0;
   tx_list_.reset();
   sub_tasks_.reset();
+  native_row_storage_.reset();
   destroy_plugins();
   MEMSET(plugins_, 0, sizeof(plugins_));
   plugin_cnt_ = 0;
@@ -741,7 +725,7 @@ void ObCSDispatcher::release_batch(ObCSExecCtx *ctx)
       ob_abort();
     }
     if (OB_NOT_NULL(tx)) {
-      (void)fetcher.release_committed_tx(tx->tx_id_);
+      (void)fetcher.release_committed_tx(*tx);
     }
   }
 

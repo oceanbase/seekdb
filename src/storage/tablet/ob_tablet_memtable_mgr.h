@@ -18,7 +18,7 @@
 #define OCEANBASE_STORAGE_OB_TABLET_MEMTABLE_MGR
 
 #include "common/ob_tablet_id.h"
-#include "storage/memtable/ob_memtable.h"
+#include "storage/ob_i_tablet_memtable.h"
 #include "storage/ob_i_memtable_mgr.h"
 #include "storage/ob_storage_struct.h"
 #include "storage/ob_storage_schema_recorder.h"
@@ -31,7 +31,6 @@ namespace oceanbase
 {
 namespace memtable
 {
-class ObMemtable;
 }
 
 namespace storage
@@ -43,7 +42,6 @@ class ObFreezer;
 class ObTabletMemtableMgr : public ObIMemtableMgr
 {
 public:
-  friend class memtable::ObMemtable;
 public:
   typedef common::ObIArray<ObTableHandleV2> ObTableHdlArray;
 
@@ -73,7 +71,6 @@ public: // derived from ObIMemtableMgr
   virtual int get_memtable_for_replay(const share::SCN &replay_scn,
                                       ObTableHandleV2 &handle) override;
   virtual int get_boundary_memtable(ObTableHandleV2 &handle) override;
-  virtual int create_memtable(const CreateMemtableArg &arg) override;
   virtual int get_last_frozen_memtable(ObTableHandleV2 &handle) override;
   virtual int set_is_tablet_freeze_for_active_memtable(ObTableHandleV2 &handle);
   virtual int init_storage_recorder(const ObTabletID &tablet_id,
@@ -89,9 +86,6 @@ protected:
                                      const bool force = false) override;
 
 private:
-  void block_freeze_if_memstore_full_(ObITabletMemtable *new_tablet_memtable);
-  void clean_tail_memtable_();
-  int resolve_boundary_(ObITabletMemtable *new_tablet_memtable, const CreateMemtableArg &arg);
   int get_active_memtable_(ObTableHandleV2 &handle) const;
   int get_boundary_memtable_(ObTableHandleV2 &handle);
   int get_memtables_(ObTableHdlArray &handle, const int64_t start_point, const bool include_active_memtable);
@@ -100,13 +94,6 @@ private:
   int find_last_data_memtable_pos_(int64_t &last_pos);
   int get_first_frozen_memtable_(ObTableHandleV2 &handle);
   int get_last_frozen_memtable_(ObTableHandleV2 &handle);
-  int try_resolve_boundary_on_create_memtable_for_leader_(ObITabletMemtable *last_frozen_tablet_memtable,
-                                                          ObITabletMemtable *new_tablet_memtable);
-  int check_boundary_memtable_(const uint32_t logstream_freeze_clock);
-  int resolve_data_memtable_boundary_(ObITabletMemtable *frozen_tablet_memtable,
-                                      ObITabletMemtable *active_tablet_memtable,
-                                      const CreateMemtableArg &arg);
-  int create_memtable_(const CreateMemtableArg &arg, const uint32_t logstream_freeze_clock, ObTimeGuard &tg);
   ObITabletMemtable *get_active_memtable_();
   ObITabletMemtable *get_memtable_(const int64_t pos) const;
 
@@ -115,7 +102,6 @@ private:
 private:
   ObLS *ls_; // 8B
   common::SpinRWLock lock_def_; //8B
-  int64_t retry_times_; // 8B
   ObStorageSchemaRecorder schema_recorder_; // 120B
   compaction::ObTabletMediumCompactionInfoRecorder medium_info_recorder_; // 96B
 };

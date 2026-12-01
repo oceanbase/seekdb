@@ -12,10 +12,15 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+#[cfg(feature = "cxx-bridge")]
 mod bridge;
 mod env;
 mod format;
 mod stream;
 
 pub use env::Env;
-pub use stream::{Cursor, Next, Stream};
+pub use format::{crc64, Error, BLOCK_SIZE, MAX_LOG_BODY_SIZE};
+pub use stream::{
+    AppendResult, ApplyProgress, BaseInfo, Cursor, DurableAppend, DurableApply, EntryPosition, ImportedGroup,
+    Next, ReadRetention, Stream, TrackedAppend,
+};

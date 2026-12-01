@@ -1,0 +1,27 @@
+CREATE TABLE tx_estimate_rows (id INT PRIMARY KEY, v INT NOT NULL);
+--disable_query_log
+--disable_result_log
+let $i = 0;
+while ($i < 128)
+{
+  eval INSERT INTO tx_estimate_rows VALUES ($i,$i);
+  inc $i;
+}
+
+let $old_schedule = query_get_value(SELECT value FROM oceanbase.__all_virtual_sys_parameter_stat WHERE name='ob_compaction_schedule_interval', value, 1);
+ALTER SYSTEM SET ob_compaction_schedule_interval='10s';
+let $before = query_get_value(SELECT MAX(frozen_scn) AS scn FROM oceanbase.__all_freeze_info, scn, 1);
+ALTER SYSTEM MAJOR FREEZE;
+let $wait_timeout = 90;
+let $wait_condition = SELECT COUNT(*) > 0 FROM oceanbase.DBA_OB_MAJOR_COMPACTION WHERE LAST_SCN > $before AND IS_ERROR='NO';
+--source include/wait_condition.inc
+eval ALTER SYSTEM SET ob_compaction_schedule_interval='$old_schedule';
+--enable_result_log
+--enable_query_log
+
+DELETE FROM tx_estimate_rows WHERE id >= 7;
+INSERT INTO tx_estimate_rows VALUES (128,1),(129,2),(130,3);
+SELECT COUNT(*) AS visible_rows FROM tx_estimate_rows;
+--replace_regex /(?m)^(\|0[ \t]*\|TABLE FULL SCAN\|tx_estimate_rows[ \t]*\|[0-9]+)[ \t]*\|[0-9]+[ \t]*\|$/\1|<cost>|/g /, rowset=[0-9]+/, rowset=<batch size>/g
+EXPLAIN SELECT * FROM tx_estimate_rows;
+DROP TABLE tx_estimate_rows;

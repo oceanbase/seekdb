@@ -24,7 +24,6 @@
 #include "sql/pl/ob_pl_stmt.h"
 #include "pl/ob_pl_dependency_util.h"
 #include "share/schema/ob_routine_info.h"
-#include "data_plane/transaction/ob_i_transaction_service.h"
 namespace oceanbase
 {
 using namespace common;
@@ -1294,20 +1293,6 @@ int ObObjAccessIdx::datum_need_copy(const ObRawExpr *into, const ObRawExpr *valu
 }
 
 
-int ObPLCursorInfo::set_and_register_snapshot(const transaction::ObTxReadSnapshot &snapshot)
-{
-  int ret = OB_SUCCESS;
-  OZ (set_snapshot(snapshot));
-  if (OB_SUCC(ret) && snapshot.is_valid()) {
-    set_need_check_snapshot(true);
-    data_plane::ObITransactionService *tx_service =
-        data_plane::query_transaction_service();
-    CK (OB_NOT_NULL(tx_service));
-    OZ (tx_service->register_tx_snapshot_verify(get_snapshot()));
-  }
-  return ret;
-}
-
 ObString ObPLCursorInfo::get_non_session_sql_text()
 {
   ObString sql_text;
@@ -1354,7 +1339,6 @@ int ObPLCursorInfo::deep_copy(ObPLCursorInfo &src, common::ObIAllocator *allocat
       is_scrollable_ = src.is_scrollable_;
       cursor_flag_ = src.cursor_flag_;
       OZ (snapshot_.assign(src.snapshot_));
-      is_need_check_snapshot_ = src.is_need_check_snapshot_;
       last_execute_time_ = src.last_execute_time_;
       sql_trace_id_ = src.sql_trace_id_;
       OZ (ob_write_string(*copy_allocator, src.sql_text_, sql_text_));

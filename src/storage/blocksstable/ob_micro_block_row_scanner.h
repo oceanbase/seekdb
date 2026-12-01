@@ -297,10 +297,7 @@ public:
         read_row_direct_flag_(false),
         cell_allocator_(common::ObModIds::OB_SSTABLE_READER, OB_MALLOC_NORMAL_BLOCK_SIZE),
         reserved_pos_(ObIMicroBlockReaderInfo::INVALID_ROW_INDEX),
-        trans_version_col_idx_(-1),
-        sql_sequence_col_idx_(-1),
-        cell_cnt_(0),
-        skip_running_tx_(false)
+        cell_cnt_(0)
   {}
   virtual ~ObMultiVersionMicroBlockRowScanner() {}
   virtual void reuse() override;
@@ -327,15 +324,9 @@ protected:
   int check_trans_version(
       bool &final_result,
       bool &version_fit,
-      bool &have_uncommited_row,
       int64_t &trans_version,
-      int64_t &sql_sequence,
       const int64_t index,
       const ObRowHeader *&row_header);
-  int check_foreign_key(
-      const int64_t trans_version,
-      const int64_t sql_sequence,
-      const ObRowHeader *row_header);
   void reuse_cur_micro_row();
 private:
   void reuse_prev_micro_row();
@@ -344,22 +335,13 @@ private:
   int inner_inner_get_next_row(
       const ObDatumRow *&ret_row,
       bool &version_fit,
-      bool &final_result,
-      bool &have_uncommitted_row);
+      bool &final_result);
   int inner_get_next_row_directly(
       const ObDatumRow *&ret_row,
       bool &version_fit,
       bool &final_result);
   int cache_cur_micro_row(const bool found_first_row, const bool final_result);
   int do_compact(const ObDatumRow *src_row, ObDatumRow &dest_row, bool &final_result);
-  int lock_for_read(
-      const transaction::ObLockForReadArg &lock_for_read_arg,
-      bool &can_read,
-      int64_t &trans_version);
-  // The store_rowkey is a decoration of the ObObj pointer,
-  // and it will be destroyed when the life cycle of the rowkey_helper is end.
-  // So we have to send it into the function to avoid this situation.
-  int get_store_rowkey(ObStoreRowkey &store_rowkey, ObDatumRowkeyHelper &rowkey_helper);
 protected:
   // Use shallow_copy to directly quote the original data of the microblock when compacting,
   // only at the moment (when the dump row format is flat) there is no risk
@@ -375,11 +357,8 @@ private:
   storage::ObNopPos nop_pos_;
   common::ObArenaAllocator cell_allocator_;
   int64_t reserved_pos_;
-  int64_t trans_version_col_idx_;
-  int64_t sql_sequence_col_idx_;
   int64_t cell_cnt_;
   common::ObVersionRange version_range_;
-  bool skip_running_tx_;
 };
 
 // multi version sstable micro block scanner for minor merge
@@ -387,12 +366,7 @@ class ObMultiVersionMicroBlockMinorMergeRowScanner : public ObIMicroBlockRowScan
 {
 public:
   ObMultiVersionMicroBlockMinorMergeRowScanner(common::ObIAllocator &allocator)
-      : ObIMicroBlockRowScanner(allocator),
-      trans_version_col_idx_(ObIMicroBlockReaderInfo::INVALID_ROW_INDEX),
-      sql_sequence_col_idx_(ObIMicroBlockReaderInfo::INVALID_ROW_INDEX),
-      committed_trans_version_(INT64_MAX),
-      last_trans_state_(INT64_MAX),
-      skip_running_tx_(false)
+      : ObIMicroBlockRowScanner(allocator)
   {}
   virtual ~ObMultiVersionMicroBlockMinorMergeRowScanner()
   {}
@@ -415,34 +389,9 @@ public:
   virtual int get_next_rows() override
   { return OB_NOT_SUPPORTED; }
   int get_first_row_mvcc_info(bool &is_first_row, bool &is_shadow_row) const;
-#ifdef ERRSIM
-  int check_uncommit_tx_info_correct(const int64_t tx_id, const int64_t sql_seq);
-#endif
   TO_STRING_KV(K_(macro_id), K_(start), K_(current), K_(last));
 protected:
   virtual int inner_get_next_row(const ObDatumRow *&row) override;
-private:
-  int get_trans_state(
-    const transaction::ObTransID &read_trans_id,
-    int64_t &state,
-    bool &can_read);
-  int64_t get_trans_state_from_cache(
-    const transaction::ObTransID &read_trans_id,
-    const transaction::ObTxSEQ &sql_seq,
-    bool &can_read);
-  int get_trans_state_from_tx_table(
-    const transaction::ObTransID &read_trans_id,
-    const transaction::ObTxSEQ &sql_seq,
-    int64_t &state,
-    bool &can_read);
-  int check_row_trans_state(bool &skip_curr_row, const bool skip_running_tx = false);
-private:
-  // multi version
-  int64_t trans_version_col_idx_;
-  int64_t sql_sequence_col_idx_;
-  int64_t committed_trans_version_;
-  int64_t last_trans_state_;
-  bool skip_running_tx_;  // If true, skip RUNNING transactions (e.g., for fork operations)
 };
 
 }

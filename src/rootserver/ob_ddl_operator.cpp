@@ -18,6 +18,7 @@
 
 #include "ob_ddl_operator.h"
 #include <inttypes.h>
+#include "data_plane/transaction/ob_tx_control.h"
 #include "share/ob_autoincrement_service.h"
 #include "rootserver/ob_dependency_ddl_helper.h"
 #include "lib/encrypt/ob_encrypted_helper.h"
@@ -38,6 +39,7 @@
 #include "pl/pl_cache/ob_pl_cache_mgr.h"
 #include "share/schema/ob_dependency_info.h"  // relocated-definition owner
 #include "share/schema/ob_multi_version_schema_service.h"  // relocated-definition owner
+#include "storage/tablelock/ob_lock_inner_connection_util.h"
 
 namespace oceanbase
 {
@@ -2951,7 +2953,15 @@ int ObDDLOperator::drop_table_to_recyclebin(const ObTableSchema &table_schema,
 
   int64_t new_schema_version = OB_INVALID_VERSION;
   bool recycle_db_exist = false;
-  if (OB_ISNULL(schema_service_impl)) {
+  if (data_plane::local_transaction_engine_selected() && table_schema.has_tablet()) {
+    ObTabletIDArray tablet_ids;
+    if (OB_FAIL(table_schema.get_tablet_ids(tablet_ids))) {
+    } else if (!tablet_ids.empty() && OB_FAIL(transaction::tablelock::ObInnerConnectionLockUtil::lock_tablet(
+        table_schema.get_table_id(), tablet_ids, transaction::tablelock::EXCLUSIVE, 0, trans.get_connection()))) {
+    }
+  }
+  if (OB_FAIL(ret)) {
+  } else if (OB_ISNULL(schema_service_impl)) {
     ret = OB_ERR_UNEXPECTED;
     LOG_ERROR("schema_service_impl must not null", K(ret));
   } else if (OB_FAIL(schema_guard.check_database_exist(OB_RECYCLEBIN_SCHEMA_ID,

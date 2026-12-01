@@ -235,10 +235,7 @@ void ObSqlEndTransCb::complete_callback_locked(int cb_param,
                                                 uint32_t &sessid)
 {
   sessid = session_info->get_server_sid();
-  const bool reuse_tx = OB_SUCCESS == cb_param
-      || OB_TRANS_COMMITED == cb_param
-      || OB_TRANS_ROLLBACKED == cb_param;
-  sql::ObSqlTransControl::reset_session_tx_state(session_info, reuse_tx);
+  sql::ObSqlTransControl::reset_session_tx_state(session_info);
 
   // Check these variables within the critical section to prevent adverse effects caused by concurrent callbacks
   if (OB_UNLIKELY(!pkt_param_.is_valid())) {
@@ -299,10 +296,7 @@ void ObSqlEndTransCb::complete_aborted_callback_locked(
     uint32_t &sessid)
 {
   sessid = session_info->get_server_sid();
-  const bool reuse_tx = OB_SUCCESS == cb_param
-      || OB_TRANS_COMMITED == cb_param
-      || OB_TRANS_ROLLBACKED == cb_param;
-  sql::ObSqlTransControl::reset_session_tx_state(session_info, reuse_tx);
+  sql::ObSqlTransControl::reset_session_tx_state(session_info);
   session_info->set_show_warnings_buf(cb_param);
   session_info->reset_warnings_buf();
   cleanup_session_locked(session_info);

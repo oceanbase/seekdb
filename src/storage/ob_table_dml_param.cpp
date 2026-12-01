@@ -893,6 +893,12 @@ public:
 
   uint64_t get_table_id() const override { return legacy_.get_data_table().get_table_id(); }
   int64_t get_schema_version() const override { return legacy_.get_data_table().get_schema_version(); }
+  int64_t get_lob_inrow_threshold() const override { return legacy_.get_data_table().get_lob_inrow_threshold(); }
+  bool is_data_table_rowkey(uint64_t column_id) const override
+  {
+    const auto *column = legacy_.get_data_table().get_column(column_id);
+    return column != nullptr && column->is_data_table_rowkey();
+  }
   share::schema::ObIndexType get_index_type() const override { return legacy_.get_data_table().get_index_type(); }
   int64_t get_rowkey_column_num() const override { return legacy_.get_data_table().get_rowkey_column_num(); }
   int64_t get_data_table_rowkey_column_num() const override
@@ -1067,6 +1073,19 @@ int64_t ObDmlTableView::get_schema_version() const
 {
   return nullptr == table_view(state_) ? common::OB_INVALID_VERSION : table_view(state_)->get_schema_version();
 }
+
+int64_t ObDmlTableView::get_lob_inrow_threshold() const
+{
+  const auto *table = table_view(state_);
+  return table == nullptr ? common::OB_DEFAULT_LOB_INROW_THRESHOLD : table->get_lob_inrow_threshold();
+}
+
+bool ObDmlTableView::is_data_table_rowkey(uint64_t column_id) const
+{
+  const auto *table = table_view(state_);
+  return table != nullptr && table->is_data_table_rowkey(column_id);
+}
+
 
 share::schema::ObIndexType ObDmlTableView::get_index_type() const
 {

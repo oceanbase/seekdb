@@ -25,8 +25,7 @@
 #include "common/row/ob_row.h" //for ObNewRow
 #include "storage/access/ob_table_access_context.h"
 #include "storage/ob_i_table.h"
-#include "storage/memtable/mvcc/ob_mvcc_ctx.h"
-#include "storage/tx/ob_trans_define.h"
+#include "storage/concurrency_control/ob_transaction_types.h"
 #include "storage/checkpoint/ob_common_checkpoint.h"
 
 namespace oceanbase
@@ -36,68 +35,7 @@ namespace common
 class ObVersion;
 }
 
-namespace memtable
-{
-class ObTxFillRedoCtx;
-class ObMemtableCtxCbAllocator;
-
-class ObIMemtableCtx : public ObIMvccCtx
-{
-public:
-  ObIMemtableCtx() : ObIMvccCtx() {}
-  virtual ~ObIMemtableCtx() {}
-public:
-  virtual void set_read_only() = 0;
-  virtual void inc_ref() = 0;
-  virtual void dec_ref() = 0;
-  virtual int trans_begin() = 0;
-  virtual int trans_end(const bool commit, const share::SCN trans_version, const share::SCN final_scn) = 0;
-  virtual int trans_clear() = 0;
-  virtual int elr_trans_preparing() = 0;
-  virtual int trans_kill() = 0;
-  virtual int trans_publish() = 0;
-  virtual int trans_replay_begin() = 0;
-  virtual int trans_replay_end(const bool commit,
-                               const share::SCN trans_version,
-                               const share::SCN final_scn,
-                               const uint64_t checksum = 0) = 0;
-  virtual void print_callbacks() = 0;
-  //method called when leader takeover
-  virtual int replay_to_commit(const bool is_resume) = 0;
-  //method called when leader revoke
-  virtual int commit_to_replay() = 0;
-  virtual void set_trans_ctx(transaction::ObTxCtx *ctx) = 0;
-  
-  VIRTUAL_TO_STRING_KV("", "");
-public:
-  // return OB_AGAIN/OB_SUCCESS
-  virtual int fill_redo_log(ObTxFillRedoCtx &ctx) = 0;
-};
-
-}  // namespace memtable
-
 namespace storage {
-
-struct CreateMemtableArg {
-  int64_t schema_version_;
-  share::SCN clog_checkpoint_scn_;
-  share::SCN new_clog_checkpoint_scn_;
-  bool for_replay_;
-
-  CreateMemtableArg() { reset(); }
-
-  void reset() {
-    schema_version_ = 0;
-    clog_checkpoint_scn_.set_min();
-    new_clog_checkpoint_scn_.set_min();
-    for_replay_ = false;
-  }
-
-  TO_STRING_KV(K(schema_version_),
-               K(clog_checkpoint_scn_),
-               K(new_clog_checkpoint_scn_),
-               K(for_replay_));
-};
 
 class ObIMemtable : public storage::ObITable {
 public:

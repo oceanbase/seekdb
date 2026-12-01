@@ -17,6 +17,13 @@
 #define USING_LOG_PREFIX RS
 
 #include "rust/config.h"
+#include "common/ob_timeout_ctx.h"
+#include "data_plane/transaction/ob_tx_control.h"
+#include "data_plane/ddl/ob_ddl_coordinator.h"
+#include "data_plane/transaction/ob_tx_read_snapshot.h"
+#include "query/session/ob_inner_sql_connection_access.h"
+#include "storage/tablelock/ob_lock_inner_connection_util.h"
+#include "storage/tablet/ob_tablet_binding_helper.h"
 #include <inttypes.h>
 #include "ob_index_build_task.h"
 #include "share/rc/ob_server_runtime.h"
@@ -136,6 +143,7 @@ int ObIndexSSTableBuildTask::process()
         session_param.ddl_info_.set_source_table_hidden(data_schema->is_user_hidden_table());
         session_param.ddl_info_.set_dest_table_hidden(index_schema->is_user_hidden_table());
         session_param.ddl_info_.set_retryable_ddl(is_retryable_ddl_);
+        session_param.ddl_info_.set_snapshot_hold_id(snapshot_hold_id_);
         int tmp_ret = OB_SUCCESS;
         user_sql_proxy = GCTX.ddl_sql_proxy_;
         DEBUG_SYNC(BEFORE_INDEX_SSTABLE_BUILD_TASK_SEND_SQL);
@@ -204,6 +212,7 @@ ObAsyncTask *ObIndexSSTableBuildTask::deep_copy(char *buf, const int64_t buf_siz
         dest_table_id_,
         schema_version_,
         snapshot_version_,
+        snapshot_hold_id_,
         execution_id_,
         trace_id_,
         parallelism_,
@@ -337,6 +346,11 @@ int ObIndexBuildTask::init(
     task_type_ = task_type;
     is_global_index_ = index_schema->is_global_index_table();
     is_unique_index_ = index_schema->is_unique_index();
+    if (data_plane::local_transaction_engine_selected()
+        && (ddl_type == DDL_CREATE_INDEX || ddl_type == DDL_CREATE_PARTITIONED_LOCAL_INDEX)
+        && is_index_support_empty_table_opt(index_schema->get_index_type())) {
+      create_index_arg_.index_type_ = index_schema->get_index_type();
+    }
 
     object_id_ = data_table_schema->get_table_id();
     index_table_id_ = index_schema->get_table_id();
@@ -346,12 +360,6 @@ int ObIndexBuildTask::init(
     if (snapshot_version > 0) {
       snapshot_version_ = snapshot_version;
     }
-    if (share::schema::is_rowkey_doc_aux(create_index_arg_.index_type_) ||
-        share::schema::is_vec_rowkey_vid_type(create_index_arg_.index_type_)) {
-      if (snapshot_version_ <= 0 && !create_index_arg_.is_offline_rebuild_) {
-        ret = OB_ERR_UNEXPECTED;
-      }
-    }
     if (ObDDLTaskStatus::VALIDATE_CHECKSUM == task_status) {
       sstable_complete_ts_ = ObTimeUtility::current_time();
     }
@@ -359,6 +367,12 @@ int ObIndexBuildTask::init(
     task_id_ = task_id;
     task_type_ = ddl_type;
     parent_task_id_ = parent_task_id;
+    use_held_snapshot_ = choose_held_snapshot();
+    if ((share::schema::is_rowkey_doc_aux(create_index_arg_.index_type_) ||
+         share::schema::is_vec_rowkey_vid_type(create_index_arg_.index_type_))
+        && snapshot_version_ <= 0 && !is_offline_rebuild() && !uses_native_index_snapshot()) {
+      ret = OB_ERR_UNEXPECTED;
+    }
     task_version_ = OB_INDEX_BUILD_TASK_VERSION;
     start_time_ = ObTimeUtility::current_time();
     data_format_version_ = data_format_version;
@@ -521,6 +535,87 @@ int ObIndexBuildTask::prepare()
   return ret;
 }
 
+bool ObIndexBuildTask::choose_held_snapshot() const
+{
+  const auto type = create_index_arg_.index_type_;
+  return data_plane::local_transaction_engine_selected()
+      && (task_type_ == DDL_CREATE_INDEX || task_type_ == DDL_CREATE_PARTITIONED_LOCAL_INDEX)
+      && ((!is_offline_rebuild()
+           && (is_index_support_empty_table_opt(type) || create_index_arg_.is_spatial_index()))
+          || (parent_task_id_ > 0 && (is_index_support_empty_table_opt(type)
+              || type == INDEX_TYPE_HEAP_ORGANIZED_TABLE_PRIMARY))
+          || (parent_task_id_ > 0 && (!is_offline_rebuild() || !create_index_arg_.is_rebuild_index_)
+              && (is_local_fts_index(type) || is_multivalue_index_aux(type)))
+          || (parent_task_id_ > 0 && (is_local_vec_hnsw_index(type) || is_local_vec_ivf_index(type))));
+}
+
+int ObIndexBuildTask::reserve_native_index_snapshot()
+{
+  int ret = OB_SUCCESS;
+  ObSchemaGetterGuard guard;
+  const ObTableSchema *schema = nullptr;
+  ObArray<ObTabletID> tablets;
+  ObMySQLTransaction trans;
+  int64_t status = 0;
+  int64_t execution_id = 0;
+  int64_t ret_code = OB_SUCCESS;
+  int64_t existing_snapshot = 0;
+  if (OB_ISNULL(local_management_service_) || OB_ISNULL(GCTX.sql_proxy_)) {
+    ret = OB_NOT_INIT;
+  } else if (OB_FAIL(local_management_service_->get_ddl_service().get_runtime_schema_guard_with_version_in_inner_table(guard))) {
+  } else if (OB_FAIL(guard.get_table_schema(object_id_, schema))) {
+  } else if (OB_ISNULL(schema)) {
+    ret = OB_TABLE_NOT_EXIST;
+  } else if (OB_FAIL(schema->get_tablet_ids(tablets))) {
+  } else if (tablets.empty()) {
+    ret = OB_STATE_NOT_MATCH;
+  } else if (OB_FAIL(trans.start(GCTX.sql_proxy_))) {
+  } else if (OB_FAIL(ObDDLTaskRecordOperator::select_for_update(
+      trans, task_id_, status, execution_id, ret_code, existing_snapshot))) {
+  } else if (status != ObDDLTaskStatus::WAIT_TRANS_END) {
+    ret = OB_EAGAIN;
+  } else if (existing_snapshot > 0) {
+    ret = OB_STATE_NOT_MATCH;
+  } else if (OB_FAIL(storage::ObTabletBindingMdsHelper::modify_tablet_binding_for_write_defensive(
+      tablets, schema_version_, 0, trans))) {
+  } else if (OB_FAIL(query::ObInnerSQLConnectionAccess::stage_snapshot_hold(
+      trans.get_connection(), task_id_, true))) {
+  }
+  if (trans.is_started()) {
+    const int end_ret = trans.end(OB_SUCC(ret));
+    ret = OB_SUCC(ret) ? end_ret : ret;
+  }
+  return ret;
+}
+
+int ObIndexBuildTask::fetch_native_index_snapshot(int64_t &snapshot)
+{
+  int ret = OB_SUCCESS;
+  ObTimeoutCtx timeout;
+  transaction::ObTxReadSnapshot view;
+  uint64_t hold_id = 0;
+  if (OB_FAIL(ObShareUtil::set_default_timeout_ctx(timeout, config::rpc_timeout()))) {
+  } else if (OB_ISNULL(GCTX.sql_proxy_)) {
+    ret = OB_NOT_INIT;
+  } else if (OB_FAIL(ObDDLTaskRecordOperator::get_index_snapshot_hold_id(
+      *GCTX.sql_proxy_, create_index_arg_.index_type_, task_id_, hold_id))) {
+  } else {
+    ret = data_plane::open_held_local_snapshot(hold_id, timeout.get_abs_timeout(), view);
+    if (ret == OB_SNAPSHOT_DISCARDED) {
+      if (is_local_fts_index(create_index_arg_.index_type_)
+          || is_multivalue_index_aux(create_index_arg_.index_type_)) {
+        // The target may already contain writes. Its catalog snapshot has no substitute.
+      } else if (OB_FAIL(reserve_native_index_snapshot())) {
+      } else if (OB_FAIL(data_plane::open_held_local_snapshot(hold_id, timeout.get_abs_timeout(), view))) {
+      }
+    }
+    if (OB_SUCC(ret)) {
+      snapshot = view.version().get_val_for_tx();
+    }
+  }
+  return ret;
+}
+
 int ObIndexBuildTask::wait_trans_end()
 {
   int ret = OB_SUCCESS;
@@ -532,8 +627,10 @@ int ObIndexBuildTask::wait_trans_end()
     ret = OB_STATE_NOT_MATCH;
   }
 
-  // wait all trans before the schema_version elapsed
-  if (OB_SUCC(ret) && snapshot_version_ <= 0) {
+  const bool native_snapshot = uses_native_index_snapshot();
+  if (OB_SUCC(ret) && snapshot_version_ <= 0 && native_snapshot) {
+    ret = fetch_native_index_snapshot(new_fetched_snapshot);
+  } else if (OB_SUCC(ret) && snapshot_version_ <= 0) {
     bool is_trans_end = false;
     if (!wait_trans_ctx_.is_inited() && OB_FAIL(wait_trans_ctx_.init(
             task_id_, task_status_, object_id_, ObDDLWaitTransEndCtx::WaitTransType::WAIT_SCHEMA_TRANS, schema_version_))) {
@@ -557,6 +654,10 @@ int ObIndexBuildTask::wait_trans_end()
                                                                  task_id_,
                                                                  new_fetched_snapshot,
                                                                  persisted_snapshot))) {
+    } else if (native_snapshot) {
+      if (persisted_snapshot > 0 && persisted_snapshot != new_fetched_snapshot) {
+        ret = OB_STATE_NOT_MATCH;
+      }
     } else if (persisted_snapshot > 0) {
       // a persisted snapshot found, do not hold the new one repeatedly.
       FLOG_INFO("found a persisted snapshot in inner table", K(task_id_), K(index_table_id_),
@@ -743,13 +844,20 @@ int ObIndexBuildTask::send_local_build_request(
       ret = OB_INVALID_ARGUMENT;
     }
     execution_id_ = new_task_execution_id;
-    if (OB_SUCC(ret)) {
+    uint64_t hold_id = 0;
+    if (OB_FAIL(ret)) {
+    } else if (uses_native_index_snapshot() && OB_ISNULL(GCTX.sql_proxy_)) {
+      ret = OB_NOT_INIT;
+    } else if (uses_native_index_snapshot() && OB_FAIL(ObDDLTaskRecordOperator::get_index_snapshot_hold_id(
+        *GCTX.sql_proxy_, create_index_arg_.index_type_, task_id_, hold_id))) {
+    } else {
       ObIndexSSTableBuildTask task(
           task_id_,
           object_id_,
           target_object_id_,
           schema_version_,
           snapshot_version_,
+          hold_id,
           new_task_execution_id,
           trace_id_,
           parallelism,
@@ -1109,6 +1217,58 @@ int ObIndexBuildTask::check_need_verify_checksum(bool &need_verify)
 }
 
 // verify column checksum between data table and index table
+int ObIndexBuildTask::fetch_native_validation_snapshot()
+{
+  int ret = OB_SUCCESS;
+  ObTimeoutCtx timeout;
+  transaction::ObTxReadSnapshot view;
+  const uint64_t hold_id = data_plane::index_validation_snapshot_id(task_id_);
+  if (OB_FAIL(ObShareUtil::set_default_timeout_ctx(timeout, config::rpc_timeout()))) {
+    return ret;
+  }
+  ret = data_plane::open_held_local_snapshot(hold_id, timeout.get_abs_timeout(), view);
+  if (ret == OB_SNAPSHOT_DISCARDED) {
+    ObMySQLTransaction trans;
+    ObArray<ObTabletID> index_tablets;
+    int64_t status = 0;
+    int64_t execution_id = 0;
+    int64_t task_ret = OB_SUCCESS;
+    int64_t build_snapshot = 0;
+    if (is_unique_index_ && OB_FAIL(ObDDLUtil::get_tablets(*GCTX.schema_service_, index_table_id_, index_tablets))) {
+    } else if (is_unique_index_ && index_tablets.empty()) {
+      ret = OB_STATE_NOT_MATCH;
+    } else if (OB_FAIL(trans.start(GCTX.sql_proxy_))) {
+    } else if (OB_FAIL(ObDDLTaskRecordOperator::select_for_update(
+        trans, task_id_, status, execution_id, task_ret, build_snapshot))) {
+    } else if (status != ObDDLTaskStatus::VALIDATE_CHECKSUM || task_ret != OB_SUCCESS
+               || build_snapshot != snapshot_version_) {
+      ret = OB_STATE_NOT_MATCH;
+    } else if (is_unique_index_ && OB_FAIL(transaction::tablelock::ObInnerConnectionLockUtil::lock_tablet(
+        index_table_id_, index_tablets, transaction::tablelock::EXCLUSIVE, 0, trans.get_connection()))) {
+      // Finish active index writes before taking the committed validation cut.
+      // Later writers can check the readable physical index.
+    } else if (OB_FAIL(query::ObInnerSQLConnectionAccess::stage_snapshot_hold(
+        trans.get_connection(), hold_id, true))) {
+    }
+    if (trans.is_started()) {
+      const int end_ret = trans.end(OB_SUCC(ret));
+      ret = OB_SUCC(ret) ? end_ret : ret;
+    }
+    if (OB_SUCC(ret)) {
+      ret = data_plane::open_held_local_snapshot(hold_id, timeout.get_abs_timeout(), view);
+    }
+  }
+  if (OB_SUCC(ret)) {
+    const int64_t version = view.version().get_val_for_tx();
+    if (version < snapshot_version_) {
+      ret = OB_SNAPSHOT_DISCARDED;
+    } else {
+      check_unique_snapshot_ = version;
+    }
+  }
+  return ret;
+}
+
 int ObIndexBuildTask::verify_checksum()
 {
   int ret = OB_SUCCESS;
@@ -1124,16 +1284,20 @@ int ObIndexBuildTask::verify_checksum()
 
   // make sure all trans use complete sstable
   if (OB_SUCC(ret) && !state_finished && check_unique_snapshot_ <= 0) {
-    bool is_trans_end = false;
-    int64_t tmp_snapshot_version = 0;
-    if (!wait_trans_ctx_.is_inited() && OB_FAIL(wait_trans_ctx_.init(
-            task_id_, task_status_, object_id_, ObDDLWaitTransEndCtx::WaitTransType::WAIT_SSTABLE_TRANS, sstable_complete_ts_))) {
-    } else if (OB_FAIL(wait_trans_ctx_.try_wait(is_trans_end, tmp_snapshot_version))) {
-    } else if (is_trans_end) {
-      check_unique_snapshot_ = tmp_snapshot_version;
-      LOG_INFO("succ to wait sstable transaction end",
-          K(object_id_), K(index_table_id_), K(sstable_complete_ts_), K(check_unique_snapshot_));
-      wait_trans_ctx_.reset();
+    if (uses_native_index_snapshot()) {
+      ret = fetch_native_validation_snapshot();
+    } else {
+      bool is_trans_end = false;
+      int64_t tmp_snapshot_version = 0;
+      if (!wait_trans_ctx_.is_inited() && OB_FAIL(wait_trans_ctx_.init(
+              task_id_, task_status_, object_id_, ObDDLWaitTransEndCtx::WaitTransType::WAIT_SSTABLE_TRANS, sstable_complete_ts_))) {
+      } else if (OB_FAIL(wait_trans_ctx_.try_wait(is_trans_end, tmp_snapshot_version))) {
+      } else if (is_trans_end) {
+        check_unique_snapshot_ = tmp_snapshot_version;
+        LOG_INFO("succ to wait sstable transaction end",
+            K(object_id_), K(index_table_id_), K(sstable_complete_ts_), K(check_unique_snapshot_));
+        wait_trans_ctx_.reset();
+      }
     }
   }
 
@@ -1144,8 +1308,11 @@ int ObIndexBuildTask::verify_checksum()
     static int64_t checksum_wait_timeout = 10 * 1000 * 1000L; // 10s
     bool is_column_checksum_ready = false;
     bool dummy_equal = false;
+    const uint64_t validation_hold_id = uses_native_index_snapshot()
+        ? data_plane::index_validation_snapshot_id(task_id_) : 0;
     if (!wait_column_checksum_ctx_.is_inited() && OB_FAIL(wait_column_checksum_ctx_.init(
-            task_id_, object_id_, index_table_id_, schema_version_, check_unique_snapshot_, 0/*execution_id*/, checksum_wait_timeout, parallelism_))) {
+            task_id_, object_id_, index_table_id_, schema_version_, check_unique_snapshot_, 0/*execution_id*/,
+            checksum_wait_timeout, parallelism_, validation_hold_id))) {
       LOG_ERROR("init context of wait column checksum failed", K(ret), K(object_id_), K(index_table_id_));
     } else {
       if (OB_FAIL(wait_column_checksum_ctx_.try_wait(is_column_checksum_ready))) {
@@ -1159,7 +1326,8 @@ int ObIndexBuildTask::verify_checksum()
     } else {
       ObArray<int64_t> ignore_col_ids;
       if (OB_FAIL(ObDDLChecksumOperator::check_column_checksum(
-              0/*execution_id*/, object_id_, index_table_id_, task_id_, true/*check unique index*/, ignore_col_ids, dummy_equal, *GCTX.sql_proxy_))) {
+              0/*execution_id*/, object_id_, index_table_id_, task_id_, true/*check unique index*/,
+              ignore_col_ids, dummy_equal, *GCTX.sql_proxy_, is_unique_index_ && validation_hold_id != 0))) {
         if (OB_CHECKSUM_ERROR == ret && is_unique_index_) {
           ret = OB_ERR_DUPLICATED_UNIQUE_KEY;
         }
@@ -1318,6 +1486,12 @@ int ObIndexBuildTask::update_index_status_in_schema(const ObTableSchema &index_s
     int64_t ddl_rpc_timeout = 0;
     int64_t tmp_timeout = 0;
     if (INDEX_STATUS_AVAILABLE == new_status) {
+      uint64_t hold_id = 0;
+      if (uses_native_index_snapshot() && OB_FAIL(ObDDLTaskRecordOperator::get_index_snapshot_hold_id(
+          *GCTX.sql_proxy_, create_index_arg_.index_type_, task_id_, hold_id))) {
+        return ret;
+      }
+      arg.build_snapshot_hold_id_ = hold_id;
       // For create index syntax, create_index_arg_ will record the user sql, and generate the ddl_stmt_str when nabling index.
       // For alter table add index syntax, create_index_arg_ will not record the user sql, and generate the ddl_stmt_str when generating index schema.
       if (index_schema.is_vec_index() && !index_schema.is_vec_delta_buffer_type()) {
@@ -1391,6 +1565,7 @@ int ObIndexBuildTask::clean_on_failed()
                && OB_FAIL(update_index_status_in_schema(*index_schema, ObIndexStatus::INDEX_STATUS_INDEX_ERROR, schema_guard))) {
     } else if (drop_index_on_failed) {
       DEBUG_SYNC(CREATE_INDEX_FAILED);
+      const bool native_snapshot = uses_native_index_snapshot();
       bool is_trans_end = false;
       int64_t tmp_snapshot_version = 0;
       if (ObIndexStatus::INDEX_STATUS_AVAILABLE == index_schema->get_index_status()) {
@@ -1399,15 +1574,16 @@ int ObIndexBuildTask::clean_on_failed()
         state_finished = true;
       } else if (ObIndexStatus::INDEX_STATUS_INDEX_ERROR != index_schema->get_index_status()) {
         state_finished = false;
-      } else if (!wait_trans_ctx_.is_inited() && OB_FAIL(wait_trans_ctx_.init(
+      } else if (!native_snapshot && !wait_trans_ctx_.is_inited() && OB_FAIL(wait_trans_ctx_.init(
               task_id_, task_status_, object_id_, ObDDLWaitTransEndCtx::WaitTransType::WAIT_SCHEMA_TRANS_WITHOUT_WRITE_DEFENSIVE, index_schema->get_schema_version()))) {
         // Reasons for no need write densive:
         // 1. setting write defensive mds may be concurrent with tablet state changes
         // 2. writes to index still concurrent with dropping index, because the write defensive is done on data tablets
-      } else if (OB_FAIL(wait_trans_ctx_.try_wait(is_trans_end, tmp_snapshot_version))) {
-      } else if (is_trans_end) {
-        LOG_INFO("succ to wait schema transaction end on failure",
-            K(object_id_), K(index_table_id_), K(index_schema->get_schema_version()));
+      } else if (!native_snapshot && OB_FAIL(wait_trans_ctx_.try_wait(is_trans_end, tmp_snapshot_version))) {
+      } else if (native_snapshot || is_trans_end) {
+        // Staging Tablet retirement checks native writers and fences later writes.
+        LOG_INFO("try to retire failed index",
+            K(native_snapshot), K(object_id_), K(index_table_id_), K(index_schema->get_schema_version()));
         // drop failed index
         const ObDatabaseSchema *database_schema = nullptr;
         const ObTableSchema *data_table_schema = nullptr;
@@ -1479,13 +1655,32 @@ int ObIndexBuildTask::succ()
   return cleanup();
 }
 
+int ObIndexBuildTask::clear_native_index_task()
+{
+  int ret = OB_SUCCESS;
+  ObMySQLTransaction trans;
+  if (OB_FAIL(trans.start(GCTX.sql_proxy_))) {
+  } else if (OB_FAIL(ObDDLTaskRecordOperator::delete_record(trans, task_id_))) {
+  } else if (OB_FAIL(query::ObInnerSQLConnectionAccess::stage_snapshot_hold(
+      trans.get_connection(), task_id_, false))) {
+  } else if (OB_FAIL(query::ObInnerSQLConnectionAccess::stage_snapshot_hold(
+      trans.get_connection(), data_plane::index_validation_snapshot_id(task_id_), false))) {
+  }
+  if (trans.is_started()) {
+    const int end_ret = trans.end(OB_SUCC(ret));
+    ret = OB_SUCC(ret) ? end_ret : ret;
+  }
+  return ret;
+}
+
 int ObIndexBuildTask::cleanup_impl()
 {
   int ret = OB_SUCCESS;
   ObString unused_str;
+  const bool native_snapshot = uses_native_index_snapshot();
   if (OB_UNLIKELY(!is_inited_)) {
     ret = OB_NOT_INIT;
-  } else if (snapshot_version_ > 0 && OB_FAIL(release_snapshot(snapshot_version_))) {
+  } else if (!native_snapshot && snapshot_version_ > 0 && OB_FAIL(release_snapshot(snapshot_version_))) {
   } else if (OB_FAIL(report_error_code(unused_str))) {
   }
 
@@ -1494,7 +1689,8 @@ int ObIndexBuildTask::cleanup_impl()
   if(OB_FAIL(ret)) {
   } else if (OB_ISNULL(GCTX.sql_proxy_)) {
     ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(ObDDLTaskRecordOperator::delete_record(*GCTX.sql_proxy_, task_id_))) {
+  } else if (OB_FAIL(native_snapshot ? clear_native_index_task()
+                                     : ObDDLTaskRecordOperator::delete_record(*GCTX.sql_proxy_, task_id_))) {
   } else {
     need_retry_ = false;      // clean succ, stop the task
   }
@@ -1605,6 +1801,8 @@ int ObIndexBuildTask::serialize_params_to_message(char *buf, const int64_t buf_l
 
   if (OB_SUCC(ret)) {
     if (OB_FAIL(tablet_scheduler_.serialize(buf, buf_len, pos))) {
+    } else {
+      LST_DO_CODE(OB_UNIS_ENCODE, use_held_snapshot_);
     }
   }
   return ret;
@@ -1625,6 +1823,8 @@ int ObIndexBuildTask::deserialize_params_from_message(const char *buf, const int
 
   if (OB_SUCC(ret) && data_len - pos > 0) {
     if (OB_FAIL(tablet_scheduler_.deserialize(buf, data_len, pos))) {
+    } else {
+      LST_DO_CODE(OB_UNIS_DECODE, use_held_snapshot_);
     }
   }
   } // end smart var
@@ -1637,6 +1837,7 @@ int64_t ObIndexBuildTask::get_serialize_param_size() const
       + serialization::encoded_length_i64(check_unique_snapshot_)
       + ObDDLTask::get_serialize_param_size()
       + serialization::encoded_length_i8(is_retryable_ddl_)
+      + serialization::encoded_length_i8(use_held_snapshot_)
       + tablet_scheduler_.get_serialize_size();
 }
 

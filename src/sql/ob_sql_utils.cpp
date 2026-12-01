@@ -752,6 +752,9 @@ int ObSQLUtils::check_and_convert_table_name(const ObCollationType cs_type,
       size_t sz = ObCharset::casedn(CS_TYPE_UTF8MB4_GENERAL_CI, name);
       if (sz == 0) {
         ret = OB_WRONG_TABLE_NAME;
+      } else if (name.size() == 0) {
+        // A parser string is a view. Its length must follow the folded bytes.
+        name.assign_ptr(name.ptr(), sz);
       }
     }
     if (OB_SUCC(ret)) {
@@ -1067,8 +1070,15 @@ bool ObSQLUtils::is_readonly_stmt(ParseResult &result)
   return ret;
 }
 
-bool ObSQLUtils::is_allowed_on_standby(const ObItemType stmt_type)
+bool ObSQLUtils::is_allowed_on_standby(const ObItemType stmt_type, ObSQLSessionInfo *session)
 {
+  if (session != nullptr
+      && (stmt_type == T_CREATE_SAVEPOINT || stmt_type == T_ROLLBACK_SAVEPOINT
+          || stmt_type == T_RELEASE_SAVEPOINT)) {
+    ObSQLSessionInfo::LockGuard guard(session->get_thread_data_lock());
+    const auto &tx = session->local_transaction();
+    return tx && tx->is_read_only();
+  }
   return T_SWITCHOVER_TO_STANDBY == stmt_type
       || T_SWITCHOVER_TO_PRIMARY == stmt_type
       || T_ACTIVATE_STANDBY == stmt_type

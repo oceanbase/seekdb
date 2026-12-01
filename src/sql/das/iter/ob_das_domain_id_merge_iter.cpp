@@ -39,7 +39,6 @@ ObDASDomainIdMergeIterParam::ObDASDomainIdMergeIterParam()
     rowkey_domain_table_iters_(),
     rowkey_domain_ctdefs_(),
     rowkey_domain_rtdefs_(),
-    trans_desc_(nullptr),
     snapshot_(nullptr)
 {}
 
@@ -167,7 +166,7 @@ int ObDASDomainIdMergeIter::inner_init(ObDASIterParam &param)
             merge_param.rowkey_domain_tablet_ids_.at(i),
             merge_param.rowkey_domain_ctdefs_.at(i),
             merge_param.rowkey_domain_rtdefs_.at(i),
-            merge_param.trans_desc_, merge_param.snapshot_,
+            merge_param.snapshot_,
             *rowkey_scan_param))) {
         } else if (OB_FAIL(rowkey_domain_scan_params_.push_back(rowkey_scan_param))) {
         }
@@ -428,7 +427,6 @@ int ObDASDomainIdMergeIter::init_rowkey_domain_scan_param(
     const common::ObTabletID &tablet_id,
     const ObDASScanCtDef *ctdef,
     ObDASScanRtDef *rtdef,
-    transaction::ObTxDesc *trans_desc,
     transaction::ObTxReadSnapshot *snapshot,
     storage::ObTableScanParam &scan_param)
 {
@@ -465,20 +463,13 @@ int ObDASDomainIdMergeIter::init_rowkey_domain_scan_param(
     scan_param.need_scn_ = rtdef->need_scn_;
     scan_param.pd_storage_flag_ = ctdef->pd_expr_spec_.pd_storage_flag_.pd_flag_;
     scan_param.fb_snapshot_ = rtdef->fb_snapshot_;
-    if (rtdef->is_for_foreign_check_) {
-      scan_param.trans_desc_ = trans_desc;
-    }
     if (OB_NOT_NULL(snapshot)) {
       if (OB_FAIL(scan_param.snapshot_.assign(*snapshot))) {
       }
     } else {
       ret = OB_ERR_UNEXPECTED;
     }
-    if (OB_NOT_NULL(trans_desc)) {
-      scan_param.tx_id_ = data_plane::tx_desc_id(trans_desc);
-    } else {
-      scan_param.tx_id_.reset();
-    }
+    scan_param.tx_id_.reset();
     if (!ctdef->pd_expr_spec_.pushdown_filters_.empty()) {
       scan_param.op_filters_ = &ctdef->pd_expr_spec_.pushdown_filters_;
     }

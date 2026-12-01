@@ -332,7 +332,7 @@ ObSSTableDataBlockReader::ObSSTableDataBlockReader()
   : data_(NULL), size_(0), common_header_(), macro_header_(), linked_header_(),
     column_types_(NULL), column_orders_(NULL),
     column_checksum_(NULL), macro_reader_(), allocator_(ObModIds::OB_CS_SSTABLE_READER),
-    hex_print_buf_(nullptr), is_trans_sstable_(false), is_inited_(false), column_type_array_cnt_(0),
+    hex_print_buf_(nullptr), is_inited_(false), column_type_array_cnt_(0),
     printer_()
 {
 }
@@ -493,9 +493,6 @@ int ObSSTableDataBlockReader::dump_sstable_macro_block(const MicroBlockType bloc
   ObMacroBlockRowBareIterator macro_iter(allocator_);
   if (OB_FAIL(macro_iter.open(data_, size_))) {
   } else {
-    ObTabletID tablet_id(macro_header_.fixed_header_.tablet_id_);
-    is_trans_sstable_ = tablet_id.is_ls_tx_data_tablet();
-
     int64_t micro_idx = 0;
 
     do {
@@ -604,16 +601,12 @@ int ObSSTableDataBlockReader::dump_sstable_micro_data(
   for (int64_t row_idx = 0; OB_SUCC(ret) && row_idx < row_cnt; ++row_idx) {
     if (OB_FAIL(macro_bare_iter.get_next_row(row))) {
     } else {
-      if (!is_trans_sstable_) {
-        printer_.print_row_title(row, row_idx);
-      } else {
-        fprintf(printer_.fd_, "ROW[%" PRId64 "]:", row_idx);
-      }
-      if (OB_NOT_NULL(hex_print_buf_) && !is_trans_sstable_) {
+      printer_.print_row_title(row, row_idx);
+      if (OB_NOT_NULL(hex_print_buf_)) {
         printer_.print_store_row_hex(row, column_types_, OB_DEFAULT_MACRO_BLOCK_SIZE, hex_print_buf_);
       } else {
         printer_.print_store_row(
-            row, column_types_, column_type_array_cnt_, MicroBlockType::INDEX == block_type, is_trans_sstable_);
+            row, column_types_, column_type_array_cnt_, MicroBlockType::INDEX == block_type);
       }
 
       if (MicroBlockType::INDEX == block_type) {
@@ -661,7 +654,7 @@ int ObSSTableDataBlockReader::dump_macro_block_meta_block(ObMacroBlockRowBareIte
   } else if (OB_FAIL(macro_meta.parse_row(*const_cast<ObDatumRow *>(row)))) {
   } else {
     printer_.print_store_row(
-            row, column_types_, micro_data->get_micro_header()->rowkey_column_count_, true, is_trans_sstable_);
+            row, column_types_, micro_data->get_micro_header()->rowkey_column_count_, true);
     printer_.print_macro_meta(&macro_meta);
   }
   return ret;

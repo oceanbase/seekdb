@@ -18,10 +18,15 @@
 #include "storage/tablet/ob_tablet_create_mds_helper.h"
 #include "lib/alloc/alloc_func.h"
 #include "share/rc/ob_server_runtime.h"
+#include "share/schema/ob_schema_getter_guard.h"
+#include "storage/ls/transaction_sstable_writer.h"
 #include "storage/multi_data_source/ob_tablet_create_mds_ctx.h"
 #include "storage/tablet/ob_batch_create_tablet_pretty_arg.h"
 #include "storage/tablet/ob_tablet_create_replay_executor.h"
 #include "storage/tx_storage/ob_ls_service.h"
+
+#include <map>
+#include <memory>
 
 #define USING_LOG_PREFIX MDS
 #define PRETTY_ARG(arg) (ObBatchCreateTabletPrettyArg(arg))
@@ -162,6 +167,299 @@ int ObTabletCreateMdsHelper::on_replay(
     handle_ret_for_replay(ret);
   }
 
+  return ret;
+}
+
+static bool is_supported_auxiliary_index(share::schema::ObIndexType type)
+{
+  using namespace share::schema;
+  return is_ordinary_local_storage_index(type) || type == INDEX_TYPE_SPATIAL_LOCAL
+      || type == INDEX_TYPE_SPATIAL_GLOBAL_LOCAL_STORAGE
+      || type == INDEX_TYPE_HEAP_ORGANIZED_TABLE_PRIMARY
+      || is_local_fts_index(type) || is_multivalue_index_aux(type)
+      || is_local_vec_hnsw_index(type) || is_local_vec_ivf_index(type);
+}
+
+int ObTabletCreateMdsHelper::decode_create_effect(
+    const char *buf, const int64_t len, obcall::ObBatchCreateTabletArg &arg,
+    ObIArray<LobTabletBinding> &bindings)
+{
+  int ret = OB_SUCCESS;
+  int64_t pos = 0;
+  if (OB_ISNULL(buf) || len <= 0) {
+    ret = OB_INVALID_ARGUMENT;
+  } else if (OB_FAIL(arg.deserialize(buf, len, pos))) {
+  } else if (pos != len || !arg.is_valid() || arg.tablets_.empty()) {
+    ret = OB_INVALID_ARGUMENT;
+  } else if (arg.create_type_ != ObTabletMdsUserDataType::CREATE_TABLET) {
+    ret = OB_NOT_SUPPORTED;
+  } else if (OB_FAIL(convert_schemas(arg))) {
+  }
+  for (int64_t i = 0; OB_SUCC(ret) && i < arg.tablets_.count(); ++i) {
+    const auto &info = arg.tablets_.at(i);
+    LobTabletBinding binding;
+    const bool existing_data_tablet = is_pure_aux_tablets(info);
+    const bool has_fork = !info.fork_tablet_infos_.empty();
+    if ((!is_mixed_tablets(info) && !existing_data_tablet)
+        || (has_fork && info.fork_tablet_infos_.count() != info.tablet_ids_.count())
+        || !info.create_commit_versions_.empty()) {
+      ret = OB_NOT_SUPPORTED;
+    }
+    for (int64_t j = 0; OB_SUCC(ret) && j < info.tablet_ids_.count(); ++j) {
+      const auto &id = info.tablet_ids_.at(j);
+      const ObCreateTabletSchema *schema = nullptr;
+      bool need_empty_major = false;
+      bool micro_index_clustered = false;
+      share::ObForkTabletInfo fork_info;
+      if (id.is_ls_inner_tablet()) {
+        ret = OB_INVALID_ARGUMENT;
+      } else if (OB_FAIL(info.get_fork_tablet_info(j, fork_info))) {
+      } else if (fork_info.is_valid() && (existing_data_tablet || fork_info.is_complete()
+                 || fork_info.get_fork_src_tablet_id() == id
+                 || fork_info.get_fork_src_tablet_id().is_ls_inner_tablet())) {
+        ret = OB_INVALID_ARGUMENT;
+      } else if (OB_FAIL(check_and_get_create_tablet_schema_info(
+          arg.create_tablet_schemas_, arg.tablet_extra_infos_, info, j,
+          schema, need_empty_major, micro_index_clustered))) {
+      } else if (schema->is_aux_lob_meta_table()) {
+        if (binding.meta_.is_valid()) {
+          ret = OB_INVALID_ARGUMENT;
+        } else {
+          binding.meta_ = id;
+        }
+      } else if (schema->is_aux_lob_piece_table()) {
+        if (binding.piece_.is_valid()) {
+          ret = OB_INVALID_ARGUMENT;
+        } else {
+          binding.piece_ = id;
+        }
+      } else if ((existing_data_tablet || id != info.data_tablet_id_)
+                 && !is_supported_auxiliary_index(schema->get_index_type())) {
+        ret = OB_NOT_SUPPORTED;
+      }
+    }
+    if (OB_SUCC(ret)) {
+      if (!binding.is_empty() && !binding.is_valid_for(info.data_tablet_id_)) {
+        ret = OB_INVALID_ARGUMENT;
+      } else {
+        ret = bindings.push_back(binding);
+      }
+    }
+  }
+  return ret;
+}
+
+namespace
+{
+struct ForkSourceSchema {
+  uint64_t table_id;
+  int64_t physical_schema_version;
+};
+
+int append_effect_i64(std::vector<uint8_t> &bytes, int64_t value)
+{
+  int64_t pos = bytes.size();
+  bytes.resize(bytes.size() + sizeof(value));
+  return serialization::encode_i64(reinterpret_cast<char *>(bytes.data()), bytes.size(), pos, value);
+}
+
+int decode_fork_source_schemas(const char *buf, int64_t len, int64_t &base_position, int64_t &base_size,
+    std::map<uint64_t, ForkSourceSchema> &sources,
+    std::map<uint64_t, std::unique_ptr<schema::ObTableSchema>> &schemas)
+{
+  int ret = OB_SUCCESS;
+  int64_t pos = 0;
+  int64_t count = 0;
+  if (OB_FAIL(serialization::decode_i64(buf, len, pos, &base_size))) {
+  } else if (base_size <= 0 || base_size > len - pos) {
+    ret = OB_INVALID_DATA;
+  } else {
+    base_position = pos;
+    pos += base_size;
+    if (OB_FAIL(serialization::decode_i64(buf, len, pos, &count))) {
+    } else if (count <= 0 || count > (len - pos) / (3 * sizeof(int64_t))) {
+      ret = OB_INVALID_DATA;
+    }
+  }
+  for (int64_t i = 0; OB_SUCC(ret) && i < count; ++i) {
+    int64_t tablet_id = 0;
+    int64_t table_id = 0;
+    int64_t version = 0;
+    if (OB_FAIL(serialization::decode_i64(buf, len, pos, &tablet_id))) {
+    } else if (OB_FAIL(serialization::decode_i64(buf, len, pos, &table_id))) {
+    } else if (OB_FAIL(serialization::decode_i64(buf, len, pos, &version))) {
+    } else if (tablet_id <= 0 || table_id <= 0 || version <= 0
+        || !sources.emplace(tablet_id, ForkSourceSchema{static_cast<uint64_t>(table_id), version}).second) {
+      ret = OB_INVALID_DATA;
+    }
+  }
+  if (OB_SUCC(ret)) {
+    if (OB_FAIL(serialization::decode_i64(buf, len, pos, &count))) {
+    } else if (count <= 0 || static_cast<size_t>(count) > sources.size()) {
+      ret = OB_INVALID_DATA;
+    }
+  }
+  for (int64_t i = 0; OB_SUCC(ret) && i < count; ++i) {
+    int64_t size = 0;
+    int64_t schema_pos = 0;
+    if (OB_FAIL(serialization::decode_i64(buf, len, pos, &size))) {
+    } else if (size <= 0 || size > len - pos) {
+      ret = OB_INVALID_DATA;
+    } else {
+      std::unique_ptr<schema::ObTableSchema> table(new (std::nothrow) schema::ObTableSchema());
+      if (table == nullptr) {
+        ret = OB_ALLOCATE_MEMORY_FAILED;
+      } else if (OB_FAIL(table->deserialize(buf + pos, size, schema_pos))) {
+      } else if (schema_pos != size || !table->is_valid()) {
+        ret = OB_INVALID_DATA;
+      } else {
+        const uint64_t table_id = table->get_table_id();
+        if (!schemas.emplace(table_id, std::move(table)).second) {
+          ret = OB_INVALID_DATA;
+        }
+        pos += size;
+      }
+    }
+  }
+  if (OB_SUCC(ret) && pos != len) {
+    ret = OB_INVALID_DATA;
+  }
+  return ret;
+}
+}
+
+int ObTabletCreateMdsHelper::prepare_create_effect(
+    const char *buf, const int64_t len, std::vector<uint8_t> &fork_effect)
+{
+  obcall::ObBatchCreateTabletArg arg;
+  ObSEArray<LobTabletBinding, 4> bindings;
+  int ret = decode_create_effect(buf, len, arg, bindings);
+  bool valid = false;
+  if (OB_FAIL(ret)) {
+  } else if (OB_FAIL(check_create_arg(arg, valid))) {
+  } else if (!valid) {
+    ret = OB_STATE_NOT_MATCH;
+  } else if (OB_FAIL(check_create_new_tablets(arg, false))) {
+  }
+  ObLS *ls = nullptr;
+  std::map<uint64_t, ForkSourceSchema> sources;
+  std::map<uint64_t, std::vector<uint8_t>> schemas;
+  for (int64_t i = 0; OB_SUCC(ret) && i < arg.tablets_.count(); ++i) {
+    const auto &fork_infos = arg.tablets_.at(i).fork_tablet_infos_;
+    for (int64_t j = 0; OB_SUCC(ret) && j < fork_infos.count(); ++j) {
+      const auto &fork = fork_infos.at(j);
+      const auto &id = fork.get_fork_src_tablet_id();
+      if (!fork.is_valid() || sources.find(id.id()) != sources.end()) {
+        continue;
+      }
+      ObTabletHandle tablet;
+      schema::ObSchemaGetterGuard guard;
+      const schema::ObTableSchema *table = nullptr;
+      int64_t physical_schema_version = 0;
+      if (ls == nullptr && OB_FAIL(get_ls(ls))) {
+      } else if (OB_FAIL(ls->get_tablet(id, tablet))) {
+      } else if (OB_FAIL(prepare_transaction_effect_schema(
+          *tablet.get_obj(), guard, table, physical_schema_version))) {
+      } else {
+        const uint64_t table_id = table->get_table_id();
+        sources.emplace(id.id(), ForkSourceSchema{table_id, physical_schema_version});
+        auto [schema, inserted] = schemas.try_emplace(table_id);
+        if (inserted) {
+          auto &bytes = schema->second;
+          bytes.resize(table->get_serialize_size());
+          int64_t pos = 0;
+          if (OB_FAIL(table->serialize(reinterpret_cast<char *>(bytes.data()), bytes.size(), pos))) {
+          } else {
+            bytes.resize(pos);
+          }
+        }
+      }
+    }
+  }
+  if (OB_SUCC(ret) && !sources.empty() && OB_SUCC(ret = append_effect_i64(fork_effect, len))) {
+    fork_effect.insert(fork_effect.end(), buf, buf + len);
+    if (OB_FAIL(append_effect_i64(fork_effect, sources.size()))) {
+    } else {
+      for (const auto &[tablet_id, source] : sources) {
+        if (OB_FAIL(append_effect_i64(fork_effect, tablet_id))) {
+        } else if (OB_FAIL(append_effect_i64(fork_effect, source.table_id))) {
+        } else if (OB_FAIL(append_effect_i64(fork_effect, source.physical_schema_version))) {
+        }
+        if (OB_FAIL(ret)) {
+          break;
+        }
+      }
+    }
+    if (OB_SUCC(ret) && OB_SUCC(ret = append_effect_i64(fork_effect, schemas.size()))) {
+      for (const auto &entry : schemas) {
+        const auto &bytes = entry.second;
+        if (OB_FAIL(append_effect_i64(fork_effect, bytes.size()))) {
+          break;
+        }
+        fork_effect.insert(fork_effect.end(), bytes.begin(), bytes.end());
+      }
+    }
+  }
+  return ret;
+}
+
+int ObTabletCreateMdsHelper::install_create_effect(
+    const char *buf, const int64_t len, const share::SCN &scn,
+    const TransactionEffectSource &source, const bool has_source_schemas)
+{
+  obcall::ObBatchCreateTabletArg arg;
+  ObSEArray<LobTabletBinding, 4> bindings;
+  std::map<uint64_t, ForkSourceSchema> sources;
+  std::map<uint64_t, std::unique_ptr<schema::ObTableSchema>> schemas;
+  int ret = OB_SUCCESS;
+  int64_t base_position = 0;
+  int64_t base_size = len;
+  ObLS *ls = nullptr;
+  if (OB_FAIL(get_ls(ls))) {
+  } else if (scn <= ls->get_tablet_change_checkpoint_scn()) {
+    // Its creation or subsequent deletion is covered by durable storage metadata.
+  } else if (has_source_schemas && OB_FAIL(decode_fork_source_schemas(
+      buf, len, base_position, base_size, sources, schemas))) {
+  } else if (OB_FAIL(decode_create_effect(buf + base_position, base_size, arg, bindings))) {
+  } else {
+    const auto materialize_source = [&](const ObForkTabletInfo &fork) {
+      const auto &source_tablet = fork.get_fork_src_tablet_id();
+      const auto layout = sources.find(source_tablet.id());
+      if (layout == sources.end()) {
+        return OB_INVALID_DATA;
+      }
+      const auto schema = schemas.find(layout->second.table_id);
+      return schema == schemas.end() ? OB_INVALID_DATA : ls->materialize_effect_source(
+          source_tablet, fork.get_fork_snapshot_version(), source, *schema->second,
+          layout->second.physical_schema_version);
+    };
+    for (int64_t i = 0; OB_SUCC(ret) && i < arg.tablets_.count(); ++i) {
+      const auto &info = arg.tablets_.at(i);
+      for (int64_t j = 0; OB_SUCC(ret) && j < info.tablet_ids_.count(); ++j) {
+        const auto &id = info.tablet_ids_.at(j);
+        const LobTabletBinding binding = id == info.data_tablet_id_
+            ? bindings.at(i) : LobTabletBinding{};
+        const ObCreateTabletSchema *schema = nullptr;
+        bool need_empty_major = false;
+        bool micro_index_clustered = false;
+        share::ObForkTabletInfo fork_info;
+        if (OB_FAIL(info.get_fork_tablet_info(j, fork_info))) {
+        } else if (fork_info.is_valid() && OB_FAIL(materialize_source(fork_info))) {
+        } else if (OB_FAIL(check_and_get_create_tablet_schema_info(
+            arg.create_tablet_schemas_, arg.tablet_extra_infos_, info, j,
+            schema, need_empty_major, micro_index_clustered))) {
+        } else {
+          const bool index_empty_major = need_empty_major
+              && share::schema::is_index_support_empty_table_opt(schema->get_index_type());
+          const int64_t snapshot_version = is_pure_aux_tablets(info) || index_empty_major
+              ? scn.get_val_for_tx() : arg.major_frozen_scn_.get_val_for_tx();
+          ret = ls->get_tablet_svr()->install_committed_tablet(
+              id, info.data_tablet_id_, binding, scn, snapshot_version, *schema,
+              need_empty_major, arg.clog_checkpoint_scn_, micro_index_clustered, fork_info);
+        }
+      }
+    }
+  }
   return ret;
 }
 

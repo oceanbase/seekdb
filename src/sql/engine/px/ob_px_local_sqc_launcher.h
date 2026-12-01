@@ -17,6 +17,8 @@
 #ifndef OB_PX_LOCAL_SQC_LAUNCHER_H
 #define OB_PX_LOCAL_SQC_LAUNCHER_H
 
+#include <memory>
+
 #include "share/interrupt/ob_global_interrupt_call.h"
 #include "share/rc/ob_server_runtime.h"
 #include "sql/engine/px/ob_dfo.h"
@@ -26,6 +28,7 @@
 
 
 namespace oceanbase {
+namespace data_plane { class ILocalParallelLaunch; }
 namespace sql {
 
 class ObPxSqcHandler;
@@ -115,11 +118,15 @@ int launch_sqc_async_local(
     const char *buf,
     const int64_t len,
     const ObExecContext::RuntimeServices &runtime_services,
+    const transaction::ObTxReadSnapshot *snapshot,
+    const std::shared_ptr<data_plane::ILocalParallelLaunch> &launch,
     ObPxInitSqcResponse &resp);
 int launch_sqc_fast_local(
     const char *buf,
     const int64_t len,
-    const ObExecContext::RuntimeServices &runtime_services);
+    const ObExecContext::RuntimeServices &runtime_services,
+    const transaction::ObTxReadSnapshot *snapshot,
+    const std::shared_ptr<data_plane::ILocalParallelLaunch> &launch);
 
 }  // sql
 }  // oceanbase

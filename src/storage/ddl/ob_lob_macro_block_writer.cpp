@@ -120,7 +120,6 @@ int ObLobMacroBlockWriter::write(const ObColumnSchemaItem &column_schema, ObIAll
     if (lob_id_cache_.remain_count() < lob_column_count_ && OB_FAIL(switch_lob_id_cache())) {
     } else if (OB_FAIL(ObInsertLobColumnHelper::insert_lob_column(row_allocator,
                                                                   lob_arena_/*lob_allocator*/,
-                                                                  nullptr,
                                                                   lob_id_cache_,
                                                                   tablet_id_,
                                                                   lob_meta_tablet_id_,

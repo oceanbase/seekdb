@@ -21,7 +21,9 @@
 #ifndef OB_CS_DISPATCHER_H_
 #define OB_CS_DISPATCHER_H_
 
+#include <memory>
 #include "lib/ob_define.h"
+#include "lib/allocator/page_arena.h"
 #include "share/rc/ob_server_runtime.h"
 #include "lib/container/ob_se_array.h"
 #include "lib/container/ob_iarray.h"
@@ -29,12 +31,12 @@
 #include "lib/atomic/ob_atomic.h"
 #include "lib/lock/ob_thread_cond.h"
 #include "lib/lock/ob_spin_lock.h"
+#include "lib/string/ob_string.h"
 #include "common/ob_tablet_id.h"
 #include "common/rowkey/ob_store_rowkey.h"
 #include "share/ob_thread_pool.h"
-#include "storage/tx/ob_tx_seq.h"
+#include "data_plane/transaction/ob_tx_seq.h"
 #include "storage/blocksstable/ob_datum_row.h"     // ObDmlFlag
-#include "storage/memtable/mvcc/ob_row_data.h"     // ObRowData
 #include "observer/change_stream/ob_change_stream_fetcher.h"
 #include "common/mysqlclient/ob_mysql_transaction.h"
 #include "share/schema/ob_schema_getter_guard.h"
@@ -46,6 +48,7 @@ namespace share
 
 class ObCSPlugin;  // Forward declaration; defined in ob_change_stream_plugin.h
 class ObCSExecCtx;
+struct AsyncIndexDestination;
 
 // Maximum number of plugin types.  Must match CS_PLUGIN_MAX_TYPE in
 // ob_change_stream_plugin.h.  Defined here as a plain constant so that
@@ -57,22 +60,22 @@ static const int64_t CS_MAX_PLUGIN_COUNT = 1;
 // Dispatcher: one parsed redo row, execution context, subtask
 // ---------------------------------------------------------------------------
 
-/// One parsed redo row.  Fields are populated by Dispatcher from the
-/// deserialized ObMemtableMutatorRow.  new_row_ / old_row_ are zero-copy
-/// pointers into the redo buffer (owned by Fetcher's ObCSTxInfo, valid
-/// until release_batch pops the ring buffer entry).
+/// A change from a leased Rust WAL batch. Row images borrow storage owned by the execution context.
 struct ObCSRow
 {
   common::ObTabletID tablet_id_{};                                      // Default: invalid tablet.
   int64_t  commit_version_ = 0;
   blocksstable::ObDmlFlag dml_flag_ = blocksstable::DF_NOT_EXIST;
   int64_t  heap_pk_ = 0;                                               // Heap-table hidden pk (__pk_increment), extracted while mut_row is alive.
-  memtable::ObRowData new_row_{};                                       // Zero-copy into redo buffer.
-  memtable::ObRowData old_row_{};                                       // Zero-copy into redo buffer.
+  common::ObString new_row_;                                           // Borrows the leased WAL batch.
+  common::ObString old_row_;
   transaction::ObTxSEQ seq_no_{};                                       // Statement sequence number.
   int64_t  column_cnt_ = 0;
+  common::ObString encoded_key_;                                       // Canonical key for a Rust WAL row.
+  uint64_t native_sequence_ = 0;
+  bool column_id_row_ = false;  // Rust SQL WAL images are keyed by column ID.
   TO_STRING_KV(K_(tablet_id), K_(commit_version),
-               K_(dml_flag), K_(heap_pk), K_(new_row), K_(old_row), K_(seq_no), K_(column_cnt));
+               K_(dml_flag), K_(heap_pk), K(new_row_.length()), K(old_row_.length()), K_(seq_no), K_(column_cnt));
 };
 
 // ---------------------------------------------------------------------------
@@ -99,14 +102,24 @@ private:
   common::ObSEArray<ObCSRow, 4> rows_;
 };
 
+// Materialize a retryable SQL redo lease into worker slices owned by the batch.
+int materialize_native_rows(
+    transaction::transaction_rs::ChangeRowReaderHandle &reader, int64_t commit_version,
+    common::ObArenaAllocator &row_storage, common::ObIArray<ObCSExecSubTask> &sub_tasks,
+    int64_t &row_count);
+
 /// Task execution context (shared by all subtasks: transaction handle, refresh scn, plugins).
 /// Each batch creates its own plugin instances via ObCSPluginRegistry factories,
 /// so plugins_ is per-batch and freed when the batch completes.
 class ObCSExecCtx
 {
 public:
-  ObCSExecCtx() : plugin_cnt_(0) { reset(); }
-  ~ObCSExecCtx() { reset(); }
+  ObCSExecCtx();
+  ~ObCSExecCtx();
+
+  int begin_native_destination(
+      int64_t deadline_us, const std::shared_ptr<const NativeChangeCheckpoint> &checkpoint);
+  int end_destination(bool commit);
 
   void reset();
   /// Create per-batch plugin instances from registry factories.
@@ -122,10 +135,11 @@ public:
   int64_t schema_version_;
   int64_t epoch_;           // Creation epoch snapshot; mismatch with dispatcher.epoch_ → abort.
 
-  ObMySQLTransaction trans_;
+  std::unique_ptr<AsyncIndexDestination> native_index_destination_;
 
   int64_t batch_sn_ = 0;            // Ring position of this batch; commit only when head.
   common::ObSEArray<ObCSTxInfo *, 4> tx_list_;  // References to tx in this batch (owned by Fetcher map).
+  common::ObArenaAllocator native_row_storage_;
   common::ObSEArray<ObCSExecSubTask, 16> sub_tasks_;
 
   ObCSPlugin *plugins_[CS_MAX_PLUGIN_COUNT];  // Per-batch plugin instances created by factory.
@@ -136,24 +150,6 @@ public:
 
   DISALLOW_COPY_AND_ASSIGN(ObCSExecCtx);
 };
-
-// ---------------------------------------------------------------------------
-// Row visibility (design doc 3.2)
-// ---------------------------------------------------------------------------
-
-/// Returns true if stmt_seq_no is not covered by any rollback to savepoint range.
-inline bool is_row_visible(
-    const transaction::ObTxSEQ &stmt_seq_no,
-    const common::ObIArray<ObCSRollbackRange> &rollback_list)
-{
-  for (int64_t i = 0; i < rollback_list.count(); ++i) {
-    const ObCSRollbackRange &r = rollback_list.at(i);
-    if (r.first <= stmt_seq_no && stmt_seq_no < r.second) {
-      return false;  // Inside a rollback range.
-    }
-  }
-  return true;
-}
 
 // ---------------------------------------------------------------------------
 // ObCSDispatcher: single-threaded consumer of committed tx, slices and pushes to Workers.

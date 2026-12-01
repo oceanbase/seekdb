@@ -125,15 +125,15 @@ int ObPartitionMergeProgress::estimate_memtables(
 
   for (int64_t i = tables.count() - 1; OB_SUCC(ret) && i >= 0; --i) {
     const ObITable *table = tables.at(i);
-    const memtable::ObMemtable *memtable = nullptr;
+    const ObITabletMemtable *memtable = nullptr;
 
     if (OB_UNLIKELY(nullptr == table || !table->is_data_memtable())) {
       ret = OB_ERR_UNEXPECTED;
     } else {
-      memtable = static_cast<const memtable::ObMemtable *>(table);
+      memtable = static_cast<const ObITabletMemtable *>(table);
       const ObMtStat &mt_stat = memtable->get_mt_stat();
       estimated_total_row_cnt_ += mt_stat.insert_row_count_ + mt_stat.update_row_count_ + mt_stat.delete_row_count_;
-      estimated_total_size_ += static_cast<ObMemtable *>(tables.at(i))->get_occupied_size();
+      estimated_total_size_ += memtable->get_occupied_size();
     }
   }
   return ret;

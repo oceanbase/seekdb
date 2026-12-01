@@ -19,7 +19,6 @@
 #include "ob_sstable.h"
 #include "share/rc/ob_server_runtime.h"
 #include "storage/access/ob_sstable_multi_version_row_iterator.h"
-#include "storage/access/ob_sstable_row_lock_checker.h"
 #include "storage/access/ob_sstable_row_whole_scanner.h"
 #include "storage/access/ob_sstable_row_getter.h"
 #include "storage/access/ob_sstable_row_multi_getter.h"
@@ -68,7 +67,9 @@ ObSSTableMetaCache::ObSSTableMetaCache()
     data_checksum_(0),
     upper_trans_version_(0),
     filled_tx_scn_(share::SCN::min_scn()),
-    contain_uncommitted_row_(false)
+    contain_uncommitted_row_(false),
+    physical_write_upper_(-1),
+    transaction_coverage_through_(0)
 {
 }
 
@@ -87,6 +88,8 @@ void ObSSTableMetaCache::reset()
   upper_trans_version_ = 0;
   filled_tx_scn_.set_min();
   contain_uncommitted_row_ = false;
+  physical_write_upper_ = -1;
+  transaction_coverage_through_ = 0;
 }
 
 int ObSSTableMetaCache::init(
@@ -99,7 +102,10 @@ int ObSSTableMetaCache::init(
     ret = OB_INVALID_ARGUMENT;
   } else {
     reset();
-    version_ = SSTABLE_META_CACHE_VERSION;
+    physical_write_upper_ = meta->get_basic_meta().physical_write_upper_;
+    transaction_coverage_through_ = meta->get_basic_meta().transaction_coverage_through_;
+    version_ = transaction_coverage_through_ > 0 ? TRANSACTION_COVERAGE_VERSION
+        : physical_write_upper_ >= 0 ? PHYSICAL_WRITE_UPPER_VERSION : SSTABLE_META_CACHE_VERSION;
     has_multi_version_row_ = has_multi_version_row;
     status_ = NORMAL;
 
@@ -150,6 +156,8 @@ OB_DEF_SERIALIZE_SIMPLE(ObSSTableMetaCache)
   } else {
     LST_DO_CODE(OB_UNIS_ENCODE, data_checksum_);
   }
+  OB_UNIS_ENCODE_IF(physical_write_upper_, version_ >= PHYSICAL_WRITE_UPPER_VERSION);
+  OB_UNIS_ENCODE_IF(transaction_coverage_through_, version_ == TRANSACTION_COVERAGE_VERSION);
   return ret;
 }
 
@@ -175,6 +183,10 @@ OB_DEF_DESERIALIZE_SIMPLE(ObSSTableMetaCache)
   } else {
     LST_DO_CODE(OB_UNIS_DECODE, data_checksum_);
   }
+  physical_write_upper_ = -1;
+  transaction_coverage_through_ = 0;
+  OB_UNIS_DECODE_IF(physical_write_upper_, version_ >= PHYSICAL_WRITE_UPPER_VERSION);
+  OB_UNIS_DECODE_IF(transaction_coverage_through_, version_ == TRANSACTION_COVERAGE_VERSION);
   return ret;
 }
 
@@ -200,7 +212,17 @@ OB_DEF_SERIALIZE_SIZE_SIMPLE(ObSSTableMetaCache)
   } else {
     LST_DO_CODE(OB_UNIS_ADD_LEN, data_checksum_);
   }
+  OB_UNIS_ADD_LEN_IF(physical_write_upper_, version_ >= PHYSICAL_WRITE_UPPER_VERSION);
+  OB_UNIS_ADD_LEN_IF(transaction_coverage_through_, version_ == TRANSACTION_COVERAGE_VERSION);
   return len;
+}
+
+int64_t ObSSTable::get_physical_write_upper() const
+{
+  const int64_t snapshot = is_major_sstable() ? get_snapshot_version() : 0;
+  const int64_t bound = meta_cache_.physical_write_upper_;
+  return is_major_sstable() && bound >= 0 && bound <= snapshot ? bound
+      : MAX(MAX(get_max_merged_trans_version(), get_upper_trans_version()), snapshot);
 }
 
 ObSSTable::ObSSTable()
@@ -211,7 +233,7 @@ ObSSTable::ObSSTable()
     meta_(nullptr)
 {
 #if defined(__x86_64__)
-  static_assert(sizeof(ObSSTable) <= 264, "The size of ObSSTable will affect the meta memory manager, and the necessity of adding new fields needs to be considered.");
+  static_assert(sizeof(ObSSTable) <= 272, "The size of ObSSTable will affect the meta memory manager, and the necessity of adding new fields needs to be considered.");
 #endif
 }
 
@@ -620,90 +642,6 @@ int ObSSTable::scan_index(
     }
   }
 
-  return ret;
-}
-
-int ObSSTable::check_rows_locked(
-    const bool check_exist,
-    storage::ObTableAccessContext &context,
-    share::SCN &max_trans_version,
-    ObRowsInfo &rows_info)
-{
-  int ret = OB_SUCCESS;
-  const ObDatumRowkey *sstable_endkey = nullptr;
-  ObSSTableRowLockMultiChecker *multi_checker = nullptr;
-  bool may_exist = true;
-  const share::SCN snapshot_version = context.store_ctx_->mvcc_acc_ctx_.get_snapshot_version();
-  if (OB_UNLIKELY(rows_info.all_rows_found())) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_UNLIKELY(!is_valid())) {
-    ret = OB_NOT_INIT;
-  } else if (no_data_to_read() || (is_major_sstable() && !check_exist)) {
-  } else if (!check_exist && get_upper_trans_version() <= snapshot_version.get_val_for_tx()) {
-    if (max_trans_version.get_val_for_tx() < get_upper_trans_version()) {
-      if (OB_FAIL(max_trans_version.convert_for_tx(get_upper_trans_version()))) {
-      }
-    }
-  } else if (!rows_info.is_sorted() && OB_FAIL(rows_info.sort_keys())) {
-  } else if (OB_FAIL(get_last_rowkey(sstable_endkey))) {
-  } else if (OB_ISNULL(sstable_endkey)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(rows_info.check_min_rowkey_boundary(*sstable_endkey, may_exist))) {
-  } else if (may_exist) {
-    // TODO(hanling): Do we need to optimize for the mini/minor sstable which does not have uncommitted row?
-    if (is_major_sstable()) {
-      rows_info.set_all_rows_lock_checked(check_exist);
-    }
-    if (OB_FAIL(rows_info.refine_rowkeys())) {
-    } else if (rows_info.all_rows_found()) {
-    } else if (OB_FAIL(build_multi_row_lock_checker(rows_info, multi_checker))) {
-    } else {
-      if (OB_FAIL(multi_checker->check_row_locked(check_exist, snapshot_version))) {
-      }
-    }
-    destroy_multi_row_lock_checker(rows_info, multi_checker);
-  }
-  return ret;
-}
-
-int ObSSTable::check_row_locked(
-    const ObTableIterParam &param,
-    const blocksstable::ObDatumRowkey &rowkey,
-    ObTableAccessContext &context,
-    ObStoreRowLockState &lock_state,
-    bool check_exist)
-{
-  int ret = OB_SUCCESS;
-  void *buf = nullptr;
-  ObSSTableRowLockChecker *row_checker = nullptr;
-  const ObDatumRowkey *sstable_endkey = nullptr;
-  const blocksstable::ObStorageDatumUtils &datum_utils = param.get_read_info()->get_datum_utils();
-  int cmp_ret = 0;
-  lock_state.trans_version_ = SCN::min_scn();
-  lock_state.is_locked_ = false;
-  lock_state.lock_dml_flag_ = blocksstable::ObDmlFlag::DF_NOT_EXIST;
-  if (OB_UNLIKELY(!is_valid())) {
-    ret = OB_NOT_INIT;
-  } else if (no_data_to_read()) {
-  } else if (OB_FAIL(get_last_rowkey(sstable_endkey))) {
-  } else if (OB_ISNULL(sstable_endkey)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(rowkey.compare(*sstable_endkey, datum_utils, cmp_ret))) {
-  } else if (cmp_ret > 0) {
-  } else if (!check_exist && !is_multi_version_minor_sstable()) {
-    // return false if not multi version minor sstable
-  } else if (!check_exist && get_upper_trans_version() <= context.store_ctx_->mvcc_acc_ctx_.get_snapshot_version().get_val_for_tx()) {
-    // there is no lock at this sstable
-    if (OB_FAIL(lock_state.trans_version_.convert_for_tx(get_upper_trans_version()))) {
-    }
-  } else {
-    ObSSTableRowLockChecker row_checker;
-    row_checker.set_iter_type(check_exist);
-    share::SCN snapshot_version = context.store_ctx_->mvcc_acc_ctx_.get_snapshot_version();
-    if (OB_FAIL(row_checker.init(param, context, this, &rowkey))) {
-    } else if (OB_FAIL(row_checker.check_row_locked(check_exist, snapshot_version, lock_state))) {
-    }
-  }
   return ret;
 }
 
@@ -1383,40 +1321,6 @@ int ObSSTable::get_index_tree_root(
     ret = OB_ERR_UNEXPECTED;
   }
   return ret;
-}
-
-int ObSSTable::build_multi_row_lock_checker(
-    ObRowsInfo &rows_info,
-    ObSSTableRowLockMultiChecker *&iter)
-{
-  int ret = OB_SUCCESS;
-  ObStoreRowIterator *tmp_iter = nullptr;
-  ObTableAccessContext &context = rows_info.exist_helper_.table_access_context_;
-  iter = nullptr;
-  ALLOCATE_TABLE_STORE_ROW_IETRATOR(context, ObSSTableRowLockMultiChecker, tmp_iter);
-  if (OB_SUCC(ret)) {
-    if (OB_UNLIKELY(!rows_info.is_sorted())) {
-      ret = OB_INVALID_ARGUMENT;
-    } else if (OB_FAIL(tmp_iter->init(rows_info.exist_helper_.table_iter_param_, context, this, &rows_info))) {
-    } else {
-      iter = static_cast<ObSSTableRowLockMultiChecker *>(tmp_iter);
-    }
-  }
-  if (OB_FAIL(ret) && OB_NOT_NULL(tmp_iter)) {
-    tmp_iter->~ObStoreRowIterator();
-    FREE_TABLE_STORE_ROW_IETRATOR(context, tmp_iter);
-  }
-  return ret;
-}
-
-void ObSSTable::destroy_multi_row_lock_checker(
-    ObRowsInfo &rows_info,
-    ObSSTableRowLockMultiChecker *iter)
-{
-  if (OB_NOT_NULL(iter)) {
-    rows_info.return_exist_iter(iter);
-    rows_info.exist_helper_.table_access_context_.allocator_->reuse();
-  }
 }
 
 int ObSSTable::get_last_rowkey(const ObDatumRowkey *&sstable_endkey)

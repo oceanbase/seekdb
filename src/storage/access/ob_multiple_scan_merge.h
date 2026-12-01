@@ -23,6 +23,7 @@
 #include "ob_multiple_merge.h"
 #include "ob_scan_merge_loser_tree.h"
 #include "ob_simple_rows_merger.h"
+#include "data_plane/transaction/ob_tx_control.h"
 #include "storage/ob_i_store.h"
 
 namespace oceanbase
@@ -35,7 +36,11 @@ public:
   ObMultipleScanMerge();
   virtual ~ObMultipleScanMerge();
 public:
-  int open(const blocksstable::ObDatumRange &range);
+  int open(const blocksstable::ObDatumRange &range,
+           const data_plane::ILocalReadView *local_view = nullptr,
+                             bool check_physical_coverage = false);
+  int count_visible_rows(int64_t row_budget, int64_t &row_count);
+  int prepare_in_memory_block_sample();
   virtual int init(
     ObTableAccessParam &param,
     ObTableAccessContext &context,
@@ -62,8 +67,15 @@ protected:
   int locate_blockscan_border();
   virtual int pause(bool& do_pause) override;
   virtual int get_current_range(ObDatumRange& current_range) const;
+  void set_local_ranges(const data_plane::ILocalReadView *view,
+                        const common::ObIArray<blocksstable::ObDatumRange> *ranges);
 private:
   int prepare_blockscan(ObStoreRowIterator &iter);
+  int load_local_page(const blocksstable::ObDatumRange &range);
+  int next_local_merge_row(blocksstable::ObDatumRow &row);
+  int encode_local_key(const blocksstable::ObStorageDatum *datums, common::ObSqlString &encoded) const;
+  void reset_local_cursor();
+  void reset_local_page();
 protected:
   ObScanMergeLoserTreeCmp tree_cmp_;
   ObScanSimpleMerger *simple_merge_;
@@ -75,6 +87,14 @@ private:
   int64_t filt_del_count_;
   const blocksstable::ObDatumRange *range_;
   blocksstable::ObDatumRange cow_range_;
+  const data_plane::ILocalReadView *local_view_ = nullptr;
+  const common::ObIArray<blocksstable::ObDatumRange> *local_ranges_ = nullptr;
+  int64_t local_range_index_ = 0;
+  std::vector<data_plane::LocalScanChange> local_page_;
+  size_t local_index_ = 0;
+  bool local_end_ = false;
+  bool physical_end_ = false;
+  common::ObSqlString local_key_;
 
   // disallow copy
   DISALLOW_COPY_AND_ASSIGN(ObMultipleScanMerge);

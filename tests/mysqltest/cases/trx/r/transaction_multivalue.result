@@ -1,0 +1,86 @@
+CREATE TABLE tx_multivalue (id BIGINT PRIMARY KEY, j JSON, INDEX elements ((CAST(j->'$.v' AS UNSIGNED ARRAY))));
+INSERT INTO tx_multivalue VALUES (1,'{"v":[2,3]}'),(2,'{"v":[1]}'),(3,'{"v":[2]}');
+SELECT id FROM tx_multivalue FORCE INDEX(elements) WHERE 2 MEMBER OF(j->'$.v') ORDER BY id;
+id
+1
+3
+START TRANSACTION;
+SAVEPOINT before_change;
+UPDATE tx_multivalue SET j='{"v":[2,4]}' WHERE id=2;
+DELETE FROM tx_multivalue WHERE id=3;
+SELECT id FROM tx_multivalue FORCE INDEX(elements) WHERE 2 MEMBER OF(j->'$.v') ORDER BY id;
+id
+1
+2
+ROLLBACK TO before_change;
+SELECT id FROM tx_multivalue FORCE INDEX(elements) WHERE 2 MEMBER OF(j->'$.v') ORDER BY id;
+id
+1
+3
+COMMIT;
+TRUNCATE TABLE tx_multivalue;
+SELECT id FROM tx_multivalue FORCE INDEX(elements) WHERE 2 MEMBER OF(j->'$.v') ORDER BY id;
+id
+INSERT INTO tx_multivalue VALUES (4,'{"v":[2]}');
+SELECT id FROM tx_multivalue FORCE INDEX(elements) WHERE 2 MEMBER OF(j->'$.v') ORDER BY id;
+id
+4
+START TRANSACTION;
+SAVEPOINT before_replace;
+REPLACE INTO tx_multivalue VALUES (4,'{"v":[3]}');
+SELECT id FROM tx_multivalue FORCE INDEX(elements) WHERE 3 MEMBER OF(j->'$.v');
+id
+4
+ROLLBACK TO SAVEPOINT before_replace;
+SELECT id FROM tx_multivalue FORCE INDEX(elements) WHERE 2 MEMBER OF(j->'$.v');
+id
+4
+COMMIT;
+DROP INDEX elements ON tx_multivalue;
+DROP TABLE tx_multivalue;
+CREATE TABLE tx_multivalue_replace (id BIGINT PRIMARY KEY, j JSON, UNIQUE INDEX elements ((CAST(j->'$.v' AS UNSIGNED ARRAY))));
+INSERT INTO tx_multivalue_replace VALUES (1,'{"v":[2,3]}'),(2,'{"v":[4]}');
+REPLACE INTO tx_multivalue_replace VALUES (3,'{"v":[2,4]}');
+ERROR 23000: Duplicate entry '2' for key 'elements'
+SELECT id FROM tx_multivalue_replace ORDER BY id;
+id
+1
+2
+INSERT INTO tx_multivalue_replace VALUES (4,'{"v":[2]}');
+ERROR 23000: Duplicate entry '2' for key 'elements'
+SELECT id FROM tx_multivalue_replace ORDER BY id;
+id
+1
+2
+DROP TABLE tx_multivalue_replace;
+ALTER SYSTEM SET _enable_add_fulltext_index_to_existing_table = true;
+CREATE TABLE tx_multivalue_online_pk (id INT PRIMARY KEY, j JSON);
+INSERT INTO tx_multivalue_online_pk VALUES (1,'{"v":[7]}'),(2,'{"v":[9]}'),(3,'{"v":[7,9]}');
+ALTER TABLE tx_multivalue_online_pk ADD INDEX elements ((CAST(j->'$.v' AS UNSIGNED ARRAY)));
+SELECT id FROM tx_multivalue_online_pk FORCE INDEX(elements) WHERE 7 MEMBER OF(j->'$.v') ORDER BY id;
+id
+1
+3
+UPDATE tx_multivalue_online_pk SET j='{"v":[7,9]}' WHERE id=2;
+DELETE FROM tx_multivalue_online_pk WHERE id=1;
+SELECT id FROM tx_multivalue_online_pk FORCE INDEX(elements) WHERE 7 MEMBER OF(j->'$.v') ORDER BY id;
+id
+2
+3
+DROP TABLE tx_multivalue_online_pk;
+CREATE TABLE tx_multivalue_online_heap (id INT, j JSON);
+INSERT INTO tx_multivalue_online_heap VALUES (1,'{"v":[7]}'),(2,'{"v":[9]}');
+CREATE INDEX elements ON tx_multivalue_online_heap ((CAST(j->'$.v' AS UNSIGNED ARRAY)));
+SELECT id FROM tx_multivalue_online_heap FORCE INDEX(elements) WHERE 9 MEMBER OF(j->'$.v') ORDER BY id;
+id
+2
+DROP TABLE tx_multivalue_online_heap;
+CREATE TABLE tx_multivalue_replace_partitioned (id INT,d DATE,j JSON,UNIQUE INDEX ordinary(id,d)) PARTITION BY RANGE COLUMNS(d) SUBPARTITION BY HASH(id) (PARTITION p0 VALUES LESS THAN ('2010-10-10') (SUBPARTITION s1,SUBPARTITION s2), PARTITION p1 VALUES LESS THAN ('2020-10-10') (SUBPARTITION s3,SUBPARTITION s4));
+CREATE UNIQUE INDEX elements ON tx_multivalue_replace_partitioned(id,(CAST(j->'$.*' AS SIGNED ARRAY)),d);
+INSERT INTO tx_multivalue_replace_partitioned VALUES(1,'2010-10-10','["test",1,3,4]');
+REPLACE INTO tx_multivalue_replace_partitioned VALUES(1,'2010-10-10','["test",975]');
+SELECT id,d,j FROM tx_multivalue_replace_partitioned ORDER BY id,d;
+id	d	j
+1	2010-10-10	["test", 975]
+DROP TABLE tx_multivalue_replace_partitioned;
+ALTER SYSTEM SET _enable_add_fulltext_index_to_existing_table = false;

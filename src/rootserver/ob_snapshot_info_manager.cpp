@@ -18,6 +18,9 @@
 #include "lib/stat/ob_diagnostic_info_guard.h"
 #include "ob_snapshot_info_manager.h"
 #include "share/ob_ddl_common.h"
+#include "share/ob_global_stat_proxy.h"
+#include "data_plane/transaction/ob_tx_control.h"
+#include "data_plane/transaction/ob_tx_read_snapshot.h"
 #include "common/ob_timeout_ctx.h"
 #include "common/mysqlclient/ob_mysql_transaction.h"
 #include "share/ob_structured_event_logger.h"
@@ -77,6 +80,31 @@ int ObSnapshotInfoManager::batch_acquire_snapshot(
   return ret;
 }
 
+
+int ObSnapshotInfoManager::acquire_local_ddl_snapshot(
+    ObMySQLTransaction &trans,
+    const int64_t schema_version,
+    const ObIArray<ObTabletID> &tablet_ids,
+    const int64_t deadline_us,
+    transaction::ObTxReadSnapshot &snapshot)
+{
+  int ret = OB_SUCCESS;
+  SCN gc_scn;
+  SCN now;
+  transaction::ObTxReadSnapshot view;
+  if (!trans.is_started() || tablet_ids.empty()) {
+    ret = OB_INVALID_ARGUMENT;
+  } else if (OB_FAIL(ObGlobalStatProxy::select_snapshot_gc_scn_for_update_nowait(trans, gc_scn))) {
+  } else if (OB_FAIL(now.convert_from_ts(ObTimeUtility::current_time()))) {
+  } else if (OB_FAIL(data_plane::open_local_applied_snapshot(
+                 SCN::max(now, SCN::scn_inc(gc_scn)), deadline_us, view))) {
+  } else if (OB_FAIL(batch_acquire_snapshot(
+                 trans, SNAPSHOT_FOR_DDL, schema_version, view.version(), nullptr, tablet_ids))) {
+  } else {
+    ret = snapshot.assign(view);
+  }
+  return ret;
+}
 
 int ObSnapshotInfoManager::batch_release_snapshot_in_trans(
     common::ObMySQLTransaction &trans,

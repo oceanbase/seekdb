@@ -1000,7 +1000,8 @@ void ObQueryRetryCtrl::on_close_resultset_fail_(const int err, int &client_ret)
     // current stmt, it must be failed, hence we cancel retry
     if (OB_TRANS_NEED_ROLLBACK == err ||
         OB_TRANS_INVALID_STATE == err ||
-        OB_TRANS_HAS_DECIDED == err) {
+        OB_TRANS_HAS_DECIDED == err ||
+        OB_DEAD_LOCK == err || OB_ERR_EXCLUSIVE_LOCK_CONFLICT == err) {
       retry_type_ = RETRY_TYPE_NONE;
       // also clear the packet retry
       THIS_WORKER.unset_need_retry();

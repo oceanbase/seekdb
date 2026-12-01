@@ -15,6 +15,8 @@
  */
 #pragma once
 
+#include <mutex>
+#include <vector>
 #include "share/storage/local_store.h"
 #include "share/resource/ob_server_runtime_config.h"
 #include "storage/meta_mem/ob_meta_obj_struct.h"
@@ -38,6 +40,9 @@ public:
   int commit_bootstrap();
   int write_resources(const share::ObServerRuntimeConfig &config);
   int update_ls_meta(const ObLSMeta &meta);
+  int read_transaction_checkpoint(std::vector<uint8_t> &image);
+  int write_transaction_checkpoint(uint64_t replay_lsn, ::rust::Slice<const uint8_t> image,
+                                   bool refresh_at_same_lsn = false);
   int update_tablet(const common::ObTabletID &id, const ObMetaDiskAddr &addr);
   int write_empty_shell_tablet(ObTablet *tablet, ObMetaDiskAddr &addr);
   int remove_tablet(const common::ObTabletID &id);
@@ -48,6 +53,7 @@ private:
   int recover(bool bootstrap);
   int write_tablet(const common::ObTabletID &id, int64_t kind, const share::LocalValue &payload);
   static int check_commit(int ret);
+  std::mutex transaction_checkpoint_writer_;
   share::LocalStore *store_ = nullptr;
   ObIServerRuntime *runtime_ = nullptr;
   bool is_started_ = false;

@@ -31,7 +31,6 @@ ObDASTextRetrievalIter::ObDASTextRetrievalIter()
     allocator_(lib::ObMemAttr("TextIRIterSelf"), OB_MALLOC_NORMAL_BLOCK_SIZE),
     ir_ctdef_(nullptr),
     ir_rtdef_(nullptr),
-    tx_desc_(nullptr),
     snapshot_(nullptr),
     inv_idx_tablet_id_(),
     inv_idx_scan_param_(),
@@ -151,7 +150,6 @@ int ObDASTextRetrievalIter::inner_init(ObDASIterParam &param)
     inverted_idx_scan_iter_ = static_cast<ObDASScanIter *>(retrieval_param.inv_idx_scan_iter_);
     ir_ctdef_ = retrieval_param.ir_ctdef_;
     ir_rtdef_ = retrieval_param.ir_rtdef_;
-    tx_desc_ = retrieval_param.tx_desc_;
     snapshot_ = retrieval_param.snapshot_;
     need_inv_idx_agg_ = ir_ctdef_->need_inv_idx_agg();
     need_inv_idx_agg_reset_ = retrieval_param.need_inv_idx_agg_reset_;
@@ -262,7 +260,6 @@ int ObDASTextRetrievalIter::inner_release()
   forward_idx_iter_ = nullptr;
   fwd_range_objs_ = nullptr;
   skip_ = nullptr;
-  tx_desc_ = nullptr;
   snapshot_ = nullptr;
   token_doc_cnt_ = 0;
   max_batch_size_ = 0;
@@ -392,7 +389,6 @@ int ObDASTextRetrievalIter::init_inv_idx_scan_param()
       inv_idx_tablet_id_,
       ir_ctdef_->get_inv_idx_scan_ctdef(),
       ir_rtdef_->get_inv_idx_scan_rtdef(),
-      tx_desc_,
       snapshot_,
       inv_idx_scan_param_))) {
   } else if (need_inv_idx_agg_) {
@@ -400,7 +396,6 @@ int ObDASTextRetrievalIter::init_inv_idx_scan_param()
         inv_idx_tablet_id_,
         ir_ctdef_->get_inv_idx_agg_ctdef(),
         ir_rtdef_->get_inv_idx_agg_rtdef(),
-        tx_desc_,
         snapshot_,
         inv_idx_agg_param_))) {
     } else {
@@ -422,7 +417,6 @@ int ObDASTextRetrievalIter::init_base_idx_scan_param(
     const common::ObTabletID &tablet_id,
     const sql::ObDASScanCtDef *ctdef,
     sql::ObDASScanRtDef *rtdef,
-    transaction::ObTxDesc *tx_desc,
     transaction::ObTxReadSnapshot *snapshot,
     ObTableScanParam &scan_param)
 {
@@ -461,11 +455,7 @@ int ObDASTextRetrievalIter::init_base_idx_scan_param(
       scan_param.op_filters_ = &ctdef->pd_expr_spec_.pushdown_filters_;
     }
     scan_param.pd_storage_filters_ = rtdef->p_pd_expr_op_->pd_storage_filters_;
-    if (OB_NOT_NULL(tx_desc)) {
-      scan_param.tx_id_ = data_plane::tx_desc_id(tx_desc);
-    } else {
-      scan_param.tx_id_.reset();
-    }
+    scan_param.tx_id_.reset();
 
     if (OB_NOT_NULL(snapshot)) {
       if (OB_FAIL(scan_param.snapshot_.assign(*snapshot))) {

@@ -536,7 +536,6 @@ private:
                                 ObSchemaGetterGuard &schema_guard,
                                 ObSqlTraits &sql_traits);
   int get_reconstructed_batch_stmt(ObPlanCacheCtx &pc_ctx, ObString& stmt_sql);
-  void rollback_implicit_trans_when_fail(ObResultSet &result, int &ret);
   friend class ::test::TestOptimizerUtils;
 
 public:

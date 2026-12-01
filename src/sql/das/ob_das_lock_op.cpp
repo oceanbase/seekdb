@@ -16,8 +16,7 @@
 
 #define USING_LOG_PREFIX SQL_DAS
 #include "sql/das/ob_das_lock_op.h"
-#include "data_plane/ob_i_dml_service.h"
-#include "data_plane/ob_i_write_context_service.h"
+#include "data_plane/transaction/ob_tx_control.h"
 #include "share/rc/ob_server_runtime.h"
 #include "sql/engine/dml/ob_dml_service.h"
 namespace oceanbase
@@ -38,47 +37,29 @@ ObDASLockOp::ObDASLockOp(ObIAllocator &op_alloc)
 int ObDASLockOp::open_op()
 {
   int ret = OB_SUCCESS;
-  data_plane::ObDmlExecution execution;
-  int64_t affected_rows;
-  concurrent_control::ObWriteFlag write_flag;
+  int64_t affected_rows = 0;
 
   ObDASDMLIterator dml_iter(
       lock_ctdef_, lock_buffer_, op_alloc_, srs_provider_,
       lob_read_options_);
-  data_plane::ObIDmlService *as = ::oceanbase::share::server_service<::oceanbase::data_plane::ObIDmlService>();
-  data_plane::ObWriteContext write_context;
-
-  (void)ObDMLService::init_dml_write_flag(
-      *lock_ctdef_, *lock_rtdef_, write_flag,
-      das_snapshot_opt_info_.use_specify_snapshot_);
-  if (OB_FAIL(::oceanbase::share::server_service<::oceanbase::data_plane::ObIWriteContextService>()->acquire_write_context(
-          lock_rtdef_->timeout_ts_,
-          *trans_desc_,
-          *snapshot_,
-          write_branch_id_,
-          write_flag,
-          write_context))) {
-  } else if (OB_FAIL(ObDMLService::prepare_dml_execution(
-      *lock_ctdef_,
-      *lock_rtdef_,
-      *snapshot_,
-      write_branch_id_,
-      op_alloc_,
-      write_context,
-      execution,
-      das_snapshot_opt_info_.use_specify_snapshot_))) {
-  } else if (OB_FAIL(as->lock_rows(tablet_id_,
-                                   *trans_desc_,
-                                   execution,
-                                   lock_rtdef_->for_upd_wait_time_,
-                                   static_cast<data_plane::ObRowLockMode>(
-                                       lock_ctdef_->lock_flag_),
-                                   &dml_iter,
-                                   affected_rows))) {
-    if (OB_TRY_LOCK_ROW_CONFLICT != ret) {
+  if (local_write_ == nullptr) {
+    return OB_STATE_NOT_MATCH;
+  }
+  blocksstable::ObDatumRow *rows = nullptr;
+  int64_t count = 0;
+  while (OB_SUCC(ret)) {
+    if (OB_FAIL(dml_iter.get_next_rows(rows, count))) {
+    } else if (OB_FAIL(local_write_->write_rows(data_plane::LocalWriteMode::LOCK, tablet_id_,
+        data_plane::LocalWriteSchema::from(lock_ctdef_->table_param_.get_data_table()), *snapshot_, lock_rtdef_->timeout_ts_,
+            lock_ctdef_->table_param_.get_col_descs(),
+        lock_ctdef_->rowkey_cnt_, rows, count, nullptr, lock_rtdef_->for_upd_wait_time_))) {
+    } else {
+      affected_rows += count;
     }
-  } else {
+  }
+  if (ret == OB_ITER_END) {
     affected_rows_ = affected_rows;
+    ret = OB_SUCCESS;
   }
   return ret;
 }

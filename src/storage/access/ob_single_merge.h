@@ -18,6 +18,7 @@
 #define OB_SINGLE_MERGE_H_
 #include "ob_multiple_merge.h"
 #include "ob_fuse_row_cache_fetcher.h"
+#include "data_plane/transaction/ob_tx_control.h"
 #include "storage/blocksstable/ob_fuse_row_cache.h"
 
 namespace oceanbase
@@ -30,6 +31,7 @@ public:
   ObSingleMerge();
   virtual ~ObSingleMerge();
   int open(const blocksstable::ObDatumRowkey &rowkey);
+  void set_local_point_change(data_plane::LocalPointChange &&change);
   virtual void reset() override;
   virtual void reuse() override;
   virtual void reclaim() override;
@@ -62,6 +64,7 @@ private:
   blocksstable::ObDatumRow full_row_;
   blocksstable::ObFuseRowValueHandle handle_;
   ObFuseRowCacheFetcher fuse_row_cache_fetcher_;
+  data_plane::LocalPointChange local_change_;
   // disallow copy
   DISALLOW_COPY_AND_ASSIGN(ObSingleMerge);
 };

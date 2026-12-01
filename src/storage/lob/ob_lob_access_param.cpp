@@ -17,6 +17,7 @@
 #define USING_LOG_PREFIX STORAGE
 #include "rust/config.h"
 #include "ob_lob_access_param.h"
+#include "data_plane/api/data_plane/transaction/ob_tx_control.h"
 #include "storage/tx_storage/ob_access_service.h"
 #include "share/ob_server_struct.h"
 
@@ -25,27 +26,17 @@ namespace oceanbase
 namespace storage
 {
 
-ObLobAccessParam::~ObLobAccessParam()
-{
-  if (OB_NOT_NULL(dml_base_param_)) {
-    if (OB_NOT_NULL(dml_base_param_->store_ctx_guard_)) {
-      dml_base_param_->store_ctx_guard_->~ObStoreCtxGuard();
-    }
-    dml_base_param_->~ObDMLBaseParam();
-  }
-}
+ObLobAccessParam::~ObLobAccessParam() = default;
 
 int ObLobAccessParam::assign(const ObLobAccessParam& other)
 {
   int ret = OB_SUCCESS;
   this->tmp_allocator_ = other.tmp_allocator_;
   this->allocator_ = other.allocator_;
-  this->tx_desc_ = other.tx_desc_;
   // use assign
   // this->snapshot_ = other.snapshot_;
   this->tx_id_ = other.tx_id_;
   this->sql_mode_ = other.sql_mode_;
-  this->dml_base_param_ = other.dml_base_param_;
 
   
   
@@ -325,17 +316,6 @@ int ObLobAccessParam::init_seq_no(const uint64_t modified_len)
   }
 
   if (OB_SUCC(ret)) {
-    if (nullptr != tx_desc_) {
-      if (OB_FAIL(tx_desc_->get_and_inc_tx_seq(this->parent_seq_no_.get_branch(),
-                                                      need_seq_cnt,
-                                                      seq_no_st_))) {
-      }
-    } else {
-      // Callers without a transaction descriptor do not use sequence numbers.
-    }
-  }
-
-  if (OB_SUCC(ret)) {
     used_seq_cnt_ = 0;
     total_seq_cnt_ = need_seq_cnt;
   }
@@ -444,27 +424,15 @@ int ObLobAccessParam::set_tx_read_snapshot(ObLobLocatorV2 &locator)
   int ret = OB_SUCCESS;
   transaction::ObTxReadSnapshot read_snapshot;
   if (OB_FAIL(get_tx_read_snapshot(locator, read_snapshot))) {
-  } else if (OB_ISNULL(this->tx_desc_) 
-      || this->tx_desc_->get_tx_id() == read_snapshot.tx_id()  // read in same tx
-      || read_snapshot.is_not_in_tx_snapshot()) { // read not in tx
-    if (OB_FAIL(this->snapshot_.assign(read_snapshot))) {
-    }
-  } else {
-    // if tx_desc is not null 
-    //    and tx_id in tx_desc is not equal to tx_id in locator read snapshot
-    //    and tx_id in locator read snapshot is not zero,
-    // that means lob locator is old but tx_id in tx_desc is zero, that means transaction mab be commited.
-    // so return not support because the data of the current transaction is not guaranteed to be read
-    // and this situation happens in jdbc read wirte with lob locator
-    // for example:
-    //      begin;
-    //      select lob_col into lob_var from test for update;  // will return lob locator to lob_var 
-    //      partially update lob_var with new_data;
-    //      commit;                                            // reset tx_desc and tx_id in tx_desc is zero
-    //      read lob_var;                                      // should return updated data
+  } else if (!data_plane::local_transaction_engine_selected()) {
+    ret = snapshot_.assign(read_snapshot);
+  } else if (!read_snapshot.is_ls_snapshot() || !read_snapshot.is_not_in_tx_snapshot()
+             || read_snapshot.has_write_state() || read_snapshot.read_elr()
+             || read_latest_ || need_read_latest_) {
     ret = OB_NOT_SUPPORTED;
-    LOG_WARN("it is not support for reading lob after tranaction commit", K(ret), K(locator), K(read_snapshot), KPC(this));
-    LOG_USER_ERROR(OB_NOT_SUPPORTED, "it is not support for reading lob after tranaction commit, please re-select lob locator");
+  } else {
+    ret = data_plane::open_retained_local_snapshot(
+        read_snapshot.version().get_val_for_tx(), timeout_, snapshot_);
   }
   return ret;
 }

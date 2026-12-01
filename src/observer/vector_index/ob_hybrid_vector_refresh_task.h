@@ -20,7 +20,6 @@
 #include "lib/string/ob_string.h"
 #include "share/scn.h"
 #include "storage/access/ob_dml_param.h"
-#include "storage/tx/ob_trans_define_v4.h"
 #include "observer/vector_index/ob_vector_index_async_task_util.h"
 #include "observer/vector_index/ob_vector_index_i_task_executor.h"
 #include "observer/vector_index/ob_vector_index_async_task.h"
@@ -69,7 +68,6 @@ public:
         embedding_task_(nullptr),
         index_id_column_ids_(),
         embedded_table_column_ids_(),
-        embedded_table_update_ids_(),
         ai_service_(),
         endpoint_(),
         adp_guard_(),
@@ -98,7 +96,6 @@ public:
   ObEmbeddingTask *embedding_task_;
   ObSEArray<uint64_t, 4> index_id_column_ids_;
   ObSEArray<uint64_t, 4> embedded_table_column_ids_;
-  ObSEArray<uint64_t, 4> embedded_table_update_ids_;
   omt::ObAiServiceGuard ai_service_;
   const ObAiModelEndpointInfo *endpoint_;
   ObString request_model_name_;
@@ -143,25 +140,14 @@ private:
   int prepare_for_task();
   int get_index_id_column_ids(ObPluginVectorIndexAdaptor &adaptor);
   int get_embedded_table_column_ids(ObPluginVectorIndexAdaptor &adaptor);
-  int init_dml_param(
-      uint64_t table_id, 
-      ObDMLBaseParam &dml_param, 
-      share::schema::ObTableDMLParam &table_param, 
-      ObIArray<uint64_t> &dml_column_ids, 
-      transaction::ObTxDesc *tx_desc, 
-      oceanbase::transaction::ObTxReadSnapshot &snapshot, 
-      storage::ObStoreCtxGuard &store_ctx_guard);
   int init_endpoint(ObPluginVectorIndexAdaptor &adaptor);
   int prepare_for_embedding(ObPluginVectorIndexAdaptor &adaptor);
   int prepare_index_id_data(storage::ObValueRowIterator &index_id_iter, storage::ObValueRowIterator &delta_delete_iter);
-  int do_refresh_only(
-      ObPluginVectorIndexAdaptor &adaptor, 
-      transaction::ObTxDesc *tx_desc, 
-      oceanbase::transaction::ObTxReadSnapshot &snapshot, 
-      storage::ObStoreCtxGuard &store_ctx_guard, 
-      storage::ObValueRowIterator &index_id_iter,
+  int do_refresh_only(ObPluginVectorIndexAdaptor &adaptor, data_plane::ILocalTransaction &tx,
+      const transaction::ObTxReadSnapshot &snapshot, storage::ObValueRowIterator &index_id_iter,
       storage::ObValueRowIterator &delta_delete_iter);
-  int delete_embedded_table(ObPluginVectorIndexAdaptor &adaptor, transaction::ObTxDesc *tx_desc, oceanbase::transaction::ObTxReadSnapshot &snapshot, storage::ObStoreCtxGuard &store_ctx_guard);
+  int delete_embedded_table(ObPluginVectorIndexAdaptor &adaptor, data_plane::ILocalTransaction &tx,
+      const transaction::ObTxReadSnapshot &snapshot);
   int after_embedding(ObPluginVectorIndexAdaptor &adaptor);
 };
 

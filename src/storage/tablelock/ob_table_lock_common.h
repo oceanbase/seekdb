@@ -26,7 +26,7 @@
 #include "lib/utility/ob_mod_define.h"
 #include "share/scn.h"
 #include "share/ob_common_id.h"
-#include "storage/tx/ob_trans_define.h"
+#include "storage/concurrency_control/ob_transaction_types.h"
 
 // KNN means print the value x with a new name
 #define KNN(name, x) #name, ::oceanbase::common::check_char_array(x)

@@ -50,9 +50,6 @@ public:
   static int schedule_tablet_merge_dag(
       ObTabletMergeDagParam &param,
       const bool is_emergency = false);
-  static int schedule_tx_table_merge_dag(
-      ObTabletMergeDagParam &param,
-      const bool is_emergency = false);
   static int schedule_ddl_table_merge_dag(
       storage::ObDDLTableMergeDagParam &param,
       const bool is_emergency = false);

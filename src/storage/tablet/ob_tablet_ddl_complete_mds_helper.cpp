@@ -29,7 +29,7 @@
 #include "storage/compaction/ob_schedule_dag_func.h"
 #include "lib/utility/ob_unify_serialize.h"
 #include "storage/tablet/ob_tablet_ddl_complete_mds_data.h"
-#include "storage/tx/ob_multi_data_source.h"
+#include "storage/multi_data_source/ob_transaction_data_source.h"
 #include "storage/tablet/ob_tablet_ddl_complete_replay_executor.h"
 #include "storage/ddl/ob_ddl_direct_load_utils.h"
 #include "storage/ddl/ob_ddl_storage_util.h"
@@ -257,6 +257,39 @@ int ObTabletDDLCompleteMdsHelper::process_ddl(
     } else if (CLICK_FAIL(replay_executor.execute(scn, tablet_id))) {
       LOG_ERROR("failed to execute replay ddl complete mds data", K(ret));
     }
+  }
+  return ret;
+}
+
+int ObTabletDDLCompleteMdsHelper::decode_complete_effect(
+    const char *buf, const int64_t len, ObTabletDDLCompleteArg &arg)
+{
+  int ret = OB_SUCCESS;
+  int64_t pos = 0;
+  if (buf == nullptr || len <= 0) {
+    ret = OB_INVALID_ARGUMENT;
+  } else if (OB_FAIL(arg.deserialize(buf, len, pos))) {
+  } else if (pos != len || !arg.has_complete_ || !arg.is_valid()
+             || arg.tablet_id_.is_inner_tablet() || arg.table_key_.tablet_id_ != arg.tablet_id_) {
+    ret = OB_INVALID_ARGUMENT;
+  }
+  return ret;
+}
+
+int ObTabletDDLCompleteMdsHelper::install_complete_effect(
+    const char *buf, const int64_t len, const share::SCN &scn)
+{
+  int ret = OB_SUCCESS;
+  ObTabletDDLCompleteArg arg;
+  ObArenaAllocator allocator(ObMemAttr("DdlComplete"));
+  ObTabletDDLCompleteMdsUserData data;
+  ObTabletDDLCompleteReplayExecutor executor;
+  // The Rust WAL decision is durable. This context only installs its committed MDS value.
+  mds::MdsCtx context{mds::MdsWriter(mds::WriterType::DDL_COMPLETE)};
+  if (OB_FAIL(decode_complete_effect(buf, len, arg))) {
+  } else if (OB_FAIL(data.set_with_merge_arg(arg, allocator))) {
+  } else if (OB_FAIL(executor.init(context, scn, data, true /*committed*/))) {
+  } else if (OB_FAIL(executor.execute(scn, arg.tablet_id_))) {
   }
   return ret;
 }

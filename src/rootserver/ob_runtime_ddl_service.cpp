@@ -24,7 +24,7 @@
 #include "rootserver/ob_table_creator.h"
 #include "share/ob_global_stat_proxy.h"
 #include "share/ob_schema_status_proxy.h"
-#include "storage/tx/ob_ts_mgr.h"
+#include "storage/ls/ob_ts_mgr.h"
 #include "share/ob_sql_client_decorator.h"
 #include "share/ob_merge_info.h"
 #include "share/ob_global_merge_table_operator.h"

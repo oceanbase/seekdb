@@ -3550,9 +3550,7 @@ int ObTableSchema::check_alter_column_accuracy(
                || src_meta.is_json()) {
       // Increasing these types remains online.
     } else if (ob_is_decimal_int_tc(src_col_type)
-               && dst_accuracy.get_scale() == src_accuracy.get_scale()
-               && get_decimalint_type(dst_accuracy.get_precision())
-                    == get_decimalint_type(src_accuracy.get_precision())) {
+               && preserves_column_storage_encoding(src_column, dst_column)) {
       // The physical decimal-int representation is unchanged.
     } else {
       is_offline = true;
@@ -3625,7 +3623,7 @@ int ObTableSchema::check_alter_column_type(const ObColumnSchemaV2 &src_column,
     if (is_same_category) {
       // in mysql mode
       if (!is_type_reduction &&
-          (common::is_match_alter_integer_column_online_ddl_rules(src_meta, dst_meta) // smaller integer -> larger integer
+          (preserves_column_storage_encoding(src_column, dst_column)
           || common::is_match_alter_string_column_online_ddl_rules(src_meta, dst_meta, src_col_byte_len, dst_col_byte_len))) { // varchar, tinytext; varbinary, tinyblob; lob;
         // online, do nothing
       } else {
@@ -3975,6 +3973,39 @@ int ObTableSchema::check_alter_column_is_offline(const ObColumnSchemaV2 *src_col
   }
   // all alter skip_index operations are online ddl through progressive merge
   return ret;
+}
+
+bool ObTableSchema::preserves_column_storage_encoding(const ObColumnSchemaV2 &stored,
+                                                      const ObColumnSchemaV2 &current)
+{
+  const auto &stored_meta = stored.get_meta_type();
+  const auto &current_meta = current.get_meta_type();
+  // Online conversions between VARCHAR and TINYTEXT (including the binary
+  // variants) keep inline value bytes. This says nothing about key encoding.
+  if (stored_meta.get_type() != current_meta.get_type()
+      && stored.get_rowkey_position() == 0 && current.get_rowkey_position() == 0
+      && !stored_meta.is_lob_storage() && !current_meta.is_lob_storage()
+      && !stored.is_string_lob() && !current.is_string_lob()
+      && common::is_match_alter_string_column_online_ddl_rules(
+          stored_meta, current_meta, stored.get_data_length(), current.get_data_length())) {
+    return true;
+  }
+  const auto change = classify_storage_key_type_change(stored_meta, current_meta);
+  if (change == StorageKeyTypeChange::INTEGER_WIDENING) {
+    // Both widths use an eight-byte datum and the same encoded key.
+    return true;
+  } else if (change != StorageKeyTypeChange::SAME) {
+    return false;
+  } else if (stored_meta.is_decimal_int()) {
+    return stored.get_data_scale() == current.get_data_scale()
+        && stored.get_data_precision() <= current.get_data_precision()
+        && get_decimalint_type(stored.get_data_precision()) == get_decimalint_type(current.get_data_precision());
+  } else {
+    return stored_meta.get_type() == ObVarcharType
+        && stored.get_length_semantics() == current.get_length_semantics()
+        && stored.get_data_length() <= current.get_data_length()
+        && stored.is_string_lob() == current.is_string_lob();
+  }
 }
 
 int ObTableSchema::check_is_exactly_same_type(

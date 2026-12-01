@@ -24,6 +24,8 @@ namespace oceanbase
 {
 namespace common
 {
+class ObTabletID;
+template <typename T> class ObIArray;
 namespace sqlclient
 {
 class ObISQLConnection;
@@ -65,6 +67,18 @@ public:
   static int lock_obj(
       const transaction::tablelock::ObLockObjRequest &request,
       common::sqlclient::ObISQLConnection *connection);
+
+  static int stage_write_schema(
+      common::sqlclient::ObISQLConnection *connection,
+      const common::ObIArray<common::ObTabletID> &tablets,
+      int64_t version);
+
+  static int stage_write_reservation(
+      common::sqlclient::ObISQLConnection *connection,
+      uint64_t owner,
+      const common::ObIArray<common::ObTabletID> &tablets);
+  static int stage_snapshot_hold(common::sqlclient::ObISQLConnection *connection,
+                                 uint64_t id, bool retain);
 
   static int register_multi_data_source(
       common::sqlclient::ObISQLConnection *connection,

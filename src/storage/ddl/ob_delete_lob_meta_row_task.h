@@ -123,7 +123,6 @@ public:
 private:
   bool is_inited_;
   ObDeleteLobMetaRowParam *param_;
-  ObCollationType collation_type_;
   DISALLOW_COPY_AND_ASSIGN(ObDeleteLobMetaRowTask);
 };
 

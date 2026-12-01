@@ -15,6 +15,7 @@
  */
 
 #define USING_LOG_PREFIX RS
+#include "data_plane/transaction/ob_tx_control.h"
 #include "rootserver/ddl_task/ob_sys_ddl_util.h" // for ObSysDDLSchedulerUtil
 #include "rootserver/ob_local_management_service.h"
 #include "rootserver/parallel_ddl/ob_create_index_helper.h"
@@ -480,8 +481,9 @@ int ObCreateIndexHelper::create_tablets_()
     ret = OB_ERR_UNEXPECTED;
   } else if(OB_FAIL(ObMajorFreezeHelper::get_frozen_scn(frozen_scn))) {
   } else if (OB_FAIL(schema_service_->get_runtime_schema_guard(schema_guard))) {
-  } else if (create_index_on_empty_table_opt_ 
-             && OB_FAIL(ObCreateIndexOnEmptyTableHelper::get_major_frozen_scn( frozen_scn))) {
+  } else if (create_index_on_empty_table_opt_
+             && (!data_plane::local_transaction_engine_selected() || !index_schemas_.at(0).is_index_local_storage())
+             && OB_FAIL(ObCreateIndexOnEmptyTableHelper::get_major_frozen_scn(frozen_scn))) {
     // we will create empty major when create index on empty table, so we need to get timestamp as major version to make sure data in the index table is consistent with the data table.
   } else {
     ObTableSchema &index_schema = index_schemas_.at(0);
@@ -548,7 +550,7 @@ int ObCreateIndexHelper::check_fk_related_table_ddl_(const share::schema::ObTabl
         } else if (!related_schema->check_can_do_ddl()) {
           ret = OB_OP_NOT_ALLOW;
           LOG_USER_ERROR(OB_OP_NOT_ALLOW, "execute ddl while foreign key related table is executing long running ddl");
-        } else if (OB_FAIL(ObDDLTaskRecordOperator::check_has_long_running_ddl(sql_proxy_,
+        } else if (OB_FAIL(ObDDLTaskRecordOperator::check_has_long_running_ddl(*sql_proxy_,
                                                                               related_table_id,
                                                                               check_mode,
                                                                               has_long_running_ddl))) {

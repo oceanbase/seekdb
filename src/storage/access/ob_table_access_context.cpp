@@ -76,7 +76,6 @@ ObTableAccessContext::ObTableAccessContext()
     stmt_iter_pool_(nullptr),
     block_row_store_(nullptr),
     sample_filter_(nullptr),
-    trans_state_mgr_(nullptr),
     scan_resume_point_(nullptr),
     truncate_part_filter_(nullptr),
     mds_collector_(nullptr),
@@ -235,7 +234,6 @@ int ObTableAccessContext::init(const common::ObQueryFlag &query_flag,
                                ObIAllocator &allocator,
                                ObIAllocator &stmt_allocator,
                                const ObVersionRange &trans_version_range,
-                               memtable::ObMvccMdsFilter *mvcc_mds_filter,
                                const bool for_exist)
 {
   int ret = OB_SUCCESS;
@@ -263,13 +261,6 @@ int ObTableAccessContext::init(const common::ObQueryFlag &query_flag,
     } else if (!micro_block_handle_mgr_.is_valid()
                && OB_FAIL(micro_block_handle_mgr_.init(enable_limit, table_store_stat_,
                   table_scan_stat_,query_flag_))) {
-    } else if (OB_NOT_NULL(mvcc_mds_filter) && mvcc_mds_filter->is_valid()) {
-      need_release_truncate_part_filter_ = false;
-      truncate_part_filter_ = mvcc_mds_filter->truncate_part_filter_;
-      if (OB_FAIL(ctx.init_mds_filter(*mvcc_mds_filter))) {
-      }
-    } else {
-      ctx.clear_mds_filter();
     }
     if (OB_SUCC(ret)) {
       is_inited_ = true;
@@ -282,7 +273,6 @@ int ObTableAccessContext::init(const common::ObQueryFlag &query_flag,
                                ObStoreCtx &ctx,
                                common::ObIAllocator &allocator,
                                const common::ObVersionRange &trans_version_range,
-                               memtable::ObMvccMdsFilter *mvcc_mds_filter,
                                CachedIteratorNode *cached_iter_node)
 {
   int ret = OB_SUCCESS;
@@ -303,13 +293,6 @@ int ObTableAccessContext::init(const common::ObQueryFlag &query_flag,
     cached_iter_node_ = cached_iter_node;
     if (!micro_block_handle_mgr_.is_valid()
         && OB_FAIL(micro_block_handle_mgr_.init(enable_limit, table_store_stat_, table_scan_stat_, query_flag_))) {
-    } else if (OB_NOT_NULL(mvcc_mds_filter) && mvcc_mds_filter->is_valid()) {
-      need_release_truncate_part_filter_ = false;
-      truncate_part_filter_ = mvcc_mds_filter->truncate_part_filter_;
-      if (OB_FAIL(ctx.init_mds_filter(*mvcc_mds_filter))) {
-      }
-    } else {
-      ctx.clear_mds_filter();
     }
     if (OB_SUCC(ret)) {
       is_inited_ = true;
@@ -351,7 +334,6 @@ int ObTableAccessContext::init_for_fork(ObTableAccessContext &other,
   stmt_iter_pool_ = other.stmt_iter_pool_;
   block_row_store_ = other.block_row_store_;
   sample_filter_ = other.sample_filter_;
-  trans_state_mgr_ = other.trans_state_mgr_;
   scan_resume_point_ = other.scan_resume_point_;
   truncate_part_filter_ = other.truncate_part_filter_;
   // fork ctx shallow-copies these shared pointers, should not release them
@@ -429,10 +411,7 @@ void ObTableAccessContext::reset()
   tablet_id_.reset();
   query_flag_.reset();
   sql_mode_ = 0;
-  if (NULL != store_ctx_) {
-    store_ctx_->clear_mds_filter();
-    store_ctx_ = NULL;
-  }
+  store_ctx_ = nullptr;
   micro_block_handle_mgr_.reset();
   limit_param_ = NULL;
   stmt_allocator_ = NULL;
@@ -480,10 +459,7 @@ void ObTableAccessContext::reuse()
   tablet_id_.reset();
   query_flag_.reset();
   sql_mode_ = 0;
-  if (NULL != store_ctx_) {
-    store_ctx_->clear_mds_filter();
-    store_ctx_ = NULL;
-  }
+  store_ctx_ = nullptr;
   limit_param_ = NULL;
   reset_lob_locator_helper();
   if (NULL != scan_mem_) {

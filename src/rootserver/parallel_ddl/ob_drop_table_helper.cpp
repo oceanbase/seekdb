@@ -15,6 +15,7 @@
  */
 
 #define USING_LOG_PREFIX RS
+#include "data_plane/transaction/ob_tx_control.h"
 #include "rootserver/parallel_ddl/ob_drop_table_helper.h"
 
 #include "rootserver/ob_snapshot_info_manager.h"
@@ -111,6 +112,36 @@ int ObDropTableHelper::lock_tables_()
   if (OB_FAIL(check_inner_stat_())) {
   } else if (OB_ISNULL(conn = get_trans_().get_connection())) {
     ret = OB_ERR_UNEXPECTED;
+  } else if (data_plane::local_transaction_engine_selected()) {
+    // Permanent drops reserve their Tablets when they stage retirement.
+    const auto reserve_writes = [&](const ObTableSchema &schema) {
+      int ret = OB_SUCCESS;
+      ObArray<ObTabletID> tablets;
+      if (!schema.has_tablet()) {
+      } else if (OB_FAIL(schema.get_tablet_ids(tablets))) {
+      } else if (!tablets.empty() && OB_FAIL(ObInnerConnectionLockUtil::lock_tablet(
+          schema.get_table_id(), tablets, EXCLUSIVE, timeout, conn))) {
+      }
+      return ret;
+    };
+    for (int64_t i = 0; OB_SUCC(ret) && i < table_schemas_.count(); ++i) {
+      const auto *schema = table_schemas_.at(i);
+      if (OB_ISNULL(schema)) {
+        ret = OB_ERR_UNEXPECTED;
+      } else if (arg_.table_type_ == USER_TABLE && schema->has_tablet()
+                 && OB_FAIL(ObDDLTaskRecordOperator::check_no_index_build(get_trans_(), schema->get_table_id()))) {
+      } else if (is_to_recyclebin_(*schema)) {
+        if (OB_FAIL(reserve_writes(*schema))) {
+        } else {
+          ObArray<const ObTableSchema *> aux_schemas;
+          if (OB_FAIL(collect_aux_table_schemas_(*schema, aux_schemas))) {
+          }
+          for (int64_t j = 0; OB_SUCC(ret) && j < aux_schemas.count(); ++j) {
+            ret = reserve_writes(*aux_schemas.at(j));
+          }
+        }
+      }
+    }
   } else {
     ObArray<uint64_t> sorted_table_ids;
     for (int64_t i = 0; OB_SUCC(ret) && i < table_schemas_.count(); i++) {

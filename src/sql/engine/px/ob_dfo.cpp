@@ -326,7 +326,9 @@ int ObPxInitSqcArgs::serialize_common_parts_1(char *buf, const int64_t buf_len, 
     int64_t old_pos = pos;
 
     LST_DO_CODE(OB_UNIS_ENCODE, *ser_phy_plan_);
-    LST_DO_CODE(OB_UNIS_ENCODE, *exec_ctx_);
+    if (OB_SUCC(ret)) {
+      ret = exec_ctx_->serialize_for_local_px(buf, buf_len, pos);
+    }
 
     if (OB_SUCC(ret) && ser_cache.enable_serialize_cache_) {
       ser_cache.len1_ = pos - old_pos;
@@ -565,7 +567,9 @@ OB_DEF_SERIALIZE(ObPxInitTaskArgs)
   LST_DO_CODE(OB_UNIS_ENCODE, use_share_plan);
   if (!use_share_plan) {
     LST_DO_CODE(OB_UNIS_ENCODE, *ser_phy_plan_);
-    LST_DO_CODE(OB_UNIS_ENCODE, *exec_ctx_);
+    if (OB_SUCC(ret)) {
+      ret = exec_ctx_->serialize_for_local_px(buf, buf_len, pos);
+    }
     LST_DO_CODE(OB_UNIS_ENCODE, task_);
     LST_DO_CODE(OB_UNIS_ENCODE, sqc_task_ptr_val);
     LST_DO_CODE(OB_UNIS_ENCODE, sqc_handler_ptr_val);
@@ -584,7 +588,9 @@ OB_DEF_SERIALIZE(ObPxInitTaskArgs)
       }
     }
   } else {
-    LST_DO_CODE(OB_UNIS_ENCODE, *exec_ctx_);
+    if (OB_SUCC(ret)) {
+      ret = exec_ctx_->serialize_for_local_px(buf, buf_len, pos);
+    }
     LST_DO_CODE(OB_UNIS_ENCODE, task_);
     LST_DO_CODE(OB_UNIS_ENCODE, sqc_task_ptr_val);
     LST_DO_CODE(OB_UNIS_ENCODE, sqc_handler_ptr_val);
@@ -796,6 +802,9 @@ int ObPxInitTaskArgs::deep_copy_assign(ObPxInitTaskArgs &src,
   } else if (OB_FAIL(deserialize(static_cast<const char *>(ser_ptr), ser_pos, des_pos))) {
   } else if (ser_pos != des_pos) {
     ret = OB_DESERIALIZE_ERROR;
+  } else if (const auto &snapshot = DAS_CTX(*src.exec_ctx_).get_snapshot();
+             snapshot.local_read_view() != nullptr) {
+    ret = DAS_CTX(*exec_ctx_).set_snapshot(snapshot);
   }
   if (OB_SUCC(ret)) {
     exec_ctx_->set_runtime_services(src.exec_ctx_->get_runtime_services());

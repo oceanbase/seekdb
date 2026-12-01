@@ -74,10 +74,10 @@ int ObLobLocatorHelper::init(const ObTableScanParam &scan_param,
       is_access_index_ = table_param.is_vec_index();
       fb_snapshot_ = scan_param.fb_snapshot_;
       if (OB_FAIL(tx_read_snapshot_.assign(scan_param.snapshot_))) {
-      } else if (snapshot_version != ctx.mvcc_acc_ctx_.snapshot_.version().get_val_for_tx()) {
+      } else if (snapshot_version != ctx.get_snapshot().version().get_val_for_tx()) {
         ret = OB_ERR_UNEXPECTED;
         STORAGE_LOG(WARN, "snapshot version mismatch",
-          K(snapshot_version), K(tx_read_snapshot_), K(ctx.mvcc_acc_ctx_.snapshot_));
+          K(snapshot_version), K(tx_read_snapshot_), "storage_snapshot", ctx.get_snapshot());
       } else {
         is_inited_ = true;
       }
@@ -99,7 +99,7 @@ int ObLobLocatorHelper::init(const uint64_t table_id,
   } else if (OB_UNLIKELY(snapshot_version <= 0)) {
     ret = OB_INVALID_ARGUMENT;
     STORAGE_LOG(WARN, "Invalid argument to init ObLobLocatorHelper", K(ret), K(snapshot_version));
-  } else if (OB_FAIL(tx_read_snapshot_.build_snapshot_for_lob(ctx.mvcc_acc_ctx_.snapshot_))) {
+  } else if (OB_FAIL(tx_read_snapshot_.build_snapshot_for_lob(ctx.get_snapshot()))) {
   } else {
     // table id is only used to determine if it is a systable, this interface created locator will not construct a real rowid
     table_id_ = table_id;
@@ -107,7 +107,7 @@ int ObLobLocatorHelper::init(const uint64_t table_id,
     enable_locator_v2_ = true; // must be called en locator v2 enabled
     is_inited_ = true;
     is_access_index_ = false;
-    // OB_ASSERT(snapshot_version == ctx.mvcc_acc_ctx_.snapshot_.version_);
+    // OB_ASSERT(snapshot_version == ctx.get_snapshot().version_);
     // snapshot_version mismatch in test_multi_version_sstable_single_get
   }
 
@@ -476,7 +476,6 @@ int ObLobLocatorHelper::build_lob_locatorv2(ObLobLocatorV2 &locator,
             // use tmp allocator for read lob col instead of batch level allocator
             ObArenaAllocator tmp_lob_allocator(ObModIds::OB_LOB_READER, OB_MALLOC_NORMAL_BLOCK_SIZE);
             ObLobAccessParam param;
-            param.tx_desc_ = NULL;
             param.sql_mode_ = access_ctx.sql_mode_;
             param.tablet_id_ = ObTabletID(tablet_id_);
 

@@ -46,7 +46,6 @@ default_table_organization
 disk_io_thread_count
 dtl_buffer_size
 enable_async_syslog
-enable_early_lock_release
 enable_lock_priority
 enable_major_freeze
 enable_monotonic_weak_read
@@ -96,7 +95,6 @@ query_memory_limit_percentage
 range_optimizer_max_mem_size
 recyclebin_object_expire_time
 redo_dir
-row_compaction_update_limit
 rpc_port
 rpc_timeout
 server_cpu_quota_max
@@ -169,7 +167,6 @@ _enable_newsort
 _enable_optimizer_qualify_filter
 _enable_parallel_das_dml
 _enable_parallel_minor_merge
-_enable_parallel_redo_logging
 _enable_parallel_table_creation
 _enable_partition_level_retry
 _enable_prefetch_limiting
@@ -207,8 +204,6 @@ _nested_loop_join_enabled
 _non_standard_comparison_level
 _ob_ddl_temp_file_compress_func
 _ob_ddl_timeout
-_ob_elr_fast_freeze_threshold
-_ob_enable_fast_freeze
 _ob_enable_fast_parser
 _ob_enable_truncate_partition_preserve_global_index
 _ob_immediate_row_conflict_check
@@ -223,7 +218,6 @@ _optimizer_sortmerge_join_enabled
 _parallel_ddl_control
 _parallel_max_active_sessions
 _parallel_min_message_pool
-_parallel_redo_logging_trigger
 _parallel_server_sleep_time
 _partition_wise_plan_enabled
 _pdml_thread_cache_size
