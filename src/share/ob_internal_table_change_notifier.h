@@ -19,7 +19,6 @@
 #include <initializer_list>
 
 #include "lib/container/ob_array.h"
-#include "share/inner_table/ob_inner_table_schema_constants.h"
 #include "share/ob_internal_table_change_version.h"
 #include "share/scn.h"
 
@@ -40,16 +39,6 @@ public:
   int init(GtsProvider provider);
   void destroy();
 
-  static constexpr bool watches_table(const uint64_t table_id)
-  {
-    for (const uint64_t watched_id : WATCHED_TABLE_IDS) {
-      if (watched_id == table_id) {
-        return true;
-      }
-    }
-    return false;
-  }
-
   // Publish the committed MVCC version after a table-lock transaction ends.
   // Consumers wait for GTS to reach it before starting an inner-SQL refresh.
   void notify_table_changed(uint64_t table_id, const SCN &commit_version);
@@ -60,17 +49,6 @@ public:
 
 private:
   DISALLOW_COPY_AND_ASSIGN(InternalTableChangeNotifier);
-
-  inline static constexpr uint64_t WATCHED_TABLE_IDS[] = {
-      OB_ALL_CORE_TABLE_TID,
-      OB_ALL_SYS_STAT_TID,
-      OB_ALL_ACQUIRED_SNAPSHOT_TID,
-      OB_ALL_TIME_ZONE_NAME_TID,
-      OB_ALL_TIME_ZONE_TRANSITION_TID,
-      OB_ALL_TIME_ZONE_TRANSITION_TYPE_TID,
-      OB_ALL_SCHEDULER_JOB_TID,
-      OB_ALL_FREEZE_INFO_TID,
-  };
 
   struct TableEntry {
     uint64_t table_id_;

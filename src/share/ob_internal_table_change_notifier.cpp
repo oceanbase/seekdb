@@ -19,12 +19,36 @@
 #include "lib/atomic/ob_atomic.h"
 #include "lib/oblog/ob_log_module.h"
 #include "lib/utility/ob_sort.h"
+#include "share/inner_table/ob_inner_table_schema_constants.h"
 #include "share/ob_server_struct.h"
 
 namespace oceanbase
 {
 namespace share
 {
+namespace
+{
+constexpr uint64_t WATCHED_TABLE_IDS[] = {
+    OB_ALL_CORE_TABLE_TID,
+    OB_ALL_SYS_STAT_TID,
+    OB_ALL_ACQUIRED_SNAPSHOT_TID,
+    OB_ALL_TIME_ZONE_NAME_TID,
+    OB_ALL_TIME_ZONE_TRANSITION_TID,
+    OB_ALL_TIME_ZONE_TRANSITION_TYPE_TID,
+    OB_ALL_SCHEDULER_JOB_TID,
+    OB_ALL_FREEZE_INFO_TID,
+};
+
+bool is_watched_table(const uint64_t table_id)
+{
+  for (const uint64_t watched_id : WATCHED_TABLE_IDS) {
+    if (watched_id == table_id) {
+      return true;
+    }
+  }
+  return false;
+}
+} // namespace
 
 InternalTableChangeNotifier::InternalTableChangeNotifier()
   : table_entries_(),
@@ -180,7 +204,7 @@ int InternalTableChangeWatcher::init_watched_tables(
   OB_ASSERT(watched_tables_.count() == 0);
   OB_ASSERT(table_ids.size() > 0);
   for (const uint64_t table_id : table_ids) {
-    OB_ASSERT(InternalTableChangeNotifier::watches_table(table_id));
+    OB_ASSERT(is_watched_table(table_id));
     WatchedTable watched_table;
     watched_table.table_id_ = table_id;
     if (OB_FAIL(watched_tables_.push_back(watched_table))) {
