@@ -786,8 +786,15 @@ int ObSEArrayImpl<T, LOCAL_ARRAY_SIZE, BlockAllocatorT, auto_free>::assign(const
     this->reuse();
     int64_t N = other.count();
     ret = reserve(N);
-    for (int64_t i = 0; OB_SUCC(ret) && i < N; ++i) {
-      if (OB_FAIL(construct_assign(data_[i], other.at(i)))) {
+    if (OB_SUCC(ret)) {
+      if (typeid(other).hash_code() == typeid(this).hash_code()) {
+        using MyOp = ObClassOp<T, std::is_trivial<T>::value>;
+        ret = MyOp::array_assign(
+            static_cast<const ObSEArrayImpl<T, LOCAL_ARRAY_SIZE, BlockAllocatorT, auto_free>*>(&other)->data_, data_, N);
+      } else {
+        // use construct_assign
+        ret = ObClassOp<T, false>::array_assign(
+            static_cast<const ObSEArrayImpl<T, LOCAL_ARRAY_SIZE, BlockAllocatorT, auto_free>*>(&other)->data_, data_, N);
       }
     }
     if (OB_SUCC(ret)) {

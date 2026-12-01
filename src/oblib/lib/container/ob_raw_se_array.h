@@ -490,9 +490,16 @@ int ObRawSEArray<T, LOCAL_ARRAY_SIZE, BlockAllocatorT, auto_free>::assign(const 
     this->reuse();
     int64_t N = other.count();
     ret = reserve(N);
-    for (int64_t i = 0; OB_SUCC(ret) && i < N; ++i) {
-      if (OB_FAIL(construct_assign(local_data_[i], other.at(i)))) {
-        LIB_LOG(WARN, "failed to copy data", K(ret));
+    if (OB_SUCC(ret)) {
+      if (is_memcpy_safe() && typeid(other).hash_code() == typeid(this).hash_code()) {
+        memcpy(local_data_, static_cast<ObRawSEArray<T, LOCAL_ARRAY_SIZE, BlockAllocatorT, auto_free>*>(
+          const_cast<ObIArray<T>*>(&other))->local_data_, N * sizeof(T));
+      } else {
+        for (int64_t i = 0; OB_SUCC(ret) && i < N; ++i) {
+          if (OB_FAIL(construct_assign(local_data_[i], other.at(i)))) {
+            LIB_LOG(WARN, "failed to copy data", K(ret));
+          }
+        }
       }
     }
     if (OB_SUCC(ret)) {
@@ -512,11 +519,14 @@ int ObRawSEArray<T, LOCAL_ARRAY_SIZE, BlockAllocatorT, auto_free>::assign(
     int64_t N = other.count();
     ret = reserve(N);
     if (OB_SUCC(ret)) {
-      if (is_memcpy_safe()) {
-        memcpy(local_data_, other.local_data_, N * sizeof(T));
+      if (is_memcpy_safe() && typeid(other).hash_code() == typeid(this).hash_code()) {
+        memcpy(
+            local_data_,
+            const_cast<ObRawSEArray<T, LOCAL_ARRAY_SIZE, BlockAllocatorT, auto_free>*>(&other)->local_data_,
+            N * sizeof(T));
       } else {
         for (int64_t i = 0; OB_SUCC(ret) && i < N; ++i) {
-          if (OB_FAIL(construct_assign(local_data_[i], other.local_data_[i]))) {
+          if (OB_FAIL(construct_assign(local_data_[i], other.at(i)))) {
             LIB_LOG(WARN, "failed to copy data", K(ret));
           }
         }
