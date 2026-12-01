@@ -28,7 +28,7 @@ language.
    shaped the change in `解决方案`, and link relevant results and artifacts
    accessible to reviewers in `验证`. Reuse verifiable original logs and
    upstream test cases when available. See
-   [Development Records](../../../AGENTS.md#development-records).
+   [Keep a Work Log](../../../AGENTS.md#keep-a-work-log).
 4. Label four evidence classes separately: prior measurement, current
    re-verification, source-level inference, and unverified.
 5. Keep the change focused. Do not expand a description task into code
@@ -110,10 +110,8 @@ or results.
    behavior changes: focused C++ unit tests, mysqltest cases, or Rust tests.
 3. Stage only intended files. Verify with `git diff --cached --check` and
    review the staged diff.
-4. Group related changes into reviewable commits and put prerequisites
-   first. Use messages in the repository's existing style, for example
-   `fix(scope): ...`, that state what changed. Explain why and how the
-   change was verified in the commit message or the PR description.
+4. Use the repository's existing commit style, for example `fix(scope): ...`.
+   See [Commit and Push](../../../AGENTS.md#commit-and-push).
 5. Run validation proportionate to the change before opening the pull
    request, and record exactly what ran.
 

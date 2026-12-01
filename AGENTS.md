@@ -30,22 +30,45 @@
 
 - Unless a task explicitly states otherwise, all features target newly deployed clusters and do not require backward compatibility with previous product versions. This applies to persisted data and indexes, storage formats, interfaces, protocols, configuration, and observable behavior. Do not preserve legacy designs solely for compatibility or treat the absence of backward compatibility alone as a defect or migration blocker; evaluate new designs on their own correctness, simplicity, and maintainability.
 
-## Development Records
+## Development Practices
 
-- Keep a short record in the task notes or with the validation artifacts
-  as you work through investigations and multi-step changes. Capture
-  decisions that shape the change, the evidence behind them, and any
-  failed attempts that explain why the approach changed.
-- When running a check that will support the change, record the tested
-  revision and any local changes, the case or command, relevant inputs and
-  runtime conditions, the observed result, and where to find the output.
-- Keep full logs with the run. In a short handoff summary, include the
-  current branch and revision, key decisions, locations of the evidence,
-  and pending checks. When resuming, compare the recorded revision and
-  inputs with the current change before relying on a result.
-- Before removing a worktree, check that it is idle and has no uncommitted
-  work. Preserve evidence needed to reproduce or review the change and
-  update its location in the record if it moves.
+### Keep a Work Log
+
+- Record each action and why you took it as the task progresses. Capture
+  results that shaped decisions, including failed attempts. Keep the log
+  in the task notes or with the validation artifacts.
+- For checks used as evidence, record the tested revision and any local
+  changes, the case or command, relevant inputs and runtime conditions,
+  the observed result, and where to find the output.
+- Share the work log at completion. For a long log, provide a short
+  summary and a reference to the full record.
+
+### Guard the Context Window
+
+- Keep the main thread short by focusing on decisions, results, and
+  pending work. Store long command output and raw logs with the run and
+  reference them from the summary.
+- In a handoff summary, include the current branch and revision, key
+  decisions, evidence locations, and pending checks. When resuming, compare
+  the recorded revision and inputs with the current change before relying
+  on a result.
+
+### Worktree Cleanup
+
+- Confirm that no active task needs a worktree before removing it.
+  Preserve evidence needed to reproduce or review the change and update
+  its location in the work log if it moves.
+- Keep worktrees with uncommitted changes until there is a decision about
+  how to handle those changes.
+
+### Commit and Push
+
+- Make frequent, small commits as reviewable steps are completed. Put
+  prerequisites first. In each commit message, explain why the change was
+  made, what changed, and how you verified it.
+- For PR delivery, push the topic branch and submit the change to
+  `oceanbase/seekdb:master` through the repository's PR workflow. See
+  [Pull Request Submission](#pull-request-submission).
 
 ## Code Review
 
