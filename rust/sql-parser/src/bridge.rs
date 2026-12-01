@@ -2220,10 +2220,6 @@ pub(crate) mod ffi {
         fn cache_flush_databases(statement: &Node) -> &[u8];
         fn kv_cache_has_name(statement: &Node) -> bool;
         fn kv_cache_name(statement: &Node) -> &[u8];
-        fn configuration_assignments(statement: &Node) -> &[Node];
-        fn configuration_name(assignment: &Node) -> &[u8];
-        fn configuration_value(assignment: &Node) -> &Node;
-        fn configuration_comment(assignment: &Node) -> &[u8];
         fn routine_characteristics(node: &Node) -> &[Node];
         fn routine_invoker_rights(node: &Node) -> bool;
         fn routine_data_access(node: &Node) -> RoutineDataAccess;
@@ -2752,8 +2748,8 @@ use crate::routine::{routine_characteristics, routine_data_access, routine_invok
 
 use crate::command::{
     cache_flush_databases, cache_flush_filter, cache_flush_filter_value, cache_flush_has_databases,
-    cache_flush_has_namespace, cache_flush_kind, cache_flush_namespace, configuration_assignments,
-    configuration_comment, configuration_name, configuration_value, empty_query_has_comment,
+    cache_flush_has_namespace, cache_flush_kind, cache_flush_namespace,
+    empty_query_has_comment,
     kv_cache_has_name, kv_cache_name,
     lock_tables, table_lock, transaction_setting,
 };

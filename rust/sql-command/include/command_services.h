@@ -62,6 +62,13 @@ AccountCatalogSnapshot read_account_catalog(const ObResolverParams &ctx,
 AccountUpdateResult apply_account_lock(const ObExecContext &ctx,
     rust::Slice<const AccountLookup> accounts, bool locked) noexcept;
 
+struct ConfigurationValue;
+struct ConfigurationWrite;
+ConfigurationValue read_configuration_value(ObResolverParams &params, rust::Slice<const uint8_t> name,
+    const peg::Node &value) noexcept;
+ConfigurationValue read_configuration_reset(rust::Slice<const uint8_t> name) noexcept;
+int32_t write_configuration(const ObExecContext &ctx, rust::Slice<const ConfigurationWrite> updates) noexcept;
+
 enum class TransitionOperation : uint8_t;
 struct FreezeResult;
 struct TracepointRequest;

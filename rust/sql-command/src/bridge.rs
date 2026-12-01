@@ -20,6 +20,10 @@ use crate::account_management::{
     self, AccountMutation, AccountMutationCatalog, AccountMutationError, AccountMutationService,
     AccountRecord, AccountSnapshot, AccountWrite, CatalogAccount, DropKind, Rename,
 };
+use crate::configuration::{
+    self, Configuration, ConfigurationService, ConfigurationValues, Parameter, ParameterUpdate,
+    ResolvedSetting,
+};
 use crate::database::{
     BindError, DatabaseBindError, DatabaseCommand, DatabaseOutcome, DropDatabaseCatalog,
     DropDatabaseFacts, DropDatabaseService, ForkDatabaseNames, ForkDatabaseService, ForkNameRules,
@@ -44,8 +48,9 @@ use crate::table_copy::{
 use crate::task::{TaskCancellationService, TaskIdError, TaskIdentifier};
 use crate::{ManagementBindError, ManagementCommand, ManagementError, MergeService};
 use sql_parser::{
-    AccountMutationKind, AccountMutationSyntax, AccountPrincipal, ForkDatabaseSyntax, Node,
-    TableComparisonKind, TableComparisonSyntax, TableCopyKind, TableCopySyntax, TableNameSyntax,
+    AccountMutationKind, AccountMutationSyntax, AccountPrincipal, ConfigurationAction,
+    ConfigurationSyntax, ForkDatabaseSyntax, Node, TableComparisonKind, TableComparisonSyntax,
+    TableCopyKind, TableCopySyntax, TableNameSyntax,
 };
 use std::num::NonZeroU64;
 use std::pin::Pin;
@@ -195,6 +200,21 @@ mod ffi {
         detail: Vec<u8>,
     }
 
+    struct ConfigurationValue {
+        code: i32,
+        name: Vec<u8>,
+        value: Vec<u8>,
+        value_capacity: usize,
+        comment_capacity: usize,
+    }
+
+    struct ConfigurationWrite<'a> {
+        name: &'a [u8],
+        value: &'a [u8],
+        comment: &'a [u8],
+        reset: bool,
+    }
+
     enum TransitionOperation {
         Standby,
         Primary,
@@ -223,6 +243,10 @@ mod ffi {
         InvalidTablet,
         MixedTracepointSelectors,
         InvalidTracepointNumber,
+        ConfigurationError,
+        UnknownParameter,
+        InvalidOrganization,
+        ConfigTextTooLong,
     }
 
     enum ManagementStatus {
@@ -481,6 +505,14 @@ mod ffi {
             locked: bool,
         ) -> AccountUpdateResult;
 
+        fn read_configuration_value(
+            ctx: Pin<&mut ObResolverParams>,
+            name: &[u8],
+            value: &Node,
+        ) -> ConfigurationValue;
+        fn read_configuration_reset(name: &[u8]) -> ConfigurationValue;
+        fn write_configuration(ctx: &ObExecContext, updates: &[ConfigurationWrite<'_>]) -> i32;
+
         fn minor_freeze(ctx: &ObExecContext, tablet_id: u64) -> i32;
         fn major_freeze(ctx: &ObExecContext) -> FreezeResult;
         fn tablet_major_freeze(ctx: &ObExecContext, tablet_id: u64) -> i32;
@@ -622,8 +654,12 @@ mod ffi {
         ) -> DatabaseExecution;
 
         type ManagementBinding;
-        fn bind_management(statement: &Node) -> Box<ManagementBinding>;
+        fn bind_management(
+            statement: &Node,
+            ctx: Pin<&mut ObResolverParams>,
+        ) -> Box<ManagementBinding>;
         fn status(self: &ManagementBinding) -> ManagementBindStatus;
+        fn configuration_error(self: &ManagementBinding) -> i32;
         fn execute_management(
             self: &ManagementBinding,
             ctx: &ObExecContext,
@@ -634,13 +670,73 @@ mod ffi {
 
 const ERR_UNEXPECTED: i32 = -4016;
 
-struct ManagementBinding(Result<Option<ManagementCommand>, ManagementBindError>);
+enum ManagementDiagnostic {
+    Core(ManagementBindError),
+    Configuration(configuration::BindError<i32>),
+}
 
-fn bind_management(statement: &Node) -> Box<ManagementBinding> {
-    Box::new(ManagementBinding(ManagementCommand::bind(statement)))
+struct ManagementBinding(Result<Option<ManagementCommand>, ManagementDiagnostic>);
+
+fn bind_management(
+    statement: &Node,
+    ctx: Pin<&mut ffi::ObResolverParams>,
+) -> Box<ManagementBinding> {
+    let request = match Configuration::bind(statement, &mut ConfigurationAdapter(ctx)) {
+        Ok(Some(configuration)) => Ok(Some(ManagementCommand::Configuration(configuration))),
+        Ok(None) => ManagementCommand::bind(statement).map_err(ManagementDiagnostic::Core),
+        Err(error) => Err(ManagementDiagnostic::Configuration(error)),
+    };
+    Box::new(ManagementBinding(request))
+}
+
+struct ConfigurationAdapter<'a>(Pin<&'a mut ffi::ObResolverParams>);
+
+impl ConfigurationValues for ConfigurationAdapter<'_> {
+    type Error = i32;
+
+    fn resolve_option(&mut self, option: &ConfigurationSyntax<'_>) -> Result<ResolvedSetting, i32> {
+        let result = match option.action {
+            ConfigurationAction::Set { value, .. } => {
+                ffi::read_configuration_value(self.0.as_mut(), option.name, value)
+            }
+            ConfigurationAction::Reset => ffi::read_configuration_reset(option.name),
+        };
+        service_result(result.code)?;
+        Ok(ResolvedSetting {
+            name: result.name.into_boxed_slice(),
+            value: result.value.into_boxed_slice(),
+            value_capacity: result.value_capacity,
+            comment_capacity: result.comment_capacity,
+        })
+    }
 }
 
 struct ManagementServiceAdapter<'a>(&'a ffi::ObExecContext);
+
+impl ConfigurationService for ManagementServiceAdapter<'_> {
+    type Error = i32;
+
+    fn update(&mut self, parameters: &[Parameter]) -> Result<(), i32> {
+        let updates: Vec<_> = parameters
+            .iter()
+            .map(|parameter| match &parameter.update {
+                ParameterUpdate::Set { value, comment } => ffi::ConfigurationWrite {
+                    name: &parameter.name,
+                    value,
+                    comment,
+                    reset: false,
+                },
+                ParameterUpdate::Reset { default_value } => ffi::ConfigurationWrite {
+                    name: &parameter.name,
+                    value: default_value,
+                    comment: &[],
+                    reset: true,
+                },
+            })
+            .collect();
+        service_result(ffi::write_configuration(self.0, &updates))
+    }
+}
 
 impl StorageService for ManagementServiceAdapter<'_> {
     type Error = i32;
@@ -728,12 +824,28 @@ impl ManagementBinding {
     fn status(&self) -> ffi::ManagementBindStatus {
         match &self.0 {
             Ok(Some(_)) => ffi::ManagementBindStatus::Bound,
+            Err(ManagementDiagnostic::Configuration(error)) => match error {
+                configuration::BindError::Values(_) => {
+                    ffi::ManagementBindStatus::ConfigurationError
+                }
+                configuration::BindError::ValueTooLong => {
+                    ffi::ManagementBindStatus::ConfigTextTooLong
+                }
+                configuration::BindError::UnknownParameter => {
+                    ffi::ManagementBindStatus::UnknownParameter
+                }
+                configuration::BindError::InvalidOrganization => {
+                    ffi::ManagementBindStatus::InvalidOrganization
+                }
+            },
             Ok(None) => ffi::ManagementBindStatus::WrongStatement,
-            Err(ManagementBindError::EmptyTaskId) => ffi::ManagementBindStatus::EmptyTaskId,
-            Err(ManagementBindError::ManualIoCalibrationUnsupported) => {
-                ffi::ManagementBindStatus::ManualIoCalibrationUnsupported
+            Err(ManagementDiagnostic::Core(ManagementBindError::EmptyTaskId)) => {
+                ffi::ManagementBindStatus::EmptyTaskId
             }
-            Err(ManagementBindError::Storage(error)) => match error {
+            Err(ManagementDiagnostic::Core(
+                ManagementBindError::ManualIoCalibrationUnsupported,
+            )) => ffi::ManagementBindStatus::ManualIoCalibrationUnsupported,
+            Err(ManagementDiagnostic::Core(ManagementBindError::Storage(error))) => match error {
                 storage_admin::BindError::InvalidTablet => ffi::ManagementBindStatus::InvalidTablet,
                 storage_admin::BindError::MixedTracepointSelectors => {
                     ffi::ManagementBindStatus::MixedTracepointSelectors
@@ -742,6 +854,15 @@ impl ManagementBinding {
                     ffi::ManagementBindStatus::InvalidTracepointNumber
                 }
             },
+        }
+    }
+
+    fn configuration_error(&self) -> i32 {
+        match self.0 {
+            Err(ManagementDiagnostic::Configuration(configuration::BindError::Values(code))) => {
+                code
+            }
+            _ => ERR_UNEXPECTED,
         }
     }
 

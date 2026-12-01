@@ -448,14 +448,6 @@ bool ObConfigSQLSpillCompressionCodecChecker::check(const char *text) const
   return is_valid;
 }
 
-bool ObConfigDefaultTableOrganizationChecker::check(const obcall::ObAdminSetConfigItem &t)
-{
-  const ObString tmp_str(t.value_.size(), t.value_.ptr());
-  return 0 == tmp_str.case_compare("INDEX")
-      || 0 == tmp_str.case_compare("HEAP");
-}
-
-
 bool ObConfigEnableHashRollupChecker::check(const char *text) const
 {
   int bret = false;

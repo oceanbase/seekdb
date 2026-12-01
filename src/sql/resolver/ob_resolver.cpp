@@ -326,7 +326,7 @@ int ObResolver::resolve(const peg::Node &statement, ObStmt *&stmt)
         break;
       case peg::NodeKind::SetConfig:
         params_.resolver_scope_stmt_type_ = T_ALTER_SYSTEM_SET_PARAMETER;
-        ret = stmt_resolver_func<ObSetConfigResolver>(params_, statement, stmt);
+        ret = stmt_resolver_func<RustManagementResolver>(params_, statement, stmt);
         break;
       case peg::NodeKind::SetTracepoint:
         params_.resolver_scope_stmt_type_ = T_ALTER_SYSTEM_SETTP;
@@ -575,7 +575,7 @@ int ObResolver::resolve(const peg::Node &statement, ObStmt *&stmt)
         break;
       case peg::NodeKind::ResetConfig:
         params_.resolver_scope_stmt_type_ = T_ALTER_SYSTEM_RESET_PARAMETER;
-        ret = stmt_resolver_func<ObResetConfigResolver>(params_, statement, stmt);
+        ret = stmt_resolver_func<RustManagementResolver>(params_, statement, stmt);
         break;
       case peg::NodeKind::Prepare:
       case peg::NodeKind::Execute:

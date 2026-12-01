@@ -348,14 +348,12 @@ int ObCmdExecutor::execute(ObExecContext &ctx, ObICmd &cmd)
         DEFINE_EXECUTE_CMD(ObFlushDagWarningsStmt, ObFlushDagWarningsExecutor);
         break;
       }
-      case stmt::T_ALTER_SYSTEM_SET_PARAMETER: {
-        DEFINE_EXECUTE_CMD(ObSetConfigStmt, ObSetConfigExecutor);
-        break;
-      }
       case stmt::T_FREEZE:
       case stmt::T_SWITCHOVER_TO_STANDBY:
       case stmt::T_SWITCHOVER_TO_PRIMARY:
       case stmt::T_ACTIVATE_STANDBY:
+      case stmt::T_ALTER_SYSTEM_SET_PARAMETER:
+      case stmt::T_ALTER_SYSTEM_RESET_PARAMETER:
       case stmt::T_ALTER_SYSTEM_SETTP:
       case stmt::T_ADMIN_MERGE:
       case stmt::T_CLEAR_MERGE_ERROR:
@@ -441,10 +439,6 @@ int ObCmdExecutor::execute(ObExecContext &ctx, ObICmd &cmd)
       case stmt::T_SET_TABLE_COMMENT:
       case stmt::T_SET_COLUMN_COMMENT: {
         DEFINE_EXECUTE_CMD(ObAlterTableStmt, ObAlterTableExecutor);
-        break;
-      }
-      case stmt::T_ALTER_SYSTEM_RESET_PARAMETER: {
-        DEFINE_EXECUTE_CMD(ObResetConfigStmt, ObResetConfigExecutor);
         break;
       }
       default: {

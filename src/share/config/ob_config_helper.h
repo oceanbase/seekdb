@@ -320,16 +320,6 @@ private:
   DISALLOW_COPY_AND_ASSIGN(ObConfigSQLSpillCompressionCodecChecker);
 };
 
-class ObConfigDefaultTableOrganizationChecker : public ObConfigChecker
-{
-public:
-  ObConfigDefaultTableOrganizationChecker() {}
-  virtual ~ObConfigDefaultTableOrganizationChecker() {}
-  static bool check(const obcall::ObAdminSetConfigItem &t);
-private:
-  DISALLOW_COPY_AND_ASSIGN(ObConfigDefaultTableOrganizationChecker);
-};
-
 class ObConfigEnableHashRollupChecker: public ObConfigChecker
 {
 public:

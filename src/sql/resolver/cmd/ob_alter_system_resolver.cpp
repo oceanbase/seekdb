@@ -17,15 +17,13 @@
 #define USING_LOG_PREFIX SQL_RESV
 
 #include "sql/resolver/cmd/ob_alter_system_resolver.h"
-#include "share/config/ob_config_helper.h"
 #include "sql/resolver/cmd/ob_alter_system_stmt.h"
-#include "sql/resolver/ddl/ob_create_table_resolver.h"
+#include "sql/resolver/ddl/ob_ddl_resolver.h"
 #include "sql/resolver/ddl/ob_drop_table_stmt.h"
 #include "sql/resolver/cmd/ob_variable_set_stmt.h"
 #include "sql/resolver/ob_resolver_utils.h"
 #include "share/ob_server_struct.h"
 #include "share/ob_share_util.h"
-#include "rust/config.h"
 #include "sql/syntax.h"
 
 namespace oceanbase
@@ -36,11 +34,78 @@ using namespace share;
 using namespace share::schema;
 namespace sql
 {
+namespace command
+{
+namespace
+{
+rust::Vec<uint8_t> copy_configuration_text(const ObString &text)
+{
+  rust::Vec<uint8_t> bytes;
+  bytes.reserve(text.length());
+  for (const auto byte : sql_bytes(text)) {
+    bytes.push_back(byte);
+  }
+  return bytes;
+}
+
+ConfigurationValue read_configuration_input(rust::Slice<const uint8_t> raw_name,
+    ObResolverParams *params, const peg::Node *input)
+{
+  int ret = OB_SUCCESS;
+  ObFixedLengthString<OB_MAX_CONFIG_NAME_LEN> name;
+  ConfigurationValue result;
+  result.value_capacity = OB_MAX_CONFIG_VALUE_LEN;
+  result.comment_capacity = OB_MAX_CONFIG_INFO_LEN;
+  if (OB_FAIL(name.assign(syntax_text(raw_name)))) {
+  } else {
+    ObString owned_name(name.size(), name.ptr());
+    ObCharset::casedn(CS_TYPE_UTF8MB4_GENERAL_CI, owned_name);
+    result.name = copy_configuration_text(name.str());
+  }
+  if (OB_SUCC(ret) && input != nullptr && params != nullptr) {
+    HEAP_VAR(ObDDLResolver, resolver, *params) {
+      ObObjParam value;
+      ObDefaultValueRes resolved(value);
+      if (OB_FAIL(resolver.resolve_default_value(*input, resolved))) {
+      } else if (!resolved.is_literal_) {
+        ret = OB_ERR_ILLEGAL_TYPE;
+      } else {
+        ObCollationType collation = ObCharset::get_system_collation();
+        if (params->session_info_ != nullptr && params->session_info_->get_collation_connection(collation) != OB_SUCCESS) {
+          collation = ObCharset::get_default_collation(ObCharset::get_default_charset());
+        }
+        ObArenaAllocator allocator(ObModIds::OB_SQL_COMPILE);
+        ObCastCtx cast_ctx(&allocator, nullptr, 0, CM_NONE, collation, nullptr);
+        ObString text;
+        EXPR_GET_VARCHAR_V2(value, text);
+        if (OB_SUCC(ret)) {
+          result.value = copy_configuration_text(text);
+        }
+      }
+    }
+  }
+  result.code = ret;
+  return result;
+}
+} // namespace
+
+ConfigurationValue read_configuration_value(ObResolverParams &params, rust::Slice<const uint8_t> name,
+    const peg::Node &value) noexcept
+{
+  return read_configuration_input(name, &params, &value);
+}
+
+ConfigurationValue read_configuration_reset(rust::Slice<const uint8_t> name) noexcept
+{
+  return read_configuration_input(name, nullptr, nullptr);
+}
+} // namespace command
+
 int RustManagementResolver::resolve(const peg::Node &statement)
 {
   int ret = OB_SUCCESS;
   stmt::StmtType type = stmt::T_NONE;
-  auto request = command::bind_management(statement);
+  auto request = command::bind_management(statement, params_);
   RustManagementStmt *stmt = nullptr;
   const auto status = request->status();
   if (status == command::ManagementBindStatus::EmptyTaskId) {
@@ -56,6 +121,14 @@ int RustManagementResolver::resolve(const peg::Node &statement)
     LOG_USER_ERROR(OB_NOT_SUPPORTED, "Setting tp_no and tp_name simultaneously is");
   } else if (status == command::ManagementBindStatus::InvalidTracepointNumber) {
     ret = OB_INVALID_ARGUMENT;
+  } else if (status == command::ManagementBindStatus::ConfigurationError) {
+    ret = request->configuration_error();
+  } else if (status == command::ManagementBindStatus::UnknownParameter) {
+    ret = OB_ERR_SYS_CONFIG_UNKNOWN;
+  } else if (status == command::ManagementBindStatus::InvalidOrganization) {
+    ret = OB_OP_NOT_ALLOW;
+  } else if (status == command::ManagementBindStatus::ConfigTextTooLong) {
+    ret = OB_BUF_NOT_ENOUGH;
   } else if (status != command::ManagementBindStatus::Bound) {
     ret = OB_ERR_UNEXPECTED;
   } else if (OB_FAIL(statement_type(statement, type))) {
@@ -156,76 +229,6 @@ int ObFlushKVCacheResolver::resolve(const peg::Node &statement)
     const auto name = peg::kv_cache_name(statement);
     if (name.empty()) ret = OB_ERR_UNEXPECTED;
     else OZ(stmt->cache_name_.assign(syntax_text(name)));
-  }
-  return ret;
-}
-
-int ObSetConfigResolver::resolve(const peg::Node &statement)
-{
-  int ret = OB_SUCCESS;
-  ObSetConfigStmt *stmt = create_stmt<ObSetConfigStmt>();
-  if (OB_ISNULL(stmt)) ret = OB_ALLOCATE_MEMORY_FAILED;
-  else {
-    HEAP_VAR(ObCreateTableResolver, ddl_resolver, params_) {
-      for (const auto &assignment : peg::configuration_assignments(statement)) {
-        if (OB_FAIL(ret)) break;
-        HEAP_VAR(ObAdminSetConfigItem, item) {
-          const auto name = peg::configuration_name(assignment);
-          OZ(item.name_.assign(syntax_text(name)));
-          if (OB_SUCC(ret)) {
-            ObString owned_name(item.name_.size(), item.name_.ptr());
-            ObCharset::casedn(CS_TYPE_UTF8MB4_GENERAL_CI, owned_name);
-          }
-          ObObjParam value;
-          ObDefaultValueRes resolved(value);
-          OZ(ddl_resolver.resolve_default_value(peg::configuration_value(assignment), resolved));
-          if (OB_SUCC(ret) && !resolved.is_literal_) ret = OB_ERR_ILLEGAL_TYPE;
-          ObCollationType collation = ObCharset::get_system_collation();
-          if (OB_SUCC(ret) && session_info_ != nullptr
-              && OB_SUCCESS != session_info_->get_collation_connection(collation)) {
-            collation = ObCharset::get_default_collation(ObCharset::get_default_charset());
-          }
-          ObArenaAllocator allocator(ObModIds::OB_SQL_COMPILE);
-          ObCastCtx cast_ctx(&allocator, nullptr, 0, CM_NONE, collation, nullptr);
-          ObString text;
-          if (OB_SUCC(ret)) { EXPR_GET_VARCHAR_V2(value, text); }
-          OZ(item.value_.assign(text));
-          const auto comment = peg::configuration_comment(assignment);
-          OZ(item.comment_.assign(syntax_text(comment)));
-          if (OB_SUCC(ret) && STRCASECMP(item.name_.ptr(), DEFAULT_TABLE_ORGANIZATION) == 0
-              && !ObConfigDefaultTableOrganizationChecker::check(item)) ret = OB_OP_NOT_ALLOW;
-          OZ(stmt->get_rpc_arg().items_.push_back(item));
-        }
-      }
-    }
-  }
-  return ret;
-}
-
-int ObResetConfigResolver::resolve(const peg::Node &statement)
-{
-  int ret = OB_SUCCESS;
-  ObResetConfigStmt *stmt = create_stmt<ObResetConfigStmt>();
-  if (OB_ISNULL(stmt)) ret = OB_ALLOCATE_MEMORY_FAILED;
-  else {
-    for (const auto &assignment : peg::configuration_assignments(statement)) {
-      if (OB_FAIL(ret)) break;
-      HEAP_VAR(ObAdminSetConfigItem, item) {
-        const auto name = peg::configuration_name(assignment);
-        OZ(item.name_.assign(syntax_text(name)));
-        if (OB_SUCC(ret)) {
-          ObString owned_name(item.name_.size(), item.name_.ptr());
-          ObCharset::casedn(CS_TYPE_UTF8MB4_GENERAL_CI, owned_name);
-          if (!config::parameter_exists(rust::Str(item.name_.ptr()))) ret = OB_ERR_SYS_CONFIG_UNKNOWN;
-          else {
-            const rust::String value = config::parameter_default(rust::Str(item.name_.ptr()));
-            OZ(item.value_.assign(ObString(value.size(), value.data())));
-            OX(item.is_reset_ = true);
-            OZ(stmt->get_rpc_arg().items_.push_back(item));
-          }
-        }
-      }
-    }
   }
   return ret;
 }

@@ -50,10 +50,6 @@ public:
   int execute(ObExecContext &ctx, RustManagementStmt &stmt);
 };
 
-DEF_SIMPLE_EXECUTOR(ObSetConfig);
-
-DEF_SIMPLE_EXECUTOR(ObResetConfig);
-
 #undef DEF_SIMPLE_EXECUTOR
 
 } // end namespace sql

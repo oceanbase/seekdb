@@ -89,30 +89,6 @@ public:
   std::optional<rust::Box<command::ManagementBinding>> request_;
 };
 
-class ObSetConfigStmt : public ObSystemCmdStmt
-{
-public:
-  ObSetConfigStmt() : ObSystemCmdStmt(stmt::T_ALTER_SYSTEM_SET_PARAMETER) {}
-  virtual ~ObSetConfigStmt() {}
-
-  obcall::ObAdminSetConfigArg &get_rpc_arg() { return rpc_arg_; }
-  
-  TO_STRING_KV(N_STMT_TYPE, ((int)stmt_type_), K_(rpc_arg));
-private:
-  obcall::ObAdminSetConfigArg rpc_arg_;
-};
-
-class ObResetConfigStmt : public ObSystemCmdStmt
-{
-public:
-  ObResetConfigStmt() : ObSystemCmdStmt(stmt::T_ALTER_SYSTEM_RESET_PARAMETER) {}
-  virtual ~ObResetConfigStmt() {}
-  obcall::ObAdminSetConfigArg &get_rpc_arg() { return rpc_arg_; }
-  TO_STRING_KV(N_STMT_TYPE, ((int)stmt_type_), K_(rpc_arg));
-private:
-  obcall::ObAdminSetConfigArg rpc_arg_;
-};
-
 } // end namespace sql
 } // end namespace oceanbase
 

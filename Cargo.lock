@@ -1834,6 +1834,7 @@ dependencies = [
 name = "sql-command"
 version = "0.1.0"
 dependencies = [
+ "config",
  "cxx",
  "sql-parser",
 ]

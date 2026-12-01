@@ -1,0 +1,27 @@
+CREATE USER config_command_reader IDENTIFIED BY 'test_password';
+connect (limited, localhost, config_command_reader, test_password, information_schema, $MASTER_MYPORT);
+--error 1227
+ALTER SYSTEM SET default_table_organization = 'heap';
+--error 1227
+ALTER SYSTEM RESET default_table_organization;
+disconnect limited;
+connection default;
+DROP USER config_command_reader;
+
+SELECT name, value FROM oceanbase.__all_virtual_sys_parameter_stat
+WHERE name IN ('default_table_organization', 'ob_compaction_schedule_interval') ORDER BY name;
+ALTER SYSTEM SET DEFAULT_TABLE_ORGANIZATION = 'heap' COMMENT 'native bind', ob_compaction_schedule_interval = '15s';
+SELECT name, value FROM oceanbase.__all_virtual_sys_parameter_stat
+WHERE name IN ('default_table_organization', 'ob_compaction_schedule_interval') ORDER BY name;
+--error 4179
+ALTER SYSTEM SET ob_compaction_schedule_interval = '20s', default_table_organization = 'invalid';
+SELECT value FROM oceanbase.__all_virtual_sys_parameter_stat WHERE name = 'ob_compaction_schedule_interval';
+--error 4179
+ALTER SYSTEM SET default_table_organization = 'invalid', ob_compaction_schedule_interval = DATE '3000-99-01';
+--error 5099
+ALTER SYSTEM RESET missing_command_config;
+--error 5099
+ALTER SYSTEM SET missing_command_config = 1;
+ALTER SYSTEM RESET DEFAULT_TABLE_ORGANIZATION SCOPE = BOTH, ob_compaction_schedule_interval;
+SELECT name, value FROM oceanbase.__all_virtual_sys_parameter_stat
+WHERE name IN ('default_table_organization', 'ob_compaction_schedule_interval') ORDER BY name;

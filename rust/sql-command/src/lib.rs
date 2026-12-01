@@ -15,6 +15,7 @@
 pub mod account_lock;
 pub mod account_management;
 mod bridge;
+pub mod configuration;
 pub mod database;
 pub mod database_definition;
 pub mod ddl_wait;
@@ -23,6 +24,7 @@ pub mod table_comparison;
 pub mod table_copy;
 pub mod task;
 
+use configuration::{Configuration, ConfigurationService};
 use sql_parser::{Node, NodeKind};
 use storage_admin::{StorageCommand, StorageOutcome, StorageService};
 use task::{TaskCancellation, TaskCancellationService, TaskIdError};
@@ -35,6 +37,7 @@ pub enum ManagementCommand {
     ClearMergeError,
     CancelTask(TaskCancellation),
     Storage(StorageCommand),
+    Configuration(Configuration),
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -91,9 +94,13 @@ impl ManagementCommand {
         trace_capacity: usize,
     ) -> Result<StorageOutcome, ManagementError<E>>
     where
-        S: MergeService<Error = E> + TaskCancellationService<Error = E> + StorageService<Error = E>,
+        S: MergeService<Error = E>
+            + TaskCancellationService<Error = E>
+            + StorageService<Error = E>
+            + ConfigurationService<Error = E>,
     {
         match self {
+            Self::Configuration(configuration) => configuration.execute(service),
             Self::SuspendMerge => service.suspend_merge(),
             Self::ResumeMerge => service.resume_merge(),
             Self::ClearMergeError => service.clear_merge_error(),
@@ -150,6 +157,14 @@ mod tests {
 
         fn cancel_task(&mut self, _: task::TaskIdentifier<'_>) -> Result<(), Self::Error> {
             Err("task not found")
+        }
+    }
+
+    impl ConfigurationService for MergeState {
+        type Error = &'static str;
+
+        fn update(&mut self, _: &[configuration::Parameter]) -> Result<(), Self::Error> {
+            Err("unexpected configuration update")
         }
     }
 

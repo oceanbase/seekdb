@@ -38,8 +38,6 @@ DEF_SIMPLE_CMD_RESOLVER(RustManagementResolver);
 DEF_SIMPLE_CMD_RESOLVER(FlushDagWarningsResolver);
 DEF_SIMPLE_CMD_RESOLVER(ObFlushCacheResolver);
 DEF_SIMPLE_CMD_RESOLVER(ObFlushKVCacheResolver);
-DEF_SIMPLE_CMD_RESOLVER(ObSetConfigResolver);
-DEF_SIMPLE_CMD_RESOLVER(ObResetConfigResolver);
 
 #undef DEF_SIMPLE_CMD_RESOLVER
 

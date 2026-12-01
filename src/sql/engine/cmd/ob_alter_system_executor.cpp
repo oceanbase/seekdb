@@ -267,6 +267,26 @@ int32_t set_tracepoint(const ObExecContext &ctx, TracepointRequest request) noex
   }
   return ret;
 }
+int32_t write_configuration(const ObExecContext &ctx,
+    rust::Slice<const ConfigurationWrite> updates) noexcept
+{
+  int ret = OB_SUCCESS;
+  ObAdminSetConfigArg arg;
+  for (const auto &update : updates) {
+    if (OB_FAIL(ret)) {
+      break;
+    }
+    HEAP_VAR(ObAdminSetConfigItem, item) {
+      OZ(item.name_.assign(syntax_text(update.name)));
+      OZ(item.value_.assign(syntax_text(update.value)));
+      OZ(item.comment_.assign(syntax_text(update.comment)));
+      item.is_reset_ = update.reset;
+      OZ(arg.items_.push_back(item));
+    }
+  }
+  OZ(ctx.root_command_service().admin_set_config(arg));
+  return ret;
+}
 } // namespace command
 
 int RustManagementExecutor::execute(ObExecContext &ctx, RustManagementStmt &stmt)
@@ -275,7 +295,8 @@ int RustManagementExecutor::execute(ObExecContext &ctx, RustManagementStmt &stmt
   const auto type = stmt.get_stmt_type();
   const bool cancel = type == stmt::T_CANCEL_TASK;
   const bool needs_task_context = type == stmt::T_FREEZE || type == stmt::T_ADMIN_MERGE
-      || type == stmt::T_CLEAR_MERGE_ERROR;
+      || type == stmt::T_CLEAR_MERGE_ERROR
+      || type == stmt::T_ALTER_SYSTEM_SET_PARAMETER || type == stmt::T_ALTER_SYSTEM_RESET_PARAMETER;
   if (cancel && ctx.get_local_command_service() == nullptr) {
     ret = OB_ERR_SYS;
     LOG_ERROR("local command service is not bound", K(ret));
@@ -307,36 +328,6 @@ int RustManagementExecutor::execute(ObExecContext &ctx, RustManagementStmt &stmt
   }
   return ret;
 }
-
-int ObSetConfigExecutor::execute(ObExecContext &ctx, ObSetConfigStmt &stmt)
-{
-  int ret = OB_SUCCESS;
-  ObSqlExecutorCtx *task_exec_ctx = GET_SQL_EXECUTOR_CTX(ctx);
-
-  if (OB_FAIL(ret)) {
-  } else if (OB_ISNULL(task_exec_ctx)) {
-    ret = OB_NOT_INIT;
-    LOG_WARN("get task executor context failed");
-  } else if (OB_FAIL(ctx.root_command_service().admin_set_config(
-                 stmt.get_rpc_arg()))) {
-  }
-  return ret;
-}
-
-int ObResetConfigExecutor::execute(ObExecContext &ctx, ObResetConfigStmt &stmt)
-{
-  int ret = OB_SUCCESS;
-  ObSqlExecutorCtx *task_exec_ctx = GET_SQL_EXECUTOR_CTX(ctx);
-
-  if (OB_ISNULL(task_exec_ctx)) {
-    ret = OB_NOT_INIT;
-    LOG_WARN("get task executor context failed");
-  } else if (OB_FAIL(ctx.root_command_service().admin_set_config(
-                 stmt.get_rpc_arg()))) {
-  }
-  return ret;
-}
-
 
 } // end namespace sql
 } // end namespace oceanbase

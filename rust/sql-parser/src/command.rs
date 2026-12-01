@@ -210,6 +210,34 @@ pub(crate) fn kv_cache_has_name(statement: &Node) -> bool {
 pub(crate) fn kv_cache_name(statement: &Node) -> &[u8] {
     statement.children[0].children[0].text.as_bytes()
 }
+pub struct ConfigurationSyntax<'a> {
+    pub name: &'a [u8],
+    pub action: ConfigurationAction<'a>,
+}
+
+pub enum ConfigurationAction<'a> {
+    Set { value: &'a Node, comment: &'a [u8] },
+    Reset,
+}
+
+impl Node {
+    pub fn configuration(&self) -> Option<impl Iterator<Item = ConfigurationSyntax<'_>>> {
+        matches!(self.kind, Kind::SetConfig | Kind::ResetConfig).then(|| {
+            configuration_assignments(self).iter().map(|assignment| {
+                let action = if self.kind == Kind::SetConfig {
+                    ConfigurationAction::Set {
+                        value: configuration_value(assignment),
+                        comment: configuration_comment(assignment),
+                    }
+                } else {
+                    ConfigurationAction::Reset
+                };
+                ConfigurationSyntax { name: configuration_name(assignment), action }
+            })
+        })
+    }
+}
+
 pub(crate) fn configuration_assignments(statement: &Node) -> &[Node] {
     &statement.children[0].children
 }

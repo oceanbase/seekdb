@@ -1,0 +1,34 @@
+CREATE USER config_command_reader IDENTIFIED BY 'test_password';
+ALTER SYSTEM SET default_table_organization = 'heap';
+ERROR 42501: Access denied; you need (at least one of) the SUPER or ALTER SYSTEM privilege(s) for this operation
+ALTER SYSTEM RESET default_table_organization;
+ERROR 42501: Access denied; you need (at least one of) the SUPER or ALTER SYSTEM privilege(s) for this operation
+DROP USER config_command_reader;
+SELECT name, value FROM oceanbase.__all_virtual_sys_parameter_stat
+WHERE name IN ('default_table_organization', 'ob_compaction_schedule_interval') ORDER BY name;
+name	value
+default_table_organization	INDEX
+ob_compaction_schedule_interval	10s
+ALTER SYSTEM SET DEFAULT_TABLE_ORGANIZATION = 'heap' COMMENT 'native bind', ob_compaction_schedule_interval = '15s';
+SELECT name, value FROM oceanbase.__all_virtual_sys_parameter_stat
+WHERE name IN ('default_table_organization', 'ob_compaction_schedule_interval') ORDER BY name;
+name	value
+default_table_organization	heap
+ob_compaction_schedule_interval	15s
+ALTER SYSTEM SET ob_compaction_schedule_interval = '20s', default_table_organization = 'invalid';
+ERROR HY000: Operation not allowed now
+SELECT value FROM oceanbase.__all_virtual_sys_parameter_stat WHERE name = 'ob_compaction_schedule_interval';
+value
+15s
+ALTER SYSTEM SET default_table_organization = 'invalid', ob_compaction_schedule_interval = DATE '3000-99-01';
+ERROR HY000: Operation not allowed now
+ALTER SYSTEM RESET missing_command_config;
+ERROR 42000: System config unknown
+ALTER SYSTEM SET missing_command_config = 1;
+ERROR 42000: System config unknown
+ALTER SYSTEM RESET DEFAULT_TABLE_ORGANIZATION SCOPE = BOTH, ob_compaction_schedule_interval;
+SELECT name, value FROM oceanbase.__all_virtual_sys_parameter_stat
+WHERE name IN ('default_table_organization', 'ob_compaction_schedule_interval') ORDER BY name;
+name	value
+default_table_organization	INDEX
+ob_compaction_schedule_interval	120s
