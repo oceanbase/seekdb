@@ -25,7 +25,7 @@
 #include "common/ob_store_format.h"
 #include "share/scn.h"
 
-namespace storage_io { struct BlockOwner; }
+namespace oceanbase::storage_io { struct BlockOwner; }
 
 namespace oceanbase
 {

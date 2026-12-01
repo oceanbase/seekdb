@@ -18,9 +18,10 @@
 
 #include "rust/config.h"
 #include "ob_storage_object_handle.h"
-#include "storage/blocksstable/ob_block_manager.h"
+#include "storage/blocksstable/ob_storage_object_rw_info.h"
 #include "storage/meta_store/storage_meta_service.h"
 #include <algorithm>
+#include "lib/time/ob_time_utility.h"
 
 namespace oceanbase
 {
@@ -207,7 +208,7 @@ int ObStorageObjectHandle::async_write(storage_io::BlockOwner &blocks,
   int ret = OB_SUCCESS;
   if (OB_UNLIKELY(!write_info.is_valid())) {
     ret = OB_INVALID_ARGUMENT;
-  } else if (!macro_id_.is_valid()) {
+  } else if (!macro_id_.is_valid() || blocks_ != &blocks) {
     reset();
     ret = OB_INVALID_ARGUMENT;
   } else {
@@ -226,26 +227,6 @@ int ObStorageObjectHandle::async_write(storage_io::BlockOwner &blocks,
     }
   }
   return ret;
-}
-
-int ObStorageObjectHandle::async_read(const ObStorageObjectReadInfo &read_info,
-    std::unique_ptr<storage_io::CallbackAdapter> callback)
-{
-  auto *blocks = OB_SERVER_BLOCK_MGR.data_file_;
-  return blocks == nullptr ? OB_NOT_INIT : async_read(*blocks, read_info, std::move(callback));
-}
-
-int ObStorageObjectHandle::read(const ObStorageObjectReadInfo &read_info,
-    std::unique_ptr<storage_io::CallbackAdapter> callback)
-{
-  auto *blocks = OB_SERVER_BLOCK_MGR.data_file_;
-  return blocks == nullptr ? OB_NOT_INIT : read(*blocks, read_info, std::move(callback));
-}
-
-int ObStorageObjectHandle::async_write(const ObStorageObjectWriteInfo &write_info)
-{
-  auto *blocks = OB_SERVER_BLOCK_MGR.data_file_;
-  return blocks == nullptr ? OB_NOT_INIT : async_write(*blocks, write_info);
 }
 
 int ObStorageObjectHandle::wait()
@@ -288,15 +269,6 @@ int retain_block(storage_io::BlockOwner &blocks, const MacroBlockId &id, BlockHo
   return ret == OB_SUCCESS ? share_group(std::move(group), hold) : ret;
 }
 
-int retain_block(const MacroBlockId &id, BlockHold &hold)
-{
-  if (!id.is_valid()) { return OB_INVALID_ARGUMENT; }
-  const storage_io::BlockMember member{block_address(id), storage_io::BlockKind::Metadata};
-  auto group = storage_io::new_block_group();
-  const int ret = OB_SERVER_BLOCK_MGR.hold_blocks({&member, 1}, *group);
-  return ret == OB_SUCCESS ? share_group(std::move(group), hold) : ret;
-}
-
 int ObStorageObjectHandle::adopt(const MacroBlockId &id, rust::Box<storage_io::BlockGroupHandle> group)
 {
   const int ret = share_group(std::move(group), group_);
@@ -312,14 +284,6 @@ int ObStorageObjectHandle::set_macro_block_id(storage_io::BlockOwner &blocks, co
     macro_id_ = id;
     blocks_ = &blocks;
   }
-  return ret;
-}
-
-int ObStorageObjectHandle::set_macro_block_id(const MacroBlockId &id)
-{
-  if (macro_id_.is_valid()) { return OB_ERR_SYS; }
-  const int ret = retain_block(id, group_);
-  if (ret == OB_SUCCESS) { macro_id_ = id; }
   return ret;
 }
 

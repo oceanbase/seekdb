@@ -12,7 +12,6 @@ STORAGE_PUBLIC_HEADER_ROOTS = [
     "api/storage/vector/ob_i_vector_index_runtime.h",
     "blocksstable/index_block/ob_index_block_dual_meta_iterator.h",
     "blocksstable/index_block/ob_index_block_macro_iterator.h",
-    "blocksstable/ob_block_manager.h",
     "blocksstable/ob_block_sstable_struct.h",
     "blocksstable/ob_datum_range.h",
     "blocksstable/ob_datum_row.h",

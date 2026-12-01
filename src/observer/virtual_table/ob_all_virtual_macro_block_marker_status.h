@@ -21,10 +21,7 @@
 #include "sql/ob_scanner.h"
 #include "common/row/ob_row.h"
 #include "storage/blocksstable/ob_block_sstable_struct.h"
-namespace storage_io
-{
-struct BlockOwner;
-}
+namespace oceanbase::storage_io { struct BlockOwner; }
 
 namespace oceanbase
 {

@@ -31,10 +31,7 @@
 #include "query/command/ob_local_command_service.h"
 #include "rootserver/ob_rootserver_local_runtime.h"
 
-namespace storage_io
-{
-struct BlockOwner;
-}
+namespace oceanbase::storage_io { struct BlockOwner; }
 
 namespace oceanbase
 {

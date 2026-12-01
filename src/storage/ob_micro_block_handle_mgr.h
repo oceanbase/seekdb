@@ -17,7 +17,8 @@
 #ifndef OB_MICRO_BLOCK_HANDLE_MGR_H_
 #define OB_MICRO_BLOCK_HANDLE_MGR_H_
 
-#include "blocksstable/ob_block_manager.h"
+#include "storage/blocksstable/ob_storage_object_handle.h"
+#include "storage/blocksstable/ob_storage_object_rw_info.h"
 #include "blocksstable/ob_block_sstable_struct.h"
 #include "blocksstable/ob_imicro_block_reader.h"
 #include "blocksstable/ob_macro_block_reader.h"

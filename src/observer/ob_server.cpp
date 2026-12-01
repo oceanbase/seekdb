@@ -67,7 +67,7 @@ namespace oceanbase { namespace observer { common::ObILobReadService * ObServer:
 #include "storage/tx/ob_ts_mgr.h"
 #include "storage/ob_file_system_router.h"
 #include "sql/engine/px/ob_px_target_monitor.h"
-#include "storage/blocksstable/ob_block_manager.h"
+#include "storage/blocksstable/ob_storage_object_handle.h"
 #include "storage/ob_tablet_autoincrement_service.h"
 #include "storage/tx_storage/ob_memstore_freezer.h"
 #include "storage/memtable/ob_lock_wait_mgr.h"
@@ -1119,10 +1119,6 @@ void ObServer::destroy()
     FLOG_INFO("begin to destroy query retry ctrl");
     ObQueryRetryCtrl::destroy();
     FLOG_INFO("query retry ctrl destroy");
-
-    FLOG_INFO("begin to destroy storage object mgr");
-    OB_SERVER_BLOCK_MGR.destroy();
-    FLOG_INFO("storage object mgr destroyed");
 
     FLOG_INFO("begin to destroy server startup task handler");
     startup_accel_handler_.destroy();
@@ -2504,7 +2500,6 @@ int ObServer::init_storage()
   }
   if (OB_SUCC(ret)) {
     if (OB_FAIL(OB_STORE_CACHE.init(storage_env_.bf_cache_miss_count_threshold_))) {
-    } else if (OB_FAIL(OB_SERVER_BLOCK_MGR.init(*block_file_))) {
     } else if (OB_FAIL(disk_usage_report_task_.init(sql_proxy_))) {
     }
   }

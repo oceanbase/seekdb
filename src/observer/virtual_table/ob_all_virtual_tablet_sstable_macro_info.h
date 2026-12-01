@@ -30,10 +30,7 @@
 #include "observer/omt/ob_server_runtime_controller.h"
 #include "storage/meta_mem/ob_tablet_handle.h"
 
-namespace storage_io
-{
-struct BlockOwner;
-}
+namespace oceanbase::storage_io { struct BlockOwner; }
 
 namespace oceanbase
 {

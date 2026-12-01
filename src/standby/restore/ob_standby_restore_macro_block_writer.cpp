@@ -15,7 +15,9 @@
  */
 
 #define USING_LOG_PREFIX STORAGE
-#include "storage/blocksstable/ob_block_manager.h"
+#include "storage/blocksstable/ob_storage_object_handle.h"
+#include "storage/blocksstable/ob_storage_object_rw_info.h"
+#include "storage/blocksstable/ob_block_sstable_struct.h"
 #include "ob_standby_restore_macro_block_writer.h"
 
 namespace oceanbase
@@ -160,7 +162,7 @@ int ObStandbyRestoreMacroBlockWriter::process(
           ret = OB_INVALID_ARGUMENT;
           STORAGE_LOG(ERROR, "invalid macro id (id is default)", K(ret), K(macro_id),
               K(read_data), K_(tenant_id), K_(ls_id), K_(tablet_id), K_(copy_id), KPC_(sstable_param));
-        } else if (OB_FAIL(copied_ctx.add_macro_block_id(macro_id))) {
+        } else if (OB_FAIL(copied_ctx.add_macro_block_id(*blocks_, macro_id))) {
           STORAGE_LOG(ERROR, "fail to add macro id", K(ret), K(macro_id), K_(tenant_id),
               K_(ls_id), K_(tablet_id), K_(copy_id), KPC_(sstable_param));
         } else if (OB_FAIL(index_block_rebuilder_->append_macro_row(*read_data.macro_meta_))) {

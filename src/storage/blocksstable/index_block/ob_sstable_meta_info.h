@@ -24,7 +24,7 @@
 #include "storage/blocksstable/ob_block_sstable_struct.h"
 #include "storage/blocksstable/ob_imicro_block_reader.h"
 
-namespace storage_io { struct BlockOwner; }
+namespace oceanbase::storage_io { struct BlockOwner; }
 
 namespace oceanbase
 {

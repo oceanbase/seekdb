@@ -61,12 +61,10 @@ int check_block_space(storage_io::BlockOwner &blocks, int64_t required_size, boo
 
 using BlockHold = std::shared_ptr<rust::Box<storage_io::BlockGroupHandle>>;
 int retain_block(storage_io::BlockOwner &blocks, const MacroBlockId &id, BlockHold &hold);
-int retain_block(const MacroBlockId &id, BlockHold &hold);
 
 class ObStorageObjectHandle final
 {
   // for call set_macro_block_id
-  friend class ObBlockManager;
   friend class ObSharedMacroBlockMgr;
   friend class storage::ObBloomFilterBuildTask; // keeps the macro block alive while the task is queued
   friend class storage::ObDDLMacroHandle;
@@ -101,11 +99,6 @@ public:
   int read(storage_io::BlockOwner &blocks, const ObStorageObjectReadInfo &read_info,
       std::unique_ptr<storage_io::CallbackAdapter> callback = nullptr);
   int async_write(storage_io::BlockOwner &blocks, const ObStorageObjectWriteInfo &write_info);
-  int async_read(const ObStorageObjectReadInfo &read_info,
-      std::unique_ptr<storage_io::CallbackAdapter> callback = nullptr);
-  int read(const ObStorageObjectReadInfo &read_info,
-      std::unique_ptr<storage_io::CallbackAdapter> callback = nullptr);
-  int async_write(const ObStorageObjectWriteInfo &write_info);
   int wait();
   int get_io_time_us(int64_t &io_time_us) const;
   TO_STRING_KV(K_(macro_id), K_(io_handle));
@@ -113,7 +106,6 @@ public:
 private:
   int adopt(const MacroBlockId &id, rust::Box<storage_io::BlockGroupHandle> group);
   int set_macro_block_id(storage_io::BlockOwner &blocks, const MacroBlockId &macro_block_id);
-  int set_macro_block_id(const MacroBlockId &macro_block_id);
   void report_bad_block(int error_type) const;
 
   BlockHold group_;

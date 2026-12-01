@@ -22,7 +22,7 @@
 #include "lib/allocator/ob_allocator.h"
 #include "lib/oblog/ob_log.h"
 
-namespace storage_io { class BlockOwner; }
+namespace oceanbase::storage_io { struct BlockOwner; }
 
 namespace oceanbase
 {
@@ -78,8 +78,6 @@ void ObTabletObjLoadHelper::free(common::ObIAllocator &allocator, T *&ptr)
   }
 }
 } // namespace storage
-} // namespace storage_io { class BlockOwner; }
-
-namespace oceanbase
+} // namespace oceanbase
 
 #endif // OCEANBASE_STORAGE_OB_TABLET_OBJ_LOAD_HELPER

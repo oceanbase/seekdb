@@ -19,10 +19,7 @@
 
 #include "observer/virtual_table/ob_virtual_table_scanner_iterator.h"  // ObVirtualTableScannerIterator
 
-namespace storage_io
-{
-struct BlockOwner;
-}
+namespace oceanbase::storage_io { struct BlockOwner; }
 
 namespace oceanbase
 {

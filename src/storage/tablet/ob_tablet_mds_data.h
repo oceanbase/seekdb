@@ -28,7 +28,7 @@
 #include "storage/tablet/ob_tablet_member_wrapper.h"
 #include "storage/tablet/ob_tablet_full_medium_info.h"
 
-namespace storage_io { class BlockOwner; }
+namespace oceanbase::storage_io { struct BlockOwner; }
 
 namespace oceanbase
 {

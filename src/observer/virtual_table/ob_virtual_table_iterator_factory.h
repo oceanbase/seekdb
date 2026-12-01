@@ -23,10 +23,7 @@
 #include "share/config/ob_server_config.h"
 #include "sql/engine/table/ob_i_virtual_table_iterator_factory.h"
 
-namespace storage_io
-{
-struct BlockOwner;
-}
+namespace oceanbase::storage_io { struct BlockOwner; }
 
 namespace oceanbase
 {

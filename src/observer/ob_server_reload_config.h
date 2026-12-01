@@ -21,10 +21,7 @@
 #include "share/config/ob_server_config.h"
 #include "share/ob_server_struct.h"
 
-namespace storage_io
-{
-struct BlockOwner;
-}
+namespace oceanbase::storage_io { struct BlockOwner; }
 
 namespace oceanbase
 {

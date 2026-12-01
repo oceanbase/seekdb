@@ -17,7 +17,8 @@
 #ifndef OCEANBASE_STORAGE_STANDBY_RESTORE_MACRO_BLOCK_WRITER_
 #define OCEANBASE_STORAGE_STANDBY_RESTORE_MACRO_BLOCK_WRITER_
 
-#include "storage/blocksstable/ob_block_manager.h"
+#include "storage/blocksstable/ob_storage_object_handle.h"
+#include "storage/blocksstable/ob_storage_object_rw_info.h"
 #include "storage/blocksstable/ob_block_sstable_struct.h"
 #include "storage/blocksstable/ob_macro_block_struct.h"
 #include "storage/blocksstable/ob_macro_block_checker.h"
