@@ -60,6 +60,9 @@ use crate::role_activation::{
     AccountLookup as RoleLookup, ActivationScope, MemberRoles, RoleAccount, RoleActivation,
     RoleActivationError, RoleActivationService, RoleCatalog, SessionRole,
 };
+use crate::role_membership::{
+    MembershipCatalog, MembershipChange, MembershipError, MembershipService,
+};
 use crate::routine_definition::{
     BindError as RoutineDefinitionError, CreateRoutine, RoutineActor, RoutineCreationService,
     RoutineDefiner, RoutineDefinitionCapability, RoutineOutcome, RoutineSubmission,
@@ -466,6 +469,23 @@ mod ffi {
         subject: &'a [u8],
     }
 
+    struct MembershipMemberFact {
+        code: i32,
+        found: bool,
+        id: u64,
+    }
+
+    enum RoleMembershipStatus {
+        Bound,
+        WrongStatement,
+        CatalogError,
+        UnknownAccount,
+        WarnUnknown,
+        Circular,
+        EmptyRoles,
+        RoleListFull,
+    }
+
     enum RoleCatalogState {
         Found,
         Missing,
@@ -492,7 +512,7 @@ mod ffi {
         RoleNotGranted,
     }
 
-    struct RoleActivationDiagnostic {
+    struct RoleDiagnostic {
         name: Vec<u8>,
         host: Vec<u8>,
         member_name: Vec<u8>,
@@ -1323,6 +1343,34 @@ mod ffi {
             account: &Node,
         ) -> UserIdentityFact;
         fn check_account_password(ctx: Pin<&mut ObResolverParams>, password: &[u8]) -> i32;
+        fn resolve_membership_member(
+            ctx: Pin<&mut ObResolverParams>,
+            spec: &Node,
+        ) -> RoleCatalogEntry;
+        fn lookup_membership_member(
+            ctx: Pin<&mut ObResolverParams>,
+            name: AccountLookup<'_>,
+            revoke: bool,
+        ) -> MembershipMemberFact;
+        fn lookup_membership_role(ctx: Pin<&mut ObResolverParams>, spec: &Node)
+            -> RoleCatalogEntry;
+        fn revoke_role_limit() -> usize;
+        fn require_membership_context(ctx: Pin<&mut ObResolverParams>) -> i32;
+        fn authorize_role_membership(ctx: Pin<&mut ObResolverParams>, roles: &[u64]) -> i32;
+        fn grant_role_membership(
+            ctx: &ObExecContext,
+            roles: &[AccountLookup<'_>],
+            members: &[AccountLookup<'_>],
+            admin_option: bool,
+            ddl_sql: &[u8],
+        ) -> i32;
+        fn revoke_role_membership(
+            ctx: &ObExecContext,
+            roles: &[u64],
+            member: u64,
+            ddl_sql: &[u8],
+        ) -> i32;
+
         fn role_activation_actor(ctx: &ObResolverParams) -> u64;
         fn read_role_session_member(ctx: &ObResolverParams) -> RoleCatalogEntry;
         fn lookup_default_role_member(
@@ -1566,6 +1614,20 @@ mod ffi {
             retry_at_executor: bool,
         ) -> TaskWaitResult;
 
+        type RoleMembershipBinding;
+        fn bind_role_membership(
+            statement: &Node,
+            ctx: Pin<&mut ObResolverParams>,
+        ) -> Box<RoleMembershipBinding>;
+        fn role_membership_status(self: &RoleMembershipBinding) -> RoleMembershipStatus;
+        fn role_membership_code(self: &RoleMembershipBinding) -> i32;
+        fn role_membership_diagnostic(self: &RoleMembershipBinding) -> RoleDiagnostic;
+        fn execute_role_membership(
+            self: &RoleMembershipBinding,
+            ctx: &ObExecContext,
+            ddl_sql: &[u8],
+        ) -> i32;
+
         type RoleActivationBinding;
         fn bind_role_activation(
             statement: &Node,
@@ -1573,7 +1635,7 @@ mod ffi {
         ) -> Box<RoleActivationBinding>;
         fn role_activation_status(self: &RoleActivationBinding) -> RoleActivationStatus;
         fn role_activation_code(self: &RoleActivationBinding) -> i32;
-        fn role_activation_diagnostic(self: &RoleActivationBinding) -> RoleActivationDiagnostic;
+        fn role_activation_diagnostic(self: &RoleActivationBinding) -> RoleDiagnostic;
         fn session_role_activation(self: &RoleActivationBinding) -> bool;
         fn execute_role_activation(
             self: &RoleActivationBinding,
@@ -4538,23 +4600,43 @@ fn user_tls_input(tls: &TlsPolicy) -> ffi::UserTlsInput<'_> {
 
 struct RoleCatalogWire<'a>(Pin<&'a mut ffi::ObResolverParams>);
 
-fn member_roles(fact: ffi::RoleCatalogEntry) -> Result<RoleLookup<MemberRoles>, i32> {
+fn role_lookup<T>(
+    fact: ffi::RoleCatalogEntry,
+    found: impl FnOnce(RoleAccount, Vec<u64>) -> T,
+) -> Result<RoleLookup<T>, i32> {
     service_result(fact.code)?;
     let account = Account {
         name: fact.name.into_boxed_slice(),
         host: fact.host.into_boxed_slice(),
     };
     match fact.state {
-        ffi::RoleCatalogState::Found => Ok(RoleLookup::Found(MemberRoles {
-            member: RoleAccount {
+        ffi::RoleCatalogState::Found => Ok(RoleLookup::Found(found(
+            RoleAccount {
                 id: fact.id,
                 account,
             },
-            granted: fact.granted,
-        })),
+            fact.granted,
+        ))),
         ffi::RoleCatalogState::Missing => Ok(RoleLookup::Missing(account)),
         ffi::RoleCatalogState::Empty => Ok(RoleLookup::Empty(account)),
         _ => Err(ERR_UNEXPECTED),
+    }
+}
+
+fn member_roles(fact: ffi::RoleCatalogEntry) -> Result<RoleLookup<MemberRoles>, i32> {
+    role_lookup(fact, |member, granted| MemberRoles { member, granted })
+}
+
+fn role_account(fact: ffi::RoleCatalogEntry) -> Result<RoleLookup<RoleAccount>, i32> {
+    role_lookup(fact, |role, _| role)
+}
+
+fn role_diagnostic(account: Option<&Account>, member: Option<&Account>) -> ffi::RoleDiagnostic {
+    ffi::RoleDiagnostic {
+        name: account.map_or_else(Vec::new, |account| account.name.to_vec()),
+        host: account.map_or_else(Vec::new, |account| account.host.to_vec()),
+        member_name: member.map_or_else(Vec::new, |member| member.name.to_vec()),
+        member_host: member.map_or_else(Vec::new, |member| member.host.to_vec()),
     }
 }
 
@@ -4585,11 +4667,7 @@ impl RoleCatalog for RoleCatalogWire<'_> {
     }
 
     fn role(&mut self, spec: &Node) -> Result<RoleLookup<RoleAccount>, i32> {
-        match member_roles(ffi::lookup_activation_role(self.0.as_mut(), spec))? {
-            RoleLookup::Found(role) => Ok(RoleLookup::Found(role.member)),
-            RoleLookup::Missing(name) => Ok(RoleLookup::Missing(name)),
-            RoleLookup::Empty(name) => Ok(RoleLookup::Empty(name)),
-        }
+        role_account(ffi::lookup_activation_role(self.0.as_mut(), spec))
     }
 
     fn check_default_role_privilege(&mut self, external: bool) -> Result<(), i32> {
@@ -4600,12 +4678,12 @@ impl RoleCatalog for RoleCatalogWire<'_> {
     }
 }
 
-struct RoleActivationWire<'a> {
+struct RoleCommandWire<'a> {
     ctx: &'a ffi::ObExecContext,
     ddl_sql: &'a [u8],
 }
 
-impl RoleActivationService for RoleActivationWire<'_> {
+impl RoleActivationService for RoleCommandWire<'_> {
     type Error = i32;
 
     fn session_roles(&mut self) -> Result<Vec<SessionRole>, i32> {
@@ -4684,7 +4762,7 @@ impl RoleActivationBinding {
         }
     }
 
-    fn role_activation_diagnostic(&self) -> ffi::RoleActivationDiagnostic {
+    fn role_activation_diagnostic(&self) -> ffi::RoleDiagnostic {
         use RoleActivationError::*;
         let (account, member) = match &self.0 {
             Err(
@@ -4696,12 +4774,7 @@ impl RoleActivationBinding {
             Err(RoleNotGranted { role, member }) => (Some(role), Some(member)),
             _ => (None, None),
         };
-        ffi::RoleActivationDiagnostic {
-            name: account.map_or_else(Vec::new, |account| account.name.to_vec()),
-            host: account.map_or_else(Vec::new, |account| account.host.to_vec()),
-            member_name: member.map_or_else(Vec::new, |member| member.name.to_vec()),
-            member_host: member.map_or_else(Vec::new, |member| member.host.to_vec()),
-        }
+        role_diagnostic(account, member)
     }
 
     fn session_role_activation(&self) -> bool {
@@ -4711,7 +4784,142 @@ impl RoleActivationBinding {
     fn execute_role_activation(&self, ctx: &ffi::ObExecContext, ddl_sql: &[u8]) -> i32 {
         match &self.0 {
             Ok(Some(request)) => request
-                .execute(&mut RoleActivationWire { ctx, ddl_sql })
+                .execute(&mut RoleCommandWire { ctx, ddl_sql })
+                .err()
+                .unwrap_or(0),
+            _ => ERR_UNEXPECTED,
+        }
+    }
+}
+
+impl MembershipCatalog for RoleCatalogWire<'_> {
+    type Error = i32;
+
+    fn member_names(&mut self, nodes: &[Node]) -> Result<Vec<Account>, i32> {
+        nodes
+            .iter()
+            .map(|spec| {
+                let account = ffi::resolve_membership_member(self.0.as_mut(), spec);
+                service_result(account.code)?;
+                Ok(Account {
+                    name: account.name.into_boxed_slice(),
+                    host: account.host.into_boxed_slice(),
+                })
+            })
+            .collect()
+    }
+
+    fn grant_member(&mut self, name: &Account) -> Result<Option<u64>, i32> {
+        let fact = ffi::lookup_membership_member(self.0.as_mut(), bound_account(name), false);
+        service_result(fact.code)?;
+        Ok(fact.found.then_some(fact.id))
+    }
+
+    fn revoke_member(&mut self, name: &Account) -> Result<Option<u64>, i32> {
+        let fact = ffi::lookup_membership_member(self.0.as_mut(), bound_account(name), true);
+        service_result(fact.code)?;
+        Ok(fact.found.then_some(fact.id))
+    }
+
+    fn role(&mut self, spec: &Node) -> Result<RoleLookup<RoleAccount>, i32> {
+        role_account(ffi::lookup_membership_role(self.0.as_mut(), spec))
+    }
+
+    fn revoke_role_limit(&self) -> usize {
+        ffi::revoke_role_limit()
+    }
+
+    fn require_sql_context(&mut self) -> Result<(), i32> {
+        service_result(ffi::require_membership_context(self.0.as_mut()))
+    }
+
+    fn authorize(&mut self, roles: &[u64]) -> Result<(), i32> {
+        service_result(ffi::authorize_role_membership(self.0.as_mut(), roles))
+    }
+}
+
+impl MembershipService for RoleCommandWire<'_> {
+    type Error = i32;
+
+    fn grant_roles(
+        &mut self,
+        roles: &[Account],
+        members: &[Account],
+        admin_option: bool,
+    ) -> Result<(), i32> {
+        let roles: Vec<_> = roles.iter().map(bound_account).collect();
+        let members: Vec<_> = members.iter().map(bound_account).collect();
+        service_result(ffi::grant_role_membership(
+            self.ctx,
+            &roles,
+            &members,
+            admin_option,
+            self.ddl_sql,
+        ))
+    }
+
+    fn revoke_roles(&mut self, roles: &[u64], member: u64) -> Result<(), i32> {
+        service_result(ffi::revoke_role_membership(
+            self.ctx,
+            roles,
+            member,
+            self.ddl_sql,
+        ))
+    }
+}
+
+struct RoleMembershipBinding(Result<Option<MembershipChange>, MembershipError<i32>>);
+
+fn bind_role_membership(
+    statement: &Node,
+    ctx: Pin<&mut ffi::ObResolverParams>,
+) -> Box<RoleMembershipBinding> {
+    Box::new(RoleMembershipBinding(MembershipChange::bind(
+        statement,
+        &mut RoleCatalogWire(ctx),
+    )))
+}
+
+impl RoleMembershipBinding {
+    fn role_membership_status(&self) -> ffi::RoleMembershipStatus {
+        use ffi::RoleMembershipStatus as Status;
+        use MembershipError::*;
+        match &self.0 {
+            Ok(Some(MembershipChange::WarnUnknown(_))) => Status::WarnUnknown,
+            Ok(Some(_)) => Status::Bound,
+            Ok(None) => Status::WrongStatement,
+            Err(Catalog(_)) => Status::CatalogError,
+            Err(UnknownAccount(_)) => Status::UnknownAccount,
+            Err(Circular { .. }) => Status::Circular,
+            Err(EmptyRoles) => Status::EmptyRoles,
+            Err(RoleListFull) => Status::RoleListFull,
+        }
+    }
+
+    fn role_membership_code(&self) -> i32 {
+        match self.0 {
+            Err(MembershipError::Catalog(code)) => code,
+            _ => ERR_UNEXPECTED,
+        }
+    }
+
+    fn role_membership_diagnostic(&self) -> ffi::RoleDiagnostic {
+        match &self.0 {
+            Err(MembershipError::UnknownAccount(account))
+            | Ok(Some(MembershipChange::WarnUnknown(account))) => {
+                role_diagnostic(Some(account), None)
+            }
+            Err(MembershipError::Circular { role, member }) => {
+                role_diagnostic(Some(role), Some(member))
+            }
+            _ => role_diagnostic(None, None),
+        }
+    }
+
+    fn execute_role_membership(&self, ctx: &ffi::ObExecContext, ddl_sql: &[u8]) -> i32 {
+        match &self.0 {
+            Ok(Some(request)) => request
+                .execute(&mut RoleCommandWire { ctx, ddl_sql })
                 .err()
                 .unwrap_or(0),
             _ => ERR_UNEXPECTED,

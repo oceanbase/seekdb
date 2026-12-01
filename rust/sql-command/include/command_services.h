@@ -159,6 +159,17 @@ struct NewUserInput;
 struct UserTlsInput;
 struct UserConnectionLimits;
 struct RoleCatalogEntry;
+struct MembershipMemberFact;
+RoleCatalogEntry resolve_membership_member(ObResolverParams &ctx, const peg::Node &spec) noexcept;
+MembershipMemberFact lookup_membership_member(ObResolverParams &ctx, AccountLookup name, bool revoke) noexcept;
+RoleCatalogEntry lookup_membership_role(ObResolverParams &ctx, const peg::Node &spec) noexcept;
+size_t revoke_role_limit() noexcept;
+int32_t require_membership_context(ObResolverParams &ctx) noexcept;
+int32_t authorize_role_membership(ObResolverParams &ctx, rust::Slice<const uint64_t> roles) noexcept;
+int32_t grant_role_membership(const ObExecContext &ctx, rust::Slice<const AccountLookup> roles,
+    rust::Slice<const AccountLookup> members, bool admin_option, rust::Slice<const uint8_t> ddl_sql) noexcept;
+int32_t revoke_role_membership(const ObExecContext &ctx, rust::Slice<const uint64_t> roles,
+    uint64_t member, rust::Slice<const uint8_t> ddl_sql) noexcept;
 struct SessionRoles;
 enum class DefaultRoleSelection : uint8_t;
 uint64_t role_activation_actor(const ObResolverParams &ctx) noexcept;

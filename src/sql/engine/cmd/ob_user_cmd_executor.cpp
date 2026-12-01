@@ -25,6 +25,7 @@
 #include "sql/resolver/dcl/account_lock_stmt.h"
 #include "sql/resolver/dcl/ob_alter_user_role_stmt.h"
 #include "sql/resolver/dcl/ob_set_password_stmt.h"
+#include "sql/resolver/dcl/role_membership_stmt.h"
 #include "sql/engine/ob_exec_context.h"
 #include "sql/syntax.h"
 
@@ -458,6 +459,20 @@ int AccountLockExecutor::execute(ObExecContext &ctx, AccountLockStmt &stmt)
   return ret;
 }
 
+int RoleMembershipExecutor::execute(ObExecContext &ctx, RoleMembershipStmt &stmt)
+{
+  int ret = OB_SUCCESS;
+  const auto *request = stmt.request();
+  if (OB_ISNULL(GET_SQL_EXECUTOR_CTX(ctx))) {
+    ret = OB_NOT_INIT;
+  } else if (OB_ISNULL(request) || OB_ISNULL(stmt.get_query_ctx())) {
+    ret = OB_ERR_UNEXPECTED;
+  } else {
+    ret = request->execute_role_membership(ctx, sql_bytes(stmt.get_ddl_arg().ddl_stmt_str_));
+  }
+  return ret;
+}
+
 int RoleActivationExecutor::execute(ObExecContext &ctx, RoleActivationStmt &stmt)
 {
   int ret = OB_SUCCESS;
@@ -474,6 +489,70 @@ int RoleActivationExecutor::execute(ObExecContext &ctx, RoleActivationStmt &stmt
 
 namespace command
 {
+int32_t grant_role_membership(const ObExecContext &ctx, rust::Slice<const AccountLookup> roles,
+    rust::Slice<const AccountLookup> members, bool admin_option, rust::Slice<const uint8_t> ddl_sql) noexcept
+{
+  int ret = OB_SUCCESS;
+  const auto *session = ctx.get_my_session();
+  ObGrantArg request;
+  ObArenaAllocator allocator;
+  if (OB_ISNULL(session) || OB_ISNULL(GCTX.schema_service_)) {
+    ret = OB_NOT_INIT;
+  } else if (members.empty() || roles.empty()) {
+    ret = OB_ERR_UNEXPECTED;
+  } else {
+    request.object_type_ = ObObjectType::INVALID;
+    request.grantor_id_ = OB_INVALID_ID;
+    request.has_create_user_priv_ = session->get_user_priv_set() & OB_PRIV_CREATE_USER;
+    request.is_inner_ = session->is_inner();
+    request.ddl_stmt_str_ = syntax_text(ddl_sql);
+    request.option_ = admin_option ? ADMIN_OPTION : NO_OPTION;
+    OZ(request.roles_.push_back(syntax_text(members[0].name)));
+    OZ(request.roles_.push_back(syntax_text(members[0].host)));
+    for (size_t i = 1; OB_SUCC(ret) && i < members.size(); ++i) {
+      OZ(request.remain_roles_.push_back(syntax_text(members[i].name)));
+      OZ(request.remain_roles_.push_back(syntax_text(members[i].host)));
+    }
+    for (const auto &role : roles) {
+      if (OB_FAIL(ret)) {
+        break;
+      }
+      OZ(request.roles_.push_back(syntax_text(role.name)));
+      OZ(request.roles_.push_back(syntax_text(role.host)));
+    }
+    ObSchemaGetterGuard guard;
+    const ObUserInfo *actor = nullptr;
+    OZ(GCTX.schema_service_->get_runtime_schema_guard(guard));
+    OZ(guard.get_user_info(session->get_priv_user_id(), actor));
+    if (OB_SUCC(ret) && actor != nullptr) {
+      OZ(ob_write_string(allocator, actor->get_user_name_str(), request.grantor_));
+      OZ(ob_write_string(allocator, actor->get_host_name_str(), request.grantor_host_));
+    }
+    const int reset_code = guard.reset();
+    if (OB_SUCC(ret)) {
+      ret = reset_code;
+    }
+    OZ(share::local_ddl_serial_call([&] { return ctx.root_command_service().grant(request); }));
+  }
+  return ret;
+}
+
+int32_t revoke_role_membership(const ObExecContext &ctx, rust::Slice<const uint64_t> roles,
+    uint64_t member, rust::Slice<const uint8_t> ddl_sql) noexcept
+{
+  int ret = OB_SUCCESS;
+  ObRevokeUserArg request;
+  request.ddl_stmt_str_ = syntax_text(ddl_sql);
+  request.user_id_ = member;
+  for (const auto role : roles) {
+    if (OB_FAIL(request.role_ids_.push_back(role))) {
+      break;
+    }
+  }
+  OZ(share::local_ddl_serial_call([&] { return ctx.root_command_service().revoke_user(request); }));
+  return ret;
+}
+
 SessionRoles read_session_role_defaults(const ObExecContext &ctx) noexcept
 {
   int ret = OB_SUCCESS;

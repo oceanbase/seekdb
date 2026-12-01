@@ -29,7 +29,6 @@ ObGrantStmt::ObGrantStmt(ObIAllocator *name_pool)
       need_create_user_(false),
       need_create_user_priv_(false),
       user_name_set_(),
-      role_name_set_(),
       object_id_(OB_INVALID_ID),
       grantor_id_(OB_INVALID_ID),
       option_(0),
@@ -66,11 +65,6 @@ int ObGrantStmt::add_user(const common::ObString &user_name,
   }
   return ret;
 }
-
-
-// Pust the first user_name and host_name into role[0] and role[1]
-// And the rest of user_names and host_names shall be saved in remain_roles
-// The remain_roles is used to keep compatibility with previous logic
 
 
 int64_t ObGrantStmt::to_string(char *buf, const int64_t buf_len) const

@@ -29,7 +29,6 @@ namespace sql
 ObRevokeStmt::ObRevokeStmt(ObIAllocator *name_pool)
     : AccessPrivilegeStmt(name_pool),
       revoke_all_(false),
-      role_id_set_(),
       obj_id_(),
       obj_type_(),
       grantor_id_(),
@@ -56,25 +55,9 @@ int ObRevokeStmt::add_user(const uint64_t user_id)
   return ret;
 }
 
-int ObRevokeStmt::add_role(const uint64_t role_id)
-{
-  int ret = OB_SUCCESS;
-  if (OB_HASH_EXIST == role_id_set_.exist_refactored(role_id)) {
-    ret = OB_PRIV_DUP;
-  } else if (OB_FAIL(role_id_set_.set_refactored(role_id))) {
-  } else if (OB_FAIL(user_arg_.role_ids_.push_back(role_id))) {
-  }
-  return ret;
-}
-
 const ObIArray<uint64_t>& ObRevokeStmt::get_users() const
 {
   return users_;
-}
-
-const ObIArray<uint64_t>& ObRevokeStmt::get_roles() const
-{
-  return user_arg_.role_ids_;
 }
 
 int64_t ObRevokeStmt::to_string(char *buf, const int64_t buf_len) const

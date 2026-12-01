@@ -1,0 +1,25 @@
+CREATE ROLE membership_role, membership_child;
+CREATE USER membership_a, membership_b, membership_operator;
+GRANT SELECT ON test.* TO membership_operator;
+GRANT membership_role, membership_role TO membership_a, membership_a, membership_b WITH ADMIN OPTION;
+GRANT membership_role TO membership_child;
+--error 4027
+GRANT membership_role TO membership_role;
+--error 4027
+GRANT membership_child TO membership_role;
+--error 3523
+GRANT membership_role TO membership_absent;
+SELECT FROM_USER, TO_USER, WITH_ADMIN_OPTION FROM mysql.role_edges WHERE FROM_USER = 'membership_role' ORDER BY TO_USER;
+connect (unauthorized_membership,localhost,membership_operator,,test,$MASTER_MYPORT);
+--error 1227
+GRANT membership_role TO membership_operator;
+disconnect unauthorized_membership;
+connection default;
+REVOKE IF EXISTS membership_absent, membership_role FROM membership_a;
+REVOKE membership_role FROM membership_a, membership_absent IGNORE UNKNOWN USER;
+SELECT COUNT(*) AS held_after_warning FROM mysql.role_edges WHERE FROM_USER = 'membership_role' AND TO_USER = 'membership_a';
+REVOKE membership_role, membership_role FROM membership_a, membership_a, membership_b;
+SELECT FROM_USER, TO_USER, WITH_ADMIN_OPTION FROM mysql.role_edges WHERE FROM_USER = 'membership_role' ORDER BY TO_USER;
+DROP USER membership_a, membership_b, membership_operator;
+REVOKE membership_role FROM membership_child;
+DROP ROLE membership_child, membership_role;

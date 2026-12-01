@@ -16,6 +16,7 @@ use sql_parser::{AccountPrincipal, Node};
 
 pub(crate) const DEFAULT_HOST: &[u8] = b"%";
 
+#[derive(Clone)]
 pub struct Account {
     pub name: Box<[u8]>,
     pub host: Box<[u8]>,

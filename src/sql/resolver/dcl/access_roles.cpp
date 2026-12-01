@@ -18,8 +18,7 @@
 
 #include "sql/resolver/dcl/access_control_common.h"
 #include "sql/resolver/dcl/ob_alter_user_role_stmt.h"
-#include "sql/resolver/dcl/ob_grant_stmt.h"
-#include "sql/resolver/dcl/ob_revoke_stmt.h"
+#include "sql/resolver/dcl/role_membership_stmt.h"
 #include "sql/engine/ob_exec_context.h"
 #include "sql/syntax.h"
 
@@ -39,160 +38,57 @@ int role_sql_context(ObResolverParams &params, ObSqlCtx *&context)
   return ret;
 }
 
-int resolve_grant_roles(const peg::Node &node, ObResolverParams &params, ObStmt *&stmt)
+int resolve_role_membership(const peg::Node &node, ObResolverParams &params, ObStmt *&stmt)
 {
   int ret = OB_SUCCESS;
-  ObGrantStmt *granted = nullptr;
-  OZ (create_resolved_statement(params, granted));
-  if (OB_SUCC(ret)) {
-    granted->set_stmt_type(stmt::T_GRANT_ROLE);
-    auto &args = static_cast<obcall::ObGrantArg &>(granted->get_ddl_arg());
-    ObSArray<ObString> names;
-    ObSArray<ObString> hosts;
-    ObArray<uint64_t> grantees;
-    ObSEArray<uint64_t, 4> roles;
-    for (const auto &account : peg::access_accounts(node)) {
-      if (OB_FAIL(ret)) { break; }
-      ObString name;
-      ObString host;
-      OZ (resolve_account(account, params, AccountNameMode::Verbatim, name, host));
-      OZ (check_plugin(account, params, true));
-      OZ (names.push_back(name));
-      OZ (hosts.push_back(host));
-    }
-    for (int64_t i = 0; OB_SUCC(ret) && i < names.count(); ++i) {
-      const ObUserInfo *user = nullptr;
-      const ObString &name = names.at(i);
-      const ObString &host = hosts.at(i);
-      OZ (params.schema_checker_->get_user_info(name, host, user));
-      if (ret == OB_USER_NOT_EXIST || user == nullptr) {
-        ret = OB_ERR_UNKNOWN_AUTHID;
-        LOG_USER_ERROR(OB_ERR_UNKNOWN_AUTHID, name.length(), name.ptr(), host.length(), host.ptr());
-      }
-      if (OB_SUCC(ret) && !has_exist_in_array(grantees, user->get_user_id())) {
-        if (args.roles_.empty()) {
-          OZ (args.roles_.push_back(name));
-          OZ (args.roles_.push_back(host));
-        } else {
-          OZ (args.remain_roles_.push_back(name));
-          OZ (args.remain_roles_.push_back(host));
-        }
-        OZ (grantees.push_back(user->get_user_id()));
-        OZ (granted->add_grantee(name));
-      }
-    }
-    ObSqlCtx *context = nullptr;
-    OZ (role_sql_context(params, context));
-    for (const auto &account : peg::access_roles(node)) {
-      if (OB_FAIL(ret)) { break; }
-      ObString name;
-      ObString host;
-      const ObUserInfo *role = nullptr;
-      OZ (resolve_role_account(account, params, name, host));
-      OZ (params.schema_checker_->get_user_info(name, host, role));
-      if (ret == OB_USER_NOT_EXIST || role == nullptr) {
-        ret = OB_ERR_UNKNOWN_AUTHID;
-        LOG_USER_ERROR(OB_ERR_UNKNOWN_AUTHID, name.length(), name.ptr(), host.length(), host.ptr());
-      }
-      for (int64_t i = 0; OB_SUCC(ret) && i < names.count(); ++i) {
-        if (names.at(i) == name && hosts.at(i) == host) {
+  RoleMembershipStmt *changed = nullptr;
+  if (OB_FAIL(create_resolved_statement(params, changed))) {
+  } else {
+    changed->set_stmt_type(node.kind() == peg::NodeKind::GrantRole ? stmt::T_GRANT_ROLE : stmt::T_REVOKE_ROLE);
+    auto request = command::bind_role_membership(node, params);
+    const auto status = request->role_membership_status();
+    using Status = command::RoleMembershipStatus;
+    switch (status) {
+      case Status::Bound:
+        break;
+      case Status::CatalogError:
+        ret = request->role_membership_code();
+        break;
+      case Status::UnknownAccount:
+      case Status::WarnUnknown:
+      case Status::Circular: {
+        const auto detail = request->role_membership_diagnostic();
+        const auto name = syntax_text(rust::Slice<const uint8_t>(detail.name.data(), detail.name.size()));
+        const auto host = syntax_text(rust::Slice<const uint8_t>(detail.host.data(), detail.host.size()));
+        if (status == Status::Circular) {
+          const auto member = syntax_text(rust::Slice<const uint8_t>(detail.member_name.data(), detail.member_name.size()));
+          const auto member_host = syntax_text(rust::Slice<const uint8_t>(detail.member_host.data(), detail.member_host.size()));
           ret = OB_ERR_CIRCULAR_ROLE_GRANT_DETECTED;
-          LOG_USER_ERROR(OB_ERR_CIRCULAR_ROLE_GRANT_DETECTED,
-                         name.length(), name.ptr(), host.length(), host.ptr(),
-                         names.at(i).length(), names.at(i).ptr(), hosts.at(i).length(), hosts.at(i).ptr());
+          LOG_USER_ERROR(OB_ERR_CIRCULAR_ROLE_GRANT_DETECTED, name.length(), name.ptr(), host.length(), host.ptr(),
+              member.length(), member.ptr(), member_host.length(), member_host.ptr());
+        } else {
+          const bool warning = status == Status::WarnUnknown;
+          ret = warning ? OB_SUCCESS : OB_ERR_UNKNOWN_AUTHID;
+          LOG_USER(warning ? USER_WARN : USER_ERROR, OB_ERR_UNKNOWN_AUTHID,
+              name.length(), name.ptr(), host.length(), host.ptr());
         }
+        break;
       }
-      if (OB_SUCC(ret) && !has_exist_in_array(roles, role->get_user_id())) {
-        OZ (roles.push_back(role->get_user_id()));
-        OZ (args.roles_.push_back(name));
-        OZ (args.roles_.push_back(host));
-      }
-    }
-    if (OB_SUCC(ret)) {
-      granted->set_option(peg::access_options(node).admin_option ? ADMIN_OPTION : NO_OPTION);
-      OZ (params.schema_checker_->check_mysql_grant_role_priv(*context, roles));
-    }
-  }
-  if (OB_SUCC(ret)) { stmt = granted; }
-  return ret;
-}
-
-int resolve_revoke_roles(const peg::Node &node, ObResolverParams &params, ObStmt *&stmt)
-{
-  int ret = OB_SUCCESS;
-  bool ignore_error = false;
-  ObRevokeStmt *revoked = nullptr;
-  const auto options = peg::access_options(node);
-  OZ (create_resolved_statement(params, revoked));
-  if (OB_SUCC(ret)) {
-    revoked->set_stmt_type(stmt::T_REVOKE_ROLE);
-    ObSEArray<uint64_t, 4> roles;
-    for (const auto &account : peg::access_roles(node)) {
-      if (OB_FAIL(ret)) { break; }
-      ObString name;
-      ObString host;
-      const ObUserInfo *role = nullptr;
-      OZ (resolve_role_account(account, params, name, host));
-      OZ (params.schema_checker_->get_user_info(name, host, role));
-      if (ret == OB_USER_NOT_EXIST || role == nullptr) {
-        ret = OB_ERR_UNKNOWN_AUTHID;
-        ignore_error = options.if_exists;
-        LOG_USER(ignore_error ? USER_WARN : USER_ERROR, OB_ERR_UNKNOWN_AUTHID,
-                 name.length(), name.ptr(), host.length(), host.ptr());
-      } else if (OB_FAIL(revoked->add_role(role->get_user_id()))) {
-        if (ret == OB_PRIV_DUP) { ret = OB_SUCCESS; }
-      } else {
-        OZ (roles.push_back(role->get_user_id()));
-      }
-    }
-    ObSqlCtx *context = nullptr;
-    OZ (role_sql_context(params, context));
-    OZ (params.schema_checker_->check_mysql_grant_role_priv(*context, roles));
-    // Resolve every grantee spelling before looking up any of their schema IDs.
-    ObSArray<ObString> names;
-    ObSArray<ObString> hosts;
-    for (const auto &account : peg::access_accounts(node)) {
-      if (OB_FAIL(ret)) { break; }
-      ObString name;
-      ObString host;
-      OZ (resolve_account(account, params, AccountNameMode::Verbatim, name, host));
-      OZ (check_plugin(account, params, true));
-      OZ (names.push_back(name));
-      OZ (hosts.push_back(host));
-    }
-    for (int64_t i = 0; OB_SUCC(ret) && i < names.count(); ++i) {
-      const ObString &name = names.at(i);
-      const ObString &host = hosts.at(i);
-      uint64_t user_id = OB_INVALID_ID;
-      const ObUserInfo *user = nullptr;
-      if (OB_FAIL(params.schema_checker_->get_user_id(name, host, user_id))) {
-        if (ret == OB_USER_NOT_EXIST) {
-          ret = OB_ERR_UNKNOWN_AUTHID;
-          ignore_error = options.ignore_unknown_user;
-          LOG_USER(ignore_error ? USER_WARN : USER_ERROR, OB_ERR_UNKNOWN_AUTHID,
-                   name.length(), name.ptr(), host.length(), host.ptr());
-        }
-      } else {
-        OZ (check_reserved_account(params, user_id));
-      }
-      OZ (revoked->add_grantee(name));
-      OZ (params.schema_checker_->get_user_info(user_id, user));
-      OZ (revoked->add_user(user_id));
-      if (OB_SUCC(ret) && OB_ISNULL(user)) { ret = OB_ERR_UNEXPECTED; }
-    }
-    if (OB_SUCC(ret)) {
-      if (revoked->get_roles().empty()) {
+      case Status::EmptyRoles:
         ret = OB_INVALID_ARGUMENT;
-      } else {
-        revoked->set_grant_level(OB_PRIV_USER_LEVEL);
-      }
+        break;
+      case Status::RoleListFull:
+        ret = OB_HASH_FULL;
+        break;
+      default:
+        ret = OB_ERR_UNEXPECTED;
+        break;
+    }
+    if (OB_SUCC(ret)) {
+      changed->set_request(std::move(request));
+      stmt = changed;
     }
   }
-  if (OB_FAIL(ret) && ignore_error) {
-    revoked->set_has_warning();
-    ret = OB_SUCCESS;
-  }
-  if (OB_SUCC(ret)) { stmt = revoked; }
   return ret;
 }
 
@@ -252,8 +148,10 @@ int resolve_roles(const peg::Node &node, ObResolverParams &params, ObStmt *&stmt
 {
   int ret = OB_SUCCESS;
   switch (node.kind()) {
-    case peg::NodeKind::GrantRole: ret = resolve_grant_roles(node, params, stmt); break;
-    case peg::NodeKind::RevokeRole: ret = resolve_revoke_roles(node, params, stmt); break;
+    case peg::NodeKind::GrantRole:
+    case peg::NodeKind::RevokeRole:
+      ret = resolve_role_membership(node, params, stmt);
+      break;
     case peg::NodeKind::SetRole:
     case peg::NodeKind::SetDefaultRole:
     case peg::NodeKind::AlterUserDefaultRole:
@@ -360,6 +258,82 @@ int32_t check_default_role_authorization(ObResolverParams &ctx, bool external) n
   if (external) {
     OZ(ctx.schema_checker_->check_set_default_role_priv(*sql));
   }
+  return ret;
+}
+
+RoleCatalogEntry resolve_membership_member(ObResolverParams &ctx, const peg::Node &spec) noexcept
+{
+  int ret = OB_SUCCESS;
+  ObString name;
+  ObString host;
+  OZ(access_control::resolve_account(spec, ctx, access_control::AccountNameMode::Verbatim, name, host));
+  OZ(access_control::check_plugin(spec, ctx, true));
+  auto entry = role_entry(OB_SUCCESS, nullptr, name, host, false);
+  entry.code = ret;
+  return entry;
+}
+
+MembershipMemberFact lookup_membership_member(ObResolverParams &ctx, AccountLookup name, bool revoke) noexcept
+{
+  const ObString user_name = syntax_text(name.name);
+  const ObString host_name = syntax_text(name.host);
+  MembershipMemberFact result{};
+  const ObUserInfo *user = nullptr;
+  if (!revoke) {
+    ctx.schema_checker_->get_user_info(user_name, host_name, user);
+    if (user != nullptr) {
+      result.id = user->get_user_id();
+      result.found = true;
+    }
+  } else {
+    int ret = ctx.schema_checker_->get_user_id(user_name, host_name, result.id);
+    if (ret != OB_USER_NOT_EXIST) {
+      OZ(access_control::check_reserved_account(ctx, result.id));
+      OZ(ctx.schema_checker_->get_user_info(result.id, user));
+      if (OB_SUCC(ret) && user == nullptr) {
+        ret = OB_ERR_UNEXPECTED;
+      }
+      result.code = ret;
+      result.found = OB_SUCC(ret);
+    }
+  }
+  return result;
+}
+
+RoleCatalogEntry lookup_membership_role(ObResolverParams &ctx, const peg::Node &spec) noexcept
+{
+  int ret = OB_SUCCESS;
+  ObString name;
+  ObString host;
+  const ObUserInfo *role = nullptr;
+  OZ(access_control::resolve_role_account(spec, ctx, name, host));
+  OZ(ctx.schema_checker_->get_user_info(name, host, role));
+  return role_entry(role == nullptr ? OB_USER_NOT_EXIST : ret, role, name, host, false);
+}
+
+size_t revoke_role_limit() noexcept
+{
+  return MAX_ENABLED_ROLES;
+}
+
+int32_t require_membership_context(ObResolverParams &ctx) noexcept
+{
+  ObSqlCtx *sql = nullptr;
+  return access_control::role_sql_context(ctx, sql);
+}
+
+int32_t authorize_role_membership(ObResolverParams &ctx, rust::Slice<const uint64_t> roles) noexcept
+{
+  int ret = OB_SUCCESS;
+  ObSqlCtx *sql = nullptr;
+  ObSEArray<uint64_t, 4> ids;
+  OZ(access_control::role_sql_context(ctx, sql));
+  for (const auto role : roles) {
+    if (OB_FAIL(ret) || OB_FAIL(ids.push_back(role))) {
+      break;
+    }
+  }
+  OZ(ctx.schema_checker_->check_mysql_grant_role_priv(*sql, ids));
   return ret;
 }
 }

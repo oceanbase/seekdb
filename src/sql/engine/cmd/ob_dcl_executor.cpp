@@ -42,7 +42,6 @@ int ObGrantExecutor::execute(ObExecContext &ctx, ObGrantStmt &stmt)
   const ObStrings &users = stmt.get_users();
   ObIAllocator &allocator = ctx.get_allocator();
   obcall::ObGrantArg &arg = static_cast<obcall::ObGrantArg &>(stmt.get_ddl_arg());
-  const bool is_role = arg.roles_.count() > 0;
   ObSchemaGetterGuard schema_guard;
   const ObUserInfo *user_info = NULL;
 
@@ -54,7 +53,7 @@ int ObGrantExecutor::execute(ObExecContext &ctx, ObGrantStmt &stmt)
     LOG_WARN("Get my session error");
   } else if (OB_ISNULL(GCTX.schema_service_)) {
     ret = OB_NOT_INIT;
-  } else if (!is_role) {
+  } else {
     ObString user_name;
     ObString host_name;
     ObString pwd;
@@ -200,15 +199,7 @@ int ObRevokeExecutor::revoke_user(ObRevokeStmt &stmt, ObExecContext &ctx)
   obcall::ObRevokeUserArg &arg = static_cast<obcall::ObRevokeUserArg &>(stmt.get_ddl_arg());
   
   const ObIArray<uint64_t> &user_ids = stmt.get_users();
-  const bool is_role = arg.role_ids_.count() > 0;
-  if (is_role) {
-    for (int i = 0; OB_SUCC(ret) && i < user_ids.count(); ++i) {
-      arg.user_id_ = user_ids.at(i);
-      if (OB_FAIL(share::local_ddl_serial_call(
-          [&]{ return ctx.root_command_service().revoke_user(arg); }))) {
-      }
-    }
-  } else if (0 == user_ids.count()) {
+  if (user_ids.empty()) {
     ret = OB_ERR_UNEXPECTED;
   } else {
     arg.revoke_all_ = stmt.get_revoke_all();

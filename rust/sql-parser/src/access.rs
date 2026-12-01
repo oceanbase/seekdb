@@ -118,6 +118,42 @@ pub enum CredentialSyntax<'a> {
     Encoded(&'a [u8]),
 }
 
+pub enum RoleMembershipSyntax<'a> {
+    Grant {
+        roles: &'a [Node],
+        members: &'a [Node],
+        admin_option: bool,
+    },
+    Revoke {
+        roles: &'a [Node],
+        members: &'a [Node],
+        if_exists: bool,
+        ignore_unknown_user: bool,
+    },
+}
+
+impl Node {
+    pub fn role_membership(&self) -> Option<RoleMembershipSyntax<'_>> {
+        let options = access_options(self);
+        let roles = access_roles(self);
+        let members = access_accounts(self);
+        match self.kind {
+            Kind::GrantRole => Some(RoleMembershipSyntax::Grant {
+                roles,
+                members,
+                admin_option: options.admin_option,
+            }),
+            Kind::RevokeRole => Some(RoleMembershipSyntax::Revoke {
+                roles,
+                members,
+                if_exists: options.if_exists,
+                ignore_unknown_user: options.ignore_unknown_user,
+            }),
+            _ => None,
+        }
+    }
+}
+
 pub struct RoleActivationSyntax<'a> {
     pub session_only: bool,
     pub alter_user: bool,

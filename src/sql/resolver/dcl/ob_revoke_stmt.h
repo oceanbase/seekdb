@@ -34,7 +34,6 @@ public:
   virtual ~ObRevokeStmt();
 
   int add_user(const uint64_t user_id);
-  int add_role(const uint64_t role_id);
   
   void set_revoke_all(bool revoke_all) { revoke_all_ = revoke_all; }
   void set_object_id(uint64_t obj_id) { obj_id_ = obj_id; }
@@ -42,7 +41,6 @@ public:
   void set_revoke_all_ora(bool flag) { revoke_all_ora_ = flag; }
 
   const common::ObIArray<uint64_t>& get_users() const;
-  const common::ObIArray<uint64_t>& get_roles() const;
   uint64_t get_object_id() const { return obj_id_; }
   uint64_t get_grantor_id() const { return grantor_id_; }
   bool get_revoke_all_ora() const { return revoke_all_ora_; }
@@ -76,7 +74,6 @@ private:
   obcall::ObRevokeRoutineArg routine_arg_;
   obcall::ObRevokeSysPrivArg syspriv_arg_;
   obcall::ObRevokeObjMysqlArg obj_mysql_arg_;
-  common::hash::ObPlacementHashSet<uint64_t, common::MAX_ENABLED_ROLES> role_id_set_;
   uint64_t obj_id_;
   uint64_t obj_type_;
   uint64_t grantor_id_;

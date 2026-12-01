@@ -1,0 +1,34 @@
+CREATE ROLE membership_role, membership_child;
+CREATE USER membership_a, membership_b, membership_operator;
+GRANT SELECT ON test.* TO membership_operator;
+GRANT membership_role, membership_role TO membership_a, membership_a, membership_b WITH ADMIN OPTION;
+GRANT membership_role TO membership_child;
+GRANT membership_role TO membership_role;
+ERROR HY000: User account `membership_role`@`%` is directly or indirectly granted to the role `membership_role`@`%`. The GRANT would create a loop
+GRANT membership_child TO membership_role;
+ERROR HY000: User account `membership_role`@`%` is directly or indirectly granted to the role `membership_child`@`%`. The GRANT would create a loop
+GRANT membership_role TO membership_absent;
+ERROR HY000: Unknown authorization ID `membership_absent`@`%`
+SELECT FROM_USER, TO_USER, WITH_ADMIN_OPTION FROM mysql.role_edges WHERE FROM_USER = 'membership_role' ORDER BY TO_USER;
+FROM_USER	TO_USER	WITH_ADMIN_OPTION
+membership_role	membership_a	Y
+membership_role	membership_b	Y
+membership_role	membership_child	N
+GRANT membership_role TO membership_operator;
+ERROR 42501: Access denied; you need (at least one of) the SUPER privilege(s) for this operation
+REVOKE IF EXISTS membership_absent, membership_role FROM membership_a;
+Warnings:
+Warning	3523	Unknown authorization ID `membership_absent`@`%`
+REVOKE membership_role FROM membership_a, membership_absent IGNORE UNKNOWN USER;
+Warnings:
+Warning	3523	Unknown authorization ID `membership_absent`@`%`
+SELECT COUNT(*) AS held_after_warning FROM mysql.role_edges WHERE FROM_USER = 'membership_role' AND TO_USER = 'membership_a';
+held_after_warning
+1
+REVOKE membership_role, membership_role FROM membership_a, membership_a, membership_b;
+SELECT FROM_USER, TO_USER, WITH_ADMIN_OPTION FROM mysql.role_edges WHERE FROM_USER = 'membership_role' ORDER BY TO_USER;
+FROM_USER	TO_USER	WITH_ADMIN_OPTION
+membership_role	membership_child	N
+DROP USER membership_a, membership_b, membership_operator;
+REVOKE membership_role FROM membership_child;
+DROP ROLE membership_child, membership_role;

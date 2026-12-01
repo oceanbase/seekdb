@@ -78,7 +78,6 @@ private:
   bool need_create_user_priv_; // grant user identified by pwd
   obcall::ObGrantArg grant_arg_; // used to return exec_tid_
   common::hash::ObPlacementHashSet<common::ObString, common::MAX_ENABLED_ROLES> user_name_set_;
-  common::hash::ObPlacementHashSet<common::ObString, common::MAX_ENABLED_ROLES> role_name_set_;
   uint64_t object_id_;
   uint64_t grantor_id_;
   uint64_t option_;

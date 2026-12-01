@@ -73,6 +73,13 @@ public:
   int execute(ObExecContext &ctx, AccountLockStmt &stmt);
 };
 
+class RoleMembershipStmt;
+class RoleMembershipExecutor
+{
+public:
+  int execute(ObExecContext &ctx, RoleMembershipStmt &stmt);
+};
+
 class RoleActivationStmt;
 class RoleActivationExecutor
 {

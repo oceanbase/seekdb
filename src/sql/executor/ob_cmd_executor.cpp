@@ -38,6 +38,7 @@
 #include "sql/resolver/dcl/ob_create_user_stmt.h"
 #include "sql/resolver/dcl/account_management_stmt.h"
 #include "sql/resolver/dcl/account_lock_stmt.h"
+#include "sql/resolver/dcl/role_membership_stmt.h"
 #include "sql/resolver/dcl/ob_set_password_stmt.h"
 #include "sql/resolver/dcl/ob_grant_stmt.h"
 #include "sql/resolver/dcl/ob_revoke_stmt.h"
@@ -271,14 +272,17 @@ int ObCmdExecutor::execute(ObExecContext &ctx, ObICmd &cmd)
         DEFINE_EXECUTE_CMD(AccountLockStmt, AccountLockExecutor);
         break;
       }
-      case stmt::T_SYSTEM_GRANT:
       case stmt::T_GRANT_ROLE:
+      case stmt::T_REVOKE_ROLE: {
+        DEFINE_EXECUTE_CMD(RoleMembershipStmt, RoleMembershipExecutor);
+        break;
+      }
+      case stmt::T_SYSTEM_GRANT:
       case stmt::T_GRANT: {
         DEFINE_EXECUTE_CMD(ObGrantStmt, ObGrantExecutor);
         break;
       }
       case stmt::T_SYSTEM_REVOKE:
-      case stmt::T_REVOKE_ROLE:
       case stmt::T_REVOKE: {
         DEFINE_EXECUTE_CMD(ObRevokeStmt, ObRevokeExecutor);
         break;
