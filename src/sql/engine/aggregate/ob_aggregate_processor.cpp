@@ -135,7 +135,7 @@ namespace sql
 // Workarea backing forwards each arena page request to ObMalloc.
 #if defined(__linux__) && defined(__x86_64__) && defined(OB_HAVE_BUNDLED_JEMALLOC) \
     && !defined(OB_USE_ASAN) && !defined(ENABLE_SANITY)
-static constexpr int64_t AGGREGATE_ARENA_PAGE_SIZE = common::OB_MALLOC_64K_BLOCK_SIZE;
+static constexpr int64_t AGGREGATE_ARENA_PAGE_SIZE = common::OB_MALLOC_FULL_MIDDLE_BLOCK_SIZE;
 #else
 static constexpr int64_t AGGREGATE_ARENA_PAGE_SIZE = common::OB_MALLOC_MIDDLE_BLOCK_SIZE;
 #endif

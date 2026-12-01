@@ -50,7 +50,7 @@ namespace sql
 // ObPool lays out its header within the block passed directly to ObMalloc.
 #if defined(__linux__) && defined(__x86_64__) && defined(OB_HAVE_BUNDLED_JEMALLOC) \
     && !defined(OB_USE_ASAN) && !defined(ENABLE_SANITY)
-static constexpr int64_t SESSION_POOL_BLOCK_SIZE = common::OB_MALLOC_8K_BLOCK_SIZE;
+static constexpr int64_t SESSION_POOL_BLOCK_SIZE = common::OB_MALLOC_FULL_NORMAL_BLOCK_SIZE;
 #else
 static constexpr int64_t SESSION_POOL_BLOCK_SIZE = common::OB_MALLOC_NORMAL_BLOCK_SIZE - 32;
 #endif
