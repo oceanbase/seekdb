@@ -26,6 +26,7 @@ pub enum Value {
     Unsigned(u64),
     Decimal(Arc<Decimal>),
     Binary(Arc<[u8]>),
+    Text(Arc<[u8]>, TextCollation),
 }
 
 impl Value {
@@ -36,6 +37,7 @@ impl Value {
             Self::Unsigned(value) => ValueRef::Unsigned(*value),
             Self::Decimal(value) => ValueRef::Decimal(value),
             Self::Binary(value) => ValueRef::Binary(value),
+            Self::Text(value, collation) => ValueRef::Text(value, *collation),
         }
     }
 
@@ -55,6 +57,34 @@ pub enum ValueRef<'a> {
     Unsigned(u64),
     Decimal(&'a Decimal),
     Binary(&'a [u8]),
+    Text(&'a [u8], TextCollation),
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TextCollation {
+    Utf8mb4Bin,
+}
+
+impl TextCollation {
+    pub fn compare(self, left: &[u8], right: &[u8]) -> Ordering {
+        match self {
+            Self::Utf8mb4Bin => {
+                let common = left.len().min(right.len());
+                left[..common].cmp(&right[..common]).then_with(|| {
+                    compare_space_suffix(&left[common..])
+                        .then_with(|| compare_space_suffix(&right[common..]).reverse())
+                })
+            }
+        }
+    }
+}
+
+fn compare_space_suffix(suffix: &[u8]) -> Ordering {
+    suffix
+        .iter()
+        .map(|byte| byte.cmp(&b' '))
+        .find(|order| *order != Ordering::Equal)
+        .unwrap_or(Ordering::Equal)
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -71,6 +101,7 @@ impl ValueRef<'_> {
             Self::Unsigned(value) => Value::Unsigned(value),
             Self::Decimal(value) => Value::Decimal(Arc::new(value.clone())),
             Self::Binary(value) => Value::Binary(Arc::from(value)),
+            Self::Text(value, collation) => Value::Text(Arc::from(value), collation),
         }
     }
 
@@ -80,7 +111,7 @@ impl ValueRef<'_> {
             Self::Signed(value) => Ok(Truth::from(value != 0)),
             Self::Unsigned(value) => Ok(Truth::from(value != 0)),
             Self::Decimal(value) => Ok(Truth::from(!value.is_zero())),
-            Self::Binary(_) => Err(Error::TypeMismatch),
+            Self::Binary(_) | Self::Text(..) => Err(Error::TypeMismatch),
         }
     }
 
@@ -96,6 +127,8 @@ impl ValueRef<'_> {
             }
             (Self::Decimal(left), ValueRef::Decimal(right)) => left.compare(right),
             (Self::Binary(left), ValueRef::Binary(right)) => left.cmp(right),
+            (Self::Text(left, collation), ValueRef::Text(right, right_collation))
+                if collation == right_collation => collation.compare(left, right),
             _ => return Err(Error::TypeMismatch),
         })
     }

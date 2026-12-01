@@ -35,7 +35,14 @@ using runtime::StatementOp;
 
 bool supported_value(const ObObjMeta &type)
 {
-  return type.is_signed_integer() || type.is_varbinary();
+  return type.is_signed_integer() || type.is_varbinary() || is_native_text(type);
+}
+
+bool same_string_type(const ObObjMeta &left, const ObObjMeta &right)
+{
+  return (left.is_varbinary() && right.is_varbinary())
+      || (is_native_text(left) && is_native_text(right)
+          && left.get_collation_type() == right.get_collation_type());
 }
 
 bool supported_slot_type(const ObPLDataType &type)
@@ -366,20 +373,8 @@ private:
         if (!local_slot(expr, spec.input)) {
           return false;
         }
-      } else if (value.is_null()) {
+      } else if (read_native_scalar(value, spec.value)) {
         spec.op = ExpressionOp::Constant;
-        spec.value.kind = runtime::ScalarKind::Null;
-      } else if (value.is_signed_integer()) {
-        spec.op = ExpressionOp::Constant;
-        spec.value.kind = runtime::ScalarKind::Signed;
-        spec.value.signed_value = value.get_int();
-      } else if (value.is_varbinary()) {
-        spec.op = ExpressionOp::Constant;
-        spec.value.kind = runtime::ScalarKind::Binary;
-        const auto &bytes = value.get_string();
-        for (int32_t i = 0; i < bytes.length(); ++i) {
-          spec.value.bytes.push_back(static_cast<uint8_t>(bytes.ptr()[i]));
-        }
       } else {
         return false;
       }
@@ -389,9 +384,10 @@ private:
       const int64_t input = column_conversion
           ? static_cast<int64_t>(ObExprColumnConv::VALUE_EXPR) : 0;
       const uint8_t width = signed_width(expr->get_data_type());
-      const bool binary = expr->get_result_type().get_obj_meta().is_varbinary();
+      const auto &target = expr->get_result_type();
+      const bool string = target.get_obj_meta().is_varbinary() || is_native_text(target.get_obj_meta());
       if (expr->get_param_count() <= input
-          || (binary ? !column_conversion : width == 0 || (!column_conversion && width != 64))) {
+          || (string ? !column_conversion : width == 0 || (!column_conversion && width != 64))) {
         return false;
       }
       const ObRawExpr *child = expr->get_param_expr(input);
@@ -400,15 +396,17 @@ private:
           && child->get_data_type() == expr->get_data_type()) {
         child = child->get_param_expr(0);
       }
-      if (binary) {
+      if (string) {
         if (child == nullptr) {
           return false;
         }
         const auto &source = child->get_result_type();
         if (!(source.get_obj_meta().is_null()
-              || (source.get_obj_meta().is_varbinary()
+              || (same_string_type(source.get_obj_meta(), target.get_obj_meta())
+                  && (target.get_obj_meta().is_varbinary()
+                      || source.get_length_semantics() == target.get_length_semantics())
                   && source.get_length() >= 0
-                  && source.get_length() <= expr->get_result_type().get_length()))) {
+                  && source.get_length() <= target.get_length()))) {
           return false;
         }
         return expression(child, root, depth + 1);
@@ -438,22 +436,23 @@ private:
           || spec.op == ExpressionOp::Lt || spec.op == ExpressionOp::Le
           || spec.op == ExpressionOp::Gt || spec.op == ExpressionOp::Ge
           || spec.op == ExpressionOp::NullSafeEq;
-      const ObRawExpr *first = expr->get_param_count() == 0 ? nullptr : expr->get_param_expr(0);
+      const ObObjMeta *comparison_type = nullptr;
       for (int64_t index = 0; index < expr->get_param_count(); ++index) {
         const ObRawExpr *operand = expr->get_param_expr(index);
         if (operand == nullptr) {
           return false;
         }
         const auto &type = operand->get_result_type().get_obj_meta();
-        if (comparison && first != nullptr && type.is_signed_integer()
-            && first->get_result_type().get_obj_meta().is_varbinary()) {
-          return false;
+        if (comparison && !type.is_null()) {
+          if (comparison_type != nullptr
+              && !(type.is_signed_integer() && comparison_type->is_signed_integer())
+              && !same_string_type(type, *comparison_type)) {
+            return false;
+          }
+          comparison_type = &type;
         }
-        const bool binary_comparison = comparison && first != nullptr && type.is_varbinary()
-            && (first->get_result_type().get_obj_meta().is_varbinary()
-                || first->get_result_type().get_obj_meta().is_null());
         size_t child = 0;
-        if ((!type.is_signed_integer() && !type.is_null() && !binary_comparison)
+        if ((!type.is_signed_integer() && !type.is_null() && !(comparison && supported_value(type)))
             || !expression(operand, child, depth + 1)) {
           return false;
         }

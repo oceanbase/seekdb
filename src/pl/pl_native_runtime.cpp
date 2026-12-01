@@ -30,6 +30,26 @@ namespace oceanbase::pl
 using namespace common;
 using namespace sql;
 
+bool read_native_scalar(const ObObj &object, runtime::Scalar &value)
+{
+  if (object.is_null()) {
+    value.kind = runtime::ScalarKind::Null;
+  } else if (object.is_signed_integer()) {
+    value.kind = runtime::ScalarKind::Signed;
+    value.signed_value = object.get_int();
+  } else if (object.is_varbinary() || is_native_text(object.get_meta())) {
+    value.kind = object.is_varbinary() ? runtime::ScalarKind::Binary : runtime::ScalarKind::Utf8mb4Bin;
+    const ObString bytes = object.get_string();
+    value.bytes.reserve(bytes.length());
+    for (int32_t i = 0; i < bytes.length(); ++i) {
+      value.bytes.push_back(static_cast<uint8_t>(bytes.ptr()[i]));
+    }
+  } else {
+    return false;
+  }
+  return true;
+}
+
 namespace
 {
 
@@ -43,31 +63,13 @@ struct FrameGuard
   ~FrameGuard() { runtime::cancel(runtime_, frame_); }
 };
 
-bool read_scalar(const ObObj &object, runtime::Scalar &value)
-{
-  if (object.is_null()) {
-    value.kind = runtime::ScalarKind::Null;
-  } else if (object.is_signed_integer()) {
-    value.kind = runtime::ScalarKind::Signed;
-    value.signed_value = object.get_int();
-  } else if (object.is_varbinary()) {
-    value.kind = runtime::ScalarKind::Binary;
-    const ObString bytes = object.get_string();
-    for (int32_t i = 0; i < bytes.length(); ++i) {
-      value.bytes.push_back(static_cast<uint8_t>(bytes.ptr()[i]));
-    }
-  } else {
-    return false;
-  }
-  return true;
-}
-
 int write_scalar(const runtime::Scalar &value, const ObObjMeta &meta, ObIAllocator &allocator, ObObj &target)
 {
   int ret = OB_SUCCESS;
   if (value.kind == runtime::ScalarKind::Signed && meta.is_signed_integer()) {
     target.set_int(meta.get_type(), value.signed_value);
-  } else if (value.kind == runtime::ScalarKind::Binary && meta.is_varbinary()) {
+  } else if ((value.kind == runtime::ScalarKind::Binary && meta.is_varbinary())
+      || (value.kind == runtime::ScalarKind::Utf8mb4Bin && is_native_text(meta))) {
     CK (value.bytes.size() <= INT32_MAX);
     const ObString view(static_cast<int32_t>(value.bytes.size()),
         reinterpret_cast<const char *>(value.bytes.data()));
@@ -286,7 +288,7 @@ int ObPLExecState::execute_native(bool &used)
   rust::Vec<runtime::Scalar> inputs;
   for (int64_t slot = 0; slot < ctx.params_->count(); ++slot) {
     runtime::Scalar value{};
-    if (!read_scalar(ctx.params_->at(slot), value)) {
+    if (!read_native_scalar(ctx.params_->at(slot), value)) {
       return ret;
     }
     inputs.push_back(std::move(value));
@@ -367,7 +369,7 @@ int ObPLExecState::execute_native(bool &used)
         rust::Vec<runtime::Scalar> outputs;
         for (int64_t index = 0; code == OB_SUCCESS && OB_SUCC(ret) && index < values.count(); ++index) {
           runtime::Scalar value{};
-          if (read_scalar(values.at(index), value)) {
+          if (read_native_scalar(values.at(index), value)) {
             outputs.push_back(std::move(value));
           } else {
             ret = OB_ERR_UNEXPECTED;

@@ -1,0 +1,40 @@
+--disable_query_log
+CREATE TABLE text_rows (id BIGINT PRIMARY KEY, v VARCHAR(16) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin);
+DELIMITER //;
+CREATE PROCEDURE text_roundtrip(IN n BIGINT,
+  IN a VARCHAR(16) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin,
+  IN b VARCHAR(16) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin,
+  OUT data_out VARCHAR(16) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin,
+  OUT ordering BIGINT)
+BEGIN
+  DECLARE tmp VARCHAR(16) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin;
+  SET tmp = a;
+  IF a = b THEN
+    SET ordering = 0;
+  ELSEIF a < b THEN
+    SET ordering = -1;
+  ELSEIF a > b THEN
+    SET ordering = 1;
+  ELSE
+    SET ordering = NULL;
+  END IF;
+  INSERT INTO text_rows VALUES (n, tmp);
+  SELECT v INTO data_out FROM text_rows WHERE id = n;
+END//
+DELIMITER ;//
+START TRANSACTION;
+--enable_query_log
+CALL text_roundtrip(1, '海 ', '海', @data_out, @ordering);
+SELECT HEX(@data_out), @ordering;
+CALL text_roundtrip(2, CONCAT('A', CHAR(0)), 'A', @data_out, @ordering);
+SELECT HEX(@data_out), @ordering;
+CALL text_roundtrip(3, 'A', 'a', @data_out, @ordering);
+SELECT HEX(@data_out), @ordering;
+CALL text_roundtrip(4, NULL, '', @data_out, @ordering);
+SELECT HEX(@data_out), @ordering;
+ROLLBACK;
+SELECT COUNT(*) FROM text_rows;
+--disable_query_log
+DROP PROCEDURE text_roundtrip;
+DROP TABLE text_rows;
+--enable_query_log

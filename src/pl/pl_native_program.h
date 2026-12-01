@@ -96,4 +96,11 @@ struct NativeRoutine
 
 NativeRoutine *prepare_native_routine(ObPLFunction &function, ObPLStmtBlock *body);
 
+inline bool is_native_text(const common::ObObjMeta &meta)
+{
+  return meta.is_varchar() && meta.get_collation_type() == common::CS_TYPE_UTF8MB4_BIN;
+}
+
+bool read_native_scalar(const common::ObObj &object, runtime::Scalar &value);
+
 } // namespace oceanbase::pl

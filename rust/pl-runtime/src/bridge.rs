@@ -14,7 +14,7 @@
 use crate::{
     Completion, Event, Fault, FrameId, Instruction, Program, RequestId, Return, Runtime, SqlReply,
 };
-use sql_scalar::{BinaryOp, IntegerOverflow, Node, SignedWidth, Value};
+use sql_scalar::{BinaryOp, IntegerOverflow, Node, SignedWidth, TextCollation, Value};
 use std::sync::Arc;
 
 #[cxx::bridge(namespace = "oceanbase::pl::runtime")]
@@ -25,6 +25,7 @@ mod ffi {
         Unsigned,
         Binary,
         Decimal,
+        Utf8mb4Bin,
     }
 
     struct Scalar {
@@ -198,6 +199,9 @@ impl ffi::Scalar {
             ffi::ScalarKind::Signed => Value::Signed(self.signed_value),
             ffi::ScalarKind::Unsigned => Value::Unsigned(self.unsigned_value),
             ffi::ScalarKind::Binary => Value::Binary(Arc::from(self.bytes.as_slice())),
+            ffi::ScalarKind::Utf8mb4Bin => {
+                Value::Text(Arc::from(self.bytes.as_slice()), TextCollation::Utf8mb4Bin)
+            }
             ffi::ScalarKind::Decimal => Value::Decimal(Arc::new(
                 sql_scalar::Decimal::from_signed_bytes(&self.bytes, self.scale).ok()?,
             )),
@@ -227,6 +231,10 @@ impl From<Value> for ffi::Scalar {
             }
             Value::Binary(value) => {
                 scalar.kind = ffi::ScalarKind::Binary;
+                scalar.bytes = value.to_vec();
+            }
+            Value::Text(value, TextCollation::Utf8mb4Bin) => {
+                scalar.kind = ffi::ScalarKind::Utf8mb4Bin;
                 scalar.bytes = value.to_vec();
             }
             Value::Decimal(value) => {

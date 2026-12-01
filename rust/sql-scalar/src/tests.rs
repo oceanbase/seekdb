@@ -259,3 +259,15 @@ fn borrowed_values_have_explicit_null_order_and_can_outlive_input_buffers() {
         Ok(Ordering::Equal)
     );
 }
+#[test]
+fn utf8_binary_collation_orders_utf8_bytes_and_compares_missing_bytes_as_spaces() {
+    use crate::TextCollation::Utf8mb4Bin;
+    use std::cmp::Ordering::{Equal, Greater, Less};
+
+    assert_eq!(Utf8mb4Bin.compare(b"abc ", b"abc"), Equal);
+    assert_eq!(Utf8mb4Bin.compare(b"abc\0", b"abc"), Less);
+    assert_eq!(Utf8mb4Bin.compare(b"abc", b"abc \0"), Greater);
+    assert_eq!(Utf8mb4Bin.compare(b"A", b"a"), Less);
+    assert_eq!(Utf8mb4Bin.compare("é".as_bytes(), "海".as_bytes()), Less);
+    assert_eq!(Utf8mb4Bin.compare("海x".as_bytes(), "海".as_bytes()), Greater);
+}
