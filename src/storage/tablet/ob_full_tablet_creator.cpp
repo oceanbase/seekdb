@@ -15,7 +15,7 @@
  */
 
 #include "ob_full_tablet_creator.h"
-#include "share/rc/ob_server_runtime.h"
+#include "storage/meta_mem/ob_storage_meta_mem_mgr.h"
 #include "storage/tablet/ob_tablet.h"
 
 #define USING_LOG_PREFIX STORAGE
