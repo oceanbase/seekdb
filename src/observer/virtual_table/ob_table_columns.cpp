@@ -831,7 +831,7 @@ int ObTableColumns::deduce_column_attributes(
           OZ(ObOptimizerUtil::is_table_on_null_side(select_stmt, column->get_table_id(), is_on_null_side));
           if (OB_SUCC(ret) && is_on_null_side && column->is_not_null_for_read()) {
             ObRawExpr *nullable_column = NULL;
-            OZ(copier.copy_expr_node(column, nullable_column));
+            OZ(copier.copy(column, nullable_column));
             OX(nullable_column->unset_result_flag(NOT_NULL_FLAG));
             has_null_extended_column = true;
           }
