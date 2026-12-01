@@ -29,6 +29,7 @@ namespace oceanbase
 {
 namespace standby
 {
+class IStandbyHost;
 struct StandbyConfig;
 }
 namespace common
@@ -57,6 +58,7 @@ public:
       common::ObInOutBandwidthThrottle *bandwidth_throttle,
       const standby::StandbyConfig &config);
   int prepare_replay_base(
+      const standby::IStandbyHost &host,
       share::SCN &restore_checkpoint_scn,
       wal::BaseInfo &wal_base_info,
       share::SCN &source_end_scn);

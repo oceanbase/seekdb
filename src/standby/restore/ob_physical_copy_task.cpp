@@ -332,7 +332,7 @@ int ObPhysicalCopyTask::get_macro_block_writer_(
     if (OB_ISNULL(tmp_writer)) {
       ret = OB_ALLOCATE_MEMORY_FAILED;
       LOG_WARN("failed to alloc memory", K(ret));
-    } else if (OB_FAIL(tmp_writer->init(copy_ctx_->tenant_id_, copy_ctx_->ls_id_, copy_ctx_->tablet_id_,
+    } else if (OB_FAIL(tmp_writer->init(finish_task_->block_file(), copy_ctx_->tenant_id_, copy_ctx_->ls_id_, copy_ctx_->tablet_id_,
         copy_ctx_->copy_id_, sstable_param, reader, index_block_rebuilder, copy_ctx_->extra_info_,
         copy_ctx_->helper_->get_config().io_timeout_ms_))) {
       STORAGE_LOG(WARN, "failed to init macro block writer", K(ret), KPC(copy_ctx_));

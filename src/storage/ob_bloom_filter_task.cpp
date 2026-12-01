@@ -37,17 +37,19 @@ using namespace share;
  * */
 
 ObBloomFilterBuildTask::ObBloomFilterBuildTask(
+    storage_io::BlockOwner &blocks,
     const uint64_t table_id,
     const blocksstable::MacroBlockId &macro_id,
     const int64_t prefix_len)
     : IObDedupTask(T_BLOOMFILTER),
+      blocks_(blocks),
       table_id_(table_id),
       macro_id_(macro_id),
       macro_handle_(),
       prefix_len_(prefix_len),
       allocator_(ObModIds::OB_BLOOM_FILTER)
 {
-  abort_unless(OB_SUCCESS == macro_handle_.set_macro_block_id(macro_id));
+  abort_unless(OB_SUCCESS == macro_handle_.set_macro_block_id(blocks_, macro_id));
 }
 
 ObBloomFilterBuildTask::~ObBloomFilterBuildTask()
@@ -88,6 +90,7 @@ IObDedupTask *ObBloomFilterBuildTask::deep_copy(char *buffer, const int64_t buf_
   ObBloomFilterBuildTask *task = NULL;
   if (NULL != buffer && buf_size >= get_deep_copy_size()) {
     task = new (buffer) ObBloomFilterBuildTask(
+        blocks_,
         table_id_,
         macro_id_,
         prefix_len_);
@@ -145,7 +148,7 @@ int ObBloomFilterBuildTask::build_bloom_filter()
       read_info.io_timeout_ms_ = std::max(config::_data_storage_io_timeout() / 1000, DEFAULT_IO_WAIT_TIME_MS);
 
       if (OB_FAIL(ret)) {
-      } else if (OB_FAIL(macro_handle.read(read_info))) {
+      } else if (OB_FAIL(macro_handle.read(blocks_, read_info))) {
       } else if (OB_FAIL(macro_bare_iter->open(
           macro_handle.get_buffer(), macro_handle.get_data_size(), true /*check*/))) {
       } else if (OB_FAIL(macro_bare_iter->get_macro_block_header(macro_header))) {

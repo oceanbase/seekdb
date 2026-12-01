@@ -42,6 +42,7 @@ ObStandbyRestoreMacroBlockWriter::ObStandbyRestoreMacroBlockWriter()
 }
 
 int ObStandbyRestoreMacroBlockWriter::init(
+    storage_io::BlockOwner &blocks,
     const uint64_t tenant_id,
     const share::ObLSID &ls_id,
     const common::ObTabletID &tablet_id,
@@ -81,6 +82,7 @@ int ObStandbyRestoreMacroBlockWriter::init(
     index_block_rebuilder_ = index_block_rebuilder;
     extra_info_ = extra_info;
     io_timeout_ms_ = io_timeout_ms;
+    blocks_ = &blocks;
     is_inited_ = true;
   }
   return ret;
@@ -135,7 +137,7 @@ int ObStandbyRestoreMacroBlockWriter::process(
     STORAGE_LOG(INFO, "macro block writer begin", K_(tenant_id), K_(ls_id), K_(tablet_id),
         K_(copy_id), KPC_(sstable_param));
     while (OB_SUCC(ret)) {
-      if (OB_FAIL(OB_SERVER_BLOCK_MGR.check_space_full(0 /*required_size*/))) {
+      if (OB_FAIL(blocksstable::check_block_space(*blocks_, 0))) {
         STORAGE_LOG(ERROR, "failed to check disk space", K(ret), K_(tenant_id), K_(ls_id),
             K_(tablet_id), K_(copy_id), KPC_(sstable_param));
         break;
@@ -249,7 +251,7 @@ int ObStandbyRestoreMacroBlockWriter::write_macro_block_(
     write_info.size_ = data.upper_align_length();
     write_handle.reset();
 
-    if (OB_FAIL(OB_SERVER_BLOCK_MGR.async_write_object(write_info, write_handle))) {
+    if (OB_FAIL(write_handle.allocate_and_write(*blocks_, write_info))) {
       LOG_WARN("fail to async write block", K(ret), K(write_info), K(write_handle));
     } else if (OB_FAIL(copied_ctx.add_macro_block(write_handle))) {
       LOG_WARN("fail to add macro id", K(ret), "macro id", write_handle.get_macro_id());

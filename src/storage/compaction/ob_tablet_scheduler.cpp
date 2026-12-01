@@ -261,7 +261,7 @@ void ObTabletScheduler::reset()
   LOG_INFO("The ObTabletScheduler destroy");
 }
 
-int ObTabletScheduler::init()
+int ObTabletScheduler::init(storage_io::BlockOwner &blocks)
 {
   int ret = OB_SUCCESS;
   bool enable_adaptive_compaction = false;
@@ -288,6 +288,7 @@ int ObTabletScheduler::init()
     IGNORE_RETURN runtime_status_.refresh_runtime_config(enable_adaptive_compaction);
     timer_task_mgr_.set_scheduler_interval(schedule_interval);
     batch_size_mgr_.set_tablet_batch_size(schedule_batch_size);
+    blocks_ = &blocks;
     is_inited_ = true;
   }
   return ret;
@@ -328,11 +329,6 @@ int ObTabletScheduler::reload_runtime_config()
     }
   }
   return ret;
-}
-
-int ObTabletScheduler::server_module_init(ObTabletScheduler* &scheduler)
-{
-  return scheduler->init();
 }
 
 void ObTabletScheduler::stop()
@@ -524,7 +520,7 @@ int ObTabletScheduler::schedule_build_bloomfilter(
   } else if (OB_UNLIKELY(!macro_id.is_valid() || prefix_len <= 0)) {
     ret = OB_INVALID_ARGUMENT;
   } else {
-    ObBloomFilterBuildTask task(table_id, macro_id, prefix_len);
+    ObBloomFilterBuildTask task(*blocks_, table_id, macro_id, prefix_len);
     if (OB_FAIL(bf_queue_.add_task(task))) {
       if (OB_LIKELY(OB_EAGAIN == ret)) {
         ret = OB_SUCCESS;

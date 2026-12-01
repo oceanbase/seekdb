@@ -30,6 +30,8 @@
 #include "storage/compaction/ob_compaction_schedule_util.h"
 #include "storage/compaction/ob_medium_loop.h"
 
+namespace oceanbase::storage_io { struct BlockOwner; }
+
 namespace oceanbase
 {
 namespace blocksstable
@@ -98,9 +100,7 @@ class ObTabletScheduler : public ObBasicMergeScheduler
 public:
   ObTabletScheduler();
   virtual ~ObTabletScheduler();
-  static int server_module_init(ObTabletScheduler* &scheduler);
-
-  int init();
+  int init(storage_io::BlockOwner &blocks);
   int start();
   void destroy();
   void reset();
@@ -196,6 +196,7 @@ private:
   static const int64_t PRINT_LOG_INTERVAL = 2 * 60 * 1000 * 1000L; // 2m
   static const int64_t MERGE_BACTH_FREEZE_CNT = 100L;
 private:
+  storage_io::BlockOwner *blocks_ = nullptr;
   bool is_inited_;
   common::ObDedupQueue bf_queue_;
   ObFastFreezeChecker fast_freeze_checker_;

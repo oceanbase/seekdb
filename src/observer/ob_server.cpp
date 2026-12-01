@@ -136,6 +136,11 @@ class ObServer::StandbyHostAdapter final : public standby::IStandbyHost
 public:
   explicit StandbyHostAdapter(ObServer &server) : server_(server) {}
 
+  int check_restore_disk_space(int64_t required_size) const override
+  {
+    return blocksstable::check_block_space(*server_.block_file_, required_size);
+  }
+
   int load_log_restore_source(
       common::ObIAllocator &allocator,
       common::ObString &source) const override

@@ -53,6 +53,7 @@ public:
   ObStandbyRestoreMacroBlockWriter();
   virtual ~ObStandbyRestoreMacroBlockWriter() {}
   int init(
+      storage_io::BlockOwner &blocks,
       const uint64_t tenant_id,
       const share::ObLSID &ls_id,
       const common::ObTabletID &tablet_id,
@@ -86,6 +87,7 @@ private:
       blocksstable::ObBufferReader &data);
 
 protected:
+  storage_io::BlockOwner *blocks_ = nullptr;
   bool is_inited_;
   uint64_t tenant_id_;
   share::ObLSID ls_id_;
