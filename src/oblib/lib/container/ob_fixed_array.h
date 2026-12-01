@@ -244,6 +244,15 @@ public:
     return assign(static_cast<const ObIArray<T> &>(other));
   }
 
+  // Used by construct_assign only: adopt source allocator before a single
+  // fallible deep copy via assign().
+  void prepare_construct_assign(const ObFixedArrayImpl<T, AllocatorT> &other)
+  {
+    if (OB_ISNULL(allocator_)) {
+      allocator_ = other.allocator_;
+    }
+  }
+
   inline int prepare_allocate(int64_t capacity)
   {
     int ret = OB_SUCCESS;
