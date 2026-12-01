@@ -24,7 +24,6 @@
 #include "lib/allocator/ob_allocator.h"
 #include "lib/time/ob_time_utility.h"
 #include "share/ob_server_info.h"
-#include "share/ob_debug_sync.h"
 #include "standby/ob_standby_wal_base_info.h"
 #include "standby/standby_rpc_stream_util.h"
 #include "standby/ob_standby_source_util.h"
@@ -703,10 +702,7 @@ int StandbyRpcService::fetch_sstable_macro_info(
       const ObTabletHandle *tablet = nullptr;
       ObCopySSTableMacroObProducer producer;
       obcall::ObCopySSTableMacroRangeInfoHeader header;
-      if (arg.tablet_id_.is_user_tablet()
-          && OB_FAIL(DEBUG_SYNC(BEFORE_STANDBY_MACRO_RANGE))) {
-        LOG_WARN("standby macro range sync failed", K(ret), K(arg));
-      } else if (OB_FAIL(get_copy_view(*request, view))) {
+      if (OB_FAIL(get_copy_view(*request, view))) {
         LOG_WARN("failed to get source copy view", K(ret), K(arg));
       } else if (OB_FAIL(view->get_tablet(arg.tablet_id_, tablet))) {
         LOG_WARN("failed to get source tablet", K(ret), K(arg));
