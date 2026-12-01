@@ -110,12 +110,12 @@ void ObStorageObjectHandle::report_bad_block(int error_type) const
       io_handle_.get_fs_errno(io_errno) != OB_SUCCESS || io_errno == 0) {
     return;
   }
-  LOG_ERROR("fail to io macro block", K(macro_id_), K(error_type), K(io_errno));
+  LOG_ERROR_RET(error_type, "macro block I/O failed", K(macro_id_), K(io_errno));
   char message[common::OB_MAX_ERROR_MSG_LEN];
   const int ret = databuff_printf(message, sizeof(message),
       "Sys IO error, ret=%d, errno=%d, errstr=%s", error_type, io_errno, strerror(io_errno));
   if (ret == OB_SUCCESS) {
-    const auto path = config::data_dir();
+    auto path = config::data_dir();
     storage_io::BlockFailure failure{};
     failure.address = block_address(macro_id_);
     failure.third_id = macro_id_.third_id();
