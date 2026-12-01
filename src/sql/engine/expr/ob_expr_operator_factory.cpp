@@ -1077,38 +1077,6 @@ int ObExprOperatorFactory::alloc(ObExprOperatorType type, ObExprOperator *&expr_
   return ret;
 }
 
-int ObExprOperatorFactory::alloc_fast_expr(ObExprOperatorType type, ObFastExprOperator *&fast_op)
-{
-#define BEGIN_ALLOC \
-  switch (type) {
-#define END_ALLOC \
-    default: \
-      ret = OB_ERR_UNEXPECTED; \
-      LOG_WARN("invalid operator type", K(type)); \
-      break; \
-  }
-#define ALLOC_FAST_EXPR(op_type, OpClass) \
-  case op_type : { \
-    void *ptr = alloc_.alloc(sizeof(OpClass)); \
-    if (OB_ISNULL(ptr)) { \
-      ret = OB_ALLOCATE_MEMORY_FAILED; \
-      LOG_WARN("allocate operator failed", K(op_type)); \
-    } else { \
-      fast_op = new(ptr) OpClass(alloc_); \
-    } \
-    break; \
-  }
-
-  int ret = OB_SUCCESS;
-  BEGIN_ALLOC
-  ALLOC_FAST_EXPR(T_FUN_COLUMN_CONV, ObFastColumnConvExpr);
-  END_ALLOC
-  return ret;
-#undef BEGIN_ALLOC
-#undef END_ALLOC
-#undef ALLOC_FAST_EXPR
-}
-
 template <typename ClassT>
 int ObExprOperatorFactory::alloc(common::ObIAllocator &alloc, ObExprOperator *&expr_op)
 {

@@ -21,7 +21,7 @@
 #include "lib/atomic/ob_atomic.h"
 #include "lib/lock/ob_mutex.h"
 #include "lib/allocator/ob_fifo_allocator.h"
-#include "sql/engine/basic/ob_chunk_row_store.h"
+#include "lib/container/ob_se_array.h"
 #include "sql/engine/ob_phy_operator_type.h"
 #include "sql/engine/ob_exec_context.h"
 #include "sql/dtl/ob_dtl_linked_buffer.h"

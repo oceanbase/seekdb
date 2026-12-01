@@ -1117,12 +1117,12 @@ int64_t ObHashGroupByOp::detect_part_cnt(const int64_t rows) const
   part_cnt = next_pow2(part_cnt);
   // Here only 75% utilization, change to segment array later to see if it can be removed
   int64_t availble_mem_size = mem_bound - get_mem_used_size();
-  int64_t est_dump_size = part_cnt * ObChunkRowStore::BLOCK_SIZE;
+  int64_t est_dump_size = part_cnt * ObChunkDatumStore::BLOCK_SIZE;
   if (0 < availble_mem_size) {
     while (est_dump_size > availble_mem_size) {
       est_dump_size >>= 1;
     }
-    part_cnt = est_dump_size / ObChunkRowStore::BLOCK_SIZE;
+    part_cnt = est_dump_size / ObChunkDatumStore::BLOCK_SIZE;
   } else {
     // Memory usage is too high
     part_cnt = MIN_PARTITION_CNT;

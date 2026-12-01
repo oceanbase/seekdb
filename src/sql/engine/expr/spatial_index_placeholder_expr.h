@@ -26,12 +26,6 @@ namespace sql
 class SpatialIndexPlaceholderExpr : public ObFuncExprOperator
 {
 public:
-  int calc_result1(common::ObObj &result, const common::ObObj &, common::ObExprCtx &) const override
-  {
-    result.set_null();
-    return common::OB_SUCCESS;
-  }
-
   int cg_expr(ObExprCGCtx &, const ObRawExpr &, ObExpr &rt_expr) const override
   {
     rt_expr.eval_func_ = ObExpr::eval_null;
