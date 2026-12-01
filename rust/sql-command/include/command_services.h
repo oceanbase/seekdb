@@ -53,8 +53,20 @@ int32_t suspend_merge(const ObExecContext &ctx) noexcept;
 int32_t resume_merge(const ObExecContext &ctx) noexcept;
 int32_t clear_merge_error(const ObExecContext &ctx) noexcept;
 int32_t cancel_task(const ObExecContext &ctx, rust::Slice<const uint8_t> id) noexcept;
-struct DatabaseNameResult;
+struct TableCopyCatalogAdapter;
+struct TableNameInput;
+struct ResolvedTablePair;
+struct TablePair;
+struct TableLikeOptions;
 struct ForkResult;
+ResolvedTablePair resolve_copy_tables(const TableCopyCatalogAdapter &ctx,
+    TableNameInput source, TableNameInput destination, bool like) noexcept;
+int32_t create_table_like(const ObExecContext &ctx, TablePair names, TableLikeOptions options,
+    rust::Slice<const uint8_t> ddl_sql) noexcept;
+ForkResult submit_fork_table(const ObExecContext &ctx, TablePair names,
+    rust::Slice<const uint8_t> ddl_sql) noexcept;
+
+struct DatabaseNameResult;
 struct DefinitionName;
 struct EncodingLookup;
 struct EncodingFact;

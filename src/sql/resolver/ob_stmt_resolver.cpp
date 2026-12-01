@@ -66,17 +66,27 @@ int ObStmtResolver::resolve_table_relation_node_v2(const peg::Node *node,
                                                    bool &is_db_explicit,
                                                    bool is_org /*false*/)
 {
+  const bool has_database = peg::relation_has_database(*node);
+  return resolve_table_name(syntax_text(peg::relation_name(*node).text()),
+      has_database, has_database ? syntax_text(peg::relation_database(*node).text()) : ObString(),
+      table_name, db_name, is_db_explicit, is_org);
+}
+
+int ObStmtResolver::resolve_table_name(const ObString &table_text,
+                                       bool has_database,
+                                       const ObString &database_text,
+                                       ObString &table_name,
+                                       ObString &db_name,
+                                       bool &is_db_explicit,
+                                       bool is_org)
+{
   int ret = OB_SUCCESS;
   is_db_explicit = false;
-  const peg::Node &relation = peg::relation_name(*node);
-  const auto relation_text = relation.text();
-  const bool has_database = peg::relation_has_database(*node);
   ObNameCaseMode mode = OB_NAME_CASE_INVALID;
   ObCollationType cs_type = CS_TYPE_INVALID;
   if (OB_ISNULL(session_info_) || OB_ISNULL(allocator_)) {
     ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(ob_write_string(*allocator_,
-      syntax_text(relation_text), table_name))) {
+  } else if (OB_FAIL(ob_write_string(*allocator_, table_text, table_name))) {
   } else if (OB_FAIL(session_info_->get_name_case_mode(mode))) {
   } else if (OB_FAIL(session_info_->get_collation_connection(cs_type))) {
   } else {
@@ -97,10 +107,7 @@ int ObStmtResolver::resolve_table_relation_node_v2(const peg::Node *node,
         }
       } else {
         is_db_explicit = true;
-        const peg::Node &database = peg::relation_database(*node);
-        const auto database_text = database.text();
-        if (OB_FAIL(ob_write_string(*allocator_,
-            syntax_text(database_text), db_name))) {
+        if (OB_FAIL(ob_write_string(*allocator_, database_text, db_name))) {
         } else if (OB_FAIL(ObSQLUtils::check_and_convert_db_name(cs_type, perserve_lettercase, db_name))) {
         } else {
           CK (OB_NOT_NULL(schema_checker_->get_schema_guard()));

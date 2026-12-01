@@ -1303,8 +1303,6 @@ SQL_UNITY_GROUPS = [
         name = "ob_sql_resolver_ddl_1",
         language = "c++",
         srcs = [
-            "src/sql/resolver/ddl/ob_create_table_like_resolver.cpp",
-            "src/sql/resolver/ddl/ob_create_table_like_stmt.cpp",
             "src/sql/resolver/ddl/ob_create_table_resolver.cpp",
             "src/sql/resolver/ddl/ob_create_table_resolver_base.cpp",
             "src/sql/resolver/ddl/ob_create_table_stmt.cpp",
@@ -1326,8 +1324,6 @@ SQL_UNITY_GROUPS = [
         name = "ob_sql_resolver_ddl_2",
         language = "c++",
         srcs = [
-            "src/sql/resolver/ddl/ob_fork_table_resolver.cpp",
-            "src/sql/resolver/ddl/ob_fork_table_stmt.cpp",
             "src/sql/resolver/ddl/lock_table_resolver.cpp",
             "src/sql/resolver/ddl/ob_lock_table_stmt.cpp",
             "src/sql/resolver/ddl/ob_optimize_resolver.cpp",
@@ -1335,6 +1331,7 @@ SQL_UNITY_GROUPS = [
             "src/sql/resolver/ddl/ob_purge_resolver.cpp",
             "src/sql/resolver/ddl/restore_table_resolver.cpp",
             "src/sql/resolver/ddl/database_command_resolver.cpp",
+            "src/sql/resolver/ddl/table_copy_command.cpp",
             "src/sql/resolver/ddl/ob_rename_table_resolver.cpp",
             "src/sql/resolver/ddl/ob_rename_table_stmt.cpp",
             "src/sql/resolver/ddl/ob_trigger_resolver.cpp",

@@ -744,6 +744,54 @@ pub(crate) fn drop_relations(node: &Node) -> &[Node] {
         list(node, Kind::TableList)
     }
 }
+pub struct TableNameSyntax<'a> {
+    pub table: &'a Node,
+    pub database: Option<&'a Node>,
+}
+
+impl<'a> TableNameSyntax<'a> {
+    fn from_relation(relation: &'a Node) -> Self {
+        use crate::query::{relation_database, relation_has_database, relation_name};
+        Self {
+            table: relation_name(relation),
+            database: relation_has_database(relation).then(|| relation_database(relation)),
+        }
+    }
+}
+
+pub enum TableCopyKind {
+    Like { temporary: bool, if_not_exists: bool },
+    Fork,
+}
+
+pub struct TableCopySyntax<'a> {
+    pub source: TableNameSyntax<'a>,
+    pub destination: TableNameSyntax<'a>,
+    pub kind: TableCopyKind,
+}
+
+impl Node {
+    pub fn table_copy(&self) -> Option<TableCopySyntax<'_>> {
+        let (source, destination, kind) = match self.kind {
+            Kind::CreateTableLike => (
+                table_like_source(self),
+                table_like_relation(self),
+                TableCopyKind::Like {
+                    temporary: table_like_temporary(self),
+                    if_not_exists: table_like_if_not_exists(self),
+                },
+            ),
+            Kind::ForkTable => (fork_source(self), fork_destination(self), TableCopyKind::Fork),
+            _ => return None,
+        };
+        Some(TableCopySyntax {
+            source: TableNameSyntax::from_relation(source),
+            destination: TableNameSyntax::from_relation(destination),
+            kind,
+        })
+    }
+}
+
 pub struct ForkDatabaseSyntax<'a> {
     pub source: &'a [u8],
     pub destination: &'a [u8],

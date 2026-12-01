@@ -2146,10 +2146,6 @@ pub(crate) mod ffi {
         unsafe fn table_definition<'a>(node: &'a Node) -> TableDefinition<'a>;
         fn table_definition_query(node: &Node) -> &Node;
         fn table_definition_partition(node: &Node) -> &Node;
-        fn table_like_relation(node: &Node) -> &Node;
-        fn table_like_source(node: &Node) -> &Node;
-        fn table_like_temporary(node: &Node) -> bool;
-        fn table_like_if_not_exists(node: &Node) -> bool;
         unsafe fn column_definition<'a>(node: &'a Node) -> ColumnDefinition<'a>;
         fn column_generation_expression(node: &Node) -> &Node;
         fn column_position_name(node: &Node) -> &Node;
@@ -2191,8 +2187,6 @@ pub(crate) mod ffi {
         fn drop_if_exists(node: &Node) -> bool;
         fn drop_temporary(node: &Node) -> bool;
         fn drop_relations(node: &Node) -> &[Node];
-        fn fork_source(node: &Node) -> &Node;
-        fn fork_destination(node: &Node) -> &Node;
         unsafe fn merge_table_definition<'a>(node: &'a Node) -> MergeTableDefinition<'a>;
         unsafe fn diff_table_definition<'a>(node: &'a Node) -> DiffTableDefinition<'a>;
         fn rename_actions(node: &Node) -> &[Node];
@@ -2803,14 +2797,14 @@ use crate::ddl::{
     column_generation_expression, column_position_name, column_skip_index, column_srid,
     database_name, drop_if_exists, drop_index_name, drop_index_relation,
     drop_relations, drop_temporary, foreign_key_definition,
-    foreign_key_name, fork_destination, fork_source, merge_table_definition, diff_table_definition,
+    foreign_key_name, merge_table_definition, diff_table_definition,
     index_column_expression, index_column_has_prefix, index_column_prefix, index_definition,
     index_definition_name, index_definition_partition, index_definition_table, index_option_global,
     partition_definition, partition_element, partition_subpartition, primary_key_columns,
     primary_key_method, referential_action, rename_actions,
     rename_destination, rename_source, table_definition, table_definition_partition,
-    table_definition_query, table_like_if_not_exists, table_like_relation, table_like_source,
-    table_like_temporary, table_option_charset, table_option_engine_name, table_option_names,
+    table_definition_query,
+    table_option_charset, table_option_engine_name, table_option_names,
     table_option_number, json_storage_definition, table_option_value,
     table_option_organization, table_option_properties, table_option_row_format, table_option_text,
     truncate_relation,

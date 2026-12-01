@@ -229,26 +229,11 @@ public:
   int execute(ObExecContext &ctx, ObTruncateTableStmt &stmt);
 };
 
-class ObCreateTableLikeStmt;
-class ObCreateTableLikeExecutor
+class TableCopyStmt;
+class TableCopyExecutor
 {
 public:
-  ObCreateTableLikeExecutor();
-  virtual ~ObCreateTableLikeExecutor();
-  int execute(ObExecContext &ctx, ObCreateTableLikeStmt &stmt);
-private:
-
-};
-
-class ObForkTableStmt;
-class ObForkTableExecutor
-{
-public:
-  ObForkTableExecutor();
-  virtual ~ObForkTableExecutor();
-  int execute(ObExecContext &ctx, ObForkTableStmt &stmt);
-private:
-
+  int execute(ObExecContext &ctx, TableCopyStmt &stmt);
 };
 
 class ObRecyclebinRestoreTableStmt;

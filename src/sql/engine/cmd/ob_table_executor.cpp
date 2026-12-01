@@ -33,8 +33,7 @@
 #include "sql/resolver/ddl/ob_drop_table_stmt.h"
 #include "sql/resolver/ddl/ob_rename_table_stmt.h"
 #include "sql/resolver/ddl/ob_truncate_table_stmt.h"
-#include "sql/resolver/ddl/ob_create_table_like_stmt.h"
-#include "sql/resolver/ddl/ob_fork_table_stmt.h"
+#include "sql/resolver/ddl/table_copy_command.h"
 #include "sql/resolver/ddl/ob_recyclebin_restore_stmt.h"
 #include "sql/resolver/ddl/ob_purge_stmt.h"
 #include "sql/resolver/ddl/ob_optimize_stmt.h"
@@ -1540,70 +1539,55 @@ int ObTruncateTableExecutor::execute(ObExecContext &ctx, ObTruncateTableStmt &st
   return ret;
 }
 
-ObCreateTableLikeExecutor::ObCreateTableLikeExecutor()
+namespace command
 {
+int32_t create_table_like(const ObExecContext &ctx, TablePair names, TableLikeOptions options,
+    rust::Slice<const uint8_t> ddl_sql) noexcept
+{
+  obcall::ObCreateTableLikeArg arg;
+  arg.origin_db_name_ = syntax_text(names.source_database);
+  arg.origin_table_name_ = syntax_text(names.source_table);
+  arg.new_db_name_ = syntax_text(names.destination_database);
+  arg.new_table_name_ = syntax_text(names.destination_table);
+  arg.table_type_ = options.temporary ? share::schema::TMP_TABLE : share::schema::USER_TABLE;
+  arg.if_not_exist_ = options.if_not_exists;
+  arg.define_user_id_ = options.defining_user;
+  arg.session_id_ = ctx.get_my_session()->get_sessid_for_table();
+  arg.ddl_stmt_str_ = syntax_text(ddl_sql);
+  return share::local_ddl_serial_call([&] { return ctx.root_command_service().create_table_like(arg); });
 }
 
-ObCreateTableLikeExecutor::~ObCreateTableLikeExecutor()
+ForkResult submit_fork_table(const ObExecContext &ctx, TablePair names,
+    rust::Slice<const uint8_t> ddl_sql) noexcept
 {
-}
-
-int ObCreateTableLikeExecutor::execute(ObExecContext &ctx, ObCreateTableLikeStmt &stmt)
-{
-  int ret = OB_SUCCESS;
-  const obcall::ObCreateTableLikeArg &create_table_like_arg = stmt.get_create_table_like_arg();
-  obcall::ObCreateTableLikeArg &tmp_arg = const_cast<obcall::ObCreateTableLikeArg&>(create_table_like_arg);
-  ObString first_stmt;
-  ObSQLSessionInfo *my_session = nullptr;
-  if (OB_FAIL(stmt.get_first_stmt(first_stmt))) {
-  } else if (OB_ISNULL(my_session = ctx.get_my_session())) {
-    ret = OB_ERR_UNEXPECTED;
-  } else {
-    tmp_arg.ddl_stmt_str_ = first_stmt;
-    tmp_arg.session_id_ = my_session->get_sessid_for_table();
-    ObSqlExecutorCtx *task_exec_ctx = NULL;
-    if (OB_ISNULL(task_exec_ctx = GET_SQL_EXECUTOR_CTX(ctx))) {
-      ret = OB_NOT_INIT;
-      LOG_WARN("get task executor context failed");
-    } else if (OB_FAIL(share::local_ddl_serial_call(
-                   [&]{ return ctx.root_command_service().create_table_like(create_table_like_arg); }))) {
-    }
-  }
-  return ret;
-}
-
-ObForkTableExecutor::ObForkTableExecutor()
-{
-}
-
-ObForkTableExecutor::~ObForkTableExecutor()
-{
-}
-
-int ObForkTableExecutor::execute(ObExecContext &ctx, ObForkTableStmt &stmt)
-{
-  int ret = OB_SUCCESS;
-  const obcall::ObForkTableArg &fork_table_arg = stmt.get_fork_table_arg();
-  obcall::ObForkTableArg &tmp_arg = const_cast<obcall::ObForkTableArg&>(fork_table_arg);
-  ObString first_stmt;
+  obcall::ObForkTableArg arg;
   obcall::ObDDLRes res;
-  ObSQLSessionInfo *my_session = nullptr;
+  arg.src_database_name_ = syntax_text(names.source_database);
+  arg.src_table_name_ = syntax_text(names.source_table);
+  arg.dst_database_name_ = syntax_text(names.destination_database);
+  arg.dst_table_name_ = syntax_text(names.destination_table);
+  arg.session_id_ = ctx.get_my_session()->get_sessid_for_table();
+  arg.ddl_stmt_str_ = syntax_text(ddl_sql);
+  const int ret = share::local_ddl_serial_call([&] { return ctx.root_command_service().fork_table(arg, res); });
+  if (ret == OB_SUCCESS) {
+    LOG_INFO("fork table executor finished", K(arg));
+  }
+  return {ret, res.schema_id_, res.task_id_};
+}
+} // namespace command
+
+int TableCopyExecutor::execute(ObExecContext &ctx, TableCopyStmt &stmt)
+{
+  int ret = OB_SUCCESS;
+  ObString first_stmt;
   if (OB_FAIL(stmt.get_first_stmt(first_stmt))) {
-  } else if (OB_ISNULL(my_session = ctx.get_my_session())) {
+  } else if (ctx.get_my_session() == nullptr || stmt.request() == nullptr) {
     ret = OB_ERR_UNEXPECTED;
+  } else if (GET_SQL_EXECUTOR_CTX(ctx) == nullptr) {
+    ret = OB_NOT_INIT;
+    LOG_WARN("get task executor context failed");
   } else {
-    uint64_t data_version = 0;
-    tmp_arg.ddl_stmt_str_ = first_stmt;
-    tmp_arg.session_id_ = my_session->get_sessid_for_table();
-    ObSqlExecutorCtx *task_exec_ctx = NULL;
-    if (OB_ISNULL(task_exec_ctx = GET_SQL_EXECUTOR_CTX(ctx))) {
-      ret = OB_NOT_INIT;
-      LOG_WARN("get task executor context failed");
-    } else if (OB_FAIL(share::local_ddl_serial_call(
-                   [&]{ return ctx.root_command_service().fork_table(fork_table_arg, res); }))) {
-    } else {
-      LOG_INFO("fork table executor finished", K(fork_table_arg));
-    }
+    ret = stmt.request()->execute_table_copy(ctx, sql_bytes(first_stmt));
   }
   return ret;
 }

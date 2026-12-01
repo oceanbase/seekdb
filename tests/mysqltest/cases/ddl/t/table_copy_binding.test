@@ -1,0 +1,40 @@
+CREATE DATABASE copy_command_src;
+CREATE DATABASE copy_command_dst;
+CREATE TABLE copy_command_src.items (id INT PRIMARY KEY, label VARCHAR(8) DEFAULT 'base');
+INSERT INTO copy_command_src.items (id) VALUES (1);
+USE copy_command_src;
+CREATE TABLE copy_command_dst.empty_items LIKE items;
+SELECT COUNT(*) FROM copy_command_dst.empty_items;
+INSERT INTO copy_command_dst.empty_items (id) VALUES (2);
+SELECT id, label FROM copy_command_dst.empty_items;
+--error 1066
+CREATE TABLE items LIKE items;
+
+FORK TABLE items TO copy_command_dst.forked;
+INSERT INTO items VALUES (3, 'new');
+SELECT id, label FROM copy_command_dst.forked ORDER BY id;
+--error 1050
+FORK TABLE items TO copy_command_dst.forked;
+--error 1146
+FORK TABLE missing_items TO copy_command_dst.from_missing;
+
+START TRANSACTION;
+INSERT INTO items VALUES (4, 'pending');
+CREATE TEMPORARY TABLE temp_items LIKE items;
+ROLLBACK;
+SELECT COUNT(*) FROM items WHERE id = 4;
+SELECT COUNT(*) FROM temp_items;
+DROP TEMPORARY TABLE temp_items;
+
+CREATE USER copy_command_reader IDENTIFIED BY 'test_password';
+GRANT SELECT ON copy_command_src.items TO copy_command_reader;
+connect (limited, localhost, copy_command_reader, test_password, copy_command_src, $MASTER_MYPORT);
+--error 1142
+CREATE TABLE copy_command_dst.forbidden LIKE items;
+--error 1142
+FORK TABLE items TO copy_command_dst.forbidden;
+disconnect limited;
+connection default;
+DROP USER copy_command_reader;
+DROP DATABASE copy_command_dst;
+DROP DATABASE copy_command_src;

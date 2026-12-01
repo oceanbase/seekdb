@@ -37,8 +37,7 @@
 #include "sql/resolver/ddl/ob_trigger_stmt.h"
 #include "sql/resolver/ddl/ob_rename_table_stmt.h"
 #include "sql/resolver/ddl/ob_truncate_table_stmt.h"
-#include "sql/resolver/ddl/ob_create_table_like_stmt.h"
-#include "sql/resolver/ddl/ob_fork_table_stmt.h"
+#include "sql/resolver/ddl/table_copy_command.h"
 #include "sql/resolver/ddl/database_command_stmt.h"
 #include "sql/resolver/ddl/ob_purge_stmt.h"
 #include "sql/resolver/ddl/ob_lock_table_stmt.h"
@@ -64,7 +63,6 @@
 #include "sql/resolver/prepare/ob_deallocate_stmt.h"
 #include "sql/resolver/ddl/ob_rename_table_stmt.h"
 #include "sql/resolver/ddl/ob_truncate_table_stmt.h"
-#include "sql/resolver/ddl/ob_create_table_like_stmt.h"
 #include "sql/resolver/ddl/ob_recyclebin_restore_stmt.h"
 #include "sql/resolver/ddl/ob_purge_stmt.h"
 #include "sql/resolver/ddl/ob_optimize_stmt.h"
@@ -249,12 +247,9 @@ int ObCmdExecutor::execute(ObExecContext &ctx, ObICmd &cmd)
         DEFINE_EXECUTE_CMD(ObDropIndexStmt, ObDropIndexExecutor);
         break;
       }
-      case stmt::T_CREATE_TABLE_LIKE: {
-        DEFINE_EXECUTE_CMD(ObCreateTableLikeStmt, ObCreateTableLikeExecutor);
-        break;
-      }
+      case stmt::T_CREATE_TABLE_LIKE:
       case stmt::T_FORK_TABLE: {
-        DEFINE_EXECUTE_CMD(ObForkTableStmt, ObForkTableExecutor);
+        DEFINE_EXECUTE_CMD(TableCopyStmt, TableCopyExecutor);
         break;
       }
       case stmt::T_MERGE_TABLE: {

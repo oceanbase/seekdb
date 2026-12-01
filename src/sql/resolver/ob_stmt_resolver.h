@@ -64,6 +64,13 @@ public:
                                   common::ObString &table_name,
                                   common::ObString &db_name,
                                   bool org = false);
+  int resolve_table_name(const common::ObString &table_text,
+                         bool has_database,
+                         const common::ObString &database_text,
+                         common::ObString &table_name,
+                         common::ObString &db_name,
+                         bool &is_db_explicit,
+                         bool org = false);
   /**
    * @brief  Parse a T_REF_FACTOR node to get database name and table name
    * @param [in] node  - syntax node

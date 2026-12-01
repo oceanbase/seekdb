@@ -29,9 +29,15 @@ use crate::ddl_wait::{
     wait_for_task, DdlTaskId, DdlTaskObserver, TaskCompletion, UnknownStatus, WaitOutcome,
     WaitPolicy,
 };
+use crate::table_copy::{
+    self, LikeOptions, TableCopy, TableCopyCatalog, TableCopyFacts, TableCopyService, TableName,
+    Tables,
+};
 use crate::task::{TaskCancellationService, TaskIdError, TaskIdentifier};
 use crate::{ManagementBindError, ManagementCommand, ManagementError, MergeService};
-use sql_parser::{AccountPrincipal, ForkDatabaseSyntax, Node};
+use sql_parser::{
+    AccountPrincipal, ForkDatabaseSyntax, Node, TableCopyKind, TableCopySyntax, TableNameSyntax,
+};
 use std::pin::Pin;
 use std::time::Duration;
 
@@ -129,6 +135,48 @@ mod ffi {
         service_code: i32,
     }
 
+    struct TableNameInput<'a> {
+        table: &'a [u8],
+        database: &'a [u8],
+        has_database: bool,
+    }
+
+    struct TableNameFact {
+        table: Vec<u8>,
+        database: Vec<u8>,
+    }
+
+    struct ResolvedTablePair {
+        code: i32,
+        source: TableNameFact,
+        destination: TableNameFact,
+        same_table: bool,
+        protected_destination: bool,
+        defining_user: u64,
+    }
+
+    struct TablePair<'a> {
+        available: bool,
+        source_database: &'a [u8],
+        source_table: &'a [u8],
+        destination_database: &'a [u8],
+        destination_table: &'a [u8],
+    }
+
+    struct TableLikeOptions {
+        temporary: bool,
+        if_not_exists: bool,
+        defining_user: u64,
+    }
+
+    enum TableCopyStatus {
+        Bound,
+        WrongStatement,
+        CatalogError,
+        ProtectedDestination,
+        SameTable,
+    }
+
     struct DatabaseNameResult {
         code: i32,
         source: Vec<u8>,
@@ -190,7 +238,7 @@ mod ffi {
 
     struct ForkResult {
         code: i32,
-        database_id: u64,
+        schema_id: u64,
         first_task_id: i64,
     }
 
@@ -223,6 +271,25 @@ mod ffi {
 
         #[namespace = "oceanbase::sql"]
         type ObResolverParams;
+
+        type TableCopyCatalogAdapter;
+        fn resolve_copy_tables(
+            ctx: &TableCopyCatalogAdapter,
+            source: TableNameInput<'_>,
+            destination: TableNameInput<'_>,
+            like: bool,
+        ) -> ResolvedTablePair;
+        fn create_table_like(
+            ctx: &ObExecContext,
+            names: TablePair<'_>,
+            options: TableLikeOptions,
+            ddl_sql: &[u8],
+        ) -> i32;
+        fn submit_fork_table(
+            ctx: &ObExecContext,
+            names: TablePair<'_>,
+            ddl_sql: &[u8],
+        ) -> ForkResult;
 
         type DdlWaitAdapter;
         fn observe_ddl_task(
@@ -319,6 +386,19 @@ mod ffi {
             self: &AccountLockBinding,
             ctx: &ObExecContext,
         ) -> AccountLockResult;
+
+        type TableCopyBinding;
+        fn bind_table_copy(
+            statement: &Node,
+            ctx: &TableCopyCatalogAdapter,
+        ) -> Box<TableCopyBinding>;
+        fn status(self: &TableCopyBinding) -> TableCopyStatus;
+        fn catalog_error(self: &TableCopyBinding) -> i32;
+        fn rejected_table(self: &TableCopyBinding) -> &[u8];
+        fn causes_implicit_commit(self: &TableCopyBinding) -> bool;
+        // The statement keeps the binding alive for privilege checking.
+        unsafe fn table_copy_privileges<'a>(self: &'a TableCopyBinding) -> TablePair<'a>;
+        fn execute_table_copy(self: &TableCopyBinding, ctx: &ObExecContext, ddl_sql: &[u8]) -> i32;
 
         type DatabaseBinding;
         fn bind_database(
@@ -429,6 +509,147 @@ impl ManagementBinding {
         ffi::ManagementResult {
             status,
             service_code,
+        }
+    }
+}
+
+struct TableCopyBinding(Result<Option<TableCopy>, table_copy::BindError<i32>>);
+
+struct TableCatalog<'a>(&'a ffi::TableCopyCatalogAdapter);
+
+impl TableCopyCatalog for TableCatalog<'_> {
+    type Error = i32;
+
+    fn resolve_tables(&mut self, syntax: &TableCopySyntax<'_>) -> Result<TableCopyFacts, i32> {
+        fn name_input<'a>(name: &TableNameSyntax<'a>) -> ffi::TableNameInput<'a> {
+            ffi::TableNameInput {
+                table: name.table.as_text(),
+                database: name.database.map_or(&[], |name| name.as_text()),
+                has_database: name.database.is_some(),
+            }
+        }
+        let result = ffi::resolve_copy_tables(
+            self.0,
+            name_input(&syntax.source),
+            name_input(&syntax.destination),
+            matches!(syntax.kind, TableCopyKind::Like { .. }),
+        );
+        service_result(result.code)?;
+        let name = |name: ffi::TableNameFact| TableName {
+            database: name.database.into_boxed_slice(),
+            table: name.table.into_boxed_slice(),
+        };
+        Ok(TableCopyFacts {
+            tables: Tables {
+                source: name(result.source),
+                destination: name(result.destination),
+            },
+            same_table: result.same_table,
+            protected_destination: result.protected_destination,
+            defining_user: result.defining_user,
+        })
+    }
+}
+
+fn bind_table_copy(statement: &Node, ctx: &ffi::TableCopyCatalogAdapter) -> Box<TableCopyBinding> {
+    Box::new(TableCopyBinding(TableCopy::bind(
+        statement,
+        &mut TableCatalog(ctx),
+    )))
+}
+
+fn table_pair(tables: Option<&Tables>) -> ffi::TablePair<'_> {
+    ffi::TablePair {
+        available: tables.is_some(),
+        source_database: tables.map_or(&[], |tables| &tables.source.database),
+        source_table: tables.map_or(&[], |tables| &tables.source.table),
+        destination_database: tables.map_or(&[], |tables| &tables.destination.database),
+        destination_table: tables.map_or(&[], |tables| &tables.destination.table),
+    }
+}
+
+struct TableService<'a> {
+    ctx: &'a ffi::ObExecContext,
+    ddl_sql: &'a [u8],
+}
+
+impl TableCopyService for TableService<'_> {
+    type Error = i32;
+
+    fn create_like(&mut self, tables: &Tables, options: LikeOptions) -> Result<(), i32> {
+        service_result(ffi::create_table_like(
+            self.ctx,
+            table_pair(Some(tables)),
+            ffi::TableLikeOptions {
+                temporary: options.temporary,
+                if_not_exists: options.if_not_exists,
+                defining_user: options.defining_user,
+            },
+            self.ddl_sql,
+        ))
+    }
+
+    fn submit_fork(&mut self, tables: &Tables) -> Result<table_copy::ForkSubmission, i32> {
+        let result = ffi::submit_fork_table(self.ctx, table_pair(Some(tables)), self.ddl_sql);
+        service_result(result.code)?;
+        Ok(table_copy::ForkSubmission {
+            table_id: result.schema_id,
+            task: DdlTaskId::new(result.first_task_id),
+        })
+    }
+}
+
+impl TableCopyBinding {
+    fn status(&self) -> ffi::TableCopyStatus {
+        use ffi::TableCopyStatus as Status;
+        use table_copy::BindError;
+        match self.0 {
+            Ok(Some(_)) => Status::Bound,
+            Ok(None) => Status::WrongStatement,
+            Err(BindError::Catalog(_)) => Status::CatalogError,
+            Err(BindError::ProtectedDestination) => Status::ProtectedDestination,
+            Err(BindError::SameTable(_)) => Status::SameTable,
+        }
+    }
+
+    fn catalog_error(&self) -> i32 {
+        match self.0 {
+            Err(table_copy::BindError::Catalog(code)) => code,
+            _ => ERR_UNEXPECTED,
+        }
+    }
+
+    fn rejected_table(&self) -> &[u8] {
+        match &self.0 {
+            Err(table_copy::BindError::SameTable(table)) => table,
+            _ => &[],
+        }
+    }
+
+    fn causes_implicit_commit(&self) -> bool {
+        match &self.0 {
+            Ok(Some(request)) => request.causes_implicit_commit(),
+            _ => false,
+        }
+    }
+
+    fn table_copy_privileges(&self) -> ffi::TablePair<'_> {
+        table_pair(
+            self.0
+                .as_ref()
+                .ok()
+                .and_then(|request| request.as_ref())
+                .map(|request| &request.tables),
+        )
+    }
+
+    fn execute_table_copy(&self, ctx: &ffi::ObExecContext, ddl_sql: &[u8]) -> i32 {
+        match &self.0 {
+            Ok(Some(request)) => request
+                .execute(&mut TableService { ctx, ddl_sql })
+                .err()
+                .unwrap_or(0),
+            _ => ERR_UNEXPECTED,
         }
     }
 }
@@ -561,7 +782,7 @@ impl ForkDatabaseService for DatabaseServiceAdapter<'_> {
             ffi::submit_fork_database(self.ctx, &names.source, &names.destination, self.ddl_sql);
         service_result(result.code)?;
         Ok(ForkSubmission {
-            database_id: result.database_id,
+            database_id: result.schema_id,
             first_task: DdlTaskId::new(result.first_task_id),
         })
     }

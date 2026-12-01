@@ -29,10 +29,9 @@
 #include "sql/resolver/ddl/ob_create_table_resolver.h"
 #include "sql/resolver/ddl/ob_rename_table_resolver.h"
 #include "sql/resolver/ddl/ob_truncate_table_resolver.h"
-#include "sql/resolver/ddl/ob_fork_table_resolver.h"
+#include "sql/resolver/ddl/table_copy_command.h"
 #include "sql/resolver/cmd/merge_table_resolver.h"
 #include "sql/resolver/cmd/diff_table_resolver.h"
-#include "sql/resolver/ddl/ob_create_table_like_resolver.h"
 #include "sql/resolver/ddl/ob_alter_table_resolver.h"
 #include "sql/resolver/ddl/ob_drop_table_resolver.h"
 #include "sql/resolver/ddl/ob_create_index_resolver.h"
@@ -263,11 +262,11 @@ int ObResolver::resolve(const peg::Node &statement, ObStmt *&stmt)
         break;
       case peg::NodeKind::CreateTableLike:
         params_.resolver_scope_stmt_type_ = T_CREATE_TABLE_LIKE;
-        ret = stmt_resolver_func<ObCreateTableLikeResolver>(params_, statement, stmt);
+        ret = stmt_resolver_func<TableCopyResolver>(params_, statement, stmt);
         break;
       case peg::NodeKind::ForkTable:
         params_.resolver_scope_stmt_type_ = T_FORK_TABLE;
-        ret = stmt_resolver_func<ObForkTableResolver>(params_, statement, stmt);
+        ret = stmt_resolver_func<TableCopyResolver>(params_, statement, stmt);
         break;
       case peg::NodeKind::ForkDatabase:
         params_.resolver_scope_stmt_type_ = T_FORK_DATABASE;

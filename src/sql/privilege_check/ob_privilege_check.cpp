@@ -34,8 +34,7 @@
 #include "sql/resolver/dcl/ob_revoke_stmt.h"
 #include "sql/resolver/ddl/ob_truncate_table_stmt.h"
 #include "sql/resolver/ddl/ob_rename_table_stmt.h"
-#include "sql/resolver/ddl/ob_create_table_like_stmt.h"
-#include "sql/resolver/ddl/ob_fork_table_stmt.h"
+#include "sql/resolver/ddl/table_copy_command.h"
 #include "sql/resolver/ddl/database_command_stmt.h"
 #include "sql/syntax.h"
 #include "sql/resolver/ddl/ob_recyclebin_restore_stmt.h"
@@ -1173,34 +1172,42 @@ int get_rename_table_stmt_need_privs(
   return ret;
 }
 
+static int get_table_copy_stmt_need_privs(
+    const ObStmt *basic_stmt,
+    stmt::StmtType expected_type,
+    ObIArray<ObNeedPriv> &need_privs)
+{
+  int ret = OB_SUCCESS;
+  if (basic_stmt == nullptr || basic_stmt->get_stmt_type() != expected_type) {
+    ret = OB_INVALID_ARGUMENT;
+  } else {
+    const auto *request = static_cast<const TableCopyStmt *>(basic_stmt)->request();
+    if (OB_ISNULL(request)) {
+      ret = OB_ERR_UNEXPECTED;
+    } else if (const auto names = request->table_copy_privileges(); !names.available) {
+      ret = OB_ERR_UNEXPECTED;
+    } else {
+      ObNeedPriv need_priv;
+      need_priv.db_ = syntax_text(names.source_database);
+      need_priv.table_ = syntax_text(names.source_table);
+      need_priv.priv_set_ = OB_PRIV_SELECT;
+      need_priv.priv_level_ = OB_PRIV_TABLE_LEVEL;
+      ADD_NEED_PRIV(need_priv);
+      need_priv.db_ = syntax_text(names.destination_database);
+      need_priv.table_ = syntax_text(names.destination_table);
+      need_priv.priv_set_ = OB_PRIV_CREATE;
+      ADD_NEED_PRIV(need_priv);
+    }
+  }
+  return ret;
+}
+
 int get_create_table_like_stmt_need_privs(
     const ObSessionPrivInfo &session_priv,
     const ObStmt *basic_stmt,
     ObIArray<ObNeedPriv> &need_privs)
 {
-  int ret = OB_SUCCESS;
-  if (OB_ISNULL(basic_stmt)) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (OB_UNLIKELY(stmt::T_CREATE_TABLE_LIKE != basic_stmt->get_stmt_type())) {
-    ret = OB_INVALID_ARGUMENT;
-  } else {
-    ObNeedPriv need_priv;
-    const ObCreateTableLikeStmt *stmt = static_cast<const ObCreateTableLikeStmt *>(basic_stmt);
-    if (OB_FAIL(ret)) {
-    } else {
-      need_priv.db_ = stmt->get_origin_db_name();
-      need_priv.table_ = stmt->get_origin_table_name();
-      need_priv.priv_set_ = OB_PRIV_SELECT;
-      need_priv.priv_level_ = OB_PRIV_TABLE_LEVEL;
-      ADD_NEED_PRIV(need_priv);
-      need_priv.db_ = stmt->get_new_db_name();
-      need_priv.table_ = stmt->get_new_table_name();
-      need_priv.priv_set_ = OB_PRIV_CREATE;
-      need_priv.priv_level_ = OB_PRIV_TABLE_LEVEL;
-      ADD_NEED_PRIV(need_priv);
-    }
-  }
-  return ret;
+  return get_table_copy_stmt_need_privs(basic_stmt, stmt::T_CREATE_TABLE_LIKE, need_privs);
 }
 
 int get_fork_table_stmt_need_privs(
@@ -1208,32 +1215,7 @@ int get_fork_table_stmt_need_privs(
     const ObStmt *basic_stmt,
     ObIArray<ObNeedPriv> &need_privs)
 {
-  int ret = OB_SUCCESS;
-  if (OB_ISNULL(basic_stmt)) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (OB_UNLIKELY(stmt::T_FORK_TABLE != basic_stmt->get_stmt_type())) {
-    ret = OB_INVALID_ARGUMENT;
-  } else {
-    ObNeedPriv need_priv;
-    const ObForkTableStmt *stmt = static_cast<const ObForkTableStmt *>(basic_stmt);
-    const obcall::ObForkTableArg &fork_table_arg = stmt->get_fork_table_arg();
-    if (OB_FAIL(ret)) {
-    } else {
-      // Need SELECT privilege on source table
-      need_priv.db_ = fork_table_arg.src_database_name_;
-      need_priv.table_ = fork_table_arg.src_table_name_;
-      need_priv.priv_set_ = OB_PRIV_SELECT;
-      need_priv.priv_level_ = OB_PRIV_TABLE_LEVEL;
-      ADD_NEED_PRIV(need_priv);
-      // Need CREATE privilege on destination database
-      need_priv.db_ = fork_table_arg.dst_database_name_;
-      need_priv.table_ = fork_table_arg.dst_table_name_;
-      need_priv.priv_set_ = OB_PRIV_CREATE;
-      need_priv.priv_level_ = OB_PRIV_TABLE_LEVEL;
-      ADD_NEED_PRIV(need_priv);
-    }
-  }
-  return ret;
+  return get_table_copy_stmt_need_privs(basic_stmt, stmt::T_FORK_TABLE, need_privs);
 }
 
 int get_fork_database_stmt_need_privs(

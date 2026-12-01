@@ -1,0 +1,44 @@
+CREATE DATABASE copy_command_src;
+CREATE DATABASE copy_command_dst;
+CREATE TABLE copy_command_src.items (id INT PRIMARY KEY, label VARCHAR(8) DEFAULT 'base');
+INSERT INTO copy_command_src.items (id) VALUES (1);
+USE copy_command_src;
+CREATE TABLE copy_command_dst.empty_items LIKE items;
+SELECT COUNT(*) FROM copy_command_dst.empty_items;
+COUNT(*)
+0
+INSERT INTO copy_command_dst.empty_items (id) VALUES (2);
+SELECT id, label FROM copy_command_dst.empty_items;
+id	label
+2	base
+CREATE TABLE items LIKE items;
+ERROR 42000: Not unique table/alias: 'items'
+FORK TABLE items TO copy_command_dst.forked;
+INSERT INTO items VALUES (3, 'new');
+SELECT id, label FROM copy_command_dst.forked ORDER BY id;
+id	label
+1	base
+FORK TABLE items TO copy_command_dst.forked;
+ERROR 42S01: Table 'forked' already exists
+FORK TABLE missing_items TO copy_command_dst.from_missing;
+ERROR 42S02: Table doesn't exist
+START TRANSACTION;
+INSERT INTO items VALUES (4, 'pending');
+CREATE TEMPORARY TABLE temp_items LIKE items;
+ROLLBACK;
+SELECT COUNT(*) FROM items WHERE id = 4;
+COUNT(*)
+0
+SELECT COUNT(*) FROM temp_items;
+COUNT(*)
+0
+DROP TEMPORARY TABLE temp_items;
+CREATE USER copy_command_reader IDENTIFIED BY 'test_password';
+GRANT SELECT ON copy_command_src.items TO copy_command_reader;
+CREATE TABLE copy_command_dst.forbidden LIKE items;
+ERROR 42000: CREATE command denied to user 'copy_command_reader'@'%' for table 'forbidden'
+FORK TABLE items TO copy_command_dst.forbidden;
+ERROR 42000: CREATE command denied to user 'copy_command_reader'@'%' for table 'forbidden'
+DROP USER copy_command_reader;
+DROP DATABASE copy_command_dst;
+DROP DATABASE copy_command_src;
