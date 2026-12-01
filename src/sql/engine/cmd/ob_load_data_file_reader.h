@@ -21,6 +21,7 @@
 #include "lib/string/ob_string.h"
 #include "lib/allocator/ob_allocator.h"
 #include "lib/file/ob_file.h"
+#include "rpc/obmysql/ob_mysql_packet.h"
 #include "sql/resolver/cmd/ob_load_data_stmt.h"
 #include "sql/engine/cmd/ob_load_data_parser.h"
 #include "query/protocol/ob_client_protocol.h"
@@ -184,16 +185,15 @@ private:
   ObSQLSessionInfo *session_;
   int64_t timeout_ts_; // The deadline of job
   
-  // As we read a packet from client, the NIO store the data into the NIO buffer
-  // and allocate an ObPacket by an allocator(arena_allocator_). The ObPacket(cached_packet_)
-  // is cached in the memory of allocator.
-  // NOTE: arena_allocator only ccache the size is smaller than it's page_size(8K,16K, etc)
-  ObArenaAllocator arena_allocator_;
+  // SQL-NIO owns the packet body until the reader releases the lease.
+  alignas(obmysql::ObMySQLRawPacket) unsigned char packet_storage_[sizeof(obmysql::ObMySQLRawPacket)];
   obmysql::ObMySQLRawPacket *cached_packet_;
   
   int64_t received_size_;  // All data received in bytes
   int64_t read_size_;      // All data has been read in bytes
   bool    eof_;
+
+  DISALLOW_COPY_AND_ASSIGN(ObPacketStreamFileReader);
 };
 
 /**

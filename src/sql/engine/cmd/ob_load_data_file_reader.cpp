@@ -25,6 +25,7 @@
 #include "sql/engine/ob_exec_context.h"
 #include <algorithm>
 #include <limits>
+#include <utility>
 
 namespace oceanbase
 {
@@ -219,22 +220,21 @@ int ObRandomFileReader::get_file_size(int64_t &file_size)
 /**
  * ObPacketStreamFileReader
  */
-class CSMemPoolAdaptor : public obmysql::ObICSMemPool
+class PacketViewMemPool final : public obmysql::ObICSMemPool
 {
 public:
-  explicit CSMemPoolAdaptor(ObIAllocator *allocator)
-      : allocator_(allocator)
+  explicit PacketViewMemPool(void *storage)
+      : storage_(storage)
   {}
-
-  virtual ~CSMemPoolAdaptor() {}
 
   void *alloc(int64_t size) override
   {
-    return allocator_->alloc(size);
+    return size == static_cast<int64_t>(sizeof(obmysql::ObMySQLRawPacket))
+        ? std::exchange(storage_, nullptr) : nullptr;
   }
 
 private:
-  ObIAllocator *allocator_;
+  void *storage_;
 };
 
 ObPacketStreamFileReader::ObPacketStreamFileReader(ObIAllocator &allocator)
@@ -242,8 +242,6 @@ ObPacketStreamFileReader::ObPacketStreamFileReader(ObIAllocator &allocator)
       packet_handle_(NULL),
       session_(NULL),
       timeout_ts_(INT64_MAX),
-      // OB_MALLOC_MIDDLE_BLOCK_SIZE 64K. one mysql packet is about 16K
-      arena_allocator_(allocator, OB_MALLOC_MIDDLE_BLOCK_SIZE),
       cached_packet_(NULL),
       received_size_(0),
       read_size_(0),
@@ -280,10 +278,7 @@ ObPacketStreamFileReader::~ObPacketStreamFileReader()
     session_->get_cur_exec_ctx()->set_need_disconnect(true);
     LOG_WARN("we'll close the connection as we can't read all of the file content", K(eof_));
   }
-  const int release_ret = release_packet();
-  if (OB_SUCCESS != release_ret) {
-  }
-  arena_allocator_.reset();
+  (void)release_packet();
 }
 
 int ObPacketStreamFileReader::open(const ObString &filename,
@@ -365,10 +360,8 @@ int ObPacketStreamFileReader::receive_packet()
   ret = release_packet();
 
   if (OB_SUCC(ret)) {
-    arena_allocator_.reuse();
-    CSMemPoolAdaptor mem_pool(&arena_allocator_);
-
     if (!is_timeout() && !is_killed()) {
+      PacketViewMemPool mem_pool(packet_storage_);
       obmysql::ObMySQLPacket *pkt = NULL;
       const int64_t timeout_us = -1 == timeout_ts_
           ? -1
@@ -400,6 +393,7 @@ int ObPacketStreamFileReader::release_packet()
   int ret = OB_SUCCESS;
   if (OB_NOT_NULL(cached_packet_)) {
     ret = packet_handle_->release_packet(cached_packet_);
+    cached_packet_->~ObMySQLRawPacket();
     cached_packet_ = NULL;
   }
   return ret;
