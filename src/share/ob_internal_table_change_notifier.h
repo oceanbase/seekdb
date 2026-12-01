@@ -19,7 +19,6 @@
 #include <initializer_list>
 
 #include "lib/container/ob_array.h"
-#include "lib/lock/ob_spin_lock.h"
 #include "share/inner_table/ob_inner_table_schema_constants.h"
 #include "share/ob_internal_table_change_version.h"
 #include "share/scn.h"
@@ -38,13 +37,8 @@ public:
   InternalTableChangeNotifier();
   ~InternalTableChangeNotifier();
 
-  int init();
+  int init(GtsProvider provider);
   void destroy();
-
-  // seal() sorts the fixed registry so commit and timer threads can use
-  // lock-free lookup.
-  int seal();
-  int set_gts_provider(GtsProvider provider);
 
   static constexpr bool watches_table(const uint64_t table_id)
   {
@@ -106,9 +100,7 @@ private:
   }
 
   common::ObArray<TableEntry> table_entries_;
-  common::ObSpinLock lock_;  // protects sealing and GTS provider setup
   bool is_inited_;
-  bool is_sealed_;
   GtsProvider gts_provider_;
 };
 

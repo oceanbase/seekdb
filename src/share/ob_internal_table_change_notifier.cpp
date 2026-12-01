@@ -28,9 +28,7 @@ namespace share
 
 InternalTableChangeNotifier::InternalTableChangeNotifier()
   : table_entries_(),
-    lock_(common::ObLatchIds::DEFAULT_SPIN_LOCK),
     is_inited_(false),
-    is_sealed_(false),
     gts_provider_(nullptr)
 {
 }
@@ -40,12 +38,14 @@ InternalTableChangeNotifier::~InternalTableChangeNotifier()
   destroy();
 }
 
-int InternalTableChangeNotifier::init()
+int InternalTableChangeNotifier::init(const GtsProvider provider)
 {
   int ret = OB_SUCCESS;
-  if (ATOMIC_LOAD(&is_inited_)) {
+  if (OB_ISNULL(provider)) {
+    ret = OB_INVALID_ARGUMENT;
+    LOG_WARN("GTS provider must not be null", K(ret));
+  } else if (ATOMIC_LOAD(&is_inited_)) {
   } else {
-    ATOMIC_STORE(&is_sealed_, false);
     for (const uint64_t table_id : WATCHED_TABLE_IDS) {
       if (OB_FAIL(table_entries_.push_back(TableEntry(table_id)))) {
         LOG_WARN("failed to initialize internal table change registry", K(ret), K(table_id));
@@ -53,6 +53,12 @@ int InternalTableChangeNotifier::init()
       }
     }
     if (OB_SUCC(ret)) {
+      if (table_entries_.count() > 1) {
+        lib::ob_sort(&table_entries_.at(0),
+                     &table_entries_.at(0) + table_entries_.count(),
+                     TableEntryCompare());
+      }
+      gts_provider_ = provider;
       ATOMIC_STORE(&is_inited_, true);
       LOG_INFO("InternalTableChangeNotifier inited", "table_count", table_entries_.count());
     } else {
@@ -64,55 +70,10 @@ int InternalTableChangeNotifier::init()
 
 void InternalTableChangeNotifier::destroy()
 {
-  common::ObSpinLockGuard guard(lock_);
   ATOMIC_STORE(&is_inited_, false);
-  ATOMIC_STORE(&is_sealed_, false);
   gts_provider_ = nullptr;
   table_entries_.destroy();
   LOG_INFO("InternalTableChangeNotifier destroyed");
-}
-
-int InternalTableChangeNotifier::seal()
-{
-  int ret = OB_SUCCESS;
-  if (!ATOMIC_LOAD(&is_inited_)) {
-    ret = OB_NOT_INIT;
-    LOG_WARN("internal table change notifier is not initialized", K(ret));
-  } else {
-    common::ObSpinLockGuard guard(lock_);
-    if (!ATOMIC_LOAD(&is_sealed_)) {
-      if (table_entries_.count() > 1) {
-        lib::ob_sort(&table_entries_.at(0),
-                     &table_entries_.at(0) + table_entries_.count(),
-                     TableEntryCompare());
-      }
-      ATOMIC_STORE(&is_sealed_, true);
-      LOG_INFO("internal table change notifier sealed",
-               "table_count", table_entries_.count());
-    }
-  }
-  return ret;
-}
-
-int InternalTableChangeNotifier::set_gts_provider(const GtsProvider provider)
-{
-  int ret = OB_SUCCESS;
-  if (OB_ISNULL(provider)) {
-    ret = OB_INVALID_ARGUMENT;
-    LOG_WARN("GTS provider must not be null", K(ret));
-  } else if (!ATOMIC_LOAD(&is_inited_)) {
-    ret = OB_NOT_INIT;
-    LOG_WARN("internal table change notifier is not initialized", K(ret));
-  } else {
-    common::ObSpinLockGuard guard(lock_);
-    if (ATOMIC_LOAD(&is_sealed_)) {
-      ret = OB_STATE_NOT_MATCH;
-      LOG_WARN("cannot set GTS provider after notifier is sealed", K(ret));
-    } else {
-      gts_provider_ = provider;
-    }
-  }
-  return ret;
 }
 
 const InternalTableChangeNotifier::TableEntry *
@@ -146,7 +107,7 @@ void InternalTableChangeNotifier::notify_table_changed(
     const uint64_t table_id,
     const SCN &commit_version)
 {
-  if (ATOMIC_LOAD(&is_inited_) && ATOMIC_LOAD(&is_sealed_)) {
+  if (ATOMIC_LOAD(&is_inited_)) {
     TableEntry *entry = find_table_entry_(table_id);
     if (nullptr != entry) {
       if (OB_UNLIKELY(!commit_version.is_valid())) {
@@ -170,8 +131,6 @@ int InternalTableChangeNotifier::get_change_version(
   const TableEntry *entry = nullptr;
   if (!ATOMIC_LOAD(&is_inited_)) {
     ret = OB_NOT_INIT;
-  } else if (!ATOMIC_LOAD(&is_sealed_)) {
-    ret = OB_STATE_NOT_MATCH;
   } else if (OB_ISNULL(entry = find_table_entry_(table_id))) {
     ret = OB_ENTRY_NOT_EXIST;
   } else {
@@ -207,7 +166,7 @@ int InternalTableChangeNotifier::is_change_visible(
 
 void InternalTableChangeNotifier::mark_all_tables_changed()
 {
-  if (ATOMIC_LOAD(&is_inited_) && ATOMIC_LOAD(&is_sealed_)) {
+  if (ATOMIC_LOAD(&is_inited_)) {
     for (int64_t i = 0; i < table_entries_.count(); ++i) {
       (void)ATOMIC_AAF(&table_entries_.at(i).change_seq_, 1);
     }

@@ -802,8 +802,6 @@ int ObServer::init(const ObServerOptions &opts)
       LOG_ERROR("init queue_thread dynamic mgr failed", KR(ret));
     } else if (OB_FAIL(ObTimerService::get_instance().start())) {
       LOG_ERROR("start timer service failed", KR(ret));
-    } else if (OB_FAIL(internal_table_change_notifier_.init())) {
-      LOG_ERROR("init internal table change notifier failed", KR(ret));
     }
   }
 
