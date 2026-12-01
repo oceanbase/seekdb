@@ -50,10 +50,8 @@
 
 ### Guard the Context Window
 
-- Keep the main thread short. Hand off the branch, revision, decisions,
-  evidence, and pending checks.
-- Save long output with the run and link it from the summary. Check the
-  revision and inputs before reusing results.
+* Keep the main thread small.
+* Send the bulk elsewhere, and keep the summary.
 
 ### Worktree Cleanup
 
