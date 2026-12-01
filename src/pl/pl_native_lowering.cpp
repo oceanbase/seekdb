@@ -35,7 +35,18 @@ using runtime::StatementOp;
 
 bool supported_value(const ObObjMeta &type)
 {
-  return type.is_signed_integer() || type.is_varbinary() || is_native_text(type);
+  return type.is_signed_integer() || type.is_varbinary() || is_native_text(type) || is_native_decimal(type);
+}
+
+bool bounded_decimal_accuracy(ObPrecision precision, ObScale scale)
+{
+  return precision > 0 && precision <= OB_MAX_DECIMAL_PRECISION
+      && scale >= 0 && scale <= OB_MAX_DECIMAL_SCALE && scale <= precision;
+}
+
+bool bounded_decimal_type(const ObExprResType &type)
+{
+  return is_native_decimal(type.get_obj_meta()) && bounded_decimal_accuracy(type.get_precision(), type.get_scale());
 }
 
 bool same_string_type(const ObObjMeta &left, const ObObjMeta &right)
@@ -47,10 +58,12 @@ bool same_string_type(const ObObjMeta &left, const ObObjMeta &right)
 
 bool supported_slot_type(const ObPLDataType &type)
 {
-  return type.is_obj_type()
-      && !type.is_pl_integer_type()
-      && !type.get_not_null()
-      && supported_value(type.get_data_type()->get_meta_type());
+  if (!type.is_obj_type() || type.is_pl_integer_type() || type.get_not_null() || type.get_data_type() == nullptr) {
+    return false;
+  }
+  const auto &data = *type.get_data_type();
+  return supported_value(data.get_meta_type()) && (!is_native_decimal(data.get_meta_type())
+      || bounded_decimal_accuracy(data.get_precision(), data.get_scale()));
 }
 
 uint8_t signed_width(ObObjType type)
@@ -402,8 +415,9 @@ private:
       const uint8_t width = signed_width(expr->get_data_type());
       const auto &target = expr->get_result_type();
       const bool string = target.get_obj_meta().is_varbinary() || is_native_text(target.get_obj_meta());
+      const bool decimal = bounded_decimal_type(target);
       if (expr->get_param_count() <= input
-          || (string ? !column_conversion : width == 0 || (!column_conversion && width != 64))) {
+          || (string ? !column_conversion : !decimal && (width == 0 || (!column_conversion && width != 64)))) {
         return false;
       }
       const ObRawExpr *child = expr->get_param_expr(input);
@@ -426,6 +440,16 @@ private:
           return false;
         }
         return expression(child, root, depth + 1);
+      }
+      if (decimal) {
+        if (child == nullptr) {
+          return false;
+        }
+        const auto &source = child->get_result_type();
+        return (source.is_null()
+            || (bounded_decimal_type(source) && source.get_scale() <= target.get_scale()
+                && source.get_precision() - source.get_scale() <= target.get_precision() - target.get_scale()))
+            && expression(child, root, depth + 1);
       }
       size_t operand = 0;
       if (child == nullptr
@@ -452,6 +476,11 @@ private:
           || spec.op == ExpressionOp::Lt || spec.op == ExpressionOp::Le
           || spec.op == ExpressionOp::Gt || spec.op == ExpressionOp::Ge
           || spec.op == ExpressionOp::NullSafeEq;
+      const bool decimal = spec.op == ExpressionOp::AddDecimal || spec.op == ExpressionOp::SubDecimal
+          || spec.op == ExpressionOp::MulDecimal;
+      if (decimal && !decimal_arithmetic_type(*expr, spec)) {
+        return false;
+      }
       const ObObjMeta *comparison_type = nullptr;
       for (int64_t index = 0; index < expr->get_param_count(); ++index) {
         const ObRawExpr *operand = expr->get_param_expr(index);
@@ -462,13 +491,15 @@ private:
         if (comparison && !type.is_null()) {
           if (comparison_type != nullptr
               && !(type.is_signed_integer() && comparison_type->is_signed_integer())
+              && !(is_native_decimal(type) && is_native_decimal(*comparison_type))
               && !same_string_type(type, *comparison_type)) {
             return false;
           }
           comparison_type = &type;
         }
         size_t child = 0;
-        if ((!type.is_signed_integer() && !type.is_null() && !(comparison && supported_value(type)))
+        if ((!type.is_signed_integer() && !type.is_null() && !(comparison && supported_value(type))
+              && !(decimal && is_native_decimal(type)))
             || !expression(operand, child, depth + 1)) {
           return false;
         }
@@ -525,10 +556,14 @@ private:
   static bool expression_op(const ObRawExpr &expr, ExpressionOp &op)
   {
     const bool signed_result = expr.get_data_type() == ObIntType && expr.get_param_count() == 2;
+    const bool decimal_result = bounded_decimal_type(expr.get_result_type()) && expr.get_param_count() == 2;
     switch (expr.get_expr_type()) {
-      case T_OP_ADD: op = ExpressionOp::AddSigned; return signed_result;
-      case T_OP_MINUS: op = ExpressionOp::SubSigned; return signed_result;
-      case T_OP_MUL: op = ExpressionOp::MulSigned; return signed_result;
+      case T_OP_ADD: op = decimal_result ? ExpressionOp::AddDecimal : ExpressionOp::AddSigned;
+        return signed_result || decimal_result;
+      case T_OP_MINUS: op = decimal_result ? ExpressionOp::SubDecimal : ExpressionOp::SubSigned;
+        return signed_result || decimal_result;
+      case T_OP_MUL: op = decimal_result ? ExpressionOp::MulDecimal : ExpressionOp::MulSigned;
+        return signed_result || decimal_result;
       case T_OP_EQ: op = ExpressionOp::Eq; return true;
       case T_OP_NE: op = ExpressionOp::Ne; return true;
       case T_OP_LT: op = ExpressionOp::Lt; return true;
@@ -542,6 +577,30 @@ private:
       case T_OP_BOOL: op = ExpressionOp::Truth; return true;
       default: return false;
     }
+  }
+
+  static bool decimal_arithmetic_type(const ObRawExpr &expr, runtime::ExpressionSpec &spec)
+  {
+    const auto *left = expr.get_param_expr(0);
+    const auto *right = expr.get_param_expr(1);
+    if (left == nullptr || right == nullptr || !bounded_decimal_type(left->get_result_type())
+        || !bounded_decimal_type(right->get_result_type())) {
+      return false;
+    }
+    const auto &l = left->get_result_type();
+    const auto &r = right->get_result_type();
+    const auto &result = expr.get_result_type();
+    const bool product = spec.op == ExpressionOp::MulDecimal;
+    const int scale = product ? l.get_scale() + r.get_scale() : MAX(l.get_scale(), r.get_scale());
+    const int l_digits = l.get_precision() - l.get_scale();
+    const int r_digits = r.get_precision() - r.get_scale();
+    const int digits = product ? l_digits + r_digits : MAX(l_digits, r_digits) + 1;
+    if (scale > result.get_scale() || digits > result.get_precision() - result.get_scale()) {
+      return false;
+    }
+    spec.precision = static_cast<uint8_t>(result.get_precision());
+    spec.scale = static_cast<uint8_t>(result.get_scale());
+    return true;
   }
 
   size_t emit(StatementOp op, size_t value = 0, size_t destination = 0)
@@ -623,6 +682,7 @@ private:
       size_t slot = 0;
       const auto &type = statement.get_data_type(index);
       if (!supported_value(type.get_meta_type())
+          || (is_native_decimal(type.get_meta_type()) && !bounded_decimal_accuracy(type.get_precision(), type.get_scale()))
           || !local_slot(statement.get_expr(statement.get_into(index)), slot)) {
         return false;
       }

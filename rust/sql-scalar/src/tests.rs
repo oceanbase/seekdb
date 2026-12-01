@@ -284,3 +284,14 @@ fn utf8_general_collation_uses_seekdb_weights_for_case_and_accents() {
     assert_eq!(Utf8mb4GeneralCi.compare(b"A\0", b"a"), Less);
     assert_eq!(Utf8mb4GeneralCi.compare(b"A\xff", b"a\xfe"), Greater);
 }
+
+#[test]
+fn decimal_sql_text_keeps_exact_digits_separate_from_display_scale() {
+    let value = Decimal::from_sql_text(b"-0.00031")
+        .unwrap()
+        .with_display(DecimalDisplay::FixedScale(0));
+    assert_eq!(value.to_sql_text(), "-0.00031");
+    assert_eq!(value.display(), DecimalDisplay::FixedScale(0));
+    assert_eq!(value.compare(&Decimal::from_sql_text(b"-0.000310").unwrap()), Ordering::Equal);
+    assert_eq!(Decimal::from_sql_text(b"0.00").unwrap().to_sql_text(), "0.00");
+}

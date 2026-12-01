@@ -25,6 +25,14 @@ pub enum DecimalError {
     DivisionByZero,
 }
 
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum DecimalDisplay {
+    #[default]
+    Inferred,
+    UnknownScale,
+    FixedScale(u8),
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct DecimalType {
     precision: u8,
@@ -54,9 +62,33 @@ impl DecimalType {
 pub struct Decimal {
     coefficient: BigInt,
     scale: u8,
+    display: DecimalDisplay,
 }
 
 impl Decimal {
+    pub fn from_sql_text(input: &[u8]) -> Result<Self, DecimalError> {
+        let scale = input
+            .iter()
+            .position(|&byte| byte == b'.')
+            .map_or(0, |point| input.len() - point - 1);
+        let scale = u8::try_from(scale).map_err(|_| DecimalError::OutOfRange)?;
+        Self::parse_literal(input, DecimalType::new(MAX_PRECISION, scale)?)
+    }
+
+    pub fn to_sql_text(&self) -> String {
+        let mut digits = self.coefficient.to_str_radix(10);
+        let scale = usize::from(self.scale);
+        if scale > 0 {
+            let sign = usize::from(digits.starts_with('-'));
+            let digit_count = digits.len() - sign;
+            if digit_count <= scale {
+                digits.insert_str(sign, &"0".repeat(scale + 1 - digit_count));
+            }
+            digits.insert(digits.len() - scale, '.');
+        }
+        digits
+    }
+
     pub fn from_coefficient(coefficient: BigInt, ty: DecimalType) -> Result<Self, DecimalError> {
         if coefficient.magnitude() >= power(ty.precision).magnitude() {
             return Err(DecimalError::OutOfRange);
@@ -64,6 +96,7 @@ impl Decimal {
         Ok(Self {
             coefficient,
             scale: ty.scale,
+            display: DecimalDisplay::Inferred,
         })
     }
 
@@ -131,6 +164,17 @@ impl Decimal {
 
     pub fn scale(&self) -> u8 {
         self.scale
+    }
+
+    /// The producing SQL operation can specify display precision independently
+    /// of the exact coefficient used in arithmetic and comparisons.
+    pub fn with_display(mut self, display: DecimalDisplay) -> Self {
+        self.display = display;
+        self
+    }
+
+    pub fn display(&self) -> DecimalDisplay {
+        self.display
     }
 
     pub fn is_zero(&self) -> bool {

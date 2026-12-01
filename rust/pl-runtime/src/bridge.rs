@@ -14,7 +14,10 @@
 use crate::{
     Completion, Event, Fault, FrameId, Instruction, Program, RequestId, Return, Runtime, SqlReply,
 };
-use sql_scalar::{BinaryOp, IntegerOverflow, Node, SignedWidth, TextCollation, Value};
+use sql_scalar::{
+    BinaryOp, DecimalDisplay, DecimalOp, DecimalType, IntegerOverflow, Node, SignedWidth,
+    TextCollation, Value,
+};
 use std::sync::Arc;
 
 #[cxx::bridge(namespace = "oceanbase::pl::runtime")]
@@ -34,7 +37,8 @@ mod ffi {
         signed_value: i64,
         unsigned_value: u64,
         bytes: Vec<u8>,
-        scale: u8,
+        decimal_display_scale: i16,
+        has_decimal_display_scale: bool,
     }
 
     enum ExpressionOp {
@@ -43,6 +47,9 @@ mod ffi {
         AddSigned,
         SubSigned,
         MulSigned,
+        AddDecimal,
+        SubDecimal,
+        MulDecimal,
         Eq,
         Ne,
         Lt,
@@ -65,6 +72,8 @@ mod ffi {
         input: usize,
         operands: Vec<usize>,
         signed_width: u8,
+        precision: u8,
+        scale: u8,
         strict: bool,
     }
 
@@ -212,9 +221,15 @@ impl ffi::Scalar {
                 Arc::from(self.bytes.as_slice()),
                 TextCollation::Utf8mb4GeneralCi,
             ),
-            ffi::ScalarKind::Decimal => Value::Decimal(Arc::new(
-                sql_scalar::Decimal::from_signed_bytes(&self.bytes, self.scale).ok()?,
-            )),
+            ffi::ScalarKind::Decimal => {
+                let display = if self.has_decimal_display_scale {
+                    u8::try_from(self.decimal_display_scale)
+                        .map_or(DecimalDisplay::UnknownScale, DecimalDisplay::FixedScale)
+                } else {
+                    DecimalDisplay::Inferred
+                };
+                Value::Decimal(Arc::new(sql_scalar::Decimal::from_sql_text(&self.bytes).ok()?.with_display(display)))
+            }
             _ => return None,
         })
     }
@@ -227,7 +242,8 @@ impl From<Value> for ffi::Scalar {
             signed_value: 0,
             unsigned_value: 0,
             bytes: Vec::new(),
-            scale: 0,
+            decimal_display_scale: -1,
+            has_decimal_display_scale: false,
         };
         match value {
             Value::Null => {}
@@ -252,8 +268,11 @@ impl From<Value> for ffi::Scalar {
             }
             Value::Decimal(value) => {
                 scalar.kind = ffi::ScalarKind::Decimal;
-                scalar.bytes = value.signed_bytes();
-                scalar.scale = value.scale();
+                scalar.has_decimal_display_scale = value.display() != DecimalDisplay::Inferred;
+                if let DecimalDisplay::FixedScale(scale) = value.display() {
+                    scalar.decimal_display_scale = i16::from(scale);
+                }
+                scalar.bytes = value.to_sql_text().into_bytes();
             }
         }
         scalar
@@ -279,6 +298,14 @@ fn expression(spec: &ffi::ExpressionSpec, slots: usize) -> Option<Node> {
         Op::AddSigned => binary(BinaryOp::AddSigned),
         Op::SubSigned => binary(BinaryOp::SubSigned),
         Op::MulSigned => binary(BinaryOp::MulSigned),
+        Op::AddDecimal | Op::SubDecimal | Op::MulDecimal => {
+            let operation = match spec.op {
+                Op::AddDecimal => DecimalOp::Add,
+                Op::SubDecimal => DecimalOp::Sub,
+                _ => DecimalOp::Mul,
+            };
+            binary(BinaryOp::Decimal(operation, DecimalType::new(spec.precision, spec.scale).ok()?))
+        }
         Op::Eq => binary(BinaryOp::Eq),
         Op::Ne => binary(BinaryOp::Ne),
         Op::Lt => binary(BinaryOp::Lt),

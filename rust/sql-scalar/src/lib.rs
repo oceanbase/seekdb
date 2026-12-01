@@ -19,7 +19,7 @@ use std::sync::Arc;
 mod collation;
 mod decimal;
 pub use collation::TextCollation;
-pub use decimal::{Decimal, DecimalError, DecimalType};
+pub use decimal::{Decimal, DecimalDisplay, DecimalError, DecimalType};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Value {

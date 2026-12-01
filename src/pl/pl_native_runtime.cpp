@@ -56,6 +56,19 @@ bool read_native_scalar(const ObObj &object, runtime::Scalar &value)
   } else if (object.is_signed_integer()) {
     value.kind = runtime::ScalarKind::Signed;
     value.signed_value = object.get_int();
+  } else if (is_native_decimal(object.get_meta())) {
+    char text[128];
+    int64_t length = 0;
+    if (object.get_number().format(text, sizeof(text), length, -1) != OB_SUCCESS) {
+      return false;
+    }
+    value.kind = runtime::ScalarKind::Decimal;
+    value.decimal_display_scale = object.get_scale();
+    value.has_decimal_display_scale = true;
+    value.bytes.reserve(length);
+    for (int64_t index = 0; index < length; ++index) {
+      value.bytes.push_back(static_cast<uint8_t>(text[index]));
+    }
   } else if (const auto kind = native_string_kind(object.get_meta()); kind != runtime::ScalarKind::Null) {
     value.kind = kind;
     const ObString bytes = object.get_string();
@@ -93,6 +106,14 @@ int write_scalar(const runtime::Scalar &value, const ObObjMeta &meta, ObIAllocat
   int ret = OB_SUCCESS;
   if (value.kind == runtime::ScalarKind::Signed && meta.is_signed_integer()) {
     target.set_int(meta.get_type(), value.signed_value);
+  } else if (value.kind == runtime::ScalarKind::Decimal && is_native_decimal(meta)) {
+    number::ObNumber number;
+    OZ (number.from(reinterpret_cast<const char *>(value.bytes.data()), value.bytes.size(), allocator));
+    OX (target.set_number(number));
+    OX (target.set_meta_type(meta));
+    if (OB_SUCC(ret) && value.has_decimal_display_scale) {
+      target.set_scale(value.decimal_display_scale);
+    }
   } else if (value.kind == runtime::ScalarKind::Null) {
     target.set_null();
   } else if (value.kind == native_string_kind(meta)) {

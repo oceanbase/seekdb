@@ -119,6 +119,11 @@ inline bool is_native_text(const common::ObObjMeta &meta)
       || meta.get_collation_type() == common::CS_TYPE_UTF8MB4_GENERAL_CI);
 }
 
+inline bool is_native_decimal(const common::ObObjMeta &meta)
+{
+  return meta.get_type() == common::ObNumberType;
+}
+
 bool read_native_scalar(const common::ObObj &object, runtime::Scalar &value);
 
 } // namespace oceanbase::pl
