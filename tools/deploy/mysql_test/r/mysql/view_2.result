@@ -259,7 +259,7 @@ ERROR 42S22: View 'view.vv' references invalid table(s) or column(s) or function
 create or replace view vv as select c1 from v;
 desc vv;
 Field	Type	Null	Key	Default	Extra
-c1	int(11)	NO			
+c1	int(11)	YES			
 drop table if exists t1,t2,t3,t4;
 drop view if exists v,vv;
 create table t1(c1 int,c2 int);
@@ -274,8 +274,8 @@ c2	int(11)	YES		NULL
 create view vv as (select * from v) union (select * from t4);
 desc vv;
 Field	Type	Null	Key	Default	Extra
-c1	int(11)	NO			
-c2	int(11)	NO			
+c1	int(11)	YES			
+c2	int(11)	YES			
 drop table if exists t1,t2;
 drop view if exists v;
 create table t1(c1 int,c2 int);
