@@ -37,7 +37,7 @@ using runtime::StatementOp;
 
 bool supported_value(const ObObjMeta &type)
 {
-  return type.is_integer_type() || type.is_bit() || type.is_varbinary() || is_native_text(type)
+  return type.is_integer_type() || type.is_bit() || type.is_varbinary_or_binary() || is_native_text(type)
       || is_native_decimal(type) || ob_is_real_type(type.get_type()) || is_native_temporal(type.get_type());
 }
 
@@ -59,7 +59,7 @@ bool bounded_decimal_type(const ObExprResType &type)
 
 bool same_string_type(const ObObjMeta &left, const ObObjMeta &right)
 {
-  return (left.is_varbinary() && right.is_varbinary())
+  return (left.is_varbinary_or_binary() && right.is_varbinary_or_binary())
       || (is_native_text(left) && is_native_text(right)
           && left.get_collation_type() == right.get_collation_type());
 }
@@ -442,7 +442,8 @@ private:
           ? static_cast<int64_t>(ObExprColumnConv::VALUE_EXPR) : 0;
       const uint8_t width = integer_width(expr->get_data_type());
       const auto &target = expr->get_result_type();
-      const bool string = target.get_obj_meta().is_varbinary() || is_native_text(target.get_obj_meta());
+      const auto &target_meta = target.get_obj_meta();
+      const bool string = target_meta.is_varbinary_or_binary() || is_native_text(target_meta);
       const bool decimal = bounded_decimal_type(target);
       const bool floating = ob_is_real_type(target.get_type()) && !has_fixed_scale(target.get_scale());
       const bool temporal = is_native_temporal(target.get_type());
@@ -463,12 +464,16 @@ private:
           return false;
         }
         const auto &source = child->get_result_type();
-        if (!(source.get_obj_meta().is_null()
-              || (same_string_type(source.get_obj_meta(), target.get_obj_meta())
-                  && (target.get_obj_meta().is_varbinary()
+        const auto &source_meta = source.get_obj_meta();
+        const bool fixed = target_meta.get_type() == ObCharType;
+        if (!(source_meta.is_null()
+              || (same_string_type(source_meta, target_meta)
+                  && source_meta.get_type() == target_meta.get_type()
+                  && (target_meta.is_varbinary_or_binary()
                       || source.get_length_semantics() == target.get_length_semantics())
                   && source.get_length() >= 0
-                  && source.get_length() <= target.get_length()))) {
+                  && (fixed ? source.get_length() == target.get_length()
+                            : source.get_length() <= target.get_length())))) {
           return false;
         }
         return expression(child, root, depth + 1);

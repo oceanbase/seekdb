@@ -1,0 +1,37 @@
+--disable_query_log
+SET @saved_mode = @@sql_mode;
+SET sql_mode = 'PAD_CHAR_TO_FULL_LENGTH';
+CREATE TABLE fixed_rows (id BIGINT PRIMARY KEY,
+  char_value CHAR(4) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin, binary_value BINARY(4));
+DELIMITER //;
+CREATE PROCEDURE fixed_copy(IN id_in BIGINT,
+    IN char_in CHAR(4) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin,
+    IN char_to_compare CHAR(4) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin,
+    IN binary_in BINARY(4),
+    OUT char_out CHAR(4) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin,
+    OUT binary_out BINARY(4), OUT same_text BIGINT)
+BEGIN
+  DECLARE local_text CHAR(4) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin;
+  DECLARE local_binary BINARY(4);
+  SET local_text = char_in, local_binary = binary_in;
+  IF local_text IS NULL THEN
+    SET same_text = NULL;
+  ELSE
+    SET same_text = local_text = char_to_compare;
+  END IF;
+  INSERT INTO fixed_rows VALUES (id_in, local_text, local_binary);
+  SELECT char_value, binary_value INTO char_out, binary_out FROM fixed_rows WHERE id = id_in;
+END//
+DELIMITER ;//
+--enable_query_log
+CALL fixed_copy(1, 'A', 'A ', 0x4100, @text, @raw, @same);
+SELECT HEX(@text), HEX(@raw), @same;
+CALL fixed_copy(2, 'a', 'A', 0x41102030, @text, @raw, @same);
+SELECT HEX(@text), HEX(@raw), @same;
+CALL fixed_copy(3, NULL, 'A', NULL, @text, @raw, @same);
+SELECT HEX(@text), HEX(@raw), @same;
+--disable_query_log
+DROP PROCEDURE fixed_copy;
+DROP TABLE fixed_rows;
+SET sql_mode = @saved_mode;
+--enable_query_log

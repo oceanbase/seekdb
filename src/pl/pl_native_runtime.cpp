@@ -53,7 +53,7 @@ bool is_native_trigger_body(const ObPLFunction &function)
 
 static runtime::ScalarKind native_string_kind(const ObObjMeta &meta)
 {
-  if (meta.is_varbinary()) {
+  if (meta.is_varbinary_or_binary()) {
     return runtime::ScalarKind::Binary;
   }
   if (!is_native_text(meta)) {
@@ -256,8 +256,14 @@ int write_scalar(const runtime::Scalar &value, const ObObjMeta &meta, ObIAllocat
         reinterpret_cast<const char *>(value.bytes.data()));
     ObString owned;
     OZ (ob_write_string(allocator, view, owned));
-    OX (target.set_varchar(owned));
-    OX (target.set_meta_type(meta));
+    if (OB_SUCC(ret)) {
+      if (meta.get_type() == ObCharType) {
+        target.set_char(owned);
+      } else {
+        target.set_varchar(owned);
+      }
+      target.set_meta_type(meta);
+    }
   } else {
     ret = OB_ERR_UNEXPECTED;
   }
