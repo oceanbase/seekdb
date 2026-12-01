@@ -1630,7 +1630,6 @@ cc_library(
         "geo/ob_geo_mvt_encode_visitor.h",
         "geo/ob_geo_segment_collect_visitor.h",
         "geo/ob_geo_vertex_collect_visitor.h",
-        "geo/ob_wkb_to_json_visitor.h",
     ],
     deps = _SHARE_UNIT_TEST_DEPS + [
         "//src/oblib:oblib_foundation",
