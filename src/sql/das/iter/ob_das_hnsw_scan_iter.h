@@ -30,6 +30,13 @@ using namespace common;
 namespace sql
 {
 
+using share::ObPluginVectorIndexAdaptor;
+using share::ObVecExtraInfoPtr;
+using share::ObVectorQueryAdaptorResultContext;
+using share::ObVectorQueryConditions;
+using share::ObVectorQueryVidIterator;
+
+
 enum ObVidAdaLookupStatus
 {
   STATES_INIT,

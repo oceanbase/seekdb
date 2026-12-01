@@ -26,9 +26,7 @@ namespace sql
 {
 struct ObDASIRScanCtDef;
 struct ObDASIRScanRtDef;
-class ObDASTextRetrievalIterator;
 class ObFtsEvalNode;
-class ObDASTextRetrievalIter;
 class ObDocIdExt;
 // Query-owned facade; the concrete retrieval engine is installed by Observer.
 class ObIDASTextRetrievalEngine;

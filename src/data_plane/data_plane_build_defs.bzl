@@ -42,8 +42,6 @@ DATA_PLANE_API_INTERFACE_HEADERS = [
     "api/data_plane/ob_i_storage_estimator.h",
     "api/data_plane/ob_i_write_context_service.h",
     "api/data_plane/ob_order_perserving_encoder.h",
-    "api/data_plane/retrieval/ob_retrieval_program.h",
-    "api/data_plane/retrieval/ob_retrieval_program_spi.h",
     "api/data_plane/retrieval/ob_sparse_retrieval.h",
     "api/data_plane/scheduler/ob_dag_scheduler_config.h",
     "api/data_plane/scheduler/ob_dag_scheduler.h",

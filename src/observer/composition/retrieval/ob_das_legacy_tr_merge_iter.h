@@ -31,9 +31,7 @@ namespace sql
 {
 struct ObDASIRScanCtDef;
 struct ObDASIRScanRtDef;
-class ObDASTextRetrievalIterator;
 class ObFtsEvalNode;
-class ObDASTextRetrievalIter;
 class ObDocIdExt;
 
 // Installs the legacy physical retrieval provider into SQL's query-owned

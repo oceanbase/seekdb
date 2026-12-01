@@ -276,8 +276,8 @@ private:
 
   common::hash::ObHashSet<ObDocIdExt> valid_docid_set_;
   
-  ObDocidScoreItemCmp docid_score_cmp_;
-  ObRowkeyScoreItemCmp rowkey_score_cmp_;
+  share::ObDocidScoreItemCmp docid_score_cmp_;
+  share::ObRowkeyScoreItemCmp rowkey_score_cmp_;
 
   common::ObSEArray<common::ObRowkey *, 16> saved_rowkeys_;
   ObExpr* distance_calc_;

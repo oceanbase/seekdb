@@ -606,7 +606,6 @@ STORAGE_UNITY_GROUPS = [
             "src/storage/retrieval/ob_sparse_utils.cpp",
             "src/storage/retrieval/ob_sparse_lookup_iter.cpp",
             "src/storage/retrieval/ob_sparse_retrieval_factory.cpp",
-            "src/storage/retrieval/ob_retrieval_program.cpp",
             "src/storage/retrieval/ob_sparse_vector_block_source.cpp",
             "src/storage/retrieval/ob_text_retrieval_token_iter.cpp",
             "src/storage/retrieval/ob_text_daat_iter.cpp",

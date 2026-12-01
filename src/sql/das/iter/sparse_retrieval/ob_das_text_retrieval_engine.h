@@ -26,14 +26,7 @@ namespace oceanbase
 namespace sql
 {
 
-// Query-owned quarantine boundary for the existing physical retrieval
-// implementation.  Its first purpose is dependency isolation: SQL owns the
-// request, result expressions and DAS lifecycle, while the final composition
-// root owns every posting-list, scorer, scan-param and merge implementation.
-//
-// The lifecycle is intentionally coarse grained.  It mirrors the existing DAS
-// contract while modes are moved behind ObRetrievalProgram one by one; no
-// storage implementation type is allowed to appear here.
+// DAS lifecycle for the retrieval engine supplied by Observer.
 class ObIDASTextRetrievalEngine
 {
 public:
