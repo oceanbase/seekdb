@@ -311,7 +311,7 @@ int ObPLBuilder::compile(
     if (OB_SUCC(ret)) {
       {
         lib::ObMallocHookAttrGuard malloc_guard(lib::ObMemAttr(GET_PL_MOD_STRING(OB_PL_BUILD)));
-        // Prepare expressions and AST metadata for interpreter execution.
+        // Prepare resolved SQL expressions used by the routine's host requests.
         if (OB_FAIL(ObPL::check_session_alive(session_info_))) {
         } else {
           OZ (pl_prepare_expressions(func_ast, func));
@@ -348,7 +348,7 @@ int ObPLBuilder::compile(
             params->at(i).set_need_to_check_type(false);
           }
         }
-        OX (func.set_ast(func_ast_ptr, session_info_));
+        OZ (func.prepare_routine(*func_ast_ptr, session_info_));
         if (OB_SUCC(ret)) {
           //anonymous + ps situation func also needs to enter plan cache, therefore version needs to be set
           
@@ -385,8 +385,6 @@ int ObPLBuilder::compile(const uint64_t id, ObPLFunction &func)
 {
   int ret = OB_SUCCESS;
 
-  // Allocate the AST on the func's allocator (allocator_) and retain it on the func
-  // (non-owning ptr) so the tree-walking interpreter can walk it after compile returns.
   ObPLFunctionAST *func_ast = OB_NEWx(ObPLFunctionAST, (&allocator_), allocator_);
   if (OB_ISNULL(func_ast)) {
     ret = OB_ALLOCATE_MEMORY_FAILED;
@@ -398,7 +396,7 @@ int ObPLBuilder::compile(const uint64_t id, ObPLFunction &func)
     }
     OZ (init_function(routine, func));
     OZ (compile(*routine, *func_ast, func));
-    OX (func.set_ast(func_ast, session_info_));
+    OZ (func.prepare_routine(*func_ast, session_info_));
   }
   return ret;
 }
@@ -1209,7 +1207,7 @@ int ObPLBuilder::compile_subprogram_table(common::ObIAllocator &allocator,
         OZ (init_function(schema_guard, exec_env, *routine_info, *routine));
         if (OB_SUCC(ret)) {
           lib::ObMallocHookAttrGuard malloc_guard(lib::ObMemAttr(GET_PL_MOD_STRING(pl::OB_PL_BUILD)));
-          // Prepare expressions and AST metadata for interpreter execution.
+          // Prepare resolved SQL expressions used by the routine's host requests.
           OZ (pl_prepare_expressions(*routine_ast, *routine));
           OZ (pl_finalize_expressions(session_info, schema_guard, *routine_ast, *routine));
           OZ (routine->get_enum_set_ctx().assgin(routine_ast->get_enum_set_ctx()));
@@ -1222,7 +1220,7 @@ int ObPLBuilder::compile_subprogram_table(common::ObIAllocator &allocator,
           OX (routine->set_is_all_sql_stmt(routine_ast->get_is_all_sql_stmt()));
           OX (routine->set_has_parallel_affect_factor(routine_ast->has_parallel_affect_factor()));
           OX (routine->set_ret_type(routine_ast->get_ret_type()));
-          OX (routine->set_ast(routine_ast, session_info));
+          OZ (routine->prepare_routine(*routine_ast, session_info));
           OZ (compile_unit.add_routine(routine));
         }
       }

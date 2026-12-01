@@ -135,6 +135,9 @@ struct NativeCursor
   bool for_update_;
   bool hidden_rowid_;
   NativeOutputs outputs_;
+  uint64_t package_id_ = common::OB_INVALID_ID;
+  std::vector<int64_t> package_sql_parameters_ = {};
+  std::vector<sql::ObSPIService::BoundSessionOutput> session_outputs_ = {};
 };
 
 struct NativeCommand

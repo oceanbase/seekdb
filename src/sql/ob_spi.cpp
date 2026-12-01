@@ -3069,13 +3069,15 @@ int ObSPIService::open_bound_cursor(ObPLExecCtx &ctx,
 
 int ObSPIService::fetch_bound_cursor(ObPLExecCtx &ctx,
                                       ObPLCursorInfo &cursor,
+                                      bool session_cursor,
                                       const ObDataType *output_types,
                                       int64_t output_count,
                                       const ObIArray<ObString> *const *output_enum_labels,
+                                      const BoundSessionOutput *session_outputs,
                                       ParamStore &outputs)
 {
-  const BoundOutputs bound_outputs{outputs, output_enum_labels};
-  int ret = do_cursor_fetch(&ctx, &cursor, false, nullptr, output_count,
+  const BoundOutputs bound_outputs{outputs, output_enum_labels, session_outputs};
+  int ret = do_cursor_fetch(&ctx, &cursor, session_cursor, nullptr, output_count,
       output_types, output_count, nullptr, nullptr, nullptr, 0, false, &bound_outputs);
   if (OB_SUCCESS != ret) {
     ctx.exec_ctx_->get_my_session()->set_show_warnings_buf(ret);

@@ -10,7 +10,6 @@ PL_UNITY_GROUPS = [
             "src/pl/ob_pl_build.cpp",
             "src/pl/ob_pl_exception_handling.cpp",
             "src/pl/ob_pl_interface_pragma.cpp",
-            "src/pl/ob_pl_interpreter.cpp",
             "src/pl/pl_native_lowering.cpp",
             "src/pl/pl_native_runtime.cpp",
             "src/pl/ob_pl_package.cpp",

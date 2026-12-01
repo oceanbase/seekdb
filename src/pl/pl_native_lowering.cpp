@@ -168,12 +168,14 @@ public:
       const auto *call = std::get_if<NativeCall>(&command.operation_);
       const auto *assignment = std::get_if<NativeSessionAssignment>(&command.operation_);
       const auto *trigger_assignment = std::get_if<NativeTriggerAssignment>(&command.operation_);
+      const auto *cursor = std::get_if<NativeCursor>(&command.operation_);
       return std::holds_alternative<NativeSqlScalar>(command.operation_)
           || std::holds_alternative<NativeDynamicSql>(command.operation_)
           || std::holds_alternative<NativeSignalInputs>(command.operation_)
           || (call != nullptr && !call->sql_arguments_.empty())
           || (assignment != nullptr && assignment->sql_value_.has_value())
-          || (trigger_assignment != nullptr && trigger_assignment->sql_value_.has_value());
+          || (trigger_assignment != nullptr && trigger_assignment->sql_value_.has_value())
+          || (cursor != nullptr && !cursor->package_sql_parameters_.empty());
     });
     return OB_NEWx(NativeRoutine, (&allocator), std::move(program), std::move(outputs), std::move(commands_),
         std::move(row_fields_), !handlers_.empty(), uses_sql_expressions, cursor_slots_);
@@ -1315,22 +1317,39 @@ private:
     return index >= function_.get_arg_count()
         && index < function_.get_variables().count()
         && function_.get_variables().at(index).is_cursor_type()
-        && package_id == OB_INVALID_ID
+        && (package_id == OB_INVALID_ID
+            || (package_id == function_.get_package_id() && routine_id == function_.get_routine_id()))
         && (routine_id == OB_INVALID_ID || routine_id == function_.get_routine_id());
+  }
+
+  static bool is_package_cursor(uint64_t package_id, uint64_t routine_id)
+  {
+    return package_id != OB_INVALID_ID && routine_id == OB_INVALID_ID;
   }
 
   bool lower_open(const ObPLOpenStmt &statement)
   {
     const ObPLCursor *cursor = statement.get_cursor();
+    const bool package = is_package_cursor(statement.get_package_id(), statement.get_routine_id());
     if (cursor == nullptr || !statement.get_params().empty() || !cursor->get_formal_params().empty()
         || cursor->get_stmt_type() != stmt::T_SELECT || commands_.size() >= UINT32_MAX
-        || !cursor_slot(statement.get_index(), statement.get_package_id(), statement.get_routine_id())) {
+        || (!package && !cursor_slot(statement.get_index(), statement.get_package_id(), statement.get_routine_id()))) {
       return false;
     }
     const size_t slot = static_cast<size_t>(statement.get_index());
     NativeCommand command{NativeCursor{slot, StatementOp::CursorOpen, cursor->get_sql(), cursor->get_ps_sql(),
         cursor->is_for_update(), cursor->has_hidden_rowid(), {}}, {}};
     runtime::StatementSpec spec{};
+    if (package) {
+      auto &operation = std::get<NativeCursor>(command.operation_);
+      operation.package_id_ = statement.get_package_id();
+      const auto &parameters = cursor->get_sql_params();
+      for (int64_t index = 0; index < parameters.count(); ++index) {
+        operation.package_sql_parameters_.push_back(parameters.at(index));
+      }
+      emit_command(std::move(command), std::move(spec));
+      return true;
+    }
     spec.cursor = slot;
     for (int64_t index = 0; index < cursor->get_sql_params().count(); ++index) {
       if (!bind(statement.get_expr(cursor->get_sql_params().at(index)), command, spec)) {
@@ -1344,8 +1363,9 @@ private:
 
   bool lower_fetch(const ObPLFetchStmt &statement)
   {
+    const bool package = is_package_cursor(statement.get_package_id(), statement.get_routine_id());
     if (statement.get_into().empty() || statement.is_type_record() || commands_.size() >= UINT32_MAX
-        || !cursor_slot(statement.get_index(), statement.get_package_id(), statement.get_routine_id())) {
+        || (!package && !cursor_slot(statement.get_index(), statement.get_package_id(), statement.get_routine_id()))) {
       return false;
     }
     const size_t slot = static_cast<size_t>(statement.get_index());
@@ -1353,8 +1373,13 @@ private:
     auto &cursor = std::get<NativeCursor>(command.operation_);
     runtime::StatementSpec spec{};
     spec.cursor = slot;
-    if (!bind_outputs(statement, cursor.outputs_, spec)) {
+    if (!bind_outputs(statement, cursor.outputs_, spec, &cursor.session_outputs_)) {
       return false;
+    }
+    if (package) {
+      cursor.package_id_ = statement.get_package_id();
+      emit_command(std::move(command), std::move(spec));
+      return true;
     }
     cursor_slots_ = MAX(cursor_slots_, slot + 1);
     emit_command(std::move(command), std::move(spec), StatementOp::CursorFetch);
@@ -1363,16 +1388,22 @@ private:
 
   bool lower_close(const ObPLCloseStmt &statement)
   {
+    const bool package = is_package_cursor(statement.get_package_id(), statement.get_routine_id());
     if (commands_.size() >= UINT32_MAX
-        || !cursor_slot(statement.get_index(), statement.get_package_id(), statement.get_routine_id())) {
+        || (!package && !cursor_slot(statement.get_index(), statement.get_package_id(), statement.get_routine_id()))) {
       return false;
     }
     const size_t slot = static_cast<size_t>(statement.get_index());
     runtime::StatementSpec spec{};
+    NativeCursor cursor{slot, StatementOp::CursorClose, {}, {}, false, false, {}};
+    if (package) {
+      cursor.package_id_ = statement.get_package_id();
+      emit_command(NativeCommand{std::move(cursor), {}}, std::move(spec));
+      return true;
+    }
     spec.cursor = slot;
     cursor_slots_ = MAX(cursor_slots_, slot + 1);
-    emit_command(NativeCommand{NativeCursor{slot, StatementOp::CursorClose, {}, {}, false, false, {}}, {}},
-        std::move(spec), StatementOp::CursorClose);
+    emit_command(NativeCommand{std::move(cursor), {}}, std::move(spec), StatementOp::CursorClose);
     return true;
   }
 

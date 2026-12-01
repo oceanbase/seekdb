@@ -679,6 +679,9 @@ public:
 
   int execute(const NativeCursor &request, const ParamStore &bindings, ParamStore &outputs)
   {
+    if (request.package_id_ != OB_INVALID_ID) {
+      return execute_package(request, outputs);
+    }
     ObPLCursorInfo *&cursor = cursors_[request.slot_];
     if (request.action_ == StatementOp::CursorOpen) {
       if (cursor == nullptr) {
@@ -695,13 +698,43 @@ public:
       return OB_ERR_UNEXPECTED;
     }
     if (request.action_ == StatementOp::CursorFetch) {
-      return ObSPIService::fetch_bound_cursor(ctx_, *cursor, request.outputs_.types_.data(),
-          static_cast<int64_t>(request.outputs_.types_.size()), request.outputs_.enum_labels_.data(), outputs);
+      return fetch(request, *cursor, false, outputs);
     }
     return cursor->close(*ctx_.exec_ctx_->get_my_session(), false);
   }
 
 private:
+  int fetch(const NativeCursor &request, ObPLCursorInfo &cursor, bool session_cursor, ParamStore &outputs)
+  {
+    return ObSPIService::fetch_bound_cursor(ctx_, cursor, session_cursor, request.outputs_.types_.data(),
+        static_cast<int64_t>(request.outputs_.types_.size()), request.outputs_.enum_labels_.data(),
+        request.session_outputs_.empty() ? nullptr : request.session_outputs_.data(), outputs);
+  }
+
+  int execute_package(const NativeCursor &request, ParamStore &outputs)
+  {
+    if (request.action_ == StatementOp::CursorOpen) {
+      const auto &parameters = request.package_sql_parameters_;
+      return ObSPIService::spi_cursor_open_with_param_idx(&ctx_,
+          parameters.empty() ? request.sql_ : ObString(), request.prepared_sql_, stmt::T_SELECT,
+          request.for_update_, request.hidden_rowid_, parameters.data(), parameters.size(),
+          request.package_id_, OB_INVALID_ID, request.slot_, nullptr, nullptr, 0, false);
+    }
+    if (request.action_ == StatementOp::CursorClose) {
+      return ObSPIService::spi_cursor_close(&ctx_, request.package_id_, OB_INVALID_ID, request.slot_, false);
+    }
+    int ret = OB_SUCCESS;
+    ObPLCursorInfo *cursor = nullptr;
+    ObObjParam stored;
+    OZ (ObSPIService::spi_get_package_cursor_info(&ctx_, request.package_id_, OB_INVALID_ID,
+        request.slot_, cursor, stored));
+    if (OB_SUCC(ret) && cursor == nullptr) {
+      ret = OB_ERR_INVALID_CURSOR;
+    }
+    OZ (fetch(request, *cursor, true, outputs));
+    return ret;
+  }
+
   ObPLExecCtx &ctx_;
   std::vector<ObPLCursorInfo *> cursors_;
 };
@@ -867,19 +900,15 @@ ObPLFunction::~ObPLFunction()
   }
 }
 
-void ObPLFunction::set_ast(ObPLFunctionAST *ast, const ObSQLSessionInfo &session)
+int ObPLFunction::prepare_routine(ObPLFunctionAST &ast, const ObSQLSessionInfo &session)
 {
-  ast_ = ast;
-  if (native_routine_ == nullptr && ast != nullptr
-      && (get_proc_type() == STANDALONE_PROCEDURE || get_proc_type() == STANDALONE_FUNCTION
-          || get_proc_type() == STANDALONE_ANONYMOUS
-          || get_proc_type() == PACKAGE_PROCEDURE
-          || get_proc_type() == PACKAGE_FUNCTION
-          || is_native_trigger_body(*this))) {
-    native_routine_ = prepare_native_routine(*this, ast->get_body(), session);
-    LOG_TRACE("prepared native PL routine", "routine", get_function_name(), "proc_type", get_proc_type(),
-        "prepared", native_routine_ != nullptr);
+  if (native_routine_ != nullptr) {
+    return OB_INIT_TWICE;
   }
+  native_routine_ = prepare_native_routine(*this, ast.get_body(), session);
+  LOG_TRACE("prepared native PL routine", "routine", get_function_name(), "proc_type", get_proc_type(),
+      "prepared", native_routine_ != nullptr);
+  return native_routine_ == nullptr ? OB_NOT_SUPPORTED : OB_SUCCESS;
 }
 
 bool ObPLFunction::needs_sql_expression_context() const
@@ -960,19 +989,17 @@ void ObPLContext::reset_native_runtime()
   native_runtime_ = nullptr;
 }
 
-int ObPLExecState::execute_native(bool &used)
+int ObPLExecState::execute()
 {
   int ret = OB_SUCCESS;
-  used = false;
   const NativeRoutine *routine = get_function().get_native_routine();
   ObPLExecCtx &ctx = get_exec_ctx();
   const int64_t declared_slots = get_function().get_variables().count();
   const bool trigger = is_native_trigger_body(get_function());
   if (routine == nullptr || ctx.params_ == nullptr
       || ctx.params_->count() < get_function().get_arg_count()
-      || ctx.params_->count() > declared_slots
-      || (trigger && ctx.params_->count() != declared_slots)) {
-    return ret;
+      || ctx.params_->count() > declared_slots) {
+    return OB_ERR_UNEXPECTED;
   }
 
   rust::Vec<runtime::Scalar> inputs;
@@ -984,38 +1011,34 @@ int ObPLExecState::execute_native(bool &used)
     } else {
       const int code = read_runtime_scalar(ctx, lob_inputs, ctx.params_->at(slot), value);
       if (code != OB_SUCCESS) {
-        return code == OB_NOT_SUPPORTED ? OB_SUCCESS : code;
+        return code;
       }
     }
     inputs.push_back(std::move(value));
   }
-  for (size_t slot = 0; trigger && slot < TRIGGER_TEMPORARIES; ++slot) {
-    runtime::Scalar temporary{};
-    temporary.kind = runtime::ScalarKind::Null;
-    inputs.push_back(std::move(temporary));
-  }
+  rust::Vec<runtime::Scalar> row_fields;
   for (const auto &field : routine->row_fields_) {
     const auto *record = trigger_row(ctx, field);
     ObObj object;
     runtime::Scalar value{};
     if (record == nullptr || record->get_element(field.member_, object) != OB_SUCCESS) {
-      return ret;
+      return OB_ERR_UNEXPECTED;
     }
     const int code = read_runtime_scalar(ctx, lob_inputs, object, value);
     if (code != OB_SUCCESS) {
-      return code == OB_NOT_SUPPORTED ? OB_SUCCESS : code;
+      return code;
     }
-    inputs.push_back(std::move(value));
+    row_fields.push_back(std::move(value));
   }
   lob_inputs.reset();
 
-  used = true;
   ObPLContext *session_pl = ctx.exec_ctx_->get_my_session()->get_pl_context();
   if (session_pl == nullptr) {
     return OB_ERR_UNEXPECTED;
   }
   auto &executor = session_pl->native_runtime();
-  const uint64_t frame = runtime::enter(executor, *routine->program_, std::move(inputs));
+  const uint64_t frame = runtime::enter(executor, *routine->program_, std::move(inputs),
+      static_cast<size_t>(declared_slots) + TRIGGER_TEMPORARIES, std::move(row_fields));
   if (frame == 0) {
     return OB_ERR_UNEXPECTED;
   }

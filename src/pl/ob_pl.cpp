@@ -29,7 +29,6 @@
 #include "pl/pl_cache/ob_pl_cache_mgr.h"
 #include "sql/engine/dml/ob_trigger_handler.h"
 #include "pl/ob_pl_exception_handling.h"
-#include "pl/ob_pl_interpreter.h"
 
 namespace oceanbase
 {
@@ -2341,8 +2340,7 @@ int ObPLExecState::init_params(const ParamStore *params, bool is_anonymous)
     OZ (check_routine_param_legal(const_cast<ParamStore *>(params)));
   }
   const int64_t declared_count = func_.get_variables().count();
-  const int64_t host_slots = func_.get_native_routine() != nullptr && !is_for_trigger()
-      ? MIN(declared_count, MAX(func_.get_arg_count(), param_cnt)) : declared_count;
+  const int64_t host_slots = MIN(declared_count, MAX(func_.get_arg_count(), param_cnt));
   OZ (init_parameter_slots(host_slots, param_cnt));
 
   if (OB_SUCC(ret)
@@ -2862,21 +2860,6 @@ int ObPL::check_exec_priv(
       CK (OB_NOT_NULL(table));
       OX (need_priv.table_ = table->get_table_name());
       OZ (guard->check_single_table_priv(session_priv, enable_role_id_array, need_priv));
-    }
-  }
-  return ret;
-}
-
-int ObPLExecState::execute()
-{
-  bool used = false;
-  int ret = execute_native(used);
-  if (OB_SUCC(ret) && !used) {
-    OZ (init_sql_expression_context());
-    OZ (init_parameter_slots(func_.get_variables().count(), func_.get_arg_count()));
-    if (OB_SUCC(ret)) {
-      ObPLInterpreter interpreter(*this);
-      ret = interpreter.execute();
     }
   }
   return ret;

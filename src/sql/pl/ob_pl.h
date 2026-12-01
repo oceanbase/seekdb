@@ -264,7 +264,6 @@ public:
     default_idxs_(allocator_),
     in_args_(),
     out_args_(),
-    ast_(NULL),
     native_routine_(NULL),
     is_all_sql_stmt_(true),
     is_invoker_right_(false),
@@ -288,10 +287,7 @@ public:
   inline const common::ObBitSet<common::OB_DEFAULT_BITSET_SIZE> &get_out_args() const { return out_args_; }
   inline void set_out_args(const common::ObBitSet<common::OB_DEFAULT_BITSET_SIZE> &out_idx) { out_args_ = out_idx; }
   inline int add_out_arg(int64_t i) { return out_args_.add_member(i); }
-  // Resolved AST retained for the tree-walking interpreter (non-owning: lives on
-  // this func's allocator / the test's scope).
-  inline ObPLFunctionAST *get_ast() const { return ast_; }
-  void set_ast(ObPLFunctionAST *ast, const sql::ObSQLSessionInfo &session);
+  int prepare_routine(ObPLFunctionAST &ast, const sql::ObSQLSessionInfo &session);
   const NativeRoutine *get_native_routine() const { return native_routine_; }
 
   inline bool get_is_all_sql_stmt() const { return is_all_sql_stmt_; }
@@ -345,7 +341,6 @@ private:
   common::ObFixedArray<int64_t, common::ObIAllocator> default_idxs_;
   common::ObBitSet<common::OB_DEFAULT_BITSET_SIZE> in_args_;
   common::ObBitSet<common::OB_DEFAULT_BITSET_SIZE> out_args_;
-  ObPLFunctionAST *ast_;  // retained resolved AST for the interpreter (non-owning)
   NativeRoutine *native_routine_;
   bool is_all_sql_stmt_;
   bool is_invoker_right_;
@@ -585,7 +580,6 @@ public:
   int convert_composite(ObObjParam &param, const ObPLDataType &dest_type);
   int init_params(const ParamStore *params = NULL, bool is_anonymous = false);
   int execute();
-  int execute_native(bool &used);
   int final(int ret);
   int deep_copy_result_if_need(common::ObIAllocator &allocator);
   int init_complex_obj(common::ObIAllocator &allocator, const ObPLDataType &pl_type, common::ObObjParam &obj, bool set_null = true);

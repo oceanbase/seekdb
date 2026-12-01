@@ -691,9 +691,11 @@ public:
                                 bool hidden_rowid);
   static int fetch_bound_cursor(pl::ObPLExecCtx &ctx,
                                   pl::ObPLCursorInfo &cursor,
+                                  bool session_cursor,
                                   const ObDataType *output_types,
                                   int64_t output_count,
                                   const ObIArray<ObString> *const *output_enum_labels,
+                                  const BoundSessionOutput *session_outputs,
                                   ParamStore &outputs);
   static int fetch_server_cursor(pl::ObPLExecCtx *ctx,
                                  pl::ObPLServerCursorInfo &cursor);

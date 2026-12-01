@@ -322,7 +322,13 @@ mod ffi {
         fn is_valid(self: &PreparedRoutine) -> bool;
 
         fn new_runtime() -> Box<Runtime>;
-        fn enter(runtime: &mut Runtime, routine: &PreparedRoutine, inputs: Vec<Scalar>) -> u64;
+        fn enter(
+            runtime: &mut Runtime,
+            routine: &PreparedRoutine,
+            arguments: Vec<Scalar>,
+            row_start: usize,
+            row_fields: Vec<Scalar>,
+        ) -> u64;
         fn step(runtime: &mut Runtime, frame: u64, budget: usize) -> StepResult;
         fn capture_handler_warning_count(runtime: &mut Runtime, frame: u64, count: u32) -> StackedDiagnostics;
         fn stacked_diagnostics(runtime: &Runtime, frame: u64, ordinal: u64) -> StackedDiagnostics;
@@ -936,15 +942,32 @@ fn new_runtime() -> Box<Runtime> {
     Box::default()
 }
 
-fn enter(runtime: &mut Runtime, routine: &PreparedRoutine, inputs: Vec<ffi::Scalar>) -> u64 {
+fn enter(
+    runtime: &mut Runtime,
+    routine: &PreparedRoutine,
+    arguments: Vec<ffi::Scalar>,
+    row_start: usize,
+    row_fields: Vec<ffi::Scalar>,
+) -> u64 {
     let Some(program) = &routine.0 else { return 0 };
-    let Some(inputs) = inputs
+    let Some(mut inputs) = arguments
         .iter()
         .map(ffi::Scalar::to_native)
-        .collect::<Option<_>>()
+        .collect::<Option<Vec<_>>>()
     else {
         return 0;
     };
+    if !row_fields.is_empty() {
+        if row_start < inputs.len() || row_start.saturating_add(row_fields.len()) > program.slots {
+            return 0;
+        }
+        let Some(fields) = row_fields.iter().map(ffi::Scalar::to_native).collect::<Option<Vec<_>>>()
+        else {
+            return 0;
+        };
+        inputs.resize(row_start, Value::Null);
+        inputs.extend(fields);
+    }
     runtime.enter(program.clone(), inputs).map_or(0, |id| id.0)
 }
 
