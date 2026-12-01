@@ -53,8 +53,14 @@ bool is_native_trigger_body(const ObPLFunction &function)
       function.get_package_id(), function.get_routine_id(), function.get_proc_type());
 }
 
-static runtime::ScalarKind native_string_kind(const ObObjMeta &meta)
+static runtime::ScalarKind native_byte_kind(const ObObjMeta &meta)
 {
+  if (meta.is_json()) {
+    return runtime::ScalarKind::Json;
+  }
+  if (meta.is_geometry()) {
+    return runtime::ScalarKind::Geometry;
+  }
   if (is_native_binary(meta)) {
     return runtime::ScalarKind::Binary;
   }
@@ -150,7 +156,7 @@ bool read_native_scalar(const ObObj &object, runtime::Scalar &value)
     for (int64_t index = 0; index < length; ++index) {
       value.bytes.push_back(static_cast<uint8_t>(text[index]));
     }
-  } else if (const auto kind = native_string_kind(object.get_meta());
+  } else if (const auto kind = native_byte_kind(object.get_meta());
              kind != runtime::ScalarKind::Null && !object.has_lob_header()) {
     copy_scalar_bytes(value, kind, object.get_string());
   } else {
@@ -164,10 +170,11 @@ namespace
 int read_runtime_scalar(ObPLExecCtx &ctx, ObIAllocator &allocator, const ObObj &object, runtime::Scalar &value)
 {
   int ret = OB_SUCCESS;
-  if (object.has_lob_header() && native_string_kind(object.get_meta()) != runtime::ScalarKind::Null) {
+  const auto kind = native_byte_kind(object.get_meta());
+  if (object.has_lob_header() && kind != runtime::ScalarKind::Null) {
     ObString data;
     OZ (ObTextStringHelper::read_real_string_data(*ctx.exec_ctx_, &allocator, object, data));
-    OX (copy_scalar_bytes(value, native_string_kind(object.get_meta()), data));
+    OX (copy_scalar_bytes(value, kind, data));
   } else if (!read_native_scalar(object, value)) {
     ret = OB_NOT_SUPPORTED;
   }
@@ -244,6 +251,14 @@ int write_native_temporal(const runtime::Scalar &value, const ObObjMeta &meta, O
   return ret;
 }
 
+ObObjMeta sql_boundary_meta(ObObjMeta meta)
+{
+  if (meta.is_lob_storage()) {
+    meta.set_has_lob_header();
+  }
+  return meta;
+}
+
 int write_scalar(const runtime::Scalar &value, const ObObjMeta &meta, ObIAllocator &allocator, ObObj &target)
 {
   int ret = OB_SUCCESS;
@@ -270,7 +285,7 @@ int write_scalar(const runtime::Scalar &value, const ObObjMeta &meta, ObIAllocat
     target.set_meta_type(meta);
   } else if (value.kind == native_temporal_kind(meta.get_type())) {
     ret = write_native_temporal(value, meta, target);
-  } else if (value.kind == native_string_kind(meta)) {
+  } else if (value.kind == native_byte_kind(meta)) {
     CK (value.bytes.size() <= INT32_MAX);
     const ObString view(static_cast<int32_t>(value.bytes.size()),
         reinterpret_cast<const char *>(value.bytes.data()));
@@ -778,8 +793,9 @@ int ObPLExecState::execute_native(bool &used)
       ParamStore bindings{ObWrapperAllocator(bind_allocator)};
       for (size_t index = 0; OB_SUCC(ret) && index < result.values.size(); ++index) {
         ObObjParam binding;
-        OZ (write_scalar(result.values[index], command.bind_types_[index].meta_, bind_allocator, binding));
-        OX (binding.set_param_meta(command.bind_types_[index].meta_));
+        const auto meta = sql_boundary_meta(command.bind_types_[index].meta_);
+        OZ (write_scalar(result.values[index], meta, bind_allocator, binding));
+        OX (binding.set_param_meta(meta));
         OX (binding.set_accuracy(command.bind_types_[index].accuracy_));
         OX (binding.set_need_to_check_type(true));
         OZ (bindings.push_back(binding));
@@ -875,7 +891,8 @@ int ObPLExecState::execute_native(bool &used)
             const auto &meta = interface_outputs.empty()
                 ? get_function().get_ret_type().get_data_type()->get_meta_type()
                 : interface_outputs.at(interface_outputs.count() - 1);
-            ret = write_scalar(result.returned, meta, *ctx.allocator_, *ctx.result_);
+            // SQL callers consume LOB results as temporary locators.
+            ret = write_scalar(result.returned, sql_boundary_meta(meta), *ctx.allocator_, *ctx.result_);
           }
           for (size_t i = 0; OB_SUCC(ret) && i < result.values.size(); ++i) {
             const size_t slot = routine->outputs_[i];

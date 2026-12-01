@@ -42,6 +42,8 @@ mod ffi {
         Decimal,
         Utf8mb4Bin,
         Utf8mb4GeneralCi,
+        Json,
+        Geometry,
     }
 
     #[derive(Default)]
@@ -298,6 +300,8 @@ impl ffi::Scalar {
             ffi::ScalarKind::Time => Value::Temporal(Temporal::Time(self.signed_value)),
             ffi::ScalarKind::Year => Value::Temporal(Temporal::Year(u16::try_from(self.signed_value).ok()?)),
             ffi::ScalarKind::Binary => Value::Binary(Arc::from(self.bytes.as_slice())),
+            ffi::ScalarKind::Json => Value::Json(Arc::from(self.bytes.as_slice())),
+            ffi::ScalarKind::Geometry => Value::Geometry(Arc::from(self.bytes.as_slice())),
             ffi::ScalarKind::Utf8mb4Bin => {
                 Value::Text(Arc::from(self.bytes.as_slice()), TextCollation::Utf8mb4Bin)
             }
@@ -392,6 +396,14 @@ impl From<Value> for ffi::Scalar {
             }
             Value::Binary(value) => {
                 scalar.kind = ffi::ScalarKind::Binary;
+                scalar.bytes = value.to_vec();
+            }
+            Value::Json(value) => {
+                scalar.kind = ffi::ScalarKind::Json;
+                scalar.bytes = value.to_vec();
+            }
+            Value::Geometry(value) => {
+                scalar.kind = ffi::ScalarKind::Geometry;
                 scalar.bytes = value.to_vec();
             }
             Value::Text(value, collation) => {

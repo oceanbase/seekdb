@@ -38,6 +38,10 @@ pub enum Value {
     Decimal(Arc<Decimal>),
     Binary(Arc<[u8]>),
     Text(Arc<[u8]>, TextCollation),
+    /// A document in SeekDB's binary JSON format.
+    Json(Arc<[u8]>),
+    /// Spatial well-known binary, including its spatial reference header.
+    Geometry(Arc<[u8]>),
 }
 
 impl Value {
@@ -53,6 +57,8 @@ impl Value {
             Self::Decimal(value) => ValueRef::Decimal(value),
             Self::Binary(value) => ValueRef::Binary(value),
             Self::Text(value, collation) => ValueRef::Text(value, *collation),
+            Self::Json(value) => ValueRef::Json(value),
+            Self::Geometry(value) => ValueRef::Geometry(value),
         }
     }
 
@@ -77,6 +83,8 @@ pub enum ValueRef<'a> {
     Decimal(&'a Decimal),
     Binary(&'a [u8]),
     Text(&'a [u8], TextCollation),
+    Json(&'a [u8]),
+    Geometry(&'a [u8]),
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -98,6 +106,8 @@ impl ValueRef<'_> {
             Self::Decimal(value) => Value::Decimal(Arc::new(value.clone())),
             Self::Binary(value) => Value::Binary(Arc::from(value)),
             Self::Text(value, collation) => Value::Text(Arc::from(value), collation),
+            Self::Json(value) => Value::Json(Arc::from(value)),
+            Self::Geometry(value) => Value::Geometry(Arc::from(value)),
         }
     }
 
@@ -109,7 +119,9 @@ impl ValueRef<'_> {
             Self::Float32(value) => Ok(Truth::from(value != 0.0)),
             Self::Float64(value) => Ok(Truth::from(value != 0.0)),
             Self::Decimal(value) => Ok(Truth::from(!value.is_zero())),
-            Self::Binary(_) | Self::Text(..) | Self::Temporal(_) => Err(Error::TypeMismatch),
+            Self::Binary(_) | Self::Text(..) | Self::Temporal(_) | Self::Json(_) | Self::Geometry(_) => {
+                Err(Error::TypeMismatch)
+            }
         }
     }
 

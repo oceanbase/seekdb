@@ -20,6 +20,7 @@
 
 #include "ob_pl_stmt.h"
 #include "parser/parse_stmt_item_type.h"
+#include "share/object/ob_obj_cast.h"
 #include "sql/engine/expr/ob_expr_column_conv.h"
 #include "sql/resolver/expr/ob_raw_expr.h"
 
@@ -39,6 +40,7 @@ using runtime::StatementOp;
 bool supported_value(const ObObjMeta &type)
 {
   return type.is_integer_type() || type.is_bit() || is_native_binary(type) || is_native_text(type)
+      || is_native_document(type)
       || is_native_decimal(type) || ob_is_real_type(type.get_type()) || is_native_temporal(type.get_type());
 }
 
@@ -444,12 +446,13 @@ private:
       const auto &target = expr->get_result_type();
       const auto &target_meta = target.get_obj_meta();
       const bool string = is_native_binary(target_meta) || is_native_text(target_meta);
+      const bool document = is_native_document(target_meta);
       const bool decimal = bounded_decimal_type(target);
       const bool floating = ob_is_real_type(target.get_type()) && !has_fixed_scale(target.get_scale());
       const bool temporal = is_native_temporal(target.get_type());
       const bool bit = target.get_obj_meta().is_bit();
       if (expr->get_param_count() <= input
-          || (string || floating || temporal || bit ? !column_conversion
+          || (string || document || floating || temporal || bit ? !column_conversion
                                              : !decimal && (width == 0 || (!column_conversion && width != 64)))) {
         return false;
       }
@@ -477,6 +480,15 @@ private:
           return false;
         }
         return expression(child, root, depth + 1);
+      }
+      if (document) {
+        if (child == nullptr || (target_meta.is_geometry() && !CM_IS_GEOMETRY_GEOMETRY(expr->get_cast_mode()))) {
+          return false;
+        }
+        const auto &source = child->get_result_type();
+        return (source.is_null() || (source.get_type() == target.get_type()
+            && source.get_accuracy() == target.get_accuracy()))
+            && expression(child, root, depth + 1);
       }
       if (decimal) {
         if (child == nullptr) {
@@ -562,7 +574,7 @@ private:
         }
         const auto &type = operand->get_result_type().get_obj_meta();
         if (comparison && !type.is_null()) {
-          if (type.is_lob()) {
+          if (type.is_lob() || is_native_document(type)) {
             return false;
           }
           const ObScale scale = operand->get_result_type().get_scale();

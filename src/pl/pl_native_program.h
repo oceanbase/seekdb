@@ -152,6 +152,11 @@ inline bool is_native_binary(const common::ObObjMeta &meta)
   return meta.is_varbinary_or_binary() || meta.is_blob();
 }
 
+inline bool is_native_document(const common::ObObjMeta &meta)
+{
+  return meta.is_json() || meta.is_geometry();
+}
+
 inline bool is_native_decimal(const common::ObObjMeta &meta)
 {
   return meta.get_type() == common::ObNumberType;
