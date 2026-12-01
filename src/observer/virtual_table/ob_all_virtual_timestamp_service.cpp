@@ -43,7 +43,7 @@ int ObAllVirtualTimestampService::inner_get_next_row(ObNewRow *&row)
   } else {
     SCN version;
     const int64_t now = ObTimeUtility::current_time();
-    if (OB_FAIL(data_plane::local_current_scn(now, now + 1000000, version))) {
+    if (OB_FAIL(data_plane::local_current_scn(now + 1000000, version))) {
     } else {
       ts_value_ = version.get_val_for_tx();
       start_to_read_ = true;

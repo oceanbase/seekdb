@@ -116,6 +116,7 @@ pub enum Error {
     SnapshotNotYetReadable,
     SnapshotExpired,
     InvalidStatement,
+    RollbackRequired,
     InvalidVersion,
     InvalidBatch,
     InvalidLog,
@@ -195,6 +196,7 @@ enum WriteMode<'a> {
 enum TransactionOperation {
     Idle,
     InstallingEffects,
+    RollbackRequired,
     DeadlockVictim,
     Parallel(Arc<ParallelScope>),
 }
@@ -222,10 +224,10 @@ pub struct Transaction {
 impl Transaction {
     fn lock_operation(&self) -> Result<MutexGuard<'_, TransactionOperation>> {
         let operation = self.lock_for_rollback()?;
-        if matches!(*operation, TransactionOperation::DeadlockVictim) {
-            Err(Error::Deadlock)
-        } else {
-            Ok(operation)
+        match *operation {
+            TransactionOperation::DeadlockVictim => Err(Error::Deadlock),
+            TransactionOperation::RollbackRequired => Err(Error::RollbackRequired),
+            _ => Ok(operation),
         }
     }
 
@@ -4294,11 +4296,16 @@ impl Engine {
         } else if let TransactionOperation::Parallel(scope) = &*operation {
             scope.seal(true);
         }
-        let outcome = self.decide_locked(tx.id, event, WaitEnd::Cancelled)?;
-        if matches!(*operation, TransactionOperation::DeadlockVictim) {
-            *operation = TransactionOperation::Idle;
+        let outcome = self.decide_locked(tx.id, event, WaitEnd::Cancelled);
+        if !deciding {
+            if outcome.is_ok() {
+                *operation = TransactionOperation::Idle;
+            } else if self.state.read().unwrap().transactions[&tx.id].outcome == Outcome::Active {
+                // A failed abort must remain retryable without admitting a later commit.
+                *operation = TransactionOperation::RollbackRequired;
+            }
         }
-        Ok(outcome)
+        outcome
     }
 
     fn decide_locked(&self, id: TxId, event: Event<'_>, wait_end: WaitEnd) -> Result<Outcome> {

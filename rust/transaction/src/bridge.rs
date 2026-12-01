@@ -59,6 +59,7 @@ mod ffi {
         TimedOut,
         SnapshotNotYetReadable,
         SnapshotExpired,
+        RollbackRequired,
     }
 
     enum SchemaResourceKind {
@@ -692,7 +693,6 @@ mod ffi {
             tx: &TransactionHandle,
             name: &[u8],
         ) -> Code;
-        fn commit(self: &EngineHandle, tx: &TransactionHandle) -> CommitResult;
         fn stage_storage_effect(self: &EngineHandle, tx: &TransactionHandle,
             kind: StorageEffectKind, payload: &[u8]) -> Code;
         fn reserve_tablet_writes(self: &EngineHandle, tx: &TransactionHandle, tablets: &[u64]) -> Code;
@@ -776,7 +776,7 @@ mod ffi {
 }
 
 use ffi::{
-    BoundKind, ByteRange, Code, CommitResult, ResultState, ScanBound, ScanRequest,
+    BoundKind, ByteRange, Code, ResultState, ScanBound, ScanRequest,
     TransactionResult, Write, WriteKind,
 };
 
@@ -845,6 +845,7 @@ impl From<&Error> for Code {
             Error::SnapshotNotYetReadable => Self::SnapshotNotYetReadable,
             Error::SnapshotExpired => Self::SnapshotExpired,
             Error::InvalidStatement => Self::InvalidStatement,
+            Error::RollbackRequired => Self::RollbackRequired,
             Error::InvalidVersion => Self::InvalidVersion,
             Error::InvalidBatch => Self::InvalidBatch,
             Error::InvalidLog => Self::InvalidLog,
@@ -2143,19 +2144,6 @@ impl EngineHandle {
 
     fn release_savepoint_named(&self, tx: &TransactionHandle, name: &[u8]) -> Code {
         status(&self.with_engine(|engine| engine.release_savepoint_named(tx.0.as_ref()?, name)))
-    }
-
-    fn commit(&self, tx: &TransactionHandle) -> CommitResult {
-        match self.with_engine(|engine| engine.commit(tx.0.as_ref()?)) {
-            Ok(version) => CommitResult {
-                code: Code::Ok,
-                version,
-            },
-            Err(error) => CommitResult {
-                code: Code::from(&error),
-                version: 0,
-            },
-        }
     }
 
     fn stage_storage_effect(

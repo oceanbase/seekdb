@@ -295,7 +295,7 @@ int open_retained_local_snapshot(int64_t version, int64_t deadline_us,
 // Pins the actual applied WAL snapshot at or above minimum.
 int open_local_applied_snapshot(const share::SCN &minimum, int64_t deadline_us,
                                 transaction::ObTxReadSnapshot &snapshot);
-int local_current_scn(int64_t timestamp_us, int64_t deadline_us, share::SCN &version);
+int local_current_scn(int64_t deadline_us, share::SCN &version);
 int seal_local_freeze_boundary(uint64_t cutoff, int64_t deadline_us);
 int advance_local_history_floor(uint64_t floor, int64_t deadline_us);
 

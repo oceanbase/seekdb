@@ -58,6 +58,7 @@ int local_transaction_error(native_tx::Code code)
     case Code::SnapshotNotYetReadable: return OB_SNAPSHOT_NOT_YET_READABLE;
     case Code::SnapshotExpired: return OB_SNAPSHOT_EXPIRED;
     case Code::InvalidStatement: return OB_ERR_UNEXPECTED;
+    case Code::RollbackRequired: return OB_TRANS_NEED_ROLLBACK;
     case Code::Conflict: return OB_TRY_LOCK_ROW_CONFLICT;
     case Code::Deadlock: return OB_DEAD_LOCK;
     case Code::TimedOut: return OB_TRANS_TIMEOUT;
@@ -616,7 +617,13 @@ public:
     if (outer_statements_.empty()) {
       return common::OB_STATE_NOT_MATCH;
     }
-    const int ret = end_statement(rollback);
+    int ret = end_statement(rollback);
+    if (statement_) {
+      // The inner boundary is still open. Only a full abort can release its writes now.
+      const int abort_ret = abort();
+      TRANS_LOG_RET(WARN, ret, "aborting transaction after nested statement cleanup failed", K(abort_ret));
+      ret = abort_ret == common::OB_SUCCESS ? common::OB_TRANS_ROLLBACKED : abort_ret;
+    }
     restore_outer_statement();
     return ret;
   }
@@ -1012,14 +1019,15 @@ public:
     if (!rollback && statement_) {
       return common::OB_ERR_UNEXPECTED;
     }
-    native_tx::Code code =
-        rollback ? lease_.get()->abort(**tx_) : lease_.get()->commit(**tx_).code;
-    if (!rollback && code == native_tx::Code::ApplyPending) {
+    native_tx::Code code;
+    if (rollback) {
+      code = lease_.get()->abort(**tx_);
+    } else {
       int install_status = common::OB_SUCCESS;
       {
         auto commit = lease_.get()->commit_with_storage(**tx_);
         code = commit->status();
-        if (code == native_tx::Code::Ok) {
+        if (code == native_tx::Code::Ok && commit->effect_count() != 0) {
           share::SCN scn;
           install_status = scn.convert_for_logservice(commit->version());
           const storage::TransactionEffectSource source(*commit);
@@ -1622,66 +1630,55 @@ int open_retained_local_snapshot(const int64_t version, const int64_t deadline_u
   return ret;
 }
 
-static int read_local_applied_snapshot(const SCN &minimum, const int64_t deadline_us,
-                                       std::optional<::rust::Box<native_tx::SnapshotHandle>> &snapshot)
-{
-  using namespace common;
-  auto *service = share::server_service<storage::ObLSService>();
-  if (service == nullptr) {
-    return OB_NOT_INIT;
-  }
-
-  storage::TransactionEngineLease lease;
-  int ret = service->lease_transaction_engine(lease, deadline_us);
-  if (ret == OB_EAGAIN) {
-    ret = service->admit_transaction_read(snapshot, deadline_us, true /* include_applied_wal */);
-    if (OB_SUCC(ret)) {
-      ret = local_transaction_error((*snapshot)->status());
-    }
-  } else if (OB_SUCC(ret)) {
-    if (OB_FAIL(local_transaction_error(lease.get()->seal_freeze_boundary(minimum.get_val_for_tx())))) {
-    } else {
-      for (;;) {
-        snapshot.emplace(lease.get()->read_applied_wal());
-        if (OB_FAIL(local_transaction_error((*snapshot)->status()))
-            || (*snapshot)->version() >= minimum.get_val_for_tx()) {
-          break;
-        } else if (ObTimeUtility::current_time() >= deadline_us) {
-          ret = OB_TIMEOUT;
-          break;
-        }
-        ob_usleep(100);
-      }
-    }
-  }
-  return ret;
-}
-
 int open_local_applied_snapshot(const SCN &minimum, const int64_t deadline_us,
                                 transaction::ObTxReadSnapshot &snapshot)
 {
   using namespace common;
-  int ret = OB_SUCCESS;
-  std::optional<::rust::Box<native_tx::SnapshotHandle>> view;
+  auto *service = share::server_service<storage::ObLSService>();
   if (!minimum.is_valid_and_not_min() || minimum.is_max()) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(read_local_applied_snapshot(minimum, deadline_us, view))) {
-  } else if ((*view)->version() < minimum.get_val_for_tx()) {
-    ret = OB_SNAPSHOT_DISCARDED;
-  } else {
-    ret = set_local_read_view(std::move(*view), snapshot);
+    return OB_INVALID_ARGUMENT;
+  } else if (service == nullptr) {
+    return OB_NOT_INIT;
+  }
+
+  std::optional<::rust::Box<native_tx::SnapshotHandle>> view;
+  storage::TransactionEngineLease lease;
+  int ret = service->lease_transaction_engine(lease, deadline_us);
+  if (ret == OB_EAGAIN) {
+    ret = service->admit_transaction_read(view, deadline_us, true /* include_applied_wal */);
+  } else if (OB_SUCC(ret)
+             && OB_SUCC(ret = local_transaction_error(lease.get()->seal_freeze_boundary(minimum.get_val_for_tx())))) {
+    for (;;) {
+      view.emplace(lease.get()->read_applied_wal());
+      if (OB_FAIL(local_transaction_error((*view)->status())) || (*view)->version() >= minimum.get_val_for_tx()) {
+        break;
+      } else if (ObTimeUtility::current_time() >= deadline_us) {
+        ret = OB_TIMEOUT;
+        break;
+      }
+      ob_usleep(100);
+    }
+  }
+  if (OB_SUCC(ret)) {
+    if (OB_FAIL(set_local_read_view(std::move(*view), snapshot))) {
+    } else if (snapshot.version() < minimum) {
+      snapshot.reset();
+      ret = OB_SNAPSHOT_DISCARDED;
+    }
   }
   return ret;
 }
 
-int local_current_scn(const int64_t timestamp_us, const int64_t deadline_us, SCN &version)
+int local_current_scn(const int64_t deadline_us, SCN &version)
 {
   using namespace common;
   int ret = OB_SUCCESS;
-  SCN minimum;
+  auto *service = share::server_service<storage::ObLSService>();
   std::optional<::rust::Box<native_tx::SnapshotHandle>> snapshot;
-  if (OB_FAIL(minimum.convert_from_ts(timestamp_us))) {
-  } else if (OB_FAIL(read_local_applied_snapshot(minimum, deadline_us, snapshot))) {
+  if (service == nullptr) {
+    ret = OB_NOT_INIT;
+  } else if (OB_FAIL(service->admit_transaction_read(snapshot, deadline_us, true /* include_applied_wal */))) {
+  } else if (OB_FAIL(local_transaction_error((*snapshot)->status()))) {
   } else {
     ret = version.convert_for_tx(static_cast<int64_t>((*snapshot)->version()));
   }

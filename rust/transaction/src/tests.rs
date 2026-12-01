@@ -1521,6 +1521,30 @@ fn failed_batch_leaves_no_versions_and_undo_releases_keys() {
 }
 
 #[test]
+fn failed_nested_undo_and_abort_leave_only_full_rollback_available() {
+    let fixture = Fixture::new();
+    let wal = fixture.create_wal();
+    let engine = std::sync::Arc::new(Engine::recover(wal.clone()).unwrap());
+    let tx = engine.begin(Isolation::ReadCommitted).unwrap();
+    let outer = engine.begin_statement(&tx).unwrap();
+    engine.write_statement_batch(&tx, &outer, TEST_TABLET, &[put(KEY, b"outer")]).unwrap();
+    let inner = engine.begin_statement(&tx).unwrap();
+    engine.write_statement_batch(&tx, &inner, TEST_TABLET, &[put(KEY, b"inner")]).unwrap();
+
+    wal.set_local_append_enabled(false).unwrap();
+    let refused = Error::Wal(wal::Error::LocalAppendDisabled);
+    assert_eq!(engine.end_statement(&tx, &inner, true), Err(refused));
+    assert_eq!(engine.abort(&tx), Err(refused));
+    wal.set_local_append_enabled(true).unwrap();
+
+    assert!(matches!(engine.begin_statement(&tx), Err(Error::RollbackRequired)));
+    assert!(matches!(engine.commit_with_storage(&tx), Err(Error::RollbackRequired)));
+    engine.abort(&tx).unwrap();
+    assert_eq!(engine.outcome(tx.id()), Ok(Some(Outcome::Aborted)));
+    assert_eq!(read(&engine, &engine.admit_read().unwrap()), None);
+}
+
+#[test]
 fn wal_failure_fences_admission_without_publishing() {
     let fixture = Fixture::new();
     let wal = fixture.create_wal();

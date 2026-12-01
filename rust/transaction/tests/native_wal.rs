@@ -288,8 +288,8 @@ fn committed_subsnapshot_respects_the_retained_history_and_ignores_own_writes() 
     let current = latest.committed_at(second).unwrap();
     assert_eq!(current.reader().read_batch(&current, tablet, &[b"pending"]).unwrap(), [None]);
     drop(retained);
-    assert_eq!(latest.committed_at(first).err(), Some(Error::InvalidSnapshot));
-    assert_eq!(latest.committed_at(second + 1).err(), Some(Error::InvalidSnapshot));
+    assert_eq!(latest.committed_at(first).err(), Some(Error::SnapshotExpired));
+    assert_eq!(latest.committed_at(second + 1).err(), Some(Error::SnapshotNotYetReadable));
 }
 
 #[test]

@@ -57,7 +57,7 @@ int ObExprCurrentScn::eval_current_scn(const ObExpr &expr, ObEvalCtx &ctx, ObDat
     int64_t query_timeout = 0;
     session->get_query_timeout(query_timeout);
     const int64_t start_ts = session->get_query_start_time();
-    if (OB_FAIL(data_plane::local_current_scn(start_ts, start_ts + query_timeout, version))) {
+    if (OB_FAIL(data_plane::local_current_scn(start_ts + query_timeout, version))) {
     } else if (ObUInt64Type == expr.datum_meta_.type_) {
       expr_datum.set_uint(version.get_val_for_sql());
     } else {
