@@ -1084,37 +1084,34 @@ inline void set_member_allocator(T &dest, common::ObIAllocator *alloc)
 }
 
 template <typename T>
-inline void prepare_construct_assign_wrap(T &dest, const T &src, TrueType)
+inline int construct_assign_with_assign(T &dest, const T &src, TrueType /*copy_constructible*/)
 {
-  dest.prepare_construct_assign(src);
+  int ret = OB_SUCCESS;
+  // Copy-construct first so allocator / construction state matches the old
+  // get_copy_assign_ret path, then assign() once more for a fallible status.
+  new(&dest) T(src);
+  if (OB_FAIL(dest.assign(src))) {
+    dest.~T();
+  }
+  return ret;
 }
 
 template <typename T>
-inline void prepare_construct_assign_wrap(T &dest, const T &src, FalseType)
+inline int construct_assign_with_assign(T &dest, const T &src, FalseType /*not copy_constructible*/)
 {
-  UNUSED(dest);
-  UNUSED(src);
-}
-
-// Optional hook used only by construct_assign: copy allocator / construction
-// state from src without performing a deep element copy.
-template <typename T>
-inline void prepare_construct_assign(T &dest, const T &src)
-{
-  prepare_construct_assign_wrap(
-      dest, src, BoolType<HAS_MEMBER(T, prepare_construct_assign)>());
+  int ret = OB_SUCCESS;
+  new(&dest) T();
+  if (OB_FAIL(dest.assign(src))) {
+    dest.~T();
+  }
+  return ret;
 }
 
 template <typename T>
 inline int construct_assign_wrap(T &dest, const T &src, TrueType /*has_assign*/)
 {
-  int ret = OB_SUCCESS;
-  new(&dest) T();
-  prepare_construct_assign(dest, src);
-  if (OB_FAIL(dest.assign(src))) {
-    dest.~T();
-  }
-  return ret;
+  return construct_assign_with_assign(
+      dest, src, BoolType<std::is_copy_constructible<T>::value>());
 }
 
 template <typename T>
@@ -1135,8 +1132,10 @@ inline int copy_assign(T &dest, const T &src)
 }
 
 // This function is used for copy construction
-// -If T has assign(), call new(&dest) T(), optionally prepare_construct_assign()
-//   for allocator/state, then dest.assign(src) once;
+// -If T has assign() and is copy-constructible, call new(&dest) T(src) then
+//   dest.assign(src) so construction state is preserved and errors are returned;
+// -If T has assign() but is not copy-constructible, call new(&dest) T() and
+//   dest.assign(src);
 // -Otherwise, call new(&dest) T(src) and return OB_SUCCESS.
 template <typename T>
 inline int construct_assign(T &dest, const T &src)

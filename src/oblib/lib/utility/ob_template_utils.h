@@ -99,7 +99,6 @@ DEFINE_HAS_MEMBER(Response)
 DEFINE_HAS_MEMBER(serialize)
 DEFINE_HAS_MEMBER(deserialize)
 DEFINE_HAS_MEMBER(set_allocator)
-DEFINE_HAS_MEMBER(prepare_construct_assign)
 
 // CompileAssert is an implementation detail of COMPILE_ASSERT
 template <bool>
