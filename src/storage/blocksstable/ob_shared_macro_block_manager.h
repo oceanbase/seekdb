@@ -19,7 +19,6 @@
 
 #include "storage/blocksstable/ob_storage_object_handle.h"
 #include "lib/hash/ob_linear_hash_map.h"
-#include "storage/blocksstable/ob_block_manager.h"
 #include "lib/task/ob_timer.h"
 #include "storage/compaction/ob_compaction_util.h"
 #include "storage/meta_mem/ob_tablet_pointer.h"
@@ -60,7 +59,7 @@ public:
   ObSharedMacroBlockMgr();
   ~ObSharedMacroBlockMgr();
   void destroy();
-  int init();
+  int init(storage_io::BlockOwner &blocks);
   int start();
   void stop();
   void wait();
@@ -97,12 +96,14 @@ private:
     {
       int ret = OB_SUCCESS;
       bool bool_ret = true;
-      bool is_free = false;
       if (OB_UNLIKELY(MAX_RECYCLABLE_BLOCK_CNT == block_ids.count())) {
         bool_ret = false;
         execution_ret_ = OB_ITER_END;
-      } else if (OB_FAIL(OB_SERVER_BLOCK_MGR.check_macro_block_free(id, is_free))) {
-      } else if (is_free && unused_block_ids.count() < MAX_RECYCLABLE_BLOCK_CNT) {
+      } else if (OB_UNLIKELY(!id.is_valid())) {
+        ret = OB_INVALID_ARGUMENT;
+      } else if (!shared_mgr_.blocks_->block_live(
+          {static_cast<uint64_t>(id.block_index()), id.write_seq()})
+          && unused_block_ids.count() < MAX_RECYCLABLE_BLOCK_CNT) {
         if (OB_FAIL(unused_block_ids.push_back(id))) {
         } else {
           bool_ret = true;
@@ -166,12 +167,12 @@ private:
       ObSSTable &new_sstable) const;
   int parse_merge_type(const ObSSTable &sstable, compaction::ObMergeType &merge_type) const;
   int try_switch_macro_block();
-  static int check_write_complete(
+  int check_write_complete(
     const MacroBlockId &macro_id,
     const int64_t offset,
     const int64_t size);
-  static int do_write_block(
-      const MacroBlockId& macro_id,
+  int do_write_block(
+      const ObStorageObjectHandle &block,
       const ObStorageObjectWriteInfo &write_info,
       ObBlockInfo &block_info);
   DISALLOW_COPY_AND_ASSIGN(ObSharedMacroBlockMgr);
@@ -184,6 +185,7 @@ private:
   const static int64_t FAILURE_COUNT_INTERVAL = 10;
 
 private:
+  storage_io::BlockOwner *blocks_ = nullptr;
   ObStorageObjectHandle macro_handle_;
   int64_t offset_;
   char *common_header_buf_;
