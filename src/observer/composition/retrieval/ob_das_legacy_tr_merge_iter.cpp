@@ -984,8 +984,8 @@ int ObDASLegacyTRMergeIter::read_block(
     } else if (OB_FAIL(encode_doc_key(*tuple->min_domain_id_, out.first))) {
     } else if (OB_FAIL(encode_doc_key(*tuple->max_domain_id_, out.last))) {
     } else {
-      out.max_frequency = tuple->max_token_frequency_;
-      out.min_length = tuple->min_document_length_;
+      out.reference_frequency = tuple->max_token_frequency_;
+      out.reference_length = tuple->min_document_length_;
       out.available = true;
     }
   }

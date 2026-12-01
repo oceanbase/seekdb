@@ -37,8 +37,8 @@ mod ffi {
     struct Block {
         first: DocKey,
         last: DocKey,
-        max_frequency: u64,
-        min_length: u64,
+        reference_frequency: u64,
+        reference_length: u64,
         available: bool,
     }
 
@@ -265,8 +265,8 @@ impl Source for Adapter<'_> {
         let mut out = ffi::Block {
             first: EMPTY_KEY,
             last: EMPTY_KEY,
-            max_frequency: 0,
-            min_length: 0,
+            reference_frequency: 0,
+            reference_length: 0,
             available: false,
         };
         check(
@@ -277,8 +277,8 @@ impl Source for Adapter<'_> {
         Ok(out.available.then_some(ranker::Block {
             first: out.first.bytes,
             last: out.last.bytes,
-            max_frequency: out.max_frequency,
-            min_length: out.min_length,
+            reference_frequency: out.reference_frequency,
+            reference_length: out.reference_length,
         }))
     }
 

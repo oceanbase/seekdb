@@ -78,6 +78,21 @@ impl TermScorer {
         score_with_weight(self.weight, frequency, document_length, self.average_length)
     }
 
+    /// The stored pair maximizes the reference contribution at average
+    /// length one. At average A >= 1, replace the length term
+    /// (1-b)+b*dl/A by its lower bound ((1-b)+b*dl)/A.
+    pub fn block_upper_bound(self, reference_frequency: u64, reference_length: u64) -> f64 {
+        if reference_frequency == 0 {
+            return self.weight;
+        }
+        let frequency = reference_frequency as f64;
+        let reference_norm = (1.0 - B + B * reference_length as f64) / self.average_length;
+        let bound = self.weight * (frequency / (frequency + K1 * reference_norm));
+        // The original pair was selected with binary64 arithmetic. Round
+        // conservatively for both that selection and this recalculation.
+        (bound + self.weight * (16.0 * f64::EPSILON)).min(self.weight)
+    }
+
     /// Upper bound for any document, regardless of frequency or length.
     pub fn max_score(self) -> f64 {
         self.weight
@@ -117,6 +132,20 @@ mod tests {
         assert_eq!(scorer.max_score(), 0.55);
         assert_eq!(scorer.score(1, 10), 0.25);
         assert_eq!(scorer.score(0, 10), 0.0);
+    }
+
+    #[test]
+    fn reference_pair_safely_bounds_a_different_query_time_winner() {
+        let scorer = CorpusStats {
+            document_count: DocumentCount::Exact(100),
+            average_length: AverageLength::Estimated(100.0),
+        }
+        .term(DocumentCount::Exact(2));
+        // At average length one, (1, 1) beats (10, 20). At the
+        // execution average, the longer document contributes more.
+        assert!(document_weight(1.0, 1.0) > document_weight(10.0, 20.0));
+        assert!(scorer.score(1, 1) < scorer.score(10, 20));
+        assert!(scorer.block_upper_bound(1, 1) >= scorer.score(10, 20));
     }
 
     #[test]

@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use std::{
-    cmp::{Ordering, Reverse},
+    cmp::Reverse,
     collections::{BTreeMap, BinaryHeap, VecDeque},
 };
 
@@ -33,8 +33,8 @@ pub struct Posting {
 pub struct Block {
     pub first: DocId,
     pub last: DocId,
-    pub max_frequency: u64,
-    pub min_length: u64,
+    pub reference_frequency: u64,
+    pub reference_length: u64,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -301,7 +301,9 @@ impl Ordered {
                         return Ok(false);
                     };
                     last = last.min(block.last);
-                    upper += scoring.contribution(term, block.max_frequency, block.min_length);
+                    let contribution = scoring.block_upper_bound(term, block);
+                    // Boolean groups can add these weights in a different order.
+                    upper = (upper + contribution.next_up()).next_up();
                 }
             }
         }
@@ -372,6 +374,12 @@ impl Scoring {
         } else {
             self.scorers[term].score(frequency, length) * self.field_boost * self.boosts[term]
         }
+    }
+
+    fn block_upper_bound(&self, term: usize, block: Block) -> f64 {
+        self.scorers[term].block_upper_bound(block.reference_frequency, block.reference_length)
+            * self.field_boost
+            * self.boosts[term]
     }
 
     fn collect(&mut self, rows: impl Iterator<Item = (usize, Posting)>) -> f64 {
@@ -469,27 +477,66 @@ impl Accumulate {
     }
 }
 
-#[derive(Clone, Copy)]
-struct Ranked(Hit);
+#[derive(Default)]
+struct TopHits(Vec<Hit>);
 
-impl Eq for Ranked {}
-impl PartialEq for Ranked {
-    fn eq(&self, other: &Self) -> bool {
-        self.cmp(other) == Ordering::Equal
+impl TopHits {
+    fn push(&mut self, hit: Hit) -> Result<(), Error> {
+        self.0.try_reserve(1).map_err(|_| Error::NoMemory)?;
+        self.0.push(hit);
+        let mut index = self.0.len() - 1;
+        while index > 0 {
+            let parent = (index - 1) / 2;
+            if self.0[parent].score <= hit.score {
+                break;
+            }
+            self.0[index] = self.0[parent];
+            index = parent;
+        }
+        self.0[index] = hit;
+        Ok(())
     }
-}
-impl PartialOrd for Ranked {
-    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
-        Some(self.cmp(other))
+
+    fn pop(&mut self) -> Option<Hit> {
+        let last = self.0.pop()?;
+        if self.0.is_empty() {
+            return Some(last);
+        }
+        let root = self.0[0];
+        let mut index = 0;
+        while let Some(left) = self.0.get(2 * index + 1) {
+            let child_index = 2 * index + 1;
+            let child = match self.0.get(child_index + 1) {
+                Some(right) if right.score < left.score => child_index + 1,
+                _ => child_index,
+            };
+            if last.score <= self.0[child].score {
+                break;
+            }
+            self.0[index] = self.0[child];
+            index = child;
+        }
+        self.0[index] = last;
+        Some(root)
     }
-}
-impl Ord for Ranked {
-    fn cmp(&self, other: &Self) -> Ordering {
-        other
-            .0
-            .score
-            .total_cmp(&self.0.score)
-            .then(self.0.id.cmp(&other.0.id))
+
+    fn threshold(&self, size: usize) -> Option<f64> {
+        (self.0.len() == size)
+            .then(|| self.0.first().map(|hit| hit.score))
+            .flatten()
+    }
+
+    fn consider(&mut self, hit: Hit, size: usize) -> Result<(), Error> {
+        match self.threshold(size) {
+            None => self.push(hit),
+            Some(threshold) if hit.score > threshold => {
+                // Equal scores neither replace the root nor bubble past each
+                // other. Keep the legacy SQL LIMIT behavior when they tie.
+                self.pop();
+                self.push(hit)
+            }
+            Some(_) => Ok(()),
+        }
     }
 }
 
@@ -500,7 +547,7 @@ pub struct Ranker {
     mode: Mode,
     need_score: bool,
     stats_ready: bool,
-    top: BinaryHeap<Ranked>,
+    top: TopHits,
     staged: Vec<Hit>,
     staged_index: usize,
     offset: usize,
@@ -521,15 +568,11 @@ impl Ranker {
                 .boosts
                 .iter()
                 .any(|boost| !boost.is_finite() || *boost <= 0.0)
-            || (query.lookup.is_some() && matches!(query.mode, Mode::TopK(_)))
+            || (matches!(query.mode, Mode::TopK(_)) && (!query.score || query.lookup.is_some()))
             || (is_boolean && (matches!(query.mode, Mode::Accumulate) || !query.score))
             || matches!(&query.rule, MatchRule::Boolean(tree) if !tree.valid(terms))
         {
             return Err(Error::Invalid);
-        }
-        let mut top = BinaryHeap::new();
-        if let Mode::TopK(size) = query.mode {
-            top.try_reserve(size).map_err(|_| Error::NoMemory)?;
         }
         Ok(Self {
             ordered: Ordered::new(if query.mode == Mode::Accumulate {
@@ -552,7 +595,7 @@ impl Ranker {
             mode: query.mode,
             need_score: query.score,
             stats_ready: false,
-            top,
+            top: TopHits::default(),
             staged: Vec::with_capacity(FILTER_ROWS),
             staged_index: 0,
             offset: query.offset,
@@ -636,19 +679,9 @@ impl Ranker {
 
     fn rank_top(&mut self, source: &mut impl Source, size: usize) -> Result<(), Error> {
         while !self.end {
-            let threshold = (self.top.len() == size)
-                .then(|| self.top.peek().map(|worst| worst.0.score))
-                .flatten();
-            self.stage(source, threshold, FILTER_ROWS)?;
+            self.stage(source, self.top.threshold(size), FILTER_ROWS)?;
             for &hit in &self.staged {
-                let item = Ranked(hit);
-                if self.top.len() < size {
-                    self.top.push(item);
-                } else if let Some(mut worst) = self.top.peek_mut() {
-                    if item < *worst {
-                        *worst = item;
-                    }
-                }
+                self.top.consider(hit, size)?;
             }
         }
         Ok(())
@@ -697,9 +730,9 @@ impl Ranker {
         }
         if let Mode::TopK(size) = self.mode {
             self.rank_top(source, size)?;
-            let count = out.len().min(self.top.len());
+            let count = out.len().min(self.top.0.len());
             for slot in &mut out[..count] {
-                *slot = self.top.pop().ok_or(Error::Invalid)?.0;
+                *slot = self.top.pop().ok_or(Error::Invalid)?;
             }
             return Ok(count);
         }
@@ -806,8 +839,8 @@ mod tests {
                 .map(|last| Block {
                     first: key(FILTER_ROWS + 1),
                     last,
-                    max_frequency: 1,
-                    min_length: 10,
+                    reference_frequency: 1,
+                    reference_length: 10,
                 }))
         }
 
@@ -893,11 +926,12 @@ mod tests {
         let mut expected = all(query(Mode::Ordered), &mut exhaustive);
         expected.sort_by(|a, b| b.score.total_cmp(&a.score).then(a.id.cmp(&b.id)));
         expected.truncate(4);
-        expected.sort_by(|a, b| a.score.total_cmp(&b.score).then(b.id.cmp(&a.id)));
+        expected.sort_by_key(|hit| hit.id);
 
         let mut pruned = Lists::new(lists);
         pruned.low_block_last = Some(key(3000));
-        let actual = all(query(Mode::TopK(4)), &mut pruned);
+        let mut actual = all(query(Mode::TopK(4)), &mut pruned);
+        actual.sort_by_key(|hit| hit.id);
         assert!(pruned.seeks > 0);
         assert!(pruned.reads < exhaustive.reads);
         assert_eq!(
@@ -908,6 +942,16 @@ mod tests {
             actual.iter().map(|h| h.score).collect::<Vec<_>>(),
             expected.iter().map(|h| h.score).collect::<Vec<_>>()
         );
+    }
+
+    #[test]
+    fn top_k_uses_score_only_heap_ties() {
+        let mut top = TopHits::default();
+        for (id, score) in [(1, 0.7), (2, 0.7), (3, 0.7), (4, 1.0), (5, 0.7)] {
+            top.consider(Hit { id: key(id), score }, 3).unwrap();
+        }
+        let ids = std::iter::from_fn(|| top.pop().map(|hit| hit.id)).collect::<Vec<_>>();
+        assert_eq!(ids, [key(3), key(2), key(4)]);
     }
 
     #[test]
