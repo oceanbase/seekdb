@@ -19,6 +19,7 @@
 
 #include "sql/das/iter/ob_das_iter.h"
 #include "sql/das/ob_das_ir_define.h"
+#include "rust/fulltext.h"
 
 namespace oceanbase
 {
@@ -26,7 +27,6 @@ namespace sql
 {
 struct ObDASIRScanCtDef;
 struct ObDASIRScanRtDef;
-class ObFtsEvalNode;
 class ObDocIdExt;
 // Query-owned facade; the concrete retrieval engine is installed by Observer.
 class ObIDASTextRetrievalEngine;
@@ -42,7 +42,7 @@ struct ObDASTRMergeIterParam : public ObDASIterParam
       query_tokens_(),
       dim_weights_(),
       max_batch_size_(0),
-      boolean_compute_node_(nullptr),
+      boolean_nodes_(),
       flags_(0)
   {}
 
@@ -58,7 +58,7 @@ struct ObDASTRMergeIterParam : public ObDASIterParam
   ObArray<ObString> query_tokens_;
   ObArray<double> dim_weights_;
   int64_t max_batch_size_;
-  ObFtsEvalNode *boolean_compute_node_;
+  rust::Vec<fulltext::QueryBooleanNode> boolean_nodes_;
   union {
     struct {
       uint32_t function_lookup_mode_  : 1;
@@ -96,7 +96,7 @@ public:
       common::ObIAllocator &alloc,
       ObArray<ObString> &query_tokens,
       ObArray<double> &boost_values,
-      ObFtsEvalNode *&root_node,
+      rust::Vec<fulltext::QueryBooleanNode> &nodes,
       bool &has_duplicate_boolean_tokens);
   int set_children_iter_rangekey(const common::ObIArray<std::pair<ObDocIdExt, int>> &virtual_rangekeys, const int64_t batch_size);
   bool is_taat_mode();

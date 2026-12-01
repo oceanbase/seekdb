@@ -95,6 +95,8 @@ public:
   void reset();
   bool is_valid() const { return nullptr != min_domain_id_ && nullptr != max_domain_id_; }
   double max_score_;
+  uint64_t max_token_frequency_;
+  uint64_t min_document_length_;
   const ObDatum *min_domain_id_;
   const ObDatum *max_domain_id_;
 };
@@ -164,6 +166,9 @@ public:
   virtual ~ObBlockMaxScoreIterator() { reset(); }
   void reset();
   void reuse();
+  bool is_inited() const { return is_inited_; }
+  TO_STRING_KV(K_(is_inited));
+  int init_text_stats(const ObBlockMaxScoreIterParam &param, ObTableScanParam &scan_param);
   template<typename RankingParam>
   int init(
       const RankingParam &ranking_param,

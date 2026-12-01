@@ -18,6 +18,7 @@
 
 #include "sql/das/iter/sparse_retrieval/ob_das_tr_merge_iter.h"
 #include "sql/das/iter/sparse_retrieval/ob_das_fts_query.h"
+#include "data_plane/fts/ob_fts_parser_helper.h"
 
 #include <mutex>
 
@@ -34,12 +35,11 @@ namespace
 struct ObDASTextRetrievalProviderSlot
 {
   ObDASTextRetrievalProviderSlot()
-    : lock_(), factory_(nullptr), query_builder_(nullptr)
+    : lock_(), factory_(nullptr)
   {}
 
   std::mutex lock_;
   ObDASTextRetrievalEngineFactory factory_;
-  ObDASTextRetrievalQueryBuilder query_builder_;
 };
 
 ObDASTextRetrievalProviderSlot &provider_slot()
@@ -115,19 +115,17 @@ int prepare_special_fts_query(
 }
 
 int install_das_text_retrieval_engine_factory(
-    ObDASTextRetrievalEngineFactory factory,
-    ObDASTextRetrievalQueryBuilder query_builder)
+    ObDASTextRetrievalEngineFactory factory)
 {
   int ret = OB_SUCCESS;
-  if (OB_ISNULL(factory) || OB_ISNULL(query_builder)) {
+  if (OB_ISNULL(factory)) {
     ret = OB_INVALID_ARGUMENT;
   } else {
     ObDASTextRetrievalProviderSlot &slot = provider_slot();
     std::lock_guard<std::mutex> guard(slot.lock_);
-    if (nullptr == slot.factory_ && nullptr == slot.query_builder_) {
+    if (nullptr == slot.factory_) {
       slot.factory_ = factory;
-      slot.query_builder_ = query_builder;
-    } else if (slot.factory_ != factory || slot.query_builder_ != query_builder) {
+    } else if (slot.factory_ != factory) {
       ret = OB_INIT_TWICE;
     }
   }
@@ -152,32 +150,6 @@ int create_das_text_retrieval_engine(
   } else if (OB_FAIL(factory(allocator, engine))) {
   } else if (OB_ISNULL(engine)) {
     ret = OB_ERR_UNEXPECTED;
-  }
-  return ret;
-}
-
-int build_das_text_retrieval_query(
-    const ObDASIRScanCtDef *ir_ctdef,
-    ObDASIRScanRtDef *ir_rtdef,
-    common::ObIAllocator &allocator,
-    ObArray<ObString> &query_tokens,
-    ObArray<double> &boost_values,
-    ObFtsEvalNode *&root_node,
-    bool &has_duplicate_boolean_tokens)
-{
-  int ret = OB_SUCCESS;
-  ObDASTextRetrievalQueryBuilder query_builder = nullptr;
-  {
-    ObDASTextRetrievalProviderSlot &slot = provider_slot();
-    std::lock_guard<std::mutex> guard(slot.lock_);
-    query_builder = slot.query_builder_;
-  }
-  if (OB_ISNULL(query_builder)) {
-    ret = OB_NOT_INIT;
-    LOG_ERROR("DAS text retrieval query provider is not installed", K(ret));
-  } else if (OB_FAIL(query_builder(
-      ir_ctdef, ir_rtdef, allocator, query_tokens, boost_values, root_node,
-      has_duplicate_boolean_tokens))) {
   }
   return ret;
 }
@@ -312,12 +284,46 @@ int ObDASTRMergeIter::build_query_tokens(
     common::ObIAllocator &allocator,
     ObArray<ObString> &query_tokens,
     ObArray<double> &boost_values,
-    ObFtsEvalNode *&root_node,
+    rust::Vec<fulltext::QueryBooleanNode> &nodes,
     bool &has_duplicate_boolean_tokens)
 {
-  return build_das_text_retrieval_query(
-      ir_ctdef, ir_rtdef, allocator, query_tokens, boost_values, root_node,
-      has_duplicate_boolean_tokens);
+  int ret = OB_SUCCESS;
+  has_duplicate_boolean_tokens = false;
+  const ObExpr *search = ir_ctdef->search_text_;
+  ObEvalCtx *eval_ctx = ir_rtdef->eval_ctx_;
+  ObDatum *datum = nullptr;
+  if (OB_ISNULL(search) || OB_ISNULL(eval_ctx)) {
+    ret = OB_ERR_UNEXPECTED;
+  } else if (OB_FAIL(search->eval(*eval_ctx, datum))) {
+  } else if (0 == datum->len_) {
+  } else if (nullptr != ir_ctdef->field_boost_expr_) {
+    const bool compact = ir_rtdef->minimum_should_match_ <= 1;
+    ret = prepare_special_fts_query(datum->get_string(), search->datum_meta_.cs_type_,
+                                    fulltext::QuerySyntax::Boosted, compact, allocator,
+                                    query_tokens, &boost_values, nullptr, nullptr);
+  } else if (BOOLEAN_MODE == ir_ctdef->mode_flag_) {
+    ret = prepare_special_fts_query(datum->get_string(), search->datum_meta_.cs_type_,
+                                    fulltext::QuerySyntax::Boolean, false, allocator,
+                                    query_tokens, nullptr, &nodes, &has_duplicate_boolean_tokens);
+  } else {
+    const ObString text = datum->get_string();
+    const auto &table = ir_ctdef->get_inv_idx_scan_ctdef()->table_param_;
+    int64_t length = 0;
+    storage::ObFTParseHelper analyzer;
+    storage::ObFTWordMap terms;
+    if (OB_FAIL(analyzer.init(&allocator, table.get_parser_name(), table.get_parser_property()))) {
+    } else if (OB_FAIL(terms.create(MAX(text.length() / 10, 2), ObMemAttr("FTWordMap")))) {
+    } else if (OB_FAIL(analyzer.segment(search->obj_meta_, text.ptr(), text.length(), length, terms))) {
+    } else {
+      for (auto it = terms.begin(); OB_SUCC(ret) && it != terms.end(); ++it) {
+        ObString term;
+        if (OB_FAIL(ob_write_string(allocator, it->first.get_word().get_string(), term))) {
+        } else if (OB_FAIL(query_tokens.push_back(term))) {
+        }
+      }
+    }
+  }
+  return ret;
 }
 
 } // namespace sql

@@ -55,34 +55,15 @@ public:
 typedef int (*ObDASTextRetrievalEngineFactory)(
     common::ObIAllocator &allocator,
     ObIDASTextRetrievalEngine *&engine);
-typedef int (*ObDASTextRetrievalQueryBuilder)(
-    const ObDASIRScanCtDef *ir_ctdef,
-    ObDASIRScanRtDef *ir_rtdef,
-    common::ObIAllocator &allocator,
-    ObArray<ObString> &query_tokens,
-    ObArray<double> &boost_values,
-    ObFtsEvalNode *&root_node,
-    bool &has_duplicate_boolean_tokens);
-
 // The dispatcher is defined by query.  The final composition root installs
 // exactly one provider during process initialization, which keeps the link
 // dependency pointing from composition to query.  Missing registration fails
 // closed; there is no hidden legacy fallback in the query module.
 int install_das_text_retrieval_engine_factory(
-    ObDASTextRetrievalEngineFactory factory,
-    ObDASTextRetrievalQueryBuilder query_builder);
+    ObDASTextRetrievalEngineFactory factory);
 int create_das_text_retrieval_engine(
     common::ObIAllocator &allocator,
     ObIDASTextRetrievalEngine *&engine);
-int build_das_text_retrieval_query(
-    const ObDASIRScanCtDef *ir_ctdef,
-    ObDASIRScanRtDef *ir_rtdef,
-    common::ObIAllocator &allocator,
-    ObArray<ObString> &query_tokens,
-    ObArray<double> &boost_values,
-    ObFtsEvalNode *&root_node,
-    bool &has_duplicate_boolean_tokens);
-
 } // namespace sql
 } // namespace oceanbase
 

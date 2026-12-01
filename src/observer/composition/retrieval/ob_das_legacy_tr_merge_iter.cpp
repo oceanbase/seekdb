@@ -16,17 +16,22 @@
 
 #define USING_LOG_PREFIX SQL_DAS
 #include "observer/composition/retrieval/ob_das_legacy_tr_merge_iter.h"
+#include "observer/composition/retrieval/retrieval_registration.h"
 #include "sql/das/iter/ob_das_scan_iter.h"
-#include "sql/das/iter/ob_das_text_retrieval_eval_node.h"
-#include "rust/sql_parser.h"
 #include "sql/das/iter/sparse_retrieval/ob_das_text_retrieval_engine.h"
 #include "sql/das/ob_das_ir_define.h"
+#include "storage/access/ob_table_scan_range.h"
+#include "share/rc/ob_server_runtime.h"
+#include "share/ob_est_row_count_record.h"
+#include "share/ob_simple_batch.h"
 
 namespace oceanbase
 {
 using namespace share;
 namespace sql
 {
+
+using namespace storage;
 
 ObDASLegacyTRMergeIter::ObDASLegacyTRMergeIter()
   : ObDASIter(ObDASIterType::DAS_ITER_TEXT_RETRIEVAL_MERGE),
@@ -38,14 +43,20 @@ ObDASLegacyTRMergeIter::ObDASLegacyTRMergeIter()
     snapshot_(nullptr),
     query_tokens_(),
     dim_weights_(),
-    sr_iter_param_(),
-    sparse_retrieval_iter_(nullptr),
-    dim_iters_(),
-    dim_iter_(),
+    ranking_(),
+    lookup_keys_(),
+    boolean_program_(),
+    lookup_ranges_(),
+    estimator_(),
+    estimator_initialized_(false),
+    block_iters_(),
+    seek_keys_(nullptr),
+    hits_(nullptr),
+    max_batch_size_(0),
+    token_frequency_(nullptr),
     total_doc_cnt_scan_param_(nullptr),
     inv_scan_params_(),
     inv_agg_params_(),
-    boolean_compute_node_(nullptr),
     block_max_scan_params_(),
     block_max_iter_param_(),
     doc_length_est_param_(),
@@ -73,11 +84,13 @@ int ObDASLegacyTRMergeIter::inner_init(ObDASIterParam &param)
     ir_rtdef_ = merge_param.ir_rtdef_;
     tx_desc_ = merge_param.tx_desc_;
     snapshot_ = merge_param.snapshot_;
-    boolean_compute_node_ = merge_param.boolean_compute_node_;
     flags_ = merge_param.flags_;
     for (int64_t i = 0; OB_SUCC(ret) && i < merge_param.query_tokens_.count(); ++i) {
       if (OB_FAIL(query_tokens_.push_back(merge_param.query_tokens_.at(i)))) {
       }
+    }
+    for (const auto &node : merge_param.boolean_nodes_) {
+      boolean_program_.push_back({node.term, node.children, node.occurrence});
     }
     if (merge_param.dim_weights_.count() >= 1) {
       for (int64_t i = 0; OB_SUCC(ret) && i < merge_param.dim_weights_.count(); ++i) {
@@ -95,9 +108,18 @@ int ObDASLegacyTRMergeIter::inner_init(ObDASIterParam &param)
       if (OB_FAIL(CURRENT_CONTEXT->CREATE_CONTEXT(mem_context_, mem_param))) {
       }
     }
-    sr_iter_param_.max_batch_size_ = merge_param.max_batch_size_; // may be greater than ir_rtdef_->eval_ctx_->max_batch_size_
-    inv_idx_tablet_switched_ = false;
-    is_inited_ = true;
+    if (OB_SUCC(ret)) {
+      max_batch_size_ = merge_param.max_batch_size_;
+      block_iters_.set_allocator(&myself_allocator_);
+      token_frequency_ = ir_ctdef_->inv_scan_token_frequency_col_;
+      if (max_batch_size_ <= 0) {
+        ret = OB_INVALID_ARGUMENT;
+      } else if (OB_ISNULL(hits_ = OB_NEW_ARRAY(fulltext::Hit, &myself_allocator_, max_batch_size_))) {
+        ret = OB_ALLOCATE_MEMORY_FAILED;
+      } else {
+        is_inited_ = true;
+      }
+    }
   }
   return ret;
 }
@@ -126,7 +148,9 @@ int ObDASLegacyTRMergeIter::init_das_iter_scan_params()
   }
 
   if (OB_SUCC(ret) && 0 != dim_iter_cnt) {
-    if (FALSE_IT(inv_scan_params_.set_allocator(&myself_allocator_))) {
+    if (OB_ISNULL(seek_keys_ = OB_NEW_ARRAY(fulltext::DocKey, &myself_allocator_, dim_iter_cnt))) {
+      ret = OB_ALLOCATE_MEMORY_FAILED;
+    } else if (FALSE_IT(inv_scan_params_.set_allocator(&myself_allocator_))) {
     } else if (OB_FAIL(inv_scan_params_.init(dim_iter_cnt))) {
     } else if (OB_FAIL(inv_scan_params_.prepare_allocate(dim_iter_cnt))) {
     }
@@ -151,6 +175,7 @@ int ObDASLegacyTRMergeIter::init_das_iter_scan_params()
               tx_desc_, snapshot_, mem_context_->get_arena_allocator(),
               *inv_scan_params_[i]))) {
           } else {
+            inv_scan_params_[i]->scan_flag_.scan_order_ = ObQueryFlag::Forward;
             static_cast<ObDASScanIter*>(children_[i])->set_scan_param(*inv_scan_params_[i]);
           }
         }
@@ -193,6 +218,8 @@ int ObDASLegacyTRMergeIter::init_block_max_iter_param()
   } else if (OB_FAIL(block_max_iter_param_.init(*ir_ctdef_, myself_allocator_))) {
   } else if (OB_FAIL(block_max_scan_params_.init(token_cnt))) {
   } else if (OB_FAIL(block_max_scan_params_.prepare_allocate(token_cnt))) {
+  } else if (OB_FAIL(block_iters_.init(token_cnt))) {
+  } else if (OB_FAIL(block_iters_.prepare_allocate(token_cnt))) {
   } else {
     ObTableScanParam *scan_params = nullptr;
     if (OB_ISNULL(scan_params = static_cast<ObTableScanParam *>(myself_allocator_.alloc(sizeof(ObTableScanParam) * token_cnt)))) {
@@ -200,7 +227,9 @@ int ObDASLegacyTRMergeIter::init_block_max_iter_param()
     }
     for (int64_t i = 0; OB_SUCC(ret) && i < token_cnt; ++i) {
       block_max_scan_params_[i] = new (&scan_params[i]) ObTableScanParam();
-      if (OB_FAIL(init_das_iter_scan_param(
+      if (OB_ISNULL(block_iters_[i] = OB_NEWx(storage::ObBlockMaxScoreIterator, &myself_allocator_))) {
+        ret = OB_ALLOCATE_MEMORY_FAILED;
+      } else if (OB_FAIL(init_das_iter_scan_param(
           inv_idx_tablet_id_,
           ir_ctdef_->get_block_max_scan_ctdef(),
           ir_rtdef_->get_block_max_scan_rtdef(),
@@ -298,252 +327,105 @@ int ObDASLegacyTRMergeIter::init_das_iter_scan_param(const ObTabletID &tablet_id
   return ret;
 }
 
-int ObDASLegacyTRMergeIter::create_dim_iters()
+namespace
 {
-  int ret = OB_SUCCESS;
-  if (topk_mode_) {
-    if (OB_FAIL(init_block_max_iter_param())) {
-    }
-    for (int64_t i = 0; OB_SUCC(ret) && i < query_tokens_.count(); ++i) {
-      ObTextRetrievalScanIterParam iter_param;
-      ObTextRetrievalBlockMaxIter *dim_iter = nullptr;
-      if (OB_FAIL(init_dim_iter_param(iter_param, i))) {
-      } else if (OB_ISNULL(dim_iter = OB_NEWx(ObTextRetrievalBlockMaxIter, &myself_allocator_))) {
-        ret = OB_ALLOCATE_MEMORY_FAILED;
-      } else if (OB_FAIL(dim_iter->init(iter_param, block_max_iter_param_, *block_max_scan_params_[i]))) {
-      } else if (OB_FAIL(dim_iters_.push_back(dim_iter))) {
-      }
-    }
-  } else if (daat_mode_) {
-    for (int64_t i = 0; OB_SUCC(ret) && i < query_tokens_.count(); ++i) {
-      ObTextRetrievalScanIterParam iter_param;
-      ObTextRetrievalDaaTTokenIter *dim_iter = nullptr;
-      if (OB_FAIL(init_dim_iter_param(iter_param, i))) {
-      } else if (OB_ISNULL(dim_iter = OB_NEWx(ObTextRetrievalDaaTTokenIter, &myself_allocator_))) {
-        ret = OB_ALLOCATE_MEMORY_FAILED;
-      } else if (OB_FAIL(dim_iter->init(iter_param))) {
-      } else if (OB_FAIL(dim_iters_.push_back(dim_iter))) {
-      }
-    }
-  } else if (taat_mode_) {
-    ObTextRetrievalScanIterParam iter_param;
-    ObTextRetrievalTokenIter *dim_iter = nullptr;
-    if (OB_FAIL(init_dim_iter_param(iter_param, 0))) {
-    } else if (OB_ISNULL(dim_iter = OB_NEWx(ObTextRetrievalTokenIter, &myself_allocator_))) {
-      ret = OB_ALLOCATE_MEMORY_FAILED;
-    } else if (OB_FAIL(dim_iter->init(iter_param))) {
-    } else {
-      dim_iter_ = dim_iter;
-    }
-  } else {
-    ret = OB_ERR_UNEXPECTED;
+int rank_status(const fulltext::RankStatus &status)
+{
+  switch (status.code) {
+    case fulltext::RankCode::Ok: return OB_SUCCESS;
+    case fulltext::RankCode::Invalid: return OB_ERR_UNEXPECTED;
+    case fulltext::RankCode::NoMemory: return OB_ALLOCATE_MEMORY_FAILED;
+    case fulltext::RankCode::Source: return status.source_error;
   }
-  return ret;
+  return OB_ERR_UNEXPECTED;
 }
 
-int ObDASLegacyTRMergeIter::init_dim_iter_param(ObTextRetrievalScanIterParam &iter_param, const int64_t &idx)
+uint64_t decode_numeric_id(const fulltext::DocKey &key)
 {
-  int ret = OB_SUCCESS;
-  if (OB_ISNULL(ir_ctdef_) || OB_ISNULL(ir_rtdef_) || OB_ISNULL(ir_rtdef_->eval_ctx_)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else {
-    const int64_t dim_iter_cnt = taat_mode_ ? 1 : query_tokens_.count();
-    iter_param.inv_idx_scan_param_ = inv_scan_params_[idx];
-    iter_param.inv_idx_scan_iter_ = static_cast<ObDASScanIter*>(children_[idx]);
-    if (ir_ctdef_->need_inv_idx_agg()) {
-      iter_param.inv_idx_agg_param_ = inv_agg_params_[idx];
-      iter_param.inv_idx_agg_iter_ = static_cast<ObDASScanIter*>(children_[idx + dim_iter_cnt]);
-      if (OB_UNLIKELY(1 != ir_ctdef_->get_inv_idx_agg_ctdef()
-          ->pd_expr_spec_.pd_storage_aggregate_output_.count())) {
-        ret = OB_ERR_UNEXPECTED;
-      } else {
-        iter_param.inv_idx_agg_expr_ = ir_ctdef_->get_inv_idx_agg_ctdef()
-            ->pd_expr_spec_.pd_storage_aggregate_output_.at(0);
-      }
-    }
-    iter_param.allocator_ = &myself_allocator_;
-    iter_param.mem_context_ = mem_context_;
-    iter_param.eval_ctx_ = ir_rtdef_->eval_ctx_;
-    iter_param.relevance_expr_ = ir_ctdef_->relevance_expr_;
-    iter_param.inv_scan_doc_length_col_ = ir_ctdef_->inv_scan_doc_length_col_;
-    iter_param.inv_scan_domain_id_col_ = ir_ctdef_->inv_scan_domain_id_col_;
-    iter_param.inv_idx_agg_cache_mode_ = function_lookup_mode_ && !taat_mode_;
+  uint64_t id = 0;
+  for (size_t i = 0; i < sizeof(id); ++i) {
+    id = (id << 8) | key.bytes[8 + i];
   }
-  return ret;
+  return id;
 }
 
-int ObDASLegacyTRMergeIter::create_sparse_retrieval_iter()
+} // namespace
+
+int ObDASLegacyTRMergeIter::init_ranking()
 {
   int ret = OB_SUCCESS;
-  sr_iter_param_.dim_weights_ = dim_weights_.count() >= 1 ? &dim_weights_ : nullptr;
-  sr_iter_param_.limit_param_ = &ir_rtdef_->get_inv_idx_scan_rtdef()->limit_param_;
-  sr_iter_param_.eval_ctx_ = ir_rtdef_->eval_ctx_;
-  sr_iter_param_.id_proj_expr_ = ir_ctdef_->inv_scan_domain_id_col_;
-  sr_iter_param_.relevance_expr_ = ir_ctdef_->relevance_expr_;
-  sr_iter_param_.relevance_proj_expr_ = ir_ctdef_->relevance_proj_col_;
-  sr_iter_param_.filter_expr_ = ir_ctdef_->match_filter_;
-  sr_iter_param_.topk_limit_ = topk_limit_;
+  const auto &limit = ir_rtdef_->get_inv_idx_scan_rtdef()->limit_param_;
+  fulltext::RankOptions options;
+  options.mode = topk_mode_ ? fulltext::RankMode::TopK
+      : (taat_mode_ ? fulltext::RankMode::Accumulate : fulltext::RankMode::Ordered);
+  options.scored = ir_ctdef_->need_proj_relevance_score() || topk_mode_;
+  options.lookup = function_lookup_mode_;
+  options.top_k = topk_limit_;
+  options.field_boost = 1.0;
+  options.minimum_match = OB_MAX(1, ir_rtdef_->minimum_should_match_);
+  options.offset = !topk_mode_ && !function_lookup_mode_ ? OB_MAX(0, limit.offset_) : 0;
+  options.has_limit = !topk_mode_ && !function_lookup_mode_ && limit.is_valid();
+  options.limit = options.has_limit ? limit.limit_ : 0;
+
   if (OB_NOT_NULL(ir_ctdef_->field_boost_expr_)) {
-    ObDatum *boost_datum = nullptr;
-    if (OB_FAIL(ir_ctdef_->field_boost_expr_->eval(*ir_rtdef_->eval_ctx_, boost_datum))) {
-    } else if (OB_ISNULL(boost_datum) || OB_UNLIKELY(boost_datum->is_null())) {
+    ObDatum *boost = nullptr;
+    if (OB_FAIL(ir_ctdef_->field_boost_expr_->eval(*ir_rtdef_->eval_ctx_, boost))) {
+    } else if (OB_ISNULL(boost) || boost->is_null() || boost->get_double() <= 0.0) {
       ret = OB_NOT_SUPPORTED;
-      LOG_USER_ERROR(OB_NOT_SUPPORTED, "null field boost is");
+      LOG_USER_ERROR(OB_NOT_SUPPORTED, "non-positive field boost is");
     } else {
-      sr_iter_param_.field_boost_ = boost_datum->get_double();
-      if (sr_iter_param_.field_boost_ <= 0.0) {
-        ret = OB_NOT_SUPPORTED;
-        LOG_USER_ERROR(OB_NOT_SUPPORTED, "field boost < 0 is");
-      } else if (query_tokens_.count() == 0) {
-        // do nothing
-      } else if (OB_ISNULL(sr_iter_param_.dim_weights_)) {
-        ret = OB_ERR_UNEXPECTED;
-      } else {
-        for (int64_t i = 0; OB_SUCC(ret) && i < dim_weights_.count(); ++i) {
-          if (sr_iter_param_.dim_weights_->at(i) <= 0.0) {
-            ret = OB_NOT_SUPPORTED;
-            LOG_USER_ERROR(OB_NOT_SUPPORTED, "token weight < 0 is");
-          }
-        }
-      }
+      options.field_boost = boost->get_double();
     }
   }
-  if (OB_FAIL(ret)) {
-  } else if (topk_mode_) {
-    ObTextDaaTParam iter_param;
-    ObTextBMWIter *bmw_iter = nullptr;
-    if (OB_FAIL(init_daat_iter_param(iter_param))) {
-    } else if (OB_ISNULL(bmw_iter = OB_NEWx(ObTextBMWIter, &myself_allocator_))) {
-      ret = OB_ALLOCATE_MEMORY_FAILED;
-    } else if (OB_FAIL(bmw_iter->init(iter_param))) {
-    } else {
-      sparse_retrieval_iter_ = bmw_iter;
-    }
-  } else if (daat_mode_) {
-    ObTextDaaTParam iter_param;
-    ObTextDaaTIter *daat_iter = nullptr;
-    if (OB_FAIL(init_daat_iter_param(iter_param))) {
-    } else if (OB_ISNULL(daat_iter = OB_NEWx(ObTextDaaTIter, &myself_allocator_))) {
-      ret = OB_ALLOCATE_MEMORY_FAILED;
-    } else if (OB_FAIL(daat_iter->init(iter_param))) {
-    } else {
-      sparse_retrieval_iter_ = daat_iter;
-    }
-  } else if (taat_mode_) {
-    ObTextTaaTParam iter_param;
-    ObTextTaaTIter *taat_iter = nullptr;
-    if (OB_FAIL(init_taat_iter_param(iter_param))) {
-    } else if (OB_ISNULL(taat_iter = OB_NEWx(ObTextTaaTIter, &myself_allocator_))) {
-      ret = OB_ALLOCATE_MEMORY_FAILED;
-    } else if (OB_FAIL(taat_iter->init(iter_param))) {
-    } else {
-      sparse_retrieval_iter_ = taat_iter;
-    }
-  } else {
-    ret = OB_ERR_UNEXPECTED;
-  }
-  if (OB_SUCC(ret) && function_lookup_mode_) {
-    ObSRLookupIter *lookup_iter = nullptr;
-    if (OB_UNLIKELY(topk_mode_)) {
-      ret = OB_ERR_UNEXPECTED;
-    } else if (daat_mode_) {
-      if (OB_ISNULL(lookup_iter = OB_NEWx(ObSRSortedLookupIter, &myself_allocator_))) {
-        ret = OB_ALLOCATE_MEMORY_FAILED;
-      }
-    } else if (taat_mode_) {
-      if (OB_ISNULL(lookup_iter = OB_NEWx(ObSRHashLookupIter, &myself_allocator_))) {
-        ret = OB_ALLOCATE_MEMORY_FAILED;
-      }
-    } else {
-      ret = OB_ERR_UNEXPECTED;
-    }
-    if (FAILEDx(lookup_iter->init(sr_iter_param_, *sparse_retrieval_iter_,
-                                  myself_allocator_, sr_iter_param_.max_batch_size_))) {
-    } else {
-      sparse_retrieval_iter_ = lookup_iter;
-    }
-  }
-  return ret;
-}
 
-int ObDASLegacyTRMergeIter::init_daat_iter_param(ObTextDaaTParam &iter_param)
-{
-  int ret = OB_SUCCESS;
-  iter_param.dim_iters_ = &dim_iters_;
-  iter_param.base_param_ = &sr_iter_param_;
-  iter_param.allocator_ = &myself_allocator_;
-  iter_param.mode_flag_ = ir_ctdef_->mode_flag_;
-  iter_param.function_lookup_mode_ = function_lookup_mode_;
-  iter_param.bm25_param_est_ctx_.total_doc_cnt_expr_
-      = ir_ctdef_->get_doc_agg_ctdef()->pd_expr_spec_.pd_storage_aggregate_output_.at(0);
-  iter_param.bm25_param_est_ctx_.estimated_total_doc_cnt_ = ir_ctdef_->estimated_total_doc_cnt_;
-  iter_param.bm25_param_est_ctx_.need_est_avg_doc_token_cnt_ = ir_ctdef_->need_avg_doc_len_est();
-  iter_param.bm25_param_est_ctx_.can_est_by_sum_skip_index_ = ir_ctdef_->avg_doc_len_est_spec_.can_est_by_sum_skip_index_;
-  iter_param.bm25_param_est_ctx_.avg_doc_token_cnt_expr_ = ir_ctdef_->avg_doc_token_cnt_expr_;
-  iter_param.bm25_param_est_ctx_.doc_length_est_param_ = &doc_length_est_param_;
-  if (query_tokens_.count() == 0) {
-    // do nothing
-  } else if (OB_ISNULL(iter_param.bm25_param_est_ctx_.total_doc_cnt_expr_)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(init_doc_length_est_param())) {
-  } else if (!ir_ctdef_->need_estimate_total_doc_cnt()) {
-    if (OB_UNLIKELY(!static_cast<sql::ObStoragePushdownFlag>(total_doc_cnt_scan_param_->pd_storage_flag_).is_aggregate_pushdown())) {
-      ret = OB_NOT_IMPLEMENT;
-      LOG_ERROR("aggregate without pushdown not implemented", K(ret));
-    } else {
-      iter_param.bm25_param_est_ctx_.total_doc_cnt_iter_ = static_cast<sql::ObDASScanIter*>(children_[children_cnt_ - 1]);
-    }
-  }
   if (OB_SUCC(ret)) {
-    if (BOOLEAN_MODE == ir_ctdef_->mode_flag_) {
-      ObSRDaaTBooleanRelevanceCollector *boolean_relevance_collector = nullptr;
-      if (OB_ISNULL(boolean_relevance_collector = OB_NEWx(ObSRDaaTBooleanRelevanceCollector, &myself_allocator_))) {
-        ret = OB_ALLOCATE_MEMORY_FAILED;
-      } else if (OB_FAIL(boolean_relevance_collector->init(&myself_allocator_, dim_iters_.count(), boolean_compute_node_))) {
-      } else {
-        iter_param.relevance_collector_ = boolean_relevance_collector;
-      }
+    rust::Vec<double> boosts;
+    for (int64_t i = 0; i < query_tokens_.count(); ++i) {
+      boosts.push_back(dim_weights_.empty() ? 1.0 : dim_weights_.at(i));
+    }
+    fulltext::RankStatus status;
+    auto ranker = fulltext::new_ranking(options,
+        rust::Slice<const double>(boosts.data(), boosts.size()),
+        rust::Slice<const fulltext::BooleanNode>(boolean_program_.data(), boolean_program_.size()),
+        rust::Slice<const fulltext::DocKey>(lookup_keys_.data(), lookup_keys_.size()), status);
+    if (OB_FAIL(rank_status(status))) {
     } else {
-      int64_t should_match = ir_rtdef_->minimum_should_match_;
-      ObSRDaaTInnerProductRelevanceCollector *inner_product_relevance_collector = nullptr;
-      if (OB_ISNULL(inner_product_relevance_collector = OB_NEWx(ObSRDaaTInnerProductRelevanceCollector, &myself_allocator_))) {
-        ret = OB_ALLOCATE_MEMORY_FAILED;
-      } else if (OB_FAIL(inner_product_relevance_collector->init(should_match))) {
-      } else {
-        iter_param.relevance_collector_ = inner_product_relevance_collector;
-      }
+      ranking_.emplace(std::move(ranker));
     }
   }
   return ret;
 }
 
-int ObDASLegacyTRMergeIter::init_taat_iter_param(ObTextTaaTParam &iter_param)
+int ObDASLegacyTRMergeIter::encode_doc_key(const ObDatum &datum, fulltext::DocKey &id) const
 {
   int ret = OB_SUCCESS;
-  iter_param.query_tokens_ = &query_tokens_;
-  iter_param.base_param_ = &sr_iter_param_;
-  iter_param.allocator_ = &myself_allocator_;
-  iter_param.mode_flag_ = ir_ctdef_->mode_flag_;
-  iter_param.function_lookup_mode_ = function_lookup_mode_;
-  iter_param.bm25_param_est_ctx_.total_doc_cnt_expr_
-      = ir_ctdef_->get_doc_agg_ctdef()->pd_expr_spec_.pd_storage_aggregate_output_.at(0);
-  iter_param.bm25_param_est_ctx_.estimated_total_doc_cnt_ = ir_ctdef_->estimated_total_doc_cnt_;
-  iter_param.bm25_param_est_ctx_.need_est_avg_doc_token_cnt_ = ir_ctdef_->need_avg_doc_len_est();
-  iter_param.bm25_param_est_ctx_.can_est_by_sum_skip_index_ = ir_ctdef_->avg_doc_len_est_spec_.can_est_by_sum_skip_index_;
-  iter_param.bm25_param_est_ctx_.avg_doc_token_cnt_expr_ = ir_ctdef_->avg_doc_token_cnt_expr_;
-  iter_param.bm25_param_est_ctx_.doc_length_est_param_ = &doc_length_est_param_;
-  if (OB_ISNULL(iter_param.dim_iter_ = dim_iter_)) {
+  const ObDatumMeta &meta = ir_ctdef_->inv_scan_domain_id_col_->datum_meta_;
+  if (datum.is_null()) {
     ret = OB_ERR_UNEXPECTED;
-  } else if (OB_ISNULL(iter_param.bm25_param_est_ctx_.total_doc_cnt_expr_)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(init_doc_length_est_param())) {
-  } else if (!ir_ctdef_->need_estimate_total_doc_cnt()) {
-    if (OB_UNLIKELY(!static_cast<sql::ObStoragePushdownFlag>(total_doc_cnt_scan_param_->pd_storage_flag_).is_aggregate_pushdown())) {
-      ret = OB_NOT_IMPLEMENT;
-      LOG_ERROR("aggregate without pushdown not implemented", K(ret));
-    } else {
-      iter_param.bm25_param_est_ctx_.total_doc_cnt_iter_ = static_cast<sql::ObDASScanIter*>(children_[children_cnt_ - 1]);
+  } else if (meta.type_ == ObUInt64Type) {
+    uint64_t number = datum.get_uint();
+    id.bytes.fill(0);
+    for (size_t i = 0; i < sizeof(number); ++i) {
+      id.bytes[id.bytes.size() - i - 1] = static_cast<uint8_t>(number);
+      number >>= 8;
     }
+  } else if (meta.type_ != ObVarcharType || meta.cs_type_ != CS_TYPE_BINARY
+      || datum.len_ != id.bytes.size()) {
+    ret = OB_ERR_UNEXPECTED;
+  } else {
+    MEMCPY(id.bytes.data(), datum.ptr_, id.bytes.size());
+  }
+  return ret;
+}
+
+int ObDASLegacyTRMergeIter::get_query_max_score(double &score)
+{
+  int ret = OB_SUCCESS;
+  if (!ranking_) {
+    ret = OB_NOT_INIT;
+  } else {
+    fulltext::PostingSource source(*this);
+    ret = rank_status((*ranking_)->max_query_score(source, score));
   }
   return ret;
 }
@@ -585,56 +467,61 @@ int ObDASLegacyTRMergeIter::set_children_iter_rangekey()
   return ret;
 }
 
-int ObDASLegacyTRMergeIter::set_children_iter_rangekey(const common::ObIArray<std::pair<ObDocIdExt, int>> &virtual_rangekeys, const int64_t batch_size)
+int ObDASLegacyTRMergeIter::set_children_iter_rangekey(
+    const ObIArray<std::pair<ObDocIdExt, int>> &ranges, const int64_t count)
 {
   int ret = OB_SUCCESS;
-  check_rangekey_inited_ = true;
-  if (OB_UNLIKELY(!function_lookup_mode_)) {
+  if (!function_lookup_mode_ || count < 0 || count > ranges.count()) {
+    ret = OB_INVALID_ARGUMENT;
+  } else if (!lookup_ranges_.empty()) {
     ret = OB_ERR_UNEXPECTED;
-  } else if (nullptr == sparse_retrieval_iter_) {
-    if (OB_FAIL(init_das_iter_scan_params())) {
-    } else if (OB_FAIL(create_dim_iters())) {
-    } else if (OB_FAIL(create_sparse_retrieval_iter())) {
-    }
-  }
-  if (OB_FAIL(ret) || 0 == query_tokens_.count()) {
-  } else if (OB_UNLIKELY(inv_scan_params_.empty()
-      || (ir_ctdef_->need_inv_idx_agg() && inv_agg_params_.empty()))) {
-    ret = OB_ERR_UNEXPECTED;
+  } else if (inv_scan_params_.empty() && !query_tokens_.empty() && OB_FAIL(init_das_iter_scan_params())) {
   } else {
-    const ExprFixedArray *exprs = &(ir_ctdef_->get_inv_idx_scan_ctdef()->pd_expr_spec_.access_exprs_);
-    int64 group_id = 0;
+    const auto *exprs = &ir_ctdef_->get_inv_idx_scan_ctdef()->pd_expr_spec_.access_exprs_;
+    int64_t group_id = 0;
     for (int64_t i = 0; i < exprs->count(); ++i) {
       if (T_PSEUDO_GROUP_ID == exprs->at(i)->type_) {
         group_id = exprs->at(i)->locate_expr_datum(*eval_ctx_).get_int();
       }
     }
-    int64_t group_idx = ObNewRange::get_group_idx(group_id);
-    ObNewRange inv_idx_scan_range;
-    const int64_t dim_iter_cnt = taat_mode_ ? 1 : query_tokens_.count();
-    for (int64_t i = 0; OB_SUCC(ret) && i < dim_iter_cnt; ++i) {
-      for (int64_t j = 0; OB_SUCC(ret) && j < batch_size; ++j) {
-        if (OB_FAIL(ir_ctdef_->build_inv_idx_doc_range(
-          mem_context_->get_arena_allocator(), query_tokens_[i],
-                                               virtual_rangekeys.at(j).first,
-                                               inv_idx_scan_range))) {
-        } else if (FALSE_IT(inv_idx_scan_range.group_idx_ = group_idx)) {
-        } else if (OB_FAIL(inv_scan_params_[i]->key_ranges_.push_back(inv_idx_scan_range))) {
-        }
-      }
-
-      if (!ir_ctdef_->need_inv_idx_agg()) {
-      } else if (OB_FAIL(ir_ctdef_->build_inv_idx_token_range(
-          mem_context_->get_arena_allocator(), query_tokens_[i], inv_idx_scan_range))) {
-      } else if (OB_FAIL(inv_agg_params_[i]->key_ranges_.push_back(inv_idx_scan_range))) {
+    const int64_t group_idx = ObNewRange::get_group_idx(group_id);
+    lookup_keys_ = rust::Vec<fulltext::DocKey>();
+    lookup_keys_.reserve(count);
+    for (int64_t i = 0; i < count; ++i) {
+      lookup_keys_.push_back({});
+    }
+    for (int64_t i = 0; OB_SUCC(ret) && i < count; ++i) {
+      const auto &range = ranges.at(i);
+      if (range.second < 0 || range.second >= count) {
+        ret = OB_INVALID_ARGUMENT;
+      } else if (OB_FAIL(encode_doc_key(range.first.get_datum(), lookup_keys_[range.second]))) {
+      } else if (i == 0 || range.first != ranges.at(i - 1).first) {
+        ret = lookup_ranges_.push_back(range.first);
       }
     }
-  }
-  if (OB_FAIL(ret)) {
-  } else if (OB_ISNULL(sparse_retrieval_iter_)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(static_cast<ObSRLookupIter *>(sparse_retrieval_iter_)
-      ->set_hints(virtual_rangekeys, batch_size))) {
+
+    for (int64_t i = 0; OB_SUCC(ret) && i < inv_scan_params_.count(); ++i) {
+      auto &arena = mem_context_->get_arena_allocator();
+      auto &scan = *inv_scan_params_[i];
+      for (int64_t j = 0; OB_SUCC(ret) && j < lookup_ranges_.count(); ++j) {
+        ObNewRange range;
+        if (OB_FAIL(ir_ctdef_->build_inv_idx_doc_range(arena, query_tokens_[i], lookup_ranges_.at(j), range))) {
+        } else {
+          range.group_idx_ = group_idx;
+          ret = scan.key_ranges_.push_back(range);
+        }
+      }
+      if (OB_SUCC(ret) && ir_ctdef_->need_inv_idx_agg()) {
+        ObNewRange range;
+        if (OB_FAIL(ir_ctdef_->build_inv_idx_token_range(arena, query_tokens_[i], range))) {
+        } else {
+          ret = inv_agg_params_[i]->key_ranges_.push_back(range);
+        }
+      }
+    }
+    if (OB_SUCC(ret)) {
+      check_rangekey_inited_ = true;
+    }
   }
   return ret;
 }
@@ -644,21 +531,17 @@ int ObDASLegacyTRMergeIter::do_table_scan()
   int ret = OB_SUCCESS;
   if (IS_NOT_INIT) {
     ret = OB_NOT_INIT;
+  } else if (!function_lookup_mode_ && OB_FAIL(init_das_iter_scan_params())) {
+  } else if (topk_mode_ && ir_ctdef_->need_block_max_scan() && OB_FAIL(init_block_max_iter_param())) {
+  } else if (!function_lookup_mode_ && OB_FAIL(set_children_iter_rangekey())) {
+  } else if (OB_UNLIKELY(!check_rangekey_inited_)) {
+    ret = OB_ERR_UNEXPECTED;
+  } else if (!query_tokens_.empty() && OB_FAIL(init_doc_length_est_param())) {
+  } else if (OB_FAIL(init_ranking())) {
   } else {
-    if (function_lookup_mode_) {
-      // skip the following, which should have been done
-    } else if (OB_FAIL(init_das_iter_scan_params())) {
-    } else if (OB_FAIL(create_dim_iters())) {
-    } else if (OB_FAIL(create_sparse_retrieval_iter())) {
-    } else if (OB_FAIL(set_children_iter_rangekey())) {
-    }
-    if (OB_FAIL(ret)) {
-    } else if (OB_UNLIKELY(!check_rangekey_inited_)) {
-      ret = OB_ERR_UNEXPECTED;
-    }
+    // Snapshot/scan setup belongs to DAS. Rust requests posting batches on demand.
     for (int64_t i = 0; OB_SUCC(ret) && i < children_cnt_; ++i) {
-      if (OB_FAIL(children_[i]->do_table_scan())) {
-      }
+      ret = children_[i]->do_table_scan();
     }
   }
   return ret;
@@ -683,9 +566,8 @@ int ObDASLegacyTRMergeIter::inner_reuse()
   int ret = OB_SUCCESS;
   if (IS_NOT_INIT) {
     ret = OB_NOT_INIT;
-  } else if (OB_ISNULL(sparse_retrieval_iter_)) {
-    ret = OB_ERR_UNEXPECTED;
   } else if (query_tokens_.count() > 0) {
+    reset_blocks();
     if (OB_NOT_NULL(total_doc_cnt_scan_param_)) {
       if (OB_FAIL(reuse_das_iter_scan_param(total_doc_cnt_tablet_id_, *total_doc_cnt_scan_param_))) {
       }
@@ -709,7 +591,9 @@ int ObDASLegacyTRMergeIter::inner_reuse()
   }
 
   if (OB_SUCC(ret)) {
-    sparse_retrieval_iter_->reuse(inv_idx_tablet_switched_);
+    ranking_.reset();
+    lookup_ranges_.reuse();
+    estimator_.reuse(inv_idx_tablet_switched_);
     inv_idx_tablet_switched_ = false;
   }
 
@@ -725,24 +609,45 @@ int ObDASLegacyTRMergeIter::rescan()
   int ret = OB_SUCCESS;
   if (IS_NOT_INIT) {
     ret = OB_NOT_INIT;
-  } else if (OB_ISNULL(sparse_retrieval_iter_)) {
-    ret = OB_ERR_UNEXPECTED;
   } else if (!function_lookup_mode_ && OB_FAIL(set_children_iter_rangekey())) {
   } else if (OB_UNLIKELY(!check_rangekey_inited_)) {
     ret = OB_ERR_UNEXPECTED;
+  } else if (OB_FAIL(init_ranking())) {
   } else {
     for (int64_t i = 0; OB_SUCC(ret) && i < children_cnt_; ++i) {
-      // TODO: update scan param
-      if (OB_FAIL(children_[i]->rescan())) {
-      }
+      ret = children_[i]->rescan();
     }
   }
   return ret;
 }
 
+void ObDASLegacyTRMergeIter::reset_blocks()
+{
+  for (int64_t i = 0; i < block_iters_.count(); ++i) {
+    if (nullptr != block_iters_[i]) {
+      block_iters_[i]->reset();
+    }
+  }
+}
+
 int ObDASLegacyTRMergeIter::inner_release()
 {
   int ret = OB_SUCCESS;
+  ranking_.reset();
+  lookup_keys_ = rust::Vec<fulltext::DocKey>();
+  boolean_program_ = rust::Vec<fulltext::BooleanNode>();
+  lookup_ranges_.reset();
+  estimator_.reset();
+  for (int64_t i = 0; i < block_iters_.count(); ++i) {
+    if (nullptr != block_iters_[i]) {
+      block_iters_[i]->~ObBlockMaxScoreIterator();
+    }
+  }
+  block_iters_.reset();
+  seek_keys_ = nullptr;
+  block_max_iter_param_.reset();
+  doc_length_est_param_.reset();
+  doc_length_est_stat_cols_.reset();
   if (OB_NOT_NULL(total_doc_cnt_scan_param_)) {
     total_doc_cnt_scan_param_->destroy_schema_guard();
     total_doc_cnt_scan_param_->snapshot_.reset();
@@ -777,17 +682,7 @@ int ObDASLegacyTRMergeIter::inner_release()
   }
   block_max_scan_params_.reset();
 
-  if (OB_NOT_NULL(boolean_compute_node_)) {
-    boolean_compute_node_->release();
-    boolean_compute_node_ = nullptr;
-  }
 
-  if (OB_NOT_NULL(sparse_retrieval_iter_)) {
-    sparse_retrieval_iter_->reset();
-    sparse_retrieval_iter_ = nullptr;
-  }
-  dim_iters_.reset();
-  dim_iter_ = nullptr;
   if (nullptr != mem_context_) {
     mem_context_->reset_remain_one_page();
     DESTROY_CONTEXT(mem_context_);
@@ -808,248 +703,318 @@ int ObDASLegacyTRMergeIter::inner_release()
 
 int ObDASLegacyTRMergeIter::inner_get_next_row()
 {
-  int ret = OB_SUCCESS;
-  if (IS_NOT_INIT) {
-    ret = OB_NOT_INIT;
-  } else if (OB_ISNULL(sparse_retrieval_iter_)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else {
-    ret = sparse_retrieval_iter_->get_next_row();
-  }
-  return ret;
+  int64_t count = 0;
+  return inner_get_next_rows(count, 1);
 }
 
 int ObDASLegacyTRMergeIter::inner_get_next_rows(int64_t &count, int64_t capacity)
 {
   int ret = OB_SUCCESS;
-  if (IS_NOT_INIT) {
+  count = 0;
+  if (IS_NOT_INIT || !ranking_) {
     ret = OB_NOT_INIT;
-  } else if (OB_ISNULL(sparse_retrieval_iter_)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_UNLIKELY(0 == capacity)) {
-    count = 0;
-  } else {
-    ret = sparse_retrieval_iter_->get_next_rows(capacity, count);
+  } else if (capacity > 0) {
+    fulltext::PostingSource source(*this);
+    size_t size = 0;
+    auto rows = rust::Slice<fulltext::Hit>(hits_, OB_MIN(capacity, max_batch_size_));
+    if (OB_FAIL(rank_status((*ranking_)->pull_ranking(source, rows, size)))) {
+    } else if (size == 0) {
+      ret = OB_ITER_END;
+    } else {
+      const ObExpr &id = *ir_ctdef_->inv_scan_domain_id_col_;
+      ObExpr *relevance = ir_ctdef_->relevance_proj_col_;
+      ObEvalCtx::BatchInfoScopeGuard guard(*eval_ctx_);
+      for (size_t i = 0; i < size; ++i) {
+        guard.set_batch_idx(i);
+        ObDatum &output = id.locate_datum_for_write(*eval_ctx_);
+        if (id.datum_meta_.type_ == ObUInt64Type) {
+          output.set_uint(decode_numeric_id(hits_[i].id));
+        } else {
+          const auto &bytes = hits_[i].id.bytes;
+          output.set_string(reinterpret_cast<const char *>(bytes.data()), bytes.size());
+        }
+        if (eval_ctx_->is_vectorized()) {
+          id.get_evaluated_flags(*eval_ctx_).set(i);
+        }
+        if (nullptr != relevance) {
+          relevance->locate_datum_for_write(*eval_ctx_).set_double(hits_[i].score);
+          if (eval_ctx_->is_vectorized()) {
+            relevance->get_evaluated_flags(*eval_ctx_).set(i);
+          }
+        }
+      }
+      id.set_evaluated_projected(*eval_ctx_);
+      if (nullptr != relevance) {
+        relevance->set_evaluated_projected(*eval_ctx_);
+      }
+      count = size;
+    }
   }
   return ret;
 }
 
-static int get_query_tokens_by_compacting_repeated_token(ObString &query_str,
-                                                         const ObCollationType &cs_type,
-                                                         ObArray<ObString> &query_tokens,
-                                                         ObArray<double> &boost_values,
-                                                         common::ObIAllocator &alloc)
+int ObDASLegacyTRMergeIter::corpus_stats(fulltext::Corpus &out)
 {
   int ret = OB_SUCCESS;
-  char split_token_tag = ' ';
-  char split_boost_tag = '^';
-  hash::ObHashMap<ObString, double> token_map;
-  const int64_t ft_word_bkt_cnt = MAX(query_str.length() / 10, 2);
-  if (OB_FAIL(token_map.create(ft_word_bkt_cnt, common::ObMemAttr("FTWordMap")))) {
-  }
-  while (!query_str.empty() && OB_SUCC(ret)) {
-    ObString token_str = query_str.split_on(split_token_tag);
-    query_str = query_str.trim();
-    if (token_str.empty()) {
-      token_str = query_str;
-      query_str.reset();
+  if (!estimator_initialized_) {
+    ObBM25ParamEstCtx ctx;
+    ctx.total_doc_cnt_expr_ = ir_ctdef_->get_doc_agg_ctdef()->pd_expr_spec_.pd_storage_aggregate_output_.at(0);
+    ctx.estimated_total_doc_cnt_ = ir_ctdef_->estimated_total_doc_cnt_;
+    ctx.need_est_avg_doc_token_cnt_ = ir_ctdef_->need_avg_doc_len_est();
+    ctx.can_est_by_sum_skip_index_ = ir_ctdef_->avg_doc_len_est_spec_.can_est_by_sum_skip_index_;
+    ctx.doc_length_est_param_ = &doc_length_est_param_;
+    if (!ir_ctdef_->need_estimate_total_doc_cnt()) {
+      ctx.total_doc_cnt_iter_ = static_cast<ObDASScanIter *>(children_[children_cnt_ - 1]);
     }
-    ObString token_key = token_str.split_on(split_boost_tag);
-    double boost_value = 1.0;
-    if (token_key.empty()) {
-      token_key = token_str;
-      token_str.reset();
+    if (OB_FAIL(estimator_.init(ctx))) {
     } else {
-      char *boost_str = static_cast<char *>(alloc.alloc(token_str.length() + 1));
-      if (OB_ISNULL(boost_str)) {
-        ret = OB_ALLOCATE_MEMORY_FAILED;
-      } else {
-        memcpy(boost_str, token_str.ptr(), token_str.length());
-        boost_str[token_str.length()] = '\0';
-        char *end_ptr = nullptr;
-        boost_value = strtod(boost_str, &end_ptr);
-        if (end_ptr != boost_str + token_str.length() || boost_value <= 0.0) {
-          ret = OB_NOT_SUPPORTED;
-          LOG_USER_ERROR(OB_NOT_SUPPORTED, "invalid field boost");
-        }
-      }
-    }
-    double cur_boost = 0;
-    if (OB_FAIL(ret)) {
-    } else if (OB_FAIL(token_map.get_refactored(token_key, cur_boost))) {
-      if (OB_HASH_NOT_EXIST != ret) {
-      } else if (OB_FAIL(token_map.set_refactored(token_key, boost_value, 1/*overwrite*/))) {
-      }
-    } else if (OB_FAIL(token_map.set_refactored(token_key, boost_value + cur_boost, 1/*overwrite*/))) {
+      estimator_initialized_ = true;
     }
   }
   if (OB_FAIL(ret)) {
-  } else if (OB_FAIL(query_tokens.reserve(token_map.size()))) {
-  } else if (OB_FAIL(boost_values.reserve(token_map.size()))) {
-  }
-  for (hash::ObHashMap<ObString, double>::const_iterator iter = token_map.begin();
-      OB_SUCC(ret) && iter != token_map.end();
-      ++iter) {
-    const ObString &token = iter->first;
-    ObString token_string;
-    if (OB_FAIL(common::ObCharset::charset_convert(alloc, token, ObCollationType::CS_TYPE_UTF8MB4_GENERAL_CI, cs_type, token_string, common::ObCharset::CONVERT_FLAG::COPY_STRING_ON_SAME_CHARSET))) {
-    } else if (OB_FAIL(query_tokens.push_back(token_string))) {
-    } else if (OB_FAIL(boost_values.push_back(iter->second))) {
-    }
-  }
-  return ret;
-}
-
-static int get_query_tokens_directly(ObString &query_str,
-                                     const ObCollationType &cs_type,
-                                     ObArray<ObString> &query_tokens,
-                                     ObArray<double> &boost_values,
-                                     common::ObIAllocator &alloc)
-{
-  int ret = OB_SUCCESS;
-  char split_token_tag = ' ';
-  char split_boost_tag = '^';
-  while (!query_str.empty() && OB_SUCC(ret)) {
-    ObString token_str = query_str.split_on(split_token_tag);
-    query_str = query_str.trim();
-    if (token_str.empty()) {
-      token_str = query_str;
-      query_str.reset();
-    }
-    ObString token_key = token_str.split_on(split_boost_tag);
-    double boost_value = 1.0;
-    if (token_key.empty()) {
-      token_key = token_str;
-      token_str.reset();
-    } else {
-      char *boost_str = static_cast<char *>(alloc.alloc(token_str.length() + 1));
-      if (OB_ISNULL(boost_str)) {
-        ret = OB_ALLOCATE_MEMORY_FAILED;
-      } else {
-        memcpy(boost_str, token_str.ptr(), token_str.length());
-        boost_str[token_str.length()] = '\0';
-        char *end_ptr = nullptr;
-        boost_value = strtod(boost_str, &end_ptr);
-        if (end_ptr != boost_str + token_str.length() || boost_value <= 0.0) {
-          ret = OB_NOT_SUPPORTED;
-          LOG_USER_ERROR(OB_NOT_SUPPORTED, "invalid field boost");
-        }
-      }
-    }
-    double cur_boost = 0;
-    if (OB_FAIL(ret)) {
-    } else {
-      ObString token_string;
-      if (OB_FAIL(common::ObCharset::charset_convert(alloc, token_key, ObCollationType::CS_TYPE_UTF8MB4_GENERAL_CI, cs_type, token_string, common::ObCharset::CONVERT_FLAG::COPY_STRING_ON_SAME_CHARSET))) {
-      } else if (OB_FAIL(query_tokens.push_back(token_string))) {
-      } else if (OB_FAIL(boost_values.push_back(boost_value))) {
-      }
-    }
-  }
-  return ret;
-}
-
-int ObDASLegacyTRMergeIter::build_query_tokens(const ObDASIRScanCtDef *ir_ctdef,
-                                         ObDASIRScanRtDef *ir_rtdef,
-                                         common::ObIAllocator &alloc,
-                                         ObArray<ObString> &query_tokens,
-                                         ObArray<double> &boost_values,
-                                         ObFtsEvalNode *&root_node,
-                                         bool &has_duplicate_boolean_tokens)
-{
-  int ret = OB_SUCCESS;
-  has_duplicate_boolean_tokens = false;
-  ObExpr *search_text = ir_ctdef->search_text_;
-  ObEvalCtx *eval_ctx = ir_rtdef->eval_ctx_;
-  ObDatum *search_text_datum = nullptr;
-  if (OB_ISNULL(search_text) || OB_ISNULL(eval_ctx)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (query_tokens.count() != 0 || boost_values.count() != 0) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(search_text->eval(*eval_ctx, search_text_datum))) {
-  } else if (0 == search_text_datum->len_) {
-    // empty query text
-  } else if (OB_NOT_NULL(ir_ctdef->field_boost_expr_)) {
-    const ObString &search_text_string = search_text_datum->get_string();
-    const ObCollationType &cs_type = search_text->datum_meta_.cs_type_;
-    const ObCollationType dst_type = ObCollationType::CS_TYPE_UTF8MB4_GENERAL_CI;
-
-    ObString str_dest;
-    if (cs_type != dst_type) {
-      ObString tmp_out;
-      if (OB_FAIL(ObCharset::tolower(cs_type, search_text_string, tmp_out, alloc))) {
-      } else if (OB_FAIL(common::ObCharset::charset_convert(alloc, tmp_out, cs_type, dst_type, str_dest))) {
-      }
-    } else if (OB_FAIL(ObCharset::tolower(cs_type, search_text_string, str_dest, alloc))){
-    }
-    if (OB_FAIL(ret)) {
-    } else {
-      const bool compact_repeated_token = ir_rtdef->minimum_should_match_ <= 1;
-      ObString query_str = str_dest.trim();
-      if (compact_repeated_token && OB_FAIL(get_query_tokens_by_compacting_repeated_token(query_str, cs_type, query_tokens, boost_values, alloc))) {
-      } else if (!compact_repeated_token && OB_FAIL(get_query_tokens_directly(query_str, cs_type, query_tokens, boost_values, alloc))) {
-      }
-    }
-  } else if (BOOLEAN_MODE == ir_ctdef->mode_flag_) {
-    const ObString &search_text_string = search_text_datum->get_string();
-    const ObCollationType &cs_type = search_text->datum_meta_.cs_type_;
-    const ObCollationType dst_type = ObCollationType::CS_TYPE_UTF8MB4_GENERAL_CI;
-
-    ObString str_dest;
-    if (cs_type != dst_type) {
-      ObString tmp_out;
-      if (OB_FAIL(ObCharset::tolower(cs_type, search_text_string, tmp_out, alloc))) {
-      } else if (OB_FAIL(common::ObCharset::charset_convert(alloc, tmp_out, cs_type, dst_type, str_dest))) {
-      }
-    } else if (OB_FAIL(ObCharset::tolower(cs_type, search_text_string, str_dest, alloc))){
-    }
-
-    if (OB_SUCC(ret)) {
-      const auto parsed = peg::parse_search_query(rust::Slice<const uint8_t>(
-          reinterpret_cast<const uint8_t *>(str_dest.ptr()), str_dest.length()));
-      if (!parsed->error().empty()) {
-        ret = OB_ERR_PARSER_SYNTAX;
-      } else if (!parsed->root().children().empty()) {
-        ObFtsEvalNode *parant_node =nullptr;
-        hash::ObHashMap<ObString, int32_t> tokens_map;
-        const int64_t ft_word_bkt_cnt = MAX(search_text_string.length() / 10, 2);
-        if (OB_FAIL(tokens_map.create(ft_word_bkt_cnt, common::ObMemAttr("FTWordMap")))) {
-        } else if (OB_FAIL(ObFtsEvalNode::fts_boolean_node_create(parant_node, parsed->root(), cs_type, alloc, query_tokens, tokens_map, has_duplicate_boolean_tokens))) {
-        } else {
-          root_node = parant_node;
-        }
-      }
-    }
+  } else if (OB_FAIL(estimator_.do_estimation(*eval_ctx_))) {
   } else {
-    // TODO: FTParseHelper currently does not support deduplicate tokens
-    //       We should abstract such universal analyse functors into utility structs
-    const ObString &search_text_string = search_text_datum->get_string();
-    const ObString &parser_name = ir_ctdef->get_inv_idx_scan_ctdef()->table_param_.get_parser_name();
-    const ObString &parser_properties = ir_ctdef->get_inv_idx_scan_ctdef()->table_param_.get_parser_property();
+    out.count = estimator_.get_total_doc_cnt();
+    out.count_exact = !ir_ctdef_->need_estimate_total_doc_cnt();
+    out.average_length = estimator_.get_avg_doc_token_cnt();
+    out.average_estimated =
+        ir_ctdef_->need_avg_doc_len_est() && ir_ctdef_->avg_doc_len_est_spec_.can_est_by_sum_skip_index_;
+  }
+  return ret;
+}
 
-    const ObObjMeta &meta = search_text->obj_meta_;
-    int64_t doc_length = 0;
-    storage::ObFTParseHelper tokenize_helper;
-    common::ObSEArray<ObFTWord, 16> tokens;
-    hash::ObHashMap<ObFTWord, int64_t> token_map;
-    const int64_t ft_word_bkt_cnt = MAX(search_text_string.length() / 10, 2);
-    if (OB_FAIL(tokenize_helper.init(&alloc, parser_name, parser_properties))) {
-    } else if (OB_FAIL(token_map.create(ft_word_bkt_cnt, common::ObMemAttr("FTWordMap")))) {
-    } else if (OB_FAIL(tokenize_helper.segment(
-                           meta,
-                           search_text_string.ptr(),
-                           search_text_string.length(),
-                           doc_length,
-                           token_map))) {
+int ObDASLegacyTRMergeIter::document_frequency(size_t term, fulltext::Count &out)
+{
+  int ret = OB_SUCCESS;
+  const int64_t dim = taat_mode_ ? 0 : term;
+  if (term >= query_tokens_.count() || dim >= inv_agg_params_.count()) {
+    ret = OB_INVALID_ARGUMENT;
+  } else {
+    // Preserve the existing logical row-count estimator for term frequency.
+    // Its storage metadata view may differ from the posting read snapshot.
+    auto &source = *inv_agg_params_[dim];
+    ObArenaAllocator arena;
+    ObNewRange range;
+    const ObNewRange *estimate_range = &source.key_ranges_.at(0);
+    if (taat_mode_ && term != 0) {
+      if (OB_FAIL(ir_ctdef_->build_inv_idx_token_range(arena, query_tokens_[term], range))) {
+      } else {
+        estimate_range = &range;
+      }
+    }
+    ObSimpleBatch batch;
+    batch.type_ = ObSimpleBatch::T_SCAN;
+    batch.range_ = estimate_range;
+    ObTableScanParam estimate;
+    estimate.index_id_ = source.index_id_;
+    estimate.scan_flag_ = source.scan_flag_;
+    estimate.tablet_id_ = source.tablet_id_;
+    estimate.tx_id_ = source.tx_id_;
+    estimate.schema_version_ = source.schema_version_;
+    estimate.frozen_version_ = GET_BATCH_ROWS_READ_SNAPSHOT_VERSION;
+    ObTableScanRange scan_range;
+    int64_t logical_rows = 0;
+    int64_t physical_rows = 0;
+    ObSEArray<ObEstRowCountRecord, 1> records;
+    auto *access = share::server_service<ObAccessService>();
+    if (OB_FAIL(ret)) {
+    } else if (OB_ISNULL(access)) {
+      ret = OB_NOT_INIT;
+    } else if (OB_FAIL(scan_range.init(source, batch, arena))) {
+    } else if (OB_FAIL(access->estimate_row_count(estimate, scan_range,
+        THIS_WORKER.get_timeout_remain(), records, logical_rows, physical_rows))) {
     } else {
-      for (hash::ObHashMap<ObFTWord, int64_t>::const_iterator iter = token_map.begin();
-          OB_SUCC(ret) && iter != token_map.end();
-          ++iter) {
-        const ObFTWord &token = iter->first;
-        ObString token_string;
-        if (OB_FAIL(ob_write_string(alloc, token.get_word().get_string(), token_string))) {
-        } else if (OB_FAIL(query_tokens.push_back(token_string))) {
+      out.value = OB_MAX(0, logical_rows);
+      out.exact = false;
+    }
+  }
+  return ret;
+}
+
+int ObDASLegacyTRMergeIter::set_posting_range(
+    const int64_t term, const fulltext::DocKey *after, ObTableScanParam &param)
+{
+  int ret = OB_SUCCESS;
+  auto retarget = [&](ObObj &token) {
+    const ObObjMeta meta = token.meta_;
+    token.set_string(ObVarcharType, query_tokens_[term]);
+    token.set_meta_type(meta);
+  };
+  if (function_lookup_mode_) {
+    // Lookup batches already contain a bounded sorted set of requested keys.
+    // Rust consumes one range window for the entire batch.
+    if (nullptr != after) {
+      ret = OB_ERR_UNEXPECTED;
+    } else {
+      for (int64_t i = 0; i < param.key_ranges_.count(); ++i) {
+        retarget(param.key_ranges_.at(i).start_key_.get_obj_ptr()[0]);
+      }
+    }
+  } else if (param.key_ranges_.count() != 1) {
+    ret = OB_ERR_UNEXPECTED;
+  } else {
+    ObNewRange &range = param.key_ranges_.at(0);
+    ObObj *lower = range.start_key_.get_obj_ptr();
+    ObObj *upper = range.end_key_.get_obj_ptr();
+    retarget(lower[0]);
+    retarget(upper[0]);
+    if (nullptr == after) {
+      lower[1].set_min_value();
+      range.border_flag_.set_inclusive_start();
+    } else {
+      const auto &meta = ir_ctdef_->inv_scan_domain_id_col_->obj_meta_;
+      if (meta.get_type() == ObUInt64Type) {
+        lower[1].set_uint64(decode_numeric_id(*after));
+      } else {
+        lower[1].set_string(ObVarcharType,
+            ObString(after->bytes.size(), reinterpret_cast<const char *>(after->bytes.data())));
+      }
+      lower[1].set_meta_type(meta);
+      range.border_flag_.unset_inclusive_start();
+    }
+  }
+  return ret;
+}
+
+int ObDASLegacyTRMergeIter::prepare_postings(
+    int64_t term, fulltext::ScanStart start, const fulltext::DocKey &after)
+{
+  const int64_t dim = taat_mode_ ? 0 : term;
+  auto &scan = *static_cast<ObDASScanIter *>(children_[dim]);
+  auto &param = *inv_scan_params_[dim];
+  int ret = OB_SUCCESS;
+  if (start == fulltext::ScanStart::Continue) {
+    return ret;
+  }
+
+  const bool have_target = start == fulltext::ScanStart::RestartAfter || start == fulltext::ScanStart::After;
+  const bool advance = start == fulltext::ScanStart::After;
+  if (!advance && OB_FAIL(scan.reuse_result_for_rescan())) {
+  } else {
+    seek_keys_[dim] = after;
+    if (OB_FAIL(set_posting_range(term, have_target ? &seek_keys_[dim] : nullptr, param))) {
+    } else if (advance) {
+      ret = scan.advance_scan();
+    } else {
+      ret = scan.rescan();
+    }
+  }
+  return ret;
+}
+
+int ObDASLegacyTRMergeIter::read_postings(
+    size_t term, fulltext::ScanStart start, const fulltext::DocKey &after,
+    rust::Slice<fulltext::Posting> out, fulltext::ReadResult &result)
+{
+  int ret = OB_SUCCESS;
+  const int64_t dim = taat_mode_ ? 0 : term;
+  result.count = 0;
+  result.end = false;
+  if (term >= query_tokens_.count() || dim >= inv_scan_params_.count() || out.empty()) {
+    ret = OB_INVALID_ARGUMENT;
+  } else if (OB_FAIL(prepare_postings(term, start, after))) {
+  } else {
+    ObDASIter &scan = *children_[dim];
+    auto &ctx = *eval_ctx_;
+    const ObExpr &id = *ir_ctdef_->inv_scan_domain_id_col_;
+    const bool scored = ir_ctdef_->need_proj_relevance_score() || topk_mode_;
+    const int64_t capacity = ctx.is_vectorized() ? OB_MIN(out.size(), ctx.max_batch_size_) : 1;
+    int64_t count = 0;
+    if (ctx.is_vectorized()) {
+      ret = scan.get_next_rows(count, capacity);
+    } else {
+      ret = scan.get_next_row();
+      count = OB_SUCC(ret) ? 1 : 0;
+    }
+    if (OB_ITER_END == ret) {
+      result.end = true;
+      ret = OB_SUCCESS;
+    }
+    if (OB_SUCC(ret) && count == 0) {
+      result.end = true;
+    }
+    for (int64_t i = 0; OB_SUCC(ret) && i < count; ++i) {
+      auto &posting = out[i];
+      if (OB_FAIL(encode_doc_key(id.locate_expr_datum(ctx, i), posting.id))) {
+      } else if (scored) {
+        const auto &frequency = token_frequency_->locate_expr_datum(ctx, i);
+        const auto &length = ir_ctdef_->inv_scan_doc_length_col_->locate_expr_datum(ctx, i);
+        if (frequency.is_null() || length.is_null()) {
+          ret = OB_ERR_UNEXPECTED;
+        } else {
+          posting.frequency = frequency.get_uint();
+          posting.length = length.get_uint();
         }
+      } else {
+        posting.frequency = 0;
+        posting.length = 0;
+      }
+    }
+    result.count = count;
+  }
+  if (OB_ITER_END == ret) {
+    ret = OB_SUCCESS;
+    result.end = true;
+  }
+  return ret;
+}
+
+int ObDASLegacyTRMergeIter::read_block(
+    size_t term, const fulltext::DocKey &id, fulltext::Block &out)
+{
+  int ret = OB_SUCCESS;
+  out.available = false;
+  if (!ir_ctdef_->need_block_max_scan()) {
+    // Absence of a proven upper bound falls back to scoring the postings.
+  } else if (term >= block_iters_.count()) {
+    ret = OB_INVALID_ARGUMENT;
+  } else {
+    auto &blocks = *block_iters_[term];
+    ObDatum datum;
+    uint64_t numeric_id = decode_numeric_id(id);
+    if (ir_ctdef_->inv_scan_domain_id_col_->datum_meta_.type_ == ObUInt64Type) {
+      datum.set_string(reinterpret_cast<const char *>(&numeric_id), sizeof(numeric_id));
+    } else {
+      datum.set_string(reinterpret_cast<const char *>(id.bytes.data()), id.bytes.size());
+    }
+    const ObMaxScoreTuple *tuple = nullptr;
+    if (!blocks.is_inited() && OB_FAIL(blocks.init_text_stats(block_max_iter_param_, *block_max_scan_params_[term]))) {
+    } else if (OB_FAIL(blocks.advance_to(datum, true))) {
+    } else if (OB_FAIL(blocks.get_curr_max_score_tuple(tuple))) {
+    } else if (OB_FAIL(encode_doc_key(*tuple->min_domain_id_, out.first))) {
+    } else if (OB_FAIL(encode_doc_key(*tuple->max_domain_id_, out.last))) {
+    } else {
+      out.max_frequency = tuple->max_token_frequency_;
+      out.min_length = tuple->min_document_length_;
+      out.available = true;
+    }
+  }
+  return OB_ITER_END == ret ? OB_SUCCESS : ret;
+}
+
+int ObDASLegacyTRMergeIter::filter_hits(rust::Slice<const fulltext::Hit> hits, rust::Slice<uint8_t> passed)
+{
+  int ret = OB_SUCCESS;
+  ObExpr *filter = ir_ctdef_->match_filter_;
+  ObExpr *relevance = ir_ctdef_->relevance_proj_col_;
+  if (nullptr == filter || !eval_ctx_->is_vectorized()) {
+    std::fill(passed.begin(), passed.end(), 1);
+  } else if (nullptr == relevance || passed.size() != hits.size()) {
+    ret = OB_ERR_UNEXPECTED;
+  } else {
+    // The existing pushed filter consumes the projected SQL score. Evaluate
+    // candidates before applying the Rust limit or admitting them to top-k.
+    ObEvalCtx::BatchInfoScopeGuard guard(*eval_ctx_);
+    guard.set_batch_idx(0);
+    for (size_t i = 0; OB_SUCC(ret) && i < hits.size(); ++i) {
+      relevance->locate_datum_for_write(*eval_ctx_).set_double(hits[i].score);
+      relevance->get_evaluated_flags(*eval_ctx_).set(0);
+      relevance->set_evaluated_projected(*eval_ctx_);
+      filter->clear_evaluated_flag(*eval_ctx_);
+      ObDatum *value = nullptr;
+      if (OB_FAIL(filter->eval(*eval_ctx_, value))) {
+      } else {
+        passed[i] = !value->is_null() && value->get_int() != 0;
       }
     }
   }
@@ -1193,10 +1158,8 @@ public:
       // or destruct the borrowed children.
       iter_->set_children_cnt(0);
       iter_->get_children() = nullptr;
-      if (iter_->is_inited()) {
-        const int ret = iter_->release();
-        if (OB_SUCCESS != ret) {
-        }
+      const int ret = iter_->release();
+      if (OB_SUCCESS != ret) {
       }
       allocator->free(iter_);
       iter_ = nullptr;
@@ -1227,20 +1190,6 @@ int create_legacy_text_retrieval_engine(
   return ret;
 }
 
-int build_legacy_text_retrieval_query(
-    const ObDASIRScanCtDef *ir_ctdef,
-    ObDASIRScanRtDef *ir_rtdef,
-    common::ObIAllocator &allocator,
-    ObArray<ObString> &query_tokens,
-    ObArray<double> &boost_values,
-    ObFtsEvalNode *&root_node,
-    bool &has_duplicate_boolean_tokens)
-{
-  return ObDASLegacyTRMergeIter::build_query_tokens(
-      ir_ctdef, ir_rtdef, allocator, query_tokens, boost_values, root_node,
-      has_duplicate_boolean_tokens);
-}
-
 struct ObDASLegacyTextRetrievalRegistration
 {
   ObDASLegacyTextRetrievalRegistration()
@@ -1258,10 +1207,30 @@ ObDASLegacyTextRetrievalRegistration g_text_retrieval_registration;
 
 int install_legacy_das_text_retrieval_engine()
 {
-  return install_das_text_retrieval_engine_factory(
-      create_legacy_text_retrieval_engine,
-      build_legacy_text_retrieval_query);
+  return install_das_text_retrieval_engine_factory(create_legacy_text_retrieval_engine);
 }
 
 } // namespace sql
+
+namespace fulltext
+{
+int32_t PostingSource::corpus_stats(Corpus &out) { return iter_.corpus_stats(out); }
+int32_t PostingSource::document_frequency(size_t term, Count &out)
+{
+  return iter_.document_frequency(term, out);
+}
+int32_t PostingSource::read_postings(size_t term, ScanStart start, DocKey after,
+    rust::Slice<Posting> out, ReadResult &result)
+{
+  return iter_.read_postings(term, start, after, out, result);
+}
+int32_t PostingSource::read_block(size_t term, DocKey id, Block &out)
+{
+  return iter_.read_block(term, id, out);
+}
+int32_t PostingSource::filter_hits(rust::Slice<const Hit> hits, rust::Slice<uint8_t> passed)
+{
+  return iter_.filter_hits(hits, passed);
+}
+} // namespace fulltext
 } // namespace oceanbase

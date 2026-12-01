@@ -421,6 +421,7 @@ grouped_unity_cc_library(
         ":storage_runtime_internal_headers",
         "//rust:config_headers",
         "//rust:tmp_file_headers",
+        "//rust:fulltext_headers",
     ] + _STORAGE_EXACT_HEADER_DEPS + _STORAGE_RUNTIME_NON_SHARE_DEPS + [
         "//src/oblib:common_sql_mode",
         "//src/oblib:oblib_base",

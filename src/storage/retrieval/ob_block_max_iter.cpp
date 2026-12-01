@@ -132,6 +132,8 @@ bool ObBlockMaxScoreIterParam::is_valid() const
 
 ObMaxScoreTuple::ObMaxScoreTuple()
   : max_score_(0),
+    max_token_frequency_(0),
+    min_document_length_(0),
     min_domain_id_(nullptr),
     max_domain_id_(nullptr)
 {
@@ -140,6 +142,8 @@ ObMaxScoreTuple::ObMaxScoreTuple()
 void ObMaxScoreTuple::reset()
 {
   max_score_ = 0;
+  max_token_frequency_ = 0;
+  min_document_length_ = 0;
   min_domain_id_ = nullptr;
   max_domain_id_ = nullptr;
 }
@@ -188,6 +192,21 @@ void ObBlockMaxScoreIterator::reuse()
   // TODO: reuse and rescan
 }
 
+int ObBlockMaxScoreIterator::init_text_stats(
+    const ObBlockMaxScoreIterParam &param, ObTableScanParam &scan_param)
+{
+  int ret = OB_SUCCESS;
+  if (param.ranking_type_ != OB_MAX_SCORE_BM_25
+      || param.token_freq_col_idx_ < 0 || param.token_freq_col_idx_ >= param.stat_cols_.count()
+      || param.doc_length_col_idx_ < 0 || param.doc_length_col_idx_ >= param.stat_cols_.count()) {
+    ret = OB_INVALID_ARGUMENT;
+  } else if (OB_FAIL(inner_init(param, scan_param))) {
+  } else {
+    is_inited_ = true;
+  }
+  return ret;
+}
+
 int ObBlockMaxScoreIterator::get_next(const ObMaxScoreTuple *&max_score_tuple)
 {
   int ret = OB_SUCCESS;
@@ -203,8 +222,19 @@ int ObBlockMaxScoreIterator::get_next(const ObMaxScoreTuple *&max_score_tuple)
       || OB_UNLIKELY(agg_row->get_column_count() != block_max_scan_param_->stat_cols_.count())) {
     ret = OB_ERR_UNEXPECTED;
   } else if (OB_FAIL(calc_domain_id_range(*agg_row, *endkey))) {
-  } else if (OB_FAIL(calc_max_score_(*agg_row, *scorer_, max_score_tuple_.max_score_))) {
+  } else if (nullptr != scorer_) {
+    ret = calc_max_score_(*agg_row, *scorer_, max_score_tuple_.max_score_);
   } else {
+    const ObStorageDatum &frequency = agg_row->storage_datums_[block_max_scan_param_->token_freq_col_idx_];
+    const ObStorageDatum &length = agg_row->storage_datums_[block_max_scan_param_->doc_length_col_idx_];
+    if (frequency.is_null() || length.is_null()) {
+      ret = OB_ERR_UNEXPECTED;
+    } else {
+      max_score_tuple_.max_token_frequency_ = frequency.get_uint();
+      max_score_tuple_.min_document_length_ = length.get_uint();
+    }
+  }
+  if (OB_SUCC(ret)) {
     max_score_tuple = &max_score_tuple_;
   }
   return ret;

@@ -1,0 +1,931 @@
+// Copyright (c) 2026 OceanBase.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+use std::{
+    cmp::{Ordering, Reverse},
+    collections::{BTreeMap, BinaryHeap, VecDeque},
+};
+
+use crate::bm25::{CorpusStats, DocumentCount, TermScorer};
+
+/// An order-preserving, reversible key within one storage layout.
+pub type DocId = [u8; 16];
+
+#[derive(Clone, Copy, Debug)]
+pub struct Posting {
+    pub id: DocId,
+    pub frequency: u64,
+    pub length: u64,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Block {
+    pub first: DocId,
+    pub last: DocId,
+    pub max_frequency: u64,
+    pub min_length: u64,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Hit {
+    pub id: DocId,
+    pub score: f64,
+}
+
+#[derive(Clone, Copy)]
+pub enum Start {
+    Continue,
+    Restart(Option<DocId>),
+    After(DocId),
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Error {
+    Invalid,
+    NoMemory,
+    Source(i32),
+}
+
+/// A source serves one read snapshot. A read fills at most the supplied window;
+/// the returned flag indicates that the term has no more rows.
+pub trait Source {
+    fn corpus_stats(&mut self) -> Result<CorpusStats, Error>;
+    fn document_frequency(&mut self, term: usize) -> Result<DocumentCount, Error>;
+    fn postings(
+        &mut self,
+        term: usize,
+        start: Start,
+        out: &mut [Posting],
+    ) -> Result<(usize, bool), Error>;
+    fn block(&mut self, _term: usize, _id: DocId) -> Result<Option<Block>, Error> {
+        Ok(None)
+    }
+    fn filter(&mut self, _hits: &[Hit], passed: &mut [u8]) -> Result<(), Error> {
+        passed.fill(1);
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy)]
+pub enum Occurrence {
+    Required,
+    Excluded,
+    Alternative,
+    Optional,
+}
+
+pub enum Boolean {
+    Term(usize),
+    Group(Vec<(Occurrence, Boolean)>),
+}
+
+impl Boolean {
+    fn matches(&self, scores: &[f64]) -> f64 {
+        match self {
+            Self::Term(index) => scores[*index],
+            Self::Group(children) => {
+                let mut score = 0.0;
+                let mut alternative = false;
+                let mut required_satisfied = true;
+                let mut excluded = false;
+                for (occurrence, child) in children {
+                    let contribution = child.matches(scores);
+                    let present = contribution > 0.0;
+                    match occurrence {
+                        Occurrence::Required => required_satisfied &= present,
+                        Occurrence::Excluded => {
+                            excluded |= present;
+                            continue;
+                        }
+                        Occurrence::Alternative => alternative |= present,
+                        Occurrence::Optional => {}
+                    }
+                    if present {
+                        score += contribution;
+                    }
+                }
+                if alternative || (required_satisfied && !excluded) {
+                    score
+                } else {
+                    -1.0
+                }
+            }
+        }
+    }
+
+    fn valid(&self, terms: usize) -> bool {
+        match self {
+            Self::Term(term) => *term < terms,
+            Self::Group(children) => children.iter().all(|(_, child)| child.valid(terms)),
+        }
+    }
+}
+
+pub enum MatchRule {
+    Minimum(usize),
+    Boolean(Boolean),
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Mode {
+    Ordered,
+    TopK(usize),
+    Accumulate,
+}
+
+pub struct Query {
+    pub boosts: Vec<f64>,
+    pub field_boost: f64,
+    pub rule: MatchRule,
+    pub score: bool,
+    pub mode: Mode,
+    pub offset: usize,
+    pub limit: Option<usize>,
+    /// Preserves input position and duplicates, including zero scores for misses.
+    pub lookup: Option<Vec<DocId>>,
+}
+
+const EMPTY_POSTING: Posting = Posting {
+    id: [0; 16],
+    frequency: 0,
+    length: 0,
+};
+const POSTING_ROWS: usize = 64;
+const FILTER_ROWS: usize = 64;
+const ACCUMULATE_ROWS: usize = 4096;
+
+struct Cursor {
+    rows: Vec<Posting>,
+    index: usize,
+    count: usize,
+    end: bool,
+    block: Option<Block>,
+}
+
+impl Cursor {
+    fn new() -> Self {
+        Self {
+            rows: Vec::new(),
+            index: 0,
+            count: 0,
+            end: false,
+            block: None,
+        }
+    }
+
+    fn read(
+        &mut self,
+        source: &mut impl Source,
+        term: usize,
+        start: Start,
+    ) -> Result<Option<DocId>, Error> {
+        if self.rows.is_empty() {
+            self.rows
+                .try_reserve_exact(POSTING_ROWS)
+                .map_err(|_| Error::NoMemory)?;
+            self.rows.resize(POSTING_ROWS, EMPTY_POSTING);
+        }
+        let (count, end) = source.postings(term, start, &mut self.rows)?;
+        if count > POSTING_ROWS || (count == 0 && !end) {
+            return Err(Error::Invalid);
+        }
+        self.index = 0;
+        self.count = count;
+        self.end = end;
+        Ok(self.current().map(|row| row.id))
+    }
+
+    fn current(&self) -> Option<Posting> {
+        (self.index < self.count).then(|| self.rows[self.index])
+    }
+
+    fn advance(&mut self, source: &mut impl Source, term: usize) -> Result<Option<DocId>, Error> {
+        if self.index < self.count {
+            self.index += 1;
+        }
+        if self.index < self.count || self.end {
+            Ok(self.current().map(|row| row.id))
+        } else {
+            self.read(source, term, Start::Continue)
+        }
+    }
+
+    fn seek_after(
+        &mut self,
+        source: &mut impl Source,
+        term: usize,
+        id: DocId,
+    ) -> Result<Option<DocId>, Error> {
+        self.index += self.rows[self.index..self.count].partition_point(|row| row.id <= id);
+        if self.index < self.count || self.end {
+            Ok(self.current().map(|row| row.id))
+        } else {
+            self.read(source, term, Start::After(id))
+        }
+    }
+}
+
+struct Ordered {
+    cursors: Vec<Cursor>,
+    heap: BinaryHeap<Reverse<(DocId, usize)>>,
+    started: bool,
+    matching: Vec<usize>,
+}
+
+impl Ordered {
+    fn new(terms: usize) -> Self {
+        Self {
+            cursors: (0..terms).map(|_| Cursor::new()).collect(),
+            heap: BinaryHeap::with_capacity(terms),
+            started: false,
+            matching: Vec::with_capacity(terms),
+        }
+    }
+
+    fn init_or_advance(&mut self, source: &mut impl Source) -> Result<(), Error> {
+        if self.started {
+            for term in self.matching.drain(..) {
+                if let Some(id) = self.cursors[term].advance(source, term)? {
+                    self.heap.push(Reverse((id, term)));
+                }
+            }
+        } else {
+            for (term, cursor) in self.cursors.iter_mut().enumerate() {
+                if let Some(id) = cursor.read(source, term, Start::Continue)? {
+                    self.heap.push(Reverse((id, term)));
+                }
+            }
+            self.started = true;
+        }
+        Ok(())
+    }
+
+    fn skip_block(
+        &mut self,
+        source: &mut impl Source,
+        scoring: &Scoring,
+        threshold: f64,
+    ) -> Result<bool, Error> {
+        if self.heap.is_empty() {
+            return Ok(false);
+        }
+        let mut last = [u8::MAX; 16];
+        let mut upper = 0.0;
+        // Every term starting before the common endpoint has a covering
+        // bound. Terms starting later cannot contribute to the window.
+        for (term, cursor) in self.cursors.iter_mut().enumerate() {
+            if let Some(posting) = cursor.current() {
+                if posting.id <= last {
+                    let contains =
+                        |block: &Block| block.first <= posting.id && posting.id <= block.last;
+                    if cursor
+                        .block
+                        .as_ref()
+                        .filter(|block| contains(block))
+                        .is_none()
+                    {
+                        cursor.block = source.block(term, posting.id)?;
+                    }
+                    let Some(block) = cursor.block.filter(contains) else {
+                        return Ok(false);
+                    };
+                    last = last.min(block.last);
+                    upper += scoring.contribution(term, block.max_frequency, block.min_length);
+                }
+            }
+        }
+
+        if upper >= threshold {
+            return Ok(false);
+        }
+        self.heap.clear();
+        for (term, cursor) in self.cursors.iter_mut().enumerate() {
+            if let Some(posting) = cursor.current() {
+                let id = if posting.id <= last {
+                    cursor.seek_after(source, term, last)?
+                } else {
+                    Some(posting.id)
+                };
+                if let Some(id) = id {
+                    self.heap.push(Reverse((id, term)));
+                }
+            }
+        }
+        Ok(true)
+    }
+
+    fn candidate(
+        &mut self,
+        source: &mut impl Source,
+        scoring: &mut Scoring,
+        threshold: Option<f64>,
+    ) -> Result<Option<Hit>, Error> {
+        self.init_or_advance(source)?;
+        if let Some(threshold) = threshold {
+            while self.skip_block(source, scoring, threshold)? {}
+        }
+        let Some(Reverse((id, term))) = self.heap.pop() else {
+            return Ok(None);
+        };
+        self.matching.push(term);
+        while let Some(&Reverse((next_id, term))) = self.heap.peek() {
+            if next_id != id {
+                break;
+            }
+            self.heap.pop();
+            self.matching.push(term);
+        }
+        let values = self
+            .matching
+            .iter()
+            .filter_map(|&term| self.cursors[term].current().map(|row| (term, row)));
+        Ok(Some(Hit {
+            id,
+            score: scoring.collect(values),
+        }))
+    }
+}
+
+struct Scoring {
+    rule: MatchRule,
+    scorers: Vec<TermScorer>,
+    boosts: Vec<f64>,
+    field_boost: f64,
+    boolean_scores: Vec<f64>,
+}
+
+impl Scoring {
+    fn contribution(&self, term: usize, frequency: u64, length: u64) -> f64 {
+        if self.scorers.is_empty() {
+            1.0
+        } else {
+            self.scorers[term].score(frequency, length) * self.field_boost * self.boosts[term]
+        }
+    }
+
+    fn collect(&mut self, rows: impl Iterator<Item = (usize, Posting)>) -> f64 {
+        let mut sum = 0.0;
+        let mut count = 0;
+        for (term, posting) in rows {
+            let score = self.contribution(term, posting.frequency, posting.length);
+            sum += score;
+            count += 1;
+            if !self.boolean_scores.is_empty() {
+                self.boolean_scores[term] = score;
+            }
+        }
+        match &self.rule {
+            MatchRule::Minimum(minimum) => {
+                if count >= *minimum {
+                    sum
+                } else {
+                    -1.0
+                }
+            }
+            MatchRule::Boolean(tree) => {
+                let score = tree.matches(&self.boolean_scores);
+                self.boolean_scores.fill(0.0);
+                score
+            }
+        }
+    }
+}
+
+struct Accumulate {
+    cursor: Cursor,
+    last: Option<DocId>,
+    results: VecDeque<Hit>,
+    end: bool,
+}
+
+impl Accumulate {
+    fn new() -> Self {
+        Self {
+            cursor: Cursor::new(),
+            last: None,
+            results: VecDeque::new(),
+            end: false,
+        }
+    }
+
+    fn refill(&mut self, source: &mut impl Source, scoring: &Scoring) -> Result<(), Error> {
+        let mut scores = BTreeMap::<DocId, (f64, usize)>::new();
+        let mut later = false;
+        for term in 0..scoring.boosts.len() {
+            self.cursor.read(source, term, Start::Restart(self.last))?;
+            while let Some(posting) = self.cursor.current() {
+                if scores.len() == ACCUMULATE_ROWS {
+                    let last = *scores.last_key_value().ok_or(Error::Invalid)?.0;
+                    if posting.id > last {
+                        later = true;
+                        break;
+                    }
+                    if !scores.contains_key(&posting.id) {
+                        scores.pop_last();
+                        later = true;
+                    }
+                }
+                let score = scores.entry(posting.id).or_default();
+                score.0 += scoring.contribution(term, posting.frequency, posting.length);
+                score.1 += 1;
+                self.cursor.advance(source, term)?;
+            }
+        }
+        self.end = !later;
+        if let Some((id, _)) = scores.last_key_value() {
+            self.last = Some(*id);
+        }
+        let MatchRule::Minimum(minimum) = scoring.rule else {
+            return Err(Error::Invalid);
+        };
+        self.results
+            .extend(scores.into_iter().map(|(id, (score, count))| Hit {
+                id,
+                score: if count >= minimum { score } else { -1.0 },
+            }));
+        Ok(())
+    }
+
+    fn candidate(
+        &mut self,
+        source: &mut impl Source,
+        scoring: &Scoring,
+    ) -> Result<Option<Hit>, Error> {
+        if self.results.is_empty() && !self.end {
+            self.refill(source, scoring)?;
+        }
+        Ok(self.results.pop_front())
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Ranked(Hit);
+
+impl Eq for Ranked {}
+impl PartialEq for Ranked {
+    fn eq(&self, other: &Self) -> bool {
+        self.cmp(other) == Ordering::Equal
+    }
+}
+impl PartialOrd for Ranked {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+impl Ord for Ranked {
+    fn cmp(&self, other: &Self) -> Ordering {
+        other
+            .0
+            .score
+            .total_cmp(&self.0.score)
+            .then(self.0.id.cmp(&other.0.id))
+    }
+}
+
+pub struct Ranker {
+    ordered: Ordered,
+    accumulate: Accumulate,
+    scoring: Scoring,
+    mode: Mode,
+    need_score: bool,
+    stats_ready: bool,
+    top: BinaryHeap<Ranked>,
+    staged: Vec<Hit>,
+    staged_index: usize,
+    offset: usize,
+    remaining: Option<usize>,
+    lookup: Option<Vec<DocId>>,
+    lookup_frontier: usize,
+    lookup_results: Vec<Hit>,
+    end: bool,
+}
+
+impl Ranker {
+    pub fn new(query: Query) -> Result<Self, Error> {
+        let terms = query.boosts.len();
+        let is_boolean = matches!(query.rule, MatchRule::Boolean(_));
+        if !query.field_boost.is_finite()
+            || query.field_boost <= 0.0
+            || query
+                .boosts
+                .iter()
+                .any(|boost| !boost.is_finite() || *boost <= 0.0)
+            || (query.lookup.is_some() && matches!(query.mode, Mode::TopK(_)))
+            || (is_boolean && (matches!(query.mode, Mode::Accumulate) || !query.score))
+            || matches!(&query.rule, MatchRule::Boolean(tree) if !tree.valid(terms))
+        {
+            return Err(Error::Invalid);
+        }
+        let mut top = BinaryHeap::new();
+        if let Mode::TopK(size) = query.mode {
+            top.try_reserve(size).map_err(|_| Error::NoMemory)?;
+        }
+        Ok(Self {
+            ordered: Ordered::new(if query.mode == Mode::Accumulate {
+                0
+            } else {
+                terms
+            }),
+            accumulate: Accumulate::new(),
+            scoring: Scoring {
+                rule: query.rule,
+                scorers: Vec::new(),
+                boosts: query.boosts,
+                field_boost: query.field_boost,
+                boolean_scores: if is_boolean {
+                    vec![0.0; terms]
+                } else {
+                    Vec::new()
+                },
+            },
+            mode: query.mode,
+            need_score: query.score,
+            stats_ready: false,
+            top,
+            staged: Vec::with_capacity(FILTER_ROWS),
+            staged_index: 0,
+            offset: query.offset,
+            remaining: query.limit,
+            lookup: query.lookup,
+            lookup_frontier: 0,
+            lookup_results: Vec::new(),
+            end: false,
+        })
+    }
+
+    fn stats(&mut self, source: &mut impl Source) -> Result<(), Error> {
+        if !self.stats_ready {
+            if self.need_score && !self.scoring.boosts.is_empty() {
+                let corpus = source.corpus_stats()?;
+                let mut scorers = Vec::new();
+                scorers
+                    .try_reserve_exact(self.scoring.boosts.len())
+                    .map_err(|_| Error::NoMemory)?;
+                for term in 0..self.scoring.boosts.len() {
+                    scorers.push(corpus.term(source.document_frequency(term)?));
+                }
+                self.scoring.scorers = scorers;
+            }
+            self.stats_ready = true;
+        }
+        Ok(())
+    }
+
+    pub fn query_max_score(&mut self, source: &mut impl Source) -> Result<f64, Error> {
+        self.stats(source)?;
+        Ok(self
+            .scoring
+            .scorers
+            .iter()
+            .zip(&self.scoring.boosts)
+            .map(|(scorer, boost)| scorer.max_score() * self.scoring.field_boost * boost)
+            .sum())
+    }
+
+    fn stage(
+        &mut self,
+        source: &mut impl Source,
+        threshold: Option<f64>,
+        size: usize,
+    ) -> Result<(), Error> {
+        self.staged.clear();
+        self.staged_index = 0;
+        while self.staged.len() < size {
+            let hit = if self.mode == Mode::Accumulate {
+                self.accumulate.candidate(source, &self.scoring)?
+            } else {
+                self.ordered
+                    .candidate(source, &mut self.scoring, threshold)?
+            };
+            let Some(hit) = hit else {
+                self.end = true;
+                break;
+            };
+            if !hit.score.is_finite() {
+                return Err(Error::Invalid);
+            }
+            if hit.score >= 0.0
+                && (!matches!(self.scoring.rule, MatchRule::Boolean(_)) || hit.score > 0.0)
+            {
+                self.staged.push(hit);
+            }
+        }
+        if !self.staged.is_empty() {
+            let mut passed = [0; FILTER_ROWS];
+            source.filter(&self.staged, &mut passed[..self.staged.len()])?;
+            let mut index = 0;
+            self.staged.retain(|_| {
+                let accepted = passed[index] != 0;
+                index += 1;
+                accepted
+            });
+        }
+        Ok(())
+    }
+
+    fn rank_top(&mut self, source: &mut impl Source, size: usize) -> Result<(), Error> {
+        while !self.end {
+            let threshold = (self.top.len() == size)
+                .then(|| self.top.peek().map(|worst| worst.0.score))
+                .flatten();
+            self.stage(source, threshold, FILTER_ROWS)?;
+            for &hit in &self.staged {
+                let item = Ranked(hit);
+                if self.top.len() < size {
+                    self.top.push(item);
+                } else if let Some(mut worst) = self.top.peek_mut() {
+                    if item < *worst {
+                        *worst = item;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn lookup(&mut self, source: &mut impl Source) -> Result<(), Error> {
+        let keys = self.lookup.take().ok_or(Error::Invalid)?;
+        if keys.is_empty() {
+            self.end = true;
+        }
+        let mut positions = BTreeMap::<DocId, Vec<usize>>::new();
+        self.lookup_results
+            .try_reserve_exact(keys.len())
+            .map_err(|_| Error::NoMemory)?;
+        for (index, id) in keys.into_iter().enumerate() {
+            positions.entry(id).or_default().push(index);
+            self.lookup_results.push(Hit { id, score: 0.0 });
+        }
+        while !self.end && !positions.is_empty() {
+            self.stage(source, None, FILTER_ROWS)?;
+            for hit in &self.staged {
+                if let Some(indexes) = positions.remove(&hit.id) {
+                    for index in indexes {
+                        self.lookup_results[index].score = hit.score;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub fn pull(&mut self, source: &mut impl Source, out: &mut [Hit]) -> Result<usize, Error> {
+        if out.is_empty() || self.remaining == Some(0) || self.mode == Mode::TopK(0) {
+            return Ok(0);
+        }
+        self.stats(source)?;
+        if self.lookup.is_some() {
+            self.lookup(source)?;
+        }
+        if !self.lookup_results.is_empty() {
+            let rest = &self.lookup_results[self.lookup_frontier..];
+            let count = rest.len().min(out.len());
+            out[..count].copy_from_slice(&rest[..count]);
+            self.lookup_frontier += count;
+            return Ok(count);
+        }
+        if let Mode::TopK(size) = self.mode {
+            self.rank_top(source, size)?;
+            let count = out.len().min(self.top.len());
+            for slot in &mut out[..count] {
+                *slot = self.top.pop().ok_or(Error::Invalid)?.0;
+            }
+            return Ok(count);
+        }
+
+        let mut count = 0;
+        while count < out.len() && self.remaining != Some(0) {
+            if self.staged_index == self.staged.len() {
+                if self.end {
+                    break;
+                }
+                let target = self
+                    .remaining
+                    .unwrap_or(usize::MAX)
+                    .min(out.len() - count)
+                    .saturating_add(self.offset);
+                self.stage(source, None, FILTER_ROWS.min(target))?;
+            }
+            if let Some(hit) = self.staged.get(self.staged_index) {
+                self.staged_index += 1;
+                if self.offset > 0 {
+                    self.offset -= 1;
+                } else {
+                    out[count] = *hit;
+                    count += 1;
+                    if let Some(remaining) = &mut self.remaining {
+                        *remaining -= 1;
+                    }
+                }
+            }
+        }
+        Ok(count)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::bm25::AverageLength;
+
+    struct Lists {
+        rows: Vec<Vec<Posting>>,
+        positions: Vec<usize>,
+        seeks: usize,
+        reads: usize,
+        low_block_last: Option<DocId>,
+    }
+
+    fn key(number: usize) -> DocId {
+        (number as u128).to_be_bytes()
+    }
+
+    impl Lists {
+        fn new(rows: Vec<Vec<Posting>>) -> Self {
+            let positions = vec![0; rows.len()];
+            Self {
+                rows,
+                positions,
+                seeks: 0,
+                reads: 0,
+                low_block_last: None,
+            }
+        }
+    }
+
+    impl Source for Lists {
+        fn corpus_stats(&mut self) -> Result<CorpusStats, Error> {
+            Ok(CorpusStats {
+                document_count: DocumentCount::Exact(10000),
+                average_length: AverageLength::Default,
+            })
+        }
+
+        fn document_frequency(&mut self, term: usize) -> Result<DocumentCount, Error> {
+            Ok(DocumentCount::Exact(self.rows[term].len() as u64))
+        }
+
+        fn postings(
+            &mut self,
+            term: usize,
+            start: Start,
+            out: &mut [Posting],
+        ) -> Result<(usize, bool), Error> {
+            let rows = &self.rows[term];
+            let position = &mut self.positions[term];
+            match start {
+                Start::Continue => (),
+                Start::Restart(None) => *position = 0,
+                Start::After(after) | Start::Restart(Some(after)) => {
+                    self.seeks += 1;
+                    *position = rows.partition_point(|row| row.id <= after);
+                }
+            }
+            self.reads += 1;
+            let count = out.len().min(rows.len() - *position);
+            out[..count].copy_from_slice(&rows[*position..*position + count]);
+            *position += count;
+            Ok((count, *position == rows.len()))
+        }
+
+        fn block(&mut self, _term: usize, id: DocId) -> Result<Option<Block>, Error> {
+            Ok(self
+                .low_block_last
+                .filter(|last| id <= *last && id > key(FILTER_ROWS))
+                .map(|last| Block {
+                    first: key(FILTER_ROWS + 1),
+                    last,
+                    max_frequency: 1,
+                    min_length: 10,
+                }))
+        }
+
+        fn filter(&mut self, hits: &[Hit], passed: &mut [u8]) -> Result<(), Error> {
+            for (hit, flag) in hits.iter().zip(passed) {
+                *flag = u8::from(hit.id != key(2));
+            }
+            Ok(())
+        }
+    }
+
+    fn default_query(terms: usize, mode: Mode) -> Query {
+        Query {
+            boosts: vec![1.0; terms],
+            field_boost: 1.0,
+            rule: MatchRule::Minimum(1),
+            score: true,
+            mode,
+            offset: 0,
+            limit: None,
+            lookup: None,
+        }
+    }
+
+    fn all(query: Query, source: &mut Lists) -> Vec<Hit> {
+        let mut ranker = Ranker::new(query).unwrap();
+        let mut out = [Hit {
+            id: key(0),
+            score: 0.0,
+        }; 51];
+        let mut all = Vec::new();
+        loop {
+            let n = ranker.pull(source, &mut out).unwrap();
+            if n == 0 {
+                return all;
+            }
+            all.extend_from_slice(&out[..n]);
+        }
+    }
+
+    fn posting(n: usize, frequency: u64) -> Posting {
+        Posting {
+            id: key(n),
+            frequency,
+            length: 10,
+        }
+    }
+
+    #[test]
+    fn bounded_accumulation_matches_ordered_merge_across_windows() {
+        let a = (1..=ACCUMULATE_ROWS * 2)
+            .step_by(2)
+            .map(|n| posting(n, 2))
+            .collect();
+        let b = (1..=ACCUMULATE_ROWS * 2)
+            .step_by(3)
+            .map(|n| posting(n, 3))
+            .collect();
+        let lists = vec![a, b];
+        let mut accumulate = Lists::new(lists.clone());
+        let actual = all(default_query(2, Mode::Accumulate), &mut accumulate);
+        let expected = all(default_query(2, Mode::Ordered), &mut Lists::new(lists));
+        assert!(accumulate.seeks > 0);
+        assert!(expected.len() > ACCUMULATE_ROWS);
+        assert_eq!(actual.len(), expected.len());
+        for (actual, expected) in actual.iter().zip(expected) {
+            assert_eq!(actual.id, expected.id);
+            assert_eq!(actual.score, expected.score);
+        }
+    }
+
+    #[test]
+    fn block_bound_top_k_preserves_weighted_ties_and_applies_filter() {
+        let rows: Vec<_> = (1..=3000)
+            .map(|n| posting(n, if n <= FILTER_ROWS { 100 } else { 1 }))
+            .collect();
+        let lists = vec![rows.clone(), rows];
+        let query = |mode| Query {
+            boosts: vec![4.0, 2.0],
+            ..default_query(2, mode)
+        };
+        let mut exhaustive = Lists::new(lists.clone());
+        let mut expected = all(query(Mode::Ordered), &mut exhaustive);
+        expected.sort_by(|a, b| b.score.total_cmp(&a.score).then(a.id.cmp(&b.id)));
+        expected.truncate(4);
+        expected.sort_by(|a, b| a.score.total_cmp(&b.score).then(b.id.cmp(&a.id)));
+
+        let mut pruned = Lists::new(lists);
+        pruned.low_block_last = Some(key(3000));
+        let actual = all(query(Mode::TopK(4)), &mut pruned);
+        assert!(pruned.seeks > 0);
+        assert!(pruned.reads < exhaustive.reads);
+        assert_eq!(
+            actual.iter().map(|h| h.id).collect::<Vec<_>>(),
+            expected.iter().map(|h| h.id).collect::<Vec<_>>()
+        );
+        assert_eq!(
+            actual.iter().map(|h| h.score).collect::<Vec<_>>(),
+            expected.iter().map(|h| h.score).collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn lookup_preserves_misses_and_repeated_input_positions() {
+        let lists = vec![vec![posting(1, 3), posting(2, 3), posting(4, 1)]];
+        let query = Query {
+            lookup: Some(vec![key(4), key(3), key(2), key(1), key(4)]),
+            ..default_query(1, Mode::Ordered)
+        };
+        let actual = all(query, &mut Lists::new(lists));
+        assert_eq!(
+            actual.iter().map(|h| h.id).collect::<Vec<_>>(),
+            [key(4), key(3), key(2), key(1), key(4)]
+        );
+        assert_eq!(actual[1].score, 0.0);
+        assert_eq!(actual[2].score, 0.0);
+        assert_eq!(actual[0].score, actual[4].score);
+        assert!(actual[0].score > 0.0);
+        assert!(actual[3].score > actual[0].score);
+    }
+}

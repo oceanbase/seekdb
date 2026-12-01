@@ -20,10 +20,10 @@
 #include "sql/das/iter/ob_das_iter.h"
 #include "sql/das/ob_das_ir_define.h"
 #include "sql/das/iter/sparse_retrieval/ob_das_tr_merge_iter.h"
-#include "storage/retrieval/ob_i_sparse_retrieval_iter.h"
-#include "storage/retrieval/ob_text_daat_iter.h"
-#include "storage/retrieval/ob_text_taat_iter.h"
-#include "storage/retrieval/ob_sparse_lookup_iter.h"
+#include <optional>
+#include "rust/fulltext_ranking.h"
+#include "storage/retrieval/ob_block_max_iter.h"
+#include "storage/retrieval/ob_inv_idx_param_estimator.h"
 
 namespace oceanbase
 {
@@ -31,13 +31,7 @@ namespace sql
 {
 struct ObDASIRScanCtDef;
 struct ObDASIRScanRtDef;
-class ObFtsEvalNode;
 class ObDocIdExt;
-
-// Installs the legacy physical retrieval provider into SQL's query-owned
-// dispatcher.  Observer calls this composition entry point explicitly so a
-// static archive cannot discard the registration-only translation unit.
-int install_legacy_das_text_retrieval_engine();
 
 class ObDASLegacyTRMergeIter : public ObDASIter
 {
@@ -48,7 +42,7 @@ public:
   virtual int rescan() override;
 
   INHERIT_TO_STRING_KV("ObDASIter", ObDASIter, K_(ir_ctdef), K_(ir_rtdef), K_(tx_desc),
-      K_(snapshot), K_(query_tokens), K_(sr_iter_param), K_(sparse_retrieval_iter), K_(dim_iters),
+      K_(snapshot), K_(query_tokens),
       K_(total_doc_cnt_tablet_id), K_(inv_idx_tablet_id),
       K_(flags), K_(check_rangekey_inited), K_(is_inited));
 protected:
@@ -69,19 +63,9 @@ public:
     inv_idx_tablet_id_ = related_tablet_ids.inv_idx_tablet_id_;
     return ret;
   }
-  static int build_query_tokens(
-      const ObDASIRScanCtDef *ir_ctdef,
-      ObDASIRScanRtDef *ir_rtdef,
-      common::ObIAllocator &alloc,
-      ObArray<ObString> &query_tokens,
-      ObArray<double> &boost_values,
-      ObFtsEvalNode *&root_node,
-      bool &has_duplicate_boolean_tokens);
   int set_children_iter_rangekey(const common::ObIArray<std::pair<ObDocIdExt, int>> &virtual_rangekeys, const int64_t batch_size);
   bool is_taat_mode() { return taat_mode_; }
-  int get_query_max_score(double &score) {
-    return sparse_retrieval_iter_->get_query_max_score(score);
-  }
+  int get_query_max_score(double &score);
 private:
   int init_das_iter_scan_params();
   static int init_das_iter_scan_param(
@@ -95,16 +79,23 @@ private:
   static int reuse_das_iter_scan_param(
       const ObTabletID &tablet_id,
       ObTableScanParam &scan_param);
-  int create_dim_iters();
-  int init_dim_iter_param(ObTextRetrievalScanIterParam &iter_param, const int64_t &idx);
-  int create_sparse_retrieval_iter();
-  int init_daat_iter_param(ObTextDaaTParam &iter_param);
-  int init_taat_iter_param(ObTextTaaTParam &iter_param);
+  friend class fulltext::PostingSource;
+  int init_ranking();
+  int encode_doc_key(const ObDatum &datum, fulltext::DocKey &id) const;
+  int set_posting_range(const int64_t term, const fulltext::DocKey *after,
+      ObTableScanParam &param);
+  int prepare_postings(int64_t term, fulltext::ScanStart start, const fulltext::DocKey &after);
+  int corpus_stats(fulltext::Corpus &out);
+  int document_frequency(size_t term, fulltext::Count &out);
+  int read_postings(size_t term, fulltext::ScanStart start, const fulltext::DocKey &after,
+      rust::Slice<fulltext::Posting> out, fulltext::ReadResult &result);
+  int read_block(size_t term, const fulltext::DocKey &id, fulltext::Block &out);
+  int filter_hits(rust::Slice<const fulltext::Hit> hits, rust::Slice<uint8_t> passed);
+  void reset_blocks();
   int set_children_iter_rangekey();
   int init_topk_limit();
   int init_block_max_iter_param();
   int init_doc_length_est_param();
-private:
 private:
   lib::MemoryContext mem_context_;  // clean after release or reuse
   common::ObArenaAllocator myself_allocator_; // clean after release
@@ -114,16 +105,20 @@ private:
   transaction::ObTxReadSnapshot *snapshot_;
   ObArray<ObString> query_tokens_;
   ObArray<double> dim_weights_;
-  ObSparseRetrievalMergeParam sr_iter_param_;
-  storage::ObISparseRetrievalMergeIter *sparse_retrieval_iter_;
-  static const int64_t OB_DEFAULT_QUERY_TOKEN_ITER_CNT = 4;
-  typedef ObSEArray<ObISRDaaTDimIter *, OB_DEFAULT_QUERY_TOKEN_ITER_CNT> ObDASTokenRetrievalIterArray;
-  ObDASTokenRetrievalIterArray dim_iters_;
-  ObISparseRetrievalDimIter *dim_iter_;
+  std::optional<rust::Box<fulltext::Ranking>> ranking_;
+  rust::Vec<fulltext::DocKey> lookup_keys_;
+  rust::Vec<fulltext::BooleanNode> boolean_program_;
+  ObSEArray<ObDocIdExt, 4> lookup_ranges_;
+  storage::ObBM25ParamEstimator estimator_;
+  bool estimator_initialized_;
+  ObFixedArray<storage::ObBlockMaxScoreIterator *, ObIAllocator> block_iters_;
+  fulltext::DocKey *seek_keys_;
+  fulltext::Hit *hits_;
+  int64_t max_batch_size_;
+  ObExpr *token_frequency_;
   ObTableScanParam *total_doc_cnt_scan_param_;
   ObFixedArray<ObTableScanParam *, ObIAllocator> inv_scan_params_;
   ObFixedArray<ObTableScanParam *, ObIAllocator> inv_agg_params_;
-  ObFtsEvalNode *boolean_compute_node_;
   ObFixedArray<ObTableScanParam *, ObIAllocator> block_max_scan_params_;
   ObBlockMaxScoreIterParam block_max_iter_param_;
   ObBlockStatScanParam doc_length_est_param_;

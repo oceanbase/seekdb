@@ -15,6 +15,11 @@ MODULES = {
     "wal": {"bridge": "src/bridge.rs", "headers": ["include/callbacks.h"]},
     "mvt": {"bridge": "src/bridge.rs"},
     "fulltext": {"bridge": "src/bridge.rs"},
+    "fulltext-ranking": {
+        "crate_dir": "fulltext",
+        "bridge": "src/rank_bridge.rs",
+        "headers": ["include/posting_source.h"],
+    },
     "standby-rpc": {
         "bridge": "src/bridge.rs",
         "headers": ["include/service.h"],

@@ -169,7 +169,7 @@ cc_library(
     deps = [
         ":sql_runtime_interface",
         "//src/sql/optimizer:optimizer_internal_headers",
-        "//rust:sql_parser_headers",
+        "//rust:fulltext_headers",
     ],
     tags = ["manual"],
     visibility = ["//src/observer:__pkg__"],
