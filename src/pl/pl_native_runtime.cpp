@@ -416,19 +416,52 @@ int normalize_local_binding(ObSQLSessionInfo &session, ObIAllocator &allocator, 
   return ret;
 }
 
-int call_with_arguments(ObPLExecCtx &ctx, const NativeCall &routine, ParamStore &args, ParamStore &outputs)
+int call_with_arguments(ObPLExecCtx &ctx, const NativeCall &routine, ParamStore &args,
+                        ObIAllocator &allocator, ParamStore &outputs)
 {
   int ret = OB_SUCCESS;
   ObSEArray<ObObjParam *, 4> argv;
+  for (const auto &output : routine.outputs_) {
+    auto *row = std::get_if<NativeCall::RowOutput>(&output.target_);
+    auto &value = args.at(output.argument_);
+    if (OB_SUCC(ret) && row != nullptr && row->has_input_ && value.is_enum()
+        && row->type_info_id_ != OB_INVALID_ID) {
+      // A trigger column and an INOUT parameter may have different ENUM indexes.
+      ObIArray<ObString> *labels = nullptr;
+      OZ (ctx.func_->get_enum_set_ctx().get_enum_type_info(row->type_info_id_, labels));
+      CK (OB_NOT_NULL(labels));
+      const uint64_t index = value.get_enum();
+      ObString text;
+      if (OB_SUCC(ret) && index > 0 && index <= static_cast<uint64_t>(labels->count())) {
+        OZ (ob_write_string(allocator, labels->at(index - 1), text));
+      }
+      const auto collation = value.get_collation_type();
+      OX (value.set_varchar(text));
+      OX (value.set_collation_type(collation));
+      OX (value.set_collation_level(CS_LEVEL_IMPLICIT));
+      OX (value.set_param_meta());
+    }
+  }
   for (int64_t i = 0; OB_SUCC(ret) && i < args.count(); ++i) {
     OZ (argv.push_back(&args.at(i)));
   }
   OZ (SMART_CALL(ObPL::execute_proc(ctx, routine.package_id_, routine.routine_id_, nullptr, 0, 0,
       argv.count(), argv.empty() ? nullptr : &argv.at(0))));
   for (const auto &output : routine.outputs_) {
-    ObObjParam param;
-    OZ (ObSPIService::spi_convert_objparam(&ctx, &args.at(output.argument_), output.slot_, &param, false));
-    OZ (outputs.push_back(param));
+    auto &value = args.at(output.argument_);
+    if (const auto *local = std::get_if<NativeCall::LocalOutput>(&output.target_); local != nullptr) {
+      ObObjParam param;
+      OZ (ObSPIService::spi_convert_objparam(&ctx, &value, local->slot_, &param, false));
+      OZ (outputs.push_back(param));
+    } else if (const auto *session = std::get_if<NativeCall::SessionOutput>(&output.target_); session != nullptr) {
+      OZ (ObSPIService::spi_set_variable_to_expr(&ctx, session->expression_, &value));
+    } else {
+      const auto &row = std::get<NativeCall::RowOutput>(output.target_);
+      ObObjParam param;
+      ObDataType type = row.type_;
+      OZ (ObSPIService::spi_copy_datum(&ctx, &allocator, &value, &param, &type, OB_INVALID_ID, row.type_info_id_));
+      OZ (outputs.push_back(param));
+    }
   }
   return ret;
 }
@@ -530,22 +563,35 @@ int invoke_routine(ObPLExecCtx &ctx, const NativeRoutine &caller, const NativeCa
 {
   ob_reset_tsi_warning_buffer();
   if (routine.sql_arguments_.empty()) {
-    return call_with_arguments(ctx, routine, bindings, outputs);
+    return call_with_arguments(ctx, routine, bindings, allocator, outputs);
   }
   int ret = OB_SUCCESS;
   ParamStore arguments{ObWrapperAllocator(allocator)};
   {
     ScalarBindings inputs(ctx, caller, routine.sql_input_slots_);
     OZ (inputs.install(bindings));
-    for (const int64_t expression : routine.sql_arguments_) {
+    for (const auto &argument : routine.sql_arguments_) {
       ObObjParam value;
-      if (expression != OB_INVALID_INDEX) {
-        OZ (ObSPIService::spi_calc_expr_at_idx(&ctx, expression, OB_INVALID_INDEX, &value));
+      if (argument.row_slot_ != SIZE_MAX) {
+        const size_t row_start = ctx.func_->get_variables().count() + TRIGGER_TEMPORARIES;
+        const size_t field_index = argument.row_slot_ - row_start;
+        CK (field_index < caller.row_fields_.size());
+        if (OB_SUCC(ret)) {
+          const auto &field = caller.row_fields_[field_index];
+          const auto *row = trigger_row(ctx, field);
+          ObObj item;
+          CK (OB_NOT_NULL(row));
+          OZ (row->get_element(field.member_, item));
+          OX (value = item);
+          OX (value.set_param_meta());
+        }
+      } else if (argument.expression_ != OB_INVALID_INDEX) {
+        OZ (ObSPIService::spi_calc_expr_at_idx(&ctx, argument.expression_, OB_INVALID_INDEX, &value));
       }
       OZ (arguments.push_back(value));
     }
   }
-  OZ (call_with_arguments(ctx, routine, arguments, outputs));
+  OZ (call_with_arguments(ctx, routine, arguments, allocator, outputs));
   return ret;
 }
 
@@ -1186,7 +1232,8 @@ int ObPLExecState::execute()
         }
         rust::Vec<runtime::Scalar> outputs;
         const bool preserve_applied_outputs = std::holds_alternative<NativeSql>(command.operation_)
-            || std::holds_alternative<NativeCursor>(command.operation_);
+            || std::holds_alternative<NativeCursor>(command.operation_)
+            || std::holds_alternative<NativeCall>(command.operation_);
         for (int64_t index = 0; (code == OB_SUCCESS || preserve_applied_outputs)
             && OB_SUCC(ret) && index < values.count(); ++index) {
           runtime::Scalar value{};

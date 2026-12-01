@@ -64,16 +64,35 @@ struct NativeSql
 
 struct NativeCall
 {
+  struct LocalOutput
+  {
+    int64_t slot_;
+  };
+  struct SessionOutput
+  {
+    int64_t expression_;
+  };
+  struct RowOutput
+  {
+    common::ObDataType type_;
+    uint64_t type_info_id_;
+    bool has_input_;
+  };
   struct Output
   {
     int64_t argument_;
-    int64_t slot_;
+    std::variant<LocalOutput, SessionOutput, RowOutput> target_;
+  };
+  struct SqlArgument
+  {
+    int64_t expression_;
+    size_t row_slot_;
   };
 
   uint64_t package_id_;
   uint64_t routine_id_;
   std::vector<Output> outputs_;
-  std::vector<int64_t> sql_arguments_;
+  std::vector<SqlArgument> sql_arguments_;
   std::vector<size_t> sql_input_slots_;
 };
 

@@ -1519,45 +1519,79 @@ private:
     bool native_arguments = true;
     bool reset_before_binding = false;
     for (int64_t index = 0; index < statement.get_params().count(); ++index) {
-      if (statement.is_pure_out(index)) {
+      const auto *expr = statement.get_param_expr(index);
+      size_t row_slot = SIZE_MAX;
+      bool session_output = false;
+      if (statement.is_out(index)) {
+        const int64_t slot = statement.get_out_index(index);
+        if (slot >= 0 && slot < function_.get_variables().count()) {
+          spec.outputs.push_back(static_cast<size_t>(slot));
+          call.outputs_.push_back({index, NativeCall::LocalOutput{slot}});
+        } else if (expr != nullptr && expr->get_expr_type() == T_OP_GET_USER_VAR) {
+          session_output = true;
+          call.outputs_.push_back({index, NativeCall::SessionOutput{statement.get_param(index)}});
+        } else if (trigger_body_ && expr != nullptr && expr->is_obj_access_expr()) {
+          const auto &field = static_cast<const ObObjAccessRawExpr &>(*expr);
+          if (!trigger_field(field, true, row_slot)) {
+            return false;
+          }
+          const auto &type = field.get_orig_access_idxs().at(1).elem_type_;
+          spec.outputs.push_back(row_slot);
+          call.outputs_.push_back({index, NativeCall::RowOutput{*type.get_data_type(),
+              type.get_type_info_id(), !statement.is_pure_out(index)}});
+        } else {
+          return false;
+        }
+      }
+      const bool empty_argument = statement.is_pure_out(index) && !session_output;
+      call.sql_arguments_.push_back({
+          empty_argument || row_slot != SIZE_MAX ? OB_INVALID_INDEX : statement.get_param(index),
+          empty_argument ? SIZE_MAX : row_slot});
+      if (empty_argument) {
         runtime::ExpressionSpec empty{};
         empty.op = ExpressionOp::Constant;
         empty.value.kind = runtime::ScalarKind::Null;
         spec.bindings.push_back(expressions_.size());
         expressions_.push_back(std::move(empty));
         command.bind_types_.emplace_back();
+      } else if (row_slot != SIZE_MAX) {
+        bind_row_slot(row_slot, command, spec);
       } else {
-        const ObRawExpr *expr = statement.get_param_expr(index);
         reset_before_binding |= !safe_call_input(expr);
         native_arguments &= bind(expr, command, spec);
-      }
-      if (statement.is_out(index)) {
-        const int64_t slot = statement.get_out_index(index);
-        if (slot < 0 || slot >= function_.get_variables().count()) {
-          return false;
-        }
-        spec.outputs.push_back(static_cast<size_t>(slot));
-        call.outputs_.push_back({index, slot});
       }
     }
     if (!native_arguments) {
       spec.bindings.clear();
       command.bind_types_.clear();
       for (int64_t index = 0; index < statement.get_params().count(); ++index) {
-        if (statement.is_pure_out(index)) {
-          call.sql_arguments_.push_back(OB_INVALID_INDEX);
-        } else {
-          if (!bind_sql_scalar(statement.get_param_expr(index), command, spec, call.sql_input_slots_)) {
-            return false;
+        const auto &argument = call.sql_arguments_[index];
+        if (argument.row_slot_ != SIZE_MAX) {
+          auto &slots = call.sql_input_slots_;
+          if (std::find(slots.begin(), slots.end(), argument.row_slot_) == slots.end()) {
+            slots.push_back(argument.row_slot_);
+            bind_row_slot(argument.row_slot_, command, spec);
           }
-          call.sql_arguments_.push_back(statement.get_param(index));
+        } else if (argument.expression_ != OB_INVALID_INDEX
+            && !bind_sql_scalar(statement.get_param_expr(index), command, spec, call.sql_input_slots_)) {
+          return false;
         }
       }
-    } else if (reset_before_binding) {
-      emit(StatementOp::ClearDiagnostics);
+    } else {
+      call.sql_arguments_.clear();
+      if (reset_before_binding) {
+        emit(StatementOp::ClearDiagnostics);
+      }
     }
     emit_command(std::move(command), std::move(spec));
     return true;
+  }
+
+  void bind_row_slot(size_t slot, NativeCommand &command, runtime::StatementSpec &spec)
+  {
+    const auto &type = row_fields_[slot - row_start()].type_;
+    spec.bindings.push_back(slot_expression(slot));
+    command.bind_types_.push_back({type.get_meta_type(), type.get_accuracy()});
   }
 
   bool lower_interface(const ObPLInterfaceStmt &statement)
