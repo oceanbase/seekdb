@@ -25,7 +25,6 @@
 #include "storage/compaction/ob_tablet_scheduler.h"
 #include "storage/access/ob_table_scan_iterator.h"
 #include "storage/access/ob_rows_info.h"
-#include "storage/blocksstable/ob_block_manager.h"
 #include "storage/blocksstable/ob_shared_macro_block_manager.h"
 #include "storage/ddl/ob_tablet_ddl_kv.h"
 #include "storage/tablet/ob_tablet_medium_info_reader.h"
@@ -80,7 +79,7 @@ namespace storage
       char *io_buf = nullptr;                                                                               \
       int64_t buf_len = -1;                                                                                 \
       int64_t io_pos = 0;                                                                                   \
-      if (OB_FAIL(ObTabletObjLoadHelper::read_from_addr(io_allocator, meta_addr, io_buf, buf_len))) {       \
+      if (OB_FAIL(ObTabletObjLoadHelper::read_from_addr(block_file(), io_allocator, meta_addr, io_buf, buf_len))) {       \
         LOG_WARN("read table store failed", K(ret));                                                        \
       } else if (OB_FAIL(ObTabletObjLoadHelper::alloc_and_new(allocator, meta_ptr))) {                      \
         LOG_WARN("alloc and new table store ptr failed", K(ret), K(buf_len), K(io_pos));                    \
@@ -185,9 +184,9 @@ public:
     return OB_SUCCESS;
   }
 
-  int hold(rust::Slice<const storage_io::BlockMember> members)
+  int hold(const storage_io::BlockOwner &block_file, rust::Slice<const storage_io::BlockMember> members)
   {
-    int ret = OB_SERVER_BLOCK_MGR.hold_blocks(members, *blocks_);
+    int ret = convert_block_status(block_file.hold_blocks(members, *blocks_));
     if (OB_SUCC(ret) && !shared_.empty()) {
       auto *manager = server_service<ObSharedMacroBlockMgr>();
       if (OB_ISNULL(manager)) {
@@ -262,7 +261,7 @@ ObTablet::ObTablet(const bool is_external_tablet)
     is_external_tablet_(is_external_tablet)
 {
 #if defined(__x86_64__) && !defined(_WIN32)
-  check_size<ObTablet, ObRowkeyReadInfo, 1376>();
+  check_size<ObTablet, ObRowkeyReadInfo, 1384>();
 #endif
   MEMSET(memtables_, 0x0, sizeof(memtables_));
 }
@@ -366,7 +365,7 @@ int ObTablet::init_for_first_time_creation(
   if (OB_FAIL(ret)) {
   } else if (need_create_empty_major_sstable
       && OB_FAIL(ObTabletCreateDeleteHelper::create_empty_sstable(
-          allocator, *storage_schema_addr_.get_ptr(), tablet_id, snapshot_version, table_handle))) {
+          block_file(), allocator, *storage_schema_addr_.get_ptr(), tablet_id, snapshot_version, table_handle))) {
   } else {
     ALLOC_AND_INIT(allocator, table_store_addr_, (*this), static_cast<ObSSTable *>(table_handle.get_table()));
   }
@@ -701,7 +700,7 @@ int ObTablet::fetch_table_store(ObTabletMemberWrapper<ObTabletTableStore> &wrapp
     ObStorageMetaHandle handle;
     ObStorageMetaKey meta_key(table_store_addr_.addr_);
     if (CLICK_FAIL(OB_STORE_CACHE.get_storage_meta_cache().get_meta(
-                   ObStorageMetaValue::MetaType::TABLE_STORE, meta_key, handle, this))) {
+                   block_file(), ObStorageMetaValue::MetaType::TABLE_STORE, meta_key, handle, this))) {
     } else if (CLICK_FAIL(wrapper.set_cache_handle(handle))) {
     }
   }
@@ -1967,7 +1966,7 @@ int ObTablet::hold_aggregated_blocks(ObMacroInfoIterator &iter)
     } else if (shared && OB_FAIL(group->add_shared(entry))) {
     }
   }
-  if (OB_SUCC(ret) && OB_SUCC(ret = group->hold({members.get_data(), static_cast<size_t>(members.count())}))) {
+  if (OB_SUCC(ret) && OB_SUCC(ret = group->hold(block_file(), {members.get_data(), static_cast<size_t>(members.count())}))) {
     block_group_ = std::move(group);
   }
   return ret;
@@ -2365,7 +2364,7 @@ int ObTablet::get_read_tables_(
     ObStorageMetaKey meta_key(table_store_addr_.addr_);
     const ObStorageMetaValue *value = nullptr;
     if (OB_FAIL(OB_STORE_CACHE.get_storage_meta_cache().get_meta(
-                ObStorageMetaValue::MetaType::TABLE_STORE, meta_key, table_store_handle, this))) {
+                block_file(), ObStorageMetaValue::MetaType::TABLE_STORE, meta_key, table_store_handle, this))) {
     } else if (OB_FAIL(table_store_handle.get_value(value))) {
     } else if (OB_FAIL(value->get_table_store(table_store))) {
     }

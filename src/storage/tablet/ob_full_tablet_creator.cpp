@@ -24,8 +24,9 @@ namespace oceanbase
 {
 namespace storage
 {
-ObFullTabletCreator::ObFullTabletCreator()
-  : is_inited_(false),
+ObFullTabletCreator::ObFullTabletCreator(ObStorageMetaMemMgr &meta_mem_mgr)
+  : meta_mem_mgr_(meta_mem_mgr),
+    is_inited_(false),
     tiny_allocator_(),
     created_tablets_cnt_(0),
     mstx_mem_ctx_(nullptr)
@@ -99,13 +100,13 @@ int ObFullTabletCreator::create_tablet(ObTabletHandle &tablet_handle)
     ret = OB_ALLOCATE_MEMORY_FAILED;
   } else if (OB_FAIL(mem_addr.set_mem_addr(0, sizeof(ObTablet)))) {
   } else {
+    tablet->bind_block_file(meta_mem_mgr_.block_file());
     tablet->set_allocator(allocator);
     tablet->set_tablet_addr(mem_addr);
     ATOMIC_INC(&created_tablets_cnt_);
   }
   if (OB_SUCC(ret)) {
-    ObStorageMetaMemMgr *t3m = ::oceanbase::share::server_service<::oceanbase::storage::ObStorageMetaMemMgr>();
-    tablet_handle.set_obj(tablet, allocator, t3m);
+    tablet_handle.set_obj(tablet, allocator, &meta_mem_mgr_);
     tablet_handle.set_wash_priority(WashTabletPriority::WTP_LOW);
   } else {
     if (OB_NOT_NULL(tablet)) {

@@ -382,12 +382,14 @@ public:
       const ObMicroBlockCacheKey &key,
       ObMicroBlockBufferHandle &handle);
   int prefetch(
+      storage_io::BlockOwner &block_file,
       const MacroBlockId &macro_id,
       const ObMicroIndexInfo& idx_row,
       const bool use_cache,
       ObStorageObjectHandle &macro_handle,
       ObIAllocator *allocator);
   virtual int load_block(
+      storage_io::BlockOwner &block_file,
       const ObMicroBlockId &micro_block_id,
       const ObMicroBlockDesMeta &des_meta,
       const ObLogicMicroBlockId &logic_micro_id,
@@ -422,11 +424,13 @@ public:
 protected:
   int add_put_size(const int64_t put_size);
   int prefetch(
+      storage_io::BlockOwner &block_file,
       const MacroBlockId &macro_id,
       const ObMicroIndexInfo& idx_row,
       ObStorageObjectHandle &macro_handle,
       ObIMicroBlockIOCallback &callback);
   int prefetch(
+      storage_io::BlockOwner &block_file,
       const MacroBlockId &macro_id,
       const ObMultiBlockIOParam &io_param,
       const bool use_cache,
@@ -444,11 +448,12 @@ public:
   int init(const char *cache_name);
   virtual void destroy() override;
   using ObIMicroBlockCache::prefetch;
-  int prefetch_multi_block(const MacroBlockId &macro_id,
+  int prefetch_multi_block(storage_io::BlockOwner &block_file, const MacroBlockId &macro_id,
       const ObMultiBlockIOParam &io_param,
       const bool use_cache,
       ObStorageObjectHandle &macro_handle);
   int load_block(
+      storage_io::BlockOwner &block_file,
       const ObMicroBlockId &micro_block_id,
       const ObMicroBlockDesMeta &des_meta,
       const ObLogicMicroBlockId &logic_micro_id,
@@ -498,6 +503,7 @@ public:
   virtual ~ObIndexMicroBlockCache();
   int init(const char *cache_name);
   int load_block(
+      storage_io::BlockOwner &block_file,
       const ObMicroBlockId &micro_block_id,
       const ObMicroBlockDesMeta &des_meta,
       const ObLogicMicroBlockId &logic_micro_id,

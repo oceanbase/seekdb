@@ -28,6 +28,8 @@
 #include "storage/tablet/ob_tablet_member_wrapper.h"
 #include "storage/tablet/ob_tablet_full_medium_info.h"
 
+namespace storage_io { class BlockOwner; }
+
 namespace oceanbase
 {
 namespace common
@@ -74,11 +76,13 @@ public:
   void reset();
   int init_for_first_creation();
   int init_for_mds_table_dump(
+      storage_io::BlockOwner &block_file,
       common::ObIAllocator &allocator,
       const ObTabletMdsData &mds_table_data,
       const ObTabletMdsData &base_data,
       const int64_t finish_medium_scn);
   int init_for_evict_medium_info(
+      storage_io::BlockOwner &block_file,
       common::ObIAllocator &allocator,
       const ObTabletMdsData &other,
       const int64_t finish_medium_scn,
@@ -97,15 +101,18 @@ public:
                K_(tablet_status_cache));
 public:
   static int load_mds_dump_kv(
+      storage_io::BlockOwner &block_file,
       common::ObIAllocator &allocator,
       const ObTabletComplexAddr<mds::MdsDumpKV> &complex_addr,
       mds::MdsDumpKV *&kv);
   template<typename ARRAY_STRUCT>
   static int load_array(
+      storage_io::BlockOwner &block_file,
       common::ObIAllocator &allocator,
       const ObTabletComplexAddr<ARRAY_STRUCT> &complex_addr,
       ARRAY_STRUCT *&list);
   static int load_auto_inc_seq(
+      storage_io::BlockOwner &block_file,
       common::ObIAllocator &allocator,
       const ObTabletComplexAddr<ObTabletAutoincSeq> &complex_addr,
       ObTabletAutoincSeq *&auto_inc_seq);
@@ -131,29 +138,35 @@ private:
       const ObTabletStatus::Status &tablet_status,
       const ObTabletMdsUserDataType &data_type);
   static int init_single_complex_addr(
+      storage_io::BlockOwner &block_file,
       common::ObIAllocator &allocator,
       const ObTabletComplexAddr<mds::MdsDumpKV> &src_addr,
       ObTabletComplexAddr<mds::MdsDumpKV> &dst_addr);
   static int init_single_complex_addr(
+      storage_io::BlockOwner &block_file,
       common::ObIAllocator &allocator,
       const ObTabletComplexAddr<ObTabletAutoincSeq> &src_addr,
       ObTabletComplexAddr<ObTabletAutoincSeq> &dst_addr);
   static int init_single_complex_addr(
+      storage_io::BlockOwner &block_file,
       common::ObIAllocator &allocator,
       const ObTabletComplexAddr<ObTabletDumpedMediumInfo> &src_addr,
       const int64_t finish_medium_scn,
       ObTabletComplexAddr<ObTabletDumpedMediumInfo> &dst_addr);
   static int init_single_complex_addr(
+      storage_io::BlockOwner &block_file,
       common::ObIAllocator &allocator,
       const ObTabletComplexAddr<mds::MdsDumpKV> &mds_table_data,
       const ObTabletComplexAddr<mds::MdsDumpKV> &base_data,
       ObTabletComplexAddr<mds::MdsDumpKV> &fused_data);
   static int init_single_complex_addr(
+      storage_io::BlockOwner &block_file,
       common::ObIAllocator &allocator,
       const ObTabletComplexAddr<ObTabletAutoincSeq> &mds_table_data,
       const ObTabletComplexAddr<ObTabletAutoincSeq> &base_data,
       ObTabletComplexAddr<ObTabletAutoincSeq> &fused_data);
   static int init_single_complex_addr(
+      storage_io::BlockOwner &block_file,
       common::ObIAllocator &allocator,
       const ObTabletComplexAddr<ObTabletDumpedMediumInfo> &mds_table_data,
       const ObTabletComplexAddr<ObTabletDumpedMediumInfo> &base_data,
@@ -161,6 +174,7 @@ private:
       ObTabletComplexAddr<ObTabletDumpedMediumInfo> &fused_data);
   template<typename ARRAY_STRUCT, typename ITEM>
   static int read_items(
+      storage_io::BlockOwner &block_file,
       const ObMetaDiskAddr &addr,
       ARRAY_STRUCT &input_array_struct,
       common::ObIArray<ITEM*> &array);

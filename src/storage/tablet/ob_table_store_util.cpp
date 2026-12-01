@@ -16,7 +16,6 @@
 
 #define USING_LOG_PREFIX STORAGE
 
-#include "storage/blocksstable/ob_block_manager.h"
 #include "ob_table_store_util.h"
 #include "storage/blocksstable/ob_sstable.h"
 #include "storage/ddl/ob_tablet_ddl_kv.h"
@@ -243,6 +242,7 @@ int ObSSTableArray::serialize(char *buf, const int64_t buf_len, int64_t &pos) co
 }
 
 int ObSSTableArray::deserialize(
+    storage_io::BlockOwner &block_file,
     ObArenaAllocator &allocator,
     const char *buf,
     const int64_t data_len,
@@ -260,7 +260,7 @@ int ObSSTableArray::deserialize(
     ret = OB_ERR_UNEXPECTED;
   }
   if (OB_FAIL(ret) || cnt_ <= 0) {
-  } else if (OB_FAIL(inner_deserialize_tables(allocator, buf, data_len, pos))) {
+  } else if (OB_FAIL(inner_deserialize_tables(block_file, allocator, buf, data_len, pos))) {
   }
 
   if (OB_FAIL(ret)) {
@@ -272,6 +272,7 @@ int ObSSTableArray::deserialize(
 }
 
 int ObSSTableArray::inner_deserialize_tables(
+    storage_io::BlockOwner &block_file,
     ObArenaAllocator &allocator,
     const char *buf,
     const int64_t data_len,
@@ -288,7 +289,7 @@ int ObSSTableArray::inner_deserialize_tables(
     sstable_array_ = reinterpret_cast<ObSSTable **>(tmp_buf);
 
     for (int64_t i = 0; OB_SUCC(ret) && i < cnt_; ++i) {
-      if (OB_FAIL(deserialize_table(allocator, buf, data_len, pos, sstable_array_[i]))) {
+      if (OB_FAIL(deserialize_table(block_file, allocator, buf, data_len, pos, sstable_array_[i]))) {
       }
     }
   }
@@ -297,6 +298,7 @@ int ObSSTableArray::inner_deserialize_tables(
 
 template<class T>
 int ObSSTableArray::deserialize_table(
+    storage_io::BlockOwner &block_file,
     ObArenaAllocator &allocator,
     const char *buf,
     const int64_t data_len,
@@ -310,6 +312,7 @@ int ObSSTableArray::deserialize_table(
   } else {
     T *table = nullptr;
     table = new (tmp_buf) T;
+    table->bind_block_file(block_file);
     if (OB_FAIL(table->deserialize(allocator, buf, data_len, pos))) {
     } else {
       sstable = table;
@@ -848,6 +851,7 @@ bool ObTableStoreUtil::check_intersect_by_scn_range(const ObITable &a, const ObI
 
 
 int ObCacheSSTableHelper::load_sstable(
+    storage_io::BlockOwner &block_file,
     const ObMetaDiskAddr &addr,
     ObStorageMetaHandle &handle)
 {
@@ -858,7 +862,7 @@ int ObCacheSSTableHelper::load_sstable(
   } else {
     ObStorageMetaCache &meta_cache = OB_STORE_CACHE.get_storage_meta_cache();
     ObStorageMetaKey meta_key(addr);
-    if (OB_FAIL(meta_cache.get_meta(ObStorageMetaValue::MetaType::SSTABLE, meta_key, handle, nullptr))) {
+    if (OB_FAIL(meta_cache.get_meta(block_file, ObStorageMetaValue::MetaType::SSTABLE, meta_key, handle, nullptr))) {
     }
   }
   return ret;
@@ -875,7 +879,7 @@ int ObCacheSSTableHelper::load_sstable_on_demand(
     // sstable is already loaded, life time guaranteed by table store.
     loaded_sstable = &orig_sstable;
     loaded_sstable_handle = table_store_handle;
-  } else if (OB_FAIL(load_sstable(orig_sstable.get_addr(), loaded_sstable_handle))) {
+  } else if (OB_FAIL(load_sstable(orig_sstable.block_file(), orig_sstable.get_addr(), loaded_sstable_handle))) {
   } else if (OB_FAIL(loaded_sstable_handle.get_sstable(loaded_sstable))) {
   }
   return ret;
@@ -903,7 +907,7 @@ int ObCacheSSTableHelper::try_cache_local_sstable_meta(
         ret = OB_ERR_UNEXPECTED;
       } else if (array_sstable->is_loaded()) {
         // sstable is already loaded to memory
-      } else if (OB_FAIL(ObCacheSSTableHelper::load_sstable(array_sstable->get_addr(), sstable_handle))) {
+      } else if (OB_FAIL(ObCacheSSTableHelper::load_sstable(array_sstable->block_file(), array_sstable->get_addr(), sstable_handle))) {
       } else if (OB_FAIL(sstable_handle.get_sstable(loaded_sstable))) {
       } else if (OB_FAIL(ObCacheSSTableHelper::cache_local_sstable_meta(
           allocator,
@@ -1020,7 +1024,7 @@ int ObCacheSSTableHelper::batch_cache_sstable_meta(
       ret = OB_ERR_UNEXPECTED;
     } else if (OB_UNLIKELY(0 == cache_keys.count())) {
     } else if (OB_FAIL(OB_STORE_CACHE.get_storage_meta_cache().batch_get_meta_and_bypass_cache(
-        meta_types, cache_keys, safe_allocator, cache_handles))) {
+        sstables.at(0)->block_file(), meta_types, cache_keys, safe_allocator, cache_handles))) {
     } else if (OB_FAIL(batch_cache_sstable_meta_(allocator, remain_size, sstables, cache_handles))) {
     }
   }

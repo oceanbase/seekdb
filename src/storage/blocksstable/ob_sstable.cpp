@@ -16,7 +16,6 @@
 
 #define USING_LOG_PREFIX STORAGE
 
-#include "storage/blocksstable/ob_block_manager.h"
 #include "ob_sstable.h"
 #include "share/rc/ob_server_runtime.h"
 #include "storage/access/ob_sstable_multi_version_row_iterator.h"
@@ -25,7 +24,6 @@
 #include "storage/access/ob_sstable_row_getter.h"
 #include "storage/access/ob_sstable_row_multi_getter.h"
 #include "storage/ob_all_micro_block_range_iterator.h"
-#include "storage/blocksstable/ob_block_manager.h"
 #include "storage/blocksstable/ob_shared_macro_block_manager.h"
 #include "storage/blocksstable/index_block/ob_sstable_index_scanner.h"
 #include "storage/ddl/ob_tablet_ddl_kv.h"
@@ -221,9 +219,9 @@ public:
     }
   }
 
-  int hold(rust::Slice<const storage_io::BlockMember> members)
+  int hold(const storage_io::BlockOwner &block_file, rust::Slice<const storage_io::BlockMember> members)
   {
-    return OB_SERVER_BLOCK_MGR.hold_blocks(members, *physical_);
+    return convert_block_status(block_file.hold_blocks(members, *physical_));
   }
 
   int track_shared_block(const MacroBlockId &id, int64_t bytes)
@@ -825,6 +823,7 @@ int ObSSTable::deep_copy(char *buf, const int64_t buf_len, ObIStorageMetaObj *&v
     int64_t pos = sizeof(ObSSTable);
     pvalue->key_ = key_;
     pvalue->addr_ = addr_;
+    pvalue->block_file_ = block_file_;
     pvalue->meta_cache_ = meta_cache_;
     pvalue->valid_for_reading_ = valid_for_reading_;
     if (is_loaded()) {
@@ -957,7 +956,7 @@ int ObSSTable::deserialize(common::ObArenaAllocator &allocator,
       if (OB_ISNULL(meta_buf = static_cast<char *>(allocator.alloc(sizeof(ObSSTableMeta))))) {
         ret = OB_ALLOCATE_MEMORY_FAILED;
       } else if (FALSE_IT(meta_ = new (meta_buf) ObSSTableMeta())) {
-      } else if (OB_FAIL(meta_->deserialize(allocator, buf, data_len, pos))) {
+      } else if (OB_FAIL(meta_->deserialize(block_file(), allocator, buf, data_len, pos))) {
       } else if (OB_UNLIKELY(!meta_->is_valid())) {
         ret = OB_ERR_UNEXPECTED;
       } else if (OB_FAIL(ObSSTableMetaCompactUtil::fix_filled_tx_scn_value_for_compact(key_, meta_->get_basic_meta().filled_tx_scn_))) {
@@ -1140,7 +1139,7 @@ int ObSSTable::hold_blocks(const ObTabletCreateSSTableParam &param)
     std::unique_ptr<SSTableBlockHold> hold(new (std::nothrow) SSTableBlockHold());
     if (!hold) {
       ret = OB_ALLOCATE_MEMORY_FAILED;
-    } else if (OB_FAIL(hold->hold({members.get_data(), static_cast<size_t>(members.count())}))) {
+    } else if (OB_FAIL(hold->hold(block_file(), {members.get_data(), static_cast<size_t>(members.count())}))) {
     } else if (shared && OB_FAIL(hold->track_shared_block(param.data_block_ids_.at(0), get_macro_read_size()))) {
     }
     if (OB_SUCC(ret)) {
@@ -1287,9 +1286,9 @@ int ObSSTable::get_meta(
     ObStorageMetaValue::MetaType meta_type = ObStorageMetaValue::MetaType::SSTABLE;
     const bool bypass_cache = nullptr != allocator;
     if (!bypass_cache) {
-      if (OB_FAIL(meta_cache.get_meta(meta_type, meta_key, meta_handle.handle_, nullptr))) {
+      if (OB_FAIL(meta_cache.get_meta(block_file(), meta_type, meta_key, meta_handle.handle_, nullptr))) {
       }
-    } else if (OB_FAIL(meta_cache.bypass_get_meta(meta_type, meta_key, *allocator, meta_handle.handle_))) {
+    } else if (OB_FAIL(meta_cache.bypass_get_meta(block_file(), meta_type, meta_key, *allocator, meta_handle.handle_))) {
     }
     if (FAILEDx(meta_handle.handle_.get_value(value))) {
     } else if (OB_ISNULL(value)) {
@@ -1324,7 +1323,7 @@ int ObSSTable::bypass_load_meta(common::ObArenaAllocator &allocator)
     ObSSTable *sstable_ptr = nullptr;
     ObStorageMetaKey meta_key(addr_);
     ObStorageMetaValue::MetaType meta_type = ObStorageMetaValue::MetaType::SSTABLE;
-    if (OB_FAIL(meta_cache.bypass_get_meta(meta_type, meta_key, safe_allocator, meta_handle.handle_))) {
+    if (OB_FAIL(meta_cache.bypass_get_meta(block_file(), meta_type, meta_key, safe_allocator, meta_handle.handle_))) {
     } else if (OB_FAIL(meta_handle.handle_.get_value(value))) {
     } else if (OB_ISNULL(value)) {
       ret = OB_ERR_UNEXPECTED;
@@ -1354,7 +1353,7 @@ int ObSSTable::init_sstable_meta(
     if (OB_ISNULL(buf)) {
       ret = OB_ALLOCATE_MEMORY_FAILED;
     } else if (FALSE_IT(meta_ = new (buf) ObSSTableMeta())) {
-    } else if (OB_FAIL(meta_->init(param, *allocator))) {
+    } else if (OB_FAIL(meta_->init(block_file(), param, *allocator))) {
     } else if (OB_FAIL(meta_->transform_root_block_extra_buf(*allocator))) {
     } else if (OB_FAIL(meta_cache_.init(meta_, is_multi_version_table()))) {
     }

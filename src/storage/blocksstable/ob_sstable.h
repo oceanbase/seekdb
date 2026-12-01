@@ -126,6 +126,8 @@ class ObSSTable : public ObITable, public ObIStorageMetaObj
 {
 public:
   ObSSTable();
+  void bind_block_file(storage_io::BlockOwner &block_file) { block_file_ = &block_file; }
+  storage_io::BlockOwner &block_file() const { return *block_file_; }
   virtual ~ObSSTable();
 
   // From 4.2, the SSTable object reference count will be abandoned. Otherwise, when SSTable
@@ -367,6 +369,7 @@ protected:
   bool valid_for_reading_;
   bool is_tmp_sstable_;
   std::unique_ptr<SSTableBlockHold> block_hold_;
+  storage_io::BlockOwner *block_file_ = nullptr;
   // serialized
   blocksstable::ObSSTableMeta *meta_;
   DISALLOW_COPY_AND_ASSIGN(ObSSTable);

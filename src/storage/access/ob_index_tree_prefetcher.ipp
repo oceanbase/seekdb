@@ -371,6 +371,7 @@ inline int ObIndexTreePrefetcher::prefetch_block_data(
     ++access_ctx_->table_store_stat_.block_cache_hit_cnt_;
   } else if (OB_FAIL(ret)) {
   } else if (OB_FAIL(access_ctx_->micro_block_handle_mgr_.get_micro_block_handle(
+                         sstable_->block_file(),
                          access_ctx_,
                          index_block_info,
                          is_data,
@@ -592,6 +593,7 @@ inline int ObIndexTreeMultiPrefetcher::multi_prefetch()
              && ObSSTableMicroBlockState::NEED_SYNC_IO != read_handle.micro_handle_->block_state_))) {
           ret = OB_ERR_UNEXPECTED;
         } else if (OB_FAIL(access_ctx_->micro_block_handle_mgr_.get_micro_block_handle(
+                         sstable_->block_file(),
                     access_ctx_,
                     cur_index_info,
                     cur_index_info.is_data_block(),
@@ -1609,6 +1611,7 @@ inline int ObIndexTreeMultiPassPrefetcher<DATA_PREFETCH_DEPTH, INDEX_PREFETCH_DE
   int ret = OB_SUCCESS;
   if (multi_io_params_.count() > 0) {
     if (OB_FAIL(access_ctx_->micro_block_handle_mgr_.prefetch_multi_data_block(
+                sstable_->block_file(),
                 access_ctx_,
                 micro_data_infos_,
                 micro_data_handles_,

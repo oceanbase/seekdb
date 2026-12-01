@@ -254,7 +254,7 @@ int ObSSTableRowWholeScanner::open(
       
 
       if (OB_FAIL(ret)) {
-      } else if (OB_FAIL(scan_handle.macro_io_handle_.async_read(read_info))) {
+      } else if (OB_FAIL(scan_handle.macro_io_handle_.async_read(sstable_->block_file(), read_info))) {
       } else {
         ++prefetch_macro_cursor_;
         is_macro_prefetch_end_ = true;
@@ -387,7 +387,7 @@ int ObSSTableRowWholeScanner::prefetch()
       
 
       if (OB_FAIL(ret)) {
-      } else if (OB_FAIL(scan_handle.macro_io_handle_.async_read(read_info))) {
+      } else if (OB_FAIL(scan_handle.macro_io_handle_.async_read(sstable_->block_file(), read_info))) {
       } else {
         ++prefetch_macro_cursor_;
       }

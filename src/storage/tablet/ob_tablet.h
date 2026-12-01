@@ -278,6 +278,8 @@ public:
   void set_next_tablet(ObTablet* tablet) { next_tablet_ = tablet; }
   ObTablet *get_next_tablet() { return next_tablet_; }
   ObArenaAllocator *get_allocator() const { return allocator_; }
+  void bind_block_file(storage_io::BlockOwner &block_file) { block_file_ = &block_file; }
+  storage_io::BlockOwner &block_file() const { return *block_file_; }
   bool is_empty_shell() const;
   // major merge or medium merge call
   bool is_data_complete() const;
@@ -758,6 +760,7 @@ private:
   ObTableStoreCache table_store_cache_; // no need to serialize, should be initialized after table store is initialized.
                                                              // size: 48B, alignment: 8B
   std::shared_ptr<TabletBlockGroup> block_group_;
+  storage_io::BlockOwner *block_file_ = nullptr;
   bool gc_occupy_flag_;                                      // size: 4B, alignment: 1B
   bool is_inited_;                                           // size: 4B, alignment: 1B
   const bool is_external_tablet_;                                  // size: 4B, alignment: 1B

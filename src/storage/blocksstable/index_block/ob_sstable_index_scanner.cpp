@@ -211,7 +211,8 @@ int ObSSTableIndexBlockLevelScanner::prefetch_root_block(ObSSTable &sstable)
   return ret;
 }
 
-int ObSSTableIndexBlockLevelScanner::prefetch_next_index_block(ObSSTableIndexBlockLevelScanner &parent_scanner)
+int ObSSTableIndexBlockLevelScanner::prefetch_next_index_block(
+    storage_io::BlockOwner &block_file, ObSSTableIndexBlockLevelScanner &parent_scanner)
 {
   int ret = OB_SUCCESS;
   ObMicroIndexInfo idx_block_row;
@@ -236,11 +237,12 @@ int ObSSTableIndexBlockLevelScanner::prefetch_next_index_block(ObSSTableIndexBlo
     ObIndexMicroBlockCache &index_block_cache = ObStorageCacheSuite::get_instance().get_index_block_cache();
     prefetch_handle.reset();
     prefetch_handle.allocator_ = io_allocator_;
+    prefetch_handle.block_file_ = &block_file;
     if (OB_FAIL(index_block_cache.get_cache_block(key, prefetch_handle.cache_handle_))) {
       // prefetch on cache miss
       if (OB_UNLIKELY(OB_ENTRY_NOT_EXIST != ret)) {
       } else if (OB_FAIL(index_block_cache.prefetch(
-          idx_block_row.get_macro_id(),
+          block_file, idx_block_row.get_macro_id(),
           idx_block_row,
           use_block_cache_,
           prefetch_handle.io_handle_,
@@ -503,7 +505,7 @@ int ObSSTableIndexScanner::advance_to(const ObDatumRowkey &rowkey, const bool in
           ret = OB_ERR_UNEXPECTED;
         } else if (!curr_scanner->can_prefetch_next_block() || parent_scanner->is_iter_end()) {
           // skip prefetch
-        } else if (OB_FAIL(curr_scanner->prefetch_next_index_block(*parent_scanner))) {
+        } else if (OB_FAIL(curr_scanner->prefetch_next_index_block(sstable_->block_file(), *parent_scanner))) {
         }
       }
     }
@@ -523,7 +525,7 @@ int ObSSTableIndexScanner::try_prefetch()
     }
 
     while (OB_SUCC(ret) && curr_scanner->can_prefetch_next_block() && !parent_scanner->is_iter_end()) {
-      if (OB_FAIL(curr_scanner->prefetch_next_index_block(*parent_scanner))) {
+      if (OB_FAIL(curr_scanner->prefetch_next_index_block(sstable_->block_file(), *parent_scanner))) {
       }
     }
   }
@@ -579,7 +581,7 @@ int ObSSTableIndexScanner::init_level_scanners(
     } else if (0 == i) {
       if (OB_FAIL(level_scanner->prefetch_root_block(sstable))) {
       }
-    } else if (OB_FAIL(level_scanner->prefetch_next_index_block(*level_scanners_.at(i - 1)))) {
+    } else if (OB_FAIL(level_scanner->prefetch_next_index_block(sstable_->block_file(), *level_scanners_.at(i - 1)))) {
     }
   }
 

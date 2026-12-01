@@ -22,6 +22,8 @@
 #include "lib/allocator/ob_allocator.h"
 #include "lib/oblog/ob_log.h"
 
+namespace storage_io { class BlockOwner; }
+
 namespace oceanbase
 {
 namespace common
@@ -43,6 +45,7 @@ public:
   static void free(common::ObIAllocator &allocator, T *&ptr);
 
   static int read_from_addr(
+    storage_io::BlockOwner &block_file,
     common::ObArenaAllocator &allocator,
     const ObMetaDiskAddr &meta_addr,
     char *&buf,
@@ -75,6 +78,8 @@ void ObTabletObjLoadHelper::free(common::ObIAllocator &allocator, T *&ptr)
   }
 }
 } // namespace storage
-} // namespace oceanbase
+} // namespace storage_io { class BlockOwner; }
+
+namespace oceanbase
 
 #endif // OCEANBASE_STORAGE_OB_TABLET_OBJ_LOAD_HELPER

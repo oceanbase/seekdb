@@ -526,6 +526,7 @@ int ObTabletPointerMap::get_meta_obj_with_external_memory(
     } else {
       bool need_free_obj = false;
       ObTablet *t = new (buf) ObTablet(true /*is_external_tablet*/);
+      t->bind_block_file(t_ptr->obj_.t3m_->block_file());
       do {
         t->reset();
         if (CLICK_FAIL(load_meta_obj(key, t_ptr, allocator, disk_addr, t))) {

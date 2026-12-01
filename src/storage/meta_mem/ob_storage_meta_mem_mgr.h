@@ -180,10 +180,11 @@ private:
   static const int64_t DEFAULT_TABLET_CNT_PER_GB = 20000;
 
 private:
-  explicit ObStorageMetaMemMgr();
+  explicit ObStorageMetaMemMgr(storage_io::BlockOwner &block_file);
 public:
   ~ObStorageMetaMemMgr();
-  static int server_module_new(ObStorageMetaMemMgr *&meta_mem_mgr);
+  static int server_module_new(storage_io::BlockOwner &block_file, ObStorageMetaMemMgr *&meta_mem_mgr);
+  storage_io::BlockOwner &block_file() const { return block_file_; }
 
   int init();
   int start();
@@ -473,6 +474,7 @@ private:
   common::SpinRWLock wash_lock_;
   TryWashTabletFunc wash_func_;
   ObBucketLock bucket_lock_;
+  storage_io::BlockOwner &block_file_;
   ObFullTabletCreator full_tablet_creator_;
   ObTabletPointerMap tablet_map_;
   ObFlyingTabletPointerMap flying_tablet_map_;

@@ -535,7 +535,7 @@ int ObTabletPersister::persist_and_fill_tablet(
   }
 
   if (OB_FAIL(ret)) {
-  } else if (OB_FAIL(linked_writer.init(false, ObMemAttr("ObjLinkWriter")))) {
+  } else if (OB_FAIL(linked_writer.init(old_tablet.block_file(), false, ObMemAttr("ObjLinkWriter")))) {
   } else if (OB_FAIL(tablet_macro_info.init(allocator_, block_info_set, &linked_writer))) {
   } else {
     arg.tablet_macro_info_addr_.set_none_addr();
@@ -1262,7 +1262,7 @@ int ObTabletPersister::load_table_store(
     read_info.io_desc_.set_mode(ObIOMode::READ);
     read_info.io_timeout_ms_ = config::_data_storage_io_timeout() / 1000;
     if (OB_FAIL(multi_stats_.acquire_stats("load_table_store", time_stats))) {
-    } else if (OB_FAIL(ObObjectReaderWriter::async_read(read_info, io_handle))) {
+    } else if (OB_FAIL(ObObjectReaderWriter::async_read(tablet.block_file(), read_info, io_handle))) {
     } else if (OB_FAIL(io_handle.wait())) {
     } else if (FALSE_IT(time_stats->click("read_io"))) {
     } else if (OB_FAIL(io_handle.get_data(io_allocator, io_buf, buf_len))) {

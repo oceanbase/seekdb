@@ -86,6 +86,7 @@ public:
   int64_t get_serialize_size() const;
   int serialize(char *buf, const int64_t buf_len, int64_t &pos) const;
   int deserialize(
+      storage_io::BlockOwner &block_file,
       ObArenaAllocator &allocator,
       const char *buf,
       const int64_t data_len,
@@ -110,12 +111,14 @@ private:
       const int64_t start_pos,
       const int64_t end_pos);
   int inner_deserialize_tables(
+      storage_io::BlockOwner &block_file,
       ObArenaAllocator &allocator,
       const char *buf,
       const int64_t data_len,
       int64_t &pos);
   template <class T = blocksstable::ObSSTable>
   int deserialize_table(
+      storage_io::BlockOwner &block_file,
       ObArenaAllocator &allocator,
       const char *buf,
       const int64_t data_len,
@@ -262,6 +265,7 @@ struct ObCacheSSTableHelper
 public:
   // Load sstable with @addr, loaded object lifetime guaranteed by @handle
   static int load_sstable(
+    storage_io::BlockOwner &block_file,
     const ObMetaDiskAddr &addr,
     ObStorageMetaHandle &handle);
 

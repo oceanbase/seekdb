@@ -35,6 +35,7 @@ ObSSTableSecMetaIterator::ObSSTableSecMetaIterator()
 
 void ObSSTableSecMetaIterator::reset()
 {
+  block_file_ = nullptr;
   rowkey_read_info_ = nullptr;
   
   sstable_meta_hdl_.reset();
@@ -87,6 +88,7 @@ int ObSSTableSecMetaIterator::open(
     is_inited_ = true;
   } else if (OB_FAIL(sstable.get_meta(sstable_meta_hdl_))) {
   } else {
+    block_file_ = &sstable.block_file();
     rowkey_read_info_ = &rowkey_read_info;
     
     prefetch_flag_.set_not_use_block_cache();
@@ -449,6 +451,7 @@ int ObSSTableSecMetaIterator::get_micro_block(
 {
   int ret = OB_SUCCESS;
   data_handle.reset();
+  data_handle.block_file_ = block_file_;
   ObTabletHandle tablet_handle;
   const int64_t nested_offset =
       sstable_meta_hdl_.get_sstable_meta().get_macro_info().get_nested_offset();
@@ -472,7 +475,7 @@ int ObSSTableSecMetaIterator::get_micro_block(
         data_handle.allocator_ = &io_allocator_;
         // TODO: @saitong.zst not safe here, remove tablet_handle from SecMeta prefetch interface, disable cache decoders
         if (OB_FAIL(block_cache_->prefetch(
-            macro_id,
+            *block_file_, macro_id,
             idx_info,
             prefetch_flag_.is_use_block_cache(),
             data_handle.io_handle_,

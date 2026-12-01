@@ -375,7 +375,7 @@ int ObIndexBlockTreeTraverser::PathNodeCaches::get(const int64_t level,
     }
 
     if (OB_FAIL(ret)) {
-    } else if (OB_FAIL(prefetch(*micro_index_info, cache_node->micro_handle_))) {
+    } else if (OB_FAIL(prefetch(traverser.get_sstable()->block_file(), *micro_index_info, cache_node->micro_handle_))) {
     } else if (OB_FAIL(cache_node->micro_handle_.get_micro_block_data(
                    nullptr, cache_node->micro_data_, micro_index_info->is_data_block()))) {
     } else if (!micro_index_info->is_data_block()
@@ -393,7 +393,7 @@ int ObIndexBlockTreeTraverser::PathNodeCaches::get(const int64_t level,
   return ret;
 }
 
-int ObIndexBlockTreeTraverser::PathNodeCaches::prefetch(const ObMicroIndexInfo &micro_index_info,
+int ObIndexBlockTreeTraverser::PathNodeCaches::prefetch(storage_io::BlockOwner &block_file, const ObMicroIndexInfo &micro_index_info,
                                                         ObMicroBlockDataHandle &micro_handle)
 {
   int ret = OB_SUCCESS;
@@ -401,6 +401,7 @@ int ObIndexBlockTreeTraverser::PathNodeCaches::prefetch(const ObMicroIndexInfo &
   bool found = false;
   micro_handle.reset();
   micro_handle.allocator_ = &allocator_;
+  micro_handle.block_file_ = &block_file;
 
   ObMicroBlockCacheKey key(micro_index_info);
   ObIMicroBlockCache *cache
@@ -422,7 +423,7 @@ int ObIndexBlockTreeTraverser::PathNodeCaches::prefetch(const ObMicroIndexInfo &
 
   if (OB_SUCC(ret) && !found) {
     if (OB_FAIL(micro_index_info.row_header_->fill_micro_des_meta(micro_handle.des_meta_))) {
-    } else if (OB_FAIL(cache->prefetch(micro_index_info.get_macro_id(),
+    } else if (OB_FAIL(cache->prefetch(block_file, micro_index_info.get_macro_id(),
                                        micro_index_info,
                                        /* use_cache */ true,
                                        micro_handle.io_handle_,

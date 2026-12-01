@@ -148,11 +148,12 @@ int ObStorageMetaMemMgr::TabletGCQueue::push(ObTablet *tablet)
   return ret;
 }
 
-ObStorageMetaMemMgr::ObStorageMetaMemMgr()
+ObStorageMetaMemMgr::ObStorageMetaMemMgr(storage_io::BlockOwner &block_file)
   : wash_lock_(common::ObLatchIds::STORAGE_META_MEM_MGR_LOCK),
     wash_func_(*this),
     bucket_lock_(),
-    full_tablet_creator_(),
+    block_file_(block_file),
+    full_tablet_creator_(*this),
     tablet_map_(),
     flying_tablet_map_(FLYING_TABLET_THRESHOLD),
     external_tablet_cnt_map_(),
@@ -186,12 +187,13 @@ ObStorageMetaMemMgr::~ObStorageMetaMemMgr()
   destroy();
 }
 
-int ObStorageMetaMemMgr::server_module_new(ObStorageMetaMemMgr *&meta_mem_mgr)
+int ObStorageMetaMemMgr::server_module_new(
+    storage_io::BlockOwner &block_file, ObStorageMetaMemMgr *&meta_mem_mgr)
 {
   int ret = OB_SUCCESS;
 
 
-  meta_mem_mgr = OB_NEW(ObStorageMetaMemMgr, ObMemAttr("MetaMemMgr"));
+  meta_mem_mgr = OB_NEW(ObStorageMetaMemMgr, ObMemAttr("MetaMemMgr"), block_file);
   if (OB_ISNULL(meta_mem_mgr)) {
     ret = OB_ALLOCATE_MEMORY_FAILED;
   }
@@ -1112,6 +1114,7 @@ int ObStorageMetaMemMgr::create_tmp_tablet(
     STORAGE_LOG(WARN, "fail to allocate memory", K(ret), KP(buf));
   } else {
     tablet_handle.set_obj(new (buf) ObTablet(), &allocator, this);
+    tablet_handle.get_obj()->bind_block_file(block_file_);
     tablet_handle.set_wash_priority(priority);
     tablet_handle.get_obj()->set_allocator(&allocator);
     tablet_handle.disallow_copy_and_assign();
@@ -1189,6 +1192,7 @@ int ObStorageMetaMemMgr::acquire_tablet(
     ret = OB_ERR_UNEXPECTED;
   } else {
     ObMetaObjBufferHelper::new_meta_obj(buf, meta_obj.ptr_);
+    meta_obj.ptr_->bind_block_file(block_file_);
     tablet_handle.set_obj(meta_obj);
     SpinWLockGuard guard(wash_lock_);
     if (OB_UNLIKELY(!header->add_last(static_cast<ObMetaObjBufferNode *>(buf)))) {
@@ -1218,6 +1222,7 @@ int ObStorageMetaMemMgr::acquire_tablet(ObIStorageMetaObjPool *pool, ObTablet *&
     ret = OB_ERR_UNEXPECTED;
   } else {
     ObMetaObjBufferHelper::new_meta_obj(buf, tablet);
+    tablet->bind_block_file(block_file_);
     SpinWLockGuard guard(wash_lock_);
     if (OB_UNLIKELY(!header->add_last(static_cast<ObMetaObjBufferNode *>(buf)))) {
       ret = OB_ERR_UNEXPECTED;
@@ -1245,6 +1250,7 @@ int ObStorageMetaMemMgr::acquire_tmp_tablet(
     STORAGE_LOG(WARN, "fail to allocate memory", K(ret), KP(buf));
   } else {
     tablet_handle.set_obj(new (buf) ObTablet(), &allocator, this);
+    tablet_handle.get_obj()->bind_block_file(block_file_);
     tablet_handle.set_wash_priority(priority);
     tablet_handle.get_obj()->set_allocator(&allocator);
     tablet_handle.disallow_copy_and_assign();
