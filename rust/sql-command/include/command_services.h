@@ -62,6 +62,15 @@ AccountCatalogSnapshot read_account_catalog(const ObResolverParams &ctx,
 AccountUpdateResult apply_account_lock(const ObExecContext &ctx,
     rust::Slice<const AccountLookup> accounts, bool locked) noexcept;
 
+enum class TransitionOperation : uint8_t;
+struct FreezeResult;
+struct TracepointRequest;
+int32_t minor_freeze(const ObExecContext &ctx, uint64_t tablet_id) noexcept;
+FreezeResult major_freeze(const ObExecContext &ctx) noexcept;
+int32_t tablet_major_freeze(const ObExecContext &ctx, uint64_t tablet_id) noexcept;
+int32_t transition_role(TransitionOperation operation, bool verify) noexcept;
+int32_t set_tracepoint(const ObExecContext &ctx, TracepointRequest request) noexcept;
+
 int32_t suspend_merge(const ObExecContext &ctx) noexcept;
 int32_t resume_merge(const ObExecContext &ctx) noexcept;
 int32_t clear_merge_error(const ObExecContext &ctx) noexcept;

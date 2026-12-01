@@ -36,24 +36,6 @@ using namespace share;
 using namespace share::schema;
 namespace sql
 {
-int ObFreezeResolver::resolve(const peg::Node &statement)
-{
-  int ret = OB_SUCCESS;
-  ObFreezeStmt *stmt = nullptr;
-  if (OB_ISNULL(session_info_)) ret = OB_ERR_UNEXPECTED;
-  else if (OB_ISNULL(stmt = create_stmt<ObFreezeStmt>())) ret = OB_ALLOCATE_MEMORY_FAILED;
-  else {
-    stmt->set_major_freeze(peg::freeze_is_major(statement));
-    const auto &tablet = peg::freeze_tablet_id(statement);
-    if (tablet.kind() != peg::NodeKind::Missing) {
-      uint64_t id = 0;
-      OZ(ObResolverUtils::resolve_unsigned_integer(tablet, "TABLET_ID", id));
-      OX(stmt->get_tablet_id() = id);
-    }
-  }
-  return ret;
-}
-
 int RustManagementResolver::resolve(const peg::Node &statement)
 {
   int ret = OB_SUCCESS;
@@ -66,6 +48,14 @@ int RustManagementResolver::resolve(const peg::Node &statement)
   } else if (status == command::ManagementBindStatus::ManualIoCalibrationUnsupported) {
     ret = OB_NOT_SUPPORTED;
     LOG_USER_ERROR(OB_NOT_SUPPORTED, "manual I/O calibration");
+  } else if (status == command::ManagementBindStatus::InvalidTablet) {
+    ret = OB_INVALID_ARGUMENT;
+    _LOG_USER_MSG(USER_ERROR, OB_INVALID_ARGUMENT, "%s requires an unsigned integer", "TABLET_ID");
+  } else if (status == command::ManagementBindStatus::MixedTracepointSelectors) {
+    ret = OB_NOT_SUPPORTED;
+    LOG_USER_ERROR(OB_NOT_SUPPORTED, "Setting tp_no and tp_name simultaneously is");
+  } else if (status == command::ManagementBindStatus::InvalidTracepointNumber) {
+    ret = OB_INVALID_ARGUMENT;
   } else if (status != command::ManagementBindStatus::Bound) {
     ret = OB_ERR_UNEXPECTED;
   } else if (OB_FAIL(statement_type(statement, type))) {
@@ -81,21 +71,6 @@ int RustManagementResolver::resolve(const peg::Node &statement)
 int FlushDagWarningsResolver::resolve(const peg::Node &statement)
 {
   return create_stmt<ObFlushDagWarningsStmt>() == nullptr ? OB_ALLOCATE_MEMORY_FAILED : OB_SUCCESS;
-}
-
-int SwitchRoleResolver::resolve(const peg::Node &statement)
-{
-  int ret = OB_SUCCESS;
-  ObSwitchRoleStmt *stmt = create_stmt<ObSwitchRoleStmt>();
-  stmt::StmtType type = stmt::T_NONE;
-  if (OB_ISNULL(stmt)) {
-    ret = OB_ALLOCATE_MEMORY_FAILED;
-  } else {
-    OZ(statement_type(statement, type));
-    OX(stmt->set_stmt_type(type));
-    OX(stmt->set_verify(peg::role_switch_verify(statement)));
-  }
-  return ret;
 }
 
 int ObFlushCacheResolver::resolve(const peg::Node &statement)
@@ -255,51 +230,5 @@ int ObResetConfigResolver::resolve(const peg::Node &statement)
   return ret;
 }
 
-int ObSetTPResolver::resolve(const peg::Node &statement)
-{
-  int ret = OB_SUCCESS;
-  ObSetTPStmt *stmt = create_stmt<ObSetTPStmt>();
-  if (OB_ISNULL(stmt)) ret = OB_ALLOCATE_MEMORY_FAILED;
-  else {
-    auto &parameter = stmt->get_param();
-    for (const auto &option : peg::tracepoint_options(statement)) {
-      if (OB_FAIL(ret)) break;
-      const auto &value = peg::tracepoint_value(option);
-      if (option.kind() == peg::NodeKind::TracepointName) {
-        if (parameter.event_no_ != 0) {
-          ret = OB_NOT_SUPPORTED;
-          LOG_USER_ERROR(OB_NOT_SUPPORTED, "Setting tp_no and tp_name simultaneously is");
-        } else {
-          const auto value_text = value.text();
-          OZ(ob_write_string(*allocator_, syntax_text(value_text), parameter.event_name_));
-        }
-      } else {
-        const int64_t number = static_cast<int64_t>(peg::integer_literal_value(value));
-        switch (option.kind()) {
-          case peg::NodeKind::TracepointNumber:
-            if (!parameter.event_name_.empty()) {
-              ret = OB_NOT_SUPPORTED;
-              LOG_USER_ERROR(OB_NOT_SUPPORTED, "Setting tp_no and tp_name simultaneously is");
-            } else parameter.event_no_ = number;
-            break;
-          case peg::NodeKind::TracepointOccurrence:
-            if (number > 0) parameter.occur_ = number;
-            else ret = OB_INVALID_ARGUMENT;
-            break;
-          case peg::NodeKind::TracepointFrequency:
-            if (value.kind() == peg::NodeKind::Int) {
-              if (number < 0) ret = OB_INVALID_ARGUMENT;
-              else parameter.trigger_freq_ = number;
-            }
-            break;
-          case peg::NodeKind::TracepointError: parameter.error_code_ = number > 0 ? -number : number; break;
-          case peg::NodeKind::TracepointMatch: parameter.cond_ = number; break;
-          default: ret = OB_ERR_UNEXPECTED; break;
-        }
-      }
-    }
-  }
-  return ret;
-}
 } // namespace sql
 } // namespace oceanbase

@@ -336,10 +336,6 @@ int ObCmdExecutor::execute(ObExecContext &ctx, ObICmd &cmd)
         DEFINE_EXECUTE_CMD(ObDeallocateStmt, ObDeallocateExecutor);
         break;
       }
-      case stmt::T_FREEZE: {
-        DEFINE_EXECUTE_CMD(ObFreezeStmt, ObFreezeExecutor);
-        break;
-      }
       case stmt::T_FLUSH_CACHE: {
         DEFINE_EXECUTE_CMD(ObFlushCacheStmt, ObFlushCacheExecutor);
         break;
@@ -352,20 +348,15 @@ int ObCmdExecutor::execute(ObExecContext &ctx, ObICmd &cmd)
         DEFINE_EXECUTE_CMD(ObFlushDagWarningsStmt, ObFlushDagWarningsExecutor);
         break;
       }
-      case stmt::T_SWITCHOVER_TO_STANDBY:
-      case stmt::T_SWITCHOVER_TO_PRIMARY:
-      case stmt::T_ACTIVATE_STANDBY: {
-        DEFINE_EXECUTE_CMD(ObSwitchRoleStmt, ObSwitchRoleExecutor);
-        break;
-      }
       case stmt::T_ALTER_SYSTEM_SET_PARAMETER: {
         DEFINE_EXECUTE_CMD(ObSetConfigStmt, ObSetConfigExecutor);
         break;
       }
-      case stmt::T_ALTER_SYSTEM_SETTP: {
-        DEFINE_EXECUTE_CMD(ObSetTPStmt, ObSetTPExecutor);
-        break;
-      }
+      case stmt::T_FREEZE:
+      case stmt::T_SWITCHOVER_TO_STANDBY:
+      case stmt::T_SWITCHOVER_TO_PRIMARY:
+      case stmt::T_ACTIVATE_STANDBY:
+      case stmt::T_ALTER_SYSTEM_SETTP:
       case stmt::T_ADMIN_MERGE:
       case stmt::T_CLEAR_MERGE_ERROR:
       case stmt::T_CANCEL_TASK: {

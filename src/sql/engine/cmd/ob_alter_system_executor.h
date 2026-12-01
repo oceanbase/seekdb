@@ -38,14 +38,11 @@ class ObAdminZoneStmt;
     DISALLOW_COPY_AND_ASSIGN(name##Executor);              \
   }
 
-DEF_SIMPLE_EXECUTOR(ObFreeze);
-
 DEF_SIMPLE_EXECUTOR(ObFlushCache);
 
 DEF_SIMPLE_EXECUTOR(ObFlushKVCache);
 
 DEF_SIMPLE_EXECUTOR(ObFlushDagWarnings);
-
 
 class RustManagementExecutor
 {
@@ -53,15 +50,7 @@ public:
   int execute(ObExecContext &ctx, RustManagementStmt &stmt);
 };
 
-
-
-
-DEF_SIMPLE_EXECUTOR(ObSwitchRole);
-
 DEF_SIMPLE_EXECUTOR(ObSetConfig);
-
-
-DEF_SIMPLE_EXECUTOR(ObSetTP);
 
 DEF_SIMPLE_EXECUTOR(ObResetConfig);
 

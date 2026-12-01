@@ -34,13 +34,10 @@ namespace sql
     int resolve(const peg::Node &statement); \
   };
 
-DEF_SIMPLE_CMD_RESOLVER(ObFreezeResolver);
 DEF_SIMPLE_CMD_RESOLVER(RustManagementResolver);
 DEF_SIMPLE_CMD_RESOLVER(FlushDagWarningsResolver);
-DEF_SIMPLE_CMD_RESOLVER(SwitchRoleResolver);
 DEF_SIMPLE_CMD_RESOLVER(ObFlushCacheResolver);
 DEF_SIMPLE_CMD_RESOLVER(ObFlushKVCacheResolver);
-DEF_SIMPLE_CMD_RESOLVER(ObSetTPResolver);
 DEF_SIMPLE_CMD_RESOLVER(ObSetConfigResolver);
 DEF_SIMPLE_CMD_RESOLVER(ObResetConfigResolver);
 

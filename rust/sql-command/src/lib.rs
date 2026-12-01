@@ -18,11 +18,13 @@ mod bridge;
 pub mod database;
 pub mod database_definition;
 pub mod ddl_wait;
+pub mod storage_admin;
 pub mod table_comparison;
 pub mod table_copy;
 pub mod task;
 
 use sql_parser::{Node, NodeKind};
+use storage_admin::{StorageCommand, StorageOutcome, StorageService};
 use task::{TaskCancellation, TaskCancellationService, TaskIdError};
 
 /// A bound management command owns its inputs and can outlive the syntax tree.
@@ -32,12 +34,14 @@ pub enum ManagementCommand {
     ResumeMerge,
     ClearMergeError,
     CancelTask(TaskCancellation),
+    Storage(StorageCommand),
 }
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum ManagementBindError {
     EmptyTaskId,
     ManualIoCalibrationUnsupported,
+    Storage(storage_admin::BindError),
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -72,7 +76,11 @@ impl ManagementCommand {
             NodeKind::RefreshIoCalibration => {
                 return Err(ManagementBindError::ManualIoCalibrationUnsupported);
             }
-            _ => return Ok(None),
+            _ => {
+                return StorageCommand::bind(statement)
+                    .map(|command| command.map(Self::Storage))
+                    .map_err(ManagementBindError::Storage)
+            }
         };
         Ok(Some(command))
     }
@@ -81,9 +89,9 @@ impl ManagementCommand {
         &self,
         service: &mut S,
         trace_capacity: usize,
-    ) -> Result<(), ManagementError<E>>
+    ) -> Result<StorageOutcome, ManagementError<E>>
     where
-        S: MergeService<Error = E> + TaskCancellationService<Error = E>,
+        S: MergeService<Error = E> + TaskCancellationService<Error = E> + StorageService<Error = E>,
     {
         match self {
             Self::SuspendMerge => service.suspend_merge(),
@@ -95,7 +103,11 @@ impl ManagementCommand {
                     .map_err(ManagementError::TaskId)?;
                 service.cancel_task(id)
             }
+            Self::Storage(command) => {
+                return command.execute(service).map_err(ManagementError::Service)
+            }
         }
+        .map(|()| StorageOutcome::Done)
         .map_err(ManagementError::Service)
     }
 }
@@ -139,6 +151,43 @@ mod tests {
         fn cancel_task(&mut self, _: task::TaskIdentifier<'_>) -> Result<(), Self::Error> {
             Err("task not found")
         }
+    }
+
+    impl StorageService for MergeState {
+        type Error = &'static str;
+
+        fn minor_freeze(&mut self, _: Option<std::num::NonZeroU64>) -> Result<(), Self::Error> {
+            Err("unexpected minor freeze")
+        }
+
+        fn major_freeze(&mut self) -> Result<StorageOutcome, Self::Error> {
+            Ok(StorageOutcome::MajorFreezePending)
+        }
+
+        fn tablet_major_freeze(&mut self, _: std::num::NonZeroU64) -> Result<(), Self::Error> {
+            Err("unexpected tablet freeze")
+        }
+
+        fn transition_role(
+            &mut self,
+            _: sql_parser::RoleTransition,
+            _: bool,
+        ) -> Result<(), Self::Error> {
+            Err("unexpected role transition")
+        }
+
+        fn set_tracepoint(&mut self, _: &storage_admin::Tracepoint) -> Result<(), Self::Error> {
+            Err("unexpected tracepoint")
+        }
+    }
+
+    #[test]
+    fn zero_tablet_uses_global_major_freeze() {
+        let request = bind(b"ALTER SYSTEM MAJOR FREEZE TABLET_ID = 0")
+            .unwrap()
+            .unwrap();
+        let result = request.execute(&mut MergeState::default(), 200);
+        assert_eq!(result, Ok(StorageOutcome::MajorFreezePending));
     }
 
     fn bind(sql: &[u8]) -> Result<Option<ManagementCommand>, ManagementBindError> {

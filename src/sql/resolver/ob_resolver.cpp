@@ -281,7 +281,7 @@ int ObResolver::resolve(const peg::Node &statement, ObStmt *&stmt)
         break;
       case peg::NodeKind::Freeze:
         params_.resolver_scope_stmt_type_ = T_FREEZE;
-        ret = stmt_resolver_func<ObFreezeResolver>(params_, statement, stmt);
+        ret = stmt_resolver_func<RustManagementResolver>(params_, statement, stmt);
         break;
       case peg::NodeKind::SuspendMerge:
       case peg::NodeKind::ResumeMerge:
@@ -314,15 +314,15 @@ int ObResolver::resolve(const peg::Node &statement, ObStmt *&stmt)
         break;
       case peg::NodeKind::SwitchoverToPrimary:
         params_.resolver_scope_stmt_type_ = T_SWITCHOVER_TO_PRIMARY;
-        ret = stmt_resolver_func<SwitchRoleResolver>(params_, statement, stmt);
+        ret = stmt_resolver_func<RustManagementResolver>(params_, statement, stmt);
         break;
       case peg::NodeKind::SwitchoverToStandby:
         params_.resolver_scope_stmt_type_ = T_SWITCHOVER_TO_STANDBY;
-        ret = stmt_resolver_func<SwitchRoleResolver>(params_, statement, stmt);
+        ret = stmt_resolver_func<RustManagementResolver>(params_, statement, stmt);
         break;
       case peg::NodeKind::ActivateStandby:
         params_.resolver_scope_stmt_type_ = T_ACTIVATE_STANDBY;
-        ret = stmt_resolver_func<SwitchRoleResolver>(params_, statement, stmt);
+        ret = stmt_resolver_func<RustManagementResolver>(params_, statement, stmt);
         break;
       case peg::NodeKind::SetConfig:
         params_.resolver_scope_stmt_type_ = T_ALTER_SYSTEM_SET_PARAMETER;
@@ -330,7 +330,7 @@ int ObResolver::resolve(const peg::Node &statement, ObStmt *&stmt)
         break;
       case peg::NodeKind::SetTracepoint:
         params_.resolver_scope_stmt_type_ = T_ALTER_SYSTEM_SETTP;
-        ret = stmt_resolver_func<ObSetTPResolver>(params_, statement, stmt);
+        ret = stmt_resolver_func<RustManagementResolver>(params_, statement, stmt);
         break;
       case peg::NodeKind::CreateDatabase:
         params_.resolver_scope_stmt_type_ = T_CREATE_DATABASE;

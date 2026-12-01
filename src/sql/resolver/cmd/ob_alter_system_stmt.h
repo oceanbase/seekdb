@@ -50,29 +50,6 @@ struct ObFlushCacheParam
   uint64_t schema_id_;
 };
 
-class ObFreezeStmt : public ObSystemCmdStmt
-{
-public:
-  ObFreezeStmt()
-    : ObSystemCmdStmt(stmt::T_FREEZE),
-      major_freeze_(false),
-      opt_tablet_id_() {}
-  ObFreezeStmt(common::ObIAllocator *name_pool)
-    : ObSystemCmdStmt(name_pool, stmt::T_FREEZE),
-      major_freeze_(false),
-      opt_tablet_id_() {}
-  virtual ~ObFreezeStmt() {}
-
-  bool is_major_freeze() const { return major_freeze_; }
-  void set_major_freeze(bool major_freeze) { major_freeze_ = major_freeze; }
-  inline common::ObTabletID &get_tablet_id() { return opt_tablet_id_; }
-
-  TO_STRING_KV(N_STMT_TYPE, ((int)stmt_type_), K_(major_freeze), K(opt_tablet_id_));
-private:
-  bool major_freeze_;
-  common::ObTabletID opt_tablet_id_;
-};
-
 class ObFlushCacheStmt : public ObSystemCmdStmt
 {
 public:
@@ -112,20 +89,6 @@ public:
   std::optional<rust::Box<command::ManagementBinding>> request_;
 };
 
-class ObSwitchRoleStmt : public ObSystemCmdStmt
-{
-public:
-  explicit ObSwitchRoleStmt(stmt::StmtType stmt_type = stmt::T_NONE)
-    : ObSystemCmdStmt(stmt_type), is_verify_(false)
-  {}
-  virtual ~ObSwitchRoleStmt() {}
-  void set_verify(const bool is_verify) { is_verify_ = is_verify; }
-  bool is_verify() const { return is_verify_; }
-  TO_STRING_KV(N_STMT_TYPE, ((int)stmt_type_), K_(is_verify));
-private:
-  bool is_verify_;
-};
-
 class ObSetConfigStmt : public ObSystemCmdStmt
 {
 public:
@@ -138,20 +101,6 @@ public:
 private:
   obcall::ObAdminSetConfigArg rpc_arg_;
 };
-
-class ObSetTPStmt : public ObSystemCmdStmt
-{
-public:
-  ObSetTPStmt() : ObSystemCmdStmt(stmt::T_ALTER_SYSTEM_SETTP) {}
-  virtual ~ObSetTPStmt() {}
-
-  obcall::ObSetTracepointParam &get_param() { return param_; }
-
-  TO_STRING_KV(N_STMT_TYPE, ((int)stmt_type_), K_(param));
-private:
-  obcall::ObSetTracepointParam param_;
-};
-
 
 class ObResetConfigStmt : public ObSystemCmdStmt
 {

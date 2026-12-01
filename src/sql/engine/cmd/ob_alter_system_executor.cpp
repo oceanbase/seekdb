@@ -37,40 +37,6 @@ using namespace omt;
 using namespace obmysql;
 namespace sql
 {
-int ObFreezeExecutor::execute(ObExecContext &ctx, ObFreezeStmt &stmt)
-{
-  int ret = OB_SUCCESS;
-  ObSqlExecutorCtx *task_exec_ctx = GET_SQL_EXECUTOR_CTX(ctx);
-  if (OB_ISNULL(task_exec_ctx)) {
-    ret = OB_NOT_INIT;
-    LOG_WARN("get task executor context failed");
-  } else {
-    if (!stmt.is_major_freeze()) {
-      ObMinorFreezeArg arg;
-      arg.tablet_id_ = stmt.get_tablet_id();
-      if (OB_FAIL(ctx.root_command_service().root_minor_freeze(arg))) {
-      }
-    } else if (stmt.get_tablet_id().is_valid()) {
-      if (OB_FAIL(ctx.root_command_service().tablet_major_freeze(
-              stmt.get_tablet_id()))) {
-      }
-    } else {
-      if (OB_FAIL(ctx.root_command_service().major_freeze())) {
-        if (OB_FROZEN_INFO_ALREADY_EXIST == ret
-            || OB_MAJOR_FREEZE_NOT_FINISHED == ret) {
-          const char *warn_buf =
-              "larger frozen_scn already exist, prev merge may not finish";
-          LOG_USER_WARN(OB_FROZEN_INFO_ALREADY_EXIST, warn_buf);
-          ret = OB_SUCCESS;
-        } else {
-        }
-      }
-      LOG_INFO("major freeze request finished", KR(ret));
-    }
-  }
-  return ret;
-}
-
 int ObFlushCacheExecutor::execute(ObExecContext &ctx, ObFlushCacheStmt &stmt)
 {
   UNUSED(ctx);
@@ -238,14 +204,82 @@ int32_t cancel_task(const ObExecContext &ctx, rust::Slice<const uint8_t> id) noe
 }
 } // namespace command
 
+namespace command
+{
+int32_t minor_freeze(const ObExecContext &ctx, uint64_t tablet_id) noexcept
+{
+  ObMinorFreezeArg arg;
+  arg.tablet_id_ = tablet_id;
+  return ctx.root_command_service().root_minor_freeze(arg);
+}
+
+FreezeResult major_freeze(const ObExecContext &ctx) noexcept
+{
+  const int code = ctx.root_command_service().major_freeze();
+  const bool pending = code == OB_FROZEN_INFO_ALREADY_EXIST || code == OB_MAJOR_FREEZE_NOT_FINISHED;
+  LOG_INFO("major freeze request finished", K(code), K(pending));
+  return {pending ? OB_SUCCESS : code, pending};
+}
+
+int32_t tablet_major_freeze(const ObExecContext &ctx, uint64_t tablet_id) noexcept
+{
+  return ctx.root_command_service().tablet_major_freeze(ObTabletID(tablet_id));
+}
+
+int32_t transition_role(TransitionOperation operation, bool verify) noexcept
+{
+  using Transition = share::ObTenantRoleTransitionOp;
+  Transition transition;
+  switch (operation) {
+    case TransitionOperation::Standby: transition = Transition::SWITCHOVER_TO_STANDBY; break;
+    case TransitionOperation::Primary: transition = Transition::SWITCHOVER_TO_PRIMARY; break;
+    case TransitionOperation::Failover: transition = Transition::FAILOVER_TO_PRIMARY; break;
+    default: return OB_ERR_UNEXPECTED;
+  }
+  int ret = OB_SUCCESS;
+  auto *service = share::server_service<share::ObITenantRoleTransitionService>();
+  if (service == nullptr) {
+    ret = OB_NOT_INIT;
+    LOG_WARN("server role transition service is not initialized", KR(ret), K(transition));
+  } else if (OB_FAIL(service->execute(transition, verify))) {
+    LOG_WARN("failed to execute server role transition", KR(ret), K(transition), K(verify));
+  }
+  return ret;
+}
+
+int32_t set_tracepoint(const ObExecContext &ctx, TracepointRequest request) noexcept
+{
+  int ret = OB_SUCCESS;
+  if (ctx.get_local_command_service() == nullptr) {
+    ret = OB_NOT_INIT;
+  } else {
+    ObSetTracepointParam param;
+    param.event_no_ = request.number;
+    param.event_name_ = syntax_text(request.name);
+    param.occur_ = request.occurrence;
+    param.trigger_freq_ = request.frequency;
+    param.error_code_ = request.error;
+    param.cond_ = request.condition;
+    if (OB_FAIL(ctx.local_command_service().set_tracepoint(param))) {
+    } else {
+      LOG_INFO("set tracepoint locally", K(param));
+    }
+  }
+  return ret;
+}
+} // namespace command
+
 int RustManagementExecutor::execute(ObExecContext &ctx, RustManagementStmt &stmt)
 {
   int ret = OB_SUCCESS;
-  const bool cancel = stmt.get_cmd_type() == stmt::T_CANCEL_TASK;
+  const auto type = stmt.get_stmt_type();
+  const bool cancel = type == stmt::T_CANCEL_TASK;
+  const bool needs_task_context = type == stmt::T_FREEZE || type == stmt::T_ADMIN_MERGE
+      || type == stmt::T_CLEAR_MERGE_ERROR;
   if (cancel && ctx.get_local_command_service() == nullptr) {
     ret = OB_ERR_SYS;
     LOG_ERROR("local command service is not bound", K(ret));
-  } else if (!cancel && GET_SQL_EXECUTOR_CTX(ctx) == nullptr) {
+  } else if (needs_task_context && GET_SQL_EXECUTOR_CTX(ctx) == nullptr) {
     ret = OB_NOT_INIT;
     LOG_WARN("get task executor context failed");
   } else if (!stmt.request_.has_value()) {
@@ -262,38 +296,14 @@ int RustManagementExecutor::execute(ObExecContext &ctx, RustManagementStmt &stmt
       case command::ManagementStatus::TaskIdTooLong:
         ret = OB_BUF_NOT_ENOUGH;
         break;
+      case command::ManagementStatus::MajorFreezePending:
+        LOG_USER_WARN(OB_FROZEN_INFO_ALREADY_EXIST,
+            "larger frozen_scn already exist, prev merge may not finish");
+        break;
       default:
         ret = OB_ERR_UNEXPECTED;
         break;
     }
-  }
-  return ret;
-}
-
-int ObSwitchRoleExecutor::execute(ObExecContext &ctx, ObSwitchRoleStmt &stmt)
-{
-  int ret = OB_SUCCESS;
-  UNUSED(ctx);
-  share::ObTenantRoleTransitionOp op = share::ObTenantRoleTransitionOp::INVALID;
-  share::ObITenantRoleTransitionService *transition_service = nullptr;
-  if (stmt::T_SWITCHOVER_TO_STANDBY == stmt.get_stmt_type()) {
-    op = share::ObTenantRoleTransitionOp::SWITCHOVER_TO_STANDBY;
-  } else if (stmt::T_SWITCHOVER_TO_PRIMARY == stmt.get_stmt_type()) {
-    op = share::ObTenantRoleTransitionOp::SWITCHOVER_TO_PRIMARY;
-  } else if (stmt::T_ACTIVATE_STANDBY == stmt.get_stmt_type()) {
-    op = share::ObTenantRoleTransitionOp::FAILOVER_TO_PRIMARY;
-  } else {
-    ret = OB_ERR_UNEXPECTED;
-    LOG_WARN("unexpected switch role statement", KR(ret), K(stmt));
-  }
-
-  if (OB_FAIL(ret)) {
-  } else if (OB_ISNULL(transition_service =
-      share::server_service<share::ObITenantRoleTransitionService>())) {
-    ret = OB_NOT_INIT;
-    LOG_WARN("server role transition service is not initialized", KR(ret), K(stmt));
-  } else if (OB_FAIL(transition_service->execute(op, stmt.is_verify()))) {
-    LOG_WARN("failed to execute server role transition", KR(ret), K(op), K(stmt));
   }
   return ret;
 }
@@ -309,19 +319,6 @@ int ObSetConfigExecutor::execute(ObExecContext &ctx, ObSetConfigStmt &stmt)
     LOG_WARN("get task executor context failed");
   } else if (OB_FAIL(ctx.root_command_service().admin_set_config(
                  stmt.get_rpc_arg()))) {
-  }
-  return ret;
-}
-
-int ObSetTPExecutor::execute(ObExecContext &ctx, ObSetTPStmt &stmt)
-{
-  int ret = OB_SUCCESS;
-  if (OB_ISNULL(ctx.get_local_command_service())) {
-    ret = OB_NOT_INIT;
-  } else if (OB_FAIL(ctx.local_command_service().set_tracepoint(
-                 stmt.get_param()))) {
-  } else {
-    LOG_INFO("set tracepoint locally", K(stmt.get_param()));
   }
   return ret;
 }

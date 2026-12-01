@@ -93,7 +93,77 @@ pub(crate) fn freeze_tablet_id(statement: &Node) -> &Node {
     &statement.children[2]
 }
 
+pub enum FreezeTarget {
+    All,
+    Tablet(u64),
+    Invalid,
+}
+
+pub struct FreezeSyntax {
+    pub major: bool,
+    pub target: FreezeTarget,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RoleTransition {
+    ToStandby,
+    ToPrimary,
+    FailoverToPrimary,
+}
+
+pub struct RoleTransitionSyntax {
+    pub operation: RoleTransition,
+    pub verify: bool,
+}
+
+pub enum TracepointOption<'a> {
+    Name(&'a [u8]),
+    Number(i64),
+    Occurrence(i64),
+    Frequency(Option<i64>),
+    Error(i64),
+    Condition(i64),
+}
+
 impl Node {
+    pub fn freeze(&self) -> Option<FreezeSyntax> {
+        (self.kind == Kind::Freeze).then(|| {
+            let tablet = freeze_tablet_id(self);
+            let target = match tablet.kind {
+                Kind::Missing => FreezeTarget::All,
+                Kind::Int | Kind::Uint | Kind::SampleInt => FreezeTarget::Tablet(tablet.value),
+                _ => FreezeTarget::Invalid,
+            };
+            FreezeSyntax { major: freeze_is_major(self), target }
+        })
+    }
+
+    pub fn role_transition(&self) -> Option<RoleTransitionSyntax> {
+        let operation = match self.kind {
+            Kind::SwitchoverToStandby => RoleTransition::ToStandby,
+            Kind::SwitchoverToPrimary => RoleTransition::ToPrimary,
+            Kind::ActivateStandby => RoleTransition::FailoverToPrimary,
+            _ => return None,
+        };
+        Some(RoleTransitionSyntax { operation, verify: role_switch_verify(self) })
+    }
+
+    pub fn tracepoint(&self) -> Option<impl Iterator<Item = TracepointOption<'_>>> {
+        (self.kind == Kind::SetTracepoint).then(|| tracepoint_options(self).iter().map(|option| {
+            let value = tracepoint_value(option);
+            let number = value.value as i64;
+            match option.kind {
+                Kind::TracepointName => TracepointOption::Name(value.as_text()),
+                Kind::TracepointNumber => TracepointOption::Number(number),
+                Kind::TracepointOccurrence => TracepointOption::Occurrence(number),
+                Kind::TracepointFrequency => TracepointOption::Frequency((value.kind == Kind::Int).then_some(number)),
+                Kind::TracepointError => TracepointOption::Error(number),
+                Kind::TracepointMatch => TracepointOption::Condition(number),
+                _ => unreachable!(),
+            }
+        }))
+    }
+
     pub fn cancel_task_id(&self) -> Option<&[u8]> {
         (self.kind == Kind::CancelTask).then(|| self.children[0].as_text())
     }

@@ -1,0 +1,37 @@
+CREATE USER admin_command_reader IDENTIFIED BY 'test_password';
+connect (limited, localhost, admin_command_reader, test_password, information_schema, $MASTER_MYPORT);
+--error 1227
+ALTER SYSTEM MINOR FREEZE;
+--error 1227
+ALTER SYSTEM SWITCHOVER TO STANDBY VERIFY;
+--error 1227
+ALTER SYSTEM SET_TP TP_NO = 0;
+disconnect limited;
+connection default;
+DROP USER admin_command_reader;
+
+--error 1210
+ALTER SYSTEM MINOR FREEZE TABLET_ID = 18446744073709551616;
+--error 1235
+ALTER SYSTEM SET_TP TP_NO = 1, TP_NAME = 'mixed';
+--error 1235
+ALTER SYSTEM SET_TP TP_NAME = 'mixed', TP_NO = 1;
+--error 1210
+ALTER SYSTEM SET_TP OCCUR = 0;
+
+CREATE TABLE admin_command_table (id INT PRIMARY KEY);
+INSERT INTO admin_command_table VALUES (1);
+ALTER SYSTEM MINOR FREEZE;
+ALTER SYSTEM CHECKPOINT;
+ALTER SYSTEM SWITCHOVER TO STANDBY VERIFY;
+ALTER SYSTEM SWITCHOVER TO PRIMARY VERIFY;
+ALTER SYSTEM ACTIVATE STANDBY VERIFY;
+INSERT INTO admin_command_table VALUES (2);
+SELECT id FROM admin_command_table ORDER BY id;
+SELECT role, pending_role FROM oceanbase.__all_virtual_server_stat;
+
+ALTER SYSTEM SWITCHOVER TO STANDBY;
+SELECT role, pending_role, switchover_status FROM oceanbase.__all_virtual_server_stat;
+SELECT id FROM admin_command_table ORDER BY id;
+--error 4688
+INSERT INTO admin_command_table VALUES (3);

@@ -1,0 +1,41 @@
+CREATE USER admin_command_reader IDENTIFIED BY 'test_password';
+ALTER SYSTEM MINOR FREEZE;
+ERROR 42501: Access denied; you need (at least one of) the SUPER or ALTER SYSTEM privilege(s) for this operation
+ALTER SYSTEM SWITCHOVER TO STANDBY VERIFY;
+ERROR 42501: Access denied; you need (at least one of) the SUPER or ALTER SYSTEM privilege(s) for this operation
+ALTER SYSTEM SET_TP TP_NO = 0;
+ERROR 42501: Access denied; you need (at least one of) the SUPER or ALTER SYSTEM privilege(s) for this operation
+DROP USER admin_command_reader;
+ALTER SYSTEM MINOR FREEZE TABLET_ID = 18446744073709551616;
+ERROR HY000: TABLET_ID requires an unsigned integer
+ALTER SYSTEM SET_TP TP_NO = 1, TP_NAME = 'mixed';
+ERROR 0A000: Setting tp_no and tp_name simultaneously is not supported
+ALTER SYSTEM SET_TP TP_NAME = 'mixed', TP_NO = 1;
+ERROR 0A000: Setting tp_no and tp_name simultaneously is not supported
+ALTER SYSTEM SET_TP OCCUR = 0;
+ERROR HY000: Invalid argument
+CREATE TABLE admin_command_table (id INT PRIMARY KEY);
+INSERT INTO admin_command_table VALUES (1);
+ALTER SYSTEM MINOR FREEZE;
+ALTER SYSTEM CHECKPOINT;
+ALTER SYSTEM SWITCHOVER TO STANDBY VERIFY;
+ALTER SYSTEM SWITCHOVER TO PRIMARY VERIFY;
+ALTER SYSTEM ACTIVATE STANDBY VERIFY;
+INSERT INTO admin_command_table VALUES (2);
+SELECT id FROM admin_command_table ORDER BY id;
+id
+1
+2
+SELECT role, pending_role FROM oceanbase.__all_virtual_server_stat;
+role	pending_role
+PRIMARY	INVALID
+ALTER SYSTEM SWITCHOVER TO STANDBY;
+SELECT role, pending_role, switchover_status FROM oceanbase.__all_virtual_server_stat;
+role	pending_role	switchover_status
+PRIMARY	STANDBY	PREPARING
+SELECT id FROM admin_command_table ORDER BY id;
+id
+1
+2
+INSERT INTO admin_command_table VALUES (3);
+ERROR HY000: standby tenant is read only

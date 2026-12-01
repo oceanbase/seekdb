@@ -33,6 +33,7 @@ use crate::ddl_wait::{
     wait_for_task, DdlTaskId, DdlTaskObserver, TaskCompletion, UnknownStatus, WaitOutcome,
     WaitPolicy,
 };
+use crate::storage_admin::{self, StorageOutcome, StorageService, Tracepoint};
 use crate::table_comparison::{
     self, Column, ComparisonCatalog, ComparisonFacts, MergeError, MergeSession, TableComparison,
 };
@@ -46,6 +47,7 @@ use sql_parser::{
     AccountMutationKind, AccountMutationSyntax, AccountPrincipal, ForkDatabaseSyntax, Node,
     TableComparisonKind, TableComparisonSyntax, TableCopyKind, TableCopySyntax, TableNameSyntax,
 };
+use std::num::NonZeroU64;
 use std::pin::Pin;
 use std::time::Duration;
 
@@ -193,17 +195,41 @@ mod ffi {
         detail: Vec<u8>,
     }
 
+    enum TransitionOperation {
+        Standby,
+        Primary,
+        Failover,
+    }
+
+    struct FreezeResult {
+        code: i32,
+        pending: bool,
+    }
+
+    struct TracepointRequest<'a> {
+        number: i64,
+        name: &'a [u8],
+        occurrence: i64,
+        frequency: i64,
+        error: i64,
+        condition: i64,
+    }
+
     enum ManagementBindStatus {
         Bound,
         WrongStatement,
         EmptyTaskId,
         ManualIoCalibrationUnsupported,
+        InvalidTablet,
+        MixedTracepointSelectors,
+        InvalidTracepointNumber,
     }
 
     enum ManagementStatus {
         ServiceResult,
         InvalidTaskId,
         TaskIdTooLong,
+        MajorFreezePending,
     }
 
     struct ManagementResult {
@@ -455,6 +481,12 @@ mod ffi {
             locked: bool,
         ) -> AccountUpdateResult;
 
+        fn minor_freeze(ctx: &ObExecContext, tablet_id: u64) -> i32;
+        fn major_freeze(ctx: &ObExecContext) -> FreezeResult;
+        fn tablet_major_freeze(ctx: &ObExecContext, tablet_id: u64) -> i32;
+        fn transition_role(operation: TransitionOperation, verify: bool) -> i32;
+        fn set_tracepoint(ctx: &ObExecContext, request: TracepointRequest<'_>) -> i32;
+
         fn suspend_merge(ctx: &ObExecContext) -> i32;
         fn resume_merge(ctx: &ObExecContext) -> i32;
         fn clear_merge_error(ctx: &ObExecContext) -> i32;
@@ -610,6 +642,56 @@ fn bind_management(statement: &Node) -> Box<ManagementBinding> {
 
 struct ManagementServiceAdapter<'a>(&'a ffi::ObExecContext);
 
+impl StorageService for ManagementServiceAdapter<'_> {
+    type Error = i32;
+
+    fn minor_freeze(&mut self, tablet: Option<NonZeroU64>) -> Result<(), i32> {
+        service_result(ffi::minor_freeze(self.0, tablet.map_or(0, NonZeroU64::get)))
+    }
+
+    fn major_freeze(&mut self) -> Result<StorageOutcome, i32> {
+        let result = ffi::major_freeze(self.0);
+        service_result(result.code)?;
+        Ok(if result.pending {
+            StorageOutcome::MajorFreezePending
+        } else {
+            StorageOutcome::Done
+        })
+    }
+
+    fn tablet_major_freeze(&mut self, tablet: NonZeroU64) -> Result<(), i32> {
+        service_result(ffi::tablet_major_freeze(self.0, tablet.get()))
+    }
+
+    fn transition_role(
+        &mut self,
+        transition: sql_parser::RoleTransition,
+        verify: bool,
+    ) -> Result<(), i32> {
+        use sql_parser::RoleTransition;
+        let operation = match transition {
+            RoleTransition::ToStandby => ffi::TransitionOperation::Standby,
+            RoleTransition::ToPrimary => ffi::TransitionOperation::Primary,
+            RoleTransition::FailoverToPrimary => ffi::TransitionOperation::Failover,
+        };
+        service_result(ffi::transition_role(operation, verify))
+    }
+
+    fn set_tracepoint(&mut self, request: &Tracepoint) -> Result<(), i32> {
+        service_result(ffi::set_tracepoint(
+            self.0,
+            ffi::TracepointRequest {
+                number: request.number,
+                name: &request.name,
+                occurrence: request.occurrence,
+                frequency: request.frequency,
+                error: request.error,
+                condition: request.condition,
+            },
+        ))
+    }
+}
+
 impl MergeService for ManagementServiceAdapter<'_> {
     type Error = i32;
 
@@ -644,13 +726,22 @@ fn service_result(code: i32) -> Result<(), i32> {
 
 impl ManagementBinding {
     fn status(&self) -> ffi::ManagementBindStatus {
-        match self.0 {
+        match &self.0 {
             Ok(Some(_)) => ffi::ManagementBindStatus::Bound,
             Ok(None) => ffi::ManagementBindStatus::WrongStatement,
             Err(ManagementBindError::EmptyTaskId) => ffi::ManagementBindStatus::EmptyTaskId,
             Err(ManagementBindError::ManualIoCalibrationUnsupported) => {
                 ffi::ManagementBindStatus::ManualIoCalibrationUnsupported
             }
+            Err(ManagementBindError::Storage(error)) => match error {
+                storage_admin::BindError::InvalidTablet => ffi::ManagementBindStatus::InvalidTablet,
+                storage_admin::BindError::MixedTracepointSelectors => {
+                    ffi::ManagementBindStatus::MixedTracepointSelectors
+                }
+                storage_admin::BindError::InvalidTracepointNumber => {
+                    ffi::ManagementBindStatus::InvalidTracepointNumber
+                }
+            },
         }
     }
 
@@ -667,7 +758,8 @@ impl ManagementBinding {
             _ => Err(ManagementError::Service(ERR_UNEXPECTED)),
         };
         let (status, service_code) = match result {
-            Ok(()) => (ManagementStatus::ServiceResult, 0),
+            Ok(StorageOutcome::Done) => (ManagementStatus::ServiceResult, 0),
+            Ok(StorageOutcome::MajorFreezePending) => (ManagementStatus::MajorFreezePending, 0),
             Err(ManagementError::Service(code)) => (ManagementStatus::ServiceResult, code),
             Err(ManagementError::TaskId(TaskIdError::Invalid)) => {
                 (ManagementStatus::InvalidTaskId, 0)

@@ -2211,9 +2211,6 @@ pub(crate) mod ffi {
         ) -> EmbeddedSql<'a>;
         fn transaction_setting(statement: &Node) -> TransactionSetting;
         fn empty_query_has_comment(statement: &Node) -> bool;
-        fn freeze_is_major(statement: &Node) -> bool;
-        fn freeze_tablet_id(statement: &Node) -> &Node;
-        fn role_switch_verify(statement: &Node) -> bool;
         fn cache_flush_kind(statement: &Node) -> CacheKind;
         fn cache_flush_has_namespace(statement: &Node) -> bool;
         fn cache_flush_namespace(statement: &Node) -> &[u8];
@@ -2227,8 +2224,6 @@ pub(crate) mod ffi {
         fn configuration_name(assignment: &Node) -> &[u8];
         fn configuration_value(assignment: &Node) -> &Node;
         fn configuration_comment(assignment: &Node) -> &[u8];
-        fn tracepoint_options(statement: &Node) -> &[Node];
-        fn tracepoint_value(option: &Node) -> &Node;
         fn routine_characteristics(node: &Node) -> &[Node];
         fn routine_invoker_rights(node: &Node) -> bool;
         fn routine_data_access(node: &Node) -> RoutineDataAccess;
@@ -2759,8 +2754,7 @@ use crate::command::{
     cache_flush_databases, cache_flush_filter, cache_flush_filter_value, cache_flush_has_databases,
     cache_flush_has_namespace, cache_flush_kind, cache_flush_namespace, configuration_assignments,
     configuration_comment, configuration_name, configuration_value, empty_query_has_comment,
-    freeze_is_major, freeze_tablet_id, role_switch_verify,
-    kv_cache_has_name, kv_cache_name, tracepoint_options, tracepoint_value,
+    kv_cache_has_name, kv_cache_name,
     lock_tables, table_lock, transaction_setting,
 };
 use crate::inspect::embedded_sql_references;
