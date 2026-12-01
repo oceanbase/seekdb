@@ -348,7 +348,7 @@ int ObPLBuilder::compile(
             params->at(i).set_need_to_check_type(false);
           }
         }
-        OX (func.set_ast(func_ast_ptr));
+        OX (func.set_ast(func_ast_ptr, session_info_));
         if (OB_SUCC(ret)) {
           //anonymous + ps situation func also needs to enter plan cache, therefore version needs to be set
           
@@ -398,7 +398,7 @@ int ObPLBuilder::compile(const uint64_t id, ObPLFunction &func)
     }
     OZ (init_function(routine, func));
     OZ (compile(*routine, *func_ast, func));
-    OX (func.set_ast(func_ast));
+    OX (func.set_ast(func_ast, session_info_));
   }
   return ret;
 }
@@ -1222,7 +1222,7 @@ int ObPLBuilder::compile_subprogram_table(common::ObIAllocator &allocator,
           OX (routine->set_is_all_sql_stmt(routine_ast->get_is_all_sql_stmt()));
           OX (routine->set_has_parallel_affect_factor(routine_ast->has_parallel_affect_factor()));
           OX (routine->set_ret_type(routine_ast->get_ret_type()));
-          OX (routine->set_ast(routine_ast));
+          OX (routine->set_ast(routine_ast, session_info));
           OZ (compile_unit.add_routine(routine));
         }
       }

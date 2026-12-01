@@ -291,7 +291,7 @@ public:
   // Resolved AST retained for the tree-walking interpreter (non-owning: lives on
   // this func's allocator / the test's scope).
   inline ObPLFunctionAST *get_ast() const { return ast_; }
-  void set_ast(ObPLFunctionAST *ast);
+  void set_ast(ObPLFunctionAST *ast, const sql::ObSQLSessionInfo &session);
   const NativeRoutine *get_native_routine() const { return native_routine_; }
 
   inline bool get_is_all_sql_stmt() const { return is_all_sql_stmt_; }

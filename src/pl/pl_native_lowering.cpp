@@ -23,6 +23,7 @@
 #include "share/object/ob_obj_cast.h"
 #include "sql/engine/expr/ob_expr_column_conv.h"
 #include "sql/resolver/expr/ob_raw_expr.h"
+#include "sql/resolver/expr/ob_raw_expr_util.h"
 
 #include <algorithm>
 
@@ -39,6 +40,7 @@ using runtime::StatementOp;
 bool supported_value(const ObObjMeta &type)
 {
   return type.is_integer_type() || type.is_bit() || is_native_binary(type) || is_native_text(type)
+      || type.is_enum_or_set() || type.is_enumset_inner_type()
       || is_native_document(type)
       || is_native_decimal(type) || ob_is_real_type(type.get_type()) || is_native_temporal(type.get_type());
 }
@@ -92,6 +94,9 @@ bool supported_slot_type(const ObPLDataType &type, bool require_bounded_decimal 
     return false;
   }
   const auto &data = *type.get_data_type();
+  if (data.get_meta_type().is_enum_or_set() && !is_native_text_collation(data.get_collation_type())) {
+    return false;
+  }
   return supported_value(data.get_meta_type()) && (!require_bounded_decimal || !is_native_decimal(data.get_meta_type())
       || bounded_decimal_accuracy(data.get_precision(), data.get_scale()));
 }
@@ -111,8 +116,8 @@ uint8_t integer_width(ObObjType type)
 class NativeLowering
 {
 public:
-  explicit NativeLowering(const ObPLFunction &function)
-    : function_(function), trigger_body_(is_native_trigger_body(function))
+  NativeLowering(const ObPLFunction &function, const ObSQLSessionInfo &session)
+    : function_(function), session_(session), trigger_body_(is_native_trigger_body(function))
   {}
 
   NativeRoutine *prepare(ObIAllocator &allocator, ObPLStmtBlock *body)
@@ -443,6 +448,92 @@ private:
     return supported_slot_type(function_.get_variables().at(slot));
   }
 
+  const ObEnumSetMeta *enum_definition(const ObRawExprResType &type) const
+  {
+    const ObEnumSetMeta *definition = nullptr;
+    if (OB_SUCCESS != ObRawExprUtils::extract_enum_set_meta(type, &session_, definition)
+        || definition == nullptr || !definition->is_valid()
+        || !is_native_text_collation(definition->get_collation_type())) {
+      return nullptr;
+    }
+    return definition;
+  }
+
+  void enum_spec(const ObEnumSetMeta &definition, runtime::ExpressionSpec &spec) const
+  {
+    spec.enum_kind = definition.get_type() == ObEnumType ? runtime::ScalarKind::Enum : runtime::ScalarKind::Set;
+    spec.enum_collation = definition.get_collation_type() == CS_TYPE_UTF8MB4_BIN
+        ? runtime::ScalarKind::Utf8mb4Bin : runtime::ScalarKind::Utf8mb4GeneralCi;
+    const auto &labels = *definition.get_str_values();
+    spec.enum_labels.reserve(labels.count());
+    for (int64_t index = 0; index < labels.count(); ++index) {
+      const auto &label = labels.at(index);
+      runtime::EnumSetLabel entry;
+      entry.bytes.reserve(label.length());
+      for (int64_t offset = 0; offset < label.length(); ++offset) {
+        entry.bytes.push_back(static_cast<uint8_t>(label.ptr()[offset]));
+      }
+      spec.enum_labels.push_back(std::move(entry));
+    }
+  }
+
+  bool enum_representation(const ObRawExpr &source, const ObObjMeta &target, size_t &root, int depth)
+  {
+    const auto *definition = enum_definition(source.get_result_type());
+    const bool inner = target.is_enumset_inner_type();
+    size_t input = 0;
+    if (definition == nullptr
+        || !(inner ? is_native_text_collation(target.get_collation_type()) : is_native_text(target))
+        || !expression(&source, input, depth)) {
+      return false;
+    }
+    runtime::ExpressionSpec spec{};
+    spec.op = inner ? ExpressionOp::EnumSetToInner : ExpressionOp::EnumSetToText;
+    spec.operands.push_back(input);
+    if (!inner) {
+      spec.text_kind = string_kind(target);
+      spec.text_coercibility = static_cast<uint8_t>(target.get_collation_level());
+    }
+    enum_spec(*definition, spec);
+    root = expressions_.size();
+    expressions_.push_back(std::move(spec));
+    return true;
+  }
+
+  bool cast_enum_set(const ObRawExpr &expr, const ObRawExpr &child, size_t &root, int depth)
+  {
+    const auto &source = child.get_result_type();
+    const auto &target = expr.get_result_type();
+    const auto *definition = enum_definition(target);
+    if (definition == nullptr) {
+      return false;
+    }
+    if (source.is_null() || (source.get_type() == target.get_type()
+        && source.is_enum_set_with_subschema() && source.get_subschema_id() == target.get_subschema_id())) {
+      return expression(&child, root, depth);
+    }
+    size_t input = 0;
+    if (source.is_enum_or_set()) {
+      ObObjMeta text;
+      text.set_varchar();
+      text.set_collation(definition->get_obj_meta());
+      if (!enum_representation(child, text, input, depth)) {
+        return false;
+      }
+    } else if ((!is_native_text(source.get_obj_meta()) && !source.is_integer_type())
+               || !expression(&child, input, depth)) {
+      return false;
+    }
+    runtime::ExpressionSpec spec{};
+    spec.op = ExpressionOp::CastEnumSet;
+    spec.operands.push_back(input);
+    spec.strict = is_strict_mode(function_.get_exec_env().get_sql_mode());
+    enum_spec(*definition, spec);
+    root = expressions_.size();
+    expressions_.push_back(std::move(spec));
+    return true;
+  }
+
   bool case_expression(const ObCaseOpRawExpr &expr, runtime::ExpressionSpec &spec, int depth)
   {
     const auto *selector = expr.get_arg_param_expr();
@@ -539,6 +630,10 @@ private:
       } else {
         return false;
       }
+    } else if (expr->get_expr_type() == T_FUN_ENUM_TO_STR || expr->get_expr_type() == T_FUN_SET_TO_STR
+               || expr->get_expr_type() == T_FUN_ENUM_TO_INNER_TYPE || expr->get_expr_type() == T_FUN_SET_TO_INNER_TYPE) {
+      const auto *child = expr->get_param_count() == 2 ? expr->get_param_expr(1) : nullptr;
+      return child != nullptr && enum_representation(*child, expr->get_result_type().get_obj_meta(), root, depth + 1);
     } else if (expr->get_expr_class() == ObRawExpr::EXPR_CASE_OPERATOR) {
       if (!case_expression(static_cast<const ObCaseOpRawExpr &>(*expr), spec, depth)) {
         return false;
@@ -551,6 +646,10 @@ private:
       const uint8_t width = integer_width(expr->get_data_type());
       const auto &target = expr->get_result_type();
       const auto &target_meta = target.get_obj_meta();
+      if (target_meta.is_enum_or_set()) {
+        const auto *child = expr->get_param_count() > input ? expr->get_param_expr(input) : nullptr;
+        return child != nullptr && cast_enum_set(*expr, *child, root, depth + 1);
+      }
       const bool string = is_native_binary(target_meta) || is_native_text(target_meta);
       const bool document = is_native_document(target_meta);
       const bool decimal = bounded_decimal_type(target);
@@ -565,6 +664,9 @@ private:
         }
         const auto &source = child->get_result_type();
         const auto &source_meta = source.get_obj_meta();
+        if (source_meta.is_enum_or_set()) {
+          return enum_representation(*child, target_meta, root, depth + 1);
+        }
         ObLength source_bytes = -1;
         if (child->is_const_raw_expr()) {
           const auto &literal = static_cast<const ObConstRawExpr *>(child)->get_value();
@@ -610,6 +712,13 @@ private:
         }
         const auto &source = child->get_result_type();
         const auto &source_meta = source.get_obj_meta();
+        if (source_meta.is_enum_or_set() && target_meta.is_varchar() && is_native_text(target_meta)) {
+          const auto *definition = enum_definition(source);
+          if (definition != nullptr && source.get_length_semantics() == target.get_length_semantics()
+              && source.get_length() >= 0 && source.get_length() <= target.get_length()) {
+            return enum_representation(*child, target_meta, root, depth + 1);
+          }
+        }
         const bool fixed = target_meta.get_type() == ObCharType;
         if (!(source_meta.is_null()
               || (same_string_type(source_meta, target_meta)
@@ -729,7 +838,7 @@ private:
         }
         const auto &type = operand->get_result_type().get_obj_meta();
         if (comparison && !type.is_null()) {
-          if (type.is_lob() || is_native_document(type)) {
+          if (type.is_lob() || is_native_document(type) || type.is_enum_or_set() || type.is_enumset_inner_type()) {
             return false;
           }
           const bool text_comparison = is_native_text(type)
@@ -1031,6 +1140,7 @@ private:
       size_t slot = 0;
       const auto &type = statement.get_data_type(index);
       if (!supported_value(type.get_meta_type())
+          || type.get_meta_type().is_enum_or_set()
           || (is_native_decimal(type.get_meta_type()) && !bounded_decimal_accuracy(type.get_precision(), type.get_scale()))
           || !local_slot(statement.get_expr(statement.get_into(index)), slot)) {
         return false;
@@ -1313,9 +1423,21 @@ private:
     if ((!supported_value(type) && !type.is_null()) || !expression(expr, value)) {
       return false;
     }
+    ObObjMeta binding_meta = type;
+    if (type.is_enum_or_set()) {
+      size_t slot = 0;
+      if (local_slot(expr, slot)) {
+        binding_meta = function_.get_variables().at(slot).get_data_type()->get_meta_type();
+      } else if (const auto *definition = enum_definition(expr->get_result_type()); definition != nullptr) {
+        binding_meta = definition->get_obj_meta();
+      }
+      if (!is_native_text_collation(binding_meta.get_collation_type())) {
+        LOG_TRACE("PL SQL binding needs enum metadata", K(binding_meta), "item_type", expr->get_expr_type());
+        return false;
+      }
+    }
     spec.bindings.push_back(value);
-    command.bind_types_.push_back({
-        expr->get_result_type().get_obj_meta(), expr->get_result_type().get_accuracy()});
+    command.bind_types_.push_back({binding_meta, expr->get_result_type().get_accuracy()});
     return true;
   }
 
@@ -1643,6 +1765,7 @@ private:
   }
 
   const ObPLFunction &function_;
+  const ObSQLSessionInfo &session_;
   const bool trigger_body_;
   std::vector<runtime::ExpressionSpec> expressions_;
   std::vector<runtime::StatementSpec> statements_;
@@ -1661,9 +1784,10 @@ private:
 
 } // namespace
 
-NativeRoutine *prepare_native_routine(ObPLFunction &function, ObPLStmtBlock *body)
+NativeRoutine *prepare_native_routine(ObPLFunction &function, ObPLStmtBlock *body,
+                                      const ObSQLSessionInfo &session)
 {
-  NativeLowering lowering(function);
+  NativeLowering lowering(function, session);
   return lowering.prepare(function.get_allocator(), body);
 }
 

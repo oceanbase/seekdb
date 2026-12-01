@@ -19,6 +19,50 @@ fn signed(value: i64) -> Node {
 }
 
 #[test]
+fn enum_and_set_casts_resolve_labels_and_numeric_fallback() {
+    let text_type = TextType {
+        collation: SqlCollation::Native(TextCollation::Utf8mb4GeneralCi),
+        coercibility: CollationCoercibility::Implicit,
+    };
+    let definition = |kind, labels: &[&[u8]]| {
+        EnumSetType::new(
+            kind,
+            labels.iter().map(|&bytes| Arc::from(bytes)).collect(),
+            TextCollation::Utf8mb4GeneralCi,
+        )
+        .unwrap()
+    };
+    let enumeration = definition(EnumSetKind::Enum, &[b"z", b"a", b"3", b""]);
+    let set = definition(EnumSetKind::Set, &[b"z", b"a", b"b", b""]);
+    let text = |bytes| ValueRef::Text(bytes, text_type);
+    for (input, expected) in [
+        (&b"Z  "[..], Value::Enum(1)),
+        (&b"2"[..], Value::Enum(2)),
+        (&b""[..], Value::Enum(4)),
+    ] {
+        assert_eq!(enumeration.cast(text(input), OverflowPolicy::Error), Ok(expected));
+    }
+    assert_eq!(enumeration.cast(text(b"-0"), OverflowPolicy::Error), Err(Error::DataTruncated));
+    assert_eq!(set.cast(text(b"a,z,invalid"), OverflowPolicy::Clamp), Ok(Value::Set(3)));
+    assert_eq!(set.cast(text(b"a,z,invalid"), OverflowPolicy::Error), Err(Error::DataTruncated));
+    assert_eq!(set.cast(text(b"a ,z"), OverflowPolicy::Clamp), Ok(Value::Set(1)));
+    assert_eq!(set.cast(text(b"9"), OverflowPolicy::Error), Ok(Value::Set(9)));
+    assert_eq!(
+        set.to_text(ValueRef::Set(9), text_type),
+        Ok(Value::Text(Arc::from(&b"z,"[..]), text_type))
+    );
+    let set_with_empty_label = definition(EnumSetKind::Set, &[b"", b"z"]);
+    assert_eq!(
+        set_with_empty_label.to_inner(ValueRef::Set(3)),
+        Ok(Value::EnumSetInner(Arc::new(EnumSetInner {
+            kind: EnumSetKind::Set,
+            numeric: 3,
+            label: Arc::from(&b",z"[..]),
+        })))
+    );
+}
+
+#[test]
 fn logical_nodes_preserve_nulls_and_short_circuit() {
     let program = Program::prepare(vec![
         Node::Constant(Value::Null),

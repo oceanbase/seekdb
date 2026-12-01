@@ -72,7 +72,14 @@ impl TextCollation {
                     .cmp(&right[..common])
                     .then_with(|| compare_pad_space(&left[common..], &right[common..]))
             }
-            Self::Utf8mb4GeneralCi => compare_general_ci(left, right),
+            Self::Utf8mb4GeneralCi => compare_general_ci(left, right, true),
+        }
+    }
+
+    pub(crate) fn compare_no_pad(self, left: &[u8], right: &[u8]) -> Ordering {
+        match self {
+            Self::Utf8mb4Bin => left.cmp(right),
+            Self::Utf8mb4GeneralCi => compare_general_ci(left, right, false),
         }
     }
 }
@@ -88,7 +95,7 @@ fn compare_pad_space(left: &[u8], right: &[u8]) -> Ordering {
     suffix_order(left).then_with(|| suffix_order(right).reverse())
 }
 
-fn compare_general_ci(mut left: &[u8], mut right: &[u8]) -> Ordering {
+fn compare_general_ci(mut left: &[u8], mut right: &[u8], pad_space: bool) -> Ordering {
     while !left.is_empty() && !right.is_empty() {
         let (Some((l, l_width)), Some((r, r_width))) = (decode_utf8(left), decode_utf8(right)) else {
             return left.cmp(right);
@@ -100,7 +107,11 @@ fn compare_general_ci(mut left: &[u8], mut right: &[u8]) -> Ordering {
         left = &left[l_width..];
         right = &right[r_width..];
     }
-    compare_pad_space(left, right)
+    if pad_space {
+        compare_pad_space(left, right)
+    } else {
+        left.len().cmp(&right.len())
+    }
 }
 
 // The collation compares encoded code points, including surrogate encodings in SQL text.

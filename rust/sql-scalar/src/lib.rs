@@ -21,9 +21,11 @@ use std::sync::Arc;
 mod bridge;
 mod collation;
 mod decimal;
+mod enumset;
 mod temporal;
 pub use collation::{CollationCoercibility, SqlCollation, TextCollation, TextType};
 pub use decimal::{Decimal, DecimalDisplay, DecimalError, DecimalType};
+pub use enumset::{EnumSetInner, EnumSetKind, EnumSetType};
 pub use temporal::{CalendarDate, CalendarDateTime, Temporal};
 
 #[derive(Clone, Debug, PartialEq)]
@@ -36,6 +38,9 @@ pub enum Value {
     Float64(f64),
     Temporal(Temporal),
     Decimal(Arc<Decimal>),
+    Enum(u16),
+    Set(u64),
+    EnumSetInner(Arc<EnumSetInner>),
     Binary(Arc<[u8]>),
     Text(Arc<[u8]>, TextType),
     /// A document in SeekDB's binary JSON format.
@@ -55,6 +60,9 @@ impl Value {
             Self::Float64(value) => ValueRef::Float64(*value),
             Self::Temporal(value) => ValueRef::Temporal(*value),
             Self::Decimal(value) => ValueRef::Decimal(value),
+            Self::Enum(value) => ValueRef::Enum(*value),
+            Self::Set(value) => ValueRef::Set(*value),
+            Self::EnumSetInner(value) => ValueRef::EnumSetInner(value),
             Self::Binary(value) => ValueRef::Binary(value),
             Self::Text(value, collation) => ValueRef::Text(value, *collation),
             Self::Json(value) => ValueRef::Json(value),
@@ -81,6 +89,9 @@ pub enum ValueRef<'a> {
     Float64(f64),
     Temporal(Temporal),
     Decimal(&'a Decimal),
+    Enum(u16),
+    Set(u64),
+    EnumSetInner(&'a EnumSetInner),
     Binary(&'a [u8]),
     Text(&'a [u8], TextType),
     Json(&'a [u8]),
@@ -104,6 +115,9 @@ impl ValueRef<'_> {
             Self::Float64(value) => Value::Float64(value),
             Self::Temporal(value) => Value::Temporal(value),
             Self::Decimal(value) => Value::Decimal(Arc::new(value.clone())),
+            Self::Enum(value) => Value::Enum(value),
+            Self::Set(value) => Value::Set(value),
+            Self::EnumSetInner(value) => Value::EnumSetInner(Arc::new(value.clone())),
             Self::Binary(value) => Value::Binary(Arc::from(value)),
             Self::Text(value, collation) => Value::Text(Arc::from(value), collation),
             Self::Json(value) => Value::Json(Arc::from(value)),
@@ -119,9 +133,7 @@ impl ValueRef<'_> {
             Self::Float32(value) => Ok(Truth::from(value != 0.0)),
             Self::Float64(value) => Ok(Truth::from(value != 0.0)),
             Self::Decimal(value) => Ok(Truth::from(!value.is_zero())),
-            Self::Binary(_) | Self::Text(..) | Self::Temporal(_) | Self::Json(_) | Self::Geometry(_) => {
-                Err(Error::TypeMismatch)
-            }
+            _ => Err(Error::TypeMismatch),
         }
     }
 
@@ -229,6 +241,7 @@ pub enum Error {
     },
     DivisionByZero,
     StringTooLong,
+    DataTruncated,
     Decimal(DecimalError),
     SignedOutOfRange {
         width: IntegerWidth,
@@ -525,6 +538,20 @@ pub enum Node {
         target: DecimalType,
         overflow: OverflowPolicy,
     },
+    CastEnumSet {
+        input: NodeId,
+        target: EnumSetType,
+        overflow: OverflowPolicy,
+    },
+    EnumSetToText {
+        input: NodeId,
+        source: EnumSetType,
+        text_type: TextType,
+    },
+    EnumSetToInner {
+        input: NodeId,
+        source: EnumSetType,
+    },
     Case {
         selector: Option<CaseSelector>,
         arms: Vec<(NodeId, NodeId)>,
@@ -597,6 +624,9 @@ impl Program {
                 }
                 Node::CastInteger { input, .. }
                 | Node::CastDecimal { input, .. }
+                | Node::CastEnumSet { input, .. }
+                | Node::EnumSetToText { input, .. }
+                | Node::EnumSetToInner { input, .. }
                 | Node::ToUtf8Text { input, .. } => visit(*input)?,
             }
             costs.push((depth, size));
@@ -723,6 +753,9 @@ impl Program {
                     .map_err(Error::Decimal),
                 _ => Err(Error::TypeMismatch),
             },
+            Node::CastEnumSet { input, target, overflow } => target.cast(child(*input)?.as_ref(), *overflow),
+            Node::EnumSetToText { input, source, text_type } => source.to_text(child(*input)?.as_ref(), *text_type),
+            Node::EnumSetToInner { input, source } => source.to_inner(child(*input)?.as_ref()),
             Node::Case { selector, arms, otherwise, text_type } => {
                 let selector = selector.map(|selector| {
                     child(selector.input).map(|value| (value, selector.collation))

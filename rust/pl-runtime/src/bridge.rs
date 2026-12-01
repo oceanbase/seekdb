@@ -16,9 +16,10 @@ use crate::{
     Completion, Event, Fault, FrameId, Instruction, Program, RequestId, Return, Runtime, SqlReply,
 };
 use sql_scalar::{
-    BinaryOp, CalendarDate, CalendarDateTime, CaseSelector, CollationCoercibility, Comparison, DecimalDisplay,
-    DecimalOp, DecimalType, DivisionByZero, IntegerOperation, IntegerType, IntegerWidth, Node,
-    OverflowPolicy, SqlCollation, Temporal, TextCollation, TextType, Value,
+    BinaryOp, CalendarDate, CalendarDateTime, CaseSelector, CollationCoercibility, Comparison,
+    DecimalDisplay, DecimalOp, DecimalType, DivisionByZero, EnumSetInner, EnumSetKind, EnumSetType,
+    IntegerOperation, IntegerType, IntegerWidth, Node, OverflowPolicy, SqlCollation, Temporal,
+    TextCollation, TextType, Value,
 };
 use std::sync::Arc;
 
@@ -45,6 +46,10 @@ mod ffi {
         OtherCollationText,
         Json,
         Geometry,
+        Enum,
+        Set,
+        EnumInner,
+        SetInner,
     }
 
     #[derive(Default)]
@@ -70,6 +75,10 @@ mod ffi {
         has_decimal_display_scale: bool,
         text_collation_id: u16,
         text_coercibility: u8,
+    }
+
+    struct EnumSetLabel {
+        bytes: Vec<u8>,
     }
 
     enum ExpressionOp {
@@ -110,6 +119,9 @@ mod ffi {
         ToUtf8Text,
         SearchedCase,
         SimpleCase,
+        CastEnumSet,
+        EnumSetToText,
+        EnumSetToInner,
     }
 
     struct ExpressionSpec {
@@ -125,6 +137,9 @@ mod ffi {
         text_coercibility: u8,
         max_bytes: usize,
         case_collation: ScalarKind,
+        enum_kind: ScalarKind,
+        enum_collation: ScalarKind,
+        enum_labels: Vec<EnumSetLabel>,
     }
 
     enum StatementOp {
@@ -172,6 +187,7 @@ mod ffi {
         Overflow,
         ValueOutOfRange,
         StringTooLong,
+        DataTruncated,
         CursorAlreadyOpen,
         CursorNotOpen,
         DivisionByZero,
@@ -329,6 +345,15 @@ impl ffi::Scalar {
             ffi::ScalarKind::Binary => Value::Binary(Arc::from(self.bytes.as_slice())),
             ffi::ScalarKind::Json => Value::Json(Arc::from(self.bytes.as_slice())),
             ffi::ScalarKind::Geometry => Value::Geometry(Arc::from(self.bytes.as_slice())),
+            ffi::ScalarKind::Enum => Value::Enum(u16::try_from(self.unsigned_value).ok()?),
+            ffi::ScalarKind::Set => Value::Set(self.unsigned_value),
+            kind @ (ffi::ScalarKind::EnumInner | ffi::ScalarKind::SetInner) => {
+                Value::EnumSetInner(Arc::new(EnumSetInner {
+                    kind: if kind == ffi::ScalarKind::EnumInner { EnumSetKind::Enum } else { EnumSetKind::Set },
+                    numeric: self.unsigned_value,
+                    label: Arc::from(self.bytes.as_slice()),
+                }))
+            }
             ffi::ScalarKind::Utf8mb4Bin
             | ffi::ScalarKind::Utf8mb4GeneralCi
             | ffi::ScalarKind::OtherCollationText => Value::Text(
@@ -437,6 +462,22 @@ impl From<Value> for ffi::Scalar {
             Value::Geometry(value) => {
                 scalar.kind = ffi::ScalarKind::Geometry;
                 scalar.bytes = value.to_vec();
+            }
+            Value::Enum(value) => {
+                scalar.kind = ffi::ScalarKind::Enum;
+                scalar.unsigned_value = u64::from(value);
+            }
+            Value::Set(value) => {
+                scalar.kind = ffi::ScalarKind::Set;
+                scalar.unsigned_value = value;
+            }
+            Value::EnumSetInner(value) => {
+                scalar.kind = match value.kind {
+                    EnumSetKind::Enum => ffi::ScalarKind::EnumInner,
+                    EnumSetKind::Set => ffi::ScalarKind::SetInner,
+                };
+                scalar.unsigned_value = value.numeric;
+                scalar.bytes = value.label.to_vec();
             }
             Value::Text(value, ty) => {
                 scalar.kind = match ty.collation {
@@ -601,6 +642,21 @@ fn expression(spec: &ffi::ExpressionSpec, slots: usize) -> Option<Node> {
                 input,
                 target: DecimalType::new(spec.precision, spec.scale).ok()?,
                 overflow,
+            })
+        }
+        Op::CastEnumSet | Op::EnumSetToText | Op::EnumSetToInner => {
+            let [input] = *operands else { return None };
+            let kind = match spec.enum_kind {
+                ffi::ScalarKind::Enum => EnumSetKind::Enum,
+                ffi::ScalarKind::Set => EnumSetKind::Set,
+                _ => return None,
+            };
+            let labels = spec.enum_labels.iter().map(|label| Arc::from(label.bytes.as_slice())).collect();
+            let definition = EnumSetType::new(kind, labels, native_collation(spec.enum_collation)?).ok()?;
+            Some(match spec.op {
+                Op::CastEnumSet => Node::CastEnumSet { input, target: definition, overflow },
+                Op::EnumSetToText => Node::EnumSetToText { input, source: definition, text_type: text_type()? },
+                _ => Node::EnumSetToInner { input, source: definition },
             })
         }
         _ => None,
@@ -881,6 +937,9 @@ impl From<Event> for ffi::StepResult {
             }
             Event::Complete(Err(Fault::Scalar(sql_scalar::Error::StringTooLong))) => {
                 Self::new(Kind::StringTooLong)
+            }
+            Event::Complete(Err(Fault::Scalar(sql_scalar::Error::DataTruncated))) => {
+                Self::new(Kind::DataTruncated)
             }
             Event::Complete(Err(Fault::Scalar(
                 sql_scalar::Error::SignedOutOfRange { .. }

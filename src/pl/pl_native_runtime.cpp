@@ -150,6 +150,20 @@ bool read_native_scalar(const ObObj &object, runtime::Scalar &value)
   } else if (object.is_bit()) {
     value.kind = runtime::ScalarKind::Bit;
     value.unsigned_value = object.get_bit();
+  } else if (object.is_enum()) {
+    value.kind = runtime::ScalarKind::Enum;
+    value.unsigned_value = object.get_enum();
+  } else if (object.is_set()) {
+    value.kind = runtime::ScalarKind::Set;
+    value.unsigned_value = object.get_set();
+  } else if (object.get_meta().is_enumset_inner_type()) {
+    ObEnumSetInnerValue inner;
+    if (OB_SUCCESS != object.get_enumset_inner_value(inner)) {
+      return false;
+    }
+    const auto kind = object.get_type() == ObEnumInnerType ? runtime::ScalarKind::EnumInner : runtime::ScalarKind::SetInner;
+    copy_scalar_bytes(value, kind, inner.string_value_, object.get_meta());
+    value.unsigned_value = inner.numberic_value_;
   } else if (ob_is_float_type(object.get_type())) {
     value.kind = runtime::ScalarKind::Float32;
     value.float_value = object.get_float();
@@ -299,6 +313,27 @@ int write_scalar(const runtime::Scalar &value, const ObObjMeta &meta, ObIAllocat
   } else if (meta.is_bit() && value.kind == runtime::ScalarKind::Bit) {
     target.set_bit(value.unsigned_value);
     target.set_meta_type(meta);
+  } else if (meta.is_enum() && value.kind == runtime::ScalarKind::Enum) {
+    target.set_enum(value.unsigned_value);
+    target.set_meta_type(meta);
+  } else if (meta.is_set() && value.kind == runtime::ScalarKind::Set) {
+    target.set_set(value.unsigned_value);
+    target.set_meta_type(meta);
+  } else if ((meta.get_type() == ObEnumInnerType && value.kind == runtime::ScalarKind::EnumInner)
+             || (meta.get_type() == ObSetInnerType && value.kind == runtime::ScalarKind::SetInner)) {
+    CK (value.bytes.size() <= INT32_MAX);
+    ObString label(static_cast<int32_t>(value.bytes.size()), reinterpret_cast<const char *>(value.bytes.data()));
+    ObEnumSetInnerValue inner(value.unsigned_value, label);
+    int64_t length = inner.get_serialize_size();
+    int64_t position = 0;
+    CK (length <= INT32_MAX);
+    auto *bytes = static_cast<char *>(OB_SUCC(ret) ? allocator.alloc(length) : nullptr);
+    if (OB_SUCC(ret) && bytes == nullptr) {
+      ret = OB_ALLOCATE_MEMORY_FAILED;
+    }
+    OZ (inner.serialize(bytes, length, position));
+    OX (target.set_string(meta.get_type(), ObString(static_cast<int32_t>(position), bytes)));
+    OX (target.set_meta_type(meta));
   } else if (value.kind == native_temporal_kind(meta.get_type())) {
     ret = write_native_temporal(value, meta, target);
   } else if (value.kind == byte_kind || (is_text_kind(value.kind) && is_text_kind(byte_kind))) {
@@ -680,7 +715,7 @@ ObPLFunction::~ObPLFunction()
   }
 }
 
-void ObPLFunction::set_ast(ObPLFunctionAST *ast)
+void ObPLFunction::set_ast(ObPLFunctionAST *ast, const ObSQLSessionInfo &session)
 {
   ast_ = ast;
   if (native_routine_ == nullptr && ast != nullptr
@@ -689,7 +724,7 @@ void ObPLFunction::set_ast(ObPLFunctionAST *ast)
           || get_proc_type() == PACKAGE_PROCEDURE
           || get_proc_type() == PACKAGE_FUNCTION
           || is_native_trigger_body(*this))) {
-    native_routine_ = prepare_native_routine(*this, ast->get_body());
+    native_routine_ = prepare_native_routine(*this, ast->get_body(), session);
     LOG_TRACE("prepared native PL routine", "routine", get_function_name(), "proc_type", get_proc_type(),
         "prepared", native_routine_ != nullptr);
   }
@@ -1044,6 +1079,9 @@ int ObPLExecState::execute_native(bool &used)
         break;
       case Kind::StringTooLong:
         ret = OB_SIZE_OVERFLOW;
+        break;
+      case Kind::DataTruncated:
+        ret = OB_ERR_DATA_TRUNCATED;
         break;
       case Kind::DivisionByZero:
         ret = OB_DIVISION_BY_ZERO;

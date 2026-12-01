@@ -136,7 +136,8 @@ struct NativeRoutine
   size_t cursor_slots_;
 };
 
-NativeRoutine *prepare_native_routine(ObPLFunction &function, ObPLStmtBlock *body);
+NativeRoutine *prepare_native_routine(ObPLFunction &function, ObPLStmtBlock *body,
+                                      const sql::ObSQLSessionInfo &session);
 bool is_native_trigger_body(const ObPLFunction &function);
 
 inline bool is_trigger_row_argument(const ObPLFunction &function, int64_t slot)
