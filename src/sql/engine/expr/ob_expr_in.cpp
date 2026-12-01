@@ -19,8 +19,6 @@
 #include "ob_expr_in.h"
 #include "sql/engine/expr/ob_expr_subquery_ref.h"
 #include "sql/engine/subquery/ob_subplan_filter_op.h"
-#include "sql/pl/ob_pl.h"
-
 
 namespace oceanbase
 {
@@ -469,55 +467,6 @@ int ObExprInOrNotIn::calc_result_typeN(ObExprResType &type,
   }
   return ret;
 }
-
-/* Comparison rules:
- * Two nested table variables are equal if and only if they have the same set
- * of elements in any order. The rules we follow here are:
- * 1. if the elements are of an uncomparable type, such as Record, return an error
- * 2. when NULL (NULL can be a nested table itself or its element) is compared with any other element, return NULL
- * 3. nt in (nt1, nt2, ...) returns:
- *    a. TRUE if any of nt=nt1, nt=nt2, ... is TRUE
- *    b. NULL if none of them is TRUE, and at least one of them is NULL
- *    c. FALSE if all of them are FALSE
-*/
-static int eval_composite_comparison(ObExecContext &exec_ctx,
-                                     const char *pl,
-                                     ParamStore &params,
-                                     ObBitSet<> &out_args)
-{
-  int ret = OB_SUCCESS;
-  pl::ObPL *pl_engine = exec_ctx.get_pl_engine();
-  CK (OB_NOT_NULL(pl_engine));
-  CK (OB_NOT_NULL(exec_ctx.get_sql_ctx()));
-  if (OB_SUCC(ret)) {
-    bool is_inner_mock_backup = false;
-    const bool is_ps_backup = exec_ctx.get_sql_ctx()->is_prepare_protocol_;
-    const bool is_mock_prepare_backup = exec_ctx.get_sql_ctx()->is_mock_prepare_;
-    exec_ctx.get_sql_ctx()->is_prepare_protocol_ = true;
-    exec_ctx.get_sql_ctx()->is_mock_prepare_ = true;
-    if (OB_NOT_NULL(exec_ctx.get_pl_stack_ctx())) {
-      is_inner_mock_backup = exec_ctx.get_pl_stack_ctx()->get_is_inner_mock();
-      exec_ctx.get_pl_stack_ctx()->set_is_inner_mock(true);
-    }
-    DEFER(exec_ctx.get_sql_ctx()->is_prepare_protocol_ = is_ps_backup);
-    DEFER(exec_ctx.get_sql_ctx()->is_mock_prepare_ = is_mock_prepare_backup);
-    DEFER(if (OB_NOT_NULL(exec_ctx.get_pl_stack_ctx())) {
-      exec_ctx.get_pl_stack_ctx()->set_is_inner_mock(is_inner_mock_backup);
-    });
-    out_args.reuse();
-    CREATE_WITH_TEMP_CONTEXT(lib::ContextParam().set_mem_attr(
-        GET_PL_MOD_STRING(pl::OB_PL_COMPOSITE_COMPARE), ObCtxIds::DEFAULT_CTX_ID)) {
-      char old_sql_id[common::OB_MAX_SQL_ID_LENGTH + 1];
-      MEMCPY(old_sql_id, exec_ctx.get_sql_ctx()->sql_id_, sizeof(old_sql_id));
-      MEMSET(exec_ctx.get_sql_ctx()->sql_id_, '\0', sizeof(exec_ctx.get_sql_ctx()->sql_id_));
-      if (OB_FAIL(pl_engine->execute(exec_ctx, params, OB_INVALID_ID, pl, out_args))) {
-      }
-      MEMCPY(exec_ctx.get_sql_ctx()->sql_id_, old_sql_id, sizeof(old_sql_id));
-    }
-  }
-  return ret;
-}
-
 
 ObExprIn::ObExprIn(ObIAllocator &alloc)
   : ObExprInOrNotIn(alloc, T_OP_IN, N_IN)
