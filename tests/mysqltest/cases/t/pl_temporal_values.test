@@ -1,0 +1,47 @@
+--disable_query_log
+SET @saved_time_zone = @@time_zone;
+SET time_zone = '+00:00';
+SET @saved_sql_mode = @@sql_mode;
+SET sql_mode = 'ALLOW_INVALID_DATES';
+CREATE TABLE temporal_rows (id BIGINT PRIMARY KEY, day_value DATE, moment_value DATETIME(6),
+    stamp_value TIMESTAMP(6) NULL, duration_value TIME(6), year_value YEAR);
+DELIMITER //;
+CREATE PROCEDURE temporal_copy(IN id_in BIGINT, IN comparison_day DATE, IN day_in DATE,
+    IN moment_in DATETIME(6), IN stamp_in TIMESTAMP(6), IN duration_in TIME(6), IN year_in YEAR,
+    OUT day_out DATE, OUT moment_out DATETIME(6), OUT stamp_out TIMESTAMP(6),
+    OUT duration_out TIME(6), OUT year_out YEAR, OUT is_later BIGINT)
+BEGIN
+  DECLARE day_local DATE;
+  DECLARE moment_local DATETIME(6);
+  DECLARE stamp_local TIMESTAMP(6);
+  DECLARE duration_local TIME(6);
+  DECLARE year_local YEAR;
+  SET day_local = day_in, moment_local = moment_in, stamp_local = stamp_in,
+      duration_local = duration_in, year_local = year_in;
+  IF day_local IS NULL THEN
+    SET is_later = NULL;
+  ELSEIF day_local > comparison_day THEN
+    SET is_later = 1;
+  ELSE
+    SET is_later = 0;
+  END IF;
+  INSERT INTO temporal_rows VALUES (id_in, day_local, moment_local, stamp_local, duration_local, year_local);
+  SELECT day_value, moment_value, stamp_value, duration_value, year_value
+    INTO day_out, moment_out, stamp_out, duration_out, year_out FROM temporal_rows WHERE id = id_in;
+END//
+DELIMITER ;//
+--enable_query_log
+CALL temporal_copy(1, '1969-12-31', '2026-12-02', '2026-12-02 01:02:03.123456',
+  '2026-12-01 02:03:04.654321', '-04:05:06.100001', 2026, @day, @moment, @stamp, @duration, @yr, @later);
+SELECT @day, @moment, @stamp, @duration, @yr, @later;
+CALL temporal_copy(2, '2026-01-01', NULL, NULL, NULL, NULL, NULL, @day, @moment, @stamp, @duration, @yr, @later);
+SELECT @day, @moment, @stamp, @duration, @yr, @later;
+CALL temporal_copy(3, '0000-00-00', '2026-00-15', '2026-02-31 00:00:00.000001',
+  '0000-00-00 00:00:00', '00:00:00', 0, @day, @moment, @stamp, @duration, @yr, @later);
+SELECT @day, @moment, @stamp, @duration, @yr, @later;
+--disable_query_log
+DROP PROCEDURE temporal_copy;
+DROP TABLE temporal_rows;
+SET time_zone = @saved_time_zone;
+SET sql_mode = @saved_sql_mode;
+--enable_query_log

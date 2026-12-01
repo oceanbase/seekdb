@@ -323,3 +323,18 @@ fn floating_values_order_nan_after_numbers_and_treat_signed_zero_as_equal() {
     assert_eq!(ValueRef::Float64(f64::NAN).compare(ValueRef::Float64(f64::INFINITY)), Ok(Ordering::Greater));
     assert_eq!(ValueRef::Float64(f64::NAN).compare(ValueRef::Float64(-f64::NAN)), Ok(Ordering::Equal));
 }
+
+#[test]
+fn calendar_zero_values_and_nulls_have_separate_ordering() {
+    let zero = ValueRef::Temporal(Temporal::Date(None));
+    let before_epoch = ValueRef::Temporal(Temporal::Date(Some(-1)));
+    assert_eq!(zero.compare(before_epoch), Ok(Ordering::Less));
+    assert_eq!(zero.compare_for_ordering(ValueRef::Null, NullOrder::First), Ok(Ordering::Greater));
+    assert_eq!(Temporal::Time(-1).compare(Temporal::Time(0)), Some(Ordering::Less));
+    let zero_month = CalendarDate { year: 2026, month: 0, day: 15 };
+    let invalid_day = CalendarDate { year: 2026, month: 2, day: 31 };
+    assert_eq!(Temporal::CalendarDate(zero_month).compare(Temporal::CalendarDate(invalid_day)), Some(Ordering::Less));
+    let datetime = CalendarDateTime { date: invalid_day, ..CalendarDateTime::default() };
+    let later = CalendarDateTime { microsecond: 1, ..datetime };
+    assert_eq!(Temporal::CalendarDateTime(datetime).compare(Temporal::CalendarDateTime(later)), Some(Ordering::Less));
+}

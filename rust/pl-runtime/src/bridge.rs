@@ -16,8 +16,8 @@ use crate::{
     Completion, Event, Fault, FrameId, Instruction, Program, RequestId, Return, Runtime, SqlReply,
 };
 use sql_scalar::{
-    BinaryOp, DecimalDisplay, DecimalOp, DecimalType, IntegerOverflow, IntegerType, IntegerWidth, Node,
-    TextCollation, Value,
+    BinaryOp, CalendarDate, CalendarDateTime, DecimalDisplay, DecimalOp, DecimalType, IntegerOverflow,
+    IntegerType, IntegerWidth, Node, Temporal, TextCollation, Value,
 };
 use std::sync::Arc;
 
@@ -29,10 +29,28 @@ mod ffi {
         Unsigned,
         Float32,
         Float64,
+        Date,
+        DateTime,
+        CalendarDate,
+        CalendarDateTime,
+        Timestamp,
+        Time,
+        Year,
         Binary,
         Decimal,
         Utf8mb4Bin,
         Utf8mb4GeneralCi,
+    }
+
+    #[derive(Default)]
+    struct CalendarFields {
+        year: u16,
+        month: u8,
+        day: u8,
+        hour: u8,
+        minute: u8,
+        second: u8,
+        microsecond: u32,
     }
 
     struct Scalar {
@@ -40,6 +58,8 @@ mod ffi {
         signed_value: i64,
         unsigned_value: u64,
         float_value: f64,
+        zero_date: bool,
+        calendar: CalendarFields,
         bytes: Vec<u8>,
         decimal_display_scale: i16,
         has_decimal_display_scale: bool,
@@ -230,6 +250,27 @@ impl ffi::Scalar {
             ffi::ScalarKind::Unsigned => Value::Unsigned(self.unsigned_value),
             ffi::ScalarKind::Float32 => Value::Float32(self.float_value as f32),
             ffi::ScalarKind::Float64 => Value::Float64(self.float_value),
+            ffi::ScalarKind::Date => Value::Temporal(Temporal::Date(if self.zero_date {
+                None
+            } else {
+                Some(i32::try_from(self.signed_value).ok()?)
+            })),
+            ffi::ScalarKind::DateTime => {
+                Value::Temporal(Temporal::DateTime((!self.zero_date).then_some(self.signed_value)))
+            }
+            ffi::ScalarKind::CalendarDate => Value::Temporal(Temporal::CalendarDate(self.calendar.date())),
+            ffi::ScalarKind::CalendarDateTime => Value::Temporal(Temporal::CalendarDateTime(CalendarDateTime {
+                date: self.calendar.date(),
+                hour: self.calendar.hour,
+                minute: self.calendar.minute,
+                second: self.calendar.second,
+                microsecond: self.calendar.microsecond,
+            })),
+            ffi::ScalarKind::Timestamp => {
+                Value::Temporal(Temporal::Timestamp((!self.zero_date).then_some(self.signed_value)))
+            }
+            ffi::ScalarKind::Time => Value::Temporal(Temporal::Time(self.signed_value)),
+            ffi::ScalarKind::Year => Value::Temporal(Temporal::Year(u16::try_from(self.signed_value).ok()?)),
             ffi::ScalarKind::Binary => Value::Binary(Arc::from(self.bytes.as_slice())),
             ffi::ScalarKind::Utf8mb4Bin => {
                 Value::Text(Arc::from(self.bytes.as_slice()), TextCollation::Utf8mb4Bin)
@@ -252,6 +293,18 @@ impl ffi::Scalar {
     }
 }
 
+impl ffi::CalendarFields {
+    fn date(&self) -> CalendarDate {
+        CalendarDate { year: self.year, month: self.month, day: self.day }
+    }
+
+    fn set_date(&mut self, date: CalendarDate) {
+        self.year = date.year;
+        self.month = date.month;
+        self.day = date.day;
+    }
+}
+
 impl From<Value> for ffi::Scalar {
     fn from(value: Value) -> Self {
         let mut scalar = Self {
@@ -259,6 +312,8 @@ impl From<Value> for ffi::Scalar {
             signed_value: 0,
             unsigned_value: 0,
             float_value: 0.0,
+            zero_date: false,
+            calendar: ffi::CalendarFields::default(),
             bytes: Vec::new(),
             decimal_display_scale: -1,
             has_decimal_display_scale: false,
@@ -280,6 +335,30 @@ impl From<Value> for ffi::Scalar {
             Value::Float64(value) => {
                 scalar.kind = ffi::ScalarKind::Float64;
                 scalar.float_value = value;
+            }
+            Value::Temporal(value) => {
+                let (kind, raw) = match value {
+                    Temporal::Date(days) => (ffi::ScalarKind::Date, days.map(i64::from)),
+                    Temporal::DateTime(micros) => (ffi::ScalarKind::DateTime, micros),
+                    Temporal::CalendarDate(date) => {
+                        scalar.calendar.set_date(date);
+                        (ffi::ScalarKind::CalendarDate, Some(0))
+                    }
+                    Temporal::CalendarDateTime(datetime) => {
+                        scalar.calendar.set_date(datetime.date);
+                        scalar.calendar.hour = datetime.hour;
+                        scalar.calendar.minute = datetime.minute;
+                        scalar.calendar.second = datetime.second;
+                        scalar.calendar.microsecond = datetime.microsecond;
+                        (ffi::ScalarKind::CalendarDateTime, Some(0))
+                    }
+                    Temporal::Timestamp(micros) => (ffi::ScalarKind::Timestamp, micros),
+                    Temporal::Time(micros) => (ffi::ScalarKind::Time, Some(micros)),
+                    Temporal::Year(year) => (ffi::ScalarKind::Year, Some(i64::from(year))),
+                };
+                scalar.kind = kind;
+                scalar.zero_date = raw.is_none();
+                scalar.signed_value = raw.unwrap_or(0);
             }
             Value::Binary(value) => {
                 scalar.kind = ffi::ScalarKind::Binary;

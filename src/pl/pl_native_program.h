@@ -147,6 +147,26 @@ inline bool is_native_decimal(const common::ObObjMeta &meta)
   return meta.get_type() == common::ObNumberType;
 }
 
+inline runtime::ScalarKind native_temporal_kind(common::ObObjType type)
+{
+  using Kind = runtime::ScalarKind;
+  switch (type) {
+    case common::ObDateType: return Kind::Date;
+    case common::ObDateTimeType: return Kind::DateTime;
+    case common::ObMySQLDateType: return Kind::CalendarDate;
+    case common::ObMySQLDateTimeType: return Kind::CalendarDateTime;
+    case common::ObTimestampType: return Kind::Timestamp;
+    case common::ObTimeType: return Kind::Time;
+    case common::ObYearType: return Kind::Year;
+    default: return Kind::Null;
+  }
+}
+
+inline bool is_native_temporal(common::ObObjType type)
+{
+  return native_temporal_kind(type) != runtime::ScalarKind::Null;
+}
+
 bool read_native_scalar(const common::ObObj &object, runtime::Scalar &value);
 
 } // namespace oceanbase::pl

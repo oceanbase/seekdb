@@ -18,6 +18,7 @@
 
 #include "pl_native_program.h"
 #include "ob_pl_stmt.h"
+#include "common/timezone/ob_time_convert.h"
 #include "lib/oblog/ob_warning_buffer.h"
 #include "share/mysql_errno.h"
 #include "sql/engine/dml/ob_trigger_handler.h"
@@ -50,6 +51,48 @@ static runtime::ScalarKind native_string_kind(const ObObjMeta &meta)
       ? runtime::ScalarKind::Utf8mb4Bin : runtime::ScalarKind::Utf8mb4GeneralCi;
 }
 
+static bool read_native_temporal(const ObObj &object, runtime::Scalar &value)
+{
+  using Kind = runtime::ScalarKind;
+  value.kind = native_temporal_kind(object.get_type());
+  switch (value.kind) {
+    case Kind::Date:
+      value.signed_value = object.get_date();
+      value.zero_date = value.signed_value == ObTimeConverter::ZERO_DATE;
+      return true;
+    case Kind::DateTime:
+    case Kind::Timestamp:
+      value.signed_value = object.get_datetime();
+      value.zero_date = value.signed_value == ObTimeConverter::ZERO_DATETIME;
+      return true;
+    case Kind::CalendarDate: {
+      const auto date = object.get_mysql_date();
+      value.calendar.year = date.year_;
+      value.calendar.month = date.month_;
+      value.calendar.day = date.day_;
+      return true;
+    }
+    case Kind::CalendarDateTime: {
+      const auto datetime = object.get_mysql_datetime();
+      value.calendar.year = datetime.year();
+      value.calendar.month = datetime.month();
+      value.calendar.day = datetime.day_;
+      value.calendar.hour = datetime.hour_;
+      value.calendar.minute = datetime.minute_;
+      value.calendar.second = datetime.second_;
+      value.calendar.microsecond = datetime.microseconds_;
+      return true;
+    }
+    case Kind::Time:
+      value.signed_value = object.get_time();
+      return true;
+    case Kind::Year:
+      return ObTimeConverter::year_to_int(object.get_year(), value.signed_value) == OB_SUCCESS;
+    default:
+      return false;
+  }
+}
+
 bool read_native_scalar(const ObObj &object, runtime::Scalar &value)
 {
   if (object.is_null()) {
@@ -66,6 +109,8 @@ bool read_native_scalar(const ObObj &object, runtime::Scalar &value)
   } else if (ob_is_double_type(object.get_type())) {
     value.kind = runtime::ScalarKind::Float64;
     value.float_value = object.get_double();
+  } else if (is_native_temporal(object.get_type())) {
+    return read_native_temporal(object, value);
   } else if (is_native_decimal(object.get_meta())) {
     char text[128];
     int64_t length = 0;
@@ -111,6 +156,59 @@ ObPLRecord *trigger_row(ObPLExecCtx &ctx, const NativeRowField &field)
   return argument.is_ext() ? reinterpret_cast<ObPLRecord *>(argument.get_ext()) : nullptr;
 }
 
+int write_native_temporal(const runtime::Scalar &value, const ObObjMeta &meta, ObObj &target)
+{
+  using Kind = runtime::ScalarKind;
+  int ret = OB_SUCCESS;
+  const auto offset = value.signed_value;
+  const auto usecs = value.zero_date ? ObTimeConverter::ZERO_DATETIME : offset;
+  switch (value.kind) {
+    case Kind::Date:
+      CK (offset >= INT32_MIN && offset <= INT32_MAX);
+      OX (target.set_date(value.zero_date ? ObTimeConverter::ZERO_DATE : static_cast<int32_t>(offset)));
+      break;
+    case Kind::DateTime:
+      target.set_datetime(usecs);
+      break;
+    case Kind::CalendarDate: {
+      ObMySQLDate date;
+      date.year_ = value.calendar.year;
+      date.month_ = value.calendar.month;
+      date.day_ = value.calendar.day;
+      target.set_mysql_date(date);
+      break;
+    }
+    case Kind::CalendarDateTime: {
+      ObMySQLDateTime datetime;
+      datetime.year_month_ = ObMySQLDateTime::year_month(value.calendar.year, value.calendar.month);
+      datetime.day_ = value.calendar.day;
+      datetime.hour_ = value.calendar.hour;
+      datetime.minute_ = value.calendar.minute;
+      datetime.second_ = value.calendar.second;
+      datetime.microseconds_ = value.calendar.microsecond;
+      target.set_mysql_datetime(datetime);
+      break;
+    }
+    case Kind::Timestamp:
+      target.set_timestamp(usecs);
+      break;
+    case Kind::Time:
+      target.set_time(offset);
+      break;
+    case Kind::Year: {
+      uint8_t year = 0;
+      OZ (ObTimeConverter::int_to_year(offset, year));
+      OX (target.set_year(year));
+      break;
+    }
+    default:
+      ret = OB_ERR_UNEXPECTED;
+      break;
+  }
+  OX (target.set_meta_type(meta));
+  return ret;
+}
+
 int write_scalar(const runtime::Scalar &value, const ObObjMeta &meta, ObIAllocator &allocator, ObObj &target)
 {
   int ret = OB_SUCCESS;
@@ -132,6 +230,8 @@ int write_scalar(const runtime::Scalar &value, const ObObjMeta &meta, ObIAllocat
     }
   } else if (value.kind == runtime::ScalarKind::Null) {
     target.set_null();
+  } else if (value.kind == native_temporal_kind(meta.get_type())) {
+    ret = write_native_temporal(value, meta, target);
   } else if (value.kind == native_string_kind(meta)) {
     CK (value.bytes.size() <= INT32_MAX);
     const ObString view(static_cast<int32_t>(value.bytes.size()),

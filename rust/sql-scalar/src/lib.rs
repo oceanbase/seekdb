@@ -19,8 +19,10 @@ use std::sync::Arc;
 
 mod collation;
 mod decimal;
+mod temporal;
 pub use collation::TextCollation;
 pub use decimal::{Decimal, DecimalDisplay, DecimalError, DecimalType};
+pub use temporal::{CalendarDate, CalendarDateTime, Temporal};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Value {
@@ -29,6 +31,7 @@ pub enum Value {
     Unsigned(u64),
     Float32(f32),
     Float64(f64),
+    Temporal(Temporal),
     Decimal(Arc<Decimal>),
     Binary(Arc<[u8]>),
     Text(Arc<[u8]>, TextCollation),
@@ -42,6 +45,7 @@ impl Value {
             Self::Unsigned(value) => ValueRef::Unsigned(*value),
             Self::Float32(value) => ValueRef::Float32(*value),
             Self::Float64(value) => ValueRef::Float64(*value),
+            Self::Temporal(value) => ValueRef::Temporal(*value),
             Self::Decimal(value) => ValueRef::Decimal(value),
             Self::Binary(value) => ValueRef::Binary(value),
             Self::Text(value, collation) => ValueRef::Text(value, *collation),
@@ -64,6 +68,7 @@ pub enum ValueRef<'a> {
     Unsigned(u64),
     Float32(f32),
     Float64(f64),
+    Temporal(Temporal),
     Decimal(&'a Decimal),
     Binary(&'a [u8]),
     Text(&'a [u8], TextCollation),
@@ -83,6 +88,7 @@ impl ValueRef<'_> {
             Self::Unsigned(value) => Value::Unsigned(value),
             Self::Float32(value) => Value::Float32(value),
             Self::Float64(value) => Value::Float64(value),
+            Self::Temporal(value) => Value::Temporal(value),
             Self::Decimal(value) => Value::Decimal(Arc::new(value.clone())),
             Self::Binary(value) => Value::Binary(Arc::from(value)),
             Self::Text(value, collation) => Value::Text(Arc::from(value), collation),
@@ -97,7 +103,7 @@ impl ValueRef<'_> {
             Self::Float32(value) => Ok(Truth::from(value != 0.0)),
             Self::Float64(value) => Ok(Truth::from(value != 0.0)),
             Self::Decimal(value) => Ok(Truth::from(!value.is_zero())),
-            Self::Binary(_) | Self::Text(..) => Err(Error::TypeMismatch),
+            Self::Binary(_) | Self::Text(..) | Self::Temporal(_) => Err(Error::TypeMismatch),
         }
     }
 
@@ -115,6 +121,7 @@ impl ValueRef<'_> {
                 compare_float(f64::from(left), f64::from(right))
             }
             (Self::Float64(left), ValueRef::Float64(right)) => compare_float(left, right),
+            (Self::Temporal(left), ValueRef::Temporal(right)) => left.compare(right).ok_or(Error::TypeMismatch)?,
             (Self::Decimal(left), ValueRef::Decimal(right)) => left.compare(right),
             (Self::Binary(left), ValueRef::Binary(right)) => left.cmp(right),
             (Self::Text(left, collation), ValueRef::Text(right, right_collation))
