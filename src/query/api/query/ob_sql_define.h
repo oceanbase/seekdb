@@ -619,13 +619,8 @@ class ObTMArray final : public ObSEArrayImpl<T, 0, BlockAllocatorT, auto_free>
 public:
   using Base = ObSEArrayImpl<T, 0, BlockAllocatorT, auto_free>;
   using Base::Base;
-  using Base::assign;
   ObTMArray(int64_t block_size = std::min(static_cast<int64_t>(4 * sizeof(T)), OB_MALLOC_NORMAL_BLOCK_SIZE),
         const BlockAllocatorT &alloc = BlockAllocatorT("TMArray"));
-  int assign(const ObTMArray &other)
-  {
-    return Base::assign(static_cast<const Base &>(other));
-  }
 };
 
 template<typename T, typename BlockAllocatorT, bool auto_free>

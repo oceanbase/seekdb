@@ -47,14 +47,6 @@ public:
   ObRawSEArray &operator=(const ObRawSEArray &other);
   int assign(const ObIArray<T> &other);
   int assign(const ObRawSEArray<T, LOCAL_ARRAY_SIZE, BlockAllocatorT, auto_free> &other);
-  // Used by construct_assign only: adopt source allocator/block size before
-  // a single fallible deep copy via assign().
-  void prepare_construct_assign(
-      const ObRawSEArray<T, LOCAL_ARRAY_SIZE, BlockAllocatorT, auto_free> &other)
-  {
-    block_allocator_ = other.block_allocator_;
-    block_size_ = other.block_size_;
-  }
 
   OB_INLINE int push_back(const T &obj);
   void pop_back();
