@@ -65,6 +65,7 @@
 #include "sql/engine/cmd/ob_routine_executor.h"
 #include "sql/engine/cmd/ob_package_executor.h"
 #include "sql/engine/cmd/ob_trigger_executor.h"
+#include "sql/resolver/ddl/analyze_table.h"
 #include "sql/engine/cmd/ob_analyze_executor.h"
 #include "sql/engine/cmd/ob_load_data_executor.h"
 #include "sql/engine/cmd/ob_get_diagnostics_executor.h"
@@ -370,7 +371,7 @@ int ObCmdExecutor::execute(ObExecContext &ctx, ObICmd &cmd)
         break;
       }
       case stmt::T_ANALYZE: {
-        DEFINE_EXECUTE_CMD(ObAnalyzeStmt, ObAnalyzeExecutor);
+        DEFINE_EXECUTE_CMD(AnalyzeTableStmt, AnalyzeTableExecutor);
         break;
       }
       case stmt::T_SET_TABLE_COMMENT:

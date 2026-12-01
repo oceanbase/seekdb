@@ -1117,6 +1117,16 @@ pub(crate) fn alter_charset_collation(node: &Node) -> &Node {
 pub(crate) fn optimize_relations(node: &Node) -> &[Node] {
     &node.children[0].children
 }
+impl Node {
+    pub fn analyze_table(&self) -> Option<AnalyzeDefinition<'_>> {
+        (self.kind == Kind::Analyze).then(|| analyze_definition(self))
+    }
+
+    pub fn histogram_bucket_count(&self) -> Option<u64> {
+        (self.kind == Kind::Int).then_some(self.value)
+    }
+}
+
 pub(crate) fn analyze_definition(node: &Node) -> AnalyzeDefinition<'_> {
     let buckets = child(node, Kind::StatsBucketCount);
     AnalyzeDefinition {

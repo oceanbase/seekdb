@@ -42,7 +42,7 @@
 #include "sql/resolver/ddl/routine_mutation_command.h"
 #include "sql/resolver/ddl/ob_create_package_resolver.h"
 #include "sql/resolver/ddl/database_command_resolver.h"
-#include "sql/resolver/ddl/ob_analyze_stmt_resolver.h"
+#include "sql/resolver/ddl/analyze_table_resolver.h"
 #include "sql/resolver/cmd/ob_variable_set_resolver.h"
 #include "sql/resolver/cmd/ob_show_resolver.h"
 #include "sql/resolver/cmd/ob_kill_resolver.h"
@@ -555,7 +555,7 @@ int ObResolver::resolve(const peg::Node &statement, ObStmt *&stmt)
         break;
       case peg::NodeKind::Analyze:
         params_.resolver_scope_stmt_type_ = T_MYSQL_ANALYZE;
-        ret = stmt_resolver_func<ObAnalyzeStmtResolver>(params_, statement, stmt);
+        ret = stmt_resolver_func<AnalyzeTableResolver>(params_, statement, stmt);
         break;
       case peg::NodeKind::CreateTrigger:
         params_.resolver_scope_stmt_type_ = T_TG_CREATE;

@@ -1,0 +1,32 @@
+CREATE TABLE analyze_binding_a (id INT PRIMARY KEY, b INT);
+CREATE TABLE analyze_binding_b (id INT PRIMARY KEY, b INT);
+INSERT INTO analyze_binding_a VALUES (1, 2), (2, 7), (3, 9);
+INSERT INTO analyze_binding_b VALUES (1, 4);
+ANALYZE TABLE analyze_binding_a UPDATE HISTOGRAM ON b WITH 1025 BUCKETS;
+ERROR HY000: Incorrect arguments to histogram bucket count (must be between 1 and 1024)
+ANALYZE TABLE analyze_binding_a, test.analyze_binding_a;
+ERROR 42000: Not unique table/alias: 'analyze_binding_a'
+ANALYZE TABLE analyze_binding_a UPDATE HISTOGRAM ON absent WITH 3 BUCKETS;
+ERROR HY000: Column not found
+CREATE USER analyze_binding_reader;
+GRANT SELECT ON test.* TO analyze_binding_reader;
+ANALYZE TABLE analyze_binding_a;
+ERROR 42000: INSERT command denied to user 'analyze_binding_reader'@'%' for table 'analyze_binding_a'
+SET autocommit = 0;
+INSERT INTO analyze_binding_a VALUES (4, 13);
+ANALYZE TABLE analyze_binding_a, test.analyze_binding_b;
+ROLLBACK;
+SET autocommit = 1;
+SELECT COUNT(*) AS committed_rows FROM analyze_binding_a;
+committed_rows
+4
+ANALYZE TABLE analyze_binding_a UPDATE HISTOGRAM ON b WITH 4 BUCKETS;
+SELECT COUNT(*) AS histogram_count FROM oceanbase.DBA_TAB_COL_STATISTICS WHERE lower(owner) = 'test' AND lower(table_name) = 'analyze_binding_a' AND lower(column_name) = 'b' AND histogram IS NOT NULL;
+histogram_count
+1
+ANALYZE TABLE analyze_binding_a DROP HISTOGRAM ON b;
+SELECT COUNT(*) AS histogram_count FROM oceanbase.DBA_TAB_COL_STATISTICS WHERE lower(owner) = 'test' AND lower(table_name) = 'analyze_binding_a' AND lower(column_name) = 'b' AND histogram IS NOT NULL;
+histogram_count
+0
+DROP USER analyze_binding_reader;
+DROP TABLE analyze_binding_a, analyze_binding_b;

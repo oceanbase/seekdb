@@ -20,6 +20,9 @@ use crate::account_management::{
     self, AccountMutation, AccountMutationCatalog, AccountMutationError, AccountMutationService,
     AccountRecord, AccountSnapshot, AccountWrite, CatalogAccount, DropKind, Rename,
 };
+use crate::analyze_table::{
+    AnalyzeBindError, AnalyzeCatalog, AnalyzeService, AnalyzeTable, TableFact as AnalyzeTableFact,
+};
 use crate::cache::{self, CacheCatalog, CacheCommand, CacheEviction, CacheLimits, CacheService};
 use crate::configuration::{
     self, Configuration, ConfigurationService, ConfigurationValues, Parameter, ParameterUpdate,
@@ -476,6 +479,30 @@ mod ffi {
         cipher: &'a [u8],
         issuer: &'a [u8],
         subject: &'a [u8],
+    }
+
+    enum AnalyzeBindStatus {
+        Bound,
+        WrongStatement,
+        CatalogError,
+        BadBucketCount,
+        DuplicateTable,
+    }
+
+    struct AnalyzeTableFact {
+        code: i32,
+        name: TableNameFact,
+        database_id: u64,
+        table_id: u64,
+    }
+
+    struct AnalyzePartitionFact {
+        code: i32,
+        subpartition_histograms: bool,
+    }
+
+    struct AnalyzeColumnInput<'a> {
+        name: &'a [u8],
     }
 
     enum OutlineBindStatus {
@@ -1496,6 +1523,48 @@ mod ffi {
             account: &Node,
         ) -> UserIdentityFact;
         fn check_account_password(ctx: Pin<&mut ObResolverParams>, password: &[u8]) -> i32;
+        type AnalyzeBindAdapter;
+        type AnalyzeExecutionAdapter;
+        fn analyze_parallel_degree(ctx: &AnalyzeBindAdapter, degree: &mut u64) -> i32;
+        fn default_analyze_buckets() -> u64;
+        fn read_analyze_table(
+            ctx: Pin<&mut AnalyzeBindAdapter>,
+            name: TableNameInput<'_>,
+        ) -> AnalyzeTableFact;
+        fn load_analyze_column_stats(
+            ctx: Pin<&mut AnalyzeBindAdapter>,
+            name: TableNameInput<'_>,
+            database_id: u64,
+            table_id: u64,
+        ) -> i32;
+        fn load_analyze_partition_stats(
+            ctx: Pin<&mut AnalyzeBindAdapter>,
+            index: usize,
+        ) -> AnalyzePartitionFact;
+        fn use_analyze_default_columns(
+            ctx: Pin<&mut AnalyzeBindAdapter>,
+            index: usize,
+            subpartition_histograms: bool,
+        ) -> i32;
+        fn select_analyze_histogram(
+            ctx: Pin<&mut AnalyzeBindAdapter>,
+            columns: &[AnalyzeColumnInput<'_>],
+            buckets: u64,
+        ) -> i32;
+        fn prune_analyze_columns(ctx: Pin<&mut AnalyzeBindAdapter>) -> i32;
+        fn check_analyze_writable(ctx: &AnalyzeExecutionAdapter) -> i32;
+        fn commit_before_analyze(ctx: Pin<&mut AnalyzeExecutionAdapter>) -> i32;
+        fn cancel_automatic_analyze(ctx: Pin<&mut AnalyzeExecutionAdapter>) -> i32;
+        fn prepare_analyze_stats(
+            ctx: Pin<&mut AnalyzeExecutionAdapter>,
+            degree: u64,
+            rows: u64,
+        ) -> i32;
+        fn delete_analyze_histogram(ctx: Pin<&mut AnalyzeExecutionAdapter>) -> i32;
+        fn begin_analyze_gather(ctx: Pin<&mut AnalyzeExecutionAdapter>, count: usize) -> i32;
+        fn gather_analyze_stats(ctx: Pin<&mut AnalyzeExecutionAdapter>, index: usize) -> i32;
+        fn finish_analyze_gather(ctx: Pin<&mut AnalyzeExecutionAdapter>, failed: usize, code: i32);
+
         type OutlineBindAdapter;
         type OutlineExecutionAdapter;
         fn resolve_outline_target(
@@ -1881,6 +1950,19 @@ mod ffi {
             mode: TaskWaitMode,
             retry_at_executor: bool,
         ) -> TaskWaitResult;
+
+        type AnalyzeBinding;
+        fn bind_analyze_table(
+            statement: &Node,
+            ctx: Pin<&mut AnalyzeBindAdapter>,
+        ) -> Box<AnalyzeBinding>;
+        fn analyze_status(self: &AnalyzeBinding) -> AnalyzeBindStatus;
+        fn analyze_code(self: &AnalyzeBinding) -> i32;
+        fn analyze_duplicate_table(self: &AnalyzeBinding) -> &[u8];
+        fn analyze_table_count(self: &AnalyzeBinding) -> usize;
+        fn analyze_table_database(self: &AnalyzeBinding, index: usize) -> &[u8];
+        fn analyzed_table(self: &AnalyzeBinding, index: usize) -> &[u8];
+        fn execute_analyze(self: &AnalyzeBinding, ctx: Pin<&mut AnalyzeExecutionAdapter>) -> i32;
 
         type OutlineBinding;
         fn bind_outline(statement: &Node, ctx: Pin<&mut OutlineBindAdapter>)
@@ -4921,6 +5003,190 @@ fn user_tls_input(tls: &TlsPolicy) -> ffi::UserTlsInput<'_> {
         cipher: tls.cipher.as_deref().unwrap_or_default(),
         issuer: tls.issuer.as_deref().unwrap_or_default(),
         subject: tls.subject.as_deref().unwrap_or_default(),
+    }
+}
+
+struct AnalyzeCatalogWire<'a>(Pin<&'a mut ffi::AnalyzeBindAdapter>);
+
+impl AnalyzeCatalog for AnalyzeCatalogWire<'_> {
+    type Error = i32;
+
+    fn parallel_degree(&self) -> Result<u64, i32> {
+        let mut degree = 1;
+        service_result(ffi::analyze_parallel_degree(&self.0, &mut degree))?;
+        Ok(degree)
+    }
+
+    fn default_buckets(&self) -> u64 {
+        ffi::default_analyze_buckets()
+    }
+
+    fn lookup_table(&mut self, syntax: TableNameSyntax<'_>) -> Result<AnalyzeTableFact, i32> {
+        let fact = ffi::read_analyze_table(self.0.as_mut(), table_name_input(&syntax));
+        service_result(fact.code)?;
+        Ok(AnalyzeTableFact {
+            name: table_name_fact(fact.name),
+            database_id: fact.database_id,
+            id: fact.table_id,
+        })
+    }
+
+    fn load_column_stats(&mut self, table: &AnalyzeTableFact) -> Result<(), i32> {
+        service_result(ffi::load_analyze_column_stats(
+            self.0.as_mut(),
+            bound_table(&table.name),
+            table.database_id,
+            table.id,
+        ))
+    }
+
+    fn load_partition_stats(&mut self, index: usize) -> Result<bool, i32> {
+        let fact = ffi::load_analyze_partition_stats(self.0.as_mut(), index);
+        service_result(fact.code)?;
+        Ok(fact.subpartition_histograms)
+    }
+
+    fn use_default_columns(
+        &mut self,
+        index: usize,
+        subpartition_histograms: bool,
+    ) -> Result<(), i32> {
+        service_result(ffi::use_analyze_default_columns(
+            self.0.as_mut(),
+            index,
+            subpartition_histograms,
+        ))
+    }
+
+    fn select_histogram_columns(&mut self, columns: &[&[u8]], buckets: u64) -> Result<(), i32> {
+        let columns: Vec<_> = columns
+            .iter()
+            .map(|name| ffi::AnalyzeColumnInput { name })
+            .collect();
+        service_result(ffi::select_analyze_histogram(
+            self.0.as_mut(),
+            &columns,
+            buckets,
+        ))
+    }
+
+    fn keep_requested_columns(&mut self) -> Result<(), i32> {
+        service_result(ffi::prune_analyze_columns(self.0.as_mut()))
+    }
+}
+
+struct AnalyzeServiceWire<'a>(Pin<&'a mut ffi::AnalyzeExecutionAdapter>);
+
+impl AnalyzeService for AnalyzeServiceWire<'_> {
+    type Error = i32;
+
+    fn check_writable(&mut self) -> Result<(), i32> {
+        service_result(ffi::check_analyze_writable(&self.0))
+    }
+
+    fn commit(&mut self) -> Result<(), i32> {
+        service_result(ffi::commit_before_analyze(self.0.as_mut()))
+    }
+
+    fn cancel_automatic_gather(&mut self) -> Result<(), i32> {
+        service_result(ffi::cancel_automatic_analyze(self.0.as_mut()))
+    }
+
+    fn prepare_statistics(&mut self, degree: u64, sample_rows: Option<u64>) -> Result<(), i32> {
+        service_result(ffi::prepare_analyze_stats(
+            self.0.as_mut(),
+            degree,
+            sample_rows.unwrap_or_default(),
+        ))
+    }
+
+    fn drop_histogram(&mut self) -> Result<(), i32> {
+        service_result(ffi::delete_analyze_histogram(self.0.as_mut()))
+    }
+
+    fn start_gather(&mut self, table_count: usize) -> Result<(), i32> {
+        service_result(ffi::begin_analyze_gather(self.0.as_mut(), table_count))
+    }
+
+    fn gather(&mut self, index: usize) -> Result<(), i32> {
+        service_result(ffi::gather_analyze_stats(self.0.as_mut(), index))
+    }
+
+    fn finish_gather(&mut self, failed: usize, result: &Result<(), i32>) {
+        ffi::finish_analyze_gather(
+            self.0.as_mut(),
+            failed,
+            result.as_ref().err().copied().unwrap_or(0),
+        );
+    }
+}
+
+struct AnalyzeBinding(Result<Option<AnalyzeTable>, AnalyzeBindError<i32>>);
+
+fn bind_analyze_table(
+    statement: &Node,
+    ctx: Pin<&mut ffi::AnalyzeBindAdapter>,
+) -> Box<AnalyzeBinding> {
+    Box::new(AnalyzeBinding(AnalyzeTable::bind(
+        statement,
+        &mut AnalyzeCatalogWire(ctx),
+    )))
+}
+
+impl AnalyzeBinding {
+    fn command(&self) -> Option<&AnalyzeTable> {
+        self.0.as_ref().ok().and_then(Option::as_ref)
+    }
+
+    fn analyze_status(&self) -> ffi::AnalyzeBindStatus {
+        use ffi::AnalyzeBindStatus as Status;
+        match self.0 {
+            Ok(Some(_)) => Status::Bound,
+            Ok(None) => Status::WrongStatement,
+            Err(AnalyzeBindError::Catalog(_)) => Status::CatalogError,
+            Err(AnalyzeBindError::BadBucketCount) => Status::BadBucketCount,
+            Err(AnalyzeBindError::DuplicateTable(_)) => Status::DuplicateTable,
+        }
+    }
+
+    fn analyze_code(&self) -> i32 {
+        match self.0 {
+            Err(AnalyzeBindError::Catalog(code)) => code,
+            _ => ERR_UNEXPECTED,
+        }
+    }
+
+    fn analyze_duplicate_table(&self) -> &[u8] {
+        match &self.0 {
+            Err(AnalyzeBindError::DuplicateTable(name)) => name,
+            _ => &[],
+        }
+    }
+
+    fn analyze_table_count(&self) -> usize {
+        self.command().map_or(0, |command| command.tables.len())
+    }
+
+    fn analyze_table_database(&self, index: usize) -> &[u8] {
+        self.command()
+            .and_then(|command| command.tables.get(index))
+            .map_or(&[], |name| &name.database)
+    }
+
+    fn analyzed_table(&self, index: usize) -> &[u8] {
+        self.command()
+            .and_then(|command| command.tables.get(index))
+            .map_or(&[], |name| &name.table)
+    }
+
+    fn execute_analyze(&self, ctx: Pin<&mut ffi::AnalyzeExecutionAdapter>) -> i32 {
+        match self.command() {
+            Some(command) => command
+                .execute(&mut AnalyzeServiceWire(ctx))
+                .err()
+                .unwrap_or(0),
+            None => ERR_UNEXPECTED,
+        }
     }
 }
 

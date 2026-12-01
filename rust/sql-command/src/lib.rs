@@ -15,6 +15,7 @@
 pub mod account_lock;
 pub mod account_management;
 mod bridge;
+pub mod analyze_table;
 pub mod cache;
 pub mod configuration;
 pub mod database;

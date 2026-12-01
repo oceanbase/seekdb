@@ -1,0 +1,29 @@
+CREATE TABLE analyze_binding_a (id INT PRIMARY KEY, b INT);
+CREATE TABLE analyze_binding_b (id INT PRIMARY KEY, b INT);
+INSERT INTO analyze_binding_a VALUES (1, 2), (2, 7), (3, 9);
+INSERT INTO analyze_binding_b VALUES (1, 4);
+--error 1210
+ANALYZE TABLE analyze_binding_a UPDATE HISTOGRAM ON b WITH 1025 BUCKETS;
+--error 1066
+ANALYZE TABLE analyze_binding_a, test.analyze_binding_a;
+--error 5031
+ANALYZE TABLE analyze_binding_a UPDATE HISTOGRAM ON absent WITH 3 BUCKETS;
+CREATE USER analyze_binding_reader;
+GRANT SELECT ON test.* TO analyze_binding_reader;
+connect (analyze_role,localhost,analyze_binding_reader,,test,$MASTER_MYPORT);
+--error 1142
+ANALYZE TABLE analyze_binding_a;
+disconnect analyze_role;
+connection default;
+SET autocommit = 0;
+INSERT INTO analyze_binding_a VALUES (4, 13);
+ANALYZE TABLE analyze_binding_a, test.analyze_binding_b;
+ROLLBACK;
+SET autocommit = 1;
+SELECT COUNT(*) AS committed_rows FROM analyze_binding_a;
+ANALYZE TABLE analyze_binding_a UPDATE HISTOGRAM ON b WITH 4 BUCKETS;
+SELECT COUNT(*) AS histogram_count FROM oceanbase.DBA_TAB_COL_STATISTICS WHERE lower(owner) = 'test' AND lower(table_name) = 'analyze_binding_a' AND lower(column_name) = 'b' AND histogram IS NOT NULL;
+ANALYZE TABLE analyze_binding_a DROP HISTOGRAM ON b;
+SELECT COUNT(*) AS histogram_count FROM oceanbase.DBA_TAB_COL_STATISTICS WHERE lower(owner) = 'test' AND lower(table_name) = 'analyze_binding_a' AND lower(column_name) = 'b' AND histogram IS NOT NULL;
+DROP USER analyze_binding_reader;
+DROP TABLE analyze_binding_a, analyze_binding_b;

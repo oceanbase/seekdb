@@ -45,7 +45,7 @@ pub use bridge::ffi::{
     ScanResult, NodeKind, Span, ParseDiagnostic, TransactionAccess, TransactionOptions,
     ColumnReference, ExpressionInfo, StatementSplits, StackBounds, ParseMode, ParseErrorKind, SearchOccurrence,
     AccountKind, AccountNameForm, AccountIdentity,
-    AuthenticationKind, AccountLimits, TlsField, TlsMode, TlsRequirement, RoleSelection, Privilege, PrivilegeScope, PrivilegeObject, AccessOptions,
+    AnalyzeAction, AnalyzeDefinition, AuthenticationKind, AccountLimits, TlsField, TlsMode, TlsRequirement, RoleSelection, Privilege, PrivilegeScope, PrivilegeObject, AccessOptions,
     PrivilegeTarget, ExplainFormat, ExplainDisplay, SetOperator, AliasForm,
     SortDirection, InsertSource, LockKind, LockWait,
     JoinKind, JoinCondition, SampleMethod, SampleScope, IndexHintKind,
