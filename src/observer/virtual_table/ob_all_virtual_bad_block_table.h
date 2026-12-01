@@ -22,6 +22,11 @@
 #include "sql/ob_scanner.h"
 #include "common/row/ob_row.h"
 
+namespace storage_io
+{
+struct BlockOwner;
+}
+
 namespace oceanbase
 {
 namespace observer
@@ -34,7 +39,7 @@ public:
   virtual ~ObVirtualBadBlockTable();
   virtual int inner_get_next_row(common::ObNewRow *&row) override;
   virtual void reset() override;
-  int init(const common::ObAddr &addr);
+  int init(const common::ObAddr &addr, storage_io::BlockOwner &block_file);
 private:
   enum BAD_BLOCK_COLUMN
   {

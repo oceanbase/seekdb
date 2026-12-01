@@ -18,7 +18,7 @@
 
 
 
-#include "storage/blocksstable/ob_block_manager.h"
+#include "observer/ob_data_file_stats.h"
 #include "rust/config.h"
 #include "lib/stat/ob_diagnostic_info_guard.h"
 #include "lib/time/ob_time_utility.h"
@@ -152,11 +152,13 @@ int TelemetryTask::report()
 ObService::ObService(
     const ObGlobalContext &gctx,
     query::ObIChangeStreamService &change_stream_service,
-    share::LocalStore &store)
+    share::LocalStore &store,
+    const storage_io::BlockOwner &block_file)
     : inited_(false),
     stopped_(false),
     schema_updater_(),
     gctx_(gctx),
+    block_file_(block_file),
     change_stream_service_(change_stream_service),
     schema_release_task_(),
     telemetry_task_(store)
@@ -719,10 +721,9 @@ int ObService::get_server_resource_info(share::ObServerResourceInfo &resource_in
     resource_info.report_log_disk_assigned_ = svr_res_assigned.log_disk_size_;
     // data_disk
     {
-      resource_info.data_disk_total_
-          = OB_SERVER_BLOCK_MGR.get_max_macro_block_count(reserved_size) * OB_DEFAULT_MACRO_BLOCK_SIZE;
-      resource_info.data_disk_in_use_
-          = OB_SERVER_BLOCK_MGR.get_used_macro_block_count() * OB_DEFAULT_MACRO_BLOCK_SIZE;
+      const auto stats = read_data_file_stats(block_file_);
+      resource_info.data_disk_total_ = maximum_data_file_bytes(block_file_, stats, reserved_size);
+      resource_info.data_disk_in_use_ = used_data_file_bytes(stats);
       if (auto *tmp_files = share::server_service<tmp_file::ObTmpFileManager>(); OB_NOT_NULL(tmp_files)) {
         int64_t tmp_data_bytes = 0;
         int64_t tmp_occupied_bytes = 0;

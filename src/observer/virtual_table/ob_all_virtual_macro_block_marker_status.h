@@ -21,6 +21,11 @@
 #include "sql/ob_scanner.h"
 #include "common/row/ob_row.h"
 #include "storage/blocksstable/ob_block_sstable_struct.h"
+namespace storage_io
+{
+struct BlockOwner;
+}
+
 namespace oceanbase
 {
 namespace observer
@@ -32,7 +37,7 @@ public:
   ObAllVirtualMacroBlockMarkerStatus();
   virtual ~ObAllVirtualMacroBlockMarkerStatus();
 
-  int init (const blocksstable::ObMacroBlockMarkerStatus &marker_status);
+  int init (const storage_io::BlockOwner &block_file);
   virtual int inner_get_next_row(common::ObNewRow *&row);
   virtual void reset();
 

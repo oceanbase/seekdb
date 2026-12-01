@@ -38,8 +38,8 @@ class ObVirtualDataAccessService : public common::ObIVirtualTableScan
 public:
   ObVirtualDataAccessService(
       rootserver::ObLocalManagementService &local_management_service,
-      common::ObAddr &addr)
-      : vt_iter_factory_(local_management_service, addr)
+      common::ObAddr &addr, ObService &ob_service, storage_io::BlockOwner &block_file)
+      : vt_iter_factory_(local_management_service, addr, ob_service, block_file)
   {
   }
   virtual ~ObVirtualDataAccessService() {}

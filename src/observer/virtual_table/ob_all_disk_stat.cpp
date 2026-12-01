@@ -17,9 +17,7 @@
 #include "observer/virtual_table/ob_all_disk_stat.h"
 
 #include "storage/meta_store/storage_meta_service.h"
-#include "storage/blocksstable/ob_block_manager.h"
-
-using namespace oceanbase::blocksstable;
+#include "observer/ob_data_file_stats.h"
 using namespace oceanbase::common;
 
 namespace oceanbase
@@ -27,8 +25,9 @@ namespace oceanbase
 namespace observer
 {
 using namespace storage;
-ObInfoSchemaDiskStatTable::ObInfoSchemaDiskStatTable()
+ObInfoSchemaDiskStatTable::ObInfoSchemaDiskStatTable(const storage_io::BlockOwner &block_file)
     : ObVirtualTableScannerIterator(),
+    block_file_(block_file),
     addr_(NULL),
     ipstr_(),
     port_(0),
@@ -84,6 +83,7 @@ int ObInfoSchemaDiskStatTable::inner_get_next_row(ObNewRow *&row)
     }
 
     if (OB_SUCC(ret)) {
+      const auto stats = read_data_file_stats(block_file_);
       for (int64_t cell_idx = 0; OB_SUCC(ret) && cell_idx < col_count; ++cell_idx) {
         uint64_t col_id = output_column_ids_.at(cell_idx);
         switch(col_id) {
@@ -91,20 +91,20 @@ int ObInfoSchemaDiskStatTable::inner_get_next_row(ObNewRow *&row)
             int64_t reserved_size = 0;
             if (OB_FAIL(STORAGE_META_SERVICE.get_reserved_size(reserved_size))) {
             } else {
-              cells[cell_idx].set_int(OB_SERVER_BLOCK_MGR.get_max_macro_block_count(reserved_size) *OB_DEFAULT_MACRO_BLOCK_SIZE);
+              cells[cell_idx].set_int(maximum_data_file_bytes(block_file_, stats, reserved_size));
             }
             break;
           }
           case ALLOCATED_SIZE: {
-            cells[cell_idx].set_int(OB_SERVER_BLOCK_MGR.get_total_macro_block_count() *OB_DEFAULT_MACRO_BLOCK_SIZE);
+            cells[cell_idx].set_int(stats.capacity);
             break;
           }
           case USED_SIZE: {
-            cells[cell_idx].set_int(OB_SERVER_BLOCK_MGR.get_used_macro_block_count() *OB_DEFAULT_MACRO_BLOCK_SIZE);
+            cells[cell_idx].set_int(used_data_file_bytes(stats));
             break;
           }
           case FREE_SIZE: {
-            cells[cell_idx].set_int(OB_SERVER_BLOCK_MGR.get_free_macro_block_count() *OB_DEFAULT_MACRO_BLOCK_SIZE);
+            cells[cell_idx].set_int(stats.free_blocks * stats.block_size);
             break;
           }
           default: {

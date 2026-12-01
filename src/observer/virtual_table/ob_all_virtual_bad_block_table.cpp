@@ -101,13 +101,13 @@ void ObVirtualBadBlockTable::reset()
   MEMSET(ip_buf_, 0, sizeof(ip_buf_));
 }
 
-int ObVirtualBadBlockTable::init(const common::ObAddr &addr)
+int ObVirtualBadBlockTable::init(const common::ObAddr &addr, storage_io::BlockOwner &block_file)
 {
   int ret = OB_SUCCESS;
   if (!addr.is_valid()) {
     ret = OB_INVALID_ARGUMENT;
     SERVER_LOG(WARN, "Invalid argument, ", K(ret), K(addr));
-  } else if (OB_FAIL(OB_SERVER_BLOCK_MGR.get_bad_block_infos(bad_block_infos_))) {
+  } else if (OB_FAIL(blocksstable::collect_bad_block_infos(block_file, bad_block_infos_))) {
   } else {
     addr_ = addr;
     MEMSET(ip_buf_, 0, sizeof(ip_buf_));

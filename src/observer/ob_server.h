@@ -420,6 +420,8 @@ private:
   common::ObMySQLProxy sql_proxy_;
   common::ObMySQLProxy ddl_sql_proxy_;
 
+  rust::Box<storage_io::BlockOwner> block_file_ = storage_io::new_block_owner();
+
   // The OceanBase configuration relating to.
   ObServerReloadConfig reload_config_;
   common::ObConfigManager config_mgr_;
@@ -440,7 +442,6 @@ private:
 
   // Shared process-local persistent store
   share::LocalStore local_store_;
-  rust::Box<storage_io::BlockOwner> block_file_ = storage_io::new_block_owner();
   rust::Box<storage_io::ServiceHandle> io_service_ = storage_io::new_service_handle();
 
   // The Oceanbase partition table relating to

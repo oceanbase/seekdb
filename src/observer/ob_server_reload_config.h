@@ -21,6 +21,11 @@
 #include "share/config/ob_server_config.h"
 #include "share/ob_server_struct.h"
 
+namespace storage_io
+{
+struct BlockOwner;
+}
+
 namespace oceanbase
 {
 namespace observer
@@ -30,7 +35,7 @@ class ObServerReloadConfig
   : public common::ObReloadConfig
 {
 public:
-  explicit ObServerReloadConfig(share::ObGlobalContext &gctx);
+  ObServerReloadConfig(share::ObGlobalContext &gctx, const storage_io::BlockOwner &block_file);
   virtual ~ObServerReloadConfig();
 
   int operator()();
@@ -39,6 +44,7 @@ private:
   void reload_memstore_freezer_config_();
 private:
   ObGlobalContext &gctx_;
+  const storage_io::BlockOwner &block_file_;
 };
 
 } // end of namespace observer
