@@ -15,7 +15,8 @@
 use std::ops::Range;
 
 use crate::{
-    AnalysisError, AnalyzerConfig, Character, ConfigError, NormalizedTerm, Parser, TextSemantics,
+    AnalysisError, AnalyzerConfig, Character, ConfigError, NormalizedBatch, NormalizedTerm, Parser,
+    TextSemantics,
 };
 
 #[cxx::bridge(namespace = "oceanbase::fulltext_analysis")]
@@ -86,7 +87,6 @@ mod ffi {
             self: &Charset,
             text: &[u8],
             spans: &[Span],
-            english_case: bool,
             stop_text: &[u8],
             stop_spans: &[Span],
             bytes: &mut Vec<u8>,
@@ -182,9 +182,8 @@ impl TextSemantics for CharsetAdapter<'_> {
         &mut self,
         text: &[u8],
         spans: &[Range<usize>],
-        english_case: bool,
         stop_words: &[&[u8]],
-    ) -> Result<Vec<NormalizedTerm>, Self::Error> {
+    ) -> Result<NormalizedBatch, Self::Error> {
         let spans: Vec<_> = spans
             .iter()
             .map(|span| ffi::Span {
@@ -209,7 +208,6 @@ impl TextSemantics for CharsetAdapter<'_> {
         let error = self.0.normalize(
             text,
             &spans,
-            english_case,
             &stop_text,
             &stop_spans,
             &mut bytes,
@@ -219,14 +217,17 @@ impl TextSemantics for CharsetAdapter<'_> {
             return Err(error);
         }
 
-        Ok(terms
-            .into_iter()
-            .map(|term| NormalizedTerm {
-                bytes: bytes[term.span.start..term.span.end].to_vec(),
-                equality_key: term.equality_key,
-                stop_key: term.stop_key,
-            })
-            .collect())
+        Ok(NormalizedBatch {
+            bytes,
+            terms: terms
+                .into_iter()
+                .map(|term| NormalizedTerm {
+                    span: term.span.start..term.span.end,
+                    equality_key: term.equality_key,
+                    stop_key: (term.stop_key != usize::MAX).then_some(term.stop_key),
+                })
+                .collect(),
+        })
     }
 }
 

@@ -37,7 +37,6 @@ public:
   int32_t normalize(
       rust::Slice<const uint8_t> text,
       rust::Slice<const Span> spans,
-      bool english_case,
       rust::Slice<const uint8_t> stop_text,
       rust::Slice<const Span> stop_spans,
       rust::Vec<uint8_t> &bytes,

@@ -30,7 +30,7 @@ use config::AnalyzerKind;
 const STOP_WORDS: &[&[u8]] = &[
     b"a", b"about", b"an", b"are", b"as", b"at", b"be", b"by", b"com", b"de", b"en", b"for",
     b"from", b"how", b"i", b"in", b"is", b"it", b"la", b"of", b"on", b"or", b"that", b"the",
-    b"this", b"to", b"was", b"what", b"when", b"where", b"who", b"will", b"with", b"und", b"www",
+    b"this", b"to", b"und", b"was", b"what", b"when", b"where", b"who", b"will", b"with", b"www",
 ];
 
 #[derive(Clone, Copy)]
@@ -45,11 +45,17 @@ pub struct Character {
 }
 
 pub struct NormalizedTerm {
-    pub bytes: Vec<u8>,
+    pub span: Range<usize>,
     /// Terms in a document share a key exactly when their collation compares equal.
     pub equality_key: usize,
-    /// Uses the stopword collation, independent from the index collation.
-    pub stop_key: usize,
+    /// An index into the supplied stopword list, or its length on a miss.
+    /// None means these bytes are ASCII under the stopword collation.
+    pub stop_key: Option<usize>,
+}
+
+pub struct NormalizedBatch {
+    pub bytes: Vec<u8>,
+    pub terms: Vec<NormalizedTerm>,
 }
 
 #[derive(Debug)]
@@ -67,9 +73,8 @@ pub trait TextSemantics {
         &mut self,
         text: &[u8],
         spans: &[Range<usize>],
-        english_case: bool,
         stop_words: &[&[u8]],
-    ) -> Result<Vec<NormalizedTerm>, Self::Error>;
+    ) -> Result<NormalizedBatch, Self::Error>;
 }
 
 #[derive(Debug, Eq, PartialEq)]
@@ -94,7 +99,7 @@ impl AnalyzerConfig {
             return Ok(TermBatch::default());
         }
         let mut spans = Vec::new();
-        let (english_case, filter) = match self.kind {
+        let (english_length, filter) = match self.kind {
             AnalyzerKind::Space { min, max } => {
                 segment::space(
                     &text
@@ -104,18 +109,16 @@ impl AnalyzerConfig {
                     max,
                     &mut spans,
                 );
-                (false, true)
+                (None, true)
             }
             AnalyzerKind::English { min, max } => {
                 segment::english(
                     &text
                         .characters(input)
                         .map_err(AnalysisError::TextSemantics)?,
-                    min,
-                    max,
                     &mut spans,
                 );
-                (true, true)
+                (Some(min..=max), true)
             }
             AnalyzerKind::Ngram { min, max } => {
                 segment::ngrams(
@@ -126,13 +129,13 @@ impl AnalyzerConfig {
                     max,
                     &mut spans,
                 );
-                (false, false)
+                (None, false)
             }
             AnalyzerKind::Ik { smart } => {
                 let input =
                     std::str::from_utf8(input).map_err(|_| AnalysisError::InvalidEncoding)?;
                 ik::segment(input, smart, &mut spans);
-                (false, false)
+                (None, false)
             }
         };
 
@@ -141,25 +144,178 @@ impl AnalyzerConfig {
             return Ok(batch);
         }
         let stop_words = if filter { STOP_WORDS } else { &[] };
+        let normalized = text
+            .normalize(input, &spans, stop_words)
+            .map_err(AnalysisError::TextSemantics)?;
         let mut indices = HashMap::new();
-        for term in text
-            .normalize(input, &spans, english_case, stop_words)
-            .map_err(AnalysisError::TextSemantics)?
-        {
-            if term.stop_key < stop_words.len() {
+        let mut groups: Vec<(Range<usize>, usize)> = Vec::new();
+        for term in normalized.terms {
+            let bytes = &normalized.bytes[term.span.clone()];
+            if english_length
+                .as_ref()
+                .is_some_and(|range| !range.contains(&bytes.len()))
+                || filter
+                    && match term.stop_key {
+                        Some(key) => key < stop_words.len(),
+                        None => is_ascii_stopword(bytes),
+                    }
+            {
                 continue;
             }
             let index = *indices.entry(term.equality_key).or_insert_with(|| {
-                batch.terms.push(Term {
-                    bytes: Vec::new(),
-                    frequency: 0,
-                });
-                batch.terms.len() - 1
+                groups.push((0..0, 0));
+                groups.len() - 1
             });
-            batch.terms[index].bytes = term.bytes;
-            batch.terms[index].frequency += 1;
+            groups[index].0 = term.span;
+            groups[index].1 += 1;
             batch.document_length += 1;
         }
+        batch.terms = groups
+            .into_iter()
+            .map(|(span, frequency)| Term {
+                bytes: normalized.bytes[span].to_vec(),
+                frequency,
+            })
+            .collect();
         Ok(batch)
+    }
+}
+
+fn is_ascii_stopword(bytes: &[u8]) -> bool {
+    let mut lowercase = [0; 5];
+    if bytes.len() > lowercase.len() {
+        return false;
+    }
+    let word = &mut lowercase[..bytes.len()];
+    word.copy_from_slice(bytes);
+    word.make_ascii_lowercase();
+    STOP_WORDS.binary_search(&&*word).is_ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::convert::Infallible;
+
+    struct Ascii;
+
+    impl TextSemantics for Ascii {
+        type Error = Infallible;
+
+        fn characters(&mut self, text: &[u8]) -> Result<Vec<Character>, Self::Error> {
+            Ok(text
+                .iter()
+                .copied()
+                .enumerate()
+                .map(|(start, byte)| {
+                    let alnum = byte.is_ascii_alphanumeric().then_some(start);
+                    Character {
+                        start,
+                        end: start + 1,
+                        word: alnum.is_some() || byte == b'_',
+                        english_delimiter: byte.is_ascii_whitespace()
+                            || byte.is_ascii_punctuation(),
+                        first_alnum: alnum,
+                        last_alnum: alnum,
+                        valid: true,
+                    }
+                })
+                .collect())
+        }
+
+        fn normalize(
+            &mut self,
+            text: &[u8],
+            spans: &[Range<usize>],
+            _stop_words: &[&[u8]],
+        ) -> Result<NormalizedBatch, Self::Error> {
+            let mut bytes = Vec::new();
+            let mut keys = HashMap::new();
+            let terms = spans
+                .iter()
+                .enumerate()
+                .map(|(index, span)| {
+                    let word = text[span.clone()].to_ascii_lowercase();
+                    let start = bytes.len();
+                    bytes.extend_from_slice(&word);
+                    NormalizedTerm {
+                        span: start..bytes.len(),
+                        equality_key: *keys.entry(word).or_insert(index),
+                        stop_key: None,
+                    }
+                })
+                .collect();
+            Ok(NormalizedBatch { bytes, terms })
+        }
+    }
+
+    #[test]
+    fn space_counts_repeated_terms_after_filtering_and_folding() {
+        let (config, _) = AnalyzerConfig::parse(Parser::Space, b"").unwrap();
+        let batch = config
+            .analyze(b"The CANDIDATE and candidate of FOUND", &mut Ascii)
+            .unwrap();
+        assert_eq!(
+            batch,
+            TermBatch {
+                terms: vec![
+                    Term {
+                        bytes: b"candidate".to_vec(),
+                        frequency: 2
+                    },
+                    Term {
+                        bytes: b"and".to_vec(),
+                        frequency: 1
+                    },
+                    Term {
+                        bytes: b"found".to_vec(),
+                        frequency: 1
+                    },
+                ],
+                document_length: 4,
+            }
+        );
+    }
+
+    #[test]
+    fn ngram_range_emits_overlapping_terms_without_crossing_delimiters() {
+        let (config, _) = AnalyzerConfig::parse(Parser::NgramRange, b"").unwrap();
+        let batch = config.analyze(b"Abab ab", &mut Ascii).unwrap();
+        assert_eq!(
+            batch,
+            TermBatch {
+                terms: vec![
+                    Term {
+                        bytes: b"ab".to_vec(),
+                        frequency: 3
+                    },
+                    Term {
+                        bytes: b"aba".to_vec(),
+                        frequency: 1
+                    },
+                    Term {
+                        bytes: b"ba".to_vec(),
+                        frequency: 1
+                    },
+                    Term {
+                        bytes: b"bab".to_vec(),
+                        frequency: 1
+                    },
+                ],
+                document_length: 6,
+            }
+        );
+    }
+
+    #[test]
+    fn index_and_tokenize_configuration_reject_inert_dictionary_tables() {
+        assert_eq!(
+            AnalyzerConfig::parse(Parser::Ik, br#"{"dict_table":"unread_terms"}"#),
+            Err(ConfigError::UnsupportedOptions),
+        );
+        assert_eq!(
+            AnalyzerConfig::parse(Parser::NgramRange, br#"{"min_ngram_size":5}"#),
+            Err(ConfigError::NgramSizeRange),
+        );
     }
 }

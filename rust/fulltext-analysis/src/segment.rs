@@ -35,7 +35,7 @@ pub(super) fn ngrams(chars: &[Character], min: usize, max: usize, out: &mut Vec<
     }
 }
 
-pub(super) fn english(chars: &[Character], min: usize, max: usize, out: &mut Vec<Range<usize>>) {
+pub(super) fn english(chars: &[Character], out: &mut Vec<Range<usize>>) {
     let valid = chars.iter().position(|c| !c.valid).unwrap_or(chars.len());
     for run in chars[..valid].split(|c| c.english_delimiter) {
         let Some(first) = run.iter().find_map(|c| c.first_alnum) else {
@@ -44,8 +44,6 @@ pub(super) fn english(chars: &[Character], min: usize, max: usize, out: &mut Vec
         let Some(last) = run.iter().rev().find_map(|c| c.last_alnum) else {
             continue;
         };
-        if (min..=max).contains(&(last - first + 1)) {
-            out.push(first..last + 1);
-        }
+        out.push(first..last + 1);
     }
 }

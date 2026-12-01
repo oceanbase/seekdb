@@ -80,7 +80,6 @@ ObString slice_string(rust::Slice<const uint8_t> text, const Span &span)
 int32_t Charset::normalize(
     rust::Slice<const uint8_t> text,
     rust::Slice<const Span> spans,
-    bool english_case,
     rust::Slice<const uint8_t> stop_text,
     rust::Slice<const Span> stop_spans,
     rust::Vec<uint8_t> &bytes,
@@ -103,23 +102,12 @@ int32_t Charset::normalize(
   storage::ObFTWordMap keys;
   storage::ObFTWordMap stop_keys;
   const auto initial_buckets = std::min<size_t>(std::max<size_t>(spans.size(), 2), 997);
-  if (OB_FAIL(keys.create(initial_buckets, ObMemAttr("FtsCollation")))) {
-  } else if (!stop_spans.empty() &&
-             OB_FAIL(stop_keys.create(stop_spans.size(), ObMemAttr("FtsCollation")))) {
-  }
-  for (size_t i = 0; OB_SUCC(ret) && i < stop_spans.size(); ++i) {
-    const ObString source = slice_string(stop_text, stop_spans[i]);
-    const storage::ObFTWord word(source.length(), source.ptr(), stop_meta);
-    ret = stop_keys.set_refactored(word, i);
-  }
+  ret = keys.create(initial_buckets, ObMemAttr("FtsCollation"));
 
   for (size_t i = 0; OB_SUCC(ret) && i < spans.size(); ++i) {
     const ObString source = slice_string(text, spans[i]);
     ObString encoded;
-    const int norm_ret = english_case
-        ? ObCharset::tolower(cs, source, encoded, allocator)
-        : ObCharset::tolower(collation, source, encoded, allocator);
-    if (OB_FAIL(norm_ret)) {
+    if (OB_FAIL(ObCharset::tolower(cs, source, encoded, allocator))) {
     } else if (encoded.empty()) {
       ret = OB_INVALID_ARGUMENT;
     } else {
@@ -136,11 +124,24 @@ int32_t Charset::normalize(
         ObString converted;
         if (OB_FAIL(ObCharset::charset_convert(allocator, encoded, collation,
                                                CS_TYPE_UTF8MB4_GENERAL_CI, converted))) {
+        } else if (converted == encoded && std::all_of(converted.ptr(),
+                   converted.ptr() + converted.length(), [](unsigned char byte) { return byte < 0x80; })) {
+          stop_key = -1;
         } else {
-          const storage::ObFTWord stop_word(converted.length(), converted.ptr(), stop_meta);
-          ret = stop_keys.get_refactored(stop_word, stop_key);
-          if (OB_HASH_NOT_EXIST == ret) {
-            ret = OB_SUCCESS;
+          if (!stop_keys.created()) {
+            ret = stop_keys.create(stop_spans.size(), ObMemAttr("FtsCollation"));
+            for (size_t j = 0; OB_SUCC(ret) && j < stop_spans.size(); ++j) {
+              const ObString original = slice_string(stop_text, stop_spans[j]);
+              const storage::ObFTWord entry(original.length(), original.ptr(), stop_meta);
+              ret = stop_keys.set_refactored(entry, j);
+            }
+          }
+          if (OB_SUCC(ret)) {
+            const storage::ObFTWord stop_word(converted.length(), converted.ptr(), stop_meta);
+            ret = stop_keys.get_refactored(stop_word, stop_key);
+            if (OB_HASH_NOT_EXIST == ret) {
+              ret = OB_SUCCESS;
+            }
           }
         }
       }
