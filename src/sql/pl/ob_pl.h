@@ -639,6 +639,7 @@ public:
                K_(pure_plsql_exec_time),
                K_(pure_sub_plsql_exec_time));
 private:
+  int init_parameter_slots(int64_t count, int64_t input_count);
   int init_sql_expression_context();
 
   ObPLFunction &func_;

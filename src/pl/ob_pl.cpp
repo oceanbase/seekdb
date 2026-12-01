@@ -1976,9 +1976,8 @@ int ObPLExecState::final(int ret)
       }
     }
   }
-  for (int64_t i = func_.get_arg_count(); i < func_.get_variables().count(); ++i) {
-    if (func_.get_variables().at(i).is_composite_type()
-        && i < get_params().count() && get_params().at(i).is_ext()) {
+  for (int64_t i = func_.get_arg_count(); i < get_params().count(); ++i) {
+    if (func_.get_variables().at(i).is_composite_type() && get_params().at(i).is_ext()) {
       if (OB_SUCCESS != (tmp_ret = ObUserDefinedType::destruct_objparam(*get_allocator(),
                                                                         get_params().at(i),
                                                                         ctx_.exec_ctx_->get_my_session(),
@@ -2027,7 +2026,7 @@ int ObPLExecState::final(int ret)
           }
         }
       }
-    } else if (func_.get_variables().at(i).is_obj_type() && i < get_params().count()) {
+    } else if (func_.get_variables().at(i).is_obj_type()) {
       ObUserDefinedType::destruct_objparam(*get_allocator(),
                                             get_params().at(i),
                                             ctx_.exec_ctx_->get_my_session());
@@ -2297,22 +2296,12 @@ int ObPLExecState::check_routine_param_legal(ParamStore *params)
   return ret;
 }
 
-int ObPLExecState::init_params(const ParamStore *params, bool is_anonymous)
+int ObPLExecState::init_parameter_slots(int64_t count, int64_t input_count)
 {
   int ret = OB_SUCCESS;
-  int param_cnt = OB_NOT_NULL(params) ? params->count() : 0;
-
-  CK (OB_NOT_NULL(ctx_.exec_ctx_));
-  if (OB_SUCC(ret) && OB_ISNULL(ctx_.exec_ctx_->get_pl_ctx())) {
-    OZ (ctx_.exec_ctx_->init_pl_ctx());
-    CK (OB_NOT_NULL(ctx_.exec_ctx_->get_pl_ctx()));
-  }
-  if (OB_SUCC(ret) && top_call_ && ctx_.exec_ctx_->get_sql_ctx()->is_execute_call_stmt_) {
-    OZ (check_routine_param_legal(const_cast<ParamStore *>(params)));
-  }
-  OZ (get_params().reserve(func_.get_variables().count()));
+  OZ (get_params().reserve(count));
   ObObjParam param;
-  for (int64_t i = 0; OB_SUCC(ret) && i < func_.get_variables().count(); ++i) {
+  for (int64_t i = get_params().count(); OB_SUCC(ret) && i < count; ++i) {
     param.reset();
     param.ObObj::reset();
     if (func_.get_variables().at(i).is_obj_type()) {
@@ -2320,7 +2309,7 @@ int ObPLExecState::init_params(const ParamStore *params, bool is_anonymous)
       OX (param.set_meta_type(func_.get_variables().at(i).get_data_type()->get_meta_type()));
       OX (param.set_param_meta());
       OX (param.set_accuracy(func_.get_variables().at(i).get_data_type()->get_accuracy()));
-      if (OB_SUCC(ret) && i >= param_cnt) {
+      if (OB_SUCC(ret) && i >= input_count) {
         ObObjMeta param_meta = param.get_meta();
         param.set_null();
         param.set_param_meta(param_meta);
@@ -2337,6 +2326,26 @@ int ObPLExecState::init_params(const ParamStore *params, bool is_anonymous)
     }
     OZ (get_params().push_back(param));
   }
+  return ret;
+}
+
+int ObPLExecState::init_params(const ParamStore *params, bool is_anonymous)
+{
+  int ret = OB_SUCCESS;
+  const int64_t param_cnt = OB_NOT_NULL(params) ? params->count() : 0;
+
+  CK (OB_NOT_NULL(ctx_.exec_ctx_));
+  if (OB_SUCC(ret) && OB_ISNULL(ctx_.exec_ctx_->get_pl_ctx())) {
+    OZ (ctx_.exec_ctx_->init_pl_ctx());
+    CK (OB_NOT_NULL(ctx_.exec_ctx_->get_pl_ctx()));
+  }
+  if (OB_SUCC(ret) && top_call_ && ctx_.exec_ctx_->get_sql_ctx()->is_execute_call_stmt_) {
+    OZ (check_routine_param_legal(const_cast<ParamStore *>(params)));
+  }
+  const int64_t declared_count = func_.get_variables().count();
+  const int64_t host_slots = !sql_expression_context_initialized_ && !is_for_trigger()
+      ? MIN(declared_count, MAX(func_.get_arg_count(), param_cnt)) : declared_count;
+  OZ (init_parameter_slots(host_slots, param_cnt));
 
   if (OB_SUCC(ret)
       && !is_anonymous
@@ -2866,6 +2875,7 @@ int ObPLExecState::execute()
   int ret = execute_native(used);
   if (OB_SUCC(ret) && !used) {
     OZ (init_sql_expression_context());
+    OZ (init_parameter_slots(func_.get_variables().count(), func_.get_arg_count()));
     if (OB_SUCC(ret)) {
       ObPLInterpreter interpreter(*this);
       ret = interpreter.execute();

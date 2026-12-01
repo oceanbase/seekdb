@@ -742,8 +742,8 @@ int ObSPIService::spi_convert_objparam(ObPLExecCtx *ctx,
   CK (OB_NOT_NULL(ctx->exec_ctx_->get_my_session()));
   CK (OB_NOT_NULL(ctx->allocator_));
   CK (OB_NOT_NULL(src));
-  CK (ctx->params_->count() == ctx->func_->get_variables().count());
-  CK (result_idx < ctx->params_->count() && result_idx >= 0);
+  CK (result_idx >= 0 && result_idx < ctx->func_->get_variables().count());
+  CK (!need_set || ctx->params_->count() == ctx->func_->get_variables().count());
   CK (OB_NOT_NULL(expected_type = &(ctx->func_->get_variables().at(result_idx))));
   CK (OB_NOT_NULL(expected_type->get_data_type()));
   if (OB_SUCC(ret)) {

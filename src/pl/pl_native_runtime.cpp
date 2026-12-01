@@ -538,13 +538,16 @@ int ObPLExecState::execute_native(bool &used)
   used = false;
   const NativeRoutine *routine = get_function().get_native_routine();
   ObPLExecCtx &ctx = get_exec_ctx();
+  const int64_t declared_slots = get_function().get_variables().count();
+  const bool trigger = is_native_trigger_body(get_function());
   if (routine == nullptr || ctx.params_ == nullptr
-      || ctx.params_->count() != get_function().get_variables().count()) {
+      || ctx.params_->count() < get_function().get_arg_count()
+      || ctx.params_->count() > declared_slots
+      || (trigger && ctx.params_->count() != declared_slots)) {
     return ret;
   }
 
   rust::Vec<runtime::Scalar> inputs;
-  const bool trigger = is_native_trigger_body(get_function());
   for (int64_t slot = 0; slot < ctx.params_->count(); ++slot) {
     runtime::Scalar value{};
     if (trigger && is_trigger_row_argument(get_function(), slot)) {
@@ -684,13 +687,17 @@ int ObPLExecState::execute_native(bool &used)
           }
           for (size_t i = 0; OB_SUCC(ret) && i < result.values.size(); ++i) {
             const size_t slot = routine->outputs_[i];
-            if (slot < static_cast<size_t>(ctx.params_->count())) {
+            if (slot < static_cast<size_t>(declared_slots)) {
+              if (slot >= static_cast<size_t>(ctx.params_->count())) {
+                ret = OB_ERR_UNEXPECTED;
+                break;
+              }
               ObObjParam &target = ctx.params_->at(slot);
               OZ (write_scalar(result.values[i],
                   get_function().get_variables().at(slot).get_data_type()->get_meta_type(), *ctx.allocator_, target));
               OX (target.set_param_meta());
             } else {
-              const auto &field = routine->row_fields_[slot - ctx.params_->count()];
+              const auto &field = routine->row_fields_[slot - declared_slots];
               auto *record = trigger_row(ctx, field);
               ObObj *target = nullptr;
               CK (OB_NOT_NULL(record));
@@ -735,7 +742,8 @@ int ObPLExecState::execute_native(bool &used)
   }
   LOG_TRACE("executed native PL routine", K(ret), K(frame), K(sql_requests),
       "routine", get_function().get_function_name(), "proc_type", get_function().get_proc_type(),
-      "sql_expression_context", sql_expression_context_initialized_);
+      "sql_expression_context", sql_expression_context_initialized_,
+      "cpp_parameter_slots", ctx.params_->count(), K(declared_slots));
   return ret;
 }
 
