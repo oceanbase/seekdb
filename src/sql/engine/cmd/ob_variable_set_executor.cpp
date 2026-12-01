@@ -16,6 +16,8 @@
 
 #define USING_LOG_PREFIX  SQL_ENG
 
+#include <optional>
+#include "rust/sql_command.h"
 #include "rust/config.h"
 #include <inttypes.h>
 #include "sql/engine/cmd/ob_variable_set_executor.h"
@@ -74,6 +76,204 @@ int ObVariableSetExecutor::do_set_names(ObExecContext &ctx, ObSetNamesStmt &stmt
   return ret;
 }
 
+namespace command
+{
+struct VariableUpdateAdapter
+{
+  ObVariableSetExecutor &executor;
+  ObExecContext &ctx;
+  ObVariableSetStmt &stmt;
+  ObPhysicalPlanCtx &plan_ctx;
+  ObExprCtx &expr_ctx;
+  ObVariableSetExecutor::ObValidatePasswordCtx &password_ctx;
+  int &ret_ac;
+  ObSQLSessionInfo *session;
+  ObMySQLProxy *sql_proxy;
+
+  int apply(size_t index, std::optional<VariableUpdateScope> scope)
+  {
+    int ret = OB_SUCCESS;
+    ObVariableSetStmt::VariableSetNode node;
+    if (OB_FAIL(stmt.get_variable_node(index, node))) {
+    } else if (scope.has_value()
+               && ((*scope == VariableUpdateScope::Global) != (node.set_scope_ == ObSetVar::SET_SCOPE_GLOBAL))) {
+      ret = OB_ERR_UNEXPECTED;
+    } else if (OB_NOT_NULL(node.set_names_stmt_)) {
+      if (OB_FAIL(executor.do_set_names(ctx, *node.set_names_stmt_))) {
+      }
+    } else {
+      ObObj value_obj;
+      ObBasicSysVar *sys_var = NULL;
+      bool transformed = false;
+      ObRawExprFactory *expr_factory = ctx.get_expr_factory();
+      if (true == node.is_set_default_) {
+        if (false == node.is_system_variable_) {
+          ret = OB_ERR_UNEXPECTED;
+          LOG_ERROR("when reach here, node.is_system_variable_ must be true", K(ret));
+        } else {}
+      } else if (OB_ISNULL(expr_factory)) {
+        ret = OB_ERR_UNEXPECTED;
+      } else if (OB_FAIL(ObTransformPreProcess::transform_expr(*expr_factory,
+                                                  *session,
+                                                  node.value_expr_,
+                                                  transformed))) {
+      } else if (node.value_expr_->has_flag(CNT_SUB_QUERY)) {
+        if (OB_FAIL(executor.calc_subquery_expr_value(ctx, session, node.value_expr_, value_obj))) {
+        }
+      } else {
+        if (OB_FAIL(executor.calc_var_value_static_engine(node, stmt, ctx, value_obj))) {
+        }
+      }
+      if (OB_FAIL(ret)) {
+      } else if (false == node.is_system_variable_) {
+        if (ob_is_enum_or_set_type(value_obj.get_type())) {
+          ObObjParam obj_param = value_obj;
+          const ObEnumSetMeta *meta = NULL;
+          if (OB_FAIL(ObRawExprUtils::extract_enum_set_meta(node.value_expr_->get_result_type(), session, meta))) {
+          } else if (OB_ISNULL(meta) || OB_ISNULL(meta->get_str_values())) {
+            ret = OB_ERR_UNEXPECTED;
+          } else if (OB_FAIL(ObSPIService::cast_enum_set_to_string(ctx,
+                                                                   *meta->get_str_values(),
+                                                                   obj_param,
+                                                                   value_obj))) {
+          }
+        }
+        if (OB_FAIL(ret)) {
+        } else if (OB_FAIL(executor.set_user_variable(value_obj, node.variable_name_, expr_ctx))) {
+        }
+      } else {
+        ObSetVar set_var(node.variable_name_, node.set_scope_, node.is_set_default_,
+                         *expr_ctx.calc_buf_, *sql_proxy);
+        ObObj out_obj;
+        const bool is_set_stmt = true;
+        if (OB_FAIL(session->get_sys_variable_by_name(node.variable_name_, sys_var))) {
+          if (OB_ERR_SYS_VARIABLE_UNKNOWN == ret) {
+            LOG_USER_ERROR(OB_ERR_SYS_VARIABLE_UNKNOWN,
+                           node.variable_name_.length(),
+                           node.variable_name_.ptr());
+          } else {
+          }
+        } else if (OB_ISNULL(sys_var)) {
+          ret = OB_ERR_UNEXPECTED;
+        } else {
+          if (OB_FAIL(executor.check_and_convert_sys_var(
+                      ctx, set_var, *sys_var, value_obj, out_obj, is_set_stmt))) {
+          } else if (FALSE_IT(value_obj = out_obj)) {
+          } else if (OB_FAIL(executor.cast_value(ctx, node,
+                                        *expr_ctx.calc_buf_, *sys_var, value_obj, out_obj))) {
+          } else if (FALSE_IT(value_obj = out_obj)) {
+          } else if (node.variable_name_ == OB_SV_AUTO_INCREMENT_INCREMENT
+                     || node.variable_name_ == OB_SV_AUTO_INCREMENT_OFFSET) {
+            if (OB_FAIL(executor.process_auto_increment_hook(session->get_sql_mode(), //FIXME Refer to MySQL source code and move to the function in ObBasicSysVar
+                                                    node.variable_name_,
+                                                    value_obj))) {
+            } else {}
+          } else if (node.variable_name_ == OB_SV_LAST_INSERT_ID) {
+            if (OB_FAIL(executor.process_last_insert_id_hook(&plan_ctx,
+                                                    session->get_sql_mode(), //FIXME refer to mysql source code and move to the function in ObBasicSysVar
+                                                    node.variable_name_,
+                                                    value_obj))) {
+            } else {}
+          } else if (node.variable_name_ == OB_SV_VALIDATE_PASSWORD_LENGTH
+                     || node.variable_name_ == OB_SV_VALIDATE_PASSWORD_MIXED_CASE_COUNT
+                     || node.variable_name_ == OB_SV_VALIDATE_PASSWORD_NUMBER_COUNT
+                     || node.variable_name_ == OB_SV_VALIDATE_PASSWORD_SPECIAL_CHAR_COUNT) {
+            if (OB_FAIL(executor.process_validate_password_hook(password_ctx,
+                                                       node.variable_name_,
+                                                       value_obj))) {
+            }
+          } else {}
+
+          if (OB_FAIL(ret)) {
+          } else if (ObSetVar::SET_SCOPE_SESSION == node.set_scope_) {
+            // Handle special cases of autocommit, must be called before update_sys_variable
+            // Because update_sys_variable will change the value of ac
+            if (node.variable_name_ == OB_SV_AUTOCOMMIT) {
+              //FIXME refer to mysql source code and move the function to ObBasicSysVar
+              if (OB_UNLIKELY(OB_SUCCESS != (ret_ac = executor.process_session_autocommit_hook(
+                              ctx, value_obj)))) {
+                LOG_WARN("fail to process session autocommit", K(ret), K(ret_ac));
+                if (OB_ERR_WRONG_VALUE_FOR_VAR == ret_ac) {
+                  ret = ret_ac;
+                } else if (OB_OP_NOT_ALLOW == ret_ac) {
+                  ret = ret_ac;
+                } else if (OB_ERR_UNEXPECTED == ret_ac) {
+                  ret = ret_ac;
+                }
+              } else {}
+            } else {}
+          }
+
+          if (OB_FAIL(ret)) {
+          } else if (set_var.var_name_ == OB_SV_READ_ONLY) {
+            if (session->get_in_transaction()) {
+              ret = OB_ERR_LOCK_OR_ACTIVE_TRANSACTION;
+
+            } else {}
+          } else {}
+
+          if (OB_SUCC(ret) && 0 == set_var.var_name_.case_compare(OB_SV_SECURE_FILE_PRIV)) {
+            ObAddr addr = GCTX.self_addr();
+            char buf[MAX_IP_ADDR_LENGTH + 1];
+            if (OB_NOT_NULL(ctx.get_my_session())) {
+              ObString client_ip = ctx.get_my_session()->get_client_ip();
+              if (!addr.ip_to_string(buf, sizeof(buf))) {
+                ret = OB_ERR_UNEXPECTED;
+              } else if (!(0 == client_ip.compare(UNIX_SOCKET_CLIENT_IP))) {
+                ret = OB_NOT_SUPPORTED;
+                LOG_WARN("modify SECURE_FILE_PRIV not by unix socket connection", K(ret), K(client_ip));
+                LOG_USER_ERROR(OB_NOT_SUPPORTED, "modify SECURE_FILE_PRIV not by unix socket connection");
+              }
+            }
+          }
+
+          if(OB_SUCC(ret) && OB_FAIL(executor.is_support(set_var))) {
+            if(ret == OB_NOT_SUPPORTED) {
+              ret = OB_SUCCESS;
+              LOG_USER_WARN(OB_NOT_SUPPORTED, "This system variable now is mock");
+            }
+          } else {
+            if (OB_SUCC(ret) && set_var.set_scope_ == ObSetVar::SET_SCOPE_GLOBAL) {
+              if(set_var.var_name_ == OB_SV_TIME_ZONE) {
+                if(OB_FAIL(executor.global_variable_timezone_formalize(ctx, value_obj))) {
+                }
+              }
+              if (OB_SUCC(ret) && OB_FAIL(executor.update_global_variables(ctx, stmt, set_var, value_obj))) {
+              } else { }
+            }
+            if (OB_SUCC(ret) && set_var.set_scope_ == ObSetVar::SET_SCOPE_SESSION) {
+              if (OB_FAIL(sys_var->session_update(ctx, set_var, value_obj))) {
+              }
+            }
+            // Some variables need to be updated immediately
+            if (OB_SUCC(ret)) {
+              if (OB_FAIL(sys_var->update(ctx, set_var, value_obj))) {
+              }
+            }
+          }
+        }
+      }
+    }
+    return ret;
+  }
+
+  int finish()
+  {
+    return executor.cascade_set_validate_password(ctx, stmt, *expr_ctx.calc_buf_, *sql_proxy, password_ctx);
+  }
+};
+
+int32_t apply_variable_update(VariableUpdateAdapter &ctx, size_t index, VariableUpdateScope scope) noexcept
+{
+  return ctx.apply(index, scope);
+}
+
+int32_t finish_variable_update(VariableUpdateAdapter &ctx) noexcept
+{
+  return ctx.finish();
+}
+} // namespace command
+
 int ObVariableSetExecutor::execute(ObExecContext &ctx, ObVariableSetStmt &stmt)
 {
   int ret = OB_SUCCESS;
@@ -107,170 +307,17 @@ int ObVariableSetExecutor::execute(ObExecContext &ctx, ObVariableSetStmt &stmt)
       } else {
         expr_ctx.exec_ctx_->set_sql_proxy(sql_proxy);
       }
-      ObVariableSetStmt::VariableSetNode tmp_node;//just for init node
-      for (int64_t i = 0; OB_SUCC(ret) && i < stmt.get_variables_size(); ++i) {
-        ObVariableSetStmt::VariableSetNode &node = tmp_node;
-        if (OB_FAIL(stmt.get_variable_node(i, node))) {
-        } else if (OB_NOT_NULL(node.set_names_stmt_)) {
-          if (OB_FAIL(do_set_names(ctx, *node.set_names_stmt_))) {
-          }
-        } else {
-          ObObj value_obj;
-          ObBasicSysVar *sys_var = NULL;
-          bool transformed = false;
-          ObRawExprFactory *expr_factory = ctx.get_expr_factory();
-          if (true == node.is_set_default_) {
-            if (false == node.is_system_variable_) {
-              ret = OB_ERR_UNEXPECTED;
-              LOG_ERROR("when reach here, node.is_system_variable_ must be true", K(ret));
-            } else {}
-          } else if (OB_ISNULL(expr_factory)) {
-            ret = OB_ERR_UNEXPECTED;
-          } else if (OB_FAIL(ObTransformPreProcess::transform_expr(*expr_factory,
-                                                      *session,
-                                                      node.value_expr_,
-                                                      transformed))) {
-          } else if (node.value_expr_->has_flag(CNT_SUB_QUERY)) {
-            if (OB_FAIL(calc_subquery_expr_value(ctx, session, node.value_expr_, value_obj))) {
-            }
-          } else {
-            if (OB_FAIL(calc_var_value_static_engine(node, stmt, ctx, value_obj))) {
-            }
-          }
-          if (OB_FAIL(ret)) {
-          } else if (false == node.is_system_variable_) {
-            if (ob_is_enum_or_set_type(value_obj.get_type())) {
-              ObObjParam obj_param = value_obj;
-              const ObEnumSetMeta *meta = NULL;
-              if (OB_FAIL(ObRawExprUtils::extract_enum_set_meta(node.value_expr_->get_result_type(), session, meta))) {
-              } else if (OB_ISNULL(meta) || OB_ISNULL(meta->get_str_values())) {
-                ret = OB_ERR_UNEXPECTED;
-              } else if (OB_FAIL(ObSPIService::cast_enum_set_to_string(ctx,
-                                                                       *meta->get_str_values(),
-                                                                       obj_param,
-                                                                       value_obj))) {
-              }
-            }
-            if (OB_FAIL(ret)) {
-            } else if (OB_FAIL(set_user_variable(value_obj, node.variable_name_, expr_ctx))) {
-            }
-          } else {
-            ObSetVar set_var(node.variable_name_, node.set_scope_, node.is_set_default_,
-                             *expr_ctx.calc_buf_, *sql_proxy);
-            ObObj out_obj;
-            const bool is_set_stmt = true;
-            if (OB_FAIL(session->get_sys_variable_by_name(node.variable_name_, sys_var))) {
-              if (OB_ERR_SYS_VARIABLE_UNKNOWN == ret) {
-                LOG_USER_ERROR(OB_ERR_SYS_VARIABLE_UNKNOWN,
-                               node.variable_name_.length(),
-                               node.variable_name_.ptr());
-              } else {
-              }
-            } else if (OB_ISNULL(sys_var)) {
-              ret = OB_ERR_UNEXPECTED;
-            } else {
-              if (OB_FAIL(check_and_convert_sys_var(
-                          ctx, set_var, *sys_var, value_obj, out_obj, is_set_stmt))) {
-              } else if (FALSE_IT(value_obj = out_obj)) {
-              } else if (OB_FAIL(cast_value(ctx, node,
-                                            *expr_ctx.calc_buf_, *sys_var, value_obj, out_obj))) {
-              } else if (FALSE_IT(value_obj = out_obj)) {
-              } else if (node.variable_name_ == OB_SV_AUTO_INCREMENT_INCREMENT
-                         || node.variable_name_ == OB_SV_AUTO_INCREMENT_OFFSET) {
-                if (OB_FAIL(process_auto_increment_hook(session->get_sql_mode(), //FIXME Refer to MySQL source code and move to the function in ObBasicSysVar
-                                                        node.variable_name_,
-                                                        value_obj))) {
-                } else {}
-              } else if (node.variable_name_ == OB_SV_LAST_INSERT_ID) {
-                if (OB_FAIL(process_last_insert_id_hook(plan_ctx,
-                                                        session->get_sql_mode(), //FIXME refer to mysql source code and move to the function in ObBasicSysVar
-                                                        node.variable_name_,
-                                                        value_obj))) {
-                } else {}
-              } else if (node.variable_name_ == OB_SV_VALIDATE_PASSWORD_LENGTH
-                         || node.variable_name_ == OB_SV_VALIDATE_PASSWORD_MIXED_CASE_COUNT
-                         || node.variable_name_ == OB_SV_VALIDATE_PASSWORD_NUMBER_COUNT
-                         || node.variable_name_ == OB_SV_VALIDATE_PASSWORD_SPECIAL_CHAR_COUNT) {
-                if (OB_FAIL(process_validate_password_hook(password_ctx,
-                                                           node.variable_name_,
-                                                           value_obj))) {
-                }
-              } else {}
-
-              if (OB_FAIL(ret)) {
-              } else if (ObSetVar::SET_SCOPE_SESSION == node.set_scope_) {
-                // Handle special cases of autocommit, must be called before update_sys_variable
-                // Because update_sys_variable will change the value of ac
-                if (node.variable_name_ == OB_SV_AUTOCOMMIT) {
-                  //FIXME refer to mysql source code and move the function to ObBasicSysVar
-                  if (OB_UNLIKELY(OB_SUCCESS != (ret_ac = process_session_autocommit_hook(
-                                  ctx, value_obj)))) {
-                    LOG_WARN("fail to process session autocommit", K(ret), K(ret_ac));
-                    if (OB_ERR_WRONG_VALUE_FOR_VAR == ret_ac) {
-                      ret = ret_ac;
-                    } else if (OB_OP_NOT_ALLOW == ret_ac) {
-                      ret = ret_ac;
-                    } else if (OB_ERR_UNEXPECTED == ret_ac) {
-                      ret = ret_ac;
-                    }
-                  } else {}
-                } else {}
-              }
-
-              if (OB_FAIL(ret)) {
-              } else if (set_var.var_name_ == OB_SV_READ_ONLY) {
-                if (session->get_in_transaction()) {
-                  ret = OB_ERR_LOCK_OR_ACTIVE_TRANSACTION;
-
-                } else {}
-              } else {}
-
-              if (OB_SUCC(ret) && 0 == set_var.var_name_.case_compare(OB_SV_SECURE_FILE_PRIV)) {
-                ObAddr addr = GCTX.self_addr();
-                char buf[MAX_IP_ADDR_LENGTH + 1];
-                if (OB_NOT_NULL(ctx.get_my_session())) {
-                  ObString client_ip = ctx.get_my_session()->get_client_ip();
-                  if (!addr.ip_to_string(buf, sizeof(buf))) {
-                    ret = OB_ERR_UNEXPECTED;
-                  } else if (!(0 == client_ip.compare(UNIX_SOCKET_CLIENT_IP))) {
-                    ret = OB_NOT_SUPPORTED;
-                    LOG_WARN("modify SECURE_FILE_PRIV not by unix socket connection", K(ret), K(client_ip));
-                    LOG_USER_ERROR(OB_NOT_SUPPORTED, "modify SECURE_FILE_PRIV not by unix socket connection");
-                  }
-                }
-              }
-
-              if(OB_SUCC(ret) && OB_FAIL(is_support(set_var))) {
-                if(ret == OB_NOT_SUPPORTED) {
-                  ret = OB_SUCCESS;
-                  LOG_USER_WARN(OB_NOT_SUPPORTED, "This system variable now is mock");
-                }
-              } else {
-                if (OB_SUCC(ret) && set_var.set_scope_ == ObSetVar::SET_SCOPE_GLOBAL) {
-                  if(set_var.var_name_ == OB_SV_TIME_ZONE) {
-                    if(OB_FAIL(global_variable_timezone_formalize(ctx, value_obj))) {
-                    }
-                  }
-                  if (OB_SUCC(ret) && OB_FAIL(update_global_variables(ctx, stmt, set_var, value_obj))) {
-                  } else { }
-                }
-                if (OB_SUCC(ret) && set_var.set_scope_ == ObSetVar::SET_SCOPE_SESSION) {
-                  if (OB_FAIL(sys_var->session_update(ctx, set_var, value_obj))) {
-                  }
-                }
-                // Some variables need to be updated immediately
-                if (OB_SUCC(ret)) {
-                  if (OB_FAIL(sys_var->update(ctx, set_var, value_obj))) {
-                  }
-                }
-              }
-            }
-          }
-        }
-      }
       if (OB_SUCC(ret)) {
-        if (OB_FAIL(cascade_set_validate_password(ctx, stmt, *expr_ctx.calc_buf_,
-                                                  *sql_proxy, password_ctx))) {
+        command::VariableUpdateAdapter adapter{
+            *this, ctx, stmt, *plan_ctx, expr_ctx, password_ctx, ret_ac, session, sql_proxy};
+        const auto count = static_cast<size_t>(stmt.get_variables_size());
+        if (const auto *global = stmt.global_update(); global != nullptr) {
+          ret = global->execute_global_variables(count, adapter);
+        } else {
+          for (size_t index = 0; OB_SUCC(ret) && index < count; ++index) {
+            ret = adapter.apply(index, std::nullopt);
+          }
+          OZ(adapter.finish());
         }
       }
     }

@@ -892,8 +892,7 @@ int get_create_user_privs(
     stmt::StmtType stmt_type = basic_stmt->get_stmt_type();
     switch (stmt_type) {//TODO deleted switch
       case stmt::T_LOCK_USER :
-      case stmt::T_ALTER_USER_ROLE :
-      case stmt::T_ALTER_USER:
+      case stmt::T_ALTER_USER_ROLE:
       case stmt::T_SET_PASSWORD :
       case stmt::T_RENAME_USER :
       case stmt::T_DROP_USER :

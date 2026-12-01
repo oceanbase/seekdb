@@ -131,9 +131,7 @@ int ObCmdExecutor::execute(ObExecContext &ctx, ObICmd &cmd)
           // create outline and alter outline will continue to use schema guard to generate logical plan at execute
           // Outline commands release the guard after the logical plan is generated.
             || (stmt::T_CREATE_TABLE == static_cast<stmt::StmtType>(cmd.get_cmd_type()))
-          // ctas needs to use ObSelectStmt in execute_ctas to construct a statement similar to insert into select
-          // During the SQL assembly process, the members of ObSelectStmt need to continue relying on the schema obtained from a specific version schema guard
-          // reset delay to ObCreateTableExecutor::execute and ObCreateTableExecutor::execute_cta inside
+          // CREATE TABLE AS SELECT retains its bound source schema until the insert SQL is assembled.
         ) {
         } else if (OB_FAIL(ctx.get_sql_ctx()->schema_guard_->reset())){
         }
@@ -248,8 +246,7 @@ int ObCmdExecutor::execute(ObExecContext &ctx, ObICmd &cmd)
         DEFINE_EXECUTE_CMD(UserCreationStmt, UserCreationExecutor);
         break;
       }
-      case stmt::T_ALTER_USER_ROLE:
-      case stmt::T_ALTER_USER: {
+      case stmt::T_ALTER_USER_ROLE: {
         DEFINE_EXECUTE_CMD(RoleActivationStmt, RoleActivationExecutor);
         break;
       }
@@ -298,6 +295,7 @@ int ObCmdExecutor::execute(ObExecContext &ctx, ObICmd &cmd)
         DEFINE_EXECUTE_CMD(ObDeallocateStmt, ObDeallocateExecutor);
         break;
       }
+      case stmt::T_FLUSH_PRIVILEGES:
       case stmt::T_FLUSH_CACHE:
       case stmt::T_FLUSH_KVCACHE:
       case stmt::T_FLUSH_DAG_WARNINGS:

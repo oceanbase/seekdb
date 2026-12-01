@@ -64,6 +64,7 @@ int ObVariableSetResolver::resolve(const peg::Node &statement)
   } else if (OB_ISNULL(variable_set_stmt = create_stmt<ObVariableSetStmt>())) {
     ret = OB_ALLOCATE_MEMORY_FAILED;
   } else {
+    variable_set_stmt->bind_global_variables(statement);
     for (const auto &setting : peg::setting_assignments(statement)) {
       if (OB_FAIL(ret)) break;
       if (setting.kind() == peg::NodeKind::SetNames || setting.kind() == peg::NodeKind::SetCharset) {
@@ -75,7 +76,6 @@ int ObVariableSetResolver::resolve(const peg::Node &statement)
         ObVariableSetStmt::VariableSetNode variable;
         variable.set_scope_ = peg::setting_scope(setting) == peg::VariableScope::Global
             ? ObSetVar::SET_SCOPE_GLOBAL : ObSetVar::SET_SCOPE_SESSION;
-        if (variable.set_scope_ == ObSetVar::SET_SCOPE_GLOBAL) variable_set_stmt->set_has_global_variable(true);
         variable.is_system_variable_ = target.kind() != peg::NodeKind::UserVariable;
         OZ (ob_write_string(*allocator_, syntax_text(name), variable.variable_name_));
         if (OB_SUCC(ret)) ObCharset::casedn(CS_TYPE_UTF8MB4_GENERAL_CI, variable.variable_name_);

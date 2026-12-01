@@ -83,6 +83,7 @@ use crate::routine_mutation::{
     RoutineName, RoutineTarget,
 };
 use crate::storage_admin::{self, StorageOutcome, StorageService, Tracepoint};
+use crate::system_variables::{GlobalVariableUpdate, VariableUpdateService};
 use crate::table_alteration::{
     AddedIndex, AlterAction, AlterBindError, AlterClause, AlterDefinitionCompiler,
     AlterTableService, AlterationError, ConstraintChanges, ConstraintFact, ConstraintKind,
@@ -124,8 +125,9 @@ use sql_parser::PackagePart;
 use sql_parser::PrivilegeObject;
 use sql_parser::{
     AccountMutationKind, AccountMutationSyntax, AccountPrincipal, ConfigurationAction,
-    ConfigurationSyntax, CreateIndexSyntax, ForkDatabaseSyntax, IndexKind, IndexMethod, Node,
-    TableComparisonKind, TableComparisonSyntax, TableCopyKind, TableCopySyntax, TableNameSyntax,
+    ConfigurationSyntax, CreateIndexSyntax, ForkDatabaseSyntax, GlobalAssignmentScope, IndexKind,
+    IndexMethod, Node, TableComparisonKind, TableComparisonSyntax, TableCopyKind, TableCopySyntax,
+    TableNameSyntax,
 };
 use sql_parser::{
     RoutineCharacteristic, RoutineMutationAction, RoutineMutationSyntax, StandaloneRoutineKind,
@@ -568,6 +570,11 @@ mod ffi {
         code: i32,
         name: TableNameFact,
         protected_database: bool,
+    }
+
+    enum VariableUpdateScope {
+        Global,
+        Session,
     }
 
     enum AlterDefinitionStatus {
@@ -1701,6 +1708,14 @@ mod ffi {
             account: &Node,
         ) -> UserIdentityFact;
         fn check_account_password(ctx: Pin<&mut ObResolverParams>, password: &[u8]) -> i32;
+        type VariableUpdateAdapter;
+        fn apply_variable_update(
+            ctx: Pin<&mut VariableUpdateAdapter>,
+            index: usize,
+            scope: VariableUpdateScope,
+        ) -> i32;
+        fn finish_variable_update(ctx: Pin<&mut VariableUpdateAdapter>) -> i32;
+
         type AlterTableCompileAdapter;
         fn resolve_alteration_target(
             ctx: Pin<&mut AlterTableCompileAdapter>,
@@ -2259,6 +2274,16 @@ mod ffi {
             mode: TaskWaitMode,
             retry_at_executor: bool,
         ) -> TaskWaitResult;
+
+        type GlobalVariableBinding;
+        fn bind_global_variables(statement: &Node) -> Box<GlobalVariableBinding>;
+        fn has_global_assignments(self: &GlobalVariableBinding) -> bool;
+        fn global_variables_require_privilege(self: &GlobalVariableBinding) -> bool;
+        fn execute_global_variables(
+            self: &GlobalVariableBinding,
+            count: usize,
+            ctx: Pin<&mut VariableUpdateAdapter>,
+        ) -> i32;
 
         type TableAlterationBinding;
         fn bind_table_alteration(
@@ -5464,6 +5489,56 @@ impl AlterTableService for AlterTableServiceWire<'_> {
 
     fn observe_failed_index(&mut self) {
         ffi::observe_failed_alter_index(self.0.as_mut());
+    }
+}
+
+struct GlobalVariableBinding(Option<GlobalVariableUpdate>);
+
+fn bind_global_variables(statement: &Node) -> Box<GlobalVariableBinding> {
+    Box::new(GlobalVariableBinding(GlobalVariableUpdate::bind(statement)))
+}
+
+struct VariableUpdateWire<'a>(Pin<&'a mut ffi::VariableUpdateAdapter>);
+
+impl VariableUpdateService for VariableUpdateWire<'_> {
+    type Error = i32;
+
+    fn apply(&mut self, index: usize, scope: GlobalAssignmentScope) -> Result<(), i32> {
+        let scope = match scope {
+            GlobalAssignmentScope::Global => ffi::VariableUpdateScope::Global,
+            GlobalAssignmentScope::Session => ffi::VariableUpdateScope::Session,
+        };
+        service_result(ffi::apply_variable_update(self.0.as_mut(), index, scope))
+    }
+
+    fn finish(&mut self) -> Result<(), i32> {
+        service_result(ffi::finish_variable_update(self.0.as_mut()))
+    }
+}
+
+impl GlobalVariableBinding {
+    fn has_global_assignments(&self) -> bool {
+        self.0.is_some()
+    }
+
+    fn global_variables_require_privilege(&self) -> bool {
+        self.0
+            .as_ref()
+            .is_some_and(GlobalVariableUpdate::administrative)
+    }
+
+    fn execute_global_variables(
+        &self,
+        count: usize,
+        ctx: Pin<&mut ffi::VariableUpdateAdapter>,
+    ) -> i32 {
+        match &self.0 {
+            Some(request) if count == request.assignment_count() => request
+                .execute(&mut VariableUpdateWire(ctx))
+                .err()
+                .unwrap_or_default(),
+            _ => ERR_UNEXPECTED,
+        }
     }
 }
 

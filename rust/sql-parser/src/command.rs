@@ -411,6 +411,55 @@ pub(crate) fn show_limit_count(statement: &Node) -> u64 {
     statement.children[0].children[1].value
 }
 
+#[derive(Clone, Copy)]
+pub enum GlobalAssignmentScope {
+    Global,
+    Session,
+}
+
+pub enum GlobalVariableSyntax {
+    Assignments(Vec<GlobalAssignmentScope>),
+    Transaction { isolation: bool, access: bool },
+}
+
+impl Node {
+    pub fn global_variable_settings(&self) -> Option<GlobalVariableSyntax> {
+        match self.kind {
+            Kind::VariableSet
+                if self.children.iter().any(|setting| {
+                    setting.kind == Kind::VariableValue
+                        && setting_scope(setting) == VariableScope::Global
+                }) =>
+            {
+                Some(GlobalVariableSyntax::Assignments(
+                    self.children
+                        .iter()
+                        .map(|setting| {
+                            if setting.kind == Kind::VariableValue
+                                && setting_scope(setting) == VariableScope::Global
+                            {
+                                GlobalAssignmentScope::Global
+                            } else {
+                                GlobalAssignmentScope::Session
+                            }
+                        })
+                        .collect(),
+                ))
+            }
+            Kind::SetTransaction => {
+                let setting = transaction_setting(self);
+                (setting.scope == VariableScope::Global).then_some(
+                    GlobalVariableSyntax::Transaction {
+                        isolation: setting.isolation != TransactionIsolation::Default,
+                        access: setting.access != TransactionAccess::Default,
+                    },
+                )
+            }
+            _ => None,
+        }
+    }
+}
+
 pub(crate) fn setting_assignments(statement: &Node) -> &[Node] {
     &statement.children
 }

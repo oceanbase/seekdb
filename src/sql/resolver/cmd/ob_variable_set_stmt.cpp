@@ -15,6 +15,7 @@
  */
 
 #define USING_LOG_PREFIX SQL_RESV
+#include "rust/sql_command.h"
 #include "sql/resolver/cmd/ob_variable_set_stmt.h"
 
 namespace oceanbase
@@ -22,6 +23,24 @@ namespace oceanbase
 using namespace common;
 namespace sql
 {
+void ObVariableSetStmt::ReleaseGlobalUpdate::operator()(command::GlobalVariableBinding *binding) const noexcept
+{
+  auto request = rust::Box<command::GlobalVariableBinding>::from_raw(binding);
+}
+
+void ObVariableSetStmt::bind_global_variables(const peg::Node &syntax)
+{
+  auto request = command::bind_global_variables(syntax);
+  if (request->has_global_assignments()) {
+    global_update_.reset(request.into_raw());
+  }
+}
+
+bool ObVariableSetStmt::has_global_variable() const
+{
+  return global_update_ != nullptr && global_update_->global_variables_require_privilege();
+}
+
 int ObVariableSetStmt::get_variable_node(int64_t index,
                                          ObVariableSetStmt::VariableSetNode &var_node) const
 {

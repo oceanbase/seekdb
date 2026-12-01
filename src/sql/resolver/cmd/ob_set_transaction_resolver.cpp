@@ -42,6 +42,7 @@ int ObSetTransactionResolver::resolve(const peg::Node &statement)
   if (OB_ISNULL(stmt)) ret = OB_ALLOCATE_MEMORY_FAILED;
   else if (OB_ISNULL(allocator_) || OB_ISNULL(session_info_)) ret = OB_ERR_UNEXPECTED;
   else {
+    stmt->bind_global_variables(statement);
     const auto options = peg::transaction_setting(statement);
     ObSetVar::SetScopeType scope = options.scope == peg::VariableScope::Global ? ObSetVar::SET_SCOPE_GLOBAL
         : options.scope == peg::VariableScope::Session ? ObSetVar::SET_SCOPE_SESSION : ObSetVar::SET_SCOPE_NEXT_TRANS;

@@ -32,6 +32,7 @@ pub mod role_membership;
 pub mod routine_definition;
 pub mod routine_mutation;
 pub mod storage_admin;
+pub mod system_variables;
 pub mod table_comparison;
 pub mod table_copy;
 pub mod table_alteration;
@@ -54,6 +55,7 @@ use task::{TaskCancellation, TaskCancellationService, TaskIdError};
 /// A bound management command owns its inputs and can outlive the syntax tree.
 #[derive(Debug)]
 pub enum ManagementCommand {
+    FlushPrivileges,
     SuspendMerge,
     ResumeMerge,
     ClearMergeError,
@@ -88,6 +90,7 @@ pub trait MergeService {
 impl ManagementCommand {
     pub fn bind(statement: &Node) -> Result<Option<Self>, ManagementBindError> {
         let command = match statement.kind() {
+            NodeKind::FlushPrivileges => Self::FlushPrivileges,
             NodeKind::SuspendMerge => Self::SuspendMerge,
             NodeKind::ResumeMerge => Self::ResumeMerge,
             NodeKind::ClearMergeError => Self::ClearMergeError,
@@ -126,6 +129,7 @@ impl ManagementCommand {
         match self {
             Self::Configuration(configuration) => configuration.execute(service),
             Self::Cache(command) => command.execute(service),
+            Self::FlushPrivileges => Ok(()),
             Self::SuspendMerge => service.suspend_merge(),
             Self::ResumeMerge => service.resume_merge(),
             Self::ClearMergeError => service.clear_merge_error(),

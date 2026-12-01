@@ -1,0 +1,35 @@
+SET @saved_limit = @@GLOBAL.sql_select_limit;
+SET @saved_isolation = @@GLOBAL.transaction_isolation;
+SET @saved_access = @@GLOBAL.transaction_read_only;
+CREATE TABLE system_command_transaction (id INT PRIMARY KEY);
+CREATE USER system_command_user;
+GRANT SELECT, INSERT ON test.system_command_transaction TO system_command_user;
+SET GLOBAL sql_select_limit = 37, @global_set_order = 9;
+SELECT @@GLOBAL.sql_select_limit = 37 AS global_update, @global_set_order AS session_update;
+global_update	session_update
+1	9
+SET @@GLOBAL.sql_select_limit = 38, global unknown_command_variable = 1, @global_set_order = 10;
+SELECT @@GLOBAL.sql_select_limit = 38 AS earlier_global_persisted, @global_set_order = 9 AS later_assignment_skipped;
+earlier_global_persisted	later_assignment_skipped
+1	1
+SET GLOBAL TRANSACTION ISOLATION LEVEL READ COMMITTED, READ WRITE;
+SELECT @@GLOBAL.transaction_isolation = 'READ-COMMITTED' AS isolation_changed, @@GLOBAL.tx_isolation = @@GLOBAL.transaction_isolation AS alias_updated;
+isolation_changed	alias_updated
+1	1
+SET GLOBAL transaction_isolation = @saved_isolation, GLOBAL transaction_read_only = @saved_access;
+SELECT @@SESSION.sql_select_limit = 38 AS inherited_limit;
+inherited_limit
+1
+SET GLOBAL sql_select_limit = 88;
+START TRANSACTION;
+INSERT INTO system_command_transaction VALUES (1);
+FLUSH PRIVILEGES;
+FLUSH LOCAL PRIVILEGES;
+FLUSH NO_WRITE_TO_BINLOG PRIVILEGES;
+ROLLBACK;
+SELECT COUNT(*) AS rolled_back FROM system_command_transaction;
+rolled_back
+0
+SET GLOBAL sql_select_limit = @saved_limit;
+DROP USER system_command_user;
+DROP TABLE system_command_transaction;

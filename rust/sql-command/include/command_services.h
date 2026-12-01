@@ -165,6 +165,11 @@ struct NewUserInput;
 struct AccessCatalogOptions;
 struct AccessNameFact;
 struct TableNameInput;
+struct VariableUpdateAdapter;
+enum class VariableUpdateScope : uint8_t;
+int32_t apply_variable_update(VariableUpdateAdapter &ctx, size_t index, VariableUpdateScope scope) noexcept;
+int32_t finish_variable_update(VariableUpdateAdapter &ctx) noexcept;
+
 struct AlterTableCompileAdapter;
 struct TableMutationName;
 enum class AlterClauseKind : uint8_t;

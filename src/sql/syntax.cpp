@@ -195,7 +195,7 @@ std::optional<stmt::StmtType> native_statement_type(Kind kind)
     case Kind::ShowGrants: return stmt::T_SHOW_GRANTS;
     case Kind::ShowCreateTrigger: return stmt::T_SHOW_CREATE_TRIGGER;
     case Kind::EmptyQuery: return stmt::T_EMPTY_QUERY;
-    case Kind::FlushPrivileges: return stmt::T_EMPTY_QUERY;
+    case Kind::FlushPrivileges: return stmt::T_FLUSH_PRIVILEGES;
     case Kind::CreateProcedure: return stmt::T_CREATE_ROUTINE;
     case Kind::AlterProcedure: return stmt::T_ALTER_ROUTINE;
     case Kind::PlCall: return stmt::T_CALL_PROCEDURE;
