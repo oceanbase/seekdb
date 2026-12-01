@@ -37,19 +37,6 @@ namespace oceanbase
 namespace common
 {
 
-inline int64_t sys_page_size()
-{
-#ifdef _WIN32
-  SYSTEM_INFO si;
-  GetSystemInfo(&si);
-  static int64_t sz = si.dwPageSize;
-  return sz;
-#else
-  static int64_t sz = sysconf(_SC_PAGE_SIZE);
-  return sz;
-#endif
-}
-
 // convenient function for memory alignment
 inline size_t get_align_offset(void *p, const int64_t alignment)
 {
