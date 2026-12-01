@@ -74,7 +74,8 @@ public:
   ~ObObjectsWriteCtx();
   bool is_valid() const;
   int set_addr(const ObMetaDiskAddr &addr); // overwrite
-  int add_object_id(const blocksstable::MacroBlockId &id, const blocksstable::BlockHold &hold = {});
+  int add_object_id(const blocksstable::MacroBlockId &id, const blocksstable::BlockHold &hold);
+  int add_object_id(storage_io::BlockOwner &blocks, const blocksstable::MacroBlockId &id);
   void clear();
   int assign(const ObObjectsWriteCtx &other);
   TO_STRING_KV(K_(addr), K_(block_ids));
@@ -230,7 +231,7 @@ public:
     : head_(), cur_(), is_inited_(false)
   {}
   ~ObObjectLinkIter() = default;
-  int init(const ObMetaDiskAddr &head);
+  int init(storage_io::BlockOwner &blocks, const ObMetaDiskAddr &head);
   int reuse();
   int get_next_block(ObIAllocator &allocator, char *&buf, int64_t &buf_len);
   int get_next_macro_id(blocksstable::MacroBlockId &macro_id);
@@ -238,6 +239,7 @@ public:
 private:
   int read_next_block(ObObjectReadHandle &object_io_handle);
 private:
+  storage_io::BlockOwner *blocks_ = nullptr;
   ObMetaDiskAddr head_;
   ObMetaDiskAddr cur_;
   bool is_inited_;
@@ -251,9 +253,9 @@ private:
 public:
   ObObjectReaderWriter();
   ~ObObjectReaderWriter();
-  int init();
+  int init(storage_io::BlockOwner &blocks);
   void reset();
-  static int async_read(const ObObjectReadInfo &read_info, ObObjectReadHandle &object_io_handle,
+  static int async_read(storage_io::BlockOwner &blocks, const ObObjectReadInfo &read_info, ObObjectReadHandle &object_io_handle,
       std::unique_ptr<storage_io::CallbackAdapter> callback = nullptr);
   static int parse_data_from_object(
       blocksstable::ObStorageObjectHandle &object_handle,
@@ -312,6 +314,7 @@ public:
 };
 private:
   lib::ObMutex mutex_;
+  storage_io::BlockOwner *blocks_ = nullptr;
   blocksstable::ObStorageObjectHandle object_handle_;
   int64_t offset_;
   int64_t align_offset_;

@@ -16,7 +16,6 @@
 
 #define USING_LOG_PREFIX STORAGE
 
-#include "storage/blocksstable/ob_block_manager.h"
 #include "rust/config.h"
 #include "share/ob_server_struct.h"
 
@@ -35,12 +34,13 @@ ObLinkedMacroBlockWriter::ObLinkedMacroBlockWriter()
 {
 }
 
-int ObLinkedMacroBlockWriter::init()
+int ObLinkedMacroBlockWriter::init(storage_io::BlockOwner &blocks)
 {
   int ret = OB_SUCCESS;
   if (OB_UNLIKELY(is_inited_)) {
     ret = OB_INIT_TWICE;
   } else {
+    blocks_ = &blocks;
     is_inited_ = true;
   }
   return ret;
@@ -91,7 +91,7 @@ int ObLinkedMacroBlockWriter::write_block(
     }
     if (OB_SUCC(ret)) {
       handle_.reset();
-      if (OB_FAIL(OB_SERVER_BLOCK_MGR.async_write_object(write_info, handle_))) {
+      if (OB_FAIL(handle_.allocate_and_write(*blocks_, write_info))) {
       } else if (OB_FAIL(write_ctx_.add_macro_block(handle_))) {
       }
     }
@@ -128,6 +128,7 @@ ObIArray<MacroBlockId> &ObLinkedMacroBlockWriter::get_meta_block_list()
 
 void ObLinkedMacroBlockWriter::reset()
 {
+  blocks_ = nullptr;
   is_inited_ = false;
   write_ctx_.reset();
   handle_.reset();
@@ -136,6 +137,7 @@ void ObLinkedMacroBlockWriter::reset()
 
 void ObLinkedMacroBlockWriter::reuse_for_next_round()
 {
+  blocks_ = nullptr;
   is_inited_ = false;
   handle_.reset();
   entry_block_id_.reset();
@@ -152,14 +154,14 @@ ObLinkedMacroBlockItemWriter::ObLinkedMacroBlockItemWriter()
 {
 }
 
-int ObLinkedMacroBlockItemWriter::init(const bool need_disk_addr, const ObMemAttr &mem_attr)
+int ObLinkedMacroBlockItemWriter::init(storage_io::BlockOwner &blocks, const bool need_disk_addr, const ObMemAttr &mem_attr)
 {
   int ret = OB_SUCCESS;
   const int64_t macro_block_size = OB_DEFAULT_MACRO_BLOCK_SIZE;
   if (OB_UNLIKELY(is_inited_)) {
     ret = OB_INIT_TWICE;
   } else if (FALSE_IT(allocator_.set_attr(mem_attr))) {
-  } else if (OB_FAIL(block_writer_.init())) {
+  } else if (OB_FAIL(block_writer_.init(blocks))) {
   } else if (OB_ISNULL(io_buf_ = static_cast<char *>(allocator_.alloc(macro_block_size)))) {
     ret = OB_ALLOCATE_MEMORY_FAILED;
   } else if (FALSE_IT(MEMSET(io_buf_, 0, macro_block_size))) {

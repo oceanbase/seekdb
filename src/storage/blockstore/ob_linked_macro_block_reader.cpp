@@ -16,7 +16,6 @@
 
 #define USING_LOG_PREFIX STORAGE
 
-#include "storage/blocksstable/ob_block_manager.h"
 #include "rust/config.h"
 #include "storage/blockstore/ob_linked_macro_block_reader.h"
 
@@ -36,11 +35,12 @@ ObLinkedMacroBlockReader::ObLinkedMacroBlockReader()
   handles_[1].reset();
 }
 
-int ObLinkedMacroBlockReader::init(const MacroBlockId &entry_block)
+int ObLinkedMacroBlockReader::init(storage_io::BlockOwner &blocks, const MacroBlockId &entry_block)
 {
   int ret = OB_SUCCESS;
   if (OB_UNLIKELY(is_inited_)) {
     ret = OB_INIT_TWICE;
+  } else if (FALSE_IT(blocks_ = &blocks)) {
   } else if (OB_FAIL(get_meta_blocks(entry_block))) {
   } else if (OB_FAIL(prefetch_block())) {
   } else {
@@ -66,7 +66,7 @@ int ObLinkedMacroBlockReader::get_meta_blocks(const MacroBlockId &entry_block)
     int64_t handle_pos = 0;
     MacroBlockId previous_block_id;
     handles_[handle_pos].reset();
-    if (OB_FAIL(handles_[handle_pos].async_read(read_info))) {
+    if (OB_FAIL(handles_[handle_pos].async_read(*blocks_, read_info))) {
     } else {
       while (OB_SUCC(ret)) {
         if (OB_FAIL(handles_[handle_pos].wait())) {
@@ -78,7 +78,7 @@ int ObLinkedMacroBlockReader::get_meta_blocks(const MacroBlockId &entry_block)
             handle_pos = 1 - handle_pos;
             read_info.macro_block_id_ = previous_block_id;
             handles_[handle_pos].reset();
-            if (OB_FAIL(handles_[handle_pos].async_read(read_info))) {
+            if (OB_FAIL(handles_[handle_pos].async_read(*blocks_, read_info))) {
             }
           } else {
             break;
@@ -110,7 +110,7 @@ int ObLinkedMacroBlockReader::prefetch_block()
     read_info.io_timeout_ms_ = config::_data_storage_io_timeout() / 1000L;
     
     handles_[handle_pos_].reset();
-    if (OB_FAIL(handles_[handle_pos_].async_read(read_info))) {
+    if (OB_FAIL(handles_[handle_pos_].async_read(*blocks_, read_info))) {
     } else {
       handle_pos_ = 1 - handle_pos_;
       --prefetch_macro_block_idx_;
@@ -139,7 +139,7 @@ int ObLinkedMacroBlockReader::iter_read_block(char *&buf, int64_t &buf_len, Macr
   return ret;
 }
 
-int ObLinkedMacroBlockReader::pread_block(const ObMetaDiskAddr &addr, ObStorageObjectHandle &handler)
+int ObLinkedMacroBlockReader::pread_block(storage_io::BlockOwner &blocks, const ObMetaDiskAddr &addr, ObStorageObjectHandle &handler)
 {
   int ret = OB_SUCCESS;
   ObStorageObjectReadInfo read_info;
@@ -149,13 +149,14 @@ int ObLinkedMacroBlockReader::pread_block(const ObMetaDiskAddr &addr, ObStorageO
   read_info.io_desc_.set_sys_module_id(ObIOModule::LINKED_MACRO_BLOCK_IO);
   
   if (OB_FAIL(addr.get_block_addr(read_info.macro_block_id_, read_info.offset_, read_info.size_))) {
-  } else if (OB_FAIL(handler.async_read(read_info))) {
+  } else if (OB_FAIL(handler.async_read(blocks, read_info))) {
   } else if (OB_FAIL(handler.wait())) {
   }
   return ret;
 }
 
 int ObLinkedMacroBlockReader::read_block_by_id(
+    storage_io::BlockOwner &blocks,
   const MacroBlockId &block_id, ObStorageObjectHandle &handler)
 {
   int ret = OB_SUCCESS;
@@ -169,7 +170,7 @@ int ObLinkedMacroBlockReader::read_block_by_id(
   read_info.io_timeout_ms_ = config::_data_storage_io_timeout() / 1000L;
   
   handler.reset();
-  if (OB_FAIL(handler.async_read(read_info))) {
+  if (OB_FAIL(handler.async_read(blocks, read_info))) {
   } else if (OB_FAIL(handler.wait())) {
   } else if (OB_FAIL(check_data_checksum(handler.get_buffer(), handler.get_data_size()))) {
   }
@@ -203,6 +204,7 @@ ObIArray<MacroBlockId> &ObLinkedMacroBlockReader::get_meta_block_list()
 
 void ObLinkedMacroBlockReader::reset()
 {
+  blocks_ = nullptr;
   is_inited_ = false;
   handles_[0].reset();
   handles_[1].reset();
@@ -239,14 +241,14 @@ ObLinkedMacroBlockItemReader::ObLinkedMacroBlockItemReader()
 {
 }
 
-int ObLinkedMacroBlockItemReader::init(const MacroBlockId &entry_block, const ObMemAttr &mem_attr)
+int ObLinkedMacroBlockItemReader::init(storage_io::BlockOwner &blocks, const MacroBlockId &entry_block, const ObMemAttr &mem_attr)
 {
   int ret = OB_SUCCESS;
   if (OB_UNLIKELY(is_inited_)) {
     ret = OB_INIT_TWICE;
   } else if (OB_UNLIKELY(!entry_block.is_valid())) {
     ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(block_reader_.init(entry_block))) {
+  } else if (OB_FAIL(block_reader_.init(blocks, entry_block))) {
   } else {
     allocator_.set_attr(mem_attr);
     is_inited_ = true;
@@ -395,7 +397,7 @@ int ObLinkedMacroBlockItemReader::check_item_crc(
   return ret;
 }
 
-int ObLinkedMacroBlockItemReader::read_item(const ObIArray<MacroBlockId> &block_list,
+int ObLinkedMacroBlockItemReader::read_item(storage_io::BlockOwner &blocks, const ObIArray<MacroBlockId> &block_list,
   const ObMetaDiskAddr &addr, char *item_buf, int64_t &item_buf_len)
 {
   int ret = OB_SUCCESS;
@@ -407,7 +409,7 @@ int ObLinkedMacroBlockItemReader::read_item(const ObIArray<MacroBlockId> &block_
     // item not cross the boundary of macro block
     if (OB_LIKELY(addr.offset() + addr.size() <=OB_DEFAULT_MACRO_BLOCK_SIZE)) {
       blocksstable::ObStorageObjectHandle handler;
-      if (OB_FAIL(ObLinkedMacroBlockReader::pread_block(addr, handler))) {
+      if (OB_FAIL(ObLinkedMacroBlockReader::pread_block(blocks, addr, handler))) {
       } else {
         const char *item_buf_with_head = handler.get_buffer();
         const ObLinkedMacroBlockItemHeader *item_header =
@@ -423,7 +425,7 @@ int ObLinkedMacroBlockItemReader::read_item(const ObIArray<MacroBlockId> &block_
           memmove(item_buf, item_buf_with_head + sizeof(ObLinkedMacroBlockItemHeader), item_buf_len);
         }
       }
-    } else if (OB_FAIL(read_large_item(block_list, addr, item_buf, item_buf_len))) {
+    } else if (OB_FAIL(read_large_item(blocks, block_list, addr, item_buf, item_buf_len))) {
     }
   }
 
@@ -457,7 +459,7 @@ int ObLinkedMacroBlockItemReader::get_next_block_id(const ObIArray<MacroBlockId>
   return ret;
 }
 
-int ObLinkedMacroBlockItemReader::read_large_item(const ObIArray<MacroBlockId> &block_list,
+int ObLinkedMacroBlockItemReader::read_large_item(storage_io::BlockOwner &blocks, const ObIArray<MacroBlockId> &block_list,
   const ObMetaDiskAddr &addr, char *item_buf, int64_t &item_buf_len)
 {
   LOG_INFO("reading item cross the block boundary is inefficient", K(addr));
@@ -470,7 +472,7 @@ int ObLinkedMacroBlockItemReader::read_large_item(const ObIArray<MacroBlockId> &
   const int64_t buf_len = OB_DEFAULT_MACRO_BLOCK_SIZE;
   int64_t pos = 0;
   if (OB_FAIL(addr.get_block_addr(block_id, offset, size))) {
-  } else if (OB_FAIL(ObLinkedMacroBlockReader::read_block_by_id(block_id, handler))) {
+  } else if (OB_FAIL(ObLinkedMacroBlockReader::read_block_by_id(blocks, block_id, handler))) {
   } else {
     // item_buf not include the item header
     item_buf_len = size - sizeof(ObLinkedMacroBlockItemHeader);
@@ -505,7 +507,7 @@ int ObLinkedMacroBlockItemReader::read_large_item(const ObIArray<MacroBlockId> &
         MacroBlockId next_block_id;
         while (OB_SUCC(ret) && 0 == item_count) {
           if (OB_FAIL(get_next_block_id(block_list, block_id, next_block_id))) {
-          } else if (OB_FAIL(ObLinkedMacroBlockReader::read_block_by_id(next_block_id,
+          } else if (OB_FAIL(ObLinkedMacroBlockReader::read_block_by_id(blocks, next_block_id,
                                                                         handler))) {
           } else {
             pos = 0;

@@ -15,7 +15,6 @@
  */
 
 #define USING_LOG_PREFIX STORAGE
-#include "storage/blocksstable/ob_block_manager.h"
 #include "ob_object_reader_writer.h"
 #include "src/storage/ob_storage_struct.h"
 
@@ -93,15 +92,23 @@ int ObObjectsWriteCtx::set_addr(const ObMetaDiskAddr &addr)
   return ret;
 }
 
-int ObObjectsWriteCtx::add_object_id(const MacroBlockId &id, const BlockHold &existing)
+int ObObjectsWriteCtx::add_object_id(storage_io::BlockOwner &blocks, const MacroBlockId &id)
+{
+  if (!block_ids_.empty() && id == block_ids_.at(block_ids_.count() - 1)) {
+    return OB_SUCCESS;
+  }
+  BlockHold hold;
+  const int ret = retain_block(blocks, id, hold);
+  return ret == OB_SUCCESS ? add_object_id(id, hold) : ret;
+}
+
+int ObObjectsWriteCtx::add_object_id(const MacroBlockId &id, const BlockHold &hold)
 {
   int ret = OB_SUCCESS;
   const int64_t count = block_ids_.count();
-  BlockHold hold = existing;
-  if (!id.is_valid()) {
+  if (!id.is_valid() || !hold) {
     ret = OB_INVALID_ARGUMENT;
   } else if (count > 0 && id == block_ids_.at(count - 1)) {
-  } else if (!hold && OB_FAIL(retain_block(id, hold))) {
   } else if (OB_FAIL(block_ids_.push_back(id))) {
   } else if (OB_FAIL(holds_.push_back(hold))) {
     block_ids_.pop_back();
@@ -419,7 +426,7 @@ int ObObjectBatchHandle::batch_get_write_ctx(ObIArray<ObObjectsWriteCtx> &write_
 
 
 
-int ObObjectLinkIter::init(const ObMetaDiskAddr &head)
+int ObObjectLinkIter::init(storage_io::BlockOwner &blocks, const ObMetaDiskAddr &head)
 {
   int ret = OB_SUCCESS;
   if (IS_INIT) {
@@ -428,6 +435,7 @@ int ObObjectLinkIter::init(const ObMetaDiskAddr &head)
     ret = OB_INVALID_ARGUMENT;
     LOG_WARN("Invalid meta disk addr", K(ret), K(head));
   } else {
+    blocks_ = &blocks;
     head_ = head;
     cur_ = head;
     is_inited_ = true;
@@ -485,7 +493,7 @@ int ObObjectLinkIter::read_next_block(ObObjectReadHandle &object_io_handle)
   ObObjectReadInfo read_info;
   ObObjectHeader header;
   read_info.addr_ = cur_;
-  if (OB_FAIL(ObObjectReaderWriter::async_read(read_info, object_io_handle))) {
+  if (OB_FAIL(ObObjectReaderWriter::async_read(*blocks_, read_info, object_io_handle))) {
   } else if (OB_FAIL(object_io_handle.wait())) {
   } else {
     int64_t pos = 0;
@@ -604,7 +612,7 @@ ObObjectReaderWriter::~ObObjectReaderWriter()
   reset();
 }
 
-int ObObjectReaderWriter::init()
+int ObObjectReaderWriter::init(storage_io::BlockOwner &blocks)
 {
   int ret = OB_SUCCESS;
   if (IS_INIT) {
@@ -612,6 +620,7 @@ int ObObjectReaderWriter::init()
   } else {
     offset_ = 0;
     align_offset_ = 0;
+    blocks_ = &blocks;
     write_align_size_ = DIO_READ_ALIGN_SIZE; // 4K
     hanging_ = false;
     is_inited_ = true;
@@ -621,6 +630,7 @@ int ObObjectReaderWriter::init()
 void ObObjectReaderWriter::reset()
 {
   object_handle_.reset();
+  blocks_ = nullptr;
   offset_ = 0;
   align_offset_ = 0;
   write_align_size_ = 0;
@@ -796,7 +806,7 @@ int ObObjectReaderWriter::switch_object(
 
     // do not use object_handle_ to write, since it will be reset if failed
     object_handle = object_handle_;
-    if (OB_FAIL(object_handle.async_write(write_info))) {
+    if (OB_FAIL(object_handle.async_write(*blocks_, write_info))) {
     }
   }
   if (OB_SUCC(ret)) {
@@ -814,7 +824,7 @@ int ObObjectReaderWriter::do_switch(ObObjectWriteSession &write_session)
   object_handle_.reset();
   offset_ = 0;
   align_offset_ = 0;
-  if (OB_FAIL(OB_SERVER_BLOCK_MGR.alloc_object(object_handle_))) {
+  if (OB_FAIL(object_handle_.allocate(*blocks_))) {
   } else if (OB_FAIL(write_session.data_.clean())) {
   }
   return ret;
@@ -875,7 +885,7 @@ int ObObjectReaderWriter::inner_write_block(
   } else if (OB_FAIL(ensure_data_buffer_for_write_(write_session))) {
   } else if (OB_FAIL(calc_store_size(blk_size, need_align, store_size, align_store_size))) {
   } else if (!object_handle_.get_macro_id().is_valid()
-      && OB_FAIL(OB_SERVER_BLOCK_MGR.alloc_object(object_handle_))) {
+      && OB_FAIL(object_handle_.allocate(*blocks_))) {
   } else if (store_size + offset_ > OB_DEFAULT_MACRO_BLOCK_SIZE) {
     if (OB_FAIL(switch_object(write_session, object_handle))) {
     } else {
@@ -930,7 +940,7 @@ int ObObjectReaderWriter::inner_write_block(
         }
         if (OB_SUCC(ret) && need_flush) {
           object_handle = object_handle_;
-          if (OB_FAIL(object_handle.async_write(object_info))) {
+          if (OB_FAIL(object_handle.async_write(*blocks_, object_info))) {
           } else if (OB_FAIL(object_io_handle.add_object_handle(object_handle))) {
           } else {
             hanging_ = false;
@@ -986,6 +996,7 @@ int ObObjectReaderWriter::write_block(
 }
 
 int ObObjectReaderWriter::async_read(
+    storage_io::BlockOwner &blocks,
     const ObObjectReadInfo &read_info,
     ObObjectReadHandle &object_io_handle,
     std::unique_ptr<storage_io::CallbackAdapter> callback)
@@ -1002,7 +1013,7 @@ int ObObjectReaderWriter::async_read(
       object_read_info.macro_block_id_,
       object_read_info.offset_,
       object_read_info.size_))) {
-  } else if (OB_FAIL(object_handle.async_read(object_read_info, std::move(callback)))) {
+  } else if (OB_FAIL(object_handle.async_read(blocks, object_read_info, std::move(callback)))) {
   } else if (OB_FAIL(object_io_handle.set_addr_and_object_handle(read_info.addr_, object_handle))) {
   }
   return ret;
