@@ -210,6 +210,7 @@ pub enum Error {
         right: u64,
     },
     DivisionByZero,
+    StringTooLong,
     Decimal(DecimalError),
     SignedOutOfRange {
         width: IntegerWidth,
@@ -459,6 +460,17 @@ pub enum Node {
     Truth(NodeId),
     IsNull(NodeId),
     IsNotNull(NodeId),
+    FirstNonNull(Vec<NodeId>),
+    ByteLength(NodeId),
+    Concat {
+        inputs: Vec<NodeId>,
+        collation: Option<TextCollation>,
+        max_bytes: usize,
+    },
+    ToUtf8Text {
+        input: NodeId,
+        collation: TextCollation,
+    },
     CastInteger {
         input: NodeId,
         target: IntegerType,
@@ -510,7 +522,10 @@ impl Program {
                     visit(*left)?;
                     visit(*right)?;
                 }
-                Node::And(children) | Node::Or(children) => {
+                Node::And(children)
+                | Node::Or(children)
+                | Node::FirstNonNull(children)
+                | Node::Concat { inputs: children, .. } => {
                     for &child in children {
                         visit(child)?;
                     }
@@ -518,7 +533,8 @@ impl Program {
                 Node::Not(child)
                 | Node::Truth(child)
                 | Node::IsNull(child)
-                | Node::IsNotNull(child) => {
+                | Node::IsNotNull(child)
+                | Node::ByteLength(child) => {
                     visit(*child)?;
                 }
                 Node::Case { arms, otherwise } => {
@@ -530,7 +546,9 @@ impl Program {
                         visit(*child)?;
                     }
                 }
-                Node::CastInteger { input, .. } | Node::CastDecimal { input, .. } => visit(*input)?,
+                Node::CastInteger { input, .. }
+                | Node::CastDecimal { input, .. }
+                | Node::ToUtf8Text { input, .. } => visit(*input)?,
             }
             costs.push((depth, size));
         }
@@ -585,6 +603,62 @@ impl Program {
             Node::Truth(id) => Ok(child(*id)?.truth()?.into()),
             Node::IsNull(id) => Ok(Truth::from(child(*id)?.is_null()).into()),
             Node::IsNotNull(id) => Ok(Truth::from(!child(*id)?.is_null()).into()),
+            Node::FirstNonNull(children) => {
+                for &id in children {
+                    let value = child(id)?;
+                    if !value.is_null() {
+                        return Ok(value);
+                    }
+                }
+                Ok(Value::Null)
+            }
+            Node::ByteLength(id) => match child(*id)? {
+                Value::Null => Ok(Value::Null),
+                Value::Binary(bytes) | Value::Text(bytes, _) => {
+                    Ok(Value::Signed(i64::try_from(bytes.len()).map_err(|_| Error::StringTooLong)?))
+                }
+                _ => Err(Error::TypeMismatch),
+            },
+            Node::Concat { inputs, collation, max_bytes } => {
+                let mut bytes = Vec::new();
+                let mut length = 0_usize;
+                let mut null = false;
+                for &id in inputs {
+                    let value = child(id)?;
+                    let input = match &value {
+                        Value::Null => {
+                            null = true;
+                            continue;
+                        }
+                        Value::Binary(input) if collation.is_none() => input,
+                        Value::Text(input, _) if collation.is_some() => input,
+                        _ => return Err(Error::TypeMismatch),
+                    };
+                    length = length.saturating_add(input.len());
+                    if length <= *max_bytes && !null {
+                        bytes.extend_from_slice(input);
+                    }
+                }
+                if length > *max_bytes {
+                    Err(Error::StringTooLong)
+                } else if null {
+                    Ok(Value::Null)
+                } else if let Some(collation) = collation {
+                    Ok(Value::Text(Arc::from(bytes), *collation))
+                } else {
+                    Ok(Value::Binary(Arc::from(bytes)))
+                }
+            }
+            Node::ToUtf8Text { input, collation } => {
+                let bytes = match child(*input)? {
+                    Value::Null => return Ok(Value::Null),
+                    Value::Signed(value) => Arc::from(value.to_string().into_bytes()),
+                    Value::Unsigned(value) => Arc::from(value.to_string().into_bytes()),
+                    Value::Text(bytes, _) => bytes,
+                    _ => return Err(Error::TypeMismatch),
+                };
+                Ok(Value::Text(bytes, *collation))
+            }
             Node::CastInteger {
                 input,
                 target,

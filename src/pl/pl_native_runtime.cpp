@@ -952,6 +952,9 @@ int ObPLExecState::execute_native(bool &used)
       case Kind::ValueOutOfRange:
         ret = OB_DATA_OUT_OF_RANGE;
         break;
+      case Kind::StringTooLong:
+        ret = OB_SIZE_OVERFLOW;
+        break;
       case Kind::DivisionByZero:
         ret = OB_DIVISION_BY_ZERO;
         break;

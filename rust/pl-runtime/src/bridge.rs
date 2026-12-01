@@ -101,6 +101,10 @@ mod ffi {
         CastSigned,
         CastUnsigned,
         CastDecimal,
+        FirstNonNull,
+        ByteLength,
+        Concat,
+        ToUtf8Text,
     }
 
     struct ExpressionSpec {
@@ -112,6 +116,8 @@ mod ffi {
         precision: u8,
         scale: u8,
         strict: bool,
+        text_kind: ScalarKind,
+        max_bytes: usize,
     }
 
     enum StatementOp {
@@ -154,6 +160,7 @@ mod ffi {
         ReturnValue,
         Overflow,
         ValueOutOfRange,
+        StringTooLong,
         CursorAlreadyOpen,
         CursorNotOpen,
         DivisionByZero,
@@ -439,6 +446,11 @@ fn expression(spec: &ffi::ExpressionSpec, slots: usize) -> Option<Node> {
         let [child] = *operands else { return None };
         Some(node(child))
     };
+    let text_collation = || match spec.text_kind {
+        ffi::ScalarKind::Utf8mb4Bin => Some(TextCollation::Utf8mb4Bin),
+        ffi::ScalarKind::Utf8mb4GeneralCi => Some(TextCollation::Utf8mb4GeneralCi),
+        _ => None,
+    };
     let overflow = if spec.strict { OverflowPolicy::Error } else { OverflowPolicy::Clamp };
     match spec.op {
         Op::Input if spec.input < slots && operands.is_empty() => Some(Node::Input(spec.input)),
@@ -479,6 +491,21 @@ fn expression(spec: &ffi::ExpressionSpec, slots: usize) -> Option<Node> {
         Op::Truth => unary(Node::Truth),
         Op::IsNull => unary(Node::IsNull),
         Op::IsNotNull => unary(Node::IsNotNull),
+        Op::FirstNonNull if !operands.is_empty() => Some(Node::FirstNonNull(operands.to_vec())),
+        Op::ByteLength => unary(Node::ByteLength),
+        Op::Concat if !operands.is_empty() => Some(Node::Concat {
+            inputs: operands.to_vec(),
+            collation: if spec.text_kind == ffi::ScalarKind::Binary {
+                None
+            } else {
+                Some(text_collation()?)
+            },
+            max_bytes: spec.max_bytes,
+        }),
+        Op::ToUtf8Text => {
+            let [input] = *operands else { return None };
+            Some(Node::ToUtf8Text { input, collation: text_collation()? })
+        }
         Op::CastSigned | Op::CastUnsigned => {
             let [input] = *operands else { return None };
             let width = match spec.integer_width {
@@ -768,6 +795,9 @@ impl From<Event> for ffi::StepResult {
             },
             Event::Complete(Err(Fault::Scalar(sql_scalar::Error::DivisionByZero))) => {
                 Self::new(Kind::DivisionByZero)
+            }
+            Event::Complete(Err(Fault::Scalar(sql_scalar::Error::StringTooLong))) => {
+                Self::new(Kind::StringTooLong)
             }
             Event::Complete(Err(Fault::Scalar(
                 sql_scalar::Error::SignedOutOfRange { .. }

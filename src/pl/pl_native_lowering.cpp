@@ -66,6 +66,21 @@ bool same_string_type(const ObObjMeta &left, const ObObjMeta &right)
           && left.get_collation_type() == right.get_collation_type());
 }
 
+runtime::ScalarKind string_kind(const ObObjMeta &meta)
+{
+  if (is_native_binary(meta)) {
+    return runtime::ScalarKind::Binary;
+  }
+  return meta.get_collation_type() == CS_TYPE_UTF8MB4_BIN
+      ? runtime::ScalarKind::Utf8mb4Bin : runtime::ScalarKind::Utf8mb4GeneralCi;
+}
+
+bool same_value_type(const ObObjMeta &left, const ObObjMeta &right)
+{
+  return left.get_type() == right.get_type()
+      && (!(is_native_text(left) || is_native_binary(left)) || same_string_type(left, right));
+}
+
 bool supported_slot_type(const ObPLDataType &type, bool require_bounded_decimal = true)
 {
   if (!type.is_obj_type() || type.is_pl_integer_type() || type.get_not_null() || type.get_data_type() == nullptr) {
@@ -452,6 +467,29 @@ private:
       const bool floating = ob_is_real_type(target.get_type()) && !has_fixed_scale(target.get_scale());
       const bool temporal = is_native_temporal(target.get_type());
       const bool bit = target.get_obj_meta().is_bit();
+      if (!column_conversion && target_meta.is_varchar() && is_native_text(target_meta)
+          && expr->has_flag(IS_OP_OPERAND_IMPLICIT_CAST)) {
+        const auto *child = expr->get_param_count() > 0 ? expr->get_param_expr(0) : nullptr;
+        if (child == nullptr) {
+          return false;
+        }
+        const auto &source = child->get_result_type();
+        const auto &source_meta = source.get_obj_meta();
+        const bool fits = (source_meta.is_integer_type() && target.get_length() >= 20)
+            || (source_meta.is_varchar() && is_native_text(source_meta)
+                && source.get_length_semantics() == target.get_length_semantics()
+                && source.get_length() >= 0 && source.get_length() <= target.get_length());
+        size_t operand = 0;
+        if (!(fits || source_meta.is_null()) || !expression(child, operand, depth + 1)) {
+          return false;
+        }
+        spec.op = ExpressionOp::ToUtf8Text;
+        spec.text_kind = string_kind(target_meta);
+        spec.operands.push_back(operand);
+        root = expressions_.size();
+        expressions_.push_back(std::move(spec));
+        return true;
+      }
       if (expr->get_param_count() <= input
           || (string || document || floating || temporal || bit ? !column_conversion
                                              : !decimal && (width == 0 || (!column_conversion && width != 64)))) {
@@ -562,11 +600,22 @@ private:
           || spec.op == ExpressionOp::MulUnsigned || spec.op == ExpressionOp::DivUnsigned
           || spec.op == ExpressionOp::ModUnsigned;
       const bool null_test = spec.op == ExpressionOp::IsNull || spec.op == ExpressionOp::IsNotNull;
+      const bool logical = spec.op == ExpressionOp::And || spec.op == ExpressionOp::Or
+          || spec.op == ExpressionOp::Not || spec.op == ExpressionOp::Truth;
+      const bool concatenate = spec.op == ExpressionOp::Concat;
+      const bool byte_length = spec.op == ExpressionOp::ByteLength;
+      const bool first_value = spec.op == ExpressionOp::FirstNonNull;
+      const auto &result_meta = expr->get_result_type().get_obj_meta();
+      if (concatenate) {
+        spec.text_kind = string_kind(result_meta);
+        spec.max_bytes = OB_MAX_VARCHAR_LENGTH;
+      }
       if (decimal && !decimal_arithmetic_type(*expr, spec)) {
         return false;
       }
       const ObObjMeta *comparison_type = nullptr;
       ObScale comparison_scale = -1;
+      size_t concat_bound = 0;
       const int64_t operands = null_test ? 1 : expr->get_param_count();
       for (int64_t index = 0; index < operands; ++index) {
         const ObRawExpr *operand = expr->get_param_expr(index);
@@ -596,11 +645,33 @@ private:
           comparison_scale = scale;
         }
         size_t child = 0;
-        if ((unsigned_arithmetic && !type.is_unsigned_integer() && !type.is_null())
-            || (!type.is_signed_integer() && !type.is_null() && !(unsigned_arithmetic && type.is_unsigned_integer())
-                && !((comparison || null_test) && supported_value(type))
-              && !(decimal && is_native_decimal(type)))
-            || !expression(operand, child, depth + 1)) {
+        bool allowed = type.is_signed_integer();
+        if (unsigned_arithmetic) {
+          allowed = type.is_unsigned_integer();
+        } else if (comparison || null_test) {
+          allowed = supported_value(type);
+        } else if (decimal) {
+          allowed = is_native_decimal(type);
+        } else if (logical) {
+          allowed = type.is_integer_type() || type.is_bit() || ob_is_real_type(type.get_type())
+              || is_native_decimal(type);
+        } else if (concatenate) {
+          allowed = spec.text_kind == runtime::ScalarKind::Binary ? is_native_binary(type) : is_native_text(type);
+          if (allowed) {
+            const auto &argument = operand->get_result_type();
+            const size_t bytes_per_unit = is_native_text(type) && argument.get_length_semantics() == LS_CHAR ? 4 : 1;
+            if (argument.get_length() < 0
+                || static_cast<size_t>(argument.get_length()) > (spec.max_bytes - concat_bound) / bytes_per_unit) {
+              return false;
+            }
+            concat_bound += static_cast<size_t>(argument.get_length()) * bytes_per_unit;
+          }
+        } else if (byte_length) {
+          allowed = is_native_text(type) || is_native_binary(type);
+        } else if (first_value) {
+          allowed = same_value_type(type, result_meta);
+        }
+        if ((!allowed && !type.is_null()) || !expression(operand, child, depth + 1)) {
           return false;
         }
         spec.operands.push_back(child);
@@ -694,6 +765,18 @@ private:
       case T_OP_OR: op = ExpressionOp::Or; return true;
       case T_OP_NOT: op = ExpressionOp::Not; return true;
       case T_OP_BOOL: op = ExpressionOp::Truth; return true;
+      case T_FUN_SYS_COALESCE:
+      case T_FUN_SYS_IFNULL:
+        op = ExpressionOp::FirstNonNull;
+        return expr.get_param_count() > 0 && supported_value(expr.get_result_type().get_obj_meta());
+      case T_FUN_SYS_LENGTH:
+        op = ExpressionOp::ByteLength;
+        return expr.get_param_count() == 1 && expr.get_data_type() == ObIntType;
+      case T_OP_CNN: {
+        const auto &meta = expr.get_result_type().get_obj_meta();
+        op = ExpressionOp::Concat;
+        return expr.get_param_count() > 0 && (meta.is_varbinary() || (meta.is_varchar() && is_native_text(meta)));
+      }
       default: return false;
     }
   }

@@ -54,6 +54,38 @@ fn logical_nodes_preserve_nulls_and_short_circuit() {
 }
 
 #[test]
+fn text_nodes_keep_bytes_and_apply_their_null_evaluation_rules() {
+    let collation = TextCollation::Utf8mb4GeneralCi;
+    let program = Program::prepare(vec![
+        Node::Constant(Value::Null),
+        Node::Constant(Value::Text(Arc::from("首".as_bytes()), collation)),
+        signed(-42),
+        Node::ToUtf8Text { input: 2, collation },
+        Node::Concat {
+            inputs: vec![1, 3],
+            collation: Some(collation),
+            max_bytes: 6,
+        },
+        Node::ByteLength(4),
+        signed(0),
+        Node::Binary(BinaryOp::DivSigned(DivisionByZero::Error), 2, 6),
+        Node::FirstNonNull(vec![0, 1, 7]),
+        Node::Concat {
+            inputs: vec![0, 1, 3],
+            collation: Some(collation),
+            max_bytes: 5,
+        },
+    ])
+    .unwrap();
+    assert_eq!(program.evaluate(5, &[]), Ok(Value::Signed(6)));
+    assert_eq!(
+        program.evaluate(8, &[]),
+        Ok(Value::Text(Arc::from("首".as_bytes()), collation)),
+    );
+    assert_eq!(program.evaluate(9, &[]), Err(Error::StringTooLong));
+}
+
+#[test]
 fn signed_arithmetic_reports_overflow_and_handles_division_mode() {
     let program = Program::prepare(vec![
         Node::Input(0),
