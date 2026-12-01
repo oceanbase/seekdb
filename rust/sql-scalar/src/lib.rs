@@ -169,6 +169,20 @@ impl ValueRef<'_> {
             _ => self.compare(right),
         }
     }
+
+    fn compare_with_collation(
+        self,
+        right: ValueRef<'_>,
+        collation: Option<TextCollation>,
+    ) -> Result<Ordering, Error> {
+        match collation {
+            None => self.compare(right),
+            Some(collation) => match (self, right) {
+                (Self::Text(left, _), ValueRef::Text(right, _)) => Ok(collation.compare(left, right)),
+                _ => Err(Error::TypeMismatch),
+            },
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -392,10 +406,7 @@ impl BinaryOp {
         let predicate = match self {
             Compare(op) => op.test(left.as_ref().compare(right.as_ref())?),
             CompareText(op, collation) => {
-                let (Value::Text(left, _), Value::Text(right, _)) = (left, right) else {
-                    return Err(Error::TypeMismatch);
-                };
-                op.test(collation.compare(left, right))
+                op.test(left.as_ref().compare_with_collation(right.as_ref(), Some(collation))?)
             }
             Decimal(operation, ty) => {
                 let (Value::Decimal(left), Value::Decimal(right)) = (left, right) else {
@@ -473,6 +484,12 @@ fn compare_float(left: f64, right: f64) -> Ordering {
 
 pub type NodeId = usize;
 
+#[derive(Clone, Copy, Debug)]
+pub struct CaseSelector {
+    pub input: NodeId,
+    pub collation: Option<TextCollation>,
+}
+
 #[derive(Clone, Debug)]
 pub enum Node {
     Input(usize),
@@ -509,8 +526,10 @@ pub enum Node {
         overflow: OverflowPolicy,
     },
     Case {
+        selector: Option<CaseSelector>,
         arms: Vec<(NodeId, NodeId)>,
         otherwise: Option<NodeId>,
+        text_type: Option<TextType>,
     },
 }
 
@@ -564,7 +583,10 @@ impl Program {
                 | Node::ByteLength(child) => {
                     visit(*child)?;
                 }
-                Node::Case { arms, otherwise } => {
+                Node::Case { selector, arms, otherwise, .. } => {
+                    if let Some(selector) = selector {
+                        visit(selector.input)?;
+                    }
                     for &(condition, value) in arms {
                         visit(condition)?;
                         visit(value)?;
@@ -701,13 +723,28 @@ impl Program {
                     .map_err(Error::Decimal),
                 _ => Err(Error::TypeMismatch),
             },
-            Node::Case { arms, otherwise } => {
+            Node::Case { selector, arms, otherwise, text_type } => {
+                let selector = selector.map(|selector| {
+                    child(selector.input).map(|value| (value, selector.collation))
+                }).transpose()?;
+                let mut selected = *otherwise;
                 for &(condition, value) in arms {
-                    if child(condition)?.truth()? == Truth::True {
-                        return child(value);
+                    let condition = child(condition)?;
+                    let matches = match &selector {
+                        None => condition.truth()? == Truth::True,
+                        Some((selector, _)) if selector.is_null() || condition.is_null() => false,
+                        Some((selector, collation)) => selector.as_ref()
+                            .compare_with_collation(condition.as_ref(), *collation)? == Ordering::Equal,
+                    };
+                    if matches {
+                        selected = Some(value);
+                        break;
                     }
                 }
-                otherwise.map_or(Ok(Value::Null), child)
+                match (selected.map_or(Ok(Value::Null), child)?, text_type) {
+                    (Value::Text(bytes, _), Some(text_type)) => Ok(Value::Text(bytes, *text_type)),
+                    (value, _) => Ok(value),
+                }
             }
         }
     }

@@ -33,8 +33,10 @@ fn logical_nodes_preserve_nulls_and_short_circuit() {
         Node::Binary(BinaryOp::Compare(Comparison::Eq), 0, 3),
         Node::Binary(BinaryOp::Compare(Comparison::NullSafeEq), 0, 0),
         Node::Case {
+            selector: None,
             arms: vec![(0, 3), (2, 1)],
             otherwise: Some(3),
+            text_type: None,
         },
     ])
     .unwrap();

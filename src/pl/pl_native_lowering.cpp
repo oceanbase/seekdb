@@ -443,6 +443,79 @@ private:
     return supported_slot_type(function_.get_variables().at(slot));
   }
 
+  bool case_expression(const ObCaseOpRawExpr &expr, runtime::ExpressionSpec &spec, int depth)
+  {
+    const auto *selector = expr.get_arg_param_expr();
+    const auto &result = expr.get_result_type().get_obj_meta();
+    if (expr.is_decode_func() || (!supported_value(result) && !result.is_null())) {
+      return false;
+    }
+    if (is_native_text(result)) {
+      spec.text_kind = string_kind(result);
+      spec.text_coercibility = static_cast<uint8_t>(result.get_collation_level());
+    }
+    spec.op = selector == nullptr ? ExpressionOp::SearchedCase : ExpressionOp::SimpleCase;
+    const ObObjMeta *selector_type = nullptr;
+    if (selector != nullptr) {
+      selector_type = &selector->get_result_type().get_obj_meta();
+      if (is_native_text(*selector_type) && !selector_type->is_lob()) {
+        const auto collation = expr.get_extra_calc_meta().get_collation_type();
+        if (!is_native_text_collation(collation)) {
+          return false;
+        }
+        spec.case_collation = collation == CS_TYPE_UTF8MB4_BIN
+            ? runtime::ScalarKind::Utf8mb4Bin : runtime::ScalarKind::Utf8mb4GeneralCi;
+      } else if (!selector_type->is_integer_type() && !selector_type->is_null()) {
+        return false;
+      }
+      size_t input = 0;
+      if (!expression(selector, input, depth + 1)) {
+        return false;
+      }
+      spec.operands.push_back(input);
+    }
+
+    const auto add_arm_value = [&](const ObRawExpr *branch) {
+      const auto &type = branch->get_result_type().get_obj_meta();
+      size_t value = 0;
+      if (!(type.is_null() || same_value_type(type, result)
+            || (type.is_signed_integer() && result.is_signed_integer())
+            || (type.is_unsigned_integer() && result.is_unsigned_integer()))
+          || !expression(branch, value, depth + 1)) {
+        return false;
+      }
+      spec.operands.push_back(value);
+      return true;
+    };
+    for (int64_t i = 0; i < expr.get_when_expr_size(); ++i) {
+      const auto *when = expr.get_when_param_expr(i);
+      const auto *then = expr.get_then_param_expr(i);
+      if (when == nullptr || then == nullptr) {
+        return false;
+      }
+      const auto &type = when->get_result_type().get_obj_meta();
+      if (!type.is_null() && (selector_type == nullptr || !selector_type->is_null())) {
+        if (selector_type == nullptr || selector_type->is_integer_type()) {
+          if (!type.is_integer_type()) {
+            return false;
+          }
+        } else if (!is_native_text(type) || type.is_lob()) {
+          return false;
+        }
+      }
+      size_t condition = 0;
+      if (!expression(when, condition, depth + 1)) {
+        return false;
+      }
+      spec.operands.push_back(condition);
+      if (!add_arm_value(then)) {
+        return false;
+      }
+    }
+    const auto *otherwise = expr.get_default_param_expr();
+    return otherwise == nullptr || add_arm_value(otherwise);
+  }
+
   bool expression(const ObRawExpr *expr, size_t &root, int depth = 0)
   {
     if (expr == nullptr || depth >= MAX_DEPTH) {
@@ -464,6 +537,10 @@ private:
       } else if (read_native_scalar(value, spec.value)) {
         spec.op = ExpressionOp::Constant;
       } else {
+        return false;
+      }
+    } else if (expr->get_expr_class() == ObRawExpr::EXPR_CASE_OPERATOR) {
+      if (!case_expression(static_cast<const ObCaseOpRawExpr &>(*expr), spec, depth)) {
         return false;
       }
     } else if (T_FUN_COLUMN_CONV == expr->get_expr_type()

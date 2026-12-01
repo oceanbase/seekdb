@@ -16,7 +16,7 @@ use crate::{
     Completion, Event, Fault, FrameId, Instruction, Program, RequestId, Return, Runtime, SqlReply,
 };
 use sql_scalar::{
-    BinaryOp, CalendarDate, CalendarDateTime, CollationCoercibility, Comparison, DecimalDisplay,
+    BinaryOp, CalendarDate, CalendarDateTime, CaseSelector, CollationCoercibility, Comparison, DecimalDisplay,
     DecimalOp, DecimalType, DivisionByZero, IntegerOperation, IntegerType, IntegerWidth, Node,
     OverflowPolicy, SqlCollation, Temporal, TextCollation, TextType, Value,
 };
@@ -108,6 +108,8 @@ mod ffi {
         ByteLength,
         Concat,
         ToUtf8Text,
+        SearchedCase,
+        SimpleCase,
     }
 
     struct ExpressionSpec {
@@ -122,6 +124,7 @@ mod ffi {
         text_kind: ScalarKind,
         text_coercibility: u8,
         max_bytes: usize,
+        case_collation: ScalarKind,
     }
 
     enum StatementOp {
@@ -538,6 +541,26 @@ fn expression(spec: &ffi::ExpressionSpec, slots: usize) -> Option<Node> {
             text_type: text_type(),
         }),
         Op::ByteLength => unary(Node::ByteLength),
+        Op::SearchedCase | Op::SimpleCase => {
+            let (selector, branches) = if spec.op == Op::SimpleCase {
+                let (input, branches) = operands.split_first()?;
+                let selector = CaseSelector {
+                    input: *input,
+                    collation: native_collation(spec.case_collation),
+                };
+                (Some(selector), branches)
+            } else {
+                (None, operands)
+            };
+            let (pairs, remainder) = branches.as_chunks::<2>();
+            let arms = pairs.iter().map(|&[when, then]| (when, then)).collect::<Vec<_>>();
+            (!arms.is_empty()).then(|| Node::Case {
+                selector,
+                arms,
+                otherwise: remainder.first().copied(),
+                text_type: text_type(),
+            })
+        }
         Op::Concat if !operands.is_empty() => Some(Node::Concat {
             inputs: operands.to_vec(),
             text_type: if spec.text_kind == ffi::ScalarKind::Binary {

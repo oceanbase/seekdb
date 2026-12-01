@@ -1,0 +1,37 @@
+--disable_query_log
+SET NAMES utf8mb4 COLLATE utf8mb4_general_ci;
+DELIMITER //;
+CREATE FUNCTION choice_eval(a INT, b INT) RETURNS BIGINT DETERMINISTIC
+BEGIN
+ DECLARE result BIGINT;
+ SET result = CASE WHEN a IS NULL THEN 5 WHEN a > 0 THEN b ELSE a + b END;
+ RETURN IF(b IS NULL, 90, result);
+END//
+CREATE FUNCTION choice_simple(a INT, b INT) RETURNS BIGINT DETERMINISTIC
+BEGIN
+ RETURN CASE a WHEN 1 THEN b WHEN 2 THEN NULL ELSE a + b END;
+END//
+CREATE FUNCTION choice_lazy(a INT, b BIGINT) RETURNS BIGINT DETERMINISTIC
+BEGIN
+ RETURN IF(a > 0, CASE WHEN a > 5 THEN b ELSE b + 1 END, 42);
+END//
+CREATE FUNCTION choice_text(input VARCHAR(16)) RETURNS BIGINT DETERMINISTIC
+BEGIN
+ RETURN CASE input WHEN 'abc' THEN 1 WHEN 'z' THEN 2 END;
+END//
+DELIMITER ;//
+--enable_query_log
+SELECT choice_eval(NULL,4) AS null_input, choice_eval(2,8) AS positive,
+ choice_eval(-2,10) AS negative, choice_eval(5,NULL) AS null_branch;
+SELECT choice_simple(1,5) AS selected, choice_simple(2,5) AS null_branch,
+ choice_simple(3,5) AS defaulted, choice_simple(NULL,5) AS null_selector;
+SELECT choice_lazy(6,9223372036854775807) AS kept, choice_lazy(0,9223372036854775807) AS skipped;
+--error 1690
+SELECT choice_lazy(1,9223372036854775807);
+SELECT choice_text('AbC') AS case_insensitive, choice_text('missing') AS missing, choice_text(NULL) AS null_selector;
+--disable_query_log
+DROP FUNCTION choice_eval;
+DROP FUNCTION choice_simple;
+DROP FUNCTION choice_lazy;
+DROP FUNCTION choice_text;
+--enable_query_log
