@@ -786,15 +786,8 @@ int ObSEArrayImpl<T, LOCAL_ARRAY_SIZE, BlockAllocatorT, auto_free>::assign(const
     this->reuse();
     int64_t N = other.count();
     ret = reserve(N);
-    if (OB_SUCC(ret)) {
-      if (typeid(other).hash_code() == typeid(this).hash_code()) {
-        using MyOp = ObClassOp<T, std::is_trivial<T>::value>;
-        ret = MyOp::array_assign(
-            static_cast<const ObSEArrayImpl<T, LOCAL_ARRAY_SIZE, BlockAllocatorT, auto_free>*>(&other)->data_, data_, N);
-      } else {
-        // use construct_assign
-        ret = ObClassOp<T, false>::array_assign(
-            static_cast<const ObSEArrayImpl<T, LOCAL_ARRAY_SIZE, BlockAllocatorT, auto_free>*>(&other)->data_, data_, N);
+    for (int64_t i = 0; OB_SUCC(ret) && i < N; ++i) {
+      if (OB_FAIL(construct_assign(data_[i], other.at(i)))) {
       }
     }
     if (OB_SUCC(ret)) {
@@ -808,7 +801,20 @@ template<typename T, int64_t LOCAL_ARRAY_SIZE, typename BlockAllocatorT, bool au
 int ObSEArrayImpl<T, LOCAL_ARRAY_SIZE, BlockAllocatorT, auto_free>::assign(
     const ObSEArrayImpl<T, LOCAL_ARRAY_SIZE, BlockAllocatorT, auto_free> &other)
 {
-  return assign(static_cast<const ObIArray<T> &>(other));
+  int ret = OB_SUCCESS;
+  if (OB_LIKELY(this != &other)) {
+    this->reuse();
+    int64_t N = other.count();
+    ret = reserve(N);
+    if (OB_SUCC(ret)) {
+      using MyOp = ObClassOp<T, std::is_trivial<T>::value>;
+      ret = MyOp::array_assign(other.data_, data_, N);
+    }
+    if (OB_SUCC(ret)) {
+      count_ = N;
+    }
+  }
+  return ret;
 }
 
 template<typename T, int64_t LOCAL_ARRAY_SIZE, typename BlockAllocatorT, bool auto_free>

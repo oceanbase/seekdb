@@ -212,12 +212,6 @@ public:
     int ret = OB_SUCCESS;
     int64_t other_cnt = other.count();
     if (this != &other) {
-      if (OB_ISNULL(allocator_)
-          && typeid(other).hash_code() == typeid(*this).hash_code()) {
-        // construct_assign default-constructs then assign(); adopt source allocator
-        // the same way the copy constructor does.
-        allocator_ = static_cast<const ObFixedArrayImpl<T, AllocatorT> *>(&other)->allocator_;
-      }
       if (OB_LIKELY(NULL == data_) && OB_LIKELY(other_cnt > 0)) {
         //need init capacity
         if (OB_FAIL(init(other_cnt))) {
