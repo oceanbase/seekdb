@@ -330,8 +330,13 @@ template<typename T, typename AllocatorT = ObMalloc>
 class ObFixedArray final : public ObFixedArrayImpl<T, AllocatorT>
 {
 public:
-  // use ObArrayImpl constructors
-  using ObFixedArrayImpl<T, AllocatorT>::ObFixedArrayImpl;
+  using Base = ObFixedArrayImpl<T, AllocatorT>;
+  using Base::ObFixedArrayImpl;
+  using Base::assign;
+  int assign(const ObFixedArray &other)
+  {
+    return Base::assign(static_cast<const Base &>(other));
+  }
 };
 
 } //end namespace common

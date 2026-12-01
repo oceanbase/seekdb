@@ -842,7 +842,13 @@ class ObSEArray final : public ObSEArrayImpl<T,
                                              auto_free>
 {
 public:
-  using ObSEArrayImpl<T, LOCAL_ARRAY_SIZE, BlockAllocatorT, auto_free>::ObSEArrayImpl;
+  using Base = ObSEArrayImpl<T, LOCAL_ARRAY_SIZE, BlockAllocatorT, auto_free>;
+  using Base::ObSEArrayImpl;
+  using Base::assign;
+  int assign(const ObSEArray &other)
+  {
+    return Base::assign(static_cast<const Base &>(other));
+  }
 };
 
 template <typename T, int64_t LOCAL_ARRAY_SIZE, typename BlockAllocatorT, bool auto_free>
@@ -858,8 +864,13 @@ template<typename T, typename BlockAllocatorT = ModulePageAllocator, bool auto_f
 class ObArray final : public ObSEArrayImpl<T, 0, BlockAllocatorT, auto_free>
 {
 public:
-  // use ObSEArrayImpl constructors
-  using ObSEArrayImpl<T, 0, BlockAllocatorT, auto_free>::ObSEArrayImpl;
+  using Base = ObSEArrayImpl<T, 0, BlockAllocatorT, auto_free>;
+  using Base::ObSEArrayImpl;
+  using Base::assign;
+  int assign(const ObArray &other)
+  {
+    return Base::assign(static_cast<const Base &>(other));
+  }
 };
 
 } // end namespace common
