@@ -61,6 +61,9 @@ impl From<io::Error> for Error {
 
 type Result<T> = std::result::Result<T, Error>;
 
+const WRITE_BUFFER_SIZE: usize = 1024 * 1024;
+const WRITE_BUFFER_LIMIT: u64 = 16 * 1024 * 1024;
+
 pub struct Options {
     pub segment_size: u64,
     pub disk_limit: u64,
@@ -73,6 +76,7 @@ pub struct Options {
 struct Quota {
     used: AtomicU64,
     limit: AtomicU64,
+    available: Option<(Mutex<u64>, Condvar)>,
 }
 
 impl Quota {
@@ -80,7 +84,46 @@ impl Quota {
         Self {
             used: AtomicU64::new(0),
             limit: AtomicU64::new(limit),
+            available: None,
         }
+    }
+
+    fn notifying(limit: u64) -> Self {
+        Self {
+            available: Some((Mutex::new(0), Condvar::new())),
+            ..Self::new(limit)
+        }
+    }
+
+    fn notify(&self) {
+        if let Some((lock, ready)) = &self.available {
+            let mut generation = lock.lock().unwrap();
+            *generation = generation.wrapping_add(1);
+            ready.notify_all();
+        }
+    }
+
+    fn generation(&self) -> u64 {
+        *self.available.as_ref().unwrap().0.lock().unwrap()
+    }
+
+    fn wait_for(&self, generation: u64, amount: u64, deadline: Instant, closed: &AtomicBool) {
+        let (lock, ready) = self.available.as_ref().unwrap();
+        let guard = lock.lock().unwrap();
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        drop(
+            ready
+                .wait_timeout_while(guard, remaining, |current| {
+                    *current == generation
+                        && self
+                            .limit
+                            .load(Ordering::Acquire)
+                            .saturating_sub(self.used())
+                            < amount
+                        && !closed.load(Ordering::Acquire)
+                })
+                .unwrap(),
+        );
     }
 
     fn reserve(&self, bytes: u64) -> bool {
@@ -94,6 +137,7 @@ impl Quota {
 
     fn release(&self, bytes: u64) {
         self.used.fetch_sub(bytes, Ordering::AcqRel);
+        self.notify();
     }
 
     fn used(&self) -> u64 {
@@ -158,33 +202,20 @@ impl Segment {
         }
     }
 
-    // Only the file's single admitted append can grow any of its segments.
-    fn reserve_through(&self, end: u64) -> Result<()> {
-        let charged = self.charged.load(Ordering::Relaxed);
-        if end > charged {
-            if !self.directory.disk.reserve(end - charged) {
-                return Err(Error::DiskQuota);
-            }
-            if self.directory.min_free_space > 0 {
-                let available = file_io::space(&self.directory.path).map(|space| space.available);
-                match available {
-                    Ok(bytes)
-                        if bytes >= self.directory.min_free_space.saturating_add(end - charged) => {
-                    }
-                    other => {
-                        self.directory.disk.release(end - charged);
-                        return Err(other.err().map_or(Error::DiskFull, Error::Io));
-                    }
-                }
-            }
-            self.charged.store(end, Ordering::Relaxed);
-        }
-        Ok(())
-    }
-
     fn rollback_to(&self, len: u64) {
         let charged = self.charged.load(Ordering::Relaxed);
-        if charged > len && self.with_file(false, |file| file.set_len(len)).is_ok() {
+        if charged <= len {
+            return;
+        }
+        let truncated = self.with_file(false, |file| {
+            if file.metadata()?.len() > len {
+                file.set_len(len)?;
+            }
+            Ok(())
+        });
+        if truncated.is_ok()
+            || truncated.is_err_and(|error| error.kind() == io::ErrorKind::NotFound)
+        {
             self.charged.store(len, Ordering::Relaxed);
             self.directory.disk.release(charged - len);
         }
@@ -222,8 +253,54 @@ struct CachedRead {
     data: Arc<Buffer>,
 }
 
+struct Tail {
+    start: u64,
+    data: Arc<Buffer>,
+}
+
+impl Tail {
+    fn end(&self) -> u64 {
+        self.start + self.data.bytes.len() as u64
+    }
+}
+
+enum Flush {
+    Pending(Tail),
+    Failed(Option<Tail>, FlushError),
+}
+
+enum FlushError {
+    DiskFull,
+    Io(io::Error),
+}
+
+impl FlushError {
+    fn snapshot(&self) -> Error {
+        match self {
+            Self::DiskFull => Error::DiskFull,
+            Self::Io(error) => Error::Io(
+                error
+                    .raw_os_error()
+                    .map_or_else(|| error.kind().into(), io::Error::from_raw_os_error),
+            ),
+        }
+    }
+}
+
+impl Flush {
+    fn tail(&self) -> Option<&Tail> {
+        match self {
+            Self::Pending(tail) => Some(tail),
+            Self::Failed(tail, _) => tail.as_ref(),
+        }
+    }
+}
+
 #[derive(Default)]
 struct FileState {
+    tail: Option<Tail>,
+    flush: Option<Flush>,
+    rollback: bool,
     segments: BTreeMap<u64, Arc<Segment>>,
     read_cache: VecDeque<CachedRead>,
     end: u64,
@@ -237,6 +314,27 @@ struct FileState {
 }
 
 impl FileState {
+    fn oldest_tail(&self) -> Option<&Tail> {
+        self.flush.as_ref().and_then(Flush::tail)
+    }
+
+    fn memory_start(&self, fallback: u64) -> u64 {
+        self.oldest_tail()
+            .or(self.tail.as_ref())
+            .map_or(fallback, |tail| tail.start)
+    }
+
+    fn flush_status(&self) -> Result<()> {
+        match self.flush.as_ref() {
+            Some(Flush::Failed(_, error)) => Err(error.snapshot()),
+            _ => Ok(()),
+        }
+    }
+
+    fn flush_pending(&self) -> bool {
+        matches!(self.flush, Some(Flush::Pending(_)))
+    }
+
     fn lookup_read(&mut self, offset: u64, len: usize) -> Option<Arc<Buffer>> {
         let index = self
             .read_cache
@@ -269,9 +367,107 @@ struct SpillFile {
     id: FileId,
     group: i64,
     state: Mutex<FileState>,
+    flushed: Condvar,
+    closed: AtomicBool,
 }
 
 impl SpillFile {
+    // Reservation covers published bytes and the one append currently being staged.
+    fn reserve_append(
+        &self,
+        state: &mut FileState,
+        end: u64,
+        segment_size: u64,
+        directory: &Arc<Directory>,
+    ) -> Result<()> {
+        let start = state.end;
+        let first = start / segment_size;
+        let last = (end - 1) / segment_size;
+        let charged = state
+            .segments
+            .get(&first)
+            .map_or(0, |segment| segment.charged.load(Ordering::Relaxed));
+        let reserve = (end - first * segment_size).saturating_sub(charged);
+        if !directory.disk.reserve(reserve) {
+            return Err(Error::DiskQuota);
+        }
+        for index in first..=last {
+            let segment = state.segments.entry(index).or_insert_with(|| {
+                Arc::new(Segment {
+                    path: directory.path.join(format!("{}-{index}", self.id.0)),
+                    directory: directory.clone(),
+                    charged: AtomicU64::new(0),
+                    file: Mutex::new(None),
+                })
+            });
+            let next = (end - index * segment_size).min(segment_size);
+            segment.charged.fetch_max(next, Ordering::Relaxed);
+        }
+        Ok(())
+    }
+
+    fn complete_rollback(&self, end: u64, segment_size: u64) {
+        self.rollback_disk(end, segment_size);
+        let mut state = self.state.lock().unwrap();
+        state.rollback = false;
+        state.appending = false;
+        self.flushed.notify_all();
+    }
+
+    fn abort_append(&self, mut state: std::sync::MutexGuard<'_, FileState>, segment_size: u64) {
+        let end = state.end;
+        let prefix = state.prefix;
+        if let Some(tail) = &mut state.tail {
+            let committed = end.saturating_sub(tail.start) as usize;
+            Arc::get_mut(&mut tail.data)
+                .unwrap()
+                .bytes
+                .truncate(committed);
+            if committed == 0 || prefix >= tail.end() {
+                state.tail = None;
+            }
+        }
+        state.rollback = true;
+        let pending = state.flush_pending();
+        drop(state);
+        if !pending {
+            self.complete_rollback(end, segment_size);
+        }
+    }
+
+    fn rollback_disk(&self, start: u64, segment_size: u64) {
+        let (abandoned, tail) = {
+            let mut state = self.state.lock().unwrap();
+            let abandoned = state.segments.split_off(&start.div_ceil(segment_size));
+            let tail = state.segments.get(&(start / segment_size)).cloned();
+            (abandoned, tail)
+        };
+        drop(abandoned);
+        if let Some(tail) = tail {
+            tail.rollback_to(start % segment_size);
+        }
+    }
+
+    fn mark_closed(&self) {
+        let _state = self.state.lock().unwrap();
+        self.closed.store(true, Ordering::Release);
+        self.flushed.notify_all();
+    }
+
+    fn wait_for_flush<'a>(
+        &self,
+        state: std::sync::MutexGuard<'a, FileState>,
+        deadline: Instant,
+    ) -> std::sync::MutexGuard<'a, FileState> {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        self.flushed
+            .wait_timeout_while(state, remaining, |state| {
+                state.flush_pending() && !self.closed.load(Ordering::Acquire)
+            })
+            .unwrap()
+            .0
+    }
+
     fn record_read(&self, len: usize) {
         let mut state = self.state.lock().unwrap();
         state.reads = state.reads.saturating_add(1);
@@ -282,6 +478,7 @@ impl SpillFile {
 struct ReadPlan {
     start: u64,
     data_start: u64,
+    disk_end: u64,
     end: u64,
     segment_size: u64,
     segments: Vec<Arc<Segment>>,
@@ -297,9 +494,10 @@ impl ReadPlan {
         }
         let end = start + (state.end - start).min(size as u64);
         let data_start = start.max(state.prefix).min(end);
-        let segments = if data_start < end {
+        let disk_end = state.memory_start(end).clamp(data_start, end);
+        let segments = if data_start < disk_end {
             let first = data_start / segment_size;
-            let last = (end - 1) / segment_size;
+            let last = (disk_end - 1) / segment_size;
             let segments: Vec<_> = state
                 .segments
                 .range(first..=last)
@@ -315,6 +513,7 @@ impl ReadPlan {
         Ok(Self {
             start,
             data_start,
+            disk_end,
             end,
             segment_size,
             segments,
@@ -325,6 +524,22 @@ impl ReadPlan {
         (self.end - self.start) as usize
     }
 
+    fn copy_tail(&self, state: &FileState, dst: &mut [u8]) {
+        for tail in [state.oldest_tail(), state.tail.as_ref()]
+            .into_iter()
+            .flatten()
+        {
+            let start = self.disk_end.max(tail.start);
+            let end = self.end.min(tail.end());
+            if start < end {
+                let offset = (start - tail.start) as usize;
+                let size = (end - start) as usize;
+                let first = (start - self.start) as usize;
+                dst[first..first + size].copy_from_slice(&tail.data.bytes[offset..offset + size]);
+            }
+        }
+    }
+
     fn read_into(&self, dst: &mut [u8], check: impl Fn() -> Result<()>) -> Result<()> {
         // Reads of the discarded prefix retain their original zero-fill semantics.
         dst[..(self.data_start - self.start) as usize].fill(0);
@@ -332,7 +547,7 @@ impl ReadPlan {
         for segment in &self.segments {
             check()?;
             let offset = pos % self.segment_size;
-            let size = (self.end - pos).min(self.segment_size - offset);
+            let size = (self.disk_end - pos).min(self.segment_size - offset);
             let first = (pos - self.start) as usize;
             segment.with_file(false, |source| {
                 file_io::read_exact_at(source, &mut dst[first..first + size as usize], offset)
@@ -343,15 +558,65 @@ impl ReadPlan {
     }
 }
 
+fn write_tail(file: &SpillFile, start: u64, bytes: &[u8], segment_size: u64) -> Result<()> {
+    let end = start + bytes.len() as u64;
+    let mut pos = start;
+    while pos < end {
+        let (segment, offset) = {
+            let state = file.state.lock().unwrap();
+            pos = pos.max(state.prefix);
+            if pos >= end || file.closed.load(Ordering::Acquire) {
+                break;
+            }
+            let index = pos / segment_size;
+            let segment = state
+                .segments
+                .get(&index)
+                .expect("the append reserves each segment")
+                .clone();
+            (segment, pos - index * segment_size)
+        };
+        let size = (end - pos).min(segment_size - offset);
+        let directory = &segment.directory;
+        if directory.min_free_space > 0 {
+            let space = file_io::space(&directory.path)?;
+            if space.available < directory.min_free_space.saturating_add(size) {
+                return Err(Error::DiskFull);
+            }
+        }
+        let first = (pos - start) as usize;
+        segment.with_file(true, |target| {
+            if cfg!(target_os = "linux") && size >= 128 * 1024 {
+                match file_io::allocate(target, offset..offset + size, file_io::Allocation::Reserve)
+                {
+                    Ok(()) => (),
+                    Err(error) if error.kind() == io::ErrorKind::Unsupported => (),
+                    Err(error) => return Err(error),
+                }
+            }
+            file_io::write_all_at(target, &bytes[first..first + size as usize], offset)
+        })?;
+        pos += size;
+    }
+    Ok(())
+}
+
+struct WriteBufferBudget {
+    capacity: usize,
+    quota: Arc<Quota>,
+}
+
 pub struct Engine {
     directory: Arc<Directory>,
     segment_size: u64,
     buffer: Arc<Quota>,
+    write_buffer: WriteBufferBudget,
     read_cache: Arc<Quota>,
     requests: Arc<Quota>,
     files: Mutex<HashMap<FileId, Arc<SpillFile>>>,
     next_group: AtomicU64,
     runtime: RwLock<Option<Runtime>>,
+    stopping: AtomicBool,
 }
 
 #[derive(Debug, Eq, PartialEq)]
@@ -369,6 +634,7 @@ pub struct FileSnapshot {
 pub struct Usage {
     pub disk_bytes: u64,
     pub buffer_bytes: u64,
+    pub write_buffer_bytes: u64,
     pub cache_bytes: u64,
     pub disk_limit: u64,
 }
@@ -415,12 +681,26 @@ impl Engine {
             directory,
             segment_size: options.segment_size,
             buffer: Arc::new(Quota::new(options.buffer_limit)),
+            write_buffer: WriteBufferBudget {
+                capacity: WRITE_BUFFER_SIZE,
+                quota: Arc::new(Quota::notifying(WRITE_BUFFER_LIMIT)),
+            },
             read_cache: Arc::new(Quota::new(cache_limit(options.buffer_limit))),
             requests: Arc::new(Quota::new(options.max_requests)),
             files: Mutex::new(HashMap::new()),
             next_group: AtomicU64::new(1),
             runtime: RwLock::new(Some(runtime)),
+            stopping: AtomicBool::new(false),
         })
+    }
+
+    #[cfg(test)]
+    fn with_tail_budget(mut self, capacity: usize, budget: u64) -> Self {
+        self.write_buffer = WriteBufferBudget {
+            capacity,
+            quota: Arc::new(Quota::notifying(budget)),
+        };
+        self
     }
 
     pub fn new_group(&self) -> Result<i64> {
@@ -437,14 +717,18 @@ impl Engine {
                 id,
                 group,
                 state: Mutex::default(),
+                flushed: Condvar::new(),
+                closed: AtomicBool::new(false),
             }),
         );
         Ok(id)
     }
 
     pub fn close(&self, id: FileId) -> Result<()> {
-        let removed = self.files.lock().unwrap().remove(&id);
-        drop(removed);
+        if let Some(file) = self.files.lock().unwrap().remove(&id) {
+            file.mark_closed();
+            self.write_buffer.quota.notify();
+        }
         Ok(())
     }
 
@@ -479,6 +763,7 @@ impl Engine {
         Usage {
             disk_bytes: self.directory.disk.used(),
             buffer_bytes: self.buffer.used(),
+            write_buffer_bytes: self.write_buffer.quota.used(),
             cache_bytes: self.read_cache.used(),
             disk_limit: self.directory.disk.limit.load(Ordering::Acquire),
         }
@@ -499,13 +784,31 @@ impl Engine {
         }
     }
 
-    pub fn seal(&self, id: FileId) -> Result<()> {
+    pub fn seal(&self, id: FileId, deadline: Instant) -> Result<()> {
+        let runtime = self.active()?;
+        let runtime = runtime.as_ref().unwrap();
         let file = self.file(id)?;
         let mut state = file.state.lock().unwrap();
         if state.appending {
             return Err(Error::Busy);
         }
         state.sealed = true;
+        loop {
+            if file.closed.load(Ordering::Acquire) {
+                return Err(Error::Closed);
+            }
+            state.flush_status()?;
+            if !state.flush_pending() && state.tail.is_none() {
+                break;
+            }
+            if Instant::now() >= deadline {
+                return Err(Error::Timeout);
+            }
+            if !state.flush_pending() {
+                self.flush_tail(runtime, &file, &mut state);
+            }
+            state = file.wait_for_flush(state, deadline);
+        }
         if state.prefix == state.end {
             let removed = std::mem::take(&mut state.segments);
             drop(state);
@@ -524,6 +827,14 @@ impl Engine {
         let prefix = state.prefix;
         state.cursor = state.cursor.max(prefix);
         state.read_cache.retain(|entry| entry.offset >= prefix);
+        if prefix == state.end && !state.appending {
+            state.tail = None;
+        }
+        if let Some(Flush::Failed(tail, _)) = &mut state.flush {
+            if tail.as_ref().is_some_and(|tail| tail.end() <= prefix) {
+                *tail = None;
+            }
+        }
         let keep = state.prefix / self.segment_size;
         let remaining = if state.sealed && state.prefix == state.end {
             BTreeMap::new()
@@ -536,106 +847,153 @@ impl Engine {
         Ok(())
     }
 
-    pub fn append(&self, id: FileId, bytes: &[u8], deadline: Instant) -> Result<Request<usize>> {
+    fn flush_tail(&self, runtime: &Runtime, file: &Arc<SpillFile>, state: &mut FileState) {
+        let tail = state.tail.take().unwrap();
+        let start = tail.start;
+        let data = tail.data.clone();
+        state.flush = Some(Flush::Pending(tail));
+        let file = file.clone();
+        let segment_size = self.segment_size;
+        runtime.spawn_blocking(move || {
+            let result = write_tail(&file, start, &data.bytes, segment_size);
+            let quota = result.is_err().then(|| data._charge.quota.clone());
+            drop(data);
+            let mut state = file.state.lock().unwrap();
+            let Some(Flush::Pending(old)) = state.flush.take() else {
+                unreachable!("only the worker completes a pending flush");
+            };
+            if let Err(error) = result {
+                let error = match error {
+                    Error::DiskFull => FlushError::DiskFull,
+                    Error::Io(error) => FlushError::Io(error),
+                    _ => unreachable!("writeback reports storage errors"),
+                };
+                let visible = (old.start < state.end && old.end() > state.prefix).then_some(old);
+                state.flush = Some(Flush::Failed(visible, error));
+            }
+            if let Some(quota) = quota {
+                quota.notify();
+            }
+            if state.rollback {
+                let end = state.end;
+                drop(state);
+                file.complete_rollback(end, segment_size);
+            } else {
+                file.flushed.notify_all();
+            }
+        });
+    }
+
+    fn flush_for_capacity(&self, runtime: &Runtime) {
+        let files: Vec<_> = self.files.lock().unwrap().values().cloned().collect();
+        for file in files {
+            let mut state = file.state.lock().unwrap();
+            if state.flush.is_none()
+                && state.tail.is_some()
+                && !state.rollback
+                && !file.closed.load(Ordering::Acquire)
+            {
+                self.flush_tail(runtime, &file, &mut state);
+                return;
+            }
+        }
+    }
+
+    pub fn append(&self, id: FileId, bytes: &[u8], deadline: Instant) -> Result<usize> {
         if bytes.is_empty() {
             return Err(Error::Invalid);
         }
         let runtime = self.active()?;
-        let slot = self.request_slot(deadline)?;
+        let runtime = runtime.as_ref().unwrap();
+        let _slot = self.request_slot(deadline)?;
+        if bytes.len() as u64 > self.buffer.limit.load(Ordering::Acquire) {
+            return Err(Error::BufferQuota);
+        }
         let file = self.file(id)?;
-        let mut buffer = Buffer::new(&self.buffer, bytes.len())?;
-        buffer.bytes.extend_from_slice(bytes);
-        let segment_size = self.segment_size;
-        let directory = self.directory.clone();
         let mut state = file.state.lock().unwrap();
+        if file.closed.load(Ordering::Acquire) {
+            return Err(Error::Closed);
+        }
+        state.flush_status()?;
         if state.sealed {
             return Err(Error::Sealed);
         }
         if state.appending {
             return Err(Error::Busy);
         }
-        let start = state.end;
-        let end = start
+        let end = state
+            .end
             .checked_add(bytes.len() as u64)
             .filter(|&end| end <= i64::MAX as u64)
             .ok_or(Error::Invalid)?;
+        file.reserve_append(&mut state, end, self.segment_size, &self.directory)?;
         state.appending = true;
-        drop(state);
-        Ok(Self::submit(
-            runtime.as_ref().unwrap(),
-            slot,
-            deadline,
-            move |completion, slot| {
-                let result = (|| {
-                    let mut pos = start;
-                    while pos < end {
-                        completion.control.check()?;
-                        let index = pos / segment_size;
-                        let offset = pos % segment_size;
-                        let size = (end - pos).min(segment_size - offset);
-                        let segment = file
-                            .state
-                            .lock()
-                            .unwrap()
-                            .segments
-                            .entry(index)
-                            .or_insert_with(|| {
-                                Arc::new(Segment {
-                                    path: directory.path.join(format!("{}-{index}", file.id.0)),
-                                    directory: directory.clone(),
-                                    charged: AtomicU64::new(0),
-                                    file: Mutex::new(None),
-                                })
-                            })
-                            .clone();
-                        segment.reserve_through(offset + size)?;
-                        let first = (pos - start) as usize;
-                        segment.with_file(true, |target| {
-                            file_io::write_all_at(
-                                target,
-                                &buffer.bytes[first..first + size as usize],
-                                offset,
-                            )
-                        })?;
-                        pos += size;
-                    }
-                    Ok(buffer.bytes.len())
-                })();
-                drop(buffer);
-                let error = {
-                    let mut ready = completion.result.lock().unwrap();
-                    match completion.control.check().and(result) {
-                        Ok(written) => {
-                            let mut state = file.state.lock().unwrap();
-                            state.end = end;
-                            state.writes = state.writes.saturating_add(1);
-                            state.appending = false;
-                            drop(slot);
-                            *ready = Some(Ok(written));
-                            completion.ready.notify_all();
-                            return;
-                        }
-                        Err(error) => error,
-                    }
-                };
 
-                // Keep append admission closed while the abandoned suffix is removed.
-                // The completion mutex remains free so timeout and cancellation can return.
-                let (abandoned, tail) = {
-                    let mut state = file.state.lock().unwrap();
-                    let abandoned = state.segments.split_off(&start.div_ceil(segment_size));
-                    let tail = state.segments.get(&(start / segment_size)).cloned();
-                    (abandoned, tail)
-                };
-                drop(abandoned);
-                if let Some(tail) = tail {
-                    tail.rollback_to(start % segment_size);
+        let mut consumed = 0;
+        loop {
+            let error = if file.closed.load(Ordering::Acquire) {
+                Some(Error::Closed)
+            } else if Instant::now() >= deadline {
+                Some(Error::Timeout)
+            } else {
+                state.flush_status().err()
+            };
+            if let Some(error) = error {
+                file.abort_append(state, self.segment_size);
+                return Err(error);
+            }
+            if consumed == bytes.len() {
+                state.end = end;
+                state.writes = state.writes.saturating_add(1);
+                state.appending = false;
+                return Ok(consumed);
+            }
+
+            if state.tail.is_none() {
+                let budget = &self.write_buffer;
+                let generation = budget.quota.generation();
+                match Buffer::try_new(&budget.quota, budget.capacity) {
+                    Ok(Some(data)) => {
+                        let start = state.end + consumed as u64;
+                        state.tail = Some(Tail {
+                            start,
+                            data: Arc::new(data),
+                        });
+                    }
+                    Ok(None) => {
+                        drop(state);
+                        self.flush_for_capacity(runtime);
+                        budget.quota.wait_for(
+                            generation,
+                            budget.capacity as u64,
+                            deadline,
+                            &file.closed,
+                        );
+                        state = file.state.lock().unwrap();
+                        continue;
+                    }
+                    Err(error) => {
+                        file.abort_append(state, self.segment_size);
+                        return Err(error);
+                    }
                 }
-                file.state.lock().unwrap().appending = false;
-                drop(slot);
-                completion.publish(Err(error), |_| {});
-            },
-        ))
+            }
+            let tail = state.tail.as_mut().unwrap();
+            let data = Arc::get_mut(&mut tail.data).unwrap();
+            let available = self.write_buffer.capacity - data.bytes.len();
+            if available == 0 {
+                if state.flush_pending() {
+                    state = file.wait_for_flush(state, deadline);
+                } else {
+                    self.flush_tail(runtime, &file, &mut state);
+                }
+                continue;
+            }
+            let size = available.min(bytes.len() - consumed);
+            data.bytes
+                .extend_from_slice(&bytes[consumed..consumed + size]);
+            consumed += size;
+        }
     }
 
     /// None reserves a range at the sequential cursor. Explicit offsets leave it unchanged.
@@ -650,6 +1008,9 @@ impl Engine {
         let slot = self.request_slot(deadline)?;
         let file = self.file(id)?;
         let mut state = file.state.lock().unwrap();
+        if file.closed.load(Ordering::Acquire) {
+            return Err(Error::Closed);
+        }
         let plan = ReadPlan::new(
             &state,
             offset.unwrap_or(state.cursor),
@@ -658,10 +1019,20 @@ impl Engine {
         )?;
         let mut buffer = Buffer::new(&self.buffer, plan.len())?;
         buffer.bytes.resize(plan.len(), 0);
+        plan.copy_tail(&state, &mut buffer.bytes);
         if offset.is_none() {
             state.cursor = plan.end;
         }
         drop(state);
+        if plan.segments.is_empty() && plan.disk_end < plan.end {
+            let result = if Instant::now() >= deadline {
+                Err(Error::Timeout)
+            } else {
+                file.record_read(plan.len());
+                Ok(buffer)
+            };
+            return Ok(Request::completed(result, deadline));
+        }
         Ok(Self::submit(
             runtime.as_ref().unwrap(),
             slot,
@@ -703,9 +1074,13 @@ impl Engine {
             }
         };
         let mut state = file.state.lock().unwrap();
+        if file.closed.load(Ordering::Acquire) {
+            return Err(Error::Closed);
+        }
         let requested = (state.end.saturating_sub(offset)).min(dst.len() as u64) as usize;
-        let cacheable =
-            offset >= state.prefix && (MIN_CACHED_READ..=MAX_CACHED_READ).contains(&requested);
+        let cacheable = offset >= state.prefix
+            && offset + requested as u64 <= state.memory_start(state.end)
+            && (MIN_CACHED_READ..=MAX_CACHED_READ).contains(&requested);
         if cacheable {
             if let Some(data) = state.lookup_read(offset, requested) {
                 drop(state);
@@ -716,6 +1091,7 @@ impl Engine {
             }
         }
         let plan = ReadPlan::new(&state, offset, dst.len(), self.segment_size)?;
+        plan.copy_tail(&state, dst);
         drop(state);
         let len = plan.len();
         plan.read_into(&mut dst[..len], check_deadline)?;
@@ -731,7 +1107,7 @@ impl Engine {
 
     fn active(&self) -> Result<RwLockReadGuard<'_, Option<Runtime>>> {
         let runtime = self.runtime.read().unwrap();
-        if runtime.is_some() {
+        if runtime.is_some() && !self.stopping.load(Ordering::Acquire) {
             Ok(runtime)
         } else {
             Err(Error::Closed)
@@ -741,6 +1117,11 @@ impl Engine {
     /// Stops admission, joins accepted I/O, and removes this instance's segments.
     /// The directory lock remains held until the engine is dropped.
     pub fn shutdown(&self) -> Result<()> {
+        self.stopping.store(true, Ordering::Release);
+        for file in self.files.lock().unwrap().values() {
+            file.mark_closed();
+        }
+        self.write_buffer.quota.notify();
         let mut runtime = self.runtime.write().unwrap();
         if let Some(runtime) = runtime.take() {
             if tokio::runtime::Handle::try_current().is_ok() {
@@ -826,9 +1207,13 @@ pub struct Buffer {
 
 impl Buffer {
     fn new(quota: &Arc<Quota>, len: usize) -> Result<Self> {
+        Self::try_new(quota, len)?.ok_or(Error::BufferQuota)
+    }
+
+    fn try_new(quota: &Arc<Quota>, len: usize) -> Result<Option<Self>> {
         let amount = len as u64;
         if !quota.reserve(amount) {
-            return Err(Error::BufferQuota);
+            return Ok(None);
         }
         let charge = Charge {
             quota: quota.clone(),
@@ -838,10 +1223,10 @@ impl Buffer {
         bytes
             .try_reserve_exact(len)
             .map_err(|_| Error::BufferQuota)?;
-        Ok(Self {
+        Ok(Some(Self {
             bytes,
             _charge: charge,
-        })
+        }))
     }
 }
 
@@ -891,6 +1276,17 @@ impl<T> Completion<T> {
 pub struct Request<T>(Arc<Completion<T>>);
 
 impl<T> Request<T> {
+    fn completed(result: Result<T>, deadline: Instant) -> Self {
+        Self(Arc::new(Completion {
+            control: Control {
+                deadline,
+                canceled: AtomicBool::new(false),
+            },
+            result: Mutex::new(Some(result)),
+            ready: Condvar::new(),
+        }))
+    }
+
     pub fn cancel(&self) {
         let _result = self.0.result.lock().unwrap();
         self.0.control.canceled.store(true, Ordering::Release);

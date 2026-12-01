@@ -184,7 +184,7 @@ public:
   {
     int ret = OB_SUCCESS;
     const Service *service = tmp_file_service();
-    if (!io.is_valid() || offset < -1) {
+    if (!io.is_valid()) {
       ret = OB_INVALID_ARGUMENT;
     } else if (OB_ISNULL(service)) {
       ret = OB_NOT_INIT;
@@ -350,7 +350,7 @@ int tmp_file_truncate(const int64_t fd, const int64_t offset)
 int tmp_file_seal(const int64_t fd)
 {
   const auto *service = tmp_file_service();
-  return OB_ISNULL(service) ? OB_NOT_INIT : convert_tmp_file_status(service->seal(fd));
+  return OB_ISNULL(service) ? OB_NOT_INIT : convert_tmp_file_status(service->seal(fd, DEFAULT_IO_WAIT_TIME_MS));
 }
 
 int tmp_file_get_size(const int64_t fd, int64_t &size)

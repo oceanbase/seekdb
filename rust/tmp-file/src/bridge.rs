@@ -53,6 +53,7 @@ mod ffi {
     struct Usage {
         disk_bytes: u64,
         buffer_bytes: u64,
+        write_buffer_bytes: u64,
         cache_bytes: u64,
         disk_limit: u64,
     }
@@ -70,7 +71,7 @@ mod ffi {
         fn new_group(self: &Service, id: &mut i64) -> Status;
         fn open(self: &Service, group: i64, id: &mut i64) -> Status;
         fn close(self: &Service, id: i64) -> Status;
-        fn seal(self: &Service, id: i64) -> Status;
+        fn seal(self: &Service, id: i64, timeout_ms: u64) -> Status;
         fn reclaim(self: &Service, id: i64, offset: i64) -> Status;
         fn snapshot(self: &Service, id: i64, snapshot: &mut Snapshot) -> Status;
         fn files(self: &Service) -> Vec<i64>;
@@ -201,8 +202,10 @@ impl Service {
         self.engine().close(FileId::from_raw(id as u64)).into()
     }
 
-    fn seal(&self, id: i64) -> Status {
-        self.engine().seal(FileId::from_raw(id as u64)).into()
+    fn seal(&self, id: i64, timeout_ms: u64) -> Status {
+        self.engine()
+            .seal(FileId::from_raw(id as u64), deadline(timeout_ms))
+            .into()
     }
 
     fn reclaim(&self, id: i64, offset: i64) -> Status {
@@ -241,6 +244,7 @@ impl Service {
         Usage {
             disk_bytes: usage.disk_bytes,
             buffer_bytes: usage.buffer_bytes,
+            write_buffer_bytes: usage.write_buffer_bytes,
             cache_bytes: usage.cache_bytes,
             disk_limit: usage.disk_limit,
         }
@@ -259,7 +263,7 @@ impl Service {
         IoRequest::submitted(
             self.engine()
                 .append(FileId::from_raw(id as u64), data, deadline(timeout_ms))
-                .map(Pending::Write),
+                .map(Pending::AcceptedWrite),
             status,
         )
     }
@@ -317,7 +321,8 @@ fn deadline(timeout_ms: u64) -> Instant {
 
 enum Pending {
     Read(Request<Buffer>),
-    Write(Request<usize>),
+    // C++ exposes the accepted byte count when the caller waits on the handle.
+    AcceptedWrite(usize),
 }
 
 pub struct IoRequest {
@@ -354,7 +359,10 @@ impl IoRequest {
                     self.done = buffer.as_ref().len();
                     self.buffer = Some(buffer);
                 }),
-                Pending::Write(write) => write.wait().map(|done| self.done = done),
+                Pending::AcceptedWrite(done) => {
+                    self.done = done;
+                    Ok(())
+                }
             }
             .into();
         }

@@ -60,16 +60,9 @@ fn seal_and_reclaim_preserve_logical_offsets() {
     let id = engine.open(0).unwrap();
     let bytes: Vec<_> = (0..12500).map(|i| (i % 251) as u8).collect();
     for chunk in bytes.chunks(1800) {
-        assert_eq!(
-            engine
-                .append(id, chunk, deadline())
-                .unwrap()
-                .wait()
-                .unwrap(),
-            chunk.len()
-        );
+        assert_eq!(engine.append(id, chunk, deadline()).unwrap(), chunk.len());
     }
-    engine.seal(id).unwrap();
+    engine.seal(id, deadline()).unwrap();
     assert!(matches!(
         engine.append(id, b"x", deadline()),
         Err(Error::Sealed)
@@ -148,21 +141,10 @@ fn quota_failure_can_be_retried_after_another_file_closes() {
     .unwrap();
     let first = engine.open(0).unwrap();
     let second = engine.open(0).unwrap();
-    engine
-        .append(first, &[1; 1024], deadline())
-        .unwrap()
-        .wait()
-        .unwrap();
-    engine
-        .append(second, &[2; 1000], deadline())
-        .unwrap()
-        .wait()
-        .unwrap();
+    engine.append(first, &[1; 1024], deadline()).unwrap();
+    engine.append(second, &[2; 1000], deadline()).unwrap();
     assert!(matches!(
-        engine
-            .append(second, &[3; 7100], deadline())
-            .unwrap()
-            .wait(),
+        engine.append(second, &[3; 7100], deadline()),
         Err(Error::DiskQuota)
     ));
     assert_eq!(engine.snapshot(second).unwrap().len, 1000);
@@ -176,11 +158,7 @@ fn quota_failure_can_be_retried_after_another_file_closes() {
         &[2; 1000]
     );
     engine.close(first).unwrap();
-    engine
-        .append(second, &[3; 7100], deadline())
-        .unwrap()
-        .wait()
-        .unwrap();
+    engine.append(second, &[3; 7100], deadline()).unwrap();
     assert_eq!(engine.usage().disk_bytes, 8100);
     assert_eq!(
         engine
@@ -205,11 +183,8 @@ fn close_and_prefix_reclaim_keep_admitted_reads_alive() {
     )
     .unwrap();
     let id = engine.open(0).unwrap();
-    engine
-        .append(id, &[2; 8192], deadline())
-        .unwrap()
-        .wait()
-        .unwrap();
+    engine.append(id, &[2; 8192], deadline()).unwrap();
+    engine.seal(id, deadline()).unwrap();
     let (send, receive) = std::sync::mpsc::channel();
     let gate = engine
         .runtime
@@ -236,7 +211,7 @@ fn close_and_prefix_reclaim_keep_admitted_reads_alive() {
 }
 
 #[test]
-fn timeout_and_cancel_do_not_commit_queued_appends() {
+fn timeout_rolls_back_a_partly_staged_append_after_the_worker_exits() {
     let root = TestDir::new();
     let engine = Engine::new(
         &root.0,
@@ -245,9 +220,10 @@ fn timeout_and_cancel_do_not_commit_queued_appends() {
             ..options()
         },
     )
-    .unwrap();
-    let first = engine.open(0).unwrap();
-    let second = engine.open(0).unwrap();
+    .unwrap()
+    .with_tail_budget(1024, 2048);
+    let id = engine.open(0).unwrap();
+    engine.append(id, &[1; 512], deadline()).unwrap();
     let (send, receive) = std::sync::mpsc::channel();
     let gate = engine
         .runtime
@@ -256,22 +232,37 @@ fn timeout_and_cancel_do_not_commit_queued_appends() {
         .as_ref()
         .unwrap()
         .spawn_blocking(move || receive.recv().unwrap());
-    let timed = engine
-        .append(
-            first,
-            &[1; 2000],
-            Instant::now() + Duration::from_millis(100),
-        )
-        .unwrap();
-    let canceled = engine.append(second, &[2; 2000], deadline()).unwrap();
-    canceled.cancel();
-    assert!(matches!(canceled.wait(), Err(Error::Canceled)));
-    assert!(matches!(timed.wait(), Err(Error::Timeout)));
-    assert_eq!(engine.usage().buffer_bytes, 4000);
+
+    let short = Instant::now() + Duration::from_millis(50);
+    assert!(matches!(
+        engine.append(id, &[2; 3000], short),
+        Err(Error::Timeout)
+    ));
+    assert_eq!(engine.snapshot(id).unwrap().len, 512);
+    let mut dst = [0; 1024];
+    assert_eq!(engine.read_at(id, 0, &mut dst, deadline()).unwrap(), 512);
+    assert_eq!(&dst[..512], &[1; 512]);
+
     send.send(()).unwrap();
     drop(gate);
-    drop(engine);
-    assert!(!root.0.join("segments").exists());
+    let until = deadline();
+    loop {
+        match engine.seal(id, until) {
+            Ok(()) => break,
+            Err(Error::Busy) if Instant::now() < until => std::thread::yield_now(),
+            result => panic!("rollback did not complete: {result:?}"),
+        }
+    }
+    assert_eq!(engine.usage().disk_bytes, 512);
+    assert_eq!(engine.usage().write_buffer_bytes, 0);
+    assert_eq!(
+        fs::metadata(engine.directory.path.join(format!("{}-0", id.as_raw())))
+            .unwrap()
+            .len(),
+        512
+    );
+    assert_eq!(engine.read_at(id, 0, &mut dst, deadline()).unwrap(), 512);
+    assert_eq!(&dst[..512], &[1; 512]);
 }
 
 #[test]
@@ -290,26 +281,53 @@ fn startup_owns_and_cleans_only_the_reserved_directory() {
 
 #[cfg(target_os = "linux")]
 #[test]
-fn enospc_does_not_commit_or_leak_reserved_disk_bytes() {
-    use std::os::unix::fs::symlink;
-
+fn enospc_during_a_large_append_preserves_published_data_and_quota() {
     let root = TestDir::new();
-    let engine = Engine::new(&root.0, options()).unwrap();
+    let engine = Engine::new(
+        &root.0,
+        Options {
+            segment_size: 1024,
+            ..options()
+        },
+    )
+    .unwrap()
+    .with_tail_budget(512, 1024);
     let file = engine.open(0).unwrap();
-    let path = engine.directory.path.join(format!("{}-0", file.as_raw()));
-    symlink("/dev/full", &path).unwrap();
+    engine.append(file, &[1; 300], deadline()).unwrap();
+    let path = engine.directory.path.join(format!("{}-1", file.as_raw()));
+    std::os::unix::fs::symlink("/dev/full", &path).unwrap();
+
     assert!(matches!(
-        engine.append(file, b"spill", deadline()).unwrap().wait(),
+        engine.append(file, &[2; 3000], deadline()),
         Err(Error::Io(error)) if error.kind() == io::ErrorKind::StorageFull
     ));
-    assert_eq!(engine.snapshot(file).unwrap().len, 0);
-    assert_eq!(engine.usage().disk_bytes, 0);
+    assert_eq!(engine.snapshot(file).unwrap().len, 300);
+    assert_eq!(engine.usage().disk_bytes, 300);
     assert!(!path.exists());
-    engine
-        .append(file, b"retry", deadline())
-        .unwrap()
-        .wait()
-        .unwrap();
+    let mut dst = [0; 512];
+    assert_eq!(engine.read_at(file, 0, &mut dst, deadline()).unwrap(), 300);
+    assert_eq!(&dst[..300], &[1; 300]);
+    engine.close(file).unwrap();
+    assert_eq!(engine.usage().write_buffer_bytes, 0);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn seal_reports_disk_full_for_a_previously_acknowledged_buffer() {
+    let root = TestDir::new();
+    let engine = Engine::new(&root.0, options()).unwrap();
+    let id = engine.open(0).unwrap();
+    let path = engine.directory.path.join(format!("{}-0", id.as_raw()));
+    std::os::unix::fs::symlink("/dev/full", &path).unwrap();
+    engine.append(id, b"spill", deadline()).unwrap();
+    assert!(matches!(engine.seal(id, deadline()), Err(Error::Io(error))
+        if error.kind() == io::ErrorKind::StorageFull));
+    let mut bytes = [0; 5];
+    assert_eq!(engine.read_at(id, 0, &mut bytes, deadline()).unwrap(), 5);
+    assert_eq!(&bytes, b"spill");
+    engine.close(id).unwrap();
+    assert_eq!(engine.usage().disk_bytes, 0);
+    assert_eq!(engine.usage().write_buffer_bytes, 0);
 }
 
 #[test]
@@ -326,11 +344,7 @@ fn growing_and_consuming_a_file_reuses_a_fixed_quota() {
     let file = engine.open(0).unwrap();
     for index in 0..256 {
         let data = [index as u8; 4096];
-        engine
-            .append(file, &data, deadline())
-            .unwrap()
-            .wait()
-            .unwrap();
+        engine.append(file, &data, deadline()).unwrap();
         let offset = index * 4096;
         assert_eq!(
             engine
@@ -355,14 +369,10 @@ fn runtime_quota_changes_apply_to_subsequent_reservations() {
     let root = TestDir::new();
     let engine = Engine::new(&root.0, options()).unwrap();
     let file = engine.open(0).unwrap();
-    engine
-        .append(file, b"row", deadline())
-        .unwrap()
-        .wait()
-        .unwrap();
+    engine.append(file, b"row", deadline()).unwrap();
     engine.configure(3, 8192);
     assert!(matches!(
-        engine.append(file, b"x", deadline()).unwrap().wait(),
+        engine.append(file, b"x", deadline()),
         Err(Error::DiskQuota)
     ));
     engine.configure(8192, 3);
@@ -370,11 +380,7 @@ fn runtime_quota_changes_apply_to_subsequent_reservations() {
         engine.append(file, b"1234", deadline()),
         Err(Error::BufferQuota)
     ));
-    engine
-        .append(file, b"abc", deadline())
-        .unwrap()
-        .wait()
-        .unwrap();
+    engine.append(file, b"abc", deadline()).unwrap();
     assert_eq!(engine.snapshot(file).unwrap().len, 6);
 }
 
@@ -383,11 +389,7 @@ fn synchronous_reads_borrow_the_destination_and_preserve_the_cursor() {
     let root = TestDir::new();
     let engine = Engine::new(&root.0, options()).unwrap();
     let id = engine.open(0).unwrap();
-    engine
-        .append(id, &[5; 8192], deadline())
-        .unwrap()
-        .wait()
-        .unwrap();
+    engine.append(id, &[5; 8192], deadline()).unwrap();
     engine.reclaim_prefix(id, 4096).unwrap();
     let mut dst = [99; 12];
     assert_eq!(engine.read_at(id, 4090, &mut dst, deadline()).unwrap(), 12);
@@ -422,11 +424,8 @@ fn cached_positioned_reads_respect_prefix_reclamation_and_close() {
     .unwrap();
     let file = engine.open(0).unwrap();
     let src = vec![7; 2 * len];
-    engine
-        .append(file, &src, deadline())
-        .unwrap()
-        .wait()
-        .unwrap();
+    engine.append(file, &src, deadline()).unwrap();
+    engine.seal(file, deadline()).unwrap();
     let mut dst = vec![0; len];
     engine.read_at(file, 0, &mut dst, deadline()).unwrap();
     assert_eq!(engine.usage().cache_bytes, len as u64);
@@ -459,11 +458,8 @@ fn limits_open_segments_and_reuses_reclaimed_slots() {
     .unwrap();
     let file = engine.open(0).unwrap();
     let bytes = vec![3; MAX_RETAINED_SEGMENT_FILES as usize + 1];
-    engine
-        .append(file, &bytes, deadline())
-        .unwrap()
-        .wait()
-        .unwrap();
+    engine.append(file, &bytes, deadline()).unwrap();
+    engine.seal(file, deadline()).unwrap();
     assert_eq!(
         engine.directory.retained_files.used(),
         MAX_RETAINED_SEGMENT_FILES
@@ -485,4 +481,138 @@ fn limits_open_segments_and_reuses_reclaimed_slots() {
     assert_eq!(engine.directory.retained_files.used(), 1);
     engine.close(file).unwrap();
     assert_eq!(engine.directory.retained_files.used(), 0);
+}
+
+#[test]
+fn an_idle_file_yields_its_partial_buffer_when_the_instance_is_full() {
+    let root = TestDir::new();
+    let engine = Engine::new(&root.0, options())
+        .unwrap()
+        .with_tail_budget(1024, 1024);
+    let first = engine.open(0).unwrap();
+    let second = engine.open(0).unwrap();
+    assert_eq!(engine.usage().write_buffer_bytes, 0);
+    engine.append(first, &[7; 256], deadline()).unwrap();
+    engine.append(second, &[9; 256], deadline()).unwrap();
+    assert_eq!(engine.usage().write_buffer_bytes, 1024);
+    let path = engine.directory.path.join(format!("{}-0", first.as_raw()));
+    assert_eq!(fs::metadata(path).unwrap().len(), 256);
+    let mut dst = [0; 256];
+    assert_eq!(engine.read_at(first, 0, &mut dst, deadline()).unwrap(), 256);
+    assert_eq!(dst, [7; 256]);
+    assert_eq!(
+        engine.read_at(second, 0, &mut dst, deadline()).unwrap(),
+        256
+    );
+    assert_eq!(dst, [9; 256]);
+    engine.close(first).unwrap();
+    engine.close(second).unwrap();
+    assert_eq!(engine.usage().write_buffer_bytes, 0);
+    assert_eq!(engine.usage().disk_bytes, 0);
+}
+
+#[test]
+fn one_append_larger_than_the_instance_budget_uses_the_same_buffers() {
+    let root = TestDir::new();
+    let engine = Engine::new(&root.0, options())
+        .unwrap()
+        .with_tail_budget(1024, 2048);
+    let id = engine.open(0).unwrap();
+    let data: Vec<_> = (0..8600).map(|n| (n % 251) as u8).collect();
+    assert_eq!(engine.append(id, &data, deadline()).unwrap(), data.len());
+    assert_eq!(engine.snapshot(id).unwrap().len, data.len() as u64);
+    assert!(engine.usage().write_buffer_bytes <= 2048);
+    let mut dst = vec![0; data.len()];
+    assert_eq!(
+        engine.read_at(id, 0, &mut dst, deadline()).unwrap(),
+        data.len()
+    );
+    assert_eq!(dst, data);
+    engine.seal(id, deadline()).unwrap();
+    assert_eq!(engine.usage().write_buffer_bytes, 0);
+}
+
+#[test]
+fn concurrent_writers_share_a_pool_smaller_than_their_combined_appends() {
+    let root = TestDir::new();
+    let engine = Engine::new(
+        &root.0,
+        Options {
+            disk_limit: 128 * 1024,
+            ..options()
+        },
+    )
+    .unwrap()
+    .with_tail_budget(1024, 4096);
+    let start = std::sync::Barrier::new(8);
+    std::thread::scope(|scope| {
+        let handles: Vec<_> = (1..=8)
+            .map(|value| {
+                let engine = &engine;
+                let start = &start;
+                scope.spawn(move || {
+                    let file = engine.open(0).unwrap();
+                    start.wait();
+                    let data = [value; 5600];
+                    assert_eq!(engine.append(file, &data, deadline()).unwrap(), data.len());
+                    let mut dst = [0; 5600];
+                    assert_eq!(
+                        engine.read_at(file, 0, &mut dst, deadline()).unwrap(),
+                        data.len()
+                    );
+                    assert_eq!(dst, data);
+                    assert!(engine.usage().write_buffer_bytes <= 4096);
+                    engine.close(file).unwrap();
+                })
+            })
+            .collect();
+        for handle in handles {
+            handle.join().unwrap();
+        }
+    });
+    engine.shutdown().unwrap();
+    assert_eq!(engine.usage().write_buffer_bytes, 0);
+    assert_eq!(engine.usage().disk_bytes, 0);
+}
+
+#[test]
+fn shutdown_wakes_a_writer_waiting_on_the_full_pool() {
+    let root = TestDir::new();
+    let engine = Engine::new(
+        &root.0,
+        Options {
+            workers: 1,
+            ..options()
+        },
+    )
+    .unwrap()
+    .with_tail_budget(1024, 1024);
+    let occupied = engine.open(0).unwrap();
+    let waiting = engine.open(0).unwrap();
+    engine.append(occupied, &[1; 1024], deadline()).unwrap();
+    let (send, receive) = std::sync::mpsc::channel();
+    let gate = engine
+        .runtime
+        .read()
+        .unwrap()
+        .as_ref()
+        .unwrap()
+        .spawn_blocking(move || receive.recv().unwrap());
+    std::thread::scope(|scope| {
+        let writer = scope.spawn(|| engine.append(waiting, &[2; 512], deadline()));
+        let file = engine.file(waiting).unwrap();
+        let until = deadline();
+        while !file.state.lock().unwrap().appending {
+            assert!(Instant::now() < until);
+            std::thread::yield_now();
+        }
+        let shutdown = scope.spawn(|| engine.shutdown());
+        let result = writer.join();
+        send.send(()).unwrap();
+        drop(gate);
+        assert!(matches!(result.unwrap(), Err(Error::Closed)));
+        shutdown.join().unwrap().unwrap();
+    });
+    assert_eq!(engine.usage().write_buffer_bytes, 0);
+    assert_eq!(engine.usage().disk_bytes, 0);
 }
