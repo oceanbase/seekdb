@@ -248,7 +248,7 @@ int ObCmdExecutor::execute(ObExecContext &ctx, ObICmd &cmd)
         break;
       }
       case stmt::T_CREATE_USER: {
-        DEFINE_EXECUTE_CMD(ObCreateUserStmt, ObCreateUserExecutor);
+        DEFINE_EXECUTE_CMD(UserCreationStmt, UserCreationExecutor);
         break;
       }
       case stmt::T_ALTER_USER_ROLE:

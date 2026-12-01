@@ -80,6 +80,10 @@ use crate::trigger_binding::{
 use crate::trigger_lifecycle::{
     self, TriggerCreationService, TriggerOutcome, TriggerVersions, TriggerWriteError,
 };
+use crate::user_creation::{
+    Credential, LimitKind, UserCreation, UserCreationError, UserCreationService,
+    UserIdentityService,
+};
 use crate::view_definition::{
     ViewBindError, ViewChange, ViewColumnFacts, ViewCommand, ViewDefinitionService, ViewService,
 };
@@ -412,6 +416,52 @@ mod ffi {
     struct IndexBuildObservation {
         code: i32,
         completed: bool,
+    }
+
+    enum UserCreationStatus {
+        Bound,
+        WrongStatement,
+        CatalogError,
+        InvalidHourlyLimit,
+        InvalidUserLimit,
+        EmptyName,
+        InvalidHash,
+        LongName,
+        DuplicateCipher,
+        DuplicateIssuer,
+        DuplicateSubject,
+    }
+
+    struct UserIdentityFact {
+        code: i32,
+        name: Vec<u8>,
+        host: Vec<u8>,
+    }
+
+    struct NewUserInput<'a> {
+        account: AccountLookup<'a>,
+        password: &'a [u8],
+        encrypt: bool,
+    }
+
+    enum UserTlsMode {
+        Absent,
+        None,
+        Ssl,
+        X509,
+        Specified,
+    }
+
+    struct UserTlsInput<'a> {
+        mode: UserTlsMode,
+        cipher: &'a [u8],
+        issuer: &'a [u8],
+        subject: &'a [u8],
+    }
+
+    struct UserConnectionLimits {
+        connections_per_hour: u32,
+        user_connections: u32,
     }
 
     enum AccountMutationMode {
@@ -1198,6 +1248,20 @@ mod ffi {
         fn observe_alter_index(ctx: &AlterIndexObserverAdapter) -> IndexBuildObservation;
         fn drop_unfinished_index(ctx: Pin<&mut AlterIndexObserverAdapter>);
 
+        fn resolve_login_account(
+            ctx: Pin<&mut ObResolverParams>,
+            account: &Node,
+        ) -> UserIdentityFact;
+        fn check_account_password(ctx: Pin<&mut ObResolverParams>, password: &[u8]) -> i32;
+        fn create_login_accounts(
+            ctx: &ObExecContext,
+            users: &[NewUserInput<'_>],
+            tls: UserTlsInput<'_>,
+            limits: UserConnectionLimits,
+            if_not_exists: bool,
+            ddl_sql: &[u8],
+        ) -> AccountWriteResult;
+
         fn read_mutation_accounts(
             ctx: &ObResolverParams,
             accounts: &[MutationAccountInput<'_>],
@@ -1397,6 +1461,21 @@ mod ffi {
             mode: TaskWaitMode,
             retry_at_executor: bool,
         ) -> TaskWaitResult;
+
+        type UserCreationBinding;
+        fn bind_create_user(
+            statement: &Node,
+            ctx: Pin<&mut ObResolverParams>,
+            max_name_len: usize,
+        ) -> Box<UserCreationBinding>;
+        fn user_creation_status(self: &UserCreationBinding) -> UserCreationStatus;
+        fn user_creation_code(self: &UserCreationBinding) -> i32;
+        fn user_creation_detail(self: &UserCreationBinding) -> &[u8];
+        fn execute_create_user(
+            self: &UserCreationBinding,
+            ctx: &ObExecContext,
+            ddl_sql: &[u8],
+        ) -> AccountMutationResult;
 
         type AccountMutationBinding;
         fn bind_account_mutation(
@@ -4287,5 +4366,163 @@ impl PackageBinding {
                 .unwrap_or(0),
             _ => ERR_UNEXPECTED,
         }
+    }
+}
+
+struct UserCreationCatalog<'a>(Pin<&'a mut ffi::ObResolverParams>);
+
+impl UserIdentityService for UserCreationCatalog<'_> {
+    type Error = i32;
+
+    fn resolve(&mut self, account: &Node) -> Result<Account, i32> {
+        let fact = ffi::resolve_login_account(self.0.as_mut(), account);
+        service_result(fact.code)?;
+        Ok(Account {
+            name: fact.name.into_boxed_slice(),
+            host: fact.host.into_boxed_slice(),
+        })
+    }
+
+    fn check_password(&mut self, password: &[u8]) -> Result<(), i32> {
+        service_result(ffi::check_account_password(self.0.as_mut(), password))
+    }
+}
+
+struct UserCreationWriter<'a> {
+    execution: &'a ffi::ObExecContext,
+    ddl_sql: &'a [u8],
+}
+
+impl UserCreationService for UserCreationWriter<'_> {
+    type Error = i32;
+
+    fn create(&mut self, request: &UserCreation) -> Result<AccountWrite<i32>, i32> {
+        use ffi::UserTlsMode;
+        use sql_parser::TlsMode;
+        let users: Vec<_> = request
+            .accounts
+            .iter()
+            .map(|user| {
+                let (password, encrypt) = match &user.credential {
+                    Credential::Absent => (&[][..], false),
+                    Credential::Plaintext(text) => (text.as_ref(), true),
+                    Credential::Encoded(text) => (text.as_ref(), false),
+                };
+                ffi::NewUserInput {
+                    account: bound_account(&user.account),
+                    password,
+                    encrypt,
+                }
+            })
+            .collect();
+        let mode = match request.tls.mode {
+            TlsMode::Absent => UserTlsMode::Absent,
+            TlsMode::None => UserTlsMode::None,
+            TlsMode::Ssl => UserTlsMode::Ssl,
+            TlsMode::X509 => UserTlsMode::X509,
+            TlsMode::Specified => UserTlsMode::Specified,
+            _ => unreachable!("validated account TLS mode"),
+        };
+        let write = ffi::create_login_accounts(
+            self.execution,
+            &users,
+            ffi::UserTlsInput {
+                mode,
+                cipher: request.tls.cipher.as_deref().unwrap_or_default(),
+                issuer: request.tls.issuer.as_deref().unwrap_or_default(),
+                subject: request.tls.subject.as_deref().unwrap_or_default(),
+            },
+            ffi::UserConnectionLimits {
+                connections_per_hour: request.limits.connections_per_hour.unwrap_or_default(),
+                user_connections: request.limits.user_connections.unwrap_or_default(),
+            },
+            request.if_not_exists,
+            self.ddl_sql,
+        );
+        service_result(write.adapter_code)?;
+        Ok(AccountWrite {
+            outcome: service_result(write.service_code),
+            failed: write.failed,
+        })
+    }
+}
+
+struct UserCreationBinding(Result<Option<UserCreation>, UserCreationError<i32>>);
+
+fn bind_create_user(
+    statement: &Node,
+    ctx: Pin<&mut ffi::ObResolverParams>,
+    max_name_len: usize,
+) -> Box<UserCreationBinding> {
+    Box::new(UserCreationBinding(UserCreation::bind(
+        statement,
+        &mut UserCreationCatalog(ctx),
+        max_name_len,
+    )))
+}
+
+impl UserCreationBinding {
+    fn user_creation_status(&self) -> ffi::UserCreationStatus {
+        use ffi::UserCreationStatus as Status;
+        use sql_parser::TlsField;
+        use UserCreationError::*;
+        match &self.0 {
+            Ok(Some(_)) => Status::Bound,
+            Ok(None) => Status::WrongStatement,
+            Err(Service(_)) => Status::CatalogError,
+            Err(InvalidLimit(LimitKind::ConnectionsPerHour)) => Status::InvalidHourlyLimit,
+            Err(InvalidLimit(LimitKind::UserConnections)) => Status::InvalidUserLimit,
+            Err(EmptyName(_)) => Status::EmptyName,
+            Err(InvalidHash) => Status::InvalidHash,
+            Err(LongName(_)) => Status::LongName,
+            Err(DuplicateTls(TlsField::Cipher)) => Status::DuplicateCipher,
+            Err(DuplicateTls(TlsField::Issuer)) => Status::DuplicateIssuer,
+            Err(DuplicateTls(TlsField::Subject)) => Status::DuplicateSubject,
+            Err(DuplicateTls(_)) => Status::WrongStatement,
+        }
+    }
+
+    fn user_creation_code(&self) -> i32 {
+        match self.0 {
+            Err(UserCreationError::Service(code)) => code,
+            _ => ERR_UNEXPECTED,
+        }
+    }
+
+    fn user_creation_detail(&self) -> &[u8] {
+        match &self.0 {
+            Err(UserCreationError::EmptyName(host)) => host,
+            Err(UserCreationError::LongName(name)) => name,
+            _ => &[],
+        }
+    }
+
+    fn execute_create_user(
+        &self,
+        execution: &ffi::ObExecContext,
+        ddl_sql: &[u8],
+    ) -> ffi::AccountMutationResult {
+        use ffi::AccountMutationStatus as Status;
+        let mut result = ffi::AccountMutationResult {
+            status: Status::Unexpected,
+            service_code: 0,
+            detail: Vec::new(),
+            warnings: Vec::new(),
+        };
+        if let Ok(Some(request)) = &self.0 {
+            result.status = match request.execute(&mut UserCreationWriter { execution, ddl_sql }) {
+                Ok(()) => Status::Done,
+                Err(AccountMutationError::Service(code)) => {
+                    result.service_code = code;
+                    Status::CatalogError
+                }
+                Err(AccountMutationError::InvalidFailureIndex) => Status::InvalidArgument,
+                Err(AccountMutationError::Failed(message)) => {
+                    result.detail = message;
+                    Status::AccountFailure
+                }
+            };
+        }
+        result
     }
 }

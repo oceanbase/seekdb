@@ -175,6 +175,29 @@ AccountCatalogSnapshot read_account_catalog(const ObResolverParams &ctx,
   }
   return snapshot;
 }
+UserIdentityFact resolve_login_account(ObResolverParams &ctx, const peg::Node &account) noexcept
+{
+  UserIdentityFact fact{};
+  ObString name;
+  ObString host;
+  fact.code = access_control::resolve_role_account(account, ctx, name, host);
+  if (fact.code == OB_SUCCESS) {
+    for (uint8_t byte : sql_bytes(name)) {
+      fact.name.push_back(byte);
+    }
+    for (uint8_t byte : sql_bytes(host)) {
+      fact.host.push_back(byte);
+    }
+  }
+  return fact;
+}
+
+int32_t check_account_password(ObResolverParams &ctx, rust::Slice<const uint8_t> text) noexcept
+{
+  ObString password = syntax_text(text);
+  return access_control::check_password_strength(password, ctx);
+}
+
 } // namespace command
 
 namespace access_control
@@ -396,56 +419,60 @@ int resolve_tls(const peg::TlsRequirement &requirement, Statement &statement)
 int resolve_create_user(const peg::Node &node, ObResolverParams &params, ObStmt *&stmt)
 {
   int ret = OB_SUCCESS;
-  ObCreateUserStmt *created = nullptr;
-  OZ (create_resolved_statement(params, created));
-  if (OB_SUCC(ret)) {
-    created->set_if_not_exists(peg::access_options(node).if_not_exists);
-    const auto limits = peg::account_limits(node);
-    uint32_t connections_per_hour = 0, user_connections = 0;
-    OZ (resolve_account_limit(limits.connections_per_hour, "MAX_CONNECTIONS_PER_HOUR", connections_per_hour));
-    OZ (resolve_account_limit(limits.user_connections, "MAX_USER_CONNECTIONS", user_connections));
-    if (OB_SUCC(ret)) {
-      created->set_max_connections_per_hour(connections_per_hour);
-      created->set_max_user_connections(user_connections);
-    }
-    for (const auto &account : peg::access_accounts(node)) {
-      if (OB_FAIL(ret)) { break; }
-      ObString name;
-      ObString host;
-      ObString password;
-      ObString need_enc = ObString::make_string("NO");
-      OZ (resolve_role_account(account, params, name, host));
-      if (OB_SUCC(ret) && name.empty()) {
+  UserCreationStmt *created = nullptr;
+  if (OB_FAIL(create_resolved_statement(params, created))) {
+  } else {
+    auto binding = command::bind_create_user(node, params, OB_MAX_USER_NAME_LENGTH);
+    using Status = command::UserCreationStatus;
+    const auto status = binding->user_creation_status();
+    switch (status) {
+      case Status::Bound:
+        created->set_request(std::move(binding));
+        stmt = created;
+        break;
+      case Status::WrongStatement:
+        ret = OB_ERR_UNEXPECTED;
+        break;
+      case Status::CatalogError:
+        ret = binding->user_creation_code();
+        break;
+      case Status::InvalidHourlyLimit:
+      case Status::InvalidUserLimit:
+        ret = OB_INVALID_ARGUMENT;
+        _LOG_USER_MSG(USER_ERROR, OB_INVALID_ARGUMENT, "%s must be a nonnegative integer",
+            status == Status::InvalidHourlyLimit ? "MAX_CONNECTIONS_PER_HOUR" : "MAX_USER_CONNECTIONS");
+        break;
+      case Status::EmptyName: {
+        const ObString host = syntax_text(binding->user_creation_detail());
         ret = OB_CANNOT_USER;
         LOG_USER_ERROR(OB_CANNOT_USER, 11, "CREATE USER", host.length(), host.ptr());
+        break;
       }
-      const auto authentication = peg::account_authentication(account);
-      if (OB_SUCC(ret) && authentication != peg::AuthenticationKind::Absent) {
-        OZ (copy_text(peg::account_password(account), params, password));
-        if (OB_SUCC(ret) && authentication == peg::AuthenticationKind::Encoded) {
-          if (!valid_encoded_password(password)) {
-            ret = OB_ERR_PASSWORD_FORMAT;
-            LOG_WARN("invalid password format", K(ret));
-          }
-        } else if (OB_SUCC(ret)) {
-          need_enc = ObString::make_string("YES");
+      case Status::InvalidHash:
+        ret = OB_ERR_PASSWORD_FORMAT;
+        LOG_WARN("invalid password format", K(ret));
+        break;
+      case Status::LongName: {
+        const ObString name = syntax_text(binding->user_creation_detail());
+        ret = OB_WRONG_USER_NAME_LENGTH;
+        LOG_USER_ERROR(OB_WRONG_USER_NAME_LENGTH, name.length(), name.ptr());
+        break;
+      }
+      case Status::DuplicateCipher:
+      case Status::DuplicateIssuer:
+      case Status::DuplicateSubject: {
+        auto field = ObSSLSpecifiedType::SSL_SPEC_TYPE_CIPHER;
+        if (status == Status::DuplicateIssuer) {
+          field = ObSSLSpecifiedType::SSL_SPEC_TYPE_ISSUER;
+        } else if (status == Status::DuplicateSubject) {
+          field = ObSSLSpecifiedType::SSL_SPEC_TYPE_SUBJECT;
         }
-      }
-      if (OB_SUCC(ret) && authentication != peg::AuthenticationKind::Encoded) {
-        OZ (check_password_strength(password, params));
-      }
-      if (OB_SUCC(ret)) {
-        if (name.length() > OB_MAX_USER_NAME_LENGTH) {
-          ret = OB_WRONG_USER_NAME_LENGTH;
-          LOG_USER_ERROR(OB_WRONG_USER_NAME_LENGTH, name.length(), name.ptr());
-        } else {
-          OZ (created->add_user(name, host, password, need_enc));
-        }
+        ret = OB_ERR_DUP_ARGUMENT;
+        LOG_USER_ERROR(OB_ERR_DUP_ARGUMENT, get_ssl_spec_type_str(field));
+        break;
       }
     }
-    OZ (resolve_tls(peg::account_tls(node), *created));
   }
-  if (OB_SUCC(ret)) { stmt = created; }
   return ret;
 }
 

@@ -36,36 +36,20 @@ class ObIRootCommandService;
 namespace sql
 {
 class ObExecContext;
-class ObCreateUserStmt;
-class ObCreateUserExecutor
+namespace account_security
+{
+int encrypt_passwd(const common::ObString &passwd, common::ObString &encrypted_passwd, char *enc_buf,
+                   int64_t buf_len);
+int check_user_valid(share::schema::ObSchemaGetterGuard &schema_guard, uint64_t priv_set,
+                     const common::ObString &user_name, const common::ObString &host_name,
+                     const common::ObString &operation_name);
+} // namespace account_security
+
+class UserCreationStmt;
+class UserCreationExecutor
 {
 public:
-  ObCreateUserExecutor() {}
-  virtual ~ObCreateUserExecutor() {}
-  int execute(ObExecContext &ctx, ObCreateUserStmt &stmt);
-  static int encrypt_passwd(const common::ObString& passwd,
-                            common::ObString& encrypted_passwd,
-                            char *enc_buf,
-                            int64_t buf_len);
-  static int userinfo_extract_user_name(
-      const common::ObIArray<share::schema::ObUserInfo> &user_infos,
-      const common::ObIArray<int64_t> &index,
-      common::ObIArray<common::ObString> &users,
-      common::ObIArray<common::ObString> &hosts);
-
-  static int check_user_valid(share::schema::ObSchemaGetterGuard& schema_guard, 
-                              uint64_t priv_set,
-                              const common::ObString &user_name,
-                              const common::ObString &host_name,
-                              const common::ObString &opreation_name);
-private:
-  static int build_fail_msg(const common::ObIArray<common::ObString> &users,
-                            const common::ObIArray<common::ObString> &hosts,
-                            common::ObSqlString &msg);
-  int create_user(const obcall::ObCreateUserArg &arg,
-                  query::ObIRootCommandService &root_commands) const;
-private:
-  DISALLOW_COPY_AND_ASSIGN(ObCreateUserExecutor);
+  int execute(ObExecContext &ctx, UserCreationStmt &stmt);
 };
 
 class AccountManagementStmt;

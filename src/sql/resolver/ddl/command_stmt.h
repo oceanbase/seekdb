@@ -22,7 +22,7 @@
 namespace oceanbase::sql
 {
 // The SQL statement factory owns this envelope and Rust owns the request.
-template <typename Request>
+template <typename Request, typename Metadata = obcall::ObDDLArg>
 class DdlCommandStmt : public ObDDLStmt
 {
 public:
@@ -40,7 +40,7 @@ public:
   }
 
 private:
-  obcall::ObDDLArg metadata_;
+  Metadata metadata_;
   std::optional<rust::Box<Request>> request_;
 };
 

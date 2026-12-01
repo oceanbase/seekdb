@@ -78,7 +78,7 @@ int ObGrantExecutor::execute(ObExecContext &ctx, ObGrantStmt &stmt)
             if (NULL == (enc_buf = static_cast<char *>(allocator.alloc(ENC_BUF_LEN)))) {
               ret = OB_ALLOCATE_MEMORY_FAILED;
               LOG_ERROR("Failed to allocate memory", K(ret), K(ENC_BUF_LEN));
-            } else if (OB_FAIL(ObCreateUserExecutor::encrypt_passwd(pwd, 
+            } else if (OB_FAIL(account_security::encrypt_passwd(pwd,
                                                                     pwd_enc, 
                                                                     enc_buf, 
                                                                     ENC_BUF_LEN))) {

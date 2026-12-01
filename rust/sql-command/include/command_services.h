@@ -154,6 +154,15 @@ AccountWriteResult drop_accounts(const ObExecContext &ctx, rust::Slice<const Acc
     bool role) noexcept;
 AccountWriteResult rename_accounts(const ObExecContext &ctx, rust::Slice<const RenamePair> accounts) noexcept;
 
+struct UserIdentityFact;
+struct NewUserInput;
+struct UserTlsInput;
+struct UserConnectionLimits;
+UserIdentityFact resolve_login_account(ObResolverParams &ctx, const peg::Node &account) noexcept;
+int32_t check_account_password(ObResolverParams &ctx, rust::Slice<const uint8_t> password) noexcept;
+AccountWriteResult create_login_accounts(const ObExecContext &ctx, rust::Slice<const NewUserInput> users,
+    UserTlsInput tls, UserConnectionLimits limits, bool if_not_exists, rust::Slice<const uint8_t> ddl_sql) noexcept;
+
 struct AccountCatalogSnapshot;
 struct AccountUpdateResult;
 

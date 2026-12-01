@@ -112,6 +112,53 @@ fn account_principal(node: &Node) -> AccountPrincipal<'_> {
     }
 }
 
+pub enum CredentialSyntax<'a> {
+    Absent,
+    Plaintext(&'a [u8]),
+    Encoded(&'a [u8]),
+}
+
+pub struct UserCreationInput<'a> {
+    pub account: &'a Node,
+    pub credential: CredentialSyntax<'a>,
+}
+
+pub struct UserCreationSyntax<'a> {
+    pub if_not_exists: bool,
+    pub limits: AccountLimits<'a>,
+    pub tls: TlsRequirement<'a>,
+    accounts: &'a [Node],
+}
+
+impl UserCreationSyntax<'_> {
+    pub fn accounts(&self) -> impl Iterator<Item = UserCreationInput<'_>> {
+        self.accounts.iter().map(|account| UserCreationInput {
+            account,
+            credential: match account_authentication(account) {
+                AuthenticationKind::Absent => CredentialSyntax::Absent,
+                AuthenticationKind::Plaintext => CredentialSyntax::Plaintext(account_password(account)),
+                AuthenticationKind::Encoded => CredentialSyntax::Encoded(account_password(account)),
+                _ => unreachable!("validated account credential"),
+            },
+        })
+    }
+}
+
+impl Node {
+    pub fn create_user(&self) -> Option<UserCreationSyntax<'_>> {
+        (self.kind == Kind::CreateUser).then(|| UserCreationSyntax {
+            if_not_exists: access_options(self).if_not_exists,
+            limits: account_limits(self),
+            tls: account_tls(self),
+            accounts: access_accounts(self),
+        })
+    }
+
+    pub fn account_limit(&self) -> Option<u64> {
+        matches!(self.kind, Kind::Int | Kind::Uint).then_some(self.value)
+    }
+}
+
 pub struct AccountLockSyntax<'a> {
     pub locked: bool,
     accounts: &'a [Node],

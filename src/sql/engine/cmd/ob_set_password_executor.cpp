@@ -91,7 +91,7 @@ int ObSetPasswordExecutor::execute(ObExecContext &ctx, ObSetPasswordStmt &stmt)
       arg.max_user_connections_= stmt.get_max_user_connections();
       arg.modify_max_connections_ = stmt.get_modify_max_connections();
       if (stmt.get_need_enc()) {
-        if (OB_FAIL(ObCreateUserExecutor::encrypt_passwd(passwd, arg.passwd_, enc_buf, ENC_BUF_LEN))) {
+        if (OB_FAIL(account_security::encrypt_passwd(passwd, arg.passwd_, enc_buf, ENC_BUF_LEN))) {
         }
       } else {
         arg.passwd_ = passwd;

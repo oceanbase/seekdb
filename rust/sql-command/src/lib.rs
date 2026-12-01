@@ -34,6 +34,7 @@ pub mod table_mutation;
 pub mod task;
 pub mod trigger_binding;
 pub mod trigger_lifecycle;
+pub mod user_creation;
 pub mod view_definition;
 
 use cache::{CacheCommand, CacheService};

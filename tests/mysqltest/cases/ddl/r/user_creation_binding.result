@@ -1,0 +1,31 @@
+CREATE USER ddl_login IDENTIFIED WITH mysql_native_password BY 'test_password',
+ddl_other IDENTIFIED BY 'other_password' REQUIRE NONE WITH MAX_CONNECTIONS_PER_HOUR 17 MAX_USER_CONNECTIONS 3;
+SELECT user, ssl_type, max_connections, max_user_connections
+FROM mysql.user WHERE user IN ('ddl_login','ddl_other') ORDER BY user;
+user	ssl_type	max_connections	max_user_connections
+ddl_login		17	3
+ddl_other		17	3
+CREATE USER ddl_login IDENTIFIED BY 'new_password', ddl_partial IDENTIFIED BY 'partial_password';
+ERROR HY000: Operation CREATE USER failed for 'ddl_login'@'%'
+CREATE USER IF NOT EXISTS ddl_login IDENTIFIED BY 'new_password', ddl_optional IDENTIFIED BY 'optional_password';
+Warnings:
+Warning	5050	User exists
+GRANT SELECT ON test.* TO ddl_login;
+SELECT CURRENT_USER() AS account_name;
+account_name
+ddl_login@%
+CREATE USER ddl_invalid_hash IDENTIFIED WITH mysql_native_password AS '*12';
+ERROR 42000: The password hash doesn't have the expected format. Check if the correct password algorithm is being used with the PASSWORD() function.
+CREATE USER ddl_invalid_plugin IDENTIFIED WITH fake_plugin BY 'test_password';
+ERROR HY000: Plugin 'fake_plugin' is not loaded
+CREATE USER ddl_invalid_limit IDENTIFIED BY 'test_password' WITH MAX_USER_CONNECTIONS 1.5;
+ERROR HY000: MAX_USER_CONNECTIONS must be a nonnegative integer
+CREATE USER ddl_duplicate_tls IDENTIFIED BY 'test_password' REQUIRE CIPHER 'first' AND CIPHER 'second';
+ERROR HY000: Option 'CIPHER' used twice in statement
+SELECT user FROM mysql.user WHERE user LIKE 'ddl_%' ORDER BY user;
+user
+ddl_login
+ddl_optional
+ddl_other
+ddl_partial
+DROP USER ddl_login, ddl_other, ddl_partial, ddl_optional;

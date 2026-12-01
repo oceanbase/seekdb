@@ -45,7 +45,7 @@ pub use bridge::ffi::{
     ScanResult, NodeKind, Span, ParseDiagnostic, TransactionAccess, TransactionOptions,
     ColumnReference, ExpressionInfo, StatementSplits, StackBounds, ParseMode, ParseErrorKind, SearchOccurrence,
     AccountKind, AccountNameForm, AccountIdentity,
-    AuthenticationKind, RoleSelection, PrivilegeScope, PrivilegeObject, AccessOptions,
+    AuthenticationKind, AccountLimits, TlsField, TlsMode, TlsRequirement, RoleSelection, PrivilegeScope, PrivilegeObject, AccessOptions,
     PrivilegeTarget, ExplainFormat, ExplainDisplay, SetOperator, AliasForm,
     SortDirection, InsertSource, LockKind, LockWait,
     JoinKind, JoinCondition, SampleMethod, SampleScope, IndexHintKind,
@@ -70,7 +70,7 @@ pub use bridge::ffi::{
     IntoKind, FileOutputDefinition, FileOptionKind, FileOption, ExternalFormatKind, ExternalFormatOption,
     ShowFilter, LiteralReference, StatisticsScope, StatisticsSizeKind, StatisticsColumnKind,
 };
-pub use access::{AccountLockSyntax, AccountMutationInput, AccountMutationKind, AccountMutationSyntax, AccountPrincipal};
+pub use access::{CredentialSyntax, UserCreationInput, UserCreationSyntax, AccountLockSyntax, AccountMutationInput, AccountMutationKind, AccountMutationSyntax, AccountPrincipal};
 pub use command::{CacheSelector, CacheSyntax, ConfigurationAction, ConfigurationSyntax, FreezeSyntax, FreezeTarget, RoleTransition, RoleTransitionSyntax, TracepointOption};
 pub use ddl::{CreateIndexSyntax, IndexColumnSyntax, DatabaseDefinitionSyntax, DatabaseOption, DatabaseRecycleSyntax, DropDatabaseSyntax, DropIndexSyntax, ForkDatabaseSyntax, RecycleObjectSyntax, TableComparisonKind, TableComparisonSyntax, TableMergeStrategy, TableMutationSyntax, TableCopyKind, TableCopySyntax, TableNameSyntax};
 pub use routine::{PackageAction, PackageCommandSyntax, PackagePart, CreateTriggerSyntax, TriggerEvent, TriggerOrderSyntax, TriggerSyntax, RoutineCharacteristic, RoutineDefinitionSyntax, RoutineMutationAction, RoutineMutationSyntax, StandaloneRoutineKind};
