@@ -291,7 +291,7 @@ fn resignal_keeps_the_condition_and_an_exit_handler_skips_the_body() {
         vec![
             Instruction::Raise(duplicate_key()),
             Instruction::Return(Some(5)),
-            Instruction::Resignal,
+            Instruction::Resignal(Resignal::default()),
             Instruction::EndHandler,
             Instruction::Assign {
                 slot: 0,

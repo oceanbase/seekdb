@@ -44,11 +44,6 @@ impl Signal {
         let class = &self.sqlstate[..2];
         let warning = class == b"01";
         let not_found = class == b"02";
-        let default_errno = match class {
-            b"01" => 1642,
-            b"02" => 1643,
-            _ => 1644,
-        };
         let default_message: &[u8] = if not_found {
             b"Unhandled user-defined not found condition"
         } else {
@@ -56,7 +51,7 @@ impl Signal {
         };
         Condition {
             code: 0,
-            mysql_errno: u32::from(self.mysql_errno.unwrap_or(default_errno)),
+            mysql_errno: u32::from(self.mysql_errno.unwrap_or_else(|| default_signal_errno(class))),
             sqlstate: if warning && self.mysql_errno.is_none() {
                 *b"01000"
             } else {
@@ -73,6 +68,52 @@ impl Signal {
             },
             internal: false,
         }
+    }
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct Resignal {
+    pub sqlstate: Option<[u8; 5]>,
+    pub mysql_errno: Option<u16>,
+    pub message: Option<Box<[u8]>>,
+}
+
+impl Resignal {
+    pub(crate) fn condition(&self, caught: &Condition) -> Condition {
+        let sqlstate = self.sqlstate.unwrap_or(caught.sqlstate);
+        let class = &sqlstate[..2];
+        let warning = class == b"01" && (self.sqlstate.is_some() || caught.severity != Severity::Error);
+        let mysql_errno = self.mysql_errno.map(u32::from).unwrap_or_else(|| {
+            if warning || self.sqlstate.is_some() {
+                u32::from(default_signal_errno(class))
+            } else {
+                caught.mysql_errno
+            }
+        });
+        Condition {
+            code: caught.code,
+            mysql_errno,
+            sqlstate: if warning {
+                if self.mysql_errno.is_some() {
+                    self.sqlstate.unwrap_or(*b"HY000")
+                } else {
+                    *b"01000"
+                }
+            } else {
+                sqlstate
+            },
+            message: self.message.clone().unwrap_or_else(|| caught.message.clone()),
+            severity: if warning { Severity::Warning } else { Severity::Error },
+            internal: caught.internal && self.sqlstate.is_none() && self.mysql_errno.is_none(),
+        }
+    }
+}
+
+fn default_signal_errno(class: &[u8]) -> u16 {
+    match class {
+        b"01" => 1642,
+        b"02" => 1643,
+        _ => 1644,
     }
 }
 

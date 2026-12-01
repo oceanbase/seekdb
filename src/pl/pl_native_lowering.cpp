@@ -778,13 +778,10 @@ private:
 
   bool lower_signal(const ObPLSignalStmt &signal)
   {
-    if (signal.is_resignal_stmt() && signal.is_signal_null()) {
-      emit(StatementOp::Resignal);
-      return true;
-    }
-    if (signal.is_resignal_stmt() || signal.get_cond_type() != SQL_STATE
-        || signal.get_sql_state() == nullptr || signal.get_str_len() != 5
-        || commands_.size() >= UINT32_MAX) {
+    const bool resignal = signal.is_resignal_stmt();
+    const bool has_sqlstate = signal.get_cond_type() == SQL_STATE
+        && signal.get_sql_state() != nullptr && signal.get_str_len() == 5;
+    if ((!resignal && !has_sqlstate) || commands_.size() >= UINT32_MAX) {
       return false;
     }
     const int64_t *errno_index = signal.get_expr_idx(static_cast<int64_t>(SignalCondInfoItem::DIAG_MYSQL_ERRNO));
@@ -793,8 +790,11 @@ private:
         || (message_index != nullptr && !literal(signal.get_expr(*message_index)))) {
       return false;
     }
-    if (lower_literal_signal(signal, errno_index, message_index)) {
+    if (lower_literal_signal(signal, has_sqlstate, errno_index, message_index)) {
       return true;
+    }
+    if (resignal) {
+      return false;
     }
     NativeCommand command{NativeSignal{signal.get_sql_state(),
         errno_index == nullptr ? static_cast<int64_t>(OB_INVALID_ID) : *errno_index,
@@ -803,11 +803,14 @@ private:
     return true;
   }
 
-  bool lower_literal_signal(const ObPLSignalStmt &signal, const int64_t *errno_index,
+  bool lower_literal_signal(const ObPLSignalStmt &signal, bool has_sqlstate, const int64_t *errno_index,
                             const int64_t *message_index)
   {
     runtime::SignalSpec spec{};
-    MEMCPY(spec.sqlstate.data(), signal.get_sql_state(), spec.sqlstate.size());
+    spec.has_sqlstate = has_sqlstate;
+    if (has_sqlstate) {
+      MEMCPY(spec.sqlstate.data(), signal.get_sql_state(), spec.sqlstate.size());
+    }
     if (errno_index != nullptr) {
       const auto &value = static_cast<const ObConstRawExpr *>(signal.get_expr(*errno_index))->get_value();
       if (!value.is_signed_integer() || value.get_int() <= 0 || value.get_int() > UINT16_MAX) {
@@ -832,7 +835,7 @@ private:
         spec.message.push_back(static_cast<uint8_t>(message.ptr()[index]));
       }
     }
-    emit(StatementOp::Signal, signals_.size());
+    emit(signal.is_resignal_stmt() ? StatementOp::Resignal : StatementOp::Signal, signals_.size());
     signals_.push_back(std::move(spec));
     return true;
   }

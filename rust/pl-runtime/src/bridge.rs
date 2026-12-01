@@ -184,6 +184,7 @@ mod ffi {
 
     struct SignalSpec {
         sqlstate: [u8; 5],
+        has_sqlstate: bool,
         mysql_errno: u16,
         has_message: bool,
         message: Vec<u8>,
@@ -396,17 +397,24 @@ fn instruction(spec: &ffi::StatementSpec, signals: &[ffi::SignalSpec]) -> Option
         Op::Return => Instruction::Return(Some(spec.expression)),
         Op::ReturnVoid => Instruction::Return(None),
         Op::EndHandler => Instruction::EndHandler,
-        Op::Signal => {
+        Op::Signal | Op::Resignal => {
             let signal = signals.get(spec.expression)?;
-            Instruction::Signal(crate::Signal {
-                sqlstate: signal.sqlstate,
-                mysql_errno: (signal.mysql_errno != 0).then_some(signal.mysql_errno),
-                message: signal
-                    .has_message
-                    .then(|| Box::from(signal.message.as_slice())),
-            })
+            let mysql_errno = (signal.mysql_errno != 0).then_some(signal.mysql_errno);
+            let message = signal.has_message.then(|| Box::from(signal.message.as_slice()));
+            if spec.op == Op::Signal {
+                Instruction::Signal(crate::Signal {
+                    sqlstate: signal.has_sqlstate.then_some(signal.sqlstate)?,
+                    mysql_errno,
+                    message,
+                })
+            } else {
+                Instruction::Resignal(crate::Resignal {
+                    sqlstate: signal.has_sqlstate.then_some(signal.sqlstate),
+                    mysql_errno,
+                    message,
+                })
+            }
         }
-        Op::Resignal => Instruction::Resignal,
         _ => return None,
     })
 }

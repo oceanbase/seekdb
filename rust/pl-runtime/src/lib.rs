@@ -19,7 +19,7 @@ use sql_scalar::{NodeId, Program as Expressions, Truth, Value};
 use std::sync::Arc;
 
 mod conditions;
-pub use conditions::{Condition, Handler, Matcher, Severity, Signal};
+pub use conditions::{Condition, Handler, Matcher, Resignal, Severity, Signal};
 
 pub type Slot = usize;
 pub type Address = usize;
@@ -52,7 +52,7 @@ pub enum Instruction {
     Return(Option<NodeId>),
     Raise(Condition),
     Signal(Signal),
-    Resignal,
+    Resignal(Resignal),
     EndHandler,
 }
 
@@ -135,7 +135,7 @@ impl Program {
                 Instruction::Return(expression) => expression.is_none_or(valid_expr),
                 Instruction::Raise(_)
                 | Instruction::Signal(_)
-                | Instruction::Resignal
+                | Instruction::Resignal(_)
                 | Instruction::EndHandler => true,
             };
             if !valid {
@@ -295,24 +295,10 @@ impl Frame {
                 return Ok(Progress::Return(result));
             }
             Instruction::Raise(condition) => return Err(Fault::Sql(condition.clone())),
-            Instruction::Signal(signal) => {
-                let condition = signal.condition();
-                return if condition.severity == Severity::Warning {
-                    Ok(Progress::Warning(condition))
-                } else {
-                    Err(Fault::Signal(condition))
-                };
-            }
-            Instruction::Resignal => {
+            Instruction::Signal(signal) => return Self::raise_user_condition(signal.condition()),
+            Instruction::Resignal(resignal) => {
                 let handler = self.handlers.last().ok_or(Fault::InvalidProgram)?;
-                let mut condition = handler.condition.clone();
-                if condition.severity == Severity::Error || &condition.sqlstate[..2] != b"01" {
-                    return Err(Fault::Signal(condition));
-                }
-                condition.mysql_errno = 1642;
-                condition.sqlstate = *b"01000";
-                condition.severity = Severity::Warning;
-                return Ok(Progress::Warning(condition));
+                return Self::raise_user_condition(resignal.condition(&handler.condition));
             }
             Instruction::EndHandler => {
                 let handler = self.handlers.pop().ok_or(Fault::InvalidProgram)?;
@@ -355,6 +341,14 @@ impl Frame {
         }
         self.next = next;
         Ok(Progress::Running)
+    }
+
+    fn raise_user_condition(condition: Condition) -> Result<Progress, Fault> {
+        if condition.severity == Severity::Warning {
+            Ok(Progress::Warning(condition))
+        } else {
+            Err(Fault::Signal(condition))
+        }
     }
 
     fn handle(&mut self, condition: Condition) -> Result<(), Condition> {
