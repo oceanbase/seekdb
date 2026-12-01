@@ -15,6 +15,7 @@
  */
 
 #define USING_LOG_PREFIX SQL_ENG
+#include "rust/sql_command.h"
 #include "ob_routine_executor.h"
 #include "share/ob_local_ddl_serial_call.h"
 #include "query/command/ob_root_command_service.h"
@@ -30,31 +31,44 @@ namespace oceanbase
 {
 namespace sql
 {
+namespace command
+{
+struct RoutineCreationAdapter
+{
+  ObExecContext &execution;
+  obcall::ObCreateRoutineArg &request;
+};
+
+RoutineCreateResult publish_routine(RoutineCreationAdapter &ctx) noexcept
+{
+  const int ret = share::local_ddl_serial_call([&] {
+    return ctx.execution.root_command_service().create_routine(ctx.request);
+  });
+  return {ret, ret == OB_ERR_SP_ALREADY_EXISTS};
+}
+} // namespace command
+
 int ObCreateRoutineExecutor::execute(ObExecContext &ctx, ObCreateRoutineStmt &stmt)
 {
   int ret = OB_SUCCESS;
-  ObSqlExecutorCtx *task_exec_ctx = NULL;
-  obcall::UInt64 table_id;
-  obcall::ObCreateRoutineArg &crt_routine_arg = stmt.get_routine_arg();
-  ObString first_stmt;
-  
-  if (OB_FAIL(stmt.get_first_stmt(first_stmt))) {
+  ObString ddl;
+  const auto *binding = stmt.binding();
+  if (OB_ISNULL(binding)) {
+    ret = OB_ERR_UNEXPECTED;
+  } else if (OB_FAIL(stmt.get_first_stmt(ddl))) {
   } else {
-    crt_routine_arg.ddl_stmt_str_ = first_stmt;
-  }
-  if (OB_FAIL(ret)) {
-  } else if (OB_ISNULL(task_exec_ctx = GET_SQL_EXECUTOR_CTX(ctx))) {
-    ret = OB_NOT_INIT;
-  } else if (OB_FAIL(share::local_ddl_serial_call(
-                 [&]{ return ctx.root_command_service().create_routine(crt_routine_arg); }))) {
-  }
-  if(crt_routine_arg.with_if_not_exist_ && ret == OB_ERR_SP_ALREADY_EXISTS) {
-    LOG_USER_WARN(OB_ERR_SP_ALREADY_EXISTS, "ROUTINE",  crt_routine_arg.routine_info_.get_routine_name().length(), crt_routine_arg.routine_info_.get_routine_name().ptr());
-    ret = OB_SUCCESS;
+    auto &request = stmt.get_routine_arg();
+    request.ddl_stmt_str_ = ddl;
+    command::RoutineCreationAdapter adapter{ctx, request};
+    const auto result = binding->execute_create_routine(adapter);
+    ret = result.code;
+    if (result.already_exists) {
+      const auto &name = request.routine_info_.get_routine_name();
+      LOG_USER_WARN(OB_ERR_SP_ALREADY_EXISTS, "ROUTINE", name.length(), name.ptr());
+    }
   }
   return ret;
 }
-
 
 int ObCallProcedureExecutor::execute(ObExecContext &ctx, ObCallProcedureStmt &stmt)
 {

@@ -340,6 +340,31 @@ pub enum StandaloneRoutineKind {
     Function,
 }
 
+pub struct RoutineDefinitionSyntax<'a> {
+    pub kind: StandaloneRoutineKind,
+    pub name: &'a Node,
+    pub definer: Option<crate::AccountIdentity<'a>>,
+    pub returns: Option<&'a Node>,
+    pub if_not_exists: bool,
+}
+
+impl Node {
+    pub fn create_routine(&self) -> Option<RoutineDefinitionSyntax<'_>> {
+        let kind = match self.kind {
+            Kind::CreateProcedure => StandaloneRoutineKind::Procedure,
+            Kind::CreateFunction => StandaloneRoutineKind::Function,
+            _ => return None,
+        };
+        Some(RoutineDefinitionSyntax {
+            kind,
+            name: routine_name(self),
+            definer: routine_has_definer(self).then(|| crate::access::account_identity(routine_definer(self))),
+            returns: (kind == StandaloneRoutineKind::Function).then(|| routine_return_type(self)),
+            if_not_exists: routine_if_not_exists(self),
+        })
+    }
+}
+
 pub enum RoutineCharacteristic<'a> {
     SecurityInvoker(bool),
     Comment(&'a [u8]),
@@ -391,11 +416,11 @@ impl Node {
     }
 }
 
-pub(crate) fn routine_has_definer(node: &Node) -> bool {
+fn routine_has_definer(node: &Node) -> bool {
     node.children[0].kind != Kind::Missing
 }
 
-pub(crate) fn routine_definer(node: &Node) -> &Node {
+fn routine_definer(node: &Node) -> &Node {
     &node.children[0]
 }
 
@@ -411,7 +436,7 @@ pub(crate) fn routine_return_type(node: &Node) -> &Node {
     &node.children[3]
 }
 
-pub(crate) fn routine_if_not_exists(node: &Node) -> bool {
+fn routine_if_not_exists(node: &Node) -> bool {
     node.value != 0
 }
 

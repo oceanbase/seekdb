@@ -32,6 +32,11 @@ class ObRoutineParam;
 }
 namespace sql
 {
+namespace command
+{
+struct RoutineDefinitionAdapter;
+}
+
 class ObCreateRoutineResolver: public ObDDLResolver
 {
 public:
@@ -44,15 +49,15 @@ public:
   int resolve(const peg::Node &parse_tree);
 
 private:
-  int resolve_impl(const peg::Node &command, obcall::ObCreateRoutineArg *crt_routine_arg);
+  friend struct command::RoutineDefinitionAdapter;
   int resolve_sp_body(const peg::Node *parse_node, share::schema::ObRoutineInfo &routine_info);
   int check_dup_routine_param(const common::ObIArray<share::schema::ObRoutineParam*> &params,
                               const common::ObString &param_name);
-  int create_routine_arg(obcall::ObCreateRoutineArg *&crt_routine_arg);
   int set_routine_info(const share::schema::ObRoutineType &type,
                        share::schema::ObRoutineInfo &routine_info);
   int analyze_router_sql(obcall::ObCreateRoutineArg *crt_routine_arg);
-  int resolve_sp_definer(const peg::Node *parse_node, share::schema::ObRoutineInfo &routine_info);
+  int store_definer(const common::ObString &username, const common::ObString &host, bool explicitly_named,
+      share::schema::ObRoutineInfo &routine);
   int resolve_sp_name(const peg::Node *parse_node, obcall::ObCreateRoutineArg *crt_routine_arg);
   int resolve_ret_type(const peg::Node *ret_type_node, share::schema::ObRoutineInfo &func_info);
   int resolve_param_list(rust::Slice<const peg::Node> param_list, obcall::ObCreateRoutineArg &crt_routine_arg);

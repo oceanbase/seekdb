@@ -50,6 +50,10 @@ use crate::index_drop::{self, DropIndex, DropIndexCatalog, DropIndexFacts};
 use crate::recycle_objects::{
     self, RecycleBatch, RecycleCatalog, RecycleService, RecycledType, ResolvedRecycleName,
 };
+use crate::routine_definition::{
+    BindError as RoutineDefinitionError, CreateRoutine, RoutineActor, RoutineCreationService,
+    RoutineDefiner, RoutineDefinitionCapability, RoutineOutcome, RoutineSubmission,
+};
 use crate::routine_mutation::{
     BindError as RoutineBindError, RoutineCatalog, RoutineMutation, RoutineMutationService,
     RoutineName, RoutineTarget,
@@ -112,6 +116,39 @@ mod ffi {
     struct TaskWaitResult {
         status: TaskWaitStatus,
         session_error: i32,
+    }
+
+    enum RoutineDefinitionStatus {
+        Bound,
+        WrongStatement,
+        ServiceError,
+        DefinerDenied,
+    }
+
+    struct RoutineActorFact {
+        code: i32,
+        username: Vec<u8>,
+        host: Vec<u8>,
+        superuser: bool,
+        internal: bool,
+    }
+
+    struct RoutineDefinerInput<'a> {
+        username: &'a [u8],
+        host: &'a [u8],
+        explicitly_named: bool,
+    }
+
+    enum RoutinePart {
+        Body,
+        ReturnType,
+        ParametersAndCharacteristics,
+        Dependencies,
+    }
+
+    struct RoutineCreateResult {
+        code: i32,
+        already_exists: bool,
     }
 
     enum RoutineMutationStatus {
@@ -919,6 +956,26 @@ mod ffi {
         fn ddl_runtime_stopping(ctx: &DdlWaitAdapter) -> bool;
         fn pause_ddl_poll(interval_us: u64);
 
+        type RoutineDefinitionAdapter;
+        fn begin_routine_definition(ctx: Pin<&mut RoutineDefinitionAdapter>) -> RoutineActorFact;
+        fn prepare_routine_header(
+            ctx: Pin<&mut RoutineDefinitionAdapter>,
+            kind: RoutineKind,
+            name: &Node,
+            definer: RoutineDefinerInput<'_>,
+            internal: bool,
+        ) -> i32;
+        fn enter_routine_database(ctx: Pin<&mut RoutineDefinitionAdapter>) -> i32;
+        fn compile_routine_part(
+            ctx: Pin<&mut RoutineDefinitionAdapter>,
+            part: RoutinePart,
+            syntax: &Node,
+        ) -> i32;
+        fn restore_routine_database(ctx: Pin<&mut RoutineDefinitionAdapter>) -> i32;
+
+        type RoutineCreationAdapter;
+        fn publish_routine(ctx: Pin<&mut RoutineCreationAdapter>) -> RoutineCreateResult;
+
         type RoutineCatalogAdapter;
         fn read_routine_target(
             ctx: Pin<&mut RoutineCatalogAdapter>,
@@ -1100,6 +1157,18 @@ mod ffi {
     }
 
     extern "Rust" {
+        type RoutineDefinitionBinding;
+        fn bind_create_routine(
+            statement: &Node,
+            ctx: Pin<&mut RoutineDefinitionAdapter>,
+        ) -> Box<RoutineDefinitionBinding>;
+        fn routine_definition_status(self: &RoutineDefinitionBinding) -> RoutineDefinitionStatus;
+        fn routine_definition_code(self: &RoutineDefinitionBinding) -> i32;
+        fn execute_create_routine(
+            self: &RoutineDefinitionBinding,
+            ctx: Pin<&mut RoutineCreationAdapter>,
+        ) -> RoutineCreateResult;
+
         type RoutineMutationBinding;
         fn bind_routine_mutation(
             statement: &Node,
@@ -3539,6 +3608,154 @@ impl RoutineMutationBinding {
                 .err()
                 .unwrap_or(0),
             _ => ERR_UNEXPECTED,
+        }
+    }
+}
+
+struct RoutineDefinitionWire<'a, 'statement> {
+    ctx: Pin<&'a mut ffi::RoutineDefinitionAdapter>,
+    statement: &'statement Node,
+}
+
+impl RoutineDefinitionCapability for RoutineDefinitionWire<'_, '_> {
+    type Error = i32;
+
+    fn begin(&mut self) -> Result<RoutineActor, i32> {
+        let actor = ffi::begin_routine_definition(self.ctx.as_mut());
+        service_result(actor.code)?;
+        Ok(RoutineActor {
+            username: actor.username.into_boxed_slice(),
+            host: actor.host.into_boxed_slice(),
+            superuser: actor.superuser,
+            internal: actor.internal,
+        })
+    }
+
+    fn bind_header(
+        &mut self,
+        kind: StandaloneRoutineKind,
+        name: &Node,
+        definer: RoutineDefiner<'_>,
+        internal: bool,
+    ) -> Result<(), i32> {
+        service_result(ffi::prepare_routine_header(
+            self.ctx.as_mut(),
+            kind.into(),
+            name,
+            ffi::RoutineDefinerInput {
+                username: definer.username,
+                host: definer.host,
+                explicitly_named: definer.explicitly_named,
+            },
+            internal,
+        ))
+    }
+
+    fn enter_definition_database(&mut self) -> Result<(), i32> {
+        service_result(ffi::enter_routine_database(self.ctx.as_mut()))
+    }
+
+    fn store_body_source(&mut self) -> Result<(), i32> {
+        service_result(ffi::compile_routine_part(
+            self.ctx.as_mut(),
+            ffi::RoutinePart::Body,
+            self.statement,
+        ))
+    }
+
+    fn compile_return_type(&mut self, datatype: &Node) -> Result<(), i32> {
+        service_result(ffi::compile_routine_part(
+            self.ctx.as_mut(),
+            ffi::RoutinePart::ReturnType,
+            datatype,
+        ))
+    }
+
+    fn compile_parameters_and_characteristics(&mut self) -> Result<(), i32> {
+        service_result(ffi::compile_routine_part(
+            self.ctx.as_mut(),
+            ffi::RoutinePart::ParametersAndCharacteristics,
+            self.statement,
+        ))
+    }
+
+    fn analyze_body_dependencies(&mut self) -> Result<(), i32> {
+        service_result(ffi::compile_routine_part(
+            self.ctx.as_mut(),
+            ffi::RoutinePart::Dependencies,
+            self.statement,
+        ))
+    }
+
+    fn restore_database(&mut self) -> Result<(), i32> {
+        service_result(ffi::restore_routine_database(self.ctx.as_mut()))
+    }
+}
+
+struct RoutineCreationWire<'a>(Pin<&'a mut ffi::RoutineCreationAdapter>);
+
+impl RoutineCreationService for RoutineCreationWire<'_> {
+    type Error = i32;
+
+    fn submit(&mut self) -> RoutineSubmission<i32> {
+        let result = ffi::publish_routine(self.0.as_mut());
+        if result.already_exists {
+            RoutineSubmission::AlreadyExists(result.code)
+        } else if result.code == 0 {
+            RoutineSubmission::Created
+        } else {
+            RoutineSubmission::Failed(result.code)
+        }
+    }
+}
+
+struct RoutineDefinitionBinding(Result<Option<CreateRoutine>, RoutineDefinitionError<i32>>);
+
+fn bind_create_routine(
+    statement: &Node,
+    ctx: Pin<&mut ffi::RoutineDefinitionAdapter>,
+) -> Box<RoutineDefinitionBinding> {
+    Box::new(RoutineDefinitionBinding(CreateRoutine::bind(
+        statement,
+        &mut RoutineDefinitionWire { ctx, statement },
+    )))
+}
+
+impl RoutineDefinitionBinding {
+    fn routine_definition_status(&self) -> ffi::RoutineDefinitionStatus {
+        use ffi::RoutineDefinitionStatus as Status;
+        match self.0 {
+            Ok(Some(_)) => Status::Bound,
+            Ok(None) => Status::WrongStatement,
+            Err(RoutineDefinitionError::Capability(_)) => Status::ServiceError,
+            Err(RoutineDefinitionError::DefinerDenied) => Status::DefinerDenied,
+        }
+    }
+
+    fn routine_definition_code(&self) -> i32 {
+        match self.0 {
+            Err(RoutineDefinitionError::Capability(code)) => code,
+            _ => ERR_UNEXPECTED,
+        }
+    }
+
+    fn execute_create_routine(
+        &self,
+        ctx: Pin<&mut ffi::RoutineCreationAdapter>,
+    ) -> ffi::RoutineCreateResult {
+        let result = match &self.0 {
+            Ok(Some(command)) => command.execute(&mut RoutineCreationWire(ctx)),
+            _ => Err(ERR_UNEXPECTED),
+        };
+        match result {
+            Ok(outcome) => ffi::RoutineCreateResult {
+                code: 0,
+                already_exists: matches!(outcome, RoutineOutcome::Existing),
+            },
+            Err(code) => ffi::RoutineCreateResult {
+                code,
+                already_exists: false,
+            },
         }
     }
 }

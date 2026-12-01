@@ -58,6 +58,20 @@ int32_t build_index_schema(IndexDefinitionAdapter &ctx, const peg::Node &stateme
     IndexBuildLayout layout) noexcept;
 
 enum class RoutineKind : uint8_t;
+enum class RoutinePart : uint8_t;
+struct RoutineDefinitionAdapter;
+struct RoutineActorFact;
+struct RoutineDefinerInput;
+RoutineActorFact begin_routine_definition(RoutineDefinitionAdapter &ctx) noexcept;
+int32_t prepare_routine_header(RoutineDefinitionAdapter &ctx, RoutineKind kind, const peg::Node &name,
+    RoutineDefinerInput definer, bool internal) noexcept;
+int32_t enter_routine_database(RoutineDefinitionAdapter &ctx) noexcept;
+int32_t compile_routine_part(RoutineDefinitionAdapter &ctx, RoutinePart part, const peg::Node &syntax) noexcept;
+int32_t restore_routine_database(RoutineDefinitionAdapter &ctx) noexcept;
+struct RoutineCreationAdapter;
+struct RoutineCreateResult;
+RoutineCreateResult publish_routine(RoutineCreationAdapter &ctx) noexcept;
+
 struct RoutineCatalogAdapter;
 struct RoutineTargetFact;
 struct RoutineChange;

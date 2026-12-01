@@ -2084,12 +2084,9 @@ pub(crate) mod ffi {
         fn trigger_if_not_exists(node: &Node) -> bool;
         fn trigger_if_exists(node: &Node) -> bool;
         fn routine_name(node: &Node) -> &Node;
-        fn routine_has_definer(node: &Node) -> bool;
-        fn routine_definer(node: &Node) -> &Node;
         fn routine_body(node: &Node) -> &Node;
         fn routine_parameters(node: &Node) -> &[Node];
         fn routine_return_type(node: &Node) -> &Node;
-        fn routine_if_not_exists(node: &Node) -> bool;
         fn package_definition(node: &Node) -> &Node;
         fn package_name(node: &Node) -> &Node;
         fn package_has_end_name(node: &Node) -> bool;
@@ -2758,7 +2755,7 @@ use crate::command::{
 
 use crate::routine::{
     package_definition, package_drop_body, package_end_name, package_has_end_name, package_name,
-    package_replace, routine_body, routine_definer, routine_has_definer, routine_if_not_exists, routine_name, routine_parameters, routine_return_type,
+    package_replace, routine_body, routine_name, routine_parameters, routine_return_type,
 };
 
 use crate::routine::{

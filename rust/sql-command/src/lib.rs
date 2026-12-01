@@ -24,6 +24,7 @@ pub mod index_build;
 pub mod index_definition;
 pub mod index_drop;
 pub mod recycle_objects;
+pub mod routine_definition;
 pub mod routine_mutation;
 pub mod storage_admin;
 pub mod table_comparison;

@@ -15,6 +15,7 @@
  */
 
 #define USING_LOG_PREFIX SQL_RESV
+#include "rust/sql_command.h"
 #include "ob_create_routine_resolver.h"
 #include "ob_create_routine_stmt.h"
 #include "sql/pl/ob_pl_router.h"
@@ -38,19 +39,6 @@ int ObCreateRoutineResolver::check_dup_routine_param(const ObIArray<ObRoutinePar
       LOG_USER_ERROR(OB_ERR_SP_DUP_PARAM, param_name.length(), param_name.ptr());
       break;
     }
-  }
-  return ret;
-}
-
-int ObCreateRoutineResolver::create_routine_arg(obcall::ObCreateRoutineArg *&crt_routine_arg)
-{
-  int ret = OB_SUCCESS;
-  ObCreateRoutineStmt *crt_routine_stmt = NULL;
-  crt_routine_arg = NULL;
-  if (OB_ISNULL(crt_routine_stmt = create_stmt<ObCreateRoutineStmt>())) {
-    ret = OB_ALLOCATE_MEMORY_FAILED;
-  } else {
-    crt_routine_arg = &(crt_routine_stmt->get_routine_arg());
   }
   return ret;
 }
@@ -101,80 +89,26 @@ int ObCreateRoutineResolver::analyze_router_sql(obcall::ObCreateRoutineArg *crt_
   return ret;
 }
 
-int ObCreateRoutineResolver::resolve_sp_definer(const peg::Node *parse_node,
-                                                ObRoutineInfo &routine_info)
+int ObCreateRoutineResolver::store_definer(const ObString &username, const ObString &host,
+    bool explicitly_named, ObRoutineInfo &routine)
 {
   int ret = OB_SUCCESS;
-  CK(OB_NOT_NULL(schema_checker_));
-  CK(OB_NOT_NULL(schema_checker_->get_schema_guard()));
-  CK(OB_NOT_NULL(session_info_));
-  CK(OB_NOT_NULL(allocator_));
-  ObString user_name, host_name;
-  ObString cur_user_name, cur_host_name;
-  cur_user_name = session_info_->get_user_name();
-  cur_host_name = session_info_->get_host_name();
-  if (OB_NOT_NULL(parse_node)) {
-    CK(peg::NodeKind::UserHost == parse_node->kind());
-    if (OB_SUCC(ret)) {
-      const auto account = peg::account_identity(*parse_node);
-      user_name = syntax_text(account.name);
-      {
-        // Need to distinguish between current_user and "current_user", the former needs to obtain the current user and host, the latter exists as a username
-        if (0 == user_name.case_compare("current_user") && peg::AccountNameForm::Identifier == account.name_form) {
-          user_name = cur_user_name;
-          host_name = cur_host_name;
-        } else if (user_name != cur_user_name && !session_info_->has_user_super_privilege()) {
-          ret = OB_ERR_NO_PRIVILEGE;
-          LOG_WARN("no privilege", K(ret));
-        } else if (!account.has_host) {
-          // Need to check if the current user has superuser permissions or set user id permissions, if permissions are ok, then host is %
-          if (session_info_->has_user_super_privilege()) {
-            host_name.assign_ptr("%", 1);
-          } else if (user_name == cur_user_name) {
-            host_name = cur_host_name;
-          } else {
-            ret = OB_ERR_NO_PRIVILEGE;
-            LOG_WARN("no privilege", K(ret));
-          }
-        } else {
-          host_name = syntax_text(account.host);
-          // Explicitly specify host as %, requires the current user to have superuser permissions or set user id permission
-          if (user_name == cur_user_name && host_name == cur_host_name) {
-            // do nothing
-          } else if (0 == host_name.case_compare("%") && !session_info_->has_user_super_privilege()) {
-            ret = OB_ERR_NO_PRIVILEGE;
-            LOG_WARN("no privilege", K(ret));
-          }
-        }
-        if (OB_SUCC(ret)) {
-          // Check if user@host is in the mysql.user table
-          const ObUserInfo* user_info = nullptr;
-          if (OB_FAIL(schema_checker_->get_schema_guard()->get_user_info(user_name,
-                                                                         host_name,
-                                                                         user_info))) {
-          } else if (OB_ISNULL(user_info)) {
-            LOG_USER_WARN(OB_ERR_USER_NOT_EXIST, user_name.length(), user_name.ptr());
-            ObPL::insert_error_msg(OB_ERR_USER_NOT_EXIST);
-            ret = OB_SUCCESS;
-          }
-        }
-      }
+  if (explicitly_named) {
+    const ObUserInfo *user = nullptr;
+    if (OB_FAIL(schema_checker_->get_schema_guard()->get_user_info(username, host, user))) {
+    } else if (OB_ISNULL(user)) {
+      LOG_USER_WARN(OB_ERR_USER_NOT_EXIST, username.length(), username.ptr());
+      ObPL::insert_error_msg(OB_ERR_USER_NOT_EXIST);
     }
-  } else {
-    // Do not specify definer, default to current user and host
-    user_name = cur_user_name;
-    host_name = cur_host_name;
   }
   if (OB_SUCC(ret)) {
-    // user@host as a whole is stored in the priv_user field
-    char tmp_buf[common::OB_MAX_USER_NAME_LENGTH + common::OB_MAX_HOST_NAME_LENGTH + 2] = {};
-    snprintf(tmp_buf, sizeof(tmp_buf), "%.*s@%.*s", user_name.length(), user_name.ptr(),
-                                                    host_name.length(), host_name.ptr());
-
-    ObString priv_user(tmp_buf);
+    char text[OB_MAX_USER_NAME_LENGTH + OB_MAX_HOST_NAME_LENGTH + 2] = {};
+    snprintf(text, sizeof(text), "%.*s@%.*s", username.length(), username.ptr(), host.length(), host.ptr());
+    ObString qualified(text);
     if (OB_FAIL(ObSQLUtils::convert_sql_text_to_schema_for_storing(
-              *allocator_, session_info_->get_dtc_params(), priv_user))) {
-    } else if (OB_FAIL(routine_info.set_priv_user(priv_user))) {
+        *allocator_, session_info_->get_dtc_params(), qualified))) {
+    } else {
+      ret = routine.set_priv_user(qualified);
     }
   }
   return ret;
@@ -578,103 +512,199 @@ int ObCreateRoutineResolver::resolve_ret_type(const peg::Node *ret_type_node,
 
 
 
-int ObCreateRoutineResolver::resolve_impl(const peg::Node &command,
-                                            obcall::ObCreateRoutineArg *crt_routine_arg)
+ObCreateRoutineStmt::ObCreateRoutineStmt(common::ObIAllocator *name_pool)
+    : ObDDLStmt(name_pool, stmt::T_CREATE_ROUTINE)
+{}
+
+ObCreateRoutineStmt::ObCreateRoutineStmt() : ObDDLStmt(stmt::T_CREATE_ROUTINE)
+{}
+
+ObCreateRoutineStmt::~ObCreateRoutineStmt() = default;
+
+void ObCreateRoutineStmt::set_binding(rust::Box<command::RoutineDefinitionBinding> binding)
+{
+  binding_.emplace(std::move(binding));
+}
+
+const command::RoutineDefinitionBinding *ObCreateRoutineStmt::binding() const
+{
+  return binding_ ? &**binding_ : nullptr;
+}
+
+namespace command
+{
+struct RoutineDefinitionAdapter
+{
+  ObCreateRoutineResolver &resolver;
+  ObCreateRoutineStmt *statement = nullptr;
+  ObSqlString previous_database{};
+  uint64_t previous_database_id = OB_INVALID_ID;
+  bool switched_database = false;
+
+  RoutineActorFact begin();
+  int bind_header(RoutineKind kind, const peg::Node &name, RoutineDefinerInput definer, bool internal);
+  int enter_database();
+  int compile(RoutinePart part, const peg::Node &syntax);
+  int restore_database();
+};
+
+static rust::Vec<uint8_t> routine_actor_bytes(const ObString &text)
+{
+  rust::Vec<uint8_t> result;
+  result.reserve(text.length());
+  for (const uint8_t byte : sql_bytes(text)) {
+    result.push_back(byte);
+  }
+  return result;
+}
+
+RoutineActorFact RoutineDefinitionAdapter::begin()
+{
+  RoutineActorFact actor{};
+  if (OB_ISNULL(statement = resolver.create_stmt<ObCreateRoutineStmt>())) {
+    actor.code = OB_ALLOCATE_MEMORY_FAILED;
+  } else if (OB_ISNULL(resolver.session_info_) || OB_ISNULL(resolver.allocator_) ||
+             OB_ISNULL(resolver.schema_checker_) || OB_ISNULL(resolver.schema_checker_->get_schema_guard())) {
+    actor.code = OB_ERR_UNEXPECTED;
+  } else {
+    const auto &session = *resolver.session_info_;
+    actor.username = routine_actor_bytes(session.get_user_name());
+    actor.host = routine_actor_bytes(session.get_host_name());
+    actor.superuser = session.has_user_super_privilege();
+    actor.internal = session.is_inner();
+  }
+  return actor;
+}
+
+int RoutineDefinitionAdapter::bind_header(RoutineKind kind, const peg::Node &name, RoutineDefinerInput definer,
+    bool internal)
 {
   int ret = OB_SUCCESS;
-  const ObRoutineType routine_type = command.kind() == peg::NodeKind::CreateFunction
-      ? ROUTINE_FUNCTION_TYPE : ROUTINE_PROCEDURE_TYPE;
-  const peg::Node *sp_definer_node = peg::routine_has_definer(command) ? &peg::routine_definer(command) : nullptr;
-  const peg::Node *name_node = &peg::routine_name(command);
-  const peg::Node *body_node = &peg::routine_body(command);
-  bool need_reset_default_database = false;
-  uint64_t old_database_id = OB_INVALID_ID;
-  ObSqlString old_database_name;
-  CK(OB_NOT_NULL(session_info_), OB_NOT_NULL(allocator_), OB_NOT_NULL(schema_checker_));
-  CK (INVALID_ROUTINE_TYPE != routine_type);
+  auto &request = statement->get_routine_arg();
+  request.is_or_replace_ = internal;
+  const auto type = kind == RoutineKind::Function ? ROUTINE_FUNCTION_TYPE : ROUTINE_PROCEDURE_TYPE;
+  if (OB_FAIL(resolver.store_definer(syntax_text(definer.username), syntax_text(definer.host),
+      definer.explicitly_named, request.routine_info_))) {
+  } else if (OB_FAIL(resolver.resolve_sp_name(&name, &request))) {
+  } else if (OB_FAIL(resolver.set_routine_info(type, request.routine_info_))) {
+  }
+  return ret;
+}
 
-  OZ(resolve_sp_definer(sp_definer_node, crt_routine_arg->routine_info_));
-  OZ (resolve_sp_name(name_node, crt_routine_arg));
-  OZ (set_routine_info(routine_type, crt_routine_arg->routine_info_));
-
-  if (OB_SUCC(ret)) {
-    uint64_t database_id = OB_INVALID_ID;
-    const share::schema::ObDatabaseSchema *database_schema = NULL;
-    OZ (schema_checker_->get_schema_guard()->get_database_id(crt_routine_arg->db_name_,
-                                                             database_id));
-    OZ (schema_checker_->get_schema_guard()->get_database_schema(
-                                                                 database_id, database_schema));
-    if (OB_FAIL(ret) || OB_ISNULL(database_schema)) {
-      ret = OB_ERR_BAD_DATABASE;
-      LOG_USER_ERROR(OB_ERR_BAD_DATABASE, crt_routine_arg->db_name_.length(), crt_routine_arg->db_name_.ptr());
-    }
-    if (OB_FAIL(ret)) {
-    }else if (database_schema->get_database_name_str() != session_info_->get_database_name()) {
-      OZ (old_database_name.append(session_info_->get_database_name()));
-      OX (old_database_id = session_info_->get_database_id());
-      OZ (session_info_->set_default_database(database_schema->get_database_name_str()));
-      OX (session_info_->set_database_id(database_id));
-      OX (crt_routine_arg->routine_info_.set_database_id(database_id));
-      OX (need_reset_default_database = true);
+int RoutineDefinitionAdapter::enter_database()
+{
+  int ret = OB_SUCCESS;
+  auto &request = statement->get_routine_arg();
+  uint64_t database_id = OB_INVALID_ID;
+  const ObDatabaseSchema *database = nullptr;
+  auto &guard = *resolver.schema_checker_->get_schema_guard();
+  auto &session = *resolver.session_info_;
+  if (OB_FAIL(guard.get_database_id(request.db_name_, database_id)) ||
+      OB_FAIL(guard.get_database_schema(database_id, database)) || OB_ISNULL(database)) {
+    ret = OB_ERR_BAD_DATABASE;
+    LOG_USER_ERROR(OB_ERR_BAD_DATABASE, request.db_name_.length(), request.db_name_.ptr());
+  } else if (database->get_database_name_str() != session.get_database_name()) {
+    if (OB_FAIL(previous_database.append(session.get_database_name()))) {
+    } else if (FALSE_IT(previous_database_id = session.get_database_id())) {
+    } else if (OB_FAIL(session.set_default_database(database->get_database_name_str()))) {
     } else {
-      OX (crt_routine_arg->routine_info_.set_database_id(database_id));
+      session.set_database_id(database_id);
+      request.routine_info_.set_database_id(database_id);
+      switched_database = true;
     }
-  }
-  OZ (resolve_sp_body(&command, crt_routine_arg->routine_info_));
-  if (OB_SUCC(ret) && ROUTINE_FUNCTION_TYPE == routine_type) {
-    OZ (resolve_ret_type(&peg::routine_return_type(command), crt_routine_arg->routine_info_));
-  }
-  OZ (resolve_param_list(peg::routine_parameters(command), *crt_routine_arg));
-  OZ (resolve_clause_list(peg::routine_characteristics(command), crt_routine_arg->routine_info_));
-  CK (OB_NOT_NULL(body_node));
-  if (OB_FAIL(ret)) {
   } else {
-    OZ (analyze_router_sql(crt_routine_arg));
+    request.routine_info_.set_database_id(database_id);
   }
-  if (need_reset_default_database) {
-    int tmp_ret = OB_SUCCESS;
-    if (OB_SUCCESS != (tmp_ret = session_info_->set_default_database(old_database_name.string()))) {
-      ret = OB_SUCCESS == ret ? tmp_ret : ret; // Do not overwrite error code
-      LOG_ERROR("failed to reset default database", K(ret), K(tmp_ret), K(old_database_name));
+  return ret;
+}
+
+int RoutineDefinitionAdapter::compile(RoutinePart part, const peg::Node &syntax)
+{
+  auto &request = statement->get_routine_arg();
+  switch (part) {
+    case RoutinePart::Body:
+      return resolver.resolve_sp_body(&syntax, request.routine_info_);
+    case RoutinePart::ReturnType:
+      return resolver.resolve_ret_type(&syntax, request.routine_info_);
+    case RoutinePart::ParametersAndCharacteristics: {
+      int ret = resolver.resolve_param_list(peg::routine_parameters(syntax), request);
+      if (OB_SUCC(ret)) {
+        ret = resolver.resolve_clause_list(peg::routine_characteristics(syntax), request.routine_info_);
+      }
+      return ret;
+    }
+    case RoutinePart::Dependencies:
+      return resolver.analyze_router_sql(&request);
+  }
+  return OB_ERR_UNEXPECTED;
+}
+
+int RoutineDefinitionAdapter::restore_database()
+{
+  int ret = OB_SUCCESS;
+  if (switched_database) {
+    if (OB_FAIL(resolver.session_info_->set_default_database(previous_database.string()))) {
+      LOG_ERROR("failed to reset default database", K(ret), K(previous_database));
     } else {
-      session_info_->set_database_id(old_database_id);
+      resolver.session_info_->set_database_id(previous_database_id);
     }
   }
   return ret;
 }
 
+RoutineActorFact begin_routine_definition(RoutineDefinitionAdapter &ctx) noexcept
+{
+  return ctx.begin();
+}
 
+int32_t prepare_routine_header(RoutineDefinitionAdapter &ctx, RoutineKind kind, const peg::Node &name,
+    RoutineDefinerInput definer, bool internal) noexcept
+{
+  return ctx.bind_header(kind, name, definer, internal);
+}
 
-int ObCreateRoutineResolver::resolve(const peg::Node &parse_tree)
+int32_t enter_routine_database(RoutineDefinitionAdapter &ctx) noexcept
+{
+  return ctx.enter_database();
+}
+
+int32_t compile_routine_part(RoutineDefinitionAdapter &ctx, RoutinePart part, const peg::Node &syntax) noexcept
+{
+  return ctx.compile(part, syntax);
+}
+
+int32_t restore_routine_database(RoutineDefinitionAdapter &ctx) noexcept
+{
+  return ctx.restore_database();
+}
+} // namespace command
+
+int ObCreateRoutineResolver::resolve(const peg::Node &statement)
 {
   int ret = OB_SUCCESS;
-  obcall::ObCreateRoutineArg *crt_routine_arg = nullptr;
-  if (OB_NOT_NULL(get_basic_stmt())) {
-    // basic stmt would be set externally in alter routine
-    OX (crt_routine_arg = &(static_cast<ObCreateRoutineStmt *>(get_basic_stmt())->get_routine_arg()));
-  } else {
-    OZ (create_routine_arg(crt_routine_arg));
-  }
-  if (OB_SUCC(ret) && OB_ISNULL(crt_routine_arg)) {
-    ret = OB_ALLOCATE_MEMORY_FAILED;
-  }
-  if (OB_SUCC(ret)) {
-    crt_routine_arg->is_or_replace_ = session_info_->is_inner();
-    OZ (resolve_impl(parse_tree, crt_routine_arg));
-    OX (crt_routine_arg->with_if_not_exist_ = peg::routine_if_not_exists(parse_tree));
-  }
-  if (OB_SUCC(ret)) {
-    ObErrorInfo &error_info = crt_routine_arg->error_info_;
-    ObRoutineInfo &routine_info = crt_routine_arg->routine_info_;
-    error_info.collect_error_info(&routine_info);
+  command::RoutineDefinitionAdapter adapter{*this};
+  auto binding = command::bind_create_routine(statement, adapter);
+  using Status = command::RoutineDefinitionStatus;
+  switch (binding->routine_definition_status()) {
+    case Status::Bound: {
+      auto &request = adapter.statement->get_routine_arg();
+      request.error_info_.collect_error_info(&request.routine_info_);
+      adapter.statement->set_binding(std::move(binding));
+      break;
+    }
+    case Status::WrongStatement:
+      ret = OB_INVALID_ARGUMENT;
+      break;
+    case Status::ServiceError:
+      ret = binding->routine_definition_code();
+      break;
+    case Status::DefinerDenied:
+      ret = OB_ERR_NO_PRIVILEGE;
+      LOG_WARN("no privilege", K(ret));
+      break;
   }
   return ret;
 }
 
-
-
-
-
-
-}
-}
+} // namespace sql
+} // namespace oceanbase
