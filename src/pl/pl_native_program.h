@@ -1,0 +1,98 @@
+/*
+ * Copyright (c) 2026 OceanBase.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+#pragma once
+
+#include "ob_pl.h"
+#include "rust/pl_runtime.h"
+
+#include <utility>
+#include <variant>
+#include <vector>
+
+namespace oceanbase::pl
+{
+struct NativeBinding
+{
+  common::ObObjMeta meta_;
+  common::ObAccuracy accuracy_;
+};
+
+struct NativeSql
+{
+  common::ObString text_;
+  common::ObString prepared_text_;
+  sql::stmt::StmtType kind_;
+  std::vector<common::ObDataType> output_types_;
+};
+
+struct NativeCall
+{
+  struct Output
+  {
+    int64_t argument_;
+    int64_t slot_;
+  };
+
+  uint64_t routine_id_;
+  std::vector<Output> outputs_;
+};
+
+struct NativeSignal
+{
+  const char *sqlstate_;
+  int64_t errno_expression_;
+  int64_t message_expression_;
+};
+
+struct NativeCursor
+{
+  size_t slot_;
+  runtime::StatementOp action_;
+  common::ObString sql_;
+  common::ObString prepared_sql_;
+  bool for_update_;
+  bool hidden_rowid_;
+  std::vector<common::ObDataType> output_types_;
+};
+
+struct NativeCommand
+{
+  std::variant<NativeSql, NativeCall, NativeSignal, NativeCursor> operation_;
+  std::vector<NativeBinding> bind_types_;
+};
+
+struct NativeRoutine
+{
+  NativeRoutine(rust::Box<runtime::PreparedRoutine> &&program,
+                rust::Vec<size_t> &&outputs,
+                std::vector<NativeCommand> &&commands,
+                bool has_handlers,
+                size_t cursor_slots)
+    : program_(std::move(program)), outputs_(std::move(outputs)), commands_(std::move(commands)),
+      has_handlers_(has_handlers), cursor_slots_(cursor_slots)
+  {}
+
+  rust::Box<runtime::PreparedRoutine> program_;
+  rust::Vec<size_t> outputs_;
+  std::vector<NativeCommand> commands_;
+  bool has_handlers_;
+  size_t cursor_slots_;
+};
+
+NativeRoutine *prepare_native_routine(ObPLFunction &function, ObPLStmtBlock *body);
+
+} // namespace oceanbase::pl

@@ -44,6 +44,7 @@ cc_library(
     deps = [
         ":pl_interface",
         "//rust:config_headers",
+        "//rust:pl_runtime_headers",
         "//src/oblib:oblib_foundation",
         "//src/sql:sql_runtime_interface",
     ],
