@@ -98,17 +98,14 @@ public:
     const auto &variables = function_.get_variables();
     const auto type = function_.get_proc_type();
     const bool package_routine = !trigger_body_ && (type == PACKAGE_PROCEDURE || type == PACKAGE_FUNCTION);
-    if (package_routine
-        && (body == nullptr || body->get_stmts().count() != 1
-            || body->get_stmts().at(0) == nullptr || body->get_stmts().at(0)->get_type() != PL_INTERFACE)) {
-      return nullptr;
-    }
+    const bool interface_body = package_routine && body != nullptr && body->get_stmts().count() == 1
+        && body->get_stmts().at(0) != nullptr && body->get_stmts().at(0)->get_type() == PL_INTERFACE;
     if ((type == STANDALONE_FUNCTION || type == PACKAGE_FUNCTION)
-        && !supported_slot_type(function_.get_ret_type(), !package_routine)) {
+        && !supported_slot_type(function_.get_ret_type(), !interface_body)) {
       return nullptr;
     }
     for (int64_t slot = 0; slot < variables.count(); ++slot) {
-      if (!supported_slot_type(variables.at(slot), !package_routine)
+      if (!supported_slot_type(variables.at(slot), !interface_body)
           && !(trigger_body_ && is_trigger_row_argument(function_, slot))
           && !(slot >= function_.get_arg_count() && variables.at(slot).is_cursor_type())) {
         LOG_TRACE("PL slot needs legacy type handling", K(slot), "type", variables.at(slot));
