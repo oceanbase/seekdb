@@ -199,12 +199,22 @@ impl Node {
     pub fn as_text(&self) -> &[u8] { self.text.as_bytes() }
     pub fn span(&self) -> ffi::Span { ffi::Span { start: self.start, end: self.end } }
 
-    pub fn literal(&self) -> Option<ffi::ExpressionLiteral<'_>> {
+    fn unparenthesized(&self) -> &Self {
         let mut node = self;
         while node.kind == Kind::Parenthesized {
             node = crate::expression::parenthesized_expression(node);
         }
+        node
+    }
+
+    pub fn literal(&self) -> Option<ffi::ExpressionLiteral<'_>> {
+        let node = self.unparenthesized();
         crate::expression::is_literal(node).then(|| crate::expression::expression_literal(node))
+    }
+
+    pub fn column_path(&self) -> Option<&[Self]> {
+        let node = self.unparenthesized();
+        (node.kind == Kind::Column && !node.is_wildcard()).then(|| crate::query::name_parts(node))
     }
 
     fn reads_user_variable(&self) -> bool {

@@ -12,29 +12,87 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::{bind_query, Expression, QueryContext};
+use crate::{
+    bind_query,
+    catalog::{CatalogSnapshot, Column, ColumnType, IntegerType, RelationLookup, Table, TableName},
+    integral_literal_precision, BindError, Expression, QueryContext,
+};
 
 #[cxx::bridge(namespace = "oceanbase::sql::binding")]
 mod ffi {
-    enum ConstantKind {
+    enum ExpressionKind {
         Null,
         SignedInteger,
         UnsignedInteger,
+        Column,
     }
 
     enum BindStatus {
         Bound,
         Unsupported,
         InvalidSourceSpan,
+        NoDatabase,
+        MissingTable,
+        UnknownColumn,
+        CatalogError,
+    }
+
+    enum LookupStatus {
+        Table,
+        Missing,
+        Unsupported,
+        Error,
+    }
+
+    enum CatalogInteger {
+        Signed8,
+        Signed16,
+        Signed24,
+        Signed32,
+        Signed64,
+        Unsigned8,
+        Unsigned16,
+        Unsigned24,
+        Unsigned32,
+        Unsigned64,
+    }
+
+    struct CatalogColumn {
+        id: u64,
+        name: Vec<u8>,
+        integer: CatalogInteger,
+        nullable: bool,
+        precision: i16,
+    }
+
+    struct TableFacts {
+        status: LookupStatus,
+        error: i32,
+        id: u64,
+        version: i64,
+        columns: Vec<CatalogColumn>,
+    }
+
+    #[derive(Default)]
+    struct TableBinding {
+        id: u64,
+        version: i64,
+        database: Vec<u8>,
+        name: Vec<u8>,
+        alias: Vec<u8>,
+        database_explicit: bool,
     }
 
     struct ProjectionBinding {
         status: BindStatus,
+        catalog_error: i32,
+        diagnostic_name: Vec<u8>,
+        relation: TableBinding,
         projection: Vec<Projection>,
     }
 
     struct Projection {
-        kind: ConstantKind,
+        kind: ExpressionKind,
         integer: u64,
         length: i16,
         precision: i16,
@@ -43,51 +101,154 @@ mod ffi {
         explicit_alias: bool,
     }
 
+    struct Context {
+        decimal_integers: bool,
+        parameterized: bool,
+        case_sensitive_table_names: bool,
+        lowercase_table_names: bool,
+    }
+
     unsafe extern "C++" {
         include!("rust/sql_parser.h");
         #[namespace = "oceanbase::sql::peg"]
         type Node = sql_parser::Node;
+
+        include!("rust/sql-binding/include/catalog_reader.h");
+        type CatalogReader;
+        fn read_table(self: Pin<&mut CatalogReader>, database: &[u8], name: &[u8]) -> TableFacts;
     }
 
     extern "Rust" {
+        fn integral_literal_precision(
+            token_length: i16,
+            infer_decimal_integer: bool,
+            arithmetic: bool,
+            minimum: i16,
+        ) -> i16;
+
         fn bind_projection_query(
             syntax: &Node,
             original_sql: &[u8],
-            decimal_integers: bool,
+            default_database: &[u8],
+            context: Context,
+            reader: Pin<&mut CatalogReader>,
         ) -> ProjectionBinding;
+    }
+}
+
+struct Catalog<'a>(core::pin::Pin<&'a mut ffi::CatalogReader>);
+
+impl CatalogSnapshot for Catalog<'_> {
+    type Error = i32;
+
+    fn read_table(&mut self, name: TableName<'_>) -> Result<RelationLookup, Self::Error> {
+        let facts = self.0.as_mut().read_table(name.database, name.name);
+        Ok(match facts.status {
+            ffi::LookupStatus::Table => RelationLookup::Table(Table {
+                id: facts.id,
+                version: facts.version,
+                columns: facts
+                    .columns
+                    .into_iter()
+                    .map(|column| Column {
+                        id: column.id,
+                        name: column.name,
+                        ty: ColumnType {
+                            integer: match column.integer {
+                                ffi::CatalogInteger::Signed8 => IntegerType::Signed8,
+                                ffi::CatalogInteger::Signed16 => IntegerType::Signed16,
+                                ffi::CatalogInteger::Signed24 => IntegerType::Signed24,
+                                ffi::CatalogInteger::Signed32 => IntegerType::Signed32,
+                                ffi::CatalogInteger::Signed64 => IntegerType::Signed64,
+                                ffi::CatalogInteger::Unsigned8 => IntegerType::Unsigned8,
+                                ffi::CatalogInteger::Unsigned16 => IntegerType::Unsigned16,
+                                ffi::CatalogInteger::Unsigned24 => IntegerType::Unsigned24,
+                                ffi::CatalogInteger::Unsigned32 => IntegerType::Unsigned32,
+                                ffi::CatalogInteger::Unsigned64 => IntegerType::Unsigned64,
+                                _ => unreachable!("catalog reader emits integer types"),
+                            },
+                            nullable: column.nullable,
+                            precision: column.precision,
+                        },
+                    })
+                    .collect(),
+            }),
+            ffi::LookupStatus::Missing => RelationLookup::Missing,
+            ffi::LookupStatus::Unsupported => RelationLookup::Unsupported,
+            _ => return Err(facts.error),
+        })
     }
 }
 
 fn bind_projection_query(
     syntax: &sql_parser::Node,
     original_sql: &[u8],
-    decimal_integers: bool,
+    default_database: &[u8],
+    modes: ffi::Context,
+    reader: core::pin::Pin<&mut ffi::CatalogReader>,
 ) -> ffi::ProjectionBinding {
-    use ffi::BindStatus;
-    let query = match bind_query(syntax, original_sql, QueryContext { decimal_integers }) {
+    use ffi::{BindStatus, ExpressionKind};
+    let context = QueryContext {
+        decimal_integers: modes.decimal_integers,
+        parameterized: modes.parameterized,
+        default_database,
+        case_sensitive_table_names: modes.case_sensitive_table_names,
+        lowercase_table_names: modes.lowercase_table_names,
+    };
+    let mut result = ffi::ProjectionBinding {
+        status: BindStatus::Unsupported,
+        catalog_error: 0,
+        diagnostic_name: Vec::new(),
+        relation: ffi::TableBinding::default(),
+        projection: Vec::new(),
+    };
+    let query = match bind_query(syntax, original_sql, context, &mut Catalog(reader)) {
         Ok(Some(query)) => query,
-        result => {
-            return ffi::ProjectionBinding {
-                status: match result {
-                    Ok(_) => BindStatus::Unsupported,
-                    Err(crate::BindError::InvalidSourceSpan) => BindStatus::InvalidSourceSpan,
-                },
-                projection: Vec::new(),
+        Ok(None) => return result,
+        Err(error) => {
+            result.status = match error {
+                BindError::InvalidSourceSpan => BindStatus::InvalidSourceSpan,
+                BindError::NoDatabase => BindStatus::NoDatabase,
+                BindError::MissingTable { database, name } => {
+                    result.relation.database = database;
+                    result.relation.name = name;
+                    BindStatus::MissingTable
+                }
+                BindError::UnknownColumn(name) => {
+                    result.diagnostic_name = name;
+                    BindStatus::UnknownColumn
+                }
+                BindError::Catalog(code) => {
+                    result.catalog_error = code;
+                    BindStatus::CatalogError
+                }
             };
+            return result;
         }
     };
-    let projection = query
+    if let Some(relation) = query.relation {
+        result.relation = ffi::TableBinding {
+            id: relation.id,
+            version: relation.version,
+            database: relation.database,
+            name: relation.name,
+            alias: relation.alias.unwrap_or_default().to_vec(),
+            database_explicit: relation.database_explicit,
+        };
+    }
+    result.projection = query
         .projection
         .into_iter()
         .map(|column| {
             let (kind, integer, length, precision) = match column.expression {
-                Expression::Null => (ffi::ConstantKind::Null, 0, 0, 0),
+                Expression::Null => (ExpressionKind::Null, 0, 0, 0),
+                Expression::Column { id, ty } => (ExpressionKind::Column, id, 0, ty.precision),
                 Expression::SignedInteger {
                     value,
                     length,
                     precision,
                 } => (
-                    ffi::ConstantKind::SignedInteger,
+                    ExpressionKind::SignedInteger,
                     value as u64,
                     length,
                     precision,
@@ -96,7 +257,7 @@ fn bind_projection_query(
                     value,
                     length,
                     precision,
-                } => (ffi::ConstantKind::UnsignedInteger, value, length, precision),
+                } => (ExpressionKind::UnsignedInteger, value, length, precision),
             };
             ffi::Projection {
                 kind,
@@ -109,8 +270,6 @@ fn bind_projection_query(
             }
         })
         .collect();
-    ffi::ProjectionBinding {
-        status: BindStatus::Bound,
-        projection,
-    }
+    result.status = BindStatus::Bound;
+    result
 }

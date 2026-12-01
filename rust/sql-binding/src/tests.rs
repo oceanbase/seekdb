@@ -1,0 +1,124 @@
+// Copyright (c) 2026 OceanBase.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+use super::*;
+use crate::catalog::{Column, IntegerType};
+use sql_parser::{parse, ParseMode, Parsed, SqlMode, StackBounds};
+use std::convert::Infallible;
+
+struct TestCatalog;
+
+impl CatalogSnapshot for TestCatalog {
+    type Error = Infallible;
+
+    fn read_table(&mut self, name: TableName<'_>) -> Result<RelationLookup, Self::Error> {
+        Ok(if name.database == b"db" && name.name == b"tab" {
+            RelationLookup::Table(Table {
+                id: 910,
+                version: 13,
+                columns: vec![Column {
+                    id: 19,
+                    name: b"Id".to_vec(),
+                    ty: ColumnType {
+                        integer: IntegerType::Signed32,
+                        nullable: true,
+                        precision: 11,
+                    },
+                }],
+            })
+        } else {
+            RelationLookup::Missing
+        })
+    }
+}
+
+fn parse_query(sql: &[u8]) -> Parsed {
+    parse(
+        sql,
+        SqlMode::default(),
+        ParseMode::Sql,
+        StackBounds {
+            low: 0,
+            high: usize::MAX,
+        },
+    )
+    .unwrap_or_else(|_| panic!("parse failed for {}", String::from_utf8_lossy(sql)))
+}
+
+#[test]
+fn binds_visible_column_and_keeps_spelling_and_dependency() {
+    let sql = b"SELECT X.iD FROM DB.TAB X";
+    let parsed = parse_query(sql);
+    let bound = bind_query(
+        parsed.root(),
+        sql,
+        QueryContext {
+            lowercase_table_names: true,
+            ..QueryContext::default()
+        },
+        &mut TestCatalog,
+    )
+    .unwrap()
+    .unwrap();
+    let relation = bound.relation.unwrap();
+    assert_eq!((relation.id, relation.version), (910, 13));
+    assert!(relation.database_explicit);
+    let [column] = bound.projection.as_slice() else {
+        panic!("expected one field")
+    };
+    assert_eq!(column.display_name, b"iD");
+    assert!(matches!(
+        column.expression,
+        Expression::Column {
+            id: 19,
+            ty: ColumnType {
+                integer: IntegerType::Signed32,
+                nullable: true,
+                precision: 11
+            },
+        }
+    ));
+}
+
+#[test]
+fn alias_shadows_original_table_name() {
+    let sql = b"SELECT tAb.Id FROM tab alias";
+    let parsed = parse_query(sql);
+    let failure = bind_query(
+        parsed.root(),
+        sql,
+        QueryContext {
+            default_database: b"db",
+            ..QueryContext::default()
+        },
+        &mut TestCatalog,
+    );
+    assert!(matches!(failure, Err(BindError::UnknownColumn(name)) if name == b"tAb.Id"));
+}
+
+#[test]
+fn keeps_pseudo_columns_on_legacy_resolution_during_migration() {
+    let sql = b"SELECT t.ora_rowscn FROM tab t";
+    let parsed = parse_query(sql);
+    let bound = bind_query(
+        parsed.root(),
+        sql,
+        QueryContext {
+            default_database: b"db",
+            ..QueryContext::default()
+        },
+        &mut TestCatalog,
+    );
+    assert!(matches!(bound, Ok(None)));
+}

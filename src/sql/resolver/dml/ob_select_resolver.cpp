@@ -794,17 +794,211 @@ int ObSelectResolver::mark_aggr_in_order_by_scope(ObSelectStmt *select_stmt) {
 
 namespace {
 
+rust::Vec<uint8_t> copy_name(const ObString &name)
+{
+  rust::Vec<uint8_t> copy;
+  const auto bytes = sql_bytes(name);
+  copy.reserve(bytes.size());
+  for (const uint8_t byte : bytes) {
+    copy.push_back(byte);
+  }
+  return copy;
+}
+
+std::optional<binding::CatalogInteger> catalog_integer(ObObjType type)
+{
+  using Integer = binding::CatalogInteger;
+  switch (type) {
+    case ObTinyIntType: return Integer::Signed8;
+    case ObSmallIntType: return Integer::Signed16;
+    case ObMediumIntType: return Integer::Signed24;
+    case ObInt32Type: return Integer::Signed32;
+    case ObIntType: return Integer::Signed64;
+    case ObUTinyIntType: return Integer::Unsigned8;
+    case ObUSmallIntType: return Integer::Unsigned16;
+    case ObUMediumIntType: return Integer::Unsigned24;
+    case ObUInt32Type: return Integer::Unsigned32;
+    case ObUInt64Type: return Integer::Unsigned64;
+    default: return std::nullopt;
+  }
+}
+
+} // namespace
+
+binding::TableFacts binding::CatalogReader::read_table(
+    rust::Slice<const uint8_t> database, rust::Slice<const uint8_t> name)
+{
+  TableFacts facts{};
+  facts.status = LookupStatus::Unsupported;
+  table_ = nullptr;
+  auto &checker = *params_.schema_checker_;
+  uint64_t database_id = OB_INVALID_ID;
+  const ObString db = syntax_text(database);
+  const ObString table_name = syntax_text(name);
+  int ret = checker.get_database_id(db, database_id);
+  if (OB_ERR_BAD_DATABASE == ret) {
+    facts.status = LookupStatus::Missing;
+    return facts;
+  } else if (OB_SUCC(ret) && is_information_schema_database_id(database_id)) {
+    return facts;
+  }
+  const ObTableSchema *schema = nullptr;
+  OZ(checker.get_table_schema(database_id, table_name, false, false, false, schema));
+  if (OB_TABLE_NOT_EXIST == ret) {
+    // Direct index selection and synthetic DUAL are resolved by the legacy path.
+    bool select_index_enabled = false;
+    ret = params_.session_info_->is_select_index_enabled(select_index_enabled);
+    if (OB_SUCC(ret)) {
+      facts.status = select_index_enabled || table_name.case_compare("dual") == 0
+          ? LookupStatus::Unsupported : LookupStatus::Missing;
+      return facts;
+    }
+  }
+  if (OB_FAIL(ret)) {
+    facts.status = LookupStatus::Error;
+    facts.error = ret;
+  } else if (schema != nullptr && schema->is_user_table() && !schema->is_ctas_tmp_table()
+      && !schema->is_partitioned_table() && !schema->has_generated_column()
+      && !schema->is_in_recyclebin() && schema->get_constraint_count() == 0
+      && schema->get_foreign_key_infos().empty()) {
+    facts.columns.reserve(schema->get_column_count());
+    for (int64_t i = 0; i < schema->get_column_count(); ++i) {
+      const ObColumnSchemaV2 *column = schema->get_column_schema_by_idx(i);
+      if (column == nullptr) {
+        facts.status = LookupStatus::Error;
+        facts.error = OB_ERR_UNEXPECTED;
+        return facts;
+      }
+      if (!column->is_hidden()) {
+        const auto integer = catalog_integer(column->get_data_type());
+        if (!integer || column->is_default_expr_v2_column()) {
+          return facts;
+        }
+        facts.columns.push_back(CatalogColumn{column->get_column_id(),
+            copy_name(column->get_column_name_str()), *integer, column->is_nullable(),
+            column->get_accuracy().get_precision()});
+      }
+    }
+    facts.status = LookupStatus::Table;
+    facts.id = schema->get_table_id();
+    facts.version = schema->get_schema_version();
+    table_ = schema;
+  }
+  return facts;
+}
+
+namespace {
+
+int report_binding_error(const binding::ProjectionBinding &result)
+{
+  using Status = binding::BindStatus;
+  switch (result.status) {
+    case Status::NoDatabase:
+      return OB_ERR_NO_DB_SELECTED;
+    case Status::MissingTable: {
+      ObCStringHelper helper;
+      LOG_USER_ERROR(OB_TABLE_NOT_EXIST, helper.convert(syntax_text(result.relation.database)),
+          helper.convert(syntax_text(result.relation.name)));
+      return OB_TABLE_NOT_EXIST;
+    }
+    case Status::UnknownColumn: {
+      const ObString name = syntax_text(result.diagnostic_name);
+      const ObString scope = ObString::make_string("field list");
+      LOG_USER_ERROR(OB_ERR_BAD_FIELD_ERROR, name.length(), name.ptr(), scope.length(), scope.ptr());
+      return OB_ERR_BAD_FIELD_ERROR;
+    }
+    case Status::CatalogError:
+      return result.catalog_error;
+    default:
+      return OB_ERR_UNEXPECTED;
+  }
+}
+
+int lower_bound_relation(const binding::TableBinding &relation, const ObTableSchema &schema,
+                         uint64_t occurrence_id, ObSelectStmt &stmt, ObResolverParams &params,
+                         TableItem *&item)
+{
+  int ret = OB_SUCCESS;
+  ObIAllocator &allocator = *params.allocator_;
+  if (OB_ISNULL(item = stmt.create_table_item(allocator))) {
+    return OB_ALLOCATE_MEMORY_FAILED;
+  }
+  item->type_ = relation.alias.empty() ? TableItem::BASE_TABLE : TableItem::ALIAS_TABLE;
+  item->ref_id_ = relation.id;
+  item->table_id_ = occurrence_id;
+  item->ddl_schema_version_ = relation.version;
+  item->table_type_ = schema.get_table_type();
+  OZ(ob_write_string(allocator, syntax_text(relation.database), item->database_name_));
+  OZ(ob_write_string(allocator, syntax_text(relation.name), item->table_name_));
+  OZ(ob_write_string(allocator, syntax_text(relation.alias), item->alias_name_));
+
+  ObSchemaObjVersion dependency;
+  dependency.object_id_ = relation.id;
+  dependency.object_type_ = DEPENDENCY_TABLE;
+  dependency.version_ = relation.version;
+  dependency.is_db_explicit_ = relation.database_explicit;
+  OZ(stmt.add_global_dependency_table(dependency));
+  OZ(stmt.add_ref_obj_version(OB_INVALID_ID, schema.get_database_id(), ObObjectType::VIEW,
+      dependency, allocator));
+  OZ(stmt.add_table_item(params.session_info_, item, params.have_same_table_name_));
+  OZ(stmt.add_from_item(item->table_id_, false));
+  return ret;
+}
+
+int lower_bound_column(uint64_t column_id, const ObTableSchema &schema, TableItem &table,
+                       ObSelectStmt &stmt, ObResolverParams &params, ObRawExpr *&expr)
+{
+  int ret = OB_SUCCESS;
+  if (const ColumnItem *existing = stmt.get_column_item_by_id(table.table_id_, column_id)) {
+    expr = existing->expr_;
+    return ret;
+  }
+  const ObColumnSchemaV2 *column = schema.get_column_schema(column_id);
+  auto *guard = params.schema_checker_->get_schema_guard();
+  CK(OB_NOT_NULL(column), OB_NOT_NULL(guard));
+  ObColumnRefRawExpr *column_expr = nullptr;
+  OZ(ObRawExprUtils::build_column_expr(*params.expr_factory_, *column, params.session_info_, column_expr));
+  bool is_unique = false;
+  bool is_multiple = false;
+  OZ(schema.is_unique_key_column(*guard, column_id, is_unique));
+  OZ(schema.is_multiple_key_column(*guard, column_id, is_multiple));
+  if (OB_SUCC(ret)) {
+    column_expr->set_column_attr(table.get_table_name(), column->get_column_name_str());
+    column_expr->set_from_alias_table(!table.alias_name_.empty());
+    column_expr->set_database_name(table.database_name_);
+    column_expr->set_ref_id(table.table_id_, column_id);
+    column_expr->set_unique_key_column(is_unique);
+    column_expr->set_mul_key_column(is_multiple);
+    if (!table.alias_name_.empty()) {
+      column_expr->set_table_alias_name();
+    }
+    ColumnItem item;
+    item.expr_ = column_expr;
+    item.table_id_ = table.table_id_;
+    item.column_id_ = column_id;
+    item.column_name_ = column->get_column_name_str();
+    item.base_tid_ = table.ref_id_;
+    item.base_cid_ = column_id;
+    item.set_default_value(column->get_cur_default_value());
+    OZ(stmt.add_column_item(item));
+    OZ(column_expr->pull_relation_id());
+    OZ(column_expr->calc_hash());
+    expr = column_expr;
+  }
+  return ret;
+}
+
 int lower_bound_constant(const binding::Projection &column, ObResolverParams &params,
                          SelectItem &item)
 {
   int ret = OB_SUCCESS;
   ObObjParam value;
   ObItemType type = T_NULL;
-  if (column.kind == binding::ConstantKind::Null) {
+  if (column.kind == binding::ExpressionKind::Null) {
     value.set_null();
     value.unset_result_flag(NOT_NULL_FLAG);
   } else {
-    if (column.kind == binding::ConstantKind::SignedInteger) {
+    if (column.kind == binding::ExpressionKind::SignedInteger) {
       type = T_INT;
       value.set_int(static_cast<int64_t>(column.integer));
     } else {
@@ -828,16 +1022,23 @@ int lower_bound_constant(const binding::Projection &column, ObResolverParams &pa
     expr->set_accuracy(value.get_accuracy());
     expr->set_result_flag(value.get_result_flag());
     item.expr_ = expr;
-    item.is_real_alias_ = column.explicit_alias;
   }
   OZ(expr->calc_hash());
+  return ret;
+}
+
+int lower_projection_names(const binding::Projection &column, ObResolverParams &params,
+                           SelectItem &item)
+{
+  int ret = OB_SUCCESS;
+  item.is_real_alias_ = column.explicit_alias;
   ObIAllocator &allocator = *params.allocator_;
   const auto &dtc_params = params.session_info_->get_dtc_params();
   OZ(ob_write_string(allocator, syntax_text(column.source_name), item.expr_name_));
   OZ(ObSQLUtils::convert_sql_text_to_schema_for_storing(allocator, dtc_params,
       item.expr_name_, ObCharset::REPLACE_UNKNOWN_CHARACTER));
   OZ(ob_write_string(allocator, syntax_text(column.display_name), item.alias_name_));
-  if (!column.explicit_alias) {
+  if (!column.explicit_alias && column.kind != binding::ExpressionKind::Column) {
     OZ(ObSQLUtils::convert_sql_text_to_schema_for_storing(allocator, dtc_params,
         item.alias_name_, ObCharset::REPLACE_UNKNOWN_CHARACTER));
   }
@@ -861,33 +1062,53 @@ int ObSelectResolver::resolve_normal_query(const peg::Node &parse_tree)
      OB_NOT_NULL(session_info_),
      OB_NOT_NULL(select_stmt->get_query_ctx()));
 
-  // The native path currently owns literal projections of standalone SELECT.
-  // Parent scopes and parameterized projections require additional context.
+  // Parent scopes, hidden objects and parameter effects are still provided by
+  // the legacy path while those binding contexts are moved to Rust.
   if (OB_SUCC(ret) && has_top_limit_ && params_.syntax_ != nullptr
       && params_.syntax_->statement() == &parse_tree
       && params_.syntax_->metadata().parse_mode_ == peg::ParseMode::Sql
       && !params_.syntax_->metadata().pl_context_
-      && (params_.parameterization_ == nullptr || params_.parameterization_->effects() == nullptr)
       && params_.secondary_namespace_ == nullptr
-      && !params_.is_from_create_view_ && !params_.is_from_create_table_) {
+      && !params_.is_from_create_view_ && !params_.is_from_create_table_
+      && !session_info_->is_inner() && !params_.is_restore_
+      && !session_info_->get_ddl_info().is_ddl()
+      && !session_info_->get_ddl_info().is_dummy_ddl_for_inner_visibility()) {
     bool decimal_integers = false;
+    ObNameCaseMode case_mode = OB_NAME_CASE_INVALID;
     OZ(ObSQLUtils::check_enable_decimalint(session_info_, decimal_integers));
+    OZ(session_info_->get_name_case_mode(case_mode));
     if (OB_FAIL(ret)) {
       return ret;
     }
-    const auto result = binding::bind_projection_query(
-        parse_tree, sql_bytes(params_.syntax_->original_source()), decimal_integers);
-    if (result.status == binding::BindStatus::InvalidSourceSpan) {
-      return OB_ERR_UNEXPECTED;
-    } else if (result.status == binding::BindStatus::Bound) {
+    const bool parameterized = params_.parameterization_ != nullptr
+        && params_.parameterization_->effects() != nullptr;
+    const binding::Context context{decimal_integers, parameterized,
+        case_mode == OB_ORIGIN_AND_SENSITIVE, case_mode == OB_LOWERCASE_AND_INSENSITIVE};
+    binding::CatalogReader catalog(params_);
+    const auto result = binding::bind_projection_query(parse_tree,
+        sql_bytes(params_.syntax_->original_source()), sql_bytes(session_info_->get_database_name()),
+        context, catalog);
+    if (result.status == binding::BindStatus::Bound) {
       select_stmt->assign_set_op(ObSelectStmt::NONE);
       select_stmt->assign_all();
       OZ(resolve_hints({}));
+      const ObTableSchema *schema = catalog.table();
+      TableItem *table = nullptr;
+      if (schema != nullptr) {
+        const uint64_t occurrence_id = generate_table_id();
+        OZ(lower_bound_relation(result.relation, *schema, occurrence_id, *select_stmt, params_, table));
+      }
       current_scope_ = T_FIELD_LIST_SCOPE;
       for (const auto &column : result.projection) {
         if (OB_FAIL(ret)) { break; }
         SelectItem item;
-        OZ(lower_bound_constant(column, params_, item));
+        if (column.kind == binding::ExpressionKind::Column) {
+          CK(OB_NOT_NULL(schema), OB_NOT_NULL(table));
+          OZ(lower_bound_column(column.integer, *schema, *table, *select_stmt, params_, item.expr_));
+        } else {
+          OZ(lower_bound_constant(column, params_, item));
+        }
+        OZ(lower_projection_names(column, params_, item));
         OZ(set_select_item(item, !column.explicit_alias));
         OZ(item.expr_->fast_check_status());
       }
@@ -895,6 +1116,8 @@ int ObSelectResolver::resolve_normal_query(const peg::Node &parse_tree)
       select_stmt->set_has_top_limit(false);
       OZ(select_stmt->formalize_stmt(session_info_, false));
       return ret;
+    } else if (result.status != binding::BindStatus::Unsupported) {
+      return report_binding_error(result);
     }
   }
 

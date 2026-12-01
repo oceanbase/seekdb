@@ -25,15 +25,39 @@ pub struct Query<'a>(&'a Node);
 #[derive(Clone, Copy)]
 pub struct Projection<'a>(&'a Node);
 
+#[derive(Clone, Copy)]
+pub struct NamedTable<'a> {
+    pub database: Option<&'a Node>,
+    pub name: &'a Node,
+    pub alias: Option<&'a Node>,
+}
+
 impl Node {
     pub fn as_query(&self) -> Option<Query<'_>> {
         (self.kind == Kind::Select).then_some(Query(self))
     }
+
+    pub fn as_named_table(&self) -> Option<NamedTable<'_>> {
+        if self.kind != Kind::Table {
+            return None;
+        }
+        let [relation, attributes @ ..] = self.children.as_slice() else {
+            return None;
+        };
+        if relation.kind != Kind::Relation || !attributes.iter().all(|node| node.kind == Kind::TableAlias) {
+            return None;
+        }
+        Some(NamedTable {
+            database: relation_has_database(relation).then(|| relation_database(relation)),
+            name: relation_name(relation),
+            alias: table_has_alias(self).then(|| table_alias(self)),
+        })
+    }
 }
 
 impl<'a> Query<'a> {
-    pub fn is_projection_only(self) -> bool {
-        matches!(self.0.children.as_slice(), [list] if list.kind == Kind::ProjectList)
+    pub fn has_only_projection_and_sources(self) -> bool {
+        self.0.children.iter().all(|node| matches!(node.kind, Kind::ProjectList | Kind::FromList))
     }
 
     pub fn projections(self) -> impl ExactSizeIterator<Item = Projection<'a>> + 'a {
