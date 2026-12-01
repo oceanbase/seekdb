@@ -30,7 +30,6 @@
 #include "share/ob_global_merge_table_operator.h"
 #include "rootserver/ob_load_inner_table_schema_executor.h"
 #include "logservice/ob_log_service.h"
-#include "logservice/replayservice/ob_log_replay_service.h"
 #include "storage/tx_storage/ob_ls_service.h"
 #include "share/rc/ob_server_runtime.h"
 #include "share/scn.h"

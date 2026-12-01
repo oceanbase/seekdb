@@ -15,6 +15,8 @@
 use crate::env::Env;
 use crate::format::{block_start, copied_bytes, Error, Result};
 use crate::stream::{self, Cursor, Next, Stream};
+use crate::replay::{self, Claim, FailureKind, Outcome, Policy, Replay, Task, WaitError};
+use std::time::{Duration, Instant};
 
 #[cxx::bridge(namespace = "oceanbase::wal::wal_rs")]
 mod ffi {
@@ -94,6 +96,53 @@ mod ffi {
         total: u64,
     }
 
+    struct ReplayPosition {
+        lsn: u64,
+        scn: u64,
+    }
+
+    struct ReplayProgress {
+        next_unapplied: ReplayPosition,
+        next_unsubmitted: ReplayPosition,
+        max_applied_scn: u64,
+        pending_records: usize,
+    }
+
+    struct ReplayTaskInfo {
+        position: ReplayPosition,
+        log_type: i16,
+        lane: usize,
+    }
+
+    enum ReplayClaimCode {
+        Work,
+        RefreshBudget,
+        Done,
+    }
+
+    enum ReplayOutcome {
+        Applied,
+        Retry,
+        Fatal,
+        Stopped,
+    }
+
+    enum ReplayWaitCode {
+        Reached,
+        Timeout,
+        Stopped,
+        RedoError,
+        WalError,
+        InvalidLog,
+    }
+
+    struct ReplayWait {
+        code: ReplayWaitCode,
+        wal_code: Code,
+        redo_code: i32,
+        position: ReplayPosition,
+    }
+
     unsafe extern "C++" {
         include!("rust/wal/include/callbacks.h");
 
@@ -144,6 +193,30 @@ mod ffi {
         fn locate_by_lsn_ffi(stream: &Stream, lsn: u64) -> PositionResult;
         fn close_ffi(stream: &Stream) -> Code;
         fn cursor_ffi(stream: &Stream, lsn: u64, group_mode: bool) -> Box<Cursor>;
+
+        type ReplayHandle;
+        fn start_replay_ffi(
+            env: &Env,
+            checkpoint: ReplayPosition,
+            upper_scn: u64,
+            max_pending_bytes: usize,
+            max_pending_records: usize,
+        ) -> Box<ReplayHandle>;
+        fn replay_status_ffi(replay: &ReplayHandle) -> Code;
+        fn replay_pause_ffi(replay: &ReplayHandle, paused: bool);
+        fn replay_raise_limit_ffi(replay: &ReplayHandle, upper_scn: u64) -> Code;
+        fn replay_budget_ffi(replay: &ReplayHandle, memstore_headroom: usize, server_budget: usize);
+        fn replay_stop_ffi(replay: &ReplayHandle);
+        fn replay_progress_ffi(replay: &ReplayHandle) -> ReplayProgress;
+        fn replay_wait_ffi(replay: &ReplayHandle, target_lsn: u64, timeout_us: u64) -> ReplayWait;
+        fn replay_seal_ffi(replay: &ReplayHandle, target_lsn: u64) -> ReplayWait;
+
+        type ReplayWork;
+        fn replay_work_ffi() -> Box<ReplayWork>;
+        fn replay_claim_ffi(replay: &ReplayHandle, work: &mut ReplayWork) -> ReplayClaimCode;
+        fn replay_task_info_ffi(work: &ReplayWork) -> ReplayTaskInfo;
+        fn replay_payload_ffi(work: &ReplayWork) -> &[u8];
+        fn replay_report_ffi(work: &mut ReplayWork, outcome: ReplayOutcome, redo_code: i32);
 
         type Cursor;
         fn reuse_ffi(cursor: &mut Cursor, lsn: u64) -> Code;
@@ -522,4 +595,154 @@ fn next_min_scn(cursor: &Cursor) -> u64 {
 }
 fn zero_padding_before(cursor: &Cursor) -> u32 {
     cursor.zero_padding_before()
+}
+
+pub struct ReplayHandle(Result<Replay>);
+
+impl ReplayHandle {
+    fn live(&self) -> &Replay {
+        self.0.as_ref().expect("started replay")
+    }
+}
+
+pub struct ReplayWork(Option<Task>);
+
+impl From<replay::Position> for ffi::ReplayPosition {
+    fn from(position: replay::Position) -> Self {
+        Self { lsn: position.lsn, scn: position.scn }
+    }
+}
+
+fn start_replay_ffi(
+    env: &Env,
+    checkpoint: ffi::ReplayPosition,
+    upper_scn: u64,
+    max_pending_bytes: usize,
+    max_pending_records: usize,
+) -> Box<ReplayHandle> {
+    Box::new(ReplayHandle(env.open().and_then(|stream| Replay::new(
+        &stream,
+        replay::Position { lsn: checkpoint.lsn, scn: checkpoint.scn },
+        upper_scn,
+        Policy {
+            max_pending_bytes,
+            max_pending_records,
+            memory_budget: 0,
+            budget_refresh_interval: Some(Duration::from_millis(10)),
+        },
+    ))))
+}
+
+fn replay_status_ffi(replay: &ReplayHandle) -> Code {
+    match replay.0.as_ref() {
+        Ok(_) => Code::Ok,
+        Err(error) => (*error).into(),
+    }
+}
+
+fn replay_pause_ffi(replay: &ReplayHandle, paused: bool) {
+    replay.live().set_paused(paused);
+}
+
+fn replay_raise_limit_ffi(replay: &ReplayHandle, upper_scn: u64) -> Code {
+    code(replay.live().raise_limit(upper_scn))
+}
+
+fn replay_budget_ffi(replay: &ReplayHandle, memstore_headroom: usize, server_budget: usize) {
+    // Redo can expand the pending payload in the memstore. Also retain the
+    // replay share of the instance memory budget.
+    replay.live().set_memory_budget((memstore_headroom / 32).min(server_budget / 100 * 5));
+}
+
+fn replay_stop_ffi(replay: &ReplayHandle) {
+    replay.live().stop();
+}
+
+fn replay_progress_ffi(replay: &ReplayHandle) -> ffi::ReplayProgress {
+    let snapshot = replay.live().snapshot();
+    ffi::ReplayProgress {
+        next_unapplied: snapshot.next_unapplied.into(),
+        next_unsubmitted: snapshot.next_unsubmitted.into(),
+        max_applied_scn: snapshot.max_applied_scn(),
+        pending_records: snapshot.pending_records,
+    }
+}
+
+fn replay_wait_ffi(replay: &ReplayHandle, target_lsn: u64, timeout_us: u64) -> ffi::ReplayWait {
+    let deadline = Instant::now() + Duration::from_micros(timeout_us);
+    replay_wait_result(replay.live().wait_through(target_lsn, deadline))
+}
+
+fn replay_seal_ffi(replay: &ReplayHandle, target_lsn: u64) -> ffi::ReplayWait {
+    replay_wait_result(replay.live().seal_through(target_lsn))
+}
+
+fn replay_wait_result(wait: std::result::Result<replay::Snapshot, WaitError>) -> ffi::ReplayWait {
+    use ffi::ReplayWaitCode as WaitCode;
+    let mut result = ffi::ReplayWait {
+        code: WaitCode::Reached,
+        wal_code: Code::Ok,
+        redo_code: 0,
+        position: ffi::ReplayPosition { lsn: 0, scn: 0 },
+    };
+    result.code = match wait {
+        Ok(_) => WaitCode::Reached,
+        Err(WaitError::Timeout) => WaitCode::Timeout,
+        Err(WaitError::Stopped) => WaitCode::Stopped,
+        Err(WaitError::Failed(failure)) => {
+            result.position = failure.position.into();
+            match failure.kind {
+                FailureKind::Wal(error) => {
+                    result.wal_code = error.into();
+                    WaitCode::WalError
+                }
+                FailureKind::Redo(code) => {
+                    result.redo_code = code;
+                    WaitCode::RedoError
+                }
+                _ => WaitCode::InvalidLog,
+            }
+        }
+    };
+    result
+}
+
+fn replay_work_ffi() -> Box<ReplayWork> {
+    Box::new(ReplayWork(None))
+}
+
+fn replay_claim_ffi(replay: &ReplayHandle, work: &mut ReplayWork) -> ffi::ReplayClaimCode {
+    assert!(work.0.is_none());
+    match replay.live().claim() {
+        Claim::Work(task) => {
+            work.0 = Some(task);
+            ffi::ReplayClaimCode::Work
+        }
+        Claim::RefreshBudget => ffi::ReplayClaimCode::RefreshBudget,
+        Claim::Done => ffi::ReplayClaimCode::Done,
+    }
+}
+
+fn replay_task_info_ffi(work: &ReplayWork) -> ffi::ReplayTaskInfo {
+    let task = work.0.as_ref().expect("claimed replay work");
+    ffi::ReplayTaskInfo {
+        position: task.position().into(),
+        log_type: task.log_type(),
+        lane: task.lane(),
+    }
+}
+
+fn replay_payload_ffi(work: &ReplayWork) -> &[u8] {
+    work.0.as_ref().expect("claimed replay work").payload()
+}
+
+fn replay_report_ffi(work: &mut ReplayWork, outcome: ffi::ReplayOutcome, redo_code: i32) {
+    let outcome = match outcome {
+        ffi::ReplayOutcome::Applied => Outcome::Applied,
+        ffi::ReplayOutcome::Retry => Outcome::Retry(redo_code),
+        ffi::ReplayOutcome::Fatal => Outcome::Fatal(redo_code),
+        ffi::ReplayOutcome::Stopped => Outcome::Stopped,
+        _ => Outcome::Fatal(redo_code),
+    };
+    work.0.take().expect("claimed replay work").report(outcome);
 }

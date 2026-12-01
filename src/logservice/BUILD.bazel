@@ -34,9 +34,7 @@ _PUBLIC_HDRS = [
     "wal_adapter/handle_impl.h",
     "wal_adapter/iterator.h",
     "wal_handle_guard.h",
-    "replayservice/ob_log_replay_service.h",
     "replayservice/ob_replay_handler.h",
-    "replayservice/ob_replay_status.h",
 ]
 
 # New headers are private by default. Promoting one to the module interface is
@@ -46,8 +44,7 @@ _PRIVATE_HDRS = glob(
     exclude = _PUBLIC_HDRS,
 )
 
-# One semantic module and one archive, retaining four independent Unity compile
-# actions for parallelism and incremental rebuild granularity.
+# One semantic module and one archive with independent Unity compile actions.
 grouped_unity_cc_library(
     name = "logservice",
     includes = [".."],

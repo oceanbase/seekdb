@@ -744,16 +744,16 @@ impl Inner {
                     record.state = RecordState::Retry {
                         at: Instant::now() + backoff(record.attempts),
                     };
-                    if record.attempts == 0 || (record.attempts + 1) % 256 == 0 {
+                    record.attempts = record.attempts.saturating_add(1);
+                    if record.attempts.is_multiple_of(256) {
                         log::warn!(
                             "WAL redo retry at LSN {} SCN {}: code {}, attempt {}",
                             position.lsn,
                             position.scn,
                             code,
-                            record.attempts + 1
+                            record.attempts
                         );
                     }
-                    record.attempts = record.attempts.saturating_add(1);
                 }
                 Ok(Outcome::Fatal(code)) => {
                     record.state = RecordState::Cancelled;
