@@ -104,7 +104,9 @@ where
         + 'static,
     S::Future: Send + 'static,
 {
-    let mut builder = Server::builder();
+    let mut builder = Server::builder()
+        .http2_keepalive_interval(Some(Duration::from_secs(30)))
+        .http2_keepalive_timeout(Some(Duration::from_secs(10)));
     let cert_expire_time_us = if tls {
         let wallet = Wallet::load()?;
         builder = builder.tls_config(

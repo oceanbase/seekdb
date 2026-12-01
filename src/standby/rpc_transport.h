@@ -40,6 +40,8 @@ public:
     if (size != 0) std::memcpy(dest, data, size);
   }
   void set_buf(const std::string &data) { set_buf(data.data(), data.size()); }
+  std::string copy_view_id() const { return std::string(frame_.copy_view_id); }
+  void set_copy_view_id(const char *value) { frame_.copy_view_id = value; }
   uint64_t size() const { return frame_.size; }
   void set_size(uint64_t value) { frame_.size = value; }
   int32_t entry_type() const { return frame_.entry_type; }
