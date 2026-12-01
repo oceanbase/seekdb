@@ -15,3 +15,11 @@ ROLLBACK;
 SELECT COUNT(*) FROM prepared_rows;
 COUNT(*)
 0
+CALL dynamic_into(9, @seen);
+SELECT @dynamic_value, @seen;
+@dynamic_value	@seen
+27	27
+CALL dynamic_into(10, @seen);
+SELECT @dynamic_value, @seen;
+@dynamic_value	@seen
+NULL	NULL

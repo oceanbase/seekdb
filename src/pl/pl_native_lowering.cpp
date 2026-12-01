@@ -126,7 +126,8 @@ public:
     }
     const bool uses_sql_expressions = std::any_of(commands_.begin(), commands_.end(), [](const NativeCommand &command) {
       return std::holds_alternative<NativeSqlScalar>(command.operation_)
-          || std::holds_alternative<NativeSignal>(command.operation_);
+          || std::holds_alternative<NativeSignal>(command.operation_)
+          || std::holds_alternative<NativeDynamicSql>(command.operation_);
     });
     return OB_NEWx(NativeRoutine, (&allocator), std::move(program), std::move(outputs), std::move(commands_),
         std::move(row_fields_), !handlers_.empty(), uses_sql_expressions, cursor_slots_);
@@ -947,6 +948,32 @@ private:
     return true;
   }
 
+  bool lower_dynamic_sql(const ObPLExecuteStmt &statement)
+  {
+    if (commands_.size() >= UINT32_MAX || statement.is_type_record() || statement.get_into().count() != 1
+        || statement.get_data_type().count() != 1 || statement.get_not_null_flags().count() != 1
+        || statement.get_pl_integer_ranges().count() != 1 || statement.has_out()) {
+      return false;
+    }
+    const int64_t into = statement.get_into().at(0);
+    const auto *target = statement.get_expr(into);
+    const auto *sql = statement.get_sql_expr();
+    if (target == nullptr || target->get_expr_type() != T_OP_GET_USER_VAR || !literal(sql)
+        || !sql->get_result_type().get_obj_meta().is_string_type()) {
+      return false;
+    }
+    NativeCommand command{NativeDynamicSql{statement.get_sql(), into, statement.get_data_type(0),
+        statement.get_not_null_flags().at(0), statement.get_pl_integer_ranges().at(0)}, {}};
+    runtime::StatementSpec spec{};
+    for (int64_t index = 0; index < statement.get_using().count(); ++index) {
+      if (!bind(statement.get_using_expr(index), command, spec)) {
+        return false;
+      }
+    }
+    emit_command(std::move(command), std::move(spec));
+    return true;
+  }
+
   void emit_command(NativeCommand &&command, runtime::StatementSpec &&spec, StatementOp op = StatementOp::Sql)
   {
     spec.op = op;
@@ -1033,6 +1060,8 @@ private:
       }
       case PL_SQL:
         return lower_sql(static_cast<const ObPLSqlStmt &>(statement));
+      case PL_EXECUTE:
+        return lower_dynamic_sql(static_cast<const ObPLExecuteStmt &>(statement));
       case PL_CALL:
         return lower_call(static_cast<const ObPLCallStmt &>(statement));
       case PL_SIGNAL:

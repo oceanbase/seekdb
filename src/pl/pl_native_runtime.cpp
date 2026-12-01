@@ -199,6 +199,19 @@ int evaluate_sql_scalar(ObPLExecCtx &ctx, const NativeSqlScalar &request, const 
   return ret;
 }
 
+int execute_dynamic_sql(ObPLExecCtx &ctx, const NativeDynamicSql &request, ParamStore &bindings)
+{
+  int ret = OB_SUCCESS;
+  ObSEArray<ObObjParam *, 4> argv;
+  for (int64_t index = 0; OB_SUCC(ret) && index < bindings.count(); ++index) {
+    OZ (argv.push_back(&bindings.at(index)));
+  }
+  OZ (ObSPIService::spi_execute_immediate(&ctx, request.sql_expression_,
+      argv.empty() ? nullptr : &argv.at(0), argv.count(), &request.target_expression_, 1,
+      &request.target_type_, 1, &request.not_null_, &request.integer_range_, false));
+  return ret;
+}
+
 class CursorResources
 {
 public:
@@ -511,6 +524,8 @@ int ObPLExecState::execute_native(bool &used)
             code = cursors.execute(*cursor, bindings, values);
           } else if (const auto *scalar = std::get_if<NativeSqlScalar>(&command.operation_); scalar != nullptr) {
             code = evaluate_sql_scalar(ctx, *scalar, bindings, values);
+          } else if (const auto *dynamic = std::get_if<NativeDynamicSql>(&command.operation_); dynamic != nullptr) {
+            code = execute_dynamic_sql(ctx, *dynamic, bindings);
           } else {
             code = OB_ERR_UNEXPECTED;
           }

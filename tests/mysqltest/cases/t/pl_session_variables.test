@@ -1,5 +1,7 @@
 --disable_query_log
 CREATE TABLE prepared_rows (id BIGINT PRIMARY KEY);
+CREATE TABLE dynamic_source (id BIGINT PRIMARY KEY, value BIGINT);
+INSERT INTO dynamic_source VALUES (9, 27);
 DELIMITER //;
 CREATE PROCEDURE set_session_values(IN n BIGINT, OUT total BIGINT)
 BEGIN
@@ -23,6 +25,15 @@ BEGIN
   DEALLOCATE PREPARE write_row;
   SELECT COUNT(*) INTO row_count FROM prepared_rows;
 END//
+CREATE PROCEDURE dynamic_into(IN n BIGINT, OUT seen BIGINT)
+BEGIN
+  DECLARE key_to_find BIGINT DEFAULT 0;
+  WHILE key_to_find < n DO
+    SET key_to_find = key_to_find + 1;
+  END WHILE;
+  SET @dynamic_value = (SELECT value FROM dynamic_source WHERE id = key_to_find);
+  SELECT @dynamic_value INTO seen;
+END//
 DELIMITER ;//
 SET @pl_double = NULL, @pl_original = NULL;
 --enable_query_log
@@ -35,8 +46,14 @@ CALL prepared_write(12, @pl_count);
 SELECT @pl_count, id FROM prepared_rows;
 ROLLBACK;
 SELECT COUNT(*) FROM prepared_rows;
+CALL dynamic_into(9, @seen);
+SELECT @dynamic_value, @seen;
+CALL dynamic_into(10, @seen);
+SELECT @dynamic_value, @seen;
 --disable_query_log
 DROP PROCEDURE set_session_values;
 DROP PROCEDURE prepared_write;
+DROP PROCEDURE dynamic_into;
 DROP TABLE prepared_rows;
+DROP TABLE dynamic_source;
 --enable_query_log
