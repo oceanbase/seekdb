@@ -203,33 +203,37 @@ int ObFlushDagWarningsExecutor::execute(ObExecContext &ctx, ObFlushDagWarningsSt
   return ret;
 }
 
-int ObAdminMergeExecutor::execute(ObExecContext &ctx, ObAdminMergeStmt &stmt)
+namespace command
+{
+int32_t suspend_merge(ObExecContext &ctx) noexcept
+{
+  return ctx.root_command_service().suspend_merge();
+}
+
+int32_t resume_merge(ObExecContext &ctx) noexcept
+{
+  return ctx.root_command_service().resume_merge();
+}
+
+int32_t clear_merge_error(ObExecContext &ctx) noexcept
+{
+  return ctx.root_command_service().clear_merge_error();
+}
+} // namespace command
+
+int RustManagementExecutor::execute(ObExecContext &ctx, RustManagementStmt &stmt)
 {
   int ret = OB_SUCCESS;
-  ObSqlExecutorCtx *task_exec_ctx = GET_SQL_EXECUTOR_CTX(ctx);
-  if (OB_ISNULL(task_exec_ctx)) {
+  if (GET_SQL_EXECUTOR_CTX(ctx) == nullptr) {
     ret = OB_NOT_INIT;
     LOG_WARN("get task executor context failed");
+  } else if (!stmt.request_.has_value()) {
+    ret = OB_ERR_UNEXPECTED;
   } else {
-    switch (stmt.get_merge_type()) {
-      case ObAdminMergeStmt::MergeType::SUSPEND:
-        if (OB_FAIL(ctx.root_command_service().suspend_merge())) {
-        }
-        break;
-      case ObAdminMergeStmt::MergeType::RESUME:
-        if (OB_FAIL(ctx.root_command_service().resume_merge())) {
-        }
-        break;
-      default:
-        ret = OB_INVALID_ARGUMENT;
-        break;
-    }
+    ret = (*stmt.request_)->execute_management(ctx);
   }
   return ret;
 }
-
-
-
 
 int ObRefreshIOCalibraitonExecutor::execute(ObExecContext &ctx, ObRefreshIOCalibraitonStmt &stmt)
 {
@@ -294,23 +298,6 @@ int ObSetTPExecutor::execute(ObExecContext &ctx, ObSetTPStmt &stmt)
   }
   return ret;
 }
-
-int ObClearMergeErrorExecutor::execute(ObExecContext &ctx, ObClearMergeErrorStmt &stmt)
-{
-  UNUSED(stmt);
-  int ret = OB_SUCCESS;
-  ObSqlExecutorCtx *task_exec_ctx = GET_SQL_EXECUTOR_CTX(ctx);
-  if (OB_ISNULL(task_exec_ctx)) {
-    ret = OB_NOT_INIT;
-    LOG_WARN("get task executor context failed");
-  } else if (OB_FAIL(ctx.root_command_service().clear_merge_error())) {
-  }
-  return ret;
-}
-
-
-
-
 
 int ObCancelTaskExecutor::execute(ObExecContext &ctx, ObCancelTaskStmt &stmt)
 {

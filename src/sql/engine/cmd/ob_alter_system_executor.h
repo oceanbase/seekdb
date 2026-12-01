@@ -49,7 +49,11 @@ DEF_SIMPLE_EXECUTOR(ObFlushIlogCache);
 DEF_SIMPLE_EXECUTOR(ObFlushDagWarnings);
 
 
-DEF_SIMPLE_EXECUTOR(ObAdminMerge);
+class RustManagementExecutor
+{
+public:
+  int execute(ObExecContext &ctx, RustManagementStmt &stmt);
+};
 
 
 
@@ -60,7 +64,6 @@ DEF_SIMPLE_EXECUTOR(ObSwitchRole);
 
 DEF_SIMPLE_EXECUTOR(ObSetConfig);
 
-DEF_SIMPLE_EXECUTOR(ObClearMergeError);
 
 DEF_SIMPLE_EXECUTOR(ObSetTP);
 

@@ -292,11 +292,11 @@ int ObResolver::resolve(const peg::Node &statement, ObStmt *&stmt)
       case peg::NodeKind::SuspendMerge:
       case peg::NodeKind::ResumeMerge:
         params_.resolver_scope_stmt_type_ = T_MERGE_CONTROL;
-        ret = stmt_resolver_func<MergeControlResolver>(params_, statement, stmt);
+        ret = stmt_resolver_func<RustManagementResolver>(params_, statement, stmt);
         break;
       case peg::NodeKind::ClearMergeError:
         params_.resolver_scope_stmt_type_ = T_CLEAR_MERGE_ERROR;
-        ret = stmt_resolver_func<ClearMergeErrorResolver>(params_, statement, stmt);
+        ret = stmt_resolver_func<RustManagementResolver>(params_, statement, stmt);
         break;
       case peg::NodeKind::CancelTask:
         params_.resolver_scope_stmt_type_ = T_CANCEL_TASK;

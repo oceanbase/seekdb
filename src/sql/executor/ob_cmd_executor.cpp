@@ -389,10 +389,6 @@ int ObCmdExecutor::execute(ObExecContext &ctx, ObICmd &cmd)
         DEFINE_EXECUTE_CMD(ObFlushDagWarningsStmt, ObFlushDagWarningsExecutor);
         break;
       }
-      case stmt::T_ADMIN_MERGE: {
-        DEFINE_EXECUTE_CMD(ObAdminMergeStmt, ObAdminMergeExecutor);
-        break;
-      }
       case stmt::T_REFRESH_IO_CALIBRATION: {
         DEFINE_EXECUTE_CMD(ObRefreshIOCalibraitonStmt, ObRefreshIOCalibraitonExecutor);
         break;
@@ -411,8 +407,9 @@ int ObCmdExecutor::execute(ObExecContext &ctx, ObICmd &cmd)
         DEFINE_EXECUTE_CMD(ObSetTPStmt, ObSetTPExecutor);
         break;
       }
+      case stmt::T_ADMIN_MERGE:
       case stmt::T_CLEAR_MERGE_ERROR: {
-        DEFINE_EXECUTE_CMD(ObClearMergeErrorStmt, ObClearMergeErrorExecutor);
+        DEFINE_EXECUTE_CMD(RustManagementStmt, RustManagementExecutor);
         break;
       }
       case stmt::T_CANCEL_TASK: {

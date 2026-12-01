@@ -2022,6 +2022,7 @@ pub(crate) mod ffi {
     }
 
     extern "Rust" {
+        #[derive(ExternType)]
         type Node;
         fn kind(self: &Node) -> NodeKind;
         #[rust_name = "as_text"]

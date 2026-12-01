@@ -17,6 +17,8 @@
 #ifndef OCEANBASE_RESOLVER_CMD_OB_ALTER_SYSTEM_STMT_
 #define OCEANBASE_RESOLVER_CMD_OB_ALTER_SYSTEM_STMT_
 
+#include <optional>
+#include "rust/sql_command.h"
 #include "share/cache/ob_cache_type.h"
 #include "sql/resolver/cmd/ob_system_cmd_stmt.h"
 #include "share/ob_rpc_struct.h"
@@ -112,27 +114,12 @@ public:
   TO_STRING_KV(N_STMT_TYPE, ((int)stmt_type_));
 };
 
-class ObAdminMergeStmt: public ObSystemCmdStmt
+// The statement factory owns this envelope. Rust owns the bound request.
+class RustManagementStmt : public ObSystemCmdStmt
 {
 public:
-  enum class MergeType
-  {
-    INVALID,
-    SUSPEND,
-    RESUME,
-  };
-
-  ObAdminMergeStmt()
-    : ObSystemCmdStmt(stmt::T_ADMIN_MERGE), merge_type_(MergeType::INVALID)
-  {}
-  virtual ~ObAdminMergeStmt() {}
-
-  MergeType get_merge_type() const { return merge_type_; }
-  void set_merge_type(const MergeType merge_type) { merge_type_ = merge_type; }
-
-  TO_STRING_KV(N_STMT_TYPE, ((int)stmt_type_), K_(merge_type));
-private:
-  MergeType merge_type_;
+  RustManagementStmt() : ObSystemCmdStmt(stmt::T_NONE) {}
+  std::optional<rust::Box<command::ManagementBinding>> request_;
 };
 
 class ObRefreshIOCalibraitonStmt : public ObSystemCmdStmt
@@ -182,15 +169,6 @@ public:
   TO_STRING_KV(N_STMT_TYPE, ((int)stmt_type_), K_(param));
 private:
   obcall::ObSetTracepointParam param_;
-};
-
-class ObClearMergeErrorStmt : public ObSystemCmdStmt
-{
-public:
-  ObClearMergeErrorStmt() : ObSystemCmdStmt(stmt::T_CLEAR_MERGE_ERROR) {}
-  virtual ~ObClearMergeErrorStmt() {}
-
-  TO_STRING_KV(N_STMT_TYPE, ((int)stmt_type_));
 };
 
 class ObCancelTaskStmt : public ObSystemCmdStmt

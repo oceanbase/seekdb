@@ -54,22 +54,22 @@ int ObFreezeResolver::resolve(const peg::Node &statement)
   return ret;
 }
 
-int MergeControlResolver::resolve(const peg::Node &statement)
+int RustManagementResolver::resolve(const peg::Node &statement)
 {
   int ret = OB_SUCCESS;
-  ObAdminMergeStmt *stmt = create_stmt<ObAdminMergeStmt>();
-  if (OB_ISNULL(stmt)) {
+  stmt::StmtType type = stmt::T_NONE;
+  auto request = command::bind_management(statement);
+  RustManagementStmt *stmt = nullptr;
+  if (!request->is_bound()) {
+    ret = OB_ERR_UNEXPECTED;
+  } else if (OB_FAIL(statement_type(statement, type))) {
+  } else if (OB_ISNULL(stmt = create_stmt<RustManagementStmt>())) {
     ret = OB_ALLOCATE_MEMORY_FAILED;
   } else {
-    stmt->set_merge_type(statement.kind() == peg::NodeKind::SuspendMerge
-        ? ObAdminMergeStmt::MergeType::SUSPEND : ObAdminMergeStmt::MergeType::RESUME);
+    stmt->set_stmt_type(type);
+    stmt->request_.emplace(std::move(request));
   }
   return ret;
-}
-
-int ClearMergeErrorResolver::resolve(const peg::Node &statement)
-{
-  return create_stmt<ObClearMergeErrorStmt>() == nullptr ? OB_ALLOCATE_MEMORY_FAILED : OB_SUCCESS;
 }
 
 int FlushDagWarningsResolver::resolve(const peg::Node &statement)

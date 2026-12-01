@@ -220,6 +220,7 @@ _SQL_RUNTIME_IMPLEMENTATION_DEPS = [
     "//rust:json",
     "//src/share:local_ddl_serial_call",
     "//src/share:math_compat",
+    "//rust:sql_command_headers",
     "//rust:sql_parser_headers",
     ":_textual_sql_map_inputs",
     ":sql_runtime_interface",
