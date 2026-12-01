@@ -93,6 +93,11 @@ struct NativeSessionAssignment
   std::optional<NativeSqlScalar> sql_value_;
 };
 
+struct NativeSessionRead
+{
+  common::ObString variable_;
+};
+
 struct NativeDynamicSql
 {
   int64_t sql_expression_;
@@ -116,7 +121,7 @@ struct NativeCursor
 struct NativeCommand
 {
   std::variant<NativeSql, NativeCall, NativeInterface, NativeCursor,
-      NativeSessionAssignment, NativeSqlScalar, NativeDynamicSql> operation_;
+      NativeSessionAssignment, NativeSessionRead, NativeSqlScalar, NativeDynamicSql> operation_;
   std::vector<NativeBinding> bind_types_;
 };
 

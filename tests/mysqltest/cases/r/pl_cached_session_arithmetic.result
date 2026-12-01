@@ -1,0 +1,33 @@
+SET @pl_step=1;
+CALL accumulate_steps(5,0,@sum);
+SELECT @sum;
+@sum
+5
+CALL accumulate_with_change(@sum);
+SELECT @sum,@pl_step;
+@sum	@pl_step
+7	3
+SET @pl_step='2';
+CALL accumulate_steps(3,0,@sum);
+SELECT @sum;
+@sum
+6
+SET @pl_step=NULL;
+CALL accumulate_steps(2,0,@sum);
+SELECT @sum;
+@sum
+NULL
+SET @pl_step=1;
+CALL accumulate_steps(1,2147483647,@sum);
+ERROR 22003: Out of range value for column
+START TRANSACTION;
+CALL preserve_step_diagnostics(@sum,@warning_count,@warning_errno);
+Warnings:
+Warning	64022	keep this warning
+SELECT @sum,@warning_count,@warning_errno;
+@sum	@warning_count	@warning_errno
+4	1	64022
+ROLLBACK;
+SELECT COUNT(*) FROM pl_session_effects;
+COUNT(*)
+0

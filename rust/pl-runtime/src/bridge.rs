@@ -129,6 +129,7 @@ mod ffi {
         NotIn,
         CastSigned,
         CastUnsigned,
+        TryInteger,
         ReinterpretSigned,
         ReinterpretUnsigned,
         CastDecimal,
@@ -169,6 +170,7 @@ mod ffi {
         ClearDiagnostics,
         ApplyDeferredWarnings,
         Sql,
+        CachedSessionRead,
         CursorOpen,
         CursorFetch,
         CursorClose,
@@ -594,6 +596,7 @@ fn expression(spec: &ffi::ExpressionSpec, slots: usize) -> Option<Node> {
         Op::BitRightShift => binary(BinaryOp::Bitwise(BitwiseOp::RightShift)),
         Op::InvertBits => unary(Node::InvertBits),
         Op::NegateInteger => unary(Node::NegateInteger),
+        Op::TryInteger => unary(Node::TryInteger),
         Op::Eq => compare(Comparison::Eq),
         Op::Ne => compare(Comparison::Ne),
         Op::Lt => compare(Comparison::Lt),
@@ -749,6 +752,10 @@ fn instruction(
             bindings: spec.bindings.clone().into_boxed_slice(),
             outputs: spec.outputs.clone().into_boxed_slice(),
         },
+        Op::CachedSessionRead => {
+            let [output] = spec.outputs.as_slice() else { return None };
+            Instruction::CachedSessionRead { command: spec.sql, output: *output }
+        }
         Op::CursorOpen | Op::CursorFetch | Op::CursorClose => {
             let action = match spec.op {
                 Op::CursorOpen => crate::CursorAction::Open,

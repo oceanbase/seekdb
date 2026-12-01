@@ -156,7 +156,8 @@ public:
     auto program = runtime::prepare(
         {expressions_.data(), expressions_.size()}, {statements_.data(), statements_.size()},
         {outputs.data(), outputs.size()},
-        static_cast<size_t>(variables.count()) + row_fields_.size() + static_cast<size_t>(uses_sql_control_),
+        static_cast<size_t>(variables.count()) + row_fields_.size() + static_cast<size_t>(uses_sql_control_)
+          + session_read_slots_,
         {handlers_.data(), handlers_.size()}, {signals_.data(), signals_.size()},
         {raised_conditions_.data(), raised_conditions_.size()});
     if (!program->is_valid()) {
@@ -1617,6 +1618,94 @@ private:
     return true;
   }
 
+  bool lower_session_arithmetic(const ObRawExpr *expr, int64_t expression_index, size_t destination)
+  {
+    if (trigger_body_ || expr == nullptr || commands_.size() > UINT32_MAX - 2
+        || destination >= static_cast<size_t>(function_.get_variables().count())) {
+      return false;
+    }
+    const auto &target = function_.get_variables().at(destination).get_data_type()->get_meta_type();
+    if (!target.is_signed_integer()) {
+      return false;
+    }
+    const ObRawExpr *query = expr;
+    while (query != nullptr && query->get_result_type().is_signed_integer()) {
+      if (query->get_expr_type() == T_FUN_COLUMN_CONV) {
+        query = query->get_param_expr(ObExprColumnConv::VALUE_EXPR);
+      } else if (query->get_expr_type() == T_FUN_SYS_CAST && CM_IS_IMPLICIT_CAST(query->get_cast_mode())) {
+        query = query->get_param_expr(0);
+      } else {
+        break;
+      }
+    }
+    if (query == nullptr || query->get_expr_type() != T_FUN_SUBQUERY || query->get_param_count() != 1
+        || query->get_data_type() != target.get_type() || expr->get_data_type() != target.get_type()) {
+      return false;
+    }
+    const auto &binding = static_cast<const ObPlQueryRefRawExpr *>(query)->user_variable_arithmetic();
+    const auto *operand = query->get_param_expr(0);
+    size_t local = 0;
+    if (binding.operation_ == T_INVALID || operand == nullptr || !operand->get_result_type().is_signed_integer()
+        || !local_slot(operand, local)) {
+      return false;
+    }
+
+    NativeCommand fallback{NativeSqlScalar{expression_index, {}, true}, {}};
+    runtime::StatementSpec fallback_spec{};
+    if (!bind_sql_scalar(expr, fallback, fallback_spec,
+        std::get<NativeSqlScalar>(fallback.operation_).input_slots_)) {
+      return false;
+    }
+    fallback_spec.outputs.push_back(destination);
+
+    const size_t temporary = static_cast<size_t>(function_.get_variables().count());
+    const size_t value_slot = temporary + 1 + session_read_slots_++;
+    uses_sql_control_ = true;
+    runtime::StatementSpec read{};
+    read.outputs.push_back(value_slot);
+    emit_command(NativeCommand{NativeSessionRead{binding.variable_}, {}}, std::move(read), StatementOp::CachedSessionRead);
+
+    const size_t local_input = slot_expression(local);
+    const size_t session_input = slot_expression(value_slot);
+    runtime::ExpressionSpec operation{};
+    operation.op = binding.operation_ == T_OP_ADD ? ExpressionOp::AddSigned
+        : binding.operation_ == T_OP_MINUS ? ExpressionOp::SubSigned : ExpressionOp::MulSigned;
+    operation.operands.push_back(binding.variable_first_ ? session_input : local_input);
+    operation.operands.push_back(binding.variable_first_ ? local_input : session_input);
+    size_t root = expressions_.size();
+    expressions_.push_back(std::move(operation));
+    const uint8_t width = integer_width(target.get_type());
+    if (width != 64) {
+      runtime::ExpressionSpec cast{};
+      cast.op = ExpressionOp::CastSigned;
+      cast.integer_width = width;
+      cast.strict = true;
+      cast.operands.push_back(root);
+      root = expressions_.size();
+      expressions_.push_back(std::move(cast));
+    }
+    runtime::ExpressionSpec attempt{};
+    attempt.op = ExpressionOp::TryInteger;
+    attempt.operands.push_back(root);
+    root = expressions_.size();
+    expressions_.push_back(std::move(attempt));
+    emit(StatementOp::Assign, root, temporary);
+
+    const size_t result = slot_expression(temporary);
+    runtime::ExpressionSpec available{};
+    available.op = ExpressionOp::IsNotNull;
+    available.operands.push_back(result);
+    const size_t condition = expressions_.size();
+    expressions_.push_back(std::move(available));
+    const size_t branch = emit(StatementOp::Branch, condition);
+    emit(StatementOp::Assign, result, destination);
+    const size_t done = emit(StatementOp::Jump);
+    statements_[branch].destination = statements_.size();
+    emit_command(std::move(fallback), std::move(fallback_spec));
+    statements_[done].destination = statements_.size();
+    return true;
+  }
+
   bool control_expression(const ObRawExpr *expr, int64_t expression_index, size_t &root,
                           std::vector<size_t> *warning_requests = nullptr)
   {
@@ -1752,7 +1841,8 @@ private:
           if (assignment_slot(assignment.get_into_expr(index), source, slot)) {
             if (expression(source, value)) {
               emit(StatementOp::Assign, value, slot);
-            } else if (!evaluate_sql_scalar(source, assignment.get_value_index(index), slot)) {
+            } else if (!lower_session_arithmetic(source, assignment.get_value_index(index), slot)
+                       && !evaluate_sql_scalar(source, assignment.get_value_index(index), slot)) {
               return false;
             }
           } else if (!assign_session_variable(assignment, index)) {
@@ -1859,6 +1949,7 @@ private:
 
   const ObPLFunction &function_;
   const ObSQLSessionInfo &session_;
+  size_t session_read_slots_ = 0;
   const bool trigger_body_;
   std::vector<runtime::ExpressionSpec> expressions_;
   std::vector<runtime::StatementSpec> statements_;

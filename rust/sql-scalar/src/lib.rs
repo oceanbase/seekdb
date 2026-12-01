@@ -598,6 +598,7 @@ pub enum Node {
         target: IntegerType,
         overflow: OverflowPolicy,
     },
+    TryInteger(NodeId),
     ReinterpretInteger {
         input: NodeId,
         signed: bool,
@@ -681,6 +682,7 @@ impl Program {
                 | Node::IsNotNull(child)
                 | Node::NegateInteger(child)
                 | Node::InvertBits(child)
+                | Node::TryInteger(child)
                 | Node::ByteLength(child) => {
                     visit(*child)?;
                 }
@@ -881,6 +883,10 @@ impl Program {
                 target,
                 overflow,
             } => target.convert(&child(*input)?, *overflow),
+            Node::TryInteger(input) => match child(*input) {
+                Err(Error::Overflow { .. } | Error::SignedOutOfRange { .. }) => Ok(Value::Null),
+                result => result,
+            },
             Node::ReinterpretInteger { input, signed } => {
                 let value = child(*input)?;
                 if value.is_null() {

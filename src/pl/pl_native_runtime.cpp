@@ -871,6 +871,7 @@ int ObPLExecState::execute_native(bool &used)
   auto result = ret == OB_SUCCESS ? runtime::step(executor, frame, STEP_BUDGET)
                                   : runtime::cancel(executor, frame);
   size_t sql_requests = 0;
+  size_t session_reads = 0;
   while (ret == OB_SUCCESS && (result.kind == Kind::CheckStatus || result.kind == Kind::Sql
       || result.kind == Kind::HandlerBoundary || result.kind == Kind::HandlerExited
       || result.kind == Kind::Warning || result.kind == Kind::ClearDiagnostics
@@ -926,7 +927,11 @@ int ObPLExecState::execute_native(bool &used)
         OZ (bindings.push_back(binding));
       }
       if (OB_SUCC(ret)) {
-        ++sql_requests;
+        if (std::holds_alternative<NativeSessionRead>(command.operation_)) {
+          ++session_reads;
+        } else {
+          ++sql_requests;
+        }
         runtime::SqlFailure failure{};
         ParamStore values{ObWrapperAllocator(bind_allocator)};
         const WarningSnapshot warnings(routine->has_handlers_);
@@ -958,6 +963,15 @@ int ObPLExecState::execute_native(bool &used)
           } else if (const auto *assignment = std::get_if<NativeSessionAssignment>(&command.operation_);
                      assignment != nullptr) {
             code = assign_session_variable(ctx, *assignment, bindings);
+          } else if (const auto *read = std::get_if<NativeSessionRead>(&command.operation_); read != nullptr) {
+            ObObjParam value;
+            const auto *variable = ctx.exec_ctx_->get_my_session()->get_user_variable(read->variable_);
+            if (variable != nullptr && variable->meta_.is_signed_integer() && variable->value_.is_signed_integer()) {
+              value.set_int(variable->value_.get_int());
+            } else {
+              value.set_null();
+            }
+            code = values.push_back(value);
           } else if (const auto *cursor = std::get_if<NativeCursor>(&command.operation_); cursor != nullptr) {
             code = cursors.execute(*cursor, bindings, values);
           } else if (const auto *scalar = std::get_if<NativeSqlScalar>(&command.operation_); scalar != nullptr) {
@@ -1111,7 +1125,7 @@ int ObPLExecState::execute_native(bool &used)
         break;
     }
   }
-  LOG_TRACE("executed native PL routine", K(ret), K(frame), K(sql_requests),
+  LOG_TRACE("executed native PL routine", K(ret), K(frame), K(sql_requests), K(session_reads),
       "routine", get_function().get_function_name(), "proc_type", get_function().get_proc_type(),
       "sql_expression_context", sql_expression_context_initialized_,
       "cpp_parameter_slots", ctx.params_->count(), K(declared_slots));

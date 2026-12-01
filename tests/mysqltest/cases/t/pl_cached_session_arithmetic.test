@@ -1,0 +1,70 @@
+--disable_query_log
+SET @saved_pl_arithmetic_mode=@@sql_mode;
+SET sql_mode='STRICT_TRANS_TABLES';
+CREATE TABLE pl_session_effects(id INT PRIMARY KEY);
+DELIMITER //;
+CREATE PROCEDURE accumulate_steps(IN rounds INT, IN initial INT, OUT result INT)
+BEGIN
+ DECLARE value INT DEFAULT initial;
+ DECLARE iteration INT DEFAULT 0;
+ WHILE iteration<rounds DO
+  SET value=value+@pl_step;
+  SET iteration=iteration+1;
+ END WHILE;
+ SET result=value;
+END//
+CREATE PROCEDURE change_step()
+BEGIN
+ SET @pl_step=3;
+END//
+CREATE PROCEDURE accumulate_with_change(OUT result INT)
+BEGIN
+ DECLARE value INT DEFAULT 0;
+ DECLARE iteration INT DEFAULT 0;
+ SET @pl_step=1;
+ WHILE iteration<3 DO
+  IF iteration=1 THEN CALL change_step(); END IF;
+  SET value=value+@pl_step;
+  SET iteration=iteration+1;
+ END WHILE;
+ SET result=value;
+END//
+CREATE PROCEDURE preserve_step_diagnostics(OUT result INT, OUT conditions INT, OUT errno INT)
+BEGIN
+ DECLARE value INT DEFAULT 3;
+ INSERT INTO pl_session_effects VALUES(1),(2);
+ SIGNAL SQLSTATE '01000' SET MYSQL_ERRNO=64022,MESSAGE_TEXT='keep this warning';
+ SET value=value+@pl_step;
+ GET CURRENT DIAGNOSTICS conditions=NUMBER;
+ GET CURRENT DIAGNOSTICS CONDITION 1 errno=MYSQL_ERRNO;
+ SET result=value;
+END//
+DELIMITER ;//
+--enable_query_log
+SET @pl_step=1;
+CALL accumulate_steps(5,0,@sum);
+SELECT @sum;
+CALL accumulate_with_change(@sum);
+SELECT @sum,@pl_step;
+SET @pl_step='2';
+CALL accumulate_steps(3,0,@sum);
+SELECT @sum;
+SET @pl_step=NULL;
+CALL accumulate_steps(2,0,@sum);
+SELECT @sum;
+SET @pl_step=1;
+--error 1264
+CALL accumulate_steps(1,2147483647,@sum);
+START TRANSACTION;
+CALL preserve_step_diagnostics(@sum,@warning_count,@warning_errno);
+SELECT @sum,@warning_count,@warning_errno;
+ROLLBACK;
+SELECT COUNT(*) FROM pl_session_effects;
+--disable_query_log
+DROP PROCEDURE accumulate_steps;
+DROP PROCEDURE change_step;
+DROP PROCEDURE accumulate_with_change;
+DROP PROCEDURE preserve_step_diagnostics;
+DROP TABLE pl_session_effects;
+SET sql_mode=@saved_pl_arithmetic_mode;
+--enable_query_log

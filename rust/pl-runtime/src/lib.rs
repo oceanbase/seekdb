@@ -46,6 +46,10 @@ pub enum Instruction {
         bindings: Box<[NodeId]>,
         outputs: Box<[Slot]>,
     },
+    CachedSessionRead {
+        command: SqlId,
+        output: Slot,
+    },
     Cursor {
         slot: Slot,
         action: CursorAction,
@@ -130,6 +134,7 @@ impl Program {
                     bindings.iter().copied().all(valid_expr)
                         && outputs.iter().copied().all(valid_slot)
                 }
+                Instruction::CachedSessionRead { output, .. } => valid_slot(*output),
                 Instruction::Cursor {
                     slot,
                     action,
@@ -317,6 +322,7 @@ struct Frame {
     handlers: Vec<ActiveHandler>,
     deferred_warnings: Vec<DeferredWarning>,
     open_cursors: Vec<bool>,
+    session_reads: Vec<Address>,
 }
 
 struct DeferredWarning {
@@ -423,12 +429,11 @@ impl Frame {
                 self.next = handler.resume;
                 return Ok(Progress::HandlerExited);
             }
-            Instruction::Sql {
-                command, bindings, ..
-            }
-            | Instruction::Cursor {
-                command, bindings, ..
-            } => {
+            Instruction::CachedSessionRead { .. }
+                if self.session_reads.contains(&self.next) => {}
+            Instruction::Sql { command, .. }
+            | Instruction::Cursor { command, .. }
+            | Instruction::CachedSessionRead { command, .. } => {
                 if let Instruction::Cursor { slot, action, .. } = statement {
                     match (*action, self.open_cursors[*slot]) {
                         (CursorAction::Open, true) => {
@@ -440,7 +445,15 @@ impl Frame {
                         _ => {}
                     }
                 }
-                let bindings = bindings
+                let input: &[NodeId] = match statement {
+                    Instruction::Sql { bindings, .. } | Instruction::Cursor { bindings, .. } => {
+                        self.session_reads.clear();
+                        bindings
+                    }
+                    Instruction::CachedSessionRead { .. } => &[],
+                    _ => unreachable!("only host effects can issue a request"),
+                };
+                let bindings = input
                     .iter()
                     .copied()
                     .map(eval)
@@ -599,6 +612,7 @@ impl Runtime {
             handlers: Vec::new(),
             deferred_warnings: Vec::new(),
             open_cursors,
+            session_reads: Vec::new(),
         });
         Ok(id)
     }
@@ -688,14 +702,17 @@ impl Runtime {
         if frame.pending != Some(request) {
             return Err(ProtocolError::WrongReply);
         }
-        let (outputs, cursor) = match &frame.program.instructions[frame.next] {
-            Instruction::Sql { outputs, .. } => (outputs, None),
+        let (outputs, cursor, session_read) = match &frame.program.instructions[frame.next] {
+            Instruction::Sql { outputs, .. } => (outputs.as_ref(), None, false),
+            Instruction::CachedSessionRead { output, .. } => {
+                (std::slice::from_ref(output), None, true)
+            }
             Instruction::Cursor {
                 outputs,
                 slot,
                 action,
                 ..
-            } => (outputs, Some((*slot, *action))),
+            } => (outputs.as_ref(), Some((*slot, *action)), false),
             _ => unreachable!("only host effects can issue a request"),
         };
         if matches!(&result, SqlReply::Values(values) | SqlReply::Warnings {values, ..}
@@ -722,6 +739,9 @@ impl Runtime {
             SqlReply::Values(values) => {
                 for (&slot, value) in outputs.iter().zip(values) {
                     frame.locals[slot] = value;
+                }
+                if session_read {
+                    frame.session_reads.push(frame.next);
                 }
             }
             SqlReply::Warnings { values, conditions } => {
