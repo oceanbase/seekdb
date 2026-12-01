@@ -844,7 +844,7 @@ int ObIMicroBlockCache::prefetch(
     read_info.size_ = idx_row.get_block_size();
     read_info.io_timeout_ms_ = max(THIS_WORKER.get_timeout_remain() / 1000, 0);
 
-    if (OB_FAIL(ObObjectManager::async_read_object(read_info, macro_handle, std::move(owner)))) {
+    if (OB_FAIL(macro_handle.async_read(read_info, std::move(owner)))) {
       STORAGE_LOG(WARN, "Fail to async read block, ", K(ret), K(read_info));
     } else {
     }
@@ -880,7 +880,7 @@ int ObIMicroBlockCache::prefetch(
   read_info.size_ = size;
   read_info.io_timeout_ms_ = max(THIS_WORKER.get_timeout_remain() / 1000, 0);
 
-  if (OB_FAIL(ObObjectManager::async_read_object(read_info, macro_handle, std::move(owner)))) {
+  if (OB_FAIL(macro_handle.async_read(read_info, std::move(owner)))) {
     STORAGE_LOG(WARN, "Fail to async read block, ", K(ret), K(read_info));
   } else {
   }
@@ -1040,7 +1040,7 @@ int ObDataMicroBlockCache::load_block(
 
       auto owner = storage_io::adopt_callback(callback);
       if (!owner) { ret = OB_ALLOCATE_MEMORY_FAILED; }
-      else if (OB_FAIL(ObObjectManager::async_read_object(macro_read_info, macro_handle, std::move(owner)))) {
+      else if (OB_FAIL(macro_handle.async_read(macro_read_info, std::move(owner)))) {
         LOG_WARN("Fail to async read block", K(ret), K(macro_read_info));
       } else if (OB_FAIL(macro_handle.wait())) {
       } else {
@@ -1296,7 +1296,7 @@ int ObIndexMicroBlockCache::load_block(
       char *raw_idx_block_buf = nullptr;
       auto owner = storage_io::adopt_callback(callback);
       if (!owner) { ret = OB_ALLOCATE_MEMORY_FAILED; }
-      else if (OB_FAIL(ObObjectManager::async_read_object(macro_read_info, macro_handle, std::move(owner)))) {
+      else if (OB_FAIL(macro_handle.async_read(macro_read_info, std::move(owner)))) {
         LOG_WARN("Fail to async read block", K(ret), K(macro_read_info));
       } else if (OB_FAIL(macro_handle.wait())) {
       }

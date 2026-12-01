@@ -1115,7 +1115,7 @@ void ObServer::destroy()
     FLOG_INFO("query retry ctrl destroy");
 
     FLOG_INFO("begin to destroy storage object mgr");
-    OB_STORAGE_OBJECT_MGR.destroy();
+    OB_SERVER_BLOCK_MGR.destroy();
     FLOG_INFO("storage object mgr destroyed");
 
     FLOG_INFO("begin to destroy server startup task handler");
@@ -1215,7 +1215,7 @@ int ObServer::start()
     if (OB_FAIL(ret)) {
     } else if (OB_FAIL(STORAGE_META_SERVICE.get_reserved_size(metadata_reserved_size))) {
       LOG_WARN("fail to get local metadata reserved size", KR(ret), K(metadata_reserved_size));
-    } else if (OB_FAIL(OB_STORAGE_OBJECT_MGR.start(metadata_reserved_size))) {
+    } else if (OB_FAIL(OB_SERVER_BLOCK_MGR.start(metadata_reserved_size))) {
       LOG_ERROR("start storage object mgr fail", KR(ret), K(metadata_reserved_size));
     } else {
       FLOG_INFO("success to start storage object manager");
@@ -1568,7 +1568,7 @@ int ObServer::stop()
 
 
     FLOG_INFO("begin to stop storage object mgr");
-    OB_STORAGE_OBJECT_MGR.stop();
+    OB_SERVER_BLOCK_MGR.stop();
     FLOG_INFO("storage object mgr stopped");
 
     FLOG_INFO("begin to stop timer monitor");
@@ -2435,7 +2435,7 @@ int ObServer::init_storage()
   }
   if (OB_SUCC(ret)) {
     if (OB_FAIL(OB_STORE_CACHE.init(storage_env_.bf_cache_miss_count_threshold_))) {
-    } else if (OB_FAIL(OB_STORAGE_OBJECT_MGR.init(
+    } else if (OB_FAIL(OB_SERVER_BLOCK_MGR.init(
         storage_env_.default_block_size_))) {
     } else if (OB_FAIL(disk_usage_report_task_.init(sql_proxy_))) {
     }

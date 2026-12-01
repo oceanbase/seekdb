@@ -16,6 +16,7 @@
 
 #define USING_LOG_PREFIX STORAGE
 
+#include "storage/blocksstable/ob_block_manager.h"
 #include <new>
 #include "ob_access_service.h"
 #include "storage/tablelock/ob_table_lock_rpc_struct.h"
@@ -1255,9 +1256,9 @@ int ObAccessService::run_io_benchmark(
   const int64_t max_calibration_block_count =
       20LL * 1024LL * 1024LL * 1024LL / OB_DEFAULT_MACRO_BLOCK_SIZE;
   const int64_t free_block_count =
-      OB_STORAGE_OBJECT_MGR.get_free_macro_block_count();
+      OB_SERVER_BLOCK_MGR.get_free_macro_block_count();
   const int64_t total_block_count =
-      OB_STORAGE_OBJECT_MGR.get_total_macro_block_count();
+      OB_SERVER_BLOCK_MGR.get_total_macro_block_count();
   int64_t benchmark_block_count = free_block_count * 0.2;
   const int64_t max_random_read_offset =
       OB_DEFAULT_MACRO_BLOCK_SIZE - load_size;
@@ -1276,11 +1277,8 @@ int ObAccessService::run_io_benchmark(
   }
 
   for (int64_t i = 0; OB_SUCC(ret) && i < benchmark_block_count; ++i) {
-    blocksstable::ObStorageObjectOpt object_opt;
-    object_opt.set_data_macro_object_opt();
     blocksstable::ObStorageObjectHandle block_handle;
-    if (OB_FAIL(OB_STORAGE_OBJECT_MGR.alloc_object(
-            object_opt, block_handle))) {
+    if (OB_FAIL(OB_SERVER_BLOCK_MGR.alloc_object(block_handle))) {
     } else if (OB_FAIL(block_handles.push_back(block_handle))) {
     }
   }

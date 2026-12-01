@@ -668,15 +668,13 @@ int ObTabletPersister::persist_aggregated_meta(
   ObObjectWriteInfo write_info;
   ObObjectWriteHandle handle;
   ObObjectsWriteCtx write_ctx;
-  blocksstable::ObStorageObjectOpt curr_opt;
   const int64_t secondary_meta_size = tablet_macro_info.get_serialize_size();
   MacroBlockId macro_id;
   int64_t offset = 0;
   int64_t size = 0;
 
   if (OB_FAIL(fill_tablet_write_info(allocator_, new_tablet, tablet_macro_info, write_info))) {
-  } else if (FALSE_IT(build_async_write_start_opt_(curr_opt))) {
-  } else if (OB_FAIL(meta_service->get_object_raw_reader_writer().async_write(write_info, curr_opt, handle))) {
+  } else if (OB_FAIL(meta_service->get_object_raw_reader_writer().async_write(write_info, handle))) {
   } else if (OB_FAIL(handle.get_write_ctx(write_ctx))) {
   } else if (FALSE_IT(new_tablet->set_tablet_addr(write_ctx.addr_))) {
   } else if (OB_FAIL(write_ctx.addr_.get_block_addr(macro_id, offset, size))) {
@@ -875,9 +873,7 @@ int ObTabletPersister::batch_write_sstable_info(
   int ret = OB_SUCCESS;
   ObObjectBatchHandle handle;
   ObLocalStorageMetaService *meta_service = ::oceanbase::share::server_service<::oceanbase::storage::ObLocalStorageMetaService>();
-  blocksstable::ObStorageObjectOpt curr_opt;
-  build_async_write_start_opt_(curr_opt);
-  if (OB_FAIL(meta_service->get_object_reader_writer().async_batch_write(write_infos, handle, curr_opt/*OUTPUT*/))) {
+  if (OB_FAIL(meta_service->get_object_reader_writer().async_batch_write(write_infos, handle))) {
   } else if (OB_FAIL(handle.batch_get_write_ctx(write_ctxs))) {
   } else {
     for (int64_t i = 0; OB_SUCC(ret) && i < write_ctxs.count(); ++i) {
@@ -896,12 +892,6 @@ int ObTabletPersister::batch_write_sstable_info(
   }
 
   return ret;
-}
-
-void ObTabletPersister::build_async_write_start_opt_(
-    blocksstable::ObStorageObjectOpt &start_opt) const
-{
-  start_opt.set_meta_macro_object_opt();
 }
 
 int ObTabletPersister::persist_sstable_linked_block_if_need(
@@ -1203,12 +1193,10 @@ int ObTabletPersister::write_and_fill_args(
                        ? ObCtxIds::MERGE_RESERVE_CTX_ID
                        : ObCtxIds::DEFAULT_CTX_ID;
   write_ctxs.set_attr(lib::ObMemAttr("WriteCtxs", ctx_id));
-  blocksstable::ObStorageObjectOpt curr_opt;
 
   if (OB_UNLIKELY(total_addr_cnt != write_infos.count() + none_addr_cnt)) {
     ret = OB_INVALID_ARGUMENT;
-  } else if (FALSE_IT(build_async_write_start_opt_(curr_opt))) {
-  } else if (OB_FAIL(reader_writer.async_batch_write(write_infos, handle, curr_opt))) {
+  } else if (OB_FAIL(reader_writer.async_batch_write(write_infos, handle))) {
   } else if (OB_FAIL(handle.batch_get_write_ctx(write_ctxs))) {
   } else if (OB_UNLIKELY(write_infos.count() != write_ctxs.count())) {
     ret = OB_ERR_UNEXPECTED;

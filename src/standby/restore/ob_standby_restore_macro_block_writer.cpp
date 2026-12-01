@@ -113,7 +113,6 @@ int ObStandbyRestoreMacroBlockWriter::process(
   int ret = OB_SUCCESS;
   int64_t start_time = ObTimeUtility::current_time();
   blocksstable::ObBufferReader data(NULL, 0, 0);
-  ObStorageObjectOpt opt;
   blocksstable::ObDatumRow macro_meta_row;
   blocksstable::ObStorageObjectWriteInfo write_info;
   blocksstable::ObStorageObjectHandle write_handle;
@@ -182,11 +181,11 @@ int ObStandbyRestoreMacroBlockWriter::process(
           STORAGE_LOG(ERROR, "failed to wait write handle", K(ret), K(write_info),
               K(macro_block_id), K_(tenant_id), K_(ls_id), K_(tablet_id), K_(copy_id),
               KPC_(sstable_param));
-        } else if (OB_FAIL(set_macro_write_info_(macro_block_id, write_info, opt)))  {
+        } else if (OB_FAIL(set_macro_write_info_(macro_block_id, write_info)))  {
           LOG_ERROR("failed to set macro write info", K(ret), K(macro_block_id), K_(tenant_id),
               K_(ls_id), K_(tablet_id), K_(copy_id), KPC_(sstable_param));
-        } else if (OB_FAIL(write_macro_block_(opt, write_info, write_handle, copied_ctx, data))) {
-          LOG_ERROR("failed to write macro block", K(ret), K(opt), K(macro_block_id),
+        } else if (OB_FAIL(write_macro_block_(write_info, write_handle, copied_ctx, data))) {
+          LOG_ERROR("failed to write macro block", K(ret), K(macro_block_id),
               K_(tenant_id), K_(ls_id), K_(tablet_id), K_(copy_id), KPC_(sstable_param));
         } else {
           ++write_count;
@@ -236,7 +235,6 @@ int ObStandbyRestoreMacroBlockWriter::process(
 }
 
 int ObStandbyRestoreMacroBlockWriter::write_macro_block_(
-    const ObStorageObjectOpt &opt,
     blocksstable::ObStorageObjectWriteInfo &write_info,
     blocksstable::ObStorageObjectHandle &write_handle,
     blocksstable::ObMacroBlocksWriteCtx &copied_ctx,
@@ -251,7 +249,7 @@ int ObStandbyRestoreMacroBlockWriter::write_macro_block_(
     write_info.size_ = data.upper_align_length();
     write_handle.reset();
 
-    if (OB_FAIL(ObObjectManager::async_write_object(opt, write_info, write_handle))) {
+    if (OB_FAIL(OB_SERVER_BLOCK_MGR.async_write_object(write_info, write_handle))) {
       LOG_WARN("fail to async write block", K(ret), K(write_info), K(write_handle));
     } else if (OB_FAIL(copied_ctx.add_macro_block_id(write_handle.get_macro_id()))) {
       LOG_WARN("fail to add macro id", K(ret), "macro id", write_handle.get_macro_id());
@@ -272,8 +270,7 @@ int ObStandbyRestoreLocalMacroBlockWriter::check_sstable_param_for_init_(const O
 
 int ObStandbyRestoreLocalMacroBlockWriter::set_macro_write_info_(
     const MacroBlockId &macro_block_id,
-    blocksstable::ObStorageObjectWriteInfo &write_info,
-    blocksstable::ObStorageObjectOpt &opt)
+    blocksstable::ObStorageObjectWriteInfo &write_info)
 {
   int ret = OB_SUCCESS;
   UNUSED(macro_block_id);
@@ -287,7 +284,6 @@ int ObStandbyRestoreLocalMacroBlockWriter::set_macro_write_info_(
     write_info.io_desc_.set_sys_module_id(ObIOModule::SSTABLE_MACRO_BLOCK_WRITE_IO);
     write_info.io_timeout_ms_ = io_timeout_ms_;
     write_info.offset_ = 0;
-    opt.set_data_macro_object_opt();
   }
   return ret;
 }

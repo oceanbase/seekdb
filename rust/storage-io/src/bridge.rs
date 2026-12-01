@@ -115,6 +115,11 @@ pub mod ffi {
         kind: BlockKind,
     }
 
+    struct BlockRead {
+        request: Box<Request>,
+        hold: Box<BlockGroupHandle>,
+    }
+
     struct BlockGrowth {
         max_bytes: u64,
         next_bytes: u64,
@@ -133,11 +138,10 @@ pub mod ffi {
         directory_summary: DirectorySyncSummary,
     }
 
-    struct BlockRelease {
+    struct BlockAllocation {
         status: BlockStatus,
-        pending: bool,
-        reclamation_error: i32,
-        reclamation_os_error: i32,
+        address: BlockAddress,
+        hold: Box<BlockGroupHandle>,
     }
 
     struct BlockStats {
@@ -335,17 +339,18 @@ pub mod ffi {
             bytes: &[u8],
             callback: UniquePtr<CallbackAdapter>,
         ) -> Box<Request>;
+        fn submit_block_read(
+            self: &BlockOwner,
+            id: BlockAddress,
+            options: &RequestOptions,
+            callback: UniquePtr<CallbackAdapter>,
+        ) -> BlockRead;
         fn hold_blocks(
             self: &BlockOwner,
             members: &[BlockMember],
             out: &mut BlockGroupHandle,
         ) -> BlockStatus;
-        fn allocate_held_block(
-            self: &BlockOwner,
-            policy: &BlockGrowth,
-            out: &mut BlockAddress,
-            group: &mut BlockGroupHandle,
-        ) -> BlockStatus;
+        fn allocate_held_block(self: &BlockOwner, policy: &BlockGrowth) -> BlockAllocation;
         fn retain_legacy(self: &BlockOwner, address: BlockAddress) -> BlockStatus;
         fn release_legacy(self: &BlockOwner, address: BlockAddress) -> BlockStatus;
         fn block_live(self: &BlockOwner, address: BlockAddress) -> bool;
@@ -356,15 +361,7 @@ pub mod ffi {
             output: &mut [BlockAddress],
             count: &mut usize,
         ) -> BlockStatus;
-        fn mark_blocks(self: &BlockOwner, ids: &[BlockAddress]) -> BlockStatus;
-        fn restart_marking(self: &BlockOwner) -> BlockStatus;
         fn finish_marking(self: &BlockOwner) -> BlockStatus;
-        fn allocate_block(
-            self: &BlockOwner,
-            policy: &BlockGrowth,
-            out: &mut BlockAddress,
-        ) -> BlockStatus;
-        fn release_block(self: &BlockOwner, id: BlockAddress) -> BlockRelease;
         fn sync_blocks(self: &BlockOwner) -> BlockStatus;
         fn extend_blocks(self: &BlockOwner, policy: &BlockGrowth) -> BlockStatus;
         fn resize_blocks(

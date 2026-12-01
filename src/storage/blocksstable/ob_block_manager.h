@@ -73,7 +73,7 @@ public:
   static int submit_handle_read(
       const MacroBlockId &macro_id, const int64_t offset, const int64_t size,
       const common::ObIOFlag &flag, const int64_t timeout_ms,
-      std::unique_ptr<storage_io::CallbackAdapter> callback, common::ObIOHandle &io_handle);
+      std::unique_ptr<storage_io::CallbackAdapter> callback, ObStorageObjectHandle &handle);
   static int submit_handle_write(
       const MacroBlockId &macro_id, const ObStorageObjectWriteInfo &write_info,
       common::ObIOHandle &io_handle);
@@ -84,11 +84,14 @@ public:
   void wait();
   void destroy();
   int alloc_object(ObStorageObjectHandle &object_handle);
+  int async_write_object(const ObStorageObjectWriteInfo &write_info, ObStorageObjectHandle &handle);
 
+  int64_t get_macro_block_size() const { return default_block_size_; }
   int64_t get_free_macro_block_count() const;
   int64_t get_used_macro_block_count() const;
   int64_t get_max_macro_block_count(int64_t reserved_size) const;
   int64_t get_total_block_size() const;
+  int64_t get_total_macro_block_count() const;
 
   int check_macro_block_free(const MacroBlockId &macro_id, bool &is_free) const;
   int get_bad_block_infos(common::ObIArray<ObBadBlockInfo> &bad_block_infos);

@@ -232,13 +232,13 @@ void ObSSTableMergeRes::reset()
   int ret = OB_SUCCESS;
   for (int64_t i = 0; i < data_block_ids_.count(); ++i) {
     const MacroBlockId &block_id = data_block_ids_.at(i);
-    if (OB_FAIL(OB_STORAGE_OBJECT_MGR.dec_ref(block_id))) {
+    if (OB_FAIL(OB_SERVER_BLOCK_MGR.dec_ref(block_id))) {
     }
   }
   data_block_ids_.destroy();
   for (int64_t i = 0; i < other_block_ids_.count(); ++i) {
     const MacroBlockId &block_id = other_block_ids_.at(i);
-    if (OB_FAIL(OB_STORAGE_OBJECT_MGR.dec_ref(block_id))) {
+    if (OB_FAIL(OB_SERVER_BLOCK_MGR.dec_ref(block_id))) {
     }
   }
   other_block_ids_.destroy();
@@ -308,7 +308,7 @@ int ObSSTableMergeRes::assign(const ObSSTableMergeRes &src)
            ++i) {
         const MacroBlockId &block_id = src.data_block_ids_.at(i);
         if (OB_FAIL(data_block_ids_.push_back(block_id))) {
-        } else if (OB_FAIL(OB_STORAGE_OBJECT_MGR.inc_ref(block_id))) {
+        } else if (OB_FAIL(OB_SERVER_BLOCK_MGR.inc_ref(block_id))) {
           data_block_ids_.pop_back(); // pop if inc_ref failed
           STORAGE_LOG(ERROR, "failed to inc macro block ref cnt", K(ret),
                       "macro id", block_id);
@@ -323,7 +323,7 @@ int ObSSTableMergeRes::assign(const ObSSTableMergeRes &src)
            ++i) {
         const MacroBlockId &block_id = src.other_block_ids_.at(i);
         if (OB_FAIL(other_block_ids_.push_back(block_id))) {
-        } else if (OB_FAIL(OB_STORAGE_OBJECT_MGR.inc_ref(block_id))) {
+        } else if (OB_FAIL(OB_SERVER_BLOCK_MGR.inc_ref(block_id))) {
           other_block_ids_.pop_back(); // pop if inc_ref failed
           STORAGE_LOG(ERROR, "failed to inc macro block ref cnt", K(ret),
                       "macro id", block_id);
@@ -1335,7 +1335,7 @@ int ObSSTableIndexBuilder::rewrite_small_sstable(ObSSTableMergeRes &res)
                  roots_, macro_meta))) {
   } else if (FALSE_IT(read_info.macro_block_id_ = macro_meta.val_.macro_id_)) {
   } else if (OB_FAIL(OB_SERVER_BLOCK_MGR.fsync_block())) {
-  } else if (OB_FAIL(ObObjectManager::async_read_object(read_info, read_handle))) {
+  } else if (OB_FAIL(read_handle.async_read(read_info))) {
   } else if (OB_FAIL(read_handle.wait())) {
   } else {
     ObSharedMacroBlockMgr *shared_block_mgr = ::oceanbase::share::server_service<::oceanbase::blocksstable::ObSharedMacroBlockMgr>();
@@ -1381,7 +1381,7 @@ int ObSSTableIndexBuilder::do_check_and_rewrite_sstable(ObBlockInfo &block_info)
   ObDataMacroBlockMeta macro_meta;
   ObSSTableMacroBlockHeader macro_header;
   const char *data_buf = nullptr;
-  const int64_t macro_block_size = OB_STORAGE_OBJECT_MGR.get_macro_block_size();
+  const int64_t macro_block_size = OB_SERVER_BLOCK_MGR.get_macro_block_size();
 
   if (OB_FAIL(get_single_macro_meta(row_allocator_, index_block_loader_,
           container_store_desc_, roots_, macro_meta))) {
@@ -1440,7 +1440,7 @@ int ObSSTableIndexBuilder::load_single_macro_block(
     STORAGE_LOG(WARN, "failed to alloc macro read info buffer", K(ret),
                 K(read_info.size_));
   } else if (OB_FAIL(OB_SERVER_BLOCK_MGR.fsync_block())) {
-  } else if (OB_FAIL(ObObjectManager::async_read_object(read_info, read_handle))) {
+  } else if (OB_FAIL(read_handle.async_read(read_info))) {
   } else if (OB_FAIL(read_handle.wait())) {
   } else {
     MEMCPY(buffer, read_handle.get_buffer(), read_handle.get_data_size());

@@ -21,7 +21,7 @@
 #include "storage/blocksstable/ob_macro_block_id.h"
 #include "storage/blocksstable/ob_data_buffer.h"
 #include "storage/blocksstable/ob_storage_object_handle.h"
-#include "storage/blocksstable/ob_object_manager.h"
+#include "storage/blocksstable/ob_storage_object_handle.h"
 #include "storage/blocksstable/ob_imacro_block_flush_callback.h"
 
 namespace oceanbase
@@ -66,7 +66,7 @@ struct ObObjectsWriteCtx final
 {
 public:
   ObObjectsWriteCtx()
-    : addr_(), block_ids_(), next_opt_()
+    : addr_(), block_ids_()
   {
     block_ids_.set_attr(ObMemAttr("ObjectWCtx"));
   }
@@ -76,11 +76,10 @@ public:
   int add_object_id(const blocksstable::MacroBlockId &object_id); // distinct
   void clear();
   int assign(const ObObjectsWriteCtx &other);
-  TO_STRING_KV(K_(addr), K_(block_ids), K_(next_opt));
+  TO_STRING_KV(K_(addr), K_(block_ids));
 public:
   ObMetaDiskAddr addr_;
   ObArray<blocksstable::MacroBlockId> block_ids_;
-  blocksstable::ObStorageObjectOpt next_opt_;
   DISALLOW_COPY_AND_ASSIGN(ObObjectsWriteCtx);
 };
 
@@ -220,20 +219,6 @@ protected:
 private:
   DISALLOW_COPY_AND_ASSIGN(ObObjectBatchHandle);
 };
-class ObObjectLinkHandle final : public ObObjectBaseHandle
-{
-  friend class ObObjectReaderWriter;
-public:
-  ObObjectLinkHandle() = default;
-  ~ObObjectLinkHandle() = default;
-  bool is_valid() const;
-  int get_write_ctx(ObObjectsWriteCtx &write_ctx); // always get prev block
-  INHERIT_TO_STRING_KV("ObObjectBaseHandle", ObObjectBaseHandle, K_(write_ctx));
-protected:
-  ObObjectsWriteCtx write_ctx_;
-private:
-  DISALLOW_COPY_AND_ASSIGN(ObObjectLinkHandle);
-};
 
 class ObObjectLinkIter final
 {
@@ -274,16 +259,10 @@ public:
       int64_t &buf_len);
   int async_write(
       const ObObjectWriteInfo &write_info,
-      const blocksstable::ObStorageObjectOpt &curr_opt,
       ObObjectWriteHandle &object_io_handle);
   int async_batch_write(
       const common::ObIArray<ObObjectWriteInfo> &write_infos,
-      ObObjectBatchHandle &object_io_handle,
-      blocksstable::ObStorageObjectOpt &curr_opt);
-  int async_link_write(
-      const ObObjectWriteInfo &write_infos,
-      const blocksstable::ObStorageObjectOpt &curr_opt,
-      ObObjectLinkHandle &object_io_handle);
+      ObObjectBatchHandle &object_io_handle);
 private:
   int inner_async_write(
       ObObjectWriteSession &write_session,
@@ -310,10 +289,8 @@ private:
       ObObjectBaseHandle &object_io_handle,
       ObObjectsWriteCtx &write_ctx);
   int switch_object(ObObjectWriteSession &write_session,
-                    blocksstable::ObStorageObjectHandle &object_handle,
-                    const blocksstable::ObStorageObjectOpt &next_opt);
-  int do_switch(ObObjectWriteSession &write_session,
-                const blocksstable::ObStorageObjectOpt &opt);
+                    blocksstable::ObStorageObjectHandle &object_handle);
+  int do_switch(ObObjectWriteSession &write_session);
   int reserve_header(ObObjectWriteSession &write_session);
   int ensure_data_buffer_for_write_(ObObjectWriteSession &write_session);
   int check_object_size_(const int64_t total_size, const bool need_align);
@@ -322,15 +299,13 @@ struct ObObjectWriteArgs final
 {
 public:
   ObObjectWriteArgs()
-    : need_flush_(true), need_align_(true), is_linked_(false), with_header_(true), object_opt_()
+    : need_flush_(true), need_align_(true), with_header_(true)
   {}
   ~ObObjectWriteArgs() = default;
-  TO_STRING_KV(K_(need_flush), K_(need_align), K_(is_linked), K_(with_header), K_(object_opt));
+  TO_STRING_KV(K_(need_flush), K_(need_align), K_(with_header));
   bool need_flush_;
   bool need_align_;
-  bool is_linked_;
   bool with_header_;
-  blocksstable::ObStorageObjectOpt object_opt_;
 };
 private:
   lib::ObMutex mutex_;

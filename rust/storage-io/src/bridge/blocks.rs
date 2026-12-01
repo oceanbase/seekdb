@@ -19,9 +19,9 @@ use super::{
 use crate::file_session::FileSession;
 use crate::{
     BlockConfig, BlockError, BlockFile, BlockGroup, BlockId, BlockKind, BlockMember, BlockRegion, FileSize, GrowthPolicy,
-    ReleaseOutcome, SpaceBudget, UnmarkedBlockFile,
+    SpaceBudget, UnmarkedBlockFile,
 };
-use file_io::bridge::{error_number, legacy_path};
+use file_io::bridge::legacy_path;
 use std::{
     io,
     ops::Range,
@@ -171,29 +171,6 @@ fn open_result(
     opened
 }
 
-fn release_result(result: Result<ReleaseOutcome, ffi::BlockStatus>) -> ffi::BlockRelease {
-    let mut release = ffi::BlockRelease {
-        status: code_status(ffi::BlockCode::Ok),
-        pending: false,
-        reclamation_error: 0,
-        reclamation_os_error: 0,
-    };
-    match result {
-        Ok(ReleaseOutcome::Pending) => release.pending = true,
-        Ok(ReleaseOutcome::Reusable {
-            reclamation_error: Some(error),
-        }) => {
-            release.reclamation_os_error = error.raw_os_error().unwrap_or(0);
-            release.reclamation_error = error_number(error);
-        }
-        Ok(ReleaseOutcome::Reusable {
-            reclamation_error: None,
-        }) => (),
-        Err(status) => release.status = status,
-    }
-    release
-}
-
 impl BlockOwner {
     fn lock(&self) -> MutexGuard<'_, State> {
         self.state
@@ -268,6 +245,45 @@ impl BlockOwner {
     ) -> Box<crate::Request> {
         self.submit_block_request(id, options, bytes, requests::take_callback(callback))
     }
+
+    pub fn submit_block_read(
+        &self,
+        address: ffi::BlockAddress,
+        options: &ffi::RequestOptions,
+        callback: cxx::UniquePtr<ffi::CallbackAdapter>,
+    ) -> ffi::BlockRead {
+        let callback = requests::take_callback(callback);
+        let captured = self.session.capture(|endpoint| {
+            if options.mode != ffi::RequestMode::Read {
+                return Err(io::ErrorKind::InvalidInput.into());
+            }
+            let plan = requests::logical_plan(options)?;
+            let id = block_id(address).map_err(block_io_error)?;
+            let range = region_range(plan.offset, plan.length)?;
+            let member = BlockMember { id, kind: BlockKind::Metadata };
+            let mut state = self.lock();
+            let (hold, region) = match &mut *state {
+                State::Empty => return Err(io::ErrorKind::NotConnected.into()),
+                State::Marking(file) => (file.recover(&[member]), file.region(id, range)),
+                State::Ready(file) => (file.hold(&[member]), file.region(id, range)),
+            };
+            Ok((
+                std::sync::Arc::clone(endpoint),
+                plan,
+                crate::Target::Block(region.map_err(block_io_error)?),
+                hold.map_err(block_io_error)?,
+            ))
+        });
+        let (request, hold) = match captured {
+            Ok((endpoint, plan, target, hold)) => (
+                requests::submit_owned(&endpoint, target, &plan, options, &[], callback),
+                Some(hold),
+            ),
+            Err(error) => (requests::reject(error, callback), None),
+        };
+        ffi::BlockRead { request, hold: Box::new(BlockGroupHandle(hold)) }
+    }
+
     pub(super) fn submit_block_request(
         &self,
         id: ffi::BlockAddress,
@@ -338,28 +354,19 @@ impl BlockOwner {
         }
     }
 
-    pub fn allocate_held_block(
-        &self,
-        policy: &ffi::BlockGrowth,
-        out: &mut ffi::BlockAddress,
-        group: &mut BlockGroupHandle,
-    ) -> ffi::BlockStatus {
-        if group.0.is_some() {
-            return code_status(ffi::BlockCode::AlreadyOpen);
-        }
-        match self.with_ready(|file| {
+    pub fn allocate_held_block(&self, policy: &ffi::BlockGrowth) -> ffi::BlockAllocation {
+        let result = self.with_ready(|file| {
             file.allocate_owned(growth_policy(policy), space_budget(policy.reserved_bytes))
-        }) {
-            Ok((id, hold)) => {
-                *out = ffi::BlockAddress {
-                    index: id.index(),
-                    generation: id.generation(),
-                };
-                group.0 = Some(hold);
-                code_status(ffi::BlockCode::Ok)
-            }
-            Err(status) => status,
-        }
+        });
+        let (status, address, group) = match result {
+            Ok((id, hold)) => (
+                code_status(ffi::BlockCode::Ok),
+                ffi::BlockAddress { index: id.index(), generation: id.generation() },
+                Some(hold),
+            ),
+            Err(status) => (status, ffi::BlockAddress { index: 0, generation: 0 }, None),
+        };
+        ffi::BlockAllocation { status, address, hold: Box::new(BlockGroupHandle(group)) }
     }
 
     pub fn retain_legacy(&self, address: ffi::BlockAddress) -> ffi::BlockStatus {
@@ -415,42 +422,6 @@ impl BlockOwner {
         }).map_or_else(|status| status, |()| code_status(ffi::BlockCode::Ok))
     }
 
-    pub fn mark_blocks(&self, ids: &[ffi::BlockAddress]) -> ffi::BlockStatus {
-        let mut state = self.lock();
-        let file = match &mut *state {
-            State::Empty => return code_status(ffi::BlockCode::NotOpen),
-            State::Ready(_) => {
-                return failure(BlockError::InvalidInput("marking already finished"));
-            }
-            State::Marking(file) => file,
-        };
-        let result = (|| {
-            file.check_marking()?;
-            let mut used = Vec::new();
-            used.try_reserve_exact(ids.len())?;
-            for id in ids {
-                used.push(BlockId::new(id.index, id.generation)?);
-            }
-            file.mark(&used)
-        })();
-        if result.is_err() {
-            file.abort_marking();
-        }
-        result_status(result)
-    }
-
-    pub fn restart_marking(&self) -> ffi::BlockStatus {
-        let mut state = self.lock();
-        match &mut *state {
-            State::Empty => return code_status(ffi::BlockCode::NotOpen),
-            State::Ready(_) => {
-                return failure(BlockError::InvalidInput("marking already finished"));
-            }
-            State::Marking(file) => file.restart_marking(),
-        }
-        code_status(ffi::BlockCode::Ok)
-    }
-
     pub fn finish_marking(&self) -> ffi::BlockStatus {
         let mut state = self.lock();
         match &*state {
@@ -486,43 +457,6 @@ impl BlockOwner {
             State::Marking(_) => Err(code_status(ffi::BlockCode::NotOpen)),
             State::Ready(file) => action(file).map_err(failure),
         }
-    }
-
-    pub fn allocate_block(
-        &self,
-        policy: &ffi::BlockGrowth,
-        out: &mut ffi::BlockAddress,
-    ) -> ffi::BlockStatus {
-        match self.with_ready(|file| {
-            file.allocate_with_growth(growth_policy(policy), space_budget(policy.reserved_bytes))
-        }) {
-            Ok(id) => {
-                *out = ffi::BlockAddress {
-                    index: id.index(),
-                    generation: id.generation(),
-                };
-                code_status(ffi::BlockCode::Ok)
-            }
-            Err(status) => status,
-        }
-    }
-
-    pub fn release_block(&self, id: ffi::BlockAddress) -> ffi::BlockRelease {
-        let state = self.lock();
-        let file = match &*state {
-            State::Empty => return release_result(Err(code_status(ffi::BlockCode::NotOpen))),
-            State::Marking(_) => {
-                return release_result(Err(failure(BlockError::InvalidInput(
-                    "marking not finished",
-                ))));
-            }
-            State::Ready(file) => file,
-        };
-        release_result(
-            BlockId::new(id.index, id.generation)
-                .and_then(|id| file.release(id))
-                .map_err(failure),
-        )
     }
 
     pub fn sync_blocks(&self) -> ffi::BlockStatus {
@@ -608,10 +542,7 @@ impl BlockOwner {
             State::Ready(file) if writable => file.writable_region(id, range),
             State::Ready(file) => file.region(id, range),
         }
-        .map_err(|error| match error {
-            BlockError::Io(error) => error,
-            error => io::Error::new(io::ErrorKind::InvalidInput, error),
-        })
+        .map_err(block_io_error)
     }
 }
 
@@ -622,10 +553,23 @@ pub(super) fn checked_region(
     length: usize,
     writable: bool,
 ) -> io::Result<BlockRegion> {
-    let end = offset
-        .checked_add(length as u64)
-        .ok_or(io::ErrorKind::InvalidInput)?;
-    let id = BlockId::new(id.index, id.generation)
-        .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
-    owner.region(id, offset..end, writable)
+    owner.region(block_id(id).map_err(block_io_error)?, region_range(offset, length)?, writable)
+}
+
+fn block_id(address: ffi::BlockAddress) -> Result<BlockId, BlockError> {
+    BlockId::new(address.index, address.generation)
+}
+
+fn region_range(offset: u64, length: usize) -> io::Result<Range<u64>> {
+    let end = offset.checked_add(length as u64).ok_or(io::ErrorKind::InvalidInput)?;
+    Ok(offset..end)
+}
+
+fn block_io_error(error: BlockError) -> io::Error {
+    match error {
+        BlockError::Io(error) => error,
+        BlockError::NotAllocated(_) => io::Error::new(io::ErrorKind::NotFound, error),
+        BlockError::Memory(_) => io::Error::new(io::ErrorKind::OutOfMemory, error),
+        error => io::Error::new(io::ErrorKind::InvalidInput, error),
+    }
 }

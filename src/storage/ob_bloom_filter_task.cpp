@@ -145,7 +145,7 @@ int ObBloomFilterBuildTask::build_bloom_filter()
       read_info.io_timeout_ms_ = std::max(config::_data_storage_io_timeout() / 1000, DEFAULT_IO_WAIT_TIME_MS);
 
       if (OB_FAIL(ret)) {
-      } else if (OB_FAIL(ObObjectManager::read_object(read_info, macro_handle))) {
+      } else if (OB_FAIL(macro_handle.read(read_info))) {
       } else if (OB_FAIL(macro_bare_iter->open(
           macro_handle.get_buffer(), macro_handle.get_data_size(), true /*check*/))) {
       } else if (OB_FAIL(macro_bare_iter->get_macro_block_header(macro_header))) {

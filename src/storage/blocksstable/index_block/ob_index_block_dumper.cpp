@@ -568,7 +568,7 @@ int ObIndexBlockLoader::prefetch()
       read_info.offset_ = 0;
       read_info.size_ = common::OB_DEFAULT_MACRO_BLOCK_SIZE;
       
-      if (OB_FAIL(blocksstable::ObObjectManager::async_read_object(read_info, macro_io_handle))) {
+      if (OB_FAIL(macro_io_handle.async_read(read_info))) {
       }
     } else {
       break;

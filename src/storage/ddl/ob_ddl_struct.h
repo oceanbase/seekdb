@@ -23,6 +23,7 @@
 #include "storage/access/ob_store_row_iterator.h"
 #include "storage/blocksstable/ob_block_sstable_struct.h"
 #include "storage/blocksstable/ob_macro_block_meta.h"
+#include "storage/blocksstable/ob_storage_object_handle.h"
 #include "storage/ob_i_table.h"
 #include "data_plane/ddl/ob_direct_load_type.h"
 namespace oceanbase
@@ -46,20 +47,15 @@ enum ObDDLMacroBlockType
   DDL_MB_TABLET_META_TYPE = 4,
 };
 
-class ObDDLMacroHandle
+class ObDDLMacroHandle final
 {
 public:
-  ObDDLMacroHandle();
-  ObDDLMacroHandle(const ObDDLMacroHandle &other);
-  ObDDLMacroHandle &operator=(const ObDDLMacroHandle &other);
-  ~ObDDLMacroHandle();
-  bool is_valid() const { return block_id_.is_valid(); }
+  bool is_valid() const { return get_block_id().is_valid(); }
   int set_block_id(const blocksstable::MacroBlockId &block_id);
-  int reset_macro_block_ref();
-  const blocksstable::MacroBlockId &get_block_id() const { return block_id_; }
-  TO_STRING_KV(K_(block_id));
+  const blocksstable::MacroBlockId &get_block_id() const { return handle_.get_macro_id(); }
+  TO_STRING_KV("block_id", get_block_id());
 private:
-  blocksstable::MacroBlockId block_id_;
+  blocksstable::ObStorageObjectHandle handle_;
 };
 
 class ObDDLMacroBlock final

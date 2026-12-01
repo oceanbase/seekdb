@@ -16,6 +16,7 @@
 
 #define USING_LOG_PREFIX STORAGE
 
+#include "storage/blocksstable/ob_block_manager.h"
 #include "rust/config.h"
 #include "share/ob_server_struct.h"
 
@@ -56,8 +57,6 @@ int ObLinkedMacroBlockWriter::write_block(
   } else if (OB_UNLIKELY(nullptr == buf || buf_len < 0)) {
     ret = OB_INVALID_ARGUMENT;
   } else {
-    ObStorageObjectOpt opt;
-    opt.set_meta_macro_object_opt();
     ObStorageObjectWriteInfo write_info;
     write_info.size_ = buf_len;
     write_info.buffer_ = buf;
@@ -92,7 +91,7 @@ int ObLinkedMacroBlockWriter::write_block(
     }
     if (OB_SUCC(ret)) {
       handle_.reset();
-      if (OB_FAIL(ObObjectManager::async_write_object(opt, write_info, handle_))) {
+      if (OB_FAIL(OB_SERVER_BLOCK_MGR.async_write_object(write_info, handle_))) {
       } else if (OB_FAIL(write_ctx_.add_macro_block_id(handle_.get_macro_id()))) {
       }
     }
@@ -156,7 +155,7 @@ ObLinkedMacroBlockItemWriter::ObLinkedMacroBlockItemWriter()
 int ObLinkedMacroBlockItemWriter::init(const bool need_disk_addr, const ObMemAttr &mem_attr)
 {
   int ret = OB_SUCCESS;
-  const int64_t macro_block_size = OB_STORAGE_OBJECT_MGR.get_macro_block_size();
+  const int64_t macro_block_size = OB_SERVER_BLOCK_MGR.get_macro_block_size();
   if (OB_UNLIKELY(is_inited_)) {
     ret = OB_INIT_TWICE;
   } else if (FALSE_IT(allocator_.set_attr(mem_attr))) {

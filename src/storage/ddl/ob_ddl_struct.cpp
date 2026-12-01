@@ -28,51 +28,16 @@ using namespace oceanbase::storage;
 using namespace oceanbase::blocksstable;
 using namespace oceanbase::share;
 
-ObDDLMacroHandle::ObDDLMacroHandle()
-  : block_id_()
-{
-
-}
-
-ObDDLMacroHandle::ObDDLMacroHandle(const ObDDLMacroHandle &other)
-{
-  *this = other;
-}
-
-ObDDLMacroHandle &ObDDLMacroHandle::operator=(const ObDDLMacroHandle &other)
-{
-  if (&other != this) {
-    (void)set_block_id(other.get_block_id());
-  }
-  return *this;
-}
-
-ObDDLMacroHandle::~ObDDLMacroHandle()
-{
-  reset_macro_block_ref();
-}
-
 int ObDDLMacroHandle::set_block_id(const blocksstable::MacroBlockId &block_id)
 {
   int ret = OB_SUCCESS;
+  ObStorageObjectHandle next;
   if (OB_UNLIKELY(!block_id.is_valid())) {
     ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(reset_macro_block_ref())) {
-  } else if (OB_FAIL(OB_STORAGE_OBJECT_MGR.inc_ref(block_id))) {
+  } else if (block_id == get_block_id()) {
+  } else if (OB_FAIL(next.set_macro_block_id(block_id))) {
   } else {
-    block_id_ = block_id;
-  }
-  return ret;
-}
-
-int ObDDLMacroHandle::reset_macro_block_ref()
-{
-  int ret = OB_SUCCESS;
-  if (block_id_.is_valid()) {
-    if (OB_FAIL(OB_STORAGE_OBJECT_MGR.dec_ref(block_id_))) {
-    } else {
-      block_id_.reset();
-    }
+    handle_ = next;
   }
   return ret;
 }

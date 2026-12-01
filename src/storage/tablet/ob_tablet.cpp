@@ -2125,7 +2125,7 @@ int ObTablet::inc_addr_ref_cnt(const ObMetaDiskAddr &addr, bool &inc_success)
   int64_t size;
   if (addr.is_block()) { // skip full/old/empty_shell tablet
     if (OB_FAIL(addr.get_block_addr(macro_id, offset, size))) {
-    } else if (OB_FAIL(OB_STORAGE_OBJECT_MGR.inc_ref(macro_id))) {
+    } else if (OB_FAIL(OB_SERVER_BLOCK_MGR.inc_ref(macro_id))) {
     } else {
       inc_success = true;
     }
@@ -2141,7 +2141,7 @@ void ObTablet::dec_addr_ref_cnt(const ObMetaDiskAddr &addr)
   int64_t size;
   if (addr.is_block()) { // skip full/old/empty_shell tablet
     if (OB_FAIL(addr.get_block_addr(macro_id, offset, size))) {
-    } else if (OB_FAIL(OB_STORAGE_OBJECT_MGR.dec_ref(macro_id))) {
+    } else if (OB_FAIL(OB_SERVER_BLOCK_MGR.dec_ref(macro_id))) {
     }
   }
 }
@@ -2165,7 +2165,7 @@ void ObTablet::dec_linked_block_ref_cnt(const ObMetaDiskAddr &head_addr)
           } else {
             LOG_ERROR("fail to get next macro id, macro block leaks", K(ret));
           }
-        } else if (OB_FAIL(OB_STORAGE_OBJECT_MGR.dec_ref(macro_id))) {
+        } else if (OB_FAIL(OB_SERVER_BLOCK_MGR.dec_ref(macro_id))) {
         }
       }
     }

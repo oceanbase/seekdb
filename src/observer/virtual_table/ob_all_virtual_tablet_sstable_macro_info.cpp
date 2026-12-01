@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+#include "storage/blocksstable/ob_block_manager.h"
 #include "rust/config.h"
 #include "ob_all_virtual_tablet_sstable_macro_info.h"
 #include "observer/virtual_table/ob_virtual_table_tablet_iter.h"
@@ -224,14 +225,14 @@ int ObAllVirtualTabletSSTableMacroInfo::get_macro_info(
   macro_read_info.macro_block_id_ = macro_id;
   macro_read_info.io_desc_.set_mode(ObIOMode::READ);
   macro_read_info.offset_ = 0;
-  macro_read_info.size_ = OB_STORAGE_OBJECT_MGR.get_macro_block_size();
+  macro_read_info.size_ = OB_SERVER_BLOCK_MGR.get_macro_block_size();
   macro_read_info.io_timeout_ms_ = config::_data_storage_io_timeout() / 1000L;
   
 
   if (OB_UNLIKELY(!macro_id.is_valid())) {
     ret = OB_INVALID_ARGUMENT;
     SERVER_LOG(WARN, "invalid argument", K(ret), K(macro_id));
-  } else if (OB_FAIL(ObObjectManager::read_object(macro_read_info, macro_handle))) {
+  } else if (OB_FAIL(macro_handle.read(macro_read_info))) {
   } else {
     ObMacroBlockCommonHeader common_header;
     ObSSTableMacroBlockHeader macro_header;

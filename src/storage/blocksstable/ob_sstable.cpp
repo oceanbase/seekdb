@@ -16,6 +16,7 @@
 
 #define USING_LOG_PREFIX STORAGE
 
+#include "storage/blocksstable/ob_block_manager.h"
 #include "ob_sstable.h"
 #include "share/rc/ob_server_runtime.h"
 #include "storage/access/ob_sstable_multi_version_row_iterator.h"
@@ -1119,7 +1120,7 @@ void ObSSTable::dec_macro_ref() const
     if (OB_FAIL(ret)) {
     } else {
       while (OB_SUCC(iterator.get_next_macro_id(macro_id))) {
-        if (OB_FAIL(OB_STORAGE_OBJECT_MGR.dec_ref(macro_id))) {
+        if (OB_FAIL(OB_SERVER_BLOCK_MGR.dec_ref(macro_id))) {
         } else {
           LOG_DEBUG("barry debug decrease data ref cnt", K(macro_id), KPC(this), K(lbt()));
         }
@@ -1133,7 +1134,7 @@ void ObSSTable::dec_macro_ref() const
     if (OB_FAIL(ret)) {
     } else {
       while (OB_SUCC(iterator.get_next_macro_id(macro_id))) {
-        if (OB_FAIL(OB_STORAGE_OBJECT_MGR.dec_ref(macro_id))) {
+        if (OB_FAIL(OB_SERVER_BLOCK_MGR.dec_ref(macro_id))) {
         } else {
           LOG_DEBUG("barry debug decrease other ref cnt", K(macro_id), KPC(this), K(lbt()));
         }
@@ -1143,7 +1144,7 @@ void ObSSTable::dec_macro_ref() const
     if (OB_FAIL(meta_handle.get_sstable_meta().get_macro_info().get_linked_block_iter(iterator))) {
     } else {
       while (OB_SUCC(iterator.get_next_macro_id(macro_id))) {
-        if (OB_FAIL(OB_STORAGE_OBJECT_MGR.dec_ref(macro_id))) {
+        if (OB_FAIL(OB_SERVER_BLOCK_MGR.dec_ref(macro_id))) {
         } else {
           LOG_DEBUG("barry debug decrease link ref cnt", K(macro_id), KPC(this), K(lbt()));
         }
@@ -1176,7 +1177,7 @@ int ObSSTable::inc_macro_ref(bool &inc_success) const
       if (OB_FAIL(iter.get_next_macro_id(macro_id))) {
         if (OB_UNLIKELY(OB_ITER_END != ret)) {
         }
-      } else if (OB_FAIL(OB_STORAGE_OBJECT_MGR.inc_ref(macro_id))) {
+      } else if (OB_FAIL(OB_SERVER_BLOCK_MGR.inc_ref(macro_id))) {
       } else {
         ++data_blk_cnt;
       }
@@ -1194,7 +1195,7 @@ int ObSSTable::inc_macro_ref(bool &inc_success) const
       if (OB_FAIL(iter.get_next_macro_id(macro_id))) {
         if (OB_UNLIKELY(OB_ITER_END != ret)) {
         }
-      } else if (OB_FAIL(OB_STORAGE_OBJECT_MGR.inc_ref(macro_id))) {
+      } else if (OB_FAIL(OB_SERVER_BLOCK_MGR.inc_ref(macro_id))) {
       } else {
         ++other_blk_cnt;
       }
@@ -1212,7 +1213,7 @@ int ObSSTable::inc_macro_ref(bool &inc_success) const
       if (OB_FAIL(iter.get_next_macro_id(macro_id))) {
         if (OB_UNLIKELY(OB_ITER_END != ret)) {
         }
-      } else if (OB_FAIL(OB_STORAGE_OBJECT_MGR.inc_ref(macro_id))) {
+      } else if (OB_FAIL(OB_SERVER_BLOCK_MGR.inc_ref(macro_id))) {
       } else {
         ++linked_blk_cnt;
       }
@@ -1237,7 +1238,7 @@ int ObSSTable::inc_macro_ref(bool &inc_success) const
     } else {
       for (int64_t i = data_blk_cnt; i > 0; --i) { // ignore ret
         if (OB_TMP_FAIL(iter.get_next_macro_id(macro_id))) {
-        } else if (OB_TMP_FAIL(OB_STORAGE_OBJECT_MGR.dec_ref(macro_id))) {
+        } else if (OB_TMP_FAIL(OB_SERVER_BLOCK_MGR.dec_ref(macro_id))) {
         } else {
           LOG_DEBUG("barry debug decrease data ref cnt", K(macro_id), KPC(this), K(lbt()));
         }
@@ -1248,7 +1249,7 @@ int ObSSTable::inc_macro_ref(bool &inc_success) const
     } else {
       for (int64_t i = other_blk_cnt; i > 0; --i) { // ignore ret
         if (OB_TMP_FAIL(iter.get_next_macro_id(macro_id))) {
-        } else if (OB_TMP_FAIL(OB_STORAGE_OBJECT_MGR.dec_ref(macro_id))) {
+        } else if (OB_TMP_FAIL(OB_SERVER_BLOCK_MGR.dec_ref(macro_id))) {
         } else {
           LOG_DEBUG("barry debug decrease other ref cnt", K(macro_id), KPC(this), K(lbt()));
         }
@@ -1259,7 +1260,7 @@ int ObSSTable::inc_macro_ref(bool &inc_success) const
     } else {
       for (int64_t i = linked_blk_cnt; i > 0; --i) {
         if (OB_TMP_FAIL(iter.get_next_macro_id(macro_id))) {
-        } else if (OB_TMP_FAIL(OB_STORAGE_OBJECT_MGR.dec_ref(macro_id))) {
+        } else if (OB_TMP_FAIL(OB_SERVER_BLOCK_MGR.dec_ref(macro_id))) {
         } else {
           LOG_DEBUG("barry debug decrease link ref cnt", K(macro_id), KPC(this), K(lbt()));
         }

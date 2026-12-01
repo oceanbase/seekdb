@@ -155,11 +155,18 @@ static int64_t handle_io_timeout_us(const int64_t timeout_ms)
 int ObBlockManager::submit_handle_read(
     const MacroBlockId &macro_id, const int64_t offset, const int64_t size,
     const common::ObIOFlag &flag, const int64_t timeout_ms,
-    std::unique_ptr<storage_io::CallbackAdapter> callback, common::ObIOHandle &io_handle)
+    std::unique_ptr<storage_io::CallbackAdapter> callback, ObStorageObjectHandle &handle)
 {
-  const int64_t timeout_us = handle_io_timeout_us(timeout_ms);
-  return OB_SERVER_BLOCK_MGR.submit_read(
-      macro_id, offset, size, flag, timeout_us, std::move(callback), io_handle);
+  int ret = OB_SUCCESS;
+  const auto options = make_request_options(flag, storage_io::RequestMode::Read,
+      offset, size, handle_io_timeout_us(timeout_ms));
+  auto read = OB_SERVER_BLOCK_MGR.data_file_->submit_block_read(
+      block_address(macro_id), options, std::move(callback));
+  if (OB_FAIL(accept_io_request(std::move(read.request), handle.io_handle_))) {
+  } else if (OB_FAIL(handle.adopt(macro_id, std::move(read.hold)))) {
+    handle.io_handle_.reset();
+  }
+  return ret;
 }
 
 int ObBlockManager::submit_handle_write(
@@ -312,15 +319,23 @@ int ObBlockManager::alloc_object(ObStorageObjectHandle &handle)
   storage_io::BlockGrowth policy{};
   int ret = make_growth_policy(policy);
   if (OB_SUCC(ret)) {
-    auto group = storage_io::new_block_group();
-    storage_io::BlockAddress block{};
-    if (OB_FAIL(convert_block_status(data_file_->allocate_held_block(policy, block, *group)))) {
+    auto allocated = data_file_->allocate_held_block(policy);
+    if (OB_FAIL(convert_block_status(allocated.status))) {
     } else {
-      handle.group_ = std::make_shared<rust::Box<storage_io::BlockGroupHandle>>(std::move(group));
-      handle.macro_id_ = MacroBlockId(block.generation, block.index, 0);
+      ret = handle.adopt(
+          MacroBlockId(allocated.address.generation, allocated.address.index, 0),
+          std::move(allocated.hold));
     }
   }
   return ret;
+}
+
+int ObBlockManager::async_write_object(
+    const ObStorageObjectWriteInfo &write_info, ObStorageObjectHandle &handle)
+{
+  if (!write_info.is_valid()) { return OB_INVALID_ARGUMENT; }
+  const int ret = alloc_object(handle);
+  return ret == OB_SUCCESS ? handle.async_write(write_info) : ret;
 }
 
 int ObBlockManager::first_mark_device()
@@ -358,6 +373,12 @@ int64_t ObBlockManager::get_total_block_size() const {
   return convert_block_status(data_file_->block_stats(stats)) == OB_SUCCESS ? stats.capacity : 0;
 }
 
+int64_t ObBlockManager::get_total_macro_block_count() const
+{
+  storage_io::BlockStats stats{};
+  return convert_block_status(data_file_->block_stats(stats)) == OB_SUCCESS ? stats.total_blocks : 0;
+}
+
 int ObBlockManager::check_macro_block_free(const MacroBlockId &macro_id, bool &is_free) const
 {
   if (IS_NOT_INIT) { return OB_NOT_INIT; }
@@ -385,7 +406,7 @@ int ObBlockManager::report_bad_block(const MacroBlockId &macro_block_id,
                                      const char *file_path) {
   int ret = OB_SUCCESS;
   const int64_t MAX_BAD_BLOCK_NUMBER =
-      std::max(static_cast<int64_t>(10), OB_STORAGE_OBJECT_MGR.get_total_macro_block_count() / 100);
+      std::max(static_cast<int64_t>(10), OB_SERVER_BLOCK_MGR.get_total_macro_block_count() / 100);
   if (OB_UNLIKELY(!is_inited_)) {
     ret = OB_NOT_INIT;
   } else if (OB_UNLIKELY(!macro_block_id.is_valid() ||
@@ -537,7 +558,7 @@ int ObBlockManager::InspectBadBlockTask::check_block(
                                       DEFAULT_IO_WAIT_TIME_MS);
   read_info.macro_block_id_ = macro_id;
   read_info.offset_ = 0;
-  read_info.size_ = OB_STORAGE_OBJECT_MGR.get_macro_block_size();
+  read_info.size_ = OB_SERVER_BLOCK_MGR.get_macro_block_size();
   read_info.io_desc_.set_sys_module_id(ObIOModule::INSPECT_BAD_BLOCK_IO);
 
   if (OB_FAIL(macro_block_handle.async_read(read_info))) {
@@ -585,7 +606,7 @@ static inline int64_t get_disk_allowed_iops(const int64_t macro_block_size) {
 
 void ObBlockManager::InspectBadBlockTask::inspect_bad_block() {
   int ret = OB_SUCCESS;
-  const int64_t macro_block_size = OB_STORAGE_OBJECT_MGR.get_macro_block_size();
+  const int64_t macro_block_size = OB_SERVER_BLOCK_MGR.get_macro_block_size();
   const int64_t verify_cycle = config::builtin_db_data_verify_cycle();
   const int64_t sec_per_day = 24 * 3600;
   const int64_t check_times_per_day =

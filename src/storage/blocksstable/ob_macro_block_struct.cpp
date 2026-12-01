@@ -16,6 +16,7 @@
 
 #define USING_LOG_PREFIX STORAGE
 
+#include "storage/blocksstable/ob_block_manager.h"
 #include "storage/blocksstable/ob_macro_block_struct.h"
 
 namespace oceanbase
@@ -38,7 +39,7 @@ void ObMacroBlocksWriteCtx::clear()
   int ret = OB_SUCCESS;
   if (OB_SUCC(ret)) {
    for (int64_t i = 0; i < macro_block_list_.count(); ++i) {
-     if (OB_FAIL(OB_STORAGE_OBJECT_MGR.dec_ref(macro_block_list_.at(i)))) {
+     if (OB_FAIL(OB_SERVER_BLOCK_MGR.dec_ref(macro_block_list_.at(i)))) {
      }
    }
   }
@@ -104,7 +105,7 @@ int ObMacroBlocksWriteCtx::get_macro_id_array(ObIArray<MacroBlockId> &block_ids)
   for (int64_t i = 0; OB_SUCC(ret) && i < macro_block_list_.count(); ++i) {
     MacroBlockId &block_id= macro_block_list_.at(i);
     if (OB_FAIL(block_ids.push_back(block_id))) {
-    } else if (OB_FAIL(OB_STORAGE_OBJECT_MGR.inc_ref(block_id))) {
+    } else if (OB_FAIL(OB_SERVER_BLOCK_MGR.inc_ref(block_id))) {
       block_ids.pop_back();
       LOG_ERROR("failed to inc macro block ref cnt", K(ret));
     }
@@ -119,7 +120,7 @@ int ObMacroBlocksWriteCtx::add_macro_block_id(const MacroBlockId &macro_block_id
     ret = OB_INVALID_ARGUMENT;
   } else if (OB_FAIL(macro_block_list_.push_back(macro_block_id))) {
   } else {
-    if (OB_FAIL(OB_STORAGE_OBJECT_MGR.inc_ref(macro_block_id))) {
+    if (OB_FAIL(OB_SERVER_BLOCK_MGR.inc_ref(macro_block_id))) {
     }
     if (OB_FAIL(ret)) {
       macro_block_list_.pop_back();
@@ -135,7 +136,7 @@ int ObMacroBlocksWriteCtx::pop_macro_block_id(MacroBlockId &macro_block_id)
     ret = OB_ERR_UNEXPECTED;
     LOG_WARN("unexpect macro block list", K(macro_block_list_));
   } else if (OB_FAIL(macro_block_list_.pop_back(macro_block_id))) {
-  } else if (OB_FAIL(OB_STORAGE_OBJECT_MGR.dec_ref(macro_block_id))) {
+  } else if (OB_FAIL(OB_SERVER_BLOCK_MGR.dec_ref(macro_block_id))) {
   }
   return ret;
 }

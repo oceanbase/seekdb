@@ -1136,7 +1136,7 @@ int ObIndexBlockTreeCursor::load_micro_block_data(const MacroBlockId &macro_bloc
   
 
   idx_row_header.fill_deserialize_meta(block_des_meta);
-  if (OB_FAIL(ObObjectManager::read_object(read_info, macro_handle))) {
+  if (OB_FAIL(macro_handle.read(read_info))) {
   } else {
     const char *src_block_buf = macro_handle.get_buffer();
     const int64_t src_buf_size = idx_row_header.get_block_size();

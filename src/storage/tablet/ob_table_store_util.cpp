@@ -16,6 +16,7 @@
 
 #define USING_LOG_PREFIX STORAGE
 
+#include "storage/blocksstable/ob_block_manager.h"
 #include "ob_table_store_util.h"
 #include "storage/blocksstable/ob_sstable.h"
 #include "storage/ddl/ob_tablet_ddl_kv.h"
@@ -513,7 +514,7 @@ int ObSSTableArray::inc_meta_ref_cnt(bool &inc_success) const
       } else if (OB_UNLIKELY(!addr.is_block() || !addr.is_valid())) {
         ret = OB_ERR_UNEXPECTED;
       } else if (OB_FAIL(addr.get_block_addr(macro_id, offset, size))) {
-      } else if (OB_FAIL(OB_STORAGE_OBJECT_MGR.inc_ref(macro_id))) {
+      } else if (OB_FAIL(OB_SERVER_BLOCK_MGR.inc_ref(macro_id))) {
       } else {
         sstable_cnt++;
       }
@@ -536,7 +537,7 @@ int ObSSTableArray::inc_meta_ref_cnt(bool &inc_success) const
           tmp_ret = OB_ERR_UNEXPECTED;
           LOG_ERROR("addr is invalid", K(tmp_ret), K(addr));
         } else if (OB_TMP_FAIL(addr.get_block_addr(macro_id, offset, size))) {
-        } else if (OB_TMP_FAIL(OB_STORAGE_OBJECT_MGR.dec_ref(macro_id))) {
+        } else if (OB_TMP_FAIL(OB_SERVER_BLOCK_MGR.dec_ref(macro_id))) {
         } else {
         }
       }
@@ -618,7 +619,7 @@ void ObSSTableArray::dec_meta_ref_cnt() const
       } else if (OB_UNLIKELY(!addr.is_block() || !addr.is_valid())) {
         LOG_ERROR("addr is invalid", K(ret), K(addr));
       } else if (OB_FAIL(addr.get_block_addr(macro_id, offset, size))) {
-      } else if (OB_FAIL(OB_STORAGE_OBJECT_MGR.dec_ref(macro_id))) {
+      } else if (OB_FAIL(OB_SERVER_BLOCK_MGR.dec_ref(macro_id))) {
       } else {
         sstable_cnt++;
       }

@@ -17,7 +17,7 @@
 #include "observer/virtual_table/ob_all_disk_stat.h"
 
 #include "storage/meta_store/storage_meta_service.h"
-#include "storage/blocksstable/ob_object_manager.h"
+#include "storage/blocksstable/ob_block_manager.h"
 
 using namespace oceanbase::blocksstable;
 using namespace oceanbase::common;
@@ -91,20 +91,20 @@ int ObInfoSchemaDiskStatTable::inner_get_next_row(ObNewRow *&row)
             int64_t reserved_size = 0;
             if (OB_FAIL(STORAGE_META_SERVICE.get_reserved_size(reserved_size))) {
             } else {
-              cells[cell_idx].set_int(OB_STORAGE_OBJECT_MGR.get_max_macro_block_count(reserved_size) *OB_STORAGE_OBJECT_MGR.get_macro_block_size());
+              cells[cell_idx].set_int(OB_SERVER_BLOCK_MGR.get_max_macro_block_count(reserved_size) *OB_SERVER_BLOCK_MGR.get_macro_block_size());
             }
             break;
           }
           case ALLOCATED_SIZE: {
-            cells[cell_idx].set_int(OB_STORAGE_OBJECT_MGR.get_total_macro_block_count() *OB_STORAGE_OBJECT_MGR.get_macro_block_size());
+            cells[cell_idx].set_int(OB_SERVER_BLOCK_MGR.get_total_macro_block_count() *OB_SERVER_BLOCK_MGR.get_macro_block_size());
             break;
           }
           case USED_SIZE: {
-            cells[cell_idx].set_int(OB_STORAGE_OBJECT_MGR.get_used_macro_block_count() *OB_STORAGE_OBJECT_MGR.get_macro_block_size());
+            cells[cell_idx].set_int(OB_SERVER_BLOCK_MGR.get_used_macro_block_count() *OB_SERVER_BLOCK_MGR.get_macro_block_size());
             break;
           }
           case FREE_SIZE: {
-            cells[cell_idx].set_int(OB_STORAGE_OBJECT_MGR.get_free_macro_block_count() *OB_STORAGE_OBJECT_MGR.get_macro_block_size());
+            cells[cell_idx].set_int(OB_SERVER_BLOCK_MGR.get_free_macro_block_count() *OB_SERVER_BLOCK_MGR.get_macro_block_size());
             break;
           }
           default: {

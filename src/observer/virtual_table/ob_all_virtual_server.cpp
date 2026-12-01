@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+#include "storage/blocksstable/ob_block_manager.h"
 #include "rust/config.h"
 #include "observer/virtual_table/ob_all_virtual_server.h"
 #include "share/rc/ob_server_runtime.h"
@@ -80,7 +81,7 @@ int ObAllVirtualServer::inner_get_next_row(ObNewRow *&row)
   } else {
     const int64_t col_count = output_column_ids_.count();
     const int64_t data_disk_allocated =
-        OB_STORAGE_OBJECT_MGR.get_total_macro_block_count() * OB_STORAGE_OBJECT_MGR.get_macro_block_size();
+        OB_SERVER_BLOCK_MGR.get_total_macro_block_count() * OB_SERVER_BLOCK_MGR.get_macro_block_size();
     const share::ObServerRole::Role active_role = share::server_role();
     share::ObServerInfo server_info;
     const share::IServerRoleStateProvider *role_state_provider =

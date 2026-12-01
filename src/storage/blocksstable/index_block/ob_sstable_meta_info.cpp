@@ -16,6 +16,7 @@
 
 #define USING_LOG_PREFIX STORAGE
 
+#include "storage/blocksstable/ob_block_manager.h"
 #include "rust/config.h"
 #include "ob_sstable_meta_info.h"
 #include "storage/blocksstable/ob_macro_block_reader.h"
@@ -235,8 +236,8 @@ int ObRootBlockInfo::read_block_data(
   if (OB_UNLIKELY(!addr.is_valid())
       || OB_UNLIKELY(!addr.is_block())
       || OB_UNLIKELY(buf_len < addr.size())
-      || OB_UNLIKELY(addr.offset() >=OB_STORAGE_OBJECT_MGR.get_macro_block_size())
-      || OB_UNLIKELY(0 == addr.size() || addr.size() >OB_STORAGE_OBJECT_MGR.get_macro_block_size())
+      || OB_UNLIKELY(addr.offset() >=OB_SERVER_BLOCK_MGR.get_macro_block_size())
+      || OB_UNLIKELY(0 == addr.size() || addr.size() >OB_SERVER_BLOCK_MGR.get_macro_block_size())
       || OB_ISNULL(buf)) {
     ret = OB_INVALID_ARGUMENT;
   } else {
@@ -248,7 +249,7 @@ int ObRootBlockInfo::read_block_data(
     
     read_info.io_desc_.set_sys_module_id(ObIOModule::ROOT_BLOCK_IO);
     if (OB_FAIL(addr.get_block_addr(read_info.macro_block_id_, read_info.offset_, read_info.size_))) {
-    } else if (OB_FAIL(ObObjectManager::read_object(read_info, handle))) {
+    } else if (OB_FAIL(handle.read(read_info))) {
     } else {
       MEMCPY(buf, handle.get_buffer(), handle.get_data_size());
     }
@@ -730,7 +731,7 @@ void ObSSTableMacroInfo::dec_linked_block_ref_cnt()
   } else {
     for (; idx < linked_block_count_; idx++) {
       const MacroBlockId &macro_id = linked_block_ids_[idx];
-      if (OB_FAIL(OB_STORAGE_OBJECT_MGR.dec_ref(macro_id))) {
+      if (OB_FAIL(OB_SERVER_BLOCK_MGR.dec_ref(macro_id))) {
       }
     }
   }

@@ -256,6 +256,7 @@ void StorageMetaService::discard_tablet_root(uint64_t id)
 
 int StorageMetaService::register_recovered_tablet(const ObTablet &tablet)
 {
+  if (!tablet.block_group_) { return OB_SUCCESS; }
   const uint64_t id = tablet.get_tablet_id().id();
   bool inserted = false;
   const int ret = stage_tablet_root(id, inserted);

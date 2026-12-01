@@ -70,8 +70,7 @@ protected:
   virtual int check_sstable_param_for_init_(const ObMigrationSSTableParam *sstable_param) const = 0;
   virtual int set_macro_write_info_(
       const MacroBlockId &macro_block_id,
-      blocksstable::ObStorageObjectWriteInfo &write_info,
-      blocksstable::ObStorageObjectOpt &opt) = 0;
+      blocksstable::ObStorageObjectWriteInfo &write_info) = 0;
   virtual int append_macro_row_(
       const char *buf,
       const int64_t size,
@@ -81,8 +80,7 @@ private:
   int check_macro_block_(
       const blocksstable::ObBufferReader &data);
   int write_macro_block_(
-      const ObStorageObjectOpt &opt,
-      blocksstable::ObStorageObjectWriteInfo &write_info,
+        blocksstable::ObStorageObjectWriteInfo &write_info,
       blocksstable::ObStorageObjectHandle &write_handle,
       blocksstable::ObMacroBlocksWriteCtx &copied_ctx,
       blocksstable::ObBufferReader &data);
@@ -113,8 +111,7 @@ private:
   virtual int check_sstable_param_for_init_(const ObMigrationSSTableParam *sstable_param) const override;
   virtual int set_macro_write_info_(
       const MacroBlockId &macro_block_id,
-      blocksstable::ObStorageObjectWriteInfo &write_info,
-      blocksstable::ObStorageObjectOpt &opt) override;
+      blocksstable::ObStorageObjectWriteInfo &write_info) override;
   virtual int append_macro_row_(
       const char *buf,
       const int64_t size,

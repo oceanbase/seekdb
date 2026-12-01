@@ -244,7 +244,6 @@ STORAGE_INTERFACE_CLOSURE_HEADERS = [
     "blocksstable/ob_micro_block_reader_helper.h",
     "blocksstable/ob_micro_block_row_scanner.h",
     "blocksstable/ob_micro_block_writer.h",
-    "blocksstable/ob_object_manager.h",
     "blocksstable/ob_row_cache.h",
     "blocksstable/ob_row_queue.h",
     "blocksstable/ob_row_writer.h",

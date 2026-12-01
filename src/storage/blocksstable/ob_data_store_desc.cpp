@@ -16,6 +16,7 @@
 
 #define USING_LOG_PREFIX STORAGE
 
+#include "storage/blocksstable/ob_block_manager.h"
 #include "rust/config.h"
 #include "storage/blocksstable/ob_data_store_desc.h"
 #include "storage/blocksstable/ob_sstable_meta.h"
@@ -76,7 +77,7 @@ int ObStaticDataStoreDesc::assign(const ObStaticDataStoreDesc &desc)
 void ObStaticDataStoreDesc::init_block_size(const ObMergeSchema &merge_schema)
 {
   const int64_t pct_free = merge_schema.get_pctfree();
-  macro_block_size_ = OB_STORAGE_OBJECT_MGR.get_macro_block_size();
+  macro_block_size_ = OB_SERVER_BLOCK_MGR.get_macro_block_size();
   if (pct_free >= 0 && pct_free <= 50) {
     macro_store_size_ = macro_block_size_ * (100 - pct_free) / 100;
   } else {

@@ -48,7 +48,7 @@ int ObSSTableRebuildMicroBlockIter::prefetch()
       read_info.macro_block_id_ = macro_id_array_.at(prefetch_idx_);
       
 
-      if (OB_FAIL(ObObjectManager::async_read_object(read_info, macro_io_handle))) {
+      if (OB_FAIL(macro_io_handle.async_read(read_info))) {
       }
     } else {
       break;

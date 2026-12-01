@@ -68,20 +68,11 @@ void ObDDLClogCb::try_release()
 }
 
 ObDDLMacroBlockClogCb::ObDDLMacroBlockClogCb()
-  : is_inited_(false), status_(), macro_block_id_(),
+  : is_inited_(false), status_(),
     data_buffer_lock_(), is_data_buffer_freed_(false), ddl_macro_block_(), snapshot_version_(0),
     data_format_version_(0), direct_load_type_(ObDirectLoadType::DIRECT_LOAD_INVALID),
     block_checksum_(0), is_macro_block_exist_(false)
 {}
-
-ObDDLMacroBlockClogCb::~ObDDLMacroBlockClogCb()
-{
-  int ret = OB_SUCCESS;
-  if (macro_block_id_.is_valid() && OB_FAIL(OB_STORAGE_OBJECT_MGR.dec_ref(macro_block_id_))) {
-    LOG_ERROR("dec ref failed", K(ret), K(macro_block_id_), K(common::lbt()));
-  }
-  macro_block_id_.reset();
-}
 
 int ObDDLMacroBlockClogCb::init(const storage::ObDDLMacroBlockRedoInfo &redo_info,
                                 const blocksstable::MacroBlockId &macro_block_id,
@@ -94,25 +85,19 @@ int ObDDLMacroBlockClogCb::init(const storage::ObDDLMacroBlockRedoInfo &redo_inf
   } else if (OB_UNLIKELY(!redo_info.is_valid() || !macro_block_id.is_valid()
                          || !is_valid_direct_load(direct_load_type))) {
     ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(OB_STORAGE_OBJECT_MGR.inc_ref(macro_block_id))) {
+  } else if (OB_FAIL(ddl_macro_block_.block_handle_.set_block_id(macro_block_id))) {
+  } else if (OB_FAIL(ddl_macro_block_.set_data_macro_meta(macro_block_id,
+      redo_info.data_buffer_.ptr(), redo_info.data_buffer_.length(), redo_info.block_type_))) {
   } else {
-    macro_block_id_ = macro_block_id;
     tablet_handle_ = tablet_handle;
     snapshot_version_ = redo_info.table_key_.get_snapshot_version();
     data_format_version_ = redo_info.data_format_version_;
     direct_load_type_ = direct_load_type;
-    if (OB_FAIL(ddl_macro_block_.block_handle_.set_block_id(macro_block_id_))) {
-    } else if (OB_FAIL(ddl_macro_block_.set_data_macro_meta(macro_block_id_, 
-                                                            redo_info.data_buffer_.ptr(),
-                                                            redo_info.data_buffer_.length(),
-                                                            redo_info.block_type_))) {
-    } else {
-      ddl_macro_block_.block_type_ = redo_info.block_type_;
-      ddl_macro_block_.logic_id_ = redo_info.logic_id_;
-      ddl_macro_block_.ddl_start_scn_ = redo_info.start_scn_;
-      ddl_macro_block_.table_key_ = redo_info.table_key_;
-      ddl_macro_block_.merge_slice_idx_ = redo_info.merge_slice_idx_;
-    }
+    ddl_macro_block_.block_type_ = redo_info.block_type_;
+    ddl_macro_block_.logic_id_ = redo_info.logic_id_;
+    ddl_macro_block_.ddl_start_scn_ = redo_info.start_scn_;
+    ddl_macro_block_.table_key_ = redo_info.table_key_;
+    ddl_macro_block_.merge_slice_idx_ = redo_info.merge_slice_idx_;
   }
   ObTablet *tablet = nullptr;
   ObDDLKvMgrHandle kv_mgr_handle;
@@ -136,6 +121,9 @@ int ObDDLMacroBlockClogCb::init(const storage::ObDDLMacroBlockRedoInfo &redo_inf
                                                                        ddl_macro_block_.table_key_.table_type_,
                                                                        is_macro_block_exist_))) {
     }
+  }
+  if (OB_SUCC(ret)) {
+    is_inited_ = true;
   }
   return ret;
 }

@@ -16,6 +16,7 @@
 
 #define USING_LOG_PREFIX STORAGE
 
+#include "storage/blocksstable/ob_block_manager.h"
 #include "rust/config.h"
 #include "storage/blockstore/ob_linked_macro_block_reader.h"
 
@@ -65,7 +66,7 @@ int ObLinkedMacroBlockReader::get_meta_blocks(const MacroBlockId &entry_block)
     int64_t handle_pos = 0;
     MacroBlockId previous_block_id;
     handles_[handle_pos].reset();
-    if (OB_FAIL(ObObjectManager::async_read_object(read_info, handles_[handle_pos]))) {
+    if (OB_FAIL(handles_[handle_pos].async_read(read_info))) {
     } else {
       while (OB_SUCC(ret)) {
         if (OB_FAIL(handles_[handle_pos].wait())) {
@@ -77,7 +78,7 @@ int ObLinkedMacroBlockReader::get_meta_blocks(const MacroBlockId &entry_block)
             handle_pos = 1 - handle_pos;
             read_info.macro_block_id_ = previous_block_id;
             handles_[handle_pos].reset();
-            if (OB_FAIL(ObObjectManager::async_read_object(read_info, handles_[handle_pos]))) {
+            if (OB_FAIL(handles_[handle_pos].async_read(read_info))) {
             }
           } else {
             break;
@@ -102,14 +103,14 @@ int ObLinkedMacroBlockReader::prefetch_block()
   } else {
     ObStorageObjectReadInfo read_info;
     read_info.offset_ = 0;
-    read_info.size_ = OB_STORAGE_OBJECT_MGR.get_macro_block_size();
+    read_info.size_ = OB_SERVER_BLOCK_MGR.get_macro_block_size();
     read_info.io_desc_.set_mode(ObIOMode::READ);
     read_info.io_desc_.set_sys_module_id(ObIOModule::LINKED_MACRO_BLOCK_IO);
     read_info.macro_block_id_ = macros_handle_.at(prefetch_macro_block_idx_);
     read_info.io_timeout_ms_ = config::_data_storage_io_timeout() / 1000L;
     
     handles_[handle_pos_].reset();
-    if (OB_FAIL(ObObjectManager::async_read_object(read_info, handles_[handle_pos_]))) {
+    if (OB_FAIL(handles_[handle_pos_].async_read(read_info))) {
     } else {
       handle_pos_ = 1 - handle_pos_;
       --prefetch_macro_block_idx_;
@@ -148,7 +149,7 @@ int ObLinkedMacroBlockReader::pread_block(const ObMetaDiskAddr &addr, ObStorageO
   read_info.io_desc_.set_sys_module_id(ObIOModule::LINKED_MACRO_BLOCK_IO);
   
   if (OB_FAIL(addr.get_block_addr(read_info.macro_block_id_, read_info.offset_, read_info.size_))) {
-  } else if (OB_FAIL(ObObjectManager::async_read_object(read_info, handler))) {
+  } else if (OB_FAIL(handler.async_read(read_info))) {
   } else if (OB_FAIL(handler.wait())) {
   }
   return ret;
@@ -161,14 +162,14 @@ int ObLinkedMacroBlockReader::read_block_by_id(
 
   ObStorageObjectReadInfo read_info;
   read_info.offset_ = 0;
-  read_info.size_ = OB_STORAGE_OBJECT_MGR.get_macro_block_size();
+  read_info.size_ = OB_SERVER_BLOCK_MGR.get_macro_block_size();
   read_info.io_desc_.set_mode(ObIOMode::READ);
   read_info.io_desc_.set_sys_module_id(ObIOModule::LINKED_MACRO_BLOCK_IO);
   read_info.macro_block_id_ = block_id;
   read_info.io_timeout_ms_ = config::_data_storage_io_timeout() / 1000L;
   
   handler.reset();
-  if (OB_FAIL(ObObjectManager::async_read_object(read_info, handler))) {
+  if (OB_FAIL(handler.async_read(read_info))) {
   } else if (OB_FAIL(handler.wait())) {
   } else if (OB_FAIL(check_data_checksum(handler.get_buffer(), handler.get_data_size()))) {
   }
@@ -404,7 +405,7 @@ int ObLinkedMacroBlockItemReader::read_item(const ObIArray<MacroBlockId> &block_
     LOG_WARN("disk addr is invalid", K(ret), K(addr));
   } else {
     // item not cross the boundary of macro block
-    if (OB_LIKELY(addr.offset() + addr.size() <=OB_STORAGE_OBJECT_MGR.get_macro_block_size())) {
+    if (OB_LIKELY(addr.offset() + addr.size() <=OB_SERVER_BLOCK_MGR.get_macro_block_size())) {
       blocksstable::ObStorageObjectHandle handler;
       if (OB_FAIL(ObLinkedMacroBlockReader::pread_block(addr, handler))) {
       } else {
@@ -466,7 +467,7 @@ int ObLinkedMacroBlockItemReader::read_large_item(const ObIArray<MacroBlockId> &
   MacroBlockId block_id;
   int64_t offset = 0;
   int64_t size = 0;
-  const int64_t buf_len = OB_STORAGE_OBJECT_MGR.get_macro_block_size();
+  const int64_t buf_len = OB_SERVER_BLOCK_MGR.get_macro_block_size();
   int64_t pos = 0;
   if (OB_FAIL(addr.get_block_addr(block_id, offset, size))) {
   } else if (OB_FAIL(ObLinkedMacroBlockReader::read_block_by_id(block_id, handler))) {

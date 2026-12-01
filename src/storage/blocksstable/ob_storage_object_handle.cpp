@@ -79,16 +79,25 @@ int ObStorageObjectHandle::async_read(const ObStorageObjectReadInfo &read_info,
   if (OB_UNLIKELY(!read_info.is_valid())) {
     ret = OB_INVALID_ARGUMENT;
   } else {
-    ObStorageObjectHandle next;
-    ret = next.set_macro_block_id(read_info.macro_block_id_);
+    // Keep the old block alive until the new request has acquired its hold.
+    const auto previous_group = group_;
     reset();
-    if (OB_SUCC(ret) && OB_SUCC(ret = ObBlockManager::submit_handle_read(
+    ObStorageObjectHandle next;
+    ret = ObBlockManager::submit_handle_read(
         read_info.macro_block_id_, read_info.offset_, read_info.size_, read_info.io_desc_,
-        read_info.io_timeout_ms_, std::move(callback), next.io_handle_))) {
+        read_info.io_timeout_ms_, std::move(callback), next);
+    if (OB_SUCC(ret)) {
       *this = next;
     }
   }
   return ret;
+}
+
+int ObStorageObjectHandle::read(const ObStorageObjectReadInfo &read_info,
+    std::unique_ptr<storage_io::CallbackAdapter> callback)
+{
+  const int ret = async_read(read_info, std::move(callback));
+  return ret == OB_SUCCESS ? wait() : ret;
 }
 
 int ObStorageObjectHandle::async_write(const ObStorageObjectWriteInfo &write_info)
@@ -123,6 +132,17 @@ int ObStorageObjectHandle::get_io_time_us(int64_t &io_time_us) const
   return io_handle_.get_io_time_us(io_time_us);
 }
 
+int ObStorageObjectHandle::adopt(const MacroBlockId &id, rust::Box<storage_io::BlockGroupHandle> group)
+{
+  try {
+    group_ = std::make_shared<rust::Box<storage_io::BlockGroupHandle>>(std::move(group));
+  } catch (const std::bad_alloc &) {
+    return OB_ALLOCATE_MEMORY_FAILED;
+  }
+  macro_id_ = id;
+  return OB_SUCCESS;
+}
+
 int ObStorageObjectHandle::set_macro_block_id(const MacroBlockId &macro_block_id)
 {
   if (macro_id_.is_valid()) { return OB_ERR_SYS; }
@@ -132,11 +152,7 @@ int ObStorageObjectHandle::set_macro_block_id(const MacroBlockId &macro_block_id
       storage_io::BlockKind::Metadata};
   auto group = storage_io::new_block_group();
   const int ret = OB_SERVER_BLOCK_MGR.hold_blocks({&member, 1}, *group);
-  if (ret == OB_SUCCESS) {
-    group_ = std::make_shared<rust::Box<storage_io::BlockGroupHandle>>(std::move(group));
-    macro_id_ = macro_block_id;
-  }
-  return ret;
+  return ret == OB_SUCCESS ? adopt(macro_block_id, std::move(group)) : ret;
 }
 
 ObStorageObjectsHandle::ObStorageObjectsHandle()

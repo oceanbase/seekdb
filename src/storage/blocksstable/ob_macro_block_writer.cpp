@@ -1845,7 +1845,7 @@ int ObMacroBlockWriter::check_write_complete(const MacroBlockId &macro_block_id)
 
   ObStorageObjectReadInfo read_info;
   read_info.offset_ = 0;
-  read_info.size_ = OB_STORAGE_OBJECT_MGR.get_macro_block_size();
+  read_info.size_ = OB_SERVER_BLOCK_MGR.get_macro_block_size();
   read_info.io_desc_.set_mode(ObIOMode::READ);
   read_info.io_desc_.set_sys_module_id(ObIOModule::SSTABLE_MACRO_BLOCK_WRITE_IO);
   read_info.io_timeout_ms_ = std::max(config::_data_storage_io_timeout() / 1000, DEFAULT_IO_WAIT_TIME_MS);
@@ -1854,7 +1854,7 @@ int ObMacroBlockWriter::check_write_complete(const MacroBlockId &macro_block_id)
 
   ObStorageObjectHandle read_handle;
   if (OB_FAIL(OB_SERVER_BLOCK_MGR.fsync_block())) {
-  } else if (OB_FAIL(ObObjectManager::async_read_object(read_info, read_handle))) {
+  } else if (OB_FAIL(read_handle.async_read(read_info))) {
   } else if (OB_FAIL(read_handle.wait())) {
   } else if (OB_FAIL(ObSSTableMacroBlockChecker::check(
       read_handle.get_buffer(),
@@ -1964,12 +1964,6 @@ int ObMacroBlockWriter::alloc_block()
 {
   int ret = OB_SUCCESS;
   ObStorageObjectHandle &macro_handle = macro_handles_[current_index_];
-  ObStorageObjectOpt storage_opt;
-  if (data_store_desc_->is_for_index_or_meta()) {
-    storage_opt.set_meta_macro_object_opt();
-  } else {
-    storage_opt.set_data_macro_object_opt();
-  }
   if (macro_handle.get_macro_id().is_valid()) {
     ret = OB_ERR_UNEXPECTED;
     STORAGE_LOG(WARN, "block maybe wrong, should never valid macro id.", K(macro_handle));
@@ -1977,7 +1971,7 @@ int ObMacroBlockWriter::alloc_block()
     ret = OB_ERR_UNEXPECTED;
     STORAGE_LOG(INFO, "block maybe wrong", K(macro_handle));
 
-  } else if (OB_FAIL(OB_STORAGE_OBJECT_MGR.alloc_object(storage_opt, macro_handle))) {
+  } else if (OB_FAIL(OB_SERVER_BLOCK_MGR.alloc_object(macro_handle))) {
   }
   return ret;
 }
