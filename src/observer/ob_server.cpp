@@ -1222,9 +1222,9 @@ int ObServer::start()
     } else if (OB_FAIL(STORAGE_META_SERVICE.get_reserved_size(metadata_reserved_size))) {
       LOG_WARN("fail to get local metadata reserved size", KR(ret), K(metadata_reserved_size));
     } else if (OB_FAIL(start_block_file(metadata_reserved_size))) {
-      LOG_ERROR("start storage object mgr fail", KR(ret), K(metadata_reserved_size));
+      LOG_ERROR("failed to open block file", KR(ret), K(metadata_reserved_size));
     } else {
-      FLOG_INFO("success to start storage object manager");
+      FLOG_INFO("block file opened");
     }
     if (FAILEDx(standby_module_->prepare_storage_replay())) {
       LOG_ERROR("fail to restore server role before runtime and storage replay", KR(ret));
@@ -2044,7 +2044,6 @@ int ObServer::init_io()
       } else {
         storage_env_.data_dir_ = OB_FILE_SYSTEM_ROUTER.get_data_dir();
         storage_env_.sstable_dir_ = OB_FILE_SYSTEM_ROUTER.get_sstable_dir();
-        storage_env_.default_block_size_ = OB_DEFAULT_MACRO_BLOCK_SIZE;  // 2MB
 
         // log
         storage_env_.clog_dir_ = OB_FILE_SYSTEM_ROUTER.get_clog_dir();
@@ -2141,19 +2140,18 @@ int ObServer::start_block_file(const int64_t reserved_size) {
   int ret = OB_SUCCESS;
   LOG_DBA_INFO_V2(OB_SERVER_BLOCK_MANAGER_START_BEGIN,
                   DBA_STEP_INC_INFO(server_start),
-                  "block manager start begin.");
+                  "block file open begin.");
 
   if (OB_FAIL(open_block_file(reserved_size))) {
     LOG_DBA_ERROR_V2(OB_SERVER_BLOCK_MANAGER_START_FAIL, ret,
                      DBA_STEP_INC_INFO(server_start),
-                     "block manager start fail. ",
+                     "block file open failed. ",
                      "you may find solutions in previous error logs or seek "
                      "help from official technicians.");
   } else {
-    LOG_INFO("start block manager");
     LOG_DBA_INFO_V2(OB_SERVER_BLOCK_MANAGER_START_SUCCESS,
                     DBA_STEP_INC_INFO(server_start),
-                    "block manager start success.");
+                    "block file open succeeded.");
   }
 
   return ret;

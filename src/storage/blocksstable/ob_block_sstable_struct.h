@@ -70,7 +70,6 @@ struct ObStorageEnv
   // for disk manager
   const char *data_dir_;
   const char *sstable_dir_;
-  int64_t default_block_size_;
   int64_t data_disk_size_;
   int64_t data_disk_percentage_;
   int64_t log_disk_size_;
@@ -93,7 +92,6 @@ struct ObStorageEnv
     memset(this, 0, sizeof(*this));
   }
   TO_STRING_KV(K_(data_dir),
-               K_(default_block_size),
                K_(data_disk_size),
                K_(data_disk_percentage),
                K_(log_disk_size),
