@@ -350,11 +350,12 @@ private:
   {
     const ObPLStmtType type = statement.get_type();
     const size_t entry = statements_.size();
+    std::vector<size_t> warning_requests;
     size_t while_branch = 0;
     if (type == PL_WHILE) {
       const auto &while_stmt = static_cast<const ObPLWhileStmt &>(statement);
       size_t condition = 0;
-      if (!control_expression(while_stmt.get_cond_expr(), while_stmt.get_cond(), condition)) {
+      if (!control_expression(while_stmt.get_cond_expr(), while_stmt.get_cond(), condition, &warning_requests)) {
         return false;
       }
       while_branch = emit(StatementOp::Branch, condition);
@@ -368,7 +369,7 @@ private:
       const auto &repeat_stmt = static_cast<const ObPLRepeatStmt &>(statement);
       iterate_at = statements_.size();
       size_t condition = 0;
-      if (!control_expression(repeat_stmt.get_cond_expr(), repeat_stmt.get_cond(), condition)) {
+      if (!control_expression(repeat_stmt.get_cond_expr(), repeat_stmt.get_cond(), condition, &warning_requests)) {
         return false;
       }
       emit(StatementOp::Branch, condition, entry);
@@ -379,14 +380,18 @@ private:
       statements_[while_branch].destination = statements_.size();
     }
     end_scope(iterate_at);
+    finish_compound_warnings(entry, warning_requests);
     return true;
   }
 
   bool lower_case(const ObPLCaseStmt &statement, int depth)
   {
+    const size_t begin = statements_.size();
+    std::vector<size_t> warning_requests;
     if (statement.get_case_expr() != OB_INVALID_INDEX && statement.get_case_var() != OB_INVALID_INDEX) {
       size_t value = 0;
-      if (!control_expression(statement.get_expr(statement.get_case_expr()), statement.get_case_expr(), value)) {
+      if (!control_expression(statement.get_expr(statement.get_case_expr()), statement.get_case_expr(),
+                              value, &warning_requests)) {
         return false;
       }
       emit(StatementOp::Assign, value, static_cast<size_t>(statement.get_case_var()));
@@ -397,7 +402,7 @@ private:
     for (int64_t i = 0; i < branches.count(); ++i) {
       const auto &branch = branches.at(i);
       size_t value = 0;
-      if (!control_expression(statement.get_expr(branch.expr_), branch.expr_, value)) {
+      if (!control_expression(statement.get_expr(branch.expr_), branch.expr_, value, &warning_requests)) {
         return false;
       }
       const size_t condition = emit(StatementOp::Branch, value);
@@ -414,6 +419,7 @@ private:
     for (size_t address : completed) {
       statements_[address].destination = statements_.size();
     }
+    finish_compound_warnings(begin, warning_requests);
     return true;
   }
 
@@ -1275,7 +1281,7 @@ private:
   }
 
   bool control_expression(const ObRawExpr *expr, int64_t expression_index, size_t &root,
-                          bool defer_warnings = false)
+                          std::vector<size_t> *warning_requests = nullptr)
   {
     if (expression(expr, root)) {
       return true;
@@ -1283,11 +1289,16 @@ private:
     // SQL-backed control expressions share one temporary because each result
     // is consumed before the next instruction may evaluate another expression.
     const size_t temporary = static_cast<size_t>(function_.get_variables().count());
+    const size_t request = statements_.size();
     if (!evaluate_sql_scalar(expr, expression_index, temporary)) {
       return false;
     }
     uses_sql_control_ = true;
-    unsupported_warning_order_ |= !defer_warnings;
+    if (warning_requests == nullptr) {
+      unsupported_warning_order_ = true;
+    } else {
+      warning_requests->push_back(request);
+    }
     root = slot_expression(temporary);
     return true;
   }
@@ -1309,16 +1320,36 @@ private:
 
   bool contains_transfer_out(size_t begin) const
   {
+    const auto in_scope = [begin](size_t address) { return address >= begin; };
+    for (const auto &scope : scopes_) {
+      if (std::any_of(scope.leaves_.begin(), scope.leaves_.end(), in_scope)
+          || std::any_of(scope.iterations_.begin(), scope.iterations_.end(), in_scope)) {
+        return true;
+      }
+    }
     for (size_t index = begin; index < statements_.size(); ++index) {
       const auto &statement = statements_[index];
       if (statement.op == StatementOp::Return || statement.op == StatementOp::ReturnVoid
           || (statement.op == StatementOp::Jump
-              && (statement.destination == 0 || statement.destination < begin
-                  || statement.destination > statements_.size()))) {
+              && (statement.destination < begin || statement.destination > statements_.size()))) {
         return true;
       }
     }
     return false;
+  }
+
+  void finish_compound_warnings(size_t begin, const std::vector<size_t> &requests)
+  {
+    if (!requests.empty()) {
+      if (contains_transfer_out(begin)) {
+        unsupported_warning_order_ = true;
+      } else {
+        for (size_t request : requests) {
+          statements_[request].warning_boundary = statements_.size();
+        }
+        emit(StatementOp::ApplyDeferredWarnings);
+      }
+    }
   }
 
   size_t slot_expression(size_t slot)
@@ -1418,7 +1449,8 @@ private:
       case PL_IF: {
         const auto &branch = static_cast<const ObPLIfStmt &>(statement);
         const size_t begin = statements_.size();
-        if (!control_expression(branch.get_cond_expr(), branch.get_cond(), value, true)) {
+        std::vector<size_t> warning_requests;
+        if (!control_expression(branch.get_cond_expr(), branch.get_cond(), value, &warning_requests)) {
           return false;
         }
         const size_t condition = emit(StatementOp::Branch, value);
@@ -1435,13 +1467,7 @@ private:
           }
           statements_[jump].destination = statements_.size();
         }
-        if (begin != condition) {
-          if (contains_transfer_out(begin)) {
-            unsupported_warning_order_ = true;
-          } else {
-            finish_warning_boundary(begin, condition);
-          }
-        }
+        finish_compound_warnings(begin, warning_requests);
         return true;
       }
       case PL_CASE:
