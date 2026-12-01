@@ -102,10 +102,11 @@ struct NativeRoutine
                 std::vector<NativeCommand> &&commands,
                 std::vector<NativeRowField> &&row_fields,
                 bool has_handlers,
+                bool uses_sql_expressions,
                 size_t cursor_slots)
     : program_(std::move(program)), outputs_(std::move(outputs)), commands_(std::move(commands)),
       row_fields_(std::move(row_fields)),
-      has_handlers_(has_handlers), cursor_slots_(cursor_slots)
+      has_handlers_(has_handlers), uses_sql_expressions_(uses_sql_expressions), cursor_slots_(cursor_slots)
   {}
 
   rust::Box<runtime::PreparedRoutine> program_;
@@ -113,6 +114,7 @@ struct NativeRoutine
   std::vector<NativeCommand> commands_;
   std::vector<NativeRowField> row_fields_;
   bool has_handlers_;
+  bool uses_sql_expressions_;
   size_t cursor_slots_;
 };
 

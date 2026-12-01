@@ -383,6 +383,11 @@ void ObPLFunction::set_ast(ObPLFunctionAST *ast)
   }
 }
 
+bool ObPLFunction::needs_sql_expression_context() const
+{
+  return native_routine_ == nullptr || native_routine_->uses_sql_expressions_;
+}
+
 runtime::Runtime &ObPLContext::native_runtime()
 {
   if (native_runtime_ == nullptr) {
@@ -597,7 +602,7 @@ int ObPLExecState::execute_native(bool &used)
     }
   }
   LOG_TRACE("executed native PL routine", K(ret), K(frame), K(sql_requests),
-      "routine", get_function().get_function_name());
+      "routine", get_function().get_function_name(), "sql_expression_context", sql_expression_context_initialized_);
   return ret;
 }
 

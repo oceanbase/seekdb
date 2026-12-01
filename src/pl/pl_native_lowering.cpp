@@ -124,8 +124,12 @@ public:
     if (!program->is_valid()) {
       return nullptr;
     }
+    const bool uses_sql_expressions = std::any_of(commands_.begin(), commands_.end(), [](const NativeCommand &command) {
+      return std::holds_alternative<NativeSqlScalar>(command.operation_)
+          || std::holds_alternative<NativeSignal>(command.operation_);
+    });
     return OB_NEWx(NativeRoutine, (&allocator), std::move(program), std::move(outputs), std::move(commands_),
-        std::move(row_fields_), !handlers_.empty(), cursor_slots_);
+        std::move(row_fields_), !handlers_.empty(), uses_sql_expressions, cursor_slots_);
   }
 
 private:

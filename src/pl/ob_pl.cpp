@@ -2580,16 +2580,30 @@ void ExecCtxBak::restore(sql::ObExecContext &ctx)
 #undef DO_EXEC_CTX_ATTR_RESTORE
 }
 
+int ObPLExecState::init_sql_expression_context()
+{
+  int ret = OB_SUCCESS;
+  if (!sql_expression_context_initialized_) {
+    ObIAllocator *allocator = ctx_.get_top_expr_allocator();
+    if (func_.get_expr_op_size() > 0) {
+      OZ (ctx_.exec_ctx_->init_expr_op(func_.get_expr_op_size(), allocator));
+    }
+    OZ (func_.get_frame_info().pre_alloc_exec_memory(*ctx_.exec_ctx_, allocator));
+    OX (sql_expression_context_initialized_ = true);
+    OX (self_exec_ctx_bak_.backup(*ctx_.exec_ctx_));
+    OX (self_exec_ctx_bak_.restore(*ctx_.exec_ctx_));
+  }
+  return ret;
+}
+
 int ObPLExecState::init(const ParamStore *params, bool is_anonymous)
 {
   int ret = OB_SUCCESS;
   int64_t query_timeout = 0;
   int64_t total_time = 0;
-  ObIAllocator *expr_alloc = nullptr;
 
   CK (OB_NOT_NULL(ctx_.exec_ctx_));
   OZ (ObPLContext::valid_execute_context(*ctx_.exec_ctx_));
-  OX (expr_alloc = ctx_.get_top_expr_allocator());
   OZ (ctx_.exec_ctx_->get_my_session()->get_query_timeout(query_timeout));
   OX (total_time =
     (ctx_.exec_ctx_->get_physical_plan_ctx() != NULL
@@ -2604,23 +2618,17 @@ int ObPLExecState::init(const ParamStore *params, bool is_anonymous)
   OX (ctx_.exec_ctx_->set_physical_plan_ctx(&get_physical_plan_ctx()));
   OX (ctx_.exec_ctx_->get_physical_plan_ctx()->set_cur_time(ObTimeUtility::current_time(), *ctx_.exec_ctx_->get_my_session()));
   OX (need_reset_physical_plan_ = true);
-  if (OB_SUCC(ret) && func_.get_expr_op_size() > 0)  {
-    OZ (ctx_.exec_ctx_->init_expr_op(func_.get_expr_op_size(), expr_alloc));
-  }
-
-  if (OB_SUCC(ret)) {
-    // Always realloc frame info:
-    // because in spi_calc_expr, frame dynamic memory may alloc by current routine, then frame info can not reuse.
-    // so here use get_top_expr_allocator() to alloc memory, frame memory will release by current routine finish.
-    OZ (func_.get_frame_info().pre_alloc_exec_memory(*ctx_.exec_ctx_, expr_alloc));
-  }
-
-  // Use to Alloc expr ctx, all these expr ctx will destruct on final interface.
   OX (ctx_.exec_ctx_->set_pl_expr_alloc(ctx_.get_top_expr_allocator()));
-
-  // saved self ctx on stack, will used by spi_calc_subprogram_expr
-  OX (self_exec_ctx_bak_.backup(*ctx_.exec_ctx_));
-  OX (self_exec_ctx_bak_.restore(*ctx_.exec_ctx_));
+  bool needs_sql_expressions = func_.needs_sql_expression_context();
+  for (int64_t index = 0; !needs_sql_expressions && params != nullptr && index < params->count(); ++index) {
+    needs_sql_expressions = params->at(index).is_pl_mock_default_param();
+  }
+  if (needs_sql_expressions) {
+    OZ (init_sql_expression_context());
+  } else {
+    OX (self_exec_ctx_bak_.backup(*ctx_.exec_ctx_));
+    OX (self_exec_ctx_bak_.restore(*ctx_.exec_ctx_));
+  }
 
   // init params may use exec stack, need append to pl context first
   CK (OB_NOT_NULL(top_context_ = ctx_.exec_ctx_->get_my_session()->get_pl_context()));
@@ -2857,8 +2865,11 @@ int ObPLExecState::execute()
   bool used = false;
   int ret = execute_native(used);
   if (OB_SUCC(ret) && !used) {
-    ObPLInterpreter interpreter(*this);
-    ret = interpreter.execute();
+    OZ (init_sql_expression_context());
+    if (OB_SUCC(ret)) {
+      ObPLInterpreter interpreter(*this);
+      ret = interpreter.execute();
+    }
   }
   return ret;
 }

@@ -263,6 +263,7 @@ public:
   virtual ~ObPLFunction();
 
   inline const common::ObIArray<ObPLDataType> &get_variables() const { return variables_; }
+  bool needs_sql_expression_context() const;
   inline const common::ObIArray<int64_t> &get_default_idxs() const { return default_idxs_; }
   inline sql::ObSqlExpression* get_default_expr(int64_t param)
   {
@@ -557,6 +558,7 @@ public:
     inner_call_(inner_call),
     top_call_(top_call),
     need_reset_physical_plan_(false),
+    sql_expression_context_initialized_(false),
     top_context_(NULL),
     loc_(loc),
     is_called_from_sql_(is_called_from_sql),
@@ -637,6 +639,8 @@ public:
                K_(pure_plsql_exec_time),
                K_(pure_sub_plsql_exec_time));
 private:
+  int init_sql_expression_context();
+
   ObPLFunction &func_;
   sql::ObPhysicalPlanCtx phy_plan_ctx_; //The runtime param values are stored here, corresponding one-to-one with variables_ in ObPLFunction, default values need to be set during initialization
   sql::ObEvalCtx eval_ctx_;
@@ -648,6 +652,7 @@ private:
   ExecCtxBak exec_ctx_bak_;
   ExecCtxBak self_exec_ctx_bak_;
   bool need_reset_physical_plan_;
+  bool sql_expression_context_initialized_;
 
   ObPLContext *top_context_;
   uint64_t loc_; // combine of line and column number
