@@ -247,7 +247,6 @@ public:
   const ObSqlStatRecordKey& get_key() const {return sql_stat_info_.get_key();};
   int assign(const ObExecutedSqlStatRecord& other);
   int reset();
-  int update_last_snap_record_value();
   #define DEF_SQL_STAT_ITEM_DELTA_FUNC(def_name)                                           \
     int64_t get_##def_name##_total() const { return def_name##_total_;}                    \
     int64_t get_##def_name##_last_snap() const { return def_name##_last_snap_;}            \

@@ -1504,6 +1504,14 @@ struct ObExprEqualCheckContext
   bool ignore_param_; // only compare structure of expr
   int64_t error_code_; //error code to return
 
+protected:
+  static int check_calculable_param(
+      const ObIArray<ObHiddenColumnItem> *items,
+      const ObConstRawExpr &const_expr, bool &is_calc);
+  static int find_calculable_expr(
+      const ObIArray<ObHiddenColumnItem> *items,
+      const int64_t param_idx, const ObRawExpr *&expr);
+
 private:
   DISABLE_COPY_ASSIGN(ObExprEqualCheckContext);
 };
@@ -2217,6 +2225,17 @@ private:
   void add_ref_count() { is_shared_reference_ = is_explicited_reference(); }
 
 protected:
+  template <typename Exprs>
+  static uint64_t hash_exprs(const Exprs &exprs, uint64_t seed)
+  {
+    for (int64_t i = 0; i < exprs.count(); ++i) {
+      if (OB_LIKELY(NULL != exprs.at(i))) {
+        seed = common::do_hash(*exprs.at(i), seed);
+      }
+    }
+    return seed;
+  }
+
   ObItemType  type_;
   ExprClass   expr_class_;
   sql::ObRawExprResType result_type_;
@@ -2542,6 +2561,11 @@ public:
       : ObRawExpr(alloc, expr_type)
   {}
   virtual ~ObTerminalRawExpr() {}
+  int replace_expr(const common::ObIArray<ObRawExpr *> &other_exprs,
+                   const common::ObIArray<ObRawExpr *> &new_exprs) override
+  {
+    return ObRawExpr::replace_expr(other_exprs, new_exprs);
+  }
   virtual void clear_child() {}
 
   virtual int64_t get_param_count() const { return 0; }
@@ -2594,8 +2618,6 @@ public:
   virtual ~ObConstRawExpr() {}
   int assign(const ObRawExpr &other) override;
   int inner_deep_copy(ObIRawExprCopier &copier) override;
-  virtual int replace_expr(const common::ObIArray<ObRawExpr *> &other_exprs,
-                           const common::ObIArray<ObRawExpr *> &new_exprs);
   void set_value(const oceanbase::common::ObObj &val);
   void set_literal_prefix(const common::ObString &name);
   void set_obj_param(const oceanbase::common::ObObj &param);
@@ -2673,8 +2695,6 @@ public:
 
   int assign(const ObRawExpr &other) override;
 
-  virtual int replace_expr(const common::ObIArray<ObRawExpr *> &other_exprs,
-                           const common::ObIArray<ObRawExpr *> &new_exprs) override;
   virtual bool inner_same_as(const ObRawExpr &expr,
                              ObExprEqualCheckContext *check_context) const override;
   virtual void inner_calc_hash() override;
@@ -2707,8 +2727,6 @@ public:
     : ObConstRawExpr(val, expr_type), is_contain_assign_(false), query_has_udf_(false) {}
   virtual ~ObUserVarIdentRawExpr() {}
   int assign(const ObRawExpr &other) override;
-  virtual int replace_expr(const common::ObIArray<ObRawExpr *> &other_exprs,
-                           const common::ObIArray<ObRawExpr *> &new_exprs) override;
   virtual void reset();
   virtual bool inner_same_as(const ObRawExpr &expr,
                              ObExprEqualCheckContext *check_context) const override;
@@ -3197,8 +3215,6 @@ public:
     }
   virtual ~ObSetOpRawExpr() {}
   virtual int do_visit(ObRawExprVisitor &visitor) override;
-  virtual int replace_expr(const common::ObIArray<ObRawExpr *> &other_exprs,
-                           const common::ObIArray<ObRawExpr *> &new_exprs) override;
   int get_name_internal(char *buf, const int64_t buf_len, int64_t &pos, ExplainType type) const;
   virtual bool inner_same_as(const ObRawExpr &expr,
                              ObExprEqualCheckContext *check_context) const override;
@@ -3442,13 +3458,7 @@ inline int64_t ObOpRawExpr::get_param_count() const
 
 inline uint64_t ObOpRawExpr::hash_internal(uint64_t seed) const
 {
-  uint64_t hash_value = seed;
-  for (int64_t i = 0; i < exprs_.count(); ++i) {
-    if (NULL != exprs_.at(i)) {
-      hash_value = common::do_hash(*(exprs_.at(i)), hash_value);
-    }
-  }
-  return hash_value;
+  return hash_exprs(exprs_, seed);
 }
 
 ////////////////////////////////////////////////////////////////
@@ -3530,6 +3540,9 @@ public:
                                             N_DECODE, is_decode_func_,
                                             K_(expr_hash));
 private:
+  static ObRawExpr *&get_branch_expr(common::ObIArray<ObRawExpr *> &branches, int64_t index);
+  static int replace_branch_expr(
+      common::ObIArray<ObRawExpr *> &branches, int64_t index, ObRawExpr *expr);
   DISALLOW_COPY_AND_ASSIGN(ObCaseOpRawExpr);
   ObRawExpr *arg_expr_;
   common::ObSEArray<ObRawExpr *, COMMON_MULTI_NUM, common::ModulePageAllocator, true> when_exprs_;
@@ -3571,24 +3584,24 @@ inline ObRawExpr *&ObCaseOpRawExpr::get_default_param_expr()
   return default_expr_;
 }
 
-//here must return in two branch, because ret value is a *&
-inline ObRawExpr *&ObCaseOpRawExpr::get_when_param_expr(int64_t index)
+inline ObRawExpr *&ObCaseOpRawExpr::get_branch_expr(
+    common::ObIArray<ObRawExpr *> &branches, int64_t index)
 {
-  if (OB_LIKELY(index >= 0 && index < when_exprs_.count())) {
-    return when_exprs_.at(index);
+  if (OB_LIKELY(index >= 0 && index < branches.count())) {
+    return branches.at(index);
   } else {
     return USELESS_POINTER;
   }
 }
 
-//here must return in two branch, because ret value is a *&
+inline ObRawExpr *&ObCaseOpRawExpr::get_when_param_expr(int64_t index)
+{
+  return get_branch_expr(when_exprs_, index);
+}
+
 inline ObRawExpr *&ObCaseOpRawExpr::get_then_param_expr(int64_t index)
 {
-  if (OB_LIKELY(index >= 0 && index < then_exprs_.count())) {
-    return then_exprs_.at(index);
-  } else {
-    return USELESS_POINTER;
-  }
+  return get_branch_expr(then_exprs_, index);
 }
 inline void ObCaseOpRawExpr::set_arg_param_expr(ObRawExpr *expr)
 {
@@ -3609,27 +3622,25 @@ inline int ObCaseOpRawExpr::add_then_param_expr(ObRawExpr *expr)
   return ret;
 }
 
+inline int ObCaseOpRawExpr::replace_branch_expr(
+    common::ObIArray<ObRawExpr *> &branches, int64_t index, ObRawExpr *expr)
+{
+  if (OB_UNLIKELY(index < 0 || index >= branches.count())) {
+    return common::OB_ERR_UNEXPECTED;
+  }
+  branches.at(index) = expr;
+  return common::OB_SUCCESS;
+}
+
 inline int ObCaseOpRawExpr::replace_when_param_expr(int64_t index, ObRawExpr *expr)
 {
-  int ret = common::OB_SUCCESS;
-  if (OB_UNLIKELY((index < 0 || index >= when_exprs_.count()))) {
-    ret = common::OB_ERR_UNEXPECTED;
-  } else {
-    when_exprs_.at(index) = expr;
-  }
-  return ret;
+  return replace_branch_expr(when_exprs_, index, expr);
 }
 
 inline int ObCaseOpRawExpr::replace_then_param_expr(int64_t index,
                                                     ObRawExpr *expr)
 {
-  int ret = common::OB_SUCCESS;
-  if (OB_UNLIKELY((index < 0 || index >= then_exprs_.count()))) {
-    ret = common::OB_ERR_UNEXPECTED;
-  } else {
-    then_exprs_.at(index) = expr;
-  }
-  return ret;
+  return replace_branch_expr(then_exprs_, index, expr);
 }
 
 inline int64_t ObCaseOpRawExpr::get_when_expr_size() const
@@ -3652,16 +3663,8 @@ inline uint64_t ObCaseOpRawExpr::hash_internal(uint64_t seed) const
     seed = common::do_hash(*arg_expr_, seed);
   }
 
-  for (int64_t i = 0; i < when_exprs_.count(); ++i) {
-    if (OB_LIKELY(NULL != when_exprs_.at(i))) {
-      seed = common::do_hash(*(when_exprs_.at(i)), seed);
-    }
-  }
-  for (int64_t i = 0; i < then_exprs_.count(); ++i) {
-    if (OB_LIKELY(NULL != then_exprs_.at(i))) {
-      seed = common::do_hash(*(then_exprs_.at(i)), seed);
-    }
-  }
+  seed = hash_exprs(when_exprs_, seed);
+  seed = hash_exprs(then_exprs_, seed);
 
   if (NULL != default_expr_) {
     seed = common::do_hash(*default_expr_, seed);
@@ -3757,11 +3760,7 @@ public:
 
   virtual uint64_t hash_internal(uint64_t seed) const
   {
-    for (int64_t i = 0; i < real_param_exprs_.count(); ++i) {
-      if (OB_LIKELY(NULL != real_param_exprs_.at(i))) {
-        seed = common::do_hash(*real_param_exprs_.at(i), seed);
-      }
-    }
+    seed = hash_exprs(real_param_exprs_, seed);
     seed = common::do_hash(distinct_, seed);
     for (int64_t i = 0; i < order_items_.count(); ++i) {
       seed = common::do_hash(order_items_.at(i), seed);
@@ -4758,7 +4757,6 @@ public:
   virtual int do_visit(ObRawExprVisitor &visitor) override;
 
   virtual uint64_t hash_internal(uint64_t seed) const;
-  int64_t get_partition_param_index(int64_t index);
 
   int get_name_internal(char *buf, const int64_t buf_len, int64_t &pos, ExplainType type) const;
   int get_order_exprs(ObIArray<ObRawExpr*> &order_exprs) const;
@@ -4807,8 +4805,6 @@ public:
   }
   virtual ~ObPseudoColumnRawExpr() {}
   int assign(const ObRawExpr &other) override;
-  virtual int replace_expr(const common::ObIArray<ObRawExpr *> &other_exprs,
-                           const common::ObIArray<ObRawExpr *> &new_exprs);
   virtual bool inner_same_as(const ObRawExpr &expr,
                              ObExprEqualCheckContext *check_context) const override;
   virtual void inner_calc_hash() override;
@@ -4851,8 +4847,6 @@ public:
 
   int inner_deep_copy(ObIRawExprCopier &copier) override;
 
-  virtual int replace_expr(const common::ObIArray<ObRawExpr *> &other_exprs,
-                           const common::ObIArray<ObRawExpr *> &new_exprs) override;
   virtual bool inner_same_as(const ObRawExpr &expr,
                              ObExprEqualCheckContext *check_context) const override;
   virtual void inner_calc_hash() override;
@@ -5269,13 +5263,7 @@ inline int64_t ObPlQueryRefRawExpr::get_param_count() const
 
 inline uint64_t ObPlQueryRefRawExpr::hash_internal(uint64_t seed) const
 {
-  uint64_t hash_value = seed;
-  for (int64_t i = 0; i < exprs_.count(); ++i) {
-    if (NULL != exprs_.at(i)) {
-      hash_value = common::do_hash(*(exprs_.at(i)), hash_value);
-    }
-  }
-  return hash_value;
+  return hash_exprs(exprs_, seed);
 }
 
 }// end sql

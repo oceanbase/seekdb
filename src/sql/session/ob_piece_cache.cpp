@@ -431,56 +431,5 @@ static int pre_extend_str(ObPiece *piece,
   return ret;
 }
 
-// buf needs to allocate memory in the outer layer ！！！
-int ObPieceCache::merge_piece_buffer(ObPiece *piece,
-                                     ObSqlString &str)
-{
-  int ret = OB_SUCCESS;
-  ObPieceBufferArray *buffer_array = piece->get_buffer_array();
-  if (NULL == buffer_array || 0 == buffer_array->count()) {
-    ret = OB_ERR_PARAM_INVALID;
-  } else {
-    int64_t array_size = buffer_array->count();
-    int64_t index = piece->get_position() - 1;
-    int64_t len = 0;
-    bool enable_pre_extern = true;
-    do {
-      index++;
-      if (index < 0 || index >= array_size) {
-        break;
-      }
-      ObPieceBuffer *piece_buffer = &buffer_array->at(index);
-      if (NULL != piece_buffer->get_piece_buffer()) {
-        const ObString buffer = *(piece_buffer->get_piece_buffer());
-        // reduce alloc/free/memcpy for large buffers
-        OZ (pre_extend_str(piece, str, buffer_array, buffer.length(), array_size, enable_pre_extern));
-        OZ (str.append(buffer));
-        OX (len += buffer.length());
-      }
-    } while (ObLastPiece != buffer_array->at(index).get_piece_mode()
-              && ObInvalidPiece != buffer_array->at(index).get_piece_mode()
-              && OB_SUCC(ret));
-    if (OB_FAIL(ret)) {
-      // do nothing
-    } else if (index < 0) {
-      piece->set_position(0);
-      ret = OB_ERR_UNEXPECTED;
-      LOG_WARN("error index.", K(array_size), K(index));
-    } else {
-      piece->set_position(index+1);
-    }
-    
-    if (OB_FAIL(ret)) {
-      //do nothing.
-    } else if (str.length() != len) {
-      ret = OB_ERR_UNEXPECTED;
-      LOG_WARN("total length is not match total piece length.", K(ret), 
-                                                                K(str.length()),
-                                                                K(len));
-    }
-  }
-  return ret;
-}
-
 } //end of namespace sql
 } //end of namespace oceanbase

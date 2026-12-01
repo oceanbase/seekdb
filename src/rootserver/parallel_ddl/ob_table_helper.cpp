@@ -459,6 +459,13 @@ void ObTableHelper::adjust_create_if_not_exist_(int &ret, bool if_not_exist, boo
   }
 }
 
+int ObTableHelper::create_table_checked_(const ObString &ddl_stmt_str,
+                                        const uint64_t replace_mock_fk_parent_table_id)
+{
+  const int ret = check_inner_stat_();
+  return OB_SUCCESS == ret ? inner_create_table_(&ddl_stmt_str, replace_mock_fk_parent_table_id) : ret;
+}
+
 int ObTableHelper::inner_create_table_(const ObString *ddl_stmt_str,
                                        const uint64_t replace_mock_fk_parent_table_id)
 {

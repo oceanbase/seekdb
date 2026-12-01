@@ -36,8 +36,6 @@ public:
 public:
 private:
   static int transform_piece_id(blocksstable::ObDatumRow* row, ObLobPieceInfo &info);
-  static int transform_len(blocksstable::ObDatumRow* row, ObLobPieceInfo &info);
-  static int transform_macro_id(blocksstable::ObDatumRow* row, ObLobPieceInfo &info);
 };
 
 class ObLobPieceManager

@@ -369,12 +369,6 @@ bool ObTableLockService::ObTableLockCtx::is_timeout() const
   return ObTimeUtility::current_time() >= abs_timeout_ts_;
 }
 
-int64_t ObTableLockService::ObTableLockCtx::remain_timeoutus() const
-{
-  int64_t remain_us = abs_timeout_ts_ - ObTimeUtility::current_time();
-  return remain_us > 0 ? remain_us : 0;
-}
-
 int64_t ObTableLockService::ObTableLockCtx::get_tablet_cnt() const
 {
   return tablet_list_.count();
@@ -764,16 +758,6 @@ int ObTableLockService::garbage_collect_right_now()
   return ret;
 }
 
-int ObTableLockService::get_obj_lock_garbage_collector(ObOBJLockGarbageCollector *&obj_lock_garbage_collector)
-{
-  int ret = OB_SUCCESS;
-  if (IS_NOT_INIT) {
-    ret = OB_NOT_INIT;
-  } else {
-    obj_lock_garbage_collector = &obj_lock_garbage_collector_;
-  }
-  return ret;
-}
 int ObTableLockService::process_lock_task_(ObTableLockCtx &ctx)
 {
   int ret = OB_SUCCESS;

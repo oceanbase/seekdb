@@ -136,6 +136,9 @@ public:
   virtual int except(ObIAllocator &alloc, ObIArrayType *arr2, ObIArrayType *&output) const = 0;
   virtual int unionize(ObIAllocator &alloc, ObIArrayType **arr, uint32_t arr_cnt) = 0;
   virtual int intersect(ObIAllocator &alloc, ObIArrayType **arr, uint32_t arr_cnt) = 0;
+protected:
+  int init_length_prefixed(ObString &raw_data, uint32_t &length);
+  int write_length_prefixed(char *res_buf, int64_t buf_len, const uint32_t &length);
 };
 
 template<typename T>

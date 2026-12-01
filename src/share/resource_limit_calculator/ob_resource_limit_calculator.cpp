@@ -275,29 +275,5 @@ int ObResourceLimitCalculator::get_min_phy_resource_value(
 
 
 
-int ObResourceLimitCalculator::get_runtime_logical_resource(ObUserResourceCalculateArg &arg)
-{
-  int ret = OB_SUCCESS;
-  arg.reset();
-  ObLogicResourceStatIterator iter;
-  if (IS_NOT_INIT) {
-    ret = OB_NOT_RUNNING;
-  } else if (OB_FAIL(iter.set_ready(*this))) {
-  } else {
-    ObResourceInfo info;
-    while(OB_SUCC(ret)) {
-      if (OB_FAIL(iter.get_next(info))) {
-        if (OB_ITER_END != ret) {
-        }
-      } else if (OB_FAIL(arg.set_type_value(iter.get_curr_type(), info.curr_utilization_))) {
-      }
-    }
-    if (OB_ITER_END == ret) {
-      ret = OB_SUCCESS;
-    }
-  }
-  return ret;
-}
-
 } // end namespace share
 } // end namespace oceanbase

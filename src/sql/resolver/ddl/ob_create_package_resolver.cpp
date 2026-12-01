@@ -592,22 +592,9 @@ int ObCreatePackageBodyResolver::resolve(const peg::Node &parse_tree)
       OZ (package_info.set_source(package_body_block), package_body_block);
 
       if (OB_SUCC(ret)) {
-        if (OB_UNLIKELY(true)) {
-          // Built-in package exec environment defaults.
-          // sql_mode = "PIPES_AS_CONCAT,STRICT_ALL_TABLES,PAD_CHAR_TO_FULL_LENGTH"
-          {
-            OZ (package_info.set_exec_env(ObString("4194304,45,45,45,")));
-          }
-        } else {
-          char *buf = static_cast<char*>(allocator_->alloc(OB_MAX_PROC_ENV_LENGTH));
-          int64_t pos = 0;
-          if (OB_ISNULL(buf)) {
-            ret = OB_ALLOCATE_MEMORY_FAILED;
-          } else {
-            OZ (ObExecEnv::gen_exec_env(*session_info_, buf, OB_MAX_PROC_ENV_LENGTH, pos));
-            OZ (package_info.set_exec_env(ObString(pos, buf)));
-          }
-        }
+        // Built-in package exec environment defaults.
+        // sql_mode = "PIPES_AS_CONCAT,STRICT_ALL_TABLES,PAD_CHAR_TO_FULL_LENGTH"
+        OZ (package_info.set_exec_env(ObString("4194304,45,45,45,")));
       }
       if (OB_SUCC(ret)) {
         ObErrorInfo &error_info = create_package_arg.error_info_;

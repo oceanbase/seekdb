@@ -2089,15 +2089,6 @@ int ObTxCtx::on_failure(ObTxLogCb *log_cb)
   return ret;
 }
 
-int ObTxCtx::get_local_max_read_version_(SCN &local_max_read_version)
-{
-  int ret = OB_SUCCESS;
-  local_max_read_version = trans_service_->get_tx_version_mgr().get_max_read_ts();
-  if (OB_FAIL(ret)) {
-  }
-  return ret;
-}
-
 int ObTxCtx::get_gts_(SCN &gts)
 {
   int ret = OB_SUCCESS;
@@ -2198,55 +2189,6 @@ int ObTxCtx::wait_gts_elapse_commit_version_(bool &need_wait)
     }
     TRANS_LOG(INFO, "need wait gts elapse", KR(ret), KPC(this));
     REC_TRANS_TRACE_EXT2(tlog_, wait_gts_elapse, OB_ID(ref), get_ref());
-  }
-
-  return ret;
-}
-
-int ObTxCtx::generate_prepare_version_()
-{
-  int ret = OB_SUCCESS;
-
-  if (!mt_ctx_.is_prepared() || !exec_info_.prepare_version_.is_valid()) {
-    SCN gts = SCN::min_scn();
-    SCN local_max_read_version = SCN::min_scn();
-    bool is_gts_ok = false;
-    // Only the root participant require to request gts
-    const bool need_gts = true;
-
-    if (need_gts) {
-      if (OB_FAIL(get_gts_(gts))) {
-        if (OB_EAGAIN == ret) {
-          is_gts_ok = false;
-          TRANS_LOG(INFO, "get gts eagain", KR(ret), KPC(this));
-          ret = OB_SUCCESS;
-        } else {
-          is_gts_ok = false;
-          TRANS_LOG(ERROR, "get gts failed", KR(ret), K(*this));
-        }
-      } else {
-        is_gts_ok = true;
-      }
-    }
-
-    if (OB_SUCC(ret)
-        && ((need_gts && is_gts_ok)
-            || !need_gts)) {
-      // To order around the read-write conflict(anti dependency), we need push
-      // the txn version upper than all previous read version. So we record all
-      // read version each access begins and get the max read version to handle
-      // the dependency conflict
-      mt_ctx_.before_prepare(gts);
-      if (OB_FAIL(get_local_max_read_version_(local_max_read_version))) {
-      } else {
-        // should not overwrite the prepare version of another participant context
-        exec_info_.prepare_version_ = SCN::max(SCN::max(gts, local_max_read_version),
-                                               exec_info_.prepare_version_);
-        if (exec_info_.prepare_version_ > gts) {
-          mt_ctx_.before_prepare(exec_info_.prepare_version_);
-        }
-      }
-    }
   }
 
   return ret;
@@ -3389,11 +3331,6 @@ int ObTxCtx::push_replayed_log_ts(const SCN log_ts_ns,
       //     == big_segment_info_.unsynced_segment_part_cbs_.get_first()) {
         remove_unsynced_segment_cb_(big_segment_info_.unsynced_segment_part_cbs_[0].self_scn_);
         big_segment_info_.reuse();
-      // } else {
-      //   ret = OB_ERR_UNEXPECTED;
-      //   TRANS_LOG(ERROR, "unexpectd unsynced_segment_part_cbs_", K(ret), K(log_ts_ns),
-      //             K(big_segment_info_), KPC(this));
-      // }
     }
   }
 
@@ -4443,11 +4380,6 @@ int ObTxCtx::deep_copy_mds_array_(const ObTxBufferNodeArray &mds_array,
       ObString tmp_data;
       if (OB_FAIL(mds_cache_.alloc_mds_node(this, node.data_.ptr(), len, tmp_data, node.get_register_no()))) {
       } else {
-      // if (OB_ISNULL(ptr = mtl_malloc(len, ""))) {
-      //   ret = OB_ALLOCATE_MEMORY_FAILED;
-      //   TRANS_LOG(WARN, "allocate memory failed", KR(ret), K(*this), K(len));
-      // } else {
-        // MEMCPY(ptr, node.data_.ptr(), len);
         ObTxBufferNode new_node;
         // ObString data;
         // data.assign_ptr(reinterpret_cast<char *>(ptr), len);
@@ -5035,47 +4967,6 @@ int ObTxCtx::register_multi_data_source(const ObTxDataSourceType data_source_typ
   return ret;
 }
 
-int ObTxCtx::submit_pending_log_block_(ObTxLogBlock &log_block,
-                                              memtable::ObRedoLogSubmitHelper &helper,
-                                              const logservice::ObReplayBarrierType &barrier)
-{
-  int ret = OB_SUCCESS;
-
-  if (log_block.get_cb_arg_array().empty()) {
-    TRANS_LOG(INFO, "no need to submit pending log block because of empty", K(ret), K(trans_id_),
-              K(log_block));
-  } else {
-    const int64_t replay_hint = trans_id_.get_id();
-    ObTxLogCb *log_cb = NULL;
-    if (OB_FAIL(prepare_log_cb_(log_cb))) {
-      if (OB_UNLIKELY(OB_TX_NOLOGCB != ret)) {
-        TRANS_LOG(WARN, "get log cb failed", KR(ret), K(*this));
-      }
-    } else if (log_block.get_cb_arg_array().count() == 0) {
-      ret = OB_ERR_UNEXPECTED;
-      TRANS_LOG(ERROR, "cb arg array is empty", K(ret), K(log_block));
-      return_log_cb_(log_cb);
-      log_cb = NULL;
-    } else if (OB_FAIL(log_cb->reserve_callbacks(helper.callbacks_.count()))) {
-      TRANS_LOG(WARN, "resolve callbacks failed", K(ret), KPC(this));
-      return_log_cb_(log_cb);
-      log_cb = NULL;
-    } else if (OB_FAIL(acquire_ctx_ref_())) {
-    } else if (OB_FAIL(submit_log_block_out_(log_block, share::SCN::min_scn(), log_cb, replay_hint, barrier))) {
-      TRANS_LOG(ERROR, "submit log to clog adapter failed", KR(ret), K(*this));
-      return_log_cb_(log_cb);
-      log_cb = NULL;
-      release_ctx_ref_();
-    } else if (OB_FAIL(after_submit_log_(log_block, log_cb, &helper))) {
-    } else {
-      // TRANS_LOG(INFO, "submit pending log block in clog adapter success", K(*log_cb));
-      log_cb = NULL;
-    }
-  }
-
-  return ret;
-}
-
 int ObTxCtx::check_status()
 {
   CtxLockGuard guard(lock_, CtxLockGuard::MODE::ACCESS);
@@ -5493,18 +5384,6 @@ int ObTxCtx::abort(const int reason)
   return ret;
 }
 
-int ObTxCtx::handle_tx_keepalive_response(const int64_t status)
-{
-  int ret = OB_SUCCESS;
-
-  if (OB_SUCCESS == lock_.try_lock()) {
-    CtxLockGuard guard(lock_, false);
-    ret = tx_keepalive_response_(status);
-  }
-
-  return ret;
-}
-
 int ObTxCtx::tx_keepalive_response_(const int64_t status)
 {
   int ret = OB_SUCCESS;
@@ -5763,42 +5642,6 @@ int ObTxCtx::dump_2_text(FILE *fd)
 }
 
 // Check whether an old transaction has already aborted in tx data.
-int ObTxCtx::check_is_aborted_in_tx_data_(const ObTransID tx_id,
-                                                 bool &is_aborted)
-{
-  int ret = OB_SUCCESS;
-  ObTxTable *tx_table = nullptr;
-  ObTxTableGuard guard;
-  int64_t state;
-  share::SCN trans_version;
-  share::SCN recycled_scn;
-  ctx_tx_data_.get_tx_table(tx_table);
-
-  if (OB_FAIL(tx_table->get_tx_table_guard(guard))) {
-  } else if (!guard.is_valid()) {
-    ret = OB_ERR_UNEXPECTED;
-    TRANS_LOG(WARN, "tx table is null", K(ret));
-  } else if (OB_FAIL(guard.try_get_tx_state(tx_id,
-                                            state,
-                                            trans_version,
-                                            recycled_scn))) {
-    if (OB_TRANS_CTX_NOT_EXIST == ret) {
-      is_aborted = false;
-      ret = OB_SUCCESS;
-    } else {
-      TRANS_LOG(WARN, "get tx state from tx data failed", K(ret), KPC(this));
-    }
-  } else if (ObTxData::ABORT == state) {
-    is_aborted = true;
-    TRANS_LOG(INFO, "check is aborted in tx data", K(tx_id), K(state), KPC(this));
-  } else {
-    is_aborted = false;
-    TRANS_LOG(INFO, "check is not aborted in tx data", K(tx_id), K(state), KPC(this));
-  }
-
-  return ret;
-}
-
 void ObTxCtx::print_first_mvcc_callback_()
 {
   mt_ctx_.print_first_mvcc_callback();
@@ -6081,13 +5924,6 @@ int ObTxCtx::recover_tx_ctx_from_tx_op_(ObTxOpVector &tx_op_list, const SCN repl
   return ret;
 }
 
-
-int ObTxCtx::update_local_max_commit_version_(const SCN &commit_version)
-{
-  int ret = OB_SUCCESS;
-  trans_service_->get_tx_version_mgr().update_max_commit_ts(commit_version, false);
-  return ret;
-}
 
 } // namespace transaction
 } // namespace oceanbase

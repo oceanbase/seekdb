@@ -34,6 +34,9 @@ inline bool need_scale(const ObScale in_scale, const int32_t in_bytes,
   return (in_scale != out_scale) || (in_bytes != out_bytes);
 }
 
+int align_decint_precision_unsafe(const ObDecimalInt *decint, int32_t int_bytes,
+                                  int32_t expected_int_bytes, ObDecimalIntBuilder &res);
+
 int scale_decimalint(const ObDecimalInt *decint, const int32_t int_bytes,
                      const ObScale in_scale, const ObScale out_scale,
                      const ObPrecision out_prec, const ObCastMode cast_mode,

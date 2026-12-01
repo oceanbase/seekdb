@@ -106,7 +106,6 @@ public:
   inline bool is_empty() const { return 0 == row_count_; }
   inline int64_t get_prefix_len() const { return rowkey_column_cnt_; }
   bool could_merge_bloom_filter(const ObBloomFilterCacheValue &bf_cache_value) const;
-  int merge_bloom_filter(const ObBloomFilterCacheValue &bf_cache_value);
   OB_INLINE const uint8_t *get_bloom_filter_bits() const { return bloom_filter_.get_bits(); }
   OB_INLINE int32_t get_row_count() const { return row_count_; }
   OB_INLINE int64_t get_nhash() const { return bloom_filter_.get_nhash(); }

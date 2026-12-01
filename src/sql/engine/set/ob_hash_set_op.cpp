@@ -55,7 +55,7 @@ int ObHashSetOp::inner_open()
   if (OB_ISNULL(left_) || OB_ISNULL(right_)) {
     ret = OB_ERR_UNEXPECTED;
   } else if (OB_FAIL(ObOperator::inner_open())) {
-  } else if (OB_FAIL(init_mem_context())) {
+  } else if (OB_FAIL(ObSqlMemMgrProcessor::init_work_area_context(mem_context_, "ObHashSetRows"))) {
   }
   return ret;
 }
@@ -70,13 +70,8 @@ void ObHashSetOp::reset()
 
 int ObHashSetOp::inner_close()
 {
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(ObOperator::inner_close())) {
-  } else {
-    reset();
-  }
-  sql_mem_processor_.unregister_profile();
-  return ret;
+  return finish_hash_partition_close(
+      ObOperator::inner_close(), sql_mem_processor_, [this]() { reset(); });
 }
 
 int ObHashSetOp::inner_rescan()
@@ -91,12 +86,7 @@ int ObHashSetOp::inner_rescan()
 
 void ObHashSetOp::destroy()
 {
-  sql_mem_processor_.unregister_profile_if_necessary();
-  hp_infras_.~ObHashPartInfrastructure();
-  if (OB_LIKELY(NULL != mem_context_)) {
-    DESTROY_CONTEXT(mem_context_);
-    mem_context_ = NULL;
-  }
+  destroy_hash_partition_work_area(sql_mem_processor_, hp_infras_, mem_context_);
   ObOperator::destroy();
 }
 
@@ -345,20 +335,6 @@ int ObHashSetOp::init_hash_partition_infras_for_batch()
     } else if (OB_ISNULL(hash_values_for_batch_
                         = static_cast<uint64_t *> (ctx_.get_allocator().alloc(batch_size * sizeof(uint64_t))))) {
       ret = OB_ALLOCATE_MEMORY_FAILED;
-    }
-  }
-  return ret;
-}
-
-int ObHashSetOp::init_mem_context()
-{
-  int ret = OB_SUCCESS;
-  if (NULL == mem_context_) {
-    lib::ContextParam param;
-    param.set_mem_attr("ObHashSetRows",
-        ObCtxIds::WORK_AREA)
-        .set_malloc_backing(get_workarea_backing_allocator());
-    if (OB_FAIL(CURRENT_CONTEXT->CREATE_CONTEXT(mem_context_, param))) {
     }
   }
   return ret;

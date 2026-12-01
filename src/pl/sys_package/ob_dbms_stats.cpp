@@ -4592,37 +4592,6 @@ int ObDbmsStats::check_statistic_table_writeable(sql::ObExecContext &ctx)
   return ret;
 }
 
-//Maybe following code will be useful in the future, keep it temporarily.
-//gather granularity depending on partition type
-// int ObDbmsStats::set_default_gather_granularity(share::schema::ObPartitionLevel part_level,
-//                                                 bool &need_global,
-//                                                 bool &need_approx_global,
-//                                                 bool &need_part,
-//                                                 bool &need_subpart)
-// {
-//   int ret = OB_SUCCESS;
-//   if (part_level == share::schema::PARTITION_LEVEL_ZERO) {
-//     need_global = true;
-//     need_approx_global = false;
-//     need_part = false;
-//     need_subpart = false;
-//   } else if (part_level == share::schema::PARTITION_LEVEL_ONE) {
-//     need_global = false;
-//     need_approx_global = true;
-//     need_part = true;
-//     need_subpart = false;
-//   } else if (part_level == share::schema::PARTITION_LEVEL_TWO) {
-//     need_global = false;
-//     need_approx_global = true;
-//     need_part = false;
-//     need_subpart = true;
-//   } else {
-//     ret = OB_ERR_UNEXPECTED;
-//     LOG_WARN("get unexpected error, expected valid part level", K(part_level));
-//   }
-//   return ret;
-// }
-
 int ObDbmsStats::parse_column_info(sql::ObExecContext &ctx,
                                    const ObObjParam &column_name,
                                    ObTableStatParam &param)
@@ -6377,36 +6346,6 @@ int ObDbmsStats::gather_table_stats_by_parts(ObExecContext &ctx,
     if (OB_FAIL(failed_part_ids.assign(running_monitor.failed_part_ids_))) {
     }
     ret = temp_ret;
-  }
-  return ret;
-}
-
-int ObDbmsStats::collect_executed_part_ids(const ObTableStatParam &stat_param,
-                                           ObSEArray<int64_t, 4> &part_ids)
-{
-  int ret = OB_SUCCESS;
-  if (OB_SUCC(ret) && stat_param.subpart_stat_param_.need_modify_) {  // process subpart stats
-    for (int64_t i = 0; OB_SUCC(ret) && i < stat_param.subpart_infos_.count(); i++) {
-      PartInfo part = stat_param.subpart_infos_.at(i);
-      if (OB_FAIL(part_ids.push_back(part.part_id_))) {
-      }
-    }
-  }
-  if (OB_SUCC(ret) && stat_param.part_stat_param_.need_modify_) {  // process part stats
-    for (int64_t i = 0; OB_SUCC(ret) && i < stat_param.part_infos_.count(); i++) {
-      PartInfo part = stat_param.part_infos_.at(i);
-      if (OB_FAIL(part_ids.push_back(part.part_id_))) {
-      }
-    }
-    for (int64_t i = 0; OB_SUCC(ret) && i < stat_param.approx_part_infos_.count(); i++) {
-      PartInfo part = stat_param.approx_part_infos_.at(i);
-      if (OB_FAIL(part_ids.push_back(part.part_id_))) {
-      }
-    }
-  }
-  if (OB_SUCC(ret) && stat_param.global_stat_param_.need_modify_) {  // process part stats
-    if (OB_FAIL(part_ids.push_back(stat_param.global_part_id_))) {
-    }
   }
   return ret;
 }

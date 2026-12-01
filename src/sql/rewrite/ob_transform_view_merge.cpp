@@ -705,7 +705,7 @@ int ObTransformViewMerge::find_not_null_column_with_condition(
                                                               has_null_reject))) {
       } else if (!has_null_reject) {
         //do nothing
-      } else if (OB_FAIL(find_null_propagate_column(new_column_exprs.at(i),
+      } else if (OB_FAIL(ObTransformUtils::find_null_propagate_column(new_column_exprs.at(i),
                                                     column_exprs,
                                                     helper.not_null_column,
                                                     find))) {
@@ -713,32 +713,6 @@ int ObTransformViewMerge::find_not_null_column_with_condition(
         // Found null propagate column expr in the corresponding select expr
         //do nothing
       }
-    }
-  }
-  return ret;
-}
-
-int ObTransformViewMerge::find_null_propagate_column(ObRawExpr *condition,
-                                                    ObIArray<ObRawExpr*> &columns,
-                                                    ObRawExpr *&null_propagate_column,
-                                                    bool &is_valid)
-{
-  int ret = OB_SUCCESS;
-  is_valid = false;
-  null_propagate_column = NULL;
-  bool is_null_propagate = false;
-  ObSEArray<const ObRawExpr *, 4> dummy_exprs;
-  for (int64_t i = 0; OB_SUCC(ret) && !is_valid && i < columns.count(); ++i) {
-    dummy_exprs.reuse();
-    if (OB_FAIL(dummy_exprs.push_back(columns.at(i)))) {
-    } else if (OB_FAIL(ObTransformUtils::is_null_propagate_expr(condition,
-                                                                dummy_exprs,
-                                                                is_null_propagate))) {
-    } else if (!is_null_propagate) {
-      //do nothing
-    } else {
-      null_propagate_column = columns.at(i);
-      is_valid = true;
     }
   }
   return ret;
@@ -1027,7 +1001,7 @@ int ObTransformViewMerge::wrap_case_when_if_necessary(ObSelectStmt &child_stmt,
                                                                   is_null_propagate))) {
       } else if (is_null_propagate) {
         //do nothing
-      } else if (OB_FAIL(wrap_case_when(child_stmt, helper.not_null_column, exprs.at(i)))) {
+      } else if (OB_FAIL(ObTransformUtils::wrap_null_extended_expr(ctx_, child_stmt, helper.not_null_column, exprs.at(i)))) {
       } else {
         //do nothing
       }
@@ -1036,47 +1010,6 @@ int ObTransformViewMerge::wrap_case_when_if_necessary(ObSelectStmt &child_stmt,
   return ret;
 }
 
-
-int ObTransformViewMerge::wrap_case_when(ObSelectStmt &child_stmt,
-                                        ObRawExpr *not_null_column,
-                                        ObRawExpr *&expr)
-{
-  int ret = OB_SUCCESS;
-  if (OB_ISNULL(ctx_) || OB_ISNULL(ctx_->expr_factory_)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_ISNULL(not_null_column)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else {
-    ObRawExpr *null_expr = NULL;
-    ObRawExpr *cast_expr = NULL;
-    ObRawExpr *case_when_expr = NULL;
-    ObRawExprFactory *factory = ctx_->expr_factory_;
-    if (OB_FAIL(ObRawExprUtils::build_null_expr(*factory, null_expr))) {
-    } else if (OB_ISNULL(null_expr) || OB_ISNULL(expr)) {
-      ret = OB_ERR_UNEXPECTED;
-    } else if (OB_FAIL(ObRawExprUtils::try_add_cast_expr_above(
-                              ctx_->expr_factory_,
-                              ctx_->session_info_,
-                              *null_expr,
-                              expr->get_result_type(),
-                              cast_expr))) {
-    } else if (OB_FAIL(ObTransformUtils::build_case_when_expr(child_stmt,
-                                                              not_null_column,
-                                                              expr,
-                                                              cast_expr,
-                                                              case_when_expr,
-                                                              ctx_))) {
-    } else if (OB_ISNULL(case_when_expr)) {
-      ret = OB_ERR_UNEXPECTED;
-    } else if (OB_FAIL(ObRawExprUtils::try_add_cast_expr_above(ctx_->expr_factory_,
-                                                               ctx_->session_info_,
-                                                               *case_when_expr,
-                                                               expr->get_result_type(),
-                                                               expr))) {
-    }
-  }
-  return ret;
-}
 
 int ObTransformViewMerge::adjust_stmt_semi_infos(ObDMLStmt *parent_stmt,
                                                  ObSelectStmt *child_stmt,

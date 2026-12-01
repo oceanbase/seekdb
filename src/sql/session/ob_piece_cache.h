@@ -182,10 +182,7 @@ class ObPieceCache {
     void reset()
     {
       piece_map_.reuse();
-      if (NULL != mem_context_) {
-        DESTROY_CONTEXT(mem_context_);
-        mem_context_ = NULL;
-      }
+      lib::destroy_and_reset_context(mem_context_);
     }
     // piece
     int make_piece(int32_t stmt_id, 
@@ -222,11 +219,6 @@ class ObPieceCache {
       return static_cast<int64_t>(key);
     }
     int add_piece_buffer(ObPiece *piece, ObPieceMode piece_mode, ObString *buf);
-    /* merge ObPieceBuffer.buffer_ into buf , and move & free this ObPieceBuffer from buffer_array_
-    * when ObPieceBuffer.is_last_piece() 
-    * merge this ObPieceBuffer and finish merge
-    */
-    int merge_piece_buffer(ObPiece *piece, ObSqlString &buf);
     int make_piece_buffer(ObIAllocator *allocator,
                           ObPieceBuffer *&piece_buffer, 
                           ObPieceMode mode, 

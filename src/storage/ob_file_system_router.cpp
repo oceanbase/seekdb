@@ -35,16 +35,7 @@ ObFileSystemRouter & ObFileSystemRouter::get_instance()
 
 ObFileSystemRouter::ObFileSystemRouter()
 {
-  data_dir_[0] = '\0';
-  clog_dir_[0] = '\0';
-  sstable_dir_[0] = '\0';
-
-  clog_file_spec_.retry_write_policy_ = "normal";
-  clog_file_spec_.log_create_policy_ = "normal";
-  clog_file_spec_.log_write_policy_ = "truncate";
-
-  svr_seq_ = 0;
-  is_inited_ = false;
+  reset();
 }
 
 void ObFileSystemRouter::reset()

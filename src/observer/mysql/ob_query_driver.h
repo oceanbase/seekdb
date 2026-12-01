@@ -85,10 +85,6 @@ public:
                                          common::ObIAllocator *allocator,
                                          const sql::ObSQLSessionInfo *session_info,
                                          sql::ObExecContext *exec_ctx = nullptr);
-  static int convert_string_charset(const common::ObString &in_str, 
-                                    const common::ObCollationType in_cs_type,
-                                    const common::ObCollationType out_cs_type, 
-                                    char *buf, int32_t buf_len, uint32_t &result_len);
   static int convert_text_value_charset(ObObj& value,
                                         ObCharsetType charset_type, 
                                         ObIAllocator &allocator,

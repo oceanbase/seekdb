@@ -155,6 +155,56 @@ int ObDDLErrorMessageTableOperator::load_ddl_user_error(const int64_t task_id,
   return ret;
 }
 
+static int read_ddl_error_message_row(
+    ObMySQLProxy &sql_proxy, ObMySQLProxy::MySQLResult &res, const char *sql,
+    ObDDLErrorMessageTableOperator::ObBuildDDLErrorMessage &error_message,
+    int64_t &forward_user_msg_len)
+{
+  int ret = OB_SUCCESS;
+  sqlclient::ObMySQLResult *result = NULL;
+  if (OB_FAIL(sql_proxy.read(res, sql))) {
+  } else if (OB_ISNULL(result = res.get_result())) {
+    ret = OB_ERR_UNEXPECTED;
+  } else if (OB_FAIL(result->next())) {
+    if (OB_LIKELY(OB_ITER_END == ret)) {
+      ret = OB_ENTRY_NOT_EXIST;
+    } else {
+    }
+  } else {
+    int ddl_type = 0;
+    ObString str_dba_message;
+    ObString str_user_message;
+    EXTRACT_INT_FIELD_MYSQL(*result, "ddl_type", ddl_type, int);
+    EXTRACT_INT_FIELD_MYSQL(*result, "affected_rows", error_message.affected_rows_, int);
+    error_message.ddl_type_ = static_cast<ObDDLType>(ddl_type);
+    EXTRACT_INT_FIELD_MYSQL(*result, "ret_code", error_message.ret_code_, int);
+    EXTRACT_VARCHAR_FIELD_MYSQL(*result, "dba_message", str_dba_message);
+    EXTRACT_VARCHAR_FIELD_MYSQL(*result, "user_message", str_user_message);
+    EXTRACT_INT_FIELD_MYSQL_WITH_DEFAULT_VALUE(*result, "published_schema_version",
+    error_message.published_schema_version_, int64_t, false /*skip null error*/,
+    true /*skip column error*/, OB_INVALID_VERSION);
+    forward_user_msg_len = str_user_message.length();
+    const int64_t buf_size = str_user_message.length() + 1;
+    if (OB_FAIL(ret)) {
+    } else if (OB_ISNULL(error_message.user_message_ = static_cast<char *>(error_message.allocator_.alloc(buf_size)))) {
+      ret = OB_ALLOCATE_MEMORY_FAILED;
+    } else if (OB_FAIL(databuff_printf(error_message.dba_message_, OB_MAX_ERROR_MSG_LEN, "%.*s", str_dba_message.length(), str_dba_message.ptr()))) {
+    } else {
+      error_message.user_message_[buf_size - 1] = '\0';
+      MEMCPY(error_message.user_message_, str_user_message.ptr(), str_user_message.length());
+    }
+  }
+  return ret;
+}
+
+int ObDDLErrorMessageTableOperator::get_ddl_error_message(
+    const int64_t task_id, ObMySQLProxy &sql_proxy, ObBuildDDLErrorMessage &error_message)
+{
+  const ObAddr addr;
+  int64_t unused_user_msg_len = 0;
+  return get_ddl_error_message(task_id, -1, addr, false, sql_proxy, error_message, unused_user_msg_len);
+}
+
 int ObDDLErrorMessageTableOperator::get_ddl_error_message(const int64_t task_id, const int64_t target_object_id,
     const ObAddr &addr, const bool is_ddl_retry_task, ObMySQLProxy &sql_proxy, 
     ObBuildDDLErrorMessage &error_message, int64_t &forward_user_msg_len)
@@ -164,7 +214,6 @@ int ObDDLErrorMessageTableOperator::get_ddl_error_message(const int64_t task_id,
   forward_user_msg_len = 0;
   SMART_VAR(ObMySQLProxy::MySQLResult, res) {
     
-    sqlclient::ObMySQLResult *result = NULL;
     char ip[common::OB_MAX_SERVER_ADDR_SIZE] = "";
     if (OB_UNLIKELY(task_id <= 0 || target_object_id < -1)) {
       ret = OB_INVALID_ARGUMENT;
@@ -182,38 +231,8 @@ int ObDDLErrorMessageTableOperator::get_ddl_error_message(const int64_t task_id,
       }
     }
     if (OB_FAIL(ret)) {
-    } else if (OB_FAIL(sql_proxy.read(res, sql.ptr()))) {
-    } else if (OB_ISNULL(result = res.get_result())) {
-      ret = OB_ERR_UNEXPECTED;
-    } else if (OB_FAIL(result->next())) {
-      if (OB_LIKELY(OB_ITER_END == ret)) {
-        ret = OB_ENTRY_NOT_EXIST;
-      } else {
-      }
     } else {
-      char *buf = nullptr;
-      int ddl_type = 0;
-      ObString str_dba_message;
-      ObString str_user_message;
-      EXTRACT_INT_FIELD_MYSQL(*result, "ddl_type", ddl_type, int);
-      EXTRACT_INT_FIELD_MYSQL(*result, "affected_rows", error_message.affected_rows_, int);
-      error_message.ddl_type_ = static_cast<ObDDLType>(ddl_type);
-      EXTRACT_INT_FIELD_MYSQL(*result, "ret_code", error_message.ret_code_, int);
-      EXTRACT_VARCHAR_FIELD_MYSQL(*result, "dba_message", str_dba_message);
-      EXTRACT_VARCHAR_FIELD_MYSQL(*result, "user_message", str_user_message);
-      EXTRACT_INT_FIELD_MYSQL_WITH_DEFAULT_VALUE(*result, "published_schema_version",
-      error_message.published_schema_version_, int64_t, false /*skip null error*/,
-      true /*skip column error*/, OB_INVALID_VERSION);
-      forward_user_msg_len = str_user_message.length();
-      const int64_t buf_size = str_user_message.length() + 1;
-      if (OB_FAIL(ret)) {
-      } else if (OB_ISNULL(error_message.user_message_ = static_cast<char *>(error_message.allocator_.alloc(buf_size)))) {
-        ret = OB_ALLOCATE_MEMORY_FAILED;
-      } else if (OB_FAIL(databuff_printf(error_message.dba_message_, OB_MAX_ERROR_MSG_LEN, "%.*s", str_dba_message.length(), str_dba_message.ptr()))) {
-      } else {
-        error_message.user_message_[buf_size - 1] = '\0';
-        MEMCPY(error_message.user_message_, str_user_message.ptr(), str_user_message.length());
-      }
+      ret = read_ddl_error_message_row(sql_proxy, res, sql.ptr(), error_message, forward_user_msg_len);
     }
   }
   return ret;
@@ -231,8 +250,6 @@ int ObDDLErrorMessageTableOperator::get_ddl_error_message(const int64_t task_id,
   forward_user_msg_len = 0;
   SMART_VAR(ObMySQLProxy::MySQLResult, res) {
     
-    sqlclient::ObMySQLResult *result = NULL;
-    char ip[common::OB_MAX_SERVER_ADDR_SIZE] = "";
     if (OB_UNLIKELY(task_id <= 0 || object_id < -1)) {
       ret = OB_INVALID_ARGUMENT;
     } else if (OB_FAIL(sql.assign_fmt(
@@ -240,38 +257,8 @@ int ObDDLErrorMessageTableOperator::get_ddl_error_message(const int64_t task_id,
         "WHERE task_id = %" PRId64 " AND target_object_id = %" PRId64 " AND object_id = %" PRId64 " ",
         OB_ALL_DDL_ERROR_MESSAGE_TNAME,
         task_id, target_object_id, object_id))) {
-    } else if (OB_FAIL(sql_proxy.read(res, sql.ptr()))) {
-    } else if (OB_ISNULL(result = res.get_result())) {
-      ret = OB_ERR_UNEXPECTED;
-    } else if (OB_FAIL(result->next())) {
-      if (OB_LIKELY(OB_ITER_END == ret)) {
-        ret = OB_ENTRY_NOT_EXIST;
-      } else {
-      }
     } else {
-      char *buf = nullptr;
-      int ddl_type = 0;
-      ObString str_dba_message;
-      ObString str_user_message;
-      EXTRACT_INT_FIELD_MYSQL(*result, "ddl_type", ddl_type, int);
-      EXTRACT_INT_FIELD_MYSQL(*result, "affected_rows", error_message.affected_rows_, int);
-      error_message.ddl_type_ = static_cast<ObDDLType>(ddl_type);
-      EXTRACT_INT_FIELD_MYSQL(*result, "ret_code", error_message.ret_code_, int);
-      EXTRACT_VARCHAR_FIELD_MYSQL(*result, "dba_message", str_dba_message);
-      EXTRACT_VARCHAR_FIELD_MYSQL(*result, "user_message", str_user_message);
-      EXTRACT_INT_FIELD_MYSQL_WITH_DEFAULT_VALUE(*result, "published_schema_version",
-      error_message.published_schema_version_, int64_t, false /*skip null error*/,
-      true /*skip column error*/, OB_INVALID_VERSION);
-      forward_user_msg_len = str_user_message.length();
-      const int64_t buf_size = str_user_message.length() + 1;
-      if (OB_FAIL(ret)) {
-      } else if (OB_ISNULL(error_message.user_message_ = static_cast<char *>(error_message.allocator_.alloc(buf_size)))) {
-        ret = OB_ALLOCATE_MEMORY_FAILED;
-      } else if (OB_FAIL(databuff_printf(error_message.dba_message_, OB_MAX_ERROR_MSG_LEN, "%.*s", str_dba_message.length(), str_dba_message.ptr()))) {
-      } else {
-        error_message.user_message_[buf_size - 1] = '\0';
-        MEMCPY(error_message.user_message_, str_user_message.ptr(), str_user_message.length());
-      }
+      ret = read_ddl_error_message_row(sql_proxy, res, sql.ptr(), error_message, forward_user_msg_len);
     }
   }
   return ret;

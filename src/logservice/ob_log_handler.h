@@ -331,10 +331,11 @@ template <class StartPoint, class IteratorType>
 int ObLogHandler::seek_log_iterator_dispatch_(const StartPoint &start_point,
                                               IteratorType &iterator)
 {
-  int ret = OB_SUCCESS;
+  if (IS_NOT_INIT) {
+    return OB_NOT_INIT;
+  }
   RLockGuard guard(lock_);
-  ret = seek_log_iterator_no_shared_storage(wal_env_, start_point, iterator);
-  return ret;
+  return seek_log_iterator_no_shared_storage(wal_env_, start_point, iterator);
 }
 
 // =============================== Iterator end===========================

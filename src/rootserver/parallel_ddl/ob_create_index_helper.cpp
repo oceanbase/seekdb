@@ -39,7 +39,7 @@ ObCreateIndexHelper::ObCreateIndexHelper(
     rootserver::ObDDLService &ddl_service,
     const obcall::ObCreateIndexArg &arg,
     obcall::ObAlterTableRes &res)
-  : ObDDLHelper(schema_service, "[parallel create index]"),
+  : CheckedDDLCommitHelper(schema_service, "[parallel create index]"),
     arg_(arg),
     new_arg_(nullptr),
     res_(res),
@@ -69,8 +69,8 @@ int ObCreateIndexHelper::lock_objects_()
   const ObSysVariableSchema *sysvar_schema = nullptr;
   DEBUG_SYNC(BEFORE_PARALLEL_DDL_LOCK);
   if (OB_FAIL(check_inner_stat_())) {
-  } else if (OB_FAIL(lock_database_by_obj_name_())) {
-  } else if (OB_FAIL(check_database_legitimacy_())) {
+  } else if (OB_FAIL(lock_shared_database_by_name_(arg_.database_name_))) {
+  } else if (OB_FAIL(check_database_after_state_check_(arg_.database_name_, database_id_))) {
   } else if (OB_FAIL(lock_objects_by_name_())) {
   } else if (OB_FAIL(lock_objects_by_id_())) {
   } else if (OB_FAIL(check_parallel_ddl_conflict_(arg_.based_schema_object_infos_))) {
@@ -101,17 +101,6 @@ int ObCreateIndexHelper::lock_objects_()
   return ret;
 }
 
-int ObCreateIndexHelper::lock_database_by_obj_name_()
-{
-  int ret = OB_SUCCESS;
-  const ObString &database_name = arg_.database_name_;
-  if (OB_FAIL(check_inner_stat_())) {
-  } else if (OB_FAIL(add_lock_object_by_database_name_(database_name, transaction::tablelock::SHARE))) {
-  } else if (OB_FAIL(lock_databases_by_name_())) {
-  }
-  return ret;
-}
-
 //lock table name and index name (x)
 int ObCreateIndexHelper::lock_objects_by_name_()
 {
@@ -127,15 +116,6 @@ int ObCreateIndexHelper::lock_objects_by_name_()
   return ret;
 }
 
-int ObCreateIndexHelper::check_database_legitimacy_()
-{
-  int ret = OB_SUCCESS;
-  const ObString &database_name = arg_.database_name_;
-  if (OB_FAIL(check_inner_stat_())) {
-  } else if (OB_FAIL(ObDDLHelper::check_database_legitimacy_(database_name, database_id_))) {
-  }
-  return ret;
-}
 // lock data table id and foreign table id
 // the foreign table need to aware the related table have created an index
 // thus, need to push foreign table schema_version
@@ -577,21 +557,6 @@ int ObCreateIndexHelper::generate_schemas_()
   return ret;
 }
 
-
-int ObCreateIndexHelper::clean_on_fail_commit_()
-{
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(check_inner_stat_())) {
-  }
-  return ret;
-}
-
-int ObCreateIndexHelper::operation_before_commit_() {
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(check_inner_stat_())) {
-  }
-  return ret;
-}
 
 int ObCreateIndexHelper::construct_and_adjust_result_(int &return_ret) {
   int ret = return_ret;

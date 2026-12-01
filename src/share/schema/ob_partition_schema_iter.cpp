@@ -135,20 +135,6 @@ ObPartitionSchemaIter::ObPartitionSchemaIter(
 {
 }
 
-int ObPartitionSchemaIter::next_tablet_id(
-    ObTabletID &tablet_id)
-{
-  int ret = OB_SUCCESS;
-  ObPartitionSchemaIter::Info info;
-  if (OB_FAIL(next_partition_info(info))) {
-    if (OB_ITER_END != ret) {
-    }
-  } else {
-    tablet_id = info.tablet_id_;
-  }
-  return ret;
-}
-
 
 int ObPartitionSchemaIter::next_partition_info(
     ObPartitionSchemaIter::Info &info)

@@ -18,6 +18,7 @@
 #define OCEANBASE_SHARE_OB_COMMON_ID_H_
 
 #include <stdint.h>
+#include "lib/utility/ob_utility.h"
 #include "lib/utility/ob_print_utils.h"     // TO_STRING_KV
 #include "share/ob_display_list.h"          // ObDisplayType
 
@@ -57,13 +58,7 @@ public:
   bool operator >= (const ObCommonID &other) const { return id_ >= other.id_; }
   int compare(const ObCommonID &other) const
   {
-    if (id_ == other.id_) {
-      return 0;
-    } else if (id_ < other.id_) {
-      return -1;
-    } else {
-      return 1;
-    }
+    return common::compare_integer(id_, other.id_);
   }
 
   /////////////////////// for ObDisplayType ///////////////////////

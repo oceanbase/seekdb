@@ -25,6 +25,8 @@ namespace oceanbase
 namespace blocksstable
 {
 class ObSSTable;
+class ObMicroBlockRowGetter;
+class ObMacroBlockReader;
 }
 namespace storage
 {
@@ -127,6 +129,9 @@ public:
   VIRTUAL_TO_STRING_KV(K_(type), K_(is_sstable_iter), K_(is_reclaimed), KP_(block_row_store), KP_(long_life_allocator));
 
 protected:
+  void release_sstable_readers(
+      blocksstable::ObMicroBlockRowGetter *&micro_getter, blocksstable::ObMacroBlockReader *&macro_reader);
+
   virtual int inner_open(
       const ObTableIterParam &param,
       ObTableAccessContext &context,

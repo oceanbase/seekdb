@@ -18,6 +18,7 @@
 #include "ob_delete_lob_meta_row_task.h"
 #include <inttypes.h>
 #include "data_plane/ddl/ob_ddl_coordinator.h"
+#include "storage/ddl/ob_ddl_storage_util.h"
 #include "share/rc/ob_server_runtime.h"
 #include "storage/scheduler/ob_dag_warning_history_mgr.h"
 #include "storage/access/ob_table_scan_iterator.h"
@@ -105,9 +106,7 @@ int ObDeleteLobMetaRowDag::create_first_task()
 
 bool ObDeleteLobMetaRowDag::ignore_warning()
 {
-  return OB_EAGAIN == dag_ret_
-    || OB_NEED_RETRY == dag_ret_
-    || OB_TASK_EXPIRED == dag_ret_;
+  return ObDDLStorageUtil::ignore_task_warning(dag_ret_);
 }
 
 uint64_t ObDeleteLobMetaRowDag::hash() const

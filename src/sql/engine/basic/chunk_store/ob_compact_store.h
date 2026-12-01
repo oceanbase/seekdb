@@ -31,6 +31,7 @@ namespace sql
 
 class ObCompactStore final : public ObTempBlockStore
 {
+  friend class ObChunkStoreUtil;
   OB_UNIS_VERSION_V(1);
 public:
   explicit ObCompactStore(common::ObIAllocator *alloc = NULL) : ObTempBlockStore(alloc),

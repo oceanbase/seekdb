@@ -96,7 +96,6 @@ public:
   
   using ThreadListNode = common::ObDLinkNode<lib::Thread *>;
   ThreadListNode *get_thread_list_node() { return &thread_list_node_; }
-  int get_cpu_time_inc(int64_t &cpu_time_inc);
   int64_t get_tid() { return tid_; }
 
   OB_INLINE static int64_t update_loop_ts(int64_t t)

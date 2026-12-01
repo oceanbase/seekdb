@@ -112,12 +112,11 @@ private:
   int process_replace_all_locks_(
       const obcall::ObInnerSQLTransmitArg &arg,
       observer::ObInnerSQLConnection *conn);
+  template <typename Request>
+  int replace_lock_with_result(const Request &req, common::sqlclient::ObISQLConnection *conn);
+  template <typename Request>
   int replace_lock_(
-      const ObReplaceLockRequest &req,
-      observer::ObInnerSQLConnection *conn,
-      observer::ObInnerSQLResult &res);
-  int replace_lock_(
-      const ObReplaceAllLocksRequest &req,
+      const Request &req,
       observer::ObInnerSQLConnection *conn,
       observer::ObInnerSQLResult &res);
   int do_obj_lock_(
@@ -539,9 +538,10 @@ int ObInnerConnectionLockRuntime::unlock_obj(
   return ret;
 }
 
-int ObInnerConnectionLockRuntime::replace_lock(
-      const ObReplaceLockRequest &req,
-      common::sqlclient::ObISQLConnection *conn)
+template <typename Request>
+int ObInnerConnectionLockRuntime::replace_lock_with_result(
+    const Request &req,
+    common::sqlclient::ObISQLConnection *conn)
 {
   int ret = OB_SUCCESS;
   observer::ObReqTimeGuard req_timeinfo_guard;
@@ -560,58 +560,23 @@ int ObInnerConnectionLockRuntime::replace_lock(
   }
 
   return ret;
+}
+
+int ObInnerConnectionLockRuntime::replace_lock(
+      const ObReplaceLockRequest &req,
+      common::sqlclient::ObISQLConnection *conn)
+{
+  return replace_lock_with_result(req, conn);
 }
 
 int ObInnerConnectionLockRuntime::replace_lock(const ObReplaceAllLocksRequest &req,
                                             common::sqlclient::ObISQLConnection *conn)
 {
-  int ret = OB_SUCCESS;
-  observer::ObReqTimeGuard req_timeinfo_guard;
-  observer::ObInnerSQLConnection *inner_conn =
-      static_cast<observer::ObInnerSQLConnection *>(conn);
-
-  SMART_VAR(ObInnerSQLResult, res, inner_conn->get_session(),
-            inner_conn->get_sql_engine()->get_plan_cache_access_service(),
-            inner_conn->is_inner_session())
-  {
-    if (!inner_conn->is_in_trans()) {
-      ret = OB_ERR_UNEXPECTED;
-    } else if (OB_FAIL(res.init())) {
-    } else if (OB_FAIL(replace_lock_(req, inner_conn, res))) {
-    }
-  }
-  return ret;
+  return replace_lock_with_result(req, conn);
 }
 
-int ObInnerConnectionLockRuntime::replace_lock_(const ObReplaceLockRequest &req,
-    observer::ObInnerSQLConnection *conn,
-    observer::ObInnerSQLResult &res)
-{
-  int ret = OB_SUCCESS;
-  transaction::ObTxDesc *tx_desc = nullptr;
-
-  if (OB_ISNULL(conn)) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (OB_ISNULL(tx_desc = conn->get_session().get_tx_desc())) {
-    ret = OB_INVALID_ARGUMENT;
-    LOG_WARN("Invalid tx_desc");
-  } else {
-    transaction::ObTxParam tx_param;
-    tx_param.access_mode_ = transaction::ObTxAccessMode::RW;
-    tx_param.isolation_ = conn->get_session().get_tx_isolation();
-    conn->get_session().get_tx_timeout(tx_param.timeout_us_);
-    tx_param.lock_timeout_us_ = conn->get_session().get_trx_lock_timeout();
-
-    SERVER_MODULE_SCOPE {
-      if (OB_FAIL(::oceanbase::share::server_service<::oceanbase::transaction::tablelock::ObTableLockService>()->replace_lock(*tx_desc, tx_param, req))) {
-      } else if (OB_FAIL(res.close())) {
-      }
-    }
-  }
-  return ret;
-}
-
-int ObInnerConnectionLockRuntime::replace_lock_(const ObReplaceAllLocksRequest &req,
+template <typename Request>
+int ObInnerConnectionLockRuntime::replace_lock_(const Request &req,
     observer::ObInnerSQLConnection *conn,
     observer::ObInnerSQLResult &res)
 {

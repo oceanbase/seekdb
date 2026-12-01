@@ -59,7 +59,6 @@ public:
   ObDynamicThreadPool();
   ~ObDynamicThreadPool();
   int init(const char* thread_name = nullptr);
-  int set_task_thread_num(const int64_t thread_num);
   int add_task(ObDynamicThreadTask *task);
 
   void run1() override;

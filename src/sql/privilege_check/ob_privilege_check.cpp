@@ -706,6 +706,61 @@ int get_drop_index_stmt_need_privs(
   return ret;
 }
 
+template <typename Stmt>
+static int append_grant_or_revoke_need_privs(const Stmt *stmt, ObNeedPriv &need_priv,
+                                             ObIArray<ObNeedPriv> &need_privs)
+{
+  int ret = OB_SUCCESS;
+  need_priv.db_ = stmt->get_database_name();
+  need_priv.table_ = stmt->get_table_name();
+  need_priv.priv_set_ = stmt->get_priv_set() | OB_PRIV_GRANT;
+  need_priv.priv_level_ = stmt->get_grant_level();
+  need_priv.obj_type_ = stmt->get_object_type();
+  ADD_NEED_PRIV(need_priv);
+  #define DEF_COLUM_NEED_PRIV(priv_prefix, priv_type) \
+    ObNeedPriv priv_prefix##_need_priv;  \
+    priv_prefix##_need_priv.db_ = stmt->get_database_name(); \
+    priv_prefix##_need_priv.table_ = stmt->get_table_name(); \
+    priv_prefix##_need_priv.priv_set_ = priv_type | OB_PRIV_GRANT; \
+    priv_prefix##_need_priv.priv_level_ = OB_PRIV_TABLE_LEVEL;
+
+  DEF_COLUM_NEED_PRIV(sel, OB_PRIV_SELECT);
+  DEF_COLUM_NEED_PRIV(ins, OB_PRIV_INSERT);
+  DEF_COLUM_NEED_PRIV(upd, OB_PRIV_UPDATE);
+  DEF_COLUM_NEED_PRIV(ref, OB_PRIV_REFERENCES);
+
+  #undef DEF_COLUM_NEED_PRIV
+
+  for (int64_t i = 0; OB_SUCC(ret) && i < stmt->get_column_privs().count(); i++) {
+    const ObString &column_name = stmt->get_column_privs().at(i).first;
+    ObPrivSet priv_set = stmt->get_column_privs().at(i).second;
+    if ((stmt->get_priv_set() & priv_set) != 0) {
+      //contains in table priv already.
+    } else if (0 != (priv_set & OB_PRIV_SELECT)) {
+      ret = sel_need_priv.columns_.push_back(column_name);
+    } else if (0 != (priv_set & OB_PRIV_INSERT)) {
+      ret = ins_need_priv.columns_.push_back(column_name);
+    } else if (0 != (priv_set & OB_PRIV_UPDATE)) {
+      ret = upd_need_priv.columns_.push_back(column_name);
+    } else if (0 != (priv_set & OB_PRIV_REFERENCES)) {
+      ret = ref_need_priv.columns_.push_back(column_name);
+    }
+  }
+
+  #define ADD_COLUMN_NEED_PRIV(priv_prefix) \
+    if (OB_FAIL(ret)) { \
+    } else if (priv_prefix##_need_priv.columns_.count() != 0) { \
+      ADD_NEED_PRIV(priv_prefix##_need_priv); \
+    }
+
+  ADD_COLUMN_NEED_PRIV(sel);
+  ADD_COLUMN_NEED_PRIV(ins);
+  ADD_COLUMN_NEED_PRIV(upd);
+  ADD_COLUMN_NEED_PRIV(ref);
+  #undef ADD_COLUMN_NEED_PRIV
+  return ret;
+}
+
 int get_grant_stmt_need_privs(
     const ObSessionPrivInfo &session_priv,
     const ObStmt *basic_stmt,
@@ -729,53 +784,7 @@ int get_grant_stmt_need_privs(
     } else if (is_root_user(session_priv.user_id_)) {
       //not neccessary
     } else {
-      need_priv.db_ = stmt->get_database_name();
-      need_priv.table_ = stmt->get_table_name();
-      need_priv.priv_set_ = stmt->get_priv_set() | OB_PRIV_GRANT;
-      need_priv.priv_level_ = stmt->get_grant_level();
-      need_priv.obj_type_ = stmt->get_object_type();
-      ADD_NEED_PRIV(need_priv);
-      #define DEF_COLUM_NEED_PRIV(priv_prefix, priv_type) \
-        ObNeedPriv priv_prefix##_need_priv;  \
-        priv_prefix##_need_priv.db_ = stmt->get_database_name(); \
-        priv_prefix##_need_priv.table_ = stmt->get_table_name(); \
-        priv_prefix##_need_priv.priv_set_ = priv_type | OB_PRIV_GRANT; \
-        priv_prefix##_need_priv.priv_level_ = OB_PRIV_TABLE_LEVEL;
-
-      DEF_COLUM_NEED_PRIV(sel, OB_PRIV_SELECT);
-      DEF_COLUM_NEED_PRIV(ins, OB_PRIV_INSERT);
-      DEF_COLUM_NEED_PRIV(upd, OB_PRIV_UPDATE);
-      DEF_COLUM_NEED_PRIV(ref, OB_PRIV_REFERENCES);
-
-      #undef DEF_COLUM_NEED_PRIV
-
-      for (int64_t i = 0; OB_SUCC(ret) && i < stmt->get_column_privs().count(); i++) {
-        const ObString &column_name = stmt->get_column_privs().at(i).first;
-        ObPrivSet priv_set = stmt->get_column_privs().at(i).second;
-        if ((stmt->get_priv_set() & priv_set) != 0) {
-          //contains in table priv already.
-        } else if (0 != (priv_set & OB_PRIV_SELECT)) {
-          ret = sel_need_priv.columns_.push_back(column_name);
-        } else if (0 != (priv_set & OB_PRIV_INSERT)) {
-          ret = ins_need_priv.columns_.push_back(column_name);
-        } else if (0 != (priv_set & OB_PRIV_UPDATE)) {
-          ret = upd_need_priv.columns_.push_back(column_name);
-        } else if (0 != (priv_set & OB_PRIV_REFERENCES)) {
-          ret = ref_need_priv.columns_.push_back(column_name);
-        }
-      }
-
-      #define ADD_COLUMN_NEED_PRIV(priv_prefix) \
-        if (OB_FAIL(ret)) { \
-        } else if (priv_prefix##_need_priv.columns_.count() != 0) { \
-          ADD_NEED_PRIV(priv_prefix##_need_priv); \
-        }
-
-      ADD_COLUMN_NEED_PRIV(sel);
-      ADD_COLUMN_NEED_PRIV(ins);
-      ADD_COLUMN_NEED_PRIV(upd);
-      ADD_COLUMN_NEED_PRIV(ref);
-      #undef ADD_COLUMN_NEED_PRIV
+      ret = append_grant_or_revoke_need_privs(stmt, need_priv, need_privs);
     }
   }
   return ret;
@@ -829,53 +838,7 @@ int get_revoke_stmt_need_privs(
     } else if (stmt->get_revoke_all()) {
       //check privs at resolver
     } else {
-      need_priv.db_ = stmt->get_database_name();
-      need_priv.table_ = stmt->get_table_name();
-      need_priv.priv_set_ = stmt->get_priv_set() | OB_PRIV_GRANT;
-      need_priv.priv_level_ = stmt->get_grant_level();
-      need_priv.obj_type_ = stmt->get_object_type();
-      ADD_NEED_PRIV(need_priv);
-      #define DEF_COLUM_NEED_PRIV(priv_prefix, priv_type) \
-        ObNeedPriv priv_prefix##_need_priv;  \
-        priv_prefix##_need_priv.db_ = stmt->get_database_name(); \
-        priv_prefix##_need_priv.table_ = stmt->get_table_name(); \
-        priv_prefix##_need_priv.priv_set_ = priv_type | OB_PRIV_GRANT; \
-        priv_prefix##_need_priv.priv_level_ = OB_PRIV_TABLE_LEVEL;
-
-      DEF_COLUM_NEED_PRIV(sel, OB_PRIV_SELECT);
-      DEF_COLUM_NEED_PRIV(ins, OB_PRIV_INSERT);
-      DEF_COLUM_NEED_PRIV(upd, OB_PRIV_UPDATE);
-      DEF_COLUM_NEED_PRIV(ref, OB_PRIV_REFERENCES);
-
-      #undef DEF_COLUM_NEED_PRIV
-
-      for (int64_t i = 0; OB_SUCC(ret) && i < stmt->get_column_privs().count(); i++) {
-        const ObString &column_name = stmt->get_column_privs().at(i).first;
-        ObPrivSet priv_set = stmt->get_column_privs().at(i).second;
-        if ((stmt->get_priv_set() & priv_set) != 0) {
-          //contains in table priv already.
-        } else if (0 != (priv_set & OB_PRIV_SELECT)) {
-          ret = sel_need_priv.columns_.push_back(column_name);
-        } else if (0 != (priv_set & OB_PRIV_INSERT)) {
-          ret = ins_need_priv.columns_.push_back(column_name);
-        } else if (0 != (priv_set & OB_PRIV_UPDATE)) {
-          ret = upd_need_priv.columns_.push_back(column_name);
-        } else if (0 != (priv_set & OB_PRIV_REFERENCES)) {
-          ret = ref_need_priv.columns_.push_back(column_name);
-        }
-      }
-
-      #define ADD_COLUMN_NEED_PRIV(priv_prefix) \
-        if (OB_FAIL(ret)) { \
-        } else if (priv_prefix##_need_priv.columns_.count() != 0) { \
-          ADD_NEED_PRIV(priv_prefix##_need_priv); \
-        }
-
-      ADD_COLUMN_NEED_PRIV(sel);
-      ADD_COLUMN_NEED_PRIV(ins);
-      ADD_COLUMN_NEED_PRIV(upd);
-      ADD_COLUMN_NEED_PRIV(ref);
-      #undef ADD_COLUMN_NEED_PRIV
+      ret = append_grant_or_revoke_need_privs(stmt, need_priv, need_privs);
     }
   }
   return ret;

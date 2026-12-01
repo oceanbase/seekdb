@@ -108,37 +108,6 @@ int ObExprAutoincNextval::calc_result_typeN(ObExprResType &type,
 //    When param is a negative number, casted_value = UINT64_MAX
 // try_sync handles the negative signed-value case. Setting it to false prevents
 // UINT64_MAX from being persisted as the explicit-value high watermark.
-int ObExprAutoincNextval::get_casted_value_by_result_type(ObCastCtx &cast_ctx,
-                                                          ObObjType result_type,
-                                                          const ObObj &param,
-                                                          uint64_t &casted_value,
-                                                          bool &try_sync)
-{
-  int ret = OB_SUCCESS;
-  ObObj tmp_object;
-  const ObObj *res_object = nullptr;
-  if (OB_FAIL(ObObjCaster::to_type(result_type,
-                                   cast_ctx,
-                                   param,
-                                   tmp_object,
-                                   res_object))) {
-  } else if (res_object->is_unsigned()) {
-    // unsigned, cast to uint64_t
-    EXPR_GET_UINT64_V2(*res_object, casted_value);
-  } else {
-    // signed, cast to int64_t
-    int64_t value = 0;
-    EXPR_GET_INT64_V2(*res_object, value);
-    if (value < 0) {
-      try_sync = false;
-      casted_value = UINT64_MAX;
-    } else {
-      casted_value = static_cast<uint64_t>(value);
-    }
-  }
-  return ret;
-}
-
 int ObExprAutoincNextval::get_uint_value(const ObExpr &input_expr,
                                          ObDatum *input_value,
                                          bool &is_zero, uint64_t &casted_value)

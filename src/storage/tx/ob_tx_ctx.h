@@ -378,9 +378,6 @@ private:
                                    bool &has_redo,
                                    memtable::ObRedoLogSubmitHelper &helper,
                                    logservice::ObReplayBarrierType &barrier);
-  int submit_pending_log_block_(ObTxLogBlock &log_block,
-                                memtable::ObRedoLogSubmitHelper &helper,
-                                const logservice::ObReplayBarrierType &barrier);
   bool should_switch_to_parallel_logging_();
   int switch_to_parallel_logging_(const share::SCN serial_final_scn,
                                   const ObTxSEQ max_seq_no);
@@ -427,7 +424,6 @@ private:
 
   int update_max_commit_version_();
 
-  int generate_prepare_version_();
   int generate_commit_version_();
 
   bool is_committing_() const;
@@ -480,8 +476,6 @@ private:
 protected:
   virtual int get_gts_(share::SCN &gts);
   virtual int wait_gts_elapse_commit_version_(bool &need_wait);
-  virtual int get_local_max_read_version_(share::SCN &local_max_read_version);
-  virtual int update_local_max_commit_version_(const share::SCN &commit_version);
 private:
 
   void reset_log_cbs_();
@@ -503,8 +497,6 @@ private:
   int get_tx_ctx_table_info_(ObTxCtxTableInfo &info);
   const share::SCN get_rec_log_ts_() const;
 
-  int check_is_aborted_in_tx_data_(const ObTransID tx_id,
-                                   bool &is_aborted);
 
   // ========================================================
 
@@ -543,7 +535,6 @@ public:
                             ObTxSEQ from_seq,
                             const ObTxSEQ to_seq,
                             const int64_t seq_base);
-  int handle_tx_keepalive_response(const int64_t status);
 private:
   bool fast_check_need_submit_redo_for_freeze_() const;
   int check_status_();

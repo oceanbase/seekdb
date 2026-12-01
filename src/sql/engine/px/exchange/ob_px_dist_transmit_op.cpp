@@ -547,6 +547,43 @@ int ObPxDistTransmitSpec::register_to_datahub(ObExecContext &ctx) const
   return ret;
 }
 
+int ObPxDistTransmitOp::update_sampling_memory_bound(int64_t &mem_hold)
+{
+  int ret = OB_SUCCESS;
+  // For auto memory manage, ObRADatumStore can not shrink memory used right now,
+  // no need to update memory statistics after dumped
+  if (!sampled_input_rows_.is_file_open()) {
+    bool updated = false;
+    OZ(sql_mem_processor_.update_max_available_mem_size_periodically(
+            &mem_context_->get_malloc_allocator(),
+            [&](int64_t loop_cnt) { return sampled_input_rows_.get_row_cnt() > loop_cnt; },
+            updated));
+    if (OB_SUCC(ret) && updated) {
+      sampled_input_rows_.set_mem_limit(sql_mem_processor_.get_mem_bound());
+    }
+    if (sampled_input_rows_.get_mem_hold() != mem_hold) {
+      mem_hold = sampled_input_rows_.get_mem_hold();
+      // try extend memory bound when used memory close to memory bound.
+      if (config::enable_sql_operator_dump()
+          && mem_hold >= sql_mem_processor_.get_mem_bound() - ObRADatumStore::BIG_BLOCK_SIZE) {
+        bool dumped = false;
+        OZ(sql_mem_processor_.extend_max_memory_size(
+            &mem_context_->get_malloc_allocator(),
+            [&](int64_t mem_bould) { return mem_hold > mem_bould; },
+            dumped, mem_hold));
+        if (OB_SUCC(ret)) {
+          sampled_input_rows_.set_mem_limit(sql_mem_processor_.get_mem_bound());
+        }
+      }
+    }
+  } else {
+    if (profile_.get_number_pass() == 0) {
+      profile_.set_number_pass(1);
+    }
+  }
+  return ret;
+}
+
 int ObPxDistTransmitOp::add_row_for_piece_msg(ObChunkDatumStore &sample_store)
 {
   int ret = OB_SUCCESS;
@@ -558,37 +595,7 @@ int ObPxDistTransmitOp::add_row_for_piece_msg(ObChunkDatumStore &sample_store)
         : INT64_MAX;
     int64_t mem_hold = 0;
     do {
-      // For auto memory manage, ObRADatumStore can not shrink memory used right now,
-      // no need to update memory statistics after dumped
-      if (!sampled_input_rows_.is_file_open()) {
-        bool updated = false;
-        OZ(sql_mem_processor_.update_max_available_mem_size_periodically(
-                &mem_context_->get_malloc_allocator(),
-                [&](int64_t loop_cnt) { return sampled_input_rows_.get_row_cnt() > loop_cnt; },
-                updated));
-        if (OB_SUCC(ret) && updated) {
-          sampled_input_rows_.set_mem_limit(sql_mem_processor_.get_mem_bound());
-        }
-        if (sampled_input_rows_.get_mem_hold() != mem_hold) {
-          mem_hold = sampled_input_rows_.get_mem_hold();
-          // try extend memory bound when used memory close to memory bound.
-          if (config::enable_sql_operator_dump()
-              && mem_hold >= sql_mem_processor_.get_mem_bound() - ObRADatumStore::BIG_BLOCK_SIZE) {
-            bool dumped = false;
-            OZ(sql_mem_processor_.extend_max_memory_size(
-                &mem_context_->get_malloc_allocator(),
-                [&](int64_t mem_bould) { return mem_hold > mem_bould; },
-                dumped, mem_hold));
-            if (OB_SUCC(ret)) {
-              sampled_input_rows_.set_mem_limit(sql_mem_processor_.get_mem_bound());
-            }
-          }
-        }
-      } else {
-        if (profile_.get_number_pass() == 0) {
-          profile_.set_number_pass(1);
-        }
-      }
+      ret = update_sampling_memory_bound(mem_hold);
 
       // add row to sampled input row store.
       OZ(sampled_input_rows_.add_row(MY_SPEC.sampling_saving_row_, &eval_ctx_));
@@ -606,19 +613,7 @@ int ObPxDistTransmitOp::add_row_for_piece_msg(ObChunkDatumStore &sample_store)
     OZ(setup_sampled_rows_output());
 
     if (OB_SUCC(ret)) {
-      const int64_t input_rows = sampled_input_rows_.get_row_cnt();
-      int64_t sample_rows = input_rows / DYNAMIC_SAMPLE_INTERVAL;
-      sample_rows = std::max(sample_rows, std::min(input_rows, (int64_t)DYNAMIC_SAMPLE_ROW_COUNT));
-      sample_rows = std::min(sample_rows, (int64_t)MAX_DYNAMIC_SAMPLE_ROW_COUNT);
-      const int64_t step = input_rows / sample_rows;
-
-      for (int64_t i = 0; OB_SUCC(ret) && i < input_rows; i += step) {
-        clear_evaluated_flag();
-        const ObRADatumStore::StoredRow *sr = NULL;
-        OZ(sampled_input_rows_.get_row(i, sr));
-        OZ(sr->to_expr(MY_SPEC.sampling_saving_row_, eval_ctx_));
-        OZ(sample_store.add_row(MY_SPEC.dist_exprs_, &eval_ctx_));
-      }
+      ret = append_sampled_rows(sample_store);
     }
   }
   return ret;
@@ -635,37 +630,7 @@ int ObPxDistTransmitOp::add_batch_row_for_piece_msg(ObChunkDatumStore &sample_st
         : INT64_MAX;
     int64_t mem_hold = 0;
     do {
-      // For auto memory manage, ObRADatumStore can not shrink memory used right now,
-      // no need to update memory statistics after dumped
-      if (!sampled_input_rows_.is_file_open()) {
-        bool updated = false;
-        OZ(sql_mem_processor_.update_max_available_mem_size_periodically(
-                &mem_context_->get_malloc_allocator(),
-                [&](int64_t loop_cnt) { return sampled_input_rows_.get_row_cnt() > loop_cnt; },
-                updated));
-        if (OB_SUCC(ret) && updated) {
-          sampled_input_rows_.set_mem_limit(sql_mem_processor_.get_mem_bound());
-        }
-        if (sampled_input_rows_.get_mem_hold() != mem_hold) {
-          mem_hold = sampled_input_rows_.get_mem_hold();
-          // try extend memory bound when used memory close to memory bound.
-          if (config::enable_sql_operator_dump()
-              && mem_hold >= sql_mem_processor_.get_mem_bound() - ObRADatumStore::BIG_BLOCK_SIZE) {
-            bool dumped = false;
-            OZ(sql_mem_processor_.extend_max_memory_size(
-                &mem_context_->get_malloc_allocator(),
-                [&](int64_t mem_bould) { return mem_hold > mem_bould; },
-                dumped, mem_hold));
-            if (OB_SUCC(ret)) {
-              sampled_input_rows_.set_mem_limit(sql_mem_processor_.get_mem_bound());
-            }
-          }
-        }
-      } else {
-        if (profile_.get_number_pass() == 0) {
-          profile_.set_number_pass(1);
-        }
-      }
+      ret = update_sampling_memory_bound(mem_hold);
 
       // add batch rows to sampled input row store.
       {
@@ -699,24 +664,31 @@ int ObPxDistTransmitOp::add_batch_row_for_piece_msg(ObChunkDatumStore &sample_st
     OZ(setup_sampled_rows_output());
 
     if (OB_SUCC(ret)) {
-      const int64_t input_rows = sampled_input_rows_.get_row_cnt();
-      int64_t sample_rows = input_rows / DYNAMIC_SAMPLE_INTERVAL;
-      sample_rows = std::max(sample_rows, std::min(input_rows, (int64_t)DYNAMIC_SAMPLE_ROW_COUNT));
-      sample_rows = std::min(sample_rows, (int64_t)MAX_DYNAMIC_SAMPLE_ROW_COUNT);
-      const int64_t step = input_rows / sample_rows;
-
       ObEvalCtx::BatchInfoScopeGuard g(eval_ctx_);
       g.set_batch_size(1);
       g.set_batch_idx(0);
-      for (int64_t i = 0; OB_SUCC(ret) && i < input_rows; i += step) {
-        clear_evaluated_flag();
-        const ObRADatumStore::StoredRow *sr = NULL;
-        OZ(sampled_input_rows_.get_row(i, sr));
-        OZ(sr->to_expr(MY_SPEC.sampling_saving_row_, eval_ctx_));
-        OZ(sample_store.add_row(MY_SPEC.dist_exprs_, &eval_ctx_));
-      }
+      ret = append_sampled_rows(sample_store);
       clear_evaluated_flag();
     }
+  }
+  return ret;
+}
+
+int ObPxDistTransmitOp::append_sampled_rows(ObChunkDatumStore &sample_store)
+{
+  int ret = OB_SUCCESS;
+  const int64_t input_rows = sampled_input_rows_.get_row_cnt();
+  int64_t sample_rows = input_rows / DYNAMIC_SAMPLE_INTERVAL;
+  sample_rows = std::max(sample_rows, std::min(input_rows, (int64_t)DYNAMIC_SAMPLE_ROW_COUNT));
+  sample_rows = std::min(sample_rows, (int64_t)MAX_DYNAMIC_SAMPLE_ROW_COUNT);
+  const int64_t step = input_rows / sample_rows;
+
+  for (int64_t i = 0; OB_SUCC(ret) && i < input_rows; i += step) {
+    clear_evaluated_flag();
+    const ObRADatumStore::StoredRow *sr = NULL;
+    OZ(sampled_input_rows_.get_row(i, sr));
+    OZ(sr->to_expr(MY_SPEC.sampling_saving_row_, eval_ctx_));
+    OZ(sample_store.add_row(MY_SPEC.dist_exprs_, &eval_ctx_));
   }
   return ret;
 }

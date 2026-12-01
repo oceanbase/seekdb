@@ -24,30 +24,6 @@ using namespace common;
 using namespace blocksstable;
 namespace storage
 {
-int ObTableAccessContext::init_column_scale_info(ObTableScanParam &scan_param)
-{
-  int ret = OB_SUCCESS;
-  if (OB_ISNULL(scan_param.table_param_)) {
-    ret = OB_ERR_UNEXPECTED;
-    STORAGE_LOG(WARN, "Unexpected table parameter to init column scale info", K(ret), KPC(scan_param.table_param_));
-  } else {
-    const ObIArray<share::schema::ObColumnParam *> *out_col_param = scan_param.table_param_->get_read_info().get_columns();
-    const ObIArray<int32_t> *out_col_project = &scan_param.table_param_->get_output_projector();
-    for (int64_t i = 0; OB_SUCC(ret) && i < out_col_project->count(); ++i) {
-      share::schema::ObColumnParam *col_param = NULL;
-      int32_t idx = out_col_project->at(i);
-      if (OB_UNLIKELY(idx < 0 || idx >= out_col_param->count())) {
-        ret = OB_ERR_UNEXPECTED;
-        STORAGE_LOG(WARN, "invalid project idx", K(ret), K(idx), K(out_col_param->count()));
-      } else if (OB_ISNULL(col_param = out_col_param->at(idx))) {
-        ret = OB_ERR_UNEXPECTED;
-        STORAGE_LOG(WARN, "column param is null", K(ret), K(idx));
-      }
-    }
-  }
-  return ret;
-}
-
 ObTableAccessContext::ObTableAccessContext()
   : is_inited_(false),
     is_fork_ctx_(false),

@@ -38,15 +38,6 @@ int ObSchemaStore::init(const int64_t init_version_count)
   return ret;
 }
 
-void ObSchemaStore::reset_version()
-{
-  refreshed_version_ = OB_INVALID_VERSION;
-  published_version_ = OB_INVALID_VERSION;
-  checked_sys_version_ = OB_INVALID_VERSION;
-  baseline_schema_version_ = OB_INVALID_VERSION;
-  LOG_INFO("[SCHEMA_STORE] schema store reset version");
-}
-
 void ObSchemaStore::update_refreshed_version(int64_t version)
 {
   if (version > refreshed_version_ || version > published_version_) {
@@ -63,15 +54,6 @@ void ObSchemaStore::update_published_version(int64_t version)
     inc_update(&published_version_, version);
     LOG_INFO("[SCHEMA_STORE] schema store update version",
              K(version), K_(published_version));
-  }
-}
-
-void ObSchemaStore::update_checked_sys_version(int64_t version)
-{
-  if (version > checked_sys_version_) {
-    inc_update(&checked_sys_version_, version);
-    LOG_INFO("[SCHEMA_STORE] schema store update version",
-             K(version), K_(checked_sys_version));
   }
 }
 

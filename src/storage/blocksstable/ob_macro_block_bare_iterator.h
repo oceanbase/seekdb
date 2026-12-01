@@ -43,12 +43,6 @@ public:
       const bool need_check_data_integrity = false,
       const bool need_deserialize = true);
 
-  // whole macro block scan for micro_index_info
-  //      Only after calling this interface can the get_next function retrieve micro_index_info.
-  int open_for_whole_range(
-      const char *macro_block_buf,
-      const int64_t macro_block_buf_size,
-      const bool need_deserialize);
       
   // scan by range
   int open(
@@ -60,8 +54,6 @@ public:
       const bool is_right_border,
       const bool need_deserialize = true);
   ObRowStoreType get_row_type() { return ObRowStoreType(macro_block_header_.fixed_header_.row_store_type_); }
-  int set_end_iter_idx(const bool is_start);
-  int get_curr_start_row_offset(int64_t &row_offset);
   int get_next_micro_block_data(ObMicroBlockData &micro_block);
   int get_next_micro_block_data_and_offset(ObMicroBlockData &micro_block, int64_t &offset);
   int get_next_micro_block_desc(ObMicroBlockDesc &micro_block_desc,

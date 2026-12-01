@@ -17,6 +17,7 @@
 #define USING_LOG_PREFIX COMMON
 
 #include "lib/ob_define.h"
+#include "sql/engine/expr/ob_expr_lob_utils.h"
 #include "lib/utility/ob_print_utils.h"
 #include "lib/allocator/ob_allocator.h"
 #include "common/mysqlclient/ob_mysql_proxy.h"
@@ -68,18 +69,6 @@ int ObExprEmbeddedVec::calc_result_typeN(ObExprResType &type,
   return ret;
 }
 
-int ObExprEmbeddedVec::pack_embedded_res(const ObExpr &expr, ObEvalCtx &ctx, ObDatum &res, const ObString &str)
-{
-  int ret = OB_SUCCESS;
-  ObTextStringDatumResult text_result(expr.datum_meta_.type_, &expr, &ctx, &res);
-  if (OB_FAIL(text_result.init(str.length()))) {
-  } else if (OB_FAIL(text_result.append(str.ptr(), str.length()))) {
-  } else {
-    text_result.set_result();
-  }
-  return ret;
-}
-
 int ObExprEmbeddedVec::calc_resultN(ObObj &result,
                                   const ObObj *objs_array,
                                   int64_t param_num,
@@ -121,7 +110,7 @@ int ObExprEmbeddedVec::cg_expr(
     if (OB_FAIL(raw_ctx.args_[0]->eval(eval_ctx, data_datum))) {
     } else {
       ObString chunk_data = data_datum->get_string();
-      if (OB_FAIL(pack_embedded_res(raw_ctx, eval_ctx, expr_datum, chunk_data))) {
+      if (OB_FAIL(ObTextStringHelper::string_to_templob_result(raw_ctx, eval_ctx, expr_datum, chunk_data))) {
       } else {
       }
     }
@@ -139,7 +128,7 @@ int ObExprEmbeddedVec::cg_expr(
       expr_datum.set_null();
     } else {
       ObString chunk_data = data_datum->get_string();
-      if (OB_FAIL(pack_embedded_res(raw_ctx, eval_ctx, expr_datum, chunk_data))) {
+      if (OB_FAIL(ObTextStringHelper::string_to_templob_result(raw_ctx, eval_ctx, expr_datum, chunk_data))) {
       } else {
       }
     }

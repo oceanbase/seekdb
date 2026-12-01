@@ -18,6 +18,7 @@
 #include "sql/engine/expr/cast_type_descriptor.h"
 #include "sql/pl/ob_pl.h"
 #include "ob_expr_json_utils.h"
+#include "sql/engine/expr/ob_datum_cast.h"
 #include "share/object/ob_obj_cast_util.h"
 
 using namespace oceanbase::common;
@@ -334,7 +335,7 @@ int ObJsonUtil::get_accuracy_internal(ObAccuracy &accuracy,
         ObAccuracy::DDL_DEFAULT_ACCURACY[dest_type].get_length() : type_descriptor.length());
   } else {
     const ObAccuracy &def_acc =
-      ObAccuracy::DDL_DEFAULT_ACCURACY2[0][dest_type];
+      ObAccuracy::DDL_DEFAULT_ACCURACY[dest_type];
     if (ObNumberType == dest_type && 0 == type_descriptor.precision()) {
       accuracy.set_precision(def_acc.get_precision());
     } else {
@@ -545,35 +546,6 @@ int ObJsonUtil::bit_length_check(const ObAccuracy &accuracy,
 // padding %padding_cnt character, we also need to convert collation type here.
 // eg: select cast('abc' as nchar(100)) from dual;
 //     the space must be in utf16, because dst_type is nchar
-int ObJsonUtil::padding_char_for_cast(int64_t padding_cnt, 
-                                      const ObCollationType &padding_cs_type,
-                                      ObIAllocator &alloc, 
-                                      ObString &padding_res)
-{
-  int ret = OB_SUCCESS;
-  padding_res.reset();
-  const ObCharsetType &cs = ObCharset::charset_type_by_coll(padding_cs_type);
-  char padding_char = (CHARSET_BINARY == cs) ? OB_PADDING_BINARY : OB_PADDING_CHAR;
-  int64_t padding_str_size = sizeof(padding_char) * padding_cnt;
-  char *padding_str_ptr = reinterpret_cast<char*>(alloc.alloc(padding_str_size));
-  if (OB_ISNULL(padding_str_ptr)) {
-    ret = OB_ALLOCATE_MEMORY_FAILED;
-  } else if (CHARSET_BINARY == cs) {
-    MEMSET(padding_str_ptr, padding_char, padding_str_size);
-    padding_res.assign_ptr(padding_str_ptr, padding_str_size);
-  } else {
-    MEMSET(padding_str_ptr, padding_char, padding_str_size);
-    ObString padding_str(padding_str_size, padding_str_ptr);
-    if (OB_FAIL(ObExprUtil::convert_string_collation(padding_str,
-                                                     ObCharset::get_system_collation(),
-                                                     padding_res,
-                                                     padding_cs_type,
-                                                     alloc))) {
-    }
-  }
-  return ret;
-}
-
 int cast_to_null(common::ObIAllocator *allocator,
                  ObEvalCtx &ctx,
                  ObIJsonBase *j_base,
@@ -820,7 +792,7 @@ int cast_to_string(common::ObIAllocator *allocator,
         if (max_accuracy_len > text_length) {
           int64_t padding_cnt = max_accuracy_len - text_length;
           ObString padding_res;
-          if (OB_FAIL(ObJsonUtil::padding_char_for_cast(padding_cnt, cast_param.dst_coll_type_, *allocator,
+          if (OB_FAIL(padding_char_for_cast(padding_cnt, cast_param.dst_coll_type_, *allocator,
                                             padding_res))) {
           } else {
             int64_t padding_size = padding_res.length() + val.length();
@@ -1505,60 +1477,6 @@ ObJsonUtil::ObJsonCastSqlScalar OB_JSON_CAST_SQL_EXPLICIT[ObMaxTC] =
 #undef CAST_FAIL
 #undef GET_SESSION
 
-int ObJsonUtil::get_json_path(ObExpr* expr,
-                              ObEvalCtx &ctx, 
-                              bool &is_null_result, 
-                              ObJsonParamCacheCtx *&param_ctx,
-                              MultimodeAlloctor &temp_allocator, 
-                              bool &is_cover_by_error)
-{
-  INIT_SUCC(ret);
-  ObDatum *json_datum = NULL;
-  ObObjType type = expr->datum_meta_.type_;
-  ObJsonPathCache ctx_cache(&temp_allocator);
-  ObJsonPath* j_path = nullptr;
-  ObString j_path_text;
-  ObJsonPathCache* path_cache = param_ctx->get_path_cache();
-  // parse json path 
-  if (!param_ctx->is_first_exec_ && param_ctx->is_json_path_const_ 
-      && OB_NOT_NULL(path_cache)) {
-  } else {
-    type = expr->datum_meta_.type_;
-    if (OB_FAIL(temp_allocator.eval_arg(expr, ctx, json_datum))) {
-      is_cover_by_error = false;
-    } else if (type == ObNullType || json_datum->is_null()) {
-      is_null_result = true;
-    } else if (!ob_is_string_type(type)) {
-      ret = OB_ERR_UNEXPECTED;
-      LOG_WARN("input type error", K(type));
-    }
-
-    if OB_SUCC(ret) {
-      j_path_text = json_datum->get_string();
-      if (OB_FAIL(ObJsonExprHelper::get_json_or_str_data(expr, ctx, temp_allocator, j_path_text, is_null_result))) {
-      } else if (j_path_text.length() == 0) { // maybe input json doc is null type
-        is_null_result = true;
-      } else if (OB_FAIL(ObJsonExprHelper::convert_string_collation_type(expr->datum_meta_.cs_type_,
-                                                       CS_TYPE_UTF8MB4_BIN,
-                                                       &ctx.exec_ctx_.get_allocator(),
-                                                       j_path_text,
-                                                       j_path_text))) {
-      }
-      path_cache = ((path_cache != NULL) ? path_cache : &ctx_cache);
-    }
-  }
-  if (OB_SUCC(ret)) {
-    if (j_path_text.empty()) {
-        param_ctx->json_param_.json_path_ = nullptr;
-    } else if (OB_FAIL(ObJsonExprHelper::find_and_add_cache(path_cache, j_path, j_path_text, 0, true, param_ctx->is_json_path_const_))) {
-      is_cover_by_error = false;
-    } else {
-      param_ctx->json_param_.json_path_ = j_path;
-    }
-  }
-  return ret;
-}
-
 int ObJsonUtil::get_json_doc(ObExpr *expr,
                              ObEvalCtx &ctx,
                              MultimodeAlloctor &allocator,
@@ -2164,21 +2082,6 @@ int OB_JSON_QUERY_ITEM_METHOD_NULL_OPTION[ObMaxItemMethod][ObMaxJsonType] =
     0, // oyearmonth
   },
 };
-
-int ObJsonUtil::get_query_item_method_null_option(ObJsonPath* j_path,
-                                               ObIJsonBase* j_base)
-{
-  size_t item_method = static_cast<uint8_t>(j_path->get_last_node_type());
-  size_t json_type = static_cast<uint8_t>(j_base->json_type());
-  int is_null_res = 0;
-  // first item method pos is JPN_ABS
-  if (!j_path->is_last_func()) {
-    // do nothing
-  } else {
-    is_null_res = OB_JSON_QUERY_ITEM_METHOD_NULL_OPTION[item_method - ObJsonPathNodeType::JPN_ABS][json_type];
-  }
-  return is_null_res;
-}
 
 
 

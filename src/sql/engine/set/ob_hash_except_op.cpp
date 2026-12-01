@@ -48,21 +48,6 @@ int ObHashExceptOp::inner_open()
   return ret;
 }
 
-int ObHashExceptOp::inner_close()
-{
-  return ObHashSetOp::inner_close();
-}
-
-int ObHashExceptOp::inner_rescan()
-{
-  return ObHashSetOp::inner_rescan();
-}
-
-void ObHashExceptOp::destroy()
-{
-  return ObHashSetOp::destroy();
-}
-
 int ObHashExceptOp::build_hash_table_by_part(const int64_t batch_size)
 {
   int ret= OB_SUCCESS;

@@ -31,21 +31,12 @@ OB_SERIALIZE_MEMBER((ObPxOrderedCoordOpInput, ObPxReceiveOpInput));
 OB_SERIALIZE_MEMBER((ObPxOrderedCoordSpec, ObPxCoordSpec));
 
 ObPxOrderedCoordOp::ObPxOrderedCoordOp(ObExecContext &exec_ctx, const ObOpSpec &spec, ObOpInput *input)
-  : ObPxCoordOp(exec_ctx, spec, input),
+  : SortedPxCoordOp(exec_ctx, spec, input),
     listener_(*this),
     serial_scheduler_(coord_info_, *this, listener_),
     parallel_scheduler_(coord_info_, *this, listener_, msg_proc_),
     msg_proc_(coord_info_, listener_, *this),
-    sqc_finish_msg_proc_(exec_ctx, msg_proc_),
-    barrier_piece_msg_proc_(exec_ctx, msg_proc_),
-    winbuf_piece_msg_proc_(exec_ctx, msg_proc_),
-    interrupt_proc_(exec_ctx, msg_proc_),
-    sample_piece_msg_proc_(exec_ctx, msg_proc_),
-    rd_wf_piece_msg_proc_(exec_ctx, msg_proc_),
-    init_channel_piece_msg_proc_(exec_ctx, msg_proc_),
-    reporting_wf_piece_msg_proc_(exec_ctx, msg_proc_),
-    opt_stats_gather_piece_msg_proc_(exec_ctx, msg_proc_),
-    join_filter_count_row_piece_msg_proc_(exec_ctx, msg_proc_),
+    message_processors_(exec_ctx, msg_proc_),
     readers_(NULL),
     receive_order_(),
     reader_cnt_(0),
@@ -70,14 +61,9 @@ int ObPxOrderedCoordOp::ObPxOrderedCoordOpEventListener::on_root_data_channel_se
 int ObPxOrderedCoordOp::inner_open()
 {
   int ret = OB_SUCCESS;
-  if (OB_FAIL(ObPxCoordOp::inner_open())) {
-  } else if (OB_FAIL(setup_loop_proc())) {
+  if (OB_FAIL(open_and_setup_loop_proc())) {
   } else {
-    if (use_serial_scheduler_) {
-      msg_proc_.set_scheduler(&serial_scheduler_);
-    } else {
-      msg_proc_.set_scheduler(&parallel_scheduler_);
-    }
+    select_scheduler(msg_proc_, serial_scheduler_, parallel_scheduler_);
     metric_.set_id(MY_SPEC.id_);
     if (is_vectorized()) {
       stored_rows_ = static_cast<const ObChunkDatumStore::StoredRow **>(
@@ -90,30 +76,64 @@ int ObPxOrderedCoordOp::inner_open()
   return ret;
 }
 
-int ObPxOrderedCoordOp::inner_close()
-{
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(ObPxCoordOp::inner_close())) {
-  }
-  return ret;
-}
-
 int ObPxOrderedCoordOp::setup_loop_proc()
 {
-  int ret = OB_SUCCESS;
-  msg_loop_.clear_all_proc();
-  (void)msg_loop_
-      .register_processor(px_row_msg_proc_)
-      .register_processor(sqc_finish_msg_proc_)
-      .register_processor(barrier_piece_msg_proc_)
-      .register_processor(winbuf_piece_msg_proc_)
-      .register_processor(sample_piece_msg_proc_)
-      .register_processor(rd_wf_piece_msg_proc_)
-      .register_processor(init_channel_piece_msg_proc_)
-      .register_processor(reporting_wf_piece_msg_proc_)
-      .register_processor(opt_stats_gather_piece_msg_proc_)
-      .register_processor(join_filter_count_row_piece_msg_proc_)
-      .register_interrupt_processor(interrupt_proc_);
+  return message_processors_.setup(msg_loop_, px_row_msg_proc_);
+}
+
+int ObPxOrderedCoordOp::process_ordered_channel(int ret)
+{
+  int64_t nth_channel = OB_INVALID_INDEX_INT64;
+  // process end condition:
+  // 1. all rows returned
+  // 2. all SQC report worker execution finish
+  if (OB_SUCCESS == ret) {
+    if (all_rows_finish_ && coord_info_.all_threads_finish_) {
+      (void) msg_proc_.on_process_end(ctx_);
+      ret = OB_ITER_END;
+      LOG_TRACE("TIMERECORD ",
+               "reserve:=1 name:=RQC dfoid:=-1 sqcid:=-1 taskid:=-1 end:",
+               ObTimeUtility::current_time());
+    }
+  }
+
+  if (OB_FAIL(ret)) {
+  } else if (OB_FAIL(THIS_WORKER.check_status())) {
+  } else if (OB_FAIL(msg_loop_.process_one_if(&receive_order_, nth_channel))) {
+    if (OB_DTL_WAIT_EAGAIN == ret) {
+      ret = OB_SUCCESS;
+      if (channel_idx_ < task_ch_set_.count() && first_row_sent_) {
+        if (OB_FAIL(msg_loop_.unblock_channel(receive_order_.get_data_channel_start_idx(),
+                                              channel_idx_))) {
+        }
+      }
+    } else if (OB_ITER_END != ret) {
+    }
+  } else {
+    ObDtlMsgType msg_type = msg_loop_.get_last_msg_type();
+    switch (msg_type) {
+      case ObDtlMsgType::PX_DATUM_ROW:
+        // got rows
+        break;
+      case ObDtlMsgType::FINISH_SQC_RESULT:
+      case ObDtlMsgType::DH_BARRIER_PIECE_MSG:
+      case ObDtlMsgType::DH_WINBUF_PIECE_MSG:
+      case ObDtlMsgType::DH_DYNAMIC_SAMPLE_PIECE_MSG:
+      case ObDtlMsgType::DH_RANGE_DIST_WF_PIECE_MSG:
+      case ObDtlMsgType::DH_INIT_CHANNEL_PIECE_MSG:
+      case ObDtlMsgType::DH_SECOND_STAGE_REPORTING_WF_PIECE_MSG:
+      case ObDtlMsgType::DH_OPT_STATS_GATHER_PIECE_MSG:
+      case ObDtlMsgType::DH_RD_WINFUNC_PX_PIECE_MSG:
+      case ObDtlMsgType::DH_SP_WINFUNC_PX_PIECE_MSG:
+      case ObDtlMsgType::DH_JOIN_FILTER_COUNT_ROW_PIECE_MSG:
+        // These messages are all handled in the process callback function
+        break;
+      default:
+        ret = OB_ERR_UNEXPECTED;
+        LOG_WARN("Unexpected msg type", K(msg_type));
+        break;
+    }
+  }
   return ret;
 }
 
@@ -134,7 +154,6 @@ int ObPxOrderedCoordOp::inner_get_next_row()
     // loop registered the SQC-QC control channel, as well as TASKs-QC data channel
     // To achieve orderly receive, TASKs-QC channel needs to be added one by one to the loop
     int64_t timeout_us = 0;
-    int64_t nth_channel = OB_INVALID_INDEX_INT64;
     // Note:
     //   inner_get_next_row is invoked in two pathes (batch vs
     //   non-batch). The eval flag should be cleared with separated flags
@@ -172,56 +191,7 @@ int ObPxOrderedCoordOp::inner_get_next_row()
       }
     }
 
-    // process end condition:
-    // 1. all rows returned
-    // 2. all SQC report worker execution finish
-    if (OB_SUCCESS == ret) {
-      if (all_rows_finish_ && coord_info_.all_threads_finish_) {
-        (void) msg_proc_.on_process_end(ctx_);
-        ret = OB_ITER_END;
-        LOG_TRACE("TIMERECORD ",
-                 "reserve:=1 name:=RQC dfoid:=-1 sqcid:=-1 taskid:=-1 end:",
-                 ObTimeUtility::current_time());
-      }
-    }
-
-    if (OB_FAIL(ret)) {
-    } else if (OB_FAIL(THIS_WORKER.check_status())) {
-    } else if (OB_FAIL(msg_loop_.process_one_if(&receive_order_, nth_channel))) {
-      if (OB_DTL_WAIT_EAGAIN == ret) {
-        ret = OB_SUCCESS;
-        if (channel_idx_ < task_ch_set_.count() && first_row_sent_) {
-          if (OB_FAIL(msg_loop_.unblock_channel(receive_order_.get_data_channel_start_idx(),
-                                                channel_idx_))) {
-          }
-        }
-      } else if (OB_ITER_END != ret) {
-      }
-    } else {
-      ObDtlMsgType msg_type = msg_loop_.get_last_msg_type();
-      switch (msg_type) {
-        case ObDtlMsgType::PX_DATUM_ROW:
-          // got rows
-          break;
-        case ObDtlMsgType::FINISH_SQC_RESULT:
-        case ObDtlMsgType::DH_BARRIER_PIECE_MSG:
-        case ObDtlMsgType::DH_WINBUF_PIECE_MSG:
-        case ObDtlMsgType::DH_DYNAMIC_SAMPLE_PIECE_MSG:
-        case ObDtlMsgType::DH_RANGE_DIST_WF_PIECE_MSG:
-        case ObDtlMsgType::DH_INIT_CHANNEL_PIECE_MSG:
-        case ObDtlMsgType::DH_SECOND_STAGE_REPORTING_WF_PIECE_MSG:
-        case ObDtlMsgType::DH_OPT_STATS_GATHER_PIECE_MSG:
-        case ObDtlMsgType::DH_RD_WINFUNC_PX_PIECE_MSG:
-        case ObDtlMsgType::DH_SP_WINFUNC_PX_PIECE_MSG:
-        case ObDtlMsgType::DH_JOIN_FILTER_COUNT_ROW_PIECE_MSG:
-          // These messages are all handled in the process callback function
-          break;
-        default:
-          ret = OB_ERR_UNEXPECTED;
-          LOG_WARN("Unexpected msg type", K(msg_type));
-          break;
-      }
-    }
+    ret = process_ordered_channel(ret);
   }
   if (ret == OB_ITER_END && !iter_end_) {
     iter_end_ = true;
@@ -282,7 +252,6 @@ int ObPxOrderedCoordOp::inner_get_next_batch(const int64_t max_row_cnt)
     // loop registered the SQC-QC control channel, as well as TASKs-QC data channel
     // To achieve orderly receive, TASKs-QC channel needs to be added one by one to the loop
     int64_t timeout_us = 0;
-    int64_t nth_channel = OB_INVALID_INDEX_INT64;
     if (channel_idx_ < task_ch_set_.count()) {
       int64_t idx = channel_idx_;
       ObReceiveRowReader *reader = (NULL != readers_ && idx < reader_cnt_) ? &readers_[idx] : NULL;
@@ -310,56 +279,7 @@ int ObPxOrderedCoordOp::inner_get_next_batch(const int64_t max_row_cnt)
       }
     }
 
-    // process end condition:
-    // 1. all rows returned
-    // 2. all SQC report worker execution finish
-    if (OB_SUCC(ret)) {
-      if (all_rows_finish_ && coord_info_.all_threads_finish_) {
-        (void) msg_proc_.on_process_end(ctx_);
-        ret = OB_ITER_END;
-        LOG_TRACE("TIMERECORD ",
-                 "reserve:=1 name:=RQC dfoid:=-1 sqcid:=-1 taskid:=-1 end:",
-                 ObTimeUtility::current_time());
-      }
-    }
-
-    if (OB_FAIL(ret)) {
-    } else if (OB_FAIL(THIS_WORKER.check_status())) {
-    } else if (OB_FAIL(msg_loop_.process_one_if(&receive_order_, nth_channel))) {
-      if (OB_DTL_WAIT_EAGAIN == ret) {
-        ret = OB_SUCCESS;
-        if (channel_idx_ < task_ch_set_.count() && first_row_sent_) {
-          if (OB_FAIL(msg_loop_.unblock_channel(receive_order_.get_data_channel_start_idx(),
-                                                channel_idx_))) {
-          }
-        }
-      } else if (OB_ITER_END != ret) {
-      }
-    } else {
-      ObDtlMsgType msg_type = msg_loop_.get_last_msg_type();
-      switch (msg_type) {
-        case ObDtlMsgType::PX_DATUM_ROW:
-          // got rows
-          break;
-        case ObDtlMsgType::FINISH_SQC_RESULT:
-        case ObDtlMsgType::DH_BARRIER_PIECE_MSG:
-        case ObDtlMsgType::DH_WINBUF_PIECE_MSG:
-        case ObDtlMsgType::DH_DYNAMIC_SAMPLE_PIECE_MSG:
-        case ObDtlMsgType::DH_RANGE_DIST_WF_PIECE_MSG:
-        case ObDtlMsgType::DH_INIT_CHANNEL_PIECE_MSG:
-        case ObDtlMsgType::DH_SECOND_STAGE_REPORTING_WF_PIECE_MSG:
-        case ObDtlMsgType::DH_OPT_STATS_GATHER_PIECE_MSG:
-        case ObDtlMsgType::DH_RD_WINFUNC_PX_PIECE_MSG:
-        case ObDtlMsgType::DH_SP_WINFUNC_PX_PIECE_MSG:
-        case ObDtlMsgType::DH_JOIN_FILTER_COUNT_ROW_PIECE_MSG:
-          // These messages are all handled in the process callback function
-          break;
-        default:
-          ret = OB_ERR_UNEXPECTED;
-          LOG_WARN("Unexpected msg type", K(msg_type));
-          break;
-      }
-    }
+    ret = process_ordered_channel(ret);
   }
   if (ret == OB_ITER_END) {
     if (!iter_end_) {
@@ -415,26 +335,6 @@ int ObPxOrderedCoordOp::inner_rescan()
   all_rows_finish_ = false;
   destroy_readers();
   int ret = ObPxCoordOp::inner_rescan();
-  return ret;
-}
-
-int ObPxOrderedCoordOp::receive_channel_root_dfo(ObExecContext &ctx,
-                                            ObDfo &parent,
-                                            ObPxTaskChSets &parent_ch_sets)
-{
-  int ret = OB_SUCCESS;
-  OZ(ObPxCoordOp::receive_channel_root_dfo(ctx, parent, parent_ch_sets));
-  OZ(setup_readers());
-  return ret;
-}
-
-int ObPxOrderedCoordOp::receive_channel_root_dfo(ObExecContext &ctx,
-                                            ObDfo &parent,
-                                            dtl::ObDtlChTotalInfo &ch_info)
-{
-  int ret = OB_SUCCESS;
-  OZ(ObPxCoordOp::receive_channel_root_dfo(ctx, parent, ch_info));
-  OZ(setup_readers());
   return ret;
 }
 

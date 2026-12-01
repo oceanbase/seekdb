@@ -598,23 +598,6 @@ void ObTabletDumpedMediumInfoIterator::reset()
   is_inited_ = false;
 }
 
-int ObTabletDumpedMediumInfoIterator::get_next_key(compaction::ObMediumCompactionInfoKey &key)
-{
-  int ret = OB_SUCCESS;
-
-  if (OB_UNLIKELY(!is_inited_)) {
-    ret = OB_NOT_INIT;
-  } else if (idx_ == medium_info_list_.count()) {
-    ret = OB_ITER_END;
-  } else {
-    const compaction::ObMediumCompactionInfo *medium_info = medium_info_list_.at(idx_);
-    key = medium_info->medium_snapshot_;
-    ++idx_;
-  }
-
-  return ret;
-}
-
 
 
 } // namespace storage

@@ -44,6 +44,18 @@ ObMergeSetOp::ObMergeSetOp(ObExecContext &exec_ctx, const ObOpSpec &spec, ObOpIn
     use_last_row_(false)
 {}
 
+int ObMergeSetOp::open_merge_set_with_skip()
+{
+  int ret = OB_SUCCESS;
+  if (OB_UNLIKELY(nullptr == left_ || nullptr == right_)) {
+    ret = OB_ERR_UNEXPECTED;
+  } else if (OB_FAIL(ObMergeSetOp::inner_open())) {
+  } else {
+    need_skip_init_row_ = true;
+  }
+  return ret;
+}
+
 int ObMergeSetOp::inner_open()
 {
   int ret = OB_SUCCESS;
@@ -65,8 +77,7 @@ int ObMergeSetOp::inner_close()
 int ObMergeSetOp::inner_rescan()
 {
   int ret = OB_SUCCESS;
-  last_row_.reset();
-  alloc_.reset();
+  last_row_.reset_with_arena(alloc_);
   need_skip_init_row_ = false;
   last_row_idx_ = -1;
   if (OB_FAIL(ObOperator::inner_rescan())) {
@@ -76,8 +87,7 @@ int ObMergeSetOp::inner_rescan()
 
 void ObMergeSetOp::destroy()
 {
-  last_row_.reset();
-  alloc_.reset();
+  last_row_.reset_with_arena(alloc_);
   ObOperator::destroy();
 }
 

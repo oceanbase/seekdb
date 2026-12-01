@@ -19,6 +19,7 @@
 #include "rust/config.h"
 #include <inttypes.h>
 #include "ob_plan_cache_util.h"
+#include "sql/session/ob_basic_session_info.h"
 #include "sql/optimizer/ob_log_plan.h"
 using namespace oceanbase::share;
 using namespace oceanbase::share::schema;
@@ -30,6 +31,50 @@ namespace sql
 {
 
 
+
+int ObPCMemPctConf::load_from_global_variables(common::ObIAllocator &alloc)
+{
+  int ret = common::OB_SUCCESS;
+  const char *conf_names[] = {
+    "ob_plan_cache_percentage",
+    "ob_plan_cache_evict_low_percentage",
+    "ob_plan_cache_evict_high_percentage",
+  };
+  int64_t *conf_values[] = {&limit_pct_, &low_pct_, &high_pct_};
+  common::ObObj obj_val;
+  for (int32_t i = 0; i < ARRAYSIZEOF(conf_names) && OB_SUCC(ret); ++i) {
+    if (OB_FAIL(ObBasicSessionInfo::get_global_sys_variable(
+        alloc, common::ObDataTypeCastParams(), common::ObString(conf_names[i]), obj_val))) {
+    } else if (OB_FAIL(obj_val.get_int(*conf_values[i]))) {
+    } else if (*conf_values[i] < 0 || *conf_values[i] > 100) {
+      ret = common::OB_INVALID_ARGUMENT;
+      LOG_WARN("invalid value of plan cache conf", K(obj_val));
+    }
+  }
+  return ret;
+}
+
+void ObPCMemPctConf::apply_to(int64_t &mem_limit_pct, int64_t &mem_high_pct, int64_t &mem_low_pct) const
+{
+  if (limit_pct_ != ATOMIC_LOAD(&mem_limit_pct)) {
+    ATOMIC_STORE(&mem_limit_pct, limit_pct_);
+    LOG_INFO("update ob_plan_cache_percentage",
+             "new value", limit_pct_,
+             "old value", ATOMIC_LOAD(&mem_limit_pct));
+  }
+  if (high_pct_ != ATOMIC_LOAD(&mem_high_pct)) {
+    ATOMIC_STORE(&mem_high_pct, high_pct_);
+    LOG_INFO("update ob_plan_cache_evict_high_percentage",
+             "new value", high_pct_,
+             "old value", ATOMIC_LOAD(&mem_high_pct));
+  }
+  if (low_pct_ != ATOMIC_LOAD(&mem_low_pct)) {
+    ATOMIC_STORE(&mem_low_pct, low_pct_);
+    LOG_INFO("update ob_plan_cache_evict_low_percentage",
+             "new value", low_pct_,
+             "old value", ATOMIC_LOAD(&mem_low_pct));
+  }
+}
 
 int ObGetAllCacheIdOp::operator()(common::hash::HashMapPair<ObCacheObjID, ObILibCacheObject *> &entry)
 {

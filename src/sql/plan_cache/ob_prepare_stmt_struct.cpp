@@ -101,14 +101,19 @@ void ObPsStmtItem::set_memory_account(ObPsCache *owner, const int64_t accounted_
   ATOMIC_STORE(&accounted_size_, accounted_size);
 }
 
-void ObPsStmtItem::release_memory_account()
+static void release_stmt_memory_account(ObPsCache *&memory_owner, int64_t &tracked_size)
 {
-  const int64_t accounted_size = ATOMIC_TAS(&accounted_size_, 0);
-  ObPsCache *owner = memory_owner_;
-  memory_owner_ = NULL;
+  const int64_t accounted_size = ATOMIC_TAS(&tracked_size, 0);
+  ObPsCache *owner = memory_owner;
+  memory_owner = NULL;
   if (OB_NOT_NULL(owner)) {
     owner->release_managed_memory(accounted_size);
   }
+}
+
+void ObPsStmtItem::release_memory_account()
+{
+  release_stmt_memory_account(memory_owner_, accounted_size_);
 }
 
 
@@ -134,23 +139,27 @@ int ObPsStmtItem::get_convert_size(int64_t &cv_size) const
   return OB_SUCCESS;
 }
 
-bool ObPsStmtItem::check_erase_inc_ref_count()
+static bool increment_live_ps_ref_count(volatile int64_t &ref_count)
 {
   bool need_erase = false;
   bool cas_ret = false;
   do {
     need_erase = false;
-    int64_t cur_ref_cnt = ATOMIC_LOAD(&ref_count_);
+    int64_t cur_ref_cnt = ATOMIC_LOAD(&ref_count);
     int64_t next_ref_cnt = cur_ref_cnt + 1;
     if (0 == cur_ref_cnt) {
       need_erase = true;
       break;
     }
-    cas_ret = ATOMIC_BCAS(&ref_count_, cur_ref_cnt, next_ref_cnt);
+    cas_ret = ATOMIC_BCAS(&ref_count, cur_ref_cnt, next_ref_cnt);
   } while (!cas_ret);
 
 
   return need_erase;
+}
+bool ObPsStmtItem::check_erase_inc_ref_count()
+{
+  return increment_live_ps_ref_count(ref_count_);
 }
 
 void ObPsStmtItem::dec_ref_count()
@@ -312,12 +321,7 @@ void ObPsStmtInfo::set_memory_account(ObPsCache *owner, const int64_t accounted_
 
 void ObPsStmtInfo::release_memory_account()
 {
-  const int64_t accounted_size = ATOMIC_TAS(&accounted_size_, 0);
-  ObPsCache *owner = memory_owner_;
-  memory_owner_ = NULL;
-  if (OB_NOT_NULL(owner)) {
-    owner->release_managed_memory(accounted_size);
-  }
+  release_stmt_memory_account(memory_owner_, accounted_size_);
 }
 
 bool ObPsStmtInfo::is_valid() const
@@ -543,21 +547,7 @@ int ObPsStmtInfo::get_convert_size(int64_t &cv_size) const
 
 bool ObPsStmtInfo::check_erase_inc_ref_count()
 {
-  bool need_erase = false;
-  bool cas_ret = false;
-  do {
-    need_erase = false;
-    int64_t cur_ref_cnt = ATOMIC_LOAD(&ref_count_);
-    int64_t next_ref_cnt = cur_ref_cnt + 1;
-    if (0 == cur_ref_cnt) {
-      need_erase = true;
-      break;
-    }
-    cas_ret = ATOMIC_BCAS(&ref_count_, cur_ref_cnt, next_ref_cnt);
-  } while (!cas_ret);
-
-
-  return need_erase;
+  return increment_live_ps_ref_count(ref_count_);
 }
 
 void ObPsStmtInfo::dec_ref_count()

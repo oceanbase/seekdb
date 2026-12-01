@@ -77,7 +77,6 @@ private:
   inline bool get_is_copy_indexes() const {return is_copy_indexes_;}
   inline bool get_is_copy_constraints() const {return is_copy_constraints_;}
   inline bool get_is_copy_foreign_keys() const {return is_copy_foreign_keys_;}
-  inline bool get_is_ignore_errors() const {return is_ignore_errors_;}
   int copy_table_indexes();
   int copy_table_constraints();
   int copy_table_foreign_keys();

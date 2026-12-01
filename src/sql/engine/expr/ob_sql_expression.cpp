@@ -282,24 +282,6 @@ int ObAggregateExpression::add_sort_column(const int64_t index,
   return ret;
 }
 
-template <class T>
-int ObSqlExpressionUtil::make_expr(ObPhysicalPlan *physical_plan, T  *&expr)
-{
-  int ret = OB_SUCCESS;
-  ObSqlExpressionFactory *factory = NULL;
-  if (OB_ISNULL(physical_plan)) {
-    ret = OB_INVALID_ARGUMENT;
-    OB_LOG(WARN, "invalid argument", K(ret), K(physical_plan));
-  } else if (OB_ISNULL(factory = physical_plan->get_sql_expression_factory())) {
-    ret = OB_ERR_UNEXPECTED;
-    LOG_ERROR("get invalid sql expression factory", K(ret), K(factory));
-  } else if (OB_FAIL(factory->alloc(expr, 0))) {
-    ret = OB_ALLOCATE_MEMORY_FAILED;
-    LOG_ERROR("failed to alloc ObSqlExpression", K(ret));
-  }
-  return ret;
-}
-
 
 
 int ObSqlExpressionUtil::expand_array_params(ObExprCtx &expr_ctx,

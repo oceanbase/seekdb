@@ -30,7 +30,7 @@ class ObDropTableArg;
 class ObDDLRes;
 } // namespace obcall
 namespace rootserver {
-class ObDropTableHelper : public ObDDLHelper {
+class ObDropTableHelper : public CheckedDDLCommitHelper<ObDDLHelper> {
 public:
   ObDropTableHelper(share::schema::ObMultiVersionSchemaService *schema_service,
                     const obcall::ObDropTableArg &arg,
@@ -55,8 +55,6 @@ private:
   virtual int generate_schemas_() override;
   virtual int calc_schema_version_cnt_() override;
   virtual int operate_schemas_() override;
-  virtual int operation_before_commit_() override;
-  virtual int clean_on_fail_commit_() override;
   virtual int construct_and_adjust_result_(int &return_ret) override;
 
   int pre_check_();

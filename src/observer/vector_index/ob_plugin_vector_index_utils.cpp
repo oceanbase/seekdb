@@ -727,11 +727,6 @@ int ObPluginVectorIndexUtils::try_sync_snapshot_memdata(ObPluginVectorIndexAdapt
           } else if (index_count == 0) {
             free_memdata_resource(VIRT_SNAP, snap_memdata, new_adapter->get_allocator());
             //should not release mem_ctx here, create by init_mem, not init_memdata
-            //if (OB_NOT_NULL(snap_memdata->mem_ctx_)) {
-            //  snap_memdata->mem_ctx_->~ObVsagMemContext();
-            //  adapter->get_allocator()->free(snap_memdata->mem_ctx_);
-            //  snap_memdata->mem_ctx_ = nullptr;
-            //}
             LOG_INFO("memdata sync snapshot index complement no data", K(index_count), K(index_type), KPC(new_adapter));
           } else { // index_count > 0
             new_adapter->close_snap_data_rb_flag();

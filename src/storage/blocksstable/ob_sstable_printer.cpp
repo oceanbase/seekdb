@@ -48,10 +48,8 @@ namespace blocksstable
 #define P_COMMA() FPRINTF(",")
 #define P_TAB() FPRINTF("\t")
 #define P_LINE_NAME(key) FPRINTF("%30s", (key))
-#define P_LINE_VALUE(key, type) P_LINE_VALUE_##type((key))
 #define P_LINE_VALUE_INT(key) FPRINTF("%-30d", (key))
 #define P_LINE_VALUE_BINT(key) FPRINTF("%-30" PRId64 "", (key))
-#define P_LINE_VALUE_STR(key) FPRINTF("%-30s", (key))
 #define P_END() FPRINTF("\n")
 
 #define P_TAB_LEVEL(level) \
@@ -60,29 +58,6 @@ namespace blocksstable
       P_TAB(); \
       if (i != level - 1) P_BAR(); \
     } \
-  } while (0)
-
-#define P_DUMP_LINE(type) \
-  do { \
-    P_TAB_LEVEL(level); \
-    P_BAR(); \
-    P_LINE_NAME(name); \
-    P_BAR(); \
-    P_LINE_VALUE(value, type); \
-    P_END(); \
-  } while (0)
-
-#define P_DUMP_LINE_COLOR(type) \
-  do { \
-    P_COLOR(LIGHT_GREEN); \
-    P_TAB_LEVEL(level); \
-    P_BAR(); \
-    P_COLOR(CYAN); \
-    P_LINE_NAME(name); \
-    P_BAR(); \
-    P_COLOR(NONE_COLOR); \
-    P_LINE_VALUE(value, type); \
-    P_END(); \
   } while (0)
 
 // mapping to ObObjType
@@ -145,42 +120,50 @@ void ObSSTablePrinter::print_title(const char *title, const int64_t value, const
   }
 }
 
+template <typename Integer>
+static void print_integer_line(FILE *fd_, const char *name, const Integer value, const int64_t level)
+{
+  const bool colored = isatty(fileno(stderr)) > 0;
+  if (colored) {
+    P_COLOR(LIGHT_GREEN);
+  }
+  P_TAB_LEVEL(level);
+  P_BAR();
+  if (colored) {
+    P_COLOR(CYAN);
+  }
+  P_LINE_NAME(name);
+  P_BAR();
+  if (colored) {
+    P_COLOR(NONE_COLOR);
+  }
+  if constexpr (sizeof(Integer) == sizeof(int32_t)) {
+    P_LINE_VALUE_INT(value);
+  } else {
+    P_LINE_VALUE_BINT(value);
+  }
+  P_END();
+}
+
 void ObSSTablePrinter::print_line(const char *name, const uint32_t value, const int64_t level)
 {
-  if (isatty(fileno(stderr)) > 0) {
-    P_DUMP_LINE_COLOR(INT);
-  } else {
-    P_DUMP_LINE(INT);
-  }
+  print_integer_line(fd_, name, value, level);
 }
 
 void ObSSTablePrinter::print_line(const char *name, const uint64_t value, const int64_t level)
 {
-  if (isatty(fileno(stderr)) > 0) {
-    P_DUMP_LINE_COLOR(BINT);
-  } else {
-    P_DUMP_LINE(BINT);
-  }
+  print_integer_line(fd_, name, value, level);
 }
 
 void ObSSTablePrinter::print_line(const char *name, const int32_t value, const int64_t level)
 {
-  if (isatty(fileno(stderr)) > 0) {
-    P_DUMP_LINE_COLOR(INT);
-  } else {
-    P_DUMP_LINE(INT);
-  }
+  print_integer_line(fd_, name, value, level);
 }
 
 void ObSSTablePrinter::print_line(const char *name, const int64_t value, const int64_t level)
 {
-  if (isatty(fileno(stderr)) > 0) {
-    P_DUMP_LINE_COLOR(BINT);
-  } else {
-    P_DUMP_LINE(BINT);
-  }
+  print_integer_line(fd_, name, value, level);
 }
-
 
 void ObSSTablePrinter::print_cols_info_start(const char *n1, const char *n2, const char *n3, const char *n4, const char *n5)
 {

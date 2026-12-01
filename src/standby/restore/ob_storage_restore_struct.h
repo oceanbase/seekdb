@@ -41,21 +41,11 @@ struct ObTabletRestoreAction
   static bool is_valid(const ACTION &action);
   static bool is_restore_minor(const ACTION &action);
   static bool is_restore_major(const ACTION &action);
-  static bool is_restore_none(const ACTION &action);
   static bool is_restore_all(const ACTION &action);
   static bool is_restore_tablet_meta(const ACTION &action);
   static bool is_restore_remote_sstable(const ACTION &action);
   static bool is_restore_replace_remote_sstable(const ACTION &action);
-  static int trans_restore_action_to_restore_status(
-      const ACTION &action, ObTabletRestoreStatus::STATUS &status);
-  static bool need_restore_mds_sstable(const ACTION &action);
-  static bool need_restore_minor_sstable(const ACTION &action);
-  static bool need_restore_ddl_sstable(const ACTION &action);
   static bool need_restore_major_sstable(const ACTION &action);
-  static bool need_verify_table_store(const ACTION &action);
-  static bool disallow_remote_table_exist(const ACTION &action);
-  static bool is_restore_status_match(
-      const ACTION &action, const ObTabletRestoreStatus::STATUS &status);
 };
 
 } // namespace storage

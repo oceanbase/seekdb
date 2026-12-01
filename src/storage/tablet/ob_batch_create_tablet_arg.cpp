@@ -15,6 +15,7 @@
  */
 
 #define USING_LOG_PREFIX SHARE
+#include "lib/utility/ob_serialization_helper.h"
 #include "storage/tablet/ob_batch_create_tablet_arg.h"
 
 namespace oceanbase
@@ -163,16 +164,7 @@ int ObBatchCreateTabletArg::serialize_for_create_tablet_schemas(char *buf,
     const int64_t data_len,
     int64_t &pos) const
 {
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(serialization::encode_vi64(buf, data_len, pos, create_tablet_schemas_.count()))) {
-  }
-  for (int64_t i = 0; OB_SUCC(ret) && i < create_tablet_schemas_.count(); ++i) {
-    if (OB_ISNULL(create_tablet_schemas_.at(i))) {
-      ret = OB_ERR_UNEXPECTED;
-    } else if (OB_FAIL(create_tablet_schemas_.at(i)->serialize(buf, data_len, pos))) {
-    }
-  }
-  return ret;
+  return common::serialize_counted_pointer_array(create_tablet_schemas_, buf, data_len, pos);
 }
 
 int64_t ObBatchCreateTabletArg::get_serialize_size_for_create_tablet_schemas() const

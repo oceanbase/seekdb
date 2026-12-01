@@ -46,7 +46,6 @@ public:
 private:
   virtual int check_inner_stat_() override;
   virtual int lock_objects_() override;
-  int check_database_legitimacy_();
   virtual int generate_schemas_() override;
   virtual int calc_schema_version_cnt_() override;
   virtual int operate_schemas_() override;
@@ -57,8 +56,6 @@ private:
   int check_table_legitimacy_();
   virtual int init_();
   virtual int construct_and_adjust_result_(int &return_ret) override;
-  virtual int operation_before_commit_() override;
-  virtual int clean_on_fail_commit_() override;
 private:
   const obcall::ObSetCommentArg &arg_;
   obcall::ObParallelDDLRes &res_;

@@ -28,6 +28,7 @@
 #include "share/autoincrement/ob_i_tablet_autoincrement_admin.h"
 #include "share/ob_autoincrement_service.h"
 #include "share/ob_ddl_checksum.h"
+#include "share/ob_ddl_error_message_table_operator.h"
 #include "share/rc/ob_server_runtime.h"
 #include "pl/sys_package/ob_dbms_stats.h"
 #include "share/ob_ex_rpc.h"
@@ -269,6 +270,58 @@ int ObDDLRedefinitionTask::prepare(const ObDDLTaskStatus next_task_status)
     ret = OB_NOT_INIT;
   }
   if (OB_FAIL(switch_status(next_task_status, true, ret))) {
+  }
+  return ret;
+}
+
+int ObDDLRedefinitionTask::finish_dependent_object_copy(
+    const ObDDLTaskStatus next_task_status, int ret, const bool &ignore_child_errors)
+{
+  int64_t finished_task_cnt = 0;
+  bool state_finish = false;
+  if (OB_FAIL(ret)) {
+    state_finish = true;
+  } else {
+    // wait copy dependent objects to be finished
+    TCRLockGuard guard(lock_);
+    for (common::hash::ObHashMap<uint64_t, DependTaskStatus>::const_iterator iter = dependent_task_result_map_.begin();
+        OB_SUCC(ret) && iter != dependent_task_result_map_.end(); ++iter) {
+      const uint64_t task_key = iter->first;
+      const int64_t target_object_id = -1;
+      const int64_t child_task_id = iter->second.task_id_;
+      if (iter->second.ret_code_ == INT64_MAX) {
+        // maybe ddl already finish when switching rs
+        HEAP_VAR(ObDDLErrorMessageTableOperator::ObBuildDDLErrorMessage, error_message) {
+          if (OB_FAIL(ObDDLErrorMessageTableOperator::get_ddl_error_message(
+              child_task_id, *GCTX.sql_proxy_, error_message))) {
+            if (OB_ENTRY_NOT_EXIST == ret) {
+              ret = OB_SUCCESS;
+              LOG_INFO("ddl task not finish", K(task_key), K(child_task_id), K(target_object_id));
+            } else {
+            }
+          } else {
+            finished_task_cnt++;
+            if (error_message.ret_code_ != OB_SUCCESS && !ignore_child_errors) {
+              ret = error_message.ret_code_;
+            }
+          }
+        }
+      } else {
+        finished_task_cnt++;
+        if (iter->second.ret_code_ != OB_SUCCESS && !ignore_child_errors) {
+          ret = iter->second.ret_code_;
+        }
+      }
+    }
+    if (finished_task_cnt == dependent_task_result_map_.size() || OB_FAIL(ret)) {
+      // 1. all child tasks finish.
+      // 2. the parent task exits if any child task fails.
+      state_finish = true;
+    }
+  }
+  if (state_finish) {
+    if (OB_FAIL(switch_status(next_task_status, true, ret))) {
+    }
   }
   return ret;
 }
@@ -890,7 +943,7 @@ int ObDDLRedefinitionTask::modify_autoinc(const ObDDLTaskStatus next_task_status
     ret = OB_NOT_INIT;
   } else if (OB_ISNULL(local_management_service)) {
     ret = OB_ERR_SYS;
-  } else if (OB_FAIL(check_update_autoinc_end(is_update_autoinc_end))) {
+  } else if (OB_FAIL(check_update_autoinc_end(update_autoinc_job_ret_code_, is_update_autoinc_end))) {
   } else {
     ObSchemaGetterGuard runtime_schema_guard;
     AlterTableSchema &alter_table_schema = alter_table_arg_.alter_table_schema_;
@@ -935,12 +988,9 @@ int ObDDLRedefinitionTask::modify_autoinc(const ObDDLTaskStatus next_task_status
       if (OB_SUCC(ret)) {
         if (alter_autoinc_column_id != 0) { // there is an autoinc column
           ObObjType column_type = new_table_schema->get_column_schema(alter_autoinc_column_id)->get_data_type();
-          ObUpdateAutoincSequenceTask task(object_id_, target_object_id_, schema_version_,
-                                          alter_autoinc_column_id, column_type, alter_table_arg_.sql_mode_,
-                                          trace_id_, task_id_);
-          if (OB_FAIL(local_management_service->submit_ddl_local_build_task(task))) {
+          if (OB_FAIL(submit_autoinc_update(*local_management_service, alter_autoinc_column_id,
+                                           column_type, alter_table_arg_.sql_mode_, update_autoinc_job_time_))) {
           } else {
-            update_autoinc_job_time_ = ObTimeUtility::current_time();
             LOG_INFO("submit ObUpdateAutoincSequenceTask success", K(object_id_), K(alter_autoinc_column_id));
           }
         } else {
@@ -1061,19 +1111,6 @@ int ObDDLRedefinitionTask::success()
   return ret;
 }
 
-int ObDDLRedefinitionTask::check_update_autoinc_end(bool &is_end)
-{
-  int ret = OB_SUCCESS;
-  if (INT64_MAX == update_autoinc_job_ret_code_) {
-    // not finish
-  } else {
-    is_end = true;
-    ret_code_ = update_autoinc_job_ret_code_;
-    ret = ret_code_;
-  }
-  return ret;
-}
-
 int ObDDLRedefinitionTask::check_check_table_empty_end(bool &is_end)
 {
   int ret = OB_SUCCESS;
@@ -1099,22 +1136,13 @@ int ObDDLRedefinitionTask::check_check_table_empty_end(bool &is_end)
 
 int ObDDLRedefinitionTask::notify_update_autoinc_finish(const uint64_t autoinc_val, const int ret_code)
 {
-  int ret = OB_SUCCESS;
-  update_autoinc_job_ret_code_ = ret_code;
-  alter_table_arg_.alter_table_schema_.set_auto_increment(autoinc_val);
-  return ret;
+  return record_autoinc_update_result(alter_table_arg_, update_autoinc_job_ret_code_, autoinc_val, ret_code);
 }
 
 int ObDDLRedefinitionTask::check_health()
 {
   int ret = OB_SUCCESS;
-  if (OB_UNLIKELY(!is_inited_)) {
-    ret = OB_NOT_INIT;
-  } else if (!ObDDLServiceLauncher::is_ddl_service_started()) {
-    ret = OB_STATE_NOT_MATCH;
-    need_retry_ = false;
-  } else if (OB_FAIL(refresh_status())) { // refresh task status
-  } else if (OB_FAIL(refresh_schema_version())) {
+  if (OB_FAIL(refresh_task_status_and_schema())) {
   } else {
     ObSchemaGetterGuard runtime_schema_guard;
     bool is_source_table_exist = false;

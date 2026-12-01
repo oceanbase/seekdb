@@ -42,24 +42,9 @@ public:
   virtual void reset();
 private:
   enum SESSION_INFO_COLUMN {
-    ID = OB_APP_MIN_COLUMN_ID,
-    USER,
-    HOST,
-    DB_NAME,
-    COMMAND,
-    SQL_ID,
-    TIME,
-    STATE,
-    INFO,
-    MASTER_SESSID,
-    USER_CLIENT_IP,
-    USER_HOST,
-    TRANS_ID,
-    THREAD_ID,
-    SSL_CIPHER,
-    TRACE_ID,
-    TRANS_STATE,
-    USER_CLIENT_PORT,
+    SQL_ID = static_cast<uint64_t>(SessionColumn::SQL_ID),
+    TRACE_ID = static_cast<uint64_t>(SessionColumn::TRACE_ID),
+    USER_CLIENT_PORT = static_cast<uint64_t>(SessionColumn::TRANS_STATE) + 1,
     TOTAL_CPU_TIME
   };
   class FillScanner

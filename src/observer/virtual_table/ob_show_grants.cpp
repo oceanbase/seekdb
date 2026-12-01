@@ -648,26 +648,6 @@ int ObShowGrants::priv_level_printf(
   return ret;
 }
 
-// int ObShowGrants::grant_option_to_buff(
-//     char *buf, 
-//     const int64_t buf_len, i
-//     nt64_t &pos, 
-//     const ObPrivSet priv_set)
-// {
-//   int ret = OB_SUCCESS;
-//   if (OB_ISNULL(buf)) {
-//     ret = OB_INVALID_ARGUMENT;
-//     SERVER_LOG(WARN, "Buf is NULL", K(ret));
-//   } else if (0 != (OB_PRIV_GRANT & priv_set)) {
-//     if (OB_SUCCESS != (ret = databuff_printf(buf, buf_len, pos, " WITH GRANT OPTION"))) {
-//       SERVER_LOG(WARN, "Fill privs to buffer failed", K(ret));
-//     }
-//   } else {
-//     //do nothing
-//   }
-//   return ret;
-// }
-
 int ObShowGrants::grant_priv_to_buff(char *buf, const int64_t buf_len, int64_t &pos, const ObPrivSet priv_set)
 {
   int ret = OB_SUCCESS;

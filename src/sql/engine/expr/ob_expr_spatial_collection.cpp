@@ -16,6 +16,7 @@
 
 #define USING_LOG_PREFIX SQL_ENG
 #include "sql/engine/expr/ob_expr_spatial_collection.h"
+#include "sql/engine/expr/ob_expr_lob_utils.h"
 #include "sql/engine/expr/ob_geo_expr_utils.h"
 
 using namespace oceanbase::common;
@@ -289,7 +290,7 @@ int ObExprSpatialCollection::eval_spatial_collection(const ObExpr &expr,
     } else if (ObGeoType::LINESTRING == geo_type && expr.arg_cnt_ < 2) {
       ret = OB_ERR_GIS_INVALID_DATA;
       LOG_USER_ERROR(OB_ERR_GIS_INVALID_DATA, get_func_name());
-    } else if (OB_FAIL(ObGeoExprUtils::pack_geo_res(expr, ctx, res, res_wkb_buf.string()))) {
+    } else if (OB_FAIL(ObTextStringHelper::string_to_templob_result(expr, ctx, res, res_wkb_buf.string()))) {
     }
   }
   return ret;

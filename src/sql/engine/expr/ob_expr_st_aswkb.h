@@ -42,7 +42,7 @@ public:
                     ObDatum &res);
   virtual int cg_expr(ObExprCGCtx &expr_cg_ctx,
                       const ObRawExpr &raw_expr,
-                      ObExpr &rt_expr) const override = 0;
+                      ObExpr &rt_expr) const override;
   virtual const char *get_func_name() const = 0;
   virtual ObItemType get_expr_type() const = 0;
 private:
@@ -56,12 +56,6 @@ class ObExprSTAsWkb : public ObExprGeomWkb
 public:
   explicit ObExprSTAsWkb(common::ObIAllocator &alloc);
   virtual ~ObExprSTAsWkb();
-  static int eval_st_aswkb(const ObExpr &expr,
-                           ObEvalCtx &ctx,
-                           ObDatum &res);
-  int cg_expr(ObExprCGCtx &expr_cg_ctx,
-              const ObRawExpr &raw_expr,
-              ObExpr &rt_expr) const override;
   const char *get_func_name() const override { return N_ST_ASWKB; }
   ObItemType get_expr_type() const override { return T_FUN_SYS_ST_ASWKB; };
 private:
@@ -73,12 +67,6 @@ class ObExprSTAsBinary : public ObExprGeomWkb
 public:
   explicit ObExprSTAsBinary(common::ObIAllocator &alloc);
   virtual ~ObExprSTAsBinary();
-  static int eval_st_asbinary(const ObExpr &expr,
-                              ObEvalCtx &ctx,
-                              ObDatum &res);
-  int cg_expr(ObExprCGCtx &expr_cg_ctx,
-              const ObRawExpr &raw_expr,
-              ObExpr &rt_expr) const override;
   const char *get_func_name() const override { return N_ST_ASBINARY; }
   ObItemType get_expr_type() const override { return T_FUN_SYS_ST_ASBINARY; };
 private:

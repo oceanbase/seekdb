@@ -213,18 +213,6 @@ std::optional<stmt::StmtType> native_statement_type(Kind kind)
     default: return std::nullopt;
   }
 }
-
-rust::Slice<const uint8_t> sql_bytes(const ObString &sql)
-{
-  return {reinterpret_cast<const uint8_t *>(sql.ptr()), static_cast<size_t>(sql.length())};
-}
-
-peg::SqlMode parser_mode(ObSQLMode mode)
-{
-  return {bool(mode & SMO_ANSI_QUOTES), bool(mode & SMO_NO_BACKSLASH_ESCAPES),
-          bool(mode & SMO_PIPES_AS_CONCAT), bool(mode & SMO_HIGH_NOT_PRECEDENCE),
-          bool(mode & SMO_REAL_AS_FLOAT)};
-}
 }
 
 int report_parse_error(const common::ObString &sql, const peg::ParseDiagnostic &diagnostic)

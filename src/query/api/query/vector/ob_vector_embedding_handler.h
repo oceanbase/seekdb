@@ -182,8 +182,6 @@ class ObEmbeddingTask
   template <typename ThreadPoolType>
   int do_work(ThreadPoolType *thread_pool);
   int64_t get_task_id() const { return task_id_; }
-  // thread-safe accessors for virtual-table queries
-  int get_task_info_for_virtual_table(ObEmbeddingTaskInfo &task_info);
   
   TO_STRING_KV(K_(is_inited),
                 K_(task_id),
@@ -276,76 +274,76 @@ private:
   ObArenaAllocator &allocator_;
 
   // request model required fields
-  ObString model_url_;
-  ObString model_name_;
-  ObString provider_;
-  bool use_base64_format_;
-  ObString user_key_;
-  int64_t dimension_;
-  ObArray<ObString> input_chunks_;
-  ObArray<float*> output_vectors_;
+  ObString model_url_{};
+  ObString model_name_{};
+  ObString provider_{};
+  bool use_base64_format_ = false;
+  ObString user_key_{};
+  int64_t dimension_ = 0;
+  ObArray<ObString> input_chunks_{};
+  ObArray<float*> output_vectors_{};
 
   // IO callback for progress notification
-  ObIEmbeddingCallback *cb_handle_;
+  ObIEmbeddingCallback *cb_handle_ = nullptr;
   
   // Callback tracking variables
-  int64_t process_callback_offset_;
+  int64_t process_callback_offset_ = 0;
 
   // task status and progress
-  bool is_inited_;
-  int64_t task_id_;
-  ObEmbeddingTaskPhase phase_;
-  int64_t process_start_time_us_;
-  int64_t process_end_time_us_;
-  int64_t processed_chunks_;
-  int64_t total_chunks_;
-  int64_t http_send_count_;
+  bool is_inited_ = false;
+  int64_t task_id_ = OB_INVALID_ID;
+  ObEmbeddingTaskPhase phase_ = OB_EMBEDDING_TASK_INIT;
+  int64_t process_start_time_us_ = 0;
+  int64_t process_end_time_us_ = 0;
+  int64_t processed_chunks_ = 0;
+  int64_t total_chunks_ = 0;
+  int64_t http_send_count_ = 0;
 
-  int64_t http_error_code_;
-  ObString http_error_message_;
-  int64_t internal_error_code_;
-  ObString internal_error_message_;
+  int64_t http_error_code_ = 0;
+  ObString http_error_message_{};
+  int64_t internal_error_code_ = 0;
+  ObString internal_error_message_{};
 
   // flow control
-  mutable ObLatch task_lock_;
-  uint32_t batch_size_;
-  int64_t current_batch_idx_;
+  mutable ObLatch task_lock_{};
+  uint32_t batch_size_ = 10;
+  int64_t current_batch_idx_ = 0;
 
   // Async processing related members
   int64_t http_timeout_us_;
-  int64_t http_send_time_us_; // Unified HTTP send time
-  int64_t http_response_data_size_;
-  char *http_response_data_;
+  int64_t http_send_time_us_ = 0; // Unified HTTP send time
+  int64_t http_response_data_size_ = 0;
+  char *http_response_data_ = nullptr;
 
   // Async HTTP processing members
 #ifndef __EMSCRIPTEN__
   std::optional<rust::Box<oceanbase::http::HttpClient>> http_client_;
   std::optional<rust::Box<oceanbase::http::HttpBatch>> http_batch_;
 #endif
-  bool http_request_in_progress_;
+  bool http_request_in_progress_ = false;
   
   // HTTP retry related members
-  int64_t http_retry_count_;
-  int64_t http_total_retry_count_;
-  int64_t http_retry_start_time_us_;
-  int64_t http_last_retry_time_us_;
-  int64_t http_max_retry_count_;
-  int64_t wait_for_completion_timeout_us_; // For controlling the maximum timeout of waiting for completion
+  int64_t http_retry_count_ = 0;
+  int64_t http_total_retry_count_ = 0;
+  int64_t http_retry_start_time_us_ = 0;
+  int64_t http_last_retry_time_us_ = 0;
+  int64_t http_max_retry_count_ = 0;
+  int64_t wait_for_completion_timeout_us_ = 0; // For controlling the maximum timeout of waiting for completion
 
-  bool need_retry_flag_;
+  bool need_retry_flag_ = false;
   
   // Batch size adjustment for retry
-  uint32_t original_batch_size_;
-  bool batch_size_adjusted_;
-  uint32_t current_batch_size_;
-  uint32_t successful_requests_count_;
+  uint32_t original_batch_size_ = batch_size_;
+  bool batch_size_adjusted_ = false;
+  uint32_t current_batch_size_ = 10;
+  uint32_t successful_requests_count_ = 0;
 
-  ObThreadCond task_cond_;
-  bool callback_done_;
+  ObThreadCond task_cond_{};
+  bool callback_done_ = false;
 
   // TODO(fanfangyao.ffy): use taskhandle to manage task reference count
   // ref_cnt_ is only used to track the reference count of the post create embedding task
-  int64_t ref_cnt_;
+  int64_t ref_cnt_ = 0;
 
   private:
     DISALLOW_COPY_AND_ASSIGN(ObEmbeddingTask);
@@ -387,8 +385,6 @@ public:
     common::ObSpinLockGuard guard(const_cast<common::ObSpinLock&>(task_list_lock_));
     return active_tasks_.count(); 
   }
-  // get all active tasks for virtual table query
-  int get_all_active_tasks(common::ObArray<ObEmbeddingTask*> &task_list) const;
   // reset statistics counters
   void reset_statistics() { 
     ATOMIC_STORE(&task_ref_cnt_, 0); 

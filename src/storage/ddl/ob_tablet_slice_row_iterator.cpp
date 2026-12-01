@@ -38,11 +38,7 @@ ObTabletSliceRowIterator::ObTabletSliceRowIterator()
 
 ObTabletSliceRowIterator::~ObTabletSliceRowIterator()
 {
-  if (nullptr != lob_writer_) {
-    lob_writer_->~ObLobMacroBlockWriter();
-    ob_free(lob_writer_);
-    lob_writer_ = nullptr;
-  }
+  ObLobMacroBlockWriter::free_heap_writer(lob_writer_);
 }
 
 int ObTabletSliceRowIterator::init(const ObTabletID &tablet_id,

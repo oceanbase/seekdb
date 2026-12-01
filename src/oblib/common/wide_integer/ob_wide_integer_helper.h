@@ -252,15 +252,6 @@ struct SignedConcept<ObWideInteger<Bits, Signed>>
   using type = signed;
 };
 
-template<unsigned Bits, unsigned Bits2>
-struct BiggerBits
-{
-  static unsigned constexpr value()
-  {
-    return (Bits > Bits2 ? Bits : Bits2);
-  }
-};
-
 template <typename T>
 struct Limits
 {

@@ -149,7 +149,6 @@ public:
       ObISchemaRefreshScheduler &schema_refresh_scheduler,
       ObSchemaPublishSignal &schema_publish_signal);
 
-  void dump_schema_statistics();
 
   /*--------------------- get schema guard --------------------*/
 
@@ -208,7 +207,6 @@ public:
               int64_t &schema_version,
               const bool core_schema_version = false) const;
   virtual int get_published_schema_version(int64_t &schema_version, const bool core_schema_version = false) const;
-  virtual int get_last_refreshed_schema_info(ObRefreshSchemaInfo &schema_info);
   int get_baseline_schema_version(
       const bool auto_update,
       int64_t &baseline_schema_version);
@@ -241,7 +239,6 @@ public:
                                 bool &exist);
   int check_database_exist(const common::ObString &database_name,
                            uint64_t &database_id, bool &exist);
-  int check_runtime_schema_refreshed(bool &is_refreshed);
   int check_outline_exist_with_name(const uint64_t database_id,
       const common::ObString &outline_name,
       uint64_t &outline_id,

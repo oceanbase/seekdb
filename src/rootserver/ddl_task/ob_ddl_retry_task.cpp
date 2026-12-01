@@ -194,12 +194,7 @@ int ObDDLRetryTask::init(const ObDDLTaskRecord &task_record)
 
 int ObDDLRetryTask::prepare(const ObDDLTaskStatus next_task_status)
 {
-  int ret = OB_SUCCESS;
-  if (OB_UNLIKELY(!is_inited_)) {
-    ret = OB_NOT_INIT;
-  } else if (OB_FAIL(switch_status(next_task_status, true, ret))) {
-  }
-  return ret;
+  return switch_status_if_inited(next_task_status);
 }
 
 int ObDDLRetryTask::get_forward_user_message(const rpc::frame::ObResultCode &rcode)
@@ -420,9 +415,8 @@ int ObDDLRetryTask::cleanup_impl()
   } else if (OB_ISNULL(GCTX.sql_proxy_)) {
     ret = OB_INVALID_ARGUMENT;
   } else if (OB_FAIL(report_error_code(forward_user_message_, affected_rows_))) {
-  } else if (OB_FAIL(ObDDLTaskRecordOperator::delete_record(*GCTX.sql_proxy_, task_id_))) {
   } else {
-    need_retry_ = false;
+    ret = delete_task_record_and_stop_retry();
   }
   LOG_INFO("clean task finished", K(ret), K(*this));
   return ret;
@@ -440,16 +434,7 @@ int ObDDLRetryTask::fail()
 
 int ObDDLRetryTask::check_health()
 {
-  int ret = OB_SUCCESS;
-  if (OB_UNLIKELY(!is_inited_)) {
-    ret = OB_NOT_INIT;
-  } else if (!ObDDLServiceLauncher::is_ddl_service_started()) {
-    ret = OB_STATE_NOT_MATCH;
-    need_retry_ = false;
-  } else if (OB_FAIL(refresh_status())) {
-  } else if (OB_FAIL(refresh_schema_version())) {
-  }
-  return ret;
+  return refresh_task_status_and_schema();
 }
 
 int ObDDLRetryTask::process()

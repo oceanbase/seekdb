@@ -59,6 +59,23 @@ private:
       const ObTabletHandle &tablet_handle,
       bool &need_replay);
 protected:
+  template <typename Log>
+  int init_log_replay(ObLS *ls, const Log &log, const share::SCN &scn, const Log *&stored_log)
+  {
+    int ret = OB_SUCCESS;
+    if (OB_UNLIKELY(is_inited_)) {
+      ret = OB_INIT_TWICE;
+    } else if (OB_ISNULL(ls) || OB_UNLIKELY(!log.is_valid()) || OB_UNLIKELY(!scn.is_valid())) {
+      ret = OB_INVALID_ARGUMENT;
+    } else {
+      ls_ = ls;
+      stored_log = &log;
+      scn_ = scn;
+      is_inited_ = true;
+    }
+    return ret;
+  }
+
   ObLS *ls_;
   common::ObTabletID tablet_id_;
   share::SCN scn_;

@@ -306,67 +306,6 @@ int ObStandbyRestoreHelper::fetch_next_tablet_info(obcall::ObCopyTabletInfo &tab
   return ret;
 }
 
-int ObStandbyRestoreHelper::init_for_fetch_tablet_meta(const common::ObIArray<common::ObTabletID> &tablet_id_array)
-{
-  int ret = OB_SUCCESS;
-  if (!is_valid()) {
-    ret = OB_NOT_INIT;
-    LOG_WARN("standby restore helper not init", K(ret), KPC(this));
-  } else if (tablet_id_array.empty()) {
-    ret = OB_INVALID_ARGUMENT;
-    LOG_WARN("invalid argument", K(ret), K(tablet_id_array));
-  } else if (OB_FAIL(create_ctx_(ObRestoreHelperCtxType::RESTORE_HELPER_CTX_TABLET_INFO))) {
-    LOG_WARN("failed to init tablet info ctx", K(ret), KPC(this));
-  } else {
-    ObRestoreHelperTabletInfoCtx *tablet_info_ctx = static_cast<ObRestoreHelperTabletInfoCtx *>(ctx_);
-    share::ObLSID ls_id(share::ObLSID::SYS_LS_ID);
-    obcall::ObCopyTabletInfoArg arg;
-    arg.ls_id_ = ls_id;
-    if (OB_FAIL(arg.tablet_id_list_.assign(tablet_id_array))) {
-      LOG_WARN("failed to assign tablet id list", K(ret), K(tablet_id_array));
-    } else if (OB_FAIL(standby::StandbyRpcClient::init_tablet_info_stream(
-        src_, RPC_TIMEOUT_US, config_->rpc_tls_enabled_, arg, *tablet_info_ctx))) {
-       LOG_WARN("failed to create tablet info stream", K(ret), K(arg));
-    }
-  }
-  return ret;
-}
-
-
-int ObStandbyRestoreHelper::fetch_tablet_meta(obcall::ObCopyTabletInfo &tablet_info)
-{
-  int ret = OB_SUCCESS;
-  tablet_info.reset();
-  if (IS_NOT_INIT) {
-    ret = OB_NOT_INIT;
-    LOG_WARN("standby restore helper not init", K(ret), KPC(this));
-  } else if (OB_ISNULL(ctx_)) {
-    ret = OB_ERR_UNEXPECTED;
-    LOG_WARN("ctx is null, tablet info streaming rpc is not inited", K(ret), KPC(this));
-  } else if (ObRestoreHelperCtxType::RESTORE_HELPER_CTX_TABLET_INFO != ctx_->get_type()) {
-    ret = OB_ERR_UNEXPECTED;
-    LOG_WARN("ctx type mismatch", K(ret), "cur_ctx_type", ctx_->get_type(), KPC(this));
-  } else {
-    ObRestoreHelperTabletInfoCtx *tablet_info_ctx = static_cast<ObRestoreHelperTabletInfoCtx *>(ctx_);
-    if (!tablet_info_ctx->tablet_info_reader_) {
-      ret = OB_ERR_UNEXPECTED;
-      LOG_WARN("tablet info stream is not initialized", K(ret), KP(tablet_info_ctx));
-    } else {
-      rpc::Message response;
-      if (!tablet_info_ctx->tablet_info_reader_->read(response)) {
-        if (OB_FAIL(ObRestoreHelperCtxUtil::close_reader(
-                tablet_info_ctx->tablet_info_reader_))) {
-          LOG_WARN("failed to close reader", K(ret));
-        } else {
-          ret = OB_ITER_END;
-        }
-      } else if (OB_FAIL(rpc::deserialize_message(response, tablet_info))) {
-        LOG_WARN("failed to deserialize ObCopyTabletInfo", K(ret));
-      }
-    }
-  }
-  return ret;
-}
 
 int ObStandbyRestoreHelper::build_copy_tablet_sstable_info_arg_for_restore_(
     const ObTabletHandle &tablet_handle,

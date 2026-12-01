@@ -404,12 +404,6 @@ int ObLSTxCtxMgr::get_tx_ctx_(const ObTransID &tx_id, const bool for_replay, ObT
         TRANS_LOG(WARN, "ctx is NULL", "ctx", OB_P(tmp_ctx));
         ret = OB_ERR_UNEXPECTED;
       } else {
-        // for trans with is_exiting, we consider the thans has been ended.
-        // if (tmp_ctx->is_exiting()) {
-        //   ret = OB_TRANS_CTX_NOT_EXIST;
-        //   ls_tx_ctx_map_.revert(tmp_ctx);
-        //   tmp_ctx = NULL;
-        // }
         ctx = static_cast<transaction::ObTxCtx*>(tmp_ctx);
       }
     } else if (OB_ENTRY_NOT_EXIST == ret) {

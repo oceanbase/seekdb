@@ -37,10 +37,8 @@ public:
       baseline_schema_version_(common::OB_INVALID_VERSION) {}
   ~ObSchemaStore() {}
   int init(const int64_t init_version_count);
-  void reset_version();
   void update_refreshed_version(int64_t version);
   void update_published_version(int64_t version);
-  void update_checked_sys_version(int64_t version);
   void update_baseline_schema_version(int64_t version);
   int64_t get_refreshed_version() const { return ATOMIC_LOAD(&refreshed_version_); }
   int64_t get_published_version() const { return ATOMIC_LOAD(&published_version_); }

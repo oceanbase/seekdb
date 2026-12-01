@@ -25,6 +25,19 @@ namespace common
 {
 typedef ObLink QLink;
 
+template <typename Pop, typename Push>
+int pop_link_skipping_dummy(QLink *&link, QLink &dummy, Pop pop, Push push)
+{
+  int ret = OB_SUCCESS;
+  while (OB_SUCCESS == (ret = pop(link)) && link == &dummy) {
+    ret = push(link);
+  }
+  if (OB_SUCCESS != ret) {
+    link = NULL;
+  }
+  return ret;
+}
+
 static inline uint64_t faa_bounded(uint64_t *addr, uint64_t *limit_addr, uint64_t &limit)
 {
   uint64_t rr = ATOMIC_LOAD(addr);
@@ -120,14 +133,9 @@ public:
   }
   int pop(Link *&p)
   {
-    int ret = OB_SUCCESS;
-    while(OB_SUCCESS == (ret = do_pop(p)) && p == &dummy_) {
-      ret = push(p);
-    }
-    if (OB_SUCCESS != ret) {
-      p = NULL;
-    }
-    return ret;
+    return common::pop_link_skipping_dummy(p, dummy_,
+        [this](Link *&link) { return do_pop(link); },
+        [this](Link *link) { return push(link); });
   }
   int push(Link *p)
   {

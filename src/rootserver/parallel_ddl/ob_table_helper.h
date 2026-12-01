@@ -53,6 +53,8 @@ protected:
   virtual int generate_table_schema_() = 0;
   virtual int generate_aux_table_schemas_() = 0;
   virtual int generate_foreign_keys_() = 0;
+  int create_table_checked_(const ObString &ddl_stmt_str,
+                            const uint64_t replace_mock_fk_parent_table_id);
   int inner_create_table_(const ObString *ddl_stmt_str,
                           const uint64_t replace_mock_fk_parent_table_id);
   int create_schemas_(const ObString *ddl_stmt_str,

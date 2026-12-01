@@ -61,11 +61,6 @@ uint64_t ObCreateTableResolver::gen_column_id()
   return ++cur_column_id_;
 }
 
-uint64_t ObCreateTableResolver::gen_udt_set_id()
-{
-  return ++cur_udt_set_id_;
-}
-
 int64_t ObCreateTableResolver::get_primary_key_size() const
 {
   return primary_keys_.count();
@@ -1829,11 +1824,11 @@ int ObCreateTableResolver::check_max_row_data_length(const ObTableSchema &table_
       LOG_USER_ERROR(OB_ERR_TOO_LONG_COLUMN_LENGTH, column->get_column_name(), static_cast<int32_t>(OB_MAX_VARCHAR_LENGTH));
     } else if (is_lob_storage(column->get_data_type())) {
       ObLength max_length = 0;
-      max_length = ObAccuracy::MAX_ACCURACY2[0][column->get_data_type()].get_length();
+      max_length = ObAccuracy::MAX_ACCURACY[column->get_data_type()].get_length();
       if (length > max_length) {
         ret = OB_ERR_TOO_LONG_COLUMN_LENGTH;
         LOG_USER_ERROR(OB_ERR_TOO_LONG_COLUMN_LENGTH, column->get_column_name(),
-            ObAccuracy::MAX_ACCURACY2[0][column->get_data_type()].get_length());
+            ObAccuracy::MAX_ACCURACY[column->get_data_type()].get_length());
       } else {
         if (length <= 0) {  // Temporary workaround for collection types.
           if (column->is_collection()) {

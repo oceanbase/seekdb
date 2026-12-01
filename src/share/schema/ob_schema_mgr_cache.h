@@ -123,9 +123,6 @@ public:
   int get(const int64_t schema_version,
           const ObSchemaMgr *&schema_mgr,
           ObSchemaMgrHandle &handle);
-  int get_nearest(const int64_t schema_version,
-          const ObSchemaMgr *&schema_mgr,
-          ObSchemaMgrHandle &handle);
   int get_slot_info(common::ObIAllocator &allocator,
                     common::ObIArray<ObSchemaSlot> &schema_slot_infos);
   int put(ObSchemaMgr *schema_mgr,

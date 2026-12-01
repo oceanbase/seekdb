@@ -90,7 +90,6 @@ public:
   virtual int fill_rows(const int64_t group_idx, const int64_t row_count) override;
   virtual int fill_row(blocksstable::ObDatumRow &out_row) override;
   int collect_aggregated_result() override;
-  int get_agg_cell(const sql::ObExpr *expr, ObAggCell *&agg_cell);
   int can_use_index_info(const blocksstable::ObMicroIndexInfo &index_info, bool &can_agg) override;
   ObAggStoreBase *get_agg_store() override { return this; }
   // OB_INLINE void set_end() override { iter_end_flag_ = IterEndState::ITER_END; }

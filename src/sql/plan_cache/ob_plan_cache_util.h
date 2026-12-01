@@ -17,6 +17,7 @@
 #ifndef OCEANBASE_SQL_PLAN_CACHE_OB_PLAN_CACHE_UTIL_
 #define OCEANBASE_SQL_PLAN_CACHE_OB_PLAN_CACHE_UTIL_
 
+#include "lib/atomic/ob_atomic.h"
 #include "lib/container/ob_iarray.h"
 #include "lib/container/ob_se_array.h"
 #include "lib/hash_func/murmur_hash.h"
@@ -25,6 +26,7 @@
 #include "lib/string/ob_string.h"
 #include "lib/utility/ob_print_utils.h"
 #include "common/object/ob_object.h"
+#include "data_plane/access/ob_tablet_scan.h"
 #include "sql/ob_sql_define.h"
 #include "sql/ob_sql_utils.h"
 #include "sql/syntax.h"
@@ -60,6 +62,14 @@ class ObPlanCacheCtx;
 class DASRelatedTabletMap;
 
 typedef uint64_t ObCacheObjID;
+
+inline int lift_cached_runtime_schema_version(int64_t &cached_version, const int64_t new_version)
+{
+  if (new_version > cached_version) {
+    ATOMIC_STORE(&cached_version, new_version);
+  }
+  return common::OB_SUCCESS;
+}
 
 #define SERIALIZE_VERSION(arr, allocator, str)\
 do {                                      \
@@ -228,6 +238,9 @@ struct ObPCMemPctConf
   int64_t limit_pct_; // Percentage of runtime memory available to the plan cache.
   int64_t high_pct_;  // eviction high water mark percentage of plan cache memory limit
   int64_t low_pct_; // eviction low water level percentage of plan cache memory upper limit
+
+  int load_from_global_variables(common::ObIAllocator &alloc);
+  void apply_to(int64_t &mem_limit_pct, int64_t &mem_high_pct, int64_t &mem_low_pct) const;
 
   ObPCMemPctConf() : limit_pct_(common::OB_PLAN_CACHE_PERCENTAGE),
                      high_pct_(common::OB_PLAN_CACHE_EVICT_HIGH_PERCENTAGE),
@@ -428,14 +441,7 @@ struct ObTableScanStat
   int64_t block_cache_miss_cnt_;
   void reset_cache_stat()
   {
-    bf_filter_cnt_ = 0;
-    bf_access_cnt_ = 0;
-    fuse_row_cache_hit_cnt_ = 0;
-    fuse_row_cache_miss_cnt_ = 0;
-    row_cache_hit_cnt_ = 0;
-    row_cache_miss_cnt_ = 0;
-    block_cache_hit_cnt_ = 0;
-    block_cache_miss_cnt_ = 0;
+    common::reset_table_scan_cache_stats(*this);
   }
   TO_STRING_KV(K_(query_range_row_count),
                K_(indexback_row_count),

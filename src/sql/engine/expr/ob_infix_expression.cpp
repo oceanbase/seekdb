@@ -425,29 +425,6 @@ int ObInfixExpression::generate_idx_for_regexp_ops(int16_t &cur_regexp_op_count)
 }
 
 // copy && paste from ob_postfix_expression.cpp
-bool ObInfixExpression::is_equijoin_cond(int64_t &c1, int64_t &c2,
-    common::ObObjType &cmp_type, common::ObCollationType &cmp_cs_type,
-    bool &is_null_safe) const
-{
-  bool ret = false;
-  if (exprs_.count() == 3) {
-    if ((exprs_[0].get_item_type() == T_OP_EQ || exprs_[0].get_item_type() == T_OP_NSEQ)
-        && exprs_[1].get_item_type() == T_REF_COLUMN
-        && exprs_[2].get_item_type() == T_REF_COLUMN) {
-      c1 = exprs_[1].get_column();
-      c2 = exprs_[2].get_column();
-      cmp_type = exprs_[0].get_expr_operator()->get_result_type().get_calc_type();
-      cmp_cs_type = exprs_[0].get_expr_operator()->get_result_type().get_calc_collation_type();
-      if (exprs_[0].get_item_type() == T_OP_NSEQ) {
-        is_null_safe = true;
-      }
-      ret = true;
-    }
-  }
-  return ret;
-}
-
-// copy && paste from ob_postfix_expression.cpp
 int ObInfixExpression::uk_fast_project(common::ObExprCtx &expr_ctx, const common::ObNewRow &row,
     common::ObObj &result_val) const
 {

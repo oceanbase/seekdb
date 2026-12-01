@@ -67,7 +67,7 @@ int ObSetCommentHelper::lock_objects_()
   const ObDatabaseSchema *database_schema = nullptr;
   if (OB_FAIL(check_inner_stat_())) {
   } else if (OB_FAIL(lock_databases_by_obj_name_())) {
-  } else if (OB_FAIL(check_database_legitimacy_())) {
+  } else if (OB_FAIL(check_database_after_state_check_(arg_.database_name_, database_id_))) {
   } else if (OB_FAIL(lock_objects_by_name_())) {
   } else if (OB_FAIL(lock_objects_by_id_())) {
   }
@@ -103,15 +103,6 @@ int ObSetCommentHelper::lock_databases_by_obj_name_()
   return ret;
 }
 // check database not in recyclebin
-int ObSetCommentHelper::check_database_legitimacy_()
-{
-  int ret = OB_SUCCESS;
-  const ObString &database_name = arg_.database_name_;
-  if (OB_FAIL(check_inner_stat_())) {
-  } else if (OB_FAIL(ObDDLHelper::check_database_legitimacy_(database_name, database_id_))) {
-  }
-  return ret;
-}
 // lock table's name object lock (x)
 int ObSetCommentHelper::lock_objects_by_name_()
 {
@@ -301,19 +292,5 @@ int ObSetCommentHelper::construct_and_adjust_result_(int &return_ret)
       tsi_generator->get_current_version(res_.schema_version_);
     }
   }
-  return ret;
-}
-
-int ObSetCommentHelper::operation_before_commit_()
-{
-  int ret = OB_SUCCESS;
-  // do nothing
-  return ret;
-}
-
-int ObSetCommentHelper::clean_on_fail_commit_()
-{
-  int ret = OB_SUCCESS;
-  // do nothing
   return ret;
 }

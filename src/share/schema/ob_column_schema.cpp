@@ -123,10 +123,7 @@ int64_t ObColumnSchemaV2::get_convert_size() const
   if (column_ref_idxs_ != NULL) {
     convert_size += sizeof(ColumnReferenceSet);
   }
-  convert_size += extended_type_info_.count() * static_cast<int64_t>(sizeof(ObString));
-  for (int64_t i = 0; i < extended_type_info_.count(); ++i) {
-    convert_size += extended_type_info_.at(i).length() + 1;
-  }
+  convert_size += get_string_array_convert_size(extended_type_info_);
   convert_size += local_session_vars_.get_deep_copy_size();
   return convert_size;
 }
@@ -573,20 +570,14 @@ int ObColumnSchemaV2::convert_column_id(const hash::ObHashMap<uint64_t, uint64_t
 
 int ObColumnSchemaV2::serialize_extended_type_info(char *buf, const int64_t buf_len, int64_t &pos) const
 {
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(serialize_string_array(buf, buf_len, pos, extended_type_info_))) {
-  }
-  return ret;
+  return serialize_string_array(buf, buf_len, pos, extended_type_info_);
 }
 
 int ObColumnSchemaV2::deserialize_extended_type_info(const char *buf,
                                                       const int64_t data_len,
                                                       int64_t &pos)
 {
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(deserialize_string_array(buf, data_len, pos, extended_type_info_, get_allocator()))) {
-  }
-  return ret;
+  return deserialize_string_array(buf, data_len, pos, extended_type_info_, get_allocator());
 }
 
 int ObColumnSchemaV2::set_geo_type(const int32_t type_val)

@@ -36,6 +36,15 @@ enum ObSqlWorkAreaType
   MAX_TYPE
 };
 
+inline void copy_workarea_sql_id(char (&destination)[common::OB_MAX_SQL_ID_LENGTH + 1],
+                                 const char *sql_id)
+{
+  if (nullptr != sql_id) {
+    strncpy(destination, sql_id, common::OB_MAX_SQL_ID_LENGTH);
+    destination[common::OB_MAX_SQL_ID_LENGTH] = '\0';
+  }
+}
+
 class ObSqlProfileExecInfo {
 public:
   ObSqlProfileExecInfo() : dop_(-1), plan_id_(-1), exec_id_(-1),
@@ -283,10 +292,7 @@ public:
 
     void set_sql_id(const char* sql_id)
     {
-      if (nullptr != sql_id) {
-        strncpy(sql_id_, sql_id, common::OB_MAX_SQL_ID_LENGTH);
-        sql_id_[common::OB_MAX_SQL_ID_LENGTH] = '\0';
-      }
+      copy_workarea_sql_id(sql_id_, sql_id);
     }
     void set_plan_id(uint64_t plan_id) { plan_id_ = plan_id; }
     void set_operator_id(uint64_t op_id) { operator_id_ = op_id; }
@@ -411,10 +417,7 @@ public:
 
   void set_sql_id(const char* sql_id)
   {
-    if (nullptr != sql_id) {
-      strncpy(sql_id_, sql_id, common::OB_MAX_SQL_ID_LENGTH);
-      sql_id_[common::OB_MAX_SQL_ID_LENGTH] = '\0';
-    }
+    copy_workarea_sql_id(sql_id_, sql_id);
   }
 
   TO_STRING_KV(K_(sql_id), K_(plan_id), K_(sql_exec_id));

@@ -1931,12 +1931,6 @@ int ObTransformSimplifySubquery::do_trans_empty_table_subquery_as_expr(ObRawExpr
 
 int ObTransformSimplifySubquery::check_rule_bypass(const ObDMLStmt &stmt, bool &reject)
 {
-  int ret = OB_SUCCESS;
-  reject = false;
-  if (is_normal_disabled_transform(stmt)) {
-    reject = true;
-  } else if (stmt.get_subquery_expr_size() < 1) {
-    reject = true;
-  }
-  return ret;
+  reject = should_bypass_subquery_rule(stmt, 1);
+  return OB_SUCCESS;
 }

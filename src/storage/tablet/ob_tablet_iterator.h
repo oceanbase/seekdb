@@ -69,7 +69,6 @@ public:
   ObLSTabletAddrIterator(const ObLSTabletAddrIterator&) = delete;
   ObLSTabletAddrIterator &operator=(const ObLSTabletAddrIterator&) = delete;
 public:
-  int get_next_tablet_addr(ObTabletMapKey &key, ObMetaDiskAddr &addr);
   void reset() { 
     ls_tablet_service_ = nullptr; 
     idx_ = -1;

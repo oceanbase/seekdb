@@ -3118,48 +3118,6 @@ int ObESQueryParser::build_should_condition_combine(uint64_t start, uint64_t k, 
 }
 
 // build a comparison expression as a should condition
-int ObESQueryParser::build_should_condition_compare(ObReqConstExpr *msm_expr, const common::ObIArray<ObReqExpr *> &items, ObReqExpr *&should_condition)
-{
-  int ret = OB_SUCCESS;
-  uint64_t msm_val = msm_expr->get_numeric_value();
-  if (msm_val == 0 || items.count() == 0) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (msm_val > items.count()) {
-    ObReqConstExpr *tmp_ge_expr = nullptr;
-    if (OB_FAIL(ObReqConstExpr::construct_const_numeric_expr(tmp_ge_expr, alloc_, 0.0, ObIntType))) {
-    } else {
-      should_condition = tmp_ge_expr;
-    }
-  } else if (msm_val == items.count()) {
-    ObReqOpExpr *and_expr = nullptr;
-    if (OB_FAIL(ObReqOpExpr::construct_op_expr(and_expr, alloc_, T_OP_AND, items))) {
-    } else {
-      should_condition = and_expr;
-    }
-  } else {
-    ObReqOpExpr *sum_expr = NULL;
-    ObReqOpExpr *cmp_expr = NULL;
-    ObReqConstExpr *zero_const = NULL;
-    common::ObSEArray<ObReqExpr*, 4, common::ModulePageAllocator, true> params;
-    if (OB_FAIL(ObReqConstExpr::construct_const_numeric_expr(zero_const, alloc_, 0.0, ObIntType))) {
-    }
-    for (int64_t i = 0; OB_SUCC(ret) && i < items.count(); i++) {
-      ObReqExpr *group = items.at(i);
-      ObReqOpExpr *gt_zero = NULL;
-      if (OB_FAIL(ObReqOpExpr::construct_binary_op_expr(gt_zero, alloc_, T_OP_GT, group, zero_const))) {
-      } else if (OB_FAIL(params.push_back(gt_zero))) {
-      }
-    }
-    if (OB_FAIL(ret)) {
-    } else if (OB_FAIL(ObReqOpExpr::construct_op_expr(sum_expr, alloc_, T_OP_ADD, params))) {
-    } else if (OB_FAIL(ObReqOpExpr::construct_binary_op_expr(cmp_expr, alloc_, T_OP_GE, sum_expr, msm_expr))) {
-    } else {
-      should_condition = cmp_expr;
-    }
-  }
-  return ret;
-}
-
 int ObESQueryParser::handle_msm_for_sub_score(ObEsQueryInfo &query_info, ObEsQueryInfo &inner_query_info, ObReqExpr *score_expr)
 {
   int ret = OB_SUCCESS;

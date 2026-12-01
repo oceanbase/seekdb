@@ -145,25 +145,6 @@ int ObTimer::schedule(ObTimerTask &task, const int64_t delay, const bool repeate
   return ret;
 }
 
-int ObTimer::schedule_repeate_task_immediately(ObTimerTask &task, const int64_t delay)
-{
-  return schedule(task, delay, true, true);
-}
-
-int ObTimer::cancel_task(const ObTimerTask &task)
-{
-  int ret = OB_SUCCESS;
-  if (!is_inited_) {
-    ret = OB_NOT_INIT;
-    OB_LOG(WARN, "timer is not yet initialized", K(ret), K(task));
-  } else if (nullptr == timer_service_) {
-    ret = OB_ERR_NULL_VALUE;
-    OB_LOG(WARN, "timer_service is NULL", K(ret), K(task));
-  } else if (OB_FAIL(timer_service_->cancel_task(this, &task))) {
-  } else {}
-  return ret;
-}
-
 int ObTimer::wait_task(const ObTimerTask &task)
 {
   int ret = OB_SUCCESS;

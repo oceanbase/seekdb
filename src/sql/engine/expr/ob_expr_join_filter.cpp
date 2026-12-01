@@ -80,9 +80,7 @@ int ObExprJoinFilter::calc_result_typeN(ObExprResType& type,
   UNUSED(type_ctx);
   UNUSED(types_stack);
   UNUSED(param_num);
-  type.set_int32();
-  type.set_precision(DEFAULT_PRECISION_FOR_BOOL);
-  type.set_scale(DEFAULT_SCALE_FOR_INTEGER);
+  type.set_int32_bool();
   return ret;
 }
 

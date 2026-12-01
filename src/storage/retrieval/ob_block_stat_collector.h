@@ -19,7 +19,7 @@
 
 #include "storage/access/ob_table_param.h"
 #include "storage/blocksstable/ob_datum_row.h"
-#include "storage/blocksstable/index_block/ob_index_block_util.h"
+#include "data_plane/blocksstable/ob_index_block_util.h"
 
 
 namespace oceanbase

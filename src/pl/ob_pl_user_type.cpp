@@ -503,28 +503,6 @@ int ObPLCursorType::deep_copy_cursor(common::ObIAllocator &allocator,
 
 //---------- for ObRecordType ----------
 
-// int ObRecordMember::deep_copy_default_expr(const ObRecordMember &member,
-//                                            ObIAllocator &allocator,
-//                                            ObRawExprFactory &expr_factory,
-//                                            bool deep_copy_expr)
-// {
-//   UNUSED(allocator);
-//   int ret = OB_SUCCESS;
-//   // first copy the default expr, later will check need deep copy
-//   ObRawExpr *expr = member.get_default_expr();
-//   if (OB_INVALID_INDEX == member.get_default() || OB_ISNULL(member.get_default_expr())) {
-//     // do nothing
-//   } else if (deep_copy_expr && ObPLExprCopier::copy_expr(expr_factory,
-//                                                          member.get_default_expr(),
-//                                                          expr)) {
-//     LOG_WARN("copy raw expr failed", K(ret));
-//   } else {
-//     default_expr_ = 0;
-//     default_raw_expr_ = expr;
-//   }
-//   return ret;
-// }
-
 //---------- for ObRecordType ----------
 
 int ObRecordType::record_members_init(common::ObIAllocator *alloc, int64_t size)

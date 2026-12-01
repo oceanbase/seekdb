@@ -53,6 +53,7 @@ struct ObBatchEstTasks
   ObArray<AccessPath *> paths_;
   ObArray<int64_t> range_idx_;
 
+  int estimate_storage_row_count();
   bool check_result_reliable() const;
 
   TO_STRING_KV(K_(arg), K_(res));
@@ -277,7 +278,6 @@ private:
                                                  bool only_ds_basic_stat,
                                                  bool &is_success);
 
-  static int do_storage_estimation(ObBatchEstTasks &tasks);
 
   static int get_task(ObIArray<ObBatchEstTasks *>& tasks,
                       ObBatchEstTasks *&task);

@@ -102,9 +102,6 @@ public:
   const ExprItemArray &get_exprs() const { return exprs_; }
 
   OB_INLINE bool is_empty() const { return 0 == exprs_.count(); }
-  bool is_equijoin_cond(int64_t &c1, int64_t &c2,
-      common::ObObjType &cmp_type, common::ObCollationType &cmp_cs_type,
-      bool &is_null_safe) const;
 
   int uk_fast_project(common::ObExprCtx &expr_ctx, const common::ObNewRow &row,
       common::ObObj &result_val) const;

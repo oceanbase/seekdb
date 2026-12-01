@@ -153,6 +153,12 @@ int ObIDiagnoseInfoMgr::Iterator::next()
 /*
  * ObIDiagnoseInfoMgr implement
  * */
+int64_t ObIDiagnoseInfoMgr::calc_pool_memory_limit(
+    const int64_t memory_percentage, const int64_t pool_max_size)
+{
+  return std::min(lib::get_memory_budget() / 100 * memory_percentage, pool_max_size);
+}
+
 void ObIDiagnoseInfoMgr::add_compaction_info_param(char *buf, const int64_t buf_size, const char* str)
 {
   int64_t pos = strlen(buf);

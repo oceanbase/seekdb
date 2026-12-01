@@ -874,46 +874,14 @@ int ObExprColumnConv::inner_loop_for_convert_batch(const ObExpr &expr,
 }
 
 
-//TODO(yaoying.yyy):(duplicate_with_type_to_str, remove later
 int ObBaseExprColumnConv::shallow_copy_str_values(const common::ObIArray<common::ObString> &str_values)
 {
-  int ret = OB_SUCCESS;
-  str_values_.reset();
-  if (OB_UNLIKELY(str_values.count() < 1)) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(str_values_.assign(str_values))) {
-  } else {/*do nothing*/}
-  return ret;
+  return ObEnumSetInfo::shallow_copy_str_values(str_values, str_values_);
 }
 
 int ObBaseExprColumnConv::deep_copy_str_values(const ObIArray<ObString> &str_values)
 {
-  int ret = OB_SUCCESS;
-  str_values_.reset();
-  if (OB_UNLIKELY(str_values.count() < 1)) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(str_values_.reserve(str_values.count()))) {
-  } else {/*do nothing*/}
-
-  for (int64_t i = 0; OB_SUCC(ret) && i < str_values.count(); ++i) {
-    const ObString &str = str_values.at(i);
-    char *buf = NULL;
-    ObString str_tmp;
-    if (str.empty()) {
-      //just keep str_tmp empty
-    } else if (OB_UNLIKELY(NULL == (buf = static_cast<char *>(alloc_.alloc(str.length()))))) {
-      ret = common::OB_ALLOCATE_MEMORY_FAILED;
-    } else {
-      MEMCPY(buf, str.ptr(), str.length());
-      str_tmp.assign_ptr(buf, str.length());
-    }
-
-    if (OB_SUCC(ret)) {
-      if (OB_FAIL(str_values_.push_back(str_tmp))) {
-      }
-    }
-  }
-  return ret;
+  return ObEnumSetInfo::copy_str_values(alloc_, str_values, str_values_);
 }
 }//sql
 }//oceanbase

@@ -256,6 +256,24 @@ int ObPxCoordOp::inner_open()
   return ret;
 }
 
+int ObPxCoordOp::open_and_setup_loop_proc()
+{
+  int ret = ObPxCoordOp::inner_open();
+  if (OB_SUCC(ret)) {
+    ret = setup_loop_proc();
+  }
+  return ret;
+}
+
+void ObPxCoordOp::select_scheduler(ObPxMsgProc &msg_proc,
+                                   ObDfoSchedulerBasic &serial_scheduler,
+                                   ObDfoSchedulerBasic &parallel_scheduler,
+                                   bool force_parallel) const
+{
+  msg_proc.set_scheduler(!force_parallel && use_serial_scheduler_
+                         ? &serial_scheduler : &parallel_scheduler);
+}
+
 int ObPxCoordOp::setup_loop_proc()
 {
   return OB_ERR_UNEXPECTED;
@@ -662,6 +680,26 @@ void ObPxCoordOp::clear_interrupt()
     UNSET_INTERRUPTABLE(interrupt_id_);
     register_interrupted_ = false;
   }
+}
+
+int SortedPxCoordOp::receive_channel_root_dfo(ObExecContext &ctx,
+                                            ObDfo &parent,
+                                            ObPxTaskChSets &parent_ch_sets)
+{
+  int ret = OB_SUCCESS;
+  OZ(ObPxCoordOp::receive_channel_root_dfo(ctx, parent, parent_ch_sets));
+  OZ(setup_readers());
+  return ret;
+}
+
+int SortedPxCoordOp::receive_channel_root_dfo(ObExecContext &ctx,
+                                            ObDfo &parent,
+                                            dtl::ObDtlChTotalInfo &ch_info)
+{
+  int ret = OB_SUCCESS;
+  OZ(ObPxCoordOp::receive_channel_root_dfo(ctx, parent, ch_info));
+  OZ(setup_readers());
+  return ret;
 }
 
 int ObPxCoordOp::receive_channel_root_dfo(

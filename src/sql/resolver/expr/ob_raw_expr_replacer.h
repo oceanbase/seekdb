@@ -70,6 +70,11 @@ public:
                         const ObIArray<ObRawExpr *> &to_exprs);
   int add_replace_exprs(const ObIArray<std::pair<ObRawExpr *, ObRawExpr *>> &to_replace_exprs);
   int append_replace_exprs(const ObRawExprReplacer &other);
+  static int find_replacement(
+      common::hash::ObHashMap<uint64_t, uint64_t> &replacements,
+      const ObRawExpr *old_expr,
+      ObRawExpr *&new_expr,
+      bool &need_replace);
   int check_need_replace(const ObRawExpr *old_expr, ObRawExpr *&new_expr, bool &need_replace);
   bool is_existed(const ObRawExpr *target) const;
   int add_skip_expr(const ObRawExpr *target);
@@ -83,6 +88,8 @@ private:
                               const ObRawExpr *to_expr,
                               const bool overwrite,
                               bool &is_existed);
+  template <typename Expr>
+  int replace_visited_params(Expr &expr);
   int check_skip_expr(const ObRawExpr &expr, bool &skip_expr);
   // disallow copy
   DISALLOW_COPY_AND_ASSIGN(ObRawExprReplacer);

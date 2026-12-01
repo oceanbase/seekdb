@@ -2686,6 +2686,11 @@ bool ObCreateTabletInfo::is_valid() const
   return is_valid;
 }
 
+bool ObCreateTabletInfo::is_bind_hidden_tablets() const
+{
+  return tablet_ids_.count() >= 1 && !is_contain(tablet_ids_, data_tablet_id_) && is_create_bind_hidden_tablets_;
+}
+
 void ObCreateTabletInfo::reset()
 {
   tablet_ids_.reset();
@@ -3022,14 +3027,6 @@ int ObInitRuntimeConfigArg::assign(const ObInitRuntimeConfigArg &other)
   return ret;
 }
 
-
-int ObInitRuntimeConfigArg::add_config(const ObRuntimeConfigArg &arg)
-{
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(configs_.push_back(arg))) {
-  }
-  return ret;
-}
 
 OB_SERIALIZE_MEMBER(ObInitRuntimeConfigRes, ret_);
 

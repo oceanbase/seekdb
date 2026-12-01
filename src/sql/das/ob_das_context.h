@@ -155,7 +155,6 @@ public:
   // Successful cleanup and unrelated errors must not erase a retry error.
   void record_access_error(int err_no);
   int build_related_tablet_accesses(DASRuntimeTabletAccess &tablet_access);
-  int build_related_table_accesses(DASRuntimeTableAccess &table_access);
   int rebuild_tablet_access_links();
   const GroupParamArray* get_group_params() { return group_params_; }
   int64_t get_current_group_id() const { return current_group_id_; }

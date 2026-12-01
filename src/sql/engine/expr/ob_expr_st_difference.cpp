@@ -41,20 +41,7 @@ int ObExprSTDifference::calc_result_type2(ObExprResType &type, ObExprResType &ty
     ObExprResType &type2, common::ObExprTypeCtx &type_ctx) const
 {
   UNUSED(type_ctx);
-  INIT_SUCC(ret);
-  if (type1.get_type() == ObNullType) {
-  } else if (!ob_is_geometry(type1.get_type()) && !ob_is_string_type(type1.get_type())) {
-    type1.set_calc_type(ObVarcharType);
-    type1.set_calc_collation_type(CS_TYPE_BINARY);
-  }
-  if (type2.get_type() == ObNullType) {
-  } else if (!ob_is_geometry(type2.get_type()) && !ob_is_string_type(type2.get_type())) {
-    type2.set_calc_type(ObVarcharType);
-    type2.set_calc_collation_type(CS_TYPE_BINARY);
-  }
-  type.set_geometry();
-  type.set_length((ObAccuracy::DDL_DEFAULT_ACCURACY[ObGeometryType]).get_length());
-  return ret;
+  return ObGeoExprUtils::calc_binary_geometry_result_type(type, type1, type2);
 }
 
 int ObExprSTDifference::process_input_geometry(const ObExpr &expr, ObEvalCtx &ctx,

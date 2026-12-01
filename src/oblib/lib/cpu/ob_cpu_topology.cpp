@@ -72,7 +72,6 @@ static bool cpu_haveOSXSAVE();
 static bool cpu_have_sse42();
 static bool cpu_have_avx();
 static bool cpu_have_avx2();
-static bool cpu_have_avxf();
 static bool cpu_have_avx512bw();
 static bool cpu_have_neon();
 

@@ -44,6 +44,7 @@ class ObLobMacroBlockWriter
 public:
   ObLobMacroBlockWriter();
   ~ObLobMacroBlockWriter();
+  static void free_heap_writer(ObLobMacroBlockWriter *&writer);
   int init(const ObWriteMacroParam &param,
            const ObTabletID &data_tablet_id,
            const blocksstable::ObMacroDataSeq &start_sequence);

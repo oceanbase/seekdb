@@ -666,18 +666,6 @@ int ObCoreTableProxy::replace_row(const ObIArray<UpdateCell> &cells, int64_t &af
   return ret;
 }
 
-int ObCoreTableProxy::incremental_update_row(const ObIArray<UpdateCell> &cells, int64_t &affected_rows)
-{
-  int ret = OB_SUCCESS;
-  const bool insert = false;
-  if (!is_valid() || cells.count() <= 0) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(incremental_update(cells, insert, affected_rows))) {
-  }
-
-  return ret;
-}
-
 int ObCoreTableProxy::incremental_replace_row(const ObIArray<UpdateCell> &cells, int64_t &affected_rows)
 {
   int ret = OB_SUCCESS;

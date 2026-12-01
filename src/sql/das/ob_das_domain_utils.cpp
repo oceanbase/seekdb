@@ -1128,16 +1128,6 @@ int ObFTDMLIterator::scan_ft_word_rows(const ObChunkDatumStore::StoredRow *store
         bool need_check_tx_active = true;
         if (OB_NOT_NULL(doc_word_info_) && doc_word_info_->snapshot_.tx_id().is_valid()) {
           const transaction::ObTransID &tx_id = doc_word_info_->snapshot_.tx_id();
-          //data_plane::ObITransactionService *txs = data_plane::query_transaction_service();
-          //bool is_tx_active = true;
-          //if (OB_NOT_NULL(txs)) {
-          //  if (OB_FAIL(txs->is_tx_active(tx_id, is_tx_active))) {
-          //    LOG_WARN("fail to check if tx is active", K(ret), K(tx_id));
-          //  } else if (!is_tx_active) {
-          //    need_check_tx_active = false;
-          //    LOG_WARN("tx is aborted, skip this check.", K(tx_id));
-          //  }
-          //}
         }
 
         if (OB_SUCC(ret) && need_check_tx_active) {

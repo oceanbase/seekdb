@@ -168,7 +168,6 @@ public:
   // msg processor callback
   int on_sqc_finish_msg(ObExecContext &ctx, const ObPxFinishSqcResultMsg &pkt);
   int on_eof_row(ObExecContext &ctx);
-  int on_sqc_init_fail(ObDfo &dfo, ObPxSqcMeta &sqc);
   int on_interrupted(ObExecContext &ctx, const common::ObInterruptCode &pkt);
   // Begin Datahub processing
   // Don't need to process datahub message in terminate message processor
@@ -197,7 +196,6 @@ public:
   int on_sqc_init_msg(ObExecContext &ctx, const ObPxInitSqcResultMsg &pkt);
   int on_sqc_finish_msg(ObExecContext &ctx, const ObPxFinishSqcResultMsg &pkt);
   int on_eof_row(ObExecContext &ctx);
-  int on_sqc_init_fail(ObDfo &dfo, ObPxSqcMeta &sqc);
   int on_interrupted(ObExecContext &ctx, const common::ObInterruptCode &pkt);
   int startup_msg_loop(ObExecContext &ctx);
   int on_process_end(ObExecContext &ctx);

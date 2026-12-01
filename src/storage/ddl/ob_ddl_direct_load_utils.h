@@ -38,12 +38,6 @@ static bool need_process_vec_index(const ObIndexType & index_type)
   static ObDirectLoadType ddl_get_direct_load_type();
   static int generate_merge_param(const ObTabletDDLCompleteArg &arg, ObDDLTableMergeDagParam &merge_param);
   static int generate_merge_param(const ObTabletDDLCompleteMdsUserData &data, ObTablet &tablet, ObDDLTableMergeDagParam &merge_param);
-  static int is_ddl_need_major_merge(const ObTablet &tablet, bool &ddl_need_merging);
-  static int prepare_schema_item_for_vec_idx_data(ObSchemaGetterGuard &schema_guard,
-                                                  const ObTableSchema *table_schema,
-                                                  const ObTableSchema *&data_table_schema,
-                                                  ObIAllocator &allocator,
-                                                  ObTableSchemaItem &schema_item);
 };
 } // namespace storage
 } // namespace oceanbaes

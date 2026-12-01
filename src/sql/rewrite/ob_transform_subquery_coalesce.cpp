@@ -185,11 +185,7 @@ int ObTransformSubqueryCoalesce::get_same_classify_exprs(ObIArray<ObRawExpr *> &
 
 int ObTransformSubqueryCoalesce::adjust_transform_types(uint64_t &transform_types)
 {
-  int ret = OB_SUCCESS;
-  if(cost_based_trans_tried_) {
-    transform_types &= (~(1 << transformer_type_));
-  }
-  return ret;
+  return disable_after_cost_based_attempt(transform_types);
 }
 
 int ObTransformSubqueryCoalesce::classify_conditions(ObIArray<ObRawExpr *> &conditions,
@@ -714,15 +710,6 @@ int ObTransformSubqueryCoalesce::compare_any_all_subqueries(ObDMLStmt *stmt,
       OPT_TRACE("all stmt contain any stmt, will coalesce");
     }
   } else if (can_coalesce && relation == QUERY_LEFT_SUBSET) {
-    // is_used = true;
-    // if (OB_FAIL(trans_params.push_back(param))) {
-    //   LOG_WARN("failed to push back transform param", K(ret));
-    // } else if (OB_FAIL(add_coalesce_stmt(first_query_ref->get_ref_stmt(), 
-    //                                      second_query_ref->get_ref_stmt()))) {
-    //   LOG_WARN("failed to add coalesce stmts", K(ret));
-    // } else {
-    //   OPT_TRACE("any stmt contain all stmt, will coalesce");
-    // }
   } else {
     OPT_TRACE("stmt not contain each other, will not coalesce");
   }
@@ -2043,7 +2030,7 @@ int ObTransformSubqueryCoalesce::construct_transform_hint(ObDMLStmt &stmt, void 
       OB_ISNULL(all_subqueries)) {
     ret = OB_ERR_UNEXPECTED;
   } else if (OB_FAIL(ObQueryHint::create_hint(ctx_->allocator_, T_COALESCE_SQ, hint))) {
-  } else if (OB_FAIL(sort_coalesce_stmts(*all_subqueries))) {
+  } else if (OB_FAIL(ObTransformUtils::sort_stmt_groups(*all_subqueries))) {
   } else {
     bool use_hint = false;
     const ObCoalesceSqHint *myhint = static_cast<const ObCoalesceSqHint*>(get_hint(stmt.get_stmt_hint()));
@@ -2064,7 +2051,7 @@ int ObTransformSubqueryCoalesce::construct_transform_hint(ObDMLStmt &stmt, void 
         }
       }
       if (OB_FAIL(ret)) {
-      } else if (OB_FAIL(hint->add_qb_name_list(qb_names))) {
+      } else if (OB_FAIL(hint->get_qb_name_list().push_back(qb_names))) {
       } else if (NULL != myhint && (myhint->get_qb_name_list().count() == 0 || 
                                     myhint->enable_coalesce_sq(qb_names.qb_names_))) {
         use_hint = true;
@@ -2186,61 +2173,8 @@ int ObTransformSubqueryCoalesce::add_coalesce_stmts(const ObIArray<ObSelectStmt*
   return ret;
 }
 
-int ObTransformSubqueryCoalesce::sort_coalesce_stmts(Ob2DArray<CoalesceStmts *> &coalesce_stmts)
-{
-  int ret = OB_SUCCESS;
-  ObSEArray<std::pair<int, int>, 4> index_map;
-  Ob2DArray<CoalesceStmts *> new_stmts;
-  auto cmp_func1 = [](ObSelectStmt* l_stmt, ObSelectStmt* r_stmt){
-    if (OB_ISNULL(l_stmt) || OB_ISNULL(r_stmt)) {
-      return false;
-    } else {
-      return l_stmt->get_stmt_id() < r_stmt->get_stmt_id();
-    }
-  };
-  auto cmp_func2 = [](std::pair<int,int> &lhs, std::pair<int,int> &rhs){
-    return lhs.second < rhs.second;
-  };
-  for (int64_t i = 0; OB_SUCC(ret) && i < coalesce_stmts.count(); ++i) {
-    CoalesceStmts *subqueries = coalesce_stmts.at(i);
-    if (OB_ISNULL(subqueries)) {
-      ret = OB_ERR_UNEXPECTED;
-    } else {
-      lib::ob_sort(subqueries->begin(), subqueries->end(), cmp_func1);
-    }
-  }
-  for (int64_t i = 0; OB_SUCC(ret) && i < coalesce_stmts.count(); ++i) {
-    CoalesceStmts *subqueries = coalesce_stmts.at(i);
-    if (OB_ISNULL(subqueries)) {
-      ret = OB_ERR_UNEXPECTED;
-    } else if (subqueries->empty() || OB_ISNULL(subqueries->at(0))) {
-      ret = OB_ERR_UNEXPECTED;
-    } else if (OB_FAIL(index_map.push_back(std::pair<int,int>(i, subqueries->at(0)->get_stmt_id())))) {
-    }
-  }
-  lib::ob_sort(index_map.begin(), index_map.end(), cmp_func2);
-  for (int64_t i = 0; OB_SUCC(ret) && i < index_map.count(); ++i) {
-    int index = index_map.at(i).first;
-    if (index < 0 || index >= coalesce_stmts.count()) {
-      ret = OB_ERR_UNEXPECTED;
-    } else if (OB_FAIL(new_stmts.push_back(coalesce_stmts.at(index)))) {
-    }
-  }
-  if (OB_SUCC(ret)) {
-    if (OB_FAIL(coalesce_stmts.assign(new_stmts))) {
-    }
-  }
-  return ret;
-}
-
 int ObTransformSubqueryCoalesce::check_rule_bypass(const ObDMLStmt &stmt, bool &reject)
 {
-  int ret = OB_SUCCESS;
-  reject = false;
-  if (is_normal_disabled_transform(stmt)) {
-    reject = true;
-  } else if (stmt.get_subquery_expr_size() < 2) {
-    reject = true;
-  }
-  return ret;
+  reject = should_bypass_subquery_rule(stmt, 2);
+  return OB_SUCCESS;
 }

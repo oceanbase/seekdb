@@ -302,11 +302,9 @@ public:
   void reuse();
   int reserve(const int64_t capacity, const bool keep_data = false);
   int deep_copy(const ObDatumRow &src, common::ObIAllocator &allocator);
-  int from_store_row(const storage::ObStoreRow &store_row);
   int shallow_copy(const ObDatumRow &other);
   bool operator==(const ObDatumRow &other) const;
 
-  int is_datums_changed(const ObDatumRow &other, bool &is_changed) const;
   int copy_attributes_except_datums(const ObDatumRow &other);
   OB_INLINE int64_t get_capacity() const { return datum_buffer_.get_capacity(); }
   OB_INLINE int64_t get_column_count() const { return count_; }

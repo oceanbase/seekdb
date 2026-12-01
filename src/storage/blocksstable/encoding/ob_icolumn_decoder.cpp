@@ -232,6 +232,7 @@ int ObIColumnDecoder::get_null_count_from_var_column(
 }
 
 int ObIColumnDecoder::get_null_count_from_extend_value(
+    const bool inited,
     const ObColumnDecoderCtx &ctx,
     const ObIRowIndex* row_index,
     const int32_t *row_ids,
@@ -240,6 +241,9 @@ int ObIColumnDecoder::get_null_count_from_extend_value(
     int64_t &null_count) const
 {
   int ret = OB_SUCCESS;
+  if (OB_UNLIKELY(!inited)) {
+    return OB_NOT_INIT;
+  }
   null_count = 0;
   const unsigned char *col_data = reinterpret_cast<const unsigned char *>(meta_data_);
   if (ctx.has_extend_value()) {

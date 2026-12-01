@@ -47,7 +47,7 @@ int ObUpdateIndexStatusHelper::lock_objects_()
 {
   int ret = OB_SUCCESS;
   if (OB_FAIL(check_inner_stat_())) {
-  } else if (OB_FAIL(lock_database_by_obj_name_())) {
+  } else if (OB_FAIL(lock_shared_database_by_name_(arg_.database_name_))) {
   } else if (OB_FAIL(schema_guard_wrapper_.get_database_id(arg_.database_name_, database_id_))) {
   } else if (OB_UNLIKELY(OB_INVALID_ID == database_id_)) {
     ret = OB_ERR_PARALLEL_DDL_CONFLICT;
@@ -60,17 +60,6 @@ int ObUpdateIndexStatusHelper::lock_objects_()
   } else if (OB_FAIL(lock_existed_objects_by_id_())) {
   }
   RS_TRACE(lock_objects);
-  return ret;
-}
-
-int ObUpdateIndexStatusHelper::lock_database_by_obj_name_()
-{
-  int ret = OB_SUCCESS;
-  const ObString &database_name = arg_.database_name_;
-  if (OB_FAIL(check_inner_stat_())) {
-  } else if (OB_FAIL(add_lock_object_by_database_name_(database_name, transaction::tablelock::SHARE))) {
-  } else if (OB_FAIL(lock_databases_by_name_())) {
-  }
   return ret;
 }
 
@@ -168,20 +157,6 @@ int ObUpdateIndexStatusHelper::init_()
 {
   int ret = OB_SUCCESS;
   parallel_ddl_type_ = "[parallel update index status]";
-  return ret;
-}
-
-int ObUpdateIndexStatusHelper::operation_before_commit_()
-{
-  int ret = OB_SUCCESS;
-  // do nothing
-  return ret;
-}
-
-int ObUpdateIndexStatusHelper::clean_on_fail_commit_()
-{
-  int ret = OB_SUCCESS;
-  // do nothing
   return ret;
 }
 

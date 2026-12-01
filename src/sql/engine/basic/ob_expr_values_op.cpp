@@ -160,14 +160,6 @@ int ObExprValuesOp::inner_get_next_row()
   return ret;
 }
 
-void ObExprValuesOp::update_src_meta(ObDatumMeta &src_meta, const ObObjMeta &src_obj_meta, const ObAccuracy &src_obj_acc)
-{
-  src_meta.type_ = src_obj_meta.get_type();
-  src_meta.cs_type_ = src_obj_meta.get_collation_type();
-  src_meta.scale_ = src_obj_acc.get_scale();
-  src_meta.precision_ = src_obj_acc.get_precision();
-}
-
 int ObExprValuesOp::get_real_batch_obj_type(ObDatumMeta &src_meta,
                                             ObObjMeta &src_obj_meta,
                                             ObExpr *src_expr,
@@ -194,13 +186,13 @@ int ObExprValuesOp::get_real_batch_obj_type(ObDatumMeta &src_meta,
       } else {
         src_obj_meta = array_obj->data_[group_idx].meta_;
         const ObAccuracy &src_obj_acc = array_obj->data_[group_idx].get_accuracy();
-        update_src_meta(src_meta, src_obj_meta, src_obj_acc);
+        src_meta.assign_from_obj(src_obj_meta, src_obj_acc);
       }
     } else {
       // If not the is_ext_sql_array parameter
       src_obj_meta = plan_ctx->get_param_store().at(param_idx).meta_;
       const ObAccuracy &src_obj_acc = plan_ctx->get_param_store().at(param_idx).get_accuracy();
-      update_src_meta(src_meta, src_obj_meta, src_obj_acc);
+      src_meta.assign_from_obj(src_obj_meta, src_obj_acc);
     }
   }
   return ret;
@@ -311,7 +303,7 @@ OB_INLINE int ObExprValuesOp::calc_next_row()
             src_obj_meta = plan_ctx->get_param_store().at(param_idx).meta_;
             const ObAccuracy &src_obj_acc =
               plan_ctx->get_param_store().at(param_idx).get_accuracy();
-            update_src_meta(src_meta, src_obj_meta, src_obj_acc);
+            src_meta.assign_from_obj(src_obj_meta, src_obj_acc);
           }
         }
       }

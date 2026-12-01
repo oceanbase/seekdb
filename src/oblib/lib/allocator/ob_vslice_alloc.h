@@ -17,6 +17,7 @@
 #ifndef OCEANBASE_ALLOCATOR_OB_VSLICE_ALLOC_H_
 #define OCEANBASE_ALLOCATOR_OB_VSLICE_ALLOC_H_
 
+#include <algorithm>
 #include "lib/allocator/ob_block_alloc_mgr.h"
 #include "lib/allocator/ob_slice_alloc.h"
 #include "lib/lock/ob_spin_lock.h"
@@ -128,11 +129,7 @@ public:
     purge_extra_cached_block(0);
   }
   void set_nway(int nway) {
-    if (nway <= 0) {
-      nway = 1;
-    } else if (nway > MAX_ARENA_NUM) {
-      nway = MAX_ARENA_NUM;
-    }
+    nway = std::clamp(nway, 1, static_cast<int>(MAX_ARENA_NUM));
     ATOMIC_STORE(&nway_,  nway);
     purge_extra_cached_block(nway);
   }

@@ -30,6 +30,22 @@ namespace blocksstable
 }
 namespace tmp_file
 {
+
+template <typename CacheValue>
+int assign_tmp_file_cache_handle(
+    common::ObKVCacheHandle &handle, CacheValue *&value,
+    const common::ObKVCacheHandle &other_handle, CacheValue *const &other_value)
+{
+  int ret = OB_SUCCESS;
+  if (OB_FAIL(handle.assign(other_handle))) {
+    COMMON_LOG(WARN, "failed to assign handle", K(ret));
+    value = nullptr;
+  } else {
+    value = other_value;
+  }
+  return ret;
+}
+
 class ObTmpPageCacheReadInfo;
 
 class ObTmpBlockCacheKey final : public common::ObIKVCacheKey
@@ -82,14 +98,7 @@ public:
   }
   int assign(const ObTmpBlockValueHandle& other)
   {
-    int ret = OB_SUCCESS;
-    if (OB_FAIL(this->handle_.assign(other.handle_))) {
-      COMMON_LOG(WARN, "failed to assign handle", K(ret));
-      this->value_ = nullptr;
-    } else {
-      this->value_ = other.value_;
-    }
-    return ret;
+    return assign_tmp_file_cache_handle(handle_, value_, other.handle_, other.value_);
   }
   bool is_valid() const { return NULL != value_ && handle_.is_valid(); }
   void reset()
@@ -182,14 +191,7 @@ public:
   }
   int assign(const ObTmpPageValueHandle& other)
   {
-    int ret = OB_SUCCESS;
-    if (OB_FAIL(this->handle_.assign(other.handle_))) {
-      COMMON_LOG(WARN, "failed to assign handle", K(ret));
-      this->value_ = nullptr;
-    } else {
-      this->value_ = other.value_;
-    }
-    return ret;
+    return assign_tmp_file_cache_handle(handle_, value_, other.handle_, other.value_);
   }
   TO_STRING_KV(KP(value_), K(handle_));
   ObTmpPageCacheValue *value_;

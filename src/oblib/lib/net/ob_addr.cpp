@@ -97,11 +97,6 @@ int ObAddr::parse_from_string(const ObString &str)
   return ret;
 }
 
-int ObAddr::parse_from_cstring(const char *ipport)
-{
-  return parse_from_string(ObString::make_string(ipport));
-}
-
 bool ObAddr::set_ipv6_addr(const void *buff, const int32_t port)
 {
   bool ret = false;
@@ -381,12 +376,6 @@ bool ObAddr::operator >(const ObAddr &rv) const
   return compare_refactored(rv) > 0;
 }
 
-bool ObAddr::is_equal_except_port(const ObAddr &rv) const
-{
-  return version_ == rv.version_
-      && 0 == MEMCMP(&ip_, &rv.ip_, sizeof (rv.ip_));
-}
-
 
 uint64_t ObAddr::get_ipv6_high() const
 {
@@ -404,11 +393,6 @@ void ObAddr::set_max()
 {
   port_ = UINT32_MAX;
   memset(&ip_, 0xff, sizeof (ip_));
-}
-
-void ObAddr::set_port(int32_t port)
-{
-  port_ = port;
 }
 
 OB_DEF_SERIALIZE(ObAddr)

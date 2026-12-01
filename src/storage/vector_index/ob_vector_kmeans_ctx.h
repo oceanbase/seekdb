@@ -226,7 +226,6 @@ public:
            ObVectorNormalizeInfo *norm_info = nullptr,
            const int64_t pq_m_size = 1) override;
   virtual int build();
-  int get_kmeans_algo(ObKmeansAlgo *&algo);
   int64_t get_centers_count() const;
   int64_t get_centers_dim() const;
   int get_center(const int64_t pos, float *&center_vector) override;

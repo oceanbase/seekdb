@@ -124,15 +124,6 @@ public:
       common::ObArenaAllocator &allocator,
       const ObTabletAutoincSeq &auto_inc_seq,
       ObTabletMdsData &mds_data);
-  static int build_mds_data(
-    common::ObArenaAllocator &allocator,
-    const ObTabletAutoincSeq &auto_inc_seq,
-    const ObTabletTxMultiSourceDataUnit &tx_data,
-    const share::SCN &create_commit_scn,
-    const ObTabletBindingInfo &ddl_data,
-    const share::SCN &clog_checkpoint_scn,
-    const compaction::ObMediumCompactionInfoList &info_list,
-    ObTabletMdsData &mds_data);
 private:
   void reset(common::ObIAllocator &allocator);
   int set_tablet_status(
@@ -152,15 +143,6 @@ private:
       const ObTabletComplexAddr<ObTabletDumpedMediumInfo> &src_addr,
       const int64_t finish_medium_scn,
       ObTabletComplexAddr<ObTabletDumpedMediumInfo> &dst_addr);
-  static int init_single_complex_addr_and_extra_info(
-      common::ObIAllocator &allocator,
-      const ObTabletComplexAddr<ObTabletDumpedMediumInfo> &src_addr,
-      const compaction::ObExtraMediumInfo &src_addr_extra_info,
-      const ObTabletDumpedMediumInfo &src_data,
-      const compaction::ObExtraMediumInfo &src_data_extra_info,
-      const int64_t finish_medium_scn,
-      ObTabletComplexAddr<ObTabletDumpedMediumInfo> &dst_addr,
-      compaction::ObExtraMediumInfo &dst_extra_info);
   static int init_single_complex_addr(
       common::ObIAllocator &allocator,
       const ObTabletComplexAddr<mds::MdsDumpKV> &mds_table_data,
@@ -182,11 +164,6 @@ private:
       const ObMetaDiskAddr &addr,
       ARRAY_STRUCT &input_array_struct,
       common::ObIArray<ITEM*> &array);
-  static int copy_medium_info_list(
-      const int64_t finish_medium_scn,
-      const ObTabletDumpedMediumInfo &input_medium_info_list1,
-      const ObTabletDumpedMediumInfo &input_medium_info_list2,
-      ObTabletDumpedMediumInfo &medium_info_list);
   template <typename T>
   static int update_user_data_from_complex_addr(
       const ObTabletComplexAddr<mds::MdsDumpKV> &complex_addr,

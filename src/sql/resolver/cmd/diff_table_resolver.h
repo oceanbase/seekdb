@@ -37,14 +37,6 @@ private:
   int resolve_table_names_(const peg::DiffTableDefinition &syntax,
                            common::ObString &cur_table_name, common::ObString &cur_db_name,
                            common::ObString &inc_table_name, common::ObString &inc_db_name);
-  int get_table_schemas_(const common::ObString &cur_db_name, const common::ObString &cur_table_name,
-                         const common::ObString &inc_db_name, const common::ObString &inc_table_name,
-                         const share::schema::ObTableSchema *&cur_schema,
-                         const share::schema::ObTableSchema *&inc_schema);
-  int collect_and_validate_columns_(const share::schema::ObTableSchema *cur_schema,
-                                    const share::schema::ObTableSchema *inc_schema,
-                                    common::ObIArray<common::ObString> &pk_cols,
-                                    common::ObIArray<common::ObString> &val_cols);
   int build_diff_sql_(const common::ObString &cur_db_name, const common::ObString &cur_table_name,
                       const common::ObString &inc_db_name, const common::ObString &inc_table_name,
                       const common::ObIArray<common::ObString> &pk_cols,

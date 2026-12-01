@@ -58,8 +58,7 @@ int ObMergeDistinctOp::inner_rescan()
 {
   int ret = OB_SUCCESS;
   first_got_row_ = true;
-  last_row_.reset();
-  alloc_.reset();
+  last_row_.reset_with_arena(alloc_);
   if (OB_FAIL(ObOperator::inner_rescan())) {
   }
   return ret;
@@ -234,16 +233,14 @@ int ObMergeDistinctOp::deduplicate_for_batch(bool has_last, const ObBatchRows *c
 
 void ObMergeDistinctOp::destroy()
 {
-  last_row_.reset();
-  alloc_.reset();
+  last_row_.reset_with_arena(alloc_);
   ObOperator::destroy();
 }
 
 int ObMergeDistinctOp::inner_close()
 {
   int ret = OB_SUCCESS;
-  last_row_.reset();
-  alloc_.reset();
+  last_row_.reset_with_arena(alloc_);
   if (OB_FAIL(ObOperator::inner_close())) {
   }
   return ret;

@@ -125,7 +125,6 @@ public:
   { return last_; }
   ObIMicroBlockReader *get_reader() const
   { return reader_; }
-  int get_next_border_rows(const ObDatumRowkey &rowkey);
   OB_INLINE bool can_blockscan() const
   { return can_blockscan_ && can_ignore_multi_version_; }
   OB_INLINE bool is_filter_applied() const
@@ -148,6 +147,9 @@ public:
   VIRTUAL_TO_STRING_KV(K_(is_left_border), K_(is_right_border), K_(can_ignore_multi_version), K_(use_private_bitmap),
                        K_(can_blockscan), K_(is_filter_applied), K_(current), K_(start), K_(last), K_(step));
 protected:
+  int init_scan(const storage::ObTableIterParam &param,
+                          storage::ObTableAccessContext &context,
+                          const ObSSTable *sstable);
   virtual int inner_get_next_row(const ObDatumRow *&row);
   int set_reader(const ObRowStoreType store_type);
   int set_base_scan_param(const bool is_left_bound_block,
@@ -211,10 +213,6 @@ public:
     : ObIMicroBlockRowScanner(allocator)
   {}
   virtual ~ObMicroBlockRowDirectScanner() {}
-  virtual int init(
-      const storage::ObTableIterParam &param,
-      storage::ObTableAccessContext &context,
-      const blocksstable::ObSSTable *sstable) override final;
   virtual int open(
       const MacroBlockId &macro_id,
       const ObMicroBlockData &block_data,
@@ -230,10 +228,6 @@ public:
     : ObIMicroBlockRowScanner(allocator)
   {}
   virtual ~ObMicroBlockRowScanner() {}
-  virtual int init(
-      const storage::ObTableIterParam &param,
-      storage::ObTableAccessContext &context,
-      const blocksstable::ObSSTable *sstable) override final;
   virtual int open(
       const MacroBlockId &macro_id,
       const ObMicroBlockData &block_data,

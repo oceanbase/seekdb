@@ -144,12 +144,7 @@ int ObUndoStatusList::deserialize_(const char *buf,
 int64_t ObUndoStatusList::get_serialize_size() const
 {
   SpinRLockGuard guard(lock_);
-  int64_t data_len = get_serialize_size_();
-  int64_t len = 0;
-  len += serialization::encoded_length_vi64(UNIS_VERSION);
-  len += serialization::encoded_length_vi64(data_len);
-  len += data_len;
-  return len;
+  return serialization::encoded_length_versioned_record(UNIS_VERSION, get_serialize_size_());
 }
 
 int64_t ObUndoStatusList::get_serialize_size_() const
@@ -300,12 +295,7 @@ int ObTxData::serialize_(char *buf, const int64_t buf_len, int64_t &pos) const
 
 int64_t ObTxData::get_serialize_size() const
 {
-  int64_t data_len = get_serialize_size_();
-  int64_t len = 0;
-  len += serialization::encoded_length_vi64(UNIS_VERSION);
-  len += serialization::encoded_length_vi64(data_len);
-  len += data_len;
-  return len;
+  return serialization::encoded_length_versioned_record(UNIS_VERSION, get_serialize_size_());
 }
 
 int64_t ObTxData::get_serialize_size_() const
@@ -573,68 +563,6 @@ int ObTxData::merge_undo_actions_(ObTxDataTable *tx_data_table,
   }
 
   return ret;
-}
-
-bool ObTxData::equals_(ObTxData &rhs)
-{
-  bool bool_ret = true;
-  if (tx_id_ != rhs.tx_id_) {
-    bool_ret = false;
-    STORAGE_LOG(INFO, "tx_id is not equal.");
-  } else if (state_ != rhs.state_) {
-    bool_ret = false;
-    STORAGE_LOG(INFO, "state is not equal.");
-  } else if (commit_version_ != rhs.commit_version_) {
-    bool_ret = false;
-    STORAGE_LOG(INFO, "commit_version is not equal.");
-  } else if (start_scn_ != rhs.start_scn_) {
-    bool_ret = false;
-    STORAGE_LOG(INFO, "start_scn is not equal.");
-  } else if (end_scn_ != rhs.end_scn_) {
-    bool_ret = false;
-    STORAGE_LOG(INFO, "end_scn is not equal.");
-  } else {
-    ObUndoStatusNode *l_node = NULL;
-    if (op_guard_.is_valid()) {
-      l_node = op_guard_->get_undo_status_list().head_;
-    }
-    ObUndoStatusNode *r_node = NULL;
-    if (rhs.op_guard_.is_valid()) {
-      r_node = rhs.op_guard_->get_undo_status_list().head_;
-    }
-
-    while ((nullptr != l_node) && (nullptr != r_node)) {
-      if (l_node->size_ != r_node->size_) {
-        bool_ret = false;
-        break;
-      }
-      for (int i = 0; i < l_node->size_; i++) {
-        if ((l_node->undo_actions_[i].undo_from_ != r_node->undo_actions_[i].undo_from_)
-            || (l_node->undo_actions_[i].undo_to_ != r_node->undo_actions_[i].undo_to_)) {
-          bool_ret = false;
-          break;
-        }
-      }
-
-      if (false == bool_ret) {
-        break;
-      } else {
-        l_node = l_node->next_;
-        r_node = r_node->next_;
-      }
-    }
-
-    if (true == bool_ret) {
-      if (nullptr != l_node || nullptr != r_node) {
-        bool_ret = false;
-      }
-    }
-    if (false == bool_ret) {
-      STORAGE_LOG(INFO, "undo status is not equal.");
-    }
-  }
-
-  return bool_ret;
 }
 
 void ObTxData::print_to_stderr(const ObTxData &tx_data)

@@ -706,7 +706,6 @@ protected:
   int init_schema_struct();
   int init_runtime_basic_schema();
 
-  int destroy_schema_struct();
 
   bool need_construct_aux_infos_(const ObTableSchema &table_schema);
   int construct_aux_infos_(

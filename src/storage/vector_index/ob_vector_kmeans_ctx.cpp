@@ -425,20 +425,6 @@ int ObSingleKmeansExecutor::build()
   return ret;
 }
 
-int ObSingleKmeansExecutor::get_kmeans_algo(ObKmeansAlgo *&algo)
-{
-  int ret = OB_SUCCESS;
-  if (IS_NOT_INIT) {
-    ret = OB_NOT_INIT;
-    SHARE_LOG(WARN, "kmeans ctx is not inited", K(ret));
-  } else if (OB_ISNULL(algo_)) {
-    ret = OB_ERR_NULL_VALUE;
-  } else {
-    algo = algo_;
-  }
-  return ret;
-}
-
 int64_t ObSingleKmeansExecutor::get_centers_count() const
 {
   int64_t i_ret = 0;

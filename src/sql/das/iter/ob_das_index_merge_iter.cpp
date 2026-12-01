@@ -31,17 +31,11 @@ int ObDASIndexMergeIter::IndexMergeRowStore::init(common::ObIAllocator &allocato
   int ret = OB_SUCCESS;
   if (OB_ISNULL(exprs) || OB_ISNULL(eval_ctx)) {
     ret = OB_ERR_UNEXPECTED;
-  } else if (OB_ISNULL(store_rows_ =
-      static_cast<LastDASStoreRow*>(allocator.alloc(max_size * sizeof(LastDASStoreRow))))) {
-    ret = OB_ALLOCATE_MEMORY_FAILED;
+  } else if (OB_FAIL(LastDASStoreRow::init_rows(allocator, max_size, store_rows_))) {
   } else {
     exprs_ = exprs;
     eval_ctx_ = eval_ctx;
     max_size_ = max_size;
-    for (int64_t i = 0; i < max_size_; i++) {
-      new (store_rows_ + i) LastDASStoreRow(allocator);
-      store_rows_[i].reuse_ = true;
-    }
   }
 
   return ret;
@@ -49,27 +43,8 @@ int ObDASIndexMergeIter::IndexMergeRowStore::init(common::ObIAllocator &allocato
 
 int ObDASIndexMergeIter::IndexMergeRowStore::save(bool is_vectorized, int64_t size)
 {
-  int ret = OB_SUCCESS;
-  if (OB_UNLIKELY(size > max_size_) || OB_ISNULL(store_rows_)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else {
-    if (is_vectorized) {
-      ObEvalCtx::BatchInfoScopeGuard batch_info_guard(*eval_ctx_);
-      batch_info_guard.set_batch_size(size);
-      for (int64_t i = 0; OB_SUCC(ret) && i < size; i++) {
-        batch_info_guard.set_batch_idx(i);
-        if (OB_FAIL(store_rows_[i].save_store_row(*exprs_, *eval_ctx_))) {
-        }
-      }
-    } else if (OB_FAIL(store_rows_[0].save_store_row(*exprs_, *eval_ctx_))) {
-    }
-  }
-  if (OB_SUCC(ret)) {
-    cur_idx_ = 0;
-    saved_size_ = size;
-  }
-
-  return ret;
+  return LastDASStoreRow::save_rows(store_rows_, max_size_, exprs_, eval_ctx_, is_vectorized,
+                                    size, cur_idx_, saved_size_);
 }
 
 int ObDASIndexMergeIter::IndexMergeRowStore::to_expr()
@@ -104,12 +79,7 @@ void ObDASIndexMergeIter::IndexMergeRowStore::reuse()
 
 void ObDASIndexMergeIter::IndexMergeRowStore::reset()
 {
-  if (OB_NOT_NULL(store_rows_)) {
-    for (int64_t i = 0; i < max_size_; i++) {
-      store_rows_[i].~LastDASStoreRow();
-    }
-    store_rows_ = nullptr;
-  }
+  LastDASStoreRow::destroy_rows(store_rows_, max_size_);
   exprs_ = nullptr;
   eval_ctx_ = nullptr;
   max_size_ = 1;

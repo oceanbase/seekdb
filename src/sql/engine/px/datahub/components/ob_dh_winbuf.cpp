@@ -17,6 +17,7 @@
 #define USING_LOG_PREFIX SQL_ENG
 #include "sql/engine/ob_sql_workarea_allocator.h"
 #include "sql/engine/px/ob_px_util.h"
+#include "sql/engine/basic/ob_chunk_store_util.h"
 #include "sql/engine/px/datahub/components/ob_dh_winbuf.h"
 
 using namespace oceanbase::sql;
@@ -118,24 +119,6 @@ void ObWinbufPieceMsgCtx::reset_resource()
   received_ = 0;
 }
 
-namespace ob_dh_winbuf {
-
-template <typename T, typename B>
-void pointer2off(T *&pointer, B *base)
-{
-  pointer = reinterpret_cast<T *>(
-      reinterpret_cast<const char *>(pointer) - reinterpret_cast<const char *>(base));
-}
-
-template <typename T, typename B>
-void off2pointer(T *&pointer, B *base)
-{
-  pointer = reinterpret_cast<T *>(
-      reinterpret_cast<intptr_t>(pointer) + reinterpret_cast<char *>(base));
-}
-
-}
-
 OB_DEF_SERIALIZE(ObWinbufPieceMsg)
 {
   int ret = OB_SUCCESS;
@@ -158,7 +141,7 @@ OB_DEF_SERIALIZE(ObWinbufPieceMsg)
             MEMCPY(buf + pos, datum_row_->payload_, payload_len_);
             common::ObDatum *cells = reinterpret_cast<common::ObDatum *>(buf + pos);
             for (int i = 0; i < datum_row_->cnt_; ++i) {
-              ob_dh_winbuf::pointer2off(*(const char **)&cells[i].ptr_, datum_row_->payload_);
+              ObChunkStoreUtil::pointer_to_offset(*(const char **)&cells[i].ptr_, datum_row_->payload_);
             }
             pos += payload_len_;
           }
@@ -202,7 +185,7 @@ OB_DEF_DESERIALIZE(ObWinbufPieceMsg)
             MEMCPY(datum_row_->payload_, buf + pos, payload_len_);
             common::ObDatum *cells = reinterpret_cast<common::ObDatum *>(datum_row_->payload_);
             for (int64_t i = 0; i < datum_row_->cnt_; ++i) {
-              ob_dh_winbuf::off2pointer(*(const char **)&cells[i].ptr_, datum_row_->payload_);
+              ObChunkStoreUtil::offset_to_pointer(*(const char **)&cells[i].ptr_, datum_row_->payload_);
             }
             pos += payload_len_;
           }

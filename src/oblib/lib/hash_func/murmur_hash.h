@@ -16,6 +16,16 @@ namespace oceanbase
 namespace common
 {
 
+inline uint64_t murmurhash3_fmix64(uint64_t h)
+{
+  h ^= h >> 33;
+  h *= 0xff51afd7ed558ccd;
+  h ^= h >> 33;
+  h *= 0xc4ceb9fe1a85ec53;
+  h ^= h >> 33;
+  return h;
+}
+
 inline uint64_t murmurhash64A(const void *key, int32_t len, uint64_t seed)
 {
   const uint64_t multiply = 0xc6a4a7935bd1e995;

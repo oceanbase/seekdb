@@ -274,14 +274,13 @@ int ObDropIndexExecutor::wait_drop_index_finish(
     ret = OB_INVALID_ARGUMENT;
   } else {
     THIS_WORKER.set_timeout_ts(ObTimeUtility::current_time() + OB_MAX_USER_SPECIFIED_TIMEOUT);
-    ObAddr unused_addr;
     share::ObDDLErrorMessageTableOperator::ObBuildDDLErrorMessage error_message;
-    int64_t unused_user_msg_len = 0;
     const int64_t retry_interval = 100 * 1000;
     while (OB_SUCC(ret)) {
       int tmp_ret = OB_SUCCESS;
       bool write_enabled = true;
-      if (OB_SUCCESS == share::ObDDLErrorMessageTableOperator::get_ddl_error_message(task_id, -1 /* target_object_id */, unused_addr, false /* is_ddl_retry_task */, *GCTX.sql_proxy_, error_message, unused_user_msg_len)) {
+      if (OB_SUCCESS == share::ObDDLErrorMessageTableOperator::get_ddl_error_message(
+          task_id, *GCTX.sql_proxy_, error_message)) {
         ret = error_message.ret_code_;
         if (OB_SUCCESS != ret) {
           FORWARD_USER_ERROR(ret, error_message.user_message_);

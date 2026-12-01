@@ -216,54 +216,6 @@ int ObTopKFrequencyHistograms::add_top_k_frequency_item(uint64_t datum_hash, con
   return ret;
 }
 
-int ObTopKFrequencyHistograms::add_batch_items(const char **payloads, int32_t *lens, uint64_t *hash_val, int64_t batch_cnt)
-{
-  int ret = OB_SUCCESS;
-  if (OB_UNLIKELY(window_size_ <= 0 ||
-                  item_size_ <= 0 ||
-                  get_max_reserved_item_size() >= window_size_ ||
-                  is_need_merge_topk_hist())) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (OB_ISNULL(payloads) ||
-             OB_ISNULL(lens) ||
-             OB_ISNULL(hash_val)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_UNLIKELY(!by_pass_ && !topk_map_.created())) {
-    int64_t hash_map_size = window_size_ + get_max_reserved_item_size();
-    if (OB_FAIL(topk_map_.create(hash_map_size, "TopkMap", "TopkNode"))) {
-    } else {
-      set_the_obj_memory_use_limit();
-    }
-  }
-  if (OB_SUCC(ret)) {
-    if (!by_pass_) {
-      for (int64_t i = 0; OB_SUCC(ret) && i < batch_cnt; ++i) {
-        ++N_;
-        if (!by_pass_) {
-          ObTopkBaseItem *item = NULL;
-          ObDatum datum;
-          datum.ptr_ = payloads[i];
-          datum.pack_ = lens[i];
-          if (NULL != (item = get_entry(hash_val[i]))) {
-            item->fre_times_ ++;
-          } else if (OB_FAIL(add_entry(hash_val[i], datum, 1L, bucket_num_ - 1))) {
-          }
-          if (OB_SUCC(ret) && N_ % window_size_ == 0) {
-            if (OB_FAIL(shrink_topk_items())) {
-            }
-          }
-        } else {
-          ++disuse_cnt_;
-        }
-      }
-    } else {
-      N_ += batch_cnt;
-      disuse_cnt_ += batch_cnt;
-    }
-  }
-  return ret;
-}
-
 int ObTopKFrequencyHistograms::add_top_k_frequency_item(const ObObj &obj, int64_t repeat_cnt)
 {
   int ret = OB_SUCCESS;
@@ -550,17 +502,7 @@ int ObTopKFrequencyHistograms::shrink_memory_usage()
 
 int ObTopKFrequencyHistograms::read_result(const ObObj &result_obj)
 {
-  int ret = OB_SUCCESS;
-  ObString result_str;
-  int64_t pos = 0;
-  if (result_obj.is_null()) {
-    // do nothing
-  } else if (OB_UNLIKELY(!result_obj.is_lob())) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(result_obj.get_string(result_str))) {
-  } else if (OB_FAIL(deserialize(result_str.ptr(), result_str.length(), pos))) {
-  }
-  return ret;
+  return ObDbmsStatsUtils::read_histogram_result(result_obj, *this);
 }
 
 OB_DEF_SERIALIZE(ObTopKFrequencyHistograms)

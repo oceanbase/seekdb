@@ -156,10 +156,7 @@ private:
     }
     void free_node(SessionInfoHashNode* node)
     {
-      if (NULL != node) {
-        op_free(node);
-        node = NULL;
-      }
+      op_free(node);
     }
   private:
     int64_t active_count_;

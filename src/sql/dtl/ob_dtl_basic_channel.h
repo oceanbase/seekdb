@@ -241,7 +241,6 @@ public:
 
   bool is_in_process() const { return in_process_; }
   int start();
-  int on_start_fail();
   int on_finish(const bool is_block, const int return_code);
   // Wait for asynchronous local message processing and return ret_.
   int wait();

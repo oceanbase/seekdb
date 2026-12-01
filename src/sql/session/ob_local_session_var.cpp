@@ -66,36 +66,6 @@ int ObLocalSessionVarHelper::remove_vars_same_with_session(ObLocalSessionVar &lo
   return ret;
 }
 
-int ObLocalSessionVarHelper::get_different_vars_from_session(const ObLocalSessionVar &local_vars,
-                                                             const ObBasicSessionInfo *session,
-                                                             ObIArray<const ObSessionSysVar*> &local_diff_vars,
-                                                             ObIArray<ObObj> &session_vals)
-{
-  int ret = OB_SUCCESS;
-  ObSEArray<const ObSessionSysVar *, 8> var_array;
-  local_diff_vars.reuse();
-  if (OB_ISNULL(session)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(local_vars.get_local_vars(var_array))) {
-  } else {
-    bool is_same = false;
-    ObObj session_val;
-    for (int64_t i = 0; OB_SUCC(ret) && i < var_array.count(); ++i) {
-      if (OB_ISNULL(var_array.at(i))) {
-        ret = OB_ERR_UNEXPECTED;
-      } else if (SYS_VAR_SQL_MODE == var_array.at(i)->type_) {
-        /* just ignore sql mode now */
-      } else if (OB_FAIL(check_var_same_with_session(*session, var_array.at(i), is_same, &session_val))) {
-      } else if (is_same) {
-        /* do nothing */
-      } else if (OB_FAIL(local_diff_vars.push_back(var_array.at(i)))) {
-      } else if (OB_FAIL(session_vals.push_back(session_val))) {
-      }
-    }
-  }
-  return ret;
-}
-
 int ObLocalSessionVarHelper::check_var_same_with_session(const ObBasicSessionInfo &session,
                                                          const ObSessionSysVar *local_var,
                                                          bool &is_same,
@@ -165,28 +135,6 @@ int ObLocalSessionVarHelper::update_session_vars_with_local(const ObLocalSession
       ret = OB_ERR_UNEXPECTED;
     } else if (OB_FAIL(session.update_sys_variable(var_array.at(i)->type_, var_array.at(i)->val_))) {
     }
-  }
-  return ret;
-}
-
-int ObLocalSessionVarHelper::get_sys_var_val_str(const ObSysVarClassType var_type,
-                                                 const ObObj &var_val,
-                                                 ObIAllocator &allocator,
-                                                 ObString &val_str)
-{
-  int ret = OB_SUCCESS;
-  val_str.reset();
-  char *buffer = NULL;
-  int64_t length = 0;
-  int64_t pos = 0;
-  if (SYS_VAR_SQL_MODE == var_type) {
-    ObObj res_obj;
-    if (OB_FAIL(ob_sql_mode_to_str(var_val, res_obj, &allocator))) {
-    } else if (OB_FAIL(res_obj.get_string(val_str))) {
-    }
-  } else if (OB_FAIL(var_val.print_sql_literal(buffer, length, pos, allocator))) {
-  } else {
-    val_str.assign(buffer, pos);
   }
   return ret;
 }

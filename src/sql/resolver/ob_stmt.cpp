@@ -56,16 +56,6 @@ int64_t ObStmt::get_pre_param_size() const
   return query_ctx_->question_marks_count_;
 }
 
-void ObStmt::increase_question_marks_count()
-{
-  ++query_ctx_->question_marks_count_;
-}
-
-int64_t ObStmt::get_question_marks_count() const
-{
-  return query_ctx_->question_marks_count_;
-}
-
 
 
 common::ObIArray<ObHiddenColumnItem> &ObStmt::get_calculable_exprs()

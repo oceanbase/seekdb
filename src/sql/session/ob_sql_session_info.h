@@ -250,10 +250,7 @@ public:
         } else if (!pl_cursor_map_.created() &&
                    OB_FAIL(pl_cursor_map_.create(common::hash::cal_next_prime(32),
                                                  ObModIds::OB_HASH_BUCKET, ObModIds::OB_HASH_NODE))) {
-          if (NULL != mem_context_) {
-            DESTROY_CONTEXT(mem_context_);
-            mem_context_ = NULL;
-          }
+          lib::destroy_and_reset_context(mem_context_);
           SQL_ENG_LOG(WARN, "create cursor map failed", K(ret));
         } else if (!pl_non_session_cursor_map_.created() &&
                    OB_FAIL(pl_non_session_cursor_map_.create(common::hash::cal_next_prime(32),
@@ -261,10 +258,7 @@ public:
           if (pl_cursor_map_.created()) {
             pl_cursor_map_.destroy();
           }
-          if (NULL != mem_context_) {
-            DESTROY_CONTEXT(mem_context_);
-            mem_context_ = NULL;
-          }
+          lib::destroy_and_reset_context(mem_context_);
           SQL_ENG_LOG(WARN, "create pl_non_session_cursor_map_ failed", K(ret));
         } else { /*do nothing*/ }
         return ret;
@@ -311,10 +305,7 @@ public:
         pl_cursor_map_.reuse();
         pl_non_session_cursor_map_.reuse();
         next_cursor_id_ = 1LL << 31;
-        if (NULL != mem_context_) {
-          DESTROY_CONTEXT(mem_context_);
-          mem_context_ = NULL;
-        }
+        lib::destroy_and_reset_context(mem_context_);
       }
       inline int64_t gen_cursor_id() { return __sync_add_and_fetch(&next_cursor_id_, 1); }
     public:
@@ -485,7 +476,6 @@ public:
   void set_affected_rows(const int64_t count) { affected_rows_ = count; }
   int64_t get_affected_rows() const { return affected_rows_; }
   bool has_user_super_privilege() const;
-  bool has_user_process_privilege() const;
   int check_read_only_privilege(const bool read_only,
                                 const ObSqlTraits &sql_traits);
   int check_global_read_only_privilege(const bool read_only,
@@ -538,7 +528,6 @@ public:
 
   bool has_pl_implicit_savepoint();
   void clear_pl_implicit_savepoint();
-  void set_has_pl_implicit_savepoint(bool v);
 
   inline pl::ObPLContext *get_pl_context() { return pl_context_; }
   inline const pl::ObPLContext *get_pl_context() const { return pl_context_; }
@@ -639,8 +628,6 @@ public:
   // This method will retrieve some session data that can be obtained and will not change during the retry process
   // Field initialization
   ObSessionStat &get_session_stat() { return session_stat_; }
-  void update_stat_from_exec_record();
-  void update_stat_from_exec_timestamp();
 
   int save_session(StmtSavedValue &saved_value);
   int save_sql_session(StmtSavedValue &saved_value);

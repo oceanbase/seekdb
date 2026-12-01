@@ -25,6 +25,7 @@
 #include "share/ob_define.h"
 #include "share/ob_errno.h"
 #include "share/schema/ob_schema_struct.h"
+#include "share/schema/ob_partition_array_utils.h"
 #include "share/system_variable/ob_sys_var_class_type.h"
 #include "common/sql_mode/ob_sql_mode.h"
 #include "share/config/ob_parallel_ddl_control_mode.h"
@@ -188,33 +189,7 @@ public:
 
   // wait_local_schema_visible has been demoted to ObDDLExecutorUtil::(sql)
 
-  // Use to check if the column of sys table (exclude core table) does exist
-  // by querying __all_column when the column is not accessible.
-  // (attention: the func contains an inner sql)
-  //
-  // @param[in] table_id:   sys table_id (exclude core table)
-  // @param[in] column_name:   target column name
-  // @param[out] exist:  whether the column really exists
-  // @return: OB_SUCCESS if success
-  static int check_whether_column_exist(common::ObISQLClient &sql_client,
-      const ObObjectID &table_id,
-      const ObString &column_name,
-      bool &exist);
 
-  // Use to check if the sys table (exclude core table) does exist
-  // by querying __all_table when the table is not accessible.
-  //
-  // @param[in] sql_client: ObISQLClient
-  // @param[in] table_id:   sys table_id (exclude core table)
-  // @param[out] exist:  whether the table really exists
-  // @return: OB_SUCCESS if success
-  static int check_sys_table_exist_by_sql(
-      common::ObISQLClient &sql_client,
-      const ObObjectID &table_id,
-      bool &exist);
-  static int is_drop_column_only(
-      const schema::AlterTableSchema &alter_table_schema,
-      bool &is_drop_col_only);
 
 private:
   static int get_runtime_variable(ObMultiVersionSchemaService &schema_service,
@@ -328,16 +303,7 @@ int64_t ObSchemaUtils::get_partition_array_serialize_size(
   T **partition_array,
   const int64_t partition_num)
 {
-  int64_t len = 0;
-  len += serialization::encoded_length_vi64(partition_num);
-  if (OB_NOT_NULL(partition_array)) {
-    for (int64_t i = 0; i < partition_num; i++) {
-      if (OB_NOT_NULL(partition_array[i])) {
-        len += partition_array[i]->get_serialize_size();
-      }
-    }
-  }
-  return len;
+  return ObPartitionArrayUtils::get_serialize_size(partition_array, partition_num);
 }
 
 template<class T>
@@ -345,14 +311,7 @@ int64_t ObSchemaUtils::get_partition_array_convert_size(
   T **partition_array,
   const int64_t partition_num)
 {
-  int64_t convert_size = 0;
-  if (OB_NOT_NULL(partition_array)) {
-    for (int64_t i = 0; i < partition_num && OB_NOT_NULL(partition_array[i]); ++i) {
-      convert_size += partition_array[i]->get_convert_size();
-    }
-    convert_size += partition_num * sizeof(T*);
-  }
-  return convert_size;
+  return ObPartitionArrayUtils::get_convert_size(partition_array, partition_num);
 }
 
 } // end schema

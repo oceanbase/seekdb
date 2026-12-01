@@ -45,11 +45,6 @@ public:
                        ObTabletDDLCompleteMdsUserData &data,
                        const int64_t timeout = ObTabletCommon::DEFAULT_GET_TABLET_DURATION_US) const;
   
-  int get_latest_committed_tablet_status(ObTabletCreateDeleteMdsUserData &data) const;
-  int get_latest_binding_info(ObTabletBindingMdsUserData &data,
-    mds::MdsWriter &writer,
-    mds::TwoPhaseCommitState &trans_stat,
-    share::SCN &trans_version) const;
   // customized get_snapshot
   // TODO (jiahua.cjh): move interface from ob_i_tablet_mds_interface to this file
 };

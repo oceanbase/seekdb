@@ -668,18 +668,6 @@ void ObDDLMemtable::set_scn_range(
   key_.scn_range_.end_scn_ = end_scn;
 }
 
-int ObDDLMemtable::init_ddl_index_iterator(const blocksstable::ObStorageDatumUtils *datum_utils,
-                                           const bool is_reverse_scan,
-                                           blocksstable::ObDDLIndexBlockRowIterator *ddl_kv_index_iter)
-{
-  int ret = OB_SUCCESS;
-  if (OB_ISNULL(datum_utils) || OB_UNLIKELY(!datum_utils->is_valid()) || OB_ISNULL(ddl_kv_index_iter)) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(ddl_kv_index_iter->set_iter_param(datum_utils, is_reverse_scan, &block_meta_tree_))) {
-  }
-  return ret;
-}
-
 ObDDLKV::ObDDLKV()
   : is_inited_(false), is_closed_(false), is_independent_freezed_(false), lock_(), 
     arena_allocator_("DDL_CONTAINER", OB_MALLOC_NORMAL_BLOCK_SIZE),
@@ -1182,12 +1170,6 @@ void ObDDLKV::set_allow_freeze(const bool allow_freeze)
   }
 }
 
-int ObDDLKV::get_frozen_schema_version(int64_t &schema_version) const
-{
-  UNUSED(schema_version);
-  return OB_NOT_SUPPORTED;
-}
-
 bool ObDDLKV::can_be_minor_merged()
 {
   return false;
@@ -1232,16 +1214,6 @@ int ObDDLKV::get(
 {
   UNUSEDx(param, context, rowkey);
   row_iter = nullptr;
-  return OB_NOT_SUPPORTED;
-}
-
-int ObDDLKV::get(
-    const ObTableIterParam &param,
-    ObTableAccessContext &context,
-    const ObDatumRowkey &rowkey,
-    ObDatumRow &row)
-{
-  UNUSEDx(param, context, rowkey, row);
   return OB_NOT_SUPPORTED;
 }
 
@@ -1300,31 +1272,4 @@ int64_t ObDDLKV::get_row_count() const
     }
   }
   return row_count;
-}
-
-int ObDDLKV::get_block_count_and_row_count(
-    int64_t &macro_block_count,
-    int64_t &micro_block_count,
-    int64_t &row_count) const
-{
-  int ret = OB_SUCCESS;
-  macro_block_count = 0;
-  micro_block_count = 0;
-  row_count = 0;
-  if (OB_UNLIKELY(IS_NOT_INIT)) {
-    ret = OB_NOT_INIT;
-  } else {
-    TCRLockGuard guard(lock_);
-    ObSSTableMetaHandle sst_meta_hdl;
-    for (int64_t i = 0; OB_SUCC(ret) && i < ddl_memtables_.count(); ++i) {
-      ObDDLMemtable *ddl_memtable = ddl_memtables_.at(i);
-      if (OB_FAIL(ddl_memtable->get_meta(sst_meta_hdl))) {
-      } else {
-        macro_block_count += sst_meta_hdl.get_sstable_meta().get_data_macro_block_count();
-        micro_block_count += sst_meta_hdl.get_sstable_meta().get_data_micro_block_count();
-        row_count += sst_meta_hdl.get_sstable_meta().get_row_count();
-      }
-    }
-  }
-  return ret;
 }

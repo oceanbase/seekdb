@@ -258,44 +258,8 @@ public:
                                       int64_t check_size)
   {
     // TODO: add sanity check for vector formats
-
-    // auto expr_idx = 0;
-    // FOREACH_CNT(e, exprs) {
-    //   if (OB_ISNULL((*e)->eval_func_) &&
-    //       OB_ISNULL((*e)->eval_batch_func_) && ((*e)->arg_cnt_ == 0) &&
-    //       !((*e)->is_variable_res_buf() || ob_is_decimal_int((*e)->datum_meta_.type_))) {
-    //     // exclude generated column, string type column
-    //     auto datum = (*e)->locate_batch_datums(eval_ctx);
-    //     if ((*e)->is_batch_result()) {
-    //       for (auto idx = 0; idx < check_size; idx++) {
-    //         const char *datum_ptr = datum[idx].ptr_;
-    //         const char *res_ptr = eval_ctx.frames_[(*e)->frame_idx_] + (*e)->res_buf_off_
-    //                         + (*e)->res_buf_len_ * idx;
-    //         if (datum_ptr != res_ptr) {
-    //           SQL_LOG_RET(WARN, OB_ERR_UNEXPECTED, "sanity check failure, column index", K(expr_idx), K(idx),
-    //                                  KP(datum_ptr), KP(res_ptr), KP(*e), K(eval_ctx));
-    //           abort();
-    //         }
-    //       }
-    //     } else {
-    //       const char *datum_ptr = datum->ptr_;
-    //       const char *res_ptr = eval_ctx.frames_[(*e)->frame_idx_] + (*e)->res_buf_off_;
-    //       if (datum_ptr != res_ptr) {
-    //         SQL_LOG_RET(WARN, OB_ERR_UNEXPECTED, "sanity check failure, column index",
-    //                  K(expr_idx), KP(datum_ptr), KP(res_ptr), KP(*e), K(eval_ctx));
-    //         abort();
-    //       }
-    //     }
-    //   }
-    //   expr_idx++;
-    // }
   }
 
-  static int calc_calculable_expr(ObSQLSessionInfo *session,
-                                  const ObRawExpr *expr,
-                                  common::ObObj &result,
-                                  common::ObIAllocator *allocator,
-                                  const ParamStore &params_array);
   static int calc_const_expr(ObExecContext &exec_ctx,
                              const ObRawExpr *expr,
                              common::ObObj &result,
@@ -341,8 +305,6 @@ public:
 
   static int make_field_name(const char *src, int64_t len, const common::ObCollationType cs_type,
                              common::ObIAllocator *allocator, common::ObString &name);
-  static int set_compatible_cast_mode(const ObSQLSessionInfo *session,
-                                      common::ObCastMode &cast_mode);
   static int get_default_cast_mode(const stmt::StmtType &stmt_type,
                                    const ObSQLSessionInfo *session,
                                    common::ObCastMode &cast_mode);
@@ -507,15 +469,11 @@ public:
           common::ObIAllocator &allocator,
           const common::ObString &src,
           common::ObString &dest);
-  static int check_table_version(bool &equal,
-            const DependenyTableStore &dependency_tables,
-            share::schema::ObSchemaGetterGuard &schema_guard);
 
   static int generate_view_definition_for_resolve(common::ObIAllocator &allocator,
                                                   common::ObCollationType connection_collation,
                                                   const share::schema::ObViewSchema &view_schema,
                                                   common::ObString &view_definition);
-  static void record_execute_time(const ObPhyPlanType type, const int64_t time_cost);
   static int64_t get_query_record_size_limit()
   {
     int64_t thredhold = OB_MAX_SQL_LENGTH;
@@ -564,7 +522,6 @@ public:
                                         OrderItem &encode_sortkey);
 
   static bool is_enable_explain_batched_multi_statement();
-  static bool is_support_batch_exec(ObItemType type);
   static bool is_pl_nested_sql(ObExecContext *cur_ctx);
   static bool is_fk_nested_sql(ObExecContext *cur_ctx);
   static bool is_online_stat_gathering_nested_sql(ObExecContext *cur_ctx);
@@ -996,10 +953,6 @@ public:
   void destroy();
   //attention!!!, following function is inited to convert range only, can't do other operator.
 private:
-  int convert_key(const ObRowkey &src, ObRowkey &dst, bool is_start_key, int64_t pos);
-  int get_all_columns_schema();
-  int init_output_row(int64_t cell_cnt);
-  int get_need_convert_key_ranges_pos(ObNewRange &key_range, int64_t &pos);
 public:
   // the memory that allocated must be reset by caller
   ObIAllocator *key_alloc_;

@@ -157,7 +157,7 @@ int ObTabletBindingHelper::modify_tablet_binding_for_new_mds_create(const ObBatc
     bool has_lob = false;
     for (int64_t i = 0; OB_SUCC(ret) && i < arg.tablets_.count(); i++) {
       const ObCreateTabletInfo &info = arg.tablets_[i];
-      if (ObTabletCreateDeleteHelper::is_pure_hidden_tablets(info)) {
+      if (info.is_bind_hidden_tablets()) {
         if (CLICK_FAIL(bind_hidden_tablet_to_orig_tablet(ls, info, replay_scn, ctx))) {
         }
       } else if (OB_FAIL(ObTabletBindingHelper::has_lob_tablets(arg, info, has_lob))) {
@@ -570,7 +570,7 @@ int ObTabletBindingMdsHelper::modify_tablet_binding_for_create(const obcall::ObB
     for (int64_t i = 0; OB_SUCC(ret) && i < arg.tablets_.count(); i++) {
       const ObCreateTabletInfo &info = arg.tablets_[i];
       const bool is_last = i == arg.tablets_.count() - 1;
-      if (ObTabletCreateDeleteHelper::is_pure_hidden_tablets(info)) {
+      if (info.is_bind_hidden_tablets()) {
         ObBindHiddenTabletToOrigTabletOp op(info);
         if (OB_FAIL(batch_tablet_ids.push_back(info.data_tablet_id_))) {
         } else if (OB_FAIL(batch_ops.push_back(op))) {

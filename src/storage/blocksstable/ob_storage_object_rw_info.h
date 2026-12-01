@@ -49,6 +49,14 @@ public:
   common::ObIOFlag io_desc_;
 };
 
+using ObMacroBlockWriteInfo = ObStorageObjectWriteInfo;
+
+inline bool is_valid_storage_read(const MacroBlockId &id, const int64_t offset,
+                                  const int64_t size, const common::ObIOFlag &io_desc)
+{
+  return id.is_valid() && offset >= 0 && size > 0 && io_desc.is_valid();
+}
+
 struct ObStorageObjectReadInfo final
 {
 public:
@@ -59,8 +67,7 @@ public:
   ~ObStorageObjectReadInfo() = default;
   OB_INLINE bool is_valid() const
   {
-    return macro_block_id_.is_valid() && offset_ >= 0 && size_ > 0
-           && io_desc_.is_valid();
+    return is_valid_storage_read(macro_block_id_, offset_, size_, io_desc_);
   }
   TO_STRING_KV(K_(macro_block_id), K_(offset), K_(size), K_(io_timeout_ms), K_(io_desc));
 public:

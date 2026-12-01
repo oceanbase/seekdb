@@ -88,10 +88,6 @@ public:
   int bit_or(const ObBitmap &right);
   int bit_not();
   int load_blocks_from_array(size_type *block_data, size_type num_bytes);
-  int append_bitmap(
-      const ObBitmap &bitmap,
-      const uint32_t offset,
-      const bool is_reverse);
   uint64_t popcnt() const;
   // [start, end]
   bool is_all_false(const int64_t start, const int64_t end) const;
@@ -110,7 +106,6 @@ public:
       const int64_t to,
       const int64_t limit,
       const int64_t id_offset = 0) const;
-  int generate_condensed_index();
   OB_INLINE bool is_index_generated() { return -1 != condensed_cnt_; }
   OB_INLINE const int32_t *get_condensed_idx() { return condensed_idx_; }
   OB_INLINE int32_t get_condensed_cnt() { return condensed_cnt_; }

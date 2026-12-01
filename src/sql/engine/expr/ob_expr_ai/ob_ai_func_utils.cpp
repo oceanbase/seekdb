@@ -213,10 +213,7 @@ int ObOpenAIUtils::ObOpenAIEmbed::get_header(common::ObIAllocator &allocator,
                                              ObString &api_key,
                                              common::ObArray<ObString> &headers) 
 {
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(ObOpenAIUtils::get_header(allocator, api_key, headers))) {
-  }
-  return ret;
+  return ObOpenAIUtils::get_header(allocator, api_key, headers);
 }
 
 int ObOpenAIUtils::ObOpenAIEmbed::get_body(common::ObIAllocator &allocator,
@@ -411,10 +408,7 @@ int ObDashscopeUtils::get_header(common::ObIAllocator &allocator,
                                  common::ObString &api_key,
                                  common::ObArray<ObString> &headers) 
 {
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(ObOpenAIUtils::get_header(allocator, api_key, headers))) {
-  }
-  return ret;
+  return ObOpenAIUtils::get_header(allocator, api_key, headers);
 }
 
 int ObDashscopeUtils::ObDashscopeComplete::get_header(common::ObIAllocator &allocator, 
@@ -630,10 +624,7 @@ int ObDashscopeUtils::ObDashscopeRerank::get_header(common::ObIAllocator &alloca
                                                     common::ObString &api_key,
                                                     common::ObArray<ObString> &headers) 
 {
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(ObOpenAIUtils::get_header(allocator, api_key, headers))) {
-  }
-  return ret;
+  return ObOpenAIUtils::get_header(allocator, api_key, headers);
 }
 
 int ObDashscopeUtils::ObDashscopeRerank::get_body(common::ObIAllocator &allocator,
@@ -711,20 +702,14 @@ int ObSiliconflowUtils::get_header(common::ObIAllocator &allocator,
                                  common::ObString &api_key,
                                  common::ObArray<ObString> &headers) 
 {
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(ObOpenAIUtils::get_header(allocator, api_key, headers))) {
-  }
-  return ret;
+  return ObOpenAIUtils::get_header(allocator, api_key, headers);
 }
 
 int ObSiliconflowUtils::ObSiliconflowRerank::get_header(common::ObIAllocator &allocator,
                                                     common::ObString &api_key,
                                                     common::ObArray<ObString> &headers) 
 {
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(ObOpenAIUtils::get_header(allocator, api_key, headers))) {
-  }
-  return ret;
+  return ObOpenAIUtils::get_header(allocator, api_key, headers);
 }
 
 int ObSiliconflowUtils::ObSiliconflowRerank::get_body(common::ObIAllocator &allocator,
@@ -799,57 +784,6 @@ int ObAIFuncUtils::get_header(ObIAllocator &allocator,
   return ret;
 }
 
-int ObAIFuncUtils::get_complete_body(ObIAllocator &allocator, 
-                                    const ObAIFuncExprInfo &info, 
-                                    const share::ObAiModelEndpointInfo &endpoint_info,
-                                    ObString &prompt, 
-                                    ObString &content, 
-                                    ObIJsonBase *&config,
-                                    ObIJsonBase *&body)
-{
-  int ret = OB_SUCCESS;
-  ObString request_model_name = info.model_;
-  if (!endpoint_info.get_request_model_name().empty()) {
-    request_model_name = endpoint_info.get_request_model_name();
-  }
-
-  ObAIFuncIComplete *complete_provider = nullptr;
-  if (OB_FAIL(get_complete_provider(allocator, endpoint_info.get_provider(), complete_provider))) {
-  } else if (OB_FAIL(complete_provider->get_body(allocator, request_model_name, prompt, content, config, body))) {
-  }
-  return ret;
-}
-
-int ObAIFuncUtils::set_json_format_config(ObIAllocator &allocator, const ObString &provider, ObIJsonBase *&config)
-{
-  int ret = OB_SUCCESS;
-  ObAIFuncIComplete *complete_provider = nullptr;
-  if (OB_FAIL(get_complete_provider(allocator, provider, complete_provider))) {
-  } else if (OB_FAIL(complete_provider->set_config_json_format(allocator, config))) {
-  } 
-  return ret;
-}
-
-int ObAIFuncUtils::get_embed_body(ObIAllocator &allocator, 
-                                  const ObAIFuncExprInfo &info, 
-                                  const share::ObAiModelEndpointInfo &endpoint_info,
-                                  ObArray<ObString> &contents, 
-                                  ObIJsonBase *&config,
-                                  ObIJsonBase *&body)
-{
-  int ret = OB_SUCCESS;
-  ObString request_model_name = info.model_;
-  if (!endpoint_info.get_request_model_name().empty()) {
-    request_model_name = endpoint_info.get_request_model_name();
-  }
-
-  ObAIFuncIEmbed *embed_provider = nullptr;
-  if (OB_FAIL(get_embed_provider(allocator, endpoint_info.get_provider(), embed_provider))) {
-  } else if (OB_FAIL(embed_provider->get_body(allocator, request_model_name, contents, config, body))) {
-  }
-  return ret;
-}
-
 int ObAIFuncUtils::get_rerank_body(ObIAllocator &allocator, 
                                    const ObAIFuncExprInfo &info,
                                    const share::ObAiModelEndpointInfo &endpoint_info,
@@ -867,32 +801,6 @@ int ObAIFuncUtils::get_rerank_body(ObIAllocator &allocator,
   ObAIFuncIRerank *rerank_provider = nullptr;
   if (OB_FAIL(get_rerank_provider(allocator, endpoint_info.get_provider(), rerank_provider))) {
   } else if (OB_FAIL(rerank_provider->get_body(allocator, request_model_name, query, document_array, config, body))) {
-  }
-  return ret;
-}
-
-int ObAIFuncUtils::parse_complete_output(ObIAllocator &allocator, 
-                                        const share::ObAiModelEndpointInfo &endpoint_info,
-                                        ObIJsonBase *http_response,
-                                        ObIJsonBase *&result)                                                 
-{
-  int ret = OB_SUCCESS;
-  ObAIFuncIComplete *complete_provider = nullptr;
-  if (OB_FAIL(get_complete_provider(allocator, endpoint_info.get_provider(), complete_provider))) {
-  } else if (OB_FAIL(complete_provider->parse_output(allocator, http_response, result))) {
-  }
-  return ret;
-}
-
-int ObAIFuncUtils::parse_embed_output(ObIAllocator &allocator, 
-                                      const share::ObAiModelEndpointInfo &endpoint_info,
-                                      ObIJsonBase *http_response,
-                                      ObIJsonBase *&result) 
-{
-  int ret = OB_SUCCESS;
-  ObAIFuncIEmbed *embed_provider = nullptr;
-  if (OB_FAIL(get_embed_provider(allocator, endpoint_info.get_provider(), embed_provider))) {
-  } else if (OB_FAIL(embed_provider->parse_output(allocator, http_response, result))) {
   }
   return ret;
 }
@@ -1083,33 +991,6 @@ int ObAIFuncJsonUtils::compact_json_object(ObIAllocator &allocator, ObIJsonBase 
   return ret;
 }
 
-int ObAIFuncPromptUtils::replace_meta_prompt(ObIAllocator &allocator, ObString &meta_prompt, ObString &key, ObString &content, ObString &result)
-{
-  int ret = OB_SUCCESS;
-  if (meta_prompt.empty() || key.empty()) {
-    ret = OB_INVALID_ARGUMENT;
-  } else {
-    const char *key_pos = nullptr;
-    if (OB_ISNULL(key_pos = STRSTR(meta_prompt.ptr(), key.ptr()))) {
-      ret = OB_ERR_UNEXPECTED;
-    } else {
-      int64_t before_key_len = key_pos - meta_prompt.ptr();
-      int64_t after_key_len = meta_prompt.length() - before_key_len - key.length();
-      int64_t new_len = before_key_len + content.length() + after_key_len;
-      char *new_str = static_cast<char *>(allocator.alloc(new_len));
-      if (OB_ISNULL(new_str)) {
-        ret = OB_ALLOCATE_MEMORY_FAILED;
-      } else {
-        MEMCPY(new_str, meta_prompt.ptr(), before_key_len);
-        MEMCPY(new_str + before_key_len, content.ptr(), content.length());
-        MEMCPY(new_str + before_key_len + content.length(), key_pos + key.length(), after_key_len);
-        result.assign_ptr(new_str, static_cast<ObString::obstr_size_t>(new_len));
-      }
-    }
-  }
-  return ret;
-}
-
 int ObAIFuncJsonUtils::transform_array_to_json_array(ObIAllocator &allocator, ObArray<ObString> &contents, ObIJsonBase *&array)
 {
   int ret = OB_SUCCESS;
@@ -1192,32 +1073,6 @@ int ObAIFuncUtils::get_rerank_provider(ObIAllocator &allocator, const ObString &
   return ret;
 }
 
-int ObAIFuncUtils::check_info_type_completion(const ObAIFuncExprInfo *info)
-{
-  int ret = OB_SUCCESS;
-  if (OB_ISNULL(info)) {
-    ret = OB_INVALID_ARGUMENT;
-    LOG_USER_ERROR(OB_INVALID_ARGUMENT, "ai_complete, info is null");
-  } else if (!is_completion_type(info)) {
-    ret = OB_INVALID_ARGUMENT;
-    LOG_USER_ERROR(OB_INVALID_ARGUMENT, "ai_complete, info type is not completion");
-  }
-  return ret;
-}
-
-int ObAIFuncUtils::check_info_type_dense_embedding(const ObAIFuncExprInfo *info)
-{
-  int ret = OB_SUCCESS;
-  if (OB_ISNULL(info)) {
-    ret = OB_INVALID_ARGUMENT;
-    LOG_USER_ERROR(OB_INVALID_ARGUMENT, "ai_embed, info is null");
-  } else if (!is_dense_embedding_type(info)) {
-    ret = OB_INVALID_ARGUMENT;
-    LOG_USER_ERROR(OB_INVALID_ARGUMENT, "ai_embed, info type is not dense embedding");
-  }
-  return ret;
-}
-
 int ObAIFuncUtils::check_info_type_rerank(const ObAIFuncExprInfo *info)
 {
   int ret = OB_SUCCESS;
@@ -1227,19 +1082,6 @@ int ObAIFuncUtils::check_info_type_rerank(const ObAIFuncExprInfo *info)
   } else if (!is_rerank_type(info)) {
     ret = OB_INVALID_ARGUMENT;
     LOG_USER_ERROR(OB_INVALID_ARGUMENT, "ai_rerank, info type is not rerank");
-  }
-  return ret;
-}
-
-int ObAIFuncUtils::set_string_result(const ObExpr &expr, ObEvalCtx &ctx, ObDatum &res, ObString &res_str)
-{
-  int ret = OB_SUCCESS;
-  ObTextStringDatumResult text_result(expr.datum_meta_.type_, &expr, &ctx, &res);
-  int64_t res_len = res_str.length();
-  if (OB_FAIL(text_result.init(res_len))) {
-  } else if (OB_FAIL(text_result.append(res_str))) {
-  } else {
-    text_result.set_result();
   }
   return ret;
 }
@@ -1262,12 +1104,6 @@ int ObAIFuncUtils::get_ai_func_info(ObIAllocator &allocator, const ObString &mod
     }
   }
   return ret;
-}
-
-bool ObAIFuncUtils::is_provider_support_base64(const ObString &provider)
-{
-  return ob_provider_check(provider, ObAIFuncProviderUtils::OPENAI)
-      || ob_provider_check(provider, ObAIFuncProviderUtils::SILICONFLOW);
 }
 
 int ObAIFuncUtils::decode_base64_embedding_array(const ObIJsonBase &embedding_jbase,
@@ -1395,51 +1231,6 @@ int ObAIFuncModel::call_completion(ObString &prompt, ObIJsonBase *&config, ObStr
   return ret;
 }
 
-int ObAIFuncModel::call_completion_vector(ObArray<ObString> &prompts, ObIJsonBase *&config, ObArray<ObString> &results)
-{
-  int ret = OB_SUCCESS;
-  ObArray<ObString> headers;
-  ObIJsonBase *body = nullptr;
-  ObArray<ObIJsonBase *> body_array;
-  ObArray<ObIJsonBase *> response_array;
-  ObIJsonBase *result_base = nullptr;
-  ObAIFuncIComplete *complete_provider = nullptr;
-  ObString prompt_str;
-  ObString result_str;
-  ObAIFuncClient client;
-  ObString unencrypted_access_key;
-  ObString request_model_name = get_request_model_name();
-  if (!is_completion_type()) {
-    ret = OB_INVALID_ARGUMENT;
-    LOG_USER_ERROR(OB_INVALID_ARGUMENT, "ai_complete, info type is not completion");
-  } else if (OB_FAIL(ObAIFuncUtils::get_complete_provider(*allocator_, endpoint_info_.get_provider(), complete_provider))) {
-  } else if (OB_FAIL(endpoint_info_.get_unencrypted_access_key(*allocator_, unencrypted_access_key))) {
-  } else if (OB_FAIL(complete_provider->get_header(*allocator_, unencrypted_access_key, headers))) {
-  } else {
-    for (int i = 0; OB_SUCC(ret) && i < prompts.count(); i++) {
-      ObString prompt = prompts[i];
-      if (OB_FAIL(complete_provider->get_body(*allocator_, request_model_name, prompt_str, prompt, config, body))) {
-      } else if (OB_FAIL(body_array.push_back(body))) {
-      }
-    }
-  }
-
-  if (OB_FAIL(ret)) {
-  } else if (OB_FAIL(client.send_post_batch(*allocator_, endpoint_info_.get_url(), headers, body_array, response_array))) {
-  } else {
-    for (int i = 0; OB_SUCC(ret) && i < response_array.count(); i++) {
-      ObIJsonBase *response = response_array[i];
-      ObStringBuffer result_buf(allocator_);
-      if (OB_FAIL(complete_provider->parse_output(*allocator_, response, result_base))) {
-      } else if (OB_FAIL(result_base->print(result_buf, 0))) {
-      } else {
-        results.push_back(result_buf.string());
-      }
-    }
-  }
-  return ret;
-}
-
 int ObAIFuncModel::call_dense_embedding(ObString &content, ObIJsonBase *&config, ObString &result)
 {
   int ret = OB_SUCCESS;
@@ -1457,51 +1248,6 @@ int ObAIFuncModel::call_dense_embedding(ObString &content, ObIJsonBase *&config,
     ret = OB_ERR_UNEXPECTED;
   } else {
     result = results[0];
-  }
-  return ret;
-}
-
-int ObAIFuncModel::call_dense_embedding_vector(ObArray<ObString> &contents, ObIJsonBase *&config, ObArray<ObString> &results)
-{
-  int ret = OB_SUCCESS;
-  ObArray<ObString> headers;
-  ObIJsonBase *body = nullptr;
-  ObArray<ObIJsonBase *> body_array;
-  ObArray<ObIJsonBase *> response_array;
-  ObIJsonBase *result_base = nullptr;
-  ObAIFuncIEmbed *embed_provider = nullptr;
-  ObAIFuncClient client;
-  ObString request_model_name = get_request_model_name();
-  ObString unencrypted_access_key;
-  if (!is_dense_embedding_type()) {
-    ret = OB_INVALID_ARGUMENT;
-    LOG_USER_ERROR(OB_INVALID_ARGUMENT, "ai_embed, info type is not dense embedding");
-  } else if (OB_FAIL(ObAIFuncUtils::get_embed_provider(*allocator_, endpoint_info_.get_provider(), embed_provider))) {
-  } else if (OB_FAIL(endpoint_info_.get_unencrypted_access_key(*allocator_, unencrypted_access_key))) {
-  } else if (OB_FAIL(embed_provider->get_header(*allocator_, unencrypted_access_key, headers))) {
-  } else {
-    for (int i = 0; OB_SUCC(ret) && i < contents.count(); i++) {
-      ObString content = contents[i];
-      ObArray<ObString> content_array;
-      if (OB_FAIL(content_array.push_back(content))) {
-      } else if (OB_FAIL(embed_provider->get_body(*allocator_, request_model_name, content_array, config, body))) {
-      } else if (OB_FAIL(body_array.push_back(body))) {
-      }
-    }
-  }
-
-  if (OB_FAIL(ret)) {
-  } else if (OB_FAIL(client.send_post_batch(*allocator_, endpoint_info_.get_url(), headers, body_array, response_array))) {
-  } else {
-    for (int i = 0; OB_SUCC(ret) && i < response_array.count(); i++) {
-      ObIJsonBase *response = response_array[i];
-      ObStringBuffer result_buf(allocator_);
-      if (OB_FAIL(embed_provider->parse_output(*allocator_, response, result_base))) {
-      } else if (OB_FAIL(result_base->print(result_buf, 0))) {
-      } else {
-        results.push_back(result_buf.string());
-      }
-    }
   }
   return ret;
 }

@@ -45,7 +45,6 @@ public:
   static ObLogAllocatorMgr &get_instance();
 private:
   int get_allocator_(Allocator *&out_allocator);
-  int delete_allocator_();
   int construct_allocator_(Allocator *&out_allocator);
   int create_allocator_(Allocator *&out_allocator);
 private:

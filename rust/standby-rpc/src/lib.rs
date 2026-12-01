@@ -185,6 +185,18 @@ impl Handler {
         ReceiverStream::new(receiver)
     }
 }
+async fn read_unary_frame(
+    stream: &mut ReceiverStream<Result<Frame, Status>>,
+) -> Result<Frame, Status> {
+    let frame = stream
+        .next()
+        .await
+        .ok_or_else(|| Status::internal("missing response"))??;
+    if let Some(result) = stream.next().await {
+        result?;
+    }
+    Ok(frame)
+}
 fn request_trace(metadata: &tonic::metadata::MetadataMap) -> Trace {
     Trace {
         id: metadata
@@ -327,13 +339,7 @@ impl StandbyService for Handler {
     ) -> Result<Response<GetLsViewTabletCountRes>, Status> {
         let trace = request_trace(request.metadata());
         let mut stream = self.stream(Method::get_ls_view_tablet_count, Frame::empty(), trace);
-        let frame = stream
-            .next()
-            .await
-            .ok_or_else(|| Status::internal("missing response"))??;
-        if let Some(result) = stream.next().await {
-            result?;
-        }
+        let frame = read_unary_frame(&mut stream).await?;
         Ok(Response::new(count_response(frame)?))
     }
 
@@ -343,13 +349,7 @@ impl StandbyService for Handler {
     ) -> Result<Response<CheckRestorePreconditionRes>, Status> {
         let trace = request_trace(request.metadata());
         let mut stream = self.stream(Method::check_restore_precondition, Frame::empty(), trace);
-        let frame = stream
-            .next()
-            .await
-            .ok_or_else(|| Status::internal("missing response"))??;
-        if let Some(result) = stream.next().await {
-            result?;
-        }
+        let frame = read_unary_frame(&mut stream).await?;
         Ok(Response::new(precondition_response(frame)?))
     }
 
@@ -368,13 +368,7 @@ impl StandbyService for Handler {
             },
             trace,
         );
-        let frame = stream
-            .next()
-            .await
-            .ok_or_else(|| Status::internal("missing response"))??;
-        if let Some(result) = stream.next().await {
-            result?;
-        }
+        let frame = read_unary_frame(&mut stream).await?;
         Ok(Response::new(FetchStandbyWalBaseInfoRes {
             buf: frame.buf,
             size: frame.size,
@@ -417,13 +411,7 @@ impl StandbyService for Handler {
             boundary_request_frame(request)?,
             trace,
         );
-        let frame = stream
-            .next()
-            .await
-            .ok_or_else(|| Status::internal("missing response"))??;
-        if let Some(result) = stream.next().await {
-            result?;
-        }
+        let frame = read_unary_frame(&mut stream).await?;
         Ok(Response::new(boundary_response(frame)?))
     }
 }

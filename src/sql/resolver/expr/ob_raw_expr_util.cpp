@@ -1658,59 +1658,6 @@ int ObRawExprUtils::resolve_gen_column_udf_expr(ObRawExpr *&udf_expr,
                                                 )
 {
   int ret = OB_SUCCESS;
-  // ObRawExpr *expr = NULL;
-  // ObResolverParams params;
-  // ObStmtFactory stmt_factory(expr_factory.get_allocator());
-  // params.expr_factory_ = &expr_factory;
-  // params.allocator_ = &(expr_factory.get_allocator());
-  // params.session_info_ = const_cast<ObSQLSessionInfo *>(&session_info);
-  // params.schema_checker_ = const_cast<ObSchemaChecker *>(schema_checker);
-  // params.sql_proxy_ = GCTX.sql_proxy_;
-  // params.stmt_factory_ = &stmt_factory;
-  // params.query_ctx_ = NULL;
-  // // indicate not from pl scope; all symbol is searched inside schema
-  // params.secondary_namespace_ = NULL;
-
-  // CK (OB_NOT_NULL(schema_checker));
-  // CK (OB_NOT_NULL(schema_checker->get_schema_guard()));
-  // if (OB_FAIL(ret)) {
-  //   LOG_WARN("faile to check params, NULL schema guard", K(ret));
-  // } else if (OB_FAIL(ObResolverUtils::resolve_external_symbol(*params.allocator_,
-  //                                                       *params.expr_factory_,
-  //                                                       *params.session_info_,
-  //                                                       *params.schema_checker_->get_schema_guard(),
-  //                                                       params.sql_proxy_,
-  //                                                       &(params.external_param_info_),
-  //                                                       params.secondary_namespace_,
-  //                                                       q_name,
-  //                                                       columns,
-  //                                                       real_exprs,
-  //                                                       expr))) {
-  //   LOG_WARN("failed to resolve var", K(q_name), K(ret));
-  // } else if (OB_ISNULL(expr)) {
-  //   ret = OB_ERR_UNEXPECTED;
-  //   LOG_WARN("Invalid expr", K(expr), K(ret));
-  // } else if (expr->is_udf_expr() && !expr->is_deterministic()) {
-  //   ret = OB_ERR_USE_UDF_NOT_DETERMIN;
-  //   LOG_WARN("generated column expect deterministic udf", K(q_name), K(ret));
-  //   LOG_USER_ERROR(OB_ERR_USE_UDF_NOT_DETERMIN);
-  // } else if (expr->is_udf_expr()) {
-  //   ObUDFRawExpr *udf1_expr = static_cast<ObUDFRawExpr*>(expr);
-  //   ObSchemaObjVersion udf_version;
-  //   CK (OB_NOT_NULL(udf1_expr));
-  //   if (OB_SUCC(ret) && udf1_expr->need_add_dependency() && OB_NOT_NULL(stmt)) {
-  //     OZ (udf1_expr->get_schema_object_version(udf_version));
-  //     OZ (stmt->add_global_dependency_table(udf_version));
-  //   }
-  //   //for udf without params, we just set called_in_sql = true,
-  //   //if this expr go through pl :: build_raw_expr later,
-  //   //the flag will change to false;
-  //   OX (expr->set_is_called_in_sql(true));
-  //   OX (udf_expr = expr);
-  // } else {
-  //   ret = OB_ERR_UNEXPECTED;
-  //   LOG_WARN("unexpected expr, expect udf expr", K(ret), K(q_name));
-  // }
   ret = OB_NOT_SUPPORTED;
   LOG_USER_ERROR(OB_NOT_SUPPORTED, "using udf as generated column");
   return ret;
@@ -3617,25 +3564,6 @@ int ObRawExprUtils::build_mul_expr(
   return ret;
 }
 
-int ObRawExprUtils::build_const_obj_expr(ObRawExprFactory &expr_factory,
-                                         const ObObj &obj,
-                                         ObConstRawExpr *&expr)
-{
-  int ret = OB_SUCCESS;
-  ObObjType objtype = obj.get_type();
-  ObConstRawExpr *c_expr = NULL;
-  if (OB_FAIL(expr_factory.create_raw_expr(static_cast<ObItemType>(objtype), c_expr))) {
-  } else {
-    c_expr->set_value(obj);
-    expr = c_expr;
-    if (ob_is_extended_temporal_type(objtype) ||
-        ob_is_interval_tc(objtype)) {
-      expr->set_scale(obj.get_scale());
-    }
-  }
-  return ret;
-}
-
 int ObRawExprUtils::build_less_than_expr(ObRawExprFactory &expr_factory,
                                          ObRawExpr *left,
                                          ObRawExpr *right,
@@ -5084,32 +5012,6 @@ int ObRawExprUtils::check_composite_cast(ObRawExpr *&expr, ObSchemaChecker &sche
   
   return ret;
 }
-/*
-int ObRawExprUtils::add_expr_to_set(ObRawExprUniqueSet &expr_set, ObRawExpr *expr)
-{
-  int ret = expr_set.exist_refactored(expr);
-  if (OB_HASH_EXIST == ret) {
-    ret = OB_SUCCESS;
-    // do nothing
-  } else if (OB_HASH_NOT_EXIST == ret) {
-    OZ(expr_set.set_refactored(expr));
-  } else {
-    LOG_WARN("fail to search raw expr", K(ret));
-  }
-
-  return ret;
-}
-
-int ObRawExprUtils::add_exprs_to_set(ObRawExprUniqueSet &expr_set, const ObIArray<ObRawExpr *> &exprs)
-{
-  int ret = OB_SUCCESS;
-  for (int64_t i = 0; OB_SUCC(ret) && i < exprs.count(); i++) {
-    OZ(add_expr_to_set(expr_set, exprs.at(i)));
-  }
-  return ret;
-}
-*/
-
 int ObRawExprUniqueSet::flatten_and_add_raw_exprs(const ObIArray<ObRawExpr *> &raw_exprs,
                                                   std::function<bool(ObRawExpr *)> filter,
                                                   bool need_flatten_gen_col)
@@ -5418,77 +5320,6 @@ int ObRawExprUtils::check_need_bool_expr(const ObRawExpr *expr, bool &need_bool_
       }
       default: {
         need_bool_expr = true;
-        break;
-      }
-    }
-  }
-  return ret;
-}
-
-int ObRawExprUtils::check_is_bool_expr(const ObRawExpr *expr, bool &is_bool_expr)
-{
-  int ret = OB_SUCCESS;
-  is_bool_expr = false;
-  bool is_implicit_cast = true;
-  while (OB_SUCC(ret) && is_implicit_cast) {
-    if (OB_ISNULL(expr)) {
-      ret = OB_ERR_UNEXPECTED;
-    } else if (T_FUN_SYS_CAST == expr->get_expr_type() &&
-               expr->has_flag(IS_INNER_ADDED_EXPR) &&
-               expr->get_param_count() > 0) {
-      expr = expr->get_param_expr(0);
-    } else {
-      is_implicit_cast = false;
-    }
-  }
-  if (OB_SUCC(ret) && expr->is_const_expr()) {
-    is_bool_expr = (T_BOOL == expr->get_expr_type());
-  }
-  if (OB_SUCC(ret) && !is_bool_expr) {
-    ObItemType expr_type = expr->get_expr_type();
-    switch (expr_type) {
-      case T_OP_EQ:
-      case T_OP_NSEQ:
-      case T_OP_LE:
-      case T_OP_LT:
-      case T_OP_GE:
-      case T_OP_GT:
-      case T_OP_NE:
-
-      case T_OP_SQ_EQ:
-      case T_OP_SQ_NSEQ:
-      case T_OP_SQ_LE:
-      case T_OP_SQ_LT:
-      case T_OP_SQ_GE:
-      case T_OP_SQ_GT:
-      case T_OP_SQ_NE:
-
-      case T_OP_IS:
-      case T_OP_IS_NOT:
-      case T_OP_BTW:
-      case T_OP_NOT_BTW:
-      case T_OP_LIKE:
-      case T_OP_NOT_LIKE:
-      case T_OP_REGEXP:
-      case T_OP_NOT_REGEXP:
-
-      case T_OP_NOT:
-      case T_OP_AND:
-      case T_OP_OR:
-      case T_OP_IN:
-      case T_OP_NOT_IN:
-      case T_OP_EXISTS:
-      case T_OP_NOT_EXISTS:
-
-      case T_OP_XOR:
-      case T_OP_BOOL:
-      case T_FUN_SYS_LNNVL:
-      case T_FUN_SYS_REGEXP_LIKE: {
-        is_bool_expr = true;
-        break;
-      }
-      default: {
-        is_bool_expr = false;
         break;
       }
     }
@@ -5968,25 +5799,6 @@ int ObRawExprUtils::build_case_when_expr(ObRawExprFactory &expr_factory,
   } else {
     c_case_when_expr->set_default_param_expr(default_expr);
     case_when_expr = c_case_when_expr;
-  }
-  return ret;
-}
-
-int ObRawExprUtils::build_is_not_expr(ObRawExprFactory &expr_factory,
-                                      ObRawExpr *param_expr1,
-                                      ObRawExpr *param_expr2,
-                                      ObRawExpr *&is_not_expr)
-{
-  int ret = OB_SUCCESS;
-  ObOpRawExpr *not_expr = NULL;
-  if (OB_ISNULL(param_expr1) || OB_ISNULL(param_expr2)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(expr_factory.create_raw_expr(T_OP_IS_NOT, not_expr))) {
-  } else if (OB_ISNULL(not_expr)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(not_expr->set_param_exprs(param_expr1, param_expr2))) {
-  } else {
-    is_not_expr = not_expr;
   }
   return ret;
 }
@@ -6837,36 +6649,6 @@ int ObRawExprUtils::need_extra_cast_for_enumset(const ObRawExprResType &src_type
       extra_type = dst_type;
       extra_type.set_collation(param_obj_meta);
       extra_type.set_length(src_type.get_length());
-    }
-  }
-  return ret;
-}
-
-int ObRawExprUtils::get_expr_attr_cnt(const ObRawExpr *expr,
-                                      ObExecContext *exec_ctx,
-                                      int64_t &attr_cnt)
-{
-  int ret = OB_SUCCESS;
-  const ObSqlCollectionInfo *coll_info = NULL;
-  attr_cnt = 0;
-  if (OB_ISNULL(expr)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (!expr->need_attr_expr()) {
-    // do nothing
-  } else if (OB_FAIL(get_expr_collection_info(expr, exec_ctx, coll_info))) {
-  } else if (OB_ISNULL(coll_info)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else {
-    ObCollectionAttrCounter counter;
-    ObCollectionTypeBase *coll_meta = coll_info->collection_meta_;
-    if (OB_ISNULL(coll_meta)) {
-      ret = OB_ERR_UNEXPECTED;
-    } else if (coll_meta->type_id_ != ObNestedType::OB_ARRAY_TYPE && coll_meta->type_id_ != ObNestedType::OB_VECTOR_TYPE &&
-               coll_meta->type_id_ != ObNestedType::OB_MAP_TYPE && coll_meta->type_id_ != ObNestedType::OB_SPARSE_VECTOR_TYPE) {
-      ret = OB_ERR_UNEXPECTED;
-    } else if (OB_FAIL(iterate_collection_type(coll_meta, counter))) {
-    } else {
-      attr_cnt = counter.get_attr_cnt() + 1; // ATTR_LENGTH
     }
   }
   return ret;

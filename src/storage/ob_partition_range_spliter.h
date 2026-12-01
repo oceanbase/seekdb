@@ -606,26 +606,6 @@ public:
   static constexpr int64_t DEFAULT_DYNAMIC_RANGE_PRECISION_HINT = 0;
   static constexpr int64_t INDEX_BLOCK_PER_TIME = 3; // access 3 index block / ms
 
-  /**
-   * @brief Get the multi ranges row count
-   *
-   * @param ranges
-   * @param index_read_info
-   * @param table_iter
-   * @param row_count the row count of the multi ranges
-   * @param macro_block_count the different macro block count of the multi ranges, if all ranges is
-   *                          in the same macro block, the macro block count will be set to 1
-   * @param max_time
-   * @param range_precision
-   * @return int
-   */
-  int get_multi_ranges_row_count(const ObIArray<ObStoreRange> &ranges,
-                                 const ObITableReadInfo &index_read_info,
-                                 ObTableStoreIterator &table_iter,
-                                 int64_t &row_count,
-                                 int64_t &macro_block_count,
-                                 const int64_t max_time = DEFAULT_MAX_SPLIT_TIME_COST,
-                                 int64_t range_precision = DEFAULT_DYNAMIC_RANGE_PRECISION_HINT);
 
   int get_multi_range_size(const ObIArray<ObStoreRange> &ranges,
                            const ObITableReadInfo &index_read_info,
@@ -780,7 +760,6 @@ public:
   ObPartitionIncrementalRangeSpliter();
   virtual ~ObPartitionIncrementalRangeSpliter();
   int init(compaction::ObTabletMergeCtx &merge_ctx, ObIAllocator &allocator);
-  int check_is_incremental(bool &is_incremental);
   int split_ranges(ObDatumRangeArray &ranges);
 private:
   int alloc_ranges();

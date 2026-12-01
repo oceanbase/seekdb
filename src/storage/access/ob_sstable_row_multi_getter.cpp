@@ -22,14 +22,12 @@ namespace storage {
 
 ObSSTableRowMultiGetter::~ObSSTableRowMultiGetter()
 {
-  FREE_ITER_FROM_ALLOCATOR(long_life_allocator_, micro_getter_, ObMicroBlockRowGetter);
-  FREE_ITER_FROM_ALLOCATOR(long_life_allocator_, macro_block_reader_, ObMacroBlockReader);
+  release_sstable_readers(micro_getter_, macro_block_reader_);
 }
 
 void ObSSTableRowMultiGetter::reset()
 {
-  FREE_ITER_FROM_ALLOCATOR(long_life_allocator_, micro_getter_, ObMicroBlockRowGetter);
-  FREE_ITER_FROM_ALLOCATOR(long_life_allocator_, macro_block_reader_, ObMacroBlockReader);
+  release_sstable_readers(micro_getter_, macro_block_reader_);
   is_opened_ = false;
   iter_param_ = nullptr;
   access_ctx_ = nullptr;

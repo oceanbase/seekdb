@@ -20,6 +20,7 @@
 #include "share/rc/ob_server_runtime.h"
 #include "ob_sql.h"
 #include "sql/ob_query_retry_ctrl.h"
+#include "sql/ob_sql_trans_control.h"
 #include "query/protocol/ob_client_protocol.h"
 #include "sql/resolver/expr/ob_raw_expr_util.h"
 #include "sql/resolver/ob_stmt_resolver.h"
@@ -618,47 +619,6 @@ int ObSPIService::spi_pad_binary(ObSQLSessionInfo *session_info,
   return ret;
 }
 
-int ObSPIService::spi_cast_enum_set_to_string(pl::ObPLExecCtx *ctx,
-                                              uint64_t type_info_id,
-                                              ObObj &src,
-                                              ObObj &result)
-{
-  int ret = OB_SUCCESS;
-  ObExecContext *exec_ctx = NULL;
-  ObRawExprFactory *expr_factory = NULL;
-  ObSQLSessionInfo *session_info = NULL;
-  ObConstRawExpr *c_expr = NULL;
-  ObSysFunRawExpr *out_expr = NULL;
-  ObExprResType result_type;
-  ObIArray<common::ObString>* type_info = NULL;
-  uint16_t subschema_id = 0;
-  ObObj obj = src;
-  CK (OB_INVALID_ID != type_info_id);
-  CK (OB_NOT_NULL(ctx));
-  OX (exec_ctx = ctx->exec_ctx_);
-  CK (OB_NOT_NULL(ctx->func_));
-  OZ (ctx->func_->get_enum_set_ctx().get_enum_type_info(type_info_id, type_info));
-  CK (OB_NOT_NULL(type_info));
-  CK (OB_NOT_NULL(exec_ctx));
-  OX (expr_factory = exec_ctx->get_expr_factory());
-  OX (session_info = exec_ctx->get_my_session());
-  CK (OB_NOT_NULL(expr_factory));
-  CK (OB_NOT_NULL(session_info));
-  OZ (expr_factory->create_raw_expr(static_cast<ObItemType>(src.get_type()), c_expr));
-  CK (OB_NOT_NULL(c_expr));
-  OZ (ObRawExprUtils::get_subschema_id(src.get_meta(), *type_info, *session_info, subschema_id));
-  OX (obj.set_subschema_id(subschema_id));
-  OX (c_expr->set_value(obj));
-  OX (result_type.reset());
-  OX (result_type.set_meta(obj.get_meta()));
-  OX (result_type.mark_pl_enum_set_with_subschema());
-  OX (c_expr->set_result_type(result_type));
-  OZ (ObRawExprUtils::create_type_to_str_expr(*expr_factory, c_expr, out_expr, session_info, true));
-  CK (OB_NOT_NULL(out_expr));
-  OZ (ObSPIService::spi_calc_raw_expr(session_info, &(exec_ctx->get_allocator()), out_expr, &result));
-  return ret;
-}
-
 int ObSPIService::cast_enum_set_to_string(ObExecContext &ctx,
                                           const ObIArray<ObString> &enum_set_values,
                                           ObObjParam &src,
@@ -900,13 +860,13 @@ int ObSPIService::spi_calc_expr(ObPLExecCtx *ctx,
                   (tmp_ret = ObSqlTransControl::rollback_savepoint(*ctx->exec_ctx_, PL_INNER_EXPR_SAVEPOINT))) {
               }
             } else if (ctx->exec_ctx_->get_my_session()->get_in_transaction()) {
-              tmp_ret = ObPLContext::implicit_end_trans(*ctx->exec_ctx_->get_my_session(), *ctx->exec_ctx_, true);
+              tmp_ret = ObSqlTransControl::implicit_end_trans_if_active(*ctx->exec_ctx_->get_my_session(), *ctx->exec_ctx_, true);
             }
             ret = OB_SUCCESS == ret ? tmp_ret : ret;
           } else if (ctx->exec_ctx_->get_my_session()->get_local_autocommit() && !explicit_trans) {
             int tmp_ret = OB_SUCCESS;
             if (OB_SUCCESS == ret) {
-              if (OB_SUCCESS != (tmp_ret = ObPLContext::implicit_end_trans(*ctx->exec_ctx_->get_my_session(), *ctx->exec_ctx_, false, true))) {
+              if (OB_SUCCESS != (tmp_ret = ObSqlTransControl::implicit_end_trans_if_active(*ctx->exec_ctx_->get_my_session(), *ctx->exec_ctx_, false, true))) {
               }
             }
             ret = OB_SUCCESS == ret ? tmp_ret : ret;
@@ -1457,45 +1417,6 @@ int ObSPIService::recreate_implicit_savapoint_if_need(sql::ObExecContext &ctx, i
   return ret;
 }
 
-int ObSPIService::spi_end_trans(ObPLExecCtx *ctx, const char *sql, bool is_rollback)
-{
-  int ret = OB_SUCCESS;
-  CK (OB_NOT_NULL(ctx->exec_ctx_));
-  if (OB_SUCC(ret)) {
-    ObSQLSessionInfo *my_session = ctx->exec_ctx_->get_my_session();
-    if (OB_ISNULL(my_session)) {
-      ret = OB_ERR_UNEXPECTED;
-      LOG_ERROR("session ptr is null", K(ret));
-    } else {
-      ObString sqlstr(sql);
-      OZ (ObSPIResultSet::check_nested_stmt_legal(*(ctx->exec_ctx_), sqlstr, stmt::T_END_TRANS));
-      int64_t saved_query_start_time = my_session->get_query_start_time();
-      my_session->set_query_start_time(ObTimeUtility::current_time());
-      if (OB_SUCC(ret)) {
-        // Internal submissions in PL use synchronous submission
-        OZ (sql::ObSqlTransControl::end_trans(ctx->exec_ctx_->get_my_session(),
-                                              ctx->exec_ctx_->get_need_disconnect_for_update(),
-                                              ctx->exec_ctx_->get_trans_state(),
-                                              is_rollback,
-                                              true));
-        // If a submission ban has occurred, do not retry PL as a whole
-        if (!is_rollback) {
-          OX (ctx->exec_ctx_->get_my_session()->set_pl_can_retry(false));
-        }
-      }
-      // restore query_start_time
-      my_session->set_query_start_time(saved_query_start_time);
-    }
-  }
-  if (OB_SUCC(ret)
-      && OB_NOT_NULL(ctx->exec_ctx_->get_my_session()->get_pl_implicit_cursor())) {
-    ctx->exec_ctx_->get_my_session()->get_pl_implicit_cursor()->set_rowcount(0);
-  }
-  recreate_implicit_savapoint_if_need(ctx, ret);
-
-  return ret;
-}
-
 ObPLSPITraceIdGuard::ObPLSPITraceIdGuard(const ObString &sql,
                     const ObString &ps_sql,
                     ObSQLSessionInfo &session,
@@ -1688,54 +1609,6 @@ int ObSPIService::spi_inner_execute(ObPLExecCtx *ctx,
       SET_SPI_STATUS;
     }
   }
-  return ret;
-}
-
-int ObSPIService::spi_get_current_expr_allocator(pl::ObPLExecCtx *ctx, int64_t *addr)
-{
-  int ret = OB_SUCCESS;
-  ObIAllocator *alloc = nullptr;
-  CK (OB_NOT_NULL(ctx));
-  CK (OB_NOT_NULL(addr));
-  OX (*addr = 0);
-  OX (alloc = ctx->get_top_expr_allocator());
-  CK (OB_NOT_NULL(alloc));
-  OX (*addr = reinterpret_cast<int64_t>(alloc));
-  return ret;
-}
-
-int ObSPIService::spi_init_composite(ObIAllocator *current_allcator, int64_t addr, bool is_record, bool need_allocator)
-{
-  int ret = OB_SUCCESS;
-  CK (OB_NOT_NULL(current_allcator));
-  if (OB_SUCC(ret)) {
-    if (is_record) {
-      ObPLRecord *record = reinterpret_cast<ObPLRecord *>(addr);
-      CK(OB_NOT_NULL(record));
-      OZ (record->init_data(*current_allcator, need_allocator));
-    } else {
-      ObPLCollection *collection = reinterpret_cast<ObPLCollection *>(addr);
-      CK(OB_NOT_NULL(collection));
-      OZ (collection->init_allocator(*current_allcator, need_allocator));
-    }
-  }
-  return ret;
-}
-
-int ObSPIService::spi_get_parent_allocator(ObIAllocator *current_allcator,
-                                           int64_t *parent_allocator_addr)
-{
-  int ret = OB_SUCCESS;
-  ObPLAllocator1 *pl_allocator = nullptr;
-  *parent_allocator_addr = 0;
-  CK (OB_NOT_NULL(current_allcator));
-  CK (OB_NOT_NULL(parent_allocator_addr));
-  OX (pl_allocator = dynamic_cast<ObPLAllocator1 *>(current_allcator));
-  CK (OB_NOT_NULL(pl_allocator));
-  if (OB_SUCC(ret) && OB_NOT_NULL(pl_allocator->get_parent_allocator())) {
-    *parent_allocator_addr = reinterpret_cast<int64_t>(pl_allocator->get_parent_allocator());
-  }
-
   return ret;
 }
 
@@ -1959,89 +1832,6 @@ int ObSPIService::spi_parse_prepare(common::ObIAllocator &allocator,
           }
         }
       }
-    }
-  }
-  return ret;
-}
-
-int ObSPIService::spi_build_record_type(common::ObIAllocator &allocator,
-                                        ObSQLSessionInfo &session,
-                                        share::schema::ObSchemaGetterGuard &schema_guard,
-                                        const sql::ObResultSet &result_set,
-                                        int64_t hidden_column_count,
-                                        pl::ObRecordType *&record_type,
-                                        uint64_t &rowid_table_id,
-                                        pl::ObPLBlockNS *secondary_namespace,
-                                        bool &has_dup_column_name)
-{
-  int ret = OB_SUCCESS;
-  const common::ColumnsFieldIArray *columns = result_set.get_field_columns();
-  has_dup_column_name = false;
-  if (OB_ISNULL(columns) || OB_ISNULL(record_type) || 0 == columns->count() || OB_ISNULL(secondary_namespace)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else {
-    int dup_idx = 0;
-    OZ (record_type->record_members_init(&allocator, columns->count() - hidden_column_count));
-    for (int64_t i = 0; OB_SUCC(ret) && i < columns->count() - hidden_column_count; ++i) {
-      ObPLDataType pl_type;
-      if (columns->at(i).type_.is_ext() && columns->at(i).accuracy_.accuracy_ != OB_INVALID_ID) {
-        uint64_t udt_id = columns->at(i).accuracy_.accuracy_;
-        const ObUserDefinedType *user_type = NULL;
-        OZ (secondary_namespace->get_pl_data_type_by_id(udt_id, user_type));
-        CK (OB_NOT_NULL(user_type));
-        OX (pl_type.set_user_type_id(user_type->get_type(), udt_id));
-        OX (pl_type.set_type_from(user_type->get_type_from()));
-      } else if (columns->at(i).type_.is_null()) {
-        ObDataType data_type;
-        ObCollationType collation_type = session.get_nls_collation();
-        ObCharsetType charset_type = ObCharset::charset_type_by_coll(collation_type);
-        data_type.set_obj_type(ObVarcharType);
-        data_type.set_charset_type(charset_type);
-        data_type.set_collation_type(collation_type);
-        data_type.meta_.set_collation_level(CS_LEVEL_IMPLICIT);
-        data_type.set_length(OB_MAX_EXTENDED_PL_CHAR_LENGTH_BYTE);
-        data_type.set_length_semantics(LS_BYTE);
-        pl_type.set_data_type(data_type);
-      }else {
-        ObDataType data_type;
-        data_type.set_meta_type(columns->at(i).type_.get_meta());
-        data_type.set_accuracy(columns->at(i).accuracy_);
-        pl_type.set_data_type(data_type);
-      }
-      if (OB_SUCC(ret)) {
-        char* name_buf = NULL;
-        if (OB_ISNULL(name_buf = static_cast<char*>(allocator.alloc(columns->at(i).cname_.length() + 10)))) {
-          ret = OB_ALLOCATE_MEMORY_FAILED;
-        } else {
-          bool duplicate = false;
-          for (int64_t j = 0; OB_SUCC(ret) && j < columns->count() - hidden_column_count; ++j) {
-            if (i != j && columns->at(j).cname_ == columns->at(i).cname_) {
-              duplicate = true;
-              has_dup_column_name = true;
-              break;
-            }
-          }
-          if (duplicate) {
-            sprintf(name_buf, "%.*s&%d",
-                    columns->at(i).cname_.length(), columns->at(i).cname_.ptr(), dup_idx);
-            dup_idx++;
-          } else {
-            sprintf(name_buf, "%.*s", columns->at(i).cname_.length(), columns->at(i).cname_.ptr());
-          }
-          ObString deep_copy_name(name_buf);
-          if (OB_FAIL(record_type->add_record_member(deep_copy_name, pl_type))) {
-          }
-        }
-      }
-    }
-    if (OB_SUCC(ret) && 1 == hidden_column_count) {
-        const common::ObField &field = columns->at(columns->count() - 1);
-        uint64_t table_id = OB_INVALID_ID;
-        OZ (schema_guard.get_table_id(field.dname_, field.org_tname_,
-                                      false, ObSchemaGetterGuard::ALL_NON_HIDDEN_TYPES, table_id));
-        OX (rowid_table_id = table_id);
-    } else {
-      rowid_table_id = OB_INVALID_ID;
     }
   }
   return ret;
@@ -2516,22 +2306,6 @@ int ObSPIService::spi_get_subprogram_cursor_info(ObPLExecCtx *ctx,
   return ret;
 }
 
-int ObSPIService::spi_set_subprogram_cursor_var(ObPLExecCtx *ctx,
-                                                uint64_t package_id,
-                                                uint64_t routine_id,
-                                                int64_t index,
-                                                ObObjParam &param)
-{
-  int ret = OB_SUCCESS;
-  ObSQLSessionInfo *session_info = NULL;
-  ObPLContext *context = NULL;
-  CK (OB_NOT_NULL(ctx), ctx->valid());
-  CK (OB_NOT_NULL(session_info = ctx->exec_ctx_->get_my_session()));
-  CK (OB_NOT_NULL(context = session_info->get_pl_context()));
-  OZ (context->set_subprogram_var_from_local(*session_info, package_id, routine_id, index, param));
-  return ret;
-}
-
 int ObSPIService::spi_get_cursor_info(ObPLExecCtx *ctx,
                                       uint64_t package_id,
                                       uint64_t routine_id,
@@ -2582,66 +2356,6 @@ int ObSPIService::spi_get_cursor_info(ObPLExecCtx *ctx, int64_t index,
   return ret;
 }
 
-int ObSPIService::spi_dynamic_open(ObPLExecCtx *ctx,
-                                  const int64_t sql_idx,
-                                  const int64_t *sql_param_exprs_idx,
-                                  int64_t sql_param_count,
-                                  uint64_t package_id,
-                                  uint64_t routine_id,
-                                  int64_t cursor_index)
-{
-  int ret = OB_SUCCESS;
-  ObSqlString sql_str;
-  stmt::StmtType stmt_type = stmt::T_NONE;
-  ObArenaAllocator allocator(GET_PL_MOD_STRING(PL_MOD_IDX::OB_PL_DYNAMIC_SQL_EXEC), OB_MALLOC_NORMAL_BLOCK_SIZE);
-  ObString ps_sql;
-  bool for_update = false;
-  bool hidden_rowid = false;
-  int64_t inner_into_cnt = 0;
-  bool skip_locked = false;
-
-  CK (OB_NOT_NULL(ctx));
-  CK (OB_NOT_NULL(ctx->func_));
-  CK (sql_idx != OB_INVALID_ID);
-  CK (OB_LIKELY(0 <= sql_idx && sql_idx < ctx->func_->get_expressions().count()));
-
-  OZ (prepare_dynamic(ctx,
-                      ctx->func_->get_expressions().at(sql_idx),
-                      allocator,
-                      sql_param_count,
-                      sql_str,
-                      ps_sql,
-                      stmt_type,
-                      for_update,
-                      hidden_rowid,
-                      inner_into_cnt,
-                      skip_locked));
-  
-  if (OB_SUCC(ret)) {
-    const ObSqlExpression **sql_param_exprs = nullptr;
-    ObArenaAllocator alloc("SpiTemp", OB_MALLOC_NORMAL_BLOCK_SIZE);
-    
-    MAKE_EXPR_BUFFER(alloc, sql_param_exprs_idx, sql_param_count, sql_param_exprs);
-
-    OZ (spi_cursor_open(ctx,
-                        sql_param_count > 0 ? ObString() : sql_str.string(),
-                        ps_sql,
-                        stmt_type,
-                        for_update,
-                        hidden_rowid,
-                        sql_param_exprs,
-                        sql_param_count,
-                        package_id,
-                        routine_id,
-                        cursor_index,
-                        NULL/*formal_param_idxs*/,
-                        NULL/*actual_param_exprs*/,
-                        0/*cursor_param_count*/,
-                        skip_locked));
-  }
-
-  return ret;
-}
 int ObSPIService::open_server_cursor(ObPLExecCtx *pl_ctx,
                                      ObPLServerCursorInfo &cursor,
                                      int64_t max_result_rows)
@@ -3412,13 +3126,6 @@ int ObSPIService::close_server_cursor(ObExecContext &exec_ctx, ObPLCursorInfo &c
   return ret;
 }
 
-int ObSPIService::spi_adjust_error_trace(pl::ObPLExecCtx *ctx, int level)
-{
-  int ret = OB_SUCCESS;
-  UNUSEDx(ctx, level);
-  return ret;
-}
-
 int ObSPIService::spi_set_pl_exception_code(
   pl::ObPLExecCtx *ctx, int64_t code, bool is_pop_warning_buf, int level)
 {
@@ -3473,22 +3180,6 @@ int ObSPIService::spi_get_pl_exception_code(pl::ObPLExecCtx *ctx, int64_t *code)
   return ret;
 }
 
-int ObSPIService::spi_check_exception_handler_legal(pl::ObPLExecCtx *ctx, int64_t code)
-{
-  int ret = OB_SUCCESS;
-  CK (OB_NOT_NULL(ctx));
-  CK (OB_NOT_NULL(ctx->exec_ctx_));
-  CK (OB_NOT_NULL(ctx->exec_ctx_->get_my_session()));
-  CK (OB_NOT_NULL(ctx->exec_ctx_->get_my_session()->get_pl_context()));
-  if (OB_SUCC(ret)
-      && (ctx->exec_ctx_->get_my_session()->get_pl_context()->is_exception_handler_illegal()
-          || OB_ERR_SP_EXCEPTION_HANDLE_ILLEGAL == code)) {
-    ret = OB_ERR_SP_EXCEPTION_HANDLE_ILLEGAL;
-    LOG_USER_ERROR(OB_ERR_SP_EXCEPTION_HANDLE_ILLEGAL);
-  }
-  return ret;
-}
-
 int ObSPIService::spi_check_early_exit(pl::ObPLExecCtx *ctx)
 {
   int ret = OB_SUCCESS;
@@ -3518,60 +3209,6 @@ int ObSPIService::spi_check_timeout(sql::ObExecContext &exec_ctx)
   OZ (check_stack_overflow(is_stack_overflow));
   if (OB_SUCC(ret) && is_stack_overflow) {
     ret = OB_SIZE_OVERFLOW;
-  }
-  return ret;
-}
-
-int ObSPIService::spi_alloc_complex_var(pl::ObPLExecCtx *ctx,
-                                        int64_t type,
-                                        int64_t id,
-                                        int64_t var_idx,
-                                        int64_t init_size,
-                                        int64_t *addr,
-                                        ObIAllocator *alloc)
-{
-  int ret = OB_SUCCESS;
-  UNUSEDx(ctx, type, id, var_idx, init_size, addr);
-  return ret;
-}
-
-int ObSPIService::spi_clear_diagnostic_area(pl::ObPLExecCtx *ctx)
-{
-  int ret = OB_SUCCESS;
-  ObSQLSessionInfo *session_info = ctx->exec_ctx_->get_my_session();
-
-  CK (OB_NOT_NULL(session_info));
-  OX (session_info->set_show_warnings_buf(OB_SUCCESS));
-
-  return ret;
-}
-
-int ObSPIService::spi_construct_collection(
-  pl::ObPLExecCtx *ctx, uint64_t package_id, ObObjParam *result)
-{
-  int ret = OB_SUCCESS;
-  ObIAllocator *allocator = NULL;
-  CK (OB_NOT_NULL(ctx));
-  CK (OB_NOT_NULL(ctx->exec_ctx_));
-  CK (OB_NOT_NULL(ctx->exec_ctx_->get_my_session()));
-  CK (OB_NOT_NULL(allocator = ctx->allocator_));
-  CK (OB_NOT_NULL(result));
-  if (OB_SUCC(ret) && package_id != OB_INVALID_ID) {
-    OZ (spi_get_package_allocator(ctx, package_id, allocator));
-    CK (OB_NOT_NULL(allocator));
-  }
-  if (OB_SUCC(ret)) {
-    CK (result->is_ext());
-    if (OB_SUCC(ret)) {
-      void *ptr = NULL;
-      ObPLCollection* coll = NULL;
-      CK (OB_NOT_NULL(ptr = reinterpret_cast<void *>(result->get_ext())));
-      CK (OB_NOT_NULL(coll = reinterpret_cast<ObPLCollection *>(ptr)));
-      OZ (spi_set_collection(ctx,
-                             *coll,
-                             0,
-                             false));
-    }
   }
   return ret;
 }
@@ -3761,24 +3398,6 @@ int ObSPIService::spi_process_resignal(pl::ObPLExecCtx *ctx,
 }
 
 #undef GET_INTEGER_FROM_OBJ
-int ObSPIService::spi_destruct_collection(ObPLExecCtx *ctx, int64_t idx)
-{
-  int ret = OB_SUCCESS;
-  UNUSEDx(ctx, idx);
-  return ret;
-}
-
-int ObSPIService::spi_sub_nestedtable(ObPLExecCtx *ctx,
-                                      int64_t src_expr_idx,
-                                      int64_t dst_coll_idx,
-                                      int64_t index_idx,
-                                      int32_t lower,
-                                      int32_t upper)
-{
-  int ret = OB_SUCCESS;
-  UNUSEDx(ctx, src_expr_idx, dst_coll_idx, index_idx, lower, upper);
-  return ret;
-}
 
 
 int ObSPIService::spi_set_collection(const ObPLINS *ns,
@@ -3788,57 +3407,6 @@ int ObSPIService::spi_set_collection(const ObPLINS *ns,
 {
   int ret = OB_SUCCESS;
   UNUSEDx(ns, coll, n, extend_mode);
-  return ret;
-}
-
-int ObSPIService::spi_reset_composite(ObPLComposite *composite,
-                                      bool is_record,
-                                      int32_t member_idx)
-{
-  int ret = OB_SUCCESS;
-  CK (OB_NOT_NULL(composite));
-  if (OB_SUCC(ret)) {
-    if (is_record) {
-      ObObj obj;
-      ObIAllocator *pl_allocator = nullptr;
-      ObPLRecord *record = static_cast<ObPLRecord *>(composite);
-      CK (member_idx >= 0 && member_idx < record->get_count());
-      CK (OB_NOT_NULL(pl_allocator = record->get_allocator()));
-      OZ (record->get_element(member_idx, obj));
-      OZ (ObUserDefinedType::destruct_objparam(*pl_allocator, obj, nullptr));
-    } else {
-      /*
-      * Assigning NULL to a Collection makes the collection uninitialized.
-      *
-      * Example:
-      * CREATE OR REPLACE TYPE ARRYTYPE is table of Varchar2(10);
-      * Type created.
-      *
-      * SQL>
-      * declare TYPE ARRYTYPE is table of Varchar2(10);
-      * arr ARRYTYPE := ARRYTYPE('a','b','c');
-      * begin
-      * dbms_output.put_line(arr.count || arr(3));
-      * arr := NULL;
-      * dbms_output.put_line(arr.count || arr(3));
-      * end;
-      * /
-      *
-      * declare TYPE ARRYTYPE is table of Varchar2(10);
-      * ERROR at line 1:
-      * Reference to uninitialized collection
-      * at line 6
-      * */
-      ObPLCollection *coll = static_cast<ObPLCollection *>(composite);
-      if (OB_NOT_NULL(coll->get_allocator())) {
-        OZ (spi_set_collection(NULL, *coll, 0, false));
-        OX (coll->set_count(OB_INVALID_COUNT));
-      } else {
-        CK (coll->get_count() == 0 || coll->get_count() == OB_INVALID_COUNT);
-        OX (coll->set_count(OB_INVALID_COUNT));
-      }
-    }
-  }
   return ret;
 }
 
@@ -3884,56 +3452,6 @@ int ObSPIService::spi_get_package_allocator(
   }
   return ret;
 }
-
-int ObSPIService::spi_convert_anonymous_array(pl::ObPLExecCtx *ctx,
-                                        ObObjParam *param, 
-                                        uint64_t user_type_id)
-{
-  int ret = OB_SUCCESS;
-  ObSQLSessionInfo *session = NULL;
-  share::schema::ObSchemaGetterGuard *schema_guard = NULL;
-  common::ObMySQLProxy *sql_proxy = NULL;
-  ObPLPackageGuard *package_guard = NULL;
-  const ObUserDefinedType *pl_user_type = NULL;
-  ObArenaAllocator tmp_alloc(GET_PL_MOD_STRING(PL_MOD_IDX::OB_PL_ARENA), OB_MALLOC_NORMAL_BLOCK_SIZE);
-  CK (OB_NOT_NULL(param));
-  CK (OB_NOT_NULL(ctx));
-  CK (OB_NOT_NULL(session = ctx->exec_ctx_->get_my_session()));
-  CK (OB_NOT_NULL(schema_guard = ctx->exec_ctx_->get_sql_ctx()->schema_guard_));
-  CK (OB_NOT_NULL(sql_proxy = ctx->exec_ctx_->get_sql_proxy()));
-  CK (OB_NOT_NULL(package_guard = ctx->exec_ctx_->get_package_guard()));
-  // here must be dealing with the inout parameter type of the anonymous array
-  CK (is_mocked_anonymous_array_id(user_type_id));
-  CK (param->is_ext());
-  // For inout anonymous array parameters, if the original type is not empty,
-  // the result is returned according to the original type.
-  if (OB_SUCC(ret)) {
-    OZ (ctx->get_user_type(user_type_id, pl_user_type, nullptr));
-    CK (OB_NOT_NULL(pl_user_type));
-    if (OB_SUCC(ret)) {
-      ObObj dst;
-      int64_t dst_size = 0;
-      ObObj *dst_ptr = &dst;
-      ObObj *src_ptr = param;
-      ObObj *src_table_data = nullptr;
-      ObPLResolveCtx resolve_ctx(
-        *ctx->allocator_, *session, *schema_guard, *package_guard, *sql_proxy, false);
-      resolve_ctx.params_.plan_cache_ = ctx->exec_ctx_->get_plan_cache();
-      resolve_ctx.params_.pl_sql_runtime_ = ctx->exec_ctx_->get_pl_sql_runtime();
-      resolve_ctx.params_.pl_engine_ = ctx->exec_ctx_->get_pl_engine();
-      resolve_ctx.params_.srs_provider_ = ctx->exec_ctx_->get_srs_provider();
-      resolve_ctx.params_.lob_read_service_ = ctx->exec_ctx_->get_lob_read_service();
-      OZ (pl_user_type->init_obj(*(schema_guard), tmp_alloc, dst, dst_size));
-      OZ (pl_user_type->convert(resolve_ctx, src_ptr, dst_ptr));
-      OZ (ObUserDefinedType::destruct_obj(*src_ptr, session, true));
-      OZ (pl_user_type->convert(resolve_ctx, dst_ptr, src_ptr));
-      OX (param->set_udt_id(pl_user_type->get_user_type_id()));
-      int tmp_ret = ObUserDefinedType::destruct_obj(dst, session);
-      ret = OB_SUCCESS == ret ? tmp_ret : ret;
-    }
-  }
-  return ret;
-} 
 
 /*
  * Because it is possible that the caller calls this function to copy an item from a collection, at which point the passed-in parameter must be the allocator of the collection, so this parameter is necessary.
@@ -4014,23 +3532,6 @@ int ObSPIService::spi_copy_datum(ObPLExecCtx *ctx,
     }
   }
   SET_SPI_STATUS;
-  return ret;
-}
-
-int ObSPIService::spi_destruct_obj(ObPLExecCtx *ctx,
-                                   ObObj *obj)
-{
-  int ret = OB_SUCCESS;
-  CK (OB_NOT_NULL(ctx));
-  CK (OB_NOT_NULL(ctx->exec_ctx_));
-  CK (OB_NOT_NULL(obj));
-  if (OB_SUCC(ret) &&
-      obj->is_pl_extend() &&
-      obj->get_ext() != 0) {
-    OZ (ObUserDefinedType::destruct_obj(*obj, ctx->exec_ctx_->get_my_session()));
-    OX (obj->set_null());
-  }
-
   return ret;
 }
 
@@ -5479,29 +4980,6 @@ int ObSPIService::store_result(ObPLExecCtx *ctx,
   return ret;
 }
 
-int ObSPIService::check_and_copy_composite(
-  ObObj &result, ObObj &src, ObIAllocator &allocator, ObPLType type, uint64_t dst_udt_id)
-{
-  int ret = OB_SUCCESS;
-  if (PL_OBJ_TYPE == type || PL_INTEGER_TYPE == type) {
-    ret = OB_ERR_EXPRESSION_WRONG_TYPE;
-  } else {
-    ObPLComposite *composite = reinterpret_cast<ObPLComposite*>(src.get_ext());
-    if (NULL == composite) {
-      ret = OB_ERR_UNEXPECTED;
-    } else if (OB_INVALID_ID == dst_udt_id || OB_INVALID_ID == composite->get_id()) {
-      ret = OB_ERR_UNEXPECTED;
-    } else if (dst_udt_id != composite->get_id()) {
-      ret =OB_ERR_EXPRESSION_WRONG_TYPE;
-    }
-  }
-  if (OB_SUCC(ret)) {
-    // Deep-copy the composite value to the destination allocator.
-    OZ (pl::ObUserDefinedType::deep_copy_obj(allocator, src, result));
-  }
-  return ret;
-}
-
 int ObSPIService::store_datums(ObObj &dest_addr, ObIArray<ObObj> &obj_array,
                                ObIAllocator *alloc, ObSQLSessionInfo *session_info, bool is_schema_object)
 {
@@ -5948,42 +5426,6 @@ int ObSPIService::resolve_ref_objects(const peg::Node &statement,
   return ret;
 }
 
-int ObSPIService::spi_check_composite_not_null(ObObjParam *v)
-{
-  int ret = OB_SUCCESS;
-  ObPLComposite * composite = NULL;
-  if (OB_NOT_NULL(v)
-      && v->is_pl_extend()
-      && OB_NOT_NULL(composite = reinterpret_cast<ObPLComposite *>(v->get_ext()))
-      && composite->is_collection()) {
-    ObPLCollection *coll = static_cast<ObPLCollection *>(composite);
-    CK (OB_NOT_NULL(coll));
-    if (OB_SUCC(ret) && coll->is_collection_null()) {
-      ret = OB_ERR_NUMERIC_OR_VALUE_ERROR;
-    }
-  }
-  return ret;
-}
-
-int ObSPIService::spi_update_location(pl::ObPLExecCtx *ctx, uint64_t location)
-{
-  int ret = OB_SUCCESS;
-  if (OB_NOT_NULL(ctx)
-      && OB_NOT_NULL(ctx->pl_ctx_)
-      && ctx->pl_ctx_->get_exec_stack().count() > 0) {
-    ObIArray<ObPLExecState *> &stack = ctx->pl_ctx_->get_exec_stack();
-    ObPLExecState *state = stack.at(stack.count() - 1);
-    state->set_loc(location);
-  }
-  return ret;
-}
-
-
-int ObSPIService::spi_opaque_assign_null(int64_t opaque_ptr)
-{
-  int ret = OB_SUCCESS;
-  return ret;
-}
 
 int ObSPIService::setup_cursor_snapshot_verify_(ObPLCursorInfo *cursor, ObSPIResultSet *spi_result)
 {

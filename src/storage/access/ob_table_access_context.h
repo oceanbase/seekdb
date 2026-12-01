@@ -309,7 +309,6 @@ private:
   int build_lob_locator_helper(const ObStoreCtx &ctx,
                                const ObVersionRange &trans_version_range); // local scan
   // init need_fill_scale_ and search column which need fill scale
-  int init_column_scale_info(ObTableScanParam &scan_param);
 public:
   OB_INLINE common::ObIAllocator *get_long_life_allocator()
   {

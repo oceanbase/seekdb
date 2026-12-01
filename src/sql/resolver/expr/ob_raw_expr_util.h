@@ -653,9 +653,6 @@ public:
                                      ObObjType type,
                                      number::ObNumber value,
                                      ObConstRawExpr *&expr);
-  static int build_const_obj_expr(ObRawExprFactory &expr_factory,
-                                  const ObObj &obj,
-                                  ObConstRawExpr *&expr);
   static int build_mul_expr(ObRawExprFactory &raw_expr_factory,
                             ObRawExpr *expr1,
                             ObRawExpr *expr2,
@@ -887,7 +884,6 @@ public:
   // Determine if a boolean expression needs to be added based on the expression type
   // Because some expressions return a boolean semantic result, there is no need to add a boolean expression before these expressions
   static int check_need_bool_expr(const ObRawExpr *expr, bool &need_bool_expr);
-  static int check_is_bool_expr(const ObRawExpr *expr, bool &is_bool_expr);
   // parent_raw_expr -> child_raw_expr after adding implicit cast expression, becomes:
   // parent_raw_expr -> cast_raw_expr -> child_raw_expr
   // The function is used to obtain child_raw_expr, if there are multiple cast_raw_expr, it will iterate in a loop, looping until
@@ -957,10 +953,6 @@ public:
                                   ObRawExpr *then_expr,
                                   ObRawExpr *default_expr,
                                   ObRawExpr *&case_when_expr);
-  static int build_is_not_expr(ObRawExprFactory &expr_factory,
-                               ObRawExpr *param_expr1,
-                               ObRawExpr *param_expr2,
-                               ObRawExpr *&is_not_expr);
 
 
   static int build_is_not_null_expr(ObRawExprFactory &expr_factory,
@@ -1105,9 +1097,6 @@ public:
                                 ObIArray<ObRawExpr *> &new_exprs,
                                 ObRawExprCopier *copier,
                                 ObSQLSessionInfo *session_info);
-  static int get_expr_attr_cnt(const ObRawExpr *expr,
-                               ObExecContext *exec_ctx,
-                               int64_t &attr_cnt);
   static int get_expr_collection_info(const ObRawExpr *expr,
                                       const ObExecContext *exec_ctx,
                                       const ObSqlCollectionInfo *&coll_info);

@@ -529,9 +529,6 @@ public:
       const ObString &new_add_param,
       ObIAllocator &allocator,
       ObString &current_index_param);
-  static int get_index_name_prefix(
-      const schema::ObTableSchema &index_schema,
-      ObString &prefix);
   static int check_ivf_lob_inrow_threshold(
     const ObString &database_name,
     const ObString &table_name,
@@ -605,11 +602,6 @@ public:
       const uint64_t column_id,
       uint64_t &tid,
       const bool allow_unavailable = false);
-  static int check_hybrid_embedded_vec_table_readable(
-      share::schema::ObSchemaGetterGuard *schema_guard,
-      const schema::ObTableSchema &data_table_schema,
-      uint64_t &tid,
-      const bool allow_unavailable = false);
   static int check_hybrid_embedded_vec_cid_table_readable(
       share::schema::ObSchemaGetterGuard *schema_guard,
       const schema::ObTableSchema &data_table_schema,
@@ -629,12 +621,6 @@ public:
       const schema::ObIndexType index_type,
       const int64_t col_id, // index col id
       uint64_t &tid);
-  static int get_vector_index_tids(
-      share::schema::ObSchemaGetterGuard *schema_guard,
-      const schema::ObTableSchema &data_table_schema,
-      const schema::ObIndexType index_type,
-      const int64_t col_id,
-      ObIArray<IvfIndexTableInfo> &tids);
   static int get_latest_avaliable_index_tids_for_hnsw(
     share::schema::ObSchemaGetterGuard *schema_guard,
     const schema::ObTableSchema &data_table_schema,

@@ -282,14 +282,6 @@ private:
                                    ObDASBaseCtDef *ir_scan_ctdef,
                                    ObExpr *doc_id_expr,
                                    ObDASIRAuxLookupCtDef *&aux_lookup_ctdef);
-  int generate_das_scan_ctdef_with_doc_id(const ObLogTableScan &op,
-                                          ObTableScanCtDef &tsc_ctdef,
-                                          ObDASScanCtDef *scan_ctdef,
-                                          ObDASAttachCtDef *&domain_id_merge_ctdef);
-  int generate_das_scan_ctdef_with_vec_vid(const ObLogTableScan &op,
-                                           ObTableScanCtDef &tsc_ctdef,
-                                           ObDASScanCtDef *scan_ctdef,
-                                           ObDASAttachCtDef *&domain_id_merge_ctdef);
   int generate_das_scan_ctdef_with_domain_id(const ObLogTableScan &op,
                                              ObTableScanCtDef &tsc_ctdef,
                                              ObDASScanCtDef *scan_ctdef,

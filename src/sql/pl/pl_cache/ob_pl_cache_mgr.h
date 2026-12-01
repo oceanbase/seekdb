@@ -148,16 +148,6 @@ struct ObGetPLKVEntryBySQLIDOp : public ObKVEntryTraverseOp
     }
     return ret;
   }
-  bool contain_sql_id(common::ObIArray<common::ObString> &sql_ids)
-  {
-    bool contains = false;
-    for (int64_t i = 0; !contains && i < sql_ids.count(); i++) {
-      if (sql_ids.at(i) == sql_id_) {
-        contains = true;
-      }
-    }
-    return contains;
-  }
 
   uint64_t db_id_;
   common::ObString sql_id_;

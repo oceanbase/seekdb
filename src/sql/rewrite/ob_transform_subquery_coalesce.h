@@ -233,7 +233,6 @@ private:
 
   int add_coalesce_stmts(const ObIArray<ObSelectStmt*> &stms);
 
-  int sort_coalesce_stmts(Ob2DArray<CoalesceStmts *> &coalesce_stmts);
 private:
 
   ObQueryRefRawExpr * get_exists_query_expr(ObRawExpr *expr);

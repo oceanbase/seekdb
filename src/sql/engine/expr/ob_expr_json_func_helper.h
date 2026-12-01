@@ -373,15 +373,10 @@ public:
                                  int16_t &length_semantics,
                                  common::ObCollationType conn);
   static int eval_and_check_res_type(int64_t value, ObObjType& type, int32_t& dst_len);
-  static int parse_res_type(ObExprResType& type1,
-                            ObExprResType& json_res_type,
-                            ObExprResType& result_type,
-                            ObExprTypeCtx& type_ctx);
   static int parse_asc_option(ObExprResType& asc,
                               ObExprResType& type1,
                               ObExprResType& res_type,
                               ObExprTypeCtx& type_ctx);
-  static int pre_default_value_check(ObObjType dst_type, ObString val_str, ObObjType val_type, size_t length);
 
   static int character2_ascii_string(common::ObIAllocator *allocator, 
                                      const ObExpr &expr,

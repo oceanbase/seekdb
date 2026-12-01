@@ -86,9 +86,7 @@ private:
     uint64_t view_table_id_;
   };
 
-  int check_groupby_validity(const ObSelectStmt &stmt, bool &is_valid);
 
-  int check_collation_validity(const ObDMLStmt &stmt, bool &is_valid);
 
   /////////////////////    transform group by pull up    //////////////////////////////
 
@@ -132,10 +130,6 @@ private:
                                           ObIArray<ObRawExpr *> &column_exprs,
                                           ObRawExpr *&not_null_column);
                                           
-  int find_null_propagate_column(ObRawExpr *condition,
-                                ObIArray<ObRawExpr*> &columns,
-                                ObRawExpr *&null_propagate_column,
-                                bool &is_valid);
   int check_table_items(ObDMLStmt *stmt,
                         ObSelectStmt *child_stmt,
                         bool &is_valid);
@@ -161,10 +155,7 @@ private:
                     ObRawExpr *not_null_column,
                     ObRawExpr *&expr);
 
-  int has_group_by_op(ObLogicalOperator *op,
-                      bool &bret);
 
-  int check_group_by_subset(ObRawExpr *expr, const ObIArray<ObRawExpr *> &group_exprs, bool &bret);
 
   int check_hint_valid(const ObDMLStmt &stmt,
                         const ObSelectStmt &ref_query,
@@ -208,23 +199,6 @@ private:
                                      const ObDMLStmt &stmt,
                                      uint64_t table_id,
                                      bool &is_inner_path);
-
-private:
-  // help functions
-  int64_t get_count_sum_num(const ObIArray<ObRawExpr *> &exprs)
-  {
-    int64_t num = 0;
-    for (int64_t i = 0; i < exprs.count(); ++i) {
-      if (OB_ISNULL(exprs.at(i))) {
-        // do nothing
-      } else if (exprs.at(i)->get_expr_type() == T_FUN_SUM ||
-                 exprs.at(i)->get_expr_type() == T_FUN_COUNT) {
-        ++num;
-      }
-    }
-    return num;
-  }
-
 
 };
 

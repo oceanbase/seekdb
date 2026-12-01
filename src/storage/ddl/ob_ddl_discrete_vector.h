@@ -26,8 +26,9 @@ namespace oceanbase
 {
 namespace storage
 {
-class ObDDLDiscreteVector final : public ObDDLVector
+class ObDDLDiscreteVector final : public VarlenDDLVector<ObDDLDiscreteVector, ObDiscreteBase>
 {
+  friend class VarlenDDLVector<ObDDLDiscreteVector, ObDiscreteBase>;
 public:
   ObDDLDiscreteVector(ObDiscreteBase *discrete_vector);
   ~ObDDLDiscreteVector() override = default;
@@ -66,18 +67,6 @@ public:
   int append_default(const int64_t batch_idx) override { return OB_SUCCESS; }
   int append_default(const int64_t batch_idx, const int64_t size) override { return OB_SUCCESS; }
   int append_datum(const int64_t batch_idx, const ObDatum &datum) override;
-  int append_batch(const int64_t batch_idx, const ObDDLVector &src, const int64_t offset,
-                   const int64_t size) override;
-  int append_batch(const int64_t batch_idx, ObIVector *src, const int64_t offset,
-                   const int64_t size) override;
-  int append_batch(const int64_t batch_idx, const ObDatumVector &datum_vec, const int64_t offset,
-                   const int64_t size) override;
-  int append_selective(const int64_t batch_idx, const ObDDLVector &src,
-                       const uint16_t *selector, const int64_t size) override;
-  int append_selective(const int64_t batch_idx, ObIVector *src, const uint16_t *selector,
-                       const int64_t size) override;
-  int append_selective(const int64_t batch_idx, const ObDatumVector &datum_vec,
-                       const uint16_t *selector, const int64_t size) override;
 
   // --------- set interface --------- //
   int set_default(const int64_t batch_idx) override
@@ -90,10 +79,6 @@ public:
   {
     return append_datum(batch_idx, datum);
   }
-
-  // --------- shallow copy interface --------- //
-  int shallow_copy(ObIVector *src, const int64_t batch_size) override;
-  int shallow_copy(const ObDatumVector &datum_vec, const int64_t batch_size) override;
 
   // --------- get interface --------- //
   int get_datum(const int64_t batch_idx, ObDatum &datum) override
@@ -150,6 +135,8 @@ protected:
   ObArenaAllocator allocator_;
   char zero_data_[0]; // pointer of length 0
 };
+
+extern template class VarlenDDLVector<ObDDLDiscreteVector, ObDiscreteBase>;
 
 } // namespace storage
 } // namespace oceanbase

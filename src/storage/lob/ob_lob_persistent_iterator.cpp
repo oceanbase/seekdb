@@ -316,7 +316,7 @@ int ObLobPersistUpdateSingleRowIter::get_next_row(blocksstable::ObDatumRow *&row
   return ret;
 }
 
-int ObLobPersistInsertSingleRowIter::init(ObLobAccessParam *param, blocksstable::ObDatumRow *row)
+int ObLobPersistSingleRowIter::init(ObLobAccessParam *param, blocksstable::ObDatumRow *row)
 {
   int ret = OB_SUCCESS;
   if (OB_ISNULL(param) || OB_ISNULL(row)) {
@@ -328,34 +328,7 @@ int ObLobPersistInsertSingleRowIter::init(ObLobAccessParam *param, blocksstable:
   return ret;
 }
 
-int ObLobPersistInsertSingleRowIter::get_next_row(blocksstable::ObDatumRow *&row)
-{
-  int ret = OB_SUCCESS;
-  if (OB_ISNULL(param_) || OB_ISNULL(row_)) {
-    ret = OB_NOT_INIT;
-  } else if (iter_end_) {
-    ret = OB_ITER_END;
-  } else if (OB_FAIL(update_seq_no())) {
-  } else {
-    row = row_;
-    iter_end_ = true;
-  }
-  return ret;
-}
-
-int ObLobPersistDeleteSingleRowIter::init(ObLobAccessParam *param, blocksstable::ObDatumRow *row)
-{
-  int ret = OB_SUCCESS;
-  if (OB_ISNULL(param) || OB_ISNULL(row)) {
-    ret = OB_INVALID_ARGUMENT;
-  } else {
-    param_ = param;
-    row_ = row;
-  }
-  return ret;
-}
-
-int ObLobPersistDeleteSingleRowIter::get_next_row(blocksstable::ObDatumRow *&row)
+int ObLobPersistSingleRowIter::get_next_row(blocksstable::ObDatumRow *&row)
 {
   int ret = OB_SUCCESS;
   if (OB_ISNULL(param_) || OB_ISNULL(row_)) {
@@ -372,15 +345,7 @@ int ObLobPersistDeleteSingleRowIter::get_next_row(blocksstable::ObDatumRow *&row
 
 int ObLobPersistInsertIter::init(ObLobAccessParam *param, ObLobMetaWriteIter *meta_iter)
 {
-  int ret = OB_SUCCESS;
-  if (OB_ISNULL(param) || OB_ISNULL(meta_iter)) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(new_row_.init(ObLobMetaUtil::LOB_META_COLUMN_CNT))) {
-  } else {
-    param_ = param;
-    meta_iter_ = meta_iter;
-  }
-  return ret;
+  return init_with_meta_iter(param, meta_iter, new_row_, meta_iter_);
 }
 
 int ObLobPersistInsertIter::get_next_row(blocksstable::ObDatumRow *&row)
@@ -406,15 +371,7 @@ int ObLobPersistInsertIter::get_next_row(blocksstable::ObDatumRow *&row)
 
 int ObLobPersistDeleteIter::init(ObLobAccessParam *param, ObLobMetaScanIter *meta_iter)
 {
-  int ret = OB_SUCCESS;
-  if (OB_ISNULL(param) || OB_ISNULL(meta_iter)) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(new_row_.init(ObLobMetaUtil::LOB_META_COLUMN_CNT))) {
-  } else {
-    param_ = param;
-    meta_iter_ = meta_iter;
-  }
-  return ret;
+  return init_with_meta_iter(param, meta_iter, new_row_, meta_iter_);
 }
 
 int ObLobPersistDeleteIter::get_next_row(blocksstable::ObDatumRow *&row)

@@ -14,9 +14,33 @@
  * limitations under the License.
  */
 
-function scanStatements(sql, { noBackslashEscapes = false, ansiQuotes = false } = {}, firstOnly = false) {
+function isLineComment(sql, index) {
+  return sql[index] === '#' || (sql.startsWith('--', index)
+    && (index + 2 === sql.length || /[\s\u0000-\u001f\u007f]/u.test(sql[index + 2])));
+}
+
+function lineCommentEnd(sql, index) {
+  while (index < sql.length && sql[index] !== '\n' && sql[index] !== '\r') index++;
+  return index;
+}
+
+function quotedEnd(sql, index, character, identifier, noBackslashEscapes) {
+  index++;
+  while (index < sql.length) {
+    if (sql[index] === '\\' && !identifier && !noBackslashEscapes) {
+      index += 2;
+    } else if (sql[index] === character) {
+      if (sql[index + 1] !== character) return index + 1;
+      index += 2;
+    } else {
+      index++;
+    }
+  }
+  return -1;
+}
+
+export function takeStatement(sql, { noBackslashEscapes = false, ansiQuotes = false } = {}) {
   if (typeof sql !== 'string') throw new TypeError('SQL must be a string.');
-  const statements = [];
   let start = 0;
   let hasContent = false;
   let index = 0;
@@ -27,14 +51,12 @@ function scanStatements(sql, { noBackslashEscapes = false, ansiQuotes = false } 
       index++;
     } else if (character === ';') {
       if (hasContent) {
-        statements.push(sql.slice(start, index).trim());
-        if (firstOnly) return { statements, complete: true, rest: sql.slice(index + 1) };
+        return { statement: sql.slice(start, index).trim(), rest: sql.slice(index + 1) };
       }
       hasContent = false;
       start = ++index;
-    } else if (character === '#' || (sql.startsWith('--', index)
-      && (index + 2 === sql.length || /[\s\u0000-\u001f\u007f]/u.test(sql[index + 2])))) {
-      while (index < sql.length && sql[index] !== '\n' && sql[index] !== '\r') index++;
+    } else if (isLineComment(sql, index)) {
+      index = lineCommentEnd(sql, index);
     } else if (sql.startsWith('/*', index)) {
       const end = sql.indexOf('*/', index + 2);
       if (end < 0) throw new SyntaxError(`Unterminated block comment at character ${index + 1}.`);
@@ -45,25 +67,10 @@ function scanStatements(sql, { noBackslashEscapes = false, ansiQuotes = false } 
       index = end + 2;
     } else if (character === "'" || character === '"' || character === '`') {
       hasContent = true;
-      const quoteStart = index++;
+      const quoteStart = index;
       const identifier = character === '`' || (character === '"' && ansiQuotes);
-      let closed = false;
-      while (index < sql.length) {
-        if (sql[index] === '\\' && !identifier && !noBackslashEscapes) {
-          index += 2;
-        } else if (sql[index] === character) {
-          if (sql[index + 1] === character) {
-            index += 2;
-          } else {
-            index++;
-            closed = true;
-            break;
-          }
-        } else {
-          index++;
-        }
-      }
-      if (!closed) {
+      index = quotedEnd(sql, index, character, identifier, noBackslashEscapes);
+      if (index < 0) {
         const kind = identifier ? 'quoted identifier' : 'quoted string';
         throw new SyntaxError(`Unterminated ${kind} at character ${quoteStart + 1}.`);
       }
@@ -73,28 +80,8 @@ function scanStatements(sql, { noBackslashEscapes = false, ansiQuotes = false } 
     }
   }
 
-  const complete = statements.length > 0 && !hasContent;
-  if (hasContent) statements.push(sql.slice(start).trim());
-  return { statements, complete };
-}
-
-export function splitStatements(sql, options) {
-  return scanStatements(sql, options).statements;
-}
-
-export function takeStatement(sql, options) {
-  const result = scanStatements(sql, options, true);
-  if (!result.statements.length) return undefined;
-  return { statement: result.statements[0], rest: result.rest ?? '' };
-}
-
-export function isComplete(sql, options) {
-  try {
-    return scanStatements(sql, options).complete;
-  } catch (error) {
-    if (error instanceof SyntaxError) return false;
-    throw error;
-  }
+  if (hasContent) return { statement: sql.slice(start).trim(), rest: '' };
+  return undefined;
 }
 
 function scanInteractiveInput(sql, { noBackslashEscapes = false, ansiQuotes = false, delimiter = ';' } = {}, firstOnly = false) {
@@ -124,9 +111,8 @@ function scanInteractiveInput(sql, { noBackslashEscapes = false, ansiQuotes = fa
       }
     } else if (/\s/u.test(character)) {
       index++;
-    } else if (character === '#' || (sql.startsWith('--', index)
-      && (index + 2 === sql.length || /[\s\u0000-\u001f\u007f]/u.test(sql[index + 2])))) {
-      while (index < sql.length && sql[index] !== '\n' && sql[index] !== '\r') index++;
+    } else if (isLineComment(sql, index)) {
+      index = lineCommentEnd(sql, index);
     } else if (sql.startsWith('/*', index)) {
       const end = sql.indexOf('*/', index + 2);
       if (end < 0) return { prompt: '/*>' };
@@ -138,24 +124,8 @@ function scanInteractiveInput(sql, { noBackslashEscapes = false, ansiQuotes = fa
     } else if (character === "'" || character === '"' || character === '`') {
       hasContent = true;
       const identifier = character === '`' || (character === '"' && ansiQuotes);
-      let closed = false;
-      index++;
-      while (index < sql.length) {
-        if (sql[index] === '\\' && !identifier && !noBackslashEscapes) {
-          index += 2;
-        } else if (sql[index] === character) {
-          if (sql[index + 1] === character) {
-            index += 2;
-          } else {
-            index++;
-            closed = true;
-            break;
-          }
-        } else {
-          index++;
-        }
-      }
-      if (!closed) return { prompt: `${character}>` };
+      index = quotedEnd(sql, index, character, identifier, noBackslashEscapes);
+      if (index < 0) return { prompt: `${character}>` };
     } else {
       hasContent = true;
       index++;
@@ -174,14 +144,12 @@ export function interactivePrompt(sql, options) {
 
 function* statementTokens(sql, { noBackslashEscapes = false, ansiQuotes = false } = {}) {
   let index = 0;
-  const lineComment = offset => sql[offset] === '#' || (sql.startsWith('--', offset)
-    && (offset + 2 === sql.length || /[\s\u0000-\u001f\u007f]/u.test(sql[offset + 2])));
   while (index < sql.length) {
     const character = sql[index];
     if (/\s/u.test(character) || character === ';') {
       index++;
-    } else if (lineComment(index)) {
-      while (index < sql.length && sql[index] !== '\n' && sql[index] !== '\r') index++;
+    } else if (isLineComment(sql, index)) {
+      index = lineCommentEnd(sql, index);
     } else if (sql.startsWith('/*', index)) {
       const end = sql.indexOf('*/', index + 2);
       if (end < 0) throw new SyntaxError('Unterminated SQL comment.');
@@ -219,7 +187,7 @@ function* statementTokens(sql, { noBackslashEscapes = false, ansiQuotes = false 
     } else {
       const start = index++;
       while (index < sql.length && !/[\s;'"`]/u.test(sql[index])
-        && !lineComment(index) && !sql.startsWith('/*', index)) index++;
+        && !isLineComment(sql, index) && !sql.startsWith('/*', index)) index++;
       yield sql.slice(start, index);
     }
   }

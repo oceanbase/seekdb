@@ -146,16 +146,6 @@ int ObServerSchemaService::init(ObMySQLProxy *sql_proxy,
   return ret;
 }
 
-int ObServerSchemaService::destroy_schema_struct()
-{
-  int ret = OB_SUCCESS;
-  {
-    ret = OB_INVALID_ARGUMENT;
-  }
-
-  return ret;
-}
-
 bool ObServerSchemaService::check_inner_stat() const
 {
   bool ret = true;

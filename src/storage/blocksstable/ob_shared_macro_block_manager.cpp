@@ -99,16 +99,6 @@ void ObSharedMacroBlockMgr::destroy()
   is_inited_ = false;
 }
 
-int ObSharedMacroBlockMgr::module_init(ObSharedMacroBlockMgr* &shared_block_mgr)
-{
-  int ret = OB_SUCCESS;
-  if (OB_UNLIKELY(nullptr == shared_block_mgr)) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(shared_block_mgr->init())) {
-  }
-  return ret;
-}
-
 int ObSharedMacroBlockMgr::init()
 {
   int ret = OB_SUCCESS;

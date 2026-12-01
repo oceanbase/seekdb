@@ -70,9 +70,7 @@ int ObDDLExecutorUtil::wait_ddl_finish(const int64_t task_id,
 {
   int ret = OB_SUCCESS;
   const int64_t retry_interval = 100 * 1000;
-  ObAddr unused_addr;
   bool is_table_exist = false;
-  int64_t unused_user_msg_len = 0;
   THIS_WORKER.set_timeout_ts(ObTimeUtility::current_time() + OB_MAX_USER_SPECIFIED_TIMEOUT);
   ObDDLErrorMessageTableOperator::ObBuildDDLErrorMessage error_message;
   if (OB_UNLIKELY(task_id <= 0)) {
@@ -87,7 +85,8 @@ int ObDDLExecutorUtil::wait_ddl_finish(const int64_t task_id,
 
     int tmp_ret = OB_SUCCESS;
     while (OB_SUCC(ret)) {
-      if (OB_SUCCESS == ObDDLErrorMessageTableOperator::get_ddl_error_message(task_id, -1 /* target_object_id */, unused_addr, false /* is_ddl_retry_task */, *GCTX.sql_proxy_, error_message, unused_user_msg_len)) {
+      if (OB_SUCCESS == ObDDLErrorMessageTableOperator::get_ddl_error_message(
+          task_id, *GCTX.sql_proxy_, error_message)) {
         ret = error_message.ret_code_;
         if (OB_SUCCESS != ret) {
           if (ddl_need_retry_at_executor) {
@@ -146,8 +145,6 @@ int ObDDLExecutorUtil::wait_build_index_finish(const int64_t task_id, bool &is_f
 {
   int ret = OB_SUCCESS;
   int tmp_ret = OB_SUCCESS;
-  ObAddr unused_addr;
-  int64_t unused_user_msg_len = 0;
   THIS_WORKER.set_timeout_ts(ObTimeUtility::current_time() + OB_MAX_USER_SPECIFIED_TIMEOUT);
   share::ObDDLErrorMessageTableOperator::ObBuildDDLErrorMessage error_message;
   is_finish = false;
@@ -159,7 +156,8 @@ int ObDDLExecutorUtil::wait_build_index_finish(const int64_t task_id, bool &is_f
 
   if (OB_UNLIKELY(task_id <= 0)) {
     ret = OB_INVALID_ARGUMENT;
-  } else if (OB_SUCCESS == share::ObDDLErrorMessageTableOperator::get_ddl_error_message(task_id, -1 /* target_object_id */, unused_addr, false /* is_ddl_retry_task */, *GCTX.sql_proxy_, error_message, unused_user_msg_len)) {
+  } else if (OB_SUCCESS == share::ObDDLErrorMessageTableOperator::get_ddl_error_message(
+      task_id, *GCTX.sql_proxy_, error_message)) {
     ret = error_message.ret_code_;
     if (OB_SUCCESS != ret) {
       FORWARD_USER_ERROR(ret, error_message.user_message_);

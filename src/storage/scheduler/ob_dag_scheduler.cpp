@@ -2048,20 +2048,6 @@ int ObDagPrioScheduler::move_dag_to_list_(
   return ret;
 }
 
-int ObDagPrioScheduler::get_stored_dag_(ObIDag &dag, ObIDag *&stored_dag)
-{
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(dag_map_.get_refactored(&dag, stored_dag))) {
-  } else if (OB_ISNULL(stored_dag)) {
-    ret = OB_ERR_UNEXPECTED;
-    COMMON_LOG(WARN, "stored_dag is unexpected null", K(ret), KP(stored_dag));
-  } else if (stored_dag->get_priority() != dag.get_priority()) {
-    ret = OB_ERR_UNEXPECTED;
-    COMMON_LOG(WARN, "unexpected priority value", K(ret), K(stored_dag->get_priority()), K(dag.get_priority()));
-  }
-  return ret;
-}
-
 // call this func with locked
 int ObDagPrioScheduler::add_dag_into_list_and_map_(
     const ObDagListIndex list_index,
@@ -4404,12 +4390,6 @@ bool ObDagScheduler::try_switch(ObDagWorker &worker)
 bool ObDagScheduler::dag_count_overflow(const ObDagType::ObDagTypeEnum type)
 {
   return get_dag_count(type) >= get_dag_limit(OB_DAG_TYPES[type].init_dag_prio_);
-}
-
-int64_t ObDagScheduler::allowed_schedule_dag_count(const ObDagType::ObDagTypeEnum type)
-{
-  int64_t count = get_dag_limit(OB_DAG_TYPES[type].init_dag_prio_) - get_dag_count(type);
-  return count < 0 ? 0 : count;
 }
 
 int64_t ObDagScheduler::get_dag_count(const ObDagType::ObDagTypeEnum type)

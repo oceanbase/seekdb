@@ -17,7 +17,7 @@
 #ifndef OCEANBASE_OBSERVER_VIRTUAL_TABLE_OB_SHOW_TABLE_STATUS_
 #define OCEANBASE_OBSERVER_VIRTUAL_TABLE_OB_SHOW_TABLE_STATUS_
 
-#include "observer/virtual_table/ob_virtual_table_iterator.h"
+#include "observer/virtual_table/show_table_iterator.h"
 #include "common/ob_range.h"
 #include "share/ob_autoincrement_param.h"
 #include "lib/container/ob_se_array.h"
@@ -100,13 +100,10 @@ namespace observer
                     "and b.in_recyclebin = 0 " \
                     "and 0 = sys_privilege_check('table_acc', b.database_name, a.table_name) "
 
-class ObShowTableStatus : public common::ObVirtualTableIterator
+class ObShowTableStatus : public ShowTableIterator
 {
   enum TABLE_STATUS_COLUMN
   {
-    DATABASE_ID = OB_APP_MIN_COLUMN_ID,
-    TABLE_NAME = OB_APP_MIN_COLUMN_ID + 1,
-    TABLE_TYPE = OB_APP_MIN_COLUMN_ID + 2,
     ENGINE = OB_APP_MIN_COLUMN_ID + 3,
     TABLE_VERSION = OB_APP_MIN_COLUMN_ID + 4,
     ROW_FORMAT = OB_APP_MIN_COLUMN_ID + 5,
@@ -160,12 +157,11 @@ public:
   ObShowTableStatus();
   virtual ~ObShowTableStatus();
   virtual int inner_open();
-  virtual int inner_get_next_row(common::ObNewRow *&row);
   virtual void reset();
 
   inline void set_sql_proxy(common::ObMySQLProxy *sql_proxy) { sql_proxy_ = sql_proxy; }
 private:
-  int inner_get_next_row();
+  int read_next_visible_table() override;
   int get_sequence_value();
   int get_table_stats();
 private:

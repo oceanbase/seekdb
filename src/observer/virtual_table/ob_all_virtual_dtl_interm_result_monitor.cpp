@@ -180,24 +180,7 @@ int ObDTLIntermResultMonitorInfoGetter::consume(
 
 int ObAllDtlIntermResultMonitor::inner_get_next_row(ObNewRow *&row)
 {
-  int ret = OB_SUCCESS;
-  if (!start_to_read_) {
-    if (OB_FAIL(fill_scanner())) {
-    } else {
-      start_to_read_ = true;
-    }
-  }
-
-  if (OB_SUCCESS == ret && start_to_read_) {
-    if (OB_FAIL(scanner_it_.get_next_row(cur_row_))) {
-      if (OB_ITER_END != ret) {
-        SERVER_LOG(WARN, "fail to get next row", K(ret));
-      }
-    } else {
-      row = &cur_row_;
-    }
-  }
-  return ret;
+  return next_scanner_row(row, [this]() { return fill_scanner(); });
 }
 
 int ObAllDtlIntermResultMonitor::fill_scanner()

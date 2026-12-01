@@ -828,7 +828,6 @@ public:
     SysVarIncInfo();
     virtual ~SysVarIncInfo();
     int add_sys_var_id(share::ObSysVarClassType sys_var_id);
-    bool all_has_sys_var_id(share::ObSysVarClassType sys_var_id) const;
     const SysVarIds &get_all_sys_var_ids() const;
     int assign(const SysVarIncInfo &other);
     int reset();
@@ -851,11 +850,6 @@ public:
 
   bool is_row_traceformat() const { return show_trace_row_format_; }
   void set_is_row_traceformat(bool v) { show_trace_row_format_ = v; }
-  // @pre system variable existsofcaseunder
-  // @synopsis Get the type of this variable based on the variable name
-  // @param var_name
-  // @returns
-  common::ObObjType get_sys_variable_type(const common::ObString &var_name) const;
   // The following helper function is for conveniently viewing the value of a system variable
   int if_aggr_pushdown_allowed(bool &aggr_pushdown_allowed) const;
   int is_transformation_enabled(bool &transformation_enabled) const;
@@ -882,12 +876,10 @@ public:
   const sql::ObSessionValMap &get_user_var_val_map() const {return user_var_val_map_;}
   int replace_user_variable(const common::ObString &var, const ObSessionVariable &val, bool need_track = true);
   int replace_user_variables(const ObSessionValMap &user_var_map);
-  int remove_user_variable(const common::ObString &var);
   int get_user_variable(const common::ObString &var, ObSessionVariable &val) const;
   int get_user_variable_value(const common::ObString &var, common::ObObj &val) const;
   const ObSessionVariable *get_user_variable(const common::ObString &var) const;
   const common::ObObj *get_user_variable_value(const common::ObString &var) const;
-  bool user_variable_exists(const common::ObString &var) const;
   inline void set_need_reset_package(bool need_reset) { need_reset_package_ = need_reset; }
   bool need_reset_package() { return need_reset_package_; }
   /// @}
@@ -943,7 +935,6 @@ public:
   int add_changed_user_var(const common::ObString &name, common::ObIArray<common::ObString> &array);
   int track_sys_var(const share::ObSysVarClassType &sys_var_id, const common::ObObj &old_val);
   int track_user_var(const common::ObString &user_var);
-  int remove_changed_user_var(const common::ObString &user_var);
   int is_sys_var_actully_changed(const share::ObSysVarClassType &sys_var_id,
                                  const common::ObObj &old_val,
                                  common::ObObj &new_val,

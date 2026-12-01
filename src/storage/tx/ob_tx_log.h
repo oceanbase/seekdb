@@ -863,7 +863,6 @@ public:
   char *get_buf() { return fill_buf_.get_buf(); }
   const int64_t &get_size() { return pos_; }
 
-  int set_prev_big_segment_scn(const share::SCN prev_scn);
   int acquire_segment_log_buf(const ObTxLogType big_segment_log_type, ObTxBigSegmentBuf *big_segment_buf = nullptr);
 private:
   int serialize_log_block_header_();

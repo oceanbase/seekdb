@@ -493,6 +493,12 @@ public:
   int do_diagnosis(ObExecContext &exec_ctx, ObBitVector &skip) override;
 
 protected:
+  int open_block_sample_scan(const common::SampleInfo &sample_info);
+  void set_block_sample_info(const common::SampleInfo &sample_info, bool enabled)
+  {
+    tsc_rtdef_.scan_rtdef_.sample_info_ = enabled ? &sample_info : nullptr;
+  }
+
   // Get GI task then update tablet_access_idx and $cur_access_tablet_
   // NOTE: set $iter_end_ if no task found.
   int get_access_tablet_access(ObGranuleTaskInfo &info);
@@ -601,7 +607,6 @@ protected:
   int create_one_das_task(DASRuntimeTabletAccess *tablet_access);
   int pushdown_normal_lookup_to_das(ObDASScanOp &target_op);
   int pushdown_attach_task_to_das(ObDASScanOp &target_op);
-  int attach_related_taskinfo(ObDASScanOp &target_op, ObDASBaseRtDef *attach_rtdef);
   int do_table_scan();
   int get_next_row_with_das();
   bool need_init_checksum();

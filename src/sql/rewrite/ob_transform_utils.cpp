@@ -27,6 +27,7 @@
 #include "sql/rewrite/ob_transform_pre_process.h"
 #include "sql/rewrite/ob_expand_aggregate_utils.h"
 #include "sql/ob_sql_utils.h"
+#include "sql/engine/ob_physical_plan_ctx.h"
 #include "sql/ob_sql_context.h"
 #include "sql/optimizer/stat/ob_opt_stat_manager.h"
 #include "lib/oblog/ob_warning_buffer.h"
@@ -369,59 +370,6 @@ int ObTransformUtils::has_nested_subquery(const ObQueryRefRawExpr *query_ref,
   }
   return ret;
 }
-// Determine if expr is a column expr, and is primary key or unique index
-
-int ObTransformUtils::is_columns_unique(const ObIArray<ObRawExpr *> &exprs,
-                                        uint64_t table_id,
-                                        ObSchemaChecker *schema_checker,
-                                        ObSQLSessionInfo *session_info,
-                                        bool &is_unique)
-{
-  int ret = OB_SUCCESS;
-  const ObTableSchema *table_schema = NULL;
-  is_unique = false;
-  if (OB_ISNULL(schema_checker)) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (OB_ISNULL(session_info)) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(schema_checker->get_table_schema( table_id, table_schema))){
-  } else if (OB_ISNULL(table_schema)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else {
-    if (table_schema->get_rowkey_column_num() > 0
-        && OB_FAIL(exprs_has_unique_subset(exprs, table_schema->get_rowkey_info(), is_unique))) {
-    //new heap table not add partition key in rowkey and the tablet id is unique in partition,
-    //we need check partition key
-    } else if (is_unique && table_schema->is_table_without_pk() &&
-               table_schema->get_partition_key_info().is_valid() &&
-               OB_FAIL(exprs_has_unique_subset(exprs, table_schema->get_partition_key_info(), is_unique))) {
-    } else if (is_unique && table_schema->is_table_without_pk() &&
-               table_schema->get_subpartition_key_info().is_valid() &&
-               OB_FAIL(exprs_has_unique_subset(exprs, table_schema->get_subpartition_key_info(), is_unique))) {
-    } else if (!is_unique) {
-      ObSEArray<ObAuxTableMetaInfo, 16> simple_index_infos;
-      if (OB_FAIL(table_schema->get_simple_index_infos(
-                  simple_index_infos))) {
-      }
-      for (int64_t i = 0;
-          OB_SUCC(ret) && !is_unique && i < simple_index_infos.count();
-          ++i) {
-        const ObTableSchema *index_schema = NULL;
-        if (OB_FAIL(schema_checker->get_table_schema(
-                    simple_index_infos.at(i).table_id_, index_schema))) {
-        } else if (OB_ISNULL(index_schema)) {
-          ret = OB_ERR_UNEXPECTED;
-        } else if (index_schema->is_unique_index() && index_schema->get_index_column_num() > 0) {
-          const ObIndexInfo &index_info = index_schema->get_index_info();
-          if (OB_FAIL(exprs_has_unique_subset(exprs, index_info, is_unique))) {
-          }
-        }
-      }
-    }
-  }
-  return ret;
-}
-
 int ObTransformUtils::exprs_has_unique_subset(const common::ObIArray<ObRawExpr*> &full,
                                               const common::ObRowkeyInfo &sub,
                                               bool &is_subset)
@@ -2468,11 +2416,11 @@ bool ObTransformUtils::is_not_null_deduce_type(const ObItemType type)
          || is_valid_aggr_func(type);
 }
 
-int ObTransformUtils::find_expr(const ObIArray<const ObRawExpr *> &source,
-                                const ObRawExpr *target,
-                                bool &bret,
-                                ObExprEqualCheckContext *check_context)
+template <typename Source, typename Target>
+static int find_matching_expr(
+    Source &source, Target *target, bool &bret, ObExprEqualCheckContext *check_context)
 {
+
   int ret = OB_SUCCESS;
   bret = false;
   if (OB_ISNULL(target)) {
@@ -2488,24 +2436,20 @@ int ObTransformUtils::find_expr(const ObIArray<const ObRawExpr *> &source,
   return ret;
 }
 
+int ObTransformUtils::find_expr(const ObIArray<const ObRawExpr *> &source,
+                                const ObRawExpr *target,
+                                bool &bret,
+                                ObExprEqualCheckContext *check_context)
+{
+  return find_matching_expr(source, target, bret, check_context);
+}
+
 int ObTransformUtils::find_expr(ObIArray<ObRawExpr *> &source,
                                 ObRawExpr *target,
                                 bool &bret,
                                 ObExprEqualCheckContext *check_context)
 {
-  int ret = OB_SUCCESS;
-  bret = false;
-  if (OB_ISNULL(target)) {
-    ret = OB_ERR_UNEXPECTED;
-  }
-  for (int64_t i = 0; OB_SUCC(ret) && !bret && i < source.count(); ++i) {
-    if (OB_ISNULL(source.at(i))) {
-      ret = OB_ERR_UNEXPECTED;
-    } else if (source.at(i) == target || source.at(i)->same_as(*target, check_context)) {
-      bret = true;
-    }
-  }
-  return ret;
+  return find_matching_expr(source, target, bret, check_context);
 }
 
 /**
@@ -6576,6 +6520,222 @@ int ObTransformUtils::change_join_type(TableItem *joined_table)
   return ret;
 }
 
+int ObTransformUtils::get_single_row_int_param(ObTransformerCtx *ctx, const ObDMLStmt *stmt,
+                                               ObRawExpr *param, bool require_plan_ctx,
+                                               bool &is_valid, int64_t &value)
+{
+  int ret = OB_SUCCESS;
+  is_valid = true;
+  ObObj obj_value;
+  bool got_result = false;
+  ObPhysicalPlanCtx *plan_ctx = NULL;
+  const ParamStore *param_store = NULL;
+  if (OB_ISNULL(stmt) || OB_ISNULL(param) || OB_ISNULL(ctx) ||
+      OB_ISNULL(ctx->allocator_) || OB_ISNULL(ctx->exec_ctx_) ||
+      (require_plan_ctx &&
+       (OB_ISNULL(plan_ctx = ctx->exec_ctx_->get_physical_plan_ctx()) ||
+        OB_ISNULL(param_store = &plan_ctx->get_param_store())))) {
+    ret = OB_ERR_UNEXPECTED;
+  } else if (param->is_static_scalar_const_expr() &&
+             (param->get_result_type().is_integer_type() ||
+              param->get_result_type().is_number())) {
+    if (OB_FAIL(ObSQLUtils::calc_const_or_calculable_expr(ctx->exec_ctx_,
+                                                          param, obj_value,
+                                                          got_result,
+                                                          *ctx->allocator_))) {
+    } else if (!got_result) {
+      is_valid = false;
+    }
+  } else {
+    is_valid = false;
+  }
+  if (OB_SUCC(ret) && is_valid) {
+    number::ObNumber number;
+    if (obj_value.is_null()) {
+      is_valid = false;
+    } else if (obj_value.is_integer_type()) {
+      value = obj_value.get_int();
+    } else if (!obj_value.is_number()) {
+      is_valid = false;
+    } else if (OB_FAIL(obj_value.get_number(number))) {
+    } else if (OB_UNLIKELY(!number.is_valid_int64(value))) {
+      is_valid = false;
+    }
+  }
+  return ret;
+}
+
+int ObTransformUtils::build_single_row_aggr_expr(ObTransformerCtx *ctx, ObSelectStmt *select_stmt,
+                                                 ObRawExpr *expr, bool require_plan_ctx,
+                                                 ObRawExpr *&param_expr)
+{
+  int ret = OB_SUCCESS;
+  param_expr = NULL;
+  ObItemType func_type = T_INVALID;
+  ObAggFunRawExpr *aggr = NULL;
+  ObWinFunRawExpr *win_func = NULL;
+  if (OB_ISNULL(select_stmt) || OB_ISNULL(expr) || OB_ISNULL(ctx)
+      || OB_ISNULL(ctx->expr_factory_) || OB_ISNULL(ctx->session_info_)) {
+    ret = OB_ERR_UNEXPECTED;
+  } else if (expr->is_aggr_expr()) {
+    aggr = static_cast<ObAggFunRawExpr*>(expr);
+    func_type = aggr->get_expr_type();
+  } else if (expr->is_win_func_expr()) {
+    win_func = static_cast<ObWinFunRawExpr*>(expr);
+    func_type = win_func->get_func_type();
+    aggr = win_func->get_agg_expr();
+    // to fix bug: win magic may cause func type to be inconsistent with aggr
+    func_type = NULL == aggr ? win_func->get_func_type() : aggr->get_expr_type();
+  } else {
+    ret = OB_ERR_UNEXPECTED;
+  }
+  if (OB_SUCC(ret)) {
+    switch (func_type) {
+    // aggr
+    case T_FUN_MAX:// return expr
+    case T_FUN_MIN:
+    case T_FUN_AVG:
+    case T_FUN_SUM:
+    case T_FUN_GROUP_CONCAT:
+    case T_FUN_MEDIAN:
+    case T_FUN_COUNT_SUM: {
+      if (OB_ISNULL(aggr) || OB_ISNULL(param_expr = aggr->get_param_expr(0))) {
+        ret = OB_ERR_UNEXPECTED;
+      }
+      break;
+    }
+    case T_FUN_GROUP_PERCENTILE_CONT:// return expr
+    case T_FUN_GROUP_PERCENTILE_DISC: {
+      if (OB_ISNULL(aggr) || OB_UNLIKELY(aggr->get_order_items().empty())
+          || OB_ISNULL(param_expr = aggr->get_order_items().at(0).expr_)) {
+        ret = OB_ERR_UNEXPECTED;
+      }
+      break;
+    }
+    case T_FUN_COUNT: { // return 1 or 0
+      ObConstRawExpr *const_one = NULL;
+      ObConstRawExpr *const_zero = NULL;
+      if (OB_ISNULL(aggr)) {
+        ret = OB_ERR_UNEXPECTED;
+      } else if (OB_FAIL(ObTransformUtils::build_const_expr_for_count(*ctx->expr_factory_, 1,
+                                                                      const_one))) {
+      } else if (0 == aggr->get_real_param_count()) { // count(*) --> 1
+        param_expr = const_one;
+      } else if (OB_FAIL(ObTransformUtils::build_const_expr_for_count(*ctx->expr_factory_, 0,
+                                                                      const_zero))) {
+      } else if (OB_FAIL(ObTransformUtils::build_case_when_expr(*select_stmt,
+                                                                expr->get_param_expr(0),
+                                                                const_one, const_zero,
+                                                                param_expr, ctx))) {
+      }
+      break;
+    }
+    case T_WIN_FUN_ROW_NUMBER: // return int 1
+    case T_WIN_FUN_RANK:
+    case T_WIN_FUN_DENSE_RANK: {
+      ObConstRawExpr *const_one = NULL;
+      if (OB_FAIL(ObRawExprUtils::build_const_int_expr(*ctx->expr_factory_, ObIntType,
+                                                       1, const_one))) {
+      } else {
+        param_expr = const_one;
+      }
+      break;
+    }
+    case T_WIN_FUN_NTILE: { // return int 1 and add constraint
+      ObConstRawExpr *const_one = NULL;
+      if (OB_ISNULL(win_func) || OB_UNLIKELY(win_func->get_func_params().empty())) {
+        ret = OB_ERR_UNEXPECTED;
+      } else if (OB_FAIL(ObRawExprUtils::build_const_int_expr(*ctx->expr_factory_, ObIntType,
+                                                              1, const_one))) {
+      } else if (OB_FAIL(ObTransformUtils::add_const_param_constraints(
+                           win_func->get_func_params().at(0),
+                           ctx))) {
+      } else {
+        param_expr = const_one;
+      }
+      break;
+    }
+    case T_WIN_FUN_CUME_DIST: { // return number 1
+      ObConstRawExpr *const_one = NULL;
+      if (OB_FAIL(ObRawExprUtils::build_const_number_expr(*ctx->expr_factory_, ObNumberType,
+                                                          number::ObNumber::get_positive_one(),
+                                                          const_one))) {
+      } else {
+        param_expr = const_one;
+      }
+      break;
+    }
+    case T_WIN_FUN_PERCENT_RANK: { // return number 0
+      ObConstRawExpr *const_zero = NULL;
+      if (OB_FAIL(ObRawExprUtils::build_const_number_expr(*ctx->expr_factory_, ObNumberType,
+                                                          number::ObNumber::get_zero(),
+                                                          const_zero))) {
+      } else {
+        param_expr = const_zero;
+      }
+      break;
+    }
+    case T_WIN_FUN_NTH_VALUE: { // nth_value(expr,1) return expr, else return null
+      // need add constraint for nth_expr
+      ObRawExpr *nth_expr = NULL;
+      int64_t value = 0;
+      bool is_valid = false;
+      if (OB_ISNULL(win_func) || OB_UNLIKELY(2 > win_func->get_func_params().count())
+          || OB_ISNULL(nth_expr = win_func->get_func_params().at(1))) {
+        ret = OB_ERR_UNEXPECTED;
+      } else if (OB_FAIL(get_single_row_int_param(ctx, select_stmt, nth_expr, require_plan_ctx, is_valid, value))) {
+      } else if (OB_UNLIKELY(!is_valid || value <= 0)) {
+        ret = OB_ERR_UNEXPECTED;
+      } else if (OB_FAIL(ObTransformUtils::add_const_param_constraints(nth_expr, ctx))) {
+      } else if (1 == value) { // return expr
+        param_expr = win_func->get_func_params().at(0);
+      } else { //return null
+        ret = ObRawExprUtils::build_null_expr(*ctx->expr_factory_, param_expr);
+      }
+      break;
+    }
+    case T_WIN_FUN_LEAD: // return null or default value
+    case T_WIN_FUN_LAG: {
+      ObRawExpr *expr = NULL;
+      int64_t value = 1;
+      bool is_valid = false;
+      if (OB_ISNULL(win_func)|| OB_UNLIKELY(win_func->get_func_params().empty())) {
+        ret = OB_ERR_UNEXPECTED;
+      } else if (1 == win_func->get_func_params().count()) {
+        value = 1;
+      } else if (OB_ISNULL(expr = win_func->get_func_params().at(1))) {
+        ret = OB_ERR_UNEXPECTED;
+      } else if (OB_FAIL(get_single_row_int_param(ctx, select_stmt, expr, require_plan_ctx, is_valid, value))) {
+      } else if (OB_UNLIKELY(!is_valid || value < 0)) {
+        ret = OB_ERR_UNEXPECTED;
+      } else if (OB_FAIL(ObTransformUtils::add_const_param_constraints(expr, ctx))) {
+      }
+
+      if (OB_FAIL(ret)) {
+      } else if (0 == value) { // return current value
+        param_expr = win_func->get_func_params().at(0);
+      } else if (2 < win_func->get_func_params().count()) { // return default value
+        param_expr = win_func->get_func_params().at(2);
+      } else if (OB_FAIL(ObRawExprUtils::build_null_expr(*ctx->expr_factory_, param_expr))) {
+      }
+      break;
+    }
+    case T_FUN_SYS_BIT_AND:
+    case T_FUN_SYS_BIT_OR:
+    case T_FUN_SYS_BIT_XOR: {
+      if (OB_FAIL(ObTransformUtils::transform_bit_aggr_to_common_expr(*select_stmt, aggr, ctx, param_expr))) {
+      }
+      break;
+    }
+    default: {
+      ret = OB_ERR_UNEXPECTED;
+      break;
+    }
+    }
+  }
+  return ret;
+}
+
 int ObTransformUtils::build_const_expr_for_count(ObRawExprFactory &expr_factory,
                                                  const int64_t value,
                                                  ObConstRawExpr *&expr)
@@ -6585,6 +6745,46 @@ int ObTransformUtils::build_const_expr_for_count(ObRawExprFactory &expr_factory,
     ret = OB_ERR_UNEXPECTED;
   } else {
     ret = ObRawExprUtils::build_const_int_expr(expr_factory, ObIntType, value, expr);
+  }
+  return ret;
+}
+
+int ObTransformUtils::wrap_null_extended_expr(ObTransformerCtx *ctx, ObSelectStmt &child_stmt,
+                                              ObRawExpr *not_null_column, ObRawExpr *&expr)
+{
+  int ret = OB_SUCCESS;
+  if (OB_ISNULL(ctx) || OB_ISNULL(ctx->expr_factory_)) {
+    ret = OB_ERR_UNEXPECTED;
+  } else if (OB_ISNULL(not_null_column)) {
+    ret = OB_ERR_UNEXPECTED;
+  } else {
+    ObRawExpr *null_expr = NULL;
+    ObRawExpr *cast_expr = NULL;
+    ObRawExpr *case_when_expr = NULL;
+    ObRawExprFactory *factory = ctx->expr_factory_;
+    if (OB_FAIL(ObRawExprUtils::build_null_expr(*factory, null_expr))) {
+    } else if (OB_ISNULL(null_expr) || OB_ISNULL(expr)) {
+      ret = OB_ERR_UNEXPECTED;
+    } else if (OB_FAIL(ObRawExprUtils::try_add_cast_expr_above(
+                              ctx->expr_factory_,
+                              ctx->session_info_,
+                              *null_expr,
+                              expr->get_result_type(),
+                              cast_expr))) {
+    } else if (OB_FAIL(ObTransformUtils::build_case_when_expr(child_stmt,
+                                                              not_null_column,
+                                                              expr,
+                                                              cast_expr,
+                                                              case_when_expr,
+                                                              ctx))) {
+    } else if (OB_ISNULL(case_when_expr)) {
+      ret = OB_ERR_UNEXPECTED;
+    } else if (OB_FAIL(ObRawExprUtils::try_add_cast_expr_above(ctx->expr_factory_,
+                                                               ctx->session_info_,
+                                                               *case_when_expr,
+                                                               expr->get_result_type(),
+                                                               expr))) {
+    }
   }
   return ret;
 }
@@ -7909,104 +8109,6 @@ int ObTransformUtils::free_stmt(ObStmtFactory &stmt_factory,
   return ret;
 }
 
-class ObSharedExprExtractor : public ObStmtExprVisitor 
-{
-public:
-  int do_visit(ObRawExpr *&expr)
-  {
-    int ret = OB_SUCCESS;
-    int tmp_ret = OB_SUCCESS;
-    bool is_shared = false;
-    uint64_t key = reinterpret_cast<uint64_t>(expr);
-    if (OB_ISNULL(expr)) {
-      ret = OB_ERR_UNEXPECTED;
-    } else if (expr->has_flag(CNT_COLUMN) ||
-               expr->has_flag(CNT_AGG) ||
-               expr->has_flag(CNT_SET_OP) ||
-               expr->has_flag(CNT_WINDOW_FUNC) ||
-               expr->has_flag(CNT_DYNAMIC_PARAM) ||
-               expr->has_flag(CNT_SUB_QUERY)) {
-      tmp_ret = first_stmt_expr_set_.exist_refactored(key);
-      if (tmp_ret == OB_HASH_EXIST) {
-        if (!is_first_) {
-          if (OB_FAIL(second_stmt_expr_set_.set_refactored(key))) {
-            if (OB_HASH_EXIST == ret) {
-              ret = OB_SUCCESS;
-            } else {
-            }
-          }
-          is_shared = true;
-        }
-      } else if (tmp_ret == OB_HASH_NOT_EXIST) { // OB_HASH_NOT_EXISTS
-        if (is_first_) {
-          if (OB_FAIL(first_stmt_expr_set_.set_refactored(key))) {
-          }
-        }
-      } else {
-        ret = tmp_ret;
-      }
-      if (!is_shared) {
-        for (int64_t i = 0; OB_SUCC(ret) && i < expr->get_param_count(); ++i) {
-          if (OB_FAIL(SMART_CALL(do_visit(expr->get_param_expr(i))))) {
-          }
-        }
-      }
-    }
-    return ret;
-  }
-   
-  bool is_first_;
-  hash::ObHashSet<uint64_t> first_stmt_expr_set_;
-  hash::ObHashSet<uint64_t> second_stmt_expr_set_;
-};
-
-int ObTransformUtils::extract_shared_expr(ObDMLStmt *upper_stmt,
-                                          ObDMLStmt *child_stmt,
-                                          ObIArray<ObRawExpr*> &shared_exprs,
-                                          ObIArray<DmlStmtScope> *upper_scopes,
-                                          ObIArray<DmlStmtScope> *child_scopes)
-{
-  int ret = OB_SUCCESS;
-  ObSharedExprExtractor extractor;
-  if (OB_FAIL(extractor.first_stmt_expr_set_.create(64))) {
-  } else if (OB_FAIL(extractor.second_stmt_expr_set_.create(64))) {
-  } else {
-    extractor.is_first_ = true;
-    extractor.set_relation_scope();
-    if (NULL != child_scopes) {
-      extractor.remove_scope(*child_scopes);
-    }
-    if (OB_FAIL(child_stmt->iterate_stmt_expr(extractor))) {
-    }
-  }
-  if (OB_SUCC(ret)) {
-    extractor.is_first_ = false;
-    extractor.set_relation_scope();
-    if (NULL != upper_scopes) {
-      extractor.remove_scope(*upper_scopes);
-    }
-    if (OB_FAIL(upper_stmt->iterate_stmt_expr(extractor))) {
-    } else {
-      for (hash::ObHashSet<uint64_t>::iterator it = extractor.second_stmt_expr_set_.begin();
-           OB_SUCC(ret) && it != extractor.second_stmt_expr_set_.end(); it++) {
-        ObRawExpr *cur_expr = reinterpret_cast<ObRawExpr *>(it->first);
-        if (OB_ISNULL(cur_expr)) {
-          ret = OB_ERR_UNEXPECTED;
-        } else if (cur_expr->is_exec_param_expr()) {
-          // do nothing
-        } else if (OB_FAIL(shared_exprs.push_back(cur_expr))) {
-        }
-      }
-    }
-  }
-  if (OB_SUCC(ret)) {
-    if (OB_FAIL(extractor.first_stmt_expr_set_.destroy())) {
-    } else if (OB_FAIL(extractor.second_stmt_expr_set_.destroy())) {
-    }
-  }
-  return ret;
-}
-
 int ObTransformUtils::add_param_not_null_constraint(ObIArray<ObExprConstraint> &constraints, 
                                                     ObIArray<ObRawExpr *> &not_null_exprs)
 {
@@ -8473,58 +8575,6 @@ int ObTransformUtils::replace_with_groupby_exprs(ObSelectStmt *select_stmt,
 }
 
 
-bool ObTransformUtils::check_objparam_abs_equal(const ObObjParam &obj1, const ObObjParam &obj2,
-                                                const bool override_ora_const_numeric_cmp)
-{
-  int ret = OB_SUCCESS;
-  bool is_abs_equal = false;
-  if (obj1.is_number() && obj2.is_number()) {
-    is_abs_equal = (obj1.get_number().abs_compare(obj2.get_number()) == 0);
-  } else if (obj1.is_double() && obj2.is_double()) {
-    is_abs_equal = (obj1.get_double() + obj2.get_double() == 0) || (obj1.get_double() == obj2.get_double());
-  } else if(obj1.is_float() && obj2.is_float()) {
-    is_abs_equal = (obj1.get_float() + obj2.get_float() == 0) || (obj1.get_float() == obj2.get_float());
-  } else if (obj1.is_decimal_int() && obj2.is_decimal_int()) {
-    is_abs_equal = wide::abs_equal(obj1, obj2);
-  } else if (override_ora_const_numeric_cmp
-             && ((obj1.is_decimal_int() && obj2.is_number())
-                 || (obj1.is_number() && obj2.is_decimal_int()))) {
-    // select (a - 1) from t group by grouping sets(a, 1);
-    // `1` parsed as decimal int in `a - 1`
-    // `1' parsed as number in grouping sets
-    // special comparision is needed here to replace const `1`
-    ObNumStackOnceAlloc tmp_alloc;
-    ObNumber l_nmb, r_nmb;
-    if (obj1.is_decimal_int()) {
-      if (OB_FAIL(wide::to_number(obj1.get_decimal_int(), obj1.get_int_bytes(), obj1.get_scale(), tmp_alloc, l_nmb))) {
-      } else {
-        r_nmb.shadow_copy(obj2.get_number());
-      }
-    } else if (OB_FAIL(wide::to_number(obj2.get_decimal_int(), obj2.get_int_bytes(),
-                                       obj2.get_scale(), tmp_alloc, r_nmb))) {
-    } else {
-      l_nmb.shadow_copy(obj1.get_number());
-    }
-    OB_ASSERT(ret == OB_SUCCESS);
-    is_abs_equal = l_nmb.abs_compare(r_nmb) == 0;
-  }
-  return is_abs_equal;
-}
-
-bool ObTransformUtils::check_objparam_negative(const ObObjParam &obj1) {
-  bool is_neg = false;
-  if (obj1.is_number()) {
-    is_neg = obj1.is_negative_number();
-  } else if (obj1.is_double()) {
-    is_neg = (obj1.get_double() < 0);
-  } else if(obj1.is_float()) {
-    is_neg = (obj1.get_float()  < 0);
-  } else if (obj1.is_decimal_int()) {
-    is_neg = wide::is_negative(obj1.get_decimal_int(), obj1.get_int_bytes());
-  }
-  return is_neg;
-}
-
 int ObTransformUtils::add_compare_int_constraint(ObTransformerCtx *trans_ctx,
                                                  ObRawExpr *expr,
                                                  const ObItemType op_type,
@@ -8573,22 +8623,6 @@ int ObTransformUtils::add_compare_int_constraint(ObTransformerCtx *trans_ctx,
   return ret;
 }
 
-int ObTransformUtils::add_equal_expr_value_constraint(ObTransformerCtx *trans_ctx,
-                                                      ObRawExpr *left,
-                                                      ObRawExpr *right)
-{
-  int ret = OB_SUCCESS;
-  ObRawExpr *equal_expr = NULL;
-  if (OB_ISNULL(trans_ctx) || OB_ISNULL(left) || (OB_ISNULL(right)) ||
-      OB_ISNULL(trans_ctx->expr_factory_) || OB_ISNULL(trans_ctx->session_info_)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(ObRawExprUtils::build_common_binary_op_expr(*trans_ctx->expr_factory_, T_OP_EQ,
-                                                                 left, right, equal_expr))) {
-  } else if (OB_FAIL(equal_expr->formalize(trans_ctx->session_info_))) {
-  } else if (OB_FAIL(ObTransformUtils::add_param_bool_constraint(trans_ctx, equal_expr, true))) {
-  }
-  return ret;
-}
 int ObTransformUtils::add_param_bool_constraint(ObTransformerCtx *ctx,
                                                 ObRawExpr *bool_expr,
                                                 const bool is_true,
@@ -9544,24 +9578,6 @@ int ObTransformUtils::create_spj_and_pullup_correlated_exprs_for_set(const ObIAr
         view_table->ref_query_ = stmt;
         stmt = first_query;
       }
-    }
-  }
-  return ret;
-}
-
-int ObTransformUtils::check_exprs_contain_lob_type(ObIArray<ObRawExpr *> &exprs, bool &has_lob)
-{
-  int ret = OB_SUCCESS;
-  ObSEArray<ObRawExpr *, 4> col_exprs;
-  has_lob = false;
-  if (OB_FAIL(ObRawExprUtils::extract_column_exprs(exprs, col_exprs))) {
-  }
-  for (int64_t i = 0; OB_SUCC(ret) && !has_lob && i < col_exprs.count(); i++) {
-    ObColumnRefRawExpr *col_expr = static_cast<ObColumnRefRawExpr *>(col_exprs.at(i));
-    if (OB_ISNULL(col_expr)) {
-      ret = OB_ERR_UNEXPECTED;
-    } else {
-      has_lob = ObLongTextType == col_expr->get_result_type().get_type();
     }
   }
   return ret;
@@ -10756,45 +10772,6 @@ int ObTransformUtils::transform_aggregation_expr(ObTransformerCtx *ctx,
   return ret;
 }
 
-// tranform select_stmt's aggr_items
-// If aggr is count(*), count(c1)-->main query is column_ref
-int ObTransformUtils::transform_aggregation_exprs(ObTransformerCtx *ctx,
-                                                  ObSelectStmt *select_stmt,
-                                                  TableItem &view_item) {
-  int ret = OB_SUCCESS;
-  ObSEArray<ObRawExpr *, 4> origin_aggr_exprs;
-  ObSEArray<ObRawExpr *, 4> deduce_aggr_exprs;
-  if (OB_ISNULL(ctx) || OB_ISNULL(select_stmt)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else {
-    for (int64_t i = 0; OB_SUCC(ret) && i < select_stmt->get_aggr_item_size(); ++i) {
-      ObRawExpr *deduced_expr = NULL;
-      if (OB_ISNULL(select_stmt->get_aggr_item(i))) {
-        ret = OB_ERR_UNEXPECTED;
-      } else if (select_stmt->get_aggr_item(i)->get_expr_type() == T_FUN_GROUPING ||
-                 select_stmt->get_aggr_item(i)->get_expr_type() == T_FUN_GROUPING_ID ||
-                 select_stmt->get_aggr_item(i)->get_expr_type() == T_FUN_GROUP_ID) {
-        /* do nothing */
-      } else if (OB_FAIL(origin_aggr_exprs.push_back(select_stmt->get_aggr_item(i)))) {
-      } else if (OB_FAIL(transform_aggregation_expr(ctx, select_stmt, view_item,
-                                                    *select_stmt->get_aggr_item(i),
-                                                    deduced_expr))) {
-      } else if (OB_ISNULL(deduced_expr)) {
-        ret = OB_ERR_UNEXPECTED;
-      } else if (OB_FAIL(deduce_aggr_exprs.push_back(deduced_expr))) {
-      } else { /* do nothing */ }
-    }
-    if (OB_SUCC(ret) && !origin_aggr_exprs.empty()) {
-      if (OB_FAIL(select_stmt->replace_relation_exprs(origin_aggr_exprs, deduce_aggr_exprs))) {
-      } else if (OB_FAIL(ObTransformUtils::replace_exprs(origin_aggr_exprs,
-                                                         deduce_aggr_exprs,
-                                                         select_stmt->get_aggr_items()))) {
-      } else { /* do nothing */ }
-    }
-  }
-  return ret;
-}
-
 int ObTransformUtils::get_view_column(ObTransformerCtx *ctx,
                                       ObDMLStmt &stmt,
                                       TableItem *table_item,
@@ -11295,6 +11272,129 @@ int ObTransformUtils::check_is_index_part_key(ObTransformerCtx &ctx,
       // do nothing
     } else if (ctx.schema_checker_->check_if_partition_key(
                           table->ref_id_, col->get_column_id(), is_valid)) {
+    }
+  }
+  return ret;
+}
+
+int ObTransformUtils::sort_stmt_groups(Ob2DArray<ObSEArray<ObSelectStmt *, 4> *> &stmt_groups)
+{
+  using StmtGroup = ObSEArray<ObSelectStmt *, 4>;
+  int ret = OB_SUCCESS;
+  ObSEArray<std::pair<int, int>, 4> index_map;
+  Ob2DArray<StmtGroup *> new_stmts;
+  auto cmp_func1 = [](ObSelectStmt* l_stmt, ObSelectStmt* r_stmt){
+    if (OB_ISNULL(l_stmt) || OB_ISNULL(r_stmt)) {
+      return false;
+    } else {
+      return l_stmt->get_stmt_id() < r_stmt->get_stmt_id();
+    }
+  };
+  auto cmp_func2 = [](std::pair<int,int> &lhs, std::pair<int,int> &rhs){
+    return lhs.second < rhs.second;
+  };
+  for (int64_t i = 0; OB_SUCC(ret) && i < stmt_groups.count(); ++i) {
+    StmtGroup *subqueries = stmt_groups.at(i);
+    if (OB_ISNULL(subqueries)) {
+      ret = OB_ERR_UNEXPECTED;
+    } else {
+      lib::ob_sort(subqueries->begin(), subqueries->end(), cmp_func1);
+    }
+  }
+  for (int64_t i = 0; OB_SUCC(ret) && i < stmt_groups.count(); ++i) {
+    StmtGroup *subqueries = stmt_groups.at(i);
+    if (OB_ISNULL(subqueries)) {
+      ret = OB_ERR_UNEXPECTED;
+    } else if (subqueries->empty() || OB_ISNULL(subqueries->at(0))) {
+      ret = OB_ERR_UNEXPECTED;
+    } else if (OB_FAIL(index_map.push_back(std::pair<int,int>(i, subqueries->at(0)->get_stmt_id())))) {
+    }
+  }
+  lib::ob_sort(index_map.begin(), index_map.end(), cmp_func2);
+  for (int64_t i = 0; OB_SUCC(ret) && i < index_map.count(); ++i) {
+    int index = index_map.at(i).first;
+    if (index < 0 || index >= stmt_groups.count()) {
+      ret = OB_ERR_UNEXPECTED;
+    } else if (OB_FAIL(new_stmts.push_back(stmt_groups.at(index)))) {
+    }
+  }
+  if (OB_SUCC(ret)) {
+    if (OB_FAIL(stmt_groups.assign(new_stmts))) {
+    }
+  }
+  return ret;
+}
+
+
+int ObTransformUtils::find_null_propagate_column(
+    ObRawExpr *condition,
+    ObIArray<ObRawExpr *> &columns,
+    ObRawExpr *&null_propagate_column,
+    bool &is_valid)
+{
+  int ret = OB_SUCCESS;
+  is_valid = false;
+  null_propagate_column = NULL;
+  bool is_null_propagate = false;
+  ObSEArray<const ObRawExpr *, 4> dummy_exprs;
+  for (int64_t i = 0; OB_SUCC(ret) && !is_valid && i < columns.count(); ++i) {
+    dummy_exprs.reuse();
+    if (OB_FAIL(dummy_exprs.push_back(columns.at(i)))) {
+    } else if (OB_FAIL(ObTransformUtils::is_null_propagate_expr(condition,
+                                                                dummy_exprs,
+                                                                is_null_propagate))) {
+    } else if (!is_null_propagate) {
+      //do nothing
+    } else {
+      null_propagate_column = columns.at(i);
+      is_valid = true;
+    }
+  }
+  return ret;
+}
+
+int ObTransformUtils::append_transform_table_group(
+    const ObDMLStmt *stmt,
+    const TableItem *table,
+    ObIArray<ObSEArray<TableItem *, 4>> &trans_tables)
+{
+  int ret = OB_SUCCESS;
+  ObSEArray<TableItem *, 4> trans_table;
+  if (OB_ISNULL(stmt) || OB_ISNULL(table)) {
+    ret = OB_ERR_UNEXPECTED;
+  } else if (table->is_joined_table()) {
+    const JoinedTable *joined_table = static_cast<const JoinedTable *>(table);
+    for (int64_t i = 0; OB_SUCC(ret) && i < joined_table->single_table_ids_.count(); ++i) {
+      TableItem *table = stmt->get_table_item_by_id(joined_table->single_table_ids_.at(i));
+      if (OB_ISNULL(table)) {
+        ret = OB_ERR_UNEXPECTED;
+      } else if (OB_FAIL(trans_table.push_back(table))) {
+      }
+    }
+  } else if (OB_FAIL(trans_table.push_back(const_cast<TableItem *>(table)))) {
+  }
+  if (OB_SUCC(ret) && OB_FAIL(trans_tables.push_back(trans_table))) {
+  }
+  return ret;
+}
+
+int ObTransformUtils::check_groupby_column_collations(const ObDMLStmt &stmt, bool &is_valid)
+{
+  int ret = OB_SUCCESS;
+  bool has_str = false;
+  ObRawExpr *col_expr = NULL;
+  ObCollationType type = CS_TYPE_INVALID;
+  is_valid = true;
+  for (int64_t i = 0; OB_SUCC(ret) && is_valid && i < stmt.get_column_size(); ++i) {
+    if (OB_ISNULL(col_expr = stmt.get_column_items().at(i).expr_)) {
+      ret = OB_ERR_UNEXPECTED;
+    } else if (!ob_is_string_or_lob_type(col_expr->get_data_type())) {
+      // do nothing
+    } else if (!has_str) {
+      type = col_expr->get_collation_type();
+      has_str = true;
+    } else {
+      is_valid = (type == col_expr->get_collation_type());
     }
   }
   return ret;

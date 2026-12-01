@@ -219,23 +219,6 @@ int ObDDLResolver::append_multivalue_args(
   return ret;
 }
 
-int ObDDLResolver::get_part_str_with_type(
-    ObPartitionFuncType part_func_type,
-    ObString &func_str,
-    ObSqlString &part_str)
-{
-  int ret = OB_SUCCESS;
-  ObString type_str;
-  if (OB_FAIL(get_part_type_str(part_func_type, type_str))) {
-  } else if (OB_FAIL(part_str.append_fmt("%.*s (%.*s)",
-                                         type_str.length(),
-                                         type_str.ptr(),
-                                         func_str.length(),
-                                         func_str.ptr()))) {
-  } else { }//do nothing
-  return ret;
-}
-
 // check whether the column is allowed to be selected as part of primary key.
 int ObDDLResolver::check_add_column_as_pk_allowed(const ObColumnSchemaV2 &column_schema) {
   int ret = OB_SUCCESS;
@@ -3176,26 +3159,6 @@ int ObDDLResolver::calc_default_value(share::schema::ObColumnSchemaV2 &column,
   }
   return ret;
 
-}
-
-// check default value for udt, do not call this function on rs
-int ObDDLResolver::check_udt_default_value(ObObj &default_value,
-                                           const common::ObTimeZoneInfoWrap &tz_info_wrap,
-                                           ObIAllocator &allocator,
-                                           ObTableSchema &table_schema,
-                                           ObColumnSchemaV2 &column,
-                                           const ObSQLMode sql_mode,
-                                           ObSQLSessionInfo *session_info,
-                                           ObSchemaChecker *schema_checker,
-                                           common::ObISrsProvider *srs_provider,
-                                           common::ObILobReadService *lob_read_service,
-                                           ObDDLArg &ddl_arg)
-{
-  ObObj extend_result;
-  return get_udt_column_default_values(default_value, tz_info_wrap, allocator,
-                                       column, sql_mode, session_info, schema_checker,
-                                       srs_provider, lob_read_service,
-                                       extend_result, ddl_arg);
 }
 
 int ObDDLResolver::ob_add_ddl_dependency(const uint64_t schema_id,
@@ -6574,137 +6537,6 @@ int ObDDLResolver::check_skip_index(share::schema::ObTableSchema &table_schema)
   return ret;
 }
 
-
-int ObDDLResolver::get_partition_keys_by_part_func_expr(
-    const ObString &part_func_expr_str,
-    ObIAllocator &allocator,
-    ObIArray<ObString> &partkey_strs)
-{
-  int ret = OB_SUCCESS;
-  partkey_strs.reset();
-  const char DELIMITER = ',';
-  const char WHITESPACE = ' ';
-  const char QUOTE = '`';
-  const int64_t len = part_func_expr_str.length();
-  ObString wc;
-  int32_t wc_value = 0;
-  int64_t pos = 0;
-
-  char *buf = nullptr;
-  ObString ident_buf;
-  if (OB_ISNULL(buf = static_cast<char*>(allocator.alloc(len)))) {
-    ret = OB_ALLOCATE_MEMORY_FAILED;
-  } else {
-    ident_buf.assign_buffer(buf, len);
-  }
-
-  // consume one ident for each loop
-  while (OB_SUCC(ret) && pos < len) {
-    // consume whitespaces if any
-    if (OB_SUCC(ret) && pos < len) {
-      ObStringScanner scanner(ObString(len - pos, part_func_expr_str.ptr() + pos), CS_TYPE_UTF8MB4_GENERAL_CI);
-      while (OB_SUCC(scanner.next_character(wc, wc_value)) && (wc_value == WHITESPACE)) {
-        pos += wc.length();
-      }
-    }
-
-    bool quoted = false;
-    // find one quote if any
-    if (OB_SUCC(ret) && pos < len) {
-      ObStringScanner scanner(ObString(len - pos, part_func_expr_str.ptr() + pos), CS_TYPE_UTF8MB4_GENERAL_CI);
-      if (OB_SUCC(scanner.next_character(wc, wc_value)) && (wc_value == QUOTE)) {
-        pos += wc.length();
-        quoted = true;
-      }
-    }
-
-    // consume ident string
-    if (OB_FAIL(ret)) {
-    } else if (OB_UNLIKELY(pos >= len)) {
-      ret = OB_ERR_PARSE_SQL;
-    } else {
-      const char *ident_start = ident_buf.ptr() + ident_buf.length();
-      int64_t ident_len = 0;
-      ObStringScanner scanner(ObString(len - pos, part_func_expr_str.ptr() + pos), CS_TYPE_UTF8MB4_GENERAL_CI);
-      while (OB_SUCC(ret) && OB_SUCC(scanner.next_character(wc, wc_value))) {
-        if (quoted) {
-          if (wc_value == QUOTE) {
-            const int64_t next_pos = pos + wc.length();
-            if (next_pos < part_func_expr_str.length() && *(part_func_expr_str.ptr() + next_pos) == QUOTE) {
-              // treat `` as `
-              pos = next_pos;
-              if (OB_FAIL(scanner.next_character(wc, wc_value))) {
-              } else if (OB_UNLIKELY(wc_value != QUOTE)) {
-                ret = OB_ERR_UNEXPECTED;
-              }
-            } else {
-              ret = OB_ITER_END;
-            }
-          }
-        } else if (wc_value == WHITESPACE || wc_value == DELIMITER) {
-          ret = OB_ITER_END;
-        }
-        if (OB_FAIL(ret)) {
-        } else if (OB_UNLIKELY(!quoted && 0 == ident_len && wc_value == DELIMITER)) {
-          ret = OB_ERR_PARSE_SQL;
-        } else if (OB_UNLIKELY(wc.length() != ident_buf.write(wc.ptr(), wc.length()))) {
-          ret = OB_ERR_UNEXPECTED;
-        } else {
-          ident_len += wc.length();
-          pos += wc.length();
-        }
-      }
-      if (OB_ITER_END == ret) {
-        ret = OB_SUCCESS;
-      }
-
-      if (OB_FAIL(ret)) {
-      } else if (OB_UNLIKELY(0 == ident_len)) {
-        ret = OB_ERR_PARSE_SQL;
-      } else {
-        ObString ident(ident_len, ident_start);
-        const ObColumnSchemaV2 *column = nullptr;
-        if (OB_FAIL(partkey_strs.push_back(ident))) {
-        }
-      }
-    }
-
-    // consume quote if quoted
-    if (OB_SUCC(ret) && quoted) {
-      if (OB_UNLIKELY(pos >= len)) {
-        ret = OB_ERR_PARSE_SQL;
-      } else {
-        ObStringScanner scanner(ObString(len - pos, part_func_expr_str.ptr() + pos), CS_TYPE_UTF8MB4_GENERAL_CI);
-        if (OB_FAIL(scanner.next_character(wc, wc_value))) {
-        } else if (OB_UNLIKELY(wc_value != QUOTE)) {
-          ret = OB_ERR_PARSE_SQL;
-        } else {
-          pos += wc.length();
-        }
-      }
-    }
-
-    // consume whitespaces if any
-    if (OB_SUCC(ret) && pos < len) {
-      ObStringScanner scanner(ObString(len - pos, part_func_expr_str.ptr() + pos), CS_TYPE_UTF8MB4_GENERAL_CI);
-      while (OB_SUCC(scanner.next_character(wc, wc_value)) && (wc_value == WHITESPACE)) {
-        pos += wc.length();
-      }
-    }
-
-    // consume one delimiter if not end
-    if (OB_SUCC(ret) && pos < len) {
-      ObStringScanner scanner(ObString(len - pos, part_func_expr_str.ptr() + pos), CS_TYPE_UTF8MB4_GENERAL_CI);
-      if (OB_FAIL(scanner.next_character(wc, wc_value))) {
-      } else if (OB_UNLIKELY(wc_value != DELIMITER)) {
-        ret = OB_ERR_PARSE_SQL;
-      } else {
-        pos += wc.length();
-      }
-    }
-  }
-  return ret;
-}
 
 }  // namespace sql
 }  // namespace oceanbase

@@ -27,14 +27,9 @@ namespace common
 // add interface like ObSpLinkQueue
 int ObSimpleLinkQueue::pop(Link *&p)
 {
-  int ret = OB_SUCCESS;
-  while(OB_SUCCESS == (ret = do_pop(p)) && p == &dummy_) {
-    ret = push(p);
-  }
-  if (OB_SUCCESS != ret) {
-    p = NULL;
-  }
-  return ret;
+  return common::pop_link_skipping_dummy(p, dummy_,
+      [this](Link *&link) { return do_pop(link); },
+      [this](Link *link) { return push(link); });
 }
 
 int ObSimpleLinkQueue::push(Link *p)

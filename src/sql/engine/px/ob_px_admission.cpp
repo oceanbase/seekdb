@@ -34,7 +34,7 @@ int ObPxAdmission::get_parallel_session_target(ObSQLSessionInfo &session,
   parallel_servers_target = OB_PX_TARGET_MONITOR.get_parallel_servers_target();
   if (OB_UNLIKELY(minimal_session_target > parallel_servers_target)) {
     ret = OB_ERR_PARALLEL_SERVERS_TARGET_NOT_ENOUGH;
-  } else if (OB_LIKELY(true)) {
+  } else {
     session_target = parallel_servers_target;
     int64_t pmas = config::_parallel_max_active_sessions();
     int64_t parallel_session_count = OB_PX_TARGET_MONITOR.get_parallel_session_count();
@@ -43,9 +43,6 @@ int ObPxAdmission::get_parallel_session_target(ObSQLSessionInfo &session,
       // this is not good! We ensure this query can run with minimal threads here
       session_target = std::max(parallel_servers_target / pmas, minimal_session_target);
     }
-  } else {
-    // runtime_config is invalid, use parallel_servers_target
-    session_target = parallel_servers_target;
   }
   return ret;
 }

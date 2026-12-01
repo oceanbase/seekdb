@@ -26,12 +26,6 @@ using namespace oceanbase::storage::mds;
 namespace oceanbase {
 namespace share {
 
-int64_t ObMdsAllocator::resource_unit_size()
-{
-  static const int64_t MDS_RESOURCE_UNIT_SIZE = OB_MALLOC_NORMAL_BLOCK_SIZE; /* 8KB */
-  return MDS_RESOURCE_UNIT_SIZE;
-}
-
 int64_t ObMdsAllocator::get_memory_limit()
 {
   static constexpr int64_t MDS_MEMORY_FRACTION_DENOMINATOR = 8; // 12.5%
@@ -45,26 +39,13 @@ void ObMdsAllocator::init_throttle_config(int64_t &resource_limit, int64_t &trig
   const int64_t MDS_THROTTLE_MAX_DURATION = 2LL * 60LL * 60LL * 1000LL * 1000LL;  // 2 hours
 
   resource_limit = get_memory_limit();
-  trigger_percentage = config::writing_throttling_trigger_percentage();
-  max_duration = config::writing_throttling_maximum_duration();
+  read_writing_throttle_config(trigger_percentage, max_duration);
   if (trigger_percentage <= 0 || max_duration <= 0) {
     SHARE_LOG_RET(WARN, OB_INVALID_CONFIG, "init throttle config with default value");
     trigger_percentage = MDS_THROTTLE_TRIGGER_PERCENTAGE;
     max_duration = MDS_THROTTLE_MAX_DURATION;
   }
 }
-void ObMdsAllocator::adaptive_update_limit(const int64_t holding_size,
-                                           const int64_t config_specify_resource_limit,
-                                           int64_t &resource_limit,
-                                           int64_t &last_update_limit_ts,
-                                           bool &is_updated)
-{
-  (void)holding_size;
-  (void)last_update_limit_ts;
-  is_updated = resource_limit != config_specify_resource_limit;
-  resource_limit = config_specify_resource_limit;
-}
-
 ObMdsThrottleGuard::ObMdsThrottleGuard(const bool for_replay, const int64_t abs_expire_time)
     : for_replay_(for_replay), abs_expire_time_(abs_expire_time)
 {
@@ -92,13 +73,7 @@ void *ObMdsAllocator::alloc(const int64_t size, const ObMemAttr &attr)
 
 void *ObMdsAllocator::alloc(const int64_t size, const int64_t abs_expire_time)
 {
-  bool is_throttled = false;
-  // record alloc resource in throttle tool, but do not throttle immediately
-  // ObMdsThrottleGuard calls the real throttle logic
-  (void)throttle_tool_->alloc_resource<ObMdsAllocator>(size, abs_expire_time, is_throttled);
-  if (OB_UNLIKELY(is_throttled)) {
-    share::mds_throttled_alloc() += size;
-  }
+  throttle_tool_->alloc_and_record_resource<ObMdsAllocator>(size, abs_expire_time, mds_throttled_alloc);
   void *obj = allocator_.alloc(size);
   return obj;
 }

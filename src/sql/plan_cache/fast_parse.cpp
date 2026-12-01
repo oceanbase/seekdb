@@ -16,7 +16,7 @@
 
 #define USING_LOG_PREFIX SQL_PARSER
 #include "sql/plan_cache/fast_parse.h"
-#include "rust/sql_parser.h"
+#include "sql/syntax.h"
 #include "share/ob_define.h"
 
 using namespace oceanbase::sql;
@@ -33,14 +33,12 @@ int scan(const ObString &stmt, const FPContext &context, ObIAllocator &allocator
          ObFastParserResult &result)
 {
   peg::ScanOptions options{
-      peg::SqlMode{bool(context.sql_mode_ & SMO_ANSI_QUOTES), bool(context.sql_mode_ & SMO_NO_BACKSLASH_ESCAPES),
-                   bool(context.sql_mode_ & SMO_PIPES_AS_CONCAT), bool(context.sql_mode_ & SMO_HIGH_NOT_PRECEDENCE),
-                   bool(context.sql_mode_ & SMO_REAL_AS_FLOAT)},
+      parser_mode(context.sql_mode_),
       context.parameterize_, context.ignore_hint_, context.is_format_, context.enable_batched_multi_stmt_,
       context.preserve_case_in_format_};
   int ret = OB_SUCCESS;
   auto scanned = peg::scan_sql(
-      rust::Slice<const uint8_t>(reinterpret_cast<const uint8_t *>(stmt.ptr()), stmt.length()), options);
+      sql_bytes(stmt), options);
   if (!scanned.error.empty()) return OB_ERR_PARSER_SYNTAX;
   if (scanned.ordinal_parameters != 0 && !scanned.parameter_names.empty()) return OB_NOT_SUPPORTED;
   auto copy = [&](const char *text, size_t size) -> char * {
@@ -122,8 +120,7 @@ int ObFastParser::compress_insert(common::ObIAllocator &allocator,
   params_count = upd_params_count = length_delta = row_count = 0;
   if (values_token_pos <= 0) return OB_SUCCESS;
   const auto result = peg::compress_insert(
-      rust::Slice<const uint8_t>(reinterpret_cast<const uint8_t *>(old_no_param_sql.ptr()),
-                                 old_no_param_sql.length()), values_token_pos - 1);
+      sql_bytes(old_no_param_sql), values_token_pos - 1);
   is_insert_values = result.recognized_rows;
   if (!result.eligible) return OB_SUCCESS;
   char *buffer = static_cast<char *>(allocator.alloc(result.sql.size()));

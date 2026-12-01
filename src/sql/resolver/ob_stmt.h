@@ -36,27 +36,6 @@ struct ObStmtHint;
 struct ObQueryCtx;
 class ObSelectStmt;
 
-struct ObStmtLevelRefSet: public common::ObBitSet<common::OB_DEFAULT_STATEMEMT_LEVEL_COUNT>
-{
-  virtual int64_t to_string(char* buf, const int64_t buf_len) const
-  {
-    int64_t pos = 0;
-    J_ARRAY_START();
-    int32_t num = 0;
-    for (int32_t i = 0; i < bit_count(); ++i) {
-      if (has_member(i)) {
-        if (num != 0) {
-          J_COMMA();
-        }
-        BUF_PRINTO(i);
-        ++num;
-      }
-    }
-    J_ARRAY_END();
-    return pos;
-  }
-};
-
 struct expr_hash_func
 {
   uint64_t operator()(ObRawExpr *expr) const
@@ -339,8 +318,6 @@ public:
   int deep_copy(const ObStmt &other);
   bool get_fetch_cur_time() const;
   int64_t get_pre_param_size() const;
-  void increase_question_marks_count();
-  int64_t get_question_marks_count() const;
   void set_query_ctx(ObQueryCtx *query_ctx) { query_ctx_ = query_ctx; }
   ObQueryCtx *get_query_ctx() const { return query_ctx_; }
   common::ObIArray<ObHiddenColumnItem> &get_calculable_exprs();

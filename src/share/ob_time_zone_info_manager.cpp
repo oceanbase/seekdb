@@ -75,21 +75,6 @@ bool ObTimeZoneInfoManager::FillRequestTZInfoResult::operator() (
   return OB_SUCCESS == ret;
 }
 
-int ObTimeZoneInfoManager::response_time_zone_info(ObRequestTZInfoResult &tz_result)
-{
-  int ret = OB_SUCCESS;
-  if (OB_UNLIKELY(!inited_)) {
-    ret = OB_NOT_INIT;
-  } else {
-    tz_result.tz_array_.reset();
-    tz_result.last_version_ = last_version_;
-    FillRequestTZInfoResult fr_func(tz_result);
-    if (OB_FAIL(tz_info_map_.id_map_->for_each(fr_func))) {
-    }
-  }
-  return ret;
-}
-
 void ObTimeZoneInfoManager::TaskProcessThread::handle(void *task)
 {
   int ret = OB_SUCCESS;

@@ -90,7 +90,6 @@ public:
   // virtual bool need_access_data() const = 0;
   // virtual int32_t get_col_offset() const = 0;
   virtual ObObjType get_obj_type() const = 0;
-  int reserve_bitmap(const int64_t size);
   OB_INLINE bool is_assigned_to_group_by_processor() const 
   { return is_assigned_to_group_by_processor_; }
   OB_INLINE void set_assigned_to_group_by_processor()

@@ -244,9 +244,6 @@ inline bool is_query_killed_return(const int ret)
     || OB_DEAD_LOCK == ret;
 }
 
-//@TODO shanyan.g Temporary settings for elr
-static const bool CAN_ELR = false;
-
 #define LOG_WARN_IGNORE_ITER_END(ret, fmt, args...) \
   do {\
     if (OB_UNLIKELY(common::OB_ITER_END != ret)) {\

@@ -17,6 +17,7 @@
 
 #include "share/object/ob_array_cast.h"
 #include "common/json_type/ob_json_parse.h"
+#include "lib/charset/ob_ctype.h"
 #include "share/ob_lob_access_utils.h"
 #include "rust/number_parser.h"
 #include "share/object/ob_obj_cast_util.h"
@@ -409,10 +410,6 @@ int ObArrayCastUtils::add_json_node_to_array(common::ObIAllocator &alloc, ObIJso
   return ret;
 }
 
-static inline bool is_whitespace(const char c) {
-  return c == ' ' || c == '\t' || c == '\n' || c == '\v' || c == '\f' || c == '\r';
-}
-
 static inline bool is_negative(char ch)
 {
   return ch == '-';
@@ -533,14 +530,14 @@ int ObArrayCastUtils::add_vector_element(const double value, const ObCollectionT
 
 static inline void skip_whitespace(const char*& start, const char* end)
 {
-  while (start < end && is_whitespace(*start)) {
+  while (start < end && ob_is_ascii_whitespace(*start)) {
     ++start;
   }
 }
 
 static inline void skip_whitespace_and_spliter(const char*& start, const char* end)
 {
-  while (start < end && (is_whitespace(*start) || *start == ',')) {
+  while (start < end && (ob_is_ascii_whitespace(*start) || *start == ',')) {
     ++start;
   }
 }
@@ -566,10 +563,10 @@ static void normalize_collection_nulls(std::string &src_text)
     } else if (is_null_string_start(ch)
                && src_text.size() - i >= ObArrayCastUtils::NULL_STR_LEN
                && ObString(ObArrayCastUtils::NULL_STR_LEN, src_text.data() + i).case_compare("null") == 0
-               && (i == 0 || is_whitespace(src_text[i - 1]) || src_text[i - 1] == ':'
+               && (i == 0 || ob_is_ascii_whitespace(src_text[i - 1]) || src_text[i - 1] == ':'
                    || src_text[i - 1] == '[' || src_text[i - 1] == ',')
                && (i + ObArrayCastUtils::NULL_STR_LEN == src_text.size()
-                   || is_whitespace(src_text[i + ObArrayCastUtils::NULL_STR_LEN]) || src_text[i + ObArrayCastUtils::NULL_STR_LEN] == ','
+                   || ob_is_ascii_whitespace(src_text[i + ObArrayCastUtils::NULL_STR_LEN]) || src_text[i + ObArrayCastUtils::NULL_STR_LEN] == ','
                    || src_text[i + ObArrayCastUtils::NULL_STR_LEN] == ']' || src_text[i + ObArrayCastUtils::NULL_STR_LEN] == '}')) {
       src_text.replace(i, ObArrayCastUtils::NULL_STR_LEN, "null");
       i += ObArrayCastUtils::NULL_STR_LEN - 1;
@@ -694,7 +691,7 @@ static int check_null_value_for_sparse_vector(const char*& ptr, const char* end,
         is_null_const_string(null_check_ptr, end)) {
       // Check if it's followed by separator
       const char *after_null = null_check_ptr + ObArrayCastUtils::NULL_STR_LEN;
-      if (after_null >= end || *after_null == ',' || *after_null == '}' || is_whitespace(*after_null)) {
+      if (after_null >= end || *after_null == ',' || *after_null == '}' || ob_is_ascii_whitespace(*after_null)) {
         ret = OB_ERR_NULL_VALUE;
       }
     }

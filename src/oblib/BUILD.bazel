@@ -342,6 +342,7 @@ cc_library(
         "common/row/ob_row_desc.h",
         "common/row/ob_row_iterator.h",
         "common/row/ob_row_store.h",
+        "common/row/ob_row_store_block_list.h",
         "common/row/ob_row_util.h",
         "common/rowkey/ob_rowkey.h",
         "common/rowkey/ob_rowkey_info.h",
@@ -460,6 +461,7 @@ cc_library(
 cc_library(
     name = "oblib_encoding_primitives",
     hdrs = [
+        "lib/charset/ob_byteorder.h",
         "lib/charset/ob_config.h",
         "lib/charset/ob_template_helper.h",
         "lib/checksum/ob_checksum_utils.h",
@@ -618,7 +620,6 @@ cc_library(
 _OBLIB_PRIVATE_HEADERS = [
     "common/cell/ob_cell_reader.h",
     "common/xml/ob_path_parser.h",
-    "lib/charset/ob_byteorder.h",
     "lib/charset/ob_ctype_bin_tab.h",
     "lib/charset/ob_ctype_uca_tab.h",
     "lib/charset/ob_ctype_utf8_tab.h",

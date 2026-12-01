@@ -779,6 +779,12 @@ int ObTableModifyOp::inner_switch_iterator()
   return ret;
 }
 
+int ObTableModifyOp::close_after_table_cleanup(const int table_ret)
+{
+  const int close_ret = ObTableModifyOp::inner_close();
+  return OB_SUCCESS == table_ret ? close_ret : table_ret;
+}
+
 int ObTableModifyOp::inner_close()
 {
   int ret = OB_SUCCESS;

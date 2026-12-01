@@ -53,9 +53,6 @@ public:
   INHERIT_TO_STRING_KV("ObDDLTask", ObDDLTask, K_(centroid), K_(cid_vector), K_(rowkey_cid), K_(sq_meta), K_(pq_centroid), K_(pq_code));
 private:
   static const int64_t OB_DROP_VEC_IVF_INDEX_TASK_VERSION = 1;
-  int deep_copy_index_arg(common::ObIAllocator &allocator,
-                          const obcall::ObDropIndexArg &src_index_arg,
-                          obcall::ObDropIndexArg &dst_index_arg);
   int check_switch_succ();
   int prepare(const share::ObDDLTaskStatus &status);
   int drop_aux_index_table(const share::ObDDLTaskStatus &status);
@@ -64,12 +61,6 @@ private:
   int drop_aux_ivfsq8_index_table(const share::ObDDLTaskStatus &status);
   int drop_aux_ivfpq_index_table(const share::ObDDLTaskStatus &status);
   
-  int check_drop_index_finish(const int64_t task_id,
-      const int64_t table_id,
-      bool &has_finished);
-  int wait_child_task_finish(
-      const common::ObIArray<ObVecIndexDDLChildTaskInfo> &child_task_ids,
-      bool &has_finished);
 
 
   int create_drop_index_task(
@@ -79,8 +70,6 @@ private:
       int64_t &task_id,
       const bool is_domain_index = false);
   int update_task_message();
-  int succ();
-  int fail();
   virtual int cleanup_impl() override;
   virtual bool is_error_need_retry(const int ret_code) override
   {

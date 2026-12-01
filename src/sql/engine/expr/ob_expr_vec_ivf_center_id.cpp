@@ -28,9 +28,8 @@ using namespace common;
 namespace sql
 {
 ObExprVecIVFCenterID::ObExprVecIVFCenterID(ObIAllocator &allocator)
-  : ObFuncExprOperator(allocator, T_FUN_SYS_VEC_IVF_CENTER_ID, N_VEC_IVF_CENTER_ID, MORE_THAN_ZERO, VALID_FOR_GENERATED_COL, NOT_ROW_DIMENSION)
+  : VariadicGeneratedColumnExpr(allocator, T_FUN_SYS_VEC_IVF_CENTER_ID, N_VEC_IVF_CENTER_ID)
 {
-  need_charset_convert_ = false;
 }
 
 int ObExprVecIVFCenterID::calc_result_typeN(ObExprResType &type,
@@ -43,15 +42,6 @@ int ObExprVecIVFCenterID::calc_result_typeN(ObExprResType &type,
   type.set_varchar();
   type.set_collation_type(CS_TYPE_BINARY);
   return ret;
-}
-
-int ObExprVecIVFCenterID::calc_resultN(ObObj &result,
-                                  const ObObj *objs_array,
-                                  int64_t param_num,
-                                  ObExprCtx &expr_ctx) const
-{
-  // TODO by query ivf index
-  return OB_NOT_SUPPORTED;
 }
 
 int ObExprVecIVFCenterID::cg_expr(

@@ -154,7 +154,6 @@ private:
               const common::ObDatumAccessContext *access_ctx);
   int get_max(ObCmpFunc &func, ObDatum &l, ObDatum &r, int64_t &cell_size,
               const common::ObDatumAccessContext *access_ctx);
-  int dynamic_copy_cell(const ObDatum &src, ObDatum &target, int64_t &cell_size);
   // only used in might_contain_batch,
   // without adding filter_count, total_count, check_count in filter_ctx
   int do_might_contain_batch(const ObExpr &expr,

@@ -605,8 +605,6 @@ int ObTableRedefinitionTask::copy_table_foreign_keys()
 int ObTableRedefinitionTask::copy_table_dependent_objects(const ObDDLTaskStatus next_task_status)
 {
   int ret = OB_SUCCESS;
-  int64_t finished_task_cnt = 0;
-  bool state_finish = false;
   if (OB_UNLIKELY(!is_inited_)) {
     ret = OB_NOT_INIT;
   } else if (!dependent_task_result_map_.created() && OB_FAIL(dependent_task_result_map_.create(MAX_DEPEND_OBJECT_COUNT, lib::ObLabel("DepTasMap")))) {
@@ -618,60 +616,7 @@ int ObTableRedefinitionTask::copy_table_dependent_objects(const ObDDLTaskStatus 
       // copy triggers(at current, not supported, skip it)
     }
   }
-
-  if (OB_FAIL(ret)) {
-    state_finish = true;
-  } else {
-    // wait copy dependent objects to be finished
-    ObAddr unused_addr;
-    TCRLockGuard guard(lock_);
-    for (common::hash::ObHashMap<uint64_t, DependTaskStatus>::const_iterator iter = dependent_task_result_map_.begin();
-        OB_SUCC(ret) && iter != dependent_task_result_map_.end(); ++iter) {
-      const uint64_t task_key = iter->first;
-      const int64_t target_object_id = -1;
-      const int64_t child_task_id = iter->second.task_id_;
-      if (iter->second.ret_code_ == INT64_MAX) {
-        // maybe ddl already finish when switching rs
-        HEAP_VAR(ObDDLErrorMessageTableOperator::ObBuildDDLErrorMessage, error_message) {
-          int64_t unused_user_msg_len = 0;
-          if (OB_FAIL(ObDDLErrorMessageTableOperator::get_ddl_error_message(child_task_id, target_object_id,
-                  unused_addr, false /* is_ddl_retry_task */, *GCTX.sql_proxy_, error_message, unused_user_msg_len))) {
-            if (OB_ENTRY_NOT_EXIST == ret) {
-              ret = OB_SUCCESS;
-              LOG_INFO("ddl task not finish", K(task_key), K(child_task_id), K(target_object_id));
-            } else {
-            }
-          } else {
-            finished_task_cnt++;
-            if (error_message.ret_code_ != OB_SUCCESS) {
-              ret = error_message.ret_code_;
-              if (get_is_ignore_errors()) {
-                ret = OB_SUCCESS;
-              }
-            }
-          }
-        }
-      } else {
-        finished_task_cnt++;
-        if (iter->second.ret_code_ != OB_SUCCESS) {
-          ret = iter->second.ret_code_;
-          if (get_is_ignore_errors()) {
-            ret = OB_SUCCESS;
-          }
-        }
-      }
-    }
-    if (finished_task_cnt == dependent_task_result_map_.size() || OB_FAIL(ret)) {
-      // 1. all child tasks finish.
-      // 2. the parent task exits if any child task fails.
-      state_finish = true;
-    }
-  }
-  if (state_finish) {
-    if (OB_FAIL(switch_status(next_task_status, true, ret))) {
-    }
-  }
-  return ret;
+  return finish_dependent_object_copy(next_task_status, ret, is_ignore_errors_);
 }
 
 int ObTableRedefinitionTask::take_effect(const ObDDLTaskStatus next_task_status)
@@ -772,12 +717,7 @@ int ObTableRedefinitionTask::check_take_effect_succ(bool &has_took_effect_succ)
 
 int ObTableRedefinitionTask::repending(const share::ObDDLTaskStatus next_task_status)
 {
-  int ret = OB_SUCCESS;
-  if (OB_UNLIKELY(!is_inited_)) {
-    ret = OB_NOT_INIT;
-  } else if (OB_FAIL(switch_status(next_task_status, true, ret))) {
-  }
-  return ret;
+  return switch_status_if_inited(next_task_status);
 }
 
 bool ObTableRedefinitionTask::is_ddl_task_can_be_cancelled() const
@@ -895,10 +835,7 @@ int ObTableRedefinitionTask::serialize_params_to_message(char *buf, const int64_
   int8_t copy_foreign_keys = static_cast<int8_t>(is_copy_foreign_keys_);
   int8_t ignore_errors = static_cast<int8_t>(is_ignore_errors_);
   int8_t do_finish = static_cast<int8_t>(is_do_finish_);
-  if (OB_UNLIKELY(nullptr == buf || buf_len <= 0)) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(ObDDLTask::serialize_params_to_message(buf, buf_len, pos))) {
-  } else if (OB_FAIL(alter_table_arg_.serialize(buf, buf_len, pos))) {
+  if (OB_FAIL(serialize_alter_table_params(alter_table_arg_, buf, buf_len, pos))) {
   } else if (OB_FAIL(serialization::encode_i8(buf, buf_len, pos, copy_indexes))) {
   } else if (OB_FAIL(serialization::encode_i8(buf, buf_len, pos, copy_triggers))) {
   } else if (OB_FAIL(serialization::encode_i8(buf, buf_len, pos, copy_constraints))) {
@@ -924,12 +861,7 @@ int ObTableRedefinitionTask::deserialize_params_from_message(const char *buf, co
   int8_t copy_foreign_keys = 0;
   int8_t ignore_errors = 0;
   int8_t do_finish = 0;
-  obcall::ObAlterTableArg tmp_arg;
-  if (OB_UNLIKELY(nullptr == buf || data_len <= 0)) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(ObDDLTask::deserialize_params_from_message(buf, data_len, pos))) {
-  } else if (OB_FAIL(tmp_arg.deserialize(buf, data_len, pos))) {
-  } else if (OB_FAIL(deep_copy_table_arg(allocator_, tmp_arg, alter_table_arg_))) {
+  if (OB_FAIL(deserialize_alter_table_params(allocator_, alter_table_arg_, buf, data_len, pos))) {
   } else if (pos < data_len) {
     if (OB_FAIL(serialization::decode_i8(buf, data_len, pos, &copy_indexes))) {
     } else if (OB_FAIL(serialization::decode_i8(buf, data_len, pos, &copy_triggers))) {

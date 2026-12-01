@@ -17,6 +17,7 @@
 #define USING_LOG_PREFIX STORAGE
 
 #include "storage/tmp_file/ob_tmp_file_eviction_manager.h"
+#include "storage/tmp_file/ob_tmp_file_global.h"
 
 namespace oceanbase
 {
@@ -31,33 +32,11 @@ void ObTmpFileEvictionManager::destroy()
   // ObSharedNothingTmpFile *file = nullptr;
   {
     ObSpinLockGuard guard(meta_list_lock_);
-    // while (!file_meta_eviction_list_.is_empty()) {
-    //   ObSNTmpFileHandle file_handle;
-    //   if (OB_ISNULL(file = &file_meta_eviction_list_.remove_first()->file_)) {
-    //     ret = OB_ERR_UNEXPECTED;
-    //     LOG_WARN("file is null", KR(ret));
-    //   } else if (OB_FAIL(file_handle.init(file))) {
-    //     LOG_WARN("fail to init file handle", KR(ret), KP(file));
-    //   } else {
-    //     file->dec_ref_cnt();
-    //   }
-    // }
     file_meta_eviction_list_.reset();
   }
 
   {
     ObSpinLockGuard guard(data_list_lock_);
-    // while (!file_data_eviction_list_.is_empty()) {
-    //   ObSNTmpFileHandle file_handle;
-    //   if (OB_ISNULL(file = &file_data_eviction_list_.remove_first()->file_)) {
-    //     ret = OB_ERR_UNEXPECTED;
-    //     LOG_WARN("file is null", KR(ret));
-    //   } else if (OB_FAIL(file_handle.init(file))) {
-    //     LOG_WARN("fail to init file handle", KR(ret), KP(file));
-    //   } else {
-    //     file->dec_ref_cnt();
-    //   }
-    // }
     file_data_eviction_list_.reset();
   }
 }
@@ -95,11 +74,8 @@ int ObTmpFileEvictionManager::add_file(const bool is_meta, ObSharedNothingTmpFil
 
 int ObTmpFileEvictionManager::remove_file(ObSharedNothingTmpFile &file)
 {
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(remove_file(true, file))) {
-  } else if (OB_FAIL(remove_file(false, file))) {
-  }
-  return ret;
+  return ObTmpFileGlobal::remove_from_meta_and_data_lists(
+      [this, &file](const bool is_meta) { return remove_file(is_meta, file); });
 }
 
 int ObTmpFileEvictionManager::remove_file(const bool is_meta, ObSharedNothingTmpFile &file)

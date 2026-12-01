@@ -130,9 +130,6 @@ protected:
                                    const share::schema::ObTableSchema *index_schema,
                                    common::ObIArray<ObColumnRefRawExpr*> &column_ids);
 
-  int add_all_partition_key_columns_to_stmt(const TableItem &table_item,
-                                             common::ObIArray<ObColumnRefRawExpr*> &column_ids,
-                                             ObDMLStmt *stmt = NULL);
   // check the update view is key preserved
 
   int check_need_fired_trigger(const TableItem* table_item);

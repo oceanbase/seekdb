@@ -17,6 +17,7 @@
 #define USING_LOG_PREFIX SQL_ENG
 
 #include "sql/engine/expr/ob_expr_truncate.h"
+#include "share/object/ob_decint_scale_util.h"
 #include "sql/engine/expr/ob_datum_cast.h"
 
 #define GET_SCALE_FOR_CALC(scale) (scale < 0 ? max((-1) * OB_MAX_DECIMAL_PRECISION, scale) : \
@@ -165,80 +166,6 @@ int ObExprTruncate::calc_result_type2(ObExprResType &type,
   return ret;
 }
 
-int ObExprTruncate::set_trunc_val(common::ObObj &result,
-                                  common::number::ObNumber &nmb,
-                                  ObExprCtx &expr_ctx,
-                                  ObObjType res_type)
-{
-  int ret = OB_SUCCESS;
-  ObObj tmp_obj;
-  tmp_obj.set_number(nmb);
-  EXPR_DEFINE_CAST_CTX(expr_ctx, CM_NONE)
-  switch(res_type) {
-  case ObIntType: {
-    int64_t ival = 0;
-    EXPR_GET_INT64_V2(tmp_obj, ival);
-    if (OB_SUCC(ret)) {
-      result.set_int(ival);
-    }
-    break;
-  }
-  case ObUInt64Type: {
-    uint64_t uval = 0;
-    EXPR_GET_UINT64_V2(tmp_obj, uval);
-    if (OB_SUCC(ret)) {
-      result.set_uint64(uval);
-    }
-    break;
-  }
-  case ObFloatType: {
-    float fval = 0.0;
-    EXPR_GET_FLOAT_V2(tmp_obj, fval);
-    if (OB_SUCC(ret)) {
-      result.set_float(fval);
-    }
-    break;
-  }
-  case ObUFloatType: {
-    float fval = 0.0;
-    EXPR_GET_FLOAT_V2(tmp_obj, fval);
-    if (OB_SUCC(ret)) {
-      result.set_ufloat(fval);
-    }
-    break;
-  }
-  case ObDoubleType: {
-    double dval = 0.0;
-    EXPR_GET_DOUBLE_V2(tmp_obj, dval);
-    if (OB_SUCC(ret)) {
-      result.set_double(dval);
-    }
-    break;
-  }
-  case ObUDoubleType: {
-    double dval = 0.0;
-    EXPR_GET_DOUBLE_V2(tmp_obj, dval);
-    if (OB_SUCC(ret)) {
-      result.set_udouble(dval);
-    }
-    break;
-  }
-  case ObNumberType: {
-    result.set_number(nmb);
-    break;
-  }
-  case ObUNumberType: {
-    result.set_unumber(nmb);
-    break;
-  }
-  default: {
-    ret = OB_ERR_UNEXPECTED;
-    break;
-  }
-  }
-  return ret;
-}
-
 int ObExprTruncate::do_trunc_decimalint(
     const int16_t in_prec, const int16_t in_scale,
     const int16_t out_prec, const int64_t trunc_scale, const int64_t out_scale,
@@ -268,7 +195,7 @@ int ObExprTruncate::do_trunc_decimalint(
     // do nothing
   } else if (res_val.get_int_bytes() != expected_int_bytes) {
     ObDecimalIntBuilder tmp_val;
-    if (OB_FAIL(ObDatumCast::align_decint_precision_unsafe(
+    if (OB_FAIL(decint_scale::align_decint_precision_unsafe(
         res_val.get_decimal_int(), res_val.get_int_bytes(), expected_int_bytes, tmp_val))) {
     } else {
       res_val.from(tmp_val);

@@ -1268,22 +1268,6 @@ int ObMultiVersionSchemaService::check_database_exist(const ObString &database_n
   return ret;
 }
 
-int ObMultiVersionSchemaService::check_runtime_schema_refreshed(bool &is_refreshed)
-{
-  int ret = OB_SUCCESS;
-  is_refreshed = false;
-
-  if (!check_inner_stat()) {
-    ret = OB_INNER_STAT_ERROR;
-  } else if (OB_UNLIKELY(!refresh_full_schema_present_)) {
-    ret = OB_HASH_NOT_EXIST;
-  } else {
-    is_refreshed = !refresh_full_schema_;
-  }
-
-  return ret;
-}
-
 
 int ObMultiVersionSchemaService::init_original_schema()
 {
@@ -1825,34 +1809,6 @@ int ObMultiVersionSchemaService::check_user_exist(
   return ret;
 }
 
-void ObMultiVersionSchemaService::dump_schema_statistics()
-{
-  int ret = OB_SUCCESS;
-  lib::ObMutexGuard guard(schema_refresh_mutex_);
-  FLOG_INFO("[SCHEMA_STATISTICS] dump schema statistics info start");
-  if (!check_inner_stat()) {
-    ret = OB_INNER_STAT_ERROR;
-  } else {
-    {
-      ObSchemaMemMgr *mem_mgr = mem_mgr_;
-      FLOG_INFO("[SCHEMA_STATISTICS] dump schema for refresh start", K(ret));
-      if (OB_ISNULL(mem_mgr)) {
-        LOG_INFO("mem_mgr is null", K(ret));
-      } else {
-        mem_mgr->dump();
-
-        ObSchemaMgr *schema_mgr_for_cache = ATOMIC_LOAD(&schema_mgr_for_cache_);
-        if (OB_NOT_NULL(schema_mgr_for_cache)) {
-          schema_mgr_for_cache->dump();
-        }
-
-        schema_store_.schema_mgr_cache_.dump();
-      }
-      FLOG_INFO("[SCHEMA_STATISTICS] dump schema for refresh end", K(ret));
-    }
-  }
-}
-
 int ObMultiVersionSchemaService::try_eliminate_schema_mgr()
 {
   int ret = OB_SUCCESS;
@@ -2176,15 +2132,6 @@ int ObMultiVersionSchemaService::set_published_schema_version(
     LOG_INFO("set published schema version", K(ret), K(version));
   } else {
     ret = OB_OLD_SCHEMA_VERSION;
-  }
-  return ret;
-}
-
-int ObMultiVersionSchemaService::get_last_refreshed_schema_info(ObRefreshSchemaInfo &schema_info)
-{
-  int ret = OB_SUCCESS;
-  SpinRLockGuard guard(schema_info_rwlock_);
-  if (OB_FAIL(schema_info.assign(last_refreshed_schema_info_))) {
   }
   return ret;
 }

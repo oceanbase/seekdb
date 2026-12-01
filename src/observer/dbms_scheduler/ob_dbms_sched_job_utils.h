@@ -54,12 +54,6 @@ public:
       common::ObISQLClient &sql_client,
       const common::ObString &job_name,
       bool if_exists = false);
-  static int update_dbms_sched_job_info(
-      common::ObISQLClient &sql_client,
-      const ObDBMSSchedJobInfo &job_info,
-      const common::ObString &job_attribute_name,
-      const common::ObObj &job_attribute_value,
-      bool from_pl_set_attr = false);
   static int get_dbms_sched_job_info(
       common::ObISQLClient &sql_client,
       const common::ObString &job_name,

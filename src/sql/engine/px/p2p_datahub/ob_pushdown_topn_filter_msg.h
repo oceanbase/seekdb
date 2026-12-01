@@ -185,7 +185,6 @@ private:
     return ret;
   }
 
-  int dynamic_copy_cell(const ObDatum &src, ObDatum &target, int64_t &cell_size);
   int adjust_cell_size();
 
   int do_filter_out_data_batch(const ObExpr &expr, ObEvalCtx &ctx, const ObBitVector &skip,

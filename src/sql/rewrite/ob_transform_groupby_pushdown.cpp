@@ -225,11 +225,11 @@ int ObTransformGroupByPushdown::check_push_down_into_union_validity(
   } else if (0 != stmt->get_condition_size()) {
     is_valid = false;
     OPT_TRACE("stmt has condition, can not transform");
-  } else if (OB_FAIL(check_groupby_validity(*stmt, is_valid))) {
+  } else if (OB_FAIL(ObTransformUtils::check_stmt_is_only_full_group_by(stmt, is_valid))) {
   } else if (!is_valid) {
     // do nothing
     OPT_TRACE("not a valid group stmt, can not transform");
-  } else if (OB_FAIL(check_collation_validity(*stmt, is_valid))) {
+  } else if (OB_FAIL(ObTransformUtils::check_groupby_column_collations(*stmt, is_valid))) {
   } else if (!is_valid) {
     // do nothing
   } else if (OB_FAIL(check_union_stmt_valid(*stmt, union_stmt, is_valid))) {
@@ -1022,11 +1022,7 @@ int ObTransformGroupByPushdown::get_tables_from_params(ObDMLStmt &stmt,
 
 int ObTransformGroupByPushdown::adjust_transform_types(uint64_t &transform_types)
 {
-  int ret = OB_SUCCESS;
-  if (cost_based_trans_tried_) {
-    transform_types &= (~(1 << transformer_type_));
-  }
-  return ret;
+  return disable_after_cost_based_attempt(transform_types);
 }
 
 int ObTransformGroupByPushdown::check_push_down_into_join_validity(ObSelectStmt *stmt, bool &is_valid)
@@ -1068,11 +1064,11 @@ int ObTransformGroupByPushdown::check_push_down_into_join_validity(ObSelectStmt 
   } else if (OB_FAIL(stmt->is_query_deterministic(is_valid))) {
   } else if (!is_valid) {
     OPT_TRACE("stmt is not deterministic, can not transform");
-  } else if (OB_FAIL(check_groupby_validity(*stmt, is_valid))) {
+  } else if (OB_FAIL(ObTransformUtils::check_stmt_is_only_full_group_by(stmt, is_valid))) {
   } else if (!is_valid) {
     // do nothing
     OPT_TRACE("not a valid group stmt");
-  } else if (OB_FAIL(check_collation_validity(*stmt, is_valid))) {
+  } else if (OB_FAIL(ObTransformUtils::check_groupby_column_collations(*stmt, is_valid))) {
   } else if (!is_valid) {
     // do nothing
   } else if (OB_FAIL(ObTransformUtils::check_contain_correlated_lateral_table(stmt,
@@ -1101,73 +1097,6 @@ int ObTransformGroupByPushdown::check_push_down_into_join_validity(ObSelectStmt 
   return ret;
 }
 
-int ObTransformGroupByPushdown::check_groupby_validity(const ObSelectStmt &stmt, bool &is_valid)
-{
-  int ret = OB_SUCCESS;
-  is_valid = true;
-  ObSEArray<ObRawExpr *, 4> exprs;
-  if (OB_FAIL(stmt.get_select_exprs(exprs))) {
-  } else if (OB_FAIL(stmt.get_order_exprs(exprs))) {
-  }
-  for (int64_t i = 0; OB_SUCC(ret) && is_valid && i < exprs.count(); i++) {
-    if (OB_FAIL(check_group_by_subset(exprs.at(i), stmt.get_group_exprs(), is_valid))) {
-    }
-  }
-  for (int64_t i = 0; OB_SUCC(ret) && is_valid && i < stmt.get_having_exprs().count(); i++) {
-    if (OB_FAIL(check_group_by_subset(stmt.get_having_exprs().at(i), stmt.get_group_exprs(), is_valid))) {
-    }
-  }
-  return ret;
-}
-
-int ObTransformGroupByPushdown::check_group_by_subset(ObRawExpr *expr,
-                                                       const ObIArray<ObRawExpr *> &group_exprs,
-                                                       bool &bret)
-{
-  int ret = OB_SUCCESS;
-  if (OB_ISNULL(expr)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else {
-    bret = true;
-    int64_t idx = -1;
-    if (expr->has_flag(IS_AGG) || expr->has_flag(IS_CONST)) {
-      //do nothing
-    } else if (OB_FAIL(ObTransformUtils::get_expr_idx(group_exprs, expr, idx))) {
-    } else if (idx == -1) { //not found
-      if (expr->get_param_count() == 0) {
-        bret = false;
-      } else {
-        for (int64_t i = 0; OB_SUCC(ret) && bret && i < expr->get_param_count(); i++) {
-          if (OB_FAIL(SMART_CALL(check_group_by_subset(expr->get_param_expr(i), group_exprs, bret)))) {
-          }
-        }
-      }
-    }
-  }
-  return ret;
-}
-
-int ObTransformGroupByPushdown::check_collation_validity(const ObDMLStmt &stmt, bool &is_valid)
-{
-  int ret = OB_SUCCESS;
-  bool has_str = false;
-  ObRawExpr *col_expr = NULL;
-  ObCollationType type = CS_TYPE_INVALID;
-  is_valid = true;
-  for (int64_t i = 0; OB_SUCC(ret) && is_valid && i < stmt.get_column_size(); ++i) {
-    if (OB_ISNULL(col_expr = stmt.get_column_items().at(i).expr_)) {
-      ret = OB_ERR_UNEXPECTED;
-    } else if (!ob_is_string_or_lob_type(col_expr->get_data_type())) {
-      // do nothing
-    } else if (!has_str) {
-      type = col_expr->get_collation_type();
-      has_str = true;
-    } else {
-      is_valid = (type == col_expr->get_collation_type());
-    }
-  }
-  return ret;
-}
 // According to group, aggregation exprs decide which views group by can be pushed to
 // If all the tables calculated at the end need to be put into one view, that means push down cannot be done
 int ObTransformGroupByPushdown::compute_push_down_param(ObSelectStmt *stmt,

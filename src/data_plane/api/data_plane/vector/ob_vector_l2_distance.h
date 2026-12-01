@@ -119,19 +119,6 @@ OB_DECLARE_DEFAULT_CODE(
 )
 
 OB_DECLARE_AVX2_SPECIFIC_CODE(
-  inline static __m128 masked_read(int len, const float* a) {
-      __attribute__((aligned(16))) float buf[4] = {0, 0, 0, 0};
-      switch (len) {
-        case 3:
-          buf[2] = a[2];
-        case 2:
-          buf[1] = a[1];
-        case 1:
-          buf[0] = a[0];
-      }
-      return _mm_load_ps(buf);
-  }
-
   inline static float _mm256_reduce_add_ps(const __m256 res) {
     const __m128 sum = _mm_add_ps(_mm256_castps256_ps128(res), _mm256_extractf128_ps(res, 1));
     const __m128 v0 = _mm_shuffle_ps(sum, sum, _MM_SHUFFLE(0, 0, 3, 2));

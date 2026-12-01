@@ -349,25 +349,6 @@ int ObCellWriter::extend_buf(char *buf, int64_t size)
   return ret;
 }
 
-//In order to restore the initial position of the buf pointer, the interface does not need to copy data during the revert process
-int ObCellWriter::revert_buf(char *buf, int64_t size)
-{
-  int ret = OB_SUCCESS;
-
-  if (!is_inited_) {
-    ret = OB_NOT_INIT;
-    COMMON_LOG(WARN, "ObCellWriter not inited", K(ret));
-  } else if (NULL == buf || size <= 0) {
-    ret = OB_INVALID_ARGUMENT;
-    COMMON_LOG(WARN, "invalid cell writer input argument.", K(ret), KP(buf), K_(pos), K(size));
-  } else {
-    buf_ = buf;
-    buf_size_ = size;
-  }
-
-  return ret;
-}
-
 int ObCellWriter::append(uint64_t column_id, const ObObj &obj, ObObj *clone_obj)
 {
   int ret = OB_SUCCESS;

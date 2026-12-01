@@ -63,18 +63,12 @@ int ObHashDistinctOp::inner_open()
   if (OB_UNLIKELY(nullptr == left_)) {
     ret = OB_ERR_UNEXPECTED;
   } else if (OB_FAIL(ObOperator::inner_open())) {
-  } else if (OB_FAIL(init_mem_context())) {
+  } else if (OB_FAIL(ObSqlMemMgrProcessor::init_work_area_context(mem_context_, "ObHashDistRows"))) {
   } else {
     first_got_row_ = true;
     bypass_ctrl_.cut_ratio_ = ObAdaptiveByPassCtrl::INIT_CUT_RATIO;
     
-    if (MY_SPEC.is_block_mode_) {
-      get_next_row_func_ = &ObHashDistinctOp::do_block_distinct;
-      get_next_batch_func_ = &ObHashDistinctOp::do_block_distinct_for_batch;
-    } else {
-      get_next_row_func_ = &ObHashDistinctOp::do_unblock_distinct;
-      get_next_batch_func_ = &ObHashDistinctOp::do_unblock_distinct_for_batch;
-    }
+    select_distinct_read_functions();
     if (MY_SPEC.by_pass_enabled_) {
       CK (!MY_SPEC.is_block_mode_);
       bypass_ctrl_.cut_ratio_ = ObAdaptiveByPassCtrl::INIT_CUT_RATIO;
@@ -87,13 +81,8 @@ int ObHashDistinctOp::inner_open()
 
 int ObHashDistinctOp::inner_close()
 {
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(ObOperator::inner_close())) {
-  } else {
-    reset();
-  }
-  sql_mem_processor_.unregister_profile();
-  return ret;
+  return finish_hash_partition_close(
+      ObOperator::inner_close(), sql_mem_processor_, [this]() { reset(); });
 }
 
 void ObHashDistinctOp::reset()
@@ -103,6 +92,11 @@ void ObHashDistinctOp::reset()
   group_cnt_ = 0;
   hp_infras_.reset();
   bypass_ctrl_.reset();
+  select_distinct_read_functions();
+}
+
+void ObHashDistinctOp::select_distinct_read_functions()
+{
   if (MY_SPEC.is_block_mode_) {
     get_next_row_func_ = &ObHashDistinctOp::do_block_distinct;
     get_next_batch_func_ = &ObHashDistinctOp::do_block_distinct_for_batch;
@@ -125,12 +119,7 @@ int ObHashDistinctOp::inner_rescan()
 
 void ObHashDistinctOp::destroy()
 {
-  sql_mem_processor_.unregister_profile_if_necessary();
-  hp_infras_.~ObHashPartInfrastructure();
-  if (OB_LIKELY(NULL != mem_context_)) {
-    DESTROY_CONTEXT(mem_context_);
-    mem_context_ = NULL;
-  }
+  destroy_hash_partition_work_area(sql_mem_processor_, hp_infras_, mem_context_);
   ObOperator::destroy();
 }
 
@@ -689,20 +678,6 @@ int ObHashDistinctOp::process_state(int64_t probe_cnt, bool &can_insert)
     }
     bypass_ctrl_.probe_cnt_ = 0;
     bypass_ctrl_.exists_cnt_ = 0;
-  }
-  return ret;
-}
-
-int ObHashDistinctOp::init_mem_context()
-{
-  int ret = OB_SUCCESS;
-  if (NULL == mem_context_) {
-    lib::ContextParam param;
-    param.set_mem_attr("ObHashDistRows",
-        ObCtxIds::WORK_AREA)
-        .set_malloc_backing(get_workarea_backing_allocator());
-    if (OB_FAIL(CURRENT_CONTEXT->CREATE_CONTEXT(mem_context_, param))) {
-    }
   }
   return ret;
 }

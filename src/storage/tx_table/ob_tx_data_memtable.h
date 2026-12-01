@@ -274,23 +274,6 @@ public: /* derived from ObITable */
                    ObTableAccessContext &context,
                    const blocksstable::ObDatumRange &key_range,
                    ObStoreRowIterator *&row_iter) override;
-  // not supported
-  virtual int get(const storage::ObTableIterParam &param,
-                  storage::ObTableAccessContext &context,
-                  const blocksstable::ObDatumRowkey &rowkey,
-                  ObStoreRowIterator *&row_iter) override;
-  // not supported
-  virtual int multi_get(const ObTableIterParam &param,
-                        ObTableAccessContext &context,
-                        const common::ObIArray<blocksstable::ObDatumRowkey> &rowkeys,
-                        ObStoreRowIterator *&row_iter) override;
-  // not supported
-  virtual int multi_scan(const ObTableIterParam &param,
-                         ObTableAccessContext &context,
-                         const common::ObIArray<blocksstable::ObDatumRange> &ranges,
-                         ObStoreRowIterator *&row_iter) override;
-  // not supported
-  virtual int get_frozen_schema_version(int64_t &schema_version) const override;
   // check if this memtable is frozen
   virtual bool is_frozen_memtable() { return ObTxDataMemtable::State::FROZEN == state_; }
 
@@ -304,11 +287,6 @@ public: /* derived from ObIMemtable */
   virtual int get_split_ranges(const ObStoreRange &input_range,
                                const int64_t part_cnt,
                                common::ObIArray<common::ObStoreRange> &range_array) override;
-  // not supported
-  virtual int get(const storage::ObTableIterParam &param,
-                  storage::ObTableAccessContext &context,
-                  const blocksstable::ObDatumRowkey &rowkey,
-                  blocksstable::ObDatumRow &row) override;
   virtual ObTabletID get_tablet_id() const { return LS_TX_DATA_TABLET; }
 
 public:  // checkpoint

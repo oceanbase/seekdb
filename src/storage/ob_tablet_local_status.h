@@ -125,10 +125,6 @@ public:
 
   int set_restore_status(const ObTabletRestoreStatus::STATUS &restore_status);
   int get_restore_status(ObTabletRestoreStatus::STATUS &restore_status) const;
-  int set_data_status(const ObTabletDataStatus::STATUS &data_status);
-  int get_data_status(ObTabletDataStatus::STATUS &data_status) const;
-  int set_expected_status(const ObTabletExpectedStatus::STATUS &expected_status);
-  int get_expected_status(ObTabletExpectedStatus::STATUS &expected_status) const;
   int init_status();
   bool is_valid_for_backup() const { return ObTabletDataStatus::is_complete(data_status_) && ObTabletRestoreStatus::is_full(restore_status_); }
 

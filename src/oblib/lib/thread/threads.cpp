@@ -130,12 +130,6 @@ int Threads::thread_recycle()
   return do_thread_recycle(false);
 }
 
-int Threads::try_thread_recycle()
-{
-  common::SpinWLockGuard g(lock_);
-  return do_thread_recycle(true);
-}
-
 int Threads::do_thread_recycle(bool try_mode)
 {
   int ret = OB_SUCCESS;

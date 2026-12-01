@@ -43,8 +43,6 @@ class ObMPUtils
 public:
   static int add_changed_session_info(obmysql::OMPKOK &ok_pkt, sql::ObSQLSessionInfo &session);
 private:
-  static int get_literal_print_length(const common::ObObj &obj, bool is_plain, int64_t &len,
-                                      const common::ObObjPrintParams &print_param);
 };
 } // end of namespace observer
 } // end of namespace oceanbase

@@ -24,10 +24,7 @@ namespace share
 
 SCN SCN::atomic_get() const
 {
-  SCN result;
-  const uint64_t val = ATOMIC_LOAD(&val_);
-  result.val_ = val;
-  return result;
+  return atomic_load();
 }
 
 SCN SCN::atomic_load() const
@@ -284,14 +281,7 @@ int SCN::convert_for_inner_table_field(uint64_t value)
 
 int SCN::convert_for_sql(uint64_t value)
 {
-  int ret = OB_SUCCESS;
-  if (OB_UNLIKELY(OB_MAX_SCN_TS_NS < value)) {
-    ret = OB_INVALID_ARGUMENT;
-    WAL_LOG(WARN, "invalid argument", K(value), K(ret));
-  } else {
-    val_ = value;
-  }
-  return ret;
+  return convert_for_inner_table_field(value);
 }
 
 int SCN::convert_for_tx(int64_t val)

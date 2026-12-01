@@ -50,11 +50,6 @@ public:
     : ObThreadIdling(stop) {}
   int init();
   virtual int64_t get_idle_interval_us() override;
-
-public:
-  const static int64_t DEFAULT_SCHEDULE_IDLE_US = 10 * 60 * 1000L * 1000L; // 10m
-
-private:
 };
 
 class ObMajorMergeScheduler : public ObFreezeReentrantThread

@@ -210,6 +210,17 @@ private:
                                     transaction::ObTxDesc *trans_desc,
                                     transaction::ObTxReadSnapshot *snapshot,
                                     ObDASIter *&iter_tree);
+  static int create_single_domain_scan_sub_tree(
+      common::ObIAllocator &alloc,
+      const ObDASAttachCtDef *merge_ctdef,
+      ObDASAttachRtDef *merge_rtdef,
+      share::ObDomainIdUtils::ObDomainIDType domain_type,
+      const ObDASRelatedTabletID &related_tablet_ids,
+      transaction::ObTxDesc *trans_desc,
+      transaction::ObTxReadSnapshot *snapshot,
+      ObDASScanIter *&data_table_iter,
+      ObDASIter *&iter_tree);
+
   static int create_doc_id_scan_sub_tree(ObTableScanParam &scan_param,
                                          common::ObIAllocator &alloc,
                                          const ObDASDocIdMergeCtDef *merge_ctdef,

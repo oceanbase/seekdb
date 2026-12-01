@@ -56,6 +56,7 @@ inline int gettimeofday(struct timeval* tp, void* tzp) {
 #include <typeinfo>
 #include <type_traits>
 #include "lib/utility/ob_platform_utils.h"  // Platform compatibility layer (includes spinlock compat)
+#include "lib/utility/ob_utility.h"
 #include "lib/utility/utility.h"
 #include "lib/oblog/ob_log.h"
 #include "lib/hash_func/murmur_hash.h"
@@ -92,6 +93,56 @@ namespace common
 {
 namespace hash
 {
+
+template <typename Key, typename Node>
+int find_chained_hash_node(const bool inited, const Key &key, Node *head, Node *&node)
+{
+  node = nullptr;
+  if (!inited) {
+    return OB_NOT_INIT;
+  }
+  for (Node *cur = head; nullptr != cur; cur = cur->next_) {
+    if (cur->key_ == key) {
+      node = cur;
+      break;
+    }
+  }
+  return OB_SUCCESS;
+}
+
+template <typename Key, typename Node, typename Value>
+int insert_chained_hash_node(
+    const bool inited, const Key &key, const Value &value, ObIAllocator &allocator, Node *&bucket)
+{
+  int ret = OB_SUCCESS;
+  Node *node = nullptr;
+  if (OB_FAIL(find_chained_hash_node(inited, key, bucket, node))) {
+  } else if (nullptr != node) {
+    ret = OB_HASH_EXIST;
+  } else if (OB_ISNULL(node = static_cast<Node *>(allocator.alloc(sizeof(Node))))) {
+    ret = OB_ALLOCATE_MEMORY_FAILED;
+  } else {
+    node->key_ = key;
+    node->value_ = value;
+    node->next_ = bucket;
+    bucket = node;
+  }
+  return ret;
+}
+
+template <typename Key, typename Node, typename Value>
+int get_chained_hash_value(const bool inited, const Key &key, Node *bucket, Value &value)
+{
+  int ret = OB_SUCCESS;
+  Node *node = nullptr;
+  if (OB_FAIL(find_chained_hash_node(inited, key, bucket, node))) {
+  } else if (nullptr == node) {
+    ret = OB_HASH_NOT_EXIST;
+  } else {
+    value = node->value_;
+  }
+  return ret;
+}
 // Keep native synchronization lifetime inside the owning wrapper, rather than
 // making the container decide which platforms need resource cleanup.
 inline int init_hash_sync(pthread_rwlock_t &value) { return pthread_rwlock_init(&value, NULL); }
@@ -1087,7 +1138,7 @@ public:
         blocks_num_ = 1;
         array_size_ = total_size;
       } else {
-        blocks_num_ = upper_align(total_size, array_size) / array_size;
+        blocks_num_ = common::upper_align(total_size, array_size) / array_size;
         array_size_ = array_size;
       }
       if (NULL == (blocks_ = (Block *)allocer_.alloc(blocks_num_ * sizeof(Block)))) {
@@ -1138,12 +1189,6 @@ public:
     return blocks_[block_pos][array_pos];
   }
 public:
-  static int64_t upper_align(const int64_t input, const int64_t align)
-  {
-    int64_t ret = input;
-    ret = (input + align - 1) & ~(align - 1);
-    return ret;
-  }
   static bool is_2exp(const int64_t n)
   {
     return !(n & (n - 1));
