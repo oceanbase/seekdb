@@ -118,45 +118,10 @@ mod ffi {
         value: u64,
     }
 
-    struct FlatCellResult {
-        code: Code,
-        cell: FlatCellDesc,
-    }
-
     struct FlatCellDesc {
         offset_or_value: u64,
         length: u32,
         kind: CellKind,
-    }
-
-    enum FlatHashKind {
-        Vacant,
-        Collision,
-        Row,
-    }
-
-    struct FlatAppendResult {
-        code: Code,
-        accepted_rows: usize,
-        is_full: bool,
-        hash_error: i32,
-    }
-
-    struct FlatHashResult {
-        code: Code,
-        kind: FlatHashKind,
-        row: u8,
-    }
-
-    struct FlatReaderMetadata {
-        row_count: u32,
-        column_count: u16,
-        rowkey_column_count: u16,
-        original_length: i32,
-        all_lob_in_row: bool,
-        single_version_rows: bool,
-        contain_uncommitted_rows: bool,
-        contains_hash_index: bool,
     }
 
     struct LayoutAdmission {
@@ -172,18 +137,8 @@ mod ffi {
         trans_id: i64,
     }
 
-    struct FlatRowMetaResult {
-        code: Code,
-        meta: FlatRowMeta,
-    }
-
-    struct FlatScanRowResult<'a> {
-        code: Code,
-        meta: FlatRowMeta,
-        cells: &'a [FlatCellDesc],
-    }
-
-    struct FlatFinishOptionsDesc {
+    #[derive(Default)]
+    struct FinishOptions {
         single_version_rows: bool,
         contain_uncommitted_rows: bool,
         is_last_row_last_flag: bool,
@@ -198,6 +153,7 @@ mod ffi {
         code: Code,
         accepted_rows: usize,
         is_full: bool,
+        hash_error: i32,
     }
 
     struct WriterStatsResult {
@@ -209,6 +165,7 @@ mod ffi {
     struct BuildResult<'a> {
         code: Code,
         payload: &'a [u8],
+        pending: *mut PendingRecord,
         metadata: RecordMetadata,
         original_size: u64,
         encoded_body_size: u64,
@@ -222,14 +179,9 @@ mod ffi {
 
     struct BatchResult {
         code: Code,
-        rows: Vec<u32>,
         cells: Vec<CellDesc>,
         data: Vec<u8>,
-    }
-
-    struct FlatBatchResult {
-        code: Code,
-        cells: Vec<FlatCellDesc>,
+        flat_cells: Vec<FlatCellDesc>,
         row_meta: Vec<FlatRowMeta>,
     }
 
@@ -238,17 +190,43 @@ mod ffi {
         count: u64,
     }
 
-    struct PaxReaderResult {
+    enum ReaderFormat {
+        Flat,
+        Pax,
+    }
+
+    struct ReaderBlock<'a> {
+        bytes: &'a [u8],
+        proof: &'a [u32],
+        format: ReaderFormat,
+    }
+
+    enum ProjectionKind {
+        Explicit,
+        All,
+        Bound,
+    }
+
+    struct ReaderProjection<'a> {
+        kind: ProjectionKind,
+        columns: &'a [i32],
+    }
+
+    struct ReaderInfo {
         code: Code,
         row_count: u32,
         column_count: u16,
         rowkey_column_count: u16,
         original_length: i32,
         has_lob_out_row: bool,
+        single_version_rows: bool,
+        contain_uncommitted_rows: bool,
     }
 
-    struct PaxRowResult<'a> {
+    struct RowResult<'a> {
         code: Code,
+        meta: FlatRowMeta,
+        flat_cells: &'a [FlatCellDesc],
         cells: &'a [CellDesc],
         data: &'a [u8],
     }
@@ -258,6 +236,7 @@ mod ffi {
         UpperBound,
         Compare,
         EqualRunEnd,
+        Exact,
     }
 
     struct LocateResult {
@@ -266,9 +245,14 @@ mod ffi {
         ordering: i32,
         row: u32,
         equal: bool,
+        multi_version_flag: u8,
     }
 
-    struct PaxWriterConfig {
+    #[derive(Default)]
+    struct WriterOptions {
+        column_count: u32,
+        block_size_upper_bound: u64,
+        build_hash_index: bool,
         rowkey_column_count: u32,
         row_store_type: u8,
         need_column_checksums: bool,
@@ -278,6 +262,15 @@ mod ffi {
         expand_percent: u64,
         minimum_rows: u64,
         encoding_granularity: u64,
+    }
+
+    #[derive(Default)]
+    struct AppendOptions {
+        block_size_upper_bound: u64,
+        rowkey_column_count: u32,
+        row_meta: FlatRowMeta,
+        skip_hash_index: bool,
+        ends_rowkey: bool,
     }
 
     unsafe extern "C++" {
@@ -303,194 +296,129 @@ mod ffi {
             column_count: u16,
             checksums: &[u64],
         ) -> RewrittenPrefix;
-        fn seal_stored_record_prefix(
-            source: &[u8],
-            out: &mut [u8],
-            stored_payload: &[u8],
-        ) -> RecordResult;
-
         type PendingRecord;
-        fn new_pending_record() -> Box<PendingRecord>;
-        unsafe fn seal_pending_record<'a>(
-            target: &'a mut PendingRecord,
-            compressed_payload: &[u8],
+        /// A pending record borrows its prefix from the writer. For an existing
+        /// record, the caller supplies its source prefix and output storage.
+        unsafe fn seal_record<'a>(
+            pending: *mut PendingRecord,
+            source: &[u8],
+            out: &'a mut [u8],
+            stored_payload: &[u8],
         ) -> SealedPrefix<'a>;
 
-        type PaxWriter;
-        type FlatWriter;
-        type PaxReader;
-
-        fn new_pax_writer() -> Box<PaxWriter>;
-
-        fn init_pax_writer(
-            writer: &mut PaxWriter,
+        type Writer;
+        fn new_writer() -> Box<Writer>;
+        fn init_writer(
+            writer: &mut Writer,
             columns: Vec<BridgeColumn>,
-            options: PaxWriterConfig,
+            options: WriterOptions,
         ) -> Code;
 
-        /// Cells borrow C++ datum storage only for this call. Rust copies an
-        /// accepted row before returning.
-        unsafe fn append_pax_row(
-            writer: &mut PaxWriter,
+        /// Cells and the optional rowkey hasher are borrowed for this call.
+        unsafe fn append_row(
+            writer: &mut Writer,
             cells: &[InputCell],
-            block_size_upper_bound: u64,
+            options: AppendOptions,
+            hasher: *const RowkeyHasher,
         ) -> AppendResult;
 
-        unsafe fn finish_pax_writer<'a>(
-            writer: &mut PaxWriter,
-            target: &'a mut PendingRecord,
-            column_checksums: &[u64],
-            all_lob_in_row: bool,
-            max_merged_trans_version: i64,
-        ) -> BuildResult<'a>;
-
-        fn pax_writer_stats(writer: &PaxWriter, expand_percent: u64) -> WriterStatsResult;
-
-        fn new_flat_writer() -> Box<FlatWriter>;
-
-        fn init_flat_writer(
-            writer: &mut FlatWriter,
-            column_count: u32,
-            rowkey_column_count: u32,
-            micro_block_size_limit: u64,
-            block_size_upper_bound: u64,
-            need_column_checksums: bool,
-            build_hash_index: bool,
-        ) -> Code;
-
-        /// Cells borrow C++ datum storage only for this call. Rust copies
-        /// accepted rows into its writer before returning.
-        unsafe fn append_flat_row(
-            writer: &mut FlatWriter,
-            cells: &[InputCell],
-            row_meta: FlatRowMeta,
-            rowkey_column_count: u32,
-            block_size_upper_bound: u64,
-            skip_hash_index: bool,
-            ends_rowkey: bool,
-            hasher: &RowkeyHasher,
-        ) -> FlatAppendResult;
-
-        /// The returned block owns its storage. C++ keeps it alive until the
-        /// macro writer finishes consuming the block.
-        unsafe fn finish_flat_writer<'a>(
-            writer: &mut FlatWriter,
-            target: &'a mut PendingRecord,
-            options: FlatFinishOptionsDesc,
+        /// The writer owns the returned record until its next finish or drop.
+        unsafe fn finish_writer<'a>(
+            writer: &'a mut Writer,
+            options: FinishOptions,
             column_checksums: &[u64],
         ) -> BuildResult<'a>;
 
-        fn flat_writer_stats(writer: &FlatWriter) -> WriterStatsResult;
-        fn flat_writer_empty_size(column_count: usize, need_column_checksums: bool) -> u64;
+        /// A null writer requests statistics for an empty Flat writer.
+        unsafe fn writer_stats(
+            writer: *const Writer,
+            expand_percent: u64,
+            empty_columns: usize,
+            column_checksums: bool,
+        ) -> WriterStatsResult;
 
-        /// C++ keeps the input bytes immutable and pinned while using the reader.
-        /// Empty geometry means that this reader owns admission. Otherwise it
-        /// must describe this exact immutable block from cache admission.
-        unsafe fn bind_pax_reader(
-            reader: &mut PaxReader,
-            block: &[u8],
-            admitted: &[u32],
-        ) -> PaxReaderResult;
-        fn new_pax_reader() -> Box<PaxReader>;
-        fn set_pax_row_projection(
-            reader: &mut PaxReader,
-            block: &[u8],
-            columns: &[i32],
-        ) -> Code;
+        /// CheckedStorage uses the exact output of expanding a checked stored record.
+        unsafe fn admit_expanded_layout(block: &[u8], origin: ExpandedOrigin) -> LayoutAdmission;
 
-        /// The returned slices borrow the reader's scratch space until the next
-        /// mutable call. Bytes described as borrowed still refer to the block.
-        unsafe fn project_pax_row<'a>(
-            reader: &'a mut PaxReader,
-            block: &[u8],
+        type Reader;
+        fn new_reader() -> Box<Reader>;
+        /// Proofs belong to the exact pinned bytes. Flat metadata-only binds
+        /// can pass a null reader. A reader retains a plan until its next bind.
+        unsafe fn bind_reader(
+            reader: *mut Reader,
+            block: ReaderBlock<'_>,
+            projection: ReaderProjection<'_>,
+        ) -> ReaderInfo;
+
+        /// Explicit Flat reads write into caller-provided cells. Bound plans and
+        /// PAX reads borrow reader scratch until its next mutable call.
+        unsafe fn read_row<'a>(
+            reader: *mut Reader,
+            block: ReaderBlock<'_>,
             row: u32,
-        ) -> PaxRowResult<'a>;
+            projection: ReaderProjection<'_>,
+            flat_output: &'a mut [FlatCellDesc],
+        ) -> RowResult<'a>;
 
-        /// The slice must be the same immutable, pinned block used to open the reader.
-        fn project_validated_pax_block(
-            reader: &PaxReader,
-            block: &[u8],
+        unsafe fn read_batch(
+            reader: *const Reader,
+            block: ReaderBlock<'_>,
             rows: &[u32],
             columns: &[u32],
         ) -> BatchResult;
 
-        fn count_pax_non_null(
-            reader: &PaxReader,
-            block: &[u8],
-            rows: &[u32],
-            column: u32,
-        ) -> CountResult;
+        fn count_non_null(reader: &Reader, block: &[u8], rows: &[u32], column: u32) -> CountResult;
 
-        /// Missing physical columns are returned as NOP. All byte cells borrow
-        /// the pinned block and remain valid only for the caller's batch use.
-        unsafe fn project_flat_block(
-            block: &[u8], layout: &[u32; 7], rows: &[i32], columns: &[u32],
-        ) -> FlatBatchResult;
-        unsafe fn project_flat_row(
-            block: &[u8],
-            layout: &[u32; 7],
-            row: u32,
-            columns: &[i32],
-            cells: &mut [FlatCellDesc],
-        ) -> FlatRowMetaResult;
-        /// CheckedStorage uses the exact output of expanding a checked stored record.
-        unsafe fn admit_expanded_layout(block: &[u8], origin: ExpandedOrigin) -> LayoutAdmission;
-        fn flat_reader_metadata(layout: &[u32; 7]) -> FlatReaderMetadata;
-        type FlatScan;
-        fn new_flat_scan() -> Box<FlatScan>;
-        /// Bind the scan to immutable bytes that were validated on admission.
-        unsafe fn bind_flat_scan(
-            scan: &mut FlatScan, block: &[u8], layout: &[u32; 7], columns: &[u32],
-        ) -> Code;
-        /// The caller must consume the returned scratch before reusing or dropping the scanner.
-        unsafe fn project_flat_scan_row<'a>(
-            scan: &'a mut FlatScan,
-            block: &[u8],
-            row: u32,
-        ) -> FlatScanRowResult<'a>;
-        /// The layout must belong to this exact immutable block.
-        unsafe fn read_flat_row_meta(block: &[u8], layout: &[u32; 7], row: u32) -> FlatRowMetaResult;
-        unsafe fn read_flat_cell(block: &[u8], layout: &[u32; 7], row: u32, column: u32) -> FlatCellResult;
-        unsafe fn lookup_flat_hash(block: &[u8], layout: &[u32; 7], hash: u64) -> FlatHashResult;
-
-        /// The comparator and block are borrowed only for this call. A
-        /// negative comparison orders the query before the stored row.
-        /// Flat callers supply the same immutable bytes validated at reader initialization.
-        unsafe fn locate_flat_rowkey_by(
-            block: &[u8],
-            layout: &[u32; 7],
+        /// The callbacks borrow the query and run synchronously. Exact Flat
+        /// searches invoke the hasher only if the block has a hash index.
+        unsafe fn locate_rowkey(
+            reader: *const Reader,
+            block: ReaderBlock<'_>,
             column_count: u32,
             search: RowkeySearch,
             range_start: u32,
             range_end: u32,
             comparator: &RowkeyComparator,
-        ) -> LocateResult;
-        fn locate_pax_rowkey_by(
-            reader: &PaxReader,
-            block: &[u8],
-            column_count: u32,
-            lower_bound: bool,
-            range_start: u32,
-            range_end: u32,
-            comparator: &RowkeyComparator,
+            hasher: *const RowkeyHasher,
         ) -> LocateResult;
     }
 }
 
-struct PaxWriter {
-    writer: Option<BlockWriter>,
+enum WriterCodec {
+    Flat(FlatWriter),
+    Pax(BlockWriter),
 }
 
-fn new_pax_writer() -> Box<PaxWriter> {
-    Box::new(PaxWriter { writer: None })
+struct Writer {
+    codec: Option<WriterCodec>,
+    pending: PendingRecord,
 }
 
-fn init_pax_writer(
-    writer: &mut PaxWriter,
+fn new_writer() -> Box<Writer> {
+    Box::new(Writer {
+        codec: None,
+        pending: PendingRecord { record: None, sealed: false },
+    })
+}
+
+fn init_writer(
+    writer: &mut Writer,
     columns: Vec<ffi::BridgeColumn>,
-    options: ffi::PaxWriterConfig,
+    options: ffi::WriterOptions,
 ) -> ffi::Code {
     let result = (|| {
+        let to_size = |value| usize::try_from(value).map_err(|_| Error::SizeOverflow);
+        if options.row_store_type == FLAT_ROW_STORE {
+            let config = FlatWriterConfig {
+                column_count: options.column_count as usize,
+                rowkey_column_count: options.rowkey_column_count as usize,
+                micro_block_size_limit: to_size(options.micro_block_size)?,
+                block_size_upper_bound: to_size(options.block_size_upper_bound)?,
+                need_column_checksums: options.need_column_checksums,
+                build_hash_index: options.build_hash_index,
+            };
+            return FlatWriter::new(config).map(WriterCodec::Flat);
+        }
         let row_store_type = crate::RowStoreType::try_from(options.row_store_type)?;
         let specs = columns
             .iter()
@@ -500,7 +428,6 @@ fn init_pax_writer(
                 enable_bit_packing: row_store_type == crate::RowStoreType::Encoding,
             })
             .collect();
-        let to_size = |value| usize::try_from(value).map_err(|_| Error::SizeOverflow);
         let mut config = WriterConfig::new(specs, options.rowkey_column_count as usize);
         config.row_store_type = row_store_type;
         config.need_column_checksums = options.need_column_checksums;
@@ -513,32 +440,43 @@ fn init_pax_writer(
             to_size(options.expand_percent)?,
             options.encoding_granularity,
         )?;
-        Ok(writer)
+        Ok(WriterCodec::Pax(writer))
     })();
     match result {
-        Ok(new_writer) => {
-            writer.writer = Some(new_writer);
+        Ok(codec) => {
+            writer.codec = Some(codec);
             ffi::Code::Ok
         }
         Err(error) => {
-            writer.writer = None;
+            writer.codec = None;
             code(error)
         }
     }
 }
 
-unsafe fn append_pax_row(
-    writer: &mut PaxWriter,
+unsafe fn append_row(
+    writer: &mut Writer,
     cells: &[ffi::InputCell],
-    block_size_upper_bound: u64,
+    options: ffi::AppendOptions,
+    hasher: *const ffi::RowkeyHasher,
 ) -> ffi::AppendResult {
-    let Some(writer) = writer.writer.as_mut() else {
-        return ffi::AppendResult {
+    match writer.codec.as_mut() {
+        Some(WriterCodec::Flat(writer)) => append_flat_row(writer, cells, options, hasher.as_ref()),
+        Some(WriterCodec::Pax(writer)) => append_pax_row(writer, cells, options.block_size_upper_bound),
+        None => ffi::AppendResult {
             code: ffi::Code::InvalidArgument,
             accepted_rows: 0,
             is_full: false,
-        };
-    };
+            hash_error: 0,
+        },
+    }
+}
+
+unsafe fn append_pax_row(
+    writer: &mut BlockWriter,
+    cells: &[ffi::InputCell],
+    block_size_upper_bound: u64,
+) -> ffi::AppendResult {
     let result = (|| {
         writer.set_block_size_upper_bound(
             usize::try_from(block_size_upper_bound).map_err(|_| Error::SizeOverflow)?,
@@ -571,103 +509,23 @@ unsafe fn append_pax_row(
             code: ffi::Code::Ok,
             accepted_rows: outcome.accepted_rows,
             is_full: outcome.is_full,
+            hash_error: 0,
         },
         Err(error) => ffi::AppendResult {
             code: code(error),
             accepted_rows: writer.row_count(),
             is_full: false,
+            hash_error: 0,
         },
-    }
-}
-
-unsafe fn finish_pax_writer<'a>(
-    writer: &mut PaxWriter,
-    target: &'a mut PendingRecord,
-    column_checksums: &[u64],
-    all_lob_in_row: bool,
-    max_merged_trans_version: i64,
-) -> ffi::BuildResult<'a> {
-    let result = (|| {
-        let writer = writer.writer.as_mut().ok_or(Error::InvalidArgument)?;
-        let original_size = writer.original_size();
-        let encoded_prefix_size = writer.total_header_size()?;
-        writer.set_finish_options(all_lob_in_row, max_merged_trans_version);
-        let record = writer.prepare_record(Some(column_checksums))?;
-        Block::from_layout(&record.bytes, record.header)?;
-        let encoded_body_size = record.bytes.len().checked_sub(encoded_prefix_size)
-            .ok_or(Error::InvalidData)?;
-        Ok((record, original_size, encoded_body_size))
-    })();
-    build_result(target, result)
-}
-
-fn pax_writer_stats(writer: &PaxWriter, expand_percent: u64) -> ffi::WriterStatsResult {
-    let result = (|| {
-        let writer = writer.writer.as_ref().ok_or(Error::InvalidArgument)?;
-        let expand_percent = usize::try_from(expand_percent).map_err(|_| Error::SizeOverflow)?;
-        Ok((
-            writer.estimated_block_size(expand_percent)?,
-            writer.original_size(),
-        ))
-    })();
-    match result {
-        Ok((block_size, original_size)) => ffi::WriterStatsResult {
-            code: ffi::Code::Ok,
-            block_size: block_size as u64,
-            original_size: original_size as u64,
-        },
-        Err(error) => ffi::WriterStatsResult {
-            code: code(error),
-            block_size: 0,
-            original_size: 0,
-        },
-    }
-}
-
-fn new_flat_writer() -> Box<FlatWriter> {
-    Box::new(FlatWriter::default())
-}
-
-fn init_flat_writer(
-    writer: &mut FlatWriter,
-    column_count: u32,
-    rowkey_column_count: u32,
-    micro_block_size_limit: u64,
-    block_size_upper_bound: u64,
-    need_column_checksums: bool,
-    build_hash_index: bool,
-) -> ffi::Code {
-    let config = (|| {
-        Ok(FlatWriterConfig {
-            column_count: column_count as usize,
-            rowkey_column_count: rowkey_column_count as usize,
-            micro_block_size_limit: usize::try_from(micro_block_size_limit)
-                .map_err(|_| Error::SizeOverflow)?,
-            block_size_upper_bound: usize::try_from(block_size_upper_bound)
-                .map_err(|_| Error::SizeOverflow)?,
-            need_column_checksums,
-            build_hash_index,
-        })
-    })();
-    match config.and_then(FlatWriter::new) {
-        Ok(new_writer) => {
-            *writer = new_writer;
-            ffi::Code::Ok
-        }
-        Err(error) => code(error),
     }
 }
 
 unsafe fn append_flat_row(
     writer: &mut FlatWriter,
     cells: &[ffi::InputCell],
-    row_meta: ffi::FlatRowMeta,
-    rowkey_column_count: u32,
-    block_size_upper_bound: u64,
-    skip_hash_index: bool,
-    ends_rowkey: bool,
-    hasher: &ffi::RowkeyHasher,
-) -> ffi::FlatAppendResult {
+    options: ffi::AppendOptions,
+    hasher: Option<&ffi::RowkeyHasher>,
+) -> ffi::AppendResult {
     let mut hash_error = 0;
     let result = (|| {
         let mut datums = smallvec::SmallVec::<[FlatDatum<'_>; 16]>::new();
@@ -697,21 +555,21 @@ unsafe fn append_flat_row(
         writer.append_row(
             &datums,
             FlatRowInfo {
-                row_flag: row_meta.row_flag,
-                multi_version_flag: row_meta.multi_version_flag,
-                rowkey_column_count: rowkey_column_count as usize,
+                row_flag: options.row_meta.row_flag,
+                multi_version_flag: options.row_meta.multi_version_flag,
+                rowkey_column_count: options.rowkey_column_count as usize,
                 column_count: cells.len(),
-                trans_id: row_meta.trans_id,
+                trans_id: options.row_meta.trans_id,
             },
             crate::FlatAppendOptions {
-                block_size_upper_bound: usize::try_from(block_size_upper_bound)
+                block_size_upper_bound: usize::try_from(options.block_size_upper_bound)
                     .map_err(|_| Error::SizeOverflow)?,
-                skip_hash_index,
-                ends_rowkey,
+                skip_hash_index: options.skip_hash_index,
+                ends_rowkey: options.ends_rowkey,
             },
             || {
                 let mut value = 0;
-                hash_error = hasher.hash(&mut value);
+                hash_error = hasher.ok_or(Error::InvalidArgument)?.hash(&mut value);
                 if hash_error == 0 {
                     Ok(value)
                 } else {
@@ -721,13 +579,13 @@ unsafe fn append_flat_row(
         )
     })();
     match result {
-        Ok(outcome) => ffi::FlatAppendResult {
+        Ok(outcome) => ffi::AppendResult {
             code: ffi::Code::Ok,
             accepted_rows: outcome.accepted_rows,
             is_full: outcome.is_full,
             hash_error,
         },
-        Err(error) => ffi::FlatAppendResult {
+        Err(error) => ffi::AppendResult {
             code: code(error),
             accepted_rows: writer.row_count(),
             is_full: false,
@@ -736,38 +594,46 @@ unsafe fn append_flat_row(
     }
 }
 
-unsafe fn finish_flat_writer<'a>(
-    writer: &mut FlatWriter,
-    target: &'a mut PendingRecord,
-    options: ffi::FlatFinishOptionsDesc,
+unsafe fn finish_writer<'a>(
+    writer: &'a mut Writer,
+    options: ffi::FinishOptions,
     column_checksums: &[u64],
 ) -> ffi::BuildResult<'a> {
-    let result = writer.prepare_record(
-        crate::FlatFinishOptions {
-            single_version_rows: options.single_version_rows,
-            contain_uncommitted_rows: options.contain_uncommitted_rows,
-            is_last_row_last_flag: options.is_last_row_last_flag,
-            has_string_out_row: options.has_string_out_row,
-            all_lob_in_row: options.all_lob_in_row,
-            has_min_merged_trans_version: options.has_min_merged_trans_version,
-            min_merged_trans_version: options.min_merged_trans_version,
-            max_merged_trans_version: options.max_merged_trans_version,
-        },
-        column_checksums,
-    ).map(|record| {
-        let header = record.header;
-        (record, header.original_length as usize, header.data_length)
-    });
-    build_result(target, result)
+    let result = match writer.codec.as_mut() {
+        Some(WriterCodec::Flat(writer)) => writer.prepare_record(
+            crate::FlatFinishOptions {
+                single_version_rows: options.single_version_rows,
+                contain_uncommitted_rows: options.contain_uncommitted_rows,
+                is_last_row_last_flag: options.is_last_row_last_flag,
+                has_string_out_row: options.has_string_out_row,
+                all_lob_in_row: options.all_lob_in_row,
+                has_min_merged_trans_version: options.has_min_merged_trans_version,
+                min_merged_trans_version: options.min_merged_trans_version,
+                max_merged_trans_version: options.max_merged_trans_version,
+            },
+            column_checksums,
+        ).map(|record| {
+            let header = record.header;
+            (record, header.original_length as usize, header.data_length)
+        }),
+        Some(WriterCodec::Pax(writer)) => (|| {
+            let original_size = writer.original_size();
+            let encoded_prefix_size = writer.total_header_size()?;
+            writer.set_finish_options(options.all_lob_in_row, options.max_merged_trans_version);
+            let record = writer.prepare_record(Some(column_checksums))?;
+            Block::from_layout(&record.bytes, record.header)?;
+            let encoded_body_size = record.bytes.len().checked_sub(encoded_prefix_size)
+                .ok_or(Error::InvalidData)?;
+            Ok((record, original_size, encoded_body_size))
+        })(),
+        None => Err(Error::InvalidArgument),
+    };
+    build_result(&mut writer.pending, result)
 }
 
 struct PendingRecord {
     record: Option<format::PendingRecord>,
     sealed: bool,
-}
-
-fn new_pending_record() -> Box<PendingRecord> {
-    Box::new(PendingRecord { record: None, sealed: false })
 }
 
 fn build_result(
@@ -777,10 +643,12 @@ fn build_result(
     match result {
         Ok((record, original_size, encoded_body_size)) => {
             target.sealed = false;
+            let pending = std::ptr::from_mut(target);
             let record = target.record.insert(record);
             ffi::BuildResult {
                 code: ffi::Code::Ok,
                 payload: &record.bytes[record.header.header_size..],
+                pending,
                 metadata: record_metadata(record.header, record.min_merged_trans_version),
                 original_size: original_size as u64,
                 encoded_body_size: encoded_body_size as u64,
@@ -789,6 +657,7 @@ fn build_result(
         Err(error) => ffi::BuildResult {
             code: code(error),
             payload: &[],
+            pending: std::ptr::null_mut(),
             metadata: ffi::RecordMetadata::default(),
             original_size: 0,
             encoded_body_size: 0,
@@ -798,21 +667,32 @@ fn build_result(
 
 // An empty slice selects the original payload. An external compressed slice
 // must remain alive through the call and cannot alias the writer's record.
-unsafe fn seal_pending_record<'a>(
-    target: &'a mut PendingRecord,
-    compressed_payload: &[u8],
+unsafe fn seal_record<'a>(
+    pending: *mut PendingRecord,
+    source: &[u8],
+    out: &'a mut [u8],
+    stored_payload: &[u8],
 ) -> ffi::SealedPrefix<'a> {
-    let result = if target.sealed {
-        Err(Error::Frozen)
-    } else if let Some(record) = target.record.as_mut() {
-        let input = (!compressed_payload.is_empty()).then_some(compressed_payload);
-        record.seal(input).map(|header| {
-            target.sealed = true;
-            (&record.bytes[..header.header_size],
-                record_metadata(header, record.min_merged_trans_version))
-        })
+    let result = if let Some(target) = pending.as_mut() {
+        if !source.is_empty() || !out.is_empty() {
+            Err(Error::InvalidArgument)
+        } else if target.sealed {
+            Err(Error::Frozen)
+        } else if let Some(record) = target.record.as_mut() {
+            let input = (!stored_payload.is_empty()).then_some(stored_payload);
+            record.seal(input).map(|header| {
+                target.sealed = true;
+                (&record.bytes[..header.header_size],
+                    record_metadata(header, record.min_merged_trans_version))
+            })
+        } else {
+            Err(Error::InvalidArgument)
+        }
     } else {
-        Err(Error::InvalidArgument)
+        format::seal_stored_record_prefix(source, out, stored_payload).and_then(|header| {
+            let min_version = header.min_merged_trans_version(out)?;
+            Ok((&out[..header.header_size], record_metadata(header, min_version)))
+        })
     };
     match result {
         Ok((bytes, metadata)) => ffi::SealedPrefix { code: ffi::Code::Ok, bytes, metadata },
@@ -824,12 +704,24 @@ unsafe fn seal_pending_record<'a>(
     }
 }
 
-fn flat_writer_stats(writer: &FlatWriter) -> ffi::WriterStatsResult {
-    match writer.block_size().and_then(|block_size| {
-        writer
-            .original_size()
-            .map(|original_size| (block_size, original_size))
-    }) {
+unsafe fn writer_stats(
+    writer: *const Writer,
+    expand_percent: u64,
+    empty_columns: usize,
+    column_checksums: bool,
+) -> ffi::WriterStatsResult {
+    let result = match writer.as_ref().map(|writer| writer.codec.as_ref()) {
+        Some(Some(WriterCodec::Flat(writer))) => {
+            writer.block_size().and_then(|size| Ok((size, writer.original_size()?)))
+        }
+        Some(Some(WriterCodec::Pax(writer))) => (|| {
+            let expand = usize::try_from(expand_percent).map_err(|_| Error::SizeOverflow)?;
+            Ok((writer.estimated_block_size(expand)?, writer.original_size()))
+        })(),
+        Some(None) => Err(Error::InvalidArgument),
+        None => Ok((FlatWriter::empty_block_size(empty_columns, column_checksums).unwrap_or(0), 0)),
+    };
+    match result {
         Ok((block_size, original_size)) => ffi::WriterStatsResult {
             code: ffi::Code::Ok,
             block_size: block_size as u64,
@@ -841,10 +733,6 @@ fn flat_writer_stats(writer: &FlatWriter) -> ffi::WriterStatsResult {
             original_size: 0,
         },
     }
-}
-
-fn flat_writer_empty_size(column_count: usize, need_column_checksums: bool) -> u64 {
-    FlatWriter::empty_block_size(column_count, need_column_checksums).unwrap_or(0) as u64
 }
 
 fn code(error: Error) -> ffi::Code {
@@ -895,11 +783,6 @@ fn rewrite_record_column_checksums(
     }
 }
 
-fn seal_stored_record_prefix(source: &[u8], out: &mut [u8], stored_payload: &[u8]) -> ffi::RecordResult {
-    let result = format::seal_stored_record_prefix(source, out, stored_payload);
-    record_result(result, out)
-}
-
 fn record_result(result: Result<Header>, bytes: &[u8]) -> ffi::RecordResult {
     let metadata = result.and_then(|header| {
         let min_version = header.min_merged_trans_version(bytes)?;
@@ -946,23 +829,6 @@ fn record_metadata(header: Header, min_merged_trans_version: i64) -> ffi::Record
         single_version_rows: flat && header.opt & SINGLE_VERSION_ROWS != 0,
         contain_uncommitted_rows: flat && header.opt & CONTAIN_UNCOMMITTED_ROWS != 0,
         is_last_row_last_flag: flat && header.opt & IS_LAST_ROW_LAST_FLAG != 0,
-    }
-}
-
-fn batch_result(result: Result<(Vec<u32>, Vec<ffi::CellDesc>, Vec<u8>)>) -> ffi::BatchResult {
-    match result {
-        Ok((rows, cells, data)) => ffi::BatchResult {
-            code: ffi::Code::Ok,
-            rows,
-            cells,
-            data,
-        },
-        Err(error) => ffi::BatchResult {
-            code: code(error),
-            rows: Vec::new(),
-            cells: Vec::new(),
-            data: Vec::new(),
-        },
     }
 }
 
@@ -1048,29 +914,99 @@ struct PaxRowProjection {
     visiting: Vec<usize>,
 }
 
-pub struct PaxReader {
+#[derive(Default)]
+struct Reader {
+    flat_scan: FlatScan,
     layout: Option<PaxLayout>,
     row: PaxRowProjection,
 }
 
-impl PaxReader {
+impl Reader {
     fn view<'a>(&'a self, block: &'a [u8]) -> Result<Block<'a>> {
         self.layout.as_ref().ok_or(Error::InvalidArgument)?.view(block)
     }
 }
 
-fn new_pax_reader() -> Box<PaxReader> {
-    Box::new(PaxReader {
-        layout: None,
-        row: PaxRowProjection::default(),
-    })
+fn new_reader() -> Box<Reader> {
+    Box::new(Reader::default())
+}
+
+impl ffi::ReaderBlock<'_> {
+    fn flat_proof(&self) -> Result<&[u32; 7]> {
+        self.proof.try_into().map_err(|_| Error::InvalidArgument)
+    }
+}
+
+unsafe fn bind_reader(
+    reader: *mut Reader,
+    block: ffi::ReaderBlock<'_>,
+    projection: ffi::ReaderProjection<'_>,
+) -> ffi::ReaderInfo {
+    match block.format {
+        ffi::ReaderFormat::Flat => {
+            let Ok(layout) = block.flat_proof() else {
+                return reader_error(ffi::Code::InvalidArgument);
+            };
+            if let Some(reader) = reader.as_mut() {
+                let status = bind_flat_scan(
+                    &mut reader.flat_scan, block.bytes, layout, projection.columns,
+                );
+                if status != ffi::Code::Ok {
+                    return reader_error(status);
+                }
+            }
+            let [_, _, row_count, columns, _, original_length, options] = *layout;
+            let row_flags = (options >> 16) as u8;
+            ffi::ReaderInfo {
+                code: ffi::Code::Ok,
+                row_count,
+                column_count: columns as u16,
+                rowkey_column_count: (columns >> 16) as u16,
+                original_length: original_length as i32,
+                has_lob_out_row: options & ALL_LOB_IN_ROW as u32 == 0,
+                single_version_rows: row_flags & SINGLE_VERSION_ROWS != 0,
+                contain_uncommitted_rows: row_flags & CONTAIN_UNCOMMITTED_ROWS != 0,
+            }
+        }
+        ffi::ReaderFormat::Pax => {
+            let Some(reader) = reader.as_mut() else {
+                return reader_error(ffi::Code::InvalidArgument);
+            };
+            let info = bind_pax_reader(reader, block.bytes, block.proof);
+            if info.code != ffi::Code::Ok {
+                return info;
+            }
+            let status = match projection.kind {
+                ffi::ProjectionKind::Bound => ffi::Code::Ok,
+                ffi::ProjectionKind::All | ffi::ProjectionKind::Explicit => {
+                    set_pax_row_projection(reader, block.bytes, projection)
+                }
+                _ => ffi::Code::InvalidArgument,
+            };
+            if status == ffi::Code::Ok { info } else { reader_error(status) }
+        }
+        _ => reader_error(ffi::Code::InvalidArgument),
+    }
+}
+
+fn reader_error(status: ffi::Code) -> ffi::ReaderInfo {
+    ffi::ReaderInfo {
+        code: status,
+        row_count: 0,
+        column_count: 0,
+        rowkey_column_count: 0,
+        original_length: 0,
+        has_lob_out_row: false,
+        single_version_rows: false,
+        contain_uncommitted_rows: false,
+    }
 }
 
 unsafe fn bind_pax_reader(
-    reader: &mut PaxReader,
+    reader: &mut Reader,
     block: &[u8],
     admitted: &[u32],
-) -> ffi::PaxReaderResult {
+) -> ffi::ReaderInfo {
     let previous = reader.layout.take();
     reader.row.columns.clear();
     reader.row.cells.clear();
@@ -1113,41 +1049,39 @@ unsafe fn bind_pax_reader(
     result
 }
 
-fn pax_reader_result(header: Result<Header>) -> ffi::PaxReaderResult {
-    let mut result = ffi::PaxReaderResult {
-        code: match &header {
-            Ok(_) => ffi::Code::Ok,
-            Err(error) => code(*error),
+fn pax_reader_result(header: Result<Header>) -> ffi::ReaderInfo {
+    match header {
+        Ok(header) => ffi::ReaderInfo {
+            code: ffi::Code::Ok,
+            row_count: header.row_count as u32,
+            column_count: header.column_count as u16,
+            rowkey_column_count: header.rowkey_column_count as u16,
+            original_length: header.original_length,
+            has_lob_out_row: header.flags & ALL_LOB_IN_ROW == 0,
+            single_version_rows: false,
+            contain_uncommitted_rows: false,
         },
-        row_count: 0,
-        column_count: 0,
-        rowkey_column_count: 0,
-        original_length: 0,
-        has_lob_out_row: false,
-    };
-    if let Ok(header) = header {
-        result.row_count = header.row_count as u32;
-        result.column_count = header.column_count as u16;
-        result.rowkey_column_count = header.rowkey_column_count as u16;
-        result.original_length = header.original_length;
-        result.has_lob_out_row = header.flags & ALL_LOB_IN_ROW == 0;
+        Err(error) => reader_error(code(error)),
     }
-    result
 }
 
 fn set_pax_row_projection(
-    reader: &mut PaxReader,
+    reader: &mut Reader,
     block: &[u8],
-    columns: &[i32],
+    request: ffi::ReaderProjection<'_>,
 ) -> ffi::Code {
     let result = (|| {
-        let parsed = reader.layout.as_ref().ok_or(Error::InvalidArgument)?.view(block)?;
+        let layout = reader.layout.as_ref().ok_or(Error::InvalidArgument)?;
+        let parsed = layout.view(block)?;
         let projection = &mut reader.row.columns;
         projection.clear();
-        projection.try_reserve_exact(columns.len()).map_err(|_| Error::SizeOverflow)?;
-        for &column in columns {
-            if column >= 0 {
-                let column = column as usize;
+        let column_count = layout.header.column_count;
+        let all = request.kind == ffi::ProjectionKind::All;
+        let requested = if all { column_count } else { request.columns.len() };
+        projection.try_reserve_exact(requested).map_err(|_| Error::SizeOverflow)?;
+        for index in 0..requested {
+            let column = if all { index } else { request.columns[index] as usize };
+            if column < column_count {
                 projection.push((column, parsed.column_obj_type(column)?));
             }
         }
@@ -1164,12 +1098,67 @@ fn set_pax_row_projection(
     }
 }
 
+unsafe fn read_row<'a>(
+    reader: *mut Reader,
+    block: ffi::ReaderBlock<'_>,
+    row: u32,
+    projection: ffi::ReaderProjection<'_>,
+    flat_output: &'a mut [ffi::FlatCellDesc],
+) -> ffi::RowResult<'a> {
+    match block.format {
+        ffi::ReaderFormat::Flat if projection.kind == ffi::ProjectionKind::Bound => {
+            match reader.as_mut() {
+                Some(reader) => project_flat_scan_row(&mut reader.flat_scan, block.bytes, row),
+                None => row_error(ffi::Code::InvalidArgument),
+            }
+        }
+        ffi::ReaderFormat::Flat if projection.kind == ffi::ProjectionKind::Explicit => {
+            let result = block.flat_proof().and_then(|layout| {
+                project_flat_row(block.bytes, layout, row, projection.columns, flat_output)
+            });
+            match result {
+                Ok(info) => ffi::RowResult {
+                    code: ffi::Code::Ok,
+                    meta: flat_row_meta(info),
+                    flat_cells: flat_output,
+                    cells: &[],
+                    data: &[],
+                },
+                Err(error) => row_error(code(error)),
+            }
+        }
+        ffi::ReaderFormat::Pax => {
+            let Some(reader) = reader.as_mut() else {
+                return row_error(ffi::Code::InvalidArgument);
+            };
+            if projection.kind != ffi::ProjectionKind::Bound {
+                let status = set_pax_row_projection(reader, block.bytes, projection);
+                if status != ffi::Code::Ok {
+                    return row_error(status);
+                }
+            }
+            project_pax_row(reader, block.bytes, row)
+        }
+        _ => row_error(ffi::Code::InvalidArgument),
+    }
+}
+
+fn row_error(status: ffi::Code) -> ffi::RowResult<'static> {
+    ffi::RowResult {
+        code: status,
+        meta: ffi::FlatRowMeta::default(),
+        flat_cells: &[],
+        cells: &[],
+        data: &[],
+    }
+}
+
 // C++ must consume the scratch slices before calling this again or dropping the reader.
 unsafe fn project_pax_row<'a>(
-    reader: &'a mut PaxReader,
+    reader: &'a mut Reader,
     block: &[u8],
     row_id: u32,
-) -> ffi::PaxRowResult<'a> {
+) -> ffi::RowResult<'a> {
     let scratch = &mut reader.row;
     scratch.cells.clear();
     scratch.data.clear();
@@ -1187,34 +1176,54 @@ unsafe fn project_pax_row<'a>(
         Ok(())
     })();
     match result {
-        Ok(()) => ffi::PaxRowResult {
+        Ok(()) => ffi::RowResult {
             code: ffi::Code::Ok,
+            meta: ffi::FlatRowMeta::default(),
+            flat_cells: &[],
             cells: &scratch.cells,
             data: &scratch.data,
         },
-        Err(error) => ffi::PaxRowResult {
-            code: code(error),
-            cells: &[],
-            data: &[],
-        },
+        Err(error) => row_error(code(error)),
     }
 }
 
-fn project_validated_pax_block(
-    reader: &PaxReader,
-    block: &[u8],
+unsafe fn read_batch(
+    reader: *const Reader,
+    block: ffi::ReaderBlock<'_>,
     rows: &[u32],
     columns: &[u32],
 ) -> ffi::BatchResult {
-    batch_result(reader.view(block).and_then(|parsed| {
-        let projection = parsed.project(rows, columns)?;
-        let (cells, data) = describe_pax_cells(block, &parsed, projection, columns)?;
-        Ok((rows.to_vec(), cells, data))
-    }))
+    let mut batch = ffi::BatchResult {
+        code: ffi::Code::Ok,
+        cells: Vec::new(),
+        data: Vec::new(),
+        flat_cells: Vec::new(),
+        row_meta: Vec::new(),
+    };
+    let result = match block.format {
+        ffi::ReaderFormat::Flat => block.flat_proof().and_then(|layout| {
+            let (cells, meta) = project_flat_block(block.bytes, layout, rows, columns)?;
+            batch.flat_cells = cells;
+            batch.row_meta = meta;
+            Ok(())
+        }),
+        ffi::ReaderFormat::Pax => (|| {
+            let reader = reader.as_ref().ok_or(Error::InvalidArgument)?;
+            let parsed = reader.view(block.bytes)?;
+            let projection = parsed.project(rows, columns)?;
+            (batch.cells, batch.data) = describe_pax_cells(block.bytes, &parsed, projection, columns)?;
+            Ok(())
+        })(),
+        _ => Err(Error::InvalidArgument),
+    };
+    if let Err(error) = result {
+        batch.code = code(error);
+    }
+    batch
 }
 
-fn count_pax_non_null(
-    reader: &PaxReader,
+fn count_non_null(
+    reader: &Reader,
     block: &[u8],
     rows: &[u32],
     column: u32,
@@ -1279,21 +1288,6 @@ unsafe fn admit_expanded_layout(block: &[u8], origin: ffi::ExpandedOrigin) -> ff
     }
 }
 
-fn flat_reader_metadata(layout: &[u32; 7]) -> ffi::FlatReaderMetadata {
-    let [_, _, row_count, columns, hash_index_size, original_length, options] = *layout;
-    let row_flags = (options >> 16) as u8;
-    ffi::FlatReaderMetadata {
-        row_count,
-        column_count: columns as u16,
-        rowkey_column_count: (columns >> 16) as u16,
-        original_length: original_length as i32,
-        all_lob_in_row: options & ALL_LOB_IN_ROW as u32 != 0,
-        single_version_rows: row_flags & SINGLE_VERSION_ROWS != 0,
-        contain_uncommitted_rows: row_flags & CONTAIN_UNCOMMITTED_ROWS != 0,
-        contains_hash_index: hash_index_size != 0,
-    }
-}
-
 // Admissions and cache copies associate this geometry with the same pinned
 // immutable bytes. Caller-supplied row and column indexes remain untrusted.
 impl From<&[u32; 7]> for crate::flat::FlatLayout {
@@ -1319,12 +1313,8 @@ pub struct FlatScan {
     cells: Vec<ffi::FlatCellDesc>,
 }
 
-fn new_flat_scan() -> Box<FlatScan> {
-    Box::new(FlatScan::default())
-}
-
 unsafe fn bind_flat_scan(
-    scan: &mut FlatScan, block: &[u8], layout: &[u32; 7], projection: &[u32],
+    scan: &mut FlatScan, block: &[u8], layout: &[u32; 7], projection: &[i32],
 ) -> ffi::Code {
     scan.layout = None;
     scan.columns.clear();
@@ -1336,7 +1326,7 @@ unsafe fn bind_flat_scan(
             .try_reserve_exact(projection.len().saturating_sub(scan.cells.len()))
             .map_err(|_| Error::SizeOverflow)?;
         scan.cells.resize_with(projection.len(), || describe_flat_cell(block, Cell::Nop));
-        scan.columns.extend_from_slice(projection);
+        scan.columns.extend(projection.iter().map(|&column| column as u32));
         scan.address = block.as_ptr() as usize;
         scan.size = block.len();
         scan.layout = Some(layout.into());
@@ -1354,7 +1344,7 @@ unsafe fn project_flat_scan_row<'a>(
     scan: &'a mut FlatScan,
     block: &[u8],
     row: u32,
-) -> ffi::FlatScanRowResult<'a> {
+) -> ffi::RowResult<'a> {
     let result = (|| {
         if block.as_ptr() as usize != scan.address || block.len() != scan.size {
             return Err(Error::InvalidArgument);
@@ -1376,50 +1366,14 @@ unsafe fn project_flat_scan_row<'a>(
         Ok(info)
     })();
     match result {
-        Ok(info) => ffi::FlatScanRowResult {
+        Ok(info) => ffi::RowResult {
             code: ffi::Code::Ok,
             meta: flat_row_meta(info),
-            cells: &scan.cells,
-        },
-        Err(error) => ffi::FlatScanRowResult {
-            code: code(error),
-            meta: ffi::FlatRowMeta::default(),
+            flat_cells: &scan.cells,
             cells: &[],
+            data: &[],
         },
-    }
-}
-
-fn flat_row_meta_result(result: Result<FlatRowInfo>) -> ffi::FlatRowMetaResult {
-    match result {
-        Ok(info) => ffi::FlatRowMetaResult {
-            code: ffi::Code::Ok,
-            meta: flat_row_meta(info),
-        },
-        Err(error) => ffi::FlatRowMetaResult {
-            code: code(error),
-            meta: ffi::FlatRowMeta {
-                row_flag: 0,
-                multi_version_flag: 0,
-                trans_id: 0,
-            },
-        },
-    }
-}
-
-unsafe fn read_flat_row_meta(block: &[u8], layout: &[u32; 7], row: u32) -> ffi::FlatRowMetaResult {
-    flat_row_meta_result(FlatBlock::from_pinned_layout(block, layout.into()).row_info(row as usize))
-}
-
-unsafe fn read_flat_cell(block: &[u8], layout: &[u32; 7], row: u32, column: u32) -> ffi::FlatCellResult {
-    let (status, cell) = match FlatBlock::from_pinned_layout(block, layout.into())
-        .cell(row as usize, column as usize)
-    {
-        Ok(cell) => (ffi::Code::Ok, cell),
-        Err(error) => (code(error), Cell::Nop),
-    };
-    ffi::FlatCellResult {
-        code: status,
-        cell: describe_flat_cell(block, cell),
+        Err(error) => row_error(code(error)),
     }
 }
 
@@ -1437,50 +1391,22 @@ fn describe_flat_cell(block: &[u8], cell: Cell<'_>) -> ffi::FlatCellDesc {
     ffi::FlatCellDesc { offset_or_value, length, kind }
 }
 
-unsafe fn lookup_flat_hash(block: &[u8], layout: &[u32; 7], hash: u64) -> ffi::FlatHashResult {
-    use crate::hash_index::Bucket;
-    use ffi::FlatHashKind;
-
-    let (code, kind, row) = match FlatBlock::from_pinned_layout(block, layout.into()).hash_bucket(hash) {
-        Ok(Bucket::Vacant) => (ffi::Code::Ok, FlatHashKind::Vacant, 0),
-        Ok(Bucket::Collision) => (ffi::Code::Ok, FlatHashKind::Collision, 0),
-        Ok(Bucket::Row(row)) => (ffi::Code::Ok, FlatHashKind::Row, row),
-        Err(error) => (code(error), FlatHashKind::Vacant, 0),
-    };
-    ffi::FlatHashResult { code, kind, row }
-}
-
 unsafe fn project_flat_block(
-    block: &[u8], layout: &[u32; 7], rows: &[i32], columns: &[u32],
-) -> ffi::FlatBatchResult {
-    let result = (|| {
-        let parsed = FlatBlock::from_pinned_layout(block, layout.into());
-        let cell_count = rows.len().checked_mul(columns.len()).ok_or(Error::SizeOverflow)?;
-        let mut cells = Vec::new();
-        let mut row_meta = Vec::new();
-        cells.try_reserve_exact(cell_count).map_err(|_| Error::SizeOverflow)?;
-        row_meta.try_reserve_exact(rows.len()).map_err(|_| Error::SizeOverflow)?;
-        for &row in rows {
-            let row = usize::try_from(row).map_err(|_| Error::InvalidArgument)?;
-            let info = parsed.project_row(row, columns, |cell| {
-                cells.push(describe_flat_cell(block, cell));
-            })?;
-            row_meta.push(flat_row_meta(info));
-        }
-        Ok((cells, row_meta))
-    })();
-    match result {
-        Ok((cells, row_meta)) => ffi::FlatBatchResult {
-            code: ffi::Code::Ok,
-            cells,
-            row_meta,
-        },
-        Err(error) => ffi::FlatBatchResult {
-            code: code(error),
-            cells: Vec::new(),
-            row_meta: Vec::new(),
-        },
+    block: &[u8], layout: &[u32; 7], rows: &[u32], columns: &[u32],
+) -> Result<(Vec<ffi::FlatCellDesc>, Vec<ffi::FlatRowMeta>)> {
+    let parsed = FlatBlock::from_pinned_layout(block, layout.into());
+    let cell_count = rows.len().checked_mul(columns.len()).ok_or(Error::SizeOverflow)?;
+    let mut cells = Vec::new();
+    let mut row_meta = Vec::new();
+    cells.try_reserve_exact(cell_count).map_err(|_| Error::SizeOverflow)?;
+    row_meta.try_reserve_exact(rows.len()).map_err(|_| Error::SizeOverflow)?;
+    for &row in rows {
+        let info = parsed.project_row(row as usize, columns, |cell| {
+            cells.push(describe_flat_cell(block, cell));
+        })?;
+        row_meta.push(flat_row_meta(info));
     }
+    Ok((cells, row_meta))
 }
 
 unsafe fn project_flat_row(
@@ -1489,24 +1415,25 @@ unsafe fn project_flat_row(
     row: u32,
     columns: &[i32],
     cells: &mut [ffi::FlatCellDesc],
-) -> ffi::FlatRowMetaResult {
-    let result = (|| {
-        if columns.len() != cells.len() {
-            return Err(Error::InvalidArgument);
-        }
-        let mut cells = cells.iter_mut();
-        FlatBlock::from_pinned_layout(block, layout.into()).project_row_columns(
-            row as usize,
-            columns,
-            |&column| column as u32 as usize,
-            |cell| {
-                if let Some(slot) = cells.next() {
-                    *slot = describe_flat_cell(block, cell);
-                }
-            },
-        )
-    })();
-    flat_row_meta_result(result)
+) -> Result<FlatRowInfo> {
+    if columns.len() != cells.len() {
+        return Err(Error::InvalidArgument);
+    }
+    let parsed = FlatBlock::from_pinned_layout(block, layout.into());
+    if columns.is_empty() {
+        return parsed.row_info(row as usize);
+    }
+    let mut cells = cells.iter_mut();
+    parsed.project_row_columns(
+        row as usize,
+        columns,
+        |&column| column as u32 as usize,
+        |cell| {
+            if let Some(slot) = cells.next() {
+                *slot = describe_flat_cell(block, cell);
+            }
+        },
+    )
 }
 
 fn locate_result(result: Result<crate::RowkeyBound>) -> ffi::LocateResult {
@@ -1517,6 +1444,7 @@ fn locate_result(result: Result<crate::RowkeyBound>) -> ffi::LocateResult {
             ordering: 0,
             row: bound.row as u32,
             equal: bound.equal,
+            multi_version_flag: 0,
         },
         Err(error) => ffi::LocateResult {
             code: code(error),
@@ -1524,6 +1452,7 @@ fn locate_result(result: Result<crate::RowkeyBound>) -> ffi::LocateResult {
             ordering: 0,
             row: u32::MAX,
             equal: false,
+            multi_version_flag: 0,
         },
     }
 }
@@ -1539,6 +1468,39 @@ impl From<Error> for LocateError {
     }
 }
 
+unsafe fn locate_rowkey(
+    reader: *const Reader,
+    block: ffi::ReaderBlock<'_>,
+    column_count: u32,
+    search: ffi::RowkeySearch,
+    range_start: u32,
+    range_end: u32,
+    comparator: &ffi::RowkeyComparator,
+    hasher: *const ffi::RowkeyHasher,
+) -> ffi::LocateResult {
+    match block.format {
+        ffi::ReaderFormat::Flat => match block.flat_proof() {
+            Ok(proof) => locate_flat_rowkey_by(
+                block.bytes, proof, column_count, search, range_start, range_end, comparator, hasher.as_ref(),
+            ),
+            Err(error) => locate_result(Err(error)),
+        },
+        ffi::ReaderFormat::Pax => {
+            let Some(reader) = reader.as_ref() else {
+                return locate_result(Err(Error::InvalidArgument));
+            };
+            match search {
+                ffi::RowkeySearch::LowerBound | ffi::RowkeySearch::UpperBound => locate_pax_rowkey_by(
+                    reader, block.bytes, column_count, search == ffi::RowkeySearch::LowerBound,
+                    range_start, range_end, comparator,
+                ),
+                _ => locate_result(Err(Error::InvalidArgument)),
+            }
+        }
+        _ => locate_result(Err(Error::InvalidArgument)),
+    }
+}
+
 unsafe fn locate_flat_rowkey_by(
     block: &[u8],
     layout: &[u32; 7],
@@ -1547,12 +1509,32 @@ unsafe fn locate_flat_rowkey_by(
     range_start: u32,
     range_end: u32,
     comparator: &ffi::RowkeyComparator,
+    hasher: Option<&ffi::RowkeyHasher>,
 ) -> ffi::LocateResult {
     let result = (|| {
         let range = RowRange::new(range_start as usize, range_end as usize)?;
         let column_count = column_count as usize;
-        let parsed = FlatBlock::from_pinned_layout(block, layout.into());
+        let layout = crate::flat::FlatLayout::from(layout);
+        let parsed = FlatBlock::from_pinned_layout(block, layout);
+        let exact = search == ffi::RowkeySearch::Exact;
         parsed.check_rowkey_range(column_count, range)?;
+        let bucket = if exact && layout.hash_index_size != 0 {
+            let mut hash = 0;
+            let status = hasher.ok_or(Error::InvalidArgument)?.hash(&mut hash);
+            if status != 0 {
+                return Err(LocateError::Compare(status));
+            }
+            match parsed.hash_bucket(hash)? {
+                crate::hash_index::Bucket::Vacant => return Ok(locate_result(Ok(crate::RowkeyBound {
+                    row: range.end,
+                    equal: false,
+                }))),
+                crate::hash_index::Bucket::Row(row) => Some(row as usize),
+                crate::hash_index::Bucket::Collision => None,
+            }
+        } else {
+            None
+        };
         let mut cells = smallvec::SmallVec::<[ffi::CellDesc; 4]>::new();
         cells
             .try_reserve_exact(column_count)
@@ -1573,8 +1555,18 @@ unsafe fn locate_flat_rowkey_by(
                     ordering: ordering as i32,
                     row: range.start as u32,
                     equal: ordering.is_eq(),
+                    multi_version_flag: 0,
                 });
             }
+            ffi::RowkeySearch::Exact if bucket.is_some() => {
+                let row = bucket.unwrap();
+                if row >= range.start && row < range.end && compare(row)?.is_eq() {
+                    crate::RowkeyBound { row, equal: true }
+                } else {
+                    crate::RowkeyBound { row: range.end, equal: false }
+                }
+            }
+            ffi::RowkeySearch::Exact => crate::rowkey::search_bound(true, range, compare)?,
             ffi::RowkeySearch::EqualRunEnd => crate::RowkeyBound {
                 row: crate::rowkey::search_equal_run_end(range, compare)?,
                 equal: false,
@@ -1584,13 +1576,17 @@ unsafe fn locate_flat_rowkey_by(
             }
             _ => return Err(Error::InvalidArgument.into()),
         };
-        Ok(locate_result(Ok(bound)))
+        let mut result = locate_result(Ok(bound));
+        if exact && bucket.is_none() && bound.equal {
+            result.multi_version_flag = parsed.row_info(bound.row)?.multi_version_flag;
+        }
+        Ok(result)
     })();
     rowkey_result(result)
 }
 
 fn locate_pax_rowkey_by(
-    reader: &PaxReader,
+    reader: &Reader,
     block: &[u8],
     column_count: u32,
     lower_bound: bool,
@@ -1629,6 +1625,7 @@ fn rowkey_result(result: core::result::Result<ffi::LocateResult, LocateError>) -
             ordering: 0,
             row: u32::MAX,
             equal: false,
+            multi_version_flag: 0,
         },
     }
 }

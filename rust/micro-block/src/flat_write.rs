@@ -593,7 +593,7 @@ mod tests {
     };
     use crate::checksum::crc32c;
     use crate::format::{header_checksum, parse_flat_header, write_u16, write_u32, write_u64};
-    use crate::{Error, FlatBlock, FlatRowInfo};
+    use crate::{AppendOutcome, Error, FlatAppendOptions, FlatBlock, FlatRowInfo, Result};
 
     fn append(writer: &mut FlatWriter, cells: &[FlatDatum<'_>], info: FlatRowInfo) -> Result<AppendOutcome> {
         writer.append_row(cells, info, FlatAppendOptions {

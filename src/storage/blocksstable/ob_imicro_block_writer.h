@@ -155,7 +155,6 @@ public:
   {
     ObIMicroBlockWriter::reuse();
     checksum_helper_.reset();
-    pending_record_.reset();
   }
   virtual void dump_diagnose_info() { STORAGE_LOG(INFO, "IMicroBlockWriter", K(checksum_helper_)); }
   virtual void reuse()
@@ -254,11 +253,6 @@ protected:
   bool need_check_lob_;
   bool is_last_row_last_flag_;
   ObMicroBlockChecksumHelper checksum_helper_;
-  struct PendingRecordDeleter
-  {
-    void operator()(micro_block::PendingRecord *record) const;
-  };
-  std::unique_ptr<micro_block::PendingRecord, PendingRecordDeleter> pending_record_;
 };
 
 } // end namespace blocksstable

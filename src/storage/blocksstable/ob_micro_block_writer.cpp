@@ -28,9 +28,9 @@ namespace blocksstable
 struct ObMicroBlockWriter::RustBlockBuffer
 {
   RustBlockBuffer()
-    : writer(micro_block::new_flat_writer())
+    : writer(micro_block::new_writer())
   {}
-  rust::Box<micro_block::FlatWriter> writer;
+  rust::Box<micro_block::Writer> writer;
 };
 
 static int rust_code_to_ret(const micro_block::Code code)
@@ -156,13 +156,15 @@ int ObMicroBlockWriter::inner_init()
       }
     }
     if (OB_SUCC(ret)) {
-      if (OB_FAIL(rust_code_to_ret(micro_block::init_flat_writer(
-          *rust_block_->writer,
-          static_cast<uint32_t>(column_count_),
-          static_cast<uint32_t>(rowkey_column_count_),
-          static_cast<uint64_t>(micro_block_size_limit_),
-          static_cast<uint64_t>(block_size_upper_bound_),
-          is_major_, nullptr != hash_index_store_desc_)))) {
+      micro_block::WriterOptions options{};
+      options.row_store_type = common::FLAT_ROW_STORE;
+      options.column_count = static_cast<uint32_t>(column_count_);
+      options.rowkey_column_count = static_cast<uint32_t>(rowkey_column_count_);
+      options.micro_block_size = static_cast<uint64_t>(micro_block_size_limit_);
+      options.block_size_upper_bound = static_cast<uint64_t>(block_size_upper_bound_);
+      options.need_column_checksums = is_major_;
+      options.build_hash_index = nullptr != hash_index_store_desc_;
+      if (OB_FAIL(rust_code_to_ret(micro_block::init_writer(*rust_block_->writer, {}, options)))) {
       } else if (is_major_ && OB_FAIL(column_checksums_.reserve(column_count_))) {
       } else if (is_major_) {
         for (int64_t i = 0; OB_SUCC(ret) && i < column_count_; ++i) {
@@ -271,11 +273,13 @@ int ObMicroBlockWriter::append_row(const ObDatumRow &row)
       }
       return ret;
     });
-    const auto result = micro_block::append_flat_row(
-        *rust_block_->writer, input, row_meta,
-        static_cast<uint32_t>(rowkey_column_count_),
-        static_cast<uint64_t>(block_size_upper_bound_),
-        row.is_ghost_row(), row.mvcc_row_flag_.is_last_multi_version_row(), hasher);
+    micro_block::AppendOptions options{};
+    options.block_size_upper_bound = static_cast<uint64_t>(block_size_upper_bound_);
+    options.rowkey_column_count = static_cast<uint32_t>(rowkey_column_count_);
+    options.row_meta = row_meta;
+    options.skip_hash_index = row.is_ghost_row();
+    options.ends_rowkey = row.mvcc_row_flag_.is_last_multi_version_row();
+    const auto result = micro_block::append_row(*rust_block_->writer, input, options, &hasher);
     if (OB_SUCCESS != result.hash_error) {
       ret = result.hash_error;
       STORAGE_LOG(WARN, "failed to hash flat rowkey", KR(ret), K(row));
@@ -311,7 +315,7 @@ int ObMicroBlockWriter::build_block(ObMicroBlockDesc &micro_block_desc)
     STORAGE_LOG(WARN, "unexpected empty block", K(ret));
   } else {
     static const uint64_t empty_checksum = 0;
-    micro_block::FlatFinishOptionsDesc options;
+    micro_block::FinishOptions options{};
     options.single_version_rows = last_rows_count_ == row_count_;
     options.contain_uncommitted_rows = contain_uncommitted_row_;
     options.is_last_row_last_flag = is_last_row_last_flag_;
@@ -322,8 +326,8 @@ int ObMicroBlockWriter::build_block(ObMicroBlockDesc &micro_block_desc)
     options.max_merged_trans_version = max_merged_trans_version_;
     const uint64_t *checksums = is_major_
         ? reinterpret_cast<const uint64_t *>(&column_checksums_[0]) : &empty_checksum;
-    micro_block::BuildResult result = micro_block::finish_flat_writer(
-        *rust_block_->writer, *pending_record_, options,
+    micro_block::BuildResult result = micro_block::finish_writer(
+        *rust_block_->writer, options,
         rust::Slice<const uint64_t>(checksums, column_checksums_.count()));
     if (OB_FAIL(rust_code_to_ret(result.code))) {
     } else if (OB_UNLIKELY(result.metadata.row_count != static_cast<std::size_t>(row_count_)
@@ -331,7 +335,7 @@ int ObMicroBlockWriter::build_block(ObMicroBlockDesc &micro_block_desc)
                            || result.payload.size() > static_cast<std::size_t>(INT64_MAX))) {
       ret = OB_INVALID_DATA;
     } else {
-      micro_block_desc.set_pending_record(*pending_record_,
+      micro_block_desc.set_pending_record(*result.pending,
           reinterpret_cast<const char *>(result.payload.data()), result.metadata);
     }
   }
@@ -364,12 +368,12 @@ int64_t ObMicroBlockWriter::get_block_size() const
 {
   int64_t size = 0;
   if (0 == row_count_) {
-    const uint64_t empty_size = micro_block::flat_writer_empty_size(column_count_, is_major_);
+    const uint64_t empty_size = micro_block::writer_stats(nullptr, 0, column_count_, is_major_).block_size;
     if (empty_size <= static_cast<uint64_t>(INT64_MAX)) {
       size = empty_size;
     }
   } else if (rust_block_) {
-    const micro_block::WriterStatsResult stats = micro_block::flat_writer_stats(*rust_block_->writer);
+    const micro_block::WriterStatsResult stats = micro_block::writer_stats(&*rust_block_->writer, 0, 0, false);
     if (micro_block::Code::Ok == stats.code && stats.block_size <= static_cast<uint64_t>(INT64_MAX)) {
       size = stats.block_size;
     }
@@ -381,7 +385,7 @@ int64_t ObMicroBlockWriter::get_original_size() const
 {
   int64_t size = 0;
   if (row_count_ > 0 && rust_block_) {
-    const micro_block::WriterStatsResult stats = micro_block::flat_writer_stats(*rust_block_->writer);
+    const micro_block::WriterStatsResult stats = micro_block::writer_stats(&*rust_block_->writer, 0, 0, false);
     if (micro_block::Code::Ok == stats.code && stats.original_size <= static_cast<uint64_t>(INT64_MAX)) {
       size = stats.original_size;
     }

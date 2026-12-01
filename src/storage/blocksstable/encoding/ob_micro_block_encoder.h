@@ -63,6 +63,7 @@ private:
   int64_t accepted_rows_ = 0;
   uint64_t expand_pct_;
   bool is_inited_;
+  bool writer_ready_ = false;
 
   DISALLOW_COPY_AND_ASSIGN(ObMicroBlockEncoder);
 };

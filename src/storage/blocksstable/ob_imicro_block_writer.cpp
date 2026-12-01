@@ -103,7 +103,7 @@ int ObMicroBlockDesc::seal_pending(const char *payload, const int64_t size)
   } else {
     const auto input = original ? rust::Slice<const uint8_t>()
         : rust::Slice<const uint8_t>(reinterpret_cast<const uint8_t *>(payload), size);
-    const auto result = micro_block::seal_pending_record(*pending_, input);
+    const auto result = micro_block::seal_record(pending_, {}, {}, input);
     if (OB_FAIL(record_status(result.code))) {
     } else {
       const char *prefix = reinterpret_cast<const char *>(result.bytes.data());
@@ -129,7 +129,7 @@ int ObMicroBlockDesc::seal(const char *payload, const int64_t size, common::ObIA
     if (OB_ISNULL(prefix)) {
       ret = OB_ALLOCATE_MEMORY_FAILED;
     } else {
-      const auto result = micro_block::seal_stored_record_prefix(
+      const auto result = micro_block::seal_record(nullptr,
           rust::Slice<const uint8_t>(reinterpret_cast<const uint8_t *>(get_block_buf()), prefix_size),
           rust::Slice<uint8_t>(prefix, prefix_size),
           rust::Slice<const uint8_t>(reinterpret_cast<const uint8_t *>(payload), size));
@@ -224,18 +224,10 @@ int ObMicroBlockDesc::deep_copy(
  /**
  * -------------------------------------------------------------------ObIMicroBlockWriter-------------------------------------------------------------------
  */
-void ObIMicroBlockWriter::PendingRecordDeleter::operator()(micro_block::PendingRecord *record) const
-{
-  rust::Box<micro_block::PendingRecord>::from_raw(record);
-}
-
 int ObIMicroBlockWriter::build_micro_block_desc(ObMicroBlockDesc &micro_block_desc)
 {
   int ret = OB_SUCCESS;
   micro_block_desc.reset();
-  if (!pending_record_) {
-    pending_record_.reset(micro_block::new_pending_record().into_raw());
-  }
   if (OB_FAIL(build_block(micro_block_desc))) {
   } else {
     micro_block_desc.row_count_delta_ = get_row_count_delta();

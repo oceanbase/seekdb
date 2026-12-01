@@ -183,7 +183,7 @@ int pax_reader_code_to_ret(const micro_block::Code code)
 }
 
 int search_encoded_rowkey(
-    const micro_block::PaxReader &reader,
+    const micro_block::Reader &reader,
     const char *block,
     int64_t block_size,
     const ObDatumRowkey &key,
@@ -204,9 +204,10 @@ int search_encoded_rowkey(
   }
   EncodedRowkeyComparison context{block, block_size, key, datum_utils, point_get};
   const micro_block::RowkeyComparator comparator(&context, EncodedRowkeyComparison::compare);
-  const auto result = micro_block::locate_pax_rowkey_by(
-      reader, rust::Slice<const uint8_t>(reinterpret_cast<const uint8_t *>(block), block_size),
-      key.get_datum_cnt(), lower_bound, begin_idx, end_idx, comparator);
+  const auto result = micro_block::locate_rowkey(&reader,
+      {{reinterpret_cast<const uint8_t *>(block), static_cast<size_t>(block_size)}, {}, micro_block::ReaderFormat::Pax},
+      key.get_datum_cnt(), lower_bound ? micro_block::RowkeySearch::LowerBound : micro_block::RowkeySearch::UpperBound,
+      begin_idx, end_idx, comparator, nullptr);
   if (OB_SUCCESS != result.compare_error) {
     return result.compare_error;
   }
@@ -219,9 +220,9 @@ int search_encoded_rowkey(
 }
 } // namespace
 
-void micro_block::PaxReaderDeleter::operator()(PaxReader *reader) const
+void micro_block::ReaderDeleter::operator()(Reader *reader) const
 {
-  rust::Box<micro_block::PaxReader>::from_raw(reader);
+  rust::Box<micro_block::Reader>::from_raw(reader);
 }
 
 ObEncodeBlockGetReader::ObEncodeBlockGetReader()
@@ -276,9 +277,10 @@ int ObEncodeBlockGetReader::do_init(
     const auto proof = nullptr == layout ? rust::Slice<const uint32_t>()
         : rust::Slice<const uint32_t>(layout->data(), layout->size());
     if (!pax_reader_) {
-      pax_reader_.reset(micro_block::new_pax_reader().into_raw());
+      pax_reader_.reset(micro_block::new_reader().into_raw());
     }
-    const auto result = micro_block::bind_pax_reader(*pax_reader_, block, proof);
+    const auto result = micro_block::bind_reader(pax_reader_.get(),
+        {block, proof, micro_block::ReaderFormat::Pax}, {micro_block::ProjectionKind::Bound, {}});
     if (OB_FAIL(pax_reader_code_to_ret(result.code))) {
     } else {
       column_count_ = result.column_count;
@@ -374,11 +376,9 @@ int ObEncodeBlockGetReader::get_all_columns(
   const rust::Slice<const uint8_t> block(
       reinterpret_cast<const uint8_t *>(block_data_), static_cast<std::size_t>(block_size_));
   const rust::Slice<const int32_t> projection(store_id_array_, request_cnt_);
-  int ret = pax_reader_code_to_ret(micro_block::set_pax_row_projection(*pax_reader_, block, projection));
-  if (OB_SUCCESS != ret) {
-    return ret;
-  }
-  const auto result = micro_block::project_pax_row(*pax_reader_, block, static_cast<uint32_t>(row_id));
+  int ret = OB_SUCCESS;
+  const auto result = micro_block::read_row(pax_reader_.get(), {block, {}, micro_block::ReaderFormat::Pax}, row_id,
+      {micro_block::ProjectionKind::Explicit, projection}, {});
   if (OB_FAIL(pax_reader_code_to_ret(result.code))) {
     return ret;
   }
@@ -641,32 +641,31 @@ int ObMicroBlockDecoder::do_init(const ObMicroBlockData &block_data)
     const auto proof = nullptr == layout ? rust::Slice<const uint32_t>()
         : rust::Slice<const uint32_t>(layout->data(), layout->size());
     if (!pax_reader_) {
-      pax_reader_.reset(micro_block::new_pax_reader().into_raw());
+      pax_reader_.reset(micro_block::new_reader().into_raw());
     }
-    const auto result = micro_block::bind_pax_reader(*pax_reader_, block, proof);
-    if (OB_FAIL(pax_reader_code_to_ret(result.code))) {
-    } else {
-      column_count_ = result.column_count;
-      rowkey_column_count_ = result.rowkey_column_count;
-      has_lob_out_row_ = result.has_lob_out_row;
-      request_cnt_ = nullptr == read_info_ ? column_count_ : read_info_->get_request_count();
-      row_count_ = result.row_count;
-      original_data_length_ = result.original_length;
-      block_data_ = block_data.get_buf();
-      block_size_ = block_data.get_buf_size();
-      if (OB_FAIL(init_columns())) {
+    ObSEArray<int32_t, 16> row_columns;
+    const bool all_columns = nullptr == read_info_ || typeid(ObRowkeyReadInfo) == typeid(*read_info_);
+    if (!all_columns) {
+      const auto &indexes = read_info_->get_columns_index();
+      for (int64_t i = 0; OB_SUCC(ret) && i < read_info_->get_request_count(); ++i) {
+        ret = row_columns.push_back(static_cast<int32_t>(indexes.at(i)));
+      }
+    }
+    if (OB_SUCC(ret)) {
+      const rust::Slice<const int32_t> columns(row_columns.get_data(), row_columns.count());
+      const auto result = micro_block::bind_reader(pax_reader_.get(), {block, proof, micro_block::ReaderFormat::Pax},
+          {all_columns ? micro_block::ProjectionKind::All : micro_block::ProjectionKind::Explicit, columns});
+      if (OB_FAIL(pax_reader_code_to_ret(result.code))) {
       } else {
-        ObSEArray<int32_t, 16> row_columns;
-        for (int64_t i = 0; OB_SUCC(ret) && i < request_cnt_; ++i) {
-          ret = row_columns.push_back(static_cast<int32_t>(columns_[i].store_idx_));
-        }
-        if (OB_SUCC(ret)) {
-          const rust::Slice<const int32_t> projection(
-              row_columns.empty() ? nullptr : &row_columns.at(0), row_columns.count());
-          ret = pax_reader_code_to_ret(micro_block::set_pax_row_projection(
-              *pax_reader_, block, projection));
-        }
-        if (OB_SUCC(ret)) {
+        column_count_ = result.column_count;
+        rowkey_column_count_ = result.rowkey_column_count;
+        has_lob_out_row_ = result.has_lob_out_row;
+        request_cnt_ = nullptr == read_info_ ? column_count_ : read_info_->get_request_count();
+        row_count_ = result.row_count;
+        original_data_length_ = result.original_length;
+        block_data_ = block_data.get_buf();
+        block_size_ = block_data.get_buf_size();
+        if (OB_SUCC(ret = init_columns())) {
           is_inited_ = true;
         }
       }
@@ -699,7 +698,8 @@ OB_INLINE int ObMicroBlockDecoder::get_row_impl(int64_t index, ObDatumRow &row)
   } else {
     const rust::Slice<const uint8_t> block(
         reinterpret_cast<const uint8_t *>(block_data_), static_cast<std::size_t>(block_size_));
-    const auto result = micro_block::project_pax_row(*pax_reader_, block, static_cast<uint32_t>(index));
+    const auto result = micro_block::read_row(pax_reader_.get(), {block, {}, micro_block::ReaderFormat::Pax}, index,
+        {micro_block::ProjectionKind::Bound, {}}, {});
     if (OB_FAIL(pax_reader_code_to_ret(result.code))) {
     } else {
       auto &allocator = decoder_allocator_.get_inner_allocator();
@@ -1040,8 +1040,8 @@ int ObMicroBlockDecoder::try_get_rows_rust(
         reinterpret_cast<const uint8_t *>(block_data_), static_cast<std::size_t>(block_size_));
     const rust::Slice<const uint32_t> rows(rust_rows.data(), rust_rows.size());
     const rust::Slice<const uint32_t> columns(rust_columns.data(), rust_columns.size());
-    micro_block::BatchResult result = micro_block::project_validated_pax_block(
-        *pax_reader_, block, rows, columns);
+    micro_block::BatchResult result = micro_block::read_batch(
+        pax_reader_.get(), {block, {}, micro_block::ReaderFormat::Pax}, rows, columns);
     if (OB_FAIL(pax_reader_code_to_ret(result.code))) {
       return ret;
     }
@@ -1146,7 +1146,7 @@ int ObMicroBlockDecoder::get_row_count(
       const rust::Slice<const uint8_t> block(
           reinterpret_cast<const uint8_t *>(block_data_), static_cast<std::size_t>(block_size_));
       const rust::Slice<const uint32_t> rows(rust_rows.data(), rust_rows.size());
-      const micro_block::CountResult result = micro_block::count_pax_non_null(
+      const micro_block::CountResult result = micro_block::count_non_null(
           *pax_reader_, block, rows, static_cast<uint32_t>(store_idx));
       if (OB_FAIL(pax_reader_code_to_ret(result.code))) {
       } else {

@@ -36,10 +36,10 @@ namespace blocksstable
 {
 namespace micro_block
 {
-struct PaxReader;
-struct PaxReaderDeleter
+struct Reader;
+struct ReaderDeleter
 {
-  void operator()(PaxReader *reader) const;
+  void operator()(Reader *reader) const;
 };
 }
 
@@ -96,7 +96,7 @@ private:
   int64_t column_count_;
   const char *block_data_;
   int64_t block_size_;
-  std::unique_ptr<micro_block::PaxReader, micro_block::PaxReaderDeleter> pax_reader_;
+  std::unique_ptr<micro_block::Reader, micro_block::ReaderDeleter> pax_reader_;
   common::ObArenaAllocator decoder_allocator_;
   int32_t *store_id_array_;
   int32_t default_store_ids_[DEFAULT_DECODER_CNT];
@@ -229,7 +229,7 @@ private:
   int64_t request_cnt_; // request column count
   const char *block_data_;
   int64_t block_size_;
-  std::unique_ptr<micro_block::PaxReader, micro_block::PaxReaderDeleter> pax_reader_;
+  std::unique_ptr<micro_block::Reader, micro_block::ReaderDeleter> pax_reader_;
   ColumnReadInfo *columns_;
   ObBlockReaderAllocator decoder_allocator_;
   common::ObArenaAllocator buf_allocator_;

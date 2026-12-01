@@ -34,9 +34,9 @@ using namespace common;
 struct ObMicroBlockEncoder::RustBlockBuffer
 {
   RustBlockBuffer()
-    : writer(micro_block::new_pax_writer())
+    : writer(micro_block::new_writer())
   {}
-  rust::Box<micro_block::PaxWriter> writer;
+  rust::Box<micro_block::Writer> writer;
 };
 
 static int rust_code_to_ret(const micro_block::Code code)
@@ -105,9 +105,11 @@ int ObMicroBlockEncoder::inner_init()
   int ret = OB_SUCCESS;
   if (OB_UNLIKELY(!is_inited_)) {
     ret = OB_NOT_INIT;
-  } else if (!rust_block_) {
-    std::unique_ptr<RustBlockBuffer> block(new (std::nothrow) RustBlockBuffer());
-    if (!block) {
+  } else if (!writer_ready_) {
+    if (!rust_block_) {
+      rust_block_.reset(new (std::nothrow) RustBlockBuffer());
+    }
+    if (!rust_block_) {
       ret = OB_ALLOCATE_MEMORY_FAILED;
     } else {
       rust::Vec<micro_block::BridgeColumn> columns;
@@ -121,18 +123,18 @@ int ObMicroBlockEncoder::inner_init()
         columns.push_back(column);
       }
       expand_pct_ = estimate_expand_percent();
-      const micro_block::PaxWriterConfig options = {
-          static_cast<uint32_t>(ctx_.rowkey_column_cnt_),
-          static_cast<uint8_t>(ctx_.row_store_type_),
-          ctx_.need_calc_column_chksum_,
-          static_cast<uint64_t>(ctx_.micro_block_size_),
-          static_cast<uint64_t>(ctx_.macro_block_size_),
-          DEFAULT_MICRO_MAX_SIZE,
-          expand_pct_,
-          ctx_.minimum_rows_,
-          ctx_.encoding_granularity_};
-      if (OB_FAIL(rust_code_to_ret(micro_block::init_pax_writer(
-          *block->writer, std::move(columns), options)))) {
+      micro_block::WriterOptions options{};
+      options.rowkey_column_count = static_cast<uint32_t>(ctx_.rowkey_column_cnt_);
+      options.row_store_type = static_cast<uint8_t>(ctx_.row_store_type_);
+      options.need_column_checksums = ctx_.need_calc_column_chksum_;
+      options.micro_block_size = static_cast<uint64_t>(ctx_.micro_block_size_);
+      options.macro_block_size = static_cast<uint64_t>(ctx_.macro_block_size_);
+      options.minimum_data_limit = DEFAULT_MICRO_MAX_SIZE;
+      options.expand_percent = expand_pct_;
+      options.minimum_rows = ctx_.minimum_rows_;
+      options.encoding_granularity = ctx_.encoding_granularity_;
+      if (OB_FAIL(rust_code_to_ret(micro_block::init_writer(
+          *rust_block_->writer, std::move(columns), options)))) {
       } else if (ctx_.need_calc_column_chksum_) {
         column_checksums_.reuse();
         if (OB_FAIL(column_checksums_.reserve(ctx_.column_cnt_))) {
@@ -142,9 +144,7 @@ int ObMicroBlockEncoder::inner_init()
           }
         }
       }
-      if (OB_SUCC(ret)) {
-        rust_block_ = std::move(block);
-      }
+      writer_ready_ = OB_SUCC(ret);
     }
   }
   return ret;
@@ -154,6 +154,7 @@ void ObMicroBlockEncoder::reset()
 {
   ObIMicroBlockWriter::reset();
   rust_block_.reset();
+  writer_ready_ = false;
   column_checksums_.reset();
   accepted_rows_ = 0;
   is_inited_ = false;
@@ -163,7 +164,7 @@ void ObMicroBlockEncoder::reset()
 void ObMicroBlockEncoder::reuse()
 {
   ObIMicroBlockWriter::reuse();
-  rust_block_.reset();
+  writer_ready_ = false;
   column_checksums_.reuse();
   accepted_rows_ = 0;
 }
@@ -242,8 +243,9 @@ int ObMicroBlockEncoder::append_row(const ObDatumRow &row)
       return ret;
     }
     const rust::Slice<const micro_block::InputCell> input(cells.begin(), cells.count());
-    micro_block::AppendResult result = micro_block::append_pax_row(
-        *rust_block_->writer, input, static_cast<uint64_t>(block_size_upper_bound_));
+    micro_block::AppendOptions options{};
+    options.block_size_upper_bound = static_cast<uint64_t>(block_size_upper_bound_);
+    const auto result = micro_block::append_row(*rust_block_->writer, input, options, nullptr);
     if (OB_FAIL(rust_code_to_ret(result.code))) {
     } else if (result.is_full) {
       ret = OB_BUF_NOT_ENOUGH;
@@ -291,7 +293,7 @@ int ObMicroBlockEncoder::build_block(ObMicroBlockDesc &micro_block_desc)
   int ret = OB_SUCCESS;
   if (IS_NOT_INIT) {
     ret = OB_NOT_INIT;
-  } else if (OB_UNLIKELY(!rust_block_ || 0 == get_row_count())) {
+  } else if (OB_UNLIKELY(!writer_ready_ || 0 == get_row_count())) {
     ret = OB_INNER_STAT_ERROR;
   } else {
     static const uint64_t empty_checksum = 0;
@@ -299,10 +301,11 @@ int ObMicroBlockEncoder::build_block(ObMicroBlockDesc &micro_block_desc)
         ? reinterpret_cast<const uint64_t *>(&column_checksums_[0]) : &empty_checksum;
     const std::size_t column_checksum_count = ctx_.need_calc_column_chksum_
         ? static_cast<std::size_t>(ctx_.column_cnt_) : 0;
-    auto result = micro_block::finish_pax_writer(
-        *rust_block_->writer, *pending_record_,
-        rust::Slice<const uint64_t>(column_checksums, column_checksum_count),
-        !has_lob_out_row_, max_merged_trans_version_);
+    micro_block::FinishOptions options{};
+    options.all_lob_in_row = !has_lob_out_row_;
+    options.max_merged_trans_version = max_merged_trans_version_;
+    const auto result = micro_block::finish_writer(
+        *rust_block_->writer, options, {column_checksums, column_checksum_count});
     if (OB_FAIL(rust_code_to_ret(result.code))) {
     } else if (OB_UNLIKELY(result.original_size > static_cast<uint64_t>(INT64_MAX)
                            || result.payload.size() > static_cast<std::size_t>(INT64_MAX))) {
@@ -311,7 +314,7 @@ int ObMicroBlockEncoder::build_block(ObMicroBlockDesc &micro_block_desc)
       ctx_.estimate_block_size_ += result.original_size;
       ctx_.real_block_size_ += result.encoded_body_size;
       ctx_.micro_block_cnt_++;
-      micro_block_desc.set_pending_record(*pending_record_,
+      micro_block_desc.set_pending_record(*result.pending,
           reinterpret_cast<const char *>(result.payload.data()), result.metadata);
     }
   }
@@ -321,9 +324,9 @@ int ObMicroBlockEncoder::build_block(ObMicroBlockDesc &micro_block_desc)
 int64_t ObMicroBlockEncoder::get_block_size() const
 {
   int64_t size = 0;
-  if (rust_block_) {
-    const micro_block::WriterStatsResult stats = micro_block::pax_writer_stats(
-        *rust_block_->writer, static_cast<uint64_t>(expand_pct_));
+  if (writer_ready_) {
+    const micro_block::WriterStatsResult stats = micro_block::writer_stats(
+        &*rust_block_->writer, expand_pct_, 0, false);
     if (micro_block::Code::Ok == stats.code && stats.block_size <= static_cast<uint64_t>(INT64_MAX)) {
       size = stats.block_size;
     }
@@ -334,9 +337,9 @@ int64_t ObMicroBlockEncoder::get_block_size() const
 int64_t ObMicroBlockEncoder::get_original_size() const
 {
   int64_t size = 0;
-  if (rust_block_) {
-    const micro_block::WriterStatsResult stats = micro_block::pax_writer_stats(
-        *rust_block_->writer, static_cast<uint64_t>(expand_pct_));
+  if (writer_ready_) {
+    const micro_block::WriterStatsResult stats = micro_block::writer_stats(
+        &*rust_block_->writer, expand_pct_, 0, false);
     if (micro_block::Code::Ok == stats.code
         && stats.original_size <= static_cast<uint64_t>(INT64_MAX)) {
       size = stats.original_size;

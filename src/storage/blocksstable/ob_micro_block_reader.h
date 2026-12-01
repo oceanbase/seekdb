@@ -34,7 +34,7 @@ namespace blocksstable
 {
 namespace micro_block
 {
-struct FlatScan;
+struct Reader;
 }
 
 class ObIMicroBlockFlatReader
@@ -209,9 +209,9 @@ private:
   void reset_block();
   struct FlatScanDeleter
   {
-    void operator()(micro_block::FlatScan *scan) const;
+    void operator()(micro_block::Reader *scan) const;
   };
-  std::unique_ptr<micro_block::FlatScan, FlatScanDeleter> flat_scan_;
+  std::unique_ptr<micro_block::Reader, FlatScanDeleter> flat_scan_;
   bool flat_scan_ready_ = false;
 };
 
@@ -249,11 +249,6 @@ protected:
   int inner_init(const ObMicroBlockData &block_data,
                  const ObITableReadInfo &read_info,
                  const ObDatumRowkey &rowkey);
-private:
-  int locate_rowkey_fast_path(const ObDatumRowkey &rowkey,
-                              int64_t &row_idx,
-                              bool &need_binary_search,
-                              bool &found);
 private:
 };
 
