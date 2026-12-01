@@ -29,6 +29,7 @@
 #include "sql/engine/cmd/ob_index_executor.h"
 #include "sql/engine/cmd/ob_ddl_executor_util.h"
 #include "sql/resolver/ddl/ob_create_table_stmt.h"
+#include "sql/resolver/ddl/ob_create_view_resolver.h"
 #include "sql/resolver/ddl/ob_alter_table_stmt.h"
 #include "sql/resolver/ddl/table_mutation_command.h"
 #include "sql/resolver/ddl/table_copy_command.h"
@@ -424,6 +425,36 @@ int ObCreateTableExecutor::execute_ctas(ObExecContext &ctx,
   return ret;
 }
 
+namespace command
+{
+struct ViewSubmissionAdapter
+{
+  ObExecContext &execution;
+  obcall::ObCreateTableArg &arg;
+  obcall::ObCreateTableRes &result;
+};
+
+int32_t write_view_schema(ViewSubmissionAdapter &ctx, ViewOperation operation) noexcept
+{
+  int ret = OB_SUCCESS;
+  ctx.arg.if_not_exist_ = operation != ViewOperation::Create;
+  ctx.arg.is_alter_view_ = operation == ViewOperation::Alter;
+  if (OB_FAIL(ctx.execution.get_sql_ctx()->schema_guard_->reset())) {
+  } else {
+    ret = share::local_ddl_serial_call([&] {
+      return ctx.execution.root_command_service().create_table(ctx.arg, ctx.result);
+    });
+  }
+  return ret;
+}
+} // namespace command
+
+int CreateViewStmt::submit(ObExecContext &ctx, obcall::ObCreateTableRes &result)
+{
+  command::ViewSubmissionAdapter adapter{ctx, get_create_table_arg(), result};
+  return binding_ ? (*binding_)->execute_view(adapter) : OB_ERR_UNEXPECTED;
+}
+
 int ObCreateTableExecutor::execute(ObExecContext &ctx, ObCreateTableStmt &stmt)
 {
   int ret = OB_SUCCESS;
@@ -448,6 +479,8 @@ int ObCreateTableExecutor::execute(ObExecContext &ctx, ObCreateTableStmt &stmt)
       ret = OB_NOT_INIT;
     } else if (OB_FAIL(ObPartitionExecutorUtils::calc_values_exprs(ctx, stmt))) {
     } else if (OB_FAIL(set_index_arg_list(ctx, stmt))) {
+    } else if (stmt.is_view_stmt()) {
+      ret = static_cast<CreateViewStmt &>(stmt).submit(ctx, res);
     } else if (OB_ISNULL(select_stmt)) { // Processing for normal table creation
       if (OB_FAIL(ctx.get_sql_ctx()->schema_guard_->reset())) {
       } else if (OB_FAIL(share::local_ddl_serial_call([&] {

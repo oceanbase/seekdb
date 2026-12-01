@@ -17,6 +17,8 @@
 #ifndef OCEANBASE_SQL_RESOLVER_DDL_CREATE_VIEW_RESOLVER_H_
 #define OCEANBASE_SQL_RESOLVER_DDL_CREATE_VIEW_RESOLVER_H_
 
+#include <optional>
+#include "rust/cxx.h"
 #include "sql/resolver/ddl/ob_ddl_resolver.h"
 #include "sql/resolver/dml/ob_view_table_resolver.h" // resolve select clause
 #include "sql/resolver/ddl/ob_create_table_resolver_base.h"
@@ -35,6 +37,25 @@ class ObColumnSchemaV2;
 }
 namespace sql
 {
+namespace command
+{
+struct ViewBinding;
+struct ViewDefinitionAdapter;
+}
+
+class CreateViewStmt final : public ObCreateTableStmt
+{
+public:
+  CreateViewStmt();
+  ~CreateViewStmt() override;
+
+  int submit(ObExecContext &ctx, obcall::ObCreateTableRes &result);
+
+private:
+  friend class ObCreateViewResolver;
+  std::optional<rust::Box<command::ViewBinding>> binding_;
+};
+
 class ObCreateViewResolver : public ObCreateTableResolverBase
 {
 
@@ -67,17 +88,12 @@ private:
     common::ObSEArray<share::schema::ObNeedPriv, 4> need_privs_;
   };
 
-  int check_privilege(ObCreateTableStmt *stmt,
-                      ObSelectStmt *select_stmt);
-  int resolve_column_list(rust::Slice<const peg::Node> view_columns,
-                          common::ObIArray<common::ObString> &column_list);
-
+  friend struct command::ViewDefinitionAdapter;
   int check_view_stmt_col_name(ObSelectStmt &select_stmt,
                                ObArray<int64_t> &index_array,
                                common::hash::ObHashSet<ObString> &view_col_names);
-  int check_view_columns(ObSelectStmt &select_stmt,
-                         rust::Slice<const peg::Node> view_columns);
-  int check_privilege_needed(ObCreateTableStmt &stmt, ObSelectStmt &select_stmt);
+  int assign_default_column_aliases(ObSelectStmt &stmt);
+  int check_privilege_needed(ObCreateTableStmt &stmt, ObSelectStmt &select_stmt, bool needs_drop_privilege);
   int create_alias_names_auto(
       ObArray<int64_t> &index_array,
       ObSelectStmt *select_stmt,

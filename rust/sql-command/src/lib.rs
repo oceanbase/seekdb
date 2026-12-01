@@ -28,6 +28,7 @@ pub mod table_comparison;
 pub mod table_copy;
 pub mod table_mutation;
 pub mod task;
+pub mod view_definition;
 
 use configuration::{Configuration, ConfigurationService};
 use sql_parser::{Node, NodeKind};

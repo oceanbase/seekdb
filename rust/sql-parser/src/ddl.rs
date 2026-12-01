@@ -60,6 +60,12 @@ pub(crate) fn view_definition(node: &Node) -> ViewDefinition<'_> {
     }
 }
 
+impl Node {
+    pub fn view_definition(&self) -> Option<ViewDefinition<'_>> {
+        (self.kind == Kind::CreateView).then(|| view_definition(self))
+    }
+}
+
 use crate::bridge::ffi::{
     AlterSubpartitionAddition, AnalyzeAction, AnalyzeDefinition, ColumnDefinition, ColumnGeneration, ColumnPosition, ColumnSkipIndexSyntax,
     ForeignKeyDefinition, JsonStorageDefinition,

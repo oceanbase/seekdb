@@ -62,6 +62,9 @@ use crate::table_mutation::{
     Submitted, TableMutation, TableMutationCatalog, TableMutationService,
 };
 use crate::task::{TaskCancellationService, TaskIdError, TaskIdentifier};
+use crate::view_definition::{
+    ViewBindError, ViewChange, ViewColumnFacts, ViewCommand, ViewDefinitionService, ViewService,
+};
 use crate::{ManagementBindError, ManagementCommand, ManagementError, MergeService};
 use sql_parser::{
     AccountMutationKind, AccountMutationSyntax, AccountPrincipal, ConfigurationAction,
@@ -101,6 +104,40 @@ mod ffi {
     struct TaskWaitResult {
         status: TaskWaitStatus,
         session_error: i32,
+    }
+
+    enum ViewOperation {
+        Create,
+        Replace,
+        Alter,
+    }
+
+    enum ViewCheckOption {
+        None,
+        Local,
+        Cascaded,
+    }
+
+    enum ViewBindingStatus {
+        Bound,
+        UnexpectedStatement,
+        SemanticError,
+        WrongColumnCount,
+        DuplicateAlias,
+    }
+
+    struct ViewAlias {
+        normalized: Vec<u8>,
+    }
+
+    struct ViewAliasInput<'a> {
+        node: &'a Node,
+    }
+
+    struct ViewProjection {
+        code: i32,
+        column_count: usize,
+        aliases: Vec<ViewAlias>,
     }
 
     enum IndexDefinitionStatus {
@@ -783,6 +820,28 @@ mod ffi {
         fn ddl_runtime_stopping(ctx: &DdlWaitAdapter) -> bool;
         fn pause_ddl_poll(interval_us: u64);
 
+        type ViewDefinitionAdapter;
+        fn prepare_view_target(
+            ctx: Pin<&mut ViewDefinitionAdapter>,
+            table: TableNameInput<'_>,
+            operation: ViewOperation,
+        ) -> i32;
+        fn resolve_view_projection(
+            ctx: Pin<&mut ViewDefinitionAdapter>,
+            query: &Node,
+            aliases: &[ViewAliasInput<'_>],
+        ) -> ViewProjection;
+        fn assemble_view_schema(
+            ctx: Pin<&mut ViewDefinitionAdapter>,
+            generate_aliases: bool,
+            check: ViewCheckOption,
+            needs_drop_privilege: bool,
+        ) -> i32;
+
+        type ViewSubmissionAdapter;
+        fn write_view_schema(ctx: Pin<&mut ViewSubmissionAdapter>, operation: ViewOperation)
+            -> i32;
+
         type IndexDefinitionAdapter;
         fn load_index_table(
             ctx: Pin<&mut IndexDefinitionAdapter>,
@@ -919,6 +978,16 @@ mod ffi {
     }
 
     extern "Rust" {
+        type ViewBinding;
+        fn bind_view_statement(
+            statement: &Node,
+            ctx: Pin<&mut ViewDefinitionAdapter>,
+        ) -> Box<ViewBinding>;
+        fn view_status(self: &ViewBinding) -> ViewBindingStatus;
+        fn view_error_code(self: &ViewBinding) -> i32;
+        fn duplicate_alias(self: &ViewBinding) -> &[u8];
+        fn execute_view(self: &ViewBinding, ctx: Pin<&mut ViewSubmissionAdapter>) -> i32;
+
         type CreateIndexBinding;
         fn bind_index_definition(
             syntax: &Node,
@@ -2959,5 +3028,138 @@ impl CreateIndexBinding {
             system_index,
             command.if_not_exists,
         ))
+    }
+}
+
+impl From<ViewChange> for ffi::ViewOperation {
+    fn from(change: ViewChange) -> Self {
+        match change {
+            ViewChange::Create => Self::Create,
+            ViewChange::Replace => Self::Replace,
+            ViewChange::Alter => Self::Alter,
+        }
+    }
+}
+
+struct ViewDefinitionCapability<'a, 'syntax> {
+    ctx: Pin<&'a mut ffi::ViewDefinitionAdapter>,
+    syntax: &'a sql_parser::ViewDefinition<'syntax>,
+}
+
+impl ViewDefinitionService for ViewDefinitionCapability<'_, '_> {
+    type Error = i32;
+
+    fn bind_target(&mut self, change: ViewChange) -> Result<(), Self::Error> {
+        let name = TableNameSyntax::from_relation(self.syntax.relation);
+        service_result(ffi::prepare_view_target(
+            self.ctx.as_mut(),
+            table_name_input(&name),
+            change.into(),
+        ))
+    }
+
+    fn bind_query(&mut self) -> Result<ViewColumnFacts, Self::Error> {
+        let aliases: Vec<_> = self
+            .syntax
+            .columns
+            .iter()
+            .map(|node| ffi::ViewAliasInput { node })
+            .collect();
+        let fact = ffi::resolve_view_projection(self.ctx.as_mut(), self.syntax.query, &aliases);
+        service_result(fact.code)?;
+        Ok(ViewColumnFacts {
+            projected: fact.column_count,
+            normalized_aliases: fact
+                .aliases
+                .into_iter()
+                .map(|alias| alias.normalized.into_boxed_slice())
+                .collect(),
+        })
+    }
+
+    fn assemble_schema(
+        &mut self,
+        generate_aliases: bool,
+        check: sql_parser::ViewCheck,
+        needs_drop_privilege: bool,
+    ) -> Result<(), Self::Error> {
+        let check_option = match check {
+            sql_parser::ViewCheck::None => ffi::ViewCheckOption::None,
+            sql_parser::ViewCheck::Local => ffi::ViewCheckOption::Local,
+            sql_parser::ViewCheck::Cascaded => ffi::ViewCheckOption::Cascaded,
+            _ => unreachable!("validated view check option"),
+        };
+        service_result(ffi::assemble_view_schema(
+            self.ctx.as_mut(),
+            generate_aliases,
+            check_option,
+            needs_drop_privilege,
+        ))
+    }
+}
+
+struct ViewBinding(Result<Option<ViewCommand>, ViewBindError<i32>>);
+
+fn bind_view_statement(
+    statement: &Node,
+    ctx: Pin<&mut ffi::ViewDefinitionAdapter>,
+) -> Box<ViewBinding> {
+    Box::new(ViewBinding(
+        statement
+            .view_definition()
+            .map(|syntax| {
+                ViewCommand::bind(
+                    &syntax,
+                    &mut ViewDefinitionCapability {
+                        ctx,
+                        syntax: &syntax,
+                    },
+                )
+            })
+            .transpose(),
+    ))
+}
+
+struct ViewSubmission<'a>(Pin<&'a mut ffi::ViewSubmissionAdapter>);
+
+impl ViewService for ViewSubmission<'_> {
+    type Error = i32;
+
+    fn create_view(&mut self, change: ViewChange) -> Result<(), Self::Error> {
+        service_result(ffi::write_view_schema(self.0.as_mut(), change.into()))
+    }
+}
+
+impl ViewBinding {
+    fn view_status(&self) -> ffi::ViewBindingStatus {
+        use ffi::ViewBindingStatus as Status;
+        match &self.0 {
+            Ok(Some(_)) => Status::Bound,
+            Ok(None) => Status::UnexpectedStatement,
+            Err(ViewBindError::Semantic(_)) => Status::SemanticError,
+            Err(ViewBindError::WrongColumnCount) => Status::WrongColumnCount,
+            Err(ViewBindError::DuplicateAlias(_)) => Status::DuplicateAlias,
+        }
+    }
+
+    fn view_error_code(&self) -> i32 {
+        match self.0 {
+            Err(ViewBindError::Semantic(code)) => code,
+            _ => 0,
+        }
+    }
+
+    fn duplicate_alias(&self) -> &[u8] {
+        match &self.0 {
+            Err(ViewBindError::DuplicateAlias(name)) => name,
+            _ => &[],
+        }
+    }
+
+    fn execute_view(&self, ctx: Pin<&mut ffi::ViewSubmissionAdapter>) -> i32 {
+        match &self.0 {
+            Ok(Some(command)) => command.execute(&mut ViewSubmission(ctx)).err().unwrap_or(0),
+            _ => ERR_UNEXPECTED,
+        }
     }
 }

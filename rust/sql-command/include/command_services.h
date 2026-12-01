@@ -57,6 +57,20 @@ IndexOptionsResult lower_index_columns_and_options(IndexDefinitionAdapter &ctx, 
 int32_t build_index_schema(IndexDefinitionAdapter &ctx, const peg::Node &statement,
     IndexBuildLayout layout) noexcept;
 
+enum class ViewOperation : uint8_t;
+enum class ViewCheckOption : uint8_t;
+struct ViewDefinitionAdapter;
+struct ViewAliasInput;
+struct ViewProjection;
+int32_t prepare_view_target(ViewDefinitionAdapter &ctx, TableNameInput table, ViewOperation operation) noexcept;
+ViewProjection resolve_view_projection(ViewDefinitionAdapter &ctx, const peg::Node &query,
+    rust::Slice<const ViewAliasInput> aliases) noexcept;
+int32_t assemble_view_schema(ViewDefinitionAdapter &ctx, bool generate_aliases, ViewCheckOption check,
+    bool needs_drop_privilege) noexcept;
+
+struct ViewSubmissionAdapter;
+int32_t write_view_schema(ViewSubmissionAdapter &ctx, ViewOperation operation) noexcept;
+
 struct CreateIndexAdapter;
 struct IndexBuildSubmission;
 IndexBuildSubmission submit_index_build(CreateIndexAdapter &ctx) noexcept;

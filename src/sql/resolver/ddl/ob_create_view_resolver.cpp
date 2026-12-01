@@ -16,6 +16,7 @@
 
 #define USING_LOG_PREFIX  SQL_RESV
 
+#include "rust/sql_command.h"
 #include "sql/resolver/ddl/ob_create_view_resolver.h"
 #include <inttypes.h>
 #include "sql/privilege_check/ob_privilege_check.h"
@@ -38,228 +39,235 @@ ObCreateViewResolver::~ObCreateViewResolver()
 {
 }
 
-int ObCreateViewResolver::resolve(const peg::Node &statement)
+CreateViewStmt::CreateViewStmt()
+{
+  set_is_view_stmt(true);
+}
+
+CreateViewStmt::~CreateViewStmt() = default;
+
+namespace command
+{
+struct ViewDefinitionAdapter
+{
+  ObCreateViewResolver &resolver;
+  CreateViewStmt *statement = nullptr;
+  ObSelectStmt *query = nullptr;
+  ObString stored_definition;
+  ObArray<ObString> column_names;
+
+  int prepare(TableNameInput table, ViewOperation operation);
+  ViewProjection project(const peg::Node &body, rust::Slice<const ViewAliasInput> aliases);
+  int assemble(bool generate_aliases, ViewCheckOption check, bool needs_drop_privilege);
+};
+
+static ObString view_text(rust::Slice<const uint8_t> text)
+{
+  return ObString(static_cast<int32_t>(text.size()), reinterpret_cast<const char *>(text.data()));
+}
+
+int ViewDefinitionAdapter::prepare(TableNameInput input, ViewOperation operation)
 {
   int ret = OB_SUCCESS;
-  ObCreateTableStmt *stmt = NULL;
-  const auto view = peg::view_definition(statement);
-  if (OB_ISNULL(allocator_) || OB_ISNULL(session_info_) || OB_ISNULL(params_.query_ctx_)) {
+  if (OB_ISNULL(resolver.allocator_) || OB_ISNULL(resolver.session_info_) || OB_ISNULL(resolver.params_.query_ctx_)) {
     ret = OB_ERR_UNEXPECTED;
-  } else if (OB_UNLIKELY(NULL == (stmt = create_stmt<ObCreateTableStmt>()))) {
+  } else if (OB_ISNULL(statement = resolver.create_stmt<CreateViewStmt>())) {
     ret = OB_ALLOCATE_MEMORY_FAILED;
     LOG_ERROR("create view stmt failed", K(ret));
   } else {
+    auto &arg = statement->get_create_table_arg();
+    auto &schema = arg.schema_;
+    statement->set_allocator(*resolver.allocator_);
+    schema.set_force_view(false);
+    schema.set_define_user_id(resolver.session_info_->get_priv_user_id());
+    schema.set_view_created_method_flag(static_cast<ObViewCreatedMethodFlag>(operation != ViewOperation::Create));
+
     ObString db_name;
     ObString view_name;
-    ObString view_define;
-    ObString expanded_view;
-    stmt->set_allocator(*allocator_);
-    stmt_ = stmt;
-    stmt->set_is_view_stmt(true);
-    ObCreateTableArg &create_arg = stmt->get_create_table_arg();
-    ObTableSchema &table_schema = create_arg.schema_;
-    ObSelectStmt *select_stmt = NULL;
-    // Originally compatible with mysql, first resolve view_definition then resolve view_name
-    // resolve view_name does not depend on view_definition, but resolve view_definition checks for circular dependencies and needs view_name,
-    // Therefore exchange the positions of the two resolves
-    // resolve view name; create view [ or replace] view <view_name>[column_list]
-    create_arg.if_not_exist_ = view.replace || view.alter;
-    create_arg.is_alter_view_ = view.alter;
-    table_schema.set_force_view(false);
-    
-    table_schema.set_define_user_id(session_info_->get_priv_user_id());
-    table_schema.set_view_created_method_flag(static_cast<ObViewCreatedMethodFlag>(create_arg.if_not_exist_));
-    const int64_t max_user_table_name_length = OB_MAX_USER_TABLE_NAME_LENGTH_MYSQL;
+    bool explicit_database = false;
     ObNameCaseMode mode = OB_NAME_CASE_INVALID;
-    bool perserve_lettercase = false; // (mode != OB_LOWERCASE_AND_INSENSITIVE);
-    ObArray<ObString> column_list;
-    ObArray<ObString> comment_list;
-    share::schema::ObSchemaGetterGuard *schema_guard = NULL;
     uint64_t database_id = OB_INVALID_ID;
-    ObString old_database_name;
-    uint64_t old_database_id = session_info_->get_database_id();
-    const peg::Node *select_stmt_node = &view.query;
-    if (OB_FAIL(ret)) {
-      // do nothing
-    } else if (OB_FAIL(resolve_table_relation_node(&view.relation,
-                                                view_name, db_name,
-                                                false))) {
-    } else if (OB_FAIL(set_database_name(db_name))) {
-    } else if (OB_FAIL(normalize_table_or_database_names(view_name))) {
-    } else if (OB_FAIL(ob_write_string(*allocator_, db_name,
-                                        stmt->get_non_const_db_name()))) {
-    } else if (OB_FAIL(session_info_->get_name_case_mode(mode))) {
-    } else if (FALSE_IT(perserve_lettercase = (mode != OB_LOWERCASE_AND_INSENSITIVE))) {
-    } else if (OB_FAIL(ObSQLUtils::check_and_convert_table_name(CS_TYPE_UTF8MB4_GENERAL_CI, perserve_lettercase, view_name))) {
-    } else if (OB_FAIL(table_schema.set_table_name(view_name))) {
-    } else if (OB_ISNULL(schema_checker_)) {
+    if (OB_FAIL(resolver.resolve_table_name(view_text(input.table), input.has_database, view_text(input.database),
+        view_name, db_name, explicit_database))) {
+    } else if (OB_FAIL(resolver.set_database_name(db_name))) {
+    } else if (OB_FAIL(resolver.normalize_table_or_database_names(view_name))) {
+    } else if (OB_FAIL(ob_write_string(*resolver.allocator_, db_name, statement->get_non_const_db_name()))) {
+    } else if (OB_FAIL(resolver.session_info_->get_name_case_mode(mode))) {
+    } else if (OB_FAIL(ObSQLUtils::check_and_convert_table_name(CS_TYPE_UTF8MB4_GENERAL_CI,
+        mode != OB_LOWERCASE_AND_INSENSITIVE, view_name))) {
+    } else if (OB_FAIL(schema.set_table_name(view_name))) {
+    } else if (OB_ISNULL(resolver.schema_checker_)) {
       ret = OB_ERR_UNEXPECTED;
-    } else if (OB_FAIL(schema_checker_->get_database_id(stmt->get_database_name(),
-                                                     database_id))) {
-      if (OB_ERR_BAD_DATABASE == ret) {
-          LOG_USER_ERROR(OB_ERR_BAD_DATABASE, stmt->get_database_name().length(), stmt->get_database_name().ptr());
+    } else if (OB_FAIL(resolver.schema_checker_->get_database_id(statement->get_database_name(), database_id))) {
+      if (ret == OB_ERR_BAD_DATABASE) {
+        LOG_USER_ERROR(OB_ERR_BAD_DATABASE, statement->get_database_name().length(),
+            statement->get_database_name().ptr());
       }
-      SQL_RESV_LOG(WARN, "failed to get database id", K(ret), K(stmt->get_database_name()));
-    } else if (OB_FALSE_IT(table_schema.set_database_id(database_id))) {
-      //never reach
-    } else if (OB_FAIL(ob_write_string(*allocator_,
-                                       session_info_->get_database_name(),
-                                       old_database_name))) {
-    }
-
-    if (OB_SUCC(ret)) {
-      // resolve select stmt: create ... as <select ...>
-      ObViewTableResolver view_table_resolver(params_, stmt->get_database_name(),
-                                              table_schema.get_table_name());
-      view_table_resolver.params_.is_from_create_view_ = true;
-      view_table_resolver.params_.is_specified_col_name_ = !view.columns.empty();
-      view_table_resolver.set_current_view_level(1);
-      view_table_resolver.set_is_top_stmt(true);
-      view_table_resolver.set_has_resolved_field_list(false);
-      view_table_resolver.set_is_create_view(true);
-      const auto view_columns = view.columns;
-      const bool has_column = !view_columns.empty();
-      const auto span = view.query.span();
-      view_define = ObString(span.end - span.start,
-                             params_.syntax_->original_source().ptr() + span.start);
-      if (OB_FAIL(ret)) {
-      } else if (OB_FAIL(ObSQLUtils::convert_sql_text_to_schema_for_storing(
-                          *allocator_, session_info_->get_dtc_params(), view_define,
-                          ObCharset::COPY_STRING_ON_SAME_CHARSET))) {
-      } else if (OB_FAIL(view_table_resolver.resolve(*select_stmt_node))) {
-      } else if (!has_column && OB_FAIL(view_table_resolver.check_auto_gen_column_names())) {
-      } else if (OB_FAIL(params_.query_ctx_->query_hint_.init_query_hint(params_.allocator_,
-                                                                          params_.session_info_,
-                                                          view_table_resolver.get_select_stmt()))) {
-      }
-      // specify view related flags
-      if (table_schema.is_sys_table()) {
-        table_schema.set_table_type(SYSTEM_VIEW);
-      } else if (table_schema.is_user_table()) {
-        table_schema.set_table_type(USER_VIEW);
-      }
-      if (OB_FAIL(ret)) {
-      } else if (OB_FAIL(resolve_column_list(view_columns,
-                                             column_list))) {
-      } else if (OB_ISNULL(select_stmt = view_table_resolver.get_select_stmt())) {
-        ret = OB_ERR_UNEXPECTED;
-      } else if (OB_ISNULL(select_stmt->get_real_stmt())) {
-        ret = OB_ERR_UNEXPECTED;
-      } else if (OB_FAIL(check_view_columns(*select_stmt, view_columns))) {
-      } else if (OB_FAIL(add_column_infos(*select_stmt,
-                                             table_schema,
-                                             *allocator_,
-                                             *session_info_,
-                                             column_list,
-                                             comment_list))) {
-      }
-      if (OB_FAIL(ret)) {
-      } else if (OB_FAIL(collect_dependency_infos(params_.query_ctx_, create_arg))) {
-      } else {
-        bool is_updatable = true;
-        ViewCheckOption check_option = VIEW_CHECK_OPTION_NONE;
-        if (view.check == peg::ViewCheck::Local) check_option = VIEW_CHECK_OPTION_LOCAL;
-        else if (view.check == peg::ViewCheck::Cascaded) check_option = VIEW_CHECK_OPTION_CASCADED;
-        ObViewSchema &view_schema = table_schema.get_view_schema();
-        view_schema.set_view_definition(view_define);
-        view_schema.set_view_check_option(check_option);
-        view_schema.set_view_is_updatable(is_updatable);
-        ObCharsetType cs_client_type = CHARSET_INVALID;
-        ObCollationType coll_connection_type = CS_TYPE_INVALID;
-        if (OB_FAIL(ret)) {
-        } else if (OB_FAIL(session_info_->get_character_set_client(cs_client_type))) {
-        } else if (OB_FAIL(session_info_->get_collation_connection(coll_connection_type))) {
-        } else {
-          bool with_check_option = VIEW_CHECK_OPTION_NONE != check_option;
-          view_schema.set_character_set_client(cs_client_type);
-          view_schema.set_collation_connection(coll_connection_type);
-          // Check whether the view is allowed to be created with check option.
-          // MySQL syntax supports create view as ... with check option.
-          if (with_check_option
-              && OB_FAIL(ObResolverUtils::view_with_check_option_allowed(select_stmt,
-                                                                         with_check_option))) {
-          }
-        }
-      }
-    }
-
-    if (OB_SUCC(ret)) {
-      // Store the rebuilt definition for SHOW CREATE VIEW and backup.
-      if (OB_FAIL(print_rebuilt_view_stmt(select_stmt,
-                                         column_list.empty() ? nullptr : &column_list,
-                                         expanded_view))) {
-      } else if (OB_FAIL(table_schema.set_view_definition(expanded_view))) {
-      }
-    }
-    // Permission addition requires complete stmt information, adjust the position of this code segment with caution
-    if (OB_SUCC(ret) && OB_FAIL(check_privilege_needed(*stmt, *select_stmt))) {
-      LOG_WARN("fail to check privilege needed", K(ret));
+      LOG_WARN("failed to get database id", K(ret), K(statement->get_database_name()));
+    } else {
+      schema.set_database_id(database_id);
     }
   }
-
   return ret;
 }
 
-int ObCreateViewResolver::check_view_columns(ObSelectStmt &select_stmt,
-                                             rust::Slice<const peg::Node> view_columns)
+ViewProjection ViewDefinitionAdapter::project(const peg::Node &body, rust::Slice<const ViewAliasInput> aliases)
 {
   int ret = OB_SUCCESS;
-  // Create view requires every select expr to have an explicit alias:
-  // 1. expr itself is a column
-  // 2. expr is the calculation expression, but there is a user-specified alias
-  // 3. create view (c1,c2,c3) as select, view definition specifies column names
-  // Column names in a view cannot be duplicated.
-  bool is_col_dup = false;
-  ObString dup_col_name;
-  hash::ObHashSet<ObString> view_col_names;
-  int64_t select_item_size = select_stmt.get_select_item_size();
-  bool has_view_columns_node = false;
-  ObCollationType cs_type = CS_TYPE_INVALID;
-  if (OB_FAIL(view_col_names.create(select_item_size))) {
-  } else if (view_columns.empty()) {
-    /* do nothing */
-  } else if (OB_FAIL(session_info_->get_collation_connection(cs_type))) {
-  } else {
-    int64_t col_cnt_from_node = 0;
-    for (size_t i = 0; OB_SUCC(ret) && !is_col_dup && i < view_columns.size(); ++i) {
-      const auto &column = view_columns[i];
-      const auto column_text = column.text();
-      if (FALSE_IT(dup_col_name = syntax_text(column_text))) {
-      } else if (OB_FAIL(ObCharset::tolower(cs_type, dup_col_name, dup_col_name, *allocator_))) {
-      } else if (OB_HASH_EXIST == (ret = view_col_names.set_refactored(dup_col_name, 0))) {
-        ++col_cnt_from_node;
-        is_col_dup = true;
-        ret = OB_SUCCESS;
-      } else if (OB_FAIL(ret)) {
-      } else {
-        ++col_cnt_from_node;
+  ViewProjection projection{};
+  auto &schema = statement->get_create_table_arg().schema_;
+  ObViewTableResolver query_resolver(resolver.params_, statement->get_database_name(), schema.get_table_name());
+  query_resolver.params_.is_from_create_view_ = true;
+  query_resolver.params_.is_specified_col_name_ = !aliases.empty();
+  query_resolver.set_current_view_level(1);
+  query_resolver.set_is_top_stmt(true);
+  query_resolver.set_has_resolved_field_list(false);
+  query_resolver.set_is_create_view(true);
+  const auto span = body.span();
+  stored_definition = ObString(span.end - span.start, resolver.params_.syntax_->original_source().ptr() + span.start);
+
+  if (OB_FAIL(ObSQLUtils::convert_sql_text_to_schema_for_storing(*resolver.allocator_,
+      resolver.session_info_->get_dtc_params(), stored_definition, ObCharset::COPY_STRING_ON_SAME_CHARSET))) {
+  } else if (OB_FAIL(query_resolver.resolve(body))) {
+  } else if (aliases.empty() && OB_FAIL(query_resolver.check_auto_gen_column_names())) {
+  } else if (OB_FAIL(resolver.params_.query_ctx_->query_hint_.init_query_hint(
+      resolver.params_.allocator_, resolver.params_.session_info_, query_resolver.get_select_stmt()))) {
+  }
+
+  if (schema.is_sys_table()) {
+    schema.set_table_type(SYSTEM_VIEW);
+  } else if (schema.is_user_table()) {
+    schema.set_table_type(USER_VIEW);
+  }
+  for (const auto &alias : aliases) {
+    if (OB_SUCC(ret)) {
+      ObString name;
+      if (OB_FAIL(resolver.resolve_column_name(name, &alias.node))) {
+      } else if (OB_FAIL(column_names.push_back(name))) {
       }
     }
-    if (OB_FAIL(ret) || 0 == col_cnt_from_node) {
-    } else if (OB_UNLIKELY(select_item_size != col_cnt_from_node)) {
-      ret = OB_ERR_VIEW_WRONG_LIST;
-      LOG_WARN("view columns is not equal with select columns", K(select_item_size),
-                                      K(col_cnt_from_node), K(view_columns.size()));
+  }
+  ObCollationType collation = CS_TYPE_INVALID;
+  if (OB_FAIL(ret)) {
+  } else if (OB_ISNULL(query = query_resolver.get_select_stmt()) || OB_ISNULL(query->get_real_stmt())) {
+    ret = OB_ERR_UNEXPECTED;
+  } else if (!aliases.empty() && OB_FAIL(resolver.session_info_->get_collation_connection(collation))) {
+  } else {
+    projection.column_count = query->get_select_item_size();
+    projection.aliases.reserve(aliases.size());
+    for (size_t i = 0; OB_SUCC(ret) && i < aliases.size(); ++i) {
+      const auto source = aliases[i].node.text();
+      ObString normalized = syntax_text(source);
+      if (OB_FAIL(ObCharset::tolower(collation, normalized, normalized, *resolver.allocator_))) {
+      } else {
+        ViewAlias result;
+        result.normalized.reserve(normalized.length());
+        for (int32_t j = 0; j < normalized.length(); ++j) {
+          result.normalized.push_back(normalized.ptr()[j]);
+        }
+        projection.aliases.push_back(std::move(result));
+      }
+    }
+  }
+  projection.code = ret;
+  return projection;
+}
+
+int ViewDefinitionAdapter::assemble(bool generate_aliases, ViewCheckOption check, bool needs_drop_privilege)
+{
+  int ret = OB_SUCCESS;
+  auto &arg = statement->get_create_table_arg();
+  auto &schema = arg.schema_;
+  ObArray<ObString> comments;
+  ObString expanded_definition;
+  if (generate_aliases && OB_FAIL(resolver.assign_default_column_aliases(*query))) {
+  } else if (OB_FAIL(resolver.add_column_infos(*query, schema, *resolver.allocator_,
+      *resolver.session_info_, column_names, comments))) {
+  } else if (OB_FAIL(resolver.collect_dependency_infos(resolver.params_.query_ctx_, arg))) {
+  } else {
+    const auto check_option = check == ViewCheckOption::Local ? VIEW_CHECK_OPTION_LOCAL
+        : check == ViewCheckOption::Cascaded ? VIEW_CHECK_OPTION_CASCADED : VIEW_CHECK_OPTION_NONE;
+    auto &view_schema = schema.get_view_schema();
+    view_schema.set_view_definition(stored_definition);
+    view_schema.set_view_check_option(check_option);
+    view_schema.set_view_is_updatable(true);
+    ObCharsetType charset = CHARSET_INVALID;
+    ObCollationType collation = CS_TYPE_INVALID;
+    if (OB_FAIL(resolver.session_info_->get_character_set_client(charset))) {
+    } else if (OB_FAIL(resolver.session_info_->get_collation_connection(collation))) {
     } else {
-      has_view_columns_node = true;
+      view_schema.set_character_set_client(charset);
+      view_schema.set_collation_connection(collation);
+      bool with_check_option = check_option != VIEW_CHECK_OPTION_NONE;
+      if (with_check_option && OB_FAIL(ObResolverUtils::view_with_check_option_allowed(query, with_check_option))) {
+      }
     }
   }
+  if (OB_FAIL(ret)) {
+  } else if (OB_FAIL(resolver.print_rebuilt_view_stmt(query,
+      column_names.empty() ? nullptr : &column_names, expanded_definition))) {
+  } else if (OB_FAIL(schema.set_view_definition(expanded_definition))) {
+  } else if (OB_FAIL(resolver.check_privilege_needed(*statement, *query, needs_drop_privilege))) {
+    LOG_WARN("fail to check privilege needed", K(ret));
+  }
+  return ret;
+}
 
-  if (OB_FAIL(ret) || has_view_columns_node) {
-  } else {
-    ObArray<int64_t> index_array;
-    if (OB_FAIL(check_view_stmt_col_name(select_stmt,
-                                         index_array,
-                                         view_col_names))) {
-    } else if (OB_FAIL(create_alias_names_auto(index_array, &select_stmt, view_col_names))) {
+int32_t prepare_view_target(ViewDefinitionAdapter &ctx, TableNameInput table, ViewOperation operation) noexcept
+{
+  return ctx.prepare(table, operation);
+}
+
+ViewProjection resolve_view_projection(ViewDefinitionAdapter &ctx, const peg::Node &query,
+    rust::Slice<const ViewAliasInput> aliases) noexcept
+{
+  return ctx.project(query, aliases);
+}
+
+int32_t assemble_view_schema(ViewDefinitionAdapter &ctx, bool generate_aliases, ViewCheckOption check,
+    bool needs_drop_privilege) noexcept
+{
+  return ctx.assemble(generate_aliases, check, needs_drop_privilege);
+}
+} // namespace command
+
+int ObCreateViewResolver::resolve(const peg::Node &statement)
+{
+  int ret = OB_SUCCESS;
+  command::ViewDefinitionAdapter adapter{*this};
+  auto binding = command::bind_view_statement(statement, adapter);
+  switch (binding->view_status()) {
+    case command::ViewBindingStatus::Bound:
+      adapter.statement->binding_.emplace(std::move(binding));
+      break;
+    case command::ViewBindingStatus::UnexpectedStatement:
+      ret = OB_ERR_UNEXPECTED;
+      break;
+    case command::ViewBindingStatus::SemanticError:
+      ret = binding->view_error_code();
+      break;
+    case command::ViewBindingStatus::WrongColumnCount:
+      ret = OB_ERR_VIEW_WRONG_LIST;
+      break;
+    case command::ViewBindingStatus::DuplicateAlias: {
+      const auto duplicate = binding->duplicate_alias();
+      ret = OB_ERR_COLUMN_DUPLICATE;
+      LOG_USER_ERROR(OB_ERR_COLUMN_DUPLICATE, static_cast<int32_t>(duplicate.size()),
+          reinterpret_cast<const char *>(duplicate.data()));
+      break;
     }
   }
+  return ret;
+}
 
-  if (OB_FAIL(ret) || OB_LIKELY(!is_col_dup)) {
-    /* do nothing */
-  } else {
-    ret = OB_ERR_COLUMN_DUPLICATE;
-    LOG_USER_ERROR(OB_ERR_COLUMN_DUPLICATE, dup_col_name.length(), dup_col_name.ptr());
+int ObCreateViewResolver::assign_default_column_aliases(ObSelectStmt &select_stmt)
+{
+  int ret = OB_SUCCESS;
+  hash::ObHashSet<ObString> names;
+  ObArray<int64_t> automatic;
+  if (OB_FAIL(names.create(select_stmt.get_select_item_size()))) {
+  } else if (OB_FAIL(check_view_stmt_col_name(select_stmt, automatic, names))) {
+  } else if (OB_FAIL(create_alias_names_auto(automatic, &select_stmt, names))) {
   }
   return ret;
 }
@@ -405,7 +413,7 @@ int ObCreateViewResolver::get_need_priv_tables(ObSelectStmt &root_stmt,
 
 // MySQL5.7 privilege check refrence https://dev.mysql.com/doc/refman/5.7/en/create-view.html
 int ObCreateViewResolver::check_privilege_needed(ObCreateTableStmt &stmt,
-                                                 ObSelectStmt &select_stmt)
+    ObSelectStmt &select_stmt, bool needs_drop_privilege)
 {
   int ret = OB_SUCCESS;
   const bool is_sys_table = false;
@@ -424,7 +432,7 @@ int ObCreateViewResolver::check_privilege_needed(ObCreateTableStmt &stmt,
   if (OB_SUCC(ret)) {
     int64_t need_privs_size = 2 + select_tables.size() + any_tables.size() + cte_privs.need_privs_.count();
     if (OB_FAIL(stmt.get_view_need_privs().reserve(need_privs_size))) {
-    } else if (stmt.get_create_table_arg().if_not_exist_ &&
+    } else if (needs_drop_privilege &&
                OB_FAIL(stmt.add_view_need_priv(need_priv))) {
     } else if (OB_FALSE_IT(need_priv.priv_set_ = OB_PRIV_CREATE_VIEW)) {
     } else if (OB_FAIL(stmt.add_view_need_priv(need_priv))) {
@@ -648,18 +656,6 @@ int ObCreateViewResolver::create_alias_names_auto(
     }
   }
 
-  return ret;
-}
-
-int ObCreateViewResolver::resolve_column_list(rust::Slice<const peg::Node> columns,
-                                             ObIArray<ObString> &column_list)
-{
-  int ret = OB_SUCCESS;
-  for (const auto &column : columns) {
-    ObString name;
-    OZ (resolve_column_name(name, &column));
-    OZ (column_list.push_back(name));
-  }
   return ret;
 }
 
