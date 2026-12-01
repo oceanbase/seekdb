@@ -1229,10 +1229,12 @@ private:
     if (expr == nullptr || depth >= MAX_DEPTH || expr->is_obj_access_expr() || expr->has_flag(CNT_ASSIGN_EXPR)) {
       return false;
     }
+    const auto item = expr->get_expr_type();
     requires_sql |= expr->has_flag(CNT_PL_UDF) || expr->has_flag(CNT_SUB_QUERY)
         || expr->has_flag(IS_STATE_FUNC)
-        || expr->get_expr_type() == T_FUN_UDF || expr->get_expr_type() == T_FUN_SUBQUERY
-        || expr->get_expr_type() == T_OP_GET_USER_VAR || expr->get_expr_type() == T_OP_GET_SYS_VAR;
+        || item == T_FUN_UDF || item == T_FUN_SUBQUERY || item == T_OP_GET_USER_VAR || item == T_OP_GET_SYS_VAR
+        || item == T_FUN_SYS_ROW_COUNT || item == T_FUN_SYS_FOUND_ROWS || item == T_FUN_SYS_LAST_INSERT_ID
+        || item == T_FUN_SYS_CONNECTION_ID;
     if (expr->is_const_raw_expr()) {
       if (static_cast<const ObConstRawExpr *>(expr)->get_value().is_unknown()) {
         size_t slot = 0;
