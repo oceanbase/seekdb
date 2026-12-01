@@ -376,9 +376,10 @@ void ObPLFunction::set_ast(ObPLFunctionAST *ast)
   ast_ = ast;
   if (native_routine_ == nullptr && ast != nullptr
       && (get_proc_type() == STANDALONE_PROCEDURE || get_proc_type() == STANDALONE_FUNCTION
+          || get_proc_type() == STANDALONE_ANONYMOUS
           || is_native_trigger_body(*this))) {
     native_routine_ = prepare_native_routine(*this, ast->get_body());
-    LOG_TRACE("prepared native PL routine", "routine", get_function_name(),
+    LOG_TRACE("prepared native PL routine", "routine", get_function_name(), "proc_type", get_proc_type(),
         "prepared", native_routine_ != nullptr);
   }
 }
@@ -602,7 +603,8 @@ int ObPLExecState::execute_native(bool &used)
     }
   }
   LOG_TRACE("executed native PL routine", K(ret), K(frame), K(sql_requests),
-      "routine", get_function().get_function_name(), "sql_expression_context", sql_expression_context_initialized_);
+      "routine", get_function().get_function_name(), "proc_type", get_function().get_proc_type(),
+      "sql_expression_context", sql_expression_context_initialized_);
   return ret;
 }
 

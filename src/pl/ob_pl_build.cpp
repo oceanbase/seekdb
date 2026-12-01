@@ -325,7 +325,6 @@ int ObPLBuilder::compile(
           OX (func.set_has_incomplete_rt_dep_error(func_ast.has_incomplete_rt_dep_error()));
           OX (func.set_is_all_sql_stmt(func_ast.get_is_all_sql_stmt()));
           OX (func.set_has_parallel_affect_factor(func_ast.has_parallel_affect_factor()));
-          OX (func.set_ast(func_ast_ptr));
         }
         OX (func.set_arg_count(func_ast.get_arg_count()));
         for (int64_t i = 0; OB_SUCC(ret) && i < func_ast.get_arg_count(); ++i) {
@@ -349,6 +348,7 @@ int ObPLBuilder::compile(
             params->at(i).set_need_to_check_type(false);
           }
         }
+        OX (func.set_ast(func_ast_ptr));
         if (OB_SUCC(ret)) {
           //anonymous + ps situation func also needs to enter plan cache, therefore version needs to be set
           
