@@ -18,16 +18,15 @@
 #define CORO_THREAD_H
 
 #include <functional>
+#include <pthread.h>
 #include "lib/time/ob_time_utility.h"
 #include "lib/utility/ob_macro_utils.h"
 #include "lib/lock/ob_latch.h"
 #include "lib/net/ob_addr.h"
-#include "io/easy_io_struct.h"   // easy_addr_t (RpcGuard); formerly via ob_call_packet.h
 namespace oceanbase { namespace obcall {} }  // fwd obcall ns (reduce deps; replaces rpc/frame header)
 
 // Windows PThreads4W: pthread_t is a struct, not an integer
 #ifdef _WIN32
-#include <pthread.h>
 #define PTHREAD_NULL_INITIALIZER {NULL, 0}
 inline pthread_t pthread_null() {
   pthread_t pt = PTHREAD_NULL_INITIALIZER;

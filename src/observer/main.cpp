@@ -53,7 +53,6 @@ static void seekdb_cov_init_profile_file(int argc, char **argv)
 #include "lib/allocator/ob_malloc.h"
 #include "lib/file/path_operations.h"
 #include "lib/utility/ob_platform_io.h"
-#include "lib/oblog/ob_easy_log.h"
 #include "lib/oblog/ob_log.h"
 #include "lib/oblog/ob_warning_buffer.h"
 #include "lib/utility/ob_common_utility.h"

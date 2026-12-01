@@ -909,7 +909,6 @@ grouped_unity_cc_library(
     deps = [
         ":core_types",
         ":delegate_interface",
-        "//src/oblib/easy:easy",
         "//src/oblib:oblib_db_meta",
         "//src/oblib:oblib_foundation",
     ],
@@ -1513,7 +1512,6 @@ _SHARE_RUNTIME_DEPS = _SHARE_RUNTIME_GENERATED_DEPS + [
     ":thread_pool_interface",
     ":time_wheel",
     ":vector",
-    "//src/oblib/easy:easy",
     "//src/oblib:common_sql_mode",
     "//src/oblib:oblib_foundation",
     ":log_protocol",

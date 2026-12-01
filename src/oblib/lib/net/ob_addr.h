@@ -21,7 +21,6 @@
 #include "lib/utility/ob_unify_serialize.h"
 #include "lib/utility/ob_print_utils.h"
 
-struct easy_addr_t;
 struct sockaddr_storage;
 
 namespace oceanbase
@@ -70,8 +69,6 @@ public:
   {
     ip_.v4_  = ip;
   }
-
-  explicit ObAddr(const easy_addr_t& addr);
 
   void from_sockaddr(struct sockaddr_storage *sock_addr);
 

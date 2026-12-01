@@ -19,7 +19,6 @@
 #include "lib/utility/ob_printf.h"
 #include "lib/utility/ob_fast_convert.h"
 namespace oceanbase { namespace common {
-extern void update_easy_log_level();
 #ifdef _WIN32
 bool g_ob_log_main_entered = false;
 #endif
@@ -172,16 +171,14 @@ void ObLogger::set_log_level(const char *name, int64_t version)
   if (OB_SUCCESS == level_str2int(name, level)) set_log_level(level, version);
 }
 void ObLogger::set_log_level(int8_t level, int64_t version)
-{ (void)logger::set_instance_level(level, version); update_easy_log_level(); }
+{ (void)logger::set_instance_level(level, version); }
 int ObLogger::level_str2int(const char *name, int8_t &level, bool alert)
 { return logger::parse_level(name, &level, alert); }
 int ObLogger::parse_check(const char *text, int32_t len)
 { return logger::parse_settings(text, len, nullptr, nullptr, 0, 1); }
 int ObLogger::parse_set(const char *text, int32_t len, int64_t version)
 {
-  int ret = logger::parse_settings(text, len, nullptr, nullptr, version, 0);
-  if (OB_SUCCESS == ret) update_easy_log_level();
-  return ret;
+  return logger::parse_settings(text, len, nullptr, nullptr, version, 0);
 }
 int ObLogger::parse_set(const char *text, int32_t len, int32_t &valid, ObLogIdLevelMap &map)
 { return logger::parse_settings(text, len, &valid, &map.handle_, 0, 0); }

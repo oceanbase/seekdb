@@ -147,7 +147,6 @@ cc_library(
 
 _STORAGE_RUNTIME_NATIVE_DEPS = [
     "//src/share:local_storage_interface",
-    "//src/oblib/easy:easy",
     "//src/oblib:common_sql_mode",
     "//src/oblib:oblib_foundation",
     "//src/data_plane:ascii_util_interface",

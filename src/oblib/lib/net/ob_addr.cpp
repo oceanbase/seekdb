@@ -18,7 +18,6 @@
 
 
 #include "ob_addr.h"
-#include "easy_define.h"
 #include "lib/utility/utility.h"
 #include "lib/net/ob_net_util.h"
 
@@ -30,21 +29,6 @@ namespace common
 // --------------------------------------------------------
 // class ObAddr implements
 // --------------------------------------------------------
-ObAddr::ObAddr(const easy_addr_t& addr)
-{
-  if (addr.family == AF_INET) {
-    version_ = IPV4;
-    ip_.v4_ = addr.u.addr;
-  } else if (addr.family == AF_INET6) {
-    version_ = IPV6;
-    MEMCPY(ip_.v6_, addr.u.addr6, sizeof(ip_.v6_));
-  } else if (addr.family == AF_UNIX) {
-    version_ = UNIX;
-    MEMCPY(ip_.unix_path_, addr.u.unix_path, sizeof(ip_.unix_path_));
-  }
-  port_ = addr.port;
-}
-
 void ObAddr::from_sockaddr(struct sockaddr_storage *sock_addr)
 {
   reset();
