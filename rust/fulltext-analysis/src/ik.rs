@@ -442,6 +442,46 @@ mod tests {
     }
 
     #[test]
+    fn mixed_languages_preserve_ik_mode_semantics() {
+        assert_eq!(
+            analyze("1.5公斤中华人民共和国 はな 你好嗎", true),
+            ["1.5公斤", "中华人民共和国", "は", "な", "你好", "嗎"],
+        );
+        let mut words = analyze("abc-12公斤中华人民共和国 はな 你好嗎", false);
+        let mut expected = [
+            "公斤",
+            "共和国",
+            "な",
+            "中",
+            "人民共和国",
+            "中华人民",
+            "12",
+            "abc-12",
+            "嗎",
+            "共和",
+            "国",
+            "斤",
+            "中华",
+            "abc",
+            "中华人民共和国",
+            "は",
+            "你好",
+            "华人",
+            "人民",
+        ];
+        words.sort_unstable();
+        expected.sort_unstable();
+        assert_eq!(words, expected);
+    }
+
+    #[test]
+    fn long_documents_emit_each_term_once() {
+        let input = "中华人民共和国 ".repeat(200);
+        let words = analyze(&input, true);
+        assert_eq!(words, vec!["中华人民共和国"; 200]);
+    }
+
+    #[test]
     fn max_word_keeps_overlapping_dictionary_terms() {
         let mut words = analyze("中华人民共和国人民大会堂", false);
         words.sort_unstable();
