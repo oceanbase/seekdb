@@ -21,9 +21,8 @@
 #include "sql/resolver/dcl/access_control_resolver.h"
 #include "sql/resolver/dcl/access_control_common.h"
 #include "sql/resolver/dcl/ob_create_user_stmt.h"
-#include "sql/resolver/dcl/ob_drop_user_stmt.h"
+#include "sql/resolver/dcl/account_management_stmt.h"
 #include "sql/resolver/dcl/account_lock_stmt.h"
-#include "sql/resolver/dcl/ob_rename_user_stmt.h"
 #include "sql/resolver/dcl/ob_set_password_stmt.h"
 #include "sql/engine/expr/ob_expr_validate_password_strength.h"
 #include "sql/ob_sql_utils.h"
@@ -35,6 +34,99 @@ using namespace share;
 using namespace share::schema;
 namespace command
 {
+namespace
+{
+rust::Vec<uint8_t> copy_account_bytes(const ObString &text)
+{
+  rust::Vec<uint8_t> bytes;
+  bytes.reserve(text.length());
+  for (const uint8_t byte : sql_bytes(text)) {
+    bytes.push_back(byte);
+  }
+  return bytes;
+}
+
+CatalogAccountKind classify_catalog_account(uint64_t id)
+{
+  if (id == OB_INVALID_ID) {
+    return CatalogAccountKind::Invalid;
+  } else if (id == OB_SYS_USER_ID) {
+    return CatalogAccountKind::System;
+  } else if (is_inner_user_or_role(id)) {
+    return CatalogAccountKind::Reserved;
+  } else {
+    return CatalogAccountKind::Ordinary;
+  }
+}
+} // namespace
+
+MutationAccountSnapshot read_mutation_accounts(const ObResolverParams &ctx,
+    rust::Slice<const MutationAccountInput> accounts, AccountMutationMode mode) noexcept
+{
+  const uint64_t actor = ctx.session_info_->get_priv_user_id();
+  MutationAccountSnapshot snapshot;
+  snapshot.actor_is_system = actor == OB_SYS_USER_ID;
+  snapshot.actor_is_valid = actor != OB_INVALID_ID;
+  snapshot.inner_session = ctx.session_info_->is_inner();
+  snapshot.accounts.reserve(accounts.size());
+  for (size_t i = 0; i < accounts.size(); ++i) {
+    const auto &input = accounts[i];
+    MutationAccountRecord entry;
+    entry.kind = CatalogAccountKind::Missing;
+    ObString name = syntax_text(input.account.name);
+    ObString host = syntax_text(input.account.host);
+    int ret = OB_SUCCESS;
+    if (input.account.current) {
+      const ObUserInfo *current = nullptr;
+      if (OB_FAIL(ctx.schema_checker_->get_user_info(actor, current))) {
+      } else if (current == nullptr) {
+        ret = OB_ERR_UNEXPECTED;
+      } else {
+        name = current->get_user_name_str();
+        host = current->get_host_name_str();
+      }
+    } else if (input.string_form && mode != AccountMutationMode::Rename) {
+      ObString text;
+      if (OB_FAIL(ob_write_string(*ctx.allocator_, name, text))) {
+      } else if (OB_FAIL(ObSQLUtils::convert_sql_text_to_schema_for_storing(
+          *ctx.allocator_, ctx.session_info_->get_dtc_params(), text))) {
+      } else {
+        name = text;
+      }
+    }
+    entry.identity_code = ret;
+    if (OB_SUCC(ret)) {
+      entry.name = copy_account_bytes(name);
+      entry.host = copy_account_bytes(host);
+      entry.reserved_restore_name = name.case_compare(OB_RESTORE_USER_NAME) == 0;
+      if (mode == AccountMutationMode::Drop) {
+        const ObUserInfo *user = nullptr;
+        if (OB_FAIL(ctx.schema_checker_->get_user_info(name, host, user))) {
+          if (ret == OB_USER_NOT_EXIST) {
+            ret = OB_SUCCESS;
+          }
+        } else if (user == nullptr) {
+          ret = OB_ERR_UNEXPECTED;
+        } else {
+          entry.kind = classify_catalog_account(user->get_user_id());
+        }
+      } else if (mode == AccountMutationMode::Rename && i % 2 == 0 && !name.empty() && snapshot.actor_is_valid) {
+        uint64_t id = OB_INVALID_ID;
+        if (OB_FAIL(ctx.schema_checker_->get_user_id(name, host, id))) {
+          if (ret == OB_USER_NOT_EXIST) {
+            ret = OB_SUCCESS;
+          }
+        } else {
+          entry.kind = classify_catalog_account(id);
+        }
+      }
+      entry.catalog_code = ret;
+    }
+    snapshot.accounts.push_back(std::move(entry));
+  }
+  return snapshot;
+}
+
 AccountCatalogSnapshot read_account_catalog(const ObResolverParams &ctx,
     rust::Slice<const AccountLookup> accounts) noexcept
 {
@@ -357,22 +449,43 @@ int resolve_create_user(const peg::Node &node, ObResolverParams &params, ObStmt 
   return ret;
 }
 
-int resolve_drop_user(const peg::Node &node, ObResolverParams &params, ObStmt *&stmt)
+int resolve_account_mutation(const peg::Node &node, ObResolverParams &params, ObStmt *&stmt)
 {
   int ret = OB_SUCCESS;
-  ObDropUserStmt *dropped = nullptr;
-  OZ (create_resolved_statement(params, dropped));
+  stmt::StmtType type = stmt::T_NONE;
+  AccountManagementStmt *changed = nullptr;
+  OZ(statement_type(node, type));
+  OZ(create_resolved_statement(params, changed));
   if (OB_SUCC(ret)) {
-    dropped->set_if_exists(peg::access_options(node).if_exists);
-    for (const auto &account : peg::access_accounts(node)) {
-      if (OB_FAIL(ret)) { break; }
-      ObString name;
-      ObString host;
-      OZ (resolve_dropped_account(account, params, true, name, host));
-      OZ (dropped->add_user(name, host));
+    auto request = command::bind_account_mutation(node, params, OB_MAX_USER_NAME_LENGTH);
+    switch (request->status()) {
+      case command::AccountMutationStatus::Done:
+        changed->set_stmt_type(type);
+        changed->set_request(std::move(request));
+        stmt = changed;
+        break;
+      case command::AccountMutationStatus::CatalogError:
+        ret = request->catalog_error();
+        break;
+      case command::AccountMutationStatus::InvalidArgument:
+        ret = OB_INVALID_ARGUMENT;
+        break;
+      case command::AccountMutationStatus::ReservedAccount:
+        ret = OB_ERR_NO_PRIVILEGE;
+        break;
+      case command::AccountMutationStatus::SystemAccount:
+        ret = OB_NOT_SUPPORTED;
+        LOG_USER_ERROR(OB_NOT_SUPPORTED, "modify on reserved user");
+        break;
+      case command::AccountMutationStatus::EmptyRole:
+        ret = OB_CANNOT_USER;
+        LOG_USER_ERROR(OB_CANNOT_USER, 11, "CREATE ROLE", 14, "anonymous user");
+        break;
+      default:
+        ret = OB_ERR_UNEXPECTED;
+        break;
     }
   }
-  if (OB_SUCC(ret)) { stmt = dropped; }
   return ret;
 }
 
@@ -407,39 +520,6 @@ int resolve_account_lock(const peg::Node &node, ObResolverParams &params, ObStmt
         break;
     }
   }
-  return ret;
-}
-
-int resolve_account_rename(const peg::Node &node, ObResolverParams &params, ObStmt *&stmt)
-{
-  int ret = OB_SUCCESS;
-  ObRenameUserStmt *renamed = nullptr;
-  OZ (create_resolved_statement(params, renamed));
-  if (OB_SUCC(ret)) {
-    for (const auto &rename : peg::account_renames(node)) {
-      if (OB_FAIL(ret)) { break; }
-      ObString from_name;
-      ObString from_host;
-      ObString to_name;
-      ObString to_host;
-      OZ (resolve_account(peg::account_rename_source(rename), params, AccountNameMode::Verbatim,
-                          from_name, from_host));
-      OZ (resolve_account(peg::account_rename_target(rename), params, AccountNameMode::Verbatim,
-                          to_name, to_host));
-      if (OB_SUCC(ret)) {
-        if (from_name.case_compare(OB_RESTORE_USER_NAME) == 0
-            || to_name.case_compare(OB_RESTORE_USER_NAME) == 0) {
-          ret = OB_ERR_NO_PRIVILEGE;
-        } else if (from_name.length() > OB_MAX_USER_NAME_LENGTH
-                   || to_name.length() > OB_MAX_USER_NAME_LENGTH) {
-          ret = OB_INVALID_ARGUMENT;
-        }
-      }
-      OZ (check_reserved_account(params, from_name, from_host));
-      OZ (renamed->add_rename_info(from_name, from_host, to_name, to_host));
-    }
-  }
-  if (OB_SUCC(ret)) { stmt = renamed; }
   return ret;
 }
 
@@ -514,13 +594,13 @@ int resolve_access_control(const peg::Node &node, ObResolverParams &params, ObSt
         ret = access_control::resolve_create_user(node, params, stmt);
         break;
       case peg::NodeKind::DropUser:
-        ret = access_control::resolve_drop_user(node, params, stmt);
+      case peg::NodeKind::RenameUser:
+      case peg::NodeKind::CreateRole:
+      case peg::NodeKind::DropRole:
+        ret = access_control::resolve_account_mutation(node, params, stmt);
         break;
       case peg::NodeKind::LockUser:
         ret = access_control::resolve_account_lock(node, params, stmt);
-        break;
-      case peg::NodeKind::RenameUser:
-        ret = access_control::resolve_account_rename(node, params, stmt);
         break;
       case peg::NodeKind::SetPassword:
         ret = access_control::resolve_password(node, params, stmt);
@@ -530,8 +610,6 @@ int resolve_access_control(const peg::Node &node, ObResolverParams &params, ObSt
       case peg::NodeKind::RevokeAll:
         ret = access_control::resolve_privileges(node, params, stmt);
         break;
-      case peg::NodeKind::CreateRole:
-      case peg::NodeKind::DropRole:
       case peg::NodeKind::GrantRole:
       case peg::NodeKind::RevokeRole:
       case peg::NodeKind::SetRole:

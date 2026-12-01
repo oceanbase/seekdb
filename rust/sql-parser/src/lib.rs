@@ -70,7 +70,7 @@ pub use bridge::ffi::{
     IntoKind, FileOutputDefinition, FileOptionKind, FileOption, ExternalFormatKind, ExternalFormatOption,
     ShowFilter, LiteralReference, StatisticsScope, StatisticsSizeKind, StatisticsColumnKind,
 };
-pub use access::{AccountLockSyntax, AccountPrincipal};
+pub use access::{AccountLockSyntax, AccountMutationInput, AccountMutationKind, AccountMutationSyntax, AccountPrincipal};
 pub use ddl::{DatabaseDefinitionSyntax, DatabaseOption, DatabaseRecycleSyntax, DropDatabaseSyntax, ForkDatabaseSyntax, TableComparisonKind, TableComparisonSyntax, TableMergeStrategy, TableCopyKind, TableCopySyntax, TableNameSyntax};
 pub use node::Node;
 pub use parser::{parse, Parsed};

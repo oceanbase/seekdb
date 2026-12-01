@@ -16,6 +16,10 @@ use crate::account_lock::{
     self, Account, AccountCatalog, AccountFact, AccountFacts, AccountLock, AccountLockService,
     LockError, LockOutcome,
 };
+use crate::account_management::{
+    self, AccountMutation, AccountMutationCatalog, AccountMutationError, AccountMutationService,
+    AccountRecord, AccountSnapshot, AccountWrite, CatalogAccount, DropKind, Rename,
+};
 use crate::database::{
     BindError, DatabaseBindError, DatabaseCommand, DatabaseOutcome, DropDatabaseCatalog,
     DropDatabaseFacts, DropDatabaseService, ForkDatabaseNames, ForkDatabaseService, ForkNameRules,
@@ -39,8 +43,8 @@ use crate::table_copy::{
 use crate::task::{TaskCancellationService, TaskIdError, TaskIdentifier};
 use crate::{ManagementBindError, ManagementCommand, ManagementError, MergeService};
 use sql_parser::{
-    AccountPrincipal, ForkDatabaseSyntax, Node, TableComparisonKind, TableComparisonSyntax,
-    TableCopyKind, TableCopySyntax, TableNameSyntax,
+    AccountMutationKind, AccountMutationSyntax, AccountPrincipal, ForkDatabaseSyntax, Node,
+    TableComparisonKind, TableComparisonSyntax, TableCopyKind, TableCopySyntax, TableNameSyntax,
 };
 use std::pin::Pin;
 use std::time::Duration;
@@ -73,6 +77,74 @@ mod ffi {
     struct TaskWaitResult {
         status: TaskWaitStatus,
         session_error: i32,
+    }
+
+    enum AccountMutationMode {
+        CreateRole,
+        Drop,
+        Rename,
+    }
+
+    enum CatalogAccountKind {
+        Missing,
+        Ordinary,
+        Reserved,
+        System,
+        Invalid,
+    }
+
+    struct MutationAccountInput<'a> {
+        account: AccountLookup<'a>,
+        string_form: bool,
+    }
+
+    struct MutationAccountRecord {
+        identity_code: i32,
+        name: Vec<u8>,
+        host: Vec<u8>,
+        reserved_restore_name: bool,
+        catalog_code: i32,
+        kind: CatalogAccountKind,
+    }
+
+    struct MutationAccountSnapshot {
+        actor_is_system: bool,
+        actor_is_valid: bool,
+        inner_session: bool,
+        accounts: Vec<MutationAccountRecord>,
+    }
+
+    struct RenamePair<'a> {
+        source: AccountLookup<'a>,
+        destination: AccountLookup<'a>,
+    }
+
+    struct AccountWriteResult {
+        adapter_code: i32,
+        service_code: i32,
+        failed: Vec<i64>,
+    }
+
+    enum AccountMutationStatus {
+        Done,
+        Unexpected,
+        InvalidArgument,
+        CatalogError,
+        ReservedAccount,
+        SystemAccount,
+        EmptyRole,
+        AccountFailure,
+    }
+
+    struct AccountWarning {
+        message: Vec<u8>,
+    }
+
+    struct AccountMutationResult {
+        status: AccountMutationStatus,
+        service_code: i32,
+        detail: Vec<u8>,
+        warnings: Vec<AccountWarning>,
     }
 
     struct AccountLookup<'a> {
@@ -356,6 +428,23 @@ mod ffi {
         fn ddl_runtime_stopping(ctx: &DdlWaitAdapter) -> bool;
         fn pause_ddl_poll(interval_us: u64);
 
+        fn read_mutation_accounts(
+            ctx: &ObResolverParams,
+            accounts: &[MutationAccountInput<'_>],
+            mode: AccountMutationMode,
+        ) -> MutationAccountSnapshot;
+        fn create_roles(
+            ctx: &ObExecContext,
+            roles: &[AccountLookup<'_>],
+            if_not_exists: bool,
+        ) -> i32;
+        fn drop_accounts(
+            ctx: &ObExecContext,
+            accounts: &[AccountLookup<'_>],
+            role: bool,
+        ) -> AccountWriteResult;
+        fn rename_accounts(ctx: &ObExecContext, accounts: &[RenamePair<'_>]) -> AccountWriteResult;
+
         fn read_account_catalog(
             ctx: &ObResolverParams,
             accounts: &[AccountLookup<'_>],
@@ -430,6 +519,19 @@ mod ffi {
             mode: TaskWaitMode,
             retry_at_executor: bool,
         ) -> TaskWaitResult;
+
+        type AccountMutationBinding;
+        fn bind_account_mutation(
+            statement: &Node,
+            ctx: &ObResolverParams,
+            max_name_len: usize,
+        ) -> Box<AccountMutationBinding>;
+        fn status(self: &AccountMutationBinding) -> AccountMutationStatus;
+        fn catalog_error(self: &AccountMutationBinding) -> i32;
+        fn execute_account_mutation(
+            self: &AccountMutationBinding,
+            ctx: &ObExecContext,
+        ) -> AccountMutationResult;
 
         type AccountLockBinding;
         fn bind_account_lock(statement: &Node, ctx: &ObResolverParams) -> Box<AccountLockBinding>;
@@ -1193,6 +1295,191 @@ impl DatabaseBinding {
     }
 }
 
+struct AccountMutationBinding(Result<Option<AccountMutation>, account_management::BindError<i32>>);
+
+struct MutationCatalog<'a>(&'a ffi::ObResolverParams);
+
+fn account_lookup(principal: AccountPrincipal<'_>) -> ffi::AccountLookup<'_> {
+    match principal {
+        AccountPrincipal::Current => ffi::AccountLookup {
+            current: true,
+            name: &[],
+            host: &[],
+        },
+        AccountPrincipal::Named { name, host } => ffi::AccountLookup {
+            current: false,
+            name,
+            host: host.unwrap_or(account_lock::DEFAULT_HOST),
+        },
+    }
+}
+
+impl AccountMutationCatalog for MutationCatalog<'_> {
+    type Error = i32;
+
+    fn read_accounts(&mut self, syntax: &AccountMutationSyntax<'_>) -> AccountSnapshot<i32> {
+        let input: Vec<_> = syntax
+            .accounts
+            .iter()
+            .map(|input| ffi::MutationAccountInput {
+                account: account_lookup(input.principal),
+                string_form: input.string_form,
+            })
+            .collect();
+        let mode = match syntax.kind {
+            AccountMutationKind::CreateRole { .. } => ffi::AccountMutationMode::CreateRole,
+            AccountMutationKind::Drop { .. } => ffi::AccountMutationMode::Drop,
+            AccountMutationKind::Rename => ffi::AccountMutationMode::Rename,
+        };
+        let snapshot = ffi::read_mutation_accounts(self.0, &input, mode);
+        let accounts = snapshot
+            .accounts
+            .into_iter()
+            .map(|entry| {
+                use ffi::CatalogAccountKind as Kind;
+                let identity = service_result(entry.identity_code).map(|()| Account {
+                    name: entry.name.into_boxed_slice(),
+                    host: entry.host.into_boxed_slice(),
+                });
+                let catalog = service_result(entry.catalog_code).and(match entry.kind {
+                    Kind::Missing => Ok(CatalogAccount::Missing),
+                    Kind::Ordinary => Ok(CatalogAccount::Ordinary),
+                    Kind::Reserved => Ok(CatalogAccount::Reserved),
+                    Kind::System => Ok(CatalogAccount::System),
+                    Kind::Invalid => Ok(CatalogAccount::Invalid),
+                    _ => Err(ERR_UNEXPECTED),
+                });
+                AccountRecord {
+                    identity,
+                    reserved_restore_name: entry.reserved_restore_name,
+                    catalog,
+                }
+            })
+            .collect();
+        AccountSnapshot {
+            actor_is_system: snapshot.actor_is_system,
+            actor_is_valid: snapshot.actor_is_valid,
+            inner_session: snapshot.inner_session,
+            accounts,
+        }
+    }
+}
+
+fn bind_account_mutation(
+    statement: &Node,
+    ctx: &ffi::ObResolverParams,
+    max_name_len: usize,
+) -> Box<AccountMutationBinding> {
+    Box::new(AccountMutationBinding(AccountMutation::bind(
+        statement,
+        &mut MutationCatalog(ctx),
+        max_name_len,
+    )))
+}
+
+fn bound_account(account: &Account) -> ffi::AccountLookup<'_> {
+    ffi::AccountLookup {
+        current: false,
+        name: &account.name,
+        host: &account.host,
+    }
+}
+
+struct MutationService<'a>(&'a ffi::ObExecContext);
+
+impl AccountMutationService for MutationService<'_> {
+    type Error = i32;
+
+    fn create_roles(&mut self, roles: &[Account], if_not_exists: bool) -> Result<(), i32> {
+        let roles: Vec<_> = roles.iter().map(bound_account).collect();
+        service_result(ffi::create_roles(self.0, &roles, if_not_exists))
+    }
+
+    fn drop_accounts(
+        &mut self,
+        accounts: &[Account],
+        kind: DropKind,
+    ) -> Result<AccountWrite<i32>, i32> {
+        let input: Vec<_> = accounts.iter().map(bound_account).collect();
+        let result = ffi::drop_accounts(self.0, &input, matches!(kind, DropKind::Role));
+        service_result(result.adapter_code)?;
+        Ok(AccountWrite {
+            outcome: service_result(result.service_code),
+            failed: result.failed,
+        })
+    }
+
+    fn rename_accounts(&mut self, accounts: &[Rename]) -> Result<AccountWrite<i32>, i32> {
+        let input: Vec<_> = accounts
+            .iter()
+            .map(|pair| ffi::RenamePair {
+                source: bound_account(&pair.source),
+                destination: bound_account(&pair.destination),
+            })
+            .collect();
+        let result = ffi::rename_accounts(self.0, &input);
+        service_result(result.adapter_code)?;
+        Ok(AccountWrite {
+            outcome: service_result(result.service_code),
+            failed: result.failed,
+        })
+    }
+}
+
+impl AccountMutationBinding {
+    fn status(&self) -> ffi::AccountMutationStatus {
+        use account_management::BindError;
+        use ffi::AccountMutationStatus as Status;
+        match self.0 {
+            Ok(Some(_)) => Status::Done,
+            Ok(None) | Err(BindError::InvalidCatalog) => Status::Unexpected,
+            Err(BindError::InvalidArgument) => Status::InvalidArgument,
+            Err(BindError::Catalog(_)) => Status::CatalogError,
+            Err(BindError::ReservedAccount) => Status::ReservedAccount,
+            Err(BindError::SystemAccount) => Status::SystemAccount,
+            Err(BindError::EmptyRole) => Status::EmptyRole,
+        }
+    }
+
+    fn catalog_error(&self) -> i32 {
+        match self.0 {
+            Err(account_management::BindError::Catalog(code)) => code,
+            _ => ERR_UNEXPECTED,
+        }
+    }
+
+    fn execute_account_mutation(&self, ctx: &ffi::ObExecContext) -> ffi::AccountMutationResult {
+        use ffi::AccountMutationStatus as Status;
+        let mut result = ffi::AccountMutationResult {
+            status: Status::Unexpected,
+            service_code: 0,
+            detail: Vec::new(),
+            warnings: Vec::new(),
+        };
+        if let Ok(Some(command)) = &self.0 {
+            result.status = match command.execute(&mut MutationService(ctx)) {
+                Ok(warnings) => {
+                    result.warnings = warnings
+                        .into_iter()
+                        .map(|message| ffi::AccountWarning { message })
+                        .collect();
+                    Status::Done
+                }
+                Err(AccountMutationError::Service(code)) => {
+                    result.service_code = code;
+                    Status::CatalogError
+                }
+                Err(AccountMutationError::InvalidFailureIndex) => Status::InvalidArgument,
+                Err(AccountMutationError::Failed(message)) => {
+                    result.detail = message;
+                    Status::AccountFailure
+                }
+            };
+        }
+        result
+    }
+}
+
 struct AccountCatalogAdapter<'a>(&'a ffi::ObResolverParams);
 
 impl AccountCatalog for AccountCatalogAdapter<'_> {
@@ -1202,21 +1489,7 @@ impl AccountCatalog for AccountCatalogAdapter<'_> {
         &mut self,
         principals: &[AccountPrincipal<'_>],
     ) -> Result<AccountFacts<i32>, i32> {
-        let lookups: Vec<_> = principals
-            .iter()
-            .map(|principal| match *principal {
-                AccountPrincipal::Current => ffi::AccountLookup {
-                    current: true,
-                    name: &[],
-                    host: &[],
-                },
-                AccountPrincipal::Named { name, host } => ffi::AccountLookup {
-                    current: false,
-                    name,
-                    host: host.unwrap_or(account_lock::DEFAULT_HOST),
-                },
-            })
-            .collect();
+        let lookups: Vec<_> = principals.iter().copied().map(account_lookup).collect();
         let snapshot = ffi::read_account_catalog(self.0, &lookups);
         if snapshot.entries.len() != lookups.len() {
             return Err(ERR_UNEXPECTED);
@@ -1254,14 +1527,7 @@ impl AccountLockService for AccountLockAdapter<'_> {
         accounts: &[Account],
         locked: bool,
     ) -> Result<LockOutcome, Self::Error> {
-        let accounts: Vec<_> = accounts
-            .iter()
-            .map(|account| ffi::AccountLookup {
-                current: false,
-                name: &account.name,
-                host: &account.host,
-            })
-            .collect();
+        let accounts: Vec<_> = accounts.iter().map(bound_account).collect();
         let result = ffi::apply_account_lock(self.0, &accounts, locked);
         service_result(result.adapter_error)?;
         if result.all_failed {

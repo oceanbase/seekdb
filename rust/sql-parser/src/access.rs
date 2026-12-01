@@ -102,6 +102,16 @@ pub enum AccountPrincipal<'a> {
     },
 }
 
+fn account_principal(node: &Node) -> AccountPrincipal<'_> {
+    match account_kind(node) {
+        AccountKind::Current => AccountPrincipal::Current,
+        _ => AccountPrincipal::Named {
+            name: account_name(node),
+            host: account_has_host(node).then(|| account_host(node)),
+        },
+    }
+}
+
 pub struct AccountLockSyntax<'a> {
     pub locked: bool,
     accounts: &'a [Node],
@@ -109,13 +119,7 @@ pub struct AccountLockSyntax<'a> {
 
 impl AccountLockSyntax<'_> {
     pub fn accounts(&self) -> impl Iterator<Item = AccountPrincipal<'_>> {
-        self.accounts.iter().map(|node| match account_kind(node) {
-            AccountKind::Current => AccountPrincipal::Current,
-            _ => AccountPrincipal::Named {
-                name: account_name(node),
-                host: account_has_host(node).then(|| account_host(node)),
-            },
-        })
+        self.accounts.iter().map(account_principal)
     }
 }
 
@@ -125,6 +129,52 @@ impl Node {
             locked: self.value != 0,
             accounts: access_accounts(self),
         })
+    }
+}
+
+pub struct AccountMutationInput<'a> {
+    pub principal: AccountPrincipal<'a>,
+    pub string_form: bool,
+}
+
+pub enum AccountMutationKind {
+    CreateRole { if_not_exists: bool },
+    Drop { role: bool, if_exists: bool },
+    Rename,
+}
+
+pub struct AccountMutationSyntax<'a> {
+    pub kind: AccountMutationKind,
+    /// Rename inputs alternate between source and destination in statement order.
+    pub accounts: Vec<AccountMutationInput<'a>>,
+}
+
+impl Node {
+    pub fn account_mutation(&self) -> Option<AccountMutationSyntax<'_>> {
+        let input = |node| AccountMutationInput {
+            principal: account_principal(node),
+            string_form: account_name_form(node) == AccountNameForm::String,
+        };
+        let kind = match self.kind {
+            Kind::CreateRole => AccountMutationKind::CreateRole {
+                if_not_exists: access_options(self).if_not_exists,
+            },
+            Kind::DropUser | Kind::DropRole => AccountMutationKind::Drop {
+                role: self.kind == Kind::DropRole,
+                if_exists: access_options(self).if_exists,
+            },
+            Kind::RenameUser => AccountMutationKind::Rename,
+            _ => return None,
+        };
+        let accounts = match kind {
+            AccountMutationKind::Rename => account_renames(self)
+                .iter()
+                .flat_map(|node| [account_rename_source(node), account_rename_target(node)])
+                .map(input)
+                .collect(),
+            _ => access_accounts(self).iter().map(input).collect(),
+        };
+        Some(AccountMutationSyntax { kind, accounts })
     }
 }
 

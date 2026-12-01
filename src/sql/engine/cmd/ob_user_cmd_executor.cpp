@@ -21,9 +21,8 @@
 
 #include "lib/encrypt/ob_encrypted_helper.h"
 #include "sql/resolver/dcl/ob_create_user_stmt.h"
-#include "sql/resolver/dcl/ob_drop_user_stmt.h"
+#include "sql/resolver/dcl/account_management_stmt.h"
 #include "sql/resolver/dcl/account_lock_stmt.h"
-#include "sql/resolver/dcl/ob_rename_user_stmt.h"
 #include "sql/resolver/dcl/ob_alter_user_role_stmt.h"
 #include "sql/engine/ob_exec_context.h"
 #include "sql/syntax.h"
@@ -210,7 +209,7 @@ int ObCreateUserExecutor::create_user(
     ObSArray<ObString> failed_users;
     ObSArray<ObString> failed_hosts;
     if (OB_FAIL(userinfo_extract_user_name(arg.user_infos_, failed_index, failed_users, failed_hosts))) {
-    } else if (OB_FAIL(ObDropUserExecutor::build_fail_msg(failed_users, failed_hosts, fail_msg))) {
+    } else if (OB_FAIL(build_fail_msg(failed_users, failed_hosts, fail_msg))) {
     } else {
       ret = OB_CANNOT_USER;
       LOG_USER_ERROR(OB_CANNOT_USER, (int)strlen("CREATE USER"), "CREATE USER",
@@ -222,17 +221,7 @@ int ObCreateUserExecutor::create_user(
   return ret;
 }
 
-int ObDropUserExecutor::build_fail_msg_for_one(const ObString &user, const ObString &host,
-                                               common::ObSqlString &msg) {
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(msg.append_fmt("'%.*s'@'%.*s'",
-                                    user.length(), user.ptr(),
-                                    host.length(), host.ptr()))) {
-  }
-  return ret;
-}
-
-int ObDropUserExecutor::build_fail_msg(const common::ObIArray<common::ObString> &users,
+int ObCreateUserExecutor::build_fail_msg(const common::ObIArray<common::ObString> &users,
     const common::ObIArray<common::ObString> &hosts, common::ObSqlString &msg)
 {
   int ret = OB_SUCCESS;
@@ -245,7 +234,7 @@ int ObDropUserExecutor::build_fail_msg(const common::ObIArray<common::ObString> 
       if (OB_SUCC(ret)) {
         const ObString &user = users.at(i);
         const ObString &host = hosts.at(i);
-        if (OB_FAIL(build_fail_msg_for_one(user, host, msg))) {
+        if (OB_FAIL(msg.append_fmt("'%.*s'@'%.*s'", user.length(), user.ptr(), host.length(), host.ptr()))) {
         }
       }
     }
@@ -253,111 +242,164 @@ int ObDropUserExecutor::build_fail_msg(const common::ObIArray<common::ObString> 
   return ret;
 }
 
-int ObDropUserExecutor::string_array_index_extract(const common::ObIArray<common::ObString> &src_users,
-    const common::ObIArray<common::ObString> &src_hosts, const common::ObIArray<int64_t> &index,
-    common::ObIArray<common::ObString> &dst_users, common::ObIArray<common::ObString> &dst_hosts)
+namespace command
+{
+namespace
+{
+AccountWriteResult account_write_result(int adapter_code, int service_code,
+                                        const ObIArray<int64_t> &failed)
+{
+  AccountWriteResult result;
+  result.adapter_code = adapter_code;
+  result.service_code = service_code;
+  result.failed.reserve(failed.count());
+  for (int64_t i = 0; i < failed.count(); ++i) {
+    result.failed.push_back(failed.at(i));
+  }
+  return result;
+}
+
+} // namespace
+
+int32_t create_roles(const ObExecContext &ctx, rust::Slice<const AccountLookup> roles,
+    bool if_not_exists) noexcept
 {
   int ret = OB_SUCCESS;
-  dst_users.reset();
-  dst_hosts.reset();
-  int64_t in = 0;
-  for (int64_t i = 0; OB_SUCC(ret) && i < index.count(); ++i) {
-    in = index.at(i);
-    if (in >= src_users.count() || in < 0) {
-      ret = OB_INVALID_ARGUMENT;
-    } else if (OB_FAIL(dst_users.push_back(src_users.at(in)))) {
-    } else if (OB_FAIL(dst_hosts.push_back(src_hosts.at(in)))) {
+  if (ctx.get_my_session() == nullptr) {
+    ret = OB_ERR_UNEXPECTED;
+  } else {
+    ObCreateUserArg arg;
+    ObSArray<int64_t> failed;
+    arg.creator_id_ = ctx.get_my_session()->get_user_id();
+    arg.if_not_exist_ = if_not_exists;
+    arg.is_create_role_ = true;
+    for (const auto &role : roles) {
+      if (OB_FAIL(ret)) {
+        break;
+      }
+      ObUserInfo info;
+      info.set_type(OB_ROLE);
+      info.set_user_name(syntax_text(role.name));
+      info.set_host(syntax_text(role.host));
+      info.set_is_locked(true);
+      OZ(arg.user_infos_.push_back(info));
     }
+    OZ(share::local_ddl_serial_call([&] { return ctx.root_command_service().create_user(arg, failed); }));
   }
   return ret;
 }
 
-int ObDropUserExecutor::execute(ObExecContext &ctx, ObDropUserStmt &stmt)
+AccountWriteResult drop_accounts(const ObExecContext &ctx, rust::Slice<const AccountLookup> accounts,
+    bool role) noexcept
 {
   int ret = OB_SUCCESS;
-  ObSqlExecutorCtx *task_exec_ctx = NULL;
-  
-  const ObStrings *user_names = NULL;
+  int service_code = OB_SUCCESS;
+  ObDropUserArg arg;
+  ObSArray<int64_t> failed;
+  arg.is_role_ = role;
+  {
+    ObSchemaGetterGuard guard;
+    if (!role) {
+      OZ(GCTX.schema_service_->get_runtime_schema_guard(guard));
+    }
+    for (const auto &account : accounts) {
+      if (OB_FAIL(ret)) {
+        break;
+      }
+      const auto name = syntax_text(account.name);
+      const auto host = syntax_text(account.host);
+      OZ(arg.users_.push_back(name));
+      OZ(arg.hosts_.push_back(host));
+      if (OB_SUCC(ret) && !role) {
+        OZ(ObCreateUserExecutor::check_user_valid(guard, ctx.get_my_session()->get_user_priv_set(),
+            name, host, "DROP USER"));
+      }
+    }
+  }
+  if (OB_SUCC(ret)) {
+    if (!arg.is_valid() || accounts.empty()) {
+      ret = OB_INVALID_ARGUMENT;
+    } else {
+      service_code = share::local_ddl_serial_call([&] { return ctx.root_command_service().drop_user(arg, failed); });
+    }
+  }
+  return account_write_result(ret, service_code, failed);
+}
 
-  if (OB_ISNULL(GCTX.schema_service_)) {
+AccountWriteResult rename_accounts(const ObExecContext &ctx, rust::Slice<const RenamePair> accounts) noexcept
+{
+  int ret = OB_SUCCESS;
+  int service_code = OB_SUCCESS;
+  ObRenameUserArg arg;
+  ObSArray<int64_t> failed;
+  {
+    ObSchemaGetterGuard guard;
+    OZ(GCTX.schema_service_->get_runtime_schema_guard(guard));
+    for (const auto &pair : accounts) {
+      if (OB_FAIL(ret)) {
+        break;
+      }
+      const auto old_name = syntax_text(pair.source.name);
+      const auto old_host = syntax_text(pair.source.host);
+      const auto new_name = syntax_text(pair.destination.name);
+      const auto new_host = syntax_text(pair.destination.host);
+      OZ(arg.old_users_.push_back(old_name));
+      OZ(arg.old_hosts_.push_back(old_host));
+      OZ(arg.new_users_.push_back(new_name));
+      OZ(arg.new_hosts_.push_back(new_host));
+      OZ(ObCreateUserExecutor::check_user_valid(guard, ctx.get_my_session()->get_user_priv_set(),
+          old_name, old_host, "RENAME USER"));
+      OZ(ObCreateUserExecutor::check_user_valid(guard, ctx.get_my_session()->get_user_priv_set(),
+          new_name, new_host, "RENAME USER"));
+    }
+  }
+  if (OB_SUCC(ret)) {
+    if (!arg.is_valid() || accounts.empty()) {
+      ret = OB_INVALID_ARGUMENT;
+    } else {
+      service_code = share::local_ddl_serial_call([&] { return ctx.root_command_service().rename_user(arg, failed); });
+    }
+  }
+  return account_write_result(ret, service_code, failed);
+}
+} // namespace command
+
+int AccountManagementExecutor::execute(ObExecContext &ctx, AccountManagementStmt &stmt)
+{
+  int ret = OB_SUCCESS;
+  const bool check_definers = stmt.get_stmt_type() == stmt::T_DROP_USER || stmt.get_stmt_type() == stmt::T_RENAME_USER;
+  if (stmt.request() == nullptr
+      || (check_definers && (GCTX.schema_service_ == nullptr || ctx.get_my_session() == nullptr))) {
     ret = OB_ERR_UNEXPECTED;
-  } else if (OB_ISNULL(ctx.get_my_session())) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_ISNULL(user_names = stmt.get_users())) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (OB_UNLIKELY(user_names->count() % 2 != 0)) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (OB_ISNULL(task_exec_ctx = GET_SQL_EXECUTOR_CTX(ctx))) {
+  } else if (check_definers && GET_SQL_EXECUTOR_CTX(ctx) == nullptr) {
     ret = OB_NOT_INIT;
   } else {
-    ObString user_name;
-    ObString host_name;
-    ObDropUserArg &arg = static_cast<ObDropUserArg &>(stmt.get_ddl_arg());
-    
-    {
-      ObSchemaGetterGuard schema_guard;
-      if (OB_FAIL(GCTX.schema_service_->get_runtime_schema_guard(schema_guard))) {
-      }
-      for (int64_t i = 0; OB_SUCC(ret) && i < user_names->count(); i += 2) {
-        if (OB_FAIL(user_names->get_string(i, user_name))) {
-        } else if (OB_FAIL(user_names->get_string(i + 1, host_name))) {
-        } else if (OB_FAIL(arg.users_.push_back(user_name))) {
-        } else if (OB_FAIL(arg.hosts_.push_back(host_name))) {
-        } else if (OB_FAIL(ObCreateUserExecutor::check_user_valid(schema_guard, ctx.get_my_session()->get_user_priv_set(),
-                                                                  user_name, host_name, "DROP USER"))) {
+    const auto result = stmt.request()->execute_account_mutation(ctx);
+    switch (result.status) {
+      case command::AccountMutationStatus::Done:
+        for (const auto &warning : result.warnings) {
+          const auto message = syntax_text(warning.message);
+          LOG_USER_WARN(OB_CANNOT_USER_IF_EXISTS, message.length(), message.ptr());
         }
+        break;
+      case command::AccountMutationStatus::CatalogError:
+        ret = result.service_code;
+        break;
+      case command::AccountMutationStatus::InvalidArgument:
+        ret = OB_INVALID_ARGUMENT;
+        break;
+      case command::AccountMutationStatus::AccountFailure: {
+        const char *operation = stmt.get_stmt_type() == stmt::T_DROP_ROLE ? "DROP ROLE"
+            : stmt.get_stmt_type() == stmt::T_DROP_USER ? "DROP USER" : "RENAME USER";
+        const auto message = syntax_text(result.detail);
+        ret = OB_CANNOT_USER;
+        LOG_USER_ERROR(OB_CANNOT_USER, static_cast<int>(strlen(operation)), operation,
+            message.length(), message.ptr());
+        break;
       }
-    }
-    if (OB_SUCC(ret)) {
-      if (OB_FAIL(drop_user(arg, stmt.get_if_exists(), ctx.root_command_service()))) {
-      } else {
-        //do nothing
-      }
-    }
-  }
-  return ret;
-}
-
-int ObDropUserExecutor::drop_user(const obcall::ObDropUserArg &arg,
-                                  bool if_exist_stmt,
-                                  query::ObIRootCommandService &root_commands)
-{
-  int ret = OB_SUCCESS;
-  if (OB_UNLIKELY(!arg.is_valid())) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (OB_UNLIKELY(arg.users_.count() < 1)) {
-    ret = OB_INVALID_ARGUMENT;
-  } else {
-    ObSArray<int64_t> failed_index;
-    ObSqlString fail_msg;
-    if (OB_FAIL(share::local_ddl_serial_call([&]{ return root_commands.drop_user(arg, failed_index); }))) {
-    }
-    if (0 != failed_index.count()) {
-      ObSArray<ObString> failed_users;
-      ObSArray<ObString> failed_hosts;
-      if (OB_FAIL(ObDropUserExecutor::string_array_index_extract(arg.users_, arg.hosts_,
-                                                                 failed_index, failed_users,
-                                                                 failed_hosts))) {
-      } else if (if_exist_stmt) {
-        if (OB_UNLIKELY(failed_users.count() < 1) || OB_UNLIKELY(failed_users.count() != failed_users.count())) {
-          ret = OB_INVALID_ARGUMENT;
-        } else {
-          for (int i = 0; OB_SUCC(ret) && i < failed_users.count(); ++i) {
-            ObSqlString fail_msg_one;
-            if (OB_FAIL(ObDropUserExecutor::build_fail_msg_for_one(failed_users.at(i), failed_hosts.at(i), fail_msg_one))) {
-            } else {
-              LOG_USER_WARN(OB_CANNOT_USER_IF_EXISTS, (int)fail_msg_one.length(), fail_msg_one.ptr());
-            }
-          }
-        }
-      } else if (!if_exist_stmt) {
-        if (OB_FAIL(ObDropUserExecutor::build_fail_msg(failed_users, failed_hosts, fail_msg))) {
-        } else {
-          const char *ERR_CMD = (arg.is_role_) ? "DROP ROLE" : "DROP USER";
-          ret = OB_CANNOT_USER;
-          LOG_USER_ERROR(OB_CANNOT_USER, (int)strlen(ERR_CMD), ERR_CMD, (int)fail_msg.length(), fail_msg.ptr());
-        }
-      }
+      default:
+        ret = OB_ERR_UNEXPECTED;
+        break;
     }
   }
   return ret;
@@ -510,97 +552,6 @@ int ObAlterUserRoleExecutor::execute(ObExecContext &ctx, ObAlterUserRoleStmt &st
     }
   } else {
     ret = OB_ERR_UNEXPECTED;
-  }
-  return ret;
-}
-
-int ObRenameUserExecutor::execute(ObExecContext &ctx, ObRenameUserStmt &stmt)
-{
-  int ret = OB_SUCCESS;
-  ObSqlExecutorCtx *task_exec_ctx = NULL;
-  
-  const ObStrings *rename_infos = NULL;
-  if (OB_ISNULL(GCTX.schema_service_)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_ISNULL(ctx.get_my_session())) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_ISNULL(rename_infos = stmt.get_rename_infos())) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (rename_infos->count() < 1) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (rename_infos->count() % 4 != 0) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (OB_ISNULL(task_exec_ctx = GET_SQL_EXECUTOR_CTX(ctx))) {
-    ret = OB_NOT_INIT;
-  } else {
-    ObString old_username;
-    ObString old_hostname;
-    ObString new_username;
-    ObString new_hostname;
-    ObRenameUserArg &arg = static_cast<ObRenameUserArg &>(stmt.get_ddl_arg());
-    
-    {
-      ObSchemaGetterGuard schema_guard;
-      if (OB_FAIL(GCTX.schema_service_->get_runtime_schema_guard(schema_guard))) {
-      }
-      //rename_infos arr contains old names and new names in pairs, so step is 2
-      for (int64_t i = 0; OB_SUCC(ret) && i < rename_infos->count(); i += 4) {
-        if (OB_FAIL(rename_infos->get_string(i, old_username))) {
-        } else if (OB_FAIL(rename_infos->get_string(i + 1, old_hostname))) {
-        } else if (OB_FAIL(rename_infos->get_string(i + 2, new_username))) {
-        } else if (OB_FAIL(rename_infos->get_string(i + 3, new_hostname))) {
-        } else if (OB_FAIL(arg.old_users_.push_back(old_username))) {
-        } else if (OB_FAIL(arg.old_hosts_.push_back(old_hostname))) {
-        } else if (OB_FAIL(arg.new_users_.push_back(new_username))) {
-        } else if (OB_FAIL(arg.new_hosts_.push_back(new_hostname))) {
-        } else if (OB_FAIL(ObCreateUserExecutor::check_user_valid(schema_guard, ctx.get_my_session()->get_user_priv_set(),
-                                                                  old_username, old_hostname, "RENAME USER"))) {
-        } else if (OB_FAIL(ObCreateUserExecutor::check_user_valid(schema_guard, ctx.get_my_session()->get_user_priv_set(),
-                                                                  new_username, new_hostname, "RENAME USER"))) {
-        }
-      }
-    }
-    if (OB_SUCC(ret)) {
-      if (OB_FAIL(rename_user(arg, ctx.root_command_service()))) {
-      }
-    }
-  }
-  return ret;
-}
-
-int ObRenameUserExecutor::rename_user(
-    const obcall::ObRenameUserArg &arg,
-    query::ObIRootCommandService &root_commands)
-{
-  int ret = OB_SUCCESS;
-  if (OB_UNLIKELY(!arg.is_valid())) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (OB_UNLIKELY(arg.old_users_.count() < 1)) {
-    ret = OB_INVALID_ARGUMENT;
-  } else {
-    ObSArray<int64_t> failed_index;
-    ObSqlString fail_msg;
-    if (OB_FAIL(share::local_ddl_serial_call([&]{ return root_commands.rename_user(arg, failed_index); }))) {
-      if (OB_FAIL(ObDropUserExecutor::build_fail_msg(arg.old_users_, arg.old_hosts_, fail_msg))) {
-      } else {
-        ret = OB_CANNOT_USER;
-        LOG_USER_ERROR(OB_CANNOT_USER, (int)strlen("RENAME USER"), "RENAME USER", (int)fail_msg.length(), fail_msg.ptr());
-      }
-    } else if (0 != failed_index.count()) {
-      ObSArray<ObString> failed_users;
-      ObSArray<ObString> failed_hosts;
-      if (OB_FAIL(ObDropUserExecutor::string_array_index_extract(
-          arg.old_users_, arg.old_hosts_, failed_index, failed_users, failed_hosts))) {
-      } else {
-        if (OB_FAIL(ObDropUserExecutor::build_fail_msg(failed_users, failed_hosts, fail_msg))) {
-        } else {
-          ret = OB_CANNOT_USER;
-          LOG_USER_ERROR(OB_CANNOT_USER, (int)strlen("RENAME USER"), "RENAME USER", (int)fail_msg.length(), fail_msg.ptr());
-        }
-      }
-    } else {
-      //Rename user completely success
-    }
   }
   return ret;
 }

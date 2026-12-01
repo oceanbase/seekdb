@@ -13,6 +13,7 @@
 // limitations under the License.
 
 pub mod account_lock;
+pub mod account_management;
 mod bridge;
 pub mod database;
 pub mod database_definition;

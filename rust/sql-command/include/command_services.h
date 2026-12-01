@@ -40,7 +40,20 @@ bool request_ddl_cancel(const DdlWaitAdapter &ctx) noexcept;
 bool ddl_runtime_stopping(const DdlWaitAdapter &ctx) noexcept;
 void pause_ddl_poll(uint64_t interval_us) noexcept;
 
+enum class AccountMutationMode : uint8_t;
+struct MutationAccountInput;
+struct MutationAccountSnapshot;
+struct AccountWriteResult;
+struct RenamePair;
 struct AccountLookup;
+MutationAccountSnapshot read_mutation_accounts(const ObResolverParams &ctx,
+    rust::Slice<const MutationAccountInput> accounts, AccountMutationMode mode) noexcept;
+int32_t create_roles(const ObExecContext &ctx, rust::Slice<const AccountLookup> roles,
+    bool if_not_exists) noexcept;
+AccountWriteResult drop_accounts(const ObExecContext &ctx, rust::Slice<const AccountLookup> accounts,
+    bool role) noexcept;
+AccountWriteResult rename_accounts(const ObExecContext &ctx, rust::Slice<const RenamePair> accounts) noexcept;
+
 struct AccountCatalogSnapshot;
 struct AccountUpdateResult;
 

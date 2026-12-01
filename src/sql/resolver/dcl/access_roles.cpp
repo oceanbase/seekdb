@@ -18,8 +18,6 @@
 
 #include "sql/resolver/dcl/access_control_common.h"
 #include "sql/resolver/dcl/ob_alter_user_role_stmt.h"
-#include "sql/resolver/dcl/ob_create_role_stmt.h"
-#include "sql/resolver/dcl/ob_drop_role_stmt.h"
 #include "sql/resolver/dcl/ob_grant_stmt.h"
 #include "sql/resolver/dcl/ob_revoke_stmt.h"
 #include "sql/engine/ob_exec_context.h"
@@ -30,53 +28,6 @@ using namespace common;
 using namespace share::schema;
 namespace
 {
-int resolve_create_role(const peg::Node &node, ObResolverParams &params, ObStmt *&stmt)
-{
-  int ret = OB_SUCCESS;
-  ObCreateRoleStmt *created = nullptr;
-  OZ (create_resolved_statement(params, created));
-  if (OB_SUCC(ret)) {
-    if (peg::access_options(node).if_not_exists) { created->set_if_not_exists(); }
-    OZ (created->get_user_names().reserve(peg::access_accounts(node).size()));
-    OZ (created->get_host_names().reserve(peg::access_accounts(node).size()));
-    for (const auto &account : peg::access_accounts(node)) {
-      if (OB_FAIL(ret)) { break; }
-      ObString name;
-      ObString host;
-      OZ (resolve_role_account(account, params, name, host));
-      name = name.trim_space_only();
-      if (OB_SUCC(ret) && name.empty()) {
-        ret = OB_CANNOT_USER;
-        LOG_USER_ERROR(OB_CANNOT_USER, 11, "CREATE ROLE", 14, "anonymous user");
-      }
-      OZ (created->get_user_names().push_back(name));
-      OZ (created->get_host_names().push_back(host));
-    }
-  }
-  if (OB_SUCC(ret)) { stmt = created; }
-  return ret;
-}
-
-int resolve_drop_role(const peg::Node &node, ObResolverParams &params, ObStmt *&stmt)
-{
-  int ret = OB_SUCCESS;
-  ObDropRoleStmt *dropped = nullptr;
-  OZ (create_resolved_statement(params, dropped));
-  if (OB_SUCC(ret)) {
-    if (peg::access_options(node).if_exists) { dropped->set_if_exists(); }
-    for (const auto &account : peg::access_accounts(node)) {
-      if (OB_FAIL(ret)) { break; }
-      ObString name;
-      ObString host;
-      OZ (resolve_dropped_account(account, params, false, name, host));
-      OZ (dropped->get_user_names().push_back(name));
-      OZ (dropped->get_host_names().push_back(host));
-    }
-  }
-  if (OB_SUCC(ret)) { stmt = dropped; }
-  return ret;
-}
-
 int role_sql_context(ObResolverParams &params, ObSqlCtx *&context)
 {
   int ret = OB_SUCCESS;
@@ -375,8 +326,6 @@ int resolve_roles(const peg::Node &node, ObResolverParams &params, ObStmt *&stmt
 {
   int ret = OB_SUCCESS;
   switch (node.kind()) {
-    case peg::NodeKind::CreateRole: ret = resolve_create_role(node, params, stmt); break;
-    case peg::NodeKind::DropRole: ret = resolve_drop_role(node, params, stmt); break;
     case peg::NodeKind::GrantRole: ret = resolve_grant_roles(node, params, stmt); break;
     case peg::NodeKind::RevokeRole: ret = resolve_revoke_roles(node, params, stmt); break;
     case peg::NodeKind::SetRole:

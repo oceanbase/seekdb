@@ -42,14 +42,11 @@
 #include "sql/resolver/ddl/ob_purge_stmt.h"
 #include "sql/resolver/ddl/ob_lock_table_stmt.h"
 #include "sql/resolver/dcl/ob_create_user_stmt.h"
-#include "sql/resolver/dcl/ob_drop_user_stmt.h"
-#include "sql/resolver/dcl/ob_rename_user_stmt.h"
+#include "sql/resolver/dcl/account_management_stmt.h"
 #include "sql/resolver/dcl/account_lock_stmt.h"
 #include "sql/resolver/dcl/ob_set_password_stmt.h"
 #include "sql/resolver/dcl/ob_grant_stmt.h"
 #include "sql/resolver/dcl/ob_revoke_stmt.h"
-#include "sql/resolver/dcl/ob_create_role_stmt.h"
-#include "sql/resolver/dcl/ob_drop_role_stmt.h"
 #include "sql/resolver/dcl/ob_alter_user_role_stmt.h"
 #include "sql/resolver/tcl/ob_start_trans_stmt.h"
 #include "sql/resolver/tcl/ob_end_trans_stmt.h"
@@ -85,7 +82,6 @@
 #include "sql/engine/cmd/ob_trigger_executor.h"
 #include "sql/engine/cmd/ob_analyze_executor.h"
 #include "sql/engine/cmd/ob_load_data_executor.h"
-#include "sql/engine/cmd/ob_role_cmd_executor.h"
 #include "sql/engine/cmd/ob_get_diagnostics_executor.h"
 #include "sql/engine/cmd/ob_lock_table_executor.h"
 #include "sql/engine/prepare/ob_prepare_executor.h"
@@ -294,12 +290,11 @@ int ObCmdExecutor::execute(ObExecContext &ctx, ObICmd &cmd)
         break;
       }
 
-      case stmt::T_DROP_USER: {
-        DEFINE_EXECUTE_CMD(ObDropUserStmt, ObDropUserExecutor);
-        break;
-      }
-      case stmt::T_RENAME_USER: {
-        DEFINE_EXECUTE_CMD(ObRenameUserStmt, ObRenameUserExecutor);
+      case stmt::T_DROP_USER:
+      case stmt::T_RENAME_USER:
+      case stmt::T_CREATE_ROLE:
+      case stmt::T_DROP_ROLE: {
+        DEFINE_EXECUTE_CMD(AccountManagementStmt, AccountManagementExecutor);
         break;
       }
       case stmt::T_SET_PASSWORD: {
@@ -455,14 +450,6 @@ int ObCmdExecutor::execute(ObExecContext &ctx, ObICmd &cmd)
       case stmt::T_SET_TABLE_COMMENT:
       case stmt::T_SET_COLUMN_COMMENT: {
         DEFINE_EXECUTE_CMD(ObAlterTableStmt, ObAlterTableExecutor);
-        break;
-      }
-      case stmt::T_CREATE_ROLE: {
-        DEFINE_EXECUTE_CMD(ObCreateRoleStmt, ObCreateRoleExecutor);
-        break;
-      }
-      case stmt::T_DROP_ROLE: {
-        DEFINE_EXECUTE_CMD(ObDropRoleStmt, ObDropRoleExecutor);
         break;
       }
       case stmt::T_ALTER_SYSTEM_RESET_PARAMETER: {

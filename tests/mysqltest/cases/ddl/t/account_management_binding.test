@@ -1,0 +1,35 @@
+CREATE ROLE '  managed_role  ', 'second_role'@'localhost';
+CREATE ROLE IF NOT EXISTS managed_role;
+--error 1396
+CREATE ROLE '    ';
+CREATE USER managed_old IDENTIFIED BY 'test_password';
+CREATE USER managed_taken IDENTIFIED BY 'test_password';
+CREATE USER managed_actor IDENTIFIED BY 'test_password';
+GRANT SELECT ON test.* TO managed_old;
+connect (limited, localhost, managed_actor, test_password, information_schema, $MASTER_MYPORT);
+--error 1227
+CREATE ROLE forbidden_role;
+--error 1227
+DROP USER managed_old;
+--error 1227
+RENAME USER managed_old TO forbidden_rename;
+disconnect limited;
+connection default;
+
+--error 1396
+RENAME USER managed_old TO managed_taken, managed_actor TO managed_new;
+SELECT User, Host FROM mysql.user WHERE User IN ('managed_old', 'managed_taken', 'managed_actor', 'managed_new') ORDER BY User, Host;
+RENAME USER managed_old TO managed_renamed;
+SHOW GRANTS FOR managed_renamed;
+connect (renamed, localhost, managed_renamed, test_password, test, $MASTER_MYPORT);
+SELECT CURRENT_USER();
+disconnect renamed;
+connection default;
+
+DROP USER IF EXISTS missing_drop_user, managed_new;
+SHOW WARNINGS;
+--error 1396
+DROP ROLE managed_role, missing_drop_role;
+SELECT User, Host FROM mysql.user WHERE User IN ('managed_role', 'second_role') ORDER BY User, Host;
+DROP ROLE managed_role, 'second_role'@'localhost';
+DROP USER managed_renamed, managed_taken;

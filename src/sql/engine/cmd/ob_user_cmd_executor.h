@@ -27,7 +27,6 @@ namespace obcall
 {
 struct ObCreateUserArg;
 struct ObLockUserArg;
-struct ObRenameUserArg;
 struct ObDropUserArg;
 }
 namespace query
@@ -38,7 +37,6 @@ namespace sql
 {
 class ObExecContext;
 class ObCreateUserStmt;
-class ObDropUserExecutor;
 class ObCreateUserExecutor
 {
 public:
@@ -61,37 +59,20 @@ public:
                               const common::ObString &host_name,
                               const common::ObString &opreation_name);
 private:
+  static int build_fail_msg(const common::ObIArray<common::ObString> &users,
+                            const common::ObIArray<common::ObString> &hosts,
+                            common::ObSqlString &msg);
   int create_user(const obcall::ObCreateUserArg &arg,
                   query::ObIRootCommandService &root_commands) const;
 private:
   DISALLOW_COPY_AND_ASSIGN(ObCreateUserExecutor);
 };
 
-class ObDropUserStmt;
-class ObDropUserExecutor
+class AccountManagementStmt;
+class AccountManagementExecutor
 {
 public:
-  ObDropUserExecutor() {}
-  virtual ~ObDropUserExecutor() {}
-  static int build_fail_msg(const common::ObIArray<common::ObString> &users,
-                            const common::ObIArray<common::ObString> &hosts,
-                            common::ObSqlString &msg);
-  static int string_array_index_extract(const common::ObIArray<common::ObString> &src_users,
-                                        const common::ObIArray<common::ObString> &src_hosts,
-                                        const common::ObIArray<int64_t> &index,
-                                        common::ObIArray<common::ObString> &dst_users,
-                                        common::ObIArray<common::ObString> &dst_hosts);
-
-  static int build_fail_msg_for_one(const ObString &user, 
-                                    const ObString &host, 
-                                    common::ObSqlString &msg);
-  static int drop_user(const obcall::ObDropUserArg &arg,
-                       bool if_exists,
-                       query::ObIRootCommandService &root_commands);
-  int execute(ObExecContext &ctx, ObDropUserStmt &stmt);
-
-private:
-  DISALLOW_COPY_AND_ASSIGN(ObDropUserExecutor);
+  int execute(ObExecContext &ctx, AccountManagementStmt &stmt);
 };
 
 class AccountLockStmt;
@@ -114,19 +95,6 @@ public:
   DISALLOW_COPY_AND_ASSIGN(ObAlterUserRoleExecutor);
 };
 
-class ObRenameUserStmt;
-class ObRenameUserExecutor
-{
-public:
-  ObRenameUserExecutor() {}
-  virtual ~ObRenameUserExecutor() {}
-  int execute(ObExecContext &ctx, ObRenameUserStmt &stmt);
-
-private:
-  int rename_user(const obcall::ObRenameUserArg &arg,
-                  query::ObIRootCommandService &root_commands);
-  DISALLOW_COPY_AND_ASSIGN(ObRenameUserExecutor);
-};
 
 }
 }

@@ -1,0 +1,45 @@
+CREATE ROLE '  managed_role  ', 'second_role'@'localhost';
+CREATE ROLE IF NOT EXISTS managed_role;
+Warnings:
+Note	3163	Authorization ID 'managed_role'@'%' already exists
+CREATE ROLE '    ';
+ERROR HY000: Operation CREATE ROLE failed for anonymous user
+CREATE USER managed_old IDENTIFIED BY 'test_password';
+CREATE USER managed_taken IDENTIFIED BY 'test_password';
+CREATE USER managed_actor IDENTIFIED BY 'test_password';
+GRANT SELECT ON test.* TO managed_old;
+CREATE ROLE forbidden_role;
+ERROR 42501: Access denied; you need (at least one of) the CREATE USER or CREATE ROLE privilege(s) for this operation
+DROP USER managed_old;
+ERROR 42501: Access denied; you need (at least one of) the CREATE USER privilege(s) for this operation
+RENAME USER managed_old TO forbidden_rename;
+ERROR 42501: Access denied; you need (at least one of) the CREATE USER privilege(s) for this operation
+RENAME USER managed_old TO managed_taken, managed_actor TO managed_new;
+ERROR HY000: Operation RENAME USER failed for 'managed_old'@'%'
+SELECT User, Host FROM mysql.user WHERE User IN ('managed_old', 'managed_taken', 'managed_actor', 'managed_new') ORDER BY User, Host;
+User	Host
+managed_new	%
+managed_old	%
+managed_taken	%
+RENAME USER managed_old TO managed_renamed;
+SHOW GRANTS FOR managed_renamed;
+Grants for managed_renamed@%
+GRANT USAGE ON *.* TO 'managed_renamed'
+GRANT SELECT ON `test`.* TO 'managed_renamed'
+SELECT CURRENT_USER();
+CURRENT_USER()
+managed_renamed@%
+DROP USER IF EXISTS missing_drop_user, managed_new;
+Warnings:
+Warning	3162	User 'missing_drop_user'@'%' does not exist
+SHOW WARNINGS;
+Level	Code	Message
+Warning	3162	User 'missing_drop_user'@'%' does not exist
+DROP ROLE managed_role, missing_drop_role;
+ERROR HY000: Operation DROP ROLE failed for 'missing_drop_role'@'%'
+SELECT User, Host FROM mysql.user WHERE User IN ('managed_role', 'second_role') ORDER BY User, Host;
+User	Host
+managed_role	%
+second_role	localhost
+DROP ROLE managed_role, 'second_role'@'localhost';
+DROP USER managed_renamed, managed_taken;

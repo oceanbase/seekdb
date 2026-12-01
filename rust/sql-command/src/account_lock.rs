@@ -153,7 +153,7 @@ impl AccountLock {
     }
 }
 
-fn append_account(message: &mut Vec<u8>, account: &Account) {
+pub(crate) fn append_account(message: &mut Vec<u8>, account: &Account) {
     if !message.is_empty() {
         message.push(b',');
     }
