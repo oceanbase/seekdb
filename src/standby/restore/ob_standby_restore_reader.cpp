@@ -462,7 +462,7 @@ int ObCopyMacroBlockObProducer::prefetch_()
 
       if (OB_FAIL(get_read_info_(macro_meta, read_info))) {
         LOG_WARN("failed to build macro block read info", K(ret), K(macro_meta));
-      } else if (OB_FAIL(copy_macro_block_handle_[handle_idx_].read_handle_.async_read(read_info))) {
+      } else if (OB_FAIL(copy_macro_block_handle_[handle_idx_].read_handle_.async_read(sstable_->block_file(), read_info))) {
         STORAGE_LOG(ERROR, "Fail to async read block, ", K(ret), K(read_info), K(macro_meta));
       }
     }
