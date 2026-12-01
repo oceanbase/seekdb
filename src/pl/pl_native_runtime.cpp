@@ -306,11 +306,10 @@ int write_scalar(const runtime::Scalar &value, const ObObjMeta &meta, ObIAllocat
   return ret;
 }
 
-int invoke_routine(ObPLExecCtx &ctx, const NativeCall &routine, ParamStore &args, ParamStore &outputs)
+int call_with_arguments(ObPLExecCtx &ctx, const NativeCall &routine, ParamStore &args, ParamStore &outputs)
 {
   int ret = OB_SUCCESS;
   ObSEArray<ObObjParam *, 4> argv;
-  ob_reset_tsi_warning_buffer();
   for (int64_t i = 0; OB_SUCC(ret) && i < args.count(); ++i) {
     OZ (argv.push_back(&args.at(i)));
   }
@@ -389,6 +388,30 @@ private:
   const int64_t initial_count_;
   ObSEArray<ObObjParam, 4> original_;
 };
+
+int invoke_routine(ObPLExecCtx &ctx, const NativeCall &routine, ParamStore &bindings,
+                   ObIAllocator &allocator, ParamStore &outputs)
+{
+  ob_reset_tsi_warning_buffer();
+  if (routine.sql_arguments_.empty()) {
+    return call_with_arguments(ctx, routine, bindings, outputs);
+  }
+  int ret = OB_SUCCESS;
+  ParamStore arguments{ObWrapperAllocator(allocator)};
+  {
+    ScalarBindings inputs(*ctx.params_, routine.sql_input_slots_);
+    OZ (inputs.install(bindings));
+    for (const int64_t expression : routine.sql_arguments_) {
+      ObObjParam value;
+      if (expression != OB_INVALID_INDEX) {
+        OZ (ObSPIService::spi_calc_expr_at_idx(&ctx, expression, OB_INVALID_INDEX, &value));
+      }
+      OZ (arguments.push_back(value));
+    }
+  }
+  OZ (call_with_arguments(ctx, routine, arguments, outputs));
+  return ret;
+}
 
 int evaluate_sql_scalar(ObPLExecCtx &ctx, const NativeSqlScalar &request, const ParamStore &bindings,
                         ObObjParam &value)
@@ -837,7 +860,7 @@ int ObPLExecState::execute_native(bool &used)
           }
         } else {
           if (const auto *call = std::get_if<NativeCall>(&command.operation_); call != nullptr) {
-            code = invoke_routine(ctx, *call, bindings, values);
+            code = invoke_routine(ctx, *call, bindings, bind_allocator, values);
           } else if (const auto *interface = std::get_if<NativeInterface>(&command.operation_); interface != nullptr) {
             code = invoke_interface(ctx, *interface, bindings, bind_allocator, values);
           } else if (const auto *assignment = std::get_if<NativeSessionAssignment>(&command.operation_);

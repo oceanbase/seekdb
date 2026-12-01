@@ -1,0 +1,39 @@
+--disable_query_log
+SET @old_creators = @@global.log_bin_trust_function_creators;
+SET GLOBAL log_bin_trust_function_creators = 1;
+DELIMITER //;
+CREATE FUNCTION source_value(value_in BIGINT) RETURNS BIGINT
+BEGIN
+  SIGNAL SQLSTATE '01000' SET MYSQL_ERRNO = 33021, MESSAGE_TEXT = 'argument warning';
+  RETURN value_in * 2;
+END//
+CREATE PROCEDURE combine_values(IN left_value BIGINT, IN right_value BIGINT, OUT total BIGINT)
+BEGIN
+  SET total = left_value + right_value;
+END//
+CREATE PROCEDURE use_arguments(IN source BIGINT, OUT result BIGINT, OUT caught BIGINT)
+BEGIN
+  DECLARE CONTINUE HANDLER FOR 33021 SET caught = result;
+  SET caught = -1;
+  CALL combine_values(source_value(source), source + 1, result);
+  SET result = result + 100;
+END//
+CREATE PROCEDURE use_native_arguments(IN source BIGINT, OUT result BIGINT)
+BEGIN
+  CALL combine_values(source + 1, source * 2, result);
+END//
+DELIMITER ;//
+--enable_query_log
+CALL use_arguments(12, @result, @caught);
+SELECT @result, @caught;
+CALL use_native_arguments(12, @result);
+SELECT @result;
+--error 1690
+CALL use_native_arguments(9223372036854775807, @result);
+--disable_query_log
+DROP PROCEDURE use_arguments;
+DROP PROCEDURE use_native_arguments;
+DROP PROCEDURE combine_values;
+DROP FUNCTION source_value;
+SET GLOBAL log_bin_trust_function_creators = @old_creators;
+--enable_query_log

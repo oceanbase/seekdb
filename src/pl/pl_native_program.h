@@ -62,6 +62,8 @@ struct NativeCall
   uint64_t package_id_;
   uint64_t routine_id_;
   std::vector<Output> outputs_;
+  std::vector<int64_t> sql_arguments_;
+  std::vector<size_t> sql_input_slots_;
 };
 
 struct NativeInterface

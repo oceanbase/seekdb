@@ -1,0 +1,10 @@
+CALL use_arguments(12, @result, @caught);
+SELECT @result, @caught;
+@result	@caught
+137	37
+CALL use_native_arguments(12, @result);
+SELECT @result;
+@result
+37
+CALL use_native_arguments(9223372036854775807, @result);
+ERROR 22003: BIGINT value is out of range in ''(9223372036854775807 + 1)''

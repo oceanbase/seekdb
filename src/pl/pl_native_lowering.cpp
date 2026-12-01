@@ -159,9 +159,11 @@ public:
       return nullptr;
     }
     const bool uses_sql_expressions = std::any_of(commands_.begin(), commands_.end(), [](const NativeCommand &command) {
+      const auto *call = std::get_if<NativeCall>(&command.operation_);
       const auto *assignment = std::get_if<NativeSessionAssignment>(&command.operation_);
       return std::holds_alternative<NativeSqlScalar>(command.operation_)
           || std::holds_alternative<NativeDynamicSql>(command.operation_)
+          || (call != nullptr && !call->sql_arguments_.empty())
           || (assignment != nullptr && assignment->sql_value_.has_value());
     });
     return OB_NEWx(NativeRoutine, (&allocator), std::move(program), std::move(outputs), std::move(commands_),
@@ -1060,9 +1062,12 @@ private:
     if (!statement.get_subprogram_path().empty() || statement.get_is_object_udf() || commands_.size() >= UINT32_MAX) {
       return false;
     }
-    NativeCommand command{NativeCall{statement.get_package_id(), static_cast<uint64_t>(statement.get_proc_id()), {}}, {}};
+    NativeCommand command{
+        NativeCall{statement.get_package_id(), static_cast<uint64_t>(statement.get_proc_id()), {}, {}, {}}, {}};
     auto &call = std::get<NativeCall>(command.operation_);
     runtime::StatementSpec spec{};
+    bool native_arguments = true;
+    bool reset_before_binding = false;
     for (int64_t index = 0; index < statement.get_params().count(); ++index) {
       if (statement.is_pure_out(index)) {
         runtime::ExpressionSpec empty{};
@@ -1073,9 +1078,8 @@ private:
         command.bind_types_.emplace_back();
       } else {
         const ObRawExpr *expr = statement.get_param_expr(index);
-        if (!safe_call_input(expr) || !bind(expr, command, spec)) {
-          return false;
-        }
+        reset_before_binding |= !safe_call_input(expr);
+        native_arguments &= bind(expr, command, spec);
       }
       if (statement.is_out(index)) {
         const int64_t slot = statement.get_out_index(index);
@@ -1085,6 +1089,30 @@ private:
         spec.outputs.push_back(static_cast<size_t>(slot));
         call.outputs_.push_back({index, slot});
       }
+    }
+    if (!native_arguments) {
+      if (trigger_body_) {
+        return false;
+      }
+      spec.bindings.clear();
+      command.bind_types_.clear();
+      bool requires_sql = false;
+      for (int64_t index = 0; index < statement.get_params().count(); ++index) {
+        if (statement.is_pure_out(index)) {
+          call.sql_arguments_.push_back(OB_INVALID_INDEX);
+        } else {
+          if (!bind_sql_scalar_inputs(statement.get_param_expr(index), command, spec, call.sql_input_slots_,
+                                      requires_sql, 0)) {
+            return false;
+          }
+          call.sql_arguments_.push_back(statement.get_param(index));
+        }
+      }
+      if (!requires_sql) {
+        return false;
+      }
+    } else if (reset_before_binding) {
+      emit(StatementOp::ClearDiagnostics);
     }
     emit_command(std::move(command), std::move(spec));
     return true;
@@ -1196,6 +1224,7 @@ private:
       return false;
     }
     requires_sql |= expr->has_flag(CNT_PL_UDF) || expr->has_flag(CNT_SUB_QUERY)
+        || expr->has_flag(IS_STATE_FUNC)
         || expr->get_expr_type() == T_FUN_UDF || expr->get_expr_type() == T_FUN_SUBQUERY
         || expr->get_expr_type() == T_OP_GET_USER_VAR || expr->get_expr_type() == T_OP_GET_SYS_VAR;
     if (expr->is_const_raw_expr()) {
