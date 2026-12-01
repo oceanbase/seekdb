@@ -16,6 +16,8 @@
 
 #define USING_LOG_PREFIX STORAGE
 #include "ob_store_row_iterator.h"
+#include "storage/blocksstable/ob_macro_block_reader.h"
+#include "storage/blocksstable/ob_micro_block_row_getter.h"
 #include "storage/access/ob_table_access_context.h"
 
 namespace oceanbase
@@ -27,6 +29,13 @@ namespace storage
 
 ObStoreRowIterator::~ObStoreRowIterator()
 {
+}
+
+void ObStoreRowIterator::release_sstable_readers(
+    ObMicroBlockRowGetter *&micro_getter, ObMacroBlockReader *&macro_reader)
+{
+  FREE_ITER_FROM_ALLOCATOR(long_life_allocator_, micro_getter, ObMicroBlockRowGetter);
+  FREE_ITER_FROM_ALLOCATOR(long_life_allocator_, macro_reader, ObMacroBlockReader);
 }
 
 void ObStoreRowIterator::reuse()

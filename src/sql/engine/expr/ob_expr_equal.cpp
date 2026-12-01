@@ -28,16 +28,6 @@ ObExprEqual::ObExprEqual(ObIAllocator &alloc)
 {
 }
 
-int ObExprEqual::calc_result_type2(ObExprResType &type,
-                                ObExprResType &type1,
-                                ObExprResType &type2,
-                                ObExprTypeCtx &type_ctx) const
-{
-  int ret = OB_SUCCESS;
-  ret = ObRelationalExprOperator::calc_result_type2(type, type1, type2, type_ctx);
-  return ret;
-}
-
 int ObExprEqual::calc(ObObj &result, const ObObj &obj1, const ObObj &obj2,
                       const ObCompareCtx &cmp_ctx, ObCastCtx &cast_ctx)
 {

@@ -22,7 +22,6 @@
 #include "storage/ddl/ob_ddl_merge_task_v2.h"
 #include "share/ob_ddl_checksum.h"
 #include "storage/tx_storage/ob_ls_service.h"
-#include "share/ob_ddl_sim_point.h"
 #include "storage/compaction/ob_tablet_scheduler.h"
 #include "storage/ob_storage_schema_util.h"
 #include "storage/compaction/ob_schedule_dag_func.h"
@@ -72,7 +71,6 @@ int ObDDLMergePrepareTask::inner_process()
   ObArray<ObITask*> merge_slice_tasks;
   ObDDLMergeAssembleTask *assemble_task = nullptr;
 
-  int64_t merge_slice_idx = 0;
   ObArray<ObDDLSliceRange> slice_ranges;
   ObTabletID tablet_id;
   ObWriteTabletParam *tablet_param = nullptr;
@@ -153,7 +151,6 @@ int ObDDLMergePrepareTask::inner_process()
 int ObDDLMergePrepareTask::process()
 {
   int ret = OB_SUCCESS;
-  bool has_lob = false;
   ObTabletID target_tablet_id;
   ObWriteTabletParam *tablet_param = nullptr;
   if (!is_inited_) {

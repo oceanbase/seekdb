@@ -107,10 +107,6 @@ public:
       const int64_t estimate_finish_time,
       const bool finish_flag,
       const ObCompactionTimeGuard *time_guard = nullptr);
-  int update_unfinish_tablet(
-      const int64_t major_snapshot_version,
-      const int64_t reduce_tablet_cnt = 1,
-      const int64_t reduce_data_size = 0);
   int update_compression_ratio(const int64_t major_snapshot_version, compaction::ObSSTableMergeHistory &merge_history);
 
 private:

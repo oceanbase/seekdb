@@ -25,6 +25,16 @@
 #endif
 #include "lib/ob_define.h"
 
+#if defined(__i386__) || (defined(__x86_64__) && !defined(_WIN32))
+static inline uint64_t rdtscp_id(uint64_t &cpuid)
+{
+  uint64_t rax, rdx, rcx;
+  asm volatile ( "rdtscp" : "=a" (rax), "=d" (rdx), "=c" (rcx) : : );
+  cpuid = rcx;
+  return ((uint64_t) rax) | (((uint64_t) rdx) << 32);
+}
+#endif
+
 #if defined(__i386__)
 static inline uint64_t rdtsc()
 {
@@ -36,13 +46,6 @@ static inline uint64_t rdtscp()
 {
   uint64_t rax, rdx, aux;
   asm volatile ( "rdtscp\n" : "=a" (rax), "=d" (rdx), "=c" (aux) : : );
-  return ((uint64_t) rax) | (((uint64_t) rdx) << 32);
-}
-static inline uint64_t rdtscp_id(uint64_t &cpuid)
-{
-  uint64_t rax, rdx, rcx;
-  asm volatile ( "rdtscp" : "=a" (rax), "=d" (rdx), "=c" (rcx) : : );
-  cpuid = rcx;
   return ((uint64_t) rax) | (((uint64_t) rdx) << 32);
 }
 #elif defined(__x86_64__)
@@ -75,13 +78,6 @@ static inline uint64_t rdtscp()
   uint64_t rax,rdx;
   // rdtscp will record cpuid in rcx register, record it in modify domain if not need to avoid misuse of rcs by compiler.
   asm volatile ( "rdtscp" : "=a" (rax), "=d" (rdx) :: "%rcx" );
-  return ((uint64_t) rax) | (((uint64_t) rdx) << 32);
-}
-static inline uint64_t rdtscp_id(uint64_t &cpuid)
-{
-  uint64_t rax, rdx, rcx;
-  asm volatile ( "rdtscp" : "=a" (rax), "=d" (rdx), "=c" (rcx) : : );
-  cpuid = rcx;
   return ((uint64_t) rax) | (((uint64_t) rdx) << 32);
 }
 #endif

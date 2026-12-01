@@ -63,11 +63,6 @@ private:
                          int64_t param_num,
                          common::ObCollationType cs_type,
                          int64_t &res_len) const;
-  int calc_result3_for_mysql(common::ObObj &result,
-                             const common::ObObj &text,
-                             const common::ObObj &start_pos,
-                             const common::ObObj &length,
-                             common::ObExprCtx &expr_ctx) const;
   int cast_param_type_for_mysql(const common::ObObj& in,
                                 common::ObExprCtx& expr_ctx,
                                 common::ObObj& out) const;

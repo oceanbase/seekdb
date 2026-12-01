@@ -492,10 +492,6 @@ int ObFreezer::logstream_freeze()
              || ObScnRange::MIN_SCN >= freeze_snapshot_version) {
     ret = OB_MINOR_FREEZE_NOT_ALLOW;
     STORAGE_LOG(WARN, "[Freezer] invalid weak read scn", K(ret), K(freeze_snapshot_version));
-#ifdef ERRSIM
-  } else if (OB_FAIL(ret = ERRSIM_FREEZER_FREEZE_FAILURE)) {
-    LOG_ERROR("[Freezer] errsim failure during freezer freeze", K(ret));
-#endif
   } else if (OB_FAIL(set_freeze_flag())) {
     FLOG_INFO("[Freezer] freeze is running", K(ret));
   } else {
@@ -945,10 +941,6 @@ int ObFreezer::set_tablet_freeze_flag_(const ObTabletID tablet_id,
     stat_.add_diagnose_info("fail to get tablet");
   } else if (FALSE_IT(tablet = tablet_handle.get_obj())) {
   } else if (OB_FAIL(tablet->get_protected_memtable_mgr_handle(protected_handle))) {
-#ifdef ERRSIM
-  } else if (frozen_memtable_handles.count() >= 1 && OB_FAIL(ret = ERRSIM_BATCH_TABLET_FREEZE_FAILURE)) {
-    LOG_ERROR("[Freezer] errsim failure during freezer freeze", K(ret));
-#endif
   } else if (OB_FAIL(protected_handle->set_is_tablet_freeze_for_active_memtable(frozen_memtable_handle))) {
     (void)handle_set_tablet_freeze_failed(need_rewrite_meta, tablet_id, tablet, freeze_snapshot_version, ret);
   } else if (!frozen_memtable_handle.is_valid()) {
@@ -1417,25 +1409,6 @@ int ObFreezer::get_newest_clog_checkpoint_scn(const ObTabletID &tablet_id,
   return ret;
 }
 
-int ObFreezer::get_newest_snapshot_version(const ObTabletID &tablet_id,
-                                           SCN &snapshot_version)
-{
-  int ret = OB_SUCCESS;
-  ObTabletHandle handle;
-  snapshot_version.reset();
-
-  if (IS_NOT_INIT) {
-    ret = OB_NOT_INIT;
-    TRANS_LOG(WARN, "[Freezer] not inited", K(ret));
-  } else if (OB_FAIL(get_ls_tablet_svr()->get_tablet(tablet_id,
-      handle, 0, ObMDSGetTabletMode::READ_WITHOUT_CHECK))) {
-  } else if (OB_FAIL(snapshot_version.convert_for_tx(handle.get_obj()->get_snapshot_version()))) {
-  } else {
-  }
-
-  return ret;
-}
-
 void ObFreezer::inc_empty_memtable_cnt()
 {
   ATOMIC_INC(&empty_memtable_cnt_);
@@ -1507,51 +1480,6 @@ void ObFreezer::set_ls_freeze_begin_()
   }
 }
 
-int ObFreezer::pend_ls_replay()
-{
-  int ret = OB_SUCCESS;
-  common::ObByteLockGuard guard(byte_lock_, ObWaitEventIds::LS_REPLAY_CTRL_LOCK);
-  if (IS_NOT_INIT) {
-    ret = OB_NOT_INIT;
-    TRANS_LOG(WARN, "[Freezer] not inited", KR(ret), KP(this));
-  } else if (pend_replay_cnt_ < 0) {
-    TRANS_LOG(ERROR, "[Freezer] invalid pend_replay_cnt", KR(ret), KP(this), K(pend_replay_cnt_));
-  } else if (FALSE_IT(pend_replay_cnt_++)) {
-  } else if (1 == pend_replay_cnt_) {
-    if (OB_FAIL(get_ls_log_handler()->pend_submit_replay_log())) {
-      pend_replay_cnt_--;
-      TRANS_LOG(WARN, "[Freezer] pend ls replay failed", KR(ret), KP(this));
-    }
-  }
-  return ret;
-}
-
-int ObFreezer::restore_ls_replay()
-{
-  int ret = OB_SUCCESS;
-  common::ObByteLockGuard guard(byte_lock_, ObWaitEventIds::LS_REPLAY_CTRL_LOCK);
-  if (IS_NOT_INIT) {
-    ret = OB_NOT_INIT;
-    TRANS_LOG(WARN, "[Freezer] not inited", KR(ret), KP(this));
-  } else if (0 >= pend_replay_cnt_) {
-    TRANS_LOG(INFO,
-              "[Freezer] no need restore replay cause pend replay may failed",
-              KR(ret),
-              KP(this),
-              K(pend_replay_cnt_));
-  } else if (FALSE_IT(pend_replay_cnt_--)) {
-  } else if (0 == pend_replay_cnt_) {
-    if (OB_FAIL(get_ls_log_handler()->restore_submit_replay_log())) {
-      if (get_ls_log_handler()->is_valid()) {
-        TRANS_LOG(ERROR, "restore replay failed. please check if logstream is removed", KR(ret));
-      } else {
-        TRANS_LOG(WARN, "restore replay failed. ls log handler is invalid", KR(ret));
-      }
-    }
-  }
-  return ret;
-}
-
 struct EraseTabletInfoCmpFunctor {
   EraseTabletInfoCmpFunctor(AsyncFreezeTabletInfo &tablet_info) : tablet_info_(tablet_info) {}
 
@@ -1568,7 +1496,6 @@ public:
   {
     int ret = OB_SUCCESS;
     bool need_erase = false;
-    bool is_erased = false;
     AsyncFreezeTabletInfo &tablet_info = kv.first;
     if (ls_epoch_ != tablet_info.epoch_) {
       STORAGE_LOG(INFO, "this tablet no need merge because ls epoch has changed", K(ls_epoch_), K(tablet_info));

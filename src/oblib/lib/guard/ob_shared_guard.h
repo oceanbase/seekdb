@@ -127,9 +127,6 @@ namespace guard
 
 struct DefaultSharedGuardAllocator : public ObIAllocator {
   void *alloc(const int64_t size) override {
-#ifdef UNITTEST_DEBUG
-    total_alive_num++;
-#endif
     static lib::ObMemAttr attr("ObGuard");
     return ob_malloc(size, attr);
   }
@@ -138,14 +135,8 @@ struct DefaultSharedGuardAllocator : public ObIAllocator {
     return alloc(size);
   }
   void free(void *ptr) override {
-#ifdef UNITTEST_DEBUG
-    total_alive_num--;
-#endif
     ob_free(ptr);
   }
-#ifdef UNITTEST_DEBUG
-  int total_alive_num = 0;
-#endif
   static DefaultSharedGuardAllocator &get_default_allocator() {
     static DefaultSharedGuardAllocator default_allocator;
     return default_allocator;

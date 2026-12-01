@@ -18,7 +18,6 @@
 #define OB_OCEANBASE_SCHEMA_OB_SCHEMA_GUARD_WRAPPER_H_
 
 #include "share/schema/ob_schema_getter_guard.h"
-#include "share/schema/ob_latest_schema_guard.h"
 namespace oceanbase
 {
 namespace common
@@ -29,13 +28,11 @@ namespace share
 {
 namespace schema
 {
-// this class is used in parallel ddl for letting parallel ddl using local guard in serial mode
 class ObSchemaGuardWrapper
 {
 public:
   ObSchemaGuardWrapper() = delete;
-  ObSchemaGuardWrapper(share::schema::ObMultiVersionSchemaService *schema_service,
-                       const bool is_local_guard);
+  explicit ObSchemaGuardWrapper(ObMultiVersionSchemaService *schema_service);
   ~ObSchemaGuardWrapper();
   int init();
   int get_local_schema_version(int64_t &schema_version) const;
@@ -77,22 +74,13 @@ int get_obj_privs(const uint64_t obj_id,
                   common::ObIArray<ObObjPriv> &obj_privs);
 int get_trigger_info(const uint64_t trigger_id,
                      const ObTriggerInfo *&trigger_info);
-  int get_coded_index_name_info_mysql(common::ObIAllocator &allocator,
-                                      const uint64_t database_id,
-                                      const uint64_t data_table_id,
-                                      const ObString &index_name,
-                                      const bool is_built_in,
-                                      ObIndexSchemaInfo &index_info);
   int get_sys_variable_schema(const ObSysVariableSchema *&sys_var_schema);
-  ObLatestSchemaGuard* get_latest_schema_guard() { return &latest_schema_guard_; }
 private:
   int check_inner_stat_() const;
 private:
   
   ObMultiVersionSchemaService *schema_service_;
-  ObLatestSchemaGuard latest_schema_guard_;
   ObSchemaGetterGuard local_schema_guard_;
-  const bool is_local_guard_;
 };
 
 

@@ -50,11 +50,6 @@ public:
     : ObThreadIdling(stop) {}
   int init();
   virtual int64_t get_idle_interval_us() override;
-
-public:
-  const static int64_t DEFAULT_SCHEDULE_IDLE_US = 10 * 60 * 1000L * 1000L; // 10m
-
-private:
 };
 
 class ObMajorMergeScheduler : public ObFreezeReentrantThread
@@ -75,7 +70,6 @@ public:
 
   ObMajorMergeIdling &get_major_scheduler_idling() { return idling_; }
 
-  int try_update_epoch_and_reload();
   int get_uncompacted_tablets(
     common::ObArray<share::ObTabletRuntimeInfo> &uncompacted_tablets,
     common::ObArray<uint64_t> &uncompacted_table_ids) const;
@@ -113,7 +107,6 @@ private:
   int64_t fail_count_;
   int64_t first_check_merge_us_;
 
-  mutable lib::ObMutex epoch_update_lock_;
   mutable ObMajorMergeIdling idling_;
 
   ObMajorMergeInfoManager *merge_info_mgr_;

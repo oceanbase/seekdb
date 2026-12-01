@@ -341,7 +341,6 @@ private:
                    int64_t &pos,
                    share::ObTxDataAllocator &tx_data_allocator);
   int64_t get_serialize_size_() const;
-  bool equals_(ObTxData &rhs);
   int merge_undo_actions_(ObTxDataTable *tx_data_table,
                           ObUndoStatusNode *&node,
                           transaction::ObUndoAction &undo_action);

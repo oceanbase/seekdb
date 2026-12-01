@@ -19,16 +19,54 @@
 #include "share/ob_ddl_common.h"  // reuses its types(ObMacroDataSeq/ObDatumRow/ObBatchDatumRows/ObStorageSchema/ObWriteMacroParam/ObTableSchema etc.) for forward declarations
 namespace oceanbase
 {
-namespace blocksstable { class ObDatumRowkey; }
+namespace blocksstable
+{
+class ObBatchDatumRows;
+struct ObDatumRange;
+struct ObDatumRow;
+class ObDatumRowkey;
+struct ObMacroDataSeq;
+class ObSSTable;
+}
+namespace common { class ObIVector; }
 namespace storage
 {
+struct ObColumnSchemaItem;
 class ObDDLBatchRows;
+class ObDDLIndependentDag;
 class ObDDLMacroBlockWriter;
+struct ObDDLTableSchema;
 class ObLobMacroBlockWriter;
+class ObLS;
+class ObStorageSchema;
+class ObTabletHandle;
+struct ObWriteMacroParam;
 
 class ObDDLStorageUtil
 {
 public:
+  template <typename Param, typename Context>
+  static int init_task_context(Param &param, Context &context, bool &is_inited,
+                               Param *&task_param, Context *&task_context)
+  {
+    int ret = common::OB_SUCCESS;
+    if (OB_UNLIKELY(is_inited)) {
+      ret = common::OB_INIT_TWICE;
+    } else if (OB_UNLIKELY(!param.is_valid())) {
+      ret = common::OB_INVALID_ARGUMENT;
+    } else {
+      task_param = &param;
+      task_context = &context;
+      is_inited = true;
+    }
+    return ret;
+  }
+
+  static bool ignore_task_warning(const int ret)
+  {
+    return common::OB_EAGAIN == ret || common::OB_NEED_RETRY == ret || common::OB_TASK_EXPIRED == ret;
+  }
+
   static int ddl_get_tablet(
       ObLS *ls,
       const ObTabletID &tablet_id,

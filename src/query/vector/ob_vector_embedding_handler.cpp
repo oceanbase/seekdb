@@ -212,95 +212,16 @@ bool ObEmbeddingTaskPhaseManager::is_valid_transition(ObEmbeddingTaskPhase from_
   return bret;
 }
 
-ObEmbeddingTask::ObEmbeddingTask() : local_allocator_("EmbeddingTask", OB_MALLOC_NORMAL_BLOCK_SIZE),
-                                    allocator_(local_allocator_),
-                                    model_url_(),
-                                    model_name_(),
-                                    provider_(),
-                                    use_base64_format_(false),
-                                    user_key_(),
-                                    dimension_(0),
-                                    input_chunks_(),
-                                    output_vectors_(),
-                                    cb_handle_(nullptr),
-                                    process_callback_offset_(0),
-                                    is_inited_(false),
-                                    task_id_(OB_INVALID_ID),
-                                    phase_(OB_EMBEDDING_TASK_INIT),
-                                    process_start_time_us_(0),
-                                    process_end_time_us_(0),
-                                    processed_chunks_(0),
-                                    total_chunks_(0),
-                                    http_send_count_(0),
-                                    http_error_code_(0),
-                                    http_error_message_(),
-                                    internal_error_code_(0),
-                                    internal_error_message_(),
-                                    task_lock_(),
-                                    batch_size_(10),
-                                    current_batch_idx_(0),
-                                    http_send_time_us_(0),
-                                    http_response_data_size_(0),
-                                    http_response_data_(nullptr),
-                                    http_request_in_progress_(false),
-                                    http_retry_count_(0),
-                                    http_total_retry_count_(0),
-                                    http_retry_start_time_us_(0),
-                                    http_last_retry_time_us_(0),
-                                    http_max_retry_count_(0),
-                                    wait_for_completion_timeout_us_(0),
-                                    need_retry_flag_(false),
-                                    original_batch_size_(batch_size_),
-                                    batch_size_adjusted_(false),
-                                    current_batch_size_(10),
-                                    successful_requests_count_(0),
-                                    task_cond_(),
-                                    callback_done_(false),
-                                    ref_cnt_(0) {}
-ObEmbeddingTask::ObEmbeddingTask(ObArenaAllocator &allocator) : local_allocator_(), allocator_(allocator),
-                                     model_url_(),
-                                     model_name_(),
-                                     provider_(),
-                                     use_base64_format_(false),
-                                     user_key_(),
-                                     dimension_(0),
-                                     input_chunks_(),
-                                     output_vectors_(),
-                                     cb_handle_(nullptr),
-                                     process_callback_offset_(0),
-                                     is_inited_(false),
-                                     task_id_(OB_INVALID_ID),
-                                     phase_(OB_EMBEDDING_TASK_INIT),
-                                     process_start_time_us_(0),
-                                     process_end_time_us_(0),
-                                     processed_chunks_(0),
-                                     total_chunks_(0),
-                                     http_send_count_(0),
-                                     http_error_code_(0),
-                                     http_error_message_(),
-                                     internal_error_code_(0),
-                                     internal_error_message_(),
-                                     task_lock_(),
-                                     batch_size_(10),
-                                     current_batch_idx_(0),
-                                     http_send_time_us_(0),
-                                     http_response_data_size_(0),
-                                     http_response_data_(nullptr),
-                                     http_request_in_progress_(false),
-                                     http_retry_count_(0),
-                                     http_total_retry_count_(0),
-                                     http_retry_start_time_us_(0),
-                                     http_last_retry_time_us_(0),
-                                     http_max_retry_count_(0),
-                                     wait_for_completion_timeout_us_(0),
-                                     need_retry_flag_(false),
-                                     original_batch_size_(batch_size_),
-                                     batch_size_adjusted_(false),
-                                     current_batch_size_(10),
-                                     successful_requests_count_(0),
-                                     task_cond_(),
-                                     callback_done_(false),
-                                     ref_cnt_(0) {}
+ObEmbeddingTask::ObEmbeddingTask()
+    : local_allocator_("EmbeddingTask", OB_MALLOC_NORMAL_BLOCK_SIZE),
+      allocator_(local_allocator_)
+{}
+
+ObEmbeddingTask::ObEmbeddingTask(ObArenaAllocator &allocator)
+    : local_allocator_(),
+      allocator_(allocator)
+{}
+
 ObEmbeddingTask::~ObEmbeddingTask() {
   reset();
 }
@@ -1032,35 +953,6 @@ int ObEmbeddingTask::mark_task_failed(int error_code)
   return complete_task(OB_EMBEDDING_TASK_DONE, error_code, true);
 }
 
-// placeholder for virtual table
-int ObEmbeddingTask::get_task_info_for_virtual_table(ObEmbeddingTaskInfo &task_info)
-{
-  int ret = OB_SUCCESS;
-  ObThreadCondGuard guard(task_cond_);
-  
-  task_info.reset();
-  
-  task_info.task_id_ = task_id_;
-  task_info.model_name_ = model_name_;
-  task_info.model_url_ = model_url_;
-  task_info.processed_chunks_ = processed_chunks_;
-  task_info.total_chunks_ = total_chunks_;
-  task_info.task_start_time_ = process_start_time_us_;
-  task_info.task_end_time_ = process_end_time_us_;
-  task_info.status_ = ObEmbeddingTaskPhaseManager::map_phase_to_status(phase_, is_completed(), internal_error_code_);
-
-  if (process_end_time_us_ > 0 && process_start_time_us_ > 0) {
-    task_info.processing_time_us_ = process_end_time_us_ - process_start_time_us_;
-  }
-  
-  task_info.error_code_ = internal_error_code_;
-  task_info.error_message_ = internal_error_message_;
-  task_info.http_error_code_ = http_error_code_;
-  task_info.http_error_message_ = http_error_message_;
-  task_info.retry_count_ = http_total_retry_count_;
-  return ret;
-}
-
 //=============================================== ObEmbeddingTaskHandler ================================================
 
 ObEmbeddingTaskHandler::ObEmbeddingTaskHandler() : common::ObSimpleThreadPool(),
@@ -1194,23 +1086,6 @@ int ObEmbeddingTaskHandler::force_drop_all_remaining_tasks()
     ATOMIC_STORE(&task_ref_cnt_, 0);
     for (int64_t i = 0; i < remaining_tasks; i++) {
       ATOMIC_INC(&dropped_task_cnt_);
-    }
-  }
-  
-  return ret;
-}
-
-int ObEmbeddingTaskHandler::get_all_active_tasks(common::ObArray<ObEmbeddingTask*> &task_list) const
-{
-  int ret = OB_SUCCESS;
-  common::ObSpinLockGuard guard(const_cast<common::ObSpinLock&>(task_list_lock_));
-  
-  task_list.reset();
-  for (int64_t i = 0; i < active_tasks_.count(); i++) {
-    ObEmbeddingTask *task = active_tasks_.at(i);
-    if (OB_NOT_NULL(task)) {
-      if (OB_FAIL(task_list.push_back(task))) {
-      }
     }
   }
   

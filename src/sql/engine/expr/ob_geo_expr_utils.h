@@ -37,9 +37,12 @@ namespace oceanbase
 namespace common
 {
 class ObCachedGeom;
+struct ObGeoFuncResWithNull;
 }
 namespace sql
 {
+class ObExprResType;
+
 struct ObGeoUnit
 {
   const char *name;
@@ -112,6 +115,35 @@ class ObGeoExprUtils
 {
 public:
   ObGeoExprUtils();
+  static void set_geometry_output_arg_types(ObExprResType *types, int64_t param_num);
+  static int read_geometry_output_arg(
+      const ObExpr &expr, ObEvalCtx &ctx, MultimodeAlloctor &allocator,
+      common::ObSrsCacheGuard &srs_guard, const ObSrsItem *&srs,
+      ObGeometry *&geo, bool &is_null, const char *func_name);
+
+  static int calc_binary_predicate_result_type(ObExprResType &type, ObExprResType &type1,
+                                              ObExprResType &type2, common::ObObjType result_type);
+  static int eval_cached_geometry_relation(
+      const ObExpr &expr, ObEvalCtx &ctx, common::ObDatum &res, common::ObGeoPredicate predicate,
+      const char *func_name, const char *invalid_data_func_name);
+  static int eval_nullable_geometry_relation(
+      const ObExpr &expr, ObEvalCtx &ctx, common::ObDatum &res, const char *func_name,
+      int (*eval_relation)(const common::ObGeoEvalCtx &, common::ObGeoFuncResWithNull &));
+
+  static int prepare_binary_geometry_inputs(
+      const char *func_name,
+      common::ObSrsCacheGuard &srs_guard,
+      const ObExpr &expr,
+      ObEvalCtx &ctx,
+      MultimodeAlloctor &allocator,
+      ObGeometry *&geo1,
+      ObGeometry *&geo2,
+      bool &is_null_res,
+      const ObSrsItem *&srs,
+      const char *integer_error_func = nullptr,
+      uint8_t build_flags = ObGeoBuildFlag::GEO_ALLOW_3D_DEFAULT | GEO_RESERVE_3D | GEO_NOT_COPY_WKB);
+  static int calc_binary_geometry_result_type(
+      ObExprResType &type, ObExprResType &type1, ObExprResType &type2);
   virtual ~ObGeoExprUtils() = default;
   static int get_srs_item(ObEvalCtx &ctx,
                           common::ObSrsCacheGuard &srs_guard,
@@ -188,7 +220,6 @@ public:
   static int zoom_in_geos_for_relation(const ObSrsItem *srs, common::ObGeometry &geo1, common::ObGeometry &geo2,
                                        bool is_geo1_cached = false, bool is_geo2_cached = false);
 
-  static int pack_geo_res(const ObExpr &expr, ObEvalCtx &ctx, ObDatum &res, const ObString &str);
   static int reverse_coordinate(ObGeometry *geo, const char *func_name);
   static int length_unit_conversion(const ObString &unit_str, const ObSrsItem *srs, double in_num, double &out_num);
   static int get_input_geometry(const char* func_name, MultimodeAlloctor &allocator, ObDatum *gis_datum, ObEvalCtx &ctx, ObExpr *gis_arg,
@@ -216,11 +247,6 @@ public:
                                 lib::MemoryContext *mem_ctx, bool& res);
 private:
   static int ob_geo_find_unit(const ObGeoUnit *units, const ObString &name, double &factor);
-  static int init_box_by_geo(ObGeometry &geo, lib::MemoryContext& ctx, ObGeogBox *&box_ptr);
-  static void init_boxes_by_cache(ObGeogBox *&box_ptr1, ObGeogBox& box1, 
-                                  ObGeogBox *&box_ptr2, ObGeogBox& box2, 
-                                  ObGeoConstParamCache* const_param_cache, 
-                                  bool is_geo1_cached, bool is_geo2_cached);
   static void init_box_by_cache(ObGeogBox *&box_ptr, ObGeogBox& box, ObCachedGeom* cache);
 };
 

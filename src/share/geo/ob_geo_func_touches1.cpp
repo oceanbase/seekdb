@@ -93,14 +93,16 @@ OB_GEO_FUNC_END;
 
 OB_GEO_CART_BINARY_FUNC_GEO2_BEGIN(ObGeoFuncTouchesImpl, ObWkbGeomCollection, bool)
 {
-  return eval_touches_gc_other_cart<ObCartesianGeometrycollection>(g2, g1, context, result,
+  return eval_touches_gc_other<ObCartesianGeometrycollection, is_part_joint_gc_other_cart<ObCartesianGeometrycollection>>(
+      g2, g1, context, result,
       ob_geo_func_touches_eval_wkb_cart);
 }
 OB_GEO_FUNC_END;
 
 OB_GEO_CART_BINARY_FUNC_GEO1_BEGIN(ObGeoFuncTouchesImpl, ObWkbGeomCollection, bool)
 {
-  return eval_touches_gc_other_cart<ObCartesianGeometrycollection>(g1, g2, context, result,
+  return eval_touches_gc_other<ObCartesianGeometrycollection, is_part_joint_gc_other_cart<ObCartesianGeometrycollection>>(
+      g1, g2, context, result,
       ob_geo_func_touches_eval_wkb_cart);
 }
 OB_GEO_FUNC_END;
@@ -108,14 +110,16 @@ OB_GEO_FUNC_END;
 // handle ambiguous partial specializations
 OB_GEO_CART_BINARY_FUNC_BEGIN(ObGeoFuncTouchesImpl, ObWkbGeomCollection, ObWkbGeomMultiPoint, bool)
 {
-  return eval_touches_gc_other_cart<ObCartesianGeometrycollection>(g1, g2, context, result,
+  return eval_touches_gc_other<ObCartesianGeometrycollection, is_part_joint_gc_other_cart<ObCartesianGeometrycollection>>(
+      g1, g2, context, result,
       ob_geo_func_touches_eval_wkb_cart);
 }
 OB_GEO_FUNC_END;
 
 OB_GEO_CART_BINARY_FUNC_BEGIN(ObGeoFuncTouchesImpl, ObWkbGeomMultiPoint, ObWkbGeomCollection, bool)
 {
-  return eval_touches_gc_other_cart<ObCartesianGeometrycollection>(g1, g2, context, result,
+  return eval_touches_gc_other<ObCartesianGeometrycollection, is_part_joint_gc_other_cart<ObCartesianGeometrycollection>>(
+      g1, g2, context, result,
       ob_geo_func_touches_eval_wkb_cart);
 }
 OB_GEO_FUNC_END;

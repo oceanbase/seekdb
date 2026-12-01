@@ -88,7 +88,6 @@ public:
   void reset();
   void destroy() { reset(); }
   bool contain(const ObTransID &tx_id) { return tx_id_ == tx_id; }
-  int add_record(SingleRowDefensiveRecord *record);
   ObSingleRowDefensiveRecordArray &get_record_arr() { return record_arr_; }
   const ObTransID &get_tx_id() const { return tx_id_; }
 private:

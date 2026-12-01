@@ -226,10 +226,3 @@ export class VerticalFormatter {
     return this.#formatted ??= this.#rows.join('\n');
   }
 }
-
-export function formatTable(columns, rows) {
-  const formatter = new TableFormatter(columns);
-  if (!Array.isArray(rows)) throw new TypeError('Table rows must be an array.');
-  for (const row of rows) formatter.append(row);
-  return formatter.format();
-}

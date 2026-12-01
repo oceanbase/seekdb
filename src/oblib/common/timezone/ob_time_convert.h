@@ -17,7 +17,6 @@
 #ifndef OCEANBASE_LIB_TIMEZONE_OB_TIME_CONVERT_
 #define OCEANBASE_LIB_TIMEZONE_OB_TIME_CONVERT_
 
-//#include "common/timezone/ob_timezone_util.h"
 //#include "common/timezone/ob_timezone_info.h"
 #include "lib/string/ob_string.h"
 #include "lib/ob_date_unit_type.h"
@@ -233,14 +232,8 @@ class ObTime
 {
 public:
   ObTime()
-      : mode_(0),
-      time_zone_id_(common::OB_INVALID_INDEX),
-      transition_type_id_(common::OB_INVALID_INDEX),
-      is_tz_name_valid_(false)
+      : ObTime(0)
   {
-    MEMSET(parts_, 0, sizeof(parts_));
-    MEMSET(tz_name_, 0, common::OB_MAX_TZ_NAME_LEN);
-    MEMSET(tzd_abbr_, 0, common::OB_MAX_TZ_ABBR_LEN);
   }
   explicit ObTime(ObDTMode mode)
       : mode_(mode),
@@ -262,7 +255,6 @@ public:
     return ObString(strlen(tzd_abbr_), tzd_abbr_);
   }
   int set_tz_name(const ObString &tz_name);
-  int set_tzd_abbr(const ObString &tz_abbr);
   DECLARE_TO_STRING;
   ObDTMode  mode_;
   int32_t   parts_[TOTAL_PART_CNT];
@@ -371,9 +363,6 @@ public:
   static int int_to_mdate(int64_t int64, ObMySQLDate &value, const ObDateSqlMode date_sql_mode);
   static int int_to_time(int64_t int64, int64_t &value);
   static int int_to_year(int64_t int64, uint8_t &value);
-  static int validate_literal_date(const ObString &str, const ObTimeConvertCtx &cvrt_ctx, ObDateTime &value);
-  static int validate_literal_timestamp(const ObString &str, const ObTimeConvertCtx &cvrt_ctx,
-                                        ObObjType &obj_type, ObOTimestampData &value);
   static int str_to_datetime(const ObString &str, const ObTimeConvertCtx &cvrt_ctx, int64_t &value,
                              int16_t *scale = NULL, const ObDateSqlMode date_sql_mode = 0);
   static int str_to_mdatetime(const ObString &str, const ObTimeConvertCtx &cvrt_ctx,
@@ -394,21 +383,6 @@ public:
   static int datetime_to_scn_value(const int64_t datetime_value,
                                    const ObTimeZoneInfo *sys_tz_info,
                                    uint64_t &scn_value);
-  /*
-   * sys_tz_info: timezone info of sysvariable SYS_VAR_SYSTEM_TIME_ZONE
-   */
-  /*
-   * sys_tz_info: timezone info of sysvariable SYS_VAR_SYSTEM_TIME_ZONE
-   */
-  static int str_to_scn_value(const ObString &str,
-                              const ObTimeZoneInfo *sys_tz_info,
-                              const ObTimeZoneInfo *session_tz_info,
-                              uint64_t &scn_value);
-  //convert a scn to timestamp str with ns
-  //invoker need to gurantee scn_val is valid
-  static int scn_to_str(const uint64_t scn_val,
-                        const ObTimeZoneInfo *sys_tz_info,
-                        char *buf, int64_t buf_len, int64_t &pos);
   //ob_time store local time
   //ob_time store local time
   static int calc_tz_offset_by_tz_name(const ObTimeConvertCtx &cvrt_ctx, ObTime &ob_time);
@@ -418,7 +392,6 @@ public:
   static int str_to_date(const ObString &str, int32_t &value, const ObDateSqlMode date_sql_mode = 0);
   static int str_to_mdate(const ObString &str, ObMySQLDate &value, const ObDateSqlMode date_sql_mode = 0);
   static int str_to_time(const ObString &str, int64_t &value, int16_t *scale = NULL, const bool &need_truncate = false);
-  static int str_to_year(const ObString &str, uint8_t &value);
   static int str_to_interval(const ObString &str, ObDateUnitType unit_type, int64_t &value);
   // int / double / string <- datetime(timestamp) / date / time / year.
   static int datetime_to_int(int64_t value, const ObTimeZoneInfo *tz_info, int64_t &int64);
@@ -484,8 +457,6 @@ public:
   // string -> offset. value: seconds, not useconds.
   static int str_to_offset(const ObString &str, int32_t &value, int &ret_more,
                            const bool need_check_valid = false);
-  // year / month / day / quarter / week / hour / minite / second / microsecond.
-  static int int_to_week(int64_t uint64, int64_t mode, int32_t &value);
   // date add / sub / diff.
   static int date_adjust(const int64_t base_value, const ObString &interval_str,
                          ObDateUnitType unit_type, int64_t &value, bool is_add,
@@ -495,10 +466,6 @@ public:
   static bool is_valid_datetime(const int64_t usec);
   static bool is_valid_mdatetime(const ObMySQLDateTime usec);
   static bool is_valid_otimestamp(const int64_t time_us, const int32_t tail_nsec);
-  static int date_add_nmonth(const int64_t ori_date_value, const int64_t nmonth,
-                             int64_t &result_date_value, bool auto_adjust_mday = false);
-  static int date_add_nsecond(const int64_t ori_date_value, const int64_t nsecond,
-                              const int32_t fractional_second, int64_t &result_date_value);
   static int calc_last_date_of_the_month(const int64_t ori_date_value, int64_t &result_date_value,
                                          const ObObjType dest_type,
                                          const ObDateSqlMode date_sql_mode);
@@ -613,7 +580,6 @@ public:
     return (ZERO_DATE == value) || (ZERO_DATETIME == value);
   }
   static int get_datetime_part_out_of_range_error(int64_t part_idx);
-  static int get_datetime_part_conflict_error(int64_t part_idx);
   static int validate_time(ObTime &ob_time);
   static int32_t get_days_of_month(int32_t year, int32_t month);
   struct ObTimeDigits {
@@ -672,7 +638,6 @@ private:
   static int validate_year(int64_t year);
   static int validate_nanosecond_timestamp(const ObTime &ob_time);
   static int validate_basic_datetime_parts_with_error(const ObTime &ob_time);
-  static int check_leading_precision(const ObTimeDigits &digits);
   static int get_datetime_digits(const char *&str, const char *end, int32_t max_len, ObTimeDigits &digits);
   static int get_datetime_delims(const char *&str, const char *end, ObTimeDelims &delims);
   static int get_datetime_digits_delims(const char *&str, const char *end,

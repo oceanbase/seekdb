@@ -103,8 +103,6 @@ protected:
   int fill_token_weight();
   int project_relevance_expr();
   int batch_project_relevance_expr(const int64_t &count);
-  int gen_default_inv_idx_scan_range(const ObString &query_token, ObNewRange &scan_range);
-  int gen_inv_idx_scan_range(const ObString &query_token, const ObDocIdExt &doc_id, ObNewRange &scan_range);
 
   inline bool need_calc_relevance() { return true; } // TODO: reduce tsc ops if no need to calc relevance
   int init_calc_exprs();
@@ -128,7 +126,6 @@ protected:
   int check_inv_idx_scan_and_agg_param();
 
 protected:
-  static const int64_t INV_IDX_ROWKEY_COL_CNT = 2;
 protected:
   lib::MemoryContext mem_context_;
   ObArenaAllocator allocator_;

@@ -275,19 +275,6 @@ public:
   bool is_offline_index_rebuild_;
 };
 
-struct ObDDLAutoincParam
-{
-public:
-  ObDDLAutoincParam() : need_autoinc_(false), slice_count_(0), slice_idx_(0), autoinc_range_interval_(0) {}
-  bool is_valid() const { return !need_autoinc_ || (slice_count_ > 0 && slice_idx_ >= 0 && autoinc_range_interval_ > 0); }
-  TO_STRING_KV(K_(need_autoinc), K_(slice_count), K_(slice_idx), K_(autoinc_range_interval));
-public:
-  bool need_autoinc_;
-  int64_t slice_count_;
-  int64_t slice_idx_;
-  int64_t autoinc_range_interval_;
-};
-
 struct ObTableSchemaItem final
 {
 public:

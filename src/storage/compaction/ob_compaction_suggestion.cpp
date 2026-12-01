@@ -15,6 +15,7 @@
  */
 
 #include "ob_compaction_suggestion.h"
+#include "storage/compaction/ob_compaction_util.h"
 #include "share/rc/ob_server_runtime.h"
 
 namespace oceanbase
@@ -434,9 +435,7 @@ int ObCompactionSuggestionMgr::diagnose_for_suggestion(
     ret = OB_INVALID_ARGUMENT;
     STORAGE_LOG(WARN, "invalid argument", K(ret));
   } else {
-    int64_t suggestion_reason;
     int64_t thread_limit;
-    int64_t running_cnt;
     update_running_cnt(dag_running_cnts);
     ObCompactionDagStatus dag_status;
     {
@@ -589,15 +588,9 @@ int ObCompactionSuggestionIterator::open()
 
 int ObCompactionSuggestionIterator::get_next_info(ObCompactionSuggestion &info)
 {
-  int ret = OB_SUCCESS;
-  if (!is_opened_) {
-    ret = OB_NOT_INIT;
+  const int ret = read_compaction_snapshot_entry(is_opened_, suggestion_array_, cur_idx_, info);
+  if (OB_NOT_INIT == ret) {
     STORAGE_LOG(WARN, "not init", K(ret));
-  } else if (cur_idx_ >= suggestion_array_.count()) {
-    ret = OB_ITER_END;
-  } else {
-    info = suggestion_array_.at(cur_idx_);
-    ++cur_idx_;
   }
   return ret;
 }

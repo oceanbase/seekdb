@@ -339,6 +339,49 @@ int ObForeignKeyChecker::check_fk_column_type(const ObObjMeta &col_obj_meta,
   return ret;
 }
 
+int ObForeignKeyChecker::eval_fk_rowkey_column(
+    const ObIArray<ObForeignKeyColumn> &columns, const ObExprPtrIArray &row,
+    int64_t column_idx, int64_t rowkey_limit, int64_t &rowkey_index, ObObj &tmp_obj)
+{
+  int ret = OB_SUCCESS;
+  ObDatum *col_datum = nullptr;
+  ObExpr *column_expr = row.at(columns.at(column_idx).idx_);
+  const ObObjMeta &col_obj_meta = column_expr->obj_meta_;
+  const ObObjMeta &dst_obj_meta = columns.at(column_idx).obj_meta_;
+  const ObObjDatumMapType &obj_datum_map = column_expr->obj_datum_map_;
+  rowkey_index = checker_ctdef_.rowkey_ids_.at(column_idx);
+  bool need_extra_cast = false;
+  const ObPrecision dst_prec = dst_obj_meta.is_decimal_int() ?
+    dst_obj_meta.get_stored_precision() : PRECISION_UNKNOWN_YET;
+  ObObjMeta to_obj_meta = col_obj_meta;
+  if (rowkey_index < 0 || rowkey_index >= rowkey_limit) {
+    ret = OB_ERR_UNEXPECTED;
+  } else if (OB_FAIL(check_fk_column_type(col_obj_meta, dst_obj_meta,
+      column_expr->datum_meta_.precision_, dst_prec,
+      need_extra_cast))) {
+  } else if (OB_FAIL(column_expr->eval(eval_ctx_, col_datum))) {
+  } else if (!need_extra_cast && FALSE_IT(to_obj_meta = dst_obj_meta)) {
+  } else if (OB_FAIL(col_datum->to_obj(tmp_obj, to_obj_meta, obj_datum_map))) {
+  } else if (need_extra_cast) {
+    ObCastMode cm = CM_NONE | CM_CONST_TO_DECIMAL_INT_EQ;
+    ObCastCtx cast_ctx(allocator_, NULL, cm, ObCharset::get_system_collation());
+    ObAccuracy res_acc;
+    if (ObDecimalIntType == dst_obj_meta.get_type()) {
+      res_acc.set_precision(dst_obj_meta.get_stored_precision());
+      res_acc.set_scale(dst_obj_meta.get_scale());
+      cast_ctx.res_accuracy_ = &res_acc;
+    }
+    ObObj ori_obj = tmp_obj;
+    if (OB_FAIL(ObObjCaster::to_type(dst_obj_meta.get_type(), cast_ctx, ori_obj, tmp_obj))) {
+      if (ret == OB_DATA_OUT_OF_RANGE) {
+        // MySQL treats an out-of-range key as a missing referenced row.
+        ret = OB_ERR_NO_REFERENCED_ROW;
+      }
+    }
+  }
+  return ret;
+}
+
 int ObForeignKeyChecker::build_primary_table_range(const ObIArray<ObForeignKeyColumn> &columns,
                                            const ObExprPtrIArray &row,
                                            ObNewRange &lookup_range,
@@ -360,43 +403,8 @@ int ObForeignKeyChecker::build_primary_table_range(const ObIArray<ObForeignKeyCo
 
   for (int64_t i = 0; OB_SUCC(ret) && i < fk_cnt; ++i) {
     ObObj tmp_obj;
-    ObDatum *col_datum = nullptr;
-    ObExpr *column_expr = row.at(columns.at(i).idx_);
-    const ObObjMeta &col_obj_meta = column_expr->obj_meta_;
-    const ObObjMeta &dst_obj_meta = columns.at(i).obj_meta_;
-    const ObObjDatumMapType &obj_datum_map = column_expr->obj_datum_map_;
-    int64_t rowkey_index = checker_ctdef_.rowkey_ids_.at(i);
-    bool need_extra_cast = false;
-    ObObjMeta to_obj_meta = col_obj_meta;
-    const ObPrecision dst_prec = dst_obj_meta.is_decimal_int() ?
-        dst_obj_meta.get_stored_precision() : PRECISION_UNKNOWN_YET;
-    if (rowkey_index < 0 || rowkey_index >= rowkey_cnt) {
-      ret = OB_ERR_UNEXPECTED;
-    } else if (OB_FAIL(check_fk_column_type(col_obj_meta, dst_obj_meta,
-        column_expr->datum_meta_.precision_, dst_prec,
-        need_extra_cast))) {
-    } else if (OB_FAIL(column_expr->eval(eval_ctx_, col_datum))) {
-    } else if (!need_extra_cast && FALSE_IT(to_obj_meta = dst_obj_meta)) {
-    } else if (OB_FAIL(col_datum->to_obj(tmp_obj, to_obj_meta, obj_datum_map))) {
-    } else if (need_extra_cast) {
-      ObCastMode cm = CM_NONE | CM_CONST_TO_DECIMAL_INT_EQ;
-      ObCastCtx cast_ctx(allocator_, NULL, cm, ObCharset::get_system_collation());
-      ObAccuracy res_acc;
-      if (ObDecimalIntType == dst_obj_meta.get_type()) {
-        res_acc.set_precision(dst_obj_meta.get_stored_precision());
-        res_acc.set_scale(dst_obj_meta.get_scale());
-        cast_ctx.res_accuracy_ = &res_acc;
-      }
-      ObObj ori_obj = tmp_obj;
-      if(OB_FAIL(ObObjCaster::to_type(dst_obj_meta.get_type(), cast_ctx, ori_obj, tmp_obj))) {
-        if (ret == OB_DATA_OUT_OF_RANGE) {
-          // To compatible with MySQL. 
-          // Also, if the value is not in the range, then it means that there's no referenced row.
-          ret = OB_ERR_NO_REFERENCED_ROW;
-        }
-      }
-    }
-    if (OB_FAIL(ret)) {
+    int64_t rowkey_index = 0;
+    if (OB_FAIL(eval_fk_rowkey_column(columns, row, i, rowkey_cnt, rowkey_index, tmp_obj))) {
     } else if (OB_FAIL(ob_write_obj(*allocator_, tmp_obj, obj_ptr[rowkey_index]))) {
     }
   }
@@ -442,43 +450,8 @@ int ObForeignKeyChecker::build_index_table_range(const ObIArray<ObForeignKeyColu
   for (int64_t i = 0; OB_SUCC(ret) && i < rowkey_cnt; ++i) {
     if (i < fk_cnt) {
       ObObj tmp_obj;
-      ObDatum *col_datum = nullptr;
-      ObExpr *column_expr = row.at(columns.at(i).idx_);
-      const ObObjMeta &col_obj_meta = column_expr->obj_meta_;
-      const ObObjMeta &dst_obj_meta = columns.at(i).obj_meta_;
-      const ObObjDatumMapType &obj_datum_map = column_expr->obj_datum_map_;
-      int64_t rowkey_index = checker_ctdef_.rowkey_ids_.at(i);
-      bool need_extra_cast = false;
-      const ObPrecision dst_prec = dst_obj_meta.is_decimal_int() ?
-        dst_obj_meta.get_stored_precision() : PRECISION_UNKNOWN_YET;
-      ObObjMeta to_obj_meta = col_obj_meta;
-      if (rowkey_index < 0 || rowkey_index >= fk_cnt) {
-        ret = OB_ERR_UNEXPECTED;
-      } else if (OB_FAIL(check_fk_column_type(col_obj_meta, dst_obj_meta,
-          column_expr->datum_meta_.precision_, dst_prec,
-          need_extra_cast))) {
-      } else if (OB_FAIL(column_expr->eval(eval_ctx_, col_datum))) {
-      } else if (!need_extra_cast && FALSE_IT(to_obj_meta = dst_obj_meta)) {
-      } else if (OB_FAIL(col_datum->to_obj(tmp_obj, to_obj_meta, obj_datum_map))) {
-      } else if (need_extra_cast) {
-        ObCastMode cm = CM_NONE | CM_CONST_TO_DECIMAL_INT_EQ;
-        ObCastCtx cast_ctx(allocator_, NULL, cm, ObCharset::get_system_collation());
-        ObAccuracy res_acc;
-        if (ObDecimalIntType == dst_obj_meta.get_type()) {
-          res_acc.set_precision(dst_obj_meta.get_stored_precision());
-          res_acc.set_scale(dst_obj_meta.get_scale());
-          cast_ctx.res_accuracy_ = &res_acc;
-        }
-        ObObj ori_obj = tmp_obj;
-        if(OB_FAIL(ObObjCaster::to_type(dst_obj_meta.get_type(), cast_ctx, ori_obj, tmp_obj))) {
-          if (ret == OB_DATA_OUT_OF_RANGE) {
-            // To compatible with MySQL. 
-            // Also, if the value is not in the range, then it means that there's no referenced row.
-            ret = OB_ERR_NO_REFERENCED_ROW;
-          }
-        }
-      }
-      if (OB_FAIL(ret)) {
+      int64_t rowkey_index = 0;
+      if (OB_FAIL(eval_fk_rowkey_column(columns, row, i, fk_cnt, rowkey_index, tmp_obj))) {
       // Here a deep copy needs to be done
       } else if (OB_FAIL(ob_write_obj(*allocator_, tmp_obj, obj_ptr[rowkey_index]))) {
       }
@@ -535,43 +508,8 @@ int ObForeignKeyChecker::build_index_table_range_need_shadow_column(const ObIArr
   for (int64_t i = 0; OB_SUCC(ret) && i < rowkey_cnt; ++i) {
     if (i < fk_cnt) {
       ObObj tmp_obj;
-      ObDatum *col_datum = nullptr;
-      ObExpr *column_expr = row.at(columns.at(i).idx_);
-      const ObObjMeta &col_obj_meta = column_expr->obj_meta_;
-      const ObObjMeta &dst_obj_meta = columns.at(i).obj_meta_;
-      const ObObjDatumMapType &obj_datum_map = column_expr->obj_datum_map_;
-      int64_t rowkey_index = checker_ctdef_.rowkey_ids_.at(i);
-      bool need_extra_cast = false;
-      const ObPrecision dst_prec = dst_obj_meta.is_decimal_int() ?
-        dst_obj_meta.get_stored_precision() : PRECISION_UNKNOWN_YET;
-      ObObjMeta to_obj_meta = col_obj_meta;
-      if (rowkey_index < 0 || rowkey_index >= fk_cnt) {
-        ret = OB_ERR_UNEXPECTED;
-      } else if (OB_FAIL(check_fk_column_type(col_obj_meta, dst_obj_meta,
-          column_expr->datum_meta_.precision_, dst_prec,
-          need_extra_cast))) {
-      } else if (OB_FAIL(column_expr->eval(eval_ctx_, col_datum))) {
-      } else if (!need_extra_cast && FALSE_IT(to_obj_meta = dst_obj_meta)) {
-      } else if (OB_FAIL(col_datum->to_obj(tmp_obj, to_obj_meta, obj_datum_map))) {
-      } else if (need_extra_cast) {
-        ObCastMode cm = CM_NONE | CM_CONST_TO_DECIMAL_INT_EQ;
-        ObCastCtx cast_ctx(allocator_, NULL, cm, ObCharset::get_system_collation());
-        ObAccuracy res_acc;
-        if (ObDecimalIntType == dst_obj_meta.get_type()) {
-          res_acc.set_precision(dst_obj_meta.get_stored_precision());
-          res_acc.set_scale(dst_obj_meta.get_scale());
-          cast_ctx.res_accuracy_ = &res_acc;
-        }
-        ObObj ori_obj = tmp_obj;
-        if(OB_FAIL(ObObjCaster::to_type(dst_obj_meta.get_type(), cast_ctx, ori_obj, tmp_obj))) {
-          if (ret == OB_DATA_OUT_OF_RANGE) {
-            // To compatible with MySQL. 
-            // Also, if the value is not in the range, then it means that there's no referenced row.
-            ret = OB_ERR_NO_REFERENCED_ROW;
-          }
-        }
-      }
-      if (OB_FAIL(ret)) {
+      int64_t rowkey_index = 0;
+      if (OB_FAIL(eval_fk_rowkey_column(columns, row, i, fk_cnt, rowkey_index, tmp_obj))) {
       } else if (OB_FAIL(ob_write_obj(*allocator_, tmp_obj, obj_ptr_start[rowkey_index]))) {
       } else if (OB_FAIL(ob_write_obj(*allocator_, tmp_obj, obj_ptr_end[rowkey_index]))) {
       }

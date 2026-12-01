@@ -70,11 +70,6 @@ namespace transaction
 {
 static inline void protocol_error(const int64_t state, const int64_t msg_type)
 {
-  // if (!ObTransMsgTypeChecker::is_valid_msg_type(msg_type)) {
-  //   TRANS_LOG(WARN, "invalid argumet", K(state), K(msg_type));
-  // } else {
-  //   TRANS_LOG(ERROR, "protocol error", K(state), K(msg_type), "lbt", lbt());
-  // }
 }
 
 // NOTICE: You should **CHANGE** the signature of all inherit class once you
@@ -92,7 +87,7 @@ public:
       ls_tx_ctx_mgr_(NULL),
       session_id_(UINT32_MAX),
       stc_(0), part_trans_action_(ObPartTransAction::UNKNOWN),
-      pending_callback_param_(common::OB_SUCCESS), p_mt_ctx_(NULL),
+      p_mt_ctx_(NULL),
       is_exiting_(false), for_replay_(false),
       has_pending_callback_(false),
       can_elr_(false),
@@ -188,7 +183,6 @@ protected:
   }
   virtual int register_timeout_task_(const int64_t interval_us);
   virtual int unregister_timeout_task_();
-  void generate_request_id_();
   void update_commit_retry_timeout_();
   static int64_t get_commit_retry_interval_us_();
   int set_app_trace_id_(const ObString &app_trace_id);
@@ -231,7 +225,6 @@ protected:
   int64_t part_trans_action_;
   ObTxCommitCallback commit_cb_;
   ObTransNeedWaitWrap trans_need_wait_wrap_;
-  int pending_callback_param_;
   // it is used to wake up the lock queue after submitting the log of elr trans
   memtable::ObMemtableCtx *p_mt_ctx_;
   bool is_exiting_;

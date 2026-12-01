@@ -272,9 +272,6 @@ int ObTabletScheduler::init()
   enable_adaptive_compaction = config::_enable_adaptive_compaction();
   fast_freeze_checker_.reload_config(config::_ob_enable_fast_freeze());
   schedule_batch_size = config::compaction_schedule_tablet_batch_cnt();
-#ifdef ERRSIM
-  schedule_interval = 1000L * 1000L; // 1s
-#endif
   if (IS_INIT) {
     ret = OB_INIT_TWICE;
   } else if (FALSE_IT(bf_queue_.set_run_wrapper(share::server_runtime()))) {
@@ -461,7 +458,7 @@ int ObTabletScheduler::schedule_all_tablets_minor()
   if (OB_SUCC(ret) && !minor_tablet_iter_.is_scan_finish()) {
     if (OB_TMP_FAIL(schedule_minor_merge(minor_tablet_iter_.get_ls()))) {
       minor_tablet_iter_.finish_scan();
-      if (!schedule_ignore_error(tmp_ret)) {
+      if (!is_ignorable_schedule_error(tmp_ret)) {
         LOG_ERROR("failed to schedule minor merge", K(tmp_ret));
       }
     }
@@ -1038,56 +1035,6 @@ int ObTabletScheduler::user_request_schedule_medium_merge(
   return ret;
 }
 
-int ObTabletScheduler::get_min_dependent_schema_version(int64_t &min_schema_version)
-{
-  int ret = OB_SUCCESS;
-  min_schema_version = OB_INVALID_VERSION;
-  share::ObFreezeInfo freeze_info;
-  if (OB_FAIL(::oceanbase::share::server_service<::oceanbase::storage::ObFreezeInfoMgr>()->get_min_dependent_freeze_info(freeze_info))) {
-    if (OB_ENTRY_NOT_EXIST == ret) {
-    } else {
-    }
-  } else {
-    min_schema_version = freeze_info.schema_version_;
-  }
-  return ret;
-}
-
-#ifdef ERRSIM
-void ObTabletScheduler::errsim_after_mini_schedule_adaptive(
-    const ObTabletID &tablet_id,
-    const ObAdaptiveMergePolicy::AdaptiveCompactionEvent &event,
-    bool &medium_is_cooling_down,
-    ObAdaptiveMergePolicy::AdaptiveMergeReason &reason)
-{
-  int ret = OB_SUCCESS;
-  // ATTENTION !!!: 2 tracepoint can only hit one at once
-  #define SCHEDULE_META_MEDIUM_ERRSIM(tracepoint, cooling_down)              \
-    do {                                                                     \
-      if (OB_SUCC(ret)) {                                                    \
-        ret = OB_E((EventTable::tracepoint)) OB_SUCCESS;                     \
-        if (OB_FAIL(ret)) {                                                  \
-          ret = OB_SUCCESS;                                                  \
-          STORAGE_LOG(INFO, "ERRSIM " #tracepoint);                          \
-          reason = ObAdaptiveMergePolicy::TOMBSTONE_SCENE;                   \
-          medium_is_cooling_down = cooling_down;                             \
-        }                                                                    \
-      }                                                                      \
-    } while(0);
-  SCHEDULE_META_MEDIUM_ERRSIM(EN_COMPACTION_SCHEDULE_MEDIUM_MERGE_AFTER_MINI, false /*cooling_down*/);
-  SCHEDULE_META_MEDIUM_ERRSIM(EN_COMPACTION_SCHEDULE_META_MERGE, true /*cooling_down*/);
-  #undef SCHEDULE_META_MEDIUM_ERRSIM
-
-  if (OB_FAIL(ret)) {
-  } else if (OB_FAIL(EN_COMPACTION_DISABLE_META_MERGE_AFTER_MINI)) {
-    reason = ObAdaptiveMergePolicy::NONE;
-    LOG_INFO("ERRSIM EN_COMPACTION_DISABLE_META_MERGE_AFTER_MINI: disable meta merge after mini", K(ret), K(tablet_id));
-  }
-
-  bool is_tombstone_scene = ObAdaptiveMergePolicy::NONE != reason;
-  STORAGE_LOG(INFO, "try_schedule_adaptive_merge hit errsim", K(ret), K(is_tombstone_scene), K(medium_is_cooling_down));
-}
-#endif
 
 int ObTabletScheduler::try_schedule_adaptive_merge(
     ObLS *ls,
@@ -1116,10 +1063,6 @@ int ObTabletScheduler::try_schedule_adaptive_merge(
         delete_row_cnt,
         mode,
         reason))) {
-#ifdef ERRSIM
-    } else if (ObAdaptiveMergePolicy::AdaptiveCompactionEvent::SCHEDULE_AFTER_MINI ==event
-            && FALSE_IT(errsim_after_mini_schedule_adaptive(tablet_id, event, medium_is_cooling_down, reason))) {
-#endif
     } else if (ObAdaptiveMergePolicy::NONE == reason) {
     } else if (ObAdaptiveMergePolicy::is_schedule_medium(mode) && ObAdaptiveMergePolicy::need_schedule_medium(event) && !medium_is_cooling_down) {
       ObScheduleTabletFunc func(0/*merge_version*/, reason);

@@ -18,6 +18,7 @@
 #define OCEANBASE_BASIC_OB_ROW_STORE2_H_
 
 #include "share/ob_define.h"
+#include "sql/engine/basic/ob_chunk_store_util.h"
 #include "lib/container/ob_se_array.h"
 #include "lib/allocator/page_arena.h"
 #include "lib/utility/ob_print_utils.h"
@@ -36,6 +37,7 @@ namespace sql
 // All row must have same cell count and  projector.
 class ObChunkRowStore
 {
+  friend class ObChunkStoreUtil;
   OB_UNIS_VERSION_V(1);
 public:
   enum STORE_MODE {           /* e.g. [0, 1, 2] with projector (0, 2) */
@@ -48,11 +50,7 @@ public:
 
     static inline int64_t row_copy_size(const common::ObNewRow &row)
     {
-      int64_t size = sizeof(common::ObObj) * row.get_count();
-      for (int64_t i = 0; i < row.get_count(); ++i) {
-        size += row.get_cell(i).get_deep_copy_size();
-      }
-      return size;
+      return ObChunkStoreUtil::row_copy_size(row);
     }
     inline int copy_row(const common::ObNewRow &row, char *buf, const int64_t size,
         const int64_t row_size, const uint32_t row_extend_size);
@@ -119,46 +117,9 @@ public:
     char payload_[0];
   } __attribute__((packed));
 
-  struct BlockList
+  struct BlockList : public ObChunkStoreUtil::BlockList<Block>
   {
-  public:
-    BlockList() : head_(NULL), last_(NULL), size_(0) {}
-    inline int64_t get_size() const { return size_; }
-    inline bool is_empty() { return size_ == 0; }
-    inline Block* get_first() const { return head_; }
-    inline void reset() { size_ = 0; head_ = NULL; last_ = NULL; }
-
-    inline void add_last(Block* blk)
-    {
-      if (NULL == head_) {
-        head_ = blk;
-        last_ = blk;
-        blk->next_ = NULL;
-      } else {
-        last_->next_ = blk;
-        blk->next_ = NULL;
-        last_ = blk;
-      }
-      size_++;
-    }
-
-    inline Block* remove_first() {
-      Block* cur = head_;
-      if (NULL != head_) {
-        head_ = head_->next_;
-        cur->next_ = NULL;
-        size_--;
-        if (0 == size_) {
-          last_ = NULL;
-        }
-      }
-      return cur;
-    }
-    TO_STRING_KV(K_(size), K_(head), K_(last), K_(*head), K_(last));
-  private:
-    Block* head_;
-    Block* last_;
-    int64_t size_;
+    bool is_empty() { return ObChunkStoreUtil::BlockList<Block>::is_empty(); }
   };
 
   /* contiguous memory:
@@ -176,6 +137,7 @@ public:
    * */
   class BlockBuffer
   {
+    friend class ObChunkStoreUtil;
   public:
     static const int64_t HEAD_SIZE = sizeof(Block); /* n_rows, check_sum */
     BlockBuffer() : data_(NULL), cur_pos_(0), cap_(0){}
@@ -213,6 +175,7 @@ public:
   {
   public:
     friend class ObChunkRowStore;
+    friend class ObChunkStoreUtil;
     RowIterator();
     virtual ~RowIterator() { reset(); }
     int init(ChunkIterator *chunk_it);
@@ -224,7 +187,7 @@ public:
     int convert_to_row_full(common::ObNewRow &row, const StoredRow *sr);
     int convert_to_row_full(common::ObNewRow *&row, const StoredRow *sr);
 
-    void reset() { reset_cursor(); }
+    void reset() { ObChunkStoreUtil::reset_row_cursor(*this); }
     bool is_valid() const { return store_ != NULL && cur_iter_blk_ != NULL; }
     inline bool cur_blk_has_next() const
     {
@@ -232,21 +195,13 @@ public:
     }
     inline bool has_next() const
     {
-      return cur_iter_blk_ != NULL && (cur_iter_blk_->get_next() != NULL || cur_row_in_blk_ < cur_iter_blk_->rows_);
+      return ObChunkStoreUtil::row_cursor_has_next(*this);
     }
 
     TO_STRING_KV(KP_(store), K_(*store), K_(cur_iter_blk), K_(cur_row_in_blk), K_(cur_pos_in_blk),
         K_(n_blocks), K_(cur_nth_block));
   private:
     explicit RowIterator(ObChunkRowStore *row_store);
-    void reset_cursor()
-    {
-      cur_iter_blk_ = NULL;
-      cur_row_in_blk_ = 0;
-      cur_pos_in_blk_ = 0;
-      n_blocks_ = 0;
-      cur_nth_block_ = 0;
-    }
 
   protected:
     ObChunkRowStore* store_;
@@ -516,25 +471,8 @@ private:
 
 inline int ObChunkRowStore::BlockBuffer::advance(int64_t size)
 {
-  int ret = common::OB_SUCCESS;
-  if (size < -cur_pos_) {
-    //overflow
-    ret = common::OB_INVALID_ARGUMENT;
-    SQL_ENG_LOG(WARN, "invalid argument", K(size), K_(cur_pos));
-  } else if (size > remain()) {
-    ret = common::OB_BUF_NOT_ENOUGH;
-    SQL_ENG_LOG(WARN, "buffer not enough", K(size), "remain", remain());
-  } else {
-    cur_pos_ += size;
-  }
-  return ret;
+  return ObChunkStoreUtil::advance_buffer(*this, size);
 }
-
-class ObChunkStoreUtil
-{
-public:
-  static int alloc_dir_id(int64_t &dir_id);
-};
 
 } // end namespace sql
 } // end namespace oceanbase

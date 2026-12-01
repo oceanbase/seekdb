@@ -18,7 +18,6 @@
 #include "rust/config.h"
 #include "share/inner_table/ob_inner_table_schema_constants.h"
 #include "share/schema/ob_schema_struct.h"
-#include "share/io/ob_io_manager.h"
 #include "share/config/ob_server_config.h"
 #include "share/rc/ob_server_runtime.h"
 
@@ -117,37 +116,6 @@ int ObShareUtil::fetch_current_data_version(
 {
   int ret = OB_SUCCESS;
   data_version = DATA_CURRENT_VERSION;
-  return ret;
-}
-
-int ObShareUtil::get_ora_rowscn(
-    common::ObISQLClient &client,
-    const ObSqlString &sql,
-    SCN &ora_rowscn)
-{
-  int ret = OB_SUCCESS;
-  uint64_t ora_rowscn_val = 0;
-  ora_rowscn.set_invalid();
-  SMART_VAR(ObMySQLProxy::MySQLResult, res) {
-    ObMySQLResult *result = NULL;
-    if (OB_FAIL(client.read(res, sql.ptr()))) {
-    } else if (NULL == (result = res.get_result())) {
-      ret = OB_ERR_UNEXPECTED;
-    } else if (OB_FAIL(result->next())) {
-    } else {
-      EXTRACT_INT_FIELD_MYSQL(*result, "ORA_ROWSCN", ora_rowscn_val, int64_t);
-      if (FAILEDx(ora_rowscn.convert_for_inner_table_field(ora_rowscn_val))) {
-      }
-    }
-
-    int tmp_ret = OB_SUCCESS;
-    if (OB_FAIL(ret)) {
-      //nothing todo
-    } else if (OB_ITER_END != (tmp_ret = result->next())) {
-      ret = OB_ERR_UNEXPECTED;
-      LOG_WARN("get more row than one", KR(ret), KR(tmp_ret));
-    }
-  }
   return ret;
 }
 

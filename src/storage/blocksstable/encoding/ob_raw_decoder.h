@@ -106,9 +106,6 @@ public:
   static constexpr uint32_t MIN_MAX_CNT = 2;
 public:
   static RawAggFunctionFactory &instance();
-  raw_min_max_function get_min_max_function(
-      const int32_t fix_len_tag,
-      const bool is_min);
 private:
   RawAggFunctionFactory();
   ~RawAggFunctionFactory() = default;

@@ -96,36 +96,9 @@ namespace common
 
 namespace function
 {
-#ifdef UNITTEST_DEBUG
-struct DebugRecorder {
-  int function_default_construct_time = 0;
-  int function_copy_construct_time = 0;
-  int function_move_construct_time = 0;
-  int function_general_construct_time = 0;
-  int function_copy_equal_time = 0;
-  int function_move_equal_time = 0;
-  int function_general_equal_time = 0;
-  int function_copy_assign_time = 0;
-  int function_move_assign_time = 0;
-  int function_general_assign_time = 0;
-  int function_base_assign_time = 0;
-  int derived_construct_time = 0;
-
-  void reset () {
-    memset(this, 0, sizeof(*this));
-  }
-  static DebugRecorder &get_instance() {
-    static DebugRecorder recorder;
-    return recorder;
-  }
-};
-#endif
 
 struct DefaultFunctionAllocator : public ObIAllocator {
   void *alloc(const int64_t size) override {
-#ifdef UNITTEST_DEBUG
-    total_alive_num++;
-#endif
     static lib::ObMemAttr attr("ObFunction");
     return ob_malloc(size, attr);
   }
@@ -134,14 +107,8 @@ struct DefaultFunctionAllocator : public ObIAllocator {
     return alloc(size);
   }
   void free(void *ptr) override {
-#ifdef UNITTEST_DEBUG
-    total_alive_num--;
-#endif
     ob_free(ptr);
   }
-#ifdef UNITTEST_DEBUG
-  int total_alive_num = 0;
-#endif
   static DefaultFunctionAllocator &get_default_allocator() {
     static DefaultFunctionAllocator default_allocator;
     return default_allocator;
@@ -153,7 +120,6 @@ struct DefaultFunctionAllocator : public ObIAllocator {
 static const int64_t SMALL_OBJ_MAX_SIZE = 64 - sizeof(void*) - sizeof(ObIAllocator &);
 }// namespace function
 
-#define RECORDER function::DebugRecorder::get_instance()
 #define DEFAULT_ALLOCATOR function::DefaultFunctionAllocator::get_default_allocator()
 
 // general declaration
@@ -179,9 +145,6 @@ class ObFunction<Ret(Args...)> {
     Derived(const Derived<Fn> &&fn) = delete;
     template <typename Arg>
     Derived(Arg &&fn) : func_(std::forward<Arg>(fn)) {
-#ifdef UNITTEST_DEBUG
-      RECORDER.derived_construct_time++;
-#endif
     }
     Ret invoke(Args ...args) const override {
       return (const_cast<Derived *>(this))->func_(std::forward<Args>(args)...);
@@ -213,26 +176,17 @@ public:
   // default constructor
   explicit ObFunction(ObIAllocator &allocator = DEFAULT_ALLOCATOR) :
   base_(nullptr), allocator_(allocator) {
-#ifdef UNITTEST_DEBUG
-    RECORDER.function_default_construct_time++;
-#endif
   }
   // copy constructor
   ObFunction(const ObFunction<Ret(Args...)> &rhs,
              ObIAllocator &allocator = DEFAULT_ALLOCATOR) :
   base_(nullptr), allocator_(allocator) {
-#ifdef UNITTEST_DEBUG
-    RECORDER.function_copy_construct_time++;
-#endif
     (void)assign(rhs);
   }
   // move constructor
   ObFunction(ObFunction<Ret(Args...)> &&rhs,
              ObIAllocator &allocator = DEFAULT_ALLOCATOR) :
   base_(nullptr), allocator_(allocator) {
-#ifdef UNITTEST_DEBUG
-    RECORDER.function_move_construct_time++;
-#endif
     (void)assign(std::forward<ObFunction<Ret(Args...)>>(rhs));
   }
   // normal constructor
@@ -245,28 +199,16 @@ public:
   ObFunction(Fn &&rhs,
              ObIAllocator &allocator = DEFAULT_ALLOCATOR) :
   base_(nullptr), allocator_(allocator) {
-#ifdef UNITTEST_DEBUG
-    RECORDER.function_general_construct_time++;
-#endif
     (void)assign(std::forward<Fn>(rhs));
   }
-#ifdef UNITTEST_DEBUG
-  Abstract* get_func_ptr() { return base_; }
-#endif
 
   // copy assign operator
   ObFunction &operator=(const ObFunction<Ret(Args...)> &rhs) {
-#ifdef UNITTEST_DEBUG
-    RECORDER.function_copy_equal_time++;
-#endif
     (void)assign(rhs);
     return *this;
   }
   // move assign operator
   ObFunction &operator=(ObFunction<Ret(Args...)> &&rhs) {
-#ifdef UNITTEST_DEBUG
-    RECORDER.function_move_equal_time++;
-#endif
     (void)assign(std::forward<ObFunction<Ret(Args...)>>(rhs));
     return *this;
   }
@@ -275,9 +217,6 @@ public:
   typename std::enable_if<
   !std::is_same<typename std::decay<Fn>::type, ObFunction<Ret(Args...)>>::value, bool>::type = true>
   ObFunction &operator=(Fn &&rhs) {
-#ifdef UNITTEST_DEBUG
-    RECORDER.function_general_equal_time++;
-#endif
     (void)assign(std::forward<Fn>(rhs));
     return *this;
   }
@@ -302,16 +241,10 @@ public:
   bool is_valid() const { return nullptr != base_; }
   // copy assign
   int assign(const ObFunction<Ret(Args...)> &rhs) {
-#ifdef UNITTEST_DEBUG
-    RECORDER.function_copy_assign_time++;
-#endif
     return base_assign_(rhs.base_);
   }
   // move assign
   int assign(ObFunction<Ret(Args...)> &&rhs) {
-#ifdef UNITTEST_DEBUG
-    RECORDER.function_move_assign_time++;
-#endif
     int ret = OB_SUCCESS;
     if ((&allocator_ == &rhs.allocator_) && !is_local_obj_() && !rhs.is_local_obj_()) {
       // same allocator, both self and rhs are big obj
@@ -332,9 +265,6 @@ public:
   typename std::enable_if<
     !std::is_same<typename std::decay<Fn>::type, ObFunction<Ret(Args...)>>::value, bool>::type = true>
   int assign(Fn &&rhs) {
-#ifdef UNITTEST_DEBUG
-    RECORDER.function_general_assign_time++;
-#endif
     int ret = OB_SUCCESS;
     reset();
     if (sizeof(Derived<typename std::decay<Fn>::type>) <= function::SMALL_OBJ_MAX_SIZE) {
@@ -355,9 +285,6 @@ public:
                KP(&DEFAULT_ALLOCATOR));
 private:
   int base_assign_(Abstract *rhs) {
-#ifdef UNITTEST_DEBUG
-    RECORDER.function_base_assign_time++;
-#endif
     int ret = OB_SUCCESS;
     reset();
     if (rhs != nullptr) {
@@ -377,7 +304,6 @@ private:
   ObIAllocator &allocator_;
   unsigned char local_buffer_[function::SMALL_OBJ_MAX_SIZE];
 };
-#undef RECORDER
 #undef DEFAULT_ALLOCATOR
 
 }// namespace common

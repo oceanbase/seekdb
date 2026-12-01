@@ -259,14 +259,6 @@ ObTableLockOwnerID ObTableLockOwnerID::get_owner(const unsigned char type,
   return owner;
 }
 
-void ObTableLockOwnerID::convert_from_value_ignore_ret(const unsigned char owner_type,
-                                                       const int64_t id)
-{
-  type_ = owner_type;
-  id_ = id;
-  hash_value_ = inner_hash();
-}
-
 int ObTableLockOwnerID::convert_from_value(const ObLockOwnerType owner_type,
                                            const int64_t id)
 {
@@ -347,19 +339,6 @@ int64_t ObTableLockOwnerID::get_serialize_size() const
               type_,
               id_);
   return len;
-}
-
-int ObTableLockOwnerID::get_ddl_owner_id(int64_t &id) const
-{
-  int ret = OB_SUCCESS;
-  if (static_cast<unsigned char>(ObLockOwnerType::INVALID_OWNER_TYPE) != type_
-      && static_cast<unsigned char>(ObLockOwnerType::DEFAULT_OWNER_TYPE) != type_
-      && static_cast<unsigned char>(ObLockOwnerType::FORK_TABLE_OWNER_TYPE) != type_) {
-    ret = OB_ERR_UNEXPECTED;
-  } else {
-    id = id_;
-  }
-  return ret;
 }
 
 void ObTableLockOp::set(

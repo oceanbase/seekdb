@@ -1,0 +1,191 @@
+#owner: wumengjie.wmj
+#owner group: shenzhen
+--echo # Vector Ivf Index Filter Test
+
+alter system set vector_memory_limit = 0;
+sleep 1;
+
+# create index when create table
+## basic
+--disable_warnings
+drop table if exists t1;
+--enable_warnings
+
+create table t1(c1 int, c2 int, c3 vector(3), primary key(c1), vector index idxv(c3) with (distance=l2, type=ivf_flat, nlist=2, sample_per_nlist=3));
+
+--source cases/vector_index/include/ivf_filter_vector3_samples.inc
+
+create index idx1 on t1(c2);
+
+select * from t1 order by l2_distance(c3, [0.428146,0.408760,0.765300]) APPROXIMATE limit 10;
+
+select * from t1 where c1 < 100 order by l2_distance(c3, [0.428146,0.408760,0.765300]) APPROXIMATE limit 10;
+
+select/*+index(t1 idx1)*/ * from t1 where c1 < 100 order by l2_distance(c3, [0.428146,0.408760,0.765300]) APPROXIMATE limit 10;
+
+select/*+index(t1 idxv)*/ * from t1 where c1 < 100 order by l2_distance(c3, [0.428146,0.408760,0.765300]) APPROXIMATE limit 10;
+
+explain select * from t1 where c1 < 100 order by l2_distance(c3, [0.428146,0.408760,0.765300]) APPROXIMATE limit 10;
+
+explain select/*+index(t1 idx1)*/ * from t1 where c1 < 100 order by l2_distance(c3, [0.428146,0.408760,0.765300]) APPROXIMATE limit 10;
+
+--replace_regex /_[0-9]+/_0/g
+explain select/*+index(t1 idxv)*/ * from t1 where c1 < 100 order by l2_distance(c3, [0.428146,0.408760,0.765300]) APPROXIMATE limit 10;
+
+# post create index
+## basic 情况
+--disable_warnings
+drop table if exists t1;
+--enable_warnings
+
+create table t1(c1 int, c2 int, c3 vector(3), primary key(c1));
+
+--source cases/vector_index/include/ivf_filter_vector3_samples.inc
+
+create vector index idxv on t1 (c3) with (distance=l2, type=ivf_flat, nlist=2, sample_per_nlist=3);
+create index idx1 on t1(c2);
+
+select * from t1 order by l2_distance(c3, [0.428146,0.408760,0.765300]) APPROXIMATE limit 10;
+
+select * from t1 where c1 < 100 order by l2_distance(c3, [0.428146,0.408760,0.765300]) APPROXIMATE limit 10;
+
+select/*+index(t1 idx1)*/ * from t1 where c1 < 100 order by l2_distance(c3, [0.428146,0.408760,0.765300]) APPROXIMATE limit 10;
+
+select/*+index(t1 idxv)*/ * from t1 where c1 < 100 order by l2_distance(c3, [0.428146,0.408760,0.765300]) APPROXIMATE limit 10;
+
+explain select * from t1 where c1 < 100 order by l2_distance(c3, [0.428146,0.408760,0.765300]) APPROXIMATE limit 10;
+
+explain select/*+index(t1 idx1)*/ * from t1 where c1 < 100 order by l2_distance(c3, [0.428146,0.408760,0.765300]) APPROXIMATE limit 10;
+
+--replace_regex /_[0-9]+/_0/g
+explain select/*+index(t1 idxv)*/ * from t1 where c1 < 100 order by l2_distance(c3, [0.428146,0.408760,0.765300]) APPROXIMATE limit 10;
+
+## normal index + vec index
+--disable_warnings
+drop table if exists t1;
+--enable_warnings
+create table t1(c1 int, c2 int, c3 int, v vector(3), primary key(c1));
+
+insert into t1 values(1, 1, 10, '[0.203846,0.205289,0.880265]');
+insert into t1 values(2, 2, 9, '[0.226980,0.579658,0.933939]');
+insert into t1 values(3, 3, 8, '[0.181664,0.013905,0.628127]');
+insert into t1 values(4, 4, 7, '[0.442633,0.637534,0.633993]');
+insert into t1 values(5, 5, 6, '[0.190118,0.959676,0.796483]');
+insert into t1 values(6, 6, 5, '[0.710370,0.007130,0.710913]');
+insert into t1 values(7, 7, 4, '[0.238120,0.289662,0.970101]');
+insert into t1 values(8, 8, 3, '[0.168794,0.567442,0.062338]');
+insert into t1 values(9, 9, 2, '[0.901419,0.676738,0.122339]');
+insert into t1 values(10, 10, 1, '[0.563644,0.811224,0.175574]');
+
+create vector index idx3 on t1 (v) with (distance=l2, type=ivf_flat, nlist=2, sample_per_nlist=3);
+create index idx1 on t1(c2);
+create index idx2 on t1(c3);
+
+select * from t1 where c2 > 5 and c3 < 6 order by l2_distance(v, [0.712338,0.603321,0.133444]) APPROXIMATE limit 5;
+
+select /*+index(t1 idx1) */ * from t1 where c2 > 5 and c3 < 6 order by l2_distance(v, [0.712338,0.603321,0.133444]) APPROXIMATE limit 5;
+
+select /*+index(t1 idx2) */ * from t1 where c2 > 5 and c3 < 6 order by l2_distance(v, [0.712338,0.603321,0.133444]) APPROXIMATE limit 5;
+
+select /*+index(t1 idx3) */ * from t1 where c2 > 5 and c3 < 6 order by l2_distance(v, [0.712338,0.603321,0.133444]) APPROXIMATE limit 5;
+
+select * from t1 order by l2_distance(v, [0.712338,0.603321,0.133444]) APPROXIMATE limit 5;
+
+explain select * from t1 where c2 > 5 and c3 < 6 order by l2_distance(v, [0.712338,0.603321,0.133444]) APPROXIMATE limit 5;
+
+explain select /*+index(t1 idx1) */ * from t1 where c2 > 5 and c3 < 6 order by l2_distance(v, [0.712338,0.603321,0.133444]) APPROXIMATE limit 5;
+
+explain select /*+index(t1 idx2) */ * from t1 where c2 > 5 and c3 < 6 order by l2_distance(v, [0.712338,0.603321,0.133444]) APPROXIMATE limit 5;
+
+--replace_regex /_[0-9]+/_0/g
+explain select /*+index(t1 idx3) */ * from t1 where c2 > 5 and c3 < 6 order by l2_distance(v, [0.712338,0.603321,0.133444]) APPROXIMATE limit 5;
+
+--replace_regex /_[0-9]+/_0/g
+explain select * from t1 order by l2_distance(v, [0.712338,0.603321,0.133444]) APPROXIMATE limit 5;
+
+--disable_warnings
+drop table if exists t1;
+--enable_warnings
+
+create table t1(c1 int, c2 int, c3 int, v vector(3), primary key(c1));
+
+insert into t1 values(1, 1, 10, '[0.203846,0.205289,0.880265]');
+insert into t1 values(2, 2, 9, '[0.226980,0.579658,0.933939]');
+insert into t1 values(3, 3, 8, '[0.181664,0.013905,0.628127]');
+insert into t1 values(4, 4, 7, '[0.442633,0.637534,0.633993]');
+insert into t1 values(5, 5, 6, '[0.190118,0.959676,0.796483]');
+insert into t1 values(6, 6, 5, '[0.710370,0.007130,0.710913]');
+insert into t1 values(7, 7, 4, '[0.238120,0.289662,0.970101]');
+insert into t1 values(8, 8, 3, '[0.168794,0.567442,0.062338]');
+insert into t1 values(9, 9, 2, '[0.901419,0.676738,0.122339]');
+insert into t1 values(10, 10, 1, '[0.563644,0.811224,0.175574]');
+
+create vector index idx3 on t1 (v) with (distance=l2, type=ivf_flat, nlist=2, sample_per_nlist=3);
+create index idx1 on t1(c2, c3);
+
+select * from t1 where c2 > 5 and c3 < 6 order by l2_distance(v, [0.712338,0.603321,0.133444]) APPROXIMATE limit 5;
+
+select /*+index(t1 idx1) */ * from t1 where c2 > 5 and c3 < 6 order by l2_distance(v, [0.712338,0.603321,0.133444]) APPROXIMATE limit 5;
+
+select /*+index(t1 idx3) */ * from t1 where c2 > 5 and c3 < 6 order by l2_distance(v, [0.712338,0.603321,0.133444]) APPROXIMATE limit 5;
+
+## normal varchar index + vec index
+--disable_warnings
+drop table if exists t1;
+--enable_warnings
+
+create table t1(c1 int, c2 int, c3 varchar(20), v vector(3), primary key(c1));
+
+insert into t1 values(1, 1, 'GfHnmWjRxTaIErsZ', '[0.203846,0.205289,0.880265]');
+insert into t1 values(2, 2, 'LKmNtrEbUvQPJZXODyF', '[0.226980,0.579658,0.933939]');
+insert into t1 values(3, 3, 'aFGhzNVwKtUCXsJoRp', '[0.181664,0.013905,0.628127]');
+insert into t1 values(4, 4, 'lzEjkIrFbHNGpVuoXwQA', '[0.442633,0.637534,0.633993]');
+insert into t1 values(5, 5, 'yMBsQOVnfiGeRHYDpTk', '[0.190118,0.959676,0.796483]');
+insert into t1 values(6, 6, 'qXCvnWjDLYtgsuPfA', '[0.710370,0.007130,0.710913]');
+insert into t1 values(7, 7, 'PRhFJtnaeXkvcQLWM', '[0.238120,0.289662,0.970101]');
+insert into t1 values(8, 8, 'GxoFSdZLNrMpWyQlT', '[0.168794,0.567442,0.062338]');
+insert into t1 values(9, 9, 'vTzmaHiBKwLCXOjqsY', '[0.901419,0.676738,0.122339]');
+insert into t1 values(10, 10, 'NLcYpTsirQZkWgJOUx', '[0.563644,0.811224,0.175574]');
+
+create vector index idx3 on t1 (v) with (distance=l2, type=ivf_flat, nlist=2, sample_per_nlist=3);
+create index idx1 on t1(c2);
+create index idx2 on t1(c3);
+
+select * from t1 where c3 < 'ob' order by l2_distance(v, [0.712338,0.603321,0.133444]) APPROXIMATE limit 5;
+
+select * from t1 where c3 < 'ob' order by l2_distance(v, [0.712338,0.603321,0.133444]) limit 5;
+
+explain select * from t1 where c3 < 'ob' order by l2_distance(v, [0.712338,0.603321,0.133444]) APPROXIMATE limit 5;
+
+select * from t1 where c3 < 'ob' and c2 > 3 order by l2_distance(v, [0.712338,0.603321,0.133444]) APPROXIMATE limit 5;
+
+explain select * from t1 where c3 < 'ob' and c2 > 3 order by l2_distance(v, [0.712338,0.603321,0.133444]) APPROXIMATE limit 5;
+
+select * from t1 where c3 < 'ob' or c2 > 3 order by l2_distance(v, [0.712338,0.603321,0.133444]) APPROXIMATE limit 5;
+
+--disable_warnings
+drop table if exists t1;
+--enable_warnings
+# null ptr
+create table t1(c1 FLOAT unsigned,c2 double unsigned,c3 vector(3),primary key(c1));
+insert into t1 values(1.12,1.123,'[5.1,2.2,3.4]');
+insert into t1 values(2.12,2.123,'[2,3,4]');
+insert into t1 values(5.12,3.123,'[1,1,1]');
+insert into t1 values(10.12,null,null);
+create /*+ ENABLE_PARALLEL_DML parallel(256) */vector index vec_idx1 on t1(c3) with (DISTANCE=l2, TYPE=ivf_flat);
+select * from t1 where c1>1 order by l2_distance(c3, [0.712338,0.603321,0.133444]) APPROXIMATE limit 1000;
+--replace_regex /_[0-9]+/_0/g
+explain select * from t1 where c1>1 order by l2_distance(c3, [0.712338,0.603321,0.133444]) APPROXIMATE limit 1000;
+
+select * from t1  order by l2_distance(c3, [0.712338,0.603321,0.133444]) APPROXIMATE limit 1000;
+--replace_regex /_[0-9]+/_0/g
+explain select * from t1  order by l2_distance(c3, [0.712338,0.603321,0.133444]) APPROXIMATE limit 1000;
+
+select * from t1  order by l2_distance(c3, [0.712338,0.603321,0.133444]) limit 1000;
+--replace_regex /_[0-9]+/_0/g
+explain select * from t1  order by l2_distance(c3, [0.712338,0.603321,0.133444]) limit 1000;
+
+--disable_warnings
+drop table if exists t1;
+--enable_warnings
+alter system set vector_memory_limit =0;

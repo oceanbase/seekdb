@@ -43,30 +43,8 @@ int ObExprArrayLength::calc_result_type1(ObExprResType &type,
                                         ObExprResType &type1,
                                         common::ObExprTypeCtx &type_ctx) const
 {
-  int ret = OB_SUCCESS;
-  ObSQLSessionInfo *session = const_cast<ObSQLSessionInfo *>(type_ctx.get_session());
-  ObExecContext *exec_ctx = OB_ISNULL(session) ? NULL : session->get_cur_exec_ctx();
-  ObCollectionTypeBase *coll_type = NULL;
-  if (OB_ISNULL(exec_ctx)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (type1.is_null()){
-    // do nothing
-  } else if (!ob_is_collection_sql_type(type1.get_type())) {
-    ret = OB_ERR_INVALID_TYPE_FOR_OP;
-    LOG_USER_ERROR(OB_ERR_INVALID_TYPE_FOR_OP, "ARRAY", ob_obj_type_str(type1.get_type()));
-  } else if (OB_FAIL(ObArrayExprUtils::get_coll_type_by_subschema_id(exec_ctx, type1.get_subschema_id(), coll_type))) {
-  } else if (coll_type->type_id_ != ObNestedType::OB_ARRAY_TYPE && coll_type->type_id_ != ObNestedType::OB_VECTOR_TYPE) {
-    ret = OB_ERR_INVALID_TYPE_FOR_OP;
-  }
-  if (OB_SUCC(ret)) {
-    type.set_uint32();
-    type.set_scale(common::ObAccuracy::DDL_DEFAULT_ACCURACY[common::ObUInt32Type].scale_);
-    type.set_precision(common::ObAccuracy::DDL_DEFAULT_ACCURACY[common::ObUInt32Type].precision_);
-  }
-
-  return ret;
+  return ObArrayExprUtils::calc_array_size_result_type(type, type1, type_ctx);
 }
-
 int ObExprArrayLength::eval_array_length(const ObExpr &expr, ObEvalCtx &ctx, ObDatum &res)
 {
   int ret = OB_SUCCESS;

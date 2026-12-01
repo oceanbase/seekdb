@@ -353,6 +353,17 @@ struct DefHashMethod
   typedef T HashMethod;
 };
 
+template <typename Calculator>
+OB_INLINE int hash_datum_or_seed(const ObDatum &datum, const uint64_t seed, uint64_t &res,
+                                const ObDatumAccessContext *access_ctx)
+{
+  if (datum.is_null()) {
+    res = seed;
+    return OB_SUCCESS;
+  }
+  return Calculator::calc_datum_hash(datum, seed, res, access_ctx);
+}
+
 template <typename DatumHashFunc>
 struct DefHashFunc
 {
@@ -458,9 +469,7 @@ struct DatumStrHashCalculator : public DefHashMethod<T>
   static int calc_datum_hash_v2(const ObDatum &datum, const uint64_t seed, uint64_t &res,
                                 const ObDatumAccessContext *access_ctx)
   {
-    res = datum_varchar_hash(
-          datum, cs_type, calc_end_space, seed, T::is_varchar_hash ? T::hash : NULL);
-    return OB_SUCCESS;
+    return calc_datum_hash(datum, seed, res, access_ctx);
   }
 };
 
@@ -671,9 +680,8 @@ struct StrDatumHashBatchHelper<CS_TYPE_UTF8MB4_BIN, calc_end_space, T, is_lob> {
   }
 };
 
-template <ObCollationType cs_type, bool calc_end_space, typename T>
-struct DatumStrHashCalculator<cs_type, calc_end_space, T, true /* is_lob_locator */>
-       : public DefHashMethod<T>
+template <ObCollationType cs_type, typename T>
+struct DatumLobHashCalculator : public DefHashMethod<T>
 {
   static int calc_datum_hash(const ObDatum &datum, const uint64_t seed, uint64_t &res,
                              const ObDatumAccessContext *access_ctx)
@@ -684,10 +692,14 @@ struct DatumStrHashCalculator<cs_type, calc_end_space, T, true /* is_lob_locator
   static int calc_datum_hash_v2(const ObDatum &datum, const uint64_t seed, uint64_t &res,
                                 const ObDatumAccessContext *access_ctx)
   {
-    return datum_lob_locator_hash(
-        datum, cs_type, seed, T::is_varchar_hash ? T::hash : NULL, res, access_ctx);
+    return calc_datum_hash(datum, seed, res, access_ctx);
   }
 };
+
+template <ObCollationType cs_type, bool calc_end_space, typename T>
+struct DatumStrHashCalculator<cs_type, calc_end_space, T, true /* is_lob_locator */>
+       : public DatumLobHashCalculator<cs_type, T>
+{};
 
 template <bool calc_end_space, typename T>
 struct DatumStrHashCalculator<CS_TYPE_UTF8MB4_BIN, calc_end_space, T, false /* is_lob_locator */>
@@ -768,13 +780,7 @@ struct DatumHashCalculator : public DefHashMethod<T>
                                   uint64_t &res,                                         \
                                   const ObDatumAccessContext *access_ctx)                \
     {                                                                                   \
-      int ret = OB_SUCCESS;                                                             \
-      if (datum.is_null()) {                                                            \
-        res = seed;                                                                     \
-      } else {                                                                          \
-        ret = calc_datum_hash(datum, seed, res, access_ctx);                            \
-      }                                                                                 \
-      return ret;                                                                       \
+      return hash_datum_or_seed<DatumHashCalculator>(datum, seed, res, access_ctx);     \
     }                                                                                   \
   };
 
@@ -1068,13 +1074,7 @@ struct DatumJsonHashCalculator : public DefHashMethod<T>
 
   static int calc_datum_hash_v2(const ObDatum &datum, const uint64_t seed, uint64_t &res,
                                 const ObDatumAccessContext *access_ctx) {
-    int ret = OB_SUCCESS;
-    if (datum.is_null()) {
-      res = seed;
-    } else {
-      ret = calc_datum_hash(datum, seed, res, access_ctx);
-    }
-    return ret;
+    return hash_datum_or_seed<DatumJsonHashCalculator>(datum, seed, res, access_ctx);
   }
 };
 
@@ -1147,22 +1147,8 @@ struct InitJsonCmpArray
 };
 
 template <typename T, bool HAS_LOB_HEADER>
-struct DatumGeoHashCalculator : public DefHashMethod<T>
-{
-  static int calc_datum_hash(const ObDatum &datum, const uint64_t seed, uint64_t &res,
-                             const ObDatumAccessContext *access_ctx)
-  {
-    return datum_lob_locator_hash(datum, CS_TYPE_UTF8MB4_BIN, seed,
-                                  T::is_varchar_hash ? T::hash : NULL, res, access_ctx);
-  }
-
-  static int calc_datum_hash_v2(const ObDatum &datum, const uint64_t seed, uint64_t &res,
-                                const ObDatumAccessContext *access_ctx)
-  {
-    return datum_lob_locator_hash(datum, CS_TYPE_UTF8MB4_BIN, seed,
-                                  T::is_varchar_hash ? T::hash : NULL, res, access_ctx);
-  }
-};
+struct DatumGeoHashCalculator : public DatumLobHashCalculator<CS_TYPE_UTF8MB4_BIN, T>
+{};
 
 template<int IDX>
 struct InitBasicGeoFuncArray
@@ -1266,13 +1252,7 @@ struct DatumFixedDoubleHashCalculator : public DefHashMethod<T>
   static int calc_datum_hash_v2(const ObDatum &datum, const uint64_t seed, uint64_t &res,
                                 const ObDatumAccessContext *access_ctx)
   {
-    int ret = OB_SUCCESS;
-    if (datum.is_null()) {
-      res = seed;
-    } else {
-      ret = calc_datum_hash(datum, seed, res, access_ctx);
-    }
-    return ret;
+    return hash_datum_or_seed<DatumFixedDoubleHashCalculator>(datum, seed, res, access_ctx);
   }
 };
 
@@ -1404,22 +1384,8 @@ struct InitFixedDoubleCmpArray
 };
 
 template <typename T, bool HAS_LOB_HEADER>
-struct DatumUDTHashCalculator : public DefHashMethod<T>
-{
-  static int calc_datum_hash(const ObDatum &datum, const uint64_t seed, uint64_t &res,
-                             const ObDatumAccessContext *access_ctx)
-  {
-    return datum_lob_locator_hash(datum, CS_TYPE_UTF8MB4_BIN, seed,
-                                  T::is_varchar_hash ? T::hash : NULL, res, access_ctx);
-  }
-
-  static int calc_datum_hash_v2(const ObDatum &datum, const uint64_t seed, uint64_t &res,
-                                const ObDatumAccessContext *access_ctx)
-  {
-    return datum_lob_locator_hash(datum, CS_TYPE_UTF8MB4_BIN, seed,
-                                  T::is_varchar_hash ? T::hash : NULL, res, access_ctx);
-  }
-};
+struct DatumUDTHashCalculator : public DatumLobHashCalculator<CS_TYPE_UTF8MB4_BIN, T>
+{};
 
 template <int X>
 struct InitUDTBasicFuncArray
@@ -1456,22 +1422,8 @@ struct InitUDTBasicFuncArray
 };
 
 template <typename T, bool HAS_LOB_HEADER>
-struct DatumCollectionHashCalculator : public DefHashMethod<T>
-{
-  static int calc_datum_hash(const ObDatum &datum, const uint64_t seed, uint64_t &res,
-                             const ObDatumAccessContext *access_ctx)
-  {
-    return datum_lob_locator_hash(datum, CS_TYPE_UTF8MB4_BIN, seed,
-                                  T::is_varchar_hash ? T::hash : NULL, res, access_ctx);
-  }
-
-  static int calc_datum_hash_v2(const ObDatum &datum, const uint64_t seed, uint64_t &res,
-                                const ObDatumAccessContext *access_ctx)
-  {
-    return datum_lob_locator_hash(datum, CS_TYPE_UTF8MB4_BIN, seed,
-                                  T::is_varchar_hash ? T::hash : NULL, res, access_ctx);
-  }
-};
+struct DatumCollectionHashCalculator : public DatumLobHashCalculator<CS_TYPE_UTF8MB4_BIN, T>
+{};
 
 template<int IDX>
 struct InitCollectionBasicFuncArray

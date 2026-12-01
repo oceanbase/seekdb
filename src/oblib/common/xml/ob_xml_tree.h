@@ -156,7 +156,6 @@ public:
   int get_children(ObIArray<ObIMulModeBase*> &res, ObMulModeFilter* filter = nullptr) override;
   int get_children(const ObString& key, ObIArray<ObIMulModeBase*>& res,  ObMulModeFilter* filter = nullptr) override;
   int get_node_count(ObMulModeNodeType node_type, int &count);
-  int get_descendant(ObIArray<ObIMulModeBase*>& res, scan_type type,  ObMulModeFilter* filter = nullptr);
   int64_t to_string(char *buf, const int64_t buf_len) { 
     int64_t pos = 0;
     databuff_printf(buf, buf_len, pos, "is_tree = %d", 1);
@@ -186,7 +185,6 @@ public:
   virtual int compare(const ObIMulModeBase &other, int &res) { return 0; }
   virtual int clone(ObMulModeMemCtx *ctx, ObXmlNode *&node) override { return OB_NOT_SUPPORTED; }
 
-  virtual int set_flag_by_descandant();
 
   virtual ObMulModeMemCtx* get_mem_ctx() { return ObLibContainerNode::get_mem_ctx(); }
 
@@ -280,7 +278,6 @@ public:
   int get_attribute_pos(ObMulModeNodeType xml_type, const ObString& name, int64_t &pos); // return attribute pos
   ObXmlAttribute* get_attribute_by_name(const ObString& ns_value, const ObString& name); // get attr by name
   ObXmlAttribute* get_ns_by_name(const ObString& name); // get namespace by name
-  bool is_invalid_namespace(ObXmlAttribute* ns); // whether valid namespace
   int get_namespace_default(ObIArray<ObIMulModeBase*> &value); // get all default ns
   int get_namespace_list(ObIArray<ObIMulModeBase*> &value); // get all namespace
 
@@ -289,17 +286,11 @@ public:
   ObIMulModeBase* attribute_at(int64_t pos, ObIMulModeBase* buffer = nullptr);
   int64_t attribute_size() {return is_init_ ? attributes_->size() : 0;}
   int add_attribute(ObXmlNode* xnode, bool ns_check = false, int pos = -1);
-  int add_attr_by_str(const ObString& name, 
-                      const ObString& value, 
-                      ObMulModeNodeType type = ObMulModeNodeType::M_NAMESPACE, 
-                      bool ns_check = false, 
-                      int pos = -1);
   int update_attribute(ObXmlNode* xnode, int pos, bool ns_check = false);
   int remove_attribute(int pos);
   int remove_namespace(int pos, bool ns_check = false);
   int get_attribute_list(ObIArray<ObIMulModeBase*> &value); // 
   int add_element(ObXmlNode* xnode, bool ns_check = false, int pos = -1);
-  int append_unparse_text(const ObString &str);
   int update_element(ObXmlNode* xnode, const ObString& name, bool ns_check = false);
   int remove_element(ObXmlNode* xnode);
   // namespace

@@ -17,6 +17,7 @@
 #ifndef STORAGE_MULTI_DATE_SOURCE_MDS_TABLE_HANDLE_IPP
 #define STORAGE_MULTI_DATE_SOURCE_MDS_TABLE_HANDLE_IPP
 
+#include <type_traits>
 #include "lib/ob_errno.h"
 #include "storage/multi_data_source/mds_node.h"
 #ifndef STORAGE_MULTI_DATE_SOURCE_MDS_TABLE_HANDLE_H_IPP
@@ -40,49 +41,62 @@ do {\
 } while(0)
 
 template <typename K, typename V>
-struct MdsTableHandleHelper {
-  template <typename MdsTableType>
-  struct InnerInnerHelper {
-    template <int IDX>
-    static int get_unit_id(uint8_t &mds_unit_id) {
-      int ret = OB_SUCCESS;
-      using UnitType = typename TupleIdxType<MdsTableType, IDX>::type;
-      if (std::is_same<typename UnitType::key_type, typename std::decay<K>::type>::value &&
-          std::is_same<typename UnitType::value_type, typename std::decay<V>::type>::value) {
-        mds_unit_id = IDX;
-      } else {
-        ret = get_unit_id<IDX + 1>(mds_unit_id);
-      }
-      return ret;
-    }
-    template <>
-    int get_unit_id<MdsTableType::get_element_size()>(uint8_t &mds_unit_id) {
+struct MdsUnitLookup
+{
+  static int get_unit_id(uint8_t mds_table_id, uint8_t &mds_unit_id)
+  {
+    return find_table<0>(mds_table_id, [&](auto, auto unit_index) {
+      mds_unit_id = decltype(unit_index)::value;
+    });
+  }
+
+  static int get_unit(uint8_t mds_table_id, MdsTableBase *p_mds_table, MdsUnit<K, V> *&p_mds_unit)
+  {
+    return find_table<0>(mds_table_id, [&](auto table_index, auto unit_index) {
+      using Table = typename TupleIdxType<MdsTableTypeTuple, decltype(table_index)::value>::type;
+      auto &unit = static_cast<MdsTableImpl<Table> *>(p_mds_table)->unit_tuple()
+          .template element<decltype(unit_index)::value>();
+      p_mds_unit = reinterpret_cast<MdsUnit<K, V> *>(&unit);
+    });
+  }
+
+private:
+  template <int TableIndex, int UnitIndex, typename OnMatch>
+  static int find_unit(OnMatch &on_match)
+  {
+    using MdsTableType = typename TupleIdxType<MdsTableTypeTuple, TableIndex>::type;
+    if constexpr (UnitIndex == MdsTableType::get_element_size()) {
       int ret = OB_OBJ_TYPE_ERROR;
       MDS_LOG(ERROR, "type error, no this KV unit in this MdsTable", KR(ret),
-                      K(typeid(MdsTableType).name()), K(typeid(K).name()), K(typeid(V).name()),
-                      K(typeid(typename TupleIdxType<MdsTableType, 0>::type::key_type).name()),
-                      K(typeid(typename TupleIdxType<MdsTableType, 0>::type::value_type).name()));
+              K(typeid(MdsTableType).name()), K(typeid(K).name()), K(typeid(V).name()),
+              K(typeid(typename TupleIdxType<MdsTableType, 0>::type::key_type).name()),
+              K(typeid(typename TupleIdxType<MdsTableType, 0>::type::value_type).name()));
       return ret;
-    }
-  };
-  template <int IDX>
-  static int get_unit_id(const uint8_t mds_table_id, uint8_t &mds_unit_id) {
-    int ret = OB_SUCCESS;
-    if (IDX + MDS_TABLE_ID_OFFSET == mds_table_id) {
-      ret = InnerInnerHelper<typename TupleIdxType<MdsTableTypeTuple, IDX>::type>::
-            template get_unit_id<0>(mds_unit_id);
     } else {
-      ret = get_unit_id<IDX + 1>(mds_table_id, mds_unit_id);
+      using Unit = typename TupleIdxType<MdsTableType, UnitIndex>::type;
+      if constexpr (std::is_same<typename Unit::key_type, typename std::decay<K>::type>::value
+                 && std::is_same<typename Unit::value_type, typename std::decay<V>::type>::value) {
+        on_match(std::integral_constant<int, TableIndex>{}, std::integral_constant<int, UnitIndex>{});
+        return OB_SUCCESS;
+      } else {
+        return find_unit<TableIndex, UnitIndex + 1>(on_match);
+      }
     }
-    return ret;
   }
-  template <>
-  int get_unit_id<MdsTableTypeTuple::get_element_size()>(const uint8_t mds_table_id,
-                                                                uint8_t &mds_unit_id) {
-    int ret = OB_OBJ_TYPE_ERROR;
-    MDS_LOG(ERROR, "type error, no this MdsTable", KR(ret), K(mds_table_id),
-                    K(typeid(K).name()), K(typeid(V).name()));
-    return ret;
+
+  template <int TableIndex, typename OnMatch>
+  static int find_table(uint8_t mds_table_id, OnMatch on_match)
+  {
+    if constexpr (TableIndex == MdsTableTypeTuple::get_element_size()) {
+      int ret = OB_OBJ_TYPE_ERROR;
+      MDS_LOG(ERROR, "type error, no this MdsTable", KR(ret), K(mds_table_id),
+              K(typeid(K).name()), K(typeid(V).name()));
+      return ret;
+    } else if (TableIndex + MDS_TABLE_ID_OFFSET == mds_table_id) {
+      return find_unit<TableIndex, 0>(on_match);
+    } else {
+      return find_table<TableIndex + 1>(mds_table_id, on_match);
+    }
   }
 };
 
@@ -145,7 +159,7 @@ int MdsTableHandle::set(T &&data, MdsCtx &ctx, const int64_t lock_timeout_us)
   int ret = OB_SUCCESS;
   CHECK_MDS_TABLE_INIT();
   uint8_t unit_id = INT8_MAX;
-  ret = MdsTableHandleHelper<DummyKey, T>::template get_unit_id<0>(mds_table_id_, unit_id);
+  ret = MdsUnitLookup<DummyKey, T>::get_unit_id(mds_table_id_, unit_id);
   DummyKey dummy_key;
   if (OB_SUCC(ret)) {
     int64_t converted_timeout = 0;
@@ -185,7 +199,7 @@ int MdsTableHandle::replay(T &&data, MdsCtx &ctx, const share::SCN &scn)
   int ret = OB_SUCCESS;
   CHECK_MDS_TABLE_INIT();
   uint8_t unit_id = INT8_MAX;
-  ret = MdsTableHandleHelper<DummyKey, T>::template get_unit_id<0>(mds_table_id_, unit_id);
+  ret = MdsUnitLookup<DummyKey, T>::get_unit_id(mds_table_id_, unit_id);
   DummyKey dummy_key;
   if (OB_SUCC(ret)) {
     if (OB_FAIL(p_mds_table_base_->replay(unit_id,
@@ -210,7 +224,7 @@ int MdsTableHandle::get_latest(OP &&read_op,
   int ret = OB_SUCCESS;
   CHECK_MDS_TABLE_INIT();
   uint8_t unit_id = INT8_MAX;
-  ret = MdsTableHandleHelper<DummyKey, T>::template get_unit_id<0>(mds_table_id_, unit_id);
+  ret = MdsUnitLookup<DummyKey, T>::get_unit_id(mds_table_id_, unit_id);
   DummyKey dummy_key;
   ObFunction<int(void *)> function = [&read_op](void *data) -> int {
     return read_op(*reinterpret_cast<const T*>(data));
@@ -261,7 +275,7 @@ int MdsTableHandle::get_latest_committed(OP &&read_op) const
   int ret = OB_SUCCESS;
   CHECK_MDS_TABLE_INIT();
   uint8_t unit_id = INT8_MAX;
-  ret = MdsTableHandleHelper<DummyKey, T>::template get_unit_id<0>(mds_table_id_, unit_id);
+  ret = MdsUnitLookup<DummyKey, T>::get_unit_id(mds_table_id_, unit_id);
   DummyKey dummy_key;
   ObFunction<int(void *)> function = [&read_op](void *data) -> int {
     return read_op(*reinterpret_cast<const T*>(data));
@@ -287,7 +301,7 @@ int MdsTableHandle::get_snapshot(OP &&read_op,
   int ret = OB_SUCCESS;
   CHECK_MDS_TABLE_INIT();
   uint8_t unit_id = INT8_MAX;
-  ret = MdsTableHandleHelper<DummyKey, T>::template get_unit_id<0>(mds_table_id_, unit_id);
+  ret = MdsUnitLookup<DummyKey, T>::get_unit_id(mds_table_id_, unit_id);
   DummyKey dummy_key;
   ObFunction<int(void *)> function = [&read_op](void *data) -> int {
     return read_op(*reinterpret_cast<const T*>(data));
@@ -338,7 +352,7 @@ int MdsTableHandle::get_by_writer(OP &&read_op,
   int ret = OB_SUCCESS;
   CHECK_MDS_TABLE_INIT();
   uint8_t unit_id = INT8_MAX;
-  ret = MdsTableHandleHelper<DummyKey, T>::template get_unit_id<0>(mds_table_id_, unit_id);
+  ret = MdsUnitLookup<DummyKey, T>::get_unit_id(mds_table_id_, unit_id);
   DummyKey dummy_key;
   ObFunction<int(void *)> function = [&read_op](void *data) -> int {
     return read_op(*reinterpret_cast<const T*>(data));
@@ -386,7 +400,7 @@ int MdsTableHandle::is_locked_by_others(bool &is_locked, const MdsWriter &self) 
   int ret = OB_SUCCESS;
   CHECK_MDS_TABLE_INIT();
   uint8_t unit_id = INT8_MAX;
-  ret = MdsTableHandleHelper<DummyKey, T>::template get_unit_id<0>(mds_table_id_, unit_id);
+  ret = MdsUnitLookup<DummyKey, T>::get_unit_id(mds_table_id_, unit_id);
   DummyKey dummy_key;
   if (OB_SUCC(ret)) {
     if (OB_FAIL(p_mds_table_base_->is_locked_by_others(unit_id,
@@ -406,7 +420,7 @@ int MdsTableHandle::set(const Key &key, Value &&data, MdsCtx &ctx, const int64_t
   int ret = OB_SUCCESS;
   CHECK_MDS_TABLE_INIT();
   uint8_t unit_id = INT8_MAX;
-  ret = MdsTableHandleHelper<Key, Value>::template get_unit_id<0>(mds_table_id_, unit_id);
+  ret = MdsUnitLookup<Key, Value>::get_unit_id(mds_table_id_, unit_id);
   if (OB_SUCC(ret)) {
     int64_t converted_timeout = 0;
     if (TLOCAL_MDS_INFO.notify_type_ == transaction::NotifyType::UNKNOWN) { // no restrict
@@ -445,7 +459,7 @@ int MdsTableHandle::replay(const Key &key, Value &&data, MdsCtx &ctx, const shar
   int ret = OB_SUCCESS;
   CHECK_MDS_TABLE_INIT();
   uint8_t unit_id = INT8_MAX;
-  ret = MdsTableHandleHelper<Key, Value>::template get_unit_id<0>(mds_table_id_, unit_id);
+  ret = MdsUnitLookup<Key, Value>::get_unit_id(mds_table_id_, unit_id);
   if (OB_SUCC(ret)) {
     if (OB_FAIL(p_mds_table_base_->replay(unit_id,
                                           (void*)&key,
@@ -464,7 +478,7 @@ int MdsTableHandle::remove(const Key &key, MdsCtx &ctx, const int64_t lock_timeo
   int ret = OB_SUCCESS;
   CHECK_MDS_TABLE_INIT();
   uint8_t unit_id = INT8_MAX;
-  ret = MdsTableHandleHelper<Key, Value>::template get_unit_id<0>(mds_table_id_, unit_id);
+  ret = MdsUnitLookup<Key, Value>::get_unit_id(mds_table_id_, unit_id);
   if (OB_SUCC(ret)) {
     int64_t converted_timeout = 0;
     if (TLOCAL_MDS_INFO.notify_type_ == transaction::NotifyType::UNKNOWN) { // no restrict
@@ -501,7 +515,7 @@ int MdsTableHandle::replay_remove(const Key &key, MdsCtx &ctx, share::SCN &scn)
   int ret = OB_SUCCESS;
   CHECK_MDS_TABLE_INIT();
   uint8_t unit_id = INT8_MAX;
-  ret = MdsTableHandleHelper<Key, Value>::template get_unit_id<0>(mds_table_id_, unit_id);
+  ret = MdsUnitLookup<Key, Value>::get_unit_id(mds_table_id_, unit_id);
   if (OB_SUCC(ret)) {
     if (OB_FAIL(p_mds_table_base_->replay_remove(unit_id,
                                                  (void*)&key,
@@ -523,7 +537,7 @@ int MdsTableHandle::get_latest(const Key &key,
   int ret = OB_SUCCESS;
   CHECK_MDS_TABLE_INIT();
   uint8_t unit_id = INT8_MAX;
-  ret = MdsTableHandleHelper<Key, Value>::template get_unit_id<0>(mds_table_id_, unit_id);
+  ret = MdsUnitLookup<Key, Value>::get_unit_id(mds_table_id_, unit_id);
   ObFunction<int(void *)> function = [&read_op](void *data) -> int {
     return read_op(*reinterpret_cast<const Value*>(data));
   };
@@ -549,7 +563,7 @@ int MdsTableHandle::get_latest_committed(const Key &key, OP &&read_op) const
   int ret = OB_SUCCESS;
   CHECK_MDS_TABLE_INIT();
   uint8_t unit_id = INT8_MAX;
-  ret = MdsTableHandleHelper<Key, Value>::template get_unit_id<0>(mds_table_id_, unit_id);
+  ret = MdsUnitLookup<Key, Value>::get_unit_id(mds_table_id_, unit_id);
   ObFunction<int(void *)> function = [&read_op](void *data) -> int {
     return read_op(*reinterpret_cast<const Value*>(data));
   };
@@ -574,7 +588,7 @@ int MdsTableHandle::get_snapshot(const Key &key,
   int ret = OB_SUCCESS;
   CHECK_MDS_TABLE_INIT();
   uint8_t unit_id = INT8_MAX;
-  ret = MdsTableHandleHelper<Key, Value>::template get_unit_id<0>(mds_table_id_, unit_id);
+  ret = MdsUnitLookup<Key, Value>::get_unit_id(mds_table_id_, unit_id);
   ObFunction<int(void *)> function = [&read_op](void *data) -> int {
     return read_op(*reinterpret_cast<const Value*>(data));
   };
@@ -624,7 +638,7 @@ int MdsTableHandle::get_by_writer(const Key &key,
   int ret = OB_SUCCESS;
   CHECK_MDS_TABLE_INIT();
   uint8_t unit_id = INT8_MAX;
-  ret = MdsTableHandleHelper<Key, Value>::template get_unit_id<0>(mds_table_id_, unit_id);
+  ret = MdsUnitLookup<Key, Value>::get_unit_id(mds_table_id_, unit_id);
   ObFunction<int(void *)> function = [&read_op](void *data) -> int {
     return read_op(*reinterpret_cast<const Value*>(data));
   };
@@ -673,7 +687,7 @@ int MdsTableHandle::is_locked_by_others(const Key &key,
   int ret = OB_SUCCESS;
   CHECK_MDS_TABLE_INIT();
   uint8_t unit_id = INT8_MAX;
-  ret = MdsTableHandleHelper<Key, Value>::template get_unit_id<0>(mds_table_id_, unit_id);
+  ret = MdsUnitLookup<Key, Value>::get_unit_id(mds_table_id_, unit_id);
   if (OB_SUCC(ret)) {
     if (OB_FAIL(p_mds_table_base_->is_locked_by_others(unit_id,
                                                        (void*)&key,
@@ -797,56 +811,6 @@ inline int MdsTableHandle::get_ref_cnt(int64_t &ref_cnt) const
   #undef PRINT_WRAPPER
 }
 
-template <typename K, typename V>
-struct MdsTableUnitConvertHelper {
-  template <typename MdsTableType>
-  struct InnerInnerHelper {
-    template <int IDX>
-    static int get_unit(MdsTableBase *p_mds_table, MdsUnit<K, V> *&p_mds_unit) {
-      int ret = OB_SUCCESS;
-      using UnitType = typename TupleIdxType<MdsTableType, IDX>::type;
-      if (std::is_same<typename UnitType::key_type, typename std::decay<K>::type>::value &&
-          std::is_same<typename UnitType::value_type, typename std::decay<V>::type>::value) {
-        p_mds_unit = (MdsUnit<K, V> *)&(static_cast<MdsTableImpl<MdsTableType> *>(p_mds_table)->unit_tuple().template element<IDX>());
-      } else {
-        ret = get_unit<IDX + 1>(p_mds_table, p_mds_unit);
-      }
-      return ret;
-    }
-    template <>
-    int get_unit<MdsTableType::get_element_size()>(MdsTableBase *p_mds_table,
-                                                          MdsUnit<K, V> *&p_mds_unit) {
-      int ret = OB_OBJ_TYPE_ERROR;
-      MDS_LOG(ERROR, "type error, no this KV unit in this MdsTable", KR(ret),
-                      K(typeid(MdsTableType).name()), K(typeid(K).name()), K(typeid(V).name()),
-                      K(typeid(typename TupleIdxType<MdsTableType, 0>::type::key_type).name()),
-                      K(typeid(typename TupleIdxType<MdsTableType, 0>::type::value_type).name()));
-      return ret;
-    }
-  };
-  template <int IDX>
-  static int get_unit(const uint8_t mds_table_id,
-                      MdsTableBase *p_mds_table,
-                      MdsUnit<K, V> *&p_mds_unit) {
-    int ret = OB_SUCCESS;
-    if (IDX + MDS_TABLE_ID_OFFSET == mds_table_id) {
-      ret = InnerInnerHelper<typename TupleIdxType<MdsTableTypeTuple, IDX>::type>::
-            template get_unit<0>(p_mds_table, p_mds_unit);
-    } else {
-      ret = get_unit<IDX + 1>(mds_table_id, p_mds_table, p_mds_unit);
-    }
-    return ret;
-  }
-  template <>
-  int get_unit<MdsTableTypeTuple::get_element_size()>(const uint8_t mds_table_id,
-                                                             MdsTableBase *p_mds_table,
-                                                             MdsUnit<K, V> *&p_mds_unit) {
-    int ret = OB_OBJ_TYPE_ERROR;
-    MDS_LOG(ERROR, "type error, no this MdsTable", KR(ret), K(mds_table_id),
-                    K(typeid(K).name()), K(typeid(V).name()));
-    return ret;
-  }
-};
 template <typename UnitKey, typename UnitValue>
 int MdsTableHandle::get_mds_unit(MdsUnit<UnitKey, UnitValue> *&p_mds_unit)
 {
@@ -855,10 +819,8 @@ int MdsTableHandle::get_mds_unit(MdsUnit<UnitKey, UnitValue> *&p_mds_unit)
   if (!p_mds_table_base_.is_valid()) {
     ret = OB_NOT_INIT;
     MDS_LOG(ERROR, "this is an invalid handle", K(*this));
-  } else if (OB_SUCCESS != (ret = (MdsTableUnitConvertHelper<UnitKey, UnitValue>::
-                                   template get_unit<0>(mds_table_id_,
-                                                        get_mds_table_ptr(),
-                                                        p_mds_unit)))) {
+  } else {
+    ret = MdsUnitLookup<UnitKey, UnitValue>::get_unit(mds_table_id_, get_mds_table_ptr(), p_mds_unit);
   }
   return ret;
 }

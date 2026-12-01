@@ -19,7 +19,6 @@
 #include "observer/ob_srv_deliver.h"
 #include "rpc/ob_sql_request_operator.h"
 
-#include "util/easy_mod_stat.h"
 #include "rpc/obmysql/ob_sql_nio_server.h"
 #include "observer/omt/ob_server_runtime.h"
 #include "lib/stat/ob_diagnostic_info_guard.h" // EVENT_INC, EVENT_ADD
@@ -134,11 +133,7 @@ int ObSrvDeliver::deliver(rpc::ObRequest &req)
   int ret = OB_SUCCESS;
   RequestLockWaitStat::RequestStat req_stat = req.lock_wait_node_.request_stat_.state_;
   if (OB_UNLIKELY(req_stat == RequestLockWaitStat::RequestStat::INQUEUE)) {
-#ifdef OB_BUILD_PACKAGE // serious env, just WARN
-    LOG_WARN("deliver request in unexpected state", KP(&req), K(req_stat));
-#else
     LOG_WARN("deliver request in unexpected state", KP(&req), K(req_stat), K(lbt()));
-#endif
   }
   if (ObRequest::OB_MYSQL == req.get_type()) {
     if (OB_FAIL(deliver_mysql_request(req))) {

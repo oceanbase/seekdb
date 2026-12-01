@@ -50,9 +50,7 @@ class ObSimpleTableSchemaV2;
 
 namespace rootserver
 {
-struct ObSysStat;
 class ObTableCreator;
-class ObSystemBootstrapService;
 
 class ObBaseBootstrap
 {
@@ -131,14 +129,7 @@ private:
       const common::hash::ObHashMap<uint64_t, const share::schema::ObTableSchema*> &table_id_to_schema);
   virtual int create_core_related_partitions();
   virtual int get_core_related_table_ids(common::hash::ObHashSet<uint64_t> &table_id_set);
-  virtual int construct_schema(
-      const share::schema_create_func func,
-      share::schema::ObTableSchema &tschema);
   virtual int publish_sys_schema(const ObSArray<ObTableSchema> &table_schemas);
-  static int batch_create_schema(
-      ObDDLService &ddl_service,
-      common::ObIArray<share::schema::ObTableSchema> &table_schemas,
-      const int64_t begin, const int64_t end);
   virtual int check_is_already_bootstrap(bool &is_bootstrap);
   virtual int init_global_stat();
   virtual int init_system_data();

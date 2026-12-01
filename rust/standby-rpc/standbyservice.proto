@@ -17,7 +17,7 @@ syntax = "proto3";
 package standbyservice;
 
 service StandbyService {
-  // Server streaming RPC: fetch ls view stream (ls meta first, then tablet infos)
+  // The LS view stream holds the source view until the client closes it.
   rpc fetch_ls_view(FetchLSViewReq) returns (stream FetchLSViewRes);
   // Server streaming RPC: fetch tablet info stream
   rpc fetch_tablet_info(FetchTabletInfoReq) returns (stream FetchTabletInfoRes);
@@ -31,9 +31,9 @@ service StandbyService {
   rpc get_ls_view_tablet_count(GetLSViewTabletCountReq) returns (GetLSViewTabletCountRes);
   // Check restore precondition (disk size and cluster version)
   rpc check_restore_precondition(CheckRestorePreconditionReq) returns (CheckRestorePreconditionRes);
-  // Locate source palf base info for standby replay after copied SSTable baseline
-  rpc fetch_standby_palf_base_info(FetchStandbyPalfBaseInfoReq) returns (FetchStandbyPalfBaseInfoRes);
-  // Stream serialized PALF group entries starting after the requested SCN.
+  // Locate source wal base info for standby replay after copied SSTable baseline
+  rpc fetch_standby_wal_base_info(FetchStandbyWalBaseInfoReq) returns (FetchStandbyWalBaseInfoRes);
+  // Stream serialized WAL group entries starting after the requested SCN.
   rpc fetch_log(FetchLogReq) returns (stream FetchLogRes);
   // Return the durable cutover boundary of a fenced primary.
   rpc get_promotion_boundary(GetPromotionBoundaryReq) returns (GetPromotionBoundaryRes);
@@ -44,11 +44,14 @@ enum FetchLSViewEntryType {
   LS_META_PACKAGE = 0;
   // Following messages: serialized ObCopyTabletInfo
   TABLET_INFO = 1;
+  // End of the listing. The stream remains open for the rest of the copy.
+  VIEW_END = 2;
 }
 
 message FetchLSViewReq {
   bytes buf = 1;
   uint64 size = 2;
+  string copy_view_id = 3;
 }
 
 message FetchLSViewRes {
@@ -70,6 +73,7 @@ message FetchTabletInfoRes {
 message FetchTabletSSTableInfoReq {
   bytes buf = 1;
   uint64 size = 2;
+  string copy_view_id = 3;
 }
 
 message FetchTabletSSTableInfoRes {
@@ -80,6 +84,7 @@ message FetchTabletSSTableInfoRes {
 message FetchSSTableMacroInfoReq {
   bytes buf = 1;
   uint64 size = 2;
+  string copy_view_id = 3;
 }
 
 message FetchSSTableMacroInfoRes {
@@ -90,6 +95,7 @@ message FetchSSTableMacroInfoRes {
 message FetchMacroBlockReq {
   bytes buf = 1;
   uint64 size = 2;
+  string copy_view_id = 3;
 }
 
 message FetchMacroBlockRes {
@@ -107,12 +113,12 @@ message CheckRestorePreconditionRes {
   uint64 data_version = 3;
 }
 
-message FetchStandbyPalfBaseInfoReq {
+message FetchStandbyWalBaseInfoReq {
   bytes buf = 1;
   uint64 size = 2;
 }
 
-message FetchStandbyPalfBaseInfoRes {
+message FetchStandbyWalBaseInfoRes {
   bytes buf = 1;
   uint64 size = 2;
 }
@@ -127,6 +133,7 @@ message FetchLogRes {
   uint64 size = 2;
   uint64 source_lsn = 3;
   uint64 end_scn = 4;
+  uint32 zero_padding_before = 5;
 }
 
 message NodeAddress {

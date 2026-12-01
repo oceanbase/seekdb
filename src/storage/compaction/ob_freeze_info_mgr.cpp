@@ -214,26 +214,6 @@ int ObFreezeInfoMgr::get_freeze_info_behind_major_snapshot(
   return ret;
 }
 
-int ObFreezeInfoMgr::get_freeze_info_by_snapshot_version(
-    const int64_t snapshot_version,
-    ObFreezeInfo &freeze_info)
-{
-  int ret = OB_SUCCESS;
-  const int64_t abs_timeout_us = common::ObTimeUtility::current_time() + RLOCK_TIMEOUT_US;
-  RLockGuardWithTimeout lock_guard(lock_, abs_timeout_us, ret);
-
-  if (OB_FAIL(ret)) {
-  } else if (OB_UNLIKELY(snapshot_version <= 0 || INT64_MAX == snapshot_version)) {
-    ret = OB_INVALID_ARGUMENT;
-    STORAGE_LOG(WARN, "snapshot version is invalid", K(ret), K(snapshot_version));
-  } else if (OB_UNLIKELY(!inited_)) {
-    ret = OB_NOT_INIT;
-    STORAGE_LOG(WARN, "not init", K(ret));
-  } else if (OB_FAIL(freeze_info_mgr_.get_freeze_info_by_major_snapshot(snapshot_version, freeze_info))) {
-  }
-  return ret;
-}
-
 int ObFreezeInfoMgr::get_lower_bound_freeze_info_before_snapshot_version(const int64_t snapshot_version, share::ObFreezeInfo &freeze_info)
 {
   int ret = OB_SUCCESS;
@@ -356,7 +336,6 @@ int ObFreezeInfoMgr::get_min_reserved_snapshot(
   int ret = OB_SUCCESS;
   ObFreezeInfo freeze_info;
   int64_t duration = 0;
-  bool unused = false;
   snapshot_info.reset();
   const int64_t abs_timeout_us = common::ObTimeUtility::current_time() + RLOCK_TIMEOUT_US;
   RLockGuardWithTimeout lock_guard(lock_, abs_timeout_us, ret);

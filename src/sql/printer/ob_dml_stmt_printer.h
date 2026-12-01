@@ -106,17 +106,26 @@ public:
 private:
   // added for json table
   int print_json_table_nested_column(const TableItem *table_item, const ObDmlJtColDef& col_def);
-  int print_json_return_type(int64_t value, ObDataType data_type);
-  int print_mysql_json_return_type(int64_t value, ObDataType data_type);
-  int print_binary_charset_collation(int64_t value, ObDataType data_type);
+  int print_json_return_type(const ObJtColBaseInfo &column);
   int get_json_table_column_if_exists(int32_t id, ObDmlJtColDef* root, ObDmlJtColDef*& col);
   int build_json_table_nested_tree(const TableItem* table_item, ObIAllocator* allocator, ObDmlJtColDef*& root);
   // add xml table namespace
-  int print_xml_namespace(const TableItem *table_item);
   // disallow copy
   DISALLOW_COPY_AND_ASSIGN(ObDMLStmtPrinter);
 
 protected:
+  void init_expr_printer();
+
+  template <typename Print>
+  int print_with_expr_printer(Print print)
+  {
+    if (OB_ISNULL(stmt_)) {
+      return OB_ERR_UNEXPECTED;
+    }
+    init_expr_printer();
+    return print();
+  }
+
   // data members
   char *buf_;
   int64_t buf_len_;

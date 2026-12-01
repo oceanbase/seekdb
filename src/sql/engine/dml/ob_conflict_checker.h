@@ -292,7 +292,6 @@ private:
 
   int init_das_scan_rtdef();
   int init_attach_scan_rtdef(const ObDASBaseCtDef *attach_ctdef, ObDASBaseRtDef *&attach_rtdef);
-  int attach_related_taskinfo(ObDASScanOp &target_op, ObDASBaseRtDef *attach_rtdef);
 
   int get_tmp_string_buffer(common::ObIAllocator *&allocator);
 public:

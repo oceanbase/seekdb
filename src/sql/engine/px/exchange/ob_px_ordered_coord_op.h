@@ -17,6 +17,7 @@
 #ifndef OCEANBASE_ENGINE_PX_EXCHANGE_OB_PX_ORDERED_COORD_OP_H_
 #define OCEANBASE_ENGINE_PX_EXCHANGE_OB_PX_ORDERED_COORD_OP_H_
 
+#include "sql/engine/px/exchange/ob_px_coord_message_processors.h"
 #include "sql/engine/px/ob_px_coord_op.h"
 #include "sql/engine/px/ob_dfo_mgr.h"
 #include "sql/engine/px/ob_px_data_ch_provider.h"
@@ -25,12 +26,6 @@
 #include "sql/dtl/ob_dtl_channel_loop.h"
 #include "sql/engine/px/ob_px_scheduler.h"
 #include "sql/engine/px/ob_dfo_scheduler.h"
-#include "sql/engine/px/datahub/components/ob_dh_barrier.h"
-#include "sql/engine/px/datahub/components/ob_dh_winbuf.h"
-#include "sql/engine/px/datahub/components/ob_dh_sample.h"
-#include "sql/engine/px/datahub/components/ob_dh_init_channel.h"
-#include "sql/engine/px/datahub/components/ob_dh_second_stage_reporting_wf.h"
-#include "sql/engine/px/datahub/components/ob_dh_join_filter_count_row.h"
 
 namespace oceanbase
 {
@@ -61,7 +56,7 @@ public:
 
 };
 
-class ObPxOrderedCoordOp : public ObPxCoordOp
+class ObPxOrderedCoordOp : public SortedPxCoordOp
 {
 public:
   ObPxOrderedCoordOp(ObExecContext &exec_ctx, const ObOpSpec &spec, ObOpInput *input);
@@ -110,7 +105,6 @@ public:
   virtual int inner_open() override;
   virtual void destroy() override;
   virtual int inner_rescan() override;
-  virtual int inner_close() override;
   virtual int inner_get_next_row() override;
 
   virtual int inner_get_next_batch(const int64_t max_row_cnt) override;
@@ -118,17 +112,12 @@ public:
   virtual ObIPxCoordEventListener &get_listenner() override { return listener_; }
 
     // initialize readers after receive channel root DFO.
-  virtual int receive_channel_root_dfo(ObExecContext &ctx,
-                                       ObDfo &parent,
-                                       ObPxTaskChSets &parent_ch_sets) override;
   // initialize readers after receive channel root DFO.
-  virtual int receive_channel_root_dfo(ObExecContext &ctx,
-                                       ObDfo &parent,
-                                       dtl::ObDtlChTotalInfo &ch_info) override;
 private:
 
   int setup_loop_proc() override;
-  int setup_readers();
+  int setup_readers() override;
+  int process_ordered_channel(int ret);
   void destroy_readers();
   int next_row(ObReceiveRowReader &reader, bool &wait_next_msg);
   int next_rows(ObReceiveRowReader &reader, int64_t max_row_cnt, int64_t &read_rows);
@@ -141,17 +130,7 @@ private:
   ObSerialDfoScheduler serial_scheduler_;
   ObParallelDfoScheduler parallel_scheduler_;
   ObPxMsgProc msg_proc_; // msg_loop processing message callback function
-  ObPxFinishSqcResultP sqc_finish_msg_proc_;
-  ObPxInitSqcResultP sqc_init_msg_proc_;
-  ObBarrierPieceMsgP barrier_piece_msg_proc_;
-  ObWinbufPieceMsgP winbuf_piece_msg_proc_;
-  ObPxQcInterruptedP interrupt_proc_;
-  ObDynamicSamplePieceMsgP sample_piece_msg_proc_;
-  ObRDWFPieceMsgP rd_wf_piece_msg_proc_;
-  ObInitChannelPieceMsgP init_channel_piece_msg_proc_;
-  ObReportingWFPieceMsgP reporting_wf_piece_msg_proc_;
-  ObOptStatsGatherPieceMsgP opt_stats_gather_piece_msg_proc_;
-  ObJoinFilterCountRowPieceMsgP join_filter_count_row_piece_msg_proc_;
+  ObPxCoordMessageProcessors message_processors_;
   ObReceiveRowReader *readers_;
   ObOrderedReceiveFilter receive_order_;
   int64_t reader_cnt_;

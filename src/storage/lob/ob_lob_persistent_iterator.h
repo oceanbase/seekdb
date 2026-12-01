@@ -170,56 +170,50 @@ public:
 protected:
   int update_seq_no();
 
+  template <typename MetaIter>
+  int init_with_meta_iter(
+      ObLobAccessParam *param, MetaIter *meta_iter,
+      blocksstable::ObDatumRow &new_row, MetaIter *&stored_iter)
+  {
+    int ret = OB_SUCCESS;
+    if (OB_ISNULL(param) || OB_ISNULL(meta_iter)) {
+      ret = OB_INVALID_ARGUMENT;
+    } else if (OB_FAIL(new_row.init(ObLobMetaUtil::LOB_META_COLUMN_CNT))) {
+    } else {
+      param_ = param;
+      stored_iter = meta_iter;
+    }
+    return ret;
+  }
+
 protected:
   ObLobAccessParam *param_;
 
 };
 
 
-class ObLobPersistInsertSingleRowIter: public ObLobPersistWriteIter
+class ObLobPersistSingleRowIter: public ObLobPersistWriteIter
 {
 public:
-  ObLobPersistInsertSingleRowIter():
+  ObLobPersistSingleRowIter():
     row_(nullptr),
     iter_end_(false)
   {}
   int init(ObLobAccessParam *param, blocksstable::ObDatumRow *row);
 
-  virtual ~ObLobPersistInsertSingleRowIter() {}
-  virtual int get_next_row(blocksstable::ObDatumRow *&row);
-	virtual void reset() { iter_end_ = false; }
+  virtual ~ObLobPersistSingleRowIter() {}
+  int get_next_row(blocksstable::ObDatumRow *&row) override;
+  virtual void reset() { iter_end_ = false; }
 
 private:
   // disallow copy
-  DISALLOW_COPY_AND_ASSIGN(ObLobPersistInsertSingleRowIter);
+  DISALLOW_COPY_AND_ASSIGN(ObLobPersistSingleRowIter);
 private:
   // data members
   blocksstable::ObDatumRow *row_;
   bool iter_end_;
 };
 
-
-class ObLobPersistDeleteSingleRowIter: public ObLobPersistWriteIter
-{
-public:
-  ObLobPersistDeleteSingleRowIter():
-    row_(nullptr),
-    iter_end_(false)
-  {}
-  int init(ObLobAccessParam *param, blocksstable::ObDatumRow *row);
-
-  virtual ~ObLobPersistDeleteSingleRowIter() {}
-  virtual int get_next_row(blocksstable::ObDatumRow *&row);
-	virtual void reset() { iter_end_ = false; }
-
-private:
-  // disallow copy
-  DISALLOW_COPY_AND_ASSIGN(ObLobPersistDeleteSingleRowIter);
-private:
-  // data members
-  blocksstable::ObDatumRow *row_;
-  bool iter_end_;
-};
 
 class ObLobPersistUpdateSingleRowIter : public ObLobPersistWriteIter
 {

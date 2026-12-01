@@ -103,9 +103,6 @@ private:
       const uint64_t data_format_version,
       const common::ObIArray<bool> &need_create_empty_majors,
       ObSchemaGetterGuard *schema_guard = nullptr);
-  int get_tablet_list_str_(
-      const share::schema::ObTableSchema &table_schema,
-      ObSqlString &tablet_list);
 
 private:
   ObTabletCreator tablet_creator_;

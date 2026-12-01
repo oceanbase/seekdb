@@ -56,9 +56,6 @@ private:
                                        bool &trans_happened);
   int trans_stmt_to_anti(ObDMLStmt *stmt,
                          JoinedTable *joined_table);
-  int construct_trans_table_list(const ObDMLStmt *stmt,
-                                 const TableItem *table,
-                                 ObIArray<ObSEArray<TableItem *, 4>> &trans_tables);
   
   int get_column_ref_in_is_null_condition(const ObRawExpr *expr, 
                                           ObIArray<const ObRawExpr*> &target);

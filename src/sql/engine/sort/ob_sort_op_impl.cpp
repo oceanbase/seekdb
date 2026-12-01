@@ -18,6 +18,7 @@
 
 #include "rust/config.h"
 #include "ob_sort_op_impl.h"
+#include "sql/engine/ob_sql_workarea_allocator.h"
 #include "query/engine/basic/ob_encoded_sort_row.h"
 #include "data_plane/encoding/ob_cpu_features.h"
 #include "sql/engine/px/p2p_datahub/ob_pushdown_topn_filter_msg.h"
@@ -743,6 +744,7 @@ int ObSortOpImpl::init(
     int64_t batch_size = eval_ctx_->max_batch_size_;
     lib::ContextParam param;
     param.set_mem_attr(ObModIds::OB_SQL_SORT_ROW, ObCtxIds::WORK_AREA)
+      .set_malloc_backing(get_workarea_backing_allocator())
       .set_properties(lib::USE_TL_PAGE_OPTIONAL);
     if (NULL == mem_context_ && OB_FAIL(CURRENT_CONTEXT->CREATE_CONTEXT(mem_context_, param))) {
     } else if (NULL == mem_context_) {
@@ -2697,7 +2699,8 @@ ObPrefixSortImpl::ObPrefixSortImpl(ObMonitorNode &op_monitor_info) : ObSortOpImp
     base_sort_collations_(), base_sort_cmp_funs_(),
     prev_row_(nullptr), next_prefix_row_store_(), next_prefix_row_(nullptr),
     child_(nullptr), self_op_(nullptr), sort_row_count_(nullptr),
-    selector_(nullptr), selector_size_(0), sort_prefix_rows_(0), immediate_prefix_store_(ObModIds::OB_SQL_SORT_ROW),
+    selector_(nullptr), selector_size_(0), sort_prefix_rows_(0),
+    immediate_prefix_store_(ObModIds::OB_SQL_SORT_ROW, &get_workarea_backing_allocator()),
     immediate_prefix_rows_(nullptr), immediate_prefix_pos_(0), brs_(NULL)
 {
 }

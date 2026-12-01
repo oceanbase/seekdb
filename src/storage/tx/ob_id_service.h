@@ -116,7 +116,7 @@ public:
   int64_t get_rec_log_ts();
 
   // for clog replay
-  int replay(const void *buffer, const int64_t buf_size, const palf::LSN &lsn, const share::SCN &log_ts);
+  int replay(const void *buffer, const int64_t buf_size, const wal::LSN &lsn, const share::SCN &log_ts);
   int check_and_fill_ls();
   void update_limited_id(const int64_t limited_id, const share::SCN latest_log_ts);
   int update_id_meta(const bool persist_change);
@@ -132,8 +132,6 @@ protected:
   // Log commit
   int submit_log_(const int64_t last_id, const int64_t limited_id);
   int submit_log_with_lock_(const int64_t last_id, const int64_t limited_id);
-  int allocate_number_(const int64_t range, const int64_t base_id,
-                       int64_t &start_id, int64_t &end_id);
   int64_t max_pre_allocated_id_(const int64_t base_id);
 protected:
   ServiceType service_type_;

@@ -22,8 +22,6 @@
 #include "share/schema/ob_multi_version_schema_service.h"  // previously hidden behind a transitive include
 #include "common/mysqlclient/ob_mysql_proxy.h"
 #include "share/ob_force_print_log.h"  // FLOG_*, previously hidden behind a transitive include
-#ifdef ERRSIM
-#endif
 namespace oceanbase
 {
 using namespace oceanbase::common;
@@ -229,14 +227,6 @@ int ObTableCkmItems::build(
     table_id_ = table_id;
     is_inited_ = true;
   }
-#ifdef ERRSIM
-  if (OB_SUCC(ret)) {
-    if (EN_FAILED_TO_CHECK_FTS && table_schema_->is_fts_or_multivalue_index()) {
-      ret = OB_ITEM_NOT_MATCH;
-      FLOG_INFO("ERRSIM EN_FAILED_TO_CHECK_FTS", KR(ret), K(table_id));
-    }
-  }
-#endif
   if (OB_FAIL(ret)) {
     reset();
   }
@@ -442,15 +432,6 @@ int ObTableCkmItems::validate_tablet_column_ckm(
               K(data_ckm.ckm_items_), K(index_ckm.ckm_items_));
           }
         }
-#ifdef ERRSIM
-        if (OB_SUCC(ret)) {
-          ret = OB_E(EventTable::EN_RS_USER_INDEX_CHECKSUM_ERROR) OB_SUCCESS;
-          if (OB_FAIL(ret)) {
-            STORAGE_LOG(INFO, "ERRSIM EN_RS_USER_INDEX_CHECKSUM_ERROR", K(ret));
-            ret = OB_CHECKSUM_ERROR;
-          }
-        }
-#endif
         if (OB_CHECKSUM_ERROR == ret) {
           RECORD_CKM_ERROR_INFO(idx, false/*is_global_index*/);
           LOG_ERROR("failed to compare column checksum", KR(ret), K(ckm_error_info),
@@ -570,9 +551,6 @@ int ObTableCkmItems::check_schema_change_after_major_freeze(
       "old_partition_num", old_table_schema->get_partition_num(),
       "new_partition_num", data_ckm.tablet_ids_.count(),
       K(data_ckm));
-#ifdef ERRSIM
-    SERVER_EVENT_SYNC_ADD("merge_errsim", "ignore_checksum_error", "reason", "partition_num_changed");
-#endif
   } else {
     ret = OB_CHECKSUM_ERROR;
   }

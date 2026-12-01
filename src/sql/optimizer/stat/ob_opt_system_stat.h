@@ -31,7 +31,6 @@ namespace common {
  */
 class ObOptSystemStat : public common::ObIKVCacheValue
 {
-  OB_UNIS_VERSION_V(1);
 public:
   struct Key : public common::ObIKVCacheKey
   {
@@ -61,18 +60,7 @@ public:
 
     int deep_copy(char *buf, const int64_t buf_len, ObIKVCacheKey *&key) const
     {
-      int ret = OB_SUCCESS;
-      Key *tmp = NULL;
-      if (NULL == buf || buf_len < size()) {
-        ret = OB_INVALID_ARGUMENT;
-        COMMON_LOG(WARN, "invalid argument.",
-            K(ret), KP(buf), K(buf_len), K(size()));
-      } else {
-        tmp = new (buf) Key();
-        *tmp = *this;
-        key = tmp;
-      }
-      return ret;
+      return copy_fixed_cache_key(*this, buf, buf_len, key);
     }
 
     bool is_valid() const
@@ -204,7 +192,7 @@ public:
   inline int64_t get_disk_rnd_read_speed() const { return disk_rnd_read_speed_; }
   static OptSystemIoBenchmark& get_instance();
 
-  int run_benchmark(ObIAllocator &allocator);
+  int run_benchmark();
   
 private:
   int64_t disk_seq_read_speed_;

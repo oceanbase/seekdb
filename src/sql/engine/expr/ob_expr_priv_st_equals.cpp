@@ -29,33 +29,11 @@ namespace sql
 {
 
 ObExprPrivSTEquals::ObExprPrivSTEquals(ObIAllocator &alloc)
-    : ObFuncExprOperator(alloc, T_FUN_SYS_PRIV_ST_EQUALS, N_PRIV_ST_EQUALS, 2,
-          VALID_FOR_GENERATED_COL, NOT_ROW_DIMENSION)
+    : GeoBinaryPredicateExpr(alloc, T_FUN_SYS_PRIV_ST_EQUALS, N_PRIV_ST_EQUALS)
 {}
 
 ObExprPrivSTEquals::~ObExprPrivSTEquals()
 {}
-
-int ObExprPrivSTEquals::calc_result_type2(ObExprResType &type, ObExprResType &type1,
-    ObExprResType &type2, common::ObExprTypeCtx &type_ctx) const
-{
-  UNUSED(type_ctx);
-  INIT_SUCC(ret);
-  if (type1.get_type() == ObNullType) {
-  } else if (!ob_is_geometry(type1.get_type()) && !ob_is_string_type(type1.get_type())) {
-    type1.set_calc_type(ObVarcharType);
-    type1.set_calc_collation_type(CS_TYPE_BINARY);
-  }
-  if (type2.get_type() == ObNullType) {
-  } else if (!ob_is_geometry(type2.get_type()) && !ob_is_string_type(type2.get_type())) {
-    type2.set_calc_type(ObVarcharType);
-    type2.set_calc_collation_type(CS_TYPE_BINARY);
-  }
-  type.set_int();
-  type.set_scale(common::ObAccuracy::DDL_DEFAULT_ACCURACY[common::ObIntType].scale_);
-  type.set_precision(common::ObAccuracy::DDL_DEFAULT_ACCURACY[common::ObIntType].precision_);
-  return ret;
-}
 
 int ObExprPrivSTEquals::get_input_geometry(common::ObSrsCacheGuard &srs_guard, MultimodeAlloctor &allocator, ObEvalCtx &ctx, ObExpr *gis_arg, ObDatum *gis_datum,
     const ObSrsItem *&srs, ObGeometry *&geo, bool &is_geo_empty)

@@ -1,12 +1,11 @@
 # Write and run unit tests
 
-C++ unit tests use Google Test and explicit Bazel `cc_test` targets. The current checkout contains two allocator tests under `unittest/oblib/`.
+C++ unit tests use Google Test and explicit Bazel `cc_test` targets. The current checkout contains one allocator test under `unittest/oblib/`.
 
 ## Build tests on Linux
 
 ```bash
 ./build.py init
-./build.py build //unittest/oblib:test_malloc_backend
 ./build.py build --sanity //unittest/oblib:test_jemalloc_hook
 ```
 
@@ -21,12 +20,11 @@ List the checked-in test targets with:
 ## Run a test
 
 ```bash
-./build.py test //unittest/oblib:test_malloc_backend --test_output=errors
 ./build.py test --sanity //unittest/oblib:test_jemalloc_hook --test_output=errors
 ```
 
-## Add a test
+## Test coverage
 
-Place module tests under `unittest/<module>/`, name the source `test_*.cpp`, and declare its dependencies explicitly in `BUILD.bazel`. Reuse the module's test interfaces and runtime; do not add dependencies on another module's private implementation. Each executable needs one Google Test main. Use `ASSERT_*` when subsequent checks cannot proceed after failure and `EXPECT_*` when they can.
+Add unit tests only for the internal Rust implementation. Validate C++ and Rust FFI or CXX bridge layers through integration tests, mysqltest cases, or actual execution instead of adding C++ unit tests.
 
 SQL integration tests use the separate [mysqltest workflow](mysqltest.md). Record the exact build or test targets used in the pull-request description.

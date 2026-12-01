@@ -894,22 +894,5 @@ int ObTabletMemtableMgr::set_frozen_for_all_memtables()
   return ret;
 }
 
-int ObTabletMemtableMgr::find_last_data_memtable_pos_(int64_t &last_pos)
-{
-  int ret = OB_SUCCESS;
-  last_pos = memtable_head_ - 1;
-  for (int64_t i = memtable_tail_-1; OB_SUCC(ret) && i >= memtable_head_; i--) {
-    ObITabletMemtable *memtable = get_memtable_(i);
-    if (OB_ISNULL(memtable)) {
-      ret = OB_ERR_SYS;
-      LOG_ERROR("memtable must not null", K(ret));
-    } else if (memtable->is_data_memtable()) {
-      last_pos = i;
-      break;
-    }
-  }
-  return ret;
-}
-
 }  // namespace storage
 }  // namespace oceanbase

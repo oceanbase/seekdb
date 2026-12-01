@@ -91,163 +91,66 @@ void ObDASLookupIter::reset_lookup_state()
   }
 }
 
+int64_t ObDASLookupIter::lookup_row_batch_limit(const int64_t &default_count)
+{
+  int64_t simulate_batch_row_cnt = - EVENT_CALL(EventTable::EN_TABLE_LOOKUP_BATCH_ROW_COUNT);
+  const bool use_simulate_batch_row_cnt = simulate_batch_row_cnt > 0 && simulate_batch_row_cnt < default_count;
+  return use_simulate_batch_row_cnt ? simulate_batch_row_cnt : default_count;
+}
+
 int ObDASLookupIter::inner_get_next_row()
 {
+  const auto ignore_projection = [] { return OB_SUCCESS; };
+  return read_next_lookup_row(lookup_row_batch_limit(default_batch_row_count_), ignore_projection, ignore_projection);
+}
+
+int ObDASLookupIter::read_lookup_batch(int64_t &count, int64_t capacity, bool &get_next_rows)
+{
   int ret = OB_SUCCESS;
-  bool got_next_row = false;
-  int64_t simulate_batch_row_cnt = - EVENT_CALL(EventTable::EN_TABLE_LOOKUP_BATCH_ROW_COUNT);
-  const bool use_simulate_batch_row_cnt = simulate_batch_row_cnt > 0 && simulate_batch_row_cnt < default_batch_row_count_;
-  int64_t default_row_batch_cnt  = use_simulate_batch_row_cnt ? simulate_batch_row_cnt : default_batch_row_count_;
-  do {
-    switch (state_) {
-      case INDEX_SCAN: {
-        reset_lookup_state();
-        while (OB_SUCC(ret) && !index_end_ && lookup_rowkey_cnt_ < default_row_batch_cnt) {
-          index_table_iter_->clear_evaluated_flag();
-          if (OB_FAIL(index_table_iter_->get_next_row())) {
-            if (OB_UNLIKELY(OB_ITER_END != ret)) {
-            } else {
-              index_end_ = true;
-              ret = OB_SUCCESS;
-            }
-          } else if (OB_FAIL(add_rowkey())) {
-          } else {
-            ++lookup_rowkey_cnt_;
-          }
-        }
-
-        if (OB_SUCC(ret)) {
-          if (OB_LIKELY(lookup_rowkey_cnt_ > 0)) {
-            state_ = DO_LOOKUP;
-          } else {
-            state_ = FINISHED;
-          }
-        }
-        break;
-      }
-
-      case DO_LOOKUP: {
-        if (OB_FAIL(do_index_lookup())) {
+  count = 0;
+  data_table_iter_->clear_evaluated_flag();
+  if (OB_FAIL(data_table_iter_->get_next_rows(count, capacity))) {
+    if (OB_LIKELY(OB_ITER_END == ret)) {
+      ret = OB_SUCCESS;
+      if (count > 0) {
+        lookup_row_cnt_ += count;
+        get_next_rows = true;
+      } else {
+        if (OB_FAIL(check_index_lookup())) {
         } else {
-          state_ = OUTPUT_ROWS;
+          state_ = INDEX_SCAN;
         }
-        break;
       }
-
-      case OUTPUT_ROWS: {
-        data_table_iter_->clear_evaluated_flag();
-        if (OB_FAIL(data_table_iter_->get_next_row())) {
-          if (OB_LIKELY(OB_ITER_END == ret)) {
-            ret = OB_SUCCESS;
-            if (OB_FAIL(check_index_lookup())) {
-            } else {
-              state_ = INDEX_SCAN;
-            }
-          } else {
-          }
-        } else {
-          got_next_row = true;
-          ++lookup_row_cnt_;
-        }
-        break;
-      }
-
-      case FINISHED: {
-        ret = OB_ITER_END;
-        break;
-      }
-      default: {
-        ret = OB_ERR_UNEXPECTED;
-        LOG_WARN("unexpected lookup state", K_(state));
-      }
+    } else {
     }
-  } while (!got_next_row && OB_SUCC(ret));
-
+  } else {
+    lookup_row_cnt_ += count;
+    get_next_rows = true;
+  }
   return ret;
 }
 
 int ObDASLookupIter::inner_get_next_rows(int64_t &count, int64_t capacity)
 {
+  const auto ignore_projection = [](int64_t) { return OB_SUCCESS; };
+  return read_next_lookup_rows(count, capacity, lookup_row_batch_limit(default_batch_row_count_), INT64_MAX,
+      ignore_projection, ignore_projection);
+}
+
+int ObDASLookupIter::add_rowkeys(int64_t count)
+{
   int ret = OB_SUCCESS;
-  bool get_next_rows = false;
-  int64_t simulate_batch_row_cnt = - EVENT_CALL(EventTable::EN_TABLE_LOOKUP_BATCH_ROW_COUNT);
-  const bool use_simulate_batch_row_cnt = simulate_batch_row_cnt > 0 && simulate_batch_row_cnt < default_batch_row_count_;
-  int64_t default_row_batch_cnt  = use_simulate_batch_row_cnt ? simulate_batch_row_cnt : default_batch_row_count_;
-  do {
-    switch (state_) {
-      case INDEX_SCAN: {
-        reset_lookup_state();
-        int64_t storage_count = 0;
-        int64_t index_capacity = 0;
-        while (OB_SUCC(ret) && !index_end_ && lookup_rowkey_cnt_ < default_row_batch_cnt) {
-          storage_count = 0;
-          index_capacity = std::min(max_size_, default_row_batch_cnt - lookup_rowkey_cnt_);
-          index_table_iter_->clear_evaluated_flag();
-          if (OB_FAIL(index_table_iter_->get_next_rows(storage_count, index_capacity))) {
-            if (OB_UNLIKELY(OB_ITER_END != ret)) {
-            } else {
-              if (storage_count == 0) {
-                index_end_ = true;
-              }
-              ret = OB_SUCCESS;
-            }
-          }
-          if (OB_SUCC(ret) && storage_count > 0) {
-            if (OB_FAIL(add_rowkeys(storage_count))) {
-            } else {
-              lookup_rowkey_cnt_ += storage_count;
-            }
-          }
-        }
-
-        if (OB_SUCC(ret)) {
-          if (OB_LIKELY(lookup_rowkey_cnt_ > 0)) {
-            state_ = DO_LOOKUP;
-          } else {
-            state_ = FINISHED;
-          }
-        }
-        break;
-      }
-
-      case DO_LOOKUP: {
-        if (OB_FAIL(do_index_lookup())) {
-        } else {
-          state_ = OUTPUT_ROWS;
-        }
-        break;
-      }
-
-      case OUTPUT_ROWS: {
-        count = 0;
-        data_table_iter_->clear_evaluated_flag();
-        if (OB_FAIL(data_table_iter_->get_next_rows(count, capacity))) {
-          if (OB_LIKELY(OB_ITER_END == ret)) {
-            ret = OB_SUCCESS;
-            if (count > 0) {
-              lookup_row_cnt_ += count;
-              get_next_rows = true;
-            } else {
-              if (OB_FAIL(check_index_lookup())) {
-              } else {
-                state_ = INDEX_SCAN;
-              }
-            }
-          } else {
-          }
-        } else {
-          lookup_row_cnt_ += count;
-          get_next_rows = true;
-        }
-        break;
-      }
-
-      case FINISHED: {
-        ret = OB_ITER_END;
-        break;
+  if (OB_ISNULL(eval_ctx_)) {
+    ret = OB_ERR_UNEXPECTED;
+  } else {
+    ObEvalCtx::BatchInfoScopeGuard batch_info_guard(*eval_ctx_);
+    batch_info_guard.set_batch_size(count);
+    for (int i = 0; OB_SUCC(ret) && i < count; i++) {
+      batch_info_guard.set_batch_idx(i);
+      if (OB_FAIL(add_rowkey())) {
       }
     }
-  } while (!get_next_rows && OB_SUCC(ret));
+  }
 
   return ret;
 }

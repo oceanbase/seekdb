@@ -452,7 +452,6 @@ private:
                                     ObILibCacheObject *cache_obj,
                                     ObILibCacheNode *&node);
   int check_after_get_plan(int tmp_ret, ObILibCacheCtx &ctx, ObILibCacheObject *cache_obj);
-  int get_normalized_pattern_digest(const ObPlanCacheCtx &pc_ctx, uint64_t &pattern_digest);
 private:
 private:
   const static int64_t SLICE_SIZE = 1024; //1k

@@ -89,7 +89,6 @@ private:
                                     ObDataMacroBlockMeta &macro_meta);
 
 private:
-  int64_t dir_id_;
   tmp_file::ObTmpFileIOInfo io_;
   tmp_file::ObTmpFileIOHandle io_handle_;
   ObSelfBufferWriter buffer_;

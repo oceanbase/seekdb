@@ -154,29 +154,9 @@ public:
                   const ObTableLockOp &lock_op,
                   const share::SCN &scn);
 
-  // ================ NOT SUPPORTED INTERFACE ===============
 
-  virtual int get(const storage::ObTableIterParam &param,
-                  storage::ObTableAccessContext &context,
-                  const blocksstable::ObDatumRowkey &rowkey,
-                  blocksstable::ObDatumRow &row) override;
 
-  virtual int get(const storage::ObTableIterParam &param,
-                  storage::ObTableAccessContext &context,
-                  const blocksstable::ObDatumRowkey &rowkey,
-                  storage::ObStoreRowIterator *&row_iter) override;
 
-  virtual int multi_get(const storage::ObTableIterParam &param,
-                        storage::ObTableAccessContext &context,
-                        const common::ObIArray<blocksstable::ObDatumRowkey> &rowkeys,
-                        storage::ObStoreRowIterator *&row_iter) override;
-
-  virtual int multi_scan(const storage::ObTableIterParam &param,
-                         storage::ObTableAccessContext &context,
-                         const common::ObIArray<blocksstable::ObDatumRange> &ranges,
-                         storage::ObStoreRowIterator *&row_iter) override;
-
-  virtual int get_frozen_schema_version(int64_t &schema_version) const override;
 
   void set_flushed_scn(const share::SCN &flushed_scn) { flushed_scn_ = flushed_scn; }
   int add_priority_task(const ObLockParam &param,
@@ -189,7 +169,6 @@ public:
   int switch_to_leader();
   int switch_to_follower();
 
-  void enable_check_tablet_status(const bool need_check);
 
   INHERIT_TO_STRING_KV("ObITable", ObITable, KP(this), K_(snapshot_version));
 private:

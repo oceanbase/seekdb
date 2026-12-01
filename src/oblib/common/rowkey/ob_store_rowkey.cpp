@@ -98,36 +98,6 @@ ObExtStoreRowkey::ObExtStoreRowkey(const ObStoreRowkey &store_rowkey,
 }
 
 
-int ObExtStoreRowkey::get_possible_range_pos()
-{
-  int ret = OB_SUCCESS;
-
-  if (OB_UNLIKELY(!store_rowkey_.is_valid())) {
-    ret = OB_NOT_INIT;
-    COMMON_LOG(WARN, "ObExtStoreRowkey is not init", K(ret));
-  } else {
-    for (int64_t i = 0; range_cut_pos_ < 0 && i < store_rowkey_.get_obj_cnt(); i++) {
-      if (store_rowkey_.get_obj_ptr()[i].is_min_value()) {
-        range_cut_pos_ = i;
-        range_check_min_ = true;
-      } else if (store_rowkey_.get_obj_ptr()[i].is_max_value()) {
-        range_cut_pos_ = i;
-        range_check_min_ = false;
-      } else if (store_rowkey_.get_obj_ptr()[i].is_null()) {
-        if (first_null_pos_ < 0) {
-          first_null_pos_ = i;
-        }
-      }
-    }
-    if (range_cut_pos_ < 0) {
-      range_cut_pos_ = store_rowkey_.get_obj_cnt();
-      range_check_min_ = true;
-    }
-  }
-
-  return ret;
-}
-
 
 
 int ObExtStoreRowkey::to_collation_free_store_rowkey_on_demand(ObIAllocator &allocator)

@@ -81,46 +81,6 @@ int ObSysVariableSqlService::replace_sys_variable(
 }
 
 
-int ObSysVariableSqlService::replace_system_variable(
-    const ObSysVarSchema &sysvar_schema,
-    ObISQLClient &sql_client)
-{
-  int ret = OB_SUCCESS;
-  
-  
-  if (!sysvar_schema.is_valid()) {
-    ret = OB_INVALID_ARGUMENT;
-  } else {
-    int64_t affected_rows = 0;
-    ObDMLSqlSplicer dml;
-    // insert into __all_sys_variable
-    if (OB_SUCC(ret)) {
-      ObDMLExecHelper exec(sql_client);
-      bool is_history = false;
-      if (OB_FAIL(gen_sys_variable_dml(dml, sysvar_schema, is_history))) {
-      } else if (OB_FAIL(exec.exec_insert_update(OB_ALL_SYS_VARIABLE_TNAME, dml, affected_rows))) {
-      } else if (0 != affected_rows && 1 != affected_rows && 2 != affected_rows) {
-        ret = OB_ERR_UNEXPECTED;
-      } else {
-        OB_LOG(INFO, "replace sysvar schema success", K(affected_rows), K(sysvar_schema));
-      }
-    }
-
-    // insert into __all_sys_variable_history
-    if (OB_SUCC(ret)) {
-      ObDMLExecHelper exec(sql_client);
-      bool is_history = true;
-      dml.reset();
-      if (OB_FAIL(gen_sys_variable_dml(dml, sysvar_schema, is_history))) {
-      } else if (OB_FAIL(exec.exec_insert(OB_ALL_SYS_VARIABLE_HISTORY_TNAME, dml, affected_rows))) {
-      } else if (0 != affected_rows && 1 != affected_rows && 2 != affected_rows) {
-        ret = OB_ERR_UNEXPECTED;
-      }
-    }
-  }
-  return ret;
-}
-
 int ObSysVariableSqlService::gen_sys_variable_dml(ObDMLSqlSplicer &dml, const ObSysVarSchema &sysvar_schema, bool is_history)
 {
   int ret = OB_SUCCESS;

@@ -389,27 +389,6 @@ bool ObBloomFilterCacheValue::could_merge_bloom_filter(const ObBloomFilterCacheV
   return bret;
 }
 
-int ObBloomFilterCacheValue::merge_bloom_filter(const ObBloomFilterCacheValue &bf_cache_value)
-{
-  int ret = OB_SUCCESS;
-
-  if (OB_UNLIKELY(!is_valid())) {
-    ret = OB_NOT_INIT;
-    STORAGE_LOG(WARN, "Unexcepted invalid bloomfilter to merge", K_(rowkey_column_cnt), K_(is_inited), K(ret));
-  } else if (OB_UNLIKELY(!bf_cache_value.is_valid())) {
-    ret = OB_INVALID_ARGUMENT;
-    STORAGE_LOG(WARN, "Invalid bloomfilter cache to merge", K(ret));
-  } else if (OB_UNLIKELY(!could_merge_bloom_filter(bf_cache_value))) {
-    ret = OB_ERR_UNEXPECTED;
-    STORAGE_LOG(WARN, "Unexcepted bloomfitler cache to merge", K(bf_cache_value), K_(rowkey_column_cnt), K_(bloom_filter), K(ret));
-  } else if (OB_FAIL(bloom_filter_.merge(bf_cache_value.get_bloom_filter()))) {
-  } else {
-    row_count_ += bf_cache_value.get_row_count();
-  }
-
-  return ret;
-}
-
 /**
  * ----------------------------------------------------ObBloomFilterCache----------------------------------------------------
  */

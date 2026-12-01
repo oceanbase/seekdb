@@ -272,32 +272,6 @@ void ObStandbyRestoreTableInfoMgr::reuse()
   }
 }
 
-int ObStandbyRestoreTableInfoMgr::remove_tablet_table_info(const common::ObTabletID &tablet_id)
-{
-  int ret = OB_SUCCESS;
-  ObStandbyRestoreTabletTableInfoMgr *tablet_table_info_mgr = nullptr;
-
-  if (!is_inited_) {
-    ret = OB_NOT_INIT;
-    LOG_WARN("storage ha table info mgr do not init", K(ret));
-  } else if (!tablet_id.is_valid()) {
-    ret = OB_INVALID_ARGUMENT;
-    LOG_WARN("remove tablet table key mgr get invalid argument", K(ret), K(tablet_id));
-  } else {
-    common::SpinWLockGuard guard(lock_);
-    if (OB_FAIL(table_info_mgr_map_.erase_refactored(tablet_id, &tablet_table_info_mgr))) {
-      LOG_WARN("failed to erase tablet table key mgr", K(ret), K(tablet_id));
-    } else if (nullptr == tablet_table_info_mgr) {
-      //do nothing
-    } else {
-      tablet_table_info_mgr->~ObStandbyRestoreTabletTableInfoMgr();
-      ob_free(tablet_table_info_mgr);
-      tablet_table_info_mgr = nullptr;
-    }
-  }
-  return ret;
-}
-
 int ObStandbyRestoreTableInfoMgr::get_table_keys(
     const common::ObTabletID &tablet_id,
     common::ObIArray<ObITable::TableKey> &table_keys)
@@ -796,15 +770,6 @@ int ObStandbyRestoreTabletBuilderUtil::inner_update_tablet_table_store_with_majo
           "old_schema_version", tablet_storage_schema->get_schema_version(),
           "new_schema_version", major_sstables_param.storage_schema_.get_schema_version());
     }
-#ifdef ERRSIM
-    SERVER_EVENT_ADD("standby_restore", "update_major_tablet_table_store",
-        "tablet_id", tablet_id.id(),
-        "old_multi_version_start", tablet->get_multi_version_start(),
-        "new_multi_version_start", update_multi_version_start,
-        "old_snapshot_version", tablet->get_snapshot_version(),
-        "new_snapshot_version", table->get_key().get_snapshot_version(),
-        "has_truncate_info", major_sstables_param.has_truncate_info_);
-#endif
 
 
     if (FAILEDx(ls->update_tablet_table_store(tablet_id, param, tablet_handle))) {

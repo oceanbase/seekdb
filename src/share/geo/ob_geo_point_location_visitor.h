@@ -23,14 +23,13 @@ namespace oceanbase
 {
 namespace common
 {
-class ObGeoPointLocationVisitor : public ObEmptyGeoVisitor
+class ObGeoPointLocationVisitor : public NonNullGeoVisitor
 {
 public:
   ObGeoPointLocationVisitor(ObPoint2d &test_point)
   : test_point_(test_point),
     point_location_(ObPointLocation::INVALID) {}
   virtual ~ObGeoPointLocationVisitor() {}
-  bool prepare(ObGeometry *geo);  
   int visit(ObIWkbGeomPolygon *geo);
   int visit(ObIWkbGeogPolygon *geo);
   int visit(ObIWkbPoint *geo);
@@ -58,6 +57,8 @@ private:
   template<typename T_IBIN>
   int calculate_point_location_in_linestring(T_IBIN *line);
   ObPoint2d &test_point_;
+  int set_exterior_if_unknown();
+
   ObPointLocation point_location_;
   DISALLOW_COPY_AND_ASSIGN(ObGeoPointLocationVisitor);
 };

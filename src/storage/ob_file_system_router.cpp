@@ -16,14 +16,12 @@
 
 #define USING_LOG_PREFIX STORAGE
 #include "ob_file_system_router.h"
-#include "share/ob_io_device_helper.h"
-#include "lib/file/file_directory_utils.h"
+#include "lib/file/path_operations.h"
 #include "lib/utility/ob_platform_io.h"
 #include "lib/string/ob_sql_string.h"
 
 namespace oceanbase {
 using namespace common;
-using namespace share;
 using namespace blocksstable;
 namespace storage {
 /**
@@ -37,16 +35,7 @@ ObFileSystemRouter & ObFileSystemRouter::get_instance()
 
 ObFileSystemRouter::ObFileSystemRouter()
 {
-  data_dir_[0] = '\0';
-  clog_dir_[0] = '\0';
-  sstable_dir_[0] = '\0';
-
-  clog_file_spec_.retry_write_policy_ = "normal";
-  clog_file_spec_.log_create_policy_ = "normal";
-  clog_file_spec_.log_write_policy_ = "truncate";
-
-  svr_seq_ = 0;
-  is_inited_ = false;
+  reset();
 }
 
 void ObFileSystemRouter::reset()
@@ -92,7 +81,7 @@ int ObFileSystemRouter::get_server_clog_dir(
   int ret = OB_SUCCESS;
   int pret = 0;
   {
-    pret = snprintf(server_clog_dir, MAX_PATH_SIZE, "%s/sys", clog_dir_);
+    pret = snprintf(server_clog_dir, MAX_PATH_SIZE, "%s", clog_dir_);
     if (pret < 0 || pret >= MAX_PATH_SIZE) {
       ret = OB_BUF_NOT_ENOUGH;
       LOG_ERROR("failed to construct server clog path", K(ret));
@@ -115,8 +104,8 @@ int ObFileSystemRouter::init_local_dirs(const char* data_dir, const char* redo_d
   ObSqlString tmp_dir;
   if (OB_SUCC(ret)) {
     if (OB_FAIL(tmp_dir.assign(data_dir))) {
-    } else if (OB_FAIL(FileDirectoryUtils::create_full_path(tmp_dir.ptr()))) {
-    } else if (OB_FAIL(FileDirectoryUtils::to_absolute_path(tmp_dir))) {
+    } else if (OB_FAIL(path_operations::create_full_path(tmp_dir.ptr()))) {
+    } else if (OB_FAIL(path_operations::to_absolute_path(tmp_dir))) {
     } else if (0 == strcmp(work_directory, tmp_dir.ptr())) {
       ret = OB_INVALID_ARGUMENT;
       LOG_ERROR("data dir is same as work directory", K(ret), K(tmp_dir), KCSTRING(work_directory));
@@ -131,8 +120,8 @@ int ObFileSystemRouter::init_local_dirs(const char* data_dir, const char* redo_d
 
   if (OB_SUCC(ret)) {
     if (OB_FAIL(tmp_dir.assign(redo_dir))) {
-    } else if (OB_FAIL(FileDirectoryUtils::create_full_path(tmp_dir.ptr()))) {
-    } else if (OB_FAIL(FileDirectoryUtils::to_absolute_path(tmp_dir))) {
+    } else if (OB_FAIL(path_operations::create_full_path(tmp_dir.ptr()))) {
+    } else if (OB_FAIL(path_operations::to_absolute_path(tmp_dir))) {
     } else if (0 == strcmp(work_directory, tmp_dir.ptr())) {
       ret = OB_INVALID_ARGUMENT;
       LOG_ERROR("clog/redo dir is same as work directory", K(ret), K(tmp_dir), KCSTRING(work_directory));
@@ -155,7 +144,7 @@ int ObFileSystemRouter::init_local_dirs(const char* data_dir, const char* redo_d
       LOG_ERROR("construct sstable path fail", K(ret));
     }
     if (OB_FAIL(ret)) {
-    } else if (OB_FAIL(FileDirectoryUtils::create_full_path(sstable_dir_))) {
+    } else if (OB_FAIL(path_operations::create_full_path(sstable_dir_))) {
     }
   }
 

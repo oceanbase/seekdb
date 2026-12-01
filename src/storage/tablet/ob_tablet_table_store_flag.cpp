@@ -46,30 +46,12 @@ void ObTabletTableStoreFlag::reset()
 
 int ObTabletTableStoreFlag::serialize(char *buf, const int64_t len, int64_t &pos) const
 {
-  int ret = OB_SUCCESS;
-  int64_t new_pos = pos;
-
-  if (OB_ISNULL(buf) || OB_UNLIKELY(len <= 0) || OB_UNLIKELY(pos < 0)) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(serialization::encode_i64(buf, len, new_pos, status_))) {
-  } else {
-    pos = new_pos;
-  }
-  return ret;
+  return serialization::encode_checked_i64(buf, len, pos, status_);
 }
 
 int ObTabletTableStoreFlag::deserialize(const char *buf, const int64_t len, int64_t &pos)
 {
-  int ret = OB_SUCCESS;
-  int64_t new_pos = pos;
-
-  if (OB_ISNULL(buf) || OB_UNLIKELY(len <= 0) || OB_UNLIKELY(pos < 0)) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(serialization::decode_i64(buf, len, new_pos, &status_))) {
-  } else {
-    pos = new_pos;
-  }
-  return ret;
+  return serialization::decode_checked_i64(buf, len, pos, &status_);
 }
 
 int64_t ObTabletTableStoreFlag::get_serialize_size() const

@@ -94,7 +94,6 @@ cc_library(
         "lib/container/ob_int_flags.h",
         "lib/container/ob_loser_tree.h",
         "lib/container/ob_raw_se_array.h",
-        "lib/container/ob_rbtree.h",
         "lib/container/ob_se_array.h",
         "lib/container/ob_se_array_iterator.h",
         "lib/container/ob_tuple.h",
@@ -104,7 +103,6 @@ cc_library(
         "lib/cpu/ob_cpu_topology.h",
         "lib/encrypt/ob_encrypted_helper.h",
         "lib/file/ob_file.h",
-        "lib/file/ob_fileinfo_manager.h",
         "lib/function/ob_function.h",
         "lib/future/ob_future.h",
         "lib/guard/ob_light_shared_gaurd.h",
@@ -220,7 +218,6 @@ cc_library(
         "lib/task/ob_timer_service.h",
         "lib/thread/ob_adaptive_worker_pool.h",
         "lib/thread/ob_async_task_queue.h",
-        "lib/thread/ob_balance_filter.h",
         "lib/thread/ob_dedup_queue.h",
         "lib/thread/ob_dynamic_thread_pool.h",
         "lib/thread/ob_link_task.h",
@@ -228,7 +225,6 @@ cc_library(
         "lib/thread/ob_reentrant_thread.h",
         "lib/thread/ob_simple_thread_pool.h",
         "lib/thread/ob_simple_thread_pool.ipp",
-        "lib/thread/ob_test_util.h",
         "lib/thread/ob_thread_lease.h",
         "lib/thread/protected_stack_allocator.h",
         "lib/thread/thread.h",
@@ -248,7 +244,6 @@ cc_library(
         "lib/utility/data_buffer.h",
         "lib/utility/ob_bits_utils.h",
         "lib/utility/ob_common_utility.h",
-        "lib/utility/ob_edit_distance.h",
         "lib/utility/ob_fast_convert.h",
         "lib/utility/ob_hang_fatal_error.h",
         "lib/utility/ob_hyperloglog.h",
@@ -269,14 +264,12 @@ cc_library(
         "lib/worker.h",
     ],
     deps = [
-        "//src/oblib/easy:easy",
         ":oblib_collections_primitives",
         ":oblib_concurrency_primitives",
         ":oblib_diagnostics_primitives",
         ":oblib_encoding_primitives",
         ":oblib_foundation",
         ":oblib_memory_primitives",
-        "//bazel/third_party:libaio_headers",
     ],
     includes = ["."],
     features = ["layering_check"],
@@ -349,6 +342,7 @@ cc_library(
         "common/row/ob_row_desc.h",
         "common/row/ob_row_iterator.h",
         "common/row/ob_row_store.h",
+        "common/row/ob_row_store_block_list.h",
         "common/row/ob_row_util.h",
         "common/rowkey/ob_rowkey.h",
         "common/rowkey/ob_rowkey_info.h",
@@ -384,13 +378,12 @@ cc_library(
         "common/xml/ob_xpath.h",
     ],
     deps = [
-        "//src/oblib/easy:easy",
         ":common_sql_mode",
         ":oblib_base",
         ":oblib_encoding_primitives",
         ":oblib_foundation",
     ],
-    includes = ["."],
+    includes = [".", "common"],
     features = ["layering_check"],
     tags = ["manual"],
     visibility = _OBLIB_INTERFACE_VISIBILITY,
@@ -417,10 +410,8 @@ cc_library(
     hdrs = [
         "lib/atomic/ob_atomic_reference.h",
         "lib/coro/co_var.h",
-        "lib/guard/ob_scope_guard.h",
         "lib/lock/ob_lock.h",
         "lib/lock/ob_rwlock.h",
-        "lib/thread/ob_priority_scheduler.h",
         "lib/thread/ob_thread_name.h",
     ],
     deps = [],
@@ -456,7 +447,6 @@ cc_library(
 cc_library(
     name = "oblib_diagnostics_primitives",
     hdrs = [
-        "lib/oblog/ob_easy_log.h",
         "lib/oblog/ob_log_level.h",
         "lib/oblog/ob_log_time_fmt.h",
         "lib/wait_event/ob_inner_sql_wait_type.h",
@@ -471,6 +461,7 @@ cc_library(
 cc_library(
     name = "oblib_encoding_primitives",
     hdrs = [
+        "lib/charset/ob_byteorder.h",
         "lib/charset/ob_config.h",
         "lib/charset/ob_template_helper.h",
         "lib/checksum/ob_checksum_utils.h",
@@ -514,9 +505,8 @@ cc_library(
 cc_library(
     name = "oblib_io_primitives",
     hdrs = [
-        "lib/file/file_directory_utils.h",
+        "lib/file/path_operations.h",
         "lib/file/ob_string_util.h",
-        "lib/file/wasm_file.h",
     ],
     deps = select({
         "@platforms//os:windows": [":oblib_foundation"],
@@ -570,7 +560,6 @@ cc_library(
     ],
     deps = [
         "//rust:sql_nio_headers",
-        "//src/oblib/easy:easy",
         ":oblib_base",
         ":oblib_common",
         ":oblib_foundation",
@@ -583,20 +572,6 @@ cc_library(
     visibility = _OBLIB_INTERFACE_VISIBILITY,
 )
 
-cc_library(
-    name = "oblib_restore",
-    hdrs = [
-        "lib/restore/ob_device_common.h",
-        "lib/restore/ob_io_device.h",
-    ],
-    deps = [
-        ":oblib_base",
-    ],
-    includes = ["."],
-    features = ["layering_check"],
-    tags = ["manual"],
-    visibility = _OBLIB_INTERFACE_VISIBILITY,
-)
 
 cc_library(
     name = "oblib_rpc",
@@ -612,7 +587,6 @@ cc_library(
         "rpc/ob_lock_wait_node.h",
         "rpc/ob_packet.h",
         "rpc/ob_request.h",
-        "rpc/ob_reusable_mem.h",
         "rpc/ob_sql_mem_pool.h",
         "rpc/ob_sql_request_operator.h",
     ],
@@ -645,35 +619,14 @@ cc_library(
 
 _OBLIB_PRIVATE_HEADERS = [
     "common/cell/ob_cell_reader.h",
-    "common/timezone/ob_time_format.h",
-    "common/timezone/ob_timezone_util.h",
-    "common/timezone/private.h",
-    "common/timezone/tzfile.h",
     "common/xml/ob_path_parser.h",
-    "lib/allocator/ob_simple_fifo_alloc.h",
-    "lib/charset/ob_byteorder.h",
     "lib/charset/ob_ctype_bin_tab.h",
     "lib/charset/ob_ctype_uca_tab.h",
     "lib/charset/ob_ctype_utf8_tab.h",
     "lib/charset/ob_uctype.h",
     "lib/charset/str_uca_type.h",
-    "lib/checksum/ob_crc16.h",
-    "lib/container/ob_mask_set2.h",
-    "lib/container/ob_paringheap.h",
-    "lib/container/ob_ring_array.h",
-    "lib/container/ob_ring_buffer.h",
-    "lib/file/config.h",
-    "lib/hash/ob_multi_mod_ref_mgr.h",
-    "lib/hash/ob_refered_map.h",
-    "lib/lds/ob_lds_constructor.hpp",
-    "lib/list/ob_link.h",
-    "lib/metrics/ob_accumulator.h",
-    "lib/metrics/ob_ema_v2.h",
     "lib/oblog/ob_log_module.ipp",
-    "lib/stat/ob_di_list.h",
-    "lib/string/ob_sensitive_string.h",
     "lib/utility/ob_printf.h",
-    "rpc/frame/ob_rpc_checksum.h",
     "rpc/obmysql/ob_mysql_packet_storage.h",
 ]
 
@@ -681,7 +634,7 @@ cc_library(
     name = "_oblib_implementation_headers",
     hdrs = _OBLIB_PRIVATE_HEADERS,
     textual_hdrs = glob(
-        ["common/**/*.h", "common/**/*.ipp", "lib/**/*.h", "lib/**/*.hpp", "lib/**/*.ipp", "rpc/**/*.h"],
+        ["common/**/*.h", "common/**/*.ipp", "lib/**/*.h", "lib/**/*.ipp", "rpc/**/*.h"],
         exclude = _OBLIB_PRIVATE_HEADERS,
     ),
     deps = [
@@ -698,14 +651,11 @@ cc_library(
         ":oblib_io_primitives",
         ":oblib_memory_primitives",
         ":oblib_mysql_protocol",
-        ":oblib_restore",
         ":oblib_rpc",
         ":oblib_vector",
-        "//bazel/third_party:libaio_headers",
         "//bazel/third_party:mariadb_headers",
         "//rust:crypto_headers",
         "//bazel/third_party:vsag_headers",
-        "//src/oblib/easy:easy",
     ],
     includes = ["."],
     features = ["layering_check"],
@@ -775,6 +725,7 @@ grouped_unity_cc_library(
         "//rust:crypto_headers",
         "//rust:logger",
         "//rust:number_parser",
+        "//rust:file_io",
     ],
     copts = OBLIB_CXX_COPTS + openmp_copts(),
     local_defines = OBLIB_LOCAL_DEFINES,
@@ -793,7 +744,6 @@ grouped_unity_cc_library(
     implementation_deps = [
         ":_oblib_implementation_headers",
         ":oblib_foundation",
-        "//src/oblib/easy:easy",
     ],
     copts = OBLIB_C_COPTS + openmp_copts(),
     local_defines = OBLIB_LOCAL_DEFINES,
@@ -866,22 +816,6 @@ grouped_unity_cc_library(
     tags = ["manual"],
 )
 
-cc_library(
-    name = "_oblib_common_standalone_impl",
-    srcs = standalone_sources(
-        OBLIB_STANDALONE_CXX_SOURCES,
-        "src/oblib/common:oblib_common",
-    ),
-    implementation_deps = [
-        ":_oblib_implementation_headers",
-        ":oblib_foundation",
-    ],
-    copts = OBLIB_CXX_COPTS,
-    local_defines = OBLIB_LOCAL_DEFINES,
-    features = ["layering_check"],
-    tags = ["manual"],
-)
-
 grouped_unity_cc_library(
     name = "_oblib_rpc_impl",
     unity_groups = select_unity_groups(
@@ -891,7 +825,6 @@ grouped_unity_cc_library(
     implementation_deps = [
         ":_oblib_implementation_headers",
         ":oblib_foundation",
-        "//src/oblib/easy:easy",
         "//rust:sql_nio",
     ],
     copts = OBLIB_CXX_COPTS,
@@ -900,22 +833,6 @@ grouped_unity_cc_library(
     tags = ["manual"],
 )
 
-cc_library(
-    name = "_oblib_restore_impl",
-    srcs = standalone_sources(
-        OBLIB_STANDALONE_CXX_SOURCES,
-        "src/oblib/lib/restore:restore",
-    ),
-    implementation_deps = [
-        ":_oblib_implementation_headers",
-        ":oblib_foundation",
-        "//rust:crypto_headers",
-    ],
-    copts = OBLIB_CXX_COPTS,
-    local_defines = OBLIB_LOCAL_DEFINES,
-    features = ["layering_check"],
-    tags = ["manual"],
-)
 
 cc_library(
     name = "_malloc_hook_impl",
@@ -958,10 +875,8 @@ cc_library(
     implementation_deps = [
         ":_oblib_bitmap_impl",
         ":_oblib_common_impl",
-        ":_oblib_common_standalone_impl",
         ":_oblib_foundation_c_impl",
         ":_oblib_foundation_impl",
-        ":_oblib_restore_impl",
         ":_oblib_rpc_impl",
         ":_oblib_vector_impl",
         "//rust:compression",
@@ -986,17 +901,6 @@ cc_library(
     visibility = ["//src/observer:__pkg__"],
 )
 
-cc_library(
-    name = "oblib_unit_test_internal_headers",
-    testonly = True,
-    deps = [
-        ":_oblib_implementation_headers",
-        ":common_sql_mode",
-        ":oblib_foundation",
-    ],
-    visibility = ["//unittest/oblib:__pkg__"],
-)
-
 # Unit tests compile against public OBLib interfaces, but may link this
 # test-only runtime to resolve OBLib's implementation-internal cycles without
 # acquiring any SQL, Storage, or Observer dependency.
@@ -1004,17 +908,15 @@ cc_library(
     name = "oblib_test_runtime",
     testonly = True,
     deps = [
+        "//rust:sql_nio",
         ":_malloc_hook_impl",
         ":_ob_malloc_impl",
         ":_oblib_bitmap_impl",
         ":_oblib_common_impl",
-        ":_oblib_common_standalone_impl",
         ":_oblib_foundation_c_impl",
         ":_oblib_foundation_impl",
-        ":_oblib_restore_impl",
         ":_oblib_rpc_impl",
         ":_oblib_vector_impl",
-        "//bazel/third_party:libaio",
         "//bazel/third_party:libcrypto",
         "//bazel/third_party:libssl",
         "//rust:compression",

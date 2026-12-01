@@ -134,8 +134,6 @@ public:
   void set_initial_state(const bool initial_state);
   int create_ddl_kv_mgr(const ObTabletID &tablet_id, ObDDLKvMgrHandle &ddl_kv_mgr_handle, bool &is_created);
   void get_ddl_kv_mgr(ObDDLKvMgrHandle &ddl_kv_mgr_handle);
-  int set_ddl_kv_mgr(const ObDDLKvMgrHandle &ddl_kv_mgr_handle);
-  int remove_ddl_kv_mgr(const ObDDLKvMgrHandle &ddl_kv_mgr_handle);
   int get_mds_table(const ObTabletID &tablet_id, mds::MdsTableHandle &handle, bool not_exist_create = false);
   // interfaces forward to mds_table_handler_
   void mark_mds_table_deleted();
@@ -145,12 +143,6 @@ public:
   int try_release_mds_nodes_below(const share::SCN &scn);
   int try_gc_mds_table();
   int release_memtable_and_mds_table_for_ls_offline(const ObTabletID &tablet_id);
-  // NOTICE1: input arg mds_ckpt_scn must be very carefully picked,
-  // this scn should be calculated by mds table when flush,
-  // and dumped to mds sstable, recorded on tablet
-  // otherwise mds data will lost
-  // NOTICE2: this call must be protected by ObTabletMdsSharedLockGuard EXCLUSIVE mode
-  int release_mds_nodes_redo_scn_below(const ObTabletID &tablet_id, const share::SCN &mds_ckpt_scn);
   ObLS *get_ls() const;
   // the RW operations of tablet_attr are protected by lock guard of tablet_map_
   int set_tablet_attr(const ObTabletAttr &attr);

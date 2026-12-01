@@ -16,11 +16,13 @@
 
 #ifndef OCEANBASE_ALLOCATOR_OB_SLICE_ALLOC_H_
 #define OCEANBASE_ALLOCATOR_OB_SLICE_ALLOC_H_
+#include <algorithm>
 #include "lib/queue/ob_link.h"
 #include "lib/lock/ob_latch.h"
 #include "lib/lock/ob_lock_guard.h"
 #include "lib/allocator/ob_block_alloc_mgr.h"
 #include "lib/allocator/ob_qsync.h"
+#include "lib/hash_func/murmur_hash.h"
 #include "lib/utility/ob_print_utils.h"
 
 namespace oceanbase
@@ -233,12 +235,7 @@ public:
   }
   static uint64_t hash(uint64_t h)
   {
-    h ^= h >> 33;
-    h *= 0xff51afd7ed558ccd;
-    h ^= h >> 33;
-    h *= 0xc4ceb9fe1a85ec53;
-    h ^= h >> 33;
-    return h;
+    return murmurhash3_fmix64(h);
   }
   static int32_t get_blk_size(int32_t slice_size, int32_t slice_cnt)
   {
@@ -270,10 +267,6 @@ private:
 
 /******************************************** debug code *********************************************/
 
-#ifdef ENABLE_DEBUG_LOG
-#define OB_ENABLE_SLICE_ALLOC_LEAK_DEBUG
-// #define OB_RECORD_ALL_LBT_IN_THIS_ALLOCATOR
-#endif
 
 #ifdef OB_ENABLE_SLICE_ALLOC_LEAK_DEBUG
 #define OB_SLICE_LBT_BUFF_LENGTH 128
@@ -334,11 +327,7 @@ public:
   }
   void destroy();
   void set_nway(int nway) {
-    if (nway <= 0) {
-      nway = 1;
-    } else if (nway > MAX_ARENA_NUM) {
-      nway = MAX_ARENA_NUM;
-    }
+    nway = std::clamp(nway, 1, static_cast<int>(MAX_ARENA_NUM));
     ATOMIC_STORE(&nway_,  nway);
     purge_extra_cached_block(nway);
   }

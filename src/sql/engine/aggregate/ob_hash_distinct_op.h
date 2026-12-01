@@ -69,7 +69,7 @@ private:
   int build_distinct_data_for_batch_by_pass(const int64_t batch_size, bool is_block);
   int by_pass_get_next_batch(const int64_t batch_size);
   int process_state(int64_t probe_cnt, bool &can_insert);
-  int init_mem_context();
+  void select_distinct_read_functions();
 private:
   const int64_t EXTEND_BKT_NUM_PUSH_DOWN = INIT_L3_CACHE_SIZE / sizeof(ObHashPartCols);
   typedef int (ObHashDistinctOp::*GetNextRowFunc)();

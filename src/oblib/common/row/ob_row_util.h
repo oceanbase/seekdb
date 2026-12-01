@@ -31,6 +31,14 @@ public:
   static int convert(const common::ObString &compact_row, ObNewRow &row);
   static int convert(const char *compact_row, int64_t buf_len, ObNewRow &row);
   static int compare_row(const ObNewRow &lrow, const ObNewRow &rrow, int &cmp);
+
+  static int64_t normalize_store_block_size(const int64_t size)
+  {
+    if (size > OB_MALLOC_BIG_BLOCK_SIZE) {
+      return OB_MAX_ROW_LENGTH_IN_MEMTABLE;
+    }
+    return size > OB_MALLOC_NORMAL_BLOCK_SIZE ? OB_MALLOC_BIG_BLOCK_SIZE : OB_MALLOC_NORMAL_BLOCK_SIZE;
+  }
 };
 
 } // end namespace common

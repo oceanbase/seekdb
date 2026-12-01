@@ -536,11 +536,6 @@ void ObGlobalFactory<T, MAX_CLASS_NUM, LABEL>::stat()
     D##RegisterToFactory()                                                                \
     {                                                                   \
       FACTORY::get_instance()->register_class(TYPE_ID, tc_factory_create_##D, sizeof(D)); \
-      if (0) {                                                          \
-        LIB_LOG(INFO, "register class " #D , "type_id", TYPE_ID,        \
-                "gfactory", FACTORY::get_instance());                   \
-      }                                                                 \
-                                                                        \
     }                                                                   \
   } register_##D;
 

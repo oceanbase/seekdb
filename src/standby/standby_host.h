@@ -46,9 +46,7 @@ struct StandbyConfig final
       operation_timeout_us_(0),
       boot_role_(share::ObServerRole::INVALID_ROLE),
       config_manager_(nullptr),
-      bandwidth_throttle_(nullptr),
-      errsim_migration_tablet_id_(0),
-      errsim_test_tablet_id_(0)
+      bandwidth_throttle_(nullptr)
   {}
 
   bool is_valid() const
@@ -76,8 +74,6 @@ struct StandbyConfig final
   share::ObServerRole::Role boot_role_;
   common::ObConfigManager *config_manager_;
   common::ObInOutBandwidthThrottle *bandwidth_throttle_;
-  int64_t errsim_migration_tablet_id_;
-  int64_t errsim_test_tablet_id_;
 };
 
 // The host owns generic database facilities. Standby depends only on these

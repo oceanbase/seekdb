@@ -39,30 +39,6 @@ using namespace common::number;
 using namespace oceanbase::lib;
 namespace sql
 {
-#if defined(__ANDROID__)
-static const ObRawExpr *get_real_cmp_operand_expr(const ObRawExpr *expr)
-{
-  const ObRawExpr *real_expr = expr;
-  while (OB_NOT_NULL(real_expr)
-         && T_FUN_SYS_CAST == real_expr->get_expr_type()
-         && real_expr->has_flag(IS_OP_OPERAND_IMPLICIT_CAST)
-         && real_expr->get_param_count() > 0) {
-    real_expr = real_expr->get_param_expr(0);
-  }
-  return real_expr;
-}
-
-static bool is_string_literal_cmp_operand(const ObRawExpr *expr)
-{
-  const ObRawExpr *real_expr = get_real_cmp_operand_expr(expr);
-  return OB_NOT_NULL(real_expr)
-         && real_expr->is_const_raw_expr()
-         && ob_is_string_type(real_expr->get_data_type());
-}
-#endif
-
-OB_SERIALIZE_MEMBER(ObFuncInputType, calc_meta_, max_length_, flag_);
-
 // TODO: use ObRawExprResType instead of ObExprResType in sql executor
 OB_DEF_SERIALIZE_SIMPLE(ObExprResType)
 {
@@ -402,15 +378,12 @@ int ObExprOperator::cast_operand_type(ObObj *params,
    * 2. The path for cast and conv in the CG stage is a bit abnormal, haven't figured it out yet
    * 3. How to handle vectors, how to handle multi-row data? Skip for now, don't convert
    */
-  const bool fallback_old_mode = false;
   if (OB_ISNULL(params) || OB_UNLIKELY(param_num < 0)
       || OB_UNLIKELY(param_num != real_param_num_)) {
     ret = OB_ERR_UNEXPECTED;
     LOG_ERROR("NULL param or invalid number",
         K(params), K(param_num), K(real_param_num_), K(ret));
-  } else if (fallback_old_mode) {
-    // fallback
-  }  else if (OB_UNLIKELY(real_param_num_ <= 0 ||
+  } else if (OB_UNLIKELY(real_param_num_ <= 0 ||
               0 == input_types_.count() ||
               NOT_ROW_DIMENSION != row_dimension_ ||
               /* insert default time, expr generation is not standardized */
@@ -633,8 +606,6 @@ ObCollationType ObExprOperator::get_default_collation_type(
   return collation_type;
 }
 
-OB_SERIALIZE_MEMBER(ObExprOperator, row_dimension_, real_param_num_, result_type_, input_types_, id_);
-
 int ObExprOperator::aggregate_collations(ObObjMeta &type,
                                          const ObObjMeta *types,
                                          int64_t param_num,
@@ -748,17 +719,15 @@ int ObExprOperator::aggregate_two_collation(const ObCollationLevel level1,
   return ret;
 }
 
+static constexpr uint32_t STRING_RESULT_COLLATION_FLAGS = OB_COLL_ALLOW_CONV | OB_COLL_ALLOW_NUMERIC_CONV;
+
 int ObExprOperator::aggregate_charsets_for_string_result(
   ObObjMeta &type,
   const ObObjMeta *types,
   int64_t param_num,
   common::ObExprTypeCtx &type_ctx)
 {
-  int ret = OB_SUCCESS;
-  uint32_t flags = OB_COLL_ALLOW_SUPERSET_CONV | OB_COLL_ALLOW_COERCIBLE_CONV |
-                   OB_COLL_ALLOW_NUMERIC_CONV;
-  ret = aggregate_charsets(type, types, param_num, flags, type_ctx);
-  return ret;
+  return aggregate_charsets(type, types, param_num, STRING_RESULT_COLLATION_FLAGS, type_ctx);
 }
 
 int ObExprOperator::aggregate_charsets_for_string_result(
@@ -767,11 +736,7 @@ int ObExprOperator::aggregate_charsets_for_string_result(
   int64_t param_num,
   common::ObExprTypeCtx &type_ctx)
 {
-  int ret = OB_SUCCESS;
-  uint32_t flags = OB_COLL_ALLOW_SUPERSET_CONV | OB_COLL_ALLOW_COERCIBLE_CONV |
-                   OB_COLL_ALLOW_NUMERIC_CONV;
-  ret = aggregate_charsets(type, types, param_num, flags, type_ctx);
-  return ret;
+  return aggregate_charsets(type, types, param_num, STRING_RESULT_COLLATION_FLAGS, type_ctx);
 }
 
 int ObExprOperator::aggregate_charsets_for_comparison(
@@ -780,11 +745,7 @@ int ObExprOperator::aggregate_charsets_for_comparison(
   int64_t param_num,
   common::ObExprTypeCtx &type_ctx)
 {
-  int ret = OB_SUCCESS;
-  uint32_t flags = OB_COLL_ALLOW_SUPERSET_CONV | OB_COLL_ALLOW_COERCIBLE_CONV |
-                   OB_COLL_DISALLOW_NONE;
-  ret = aggregate_charsets(type, types, param_num, flags, type_ctx);
-  return ret;
+  return aggregate_charsets(type, types, param_num, OB_COLL_CMP_CONV, type_ctx);
 }
 
 
@@ -794,11 +755,7 @@ int ObExprOperator::aggregate_charsets_for_comparison(
   int64_t param_num,
   common::ObExprTypeCtx &type_ctx)
 {
-  int ret = OB_SUCCESS;
-  uint32_t flags = OB_COLL_ALLOW_SUPERSET_CONV | OB_COLL_ALLOW_COERCIBLE_CONV |
-                   OB_COLL_DISALLOW_NONE;
-  ret = aggregate_charsets(type.get_calc_meta(), types, param_num, flags, type_ctx);
-  return ret;
+  return aggregate_charsets(type.get_calc_meta(), types, param_num, OB_COLL_CMP_CONV, type_ctx);
 }
 
 
@@ -808,11 +765,7 @@ int ObExprOperator::aggregate_charsets_for_string_result_with_comparison(
   int64_t param_num,
   common::ObExprTypeCtx &type_ctx)
 {
-  int ret = OB_SUCCESS;
-  uint32_t flags = OB_COLL_ALLOW_SUPERSET_CONV | OB_COLL_ALLOW_COERCIBLE_CONV |
-                   OB_COLL_ALLOW_NUMERIC_CONV | OB_COLL_DISALLOW_NONE;
-  ret = aggregate_charsets(type, types, param_num, flags, type_ctx);
-  return ret;
+  return aggregate_charsets(type, types, param_num, STRING_RESULT_COLLATION_FLAGS | OB_COLL_DISALLOW_NONE, type_ctx);
 }
 
 int ObExprOperator::aggregate_charsets(
@@ -980,39 +933,6 @@ int ObExprOperator::deduce_string_param_calc_type_and_charset(
     OZ(ObExprResultTypeUtil::deduce_max_string_length_extended( session.get_dtc_params(),
         *param_meta, result, length, calc_ls));
     OX (param_meta->set_calc_length(length));
-  }
-  return ret;
-}
-
-int ObExprOperator::is_same_kind_type_for_case(const ObExprResType &type1, const ObExprResType &type2, bool &match)
-{
-  int ret = OB_SUCCESS;
-  match = false;
-  if (OB_UNLIKELY(type1.get_type() >= ObMaxType || type2.get_type() >= ObMaxType)) {
-    ret = OB_ERR_UNEXPECTED;
-    LOG_ERROR("the wrong type", K(type1), K(type2), K(ret));
-  } else {
-    if (ob_is_null(type1.get_type()) || ob_is_null(type2.get_type())) {
-      match = true;
-    } else if (ob_is_varchar_char_type(type1.get_type(), type1.get_collation_type())) {
-      match = ob_is_varchar_char_type(type2.get_type(), type2.get_collation_type());
-    } else if (ob_is_numeric_type(type1.get_type())) {
-      match = ob_is_numeric_type(type2.get_type());
-    } else if (ob_is_datetime_tc(type1.get_type()) || ob_is_otimestampe_tc(type1.get_type())) {
-      match = ob_is_datetime_tc(type2.get_type()) || ob_is_otimestampe_tc(type2.get_type());
-    } else if (ob_is_blob(type1.get_type(), type1.get_collation_type())) {
-      match = ob_is_blob(type2.get_type(), type2.get_collation_type());
-    } else if (ob_is_text(type1.get_type(), type1.get_collation_type())) {
-      match = ob_is_text(type2.get_type(), type2.get_collation_type());
-    } else if (ob_is_varbinary_type(type1.get_type(), type1.get_collation_type())) {
-      match = ob_is_varbinary_type(type2.get_type(), type2.get_collation_type());
-    } else if (ob_is_extend(type1.get_type()) && ob_is_extend(type2.get_type())) {
-      match = (type1.get_accuracy() == type2.get_accuracy());
-    } else if (ob_is_json(type1.get_type())) {
-      match = ob_is_json(type2.get_type());
-    } else if (type1.is_geometry()) {
-      match = type2.is_geometry();
-    }
   }
   return ret;
 }
@@ -1259,7 +1179,7 @@ int ObExprOperator::aggregate_temporal_accuracy_for_merge(ObExprResType &type,
       }
     }
     if (OB_UNLIKELY(scale < 0)) {
-      type.set_scale(ObAccuracy::MAX_ACCURACY2[0][type.get_type()].get_scale());
+      type.set_scale(ObAccuracy::MAX_ACCURACY[type.get_type()].get_scale());
     } else {
       type.set_scale(scale);
     }
@@ -1689,32 +1609,6 @@ bool ObArithExprOperator::is_datetime_add_minus_calc(const common::ObObjType cal
               || ObExprMinus::minus_datetime == arith_funcs[ob_obj_type_class(calc_type)]));
 }
 
-int ObRelationalExprOperator::deserialize(const char *buf, const int64_t data_len, int64_t &pos)
-{
-  int ret = OB_SUCCESS;
-  cmp_op_func2_ = NULL;
-  ret = ObExprOperator::deserialize(buf, data_len, pos);
-  if (OB_SUCC(ret) && (IS_COMMON_COMPARISON_OP(type_) || T_FUN_SYS_STRCMP == type_)
-                   && ObExprOperator::NOT_ROW_DIMENSION == row_dimension_
-                   && real_param_num_ == 2) {
-    if (input_types_.count() != 2) {
-      ret = OB_ERR_UNEXPECTED;
-      LOG_ERROR("unexpected error. invalid input types",
-                K(ret),
-                K(type_),
-                K(real_param_num_),
-                K(input_types_.count()));
-    } else {
-      ObObjType left_operand_type = input_types_.at(0).get_calc_type();
-      ObObjType right_operand_type = input_types_.at(1).get_calc_type();
-      if (OB_FAIL(set_cmp_func(left_operand_type, right_operand_type))) {
-        cmp_op_func2_ = NULL;//defensive code
-      }
-    }
-  }
-  return ret;
-}
-
 int ObRelationalExprOperator::compare(ObObj &result,
                                       const ObObj &obj1,
                                       const ObObj &obj2,
@@ -2037,6 +1931,67 @@ int ObExprOperator::calc_cmp_type3(ObExprResType &type,
   return ret;
 }
 // Used for type inference of trigonometric functions as well as square root, exponential, and logarithmic functions
+int ObExprOperator::calc_integer_result_type_with_enumset_arg(ObExprResType &type, ObExprResType &arg)
+{
+  type.set_int();
+  type.set_scale(common::DEFAULT_SCALE_FOR_INTEGER);
+  type.set_precision(common::ObAccuracy::DDL_DEFAULT_ACCURACY[common::ObIntType].precision_);
+  if (ob_is_enumset_tc(arg.get_type())) {
+    arg.set_calc_type(common::ObVarcharType);
+  }
+  return common::OB_SUCCESS;
+}
+
+void ObExprOperator::set_not_null_uint64_result_type(ObExprResType &type)
+{
+  const ObAccuracy &accuracy = ObAccuracy::DDL_DEFAULT_ACCURACY[ObUInt64Type];
+  type.set_uint64();
+  type.set_scale(accuracy.get_scale());
+  type.set_precision(accuracy.get_precision());
+  type.set_result_flag(NOT_NULL_FLAG);
+}
+
+int ObExprOperator::calc_unsigned_count_result_type(
+    ObExprResType &type, const ObExprResType *types, int64_t param_num)
+{
+  int ret = OB_SUCCESS;
+  if (OB_UNLIKELY(param_num < 1) || OB_ISNULL(types)) {
+    ret = OB_INVALID_ARGUMENT;
+  } else {
+    set_not_null_uint64_result_type(type);
+  }
+  return ret;
+}
+
+int ObExprOperator::calc_double_result_type_with_arg_cast(ObExprResType &type, ObExprResType &type1) const
+{
+  int ret = OB_SUCCESS;
+  if (NOT_ROW_DIMENSION != row_dimension_ || ObMaxType == type1.get_type()) {
+    ret = OB_ERR_INVALID_TYPE_FOR_OP;
+  } else {
+    type.set_double();
+    type1.set_calc_type(ObDoubleType);
+    ObExprOperator::calc_result_flag1(type, type1);
+  }
+  return ret;
+}
+
+int ObExprOperator::calc_trig_function_result_type(
+    ObExprResType &type, ObExprResType *types, int64_t type_num, common::ObExprTypeCtx &type_ctx) const
+{
+  int ret = OB_SUCCESS;
+  if (OB_UNLIKELY(NULL == types || type_num <= 0 || type_num > 2)) {
+    ret = OB_ERR_PARAM_SIZE;
+  } else {
+    if (1 == type_num) {
+      ret = calc_trig_function_result_type1(type, types[0], type_ctx);
+    } else {
+      ret = calc_trig_function_result_type2(type, types[0], types[1], type_ctx);
+    }
+  }
+  return ret;
+}
+
 int ObExprOperator::calc_trig_function_result_type1(ObExprResType &type,
                                                     ObExprResType &type1,
                                                     common::ObExprTypeCtx &type_ctx) const
@@ -2203,9 +2158,7 @@ int ObRelationalExprOperator::deduce_cmp_type(const ObExprOperator &expr,
                                          left_param->is_static_const_expr(),
                                          right_param->is_static_const_expr()))) {
 #endif
-    type.set_int32(); // not tinyint, compatible with MySQL
-    type.set_precision(DEFAULT_PRECISION_FOR_BOOL);
-    type.set_scale(DEFAULT_SCALE_FOR_INTEGER);
+    type.set_int32_bool(); // not tinyint, compatible with MySQL
     type.set_calc_collation(cmp_type);
     type.set_calc_type(cmp_type.get_calc_type());
     ObExprOperator::calc_result_flag2(type, type1, type2);
@@ -2322,9 +2275,7 @@ int ObRelationalExprOperator::calc_result_typeN(ObExprResType &type,
     }
     // overall result type
     if (OB_SUCC(ret)) {
-      type.set_int32();
-      type.set_precision(DEFAULT_PRECISION_FOR_BOOL);
-      type.set_scale(DEFAULT_SCALE_FOR_INTEGER);
+      type.set_int32_bool();
       ObExprOperator::calc_result_flagN(type, types, param_num);
     }
   }
@@ -2709,41 +2660,6 @@ int ObRelationalExprOperator::pl_udt_compare2(CollectionPredRes &cmp_result,
   return ret;
 }
 
-int ObRelationalExprOperator::eval_pl_udt_compare(const ObExpr &expr,
-                                                  ObEvalCtx &ctx,
-                                                  ObDatum &expr_datum)
-{
-  int ret = OB_SUCCESS;
-  ObDatum *l = NULL;
-  ObDatum *r = NULL;
-  OZ(expr.eval_param_value(ctx, l, r));
-  if (OB_SUCC(ret)) {
-    if (l->is_null() || r->is_null()) {
-      expr_datum.set_null();
-    } else {
-      CollectionPredRes cmp_res = CollectionPredRes::COLL_PRED_INVALID;
-      OZ(pl_udt_compare2(cmp_res, *l->extend_obj_, *r->extend_obj_,
-                         ctx.exec_ctx_, get_cmp_op(expr.type_)));
-      if (OB_SUCC(ret)) {
-        switch (cmp_res) {
-          case COLL_PRED_NULL: {
-            expr_datum.set_null();
-            break;
-          }
-          case COLL_PRED_TRUE:
-          case COLL_PRED_FALSE: {
-            expr_datum.set_int32(cmp_res);
-            break;
-          }
-          default:
-            expr_datum.set_int32(0);
-        }
-      }
-    }
-  }
-  return ret;
-}
-
 int ObRelationalExprOperator::eval_compare_composite(CollectionPredRes &cmp_result,
                                                      const common::ObObj &obj1,
                                                      const common::ObObj &obj2,
@@ -2755,11 +2671,6 @@ int ObRelationalExprOperator::eval_compare_composite(CollectionPredRes &cmp_resu
 
   return ret;
 }
-
-OB_SERIALIZE_MEMBER((ObSubQueryRelationalExpr, ObExprOperator),
-                    subquery_key_,
-                    left_is_iter_,
-                    right_is_iter_);
 
 int ObSubQueryRelationalExpr::assign(const ObExprOperator &other)
 {
@@ -2840,9 +2751,7 @@ int ObSubQueryRelationalExpr::calc_result_typeN(ObExprResType &type,
       }
     }
     if (OB_SUCC(ret)) {
-      type.set_int32();
-      type.set_precision(DEFAULT_PRECISION_FOR_BOOL);
-      type.set_scale(DEFAULT_SCALE_FOR_INTEGER);
+      type.set_int32_bool();
       ObExprOperator::calc_result_flagN(type, types, param_num);
     }
   }
@@ -3254,8 +3163,8 @@ int ObSubQueryRelationalExpr::compare_single_row(const ObNewRow &left_row,
   return OB_NOT_IMPLEMENT;
 }
 
-int ObSubQueryRelationalExpr::get_param_types(
-    const ObRawExpr &param, const bool is_iter, ObIArray<ObExprResType> &types) const
+int ObExprOperator::get_subquery_param_types(
+    const ObRawExpr &param, bool is_iter, ObIArray<ObExprResType> &types)
 {
   int ret = OB_SUCCESS;
   if (param.get_expr_type() == T_OP_ROW) {
@@ -3290,8 +3199,8 @@ int ObSubQueryRelationalExpr::cg_expr(ObExprCGCtx &op_cg_ctx,
   CK(NULL != raw_expr.get_param_expr(1));
 
   // row_dimension_ is set for old expr engine in ObExprGeneratorImpl, can not used here
-  OZ(get_param_types(*raw_expr.get_param_expr(0), left_is_iter_, left_types));
-  OZ(get_param_types(*raw_expr.get_param_expr(1), right_is_iter_, right_types));
+  OZ(get_subquery_param_types(*raw_expr.get_param_expr(0), left_is_iter_, left_types));
+  OZ(get_subquery_param_types(*raw_expr.get_param_expr(1), right_is_iter_, right_types));
   if (OB_FAIL(ret)) {
   } else if (left_types.empty() || left_types.count() != right_types.count()) {
     ret = OB_ERR_UNEXPECTED;
@@ -4818,35 +4727,6 @@ int ObMinMaxExprOperator::calc_with_cast(ObObj &result,
     }
   }
   return ret;
-}
-
-int ObMinMaxExprOperator::deserialize(const char *buf, const int64_t data_len, int64_t &pos)
-{
-  int ret = OB_SUCCESS;
-  need_cast_ = true;//defensive code
-  if (OB_FAIL(ObExprOperator::deserialize(buf, data_len, pos))) {
-  } else {
-    OB_UNIS_DECODE(need_cast_);
-  }
-  return ret;
-}
-
-int ObMinMaxExprOperator::serialize(char *buf, const int64_t buf_len, int64_t &pos) const
-{
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(ObExprOperator::serialize(buf, buf_len, pos))) {
-  } else {
-    OB_UNIS_ENCODE(need_cast_);
-  }
-  return ret;
-}
-
-int64_t ObMinMaxExprOperator::get_serialize_size() const
-{
-  int64_t len = 0;
-  BASE_ADD_LEN((ObMinMaxExprOperator, ObExprOperator));
-  OB_UNIS_ADD_LEN(need_cast_);
-  return len;
 }
 
 //ObLocationExprOperator

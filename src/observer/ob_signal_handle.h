@@ -17,10 +17,15 @@
 #ifndef OCEANBASE_OBSERVER_OB_SIGNAL_HANDLE_
 #define OCEANBASE_OBSERVER_OB_SIGNAL_HANDLE_
 
+#include <pthread.h>
+#include <signal.h>
+#include <time.h>
+
 #ifdef _WIN32
 #include <windows.h>
-#include "include/easy_define.h"
-#include "lib/ob_errno.h"
+
+using sigset_t = int;
+
 #ifndef SIGPIPE
 #define SIGPIPE   13
 #endif
@@ -49,8 +54,6 @@ static inline int sigtimedwait(const sigset_t*, void*, const struct timespec *ts
   Sleep(ms);
   return -1;
 }
-#else
-#include <signal.h>
 #endif
 #include "share/ob_thread_pool.h"
 

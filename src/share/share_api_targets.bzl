@@ -66,7 +66,6 @@ _SHARE_SEMANTIC_HEADER_TARGETS = {
             ":rpc_message_types",
             ":schema_access",
             ":schema_model_interface",
-            ":sequence_option",
             "//src/oblib:oblib_foundation",
         ],
     ),
@@ -78,16 +77,6 @@ _SHARE_SEMANTIC_HEADER_TARGETS = {
         ],
         deps = [
             ":core_types",
-            "//src/oblib:oblib_foundation",
-        ],
-    ),
-    "catalog_access": struct(
-        hdrs = [],
-        deps = [
-            ":schema_access",
-            ":schema_entities",
-            ":schema_model_interface",
-            ":schema_registry",
             "//src/oblib:oblib_foundation",
         ],
     ),
@@ -185,7 +174,6 @@ _SHARE_SEMANTIC_HEADER_TARGETS = {
         hdrs = [
             "ob_ddl_checksum.h",
             "ob_ddl_error_message_table_operator.h",
-            "ob_ddl_sim_point.h",
             "ob_ddl_task_executor.h",
             "truncate_info/ob_truncate_info_util.h",
         ],
@@ -207,7 +195,6 @@ _SHARE_SEMANTIC_HEADER_TARGETS = {
             "ob_ddl_args.h",
             "ob_ddl_common.h",
             "ob_ddl_task_serialize_field.h",
-            "ob_ddl_sim_point_define.h",
             "ob_fork_table_info.h",
             "ob_lonely_table_clean_rpc_struct.h",
             "ob_unique_index_row_transformer.h",
@@ -240,16 +227,6 @@ _SHARE_SEMANTIC_HEADER_TARGETS = {
         ],
         deps = [
             ":scn_interface",
-            "//src/oblib:oblib_foundation",
-        ],
-    ),
-    "external_storage": struct(
-        hdrs = [],
-        deps = [
-            ":core_types",
-            ":io",
-            ":schema_access",
-            ":task_control",
             "//src/oblib:oblib_foundation",
         ],
     ),
@@ -351,12 +328,6 @@ _SHARE_SEMANTIC_HEADER_TARGETS = {
             ":sql_persistence_support",
         ],
     ),
-    "module_data_protocol": struct(
-        hdrs = [],
-        deps = [
-            "//src/oblib:oblib_foundation",
-        ],
-    ),
     "interrupt_runtime": struct(
         hdrs = [
             "interrupt/ob_global_interrupt_call.h",
@@ -368,14 +339,6 @@ _SHARE_SEMANTIC_HEADER_TARGETS = {
             "//src/oblib:oblib_foundation",
         ],
     ),
-    "io_bench_controller_interface": struct(
-        hdrs = ["io/ob_i_io_bench_controller.h"],
-        deps = [],
-    ),
-    "local_device_space_interface": struct(
-        hdrs = ["ob_i_local_device_space_provider.h"],
-        deps = [],
-    ),
     "math_compat": struct(
         hdrs = ["ob_math_compat.h"],
         deps = ["//rust:math_headers"],
@@ -383,18 +346,6 @@ _SHARE_SEMANTIC_HEADER_TARGETS = {
     "memory_support": struct(
         hdrs = ["allocator/ob_reserve_arena.h"],
         deps = ["//src/oblib:oblib_foundation"],
-    ),
-    "redo_log_storage": struct(
-        hdrs = [
-            "ob_local_device.h",
-        ],
-        deps = [
-            ":local_io_config",
-            ":io_device_interface",
-            ":local_device_space_interface",
-            "//src/oblib:oblib_foundation",
-            "//bazel/third_party:libaio_headers",
-        ],
     ),
     "rpc_dispatch": struct(
         hdrs = [
@@ -420,9 +371,8 @@ _SHARE_SEMANTIC_HEADER_TARGETS = {
             ":ddl_protocol",
             ":debug_sync_interface",
             ":est_row_count_record",
-            ":external_storage",
             ":inner_table_schema_io",
-            ":io",
+            "//src/share:io_request",
             ":lib_cache_namespace",
             ":log_protocol",
             ":resource_limit_calculator",
@@ -431,14 +381,15 @@ _SHARE_SEMANTIC_HEADER_TARGETS = {
             ":schema_foundation_types",
             ":schema_registry",
             ":scn_interface",
-            ":sequence_runtime",
             ":session_state",
             ":statement_type",
             ":table_lock_priority",
             ":tablet_autoincrement_types",
+            ":task_control",
+            ":tenant_runtime",
             ":transaction_id",
-            ":unit_topology",
             ":utility_types",
+            ":worker_runtime",
             "//src/oblib:oblib_common",
         ],
     ),
@@ -461,7 +412,6 @@ _SHARE_SEMANTIC_HEADER_TARGETS = {
     "schema_access": struct(
         hdrs = [
             "schema/ob_dependency_info.h",
-            "schema/ob_latest_schema_guard.h",
             "schema/ob_multi_version_schema_service.h",
             "schema/ob_schema_getter_guard.h",
             "schema/ob_schema_guard_wrapper.h",
@@ -494,6 +444,7 @@ _SHARE_SEMANTIC_HEADER_TARGETS = {
             ":core_types",
             ":error_codes",
             ":schema_model_interface",
+            ":schema_partition_array_utils",
             ":schema_partition_iteration",
             ":session_state",
             ":system_variable_metadata",
@@ -550,7 +501,6 @@ _SHARE_SEMANTIC_HEADER_TARGETS = {
             ":schema_entities",
             ":schema_model_interface",
             ":session_state",
-            ":storage_cache_policy",
             ":tenant_runtime",
             "//src/oblib:oblib_foundation",
         ],
@@ -558,18 +508,10 @@ _SHARE_SEMANTIC_HEADER_TARGETS = {
     "schema_transaction_control": struct(
         hdrs = [
             "schema/ob_ddl_epoch.h",
-            "schema/ob_ddl_trans_controller.h",
         ],
         deps = [
             "//src/oblib:oblib_foundation",
             "//src/oblib:oblib_common",
-        ],
-    ),
-    "sequence_runtime": struct(
-        hdrs = [],
-        deps = [
-            ":sequence_option",
-            "//src/oblib:oblib_foundation",
         ],
     ),
     "session_state": struct(
@@ -609,7 +551,6 @@ _SHARE_SEMANTIC_HEADER_TARGETS = {
             ":rpc_message_types",
             ":schema_access",
             ":schema_registry",
-            ":ttl_schedule_interface",
             "//src/oblib:oblib_foundation",
         ],
     ),
@@ -641,16 +582,6 @@ _SHARE_SEMANTIC_HEADER_TARGETS = {
             "//src/oblib:oblib_foundation",
         ],
     ),
-    "unit_topology": struct(
-        hdrs = [],
-        deps = [
-            ":core_types",
-            ":tenant_runtime",
-            ":unit_config_interface",
-            ":worker_runtime",
-            "//src/oblib:oblib_foundation",
-        ],
-    ),
     "utility_types": struct(
         hdrs = [
             "ob_admin_dump_helper.h",
@@ -668,7 +599,6 @@ _SHARE_SEMANTIC_HEADER_TARGETS = {
             "ob_occam_thread_pool.h",
             "ob_occam_time_guard.h",
             "ob_shared_timer.h",
-            "ob_throttling_utils.h",
         ],
         deps = [
             ":core_types",
@@ -685,6 +615,7 @@ def declare_share_semantic_header_targets():
     for name, spec in _SHARE_SEMANTIC_HEADER_TARGETS.items():
         cc_library(
             name = name,
+            includes = [".."],
             hdrs = spec.hdrs,
             deps = spec.deps,
             features = ["layering_check"],

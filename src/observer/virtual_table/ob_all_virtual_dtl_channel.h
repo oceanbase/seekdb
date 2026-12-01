@@ -19,7 +19,7 @@
 
 #include "sql/dtl/ob_dtl_channel.h"
 #include "lib/utility/ob_macro_utils.h"
-#include "observer/virtual_table/ob_virtual_table_scanner_iterator.h"
+#include "observer/virtual_table/dtl_virtual_table_scanner.h"
 #include "common/row/ob_row.h"
 
 namespace oceanbase
@@ -110,16 +110,10 @@ private:
   int64_t cur_nth_channel_;
 };
 
-class ObAllVirtualDtlChannel : public common::ObVirtualTableScannerIterator
+class ObAllVirtualDtlChannel : public DtlVirtualTableScanner<ObVirtualDtlChannelIterator>
 {
 public:
-  ObAllVirtualDtlChannel();
-  ~ObAllVirtualDtlChannel() { destroy(); }
-
-  void destroy();
-  void reset();
-  int inner_open();
-  int inner_get_next_row(common::ObNewRow *&row);
+  int inner_get_next_row(common::ObNewRow *&row) override;
 
 private:
   enum STORAGE_COLUMN
@@ -149,12 +143,6 @@ private:
     DTL_EOF,
   };
   int get_row(ObVirtualChannelInfo &chan_info, common::ObNewRow *&row);
-
-private:
-  common::ObString ipstr_;
-  int32_t port_;
-  common::ObArenaAllocator arena_allocator_;
-  ObVirtualDtlChannelIterator iter_;
 };
 
 } /* namespace observer */

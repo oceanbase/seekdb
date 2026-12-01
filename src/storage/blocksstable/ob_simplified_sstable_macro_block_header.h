@@ -46,10 +46,6 @@ public:
         K_(rowkey_column_count), K_(micro_block_count), K_(row_store_type), 
         K_(compressor_type));
 public:
-  static int simplify_macro_block(char *macro_block_buf,
-                                  const int64_t macro_block_buf_size,
-                                  const char *&simplified_buffer,
-                                  int64_t &simplified_buffer_size);
 public:
   int32_t idx_block_offset_;
   int32_t idx_block_size_;

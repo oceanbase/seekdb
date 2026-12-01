@@ -145,7 +145,6 @@ public:
 struct ObDASScanRtDef : ObDASBaseRtDef
 {
   friend class DASOpResultIter;
-  OB_UNIS_VERSION(2);
 public:
   ObDASScanRtDef()
     : ObDASBaseRtDef(DAS_OP_TABLE_SCAN),
@@ -172,7 +171,6 @@ public:
       scan_op_id_(common::OB_INVALID_ID),
       scan_rows_size_(common::OB_INVALID_ID),
       in_row_cache_threshold_(common::DEFAULT_MAX_MULTI_GET_CACHE_AWARE_ROW_NUM),
-      scan_resume_point_(nullptr),
       row_scan_cnt_(0)
   { }
 
@@ -219,7 +217,6 @@ public:
   uint64_t scan_op_id_;
   int64_t scan_rows_size_;
   int64_t in_row_cache_threshold_;
-  storage::ScanResumePoint *scan_resume_point_;
   // row_scan_cnt_ indicates the total rows scanned during a table scan, for multi-partition tables, it sums rows
   // from all local partitions and retains its value even after rescan.
   uint64_t row_scan_cnt_;
@@ -237,7 +234,6 @@ class ObDASScanOp : public ObIDASTaskOp
 {
   friend class DASOpResultIter;
   friend class ObDASMergeIter;
-  OB_UNIS_VERSION(2);
 public:
   ObDASScanOp(common::ObIAllocator &op_alloc);
   virtual ~ObDASScanOp();
@@ -245,7 +241,6 @@ public:
   virtual int open_op() override;
   virtual int release_op() override;
   virtual int record_task_result_to_rtdef() override { return OB_SUCCESS; }
-  virtual int assign_task_result(ObIDASTaskOp *other) override { return OB_SUCCESS; }
   storage::ObTableScanParam &get_scan_param() { return scan_param_; }
   const storage::ObTableScanParam &get_scan_param() const { return scan_param_; }
   storage::ObTableScanParam *get_local_lookup_param();

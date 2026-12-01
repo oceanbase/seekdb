@@ -17,7 +17,7 @@
 #ifndef OB_ALL_VIRTUAL_SQL_WORKAREA_ACTIVE_H
 #define OB_ALL_VIRTUAL_SQL_WORKAREA_ACTIVE_H
 
-#include "sql/engine/ob_sql_memory_manager.h"
+#include "observer/virtual_table/ob_sql_workarea_iterator.h"
 #include "lib/utility/ob_macro_utils.h"
 #include "observer/virtual_table/ob_virtual_table_scanner_iterator.h"
 #include "common/row/ob_row.h"
@@ -28,22 +28,10 @@ namespace oceanbase
 namespace observer
 {
 
-class ObSqlWorkareaActiveIterator
+class ObSqlWorkareaActiveIterator : public SqlWorkareaBatchIterator<sql::ObSqlWorkareaProfileInfo>
 {
 public:
-  ObSqlWorkareaActiveIterator();
-  ~ObSqlWorkareaActiveIterator() { destroy(); }
-public:
-  void destroy();
-  void reset();
-  int init();
   int get_next_wa_active(sql::ObSqlWorkareaProfileInfo *&wa_active);
-private:
-  int get_next_batch_wa_active();
-private:
-  common::ObSEArray<sql::ObSqlWorkareaProfileInfo, 32> wa_actives_;
-  int64_t cur_nth_wa_;
-  bool done_;
 };
 
 class ObSqlWorkareaActive : public common::ObVirtualTableScannerIterator
@@ -79,7 +67,6 @@ private:
   int fill_row(
     sql::ObSqlWorkareaProfileInfo &wa_active,
     common::ObNewRow *&row);
-  int get_server_ip_and_port();
 private:
   common::ObString ipstr_;
   int32_t port_;

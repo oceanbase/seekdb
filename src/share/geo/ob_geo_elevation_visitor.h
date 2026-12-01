@@ -67,7 +67,7 @@ private:
   double extent_z_avg_;
 };
 
-class ObGeoElevationVisitor : public ObEmptyGeoVisitor
+class ObGeoElevationVisitor : public WkbMultiPointLeafVisitor
 {
 public:
   explicit ObGeoElevationVisitor(lib::MemoryContext &mem_ctx, const common::ObSrsItem *srs);
@@ -97,43 +97,6 @@ public:
 
   int visit(ObIWkbGeogCollection *geo);
   int visit(ObIWkbGeomCollection *geo);
-
-  // is_end default false
-  bool is_end(ObIWkbGeogLineString *geo)
-  {
-    UNUSED(geo);
-    return true;
-  }
-
-  bool is_end(ObIWkbGeomLineString *geo)
-  {
-    UNUSED(geo);
-    return true;
-  }
-
-  bool is_end(ObIWkbGeogPolygon *geo)
-  {
-    UNUSED(geo);
-    return true;
-  }
-
-  bool is_end(ObIWkbGeomPolygon *geo)
-  {
-    UNUSED(geo);
-    return true;
-  }
-
-  bool is_end(ObIWkbGeogMultiPoint *geo)
-  {
-    UNUSED(geo);
-    return true;
-  }
-
-  bool is_end(ObIWkbGeomMultiPoint *geo)
-  {
-    UNUSED(geo);
-    return true;
-  }
 
   int get_geometry_3D(ObGeometry *&geo);
 

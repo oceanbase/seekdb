@@ -43,7 +43,7 @@ public:
 class ObIKDictIterator : public ObIFTDictIterator
 {
 public:
-  ObIKDictIterator(ObIKDictLoader::RawDict dict_text) : dict_text_(dict_text), pos_(-1), size_(0) {}
+  ObIKDictIterator(ObIKDictLoader::RawDict dict_text) : dict_text_(dict_text), pos_(-1) {}
   ~ObIKDictIterator() {}
 
   int init();
@@ -71,7 +71,6 @@ public:
 private:
   ObIKDictLoader::RawDict dict_text_;
   int64_t pos_;
-  int32_t size_;
 };
 
 } //  namespace storage

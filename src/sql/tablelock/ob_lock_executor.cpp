@@ -109,7 +109,7 @@ int ObLockContext::destroy(ObExecContext &ctx,
     ret = OB_INVALID_ARGUMENT;
   } else {
     if (has_inner_tx_) {
-      if (OB_TMP_FAIL(implicit_end_trans_(*session_info, ctx, is_rollback))) {
+      if (OB_TMP_FAIL(ObSqlTransControl::implicit_end_trans_if_active(*session_info, ctx, is_rollback))) {
         LOG_ERROR("failed to rollback trans", K(tmp_ret));
         ret = COVER_SUCC(tmp_ret);
       }
@@ -150,31 +150,6 @@ int ObLockContext::destroy(ObExecContext &ctx,
         LOG_ERROR("restore autocommit value failed", K(tmp_ret), K(ret));
       }
     }
-  }
-  return ret;
-}
-
-int ObLockContext::implicit_end_trans_(ObSQLSessionInfo &session_info,
-                                       ObExecContext &ctx,
-                                       bool is_rollback,
-                                       bool can_async)
-{
-  int ret = OB_SUCCESS;
-  bool is_async = false;
-  if (session_info.is_in_transaction()) {
-    is_async = !is_rollback && ctx.is_end_trans_async() && can_async;
-    if (!is_async) {
-      if (OB_FAIL(ObSqlTransControl::implicit_end_trans(ctx, is_rollback))) {
-      }
-    } else {
-      ObEndTransAsyncCallback &callback = session_info.get_end_trans_cb();
-      if (OB_FAIL(ObSqlTransControl::implicit_end_trans(ctx, is_rollback, &callback))) {
-      }
-      ctx.get_trans_state().set_end_trans_executed(OB_SUCCESS == ret);
-    }
-  } else {
-    ObSqlTransControl::reset_session_tx_state(&session_info, true);
-    ctx.set_need_disconnect(false);
   }
   return ret;
 }

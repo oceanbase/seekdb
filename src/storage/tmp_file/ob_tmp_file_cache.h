@@ -17,6 +17,7 @@
 #ifndef OCEANBASE_STORAGE_TMP_FILE_OB_TMP_FILE_CACHE_H_
 #define OCEANBASE_STORAGE_TMP_FILE_OB_TMP_FILE_CACHE_H_
 
+#include "share/io_request.h"
 #include "storage/blocksstable/ob_macro_block_id.h"
 #include "share/cache/ob_kv_storecache.h"
 
@@ -29,6 +30,22 @@ namespace blocksstable
 }
 namespace tmp_file
 {
+
+template <typename CacheValue>
+int assign_tmp_file_cache_handle(
+    common::ObKVCacheHandle &handle, CacheValue *&value,
+    const common::ObKVCacheHandle &other_handle, CacheValue *const &other_value)
+{
+  int ret = OB_SUCCESS;
+  if (OB_FAIL(handle.assign(other_handle))) {
+    COMMON_LOG(WARN, "failed to assign handle", K(ret));
+    value = nullptr;
+  } else {
+    value = other_value;
+  }
+  return ret;
+}
+
 class ObTmpPageCacheReadInfo;
 
 class ObTmpBlockCacheKey final : public common::ObIKVCacheKey
@@ -81,14 +98,7 @@ public:
   }
   int assign(const ObTmpBlockValueHandle& other)
   {
-    int ret = OB_SUCCESS;
-    if (OB_FAIL(this->handle_.assign(other.handle_))) {
-      COMMON_LOG(WARN, "failed to assign handle", K(ret));
-      this->value_ = nullptr;
-    } else {
-      this->value_ = other.value_;
-    }
-    return ret;
+    return assign_tmp_file_cache_handle(handle_, value_, other.handle_, other.value_);
   }
   bool is_valid() const { return NULL != value_ && handle_.is_valid(); }
   void reset()
@@ -181,14 +191,7 @@ public:
   }
   int assign(const ObTmpPageValueHandle& other)
   {
-    int ret = OB_SUCCESS;
-    if (OB_FAIL(this->handle_.assign(other.handle_))) {
-      COMMON_LOG(WARN, "failed to assign handle", K(ret));
-      this->value_ = nullptr;
-    } else {
-      this->value_ = other.value_;
-    }
-    return ret;
+    return assign_tmp_file_cache_handle(handle_, value_, other.handle_, other.value_);
   }
   TO_STRING_KV(KP(value_), K(handle_));
   ObTmpPageCacheValue *value_;
@@ -224,8 +227,8 @@ public:
   public:
     ObITmpPageIOCallback(const common::ObIOCallbackType type);
     virtual ~ObITmpPageIOCallback();
-    virtual int alloc_data_buf(const char *io_data_buffer, const int64_t data_size) override;
-    const char *get_data() override { return data_buf_; }
+    int alloc_data_buf(const char *io_data_buffer, const int64_t data_size);
+    const char *get_data() const override { return data_buf_; }
 
   protected:
     friend class ObTmpPageCache;
@@ -243,9 +246,7 @@ public:
   public:
     ObTmpCachedReadPageIOCallback();
     ~ObTmpCachedReadPageIOCallback();
-    int64_t size() const override { return sizeof(*this); }
-    int inner_process(const char *data_buffer, const int64_t size) override;
-    const char *get_cb_name() const override { return "ObTmpCachedReadPageIOCallback"; }
+    int process(const char *data_buffer, const int64_t size) override;
     TO_STRING_KV("callback_type:", "ObTmpCachedReadPageIOCallback", KP(data_buf_));
     DISALLOW_COPY_AND_ASSIGN(ObTmpCachedReadPageIOCallback);
   private:
@@ -258,9 +259,7 @@ public:
   public:
     ObTmpAggregatePageIOCallback();
     ~ObTmpAggregatePageIOCallback();
-    int64_t size() const override { return sizeof(*this); }
-    int inner_process(const char *data_buffer, const int64_t size) override;
-    const char *get_cb_name() const override { return "ObTmpAggregatePageIOCallback"; }
+    int process(const char *data_buffer, const int64_t size) override;
     TO_STRING_KV("callback_type:", "ObTmpAggregatePageIOCallback", KP(data_buf_));
     DISALLOW_COPY_AND_ASSIGN(ObTmpAggregatePageIOCallback);
   private:
@@ -274,9 +273,7 @@ public:
   public:
     ObTmpDirectReadPageIOCallback() : ObITmpPageIOCallback(ObIOCallbackType::TMP_DIRECT_READ_PAGE_CALLBACK) {}
     ~ObTmpDirectReadPageIOCallback() {}
-    int64_t size() const override { return sizeof(*this); }
-    int inner_process(const char *data_buffer, const int64_t size) override;
-    const char *get_cb_name() const override { return "ObTmpDirectReadPageIOCallback"; }
+    int process(const char *data_buffer, const int64_t size) override;
     TO_STRING_KV("callback_type:", "ObTmpDirectReadPageIOCallback", KP(data_buf_));
     DISALLOW_COPY_AND_ASSIGN(ObTmpDirectReadPageIOCallback);
   };
@@ -306,7 +303,7 @@ public:
   int init_read(const blocksstable::MacroBlockId &macro_block_id, const int64_t read_size, const int64_t begin_offset,
                 common::ObIOFlag io_flag, const int64_t io_timeout_ms, blocksstable::ObStorageObjectHandle *handle);
   bool is_valid();
-  int async_read(ObTmpPageCache::ObITmpPageIOCallback *callback);
+  int async_read(std::unique_ptr<storage_io::CallbackAdapter> callback);
   OB_INLINE int64_t get_begin_offset() const { return begin_offset_; }
   TO_STRING_KV(K(is_inited_), K(macro_block_id_), K(read_size_), K(begin_offset_),
                K(io_desc_), K(io_timeout_ms_), KP(object_handle_));

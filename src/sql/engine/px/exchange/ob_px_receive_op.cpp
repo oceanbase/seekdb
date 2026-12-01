@@ -153,13 +153,6 @@ int ObPxReceiveOp::init_dfc(ObDtlDfoKey &key)
     }
     DTL.get_dfc_server().register_dfc(dfc_);
     bool force_block = false;
-#ifdef ERRSIM
-    int ret = OB_SUCCESS;
-    ret = OB_E(EventTable::EN_FORCE_DFC_BLOCK) ret;
-    force_block = (OB_HASH_NOT_EXIST == ret);
-    LOG_TRACE("Worker init dfc", K(key), K(dfc_.is_receive()), K(force_block), K(ret));
-    ret = OB_SUCCESS;
-#endif
     LOG_TRACE("Worker init dfc", K(key), K(dfc_.is_receive()), K(force_block));
   }
   return ret;
@@ -421,12 +414,6 @@ int ObPxReceiveOp::wrap_get_next_batch(const int64_t max_row_cnt)
 int ObPxReceiveOp::erase_dtl_interm_result()
 {
   int ret = OB_SUCCESS;
-#ifdef ERRSIM
-  int ecode = EventTable::EN_PX_SINGLE_DFO_NOT_ERASE_DTL_INTERM_RESULT;
-  if (OB_SUCCESS != ecode && OB_SUCC(ret)) {
-    return OB_SUCCESS;
-  }
-#endif
 
   dtl::ObDtlChannelInfo ci;
   ObDTLIntermResultKey key;
@@ -579,13 +566,7 @@ int ObPxFifoReceiveOp::inner_get_next_row()
 
 int ObPxFifoReceiveOp::inner_get_next_batch(const int64_t max_row_cnt)
 {
-  int ret = fetch_rows(std::min(max_row_cnt, MY_SPEC.max_batch_size_));
-  if (OB_ITER_END == ret) {
-    brs_.size_ = 0;
-    brs_.end_ = true;
-    ret = OB_SUCCESS;
-  }
-  return ret;
+  return fetch_limited_batch(max_row_cnt, [this](const int64_t count) { return fetch_rows(count); });
 }
 
 // Routine "do_clear_datum_eval_flag" behave almost the same as

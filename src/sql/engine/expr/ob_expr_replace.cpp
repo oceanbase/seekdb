@@ -186,7 +186,6 @@ int ObExprReplace::eval_replace(const ObExpr &expr, ObEvalCtx &ctx, ObDatum &exp
 {
   int ret = OB_SUCCESS;
   ObString res;
-  const bool is_mysql = true;
   ObExprStrResAlloc alloc(expr, ctx);
   ObDatum *text = NULL;
   ObDatum *from = NULL;
@@ -195,8 +194,8 @@ int ObExprReplace::eval_replace(const ObExpr &expr, ObEvalCtx &ctx, ObDatum &exp
   bool is_lob_res = ob_is_text_tc(expr.datum_meta_.type_);
   if (OB_FAIL(expr.eval_param_value(ctx, text, from, to))) {
   } else if (text->is_null()
-             || (is_mysql && from->is_null())
-             || (is_mysql && NULL != to && to->is_null())) {
+             || from->is_null()
+             || (NULL != to && to->is_null())) {
     ObExpr *from_expr = expr.args_[1];
     int64_t from_len = 0;
     if (!ob_is_text_tc(from_expr->datum_meta_.type_)) {
@@ -207,7 +206,7 @@ int ObExprReplace::eval_replace(const ObExpr &expr, ObEvalCtx &ctx, ObDatum &exp
       }
     }
     if (OB_FAIL(ret)){
-    } else if (is_mysql && !from->is_null() && 0 == from_len) {
+    } else if (!from->is_null() && 0 == from_len) {
       ObSolidifiedVarsGetter helper(expr, ctx, ctx.exec_ctx_.get_my_session());
       expr_datum.set_datum(*text);
     } else {
@@ -223,11 +222,7 @@ int ObExprReplace::eval_replace(const ObExpr &expr, ObEvalCtx &ctx, ObDatum &exp
                         (NULL != to && !to->is_null()) ? to->get_string() : ObString(),
                         alloc))) {
     } else {
-      if (res.empty() && !is_mysql && !expr.args_[0]->datum_meta_.is_clob()) {
-        expr_datum.set_null();
-      } else {
-        expr_datum.set_string(res);
-      }
+      expr_datum.set_string(res);
     }
   } else { // tc inputs
     ObString text_data;

@@ -20,6 +20,8 @@ namespace oceanbase
 {
 namespace storage
 {
+static_assert(sizeof(ObTabletID) == sizeof(uint64_t));
+
 ObTabletMapKey::ObTabletMapKey()
   : tablet_id_()
 {
@@ -49,9 +51,7 @@ int ObTabletMapKey::hash(uint64_t &hash_val) const
 
 uint64_t ObTabletMapKey::hash() const
 {
-  uint64_t hash_val = 0;
-  hash_val = common::murmurhash(&tablet_id_, sizeof(tablet_id_), hash_val);
-  return hash_val;
+  return tablet_id_.hash();
 }
 
 ObDieingTabletMapKey::ObDieingTabletMapKey()
@@ -88,9 +88,7 @@ int ObDieingTabletMapKey::hash(uint64_t &hash_val) const
 
 uint64_t ObDieingTabletMapKey::hash() const
 {
-  uint64_t hash_val = 0;
-  hash_val = common::murmurhash(&tablet_id_, sizeof(tablet_id_), hash_val);
-  return hash_val;
+  return ObTabletID(tablet_id_).hash();
 }
 
 } // namespace storage

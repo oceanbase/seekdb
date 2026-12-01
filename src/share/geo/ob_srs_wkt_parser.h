@@ -49,9 +49,6 @@ public:
                            const common::ObString &srs_str,
                            ObSpatialReferenceSystemBase *&srs);
 
-  // for parser test currently
-  static int parse_geog_srs_wkt(common::ObIAllocator& allocator, const common::ObString &srs_str, ObGeographicRs &result);
-  static int parse_proj_srs_wkt(common::ObIAllocator& allocator, const common::ObString &srs_str, ObProjectionRs &result);
 
 private:
   DISALLOW_COPY_AND_ASSIGN(ObSrsWktParser);

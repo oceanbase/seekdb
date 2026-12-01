@@ -71,7 +71,6 @@ public:
   int get_table_keys(
       const common::ObTabletID &tablet_id,
       common::ObIArray<ObITable::TableKey> &table_keys);
-  int remove_tablet_table_info(const common::ObTabletID &tablet_id);
   int init_tablet_info(const obcall::ObCopyTabletSSTableHeader &copy_header);
   int check_copy_tablet_exist(const common::ObTabletID &tablet_id, bool &is_exist);
   int check_tablet_table_info_exist(

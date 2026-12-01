@@ -24,22 +24,13 @@ namespace oceanbase
 {
 namespace observer
 {
-class ObInfoSchemaGlobalStatusTable : public common::ObVirtualTableScannerIterator
+class ObInfoSchemaGlobalStatusTable : public common::StatusTableScanner
 {
-  #define GLOBAL_STATUS_MAP_BUCKET_NUM 10
-
-  static const int32_t GLOBAL_STATUS_COLUMN_COUNT = 2;
-  enum GLOBAL_STATUS_COLUMN {
-    VARIABLE_NAME = common::OB_APP_MIN_COLUMN_ID,
-    VARIABLE_VALUE,
-  };
-
   enum VARIABLE {
     THREADS_CONNECTED = 0,
     UPTIME
   };
 
-  typedef common::hash::ObHashMap<common::ObString, common::ObObj> AllStatus;
 public:
   ObInfoSchemaGlobalStatusTable();
   virtual ~ObInfoSchemaGlobalStatusTable();
@@ -56,7 +47,7 @@ public:
     global_ctx_ = global_ctx;
   }
 private:
-  int fetch_all_global_status(AllStatus &all_status);
+  int fetch_all_status(AllStatus &all_status) override;
   DISALLOW_COPY_AND_ASSIGN(ObInfoSchemaGlobalStatusTable);
 private:
   sql::ObSQLSessionInfo *cur_session_;

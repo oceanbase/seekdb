@@ -145,7 +145,6 @@ namespace sql
     BaseTableOptInfo ()
     : optimization_method_(OptimizationMethod::MAX_METHOD),
       heuristic_rule_(HeuristicRule::MAX_RULE),
-      available_index_id_(),
       available_index_name_(),
       pruned_index_name_(),
       unstable_index_name_()
@@ -154,7 +153,6 @@ namespace sql
     // this following variables are tracked to remember how base table access path are generated
     OptimizationMethod optimization_method_;
     HeuristicRule heuristic_rule_;
-    common::ObSEArray<uint64_t, 4, common::ModulePageAllocator, true> available_index_id_;
     common::ObSEArray<common::ObString, 4, common::ModulePageAllocator, true> available_index_name_;
     common::ObSEArray<common::ObString, 4, common::ModulePageAllocator, true> pruned_index_name_;
     common::ObSEArray<common::ObString, 4, common::ModulePageAllocator, true> unstable_index_name_;
@@ -418,13 +416,7 @@ class Path
     inline ObIArray<ObShardingInfo*> &get_weak_sharding() { return weak_sharding_; }
     inline ObShardingInfo* get_sharding() const
     {
-      ObShardingInfo *ret_sharding = NULL;
-      if (NULL != strong_sharding_) {
-        ret_sharding = strong_sharding_;
-      } else if (!weak_sharding_.empty()) {
-        ret_sharding = weak_sharding_.at(0);
-      }
-      return ret_sharding;
+      return ObShardingInfo::select_preferred(strong_sharding_, weak_sharding_);
     }
     inline ObShardingInfo* try_get_sharding_with_access_targets() const
     {
@@ -448,8 +440,7 @@ class Path
     }
     inline bool is_distributed() const
     {
-      return (NULL != strong_sharding_ && strong_sharding_->is_distributed())
-              || !weak_sharding_.empty();
+      return ObShardingInfo::has_distributed_sharding(strong_sharding_, weak_sharding_);
     }
     inline bool is_sharding() const
     {
@@ -459,6 +450,7 @@ class Path
     {
       return is_local() || is_match_all();
     }
+    int set_unit_cost();
     virtual int estimate_cost()=0;
     virtual int re_estimate_cost(EstimateCostInfo &info, double &card, double &cost);
     double get_path_output_rows() const;
@@ -1694,11 +1686,6 @@ struct NullAwareAntiJoinInfo {
                               PathHelper &helper,
                               AccessPath &access_path,
                               const QueryRangeInfo &range_info);
-    int process_basic_vec_info_for_index_merge_node(const ObDMLStmt *stmt,
-                                                  const uint64_t table_id,
-                                                  const uint64_t ref_table_id,
-                                                  IndexMergePath* index_merge_path,
-                                                  ObIndexMergeNode* root_node);
     int create_access_paths(const uint64_t table_id,
                             const uint64_t ref_table_id,
                             PathHelper &helper,

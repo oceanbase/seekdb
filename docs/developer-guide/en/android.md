@@ -20,7 +20,7 @@ python3 build.py build --config=android seekdb
 ```
 
 `init --android` prepares host tools in `deps/3rd` and Android dependencies in
-`deps/android`, and installs the Android target for the pinned Rust toolchain.
+`deps/prebuilt/android`, and installs the Android target for the pinned Rust toolchain.
 Native and Android builds can share one checkout.
 
 The binary is generated at:
@@ -76,7 +76,9 @@ adb shell "/data/local/tmp/seekdb --nodaemon \
   --log-level INFO"
 ```
 
-Forward the SQL port and connect:
+Install the MySQL client on your host machine. See [Install the MySQL client](build-and-run.md#install-the-mysql-client).
+
+Forward the SQL port and connect.
 
 ```bash
 adb forward tcp:2881 tcp:2881

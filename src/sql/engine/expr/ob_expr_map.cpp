@@ -15,7 +15,7 @@
  */
 
 #define USING_LOG_PREFIX SQL_ENG
-#include <map>
+#include "common/udt/ob_map_type.h"
 #include "sql/engine/expr/ob_expr_map.h"
 #include "sql/engine/expr/ob_expr_result_type_util.h"
 #include "sql/engine/expr/ob_array_expr_utils.h"
@@ -233,85 +233,34 @@ int ObExprMap::deduce_element_type(ObExecContext *exec_ctx, ObExprResType* types
   return ret;
 }
 
-#define CALC_KEY_IDX(Element_Type, Get_Func)                                           \
-  std::map<Element_Type, uint32_t> key_idx;                                            \
-  for (uint32_t i = 0; i < expr.arg_cnt_ && OB_SUCC(ret); i+=2) {                      \
-    ObDatum *datum = NULL;                                                             \
-    if (OB_FAIL(expr.args_[i]->eval(ctx, datum))) {                                    \
-      LOG_WARN("failed to eval args", K(ret), K(i));                                   \
-    } else if (OB_FAIL(ObArrayUtil::append(*full_key_arr, elem_type, datum))) {        \
-      LOG_WARN("failed to append array value", K(ret), K(i));                          \
-    } else if (datum->is_null()) {                                                     \
-      idx_arr[0] = i;                                                                  \
-      idx_count = 1;                                                                   \
-    } else {                                                                           \
-      key_idx[datum->Get_Func()] = i;                                                  \
-    }                                                                                  \
-  }                                                                                    \
-  std::map<Element_Type, uint32_t>::iterator it = key_idx.begin();                     \
-  for (; it != key_idx.end() && OB_SUCC(ret); ++it) {                                  \
-    idx_arr[idx_count++] = it->second;                                                 \
-  }
-
 int ObExprMap::construct_key_array(ObEvalCtx &ctx, const ObExpr &expr,
                                    const ObObjType elem_type, ObIArrayType *&full_key_arr,
                                    uint32_t *&idx_arr, uint32_t &idx_count)
 {
   int ret = OB_SUCCESS;
-  switch (elem_type) {
-  case ObNullType: {
-    ret = OB_ERR_UNEXPECTED;
-    break;
+  auto collect = [&](auto &key_indexes, auto get_key) {
+    int ret = OB_SUCCESS;
+    for (uint32_t i = 0; i < expr.arg_cnt_ && OB_SUCC(ret); i += 2) {
+      ObDatum *datum = nullptr;
+      if (OB_FAIL(expr.args_[i]->eval(ctx, datum))) {
+        LOG_WARN("failed to eval args", K(ret), K(i));
+      } else if (OB_FAIL(ObArrayUtil::append(*full_key_arr, elem_type, datum))) {
+        LOG_WARN("failed to append array value", K(ret), K(i));
+      } else if (datum->is_null()) {
+        idx_arr[0] = i;
+        idx_count = 1;
+      } else {
+        key_indexes[get_key(*datum)] = i;
+      }
+    }
+    return ret;
+  };
+  if (ObVarcharType == elem_type) {
+    ret = map_detail::collect_key_indexes<ObString>(idx_arr, idx_count, collect,
+        [](const ObDatum &key) { return key.get_string(); });
+  } else {
+    ret = map_detail::collect_numeric_key_indexes<ObDatum>(elem_type, idx_arr, idx_count, collect);
   }
-  case ObTinyIntType: {
-    CALC_KEY_IDX(int8_t, get_tinyint);
-    break;
-  }
-  case ObSmallIntType: {
-    CALC_KEY_IDX(int16_t, get_smallint);
-    break;
-  }
-  case ObInt32Type: {
-    CALC_KEY_IDX(int32_t, get_int32);
-    break;
-  }
-  case ObIntType: {
-    CALC_KEY_IDX(int64_t, get_int);
-    break;
-  }
-  case ObUTinyIntType: {
-    CALC_KEY_IDX(uint8_t, get_utinyint);
-    break;
-  }
-  case ObUSmallIntType: {
-    CALC_KEY_IDX(uint16_t, get_usmallint);
-    break;
-  }
-  case ObUInt32Type: {
-    CALC_KEY_IDX(uint32_t, get_uint32);
-    break;
-  }
-  case ObUInt64Type: {
-    CALC_KEY_IDX(uint64_t, get_uint64);
-    break;
-  }
-  case ObUFloatType:
-  case ObFloatType: {
-    CALC_KEY_IDX(float, get_float);
-    break;
-  }
-  case ObUDoubleType:
-  case ObDoubleType: {
-    CALC_KEY_IDX(double, get_double);
-    break;
-  }
-  case ObVarcharType: {
-    CALC_KEY_IDX(ObString, get_string);
-    break;
-  }
-  default:
-    ret = OB_NOT_SUPPORTED;
-  } // end switch
   if (OB_SUCC(ret) && OB_FAIL(full_key_arr->init())) {
   }
   return ret;

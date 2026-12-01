@@ -24,8 +24,9 @@ namespace oceanbase
 {
 namespace storage
 {
-class ObDDLContinuousVector final : public ObDDLVector
+class ObDDLContinuousVector final : public VarlenDDLVector<ObDDLContinuousVector, ObContinuousBase>
 {
+  friend class VarlenDDLVector<ObDDLContinuousVector, ObContinuousBase>;
   static const int64_t ALLOC_PAGE_SIZE = 8LL << 10; // 8K
 public:
   ObDDLContinuousVector(ObContinuousBase *continuous_vector);
@@ -78,26 +79,10 @@ public:
     return OB_SUCCESS;
   }
   int append_datum(const int64_t batch_idx, const ObDatum &datum) override;
-  int append_batch(const int64_t batch_idx, const ObDDLVector &src, const int64_t offset,
-                   const int64_t size) override;
-  int append_batch(const int64_t batch_idx, ObIVector *src, const int64_t offset,
-                   const int64_t size) override;
-  int append_batch(const int64_t batch_idx, const ObDatumVector &datum_vec, const int64_t offset,
-                   const int64_t size) override;
-  int append_selective(const int64_t batch_idx, const ObDDLVector &src,
-                       const uint16_t *selector, const int64_t size) override;
-  int append_selective(const int64_t batch_idx, ObIVector *src, const uint16_t *selector,
-                       const int64_t size) override;
-  int append_selective(const int64_t batch_idx, const ObDatumVector &datum_vec,
-                       const uint16_t *selector, const int64_t size) override;
 
   // --------- set interface --------- //
   int set_default(const int64_t batch_idx) override { return OB_NOT_SUPPORTED; }
   int set_datum(const int64_t batch_idx, const ObDatum &datum) override { return OB_NOT_SUPPORTED; }
-
-  // --------- shallow copy interface --------- //
-  int shallow_copy(ObIVector *src, const int64_t batch_size) override;
-  int shallow_copy(const ObDatumVector &datum_vec, const int64_t batch_size) override;
 
   // --------- get interface --------- //
   int get_datum(const int64_t batch_idx, ObDatum &datum) override
@@ -164,6 +149,8 @@ protected:
   int64_t capacity_;
   int64_t size_;
 };
+
+extern template class VarlenDDLVector<ObDDLContinuousVector, ObContinuousBase>;
 
 } // namespace storage
 } // namespace oceanbase

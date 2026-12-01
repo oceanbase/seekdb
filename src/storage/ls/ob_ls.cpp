@@ -58,7 +58,6 @@ ObLS::ObLS()
     vector_idx_scheduler_(nullptr),
     is_inited_(false),
     running_state_(),
-    state_seq_(-1),
     switch_epoch_(0),
     is_local_append_mode_(false),
     ls_meta_()
@@ -71,7 +70,7 @@ ObLS::~ObLS()
 
 int ObLS::init(const ObRestoreStatus &restore_status,
                const SCN &create_scn,
-               const palf::LSN &clog_base_lsn)
+               const wal::LSN &clog_base_lsn)
 {
   int ret = OB_SUCCESS;
   int tmp_ret = OB_SUCCESS;
@@ -83,11 +82,11 @@ int ObLS::init(const ObRestoreStatus &restore_status,
   } else if (OB_FAIL(ls_meta_.init(restore_status, create_scn, clog_base_lsn))) {
   } else if (OB_FAIL(ls_freezer_.init(this))) {
   } else {
-    ObTxPalfParam tx_palf_param(get_log_handler());
+    ObTxWalParam tx_wal_param(get_log_handler());
     common::ObInOutBandwidthThrottle *bandwidth_throttle = GCTX.bandwidth_throttle_;
     if (OB_ISNULL(bandwidth_throttle)) {
       ret = OB_ERR_UNEXPECTED;
-    } else if (OB_FAIL(txs_svr->create_ls(*this, &tx_palf_param, nullptr))) {
+    } else if (OB_FAIL(txs_svr->create_ls(*this, &tx_wal_param, nullptr))) {
     } else if (OB_FAIL(ls_tablet_svr_.init(this))) {
     } else if (OB_FAIL(tx_table_.init(this))) {
     } else if (OB_FAIL(checkpoint_executor_.init(this, get_log_handler()))) {
@@ -141,22 +140,22 @@ int ObLS::remove_ls_inner_tablet()
   return ret;
 }
 
-int ObLS::create_ls(const palf::PalfBaseInfo &palf_base_info)
+int ObLS::create_ls(const wal::BaseInfo &wal_base_info)
 {
   int ret = OB_SUCCESS;
   int tmp_ret = OB_SUCCESS;
-  bool is_palf_exist = false;
+  bool is_wal_exist = false;
   bool need_retry = false;
   static const int64_t SLEEP_TS = 100_ms;
   int64_t retry_cnt = 0;
   ObLogService *logservice = ::oceanbase::share::server_service<::oceanbase::logservice::ObLogService>();
   if (!is_inited_) {
     ret = OB_NOT_INIT;
-  } else if (OB_FAIL(logservice->check_palf_exist(is_palf_exist))) {
-  } else if (is_palf_exist) {
+  } else if (OB_FAIL(logservice->check_wal_exist(is_wal_exist))) {
+  } else if (is_wal_exist) {
     ret = OB_ERR_UNEXPECTED;
-    LOG_WARN("palf should not exist now", K(ret), K_(ls_meta));
-  } else if (OB_FAIL(logservice->create_ls(palf_base_info, log_handler_))) {
+    LOG_WARN("wal should not exist now", K(ret), K_(ls_meta));
+  } else if (OB_FAIL(logservice->create_ls(wal_base_info, log_handler_))) {
   } else {
     if (OB_FAIL(ret)) {
       do {
@@ -183,11 +182,12 @@ int ObLS::load_ls()
 {
   int ret = OB_SUCCESS;
   ObLogService *logservice = ::oceanbase::share::server_service<::oceanbase::logservice::ObLogService>();
-  bool is_palf_exist = false;
+  bool is_wal_exist = false;
 
-  if (OB_FAIL(logservice->check_palf_exist(is_palf_exist))) {
-  } else if (!is_palf_exist) {
-    LOG_WARN("there is no ls at disk, skip load", K_(ls_meta));
+  if (OB_FAIL(logservice->check_wal_exist(is_wal_exist))) {
+  } else if (!is_wal_exist) {
+    ret = OB_LOG_MISSING;
+    LOG_WARN("wal is missing", KR(ret), K_(ls_meta));
   } else if (OB_FAIL(logservice->add_ls(log_handler_))) {
   } else {
     // TODO: add_ls has no interface to rollback now, something can not rollback.
@@ -212,39 +212,19 @@ int ObLS::remove_ls()
   return ret;
 }
 
-void ObLS::update_state_seq_()
-{
-  inc_update(&state_seq_, max(ObTimeUtil::current_time(), state_seq_ + 1));
-}
-
 int ObLS::set_start_work_state()
 {
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(ls_meta_.set_start_work_state())) {
-  } else {
-    update_state_seq_();
-  }
-  return ret;
+  return ls_meta_.set_start_work_state();
 }
 
 int ObLS::set_start_restore_state()
 {
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(ls_meta_.set_start_restore_state())) {
-  } else {
-    update_state_seq_();
-  }
-  return ret;
+  return ls_meta_.set_start_restore_state();
 }
 
 int ObLS::set_remove_state()
 {
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(ls_meta_.set_remove_state())) {
-  } else {
-    update_state_seq_();
-  }
-  return ret;
+  return ls_meta_.set_remove_state();
 }
 
 ObLSPersistentState ObLS::get_persistent_state() const
@@ -254,12 +234,7 @@ ObLSPersistentState ObLS::get_persistent_state() const
 
 int ObLS::finish_create_ls()
 {
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(running_state_.create_finish())) {
-  } else {
-    update_state_seq_();
-  }
-  return ret;
+  return running_state_.create_finish();
 }
 
 int ObLS::stop()
@@ -273,8 +248,6 @@ int ObLS::stop()
     ret = OB_NOT_INIT;
   } else if (OB_FAIL(stop_())) {
   } else if (OB_FAIL(running_state_.stop())) {
-  } else {
-    inc_update(&state_seq_, max(ObTimeUtil::current_time(), state_seq_ + 1));
   }
   return ret;
 }
@@ -422,7 +395,7 @@ int ObLS::offline_compaction_()
 int ObLS::start_local_log_(const int64_t deadline_us, const bool activate_handlers)
 {
   int ret = OB_SUCCESS;
-  palf::LSN end_lsn;
+  wal::LSN end_lsn;
   bool reached = false;
   logservice::ObLogService *log_service = ::oceanbase::share::server_service<::oceanbase::logservice::ObLogService>();
   if (OB_FAIL(log_handler_.get_end_lsn(end_lsn))) {
@@ -498,7 +471,7 @@ int ObLS::stop_local_log_(const int64_t deadline_us)
 {
   int ret = OB_SUCCESS;
   bool is_done = false;
-  palf::LSN end_lsn;
+  wal::LSN end_lsn;
   logservice::ObLogApplyService *apply_service = ::oceanbase::share::server_service<::oceanbase::logservice::ObLogService>()->get_log_apply_service();
   log_handler_.set_local_append_enabled(false);
   local_log_handler_set_.deactivate();
@@ -529,7 +502,6 @@ int ObLS::offline_(const int64_t start_ts)
   } else if (running_state_.is_stopped()) {
     LOG_INFO("ls is stopped state, do nothing", K(ret), K(ls_meta_));
   } else if (OB_FAIL(running_state_.pre_offline())) {
-  } else if (FALSE_IT(update_state_seq_())) {
   } else if (OB_FAIL(offline_advance_epoch_())) {
   } else if (FALSE_IT(checkpoint_executor_.offline())) {
     LOG_WARN("checkpoint executor offline failed", K(ret), K(ls_meta_));
@@ -547,8 +519,6 @@ int ObLS::offline_(const int64_t start_ts)
   } else if (OB_FAIL(ls_tablet_svr_.offline())) {
   } else if (OB_FAIL(tablet_empty_shell_handler_.offline())) {
   } else if (OB_FAIL(running_state_.post_offline())) {
-  } else {
-    update_state_seq_();
   }
 
   return ret;
@@ -621,17 +591,17 @@ int ObLS::online_advance_epoch_()
   return ret;
 }
 
-int ObLS::register_vector_index_log_handler_(
-    const logservice::ObLogBaseType type,
-    data_plane::ObIVectorIndexLogHandler &handler)
+template <typename GetReplay, typename GetLocal, typename GetCheckpoint>
+int ObLS::register_log_handlers_(const logservice::ObLogBaseType type,
+                                 GetReplay get_replay, GetLocal get_local, GetCheckpoint get_checkpoint)
 {
   int ret = OB_SUCCESS;
-  if (OB_FAIL(replay_handler_.register_handler(type, &handler.replay_handler()))) {
+  if (OB_FAIL(replay_handler_.register_handler(type, get_replay()))) {
   } else if (OB_FAIL(local_log_handler_set_.register_handler(
-                 type, &handler.local_handler()))) {
+                 type, get_local()))) {
     replay_handler_.unregister_handler(type);
   } else if (OB_FAIL(checkpoint_executor_.register_handler(
-                 type, &handler.checkpoint_handler()))) {
+                 type, get_checkpoint()))) {
     LOG_WARN("checkpoint handler register failed", K(ret), K(type), K(ls_meta_));
     local_log_handler_set_.unregister_handler(type);
     replay_handler_.unregister_handler(type);
@@ -639,7 +609,17 @@ int ObLS::register_vector_index_log_handler_(
   return ret;
 }
 
-void ObLS::unregister_vector_index_log_handler_(
+int ObLS::register_vector_index_log_handler_(
+    const logservice::ObLogBaseType type,
+    data_plane::ObIVectorIndexLogHandler &handler)
+{
+  return register_log_handlers_(type,
+      [&handler]() { return &handler.replay_handler(); },
+      [&handler]() { return &handler.local_handler(); },
+      [&handler]() { return &handler.checkpoint_handler(); });
+}
+
+void ObLS::unregister_log_handlers_(
     const logservice::ObLogBaseType type)
 {
   replay_handler_.unregister_handler(type);
@@ -659,23 +639,13 @@ int ObLS::register_composition_log_handler_(
   } else if (OB_FAIL(adapter->resolve_log_handler(type, handler))) {
   } else if (OB_UNLIKELY(!handler.is_valid())) {
     ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(replay_handler_.register_handler(type, handler.replay_))) {
-  } else if (OB_FAIL(local_log_handler_set_.register_handler(type, handler.local_))) {
-    replay_handler_.unregister_handler(type);
-  } else if (OB_FAIL(checkpoint_executor_.register_handler(type, handler.checkpoint_))) {
-    LOG_WARN("checkpoint handler register failed", K(ret), K(type), K(ls_meta_));
-    local_log_handler_set_.unregister_handler(type);
-    replay_handler_.unregister_handler(type);
+  } else {
+    ret = register_log_handlers_(type,
+        [&handler]() { return handler.replay_; },
+        [&handler]() { return handler.local_; },
+        [&handler]() { return handler.checkpoint_; });
   }
   return ret;
-}
-
-void ObLS::unregister_composition_log_handler_(
-    const logservice::ObLogBaseType type)
-{
-  replay_handler_.unregister_handler(type);
-  local_log_handler_set_.unregister_handler(type);
-  checkpoint_executor_.unregister_handler(type);
 }
 
 int ObLS::register_common_service()
@@ -722,7 +692,6 @@ int ObLS::register_local_services_()
   } else if (OB_FAIL(local_log_handler_set_.register_handler(
       INTERNAL_TABLE_NOTIFIER_LOG_BASE_TYPE, refresh_handler))) {
   }
-#ifdef OB_BUILD_SYS_VEC_IDX
   if (OB_SUCC(ret)) {
     // The vector index scheduler owns its lifecycle independently.
     if (OB_FAIL(init_vector_idx_scheduler_())) {
@@ -732,7 +701,6 @@ int ObLS::register_local_services_()
       }
     }
   }
-#endif
 
   return ret;
 }
@@ -815,22 +783,20 @@ void ObLS::unregister_common_service_()
   UNREGISTER_FROM_LOGSERVICE(MEDIUM_COMPACTION_LOG_BASE_TYPE, &medium_compaction_clog_handler_);
   UNREGISTER_REPLAY_CHECKPOINT_HANDLER(TIMESTAMP_LOG_BASE_TYPE);
   UNREGISTER_REPLAY_CHECKPOINT_HANDLER(TRANS_ID_LOG_BASE_TYPE);
-  unregister_composition_log_handler_(MAJOR_FREEZE_LOG_BASE_TYPE);
+  unregister_log_handlers_(MAJOR_FREEZE_LOG_BASE_TYPE);
   checkpoint_executor_.unregister_handler(OBJ_LOCK_GARBAGE_COLLECT_SERVICE_LOG_BASE_TYPE);
   local_log_handler_set_.unregister_handler(OBJ_LOCK_GARBAGE_COLLECT_SERVICE_LOG_BASE_TYPE);
 }
 
 void ObLS::unregister_local_services_()
 {
-  unregister_composition_log_handler_(DBMS_SCHEDULER_LOG_BASE_TYPE);
-  unregister_composition_log_handler_(SYS_DDL_SCHEDULER_LOG_BASE_TYPE);
-  unregister_composition_log_handler_(DDL_SERVICE_LAUNCHER_LOG_BASE_TYPE);
+  unregister_log_handlers_(DBMS_SCHEDULER_LOG_BASE_TYPE);
+  unregister_log_handlers_(SYS_DDL_SCHEDULER_LOG_BASE_TYPE);
+  unregister_log_handlers_(DDL_SERVICE_LAUNCHER_LOG_BASE_TYPE);
   local_log_handler_set_.unregister_handler(INTERNAL_TABLE_NOTIFIER_LOG_BASE_TYPE);
-#ifdef OB_BUILD_SYS_VEC_IDX
-  unregister_composition_log_handler_(VEC_INDEX_SERVICE_LOG_BASE_TYPE);
-  unregister_vector_index_log_handler_(VEC_INDEX_LOG_BASE_TYPE);
+  unregister_log_handlers_(VEC_INDEX_SERVICE_LOG_BASE_TYPE);
+  unregister_log_handlers_(VEC_INDEX_LOG_BASE_TYPE);
   destroy_vector_idx_scheduler_();
-#endif
 }
 
 void ObLS::unregister_from_service_()
@@ -896,8 +862,6 @@ int ObLS::online_without_lock_(const LocalLogMode log_mode)
   } else if (FALSE_IT(tablet_empty_shell_handler_.online())) {
   } else if (OB_FAIL(online_advance_epoch_())) {
   } else if (OB_FAIL(running_state_.online())) {
-  } else {
-    update_state_seq_();
   }
 
   FLOG_INFO("ls online end", KR(ret));
@@ -1039,19 +1003,24 @@ ObLS::RDLockGuard::RDLockGuard(RWLock &lock, const int64_t abs_timeout_us)
   }
 }
 
-ObLS::RDLockGuard::~RDLockGuard()
+static OB_INLINE void release_ls_guard_lock(common::ObLatch &lock, int &ret, int64_t &start_ts)
 {
-  if (OB_LIKELY(OB_SUCCESS == ret_)) {
-    if (OB_UNLIKELY(OB_SUCCESS != (ret_ = lock_.unlock()))) {
-      STORAGE_LOG_RET(WARN, ret_, "Fail to unlock, ", K_(ret));
+  if (OB_LIKELY(OB_SUCCESS == ret)) {
+    if (OB_UNLIKELY(OB_SUCCESS != (ret = lock.unlock()))) {
+      STORAGE_LOG_RET(WARN, ret, "Fail to unlock, ", K(ret));
     }
   }
   const int64_t end_ts = ObTimeUtility::current_time();
-  if (end_ts - start_ts_ > 5 * 1000 * 1000) {
-    STORAGE_LOG_RET(WARN, OB_ERR_TOO_MUCH_TIME, "ls lock cost too much time", K_(start_ts),
-                    "cost_us", end_ts - start_ts_, K(lbt()));
+  if (end_ts - start_ts > 5 * 1000 * 1000) {
+    STORAGE_LOG_RET(WARN, OB_ERR_TOO_MUCH_TIME, "ls lock cost too much time", K(start_ts),
+                    "cost_us", end_ts - start_ts, K(lbt()));
   }
-  start_ts_ = INT64_MAX;
+  start_ts = INT64_MAX;
+}
+
+ObLS::RDLockGuard::~RDLockGuard()
+{
+  release_ls_guard_lock(lock_, ret_, start_ts_);
 }
 
 ObLS::WRLockGuard::WRLockGuard(RWLock &lock, const int64_t abs_timeout_us)
@@ -1068,17 +1037,7 @@ ObLS::WRLockGuard::WRLockGuard(RWLock &lock, const int64_t abs_timeout_us)
 
 ObLS::WRLockGuard::~WRLockGuard()
 {
-  if (OB_LIKELY(OB_SUCCESS == ret_)) {
-    if (OB_UNLIKELY(OB_SUCCESS != (ret_ = lock_.unlock()))) {
-      STORAGE_LOG_RET(WARN, ret_, "Fail to unlock, ", K_(ret));
-    }
-  }
-  const int64_t end_ts = ObTimeUtility::current_time();
-  if (end_ts - start_ts_ > 5 * 1000 * 1000) {
-    STORAGE_LOG_RET(WARN, OB_ERR_TOO_MUCH_TIME, "ls lock cost too much time", K_(start_ts),
-                    "cost_us", end_ts - start_ts_, K(lbt()));
-  }
-  start_ts_ = INT64_MAX;
+  release_ls_guard_lock(lock_, ret_, start_ts_);
 }
 
 int ObLS::update_tablet_table_store(
@@ -1188,17 +1147,12 @@ int ObLS::build_new_tablet_from_mds_table(
 
 int ObLS::finish_storage_meta_replay()
 {
-  int ret = OB_SUCCESS;
   int64_t read_lock = 0;
   int64_t write_lock = LSLOCKALL;
   ObLSLockGuard lock_myself(this, lock_, read_lock, write_lock);
 
-  if (OB_FAIL(running_state_.create_finish())) {
-  } else {
-    // after local metadata is loaded, the ls must be offlined state.
-    update_state_seq_();
-  }
-  return ret;
+  // After local metadata is loaded, the LS must be offline.
+  return running_state_.create_finish();
 }
 
 int ObLS::replay_get_tablet_no_check(
@@ -1460,7 +1414,6 @@ int ObLS::tablet_freeze_task(const ObIArray<ObTabletID> &tablet_ids,
 {
   int ret = OB_SUCCESS;
 
-  bool print_warn_log = false;
   const int64_t start_time = ObClockGenerator::getClock();
   ObSEArray<ObTableHandleV2, 32> frozen_memtable_handles;
   ObSEArray<ObTabletID, 32> freeze_failed_tablets;

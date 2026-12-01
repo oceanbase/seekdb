@@ -40,6 +40,8 @@ public:
     if (size != 0) std::memcpy(dest, data, size);
   }
   void set_buf(const std::string &data) { set_buf(data.data(), data.size()); }
+  std::string copy_view_id() const { return std::string(frame_.copy_view_id); }
+  void set_copy_view_id(const char *value) { frame_.copy_view_id = value; }
   uint64_t size() const { return frame_.size; }
   void set_size(uint64_t value) { frame_.size = value; }
   int32_t entry_type() const { return frame_.entry_type; }
@@ -52,6 +54,8 @@ public:
   void set_source_lsn(uint64_t value) { frame_.source_lsn = value; }
   uint64_t end_scn() const { return frame_.end_scn; }
   void set_end_scn(uint64_t value) { frame_.end_scn = value; }
+  uint32_t zero_padding_before() const { return frame_.zero_padding_before; }
+  void set_zero_padding_before(uint32_t value) { frame_.zero_padding_before = value; }
   Control &control() { return frame_.control; }
   const Control &control() const { return frame_.control; }
   Frame take_frame() { return std::exchange(frame_, Frame{}); }

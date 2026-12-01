@@ -29,39 +29,8 @@ using namespace common;
 namespace sql
 {
 ObExprVecIVFFlatDataVector::ObExprVecIVFFlatDataVector(ObIAllocator &allocator)
-  : ObFuncExprOperator(allocator, T_FUN_SYS_VEC_IVF_FLAT_DATA_VECTOR, N_VEC_IVF_FLAT_DATA_VECTOR, MORE_THAN_ZERO, VALID_FOR_GENERATED_COL, NOT_ROW_DIMENSION)
+  : VectorIvfFloatExpr(allocator, T_FUN_SYS_VEC_IVF_FLAT_DATA_VECTOR, N_VEC_IVF_FLAT_DATA_VECTOR)
 {
-  need_charset_convert_ = false;
-}
-
-int ObExprVecIVFFlatDataVector::calc_result_typeN(ObExprResType &type,
-                                       ObExprResType *types,
-                                       int64_t param_num,
-                                       ObExprTypeCtx &type_ctx) const
-{
-  int ret = OB_SUCCESS;
-  ObSQLSessionInfo *session = const_cast<ObSQLSessionInfo *>(type_ctx.get_session());
-  ObExecContext *exec_ctx = OB_ISNULL(session) ? NULL : session->get_cur_exec_ctx();
-  ObDataType elem_type;
-  elem_type.meta_.set_float();
-  uint16_t subschema_id;
-  if (OB_ISNULL(exec_ctx)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(exec_ctx->get_subschema_id_by_collection_elem_type(ObNestedType::OB_VECTOR_TYPE,
-                                                                        elem_type, subschema_id))) {
-  } else {
-    type.set_collection(subschema_id);
-  } 
-  return ret;
-}
-
-int ObExprVecIVFFlatDataVector::calc_resultN(ObObj &result,
-                                  const ObObj *objs_array,
-                                  int64_t param_num,
-                                  ObExprCtx &expr_ctx) const
-{
-  // TODO by query ivf index
-  return OB_NOT_SUPPORTED;
 }
 
 int ObExprVecIVFFlatDataVector::cg_expr(

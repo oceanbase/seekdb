@@ -96,8 +96,8 @@ int ObExprAdd::calc_result_type2(ObExprResType &type,
     type.set_precision(PRECISION_UNKNOWN_YET);
   } else if (type1.get_type_class() == ObIntervalTC
             || type2.get_type_class() == ObIntervalTC) {
-    type.set_scale(ObAccuracy::MAX_ACCURACY2[0][type.get_type()].get_scale());
-    type.set_precision(ObAccuracy::MAX_ACCURACY2[0][type.get_type()].get_precision());
+    type.set_scale(ObAccuracy::MAX_ACCURACY[type.get_type()].get_scale());
+    type.set_precision(ObAccuracy::MAX_ACCURACY[type.get_type()].get_precision());
   } else {
     ObScale scale1 = static_cast<ObScale>(MAX(type1.get_scale(), 0));
     ObScale scale2 = static_cast<ObScale>(MAX(type2.get_scale(), 0));
@@ -861,20 +861,6 @@ int ObExprAdd::add_number_number_batch(BATCH_EVAL_FUNC_ARG_DECL)
   return ret;
 }
 
-struct NmbTryFastAdditionOp
-{
-  OB_INLINE bool operator()(ObNumber &l_num, ObNumber &r_num, uint32_t *res_digit,
-                                   ObNumberDesc &res_desc)
-  {
-    return ObNumber::try_fast_add(l_num, r_num, res_digit, res_desc);
-  }
-   OB_INLINE int operator()(const ObNumber &left, const ObNumber &right, ObNumber &value,
-                           ObIAllocator &allocator)
-  {
-    return ObNumber::add_v3(left, right, value, allocator);
-  }
-};
-
 
 template <bool SWAP_L_R>
 struct ObNumberDatetimeAddFunc
@@ -997,16 +983,7 @@ struct ObDecimalIntBatchAddRawWithCheck : public ObDecimalIntBatchAddRaw<int512_
 {
   static int raw_check(const int512_t &res, const int512_t &l, const int512_t &r)
   {
-    int ret = OB_SUCCESS;
-    if (OB_UNLIKELY(res <= wide::ObDecimalIntConstValue::MYSQL_DEC_INT_MIN
-                    || res >= wide::ObDecimalIntConstValue::MYSQL_DEC_INT_MAX)) {
-      char expr_str[OB_MAX_TWO_OPERATOR_EXPR_LENGTH];
-      ret = OB_OPERATE_OVERFLOW;
-      int64_t pos = 0;
-      databuff_printf(expr_str, OB_MAX_TWO_OPERATOR_EXPR_LENGTH, pos, "");
-      LOG_USER_ERROR(OB_OPERATE_OVERFLOW, "DECIMAL", expr_str);
-    }
-    return ret;
+    return check_mysql_decimal_int_result(res);
   }
 };
 

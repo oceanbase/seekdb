@@ -327,9 +327,6 @@ private:
     ObArenaAllocator &allocator,
     ObITable *table,
     ObSSTablePersistCtx &sstable_persist_ctx);
-  int sync_write_ctx_to_total_ctx_if_failed(
-    common::ObIArray<ObObjectsWriteCtx> &write_ctxs,
-    common::ObIArray<ObObjectsWriteCtx> &total_write_ctxs);
   int batch_write_sstable_info(
     common::ObIArray<ObObjectWriteInfo> &write_infos,
     common::ObIArray<ObObjectsWriteCtx> &write_ctxs,
@@ -347,12 +344,6 @@ private:
       const ObTablet &tablet,
       common::ObArenaAllocator &allocator,
       common::ObIArray<ObObjectWriteInfo> &write_infos);
-  int link_write_medium_info_list(
-      const ObTabletDumpedMediumInfo *medium_info_list,
-      common::ObIArray<ObObjectsWriteCtx> &meta_write_ctxs,
-      ObMetaDiskAddr &addr,
-      int64_t &total_tablet_meta_size,
-      ObBlockInfoSet::TabletMacroSet &meta_block_id_set);
   template <typename T>
   int fill_write_info(
       common::ObArenaAllocator &allocator,
@@ -422,7 +413,6 @@ int ObTabletPersister::fill_write_info(
       write_info.buffer_ = buf;
       write_info.offset_ = 0;
       write_info.size_ = size;
-      write_info.io_desc_.set_wait_event(ObWaitEventIds::DB_FILE_COMPACT_WRITE);
       if (OB_FAIL(write_infos.push_back(write_info))) {
       }
     }

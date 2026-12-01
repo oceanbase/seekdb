@@ -17,16 +17,13 @@
 #ifndef OCEANBASE_ENGINE_OB_SERIALIZABLE_FUNCTION_H_
 #define OCEANBASE_ENGINE_OB_SERIALIZABLE_FUNCTION_H_
 
-#include "lib/utility/serialization.h"
+#include "share/datum/ob_datum_func_serialization.h"
 #include "share/vector/ob_bit_vector.h"
 
 namespace oceanbase
 {
 namespace sql
 {
-struct ObSerializeFuncTag {};
-typedef void (*serializable_function)(ObSerializeFuncTag &);
-
 struct ObExpr;
 struct ObEvalCtx;
 // Implemented in ob_expr.cpp
@@ -49,40 +46,15 @@ namespace common
 namespace serialization
 {
 
-inline int64_t encoded_length(sql::serializable_function func)
-{
-  return encoded_length(reinterpret_cast<uint64_t>(func));
-}
-
 inline int64_t encoded_length(sql::ser_eval_batch_function func)
 {
   return encoded_length(reinterpret_cast<sql::serializable_function>(func));
 }
 
 inline int encode(char *buf, const int64_t buf_len, int64_t &pos,
-                  sql::serializable_function func)
-{
-  int ret = OB_SUCCESS;
-  ret = encode(buf, buf_len, pos, reinterpret_cast<uint64_t>(func));
-  return ret;
-}
-
-inline int encode(char *buf, const int64_t buf_len, int64_t &pos,
                   sql::ser_eval_batch_function func)
 {
   return encode(buf, buf_len, pos, reinterpret_cast<sql::serializable_function>(func));
-}
-
-inline int decode(const char *buf, const int64_t data_len, int64_t &pos,
-                  sql::serializable_function &func)
-{
-  int ret = OB_SUCCESS;
-  uint64_t ptr = 0;
-  ret = decode(buf, data_len, pos, ptr);
-  if (OB_SUCC(ret)) {
-    func = reinterpret_cast<sql::serializable_function>(ptr);
-  }
-  return ret;
 }
 
 inline int decode(const char *buf, const int64_t data_len, int64_t &pos,

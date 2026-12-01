@@ -26,6 +26,37 @@ namespace oceanbase
 namespace observer
 {
 
+static void set_partition_method(ObObj &cell, ObPartitionFuncType func_type)
+{
+  const char *name = nullptr;
+  switch (func_type) {
+    case PARTITION_FUNC_TYPE_HASH:
+      name = "HASH";
+      break;
+    case PARTITION_FUNC_TYPE_KEY:
+    case PARTITION_FUNC_TYPE_KEY_IMPLICIT:
+      name = "KEY";
+      break;
+    case PARTITION_FUNC_TYPE_RANGE:
+      name = "RANGE";
+      break;
+    case PARTITION_FUNC_TYPE_RANGE_COLUMNS:
+      name = "RANGE COLUMNS";
+      break;
+    case PARTITION_FUNC_TYPE_LIST:
+      name = "LIST";
+      break;
+    case PARTITION_FUNC_TYPE_LIST_COLUMNS:
+      name = "LIST COLUMNS";
+      break;
+    default:
+      name = "UNKNOWN";
+      break;
+  }
+  cell.set_varchar(name);
+  cell.set_collation_type(ObCharset::get_default_collation(ObCharset::get_default_charset()));
+}
+
 ObInfoSchemaPartitionsTable::ObInfoSchemaPartitionsTable()
     : ObVirtualTableScannerIterator()
 {
@@ -219,88 +250,12 @@ int ObInfoSchemaPartitionsTable::add_partitions(const ObSimpleTableSchemaV2 &tab
         }
         case PARTITION_METHOD: {
           //TODO
-          ObPartitionFuncType func_type = table_schema.get_part_option().get_part_func_type();
-          switch (func_type){
-            case PARTITION_FUNC_TYPE_HASH: {
-              cells[cell_idx].set_varchar("HASH");
-              cells[cell_idx].set_collation_type(ObCharset::get_default_collation(ObCharset::get_default_charset()));
-              break;
-            }
-            case PARTITION_FUNC_TYPE_KEY :
-            case PARTITION_FUNC_TYPE_KEY_IMPLICIT: {
-              cells[cell_idx].set_varchar("KEY");
-              cells[cell_idx].set_collation_type(ObCharset::get_default_collation(ObCharset::get_default_charset()));
-              break;
-            }
-            case PARTITION_FUNC_TYPE_RANGE: {
-              cells[cell_idx].set_varchar("RANGE");
-              cells[cell_idx].set_collation_type(ObCharset::get_default_collation(ObCharset::get_default_charset()));
-              break;
-            }
-            case PARTITION_FUNC_TYPE_RANGE_COLUMNS: {
-              cells[cell_idx].set_varchar("RANGE COLUMNS");
-              cells[cell_idx].set_collation_type(ObCharset::get_default_collation(ObCharset::get_default_charset()));
-              break;
-            }
-            case PARTITION_FUNC_TYPE_LIST: {
-              cells[cell_idx].set_varchar("LIST");
-              cells[cell_idx].set_collation_type(ObCharset::get_default_collation(ObCharset::get_default_charset()));
-              break;
-            }
-            case PARTITION_FUNC_TYPE_LIST_COLUMNS: {
-              cells[cell_idx].set_varchar("LIST COLUMNS");
-              cells[cell_idx].set_collation_type(ObCharset::get_default_collation(ObCharset::get_default_charset()));
-              break;
-            }
-            default: {
-              cells[cell_idx].set_varchar("UNKNOWN");
-              cells[cell_idx].set_collation_type(ObCharset::get_default_collation(ObCharset::get_default_charset()));
-              break;
-            }
-          }
+          set_partition_method(cells[cell_idx], table_schema.get_part_option().get_part_func_type());
           break;
         }
         case SUBPARTITION_METHOD: {
           if (ObPartitionLevel::PARTITION_LEVEL_TWO == part_level) {
-            ObPartitionFuncType func_type = table_schema.get_sub_part_option().get_part_func_type();
-            switch (func_type){
-              case PARTITION_FUNC_TYPE_HASH: {
-                cells[cell_idx].set_varchar("HASH");
-                cells[cell_idx].set_collation_type(ObCharset::get_default_collation(ObCharset::get_default_charset()));
-                break;
-              }
-              case PARTITION_FUNC_TYPE_KEY :
-              case PARTITION_FUNC_TYPE_KEY_IMPLICIT: {
-                cells[cell_idx].set_varchar("KEY");
-                cells[cell_idx].set_collation_type(ObCharset::get_default_collation(ObCharset::get_default_charset()));
-                break;
-              }
-              case PARTITION_FUNC_TYPE_RANGE: {
-                cells[cell_idx].set_varchar("RANGE");
-                cells[cell_idx].set_collation_type(ObCharset::get_default_collation(ObCharset::get_default_charset()));
-                break;
-              }
-              case PARTITION_FUNC_TYPE_RANGE_COLUMNS: {
-                cells[cell_idx].set_varchar("RANGE COLUMNS");
-                cells[cell_idx].set_collation_type(ObCharset::get_default_collation(ObCharset::get_default_charset()));
-                break;
-              }
-              case PARTITION_FUNC_TYPE_LIST: {
-                cells[cell_idx].set_varchar("LIST");
-                cells[cell_idx].set_collation_type(ObCharset::get_default_collation(ObCharset::get_default_charset()));
-                break;
-              }
-              case PARTITION_FUNC_TYPE_LIST_COLUMNS: {
-                cells[cell_idx].set_varchar("LIST COLUMNS");
-                cells[cell_idx].set_collation_type(ObCharset::get_default_collation(ObCharset::get_default_charset()));
-                break;
-              }
-              default: {
-                cells[cell_idx].set_varchar("UNKNOWN");
-                cells[cell_idx].set_collation_type(ObCharset::get_default_collation(ObCharset::get_default_charset()));
-                break;
-              }
-            }
+            set_partition_method(cells[cell_idx], table_schema.get_sub_part_option().get_part_func_type());
           } else {
             cells[cell_idx].set_null();
           }

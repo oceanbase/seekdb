@@ -101,7 +101,7 @@ int ObGVTxStat::inner_get_next_row(ObNewRow *&row)
           cur_row_.cells_[i].set_collation_type(ObCharset::get_default_collation(ObCharset::get_default_charset()));
           break;
         case TX_CTX_CREATE_TIME:
-          if (is_valid_timestamp_(tx_stat.tx_ctx_create_time_)) {
+          if (is_valid_tx_timestamp(tx_stat.tx_ctx_create_time_)) {
             cur_row_.cells_[i].set_timestamp(tx_stat.tx_ctx_create_time_);
           } else {
             // if invalid timestamp, display NULL
@@ -109,7 +109,7 @@ int ObGVTxStat::inner_get_next_row(ObNewRow *&row)
           }
           break;
         case TX_EXPIRED_TIME:
-          if (is_valid_timestamp_(tx_stat.tx_expired_time_)) {
+          if (is_valid_tx_timestamp(tx_stat.tx_expired_time_)) {
             cur_row_.cells_[i].set_timestamp(tx_stat.tx_expired_time_);
           } else {
             // if invalid timestamp, display NULL
@@ -192,14 +192,6 @@ int ObGVTxStat::inner_get_next_row(ObNewRow *&row)
   return ret;
 }
 
-bool ObGVTxStat::is_valid_timestamp_(const int64_t timestamp) const
-{
-  bool ret_bool = true;
-  if (INT64_MAX == timestamp || 0 > timestamp) {
-    ret_bool = false;
-  }
-  return ret_bool;
-}
 
 }/* ns observer*/
 }/* ns oceanbase */

@@ -298,7 +298,6 @@ int ObTabletPointerMap::load_and_hook_meta_obj(
   uint64_t hash_val = 0;
   ObUpdateTabletPointerParam update_pointer_param;
   ObTabletPointer *meta_pointer = ptr_hdl.get_resource_ptr();
-  bool need_update_addr = false;
 
   if (OB_FAIL(ret)) {
     // do nothing

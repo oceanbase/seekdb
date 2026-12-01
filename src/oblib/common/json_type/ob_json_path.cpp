@@ -51,12 +51,6 @@ int ObJsonPath::parse_path()
   return ret;
 }
 
-bool ObJsonPath::path_not_str() const
-{
-  return is_last_func() && last_node_ != JPN_LOWER && last_node_ != JPN_UPPER
-      && last_node_ != JPN_STRING && last_node_ != JPN_STR_ONLY && last_node_ != JPN_TYPE;
-}
-
 bool ObJsonPathCache::is_match(ObString& path_str, size_t idx)
 {
   bool result = false;
@@ -106,15 +100,6 @@ int ObJsonPathCache::fill_empty(size_t reserve_size)
     }
   }
   return ret;
-}
-
-ObPathParseStat ObJsonPathCache::path_stat_at(size_t idx)
-{
-  ObPathParseStat stat = UNINITIALIZED;
-  if (idx < stat_arr_.size()) {
-    stat = stat_arr_[idx].state_;
-  }
-  return stat;
 }
 
 ObJsonPath* ObJsonPathCache::path_at(size_t idx)

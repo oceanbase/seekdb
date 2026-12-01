@@ -620,6 +620,25 @@ int ObLogicalOperator::compute_op_interesting_order_info()
   return ret;
 }
 
+int ObLogicalOperator::limit_partition_wise_parallelism(const bool is_push_down)
+{
+
+  int ret = OB_SUCCESS;
+  if (is_partition_wise() && !is_push_down) {
+    ObLogicalOperator *child = get_child(first_child);
+    if (OB_ISNULL(child)) {
+      ret = OB_ERR_UNEXPECTED;
+    } else if (child->get_part_cnt() > 0 &&
+               get_parallel() > child->get_part_cnt()) {
+      int64_t reduce_parallel = child->get_part_cnt();
+      reduce_parallel = reduce_parallel < 2 ? 2 : reduce_parallel;
+      set_parallel(reduce_parallel);
+      need_re_est_child_cost_ = true;
+    }
+  }
+  return ret;
+}
+
 int ObLogicalOperator::compute_op_parallel_info()
 {
   int ret = OB_SUCCESS;
@@ -670,6 +689,21 @@ int ObLogicalOperator::compute_normal_multi_child_parallel_info()
   } else {
     set_parallel(max_parallel_child->get_parallel());
     set_available_parallel(max_available_parallel);
+  }
+  return ret;
+}
+
+int ObLogicalOperator::compute_values_parallel_info()
+{
+  return get_num_of_child() == 0 ? set_parallel_info_for_match_all()
+                                : ObLogicalOperator::compute_op_parallel_info();
+}
+
+int ObLogicalOperator::compute_partition_wise_parallel_info(const bool &is_push_down)
+{
+  int ret = OB_SUCCESS;
+  if (OB_FAIL(ObLogicalOperator::compute_op_parallel_info())) {
+  } else if (OB_FAIL(limit_partition_wise_parallelism(is_push_down))) {
   }
   return ret;
 }
@@ -1006,6 +1040,23 @@ int ObLogicalOperator::re_est_cost(EstimateCostInfo &param, double &card, double
       ret = OB_ERR_UNEXPECTED;
       LOG_WARN("unexpected cost/cardinality", K_(cost), K_(op_cost), K_(card), K_(width), K(get_name()));
     }
+  }
+  return ret;
+}
+
+int ObLogicalOperator::set_estimated_cost_from_reestimate()
+{
+  int ret = OB_SUCCESS;
+  double card = 0.0;
+  double op_cost = 0.0;
+  double cost = 0.0;
+  EstimateCostInfo param;
+  param.need_parallel_ = get_parallel();
+  if (OB_FAIL(do_re_est_cost(param, card, op_cost, cost))) {
+  } else {
+    set_card(card);
+    set_op_cost(op_cost);
+    set_cost(cost);
   }
   return ret;
 }
@@ -2005,6 +2056,58 @@ int ObLogicalOperator::get_pushdown_producer_id(const ObRawExpr *expr, uint64_t 
 }
 
 
+int ObLogicalOperator::get_width_estimate_output_exprs(ObIArray<ObRawExpr *> &output_exprs)
+{
+  int ret = OB_SUCCESS;
+  ObLogPlan *plan = NULL;
+  ObSEArray<ObRawExpr*, 16> candi_exprs;
+  ObSEArray<ObRawExpr*, 16> extracted_col_aggr_winfunc_exprs;
+  if (OB_ISNULL(plan = get_plan())) {
+    ret = OB_ERR_UNEXPECTED;
+  } else if (OB_FAIL(append_array_no_dup(candi_exprs, plan->get_select_item_exprs_for_width_est()))) {
+  } else if (OB_FAIL(ObRawExprUtils::extract_col_aggr_winfunc_exprs(candi_exprs,
+                                                                    extracted_col_aggr_winfunc_exprs))) {
+  } else if (OB_FAIL(append_array_no_dup(output_exprs, extracted_col_aggr_winfunc_exprs))) {
+  } else {/*do nothing*/}
+  return ret;
+}
+
+int ObLogicalOperator::append_explicit_table_columns(const uint64_t table_id, ObIArray<ObRawExpr *> &access_exprs)
+{
+  int ret = OB_SUCCESS;
+  const ObDMLStmt *stmt = get_stmt();
+  if (OB_ISNULL(stmt)) {
+    ret = OB_ERR_UNEXPECTED;
+  } else {
+    for (int64_t i = 0; OB_SUCC(ret) && i < stmt->get_column_size(); ++i) {
+      const ColumnItem *col_item = stmt->get_column_item(i);
+      if (OB_ISNULL(col_item) || OB_ISNULL(col_item->expr_)) {
+        ret = OB_ERR_UNEXPECTED;
+      } else if (col_item->table_id_ == table_id &&
+                 col_item->expr_->is_explicited_reference() &&
+                 OB_FAIL(access_exprs.push_back(col_item->expr_))) {
+      } else { /*do nothing*/ }
+    }
+  }
+  return ret;
+}
+
+int ObLogicalOperator::allocate_table_access_exprs_post(ObIArray<ObRawExpr *> &access_exprs, ObAllocExprContext &ctx)
+{
+  int ret = OB_SUCCESS;
+  for (int64_t i = 0; OB_SUCC(ret) && i < access_exprs.count(); ++i) {
+    ObRawExpr *value_col = access_exprs.at(i);
+    if (OB_FAIL(mark_expr_produced(value_col, branch_id_, id_, ctx))) {
+    } else if (!is_plan_root() && OB_FAIL(add_var_to_array_no_dup(output_exprs_, value_col))) {
+    } else { /*do nothing*/ }
+  }
+  if (OB_SUCC(ret)) {
+    if (OB_FAIL(ObLogicalOperator::allocate_expr_post(ctx))) {
+    }
+  }
+  return ret;
+}
+
 int ObLogicalOperator::allocate_expr_post(ObAllocExprContext &ctx)
 {
   int ret = OB_SUCCESS;
@@ -2652,6 +2755,12 @@ int ObLogicalOperator::check_has_op_below(const log_op_def::ObLogOpType target_t
     }
   }
   return ret;
+}
+
+uint64_t ObLogicalOperator::hash_named_table(const ObString &table_name, uint64_t seed) const
+{
+  seed = do_hash(table_name, seed);
+  return ObLogicalOperator::hash(seed);
 }
 
 uint64_t ObLogicalOperator::hash(uint64_t seed) const
@@ -3720,13 +3829,6 @@ int ObLogicalOperator::allocate_granule_nodes_above(AllocGIContext &ctx)
         ObLogTableScan *table_scan = static_cast<ObLogTableScan *>(this);
         if (OB_FAIL(gi_op->set_px_rf_info(table_scan->get_px_rf_info()))) {
         }
-      }
-
-      if (OB_FAIL(ret)) {
-      } else if (LOG_TABLE_SCAN == get_type()
-                 && OB_FAIL(gi_op->check_adaptive_task_splitting(
-                        static_cast<ObLogTableScan *>(this)))) {
-        LOG_WARN("failed to check adaptive task splitting");
       }
 
       LOG_TRACE("succ to allocate granule iterator nodes above operator", K(get_name()),

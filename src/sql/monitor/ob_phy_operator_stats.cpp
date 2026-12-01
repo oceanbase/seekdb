@@ -59,44 +59,5 @@ int ObPhyOperatorStats::init(ObIAllocator *alloc, int64_t op_count)
  * COPY = 10
  */
 
-int ObPhyOperatorStats::get_op_stat_accumulation(ObPhysicalPlan *plan,
-                                                 int64_t op_id,
-                                                 ObOperatorStat &stat)
-{
-  int ret = OB_SUCCESS;
-  if (OB_ISNULL(plan)) {
-    ret = OB_INVALID_ARGUMENT;
-  } else {
-    int64_t exec_times = 0;
-    int64_t op_first_index = op_id * StatId::MAX_STAT;
-    int64_t retry_times = 3;
-    const int64_t COPY_SIZE = op_count_ * StatId::MAX_STAT;
-    int64_t copy_start_index = 0;
-    int64_t max_index = op_first_index + (COPY_COUNT - 1) * COPY_SIZE + StatId::MAX_STAT;
-    if (op_first_index < 0 || max_index > array_size_) {
-      ret = OB_ERR_UNEXPECTED;
-      LOG_WARN("invalid array index", K(op_first_index), K(max_index), K(array_size_));
-    } else {
-      do {
-        exec_times = ATOMIC_LOAD(&(execution_times_));
-        stat.init();
-        stat.execute_times_ = exec_times;
-        retry_times --;
-        for (int64_t i = 0; i < COPY_COUNT; i++) {
-          copy_start_index = op_first_index + i * COPY_SIZE;
-          stat.input_rows_ += ATOMIC_LOAD(&(op_stats_array_[copy_start_index + StatId::INPUT_ROWS]));
-          stat.rescan_times_ += ATOMIC_LOAD(&(op_stats_array_[copy_start_index +StatId::RESCAN_TIMES]));
-          stat.output_rows_ += ATOMIC_LOAD(&(op_stats_array_[copy_start_index + StatId::OUTPUT_ROWS]));
-        }
-      } while (exec_times != ATOMIC_LOAD(&(execution_times_))
-               && retry_times > 0);
-    }
-    if (OB_SUCC(ret)) {
-      stat.operation_id_ = op_id;
-      stat.plan_id_ = plan->get_plan_id();
-    }
-  }
-  return ret;
-}
 } //namespace sql
 } //namespace oceanbase

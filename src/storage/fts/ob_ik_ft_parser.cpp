@@ -220,14 +220,6 @@ void ObIKFTParserDesc::free_token_iter(ObFTParserParam *param,
 }
 
 
-int ObIKFTParserDesc::get_add_word_flag(ObAddWordFlag &flag) const
-{
-  int ret = OB_SUCCESS;
-  flag.set_casedown();
-  flag.set_groupby_word();
-  return ret;
-}
-
 int ObIKFTParser::init_dict(const ObFTParserParam &param)
 {
   int ret = OB_SUCCESS;

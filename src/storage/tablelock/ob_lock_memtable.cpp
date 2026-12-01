@@ -738,64 +738,6 @@ int ObLockMemtable::scan(
   return ret;
 }
 
-int ObLockMemtable::get(
-    const storage::ObTableIterParam &param,
-    storage::ObTableAccessContext &context,
-    const blocksstable::ObDatumRowkey &rowkey,
-    blocksstable::ObDatumRow &row)
-{
-  UNUSED(param);
-  UNUSED(context);
-  UNUSED(rowkey);
-  UNUSED(row);
-  return OB_NOT_SUPPORTED;
-}
-
-
-int ObLockMemtable::get(
-    const storage::ObTableIterParam &param,
-    storage::ObTableAccessContext &context,
-    const blocksstable::ObDatumRowkey &rowkey,
-    ObStoreRowIterator *&row_iter)
-{
-  UNUSED(param);
-  UNUSED(context);
-  UNUSED(rowkey);
-  UNUSED(row_iter);
-  return OB_NOT_SUPPORTED;
-}
-
-int ObLockMemtable::multi_get(
-    const ObTableIterParam &param,
-    ObTableAccessContext &context,
-    const common::ObIArray<blocksstable::ObDatumRowkey> &rowkeys,
-    ObStoreRowIterator *&row_iter)
-{
-  UNUSED(param);
-  UNUSED(context);
-  UNUSED(rowkeys);
-  UNUSED(row_iter);
-  return OB_NOT_SUPPORTED;
-}
-
-int ObLockMemtable::multi_scan(
-    const ObTableIterParam &param,
-    ObTableAccessContext &context,
-    const common::ObIArray<blocksstable::ObDatumRange> &ranges,
-    ObStoreRowIterator *&row_iter)
-{
-  UNUSED(param);
-  UNUSED(context);
-  UNUSED(ranges);
-  UNUSED(row_iter);
-  return OB_NOT_SUPPORTED;
-}
-
-int ObLockMemtable::get_frozen_schema_version(int64_t &schema_version) const
-{
-  UNUSED(schema_version);
-  return OB_NOT_SUPPORTED;
-}
 
 SCN ObLockMemtable::get_rec_scn()
 {
@@ -1142,13 +1084,6 @@ int ObLockMemtable::switch_to_follower()
     obj_lock_map_.switch_to_follower();
   }
   return ret;
-}
-
-void ObLockMemtable::enable_check_tablet_status(const bool need_check)
-{
-  // the order must be ensured
-  ATOMIC_INC(&tablet_status_check_counter_);
-  ATOMIC_STORE(&need_check_tablet_status_, need_check);
 }
 
 } // tablelock

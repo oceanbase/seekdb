@@ -251,20 +251,6 @@ OB_INLINE int ObDASCtx::build_related_tablet_accesses(DASRuntimeTabletAccess &ta
   return ret;
 }
 
-OB_INLINE int ObDASCtx::build_related_table_accesses(DASRuntimeTableAccess &table_access)
-{
-  int ret = OB_SUCCESS;
-  if (!table_access.access_meta_->related_table_ids_.empty()) {
-    for (DASRuntimeTabletListIter node = table_access.tablet_accesses_begin();
-         OB_SUCC(ret) && node != table_access.tablet_accesses_end(); ++node) {
-      DASRuntimeTabletAccess *tablet_access = *node;
-      if (OB_FAIL(build_related_tablet_accesses(*tablet_access))) {
-      }
-    }
-  }
-  return ret;
-}
-
 int ObDASCtx::ensure_table_access(const DASTableAccessMeta &access_meta, DASRuntimeTableAccess *&table_access)
 {
   int ret = OB_SUCCESS;

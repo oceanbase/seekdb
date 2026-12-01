@@ -134,27 +134,6 @@ int ObSnapshotTableProxy::fill_snapshot_item(
   return ret;
 }
 
-int ObSnapshotTableProxy::add_snapshot(
-    ObMySQLTransaction &trans,
-    const ObSnapshotInfo &snapshot)
-{
-  int ret = OB_SUCCESS;
-  if (OB_UNLIKELY(!snapshot.is_valid())) {
-    ret = OB_INVALID_ARGUMENT;
-  } else {
-    ObArray<ObTabletID> tablet_id_array;
-    if (OB_FAIL(tablet_id_array.push_back(ObTabletID(snapshot.tablet_id_)))) {
-    } else if (OB_FAIL(batch_add_snapshot(trans,
-        snapshot.snapshot_type_,
-        snapshot.schema_version_,
-        snapshot.snapshot_scn_,
-        snapshot.comment_,
-        tablet_id_array))) {
-    }
-  }
-  return ret;
-}
-
 int ObSnapshotTableProxy::batch_add_snapshot(
     ObMySQLTransaction &trans,
     const share::ObSnapShotType snapshot_type,
@@ -227,28 +206,6 @@ int ObSnapshotTableProxy::batch_add_snapshot(
         }
       }
     }
-  }
-  return ret;
-}
-
-int ObSnapshotTableProxy::remove_snapshot(
-    ObISQLClient &proxy,
-    const ObSnapshotInfo &info)
-{
-  int ret = OB_SUCCESS;
-
-  int64_t affected_rows = 0;
-  ObDMLSqlSplicer dml;
-  ObDMLExecHelper exec(proxy);
-
-  if (!ObSnapshotInfo::is_valid_snapshot_type(info.snapshot_type_)) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(dml.add_pk_column("snapshot_type", info.snapshot_type_))
-             || (info.snapshot_scn_.is_valid() &&
-                 OB_FAIL(dml.add_uint64_pk_column("snapshot_scn", info.snapshot_scn_.get_val_for_inner_table_field())))
-             || (info.schema_version_ > 0 && OB_FAIL(dml.add_pk_column("schema_version", info.schema_version_)))
-             || (info.tablet_id_ > 0 && OB_FAIL(dml.add_pk_column("tablet_id", info.tablet_id_)))) {
-  } else if (OB_FAIL(exec.exec_delete(OB_ALL_ACQUIRED_SNAPSHOT_TNAME, dml, affected_rows))) {
   }
   return ret;
 }
@@ -486,48 +443,6 @@ int ObSnapshotTableProxy::get_snapshot(
         }
       } else {
         ret = OB_SUCCESS;
-      }
-    }
-  }
-  return ret;
-}
-
-/*
- * @description:
- * check snapshot exist
- *  @param[in] sql_proxy
- *  @param[in] snapshot_type
- *  @param[out] is_exist
- * */
-int ObSnapshotTableProxy::check_snapshot_exist(
-    ObISQLClient &proxy,
-    const ObSnapShotType snapshot_type,
-    bool &is_exist)
-{
-  int ret = OB_SUCCESS;
-  ObSqlString sql;
-  sqlclient::ObMySQLResult *result = NULL;
-  is_exist = false;
-  ObTimeoutCtx ctx;
-
-  if (OB_UNLIKELY(!ObSnapshotInfo::is_valid_snapshot_type(snapshot_type))) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(share::ObShareUtil::get_rs_default_timeout_ctx(ctx))) {
-  } else {
-    SMART_VAR(ObMySQLProxy::MySQLResult, res) {
-      if (OB_FAIL(sql.assign_fmt("SELECT * FROM %s WHERE snapshot_type = %d "
-          " LIMIT 1", OB_ALL_ACQUIRED_SNAPSHOT_TNAME, snapshot_type))) {
-      } else if (OB_FAIL(proxy.read(res, sql.ptr()))) {
-      } else if (OB_ISNULL(result = res.get_result())) {
-        ret = OB_ERR_UNEXPECTED;
-      } else if (OB_FAIL(result->next())) {
-        if (OB_ITER_END == ret) {
-          is_exist = false;
-          ret = OB_SUCCESS;
-        } else {
-        }
-      } else {
-        is_exist = true;
       }
     }
   }

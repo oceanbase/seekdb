@@ -51,10 +51,11 @@ static void seekdb_cov_init_profile_file(int argc, char **argv)
 
 #include "lib/alloc/ob_malloc_allocator.h"
 #include "lib/allocator/ob_malloc.h"
-#include "lib/file/file_directory_utils.h"
-#include "lib/oblog/ob_easy_log.h"
+#include "lib/file/path_operations.h"
+#include "lib/utility/ob_platform_io.h"
 #include "lib/oblog/ob_log.h"
 #include "lib/oblog/ob_warning_buffer.h"
+#include "lib/utility/ob_common_utility.h"
 #include "lib/utility/ob_defer.h"
 #include "observer/ob_command_line_parser.h"
 #include "observer/ob_server.h"
@@ -413,14 +414,6 @@ const char  LOG_DIR[]  = "log";
 const char  PID_DIR[]  = "run";
 const char  CONF_DIR[] = "etc";
 
-static void print_args(int argc, char *argv[])
-{
-  for (int i = 0; i < argc - 1; ++i) {
-    fprintf(stderr, "%s ", argv[i]);
-  }
-  fprintf(stderr, "%s\n", argv[argc - 1]);
-}
-
 /**
  * Parse command-line arguments
  * @details Parse command-line arguments，and initialize ObServerOptions。
@@ -438,9 +431,9 @@ static int parse_args(int argc, char *argv[], ObServerOptions &opts)
   // Parse arguments and write the results directly into opts
   if (OB_FAIL(parser.parse_args(argc, argv, opts))) {
     MPRINT("Failed to parse command line arguments, ret=%d", ret);
-  } else if (OB_FAIL(FileDirectoryUtils::create_full_path(opts.base_dir_.ptr()))) {
+  } else if (OB_FAIL(path_operations::create_full_path(opts.base_dir_.ptr()))) {
     MPRINT("Failed to create base dir. path='%s', system error=%s", opts.base_dir_.ptr(), strerror(errno));
-  } else if (OB_FAIL(FileDirectoryUtils::to_absolute_path(opts.base_dir_))) {
+  } else if (OB_FAIL(path_operations::to_absolute_path(opts.base_dir_))) {
   }
 
   return ret;
@@ -594,7 +587,6 @@ int inner_main(int argc, char *argv[])
     snprintf(ob_get_tname(), OB_THREAD_NAME_BUF_LEN, "seekdb");
   }
 #endif
-  ObStackHeaderGuard stack_header_guard;
   int64_t memory_used = get_virtual_memory_used();
 
   ObCurTraceId::SeqGenerator::seed(ObTimeUtility::current_time());
@@ -652,11 +644,11 @@ int inner_main(int argc, char *argv[])
   if (OB_FAIL(ret)) {
   } else if (OB_FAIL(check_uid_before_start(CONF_DIR))) {
     MPRINT("Fail check_uid_before_start, please use the initial user to start seekdb!");
-  } else if (OB_FAIL(FileDirectoryUtils::create_full_path(PID_DIR))) {
+  } else if (OB_FAIL(path_operations::create_full_path(PID_DIR))) {
     MPRINT("create pid dir fail: ./run/");
-  } else if (OB_FAIL(FileDirectoryUtils::create_full_path(LOG_DIR))) {
+  } else if (OB_FAIL(path_operations::create_full_path(LOG_DIR))) {
     MPRINT("create log dir fail: ./log/");
-  } else if (OB_FAIL(FileDirectoryUtils::create_full_path(CONF_DIR))) {
+  } else if (OB_FAIL(path_operations::create_full_path(CONF_DIR))) {
     MPRINT("create log dir fail: ./etc/");
   }
   if (OB_FAIL(ret)) {
@@ -810,7 +802,6 @@ int main(int argc, char *argv[])
 #ifdef _WIN32
   ::oceanbase::common::g_ob_log_main_entered = true;
 #endif
-  int ret = OB_SUCCESS;
 #ifdef _WIN32
   if (has_arg(argc, argv, "--install-service")) {
     return oceanbase::observer::ob_install_win_service(
@@ -818,7 +809,14 @@ int main(int argc, char *argv[])
   } else if (has_arg(argc, argv, "--remove-service")) {
     return oceanbase::observer::ob_remove_win_service(
         get_arg_value(argc, argv, "--remove-service"));
-  } else if (has_arg(argc, argv, "--service")) {
+  }
+#endif
+  int ret = check_startup_stack("main thread");
+  if (OB_SUCCESS != ret) {
+    return ret;
+  }
+#ifdef _WIN32
+  if (has_arg(argc, argv, "--service")) {
     return oceanbase::observer::ob_start_as_win_service(
         oceanbase::observer::OB_DEFAULT_SERVICE_NAME, inner_main, argc, argv);
   }

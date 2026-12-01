@@ -849,7 +849,6 @@ int ObTransService::create_tx_ctx_(ObLS *ls,
                                    bool &exist)
 {
   int ret = OB_SUCCESS;
-  int64_t epoch = 0;
   TxCtxSource ctx_source = TxCtxSource::MVCC_WRITE;
   if(special) {
     ctx_source = TxCtxSource::REGISTER_MDS;
@@ -1049,9 +1048,6 @@ OB_NOINLINE int ObTransService::acquire_local_snapshot_(SCN &snapshot)
     snapshot = SCN::max(snapshot0, snapshot1);
   }
 
-#ifdef ENABLE_DEBUG_LOG
-  TRANS_LOG(TRACE, "acquire local snapshot", K(ret), K(snapshot));
-#endif
   return ret;
 }
 

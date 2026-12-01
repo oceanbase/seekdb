@@ -35,6 +35,7 @@
 #include "share/rc/ob_context.h"
 #include "observer/omt/ob_th_worker.h"
 #include "ob_retry_queue.h"
+#include "request_admission.h"
 #include "storage/meta_store/ob_server_runtime_meta.h"
 #include "lib/thread/ob_adaptive_worker_pool.h"
 #include "lib/lock/ob_tc_rwlock.h"      // TCRWLock
@@ -70,7 +71,6 @@ public:
   {
     group_id_ = group_id;
   }
-  int64_t get_pool_size() const { return get_thread_count(); }
   int submit(const RunFuncT &func);
   void set_px_thread_name();
   int64_t get_queue_size() const { return queue_.size(); }
@@ -190,11 +190,19 @@ public:
   ObServerRuntime &operator=(const ObServerRuntime &) = delete;
 
   int init(const ObServerRuntimeMeta &meta);
-  void stop() { ATOMIC_STORE(&stopped_, ObTimeUtility::current_time()); }
-  void start() { ATOMIC_STORE(&stopped_, 0); }
+  void stop()
+  {
+    ATOMIC_STORE(&stopped_, ObTimeUtility::current_time());
+    request_admission_.close();
+  }
+  void start()
+  {
+    ATOMIC_STORE(&stopped_, 0);
+    request_admission_.open();
+  }
   int try_wait();
   void destroy();
-  bool has_stopped() const { return stopped_ != 0; }
+  bool has_stopped() const { return request_admission_.is_closed(); }
 
   bool is_hidden();
 
@@ -239,14 +247,13 @@ public:
                "idle_worker_cnt", idle_count(),
                "min_worker_cnt", min_worker_cnt(),
                "max_worker_cnt", max_worker_cnt(),
-               K_(stopped),
+               "stopped", ATOMIC_LOAD(&stopped_),
                K_(recv_mysql_cnt), K_(recv_task_cnt),
                "workers", workers_.get_size(),
                K_(req_queue),
                "server_role", role())
 public:
   void periodically_check();
-  ReqQueue& get_req_queue() { return req_queue_; }
   int acquire_more_worker(int64_t num, int64_t &succ_num, bool force = false);
   bool do_add_worker();
   int64_t queue_size() const { return req_queue_.size(); }
@@ -255,8 +262,6 @@ private:
   static void* wait(void* runtime);
   // acquire workers if runtime doesn't have sufficient worker.
   void check_worker_count();
-
-  OB_INLINE int pop_req(common::ObLink *&req, int64_t timeout) { return req_queue_.pop(req, timeout); }
 
   // read runtime variable PARALLEL_SERVERS_TARGET
   void check_parallel_servers_target();
@@ -278,6 +283,7 @@ protected:
   void *gc_thread_;
   bool has_created_;
   int64_t stopped_;
+  RequestAdmission request_admission_;
   bool modules_stopped_;
 
   /// runtime task queue,

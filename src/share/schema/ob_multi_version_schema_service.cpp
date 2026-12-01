@@ -281,63 +281,6 @@ int ObMultiVersionSchemaService::update_schema_cache(
   return ret;
 }
 
-// for ObLatestSchemaGuard
-int ObMultiVersionSchemaService::get_latest_schema(
-    common::ObIAllocator &allocator,
-    const ObSchemaType schema_type,
-    const uint64_t schema_id,
-    const ObSchema *&schema)
-{
-  int ret = OB_SUCCESS;
-  if (OB_UNLIKELY(SYS_VARIABLE_SCHEMA == schema_type && 1UL != schema_id)) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (OB_UNLIKELY(!is_normal_schema(schema_type)
-             || OB_INVALID_ID == schema_id)) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if ((TABLE_SCHEMA == schema_type
-              || TABLE_SIMPLE_SCHEMA == schema_type)
-             && OB_ALL_CORE_TABLE_TID == schema_id) {
-    const ObTableSchema *hard_code_schema = schema_cache_.get_all_core_table();
-    if (OB_ISNULL(hard_code_schema)) {
-      ret = OB_ERR_UNEXPECTED;
-    } else {
-      schema = hard_code_schema;
-    }
-  } else {
-    ObRefreshSchemaStatus schema_status;
-    
-    const int64_t schema_version = INT64_MAX;
-    ObSchema *new_schema = NULL;
-    if (OB_FAIL(schema_fetcher_.fetch_schema(schema_type,
-                                             schema_status,
-                                             schema_id,
-                                             schema_version,
-                                             allocator,
-                                             new_schema))) {
-    } else if (OB_ISNULL(new_schema)) {
-      // schema not exist or schema history is recycled.
-    } else if (TABLE_SCHEMA != schema_type) {
-      schema = new_schema;
-    } else {
-      ObTableSchema *new_table = static_cast<ObTableSchema *>(new_schema);
-      if (OB_ALL_CORE_TABLE_TID == schema_id) {
-        // do-nothing
-      } else if (!need_construct_aux_infos_(*new_table)) {
-        // do-nothing
-      } else if (ObSysTableChecker::is_sys_table_has_index(schema_id)) {
-        if (OB_FAIL(ObSysTableChecker::fill_sys_index_infos(*new_table))) {
-        }
-      } else if (OB_FAIL(construct_aux_infos_(*sql_proxy_,
-                 schema_status, *new_table))) {
-      }
-      if (OB_SUCC(ret)) {
-        schema = static_cast<const ObSchema*>(new_table);
-      }
-    }
-  }
-  return ret;
-}
-
 // Keep special system table/index cache updates in the upper layer and use the
 // schema guard to obtain the server runtime schema.
 // Whether it is lazy mode is distinguished by whether mgr is NULL
@@ -1008,20 +951,9 @@ ObMultiVersionSchemaService::~ObMultiVersionSchemaService()
   destroy();
 }
 
-void ObMultiVersionSchemaService::stop()
-{
-  ddl_trans_controller_.stop();
-}
-
-void ObMultiVersionSchemaService::wait()
-{
-  ddl_trans_controller_.wait();
-}
-
 int ObMultiVersionSchemaService::destroy()
 {
   int ret = OB_SUCCESS;
-  ddl_trans_controller_.destroy();
   schema_cache_.destroy();
   schema_service_ = NULL;
   schema_refresh_scheduler_ = NULL;
@@ -1059,7 +991,6 @@ int ObMultiVersionSchemaService::init(
   } else if (OB_FAIL(schema_fetcher_.init(schema_service_, sql_proxy))) {
   } else if (OB_FAIL(schema_cache_.init())) {
   } else if (OB_FAIL(schema_mgr_cache_.init(init_version_count))) {
-  } else if (OB_FAIL(ddl_trans_controller_.init(this))) {
   } else if (OB_FAIL(ddl_epoch_mgr_.init(sql_proxy, this))) {
   } else {
     // init sys schema struct
@@ -1265,22 +1196,6 @@ int ObMultiVersionSchemaService::check_database_exist(const ObString &database_n
           K(ret));
     }
   }
-  return ret;
-}
-
-int ObMultiVersionSchemaService::check_runtime_schema_refreshed(bool &is_refreshed)
-{
-  int ret = OB_SUCCESS;
-  is_refreshed = false;
-
-  if (!check_inner_stat()) {
-    ret = OB_INNER_STAT_ERROR;
-  } else if (OB_UNLIKELY(!refresh_full_schema_present_)) {
-    ret = OB_HASH_NOT_EXIST;
-  } else {
-    is_refreshed = !refresh_full_schema_;
-  }
-
   return ret;
 }
 
@@ -1825,34 +1740,6 @@ int ObMultiVersionSchemaService::check_user_exist(
   return ret;
 }
 
-void ObMultiVersionSchemaService::dump_schema_statistics()
-{
-  int ret = OB_SUCCESS;
-  lib::ObMutexGuard guard(schema_refresh_mutex_);
-  FLOG_INFO("[SCHEMA_STATISTICS] dump schema statistics info start");
-  if (!check_inner_stat()) {
-    ret = OB_INNER_STAT_ERROR;
-  } else {
-    {
-      ObSchemaMemMgr *mem_mgr = mem_mgr_;
-      FLOG_INFO("[SCHEMA_STATISTICS] dump schema for refresh start", K(ret));
-      if (OB_ISNULL(mem_mgr)) {
-        LOG_INFO("mem_mgr is null", K(ret));
-      } else {
-        mem_mgr->dump();
-
-        ObSchemaMgr *schema_mgr_for_cache = ATOMIC_LOAD(&schema_mgr_for_cache_);
-        if (OB_NOT_NULL(schema_mgr_for_cache)) {
-          schema_mgr_for_cache->dump();
-        }
-
-        schema_store_.schema_mgr_cache_.dump();
-      }
-      FLOG_INFO("[SCHEMA_STATISTICS] dump schema for refresh end", K(ret));
-    }
-  }
-}
-
 int ObMultiVersionSchemaService::try_eliminate_schema_mgr()
 {
   int ret = OB_SUCCESS;
@@ -2180,15 +2067,6 @@ int ObMultiVersionSchemaService::set_published_schema_version(
   return ret;
 }
 
-int ObMultiVersionSchemaService::get_last_refreshed_schema_info(ObRefreshSchemaInfo &schema_info)
-{
-  int ret = OB_SUCCESS;
-  SpinRLockGuard guard(schema_info_rwlock_);
-  if (OB_FAIL(schema_info.assign(last_refreshed_schema_info_))) {
-  }
-  return ret;
-}
-
 int ObMultiVersionSchemaService::set_last_refreshed_schema_info(const ObRefreshSchemaInfo &schema_info)
 {
   int ret = OB_SUCCESS;
@@ -2214,22 +2092,6 @@ int ObMultiVersionSchemaService::gen_new_schema_version(
   } else if (OB_ISNULL(schema_service_)) {
     ret = OB_ERR_UNEXPECTED;
   } else if (OB_FAIL(schema_service_->gen_new_schema_version(refreshed_schema_version, schema_version))) {
-  }
-  return ret;
-}
-
-int ObMultiVersionSchemaService::gen_batch_new_schema_versions(const int64_t version_cnt,
-    int64_t &schema_version)
-{
-  int ret = OB_SUCCESS;
-  int64_t refreshed_schema_version = OB_INVALID_VERSION;
-  schema_version = OB_INVALID_VERSION;
-  if (OB_UNLIKELY(version_cnt < 1)) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(get_runtime_refreshed_schema_version(refreshed_schema_version))) {
-  } else if (OB_ISNULL(schema_service_)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(schema_service_->gen_batch_new_schema_versions(refreshed_schema_version, version_cnt, schema_version))) {
   }
   return ret;
 }

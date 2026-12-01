@@ -142,16 +142,6 @@ int ObBasicScheduleTabletFunc::check_with_schedule_scn(
       }
     }
   }
-#ifdef ERRSIM
-  if (OB_SUCC(ret)) {
-    ret = OB_E(EventTable::EN_COMPACTION_DIAGNOSE_CANNOT_MAJOR) OB_SUCCESS;
-    if (OB_FAIL(ret)) {
-      STORAGE_LOG(INFO, "ERRSIM EN_COMPACTION_DIAGNOSE_CANNOT_MAJOR", K(ret));
-      can_merge = false;
-      ret = OB_SUCCESS;
-    }
-  }
-#endif
   if (OB_SUCC(ret) && need_merge && !can_merge && REACH_THREAD_TIME_INTERVAL(60L * 1000L * 1000L)) {
     LOG_INFO("tablet can't schedule dag", K(ret), K(tablet_id),
              K(need_merge), K(can_merge), K(schedule_scn), K(need_force_freeze),

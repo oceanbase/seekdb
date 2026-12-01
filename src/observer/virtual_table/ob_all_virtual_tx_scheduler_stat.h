@@ -44,7 +44,6 @@ public:
 
 private:
   int get_next_tx_info_(transaction::ObTxSchedulerStat &tx_scheduler_stat);
-  bool is_valid_timestamp_(const int64_t timestamp) const;
 
 private:
   enum

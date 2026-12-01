@@ -146,7 +146,6 @@ void ObTabletGCService::ObTabletChangeTask::runTimerTask()
           common::ObTabletIDArray unpersist_tablet_ids;
           common::ObSEArray<ObTabletHandle, 16> deleted_tablets;
           common::ObSEArray<ObTabletHandle, 16> immediately_deleted_tablets;
-          const bool is_deleted = true;
 
           if (OB_ISNULL(freezer)) {
             ret = OB_ERR_UNEXPECTED;
@@ -276,28 +275,6 @@ uint8_t ObTabletGCHandler::get_tablet_persist_trigger_and_reset()
   return old_v;
 }
 
-int ObTabletGCHandler::disable_gc()
-{
-  int ret = OB_SUCCESS;
-  const int64_t abs_timeout_us = get_gc_lock_abs_timeout();
-  if (OB_FAIL(gc_rwlock_.rdlock(abs_timeout_us))) {
-    ret = OB_TABLET_GC_LOCK_CONFLICT;
-  } else if (check_stop()) {
-    gc_rwlock_.rdunlock();
-    ret = OB_NOT_RUNNING;
-  } else {
-    FLOG_INFO("disable tablet gc success", KPC(ls_), K(lbt()));
-  }
-
-  return ret;
-}
-
-void ObTabletGCHandler::enable_gc()
-{
-  gc_rwlock_.rdunlock();
-  FLOG_INFO("enable tablet gc success", KPC(ls_), K(lbt()));
-}
-
 int ObTabletGCHandler::set_tablet_change_checkpoint_scn(const share::SCN &scn)
 {
   int ret = OB_SUCCESS;
@@ -374,8 +351,13 @@ int ObTabletGCHandler::check_tablet_need_gc_(
       need_retry = true;
       LOG_INFO("tablet cannot be gc, as deleted_commit_scn_ is more than decided_scn, retry", KR(ret), KPC(tablet), K(decided_scn));
     } else {
-      LOG_INFO("tablet is shell, need gc", KR(ret), KPC(tablet), K(decided_scn));
-      need_gc = TabletGCStatus::NEED_GC_AFTER_MDS_PERSIST;
+      // The durable checkpoint prevents replay from recreating this incarnation.
+      const SCN checkpoint = ls_->get_tablet_change_checkpoint_scn();
+      need_gc = deleted_commit_scn <= checkpoint
+          ? TabletGCStatus::NEED_GC_IMMEDIATELY
+          : TabletGCStatus::NEED_GC_AFTER_MDS_PERSIST;
+      LOG_INFO("tablet is shell, need gc", KR(ret), KPC(tablet), K(decided_scn),
+          K(checkpoint), K(need_gc));
     }
   } else {
     // for create tablet abort
@@ -533,9 +515,6 @@ int ObTabletGCHandler::wait_unpersist_tablet_ids_flushed(const common::ObTabletI
   const int64_t start_ts = ObTimeUtility::fast_current_time();
   int64_t retry_times = FLUSH_CHECK_MAX_TIMES;
 
-#ifdef ERRSIM
-  retry_times = EN_GC_WAIT_FLUSH_RETRY_TIMES ? 10 : FLUSH_CHECK_MAX_TIMES;
-#endif
 
   int64_t i = 0;
   if (IS_NOT_INIT) {
@@ -617,10 +596,6 @@ int ObTabletGCHandler::gc_tablets(const common::ObIArray<ObTabletHandle> &delete
           STORAGE_LOG(ERROR, "failed to remove tablet", K(ret), K(tablet_handle));
         }
       } else {
-#ifdef ERRSIM
-        SERVER_EVENT_SYNC_ADD("tablet_gc", "gc_tablet_finish",
-                              "tablet_id", tablet_handle.get_obj()->get_tablet_meta().tablet_id_.id());
-#endif
         STORAGE_LOG(INFO, "gc tablet finish", K(ret),
                           "tablet_id", tablet_handle.get_obj()->get_tablet_meta().tablet_id_);
       }

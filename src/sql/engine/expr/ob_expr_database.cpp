@@ -36,10 +36,7 @@ ObExprDatabase::~ObExprDatabase()
 int ObExprDatabase::calc_result_type0(ObExprResType &type, ObExprTypeCtx &type_ctx) const
 {
   UNUSED(type_ctx);
-  type.set_varchar();
-  type.set_default_collation_type();
-  type.set_collation_level(CS_LEVEL_SYSCONST);
-  type.set_length(OB_MAX_DATABASE_NAME_LENGTH);
+  type.set_sysconst_varchar(OB_MAX_DATABASE_NAME_LENGTH);
   return OB_SUCCESS;
 }
 

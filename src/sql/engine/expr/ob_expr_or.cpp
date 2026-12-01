@@ -40,9 +40,7 @@ int ObExprOr::calc_result_typeN(ObExprResType &type,
   UNUSED(param_num);
   int ret = OB_SUCCESS;
   //just keep enumset as origin
-  type.set_int32();
-  type.set_precision(DEFAULT_PRECISION_FOR_BOOL);
-  type.set_scale(DEFAULT_SCALE_FOR_INTEGER);
+  type.set_int32_bool();
   return ret;
 }
 

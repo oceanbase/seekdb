@@ -163,7 +163,7 @@ int ObExprToType::calc_result_type_for_column(ObExprResType &type,
       type.set_collation_level(CS_LEVEL_NUMERIC);
     }
 
-    type.set_accuracy(ObAccuracy::MAX_ACCURACY2[0][expect_type_]);
+    type.set_accuracy(ObAccuracy::MAX_ACCURACY[expect_type_]);
 
     if (ob_is_enumset_tc(type1.get_type())) {
       // There is no need to check whether it is enumset with subschema
@@ -178,8 +178,6 @@ int ObExprToType::calc_result_type_for_column(ObExprResType &type,
   }
   return ret;
 }
-
-OB_SERIALIZE_MEMBER((ObExprToType, ObFuncExprOperator), expect_type_, cast_mode_);
 
 int ObExprToType::cg_expr(ObExprCGCtx &expr_cg_ctx, const ObRawExpr &raw_expr,
                        ObExpr &rt_expr) const

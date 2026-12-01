@@ -37,9 +37,6 @@ public:
                                   ObEvalCtx &ctx,
                                   const ObBitVector &skip,
                                   const int64_t batch_size);
-  // for nvl2()
-  static int calc_nvl_expr2(const ObExpr &expr, ObEvalCtx &ctx,
-                            ObDatum &res_datum);
 };
 
 class ObExprNvl: public ObFuncExprOperator

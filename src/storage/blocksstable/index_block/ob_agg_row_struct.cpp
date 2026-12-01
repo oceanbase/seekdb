@@ -405,7 +405,6 @@ int ObAggRowReader::read_cell(
   col_len = 0;
   int64_t cell_type_bitmap_val = 0;
   int64_t tar_mask = 1L << type;
-  int64_t cell_size = 0;
   const int64_t bitmap_arr_size = 2 * header_->bitmap_size_;
   if (OB_UNLIKELY(buf_size < bitmap_arr_size)) {
     ret = OB_ERR_UNEXPECTED;

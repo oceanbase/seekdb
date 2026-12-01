@@ -21,11 +21,8 @@
 #include "common/datum/ob_datum.h"  // ObDatum complete type(do not rely on the preceding include chain)
 #include "common/object/ob_obj_type.h"
 #include "lib/charset/ob_charset.h"
+#include "share/datum/ob_datum_func_serialization.h"
 #include "share/vector/ob_bit_vector.h"
-namespace oceanbase { namespace sql {
-struct ObSerializeFuncTag;
-typedef void (*serializable_function)(ObSerializeFuncTag &);
-} }
 
 namespace oceanbase {
 namespace common {

@@ -183,6 +183,29 @@ int ObSqlTransControl::implicit_end_trans(ObExecContext &exec_ctx,
                    reset_trans_variable);
 }
 
+int ObSqlTransControl::implicit_end_trans_if_active(
+    ObSQLSessionInfo &session_info, ObExecContext &ctx, bool is_rollback, bool can_async)
+{
+  int ret = OB_SUCCESS;
+  bool is_async = false;
+  if (session_info.is_in_transaction()) {
+    is_async = !is_rollback && ctx.is_end_trans_async() && can_async;
+    if (!is_async) {
+      if (OB_FAIL(ObSqlTransControl::implicit_end_trans(ctx, is_rollback))) {
+      }
+    } else {
+      ObEndTransAsyncCallback &callback = session_info.get_end_trans_cb();
+      if (OB_FAIL(ObSqlTransControl::implicit_end_trans(ctx, is_rollback, &callback))) {
+      }
+      ctx.get_trans_state().set_end_trans_executed(OB_SUCCESS == ret);
+    }
+  } else {
+    ObSqlTransControl::reset_session_tx_state(&session_info, true);
+    ctx.set_need_disconnect(false);
+  }
+  return ret;
+}
+
 int ObSqlTransControl::explicit_end_trans(ObExecContext &exec_ctx, const bool is_rollback, const ObString hint)
 {
   ObSQLSessionInfo *session = exec_ctx.get_my_session();
@@ -534,9 +557,6 @@ int ObSqlTransControl::start_stmt(ObExecContext &exec_ctx)
   if (OB_SUCC(ret)) {
     ObAuditRecordData &audit_record = session->get_raw_audit_record();
     ObTxReadSnapshot &snapshot = das_ctx.get_snapshot();
-#ifdef ENABLE_DEBUG_LOG
-    (void)snapshot.format_source_for_display(audit_record.snapshot_source_, sizeof(audit_record.snapshot_source_));
-#endif
     audit_record.snapshot_ = {
       .version_ = snapshot.core_.version_,
       .tx_id_ = snapshot.core_.tx_id_.get_id(),
@@ -691,22 +711,6 @@ int ObSqlTransControl::stmt_setup_snapshot_(ObSQLSessionInfo *session,
     }
     if (OB_FAIL(ret)) {
     }
-  }
-  return ret;
-}
-
-int ObSqlTransControl::stmt_refresh_snapshot(ObExecContext &exec_ctx) {
-  int ret = OB_SUCCESS;
-  ObSQLSessionInfo *session = GET_MY_SESSION(exec_ctx);
-  ObDASCtx &das_ctx = DAS_CTX(exec_ctx);
-  ObPhysicalPlanCtx *plan_ctx = GET_PHY_PLAN_CTX(exec_ctx);
-  const ObPhysicalPlan *plan = plan_ctx->get_phy_plan();
-  data_plane::ObITransactionService *txs = NULL;
-  if (sql::stmt::T_INSERT == plan->get_stmt_type()) {
-    // INSERT statements do not see the evaluated results of before statement triggers,
-    // so there is no need to refresh the snapshot.
-  } else if (OB_FAIL(get_tx_service(session, txs))) {
-  } else if (OB_FAIL(stmt_setup_snapshot_(session, das_ctx, plan, plan_ctx, txs, exec_ctx))) {
   }
   return ret;
 }

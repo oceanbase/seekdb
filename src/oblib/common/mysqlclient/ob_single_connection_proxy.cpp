@@ -61,13 +61,7 @@ int ObSingleConnectionProxy::acquire_connection(
     ObISQLConnectionGuard &conn,
     const int32_t group_id)
 {
-  int ret = OB_SUCCESS;
-  if (OB_ISNULL(sql_client_)) {
-    ret = OB_NOT_INIT;
-  } else {
-    ret = sql_client_->acquire_connection(conn, group_id);
-  }
-  return ret;
+  return acquire_connection_from(sql_client_, conn, group_id);
 }
 
 int ObSingleConnectionProxy::read(ReadResult &res, const char *sql, const int32_t group_id)

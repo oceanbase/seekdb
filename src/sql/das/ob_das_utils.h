@@ -30,6 +30,7 @@ namespace sql
 class ObDASUtils
 {
 public:
+  static int attach_related_scan_tasks(ObDASScanOp &target_op, ObDASBaseRtDef *attach_rtdef);
   static int find_tablet_access(const ObTabletID &tablet_id,
                                   DASRuntimeTableAccess &table_access,
                                   DASRuntimeTabletAccess *&tablet_access);

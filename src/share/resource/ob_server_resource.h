@@ -78,11 +78,7 @@ public:
   void reset();
   void reset_all_invalid();
 
-  // Fill unspecified values in requested and validate the resulting server limits.
-  int init_and_check_valid(const ObServerResource &requested);
 
-  // Apply specified values from requested. On failure this object is unchanged.
-  int update_and_check_valid(const ObServerResource &requested);
 
   bool is_valid() const;
   bool is_valid_for_server() const;
@@ -137,8 +133,6 @@ public:
     return is_net_bandwidth_weight_valid();
   }
 
-  bool has_expanded_resource_than(const ObServerResource &other) const;
-  bool has_shrunk_resource_than(const ObServerResource &other) const;
 
   // Materialize the server defaults from process configuration and log storage.
   int generate_default(const int64_t log_disk_size);

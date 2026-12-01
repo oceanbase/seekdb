@@ -140,7 +140,6 @@ public:
   // wash memblock from cache synchronously
   virtual int sync_wash_mbs(const int64_t wash_size,
                             lib::ObICacheWasher::ObCacheMemBlock *&wash_blocks);
-  int get_cache_name(const int64_t cache_id, char *cache_name);
   OB_INLINE int64_t get_bucket_num() const { return map_.get_bucket_num(); }
   int64_t get_managed_used() const
   {

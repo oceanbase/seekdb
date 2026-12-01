@@ -45,10 +45,6 @@ public:
   int transform_aggr_win_to_common_expr(ObSelectStmt *select_stmt,
                                         ObRawExpr *expr,
                                         ObRawExpr *&new_expr);
-  int get_param_value(const ObDMLStmt *stmt,
-                      ObRawExpr *param,
-                      bool &is_valid,
-                      int64_t &value);
 
   int check_stmt_win_can_be_removed(ObSelectStmt *select_stmt,
                                     ObWinFunRawExpr *win_expr,

@@ -612,33 +612,6 @@ int ObExternalFileFormat::load_from_string(const ObString &str, ObIAllocator &al
   return ret;
 }
 
-int ObExternalFileFormat::mock_gen_column_def(
-    const share::schema::ObColumnSchemaV2 &column,
-    ObIAllocator &allocator,
-    ObString &def)
-{
-  int ret = OB_SUCCESS;
-  ObSqlString temp_str;
-  switch (format_type_) {
-    case CSV_FORMAT: {
-      uint64_t file_column_idx = column.get_column_id() - OB_APP_MIN_COLUMN_ID + 1;
-      if (OB_FAIL(temp_str.append_fmt("%s%" PRIu64 "", N_EXTERNAL_FILE_COLUMN_PREFIX, file_column_idx))) {
-      }
-      break;
-    }
-    default: {
-      ret = OB_ERR_UNEXPECTED;
-    }
-
-  }
-  if (OB_SUCC(ret)) {
-    if (OB_FAIL(ob_write_string(allocator, temp_str.string(), def))) {
-     }
-  }
-
-  return ret;
-}
-
 int ObExternalFileFormat::StringData::store_str(const ObString &str)
 {
   return ob_write_string(allocator_, str, str_);

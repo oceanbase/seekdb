@@ -20,7 +20,6 @@
 #include <inttypes.h>
 #include "lib/utility/ob_printf.h"
 #include "lib/alloc/alloc_func.h"
-#include "dirent.h"
 #ifndef __EMSCRIPTEN__
 #include "rust/crypto.h"
 #include <limits>
@@ -44,7 +43,7 @@
 #include <process.h>
 #endif
 #include "lib/utility/ob_platform_utils.h"  // Platform compatibility layer
-#include "lib/file/file_directory_utils.h"
+#include "lib/file/path_operations.h"
 #include "lib/string/ob_sql_string.h"
 
 namespace oceanbase
@@ -934,7 +933,7 @@ int get_ethernet_speed(const ObString &devname, int64_t &speed)
     _OB_LOG(WARN, "empty devname");
   } else {
     IGNORE_RETURN snprintf(path, sizeof(path), "/sys/class/net/%.*s", devname.length(), devname.ptr());
-    if (OB_SUCCESS != (ret = FileDirectoryUtils::is_exists(path, exist)) || !exist) {
+    if (OB_SUCCESS != (ret = path_operations::is_exists(path, exist)) || !exist) {
       if (dev_file_exist) {
       _OB_LOG(WARN, "path %s not exist", path);
        dev_file_exist = 0;
@@ -949,7 +948,7 @@ int get_ethernet_speed(const ObString &devname, int64_t &speed)
     ObString str;
     IGNORE_RETURN snprintf(path, sizeof(path), "/sys/class/net/%.*s/bonding/",
                            devname.length(), devname.ptr());
-    if (OB_SUCCESS != (ret = FileDirectoryUtils::is_exists(path, exist))) {
+    if (OB_SUCCESS != (ret = path_operations::is_exists(path, exist))) {
     } else if (exist) {
       IGNORE_RETURN snprintf(path, sizeof(path), "/sys/class/net/%.*s/bonding/slaves",
                              devname.length(), devname.ptr());
@@ -1962,18 +1961,6 @@ int ObInOutBandwidthThrottle::get_rate(int64_t &rate)
   return ret;
 }
 
-int ObInOutBandwidthThrottle::limit_in_and_sleep(
-    const int64_t bytes, const int64_t last_active_time, const int64_t max_idle_time)
-{
-  int ret = OB_SUCCESS;
-  int64_t sleep_us = 0;
-
-  if (OB_FAIL(in_throttle_.limit_and_sleep(bytes, last_active_time, max_idle_time, sleep_us))) {
-  }
-
-  return ret;
-}
-
 int ObInOutBandwidthThrottle::limit_out_and_sleep(
     const int64_t bytes, const int64_t last_active_time, const int64_t max_idle_time, int64_t *need_sleep_us)
 {
@@ -2066,22 +2053,6 @@ int long_to_str10(int64_t val,char *dst, const int64_t buf_len, const bool is_si
     if (*(dst + length) != 0) {
       ret = OB_SIZE_OVERFLOW;
     }
-  }
-  return ret;
-}
-
-////////////////////////////////////////////////////////////////////////////////////////////////////
-
-bool ez2ob_addr(ObAddr &addr, easy_addr_t& ez)
-{
-  bool ret = false;
-  addr.reset();
-  if (AF_INET == ez.family && !(ret = addr.set_ipv4_addr(ntohl(ez.u.addr), ntohs(ez.port)))) {
-    LIB_LOG(WARN, "fail to set ipv4 addr", K(addr));
-  } else if (AF_INET6 == ez.family && !(ret = addr.set_ipv6_addr(ez.u.addr6, ntohs(ez.port)))) {
-    LIB_LOG(WARN, "fail to set ipv6 addr", K(addr));
-  } else if (AF_UNIX == ez.family && !(ret = addr.set_unix_addr(ez.u.unix_path))) {
-    LIB_LOG(WARN, "fail to set unix addr", K(addr));
   }
   return ret;
 }

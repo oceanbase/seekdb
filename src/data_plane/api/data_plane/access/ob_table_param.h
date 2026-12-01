@@ -65,7 +65,6 @@ private:
   ColumnHashMap &operator=(const ColumnHashMap &other);
 private:
   bool is_inited() const { return is_inited_; }
-  int find_node(const uint64_t key, HashNode *head, HashNode *&node) const;
 public:
   common::ObIAllocator &allocator_;
   int64_t bucket_num_;

@@ -75,9 +75,6 @@ public:
   ObSnapshotTableProxy() : lock_(ObLatchIds::DEFAULT_MUTEX), last_event_ts_(0) {}
   virtual ~ObSnapshotTableProxy() {}
 
-  int add_snapshot(
-      common::ObMySQLTransaction &trans,
-      const share::ObSnapshotInfo &snapshot);
 
   int batch_add_snapshot(
       common::ObMySQLTransaction &trans,
@@ -87,8 +84,6 @@ public:
       const char *comment,
       const common::ObIArray<ObTabletID> &tablet_id_array);
 
-  int remove_snapshot(common::ObISQLClient &proxy,
-                      const ObSnapshotInfo &info);
   int batch_remove_snapshots(common::ObISQLClient &proxy,
                              share::ObSnapShotType snapshot_type,
                              const int64_t schema_version,
@@ -106,9 +101,6 @@ public:
 
   int get_max_snapshot_info(common::ObISQLClient &proxy,
                             ObSnapshotInfo &snapshot_info);
-  int check_snapshot_exist(common::ObISQLClient &proxy,
-                           const share::ObSnapShotType snapshot_type,
-                           bool &is_exist);
 private:
   int gen_event_ts(int64_t &event_ts);
   int check_snapshot_valid(const SCN &snapshot_gc_scn,

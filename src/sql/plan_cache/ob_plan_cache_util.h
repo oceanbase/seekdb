@@ -17,6 +17,7 @@
 #ifndef OCEANBASE_SQL_PLAN_CACHE_OB_PLAN_CACHE_UTIL_
 #define OCEANBASE_SQL_PLAN_CACHE_OB_PLAN_CACHE_UTIL_
 
+#include "lib/atomic/ob_atomic.h"
 #include "lib/container/ob_iarray.h"
 #include "lib/container/ob_se_array.h"
 #include "lib/hash_func/murmur_hash.h"
@@ -25,9 +26,11 @@
 #include "lib/string/ob_string.h"
 #include "lib/utility/ob_print_utils.h"
 #include "common/object/ob_object.h"
+#include "data_plane/access/ob_tablet_scan.h"
 #include "sql/ob_sql_define.h"
 #include "sql/ob_sql_utils.h"
-#include "sql/parser/parse_node.h"
+#include "sql/syntax.h"
+#include "sql/plan_cache/literal_token.h"
 #include "sql/plan_cache/ob_pre_calc_expr_handler.h"
 #include "sql/das/ob_das_define.h"
 #include "lib/utility/serialization.h"
@@ -59,6 +62,14 @@ class ObPlanCacheCtx;
 class DASRelatedTabletMap;
 
 typedef uint64_t ObCacheObjID;
+
+inline int lift_cached_runtime_schema_version(int64_t &cached_version, const int64_t new_version)
+{
+  if (new_version > cached_version) {
+    ATOMIC_STORE(&cached_version, new_version);
+  }
+  return common::OB_SUCCESS;
+}
 
 #define SERIALIZE_VERSION(arr, allocator, str)\
 do {                                      \
@@ -228,6 +239,9 @@ struct ObPCMemPctConf
   int64_t high_pct_;  // eviction high water mark percentage of plan cache memory limit
   int64_t low_pct_; // eviction low water level percentage of plan cache memory upper limit
 
+  int load_from_global_variables(common::ObIAllocator &alloc);
+  void apply_to(int64_t &mem_limit_pct, int64_t &mem_high_pct, int64_t &mem_low_pct) const;
+
   ObPCMemPctConf() : limit_pct_(common::OB_PLAN_CACHE_PERCENTAGE),
                      high_pct_(common::OB_PLAN_CACHE_EVICT_HIGH_PERCENTAGE),
                      low_pct_(common::OB_PLAN_CACHE_EVICT_LOW_PERCENTAGE)
@@ -246,13 +260,12 @@ enum ParamProperty
 
 struct ObPCParam
 {
-  ParseNode *node_;
-  ParamProperty flag_;
+  const LiteralToken *literal_ = nullptr;
+  int64_t source_offset_ = 0;
+  int64_t sql_position_ = 0;
+  ParamProperty flag_ = INVALID_PARAM;
 
-  ObPCParam() : node_(NULL), flag_(INVALID_PARAM)
-  {
-  }
-  TO_STRING_KV(KP_(node), K_(flag));
+  TO_STRING_KV(KP_(literal), K_(source_offset), K_(sql_position), K_(flag));
 };
 
 struct ObPCParseInfo
@@ -428,14 +441,7 @@ struct ObTableScanStat
   int64_t block_cache_miss_cnt_;
   void reset_cache_stat()
   {
-    bf_filter_cnt_ = 0;
-    bf_access_cnt_ = 0;
-    fuse_row_cache_hit_cnt_ = 0;
-    fuse_row_cache_miss_cnt_ = 0;
-    row_cache_hit_cnt_ = 0;
-    row_cache_miss_cnt_ = 0;
-    block_cache_hit_cnt_ = 0;
-    block_cache_miss_cnt_ = 0;
+    common::reset_table_scan_cache_stats(*this);
   }
   TO_STRING_KV(K_(query_range_row_count),
                K_(indexback_row_count),
@@ -457,8 +463,6 @@ struct ObTableRowCount
   ObTableRowCount() : op_id_(OB_INVALID_ID), row_count_(0) {}
   ObTableRowCount(int64_t op_id, int64_t row_count) : op_id_(op_id), row_count_(row_count) {}
   TO_STRING_KV(K_(op_id), K_(row_count));
-
-  OB_UNIS_VERSION(1);
 };
 
 struct ObVecIndexExecCtx {
@@ -972,7 +976,6 @@ public:
     is_strict_defensive_check_(true),
     px_join_skew_minfreq_(30),
     enable_spf_batch_rescan_(false),
-    enable_distributed_das_scan_(false),
     enable_das_batch_rescan_flag_(0),
     enable_var_assign_use_das_(false),
     enable_das_keep_order_(false),
@@ -983,7 +986,6 @@ public:
     hash_rollup_policy_(0),
     ndv_runtime_bloom_filter_size_(false),
     enable_topn_runtime_filter_(false),
-    enable_px_task_rebalance_(false),
     min_const_integer_precision_(1),
     cluster_config_version_(-1),
     runtime_config_version_(-1)
@@ -1023,7 +1025,6 @@ public:
   bool is_strict_defensive_check_;
   int8_t px_join_skew_minfreq_;
   bool enable_spf_batch_rescan_;
-  bool enable_distributed_das_scan_;
   int64_t enable_das_batch_rescan_flag_;
   bool enable_var_assign_use_das_;
   bool enable_das_keep_order_;
@@ -1034,7 +1035,6 @@ public:
   int hash_rollup_policy_;
   bool ndv_runtime_bloom_filter_size_;
   bool enable_topn_runtime_filter_;
-  bool enable_px_task_rebalance_;
   int8_t min_const_integer_precision_;
 
 private:

@@ -60,16 +60,6 @@ struct ObGeoWkbHeader
                K_(type));
 };
 
-enum class ObGeoRelationType
-{
-  T_INVALID = 0,
-  T_COVERS = 1,
-  T_COVEREDBY = 2,
-  T_INTERSECTS = 3,
-  T_DWITHIN = 4,
-  T_DFULLYWITHIN = 5
-};
-
 // Predicates supported by the point/polygon short-circuit. SQL expression
 // tags are deliberately translated at the caller instead of leaking parser
 // vocabulary into the Share Geo interface.
@@ -111,11 +101,13 @@ public:
   // NOTE: ensure data is readble/writable before use
   template<typename T>
   static T read(const char* data, ObGeoWkbByteOrder bo = ObGeoWkbByteOrder::LittleEndian);
-  static double read_double(const char* data, ObGeoWkbByteOrder bo = ObGeoWkbByteOrder::LittleEndian);
 
   template<typename T>
   static void write(char* data, T val, ObGeoWkbByteOrder bo = ObGeoWkbByteOrder::LittleEndian);
 };
+
+template <>
+double ObGeoWkbByteOrderUtil::read<double>(const char *data, ObGeoWkbByteOrder bo);
 
 class ObWkbBuffer
 {

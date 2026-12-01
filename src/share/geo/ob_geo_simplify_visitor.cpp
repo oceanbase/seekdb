@@ -277,23 +277,7 @@ int ObGeoSimplifyVisitor::visit(ObCartesianMultipolygon *geo)
 
 int ObGeoSimplifyVisitor::visit(ObCartesianGeometrycollection *geo)
 {
-  int ret = OB_SUCCESS;
-  int32_t valid_geo = 0;
-  for (int32_t i = 0; i < geo->size() && OB_SUCC(ret); i++) {
-    if (OB_FAIL((*geo)[i].do_visit(*this))) {
-    } else if (!(*geo)[i].is_empty()) {
-      if (valid_geo != i) {
-        (*geo)[valid_geo] = (*geo)[i];
-      }
-      ++valid_geo;
-    }
-  }
-  if (valid_geo) {
-    geo->resize(valid_geo);
-  } else {
-    geo->clear();
-  }
-  return ret;
+  return ObGeoTreeVisitorImplement::visit_and_compact_collection(*geo, *this);
 }
 
 int ObGeoSimplifyVisitor::finish(ObGeometry *geo)

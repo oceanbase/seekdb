@@ -61,16 +61,11 @@ int ObRootBlockInfo::serialize(char *buf, const int64_t buf_len, int64_t &pos) c
   } else if (OB_UNLIKELY(ObMicroBlockData::DDL_BLOCK_TREE == block_data_.type_)) {
     ret = OB_ERR_UNEXPECTED;
   } else {
-    int64_t tmp_pos = 0;
     const int64_t len = get_serialize_size_();
     OB_UNIS_ENCODE(ROOT_BLOCK_INFO_VERSION);
     OB_UNIS_ENCODE(len);
-    if (OB_FAIL(ret)) {
-    } else if (OB_FAIL(serialize_(buf + pos, buf_len, tmp_pos))) {
-    } else if (OB_UNLIKELY(len != tmp_pos)) {
-      ret = OB_ERR_UNEXPECTED;
-    } else {
-      pos += tmp_pos;
+    if (OB_SUCC(ret)) {
+      ret = serialize_sstable_meta_payload(buf, buf_len, pos, len, *this, &ObRootBlockInfo::serialize_);
     }
   }
   return ret;
@@ -249,13 +244,13 @@ int ObRootBlockInfo::read_block_data(
     blocksstable::ObStorageObjectReadInfo read_info;
 
     read_info.io_desc_.set_mode(ObIOMode::READ);
-    read_info.io_desc_.set_wait_event(ObWaitEventIds::DB_FILE_DATA_READ);
     read_info.io_timeout_ms_ = config::_data_storage_io_timeout() / 1000L;
-    read_info.buf_ = buf;
     
     read_info.io_desc_.set_sys_module_id(ObIOModule::ROOT_BLOCK_IO);
     if (OB_FAIL(addr.get_block_addr(read_info.macro_block_id_, read_info.offset_, read_info.size_))) {
     } else if (OB_FAIL(ObObjectManager::read_object(read_info, handle))) {
+    } else {
+      MEMCPY(buf, handle.get_buffer(), handle.get_data_size());
     }
   }
   return ret;
@@ -653,16 +648,11 @@ int ObSSTableMacroInfo::serialize(char *buf, const int64_t buf_len, int64_t &pos
   if (OB_ISNULL(buf) || OB_UNLIKELY(buf_len <= 0)) {
     ret = OB_INVALID_ARGUMENT;
   } else {
-    int64_t tmp_pos = 0;
     const int64_t len = get_serialize_size_();
     OB_UNIS_ENCODE(MACRO_INFO_VERSION);
     OB_UNIS_ENCODE(len);
-    if (OB_FAIL(ret)) {
-    } else if (OB_FAIL(serialize_(buf + pos, buf_len, tmp_pos))) {
-    } else if (OB_UNLIKELY(len != tmp_pos)) {
-      ret = OB_ERR_UNEXPECTED;
-    } else {
-      pos += tmp_pos;
+    if (OB_SUCC(ret)) {
+      ret = serialize_sstable_meta_payload(buf, buf_len, pos, len, *this, &ObSSTableMacroInfo::serialize_);
     }
   }
   return ret;

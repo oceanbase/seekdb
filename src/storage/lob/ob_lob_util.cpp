@@ -435,7 +435,6 @@ OB_DEF_DESERIALIZE(ObLobPartialData)
   OB_UNIS_DECODE(index_count);
   for (int32_t i = 0; OB_SUCC(ret) && i < index_count; ++i) {
     ObLobChunkIndex idx;
-    int32_t data_idx = 0;
     if (OB_FAIL(idx.deserialize(buf, data_len, pos))) {
     } else if (OB_FAIL(push_chunk_index(idx))) {
     }

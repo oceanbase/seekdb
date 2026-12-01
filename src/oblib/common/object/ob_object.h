@@ -393,9 +393,9 @@ public:
     cs_type_ = (cs_type & 0xFF);
     cs_level_ = (cs_level_ & 0xF) | ((cs_type & 0xF00) >> 4);
   }
-  OB_INLINE ObCollationType get_collation_type() {
-    return (is_collection_sql_type() || is_decimal_int()) ? CS_TYPE_BINARY:
-              static_cast<ObCollationType>((uint16_t)cs_type_ | (((uint16_t)cs_level_ & 0xF0) << 4));
+  OB_INLINE ObCollationType get_collation_type()
+  {
+    return static_cast<const ObObjMeta &>(*this).get_collation_type();
   }
 
   OB_INLINE void set_default_collation_type() { set_collation_type(ObCharset::get_default_collation(ObCharset::get_default_charset())); }
@@ -999,7 +999,6 @@ public:
   int set_table_info(const uint64_t &table_id, const uint32_t &column_idx);
   int set_payload_data(const ObString& payload);
   int set_payload_data(const ObLobCommon *lob_comm, const ObString& payload);
-  int set_tx_info(const ObMemLobTxInfo &tx_info);
   int set_location_info(const ObMemLobLocationInfo &location_info);
 
   // interfaces for read
@@ -1015,7 +1014,6 @@ public:
   int get_tx_info(ObMemLobTxInfo *&tx_info) const;
   int get_location_info(ObMemLobLocationInfo *&location_info) const;
   int get_read_snapshot_data(ObString &data) const;
-  int get_real_locator_len(int64_t &real_len) const;
   int get_chunk_size(int64_t &chunk_size) const;
 
   bool is_empty_lob() const;
@@ -3105,14 +3103,6 @@ inline int ObObj::get_print_string(ObString &v) const
 
 inline int ObObj::get_varchar(ObString &v) const
 {
-  //int ret = OB_OBJ_TYPE_ERROR;
-  //if (meta_.is_varchar()) {
-  //  v.assign_ptr(v_.string_, val_len_);
-  //  ret = OB_SUCCESS;
-  //}
-  //return ret;
-  //
-  ////// todo  distinguish varchar and varbinary ;
   return get_string(v);
 }
 
@@ -3842,11 +3832,6 @@ typedef int (*ob_obj_value_deserialize)(ObObj &obj, const char* buf, const int64
 typedef int64_t (*ob_obj_value_get_serialize_size)(const ObObj &obj);
 typedef uint64_t (*ob_obj_crc64_v3)(const ObObj &obj, const uint64_t hash);
 
-class ObObjUtil
-{
-public:
-};
-
 class ObHexEscapeSqlStr
 {
 public:
@@ -3880,9 +3865,6 @@ class ObObjUDTUtil
 // basically, obj meta is store in subschema map
 // only value needs serialize into a continuous sql udt buffer
 public:
-  static int ob_udt_obj_value_serialize(const ObObj &obj, char* buf, const int64_t buf_len, int64_t& pos);
-  static int ob_udt_obj_value_deserialize(ObObj &obj, const char* buf, const int64_t data_len, int64_t& pos);
-  static int ob_udt_obj_value_get_serialize_size(const ObObj &obj, int64_t &value_len);
 
   static bool ob_is_supported_sql_udt(const uint64_t udt_id)
   { // only GIS-related SQL UDTs are supported currently

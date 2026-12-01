@@ -861,6 +861,27 @@ enum ObRecordHeaderVersion
   RECORD_HEADER_VERSION_V3 = 3
 };
 
+int check_block_payload_checksum(
+    const char *buf, const int64_t len, const int64_t data_zlength,
+    const int64_t data_length, const int64_t stored_checksum);
+
+template <typename Header>
+int deserialize_and_check_block_record(
+    const char *ptr, const int64_t size, const int16_t magic,
+    const char *&payload_ptr, int64_t &payload_size)
+{
+  int ret = OB_SUCCESS;
+  Header header;
+  int64_t pos = 0;
+  if (NULL == ptr || size < 0 || magic < 0) {
+    ret = OB_INVALID_ARGUMENT;
+  } else if (OB_FAIL(header.deserialize(ptr, size, pos))) {
+  } else if (OB_FAIL(header.check_and_get_record(ptr, size, magic, payload_ptr, payload_size))) {
+  }
+
+  return ret;
+}
+
 struct ObRecordHeaderV3
 {
 public:

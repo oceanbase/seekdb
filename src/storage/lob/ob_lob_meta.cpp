@@ -702,7 +702,6 @@ int ObLobMetaWriteIter::try_update_last_info(
   int ret = OB_SUCCESS;
   row.old_info_ = last_info_;
   row.is_update_ = false;
-  bool is_fill_full = false;
   if (last_info_.seq_id_.ptr() != nullptr) {
     if (last_info_.byte_len_ > 0 && last_info_.byte_len_ < piece_block_size_) {
       int64_t by_len = 0;

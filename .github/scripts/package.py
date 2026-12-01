@@ -51,19 +51,18 @@ def matrix():
         for baseline in (("2.17", "2.28") if glibc == "both" else (glibc,)):
             targets.append(dict(id="linux-" + arch + "-glibc" + baseline, os="linux", arch=arch,
                                 platform="linux-" + arch, runner=runner, glibc=baseline,
-                                profile="el7" if baseline == "2.17" else "el8",
                                 conda_spec=CONFIG["linux_sysroots"][arch][baseline]["spec"],
                                 micromamba=CONFIG["micromamba"]))
     targets += [
-        dict(id="macos15-arm64", platform="macos-arm64", os="macos", arch="arm64", runner="macos-15", glibc="", profile=""),
-        dict(id="windows-x86_64-md", platform="windows-x86_64", os="windows", arch="x86_64", runner="windows-2022", glibc="", profile=""),
-        dict(id="android-arm64-api26", platform="android-arm64", os="android", arch="aarch64", runner="ubuntu-24.04", glibc="", profile=""),
+        dict(id="macos15-arm64", platform="macos-arm64", os="macos", arch="arm64", runner="macos-15", glibc=""),
+        dict(id="windows-x86_64-md", platform="windows-x86_64", os="windows", arch="x86_64", runner="windows-2022", glibc=""),
+        dict(id="android-arm64-api26", platform="android-arm64", os="android", arch="aarch64", runner="ubuntu-24.04", glibc=""),
     ]
     for sdk, platform, variant in (("iphoneos", "ios-arm64", ""),
                                    ("iphonesimulator", "ios-simulator-arm64", "-simulator")):
         targets.append(dict(id="ios" + CONFIG["ios_minimum_os"] + variant + "-arm64",
                             platform=platform, os="ios", arch="arm64", runner="macos-15",
-                            glibc="", profile="", sdk=sdk))
+                            glibc="", sdk=sdk))
     targets = [target for target in targets if selected == "all" or target["platform"] == selected
                or (selected == "ios" and target["os"] == "ios")]
     if not targets:
@@ -110,21 +109,10 @@ def matrix():
 def environment():
     CACHE.mkdir(parents=True, exist_ok=True)
     target = os.environ["PACKAGE_OS"]
-    arch = os.environ["PACKAGE_ARCH"]
-    if target == "linux":
-        profiles = ["oceanbase.%s.%s.deps" % (os.environ["LINUX_PROFILE"], arch)]
-    elif target == "ios":
-        profiles = ["oceanbase.ios-host.arm64.deps"]
-    elif target == "macos":
-        profiles = ["oceanbase.macos15.arm64.deps"]
-    elif target == "windows":
-        profiles = ["oceanbase.windows.x86_64.deps"]
-    else:
-        profiles = ["oceanbase.el9.x86_64.deps", "oceanbase.android.arm64.deps"]
     sdk = hashlib.sha256((ROOT / "deps/init/prepare.py").read_bytes())
     sdk.update((ROOT / "deps.lock.json").read_bytes())
-    for name in profiles:
-        sdk.update((ROOT / "deps/init" / name).read_bytes())
+    if target == "windows":
+        sdk.update((ROOT / "deps/init/oceanbase.windows.x86_64.deps").read_bytes())
     if target == "ios":
         developer = os.environ.get("DEVELOPER_DIR") or subprocess.check_output(
             ["xcode-select", "-p"], text=True).strip()
@@ -132,7 +120,6 @@ def environment():
         with Path(os.environ["GITHUB_ENV"]).open("a", encoding="utf-8") as stream:
             stream.write("DEVELOPER_DIR=" + developer + "\n")
             stream.write("IPHONEOS_DEPLOYMENT_TARGET=" + CONFIG["ios_minimum_os"] + "\n")
-        sdk.update((ROOT / "deps/init/ios/build.py").read_bytes())
         sdk.update(CONFIG["ios_minimum_os"].encode())
         sdk.update(os.environ["PACKAGE_APPLE_SDK"].encode())
         for command in (["xcodebuild", "-version"],
@@ -172,18 +159,11 @@ def initialize():
         import prepare
         simulator = os.environ["PACKAGE_APPLE_SDK"] == "iphonesimulator"
         prepare.prepare_rust("aarch64-apple-ios-sim" if simulator else "aarch64-apple-ios")
-        prepare.install(ROOT / "deps/init/oceanbase.ios-host.arm64.deps", ROOT / "deps/3rd", None)
-        # Build the base dependencies here; Bazel builds source_sdk with the
-        # engine below, using the CI downloader configuration and parallelism.
-        run([sys.executable, "deps/init/ios/build.py", "--reuse", "--jobs", build_jobs(),
-             "--deployment-target", CONFIG["ios_minimum_os"], *(["--simulator"] if simulator else [])])
         prepare.install_locked(ROOT / "deps.lock.json",
                                ROOT / "deps/prebuilt" / ("ios_simulator" if simulator else "ios"),
                                None, "iOSSimulator" if simulator else "iOSDevice", "arm64")
         return
     arguments = [sys.executable, "build.py", "init"]
-    if os.environ["PACKAGE_OS"] == "linux":
-        arguments += ["--linux-profile", os.environ["LINUX_PROFILE"]]
     if os.environ["PACKAGE_OS"] == "android":
         sdk = Path(os.environ["ANDROID_HOME"])
         manager = sdk / "cmdline-tools/latest/bin/sdkmanager"
@@ -257,7 +237,7 @@ def export():
             bundle, _ = binary_distribution.load(archives[0], Path(temporary) / "binary", os.environ["PACKAGE_VERSION"])
             run([bundle / "bin/seekdb", "--version"])
     if os.environ["PACKAGE_OS"] == "linux":
-        helper = ROOT / "deps/3rd/home/admin/oceanbase/bin/obshell"
+        helper = ROOT / "deps/prebuilt/native/bin/obshell"
         staged = CACHE / "obshell"
         staged.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(helper, staged / helper.name)

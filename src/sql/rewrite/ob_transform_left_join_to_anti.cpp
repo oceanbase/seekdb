@@ -150,7 +150,7 @@ int ObTransformLeftJoinToAnti::transform_left_join_to_anti_join(ObDMLStmt *&stmt
   } else if (OB_FAIL(ObTransformUtils::add_param_not_null_constraint(*ctx_, constraints))) {
   } else if (OB_FAIL(ObOptimizerUtil::remove_item(stmt->get_condition_exprs(),
                                                   target_exprs))) {
-  } else if (OB_FAIL(construct_trans_table_list(stmt, joined_table->right_table_, trans_tables))) {
+  } else if (OB_FAIL(ObTransformUtils::append_transform_table_group(stmt, joined_table->right_table_, trans_tables))) {
   } else if (is_root_table) {
     if (OB_FAIL(trans_stmt_to_anti(stmt, joined_table))) {
     } else {
@@ -554,29 +554,5 @@ int ObTransformLeftJoinToAnti::check_hint_valid(const ObDMLStmt &stmt,
   return ret;
 }
 
-int ObTransformLeftJoinToAnti::construct_trans_table_list(const ObDMLStmt *stmt,
-                                                          const TableItem *table,
-                                                          ObIArray<ObSEArray<TableItem *, 4>> &trans_tables)
-{
-  int ret = OB_SUCCESS;
-  ObSEArray<TableItem *, 4> trans_table;
-  if (OB_ISNULL(stmt) || OB_ISNULL(table)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (table->is_joined_table()) {
-    const JoinedTable *joined_table = static_cast<const JoinedTable *>(table);
-    for (int64_t i = 0; OB_SUCC(ret) && i <
-          joined_table->single_table_ids_.count(); ++i) {
-      TableItem *table = stmt->get_table_item_by_id(joined_table->single_table_ids_.at(i));
-      if (OB_ISNULL(table)) {
-        ret = OB_ERR_UNEXPECTED;
-      } else if (OB_FAIL(trans_table.push_back(table))) {
-      }
-    }
-  } else if (OB_FAIL(trans_table.push_back(const_cast<TableItem *>(table)))) {
-  }
-  if (OB_SUCC(ret) && OB_FAIL(trans_tables.push_back(trans_table))) {
-  }
-  return ret;
-}
 } //namespace sql
 } //namespace oceanbase

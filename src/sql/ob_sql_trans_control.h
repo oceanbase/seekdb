@@ -140,6 +140,8 @@ public:
                                 const bool is_rollback,
                                 ObEndTransAsyncCallback *callback = NULL,
                                 bool reset_trans_variable = true);
+  static int implicit_end_trans_if_active(ObSQLSessionInfo &session, ObExecContext &ctx,
+                                          bool is_rollback, bool can_async = false);
   static int end_trans(ObSQLSessionInfo *session,
                        bool &need_disconnect,
                        TransState &trans_state,
@@ -176,7 +178,6 @@ public:
                                  const ObPhysicalPlan *plan,
                                  ObExecContext &exec_ctx,
                                  bool &can_plain_insert);
-  static int stmt_refresh_snapshot(ObExecContext &ctx);
   static int set_fk_check_snapshot(ObExecContext &exec_ctx);
   static int stmt_setup_savepoint_(ObSQLSessionInfo *session,
                                    ObDASCtx &das_ctx,

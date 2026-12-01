@@ -18,6 +18,7 @@
 
 #include "rust/config.h"
 #include "sql/engine/aggregate/ob_hash_groupby_op.h"
+#include "sql/engine/ob_sql_workarea_allocator.h"
 #include "sql/engine/expr/ob_expr_estimate_ndv.h"
 #include "share/rc/ob_server_runtime.h"
 #include "sql/engine/px/ob_px_util.h"
@@ -76,13 +77,7 @@ DEF_TO_STRING(ObHashGroupBySpec)
 
 int ObHashGroupBySpec::add_group_expr(ObExpr *expr)
 {
-  int ret = OB_SUCCESS;
-  if (OB_ISNULL(expr)) {
-    ret = OB_INVALID_ARGUMENT;
-    OB_LOG(WARN, "invalid argument", K(ret));
-  } else if (OB_FAIL(group_exprs_.push_back(expr))) {
-  }
-  return ret;
+  return append_grouping_expr(group_exprs_, expr);
 }
 
 //When there is stored_row_ reserved_cells, use stored_row_'s reserved_cells_ for calc equal.
@@ -202,7 +197,7 @@ int ObHashGroupByOp::inner_open()
   ObMemAttr node_attr("GbyPMapBktNod");
   if (OB_FAIL(ObGroupByOp::inner_open())) {
   } else if (OB_FAIL(eval_ctx_.get_datum_access_ctx(datum_access_ctx_))) {
-  } else if (OB_FAIL(init_mem_context())) {
+  } else if (OB_FAIL(ObSqlMemMgrProcessor::init_work_area_context(mem_context_, ObModIds::OB_HASH_NODE_GROUP_ROWS))) {
   } else if (!local_group_rows_.is_inited()) {
     //create bucket
     int64_t est_group_cnt = MY_SPEC.est_group_cnt_;
@@ -401,19 +396,6 @@ int ObHashGroupByOp::inner_close()
   return ObGroupByOp::inner_close();
 }
 
-int ObHashGroupByOp::init_mem_context()
-{
-  int ret = OB_SUCCESS;
-  if (NULL == mem_context_) {
-    lib::ContextParam param;
-    param.set_mem_attr(ObModIds::OB_HASH_NODE_GROUP_ROWS,
-        ObCtxIds::WORK_AREA);
-    if (OB_FAIL(CURRENT_CONTEXT->CREATE_CONTEXT(mem_context_, param))) {
-    }
-  }
-  return ret;
-}
-
 void ObHashGroupByOp::destroy()
 {
   sql_mem_processor_.unregister_profile_if_necessary();
@@ -436,10 +418,7 @@ void ObHashGroupByOp::destroy()
   ObGroupByOp::destroy();
   distinct_data_set_.~ObHashPartInfrastructure();
   // Memory is released last, ObHashCtx depends on mem_context
-  if (NULL != mem_context_) {
-    DESTROY_CONTEXT(mem_context_);
-    mem_context_ = NULL;
-  }
+  lib::destroy_and_reset_context(mem_context_);
 }
 
 int ObHashGroupByOp::inner_switch_iterator()

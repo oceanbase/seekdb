@@ -69,7 +69,6 @@ public:
   { hash_value_ = inner_hash(); }
   ~ObTableLockOwnerID() { reset(); }
 public:
-  int get_ddl_owner_id(int64_t &id) const;
   int64_t id() const { return id_; }
   unsigned char type() const { return type_; }
   bool is_session_id_owner() const
@@ -91,9 +90,6 @@ public:
                                       const int64_t id);
   void set_default()
   { type_ = 0; id_ = 0; hash_value_ = inner_hash(); }
-  // check valid.
-  void convert_from_value_ignore_ret(const unsigned char owner_type,
-                                     const int64_t id);
   int convert_from_value(const ObLockOwnerType owner_type,
                          const int64_t id);
   int convert_from_session_id(const uint32_t sessid,

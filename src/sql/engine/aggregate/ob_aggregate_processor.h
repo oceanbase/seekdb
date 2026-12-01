@@ -794,7 +794,6 @@ public:
   inline common::ObIAllocator &get_aggr_alloc() { return aggr_alloc_; }
   
   int generate_group_row(GroupRow *&new_group_row, const int64_t group_id);
-  int fill_group_row(GroupRow *new_group_row, const int64_t group_id);
   int init_one_group(const int64_t group_id = 0, bool fill_pos = false);
   int init_group_rows(const int64_t num_group_col, bool is_empty = false);
   int rollup_process(const int64_t group_id,

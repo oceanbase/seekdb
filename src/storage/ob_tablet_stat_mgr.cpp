@@ -356,16 +356,6 @@ void ObTabletStream::refresh()
   past_buckets_.refresh(tablet_stat, has_retired_stat);
 }
 
-int ObTabletStream::get_all_tablet_stat(common::ObIArray<ObTabletStat> &tablet_stats) const
-{
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(get_bucket_tablet_stat(curr_buckets_, tablet_stats))) {
-  } else if (OB_FAIL(get_bucket_tablet_stat(latest_buckets_, tablet_stats))) {
-  } else if (OB_FAIL(get_bucket_tablet_stat(past_buckets_, tablet_stats))) {
-  }
-  return ret;
-}
-
 
 /************************************* ObTabletStreamPool *************************************/
 ObTabletStreamPool::ObTabletStreamPool()

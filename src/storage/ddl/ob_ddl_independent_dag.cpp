@@ -152,57 +152,6 @@ int ObDDLIndependentDag::get_tablet_context(const ObTabletID &tablet_id, ObDDLTa
   return ret;
 }
 
-int ObDDLIndependentDag::schedule_tablet_merge_task()
-{
-  int ret = OB_SUCCESS;
-  if (OB_UNLIKELY(!is_inited_)) {
-    ret = OB_NOT_INIT;
-  } else {
-    for (int64_t i = 0; OB_SUCC(ret) && i < tablet_ids_.count(); ++i) {
-      share::SCN mock_start_scn;
-      const ObTabletID &tablet_id = tablet_ids_.at(i);
-
-      ObDDLTabletContext *tablet_context = nullptr;
-
-      if (OB_FAIL(mock_start_scn.convert_for_tx(DDL_START_SCN_VAL))) {
-      } else if (OB_FAIL(get_tablet_context(tablet_id, tablet_context))) {
-      } 
-      /* create merge task for data tablet*/
-      ObDDLTabletMergeDagParamV2 merge_param;
-      ObDDLMergePrepareTask *ddl_merge_task = nullptr;
-      if (OB_FAIL(ret)) {
-      } else if (OB_FAIL(merge_param.init(true  /*for major*/,
-                                          false /* for lob*/,
-                                          false /* for replay*/,
-                                          mock_start_scn, 
-                                          direct_load_type_,
-                                          ddl_task_param_,
-                                          tablet_context))) {
-      } else if (OB_FAIL(create_task(nullptr /* parent task*/, ddl_merge_task, merge_param))) {
-      } else if (OB_FAIL(add_task(*ddl_merge_task))) {
-      }
-
-      /* create merge task for lob tablet*/
-      ObDDLTabletMergeDagParamV2 lob_merge_param;
-      ObDDLMergePrepareTask *lob_merge_task = nullptr;
-      if (OB_FAIL(ret)) {
-      } else if (!tablet_context->lob_meta_tablet_id_.is_valid()) {
-        /* skip */
-      } else if (OB_FAIL(lob_merge_param.init(true  /*for major*/,
-                                          true /* for lob*/,
-                                          false /* for replay*/,
-                                          mock_start_scn,
-                                          direct_load_type_,
-                                          ddl_task_param_,
-                                          tablet_context))) {
-      } else if (OB_FAIL(create_task(nullptr /* parent task*/, lob_merge_task, lob_merge_param))) {
-      } else if (OB_FAIL(add_task(*lob_merge_task))) {
-      }
-    }
-  }
-  return ret;
-}
-
 int ObDDLIndependentDag::add_scan_chunk(ObDDLChunk &ddl_chunk, const int64_t timeout_us)
 {
   int ret = OB_SUCCESS;
@@ -232,7 +181,6 @@ int ObDDLIndependentDag::add_scan_chunk(ObDDLChunk &ddl_chunk, const int64_t tim
       } else {
         end_chunk->set_end_chunk();
         if (OB_FAIL(push_chunk(ddl_slice, end_chunk))) {
-          int tmp_ret = OB_SUCCESS;
           // ignore ret
           (void)finish_chunk(end_chunk);
         }
@@ -395,16 +343,6 @@ void ObDDLIndependentDag::set_ret_code(const int ret_code)
   }
 }
 
-int ObDDLIndependentDag::generate_start_tasks(ObIArray<ObITask *> &start_tasks)
-{
-  int ret = OB_SUCCESS;
-  start_tasks.reset();
-  if (IS_NOT_INIT) {
-    ret = OB_NOT_INIT;
-  }
-  return ret;
-}
-
 int ObDDLIndependentDag::full_generate_write_macro_block_tasks(ObIArray<ObITask *> &write_macro_block_tasks, ObITask *next_task)
 {
   int ret = OB_SUCCESS;
@@ -488,46 +426,6 @@ int ObDDLIndependentDag::generate_write_macro_block_tasks(ObIArray<ObITask *> &w
   } else if (OB_UNLIKELY(use_tablet_mode())) {
     ret = OB_ERR_UNEXPECTED;
   } else if (OB_FAIL(full_generate_write_macro_block_tasks(write_macro_block_tasks, next_task))) {
-  }
-  return ret;
-}
-
-int ObDDLIndependentDag::generate_tablet_write_macro_block_tasks(
-    const ObTabletID &tablet_id,
-    ObIArray<share::ObITask *> &write_macro_block_tasks,
-    ObITask *next_task)
-{
-  int ret = OB_SUCCESS;
-  write_macro_block_tasks.reset();
-  ObDDLTabletContext *tablet_context = nullptr;
-  ObDDLTabletScanTask *scan_task = nullptr;
-  if (IS_NOT_INIT) {
-    ret = OB_NOT_INIT;
-  } else if (OB_UNLIKELY(!use_tablet_mode())) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(get_tablet_context(tablet_id, tablet_context))) {
-  } else if (OB_ISNULL(scan_task = tablet_context->scan_task_)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (FALSE_IT(tablet_context->scan_task_ = nullptr)) {
-  } else if (OB_FAIL(write_macro_block_tasks.push_back(scan_task))) {
-  } else {
-    // scan_task -> merge_tasks -> [next_task]
-    ObITask *data_merge_task = nullptr;
-    ObITask *lob_merge_task = nullptr;
-    // merge_task
-    if (OB_FAIL(init_tablet_merge_task(tablet_id, true/*for_major*/, data_merge_task, lob_merge_task))) {
-    } else if (OB_FAIL(write_macro_block_tasks.push_back(data_merge_task))) {
-    } else if (nullptr != lob_merge_task &&
-               OB_FAIL(write_macro_block_tasks.push_back(lob_merge_task))) {
-    }
-    // 依赖关系
-    else if (OB_FAIL(scan_task->add_child(*data_merge_task))) {
-    } else if (nullptr != next_task && OB_FAIL(data_merge_task->add_child(*next_task))) {
-    } else if (nullptr != lob_merge_task) {
-      if (OB_FAIL(scan_task->add_child(*lob_merge_task))) {
-      } else if (nullptr != next_task && OB_FAIL(lob_merge_task->add_child(*next_task))) {
-      }
-    }
   }
   return ret;
 }

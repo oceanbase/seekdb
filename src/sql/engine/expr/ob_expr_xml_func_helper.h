@@ -37,7 +37,6 @@ class ObEvalCtx;
 class ObXMLExprHelper final
 {
 public:
-  static int set_string_result(const ObExpr &expr, ObEvalCtx &ctx, ObDatum &res, ObString &res_str);
   // get xmltype str from input expr
   static int get_xmltype_from_expr(const ObExpr *expr,
                                    ObEvalCtx &ctx,

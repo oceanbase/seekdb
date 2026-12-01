@@ -976,11 +976,7 @@ int ObTransformOrExpansion::create_row_number_window_function(ObIArray<ObRawExpr
 
 int ObTransformOrExpansion::adjust_transform_types(uint64_t &transform_types)
 {
-  int ret = OB_SUCCESS;
-  if (cost_based_trans_tried_) {
-    transform_types &= (~(1 << transformer_type_));
-  }
-  return ret;
+  return disable_after_cost_based_attempt(transform_types);
 }
 
 int ObTransformOrExpansion::has_odd_function(const ObDMLStmt &stmt, bool &has)

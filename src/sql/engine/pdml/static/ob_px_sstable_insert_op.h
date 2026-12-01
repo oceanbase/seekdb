@@ -95,7 +95,6 @@ protected:
   int write_heap_slice_by_row();
   int write_ordered_slice_by_row();
   int complete_direct_insert_worker();
-  bool need_autoinc_by_row();
   int get_data_tablet_id(const ObTabletID &tablet_id, ObTabletID &data_tablet_id);
   int sync_tablet_doc_id(data_plane::ObIDirectInsertWriter *slice_writer);
   int init_table_autoinc_param(

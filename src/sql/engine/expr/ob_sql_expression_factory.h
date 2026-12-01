@@ -67,16 +67,6 @@ public:
     //nothing todo
     // All memory is allocated on alloc, and will be released by allocunified release
   }
-  //template<typename T>
-  //    void free(T *&sql_expression)
-  //    {
-  //      if (OB_ISNULL(sql_expression)) {
-  //      } else {
-  //        sql_expression->~ObSqlExpression();
-  //        alloc_.free(sql_expression);
-  //        sql_expression = NULL;
-  //      }
-  //    }
 private:
   DISALLOW_COPY_AND_ASSIGN(ObSqlExpressionFactory);
 private:

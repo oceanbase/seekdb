@@ -1,0 +1,281 @@
+#owner: ht353245
+#owner group: shenzhen
+--echo # ----------------------------------------------------------------------
+--echo # Test of GEOMETRY ST_GeomFromText.
+--echo # ----------------------------------------------------------------------
+--source cases/geometry/t/import_default_srs_data_mysql.inc
+
+  SELECT ST_ASText(ST_GeomFromText('POINT(0 0)'));  
+  SELECT ST_ASText(ST_GeomFromText('POINT(-1234 +5678)'));  
+  SELECT ST_ASText(ST_GeomFromText('POINT(25.416666666666668 25.416666666666668)'));  
+  SELECT ST_ASText(ST_GeomFromText('POINT(1e8 -23e4)'));  
+
+  SELECT ST_ASText(ST_GeomFromText('LINESTRING(0 0,10 10)'));
+  SELECT ST_ASText(ST_GeomFromText('LINESTRING(0 0,-4 8, 2000 2000)'));
+
+  SELECT ST_ASText(ST_GeomFromText('Polygon((0 0, 0 8, 8 8, 8 10, -10 10, -10 0, 0 0))'));
+
+  SELECT ST_ASText(ST_GeomFromText('MULTIPOINT(1 1, 11 11, 11 21, 21 21)'));
+  SELECT ST_ASText(ST_GeomFromText('MULTIPOINT((0 0),(10 10),(10 20),(20 20))'));
+
+  SELECT ST_ASText(ST_GeomFromText('MULTILINESTRING((10 48,10 21,10 0),(16 0,16 23,16 48))'));
+
+  SELECT ST_ASText(ST_GeomFromText('MULTIPOLYGON(((28 26,28 0,84 0,84 42,28 26),(52 18,66 23,73 9,48 6,52 18)),((59 18,67 18,67 13,59 13,59 18)))'));
+
+  SELECT ST_ASText(ST_GeomFromText('GEOMETRYCOLLECTION EMPTY'));
+  SELECT ST_ASText(ST_GeomFromText('GEOMETRYCOLLECTION ()'));
+  SELECT ST_ASText(ST_GeomFromText('GEOMETRYCOLLECTION(Point(9 9),LINESTRING(1 5,0 0),POLYGON((2 2,2 8,8 8,8 2,2 2)))'));
+  SELECT ST_ASText(ST_GEOMFROMTEXT('GEOMETRYCOLLECTION(POLYGON((0 0,50 45,40 50,0 0)),LINESTRING(-10 -10,0 0),LINESTRING(46.666666666666664 46.666666666666664,200 200,199 201,45.333333333333336 47.333333333333336),LINESTRING(8 10,-11 -9))'));
+  SELECT ST_ASText(ST_GEOMFROMTEXT('GEOMETRYCOLLECTION(GEOMETRYCOLLECTION(POINT(1 1)),GEOMETRYCOLLECTION(LINESTRING(1 1,2 2)))'));
+  SELECT ST_ASText(ST_GEOMFROMTEXT('GEOMETRYCOLLECTION(GEOMETRYCOLLECTION(),GEOMETRYCOLLECTION EMPTY, GEOMETRYCOLLECTION(POINT(1 1)), MULTILINESTRING((10 48,10 21,10 0),(16 0,16 23,16 48)), MULTIPOLYGON(((28 26,28 0,84 0,84 42,28 26),(52 18,66 23,73 9,48 6,52 18)),((59 18,67 18,67 13,59 13,59 18))), MULTIPOINT((0 0),(10 10),(10 20),(20 20)), MULTIPOINT(1 1, 11 11, 11 21, 21 21), GEOMETRYCOLLECTION(LINESTRING(1 1,2 2)), GEOMETRYCOLLECTION(POLYGON((0 0,50 45,40 50,0 0)),LINESTRING(-10 -10,0 0),LINESTRING(46.666666666666664 46.666666666666664,200 200,199 201,45.333333333333336 47.333333333333336),LINESTRING(8 10,-11 -9)))'));
+
+
+	--disable_warnings
+	drop table if exists geo;
+	--enable_warnings
+  
+  CREATE TABLE geo (
+    id INT PRIMARY KEY AUTO_INCREMENT,
+    type_name TEXT,
+    geo_value GEOMETRY
+  );
+
+  INSERT INTO geo (type_name,geo_value) VALUES
+    ('GEOMETRY', ST_GeomFromText("POINT(1 1)")),
+    ('POINT', ST_GeomFromText("POINT(-100 +2e6)")),
+    ('LINESTRING', ST_GeomFromText("LINESTRING(0 0,1 1,2 2)")),
+    ('POLYGON', ST_GeomFromText("POLYGON((0 0,1 0,1 1,0 1,0 0),(5 5,7 5,7 7,5 7,5 5))")),
+    ('MULTIPOINT', ST_GeomFromText("MULTIPOINT(9 9,8 1,1 5)")),
+    ('MULTILINESTRING', ST_GeomFromText("MULTILINESTRING((2 2,2 8,-2 8),(-6 -6, 6 6),(10 10, 14 14))")),
+    ('MULTIPOLYGON', ST_GeomFromText("MULTIPOLYGON(((0 0, 3 0, 3 3, 0 3, 0 0)),((6 6,6 9,9 9,9 6,6 6)))")),
+    ('GEOMETRYCOLLECTION', ST_GeomFromText("GEOMETRYCOLLECTION(POINT(0 0),
+                                    LINESTRING(0 0,5 5,10 10),
+                                    POLYGON((0 0,0 10,10 10,10 0,0 0)),
+                                    MULTIPOINT(0 0,2 2,4 4),
+                                    MULTILINESTRING((0 0,5 5,0 0),(0 0,-5 -5,0 0)),
+                                    MULTIPOLYGON(((0 0,0 5,5 5,5 0,0 0)),((5 5,5 10,10 10,10 5,5 5))))"));
+  SELECT type_name,ST_ASText(geo_value) FROM geo ORDER BY id;
+  truncate table geo;
+  drop table geo;
+
+  SET @py = 'POLYGON((0 0, 10 0, 10 5, 0 5, 0 0))';
+  SELECT ST_ASText(ST_GeomFromText(@py, 4326, 'axis-order=long-lat'));
+  SELECT ST_ASText(ST_GeomFromText(@py, 4326, 'axis-order=lat-long'));
+  SELECT ST_ASText(ST_GeomFromText(@py, 4326, 'axis-order=srid-defined'));
+  
+  SELECT ST_ASText(ST_GeomFromText(@py, 4390, 'axis-order=long-lat'));
+  SELECT ST_ASText(ST_GeomFromText(@py, 4390, 'axis-order=lat-long'));
+  SELECT ST_ASText(ST_GeomFromText(@py, 4390, 'axis-order=srid-defined'));
+  
+  SELECT ST_ASText(ST_GeomFromText(@py, 4391, 'axis-order=long-lat'));
+  SELECT ST_ASText(ST_GeomFromText(@py, 4391, 'axis-order=lat-long'));
+  SELECT ST_ASText(ST_GeomFromText(@py, 4391, 'axis-order=srid-defined'));
+
+  SELECT ST_ASText(ST_GeomFromText(@py, 4484, 'axis-order=long-lat'));
+  SELECT ST_ASText(ST_GeomFromText(@py, 4484, 'axis-order=lat-long'));
+  SELECT ST_ASText(ST_GeomFromText(@py, 4484, 'axis-order=srid-defined'));
+
+  SELECT ST_ASText(ST_GeomFromText(@py, 4485, 'axis-order=long-lat'));
+  SELECT ST_ASText(ST_GeomFromText(@py, 4485, 'axis-order=lat-long'));
+  SELECT ST_ASText(ST_GeomFromText(@py, 4485, 'axis-order=srid-defined'));
+
+  SELECT ST_ASText(ST_GeomFromText(@py, 4486, 'axis-order=long-lat'));
+  SELECT ST_ASText(ST_GeomFromText(@py, 4486, 'axis-order=lat-long'));
+  SELECT ST_ASText(ST_GeomFromText(@py, 4486, 'axis-order=srid-defined')); 
+
+  SELECT ST_ASText(ST_GeomFromText('POINT(25.416666666666668 -25.416666666666668)', 6207));  
+  SELECT ST_ASText(ST_GeomFromText('LINESTRING(0 0,10 10)', 6207));
+  SELECT ST_ASText(ST_GeomFromText('Polygon((0 0, 0 8, 8 -8, 8 10, -10 10, -10 0, 0 0))', 6207));
+  SELECT ST_ASText(ST_GeomFromText('MULTIPOINT((0 0),(10 -10),(10 20),(20 20))', 6207));
+  SELECT ST_ASText(ST_GeomFromText('MULTILINESTRING((10 48,10 21,10 0),(16 0,16 23,16 48))', 6207));
+  SELECT ST_ASText(ST_GeomFromText('MULTIPOLYGON(((28 26,28 0,84 0,84 42,28 26),(52 18,66 23,73 9,48 6,52 18)),((59 18,67 18,67 13,59 13,59 18)))', 6207));
+  SELECT ST_ASText(ST_GeomFromText('GEOMETRYCOLLECTION EMPTY', 6207));
+  SELECT ST_ASText(ST_GeomFromText('GEOMETRYCOLLECTION ()', 6207));
+  SELECT ST_ASText(ST_GEOMFROMTEXT('GEOMETRYCOLLECTION(GEOMETRYCOLLECTION(),GEOMETRYCOLLECTION EMPTY, GEOMETRYCOLLECTION(POINT(1 1)), MULTILINESTRING((10 48,10 21,10 0),(16 0,16 23,16 48)), MULTIPOLYGON(((28 26,28 0,84 0,84 42,28 26),(52 18,66 23,73 9,48 6,52 18)),((59 18,67 18,67 13,59 13,59 18))), MULTIPOINT((0 0),(10 10),(10 20),(20 20)), MULTIPOINT(1 1, 11 11, 11 21, 21 21), GEOMETRYCOLLECTION(LINESTRING(1 1,2 2)), GEOMETRYCOLLECTION(POLYGON((0 0,50 45,40 50,0 0)),LINESTRING(-10 -10,0 0),LINESTRING(46.666666666666664 46.666666666666664,90 180,-90 -180,45.333333333333336 47.333333333333336),LINESTRING(8 10,-11 -9)))', 6207));
+
+  SELECT ST_GeomFromText(NULL);
+  --error ER_WRONG_PARAMCOUNT_TO_NATIVE_FCT
+  SELECT ST_GeomFromText();
+  --error ER_GIS_INVALID_DATA
+  SELECT ST_GeomFromText('POINT()');
+  --error ER_GIS_INVALID_DATA
+  SELECT ST_GeomFromText('LINESTRING(0 0,! 10)');
+
+	--disable_warnings
+	drop table if exists t1;
+	--enable_warnings
+  CREATE TABLE t1 (col_1 CHAR(7));
+  INSERT INTO t1 VALUES ('POINT(.');
+  --error ER_GIS_INVALID_DATA
+  SELECT ST_GeomFromText(col_1) FROM t1;
+  DROP TABLE t1;
+
+  --error 3548
+  SELECT ST_GeomFromText("point(1 1)", 1234);
+
+  --error 3617
+  SELECT ST_GeomFromText("point(91 1)", 4236);
+  --error 3617
+  SELECT ST_GeomFromText("point(-91 1)", 4236);
+  --error 3616
+  SELECT ST_GeomFromText("point(1 181)", 4236);
+  --error 3616
+  SELECT ST_GeomFromText("point(1 181)", 4236);
+  --error 3616
+  SELECT ST_GeomFromText("point(91 181)", 4236);
+
+  CREATE TABLE `t1` ( `col9` set('a'));
+  INSERT INTO `t1` VALUES ('');
+  --error ER_GIS_INVALID_DATA
+  select ST_geomfromtext(col9) as a from t1;
+  DROP TABLE t1;
+
+--source cases/geometry/include/geomfromtext_samples.inc
+--source cases/geometry/include/geomfromtext_samples.inc
+  select ST_AsText(ST_GeomFromText('POLYGON((2 2, 2 3, 3 3, 3 2, 2 2))'));
+  select ST_AsText(ST_GeomFromText('POLYGON((2 2, 2 3, 3 3, 3 2, 2 2))'));
+  select ST_AsText(ST_GeomFromText('POLYGON((0 0, 2 0, 2 2, 0 2, 0 0))'));
+  select ST_AsText(ST_GeomFromText('POLYGON((-5 -5, 5 -5, 5 5, -5 5, -5 -5))'));
+  select ST_AsText(ST_GeomFromText('POLYGON((-2 -2, -2 -3, -3 -3, -3 -2, -2 -2))'));
+  select ST_AsText(ST_GeomFromText('POLYGON((2 2, 2 3, 3 3, 3 2, 2 2))'));
+  select ST_AsText(ST_GeomFromText('POLYGON((2 2, 2 3, 3 3, 3 2, 2 2))'));
+  select ST_AsText(ST_GeomFromText('POLYGON((0 0, 2 0, 2 2, 0 2, 0 0))'));
+  select ST_AsText(ST_GeomFromText('POLYGON((-5 -5, 5 -5, 5 5, -5 5, -5 -5))'));
+  select ST_AsText(ST_GeomFromText('POLYGON((-2 -2, -2 -3, -3 -3, -3 -2, -2 -2))'));
+  select ST_AsText(ST_GeomFromText('MULTIPOLYGON(((0 0,0 -5,5 -5,5 0,0 0)))'));
+  select ST_AsText(ST_GeomFromText('MULTIPOLYGON(((1 0,1 -1,0 -1,0 -5,4 -5,5 -5,5 0,1 0)))'));
+  select ST_AsText(ST_GeomFromText('MULTIPOLYGON(((1 0,1 -1,0 -1,0 -5,4 -5,5 -5,5 0,1 0),(1 -1,1 -2,2 -2,2 -1,1 -1)))'));
+  select ST_AsText(ST_GeomFromText('MULTIPOLYGON(((1 -1,1 0,5 0,5 -5,4 -5,0 -5,0 -1,1 -1),(1 -1,1 -2,2 -2,2 -1,1 -1),(2 -2,2 -3,3 -3,3 -2,2 -2)))'));
+  select ST_AsText(ST_GeomFromText('MULTIPOLYGON(((1 -1,1 0,5 0,5 -5,4 -5,0 -5,0 -1,1 -1),(1 -1,1 -2,2 -2,2 -1,1 -1),(2 -2,2 -3,3 -3,3 -2,2 -2),(3 -3,3 -4,4 -4,4 -3,3 -3)))'));
+  select ST_AsText(ST_GeomFromText('MULTIPOLYGON(((4 -4,4 -5,0 -5,0 -1,1 -1,1 -2,2 -2,2 -3,3 -3,3 -4,4 -4)),((1 -1,1 0,5 0,5 -4,4 -4,4 -3,3 -3,3 -2,2 -2,2 -1,1 -1)))'));
+  select ST_AsText(ST_GeomFromText('MULTIPOLYGON(((1 -4,2 -4,2 -3,3 -3,3 -4,4 -4,4 -5,3 -5,1 -5,1 -4)),((1 -4,0 -4,0 -1,1 -1,1 -2,2 -2,2 -3,1 -3,1 -4)),((3 -2,4 -2,4 -1,5 -1,5 -4,4 -4,4 -3,3 -3,3 -2)),((3 -2,2 -2,2 -1,1 -1,1 0,4 0,4 -1,3 -1,3 -2)))'));
+  select ST_AsText(ST_GeomFromText('MULTIPOLYGON(((5 3, 7 4, 9 5, 11 6, 13 7, 5 3)))'));
+  select ST_AsText(ST_GeomFromText('MULTIPOINT(1 2)'));
+  select ST_AsText(ST_GeomFromText('LINESTRING(1 2,3 4)'));
+  select ST_AsText(ST_GeomFromText('LINESTRING(1 2 3,4 5 6)'));
+  select ST_AsText(ST_GeomFromText('GEOMETRYCOLLECTION(LINESTRING(1 2,3 4))'));
+  select ST_AsText(ST_GeomFromText('GEOMETRYCOLLECTION(LINESTRING(1 2,3 4),LINESTRING(5 6,7 8))'));
+  select ST_AsText(ST_GeomFromText('MULTILINESTRING((1 2,3 4),(5 6,7 8))'));
+  select ST_AsText(ST_GeomFromText('POINT(1 2)'));
+  select ST_AsText(ST_GeomFromText('GEOMETRYCOLLECTION(POINT(1 2))'));
+  select ST_AsText(ST_GeomFromText('POINT(1 2 3)'));
+  select ST_AsText(ST_GeomFromText('GEOMETRYCOLLECTION(LINESTRING(1 2 -1,3 4 -2,5 6 -3),LINESTRING(7 8 -1,9 10 -2,11 12 -3))'));
+  select ST_AsText(ST_GeomFromText('LINESTRING(1 2,3 4,5 6,7 8,9 10)'));
+  select ST_AsText(ST_GeomFromText('GEOMETRYCOLLECTION(LINESTRING(1 2,3 4,5 6),LINESTRING(7 8,9 10))'));
+  select ST_AsText(ST_GeomFromText('GEOMETRYCOLLECTION(LINESTRING(5 6 -55,7 8 -22),LINESTRING(1 2 -1,3 4 -2))'));
+  select ST_AsText(ST_GeomFromText('LINESTRING(1 2,3 4,5 6,7 8)'));
+  select ST_AsText(ST_GeomFromText('GEOMETRYCOLLECTION(POINT(1 2 -1))'));
+  select ST_AsText(ST_GeomFromText('GEOMETRYCOLLECTION(LINESTRING(1 2 -1,3 4 -2))'));
+  select ST_AsText(ST_GeomFromText('LINESTRING(1 2,3 4,5 6)'));
+  select ST_AsText(ST_GeomFromText('GEOMETRYCOLLECTION(LINESTRING(1 2,3 4,5 6))'));
+  select ST_AsText(ST_GeomFromText('MULTILINESTRING((1 2 -1,3 4 -2,5 6 -3),(7 8 -1,9 10 -2,11 12 -3))'));
+  select ST_AsText(ST_GeomFromText('GEOMETRYCOLLECTION(POLYGON((0 0.1,0.2 10.3,10.4 10.5,10.7 0.6,0 0.1)),POLYGON((0 0.1,0.2 10.3,10.4 10.5,10.7 0.6,0 0.1),(2 2,2 3,3 3,3 2,2 2)))'));
+  select ST_AsText(ST_GeomFromText('GEOMETRYCOLLECTION(POLYGON((0 0.1,0.2 10.3,10.4 10.5,10.7 0.6,0 0.1)))'));
+  select ST_AsText(ST_GeomFromText('GEOMETRYCOLLECTION(POINT(1 2),POINT(3 4))'));
+  select ST_AsText(ST_GeomFromText('GEOMETRYCOLLECTION(POLYGON((0 0.1,0.2 10.3,10.4 10.5,10.7 0.6,0 0.1),(2 2,2 3,3 3,3 2,2 2)))'));
+  select ST_AsText(ST_GeomFromText('MULTIPOLYGON(((0 0.1,0.2 10.3,10.4 10.5,10.7 0.6,0 0.1)),((0 0.1,0.2 10.3,10.4 10.5,10.7 0.6,0 0.1),(2 2,2 3,3 3,3 2,2 2)))'));
+  select ST_AsText(ST_GeomFromText('GEOMETRYCOLLECTION(POINT(1 2 -2),POINT(3 4 -2),POINT(5 6 -3))'));
+  select ST_AsText(ST_GeomFromText('MULTILINESTRING((1 2,3 4,5 6))'));
+  select ST_AsText(ST_GeomFromText('MULTILINESTRING((1 2 -1,3 4 -2))'));
+  select ST_AsText(ST_GeomFromText('MULTILINESTRING((1 2 -1,3 4 -2,5 6 -3))'));
+  select ST_AsText(ST_GeomFromText('GEOMETRYCOLLECTION(POINT(1 2),POINT(3 4),POINT(5 6))'));
+  select ST_AsText(ST_GeomFromText('GEOMETRYCOLLECTION(POINT(1 2 -1),POINT(3 4 -2))'));
+  select ST_AsText(ST_GeomFromText('MULTILINESTRING((5 6 -55,7 8 -22),(1 2 -1,3 4 -2))'));
+  select ST_AsText(ST_GeomFromText('GEOMETRYCOLLECTION(LINESTRING(1 2 -1,3 4 -2,5 6 -3))'));
+  select ST_AsText(ST_GeomFromText('LINESTRING(1 2 3,4 5 6,7 8 9)'));
+  select ST_AsText(ST_GeomFromText('MULTIPOLYGON(((0 0.1 -0.01,0.2 10.3 -0.02,10.4 10.5 -0.03,10.7 0.6 -0.04,0 0.1 -0.01)))'));
+  select ST_AsText(ST_GeomFromText('GEOMETRYCOLLECTION(LINESTRING(1 2 -1,3 4 -2),LINESTRING(5 6 -55,7 8 -22))'));
+  select ST_AsText(ST_GeomFromText('LINESTRING(1 2 3,4 5 6,7 8 9,10 11 12)'));
+  select ST_AsText(ST_GeomFromText('MULTIPOINT(1 2,3 4)'));
+  select ST_AsText(ST_GeomFromText('MULTIPOINT(1 2 3,4 5 6)'));
+  select ST_AsText(ST_GeomFromText('MULTIPOINT(1 2 3,4 5 6,7 8 9)'));
+  select ST_AsText(ST_GeomFromText('MULTIPOINT(1 2,4 5,7 8)'));
+  select ST_AsText(ST_GeomFromText('MULTILINESTRING((1 2,3 4))'));
+  select ST_AsText(ST_GeomFromText('GEOMETRYCOLLECTION(POLYGON((0 0.1 -0.01,0.2 10.3 -0.02,10.4 10.5 -0.03,10.7 0.6 -0.04,0 0.1 -0.01)))'));
+  select ST_AsText(ST_GeomFromText('GEOMETRYCOLLECTION(POLYGON((0 0.1 -0.01,0.2 10.3 -0.02,10.4 10.5 -0.03,10.7 0.6 -0.04,0 0.1 -0.01),(2 2 -0.01,2 3 -0.01,3 3 -0.01,3 2 -0.01,2 2 -0.01)))'));
+  select ST_AsText(ST_GeomFromText('GEOMETRYCOLLECTION(POLYGON((0 0.1,0.2 10.3,10.4 10.5,10.7 0.6,0 0.1)),POLYGON((0 0.1,0.2 10.3,10.4 10.5,10.7 0.6,0 0.1)))'));
+  select ST_AsText(ST_GeomFromText('MULTILINESTRING((1 2,3 4,5 6),(7 8,9 10))'));
+  select ST_AsText(ST_GeomFromText('MULTILINESTRING((1 2 -1,3 4 -2),(5 6 -55,7 8 -22))'));
+  select ST_AsText(ST_GeomFromText('MULTIPOLYGON(((0 0.1,0.2 10.3,10.4 10.5,10.7 0.6,0 0.1)))'));
+  select ST_AsText(ST_GeomFromText('MULTIPOLYGON(((0 0.1,0.2 10.3,10.4 10.5,10.7 0.6,0 0.1),(2 2,2 3,3 3,3 2,2 2)))'));
+  select ST_AsText(ST_GeomFromText('MULTIPOLYGON(((0 0.1 -0.01,0.2 10.3 -0.02,10.4 10.5 -0.03,10.7 0.6 -0.04,0 0.1 -0.01),(2 2 -0.01,2 3 -0.01,3 3 -0.01,3 2 -0.01,2 2 -0.01)))'));
+  select ST_AsText(ST_GeomFromText('MULTIPOLYGON(((0 0.1 -0.01,0.2 10.3 -0.02,10.4 10.5 -0.03,10.7 0.6 -0.04,0 0.1 -0.01),(2 2 -0.01,2 3 -0.01,3 3 -0.01,3 2 -0.01,2 2 -0.01),(4 2 0,4 3 0,5 3 0,5 2 0,4 2 0)))'));
+  select ST_AsText(ST_GeomFromText('MULTIPOLYGON(((0 0.1,0.2 10.3,10.4 10.5,10.7 0.6,0 0.1)),((0 0.1,0.2 10.3,10.4 10.5,10.7 0.6,0 0.1)))'));
+  select ST_AsText(ST_GeomFromText('MULTIPOLYGON(((0 0.1 0,0.2 10.3 0,10.4 10.5 0,10.7 0.6 0,0 0.1 0)),((0 0.1 -0.01,0.2 10.3 -0.02,10.4 10.5 -0.03,10.7 0.6 -0.04,0 0.1 -0.01)))'));
+  select ST_AsText(ST_GeomFromText('MULTIPOLYGON(((0 0.1 0,0.2 10.3 0,10.4 10.5 0,10.7 0.6 0,0 0.1 0)),((0 0.1 -0.01,0.2 10.3 -0.02,10.4 10.5 -0.03,10.7 0.6 -0.04,0 0.1 -0.01),(2 2 -0.01,2 3 -0.01,3 3 -0.01,3 2 -0.01,2 2 -0.01)))'));
+  select ST_AsText(ST_GeomFromText('MULTIPOLYGON(((0 0.1 0,0.2 10.3 0,10.4 10.5 0,10.7 0.6 0,0 0.1 0)),((0 0.1 -0.01,0.2 10.3 -0.02,10.4 10.5 -0.03,10.7 0.6 -0.04,0 0.1 -0.01),(2 2 -0.01,2 3 -0.01,3 3 -0.01,3 2 -0.01,2 2 -0.01),(4 2 0,4 3 0,5 3 0,5 2 0,4 2 0)))'));
+  select ST_AsText(ST_GeomFromText('MULTIPOLYGON(((0 0.1 -0.01,0.2 10.3 -0.02,10.4 10.5 -0.03,10.7 0.6 -0.04,0 0.1 -0.01),(2 2 -0.01,2 3 -0.01,3 3 -0.01,3 2 -0.01,2 2 -0.01)),((0 0.1 0,0.2 10.3 0,10.4 10.5 0,10.7 0.6 0,0 0.1 0)))'));
+  select ST_AsText(ST_GeomFromText('GEOMETRYCOLLECTION(POLYGON((0 0.1 -0.01,0.2 10.3 -0.02,10.4 10.5 -0.03,10.7 0.6 -0.04,0 0.1 -0.01),(2 2 -0.01,2 3 -0.01,3 3 -0.01,3 2 -0.01,2 2 -0.01),(4 2 0,4 3 0,5 3 0,5 2 0,4 2 0)))'));
+  select ST_AsText(ST_GeomFromText('POLYGON((0 0.1,0.2 10.3,10.4 10.5,10.7 0.6,0 0.1))'));
+  select ST_AsText(ST_GeomFromText('POLYGON((0 0.1 -0.01,0.2 10.3 -0.02,10.4 10.5 -0.03,10.7 0.6 -0.04,0 0.1 -0.01))'));
+  select ST_AsText(ST_GeomFromText('POLYGON((0 0.1,0.2 10.3,10.4 10.5,10.7 0.6,0 0.1),(2 2,2 3,3 3,3 2,2 2))'));
+  select ST_AsText(ST_GeomFromText('POLYGON((0 0.1 -0.01,0.2 10.3 -0.02,10.4 10.5 -0.03,10.7 0.6 -0.04,0 0.1 -0.01),(2 2 -0.01,2 3 -0.01,3 3 -0.01,3 2 -0.01,2 2 -0.01))'));
+  select ST_AsText(ST_GeomFromText('POLYGON((0 0.1 -0.01,0.2 10.3 -0.02,10.4 10.5 -0.03,10.7 0.6 -0.04,0 0.1 -0.01),(2 2 -0.01,2 3 -0.01,3 3 -0.01,3 2 -0.01,2 2 -0.01),(4 2 0,4 3 0,5 3 0,5 2 0,4 2 0))'));   
+
+  --echo # check result collation under old sql engine
+  set @pt = st_geomfromtext('point(1 2)', 4326);
+  select length(@pt);
+
+  --echo # check option
+  --disable_warnings
+  select ST_AsText(ST_GeomFromText('POINT(1 2)', '', ''));
+  select ST_AsText(ST_GeomFromText('POINT(1 2)', 'axis', ''));
+  --enable_warnings
+  select ST_AsText(ST_GeomFromText('POINT(1 2)', 4326, ''));
+  select ST_AsText(ST_GeomFromText('LINESTRING(1 2,3 4,5 6)', 4326, '   \t  \r    \n '));
+  select ST_AsText(ST_GeomFromText('POLYGON((0 0.1,0.2 10.3,10.4 10.5,10.7 0.6,0 0.1),(2 2,2 3,3 3,3 2,2 2))', 0, ' \t  axis-order\t = srid-defined\r \n '));
+  select ST_AsText(ST_GeomFromText('GEOMETRYCOLLECTION(LINESTRING(1 2,3 4,5 6))', 4326, ' \t  axis-order\t = long-lat  '));
+
+  # bugfix: 
+  select _ST_ASEWKT(_ST_GEOGRAPHYFROMTEXT('SRID=4326;MULTIPOINT (1 2, 2 1, 0 0)'));
+
+  # bugfix: 
+  --error 3726
+  SELECT _ST_ASEWKT(_ST_GEOGRAPHYFROMTEXT('SRID=3395;GEOMETRYCOLLECTION empty'));
+  --error 3726
+  SELECT _ST_ASEWKT(_ST_GEOGRAPHYFROMTEXT('SRID=26918;GEOMETRYCOLLECTION empty'));
+
+  # bugfix: 
+  SELECT _ST_ASEWKT(_ST_GEOGRAPHYFROMTEXT('SRID=0;point(123.32112345678987654 -321.123)'));
+  SELECT _ST_ASEWKT(_ST_GEOGRAPHYFROMTEXT('SRID=4326;point(180 180)'));
+
+--echo bugfix: 54159493
+--error 3037
+select ST_GeomFromText('geomcollection(POINT(10 10), POINT(30 30), LINESTRING(15 15, 20 20))');
+--error 3037
+select _ST_GEOGRAPHYFROMTEXT('geomcollection(POINT(10 10), POINT(30 30), LINESTRING(15 15, 20 20))');
+--error 3037
+select _ST_GeogFromText('geomcollection(POINT(10 10), POINT(30 30), LINESTRING(15 15, 20 20))');
+
+--echo bugfix: 53612010
+--error 0,1051
+drop table typy_set;
+create table typy_set (em enum('春','point(0 5)'));
+insert into typy_set values('point(0 5)');
+select ST_GeomFromText(em ) from typy_set;
+select ST_AsText(ST_GeomFromText(em )) from typy_set;
+--error 0,1051
+drop table t2;
+create table t2 (it1 tinyint, it2 tinyint not null, i int not null, ib bigint, f float, d double, y year, da  datetime(6), dt datetime(6), sc char(50), sv varchar(50), b blob, tx text);
+insert into t2 values (NULL, 1, 3, 4, 1.5, 2.5, 1972, '1972-10-22', '1972-10-22 11:50', 'LINESTRING(0 0,10 10)', 'LINESTRING(0 0,10 10)', 'LINESTRING(0 0,10 10)', 'LINESTRING(0 0,10 10)');
+select ST_GeomFromText(it1) from t2;
+--error 3037
+select ST_GeomFromText(it2) from t2;
+--error 3037
+select ST_GeomFromText(i) from t2;
+--error 3037
+select ST_GeomFromText(ib) from t2;
+--error 3037
+select ST_GeomFromText(f) from t2;
+--error 3037
+select ST_GeomFromText(d) from t2;
+--error 3037
+select ST_GeomFromText(y) from t2;
+--error 3037
+select ST_GeomFromText(da) from t2;
+--error 3037
+select ST_GeomFromText(dt) from t2;
+select ST_GeomFromText(sc) from t2;
+select ST_GeomFromText(sv) from t2;
+select ST_GeomFromText(b) from t2;
+select ST_GeomFromText(tx) from t2;

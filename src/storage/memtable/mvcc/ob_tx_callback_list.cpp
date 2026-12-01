@@ -57,15 +57,9 @@ void ObTxCallbackList::reset()
 {
   if (length_ + removed_ != appended_) {
     TRANS_LOG_RET(ERROR, OB_ERR_UNEXPECTED, "BUG:list state insanity", KPC(this));
-#ifdef ENABLE_DEBUG_LOG
-    ob_abort();
-#endif
   }
   if (length_ + removed_ != logged_ + unlog_removed_) {
     TRANS_LOG_RET(ERROR, OB_ERR_UNEXPECTED, "BUG:list state insanity", KPC(this));
-#ifdef ENABLE_DEBUG_LOG
-    ob_abort();
-#endif
   }
   head_.set_prev(&head_);
   head_.set_next(&head_);
@@ -116,9 +110,6 @@ int ObTxCallbackList::append_callback(ObITransCallback *callback,
         && append_pos->get_scn() > callback->get_scn()) {
       ret = OB_ERR_UNEXPECTED;
       TRANS_LOG(ERROR, "replay callback scn out of order", K(ret), KPC(callback), KPC(this));
-#ifdef ENABLE_DEBUG_LOG
-      ob_abort();
-#endif
     } else {
       append_pos->append(callback);
       // start parallel replay, remember the position
@@ -183,10 +174,6 @@ int ObTxCallbackList::append_callback(ObITransCallback *head,
     }
 
     if (OB_FAIL(ret)) {
-#ifdef ENABLE_DEBUG_LOG
-    } else if (OB_FAIL(memtable_set_injection_error())) {
-      TRANS_LOG(WARN, "memtable injection error", K(ret));
-#endif
     } else {
       // Tip1: remember whether to reposition the log cursor
       const bool repos_lc = !for_replay && (log_cursor_ == &head_);
@@ -205,19 +192,10 @@ int ObTxCallbackList::append_callback(ObITransCallback *head,
           && append_pos->get_scn() > head->get_scn()) {
         ret = OB_ERR_UNEXPECTED;
         TRANS_LOG(ERROR, "replay callback scn out of order", K(ret), KPC(head), KPC(this));
-#ifdef ENABLE_DEBUG_LOG
-        ob_abort();
-#endif
       } else {
 
-#ifdef ENABLE_DEBUG_LOG
-        memtable_set_injection_sleep();
-#endif
         // Step4: start to append
         append_pos->append(head, tail);
-#ifdef ENABLE_DEBUG_LOG
-        memtable_set_injection_sleep();
-#endif
 
         // Tip3: start parallel replay while not serial finial, remember the position
         if (for_replay && parallel_replay && !serial_final && !parallel_start_pos_) {
@@ -298,10 +276,6 @@ int ObTxCallbackList::callback_(ObITxCallbackFunctor &functor,
     if (OB_UNLIKELY(iter->get_scn().is_min())) {
       ret = OB_ERR_UNEXPECTED;
       TRANS_LOG(ERROR, "callback with min_scn", K(ret), KPC(iter), KPC(this));
-#ifdef ENABLE_DEBUG_LOG
-      usleep(5000);
-      ob_abort();
-#endif
     } else if (functor.is_iter_end(iter)) {
       iter_end = true;
     } else {
@@ -319,10 +293,6 @@ int ObTxCallbackList::callback_(ObITxCallbackFunctor &functor,
             && iter_scn <= sync_scn_) {
           ret = OB_ERR_UNEXPECTED;
           TRANS_LOG(ERROR, "remove parallel callback while serial part not all replayed", K(ret), KPC(iter), KPC(this));
-#ifdef ENABLE_DEBUG_LOG
-          usleep(5000);
-          ob_abort();
-#endif
         } else {
           if (removed_ && (removed_ % 10000 == 0)) {
             uint64_t checksum_now = batch_checksum_.calc();
@@ -694,9 +664,6 @@ int ObTxCallbackList::tx_commit()
   } else if (length_ != 0) {
     ret = OB_ERR_UNEXPECTED;
     TRANS_LOG(ERROR, "callback list has not been cleaned after commit callback", K(ret), K(functor));
-#ifdef ENABLE_DEBUG_LOG
-    ob_abort();
-#endif
   }
   callback_mgr_.add_tx_end_callback_remove_cnt(functor.get_remove_cnt());
   return ret;
@@ -712,9 +679,6 @@ int ObTxCallbackList::tx_abort()
   } else if (length_ != 0) {
     ret = OB_ERR_UNEXPECTED;
     TRANS_LOG(ERROR, "callback list has not been cleaned after abort", K(ret), K(functor));
-#ifdef ENABLE_DEBUG_LOG
-    ob_abort();
-#endif
   }
   callback_mgr_.add_tx_end_callback_remove_cnt(functor.get_remove_cnt());
 

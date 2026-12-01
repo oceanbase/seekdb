@@ -46,11 +46,6 @@ bool ObUnicodeBlockUtils::check_high_surrogate(const ob_wc_t unicode)
   return unicode >= 0xD800 && unicode <= 0xDBFF;
 }
 
-bool ObUnicodeBlockUtils::check_high_private_use_surrogate(const ob_wc_t unicode)
-{
-  return unicode >= 0xDB80 && unicode <= 0xDBFF;
-}
-
 bool ObUnicodeBlockUtils::check_low_surrogate(const ob_wc_t unicode)
 {
   return unicode >= 0xDC00 && unicode <= 0xDFFF;
@@ -124,21 +119,6 @@ bool ObUnicodeBlockUtils::is_other_cjk(const ob_wc_t unicode)
 
   return HALFWIDTH_AND_FULLWIDTH_FORMS || HANGUL_SYLLABLES || HANGUL_JAMO
          || HANGUL_COMPATIBILITY_JAMO || HIRAGANA || KATAKANA || KATAKANA_PHONETIC_EXTENSIONS;
-}
-
-bool ObUnicodeBlockUtils::is_surrogate(const ob_wc_t unicode)
-{
-  bool HIGH_SURROGATES = (unicode >= 0xD800 && unicode <= 0xDB7F);
-  bool LOW_SURROGATES = (unicode >= 0xDC00 && unicode <= 0xDFFF);
-
-  return (HIGH_SURROGATES || LOW_SURROGATES);
-}
-
-bool ObUnicodeBlockUtils::is_convertable_fullwidth(const ob_wc_t unicode)
-{
-  bool FW_SPACE = (unicode == 0x3000);
-  bool FW_OHTER = (unicode > 0xFF00 && unicode < 0xFF5F);
-  return FW_SPACE || FW_OHTER;
 }
 
 ob_wc_t ObUnicodeBlockUtils::get_unicode_from_u8(const char *input, const uint8_t char_len)
