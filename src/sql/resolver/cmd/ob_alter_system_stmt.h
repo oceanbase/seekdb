@@ -27,60 +27,6 @@ namespace oceanbase
 {
 namespace sql
 {
-struct ObFlushCacheParam
-{
-  ObFlushCacheParam()
-    : cache_type_(CACHE_TYPE_INVALID),
-      db_ids_(),
-      sql_id_(),
-      is_fine_grained_(false),
-      ns_type_(ObLibCacheNameSpace::NS_INVALID),
-      schema_id_(common::OB_INVALID_ID)
-  {}
-
-  int push_database(const uint64_t db_id) { return db_ids_.push_back(db_id); }
-  TO_STRING_KV(K_(cache_type), K_(db_ids), K_(sql_id), K_(is_fine_grained),
-               K_(ns_type), K_(schema_id));
-
-  ObCacheType cache_type_;
-  common::ObSEArray<uint64_t, 8> db_ids_;
-  common::ObString sql_id_;
-  bool is_fine_grained_;
-  ObLibCacheNameSpace ns_type_;
-  uint64_t schema_id_;
-};
-
-class ObFlushCacheStmt : public ObSystemCmdStmt
-{
-public:
-  ObFlushCacheStmt() :
-    ObSystemCmdStmt(stmt::T_FLUSH_CACHE),
-    flush_cache_arg_()
-  {}
-  virtual ~ObFlushCacheStmt() {}
-  TO_STRING_KV(N_STMT_TYPE, ((int)stmt_type_), K_(flush_cache_arg));
-
-  ObFlushCacheParam flush_cache_arg_;
-};
-
-class ObFlushKVCacheStmt : public ObSystemCmdStmt
-{
-public:
-  ObFlushKVCacheStmt() : ObSystemCmdStmt(stmt::T_FLUSH_KVCACHE) {}
-  virtual ~ObFlushKVCacheStmt() {}
-
-  TO_STRING_KV(N_STMT_TYPE, ((int)stmt_type_), K_(cache_name));
-  common::ObFixedLengthString<common::OB_MAX_RUNTIME_NAME_LENGTH + 1> cache_name_;
-};
-
-class ObFlushDagWarningsStmt : public ObSystemCmdStmt
-{
-public:
-  ObFlushDagWarningsStmt() : ObSystemCmdStmt(stmt::T_FLUSH_DAG_WARNINGS) {}
-  virtual ~ObFlushDagWarningsStmt() {}
-  TO_STRING_KV(N_STMT_TYPE, ((int)stmt_type_));
-};
-
 // The statement factory owns this envelope. Rust owns the bound request.
 class RustManagementStmt : public ObSystemCmdStmt
 {

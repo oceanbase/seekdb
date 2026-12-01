@@ -304,18 +304,9 @@ int ObCmdExecutor::execute(ObExecContext &ctx, ObICmd &cmd)
         DEFINE_EXECUTE_CMD(ObDeallocateStmt, ObDeallocateExecutor);
         break;
       }
-      case stmt::T_FLUSH_CACHE: {
-        DEFINE_EXECUTE_CMD(ObFlushCacheStmt, ObFlushCacheExecutor);
-        break;
-      }
-      case stmt::T_FLUSH_KVCACHE: {
-        DEFINE_EXECUTE_CMD(ObFlushKVCacheStmt, ObFlushKVCacheExecutor);
-        break;
-      }
-      case stmt::T_FLUSH_DAG_WARNINGS: {
-        DEFINE_EXECUTE_CMD(ObFlushDagWarningsStmt, ObFlushDagWarningsExecutor);
-        break;
-      }
+      case stmt::T_FLUSH_CACHE:
+      case stmt::T_FLUSH_KVCACHE:
+      case stmt::T_FLUSH_DAG_WARNINGS:
       case stmt::T_FREEZE:
       case stmt::T_SWITCHOVER_TO_STANDBY:
       case stmt::T_SWITCHOVER_TO_PRIMARY:

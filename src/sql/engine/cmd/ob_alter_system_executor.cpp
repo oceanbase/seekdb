@@ -27,6 +27,7 @@
 #include "data_plane/scheduler/ob_dag_warning_history.h"
 #include "sql/pl/pl_cache/ob_pl_cache_mgr.h"
 #include "sql/plan_cache/ob_ps_cache.h"
+#include "sql/syntax.h"
 
 namespace oceanbase
 {
@@ -37,134 +38,85 @@ using namespace omt;
 using namespace obmysql;
 namespace sql
 {
-int ObFlushCacheExecutor::execute(ObExecContext &ctx, ObFlushCacheStmt &stmt)
-{
-  UNUSED(ctx);
-  int ret = OB_SUCCESS;
-  const int64_t db_num = stmt.flush_cache_arg_.db_ids_.count();
-  common::ObString sql_id = stmt.flush_cache_arg_.sql_id_;
-  switch (stmt.flush_cache_arg_.cache_type_) {
-      case CACHE_TYPE_LIB_CACHE: {
-        SERVER_MODULE_SCOPE {
-          ObPlanCache *plan_cache = ::oceanbase::share::server_service<::oceanbase::sql::ObPlanCache>();
-          if (OB_ISNULL(plan_cache)) {
-            ret = OB_ERR_UNEXPECTED;
-          } else if (stmt.flush_cache_arg_.ns_type_ != ObLibCacheNameSpace::NS_INVALID) {
-            ret = plan_cache->flush_lib_cache_by_ns(stmt.flush_cache_arg_.ns_type_);
-          } else {
-            ret = plan_cache->flush_lib_cache();
-          }
-        }
-        break;
-      }
-      case CACHE_TYPE_PLAN: {
-        SERVER_MODULE_SCOPE {
-          ObPlanCache *plan_cache = ::oceanbase::share::server_service<::oceanbase::sql::ObPlanCache>();
-          if (OB_ISNULL(plan_cache)) {
-            ret = OB_ERR_UNEXPECTED;
-          } else if (!stmt.flush_cache_arg_.is_fine_grained_) {
-            ret = plan_cache->flush_plan_cache();
-          } else if (0 == db_num) {
-            ret = plan_cache->flush_plan_cache_by_sql_id(OB_INVALID_ID, sql_id);
-          } else {
-            for (int64_t i = 0; OB_SUCC(ret) && i < db_num; ++i) {
-              ret = plan_cache->flush_plan_cache_by_sql_id(
-                  stmt.flush_cache_arg_.db_ids_.at(i), sql_id);
-            }
-          }
-        }
-        break;
-      }
-      case CACHE_TYPE_PL_OBJ: {
-        SERVER_MODULE_SCOPE {
-          ObPlanCache *plan_cache = ::oceanbase::share::server_service<::oceanbase::sql::ObPlanCache>();
-          const bool by_schema_id =
-              common::OB_INVALID_ID != stmt.flush_cache_arg_.schema_id_;
-          if (OB_ISNULL(plan_cache)) {
-            ret = OB_ERR_UNEXPECTED;
-          } else if (!stmt.flush_cache_arg_.is_fine_grained_) {
-            ret = plan_cache->flush_pl_cache();
-          } else if (0 == db_num) {
-            if (by_schema_id) {
-              ret = plan_cache->flush_pl_cache_single_cache_obj<
-                  pl::ObGetPLKVEntryBySchemaIdOp>(
-                      OB_INVALID_ID, stmt.flush_cache_arg_.schema_id_);
-            } else {
-              ret = plan_cache->flush_pl_cache_single_cache_obj<
-                  pl::ObGetPLKVEntryBySQLIDOp>(OB_INVALID_ID, sql_id);
-            }
-          } else {
-            for (int64_t i = 0; OB_SUCC(ret) && i < db_num; ++i) {
-              const uint64_t db_id = stmt.flush_cache_arg_.db_ids_.at(i);
-              if (by_schema_id) {
-                ret = plan_cache->flush_pl_cache_single_cache_obj<
-                    pl::ObGetPLKVEntryBySchemaIdOp>(
-                        db_id, stmt.flush_cache_arg_.schema_id_);
-              } else if (sql_id.empty()) {
-                ret = plan_cache->flush_pl_cache_single_cache_obj<
-                    pl::ObGetPLKVEntryByDbIdOp, uint64_t>(
-                        db_id, stmt.flush_cache_arg_.schema_id_);
-              } else {
-                ret = plan_cache->flush_pl_cache_single_cache_obj<
-                    pl::ObGetPLKVEntryBySQLIDOp>(db_id, sql_id);
-              }
-            }
-          }
-        }
-        break;
-      }
-      case CACHE_TYPE_PS_OBJ: {
-        SERVER_MODULE_SCOPE {
-          ObPsCache *ps_cache = ::oceanbase::share::server_service<::oceanbase::sql::ObPsCache>();
-          if (OB_ISNULL(ps_cache)) {
-            ret = OB_ERR_UNEXPECTED;
-          } else if (ps_cache->is_inited()) {
-            ret = ps_cache->cache_evict_all_ps();
-          }
-        }
-        break;
-      }
-      default: {
-        ret = OB_INVALID_ARGUMENT;
-        LOG_WARN("invalid cache type", "type", stmt.flush_cache_arg_.cache_type_);
-        break;
-      }
-  }
-  return ret;
-}
-
-int ObFlushKVCacheExecutor::execute(ObExecContext &ctx, ObFlushKVCacheStmt &stmt)
-{
-  int ret = OB_SUCCESS;
-  if (stmt.cache_name_.is_empty()) {
-    if (OB_FAIL(common::ObKVGlobalCache::get_instance().erase_cache())) {
-    } else {
-      LOG_INFO("success erase all kvcache");
-    }
-  } else if (OB_FAIL(common::ObKVGlobalCache::get_instance().erase_cache(
-                 stmt.cache_name_.ptr()))) {
-  } else {
-    LOG_INFO("success erase kvcache", K(stmt.cache_name_));
-  }
-  return ret;
-}
-
-int ObFlushDagWarningsExecutor::execute(ObExecContext &ctx, ObFlushDagWarningsStmt &stmt)
-{
-  UNUSED(stmt);
-  int ret = OB_SUCCESS;
-  ObSqlExecutorCtx *task_exec_ctx = GET_SQL_EXECUTOR_CTX(ctx);
-  if (OB_ISNULL(task_exec_ctx)) {
-    ret = OB_NOT_INIT;
-    LOG_WARN("get task executor context failed");
-  } else {
-    share::clear_dag_warning_history();
-  }
-  return ret;
-}
-
 namespace command
 {
+int32_t evict_cache(CacheExecution request) noexcept
+{
+  int ret = OB_SUCCESS;
+  if (request.action == CacheAction::DagWarnings) {
+    share::clear_dag_warning_history();
+  } else if (request.action == CacheAction::KeyValue) {
+    auto &cache = ObKVGlobalCache::get_instance();
+    if (request.text.empty()) {
+      if (OB_SUCC(ret = cache.erase_cache())) {
+        LOG_INFO("success erase all kvcache");
+      }
+    } else {
+      char name[OB_MAX_RUNTIME_NAME_LENGTH + 1] = {};
+      if (request.text.size() >= sizeof(name)) {
+        ret = OB_BUF_NOT_ENOUGH;
+      } else {
+        std::memcpy(name, request.text.data(), request.text.size());
+        if (OB_SUCC(ret = cache.erase_cache(name))) {
+          LOG_INFO("success erase kvcache", K(name));
+        }
+      }
+    }
+  } else if (request.action == CacheAction::PreparedStatements) {
+    SERVER_MODULE_SCOPE {
+      auto *cache = ::oceanbase::share::server_service<ObPsCache>();
+      if (OB_ISNULL(cache)) {
+        ret = OB_ERR_UNEXPECTED;
+      } else if (cache->is_inited()) {
+        ret = cache->cache_evict_all_ps();
+      }
+    }
+  } else {
+    SERVER_MODULE_SCOPE {
+      auto *cache = ::oceanbase::share::server_service<ObPlanCache>();
+      if (OB_ISNULL(cache)) {
+        ret = OB_ERR_UNEXPECTED;
+      } else {
+        switch (request.action) {
+          case CacheAction::Plans:
+            ret = cache->flush_plan_cache();
+            break;
+          case CacheAction::PlanSql:
+            ret = cache->flush_plan_cache_by_sql_id(request.database, syntax_text(request.text));
+            break;
+          case CacheAction::Procedures:
+            ret = cache->flush_pl_cache();
+            break;
+          case CacheAction::ProcedureSql: {
+            ObString sql_id = syntax_text(request.text);
+            ret = cache->flush_pl_cache_single_cache_obj<pl::ObGetPLKVEntryBySQLIDOp>(request.database, sql_id);
+            break;
+          }
+          case CacheAction::ProcedureSchema:
+            ret = cache->flush_pl_cache_single_cache_obj<pl::ObGetPLKVEntryBySchemaIdOp>(
+                request.database, request.value);
+            break;
+          case CacheAction::ProceduresInDatabase: {
+            uint64_t any_schema = OB_INVALID_ID;
+            ret = cache->flush_pl_cache_single_cache_obj<pl::ObGetPLKVEntryByDbIdOp>(request.database, any_schema);
+            break;
+          }
+          case CacheAction::Library:
+            ret = cache->flush_lib_cache();
+            break;
+          case CacheAction::LibraryNamespace:
+            ret = cache->flush_lib_cache_by_ns(static_cast<ObLibCacheNameSpace>(request.value));
+            break;
+          default:
+            ret = OB_INVALID_ARGUMENT;
+            break;
+        }
+      }
+    }
+  }
+  return ret;
+}
+
 int32_t suspend_merge(const ObExecContext &ctx) noexcept
 {
   return ctx.root_command_service().suspend_merge();

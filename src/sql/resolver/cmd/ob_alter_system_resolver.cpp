@@ -88,6 +88,55 @@ ConfigurationValue read_configuration_input(rust::Slice<const uint8_t> raw_name,
 }
 } // namespace
 
+CacheLimitsResult cache_limits(const ObResolverParams &ctx, bool needs_session) noexcept
+{
+  return {needs_session && ctx.session_info_ == nullptr ? OB_ERR_UNEXPECTED : OB_SUCCESS,
+      OB_MAX_SQL_ID_LENGTH + 1, OB_MAX_RUNTIME_NAME_LENGTH};
+}
+
+CacheNumberResult resolve_cache_namespace(rust::Slice<const uint8_t> name) noexcept
+{
+  const auto type = ObLibCacheRegister::get_ns_type_by_name(syntax_text(name));
+  const int ret = name.empty() || type <= ObLibCacheNameSpace::NS_INVALID || type >= ObLibCacheNameSpace::NS_MAX
+      ? OB_ERR_UNEXPECTED : OB_SUCCESS;
+  return {ret, static_cast<uint64_t>(type)};
+}
+
+CacheNumberResult resolve_cache_schema_id(const peg::Node &syntax) noexcept
+{
+  int ret = OB_SUCCESS;
+  uint64_t schema_id = OB_INVALID_ID;
+  if (syntax.kind() == peg::NodeKind::Parameter) {
+    schema_id = peg::placeholder_index(syntax);
+  } else {
+    ret = ObResolverUtils::resolve_unsigned_integer(syntax, "SCHEMA_ID", schema_id);
+  }
+  return {ret, schema_id};
+}
+
+CacheDatabaseResult read_cache_databases(rust::Slice<const CacheDatabaseInput> names) noexcept
+{
+  int ret = OB_SUCCESS;
+  CacheDatabaseResult result{};
+  ObSchemaGetterGuard guard;
+  if (OB_ISNULL(GCTX.schema_service_)) {
+    ret = OB_ERR_UNEXPECTED;
+  } else if (OB_FAIL(GCTX.schema_service_->get_runtime_schema_guard(guard))) {
+  } else {
+    result.ids.reserve(names.size());
+    for (size_t i = 0; OB_SUCC(ret) && i < names.size(); ++i) {
+      uint64_t id = OB_INVALID_ID;
+      if (OB_FAIL(guard.get_database_id(syntax_text(names[i].name), id)) || id == OB_INVALID_ID) {
+        ret = OB_ERR_BAD_DATABASE;
+      } else {
+        result.ids.push_back(id);
+      }
+    }
+  }
+  result.code = ret;
+  return result;
+}
+
 ConfigurationValue read_configuration_value(ObResolverParams &params, rust::Slice<const uint8_t> name,
     const peg::Node &value) noexcept
 {
@@ -120,8 +169,24 @@ int RustManagementResolver::resolve(const peg::Node &statement)
     LOG_USER_ERROR(OB_NOT_SUPPORTED, "Setting tp_no and tp_name simultaneously is");
   } else if (status == command::ManagementBindStatus::InvalidTracepointNumber) {
     ret = OB_INVALID_ARGUMENT;
-  } else if (status == command::ManagementBindStatus::ConfigurationError) {
-    ret = request->configuration_error();
+  } else if (status == command::ManagementBindStatus::CacheNamespaceScope) {
+    ret = OB_NOT_SUPPORTED;
+    LOG_USER_ERROR(OB_NOT_SUPPORTED, "only support lib cache's cache evict by namespace, other type");
+  } else if (status == command::ManagementBindStatus::CacheFilterScope) {
+    ret = OB_NOT_SUPPORTED;
+    LOG_USER_ERROR(OB_NOT_SUPPORTED, "only support plan cache's fine-grained cache evict, other type");
+  } else if (status == command::ManagementBindStatus::CacheDatabaseScope) {
+    ret = OB_NOT_SUPPORTED;
+    LOG_USER_ERROR(OB_NOT_SUPPORTED, "flushing cache in database level at coarse flushing");
+  } else if (status == command::ManagementBindStatus::InvalidCacheSqlId) {
+    ret = OB_INVALID_ARGUMENT;
+  } else if (status == command::ManagementBindStatus::EmptyCacheName) {
+    ret = OB_ERR_UNEXPECTED;
+  } else if (status == command::ManagementBindStatus::CacheNameTooLong) {
+    ret = OB_BUF_NOT_ENOUGH;
+  } else if (status == command::ManagementBindStatus::ConfigurationError ||
+             status == command::ManagementBindStatus::CacheResolutionError) {
+    ret = request->adapter_error();
   } else if (status == command::ManagementBindStatus::UnknownParameter) {
     ret = OB_ERR_SYS_CONFIG_UNKNOWN;
   } else if (status == command::ManagementBindStatus::InvalidOrganization) {
@@ -136,98 +201,6 @@ int RustManagementResolver::resolve(const peg::Node &statement)
   } else {
     stmt->set_stmt_type(type);
     stmt->request_.emplace(std::move(request));
-  }
-  return ret;
-}
-
-int FlushDagWarningsResolver::resolve(const peg::Node &statement)
-{
-  return create_stmt<ObFlushDagWarningsStmt>() == nullptr ? OB_ALLOCATE_MEMORY_FAILED : OB_SUCCESS;
-}
-
-int ObFlushCacheResolver::resolve(const peg::Node &statement)
-{
-  int ret = OB_SUCCESS;
-  ObFlushCacheStmt *stmt = nullptr;
-  if (OB_ISNULL(session_info_)) ret = OB_ERR_UNEXPECTED;
-  else if (OB_ISNULL(stmt = create_stmt<ObFlushCacheStmt>())) ret = OB_ALLOCATE_MEMORY_FAILED;
-  else {
-    auto &argument = stmt->flush_cache_arg_;
-    switch (peg::cache_flush_kind(statement)) {
-      case peg::CacheKind::Plan: argument.cache_type_ = CACHE_TYPE_PLAN; break;
-      case peg::CacheKind::Procedure: argument.cache_type_ = CACHE_TYPE_PL_OBJ; break;
-      case peg::CacheKind::PreparedStatement: argument.cache_type_ = CACHE_TYPE_PS_OBJ; break;
-      case peg::CacheKind::Library: argument.cache_type_ = CACHE_TYPE_LIB_CACHE; break;
-    }
-    if (peg::cache_flush_has_namespace(statement)) {
-      if (argument.cache_type_ != CACHE_TYPE_LIB_CACHE) {
-        ret = OB_NOT_SUPPORTED;
-        LOG_USER_ERROR(OB_NOT_SUPPORTED, "only support lib cache's cache evict by namespace, other type");
-      } else {
-        const auto text = peg::cache_flush_namespace(statement);
-        argument.ns_type_ = ObLibCacheRegister::get_ns_type_by_name(syntax_text(text));
-        if (text.empty() || argument.ns_type_ <= ObLibCacheNameSpace::NS_INVALID
-            || argument.ns_type_ >= ObLibCacheNameSpace::NS_MAX) ret = OB_ERR_UNEXPECTED;
-      }
-    }
-    const auto filter = peg::cache_flush_filter(statement);
-    if (OB_SUCC(ret) && filter != peg::CacheFilter::All) {
-      if (argument.cache_type_ != CACHE_TYPE_PLAN && argument.cache_type_ != CACHE_TYPE_PL_OBJ) {
-        ret = OB_NOT_SUPPORTED;
-        LOG_USER_ERROR(OB_NOT_SUPPORTED, "only support plan cache's fine-grained cache evict, other type");
-      } else {
-        const auto &value = peg::cache_flush_filter_value(statement);
-        if (filter == peg::CacheFilter::SqlId) {
-          const auto text = peg::expression_literal(value).text;
-          if (text.size() > OB_MAX_SQL_ID_LENGTH + 1) ret = OB_INVALID_ARGUMENT;
-          else OZ(ob_write_string(*allocator_, syntax_text(text), argument.sql_id_));
-        } else {
-          if (value.kind() == peg::NodeKind::Parameter) {
-            argument.schema_id_ = peg::placeholder_index(value);
-          } else {
-            OZ(ObResolverUtils::resolve_unsigned_integer(value, "SCHEMA_ID", argument.schema_id_));
-          }
-        }
-        OX(argument.is_fine_grained_ = true);
-      }
-    }
-    ObSchemaGetterGuard schema_guard;
-    if (OB_SUCC(ret) && OB_ISNULL(GCTX.schema_service_)) ret = OB_ERR_UNEXPECTED;
-    OZ(GCTX.schema_service_->get_runtime_schema_guard(schema_guard));
-    if (OB_SUCC(ret) && peg::cache_flush_has_databases(statement)) {
-      if (!argument.is_fine_grained_) {
-        ret = OB_NOT_SUPPORTED;
-        LOG_USER_ERROR(OB_NOT_SUPPORTED, "flushing cache in database level at coarse flushing");
-      } else {
-        const auto text = peg::cache_flush_databases(statement);
-        ObString databases(syntax_text(text));
-        while (OB_SUCC(ret) && !databases.empty()) {
-          ObString database = databases.split_on(',').trim();
-          if (database.empty() && databases.find(',') == nullptr) {
-            database = databases;
-            databases.reset();
-          }
-          if (!database.empty()) {
-            uint64_t id = OB_INVALID_ID;
-            if (OB_FAIL(schema_guard.get_database_id(database, id)) || id == OB_INVALID_ID) ret = OB_ERR_BAD_DATABASE;
-            else OZ(argument.push_database(id));
-          }
-        }
-      }
-    }
-  }
-  return ret;
-}
-
-int ObFlushKVCacheResolver::resolve(const peg::Node &statement)
-{
-  int ret = OB_SUCCESS;
-  ObFlushKVCacheStmt *stmt = create_stmt<ObFlushKVCacheStmt>();
-  if (OB_ISNULL(stmt)) ret = OB_ALLOCATE_MEMORY_FAILED;
-  else if (peg::kv_cache_has_name(statement)) {
-    const auto name = peg::kv_cache_name(statement);
-    if (name.empty()) ret = OB_ERR_UNEXPECTED;
-    else OZ(stmt->cache_name_.assign(syntax_text(name)));
   }
   return ret;
 }

@@ -27,30 +27,11 @@ namespace sql
 class ObExecContext;
 class ObAdminZoneStmt;
 
-#define DEF_SIMPLE_EXECUTOR(name)                          \
-  class name##Executor                                     \
-  {                                                        \
-  public:                                                  \
-    name##Executor() {}                                    \
-    virtual ~name##Executor() {}                           \
-    int execute(ObExecContext &ctx, name##Stmt &stmt);     \
-  private:                                                 \
-    DISALLOW_COPY_AND_ASSIGN(name##Executor);              \
-  }
-
-DEF_SIMPLE_EXECUTOR(ObFlushCache);
-
-DEF_SIMPLE_EXECUTOR(ObFlushKVCache);
-
-DEF_SIMPLE_EXECUTOR(ObFlushDagWarnings);
-
 class RustManagementExecutor
 {
 public:
   int execute(ObExecContext &ctx, RustManagementStmt &stmt);
 };
-
-#undef DEF_SIMPLE_EXECUTOR
 
 } // end namespace sql
 } // end namespace oceanbase

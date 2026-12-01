@@ -1580,11 +1580,6 @@ pub(crate) mod ffi {
         PreparedStatement,
         Library,
     }
-    enum CacheFilter {
-        All,
-        SqlId,
-        SchemaId,
-    }
     enum SqlReferenceKind {
         Parameter,
         Column,
@@ -2198,15 +2193,6 @@ pub(crate) mod ffi {
         ) -> EmbeddedSql<'a>;
         fn transaction_setting(statement: &Node) -> TransactionSetting;
         fn empty_query_has_comment(statement: &Node) -> bool;
-        fn cache_flush_kind(statement: &Node) -> CacheKind;
-        fn cache_flush_has_namespace(statement: &Node) -> bool;
-        fn cache_flush_namespace(statement: &Node) -> &[u8];
-        fn cache_flush_filter(statement: &Node) -> CacheFilter;
-        fn cache_flush_filter_value(statement: &Node) -> &Node;
-        fn cache_flush_has_databases(statement: &Node) -> bool;
-        fn cache_flush_databases(statement: &Node) -> &[u8];
-        fn kv_cache_has_name(statement: &Node) -> bool;
-        fn kv_cache_name(statement: &Node) -> &[u8];
         fn routine_characteristics(node: &Node) -> &[Node];
         fn routine_invoker_rights(node: &Node) -> bool;
         fn routine_data_access(node: &Node) -> RoutineDataAccess;
@@ -2734,10 +2720,7 @@ use crate::expression::equivalent_expressions;
 use crate::routine::{routine_characteristics, routine_data_access, routine_invoker_rights};
 
 use crate::command::{
-    cache_flush_databases, cache_flush_filter, cache_flush_filter_value, cache_flush_has_databases,
-    cache_flush_has_namespace, cache_flush_kind, cache_flush_namespace,
     empty_query_has_comment,
-    kv_cache_has_name, kv_cache_name,
     lock_tables, table_lock, transaction_setting,
 };
 use crate::inspect::embedded_sql_references;

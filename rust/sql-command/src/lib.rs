@@ -15,6 +15,7 @@
 pub mod account_lock;
 pub mod account_management;
 mod bridge;
+pub mod cache;
 pub mod configuration;
 pub mod database;
 pub mod database_definition;
@@ -30,6 +31,7 @@ pub mod table_mutation;
 pub mod task;
 pub mod view_definition;
 
+use cache::{CacheCommand, CacheService};
 use configuration::{Configuration, ConfigurationService};
 use sql_parser::{Node, NodeKind};
 use storage_admin::{StorageCommand, StorageOutcome, StorageService};
@@ -44,6 +46,7 @@ pub enum ManagementCommand {
     CancelTask(TaskCancellation),
     Storage(StorageCommand),
     Configuration(Configuration),
+    Cache(CacheCommand),
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -103,10 +106,12 @@ impl ManagementCommand {
         S: MergeService<Error = E>
             + TaskCancellationService<Error = E>
             + StorageService<Error = E>
-            + ConfigurationService<Error = E>,
+            + ConfigurationService<Error = E>
+            + CacheService<Error = E>,
     {
         match self {
             Self::Configuration(configuration) => configuration.execute(service),
+            Self::Cache(command) => command.execute(service),
             Self::SuspendMerge => service.suspend_merge(),
             Self::ResumeMerge => service.resume_merge(),
             Self::ClearMergeError => service.clear_merge_error(),
@@ -209,6 +214,14 @@ mod tests {
             .unwrap();
         let result = request.execute(&mut MergeState::default(), 200);
         assert_eq!(result, Ok(StorageOutcome::MajorFreezePending));
+    }
+
+    impl CacheService for MergeState {
+        type Error = &'static str;
+
+        fn evict(&mut self, _: cache::CacheEviction<'_>) -> Result<(), Self::Error> {
+            Err("unexpected cache operation")
+        }
     }
 
     fn bind(sql: &[u8]) -> Result<Option<ManagementCommand>, ManagementBindError> {

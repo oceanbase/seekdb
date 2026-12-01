@@ -14,7 +14,7 @@
 
 use crate::{
     bridge::ffi::{
-        CacheFilter, CacheKind, DiagnosticsParameter, ShowFilter, TransactionAccess, TransactionIsolation,
+        CacheKind, DiagnosticsParameter, ShowFilter, TransactionAccess, TransactionIsolation,
         TransactionSetting, TransactionOptions, VariableScope,
     },
     node::{Kind, Node},
@@ -169,7 +169,7 @@ impl Node {
     }
 }
 
-pub(crate) fn cache_flush_kind(statement: &Node) -> CacheKind {
+fn cache_flush_kind(statement: &Node) -> CacheKind {
     match statement.children[0].text.as_str() {
         "plan" => CacheKind::Plan,
         "pl" => CacheKind::Procedure,
@@ -181,35 +181,67 @@ pub(crate) fn cache_flush_kind(statement: &Node) -> CacheKind {
 pub(crate) fn role_switch_verify(statement: &Node) -> bool {
     statement.value != 0
 }
-pub(crate) fn cache_flush_has_namespace(statement: &Node) -> bool {
+fn cache_flush_has_namespace(statement: &Node) -> bool {
     statement.children[1].kind != Kind::Missing
 }
-pub(crate) fn cache_flush_namespace(statement: &Node) -> &[u8] {
+fn cache_flush_namespace(statement: &Node) -> &[u8] {
     statement.children[1].children[0].text.as_bytes()
 }
-pub(crate) fn cache_flush_filter(statement: &Node) -> CacheFilter {
-    match statement.children[2].kind {
-        Kind::Missing => CacheFilter::All,
-        Kind::SqlId => CacheFilter::SqlId,
-        Kind::SchemaId => CacheFilter::SchemaId,
-        _ => unreachable!(),
-    }
-}
-pub(crate) fn cache_flush_filter_value(statement: &Node) -> &Node {
+fn cache_flush_filter_value(statement: &Node) -> &Node {
     &statement.children[2].children[0]
 }
-pub(crate) fn cache_flush_has_databases(statement: &Node) -> bool {
+fn cache_flush_has_databases(statement: &Node) -> bool {
     statement.children[3].kind != Kind::Missing
 }
-pub(crate) fn cache_flush_databases(statement: &Node) -> &[u8] {
+fn cache_flush_databases(statement: &Node) -> &[u8] {
     statement.children[3].children[0].text.as_bytes()
 }
-pub(crate) fn kv_cache_has_name(statement: &Node) -> bool {
+fn kv_cache_has_name(statement: &Node) -> bool {
     statement.children[0].kind != Kind::Missing
 }
-pub(crate) fn kv_cache_name(statement: &Node) -> &[u8] {
+fn kv_cache_name(statement: &Node) -> &[u8] {
     statement.children[0].children[0].text.as_bytes()
 }
+pub enum CacheSelector<'a> {
+    All,
+    SqlId(&'a [u8]),
+    SchemaId(&'a Node),
+}
+
+pub enum CacheSyntax<'a> {
+    Sql {
+        cache: CacheKind,
+        namespace: Option<&'a [u8]>,
+        selector: CacheSelector<'a>,
+        databases: Option<&'a [u8]>,
+    },
+    KeyValue(Option<&'a [u8]>),
+    DagWarnings,
+}
+
+impl Node {
+    pub fn cache_command(&self) -> Option<CacheSyntax<'_>> {
+        match self.kind {
+            Kind::FlushCache => Some(CacheSyntax::Sql {
+                cache: cache_flush_kind(self),
+                namespace: cache_flush_has_namespace(self).then(|| cache_flush_namespace(self)),
+                selector: match self.children[2].kind {
+                    Kind::Missing => CacheSelector::All,
+                    Kind::SqlId => CacheSelector::SqlId(cache_flush_filter_value(self).as_text()),
+                    Kind::SchemaId => CacheSelector::SchemaId(cache_flush_filter_value(self)),
+                    _ => unreachable!(),
+                },
+                databases: cache_flush_has_databases(self).then(|| cache_flush_databases(self)),
+            }),
+            Kind::FlushKvCache => Some(CacheSyntax::KeyValue(
+                kv_cache_has_name(self).then(|| kv_cache_name(self)),
+            )),
+            Kind::FlushDagWarnings => Some(CacheSyntax::DagWarnings),
+            _ => None,
+        }
+    }
+}
+
 pub struct ConfigurationSyntax<'a> {
     pub name: &'a [u8],
     pub action: ConfigurationAction<'a>,

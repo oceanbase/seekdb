@@ -107,6 +107,17 @@ AccountCatalogSnapshot read_account_catalog(const ObResolverParams &ctx,
 AccountUpdateResult apply_account_lock(const ObExecContext &ctx,
     rust::Slice<const AccountLookup> accounts, bool locked) noexcept;
 
+struct CacheLimitsResult;
+struct CacheNumberResult;
+struct CacheDatabaseInput;
+struct CacheDatabaseResult;
+struct CacheExecution;
+CacheLimitsResult cache_limits(const ObResolverParams &ctx, bool needs_session) noexcept;
+CacheNumberResult resolve_cache_namespace(rust::Slice<const uint8_t> name) noexcept;
+CacheNumberResult resolve_cache_schema_id(const peg::Node &syntax) noexcept;
+CacheDatabaseResult read_cache_databases(rust::Slice<const CacheDatabaseInput> names) noexcept;
+int32_t evict_cache(CacheExecution request) noexcept;
+
 struct ConfigurationValue;
 struct ConfigurationWrite;
 ConfigurationValue read_configuration_value(ObResolverParams &params, rust::Slice<const uint8_t> name,

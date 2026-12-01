@@ -1,0 +1,46 @@
+CREATE DATABASE cache_target;
+CREATE TABLE cache_target.evict_marker (id INT PRIMARY KEY, value INT);
+INSERT INTO cache_target.evict_marker VALUES (1, 73);
+USE cache_target;
+SELECT value FROM evict_marker WHERE id = 1;
+SELECT COUNT(*) AS cached_before FROM oceanbase.__all_virtual_plan_stat
+WHERE OBJECT_STATUS = 0 AND is_in_pc = true AND STATEMENT LIKE 'SELECT value FROM evict_marker%';
+let $cache_id = query_get_value(SELECT SQL_ID AS cache_id FROM oceanbase.__all_virtual_plan_stat WHERE OBJECT_STATUS = 0 AND is_in_pc = true AND STATEMENT LIKE 'SELECT value FROM evict_marker%' LIMIT 1, cache_id, 1);
+--disable_query_log
+eval ALTER SYSTEM FLUSH PLAN CACHE SQL_ID '$cache_id' DATABASES 'cache_target';
+--enable_query_log
+SELECT COUNT(*) AS cached_after FROM oceanbase.__all_virtual_plan_stat
+WHERE OBJECT_STATUS = 0 AND is_in_pc = true AND STATEMENT LIKE 'SELECT value FROM evict_marker%';
+--error 1235
+ALTER SYSTEM FLUSH PLAN CACHE NAMESPACE 'CRSR';
+--error 4016
+ALTER SYSTEM FLUSH LIB CACHE NAMESPACE 'missing_namespace';
+--error 1235
+ALTER SYSTEM FLUSH PS CACHE SQL_ID '1';
+--error 1210
+ALTER SYSTEM FLUSH PLAN CACHE SQL_ID '0123456789012345678901234567890123';
+--error 1235
+ALTER SYSTEM FLUSH PLAN CACHE DATABASES 'cache_target';
+--error 1049
+ALTER SYSTEM FLUSH PLAN CACHE SQL_ID 'missing' DATABASES 'missing_database';
+--error 1049
+ALTER SYSTEM FLUSH PLAN CACHE SQL_ID 'missing' DATABASES 'test, cache_target ';
+ALTER SYSTEM FLUSH PLAN CACHE SQL_ID 'missing' DATABASES ' test ,cache_target';
+ALTER SYSTEM FLUSH LIB CACHE NAMESPACE 'CRSR';
+ALTER SYSTEM FLUSH SQL PLAN GLOBAL;
+ALTER SYSTEM FLUSH PL CACHE SCHEMA_ID 0;
+ALTER SYSTEM FLUSH PL CACHE SQL_ID '' DATABASES 'cache_target';
+ALTER SYSTEM FLUSH PS CACHE;
+ALTER SYSTEM FLUSH KVCACHE CACHE = 'dict_cache';
+ALTER SYSTEM FLUSH DAG WARNINGS;
+SELECT value FROM evict_marker WHERE id = 1;
+USE test;
+CREATE USER cache_denied IDENTIFIED BY 'test_password';
+GRANT SELECT ON test.* TO cache_denied;
+connect (reader,localhost,cache_denied,test_password,test,$MASTER_MYPORT);
+--error 1227
+ALTER SYSTEM FLUSH PLAN CACHE;
+disconnect reader;
+connection default;
+DROP USER cache_denied;
+DROP DATABASE cache_target;

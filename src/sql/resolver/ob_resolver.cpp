@@ -293,15 +293,15 @@ int ObResolver::resolve(const peg::Node &statement, ObStmt *&stmt)
         break;
       case peg::NodeKind::FlushCache:
         params_.resolver_scope_stmt_type_ = T_FLUSH_CACHE;
-        ret = stmt_resolver_func<ObFlushCacheResolver>(params_, statement, stmt);
+        ret = stmt_resolver_func<RustManagementResolver>(params_, statement, stmt);
         break;
       case peg::NodeKind::FlushKvCache:
         params_.resolver_scope_stmt_type_ = T_FLUSH_KVCACHE;
-        ret = stmt_resolver_func<ObFlushKVCacheResolver>(params_, statement, stmt);
+        ret = stmt_resolver_func<RustManagementResolver>(params_, statement, stmt);
         break;
       case peg::NodeKind::FlushDagWarnings:
         params_.resolver_scope_stmt_type_ = T_FLUSH_DAG_WARNINGS;
-        ret = stmt_resolver_func<FlushDagWarningsResolver>(params_, statement, stmt);
+        ret = stmt_resolver_func<RustManagementResolver>(params_, statement, stmt);
         break;
       case peg::NodeKind::RefreshIoCalibration:
         params_.resolver_scope_stmt_type_ = T_REFRESH_IO_CALIBRATION;

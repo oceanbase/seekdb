@@ -20,6 +20,7 @@ use crate::account_management::{
     self, AccountMutation, AccountMutationCatalog, AccountMutationError, AccountMutationService,
     AccountRecord, AccountSnapshot, AccountWrite, CatalogAccount, DropKind, Rename,
 };
+use crate::cache::{self, CacheCatalog, CacheCommand, CacheEviction, CacheLimits, CacheService};
 use crate::configuration::{
     self, Configuration, ConfigurationService, ConfigurationValues, Parameter, ParameterUpdate,
     ResolvedSetting,
@@ -341,6 +342,47 @@ mod ffi {
         detail: Vec<u8>,
     }
 
+    struct CacheLimitsResult {
+        code: i32,
+        sql_id: usize,
+        key_value_name: usize,
+    }
+
+    struct CacheNumberResult {
+        code: i32,
+        value: u64,
+    }
+
+    struct CacheDatabaseInput<'a> {
+        name: &'a [u8],
+    }
+
+    struct CacheDatabaseResult {
+        code: i32,
+        ids: Vec<u64>,
+    }
+
+    enum CacheAction {
+        Plans,
+        PlanSql,
+        Procedures,
+        ProcedureSql,
+        ProcedureSchema,
+        ProceduresInDatabase,
+        PreparedStatements,
+        Library,
+        LibraryNamespace,
+        KeyValue,
+        DagWarnings,
+    }
+
+    struct CacheExecution<'a> {
+        action: CacheAction,
+        database: u64,
+        text: &'a [u8],
+        value: u64,
+    }
+
     struct ConfigurationValue {
         code: i32,
         name: Vec<u8>,
@@ -388,6 +430,13 @@ mod ffi {
         UnknownParameter,
         InvalidOrganization,
         ConfigTextTooLong,
+        CacheResolutionError,
+        CacheNamespaceScope,
+        CacheFilterScope,
+        CacheDatabaseScope,
+        InvalidCacheSqlId,
+        EmptyCacheName,
+        CacheNameTooLong,
     }
 
     enum ManagementStatus {
@@ -906,6 +955,12 @@ mod ffi {
             locked: bool,
         ) -> AccountUpdateResult;
 
+        fn cache_limits(ctx: &ObResolverParams, needs_session: bool) -> CacheLimitsResult;
+        fn resolve_cache_namespace(name: &[u8]) -> CacheNumberResult;
+        fn resolve_cache_schema_id(syntax: &Node) -> CacheNumberResult;
+        fn read_cache_databases(names: &[CacheDatabaseInput<'_>]) -> CacheDatabaseResult;
+        fn evict_cache(request: CacheExecution<'_>) -> i32;
+
         fn read_configuration_value(
             ctx: Pin<&mut ObResolverParams>,
             name: &[u8],
@@ -1111,7 +1166,7 @@ mod ffi {
             ctx: Pin<&mut ObResolverParams>,
         ) -> Box<ManagementBinding>;
         fn status(self: &ManagementBinding) -> ManagementBindStatus;
-        fn configuration_error(self: &ManagementBinding) -> i32;
+        fn adapter_error(self: &ManagementBinding) -> i32;
         fn execute_management(
             self: &ManagementBinding,
             ctx: &ObExecContext,
@@ -1125,17 +1180,22 @@ const ERR_UNEXPECTED: i32 = -4016;
 enum ManagementDiagnostic {
     Core(ManagementBindError),
     Configuration(configuration::BindError<i32>),
+    Cache(cache::BindError<i32>),
 }
 
 struct ManagementBinding(Result<Option<ManagementCommand>, ManagementDiagnostic>);
 
 fn bind_management(
     statement: &Node,
-    ctx: Pin<&mut ffi::ObResolverParams>,
+    mut ctx: Pin<&mut ffi::ObResolverParams>,
 ) -> Box<ManagementBinding> {
-    let request = match Configuration::bind(statement, &mut ConfigurationAdapter(ctx)) {
+    let request = match Configuration::bind(statement, &mut ConfigurationAdapter(ctx.as_mut())) {
         Ok(Some(configuration)) => Ok(Some(ManagementCommand::Configuration(configuration))),
-        Ok(None) => ManagementCommand::bind(statement).map_err(ManagementDiagnostic::Core),
+        Ok(None) => match CacheCommand::bind(statement, &CacheCatalogAdapter(&ctx)) {
+            Ok(Some(cache)) => Ok(Some(ManagementCommand::Cache(cache))),
+            Ok(None) => ManagementCommand::bind(statement).map_err(ManagementDiagnostic::Core),
+            Err(error) => Err(ManagementDiagnostic::Cache(error)),
+        },
         Err(error) => Err(ManagementDiagnostic::Configuration(error)),
     };
     Box::new(ManagementBinding(request))
@@ -1164,6 +1224,76 @@ impl ConfigurationValues for ConfigurationAdapter<'_> {
 }
 
 struct ManagementServiceAdapter<'a>(&'a ffi::ObExecContext);
+
+struct CacheCatalogAdapter<'a>(&'a ffi::ObResolverParams);
+
+impl CacheCatalog for CacheCatalogAdapter<'_> {
+    type Error = i32;
+
+    fn limits(&self, needs_session: bool) -> Result<CacheLimits, Self::Error> {
+        let result = ffi::cache_limits(self.0, needs_session);
+        service_result(result.code)?;
+        Ok(CacheLimits {
+            sql_id: result.sql_id,
+            key_value_name: result.key_value_name,
+        })
+    }
+
+    fn namespace(&self, name: &[u8]) -> Result<u32, Self::Error> {
+        let result = ffi::resolve_cache_namespace(name);
+        service_result(result.code)?;
+        Ok(result.value as u32)
+    }
+
+    fn schema_id(&self, syntax: &Node) -> Result<u64, Self::Error> {
+        let result = ffi::resolve_cache_schema_id(syntax);
+        service_result(result.code)?;
+        Ok(result.value)
+    }
+
+    fn databases(&self, names: &[&[u8]]) -> Result<Vec<u64>, Self::Error> {
+        let inputs: Vec<_> = names
+            .iter()
+            .map(|name| ffi::CacheDatabaseInput { name })
+            .collect();
+        let result = ffi::read_cache_databases(&inputs);
+        service_result(result.code)?;
+        Ok(result.ids)
+    }
+}
+
+impl CacheService for ManagementServiceAdapter<'_> {
+    type Error = i32;
+
+    fn evict(&mut self, eviction: CacheEviction<'_>) -> Result<(), Self::Error> {
+        use ffi::CacheAction as Action;
+        use CacheEviction::*;
+        let (action, database, text, value) = match eviction {
+            Plans => (Action::Plans, None, &[][..], 0),
+            PlanSql { database, sql_id } => (Action::PlanSql, database, sql_id, 0),
+            Procedures => (Action::Procedures, None, &[][..], 0),
+            ProcedureSql { database, sql_id } => (Action::ProcedureSql, database, sql_id, 0),
+            ProcedureSchema {
+                database,
+                schema_id,
+            } => (Action::ProcedureSchema, database, &[][..], schema_id),
+            ProceduresInDatabase(database) => {
+                (Action::ProceduresInDatabase, Some(database), &[][..], 0)
+            }
+            PreparedStatements => (Action::PreparedStatements, None, &[][..], 0),
+            Library(Some(namespace)) => (Action::LibraryNamespace, None, &[][..], namespace.into()),
+            Library(None) => (Action::Library, None, &[][..], 0),
+            KeyValue(name) => (Action::KeyValue, None, name.unwrap_or_default(), 0),
+            DagWarnings => (Action::DagWarnings, None, &[][..], 0),
+        };
+        service_result(ffi::evict_cache(ffi::CacheExecution {
+            action,
+            database: database.unwrap_or(u64::MAX),
+            text,
+            value,
+        }))
+    }
+}
 
 impl ConfigurationService for ManagementServiceAdapter<'_> {
     type Error = i32;
@@ -1290,6 +1420,18 @@ impl ManagementBinding {
                     ffi::ManagementBindStatus::InvalidOrganization
                 }
             },
+            Err(ManagementDiagnostic::Cache(error)) => {
+                use ffi::ManagementBindStatus as Status;
+                match error {
+                    cache::BindError::Catalog(_) => Status::CacheResolutionError,
+                    cache::BindError::NamespaceScope => Status::CacheNamespaceScope,
+                    cache::BindError::FilterScope => Status::CacheFilterScope,
+                    cache::BindError::DatabaseScope => Status::CacheDatabaseScope,
+                    cache::BindError::InvalidSqlId => Status::InvalidCacheSqlId,
+                    cache::BindError::EmptyCacheName => Status::EmptyCacheName,
+                    cache::BindError::CacheNameTooLong => Status::CacheNameTooLong,
+                }
+            }
             Ok(None) => ffi::ManagementBindStatus::WrongStatement,
             Err(ManagementDiagnostic::Core(ManagementBindError::EmptyTaskId)) => {
                 ffi::ManagementBindStatus::EmptyTaskId
@@ -1309,11 +1451,10 @@ impl ManagementBinding {
         }
     }
 
-    fn configuration_error(&self) -> i32 {
+    fn adapter_error(&self) -> i32 {
         match self.0 {
-            Err(ManagementDiagnostic::Configuration(configuration::BindError::Values(code))) => {
-                code
-            }
+            Err(ManagementDiagnostic::Configuration(configuration::BindError::Values(code)))
+            | Err(ManagementDiagnostic::Cache(cache::BindError::Catalog(code))) => code,
             _ => ERR_UNEXPECTED,
         }
     }

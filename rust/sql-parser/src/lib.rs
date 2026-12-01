@@ -55,7 +55,7 @@ pub use bridge::ffi::{
     VectorMetric, FulltextMode, JsonResponse, JsonScalars, JsonWrapper,
     JsonColumnKind, JsonOptions, ParallelPolicy, ReadConsistency, PlanCachePolicy,
     MergeDirection, RoutineDataAccess, ViewCheck, ViewDefinition, TransactionIsolation,
-    TransactionSetting, CacheKind, CacheFilter, SqlReferenceKind, SqlReference,
+    TransactionSetting, CacheKind, SqlReferenceKind, SqlReference,
     SqlSymbol, SqlSymbolBinding, EmbeddedSql, ParameterMode, ParameterOptions,
     ParameterAction, ParameterError, ParameterOrigin, ParameterLoweringKind, ParameterScalePolicy,
     ParameterRepresentation, ParameterTypeCheck, NumericSignMode, NumericSignResult, ParameterToken,
@@ -71,7 +71,7 @@ pub use bridge::ffi::{
     ShowFilter, LiteralReference, StatisticsScope, StatisticsSizeKind, StatisticsColumnKind,
 };
 pub use access::{AccountLockSyntax, AccountMutationInput, AccountMutationKind, AccountMutationSyntax, AccountPrincipal};
-pub use command::{ConfigurationAction, ConfigurationSyntax, FreezeSyntax, FreezeTarget, RoleTransition, RoleTransitionSyntax, TracepointOption};
+pub use command::{CacheSelector, CacheSyntax, ConfigurationAction, ConfigurationSyntax, FreezeSyntax, FreezeTarget, RoleTransition, RoleTransitionSyntax, TracepointOption};
 pub use ddl::{CreateIndexSyntax, IndexColumnSyntax, DatabaseDefinitionSyntax, DatabaseOption, DatabaseRecycleSyntax, DropDatabaseSyntax, DropIndexSyntax, ForkDatabaseSyntax, RecycleObjectSyntax, TableComparisonKind, TableComparisonSyntax, TableMergeStrategy, TableMutationSyntax, TableCopyKind, TableCopySyntax, TableNameSyntax};
 pub use node::Node;
 pub use parser::{parse, Parsed};
