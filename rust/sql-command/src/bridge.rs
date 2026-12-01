@@ -13,11 +13,29 @@
 // limitations under the License.
 
 use crate::database_recycle::{BindError, DatabaseRecycleCommand, RecycleDatabaseService};
-use crate::{ManagementCommand, MergeService};
+use crate::task::{EmptyTaskId, TaskCancellationService, TaskIdError, TaskIdentifier};
+use crate::{ManagementCommand, ManagementError, MergeService};
 use sql_parser::Node;
 
 #[cxx::bridge(namespace = "oceanbase::sql::command")]
 mod ffi {
+    enum ManagementBindStatus {
+        Bound,
+        WrongStatement,
+        EmptyTaskId,
+    }
+
+    enum ManagementStatus {
+        ServiceResult,
+        InvalidTaskId,
+        TaskIdTooLong,
+    }
+
+    struct ManagementResult {
+        status: ManagementStatus,
+        service_code: i32,
+    }
+
     enum DatabaseBindStatus {
         Bound,
         WrongStatement,
@@ -34,9 +52,10 @@ mod ffi {
         #[namespace = "oceanbase::sql"]
         type ObExecContext;
 
-        fn suspend_merge(ctx: Pin<&mut ObExecContext>) -> i32;
-        fn resume_merge(ctx: Pin<&mut ObExecContext>) -> i32;
-        fn clear_merge_error(ctx: Pin<&mut ObExecContext>) -> i32;
+        fn suspend_merge(ctx: &ObExecContext) -> i32;
+        fn resume_merge(ctx: &ObExecContext) -> i32;
+        fn clear_merge_error(ctx: &ObExecContext) -> i32;
+        fn cancel_task(ctx: &ObExecContext, id: &[u8]) -> i32;
         fn restore_recycled_database(
             ctx: &ObExecContext,
             source: &[u8],
@@ -55,36 +74,46 @@ mod ffi {
 
         type ManagementBinding;
         fn bind_management(statement: &Node) -> Box<ManagementBinding>;
-        fn is_bound(self: &ManagementBinding) -> bool;
-        fn execute_management(self: &ManagementBinding, ctx: Pin<&mut ObExecContext>) -> i32;
+        fn status(self: &ManagementBinding) -> ManagementBindStatus;
+        fn execute_management(
+            self: &ManagementBinding,
+            ctx: &ObExecContext,
+            trace_capacity: usize,
+        ) -> ManagementResult;
     }
 }
 
-use std::pin::Pin;
-
 const ERR_UNEXPECTED: i32 = -4016;
 
-struct ManagementBinding(Option<ManagementCommand>);
+struct ManagementBinding(Result<Option<ManagementCommand>, EmptyTaskId>);
 
 fn bind_management(statement: &Node) -> Box<ManagementBinding> {
     Box::new(ManagementBinding(ManagementCommand::bind(statement)))
 }
 
-struct MergeServiceAdapter<'a>(Pin<&'a mut ffi::ObExecContext>);
+struct ManagementServiceAdapter<'a>(&'a ffi::ObExecContext);
 
-impl MergeService for MergeServiceAdapter<'_> {
+impl MergeService for ManagementServiceAdapter<'_> {
     type Error = i32;
 
     fn suspend_merge(&mut self) -> Result<(), i32> {
-        service_result(ffi::suspend_merge(self.0.as_mut()))
+        service_result(ffi::suspend_merge(self.0))
     }
 
     fn resume_merge(&mut self) -> Result<(), i32> {
-        service_result(ffi::resume_merge(self.0.as_mut()))
+        service_result(ffi::resume_merge(self.0))
     }
 
     fn clear_merge_error(&mut self) -> Result<(), i32> {
-        service_result(ffi::clear_merge_error(self.0.as_mut()))
+        service_result(ffi::clear_merge_error(self.0))
+    }
+}
+
+impl TaskCancellationService for ManagementServiceAdapter<'_> {
+    type Error = i32;
+
+    fn cancel_task(&mut self, id: TaskIdentifier<'_>) -> Result<(), i32> {
+        service_result(ffi::cancel_task(self.0, id.as_bytes()))
     }
 }
 
@@ -97,17 +126,39 @@ fn service_result(code: i32) -> Result<(), i32> {
 }
 
 impl ManagementBinding {
-    fn is_bound(&self) -> bool {
-        self.0.is_some()
+    fn status(&self) -> ffi::ManagementBindStatus {
+        match self.0 {
+            Ok(Some(_)) => ffi::ManagementBindStatus::Bound,
+            Ok(None) => ffi::ManagementBindStatus::WrongStatement,
+            Err(EmptyTaskId) => ffi::ManagementBindStatus::EmptyTaskId,
+        }
     }
 
-    fn execute_management(&self, ctx: Pin<&mut ffi::ObExecContext>) -> i32 {
-        match &self.0 {
-            Some(command) => command
-                .execute(&mut MergeServiceAdapter(ctx))
-                .err()
-                .unwrap_or(0),
-            None => ERR_UNEXPECTED,
+    fn execute_management(
+        &self,
+        ctx: &ffi::ObExecContext,
+        trace_capacity: usize,
+    ) -> ffi::ManagementResult {
+        use ffi::ManagementStatus;
+        let result = match &self.0 {
+            Ok(Some(command)) => {
+                command.execute(&mut ManagementServiceAdapter(ctx), trace_capacity)
+            }
+            _ => Err(ManagementError::Service(ERR_UNEXPECTED)),
+        };
+        let (status, service_code) = match result {
+            Ok(()) => (ManagementStatus::ServiceResult, 0),
+            Err(ManagementError::Service(code)) => (ManagementStatus::ServiceResult, code),
+            Err(ManagementError::TaskId(TaskIdError::Invalid)) => {
+                (ManagementStatus::InvalidTaskId, 0)
+            }
+            Err(ManagementError::TaskId(TaskIdError::TooLong)) => {
+                (ManagementStatus::TaskIdTooLong, 0)
+            }
+        };
+        ffi::ManagementResult {
+            status,
+            service_code,
         }
     }
 }

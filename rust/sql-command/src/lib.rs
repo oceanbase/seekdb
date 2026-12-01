@@ -14,15 +14,24 @@
 
 mod bridge;
 pub mod database_recycle;
+pub mod task;
 
 use sql_parser::{Node, NodeKind};
+use task::{EmptyTaskId, TaskCancellation, TaskCancellationService, TaskIdError};
 
 /// A bound management command owns its inputs and can outlive the syntax tree.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug)]
 pub enum ManagementCommand {
     SuspendMerge,
     ResumeMerge,
     ClearMergeError,
+    CancelTask(TaskCancellation),
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum ManagementError<E> {
+    Service(E),
+    TaskId(TaskIdError),
 }
 
 /// Operations supplied by the service that owns compaction state.
@@ -35,21 +44,40 @@ pub trait MergeService {
 }
 
 impl ManagementCommand {
-    pub fn bind(statement: &Node) -> Option<Self> {
-        match statement.kind() {
-            NodeKind::SuspendMerge => Some(Self::SuspendMerge),
-            NodeKind::ResumeMerge => Some(Self::ResumeMerge),
-            NodeKind::ClearMergeError => Some(Self::ClearMergeError),
-            _ => None,
-        }
+    pub fn bind(statement: &Node) -> Result<Option<Self>, EmptyTaskId> {
+        let command = match statement.kind() {
+            NodeKind::SuspendMerge => Self::SuspendMerge,
+            NodeKind::ResumeMerge => Self::ResumeMerge,
+            NodeKind::ClearMergeError => Self::ClearMergeError,
+            NodeKind::CancelTask => {
+                let id = statement.cancel_task_id().ok_or(EmptyTaskId)?;
+                Self::CancelTask(TaskCancellation::new(id)?)
+            }
+            _ => return Ok(None),
+        };
+        Ok(Some(command))
     }
 
-    pub fn execute<S: MergeService>(&self, service: &mut S) -> Result<(), S::Error> {
+    pub fn execute<S, E>(
+        &self,
+        service: &mut S,
+        trace_capacity: usize,
+    ) -> Result<(), ManagementError<E>>
+    where
+        S: MergeService<Error = E> + TaskCancellationService<Error = E>,
+    {
         match self {
             Self::SuspendMerge => service.suspend_merge(),
             Self::ResumeMerge => service.resume_merge(),
             Self::ClearMergeError => service.clear_merge_error(),
+            Self::CancelTask(task) => {
+                let id = task
+                    .identifier(trace_capacity)
+                    .map_err(ManagementError::TaskId)?;
+                service.cancel_task(id)
+            }
         }
+        .map_err(ManagementError::Service)
     }
 }
 
@@ -86,7 +114,15 @@ mod tests {
         }
     }
 
-    fn bind(sql: &[u8]) -> Option<ManagementCommand> {
+    impl TaskCancellationService for MergeState {
+        type Error = &'static str;
+
+        fn cancel_task(&mut self, _: task::TaskIdentifier<'_>) -> Result<(), Self::Error> {
+            Err("task not found")
+        }
+    }
+
+    fn bind(sql: &[u8]) -> Result<Option<ManagementCommand>, EmptyTaskId> {
         let parsed = parse(
             sql,
             SqlMode::default(),
@@ -102,22 +138,55 @@ mod tests {
 
     #[test]
     fn executes_bound_merge_commands() {
-        let suspend = bind(b"ALTER SYSTEM SUSPEND MERGE").unwrap();
-        let resume = bind(b"ALTER SYSTEM RESUME MERGE").unwrap();
-        let clear_error = bind(b"ALTER SYSTEM CLEAR MERGE ERROR").unwrap();
-        assert!(bind(b"SELECT 1").is_none());
+        let suspend = bind(b"ALTER SYSTEM SUSPEND MERGE").unwrap().unwrap();
+        let resume = bind(b"ALTER SYSTEM RESUME MERGE").unwrap().unwrap();
+        let clear_error = bind(b"ALTER SYSTEM CLEAR MERGE ERROR").unwrap().unwrap();
+        assert!(bind(b"SELECT 1").unwrap().is_none());
 
         let mut state = MergeState {
             suspended: false,
             has_error: true,
         };
-        suspend.execute(&mut state).unwrap();
+        suspend.execute(&mut state, 200).unwrap();
         assert!(state.suspended);
-        assert_eq!(clear_error.execute(&mut state), Err("service unavailable"));
+        assert_eq!(
+            clear_error.execute(&mut state, 200),
+            Err(ManagementError::Service("service unavailable"))
+        );
         assert!(state.has_error);
-        resume.execute(&mut state).unwrap();
+        resume.execute(&mut state, 200).unwrap();
         assert!(!state.suspended);
-        clear_error.execute(&mut state).unwrap();
+        clear_error.execute(&mut state, 200).unwrap();
         assert!(!state.has_error);
+    }
+
+    #[test]
+    fn validates_task_id_before_cancellation() {
+        assert!(bind(b"ALTER SYSTEM CANCEL TASK ''").is_err());
+        let mut state = MergeState::default();
+        for (sql, expected) in [
+            (
+                b"ALTER SYSTEM CANCEL TASK 'Y1-0000000000000001-0-0'".as_slice(),
+                ManagementError::Service("task not found"),
+            ),
+            (
+                b"ALTER SYSTEM CANCEL TASK 'Z00002-0000000000000001-0-0'".as_slice(),
+                ManagementError::TaskId(TaskIdError::Invalid),
+            ),
+            (
+                b"ALTER SYSTEM CANCEL TASK 'Y1-00000000000000001-0-0'".as_slice(),
+                ManagementError::TaskId(TaskIdError::Invalid),
+            ),
+        ] {
+            let command = bind(sql).unwrap().unwrap();
+            assert_eq!(command.execute(&mut state, 200), Err(expected));
+        }
+        let command = bind(b"ALTER SYSTEM CANCEL TASK 'unalignable task'")
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            command.execute(&mut state, 10),
+            Err(ManagementError::TaskId(TaskIdError::TooLong))
+        );
     }
 }

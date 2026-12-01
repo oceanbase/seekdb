@@ -1,0 +1,24 @@
+CREATE USER cancel_task_plain;
+connect (plain,$OBMYSQL_MS0,cancel_task_plain,,information_schema,$OBMYSQL_PORT);
+--error 1227
+ALTER SYSTEM CANCEL TASK 'invalid';
+disconnect plain;
+
+connection default;
+--error 1149
+ALTER SYSTEM CANCEL TASK '';
+--error 1210
+ALTER SYSTEM CANCEL TASK 'invalid';
+--error 1210
+ALTER SYSTEM CANCEL TASK 'Y1-0000000000000000-0-0';
+--error 4018
+ALTER SYSTEM CANCEL TASK 'Y1-0000000000000001-0-0';
+--error 4018
+ALTER SYSTEM CANCEL TASK 'Z20000-0000000000000001-0-0';
+--error 1210
+ALTER SYSTEM CANCEL TASK 'Z1-0000000000000001-0-0';
+--error 1210
+ALTER SYSTEM CANCEL TASK 'Y1-00000000000000001-0-0';
+--error 4024
+ALTER SYSTEM CANCEL TASK 'nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn';
+DROP USER cancel_task_plain;

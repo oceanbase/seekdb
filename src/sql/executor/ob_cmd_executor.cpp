@@ -405,12 +405,9 @@ int ObCmdExecutor::execute(ObExecContext &ctx, ObICmd &cmd)
         break;
       }
       case stmt::T_ADMIN_MERGE:
-      case stmt::T_CLEAR_MERGE_ERROR: {
-        DEFINE_EXECUTE_CMD(RustManagementStmt, RustManagementExecutor);
-        break;
-      }
+      case stmt::T_CLEAR_MERGE_ERROR:
       case stmt::T_CANCEL_TASK: {
-        DEFINE_EXECUTE_CMD(ObCancelTaskStmt, ObCancelTaskExecutor);
+        DEFINE_EXECUTE_CMD(RustManagementStmt, RustManagementExecutor);
         break;
       }
       case stmt::T_SET_NAMES: {

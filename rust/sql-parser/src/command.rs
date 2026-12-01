@@ -93,8 +93,10 @@ pub(crate) fn freeze_tablet_id(statement: &Node) -> &Node {
     &statement.children[2]
 }
 
-pub(crate) fn cancel_task_id(statement: &Node) -> &[u8] {
-    statement.children[0].text.as_bytes()
+impl Node {
+    pub fn cancel_task_id(&self) -> Option<&[u8]> {
+        (self.kind == Kind::CancelTask).then(|| self.children[0].as_text())
+    }
 }
 
 pub(crate) fn cache_flush_kind(statement: &Node) -> CacheKind {

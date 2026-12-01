@@ -1,0 +1,20 @@
+CREATE USER cancel_task_plain;
+ALTER SYSTEM CANCEL TASK 'invalid';
+ERROR 42501: Access denied; you need (at least one of) the SUPER or ALTER SYSTEM privilege(s) for this operation
+ALTER SYSTEM CANCEL TASK '';
+ERROR 42000: You have an error in your SQL syntax; check the manual that corresponds to your OceanBase version for the right syntax to use
+ALTER SYSTEM CANCEL TASK 'invalid';
+ERROR HY000: Invalid argument
+ALTER SYSTEM CANCEL TASK 'Y1-0000000000000000-0-0';
+ERROR HY000: Invalid argument
+ALTER SYSTEM CANCEL TASK 'Y1-0000000000000001-0-0';
+ERROR HY000: Entry not exist
+ALTER SYSTEM CANCEL TASK 'Z20000-0000000000000001-0-0';
+ERROR HY000: Entry not exist
+ALTER SYSTEM CANCEL TASK 'Z1-0000000000000001-0-0';
+ERROR HY000: Invalid argument
+ALTER SYSTEM CANCEL TASK 'Y1-00000000000000001-0-0';
+ERROR HY000: Invalid argument
+ALTER SYSTEM CANCEL TASK 'nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn';
+ERROR HY000: Buffer not enough
+DROP USER cancel_task_plain;

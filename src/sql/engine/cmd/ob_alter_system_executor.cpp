@@ -16,6 +16,7 @@
 
 #define USING_LOG_PREFIX SQL_ENG
 
+#include <cstring>
 #include "sql/engine/cmd/ob_alter_system_executor.h"
 #include "query/command/ob_local_command_service.h"
 #include "query/command/ob_root_command_service.h"
@@ -205,32 +206,73 @@ int ObFlushDagWarningsExecutor::execute(ObExecContext &ctx, ObFlushDagWarningsSt
 
 namespace command
 {
-int32_t suspend_merge(ObExecContext &ctx) noexcept
+int32_t suspend_merge(const ObExecContext &ctx) noexcept
 {
   return ctx.root_command_service().suspend_merge();
 }
 
-int32_t resume_merge(ObExecContext &ctx) noexcept
+int32_t resume_merge(const ObExecContext &ctx) noexcept
 {
   return ctx.root_command_service().resume_merge();
 }
 
-int32_t clear_merge_error(ObExecContext &ctx) noexcept
+int32_t clear_merge_error(const ObExecContext &ctx) noexcept
 {
   return ctx.root_command_service().clear_merge_error();
+}
+
+int32_t cancel_task(const ObExecContext &ctx, rust::Slice<const uint8_t> id) noexcept
+{
+  int ret = OB_SUCCESS;
+  char trace_text[OB_TRACE_STAT_BUFFER_SIZE] = {};
+  share::ObTaskId task_id;
+  if (id.empty() || id.size() >= sizeof(trace_text)) {
+    ret = OB_INVALID_ARGUMENT;
+  } else {
+    std::memcpy(trace_text, id.data(), id.size());
+    if (OB_FAIL(task_id.parse_from_buf(trace_text))
+        || task_id.get_addr().using_ipv6() != (trace_text[0] == 'Z')) {
+      ret = OB_INVALID_ARGUMENT;
+    } else {
+      LOG_INFO("cancel sys task log", K(task_id));
+      auto &local_commands = ctx.local_command_service();
+      ret = ex_rpc::sync_call([&] {
+        return local_commands.cancel_sys_task(task_id);
+      });
+    }
+  }
+  return ret;
 }
 } // namespace command
 
 int RustManagementExecutor::execute(ObExecContext &ctx, RustManagementStmt &stmt)
 {
   int ret = OB_SUCCESS;
-  if (GET_SQL_EXECUTOR_CTX(ctx) == nullptr) {
+  const bool cancel = stmt.get_cmd_type() == stmt::T_CANCEL_TASK;
+  if (cancel && ctx.get_local_command_service() == nullptr) {
+    ret = OB_ERR_SYS;
+    LOG_ERROR("local command service is not bound", K(ret));
+  } else if (!cancel && GET_SQL_EXECUTOR_CTX(ctx) == nullptr) {
     ret = OB_NOT_INIT;
     LOG_WARN("get task executor context failed");
   } else if (!stmt.request_.has_value()) {
     ret = OB_ERR_UNEXPECTED;
   } else {
-    ret = (*stmt.request_)->execute_management(ctx);
+    const auto result = (*stmt.request_)->execute_management(ctx, OB_TRACE_STAT_BUFFER_SIZE);
+    switch (result.status) {
+      case command::ManagementStatus::ServiceResult:
+        ret = result.service_code;
+        break;
+      case command::ManagementStatus::InvalidTaskId:
+        ret = OB_INVALID_ARGUMENT;
+        break;
+      case command::ManagementStatus::TaskIdTooLong:
+        ret = OB_BUF_NOT_ENOUGH;
+        break;
+      default:
+        ret = OB_ERR_UNEXPECTED;
+        break;
+    }
   }
   return ret;
 }
@@ -297,55 +339,6 @@ int ObSetTPExecutor::execute(ObExecContext &ctx, ObSetTPStmt &stmt)
     LOG_INFO("set tracepoint locally", K(stmt.get_param()));
   }
   return ret;
-}
-
-int ObCancelTaskExecutor::execute(ObExecContext &ctx, ObCancelTaskStmt &stmt)
-{
-  int ret = OB_SUCCESS;
-  share::ObTaskId task_id;
-
-  LOG_INFO("cancel sys task log", K(stmt.get_task_id()), K(stmt.get_cmd_type()));
-
-  query::ObILocalCommandService *local_commands =
-      ctx.get_local_command_service();
-  if (OB_ISNULL(local_commands)) {
-    ret = OB_ERR_SYS;
-    LOG_ERROR("local command service is not bound", K(ret));
-  } else if (OB_FAIL(parse_task_id(stmt.get_task_id(), task_id))) {
-  } else if (OB_FAIL(ex_rpc::sync_call([&]{
-    return local_commands->cancel_sys_task(task_id);
-  }))) {
-  }
-  return ret;
-}
-
-int ObCancelTaskExecutor::parse_task_id(
-    const common::ObString &task_id_str, share::ObTaskId &task_id)
-{
-  int ret = OB_SUCCESS;
-  char task_id_buf[common::OB_TRACE_STAT_BUFFER_SIZE] = "";
-  task_id.reset();
-
-	int n = snprintf(task_id_buf, sizeof(task_id_buf), "%.*s",
-		  task_id_str.length(), task_id_str.ptr());
-	if (n < 0 || n >= sizeof(task_id_buf)) {
-		ret = common::OB_BUF_NOT_ENOUGH;
-	} else if (OB_FAIL(task_id.parse_from_buf(task_id_buf))) {
-		ret = OB_INVALID_ARGUMENT;
-	} else {
-
-	  // double check
-    ObCStringHelper helper;
-	  n = snprintf(task_id_buf, sizeof(task_id_buf), "%s", helper.convert(task_id));
-		if (n < 0 || n >= sizeof(task_id_buf)) {
-		  ret = OB_BUF_NOT_ENOUGH;
-		} else if (0 != task_id_str.case_compare(task_id_buf)) {
-		  ret = OB_INVALID_ARGUMENT;
-		  LOG_WARN("task id is not valid",
-			  K(ret), K(task_id_str), K(task_id_buf), K(task_id_str.length()), K(strlen(task_id_buf)));
-		}
-	}
-	return ret;
 }
 
 int ObResetConfigExecutor::execute(ObExecContext &ctx, ObResetConfigStmt &stmt)

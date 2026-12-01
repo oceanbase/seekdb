@@ -69,24 +69,6 @@ DEF_SIMPLE_EXECUTOR(ObSetTP);
 
 DEF_SIMPLE_EXECUTOR(ObResetConfig);
 
-class ObCancelTaskExecutor
-{
-public:
-  ObCancelTaskExecutor()
-  {
-  }
-  virtual ~ObCancelTaskExecutor()
-  {
-  }
-  int execute(ObExecContext &ctx, ObCancelTaskStmt &stmt);
-
-private:
-  int parse_task_id(const common::ObString &task_id_str, share::ObTaskId &task_id);
-private:
-  DISALLOW_COPY_AND_ASSIGN(ObCancelTaskExecutor);
-};
-
-
 #undef DEF_SIMPLE_EXECUTOR
 
 } // end namespace sql

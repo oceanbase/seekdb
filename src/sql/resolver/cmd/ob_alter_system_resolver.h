@@ -36,7 +36,6 @@ namespace sql
 
 DEF_SIMPLE_CMD_RESOLVER(ObFreezeResolver);
 DEF_SIMPLE_CMD_RESOLVER(RustManagementResolver);
-DEF_SIMPLE_CMD_RESOLVER(CancelTaskResolver);
 DEF_SIMPLE_CMD_RESOLVER(FlushDagWarningsResolver);
 DEF_SIMPLE_CMD_RESOLVER(RefreshIoCalibrationResolver);
 DEF_SIMPLE_CMD_RESOLVER(SwitchRoleResolver);

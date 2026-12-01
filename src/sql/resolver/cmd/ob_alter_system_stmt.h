@@ -171,32 +171,6 @@ private:
   obcall::ObSetTracepointParam param_;
 };
 
-class ObCancelTaskStmt : public ObSystemCmdStmt
-{
-public:
-  ObCancelTaskStmt()
-    : ObSystemCmdStmt(stmt::T_CANCEL_TASK),
-      task_id_()
-  {
-  }
-  virtual ~ObCancelTaskStmt() {}
-  const common::ObString &get_task_id() { return task_id_; }
-  int set_task_id(const common::ObString &task_id)
-  {
-    int ret = common::OB_SUCCESS;
-
-    if (task_id.length() <= 0) {
-      ret = common::OB_INVALID_ARGUMENT;
-    } else {
-      task_id_ = task_id;
-    }
-
-    return ret;
-  }
-
-private:
-  common::ObString task_id_;
-};
 
 class ObResetConfigStmt : public ObSystemCmdStmt
 {

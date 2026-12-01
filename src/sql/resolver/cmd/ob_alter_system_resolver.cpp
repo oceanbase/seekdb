@@ -60,7 +60,10 @@ int RustManagementResolver::resolve(const peg::Node &statement)
   stmt::StmtType type = stmt::T_NONE;
   auto request = command::bind_management(statement);
   RustManagementStmt *stmt = nullptr;
-  if (!request->is_bound()) {
+  const auto status = request->status();
+  if (status == command::ManagementBindStatus::EmptyTaskId) {
+    ret = OB_ERR_PARSER_SYNTAX;
+  } else if (status != command::ManagementBindStatus::Bound) {
     ret = OB_ERR_UNEXPECTED;
   } else if (OB_FAIL(statement_type(statement, type))) {
   } else if (OB_ISNULL(stmt = create_stmt<RustManagementStmt>())) {
@@ -95,25 +98,6 @@ int SwitchRoleResolver::resolve(const peg::Node &statement)
     OZ(statement_type(statement, type));
     OX(stmt->set_stmt_type(type));
     OX(stmt->set_verify(peg::role_switch_verify(statement)));
-  }
-  return ret;
-}
-
-int CancelTaskResolver::resolve(const peg::Node &statement)
-{
-  int ret = OB_SUCCESS;
-  ObCancelTaskStmt *stmt = create_stmt<ObCancelTaskStmt>();
-  if (OB_ISNULL(stmt)) {
-    ret = OB_ALLOCATE_MEMORY_FAILED;
-  } else {
-    const auto text = peg::cancel_task_id(statement);
-    ObString id;
-    if (text.empty()) {
-      ret = OB_ERR_PARSER_SYNTAX;
-    } else {
-      OZ(ob_write_string(*allocator_, syntax_text(text), id));
-    }
-    OZ(stmt->set_task_id(id));
   }
   return ret;
 }
