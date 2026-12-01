@@ -1,0 +1,49 @@
+--disable_query_log
+SET @saved_enum_sql_mode=@@sql_mode;
+SET NAMES utf8mb4 COLLATE utf8mb4_general_ci;
+SET sql_mode='STRICT_TRANS_TABLES';
+CREATE TABLE pl_enum_source(id INT PRIMARY KEY, e ENUM('a','z',''), s SET('a','z',''));
+CREATE TABLE pl_enum_target(id INT PRIMARY KEY, e ENUM('z','a',''), s SET('z','a',''));
+INSERT INTO pl_enum_source VALUES (1,'a','z'),(2,'z','a,z'),(3,NULL,NULL);
+DELIMITER //;
+CREATE PROCEDURE fetch_enum(IN v INT)
+BEGIN
+ DECLARE e_value ENUM('z','a','');
+ DECLARE s_value SET('z','a','');
+ SELECT e,s INTO e_value,s_value FROM pl_enum_source WHERE id=v;
+ INSERT INTO pl_enum_target VALUES(v,e_value,s_value);
+END//
+CREATE PROCEDURE fetch_enum_cursor()
+BEGIN
+ DECLARE e_value ENUM('z','a','');
+ DECLARE s_value SET('z','a','');
+ DECLARE c CURSOR FOR SELECT e,s FROM pl_enum_source WHERE id=2;
+ OPEN c;
+ FETCH c INTO e_value,s_value;
+ CLOSE c;
+ INSERT INTO pl_enum_target VALUES(4,e_value,s_value);
+END//
+CREATE PROCEDURE select_text_enum(IN id INT, IN v VARCHAR(15))
+BEGIN
+ DECLARE e_value ENUM('z','a','');
+ DECLARE s_value SET('z','a','');
+ SELECT v,v INTO e_value,s_value;
+ INSERT INTO pl_enum_target VALUES(id,e_value,s_value);
+END//
+DELIMITER ;//
+--enable_query_log
+CALL fetch_enum(1);
+CALL fetch_enum(2);
+CALL fetch_enum(3);
+CALL fetch_enum_cursor();
+CALL select_text_enum(5,'Z');
+CALL select_text_enum(6,'bad');
+SELECT id,e,e+0 AS ordinal,s,s+0 AS mask FROM pl_enum_target ORDER BY id;
+--disable_query_log
+DROP PROCEDURE fetch_enum;
+DROP PROCEDURE fetch_enum_cursor;
+DROP PROCEDURE select_text_enum;
+DROP TABLE pl_enum_target;
+DROP TABLE pl_enum_source;
+SET sql_mode=@saved_enum_sql_mode;
+--enable_query_log

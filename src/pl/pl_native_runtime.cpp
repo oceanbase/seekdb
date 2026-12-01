@@ -544,8 +544,8 @@ public:
       return OB_ERR_UNEXPECTED;
     }
     if (request.action_ == StatementOp::CursorFetch) {
-      return ObSPIService::fetch_bound_cursor(ctx_, *cursor, request.output_types_.data(),
-          static_cast<int64_t>(request.output_types_.size()), outputs);
+      return ObSPIService::fetch_bound_cursor(ctx_, *cursor, request.outputs_.types_.data(),
+          static_cast<int64_t>(request.outputs_.types_.size()), request.outputs_.enum_labels_.data(), outputs);
     }
     return cursor->close(*ctx_.exec_ctx_->get_my_session(), false);
   }
@@ -764,7 +764,8 @@ int ObPLExecState::execute_native_sql(const NativeSql &sql, const ParamStore &bi
 {
   auto execute = [&]() {
     return ObSPIService::execute_bound_sql(ctx_, sql.text_, sql.prepared_text_, sql.kind_,
-        sql.for_update_, bindings, sql.output_types_.data(), static_cast<int64_t>(sql.output_types_.size()), outputs);
+        sql.for_update_, bindings, sql.outputs_.types_.data(), static_cast<int64_t>(sql.outputs_.types_.size()),
+        sql.outputs_.enum_labels_.data(), outputs);
   };
   if (sql.diagnostic_slots_.empty() && stacked == nullptr) {
     return execute();

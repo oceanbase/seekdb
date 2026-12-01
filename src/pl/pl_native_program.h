@@ -40,13 +40,19 @@ struct NativeRowField
   bool written_;
 };
 
+struct NativeOutputs
+{
+  std::vector<common::ObDataType> types_;
+  std::vector<const common::ObIArray<common::ObString> *> enum_labels_;
+};
+
 struct NativeSql
 {
   common::ObString text_;
   common::ObString prepared_text_;
   sql::stmt::StmtType kind_;
   bool for_update_;
-  std::vector<common::ObDataType> output_types_;
+  NativeOutputs outputs_;
   std::vector<size_t> diagnostic_slots_;
   bool stacked_diagnostics_;
 };
@@ -103,7 +109,7 @@ struct NativeCursor
   common::ObString prepared_sql_;
   bool for_update_;
   bool hidden_rowid_;
-  std::vector<common::ObDataType> output_types_;
+  NativeOutputs outputs_;
 };
 
 struct NativeCommand

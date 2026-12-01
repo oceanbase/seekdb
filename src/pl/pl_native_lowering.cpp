@@ -1123,7 +1123,7 @@ private:
         spec.outputs.push_back(slot);
       }
     }
-    if (!bind_outputs(statement, sql.output_types_, spec)) {
+    if (!bind_outputs(statement, sql.outputs_, spec)) {
       return false;
     }
     emit_command(std::move(command), std::move(spec));
@@ -1131,7 +1131,7 @@ private:
   }
 
   template <typename Statement>
-  bool bind_outputs(const Statement &statement, std::vector<ObDataType> &types, runtime::StatementSpec &spec)
+  bool bind_outputs(const Statement &statement, NativeOutputs &outputs, runtime::StatementSpec &spec)
   {
     if (statement.get_into().count() != statement.get_data_type().count()) {
       return false;
@@ -1140,13 +1140,18 @@ private:
       size_t slot = 0;
       const auto &type = statement.get_data_type(index);
       if (!supported_value(type.get_meta_type())
-          || type.get_meta_type().is_enum_or_set()
           || (is_native_decimal(type.get_meta_type()) && !bounded_decimal_accuracy(type.get_precision(), type.get_scale()))
           || !local_slot(statement.get_expr(statement.get_into(index)), slot)) {
         return false;
       }
+      ObIArray<ObString> *labels = nullptr;
+      if (type.get_meta_type().is_enum_or_set()
+          && (OB_SUCCESS != function_.get_variables().at(slot).get_type_info(labels) || labels == nullptr)) {
+        return false;
+      }
       spec.outputs.push_back(slot);
-      types.push_back(type);
+      outputs.types_.push_back(type);
+      outputs.enum_labels_.push_back(labels);
     }
     return true;
   }
@@ -1194,7 +1199,7 @@ private:
     auto &cursor = std::get<NativeCursor>(command.operation_);
     runtime::StatementSpec spec{};
     spec.cursor = slot;
-    if (!bind_outputs(statement, cursor.output_types_, spec)) {
+    if (!bind_outputs(statement, cursor.outputs_, spec)) {
       return false;
     }
     cursor_slots_ = MAX(cursor_slots_, slot + 1);
