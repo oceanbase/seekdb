@@ -1035,32 +1035,16 @@ int lower_bound_column(uint64_t column_id, const ObTableSchema &schema, TableIte
     return ret;
   }
   const ObColumnSchemaV2 *column = schema.get_column_schema(column_id);
-  auto *guard = params.schema_checker_->get_schema_guard();
-  CK(OB_NOT_NULL(column), OB_NOT_NULL(guard));
-  ObColumnRefRawExpr *column_expr = nullptr;
-  OZ(ObRawExprUtils::build_column_expr(*params.expr_factory_, *column, params.session_info_, column_expr));
-  bool is_unique = false;
-  bool is_multiple = false;
-  OZ(schema.is_unique_key_column(*guard, column_id, is_unique));
-  OZ(schema.is_multiple_key_column(*guard, column_id, is_multiple));
+  ColumnItem item;
+  CK(OB_NOT_NULL(column));
+  OZ(binding::initialize_column(schema, *column, table, params, item));
   if (OB_SUCC(ret)) {
-    column_expr->set_column_attr(table.get_table_name(), column->get_column_name_str());
-    column_expr->set_from_alias_table(!table.alias_name_.empty());
-    column_expr->set_database_name(table.database_name_);
-    column_expr->set_ref_id(table.table_id_, column_id);
-    column_expr->set_unique_key_column(is_unique);
-    column_expr->set_mul_key_column(is_multiple);
-    if (!table.alias_name_.empty()) {
-      column_expr->set_table_alias_name();
-    }
-    ColumnItem item;
-    item.expr_ = column_expr;
+    ObColumnRefRawExpr *column_expr = item.expr_;
     item.table_id_ = table.table_id_;
     item.column_id_ = column_id;
     item.column_name_ = column->get_column_name_str();
     item.base_tid_ = table.ref_id_;
     item.base_cid_ = column_id;
-    item.set_default_value(column->get_cur_default_value());
     OZ(stmt.add_column_item(item));
     OZ(column_expr->pull_relation_id());
     OZ(column_expr->calc_hash());
@@ -1163,6 +1147,10 @@ int ObSelectResolver::resolve_normal_query(const peg::Node &parse_tree)
       if (schema != nullptr) {
         const uint64_t occurrence_id = generate_table_id();
         OZ(binding::lower_table(result.relation, *schema, occurrence_id, *select_stmt, params_, table));
+        if (insert_source) {
+          // Duplicate-key assignments can reference source columns outside the projection.
+          OZ(column_namespace_checker_.add_reference_table(table));
+        }
       }
       current_scope_ = T_FIELD_LIST_SCOPE;
       for (const auto &column : result.projection) {

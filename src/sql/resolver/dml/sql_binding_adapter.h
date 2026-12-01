@@ -18,11 +18,16 @@
 
 #include "rust/sql_binding.h"
 
+namespace oceanbase::share::schema {
+class ObColumnSchemaV2;
+}
+
 namespace oceanbase::sql {
 
 class ObDMLStmt;
 struct ObResolverParams;
 struct TableItem;
+struct ColumnItem;
 
 namespace binding {
 
@@ -31,6 +36,10 @@ bool is_candidate(const peg::Node &syntax, const ObResolverParams &params,
 int bind(const peg::Node &syntax, const ObResolverParams &params,
                    bool safe_updates, CatalogReader &catalog, StatementBinding &result);
 int report_error(const StatementBinding &result);
+
+int initialize_column(const share::schema::ObTableSchema &table_schema,
+                      const share::schema::ObColumnSchemaV2 &column_schema,
+                      const TableItem &table, ObResolverParams &params, ColumnItem &column);
 
 int lower_table(const TableBinding &relation, const share::schema::ObTableSchema &schema,
                 uint64_t occurrence_id, ObDMLStmt &stmt, ObResolverParams &params,

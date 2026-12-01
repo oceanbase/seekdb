@@ -19,6 +19,7 @@
 #include <inttypes.h>
 #include "common/udt/ob_collection_type.h"
 #include "ob_dml_resolver.h"
+#include "sql/resolver/dml/sql_binding_adapter.h"
 #include "sql/resolver/dml/ob_view_table_resolver.h"
 #include "sql/hybrid_search/ob_hybrid_search_executor.h"
 #include "sql/optimizer/ob_optimizer_util.h"
@@ -1021,6 +1022,36 @@ int ObDMLResolver::resolve_basic_column_ref(const ObQualifiedName &q_name, ObRaw
   return ret;
 }
 
+int binding::initialize_column(const ObTableSchema &table_schema,
+                               const ObColumnSchemaV2 &column_schema,
+                               const TableItem &table, ObResolverParams &params, ColumnItem &column)
+{
+  int ret = OB_SUCCESS;
+  ObColumnRefRawExpr *expr = nullptr;
+  ObSchemaGetterGuard *guard = params.schema_checker_->get_schema_guard();
+  bool is_unique = false;
+  bool is_multiple = false;
+  CK(OB_NOT_NULL(guard));
+  OZ(ObRawExprUtils::build_column_expr(*params.expr_factory_, column_schema, params.session_info_, expr));
+  OZ(table_schema.is_unique_key_column(*guard, column_schema.get_column_id(), is_unique));
+  OZ(table_schema.is_multiple_key_column(*guard, column_schema.get_column_id(), is_multiple));
+  if (OB_SUCC(ret)) {
+    expr->set_column_attr(table.get_table_name(), column_schema.get_column_name_str());
+    expr->set_from_alias_table(!table.alias_name_.empty());
+    expr->set_database_name(table.database_name_);
+    expr->set_ref_id(table.table_id_, column_schema.get_column_id());
+    expr->set_unique_key_column(is_unique);
+    expr->set_mul_key_column(is_multiple);
+    if (!table.alias_name_.empty()) {
+      expr->set_table_alias_name();
+    }
+    column.expr_ = expr;
+    column.set_default_value(params.session_info_->get_ddl_info().is_ddl()
+        ? column_schema.get_orig_default_value() : column_schema.get_cur_default_value());
+  }
+  return ret;
+}
+
 int ObDMLResolver::resolve_basic_column_item(const TableItem &table_item,
                                              const ObString &column_name,
                                              bool include_hidden,
@@ -1052,8 +1083,6 @@ int ObDMLResolver::resolve_basic_column_item(const TableItem &table_item,
       }
     }
   } else {
-    bool is_uni = false;
-    bool is_mul = false;
     //not resolve, so add column item to dml stmt
     const ObColumnSchemaV2 *col_schema = NULL;
     const ObTableSchema *table_schema = NULL;
@@ -1080,32 +1109,10 @@ int ObDMLResolver::resolve_basic_column_item(const TableItem &table_item,
     } else if (OB_FAIL(get_column_schema(tid, column_name, col_schema, include_hidden))) {
     } else if (OB_ISNULL(col_schema)) {
       ret = OB_ERR_UNEXPECTED;
-    } else if (OB_FAIL(ObRawExprUtils::build_column_expr(*params_.expr_factory_, *col_schema, session_info_, col_expr))) {
-    } else if (OB_FAIL(table_schema->is_unique_key_column(*schema_guard,
-                                                          col_schema->get_column_id(),
-                                                          is_uni))) {
-    } else if (OB_FAIL(table_schema->is_multiple_key_column(*schema_guard,
-                                                            col_schema->get_column_id(),
-                                                            is_mul))) {
+    } else if (OB_FAIL(binding::initialize_column(*table_schema, *col_schema, table_item,
+                                                  params_, column_item))) {
     } else {
-      col_expr->set_column_attr(table_item.get_table_name(), col_schema->get_column_name_str());
-      col_expr->set_from_alias_table(!table_item.alias_name_.empty());
-      col_expr->set_database_name(table_item.database_name_);
-      //column maybe from alias table, so must reset ref id by table id from table_item
-      col_expr->set_ref_id(table_item.table_id_, col_schema->get_column_id());
-      col_expr->set_unique_key_column(is_uni);
-      col_expr->set_mul_key_column(is_mul);
-      if (!table_item.alias_name_.empty()) {
-        col_expr->set_table_alias_name();
-      }
-      bool is_lob_column = is_lob_storage(col_schema->get_data_type());
-      col_expr->set_lob_column(is_lob_column);
-      column_item.expr_ = col_expr;
-      if (session_info_->get_ddl_info().is_ddl()) {
-        column_item.set_default_value(col_schema->get_orig_default_value());
-      } else {
-        column_item.set_default_value(col_schema->get_cur_default_value());
-      }
+      col_expr = column_item.expr_;
     }
     if (OB_SUCC(ret)) {
       ObString col_def;
