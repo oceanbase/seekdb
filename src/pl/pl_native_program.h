@@ -60,6 +60,11 @@ struct NativeCall
   std::vector<Output> outputs_;
 };
 
+struct NativeInterface
+{
+  common::ObString entry_;
+};
+
 struct NativeSignal
 {
   const char *sqlstate_;
@@ -100,7 +105,7 @@ struct NativeCursor
 
 struct NativeCommand
 {
-  std::variant<NativeSql, NativeCall, NativeSignal, NativeCursor,
+  std::variant<NativeSql, NativeCall, NativeInterface, NativeSignal, NativeCursor,
       NativeSessionAssignment, NativeSqlScalar, NativeDynamicSql> operation_;
   std::vector<NativeBinding> bind_types_;
 };

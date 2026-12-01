@@ -20,6 +20,7 @@
 #include "ob_pl_stmt.h"
 #include "common/timezone/ob_time_convert.h"
 #include "lib/oblog/ob_warning_buffer.h"
+#include "lib/string/ob_sql_string.h"
 #include "share/mysql_errno.h"
 #include "sql/engine/dml/ob_trigger_handler.h"
 #include "sql/ob_spi.h"
@@ -261,6 +262,18 @@ int invoke_routine(ObPLExecCtx &ctx, const NativeCall &routine, ParamStore &args
     OZ (ObSPIService::spi_convert_objparam(&ctx, &args.at(output.argument_), output.slot_, &param, false));
     OZ (outputs.push_back(param));
   }
+  return ret;
+}
+
+int invoke_interface(ObPLExecCtx &ctx, const NativeInterface &operation, ParamStore &arguments)
+{
+  int ret = OB_SUCCESS;
+  ObSqlString entry;
+  ObObj unused_result;
+  ObPLExecCtx interface_ctx(ctx.allocator_, ctx.exec_ctx_, &arguments, &unused_result,
+      ctx.status_, ctx.func_, ctx.in_function_, ctx.guard_, ctx.ai_endpoint_admin_, ctx.resource_limit_calculator_);
+  OZ (entry.assign(operation.entry_));
+  OZ (ObSPIService::spi_interface_impl(&interface_ctx, entry.ptr()));
   return ret;
 }
 
@@ -506,6 +519,7 @@ void ObPLFunction::set_ast(ObPLFunctionAST *ast)
   if (native_routine_ == nullptr && ast != nullptr
       && (get_proc_type() == STANDALONE_PROCEDURE || get_proc_type() == STANDALONE_FUNCTION
           || get_proc_type() == STANDALONE_ANONYMOUS
+          || get_proc_type() == PACKAGE_PROCEDURE
           || is_native_trigger_body(*this))) {
     native_routine_ = prepare_native_routine(*this, ast->get_body());
     LOG_TRACE("prepared native PL routine", "routine", get_function_name(), "proc_type", get_proc_type(),
@@ -634,6 +648,8 @@ int ObPLExecState::execute_native(bool &used)
         } else {
           if (const auto *call = std::get_if<NativeCall>(&command.operation_); call != nullptr) {
             code = invoke_routine(ctx, *call, bindings, values);
+          } else if (const auto *interface = std::get_if<NativeInterface>(&command.operation_); interface != nullptr) {
+            code = invoke_interface(ctx, *interface, bindings);
           } else if (const auto *signal = std::get_if<NativeSignal>(&command.operation_); signal != nullptr) {
             code = raise_signal(ctx, *signal);
           } else if (const auto *assignment = std::get_if<NativeSessionAssignment>(&command.operation_);

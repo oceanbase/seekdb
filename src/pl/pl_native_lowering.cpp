@@ -96,6 +96,11 @@ public:
   NativeRoutine *prepare(ObIAllocator &allocator, ObPLStmtBlock *body)
   {
     const auto &variables = function_.get_variables();
+    if (function_.get_proc_type() == PACKAGE_PROCEDURE && !trigger_body_
+        && (body == nullptr || body->get_stmts().count() != 1
+            || body->get_stmts().at(0) == nullptr || body->get_stmts().at(0)->get_type() != PL_INTERFACE)) {
+      return nullptr;
+    }
     if ((function_.get_proc_type() == STANDALONE_FUNCTION || function_.get_proc_type() == PACKAGE_FUNCTION)
         && !supported_slot_type(function_.get_ret_type())) {
       return nullptr;
@@ -931,6 +936,24 @@ private:
     return true;
   }
 
+  bool lower_interface(const ObPLInterfaceStmt &statement)
+  {
+    const auto &variables = function_.get_variables();
+    if (function_.get_proc_type() != PACKAGE_PROCEDURE || !function_.get_out_args().is_empty()
+        || variables.count() != function_.get_arg_count() || statement.get_entry().empty()) {
+      return false;
+    }
+    NativeCommand command{NativeInterface{statement.get_entry()}, {}};
+    runtime::StatementSpec spec{};
+    for (int64_t index = 0; index < variables.count(); ++index) {
+      const auto &data = *variables.at(index).get_data_type();
+      spec.bindings.push_back(slot_expression(static_cast<size_t>(index)));
+      command.bind_types_.push_back({data.get_meta_type(), data.get_accuracy()});
+    }
+    emit_command(std::move(command), std::move(spec));
+    return true;
+  }
+
   static bool safe_call_input(const ObRawExpr *expr, int depth = 0)
   {
     if (expr == nullptr || depth >= MAX_DEPTH) {
@@ -1049,12 +1072,18 @@ private:
       return false;
     }
     uses_sql_control_ = true;
+    root = slot_expression(temporary);
+    return true;
+  }
+
+  size_t slot_expression(size_t slot)
+  {
     runtime::ExpressionSpec input{};
     input.op = ExpressionOp::Input;
-    input.input = temporary;
-    root = expressions_.size();
+    input.input = slot;
+    const size_t root = expressions_.size();
     expressions_.push_back(std::move(input));
-    return true;
+    return root;
   }
 
   bool lower_dynamic_sql(const ObPLExecuteStmt &statement)
@@ -1173,6 +1202,8 @@ private:
         return lower_dynamic_sql(static_cast<const ObPLExecuteStmt &>(statement));
       case PL_CALL:
         return lower_call(static_cast<const ObPLCallStmt &>(statement));
+      case PL_INTERFACE:
+        return lower_interface(static_cast<const ObPLInterfaceStmt &>(statement));
       case PL_SIGNAL:
         return lower_signal(static_cast<const ObPLSignalStmt &>(statement));
       case PL_OPEN:
