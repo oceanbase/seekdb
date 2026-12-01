@@ -2341,7 +2341,7 @@ int ObPLExecState::init_params(const ParamStore *params, bool is_anonymous)
     OZ (check_routine_param_legal(const_cast<ParamStore *>(params)));
   }
   const int64_t declared_count = func_.get_variables().count();
-  const int64_t host_slots = !sql_expression_context_initialized_ && !is_for_trigger()
+  const int64_t host_slots = func_.get_native_routine() != nullptr && !is_for_trigger()
       ? MIN(declared_count, MAX(func_.get_arg_count(), param_cnt)) : declared_count;
   OZ (init_parameter_slots(host_slots, param_cnt));
 

@@ -331,7 +331,8 @@ int invoke_interface(ObPLExecCtx &ctx, const NativeInterface &operation, ParamSt
 class ScalarBindings
 {
 public:
-  ScalarBindings(ParamStore &params, const std::vector<size_t> &slots) : params_(params), slots_(slots)
+  ScalarBindings(ParamStore &params, const std::vector<size_t> &slots)
+    : params_(params), slots_(slots), initial_count_(params.count())
   {}
 
   ~ScalarBindings()
@@ -339,12 +340,23 @@ public:
     for (int64_t index = 0; index < original_.count(); ++index) {
       params_.at(slots_[index]) = original_.at(index);
     }
+    while (params_.count() > initial_count_) {
+      params_.pop_back();
+    }
   }
 
   int install(const ParamStore &values)
   {
     int ret = OB_SUCCESS;
     CK (slots_.size() == static_cast<size_t>(values.count()));
+    if (OB_SUCC(ret) && !slots_.empty()) {
+      // The SQL evaluator indexes local bindings by their bound slot number.
+      const auto count = static_cast<int64_t>(*std::max_element(slots_.begin(), slots_.end()) + 1);
+      OZ (params_.reserve(count));
+      for (int64_t index = params_.count(); OB_SUCC(ret) && index < count; ++index) {
+        OZ (params_.push_back(ObObjParam{}));
+      }
+    }
     for (size_t index = 0; OB_SUCC(ret) && index < slots_.size(); ++index) {
       const auto slot = slots_[index];
       CK (slot < static_cast<size_t>(params_.count()));
@@ -359,6 +371,7 @@ public:
 private:
   ParamStore &params_;
   const std::vector<size_t> &slots_;
+  const int64_t initial_count_;
   ObSEArray<ObObjParam, 4> original_;
 };
 
