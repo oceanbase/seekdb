@@ -1214,11 +1214,19 @@ fn published_group_and_inflight_read_keep_block_alive_after_writer_drops() {
     assert!(matches!(owner.allocate(), Err(BlockError::Exhausted)));
     let read = owner.region(id, 0..4).unwrap();
     drop(reader);
+    assert!(matches!(
+        owner.check_usage(0, 2 * BLOCK, SpaceBudget::default(), 90),
+        Err(BlockError::Exhausted)
+    ));
     assert!(matches!(owner.allocate(), Err(BlockError::Exhausted)));
     let mut bytes = [0; 4];
     read.read_at(&mut bytes, 0).result.unwrap();
     assert_eq!(&bytes, b"keep");
     drop(read);
+    assert_eq!(
+        owner.check_usage(0, 2 * BLOCK, SpaceBudget::default(), 90).unwrap(),
+        50
+    );
     let next = owner.allocate().unwrap();
     assert_eq!(next.index(), id.index());
     assert_ne!(next, id);

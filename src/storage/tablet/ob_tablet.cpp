@@ -438,7 +438,7 @@ int ObTablet::init_for_physical_restore(
   } else if (OB_FAIL(check_table_store_flag_match_with_table_store_(table_store_addr_.get_ptr()))) {
     LOG_WARN("restore tablet table store flag mismatch", K(ret), K(tablet_meta));
   } else if (OB_FAIL(hold_macro_blocks())) {
-    LOG_WARN("failed to increase restored tablet macro ref count", K(ret), K(tablet_meta));
+    LOG_WARN("failed to hold restored Tablet blocks", K(ret), K(tablet_meta));
   } else {
     is_inited_ = true;
     LOG_INFO("initialized tablet for physical restore", K(tablet_meta));
@@ -1226,9 +1226,6 @@ int ObTablet::init_with_mds_sstable(
   } else if (FALSE_IT(set_initial_addr())) {
   } else if (OB_FAIL(check_table_store_flag_match_with_table_store_(table_store_addr_.get_ptr()))) {
   } else if (CLICK_FAIL(hold_macro_blocks())) {
-  /* NOTICE!!!
-   * Subsequently, skipping `is_inited_ = true` is prohibited (i.e., OB_FAIL must not occur), otherwise
-   * it will lead to a macro block refcnt leak. */
   } else {
     if (old_tablet.get_tablet_meta().has_next_tablet_) {
       set_next_tablet_guard(old_tablet.next_tablet_guard_);
@@ -1419,8 +1416,6 @@ int ObTablet::deserialize_for_replay(
       allocator, buf, len, new_pos, false/*prepare_memtable*/))) {
   } else if (OB_FAIL(hold_macro_blocks())) {
   } else {
-    /* No failing operation may be added after increasing macro references,
-     * otherwise replay failure would leak those references. */
     pos = new_pos;
     is_inited_ = true;
     LOG_INFO("succeed to deserialize tablet for replay", K(ret), KPC(this));
@@ -1520,9 +1515,6 @@ int ObTablet::deserialize_post_work(common::ObArenaAllocator &allocator)
     }
     if (FAILEDx(hold_macro_blocks())) {
     }
-    /* NOTICE!!!
-     * Subsequently, skipping `is_inited_ = true` is prohibited (i.e., OB_FAIL must not occur), otherwise
-     * it will lead to a macro block refcnt leak. */
     if (OB_SUCC(ret)) {
       is_inited_ = true;
       LOG_INFO("succeed to load current tablet format", K(ret), KPC(this));

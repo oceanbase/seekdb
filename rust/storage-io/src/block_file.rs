@@ -755,7 +755,8 @@ impl BlockFile {
         capacity::used_percentage(
             self.inner.block_size,
             state.slots.len() as u64,
-            state.free.len() as u64,
+            // Allocation drains this queue before looking at free slots.
+            (state.free.len() + state.retired.len()) as u64,
             self.inner.maximum_capacity(&state, max_bytes, budget),
             required_bytes,
         )
