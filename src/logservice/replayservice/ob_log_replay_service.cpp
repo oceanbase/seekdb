@@ -110,22 +110,6 @@ int ReplayExecutor::seal_through(const wal::LSN &target)
   return ret;
 }
 
-static ReplayOutcome classify_replay_result(const int ret)
-{
-  switch (ret) {
-    case OB_SUCCESS:
-      return ReplayOutcome::Applied;
-    case OB_ALLOCATE_MEMORY_FAILED:
-    case OB_EAGAIN:
-    case OB_NOT_RUNNING:
-    case OB_IO_ERROR:
-    case OB_DISK_HUNG:
-      return ReplayOutcome::Retry;
-    default:
-      return ReplayOutcome::Fatal;
-  }
-}
-
 void ReplayExecutor::run1()
 {
   lib::set_thread_name(REPLAY_SERVICE_THREAD_NAME);
@@ -141,31 +125,42 @@ void ReplayExecutor::run1()
 
   auto work = replay_work_ffi();
   while (true) {
-    const auto claim = replay_claim_ffi(*runtime_, *work);
-    if (ReplayClaimCode::Done == claim) {
+    const auto claim = work->claim(*runtime_);
+    if (ReplayClaimCode::Done == claim.code) {
       break;
-    } else if (ReplayClaimCode::RefreshBudget == claim) {
+    } else if (ReplayClaimCode::RefreshBudget == claim.code) {
       replay_budget_ffi(*runtime_, storage_.replay_memstore_headroom(),
                         std::max<int64_t>(0, GMEMCONF.get_server_memory_budget()));
     } else {
-      const auto info = replay_task_info_ffi(*work);
-      const auto payload = replay_payload_ffi(*work);
-      const wal::LSN lsn(info.position.lsn);
+      const wal::LSN lsn(claim.position.lsn);
       share::SCN scn;
-      int ret = scn.convert_for_logservice(info.position.scn);
+      int ret = scn.convert_for_logservice(claim.position.scn);
       if (OB_SUCC(ret)) {
-        get_replay_queue_index() = info.lane;
-        ret = storage_.replay(info.log_type, reinterpret_cast<const char *>(payload.data()),
-                              payload.size(), lsn, scn);
+        get_replay_queue_index() = claim.lane;
+        ret = storage_.replay(claim.log_type, reinterpret_cast<const char *>(claim.payload.data()),
+                              claim.payload.size(), lsn, scn);
         get_replay_queue_index() = -1;
         get_replay_is_writing_throttling() = false;
       }
-      const auto outcome = classify_replay_result(ret);
-      if (ReplayOutcome::Fatal == outcome) {
-        CLOG_LOG(ERROR, "fatal replay handler error", K(ret), K(lsn), K(scn),
-                 "log_type", info.log_type);
+      ReplayOutcome outcome;
+      switch (ret) {
+        case OB_SUCCESS:
+          outcome = ReplayOutcome::Applied;
+          break;
+        case OB_ALLOCATE_MEMORY_FAILED:
+        case OB_EAGAIN:
+        case OB_NOT_RUNNING:
+        case OB_IO_ERROR:
+        case OB_DISK_HUNG:
+          outcome = ReplayOutcome::Retry;
+          break;
+        default:
+          outcome = ReplayOutcome::Fatal;
+          CLOG_LOG(ERROR, "fatal replay handler error", K(ret), K(lsn), K(scn),
+                   "log_type", claim.log_type);
+          break;
       }
-      replay_report_ffi(*work, outcome, ret);
+      work->report(outcome, ret);
     }
   }
 }

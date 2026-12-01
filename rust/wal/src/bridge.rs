@@ -108,10 +108,12 @@ mod ffi {
         pending_records: usize,
     }
 
-    struct ReplayTaskInfo {
+    struct ReplayClaim<'a> {
+        code: ReplayClaimCode,
         position: ReplayPosition,
         log_type: i16,
         lane: usize,
+        payload: &'a [u8],
     }
 
     enum ReplayClaimCode {
@@ -213,10 +215,9 @@ mod ffi {
 
         type ReplayWork;
         fn replay_work_ffi() -> Box<ReplayWork>;
-        fn replay_claim_ffi(replay: &ReplayHandle, work: &mut ReplayWork) -> ReplayClaimCode;
-        fn replay_task_info_ffi(work: &ReplayWork) -> ReplayTaskInfo;
-        fn replay_payload_ffi(work: &ReplayWork) -> &[u8];
-        fn replay_report_ffi(work: &mut ReplayWork, outcome: ReplayOutcome, redo_code: i32);
+        // C++ must stop using the borrowed payload before reporting or dropping the task.
+        unsafe fn claim<'a>(self: &'a mut ReplayWork, replay: &ReplayHandle) -> ReplayClaim<'a>;
+        fn report(self: &mut ReplayWork, outcome: ReplayOutcome, redo_code: i32);
 
         type Cursor;
         fn reuse_ffi(cursor: &mut Cursor, lsn: u64) -> Code;
@@ -711,38 +712,40 @@ fn replay_work_ffi() -> Box<ReplayWork> {
     Box::new(ReplayWork(None))
 }
 
-fn replay_claim_ffi(replay: &ReplayHandle, work: &mut ReplayWork) -> ffi::ReplayClaimCode {
-    assert!(work.0.is_none());
-    match replay.live().claim() {
-        Claim::Work(task) => {
-            work.0 = Some(task);
-            ffi::ReplayClaimCode::Work
+impl ReplayWork {
+    fn claim(&mut self, replay: &ReplayHandle) -> ffi::ReplayClaim<'_> {
+        assert!(self.0.is_none());
+        let code = match replay.live().claim() {
+            Claim::Work(task) => {
+                let task = self.0.insert(task);
+                return ffi::ReplayClaim {
+                    code: ffi::ReplayClaimCode::Work,
+                    position: task.position().into(),
+                    log_type: task.log_type(),
+                    lane: task.lane(),
+                    payload: task.payload(),
+                };
+            }
+            Claim::RefreshBudget => ffi::ReplayClaimCode::RefreshBudget,
+            Claim::Done => ffi::ReplayClaimCode::Done,
+        };
+        ffi::ReplayClaim {
+            code,
+            position: ffi::ReplayPosition { lsn: 0, scn: 0 },
+            log_type: 0,
+            lane: 0,
+            payload: &[],
         }
-        Claim::RefreshBudget => ffi::ReplayClaimCode::RefreshBudget,
-        Claim::Done => ffi::ReplayClaimCode::Done,
     }
-}
 
-fn replay_task_info_ffi(work: &ReplayWork) -> ffi::ReplayTaskInfo {
-    let task = work.0.as_ref().expect("claimed replay work");
-    ffi::ReplayTaskInfo {
-        position: task.position().into(),
-        log_type: task.log_type(),
-        lane: task.lane(),
+    fn report(&mut self, outcome: ffi::ReplayOutcome, redo_code: i32) {
+        let outcome = match outcome {
+            ffi::ReplayOutcome::Applied => Outcome::Applied,
+            ffi::ReplayOutcome::Retry => Outcome::Retry(redo_code),
+            ffi::ReplayOutcome::Fatal => Outcome::Fatal(redo_code),
+            ffi::ReplayOutcome::Stopped => Outcome::Stopped,
+            _ => Outcome::Fatal(redo_code),
+        };
+        self.0.take().expect("claimed replay work").report(outcome);
     }
-}
-
-fn replay_payload_ffi(work: &ReplayWork) -> &[u8] {
-    work.0.as_ref().expect("claimed replay work").payload()
-}
-
-fn replay_report_ffi(work: &mut ReplayWork, outcome: ffi::ReplayOutcome, redo_code: i32) {
-    let outcome = match outcome {
-        ffi::ReplayOutcome::Applied => Outcome::Applied,
-        ffi::ReplayOutcome::Retry => Outcome::Retry(redo_code),
-        ffi::ReplayOutcome::Fatal => Outcome::Fatal(redo_code),
-        ffi::ReplayOutcome::Stopped => Outcome::Stopped,
-        _ => Outcome::Fatal(redo_code),
-    };
-    work.0.take().expect("claimed replay work").report(outcome);
 }
