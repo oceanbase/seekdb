@@ -65,7 +65,7 @@
 
 - Commit often in small steps. Put prerequisites first.
 - In every commit message, say why, what changed, and how you verified it.
-- For PR delivery, push the topic branch and target `oceanbase/seekdb:master`.
+- Push at the end.
 
 ## Code Review
 
