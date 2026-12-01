@@ -111,6 +111,11 @@ public:
     if (!block(body, 0) || !compile_handlers()) {
       return nullptr;
     }
+    // A handler around a compound statement must observe that statement's
+    // warning boundary, which can be later than the condition's SQL reply.
+    if (uses_sql_control_ && !handlers_.empty()) {
+      return nullptr;
+    }
     rust::Vec<size_t> outputs;
     for (int64_t slot = 0; slot < variables.count(); ++slot) {
       if (function_.get_out_args().has_member(slot) && !(trigger_body_ && is_trigger_row_argument(function_, slot))) {
@@ -125,8 +130,10 @@ public:
 
     auto program = runtime::prepare(
         {expressions_.data(), expressions_.size()}, {statements_.data(), statements_.size()},
-        {outputs.data(), outputs.size()}, static_cast<size_t>(variables.count()) + row_fields_.size(),
-        {handlers_.data(), handlers_.size()}, {signals_.data(), signals_.size()});
+        {outputs.data(), outputs.size()},
+        static_cast<size_t>(variables.count()) + row_fields_.size() + static_cast<size_t>(uses_sql_control_),
+        {handlers_.data(), handlers_.size()}, {signals_.data(), signals_.size()},
+        {raised_conditions_.data(), raised_conditions_.size()});
     if (!program->is_valid()) {
       return nullptr;
     }
@@ -300,7 +307,7 @@ private:
       const bool conditional = statement.get_cond() != OB_INVALID_INDEX;
       if (conditional) {
         size_t value = 0;
-        if (!expression(statement.get_cond_expr(), value)) {
+        if (!control_expression(statement.get_cond_expr(), statement.get_cond(), value)) {
           return false;
         }
         condition = emit(StatementOp::Branch, value);
@@ -319,12 +326,14 @@ private:
   {
     const ObPLStmtType type = statement.get_type();
     const size_t entry = statements_.size();
+    size_t while_branch = 0;
     if (type == PL_WHILE) {
+      const auto &while_stmt = static_cast<const ObPLWhileStmt &>(statement);
       size_t condition = 0;
-      if (!expression(static_cast<const ObPLWhileStmt &>(statement).get_cond_expr(), condition)) {
+      if (!control_expression(while_stmt.get_cond_expr(), while_stmt.get_cond(), condition)) {
         return false;
       }
-      emit(StatementOp::Branch, condition);
+      while_branch = emit(StatementOp::Branch, condition);
     }
     scopes_.push_back({&statement, true, {}, {}});
     if (!block(statement.get_body(), depth)) {
@@ -332,16 +341,18 @@ private:
     }
     size_t iterate_at = entry;
     if (type == PL_REPEAT) {
+      const auto &repeat_stmt = static_cast<const ObPLRepeatStmt &>(statement);
+      iterate_at = statements_.size();
       size_t condition = 0;
-      if (!expression(static_cast<const ObPLRepeatStmt &>(statement).get_cond_expr(), condition)) {
+      if (!control_expression(repeat_stmt.get_cond_expr(), repeat_stmt.get_cond(), condition)) {
         return false;
       }
-      iterate_at = emit(StatementOp::Branch, condition, entry);
+      emit(StatementOp::Branch, condition, entry);
     } else {
       emit(StatementOp::Jump, 0, entry);
     }
     if (type == PL_WHILE) {
-      statements_[entry].destination = statements_.size();
+      statements_[while_branch].destination = statements_.size();
     }
     end_scope(iterate_at);
     return true;
@@ -351,7 +362,7 @@ private:
   {
     if (statement.get_case_expr() != OB_INVALID_INDEX && statement.get_case_var() != OB_INVALID_INDEX) {
       size_t value = 0;
-      if (!expression(statement.get_expr(statement.get_case_expr()), value)) {
+      if (!control_expression(statement.get_expr(statement.get_case_expr()), statement.get_case_expr(), value)) {
         return false;
       }
       emit(StatementOp::Assign, value, static_cast<size_t>(statement.get_case_var()));
@@ -362,7 +373,7 @@ private:
     for (int64_t i = 0; i < branches.count(); ++i) {
       const auto &branch = branches.at(i);
       size_t value = 0;
-      if (!expression(statement.get_expr(branch.expr_), value)) {
+      if (!control_expression(statement.get_expr(branch.expr_), branch.expr_, value)) {
         return false;
       }
       const size_t condition = emit(StatementOp::Branch, value);
@@ -802,6 +813,20 @@ private:
 
   bool lower_signal(const ObPLSignalStmt &signal)
   {
+    if (signal.get_cond_type() == ERROR_CODE) {
+      const int code = signal.get_ob_error_code() == OB_SUCCESS ? OB_ERROR : signal.get_ob_error_code();
+      runtime::ConditionSpec condition{};
+      condition.error_code = code;
+      condition.mysql_errno = static_cast<uint32_t>(MAX(0, ob_mysql_errno(code)));
+      condition.severity = runtime::ConditionSeverity::Error;
+      MEMCPY(condition.sqlstate.data(), ob_sqlstate(code), condition.sqlstate.size());
+      for (const char *byte = ob_strerror(code); *byte != '\0'; ++byte) {
+        condition.message.push_back(static_cast<uint8_t>(*byte));
+      }
+      emit(StatementOp::Raise, raised_conditions_.size());
+      raised_conditions_.push_back(std::move(condition));
+      return true;
+    }
     const bool resignal = signal.is_resignal_stmt();
     const bool has_sqlstate = signal.get_cond_type() == SQL_STATE
         && signal.get_sql_state() != nullptr && signal.get_str_len() == 5;
@@ -1012,6 +1037,26 @@ private:
     return true;
   }
 
+  bool control_expression(const ObRawExpr *expr, int64_t expression_index, size_t &root)
+  {
+    if (expression(expr, root)) {
+      return true;
+    }
+    // SQL-backed control expressions share one temporary because each result
+    // is consumed before the next instruction may evaluate another expression.
+    const size_t temporary = static_cast<size_t>(function_.get_variables().count());
+    if (!assign_sql_scalar(expr, expression_index, temporary)) {
+      return false;
+    }
+    uses_sql_control_ = true;
+    runtime::ExpressionSpec input{};
+    input.op = ExpressionOp::Input;
+    input.input = temporary;
+    root = expressions_.size();
+    expressions_.push_back(std::move(input));
+    return true;
+  }
+
   bool lower_dynamic_sql(const ObPLExecuteStmt &statement)
   {
     if (commands_.size() >= UINT32_MAX || statement.is_type_record() || statement.get_into().count() != 1
@@ -1083,7 +1128,7 @@ private:
       }
       case PL_IF: {
         const auto &branch = static_cast<const ObPLIfStmt &>(statement);
-        if (!expression(branch.get_cond_expr(), value)) {
+        if (!control_expression(branch.get_cond_expr(), branch.get_cond(), value)) {
           return false;
         }
         const size_t condition = emit(StatementOp::Branch, value);
@@ -1115,7 +1160,7 @@ private:
         const auto &return_statement = static_cast<const ObPLReturnStmt &>(statement);
         if (return_statement.get_ret() == OB_INVALID_INDEX) {
           emit(StatementOp::ReturnVoid);
-        } else if (expression(return_statement.get_ret_expr(), value)) {
+        } else if (control_expression(return_statement.get_ret_expr(), return_statement.get_ret(), value)) {
           emit(StatementOp::Return, value);
         } else {
           return false;
@@ -1171,7 +1216,9 @@ private:
   std::vector<ProtectedBlock> protections_;
   std::vector<runtime::HandlerSpec> handlers_;
   std::vector<runtime::SignalSpec> signals_;
+  std::vector<runtime::ConditionSpec> raised_conditions_;
   size_t cursor_slots_ = 0;
+  bool uses_sql_control_ = false;
 };
 
 } // namespace

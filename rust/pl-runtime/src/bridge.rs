@@ -114,6 +114,7 @@ mod ffi {
         Return,
         ReturnVoid,
         EndHandler,
+        Raise,
         Signal,
         Resignal,
     }
@@ -171,6 +172,7 @@ mod ffi {
         Note,
     }
 
+    #[derive(Clone)]
     struct ConditionSpec {
         error_code: i32,
         mysql_errno: u32,
@@ -224,6 +226,7 @@ mod ffi {
             slots: usize,
             handlers: &[HandlerSpec],
             signals: &[SignalSpec],
+            raised_conditions: &[ConditionSpec],
         ) -> Box<PreparedRoutine>;
         fn is_valid(self: &PreparedRoutine) -> bool;
 
@@ -454,7 +457,11 @@ fn expression(spec: &ffi::ExpressionSpec, slots: usize) -> Option<Node> {
     }
 }
 
-fn instruction(spec: &ffi::StatementSpec, signals: &[ffi::SignalSpec]) -> Option<Instruction> {
+fn instruction(
+    spec: &ffi::StatementSpec,
+    signals: &[ffi::SignalSpec],
+    raised_conditions: &[ffi::ConditionSpec],
+) -> Option<Instruction> {
     use ffi::StatementOp as Op;
     Some(match spec.op {
         Op::Assign => Instruction::Assign {
@@ -490,6 +497,7 @@ fn instruction(spec: &ffi::StatementSpec, signals: &[ffi::SignalSpec]) -> Option
         Op::Return => Instruction::Return(Some(spec.expression)),
         Op::ReturnVoid => Instruction::Return(None),
         Op::EndHandler => Instruction::EndHandler,
+        Op::Raise => Instruction::Raise(condition(raised_conditions.get(spec.expression)?.clone())),
         Op::Signal | Op::Resignal => {
             let signal = signals.get(spec.expression)?;
             let mysql_errno = (signal.mysql_errno != 0).then_some(signal.mysql_errno);
@@ -527,6 +535,7 @@ fn prepare(
     slots: usize,
     handlers: &[ffi::HandlerSpec],
     signals: &[ffi::SignalSpec],
+    raised_conditions: &[ffi::ConditionSpec],
 ) -> Box<PreparedRoutine> {
     let program = (|| {
         let nodes = expressions
@@ -536,7 +545,7 @@ fn prepare(
         let expressions = sql_scalar::Program::prepare(nodes).ok()?;
         let instructions = statements
             .iter()
-            .map(|spec| instruction(spec, signals))
+            .map(|spec| instruction(spec, signals, raised_conditions))
             .collect::<Option<_>>()?;
         let handlers = handlers.iter().map(handler).collect::<Option<_>>()?;
         Program::prepare(instructions, expressions, outputs.to_vec(), slots)
