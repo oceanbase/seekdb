@@ -41,6 +41,10 @@ use crate::index_build::{
     self, AlterIndexObserver, BuildError, BuildSubmission, CreateIndexService, CreatedIndex,
     IndexBuildInterruption,
 };
+use crate::index_definition::{
+    self, CreateIndexCommand, IndexDefinitionError, IndexDefinitionService, IndexFlavor,
+    IndexLayout, IndexOptions, IndexPlacement, IndexTable,
+};
 use crate::index_drop::{self, DropIndex, DropIndexCatalog, DropIndexFacts};
 use crate::recycle_objects::{
     self, RecycleBatch, RecycleCatalog, RecycleService, RecycledType, ResolvedRecycleName,
@@ -61,8 +65,8 @@ use crate::task::{TaskCancellationService, TaskIdError, TaskIdentifier};
 use crate::{ManagementBindError, ManagementCommand, ManagementError, MergeService};
 use sql_parser::{
     AccountMutationKind, AccountMutationSyntax, AccountPrincipal, ConfigurationAction,
-    ConfigurationSyntax, ForkDatabaseSyntax, Node, TableComparisonKind, TableComparisonSyntax,
-    TableCopyKind, TableCopySyntax, TableNameSyntax,
+    ConfigurationSyntax, CreateIndexSyntax, ForkDatabaseSyntax, IndexKind, IndexMethod, Node,
+    TableComparisonKind, TableComparisonSyntax, TableCopyKind, TableCopySyntax, TableNameSyntax,
 };
 use std::num::NonZeroU64;
 use std::pin::Pin;
@@ -97,6 +101,69 @@ mod ffi {
     struct TaskWaitResult {
         status: TaskWaitStatus,
         session_error: i32,
+    }
+
+    enum IndexDefinitionStatus {
+        Bound,
+        UnexpectedStatement,
+        SemanticError,
+        QualifiedName,
+        MultipleVectorColumns,
+        GlobalFulltext,
+        GlobalMultivalue,
+        GlobalVector,
+        GlobalSpatialOnPartitionedTable,
+    }
+
+    enum IndexForm {
+        Normal,
+        Unique,
+        Spatial,
+        Fulltext,
+        Vector,
+        Multivalue,
+        UniqueMultivalue,
+    }
+
+    enum IndexScope {
+        Default,
+        Local,
+        Global,
+    }
+
+    struct IndexTableResult {
+        code: i32,
+        database: Vec<u8>,
+        table: Vec<u8>,
+        partitioned: bool,
+    }
+
+    struct IndexQualifierResult {
+        code: i32,
+        matches: bool,
+    }
+
+    struct IndexColumnInput<'a> {
+        expression: &'a Node,
+        name: &'a [u8],
+        prefix: i32,
+        has_prefix: bool,
+        functional: bool,
+        explicit_direction: bool,
+    }
+
+    struct IndexOptionsResult {
+        code: i32,
+        form: IndexForm,
+        scope: IndexScope,
+    }
+
+    struct IndexBuildLayout {
+        form: IndexForm,
+        global: bool,
+        explicit_scope: bool,
+        inherit_block_size: bool,
+        if_not_exists: bool,
     }
 
     struct IndexBuildSubmission {
@@ -716,6 +783,29 @@ mod ffi {
         fn ddl_runtime_stopping(ctx: &DdlWaitAdapter) -> bool;
         fn pause_ddl_poll(interval_us: u64);
 
+        type IndexDefinitionAdapter;
+        fn load_index_table(
+            ctx: Pin<&mut IndexDefinitionAdapter>,
+            table: TableNameInput<'_>,
+            form: IndexForm,
+        ) -> IndexTableResult;
+        fn compare_index_qualifier(
+            ctx: &IndexDefinitionAdapter,
+            qualifier: &[u8],
+        ) -> IndexQualifierResult;
+        fn lower_index_name(ctx: Pin<&mut IndexDefinitionAdapter>, name: &[u8]) -> i32;
+        fn lower_index_columns_and_options(
+            ctx: Pin<&mut IndexDefinitionAdapter>,
+            statement: &Node,
+            columns: &[IndexColumnInput<'_>],
+            use_hash: bool,
+        ) -> IndexOptionsResult;
+        fn build_index_schema(
+            ctx: Pin<&mut IndexDefinitionAdapter>,
+            statement: &Node,
+            layout: IndexBuildLayout,
+        ) -> i32;
+
         type CreateIndexAdapter;
         fn submit_index_build(ctx: Pin<&mut CreateIndexAdapter>) -> IndexBuildSubmission;
         fn assign_index_identity(ctx: Pin<&mut CreateIndexAdapter>, index_id: u64, version: i64);
@@ -829,10 +919,19 @@ mod ffi {
     }
 
     extern "Rust" {
+        type CreateIndexBinding;
+        fn bind_index_definition(
+            syntax: &Node,
+            ctx: Pin<&mut IndexDefinitionAdapter>,
+        ) -> Box<CreateIndexBinding>;
+        fn index_definition_status(self: &CreateIndexBinding) -> IndexDefinitionStatus;
+        fn index_definition_code(self: &CreateIndexBinding) -> i32;
+        fn index_database(self: &CreateIndexBinding) -> &[u8];
+        fn index_table(self: &CreateIndexBinding) -> &[u8];
         fn execute_index_build(
+            self: &CreateIndexBinding,
             ctx: Pin<&mut CreateIndexAdapter>,
             system_index: bool,
-            if_not_exists: bool,
         ) -> IndexBuildResult;
         fn wait_alter_index(
             ctx: Pin<&mut AlterIndexObserverAdapter>,
@@ -2663,18 +2762,6 @@ fn index_build_result(result: Result<(), BuildError<i32>>) -> ffi::IndexBuildRes
     }
 }
 
-fn execute_index_build(
-    ctx: Pin<&mut ffi::CreateIndexAdapter>,
-    system_index: bool,
-    if_not_exists: bool,
-) -> ffi::IndexBuildResult {
-    index_build_result(index_build::build_index(
-        &mut IndexBuildAdapter(ctx),
-        system_index,
-        if_not_exists,
-    ))
-}
-
 fn wait_alter_index(
     ctx: Pin<&mut ffi::AlterIndexObserverAdapter>,
     has_index: bool,
@@ -2687,4 +2774,190 @@ fn wait_alter_index(
         if_not_exists,
         can_drop_unfinished_index,
     ))
+}
+
+fn index_form(kind: IndexKind) -> ffi::IndexForm {
+    match kind {
+        IndexKind::Normal => ffi::IndexForm::Normal,
+        IndexKind::Unique => ffi::IndexForm::Unique,
+        IndexKind::Spatial => ffi::IndexForm::Spatial,
+        IndexKind::Fulltext => ffi::IndexForm::Fulltext,
+        IndexKind::Vector => ffi::IndexForm::Vector,
+        _ => unreachable!("validated index kind"),
+    }
+}
+
+impl From<IndexFlavor> for ffi::IndexForm {
+    fn from(flavor: IndexFlavor) -> Self {
+        match flavor {
+            IndexFlavor::Normal => Self::Normal,
+            IndexFlavor::Unique => Self::Unique,
+            IndexFlavor::Spatial => Self::Spatial,
+            IndexFlavor::Fulltext => Self::Fulltext,
+            IndexFlavor::Vector => Self::Vector,
+            IndexFlavor::Multivalue => Self::Multivalue,
+            IndexFlavor::UniqueMultivalue => Self::UniqueMultivalue,
+        }
+    }
+}
+
+struct IndexDefinitionCapability<'a, 'syntax> {
+    ctx: Pin<&'a mut ffi::IndexDefinitionAdapter>,
+    statement: &'syntax Node,
+    syntax: &'a CreateIndexSyntax<'syntax>,
+}
+
+impl IndexDefinitionService for IndexDefinitionCapability<'_, '_> {
+    type Error = i32;
+
+    fn target(&mut self) -> Result<IndexTable, Self::Error> {
+        let target = ffi::load_index_table(
+            self.ctx.as_mut(),
+            table_name_input(&self.syntax.table),
+            index_form(self.syntax.kind),
+        );
+        service_result(target.code)?;
+        Ok(IndexTable {
+            database: target.database.into_boxed_slice(),
+            table: target.table.into_boxed_slice(),
+            partitioned: target.partitioned,
+        })
+    }
+
+    fn qualifier_matches(&mut self, qualifier: &[u8]) -> Result<bool, Self::Error> {
+        let result = ffi::compare_index_qualifier(&self.ctx, qualifier);
+        service_result(result.code)?;
+        Ok(result.matches)
+    }
+
+    fn name(&mut self, name: &[u8]) -> Result<(), Self::Error> {
+        service_result(ffi::lower_index_name(self.ctx.as_mut(), name))
+    }
+
+    fn columns_and_options(&mut self) -> Result<IndexOptions, Self::Error> {
+        let columns: Vec<_> = self
+            .syntax
+            .columns()
+            .map(|column| ffi::IndexColumnInput {
+                expression: column.expression,
+                name: column.plain_name.unwrap_or_default(),
+                prefix: column.prefix.unwrap_or_default() as i32,
+                has_prefix: column.prefix.is_some(),
+                functional: column.plain_name.is_none(),
+                explicit_direction: column.explicit_direction,
+            })
+            .collect();
+        let result = ffi::lower_index_columns_and_options(
+            self.ctx.as_mut(),
+            self.statement,
+            &columns,
+            self.syntax.method == IndexMethod::Hash,
+        );
+        service_result(result.code)?;
+        Ok(IndexOptions {
+            flavor: match result.form {
+                ffi::IndexForm::Normal => IndexFlavor::Normal,
+                ffi::IndexForm::Unique => IndexFlavor::Unique,
+                ffi::IndexForm::Spatial => IndexFlavor::Spatial,
+                ffi::IndexForm::Fulltext => IndexFlavor::Fulltext,
+                ffi::IndexForm::Vector => IndexFlavor::Vector,
+                ffi::IndexForm::Multivalue => IndexFlavor::Multivalue,
+                ffi::IndexForm::UniqueMultivalue => IndexFlavor::UniqueMultivalue,
+                _ => unreachable!("index layout capability validates form"),
+            },
+            placement: match result.scope {
+                ffi::IndexScope::Default => IndexPlacement::Default,
+                ffi::IndexScope::Local => IndexPlacement::Local,
+                ffi::IndexScope::Global => IndexPlacement::Global,
+                _ => unreachable!("index layout capability validates scope"),
+            },
+        })
+    }
+
+    fn build(&mut self, layout: IndexLayout, inherit_block_size: bool) -> Result<(), Self::Error> {
+        service_result(ffi::build_index_schema(
+            self.ctx.as_mut(),
+            self.statement,
+            ffi::IndexBuildLayout {
+                form: layout.flavor.into(),
+                global: layout.global,
+                explicit_scope: layout.explicit_placement,
+                inherit_block_size,
+                if_not_exists: self.syntax.if_not_exists,
+            },
+        ))
+    }
+}
+
+struct CreateIndexBinding(Result<Option<CreateIndexCommand>, IndexDefinitionError<i32>>);
+
+fn bind_index_definition(
+    statement: &Node,
+    ctx: Pin<&mut ffi::IndexDefinitionAdapter>,
+) -> Box<CreateIndexBinding> {
+    let result = statement.create_index().map(|syntax| {
+        index_definition::bind_create_index(
+            &mut IndexDefinitionCapability {
+                ctx,
+                statement,
+                syntax: &syntax,
+            },
+            &syntax,
+        )
+    });
+    Box::new(CreateIndexBinding(result.transpose()))
+}
+
+impl CreateIndexBinding {
+    fn index_definition_status(&self) -> ffi::IndexDefinitionStatus {
+        use ffi::IndexDefinitionStatus as Status;
+        use IndexDefinitionError::*;
+        match &self.0 {
+            Ok(Some(_)) => Status::Bound,
+            Ok(None) => Status::UnexpectedStatement,
+            Err(Semantic(_)) => Status::SemanticError,
+            Err(QualifiedName) => Status::QualifiedName,
+            Err(MultipleVectorColumns) => Status::MultipleVectorColumns,
+            Err(GlobalFulltext) => Status::GlobalFulltext,
+            Err(GlobalMultivalue) => Status::GlobalMultivalue,
+            Err(GlobalVector) => Status::GlobalVector,
+            Err(GlobalSpatialOnPartitionedTable) => Status::GlobalSpatialOnPartitionedTable,
+        }
+    }
+
+    fn index_definition_code(&self) -> i32 {
+        match self.0 {
+            Err(IndexDefinitionError::Semantic(code)) => code,
+            _ => 0,
+        }
+    }
+
+    fn index_database(&self) -> &[u8] {
+        match &self.0 {
+            Ok(Some(command)) => &command.target.database,
+            _ => &[],
+        }
+    }
+
+    fn index_table(&self) -> &[u8] {
+        match &self.0 {
+            Ok(Some(command)) => &command.target.table,
+            _ => &[],
+        }
+    }
+
+    fn execute_index_build(
+        &self,
+        ctx: Pin<&mut ffi::CreateIndexAdapter>,
+        system_index: bool,
+    ) -> ffi::IndexBuildResult {
+        let Ok(Some(command)) = &self.0 else {
+            return index_build_result(Err(BuildError::Service(ERR_UNEXPECTED)));
+        };
+        index_build_result(index_build::build_index(
+            &mut IndexBuildAdapter(ctx),
+            system_index,
+            command.if_not_exists,
+        ))
+    }
 }

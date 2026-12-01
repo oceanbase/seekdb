@@ -759,6 +759,61 @@ impl<'a> TableNameSyntax<'a> {
     }
 }
 
+pub struct CreateIndexSyntax<'a> {
+    pub name: TableNameSyntax<'a>,
+    pub table: TableNameSyntax<'a>,
+    pub kind: IndexKind,
+    pub method: IndexMethod,
+    pub if_not_exists: bool,
+    pub partition: Option<&'a Node>,
+    options: &'a [Node],
+    columns: &'a [Node],
+}
+
+pub struct IndexColumnSyntax<'a> {
+    pub expression: &'a Node,
+    pub plain_name: Option<&'a [u8]>,
+    pub prefix: Option<u64>,
+    pub explicit_direction: bool,
+}
+
+impl CreateIndexSyntax<'_> {
+    pub fn has_block_size(&self) -> bool {
+        self.options.iter().any(|option| option.kind == Kind::BlockSize)
+    }
+
+    pub fn columns(&self) -> impl ExactSizeIterator<Item = IndexColumnSyntax<'_>> {
+        self.columns.iter().map(|column| {
+            let expression = index_column_expression(column);
+            IndexColumnSyntax {
+                expression,
+                plain_name: (expression.kind == Kind::Ident).then(|| expression.text.as_bytes()),
+                prefix: index_column_has_prefix(column).then(|| index_column_prefix(column)),
+                explicit_direction: index_column_has_direction(column),
+            }
+        })
+    }
+}
+
+impl Node {
+    pub fn create_index(&self) -> Option<CreateIndexSyntax<'_>> {
+        if self.kind != Kind::CreateIndex {
+            return None;
+        }
+        let definition = index_definition(self);
+        Some(CreateIndexSyntax {
+            name: TableNameSyntax::from_relation(index_definition_name(self)),
+            table: TableNameSyntax::from_relation(index_definition_table(self)),
+            kind: definition.kind,
+            method: definition.method,
+            if_not_exists: definition.if_not_exists,
+            partition: definition.has_partition.then(|| index_definition_partition(self)),
+            options: definition.options,
+            columns: definition.columns,
+        })
+    }
+}
+
 pub enum TableCopyKind {
     Like { temporary: bool, if_not_exists: bool },
     Fork,

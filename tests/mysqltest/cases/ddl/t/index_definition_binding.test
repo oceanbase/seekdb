@@ -1,0 +1,37 @@
+CREATE DATABASE index_other;
+CREATE TABLE index_definition_items (id INT PRIMARY KEY, k INT, text_key VARCHAR(16));
+INSERT INTO index_definition_items VALUES (1, 11, 'first'), (2, 22, 'second');
+--error 1235
+CREATE INDEX index_other.bad_db ON test.index_definition_items(k);
+--error 1391
+CREATE INDEX bad_prefix ON index_definition_items(text_key(0));
+CREATE INDEX test.good_prefix ON test.index_definition_items(text_key(3)) LOCAL;
+CREATE INDEX good_global ON index_definition_items(k) GLOBAL PARTITION BY HASH(k) PARTITIONS 2;
+SELECT id FROM index_definition_items FORCE INDEX (good_global) WHERE k = 22;
+SELECT INDEX_NAME, SUB_PART FROM information_schema.statistics
+WHERE table_schema = 'test' AND table_name = 'index_definition_items' ORDER BY INDEX_NAME;
+CREATE USER index_definition_reader IDENTIFIED BY 'test_password';
+GRANT SELECT ON test.index_definition_items TO index_definition_reader;
+connect (reader,localhost,index_definition_reader,test_password,test,$MASTER_MYPORT);
+--error 1142
+CREATE INDEX forbidden_index ON index_definition_items(k);
+disconnect reader;
+connection default;
+DROP USER index_definition_reader;
+delimiter //;
+CREATE PROCEDURE estimate_index_definition()
+BEGIN
+  DECLARE used_bytes DECIMAL;
+  DECLARE allocated_bytes DECIMAL;
+  CALL dbms_space.create_index_cost(
+    ddl => 'CREATE INDEX estimate_only ON index_definition_items (k)',
+    used_bytes => used_bytes, alloc_bytes => allocated_bytes);
+  SELECT allocated_bytes >= used_bytes AS valid_estimate;
+END//
+delimiter ;//
+CALL estimate_index_definition();
+SELECT COUNT(*) AS estimated_indexes_created FROM information_schema.statistics
+WHERE table_schema = 'test' AND table_name = 'index_definition_items' AND index_name = 'estimate_only';
+DROP PROCEDURE estimate_index_definition;
+DROP TABLE index_definition_items;
+DROP DATABASE index_other;

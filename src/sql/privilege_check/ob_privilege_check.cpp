@@ -695,13 +695,20 @@ int get_create_index_stmt_need_privs(
   } else if (OB_UNLIKELY(stmt::T_CREATE_INDEX != basic_stmt->get_stmt_type())) {
     ret = OB_INVALID_ARGUMENT;
   } else {
-    ObNeedPriv need_priv;
-    const ObCreateIndexStmt *stmt = static_cast<const ObCreateIndexStmt*>(basic_stmt);
-    need_priv.db_ = stmt->get_database_name();
-    need_priv.table_ = stmt->get_table_name();
-    need_priv.priv_set_ = OB_PRIV_INDEX;
-    need_priv.priv_level_ = OB_PRIV_TABLE_LEVEL;
-    ADD_NEED_PRIV(need_priv);
+    const auto *stmt = static_cast<const ObCreateIndexStmt *>(basic_stmt);
+    const auto *command = stmt->get_create_index_binding();
+    if (OB_ISNULL(command)) {
+      ret = OB_ERR_UNEXPECTED;
+    } else {
+      const auto database = command->index_database();
+      const auto table = command->index_table();
+      ObNeedPriv need_priv;
+      need_priv.db_ = ObString(static_cast<int32_t>(database.size()), reinterpret_cast<const char *>(database.data()));
+      need_priv.table_ = ObString(static_cast<int32_t>(table.size()), reinterpret_cast<const char *>(table.data()));
+      need_priv.priv_set_ = OB_PRIV_INDEX;
+      need_priv.priv_level_ = OB_PRIV_TABLE_LEVEL;
+      ADD_NEED_PRIV(need_priv);
+    }
   }
   return ret;
 }

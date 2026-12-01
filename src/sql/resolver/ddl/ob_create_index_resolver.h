@@ -27,6 +27,12 @@ struct ObCreateIndexArg;
 namespace sql
 {
 class ObCreateIndexStmt;
+namespace command
+{
+struct IndexDefinitionAdapter;
+struct IndexColumnInput;
+struct IndexBuildLayout;
+} // namespace command
 class ObCreateIndexResolver : public ObDDLResolver
 {
 public:
@@ -36,35 +42,21 @@ public:
   virtual int resolve(const peg::Node &statement);
   ObCreateIndexStmt *get_create_index_stmt() { return static_cast<ObCreateIndexStmt*>(stmt_); };
 protected:
-  int resolve_index_name_node(
-      const peg::Node &name,
-      ObCreateIndexStmt *crt_idx_stmt);
-  int resolve_index_table_name_node(
-      const peg::Node &relation,
-      ObCreateIndexStmt *crt_idx_stmt);
-  int resolve_index_column_node(
-      rust::Slice<const peg::Node> columns,
+  int resolve_index_columns(
+      rust::Slice<const command::IndexColumnInput> columns,
       const int64_t index_keyname_value,
       rust::Slice<const peg::Node> options,
       ObCreateIndexStmt *crt_idx_stmt,
       const share::schema::ObTableSchema *tbl_schema);
-  int resolve_index_option_node(
-      rust::Slice<const peg::Node> options,
-      ObCreateIndexStmt *crt_idx_stmt,
-      const share::schema::ObTableSchema *tbl_schema,
-      bool is_partitioned);
-  int check_generated_partition_column(
-      share::schema::ObTableSchema &index_schema);
+  int resolve_index_options(rust::Slice<const peg::Node> options, ObCreateIndexStmt &stmt);
+  int apply_index_layout(const share::schema::ObTableSchema &table,
+      const command::IndexBuildLayout &layout);
   int add_sort_column(const obcall::ObColumnSortItem &sort_column);
-  int set_table_option_to_stmt(
-      const share::schema::ObTableSchema &tbl_schema,
-      const uint64_t data_table_id,
-      bool is_partitioned);
   int fill_session_info_into_arg(const sql::ObSQLSessionInfo *session,
                                  ObCreateIndexStmt *crt_idx_stmt);
   int add_based_udt_info(const share::schema::ObTableSchema &tbl_schema);
 private:
-  bool is_spec_block_size; // whether block size is specified
+  friend struct command::IndexDefinitionAdapter;
   DISALLOW_COPY_AND_ASSIGN(ObCreateIndexResolver);
 };
 }  // namespace sql

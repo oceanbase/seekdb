@@ -17,6 +17,8 @@
 #ifndef OCEANBASE_SQL_RESOLVER_DDL_CREATE_INDEX_STMT_
 #define OCEANBASE_SQL_RESOLVER_DDL_CREATE_INDEX_STMT_
 
+#include <optional>
+#include "rust/cxx.h"
 #include "lib/container/ob_se_array.h"
 #include "lib/string/ob_string.h"
 #include "lib/allocator/ob_allocator.h"
@@ -28,6 +30,10 @@ namespace oceanbase
 {
 namespace sql
 {
+namespace command
+{
+struct CreateIndexBinding;
+}
 class ObCreateIndexStmt : public ObPartitionedStmt
 {
   const static int OB_DEFAULT_ARRAY_SIZE = 16;
@@ -37,6 +43,8 @@ public:
   virtual ~ObCreateIndexStmt();
 
   obcall::ObCreateIndexArg &get_create_index_arg();
+  void set_create_index_binding(rust::Box<command::CreateIndexBinding> binding);
+  const command::CreateIndexBinding *get_create_index_binding() const;
   int add_storing_column(const common::ObString &column_name);
   int add_hidden_storing_column(const common::ObString &column_name);
   int add_sort_column(const obcall::ObColumnSortItem &sort_column);
@@ -77,6 +85,7 @@ public:
   virtual bool cause_implicit_commit() const { return true; }
   virtual obcall::ObDDLArg &get_ddl_arg() { return create_index_arg_; }
 private:
+  std::optional<rust::Box<command::CreateIndexBinding>> create_index_binding_;
   obcall::ObCreateIndexArg create_index_arg_;
   uint64_t table_id_;
   DISALLOW_COPY_AND_ASSIGN(ObCreateIndexStmt);

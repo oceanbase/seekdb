@@ -40,6 +40,23 @@ bool request_ddl_cancel(const DdlWaitAdapter &ctx) noexcept;
 bool ddl_runtime_stopping(const DdlWaitAdapter &ctx) noexcept;
 void pause_ddl_poll(uint64_t interval_us) noexcept;
 
+struct IndexDefinitionAdapter;
+struct IndexTableResult;
+struct IndexQualifierResult;
+struct IndexColumnInput;
+struct IndexOptionsResult;
+struct IndexBuildLayout;
+struct TableNameInput;
+enum class IndexForm : uint8_t;
+IndexTableResult load_index_table(IndexDefinitionAdapter &ctx, TableNameInput table, IndexForm form) noexcept;
+IndexQualifierResult compare_index_qualifier(const IndexDefinitionAdapter &ctx,
+    rust::Slice<const uint8_t> qualifier) noexcept;
+int32_t lower_index_name(IndexDefinitionAdapter &ctx, rust::Slice<const uint8_t> name) noexcept;
+IndexOptionsResult lower_index_columns_and_options(IndexDefinitionAdapter &ctx, const peg::Node &statement,
+    rust::Slice<const IndexColumnInput> columns, bool use_hash) noexcept;
+int32_t build_index_schema(IndexDefinitionAdapter &ctx, const peg::Node &statement,
+    IndexBuildLayout layout) noexcept;
+
 struct CreateIndexAdapter;
 struct IndexBuildSubmission;
 IndexBuildSubmission submit_index_build(CreateIndexAdapter &ctx) noexcept;
@@ -100,7 +117,6 @@ struct ComparisonCatalogAdapter;
 struct ComparisonSnapshot;
 struct MergeSessionAdapter;
 struct MergeRows;
-struct TableNameInput;
 ComparisonSnapshot read_comparison_catalog(const ComparisonCatalogAdapter &ctx,
     TableNameInput incoming, TableNameInput current, bool merge) noexcept;
 bool merge_in_transaction(const MergeSessionAdapter &ctx) noexcept;

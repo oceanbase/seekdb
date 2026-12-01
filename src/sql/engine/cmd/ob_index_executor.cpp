@@ -73,6 +73,7 @@ int ObCreateIndexExecutor::execute(ObExecContext &ctx, ObCreateIndexStmt &stmt)
 {
   int ret = OB_SUCCESS;
   auto &index = stmt.get_create_index_arg();
+  const auto *binding = stmt.get_create_index_binding();
   ObSQLSessionInfo *session = ctx.get_my_session();
   const bool system_index = is_inner_table(index.index_table_id_);
   obcall::ObAlterTableRes submission;
@@ -82,7 +83,7 @@ int ObCreateIndexExecutor::execute(ObExecContext &ctx, ObCreateIndexStmt &stmt)
 
   if (OB_FAIL(stmt.get_first_stmt(first_stmt))) {
   } else if (FALSE_IT(index.ddl_stmt_str_ = first_stmt)) {
-  } else if (OB_ISNULL(session)) {
+  } else if (OB_ISNULL(session) || OB_ISNULL(binding)) {
     ret = OB_ERR_UNEXPECTED;
   } else if (OB_ISNULL(GET_SQL_EXECUTOR_CTX(ctx))) {
     ret = OB_NOT_INIT;
@@ -96,8 +97,7 @@ int ObCreateIndexExecutor::execute(ObExecContext &ctx, ObCreateIndexStmt &stmt)
     index.parallelism_ = stmt.get_parallelism();
     index.data_version_ = DATA_CURRENT_VERSION;
     command::CreateIndexAdapter adapter{ctx, *session, index, submission};
-    const auto result = command::execute_index_build(adapter,
-        system_index, index.if_not_exist_);
+    const auto result = binding->execute_index_build(adapter, system_index);
     ret = result.missing_index ? OB_ERR_ADD_INDEX : result.code;
     start_time = adapter.start_time;
     submitted_time = adapter.submitted_time;
