@@ -173,6 +173,7 @@ fn host_conditions_preserve_identity_and_message() {
     let query = run_to_query(&mut runtime, frame);
     let condition = || Condition {
         code: -1,
+        diagnostic_code: None,
         mysql_errno: 1644,
         sqlstate: *b"45000",
         message: Box::from(b"host condition".as_slice()),
@@ -224,6 +225,7 @@ fn after_handling(runtime: &mut Runtime, frame: FrameId) -> Result<Event, Protoc
 fn duplicate_key() -> Condition {
     Condition {
         code: -5024,
+        diagnostic_code: None,
         mysql_errno: 1062,
         sqlstate: *b"23000",
         message: Box::from(b"duplicate key".as_slice()),
@@ -441,6 +443,7 @@ fn deferred_warnings_fire_at_the_statement_end_while_still_readable() {
         };
         let warning = Condition {
             code: 0,
+            diagnostic_code: None,
             mysql_errno: 33000,
             sqlstate: *b"01000",
             message: Box::from(&b"first warning"[..]),

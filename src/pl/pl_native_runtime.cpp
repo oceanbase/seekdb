@@ -19,6 +19,7 @@
 #include "pl_native_program.h"
 #include "ob_pl_stmt.h"
 #include "common/timezone/ob_time_convert.h"
+#include "lib/charset/ob_charset.h"
 #include "lib/oblog/ob_warning_buffer.h"
 #include "lib/string/ob_sql_string.h"
 #include "lib/utility/ob_defer.h"
@@ -363,6 +364,25 @@ int write_scalar(const runtime::Scalar &value, const ObObjMeta &meta, ObIAllocat
   return ret;
 }
 
+int normalize_local_binding(ObSQLSessionInfo &session, ObIAllocator &allocator, ObObjParam &binding)
+{
+  int ret = OB_SUCCESS;
+  if (binding.get_type() != ObCharType) {
+    return ret;
+  }
+  const auto &accuracy = binding.get_accuracy();
+  if (binding.is_binary()) {
+    ret = ObSPIService::spi_pad_binary(&session, accuracy, &allocator, &binding);
+  } else if (is_pad_char_to_full_length(session.get_sql_mode())) {
+    ret = ObSPIService::spi_pad_char_or_varchar(&session, ObCharType, accuracy, &allocator, &binding);
+  } else {
+    ObString bytes = binding.get_string();
+    OZ (ObCharsetUtils::remove_char_endspace(bytes, ObCharset::get_charset(binding.get_collation_type())));
+    OX (binding.val_len_ = bytes.length());
+  }
+  return ret;
+}
+
 int call_with_arguments(ObPLExecCtx &ctx, const NativeCall &routine, ParamStore &args, ParamStore &outputs)
 {
   int ret = OB_SUCCESS;
@@ -521,6 +541,36 @@ int assign_session_variable(ObPLExecCtx &ctx, const NativeRoutine &routine, cons
   return ret;
 }
 
+int convert_trigger_field(ObPLExecCtx &ctx, const NativeRoutine &routine, const NativeTriggerAssignment &request,
+                          const ParamStore &bindings, ObIAllocator &allocator, ParamStore &outputs,
+                          std::optional<int> &diagnostic_code)
+{
+  int ret = OB_SUCCESS;
+  ObObjParam source;
+  if (request.sql_value_.has_value()) {
+    OZ (evaluate_sql_scalar(ctx, routine, *request.sql_value_, bindings, source));
+  } else {
+    CK (bindings.count() == 1);
+    OX (source = bindings.at(0));
+  }
+  if (OB_SUCC(ret)) {
+    ObObjParam converted;
+    ObDataType type = request.type_;
+    if (request.not_null_ && source.is_null()) {
+      ret = OB_ERR_NUMERIC_OR_VALUE_ERROR;
+    } else {
+      OZ (ObSPIService::spi_copy_datum(&ctx, &allocator, &source, &converted, &type));
+    }
+    OZ (outputs.push_back(converted));
+  }
+  if (OB_FAIL(ret)) {
+    if (const auto *warnings = ob_get_tsi_warning_buffer(); warnings != nullptr) {
+      diagnostic_code = warnings->get_err_code();
+    }
+  }
+  return ret;
+}
+
 int execute_dynamic_sql(ObPLExecCtx &ctx, const NativeDynamicSql &request, ParamStore &bindings)
 {
   int ret = OB_SUCCESS;
@@ -674,7 +724,8 @@ void publish_caught_condition(ObWarningBuffer &buffer, const runtime::ConditionS
   if (!condition.message.empty()) {
     MEMCPY(message, condition.message.data(), MIN(sizeof(message) - 1, condition.message.size()));
   }
-  const int code = condition.mysql_errno == 0 ? condition.error_code : static_cast<int>(condition.mysql_errno);
+  const int code = condition.has_diagnostic_code ? condition.diagnostic_code
+      : condition.mysql_errno == 0 ? condition.error_code : static_cast<int>(condition.mysql_errno);
   buffer.set_error(message, code);
   buffer.set_sql_state(state);
   buffer.reset_warning();
@@ -955,6 +1006,9 @@ int ObPLExecState::execute_native(bool &used)
         OZ (write_scalar(result.values[index], meta, bind_allocator, binding));
         OX (binding.set_param_meta(is_text_kind(result.values[index].kind) ? binding.get_meta() : meta));
         OX (binding.set_accuracy(command.bind_types_[index].accuracy_));
+        if (command.bind_types_[index].read_local_) {
+          OZ (normalize_local_binding(*ctx.exec_ctx_->get_my_session(), bind_allocator, binding));
+        }
         OX (binding.set_need_to_check_type(true));
         OZ (bindings.push_back(binding));
       }
@@ -973,7 +1027,8 @@ int ObPLExecState::execute_native(bool &used)
             const auto caught = runtime::stacked_diagnostics(executor, frame, result.ordinal);
             const auto &condition = caught.condition;
             const StackedDiagnostic snapshot{
-                condition.mysql_errno == 0 ? static_cast<int64_t>(condition.error_code) : condition.mysql_errno,
+                condition.has_diagnostic_code ? condition.diagnostic_code
+                    : condition.mysql_errno == 0 ? static_cast<int64_t>(condition.error_code) : condition.mysql_errno,
                 ObString(static_cast<int32_t>(condition.message.size()),
                     reinterpret_cast<const char *>(condition.message.data())),
                 ObString(static_cast<int32_t>(condition.sqlstate.size()),
@@ -988,6 +1043,7 @@ int ObPLExecState::execute_native(bool &used)
             failure.leave_outputs_unchanged = sql_completion(failure.condition);
           }
         } else {
+          std::optional<int> diagnostic_code;
           if (const auto *call = std::get_if<NativeCall>(&command.operation_); call != nullptr) {
             code = invoke_routine(ctx, *routine, *call, bindings, bind_allocator, values);
           } else if (const auto *interface = std::get_if<NativeInterface>(&command.operation_); interface != nullptr) {
@@ -995,6 +1051,9 @@ int ObPLExecState::execute_native(bool &used)
           } else if (const auto *assignment = std::get_if<NativeSessionAssignment>(&command.operation_);
                      assignment != nullptr) {
             code = assign_session_variable(ctx, *routine, *assignment, bindings);
+          } else if (const auto *assignment = std::get_if<NativeTriggerAssignment>(&command.operation_);
+                     assignment != nullptr) {
+            code = convert_trigger_field(ctx, *routine, *assignment, bindings, bind_allocator, values, diagnostic_code);
           } else if (const auto *read = std::get_if<NativeSessionRead>(&command.operation_); read != nullptr) {
             ObObjParam value;
             const auto *variable = ctx.exec_ctx_->get_my_session()->get_user_variable(read->variable_);
@@ -1019,6 +1078,10 @@ int ObPLExecState::execute_native(bool &used)
           }
           if (code != OB_SUCCESS) {
             failure.condition = sql_error(code);
+            if (diagnostic_code.has_value()) {
+              failure.condition.diagnostic_code = *diagnostic_code;
+              failure.condition.has_diagnostic_code = true;
+            }
           }
         }
         rust::Vec<runtime::Scalar> outputs;
@@ -1096,7 +1159,7 @@ int ObPLExecState::execute_native(bool &used)
               CK (OB_NOT_NULL(record), OB_NOT_NULL(record->get_allocator()));
               OZ (record->get_element(field.member_, target));
               CK (OB_NOT_NULL(target));
-              OZ (write_scalar(result.values[i], field.meta_, *record->get_allocator(), updated));
+              OZ (write_scalar(result.values[i], sql_boundary_meta(field.meta_), *record->get_allocator(), updated));
               if (OB_SUCC(ret) && is_text_kind(result.values[i].kind)) {
                 OX (updated.set_collation(field.meta_));
               }

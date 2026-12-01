@@ -2184,6 +2184,12 @@ int ObPLResolver::resolve_case(const peg::Node *parse_tree, ObPLCaseStmt *stmt, 
         CK (OB_NOT_NULL(enum_set_meta));
         CK (OB_NOT_NULL(enum_set_meta->get_str_values()));
         OZ (pl_data_type.set_type_info(*enum_set_meta->get_str_values()));
+      } else {
+        const auto &result = case_expr->get_result_type();
+        ObDataType selector_type;
+        selector_type.set_meta_type(result.get_obj_meta());
+        selector_type.set_accuracy(result.get_accuracy());
+        pl_data_type.set_data_type(selector_type);
       }
       OZ (current_block_->get_namespace().add_symbol(
                                           ObString(""), // anonymous variable for holding case expr value

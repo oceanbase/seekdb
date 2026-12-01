@@ -39,7 +39,7 @@ using runtime::StatementOp;
 
 bool supported_value(const ObObjMeta &type)
 {
-  return type.is_integer_type() || type.is_bit() || is_native_binary(type) || is_native_text(type)
+  return type.is_null() || type.is_integer_type() || type.is_bit() || is_native_binary(type) || is_native_text(type)
       || type.is_enum_or_set() || type.is_enumset_inner_type()
       || is_native_document(type)
       || is_native_decimal(type) || ob_is_real_type(type.get_type()) || is_native_temporal(type.get_type());
@@ -165,10 +165,12 @@ public:
     const bool uses_sql_expressions = std::any_of(commands_.begin(), commands_.end(), [](const NativeCommand &command) {
       const auto *call = std::get_if<NativeCall>(&command.operation_);
       const auto *assignment = std::get_if<NativeSessionAssignment>(&command.operation_);
+      const auto *trigger_assignment = std::get_if<NativeTriggerAssignment>(&command.operation_);
       return std::holds_alternative<NativeSqlScalar>(command.operation_)
           || std::holds_alternative<NativeDynamicSql>(command.operation_)
           || (call != nullptr && !call->sql_arguments_.empty())
-          || (assignment != nullptr && assignment->sql_value_.has_value());
+          || (assignment != nullptr && assignment->sql_value_.has_value())
+          || (trigger_assignment != nullptr && trigger_assignment->sql_value_.has_value());
     });
     return OB_NEWx(NativeRoutine, (&allocator), std::move(program), std::move(outputs), std::move(commands_),
         std::move(row_fields_), !handlers_.empty(), uses_sql_expressions, cursor_slots_);
@@ -1023,7 +1025,7 @@ private:
       return false;
     }
     const auto &meta = type.get_data_type()->get_meta_type();
-    if (!supported_value(meta) || (write && (meta.is_lob() || meta.is_lob_storage() || type.get_not_null()))) {
+    if (!supported_value(meta)) {
       return false;
     }
     const int64_t parameter = access.at(0).var_index_;
@@ -1057,10 +1059,14 @@ private:
     if (!trigger_field(field, true, slot)) {
       return false;
     }
-    const auto &destination = *field.get_orig_access_idxs().at(1).elem_type_.get_data_type();
+    const auto &field_type = field.get_orig_access_idxs().at(1).elem_type_;
+    const auto &destination = *field_type.get_data_type();
     const auto &result = source->get_result_type();
     const auto &destination_meta = destination.get_meta_type();
     const auto &source_meta = result.get_obj_meta();
+    if (field_type.get_not_null() || destination_meta.is_lob() || destination_meta.is_lob_storage()) {
+      return false;
+    }
     return source_meta.is_null()
         || (destination_meta.get_type() == ObIntType && source_meta.is_signed_integer())
         || (same_value_type(source_meta, destination_meta) && result.get_accuracy() == destination.get_accuracy());
@@ -1555,20 +1561,21 @@ private:
         && safe_call_input(child, depth + 1);
   }
 
-  bool bind(const ObRawExpr *expr, NativeCommand &command, runtime::StatementSpec &spec)
+  bool bind(const ObRawExpr *expr, NativeCommand &command, runtime::StatementSpec &spec, bool projection = false)
   {
     size_t value = 0;
     if (expr == nullptr) {
       return false;
     }
     const auto &type = expr->get_result_type().get_obj_meta();
-    if ((!supported_value(type) && !type.is_null()) || !expression(expr, value)) {
+    if (!supported_value(type) || !expression(expr, value)) {
       return false;
     }
     ObObjMeta binding_meta = type;
+    size_t slot = 0;
+    const bool local = local_slot(expr, slot);
     if (type.is_enum_or_set()) {
-      size_t slot = 0;
-      if (local_slot(expr, slot)) {
+      if (local) {
         binding_meta = function_.get_variables().at(slot).get_data_type()->get_meta_type();
       } else if (const auto *definition = enum_definition(expr->get_result_type()); definition != nullptr) {
         binding_meta = definition->get_obj_meta();
@@ -1579,7 +1586,7 @@ private:
       }
     }
     spec.bindings.push_back(value);
-    command.bind_types_.push_back({binding_meta, expr->get_result_type().get_accuracy()});
+    command.bind_types_.push_back({binding_meta, expr->get_result_type().get_accuracy(), local && !projection});
     return true;
   }
 
@@ -1612,6 +1619,34 @@ private:
     return kind == T_OP_GET_USER_VAR || kind == T_OP_GET_SYS_VAR || kind == T_OP_GET_PACKAGE_VAR;
   }
 
+  bool lower_trigger_assignment(const ObPLAssignStmt &assignment, int64_t index)
+  {
+    const auto *target = assignment.get_into_expr(index);
+    if (!trigger_body_ || target == nullptr || target->get_expr_type() != T_OBJ_ACCESS_REF
+        || commands_.size() >= UINT32_MAX) {
+      return false;
+    }
+    const auto &field = static_cast<const ObObjAccessRawExpr &>(*target);
+    size_t slot = 0;
+    if (!trigger_field(field, true, slot)) {
+      return false;
+    }
+    const auto &type = field.get_orig_access_idxs().at(1).elem_type_;
+    NativeCommand command{NativeTriggerAssignment{*type.get_data_type(), type.get_not_null(), std::nullopt}, {}};
+    runtime::StatementSpec spec{};
+    const auto *source = assignment.get_value_expr(index);
+    if (!bind(source, command, spec)) {
+      auto &expression = std::get<NativeTriggerAssignment>(command.operation_).sql_value_;
+      expression.emplace(NativeSqlScalar{assignment.get_value_index(index), {}, true});
+      if (!bind_sql_scalar(source, command, spec, expression->input_slots_)) {
+        return false;
+      }
+    }
+    spec.outputs.push_back(slot);
+    emit_command(std::move(command), std::move(spec));
+    return true;
+  }
+
   bool bind_sql_scalar(const ObRawExpr *expr, NativeCommand &command, runtime::StatementSpec &spec,
                        std::vector<size_t> &slots, int depth = 0)
   {
@@ -1639,7 +1674,7 @@ private:
     }
     if (std::find(slots.begin(), slots.end(), slot) == slots.end()) {
       slots.push_back(slot);
-      return bind(expr, command, spec);
+      return bind(expr, command, spec, true);
     }
     return true;
   }
@@ -1887,11 +1922,15 @@ private:
           if (assignment_slot(assignment.get_into_expr(index), source, slot)) {
             if (expression(source, value)) {
               emit(StatementOp::Assign, value, slot);
+            } else if (trigger_body_ && slot >= row_start()) {
+              if (!lower_trigger_assignment(assignment, index)) {
+                return false;
+              }
             } else if (!lower_session_arithmetic(source, assignment.get_value_index(index), slot)
                        && !evaluate_sql_scalar(source, assignment.get_value_index(index), slot)) {
               return false;
             }
-          } else if (!assign_session_variable(assignment, index)) {
+          } else if (!lower_trigger_assignment(assignment, index) && !assign_session_variable(assignment, index)) {
             return false;
           }
         }

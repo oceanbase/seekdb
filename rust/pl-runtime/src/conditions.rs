@@ -27,6 +27,7 @@ pub enum Severity {
 pub struct Condition {
     pub code: i32,
     pub mysql_errno: u32,
+    pub diagnostic_code: Option<i32>,
     pub sqlstate: [u8; 5],
     pub message: Box<[u8]>,
     pub severity: Severity,
@@ -53,6 +54,7 @@ impl Signal {
         Condition {
             code: 0,
             mysql_errno: u32::from(self.mysql_errno.unwrap_or_else(|| default_signal_errno(class))),
+            diagnostic_code: None,
             sqlstate: if warning && self.mysql_errno.is_none() {
                 *b"01000"
             } else {
@@ -94,6 +96,7 @@ impl Resignal {
         Condition {
             code: caught.code,
             mysql_errno,
+            diagnostic_code: None,
             sqlstate: if warning {
                 if self.mysql_errno.is_some() {
                     self.sqlstate.unwrap_or(*b"HY000")
@@ -195,6 +198,7 @@ impl SignalOperands {
         crate::Fault::Signal(Condition {
             code: self.invalid_item_code,
             mysql_errno: 1231,
+            diagnostic_code: None,
             sqlstate: *b"42000",
             message: format!("Variable '{item}' can't be set to the value of '{value}'")
                 .into_bytes()
@@ -299,6 +303,7 @@ pub(crate) fn scalar_condition(error: sql_scalar::Error) -> Option<Condition> {
     Some(Condition {
         code: 0,
         mysql_errno,
+        diagnostic_code: None,
         sqlstate,
         message,
         severity: Severity::Error,
@@ -315,6 +320,7 @@ impl crate::CursorError {
         Condition {
             code: 0,
             mysql_errno,
+            diagnostic_code: None,
             sqlstate: *b"24000",
             message: Box::from(message),
             severity: Severity::Error,

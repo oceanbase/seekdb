@@ -31,6 +31,7 @@ struct NativeBinding
 {
   common::ObObjMeta meta_;
   common::ObAccuracy accuracy_;
+  bool read_local_ = false;
 };
 
 struct NativeRowField
@@ -100,6 +101,13 @@ struct NativeSessionRead
   common::ObString variable_;
 };
 
+struct NativeTriggerAssignment
+{
+  common::ObDataType type_;
+  bool not_null_;
+  std::optional<NativeSqlScalar> sql_value_;
+};
+
 struct NativeDynamicSql
 {
   int64_t sql_expression_;
@@ -123,7 +131,7 @@ struct NativeCursor
 struct NativeCommand
 {
   std::variant<NativeSql, NativeCall, NativeInterface, NativeCursor,
-      NativeSessionAssignment, NativeSessionRead, NativeSqlScalar, NativeDynamicSql> operation_;
+      NativeSessionAssignment, NativeSessionRead, NativeSqlScalar, NativeDynamicSql, NativeTriggerAssignment> operation_;
   std::vector<NativeBinding> bind_types_;
 };
 

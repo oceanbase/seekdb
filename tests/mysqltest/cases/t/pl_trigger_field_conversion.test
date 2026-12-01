@@ -1,0 +1,27 @@
+--disable_query_log
+SET @saved_trigger_mode=@@sql_mode;
+SET NAMES utf8mb4;
+SET sql_mode='STRICT_TRANS_TABLES';
+CREATE TABLE field_conversion(id INT PRIMARY KEY, source VARCHAR(20), fixed CHAR(6), content LONGTEXT,
+  raw_content BLOB, small TINYINT, errno INT);
+DELIMITER //;
+CREATE TRIGGER convert_trigger_fields BEFORE INSERT ON field_conversion FOR EACH ROW
+BEGIN
+  DECLARE err INT DEFAULT 0;
+  DECLARE CONTINUE HANDLER FOR SQLEXCEPTION GET STACKED DIAGNOSTICS CONDITION 1 err=MYSQL_ERRNO,@conversion_state=RETURNED_SQLSTATE,@conversion_message=MESSAGE_TEXT;
+  SET NEW.fixed=NEW.source;
+  SET NEW.content=CONCAT(NEW.content,'界');
+  SET NEW.raw_content=NEW.raw_content;
+  SET NEW.small=CAST(NEW.source AS SIGNED);
+  SET NEW.errno=err;
+END//
+DELIMITER ;//
+--enable_query_log
+INSERT INTO field_conversion VALUES (1,'8',NULL,'abc',X'00FF',3,0);
+INSERT INTO field_conversion VALUES (2,'128',NULL,REPEAT('a',70000),NULL,3,0);
+SELECT id, HEX(fixed), LENGTH(content), RIGHT(content,1),HEX(raw_content),small,errno FROM field_conversion ORDER BY id;
+SELECT @conversion_state,@conversion_message;
+--disable_query_log
+DROP TRIGGER convert_trigger_fields;
+DROP TABLE field_conversion;
+SET sql_mode=@saved_trigger_mode;

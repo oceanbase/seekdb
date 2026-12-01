@@ -260,6 +260,8 @@ mod ffi {
     struct ConditionSpec {
         error_code: i32,
         mysql_errno: u32,
+        diagnostic_code: i32,
+        has_diagnostic_code: bool,
         sqlstate: [u8; 5],
         message: Vec<u8>,
         severity: ConditionSeverity,
@@ -903,6 +905,7 @@ fn condition(spec: ffi::ConditionSpec) -> crate::Condition {
     crate::Condition {
         code: spec.error_code,
         mysql_errno: spec.mysql_errno,
+        diagnostic_code: spec.has_diagnostic_code.then_some(spec.diagnostic_code),
         sqlstate: spec.sqlstate,
         message: spec.message.into_boxed_slice(),
         severity,
@@ -915,6 +918,8 @@ impl From<crate::Condition> for ffi::ConditionSpec {
         Self {
             error_code: condition.code,
             mysql_errno: condition.mysql_errno,
+            diagnostic_code: condition.diagnostic_code.unwrap_or_default(),
+            has_diagnostic_code: condition.diagnostic_code.is_some(),
             sqlstate: condition.sqlstate,
             message: condition.message.into_vec(),
             severity: match condition.severity {
@@ -957,6 +962,8 @@ impl ffi::StepResult {
             condition: ffi::ConditionSpec {
                 error_code: 0,
                 mysql_errno: 0,
+                diagnostic_code: 0,
+                has_diagnostic_code: false,
                 sqlstate: [0; 5],
                 message: Vec::new(),
                 severity: ffi::ConditionSeverity::Error,

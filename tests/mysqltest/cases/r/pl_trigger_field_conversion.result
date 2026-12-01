@@ -1,0 +1,9 @@
+INSERT INTO field_conversion VALUES (1,'8',NULL,'abc',X'00FF',3,0);
+INSERT INTO field_conversion VALUES (2,'128',NULL,REPEAT('a',70000),NULL,3,0);
+SELECT id, HEX(fixed), LENGTH(content), RIGHT(content,1),HEX(raw_content),small,errno FROM field_conversion ORDER BY id;
+id	HEX(fixed)	LENGTH(content)	RIGHT(content,1)	HEX(raw_content)	small	errno
+1	38	6	界	00FF	8	0
+2	313238	70003	界	NULL	3	65535
+SELECT @conversion_state,@conversion_message;
+@conversion_state	@conversion_message
+22003	Out of range value for column

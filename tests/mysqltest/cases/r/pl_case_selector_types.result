@@ -1,0 +1,12 @@
+CALL case_selector_types('É',1.2400,@label,@amount,@null);
+SELECT @label,@amount,@null;
+@label	@amount	@null
+1	1	1
+CALL case_selector_types('y',1.2401,@label,@amount,@null);
+SELECT @label,@amount,@null;
+@label	@amount	@null
+0	0	1
+CALL case_selector_types(NULL,NULL,@label,@amount,@null);
+SELECT @label,@amount,@null;
+@label	@amount	@null
+0	0	1
