@@ -200,6 +200,9 @@ impl<'sql> PredicateInput<'sql> {
                 comparison, OperandInput::read_membership_operand(left, context, depth + 1)?,
                 query, any,
             ))
+        } else if left.scalar_query().is_some() || right.scalar_query().is_some() {
+            let operand = |node| OperandInput::read_membership_operand(node, context, depth + 1);
+            Some(Self::Compare(comparison, [operand(left)?, operand(right)?]))
         } else {
             Some(Self::Compare(comparison, [read(left)?, read(right)?]))
         }
@@ -261,15 +264,16 @@ impl<'sql> PredicateInput<'sql> {
             }
             Self::Exists(syntax) => {
                 let Some(query) = crate::namespace::bind_subquery(
-                    syntax, scope, context, location, parameters, crate::QueryUse::Exists, 0,
+                    syntax, scope, context, location, parameters, crate::QueryUse::Exists, None,
                 )? else { return Ok(None); };
                 Predicate::Exists { query, negated: false }
             }
             Self::QueryComparison(operator, subject, syntax, any) => {
-                let left = bind!(subject);
-                let width = if let Expression::Row(items) = &left { items.len() } else { 1 };
+                let Some(left) = subject.bind_comparison_operand(scope, context, location, parameters)? else {
+                    return Ok(None);
+                };
                 let Some(query) = crate::namespace::bind_subquery(
-                    syntax, scope, context, location, parameters, crate::QueryUse::Set, width,
+                    syntax, scope, context, location, parameters, crate::QueryUse::Set, Some(left.value_width()),
                 )? else { return Ok(None); };
                 Predicate::Compare {
                     operator: *operator,
@@ -278,7 +282,22 @@ impl<'sql> PredicateInput<'sql> {
                 }
             }
             Self::Compare(operator, [left, right]) => {
-                let (left, right) = (bind!(left), bind!(right));
+                let row_comparison = matches!(left, OperandInput::Subquery(_) | OperandInput::Row(_))
+                    && matches!(right, OperandInput::Subquery(_) | OperandInput::Row(_));
+                let (left, right) = if row_comparison {
+                    let Some(left) = left.bind_comparison_operand(scope, context, location, parameters)? else {
+                        return Ok(None);
+                    };
+                    let Some(right) = right.bind_comparison_operand(scope, context, location, parameters)? else {
+                        return Ok(None);
+                    };
+                    if left.value_width() != right.value_width() {
+                        return Ok(None);
+                    }
+                    (left, right)
+                } else {
+                    (bind!(left), bind!(right))
+                };
                 if !comparable_expressions(&left, &right) {
                     return Ok(None);
                 }

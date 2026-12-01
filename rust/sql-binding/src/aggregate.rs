@@ -118,6 +118,10 @@ impl<'sql> AggregateInput<'sql> {
             location,
             ColumnScope::FieldList | ColumnScope::Having | ColumnScope::Order
         ) {
+            if scope.query.is_some_and(|frame| frame.parent.is_some()) {
+                // A column-free aggregate can belong to an enclosing query.
+                return Ok(None);
+            }
             return Err(BindError::InvalidAggregate);
         }
         let ty = result_type(self.function, arguments.first(), context);

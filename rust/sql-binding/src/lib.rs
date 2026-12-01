@@ -173,7 +173,7 @@ pub enum Expression {
     Column(ValueRef),
     OuterColumn { levels: usize, value: ValueRef },
     OuterOutput { levels: usize, index: usize, ty: Option<ColumnType> },
-    Subquery { index: usize, ty: Option<ColumnType>, set: bool },
+    Subquery { index: usize, width: usize, ty: Option<ColumnType>, set: bool },
     Quantified { query: Box<Expression>, any: bool },
     SignedInteger {
         value: i64,

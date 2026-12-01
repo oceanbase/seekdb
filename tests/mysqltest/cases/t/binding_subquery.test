@@ -24,6 +24,13 @@ SELECT (SELECT result FROM subq_inner) AS too_many;
 --error 1054
 SELECT o.id FROM subq_outer o WHERE EXISTS (SELECT missing FROM subq_inner i WHERE i.id=o.id);
 
+SELECT (SELECT id,score FROM subq_outer WHERE id=2) =
+(SELECT id,result FROM subq_inner WHERE id=2) AS pair_equal;
+SELECT (SELECT id,score FROM subq_outer WHERE id=2) IN
+(SELECT id,result FROM subq_inner) AS pair_member;
+SELECT o.id,(SELECT MIN(i.result) FROM subq_inner i WHERE i.id=COUNT(*)) AS v
+FROM subq_outer o GROUP BY o.id ORDER BY o.id;
+
 SET ob_enable_plan_cache=ON;
 PREPARE subq_filters FROM 'SELECT o.id,(SELECT i.result FROM subq_inner i WHERE i.id=o.id+?) AS v FROM subq_outer o ORDER BY o.id LIMIT ?';
 SET @offset=0,@lim=2;

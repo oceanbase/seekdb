@@ -211,7 +211,7 @@ impl<'sql> OperandInput<'sql> {
             }
             Self::Aggregate(aggregate) => return aggregate.bind(scope, context, location, parameters),
             Self::Subquery(query) => {
-                return bind_subquery(query, scope, context, location, parameters, crate::QueryUse::Scalar, 1);
+                return bind_subquery(query, scope, context, location, parameters, crate::QueryUse::Scalar, Some(1));
             }
             Self::Predicate(predicate) => {
                 return predicate
@@ -233,9 +233,30 @@ impl<'sql> OperandInput<'sql> {
         };
         Ok(Some(value))
     }
+
+    pub(crate) fn bind_comparison_operand<E>(
+        &self,
+        scope: &Namespace<'_, 'sql>,
+        context: QueryContext<'_>,
+        location: ColumnScope,
+        parameters: &impl crate::BindingCatalog<Error = E>,
+    ) -> Result<Option<Expression>, BindError<E>> {
+        if let Self::Subquery(query) = self {
+            bind_subquery(query, scope, context, location, parameters, crate::QueryUse::Scalar, None)
+        } else {
+            self.bind(scope, context, location, parameters)
+        }
+    }
 }
 
 impl Expression {
+    pub(crate) fn value_width(&self) -> usize {
+        match self {
+            Self::Row(items) => items.len(),
+            Self::Subquery { width, .. } => *width,
+            _ => 1,
+        }
+    }
     pub(crate) fn uses_parameter(&self) -> bool {
         match self {
             Self::Parameter(_) | Self::Subquery { .. } => true,

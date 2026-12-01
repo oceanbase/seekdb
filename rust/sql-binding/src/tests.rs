@@ -890,3 +890,24 @@ fn checks_query_operand_width_before_encoding() {
         ));
     }
 }
+
+#[test]
+fn keeps_row_width_for_compared_subquery_results() {
+    let sql = b"SELECT (SELECT Id, secret FROM db.tab LIMIT 1) IN (SELECT Id, secret FROM db.tab)";
+    let parsed = parse_query(sql);
+    let bound = bind_query(parsed.root(), sql, QueryContext::default(), &TestCatalog)
+        .unwrap()
+        .unwrap();
+    let Expression::Predicate(ref predicate) = bound.projection[0].expression else {
+        panic!("expected a quantified comparison");
+    };
+    let Predicate::Compare { left, right, .. } = predicate.as_ref() else {
+        panic!("expected two row operands");
+    };
+    assert!(matches!(left, Expression::Subquery { width: 2, set: false, .. }));
+    assert!(matches!(
+        right,
+        Expression::Quantified { query, any: true }
+            if matches!(query.as_ref(), Expression::Subquery { width: 2, set: true, .. })
+    ));
+}

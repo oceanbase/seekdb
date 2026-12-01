@@ -116,7 +116,7 @@ pub(crate) fn bind_subquery<'sql, E>(
     location: ColumnScope,
     catalog: &impl BindingCatalog<Error = E>,
     usage: QueryUse,
-    expected: usize,
+    expected: Option<usize>,
 ) -> Result<Option<Expression>, BindError<E>> {
     let Some(frame) = scope.query else {
         return Ok(None);
@@ -138,12 +138,13 @@ pub(crate) fn bind_subquery<'sql, E>(
         return Ok(None);
     };
     defer_host_group_checks(&query, frame.deferred_child_checks);
-    if usage != QueryUse::Exists && query.projection.len() != expected {
-        return Err(BindError::SubqueryColumnCount(expected));
+    let width = query.projection.len();
+    if let Some(expected) = expected {
+        if width != expected {
+            return Err(BindError::SubqueryColumnCount(expected));
+        }
     }
-    let ty = query
-        .projection
-        .first()
+    let ty = (width == 1).then(|| &query.projection[0])
         .and_then(|column| column.expression.scalar_type())
         .map(|mut ty| {
             ty.nullable = true;
@@ -154,6 +155,7 @@ pub(crate) fn bind_subquery<'sql, E>(
     children.push(query);
     Ok(Some(Expression::Subquery {
         index,
+        width,
         ty,
         set: usage != QueryUse::Scalar,
     }))

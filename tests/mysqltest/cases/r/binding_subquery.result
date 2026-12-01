@@ -49,6 +49,20 @@ SELECT (SELECT result FROM subq_inner) AS too_many;
 ERROR 21000: Subquery returns more than 1 row
 SELECT o.id FROM subq_outer o WHERE EXISTS (SELECT missing FROM subq_inner i WHERE i.id=o.id);
 ERROR 42S22: Unknown column 'missing' in 'field list'
+SELECT (SELECT id,score FROM subq_outer WHERE id=2) =
+(SELECT id,result FROM subq_inner WHERE id=2) AS pair_equal;
+pair_equal
+1
+SELECT (SELECT id,score FROM subq_outer WHERE id=2) IN
+(SELECT id,result FROM subq_inner) AS pair_member;
+pair_member
+1
+SELECT o.id,(SELECT MIN(i.result) FROM subq_inner i WHERE i.id=COUNT(*)) AS v
+FROM subq_outer o GROUP BY o.id ORDER BY o.id;
+id	v
+1	NULL
+2	NULL
+3	NULL
 SET ob_enable_plan_cache=ON;
 PREPARE subq_filters FROM 'SELECT o.id,(SELECT i.result FROM subq_inner i WHERE i.id=o.id+?) AS v FROM subq_outer o ORDER BY o.id LIMIT ?';
 SET @offset=0,@lim=2;
