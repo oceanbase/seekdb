@@ -16,8 +16,8 @@ use crate::{
     Completion, Event, Fault, FrameId, Instruction, Program, RequestId, Return, Runtime, SqlReply,
 };
 use sql_scalar::{
-    BinaryOp, CalendarDate, CalendarDateTime, CaseSelector, CollationCoercibility, Comparison,
-    DecimalDisplay, DecimalOp, DecimalType, DivisionByZero, EnumSetInner, EnumSetKind, EnumSetType,
+    BinaryOp, BitwiseOp, CalendarDate, CalendarDateTime, CaseSelector, CollationCoercibility,
+    Comparison, DecimalDisplay, DecimalOp, DecimalType, DivisionByZero, EnumSetInner, EnumSetKind, EnumSetType,
     IntegerOperation, IntegerType, IntegerWidth, Node, OverflowPolicy, SqlCollation, Temporal,
     TextCollation, TextType, Truth, Value,
 };
@@ -98,6 +98,13 @@ mod ffi {
         AddDecimal,
         SubDecimal,
         MulDecimal,
+        BitAnd,
+        BitOr,
+        BitXor,
+        BitLeftShift,
+        BitRightShift,
+        InvertBits,
+        NegateInteger,
         Eq,
         Ne,
         Lt,
@@ -122,6 +129,8 @@ mod ffi {
         NotIn,
         CastSigned,
         CastUnsigned,
+        ReinterpretSigned,
+        ReinterpretUnsigned,
         CastDecimal,
         FirstNonNull,
         ByteLength,
@@ -198,6 +207,7 @@ mod ffi {
         ValueOutOfRange,
         StringTooLong,
         DataTruncated,
+        NegationOverflow,
         CursorAlreadyOpen,
         CursorNotOpen,
         DivisionByZero,
@@ -577,6 +587,13 @@ fn expression(spec: &ffi::ExpressionSpec, slots: usize) -> Option<Node> {
             };
             binary(BinaryOp::Decimal(operation, DecimalType::new(spec.precision, spec.scale).ok()?))
         }
+        Op::BitAnd => binary(BinaryOp::Bitwise(BitwiseOp::And)),
+        Op::BitOr => binary(BinaryOp::Bitwise(BitwiseOp::Or)),
+        Op::BitXor => binary(BinaryOp::Bitwise(BitwiseOp::Xor)),
+        Op::BitLeftShift => binary(BinaryOp::Bitwise(BitwiseOp::LeftShift)),
+        Op::BitRightShift => binary(BinaryOp::Bitwise(BitwiseOp::RightShift)),
+        Op::InvertBits => unary(Node::InvertBits),
+        Op::NegateInteger => unary(Node::NegateInteger),
         Op::Eq => compare(Comparison::Eq),
         Op::Ne => compare(Comparison::Ne),
         Op::Lt => compare(Comparison::Lt),
@@ -676,6 +693,10 @@ fn expression(spec: &ffi::ExpressionSpec, slots: usize) -> Option<Node> {
                 target,
                 overflow,
             })
+        }
+        Op::ReinterpretSigned | Op::ReinterpretUnsigned => {
+            let [input] = *operands else { return None };
+            Some(Node::ReinterpretInteger { input, signed: spec.op == Op::ReinterpretSigned })
         }
         Op::CastDecimal => {
             let [input] = *operands else { return None };
@@ -981,6 +1002,9 @@ impl From<Event> for ffi::StepResult {
             }
             Event::Complete(Err(Fault::Scalar(sql_scalar::Error::DataTruncated))) => {
                 Self::new(Kind::DataTruncated)
+            }
+            Event::Complete(Err(Fault::Scalar(sql_scalar::Error::NegationOverflow))) => {
+                Self::new(Kind::NegationOverflow)
             }
             Event::Complete(Err(Fault::Scalar(
                 sql_scalar::Error::SignedOutOfRange { .. }

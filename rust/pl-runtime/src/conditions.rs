@@ -288,6 +288,7 @@ pub(crate) fn scalar_condition(error: sql_scalar::Error) -> Option<Condition> {
         }
         Error::DivisionByZero => (1365, *b"22012", Box::from(&b"Divided by zero"[..])),
         Error::DataTruncated => (1265, *b"01000", Box::from(&b"Data truncated for argument"[..])),
+        Error::NegationOverflow => (1690, *b"22003", Box::from(&b"value is out of range"[..])),
         Error::SignedOutOfRange { .. }
         | Error::UnsignedOutOfRange { .. }
         | Error::Decimal(sql_scalar::DecimalError::OutOfRange) => {

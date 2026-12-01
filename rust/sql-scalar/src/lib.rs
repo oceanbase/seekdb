@@ -195,6 +195,14 @@ impl ValueRef<'_> {
             },
         }
     }
+
+    fn integer_bits(self) -> Result<u64, Error> {
+        match self {
+            Self::Signed(value) => Ok(value as u64),
+            Self::Unsigned(value) | Self::Bit(value) => Ok(value),
+            _ => Err(Error::TypeMismatch),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -252,6 +260,7 @@ pub enum Error {
     DivisionByZero,
     StringTooLong,
     DataTruncated,
+    NegationOverflow,
     Decimal(DecimalError),
     SignedOutOfRange {
         width: IntegerWidth,
@@ -371,6 +380,7 @@ pub enum BinaryOp {
     ModSigned(DivisionByZero),
     Unsigned(IntegerOperation, DivisionByZero),
     Decimal(DecimalOp, DecimalType),
+    Bitwise(BitwiseOp),
     Compare(Comparison),
     CompareText(Comparison, TextCollation),
 }
@@ -407,9 +417,22 @@ pub enum DecimalOp {
     Div(DivisionByZero),
 }
 
+#[derive(Clone, Copy, Debug)]
+pub enum BitwiseOp {
+    And,
+    Or,
+    Xor,
+    LeftShift,
+    RightShift,
+}
+
 impl BinaryOp {
     fn skips_null_right(self) -> bool {
-        matches!(self, Self::Compare(op) | Self::CompareText(op, _) if op != Comparison::NullSafeEq)
+        match self {
+            Self::Compare(op) | Self::CompareText(op, _) => op != Comparison::NullSafeEq,
+            Self::Bitwise(_) => true,
+            _ => false,
+        }
     }
 
     pub fn apply(self, left: &Value, right: &Value) -> Result<Value, Error> {
@@ -430,6 +453,19 @@ impl BinaryOp {
             Compare(op) => op.test(left.as_ref().compare(right.as_ref())?),
             CompareText(op, collation) => {
                 op.test(left.as_ref().compare_with_collation(right.as_ref(), Some(collation))?)
+            }
+            Bitwise(op) => {
+                let left = left.as_ref().integer_bits()?;
+                let right = right.as_ref().integer_bits()?;
+                let bits = match op {
+                    BitwiseOp::And => left & right,
+                    BitwiseOp::Or => left | right,
+                    BitwiseOp::Xor => left ^ right,
+                    BitwiseOp::LeftShift if right < 64 => left << right,
+                    BitwiseOp::RightShift if right < 64 => left >> right,
+                    BitwiseOp::LeftShift | BitwiseOp::RightShift => 0,
+                };
+                return Ok(Value::Unsigned(bits));
             }
             Decimal(operation, ty) => {
                 let (Value::Decimal(left), Value::Decimal(right)) = (left, right) else {
@@ -562,6 +598,12 @@ pub enum Node {
         target: IntegerType,
         overflow: OverflowPolicy,
     },
+    ReinterpretInteger {
+        input: NodeId,
+        signed: bool,
+    },
+    NegateInteger(NodeId),
+    InvertBits(NodeId),
     CastDecimal {
         input: NodeId,
         target: DecimalType,
@@ -637,6 +679,8 @@ impl Program {
                 | Node::Truth(child)
                 | Node::IsNull(child)
                 | Node::IsNotNull(child)
+                | Node::NegateInteger(child)
+                | Node::InvertBits(child)
                 | Node::ByteLength(child) => {
                     visit(*child)?;
                 }
@@ -665,6 +709,7 @@ impl Program {
                     }
                 }
                 Node::CastInteger { input, .. }
+                | Node::ReinterpretInteger { input, .. }
                 | Node::CastDecimal { input, .. }
                 | Node::CastEnumSet { input, .. }
                 | Node::EnumSetToText { input, .. }
@@ -836,6 +881,30 @@ impl Program {
                 target,
                 overflow,
             } => target.convert(&child(*input)?, *overflow),
+            Node::ReinterpretInteger { input, signed } => {
+                let value = child(*input)?;
+                if value.is_null() {
+                    return Ok(Value::Null);
+                }
+                let bits = value.as_ref().integer_bits()?;
+                Ok(if *signed { Value::Signed(bits as i64) } else { Value::Unsigned(bits) })
+            }
+            Node::NegateInteger(input) => match child(*input)? {
+                Value::Null => Ok(Value::Null),
+                Value::Signed(value) => value.checked_neg().map(Value::Signed).ok_or(Error::NegationOverflow),
+                Value::Unsigned(value) | Value::Bit(value) => i64::try_from(-i128::from(value))
+                    .map(Value::Signed)
+                    .map_err(|_| Error::NegationOverflow),
+                _ => Err(Error::TypeMismatch),
+            },
+            Node::InvertBits(input) => {
+                let value = child(*input)?;
+                if value.is_null() {
+                    Ok(Value::Null)
+                } else {
+                    Ok(Value::Unsigned(!value.as_ref().integer_bits()?))
+                }
+            }
             Node::CastDecimal { input, target, overflow } => match child(*input)? {
                 Value::Null => Ok(Value::Null),
                 Value::Decimal(value) => value.cast_with_overflow(*target, *overflow)

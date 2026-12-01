@@ -1083,6 +1083,9 @@ int ObPLExecState::execute_native(bool &used)
       case Kind::DataTruncated:
         ret = OB_ERR_DATA_TRUNCATED;
         break;
+      case Kind::NegationOverflow:
+        ret = OB_OPERATE_OVERFLOW;
+        break;
       case Kind::DivisionByZero:
         ret = OB_DIVISION_BY_ZERO;
         break;

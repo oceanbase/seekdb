@@ -1,0 +1,54 @@
+--disable_query_log
+DELIMITER //;
+CREATE FUNCTION bitcalc(a BIGINT, b BIGINT, c BIGINT) RETURNS BIGINT UNSIGNED DETERMINISTIC
+BEGIN
+ RETURN ((a & b) ^ (a | b)) + (a << c) + (a >> c);
+END//
+CREATE FUNCTION bitshift(a BIGINT, c BIGINT) RETURNS BIGINT UNSIGNED DETERMINISTIC
+BEGIN
+ RETURN a >> c;
+END//
+CREATE FUNCTION bitinvert(a BIGINT) RETURNS BIGINT UNSIGNED DETERMINISTIC
+BEGIN
+ RETURN ~a;
+END//
+CREATE FUNCTION wrapping_unsigned(a BIGINT) RETURNS BIGINT UNSIGNED DETERMINISTIC
+BEGIN
+ RETURN CAST(a AS UNSIGNED);
+END//
+CREATE FUNCTION wrapping_signed(a BIGINT UNSIGNED) RETURNS BIGINT DETERMINISTIC
+BEGIN
+ RETURN CAST(a AS SIGNED);
+END//
+CREATE FUNCTION unary_signed(a BIGINT) RETURNS BIGINT DETERMINISTIC
+BEGIN
+ RETURN -a;
+END//
+CREATE FUNCTION bitand_order(a BIGINT,b BIGINT) RETURNS BIGINT UNSIGNED DETERMINISTIC
+BEGIN
+ RETURN a & (b + 1);
+END//
+DELIMITER ;//
+--enable_query_log
+SELECT bitcalc(13,7,1) AS masks, bitcalc(1,0,64) AS out_of_range, bitcalc(NULL,0,1) AS null_operand;
+SELECT bitshift(-1,1) AS logical_shift, bitshift(-1,64) AS large_shift, bitshift(-1,-1) AS negative_shift;
+SELECT bitinvert(0) AS all_ones, bitinvert(-1) AS all_zeros, bitinvert(NULL) AS null_operand;
+SELECT wrapping_unsigned(-1) AS unsigned_bits, wrapping_signed(18446744073709551615) AS signed_bits,
+ wrapping_signed(9223372036854775808) AS minimum_signed, wrapping_unsigned(NULL) AS null_operand;
+SHOW WARNINGS;
+SELECT unary_signed(12) AS negative, unary_signed(-2) AS positive, unary_signed(NULL) AS null_operand;
+--error 1690
+SELECT unary_signed(-9223372036854775808);
+SHOW WARNINGS;
+SELECT bitand_order(NULL,9223372036854775807) AS short_circuit;
+--error 1690
+SELECT bitand_order(1,9223372036854775807);
+--disable_query_log
+DROP FUNCTION bitcalc;
+DROP FUNCTION bitshift;
+DROP FUNCTION bitinvert;
+DROP FUNCTION wrapping_unsigned;
+DROP FUNCTION wrapping_signed;
+DROP FUNCTION unary_signed;
+DROP FUNCTION bitand_order;
+--enable_query_log

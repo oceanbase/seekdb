@@ -825,6 +825,19 @@ private:
       }
       size_t operand = 0;
       const bool is_unsigned = target.get_obj_meta().is_unsigned_integer();
+      if (!column_conversion && width == 64 && child != nullptr
+          && child->get_result_type().is_integer_type()
+          && child->get_result_type().is_signed_integer() == is_unsigned
+          && (CM_IS_EXPLICIT_CAST(expr->get_cast_mode()) || CM_SKIP_RANGE_CHECK(expr->get_cast_mode()))) {
+        if (!expression(child, operand, depth + 1)) {
+          return false;
+        }
+        spec.op = is_unsigned ? ExpressionOp::ReinterpretUnsigned : ExpressionOp::ReinterpretSigned;
+        spec.operands.push_back(operand);
+        root = expressions_.size();
+        expressions_.push_back(std::move(spec));
+        return true;
+      }
       if (child == nullptr
           || (child->get_data_type() != ObNullType
               && !(is_unsigned ? ob_is_uint_tc(child->get_data_type()) : ob_is_int_tc(child->get_data_type())))
@@ -855,6 +868,10 @@ private:
       const bool unsigned_arithmetic = spec.op == ExpressionOp::AddUnsigned || spec.op == ExpressionOp::SubUnsigned
           || spec.op == ExpressionOp::MulUnsigned || spec.op == ExpressionOp::DivUnsigned
           || spec.op == ExpressionOp::ModUnsigned;
+      const bool integer_bits = spec.op == ExpressionOp::BitAnd || spec.op == ExpressionOp::BitOr
+          || spec.op == ExpressionOp::BitXor || spec.op == ExpressionOp::BitLeftShift
+          || spec.op == ExpressionOp::BitRightShift || spec.op == ExpressionOp::InvertBits
+          || spec.op == ExpressionOp::NegateInteger;
       const bool null_test = spec.op == ExpressionOp::IsNull || spec.op == ExpressionOp::IsNotNull;
       const bool truth_test = spec.op == ExpressionOp::IsTrue || spec.op == ExpressionOp::IsFalse
           || spec.op == ExpressionOp::IsNotTrue || spec.op == ExpressionOp::IsNotFalse;
@@ -926,6 +943,8 @@ private:
         bool allowed = type.is_signed_integer();
         if (unsigned_arithmetic) {
           allowed = type.is_unsigned_integer();
+        } else if (integer_bits) {
+          allowed = type.is_integer_type() || type.is_bit();
         } else if (comparison || null_test) {
           allowed = supported_value(type);
         } else if (decimal) {
@@ -1041,6 +1060,15 @@ private:
       case T_OP_MOD:
         op = unsigned_result ? ExpressionOp::ModUnsigned : ExpressionOp::ModSigned;
         return signed_result || unsigned_result;
+      case T_OP_NEG:
+        op = ExpressionOp::NegateInteger;
+        return ob_is_int_tc(expr.get_data_type()) || expr.get_data_type() == ObNullType;
+      case T_OP_BIT_AND: op = ExpressionOp::BitAnd; return unsigned_result;
+      case T_OP_BIT_OR: op = ExpressionOp::BitOr; return unsigned_result;
+      case T_OP_BIT_XOR: op = ExpressionOp::BitXor; return unsigned_result;
+      case T_OP_BIT_LEFT_SHIFT: op = ExpressionOp::BitLeftShift; return unsigned_result;
+      case T_OP_BIT_RIGHT_SHIFT: op = ExpressionOp::BitRightShift; return unsigned_result;
+      case T_OP_BIT_NEG: op = ExpressionOp::InvertBits; return expr.get_data_type() == ObUInt64Type;
       case T_OP_EQ: op = ExpressionOp::Eq; return true;
       case T_OP_NE: op = ExpressionOp::Ne; return true;
       case T_OP_LT: op = ExpressionOp::Lt; return true;
