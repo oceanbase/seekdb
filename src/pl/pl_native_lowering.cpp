@@ -1479,20 +1479,15 @@ private:
     if (!native_arguments) {
       spec.bindings.clear();
       command.bind_types_.clear();
-      bool requires_sql = false;
       for (int64_t index = 0; index < statement.get_params().count(); ++index) {
         if (statement.is_pure_out(index)) {
           call.sql_arguments_.push_back(OB_INVALID_INDEX);
         } else {
-          if (!bind_sql_scalar_inputs(statement.get_param_expr(index), command, spec, call.sql_input_slots_,
-                                      requires_sql, 0)) {
+          if (!bind_sql_scalar(statement.get_param_expr(index), command, spec, call.sql_input_slots_)) {
             return false;
           }
           call.sql_arguments_.push_back(statement.get_param(index));
         }
-      }
-      if (!requires_sql) {
-        return false;
       }
     } else if (reset_before_binding) {
       emit(StatementOp::ClearDiagnostics);
@@ -1602,9 +1597,6 @@ private:
         assignment.get_into_index(index), source != nullptr && source->get_expr_type() == T_DEFAULT, std::nullopt}, {}};
     runtime::StatementSpec spec{};
     if (!bind(source, command, spec)) {
-      if (assignment.get_into().count() != 1) {
-        return false;
-      }
       auto &request = std::get<NativeSessionAssignment>(command.operation_).sql_value_;
       request.emplace(NativeSqlScalar{assignment.get_value_index(index), {}, true});
       if (!bind_sql_scalar(source, command, spec, request->input_slots_)) {
@@ -1620,19 +1612,12 @@ private:
     return kind == T_OP_GET_USER_VAR || kind == T_OP_GET_SYS_VAR || kind == T_OP_GET_PACKAGE_VAR;
   }
 
-  bool bind_sql_scalar_inputs(const ObRawExpr *expr, NativeCommand &command, runtime::StatementSpec &spec,
-                              std::vector<size_t> &slots, bool &requires_sql, int depth)
+  bool bind_sql_scalar(const ObRawExpr *expr, NativeCommand &command, runtime::StatementSpec &spec,
+                       std::vector<size_t> &slots, int depth = 0)
   {
     if (expr == nullptr || depth >= MAX_DEPTH || expr->has_flag(CNT_ASSIGN_EXPR)) {
       return false;
     }
-    const auto item = expr->get_expr_type();
-    requires_sql |= expr->has_flag(CNT_PL_UDF) || expr->has_flag(CNT_SUB_QUERY)
-        || expr->has_flag(IS_STATE_FUNC) || expr->has_flag(IS_CUR_TIME) || expr->has_flag(IS_RAND_FUNC)
-        || item == T_FUN_UDF || item == T_FUN_SUBQUERY || item == T_OP_GET_USER_VAR || item == T_OP_GET_SYS_VAR
-        || item == T_OP_GET_PACKAGE_VAR
-        || item == T_FUN_SYS_ROW_COUNT || item == T_FUN_SYS_FOUND_ROWS || item == T_FUN_SYS_LAST_INSERT_ID
-        || item == T_FUN_SYS_CONNECTION_ID || item == T_FUN_SYS_SLEEP || item == T_FUN_SYS_SYSDATE;
     size_t slot = 0;
     if (expr->is_obj_access_expr()) {
       if (!trigger_body_ || !trigger_field(static_cast<const ObObjAccessRawExpr &>(*expr), false, slot)) {
@@ -1646,7 +1631,7 @@ private:
       }
     } else {
       for (int64_t index = 0; index < expr->get_param_count(); ++index) {
-        if (!bind_sql_scalar_inputs(expr->get_param_expr(index), command, spec, slots, requires_sql, depth + 1)) {
+        if (!bind_sql_scalar(expr->get_param_expr(index), command, spec, slots, depth + 1)) {
           return false;
         }
       }
@@ -1657,13 +1642,6 @@ private:
       return bind(expr, command, spec);
     }
     return true;
-  }
-
-  bool bind_sql_scalar(const ObRawExpr *expr, NativeCommand &command, runtime::StatementSpec &spec,
-                       std::vector<size_t> &slots)
-  {
-    bool requires_sql = false;
-    return bind_sql_scalar_inputs(expr, command, spec, slots, requires_sql, 0) && requires_sql;
   }
 
   bool evaluate_sql_scalar(const ObRawExpr *expr, int64_t expression_index,
@@ -1902,6 +1880,7 @@ private:
             break;
           }
         }
+        const size_t begin = statements_.size();
         for (int64_t index = 0; index < assignment.get_into().count(); ++index) {
           const auto *source = assignment.get_value_expr(index);
           size_t slot = 0;
@@ -1915,6 +1894,9 @@ private:
           } else if (!assign_session_variable(assignment, index)) {
             return false;
           }
+        }
+        if (assignment.get_into().count() > 1) {
+          finish_warning_boundary(begin, statements_.size());
         }
         return true;
       }
