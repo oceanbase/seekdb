@@ -232,3 +232,30 @@ fn signed_casts_use_the_resolved_width_and_overflow_policy() {
     );
     assert_eq!(program.evaluate(2, &[Value::Null]), Ok(Value::Null));
 }
+
+#[test]
+fn borrowed_values_have_explicit_null_order_and_can_outlive_input_buffers() {
+    let owned = {
+        let row_bytes = vec![0, 255];
+        let view = ValueRef::Binary(&row_bytes);
+        assert_eq!(
+            view.compare_for_ordering(ValueRef::Null, NullOrder::First),
+            Ok(Ordering::Greater)
+        );
+        assert_eq!(
+            view.compare_for_ordering(ValueRef::Null, NullOrder::Last),
+            Ok(Ordering::Less)
+        );
+        assert_eq!(
+            view.compare(ValueRef::Binary(&[0, 254])),
+            Ok(Ordering::Greater)
+        );
+        view.into_owned()
+    };
+
+    assert_eq!(owned, Value::Binary(Arc::from([0, 255])));
+    assert_eq!(
+        ValueRef::Null.compare_for_ordering(ValueRef::Null, NullOrder::Last),
+        Ok(Ordering::Equal)
+    );
+}

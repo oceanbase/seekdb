@@ -29,18 +29,92 @@ pub enum Value {
 }
 
 impl Value {
-    pub fn truth(&self) -> Result<Truth, Error> {
-        match *self {
-            Self::Null => Ok(Truth::Unknown),
-            Self::Signed(value) => Ok(Truth::from(value != 0)),
-            Self::Unsigned(value) => Ok(Truth::from(value != 0)),
-            Self::Decimal(ref value) => Ok(Truth::from(!value.is_zero())),
-            Self::Binary(_) => Err(Error::TypeMismatch),
+    pub fn as_ref(&self) -> ValueRef<'_> {
+        match self {
+            Self::Null => ValueRef::Null,
+            Self::Signed(value) => ValueRef::Signed(*value),
+            Self::Unsigned(value) => ValueRef::Unsigned(*value),
+            Self::Decimal(value) => ValueRef::Decimal(value),
+            Self::Binary(value) => ValueRef::Binary(value),
         }
+    }
+
+    pub fn truth(&self) -> Result<Truth, Error> {
+        self.as_ref().truth()
     }
 
     pub fn is_null(&self) -> bool {
         matches!(self, Self::Null)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ValueRef<'a> {
+    Null,
+    Signed(i64),
+    Unsigned(u64),
+    Decimal(&'a Decimal),
+    Binary(&'a [u8]),
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum NullOrder {
+    First,
+    Last,
+}
+
+impl ValueRef<'_> {
+    pub fn into_owned(self) -> Value {
+        match self {
+            Self::Null => Value::Null,
+            Self::Signed(value) => Value::Signed(value),
+            Self::Unsigned(value) => Value::Unsigned(value),
+            Self::Decimal(value) => Value::Decimal(Arc::new(value.clone())),
+            Self::Binary(value) => Value::Binary(Arc::from(value)),
+        }
+    }
+
+    pub fn truth(self) -> Result<Truth, Error> {
+        match self {
+            Self::Null => Ok(Truth::Unknown),
+            Self::Signed(value) => Ok(Truth::from(value != 0)),
+            Self::Unsigned(value) => Ok(Truth::from(value != 0)),
+            Self::Decimal(value) => Ok(Truth::from(!value.is_zero())),
+            Self::Binary(_) => Err(Error::TypeMismatch),
+        }
+    }
+
+    /// Compare resolved non-NULL values. Arithmetic coercion and NULL placement
+    /// belong to the consuming operator.
+    pub fn compare(self, right: ValueRef<'_>) -> Result<Ordering, Error> {
+        Ok(match (self, right) {
+            (Self::Signed(left), ValueRef::Signed(right)) => left.cmp(&right),
+            (Self::Unsigned(left), ValueRef::Unsigned(right)) => left.cmp(&right),
+            (Self::Signed(left), ValueRef::Unsigned(right)) => compare_signed_unsigned(left, right),
+            (Self::Unsigned(left), ValueRef::Signed(right)) => {
+                compare_signed_unsigned(right, left).reverse()
+            }
+            (Self::Decimal(left), ValueRef::Decimal(right)) => left.compare(right),
+            (Self::Binary(left), ValueRef::Binary(right)) => left.cmp(right),
+            _ => return Err(Error::TypeMismatch),
+        })
+    }
+
+    pub fn compare_for_ordering(
+        self,
+        right: ValueRef<'_>,
+        nulls: NullOrder,
+    ) -> Result<Ordering, Error> {
+        let null_order = match nulls {
+            NullOrder::First => Ordering::Less,
+            NullOrder::Last => Ordering::Greater,
+        };
+        match (self, right) {
+            (Self::Null, ValueRef::Null) => Ok(Ordering::Equal),
+            (Self::Null, _) => Ok(null_order),
+            (_, ValueRef::Null) => Ok(null_order.reverse()),
+            _ => self.compare(right),
+        }
     }
 }
 
@@ -184,12 +258,12 @@ impl BinaryOp {
         }
 
         let predicate = match self {
-            Eq | NullSafeEq => compare(left, right)?.is_eq(),
-            Ne => compare(left, right)?.is_ne(),
-            Lt => compare(left, right)?.is_lt(),
-            Le => compare(left, right)?.is_le(),
-            Gt => compare(left, right)?.is_gt(),
-            Ge => compare(left, right)?.is_ge(),
+            Eq | NullSafeEq => left.as_ref().compare(right.as_ref())?.is_eq(),
+            Ne => left.as_ref().compare(right.as_ref())?.is_ne(),
+            Lt => left.as_ref().compare(right.as_ref())?.is_lt(),
+            Le => left.as_ref().compare(right.as_ref())?.is_le(),
+            Gt => left.as_ref().compare(right.as_ref())?.is_gt(),
+            Ge => left.as_ref().compare(right.as_ref())?.is_ge(),
             Decimal(operation, ty) => {
                 let (Value::Decimal(left), Value::Decimal(right)) = (left, right) else {
                     return Err(Error::TypeMismatch);
@@ -235,20 +309,6 @@ impl BinaryOp {
         };
         Ok(Truth::from(predicate).into())
     }
-}
-
-fn compare(left: &Value, right: &Value) -> Result<Ordering, Error> {
-    Ok(match (left, right) {
-        (Value::Signed(left), Value::Signed(right)) => left.cmp(right),
-        (Value::Unsigned(left), Value::Unsigned(right)) => left.cmp(right),
-        (Value::Signed(left), Value::Unsigned(right)) => compare_signed_unsigned(*left, *right),
-        (Value::Unsigned(left), Value::Signed(right)) => {
-            compare_signed_unsigned(*right, *left).reverse()
-        }
-        (Value::Binary(left), Value::Binary(right)) => left.cmp(right),
-        (Value::Decimal(left), Value::Decimal(right)) => left.compare(right),
-        _ => return Err(Error::TypeMismatch),
-    })
 }
 
 fn compare_signed_unsigned(left: i64, right: u64) -> Ordering {
