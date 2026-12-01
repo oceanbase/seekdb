@@ -591,7 +591,7 @@ private:
       inited_ = false;
     }
     using BucketArray =
-      common::ObSegmentArray<HTBucket, OB_MALLOC_MIDDLE_BLOCK_SIZE, common::ModulePageAllocator>;
+      common::ObSegmentArray<HTBucket, MIDDLE_BLOCK_SIZE, common::ModulePageAllocator>;
 
     static const int64_t MAGIC_CODE = 0x123654abcd134;
     BucketArray *buckets_;
@@ -684,9 +684,9 @@ private:
     void switch_prefix_hist_count();
   public:
     using HistItemArray =
-      common::ObSegmentArray<HistItem, OB_MALLOC_MIDDLE_BLOCK_SIZE, common::ModulePageAllocator>;
+      common::ObSegmentArray<HistItem, MIDDLE_BLOCK_SIZE, common::ModulePageAllocator>;
     using HistPrefixArray =
-      common::ObSegmentArray<int64_t, OB_MALLOC_MIDDLE_BLOCK_SIZE, common::ModulePageAllocator>;
+      common::ObSegmentArray<int64_t, MIDDLE_BLOCK_SIZE, common::ModulePageAllocator>;
     HistItemArray *h1_;
     HistItemArray *h2_;
     HistPrefixArray *prefix_hist_count_;

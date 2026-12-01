@@ -207,7 +207,7 @@ public:
 private:
   DISALLOW_COPY_AND_ASSIGN(ObHashPartitionExtendHashTable);
   using BucketArray =
-    common::ObSegmentArray<Item*, OB_MALLOC_MIDDLE_BLOCK_SIZE, common::ModulePageAllocator>;
+    common::ObSegmentArray<Item*, MIDDLE_BLOCK_SIZE, common::ModulePageAllocator>;
   static int64_t estimate_bucket_num(
     const int64_t bucket_num,
     const int64_t max_hash_mem,

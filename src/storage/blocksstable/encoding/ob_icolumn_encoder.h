@@ -32,10 +32,6 @@ namespace blocksstable
 {
 
 typedef common::ObArray<ObConstDatumRow> ObConstDatumRowArray;
-/*
-typedef ObPodFix2dArray<
-    storage::ObStoreRow, 64 << 10, common::OB_MALLOC_MIDDLE_BLOCK_SIZE> ObStoreRowArray;
-*/
 
 class ObBitStream;
 

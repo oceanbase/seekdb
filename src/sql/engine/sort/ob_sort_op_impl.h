@@ -802,7 +802,7 @@ protected:
 
 protected:
   using BucketArray = common::ObSegmentArray<PartHashNode *,
-                                             OB_MALLOC_MIDDLE_BLOCK_SIZE,
+                                             MIDDLE_BLOCK_SIZE,
                                              common::ModulePageAllocator>;
   using BucketNodeArray = common::ObSegmentArray<PartHashNode,
                                                  MIDDLE_BLOCK_SIZE,

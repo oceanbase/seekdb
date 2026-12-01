@@ -2162,7 +2162,7 @@ int ObWindowFunctionOp::rd_output_final()
     ret = OB_ITER_END;
   } else {
     last_output_row_idx_ += 1;
-    if (patch_alloc_.used() >= OB_MALLOC_MIDDLE_BLOCK_SIZE) {
+    if (patch_alloc_.used() >= MIDDLE_BLOCK_SIZE) {
       patch_alloc_.reset_remain_one_page();
     }
     if (OB_FAIL(rd_output_final_row(last_output_row_idx_, patch_first_, patch_last_))) {
@@ -2179,7 +2179,7 @@ int ObWindowFunctionOp::rd_output_final_batch(const int64_t max_row_cnt)
     brs_.size_ = 0;
     iter_end_ = true;
   } else {
-    if (patch_alloc_.used() >= OB_MALLOC_MIDDLE_BLOCK_SIZE) {
+    if (patch_alloc_.used() >= MIDDLE_BLOCK_SIZE) {
       patch_alloc_.reset_remain_one_page();
     }
     int64_t cnt = std::min(max_row_cnt, input_rows_.cur_->to_output_rows());

@@ -1274,7 +1274,7 @@ private:
   char *cur_batch_group_buf_;
   ObIArray<ObAggrInfo> &aggr_infos_;
   ObFixedArray<IAggrFuncCtx *, common::ObIAllocator> aggr_func_ctxs_;
-  common::ObSegmentArray<GroupRow *, OB_MALLOC_MIDDLE_BLOCK_SIZE,
+  common::ObSegmentArray<GroupRow *, MIDDLE_BLOCK_SIZE,
                          common::ModulePageAllocator> group_rows_;
 
   uint64_t concat_str_max_len_;

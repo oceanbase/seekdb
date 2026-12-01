@@ -276,7 +276,7 @@ private:
       tmp_alloc_.reset();
     }
 #else
-    if (!tmp_alloc_used_ && tmp_alloc_.used() > common::OB_MALLOC_MIDDLE_BLOCK_SIZE) {
+    if (!tmp_alloc_used_ && tmp_alloc_.used() > common::MIDDLE_BLOCK_SIZE) {
       tmp_alloc_.reset_remain_one_page();
     }
 #endif

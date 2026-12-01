@@ -1305,7 +1305,6 @@ constexpr int64_t BIG_BLOCK_SIZE = 1LL << 21;
 
 // Legacy sizes used by allocation and capacity policies.
 const int64_t OB_MALLOC_NORMAL_BLOCK_SIZE = NORMAL_BLOCK_SIZE - 256;
-const int64_t OB_MALLOC_MIDDLE_BLOCK_SIZE = MIDDLE_BLOCK_SIZE - 256;
 const int64_t OB_MALLOC_BIG_BLOCK_SIZE = BIG_BLOCK_SIZE - ACHUNK_PRESERVE_SIZE;
 const int64_t OB_MALLOC_REQ_NORMAL_BLOCK_SIZE = (240LL << 10);                 // 240KB
 const int64_t WARMUP_MAX_KEY_SET_SIZE_IN_RPC = (1LL << 22);                    // 4M

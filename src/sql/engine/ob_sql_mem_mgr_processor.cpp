@@ -73,13 +73,13 @@ int ObSqlMemMgrProcessor::init(
           && OB_FAIL(sql_mem_mgr_->update_work_area_profile(
             allocator, profile_, cache_size - pre_size))) {
         } else {
-          profile_.init(cache_size, OB_MALLOC_MIDDLE_BLOCK_SIZE);
+          profile_.init(cache_size, MIDDLE_BLOCK_SIZE);
           LOG_TRACE("trace update cache size", K(profile_.get_cache_size()),
             K(profile_.get_expect_size()), K(cache_size));
         }
       } else {
         // first time to register
-        profile_.init(cache_size, OB_MALLOC_MIDDLE_BLOCK_SIZE);
+        profile_.init(cache_size, MIDDLE_BLOCK_SIZE);
         LOG_TRACE("trace register work area profile", K(profile_.get_cache_size()));
       }
       // Each initialization assumes it is unregistered
@@ -93,7 +93,7 @@ int ObSqlMemMgrProcessor::init(
           K(profile_.get_expect_size()), K(is_auto_mgr_), K(profile_.is_registered()));
       }
     } else {
-      profile_.init(cache_size, OB_MALLOC_MIDDLE_BLOCK_SIZE);
+      profile_.init(cache_size, MIDDLE_BLOCK_SIZE);
       profile_.set_expect_size(OB_INVALID_ID);
       if (OB_FAIL(sql_mem_mgr_->register_work_area_profile(profile_))) {
       }
@@ -169,7 +169,7 @@ int ObSqlMemMgrProcessor::update_cache_size(ObIAllocator *allocator, int64_t cac
     int64_t pre_size = profile_.get_cache_size();
     if (!profile_.get_auto_policy()) {
     } else if (cache_size != pre_size) {
-      profile_.init(cache_size, OB_MALLOC_MIDDLE_BLOCK_SIZE);
+      profile_.init(cache_size, MIDDLE_BLOCK_SIZE);
       if (OB_FAIL(sql_mem_mgr_->update_work_area_profile(
                   allocator, profile_, cache_size - pre_size))) {
       } else {

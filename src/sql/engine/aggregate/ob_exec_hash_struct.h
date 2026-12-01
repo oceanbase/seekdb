@@ -56,7 +56,7 @@ public:
     TO_STRING_KV(K(hash_), KP(item_));
   };
   using BucketArray = common::ObSegmentArray<Bucket,
-                                             OB_MALLOC_MIDDLE_BLOCK_SIZE,
+                                             MIDDLE_BLOCK_SIZE,
                                              common::ModulePageAllocator>;
 
   ObExtendHashTable()
@@ -501,7 +501,8 @@ public:
   }
 
 private:
-  ObSegmentBitSet<common::OB_MALLOC_MIDDLE_BLOCK_SIZE> bits_;
+  static constexpr int64_t BITSET_SIZE_HINT_BITS = 64 * 1024;
+  ObSegmentBitSet<BITSET_SIZE_HINT_BITS> bits_;
   int64_t cnt_; // power of 2
   int64_t h2_shift_;
 };
