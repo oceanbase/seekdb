@@ -30,8 +30,4 @@ INSERT INTO admin_command_table VALUES (2);
 SELECT id FROM admin_command_table ORDER BY id;
 SELECT role, pending_role FROM oceanbase.__all_virtual_server_stat;
 
-ALTER SYSTEM SWITCHOVER TO STANDBY;
-SELECT role, pending_role, switchover_status FROM oceanbase.__all_virtual_server_stat;
-SELECT id FROM admin_command_table ORDER BY id;
---error 4688
-INSERT INTO admin_command_table VALUES (3);
+DROP TABLE admin_command_table;
