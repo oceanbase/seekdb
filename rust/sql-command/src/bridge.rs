@@ -90,6 +90,10 @@ use crate::table_copy::{
     self, LikeOptions, TableCopy, TableCopyCatalog, TableCopyFacts, TableCopyService, TableName,
     Tables,
 };
+use crate::table_creation::{
+    CreateTableService, CreationError, InsertMode, PublishError, PublishedTable, StagingIdentity,
+    TableCreation, TableCreationBindError,
+};
 use crate::table_mutation::{
     self, DropContext, DropTables, DropType, NameListRules, RenameContext, RenameTable,
     RenameTables, Submission, Submitted, TableMutation, TableMutationCatalog, TableMutationService,
@@ -479,6 +483,44 @@ mod ffi {
         cipher: &'a [u8],
         issuer: &'a [u8],
         subject: &'a [u8],
+    }
+
+    enum TableCreationStatus {
+        Bound,
+        NotCreateTable,
+        TemporaryPartitioned,
+        Temporary,
+    }
+
+    enum CreationInsertMode {
+        NotAQuery,
+        Insert,
+        IgnoreDuplicates,
+        ReplaceDuplicates,
+    }
+
+    struct StagingSessionFact {
+        code: i32,
+        session_id: u32,
+        timestamp_us: i64,
+    }
+
+    struct CreatedTableFact {
+        code: i32,
+        id: u64,
+        version: i64,
+        has_version: bool,
+        did_nothing: bool,
+    }
+
+    struct StagingPopulationFact {
+        code: i32,
+        affected_rows: i64,
+    }
+
+    struct StagingPublicationFact {
+        code: i32,
+        retry: bool,
     }
 
     enum AnalyzeBindStatus {
@@ -1523,6 +1565,27 @@ mod ffi {
             account: &Node,
         ) -> UserIdentityFact;
         fn check_account_password(ctx: Pin<&mut ObResolverParams>, password: &[u8]) -> i32;
+        type CreateTableExecutionAdapter;
+        fn prepare_table_write(ctx: Pin<&mut CreateTableExecutionAdapter>) -> i32;
+        fn release_table_definition_snapshot(ctx: Pin<&mut CreateTableExecutionAdapter>) -> i32;
+        fn write_created_table(ctx: Pin<&mut CreateTableExecutionAdapter>) -> CreatedTableFact;
+        fn begin_create_staging(ctx: Pin<&mut CreateTableExecutionAdapter>) -> StagingSessionFact;
+        fn prepare_create_staging(ctx: Pin<&mut CreateTableExecutionAdapter>, name: &[u8]) -> i32;
+        fn refresh_created_table(ctx: Pin<&mut CreateTableExecutionAdapter>, version: i64) -> i32;
+        fn populate_created_table(
+            ctx: Pin<&mut CreateTableExecutionAdapter>,
+        ) -> StagingPopulationFact;
+        fn before_created_table_publication(ctx: Pin<&mut CreateTableExecutionAdapter>);
+        fn publish_created_table(
+            ctx: Pin<&mut CreateTableExecutionAdapter>,
+        ) -> StagingPublicationFact;
+        fn check_created_table_retry(ctx: Pin<&mut CreateTableExecutionAdapter>) -> i32;
+        fn drop_create_staging(ctx: Pin<&mut CreateTableExecutionAdapter>);
+        fn is_create_table_duplicate(code: i32) -> bool;
+        fn set_created_table_rows(ctx: Pin<&mut CreateTableExecutionAdapter>, rows: i64);
+        fn record_create_staging(ctx: Pin<&mut CreateTableExecutionAdapter>, code: i32);
+        fn restore_create_query(ctx: Pin<&mut CreateTableExecutionAdapter>) -> i32;
+
         type AnalyzeBindAdapter;
         type AnalyzeExecutionAdapter;
         fn analyze_parallel_degree(ctx: &AnalyzeBindAdapter, degree: &mut u64) -> i32;
@@ -1950,6 +2013,16 @@ mod ffi {
             mode: TaskWaitMode,
             retry_at_executor: bool,
         ) -> TaskWaitResult;
+
+        type TableCreationBinding;
+        fn bind_table_creation(statement: &Node) -> Box<TableCreationBinding>;
+        fn creation_status(self: &TableCreationBinding) -> TableCreationStatus;
+        fn creation_if_not_exists(self: &TableCreationBinding) -> bool;
+        fn creation_insert_mode(self: &TableCreationBinding) -> CreationInsertMode;
+        fn execute_table_creation(
+            self: &TableCreationBinding,
+            ctx: Pin<&mut CreateTableExecutionAdapter>,
+        ) -> i32;
 
         type AnalyzeBinding;
         fn bind_analyze_table(
@@ -5003,6 +5076,142 @@ fn user_tls_input(tls: &TlsPolicy) -> ffi::UserTlsInput<'_> {
         cipher: tls.cipher.as_deref().unwrap_or_default(),
         issuer: tls.issuer.as_deref().unwrap_or_default(),
         subject: tls.subject.as_deref().unwrap_or_default(),
+    }
+}
+
+struct CreateTableServiceWire<'a>(Pin<&'a mut ffi::CreateTableExecutionAdapter>);
+
+fn table_creation_result(result: &Result<(), CreationError<i32>>) -> i32 {
+    match result {
+        Ok(()) => 0,
+        Err(CreationError::Catalog(code)) => *code,
+        Err(CreationError::MissingSchemaVersion) => ERR_UNEXPECTED,
+    }
+}
+
+impl CreateTableService for CreateTableServiceWire<'_> {
+    type Error = i32;
+
+    fn prepare_table(&mut self) -> Result<(), i32> {
+        service_result(ffi::prepare_table_write(self.0.as_mut()))
+    }
+
+    fn release_schema(&mut self) -> Result<(), i32> {
+        service_result(ffi::release_table_definition_snapshot(self.0.as_mut()))
+    }
+
+    fn create(&mut self) -> Result<PublishedTable, i32> {
+        let fact = ffi::write_created_table(self.0.as_mut());
+        service_result(fact.code)?;
+        Ok(PublishedTable {
+            id: valid_object_id(fact.id),
+            schema_version: fact.has_version.then_some(fact.version),
+            did_nothing: fact.did_nothing,
+        })
+    }
+
+    fn begin_staging(&mut self) -> Result<StagingIdentity, i32> {
+        let fact = ffi::begin_create_staging(self.0.as_mut());
+        service_result(fact.code)?;
+        Ok(StagingIdentity {
+            session: fact.session_id,
+            timestamp_us: fact.timestamp_us,
+        })
+    }
+
+    fn prepare_staging(&mut self, name: &[u8]) -> Result<(), i32> {
+        service_result(ffi::prepare_create_staging(self.0.as_mut(), name))
+    }
+
+    fn refresh_schema(&mut self, version: i64) -> Result<(), i32> {
+        service_result(ffi::refresh_created_table(self.0.as_mut(), version))
+    }
+
+    fn populate(&mut self) -> Result<i64, i32> {
+        let fact = ffi::populate_created_table(self.0.as_mut());
+        service_result(fact.code)?;
+        Ok(fact.affected_rows)
+    }
+
+    fn before_publish(&mut self) {
+        ffi::before_created_table_publication(self.0.as_mut());
+    }
+
+    fn publish(&mut self) -> Result<(), PublishError<i32>> {
+        let fact = ffi::publish_created_table(self.0.as_mut());
+        if fact.retry {
+            Err(PublishError::Busy)
+        } else {
+            service_result(fact.code).map_err(PublishError::Service)
+        }
+    }
+
+    fn recheck_retry(&mut self) -> Result<(), i32> {
+        service_result(ffi::check_created_table_retry(self.0.as_mut()))
+    }
+
+    fn cleanup_staging(&mut self) {
+        ffi::drop_create_staging(self.0.as_mut());
+    }
+
+    fn is_duplicate_table(&self, error: &i32) -> bool {
+        ffi::is_create_table_duplicate(*error)
+    }
+
+    fn set_affected_rows(&mut self, rows: i64) {
+        ffi::set_created_table_rows(self.0.as_mut(), rows);
+    }
+
+    fn record_staging(&mut self, result: &Result<(), CreationError<i32>>) {
+        ffi::record_create_staging(self.0.as_mut(), table_creation_result(result));
+    }
+
+    fn restore_query(&mut self) -> Result<(), i32> {
+        service_result(ffi::restore_create_query(self.0.as_mut()))
+    }
+}
+
+struct TableCreationBinding(Result<Option<TableCreation>, TableCreationBindError>);
+
+fn bind_table_creation(statement: &Node) -> Box<TableCreationBinding> {
+    Box::new(TableCreationBinding(TableCreation::bind(statement)))
+}
+
+impl TableCreationBinding {
+    fn creation_status(&self) -> ffi::TableCreationStatus {
+        use ffi::TableCreationStatus as Status;
+        match self.0 {
+            Ok(Some(_)) => Status::Bound,
+            Ok(None) => Status::NotCreateTable,
+            Err(TableCreationBindError::TemporaryPartitioned) => Status::TemporaryPartitioned,
+            Err(TableCreationBindError::Temporary) => Status::Temporary,
+        }
+    }
+
+    fn creation_if_not_exists(&self) -> bool {
+        matches!(&self.0, Ok(Some(command)) if command.if_not_exists)
+    }
+
+    fn creation_insert_mode(&self) -> ffi::CreationInsertMode {
+        use ffi::CreationInsertMode as Mode;
+        match &self.0 {
+            Ok(Some(command)) => match command.query {
+                None => Mode::NotAQuery,
+                Some(InsertMode::Insert) => Mode::Insert,
+                Some(InsertMode::IgnoreDuplicates) => Mode::IgnoreDuplicates,
+                Some(InsertMode::ReplaceDuplicates) => Mode::ReplaceDuplicates,
+            },
+            _ => Mode::NotAQuery,
+        }
+    }
+
+    fn execute_table_creation(&self, ctx: Pin<&mut ffi::CreateTableExecutionAdapter>) -> i32 {
+        match &self.0 {
+            Ok(Some(command)) => {
+                table_creation_result(&command.execute(&mut CreateTableServiceWire(ctx)))
+            }
+            _ => ERR_UNEXPECTED,
+        }
     }
 }
 

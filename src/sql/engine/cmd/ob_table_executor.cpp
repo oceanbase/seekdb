@@ -28,6 +28,7 @@
 #include "sql/engine/expr/ob_expr_regexp_context.h"  // ObExprRegexpSessionVariables (unity regroup)
 #include "sql/engine/cmd/ob_index_executor.h"
 #include "sql/engine/cmd/ob_ddl_executor_util.h"
+#include "sql/resolver/ddl/create_table_command.h"
 #include "sql/resolver/ddl/ob_create_table_stmt.h"
 #include "sql/resolver/ddl/ob_create_view_resolver.h"
 #include "sql/resolver/ddl/ob_alter_table_stmt.h"
@@ -53,28 +54,6 @@ ObCreateTableExecutor::ObCreateTableExecutor()
 
 ObCreateTableExecutor::~ObCreateTableExecutor()
 {
-}
-
-int ObCreateTableExecutor::prepare_stmt(ObCreateTableStmt &stmt,
-                                        const ObSQLSessionInfo &my_session,
-                                        ObString &create_table_name)
-{
-  int ret = OB_SUCCESS;
-  ObArenaAllocator allocator("CreateTableExec");
-  const int64_t buf_len = OB_MAX_SQL_LENGTH;
-  char *buf = static_cast<char*>(allocator.alloc(buf_len));
-  int64_t pos = 0;
-  const int64_t session_id = my_session.get_server_sid();
-  const int64_t timestamp = ObTimeUtility::current_time();
-  obcall::ObCreateTableArg &create_table_arg = stmt.get_create_table_arg();
-  create_table_name = create_table_arg.schema_.get_table_name_str();
-  if (OB_FAIL(databuff_printf(buf, buf_len, pos, "__ctas_%" PRId64 "_%" PRId64, session_id, timestamp))) {
-  } else {
-    ObString tmp_table_name(pos, buf);
-    if (OB_FAIL(create_table_arg.schema_.set_table_name(tmp_table_name))) {
-    }
-  }
-  return ret;
 }
 
 int ObCreateTableExecutor::ObInsSQLPrinter::inner_print(char *buf, int64_t buf_len, int64_t &res_len)
@@ -267,162 +246,191 @@ int ObCreateTableExecutor::prepare_drop_arg(const ObCreateTableStmt &stmt,
   }
   return ret;
 }
-// Query table creation processing, through internal session execution query insert code reference ObTableModify::ObTableModifyCtx::open_inner_conn() implementation
-int ObCreateTableExecutor::execute_ctas(ObExecContext &ctx,
-                                        ObCreateTableStmt &stmt)
+namespace command
+{
+struct CreateTableStaging
+{
+  ObArenaAllocator allocator{"CreateTableExec"};
+  ObString original_query;
+  ObSqlString insert_sql{};
+  obcall::ObAlterTableArg publish;
+  obcall::ObDropTableArg discard;
+  obcall::ObCreateTableRes result;
+};
+
+struct CreateTableExecutionAdapter
+{
+  ObExecContext &execution;
+  ObCreateTableStmt &statement;
+  ObCreateTableExecutor &executor;
+  obcall::ObCreateTableRes &result;
+  CreateTableStaging *staging = nullptr;
+
+  int prepare()
+  {
+    int ret = OB_SUCCESS;
+    if (OB_FAIL(ObPartitionExecutorUtils::calc_values_exprs(execution, statement))) {
+    } else {
+      ret = executor.set_index_arg_list(execution, statement);
+    }
+    return ret;
+  }
+
+  int prepare_staging(const ObString &name)
+  {
+    int ret = OB_SUCCESS;
+    auto *session = execution.get_my_session();
+    auto *plan = execution.get_physical_plan_ctx();
+    ObString final_name;
+    obcall::ObTableItem item;
+    auto &schema = statement.get_create_table_arg().schema_;
+    OZ(ob_write_string(staging->allocator, schema.get_table_name_str(), final_name));
+    OZ(schema.set_table_name(name));
+    OZ(executor.prepare_ins_arg(statement, session, execution.get_sql_ctx()->schema_guard_,
+        &plan->get_param_store(), staging->insert_sql));
+    OZ(executor.prepare_alter_arg(statement, session, final_name, staging->publish));
+    OZ(executor.prepare_drop_arg(statement, session, item, staging->discard));
+    return ret;
+  }
+};
+
+int32_t prepare_table_write(CreateTableExecutionAdapter &ctx) noexcept
+{
+  return ctx.prepare();
+}
+
+int32_t release_table_definition_snapshot(CreateTableExecutionAdapter &ctx) noexcept
+{
+  return ctx.execution.get_sql_ctx()->schema_guard_->reset();
+}
+
+CreatedTableFact write_created_table(CreateTableExecutionAdapter &ctx) noexcept
+{
+  auto &result = ctx.staging == nullptr ? ctx.result : ctx.staging->result;
+  const int ret = share::local_ddl_serial_call([&] {
+    return ctx.execution.root_command_service().create_table(ctx.statement.get_create_table_arg(), result);
+  });
+  return {ret, result.table_id_, result.schema_version_, result.schema_version_ != OB_INVALID_VERSION,
+      result.do_nothing_};
+}
+
+StagingSessionFact begin_create_staging(CreateTableExecutionAdapter &ctx) noexcept
 {
   int ret = OB_SUCCESS;
-  ObString cur_query;
-  int64_t affected_rows = 0;
-  ObMySQLProxy *sql_proxy = ctx.get_sql_proxy();
-  ObSQLSessionInfo *my_session = ctx.get_my_session();
-  ObPhysicalPlanCtx *plan_ctx = ctx.get_physical_plan_ctx();
-  ObArenaAllocator allocator("CreateTableExec");
-  HEAP_VAR(obcall::ObAlterTableArg, alter_table_arg) {
-    obcall::ObDropTableArg drop_table_arg;
-    obcall::ObTableItem table_item;
-    ObString create_table_name;
-    ObSqlString ins_sql;
-    const ObGlobalContext &gctx = GCTX;
-    obcall::ObCreateTableRes create_table_res;
-    obcall::ObCreateTableArg &create_table_arg = stmt.get_create_table_arg();
-    create_table_arg.is_inner_ = my_session->is_inner();
-    bool need_clean = true;
-    CK(OB_NOT_NULL(sql_proxy),
-      OB_NOT_NULL(my_session),
-      OB_NOT_NULL(gctx.schema_service_),
-      OB_NOT_NULL(plan_ctx),
-      OB_NOT_NULL(ctx.get_sql_ctx()));
-    if (OB_SUCC(ret)) {
-      if (OB_FAIL(ob_write_string(allocator, my_session->get_current_query_string(), cur_query))) {
-      }
-    }
-
-    if (OB_SUCC(ret)) {
-      if (OB_FAIL(prepare_stmt(stmt, *my_session, create_table_name))) {
-      } else if (OB_FAIL(prepare_ins_arg(stmt, my_session, ctx.get_sql_ctx()->schema_guard_, &plan_ctx->get_param_store(), ins_sql))) {
-      } else if (OB_FAIL(prepare_alter_arg(stmt, my_session, create_table_name, alter_table_arg))) {
-      } else if (OB_FAIL(prepare_drop_arg(stmt, my_session, table_item, drop_table_arg))) {
-      } else if (OB_FAIL(ctx.get_sql_ctx()->schema_guard_->reset())){
-      } else {// 2. create table
-        if (OB_FAIL(share::local_ddl_serial_call([&] {
-              return ctx.root_command_service().create_table(create_table_arg, create_table_res);
-            }))) {
-        }
-      }
-      if (OB_FAIL(ret)) {
-        // do nothing
-      } else if (!(OB_INVALID_ID == create_table_res.table_id_
-                  || (OB_INVALID_ID != create_table_res.table_id_
-                      && true == create_table_res.do_nothing_)) ) { // If the table already exists, subsequent query inserts will not be performed
-        // 1. for old rs
-        // when table_exist, table_id == invalid_id, and do_nothing will alway be false
-        // 2. for new rs
-        // do_nothing is true when table_exist
-        // --> when table_id == invalid, both old and new rs no table create
-        // --> when table_id != invalid, both old and new rs do_nothing_ correct
-        if (OB_INVALID_VERSION == create_table_res.schema_version_) {
-          ret = OB_ERR_UNEXPECTED;
-        } else {
-
-          if (OB_FAIL(gctx.schema_service_->async_refresh_schema(create_table_res.schema_version_))) {
-          }
-        }
-          //do nothing...
-        //3, insert data
-        if (OB_SUCC(ret)) {
-          bool is_mysql_temp_table = stmt.get_create_table_arg().schema_.is_mysql_tmp_table();
-          bool in_trans = my_session->is_in_transaction();
-          bool need_set_autocommit = (!is_mysql_temp_table || !in_trans);
-          bool original_autocommit = false;
-          ObBasicSessionInfo::UserScopeGuard user_scope_guard(my_session->get_sql_scope_flags());
-          common::sqlclient::ObISQLConnection *conn = NULL;
-          common::sqlclient::ObISQLConnectionGuard conn_guard;
-
-          if (OB_FAIL(my_session->get_autocommit(original_autocommit))) {
-          } else if (need_set_autocommit &&
-                     !original_autocommit && OB_FAIL(my_session->set_autocommit(true))) {
-            LOG_WARN("failed to set autocommit", K(ret));
-          } else {
-            if (OB_FAIL(
-                    query::ObInnerSQLConnectionAccess::
-                        create_connection_with_external_session(
-                            my_session, conn_guard))) {
-            } else if (OB_ISNULL(conn = conn_guard.get_ptr())) {
-              ret = OB_INNER_STAT_ERROR;
-            } else if (OB_FAIL(
-                           conn->execute_write(ins_sql.ptr(), affected_rows, true))) {
-            }
-
-            if (need_set_autocommit && !original_autocommit) {
-              int tmp_ret = OB_SUCCESS;
-              if (OB_TMP_FAIL(my_session->set_autocommit(original_autocommit))) {
-                ret = (OB_SUCCESS == ret) ? tmp_ret : ret;
-                LOG_WARN("failed to set autocommit", K(ret), K(tmp_ret), K(original_autocommit));
-              }
-            }
-            conn = NULL;
-            conn_guard.reset();
-          }
-        }
-
-        DEBUG_SYNC(BEFORE_EXECUTE_CTAS_CLEAR_SESSION_ID);
-        //4, refresh schema, reset table's sess id to 0
-        if (OB_SUCC(ret)) {
-          obcall::ObAlterTableRes res;
-          bool finish = false;
-          while (OB_SUCC(ret) && !finish) {
-            if (OB_FAIL(share::local_ddl_serial_call(
-                    [&]{ return ctx.root_command_service().alter_table(alter_table_arg, res); }))) {
-              if (OB_EAGAIN == ret) {
-                ret = OB_SUCCESS; // maybe table lock conflict, retry
-                if (OB_UNLIKELY(THIS_WORKER.get_timeout_remain() <= 0)) {
-                  ret = OB_TIMEOUT;
-                } else if (OB_FAIL(THIS_WORKER.check_status())) {
-                }
-              }
-            } else {
-              finish = true;
-            }
-          }
-        }
-
-        if (OB_FAIL(ret)) { //5, query table creation failed, need to clean up environment i.e. DROP TABLE
-          my_session->update_last_active_time();
-          if (OB_LIKELY(need_clean)) {
-            int tmp_ret = OB_SUCCESS;
-            obcall::ObDDLRes res;
-            if (OB_SUCCESS != (tmp_ret = share::local_ddl_serial_call([&]{
-                  return ctx.root_command_service().drop_table(drop_table_arg, res);
-                }))) {
-            } else {
-              LOG_INFO("table is created and dropped due to error ", K(ret));
-            }
-          }
-        } else {
-          plan_ctx->set_affected_rows(affected_rows);
-        }
-
-        if (OB_ERR_TABLE_EXIST == ret && create_table_arg.if_not_exist_) {
-          ret = OB_SUCCESS;
-        }
-      } else {
-      }
-      char table_info_buffer[256];
-      snprintf(table_info_buffer, sizeof(table_info_buffer), "table_id:%" PRId64 ", hidden_table_id:%" PRId64,
-                alter_table_arg.table_id_, alter_table_arg.hidden_table_id_);
-      SERVER_EVENT_ADD("ddl", "create table as select execute finish",
-        "ret", ret,
-        "trace_id", *ObCurTraceId::get_trace_id(),
-        "rpc_dst", GCTX.self_addr(),
-        "table_info", table_info_buffer,
-        "schema_version", create_table_res.schema_version_);
-      SQL_ENG_LOG(INFO, "finish create table execute.", K(ret), "ddl_event_info", ObDDLEventInfo(GCTX.self_addr()));
-    }
-    OZ(my_session->store_query_string(cur_query));
+  auto *session = ctx.execution.get_my_session();
+  uint32_t session_id = 0;
+  int64_t timestamp = 0;
+  CK(OB_NOT_NULL(ctx.execution.get_sql_proxy()), OB_NOT_NULL(session), OB_NOT_NULL(GCTX.schema_service_),
+      OB_NOT_NULL(ctx.execution.get_physical_plan_ctx()), OB_NOT_NULL(ctx.execution.get_sql_ctx()));
+  OZ(ob_write_string(ctx.staging->allocator, session->get_current_query_string(), ctx.staging->original_query));
+  if (OB_SUCC(ret)) {
+    session_id = session->get_server_sid();
+    timestamp = ObTimeUtility::current_time();
   }
-  return ret;
+  return {ret, session_id, timestamp};
 }
+
+int32_t prepare_create_staging(CreateTableExecutionAdapter &ctx, rust::Slice<const uint8_t> name) noexcept
+{
+  return ctx.prepare_staging(syntax_text(name));
+}
+
+int32_t refresh_created_table(CreateTableExecutionAdapter &, int64_t version) noexcept
+{
+  return GCTX.schema_service_->async_refresh_schema(version);
+}
+
+StagingPopulationFact populate_created_table(CreateTableExecutionAdapter &ctx) noexcept
+{
+  int ret = OB_SUCCESS;
+  int64_t affected_rows = 0;
+  auto *session = ctx.execution.get_my_session();
+  const bool temporary = ctx.statement.get_create_table_arg().schema_.is_mysql_tmp_table();
+  const bool set_autocommit = !temporary || !session->is_in_transaction();
+  bool original_autocommit = false;
+  ObBasicSessionInfo::UserScopeGuard user_scope_guard(session->get_sql_scope_flags());
+  common::sqlclient::ObISQLConnection *connection = nullptr;
+  common::sqlclient::ObISQLConnectionGuard guard;
+  if (OB_FAIL(session->get_autocommit(original_autocommit))) {
+  } else if (set_autocommit && !original_autocommit && OB_FAIL(session->set_autocommit(true))) {
+    LOG_WARN("failed to set autocommit", K(ret));
+  } else {
+    if (OB_FAIL(query::ObInnerSQLConnectionAccess::create_connection_with_external_session(session, guard))) {
+    } else if (OB_ISNULL(connection = guard.get_ptr())) {
+      ret = OB_INNER_STAT_ERROR;
+    } else if (OB_FAIL(connection->execute_write(ctx.staging->insert_sql.ptr(), affected_rows, true))) {
+    }
+    if (set_autocommit && !original_autocommit) {
+      const int restore = session->set_autocommit(original_autocommit);
+      if (restore != OB_SUCCESS) {
+        LOG_WARN("failed to restore autocommit", K(restore), K(ret));
+        if (OB_SUCC(ret)) {
+          ret = restore;
+        }
+      }
+    }
+    guard.reset();
+  }
+  return {ret, affected_rows};
+}
+
+void before_created_table_publication(CreateTableExecutionAdapter &) noexcept
+{
+  DEBUG_SYNC(BEFORE_EXECUTE_CTAS_CLEAR_SESSION_ID);
+}
+
+StagingPublicationFact publish_created_table(CreateTableExecutionAdapter &ctx) noexcept
+{
+  obcall::ObAlterTableRes result;
+  const int ret = share::local_ddl_serial_call([&] {
+    return ctx.execution.root_command_service().alter_table(ctx.staging->publish, result);
+  });
+  return {ret, ret == OB_EAGAIN};
+}
+
+int32_t check_created_table_retry(CreateTableExecutionAdapter &) noexcept
+{
+  return THIS_WORKER.get_timeout_remain() <= 0 ? OB_TIMEOUT : THIS_WORKER.check_status();
+}
+
+void drop_create_staging(CreateTableExecutionAdapter &ctx) noexcept
+{
+  ctx.execution.get_my_session()->update_last_active_time();
+  obcall::ObDDLRes result;
+  const int ret = share::local_ddl_serial_call([&] {
+    return ctx.execution.root_command_service().drop_table(ctx.staging->discard, result);
+  });
+  if (ret == OB_SUCCESS) {
+    LOG_INFO("dropped staging table after failed CREATE TABLE AS SELECT");
+  }
+}
+
+bool is_create_table_duplicate(int32_t code) noexcept
+{
+  return code == OB_ERR_TABLE_EXIST;
+}
+
+void set_created_table_rows(CreateTableExecutionAdapter &ctx, int64_t rows) noexcept
+{
+  ctx.execution.get_physical_plan_ctx()->set_affected_rows(rows);
+}
+
+void record_create_staging(CreateTableExecutionAdapter &ctx, int32_t code) noexcept
+{
+  char table_info[256];
+  snprintf(table_info, sizeof(table_info), "table_id:%" PRId64 ", hidden_table_id:%" PRId64,
+      ctx.staging->publish.table_id_, ctx.staging->publish.hidden_table_id_);
+  SERVER_EVENT_ADD("ddl", "create table as select execute finish", "ret", code, "trace_id",
+      *ObCurTraceId::get_trace_id(), "rpc_dst", GCTX.self_addr(), "table_info", table_info,
+      "schema_version", ctx.staging->result.schema_version_);
+  SQL_ENG_LOG(INFO, "finish create table execute.", K(code), "ddl_event_info", ObDDLEventInfo(GCTX.self_addr()));
+}
+
+int32_t restore_create_query(CreateTableExecutionAdapter &ctx) noexcept
+{
+  return ctx.execution.get_my_session()->store_query_string(ctx.staging->original_query);
+}
+} // namespace command
 
 namespace command
 {
@@ -461,7 +469,6 @@ int ObCreateTableExecutor::execute(ObExecContext &ctx, ObCreateTableStmt &stmt)
   obcall::ObCreateTableRes res;
   obcall::ObCreateTableArg &create_table_arg = stmt.get_create_table_arg();
   ObString first_stmt;
-  ObSelectStmt *select_stmt = stmt.get_sub_select();
   const ObTableSchema &table_schema = create_table_arg.schema_;
   ObSQLSessionInfo *my_session = ctx.get_my_session();
 
@@ -476,18 +483,25 @@ int ObCreateTableExecutor::execute(ObExecContext &ctx, ObCreateTableStmt &stmt)
     const_cast<obcall::ObCreateTableArg&>(create_table_arg).ddl_stmt_str_ = first_stmt;
     if (OB_ISNULL(task_exec_ctx = GET_SQL_EXECUTOR_CTX(ctx))) {
       ret = OB_NOT_INIT;
-    } else if (OB_FAIL(ObPartitionExecutorUtils::calc_values_exprs(ctx, stmt))) {
-    } else if (OB_FAIL(set_index_arg_list(ctx, stmt))) {
     } else if (stmt.is_view_stmt()) {
-      ret = static_cast<CreateViewStmt &>(stmt).submit(ctx, res);
-    } else if (OB_ISNULL(select_stmt)) { // Processing for normal table creation
-      if (OB_FAIL(ctx.get_sql_ctx()->schema_guard_->reset())) {
-      } else if (OB_FAIL(share::local_ddl_serial_call([&] {
-                   return ctx.root_command_service().create_table(create_table_arg, res);
-                 }))) {
+      if (OB_FAIL(ObPartitionExecutorUtils::calc_values_exprs(ctx, stmt))) {
+      } else if (OB_FAIL(set_index_arg_list(ctx, stmt))) {
+      } else {
+        ret = static_cast<CreateViewStmt &>(stmt).submit(ctx, res);
       }
     } else {
-      if (OB_FAIL(execute_ctas(ctx, stmt))){
+      auto &command_stmt = static_cast<CreateTableCommandStmt &>(stmt);
+      const auto *request = command_stmt.creation_request();
+      command::CreateTableExecutionAdapter adapter{ctx, stmt, *this, res};
+      if (OB_ISNULL(request)) {
+        ret = OB_ERR_UNEXPECTED;
+      } else if (request->creation_insert_mode() == command::CreationInsertMode::NotAQuery) {
+        ret = request->execute_table_creation(adapter);
+      } else {
+        HEAP_VAR(command::CreateTableStaging, staging) {
+          adapter.staging = &staging;
+          ret = request->execute_table_creation(adapter);
+        }
       }
     }
     SERVER_EVENT_ADD("ddl", "create table execute finish",

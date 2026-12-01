@@ -34,6 +34,7 @@ pub mod routine_mutation;
 pub mod storage_admin;
 pub mod table_comparison;
 pub mod table_copy;
+pub mod table_creation;
 pub mod table_mutation;
 pub mod task;
 pub mod trigger_binding;

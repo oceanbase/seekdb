@@ -16,6 +16,7 @@
 
 #define USING_LOG_PREFIX SQL_RESV
 #include "sql/resolver/ddl/ob_create_table_resolver.h"
+#include "sql/resolver/ddl/create_table_command.h"
 #include "sql/syntax.h"
 #include "sql/resolver/dml/ob_select_resolver.h"
 #include "sql/resolver/ddl/ob_fts_index_builder_util.h"
@@ -152,28 +153,40 @@ int ObCreateTableResolver::resolve(const peg::Node &parse_tree)
     ret = OB_INVALID_ARGUMENT;
   } else {
     const auto definition = peg::table_definition(parse_tree);
-    ObCreateTableStmt *create_table_stmt = NULL;
+    auto request = command::bind_table_creation(parse_tree);
+    using InsertMode = command::CreationInsertMode;
+    const auto mode = request->creation_insert_mode();
+    CreateTableCommandStmt *create_table_stmt = nullptr;
     ObString table_name;
     ObString database_name;
     uint64_t database_id = OB_INVALID_ID;
-    const bool is_create_as_sel = definition.select_mode != peg::TableSelectMode::None;
+    const bool is_create_as_sel = mode != InsertMode::NotAQuery;
     
-    if (OB_ISNULL(create_table_stmt = create_stmt<ObCreateTableStmt>())) {
+    if (OB_ISNULL(create_table_stmt = create_stmt<CreateTableCommandStmt>())) {
       ret = OB_ALLOCATE_MEMORY_FAILED;
       SQL_RESV_LOG(ERROR, "failed to create select stmt", K(ret));
     } else {
       create_table_stmt->set_allocator(*allocator_);
       stmt_ = create_table_stmt;
     }
-    if (OB_SUCC(ret) && definition.temporary) {
-      if (definition.has_partition) {
-        ret = OB_ERR_TEMPORARY_TABLE_WITH_PARTITION;
-      } else {
-        ret = OB_NOT_SUPPORTED;
-        LOG_USER_ERROR(OB_NOT_SUPPORTED, "MySQL compatible temporary table");
+    if (OB_SUCC(ret)) {
+      using Status = command::TableCreationStatus;
+      switch (request->creation_status()) {
+        case Status::Bound:
+          break;
+        case Status::TemporaryPartitioned:
+          ret = OB_ERR_TEMPORARY_TABLE_WITH_PARTITION;
+          break;
+        case Status::Temporary:
+          ret = OB_NOT_SUPPORTED;
+          LOG_USER_ERROR(OB_NOT_SUPPORTED, "MySQL compatible temporary table");
+          break;
+        default:
+          ret = OB_ERR_UNEXPECTED;
+          break;
       }
     }
-    if_not_exist_ = definition.if_not_exists;
+    if_not_exist_ = request->creation_if_not_exists();
     //resolve table_name
     if (OB_SUCC(ret)) {
       if (OB_ISNULL(session_info_) || OB_ISNULL(allocator_)) {
@@ -240,9 +253,12 @@ int ObCreateTableResolver::resolve(const peg::Node &parse_tree)
             }
           } else {
             if (OB_FAIL(resolve_table_elements(elements, index_node_position_list, foreign_key_node_position_list, table_level_constraint_list, RESOLVE_COL_ONLY))) {
-            } else if (OB_FAIL(resolve_insert_mode(definition.select_mode))) {
-            } else if (OB_FAIL(resolve_table_elements_from_select(parse_tree))) {
-            } else if (OB_FAIL(resolve_table_elements(elements, index_node_position_list, foreign_key_node_position_list, table_level_constraint_list, RESOLVE_NON_COL))) {
+            } else {
+              create_table_stmt->set_insert_mode(mode == InsertMode::IgnoreDuplicates ? 1
+                  : mode == InsertMode::ReplaceDuplicates ? 2 : 0);
+              OZ(resolve_table_elements_from_select(parse_tree));
+              OZ(resolve_table_elements(elements, index_node_position_list, foreign_key_node_position_list,
+                  table_level_constraint_list, RESOLVE_NON_COL));
             }
           }
           if (OB_SUCC(ret)) {
@@ -324,6 +340,9 @@ int ObCreateTableResolver::resolve(const peg::Node &parse_tree)
       }
     }
 
+    if (OB_SUCC(ret)) {
+      create_table_stmt->set_creation_request(std::move(request));
+    }
   }
   return ret;
 }
@@ -873,13 +892,6 @@ int ObCreateTableResolver::set_nullable_for_cta_column(ObSelectStmt *select_stmt
     column.set_nullable(!is_not_null);
   }
   return ret;
-}
-int ObCreateTableResolver::resolve_insert_mode(peg::TableSelectMode mode)
-{
-  ObCreateTableStmt *create_table_stmt = static_cast<ObCreateTableStmt *>(stmt_);
-  create_table_stmt->set_insert_mode(mode == peg::TableSelectMode::Ignore ? 1 :
-                                     mode == peg::TableSelectMode::Replace ? 2 : 0);
-  return OB_SUCCESS;
 }
 // Parse column_list and query, then set the column names and data types of the new table based on opt_column_list (which may be absent) and the query
 int ObCreateTableResolver::resolve_table_elements_from_select(const peg::Node &parse_tree)

@@ -238,6 +238,44 @@ impl CreateTable {
     }
 }
 
+pub struct CreateTableSyntax<'a> {
+    pub name: TableNameSyntax<'a>,
+    pub elements: &'a [Node],
+    pub options: &'a [Node],
+    pub hints: &'a [Node],
+    pub partition: Option<&'a Node>,
+    pub query: Option<CreateTableQuery<'a>>,
+    pub temporary: bool,
+    pub if_not_exists: bool,
+}
+
+pub struct CreateTableQuery<'a> {
+    pub statement: &'a Node,
+    pub insert_mode: TableSelectMode,
+}
+
+impl Node {
+    pub fn create_table(&self) -> Option<CreateTableSyntax<'_>> {
+        if self.kind != Kind::CreateTable {
+            return None;
+        }
+        let definition = table_definition(self);
+        Some(CreateTableSyntax {
+            name: TableNameSyntax::from_relation(definition.relation),
+            elements: definition.elements,
+            options: definition.options,
+            hints: definition.hints,
+            partition: definition.has_partition.then(|| table_definition_partition(self)),
+            query: (definition.select_mode != TableSelectMode::None).then(|| CreateTableQuery {
+                statement: table_definition_query(self),
+                insert_mode: definition.select_mode,
+            }),
+            temporary: definition.temporary,
+            if_not_exists: definition.if_not_exists,
+        })
+    }
+}
+
 pub(crate) fn table_definition(node: &Node) -> TableDefinition<'_> {
     TableDefinition {
         relation: child(node, Kind::Relation).unwrap(),

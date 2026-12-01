@@ -81,7 +81,6 @@ private:
                              common::ObArray<int> &foreign_key_node_position_list,
                              common::ObArray<int> &table_level_constraint_list,
                              const int resolve_rule);
-  int resolve_insert_mode(peg::TableSelectMode mode);
   int resolve_table_elements_from_select(const peg::Node &parse_tree);
 
   int resolve_table_charset_info(rust::Slice<const peg::Node> options);
