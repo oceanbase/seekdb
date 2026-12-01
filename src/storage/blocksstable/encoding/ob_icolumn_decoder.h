@@ -267,6 +267,7 @@ public:
 
 protected:
   int get_null_count_from_extend_value(
+    const bool inited,
     const ObColumnDecoderCtx &ctx,
     const ObIRowIndex *row_index,
     const int32_t *row_ids,
@@ -282,6 +283,21 @@ protected:
       uint32_t *len_arr,
       const int32_t *row_ids,
       const int64_t row_cap);
+
+  template <typename... T>
+  int relocate_block_pointers(
+      const bool inited, const char *old_block, const char *cur_block, T *&...pointers)
+  {
+    int ret = OB_SUCCESS;
+    if (!inited) {
+      ret = OB_NOT_INIT;
+    } else if (OB_ISNULL(old_block) || OB_ISNULL(cur_block)) {
+      ret = OB_INVALID_ARGUMENT;
+    } else {
+      (update_pointer(pointers, old_block, cur_block), ...);
+    }
+    return ret;
+  }
 
   template <typename T>
   inline void update_pointer(T *&ptr, const char *old_block, const char *cur_block)

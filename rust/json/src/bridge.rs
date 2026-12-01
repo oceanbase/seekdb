@@ -643,40 +643,7 @@ impl Query {
     }
 
     fn query_value(&self, path: &Path, wrap_result: bool) -> ffi::PathValueResult {
-        let result = match &self.state {
-            Ok(document) => document.query_output(path, wrap_result),
-            Err((status, byte_offset)) => {
-                return ffi::PathValueResult {
-                    status: *status,
-                    byte_offset: *byte_offset,
-                    match_count: 0,
-                    value_type: 0,
-                    use_wrapper: false,
-                    wrapper_required: false,
-                    binary: Vec::new(),
-                }
-            }
-        };
-        match result {
-            Ok(output) => ffi::PathValueResult {
-                status: ffi::Status::Ok,
-                byte_offset: 0,
-                match_count: output.match_count as u64,
-                value_type: output.value_type.map_or(0, |value_type| value_type as u8),
-                use_wrapper: output.use_wrapper,
-                wrapper_required: output.wrapper_required,
-                binary: output.binary.unwrap_or_default(),
-            },
-            Err(error) => ffi::PathValueResult {
-                status: ffi::Status::InvalidBinary,
-                byte_offset: error.byte_offset as u64,
-                match_count: 0,
-                value_type: 0,
-                use_wrapper: false,
-                wrapper_required: false,
-                binary: Vec::new(),
-            },
-        }
+        self.path_value_result(|document| document.query_output(path, wrap_result))
     }
 
     fn query_value_with_options(
@@ -692,8 +659,8 @@ impl Query {
             5 | 7 => crate::WrapperPolicy::Conditional,
             _ => crate::WrapperPolicy::Without,
         };
-        let result = match &self.state {
-            Ok(document) => document.query_output_with_options(
+        self.path_value_result(|document| {
+            document.query_output_with_options(
                 path,
                 crate::QueryOutputOptions {
                     wrapper,
@@ -701,44 +668,20 @@ impl Query {
                     wrap_single,
                     wrap_multiple,
                 },
-            ),
-            Err((status, byte_offset)) => {
-                return ffi::PathValueResult {
-                    status: *status,
-                    byte_offset: *byte_offset,
-                    match_count: 0,
-                    value_type: 0,
-                    use_wrapper: false,
-                    wrapper_required: false,
-                    binary: Vec::new(),
-                }
-            }
-        };
-        match result {
-            Ok(output) => ffi::PathValueResult {
-                status: ffi::Status::Ok,
-                byte_offset: 0,
-                match_count: output.match_count as u64,
-                value_type: output.value_type.map_or(0, |value_type| value_type as u8),
-                use_wrapper: output.use_wrapper,
-                wrapper_required: output.wrapper_required,
-                binary: output.binary.unwrap_or_default(),
-            },
-            Err(error) => ffi::PathValueResult {
-                status: ffi::Status::InvalidBinary,
-                byte_offset: error.byte_offset as u64,
-                match_count: 0,
-                value_type: 0,
-                use_wrapper: false,
-                wrapper_required: false,
-                binary: Vec::new(),
-            },
-        }
+            )
+        })
     }
 
     fn root_value(&self, wrap_result: bool) -> ffi::PathValueResult {
+        self.path_value_result(|document| document.root_output(wrap_result))
+    }
+
+    fn path_value_result(
+        &self,
+        query: impl FnOnce(&crate::Query) -> BinaryResult<crate::QueryOutput>,
+    ) -> ffi::PathValueResult {
         let result = match &self.state {
-            Ok(document) => document.root_output(wrap_result),
+            Ok(document) => query(document),
             Err((status, byte_offset)) => {
                 return ffi::PathValueResult {
                     status: *status,

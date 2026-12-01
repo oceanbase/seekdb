@@ -61,7 +61,6 @@ public:
   virtual int64_t get_serialize_param_size() const override;
   virtual int collect_longops_stat(share::ObLongopsValue &value) override;
   virtual bool support_longops_monitoring() const override { return true; }
-  static bool check_task_status_is_pending(const share::ObDDLTaskStatus task_status);
   virtual bool is_ddl_task_can_be_cancelled() const;
   INHERIT_TO_STRING_KV("ObDDLRedefinitionTask", ObDDLRedefinitionTask,
       K(has_rebuild_index_), K(has_rebuild_constraint_), K(has_rebuild_foreign_key_),
@@ -71,20 +70,13 @@ protected:
   int table_redefinition(const share::ObDDLTaskStatus next_task_status);
   int copy_table_dependent_objects(const share::ObDDLTaskStatus next_task_status);
   int take_effect(const share::ObDDLTaskStatus next_task_status);
-  int set_partition_task_status(const common::ObTabletID &tablet_id,
-                                const int ret_code,
-                                const int64_t row_scanned,
-                                const int64_t row_inserted);
   int repending(const share::ObDDLTaskStatus next_task_status);
   virtual bool task_can_retry() const override { return share::ObDDLTaskStatus::REDEFINITION == task_status_ ? is_ddl_retryable_ : true; }
   virtual bool is_ddl_retryable() const override { return is_ddl_retryable_; }
 private:
   inline bool get_is_copy_indexes() const {return is_copy_indexes_;}
-  inline bool get_is_copy_triggers() const {return is_copy_triggers_;}
   inline bool get_is_copy_constraints() const {return is_copy_constraints_;}
   inline bool get_is_copy_foreign_keys() const {return is_copy_foreign_keys_;}
-  inline bool get_is_ignore_errors() const {return is_ignore_errors_;}
-  inline bool get_is_do_finish() const {return is_do_finish_;}
   int copy_table_indexes();
   int copy_table_constraints();
   int copy_table_foreign_keys();

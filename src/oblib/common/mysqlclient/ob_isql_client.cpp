@@ -70,11 +70,7 @@ void ObISQLClient::ReadResult::reset()
 
 void ObISQLClient::ReadResult::reuse()
 {
-  if (NULL != result_handler_) {
-    result_handler_->~ObISQLResultHandler();
-    result_handler_ = NULL;
-    enable_use_result_ = false;
-  }
+  reset();
 }
 
 int ObISQLClient::acquire_connection(

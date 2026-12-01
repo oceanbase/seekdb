@@ -58,7 +58,6 @@ public:
   int config_get_min_token_size(int64_t &size) const;
   int config_get_max_token_size(int64_t &size) const;
   int config_get_ngram_token_size(int64_t &size) const;
-  int config_get_stopword_table(ObString &str) const;
   int config_get_dict_table(ObString &str) const;
   int config_get_quantifier_table(ObString &str) const;
   int config_get_ik_mode(ObString &ik_mode) const;

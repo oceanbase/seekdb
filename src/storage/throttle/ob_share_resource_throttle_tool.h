@@ -93,6 +93,18 @@ public:
   void alloc_resource(const int64_t resource_size, const int64_t abs_expire_time, bool &is_throttled);
 
   template <typename ALLOCATOR>
+  void alloc_and_record_resource(int64_t resource_size,
+                                 int64_t abs_expire_time,
+                                 int64_t &(*throttled_alloc)())
+  {
+    bool is_throttled = false;
+    alloc_resource<ALLOCATOR>(resource_size, abs_expire_time, is_throttled);
+    if (OB_UNLIKELY(is_throttled)) {
+      throttled_alloc() += resource_size;
+    }
+  }
+
+  template <typename ALLOCATOR>
   bool has_triggered_throttle();
 
   template <typename ALLOCATOR>

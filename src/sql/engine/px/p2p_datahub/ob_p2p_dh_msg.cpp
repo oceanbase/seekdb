@@ -17,6 +17,7 @@
 #define USING_LOG_PREFIX SQL_ENG
 
 #include "ob_p2p_dh_msg.h"
+#include "common/datum/ob_datum.h"
 #include "sql/engine/px/p2p_datahub/ob_p2p_dh_mgr.h"
 #include "sql/engine/px/p2p_datahub/ob_runtime_filter_query_range.h"
 using namespace oceanbase;
@@ -26,10 +27,32 @@ using namespace sql;
 DEFINE_ENUM_FUNC(ObP2PDatahubMsgBase::ObP2PDatahubMsgType, p2p_datahub_msg_type,
                  P2P_DATAHUB_MSG_TYPE, ObP2PDatahubMsgBase::);
 
-OB_SERIALIZE_MEMBER(ObP2PDatahubMsgBase,
-    trace_id_, p2p_datahub_id_, px_sequence_id_,
-    task_id_, timeout_ts_, msg_type_,
-    is_active_, is_empty_);
+int ObP2PDatahubMsgBase::copy_filter_cell(const ObDatum &src, ObDatum &target, int64_t &cell_size)
+{
+  int ret = OB_SUCCESS;
+  int64_t need_size = src.len_;
+  if (src.is_null()) {
+    target.null_ = 1;
+  } else {
+    if (need_size > cell_size) {
+      need_size = need_size * 2;
+      char *buff_ptr = NULL;
+      if (OB_ISNULL(buff_ptr = static_cast<char *>(allocator_.alloc(need_size)))) {
+        ret = OB_ALLOCATE_MEMORY_FAILED;
+        SQL_LOG(WARN, "fall to alloc buff", K(need_size), K(ret));
+      } else {
+        memcpy(buff_ptr, src.ptr_, src.len_);
+        target.pack_ = src.pack_;
+        target.ptr_ = buff_ptr;
+        cell_size = need_size;
+      }
+    } else {
+      memcpy(const_cast<char *>(target.ptr_), src.ptr_, src.len_);
+      target.pack_ = src.pack_;
+    }
+  }
+  return ret;
+}
 
 int ObP2PDatahubMsgBase::init(int64_t p2p_dh_id,
     int64_t px_sequence_id, int64_t task_id, int64_t timeout_ts)

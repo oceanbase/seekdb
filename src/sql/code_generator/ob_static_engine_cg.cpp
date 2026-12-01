@@ -83,13 +83,11 @@
 #include "sql/engine/dml/ob_table_delete_op.h"
 #include "sql/engine/dml/ob_table_update_op.h"
 #include "sql/engine/dml/ob_table_lock_op.h"
-#include "sql/engine/table/ob_table_row_store_op.h"
 #include "sql/engine/dml/ob_table_insert_up_op.h"
 #include "sql/engine/dml/ob_table_replace_op.h"
 #include "sql/engine/table/ob_row_sample_scan_op.h"
 #include "sql/engine/table/ob_block_sample_scan_op.h"
 #include "sql/engine/table/ob_ddl_block_sample_scan_op.h"
-#include "sql/engine/table/ob_table_scan_with_index_back_op.h"
 #include "sql/engine/basic/ob_temp_table_access_op.h"
 #include "sql/engine/basic/ob_temp_table_insert_op.h"
 #include "sql/engine/pdml/static/ob_px_multi_part_delete_op.h"
@@ -112,10 +110,6 @@ using namespace share;
 using namespace share::schema;
 namespace sql
 {
-
-struct ObFilterTSC
-{
-};
 
 int ObStaticEngineCG::generate(const ObLogPlan &log_plan, ObPhysicalPlan &phy_plan)
 {
@@ -395,30 +389,29 @@ int ObStaticEngineCG::mark_expr_self_produced(ObRawExpr *expr)
   return ret;
 }
 
-int ObStaticEngineCG::mark_expr_self_produced(const ObIArray<ObRawExpr *> &exprs)
+template <typename Expr>
+static int append_self_produced_exprs(const ObIArray<Expr *> &exprs, ObIArray<ObRawExpr *> &produced)
 {
   int ret = OB_SUCCESS;
 
   for (int64_t i = 0; OB_SUCC(ret) && i < exprs.count(); ++i) {
-    if (OB_FAIL(cur_op_self_produced_exprs_.push_back(exprs.at(i)))) {
+    if (OB_FAIL(produced.push_back(exprs.at(i)))) {
     }
   }
 
   return ret;
+}
+
+
+int ObStaticEngineCG::mark_expr_self_produced(const ObIArray<ObRawExpr *> &exprs)
+{
+  return append_self_produced_exprs(exprs, cur_op_self_produced_exprs_);
 }
 
 int ObStaticEngineCG::mark_expr_self_produced(const ObIArray<ObColumnRefRawExpr *> &exprs)
 {
-  int ret = OB_SUCCESS;
-
-  for (int64_t i = 0; OB_SUCC(ret) && i < exprs.count(); ++i) {
-    if (OB_FAIL(cur_op_self_produced_exprs_.push_back(exprs.at(i)))) {
-    }
-  }
-
-  return ret;
+  return append_self_produced_exprs(exprs, cur_op_self_produced_exprs_);
 }
-
 int ObStaticEngineCG::set_specific_flag_to_exprs(
     const ObIArray<ObRawExpr *> &exprs, ObExprInfoFlag flag)
 {
@@ -1060,36 +1053,9 @@ int ObStaticEngineCG::generate_spec(ObLogOptimizerStatsGathering &op, ObOptimize
   return ret;
 }
 
-int ObStaticEngineCG::generate_spec(ObLogSet &op, ObHashUnionSpec &spec, const bool in_root_job)
+int ObStaticEngineCG::generate_spec(ObLogSet &op, ObHashSetSpec &spec, const bool in_root_job)
 {
-  int ret = OB_SUCCESS;
   UNUSED(in_root_job);
-  if (OB_FAIL(generate_hash_set_spec(op, spec))) {
-  }
-  return ret;
-}
-
-int ObStaticEngineCG::generate_spec(
-  ObLogSet &op, ObHashIntersectSpec &spec, const bool in_root_job)
-{
-  int ret = OB_SUCCESS;
-  UNUSED(in_root_job);
-  if (OB_FAIL(generate_hash_set_spec(op, spec))) {
-  }
-  return ret;
-}
-
-int ObStaticEngineCG::generate_spec(ObLogSet &op, ObHashExceptSpec &spec, const bool in_root_job)
-{
-  int ret = OB_SUCCESS;
-  UNUSED(in_root_job);
-  if (OB_FAIL(generate_hash_set_spec(op, spec))) {
-  }
-  return ret;
-}
-
-int ObStaticEngineCG::generate_hash_set_spec(ObLogSet &op, ObHashSetSpec &spec)
-{
   int ret = OB_SUCCESS;
   ObSEArray<ObRawExpr *, 4> out_raw_exprs;
   if (OB_FAIL(op.get_pure_set_exprs(out_raw_exprs))) {
@@ -1142,34 +1108,6 @@ int ObStaticEngineCG::generate_hash_set_spec(ObLogSet &op, ObHashSetSpec &spec)
       }
     }
     spec.is_distinct_ = op.is_set_distinct();
-  }
-  return ret;
-}
-
-int ObStaticEngineCG::generate_spec(ObLogSet &op, ObMergeUnionSpec &spec, const bool in_root_job)
-{
-  int ret = OB_SUCCESS;
-  UNUSED(in_root_job);
-  if (OB_FAIL(generate_merge_set_spec(op, spec))) {
-  }
-  return ret;
-}
-
-int ObStaticEngineCG::generate_spec(
-  ObLogSet &op, ObMergeIntersectSpec &spec, const bool in_root_job)
-{
-  int ret = OB_SUCCESS;
-  UNUSED(in_root_job);
-  if (OB_FAIL(generate_merge_set_spec(op, spec))) {
-  }
-  return ret;
-}
-
-int ObStaticEngineCG::generate_spec(ObLogSet &op, ObMergeExceptSpec &spec, const bool in_root_job)
-{
-  int ret = OB_SUCCESS;
-  UNUSED(in_root_job);
-  if (OB_FAIL(generate_merge_set_spec(op, spec))) {
   }
   return ret;
 }
@@ -1340,8 +1278,9 @@ int ObStaticEngineCG::generate_spec(GraphFeedbackLoopLogOp &op,
   return ret;
 }
 
-int ObStaticEngineCG::generate_merge_set_spec(ObLogSet &op, ObMergeSetSpec &spec)
+int ObStaticEngineCG::generate_spec(ObLogSet &op, ObMergeSetSpec &spec, const bool in_root_job)
 {
+  UNUSED(in_root_job);
   int ret = OB_SUCCESS;
   ObSEArray<ObRawExpr *, 4> out_raw_exprs;
   if (OB_FAIL(op.get_pure_set_exprs(out_raw_exprs))) {
@@ -1554,6 +1493,14 @@ int ObStaticEngineCG::fill_sort_funcs(
   }
   return ret;
 }
+int ObStaticEngineCG::fill_sort_info_and_funcs(
+    const ObIArray<OrderItem> &sort_keys, ObSortCollations &collations,
+    ObSortFuncs &sort_funcs, ObIArray<ObExpr *> &sort_exprs)
+{
+  int ret = fill_sort_info(sort_keys, collations, sort_exprs);
+  return OB_SUCC(ret) ? fill_sort_funcs(collations, sort_funcs, sort_exprs) : ret;
+}
+
 /**
  * Sort places the ObExpr of the sort columns at the front, followed by all ObExpr in output_, and also removes duplicates
  * all_expr: sort_exprs + output_exprs
@@ -1617,9 +1564,7 @@ int ObStaticEngineCG::generate_spec(ObLogSort &op, ObSortSpec &spec, const bool 
 
       if (OB_FAIL(ret)) {
         // do nothing
-      } else if (OB_FAIL(fill_sort_info(sortkeys,
-          spec.sort_collations_, spec.all_exprs_))) {
-      } else if (OB_FAIL(fill_sort_funcs(
+      } else if (OB_FAIL(fill_sort_info_and_funcs(sortkeys,
           spec.sort_collations_, spec.sort_cmp_funs_, spec.all_exprs_))) {
       } else if (OB_FAIL(append_array_no_dup(spec.all_exprs_, spec.get_child()->output_))) {
       } else if (opt_ctx_->is_online_ddl() && OB_FAIL(fill_compress_type(op, spec.compress_type_))) {
@@ -1674,27 +1619,6 @@ int ObStaticEngineCG::fill_compress_type(ObLogSort &op, ObCompressorType &compr_
     if (OB_FAIL(ObDDLUtil::get_temp_store_compress_type(table_schema,
                                               op.get_parallel(),
                                               compr_type))) {
-    }
-  }
-  return ret;
-}
-
-int ObStaticEngineCG::append_child_output_no_dup(const bool is_store_sortkey_separately,
-                                                 const ObIArray<ObExpr *> &child_output_exprs,
-                                                 ObIArray<ObExpr *> &sk_exprs,
-                                                 ObIArray<ObExpr *> &addon_exprs)
-{
-  int ret = OB_SUCCESS;
-  for (int64_t idx = 0; OB_SUCC(ret) && idx < child_output_exprs.count(); ++idx) {
-    ObExpr *expr = child_output_exprs.at(idx);
-    if (has_exist_in_array(sk_exprs, expr) || has_exist_in_array(addon_exprs, expr)) {
-      // do nothing
-    } else if (is_store_sortkey_separately) {
-      if (OB_FAIL(addon_exprs.push_back(expr))) {
-      }
-    } else {
-      if (OB_FAIL(sk_exprs.push_back(expr))) {
-      }
     }
   }
   return ret;
@@ -1923,15 +1847,6 @@ int ObStaticEngineCG::generate_spec(ObLogInsert &op,
   return ret;
 }
 
-int ObStaticEngineCG::generate_spec(ObLogicalOperator &op,
-                                    ObTableRowStoreSpec &spec,
-                                    const bool in_root_job)
-{
-  UNUSED(op);
-  UNUSED(spec);
-  UNUSED(in_root_job);
-  return OB_SUCCESS;
-}
 int ObStaticEngineCG::generate_insert_with_das(ObLogInsert &op, ObTableInsertSpec &spec)
 {
   int ret = OB_SUCCESS;
@@ -2805,7 +2720,6 @@ int ObStaticEngineCG::generate_spec(ObLogGranuleIterator &op, ObGranuleIteratorS
   }
 
   if (OB_SUCC(ret)) {
-    spec.enable_adaptive_task_splitting_ = op.enable_adaptive_task_splitting();
     spec.hash_part_ = op.is_hash_part();
   }
 
@@ -2955,7 +2869,9 @@ int ObStaticEngineCG::generate_basic_transmit_spec(
   return ret;
 }
 
-int ObStaticEngineCG::generate_basic_receive_spec(ObLogExchange &op, ObPxReceiveSpec &spec, const bool in_root_job)
+// Currently all assume receive and transmit data columns are consistent, if not consistent, then to get transmit data from receive, it needs to be based on child exprs to get data
+// Temporarily cancel this assumption, so additional child_exprs are needed to obtain data passed from dtl
+int ObStaticEngineCG::generate_spec(ObLogExchange &op, ObPxReceiveSpec &spec, const bool in_root_job)
 {
   int ret = OB_SUCCESS;
   if ((in_root_job || op.is_rescanable()) && op.is_sort_local_order()) {
@@ -3013,41 +2929,28 @@ int ObStaticEngineCG::init_recieve_dynamic_exprs(const ObIArray<ObExpr *> &child
 
   return ret;
 }
-// Currently all assume receive and transmit data columns are consistent, if not consistent, then to get transmit data from receive, it needs to be based on child exprs to get data
-// Temporarily cancel this assumption, so additional child_exprs are needed to obtain data passed from dtl
-int ObStaticEngineCG::generate_spec(ObLogExchange &op, ObPxFifoReceiveSpec &spec, const bool in_root_job)
+template <typename Spec>
+int ObStaticEngineCG::generate_sorted_receive_spec(ObLogExchange &op, Spec &spec, const bool in_root_job)
 {
   int ret = OB_SUCCESS;
-  if (OB_FAIL(generate_basic_receive_spec(op, spec, in_root_job))) {
+  if (OB_FAIL(generate_spec(op, static_cast<ObPxReceiveSpec &>(spec), in_root_job))) {
+  } else if (OB_FAIL(spec.all_exprs_.init(op.get_sort_keys().count() + spec.child_exprs_.count()))) {
+  } else if (OB_FAIL(fill_sort_info_and_funcs(op.get_sort_keys(),
+      spec.sort_collations_, spec.sort_cmp_funs_, spec.all_exprs_))) {
+  } else if (OB_FAIL(append_array_no_dup(spec.all_exprs_, spec.child_exprs_))) {
   }
   return ret;
 }
 
 int ObStaticEngineCG::generate_spec(ObLogExchange &op, ObPxMSCoordSpec &spec, const bool in_root_job)
 {
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(generate_basic_receive_spec(op, spec, in_root_job))) {
-  } else if (OB_FAIL(spec.all_exprs_.init(op.get_sort_keys().count() + spec.child_exprs_.count()))) {
-  } else if (OB_FAIL(fill_sort_info(op.get_sort_keys(),
-      spec.sort_collations_, spec.all_exprs_))) {
-  } else if (OB_FAIL(fill_sort_funcs(
-      spec.sort_collations_, spec.sort_cmp_funs_, spec.all_exprs_))) {
-  } else if (OB_FAIL(append_array_no_dup(spec.all_exprs_, spec.child_exprs_))) {
-  }
-  return ret;
+  return generate_sorted_receive_spec(op, spec, in_root_job);
 }
 
 int ObStaticEngineCG::generate_spec(ObLogExchange &op, ObPxMSReceiveSpec &spec, const bool in_root_job)
 {
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(generate_basic_receive_spec(op, spec, in_root_job))) {
-  } else if (OB_FAIL(spec.all_exprs_.init(op.get_sort_keys().count() + spec.child_exprs_.count()))) {
-  } else if (OB_FAIL(fill_sort_info(op.get_sort_keys(),
-      spec.sort_collations_, spec.all_exprs_))) {
-  } else if (OB_FAIL(fill_sort_funcs(
-      spec.sort_collations_, spec.sort_cmp_funs_, spec.all_exprs_))) {
-  } else if (OB_FAIL(append_array_no_dup(spec.all_exprs_, spec.child_exprs_))) {
-  } else {
+  int ret = generate_sorted_receive_spec(op, spec, in_root_job);
+  if (OB_SUCC(ret)) {
     spec.local_order_ = op.is_sort_local_order();
   }
   return ret;
@@ -3116,10 +3019,8 @@ int ObStaticEngineCG::generate_range_dist_spec(
   ObArray<OrderItem> new_sort_keys;
   if (OB_FAIL(filter_sort_keys(op, op.get_sort_keys(), new_sort_keys))) {
   } else if (OB_FAIL(spec.dist_exprs_.init(new_sort_keys.count()))) {
-  } else if (OB_FAIL(fill_sort_info(new_sort_keys,
-      spec.sort_collations_, spec.dist_exprs_))) {
-  } else if (OB_FAIL(fill_sort_funcs(spec.sort_collations_,
-      spec.sort_cmp_funs_, spec.dist_exprs_))) {
+  } else if (OB_FAIL(fill_sort_info_and_funcs(new_sort_keys,
+      spec.sort_collations_, spec.sort_cmp_funs_, spec.dist_exprs_))) {
   }
   return ret;
 }
@@ -3217,8 +3118,8 @@ int ObStaticEngineCG::generate_spec(ObLogExchange &op, ObPxRepartTransmitSpec &s
     ObArray<OrderItem> sort_keys;
     if (OB_FAIL(filter_sort_keys(op, op.get_sort_keys(), sort_keys))) {
     } else if (OB_FAIL(spec.dist_exprs_.reserve(sort_keys.count()))) {
-    } else if (OB_FAIL(fill_sort_info(sort_keys, spec.sort_collations_, spec.dist_exprs_))) {
-    } else if (OB_FAIL(fill_sort_funcs(spec.sort_collations_, spec.sort_cmp_funs_, spec.dist_exprs_))) {
+    } else if (OB_FAIL(fill_sort_info_and_funcs(sort_keys,
+        spec.sort_collations_, spec.sort_cmp_funs_, spec.dist_exprs_))) {
     } else if (OB_UNLIKELY(op.get_repart_all_tablet_ids().count() <= 0)) {
       ret = OB_ERR_UNEXPECTED;
     } else if (OB_FAIL(spec.ds_tablet_ids_.assign(op.get_repart_all_tablet_ids()))) {
@@ -3232,22 +3133,6 @@ int ObStaticEngineCG::generate_spec(ObLogExchange &op, ObPxReduceTransmitSpec &s
 {
   int ret = OB_SUCCESS;
   if (OB_FAIL(generate_basic_transmit_spec(op, spec, in_root_job))) {
-  }
-  return ret;
-}
-
-int ObStaticEngineCG::generate_spec(ObLogExchange &op, ObPxFifoCoordSpec &spec, const bool in_root_job)
-{
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(generate_basic_receive_spec(op, spec, in_root_job))) {
-  }
-  return ret;
-}
-
-int ObStaticEngineCG::generate_spec(ObLogExchange &op, ObPxOrderedCoordSpec &spec, const bool in_root_job)
-{
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(generate_basic_receive_spec(op, spec, in_root_job))) {
   }
   return ret;
 }
@@ -3871,7 +3756,6 @@ int ObStaticEngineCG::generate_normal_tsc(ObLogTableScan &op, ObTableScanSpec &s
     }
   }
   if (OB_SUCC(ret)) {
-    spec.is_scan_resumable_ = op.is_scan_resumable();
   }
   return ret;
 }
@@ -4653,15 +4537,6 @@ int ObStaticEngineCG::generate_spec(ObLogTableScan &op, ObBlockSampleScanSpec &s
 }
 
 int ObStaticEngineCG::generate_spec(ObLogTableScan &op, ObDDLBlockSampleScanSpec &spec, const bool)
-{
-  int ret = OB_SUCCESS;
-  OZ(generate_normal_tsc(op, spec));
-
-  return ret;
-}
-
-int ObStaticEngineCG::generate_spec(ObLogTableScan &op, ObTableScanWithIndexBackSpec &spec,
-                                    const bool)
 {
   int ret = OB_SUCCESS;
   OZ(generate_normal_tsc(op, spec));
@@ -5821,10 +5696,8 @@ int ObStaticEngineCG::generate_spec(ObLogStatCollector &op,
   if (ObStatCollectorType::SAMPLE_SORT == spec.type_) {
     ObIArray<OrderItem> &new_sort_keys = op.get_sort_keys();
     if (OB_FAIL(spec.sort_exprs_.init(new_sort_keys.count()))) {
-    } else if (OB_FAIL(fill_sort_info(new_sort_keys,
-        spec.sort_collations_, spec.sort_exprs_))) {
-    } else if (OB_FAIL(fill_sort_funcs(spec.sort_collations_,
-        spec.sort_cmp_funs_, spec.sort_exprs_))) {
+    } else if (OB_FAIL(fill_sort_info_and_funcs(new_sort_keys,
+        spec.sort_collations_, spec.sort_cmp_funs_, spec.sort_exprs_))) {
     }
   } else {
     ret = OB_ERR_UNEXPECTED;
@@ -5999,34 +5872,6 @@ int ObStaticEngineCG::set_properties_post(const ObLogPlan &log_plan, ObPhysicalP
         ObExpr *var_rt_expr = nullptr;
         if (OB_FAIL(generate_rt_expr(*var_init_expr, var_rt_expr))) {
         } else if (OB_FAIL(phy_plan.var_init_exprs_.push_back(var_rt_expr))) {
-        }
-      }
-    }
-  }
-
-  if (OB_SUCC(ret)) {
-    //convert insert row param index map
-    stmt::StmtType stmt_type = stmt::T_NONE;
-    if (OB_FAIL(log_plan.get_stmt_type(stmt_type))) {
-    } else if (IS_INSERT_OR_REPLACE_STMT(stmt_type)) {
-      const ObInsertStmt *insert_stmt = static_cast<const ObInsertStmt *>(log_plan.get_stmt());
-      if (OB_ISNULL(insert_stmt)) {
-        ret = OB_ERR_UNEXPECTED;
-      } else if (ObPhyPlanType::OB_PHY_PLAN_DISTRIBUTED == phy_plan.get_plan_type() &&
-                 !insert_stmt->value_from_select() &&
-                 !insert_stmt->has_global_index()) {
-        RowParamMap row_params;
-        if (OB_FAIL(map_value_param_index(insert_stmt, row_params))) {
-        } else {
-          PhyRowParamMap &phy_row_params = phy_plan.get_row_param_map();
-          if (OB_FAIL(phy_row_params.prepare_allocate(row_params.count()))) {
-          }
-          for (int64_t i = 0; OB_SUCC(ret) && i < row_params.count(); ++i) {
-            phy_row_params.at(i).set_allocator(&phy_plan.get_allocator());
-            if (OB_FAIL(phy_row_params.at(i).init(row_params.at(i).count()))) {
-            } else if (OB_FAIL(phy_row_params.at(i).assign(row_params.at(i)))) {
-            }
-          }
         }
       }
     }
@@ -6332,68 +6177,6 @@ int ObStaticEngineCG::get_phy_op_type(ObLogicalOperator &log_op,
       ret = OB_ERR_UNEXPECTED;
       LOG_WARN("unknown logical operator", K(log_op.get_type()), K(lbt()));
       break;
-  }
-  return ret;
-}
-
-
-int ObStaticEngineCG::map_value_param_index(const ObInsertStmt *insert_stmt,
-                                            RowParamMap &row_params_map)
-{
-  int ret = OB_SUCCESS;
-  int64_t param_cnt = 0;
-  ObArray<ObSEArray<int64_t, 1>> params_row_map;
-  if (OB_ISNULL(insert_stmt)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else {
-    param_cnt = insert_stmt->get_question_marks_count();
-    ObSEArray<int64_t, 1> row_indexs;
-    if (OB_FAIL(params_row_map.prepare_allocate(param_cnt))) {
-    } else if (OB_FAIL(row_indexs.push_back(OB_INVALID_INDEX))) {
-    }
-    //init to OB_INVALID_INDEX
-    for (int64_t i = 0; OB_SUCC(ret) && i < params_row_map.count(); ++i) {
-      if (OB_FAIL(params_row_map.at(i).assign(row_indexs))) {
-      }
-    }
-  }
-  if (OB_SUCC(ret)) {
-    const ObIArray<ObRawExpr *> &insert_values = insert_stmt->get_values_vector();
-    int64_t insert_column_cnt = insert_stmt->get_values_desc().count();
-    ObSEArray<int64_t, 1> param_idxs;
-    for (int64_t i = 0; OB_SUCC(ret) && i < insert_values.count(); ++i) {
-      param_idxs.reset();
-      if (OB_FAIL(ObRawExprUtils::extract_param_idxs(insert_values.at(i), param_idxs))) {
-      }
-      for (int64_t j = 0; OB_SUCC(ret) && j < param_idxs.count(); ++j) {
-        if (OB_UNLIKELY(param_idxs.at(j) < 0) || OB_UNLIKELY(param_idxs.at(j) >= param_cnt)) {
-          ret = OB_ERR_UNEXPECTED;
-          LOG_WARN("param idx is invalid", K(param_idxs.at(j)), K(param_cnt));
-        } else if (params_row_map.at(param_idxs.at(j)).count() == 1 && params_row_map.at(param_idxs.at(j)).at(0) == OB_INVALID_INDEX) {
-          params_row_map.at(param_idxs.at(j)).at(0) = i / insert_column_cnt;
-        } else if (OB_FAIL(add_var_to_array_no_dup(params_row_map.at(param_idxs.at(j)), i / insert_column_cnt))) {
-        }
-      }
-    }
-  }
-  // According to the obtained param->row map relationship, convert to get the row->param mapping relationship, since there are common params that do not belong to any single row expression, so use index=0 as the slot for the common param
-  // Each line's param starts storing from index=1
-  if (OB_SUCC(ret)) {
-    if (OB_FAIL(row_params_map.prepare_allocate(insert_stmt->get_insert_row_count() + 1))) {
-    }
-    for (int64_t i = 0; OB_SUCC(ret) && i < params_row_map.count(); ++i) {
-      for (int64_t j = 0; OB_SUCC(ret) && j < params_row_map.at(i).count(); ++j) {
-        if (params_row_map.at(i).at(j) == OB_INVALID_INDEX) {
-          // public parameters
-          if (OB_FAIL(row_params_map.at(0).push_back(i))) {
-          }
-        } else {
-          // Specific expression in the line depends on the param
-          if (OB_FAIL(row_params_map.at(params_row_map.at(i).at(j) + 1).push_back(i))) {
-          }
-        }
-      }
-    }
   }
   return ret;
 }

@@ -419,9 +419,7 @@ public:
       uint64_t is_fts_ddl_                      : 1; // mark if ddl table is the fts index or fts doc word aux table.
       uint64_t is_fts_index_aux_                : 1; // mark if ddl table is the fts index aux table.
       uint64_t is_multivalue_ddl_               : 1;
-      uint64_t can_be_paused_                   : 1;
       uint64_t is_spiv_ddl_                     : 1;
-      uint64_t is_scan_resumable_               : 1; // FARM COMPAT WHITELIST, compact with can_be_paused_
       uint64_t need_check_outrow_lob_           : 1; // mark if need check outrow lob
       uint64_t reserved_                        : 52;
     };
@@ -503,6 +501,12 @@ public:
   int do_diagnosis(ObExecContext &exec_ctx, ObBitVector &skip) override;
 
 protected:
+  int open_block_sample_scan(const common::SampleInfo &sample_info);
+  void set_block_sample_info(const common::SampleInfo &sample_info, bool enabled)
+  {
+    tsc_rtdef_.scan_rtdef_.sample_info_ = enabled ? &sample_info : nullptr;
+  }
+
   // Get GI task then update tablet_access_idx and $cur_access_tablet_
   // NOTE: set $iter_end_ if no task found.
   int get_access_tablet_access(ObGranuleTaskInfo &info);
@@ -611,7 +615,6 @@ protected:
   int create_one_das_task(DASRuntimeTabletAccess *tablet_access);
   int pushdown_normal_lookup_to_das(ObDASScanOp &target_op);
   int pushdown_attach_task_to_das(ObDASScanOp &target_op);
-  int attach_related_taskinfo(ObDASScanOp &target_op, ObDASBaseRtDef *attach_rtdef);
   int do_table_scan();
   int get_next_row_with_das();
   bool need_init_checksum();
@@ -712,7 +715,6 @@ private:
   int fetch_next_fts_index_rows();
   int fill_generated_fts_cols(blocksstable::ObDatumRow *row);
   int get_output_fts_col_expr_by_type(const ObExprOperatorType &type, ObExpr *&expr);
-  bool is_resume_point_saved();
 protected:
   DASOpResultIter scan_result_;
   ObTableScanRtDef tsc_rtdef_;

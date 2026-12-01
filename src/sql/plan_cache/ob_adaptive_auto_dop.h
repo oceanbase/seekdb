@@ -69,7 +69,6 @@ private:
                            ObQueryRangeArray &ranges, ObIArray<ObBatchEstTasks *> &tasks);
   int construct_scan_range_batch(ObIAllocator &allocator, const ObQueryRangeArray &scan_ranges,
                                  ObSimpleBatch &batch);
-  int do_storage_estimation(ObBatchEstTasks &tasks);
   int do_storage_estimation(ObIArray<ObBatchEstTasks *> &tasks, bool &res_reliable);
   int calculate_tsc_auto_dop(const ObIArray<ObBatchEstTasks *> &tasks,
                              const ObCostTableScanSimpleInfo &cost_tsc_info, int64_t part_cnt,

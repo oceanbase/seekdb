@@ -45,18 +45,6 @@ void ObRsReentrantThread::update_last_run_timestamp()
   }
 }
 
-bool ObRsReentrantThread::need_monitor_check() const 
-{
-  bool ret = false;
-  int64_t last_run_timestamp = get_last_run_timestamp();
-  int64_t schedule_interval = get_schedule_interval();
-  if (schedule_interval >= 0 && last_run_timestamp > 0 
-      && last_run_timestamp + schedule_interval + MAX_THREAD_SCHEDULE_OVERRUN_TIME 
-      < ObTimeUtility::current_time()) {
-    ret = true;
-  }
-  return ret;
-}
 int ObRsReentrantThread::start()
 {
   return logical_start();

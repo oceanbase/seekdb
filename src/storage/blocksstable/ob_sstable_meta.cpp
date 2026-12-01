@@ -334,13 +334,18 @@ DEFINE_GET_SERIALIZE_SIZE(ObSSTableBasicMeta)
   return len;
 }
 
+int64_t ObSSTableBasicMeta::calculate_upper_trans_version(
+    const int64_t upper_trans_version, const int64_t max_merged_trans_version)
+{
+  return INT64_MAX == max_merged_trans_version
+      ? upper_trans_version
+      : std::max(upper_trans_version, max_merged_trans_version);
+}
+
 void ObSSTableBasicMeta::set_upper_trans_version(const int64_t upper_trans_version)
 {
-  if (INT64_MAX == max_merged_trans_version_) {
-    upper_trans_version_ = upper_trans_version;
-  } else {
-    upper_trans_version_ = std::max(upper_trans_version, max_merged_trans_version_);
-  }
+  upper_trans_version_ = calculate_upper_trans_version(
+      upper_trans_version, max_merged_trans_version_);
 }
 
 void ObSSTableBasicMeta::set_filled_tx_scn(const share::SCN &filled_tx_scn)
@@ -660,16 +665,11 @@ int ObSSTableMeta::serialize(char *buf, const int64_t buf_len, int64_t &pos) con
   if (OB_ISNULL(buf) || OB_UNLIKELY(buf_len <= 0)) {
     ret = OB_INVALID_ARGUMENT;
   } else {
-    int64_t tmp_pos = 0;
     const int64_t len = get_serialize_size_();
     OB_UNIS_ENCODE(SSTABLE_META_VERSION);
     OB_UNIS_ENCODE(len);
-    if (OB_FAIL(ret)) {
-    } else if (OB_FAIL(serialize_(buf + pos, buf_len, tmp_pos))) {
-    } else if (OB_UNLIKELY(len != tmp_pos)) {
-      ret = OB_ERR_UNEXPECTED;
-    } else {
-      pos += tmp_pos;
+    if (OB_SUCC(ret)) {
+      ret = serialize_sstable_meta_payload(buf, buf_len, pos, len, *this, &ObSSTableMeta::serialize_);
     }
   }
   return ret;

@@ -19,7 +19,7 @@
 
 #include "sql/dtl/ob_dtl_channel.h"
 #include "lib/utility/ob_macro_utils.h"
-#include "observer/virtual_table/ob_virtual_table_scanner_iterator.h"
+#include "observer/virtual_table/dtl_virtual_table_scanner.h"
 #include "common/row/ob_row.h"
 #include "sql/dtl/ob_dtl_fc_server.h"
 
@@ -79,16 +79,10 @@ private:
   common::ObArray<ObAllVirtualDtlMemoryPoolInfo, common::ObWrapperAllocator> mem_pool_infos_;
 };
 
-class ObAllVirtualDtlMemory : public common::ObVirtualTableScannerIterator
+class ObAllVirtualDtlMemory : public DtlVirtualTableScanner<ObAllVirtualDtlMemoryIterator>
 {
 public:
-  ObAllVirtualDtlMemory();
-  virtual ~ObAllVirtualDtlMemory();
-
-  void destroy();
-  void reset();
-  int inner_open();
-  int inner_get_next_row(common::ObNewRow *&row);
+  int inner_get_next_row(common::ObNewRow *&row) override;
 
 private:
   int get_row(ObAllVirtualDtlMemoryPoolInfo &mem_pool_info, common::ObNewRow *&row);
@@ -109,12 +103,6 @@ private:
     REAL_ALLOC_CNT,
     REAL_FREE_CNT,            // OB_APP_MIN_COLUMN_ID + 15
   };
-
-private:
-  common::ObString ipstr_;
-  int32_t port_;
-  common::ObArenaAllocator arena_allocator_;
-  ObAllVirtualDtlMemoryIterator iter_;
 };
 
 } /* namespace observer */

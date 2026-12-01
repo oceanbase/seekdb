@@ -15,6 +15,7 @@
  */
 
 #include "observer/virtual_table/ob_all_virtual_table_mgr.h"
+#include "observer/virtual_table/ob_virtual_table_tablet_iter.h"
 #include "share/rc/ob_server_runtime.h"
 #include "storage/tx_storage/ob_ls_service.h"
 
@@ -59,49 +60,13 @@ void ObAllVirtualTableMgr::reset()
 
 int ObAllVirtualTableMgr::init(common::ObIAllocator *allocator)
 {
-  int ret = OB_SUCCESS;
-  if (start_to_read_) {
-    ret = OB_INIT_TWICE;
-    SERVER_LOG(WARN, "cannot init twice", K(ret));
-  } else if (OB_ISNULL(allocator)) {
-    ret = OB_INVALID_ARGUMENT;
-    SERVER_LOG(WARN, "invalid argument", K(ret), KP(allocator));
-  } else if (OB_ISNULL(iter_buf_ = allocator->alloc(sizeof(ObTabletIterator)))) {
-    ret = OB_ALLOCATE_MEMORY_FAILED;
-    SERVER_LOG(WARN, "fail to alloc tablet iter buf", K(ret));
-  } else {
-    allocator_ = allocator;
-    start_to_read_ = true;
-  }
-  return ret;
+  return ObVirtualTableTabletIter::init_iterator(allocator, start_to_read_, iter_buf_, allocator_);
 }
 
 int ObAllVirtualTableMgr::get_next_tablet()
 {
-  int ret = OB_SUCCESS;
-
-  tablet_handle_.reset();
-  tablet_allocator_.reuse();
-  if (nullptr == tablet_iter_) {
-    
-    ObStorageMetaMemMgr *t3m = ::oceanbase::share::server_service<::oceanbase::storage::ObStorageMetaMemMgr>();
-    if (OB_ISNULL(tablet_iter_ = new (iter_buf_) ObTabletIterator(*t3m, tablet_allocator_, nullptr/*no op*/))) {
-      ret = OB_ERR_UNEXPECTED;
-      SERVER_LOG(WARN, "fail to new tablet_iter_", K(ret));
-    }
-  }
-  if (OB_FAIL(ret)) {
-    // do nothing
-  } else if (OB_FAIL(tablet_iter_->get_next_tablet(tablet_handle_))) {
-    if (OB_UNLIKELY(OB_ITER_END != ret)) {
-      SERVER_LOG(WARN, "fail to get tablet iter", K(ret));
-    }
-  } else if (OB_UNLIKELY(!tablet_handle_.is_valid())) {
-    ret = OB_ERR_UNEXPECTED;
-    SERVER_LOG(WARN, "unexpected invalid tablet", K(ret), K(tablet_handle_));
-  }
-
-  return ret;
+  return ObVirtualTableTabletIter::fetch_next_tablet(
+      iter_buf_, tablet_iter_, tablet_allocator_, tablet_handle_);
 }
 
 int ObAllVirtualTableMgr::get_next_table(ObITable *&table)

@@ -199,7 +199,6 @@ public:
                            const ObMacroBlockDesc *curr_macro_desc = nullptr);
   int append_macro_block(const ObDataMacroBlockMeta &macro_meta);
   int get_estimate_meta_block_size(const ObDataMacroBlockMeta &macro_meta, int64_t &estimate_size);
-  int check_data_macro_block_need_merge(const ObMacroBlockDesc &macro_desc, bool &need_merge) const;
   int check_meta_macro_block_need_rewrite(bool &need_rewrite) const;
   int close();
   void dump_block_and_writer_buffer();
@@ -316,7 +315,6 @@ private:
   ObMicroBlockBufferHelper micro_helper_;
   blocksstable::ObMacroSeqGenerator *macro_seq_generator_; // set by sstable layer;
   int64_t last_micro_size_;
-  int64_t last_micro_expand_pct_;
   ObMacroBlocksWriteCtx block_write_ctx_;
   ObStorageObjectHandle macro_handles_[2];
   ObDatumRowkey last_key_;

@@ -24,40 +24,25 @@ using namespace oceanbase::common;
 using namespace oceanbase::share;
 using namespace oceanbase::share::schema;
 
-ObSchemaGuardWrapper::ObSchemaGuardWrapper(share::schema::ObMultiVersionSchemaService *schema_service,
-                                           const bool is_local_guard)
-    : schema_service_(schema_service),
-      latest_schema_guard_(schema_service), local_schema_guard_(), is_local_guard_(is_local_guard) {}
+ObSchemaGuardWrapper::ObSchemaGuardWrapper(ObMultiVersionSchemaService *schema_service)
+  : schema_service_(schema_service)
+{}
 
 ObSchemaGuardWrapper::~ObSchemaGuardWrapper() {}
 
 int ObSchemaGuardWrapper::init()
 {
   int ret = OB_SUCCESS;
-  if (is_local_guard_) {
-    if (OB_ISNULL(schema_service_)) {
-      ret = OB_INVALID_ARGUMENT;
-    } else if (OB_FAIL(
-        schema_service_->get_runtime_schema_guard_with_version_in_inner_table(
-            local_schema_guard_))) {
-    } else {
-      LOG_INFO("get local schema guard success");
-    }
+  if (OB_ISNULL(schema_service_)) {
+    ret = OB_INVALID_ARGUMENT;
+  } else if (OB_FAIL(schema_service_->get_runtime_schema_guard_with_version_in_inner_table(local_schema_guard_))) {
   }
   return ret;
 }
 
 int ObSchemaGuardWrapper::check_inner_stat_() const
 {
-  int ret = OB_SUCCESS;
-  if (OB_ISNULL(schema_service_)) {
-    ret = OB_NOT_INIT;
-  } else if (is_local_guard_) {
-    if (!local_schema_guard_.is_inited()) {
-      ret = OB_NOT_INIT;
-    }
-  }
-  return ret;
+  return local_schema_guard_.is_inited() ? OB_SUCCESS : OB_NOT_INIT;
 }
 
 int ObSchemaGuardWrapper::get_local_schema_version(int64_t &schema_version) const
@@ -65,9 +50,7 @@ int ObSchemaGuardWrapper::get_local_schema_version(int64_t &schema_version) cons
   int ret = OB_SUCCESS;
   schema_version = OB_INVALID_VERSION;
   if (OB_FAIL(check_inner_stat_())) {
-  } else if (is_local_guard_ && OB_FAIL(local_schema_guard_.get_schema_version(schema_version))) {
-  } else if (!is_local_guard_) {
-    ret = OB_INVALID_ARGUMENT;
+  } else if (OB_FAIL(local_schema_guard_.get_schema_version(schema_version))) {
   }
   return ret;
 }
@@ -79,12 +62,8 @@ int ObSchemaGuardWrapper::get_foreign_key_id(const uint64_t database_id,
   int ret = OB_SUCCESS;
   foreign_key_id = OB_INVALID_ID;
   if (OB_FAIL(check_inner_stat_())) {
-  } else if (is_local_guard_) {
-    if (OB_FAIL(local_schema_guard_.get_foreign_key_id(
+  } else if (OB_FAIL(local_schema_guard_.get_foreign_key_id(
                 database_id, foreign_key_name, foreign_key_id))) {
-    }
-  } else if (OB_FAIL(latest_schema_guard_.get_foreign_key_id(
-                     database_id, foreign_key_name, foreign_key_id))) {
   }
   return ret;
 }
@@ -96,12 +75,8 @@ int ObSchemaGuardWrapper::get_constraint_id(const uint64_t database_id,
   int ret = OB_SUCCESS;
   constraint_id = OB_INVALID_ID;
   if (OB_FAIL(check_inner_stat_())) {
-  } else if (is_local_guard_) {
-    if (OB_FAIL(local_schema_guard_.get_constraint_id(
+  } else if (OB_FAIL(local_schema_guard_.get_constraint_id(
                 database_id, constraint_name, constraint_id))) {
-    }
-  } else if (OB_FAIL(latest_schema_guard_.get_constraint_id(
-                     database_id, constraint_name, constraint_id))) {
   }
   return ret;
 }
@@ -113,14 +88,12 @@ int ObSchemaGuardWrapper::get_mock_fk_parent_table_id(
   int ret = OB_SUCCESS;
   mock_fk_parent_table_id = OB_INVALID_ID;
   if (OB_FAIL(check_inner_stat_())) {
-  } else if (is_local_guard_) {
+  } else {
     const ObMockFKParentTableSchema *mock_fk_parent_table_ptr = NULL;
     if (OB_FAIL(local_schema_guard_.get_mock_fk_parent_table_schema_with_name(database_id, table_name, mock_fk_parent_table_ptr))) {
     } else if (OB_NOT_NULL(mock_fk_parent_table_ptr)) {
       mock_fk_parent_table_id = mock_fk_parent_table_ptr->get_table_id();
     }
-  } else if (OB_FAIL(latest_schema_guard_.get_mock_fk_parent_table_id(
-                     database_id, table_name, mock_fk_parent_table_id))) {
   }
   return ret;
 }
@@ -132,12 +105,8 @@ int ObSchemaGuardWrapper::get_mock_fk_parent_table_schema(
   int ret = OB_SUCCESS;
   mock_fk_parent_table_schema = nullptr;
   if (OB_FAIL(check_inner_stat_())) {
-  } else if (is_local_guard_) {
-    if (OB_FAIL(local_schema_guard_.get_mock_fk_parent_table_schema_with_id(mock_fk_parent_table_id,
+  } else if (OB_FAIL(local_schema_guard_.get_mock_fk_parent_table_schema_with_id(mock_fk_parent_table_id,
                 mock_fk_parent_table_schema))) {
-    }
-  } else if (OB_FAIL(latest_schema_guard_.get_mock_fk_parent_table_schema(
-                     mock_fk_parent_table_id, mock_fk_parent_table_schema))) {
   }
   return ret;
 }
@@ -147,10 +116,7 @@ int ObSchemaGuardWrapper::get_table_schema(const uint64_t table_id,
 {
   int ret = OB_SUCCESS;
   if (OB_FAIL(check_inner_stat_())) {
-  } else if (is_local_guard_) {
-    if (OB_FAIL(local_schema_guard_.get_table_schema( table_id, table_schema))) {
-    }
-  } else if (OB_FAIL(latest_schema_guard_.get_table_schema(table_id, table_schema))) {
+  } else if (OB_FAIL(local_schema_guard_.get_table_schema( table_id, table_schema))) {
   }
   return ret;
 }
@@ -160,10 +126,7 @@ int ObSchemaGuardWrapper::get_database_id(const common::ObString &database_name,
 {
   int ret = OB_SUCCESS;
   if (OB_FAIL(check_inner_stat_())) {
-  } else if (is_local_guard_) {
-    if (OB_FAIL(local_schema_guard_.get_database_id(database_name, database_id))) {
-    }
-  } else if (OB_FAIL(latest_schema_guard_.get_database_id(database_name, database_id))) {
+  } else if (OB_FAIL(local_schema_guard_.get_database_id(database_name, database_id))) {
   }
   return ret;
 }
@@ -173,10 +136,7 @@ int ObSchemaGuardWrapper::get_database_schema(const uint64_t database_id,
 {
   int ret = OB_SUCCESS;
   if (OB_FAIL(check_inner_stat_())) {
-  } else if (is_local_guard_) {
-    if (OB_FAIL(local_schema_guard_.get_database_schema( database_id, database_schema))) {
-    }
-  } else if (OB_FAIL(latest_schema_guard_.get_database_schema(database_id, database_schema))) {
+  } else if (OB_FAIL(local_schema_guard_.get_database_schema( database_id, database_schema))) {
   }
   return ret;
 }
@@ -190,7 +150,7 @@ int ObSchemaGuardWrapper::get_table_id(const uint64_t database_id,
 {
   int ret = OB_SUCCESS;
   if (OB_FAIL(check_inner_stat_())) {
-  } else if (is_local_guard_) {
+  } else {
     const ObSimpleTableSchemaV2 *table_schema = nullptr;
     local_schema_guard_.set_session_id(session_id);
     if (OB_FAIL(local_schema_guard_.get_simple_table_schema( database_id, table_name, false/*is_index*/, table_schema))) {
@@ -199,7 +159,6 @@ int ObSchemaGuardWrapper::get_table_id(const uint64_t database_id,
       table_type = table_schema->get_table_type();
       schema_version = table_schema->get_schema_version();
     }
-  } else if (OB_FAIL(latest_schema_guard_.get_table_id(database_id, session_id, table_name, table_id, table_type, schema_version))) {
   }
   return ret;
 }
@@ -212,7 +171,7 @@ int ObSchemaGuardWrapper::get_table_id(const uint64_t database_id,
     int ret = OB_SUCCESS; \
     if (OB_FAIL(check_inner_stat_())) { \
       LOG_WARN("not init", KR(ret)); \
-    } else if (is_local_guard_) { \
+    } else { \
       int64_t version = OB_INVALID_VERSION; \
       ObSchemaIdVersion idversion; \
       for (int i = 0; OB_SUCC(ret) && i < obj_ids.count(); ++i) { \
@@ -226,8 +185,6 @@ int ObSchemaGuardWrapper::get_table_id(const uint64_t database_id,
           LOG_WARN("fail to push back", KR(ret)); \
         } \
       } \
-    } else if (OB_FAIL(latest_schema_guard_.get_##OBJECT_NAME##_schema_versions(obj_ids, versions))) { \
-      LOG_WARN("fail to get table schema versions", KR(ret), K(obj_ids)); \
     } \
     return ret; \
   }
@@ -243,7 +200,7 @@ int ObSchemaGuardWrapper::get_obj_privs(const uint64_t obj_id,
 {
   int ret = OB_SUCCESS;
   if (OB_FAIL(check_inner_stat_())) {
-  } else if (is_local_guard_) {
+  } else {
     ObArray<const ObObjPriv*> obj_privs_pointer;
     if (OB_FAIL(local_schema_guard_.get_obj_priv_with_obj_id(obj_id, static_cast<uint64_t>(obj_type), obj_privs_pointer, true /*reset flag*/))) {
     } else {
@@ -254,7 +211,6 @@ int ObSchemaGuardWrapper::get_obj_privs(const uint64_t obj_id,
         }
       }
     }
-  } else if (OB_FAIL(latest_schema_guard_.get_obj_privs(obj_id, obj_type, obj_privs))) {
   }
   return ret;
 }
@@ -264,60 +220,7 @@ int ObSchemaGuardWrapper::get_trigger_info(const uint64_t trigger_id,
 {
   int ret = OB_SUCCESS;
   if (OB_FAIL(check_inner_stat_())) {
-  } else if (is_local_guard_) {
-    if (OB_FAIL(local_schema_guard_.get_trigger_info( trigger_id, trigger_info))) {
-    }
-  } else if (OB_FAIL(latest_schema_guard_.get_trigger_info(trigger_id, trigger_info))) {
-  }
-  return ret;
-}
-
-int ObSchemaGuardWrapper::get_coded_index_name_info_mysql(common::ObIAllocator &allocator,
-                                                          const uint64_t database_id,
-                                                          const uint64_t data_table_id,
-                                                          const ObString &index_name,
-                                                          const bool is_built_in,
-                                                          ObIndexSchemaInfo &index_info)
-{
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(check_inner_stat_())) {
-  } else if (is_local_guard_) {
-    const ObTableSchema *data_table_schema = nullptr;
-    ObSchemaService *schema_service_impl = nullptr;
-    if (OB_FAIL(local_schema_guard_.get_table_schema( data_table_id, data_table_schema))) {
-    } else if (OB_ISNULL(data_table_schema)) {
-      // this interface don't care about whehter the data table is exist or not.
-    } else if (OB_ISNULL(schema_service_impl = schema_service_->get_schema_service())) {
-      ret = OB_ERR_UNEXPECTED;
-    } else {
-      ObSEArray<ObAuxTableMetaInfo, 16> simple_index_infos;
-      bool has_same_index_name = false;
-      if (OB_FAIL(data_table_schema->get_simple_index_infos(simple_index_infos))) {
-      }
-      for (int64_t i = 0; OB_SUCC(ret) && !has_same_index_name && i < simple_index_infos.count(); ++i) {
-        const ObTableSchema *index_table_schema = nullptr;
-        ObString tmp_coded_index_name;
-        if (OB_FAIL(local_schema_guard_.get_table_schema(
-                                                         simple_index_infos.at(i).table_id_,
-                                                         index_table_schema))) {
-        } else if (OB_ISNULL(index_table_schema)) {
-          ret = OB_ERR_UNEXPECTED;
-        } else {
-          if (schema_service_impl->schema_name_is_equal(index_name,
-                                                        index_table_schema->get_table_name(),
-                                                        true/*case_compare*/,
-                                                        true/*collation*/)) {
-            has_same_index_name = true;
-            if (OB_FAIL(ob_write_string(allocator, index_table_schema->get_table_name_str(), tmp_coded_index_name, true/*c_style*/))) {
-            } else if (OB_FAIL(index_info.init(tmp_coded_index_name, index_table_schema->get_table_id(),
-                                               index_table_schema->get_schema_version(), index_table_schema->get_index_type()))) {
-            }
-          }
-        }
-      }
-    }
-  } else if (OB_FAIL(latest_schema_guard_.get_coded_index_name_info_mysql(allocator, database_id, data_table_id,
-                                                                          index_name, false /*is built in index*/,index_info))) {
+  } else if (OB_FAIL(local_schema_guard_.get_trigger_info( trigger_id, trigger_info))) {
   }
   return ret;
 }
@@ -327,12 +230,7 @@ int ObSchemaGuardWrapper::get_sys_variable_schema(const ObSysVariableSchema *&sy
   int ret = OB_SUCCESS;
   sys_var_schema = nullptr;
   if (OB_FAIL(check_inner_stat_())) {
-  } else if (is_local_guard_) {
-    if (OB_FAIL(local_schema_guard_.get_sys_variable_schema( sys_var_schema))) {
-    }
-  } else {
-    if (OB_FAIL(latest_schema_guard_.get_sys_variable_schema(sys_var_schema))) {
-    }
+  } else if (OB_FAIL(local_schema_guard_.get_sys_variable_schema( sys_var_schema))) {
   }
     
   return ret;

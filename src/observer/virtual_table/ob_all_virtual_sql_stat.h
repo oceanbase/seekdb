@@ -134,7 +134,6 @@ private:
   };
   int fill_row(const sql::ObExecutedSqlStatRecord *sql_stat_record,
                common::ObNewRow *&row);
-  int get_server_ip_and_port();
 private:
   common::ObString ipstr_;
   int32_t port_;

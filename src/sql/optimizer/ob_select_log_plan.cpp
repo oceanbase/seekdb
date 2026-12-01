@@ -7036,32 +7036,6 @@ int ObSelectLogPlan::extract_window_function_partition_exprs(WinFuncOpHelper &wi
   return ret;
 }
 
-int ObSelectLogPlan::candi_allocate_late_materialization()
-{
-  int ret = OB_SUCCESS;
-  bool need_late_mat = false;
-  if (OB_FAIL(if_stmt_need_late_materialization(need_late_mat))) {
-  } else if (need_late_mat) {
-    OPT_TRACE_TITLE("start generate late materialization plan");
-    for (int64_t i = 0; OB_SUCC(ret) && i < candidates_.candidate_plans_.count(); ++i) {
-      bool need = false;
-      ObLogTableScan *index_scan = NULL;
-      CandidatePlan &plain_plan = candidates_.candidate_plans_.at(i);
-      double cost = 0.0;
-      OPT_TRACE("try to generate late materialization for plan:", plain_plan);
-      if (OB_FAIL(if_plan_need_late_materialization(plain_plan.plan_tree_,
-                                                    index_scan,
-                                                    cost,
-                                                    need))) {
-      } else if (need) {
-        plain_plan.plan_tree_->set_late_materialization(true);
-        plain_plan.plan_tree_->set_cost(cost);
-      }
-    }
-  }
-  return ret;
-}
-
 int ObSelectLogPlan::get_late_materialization_operator(ObLogicalOperator *top,
                                                        ObLogSort *&sort_op,
                                                        ObLogTableScan *&table_scan)

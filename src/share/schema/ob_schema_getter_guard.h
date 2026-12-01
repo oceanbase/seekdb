@@ -174,7 +174,6 @@ public:
 	int get_user_schemas_in_runtime(common::ObIArray<const ObUserInfo *> &user_schemas);
 	int get_database_schemas_in_runtime(common::ObIArray<const  ObDatabaseSchema *> &database_schemas);
 	int get_table_schemas_in_runtime(common::ObIArray<const ObTableSchema *> &table_schemas);
-  int get_view_schemas_in_runtime(common::ObIArray<const ObTableSchema *> &table_schemas);
 	int get_outline_infos_in_runtime(common::ObIArray<const ObOutlineInfo *> &outline_infos);
 	int get_routine_infos_in_runtime(common::ObIArray<const ObRoutineInfo *> &routine_infos);
 	int get_trigger_infos_in_runtime(common::ObIArray<const ObTriggerInfo *> &triger_infos);

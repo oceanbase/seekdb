@@ -133,22 +133,6 @@ int ObQueryTranslator::translate_select()
   return ret;
 }
 
-int ObQueryTranslator::translate_order(const OrderInfo *order_info)
-{
-  int ret = OB_SUCCESS;
-  if (order_info->order_item->alias_name.empty()) {
-    if (OB_FAIL(order_info->order_item->translate_expr(print_params_, buf_, buf_len_, pos_, ORDER_SCOPE))) {
-    }
-  } else {
-    PRINT_IDENT_WITH_QUOT(order_info->order_item->alias_name);
-  }
-  if (OB_FAIL(ret)) {
-  } else if (order_info->ascent == false) {
-    DATA_PRINTF(" DESC");
-  }
-  return ret;
-}
-
 int ObQueryTranslator::translate_order_by()
 {
   int ret = OB_SUCCESS;

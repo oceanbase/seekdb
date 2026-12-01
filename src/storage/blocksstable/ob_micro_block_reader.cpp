@@ -594,13 +594,7 @@ int ObMicroBlockReader::get_logical_row_cnt(
 
 int ObMicroBlockReader::get_row_count(int64_t &row_count)
 {
-  int ret = OB_SUCCESS;
-  if (IS_NOT_INIT) {
-    ret = OB_NOT_INIT;
-  } else {
-    row_count = header_->row_count_;
-  }
-  return ret;
+  return read_header_row_count(is_inited_, header_, row_count);
 }
 
 // notice, trans_version of ghost row is min(0)

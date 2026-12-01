@@ -19,7 +19,7 @@
 
 #include "share/ob_define.h"
 #include "share/schema/ob_pl_integer_type.h"
-#include "query/parser/ob_item_type.h"
+#include "query/engine/expr/ob_item_type.h"
 #include "rpc/obmysql/ob_mysql_util.h"
 #include "common/object/ob_object.h"
 #include "lib/container/ob_fast_array.h"
@@ -732,9 +732,6 @@ public:
                             uint64_t &package_id, uint64_t &var_idx);
   static int get_package_id(const sql::ObRawExpr *expr,
                             uint64_t& package_id, uint64_t *p_var_idx = NULL);
-  static bool has_same_collection_access(const sql::ObRawExpr *expr, const sql::ObObjAccessRawExpr *access_expr);
-  static int has_collection_access(const sql::ObRawExpr *expr, bool &collection_access);
-  static int datum_need_copy(const sql::ObRawExpr *into, const sql::ObRawExpr *value, AccessType &alloc_scop);
   static int64_t get_local_variable_idx(const common::ObIArray<ObObjAccessIdx> &access_idxs);
   static int64_t get_subprogram_idx(const common::ObIArray<ObObjAccessIdx> &access_idxs);
 
@@ -898,7 +895,6 @@ public:
   int get_found(bool &found, bool &isnull) const ;
   int get_notfound(bool &notfound, bool &isnull) const ;
   int get_rowcount(int64_t &rowcount, bool &isnull) const;
-  int get_rowid(ObString &rowid) const;
 
   ObString &get_sql_text() { return sql_text_; }
   char* get_sql_id() { return sql_id_; }

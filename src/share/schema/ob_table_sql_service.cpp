@@ -841,48 +841,6 @@ int ObTableSqlService::insert_single_constraint(ObISQLClient &sql_client,
   return ret;
 }
 
-int ObTableSqlService::revise_check_cst_column_info(
-    common::ObISQLClient &sql_client,
-    const ObTableSchema &table_schema,
-    const ObIArray<ObConstraint> &csts)
-{
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(check_ddl_allowed(table_schema))) {
-  } else if (0 == csts.count()) {
-    ret = OB_ERR_UNEXPECTED;
-  } else {
-    ObDMLSqlSplicer dml;
-    int64_t affected_rows = 0;
-    
-    
-    ObDMLExecHelper exec(sql_client);
-    for (int64_t i = 0; OB_SUCC(ret) && i < csts.count(); ++i) {
-      dml.reset();
-      for (ObConstraint::const_cst_col_iterator iter = csts.at(i).cst_col_begin();
-           OB_SUCC(ret) && (iter != csts.at(i).cst_col_end());
-           ++iter) {
-        dml.reset();
-        if (OB_FAIL(gen_constraint_column_dml(csts.at(i), *iter, dml))) {
-        } else if (OB_FAIL(exec.exec_insert(
-            OB_ALL_CONSTRAINT_COLUMN_TNAME, dml, affected_rows))) {
-        } else if (!is_single_row(affected_rows)) {
-          ret = OB_ERR_UNEXPECTED;
-        }
-        if (OB_SUCC(ret)) {
-          const int64_t is_deleted = 0;
-          if (OB_FAIL(dml.add_column("is_deleted", is_deleted))) {
-          } else if (OB_FAIL(exec.exec_insert(
-              OB_ALL_CONSTRAINT_COLUMN_HISTORY_TNAME, dml, affected_rows))) {
-          } else if (!is_single_row(affected_rows)) {
-            ret = OB_ERR_UNEXPECTED;
-          }
-        }
-      }
-    }
-  }
-  return ret;
-}
-
 int ObTableSqlService::insert_single_column(
     ObISQLClient &sql_client,
     const ObTableSchema &new_table_schema,
@@ -1170,20 +1128,6 @@ int ObTableSqlService::add_columns_for_not_core(ObISQLClient &sql_client,
   } else if (OB_FAIL(exec_dml(sql_client, OB_ALL_COLUMN_TNAME, dml, column_count))) {
   } else if (OB_FAIL(dml.set_default_columns("is_deleted", "0"))) {
   } else if (OB_FAIL(exec_dml(sql_client, OB_ALL_COLUMN_HISTORY_TNAME, dml, column_count))) {
-  }
-  return ret;
-}
-
-int ObTableSqlService::add_constraints(ObISQLClient &sql_client,
-                                       const ObTableSchema &table)
-{
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(check_ddl_allowed(table))) {
-  } else if (is_core_table(table.get_table_id())) {
-    // ignore
-  } else if (table.get_constraint_count() > 0) {
-    if (OB_FAIL(add_constraints_for_not_core(sql_client, table))) {
-    }
   }
   return ret;
 }
@@ -2101,8 +2045,6 @@ int ObTableSqlService::batch_create_table(ObIArray<ObTableSchema> &tables,
   int ret = OB_SUCCESS;
   common::ObTimeGuard time_guard("batch_create_table", 10_ms);
   int64_t start_usec = ObTimeUtility::current_time();
-  int64_t end_usec = 0;
-  int64_t cost_usec = 0;
   if (tables.empty()) {
   } else {
     ObDMLSqlSplicer ddl_operation_dml;
@@ -3469,26 +3411,6 @@ int ObTableSqlService::add_inc_part_info(ObISQLClient &sql_client,
   return ret;
 }
 
-int ObTableSqlService::update_part_info(ObISQLClient &sql_client,
-                                        const ObTableSchema &ori_table,
-                                        const ObTableSchema &upd_table,
-                                        const int64_t schema_version)
-{
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(check_ddl_allowed(ori_table))) {
-  } else if (is_inner_table(ori_table.get_table_id())) {
-    ret = OB_INVALID_ARGUMENT;
-  } else {
-    const ObPartitionSchema *ori_table_schema = &ori_table;
-    const ObPartitionSchema *upd_table_schema = &upd_table;
-    ObUpdatePartHelper part_helper(ori_table_schema, upd_table_schema,
-                                   schema_version, sql_client);
-    if (OB_FAIL(part_helper.update_partition_info())) {
-    }
-  }
-  return ret;
-}
-
 /*
  * add subpartition in non-template secondary partition table
  * [@input]:
@@ -4049,9 +3971,6 @@ int ObTableSqlService::check_table_options(const ObTableSchema &table)
   return ret;
 }
 
-// this interface is used by parallel table option updates.
-// since parallel ddl have to allocate schema version previously
-// any modification of this interface should think the times of generate schema version carefully
 int ObTableSqlService::only_update_table_options(ObISQLClient &sql_client,
                                                  ObTableSchema &new_table_schema,
                                                  share::schema::ObSchemaOperationType operation_type,

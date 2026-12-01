@@ -22,35 +22,6 @@
 
 namespace oceanbase {
 namespace common {
-namespace serialization {
-
-inline int64_t encoded_length(sql::serializable_function func)
-{
-  return encoded_length(reinterpret_cast<uint64_t>(func));
-}
-
-inline int encode(char *buf, const int64_t buf_len, int64_t &pos,
-                  sql::serializable_function func)
-{
-  return encode(buf, buf_len, pos, reinterpret_cast<uint64_t>(func));
-}
-
-inline int decode(const char *buf, const int64_t data_len, int64_t &pos,
-                  sql::serializable_function &func)
-{
-  int ret = OB_SUCCESS;
-  uint64_t ptr = 0;
-  ret = decode(buf, data_len, pos, ptr);
-  if (OB_SUCC(ret)) {
-    func = reinterpret_cast<sql::serializable_function>(ptr);
-  }
-  return ret;
-}
-
-} // end namespace serialization
-} // end namespace common
-
-namespace common {
 
 ObDatumCmpFuncType NULLSAFE_TYPE_CMP_FUNCS[ObMaxType][ObMaxType][2];
 

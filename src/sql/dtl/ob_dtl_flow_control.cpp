@@ -368,16 +368,6 @@ int ObDtlFlowControl::drain_all_channels()
   return ret;
 }
 
-// If run successfully, then both total_cnt_ total_memory_size_ are zero
-int ObDtlFlowControl::final_check()
-{
-  int ret = OB_SUCCESS;
-  if (0 != total_buffer_cnt_ || 0 != total_memory_size_) {
-    ret = OB_ERR_UNEXPECTED;
-  }
-  return ret;
-}
-
 int ObDtlFlowControl::set_drain(ObDtlBasicChannel *channel)
 {
   int ret = OB_SUCCESS;

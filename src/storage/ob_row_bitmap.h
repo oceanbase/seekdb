@@ -55,7 +55,6 @@ public:
     return bitmap_.test(row_idx - start_row_id_);
   }
   bool is_all_true() const { return bitmap_.is_all_true(); }
-  int get_next_valid_row(const int64_t row_id, int64_t &next_row_id) const;
   int bit_and(const common::ObBitmap &right);
 
   TO_STRING_KV(K_(start_row_id), K_(bitmap));

@@ -19,6 +19,7 @@
 #include "lib/allocator/page_arena.h"
 #include "lib/container/ob_array.h"
 #include "sql/engine/basic/ob_chunk_datum_store.h"
+#include "sql/engine/ob_sql_workarea_allocator.h"
 
 namespace oceanbase
 {
@@ -27,7 +28,7 @@ namespace sql
 
 // Query-local hard cap shared by binding rows, path states and expansion
 // buffers. PageArena and ObArray allocate through this object, so a request
-// that would cross the no-spill budget is rejected before tenant allocation.
+// that would cross the no-spill budget cannot retain an allocation.
 class GraphWorkAreaAllocator final : public common::ObIAllocator
 {
 public:
@@ -44,14 +45,10 @@ public:
   void clear_limit_exceeded() { limit_exceeded_ = false; }
 
 private:
-  common::ObMalloc base_allocator_{};
-  common::MemoryUsageTracker tracker_{};
-  // TrackedAllocator owns a copy and supplies it to the base allocator.
-  common::TrackedAllocator tracked_allocator_{
-      base_allocator_, &tracker_,
-      lib::ObMemAttr("GraphFeedback", common::ObCtxIds::WORK_AREA)};
+  common::MemoryContextMalloc allocator_{
+      lib::ObMemAttr("GraphFeedback", common::ObCtxIds::WORK_AREA),
+      &get_workarea_backing_allocator()};
   int64_t memory_limit_{0};
-  int64_t allocation_count_{0};
   bool limit_exceeded_{false};
 
   DISALLOW_COPY_AND_ASSIGN(GraphWorkAreaAllocator);

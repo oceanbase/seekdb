@@ -200,17 +200,6 @@ void ObMemtableCtx::dec_ref()
   (void)ATOMIC_AAF(&ref_, -1);
 }
 
-void ObMemtableCtx::wait_pending_write()
-{
-  ATOMIC_STORE(&is_master_, false);
-  WRLockGuard wrguard(rwlock_);
-}
-
-void ObMemtableCtx::wait_write_end()
-{
-  WRLockGuard wrguard(rwlock_);
-}
-
 SCN ObMemtableCtx::get_tx_end_scn() const
 {
   return ctx_->get_tx_end_log_ts();
@@ -488,7 +477,6 @@ int ObMemtableCtx::do_trans_end(
     const int end_code)
 {
   int ret = OB_SUCCESS;
-  int tmp_ret = OB_SUCCESS;
   WRLockGuard wrguard(rwlock_);
   if (OB_SUCCESS == ATOMIC_LOAD(&end_code_)) {
     ATOMIC_STORE(&end_code_, end_code);
@@ -1160,15 +1148,6 @@ int ObMemtableCtx::add_priority_record(
   return ret;
 }
 
-int ObMemtableCtx::get_prio_op_array(
-    transaction::tablelock::ObTableLockPrioOpArray &prio_op_array)
-{
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(lock_mem_ctx_.get_priority_array(prio_op_array))) {
-  }
-  return ret;
-}
-
 int ObMemtableCtx::remove_priority_record(const tablelock::ObTableLockOp &lock_op)
 {
   int ret = OB_SUCCESS;
@@ -1177,29 +1156,6 @@ int ObMemtableCtx::remove_priority_record(const tablelock::ObTableLockOp &lock_o
     TRANS_LOG(WARN, "invalid argument", K(ret), K(lock_op));
   } else {
     lock_mem_ctx_.remove_priority_record(lock_op);
-  }
-  return ret;
-}
-
-int ObMemtableCtx::prepare_prio_op_list(
-    const transaction::tablelock::ObTableLockPrioOpArray &prio_op_array)
-{
-  int ret = OB_SUCCESS;
-  ObMemCtxLockPrioOpLinkNode *prio_op_node = NULL;
-  // step 1, remove expired priority list
-  if (OB_FAIL(lock_mem_ctx_.clear_priority_list())) {
-  }
-  // step 2, install priority array
-  if (OB_FAIL(ret)) {
-    // do nothing
-  } else {
-    for (int64_t i = 0; OB_SUCC(ret) && i < prio_op_array.count(); i++) {
-      prio_op_node = NULL;
-      const ObTableLockPrioArg arg(prio_op_array.at(i).priority_);
-      if (OB_FAIL(lock_mem_ctx_.prepare_priority_task(arg, prio_op_array.at(i).lock_op_,
-              prio_op_node))) {
-      }
-    }
   }
   return ret;
 }

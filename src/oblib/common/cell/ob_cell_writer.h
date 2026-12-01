@@ -90,7 +90,6 @@ public:
   int append(uint64_t column_id, const ObObj &obj, ObObj *clone_obj = NULL);
   int append(const ObObj &obj);
   int extend_buf(char *buf, int64_t size);
-  int revert_buf(char *buf, int64_t size);
   void reuse() { pos_ = 0; last_append_pos_ = 0; cell_cnt_ = 0; }
   void set_store_type(const ObCompactStoreType store_type) { store_type_ = store_type; }
   int row_finish();

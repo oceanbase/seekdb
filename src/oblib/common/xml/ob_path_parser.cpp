@@ -42,17 +42,6 @@ bool ObPathParserUtil::is_xpath_ident_terminator(const char ch) {
   return ret_bool;
 }
 
-//use for xmltable transfrom xpath special in resolve
-bool ObPathParserUtil::is_xpath_transform_terminator(const char ch) {
-  int ret_bool = false;
-  if (ObXPathUtil::is_whitespace(ch) 
-      || ch == ObPathItem::SLASH
-      || ch == ObPathItem::BEGIN_ARRAY) {
-    ret_bool = true;
-  }
-  return ret_bool;
-}
-
 bool ObPathParserUtil::is_boolean_ans(ObFilterType type)
 {
   bool ret_bool = false;
@@ -958,7 +947,6 @@ int ObPathParser::parse_primary_expr_node(ObPathArgType patharg_type)
   INIT_SUCC(ret);
   ObXPathUtil::skip_whitespace(expression_, index_);
   // Remember index + n
-  bool is_cmp = false;
   if (index_ < len_) {
     if (expression_[index_] == ObPathItem::DOLLAR) {
       ret = OB_ERR_WRONG_VALUE_FOR_VAR;

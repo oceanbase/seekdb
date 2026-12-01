@@ -21,7 +21,6 @@
 #include "share/ob_local_ddl_serial_call.h"
 #include "share/schema/ob_multi_version_schema_service.h"
 #include "share/ob_ddl_error_message_table_operator.h"
-#include "rootserver/ddl_task/ob_sys_ddl_util.h" // for ObSysDDLSchedulerUtil
 #include "rootserver/ob_local_management_service.h"
 
 using namespace oceanbase::rootserver;
@@ -111,12 +110,7 @@ bool ObDropLobTask::is_valid() const
 
 int ObDropLobTask::prepare(const ObDDLTaskStatus new_status)
 {
-  int ret = OB_SUCCESS;
-  if (OB_UNLIKELY(!is_inited_)) {
-    ret = OB_NOT_INIT;
-  } else if (OB_FAIL(switch_status(new_status, true, ret))) {
-  }
-  return ret;
+  return switch_status_if_inited(new_status);
 }
 
 int ObDropLobTask::drop_lob_impl()
@@ -185,14 +179,8 @@ int ObDropLobTask::cleanup_impl()
   } else if (OB_FAIL(report_error_code(unused_str))) {
   } else if (OB_ISNULL(GCTX.sql_proxy_)) {
     ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(ObDDLTaskRecordOperator::delete_record(*GCTX.sql_proxy_, task_id_))) {
   } else {
-    need_retry_ = false;      // clean succ, stop the task
-  }
-
-  if (OB_SUCC(ret) && parent_task_id_ > 0) {
-    const ObDDLTaskID parent_task_id(parent_task_id_);
-    ObSysDDLSchedulerUtil::on_ddl_task_finish(parent_task_id, get_task_key(), ret_code_, trace_id_);
+    ret = finish_index_cleanup();
   }
   LOG_INFO("clean task finished", KR(ret), K(*this));
   return ret;
@@ -242,7 +230,6 @@ int ObDropLobTask::check_switch_succ_()
   int ret = OB_SUCCESS;
   ObSchemaGetterGuard schema_guard;
   const ObTableSchema *data_table_schema_ptr = nullptr;
-  bool is_index_exist = false;
   if (OB_UNLIKELY(!is_inited_)) {
     ret = OB_NOT_INIT;
   } else if (OB_ISNULL(local_management_service_)) {

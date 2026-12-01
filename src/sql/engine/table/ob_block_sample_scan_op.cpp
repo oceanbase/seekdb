@@ -25,34 +25,7 @@ using namespace sql;
 
 int ObBlockSampleScanOp::inner_open()
 {
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(ObTableScanOp::inner_open())) {
-  } else if (MY_SPEC.use_dist_das()) {
-    ret = OB_NOT_SUPPORTED;
-    LOG_USER_ERROR(OB_NOT_SUPPORTED, "Block Sample Scan with dist DAS");
-  } else {
-    need_sample_ = !MY_SPEC.get_sample_info().is_no_sample();
-    tsc_rtdef_.scan_rtdef_.sample_info_ = need_sample_ ? &(MY_SPEC.get_sample_info()) : nullptr;
-  }
-  return ret;
-}
-
-int ObBlockSampleScanOp::inner_get_next_row()
-{
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(ObTableScanOp::inner_get_next_row())) {
-    if (OB_ITER_END != ret) {
-    }
-  }
-  return ret;
-}
-
-int ObBlockSampleScanOp::inner_get_next_batch(const int64_t max_row_cnt)
-{
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(ObTableScanOp::inner_get_next_batch(max_row_cnt))) {
-  }
-  return ret;
+  return open_block_sample_scan(MY_SPEC.get_sample_info());
 }
 
 OB_SERIALIZE_MEMBER((ObBlockSampleScanSpec, ObTableScanSpec), sample_info_);

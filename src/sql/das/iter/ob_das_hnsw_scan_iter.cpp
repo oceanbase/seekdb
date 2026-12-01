@@ -1624,28 +1624,6 @@ int ObDASHNSWScanIter::build_extra_info_rowkey(const ObRowkey &rowkey, ObRowkey 
   return ret;
 }
 
-int ObDASHNSWScanIter::build_extra_info_range(const ObNewRange &range, const ObNewRange *&const_extra_range)
-{
-  int ret = OB_SUCCESS;
-  ObNewRange *extra_range = nullptr;
-  void *buf = nullptr;
-  if (extra_column_count_ <= 1) {
-    const_extra_range = &range;
-  } else if (OB_ISNULL(buf = mem_context_->get_arena_allocator().alloc(sizeof(ObNewRange)))) {
-    ret = OB_ALLOCATE_MEMORY_FAILED;
-  } else if (OB_FALSE_IT(extra_range = new (buf) ObNewRange())) {
-  } else if (OB_FALSE_IT(*extra_range = range)) {
-  } else if (OB_FAIL(build_extra_info_rowkey(range.start_key_, extra_range->start_key_))) {
-  } else if (OB_FAIL(build_extra_info_rowkey(range.end_key_, extra_range->end_key_))) {
-  } else {
-    const_extra_range = extra_range;
-  }
-  LOG_TRACE("build extra info range", K(range.start_key_), K(range.end_key_),
-  KPC(range.start_key_.get_obj_ptr()), KPC(range.end_key_.get_obj_ptr()));
-
-  return ret;
-}
-
 int ObDASHNSWScanIter::init_pre_filter(ObPluginVectorIndexAdaptor *adaptor, ObVectorQueryAdaptorResultContext *ada_ctx)
 {
   int ret = OB_SUCCESS;

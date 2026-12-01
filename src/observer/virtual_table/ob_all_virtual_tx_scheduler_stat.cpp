@@ -131,14 +131,14 @@ int ObGVTxSchedulerStat::inner_get_next_row(common::ObNewRow *&row)
           cur_row_.cells_[i].set_int(tx_scheduler_stat.flag_);
           break;
         case ACTIVE_TS:
-          if (is_valid_timestamp_(tx_scheduler_stat.active_ts_)) {
+          if (is_valid_tx_timestamp(tx_scheduler_stat.active_ts_)) {
             cur_row_.cells_[i].set_timestamp(tx_scheduler_stat.active_ts_);
           } else {
             cur_row_.cells_[i].reset();
           }
           break;
         case EXPIRE_TS:
-          if (is_valid_timestamp_(tx_scheduler_stat.expire_ts_)) {
+          if (is_valid_tx_timestamp(tx_scheduler_stat.expire_ts_)) {
             cur_row_.cells_[i].set_timestamp(tx_scheduler_stat.expire_ts_);
           } else {
             cur_row_.cells_[i].reset();
@@ -188,14 +188,6 @@ int ObGVTxSchedulerStat::inner_get_next_row(common::ObNewRow *&row)
   return ret;
 }
 
-bool ObGVTxSchedulerStat::is_valid_timestamp_(const int64_t timestamp) const
-{
-  bool ret_bool = true;
-  if (INT64_MAX == timestamp || 0 > timestamp) {
-    ret_bool = false;
-  }
-  return ret_bool;
-}
 
 }
 }

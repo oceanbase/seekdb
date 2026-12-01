@@ -231,9 +231,7 @@ bool ObDetectorUserReportInfo::is_valid() const
 {
   return !(module_name_.empty() ||
            resource_visitor_.empty() ||
-           required_resource_.empty() ||
-           extra_columns_names_.error() ||
-           extra_columns_values_.error());
+           required_resource_.empty());
 }
 
 const ObString &ObDetectorUserReportInfo::get_module_name() const

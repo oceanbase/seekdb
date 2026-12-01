@@ -1870,10 +1870,6 @@ void ObDagWorker::run1()
         }
         ObCurTraceId::set(dag_id);
         lib::set_thread_name(dag->get_dag_type_str(dag->get_type()));
-#ifdef ERRSIM
-        const ObErrsimModuleType type(dag->get_module_type());
-        THIS_WORKER.set_module_type(type);
-#endif
         if (is_compaction_dag(dag->get_type())) {
           THIS_WORKER.set_log_reduction_mode(LogReductionMode::REFINED);
         } else {
@@ -2048,20 +2044,6 @@ int ObDagPrioScheduler::move_dag_to_list_(
     } else {
       dag.set_list_idx(to_list_index);
     }
-  }
-  return ret;
-}
-
-int ObDagPrioScheduler::get_stored_dag_(ObIDag &dag, ObIDag *&stored_dag)
-{
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(dag_map_.get_refactored(&dag, stored_dag))) {
-  } else if (OB_ISNULL(stored_dag)) {
-    ret = OB_ERR_UNEXPECTED;
-    COMMON_LOG(WARN, "stored_dag is unexpected null", K(ret), KP(stored_dag));
-  } else if (stored_dag->get_priority() != dag.get_priority()) {
-    ret = OB_ERR_UNEXPECTED;
-    COMMON_LOG(WARN, "unexpected priority value", K(ret), K(stored_dag->get_priority()), K(dag.get_priority()));
   }
   return ret;
 }
@@ -2965,11 +2947,7 @@ int ObDagPrioScheduler::diagnose_compaction_dags()
 {
   int ret = OB_SUCCESS;
   int tmp_ret = OB_SUCCESS;
-#ifdef ERRSIM
-  const int64_t task_may_hang_interval = 30 * 1000L * 1000L; // 30s
-#else
   const int64_t task_may_hang_interval = TASK_MAY_HANG_INTERVAL;
-#endif
 
   if (is_compaction_dag_prio()) {
     ObMutexGuard guard(prio_lock_);
@@ -3036,12 +3014,6 @@ int ObDagPrioScheduler::deal_with_finish_task(
       if (OB_FAIL(deal_with_fail_dag_(*dag, task, error_code, retry_flag))) {
       }
     }
-#ifdef ERRSIM
-    if (OB_SUCC(ret) && OB_UNLIKELY(EN_FINISH_DAG_FAILURE)) {
-      ret = EN_FINISH_DAG_FAILURE;
-      FLOG_INFO("ERRSIM EN_FINISH_DAG_FAILURE", KR(ret));
-    }
-#endif
     bool finish_task_flag = true;
     if (OB_FAIL(ret)) {
       dag->simply_set_stop(ret);
@@ -3070,7 +3042,6 @@ int ObDagPrioScheduler::cancel_dag(const ObIDag &dag, const bool force_cancel)
 {
   int ret = OB_SUCCESS;
   int hash_ret = OB_SUCCESS;
-  bool free_flag = false;
   ObIDag *cur_dag = nullptr;
   {
     ObMutexGuard guard(prio_lock_);
@@ -3528,11 +3499,6 @@ int ObDagNetScheduler::loop_blocking_dag_net_list()
   if (OB_ISNULL(scheduler_)) {
     ret = OB_ERR_UNEXPECTED;
     COMMON_LOG(WARN, "scheduler is null", KP(scheduler_));
-#ifdef ERRSIM
-  } else if (EN_SKIP_LOOP_BLOCKING_DAG != OB_SUCCESS) {
-    ret = EN_SKIP_LOOP_BLOCKING_DAG;
-    COMMON_LOG(WARN, "[ERRSIM] skip loop blocking dag net list", K(ret));
-#endif
   } else {
     ObMutexGuard guard(dag_net_map_lock_);
     ObIDagNet *head = dag_net_list_[BLOCKING_DAG_NET_LIST].get_header();
@@ -4193,12 +4159,6 @@ int ObDagScheduler::get_min_end_scn_from_major_dag(SCN &min_end_scn)
   } else if (OB_FAIL(prio_sche_[ObDagPrio::DAG_PRIO_COMPACTION_LOW].get_min_end_scn_from_major_dag(min_end_scn_from_dag))) {
   } else {
     min_end_scn = std::min(min_end_scn_from_dag, min_end_scn_from_dag_net);
-#ifdef ERRSIM
-    if (!min_end_scn.is_max()) {
-      SERVER_EVENT_SYNC_ADD("merge_errsim", "get_min_end_scn",
-                            "min_end_scn", min_end_scn.get_val_for_tx());
-    }
-#endif
   }
   return ret;
 }
@@ -4344,21 +4304,6 @@ int64_t ObReclaimUtil::compute_expected_reclaim_worker_cnt(
     total_periodic_running_worker_cnt_ = total_periodic_running_worker_cnt_ + total_running_task_cnt;
     ++check_worker_loop_times_;
     bool is_always_triggered = false;
-#ifdef ERRSIM
-  #define ADAPTIVE_RECLAIM_ERRSIM(tracepoint)                 \
-    int ret = OB_SUCCESS;                                     \
-    do {                                                      \
-      if (OB_SUCC(ret)) {                                     \
-        ret = OB_E((EventTable::tracepoint)) OB_SUCCESS;      \
-        if (OB_FAIL(ret)) {                                   \
-          ret = OB_SUCCESS;                                   \
-          is_always_triggered = true;                         \
-        }                                                     \
-      }                                                       \
-    } while(0);
-  ADAPTIVE_RECLAIM_ERRSIM(EN_FAST_RECLAIM_THREAD);
-  #undef ADAPTIVE_RECLAIM_ERRSIM
-#endif
     if (REACH_THREAD_TIME_INTERVAL(CHECK_USING_WOKRER_INTERVAL) || is_always_triggered) {
       const int64_t avg_periodic_running_worker_cnt = total_periodic_running_worker_cnt_ / check_worker_loop_times_;
       if (total_running_task_cnt < avg_periodic_running_worker_cnt) {
@@ -4445,12 +4390,6 @@ bool ObDagScheduler::try_switch(ObDagWorker &worker)
 bool ObDagScheduler::dag_count_overflow(const ObDagType::ObDagTypeEnum type)
 {
   return get_dag_count(type) >= get_dag_limit(OB_DAG_TYPES[type].init_dag_prio_);
-}
-
-int64_t ObDagScheduler::allowed_schedule_dag_count(const ObDagType::ObDagTypeEnum type)
-{
-  int64_t count = get_dag_limit(OB_DAG_TYPES[type].init_dag_prio_) - get_dag_count(type);
-  return count < 0 ? 0 : count;
 }
 
 int64_t ObDagScheduler::get_dag_count(const ObDagType::ObDagTypeEnum type)

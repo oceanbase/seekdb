@@ -19,6 +19,7 @@
 #include "common/mysqlclient/ob_isql_client.h"
 #include "common/mysqlclient/ob_mysql_proxy.h"
 #include "common/mysqlclient/ob_mysql_result.h"
+#include "common/mysqlclient/ob_mysql_transaction.h"
 #include "share/schema/ob_column_schema.h"
 #include "share/ob_dml_sql_splicer.h"
 #include "share/inner_table/ob_inner_table_schema.h"
@@ -54,6 +55,55 @@ int execute_graph_write(ObISQLClient &client, const ObSqlString &sql)
   } else if (affected != 1) {
     ret = OB_ERR_UNEXPECTED;
     LOG_WARN("unexpected graph catalog write count", K(ret), K(affected));
+  }
+  return ret;
+}
+
+int check_graph_table_definition(const GraphSchema &graph,
+                                 const ObTableSchema &original,
+                                 const ObTableSchema &replacement,
+                                 uint64_t deleted_column,
+                                 const ObColumnSchemaV2 *changed_column,
+                                 bool &breaks_mapping)
+{
+  int ret = OB_SUCCESS;
+  breaks_mapping = original.get_database_id() != replacement.get_database_id()
+      || original.get_table_name_str() != replacement.get_table_name_str()
+      || replacement.is_in_recyclebin()
+      || graph.references_column(original.get_table_id(), deleted_column);
+  for (int64_t j = 0; OB_SUCC(ret) && !breaks_mapping
+       && j < graph.get_elements().count(); ++j) {
+    const GraphElement &element = graph.get_elements().at(j);
+    if (element.table_id_ == original.get_table_id()) {
+      breaks_mapping = replacement.get_rowkey_info().get_size() != element.key_count_;
+      for (int64_t k = 0; OB_SUCC(ret) && !breaks_mapping && k < element.key_count_; ++k) {
+        uint64_t key = OB_INVALID_ID;
+        if (OB_FAIL(replacement.get_rowkey_info().get_column_id(k, key))) {
+        } else { breaks_mapping = key != element.key_columns_[k]; }
+      }
+    }
+  }
+  for (ObTableSchema::const_column_iterator column = original.column_begin();
+       OB_SUCC(ret) && !breaks_mapping && column != original.column_end(); ++column) {
+    if (*column != nullptr && graph.references_column(original.get_table_id(), (*column)->get_column_id())) {
+      const ObColumnSchemaV2 *next = changed_column != nullptr
+          && changed_column->get_column_id() == (*column)->get_column_id()
+          ? changed_column : replacement.get_column_schema((*column)->get_column_id());
+      breaks_mapping = next == nullptr || next->get_column_name_str() != (*column)->get_column_name_str()
+          || next->get_meta_type() != (*column)->get_meta_type()
+          || next->get_accuracy() != (*column)->get_accuracy()
+          || next->is_nullable() != (*column)->is_nullable()
+          || next->get_rowkey_position() != (*column)->get_rowkey_position()
+          || next->is_generated_column() != (*column)->is_generated_column();
+      if (!breaks_mapping) {
+        const ObIArray<ObString> &old_values = (*column)->get_extended_type_info();
+        const ObIArray<ObString> &new_values = next->get_extended_type_info();
+        breaks_mapping = old_values.count() != new_values.count();
+        for (int64_t k = 0; !breaks_mapping && k < old_values.count(); ++k) {
+          breaks_mapping = old_values.at(k) != new_values.at(k);
+        }
+      }
+    }
   }
   return ret;
 }
@@ -120,50 +170,71 @@ int GraphSqlService::check_table_ddl(ObISQLClient &client, const ObTableSchema &
     for (int64_t i = 0; OB_SUCC(ret) && i < graphs.count(); ++i) {
       const GraphSchema &graph = graphs.at(i);
       if (graph.references_table(original.get_table_id())) {
-        bool breaks_mapping = replacement == nullptr;
-        if (replacement != nullptr) {
-          breaks_mapping = original.get_table_id() != replacement->get_table_id()
-              || original.get_database_id() != replacement->get_database_id()
-              || original.get_table_name_str() != replacement->get_table_name_str()
-              || replacement->is_in_recyclebin()
-              || graph.references_column(original.get_table_id(), deleted_column);
-          for (int64_t j = 0; !breaks_mapping && j < graph.get_elements().count(); ++j) {
-            const GraphElement &element = graph.get_elements().at(j);
-            if (element.table_id_ == original.get_table_id()) {
-              breaks_mapping = replacement->get_rowkey_info().get_size() != element.key_count_;
-              for (int64_t k = 0; OB_SUCC(ret) && !breaks_mapping && k < element.key_count_; ++k) {
-                uint64_t key = OB_INVALID_ID;
-                if (OB_FAIL(replacement->get_rowkey_info().get_column_id(k, key))) {
-                } else { breaks_mapping = key != element.key_columns_[k]; }
-              }
-            }
-          }
-          for (ObTableSchema::const_column_iterator column = original.column_begin();
-               !breaks_mapping && column != original.column_end(); ++column) {
-            if (*column != nullptr && graph.references_column(original.get_table_id(), (*column)->get_column_id())) {
-              const ObColumnSchemaV2 *next = changed_column != nullptr
-                  && changed_column->get_column_id() == (*column)->get_column_id()
-                  ? changed_column : replacement->get_column_schema((*column)->get_column_id());
-              breaks_mapping = next == nullptr || next->get_column_name_str() != (*column)->get_column_name_str()
-                  || next->get_meta_type() != (*column)->get_meta_type()
-                  || next->get_accuracy() != (*column)->get_accuracy()
-                  || next->is_nullable() != (*column)->is_nullable()
-                  || next->get_rowkey_position() != (*column)->get_rowkey_position()
-                  || next->is_generated_column() != (*column)->is_generated_column();
-              if (!breaks_mapping) {
-                const ObIArray<ObString> &old_values = (*column)->get_extended_type_info();
-                const ObIArray<ObString> &new_values = next->get_extended_type_info();
-                breaks_mapping = old_values.count() != new_values.count();
-                for (int64_t k = 0; !breaks_mapping && k < old_values.count(); ++k) {
-                  breaks_mapping = old_values.at(k) != new_values.at(k);
-                }
-              }
-            }
-          }
+        bool breaks_mapping = replacement == nullptr
+            || original.get_table_id() != replacement->get_table_id();
+        if (!breaks_mapping) {
+          ret = check_graph_table_definition(graph, original, *replacement,
+                                             deleted_column, changed_column,
+                                             breaks_mapping);
         }
         if (OB_SUCC(ret) && breaks_mapping) {
           ret = OB_NOT_SUPPORTED;
           LOG_USER_ERROR(OB_NOT_SUPPORTED, "DDL that changes a property graph's mapped table, column or primary key; drop the graph first");
+        }
+      }
+    }
+  }
+  return ret;
+}
+
+int GraphSqlService::rebind_truncated_table(ObMySQLTransaction &transaction,
+                                           const ObTableSchema &original,
+                                           const ObTableSchema &replacement,
+                                           const ObString &ddl)
+{
+  int ret = OB_SUCCESS;
+  ObSEArray<GraphSchema, 4> graphs;
+  if (!transaction.is_started()
+      || original.get_table_id() == replacement.get_table_id()
+      || replacement.get_table_id() == OB_INVALID_ID) {
+    ret = OB_INVALID_ARGUMENT;
+  } else if (OB_FAIL(load_database_graphs(original.get_database_id(), transaction, graphs))) {
+  }
+  for (int64_t i = 0; OB_SUCC(ret) && i < graphs.count(); ++i) {
+    const GraphSchema &original_graph = graphs.at(i);
+    if (original_graph.references_table(original.get_table_id())) {
+      bool breaks_mapping = false;
+      GraphSchema graph;
+      ObSEArray<GraphElement, 8> elements;
+      int64_t version = OB_INVALID_VERSION;
+      ObDMLSqlSplicer columns;
+      ObSqlString sql;
+      if (OB_FAIL(check_graph_table_definition(original_graph, original, replacement,
+                                               OB_INVALID_ID, nullptr,
+                                               breaks_mapping))) {
+      } else if (breaks_mapping) {
+        ret = OB_NOT_SUPPORTED;
+        LOG_USER_ERROR(OB_NOT_SUPPORTED, "TRUNCATE that changes a property graph's mapped column or primary key");
+      } else if (OB_FAIL(graph.assign(original_graph))) {
+      } else if (OB_FAIL(elements.assign(original_graph.get_elements()))) {
+      } else {
+        for (int64_t j = 0; j < elements.count(); ++j) {
+          if (elements.at(j).table_id_ == original.get_table_id()) {
+            elements.at(j).table_id_ = replacement.get_table_id();
+          }
+        }
+        if (OB_FAIL(graph.set_elements(elements))) {
+        } else if (OB_FAIL(schema_service_.gen_new_schema_version(
+                       original_graph.get_schema_version(), version))) {
+        } else {
+          graph.set_schema_version(version);
+          if (OB_FAIL(fill_graph_columns(graph, columns))) {
+          } else if (OB_FAIL(columns.splice_update_sql(OB_ALL_PROPERTY_GRAPH_TNAME, sql))) {
+          } else if (OB_FAIL(execute_graph_write(transaction, sql))) {
+          } else if (OB_FAIL(write_history(graph, version, false, transaction))) {
+          } else if (OB_FAIL(log_graph_operation(graph, version, OB_DDL_ALTER_PROPERTY_GRAPH,
+                                                 ddl, transaction))) {
+          }
         }
       }
     }
@@ -183,7 +254,8 @@ int GraphSqlService::create_graph(const GraphSchema &schema, const ObString &ddl
   } else if (OB_FAIL(columns.splice_insert_sql(OB_ALL_PROPERTY_GRAPH_TNAME, sql))) {
   } else if (OB_FAIL(execute_graph_write(client, sql))) {
   } else if (OB_FAIL(write_history(schema, schema.get_schema_version(), false, client))) {
-  } else if (OB_FAIL(log_graph_operation(schema, schema.get_schema_version(), false, ddl, client))) {
+  } else if (OB_FAIL(log_graph_operation(schema, schema.get_schema_version(),
+                                         OB_DDL_CREATE_PROPERTY_GRAPH, ddl, client))) {
   }
   return ret;
 }
@@ -200,7 +272,8 @@ int GraphSqlService::drop_graph(const GraphSchema &schema, int64_t version,
   } else if (OB_FAIL(columns.splice_delete_sql(OB_ALL_PROPERTY_GRAPH_TNAME, sql))) {
   } else if (OB_FAIL(execute_graph_write(client, sql))) {
   } else if (OB_FAIL(write_history(schema, version, true, client))) {
-  } else if (OB_FAIL(log_graph_operation(schema, version, true, ddl, client))) {
+  } else if (OB_FAIL(log_graph_operation(schema, version, OB_DDL_DROP_PROPERTY_GRAPH,
+                                         ddl, client))) {
   }
   return ret;
 }
@@ -221,14 +294,15 @@ int GraphSqlService::write_history(const GraphSchema &schema, int64_t version,
 }
 
 int GraphSqlService::log_graph_operation(const GraphSchema &schema, int64_t version,
-                                        bool deleted, const ObString &ddl, ObISQLClient &client)
+                                        ObSchemaOperationType operation_type,
+                                        const ObString &ddl, ObISQLClient &client)
 {
   ObSchemaOperation operation;
   operation.graph_id_ = schema.get_graph_id();
   operation.graph_name_ = schema.get_name();
   operation.database_id_ = schema.get_database_id();
   operation.schema_version_ = version;
-  operation.op_type_ = deleted ? OB_DDL_DROP_PROPERTY_GRAPH : OB_DDL_CREATE_PROPERTY_GRAPH;
+  operation.op_type_ = operation_type;
   operation.ddl_stmt_str_ = ddl;
   return log_operation(operation, client);
 }

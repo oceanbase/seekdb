@@ -46,9 +46,6 @@ public:
   ~ObAtomicReference();
   void reset();
   int inc_ref_cnt();
-  int check_seq_num_and_inc_ref_cnt(const uint32_t seq_num);
-  int check_and_inc_ref_cnt();
-  int dec_ref_cnt_and_inc_seq_num(uint32_t &ref_cnt);
   inline uint32_t get_seq_num() const { return atomic_num_.seq; }
   inline uint32_t get_ref_cnt() const { return atomic_num_.ref; }
 private:

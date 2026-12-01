@@ -324,18 +324,12 @@ int ObInsertStmt::get_assignments_exprs(ObIArray<ObRawExpr*> &exprs) const
 
 int ObInsertStmt::get_dml_table_infos(ObIArray<ObDmlTableInfo*>& dml_table_info)
 {
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(dml_table_info.push_back(&table_info_))) {
-  }
-  return ret;
+  return dml_table_info.push_back(&table_info_);
 }
 
 int ObInsertStmt::get_dml_table_infos(ObIArray<const ObDmlTableInfo*>& dml_table_info) const
 {
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(dml_table_info.push_back(&table_info_))) {
-  }
-  return ret;
+  return dml_table_info.push_back(&table_info_);
 }
 
 int ObInsertStmt::get_view_check_exprs(ObIArray<ObRawExpr*>& view_check_exprs) const

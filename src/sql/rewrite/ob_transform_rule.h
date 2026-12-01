@@ -436,6 +436,7 @@ protected:
    * after transforming a rule, this function try to figure out which rules to apply in the next iteration
    */
   virtual int adjust_transform_types(uint64_t &transform_types);
+  int disable_after_cost_based_attempt(uint64_t &transform_types) const;
 
   /*
    * after transform happend, add a transform hint to transform context to generate outline data.
@@ -443,6 +444,7 @@ protected:
   int add_transform_hint(ObDMLStmt &trans_stmt, void *trans_params = NULL);
   virtual int construct_transform_hint(ObDMLStmt &stmt, void *trans_params);
   bool is_normal_disabled_transform(const ObDMLStmt &stmt);
+  bool should_bypass_subquery_rule(const ObDMLStmt &stmt, int64_t min_subquery_count);
 
   virtual int need_transform(const common::ObIArray<ObParentDMLStmt> &parent_stmts,
                              const int64_t current_level,

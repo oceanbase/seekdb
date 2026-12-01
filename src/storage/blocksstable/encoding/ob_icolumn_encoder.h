@@ -162,6 +162,45 @@ public:
       const FixDataSetter &setter);
 
 protected:
+  int store_no_row_data() const
+  {
+    return OB_UNLIKELY(!is_inited_) ? OB_NOT_INIT : OB_SUCCESS;
+  }
+
+  template <typename Dict>
+  int get_dictionary_row_checksum(Dict *ht, int64_t &checksum) const
+  {
+    int ret = OB_SUCCESS;
+    if (OB_UNLIKELY(!is_inited_)) {
+      ret = OB_NOT_INIT;
+    } else {
+      checksum = 0;
+      FOREACH(entry, *ht) {
+        checksum += entry->header_->datum_->checksum(0) * entry->size_;
+      }
+    }
+    return ret;
+  }
+
+
+  template <typename FixedDataFiller, typename Header, typename Encoder>
+  int store_fixed_string_data(ObBufferWriter &buf_writer, Header *header, Encoder &encoder)
+  {
+    int ret = OB_SUCCESS;
+    if (OB_UNLIKELY(!is_inited_)) {
+      ret = OB_NOT_INIT;
+    } else if (OB_UNLIKELY(!is_valid_fix_encoder()) || OB_UNLIKELY(0 >= desc_.fix_data_length_)) {
+      ret = OB_INVALID_ARGUMENT;
+    } else {
+      header->length_ = static_cast<uint32_t>(desc_.fix_data_length_);
+      EmptyGetter getter;
+      FixedDataFiller filler(encoder);
+      if (OB_FAIL(fill_fixed_data(buf_writer, *ctx_->col_datums_, getter, filler))) {
+      }
+    }
+    return ret;
+  }
+
   bool is_inited_;
   common::ObObjMeta column_type_;
   const ObColumnEncodingCtx *ctx_;

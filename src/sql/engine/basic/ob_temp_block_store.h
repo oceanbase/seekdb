@@ -18,6 +18,8 @@
 #define OCEANBASE_BASIC_OB_TEMP_BLOCK_STORE_H_
 
 #include "share/ob_define.h"
+#include "sql/engine/basic/ob_chunk_store_util.h"
+#include "sql/engine/basic/ob_shrink_buffer.h"
 #include "lib/container/ob_se_array.h"
 #include "lib/allocator/page_arena.h"
 #include "lib/list/ob_dlist.h"
@@ -60,52 +62,11 @@ class ObIOEventObserver;
  */
 class ObTempBlockStore
 {
+  friend class ObChunkStoreUtil;
   OB_UNIS_VERSION_V(1);
   static const int64_t TRUNCATE_THRESHOLD = 2L << 20;
 public:
-  /*
-   * ShrinkBuffer, a buffer wrapper class supporting bidirectional writing,
-   * which writes from the front using the head and from the back using the tail.
-   *       data(block payload)                 cap
-   *        |                                   |
-   *        +-----------------------------------+
-   *        |          (ShrinkBuffer)           |
-   *        +-----------------------------------+
-   *            | ->                         <- |
-   *          head                             tail
-   */
-  class ShrinkBuffer
-  {
-  public:
-    ShrinkBuffer() : data_(NULL), head_(0), tail_(0), cap_(0) {}
-
-    int init(char *buf, const int64_t buf_size);
-    inline int64_t remain() const { return tail_ - head_; }
-    inline char *data() { return data_; }
-    inline const char *data() const { return data_; }
-    inline char *head() const { return data_ + head_; }
-    inline int64_t head_size() const { return head_; }
-    inline char *tail() const { return data_ + tail_; }
-    inline int64_t tail_size() const { return cap_ - tail_; }
-    inline int64_t capacity() const { return cap_; }
-    inline bool is_inited() const { return NULL != data_; }
-    inline void reset() { *this = ShrinkBuffer(); }
-    inline void reuse() { head_ = 0; tail_ = cap_; }
-    inline void fast_advance(int64_t size) { head_ += size; }
-    inline int advance(int64_t size) { return fill_head(size); }
-    inline int fill_head(int64_t size);
-    inline int fill_tail(int64_t size);
-    inline int compact();
-    inline int64_t head_pos() const { return head_; }
-    inline int64_t tail_pos() const { return tail_;}
-    inline void fast_update_head(const int64_t pos) { head_ = pos; }
-    TO_STRING_KV(KP_(data), K_(head), K_(tail), K_(cap));
-  private:
-    char *data_;
-    int64_t head_;
-    int64_t tail_;
-    int64_t cap_;
-  };
+  using ShrinkBuffer = ObShrinkBuffer<false>;
 
   /*
    * Block, a stucture storing the data uses block id for indexing,
@@ -241,15 +202,7 @@ public:
   //     // row1 and row2's memory are still available here, until the get_row() is called
   //     // after iteration age increased.
   //   }
-  class IterationAge
-  {
-  public:
-    IterationAge() : age_(0) {}
-    int64_t get(void) const { return age_; }
-    void inc(void) { age_ += 1; }
-  private:
-    int64_t age_;
-  };
+  using IterationAge = ObChunkStoreUtil::IterationAge;
 
   class BlockReader;
   struct TryFreeMemBlk
@@ -318,10 +271,7 @@ public:
     void reuse();
     void begin_new_batch()
     {
-      if (NULL == age_) {
-        age_ = &inner_age_;
-      }
-      inner_age_.inc();
+      ObChunkStoreUtil::begin_new_batch(age_, inner_age_);
     }
     TO_STRING_KV(KP_(store), K_(buf), K_(idx_buf), KP_(idx_blk), K_(ib_pos), K_(file_size),
                  KP_(age), KP_(try_free_list), KP_(blk_holder_ptr), K_(cur_file_offset),
@@ -424,7 +374,6 @@ public:
   inline common::DefaultPageAllocator& get_inner_allocator() { return inner_allocator_; }
   inline int64_t has_dumped() const { return block_cnt_on_disk_ > 0; }
   inline int64_t get_last_buffer_mem_size() const { return blk_buf_.capacity(); }
-  static int init_dtl_block_buffer(void* mem, const int64_t size, Block *&block);
   int append_block(const char *buf, const int64_t size);
   int append_block_payload(const char *buf, const int64_t size, const int64_t cnt);
   int alloc_dir_id();
@@ -631,57 +580,10 @@ private:
   DISALLOW_COPY_AND_ASSIGN(ObTempBlockStore);
 };
 
-inline int ObTempBlockStore::ShrinkBuffer::fill_head(int64_t size)
-{
-  int ret = common::OB_SUCCESS;
-  if (size > remain()) {
-    ret = common::OB_BUF_NOT_ENOUGH;
-    SQL_ENG_LOG(WARN, "buffer not enough", K(size), "remain", remain());
-  } else {
-    head_ += size;
-  }
-  return ret;
-}
-
-inline int ObTempBlockStore::ShrinkBuffer::fill_tail(int64_t size)
-{
-  int ret = common::OB_SUCCESS;
-  if (size > remain()) {
-    ret = common::OB_BUF_NOT_ENOUGH;
-    SQL_ENG_LOG(WARN, "buffer not enough", K(size), "remain", remain());
-  } else {
-    tail_ -= size;
-  }
-  return ret;
-}
-
-inline int ObTempBlockStore::ShrinkBuffer::compact()
-{
-  int ret = common::OB_SUCCESS;
-  if (!is_inited()) {
-    ret = common::OB_NOT_INIT;
-    SQL_ENG_LOG(WARN, "not inited", K(ret));
-  } else {
-    const int64_t tail_data_size = tail_size();
-    MEMMOVE(head(), tail(), tail_data_size);
-    head_ += tail_data_size;
-    tail_ += tail_data_size;
-  }
-  return ret;
-}
-
 inline bool ObTempBlockStore::IndexBlock::blk_in_pos(const int64_t block_id, const int64_t pos)
 {
-  bool in_pos = false;
-  if (cnt_ > 0 && pos >= 0 && pos < cnt_) {
-    if (pos + 1 == cnt_) {
-      in_pos = block_indexes_[pos].block_id_ == block_id;
-    } else {
-      in_pos = block_indexes_[pos].block_id_ <= block_id &&
-        block_id < block_indexes_[pos + 1].block_id_;
-    }
-  }
-  return in_pos;
+  return ObChunkStoreUtil::block_index_matches(block_id, pos, cnt_,
+      [this](const int64_t index) { return block_indexes_[index].block_id_; });
 }
 
 } // end namespace sql

@@ -29,6 +29,7 @@
 #include "sql/engine/expr/ob_expr_result_type_util.h"
 #include "sql/engine/px/ob_px_util.h"
 #include "sql/das/iter/ob_das_text_retrieval_eval_node.h"
+#include "rust/sql_parser.h"
 using namespace oceanbase;
 using namespace sql;
 using namespace oceanbase::common;
@@ -1349,52 +1350,6 @@ int ObJoinOrder::check_can_use_vec_primary_opt(const uint64_t ref_table_id,
   is_filter_all_rowkey_col = false;
   if (OB_NOT_NULL(range_info.get_query_range_provider())) {
     is_filter_all_rowkey_col = (range_info.get_query_range_provider()->get_range_exprs().count() == helper.filters_.count() && helper.filters_.count() > 0);
-  }
-  return ret;
-}
-
-int ObJoinOrder::process_basic_vec_info_for_index_merge_node(const ObDMLStmt *stmt,
-                                                            const uint64_t table_id,
-                                                            const uint64_t ref_table_id,
-                                                            IndexMergePath* index_merge_path,
-                                                            ObIndexMergeNode* root_node)
-{
-  int ret = OB_SUCCESS;
-  ObSqlSchemaGuard *schema_guard = nullptr;
-  const ObTableSchema *index_schema = nullptr;
-  const ObTableSchema *vec_index_schema = nullptr;
-  const ObSelectStmt *select_stmt = NULL;
-  uint64_t vec_index_id = OB_INVALID_ID;
-  bool has_aggr = false;
-  bool vector_index_match = false;
-  ObRawExpr *vector_expr = nullptr;
-  ObIndexType index_type = INDEX_TYPE_MAX;
-
-  if (OB_ISNULL(stmt) || OB_ISNULL(index_merge_path) || OB_ISNULL(root_node)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if ((OB_ISNULL(schema_guard = OPT_CTX.get_sql_schema_guard()))) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (stmt->is_select_stmt() && FALSE_IT(select_stmt = static_cast<const ObSelectStmt*>(stmt))) {
-  } else if (nullptr != select_stmt && FALSE_IT(has_aggr = select_stmt->get_aggr_item_size() > 0)) {
-  } else if (OB_FALSE_IT(vector_expr = stmt->get_first_vector_expr())) {
-  } else if (OB_FAIL(get_vector_index_tid_from_expr(schema_guard, vector_expr, table_id, ref_table_id, has_aggr, vector_index_match, vec_index_id, index_type))) {
-  } else if (vec_index_id == OB_INVALID_ID || !vector_index_match) {
-    // not vec expr column, ignore
-  } else if (OB_FAIL(index_merge_path->vec_idx_info_.vec_index_ids_.push_back(vec_index_id))) {
-  } else if (OB_FAIL(schema_guard->get_table_schema(vec_index_id, vec_index_schema))) {
-  } else if (OB_ISNULL(vec_index_schema)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (vec_index_schema->is_vec_hnsw_index()) {
-    index_merge_path->vec_idx_info_.inited_ = true;
-    index_merge_path->vec_idx_info_.vec_extra_info_.set_vec_idx_type(ObVecIndexType::VEC_INDEX_ADAPTIVE_SCAN);
-    double selectivity = 0.5;
-    if (FAILEDx(ObVectorIndexUtil::set_vector_index_param(vec_index_schema,
-                                                                index_merge_path->vec_idx_info_.vec_extra_info_,
-                                                                selectivity,
-                                                                vector_expr,
-                                                                stmt))) {
-    } else if (OB_FAIL(ObVectorIndexUtil::set_adaptive_try_path(index_merge_path->vec_idx_info_.vec_extra_info_, false))) {
-    }
   }
   return ret;
 }
@@ -6765,12 +6720,16 @@ int FunctionTablePath::assign(const FunctionTablePath &other, common::ObIAllocat
   return ret;
 }
 
-int FunctionTablePath::estimate_cost()
+int Path::set_unit_cost()
 {
-  int ret = OB_SUCCESS;
   op_cost_ = 1.0;
   cost_ = 1.0;
-  return  ret;
+  return OB_SUCCESS;
+}
+
+int FunctionTablePath::estimate_cost()
+{
+  return set_unit_cost();
 }
 
 int JsonTablePath::assign(const JsonTablePath &other, common::ObIAllocator *allocator)
@@ -6787,10 +6746,7 @@ int JsonTablePath::assign(const JsonTablePath &other, common::ObIAllocator *allo
 
 int JsonTablePath::estimate_cost()
 {
-  int ret = OB_SUCCESS;
-  op_cost_ = 1.0;
-  cost_ = 1.0;
-  return  ret;
+  return set_unit_cost();
 }
 
 int TempTablePath::assign(const TempTablePath &other, common::ObIAllocator *allocator)
@@ -6900,10 +6856,7 @@ int CteTablePath::assign(const CteTablePath &other, common::ObIAllocator *alloca
 
 int CteTablePath::estimate_cost()
 {
-  int ret = OB_SUCCESS;
-  op_cost_ = 1.0;
-  cost_ = 1.0;
-  return ret;
+  return set_unit_cost();
 }
 
 int JoinPath::assign(const JoinPath &other, common::ObIAllocator *allocator)
@@ -16664,60 +16617,39 @@ int ObJoinOrder::get_query_tokens_by_boolean_mode(ObMatchFunRawExpr *match_expr,
     } else if (OB_FAIL(ObCharset::tolower(cs_type, search_text_string, str_dest, *allocator_))){
     }
 
-    void *buf = nullptr;
-    FtsParserResult *fts_parser;
-    if (OB_FAIL(ret)) {
-    } else if (OB_ISNULL(buf = allocator_->alloc(sizeof(FtsParserResult)))) {
-      ret = OB_ALLOCATE_MEMORY_FAILED;
-    } else {
-      fts_parser = static_cast<FtsParserResult *>(buf);
-    }
-    if (OB_FAIL(ret)) {
-    } else if (OB_ISNULL(buf = allocator_->alloc(str_dest.length() + 1))) {
-      ret = OB_ALLOCATE_MEMORY_FAILED;
-    } else {
-      MEMSET(buf, 0, str_dest.length() + 1);
-      MEMCPY(buf, str_dest.ptr(), str_dest.length());
-    }
-    if (OB_FAIL(ret)) {
-    } else if (FALSE_IT(fts_parse_docment(static_cast<char *>(buf), str_dest.length(), allocator_, fts_parser))) {
-    } else if (FTS_OK != fts_parser->ret_) {
-      if (FTS_ERROR_MEMORY == fts_parser->ret_) {
-        ret = OB_ALLOCATE_MEMORY_FAILED;
-      } else if (FTS_ERROR_SYNTAX == fts_parser->ret_) {
+    if (OB_SUCC(ret)) {
+      const auto parsed = peg::parse_search_query(rust::Slice<const uint8_t>(
+          reinterpret_cast<const uint8_t *>(str_dest.ptr()), str_dest.length()));
+      if (!parsed->error().empty()) {
         ret = OB_ERR_PARSER_SYNTAX;
-      } else if (FTS_ERROR_OTHER == fts_parser->ret_) {
-        ret = OB_ERR_UNEXPECTED;
-      }
-    } else if (OB_ISNULL(fts_parser->root_)) {
-      // do nothing
-    } else {
-      FtsNode *node = fts_parser->root_;
-      ObFtsEvalNode *parant_node =nullptr;
-      hash::ObHashMap<ObString, int32_t> tokens_map;
-      const int64_t ft_word_bkt_cnt = MAX(search_text_string.length() / 10, 2);
-      ObArray<ObString> query_token;
-      bool dummy_has_duplicate_boolean_tokens = false;
-      if (OB_FAIL(tokens_map.create(ft_word_bkt_cnt, common::ObMemAttr("FTWordMap")))) {
-      } else if (OB_FAIL(ObFtsEvalNode::fts_boolean_node_create(parant_node, node, cs_type, *allocator_, query_token, tokens_map, dummy_has_duplicate_boolean_tokens))) {
-      } else {
-        for (hash::ObHashMap<ObString, int32_t>::const_iterator iter = tokens_map.begin();
-            OB_SUCC(ret) && iter != tokens_map.end();
-            ++iter) {
-          const ObString &token = iter->first;
-          ObString token_string;
-          ObConstRawExpr *token_expr = NULL;
-          if (OB_FAIL(ob_write_string(*allocator_, token, token_string))) {
-          } else if (OB_FAIL(ObRawExprUtils::build_const_string_expr(*OPT_CTX.get_exec_ctx()->get_expr_factory(),
-                                                                    ObVarcharType, 
-                                                                    token_string, 
-                                                                    cs_type, 
-                                                                    token_expr))) {
-          } else if (OB_FAIL(query_tokens.push_back(token_expr))) {
+      } else if (!parsed->root().children().empty()) {
+        ObFtsEvalNode *parant_node =nullptr;
+        hash::ObHashMap<ObString, int32_t> tokens_map;
+        const int64_t ft_word_bkt_cnt = MAX(search_text_string.length() / 10, 2);
+        ObArray<ObString> query_token;
+        bool dummy_has_duplicate_boolean_tokens = false;
+        if (OB_FAIL(tokens_map.create(ft_word_bkt_cnt, common::ObMemAttr("FTWordMap")))) {
+        } else if (OB_FAIL(ObFtsEvalNode::fts_boolean_node_create(parant_node, parsed->root(), cs_type, *allocator_, query_token, tokens_map, dummy_has_duplicate_boolean_tokens))) {
+        } else {
+          for (hash::ObHashMap<ObString, int32_t>::const_iterator iter = tokens_map.begin();
+              OB_SUCC(ret) && iter != tokens_map.end();
+              ++iter) {
+            const ObString &token = iter->first;
+            ObString token_string;
+            ObConstRawExpr *token_expr = NULL;
+            if (OB_FAIL(ob_write_string(*allocator_, token, token_string))) {
+            } else if (OB_FAIL(ObRawExprUtils::build_const_string_expr(*OPT_CTX.get_exec_ctx()->get_expr_factory(),
+                                                                      ObVarcharType,
+                                                                      token_string,
+                                                                      cs_type,
+                                                                      token_expr))) {
+            } else if (OB_FAIL(query_tokens.push_back(token_expr))) {
+            }
           }
         }
-        allocator_->free(buf);
-        parant_node->release();
+        if (OB_NOT_NULL(parant_node)) {
+          parant_node->release();
+        }
       }
     }
   }

@@ -23,6 +23,80 @@ namespace oceanbase
 namespace common
 {
 
+static void set_column_identity(
+    share::schema::ObColumnSchemaV2 &column, const uint64_t table_id, const uint64_t col_id,
+    const int64_t rowkey_position, const int64_t index_position)
+{
+  column.set_table_id(table_id);
+  column.set_column_id(col_id);
+  column.set_rowkey_position(rowkey_position);
+  column.set_index_position(index_position);
+}
+
+enum class ColumnPrecisionMode
+{
+  DEFAULT,
+  STRING,
+  LARGE_VALUE,
+};
+
+static void set_column_accuracy(
+    share::schema::ObColumnSchemaV2 &column, const ColumnType data_type, const int64_t data_len,
+    const int16_t data_precision, const int16_t data_scale, const ColumnPrecisionMode precision_mode)
+{
+  const ObAccuracy &default_accuracy = ObAccuracy::DDL_DEFAULT_ACCURACY[data_type];
+  if (ob_is_string_tc(data_type)) {
+    column.set_data_length(data_len);
+    if (ColumnPrecisionMode::STRING == precision_mode) {
+      column.set_data_precision(data_precision);
+    }
+  } else if (ob_is_text_tc(data_type) || ob_is_json_tc(data_type) || ob_is_geometry_tc(data_type)) {
+    column.set_data_length(default_accuracy.get_length());
+    if (ColumnPrecisionMode::LARGE_VALUE == precision_mode
+        && DEFAULT_PRECISION_FOR_STRING != data_precision) {
+      column.set_data_precision(data_precision);
+    }
+  } else if (ob_is_datetime_tc(data_type) || ob_is_time_tc(data_type)) {
+    const ObScale scale = -1 == data_scale ? default_accuracy.get_scale() : static_cast<ObScale>(data_scale);
+    column.set_data_precision(static_cast<ObPrecision>(default_accuracy.get_precision() + scale));
+    column.set_data_scale(scale);
+  } else {
+    column.set_data_precision(default_accuracy.get_precision());
+    column.set_data_scale(default_accuracy.get_scale());
+    if (data_scale != -1) {
+      column.set_data_scale(data_scale);
+    }
+    if (data_precision != -1) {
+      column.set_data_precision(data_precision);
+    }
+  }
+}
+
+static int set_column_collation(share::schema::ObColumnSchemaV2 &column, const ColumnType data_type,
+                                const int collation_type)
+{
+  int ret = OB_SUCCESS;
+  if (CS_TYPE_INVALID == collation_type) {
+    if (ob_is_string_type(data_type)) {
+      column.set_charset_type(ObCharset::get_default_charset());
+      column.set_collation_type(ObCharset::get_default_collation(ObCharset::get_default_charset()));
+    } else {
+      column.set_collation_type(ob_is_json(data_type) ? CS_TYPE_UTF8MB4_BIN : CS_TYPE_BINARY);
+      column.set_charset_type(ObCharset::charset_type_by_coll(column.get_collation_type()));
+    }
+  } else if (CS_TYPE_UTF8MB4_GENERAL_CI == collation_type
+             || CS_TYPE_UTF8MB4_BIN == collation_type
+             || CS_TYPE_BINARY == collation_type) {
+    column.set_collation_type(static_cast<ObCollationType>(collation_type));
+    column.set_charset_type(ObCharset::charset_type_by_coll(column.get_collation_type()));
+  } else {
+    ret = OB_ERR_UNEXPECTED;
+    SHARE_SCHEMA_LOG(WARN, "invalid collation type ", K(collation_type), K(ret));
+  }
+  return ret;
+}
+
+
 int ADD_COLUMN_SCHEMA_FULL(share::schema::ObTableSchema &table_schema,
                            const char *col_name,
                            const uint64_t col_id,
@@ -60,62 +134,15 @@ int ADD_COLUMN_SCHEMA_FULL(share::schema::ObTableSchema &table_schema,
   if(OB_SUCC(ret)) {
     ObObj orig_default_value;
     
-    column.set_table_id(table_schema.get_table_id());
-    column.set_column_id(col_id);
-    column.set_rowkey_position(rowkey_position);
-    column.set_index_position(index_position);
+    set_column_identity(column, table_schema.get_table_id(), col_id, rowkey_position, index_position);
     column.set_part_key_pos(partition_position);
     column.set_data_type(data_type);
-    const ObAccuracy &default_accuracy = ObAccuracy::DDL_DEFAULT_ACCURACY[data_type];
-    if (ob_is_string_tc(data_type)) {
-      column.set_data_length(static_cast<int32_t>(data_len));
-      column.set_data_precision(data_precision);
-    } else if (ob_is_text_tc(data_type) || ob_is_json_tc(data_type) || ob_is_geometry_tc(data_type)) {
-      column.set_data_length(default_accuracy.get_length());
-    } else if (ob_is_datetime_tc(data_type) || ob_is_time_tc(data_type)) {
-      ObScale scale = -1 == data_scale ? default_accuracy.get_scale() :
-      static_cast<ObScale>(data_scale);
-      column.set_data_precision(static_cast<ObPrecision>(default_accuracy.get_precision()
-                                                         + scale));
-      column.set_data_scale(scale);
-    } else {
-      column.set_data_precision(default_accuracy.get_precision());
-      column.set_data_scale(default_accuracy.get_scale());
-      if (data_scale != -1) {
-        column.set_data_scale(data_scale);
-      }
-      if (data_precision != -1) {
-        column.set_data_precision(data_precision);
-      }
-    }
+    set_column_accuracy(column, data_type, data_len, data_precision, data_scale,
+                        ColumnPrecisionMode::STRING);
     column.set_nullable(nullable);
     column.set_autoincrement(is_autoincrement);
     column.set_is_hidden(is_hidden);
-    if (CS_TYPE_INVALID == collation_type) {
-      if (ob_is_string_type(data_type)) {
-        column.set_charset_type(ObCharset::get_default_charset());
-        column.set_collation_type(ObCharset::get_default_collation(
-                                                                   ObCharset::get_default_charset()));
-      } else if (ob_is_json(data_type)) {
-        column.set_collation_type(CS_TYPE_UTF8MB4_BIN);
-        column.set_charset_type(ObCharset::charset_type_by_coll(column.get_collation_type()));
-      } else {
-        column.set_collation_type(CS_TYPE_BINARY);
-        column.set_charset_type(ObCharset::charset_type_by_coll(column.get_collation_type()));
-      }
-    } else if (CS_TYPE_UTF8MB4_GENERAL_CI == collation_type)  {
-      column.set_collation_type(CS_TYPE_UTF8MB4_GENERAL_CI);
-      column.set_charset_type(ObCharset::charset_type_by_coll(column.get_collation_type()));
-    } else if (CS_TYPE_UTF8MB4_BIN == collation_type)  {
-      column.set_collation_type(CS_TYPE_UTF8MB4_BIN);
-      column.set_charset_type(ObCharset::charset_type_by_coll(column.get_collation_type()));
-    } else if (CS_TYPE_BINARY == collation_type)  {
-      column.set_collation_type(CS_TYPE_BINARY);
-      column.set_charset_type(ObCharset::charset_type_by_coll(column.get_collation_type()));
-    } else {
-      ret = OB_ERR_UNEXPECTED;
-      SHARE_SCHEMA_LOG(WARN, "invalid collation type ", K(collation_type), K(ret));
-    }
+    ret = set_column_collation(column, data_type, collation_type);
     if (is_storing_column) {
       column.add_column_flag(USER_SPECIFIED_STORING_COLUMN_FLAG);
     }
@@ -165,64 +192,15 @@ int ADD_COLUMN_SCHEMA_WITH_DEFAULT_VALUE(share::schema::ObTableSchema &table_sch
  
   if(OB_SUCC(ret)) {
     
-    column.set_table_id(table_schema.get_table_id());
-    column.set_column_id(col_id);
-    column.set_rowkey_position(rowkey_position);
-    column.set_index_position(index_position);
+    set_column_identity(column, table_schema.get_table_id(), col_id, rowkey_position, index_position);
     column.set_tbl_part_key_pos(partition_position);
     column.set_data_type(data_type);
-    const ObAccuracy &default_accuracy = ObAccuracy::DDL_DEFAULT_ACCURACY[data_type];
-    if (ob_is_string_tc(data_type)) {
-      column.set_data_length(data_len);
-    } else if (ob_is_text_tc(data_type) || ob_is_json_tc(data_type) || ob_is_geometry_tc(data_type)) {
-      column.set_data_length(default_accuracy.get_length());
-      if (DEFAULT_PRECISION_FOR_STRING != data_precision) {
-        column.set_data_precision(data_precision);
-      }
-    } else if (ob_is_datetime_tc(data_type) || ob_is_time_tc(data_type)) {
-      ObScale scale = -1 == data_scale ? default_accuracy.get_scale() :
-      static_cast<ObScale>(data_scale);
-      column.set_data_precision(static_cast<ObPrecision>(default_accuracy.get_precision()
-                                                         + scale));
-      column.set_data_scale(scale);
-    } else {
-      column.set_data_precision(default_accuracy.get_precision());
-      column.set_data_scale(default_accuracy.get_scale());
-      if (data_scale != -1) {
-        column.set_data_scale(data_scale);
-      }
-      if (data_precision != -1) {
-        column.set_data_precision(data_precision);
-      }
-    }
+    set_column_accuracy(column, data_type, data_len, data_precision, data_scale,
+                        ColumnPrecisionMode::LARGE_VALUE);
     column.set_nullable(nullable);
     column.set_autoincrement(is_autoincrement);
     column.set_is_hidden(is_hidden);
-    if (CS_TYPE_INVALID == collation_type) {
-      if (ob_is_string_type(data_type)) {
-        column.set_charset_type(ObCharset::get_default_charset());
-        column.set_collation_type(ObCharset::get_default_collation(
-                                                                   ObCharset::get_default_charset()));
-      } else if (ob_is_json(data_type)) {
-        column.set_collation_type(CS_TYPE_UTF8MB4_BIN);
-        column.set_charset_type(ObCharset::charset_type_by_coll(column.get_collation_type()));
-      } else {
-        column.set_collation_type(CS_TYPE_BINARY);
-        column.set_charset_type(ObCharset::charset_type_by_coll(column.get_collation_type()));
-      }
-    } else if (CS_TYPE_UTF8MB4_GENERAL_CI == collation_type) {
-      column.set_collation_type(CS_TYPE_UTF8MB4_GENERAL_CI);
-      column.set_charset_type(ObCharset::charset_type_by_coll(column.get_collation_type()));
-    } else if (CS_TYPE_UTF8MB4_BIN == collation_type) {
-      column.set_collation_type(CS_TYPE_UTF8MB4_BIN);
-      column.set_charset_type(ObCharset::charset_type_by_coll(column.get_collation_type()));
-    } else if (CS_TYPE_BINARY == collation_type) {
-      column.set_collation_type(CS_TYPE_BINARY);
-      column.set_charset_type(ObCharset::charset_type_by_coll(column.get_collation_type()));
-    } else {
-      ret = OB_ERR_UNEXPECTED;
-      SHARE_SCHEMA_LOG(WARN, "invalid collation type ", K(collation_type), K(ret));
-    }
+    ret = set_column_collation(column, data_type, collation_type);
     if (is_storing_column) {
       column.add_column_flag(USER_SPECIFIED_STORING_COLUMN_FLAG);
     }
@@ -274,62 +252,16 @@ int ADD_COLUMN_SCHEMA_TS_WITH_DEFAULT_VALUE(share::schema::ObTableSchema &table_
  
   if(OB_SUCC(ret)) {
     
-    column.set_table_id(table_schema.get_table_id());
-    column.set_column_id(col_id);
-    column.set_rowkey_position(rowkey_position);
-    column.set_index_position(index_position);
+    set_column_identity(column, table_schema.get_table_id(), col_id, rowkey_position, index_position);
     column.set_tbl_part_key_pos(partition_position);
     column.set_data_type(data_type);
     column.set_on_update_current_timestamp(is_on_update_for_timestamp);
-    const ObAccuracy &default_accuracy = ObAccuracy::DDL_DEFAULT_ACCURACY[data_type];
-    if (ob_is_string_tc(data_type)) {
-      column.set_data_length(data_len);
-    } else if (ob_is_text_tc(data_type) || ob_is_json_tc(data_type) || ob_is_geometry_tc(data_type)) {
-      column.set_data_length(default_accuracy.get_length());
-    } else if (ob_is_datetime_tc(data_type) || ob_is_time_tc(data_type)) {
-      ObScale scale = -1 == data_scale ? default_accuracy.get_scale() :
-      static_cast<ObScale>(data_scale);
-      column.set_data_precision(static_cast<ObPrecision>(default_accuracy.get_precision()
-                                                         + scale));
-      column.set_data_scale(scale);
-    } else {
-      column.set_data_precision(default_accuracy.get_precision());
-      column.set_data_scale(default_accuracy.get_scale());
-      if (data_scale != -1) {
-        column.set_data_scale(data_scale);
-      }
-      if (data_precision != -1) {
-        column.set_data_precision(data_precision);
-      }
-    }
+    set_column_accuracy(column, data_type, data_len, data_precision, data_scale,
+                        ColumnPrecisionMode::DEFAULT);
     column.set_nullable(nullable);
     column.set_autoincrement(is_autoincrement);
     column.set_is_hidden(is_hidden);
-    if (CS_TYPE_INVALID == collation_type) {
-      if (ob_is_string_type(data_type)) {
-        column.set_charset_type(ObCharset::get_default_charset());
-        column.set_collation_type(ObCharset::get_default_collation(
-                                                                   ObCharset::get_default_charset()));
-      } else if (ob_is_json(data_type)) {
-        column.set_collation_type(CS_TYPE_UTF8MB4_BIN);
-        column.set_charset_type(ObCharset::charset_type_by_coll(column.get_collation_type()));
-      } else {
-        column.set_collation_type(CS_TYPE_BINARY);
-        column.set_charset_type(ObCharset::charset_type_by_coll(column.get_collation_type()));
-      }
-    } else if (CS_TYPE_UTF8MB4_GENERAL_CI == collation_type)  {
-      column.set_collation_type(CS_TYPE_UTF8MB4_GENERAL_CI);
-      column.set_charset_type(ObCharset::charset_type_by_coll(column.get_collation_type()));
-    } else if (CS_TYPE_UTF8MB4_BIN == collation_type)  {
-      column.set_collation_type(CS_TYPE_UTF8MB4_BIN);
-      column.set_charset_type(ObCharset::charset_type_by_coll(column.get_collation_type()));
-    } else if (CS_TYPE_BINARY == collation_type)  {
-      column.set_collation_type(CS_TYPE_BINARY);
-      column.set_charset_type(ObCharset::charset_type_by_coll(column.get_collation_type()));
-    } else {
-      ret = OB_ERR_UNEXPECTED;
-      SHARE_SCHEMA_LOG(WARN, "invalid collation type ", K(collation_type), K(ret));
-    }
+    ret = set_column_collation(column, data_type, collation_type);
     if (is_storing_column) {
       column.add_column_flag(USER_SPECIFIED_STORING_COLUMN_FLAG);
     }
@@ -380,62 +312,16 @@ int ADD_COLUMN_SCHEMA_TS_FULL(share::schema::ObTableSchema &table_schema,
   if(OB_SUCC(ret)) {
     ObObj orig_default_value;
     
-    column.set_table_id(table_schema.get_table_id());
-    column.set_column_id(col_id);
-    column.set_rowkey_position(rowkey_position);
-    column.set_index_position(index_position);
+    set_column_identity(column, table_schema.get_table_id(), col_id, rowkey_position, index_position);
     column.set_part_key_pos(partition_position);
     column.set_data_type(data_type);
     column.set_on_update_current_timestamp(is_on_update_for_timestamp);
-    const ObAccuracy &default_accuracy = ObAccuracy::DDL_DEFAULT_ACCURACY[data_type];
-    if (ob_is_string_tc(data_type)) {
-      column.set_data_length(data_len);
-    } else if (ob_is_text_tc(data_type) || ob_is_json_tc(data_type) || ob_is_geometry_tc(data_type)) {
-      column.set_data_length(default_accuracy.get_length());
-    } else if (ob_is_datetime_tc(data_type) || ob_is_time_tc(data_type)) {
-      ObScale scale = -1 == data_scale ? default_accuracy.get_scale() :
-      static_cast<ObScale>(data_scale);
-      column.set_data_precision(static_cast<ObPrecision>(default_accuracy.get_precision()
-                                                         + scale));
-      column.set_data_scale(scale);
-    } else {
-      column.set_data_precision(default_accuracy.get_precision());
-      column.set_data_scale(default_accuracy.get_scale());
-      if (data_scale != -1) {
-        column.set_data_scale(data_scale);
-      }
-      if (data_precision != -1) {
-        column.set_data_precision(data_precision);
-      }
-    }
+    set_column_accuracy(column, data_type, data_len, data_precision, data_scale,
+                        ColumnPrecisionMode::DEFAULT);
     column.set_nullable(nullable);
     column.set_autoincrement(is_autoincrement);
     column.set_is_hidden(is_hidden);
-    if (CS_TYPE_INVALID == collation_type) {
-      if (ob_is_string_type(data_type)) {
-        column.set_charset_type(ObCharset::get_default_charset());
-        column.set_collation_type(ObCharset::get_default_collation(
-                                                                   ObCharset::get_default_charset()));
-      } else if (ob_is_json(data_type)) {
-        column.set_collation_type(CS_TYPE_UTF8MB4_BIN);
-        column.set_charset_type(ObCharset::charset_type_by_coll(column.get_collation_type()));
-      } else {
-        column.set_collation_type(CS_TYPE_BINARY);
-        column.set_charset_type(ObCharset::charset_type_by_coll(column.get_collation_type()));
-      }
-    } else if (CS_TYPE_UTF8MB4_GENERAL_CI == collation_type) {
-      column.set_collation_type(CS_TYPE_UTF8MB4_GENERAL_CI);
-      column.set_charset_type(ObCharset::charset_type_by_coll(column.get_collation_type()));
-    } else if (CS_TYPE_UTF8MB4_BIN == collation_type) {
-      column.set_collation_type(CS_TYPE_UTF8MB4_BIN);
-      column.set_charset_type(ObCharset::charset_type_by_coll(column.get_collation_type()));
-    } else if (CS_TYPE_BINARY == collation_type) {
-      column.set_collation_type(CS_TYPE_BINARY);
-      column.set_charset_type(ObCharset::charset_type_by_coll(column.get_collation_type()));
-    } else {
-      ret = OB_ERR_UNEXPECTED;
-      SHARE_SCHEMA_LOG(WARN, "invalid collation type ", K(collation_type), K(ret));
-    }
+    ret = set_column_collation(column, data_type, collation_type);
     if (is_storing_column) {
       column.add_column_flag(USER_SPECIFIED_STORING_COLUMN_FLAG);
     }

@@ -81,31 +81,13 @@ int ObCreateIndexExecutor::execute(ObExecContext &ctx, ObCreateIndexStmt &stmt)
   if (OB_FAIL(ret)) {
   } else if (FALSE_IT(create_index_arg.data_version_ = DATA_CURRENT_VERSION)) {
   } else {
-    bool is_parallel_ddl = true;
-    if (OB_FAIL(ObParallelDDLControlMode::is_parallel_ddl_enable(
-                ObParallelDDLControlMode::CREATE_INDEX, is_parallel_ddl))) {
-    } else if (!is_parallel_ddl
-              || share::schema::is_fts_or_multivalue_index(create_index_arg.index_type_)
-              || share::schema::is_vec_index(create_index_arg.index_type_)) {
-      start_time = ObTimeUtility::current_time();
-      if (OB_FAIL(share::local_ddl_serial_call(
-          [&]{ return ctx.root_command_service().create_index(create_index_arg, res); }))) {
-      }
-      refresh_time = ObTimeUtility::current_time();
-      ddl_task_time = refresh_time;
-    } else {
-      start_time = ObTimeUtility::current_time();
-      create_index_arg.is_parallel_ = true;
-      if (OB_FAIL(ctx.root_command_service().parallel_create_index(
-          create_index_arg, res))) {
-      } else {
-        refresh_time = ObTimeUtility::current_time();
-        if (OB_FAIL(ObDDLExecutorUtil::wait_local_schema_visible(
-            my_session, res.schema_version_))) {
-        }
-        ddl_task_time = ObTimeUtility::current_time();
-      }
+    start_time = ObTimeUtility::current_time();
+    if (OB_FAIL(share::local_ddl_serial_call([&] {
+          return ctx.root_command_service().create_index(create_index_arg, res);
+        }))) {
     }
+    refresh_time = ObTimeUtility::current_time();
+    ddl_task_time = refresh_time;
   }
   if (OB_SUCC(ret) && 0 != res.task_id_ && !is_sys_index) {
     create_index_arg.index_schema_.set_table_id(res.index_table_id_);
@@ -274,14 +256,13 @@ int ObDropIndexExecutor::wait_drop_index_finish(
     ret = OB_INVALID_ARGUMENT;
   } else {
     THIS_WORKER.set_timeout_ts(ObTimeUtility::current_time() + OB_MAX_USER_SPECIFIED_TIMEOUT);
-    ObAddr unused_addr;
     share::ObDDLErrorMessageTableOperator::ObBuildDDLErrorMessage error_message;
-    int64_t unused_user_msg_len = 0;
     const int64_t retry_interval = 100 * 1000;
     while (OB_SUCC(ret)) {
       int tmp_ret = OB_SUCCESS;
       bool write_enabled = true;
-      if (OB_SUCCESS == share::ObDDLErrorMessageTableOperator::get_ddl_error_message(task_id, -1 /* target_object_id */, unused_addr, false /* is_ddl_retry_task */, *GCTX.sql_proxy_, error_message, unused_user_msg_len)) {
+      if (OB_SUCCESS == share::ObDDLErrorMessageTableOperator::get_ddl_error_message(
+          task_id, *GCTX.sql_proxy_, error_message)) {
         ret = error_message.ret_code_;
         if (OB_SUCCESS != ret) {
           FORWARD_USER_ERROR(ret, error_message.user_message_);

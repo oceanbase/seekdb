@@ -71,20 +71,9 @@ bool ObXmlUtil::is_container_tc(ObMulModeNodeType type)
       || type == M_UNPARESED_DOC || type == M_ELEMENT;
 }
 
-bool ObXmlUtil::is_node(ObMulModeNodeType type)
-{
-  return type == M_INSTRUCT || type == M_ELEMENT || type == M_TEXT
-      || type == M_CDATA || type == M_COMMENT;
-}
-
 bool ObXmlUtil::is_text(ObMulModeNodeType type)
 {
   return type == M_TEXT || type == M_CDATA;
-}
-
-bool ObXmlUtil::is_comment(ObMulModeNodeType type)
-{
-  return type == M_COMMENT;
 }
 
 bool ObXmlUtil::is_element(ObMulModeNodeType type)
@@ -95,21 +84,6 @@ bool ObXmlUtil::is_element(ObMulModeNodeType type)
 bool ObXmlUtil::is_pi(ObMulModeNodeType type)
 {
   return type == M_INSTRUCT;
-}
-
-bool ObXmlUtil::use_text_serializer(ObMulModeNodeType type)
-{
-  return type == M_TEXT || type == M_COMMENT || type == M_CDATA;
-}
-
-bool ObXmlUtil::use_attribute_serializer(ObMulModeNodeType type)
-{
-  return type == M_ATTRIBUTE || type == M_NAMESPACE || type == M_INSTRUCT;
-}
-
-bool ObXmlUtil::use_element_serializer(ObMulModeNodeType type)
-{
-  return is_container_tc(type);
 }
 
 
@@ -409,43 +383,43 @@ int ObXmlUtil::to_number(bool &in, double &out)
 }
 
 
+template <typename T>
+static int compare_xml_values(const T &left, const T &right, ObFilterType op, bool &res)
+{
+  int ret = OB_SUCCESS;
+  switch (op) {
+    case ObFilterType::PN_CMP_EQUAL:
+      res = left == right;
+      break;
+    case ObFilterType::PN_CMP_UNEQUAL:
+      res = left != right;
+      break;
+    case ObFilterType::PN_CMP_GT:
+      res = left > right;
+      break;
+    case ObFilterType::PN_CMP_GE:
+      res = left >= right;
+      break;
+    case ObFilterType::PN_CMP_LT:
+      res = left < right;
+      break;
+    case ObFilterType::PN_CMP_LE:
+      res = left <= right;
+      break;
+    default:
+      ret = OB_INVALID_ARGUMENT;
+      break;
+  }
+  return ret;
+}
+
 /*
 	compare number and number
 	support all
 */
-int ObXmlUtil::compare(double left, double right, ObFilterType op, bool &res) 
+int ObXmlUtil::compare(double left, double right, ObFilterType op, bool &res)
 {
-	INIT_SUCC(ret);
-	switch(op) {
-	case ObFilterType::PN_CMP_EQUAL:  // =
-		res = left == right ? true : false;
-		break;
-
-	case ObFilterType::PN_CMP_UNEQUAL:  // !=
-		res = left != right ? true : false;
-		break;
-
-	case ObFilterType::PN_CMP_GT:  // >
-		res = left > right ? true : false;
-		break;
-
-	case ObFilterType::PN_CMP_GE:  // >=
-		res = left >= right ? true : false;
-		break;
-
-	case ObFilterType::PN_CMP_LT:  // <
-		res = left < right ? true : false;
-		break;
-
-	case ObFilterType::PN_CMP_LE:  // <=
-		res = left <= right ? true : false;
-		break;
-
-	default: 
-		ret = OB_INVALID_ARGUMENT;
-		break;
-	}
-	return ret;
+  return compare_xml_values(left, right, op, res);
 }
 
 /*
@@ -454,38 +428,7 @@ int ObXmlUtil::compare(double left, double right, ObFilterType op, bool &res)
 */
 int ObXmlUtil::compare(ObString left, ObString right, ObFilterType op, bool &res)
 {
-	INIT_SUCC(ret);
-	switch(op) {
-	case ObFilterType::PN_CMP_EQUAL:
-		res = left == right ? true : false;
-		break;
-		
-	case ObFilterType::PN_CMP_UNEQUAL:
-		res = left != right ? true : false;
-		break;
-	
-	case ObFilterType::PN_CMP_GT:  // >
-		res = left > right ? true : false;
-		break;
-
-	case ObFilterType::PN_CMP_GE:  // >=
-		res = left >= right ? true : false;
-		break;
-
-	case ObFilterType::PN_CMP_LT:  // <
-		res = left < right ? true : false;
-		break;
-
-	case ObFilterType::PN_CMP_LE:  // <=
-		res = left <= right ? true : false;
-		break;
-
-	default:
-		ret = OB_INVALID_ARGUMENT;
-		break;
-	}
-
-	return ret;
+  return compare_xml_values(left, right, op, res);
 }
 
 /*
@@ -494,39 +437,7 @@ int ObXmlUtil::compare(ObString left, ObString right, ObFilterType op, bool &res
 */
 int ObXmlUtil::compare(bool left, bool right, ObFilterType op, bool &res)
 {
-	INIT_SUCC(ret);
-	uint32_t tmp_left = left ? 1 : 0;
-	uint32_t tmp_right = right ? 1 : 0;
-	switch(op) {
-	case ObFilterType::PN_CMP_EQUAL:
-		res = tmp_left == tmp_right ? true : false;
-		break;
-
-	case ObFilterType::PN_CMP_UNEQUAL:
-		res = tmp_left != tmp_right ? true : false;
-		break;
-
-	case ObFilterType::PN_CMP_GT:
-		res = tmp_left > tmp_right ? true : false;
-		break;
-
-	case ObFilterType::PN_CMP_GE:
-		res = tmp_left >= tmp_right ? true : false;
-		break;
-	
-	case ObFilterType::PN_CMP_LT:
-		res = tmp_left < tmp_right ? true : false;
-		break;
-
-	case ObFilterType::PN_CMP_LE:
-		res = tmp_left <= tmp_right ? true : false;
-		break;
-
-	default:
-		ret = OB_INVALID_ARGUMENT;
-		break;
-	}
-	return ret;
+  return compare_xml_values(static_cast<uint32_t>(left), static_cast<uint32_t>(right), op, res);
 }
 
 int ObXmlUtil::logic_compare(bool left, bool right, ObFilterType op, bool &res) 

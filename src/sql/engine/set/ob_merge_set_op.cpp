@@ -17,6 +17,7 @@
 #define USING_LOG_PREFIX SQL_ENG
 
 #include "sql/engine/set/ob_merge_set_op.h"
+#include "sql/engine/ob_sql_workarea_allocator.h"
 #include "sql/engine/ob_exec_context.h"
 
 namespace oceanbase
@@ -34,14 +35,26 @@ OB_SERIALIZE_MEMBER((ObMergeSetSpec, ObSetSpec));
 
 ObMergeSetOp::ObMergeSetOp(ObExecContext &exec_ctx, const ObOpSpec &spec, ObOpInput *input)
   : ObOperator(exec_ctx, spec, input),
-    alloc_(ObModIds::OB_SQL_MERGE_GROUPBY,
-      OB_MALLOC_NORMAL_BLOCK_SIZE, ObCtxIds::WORK_AREA),
+    alloc_(ObMemAttr(ObModIds::OB_SQL_MERGE_GROUPBY, ObCtxIds::WORK_AREA),
+           OB_MALLOC_NORMAL_BLOCK_SIZE, &get_workarea_backing_allocator()),
     last_row_(alloc_),
     cmp_(),
     need_skip_init_row_(false),
     last_row_idx_(-1),
     use_last_row_(false)
 {}
+
+int ObMergeSetOp::open_merge_set_with_skip()
+{
+  int ret = OB_SUCCESS;
+  if (OB_UNLIKELY(nullptr == left_ || nullptr == right_)) {
+    ret = OB_ERR_UNEXPECTED;
+  } else if (OB_FAIL(ObMergeSetOp::inner_open())) {
+  } else {
+    need_skip_init_row_ = true;
+  }
+  return ret;
+}
 
 int ObMergeSetOp::inner_open()
 {
@@ -64,8 +77,7 @@ int ObMergeSetOp::inner_close()
 int ObMergeSetOp::inner_rescan()
 {
   int ret = OB_SUCCESS;
-  last_row_.reset();
-  alloc_.reset();
+  last_row_.reset_with_arena(alloc_);
   need_skip_init_row_ = false;
   last_row_idx_ = -1;
   if (OB_FAIL(ObOperator::inner_rescan())) {
@@ -75,8 +87,7 @@ int ObMergeSetOp::inner_rescan()
 
 void ObMergeSetOp::destroy()
 {
-  last_row_.reset();
-  alloc_.reset();
+  last_row_.reset_with_arena(alloc_);
   ObOperator::destroy();
 }
 

@@ -446,7 +446,6 @@ int ObMultipleMerge::get_next_row(ObDatumRow *&row)
 {
   int ret = OB_SUCCESS;
   bool not_using_static_engine = false;
-  bool do_pause = false;
   if (OB_UNLIKELY(!inited_)) {
     ret = OB_NOT_INIT;
     STORAGE_LOG(WARN, "The ObMultipleMerge has not been inited, ", K(ret));
@@ -480,11 +479,6 @@ int ObMultipleMerge::get_next_row(ObDatumRow *&row)
         if (OB_SUCC(ret)) {
           is_unprojected_row_valid_ = true;
           scan_state_ = ScanState::SINGLE_ROW;
-          // `unprojected_row_` is used to generate range in pause
-          if (OB_FAIL(pause(do_pause))) {
-          } else if (do_pause) {
-            ret = OB_ITER_END;
-          }
         }
       }
       if (OB_SUCC(ret)) {
@@ -564,7 +558,6 @@ int ObMultipleMerge::get_next_rows(int64_t &count, int64_t capacity)
 int ObMultipleMerge::get_next_normal_rows(int64_t &count, int64_t capacity)
 {
   int ret = OB_SUCCESS;
-  bool do_pause = false;
   if (OB_UNLIKELY(!inited_)) {
     ret = OB_NOT_INIT;
   } else if (OB_UNLIKELY(nullptr == access_param_->get_op()
@@ -603,10 +596,6 @@ int ObMultipleMerge::get_next_normal_rows(int64_t &count, int64_t capacity)
             } else if (!can_batch) {
               scan_state_ = ScanState::SINGLE_ROW;
               break;
-            // `can_batch` must be true
-            } else if (OB_FAIL(pause(do_pause))) {
-            } else if (OB_UNLIKELY(do_pause)) {
-              ret = OB_ITER_END;
             } else if (OB_FAIL(inner_get_next_rows())) {
               if (OB_UNLIKELY(OB_PUSHDOWN_STATUS_CHANGED != ret && OB_ITER_END != ret)) {
               } else {
@@ -625,10 +614,6 @@ int ObMultipleMerge::get_next_normal_rows(int64_t &count, int64_t capacity)
                 scan_state_ = ScanState::BATCH;
                 break;
               }
-            // `unprojected_row_` is used to generate range in pause
-            } else if (OB_FAIL(pause(do_pause))) {
-            } else if (OB_UNLIKELY(do_pause)) {
-              ret = OB_ITER_END;
             } else {
               is_unprojected_row_valid_ = true;
             }
@@ -1417,20 +1402,10 @@ int ObMultipleMerge::prepare_tables_from_iterator(
   if (OB_SUCC(ret) && memtable_cnt == tables_.count()) {
     read_memtable_only_ = true;
   }
-  #ifdef ENABLE_DEBUG_LOG
-  if ((config::_enable_defensive_check() > 0) && read_released_memtable) {
-    for (int64_t i = 0; i < tables_.count(); ++i) {
-      LOG_INFO("dump read tables", KPC(tables_.at(i)));
-    }
-  }
-  #endif
 
   return ret;
 }
 
-#ifdef ERRSIM
-ERRSIM_POINT_DEF(ERRSIM_SET_NEED_REFRESH);
-#endif
 int ObMultipleMerge::refresh_table_on_demand()
 {
   int ret = OB_SUCCESS;
@@ -1447,11 +1422,7 @@ int ObMultipleMerge::refresh_table_on_demand()
         K(get_table_param_->sample_info_.is_block_sample()), K(get_table_param_->sample_info_.is_ddl_block_sample()), KPC(block_row_store_));
   } else if (OB_FAIL(check_need_refresh_table(need_refresh))) {
     STORAGE_LOG(WARN, "fail to check need refresh table", K(ret));
-#ifdef ERRSIM
-  } else if (need_refresh || ERRSIM_SET_NEED_REFRESH) {
-#else
   } else if (need_refresh) {
-#endif
     bool refreshed = false;
     if (ScanState::BATCH == scan_state_) {
       if (OB_NOT_NULL(block_row_store_)) {
@@ -1721,25 +1692,6 @@ void ObMultipleMerge::set_base_version() const {
   if (is_scan()) {
     access_ctx_->trans_version_range_.base_version_ = major_table_version_;
   }
-}
-
-int ObMultipleMerge::is_paused(bool& do_pause) const
-{
-  INIT_SUCC(ret);
-  do_pause = false;
-  ScanResumePoint *scan_resume_point = access_ctx_->scan_resume_point_;
-  if (scan_resume_point == nullptr || !scan_resume_point->is_paused()) {
-  } else if (OB_UNLIKELY(!scan_resume_point->empty())) {
-    ret = OB_ERR_UNEXPECTED;
-    LOG_WARN("ranges is not empty", K(scan_resume_point->get_ranges()));
-  } else if (OB_UNLIKELY(!is_scan())) {
-    ret = OB_ERR_UNEXPECTED;
-    LOG_WARN("get cannot be paused");
-  } else if (ScanState::NONE == scan_state_) {
-  } else {
-    do_pause = true;
-  }
-  return ret;
 }
 
 int64_t ObMultipleMerge::generate_read_tables_version() const

@@ -19,6 +19,8 @@
 
 #include <type_traits>
 
+#include "common/wide_integer/ob_wide_integer.h"
+
 #include "sql/engine/expr/ob_expr.h"
 #include "sql/engine/expr/ob_array_expr_utils.h"
 
@@ -29,6 +31,8 @@ namespace sql
 
 using common::OB_SUCCESS;
 using common::number::ObNumber;
+
+int check_mysql_decimal_int_result(const common::int512_t &res);
 
 // Batch evaluate operand of binary operator
 int binary_operand_batch_eval(const ObExpr &expr,
@@ -151,23 +155,6 @@ struct ObArithOpBase : public ObArithOpRawType<char, char, char>
   template <typename... Args>
   static void raw_op(RES_RAW_TYPE &, const L_RAW_TYPE &, const R_RAW_TYPE, Args &...args) {}
   static int raw_check(const RES_RAW_TYPE &, const L_RAW_TYPE &, const R_RAW_TYPE &)
-  {
-    return common::OB_ERR_UNEXPECTED;
-  }
-};
-
-template <typename Res, typename Left, typename Right>
-struct ObArithTypedBase : public ObArithOpRawType<Res, Left, Right>
-{
-  constexpr static bool is_raw_op_supported()
-  {
-    return false;
-  }
-
-  template <typename... Args>
-  static void raw_op(Res &, const Left &, const Right, Args &...args)
-  {}
-  static int raw_check(const Res &, const Left &, const Right &)
   {
     return common::OB_ERR_UNEXPECTED;
   }

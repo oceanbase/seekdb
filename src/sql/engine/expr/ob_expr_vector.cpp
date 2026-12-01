@@ -85,7 +85,7 @@ ObExprVectorDistance::ObExprVectorDistance(
       : ObExprVector(alloc, type, name, param_num, dimension)
 {}
 
-int ObExprVectorDistance::calc_result_typeN(
+int ObExprVector::calc_vector_metric_result_type(
     ObExprResType &type,
     ObExprResType *types_stack,
     int64_t param_num,
@@ -99,6 +99,15 @@ int ObExprVectorDistance::calc_result_typeN(
   } else if (OB_FAIL(calc_result_type2(type, types_stack[0], types_stack[1], type_ctx))) {
   }
   return ret;
+}
+
+int ObExprVectorDistance::calc_result_typeN(
+    ObExprResType &type,
+    ObExprResType *types_stack,
+    int64_t param_num,
+    common::ObExprTypeCtx &type_ctx) const
+{
+  return calc_vector_metric_result_type(type, types_stack, param_num, type_ctx);
 }
 
 int ObExprVectorDistance::cg_expr(ObExprCGCtx &expr_cg_ctx, const ObRawExpr &raw_expr,

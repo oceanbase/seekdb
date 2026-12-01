@@ -261,12 +261,8 @@ public:
   // to resolve concurrency problems about multi-version tablet
   int get_newest_clog_checkpoint_scn(const ObTabletID &tablet_id,
                                     share::SCN &clog_checkpoint_scn);
-  int get_newest_snapshot_version(const ObTabletID &tablet_id,
-                                  share::SCN &snapshot_version);
   ObFreezerStat& get_stat() { return stat_; }
   void set_need_resubmit_log(bool flag) { return ATOMIC_STORE(&need_resubmit_log_, flag); }
-  int pend_ls_replay();
-  int restore_ls_replay();
 
 private:
   class ObLSFreezeGuard
@@ -306,7 +302,7 @@ private:
   int wait_data_memtable_freeze_finish_(ObITabletMemtable *tablet_memtable);
   int set_tablet_freeze_flag_(const ObTabletID tablet_id,
                               const bool need_rewrite_meta,
-                              const SCN freeze_snapshot_version,
+                              const share::SCN freeze_snapshot_version,
                               ObIArray<ObTableHandleV2> &frozen_memtable_handles);
   int handle_no_active_memtable_(const ObTabletID &tablet_id,
                                  const ObTablet *tablet,

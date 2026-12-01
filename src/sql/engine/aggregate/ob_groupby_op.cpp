@@ -39,6 +39,17 @@ OB_SERIALIZE_MEMBER((ObGroupBySpec, ObOpSpec),
                     implicit_aggr_in_3stage_indexes_,
                     need_last_group_in_3stage_);
 
+int ObGroupBySpec::append_grouping_expr(ExprFixedArray &exprs, ObExpr *expr)
+{
+  int ret = OB_SUCCESS;
+  if (OB_ISNULL(expr)) {
+    ret = OB_INVALID_ARGUMENT;
+    OB_LOG(WARN, "invalid argument", K(ret));
+  } else if (OB_FAIL(exprs.push_back(expr))) {
+  }
+  return ret;
+}
+
 DEF_TO_STRING(ObGroupBySpec)
 {
   int64_t pos = 0;

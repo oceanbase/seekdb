@@ -72,13 +72,6 @@ int ObMdsTableMergeTask::process()
   DEBUG_SYNC(AFTER_EMPTY_SHELL_TABLET_CREATE);
   bool need_schedule_mds_minor = true;
 
-#ifdef ERRSIM
-  if (OB_SUCCESS != EN_SKIP_MDS_MINI_MERGE) {
-    ret = OB_NO_NEED_MERGE; 
-    LOG_INFO("[ERRSIM] mds mini merge, skip", KR(ret), KPC_(mds_merge_dag));
-    return ret;
-  }
-#endif
 
   if (OB_UNLIKELY(!is_inited_)) {
     ret = OB_NOT_INIT;
@@ -93,12 +86,6 @@ int ObMdsTableMergeTask::process()
     ObTabletMergeCtx &ctx = *ctx_ptr;
     ctx.static_param_.start_time_ = common::ObTimeUtility::fast_current_time();
     const common::ObTabletID &tablet_id = ctx.get_tablet_id();
-#ifdef ERRSIM
-    if (::oceanbase::common::errsim_config().errsim_test_tablet_id.load() > 0 && tablet_id.id() == ::oceanbase::common::errsim_config().errsim_test_tablet_id.load()) {
-      LOG_INFO("test tablet mds dump start", K(ret), K(tablet_id));
-      DEBUG_SYNC(BEFORE_DDL_LOB_META_TABLET_MDS_DUMP);
-    }
-#endif
     const share::SCN &flush_scn = mds_merge_dag_->get_flush_scn();
     ctx.static_param_.scn_range_.end_scn_ = flush_scn;
     ctx.static_param_.version_range_.snapshot_version_ = flush_scn.get_val_for_tx();

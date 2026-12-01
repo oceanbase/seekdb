@@ -218,28 +218,6 @@ int ObGlobalInterruptManager::interrupt(const ObInterruptibleTaskID &tid, ObInte
   return ret;
 }
 
-int ObGlobalInterruptManager::interrupt_async(const ObInterruptibleTaskID &tid,
-                                              ObInterruptCode &interrupt_code)
-{
-  int ret = OB_SUCCESS;
-  if (IS_NOT_INIT) {
-    ret = OB_NOT_INIT;
-    LIB_LOG(ERROR, "interrupt manager not inited", K(tid), K(interrupt_code), K(ret));
-  } else {
-    // Keep fire-and-forget ordering while delivering entirely in-process.
-    const ObInterruptibleTaskID tid_copy = tid;
-    ObInterruptCode code_copy = interrupt_code;
-    (void)ex_rpc::async_call([this, tid_copy, code_copy]() mutable {
-      ObInterruptCheckerUpdateCall updatecall(code_copy);
-      // The target task may finish before this asynchronous update runs.
-      int tmp_ret = map_.atomic_refactored(tid_copy, updatecall);
-      tmp_ret = tmp_ret == OB_HASH_NOT_EXIST ? OB_SUCCESS : tmp_ret;
-      (void)tmp_ret;
-    });
-  }
-  return ret;
-}
-
 int ObGlobalInterruptManager::create_checker_node(ObInterruptChecker *checker,
                                                   ObInterruptCheckerNode *&checker_node)
 {

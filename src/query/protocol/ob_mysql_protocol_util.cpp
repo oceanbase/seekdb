@@ -687,17 +687,6 @@ int get_map(ObObjType ob_type, const ObMySQLTypeMap *&map)
   return ret;
 }
 
-int ObSMUtils::get_type_length(ObObjType ob_type, int64_t &length)
-{
-  const ObMySQLTypeMap *map = NULL;
-  int ret = OB_SUCCESS;
-
-  if ((ret = get_map(ob_type, map)) == OB_SUCCESS) {
-    length = map->length;
-  }
-  return ret;
-}
-
 int ObSMUtils::get_mysql_type(ObObjType ob_type, EMySQLFieldType &mysql_type,
                               uint16_t &flags, ObScale &num_decimals)
 {

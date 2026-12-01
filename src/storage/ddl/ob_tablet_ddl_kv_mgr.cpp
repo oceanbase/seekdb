@@ -412,13 +412,6 @@ int ObTabletDDLKvMgr::release_ddl_kvs(const ObDDLKVType ddl_kv_type, const SCN &
       const int64_t idx = get_idx(head_);
       ObDDLKV *kv = ddl_kv_handles_[idx].get_obj();
       LOG_INFO("try release ddl kv", K(end_scn), KPC(kv));
-#ifdef ERRSIM
-          if (OB_SUCC(ret)) {
-            ret = OB_E(EventTable::EN_DDL_RELEASE_DDL_KV_FAIL) OB_SUCCESS;
-            if (OB_FAIL(ret)) {
-            }
-          }
-#endif
       if (OB_FAIL(ret)) {
       } else if (OB_ISNULL(kv)) {
         ret = OB_ERR_UNEXPECTED;
@@ -584,13 +577,6 @@ int ObTabletDDLKvMgr::alloc_ddl_kv(
     FLOG_INFO("succeed to add ddl kv", K(tablet_id_), K(head_), K(tail_), K(max_freeze_scn_), "ddl_kv_cnt", get_count_nolock(), KP(kv));
   }
   return ret;
-}
-
-void ObTabletDDLKvMgr::set_ddl_kv(const int64_t idx, ObDDLKVHandle &kv_handle)
-{
-  //only for unittest
-  ddl_kv_handles_[idx] = kv_handle;
-  tail_++;
 }
 
 void ObTabletDDLKvMgr::free_ddl_kv(const int64_t idx)

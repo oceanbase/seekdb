@@ -142,17 +142,6 @@ namespace share
       } \
     } while(0)
 
-int ObTabletMappingTableOperator::range_get_tablet_table_pairs(
-    common::ObISQLClient &sql_proxy,
-    const ObTabletID &start_tablet_id,
-    const int64_t range_size,
-    common::ObIArray<ObTabletTablePair> &tablets)
-{
-  int ret = OB_SUCCESS;
-  RANGE_GET(sql_proxy, start_tablet_id, range_size, tablets);
-  return ret;
-}
-
 int ObTabletMappingTableOperator::batch_update(
     common::ObISQLClient &sql_proxy,
     const ObIArray<ObTabletTablePair> &infos)

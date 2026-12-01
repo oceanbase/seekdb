@@ -36,37 +36,6 @@ ObOptStatManager::ObOptStatManager()
 {
 }
 
-#if 0
-int ObOptStatManager::refresh_on_schema_change(int64_t schema_version)
-{
-  int ret = OB_SUCCESS;
-  ObArray<ObSchemaOperation> schema_operations;
-  if (!is_inited()) {
-    ret = OB_NOT_INIT;
-  } else if (OB_FAIL(sql_service_.fetch_incremental_schema_operations(last_schema_version_,
-                                                                      schema_version,
-                                                                      schema_operations))) {
-  } else if (schema_operations.count() == 0) {
-    // no needed schema operation, only update schema version
-    last_schema_version_ = schema_version;
-  } else {
-    for (int64_t i = 0; OB_SUCC(ret) && i < schema_operations.count(); ++i) {
-      const ObSchemaOperation &schema_operation = schema_operations.at(i);
-      if (schema_operation.op_type_ == OB_DDL_ALTER_COLUMN) {
-        int64_t column_id = OB_INVALID_ID;
-        bool is_deleted = false;
-        if (OB_FAIL(sql_service_.fetch_changed_column(schema_operation, column_id, is_deleted))) {
-        } else if (is_deleted) {
-        } else {
-        }
-      } else if (schema_operation.op_type_ == OB_DDL_ALTER_TABLE) {
-      }
-    }
-  }
-  return ret;
-}
-#endif
-
 int ObOptStatManager::init(ObMySQLProxy *proxy)
 {
   int ret = OB_SUCCESS;

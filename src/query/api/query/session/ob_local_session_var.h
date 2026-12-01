@@ -37,18 +37,10 @@ public:
                                             ObBasicSessionInfo &session);
   static int remove_vars_same_with_session(ObLocalSessionVar &local_vars,
                                            const ObBasicSessionInfo *session);
-  static int get_different_vars_from_session(const ObLocalSessionVar &local_vars,
-                                             const ObBasicSessionInfo *session,
-                                             common::ObIArray<const ObSessionSysVar*> &local_diff_vars,
-                                             common::ObIArray<common::ObObj> &session_vals);
   static int check_var_same_with_session(const ObBasicSessionInfo &session,
                                          const ObSessionSysVar *local_var,
                                          bool &is_same,
                                          common::ObObj *diff_val = NULL);
-  static int get_sys_var_val_str(const share::ObSysVarClassType var_type,
-                                 const common::ObObj &var_val,
-                                 common::ObIAllocator &allocator,
-                                 common::ObString &val_str);
 
 private:
   static const share::ObSysVarClassType ALL_LOCAL_VARS[];

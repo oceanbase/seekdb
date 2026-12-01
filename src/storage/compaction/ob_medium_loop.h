@@ -35,12 +35,6 @@ struct ObMediumLoop
   int start_merge(const int64_t merge_version);
   int init(const int64_t batch_size);
   int loop();
-  OB_INLINE bool schedule_ignore_error(const int ret)
-  {
-    return OB_ITER_END == ret
-      || OB_STATE_NOT_MATCH == ret
-      || OB_LS_NOT_EXIST == ret;
-  }
 private:
   int loop_tablets(
     storage::ObLS *ls,

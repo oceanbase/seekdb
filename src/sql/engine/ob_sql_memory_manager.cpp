@@ -18,6 +18,7 @@
 
 #include "rust/config.h"
 #include "ob_sql_memory_manager.h"
+#include "sql/engine/ob_sql_workarea_allocator.h"
 #include "lib/alloc/alloc_func.h"
 #include "sql/engine/px/ob_px_util.h"
 #include "share/rc/ob_server_runtime.h"
@@ -35,18 +36,72 @@ namespace sql {
 
 namespace
 {
-common::MemoryUsageTracker *resolve_sql_memory_usage_tracker(const int64_t ctx_id)
+class WorkAreaBackingAllocator final : public ObIAllocator
 {
-  common::MemoryUsageTracker *tracker = nullptr;
-  if (common::ObCtxIds::WORK_AREA == ctx_id) {
-    ObSqlMemoryManager *manager =
-        share::server_service<ObSqlMemoryManager>();
-    if (nullptr != manager) {
-      tracker = &manager->get_workarea_managed_tracker();
-    }
+public:
+  void *alloc(const int64_t size) override
+  {
+    return alloc(size, ObMemAttr("SqlWorkArea"));
   }
-  return tracker;
+
+  void *alloc(const int64_t size, const ObMemAttr &attr) override
+  {
+    void *ptr = ob_malloc(size, attr);
+    tracker_.alloc(block_size(ptr));
+    return ptr;
+  }
+
+  void *realloc(const void *ptr, const int64_t size, const ObMemAttr &attr) override
+  {
+    void *old_ptr = const_cast<void *>(ptr);
+    if (nullptr != old_ptr && 0 == size) {
+      free(old_ptr);
+      return nullptr;
+    }
+    const int64_t old_size = block_size(old_ptr);
+    void *new_ptr = ob_realloc(old_ptr, size, attr);
+    if (nullptr != new_ptr) {
+      tracker_.adjust(block_size(new_ptr) - old_size);
+    }
+    return new_ptr;
+  }
+
+  void *realloc(void *ptr, const int64_t old_size, const int64_t new_size) override
+  {
+    UNUSED(old_size);
+    return realloc(ptr, new_size, ObMemAttr("SqlWorkArea"));
+  }
+
+  void free(void *ptr) override
+  {
+    const int64_t size = block_size(ptr);
+    ob_free(ptr);
+    tracker_.free(size);
+  }
+
+  int64_t total() const override { return tracker_.used(); }
+
+private:
+  static int64_t block_size(void *ptr)
+  {
+    const int64_t size = ob_malloc_usable_size(ptr);
+    return size >= ObChunkDatumStore::MIN_BLOCK_SIZE ? size : 0;
+  }
+
+  MemoryUsageTracker tracker_;
+};
+
+WorkAreaBackingAllocator workarea_backing_allocator;
 }
+
+ObIAllocator &get_workarea_backing_allocator()
+{
+  return workarea_backing_allocator;
+}
+
+int64_t ObSqlMemoryManager::get_total_mem_used() const
+{
+  return workarea_backing_allocator.total();
 }
 
 ////////////////////////////////////////////////////////////////////////////////////
@@ -428,9 +483,6 @@ int ObSqlMemoryManager::server_module_init(ObSqlMemoryManager *&sql_mem_mgr)
       common::ob_delete(sql_mem_mgr);
     }
     sql_mem_mgr = nullptr;
-  } else {
-    common::set_memory_usage_tracker_resolver(
-        common::ObCtxIds::WORK_AREA, resolve_sql_memory_usage_tracker);
   }
   return ret;
 }
@@ -547,7 +599,6 @@ int ObSqlMemoryManager::register_work_area_profile(ObSqlWorkAreaProfile &profile
       } else if (OB_FAIL(profile_lists_[hash_val].register_work_area_profile(profile))) {
       } else {
         increase_profile_cnt();
-        adjust_active_profile_used(profile.get_profile_total_used());
         profile.active_time_ = ObTimeUtility::current_time();
       }
     }
@@ -773,7 +824,6 @@ int ObSqlMemoryManager::unregister_work_area_profile(ObSqlWorkAreaProfile &profi
     } else if (OB_FAIL(profile_lists_[hash_val].unregister_work_area_profile(profile))) {
     } else {
       decrease_profile_cnt();
-      adjust_active_profile_used(-profile.get_profile_total_used());
       if (enable_auto_memory_mgr_ && profile.get_auto_policy()) {
         decrease(profile.get_cache_size());
       }
@@ -808,19 +858,14 @@ int ObSqlMemoryManager::get_max_work_area_size(
   } else {
     const int64_t memory_budget = lib::get_memory_budget();
     const int64_t work_area_max_size = memory_budget / 100 * pctg;
-    const int64_t workarea_managed_used = get_workarea_managed_used();
-    const int64_t active_profile_used = MAX(get_active_profile_used(), 0);
-    const int64_t non_active_workarea_used =
-        MAX(workarea_managed_used - active_profile_used, 0);
-    max_wa_memory_size = MAX(
-        work_area_max_size - non_active_workarea_used, MIN_AVAILABLE_MEMORY);
+    const int64_t workarea_managed_used = get_total_mem_used();
+    max_wa_memory_size = MAX(work_area_max_size, MIN_AVAILABLE_MEMORY);
     max_workarea_size_ = work_area_max_size;
     workarea_hold_size_ = workarea_managed_used;
     max_auto_workarea_size_ = max_wa_memory_size;
     if (auto_calc || MIN_AVAILABLE_MEMORY == max_wa_memory_size) {
       LOG_INFO("trace max work area", K(auto_calc), K(memory_budget), K(pctg),
-          K(work_area_max_size), K(workarea_managed_used),
-          K(active_profile_used), K(non_active_workarea_used), K(max_wa_memory_size));
+          K(work_area_max_size), K(workarea_managed_used), K(max_wa_memory_size));
     }
   }
   return ret;
@@ -1181,7 +1226,7 @@ int ObSqlMemoryManager::get_workarea_memory_info(
   memory_info.workarea_hold_size_ = workarea_hold_size_;
   memory_info.max_auto_workarea_size_ = max_auto_workarea_size_;
   memory_info.mem_target_ = mem_target_;
-  memory_info.total_mem_used_ = get_workarea_managed_used();
+  memory_info.total_mem_used_ = get_total_mem_used();
   memory_info.global_bound_size_ = global_bound_size_;
   memory_info.drift_size_ = drift_size_;
   memory_info.workarea_cnt_ = profile_cnt_;

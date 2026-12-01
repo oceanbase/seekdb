@@ -61,10 +61,6 @@ private:
   int copy_tablet_autoinc_seq_info_();
   int copy_tablet_truncate_info_();
   int copy_table_autoinc_seq_info_();
-  int copy_table_statistics_();
-  int copy_stat_info_(const char *table_name, const uint64_t src_table_id,
-                      const int64_t src_part_id, const uint64_t dst_table_id,
-                      const int64_t dst_part_id);
   const char *get_table_schema_(const char *table_name);
   int get_tablet_handle_(const common::ObTabletID &tablet_id,
                          storage::ObTabletHandle &tablet_handle) const;

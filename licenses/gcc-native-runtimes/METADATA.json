@@ -1,0 +1,21 @@
+{
+  "name": "GCC C++ and support runtimes",
+  "version": "12.3.0",
+  "source": "https://github.com/gcc-mirror/gcc/tree/8fc1a49c9312b05d925b7d21f1d2145d70818151",
+  "packaged_as": "Linux static libstdc++.a and AArch64 static libatomic.a from the locked GCC SDK; support runtime shared libraries are included by the native packager when required",
+  "license": "GPL-3.0-or-later WITH GCC-exception-3.1",
+  "modified": "No source patches in the locked seekdb-deps GCC 12.3.0 package definition",
+  "redistribution": "Retain GPL-3.0 and the GCC Runtime Library Exception 3.1; have the license owner verify the applicable exception conditions and the exact final runtime inventory.",
+  "evidence": "deps.lock.json platforms.linux-*.gcc 12.3.0; seekdb-deps 812180f4fe02 packages/gcc/12.3.0/package.json source revision 8fc1a49c9312b05d925b7d21f1d2145d70818151; bazel/toolchains/cc/BUILD.linux_cc_toolchain.tpl static_cpp_runtime; bazel/final_link.bzl static_runtime_lib; package/binary_distribution.py; licenses copied verbatim from the pinned GCC source",
+  "targets": [
+    "x86_64-unknown-linux-gnu",
+    "aarch64-unknown-linux-gnu"
+  ],
+  "license_files": [
+    "COPYING3",
+    "COPYING.RUNTIME"
+  ],
+  "shipped_in": [
+    "engine"
+  ]
+}

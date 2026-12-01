@@ -16,11 +16,71 @@
 
 #ifndef OCEANBASE_OB_MAP_
 #define OCEANBASE_OB_MAP_
+#include <map>
 #include "common/udt/ob_collection_type.h"
 #include "ob_array_type.h"
 
 namespace oceanbase {
 namespace common {
+
+namespace map_detail
+{
+template <typename Key, typename Collect, typename GetKey>
+int collect_key_indexes(uint32_t *indexes, uint32_t &count, Collect collect, GetKey get_key)
+{
+  std::map<Key, uint32_t> key_indexes;
+  const int ret = collect(key_indexes, get_key);
+  if (OB_SUCCESS == ret) {
+    for (const auto &entry : key_indexes) {
+      indexes[count++] = entry.second;
+    }
+  }
+  return ret;
+}
+
+template <typename Value, typename Collect>
+int collect_numeric_key_indexes(ObObjType type, uint32_t *indexes, uint32_t &count, Collect collect)
+{
+  switch (type) {
+    case ObNullType:
+      return OB_ERR_UNEXPECTED;
+    case ObTinyIntType:
+      return collect_key_indexes<int8_t>(indexes, count, collect,
+          [](const Value &key) { return key.get_tinyint(); });
+    case ObSmallIntType:
+      return collect_key_indexes<int16_t>(indexes, count, collect,
+          [](const Value &key) { return key.get_smallint(); });
+    case ObInt32Type:
+      return collect_key_indexes<int32_t>(indexes, count, collect,
+          [](const Value &key) { return key.get_int32(); });
+    case ObIntType:
+      return collect_key_indexes<int64_t>(indexes, count, collect,
+          [](const Value &key) { return key.get_int(); });
+    case ObUTinyIntType:
+      return collect_key_indexes<uint8_t>(indexes, count, collect,
+          [](const Value &key) { return key.get_utinyint(); });
+    case ObUSmallIntType:
+      return collect_key_indexes<uint16_t>(indexes, count, collect,
+          [](const Value &key) { return key.get_usmallint(); });
+    case ObUInt32Type:
+      return collect_key_indexes<uint32_t>(indexes, count, collect,
+          [](const Value &key) { return key.get_uint32(); });
+    case ObUInt64Type:
+      return collect_key_indexes<uint64_t>(indexes, count, collect,
+          [](const Value &key) { return key.get_uint64(); });
+    case ObUFloatType:
+    case ObFloatType:
+      return collect_key_indexes<float>(indexes, count, collect,
+          [](const Value &key) { return key.get_float(); });
+    case ObUDoubleType:
+    case ObDoubleType:
+      return collect_key_indexes<double>(indexes, count, collect,
+          [](const Value &key) { return key.get_double(); });
+    default:
+      return OB_NOT_SUPPORTED;
+  }
+}
+} // namespace map_detail
 
 class ObMapType : public ObIArrayType {
 public :

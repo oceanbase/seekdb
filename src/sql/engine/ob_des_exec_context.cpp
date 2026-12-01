@@ -56,20 +56,6 @@ void ObDesExecContext::cleanup_session()
   }
 }
 
-void ObDesExecContext::show_session()
-{
-  if (NULL != my_session_) {
-    my_session_->set_shadow(false);
-  }
-}
-
-void ObDesExecContext::hide_session()
-{
-  if (NULL != my_session_) {
-    my_session_->set_shadow(true);
-  }
-}
-
 int ObDesExecContext::create_my_session()
 {
   int ret = OB_SUCCESS;

@@ -82,14 +82,7 @@ int ObPxMultiPartInsertOp::inner_get_next_row()
 
 int ObPxMultiPartInsertOp::inner_close()
 {
-  int ret = OB_SUCCESS;
-  int tmp_ret = OB_SUCCESS;
-  if (OB_FAIL(ObTableModifyOp::inner_close())) {
-  } else {
-    data_driver_.destroy();
-  }
-  ret = (OB_SUCCESS == tmp_ret) ? ret : tmp_ret;
-  return ret;
+  return data_driver_.destroy_after_close(ObTableModifyOp::inner_close());
 }
 
 //////////// pdml data interface implementation: reader & writer ////////////

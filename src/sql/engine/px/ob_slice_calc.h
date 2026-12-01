@@ -997,13 +997,8 @@ public:
   int get_slice_indexes_inner(const ObIArray<ObExpr*> &exprs, ObEvalCtx &eval_ctx,
                               SliceIdxArray &slice_idx_array, ObBitVector *skip = NULL);
 
-  int get_slice_idx_batch_inner(const ObIArray<ObExpr*> &exprs, ObEvalCtx &eval_ctx,
-                                ObBitVector &skip, const int64_t batch_size,
-                                int64_t *&indexes)
-  {
-    UNUSEDx(exprs, eval_ctx, skip, batch_size, indexes);
-    return common::OB_NOT_SUPPORTED;
-  }
+
+  using ObSliceIdxCalc::get_slice_idx_batch_inner;
 
 private:
   int get_task_idx_by_tablet_id(ObEvalCtx &eval_ctx, int64_t tablet_id , int64_t &task_idx, 

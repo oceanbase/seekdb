@@ -61,12 +61,10 @@ common_template = '''
 #include "share/datum/ob_datum_cmp_func_def.h"
 #include "common/object/ob_obj_funcs.h"
 #include "share/vector/ob_bit_vector.h"
-#include "share/ob_version_parser.h"
 #include "share/datum/ob_datum_funcs_impl.h"
 
 namespace oceanbase
 {
-using namespace sql;
 namespace common
 {
 
@@ -80,7 +78,8 @@ namespace common
 
 } // end common
 } // end oceanbase
-#endif // OCEANBASE_STR_DATUM_FUNCS_IPP'''
+#endif // OCEANBASE_STR_DATUM_FUNCS_IPP
+'''
 
 COMPILE_UNIT_CNT = 8
 

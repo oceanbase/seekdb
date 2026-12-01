@@ -37,11 +37,7 @@ ObExprCurrentScn::~ObExprCurrentScn()
 int ObExprCurrentScn::calc_result_type0(ObExprResType &type, ObExprTypeCtx &type_ctx) const
 {
   UNUSED(type_ctx);
-  const ObAccuracy &acc = common::ObAccuracy::DDL_DEFAULT_ACCURACY[common::ObUInt64Type];
-  type.set_uint64();
-  type.set_scale(acc.get_scale());
-  type.set_precision(acc.get_precision());
-  type.set_result_flag(NOT_NULL_FLAG);
+  set_not_null_uint64_result_type(type);
   return OB_SUCCESS;
 }
 

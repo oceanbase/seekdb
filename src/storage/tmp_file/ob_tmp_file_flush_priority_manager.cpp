@@ -17,6 +17,7 @@
 #define USING_LOG_PREFIX STORAGE
 
 #include "storage/tmp_file/ob_tmp_file_flush_priority_manager.h"
+#include "storage/tmp_file/ob_tmp_file_global.h"
 #include "storage/tmp_file/ob_shared_nothing_tmp_file.h"
 #include "share/ob_errno.h"
 
@@ -52,32 +53,10 @@ void ObTmpFileFlushPriorityManager::destroy()
   is_inited_ = false;
   for (int64_t i = 0; i < FileList::MAX; i++) {
     ObSpinLockGuard guard(data_list_locks_[i]);
-    // while (!data_flush_lists_[i].is_empty()) {
-    //   ObSNTmpFileHandle file_handle;
-    //   if (OB_ISNULL(file = &data_flush_lists_[i].remove_first()->file_)) {
-    //     ret = OB_ERR_UNEXPECTED;
-    //     LOG_WARN("file is null", KR(ret));
-    //   } else if (OB_FAIL(file_handle.init(file))) {
-    //     LOG_WARN("fail to init file handle", KR(ret), KP(file));
-    //   } else {
-    //     file->dec_ref_cnt();
-    //   }
-    // }
     data_flush_lists_[i].reset();
   }
   for (int64_t i = 0; i < FileList::MAX; i++) {
     ObSpinLockGuard guard(meta_list_locks_[i]);
-    // while (!meta_flush_lists_[i].is_empty()) {
-    //   ObSNTmpFileHandle file_handle;
-    //   if (OB_ISNULL(file = &meta_flush_lists_[i].remove_first()->file_)) {
-    //     ret = OB_ERR_UNEXPECTED;
-    //     LOG_WARN("file is null", KR(ret));
-    //   } else if (OB_FAIL(file_handle.init(file))) {
-    //     LOG_WARN("fail to init file handle", KR(ret), KP(file));
-    //   } else {
-    //     file->dec_ref_cnt();
-    //   }
-    // }
     meta_flush_lists_[i].reset();
   }
   LOG_INFO("ObTmpFileFlushPriorityManager destroy succ");
@@ -235,11 +214,8 @@ int ObTmpFileFlushPriorityManager::update_flush_list_(const bool is_meta, ObShar
 
 int ObTmpFileFlushPriorityManager::remove_file(ObSharedNothingTmpFile &file)
 {
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(remove_file(true /*is_meta*/, file))) {
-  } else if (OB_FAIL(remove_file(false /*is_meta*/, file))) {
-  }
-  return ret;
+  return ObTmpFileGlobal::remove_from_meta_and_data_lists(
+      [this, &file](const bool is_meta) { return remove_file(is_meta, file); });
 }
 
 // attention:

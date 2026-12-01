@@ -232,8 +232,6 @@ private:
                                 int64_t &limit_value,
                                 bool check_limit = true);
   
-  int check_subquery_aggr_item(const ObSelectStmt &subquery,
-                               bool &is_valid);
 
   int check_count_const_validity(const ObSelectStmt &subquery,
                                  ObIArray<ObRawExpr *> &constraints,

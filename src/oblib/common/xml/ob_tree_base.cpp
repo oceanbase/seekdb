@@ -91,13 +91,6 @@ int ObLibTreeNodeBase::get_key(ObString& key)
 }
 
 
-int ObLibTreeNodeBase::insert_prev(ObLibTreeNodeBase* new_node)
-{
-  // insert before current node
-  // relative index is 0 
-  return insert_slibing(new_node, 0);
-}
-
 ObLibContainerNode* ObLibContainerNode::iterator::operator*()
 {
   ObLibContainerNode* res = nullptr;
@@ -336,7 +329,6 @@ int ObLibContainerNode::tree_iterator::next(ObLibContainerNode*& res)
   if (stack_.empty()) {
     ret = OB_ITER_END;
   } else if (type_ == POST_ORDER) {
-    bool is_iter_valid = true;
     iterator& cur_iter = stack_.top();
     ObLibContainerNode* node = cur_iter.current();
     ObLibContainerNode* tmp = nullptr;

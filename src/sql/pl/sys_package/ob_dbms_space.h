@@ -39,19 +39,17 @@ public:
                  part_ids_(),
                  column_ids_(),
                  compression_ratio_(1.0),
-                 default_index_len_(0),
                  svr_addr_(),
                  tablet_ids_() {}
     ~IndexCostInfo() = default;
     TO_STRING_KV(K_(table_id), K_(part_ids), K_(column_ids),
-                 K_(compression_ratio), K_(default_index_len), K_(svr_addr),
+                 K_(compression_ratio), K_(svr_addr),
                  K_(tablet_ids));
   public:
     uint64_t table_id_;
     ObSEArray<int64_t, 1> part_ids_;
     ObSEArray<uint64_t, 4> column_ids_;
     double compression_ratio_;
-    uint64_t default_index_len_;
     ObSEArray<ObAddr, 1> svr_addr_;
     ObSEArray<ObTabletID, 4> tablet_ids_;
 
@@ -66,30 +64,6 @@ public:
     ObSEArray<ObOptTableStat, 1> table_stats_;
     ObSEArray<ObOptColumnStatHandle, 4> column_stats_;
   };
-
-  struct TabletInfo final {
-  public:
-    TabletInfo(): tablet_id_(OB_INVALID_ID), partition_id_(OB_INVALID_PARTITION_ID), row_len_(0), row_count_(0), compression_ratio_(0) {}
-    TabletInfo(ObTabletID tablet_id, ObObjectID partition_id): tablet_id_(tablet_id), partition_id_(partition_id), row_len_(0), row_count_(0), compression_ratio_(0) {}
-    ~TabletInfo() = default;
-    int assign(const TabletInfo &other) {
-      int ret = OB_SUCCESS;
-      tablet_id_ = other.tablet_id_;
-      partition_id_ = other.partition_id_;
-      row_len_ = other.row_len_;
-      row_count_ = other.row_count_;
-      compression_ratio_ = other.compression_ratio_;
-      return ret;
-    }
-    TO_STRING_KV(K_(tablet_id), K_(partition_id), K_(row_len), K_(row_count), K_(compression_ratio));
-  public:
-    ObTabletID tablet_id_;
-    ObObjectID partition_id_;
-    double row_len_;
-    uint64_t row_count_;
-    double compression_ratio_;
-  };
-  typedef ObSEArray<TabletInfo, 1> TabletInfoList;
 
 public:
   static int create_index_cost(sql::ObExecContext &ctx,
@@ -162,39 +136,9 @@ private:
                                                     IndexCostInfo &info,
                                                     ObIArray<uint64_t> &table_size);
 
-
-  static int inner_calc_index_size_by_default(IndexCostInfo &info,
-                                              TabletInfoList &tablet_infos,
-                                              ObIArray<uint64_t> &table_size);
-
-  static int fill_tablet_infos(const ObTableSchema *table_schema,
-                               TabletInfoList &tablet_infos);
-
-  static int extract_tablet_size(const sqlclient::ObMySQLResult *result,
-                                 TabletInfoList &tablet_infos);
-
   static int extract_tablet_size(const sqlclient::ObMySQLResult *result,
                                  ObIArray<std::pair<ObTabletID, uint64_t>> &tablet_size);
 
-  static int get_each_tablet_size(ObMySQLProxy *sql_proxy,
-                                  TabletInfoList &tablet_infos,
-                                  IndexCostInfo &info);
-
-  static const TabletInfo* get_tablet_info_by_tablet_id(const TabletInfoList &tablet_infos,
-                                                  const ObTabletID tablet_id);
-
-  static const TabletInfo* get_tablet_info_by_part_id(const TabletInfoList &tablet_infos,
-                                                const ObObjectID partition_id);
-
-  static int set_tablet_info_by_tablet_id(const ObTabletID tablet_id,
-                                          const double row_len,
-                                          const uint64_t row_count,
-                                          const double compression_ratio,
-                                          TabletInfoList &tablet_infos);
-
-  static int get_default_index_column_len(const ObTableSchema *table_schema,
-                                          const TabletInfoList &table_infos,
-                                          IndexCostInfo &info);
   static int get_svr_info_from_schema(const ObTableSchema *table_schema,
                                       ObIArray<ObAddr> &addr_list,
                                       ObIArray<ObTabletID> &tablet_list);

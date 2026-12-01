@@ -49,15 +49,25 @@ void *ObVectorAllocator::alloc(const int64_t size, const ObMemAttr &attr)
 }
 
 
-void *ObVsagMemContext::Allocate(vsag::AllocatorSize size)
+int64_t ObVectorMemContext::context_hold(const lib::MemoryContext &context)
+{
+  return context.ref_context() == nullptr ? 0 : static_cast<int>(context->hold());
+}
+
+int64_t ObVectorMemContext::context_used(const lib::MemoryContext &context)
+{
+  return context.ref_context() == nullptr ? 0 : static_cast<int>(context->used());
+}
+
+template <typename Size>
+void *ObVectorMemContext::allocate_accounted(const Size size, uint64_t *used_mem)
 {
   void *ret_ptr = nullptr;
-  int ret = OB_SUCCESS;
   if (size != 0) {
     int64_t actual_size = MEM_PTR_HEAD_SIZE + size;
     void *ptr = ObVectorMemContext::alloc(actual_size);
     if (OB_NOT_NULL(ptr)) {
-      ATOMIC_AAF(all_vsag_use_mem_, actual_size);
+      ATOMIC_AAF(used_mem, actual_size);
 
       *(int64_t*)ptr = actual_size;
       ret_ptr = (char*)ptr + MEM_PTR_HEAD_SIZE;
@@ -67,15 +77,25 @@ void *ObVsagMemContext::Allocate(vsag::AllocatorSize size)
   return ret_ptr;
 }
 
-void ObVsagMemContext::Deallocate(void* p)
+void ObVectorMemContext::deallocate_accounted(void *p, uint64_t *used_mem)
 {
   if (OB_NOT_NULL(p)) {
     void *size_ptr = (char*)p - MEM_PTR_HEAD_SIZE;
     int64_t size = *(int64_t *)size_ptr;
 
-    ATOMIC_SAF(all_vsag_use_mem_, size);
+    ATOMIC_SAF(used_mem, size);
     ObVectorMemContext::free((char*)p - MEM_PTR_HEAD_SIZE);
   }
+}
+
+void *ObVsagMemContext::Allocate(vsag::AllocatorSize size)
+{
+  return allocate_accounted(size, all_vsag_use_mem_);
+}
+
+void ObVsagMemContext::Deallocate(void* p)
+{
+  deallocate_accounted(p, all_vsag_use_mem_);
 }
 
 void *ObVsagMemContext::Reallocate(void* p, vsag::AllocatorSize size)
@@ -198,31 +218,12 @@ int ObIvfMemContext::init(lib::MemoryContext &parent_mem_context, uint64_t *all_
 
 void *ObIvfMemContext::Allocate(size_t size)
 {
-  void *ret_ptr = nullptr;
-  int ret = OB_SUCCESS;
-  if (size != 0) {
-    int64_t actual_size = MEM_PTR_HEAD_SIZE + size;
-    void *ptr = ObVectorMemContext::alloc(actual_size);
-    if (OB_NOT_NULL(ptr)) {
-      ATOMIC_AAF(all_vsag_use_mem_, actual_size);
-
-      *(int64_t*)ptr = actual_size;
-      ret_ptr = (char*)ptr + MEM_PTR_HEAD_SIZE;
-    }
-  }
-
-  return ret_ptr;
+  return allocate_accounted(size, all_vsag_use_mem_);
 }
 
 void ObIvfMemContext::Deallocate(void* p)
 {
-  if (OB_NOT_NULL(p)) {
-    void *size_ptr = (char*)p - MEM_PTR_HEAD_SIZE;
-    int64_t size = *(int64_t *)size_ptr;
-
-    ATOMIC_SAF(all_vsag_use_mem_, size);
-    ObVectorMemContext::free((char*)p - MEM_PTR_HEAD_SIZE);
-  }
+  deallocate_accounted(p, all_vsag_use_mem_);
 }
 
 }  // namespace share

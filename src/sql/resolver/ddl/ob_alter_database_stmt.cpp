@@ -67,12 +67,6 @@ void ObAlterDatabaseStmt::set_charset_type(const common::ObCharsetType type)
   alter_database_arg_.database_schema_.set_charset_type(type);
 }
 
-void ObAlterDatabaseStmt::set_alter_option_set(const ObBitSet<> &alter_option_set)
-{
-  //copy
-  alter_database_arg_.alter_option_bitset_ = alter_option_set;
-}
-
 common::ObCharsetType ObAlterDatabaseStmt::get_charset_type() const
 {
   return alter_database_arg_.database_schema_.get_charset_type();

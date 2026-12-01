@@ -23,6 +23,7 @@
 #include "sql/das/ob_das_utils.h"
 #include "sql/engine/ob_exec_context.h"
 #include "sql/engine/ob_operator.h"
+#include "sql/engine/ob_sql_workarea_allocator.h"
 #include "sql/engine/graph/graph_das_access_utils.h"
 
 #include <algorithm>
@@ -72,7 +73,7 @@ GraphEdgeScanCursor::GraphEdgeScanCursor(ObExecContext &exec_ctx,
                                         ObIAllocator &work_area_allocator)
     : exec_ctx_(exec_ctx),
       eval_ctx_(eval_ctx),
-      edge_das_ref_(eval_ctx, exec_ctx),
+      edge_das_ref_(eval_ctx, exec_ctx, &get_workarea_backing_allocator()),
       identity_page_allocator_(exec_ctx.get_allocator()),
       payload_scratch_allocator_(work_area_allocator),
       edge_source_index_(work_area_allocator),

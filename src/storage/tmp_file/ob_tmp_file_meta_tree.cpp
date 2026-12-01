@@ -2948,44 +2948,6 @@ int ObSharedNothingTmpFileMetaTree::write_items_(
 }
 
 
-void ObSharedNothingTmpFileMetaTree::print_meta_tree_total_info()
-{
-  int ret = OB_SUCCESS;
-  ObArray<ObSharedNothingTmpFileDataItem> data_items;
-  ObArray<ObSharedNothingTmpFileMetaItem> meta_items;
-  SpinRLockGuard guard(lock_);
-  STORAGE_LOG(INFO, "dump meta tree", KPC(this));
-  ARRAY_FOREACH_N(level_page_range_array_, level, level_cnt) {
-    const uint32_t start_page_id = level_page_range_array_[level].start_page_id_;
-    const uint32_t end_page_id = level_page_range_array_[level].end_page_id_;
-    if (ObTmpFileGlobal::INVALID_PAGE_ID != start_page_id) {
-      uint32_t cur_page_id = start_page_id;
-      int32_t level_page_index = level_page_range_array_[level].evicted_page_num_;
-      while (OB_SUCC(ret)
-             && ObTmpFileGlobal::INVALID_PAGE_ID != cur_page_id) {
-        char *page_buff = NULL;
-        uint32_t next_page_id = ObTmpFileGlobal::INVALID_PAGE_ID;
-        ObTmpFilePageUniqKey page_key(level, level_page_index);
-        if (OB_FAIL(wbp_->read_page(fd_, cur_page_id, page_key, page_buff, next_page_id))) {
-        } else {
-          ObSharedNothingTmpFileTreePageHeader tmp_page_header;
-          if (0 == level) {
-            data_items.reset();
-            read_page_content_(page_buff, tmp_page_header, data_items);
-            STORAGE_LOG(INFO, "dump cached leaf page", KR(ret), K(fd_), KP(page_buff), K(cur_page_id), K(page_key), K(tmp_page_header), K(data_items));
-          } else {
-            meta_items.reset();
-            read_page_content_(page_buff, tmp_page_header, meta_items);
-            STORAGE_LOG(INFO, "dump cached internal page", KR(ret), K(fd_), KP(page_buff), K(cur_page_id), K(page_key), K(tmp_page_header), K(meta_items));
-          }
-        }
-        cur_page_id = next_page_id;
-        level_page_index++;
-      }
-    }
-  }
-}
-
 template<typename ItemType>
 void ObSharedNothingTmpFileMetaTree::read_page_content_(
      const char *page_buff,

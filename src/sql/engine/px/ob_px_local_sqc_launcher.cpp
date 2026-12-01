@@ -26,7 +26,7 @@
 using namespace oceanbase::common;
 using namespace oceanbase::sql;
 
-int ObLocalSqcLauncher::init(
+int ObLocalSqcLauncherBase::init(
     const ObExecContext::RuntimeServices &runtime_services)
 {
   int ret = OB_SUCCESS;
@@ -43,12 +43,12 @@ int ObLocalSqcLauncher::init(
   return ret;
 }
 
-int ObLocalSqcLauncher::decode_arg(const char *buf, const int64_t len, int64_t &pos)
+int ObLocalSqcLauncherBase::decode_arg(const char *buf, const int64_t len, int64_t &pos)
 {
   return common::serialization::decode(buf, len, pos, arg_);
 }
 
-void ObLocalSqcLauncher::destroy()
+void ObLocalSqcLauncherBase::destroy()
 {
   /**
    * If the after process flow has been undergone, arg_.sqc_handler_ will be set to null.
@@ -96,13 +96,6 @@ int ObLocalSqcLauncher::process()
     /*do nothing*/
   }
 
-#ifdef ERRSIM
-  int ecode = EventTable::EN_PX_SQC_INIT_PROCESS_FAILED;
-  if (OB_SUCCESS != ecode && OB_SUCC(ret)) {
-    LOG_WARN("match sqc execute errism", K(ecode));
-    ret = ecode;
-  }
-#endif
 
   if (OB_FAIL(ret) && OB_NOT_NULL(sqc_handler)) {
     if (unregister_interrupt_) {
@@ -306,41 +299,6 @@ int ObLocalSqcFailureReporter::mock_sqc_finish_msg()
   return ret;
 }
 // ObLocalFastSqcLauncher related functions.
-int ObLocalFastSqcLauncher::init(
-    const ObExecContext::RuntimeServices &runtime_services)
-{
-  int ret = OB_SUCCESS;
-  ObPxSqcHandler *sqc_handler = nullptr;
- if (OB_ISNULL(sqc_handler = ObPxSqcHandler::get_sqc_handler())) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(sqc_handler->init(runtime_services))) {
-    sqc_handler->reset();
-    op_reclaim_free(sqc_handler);
-  } else {
-    arg_.sqc_handler_ = sqc_handler;
-    arg_.sqc_handler_->reset_reference_count(); // Set sqc_handler reference count to 1.
-  }
-  return ret;
-}
-
-int ObLocalFastSqcLauncher::decode_arg(const char *buf, const int64_t len, int64_t &pos)
-{
-  return common::serialization::decode(buf, len, pos, arg_);
-}
-
-void ObLocalFastSqcLauncher::destroy()
-{
-  /**
-   * If the after process flow has been undergone, arg_.sqc_handler_ will be set to null.
-   * If arg_.sqc_handler_ is not null here, it means that the after process flow has not been
-   * performed after init, so the release should be done by itself.
-   */
-  if (OB_NOT_NULL(arg_.sqc_handler_)) {
-    int report_ret = OB_SUCCESS;
-    ObPxSqcHandler::release_handler(arg_.sqc_handler_, report_ret);
-  }
-}
-
 int ObLocalFastSqcLauncher::process()
 {
   int ret = OB_SUCCESS;

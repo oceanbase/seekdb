@@ -18,10 +18,11 @@
 #include "sql/engine/expr/ob_expr_func_round.h"
 #include <string.h>
 #include "share/object/ob_obj_cast.h"
-#include "query/parser/ob_item_type.h"
+#include "query/engine/expr/ob_item_type.h"
 #include "sql/session/ob_sql_session_info.h"
 #include "sql/engine/expr/ob_expr_result_type_util.h"
 #include "sql/engine/expr/ob_expr_util.h"
+#include "share/object/ob_decint_scale_util.h"
 #include "sql/engine/expr/ob_datum_cast.h"
 #include "sql/engine/ob_exec_context.h"
 #include "rpc/obmysql/ob_mysql_util.h"
@@ -188,7 +189,7 @@ int ObExprFuncRound::do_round_decimalint(
     } else if ((round_scale < out_scale)
                && OB_FAIL(wide::common_scale_decimalint(scaled_down_val.get_decimal_int(),
                    int_bytes, round_scale, out_scale, scaled_up_val))) {
-    } else if (OB_FAIL(ObDatumCast::align_decint_precision_unsafe(
+    } else if (OB_FAIL(decint_scale::align_decint_precision_unsafe(
       round_scale < out_scale ? scaled_up_val.get_decimal_int() : scaled_down_val.get_decimal_int(),
       round_scale < out_scale ? scaled_up_val.get_int_bytes() : scaled_down_val.get_int_bytes(),
       expected_int_bytes, res_val))) {

@@ -129,8 +129,6 @@ class ObTransDeadlockDetectorAdapter
                                                     const ObTransID self_tx_id,
                                                     const uint32_t self_session_id,
                                                     const ObArray<ObTransID> &conflict_tx_ids);
-  static int kill_stmt(query::ObIDeadlockSessionService &session_service,
-                       const uint32_t sess_id);
   static void copy_str_and_translate_apostrophe(const char *src_ptr,
                                                 const int64_t src_len,
                                                 char *dest_ptr,// C-style str, contain '\0'

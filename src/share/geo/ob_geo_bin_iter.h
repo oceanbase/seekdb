@@ -47,7 +47,6 @@ public:
   // contructor
   ObWkbConstIterator();
   ObWkbConstIterator(index_type idx, const owner_t* owner);
-  ObWkbConstIterator(self& iter, bool do_array_assign = true);
   ObWkbConstIterator(const self& iter, bool do_array_assign = true);
   ~ObWkbConstIterator();
   // compare iter interface
@@ -81,7 +80,6 @@ protected:
   class DiffInfo {
   public:
     DiffInfo() : last_idx_(-1), last_addr_(NULL) {}
-    DiffInfo(DiffInfo& info) : last_idx_(info.last_idx_), last_addr_(info.last_addr_) {}
     DiffInfo(const DiffInfo& info) : last_idx_(info.last_idx_), last_addr_(info.last_addr_) {}
     ~DiffInfo() {};
     index_type last_idx_;

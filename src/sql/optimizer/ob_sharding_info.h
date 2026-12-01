@@ -40,6 +40,15 @@ typedef ObRawExprSets EqualSets;
 class ObShardingInfo
 {
 public:
+  static ObShardingInfo *select_preferred(
+      ObShardingInfo *strong, const common::ObIArray<ObShardingInfo *> &weak)
+  {
+    if (nullptr != strong) {
+      return strong;
+    }
+    return weak.empty() ? nullptr : weak.at(0);
+  }
+
   ObShardingInfo()
     : part_level_(share::schema::PARTITION_LEVEL_MAX),
       part_func_type_(share::schema::PARTITION_FUNC_TYPE_MAX),
@@ -214,7 +223,12 @@ public:
   }
   inline bool is_distributed() const
   {
-    return TABLE_ACCESS_MULTI_TABLET == access_shape_;
+    return is_sharding();
+  }
+  static bool has_distributed_sharding(const ObShardingInfo *strong,
+                                       const common::ObIArray<ObShardingInfo *> &weak)
+  {
+    return (nullptr != strong && strong->is_distributed()) || !weak.empty();
   }
   inline void set_distributed()
   {
@@ -271,7 +285,6 @@ public:
   int get_all_partition_keys(common::ObIArray<ObRawExpr*> &out_part_keys,
                              bool ignore_single_partition = false) const;
 
-  int copy_with_part_keys(const ObShardingInfo &other);
   int copy_without_part_keys(const ObShardingInfo &other);
   int get_total_part_cnt(int64_t &total_part_cnt) const;
   static int get_all_partition_key(ObOptimizerContext &ctx,

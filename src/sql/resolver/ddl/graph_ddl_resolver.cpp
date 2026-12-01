@@ -29,13 +29,13 @@ namespace sql
 {
 namespace
 {
-ObString graph_identifier(const ParseNode &node)
+ObString graph_identifier(const peg::Node &node)
 {
-  return ObString(static_cast<int32_t>(node.str_len_), node.str_value_);
+  return syntax_text(node.text());
 }
 }
 
-int GraphDDLResolver::resolve_base_table(const ParseNode *node, uint64_t database_id,
+int GraphDDLResolver::resolve_base_table(const peg::Node *node, uint64_t database_id,
                                         const ObTableSchema *&table)
 {
   int ret = OB_SUCCESS;
@@ -60,11 +60,11 @@ int GraphDDLResolver::resolve_base_table(const ParseNode *node, uint64_t databas
   return ret;
 }
 
-int GraphDDLResolver::resolve_keys(const ParseNode &node, const ObTableSchema &table,
+int GraphDDLResolver::resolve_keys(rust::Slice<const peg::Node> nodes, const ObTableSchema &table,
                                   uint64_t *columns, int64_t &count)
 {
   int ret = OB_SUCCESS;
-  count = node.num_child_;
+  count = nodes.size();
   if (count < 1) {
     ret = OB_NOT_SUPPORTED;
     LOG_USER_ERROR(OB_NOT_SUPPORTED, "empty property graph keys");
@@ -74,10 +74,10 @@ int GraphDDLResolver::resolve_keys(const ParseNode &node, const ObTableSchema &t
                    OB_USER_MAX_ROWKEY_COLUMN_NUMBER);
   }
   for (int64_t i = 0; OB_SUCC(ret) && i < count; ++i) {
-    const ObColumnSchemaV2 *column = table.get_column_schema(graph_identifier(*node.children_[i]));
+    const ObColumnSchemaV2 *column = table.get_column_schema(graph_identifier(nodes[i]));
     if (column == nullptr) {
       ret = OB_ERR_BAD_FIELD_ERROR;
-      const ObString name = graph_identifier(*node.children_[i]);
+      const ObString name = graph_identifier(nodes[i]);
       LOG_USER_ERROR(OB_ERR_BAD_FIELD_ERROR, name.length(), name.ptr(),
                      static_cast<int>(sizeof("property graph key") - 1), "property graph key");
     } else {
@@ -87,35 +87,33 @@ int GraphDDLResolver::resolve_keys(const ParseNode &node, const ObTableSchema &t
   return ret;
 }
 
-int GraphDDLResolver::resolve_elements(const ParseNode &node, GraphDDLStmt &stmt,
+int GraphDDLResolver::resolve_elements(rust::Slice<const peg::Node> nodes, GraphDDLStmt &stmt,
     ObIArray<GraphElement> &elements, ObIArray<GraphProperty> &properties,
     ObIArray<const ObTableSchema *> &tables)
 {
   int ret = OB_SUCCESS;
-  for (int64_t i = 0; OB_SUCC(ret) && i < node.num_child_; ++i) {
-    const ParseNode &mapping = *node.children_[i];
-    const bool vertex = mapping.type_ == T_GRAPH_VERTEX;
+  for (int64_t i = 0; OB_SUCC(ret) && i < nodes.size(); ++i) {
+    const peg::Node &mapping = nodes[i];
+    const bool vertex = mapping.kind() == peg::NodeKind::GraphVertex;
     const ObTableSchema *table = nullptr;
     GraphElement element;
     element.id_ = elements.count() + 1;
-    if (mapping.num_child_ != (vertex ? 4 : 10)) {
-      ret = OB_ERR_UNEXPECTED;
-    } else if (OB_FAIL(resolve_base_table(mapping.children_[0], stmt.graph_.get_database_id(), table))) {
-    } else if (OB_FAIL(resolve_keys(*mapping.children_[1], *table, element.key_columns_, element.key_count_))) {
+    if (OB_FAIL(resolve_base_table(&peg::graph_element_table(mapping), stmt.graph_.get_database_id(), table))) {
+    } else if (OB_FAIL(resolve_keys(peg::graph_element_keys(mapping), *table, element.key_columns_, element.key_count_))) {
     } else {
       element.table_id_ = table->get_table_id();
-      element.label_ = graph_identifier(*mapping.children_[vertex ? 2 : 8]);
+      element.label_ = graph_identifier(peg::graph_element_label(mapping));
       for (int direction = 0; OB_SUCC(ret) && !vertex && direction < 2; ++direction) {
-        const int offset = direction == 0 ? 2 : 5;
+        const bool destination = direction != 0;
         const ObTableSchema *endpoint = nullptr;
         uint64_t refs[OB_USER_MAX_ROWKEY_COLUMN_NUMBER]{};
         int64_t refs_count = 0;
         int64_t &key_count = direction == 0 ? element.source_key_count_ : element.destination_key_count_;
         uint64_t *keys = direction == 0 ? element.source_columns_ : element.destination_columns_;
         uint64_t &endpoint_id = direction == 0 ? element.source_id_ : element.destination_id_;
-        if (OB_FAIL(resolve_base_table(mapping.children_[offset + 1], stmt.graph_.get_database_id(), endpoint))) {
-        } else if (OB_FAIL(resolve_keys(*mapping.children_[offset], *table, keys, key_count))) {
-        } else if (OB_FAIL(resolve_keys(*mapping.children_[offset + 2], *endpoint, refs, refs_count))) {
+        if (OB_FAIL(resolve_base_table(&peg::graph_endpoint_table(mapping, destination), stmt.graph_.get_database_id(), endpoint))) {
+        } else if (OB_FAIL(resolve_keys(peg::graph_endpoint_keys(mapping, destination), *table, keys, key_count))) {
+        } else if (OB_FAIL(resolve_keys(peg::graph_endpoint_references(mapping, destination), *endpoint, refs, refs_count))) {
         } else {
           for (int64_t k = 0; k < elements.count(); ++k) {
             const GraphElement &candidate = elements.at(k);
@@ -138,11 +136,11 @@ int GraphDDLResolver::resolve_elements(const ParseNode &node, GraphDDLStmt &stmt
           }
         }
       }
-      const ParseNode &props = *mapping.children_[vertex ? 3 : 9];
-      for (int64_t k = 0; OB_SUCC(ret) && k < props.num_child_; ++k) {
+      const auto props = peg::graph_element_properties(mapping);
+      for (int64_t k = 0; OB_SUCC(ret) && k < props.size(); ++k) {
         GraphProperty property;
         property.element_id_ = element.id_;
-        property.name_ = graph_identifier(*props.children_[k]);
+        property.name_ = graph_identifier(props[k]);
         const ObColumnSchemaV2 *column = table->get_column_schema(property.name_);
         if (column == nullptr) {
           ret = OB_ERR_BAD_FIELD_ERROR;
@@ -162,20 +160,20 @@ int GraphDDLResolver::resolve_elements(const ParseNode &node, GraphDDLStmt &stmt
   return ret;
 }
 
-int GraphDDLResolver::resolve(const ParseNode &node)
+int GraphDDLResolver::resolve(const peg::Node &node)
 {
   int ret = OB_SUCCESS;
   GraphDDLStmt *stmt = nullptr;
   ObString name;
   ObString db_name;
   uint64_t db_id = OB_INVALID_ID;
-  const bool create = node.type_ == T_CREATE_PROPERTY_GRAPH;
+  const bool create = node.kind() == peg::NodeKind::CreatePropertyGraph;
   if (session_info_ == nullptr || allocator_ == nullptr || schema_checker_ == nullptr
-      || node.children_ == nullptr || node.num_child_ != (create ? 3 : 2)) {
+      || (!create && node.kind() != peg::NodeKind::DropPropertyGraph)) {
     ret = OB_ERR_UNEXPECTED;
   } else if ((stmt = create_stmt<GraphDDLStmt>()) == nullptr) {
     ret = OB_ALLOCATE_MEMORY_FAILED;
-  } else if (OB_FAIL(resolve_table_relation_node(node.children_[0], name, db_name))) {
+  } else if (OB_FAIL(resolve_table_relation_node(&peg::graph_ddl_name(node), name, db_name))) {
   } else if (OB_FAIL(schema_checker_->get_database_id(db_name, db_id))) {
   } else if (db_id != session_info_->get_database_id()) {
     ret = OB_NOT_SUPPORTED;
@@ -188,16 +186,13 @@ int GraphDDLResolver::resolve(const ParseNode &node)
     stmt->graph_.set_database_id(db_id);
     stmt->graph_.set_define_user_id(session_info_->get_priv_user_id());
     if (!create) {
-      stmt->if_exists_ = node.children_[1] != nullptr;
+      stmt->if_exists_ = peg::graph_ddl_if_exists(node);
     } else {
       ObSEArray<GraphElement, 8> elements;
       ObSEArray<GraphProperty, 16> properties;
       ObSEArray<const ObTableSchema *, 8> tables;
-      if (node.children_[1] == nullptr) {
-        ret = OB_ERR_UNEXPECTED;
-      } else if (OB_FAIL(resolve_elements(*node.children_[1], *stmt, elements, properties, tables))) {
-      } else if (node.children_[2] != nullptr
-                 && OB_FAIL(resolve_elements(*node.children_[2], *stmt, elements, properties, tables))) {
+      if (OB_FAIL(resolve_elements(peg::graph_ddl_vertices(node), *stmt, elements, properties, tables))) {
+      } else if (OB_FAIL(resolve_elements(peg::graph_ddl_edges(node), *stmt, elements, properties, tables))) {
       } else if (OB_FAIL(stmt->graph_.set_elements(elements))) {
       } else if (OB_FAIL(stmt->graph_.set_properties(properties))) {
       } else if (!stmt->graph_.is_valid_definition()) {

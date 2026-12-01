@@ -20,7 +20,7 @@
 #include "storage/access/ob_micro_block_handle_mgr.h"
 #include "storage/blocksstable/ob_sstable.h"
 #include "storage/blocksstable/index_block/ob_index_block_row_struct.h"
-#include "storage/blocksstable/index_block/ob_index_block_util.h"
+#include "data_plane/blocksstable/ob_index_block_util.h"
 
 namespace oceanbase
 {

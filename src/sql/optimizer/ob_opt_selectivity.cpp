@@ -490,30 +490,6 @@ int OptTableMeta::refine_column_meta(const OptSelectivityCtx &ctx,
   return ret;
 }
 
-int OptTableMeta::add_column_meta_no_dup(const ObIArray<uint64_t> &column_ids, const OptSelectivityCtx &ctx)
-{
-  int ret = OB_SUCCESS;
-  ObSEArray<uint64_t, 4> col_ids;
-  ObSEArray<OptColumnMeta, 4> col_stats;
-  for (int64_t i = 0; OB_SUCC(ret) && i < column_ids.count(); i++) {
-    OptColumnMeta col_meta;
-    if (NULL != OptTableMeta::get_column_meta(column_ids.at(i))) {
-      /* do nothing */
-    } else if (OB_FAIL(col_ids.push_back(column_ids.at(i)))) {
-    } else if (OB_FAIL(col_stats.push_back(col_meta))) {
-    }
-  }
-
-  if (OB_SUCC(ret) && OB_FAIL(init_column_meta(ctx, col_ids, col_stats))) {
-  }
-
-  for (int64_t i = 0; OB_SUCC(ret) && i < col_ids.count(); i++) {
-    if (OB_FAIL(column_metas_.push_back(col_stats.at(i)))) {
-    }
-  }
-  return ret;
-}
-
 int OptTableMeta::get_increase_rows_ratio(ObOptimizerContext &ctx, double &increase_rows_ratio) const
 {
   int ret = OB_SUCCESS;
@@ -1224,52 +1200,6 @@ int ObOptSelectivity::calculate_join_selectivity(const OptTableMetas &table_meta
 
 //try to calc complex predicate selectivity by dynamic sampling
 
-int ObOptSelectivity::calc_selectivity_by_dynamic_sampling(const OptSelectivityCtx &ctx,
-                                                           const OptSelectivityDSParam &ds_param,
-                                                           ObIArray<ObExprSelPair> &all_predicate_sel)
-{
-  int ret = OB_SUCCESS;
-  OPT_TRACE("begin to process filter dynamic sampling estimation");
-  ObDSTableParam ds_table_param;
-  ObSEArray<ObDSResultItem, 4> ds_result_items;
-  bool specify_ds = false;
-  if (OB_FAIL(ObDynamicSamplingUtils::get_ds_table_param(const_cast<ObOptimizerContext &>(ctx.get_opt_ctx()),
-                                                         ctx.get_plan(),
-                                                         ds_param.table_meta_,
-                                                         ds_table_param,
-                                                         specify_ds))) {
-  } else if (!ds_table_param.is_valid()) {
-    //do nothing
-  } else if (OB_FAIL(add_ds_result_items(ds_param.quals_,
-                                         ds_param.table_meta_->get_ref_table_id(),
-                                         ds_result_items))) {
-  } else {
-    ObArenaAllocator allocator("ObOpTableDS", OB_MALLOC_NORMAL_BLOCK_SIZE);
-    ObDynamicSampling dynamic_sampling(const_cast<ObOptimizerContext &>(ctx.get_opt_ctx()), allocator);
-    int64_t start_time = ObTimeUtility::current_time();
-    bool throw_ds_error = false;
-    if (OB_FAIL(dynamic_sampling.estimate_table_rowcount(ds_table_param, ds_result_items, throw_ds_error))) {
-      if (!throw_ds_error) {
-        LOG_WARN("failed to estimate filter rowcount caused by some reason, please check!!!", K(ret),
-                K(start_time), K(ObTimeUtility::current_time() - start_time), K(ds_table_param),
-                K(ctx.get_session_info()->get_current_query_string()));
-        if (OB_FAIL(ObDynamicSamplingUtils::add_failed_ds_table_list(ds_param.table_meta_->get_ref_table_id(),
-                                                                     ds_param.table_meta_->get_all_used_parts(),
-                                                                     const_cast<ObOptimizerContext &>(ctx.get_opt_ctx()).get_failed_ds_tab_list()))) {
-        }
-      } else {
-      }
-    } else if (OB_FAIL(add_ds_result_into_selectivity(ds_result_items,
-                                                      ds_param.table_meta_->get_ref_table_id(),
-                                                      all_predicate_sel))) {
-    } else {
-      const_cast<OptTableMeta *>(ds_param.table_meta_)->set_ds_level(ds_table_param.ds_level_);
-    }
-  }
-  OPT_TRACE("end to process filter dynamic sampling estimation");
-  return ret;
-}
-
 int ObOptSelectivity::add_ds_result_into_selectivity(const ObIArray<ObDSResultItem> &ds_result_items,
                                                      const uint64_t ref_table_id,
                                                      ObIArray<ObExprSelPair> &all_predicate_sel)
@@ -1737,11 +1667,6 @@ int ObOptSelectivity::get_single_newrange_selectivity(const OptTableMetas &table
       bool last_column = false;
       const ObColumnRefRawExpr *col_expr = NULL;
       for (int64_t i = 0; OB_SUCC(ret) && !last_column && i < column_num; ++i) {
-        // if (is_like_sel && startobj->is_string_type()
-        //       && startobj->get_string().length() > 0 && '\0' == startobj->get_string()[0]) {
-        //     column_selectivity = DEFAULT_INEQ_SEL;
-        //     range_selectivity *= column_selectivity;
-        // }
         if (OB_ISNULL(col_expr = range_columns.at(i).expr_)) {
           ret = OB_ERR_UNEXPECTED;
         } else if (OB_FAIL(calc_column_range_selectivity(
@@ -2619,31 +2544,6 @@ int ObOptSelectivity::get_column_query_range(const OptSelectivityCtx &ctx,
   }
   return ret;
 }
-// Column-wise most common mutually exclusive predicates
-// c1 = 1 or c1 = 2
-// c1 = 1 or c1 is null
-int ObOptSelectivity::get_simple_mutex_column(const ObRawExpr *qual, const ObRawExpr *&column)
-{
-  int ret = OB_SUCCESS;
-  const ObRawExpr *left_expr = NULL;
-  const ObRawExpr *right_expr = NULL;
-  column = NULL;
-  if (OB_ISNULL(qual)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (T_OP_EQ == qual->get_expr_type() ||
-             T_OP_NSEQ == qual->get_expr_type() ||
-             T_OP_IS == qual->get_expr_type()) {
-    if (OB_ISNULL(left_expr = qual->get_param_expr(0)) ||
-        OB_ISNULL(right_expr = qual->get_param_expr(1))) {
-      ret = OB_ERR_UNEXPECTED;
-    } else if (left_expr->is_column_ref_expr() && !right_expr->has_flag(CNT_COLUMN)) {
-      column = left_expr;
-    } else if (right_expr->is_column_ref_expr() && !left_expr->has_flag(CNT_COLUMN)) {
-      column = right_expr;
-    }
-  }
-  return ret;
-}
 
 int ObOptSelectivity::calculate_table_ambient_cardinality(const OptTableMetas &table_metas,
                                                           const OptSelectivityCtx &ctx,
@@ -3486,21 +3386,6 @@ int ObOptSelectivity::get_opt_sel_info(ObIArray<OptSelInfo> &column_sel_infos,
   return ret;
 }
 
-bool ObOptSelectivity::get_qual_selectivity(ObIArray<ObExprSelPair> &all_predicate_sel,
-                                            const ObRawExpr *qual,
-                                            double &selectivity)
-{
-  bool find = false;
-  selectivity = 1.0;
-  for (int64_t i = 0; !find && i < all_predicate_sel.count(); ++i) {
-    if (all_predicate_sel.at(i).expr_ == qual) {
-      selectivity = all_predicate_sel.at(i).sel_;
-      find = true;
-    }
-  }
-  return find;
-}
-
 // parse qual to get equal condition number
 int ObOptSelectivity::extract_equal_count(const ObRawExpr &qual, uint64_t &equal_count)
 {
@@ -3617,115 +3502,6 @@ int ObOptSelectivity::get_join_pred_rows(const ObHistogram &left_hist,
   }
   return ret;
 }
-
-//will useful in dynamic sampling join in the future
-// int ObOptSelectivity::calculate_join_selectivity_by_dynamic_sampling(const OptTableMetas &table_metas,
-//                                                                      const OptSelectivityCtx &ctx,
-//                                                                      const ObIArray<ObRawExpr*> &predicates,
-//                                                                      double &selectivity,
-//                                                                      bool &is_calculated)
-// {
-//   int ret = OB_SUCCESS;
-//   ObOptDSJoinParam ds_join_param;
-//   is_calculated = false;
-//   if (OB_FAIL(collect_ds_join_param(table_metas, ctx, predicates, ds_join_param))) {
-//     LOG_WARN("failed to collect ds join param", K(ret));
-//   } else if (ds_join_param.is_valid()) {
-//     ObDynamicSampling dynamic_sampling(const_cast<ObOptimizerContext&>(ctx.get_opt_ctx()),
-//                                           allocator,
-//                                           ObDynamicSamplingType::OB_JOIN_DS);
-//     uint64_t join_output_cnt = 0;
-//     int64_t start_time = ObTimeUtility::current_time();
-//     OPT_TRACE("begin to process join dynamic sampling estimation");
-//     int tmp_ret = dynamic_sampling.estimate_join_rowcount(ds_join_param, join_output_cnt);
-//     OPT_TRACE("end to process join dynamic sampling estimation", static_cast<int64_t>(tmp_ret), join_output_cnt);
-//     if (OB_FAIL(tmp_ret)) {
-//       if (tmp_ret == OB_TIMEOUT) {
-//         LOG_INFO("failed to estimate join rowcount caused by timeout", K(start_time),
-//                                                 K(ObTimeUtility::current_time()), K(ds_join_param));
-//       } else {
-//         ret = tmp_ret;
-//         LOG_WARN("failed to estimate join rowcount by dynamic sampling", K(ret));
-//       }
-//     } else if (OB_UNLIKELY(join_output_cnt != 0 &&
-//                            ctx.get_row_count_1() * ctx.get_row_count_2() == 0)) {
-//       ret = OB_ERR_UNEXPECTED;
-//       LOG_WARN("get unexpected error", K(ret), K(ctx.get_row_count_1()), K(ctx.get_row_count_2()));
-//     } else {
-//       selectivity = join_output_cnt == 0 ? 0 : revise_between_0_1(join_output_cnt / (ctx.get_row_count_1() * ctx.get_row_count_2()));
-//       is_calculated = true;
-//       LOG_TRACE("succeed to calculate join selectivity by dynamic sampling", K(selectivity),
-//                                                        K(join_output_cnt), K(ctx.get_row_count_1()),
-//                                                        K(ctx.get_row_count_2()), K(ds_join_param));
-//     }
-//   }
-//   return ret;
-// }
-
-//maybe we can use basic table dynamic sampling info for join.
-// int ObOptSelectivity::collect_ds_join_param(const OptTableMetas &table_metas,
-//                                             const OptSelectivityCtx &ctx,
-//                                             const ObIArray<ObRawExpr*> &predicates,
-//                                             ObOptDSJoinParam &ds_join_param)
-// {
-//   int ret = OB_SUCCESS;
-//   ObSEArray<uint64_t, 2> table_ids;
-//   const ObDMLStmt *stmt = ctx.get_stmt();
-//   bool no_use = false;
-//   ObSEArray<ObRawExpr*, 4> tmp_raw_exprs;
-//   if (OB_ISNULL(stmt)) {
-//     ret = OB_ERR_UNEXPECTED;
-//     LOG_WARN("get unexpected null", K(ret), K(stmt));
-//   } else if (ctx.get_join_type() != INNER_JOIN &&
-//              ctx.get_join_type() != LEFT_OUTER_JOIN &&
-//              ctx.get_join_type() != RIGHT_OUTER_JOIN &&
-//              ctx.get_join_type() != FULL_OUTER_JOIN) {
-//     //now dynamic sampling just for inner join and outer join
-//   } else if (ObAccessPathEstimation::check_ds_can_be_applied_to_filters(predicates, tmp_raw_exprs, no_use)) {
-//     LOG_WARN("failed to check ds can use filters", K(ret));
-//   } else if (no_use || predicates.empty()) {
-//     //do nothing
-//   } else if (OB_FAIL(ObRawExprUtils::extract_table_ids_from_exprs(predicates, table_ids))) {
-//     LOG_WARN("failed to extract table ids from exprs", K(ret));
-//   } else if (OB_UNLIKELY(table_ids.count() != 2)) {
-//     //do nothing, just skip.
-//     LOG_TRACE("get unexpected table cnt from join conditicons, can't use join dynamic sampling",
-//                                                        K(table_ids), K(table_metas), K(predicates));
-//   // } else if (OB_FAIL(ObAccessPathEstimation::get_dynamic_sampling_max_timeout(ctx.get_opt_ctx(),
-//   //                                                                 ds_join_param.max_ds_timeout_))) {
-//   //   LOG_WARN("failed to get dynamic sampling max timeout", K(ret));
-//   } else {
-//     bool succ_to_get_param = true;
-//     ds_join_param.join_type_ = ctx.get_join_type();
-//     ds_join_param.join_conditions_ = &predicates;
-//     ds_join_param.max_ds_timeout_ = ctx.get_opt_ctx().get_max_ds_timeout();
-//     for (int64_t i = 0; OB_SUCC(ret) && succ_to_get_param && i < table_ids.count(); ++i) {
-//       ObOptDSBaseParam &base_param = (i == 0 ? ds_join_param.left_table_param_ :
-//                                                ds_join_param.right_table_param_);
-//       const OptTableMeta *table_meta = table_metas.get_table_meta_by_table_id(table_ids.at(i));
-//       const TableItem *table_item = stmt->get_table_item_by_id(table_ids.at(i));
-//       if (OB_ISNULL(table_meta) || OB_ISNULL(table_item) ||
-//           OB_UNLIKELY(OB_INVALID_ID == table_meta->get_ref_table_id())) {
-//         succ_to_get_param = false;
-//         LOG_TRACE("get invalid table info, can't use dynamic sampling", KPC(table_meta),
-//                                                                         KPC(table_item));
-//       } else if (table_meta->get_ds_base_param().is_valid()) {
-//         if (table_meta->get_ds_base_param().ds_level_ != ObDynamicSamplingLevel::ADS_DYNAMIC_SAMPLING) {
-//           succ_to_get_param = false;
-//         } else if (OB_FAIL(base_param.assign(table_meta->get_ds_base_param()))) {
-//           LOG_WARN("failed to assign", K(ret));
-//         } else {
-//           base_param.index_id_ = table_meta->get_ref_table_id();//reset the index id
-//           LOG_TRACE("succed get base param for join dynamic sampling", K(base_param));
-//         }
-//       } else {
-//         succ_to_get_param = false;
-//       }
-//     }
-//   }
-//   return ret;
-// }
-
 
 int ObOptSelectivity::remove_ignorable_func_for_est_sel(const ObRawExpr *&expr)
 {

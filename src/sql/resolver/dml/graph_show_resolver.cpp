@@ -110,7 +110,7 @@ int graph_print_definition(const GraphSchema &graph, ObSchemaGetterGuard &guard,
 }
 }
 
-int GraphShowResolver::resolve(const ParseNode &node)
+int GraphShowResolver::resolve(const peg::Node &node)
 {
   int ret = OB_SUCCESS;
   const GraphSchema *graph = nullptr;
@@ -119,8 +119,8 @@ int GraphShowResolver::resolve(const ParseNode &node)
   uint64_t database_id = OB_INVALID_ID;
   ObSqlString definition;
   ObSessionPrivInfo privileges;
-  if (node.num_child_ != 1 || node.children_ == nullptr) { ret = OB_ERR_UNEXPECTED; }
-  else if (OB_FAIL(resolve_table_relation_node(node.children_[0], name, database_name))) {
+  if (node.kind() != peg::NodeKind::ShowCreatePropertyGraph) { ret = OB_ERR_UNEXPECTED; }
+  else if (OB_FAIL(resolve_table_relation_node(&peg::graph_ddl_name(node), name, database_name))) {
   } else if (OB_FAIL(session_info_->get_session_priv_info(privileges))) {
   } else if (OB_FAIL(schema_checker_->check_db_access(privileges, session_info_->get_enable_role_array(), database_name))) {
   } else if (OB_FAIL(schema_checker_->get_database_id(database_name, database_id))) {
@@ -131,33 +131,20 @@ int GraphShowResolver::resolve(const ParseNode &node)
     LOG_USER_ERROR(OB_TABLE_NOT_EXIST, helper.convert(database_name), helper.convert(name));
   } else if (OB_FAIL(graph_print_definition(*graph, *schema_checker_->get_schema_guard(), definition))) {
   } else {
-    ParseNode *select = new_node(allocator_, T_SELECT, PARSE_SELECT_MAX_IDX);
-    ParseNode *projects = new_node(allocator_, T_PROJECT_LIST, 2);
-    if (select == nullptr || projects == nullptr) { ret = OB_ALLOCATE_MEMORY_FAILED; }
-    else {
-      select->value_ = 0;
-      select->children_[PARSE_SELECT_SELECT] = projects;
-      for (int i = 0; OB_SUCC(ret) && i < 2; ++i) {
-        ParseNode *value = new_node(allocator_, T_VARCHAR, 0);
-        ParseNode *alias = new_node(allocator_, T_ALIAS, 2);
-        ParseNode *label = new_node(allocator_, T_IDENT, 0);
-        ParseNode *project = new_node(allocator_, T_PROJECT_STRING, 1);
-        ObString copied;
-        if (value == nullptr || alias == nullptr || label == nullptr || project == nullptr) {
-          ret = OB_ALLOCATE_MEMORY_FAILED;
-        } else if (OB_FAIL(ob_write_string(*allocator_, i == 0 ? graph->get_name() : definition.string(), copied))) {
-        } else {
-          const ObString heading = ObString::make_string(i == 0 ? "Graph" : "Create Property Graph");
-          value->str_value_ = copied.ptr(); value->str_len_ = copied.length();
-          label->str_value_ = heading.ptr(); label->str_len_ = heading.length();
-          alias->children_[0] = value; alias->children_[1] = label;
-          alias->str_value_ = heading.ptr(); alias->str_len_ = heading.length();
-          project->children_[0] = alias;
-          projects->children_[i] = project;
-        }
+    try {
+      auto projects = peg::build_list();
+      for (int i = 0; i < 2; ++i) {
+        const ObString text = i == 0 ? graph->get_name() : definition.string();
+        const ObString heading = ObString::make_string(i == 0 ? "Graph" : "Create Property Graph");
+        auto value = peg::build_bytes(sql_bytes(text));
+        auto label = peg::build_identifier(sql_bytes(heading), true);
+        auto project = peg::build_projection(*value, *label);
+        peg::build_list_push(*projects, *project);
       }
-      if (OB_FAIL(ret)) {
-      } else if (OB_FAIL(ObSelectResolver::resolve(*select))) {
+      auto query = peg::build_query();
+      peg::build_query_projects(*query, *projects);
+      auto select = peg::build_select(std::move(query));
+      if (OB_FAIL(ObSelectResolver::resolve(*select))) {
       } else {
         // The result contains catalog text and its database access check runs
         // during resolution. Recheck access on every SHOW, including after REVOKE.
@@ -167,6 +154,9 @@ int GraphShowResolver::resolve(const ParseNode &node)
         dependency.is_db_explicit_ = true;
         ret = get_stmt()->add_global_dependency_table(dependency);
       }
+    } catch (const rust::Error &error) {
+      ret = OB_ERR_UNEXPECTED;
+      LOG_WARN("failed to construct SHOW CREATE PROPERTY GRAPH result", K(ret), "error", error.what());
     }
   }
   return ret;

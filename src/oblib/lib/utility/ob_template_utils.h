@@ -98,7 +98,6 @@ DEFINE_HAS_MEMBER(hash)
 DEFINE_HAS_MEMBER(Response)
 DEFINE_HAS_MEMBER(serialize)
 DEFINE_HAS_MEMBER(deserialize)
-DEFINE_HAS_MEMBER(get_copy_assign_ret)
 DEFINE_HAS_MEMBER(set_allocator)
 
 // CompileAssert is an implementation detail of COMPILE_ASSERT

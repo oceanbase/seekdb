@@ -49,14 +49,7 @@ public:
   static int prepare_vector(ObIVector *vector, const int64_t max_batch_size,
                             ObIAllocator &allocator);
 
-  static int to_datum(common::ObIVector *vector, const int64_t idx, common::ObDatum &datum);
 
-  // Normalize values used by storage-only direct-load batches.
-  static int reshape_storage_vector(const common::ObObjMeta &col_type,
-                                    const common::ObAccuracy &col_accuracy,
-                                    common::ObIAllocator &allocator,
-                                    common::ObIVector *&vector,
-                                    share::ObBatchSelector &selector);
 
   static int check_rowkey_length(const ObDDLBatchRows &batch_rows,
                                  const int64_t rowkey_column_count);
@@ -66,11 +59,8 @@ public:
 
   // tablet id vector, ginore null value
   static const VecValueTypeClass tablet_id_value_tc = VEC_TC_INTEGER;
-  static int make_const_tablet_id_vector(const ObTabletID &tablet_id, ObIAllocator &allocator,
-                                         common::ObIVector *&vector);
   static ObTabletID get_tablet_id(common::ObIVector *vector, const int64_t batch_idx);
 
-  static bool check_all_tablet_id_is_same(const uint64_t *tablet_ids, const int64_t size);
   static bool check_is_same_tablet_id(const ObTabletID &tablet_id, common::ObIVector *vector,
                                       const int64_t size);
   static bool check_is_same_tablet_id(const ObTabletID &tablet_id, common::ObIVector *vector,
@@ -81,11 +71,6 @@ public:
                                       const common::ObDatumVector &datum_vec,
                                       const uint16_t *selector, const int64_t size);
 
-  // hidden pk vector
-  static int batch_fill_hidden_pk(common::ObIVector *vector, const int64_t start,
-                                  const int64_t size, share::ObTabletCacheInterval &pk_interval);
-  static int batch_fill_value(common::ObIVector *vector, const int64_t start,
-                              const int64_t size, const int64_t value);
 
   // multi version vector
   static const VecValueTypeClass multi_version_value_tc = VEC_TC_INTEGER;

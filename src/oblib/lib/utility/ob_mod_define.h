@@ -499,7 +499,6 @@ public:
     const char *name = "INVALID_CTX_NAME";
     return ctx_id < ObCtxIds::MAX_CTX_ID ? ctx_names_[ctx_id] : name;
   }
-  bool is_valid_ctx_name(const char *ctx_name, uint64_t& ctx_id) const;
 
 private:
   void set_ctx_name(uint64_t ctx_id, const char *ctx_name)

@@ -562,17 +562,6 @@ int ObDMLSqlSplicer::splice_values(ObSqlString &sql) const
   return ret;
 }
 
-// "pk1=v1, pk2=v2, c3=v3, c4=v4"
-int ObDMLSqlSplicer::splice_assignments(common::ObSqlString &sql) const
-{
-  int ret = OB_SUCCESS;
-  if (columns_.count() <= 0) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(splice_column(", ", ColSet::ALL, ValSet::ALL, sql))) {
-  }
-  return ret;
-}
-
 int ObDMLSqlSplicer::splice_predicates(ObSqlString &sql) const
 {
   int ret = OB_SUCCESS;
@@ -981,34 +970,6 @@ int ObDMLSqlSplicer::splice_batch_insert_sql(const char *table_name, ObSqlString
   return ret;
 }
 
-int ObDMLSqlSplicer::splice_batch_insert_ignore_sql(const char *table_name, ObSqlString &sql) const
-{
-  int ret = OB_SUCCESS;
-  ObArray<ObString> all_names;
-  ObArray<int64_t> rows_matrix;
-  if (NULL == table_name) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (columns_.count() <= 0) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(splice_batch_insert(table_name, "INSERT IGNORE", sql, all_names, rows_matrix))) {
-  }
-  return ret;
-}
-
-
-int ObDMLSqlSplicer::splice_batch_replace_sql(const char *table_name, ObSqlString &sql) const
-{
-  int ret = OB_SUCCESS;
-  ObArray<ObString> all_names;
-  ObArray<int64_t> rows_matrix;
-  if (NULL == table_name) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (columns_.count() <= 0) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(splice_batch_insert(table_name, "REPLACE", sql, all_names, rows_matrix))) {
-  }
-  return ret;
-}
 
 // @todo optimize, we could only have non-primary columns here
 static int splice_on_duplicate_key_update(const ObString &sep, const ObIArray<ObString> &names, ObSqlString &sql)
@@ -1100,19 +1061,6 @@ int ObDMLSqlSplicer::splice_batch_delete_sql(const char *table_name, common::ObS
   return ret;
 }
 
-int ObDMLSqlSplicer::splice_batch_predicates_sql(common::ObSqlString &sql) const
-{
-  int ret = OB_SUCCESS;
-  ObArray<ObString> all_names;
-  ObArray<int64_t> rows_matrix;
-  if (columns_.count() <= 0) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(build_rows_matrix(all_names, rows_matrix))) {
-  } else if (OB_FAIL(splice_batch_predicates(all_names, rows_matrix, sql))) {
-  }
-  return ret;
-}
-
 ////////////////////////////////////////////////////////////////
 #define DEF_DML_EXECUTE(dml) \
   int ObDMLExecHelper::exec_##dml(const char *table_name,                            \
@@ -1160,35 +1108,6 @@ int ObDMLExecHelper::exec_batch_insert(const char *table_name,
   return ret;
 }
 
-int ObDMLExecHelper::check_row_exist(const char *table_name,
-    const ObDMLSqlSplicer &splicer, bool &exist)
-{
-  int ret = OB_SUCCESS;
-  exist = false;
-  ObSqlString sql;
-  if (NULL == table_name) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(splicer.splice_select_1_sql(table_name, sql))) {
-  } else {
-    SMART_VAR(ObMySQLProxy::MySQLResult, res) {
-      if (OB_FAIL(sql_client_.read(res, sql.ptr()))) {
-      } else {
-        if (res.get_result() != NULL && OB_SUCCESS == (ret = res.get_result()->next())) {
-          exist = true;
-        }
-        if (OB_FAIL(ret)) {
-          if (OB_ITER_END == ret) {
-            ret = OB_SUCCESS;
-            exist = false;
-          } else {
-          }
-        }
-      }
-    }
-  }
-  return ret;
-}
-
 int ObDMLSqlSplicer::add_long_double_column(const char *col_name, const double value)
 {
   int ret = OB_SUCCESS;
@@ -1197,19 +1116,6 @@ int ObDMLSqlSplicer::add_long_double_column(const char *col_name, const double v
   if (OB_ISNULL(col_name)) {
     ret = OB_INVALID_ARGUMENT;
   } else if (OB_FAIL(values_.append_fmt("%.17g", value))) {
-  } else if (OB_FAIL(add_column(is_primary_key, is_null, col_name))) {
-  }
-  return ret;
-}
-
-int ObDMLSqlSplicer::add_function_call(const char *col_name, const char *func_call)
-{
-  int ret = OB_SUCCESS;
-  const bool is_primary_key = false;
-  const bool is_null = false;
-  if (OB_ISNULL(col_name) || OB_ISNULL(func_call)) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(values_.append(func_call))) {
   } else if (OB_FAIL(add_column(is_primary_key, is_null, col_name))) {
   }
   return ret;

@@ -1102,7 +1102,6 @@ int MdsTableImpl<MdsTableType>::flush(share::SCN need_advanced_rec_scn_lower_lim
   } else if (do_flush_scn < get_rec_scn()) {// no need dump this mds table to advance rec_scn
     MDS_LOG_FLUSH(TRACE, "no need do flush need_advanced_rec_scn_lower_limit less than rec_scn");
   } else {
-#ifndef UNITTEST_DEBUG
     if (MDS_FAIL(merge(construct_sequence_, do_flush_scn))) {
       if (OB_EAGAIN == ret) {
         if (REACH_TIME_INTERVAL(100_ms)) {
@@ -1126,9 +1125,6 @@ int MdsTableImpl<MdsTableType>::flush(share::SCN need_advanced_rec_scn_lower_lim
       // if commit dag success, there is no guarantee that dag will be executed finally
       debug_info_.last_flush_ts_ = ObClockGenerator::getClock();// record commit dag ts to debug
     }
-#else
-    flushing_scn_ = do_flush_scn;
-#endif
   }
   MDS_LOG_FLUSH(DEBUG, "call flush mds_table");
   return ret;
@@ -1220,7 +1216,7 @@ void MdsTableImpl<MdsTableType>::calculate_rec_scn_and_advance_to_it_(share::SCN
         new_rec_scn = share::SCN::scn_inc(on_flush_scn);
       }
       try_advance_rec_scn(new_rec_scn);
-      report_on_flush_event_("ON_FLUSH", on_flush_scn);
+      report_flush_event_("ON_FLUSH", on_flush_scn);
     }
   } while (need_retry && !FALSE_IT(PAUSE()));// here will release all rows lock
   #undef PRINT_WRAPPER

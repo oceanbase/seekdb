@@ -35,10 +35,9 @@ Install the supported toolchain first, then build the Release target:
 
 The seekdb binary is generated at `build/bin/src/observer/seekdb`.
 
-Build the existing C++ tests on Linux without running them:
+Build the existing C++ test on Linux without running it:
 
 ```bash
-./build.py build //unittest/oblib:test_malloc_backend
 ./build.py build --sanity //unittest/oblib:test_jemalloc_hook
 ```
 

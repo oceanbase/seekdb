@@ -39,15 +39,7 @@ int ObExprLog2::calc_result_type1(ObExprResType &type,
                                   common::ObExprTypeCtx &type_ctx) const
 {
   UNUSED(type_ctx);
-  int ret = OB_SUCCESS;
-  if (NOT_ROW_DIMENSION != row_dimension_ || ObMaxType == type1.get_type()) {
-    ret = OB_ERR_INVALID_TYPE_FOR_OP;
-  } else {
-    type.set_double();
-    type1.set_calc_type(ObDoubleType);
-    ObExprOperator::calc_result_flag1(type, type1);
-  }
-  return ret;
+  return calc_double_result_type_with_arg_cast(type, type1);
 }
 
 int calc_log2_expr(const ObExpr &expr, ObEvalCtx &ctx,

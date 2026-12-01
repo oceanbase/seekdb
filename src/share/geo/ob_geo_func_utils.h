@@ -36,6 +36,20 @@ enum class ObBGStrategyType {
 class ObGeoFuncUtils
 {
 public:
+  template<typename GeometryType1, typename GeometryType2>
+  static void within_with_point(const GeometryType1 *geo1, const GeometryType2 *geo2,
+      ObBGStrategyType strategy, const ObGeoEvalCtx &context, bool &res)
+  {
+    if (strategy == ObBGStrategyType::DEFAULT_NONE) {
+      res = boost::geometry::within(*geo1, *geo2);
+    } else {
+      const ObSrsItem *srs = context.get_srs();
+      boost::geometry::srs::spheroid<double> geog_sphere(srs->semi_major_axis(), srs->semi_minor_axis());
+      boost::geometry::strategy::within::geographic_winding<ObWkbGeogPoint> point_strategy(geog_sphere);
+      res = boost::geometry::within(*geo1, *geo2, point_strategy);
+    }
+  }
+
   ObGeoFuncUtils();
   virtual ~ObGeoFuncUtils() = default;
 

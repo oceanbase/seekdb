@@ -32,62 +32,9 @@ namespace transaction
 {
 int64_t ObTxCtxFactory::active_tx_ctx_count_ CACHE_ALIGNED = 0;
 int64_t ObTxCtxFactory::total_release_tx_ctx_count_ CACHE_ALIGNED = 0;
-const char *ObTxCtxFactory::mod_type_ = "OB_TX_CTX";
 
 int64_t ObLSTxCtxMgrFactory::alloc_count_ = 0;
 int64_t ObLSTxCtxMgrFactory::release_count_ = 0;
-const char *ObLSTxCtxMgrFactory::mod_type_ = "OB_PARTITION_TRANS_CTX_MGR";
-
-
-//static TransObjFactory<TransRpcTask> trans_rpc_task_factory("OB_TRANS_RPC_TASK");
-
-#define RP_FREE(object, LABEL) rp_free(object, LABEL)
-#define RP_ALLOC(object, LABEL) rp_alloc(object, LABEL)
-
-#define MAKE_FACTORY_CLASS_IMPLEMENT(object_name, LABEL, allocator_type, arg...)  \
-  int64_t object_name##Factory::alloc_count_ = 0; \
-  int64_t object_name##Factory::release_count_ = 0; \
-  const char *object_name##Factory::mod_type_ = #LABEL; \
-  object_name *object_name##Factory::alloc(arg)  \
-  {  \
-    object_name *object = NULL;    \
-    if (REACH_TIME_INTERVAL(TRANS_MEM_STAT_INTERVAL)) {  \
-      TRANS_LOG(INFO, "trans factory statistics",  \
-                "object_name", #object_name,       \
-                "label", #LABEL,                   \
-                K_(alloc_count), K_(release_count), "used", alloc_count_ - release_count_);  \
-    }  \
-    if (NULL != (object = allocator_type##_ALLOC(object_name, LABEL))) { \
-      (void)ATOMIC_FAA(&alloc_count_, 1);  \
-    }  \
-    return object;  \
-  }                                             \
-  void object_name##Factory::release(object_name *object)  \
-  {\
-    if (OB_ISNULL(object)) {\
-      TRANS_LOG_RET(WARN, OB_ERR_UNEXPECTED, "object is null", KP(object));\
-    } else {\
-      object->destroy();  \
-      allocator_type##_FREE(object, LABEL);        \
-      object = NULL;\
-      (void)ATOMIC_FAA(&release_count_, 1);\
-    }\
-  }\
-  int64_t object_name##Factory::get_alloc_count()  \
-  {  \
-    return alloc_count_;  \
-  }  \
-  int64_t object_name##Factory::get_release_count()\
-  {\
-    return release_count_;\
-  }\
-  const char *object_name##Factory::get_mod_type()\
-  {\
-    return mod_type_;\
-  }\
-
-#define MAKE_FACTORY_CLASS_IMPLEMENT_USE_RP_ALLOC(object_name, LABEL, arg...) MAKE_FACTORY_CLASS_IMPLEMENT(object_name, LABEL, RP, arg)
-
 ObTxCtx *ObTxCtxFactory::alloc(TxCtxCache *cache)
 {
   int tmp_ret = OB_SUCCESS;
@@ -169,61 +116,34 @@ void ObLSTxCtxMgrFactory::release(ObLSTxCtxMgr *partition_trans_ctx_mgr)
   }
 }
 
-int64_t ObLSTxCtxMgrFactory::get_alloc_count()
+int64_t ObTxCommitCallbackTaskFactory::alloc_count_ = 0;
+int64_t ObTxCommitCallbackTaskFactory::release_count_ = 0;
+
+ObTxCommitCallbackTask *ObTxCommitCallbackTaskFactory::alloc()
 {
-  return alloc_count_;
+  if (REACH_TIME_INTERVAL(TRANS_MEM_STAT_INTERVAL)) {
+    TRANS_LOG(INFO, "trans factory statistics",
+              "object_name", "ObTxCommitCallbackTask",
+              "label", "ObModIds::OB_END_TRANS_CB_TASK",
+              K_(alloc_count), K_(release_count), "used", alloc_count_ - release_count_);
+  }
+  auto *task = rp_alloc(ObTxCommitCallbackTask, ObModIds::OB_END_TRANS_CB_TASK);
+  if (nullptr != task) {
+    (void)ATOMIC_FAA(&alloc_count_, 1);
+  }
+  return task;
 }
 
-int64_t ObLSTxCtxMgrFactory::get_release_count()
+void ObTxCommitCallbackTaskFactory::release(ObTxCommitCallbackTask *object)
 {
-  return release_count_;
-}
-
-const char *ObLSTxCtxMgrFactory::get_mod_type()
-{
-  return mod_type_;
-}
-
-/*
-//TransRpcTaskFactory
-TransRpcTask *TransRpcTaskFactory::alloc()
-{
-  return trans_rpc_task_factory.alloc();
-}
-
-void TransRpcTaskFactory::release(TransRpcTask *task)
-{
-  if (OB_ISNULL(task)) {
-    // ignore ret
-    TRANS_LOG(ERROR, "TransRpcTask pointer is null when released", KP(task));
+  if (OB_ISNULL(object)) {
+    TRANS_LOG_RET(WARN, OB_ERR_UNEXPECTED, "object is null", KP(object));
   } else {
-    trans_rpc_task_factory.release(task);
-    task = NULL;
+    object->destroy();
+    rp_free(object, ObModIds::OB_END_TRANS_CB_TASK);
+    (void)ATOMIC_FAA(&release_count_, 1);
   }
 }
-
-int64_t TransRpcTaskFactory::get_alloc_count()
-{
-  return trans_rpc_task_factory.get_alloc_count();
-}
-
-int64_t TransRpcTaskFactory::get_release_count()
-{
-  return trans_rpc_task_factory.get_release_count();
-}
-
-const char *TransRpcTaskFactory::get_mod_type()
-{
-  return trans_rpc_task_factory.get_mod_type();
-}
-*/
-
-MAKE_FACTORY_CLASS_IMPLEMENT_USE_RP_ALLOC(ClogBuf, ObModIds::OB_TRANS_CLOG_BUF)
-MAKE_FACTORY_CLASS_IMPLEMENT_USE_RP_ALLOC(MutatorBuf, ObModIds::OB_TRANS_MUTATOR_BUF)
-MAKE_FACTORY_CLASS_IMPLEMENT_USE_RP_ALLOC(ObTransTraceLog, ObModIds::OB_TRANS_AUDIT_RECORD)
-MAKE_FACTORY_CLASS_IMPLEMENT_USE_RP_ALLOC(ObPartitionAuditInfo, ObModIds::OB_PARTITION_AUDIT_INFO)
-MAKE_FACTORY_CLASS_IMPLEMENT_USE_RP_ALLOC(ObCoreLocalPartitionAuditInfo, ObModIds::OB_CORE_LOCAL_STORAGE)
-MAKE_FACTORY_CLASS_IMPLEMENT_USE_RP_ALLOC(ObTxCommitCallbackTask, ObModIds::OB_END_TRANS_CB_TASK)
 
 void *MultiTxDataFactory::alloc(const int64_t len)
 {

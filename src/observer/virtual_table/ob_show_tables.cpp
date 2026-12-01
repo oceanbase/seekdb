@@ -27,7 +27,7 @@ namespace observer
 {
 
 ObShowTables::ObShowTables()
-    : ObVirtualTableIterator(),
+    : ShowTableIterator(),
       database_id_(OB_INVALID_ID),
       table_schemas_(),
       table_schema_idx_(0)
@@ -97,23 +97,9 @@ void ObShowTables::reset()
   ObVirtualTableIterator::reset();
 }
 
-int ObShowTables::inner_get_next_row(common::ObNewRow *&row)
+int ObShowTables::read_next_visible_table()
 {
   int ret = OB_SUCCESS;
-  if (OB_FAIL(inner_get_next_row())) {
-    if (OB_ITER_END != ret) {
-      SERVER_LOG(WARN, "fail to get next row", K(ret), K(cur_row_));
-    }
-  } else {
-    row = &cur_row_;
-  }
-  return ret;
-}
-
-int ObShowTables::inner_get_next_row()
-{
-  int ret = OB_SUCCESS;
-  const ObSimpleTableSchemaV2 *table_schema = NULL;
   ObObj *cells = NULL;
   const int64_t col_count = output_column_ids_.count();
   if (OB_UNLIKELY(NULL == allocator_
@@ -129,77 +115,11 @@ int ObShowTables::inner_get_next_row()
       ret = OB_INVALID_ARGUMENT;
       SERVER_LOG(WARN, "invalid database name", K(ret));
     } else {
-      bool is_allow = false;
-      ObSessionPrivInfo priv_info;
-      do {
-        is_allow = true;
-        if (OB_UNLIKELY(table_schema_idx_ < 0)) {
-          ret = OB_ERR_UNEXPECTED;
-          SERVER_LOG(WARN, "invalid table_schema_idx_", K(ret), K(table_schema_idx_));
-        } else if (table_schema_idx_ >= table_schemas_.count()) {
-          ret = OB_ITER_END;
-          table_schema_idx_ = 0;
-        } else {
-          if (OB_ISNULL(table_schema = table_schemas_.at(table_schema_idx_))) {
-            ret = OB_ERR_UNEXPECTED;
-            SERVER_LOG(WARN, "table schema is NULL", K(ret), K(table_schema_idx_), K(database_id_));
-          } else {
-            uint64_t cell_idx = 0;
-            for (int64_t j = 0; OB_SUCC(ret) && j < col_count; ++j) {
-              uint64_t col_id = output_column_ids_.at(j);
-              switch(col_id) {
-                case DATABASE_ID: {
-                  cells[cell_idx].set_int(database_id_);
-                  break;
-                }
-                case TABLE_NAME: {
-                  cells[cell_idx].set_varchar(table_schema->get_table_name_str());
-                  cells[cell_idx].set_collation_type(ObCharset::get_default_collation(ObCharset::get_default_charset()));
-                  break;
-                }
-                case TABLE_TYPE: {
-                  if (is_mysql_database_id(table_schema->get_database_id())) {
-                    cells[cell_idx].set_varchar(table_schema->is_user_view() ?
-                    ObString::make_string("VIEW") : ObString::make_string("BASE TABLE"));
-                  } else {
-                    cells[cell_idx].set_varchar(ObString::make_string(ob_mysql_table_type_str(table_schema->get_table_type())));
-                  }
-                  cells[cell_idx].set_collation_type(ObCharset::get_default_collation(ObCharset::get_default_charset()));
-                  break;
-                }
-                default: {
-                  ret = OB_ERR_UNEXPECTED;
-                  SERVER_LOG(WARN, "invalid column id", K(ret), K(cell_idx),
-                             K(j), K(output_column_ids_), K(col_id));
-                  break;
-                }
-              }
-              if (OB_SUCC(ret)) {
-                cell_idx++;
-              }
-            }
-            if (OB_SUCC(ret)) {
-              // skip table that is neither normal table, system table nor view table
-              if ((!table_schema->is_user_table()
-                  && !table_schema->is_sys_table()
-                  && !table_schema->is_view_table()
-                  && !is_information_schema_database_id(table_schema->get_database_id())
-                  && !is_mysql_database_id(table_schema->get_database_id()))
-                  || table_schema->is_ctas_tmp_table()
-                  || table_schema->is_user_hidden_table()) {
-                is_allow = false;
-              } else {
-                priv_info.reset();
-                if (OB_FAIL(session_->get_session_priv_info(priv_info))) {
-                } else if (OB_FAIL(schema_guard_->check_table_show(priv_info, session_->get_enable_role_array(), database_name_,
-                                                            table_schema->get_table_name_str(), is_allow))) {
-                }
-              }
-            }
-          }
-          table_schema_idx_++;
-        }
-      } while(!is_allow && OB_SUCCESS == ret);
+      ret = next_visible_table(table_schemas_, table_schema_idx_, database_id_, database_name_, true,
+          [&](const ObSimpleTableSchemaV2 &table) {
+        return fill_show_table_columns(cells, col_count, database_id_, table,
+            [this](uint64_t id, ObObj &, int64_t index) { return invalid_show_table_column(id, index); });
+      });
     }
   }
   return ret;

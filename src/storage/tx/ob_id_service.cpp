@@ -23,7 +23,7 @@
 namespace oceanbase
 {
 using namespace share;
-using namespace palf;
+using namespace wal;
 namespace transaction
 {
 void ObIDService::reset()
@@ -107,7 +107,7 @@ int ObIDService::submit_log_(const int64_t last_id, const int64_t limited_id)
   } else if (OB_FAIL(check_and_fill_ls())) {
   } else {
     ObPresistIDLog ls_log(last_id, limited_id);
-    palf::LSN lsn;
+    wal::LSN lsn;
     SCN log_ts, base_scn;
     int64_t base_ts = 0;
     if (TimestampService == service_type_) {
@@ -122,7 +122,7 @@ int ObIDService::submit_log_(const int64_t last_id, const int64_t limited_id)
     } else {
       cb_.set_srv_type(service_type_);
       if (OB_FAIL(ls_->get_log_handler()->append(cb_.get_log_buf(), cb_.get_log_pos(), base_scn,
-                                                 false, &cb_, lsn, log_ts))) {
+                                                 &cb_, lsn, log_ts))) {
         cb_.reset();
         if (REACH_TIME_INTERVAL(100 * 1000)) {
           TRANS_LOG(WARN, "submit ls log failed", KR(ret), K(service_type_));
@@ -168,7 +168,7 @@ int ObIDService::handle_submit_callback(const bool success, const int64_t limite
 }
 
 int ObIDService::replay(const void *buffer, const int64_t buf_size,
-                        const palf::LSN &lsn, const SCN &log_scn)
+                        const wal::LSN &lsn, const SCN &log_scn)
 {
   //TODO(scn)
   int ret = OB_SUCCESS;
@@ -319,42 +319,6 @@ int ObIDService::prepare_next_number(const int64_t base_id)
         : next_id + pre_allocated_step;
     const int submit_ret = submit_log_with_lock_(pre_allocated_id, pre_allocated_id);
     ret = OB_SUCCESS == submit_ret ? OB_EAGAIN : submit_ret;
-  }
-  return ret;
-}
-
-int ObIDService::allocate_number_(const int64_t range, const int64_t base_id,
-                                  int64_t &start_id, int64_t &end_id)
-{
-  int ret = OB_SUCCESS;
-  int64_t tmp_id = 0;
-  const int64_t last_id = ATOMIC_LOAD(&last_id_);
-  int64_t limit_id = ATOMIC_LOAD(&limited_id_);
-  const int64_t allocated_range = min(min(limit_id - base_id, limit_id - last_id), range);
-  if (allocated_range <= 0) {
-    ret = OB_EAGAIN;
-  } else {
-    if (base_id > last_id) {
-      if (ATOMIC_BCAS(&last_id_, last_id, base_id + allocated_range)) {
-        tmp_id = base_id;
-      } else {
-        tmp_id = ATOMIC_FAA(&last_id_, allocated_range);
-      }
-    } else {
-      tmp_id = ATOMIC_FAA(&last_id_, allocated_range);
-    }
-    // Caution: get limit id again, compete with switch_to_follower_gracefully
-    limit_id = ATOMIC_LOAD(&limited_id_);
-    if (tmp_id >= limit_id) {
-      ret = OB_EAGAIN;
-    } else {
-      start_id = tmp_id;
-      end_id = min(start_id + allocated_range, limit_id);
-    }
-  }
-  if (OB_EAGAIN == ret || (limited_id_ - last_id_) < (pre_allocated_range_ * 2 / 3)) {
-    const int64_t pre_allocated_id = min(max_pre_allocated_id_(base_id), max(base_id, limited_id_) + max(range * 10, pre_allocated_range_));
-    submit_log_with_lock_(pre_allocated_id, pre_allocated_id);
   }
   return ret;
 }

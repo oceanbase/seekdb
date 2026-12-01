@@ -69,10 +69,6 @@ private:
                                          const ObSQLSessionInfo &my_session,
                                          sql::ObExecContext &exec_ctx);
 
-  static int convert_string_charset(const common::ObString &in_str,
-                                    const ObCollationType in_cs_type,
-                                    const ObCollationType out_cs_type,
-                                    char *buf, int32_t buf_len, uint32_t &result_len);
   static int process_oneline(const ObExpr &expr, ObEvalCtx &ctx, ObSQLSessionInfo *session,
                              common::ObIAllocator &alloc, ObOutputPackInfo *extra_info,
                              share::schema::ObSchemaGetterGuard *schema_guard, ObDatum &expr_datum);

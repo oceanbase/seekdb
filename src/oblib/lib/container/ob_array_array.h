@@ -57,45 +57,32 @@ public:
 
   OB_INLINE T &at(const int64_t array_idx, const int64_t idx)
   {
-    if (OB_UNLIKELY(0 > array_idx || array_idx >= count_)) {
-      LIB_LOG_RET(ERROR, common::OB_INVALID_ARGUMENT, "Unexpected array idx", K_(count), K_(capacity), K(array_idx));
-      right_to_die_or_duty_to_live();
-    } else if (OB_ISNULL(array_ptrs_) || OB_ISNULL(array_ptrs_[array_idx])) {
-      LIB_LOG_RET(ERROR, common::OB_ERR_UNEXPECTED, "Unexpected null array array ptr", K_(count), K_(capacity), K(array_idx),
-              KP_(array_ptrs));
-      right_to_die_or_duty_to_live();
-    }
-    return array_ptrs_[array_idx]->at(idx);
+    return array_at_or_die(array_idx).at(idx);
   }
   OB_INLINE ObIArray<T> &at(const int64_t array_idx)
   {
-    if (OB_UNLIKELY(0 > array_idx || array_idx >= count_)) {
-      LIB_LOG_RET(ERROR, common::OB_INVALID_ARGUMENT, "Unexpected array idx", K_(count), K_(capacity), K(array_idx));
-      right_to_die_or_duty_to_live();
-    } else if (OB_ISNULL(array_ptrs_) || OB_ISNULL(array_ptrs_[array_idx])) {
-      LIB_LOG_RET(ERROR, common::OB_ERR_UNEXPECTED, "Unexpected null array array ptr", K_(count), K_(capacity), K(array_idx),
-              KP_(array_ptrs));
-      right_to_die_or_duty_to_live();
-    }
-    return *array_ptrs_[array_idx];
+    return array_at_or_die(array_idx);
   }
   OB_INLINE const ObIArray<T> &at(const int64_t array_idx) const
   {
-    if (OB_UNLIKELY(0 > array_idx || array_idx >= count_)) {
-      LIB_LOG_RET(ERROR, common::OB_INVALID_ARGUMENT, "Unexpected array idx", K_(count), K_(capacity), K(array_idx));
-      right_to_die_or_duty_to_live();
-    } else if (OB_ISNULL(array_ptrs_) || OB_ISNULL(array_ptrs_[array_idx])) {
-      LIB_LOG_RET(ERROR, common::OB_ERR_UNEXPECTED, "Unexpected null array array ptr", K_(count), K_(capacity), K(array_idx),
-              KP_(array_ptrs));
-      right_to_die_or_duty_to_live();
-    }
-    return *array_ptrs_[array_idx];
+    return array_at_or_die(array_idx);
   }
   int push_back(const ObIArray<T> &obj_array);
   int push_back(const int64_t array_idx, const T &obj);
   OB_INLINE int64_t count() const { return count_; }
   OB_INLINE int64_t count(const int64_t array_idx) const
   {
+    return array_at_or_die(array_idx).count();
+  }
+  int64_t to_string(char *buffer, int64_t length) const;
+private:
+  struct AllocatorArgument {};
+
+  template <typename AllocArg>
+  ObArrayArray(const int64_t block_size, const AllocArg &alloc, AllocatorArgument);
+
+  OB_INLINE LocalArrayT &array_at_or_die(const int64_t array_idx) const
+  {
     if (OB_UNLIKELY(0 > array_idx || array_idx >= count_)) {
       LIB_LOG_RET(ERROR, common::OB_INVALID_ARGUMENT, "Unexpected array idx", K_(count), K_(capacity), K(array_idx));
       right_to_die_or_duty_to_live();
@@ -104,10 +91,11 @@ public:
               KP_(array_ptrs));
       right_to_die_or_duty_to_live();
     }
-    return array_ptrs_[array_idx]->count();
+    return *array_ptrs_[array_idx];
   }
-  int64_t to_string(char *buffer, int64_t length) const;
-private:
+
+  int check_array_index(const int64_t array_idx) const;
+
   // disallow copy
   DISALLOW_COPY_AND_ASSIGN(ObArrayArray);
 private:
@@ -123,6 +111,19 @@ private:
 template<typename T, int64_t LOCAL_ARRAY_SIZE, int64_t ARRAY_ARRAY_SIZE, typename BlockAllocatorT>
 ObArrayArray<T, LOCAL_ARRAY_SIZE, ARRAY_ARRAY_SIZE, BlockAllocatorT>::ObArrayArray(
     const int64_t block_size, const BlockAllocatorT &alloc)
+  : ObArrayArray(block_size, alloc, AllocatorArgument{})
+{}
+
+template<typename T, int64_t LOCAL_ARRAY_SIZE, int64_t ARRAY_ARRAY_SIZE, typename BlockAllocatorT>
+ObArrayArray<T, LOCAL_ARRAY_SIZE, ARRAY_ARRAY_SIZE, BlockAllocatorT>::ObArrayArray(
+    const lib::ObLabel &label, const int64_t block_size)
+  : ObArrayArray(block_size, label, AllocatorArgument{})
+{}
+
+template<typename T, int64_t LOCAL_ARRAY_SIZE, int64_t ARRAY_ARRAY_SIZE, typename BlockAllocatorT>
+template <typename AllocArg>
+ObArrayArray<T, LOCAL_ARRAY_SIZE, ARRAY_ARRAY_SIZE, BlockAllocatorT>::ObArrayArray(
+    const int64_t block_size, const AllocArg &alloc, AllocatorArgument)
   : local_array_buf_(),
     array_ptrs_(local_array_buf_),
     count_(0),
@@ -130,21 +131,6 @@ ObArrayArray<T, LOCAL_ARRAY_SIZE, ARRAY_ARRAY_SIZE, BlockAllocatorT>::ObArrayArr
     ptr_capacity_(ARRAY_ARRAY_SIZE),
     block_size_(block_size),
     alloc_(alloc)
-{
-  MEMSET(local_array_buf_, 0, sizeof(LocalArrayT *) * ARRAY_ARRAY_SIZE);
-  block_size_ = MAX(static_cast<int64_t>(sizeof(T)), block_size);
-}
-
-template<typename T, int64_t LOCAL_ARRAY_SIZE, int64_t ARRAY_ARRAY_SIZE, typename BlockAllocatorT>
-ObArrayArray<T, LOCAL_ARRAY_SIZE, ARRAY_ARRAY_SIZE, BlockAllocatorT>::ObArrayArray(
-    const lib::ObLabel &label, const int64_t block_size)
-  : local_array_buf_(),
-    array_ptrs_(local_array_buf_),
-    count_(0),
-    capacity_(0),
-    ptr_capacity_(ARRAY_ARRAY_SIZE),
-    block_size_(block_size),
-    alloc_(label)
 {
   MEMSET(local_array_buf_, 0, sizeof(LocalArrayT *) * ARRAY_ARRAY_SIZE);
   block_size_ = MAX(static_cast<int64_t>(sizeof(T)), block_size);
@@ -301,8 +287,8 @@ int ObArrayArray<T, LOCAL_ARRAY_SIZE, ARRAY_ARRAY_SIZE, BlockAllocatorT>::push_b
 }
 
 template<typename T, int64_t LOCAL_ARRAY_SIZE, int64_t ARRAY_ARRAY_SIZE, typename BlockAllocatorT>
-int ObArrayArray<T, LOCAL_ARRAY_SIZE, ARRAY_ARRAY_SIZE, BlockAllocatorT>::at(
-    const int64_t array_idx, ObIArray<T> &array)
+int ObArrayArray<T, LOCAL_ARRAY_SIZE, ARRAY_ARRAY_SIZE, BlockAllocatorT>::check_array_index(
+    const int64_t array_idx) const
 {
   int ret = OB_SUCCESS;
   if (OB_UNLIKELY(0 > array_idx || array_idx >= count_)) {
@@ -312,7 +298,16 @@ int ObArrayArray<T, LOCAL_ARRAY_SIZE, ARRAY_ARRAY_SIZE, BlockAllocatorT>::at(
     ret = OB_ERR_UNEXPECTED;
     LIB_LOG(ERROR, "Unexpected null array array ptr", K(ret), K_(count), K_(capacity), K(array_idx),
             KP_(array_ptrs));
-  } else {
+  }
+  return ret;
+}
+
+template<typename T, int64_t LOCAL_ARRAY_SIZE, int64_t ARRAY_ARRAY_SIZE, typename BlockAllocatorT>
+int ObArrayArray<T, LOCAL_ARRAY_SIZE, ARRAY_ARRAY_SIZE, BlockAllocatorT>::at(
+    const int64_t array_idx, ObIArray<T> &array)
+{
+  int ret = check_array_index(array_idx);
+  if (OB_SUCC(ret)) {
     array = *array_ptrs_[array_idx];
   }
   return ret;
@@ -322,15 +317,8 @@ template<typename T, int64_t LOCAL_ARRAY_SIZE, int64_t ARRAY_ARRAY_SIZE, typenam
 int ObArrayArray<T, LOCAL_ARRAY_SIZE, ARRAY_ARRAY_SIZE, BlockAllocatorT>::at(
     const int64_t array_idx, const int64_t idx, T &obj)
 {
-  int ret = OB_SUCCESS;
-  if (OB_UNLIKELY(0 > array_idx || array_idx >= count_)) {
-    ret = OB_ARRAY_OUT_OF_RANGE;
-    LIB_LOG(WARN, "Invalid array index", K(ret), K_(count), K_(capacity), K(array_idx));
-  } else if (OB_ISNULL(array_ptrs_) || OB_ISNULL(array_ptrs_[array_idx])) {
-    ret = OB_ERR_UNEXPECTED;
-    LIB_LOG(ERROR, "Unexpected null array array ptr", K(ret), K_(count), K_(capacity), K(array_idx),
-            KP_(array_ptrs));
-  } else {
+  int ret = check_array_index(array_idx);
+  if (OB_SUCC(ret)) {
     ret = array_ptrs_[array_idx]->at(idx, obj);
   }
   return ret;

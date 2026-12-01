@@ -163,12 +163,6 @@ public:
       list_part_map_.destroy();
     }
 
-    int init_calc_range_partition_base_info(const share::schema::ObTableSchema &table_schema,
-                                            const ObExpr &part_expr,
-                                            common::ObIAllocator &allocator);
-    int init_calc_list_partition_base_info(const share::schema::ObTableSchema &table_schema,
-                                          const ObExpr &part_expr,
-                                          common::ObIAllocator &allocator);
     
     TO_STRING_KV(K_(range_partitions), K_(default_list_part_idx), K_(first_part_id));
 
@@ -219,11 +213,6 @@ public:
   virtual bool need_rt_ctx() const override { return true; }
   static int get_first_part_id(ObExecContext &ctx, const ObExpr &expr, int64_t &first_part_id);
   static int set_first_part_id(ObExecContext &ctx, const ObExpr &expr, const int64_t first_part_id);
-  static int calc_part_and_subpart_and_tablet_id(const ObExpr *calc_part_id,
-                                                ObEvalCtx &eval_ctx,
-                                                ObObjectID &partition_id,
-                                                ObObjectID &first_partition_id,
-                                                ObTabletID &tablet_id);
 private:
  int init_calc_part_info(common::ObIAllocator *allocator,
                          const share::schema::ObTableSchema &table_schema,

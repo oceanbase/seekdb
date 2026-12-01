@@ -95,7 +95,8 @@ int ObExprPeriodDiff::cg_expr(ObExprCGCtx &op_cg_ctx,
   return ret;
 }
 
-int ObExprPeriodDiff::calc_perioddiff(const ObExpr &expr, ObEvalCtx &ctx, ObDatum &expr_datum)
+template <typename Calc>
+static int eval_period_expr(const ObExpr &expr, ObEvalCtx &ctx, ObDatum &expr_datum, Calc calc)
 {
   int ret = OB_SUCCESS;
   ObDatum *param_datum1 = NULL;
@@ -104,10 +105,14 @@ int ObExprPeriodDiff::calc_perioddiff(const ObExpr &expr, ObEvalCtx &ctx, ObDatu
   } else if (OB_UNLIKELY(param_datum1->is_null() || param_datum2->is_null())) {
     expr_datum.set_null();
   } else {
-    ObDatum *res_datum = static_cast<ObDatum *>(&expr_datum);
-    ret = calc(*res_datum, *param_datum1, *param_datum2);
+    ret = calc(expr_datum, *param_datum1, *param_datum2);
   }
   return ret;
+}
+
+int ObExprPeriodDiff::calc_perioddiff(const ObExpr &expr, ObEvalCtx &ctx, ObDatum &expr_datum)
+{
+  return eval_period_expr(expr, ctx, expr_datum, &calc<ObDatum>);
 }
 
 ObExprPeriodAdd::ObExprPeriodAdd(ObIAllocator &alloc)
@@ -185,17 +190,7 @@ int ObExprPeriodAdd::cg_expr(ObExprCGCtx &op_cg_ctx,
 
 int ObExprPeriodAdd::calc_periodadd(const ObExpr &expr, ObEvalCtx &ctx, ObDatum &expr_datum)
 {
-  int ret = OB_SUCCESS;
-  ObDatum *param_datum1 = NULL;
-  ObDatum *param_datum2 = NULL;
-  if (OB_FAIL(expr.eval_param_value(ctx, param_datum1, param_datum2))) {
-  } else if (OB_UNLIKELY(param_datum1->is_null() || param_datum2->is_null())) {
-    expr_datum.set_null();
-  } else {
-    ObDatum *res_datum = static_cast<ObDatum *>(&expr_datum);
-    ret = calc(*res_datum, *param_datum1, *param_datum2);
-  }
-  return ret;
+  return eval_period_expr(expr, ctx, expr_datum, &calc<ObDatum>);
 }
 
 } //namespace sql

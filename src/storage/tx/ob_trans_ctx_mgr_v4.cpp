@@ -181,7 +181,6 @@ OB_WEAK_SYMBOL int ObLSTxCtxMgr::init(ObTxTable *tx_table,
     ts_mgr_ = ts_mgr;
     aggre_rec_scn_.reset();
     prev_aggre_rec_scn_.reset();
-    online_ts_ = 0;
     TRANS_LOG(INFO, "ObLSTxCtxMgr inited success", KP(this));
   }
   return ret;
@@ -211,7 +210,6 @@ void ObLSTxCtxMgr::reset()
   block_all_ = false;
   aggre_rec_scn_.reset();
   prev_aggre_rec_scn_.reset();
-  online_ts_ = 0;
   txs_ = NULL;
   ts_mgr_ = NULL;
 
@@ -393,7 +391,6 @@ int ObLSTxCtxMgr::get_tx_ctx_(const ObTransID &tx_id, const bool for_replay, ObT
   ObTransCtx *tmp_ctx = NULL;
   const int64_t MAX_LOOP_COUNT = 100;
   int64_t count = 0;
-  int64_t gts = 0;
 
   if (IS_NOT_INIT) {
     TRANS_LOG(WARN, "ObLSTxCtxMgr not inited");
@@ -407,12 +404,6 @@ int ObLSTxCtxMgr::get_tx_ctx_(const ObTransID &tx_id, const bool for_replay, ObT
         TRANS_LOG(WARN, "ctx is NULL", "ctx", OB_P(tmp_ctx));
         ret = OB_ERR_UNEXPECTED;
       } else {
-        // for trans with is_exiting, we consider the thans has been ended.
-        // if (tmp_ctx->is_exiting()) {
-        //   ret = OB_TRANS_CTX_NOT_EXIST;
-        //   ls_tx_ctx_map_.revert(tmp_ctx);
-        //   tmp_ctx = NULL;
-        // }
         ctx = static_cast<transaction::ObTxCtx*>(tmp_ctx);
       }
     } else if (OB_ENTRY_NOT_EXIST == ret) {
@@ -423,12 +414,6 @@ int ObLSTxCtxMgr::get_tx_ctx_(const ObTransID &tx_id, const bool for_replay, ObT
     if (REACH_TIME_INTERVAL(OB_TRANS_STATISTICS_INTERVAL)) {
       TRANS_LOG(INFO, "transaction statistics", "total_tx_ctx_count", get_tx_ctx_count_());
     }
-#ifdef ENABLE_DEBUG_LOG
-    // ENABLE_DEBUG_LOG macro only defined in inner test environment
-    if (REACH_TIME_INTERVAL(3 * 60 * 1000 * 1000 /*3 min*/)) {
-      TRANS_LOG(INFO, "transaction statistics", "total_tx_ctx_count", get_tx_ctx_count_(), K(lbt()));
-    }
-#endif
   }
   return ret;
 }
@@ -624,7 +609,6 @@ int ObLSTxCtxMgr::online()
   ATOMIC_STORE(&stopped_, false);
   ATOMIC_STORE(&block_tx_, false);
   ATOMIC_STORE(&block_all_, false);
-  online_ts_ = ObTimeUtility::current_time();
   TRANS_LOG(INFO, "online ls", K(ret), "manager", *this);
   return ret;
 }

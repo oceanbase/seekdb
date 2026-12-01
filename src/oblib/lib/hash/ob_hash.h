@@ -18,6 +18,7 @@
 #define OCEANBASE_HASH_OB_HASH_
 
 #include "lib/hash/ob_darray.h"
+#include "lib/hash_func/murmur_hash.h"
 #include <inttypes.h>
 namespace oceanbase
 {
@@ -43,12 +44,7 @@ inline uint64_t bitrev(uint64_t x)
 
 inline uint64_t rand64(uint64_t h)
 {
-  h ^= h >> 33;
-  h *= 0xff51afd7ed558ccd;
-  h ^= h >> 33;
-  h *= 0xc4ceb9fe1a85ec53;
-  h ^= h >> 33;
-  return h;
+  return murmurhash3_fmix64(h);
 }
 
 inline int compare(uint64_t k1, uint64_t k2)

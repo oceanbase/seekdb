@@ -386,8 +386,6 @@ public:
                                                 into_item_->into_type_ == T_INTO_DUMPFILE; }
   // check if the stmt is a Select-Project-Join(SPJ) query
   bool is_spj() const;
-  // is_spj + normal group by or scalar group by
-  bool is_spjg() const;
 
   ObRawExpr *get_expr(uint64_t expr_id);
   inline bool is_single_table_stmt() const { return (1 == get_table_size()
@@ -449,7 +447,6 @@ public:
     return agg_items_.push_back(&agg_expr);
   }
   int add_having_expr(ObRawExpr *expr) { return having_exprs_.push_back(expr); }
-  bool has_for_update() const;
   bool is_skip_locked() const;
   common::ObIArray<ObColumnRefRawExpr*> &get_for_update_columns() { return for_update_columns_; }
   const common::ObIArray<ObColumnRefRawExpr *> &get_for_update_columns() const { return for_update_columns_; }

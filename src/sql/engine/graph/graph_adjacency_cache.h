@@ -31,7 +31,8 @@ class GraphCacheAllocator final : public common::ObIAllocator
 {
 public:
   GraphCacheAllocator(common::ObIAllocator &parent, int64_t limit)
-      : tracked_(parent, &tracker_), limit_(limit) {}
+      : allocator_(lib::ObMemAttr("GraphAdjCache", common::ObCtxIds::WORK_AREA),
+                   &parent), limit_(limit) {}
   void *alloc(int64_t size) override;
   void *alloc(int64_t size, const lib::ObMemAttr &) override { return alloc(size); }
   void free(void *ptr) override;
@@ -40,10 +41,8 @@ public:
   bool budget_exceeded() const { return budget_exceeded_; }
   void clear_budget_error() { budget_exceeded_ = false; }
 private:
-  common::MemoryUsageTracker tracker_{};
-  common::TrackedAllocator tracked_;
+  common::MemoryContextMalloc allocator_;
   int64_t limit_{0};
-  int64_t allocations_{0};
   bool budget_exceeded_{false};
 };
 

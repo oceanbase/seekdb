@@ -1162,7 +1162,6 @@ int ObMicroBlockDecoder::init(
 int ObMicroBlockDecoder::do_init(const ObMicroBlockData &block_data)
 {
   int ret = OB_SUCCESS;
-  int16_t col_cnt = 0;
   if (OB_FAIL(get_micro_metas(header_, col_header_, meta_data_,
                                      block_data.get_buf(), block_data.get_buf_size()))) {
   } else {
@@ -1453,13 +1452,7 @@ int ObMicroBlockDecoder::get_row_header(
 
 int ObMicroBlockDecoder::get_row_count(int64_t &row_count)
 {
-  int ret = OB_SUCCESS;
-  if (IS_NOT_INIT) {
-    ret = OB_NOT_INIT;
-  } else {
-    row_count = header_->row_count_;
-  }
-  return ret;
+  return read_header_row_count(is_inited_, header_, row_count);
 }
 
 int ObMicroBlockDecoder::get_multi_version_info(

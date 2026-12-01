@@ -32,13 +32,7 @@ namespace tablelock
 
 int ObMemCtxLockOpLinkNode::init(const ObTableLockOp &op_info)
 {
-  int ret = OB_SUCCESS;
-  if (OB_UNLIKELY(!op_info.is_valid())) {
-    ret = OB_INVALID_ARGUMENT;
-  } else {
-    lock_op_ = op_info;
-  }
-  return ret;
+  return lock_op_.assign_if_valid(op_info);
 }
 
 int ObMemCtxLockPrioOpLinkNode::init(
@@ -394,20 +388,6 @@ int ObLockMemCtx::check_lock_exist( //TODO(lihongqin):check it
   return ret;
 }
 
-int ObLockMemCtx::check_contain_tablet(ObTabletID tablet_id, bool &contain)
-{
-  int ret = OB_SUCCESS;
-  contain = false;
-  RDLockGuard guard(list_rwlock_);
-  DLIST_FOREACH(curr, lock_list_) {
-    if (curr->lock_op_.is_tablet_lock(tablet_id)) {
-      contain = true;
-      break;
-    }
-  }
-  return ret;
-}
-
 int ObLockMemCtx::check_modify_schema_elapsed(
     const ObLockID &lock_id,
     const int64_t schema_version)
@@ -686,7 +666,6 @@ ObOBJLockCallback *ObLockMemCtx::create_table_lock_callback(ObIMvccCtx &ctx, ObL
 }
 
 OB_INLINE void *ObLockMemCtx::alloc_table_lock_callback_() { return host_.alloc_table_lock_callback(); }
-OB_INLINE void ObLockMemCtx::free_table_lock_callback_(memtable::ObITransCallback *cb) { host_.free_table_lock_callback(cb); }
 OB_INLINE void *ObLockMemCtx::alloc_lock_link_node_() { return host_.alloc_lock_link_node(); }
 OB_INLINE void ObLockMemCtx::free_lock_link_node_(void *ptr) { host_.free_lock_link_node(ptr); }
 OB_INLINE void *ObLockMemCtx::alloc_prio_link_node_() { return host_.alloc_prio_link_node(); }

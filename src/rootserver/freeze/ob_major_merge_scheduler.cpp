@@ -47,11 +47,7 @@ int ObMajorMergeIdling::init()
 
 int64_t ObMajorMergeIdling::get_idle_interval_us()
 {
-  int64_t interval_us = DEFAULT_SCHEDULE_IDLE_US;
-  if (OB_LIKELY(true)) {
-    interval_us = config::merger_check_interval();
-  }
-  return interval_us;
+  return config::merger_check_interval();
 }
 
 ///////////////////////////////////////////////////////////////////////////////

@@ -311,11 +311,6 @@ private:
       const ObSSTableArray &old_tables,
       ObSSTableArray &new_tables) const;
   int get_mini_minor_sstables_(ObTableStoreIterator &iter) const;
-  static int adjust_sstable_start_scn_(
-      ObSSTable &sstable,
-      ObArenaAllocator &allocator,
-      const share::SCN start_scn,
-      ObSSTable *&copied_sstable);
 
 public:
   static const int64_t TABLE_STORE_VERSION = 0x0105;
@@ -357,31 +352,16 @@ private:
        const int64_t buf_len,
        int64_t &pos) const;
 
-  void ddl_kv_to_string(
+  void table_to_string(
        ObDDLKV *table,
        const char* table_arr,
        char *buf,
        const int64_t buf_len,
        int64_t &pos) const;
 
+  template <typename Array>
   void print_arr(
-      const ObSSTableArray &tables,
-      const char* table_arr,
-      char *buf,
-      const int64_t buf_len,
-      int64_t &pos,
-      bool &is_print) const;
-
-  void print_mem(
-      const ObMemtableArray &tables,
-      const char* table_arr,
-      char *buf,
-      const int64_t buf_len,
-      int64_t &pos,
-      bool &is_print) const;
-
-  void print_ddl_mem(
-      const ObDDLKVArray &tables,
+      const Array &tables,
       const char* table_arr,
       char *buf,
       const int64_t buf_len,

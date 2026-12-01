@@ -330,6 +330,12 @@ SELECT * FROM GRAPH_TABLE(graph_social MATCH
   (a IS person)-[e IS knows]->{17}(b IS person) COLUMNS(COUNT(e.id) AS hops)) g;
 --error ER_NOT_SUPPORTED_YET
 SELECT * FROM GRAPH_TABLE(graph_social MATCH
+  (a IS person)-[e IS knows]->{18446744073709551616}(b IS person) COLUMNS(COUNT(e.id) AS hops)) g;
+--error ER_NOT_SUPPORTED_YET
+SELECT * FROM GRAPH_TABLE(graph_social MATCH
+  (a IS person)-[e IS knows]->{0,18446744073709551616}(b IS person) COLUMNS(COUNT(e.id) AS hops)) g;
+--error ER_NOT_SUPPORTED_YET
+SELECT * FROM GRAPH_TABLE(graph_social MATCH
   (a IS person)-[e IS knows]->{2,1}(b IS person) COLUMNS(COUNT(e.id) AS hops)) g;
 SELECT COUNT(*) AS paths FROM GRAPH_TABLE(graph_social MATCH
   (a IS person)-[e IS knows]-{1}(b IS person) COLUMNS(COUNT(e.id) AS hops)) g;

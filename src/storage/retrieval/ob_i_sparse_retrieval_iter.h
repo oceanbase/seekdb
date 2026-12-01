@@ -141,7 +141,13 @@ public:
 
   virtual void reuse(const bool switch_tablet = false) = 0;
   virtual void reset() = 0;
-  virtual int get_next_row() = 0;
+  virtual int get_next_row()
+  {
+    int64_t count = 0;
+    const int ret = get_next_rows(1, count);
+    return ((OB_SUCCESS == ret && count != 1) || (OB_ITER_END == ret && count != 0))
+        ? OB_ERR_UNEXPECTED : ret;
+  }
   virtual int get_next_rows(const int64_t capacity, int64_t &count) = 0;
   virtual int get_query_max_score(double &score) {
     return OB_NOT_SUPPORTED;

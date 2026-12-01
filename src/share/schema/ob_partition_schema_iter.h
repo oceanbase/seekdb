@@ -139,7 +139,6 @@ public:
   explicit ObPartitionSchemaIter(const ObPartitionSchema &partition_schema,
                                  const ObCheckPartitionMode check_partition_mode);
   int next_partition_info(ObPartitionSchemaIter::Info &info);
-  int next_tablet_id(ObTabletID &tablet_id);
   TO_STRING_KV(K_(partition_schema), K_(check_partition_mode), K_(part_idx), K_(subpart_idx));
 private:
   const ObPartitionSchema &partition_schema_;

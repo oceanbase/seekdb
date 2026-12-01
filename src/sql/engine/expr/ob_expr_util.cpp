@@ -105,11 +105,6 @@ int ObExprUtil::get_int64_from_num(number::ObNumber &nmb,
       out = INT64_MAX;
     }
   }
-    // ret = OB_ERR_TRUNCATED_WRONG_VALUE;
-    // if (CM_IS_WARN_ON_FAIL(expr_ctx.cast_mode_)) {
-    //   ret = OB_SUCCESS;
-    //   out = 0;
-    // }
   return ret;
 }
 
@@ -450,36 +445,6 @@ double ObExprUtil::trunc_double(double val, int64_t dec)
   return res;
 }
 
-int ObExprUtil::set_expr_asscii_result(const ObExpr &expr, ObEvalCtx &ctx,
-                                          ObTextStringDatumResult &out_res,
-                                          const ObString &ascii, const int64_t datum_idx,
-                                          const bool is_ascii,
-                                          const common::ObCollationType src_coll_type)
-{
-  int ret = OB_SUCCESS;
-  ObArenaAllocator temp_allocator(ObModIds::OB_LOB_ACCESS_BUFFER, OB_MALLOC_NORMAL_BLOCK_SIZE);
-  ObString out;
-  if (ascii.empty()) {
-    if (OB_FAIL(out_res.init_with_batch_idx(0, datum_idx))) {
-    } else {
-      out_res.set_result();
-    }
-  } else {
-    if (is_ascii && !ObCharset::is_cs_nonascii(expr.datum_meta_.cs_type_)) {
-      out = ascii;
-    } else if (OB_FAIL(ObCharset::charset_convert(temp_allocator, ascii, src_coll_type,
-                                                  expr.datum_meta_.cs_type_, out))) {
-    }
-    if (OB_FAIL(ret)) {
-    } else if (OB_FAIL(out_res.init_with_batch_idx(out.length(), datum_idx))) {
-    } else if (OB_FAIL(out_res.append(out.ptr(), out.length()))) {
-    } else {
-      out_res.set_result();
-    }
-  }
-  return ret;
-}
-
 int ObExprUtil::set_expr_ascii_result(const ObExpr &expr, ObEvalCtx &ctx, ObDatum &expr_datum,
                                       const ObString &ascii, const int64_t datum_idx,
                                       const bool is_ascii,
@@ -593,37 +558,6 @@ int ObExprUtil::convert_string_collation(const ObString &in_str,
   return ret;
 }
 
-int ObExprUtil::convert_string_collation_for_regexp(const ObString &in_str,
-                                                    const ObCollationType &in_collation,
-                                                    ObString &out_str,
-                                                    const ObCollationType &out_collation,
-                                                    ObIAllocator &alloc)
-{
-  int ret = OB_SUCCESS;
-  if (in_str.empty()) {
-    out_str.reset();
-  } else if (OB_UNLIKELY(!ObCharset::is_valid_collation(in_collation) ||
-                         !ObCharset::is_valid_collation(out_collation))) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (ObCharset::charset_type_by_coll(in_collation) ==
-             ObCharset::charset_type_by_coll(out_collation)) {
-    out_str = in_str;
-  } else {
-    char *buf = NULL;
-    int32_t buf_len = in_str.length() * ObCharset::CharConvertFactorNum;
-    uint32_t result_len = 0;
-    if (OB_ISNULL(buf = static_cast<char*>(alloc.alloc(buf_len)))) {
-      ret = OB_ALLOCATE_MEMORY_FAILED;
-    } else if (OB_FAIL(ObCharset::charset_convert(in_collation, in_str.ptr(), in_str.length(),
-                                                  out_collation, buf, buf_len,
-                                                  result_len))) {
-    } else {
-      out_str.assign_ptr(buf, result_len);
-    }
-  }
-  return ret;
-}
-
 int ObExprUtil::deep_copy_str(const ObString &src, ObString &out, ObIAllocator &alloc)
 {
   int ret = OB_SUCCESS;
@@ -632,41 +566,6 @@ int ObExprUtil::deep_copy_str(const ObString &src, ObString &out, ObIAllocator &
   if (OB_SUCC(ret)) {
     MEMCPY(buf, src.ptr(), src.length());
     out.assign_ptr(buf, src.length());
-  }
-  return ret;
-}
-
-int ObExprUtil::eval_stack_overflow_check(const ObExpr &expr,
-                                          ObEvalCtx &ctx,
-                                          ObDatum &)
-{
-  int ret = OB_SUCCESS;
-
-  // control the occupied stack size by event to simulate stack overflow in testing.
-  int stack_size = OB_E(EventTable::EN_STACK_OVERFLOW_CHECK_EXPR_STACK_SIZE) 0;
-  stack_size = std::abs(stack_size);
-  char *cur_stack[stack_size];
-  if (stack_size > 0) {
-  }
-
-  if (OB_FAIL(SMART_CALL(expr.eval_param_value(ctx)))) {
-  } else {
-    // Since stack overflow check expr has the same ObDatum with child,
-    // need do nothing here.
-  }
-  return ret;
-}
-
-int ObExprUtil::eval_batch_stack_overflow_check(const ObExpr &expr,
-                                                ObEvalCtx &ctx,
-                                                const ObBitVector &skip,
-                                                const int64_t batch_size)
-{
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(check_stack_overflow())) {
-  } else if (OB_FAIL(expr.args_[0]->eval_batch(ctx, skip, batch_size))) {
-  } else {
-    // do nothing
   }
   return ret;
 }

@@ -172,19 +172,7 @@ int ObLogSubPlanFilter::est_ambient_card()
 
 int ObLogSubPlanFilter::est_cost()
 {
-  int ret = OB_SUCCESS;
-  double card = 0.0;
-  double op_cost = 0.0;
-  double cost = 0.0;
-  EstimateCostInfo param;
-  param.need_parallel_ = get_parallel();
-  if (OB_FAIL(do_re_est_cost(param, card, op_cost, cost))) {
-  } else {
-    set_card(card);
-    set_op_cost(op_cost);
-    set_cost(cost);
-  }
-  return ret;
+  return set_estimated_cost_from_reestimate();
 }
 
 int ObLogSubPlanFilter::do_re_est_cost(EstimateCostInfo &param, double &card, double &op_cost, double &cost)
@@ -1010,15 +998,4 @@ int ObLogSubPlanFilter::close_px_resource_analyze(CLOSE_PX_RESOURCE_ANALYZE_DECL
     }
   }
   return ret;
-}
-
-bool ObLogSubPlanFilter::is_px_batch_rescan_enabled()
-{
-  bool enable_px_batch_rescan = false;
-  if (!enable_px_batch_rescans_.empty()) {
-    for (int i = 0; i < enable_px_batch_rescans_.count() && !enable_px_batch_rescan; i++) {
-      enable_px_batch_rescan = enable_px_batch_rescans_.at(i);
-    }
-  }
-  return enable_px_batch_rescan;
 }

@@ -183,6 +183,42 @@ int ObBlockManager::submit_read(const MacroBlockId &id, int64_t offset, int64_t 
   return accept_io_request(data_file_->submit_block(id.block_index(), options, {}, std::move(callback)), handle);
 }
 
+static int64_t handle_io_timeout_us(const int64_t timeout_ms)
+{
+  return std::min(timeout_ms, config::_data_storage_io_timeout() / 1000L) * 1000L;
+}
+
+int ObBlockManager::submit_handle_read(
+    const MacroBlockId &macro_id, const int64_t offset, const int64_t size,
+    const common::ObIOFlag &flag, const int64_t timeout_ms,
+    std::unique_ptr<storage_io::CallbackAdapter> callback, common::ObIOHandle &io_handle)
+{
+  const int64_t timeout_us = handle_io_timeout_us(timeout_ms);
+  return OB_SERVER_BLOCK_MGR.submit_read(
+      macro_id, offset, size, flag, timeout_us, std::move(callback), io_handle);
+}
+
+int ObBlockManager::submit_handle_write(
+    const MacroBlockId &macro_id, const ObStorageObjectWriteInfo &write_info,
+    common::ObIOHandle &io_handle)
+{
+  int ret = OB_SUCCESS;
+  if (OB_UNLIKELY(!write_info.is_valid())) {
+    ret = OB_INVALID_ARGUMENT;
+  } else {
+    const int64_t timeout_us = handle_io_timeout_us(write_info.io_timeout_ms_);
+    if (OB_FAIL(OB_SERVER_BLOCK_MGR.submit_write(
+        macro_id, write_info.offset_, write_info.buffer_, write_info.size_, write_info.io_desc_,
+        timeout_us, io_handle))) {
+    } else {
+      int tmp_ret = OB_SUCCESS;
+      if (OB_TMP_FAIL(OB_SERVER_BLOCK_MGR.update_write_time(macro_id))) {
+      }
+    }
+  }
+  return ret;
+}
+
 int ObBlockManager::submit_write(const MacroBlockId &id, int64_t offset, const char *buffer, int64_t size,
     const ObIOFlag &flag, int64_t timeout_us, ObIOHandle &handle)
 {
@@ -852,20 +888,6 @@ bool ObBlockManager::DoBlockSweepFunctor::operator()(
   return true;
 }
 
-int ObBlockManager::get_limited_iter_macro_ids(ObArray<MacroBlockId> &ids_array, int max_iteration)
-{
-  int ret = OB_SUCCESS;
-  ObBlockManager::LimitedIterGetBlockFunctor getter(ids_array, max_iteration);
-  if (OB_FAIL(block_map_.for_each(getter))) {
-    if (OB_EAGAIN == ret && OB_SUCCESS == getter.get_ret_code()) {
-      // reach target iteration and early exit
-      ret = OB_SUCCESS;
-    } else {
-    }
-  }
-  return ret;
-}
-
 bool ObBlockManager::LimitedIterGetBlockFunctor::operator()(const MacroBlockId &key, const BlockInfo &value)
 {
   int ret = OB_SUCCESS;
@@ -1384,14 +1406,8 @@ void ObBlockManager::InspectBadBlockTask::inspect_bad_block() {
         // do nothing, this MacroBlock has been released. skip this MacroBlock
         // and continue.
       } else if (!block_info.is_free_ && block_info.ref_cnt_ > 0
-#ifdef ERRSIM
-                 && (begin_time - block_info.access_time_) >
-                        static_cast<int64_t>(10_s)) {
-        LOG_INFO("errsim bad block: start check macro block", K(block_info));
-#else
                  && (begin_time - block_info.access_time_) >
                         ACCESS_TIME_INTERVAL) {
-#endif
         ++check_count;
         LOG_INFO("check macro block", K(block_info), "time_interval",
                  begin_time - block_info.access_time_);

@@ -19,6 +19,7 @@
 #include "ob_memtable.h"
 #include <inttypes.h>
 #include "query/optimizer/stat/ob_optimizer_stat_service.h"
+#include "share/inner_table/ob_inner_table_schema_constants.h"
 #include "share/rc/ob_server_runtime.h"
 #include "storage/memtable/ob_lock_wait_mgr.h"
 #include "storage/memtable/ob_memtable_read_row_util.h"
@@ -47,7 +48,7 @@ using namespace share::schema;
 
 using namespace storage;
 using namespace transaction;
-using namespace palf;
+using namespace wal;
 namespace memtable
 {
 
@@ -264,7 +265,7 @@ int ObMemtable::safe_to_destroy(bool &is_safe)
     if (!is_safe && ret == OB_STATE_NOT_MATCH) {
       ret = OB_SUCCESS;
       bool is_done = false;
-      palf::LSN end_lsn;
+      wal::LSN end_lsn;
       if (OB_FAIL(::oceanbase::share::server_service<::oceanbase::logservice::ObLogService>()->get_log_apply_service()->
                   is_apply_done(is_done,
                                 end_lsn))) {
@@ -395,62 +396,6 @@ int ObMemtable::check_rows_locked(
       }
     } else {
       // Case2: Row is aborted or not exist
-    }
-  }
-  return ret;
-}
-
-// TODO(handora.qc): remove after ddl merge sstable finished
-// the interface of batch_check_row_lock is not supported on ddl merge sstable
-int ObMemtable::check_rows_locked_on_ddl_merge_sstable(
-    ObSSTable *sstable,
-    const bool check_exist,
-    const storage::ObTableIterParam &param,
-    storage::ObTableAccessContext &context,
-    ObRowsInfo &rows_info)
-{
-  int ret = OB_SUCCESS;
-  ObStoreCtx &ctx = *(context.store_ctx_);
-  ObTransID my_tx_id = ctx.mvcc_acc_ctx_.get_tx_id();
-  SCN snapshot_version = ctx.mvcc_acc_ctx_.get_snapshot_version();
-
-  for (int64_t i = 0; OB_SUCC(ret) && i < rows_info.rowkeys_.count(); i++) {
-    const blocksstable::ObDatumRowkey &rowkey = rows_info.get_rowkey(i);
-    ObStoreRowLockState &lock_state = rows_info.get_row_lock_state(i);
-    if (rows_info.is_row_checked(i)) {
-    } else if (OB_FAIL(sstable->check_row_locked(param,
-                                                 rowkey,
-                                                 context,
-                                                 lock_state,
-                                                 check_exist))) {
-    } else if (lock_state.is_row_decided()) {
-      // Case1: Check row with concurrency control conflict
-
-      // Step1.1: Check row with lost-update conflict
-      if (lock_state.is_locked_ && lock_state.lock_trans_id_ != my_tx_id) {
-        // the row is locked by others, so we need report the row with the
-        // write-write conflict error
-        rows_info.set_row_conflict_error(i, OB_TRY_LOCK_ROW_CONFLICT);
-        break;
-        // Step1.2: Check row with lost-update error
-      } else if (lock_state.trans_version_ > snapshot_version) {
-        // the row is concurrency locked by others, so we need report the row with
-        // the lost-update conflict error
-        rows_info.set_row_conflict_error(i, OB_TRANSACTION_SET_VIOLATION);
-        break;
-        // Step1.3: Check row with row duplication error
-      } else if (check_exist && lock_state.row_exist()) {
-        // the row already exists, so we need report the row with the row
-        // duplication error. While if we need find all duplicate keys, we need
-        // hide the error code.
-        rows_info.set_row_conflict_error(i, OB_ERR_PRIMARY_KEY_DUPLICATE);
-        if (!rows_info.need_find_all_duplicate_key()) {
-          break;
-        }
-      } else {
-        rows_info.set_row_checked(i);
-
-      }
     }
   }
   return ret;
@@ -1019,10 +964,6 @@ int ObMemtable::check_row_locked_on_frozen_stores_(
         } else if (NULL == stores->at(i)) {
           ret = OB_ERR_UNEXPECTED;
           TRANS_LOG(WARN, "ObIStore is null", K(ret), K(i));
-#ifdef ENABLE_DEBUG_LOG
-        } else if (OB_FAIL(memtable_set_injection_error())) {
-          TRANS_LOG(WARN, "memtable injection error", K(ret));
-#endif
         } else if (stores->at(i)->is_data_memtable()) {
           ObMemtable *memtable = static_cast<ObMemtable *>(stores->at(i));
           ObMvccEngine &mvcc_engine = memtable->get_mvcc_engine();
@@ -1251,10 +1192,6 @@ int ObMemtable::check_rows_locked_on_frozen_stores_(
         } else if (NULL == stores->at(i)) {
           ret = OB_ERR_UNEXPECTED;
           TRANS_LOG(WARN, "ObIStore is null", K(ret), K(i));
-#ifdef ENABLE_DEBUG_LOG
-        } else if (OB_FAIL(memtable_set_injection_error())) {
-          TRANS_LOG(WARN, "memtable injection error", K(ret));
-#endif
         } else if (stores->at(i)->is_data_memtable()) {
           ObMemtable *memtable = static_cast<ObMemtable *>(stores->at(i));
           if (OB_FAIL(memtable->check_rows_locked(param,
@@ -1302,9 +1239,6 @@ int ObMemtable::check_rows_locked_on_frozen_stores_(
         TRANS_LOG(WARN, "check rows locked encounter primary key conflict", K(ret),
             K(conflict_idx), K(lock_state), K(row_count), K(rows_info));
         if (OB_ERR_PRIMARY_KEY_DUPLICATE != ret) {
-#ifdef ENABLE_DEBUG_LOG
-          ob_abort();
-#endif
         }
       }
 
@@ -1394,7 +1328,6 @@ void ObMemtable::set_allow_freeze(const bool allow_freeze)
   int ret = OB_SUCCESS;
   if (get_allow_freeze_() != allow_freeze) {
     const common::ObTabletID tablet_id = key_.tablet_id_;
-    const int64_t retire_clock = local_allocator_.get_retire_clock();
     ObMemstoreFreezer *freezer = nullptr;
     freezer = ::oceanbase::share::server_service<::oceanbase::storage::ObMemstoreFreezer>();
 
@@ -1408,7 +1341,7 @@ void ObMemtable::set_allow_freeze(const bool allow_freeze)
       if (OB_FAIL(freezer->unset_slow_freeze(tablet_id))) {
       }
     } else {
-      if (OB_FAIL(freezer->set_slow_freeze(tablet_id, retire_clock))) {
+      if (OB_FAIL(freezer->set_slow_freeze(tablet_id))) {
       }
     }
   }
@@ -1643,7 +1576,6 @@ int ObMemtable::resolve_max_end_scn_()
   int ret = OB_SUCCESS;
   int tmp_ret = OB_SUCCESS;
   SCN max_decided_scn;
-  bool use_max_decided_scn = false;
 
   if (OB_ISNULL(freezer_)) {
     ret = OB_ERR_UNEXPECTED;
@@ -2051,10 +1983,6 @@ int ObMemtable::multi_set_(
   // record the results on the mvcc_row.(the optimization(see the tip2 and tip3
   // above) will be taken effects after the first sucessfully recording)
   if (OB_FAIL(ret)) {
-#ifdef ENABLE_DEBUG_LOG
-  } else if (OB_FAIL(memtable_set_injection_error())) {
-    TRANS_LOG(WARN, "memtable injection error", K(ret));
-#endif
   } else if (rows_info.all_rows_found()) {
     // In order to find all duplicate keys, the OB_ERR_PRIMARY_KEY_DUPLICATE is
     // ignored when insert row into active memtable. If all rows are processed,
@@ -2079,10 +2007,6 @@ int ObMemtable::multi_set_(
   // final commit/abort callbacking. The operation is atomic which means whether
   // all effects are taken or none is taken
   if (OB_FAIL(ret)) {
-#ifdef ENABLE_DEBUG_LOG
-  } else if (OB_FAIL(memtable_set_injection_error())) {
-    TRANS_LOG(WARN, "memtable injection error", K(ret));
-#endif
   } else if (OB_FAIL(mem_ctx->register_row_commit_cb(param,
                                                      tx_node_args,
                                                      mvcc_results,
@@ -2218,10 +2142,6 @@ int ObMemtable::set_(
     if (!is_mvcc_write_related_error_(ret)) {
       TRANS_LOG(WARN, "mvcc write fail", K(mtk), K(ret));
     }
-#ifdef ENABLE_DEBUG_LOG
-  } else if (OB_FAIL(memtable_set_injection_error())) {
-    TRANS_LOG(WARN, "memtable injection error", K(ret));
-#endif
     // Step3: check whether the row is locked on the frozen stores, it will
     // throw concurrency control related conflicts(write-write conflict, TSC and
     // primary key duplication) or sucessfully complete if no conflict happens
@@ -2237,10 +2157,6 @@ int ObMemtable::set_(
     }
     // Step4: register the row commit callback if really inserted for later redo
     // logging and final commit/abort callbacking.
-#ifdef ENABLE_DEBUG_LOG
-  } else if (OB_FAIL(memtable_set_injection_error())) {
-    TRANS_LOG(WARN, "memtable injection error", K(ret));
-#endif
   } else if (OB_FAIL(mem_ctx->register_row_commit_cb(param,
                                                      tx_node_arg,
                                                      mvcc_result,
@@ -2272,15 +2188,16 @@ int ObMemtable::set_(
     set_max_column_cnt(new_row->count_);
 
     ObCStringHelper helper;
+    const bool sensitive_row = key_.tablet_id_.id() == OB_ALL_AI_MODEL_ENDPOINT_TID;
     TRANS_LOG(TRACE, "set end, success",
               "ret", ret,
               "tablet_id_", key_.tablet_id_,
               "dml_flag", writer_dml_flag,
               "columns", strarray<ObColDesc>(*columns),
-              "old_row", helper.convert(old_row),
-              "new_row", helper.convert(new_row),
+              "old_row", sensitive_row ? OB_MASKED_STR : helper.convert(old_row),
+              "new_row", sensitive_row ? OB_MASKED_STR : helper.convert(new_row),
               "update_idx", (update_idx == NULL ? "" : helper.convert(update_idx)),
-              "mtd", helper.convert(mtd),
+              "mtd", sensitive_row ? OB_MASKED_STR : helper.convert(mtd),
               KPC(this));
   } else {
     // Step5.1: undo the side effects of mvcc_write which ensure the interface

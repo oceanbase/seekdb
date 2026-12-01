@@ -713,13 +713,6 @@ int ObRowWriter::append_column(const ObObj &obj)
 }
 
 
-template<class T>
-void ObRowWriter::append_with_no_check(const T &value)
-{
-  *(reinterpret_cast<T*>(buf_ + pos_)) = value;
-  pos_ += sizeof(T);
-}
-
 int ObRowWriter::get_uint_byte(const uint64_t uint_value, int64_t &bytes)
 {
   int ret = OB_SUCCESS;

@@ -73,23 +73,10 @@ public:
       const sql::ObSQLSessionInfo *session);
   static void *get_iter_cache(sql::ObSQLSessionInfo *session);
   static void *get_tx_ctx_cache(sql::ObSQLSessionInfo *session, bool create);
-  static void get_current_sql_id(
-      const sql::ObSQLSessionInfo *session,
-      char *buffer,
-      int64_t buffer_size);
-  static void set_query_command(sql::ObSQLSessionInfo *session);
   static int get_force_parallel_dml_dop(
       const sql::ObSQLSessionInfo *session,
       uint64_t &dop);
 
-  static int save_statement_state(
-      sql::ObSQLSessionInfo *session,
-      common::ObIAllocator &allocator,
-      void *&saved_state);
-  static int restore_statement_state(
-      sql::ObSQLSessionInfo *session,
-      common::ObIAllocator &allocator,
-      void *&saved_state);
 };
 
 } // namespace query

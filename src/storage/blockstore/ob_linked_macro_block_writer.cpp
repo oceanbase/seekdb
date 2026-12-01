@@ -126,10 +126,6 @@ ObIArray<MacroBlockId> &ObLinkedMacroBlockWriter::get_meta_block_list()
 {
   return write_ctx_.get_macro_block_list();
 }
-int64_t ObLinkedMacroBlockWriter::get_meta_block_cnt() const
-{
-  return write_ctx_.get_macro_block_count();
-}
 
 void ObLinkedMacroBlockWriter::reset()
 {
@@ -378,22 +374,6 @@ int ObLinkedMacroBlockItemWriter::get_entry_block(MacroBlockId &entry_block) con
     } else {
       entry_block = block_writer_.get_entry_block();
     }
-  }
-  return ret;
-}
-
-int64_t ObLinkedMacroBlockItemWriter::get_item_disk_addr(
-  const int64_t item_idx, ObMetaDiskAddr &addr) const
-{
-  int ret = OB_SUCCESS;
-  if (OB_UNLIKELY(!is_closed_)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_UNLIKELY(item_idx > item_disk_addr_arr_.count() - 1)) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (OB_UNLIKELY(!is_closed_)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else {
-    addr = item_disk_addr_arr_.at(item_idx);
   }
   return ret;
 }

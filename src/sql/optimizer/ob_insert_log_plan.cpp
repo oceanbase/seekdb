@@ -1253,15 +1253,6 @@ int ObInsertLogPlan::get_all_rowkey_columns_for_ddl(const ObInsertTableInfo& tab
                                                          *ddl_table_schema,
                                                          spk_expr))) {
         } else {
-          // ColumnItem column_item;
-          // column_item.expr_ = spk_expr;
-          // column_item.table_id_ = spk_expr->get_table_id();
-          // column_item.column_id_ = spk_expr->get_column_id();
-          // column_item.column_name_ = spk_expr->get_column_name();
-          // column_item.base_tid_ = table_item.ddl_table_id_;
-          // column_item.base_cid_ = column_item.column_id_;
-          // if (OB_FAIL(stmt->add_column_item(column_item))) {
-          //   LOG_WARN("add column item to stmt failed", K(ret));
           spk_expr->set_table_id(table_info.table_id_);
           spk_expr->set_explicited_reference();
           spk_expr->get_relation_ids().reuse();
@@ -1381,19 +1372,6 @@ int ObInsertLogPlan::build_column_conv_for_shadow_pk(const ObInsertTableInfo& ta
       // For binary type, compare and hash not ignore '\0', so need to padding
       // '\0' for optimizer calculating partition access. As storage do right
       // trim of '\0', so don't worry extra space usage.
-      //
-      // shadow pk can not be partition key, so padding is not need?
-      // if (ObObjMeta::is_binary(column_expr->get_data_type(), column_expr->get_collation_type())) {
-      //   const ObColumnSchemaV2 *column_schema = NULL;
-      //   if (OB_FAIL(get_column_schema(column_expr->get_table_id(), column_expr->get_column_id(), column_schema, true))) {
-      //     LOG_WARN("fail to get column schema", K(ret), K(*column_expr));
-      //   } else if (NULL == column_schema) {
-      //     ret = OB_ERR_UNEXPECTED;
-      //     LOG_WARN("get column schema fail", K(column_schema));
-      //   } else if (OB_FAIL(build_padding_expr(optimizer_context_.get_session_info(), column_schema, expr))) {
-      //     LOG_WARN("fail to build padding expr", K(ret));
-      //   }
-      // }
       if (FAILEDx(ObRawExprUtils::build_column_conv_expr(optimizer_context_.get_expr_factory(),
                                                         optimizer_context_.get_allocator(),
                                                         *column_expr,

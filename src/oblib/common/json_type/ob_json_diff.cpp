@@ -112,13 +112,6 @@ bool ObJsonBinUpdateCtx::is_rebuild_all() const
   return delta_ != nullptr && delta_->value_->delta_is_rebuilt();
 }
 
-void ObJsonBinUpdateCtx::mark_rebuild_all()
-{
-  if (delta_ != nullptr) {
-    delta_->value_->delta_mark_rebuilt();
-  }
-}
-
 int64_t ObJsonBinUpdateCtx::logical_diff_count() const
 {
   return delta_ == nullptr ? 0 : delta_->value_->delta_logical_count();
@@ -157,17 +150,6 @@ int ObJsonBinUpdateCtx::record_diff(ObJsonDiffOp op, uint8_t value_type,
     const ObString &path, const ObString &value)
 {
   return record_inline_diff(op, value_type, path, 0, value);
-}
-
-int ObJsonBinUpdateCtx::record_remove_diff(const ObString &path)
-{
-  return record_diff(ObJsonDiffOp::REMOVE, 0, path, ObString());
-}
-
-int ObJsonBinUpdateCtx::record_binary_diff(int64_t offset, int64_t len)
-{
-  return delta_ == nullptr ? OB_ALLOCATE_MEMORY_FAILED
-      : delta_status(delta_->value_->delta_record_physical(offset, len));
 }
 
 int ObJsonBinUpdateCtx::merge_edit(BinaryEdit &edit)

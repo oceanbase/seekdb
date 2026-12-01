@@ -43,9 +43,9 @@
 #endif
 #include "standby/rpc_transport.h"
 #include "lib/container/ob_se_array.h"
-#include "standby/ob_standby_palf_base_info.h"
+#include "standby/ob_standby_wal_base_info.h"
 #include "standby/restore/ob_standby_restore_rpc.h"
-#include "share/log/palf/lsn.h"
+#include "share/log/types/lsn.h"
 #include "storage/ls/ob_ls_meta.h"
 #include "lib/oblog/ob_log_module.h"
 #include <climits>
@@ -193,6 +193,12 @@ public:
   common::ObSEArray<common::ObAddr, 4> visited_;
 };
 
+enum class LSViewEntryType : int32_t {
+  LS_META = 0,
+  TABLET_INFO = 1,
+  VIEW_END = 2,
+};
+
 class StandbyRpcClient;
 
 class StandbyRpcClient
@@ -204,13 +210,13 @@ public:
   int init(const common::ObAddr& addr, int64_t timeout, bool rpc_tls_enabled);
   int get_ls_view_tablet_count(ObStandbyLSViewTabletCountResult& result);
   int check_restore_precondition(obcall::ObCheckRestorePreconditionResult& result);
-  int fetch_standby_palf_base_info(const standby::ObFetchStandbyPalfBaseInfoArg &arg,
-                                   standby::ObFetchStandbyPalfBaseInfoResult &result);
+  int fetch_standby_wal_base_info(const standby::ObFetchStandbyWalBaseInfoArg &arg,
+                                   standby::ObFetchStandbyWalBaseInfoResult &result);
   int fetch_log(
-      const palf::LSN &start_lsn,
+      const wal::LSN &start_lsn,
       const int64_t max_bytes,
-      const std::function<int(const char *, int64_t, const palf::LSN &,
-                              const share::SCN &)> &consume_log);
+      const std::function<int(const char *, int64_t, const wal::LSN &,
+                              const share::SCN &, uint32_t)> &consume_log);
   int get_promotion_boundary(
       const StandbyPromotionBoundaryRequest &request,
       StandbyPromotionBoundary &boundary);
@@ -220,20 +226,25 @@ public:
       const obcall::ObCopyTabletInfoArg &arg,
       std::unique_ptr<rpc::Reader> &reader);
   int create_ls_view_stream(
+      const share::ObTaskId &copy_view_id,
       std::unique_ptr<rpc::Reader> &reader);
   int create_tablet_sstable_info_stream(
       const obcall::ObCopyTabletsSSTableInfoArg &arg,
+      const share::ObTaskId &copy_view_id,
       std::unique_ptr<rpc::Reader> &reader);
   int create_sstable_macro_info_stream(
       const obcall::ObCopySSTableMacroRangeInfoArg &arg,
+      const share::ObTaskId &copy_view_id,
       std::unique_ptr<rpc::Reader> &reader);
   int create_macro_block_stream(
       const obcall::ObCopyMacroBlockRangeArg &arg,
+      const share::ObTaskId &copy_view_id,
       std::unique_ptr<rpc::Reader> &reader);
   static int init_ls_view_stream(
       const common::ObAddr &src_addr,
       int64_t timeout,
       bool rpc_tls_enabled,
+      const share::ObTaskId &copy_view_id,
       ObLSMeta &ls_meta,
       share::SCN &physical_checkpoint_scn,
       restore::ObRestoreHelperLSViewCtx &ls_view_ctx);
@@ -241,18 +252,21 @@ public:
       const common::ObAddr &src_addr,
       int64_t timeout,
       bool rpc_tls_enabled,
+      const share::ObTaskId &copy_view_id,
       const obcall::ObCopyTabletsSSTableInfoArg &arg,
       restore::ObRestoreHelperSSTableInfoCtx &sstable_info_ctx);
   static int init_sstable_macro_info_stream(
       const common::ObAddr &src_addr,
       int64_t timeout,
       bool rpc_tls_enabled,
+      const share::ObTaskId &copy_view_id,
       const obcall::ObCopySSTableMacroRangeInfoArg &arg,
       restore::ObRestoreHelperSSTableMacroRangeCtx &macro_range_ctx);
   static int init_macro_block_stream(
       const common::ObAddr &src_addr,
       int64_t timeout,
       bool rpc_tls_enabled,
+      const share::ObTaskId &copy_view_id,
       const obcall::ObCopyMacroBlockRangeArg &arg,
       restore::ObRestoreHelperMacroBlockCtx &macro_block_ctx);
   static int init_tablet_info_stream(

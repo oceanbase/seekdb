@@ -1,0 +1,31 @@
+{
+  "name": "Rust standard library and support code",
+  "version": "1.100.0",
+  "source": "https://github.com/rust-lang/rust/tree/0ef1bc386059596dada8fb65b50425aab2ea637a/library",
+  "packaged_as": "Toolchain-provided Rust standard library and support code linked into native seekdb-rust artifacts; separate from Cargo registry dependencies",
+  "license": "MIT OR Apache-2.0; bundled third-party licenses and exceptions are listed in COPYRIGHT-library.html",
+  "modified": "No local standard-library source patch in the native build path",
+  "redistribution": "Retain the original library copyright inventory and all referenced license texts; review the target-specific third-party sections and exceptions for each final native artifact.",
+  "evidence": "rust-toolchain.toml pins 1.100.0; rust/seekdb-rust builds a staticlib; rustc --version --verbose source commit 0ef1bc386059596dada8fb65b50425aab2ea637a; COPYRIGHT-library.html and its referenced license texts copied verbatim from that installed Rust toolchain",
+  "targets": [
+    "native Rust targets"
+  ],
+  "license_files": [
+    "COPYRIGHT-library.html",
+    "licenses/Apache-2.0.txt",
+    "licenses/BSD-2-Clause.txt",
+    "licenses/CC-BY-SA-4.0.txt",
+    "licenses/GCC-exception-3.1.txt",
+    "licenses/GPL-2.0-only.txt",
+    "licenses/GPL-3.0-or-later.txt",
+    "licenses/ISC.txt",
+    "licenses/LLVM-exception.txt",
+    "licenses/MIT.txt",
+    "licenses/NCSA.txt",
+    "licenses/OFL-1.1.txt",
+    "licenses/Unicode-3.0.txt"
+  ],
+  "shipped_in": [
+    "engine"
+  ]
+}

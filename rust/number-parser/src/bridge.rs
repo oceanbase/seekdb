@@ -40,44 +40,26 @@ fn status(kind: Option<crate::ErrorKind>) -> Status {
 }
 
 pub(crate) fn parse_f64(input: &[u8], value: &mut f64, consumed: &mut usize) -> Status {
-    match crate::parse_f64(input) {
-        Ok(parsed) => {
-            *value = parsed.value;
-            *consumed = parsed.consumed;
-            Status::Ok
-        }
-        Err(error) => {
-            *value = 0.0;
-            *consumed = error.consumed;
-            status(Some(error.kind))
-        }
-    }
+    write_result(crate::parse_f64(input), value, consumed)
 }
 
 pub(crate) fn parse_f32(input: &[u8], value: &mut f32, consumed: &mut usize) -> Status {
-    match crate::parse_f32(input) {
-        Ok(parsed) => {
-            *value = parsed.value;
-            *consumed = parsed.consumed;
-            Status::Ok
-        }
-        Err(error) => {
-            *value = 0.0;
-            *consumed = error.consumed;
-            status(Some(error.kind))
-        }
-    }
+    write_result(crate::parse_f32(input), value, consumed)
 }
 
 pub(crate) fn parse_u32(input: &[u8], value: &mut u32, consumed: &mut usize) -> Status {
-    match crate::parse_u32(input) {
+    write_result(crate::parse_u32(input), value, consumed)
+}
+
+fn write_result<T: Default>(result: crate::Result<T>, value: &mut T, consumed: &mut usize) -> Status {
+    match result {
         Ok(parsed) => {
             *value = parsed.value;
             *consumed = parsed.consumed;
             Status::Ok
         }
         Err(error) => {
-            *value = 0;
+            *value = T::default();
             *consumed = error.consumed;
             status(Some(error.kind))
         }

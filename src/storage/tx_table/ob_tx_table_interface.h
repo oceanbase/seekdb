@@ -68,7 +68,6 @@ public: // dalegate functions
                          ObITxDataCheckFunctor &fn);
 
 
-  int load_tx_op(const transaction::ObTransID &tx_id, ObTxData &tx_data);
 
 
   int get_tx_state_with_scn(const transaction::ObTransID tx_id,

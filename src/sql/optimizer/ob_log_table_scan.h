@@ -405,8 +405,7 @@ public:
         multivalue_type_(-1),
         is_tsc_with_vid_(false),
         rowkey_vid_tid_(common::OB_INVALID_ID),
-        index_prefix_(-1),
-        is_scan_resumable_(false)
+        index_prefix_(-1)
   {
   }
 
@@ -1030,9 +1029,6 @@ public:
   int try_adjust_scan_direction(const ObIArray<OrderItem> &sort_keys);
   int set_scan_order();
   int check_is_dbms_calc_partition_expr(const ObRawExpr &expr, bool &is_true);
-
-  bool is_scan_resumable() { return is_scan_resumable_; }
-  void set_scan_resumable(bool value) { is_scan_resumable_ = value; }
   bool needs_graph_vertex_lookup() const { return needs_graph_vertex_lookup_; }
   void set_needs_graph_vertex_lookup(bool value)
   { needs_graph_vertex_lookup_ = value; }
@@ -1248,7 +1244,6 @@ protected: // memeber variables
   // end for table scan with domain id
 
   int64_t index_prefix_;
-  bool is_scan_resumable_;
   // Graph expansion validates endpoint existence with a primary-key lookup
   // that is independent of the access path selected for this relational scan.
   bool needs_graph_vertex_lookup_{false};

@@ -310,13 +310,18 @@ int ObGroupByChecker::colref_belongs_to_check_stmt(ObColumnRefRawExpr &expr, boo
   return ret;
 }
 
-int ObGroupByChecker::visit(ObConstRawExpr &expr)
+int ObGroupByChecker::skip_grouped_expr(ObRawExpr &expr)
 {
   int ret = OB_SUCCESS;
   if (find_in_group_by(expr) || find_in_rollup(expr)) {
     set_skip_expr(&expr);
   }
   return ret;
+}
+
+int ObGroupByChecker::visit(ObConstRawExpr &expr)
+{
+  return skip_grouped_expr(expr);
 }
 
 int ObGroupByChecker::visit(ObExecParamRawExpr &expr)
@@ -463,29 +468,17 @@ int ObGroupByChecker::visit(ObPlQueryRefRawExpr &expr)
 // need check the whole expression
 int ObGroupByChecker::visit(ObOpRawExpr &expr)
 {
-  int ret = OB_SUCCESS;
-  if (find_in_group_by(expr) || find_in_rollup(expr)) {
-    set_skip_expr(&expr);
-  }
-  return ret;
+  return skip_grouped_expr(expr);
 }
 
 int ObGroupByChecker::visit(ObCaseOpRawExpr &expr)
 {
-  int ret = OB_SUCCESS;
-  if (find_in_group_by(expr) || find_in_rollup(expr)) {
-    set_skip_expr(&expr);
-  }
-  return ret;
+  return skip_grouped_expr(expr);
 }
 
 int ObGroupByChecker::visit(ObMatchFunRawExpr &expr)
 {
-  int ret = OB_SUCCESS;
-  if (find_in_group_by(expr) || find_in_rollup(expr)) {
-    set_skip_expr(&expr);
-  }
-  return ret;
+  return skip_grouped_expr(expr);
 }
 
 // following case is allowed
@@ -528,11 +521,7 @@ int ObGroupByChecker::visit(ObAggFunRawExpr &expr)
 
 int ObGroupByChecker::visit(ObSysFunRawExpr &expr)
 {
-  int ret = OB_SUCCESS;
-  if (find_in_group_by(expr) || find_in_rollup(expr)) {
-    set_skip_expr(&expr);
-  }
-  return ret;
+  return skip_grouped_expr(expr);
 }
 
 // select (select c1 from t1 union select d1 from t2) as c1 from t3;
@@ -541,30 +530,18 @@ int ObGroupByChecker::visit(ObSysFunRawExpr &expr)
 // then SetOpRawExpr is union(c1,d1)
 int ObGroupByChecker::visit(ObSetOpRawExpr &expr)
 {
-  int ret = OB_SUCCESS;
-  if (find_in_group_by(expr) || find_in_rollup(expr)) {
-    set_skip_expr(&expr);
-  }
-  return ret;
+  return skip_grouped_expr(expr);
 }
 
 int ObGroupByChecker::visit(ObAliasRefRawExpr &expr)
 {
-  int ret = OB_SUCCESS;
-  if (find_in_group_by(expr) || find_in_rollup(expr)) {
-    set_skip_expr(&expr);
-  }
-  return ret;
+  return skip_grouped_expr(expr);
 }
 
 // don't check the whole window function, but visit all argument of window function
 int ObGroupByChecker::visit(ObWinFunRawExpr &expr)
 {
-  int ret = OB_SUCCESS;
-  if (find_in_group_by(expr) || find_in_rollup(expr)) {
-    set_skip_expr(&expr);
-  }
-  return ret;
+  return skip_grouped_expr(expr);
 }
 
 int ObGroupByChecker::visit(ObPseudoColumnRawExpr &expr)

@@ -57,6 +57,9 @@ public:
                                 ObExprResType &type1,
                                 common::ObExprTypeCtx &type_ctx)
                                 const override;
+protected:
+  int calc_vector_metric_result_type(ObExprResType &type, ObExprResType *types_stack,
+                                     int64_t param_num, common::ObExprTypeCtx &type_ctx) const;
 private:
   int collect_vector_cast_info(ObExprResType &type, ObExecContext &exec_ctx, VectorCastInfo &info) const;
   DISALLOW_COPY_AND_ASSIGN(ObExprVector);

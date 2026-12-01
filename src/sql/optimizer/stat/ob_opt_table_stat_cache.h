@@ -17,7 +17,7 @@
 #ifndef _OB_OPT_TABLE_STAT_CACHE_H_
 #define _OB_OPT_TABLE_STAT_CACHE_H_
 
-#include "share/cache/ob_kv_storecache.h"
+#include "sql/optimizer/stat/ob_opt_stat_cache.h"
 #include "sql/optimizer/stat/ob_opt_table_stat.h"
 
 namespace oceanbase {
@@ -25,34 +25,15 @@ namespace common {
 
 struct ObOptTableStatHandle;
 
-class ObOptTableStatCache : public common::ObKVCache<ObOptTableStat::Key, ObOptTableStat>
+class ObOptTableStatCache : public ObOptStatCache<ObOptTableStat, ObOptTableStatCache, ObOptTableStatHandle>
 {
-public:
-  int get_value(const ObOptTableStat::Key &key, ObOptTableStatHandle &handle);
-  int put_and_fetch_value(const ObOptTableStat::Key &key,
-                          const ObOptTableStat &value,
-                          ObOptTableStatHandle &handle);
 };
 
-struct ObOptTableStatHandle
+struct ObOptTableStatHandle : public ObOptStatCacheHandle<ObOptTableStat, ObOptTableStatCache>
 {
-  const ObOptTableStat *stat_;
-  ObOptTableStatCache *cache_;
-  ObKVCacheHandle handle_;
-
-  ObOptTableStatHandle()
-    : stat_(nullptr), cache_(nullptr), handle_() {}
-  ~ObOptTableStatHandle()
-  {
-    stat_ = nullptr;
-    cache_ = nullptr;
-  }
   void move_from(ObOptTableStatHandle &other)
   {
-    stat_ = other.stat_;
-    cache_ = other.cache_;
-    handle_.move_from(other.handle_);
-    other.reset();
+    ObOptStatCacheHandle::move_from(other);
   }
   int assign(const ObOptTableStatHandle &other)
   {
@@ -66,13 +47,6 @@ struct ObOptTableStatHandle
     }
     return ret;
   }
-  void reset()
-  {
-    stat_ = nullptr;
-    cache_ = nullptr;
-    handle_.reset();
-  }
-  TO_STRING_KV(K(stat_));
 };
 
 }

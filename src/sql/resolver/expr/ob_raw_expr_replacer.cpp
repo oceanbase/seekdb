@@ -81,8 +81,10 @@ int ObRawExprReplacer::visit(ObOpPseudoColumnRawExpr &expr)
   return OB_SUCCESS;
 }
 
-int ObRawExprReplacer::visit(ObQueryRefRawExpr &expr)
+template <typename Expr>
+int ObRawExprReplacer::replace_visited_params(Expr &expr)
 {
+
   int ret = OB_SUCCESS;
   bool skip_expr = false;
   if (OB_FAIL(check_skip_expr(expr, skip_expr))) {
@@ -99,6 +101,11 @@ int ObRawExprReplacer::visit(ObQueryRefRawExpr &expr)
     }
   }
   return ret;
+}
+
+int ObRawExprReplacer::visit(ObQueryRefRawExpr &expr)
+{
+  return replace_visited_params(expr);
 }
 
 int ObRawExprReplacer::visit(ObPlQueryRefRawExpr &expr)
@@ -247,22 +254,7 @@ int ObRawExprReplacer::visit(ObAggFunRawExpr &expr)
 
 int ObRawExprReplacer::visit(ObMatchFunRawExpr &expr)
 {
-  int ret = OB_SUCCESS;
-  bool skip_expr = false;
-  if (OB_FAIL(check_skip_expr(expr, skip_expr))) {
-  } else if (!skip_expr) {
-    ObRawExpr *new_expr = NULL;
-    bool need_replace = false;
-    int64_t count = expr.get_param_count();
-    for (int64_t i = 0; OB_SUCC(ret) && i < count; ++i) {
-      if (OB_FAIL(check_need_replace(expr.get_param_expr(i), new_expr, need_replace))) {
-      } else if (need_replace) {
-        expr.get_param_expr(i) = new_expr;
-        replace_happened_ = true;
-      }
-    }
-  }
-  return ret;
+  return replace_visited_params(expr);
 }
 
 int ObRawExprReplacer::visit(ObSysFunRawExpr &expr)
@@ -293,22 +285,7 @@ int ObRawExprReplacer::visit(ObSetOpRawExpr &expr)
 
 int ObRawExprReplacer::visit(ObWinFunRawExpr &expr)
 {
-  int ret = OB_SUCCESS;
-  bool skip_expr = false;
-  if (OB_FAIL(check_skip_expr(expr, skip_expr))) {
-  } else if (!skip_expr) {
-    ObRawExpr *new_expr = NULL;
-    bool need_replace = false;
-    int64_t count = expr.get_param_count();
-    for (int64_t i = 0; OB_SUCC(ret) && i < count; ++i) {
-      if (OB_FAIL(check_need_replace(expr.get_param_expr(i), new_expr, need_replace))) {
-      } else if (need_replace) {
-        expr.get_param_expr(i) = new_expr;
-        replace_happened_ = true;
-      }
-    }
-  }
-  return ret;
+  return replace_visited_params(expr);
 }
 
 bool ObRawExprReplacer::skip_child(ObRawExpr &expr)
@@ -457,17 +434,19 @@ int ObRawExprReplacer::check_skip_expr(const ObRawExpr &expr, bool &skip_expr)
   return ret;
 }
 
-int ObRawExprReplacer::check_need_replace(const ObRawExpr *old_expr,
-                                          ObRawExpr *&new_expr,
-                                          bool &need_replace)
+int ObRawExprReplacer::find_replacement(
+    common::hash::ObHashMap<uint64_t, uint64_t> &replacements,
+    const ObRawExpr *old_expr,
+    ObRawExpr *&new_expr,
+    bool &need_replace)
 {
   int ret = OB_SUCCESS;
   uint64_t key = reinterpret_cast<uint64_t>(old_expr);
   uint64_t val = 0;
   need_replace = false;
-  if (OB_UNLIKELY(!expr_replace_map_.created())) {
+  if (OB_UNLIKELY(!replacements.created())) {
     // do nothing
-  } else if (OB_FAIL(expr_replace_map_.get_refactored(key, val))) {
+  } else if (OB_FAIL(replacements.get_refactored(key, val))) {
     if (OB_HASH_NOT_EXIST == ret) {
       ret = OB_SUCCESS;
     } else {
@@ -477,6 +456,13 @@ int ObRawExprReplacer::check_need_replace(const ObRawExpr *old_expr,
     new_expr = reinterpret_cast<ObRawExpr *>(val);
   }
   return ret;
+}
+
+int ObRawExprReplacer::check_need_replace(const ObRawExpr *old_expr,
+                                          ObRawExpr *&new_expr,
+                                          bool &need_replace)
+{
+  return ObRawExprReplacer::find_replacement(expr_replace_map_, old_expr, new_expr, need_replace);
 }
 
 }//end of namespace sql

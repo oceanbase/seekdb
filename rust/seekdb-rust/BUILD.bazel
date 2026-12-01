@@ -13,6 +13,7 @@ rust_static_library(
         "//conditions:default": ["default", "native-network", "native-http"],
     }),
     deps = all_crate_deps(normal = True) + [
+        "//rust/wal",
         "//rust/mvt",
         "//rust/file-io:file_io",
         "//rust/storage-io:storage_io",
@@ -22,6 +23,7 @@ rust_static_library(
         "//rust/logger",
         "//rust/number-parser:number_parser",
         "//rust/sql-nio:sql_nio",
+        "//rust/sql-parser:sql_parser",
         "//rust/regex-engine:regex_engine",
         "//rust/xml-parser:xml_parser",
         "//rust/compression",

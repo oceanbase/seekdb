@@ -49,7 +49,6 @@ public:
     is_sess_alloc_.store(false, std::memory_order_relaxed);
     is_sess_free_.store(false, std::memory_order_relaxed);
     has_inc_active_num_ = false;
-    is_need_clear_sessid_ = true;
     is_runtime_locked_ = false;
     connection_phase_ = rpc::ConnectionPhaseEnum::CPE_CONNECTED;
     sessid_ = INITIAL_SESSID;
@@ -95,7 +94,6 @@ public:
   std::atomic<bool> is_sess_alloc_;
   std::atomic<bool> is_sess_free_;
   bool has_inc_active_num_;
-  bool is_need_clear_sessid_;
   bool is_runtime_locked_;
 
   rpc::ConnectionPhaseEnum connection_phase_;

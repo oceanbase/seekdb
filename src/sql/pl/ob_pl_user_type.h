@@ -120,7 +120,6 @@ public:
   static int reset_composite(ObObj &value, sql::ObSQLSessionInfo *session);
   static int reset_record(ObObj &src, sql::ObSQLSessionInfo *session);
   static int destruct_obj(ObObj &src, sql::ObSQLSessionInfo *session = NULL, bool keep_composite_attr = false);
-  static int alloc_sub_composite(ObObj &dest_element, ObIAllocator &allocator);
   static int serialize_obj(const ObObj &obj, char* buf, const int64_t len, int64_t& pos);
   static int deserialize_obj(ObObj &obj, const char* buf, const int64_t len, int64_t& pos);
   static int64_t get_serialize_obj_size(const ObObj &obj);
@@ -212,9 +211,6 @@ public:
   inline int64_t get_default() const { return default_expr_; }
 
   inline sql::ObRawExpr* get_default_expr() const { return default_raw_expr_; }
-
-  // int deep_copy_default_expr(const ObRecordMember &member, ObIAllocator &allocator,
-  //                            sql::ObRawExprFactory &expr_factory, bool deep_copy_expr = false);
 
   TO_STRING_KV(K_(member_name), K_(member_type), K_(default_expr), KP_(default_raw_expr));
 

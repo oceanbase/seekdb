@@ -416,13 +416,7 @@ class Path
     inline ObIArray<ObShardingInfo*> &get_weak_sharding() { return weak_sharding_; }
     inline ObShardingInfo* get_sharding() const
     {
-      ObShardingInfo *ret_sharding = NULL;
-      if (NULL != strong_sharding_) {
-        ret_sharding = strong_sharding_;
-      } else if (!weak_sharding_.empty()) {
-        ret_sharding = weak_sharding_.at(0);
-      }
-      return ret_sharding;
+      return ObShardingInfo::select_preferred(strong_sharding_, weak_sharding_);
     }
     inline ObShardingInfo* try_get_sharding_with_access_targets() const
     {
@@ -446,8 +440,7 @@ class Path
     }
     inline bool is_distributed() const
     {
-      return (NULL != strong_sharding_ && strong_sharding_->is_distributed())
-              || !weak_sharding_.empty();
+      return ObShardingInfo::has_distributed_sharding(strong_sharding_, weak_sharding_);
     }
     inline bool is_sharding() const
     {
@@ -457,6 +450,7 @@ class Path
     {
       return is_local() || is_match_all();
     }
+    int set_unit_cost();
     virtual int estimate_cost()=0;
     virtual int re_estimate_cost(EstimateCostInfo &info, double &card, double &cost);
     double get_path_output_rows() const;
@@ -1692,11 +1686,6 @@ struct NullAwareAntiJoinInfo {
                               PathHelper &helper,
                               AccessPath &access_path,
                               const QueryRangeInfo &range_info);
-    int process_basic_vec_info_for_index_merge_node(const ObDMLStmt *stmt,
-                                                  const uint64_t table_id,
-                                                  const uint64_t ref_table_id,
-                                                  IndexMergePath* index_merge_path,
-                                                  ObIndexMergeNode* root_node);
     int create_access_paths(const uint64_t table_id,
                             const uint64_t ref_table_id,
                             PathHelper &helper,

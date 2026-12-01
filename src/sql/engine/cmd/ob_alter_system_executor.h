@@ -79,10 +79,6 @@ public:
 
 private:
   int parse_task_id(const common::ObString &task_id_str, share::ObTaskId &task_id);
-  int fetch_sys_task_info(
-      ObExecContext &ctx,
-      const common::ObString &task_id,
-      common::ObAddr &task_server);
 private:
   DISALLOW_COPY_AND_ASSIGN(ObCancelTaskExecutor);
 };

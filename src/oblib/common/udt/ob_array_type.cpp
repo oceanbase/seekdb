@@ -26,6 +26,41 @@
 namespace oceanbase {
 namespace common {
 
+int ObIArrayType::init_length_prefixed(ObString &raw_data, uint32_t &length)
+{
+  int ret = OB_SUCCESS;
+  char *raw_str = raw_data.ptr();
+  if (raw_data.length() < sizeof(length)) {
+    ret = OB_ERR_UNEXPECTED;
+    OB_LOG(WARN, "raw data len is invalid", K(ret), K(raw_data.length()));
+  } else {
+    length = *reinterpret_cast<uint32_t *>(raw_str);
+    ObString data_str(raw_data.length() - sizeof(length), raw_data.ptr() + sizeof(length));
+    if (OB_FAIL(init(length, data_str))) {
+    }
+  }
+  return ret;
+}
+
+int ObIArrayType::write_length_prefixed(char *res_buf, int64_t buf_len, const uint32_t &length)
+{
+  int ret = OB_SUCCESS;
+  if (OB_UNLIKELY(OB_ISNULL(res_buf))) {
+    ret = OB_ERR_UNEXPECTED;
+    OB_LOG(WARN, "res_buf is null", K(ret));
+  } else if (get_raw_binary_len() > buf_len) {
+    ret = OB_ERR_UNEXPECTED;
+    OB_LOG(WARN, "buf len isn't enough", K(ret), K(buf_len));
+  } else {
+    int64_t pos = 0;
+    MEMCPY(res_buf + pos, &length, sizeof(length));
+    pos += sizeof(length);
+    if (OB_FAIL(get_data_binary(res_buf + pos, buf_len - pos))) {
+    }
+  }
+  return ret;
+}
+
 #define CONSTRUCT_FIXED_ARRAY_OBJ(Element_Type)                                              \
   void *buf = alloc.alloc(sizeof(ObArrayFixedSize<Element_Type>));                           \
   if (OB_ISNULL(buf)) {                                                                      \

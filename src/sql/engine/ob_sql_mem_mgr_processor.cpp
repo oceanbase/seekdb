@@ -18,12 +18,26 @@
 
 #include "rust/config.h"
 #include "ob_sql_mem_mgr_processor.h"
+#include "sql/engine/ob_sql_workarea_allocator.h"
 
 namespace oceanbase {
 
 using namespace omt;
 
 namespace sql {
+
+int ObSqlMemMgrProcessor::init_work_area_context(
+    lib::MemoryContext &context, const lib::ObLabel &label)
+{
+  int ret = OB_SUCCESS;
+  if (nullptr == context) {
+    lib::ContextParam param;
+    param.set_mem_attr(label, common::ObCtxIds::WORK_AREA)
+        .set_malloc_backing(get_workarea_backing_allocator());
+    ret = CURRENT_CONTEXT->CREATE_CONTEXT(context, param);
+  }
+  return ret;
+}
 
 int ObSqlMemMgrProcessor::init(
   ObIAllocator *allocator,

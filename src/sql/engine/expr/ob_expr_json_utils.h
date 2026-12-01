@@ -20,7 +20,7 @@
 #include "sql/engine/expr/ob_expr_util.h"
 #include "sql/engine/expr/ob_expr_lob_utils.h"
 #include "share/object/ob_obj_cast.h"
-#include "query/parser/ob_item_type.h"
+#include "query/engine/expr/ob_item_type.h"
 #include "sql/session/ob_sql_session_info.h"
 #include "common/json_type/ob_json_base.h"
 #include "common/json_type/ob_json_bin.h"
@@ -39,7 +39,6 @@ namespace sql
 
 const size_t ObMaxItemMethod = ObJsonPathNodeType::JPN_END_FUNC_FLAG - ObJsonPathNodeType::JPN_BEGIN_FUNC_FLAG - 1;
 const size_t ObMaxJsonType = (size_t)ObJsonNodeType::J_MAX_TYPE;
-// from sql_parser_base.h
 #define DEFAULT_STR_LENGTH -1
 
 /* process on mismatch { error : 0, null : 1, ignore : 2 }*/
@@ -123,8 +122,6 @@ public:
 class ObJsonUtil final
 {
 public:
-  static int get_query_item_method_null_option(ObJsonPath* j_path,
-                                            ObIJsonBase* j_base);
   static int cast_to_res(common::ObIAllocator *allocator,
                          ObEvalCtx &ctx,
                          ObIJsonBase *j_base,
@@ -208,12 +205,6 @@ public:
   static ObJsonUtil::ObJsonCastSqlObj get_json_obj_cast_func(ObObjType dst_type);
   static ObJsonUtil::ObJsonCastSqlDatum get_json_datum_cast_func(ObObjType dst_type);
   static ObJsonUtil::ObJsonCastSqlScalar get_json_cast_func(ObObjType dst_type);
-  static int get_json_path(ObExpr* expr,
-                          ObEvalCtx &ctx, 
-                          bool &is_null_result, 
-                          ObJsonParamCacheCtx *&param_ctx,
-                          MultimodeAlloctor &temp_allocator, 
-                          bool &is_cover_by_error);
   static int get_json_doc(ObExpr *expr,
                           ObEvalCtx &ctx,
                           MultimodeAlloctor &allocator,
@@ -222,10 +213,6 @@ public:
   static bool is_number_item_method(ObJsonPath* j_path);
   static int bit_length_check(const ObAccuracy &accuracy,
                               uint64_t &value);
-  static int padding_char_for_cast(int64_t padding_cnt, 
-                                   const ObCollationType &padding_cs_type,
-                                   ObIAllocator &alloc, 
-                                   ObString &padding_res);
   static int set_mismatch_val(ObIArray<int8_t>& val, ObIArray<int8_t>& type, int64_t& opt_val, uint32_t& pos);
   template<typename T>
   static void wrapper_set_uint(ObObjType type, uint64_t val, T& obj);

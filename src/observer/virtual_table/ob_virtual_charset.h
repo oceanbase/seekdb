@@ -16,26 +16,15 @@
 
 #ifndef OCEANBASE_OBSERVER_VIRTUAL_TABLE_OB_VIRTUAL_CHARSET_
 #define OCEANBASE_OBSERVER_VIRTUAL_TABLE_OB_VIRTUAL_CHARSET_
-#include "observer/virtual_table/ob_virtual_table_scanner_iterator.h"
+#include "observer/virtual_table/charset_metadata_scanner.h"
 namespace oceanbase
 {
 namespace observer
 {
-class ObVirtualCharset:public common::ObVirtualTableScannerIterator
+class ObVirtualCharset : public CharsetMetadataScanner
 {
 public:
-  ObVirtualCharset()
-  {
-  }
-  ~ObVirtualCharset()
-  {
-    reset();
-  }
-  virtual void reset() override
-  {
-    ObVirtualTableScannerIterator::reset();
-  }
-  virtual int inner_get_next_row(common::ObNewRow *&row) override;
+  ObVirtualCharset() = default;
 private:
   ObVirtualCharset(const ObVirtualCharset &other)=delete;
   ObVirtualCharset &operator=(const ObVirtualCharset &other)=delete;
@@ -46,7 +35,7 @@ private:
     DEFAULT_COLLATION,
     MAX_LENGTH
   };
-  int fill_scanner();
+  int fill_scanner() override;
 };
 }
 }

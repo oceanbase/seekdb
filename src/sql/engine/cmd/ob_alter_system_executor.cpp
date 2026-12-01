@@ -332,54 +332,6 @@ int ObCancelTaskExecutor::execute(ObExecContext &ctx, ObCancelTaskStmt &stmt)
   return ret;
 }
 
-int ObCancelTaskExecutor::fetch_sys_task_info(
-		ObExecContext &ctx,
-		const common::ObString &task_id,
-		common::ObAddr &task_server)
-{
-	int ret = OB_SUCCESS;
-	SMART_VAR(ObMySQLProxy::MySQLResult, res) {
-	  ObMySQLProxy *sql_proxy = ctx.get_sql_proxy();
-	  sqlclient::ObMySQLResult *result_set = NULL;
-	  ObSQLSessionInfo *cur_sess = ctx.get_my_session();
-	  ObSqlString read_sql;
-	  int64_t tmp_real_str_len = 0;
-	  const char *sql_str = "select task_type "
-	  							" from oceanbase.__all_virtual_sys_task_status "
-	  							" where task_id = '%.*s'";
-	  char task_type_str[common::OB_SYS_TASK_TYPE_LENGTH] = "";
-
-	  task_server.reset();
-          task_server = GCTX.self_addr();
-
-	    //execute sql
-	  if (OB_ISNULL(sql_proxy) || OB_ISNULL(cur_sess)) {
-	  	ret = OB_ERR_UNEXPECTED;
-	  } else if (OB_FAIL(read_sql.append_fmt(sql_str, task_id.length(), task_id.ptr()))) {
-	  } else if (OB_FAIL(sql_proxy->read(res, read_sql.ptr()))) {
-	  } else if (OB_ISNULL(result_set = res.get_result())) {
-	  	ret = OB_ERR_UNEXPECTED;
-	  } else if (OB_FAIL(result_set->next())) {
-	  	if (OB_LIKELY(OB_ITER_END == ret)) {
-	  	  ret = OB_ENTRY_NOT_EXIST;
-      } else {
-	  	}
-	  } else {
-	  	EXTRACT_STRBUF_FIELD_MYSQL(*result_set, "task_type", task_type_str, OB_SYS_TASK_TYPE_LENGTH, tmp_real_str_len);
-	  	UNUSED(tmp_real_str_len);
-	  }
-
-	    //set addr
-	  if (OB_SUCC(ret)) {
-	  	if (OB_UNLIKELY(OB_ITER_END != result_set->next())) {
-	  	  ret = OB_ERR_UNEXPECTED;
-	  	}
-	  }
-  }
-
-	return ret;
-}
-
 int ObCancelTaskExecutor::parse_task_id(
     const common::ObString &task_id_str, share::ObTaskId &task_id)
 {

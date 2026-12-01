@@ -217,9 +217,7 @@ private:
                                     ObIArray<uint64_t> &flatten_joined_tables,
                                     bool &is_valid);
 
-  int check_groupby_validity(const ObSelectStmt &stmt, bool &is_valid);
 
-  int check_collation_validity(const ObDMLStmt &stmt, bool &is_valid);
 
   int is_filterable_join(ObSelectStmt *stmt,
                          ObRawExpr *join_cond,
@@ -338,7 +336,6 @@ private:
   int compute_group_by_cut_ratio(ObLogicalOperator *op,
                                  double &cut_ratio);
 
-  int check_group_by_subset(ObRawExpr *expr, const ObIArray<ObRawExpr *> &group_exprs, bool &bret);
 
   int get_transed_table(ObIArray<PushDownParam> &params, ObIArray<TableItem *> &tables);
 

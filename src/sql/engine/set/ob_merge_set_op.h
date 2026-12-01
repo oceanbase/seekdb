@@ -42,6 +42,7 @@ public:
   ObMergeSetOp(ObExecContext &exec_ctx, const ObOpSpec &spec, ObOpInput *input);
 
   virtual int inner_open() override;
+  int open_merge_set_with_skip();
   virtual int inner_close() override;
   virtual int inner_rescan() override;
   virtual void destroy() override;

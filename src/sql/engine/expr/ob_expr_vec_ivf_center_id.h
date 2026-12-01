@@ -16,13 +16,13 @@
 
 #ifndef OCEANBASE_SRC_SQL_ENGINE_EXPR_OB_EXPR_VEC_IVF_CENTER_ID_H_
 #define OCEANBASE_SRC_SQL_ENGINE_EXPR_OB_EXPR_VEC_IVF_CENTER_ID_H_
-#include "sql/engine/expr/ob_expr_operator.h"
+#include "sql/engine/expr/vector_ivf_expr.h"
 
 namespace oceanbase
 {
 namespace sql
 {
-class ObExprVecIVFCenterID : public ObFuncExprOperator
+class ObExprVecIVFCenterID : public VariadicGeneratedColumnExpr
 {
 public:
   explicit ObExprVecIVFCenterID(common::ObIAllocator &alloc);
@@ -31,11 +31,6 @@ public:
                                 ObExprResType *types,
                                 int64_t param_num,
                                 common::ObExprTypeCtx &type_ctx) const override;
-  virtual int calc_resultN(common::ObObj &result,
-                           const common::ObObj *objs_array,
-                           int64_t param_num,
-                           common::ObExprCtx &expr_ctx) const override;
-  virtual common::ObCastMode get_cast_mode() const override { return CM_NULL_ON_WARN;}
   virtual int cg_expr(
       ObExprCGCtx &expr_cg_ctx,
       const ObRawExpr &raw_expr,

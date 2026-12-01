@@ -1,9 +1,8 @@
-load("//bazel:compile_config.bzl", "MODULE_CXX_COPTS", "sanity_linkopts")
+load("//bazel:compile_config.bzl", "sanity_linkopts")
 load(":observer_link_deps.bzl", "observer_third_party_link_files")
 load("//bazel:ios_framework.bzl", "ios_framework")
 load(
     "//bazel:defs.bzl",
-    "cc_import",
     "final_link",
     "grouped_unity_cc_library",
     "version_source",
@@ -29,9 +28,7 @@ _OBSERVER_GENERATED_SOURCE_REPLACEMENTS = {
 
 
 _OBSERVER_NATIVE_DEPS = [
-    "//src/share:startup_result",
     "//rust:sql_nio_headers",
-    "//src/oblib/easy:easy",
     "//src/oblib:common_sql_mode",
     "//src/oblib:oblib_foundation",
     "//src/data_plane:data_plane_api_interface",
@@ -47,7 +44,6 @@ _OBSERVER_NATIVE_DEPS = [
     "//src/share:log_protocol",
     "//src/pl:pl_interface",
     "//src/pl:pl_internal_headers",
-    "//src/pl:_generated_pl_parser_headers",
     "//src/query:ai_endpoint_admin",
     "//src/query:ai_endpoint_resolver",
     "//src/query:change_stream_service",
@@ -79,7 +75,6 @@ _OBSERVER_NATIVE_DEPS = [
     "//src/share:autoincrement_runtime",
     "//src/share:max_id_allocation",
     "//src/share:cache",
-    "//src/share:catalog_access",
     "//src/share:checksum_persistence",
     "//src/share:cluster_metadata_persistence",
     "//src/share:cluster_topology",
@@ -92,21 +87,17 @@ _OBSERVER_NATIVE_DEPS = [
     "//src/share:debug_sync_interface",
     "//src/share:diagnostics",
     "//src/share:error_codes",
-    "//src/share:errsim_interface",
     "//src/share:execution_contracts",
-    "//src/share:external_storage",
     "//src/share:freeze_coordination",
     "//src/share:geo_cast_interface",
     "//src/share:geo_serialization",
     "//src/share:geo_types",
-    "//src/share:module_data_protocol",
     "//src/share:io_request",
     "//src/share:lob_diff_interface",
     "//src/share:lob_read_service",
     "//src/share:lob_runtime",
     "//src/share:object_cast",
     "//src/share:resource_limit_calculator",
-    "//src/share:resource_limit_interface",
     "//src/share:roaringbitmap",
     "//src/share:rpc_dispatch",
     "//src/share:rpc_message_types",
@@ -119,11 +110,9 @@ _OBSERVER_NATIVE_DEPS = [
     "//src/share:schema_persistence",
     "//src/share:schema_registry",
     "//src/share:scn_interface",
-    "//src/share:sequence_runtime",
     "//src/share:sql_persistence_support",
     "//src/share:local_storage_interface",
     "//src/share:srs_provider_interface",
-    "//src/share:storage_cache_policy",
     "//src/share:system_variable_metadata",
     "//src/share:table_load_protocol",
     "//src/share:table_runtime",
@@ -134,14 +123,12 @@ _OBSERVER_NATIVE_DEPS = [
     "//src/share:tenant_runtime",
     "//src/share:thread_pool_interface",
     "//src/share:timezone_runtime",
-    "//src/share:unit_config_interface",
-    "//src/share:unit_topology",
+    "//src/share:task_control",
     "//src/share:utility_types",
     "//src/share:vector",
     "//src/share:worker_runtime",
     "//src/sql:sql_runtime_interface",
     "//src/storage:_textual_ob_keybtree",
-    "//src/storage:data_validation_service_internal",
     "//src/storage:ls_runtime_adapter_interface",
     "//src/storage:log_storage_adapter_internal",
     "//src/storage:storage_runtime_internal_headers",
@@ -160,17 +147,12 @@ _OBSERVER_RUNTIME_ONLY_SHARE_DEPS = [
     "//src/share:cluster_metadata_persistence",
     "//src/share:collection_types",
     "//src/share:config_value_support",
-    "//src/share:errsim_interface",
     "//src/share:geo_cast_interface",
-    "//src/share:module_data_protocol",
     "//src/share:lob_runtime",
     "//src/share:object_cast",
-    "//src/share:resource_limit_interface",
     "//src/share:roaringbitmap",
-    "//src/share:sequence_runtime",
     "//src/share:sql_persistence_support",
     "//src/share:tenant_module_init",
-    "//src/share:unit_config_interface",
     "//src/share:utility_types",
     "//src/share:vector",
 ]
@@ -189,6 +171,7 @@ _OBSERVER_HEADER_NATIVE_DEPS = [
 
 cc_library(
     name = "observer_internal_interface",
+    includes = [".."],
     hdrs = glob(["**/*.h", "**/*.ipp"], allow_empty = True),
     deps = _OBSERVER_HEADER_NATIVE_DEPS,
     features = ["layering_check"],
@@ -305,6 +288,7 @@ _OBSERVER_MAIN_OBJECT_TARGETS = [
 
 cc_library(
     name = "windows_service",
+    includes = [".."],
     srcs = ["ob_win_service.cpp", "ob_win_service.h"],
     deps = ["//src/oblib:oblib_foundation"],
     target_compatible_with = ["@platforms//os:windows"],
@@ -364,7 +348,7 @@ _CORE_LINK_DEPS = [
 cc_library(
     name = "observer_embedded_runtime",
     deps = _CORE_LINK_DEPS + _OBSERVER_RETRIEVAL_COMPOSITION_OBJECT_TARGETS + [
-        "//src/sql/parser:sql_server_parser",
+        "//src/query:item_type_names",
     ],
     tags = ["manual"],
     visibility = ["//src/wasm:__pkg__"],
@@ -376,7 +360,7 @@ _TAIL_LINK_DEPS = select({
     "@platforms//os:linux": ["//src/oblib:malloc_hook_objects"],
     "//conditions:default": [],
 }) + [
-    "//src/sql/parser:sql_server_parser",
+    "//src/query:item_type_names",
     "//src/oblib:oblib_objects",
     "//src/oblib:ob_malloc_objects",
 ]
@@ -448,23 +432,6 @@ _EXECUTABLE_LINKOPTS = select({
 })
 
 
-_SHARED_LINKOPTS = select({
-    "@platforms//os:macos": [
-        "-Wl,-framework,Security",
-        "-Wl,-framework,CoreFoundation",
-        "-Wl,-framework,SystemConfiguration",
-        "-liconv",
-    ],
-    "//conditions:default": [
-        "-Wl,-z,notext",
-        "-Wl,-z,noexecstack",
-        "-Wl,--no-rosegment",
-        "-Wl,--build-id=sha1",
-        "-Wl,-z,relro",
-        "-Wl,-z,now",
-    ],
-})
-
 final_link(
     name = "_executable_link",
     direct_object_deps = (
@@ -493,62 +460,8 @@ alias(
 
 cc_library(
     name = "in_process_api",
+    includes = [".."],
     srcs = ["in_process/seekdb.cpp"],
     hdrs = ["in_process/seekdb.h"],
     deps = ["//rust:in_process_headers"],
-)
-
-cc_library(
-    name = "_unittest_in_process_entry",
-    testonly = True,
-    srcs = ["in_process/in_process_server.cpp"],
-    copts = MODULE_CXX_COPTS + ["-include", "$(location :_ios_build_config)"],
-    additional_compiler_inputs = [":_ios_build_config"],
-    deps = [
-        ":observer_internal_interface",
-        "//src/oblib:oblib_foundation",
-        "//src/oblib:oblib_base",
-        "//src/oblib:oblib_io_primitives",
-        "//src/oblib:oblib_rpc",
-        "//rust:in_process_headers",
-        "//rust:logger_headers",
-    ],
-    tags = ["manual"],
-)
-
-final_link(
-    name = "_liboceanbase_link",
-    testonly = True,
-    whole_group_deps = (
-        _OBSERVER_RETRIEVAL_COMPOSITION_OBJECT_TARGETS +
-        _CORE_LINK_DEPS +
-        select({
-            "@platforms//os:macos": [
-                "//src/sql/parser:sql_server_parser",
-            ],
-            "//conditions:default": [
-                "//src/oblib:malloc_hook_objects",
-                "//src/sql/parser:sql_server_parser",
-            ],
-        })
-    ) + select({
-        # The shared test runtime retains the Rust in-process bridge, including
-        # its reference to run_server. Supply the real implementation on Linux.
-        "@platforms//os:linux": [":_unittest_in_process_entry", ":in_process_api"],
-        "//conditions:default": [],
-    }),
-    ordered_link_files = _ORDERED_LINK_FILES,
-    extra_inputs = _EXTRA_LINK_INPUTS,
-    linkopts = _SYSTEM_LINKOPTS + _SHARED_LINKOPTS + sanity_linkopts(),
-    out = "liboceanbase.so",
-    shared = True,
-    tags = ["manual"],
-)
-
-cc_import(
-    name = "liboceanbase",
-    shared_library = ":_liboceanbase_link",
-    tags = ["manual"],
-    testonly = True,
-    visibility = ["//unittest:__subpackages__"],
 )

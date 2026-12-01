@@ -360,7 +360,6 @@ private :
   int construct_required_params(const char *params_name[], uint32_t name_len, RequiredParamsSet &required_params);
   int get_base_table_query(ObQueryReqFromJson *query_req, ObQueryReqFromJson *&base_table_req, ReqTableType *table_type = nullptr);
   int build_should_condition_combine(uint64_t start, uint64_t k, const common::ObIArray<ObReqExpr *> &items, common::ObIArray<ObReqExpr *> *work_array, ObReqExpr *&should_condition);
-  int build_should_condition_compare(ObReqConstExpr *msm_expr, const common::ObIArray<ObReqExpr *> &items, ObReqExpr *&should_condition);
   int handle_msm_for_sub_score(ObEsQueryInfo &query_info, ObEsQueryInfo &inner_query_info, ObReqExpr *score_expr);
   int handle_msm_for_sub_condition(ObEsQueryInfo &query_info);
   int construct_should_group_expr(ObEsQueryInfo &query_info);

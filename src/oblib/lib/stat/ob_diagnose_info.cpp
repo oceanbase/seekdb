@@ -276,68 +276,10 @@ int ObWaitEventHistory::add(const ObWaitEventHistory &other)
 
 
 
-int ObWaitEventHistory::get_next_and_compare(int64_t &iter_1, int64_t &iter_2, int64_t &cnt, const ObWaitEventHistory &other, ObWaitEventDesc *tmp)
-{
-  int64_t tmp_1 = iter_1;
-  int64_t tmp_2 = iter_2;
-  int ret = OB_SUCCESS;
-  int tmp_ret = OB_ITER_END;
-  int16_t N = SESSION_WAIT_HISTORY_CNT;
-
-  if (iter_1 < 0 || iter_2 < 0 || cnt < 0) {
-    ret = OB_INVALID_ARGUMENT;
-  } else {
-    for(; tmp_1 < item_cnt_; ++tmp_1) {
-      if(0 == items_[(curr_pos_ - 1 - tmp_1 + N) % N].level_) {
-        tmp_ret = OB_SUCCESS;
-        break;
-      }
-    }
-    if (OB_SUCCESS == tmp_ret) {
-      tmp_ret = OB_ITER_END;
-      for(; tmp_2 < other.item_cnt_; ++tmp_2) {
-        if(0 == other.items_[(other.curr_pos_ - 1 - tmp_2 + N) % N].level_) {
-          tmp_ret = OB_SUCCESS;
-          break;
-        }
-      }
-      if (OB_SUCCESS == tmp_ret) {
-        if (items_[(curr_pos_ - 1 - tmp_1 + N) % N] > other.items_[(other.curr_pos_ - 1 - tmp_2 + N) % N]) {
-          for (int64_t i = iter_1; i <= tmp_1 && cnt < N; i++) {
-            tmp[cnt++] = items_[(curr_pos_ - 1 - i + N) % N];
-          }
-          iter_1 = tmp_1 + 1;
-        } else {
-          for (int64_t i = iter_2; i <= tmp_2 && cnt < N; i++) {
-            tmp[cnt++] = other.items_[(other.curr_pos_ - 1 - i + N) % N];
-          }
-          iter_2 = tmp_2 + 1;
-        }
-      } else {
-        iter_2 = other.item_cnt_;
-      }
-    } else {
-      iter_1 = item_cnt_;
-    }
-  }
-  return ret;
-}
-
 int ObWaitEventHistory::get_iter(ObWaitEventHistoryIter &iter)
 {
   int ret = OB_SUCCESS;
   if (OB_FAIL(iter.init(items_, (curr_pos_ - 1 + SESSION_WAIT_HISTORY_CNT) % SESSION_WAIT_HISTORY_CNT, item_cnt_))) {
-  }
-  return ret;
-}
-
-int ObWaitEventHistory::get_last_wait(ObWaitEventDesc *&item)
-{
-  int ret = OB_SUCCESS;
-  if (0 == item_cnt_) {
-    ret = OB_ITEM_NOT_SETTED;
-  } else {
-    item = &items_[(curr_pos_ - 1 + SESSION_WAIT_HISTORY_CNT) % SESSION_WAIT_HISTORY_CNT];
   }
   return ret;
 }
@@ -749,12 +691,6 @@ int ObDIGlobalRuntimeCache::merge_wait_event(const int64_t event_no,
     const ObWaitEventStat &other)
 {
   return runtime_info_.merge_wait_event(event_no, other);
-}
-
-int ObDIGlobalRuntimeCache::get_runtime_info(ObDiagnoseRuntimeInfo &runtime_info) const
-{
-  runtime_info.reset();
-  return runtime_info.add(runtime_info_);
 }
 
 void ObDIGlobalRuntimeCache::reset()

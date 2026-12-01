@@ -85,10 +85,6 @@ private:
   int close_inner_conn_();
   static void register_for_deadlock_(sql::ObSQLSessionInfo &session_info,
                                      const transaction::ObTransID &parent_tx_id);
-  static int implicit_end_trans_(sql::ObSQLSessionInfo &session,
-                                 sql::ObExecContext &ctx,
-                                 bool is_rollback,
-                                 bool can_async = false);
 private:
   friend class ObLockExecutor;
   bool reset_autocommit_;

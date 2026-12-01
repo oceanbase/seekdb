@@ -31,10 +31,12 @@ constexpr int64_t GRAPH_CACHE_BUDGET_DIVISOR = 8;
 void *GraphCacheAllocator::alloc(int64_t size)
 {
   void *ptr = nullptr;
-  const int64_t header = TrackedAllocator::header_size();
-  if (size > 0 && size <= INT64_MAX - header
-      && total() <= limit_ && size + header <= limit_ - total()) {
-    if ((ptr = tracked_.alloc(size)) != nullptr) { ++allocations_; }
+  if (size > 0 && total() <= limit_ && size <= limit_ - total()) {
+    if ((ptr = allocator_.alloc(size)) != nullptr && total() > limit_) {
+      allocator_.free(ptr);
+      ptr = nullptr;
+      budget_exceeded_ = true;
+    }
   } else {
     budget_exceeded_ = true;
   }
@@ -44,14 +46,13 @@ void *GraphCacheAllocator::alloc(int64_t size)
 void GraphCacheAllocator::free(void *ptr)
 {
   if (ptr != nullptr) {
-    tracked_.free(ptr);
-    --allocations_;
+    allocator_.free(ptr);
   }
 }
 
 int64_t GraphCacheAllocator::total() const
 {
-  return tracker_.used() + allocations_ * TrackedAllocator::header_size();
+  return allocator_.total();
 }
 
 GraphAdjacencyCache::GraphAdjacencyCache(ObIAllocator &allocator, int64_t memory_limit)

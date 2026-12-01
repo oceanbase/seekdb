@@ -51,7 +51,6 @@ private:
 
   int64_t get_min_buffer_size();
 
-  int64_t variance_alloc_times();
   int64_t avg_alloc_times();
 
 private:

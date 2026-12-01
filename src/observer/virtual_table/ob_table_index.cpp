@@ -542,12 +542,9 @@ int ObTableIndex::add_normal_indexes(const ObTableSchema &table_schema,
             } else if (dep_column_ids.count() <= ft_dep_col_idx_) {
               is_sub_end = true;
               ft_dep_col_idx_ = OB_INVALID_ID;
-            } else if (OB_FAIL(add_fulltext_index_column(database_name,
-                                                         table_schema,
-                                                         index_schema,
-                                                         cells,
-                                                         col_count,
-                                                         dep_column_ids[ft_dep_col_idx_]))) {
+            } else if (OB_FAIL(add_special_index_column(
+                database_name, table_schema, index_schema, cells, col_count,
+                dep_column_ids[ft_dep_col_idx_], true /* is_fulltext */))) {
               ret = OB_ERR_UNEXPECTED;
               SERVER_LOG(WARN, "fail to add normal index column", K(ret), K(col_count), K(ft_dep_col_idx_));
             }
@@ -568,7 +565,9 @@ int ObTableIndex::add_normal_indexes(const ObTableSchema &table_schema,
                 if (vec_dep_col_idx_ > 0) {
                   is_sub_end = true;
                   vec_dep_col_idx_ = OB_INVALID_ID;
-                } else if (OB_FAIL(add_vec_index_column(database_name, table_schema, index_schema, cells, col_count, vec_column_id))) {
+                } else if (OB_FAIL(add_special_index_column(
+                    database_name, table_schema, index_schema, cells, col_count,
+                    vec_column_id, false /* is_fulltext */))) {
                   ret = OB_ERR_UNEXPECTED;
                   SERVER_LOG(WARN, "fail to add sparse vector index column", K(ret), K(col_count), K(vec_dep_col_idx_));
                 }
@@ -582,12 +581,9 @@ int ObTableIndex::add_normal_indexes(const ObTableSchema &table_schema,
                 } else if (vec_index_key_column_ids.count() <= vec_dep_col_idx_) {
                   is_sub_end = true;
                   vec_dep_col_idx_ = OB_INVALID_ID;
-                } else if (OB_FAIL(add_vec_index_column(database_name, 
-                                                        table_schema, 
-                                                        index_schema, 
-                                                        cells, 
-                                                        col_count, 
-                                                        vec_index_key_column_ids[vec_dep_col_idx_]))) {
+                } else if (OB_FAIL(add_special_index_column(
+                    database_name, table_schema, index_schema, cells, col_count,
+                    vec_index_key_column_ids[vec_dep_col_idx_], false /* is_fulltext */))) {
                   ret = OB_ERR_UNEXPECTED;
                   SERVER_LOG(WARN, "fail to add normal index column", K(ret), K(col_count), K(vec_dep_col_idx_));
                 }
@@ -905,13 +901,11 @@ int ObTableIndex::add_normal_index_column(const ObString &database_name,
   return ret;
 }
 
-int ObTableIndex::add_fulltext_index_column(const ObString &database_name,
-                                            const ObTableSchema &table_schema,
-                                            const ObTableSchema *index_schema,
-                                            ObObj *cells,
-                                            int64_t col_count,
-                                            const uint64_t column_id)
+int ObTableIndex::add_special_index_column(
+    const ObString &database_name, const ObTableSchema &table_schema, const ObTableSchema *index_schema,
+    ObObj *cells, const int64_t col_count, const uint64_t column_id, const bool is_fulltext)
 {
+  int64_t &dep_col_idx = is_fulltext ? ft_dep_col_idx_ : vec_dep_col_idx_;
   int ret = OB_SUCCESS;
   if (OB_ISNULL(cells) || OB_ISNULL(index_schema) || OB_ISNULL(allocator_)) {
     ret = OB_ERR_UNEXPECTED;
@@ -920,9 +914,9 @@ int ObTableIndex::add_fulltext_index_column(const ObString &database_name,
     ret = OB_ERR_UNEXPECTED;
     SERVER_LOG(WARN, "cells count is less than output column count",
                K(ret), K(cur_row_.count_), K(col_count));
-  } else if (OB_UNLIKELY(OB_INVALID_ID == ft_dep_col_idx_ || ft_dep_col_idx_ < 0)) {
+  } else if (OB_UNLIKELY(OB_INVALID_ID == dep_col_idx || dep_col_idx < 0)) {
     ret = OB_ERR_UNEXPECTED;
-    SERVER_LOG(WARN, "ft_dep_col_idx_ is wrong", K(ret));
+    SERVER_LOG(WARN, is_fulltext ? "ft_dep_col_idx_ is wrong" : "vec_dep_col_idx_ is wrong", K(ret));
   } else {
     const ObColumnSchemaV2 *column_schema = NULL;
     ObString index_name;
@@ -958,7 +952,7 @@ int ObTableIndex::add_fulltext_index_column(const ObString &database_name,
           }
             // seq_in_index
           case OB_APP_MIN_COLUMN_ID + 2: {
-            cells[cell_idx].set_int(ft_dep_col_idx_ + 1);
+            cells[cell_idx].set_int(dep_col_idx + 1);
             break;
           }
             //table_schema
@@ -1039,7 +1033,7 @@ int ObTableIndex::add_fulltext_index_column(const ObString &database_name,
           }
             // index_type
           case OB_APP_MIN_COLUMN_ID + 13: {
-            cells[cell_idx].set_varchar(ObString("FULLTEXT"));
+            cells[cell_idx].set_varchar(ObString(is_fulltext ? "FULLTEXT" : "VECTOR"));
             cells[cell_idx].set_collation_type(ObCharset::get_default_collation(ObCharset::get_default_charset()));
             break;
           }
@@ -1083,191 +1077,7 @@ int ObTableIndex::add_fulltext_index_column(const ObString &database_name,
           ++cell_idx;
         }
       }
-      ++ft_dep_col_idx_;
-    }
-  }
-  return ret;
-}
-
-int ObTableIndex::add_vec_index_column(const ObString &database_name,
-                                       const ObTableSchema &table_schema,
-                                       const ObTableSchema *index_schema,
-                                       ObObj *cells,
-                                       int64_t col_count,
-                                       const uint64_t column_id)
-{
-  int ret = OB_SUCCESS;
-  if (OB_ISNULL(cells) || OB_ISNULL(index_schema) || OB_ISNULL(allocator_)) {
-    ret = OB_ERR_UNEXPECTED;
-    SERVER_LOG(WARN, "parameter or data member is NULL", K(ret), K(cells), K(index_schema), K(allocator_));
-  } else if (OB_UNLIKELY(cur_row_.count_ < col_count)) {
-    ret = OB_ERR_UNEXPECTED;
-    SERVER_LOG(WARN, "cells count is less than output column count",
-               K(ret), K(cur_row_.count_), K(col_count));
-  } else if (OB_UNLIKELY(OB_INVALID_ID == vec_dep_col_idx_ || vec_dep_col_idx_ < 0)) {
-    ret = OB_ERR_UNEXPECTED;
-    SERVER_LOG(WARN, "vec_dep_col_idx_ is wrong", K(ret));
-  } else {
-    const ObColumnSchemaV2 *column_schema = NULL;
-    ObString index_name;
-    char *buf = NULL;
-    int64_t buf_len = number::ObNumber::MAX_PRINTABLE_SIZE;
-    if (OB_ISNULL(column_schema = table_schema.get_column_schema(column_id))) {
-      ret = OB_SCHEMA_ERROR;
-      SERVER_LOG(WARN, "fail to get data table column schema", K(ret), K(column_id));
-    } else if (OB_ISNULL(buf = static_cast<char*>(allocator_->alloc(buf_len)))) {
-      ret = OB_ALLOCATE_MEMORY_FAILED;
-    } else {
-      uint64_t cell_idx = 0;
-      for (int64_t j = 0; OB_SUCC(ret) && j < col_count; ++j) {
-        uint64_t col_id = output_column_ids_.at(j);
-        switch(col_id) {
-          // table_id
-          case OB_APP_MIN_COLUMN_ID: {
-            cells[cell_idx].set_int(table_schema.get_table_id());
-            break;
-          }
-          // key_name
-          case OB_APP_MIN_COLUMN_ID + 1: {
-            index_name.reset();
-            //  get the original short index name
-            if (OB_FAIL(ObTableSchema::get_index_name(*allocator_,
-                table_schema.get_table_id(), index_schema->get_table_name_str(),
-                index_name))) {
-            } else {
-              cells[cell_idx].set_varchar(index_name);
-              cells[cell_idx].set_collation_type(ObCharset::get_default_collation(ObCharset::get_default_charset()));
-            }
-            break;
-          }
-          // seq_in_index
-          case OB_APP_MIN_COLUMN_ID + 2: {
-            cells[cell_idx].set_int(vec_dep_col_idx_ + 1);
-            break;
-          }
-          // table_schema
-          case OB_APP_MIN_COLUMN_ID + 3: {
-            cells[cell_idx].set_varchar(database_name);
-            cells[cell_idx].set_collation_type(ObCharset::get_default_collation(ObCharset::get_default_charset()));
-            break;
-          }
-          // table
-          case OB_APP_MIN_COLUMN_ID + 4: {
-            cells[cell_idx].set_varchar(table_schema.get_table_name_str());
-            cells[cell_idx].set_collation_type(ObCharset::get_default_collation(ObCharset::get_default_charset()));
-            break;
-          }
-          // non_unique
-          case OB_APP_MIN_COLUMN_ID + 5: {
-            cells[cell_idx].set_int(1/*non_unique*/);
-            break;
-          }
-          //index_schema
-          case OB_APP_MIN_COLUMN_ID + 6: {
-            cells[cell_idx].set_varchar(database_name);
-            cells[cell_idx].set_collation_type(ObCharset::get_default_collation(ObCharset::get_default_charset()));
-            break;
-          }
-            // column_name
-          case OB_APP_MIN_COLUMN_ID + 7: {
-            cells[cell_idx].set_varchar(column_schema->get_column_name());
-            cells[cell_idx].set_collation_type(ObCharset::get_default_collation(ObCharset::get_default_charset()));
-            break;
-          }
-            // collation
-          case OB_APP_MIN_COLUMN_ID + 8: {
-            cells[cell_idx].set_varchar(ObString("A")); //FIXME Is everything in ascending order?
-            cells[cell_idx].set_collation_type(ObCharset::get_default_collation(ObCharset::get_default_charset()));
-            break;
-          }
-          // cardinality
-          case OB_APP_MIN_COLUMN_ID + 9: {
-            //TODO Estimate of the number of unique values in the index. Can be updated by running ANALYZE TABLE or myisamchk -a.
-            //The base is counted according to the statistics stored as integers, so this value does not need to be precise even for small tables.
-            //The larger the cardinality, the greater the chance MySQL will use this index when performing a join.
-            cells[cell_idx].set_null();
-            break;
-          }
-          // sub_part
-          case OB_APP_MIN_COLUMN_ID + 10: {
-            //TODO If the column is indexed only partially, then it is the number of characters that are indexed. If the entire column is indexed, then it is NULL.
-            cells[cell_idx].reset(); // Clear the result of the previous row
-            if (column_schema->is_prefix_column()) {
-              //print the length of the prefix index
-              int64_t pos = 0;
-              if (OB_FAIL(databuff_printf(buf, buf_len, pos, "%d", column_schema->get_data_length()))) {
-              } else {
-                cells[cell_idx].set_varchar(ObString(pos, buf));
-                cells[cell_idx].set_collation_type(ObCharset::get_default_collation(ObCharset::get_default_charset()));
-              }
-            }
-            break;
-          }
-          // packed
-          case OB_APP_MIN_COLUMN_ID + 11: {
-            //TODO Indicate how the keyword is compressed. If not compressed, it is NULL.
-            cells[cell_idx].set_null();
-            break;
-          }
-          // null
-          case OB_APP_MIN_COLUMN_ID + 12: {
-            if (column_schema->is_rowkey_column()) {
-              cells[cell_idx].set_varchar(ObString(""));
-            } else if (column_schema->is_nullable()) {
-              cells[cell_idx].set_varchar(ObString("YES"));
-            } else {
-              cells[cell_idx].set_varchar(ObString(""));
-            }
-            cells[cell_idx].set_collation_type(ObCharset::get_default_collation(ObCharset::get_default_charset()));
-            break;
-          }
-          // index_type
-          case OB_APP_MIN_COLUMN_ID + 13: {
-            cells[cell_idx].set_varchar(ObString("VECTOR"));
-            cells[cell_idx].set_collation_type(ObCharset::get_default_collation(ObCharset::get_default_charset()));
-            break;
-          }
-          // comment
-          case OB_APP_MIN_COLUMN_ID + 14: {
-            //TODO
-            cells[cell_idx].set_varchar(ObString(ob_index_status_str(index_schema->get_index_status())));
-            cells[cell_idx].set_collation_type(ObCharset::get_default_collation(ObCharset::get_default_charset()));
-            break;
-          }
-          // index_comment
-          case OB_APP_MIN_COLUMN_ID + 15: {
-            cells[cell_idx].set_varchar(index_schema->get_comment_str());
-            cells[cell_idx].set_collation_type(ObCharset::get_default_collation(ObCharset::get_default_charset()));
-            break;
-          }
-          case OB_APP_MIN_COLUMN_ID + 16: {
-            const ObString &is_visible = index_schema->is_index_visible() ? "YES" : "NO";
-            cells[cell_idx].set_varchar(is_visible);
-            cells[cell_idx].set_collation_type(ObCharset::get_default_collation(ObCharset::get_default_charset()));
-            break;
-          }
-          //expression
-          case OB_APP_MIN_COLUMN_ID + 17: {
-            cells[cell_idx].set_null();
-            break;
-          }
-          // is_column_visible
-          case OB_APP_MIN_COLUMN_ID + 18: {
-            cells[cell_idx].set_int(1); // TODO this value is set for SHOW EXTENDED INDEX 
-            break;
-          }
-          default: {
-            ret = OB_ERR_UNEXPECTED;
-            SERVER_LOG(WARN, "invalid column id", K(ret), K(cell_idx),
-                       K(output_column_ids_), K(col_id));
-            break;
-           }
-        }
-        if (OB_SUCC(ret)) {
-          ++cell_idx;
-        }
-      }
-      ++vec_dep_col_idx_;
+      ++dep_col_idx;
     }
   }
   return ret;

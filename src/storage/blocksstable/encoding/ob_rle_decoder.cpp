@@ -53,15 +53,9 @@ int ObRLEDecoder::decode(const ObColumnDecoderCtx &ctx, ObDatum &datum, const in
 
 int ObRLEDecoder::update_pointer(const char *old_block, const char *cur_block)
 {
-  int ret = OB_SUCCESS;
-  if (!is_inited()) {
-    ret = OB_NOT_INIT;
-  } else if (OB_ISNULL(old_block) || OB_ISNULL(cur_block)) {
-    ret = OB_INVALID_ARGUMENT;
-  } else {
-    ObIColumnDecoder::update_pointer(meta_header_, old_block, cur_block);
-    if (OB_FAIL(dict_decoder_.update_pointer(old_block, cur_block))) {
-    }
+  int ret = relocate_block_pointers(is_inited(), old_block, cur_block, meta_header_);
+  if (OB_SUCC(ret)) {
+    ret = dict_decoder_.update_pointer(old_block, cur_block);
   }
   return ret;
 }

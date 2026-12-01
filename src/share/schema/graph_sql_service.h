@@ -21,6 +21,10 @@
 
 namespace oceanbase
 {
+namespace common
+{
+class ObMySQLTransaction;
+}
 namespace share
 {
 namespace schema
@@ -35,6 +39,10 @@ public:
                    common::ObISQLClient &client);
   int drop_graph(const GraphSchema &schema, int64_t version,
                  const common::ObString &ddl, common::ObISQLClient &client);
+  int rebind_truncated_table(common::ObMySQLTransaction &transaction,
+                             const ObTableSchema &original,
+                             const ObTableSchema &replacement,
+                             const common::ObString &ddl);
   static int load_database_graphs(uint64_t database_id, common::ObISQLClient &client,
                                    common::ObIArray<GraphSchema> &graphs);
   static int check_relation_name(common::ObISQLClient &client, const ObTableSchema &table);
@@ -45,7 +53,8 @@ public:
 private:
   int write_history(const GraphSchema &schema, int64_t version, bool deleted,
                     common::ObISQLClient &client);
-  int log_graph_operation(const GraphSchema &schema, int64_t version, bool deleted,
+  int log_graph_operation(const GraphSchema &schema, int64_t version,
+                          ObSchemaOperationType operation_type,
                           const common::ObString &ddl, common::ObISQLClient &client);
   DISALLOW_COPY_AND_ASSIGN(GraphSqlService);
 };

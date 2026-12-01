@@ -34,7 +34,6 @@ class ObP2PDatahubMsgBase;
 
 class ObRFBloomFilterMsg final : public ObP2PDatahubMsgBase
 {
-  OB_UNIS_VERSION_V(1);
 public:
   ObRFBloomFilterMsg() : bloom_filter_() {}
   ~ObRFBloomFilterMsg() { destroy(); }
@@ -81,11 +80,9 @@ public:
 
 class ObRFRangeFilterMsg : public ObP2PDatahubMsgBase
 {
-  OB_UNIS_VERSION_V(1);
 public:
   struct MinMaxCellSize
   {
-    OB_UNIS_VERSION_V(1);
   public:
     MinMaxCellSize() : min_datum_buf_size_(0), max_datum_buf_size_(0) {}
     virtual ~MinMaxCellSize() = default;
@@ -157,7 +154,6 @@ private:
               const common::ObDatumAccessContext *access_ctx);
   int get_max(ObCmpFunc &func, ObDatum &l, ObDatum &r, int64_t &cell_size,
               const common::ObDatumAccessContext *access_ctx);
-  int dynamic_copy_cell(const ObDatum &src, ObDatum &target, int64_t &cell_size);
   // only used in might_contain_batch,
   // without adding filter_count, total_count, check_count in filter_ctx
   int do_might_contain_batch(const ObExpr &expr,
@@ -193,7 +189,6 @@ public:
 
 class ObRFInFilterMsg : public ObP2PDatahubMsgBase
 {
-  OB_UNIS_VERSION_V(1);
 public:
   struct ObRFInFilterNode {
     ObRFInFilterNode()

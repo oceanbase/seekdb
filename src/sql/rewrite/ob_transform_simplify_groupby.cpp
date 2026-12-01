@@ -1212,7 +1212,7 @@ int ObTransformSimplifyGroupby::check_aggr_win_can_be_removed(const ObDMLStmt *s
       if (OB_ISNULL(win_func) || OB_UNLIKELY(win_func->get_func_params().empty())
           || OB_ISNULL(expr = win_func->get_func_params().at(0))) {
         ret = OB_ERR_UNEXPECTED;
-      } else if (OB_FAIL(get_param_value(stmt, expr, is_valid, bucket_num))) {
+      } else if (OB_FAIL(ObTransformUtils::get_single_row_int_param(ctx_, stmt, expr, false, is_valid, bucket_num))) {
       } else if (!is_valid) {
         can_remove = false;
       } else if (OB_UNLIKELY(bucket_num <= 0)) {
@@ -1231,7 +1231,7 @@ int ObTransformSimplifyGroupby::check_aggr_win_can_be_removed(const ObDMLStmt *s
       if (OB_ISNULL(win_func) || OB_UNLIKELY(2 > win_func->get_func_params().count())
           || OB_ISNULL(nth_expr = win_func->get_func_params().at(1))) {
         ret = OB_ERR_UNEXPECTED;
-      } else if (OB_FAIL(get_param_value(stmt, nth_expr, is_valid, value))) {
+      } else if (OB_FAIL(ObTransformUtils::get_single_row_int_param(ctx_, stmt, nth_expr, false, is_valid, value))) {
       } else if (!is_valid) {
         can_remove = false;
       } else if (OB_UNLIKELY(value <= 0)) {
@@ -1263,7 +1263,7 @@ int ObTransformSimplifyGroupby::check_aggr_win_can_be_removed(const ObDMLStmt *s
         can_remove = true;
       } else if (OB_ISNULL(expr = win_func->get_func_params().at(1))) {
         ret = OB_ERR_UNEXPECTED;
-      } else if (OB_FAIL(get_param_value(stmt, expr, is_valid, value))) {
+      } else if (OB_FAIL(ObTransformUtils::get_single_row_int_param(ctx_, stmt, expr, false, is_valid, value))) {
       } else if (!is_valid) {
         can_remove = false;
       } else if (OB_UNLIKELY(value < 0)) {
@@ -1297,220 +1297,13 @@ int ObTransformSimplifyGroupby::transform_aggr_win_to_common_expr(ObSelectStmt *
   int ret = OB_SUCCESS;
   new_expr = NULL;
   ObRawExpr *param_expr = NULL;
-  ObItemType func_type = T_INVALID;
-  ObAggFunRawExpr *aggr = NULL;
-  ObWinFunRawExpr *win_func = NULL;
-  if (OB_ISNULL(select_stmt) || OB_ISNULL(expr) || OB_ISNULL(ctx_)
-      || OB_ISNULL(ctx_->expr_factory_) || OB_ISNULL(ctx_->session_info_)) {
+  if (OB_FAIL(ObTransformUtils::build_single_row_aggr_expr(ctx_, select_stmt, expr, false, param_expr))) {
+  } else if (OB_ISNULL(param_expr)) {
     ret = OB_ERR_UNEXPECTED;
-  } else if (expr->is_aggr_expr()) {
-    aggr = static_cast<ObAggFunRawExpr*>(expr);
-    func_type = aggr->get_expr_type();
-  } else if (expr->is_win_func_expr()) {
-    win_func = static_cast<ObWinFunRawExpr*>(expr);
-    func_type = win_func->get_func_type();
-    aggr = win_func->get_agg_expr();
-    // to fix bug: win magic may cause func type to be inconsistent with aggr
-    func_type = NULL == aggr ? win_func->get_func_type() : aggr->get_expr_type();
-  } else {
-    ret = OB_ERR_UNEXPECTED;
+  } else if (OB_FAIL(ObTransformUtils::add_cast_for_replace_if_need(
+      *ctx_->expr_factory_, expr, param_expr, ctx_->session_info_))) {
   }
-  if (OB_SUCC(ret)) {
-    switch (func_type) {
-    // aggr
-    case T_FUN_MAX:// return expr
-    case T_FUN_MIN:
-    case T_FUN_AVG:
-    case T_FUN_SUM:
-    case T_FUN_GROUP_CONCAT:
-    case T_FUN_MEDIAN:
-    case T_FUN_COUNT_SUM: {
-      if (OB_ISNULL(aggr) || OB_ISNULL(param_expr = aggr->get_param_expr(0))) {
-        ret = OB_ERR_UNEXPECTED;
-      }
-      break;
-    }
-    case T_FUN_GROUP_PERCENTILE_CONT:// return expr
-    case T_FUN_GROUP_PERCENTILE_DISC: {
-      if (OB_ISNULL(aggr) || OB_UNLIKELY(aggr->get_order_items().empty())
-          || OB_ISNULL(param_expr = aggr->get_order_items().at(0).expr_)) {
-        ret = OB_ERR_UNEXPECTED;
-      }
-      break;
-    }
-    case T_FUN_COUNT: { // return 1 or 0
-      ObConstRawExpr *const_one = NULL;
-      ObConstRawExpr *const_zero = NULL;
-      if (OB_ISNULL(aggr)) {
-        ret = OB_ERR_UNEXPECTED;
-      } else if (OB_FAIL(ObTransformUtils::build_const_expr_for_count(*ctx_->expr_factory_, 1,
-                                                                      const_one))) {
-      } else if (0 == aggr->get_real_param_count()) { // count(*) --> 1
-        param_expr = const_one;
-      } else if (OB_FAIL(ObTransformUtils::build_const_expr_for_count(*ctx_->expr_factory_, 0,
-                                                                      const_zero))) {
-      } else if (OB_FAIL(ObTransformUtils::build_case_when_expr(*select_stmt,
-                                                                expr->get_param_expr(0),
-                                                                const_one, const_zero,
-                                                                param_expr, ctx_))) {
-      }
-      break;
-    }
-    case T_WIN_FUN_ROW_NUMBER: // return int 1
-    case T_WIN_FUN_RANK:
-    case T_WIN_FUN_DENSE_RANK: {
-      ObConstRawExpr *const_one = NULL;
-      if (OB_FAIL(ObRawExprUtils::build_const_int_expr(*ctx_->expr_factory_, ObIntType,
-                                                       1, const_one))) {
-      } else {
-        param_expr = const_one;
-      }
-      break;
-    }
-    case T_WIN_FUN_NTILE: { // return int 1 and add constraint
-      ObConstRawExpr *const_one = NULL;
-      if (OB_ISNULL(win_func) || OB_UNLIKELY(win_func->get_func_params().empty())) {
-        ret = OB_ERR_UNEXPECTED;
-      } else if (OB_FAIL(ObRawExprUtils::build_const_int_expr(*ctx_->expr_factory_, ObIntType,
-                                                              1, const_one))) {
-      } else if (OB_FAIL(ObTransformUtils::add_const_param_constraints(
-                           win_func->get_func_params().at(0),
-                           ctx_))) {
-      } else {
-        param_expr = const_one;
-      }
-      break;
-    }
-    case T_WIN_FUN_CUME_DIST: { // return number 1
-      ObConstRawExpr *const_one = NULL;
-      if (OB_FAIL(ObRawExprUtils::build_const_number_expr(*ctx_->expr_factory_, ObNumberType,
-                                                          number::ObNumber::get_positive_one(),
-                                                          const_one))) {
-      } else {
-        param_expr = const_one;
-      }
-      break;
-    }
-    case T_WIN_FUN_PERCENT_RANK: { // return number 0
-      ObConstRawExpr *const_zero = NULL;
-      if (OB_FAIL(ObRawExprUtils::build_const_number_expr(*ctx_->expr_factory_, ObNumberType,
-                                                          number::ObNumber::get_zero(),
-                                                          const_zero))) {
-      } else {
-        param_expr = const_zero;
-      }
-      break;
-    }
-    case T_WIN_FUN_NTH_VALUE: { // nth_value(expr,1) return expr, else return null
-      // need add constraint for nth_expr
-      ObRawExpr *nth_expr = NULL;
-      int64_t value = 0;
-      bool is_valid = false;
-      if (OB_ISNULL(win_func) || OB_UNLIKELY(2 > win_func->get_func_params().count())
-          || OB_ISNULL(nth_expr = win_func->get_func_params().at(1))) {
-        ret = OB_ERR_UNEXPECTED;
-      } else if (OB_FAIL(get_param_value(select_stmt, nth_expr, is_valid, value))) {
-      } else if (OB_UNLIKELY(!is_valid || value <= 0)) {
-        ret = OB_ERR_UNEXPECTED;
-      } else if (OB_FAIL(ObTransformUtils::add_const_param_constraints(nth_expr, ctx_))) {
-      } else if (1 == value) { // return expr
-        param_expr = win_func->get_func_params().at(0);
-      } else { //return null
-        ret = ObRawExprUtils::build_null_expr(*ctx_->expr_factory_, param_expr);
-      }
-      break;
-    }
-    case T_WIN_FUN_LEAD: // return null or default value
-    case T_WIN_FUN_LAG: {
-      ObRawExpr *expr = NULL;
-      int64_t value = 1;
-      bool is_valid = false;
-      if (OB_ISNULL(win_func)|| OB_UNLIKELY(win_func->get_func_params().empty())) {
-        ret = OB_ERR_UNEXPECTED;
-      } else if (1 == win_func->get_func_params().count()) {
-        value = 1;
-      } else if (OB_ISNULL(expr = win_func->get_func_params().at(1))) {
-        ret = OB_ERR_UNEXPECTED;
-      } else if (OB_FAIL(get_param_value(select_stmt, expr, is_valid, value))) {
-      } else if (OB_UNLIKELY(!is_valid || value < 0)) {
-        ret = OB_ERR_UNEXPECTED;
-      } else if (OB_FAIL(ObTransformUtils::add_const_param_constraints(expr, ctx_))) {
-      }
-
-      if (OB_FAIL(ret)) {
-      } else if (0 == value) { // return current value
-        param_expr = win_func->get_func_params().at(0);
-      } else if (2 < win_func->get_func_params().count()) { // return default value
-        param_expr = win_func->get_func_params().at(2);
-      } else if (OB_FAIL(ObRawExprUtils::build_null_expr(*ctx_->expr_factory_, param_expr))) {
-      }
-      break;
-    }
-    case T_FUN_SYS_BIT_AND:
-    case T_FUN_SYS_BIT_OR:
-    case T_FUN_SYS_BIT_XOR: {
-      if (OB_FAIL(ObTransformUtils::transform_bit_aggr_to_common_expr(*select_stmt, aggr, ctx_, param_expr))) {
-      }
-      break;
-    }
-    default: {
-      ret = OB_ERR_UNEXPECTED;
-      break;
-    }
-    }
-    // Try adding type conversion
-    if (OB_FAIL(ret)) {
-      /*do nothing*/
-    } else if (OB_ISNULL(param_expr)) {
-      ret = OB_ERR_UNEXPECTED;
-    } else if (OB_FAIL(ObTransformUtils::add_cast_for_replace_if_need(*ctx_->expr_factory_,
-                                                                      expr,
-                                                                      param_expr,
-                                                                      ctx_->session_info_))) {
-    }
-    new_expr = param_expr;
-  }
-  return ret;
-}
-
-int ObTransformSimplifyGroupby::get_param_value(const ObDMLStmt *stmt,
-                                                ObRawExpr *param,
-                                                bool &is_valid,
-                                                int64_t &value)
-{
-  int ret = OB_SUCCESS;
-  is_valid = true;
-  ObObj obj_value;
-  bool got_result = false;
-  if (OB_ISNULL(stmt) || OB_ISNULL(param) || OB_ISNULL(ctx_) ||
-      OB_ISNULL(ctx_->allocator_) || OB_ISNULL(ctx_->exec_ctx_)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (param->is_static_scalar_const_expr() &&
-             (param->get_result_type().is_integer_type() ||
-              param->get_result_type().is_number())) {
-    if (OB_FAIL(ObSQLUtils::calc_const_or_calculable_expr(ctx_->exec_ctx_,
-                                                          param, obj_value,
-                                                          got_result,
-                                                          *ctx_->allocator_))) {
-    } else if (!got_result) {
-      is_valid = false;
-    }
-  } else {
-    is_valid = false;
-  }
-  if (OB_SUCC(ret) && is_valid) {
-    number::ObNumber number;
-    if (obj_value.is_null()) {
-      is_valid = false;
-    } else if (obj_value.is_integer_type()) {
-      value = obj_value.get_int();
-    } else if (!obj_value.is_number()) {
-      is_valid = false;
-    } else if (OB_FAIL(obj_value.get_number(number))) {
-    } else if (OB_UNLIKELY(!number.is_valid_int64(value))) {
-      is_valid = false;
-    }
-  }
+  new_expr = param_expr;
   return ret;
 }
 

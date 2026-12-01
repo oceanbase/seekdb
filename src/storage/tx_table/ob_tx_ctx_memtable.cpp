@@ -21,7 +21,7 @@
 namespace oceanbase
 {
 using namespace share;
-using namespace palf;
+using namespace wal;
 
 namespace storage
 {
@@ -102,60 +102,6 @@ int ObTxCtxMemtable::scan(const ObTableIterParam &param,
   }
 
   return ret;
-}
-
-int ObTxCtxMemtable::get(const storage::ObTableIterParam &param,
-                         storage::ObTableAccessContext &context,
-                         const blocksstable::ObDatumRowkey &rowkey,
-                         blocksstable::ObDatumRow &row)
-{
-  UNUSED(param);
-  UNUSED(context);
-  UNUSED(rowkey);
-  UNUSED(row);
-  return OB_NOT_SUPPORTED;
-}
-
-int ObTxCtxMemtable::get(const storage::ObTableIterParam &param,
-                         storage::ObTableAccessContext &context,
-                         const blocksstable::ObDatumRowkey &rowkey,
-                         ObStoreRowIterator *&row_iter)
-{
-  UNUSED(param);
-  UNUSED(context);
-  UNUSED(rowkey);
-  UNUSED(row_iter);
-  return OB_NOT_SUPPORTED;
-}
-
-int ObTxCtxMemtable::multi_get(const ObTableIterParam &param,
-                               ObTableAccessContext &context,
-                               const common::ObIArray<blocksstable::ObDatumRowkey> &rowkeys,
-                               ObStoreRowIterator *&row_iter)
-{
-  UNUSED(param);
-  UNUSED(context);
-  UNUSED(rowkeys);
-  UNUSED(row_iter);
-  return OB_NOT_SUPPORTED;
-}
-
-int ObTxCtxMemtable::multi_scan(const ObTableIterParam &param,
-                                ObTableAccessContext &context,
-                                const common::ObIArray<blocksstable::ObDatumRange> &ranges,
-                                ObStoreRowIterator *&row_iter)
-{
-  UNUSED(param);
-  UNUSED(context);
-  UNUSED(ranges);
-  UNUSED(row_iter);
-  return OB_NOT_SUPPORTED;
-}
-
-int ObTxCtxMemtable::get_frozen_schema_version(int64_t &schema_version) const
-{
-  UNUSED(schema_version);
-  return OB_NOT_SUPPORTED;
 }
 
 bool ObTxCtxMemtable::can_be_minor_merged()

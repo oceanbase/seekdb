@@ -21,58 +21,6 @@
 namespace oceanbase {
 namespace common {
 
-int ObSqlUDT::init_null_bitmap()
-{
-  int ret = OB_SUCCESS;
-  uint32_t offset = get_null_bitmap_len(udt_meta_.attribute_cnt_);
-  uint32_t data_offset = offset + sizeof(int32_t) * udt_meta_.attribute_cnt_;
-  MEMSET(udt_data_.ptr(), 0, data_offset);
-  udt_data_.set_length(data_offset);
-  if (OB_FAIL(set_attribute_offset(0, data_offset))) {
-  }
-  return ret;
-}
-
-int ObSqlUDT::access_attribute(uint32_t index, ObString &attr_value, bool is_varray_element)
-{
-  int ret = OB_SUCCESS;
-  uint32_t attribute_cnt = 0;
-  if (udt_data_.empty()) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (FALSE_IT(attribute_cnt = is_varray_element ? get_varray_element_count() : udt_meta_.attribute_cnt_)) {
-  } else if (FALSE_IT(attribute_cnt += (!is_varray_element) ? 1 : 0)) {
-  } else if (index >= attribute_cnt) {
-    ret = OB_ERR_UNEXPECTED;
-  } else {
-    uint32_t null_bitmap_offset = get_null_bitmap_len(attribute_cnt);
-    int32_t offset = get_attr_offset(index, null_bitmap_offset, is_varray_element);
-    uint32_t attr_len = 0;
-    if (offset > udt_data_.length()) {
-      ret = OB_ERR_UNEXPECTED;
-    } else if (index == (attribute_cnt - 1)) {
-      // last attribute
-      attr_len = udt_data_.length() -  offset;
-    } else {
-      int32_t next_offset = get_attr_offset(index + 1, null_bitmap_offset, is_varray_element);
-      if (next_offset > udt_data_.length() || next_offset < offset) {
-        ret = OB_ERR_UNEXPECTED;
-      } else {
-        attr_len = next_offset - offset;
-      }
-    }
-
-    if (OB_FAIL(ret)) {
-    } else if (attr_len == 0) {
-      attr_value.reset();
-    } else if (offset + attr_len > udt_data_.length()) {
-      ret = OB_ERR_UNEXPECTED;
-    } else {
-      attr_value.assign_ptr(udt_data_.ptr() + offset, attr_len);
-    }
-  }
-  return ret;
-}
-
 
 uint32_t ObSqlUDT::get_varray_element_count()
 {
@@ -84,46 +32,6 @@ uint32_t ObSqlUDT::get_varray_element_count()
   return length;
 }
 
-
-int ObSqlUDT::append_attribute(uint32_t index, const ObString &attr_value)
-{
-  int ret = OB_SUCCESS;
-  if (index >= udt_meta_.attribute_cnt_) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (udt_data_.empty()) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(set_null_bitmap(index, attr_value.empty()))) {
-  } else {
-    uint32_t null_bitmap_offset = get_null_bitmap_len(udt_meta_.attribute_cnt_);
-    int32_t offset = get_attr_offset(index, null_bitmap_offset);
-    uint32_t attr_len = attr_value.length();
-    if (offset != udt_data_.length()) {
-      ret = OB_ERR_UNEXPECTED;
-    } else if (offset + attr_len > udt_data_.size()) {
-      ret = OB_ERR_UNEXPECTED;
-    } else {
-      udt_data_.write(attr_value.ptr(), attr_len);
-      if (index < udt_meta_.attribute_cnt_ - 1) {
-        set_attribute_offset(index + 1, offset + attr_len);
-      }
-    }
-  }
-  return ret;
-}
-
-int ObSqlUDT::get_null_bitmap_pos(const char *bitmap_start, uint32_t bitmap_len, uint32_t pos, bool &is_set)
-{
-  int ret = OB_SUCCESS;
-  is_set = false;
-  uint32 index = pos / 8;
-  uint32 byte_pos = pos % 8;
-  if (index >= bitmap_len) {
-    ret = OB_ERR_UNEXPECTED;
-  } else {
-    is_set = bitmap_start[index] & (1 << pos);
-  }
-  return ret;
-}
 
 int ObSqlUDT::set_attribute_offset(uint32_t index, int32_t offset)
 {

@@ -24,7 +24,7 @@ class GraphShowResolver final : public ObSelectResolver
 {
 public:
   explicit GraphShowResolver(ObResolverParams &params) : ObSelectResolver(params) {}
-  int resolve(const ParseNode &node) override;
+  int resolve(const peg::Node &node) override;
 };
 } // namespace sql
 } // namespace oceanbase

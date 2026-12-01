@@ -1645,7 +1645,6 @@ int ObSharedNothingTmpFile::collect_flush_data_page_id_(
   int64_t next_disk_page_id = flush_task.get_next_free_page_id();
   int64_t flushing_page_num = 0;
   int64_t origin_info_num = inner_flush_ctx_.data_flush_infos_.size();
-  int64_t cur_page_file_offset = -1;
   uint32_t cur_flushed_page_id = ObTmpFileGlobal::INVALID_PAGE_ID;
   uint32_t cur_page_id = copy_begin_page_id;
   int64_t cur_page_virtual_id = copy_begin_page_virtual_id;

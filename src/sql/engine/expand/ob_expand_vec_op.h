@@ -18,6 +18,7 @@
 #define _OCEANBASE_SQL_ENGINE_EXPAND_H_
 
 #include "sql/engine/ob_operator.h"
+#include "sql/engine/ob_sql_workarea_allocator.h"
 #include "sql/engine/ob_exec_context.h"
 
 namespace oceanbase
@@ -79,7 +80,8 @@ public:
     ObOperator(exec_ctx, spec, input), dup_status_(DupStatus::Init), expr_iter_idx_(-1),
     child_input_size_(0), child_input_skip_(nullptr),
     child_all_rows_active_(false), datum_holder_(nullptr),
-    allocator_("ValueExpansion", OB_MALLOC_NORMAL_BLOCK_SIZE, ObCtxIds::WORK_AREA)
+    allocator_(lib::ObMemAttr("ValueExpansion", ObCtxIds::WORK_AREA),
+               OB_MALLOC_NORMAL_BLOCK_SIZE, &get_workarea_backing_allocator())
   {}
   virtual ~ObExpandVecOp() {}
   virtual int inner_open() override;

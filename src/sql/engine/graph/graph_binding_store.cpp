@@ -48,14 +48,16 @@ void *GraphWorkAreaAllocator::alloc(int64_t size)
 {
   void *ptr = nullptr;
   const int64_t used = total();
-  const int64_t header_size = common::TrackedAllocator::header_size();
   if (size <= 0 || memory_limit_ <= 0) {
   } else if (used < 0 || used > memory_limit_
-             || size > INT64_MAX - header_size
-             || size + header_size > memory_limit_ - used) {
+             || size > memory_limit_ - used) {
     limit_exceeded_ = true;
-  } else if (OB_NOT_NULL(ptr = tracked_allocator_.alloc(size))) {
-    ++allocation_count_;
+  } else if (OB_NOT_NULL(ptr = allocator_.alloc(size))
+             && allocator_.total() > memory_limit_) {
+    // The malloc size class can exceed the requested bytes.
+    allocator_.free(ptr);
+    ptr = nullptr;
+    limit_exceeded_ = true;
   }
   return ptr;
 }
@@ -70,25 +72,13 @@ void *GraphWorkAreaAllocator::alloc(int64_t size, const lib::ObMemAttr &attr)
 void GraphWorkAreaAllocator::free(void *ptr)
 {
   if (ptr != nullptr) {
-    OB_ASSERT(allocation_count_ > 0);
-    tracked_allocator_.free(ptr);
-    --allocation_count_;
+    allocator_.free(ptr);
   }
 }
 
 int64_t GraphWorkAreaAllocator::total() const
 {
-  const int64_t payload_bytes = tracker_.used();
-  const int64_t header_size = common::TrackedAllocator::header_size();
-  int64_t total_bytes = INT64_MAX;
-  if (allocation_count_ >= 0
-      && allocation_count_ <= INT64_MAX / header_size) {
-    const int64_t header_bytes = allocation_count_ * header_size;
-    if (payload_bytes >= 0 && payload_bytes <= INT64_MAX - header_bytes) {
-      total_bytes = payload_bytes + header_bytes;
-    }
-  }
-  return total_bytes;
+  return allocator_.total();
 }
 
 int GraphBindingStore::init(int64_t memory_limit)

@@ -243,7 +243,6 @@ int ObTxDataMemtable::pre_process_for_merge()
   ObTxDataGuard fake_tx_data_guard;
   ObTimeGuard tg("pre process for tx datas merge", 0);
   fake_tx_data_guard.reset();
-  bool inserted_fake = false;
 
   if (State::FROZEN != state_) {
     // only do pre process for frozen tx data memtable
@@ -1224,66 +1223,6 @@ void ObTxDataMemtable::DEBUG_print_merged_commit_versions_(ObCommitVersionsArray
 
 
 // ********************* Derived functions which are not supported *******************
-
-int ObTxDataMemtable::get(const storage::ObTableIterParam &param,
-                          storage::ObTableAccessContext &context,
-                          const blocksstable::ObDatumRowkey &rowkey,
-                          ObStoreRowIterator *&row_iter)
-{
-  int ret = OB_NOT_SUPPORTED;
-  UNUSED(param);
-  UNUSED(context);
-  UNUSED(rowkey);
-  UNUSED(row_iter);
-  return ret;
-}
-
-int ObTxDataMemtable::multi_get(const ObTableIterParam &param,
-                                ObTableAccessContext &context,
-                                const common::ObIArray<blocksstable::ObDatumRowkey> &rowkeys,
-                                ObStoreRowIterator *&row_iter)
-{
-  int ret = OB_NOT_SUPPORTED;
-  UNUSED(param);
-  UNUSED(context);
-  UNUSED(rowkeys);
-  UNUSED(row_iter);
-  return ret;
-}
-
-int ObTxDataMemtable::multi_scan(const ObTableIterParam &param,
-                                 ObTableAccessContext &context,
-                                 const common::ObIArray<blocksstable::ObDatumRange> &ranges,
-                                 ObStoreRowIterator *&row_iter)
-
-{
-  int ret = OB_NOT_SUPPORTED;
-  UNUSED(param);
-  UNUSED(context);
-  UNUSED(ranges);
-  UNUSED(row_iter);
-  return ret;
-}
-
-int ObTxDataMemtable::get_frozen_schema_version(int64_t &schema_version) const
-{
-  int ret = OB_NOT_SUPPORTED;
-  UNUSED(schema_version);
-  return ret;
-}
-
-int ObTxDataMemtable::get(const storage::ObTableIterParam &param,
-                          storage::ObTableAccessContext &context,
-                          const blocksstable::ObDatumRowkey &rowkey,
-                          blocksstable::ObDatumRow &row)
-{
-  int ret = OB_NOT_SUPPORTED;
-  UNUSED(param);
-  UNUSED(context);
-  UNUSED(rowkey);
-  UNUSED(row);
-  return ret;
-}
 
 
 }  // namespace storage

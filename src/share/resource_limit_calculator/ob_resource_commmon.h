@@ -118,8 +118,6 @@ ObResoureConstraintValue() :constraint_values_() {}
   }
   int get_type_value(const int64_t type, int64_t &value) const;
   int set_type_value(const int64_t type, const int64_t value);
-  int get_copy_assign_ret() const
-  { return constraint_values_.get_copy_assign_ret(); }
   DECLARE_TO_STRING;
 public:
   common::ObSArray<int64_t> constraint_values_;
@@ -135,8 +133,7 @@ public:
   int set_type_value(const int64_t type, const int64_t value);
   int get_type_value(const int64_t type, int64_t &value) const;
   int inc_update(const ObMinPhyResourceResult &res);
-  int get_copy_assign_ret() const
-  { return min_phy_resource_value_.get_copy_assign_ret(); }
+  int assign(const ObMinPhyResourceResult &other);
   void reset()
   {
     for (int i = 0; i < min_phy_resource_value_.count(); i++) {
@@ -146,6 +143,7 @@ public:
   DECLARE_TO_STRING;
 private:
   common::ObSArray<int64_t> min_phy_resource_value_;
+  DISALLOW_COPY_AND_ASSIGN(ObMinPhyResourceResult);
 };
 
 } //end share

@@ -2546,8 +2546,6 @@ int ObPluginVectorIndexAdaptor::build_temp_bitmap_from_index_id_table(
     ret = OB_ERR_UNEXPECTED;
   } else {
     lib::ObMallocHookAttrGuard malloc_guard(lib::ObMemAttr("VIBitmapAsync"));
-    int64_t insert_cnt = 0;
-    int64_t delete_cnt = 0;
 
     // First process the first_row which has already been read
     if (first_row->get_column_count() < 3) {
@@ -2560,12 +2558,10 @@ int ObPluginVectorIndexAdaptor::build_temp_bitmap_from_index_id_table(
       } else if (op.ptr()[0] == sql::ObVecIndexDMLIterator::VEC_DELTA_INSERT[0]) {
         if (!roaring::api::roaring64_bitmap_contains(ctx->bitmaps_->delete_bitmap_, vid)) {
           CROARING_TRY_CATCH(roaring::api::roaring64_bitmap_add(ctx->bitmaps_->insert_bitmap_, vid));
-          insert_cnt++;
         }
       } else if (op.ptr()[0] == sql::ObVecIndexDMLIterator::VEC_DELTA_DELETE[0]) {
         CROARING_TRY_CATCH(roaring::api::roaring64_bitmap_remove(ctx->bitmaps_->insert_bitmap_, vid));
         CROARING_TRY_CATCH(roaring::api::roaring64_bitmap_add(ctx->bitmaps_->delete_bitmap_, vid));
-        delete_cnt++;
       } else {
         ret = OB_ERR_UNEXPECTED;
       }
@@ -2589,12 +2585,10 @@ int ObPluginVectorIndexAdaptor::build_temp_bitmap_from_index_id_table(
         } else if (op.ptr()[0] == sql::ObVecIndexDMLIterator::VEC_DELTA_INSERT[0]) {
           if (!roaring::api::roaring64_bitmap_contains(ctx->bitmaps_->delete_bitmap_, vid)) {
             CROARING_TRY_CATCH(roaring::api::roaring64_bitmap_add(ctx->bitmaps_->insert_bitmap_, vid));
-            insert_cnt++;
           }
         } else if (op.ptr()[0] == sql::ObVecIndexDMLIterator::VEC_DELTA_DELETE[0]) {
           CROARING_TRY_CATCH(roaring::api::roaring64_bitmap_remove(ctx->bitmaps_->insert_bitmap_, vid));
           CROARING_TRY_CATCH(roaring::api::roaring64_bitmap_add(ctx->bitmaps_->delete_bitmap_, vid));
-          delete_cnt++;
         } else {
           ret = OB_ERR_UNEXPECTED;
         }
@@ -3353,6 +3347,32 @@ int ObPluginVectorIndexAdaptor::get_extra_info_by_ids(const int64_t *vids, int64
   return ret;
 }
 
+static int filter_vector_results_by_distance(ObIAllocator *allocator, float distance_threshold,
+                                             const int64_t *&vids, const float *&distances, int64_t &result_count)
+{
+  int ret = OB_SUCCESS;
+  int64_t *tmp_vids = nullptr;
+  float *tmp_distances = nullptr;
+  if (OB_ISNULL(tmp_vids = static_cast<int64_t*>(allocator->alloc(result_count * sizeof(int64_t))))) {
+    ret = OB_ALLOCATE_MEMORY_FAILED;
+  } else if (OB_ISNULL(tmp_distances = static_cast<float*>(allocator->alloc(result_count * sizeof(float))))) {
+    ret = OB_ALLOCATE_MEMORY_FAILED;
+  } else {
+    int64_t tmp_cnt = 0;
+    for (int64 i = 0; i < result_count; i++) {
+      if (distances[i] <= distance_threshold) {
+        tmp_vids[tmp_cnt] = vids[i];
+        tmp_distances[tmp_cnt] = distances[i];
+        tmp_cnt++;
+      }
+    }
+    distances = tmp_distances;
+    vids = tmp_vids;
+    result_count = tmp_cnt;
+  }
+  return ret;
+}
+
 int ObPluginVectorIndexAdaptor::vsag_query_vids(ObVectorQueryAdaptorResultContext *ctx,
                                                 ObVectorQueryConditions *query_cond,
                                                 int64_t dim, float *query_vector,
@@ -3493,25 +3513,8 @@ int ObPluginVectorIndexAdaptor::vsag_query_vids(ObVectorQueryAdaptorResultContex
                                          query_cond->extra_column_count_ > 0,
                                          query_cond->distance_threshold_))) {
       } else if (!is_sparse_vector_index_type() && query_cond->distance_threshold_ != FLT_MAX && delta_res_cnt > 0) {
-        int64_t *tmp_vids = nullptr;
-        float *tmp_distances = nullptr;
-        if (OB_ISNULL(tmp_vids = static_cast<int64_t*>(ctx->tmp_allocator_->alloc(delta_res_cnt * sizeof(int64_t))))) {
-          ret = OB_ALLOCATE_MEMORY_FAILED;
-        } else if (OB_ISNULL(tmp_distances = static_cast<float*>(ctx->tmp_allocator_->alloc(delta_res_cnt * sizeof(float))))) {
-          ret = OB_ALLOCATE_MEMORY_FAILED;
-        } else {
-          int64_t tmp_cnt = 0;
-          for (int64 i = 0; i < delta_res_cnt; i++) {
-            if (delta_distances[i] <= query_cond->distance_threshold_) {
-              tmp_vids[tmp_cnt] = delta_vids[i];
-              tmp_distances[tmp_cnt] = delta_distances[i];
-              tmp_cnt++;
-            }
-          }
-          delta_distances = tmp_distances;
-          delta_vids = tmp_vids;
-          delta_res_cnt = tmp_cnt;
-        }
+        ret = filter_vector_results_by_distance(ctx->tmp_allocator_, query_cond->distance_threshold_,
+            delta_vids, delta_distances, delta_res_cnt);
       }
     } else if (is_incr_search_with_iter_ctx && is_mem_data_init_atomic(VIRT_INC)) {
       if (OB_FAIL(obvectorutil::knn_search(get_incr_index(),
@@ -3532,25 +3535,8 @@ int ObPluginVectorIndexAdaptor::vsag_query_vids(ObVectorQueryAdaptorResultContex
                                            ctx->incr_iter_ctx_,
                                            query_cond->is_last_search_))) {
       } else if (query_cond->distance_threshold_ != FLT_MAX && delta_res_cnt > 0) {
-        int64_t *tmp_vids = nullptr;
-        float *tmp_distances = nullptr;
-        if (OB_ISNULL(tmp_vids = static_cast<int64_t*>(ctx->tmp_allocator_->alloc(delta_res_cnt * sizeof(int64_t))))) {
-          ret = OB_ALLOCATE_MEMORY_FAILED;
-        } else if (OB_ISNULL(tmp_distances = static_cast<float*>(ctx->tmp_allocator_->alloc(delta_res_cnt * sizeof(float))))) {
-          ret = OB_ALLOCATE_MEMORY_FAILED;
-        } else {
-          int64_t tmp_cnt = 0;
-          for (int64 i = 0; i < delta_res_cnt; i++) {
-            if (delta_distances[i] <= query_cond->distance_threshold_) {
-              tmp_vids[tmp_cnt] = delta_vids[i];
-              tmp_distances[tmp_cnt] = delta_distances[i];
-              tmp_cnt++;
-            }
-          }
-          delta_distances = tmp_distances;
-          delta_vids = tmp_vids;
-          delta_res_cnt = tmp_cnt;
-        }
+        ret = filter_vector_results_by_distance(ctx->tmp_allocator_, query_cond->distance_threshold_,
+            delta_vids, delta_distances, delta_res_cnt);
       }
     }
   }
@@ -3601,25 +3587,8 @@ int ObPluginVectorIndexAdaptor::vsag_query_vids(ObVectorQueryAdaptorResultContex
                                          query_cond->extra_column_count_ > 0,
                                          query_cond->distance_threshold_))) {
       } else if (!is_sparse_vector_index_type() && query_cond->distance_threshold_ != FLT_MAX && snap_res_cnt > 0) {
-        int64_t *tmp_vids = nullptr;
-        float *tmp_distances = nullptr;
-        if (OB_ISNULL(tmp_vids = static_cast<int64_t*>(ctx->tmp_allocator_->alloc(snap_res_cnt * sizeof(int64_t))))) {
-          ret = OB_ALLOCATE_MEMORY_FAILED;
-        } else if (OB_ISNULL(tmp_distances = static_cast<float*>(ctx->tmp_allocator_->alloc(snap_res_cnt * sizeof(float))))) {
-          ret = OB_ALLOCATE_MEMORY_FAILED;
-        } else {
-          int64_t tmp_cnt = 0;
-          for (int64 i = 0; i < snap_res_cnt; i++) {
-            if (snap_distances[i] <= query_cond->distance_threshold_) {
-              tmp_vids[tmp_cnt] = snap_vids[i];
-              tmp_distances[tmp_cnt] = snap_distances[i];
-              tmp_cnt++;
-            }
-          }
-          snap_distances = tmp_distances;
-          snap_vids = tmp_vids;
-          snap_res_cnt = tmp_cnt;
-        }
+        ret = filter_vector_results_by_distance(ctx->tmp_allocator_, query_cond->distance_threshold_,
+            snap_vids, snap_distances, snap_res_cnt);
       }
     } else if (is_snap_search_with_iter_ctx && is_mem_data_init_atomic(VIRT_SNAP)) {
       if (OB_FAIL(obvectorutil::knn_search(get_snap_index(),
@@ -3640,25 +3609,8 @@ int ObPluginVectorIndexAdaptor::vsag_query_vids(ObVectorQueryAdaptorResultContex
                                          ctx->snap_iter_ctx_,
                                          query_cond->is_last_search_))) {
       } else if (query_cond->distance_threshold_ != FLT_MAX && snap_res_cnt > 0) {
-        int64_t *tmp_vids = nullptr;
-        float *tmp_distances = nullptr;
-        if (OB_ISNULL(tmp_vids = static_cast<int64_t*>(ctx->tmp_allocator_->alloc(snap_res_cnt * sizeof(int64_t))))) {
-          ret = OB_ALLOCATE_MEMORY_FAILED;
-        } else if (OB_ISNULL(tmp_distances = static_cast<float*>(ctx->tmp_allocator_->alloc(snap_res_cnt * sizeof(float))))) {
-          ret = OB_ALLOCATE_MEMORY_FAILED;
-        } else {
-          int64_t tmp_cnt = 0;
-          for (int64 i = 0; i < snap_res_cnt; i++) {
-            if (snap_distances[i] <= query_cond->distance_threshold_) {
-              tmp_vids[tmp_cnt] = snap_vids[i];
-              tmp_distances[tmp_cnt] = snap_distances[i];
-              tmp_cnt++;
-            }
-          }
-          snap_distances = tmp_distances;
-          snap_vids = tmp_vids;
-          snap_res_cnt = tmp_cnt;
-        }
+        ret = filter_vector_results_by_distance(ctx->tmp_allocator_, query_cond->distance_threshold_,
+            snap_vids, snap_distances, snap_res_cnt);
       }
     }
   }
@@ -3825,25 +3777,8 @@ int ObPluginVectorIndexAdaptor::query_next_result(ObVectorQueryAdaptorResultCont
                                              ctx->incr_iter_ctx_,
                                              query_cond->is_last_search_))) {
         } else if (query_cond->distance_threshold_ != FLT_MAX && delta_res_cnt > 0) {
-          int64_t *tmp_vids = nullptr;
-          float *tmp_distances = nullptr;
-          if (OB_ISNULL(tmp_vids = static_cast<int64_t*>(ctx->tmp_allocator_->alloc(delta_res_cnt * sizeof(int64_t))))) {
-            ret = OB_ALLOCATE_MEMORY_FAILED;
-          } else if (OB_ISNULL(tmp_distances = static_cast<float*>(ctx->tmp_allocator_->alloc(delta_res_cnt * sizeof(float))))) {
-            ret = OB_ALLOCATE_MEMORY_FAILED;
-          } else {
-            int64_t tmp_cnt = 0;
-            for (int64 i = 0; i < delta_res_cnt; i++) {
-              if (delta_distances[i] <= query_cond->distance_threshold_) {
-                tmp_vids[tmp_cnt] = delta_vids[i];
-                tmp_distances[tmp_cnt] = delta_distances[i];
-                tmp_cnt++;
-              }
-            }
-            delta_distances = tmp_distances;
-            delta_vids = tmp_vids;
-            delta_res_cnt = tmp_cnt;
-          }
+          ret = filter_vector_results_by_distance(ctx->tmp_allocator_, query_cond->distance_threshold_,
+              delta_vids, delta_distances, delta_res_cnt);
         }
       }
     }
@@ -3875,25 +3810,8 @@ int ObPluginVectorIndexAdaptor::query_next_result(ObVectorQueryAdaptorResultCont
                                              ctx->snap_iter_ctx_,
                                              query_cond->is_last_search_))) {
         } else if (query_cond->distance_threshold_ != FLT_MAX && snap_res_cnt > 0) {
-          int64_t *tmp_vids = nullptr;
-          float *tmp_distances = nullptr;
-          if (OB_ISNULL(tmp_vids = static_cast<int64_t*>(ctx->tmp_allocator_->alloc(snap_res_cnt * sizeof(int64_t))))) {
-            ret = OB_ALLOCATE_MEMORY_FAILED;
-          } else if (OB_ISNULL(tmp_distances = static_cast<float*>(ctx->tmp_allocator_->alloc(snap_res_cnt * sizeof(float))))) {
-            ret = OB_ALLOCATE_MEMORY_FAILED;
-          } else {
-            int64_t tmp_cnt = 0;
-            for (int64 i = 0; i < snap_res_cnt; i++) {
-              if (snap_distances[i] <= query_cond->distance_threshold_) {
-                tmp_vids[tmp_cnt] = snap_vids[i];
-                tmp_distances[tmp_cnt] = snap_distances[i];
-                tmp_cnt++;
-              }
-            }
-            snap_distances = tmp_distances;
-            snap_vids = tmp_vids;
-            snap_res_cnt = tmp_cnt;
-          }
+          ret = filter_vector_results_by_distance(ctx->tmp_allocator_, query_cond->distance_threshold_,
+              snap_vids, snap_distances, snap_res_cnt);
         }
       }
     }
@@ -4362,8 +4280,7 @@ int ObPluginVectorIndexAdaptor::merge_parital_index_adapter(ObPluginVectorIndexA
 
 void ObPluginVectorIndexAdaptor::inc_ref()
 {
-  int64_t ref_count = ATOMIC_AAF(&ref_cnt_, 1);
-  // LOG_INFO("inc ref count", K(ref_count), KP(this), KPC(this), K(lbt())); // remove later
+  ATOMIC_INC(&ref_cnt_);
 }
 
 bool ObPluginVectorIndexAdaptor::dec_ref_and_check_release()

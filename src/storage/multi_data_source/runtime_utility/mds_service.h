@@ -65,7 +65,6 @@ public:
   static void server_module_wait(ObMdsService *&mds_service);
   void destroy() { this->~ObMdsService(); }
   static int for_each_ls(const ObFunction<int(ObLS &)> &op);
-  static int for_each_tablet_in_ls(ObLS &ls, const ObFunction<int(ObTablet &)> &op);
   static int for_each_mds_table_in_ls(ObLS &ls, const ObFunction<int(ObTablet &)> &op);
   share::ObBufferCtxAllocator &get_buffer_ctx_allocator() { return buffer_ctx_allocator_; }
   TO_STRING_KV(KP(this), K_(is_inited))

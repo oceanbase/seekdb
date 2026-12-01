@@ -24,7 +24,6 @@
 #include "storage/ddl/ob_ddl_independent_dag.h"  // ObDDLIndependentDag complete type
 #include "share/ob_rpc_struct.h"
 #include "share/ob_ddl_checksum.h"
-#include "share/ob_ddl_sim_point.h"
 #include "common/object/ob_object.h"
 #include "share/tablet/ob_tablet_table_operator.h"
 #include "share/storage/ob_tablet_local_checksum_table_storage.h"
@@ -443,7 +442,6 @@ int oceanbase::storage::ObDDLStorageUtil::get_task_ranges(
 {
   int ret = OB_SUCCESS;
   ObFreezeInfo frozen_status;
-  const bool allow_not_ready = false;
   ObLS *ls = nullptr;
   ObLSService *ls_service =
       ::oceanbase::share::server_service<::oceanbase::storage::ObLSService>();
@@ -456,7 +454,6 @@ int oceanbase::storage::ObDDLStorageUtil::get_task_ranges(
   } else if (OB_FAIL(ls_service->get_ls(ls))) {
   } else if (OB_ISNULL(tablet_service = ls->get_tablet_svr())) {
     ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(DDL_SIM(task_id, COMPLEMENT_DATA_TASK_SPLIT_RANGE_FAILED))) {
   } else {
     int64_t total_size = 0;
     int64_t expected_task_count = 0;
@@ -838,69 +835,6 @@ int ObDDLStorageUtil::extract_index_key(const ObTableSchema &index_schema,
   return ret;
 }
 
-// file-local helper needed by handle_lob_column(this helper has copies in several DDL .cpp files)
-static int new_discrete_vector(VecValueTypeClass value_tc,
-                               const int64_t max_batch_size,
-                               ObIAllocator &allocator,
-                               ObDiscreteBase *&result_vec)
-{
-  int ret = OB_SUCCESS;
-  result_vec = nullptr;
-  ObIVector *vector = nullptr;
-  switch (value_tc) {
-#define DISCRETE_VECTOR_INIT_SWITCH(value_tc)                           \
-  case value_tc: {                                                      \
-    using VecType = RTVectorType<VEC_DISCRETE, value_tc>;               \
-    static_assert(sizeof(VecType) <= ObIVector::MAX_VECTOR_STRUCT_SIZE, \
-                  "vector size exceeds MAX_VECTOR_STRUCT_SIZE");        \
-    vector = OB_NEWx(VecType, &allocator, nullptr, nullptr, nullptr);   \
-    break;                                                              \
-  }
-    DISCRETE_VECTOR_INIT_SWITCH(VEC_TC_NUMBER);
-    DISCRETE_VECTOR_INIT_SWITCH(VEC_TC_EXTEND);
-    DISCRETE_VECTOR_INIT_SWITCH(VEC_TC_STRING);
-    DISCRETE_VECTOR_INIT_SWITCH(VEC_TC_ENUM_SET_INNER);
-    DISCRETE_VECTOR_INIT_SWITCH(VEC_TC_RAW);
-    DISCRETE_VECTOR_INIT_SWITCH(VEC_TC_ROWID);
-    DISCRETE_VECTOR_INIT_SWITCH(VEC_TC_LOB);
-    DISCRETE_VECTOR_INIT_SWITCH(VEC_TC_JSON);
-    DISCRETE_VECTOR_INIT_SWITCH(VEC_TC_GEO);
-    DISCRETE_VECTOR_INIT_SWITCH(VEC_TC_UDT);
-    DISCRETE_VECTOR_INIT_SWITCH(VEC_TC_COLLECTION);
-#undef DISCRETE_VECTOR_INIT_SWITCH
-    default:
-      ret = OB_ERR_UNEXPECTED;
-      break;
-  }
-  if (OB_FAIL(ret)) {
-  } else if (OB_ISNULL(vector)) {
-    ret = OB_ALLOCATE_MEMORY_FAILED;
-  } else {
-    ObDiscreteBase *discrete_vec = static_cast<ObDiscreteBase *>(vector);
-    const int64_t nulls_size = ObBitVector::memory_size(max_batch_size);
-    const int64_t lens_size = sizeof(int32_t) * max_batch_size;
-    const int64_t ptrs_size = sizeof(char *) * max_batch_size;
-    ObBitVector *nulls = nullptr;
-    int32_t *lens = nullptr;
-    char **ptrs = nullptr;
-    if (OB_ISNULL(nulls = to_bit_vector(allocator.alloc(nulls_size)))) {
-      ret = OB_ALLOCATE_MEMORY_FAILED;
-    } else if (OB_ISNULL(lens = static_cast<int32_t *>(allocator.alloc(lens_size)))) {
-      ret = OB_ALLOCATE_MEMORY_FAILED;
-    } else if (OB_ISNULL(ptrs = static_cast<char **>(allocator.alloc(ptrs_size)))) {
-      ret = OB_ALLOCATE_MEMORY_FAILED;
-    } else {
-      nulls->reset(max_batch_size);
-      discrete_vec->set_nulls(nulls);
-      discrete_vec->set_lens(lens);
-      discrete_vec->set_ptrs(ptrs);
-      result_vec = discrete_vec;
-    }
-  }
-  return ret;
-}
-
-
 int ObDDLStorageUtil::check_null_and_length(
     const bool is_index_table,
     const bool has_lob_rowkey,
@@ -1101,7 +1035,7 @@ int ObDDLStorageUtil::handle_lob_column(
         VecValueTypeClass value_tc = get_vec_value_tc(col_type.get_type(),
                                                       col_type.get_scale(),
                                                       PRECISION_UNKNOWN_YET);
-        if (OB_FAIL(new_discrete_vector(value_tc, selector.get_max(), allocator, discrete_vec))) {
+        if (OB_FAIL(data_plane::ObDatumReshape::new_discrete_vector(value_tc, selector.get_max(), allocator, discrete_vec))) {
         } else {
           ptrs = discrete_vec->get_ptrs();
           lens = discrete_vec->get_lens();
@@ -1192,7 +1126,7 @@ int ObDDLStorageUtil::handle_lob_column(
           VecValueTypeClass value_tc = get_vec_value_tc(col_type.get_type(),
                                                         col_type.get_scale(),
                                                         PRECISION_UNKNOWN_YET);
-          if (OB_FAIL(new_discrete_vector(value_tc, selector.get_max(), allocator, discrete_vec))) {
+          if (OB_FAIL(data_plane::ObDatumReshape::new_discrete_vector(value_tc, selector.get_max(), allocator, discrete_vec))) {
           } else {
             ptrs = discrete_vec->get_ptrs();
             lens = discrete_vec->get_lens();
