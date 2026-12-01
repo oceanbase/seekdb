@@ -1084,34 +1084,17 @@ inline void set_member_allocator(T &dest, common::ObIAllocator *alloc)
 }
 
 template <typename T>
-inline int construct_assign_with_assign(T &dest, const T &src, TrueType /*copy_constructible*/)
+inline int construct_assign_wrap(T &dest, const T &src, TrueType /*has_assign*/)
 {
   int ret = OB_SUCCESS;
-  // Copy-construct first so allocator / construction state matches the old
-  // copy-ctor path, then assign() once more for a fallible status.
-  new(&dest) T(src);
-  if (OB_FAIL(dest.assign(src))) {
-    dest.~T();
-  }
-  return ret;
-}
-
-template <typename T>
-inline int construct_assign_with_assign(T &dest, const T &src, FalseType /*not copy_constructible*/)
-{
-  int ret = OB_SUCCESS;
+  // Always default-construct then assign(). Do not copy-construct here:
+  // DISALLOW_COPY_AND_ASSIGN often leaves a declared-but-undefined copy ctor,
+  // and is_copy_constructible can still be true for those types.
   new(&dest) T();
   if (OB_FAIL(dest.assign(src))) {
     dest.~T();
   }
   return ret;
-}
-
-template <typename T>
-inline int construct_assign_wrap(T &dest, const T &src, TrueType /*has_assign*/)
-{
-  return construct_assign_with_assign(
-      dest, src, BoolType<std::is_copy_constructible<T>::value>());
 }
 
 template <typename T>
@@ -1132,10 +1115,7 @@ inline int copy_assign(T &dest, const T &src)
 }
 
 // This function is used for copy construction
-// -If T has assign() and is copy-constructible, call new(&dest) T(src) then
-//   dest.assign(src) so construction state is preserved and errors are returned;
-// -If T has assign() but is not copy-constructible, call new(&dest) T() and
-//   dest.assign(src);
+// -If T has assign(), call new(&dest) T() then dest.assign(src);
 // -Otherwise, call new(&dest) T(src) and return OB_SUCCESS.
 template <typename T>
 inline int construct_assign(T &dest, const T &src)
