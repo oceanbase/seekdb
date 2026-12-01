@@ -37,7 +37,7 @@ pub use parameters::{
     BoundParameter, ParameterFacts, ParameterLookup, ParameterType, ProjectionTemplate,
 };
 use predicate::Conditions;
-pub use predicate::{Comparison, Predicate};
+pub use predicate::{Comparison, LogicalOperator, Predicate};
 use scalar::OperandInput;
 use sources::{BoundFrom, SourceInput};
 pub use sources::{Source, SourceId, Sources};
@@ -49,6 +49,7 @@ pub struct QueryContext<'a> {
     pub min_integer_precision: i16,
     pub no_unsigned_subtraction: bool,
     pub div_precision_increment: i16,
+    pub inlist_rewrite_threshold: usize,
     pub parameterization: Option<&'a ParameterEffects>,
     pub default_database: &'a [u8],
     pub case_sensitive_table_names: bool,
@@ -62,6 +63,7 @@ impl Default for QueryContext<'_> {
             min_integer_precision: 0,
             no_unsigned_subtraction: false,
             div_precision_increment: 4,
+            inlist_rewrite_threshold: usize::MAX,
             parameterization: None,
             default_database: &[],
             case_sensitive_table_names: false,
@@ -128,6 +130,7 @@ pub struct OutputColumn<'sql> {
 #[derive(Clone)]
 pub enum Expression {
     Null,
+    Boolean(bool),
     Parameter(BoundParameter),
     Column(ValueRef),
     SignedInteger {
@@ -141,6 +144,8 @@ pub enum Expression {
         precision: i16,
     },
     Arithmetic(Box<Arithmetic>),
+    Predicate(Box<Predicate>),
+    Row(Vec<Expression>),
 }
 
 #[derive(Clone, Copy)]

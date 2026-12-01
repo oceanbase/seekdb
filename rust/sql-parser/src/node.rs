@@ -240,6 +240,37 @@ impl Node {
         })
     }
 
+    pub fn logical_negation(&self) -> Option<&Self> {
+        let node = self.unparenthesized();
+        (node.kind == Kind::Unary && node.unary_operator() == ffi::UnaryOperator::LogicalNot)
+            .then(|| crate::expression::unary_operand(node))
+    }
+
+    pub fn between_expression(&self) -> Option<(&Self, &Self, &Self, bool)> {
+        let node = self.unparenthesized();
+        (node.kind == Kind::Between).then(|| (
+            crate::expression::predicate_subject(node),
+            crate::expression::between_lower(node),
+            crate::expression::between_upper(node),
+            crate::expression::predicate_negated(node),
+        ))
+    }
+
+    pub fn membership_list(&self) -> Option<(&Self, &[Self], bool)> {
+        let node = self.unparenthesized();
+        (node.kind == Kind::In && crate::expression::membership_source(node) == ffi::MembershipSource::Expressions)
+            .then(|| (
+                crate::expression::predicate_subject(node),
+                crate::expression::membership_expressions(node),
+                crate::expression::predicate_negated(node),
+            ))
+    }
+
+    pub fn row_expression(&self) -> Option<&[Self]> {
+        let node = self.unparenthesized();
+        matches!(node.kind, Kind::ExprList | Kind::ValueVector).then(|| crate::query::row_elements(node))
+    }
+
     pub fn wildcard_path(&self) -> Option<&[Self]> {
         match self.kind {
             Kind::Star => Some(&[]),

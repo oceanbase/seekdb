@@ -17,9 +17,9 @@ use crate::{
     bind_statement as bind_native_statement,
     catalog::{CatalogSnapshot, Column, ColumnType, RelationLookup, Table, TableName},
     integral_literal_precision, ArithmeticOperator, AssignmentValue, BindError, BoundParameter,
-    BoundStatement, ColumnRef, ColumnScope, Comparison, Expression, ParameterFacts,
-    ParameterLookup, ParameterType, Predicate, ProjectionTemplate, QueryContext, Source,
-    StatementContext, ValueRef,
+    BoundStatement, ColumnRef, ColumnScope, Comparison, Expression, LogicalOperator,
+    ParameterFacts, ParameterLookup, ParameterType, Predicate, ProjectionTemplate, QueryContext,
+    Source, StatementContext, ValueRef,
 };
 
 #[cxx::bridge(namespace = "oceanbase::sql::binding")]
@@ -33,7 +33,8 @@ mod ffi {
         Coalesced,
         PrepareParameter,
         Parameter,
-        Arithmetic,
+        Operation,
+        Boolean,
     }
 
     enum BindStatus {
@@ -78,16 +79,13 @@ mod ffi {
         Full,
     }
 
-    enum ArithmeticKind {
+    enum OperationKind {
         Add,
         Subtract,
         Multiply,
         Divide,
         IntegerDivide,
         Modulo,
-    }
-
-    enum PredicateKind {
         IsNull,
         IsNotNull,
         Equal,
@@ -97,6 +95,16 @@ mod ffi {
         LessEqual,
         Greater,
         GreaterEqual,
+        And,
+        Or,
+        Xor,
+        Not,
+        Between,
+        NotBetween,
+        In,
+        NotIn,
+        Truth,
+        Row,
     }
 
     enum CatalogScalar {
@@ -212,13 +220,14 @@ mod ffi {
         diagnostic: Diagnostic,
         filter_diagnostic: Diagnostic,
         assignments: Vec<AssignmentBinding>,
-        arithmetic: Vec<ArithmeticBinding>,
+        operations: Vec<OperationBinding>,
+        operands: Vec<ExpressionBinding>,
         relations: Vec<TableBinding>,
         projection: Vec<Projection>,
         projection_templates: Vec<ProjectionTemplateBinding>,
         write_columns: Vec<u64>,
         explicit_write_columns: bool,
-        filter: Vec<PredicateBinding>,
+        filter: Vec<OperationBinding>,
         sources: Vec<SourceBinding>,
         from: Vec<usize>,
     }
@@ -235,7 +244,7 @@ mod ffi {
         table: usize,
         left: usize,
         right: usize,
-        conditions: Vec<PredicateBinding>,
+        conditions: Vec<OperationBinding>,
         keys: Vec<JoinKeyBinding>,
     }
 
@@ -247,6 +256,7 @@ mod ffi {
         right: ExpressionBinding,
     }
 
+    #[derive(Clone, Copy)]
     struct ExpressionBinding {
         kind: ExpressionKind,
         relation: usize,
@@ -255,16 +265,12 @@ mod ffi {
         precision: i16,
     }
 
-    struct ArithmeticBinding {
-        kind: ArithmeticKind,
+    struct OperationBinding {
+        kind: OperationKind,
         left: ExpressionBinding,
         right: ExpressionBinding,
-    }
-
-    struct PredicateBinding {
-        kind: PredicateKind,
-        left: ExpressionBinding,
-        right: ExpressionBinding,
+        first_operand: usize,
+        operand_count: usize,
     }
 
     struct Projection {
@@ -281,6 +287,7 @@ mod ffi {
         min_integer_precision: i16,
         no_unsigned_subtraction: bool,
         div_precision_increment: i16,
+        inlist_rewrite_threshold: usize,
         case_sensitive_table_names: bool,
         lowercase_table_names: bool,
         safe_updates: bool,
@@ -519,6 +526,7 @@ unsafe fn bind_statement(
             min_integer_precision: modes.min_integer_precision,
             no_unsigned_subtraction: modes.no_unsigned_subtraction,
             div_precision_increment: modes.div_precision_increment,
+            inlist_rewrite_threshold: modes.inlist_rewrite_threshold,
             // SAFETY: The caller borrows the parser effects for this binding request.
             parameterization: unsafe { effects.as_ref() },
             default_database,
@@ -531,7 +539,8 @@ unsafe fn bind_statement(
         diagnostic: empty_diagnostic(BindStatus::Unsupported),
         filter_diagnostic: empty_diagnostic(BindStatus::Unsupported),
         assignments: Vec::new(),
-        arithmetic: Vec::new(),
+        operations: Vec::new(),
+        operands: Vec::new(),
         relations: Vec::new(),
         projection: Vec::new(),
         projection_templates: Vec::new(),
@@ -550,6 +559,7 @@ unsafe fn bind_statement(
             return result;
         }
     };
+    let mut expressions = EncodedExpressions::default();
     let (relations, projection, filter) = match statement {
         BoundStatement::Query(query) => {
             result.from = query.sources.roots.into_iter().map(|id| id.0).collect();
@@ -588,7 +598,7 @@ unsafe fn bind_statement(
                         right: right.0,
                         conditions: conditions
                             .into_iter()
-                            .map(|predicate| lower_predicate(predicate, &mut result.arithmetic))
+                            .map(|predicate| expressions.predicate(predicate))
                             .collect(),
                         keys: keys
                             .into_iter()
@@ -597,26 +607,16 @@ unsafe fn bind_statement(
                                     name: key.name,
                                     coalesced: false,
                                     index: 0,
-                                    left: expression_binding(
-                                        Expression::Null,
-                                        &mut result.arithmetic,
-                                    ),
-                                    right: expression_binding(
-                                        Expression::Null,
-                                        &mut result.arithmetic,
-                                    ),
+                                    left: expressions.expression(Expression::Null),
+                                    right: expressions.expression(Expression::Null),
                                 };
                                 if let Some(merged) = key.coalesced {
                                     binding.coalesced = true;
                                     binding.index = merged.index;
-                                    binding.left = expression_binding(
-                                        Expression::Column(merged.left),
-                                        &mut result.arithmetic,
-                                    );
-                                    binding.right = expression_binding(
-                                        Expression::Column(merged.right),
-                                        &mut result.arithmetic,
-                                    );
+                                    binding.left =
+                                        expressions.expression(Expression::Column(merged.left));
+                                    binding.right =
+                                        expressions.expression(Expression::Column(merged.right));
                                 }
                                 binding
                             })
@@ -633,18 +633,14 @@ unsafe fn bind_statement(
                 .into_iter()
                 .map(|assignment| ffi::AssignmentBinding {
                     rejects_generated_write: assignment.rejects_generated_write(),
-                    target: expression_binding(
-                        Expression::Column(ValueRef::Column(assignment.target)),
-                        &mut result.arithmetic,
-                    ),
+                    target: expressions
+                        .expression(Expression::Column(ValueRef::Column(assignment.target))),
                     value: match assignment.value {
                         AssignmentValue::Default => ffi::ExpressionBinding {
                             kind: ffi::ExpressionKind::Default,
-                            ..expression_binding(Expression::Null, &mut result.arithmetic)
+                            ..expressions.expression(Expression::Null)
                         },
-                        AssignmentValue::Scalar(expression) => {
-                            expression_binding(expression, &mut result.arithmetic)
-                        }
+                        AssignmentValue::Scalar(expression) => expressions.expression(expression),
                     },
                 })
                 .collect();
@@ -669,7 +665,7 @@ unsafe fn bind_statement(
     };
     result.filter = filter
         .into_iter()
-        .map(|predicate| lower_predicate(predicate, &mut result.arithmetic))
+        .map(|predicate| expressions.predicate(predicate))
         .collect();
     result.relations = relations
         .into_iter()
@@ -702,7 +698,7 @@ unsafe fn bind_statement(
                 0
             };
             ffi::Projection {
-                expression: expression_binding(column.expression, &mut result.arithmetic),
+                expression: expressions.expression(column.expression),
                 source_name: column.source_name.into_owned(),
                 display_name: column.display_name.into_owned(),
                 from_star: column.from_star,
@@ -711,6 +707,8 @@ unsafe fn bind_statement(
             }
         })
         .collect();
+    result.operations = expressions.operations;
+    result.operands = expressions.operands;
     result.diagnostic.status = BindStatus::Bound;
     result
 }
@@ -726,101 +724,184 @@ impl From<ColumnScope> for ffi::ColumnScope {
     }
 }
 
-fn expression_binding(
-    expression: Expression,
-    operations: &mut Vec<ffi::ArithmeticBinding>,
-) -> ffi::ExpressionBinding {
-    use ffi::ExpressionKind;
-    let (kind, relation, integer, length, precision) = match expression {
-        Expression::Null => (ExpressionKind::Null, 0, 0, 0, 0),
-        Expression::Parameter(BoundParameter::Prepare { index }) => {
-            (ExpressionKind::PrepareParameter, 0, index as u64, 0, 0)
-        }
-        Expression::Parameter(BoundParameter::Value { index, .. }) => {
-            (ExpressionKind::Parameter, 0, index as u64, 0, 0)
-        }
-        Expression::Column(ValueRef::Column(ColumnRef {
-            relation, id, ty, ..
-        })) => (ExpressionKind::Column, relation.0, id, 0, ty.precision),
-        Expression::Column(ValueRef::Coalesced { index, ty }) => {
-            (ExpressionKind::Coalesced, index, 0, 0, ty.precision)
-        }
-        Expression::SignedInteger {
-            value,
+#[derive(Default)]
+struct EncodedExpressions {
+    operations: Vec<ffi::OperationBinding>,
+    operands: Vec<ffi::ExpressionBinding>,
+}
+
+impl EncodedExpressions {
+    fn expression(&mut self, expression: Expression) -> ffi::ExpressionBinding {
+        use ffi::ExpressionKind;
+        let (kind, relation, integer, length, precision) = match expression {
+            Expression::Boolean(value) => (ExpressionKind::Boolean, 0, u64::from(value), 1, 1),
+            Expression::Null => (ExpressionKind::Null, 0, 0, 0, 0),
+            Expression::Parameter(BoundParameter::Prepare { index }) => {
+                (ExpressionKind::PrepareParameter, 0, index as u64, 0, 0)
+            }
+            Expression::Parameter(BoundParameter::Value { index, .. }) => {
+                (ExpressionKind::Parameter, 0, index as u64, 0, 0)
+            }
+            Expression::Column(ValueRef::Column(ColumnRef {
+                relation, id, ty, ..
+            })) => (ExpressionKind::Column, relation.0, id, 0, ty.precision),
+            Expression::Column(ValueRef::Coalesced { index, ty }) => {
+                (ExpressionKind::Coalesced, index, 0, 0, ty.precision)
+            }
+            Expression::SignedInteger {
+                value,
+                length,
+                precision,
+            } => (
+                ExpressionKind::SignedInteger,
+                0,
+                value as u64,
+                length,
+                precision,
+            ),
+            Expression::UnsignedInteger {
+                value,
+                length,
+                precision,
+            } => (ExpressionKind::UnsignedInteger, 0, value, length, precision),
+            Expression::Arithmetic(operation) => {
+                let kind = match operation.operator {
+                    ArithmeticOperator::Add => ffi::OperationKind::Add,
+                    ArithmeticOperator::Subtract => ffi::OperationKind::Subtract,
+                    ArithmeticOperator::Multiply => ffi::OperationKind::Multiply,
+                    ArithmeticOperator::Divide => ffi::OperationKind::Divide,
+                    ArithmeticOperator::IntegerDivide => ffi::OperationKind::IntegerDivide,
+                    ArithmeticOperator::Modulo => ffi::OperationKind::Modulo,
+                };
+                let binding = self.operation(kind, operation.left, operation.right, Vec::new());
+                return self.push_operation(binding);
+            }
+            Expression::Predicate(predicate) => {
+                let binding = self.predicate(*predicate);
+                return self.push_operation(binding);
+            }
+            Expression::Row(items) => {
+                let binding = self.operation(
+                    ffi::OperationKind::Row,
+                    Expression::Null,
+                    Expression::Null,
+                    items,
+                );
+                return self.push_operation(binding);
+            }
+        };
+        ffi::ExpressionBinding {
+            kind,
+            relation,
+            integer,
             length,
             precision,
-        } => (
-            ExpressionKind::SignedInteger,
-            0,
-            value as u64,
-            length,
-            precision,
-        ),
-        Expression::UnsignedInteger {
-            value,
-            length,
-            precision,
-        } => (ExpressionKind::UnsignedInteger, 0, value, length, precision),
-        Expression::Arithmetic(operation) => {
-            let left = expression_binding(operation.left, operations);
-            let right = expression_binding(operation.right, operations);
-            let index = operations.len();
-            operations.push(ffi::ArithmeticBinding {
-                kind: match operation.operator {
-                    ArithmeticOperator::Add => ffi::ArithmeticKind::Add,
-                    ArithmeticOperator::Subtract => ffi::ArithmeticKind::Subtract,
-                    ArithmeticOperator::Multiply => ffi::ArithmeticKind::Multiply,
-                    ArithmeticOperator::Divide => ffi::ArithmeticKind::Divide,
-                    ArithmeticOperator::IntegerDivide => ffi::ArithmeticKind::IntegerDivide,
-                    ArithmeticOperator::Modulo => ffi::ArithmeticKind::Modulo,
+        }
+    }
+
+    fn push_operation(&mut self, binding: ffi::OperationBinding) -> ffi::ExpressionBinding {
+        let reference = ffi::ExpressionBinding {
+            kind: ffi::ExpressionKind::Operation,
+            relation: self.operations.len(),
+            integer: 0,
+            length: 0,
+            precision: 0,
+        };
+        self.operations.push(binding);
+        reference
+    }
+
+    fn operation(
+        &mut self,
+        kind: ffi::OperationKind,
+        left: Expression,
+        right: Expression,
+        extra: Vec<Expression>,
+    ) -> ffi::OperationBinding {
+        let left = self.expression(left);
+        let right = self.expression(right);
+        let operand_count = extra.len();
+        let first_operand = self.operands.len();
+        if operand_count != 0 {
+            let placeholder = self.expression(Expression::Null);
+            self.operands
+                .resize(first_operand + operand_count, placeholder);
+            for (index, operand) in extra.into_iter().enumerate() {
+                let encoded = self.expression(operand);
+                self.operands[first_operand + index] = encoded;
+            }
+        }
+        ffi::OperationBinding {
+            kind,
+            left,
+            right,
+            first_operand,
+            operand_count,
+        }
+    }
+
+    fn predicate(&mut self, predicate: Predicate) -> ffi::OperationBinding {
+        use ffi::OperationKind as K;
+        use Expression::Null;
+        let (kind, left, right, extra) = match predicate {
+            Predicate::NullTest { operand, negated } => (
+                if negated { K::IsNotNull } else { K::IsNull },
+                operand,
+                Null,
+                Vec::new(),
+            ),
+            Predicate::Not(operand) => (K::Not, operand, Null, Vec::new()),
+            Predicate::Truth(operand) => (K::Truth, operand, Null, Vec::new()),
+            Predicate::Compare {
+                operator,
+                left,
+                right,
+            } => (
+                match operator {
+                    Comparison::Equal => K::Equal,
+                    Comparison::NullSafeEqual => K::NullSafeEqual,
+                    Comparison::NotEqual => K::NotEqual,
+                    Comparison::Less => K::Less,
+                    Comparison::LessEqual => K::LessEqual,
+                    Comparison::Greater => K::Greater,
+                    Comparison::GreaterEqual => K::GreaterEqual,
                 },
                 left,
                 right,
-            });
-            (ExpressionKind::Arithmetic, index, 0, 0, 0)
-        }
-    };
-
-    ffi::ExpressionBinding {
-        kind,
-        relation,
-        integer,
-        length,
-        precision,
-    }
-}
-
-fn lower_predicate(
-    predicate: Predicate,
-    operations: &mut Vec<ffi::ArithmeticBinding>,
-) -> ffi::PredicateBinding {
-    use ffi::PredicateKind;
-    match predicate {
-        Predicate::NullTest { operand, negated } => ffi::PredicateBinding {
-            kind: if negated {
-                PredicateKind::IsNotNull
-            } else {
-                PredicateKind::IsNull
-            },
-            left: expression_binding(operand, operations),
-            right: expression_binding(Expression::Null, operations),
-        },
-        Predicate::Compare {
-            operator,
-            left,
-            right,
-        } => ffi::PredicateBinding {
-            kind: match operator {
-                Comparison::Equal => PredicateKind::Equal,
-                Comparison::NullSafeEqual => PredicateKind::NullSafeEqual,
-                Comparison::NotEqual => PredicateKind::NotEqual,
-                Comparison::Less => PredicateKind::Less,
-                Comparison::LessEqual => PredicateKind::LessEqual,
-                Comparison::Greater => PredicateKind::Greater,
-                Comparison::GreaterEqual => PredicateKind::GreaterEqual,
-            },
-            left: expression_binding(left, operations),
-            right: expression_binding(right, operations),
-        },
+                Vec::new(),
+            ),
+            Predicate::Logical { operator, operands } => (
+                match operator {
+                    LogicalOperator::And => K::And,
+                    LogicalOperator::Or => K::Or,
+                    LogicalOperator::Xor => K::Xor,
+                },
+                Null,
+                Null,
+                operands,
+            ),
+            Predicate::Between {
+                subject,
+                lower,
+                upper,
+                negated,
+            } => (
+                if negated { K::NotBetween } else { K::Between },
+                subject,
+                lower,
+                vec![upper],
+            ),
+            Predicate::Membership {
+                subject,
+                values,
+                negated,
+            } => (
+                if negated { K::NotIn } else { K::In },
+                subject,
+                Null,
+                values,
+            ),
+        };
+        self.operation(kind, left, right, extra)
     }
 }

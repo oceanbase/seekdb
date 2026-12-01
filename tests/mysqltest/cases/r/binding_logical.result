@@ -1,0 +1,59 @@
+CREATE TABLE logical_rows (id INT PRIMARY KEY, amount BIGINT);
+INSERT INTO logical_rows VALUES (1, 10), (2, 20), (3, NULL);
+SET ob_enable_plan_cache = OFF;
+SELECT 1 OR NULL, 0 OR NULL, 1 AND NULL, 0 AND NULL, NOT NULL, 1 XOR NULL;
+1 OR NULL	0 OR NULL	1 AND NULL	0 AND NULL	NOT NULL	1 XOR NULL
+1	NULL	NULL	0	NULL	NULL
+SELECT id,(amount=10 OR amount=20) AS seen,NOT (amount=20) AS other FROM logical_rows;
+id	seen	other
+1	1	1
+2	1	0
+3	NULL	NULL
+SELECT id FROM logical_rows WHERE (id=1 OR amount IS NULL) AND NOT id=2;
+id
+1
+3
+SELECT id FROM logical_rows WHERE id BETWEEN 1 AND 3 AND amount NOT BETWEEN 11 AND 25;
+id
+1
+SELECT id FROM logical_rows WHERE id NOT IN (1,NULL);
+id
+SELECT id FROM logical_rows WHERE (id,amount) IN ((1,10),(2,3),(3,NULL));
+id
+1
+SELECT id FROM logical_rows WHERE (id,amount) IN ((2,20));
+id
+2
+SELECT id FROM logical_rows WHERE FALSE AND missing=1;
+ERROR 42S22: Unknown column 'missing' in 'where clause'
+SELECT id FROM logical_rows WHERE TRUE OR missing=1;
+ERROR 42S22: Unknown column 'missing' in 'where clause'
+SELECT l.id FROM logical_rows l JOIN logical_rows r ON l.id=r.id OR missing=1;
+ERROR 42S22: Unknown column 'missing' in 'on clause'
+SET ob_enable_plan_cache = ON;
+PREPARE logical_ps FROM 'SELECT id FROM logical_rows WHERE id IN (?, ?, ?) OR amount BETWEEN ? AND ?';
+SET @a=1,@b=NULL,@c=3,@low=17,@high=22;
+EXECUTE logical_ps USING @a,@b,@c,@low,@high;
+id
+1
+2
+3
+SET @a=NULL,@b=2,@c=2,@low=NULL,@high=22;
+EXECUTE logical_ps USING @a,@b,@c,@low,@high;
+id
+2
+DEALLOCATE PREPARE logical_ps;
+START TRANSACTION;
+UPDATE logical_rows SET amount=99 WHERE id=1 OR id=2;
+SELECT * FROM logical_rows ORDER BY id;
+id	amount
+1	99
+2	99
+3	NULL
+DELETE FROM logical_rows WHERE id BETWEEN 1 AND 3 AND amount IS NULL;
+SELECT * FROM logical_rows ORDER BY id;
+id	amount
+1	99
+2	99
+ROLLBACK;
+DROP TABLE logical_rows;

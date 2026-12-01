@@ -1035,9 +1035,15 @@ int binding::bind(const peg::Node &syntax, const ObResolverParams &params,
   OZ(ObSQLUtils::check_enable_decimalint(params.session_info_, decimal_integers));
   OZ(params.session_info_->get_name_case_mode(case_mode));
   OZ(params.session_info_->get_div_precision_increment(div_precision_increment));
+  int64_t inlist_threshold = params.session_info_->get_inlist_rewrite_threshold();
+  if (params.query_ctx_ != nullptr) {
+    OZ(params.query_ctx_->get_global_hint().opt_params_.get_integer_opt_param(
+        ObOptParamHint::INLIST_REWRITE_THRESHOLD, inlist_threshold));
+  }
   const auto *effects = params.parameterization_ != nullptr ? params.parameterization_->effects() : nullptr;
   const Context context{decimal_integers, params.session_info_->get_min_const_integer_precision(),
       is_no_unsigned_subtraction(params.session_info_->get_sql_mode()), static_cast<int16_t>(div_precision_increment),
+      static_cast<size_t>(std::max<int64_t>(0, inlist_threshold)),
       case_mode == OB_ORIGIN_AND_SENSITIVE, case_mode == OB_LOWERCASE_AND_INSENSITIVE, safe_updates};
   OX(result = bind_statement(syntax, effects, sql_bytes(params.syntax_->original_source()),
       sql_bytes(params.session_info_->get_database_name()), context, catalog));
@@ -1180,13 +1186,14 @@ struct BoundExpressions {
   const binding::CatalogReader &catalog;
   ObDMLStmt &stmt;
   ObResolverParams &params;
-  const rust::Vec<binding::ArithmeticBinding> &arithmetic;
+  const binding::StatementBinding &bound;
   ObSEArray<ObRawExpr *, 4> coalesced;
   ObDMLResolver *stored_column_resolver = nullptr;
 
   int lower(const binding::ExpressionBinding &expression, ObRawExpr *&expr);
-  int lower_arithmetic(size_t index, ObRawExpr *&expr);
-  int predicates(const rust::Vec<binding::PredicateBinding> &predicates,
+  int lower_operation(const binding::OperationBinding &operation, ObRawExpr *&expr);
+  int lower_operands(const binding::OperationBinding &operation, ObOpRawExpr &expr);
+  int predicates(const rust::Vec<binding::OperationBinding> &predicates,
                  ObIArray<ObRawExpr *> &conditions);
   int join_keys(const rust::Vec<binding::JoinKeyBinding> &keys, ResolverJoinInfo *compatibility);
 };
@@ -1213,12 +1220,14 @@ int BoundExpressions::lower(const binding::ExpressionBinding &value, ObRawExpr *
       OZ(lower_bound_parameter(value, params, expr));
       break;
     case Kind::Null:
+    case Kind::Boolean:
     case Kind::SignedInteger:
     case Kind::UnsignedInteger:
       OZ(lower_bound_constant(value, params, expr));
       break;
-    case Kind::Arithmetic:
-      OZ(lower_arithmetic(value.relation, expr));
+    case Kind::Operation:
+      CK(value.relation < bound.operations.size());
+      OZ(lower_operation(bound.operations[value.relation], expr));
       break;
     case Kind::Default: {
       ObConstRawExpr *value_expr = nullptr;
@@ -1238,36 +1247,16 @@ int BoundExpressions::lower(const binding::ExpressionBinding &value, ObRawExpr *
   return ret;
 }
 
-int BoundExpressions::lower_arithmetic(size_t index, ObRawExpr *&expr)
+ObItemType bound_operation_type(binding::OperationKind kind)
 {
-  using Kind = binding::ArithmeticKind;
-  if (index >= arithmetic.size()) {
-    return OB_ERR_UNEXPECTED;
-  }
-  const auto &operation = arithmetic[index];
-  ObItemType type = T_INVALID;
-  switch (operation.kind) {
-    case Kind::Add: type = T_OP_ADD; break;
-    case Kind::Subtract: type = T_OP_MINUS; break;
-    case Kind::Multiply: type = T_OP_MUL; break;
-    case Kind::Divide: type = T_OP_DIV; break;
-    case Kind::IntegerDivide: type = T_OP_INT_DIV; break;
-    case Kind::Modulo: type = T_OP_MOD; break;
-    default: return OB_ERR_UNEXPECTED;
-  }
-  int ret = OB_SUCCESS;
-  ObRawExpr *left = nullptr;
-  ObRawExpr *right = nullptr;
-  OZ(lower(operation.left, left));
-  OZ(lower(operation.right, right));
-  OZ(ObRawExprUtils::build_common_binary_op_expr(*params.expr_factory_, type, left, right, expr));
-  return ret;
-}
-
-ObItemType comparison_item_type(binding::PredicateKind kind)
-{
-  using Kind = binding::PredicateKind;
+  using Kind = binding::OperationKind;
   switch (kind) {
+    case Kind::Add: return T_OP_ADD;
+    case Kind::Subtract: return T_OP_MINUS;
+    case Kind::Multiply: return T_OP_MUL;
+    case Kind::Divide: return T_OP_DIV;
+    case Kind::IntegerDivide: return T_OP_INT_DIV;
+    case Kind::Modulo: return T_OP_MOD;
     case Kind::Equal: return T_OP_EQ;
     case Kind::NullSafeEqual: return T_OP_NSEQ;
     case Kind::NotEqual: return T_OP_NE;
@@ -1275,30 +1264,93 @@ ObItemType comparison_item_type(binding::PredicateKind kind)
     case Kind::LessEqual: return T_OP_LE;
     case Kind::Greater: return T_OP_GT;
     case Kind::GreaterEqual: return T_OP_GE;
+    case Kind::And: return T_OP_AND;
+    case Kind::Or: return T_OP_OR;
+    case Kind::Xor: return T_OP_XOR;
+    case Kind::Not: return T_OP_NOT;
+    case Kind::Between: return T_OP_BTW;
+    case Kind::NotBetween: return T_OP_NOT_BTW;
+    case Kind::In: return T_OP_IN;
+    case Kind::NotIn: return T_OP_NOT_IN;
+    case Kind::Row: return T_OP_ROW;
     default: return T_INVALID;
   }
 }
 
-int BoundExpressions::predicates(const rust::Vec<binding::PredicateBinding> &predicates,
+int BoundExpressions::lower_operands(const binding::OperationBinding &operation, ObOpRawExpr &expr)
+{
+  int ret = OB_SUCCESS;
+  const size_t first = operation.first_operand;
+  const size_t count = operation.operand_count;
+  CK(first <= bound.operands.size(), count <= bound.operands.size() - first);
+  for (size_t i = 0; OB_SUCC(ret) && i < count; ++i) {
+    ObRawExpr *operand = nullptr;
+    OZ(lower(bound.operands[first + i], operand));
+    OZ(expr.add_param_expr(operand));
+  }
+  return ret;
+}
+
+int BoundExpressions::lower_operation(const binding::OperationBinding &operation, ObRawExpr *&expr)
+{
+  using Kind = binding::OperationKind;
+  int ret = OB_SUCCESS;
+  ObRawExpr *left = nullptr;
+  ObRawExpr *right = nullptr;
+  ObOpRawExpr *node = nullptr;
+  const Kind kind = operation.kind;
+  const ObItemType type = bound_operation_type(kind);
+  if (kind == Kind::And || kind == Kind::Or || kind == Kind::Xor || kind == Kind::Row) {
+    OZ(params.expr_factory_->create_raw_expr(type, node));
+    OZ(node->init_param_exprs(operation.operand_count));
+    OZ(lower_operands(operation, *node));
+    if (kind != Kind::Row) {
+      OZ(ObRawExprUtils::try_add_bool_expr(node, *params.expr_factory_));
+    }
+    OX(expr = node);
+  } else {
+    OZ(lower(operation.left, left));
+    if (kind == Kind::Truth) {
+      OX(expr = left);
+    } else if (kind == Kind::IsNull || kind == Kind::IsNotNull) {
+      OZ(ObRawExprUtils::build_is_not_null_expr(
+          *params.expr_factory_, left, kind == Kind::IsNotNull, expr));
+    } else if (kind == Kind::Not) {
+      OZ(params.expr_factory_->create_raw_expr(type, node));
+      OZ(node->set_param_expr(left));
+      OZ(ObRawExprUtils::try_add_bool_expr(node, *params.expr_factory_));
+      OX(expr = node);
+    } else if (kind == Kind::In || kind == Kind::NotIn) {
+      ObOpRawExpr *row = nullptr;
+      OZ(params.expr_factory_->create_raw_expr(T_OP_ROW, row));
+      OZ(row->init_param_exprs(operation.operand_count));
+      OZ(lower_operands(operation, *row));
+      OZ(ObRawExprUtils::build_common_binary_op_expr(*params.expr_factory_, type, left, row, expr));
+    } else if (kind == Kind::Between || kind == Kind::NotBetween) {
+      OZ(lower(operation.right, right));
+      OZ(params.expr_factory_->create_raw_expr(type, node));
+      OZ(node->init_param_exprs(3));
+      OZ(node->add_param_expr(left));
+      OZ(node->add_param_expr(right));
+      OZ(lower_operands(operation, *node));
+      OX(expr = node);
+    } else {
+      CK(type != T_INVALID);
+      OZ(lower(operation.right, right));
+      OZ(ObRawExprUtils::build_common_binary_op_expr(*params.expr_factory_, type, left, right, expr));
+    }
+  }
+  return ret;
+}
+
+int BoundExpressions::predicates(const rust::Vec<binding::OperationBinding> &predicates,
                                  ObIArray<ObRawExpr *> &conditions)
 {
-  using Kind = binding::PredicateKind;
   int ret = OB_SUCCESS;
   for (const auto &test : predicates) {
-    ObRawExpr *left = nullptr;
     ObRawExpr *predicate = nullptr;
     ObRawExpr *condition = nullptr;
-    OZ(lower(test.left, left));
-    if (test.kind == Kind::IsNull || test.kind == Kind::IsNotNull) {
-      OZ(ObRawExprUtils::build_is_not_null_expr(
-          *params.expr_factory_, left, test.kind == Kind::IsNotNull, predicate));
-    } else {
-      ObRawExpr *right = nullptr;
-      const ObItemType type = comparison_item_type(test.kind);
-      CK(type != T_INVALID);
-      OZ(lower(test.right, right));
-      OZ(ObRawExprUtils::build_common_binary_op_expr(*params.expr_factory_, type, left, right, predicate));
-    }
+    OZ(lower_operation(test, predicate));
     OZ(predicate->formalize(params.session_info_));
     OZ(ObRawExprUtils::try_create_bool_expr(predicate, condition, *params.expr_factory_));
     OZ(condition->formalize(params.session_info_));
@@ -1385,7 +1437,7 @@ int binding::lower_filter(const StatementBinding &result, const CatalogReader &c
                           ObDMLStmt &stmt, ObResolverParams &params,
                           ObDMLResolver *stored_column_resolver)
 {
-  BoundExpressions expressions{catalog, stmt, params, result.arithmetic, {}, stored_column_resolver};
+  BoundExpressions expressions{catalog, stmt, params, result, {}, stored_column_resolver};
   return expressions.predicates(result.filter, stmt.get_condition_exprs());
 }
 
@@ -1394,7 +1446,7 @@ int binding::lower_assignments(const StatementBinding &result, const CatalogRead
                                ObIArray<ObColumnRefRawExpr *> &targets, ObIArray<ObRawExpr *> &values)
 {
   int ret = OB_SUCCESS;
-  BoundExpressions expressions{catalog, stmt, params, result.arithmetic, {}, &resolver};
+  BoundExpressions expressions{catalog, stmt, params, result, {}, &resolver};
   for (const auto &assignment : result.assignments) {
     ObRawExpr *target = nullptr;
     ObRawExpr *value = nullptr;
@@ -1483,7 +1535,11 @@ int lower_bound_constant(const binding::ExpressionBinding &expression, ObResolve
     value.set_null();
     value.unset_result_flag(NOT_NULL_FLAG);
   } else {
-    if (expression.kind == binding::ExpressionKind::SignedInteger) {
+    if (expression.kind == binding::ExpressionKind::Boolean) {
+      type = T_BOOL;
+      value.set_bool(expression.integer != 0);
+      value.set_is_boolean(true);
+    } else if (expression.kind == binding::ExpressionKind::SignedInteger) {
       type = T_INT;
       value.set_int(static_cast<int64_t>(expression.integer));
     } else {
@@ -1502,6 +1558,7 @@ int lower_bound_constant(const binding::ExpressionBinding &expression, ObResolve
   CK(OB_NOT_NULL(expr));
   if (OB_SUCC(ret)) {
     expr->set_value(value);
+    expr->set_is_literal_bool(type == T_BOOL);
     expr->set_expr_obj_meta(value.get_param_meta());
     expr->set_meta_type(value.get_param_meta());
     expr->set_accuracy(value.get_accuracy());
@@ -1582,7 +1639,7 @@ int ObSelectResolver::resolve_normal_query(const peg::Node &parse_tree)
       select_stmt->assign_set_op(ObSelectStmt::NONE);
       select_stmt->assign_all();
       OZ(resolve_hints({}));
-      BoundExpressions expressions{catalog, *select_stmt, params_, result.arithmetic, {}};
+      BoundExpressions expressions{catalog, *select_stmt, params_, result, {}};
       ObSEArray<uint64_t, 8> occurrence_ids;
       ObSEArray<TableItem *, 8> sources;
       for (size_t i = 0; OB_SUCC(ret) && i < result.sources.size(); ++i) {
@@ -1629,7 +1686,7 @@ int ObSelectResolver::resolve_normal_query(const peg::Node &parse_tree)
         if (OB_FAIL(ret)) { break; }
         SelectItem item;
         OZ(expressions.lower(column.expression, item.expr_));
-        if (column.expression.kind == binding::ExpressionKind::Arithmetic) {
+        if (column.expression.kind == binding::ExpressionKind::Operation) {
           OZ(item.expr_->formalize(session_info_));
         }
         OZ(lower_projection_names(column, result.projection_templates, params_, item));

@@ -15,6 +15,7 @@
 use sql_parser::{LiteralKind, Node, ParameterLoweringKind};
 
 use crate::namespace::{bind_column, Namespace};
+use crate::predicate::PredicateInput;
 use crate::types::{ColumnType, ScalarType};
 use crate::{
     integral_literal_precision, ordinary_column_path, Arithmetic, ArithmeticOperator, BindError,
@@ -23,13 +24,15 @@ use crate::{
 };
 
 const BINARY_COLLATION: u16 = 63;
-const MAX_ARITHMETIC_DEPTH: usize = 64;
+pub(crate) const MAX_EXPRESSION_DEPTH: usize = 64;
 
 pub(crate) enum OperandInput<'sql> {
     Column(&'sql [Node]),
     Constant(Expression),
     Parameter(usize),
     Arithmetic(ArithmeticOperator, Box<[Self; 2]>),
+    Predicate(Box<PredicateInput<'sql>>),
+    Row(Vec<Self>),
 }
 
 impl<'sql> OperandInput<'sql> {
@@ -37,7 +40,23 @@ impl<'sql> OperandInput<'sql> {
         Self::read_nested(node, context, false, 0)
     }
 
-    fn read_nested(
+    pub(crate) fn read_membership_operand(
+        node: &'sql Node,
+        context: QueryContext<'_>,
+        depth: usize,
+    ) -> Option<Self> {
+        if let Some(row) = node.row_expression() {
+            let items = row
+                .iter()
+                .map(|item| Self::read_nested(item, context, false, depth))
+                .collect::<Option<Vec<_>>>()?;
+            Some(Self::Row(items))
+        } else {
+            Self::read_nested(node, context, false, depth)
+        }
+    }
+
+    pub(crate) fn read_nested(
         node: &'sql Node,
         context: QueryContext<'_>,
         arithmetic_precision: bool,
@@ -75,6 +94,9 @@ impl<'sql> OperandInput<'sql> {
             if literal.kind == LiteralKind::Null && literal.integer == 0 {
                 return Some(Self::Constant(Expression::Null));
             }
+            if literal.kind == LiteralKind::Boolean {
+                return Some(Self::Constant(Expression::Boolean(literal.integer == 1)));
+            }
             return integer_literal(
                 literal.kind,
                 literal.integer,
@@ -87,8 +109,11 @@ impl<'sql> OperandInput<'sql> {
         if let Some(path) = ordinary_column_path(node) {
             return Some(Self::Column(path));
         }
-        if depth == MAX_ARITHMETIC_DEPTH {
+        if depth == MAX_EXPRESSION_DEPTH {
             return None;
+        }
+        if let Some(predicate) = PredicateInput::read(node, context, depth) {
+            return Some(Self::Predicate(Box::new(predicate)));
         }
         let (operator, left, right) = node.binary_expression()?;
         let operator = if lowering.is_some() {
@@ -106,7 +131,16 @@ impl<'sql> OperandInput<'sql> {
         match self {
             Self::Column(_) => true,
             Self::Arithmetic(_, operands) => operands.iter().any(Self::references_column),
+            Self::Predicate(predicate) => predicate.references_column(),
+            Self::Row(items) => items.iter().any(Self::references_column),
             _ => false,
+        }
+    }
+
+    pub(crate) fn membership_size(&self) -> usize {
+        match self {
+            Self::Predicate(predicate) => predicate.membership_size(),
+            _ => 0,
         }
     }
 
@@ -140,6 +174,23 @@ impl<'sql> OperandInput<'sql> {
                 };
                 return Ok(Arithmetic::bind(*operator, left, right, context));
             }
+            Self::Predicate(predicate) => {
+                return predicate
+                    .bind(scope, context, location, parameters)
+                    .map(|result| {
+                        result.map(|predicate| Expression::Predicate(Box::new(predicate)))
+                    });
+            }
+            Self::Row(items) => {
+                let mut row = Vec::with_capacity(items.len());
+                for item in items {
+                    let Some(value) = item.bind(scope, context, location, parameters)? else {
+                        return Ok(None);
+                    };
+                    row.push(value);
+                }
+                Expression::Row(row)
+            }
         };
         Ok(Some(value))
     }
@@ -152,6 +203,8 @@ impl Expression {
             Self::Arithmetic(expression) => {
                 expression.left.uses_parameter() || expression.right.uses_parameter()
             }
+            Self::Predicate(predicate) => predicate.uses_parameter(),
+            Self::Row(items) => items.iter().any(Expression::uses_parameter),
             _ => false,
         }
     }
@@ -170,7 +223,9 @@ impl Expression {
                 length, precision, ..
             } => (ScalarType::Unsigned64, *length, *precision),
             Self::Arithmetic(expression) => return Some(expression.ty),
-            Self::Null | Self::Parameter(_) => return None,
+            Self::Predicate(predicate) => return Some(predicate.ty()),
+            Self::Boolean(_) => (ScalarType::Signed8, 1, 1),
+            Self::Null | Self::Parameter(_) | Self::Row(_) => return None,
         };
         Some(ColumnType {
             scalar,

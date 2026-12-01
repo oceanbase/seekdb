@@ -632,3 +632,64 @@ fn division_uses_session_precision_and_can_return_null() {
     assert!(types[3].scalar == ScalarType::Decimal && types[3].scale == 2);
     assert!(types.iter().all(|ty| ty.nullable));
 }
+
+#[test]
+fn binds_nested_row_membership_with_null_elements() {
+    let sql =
+        b"SELECT id FROM db.tab WHERE NOT ((id, secret) NOT IN ((1,2),(3,NULL)) OR id IS NULL)";
+    let parsed = parse_query(sql);
+    let query = bind_query(
+        parsed.root(),
+        sql,
+        QueryContext::default(),
+        &mut TestCatalog,
+    )
+    .unwrap()
+    .unwrap();
+    let [Predicate::Not(Expression::Predicate(logical))] = query.filter.as_slice() else {
+        panic!("expected negation");
+    };
+    let Predicate::Logical {
+        operator: LogicalOperator::Or,
+        operands,
+    } = logical.as_ref()
+    else {
+        panic!("expected OR inside NOT");
+    };
+    let Expression::Predicate(membership) = &operands[0] else {
+        panic!("expected membership");
+    };
+    let Predicate::Membership {
+        subject: Expression::Row(row),
+        values,
+        negated: true,
+    } = membership.as_ref()
+    else {
+        panic!("expected row NOT IN");
+    };
+    assert_eq!(row.len(), 2);
+    assert!(matches!(&values[1], Expression::Row(items) if matches!(items[1], Expression::Null)));
+}
+
+#[test]
+fn checks_all_logical_operands_for_unknown_columns() {
+    let sql = b"SELECT id FROM db.tab WHERE TRUE OR (FALSE AND missing=1)";
+    let parsed = parse_query(sql);
+    assert!(matches!(
+        bind_query(parsed.root(), sql, QueryContext::default(), &mut TestCatalog),
+        Err(BindError::UnknownColumn(name, ColumnScope::Where)) if name == b"missing"
+    ));
+}
+
+#[test]
+fn preserves_the_root_in_list_rewrite_threshold() {
+    let sql = b"SELECT id FROM db.tab WHERE id IN (1,2,3)";
+    let parsed = parse_query(sql);
+    let context = QueryContext {
+        inlist_rewrite_threshold: 3,
+        ..QueryContext::default()
+    };
+    assert!(bind_query(parsed.root(), sql, context, &mut TestCatalog)
+        .unwrap()
+        .is_none());
+}
