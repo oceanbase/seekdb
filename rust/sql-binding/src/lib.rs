@@ -20,6 +20,7 @@ mod predicate;
 mod scalar;
 mod sources;
 pub mod types;
+mod update;
 
 #[cfg(test)]
 mod tests;
@@ -38,6 +39,7 @@ pub use predicate::{Comparison, Predicate};
 use scalar::OperandInput;
 use sources::{BoundFrom, SourceInput};
 pub use sources::{Source, SourceId, Sources};
+pub use update::{AssignmentValue, BoundAssignment, BoundUpdate};
 
 #[derive(Clone, Copy, Default)]
 pub struct QueryContext<'a> {
@@ -53,10 +55,11 @@ pub struct StatementContext<'a> {
     pub safe_updates: bool,
 }
 
-pub enum BoundStatement<'sql> {
+pub enum BoundStatement<'sql, E> {
     Query(BoundQuery<'sql>),
     Delete(BoundDelete<'sql>),
     InsertTarget(BoundInsertTarget<'sql>),
+    Update(BoundUpdate<'sql, E>),
 }
 
 pub struct BoundDelete<'sql> {
@@ -125,6 +128,7 @@ pub struct ColumnRef {
     pub relation: RelationId,
     pub id: u64,
     pub ty: ColumnType,
+    pub generated: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -180,7 +184,7 @@ pub fn bind_statement<'sql, C: CatalogSnapshot + ParameterFacts>(
     original_sql: &'sql [u8],
     context: StatementContext<'_>,
     catalog: &mut C,
-) -> Result<Option<BoundStatement<'sql>>, BindError<C::Error>> {
+) -> Result<Option<BoundStatement<'sql, C::Error>>, BindError<C::Error>> {
     match syntax.kind() {
         NodeKind::Select => bind_query(syntax, original_sql, context.query, catalog)
             .map(|query| query.map(BoundStatement::Query)),
@@ -189,6 +193,8 @@ pub fn bind_statement<'sql, C: CatalogSnapshot + ParameterFacts>(
         }
         NodeKind::Insert => bind_insert_target(syntax, context.query, catalog)
             .map(|target| target.map(BoundStatement::InsertTarget)),
+        NodeKind::Update => update::bind_update(syntax, context.query, catalog)
+            .map(|update| update.map(BoundStatement::Update)),
         _ => Ok(None),
     }
 }
@@ -484,6 +490,7 @@ impl ScopedTable<'_> {
             relation: self.id,
             id: column.id,
             ty,
+            generated: column.generated,
         }
     }
 }

@@ -902,7 +902,8 @@ binding::TableFacts binding::CatalogReader::read_table(const TableRequest &reque
     facts.status = LookupStatus::Error;
     facts.error = ret;
   } else if (schema != nullptr && schema->is_user_table() && !schema->is_ctas_tmp_table()
-      && !schema->is_partitioned_table() && !schema->has_generated_column()
+      && !schema->is_partitioned_table()
+      && (allow_stored_column_expressions_ || !schema->has_generated_column())
       && !schema->is_in_recyclebin() && schema->get_constraint_count() == 0
       && schema->get_foreign_key_infos().empty()) {
     facts.columns.reserve(schema->get_column_count());
@@ -916,7 +917,7 @@ binding::TableFacts binding::CatalogReader::read_table(const TableRequest &reque
       }
       if (!column->is_hidden() && !column->is_shadow_column()) {
         const auto scalar = catalog_scalar(column->get_data_type());
-        if (!scalar || column->is_default_expr_v2_column()) {
+        if (!scalar || (!allow_stored_column_expressions_ && column->is_default_expr_v2_column())) {
           return facts;
         }
         const TypeFacts type{*scalar, column->is_nullable(), column->get_accuracy().get_precision(),
@@ -924,7 +925,8 @@ binding::TableFacts binding::CatalogReader::read_table(const TableRequest &reque
             column->get_accuracy().get_length_semantics() == LS_CHAR,
             static_cast<uint16_t>(column->get_collation_type())};
         facts.columns.push_back(CatalogColumn{column->get_column_id(),
-            copy_name(column->get_column_name_str()), !column->is_invisible_column(), type});
+            copy_name(column->get_column_name_str()), !column->is_invisible_column(),
+            column->is_generated_column(), type});
       }
     }
     if (OB_ITER_END != ret) {
@@ -1039,11 +1041,11 @@ int binding::bind(const peg::Node &syntax, const ObResolverParams &params,
   return ret;
 }
 
-int binding::report_error(const StatementBinding &result)
+int binding::report_error(const Diagnostic &result)
 {
   using Status = binding::BindStatus;
   ObStmtScope scope_name = T_FIELD_LIST_SCOPE;
-  switch (result.diagnostic_scope) {
+  switch (result.scope) {
     case ColumnScope::From: scope_name = T_FROM_SCOPE; break;
     case ColumnScope::On: scope_name = T_ON_SCOPE; break;
     case ColumnScope::Where: scope_name = T_WHERE_SCOPE; break;
@@ -1061,29 +1063,29 @@ int binding::report_error(const StatementBinding &result)
       return OB_ERR_SAFE_UPDATE_MODE_NEED_WHERE_OR_LIMIT;
     case Status::MissingTable: {
       ObCStringHelper helper;
-      LOG_USER_ERROR(OB_TABLE_NOT_EXIST, helper.convert(syntax_text(result.diagnostic_database)),
-          helper.convert(syntax_text(result.diagnostic_name)));
+      LOG_USER_ERROR(OB_TABLE_NOT_EXIST, helper.convert(syntax_text(result.database)),
+          helper.convert(syntax_text(result.name)));
       return OB_TABLE_NOT_EXIST;
     }
     case Status::UnknownColumn: {
-      const ObString name = syntax_text(result.diagnostic_name);
+      const ObString name = syntax_text(result.name);
       LOG_USER_ERROR(OB_ERR_BAD_FIELD_ERROR, name.length(), name.ptr(), scope.length(), scope.ptr());
       return OB_ERR_BAD_FIELD_ERROR;
     }
     case Status::AmbiguousColumn: {
-      const ObString name = syntax_text(result.diagnostic_name);
+      const ObString name = syntax_text(result.name);
       LOG_USER_ERROR(OB_NON_UNIQ_ERROR, name.length(), name.ptr(), scope.length(), scope.ptr());
       return OB_NON_UNIQ_ERROR;
     }
     case Status::DuplicateTable: {
-      const ObString name = syntax_text(result.diagnostic_name);
+      const ObString name = syntax_text(result.name);
       LOG_USER_ERROR(OB_ERR_NONUNIQ_TABLE, name.length(), name.ptr());
       return OB_ERR_NONUNIQ_TABLE;
     }
     case Status::DuplicateWriteColumn: {
       ObCStringHelper helper;
       LOG_USER_ERROR(OB_ERR_FIELD_SPECIFIED_TWICE,
-                     helper.convert(syntax_text(result.diagnostic_name)));
+                     helper.convert(syntax_text(result.name)));
       return OB_ERR_FIELD_SPECIFIED_TWICE;
     }
     case Status::NoTablesUsed:
@@ -1091,7 +1093,7 @@ int binding::report_error(const StatementBinding &result)
     case Status::DuplicateStar:
       return OB_ERR_STAR_DUPLICATE;
     case Status::UnknownStarTable: {
-      const ObString name = syntax_text(result.diagnostic_name);
+      const ObString name = syntax_text(result.name);
       LOG_USER_ERROR(OB_ERR_BAD_TABLE, name.length(), name.ptr());
       return OB_ERR_BAD_TABLE;
     }
@@ -1133,7 +1135,8 @@ int binding::lower_table(const TableBinding &relation, const ObTableSchema &sche
 }
 
 int binding::lower_column(uint64_t column_id, const ObTableSchema &schema, TableItem &table,
-                          ObDMLStmt &stmt, ObResolverParams &params, ObRawExpr *&expr)
+                          ObDMLStmt &stmt, ObResolverParams &params, ObRawExpr *&expr,
+                          ObDMLResolver *stored_column_resolver)
 {
   int ret = OB_SUCCESS;
   if (const ColumnItem *existing = stmt.get_column_item_by_id(table.table_id_, column_id)) {
@@ -1141,8 +1144,12 @@ int binding::lower_column(uint64_t column_id, const ObTableSchema &schema, Table
     return ret;
   }
   const ObColumnSchemaV2 *column = schema.get_column_schema(column_id);
-  ColumnItem item;
   CK(OB_NOT_NULL(column));
+  if (OB_SUCC(ret) && stored_column_resolver != nullptr
+      && (column->is_generated_column() || column->is_default_expr_v2_column())) {
+    return stored_column_resolver->lower_stored_column(table, *column, stmt, expr);
+  }
+  ColumnItem item;
   OZ(binding::initialize_column(schema, *column, table, params, item));
   if (OB_SUCC(ret)) {
     ObColumnRefRawExpr *column_expr = item.expr_;
@@ -1171,6 +1178,7 @@ struct BoundExpressions {
   ObDMLStmt &stmt;
   ObResolverParams &params;
   ObSEArray<ObRawExpr *, 4> coalesced;
+  ObDMLResolver *stored_column_resolver = nullptr;
 
   int lower(const binding::ExpressionBinding &expression, ObRawExpr *&expr);
   int predicates(const rust::Vec<binding::PredicateBinding> &predicates,
@@ -1192,7 +1200,7 @@ int BoundExpressions::lower(const binding::ExpressionBinding &value, ObRawExpr *
       TableItem *table = value.relation < static_cast<size_t>(stmt.get_table_size())
           ? stmt.get_table_item(value.relation) : nullptr;
       CK(OB_NOT_NULL(schema), OB_NOT_NULL(table));
-      OZ(binding::lower_column(value.integer, *schema, *table, stmt, params, expr));
+      OZ(binding::lower_column(value.integer, *schema, *table, stmt, params, expr, stored_column_resolver));
       break;
     }
     case Kind::PrepareParameter:
@@ -1204,6 +1212,17 @@ int BoundExpressions::lower(const binding::ExpressionBinding &value, ObRawExpr *
     case Kind::UnsignedInteger:
       OZ(lower_bound_constant(value, params, expr));
       break;
+    case Kind::Default: {
+      ObConstRawExpr *value_expr = nullptr;
+      OZ(params.expr_factory_->create_raw_expr(T_DEFAULT, value_expr));
+      if (OB_SUCC(ret)) {
+        ObObj null;
+        null.set_null();
+        value_expr->set_value(null);
+        expr = value_expr;
+      }
+      break;
+    }
     default:
       ret = OB_ERR_UNEXPECTED;
       break;
@@ -1329,10 +1348,31 @@ int lower_join(const binding::SourceBinding &source, uint64_t id,
 } // namespace
 
 int binding::lower_filter(const StatementBinding &result, const CatalogReader &catalog,
-                          ObDMLStmt &stmt, ObResolverParams &params)
+                          ObDMLStmt &stmt, ObResolverParams &params,
+                          ObDMLResolver *stored_column_resolver)
 {
-  BoundExpressions expressions{catalog, stmt, params, {}};
+  BoundExpressions expressions{catalog, stmt, params, {}, stored_column_resolver};
   return expressions.predicates(result.filter, stmt.get_condition_exprs());
+}
+
+int binding::lower_assignments(const StatementBinding &result, const CatalogReader &catalog,
+                               ObDMLStmt &stmt, ObResolverParams &params, ObDMLResolver &resolver,
+                               ObIArray<ObColumnRefRawExpr *> &targets, ObIArray<ObRawExpr *> &values)
+{
+  int ret = OB_SUCCESS;
+  BoundExpressions expressions{catalog, stmt, params, {}, &resolver};
+  for (const auto &assignment : result.assignments) {
+    ObRawExpr *target = nullptr;
+    ObRawExpr *value = nullptr;
+    CK(assignment.target.kind == binding::ExpressionKind::Column);
+    OZ(expressions.lower(assignment.target, target));
+    OZ(expressions.lower(assignment.value, value));
+    OZ(value->formalize(params.session_info_));
+    OZ(targets.push_back(static_cast<ObColumnRefRawExpr *>(target)));
+    OZ(values.push_back(value));
+    if (OB_FAIL(ret)) { break; }
+  }
+  return ret;
 }
 
 void binding::apply_scalar_parameter(const ObObjParam &param, bool binary_protocol,
@@ -1504,7 +1544,7 @@ int ObSelectResolver::resolve_normal_query(const peg::Node &parse_tree)
     if (OB_FAIL(binding::bind(parse_tree, params_, false, catalog, result))) {
       return ret;
     }
-    if (result.status == binding::BindStatus::Bound) {
+    if (result.diagnostic.status == binding::BindStatus::Bound) {
       select_stmt->assign_set_op(ObSelectStmt::NONE);
       select_stmt->assign_all();
       OZ(resolve_hints({}));
@@ -1563,8 +1603,8 @@ int ObSelectResolver::resolve_normal_query(const peg::Node &parse_tree)
       select_stmt->set_has_top_limit(false);
       OZ(select_stmt->formalize_stmt(session_info_, false));
       return ret;
-    } else if (result.status != binding::BindStatus::Unsupported) {
-      return binding::report_error(result);
+    } else if (result.diagnostic.status != binding::BindStatus::Unsupported) {
+      return binding::report_error(result.diagnostic);
     }
   }
 

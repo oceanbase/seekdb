@@ -40,8 +40,10 @@ struct ProjectionTemplateBinding;
 class CatalogReader {
 public:
   CatalogReader(ObResolverParams &params,
-                common::ObIArray<const share::schema::ObTableSchema *> &tables)
-      : params_(params), tables_(tables) {}
+                common::ObIArray<const share::schema::ObTableSchema *> &tables,
+                bool allow_stored_column_expressions = false)
+      : params_(params), tables_(tables),
+        allow_stored_column_expressions_(allow_stored_column_expressions) {}
   rust::Vec<TableFacts> read_tables(rust::Slice<const TableRequest> names);
   ParameterFact read_parameter(size_t index) const;
   ProjectionTemplateBinding read_projection_template(const peg::Node &projection) const;
@@ -51,6 +53,7 @@ private:
   TableFacts read_table(const TableRequest &request);
   ObResolverParams &params_;
   common::ObIArray<const share::schema::ObTableSchema *> &tables_;
+  bool allow_stored_column_expressions_;
 };
 
 } // namespace binding

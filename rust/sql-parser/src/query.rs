@@ -63,6 +63,19 @@ impl Node {
         Some((table.as_named_table()?, query_has_filter(self).then(|| query_filter(self))))
     }
 
+    pub fn simple_update(&self) -> Option<Update<'_>> {
+        if self.kind != Kind::Update
+            || !self.children.iter().all(|node| matches!(node.kind,
+                Kind::FromList | Kind::AssignList | Kind::Where | Kind::Order | Kind::Limit | Kind::Ignore))
+        {
+            return None;
+        }
+        let [table] = query_sources(self) else {
+            return None;
+        };
+        Some(Update { syntax: self, target: table.as_named_table()? })
+    }
+
     pub fn simple_insert_target(&self) -> Option<(NamedTable<'_>, &[Node])> {
         if self.kind != Kind::Insert
             || !self.children.iter().all(|child| {
@@ -116,6 +129,23 @@ impl Node {
                 _ => unreachable!(),
             },
         })
+    }
+}
+
+pub struct Update<'a> {
+    syntax: &'a Node,
+    pub target: NamedTable<'a>,
+}
+
+impl<'a> Update<'a> {
+    pub fn assignments(&self) -> impl ExactSizeIterator<Item = (&'a Node, &'a Node)> {
+        query_assignments(self.syntax).iter().map(|assignment| {
+            (assignment_target(assignment), assignment_value(assignment))
+        })
+    }
+
+    pub fn filter(&self) -> Option<&'a Node> {
+        query_has_filter(self.syntax).then(|| query_filter(self.syntax))
     }
 }
 

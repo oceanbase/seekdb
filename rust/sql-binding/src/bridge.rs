@@ -16,15 +16,16 @@ use crate::types::ScalarType;
 use crate::{
     bind_statement as bind_native_statement,
     catalog::{CatalogSnapshot, Column, ColumnType, RelationLookup, Table, TableName},
-    integral_literal_precision, BindError, BoundParameter, BoundStatement, ColumnRef, ColumnScope,
-    Comparison, Expression, ParameterFacts, ParameterLookup, ParameterType, Predicate,
-    ProjectionTemplate, QueryContext, Source, StatementContext, ValueRef,
+    integral_literal_precision, AssignmentValue, BindError, BoundParameter, BoundStatement,
+    ColumnRef, ColumnScope, Comparison, Expression, ParameterFacts, ParameterLookup, ParameterType,
+    Predicate, ProjectionTemplate, QueryContext, Source, StatementContext, ValueRef,
 };
 
 #[cxx::bridge(namespace = "oceanbase::sql::binding")]
 mod ffi {
     enum ExpressionKind {
         Null,
+        Default,
         SignedInteger,
         UnsignedInteger,
         Column,
@@ -126,6 +127,7 @@ mod ffi {
         id: u64,
         name: Vec<u8>,
         star_visible: bool,
+        generated: bool,
         ty: TypeFacts,
     }
 
@@ -187,12 +189,18 @@ mod ffi {
         database_explicit: bool,
     }
 
-    struct StatementBinding {
+    struct Diagnostic {
         status: BindStatus,
         catalog_error: i32,
-        diagnostic_database: Vec<u8>,
-        diagnostic_name: Vec<u8>,
-        diagnostic_scope: ColumnScope,
+        database: Vec<u8>,
+        name: Vec<u8>,
+        scope: ColumnScope,
+    }
+
+    struct StatementBinding {
+        diagnostic: Diagnostic,
+        filter_diagnostic: Diagnostic,
+        assignments: Vec<AssignmentBinding>,
         relations: Vec<TableBinding>,
         projection: Vec<Projection>,
         projection_templates: Vec<ProjectionTemplateBinding>,
@@ -201,6 +209,12 @@ mod ffi {
         filter: Vec<PredicateBinding>,
         sources: Vec<SourceBinding>,
         from: Vec<usize>,
+    }
+
+    struct AssignmentBinding {
+        target: ExpressionBinding,
+        value: ExpressionBinding,
+        rejects_generated_write: bool,
     }
 
     struct SourceBinding {
@@ -325,6 +339,7 @@ fn table_lookup(facts: ffi::TableFacts) -> Result<RelationLookup, i32> {
                     id: column.id,
                     name: column.name,
                     star_visible: column.star_visible,
+                    generated: column.generated,
                     ty: column_type(column.ty),
                 })
                 .collect(),
@@ -412,6 +427,62 @@ impl ParameterFacts for Catalog<'_> {
     }
 }
 
+fn empty_diagnostic(status: ffi::BindStatus) -> ffi::Diagnostic {
+    ffi::Diagnostic {
+        status,
+        catalog_error: 0,
+        database: Vec::new(),
+        name: Vec::new(),
+        scope: ffi::ColumnScope::FieldList,
+    }
+}
+
+fn diagnostic(error: BindError<i32>) -> ffi::Diagnostic {
+    use ffi::BindStatus;
+    let mut diagnostic = empty_diagnostic(BindStatus::Unsupported);
+    diagnostic.status = match error {
+        BindError::InvalidSourceSpan => BindStatus::InvalidSourceSpan,
+        BindError::MissingParameter => BindStatus::MissingParameter,
+        BindError::NoDatabase => BindStatus::NoDatabase,
+        BindError::SafeUpdatesRequiresFilter => BindStatus::SafeUpdatesRequiresFilter,
+        BindError::MissingTable { database, name } => {
+            diagnostic.database = database;
+            diagnostic.name = name;
+            BindStatus::MissingTable
+        }
+        BindError::UnknownColumn(name, scope) => {
+            diagnostic.name = name;
+            diagnostic.scope = scope.into();
+            BindStatus::UnknownColumn
+        }
+        BindError::AmbiguousColumn(name, scope) => {
+            diagnostic.name = name;
+            diagnostic.scope = scope.into();
+            BindStatus::AmbiguousColumn
+        }
+        BindError::DuplicateTable(name) => {
+            diagnostic.name = name;
+            BindStatus::DuplicateTable
+        }
+        BindError::DuplicateWriteColumn(name) => {
+            diagnostic.name = name;
+            BindStatus::DuplicateWriteColumn
+        }
+        BindError::NoTablesUsed => BindStatus::NoTablesUsed,
+        BindError::DuplicateStar => BindStatus::DuplicateStar,
+        BindError::UnknownStarTable(name) => {
+            diagnostic.name = name;
+            BindStatus::UnknownStarTable
+        }
+        BindError::QualifiedUsingColumn => BindStatus::QualifiedUsingColumn,
+        BindError::Catalog(code) => {
+            diagnostic.catalog_error = code;
+            BindStatus::CatalogError
+        }
+    };
+    diagnostic
+}
+
 unsafe fn bind_statement(
     syntax: &sql_parser::Node,
     effects: *const sql_parser::ParameterEffects,
@@ -433,11 +504,9 @@ unsafe fn bind_statement(
         safe_updates: modes.safe_updates,
     };
     let mut result = ffi::StatementBinding {
-        status: BindStatus::Unsupported,
-        catalog_error: 0,
-        diagnostic_database: Vec::new(),
-        diagnostic_name: Vec::new(),
-        diagnostic_scope: ffi::ColumnScope::FieldList,
+        diagnostic: empty_diagnostic(BindStatus::Unsupported),
+        filter_diagnostic: empty_diagnostic(BindStatus::Unsupported),
+        assignments: Vec::new(),
         relations: Vec::new(),
         projection: Vec::new(),
         projection_templates: Vec::new(),
@@ -452,46 +521,7 @@ unsafe fn bind_statement(
         Ok(Some(statement)) => statement,
         Ok(None) => return result,
         Err(error) => {
-            result.status = match error {
-                BindError::InvalidSourceSpan => BindStatus::InvalidSourceSpan,
-                BindError::MissingParameter => BindStatus::MissingParameter,
-                BindError::NoDatabase => BindStatus::NoDatabase,
-                BindError::SafeUpdatesRequiresFilter => BindStatus::SafeUpdatesRequiresFilter,
-                BindError::MissingTable { database, name } => {
-                    result.diagnostic_database = database;
-                    result.diagnostic_name = name;
-                    BindStatus::MissingTable
-                }
-                BindError::UnknownColumn(name, scope) => {
-                    result.diagnostic_name = name;
-                    result.diagnostic_scope = scope.into();
-                    BindStatus::UnknownColumn
-                }
-                BindError::AmbiguousColumn(name, scope) => {
-                    result.diagnostic_name = name;
-                    result.diagnostic_scope = scope.into();
-                    BindStatus::AmbiguousColumn
-                }
-                BindError::DuplicateTable(name) => {
-                    result.diagnostic_name = name;
-                    BindStatus::DuplicateTable
-                }
-                BindError::DuplicateWriteColumn(name) => {
-                    result.diagnostic_name = name;
-                    BindStatus::DuplicateWriteColumn
-                }
-                BindError::NoTablesUsed => BindStatus::NoTablesUsed,
-                BindError::DuplicateStar => BindStatus::DuplicateStar,
-                BindError::UnknownStarTable(name) => {
-                    result.diagnostic_name = name;
-                    BindStatus::UnknownStarTable
-                }
-                BindError::QualifiedUsingColumn => BindStatus::QualifiedUsingColumn,
-                BindError::Catalog(code) => {
-                    result.catalog_error = code;
-                    BindStatus::CatalogError
-                }
-            };
+            result.diagnostic = diagnostic(error);
             return result;
         }
     };
@@ -559,6 +589,37 @@ unsafe fn bind_statement(
             (query.relations, query.projection, query.filter)
         }
         BoundStatement::Delete(delete) => (vec![delete.relation], Vec::new(), delete.filter),
+        BoundStatement::Update(update) => {
+            result.assignments = update
+                .assignments
+                .into_iter()
+                .map(|assignment| ffi::AssignmentBinding {
+                    rejects_generated_write: assignment.rejects_generated_write(),
+                    target: expression_binding(Expression::Column(ValueRef::Column(
+                        assignment.target,
+                    ))),
+                    value: match assignment.value {
+                        AssignmentValue::Default => ffi::ExpressionBinding {
+                            kind: ffi::ExpressionKind::Default,
+                            ..expression_binding(Expression::Null)
+                        },
+                        AssignmentValue::Scalar(expression) => expression_binding(expression),
+                    },
+                })
+                .collect();
+            let filter = match update.filter {
+                Ok(Some(conditions)) => {
+                    result.filter_diagnostic.status = BindStatus::Bound;
+                    conditions
+                }
+                Ok(None) => Vec::new(),
+                Err(error) => {
+                    result.filter_diagnostic = diagnostic(error);
+                    Vec::new()
+                }
+            };
+            (vec![update.relation], Vec::new(), filter)
+        }
         BoundStatement::InsertTarget(target) => {
             result.write_columns = target.columns.into_iter().map(|column| column.id).collect();
             result.explicit_write_columns = target.explicit_columns;
@@ -606,7 +667,7 @@ unsafe fn bind_statement(
             }
         })
         .collect();
-    result.status = BindStatus::Bound;
+    result.diagnostic.status = BindStatus::Bound;
     result
 }
 
@@ -631,9 +692,9 @@ fn expression_binding(expression: Expression) -> ffi::ExpressionBinding {
         Expression::Parameter(BoundParameter::Value { index, .. }) => {
             (ExpressionKind::Parameter, 0, index as u64, 0, 0)
         }
-        Expression::Column(ValueRef::Column(ColumnRef { relation, id, ty })) => {
-            (ExpressionKind::Column, relation.0, id, 0, ty.precision)
-        }
+        Expression::Column(ValueRef::Column(ColumnRef {
+            relation, id, ty, ..
+        })) => (ExpressionKind::Column, relation.0, id, 0, ty.precision),
         Expression::Column(ValueRef::Coalesced { index, ty }) => {
             (ExpressionKind::Coalesced, index, 0, 0, ty.precision)
         }

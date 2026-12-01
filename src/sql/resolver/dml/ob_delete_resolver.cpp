@@ -79,7 +79,7 @@ int ObDeleteResolver::resolve(const peg::Node &query)
       bool safe_updates = false;
       OZ(session_info_->get_sql_safe_updates(safe_updates));
       OZ(binding::bind(query, params_, safe_updates, catalog, result));
-      if (OB_SUCC(ret) && result.status == binding::BindStatus::Bound) {
+      if (OB_SUCC(ret) && result.diagnostic.status == binding::BindStatus::Bound) {
         bound_in_rust = true;
         const auto *schema = catalog.table(0);
         CK(OB_NOT_NULL(schema), result.relations.size() == 1);
@@ -89,8 +89,8 @@ int ObDeleteResolver::resolve(const peg::Node &query)
                                 *delete_stmt, params_, target));
         OZ(delete_stmt->add_from_item(occurrence_id, false));
         OZ(delete_tables_.push_back(target));
-      } else if (OB_SUCC(ret) && result.status != binding::BindStatus::Unsupported) {
-        ret = binding::report_error(result);
+      } else if (OB_SUCC(ret) && result.diagnostic.status != binding::BindStatus::Unsupported) {
+        ret = binding::report_error(result.diagnostic);
       }
     }
     if (OB_SUCC(ret) && !bound_in_rust) {

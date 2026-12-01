@@ -53,6 +53,7 @@ fn test_table(name: TableName<'_>) -> RelationLookup {
                     id: 19,
                     name: b"Id".to_vec(),
                     star_visible: true,
+                    generated: false,
                     ty: ColumnType {
                         scalar: ScalarType::Signed32,
                         nullable: true,
@@ -67,6 +68,7 @@ fn test_table(name: TableName<'_>) -> RelationLookup {
                     id: 20,
                     name: b"secret".to_vec(),
                     star_visible: false,
+                    generated: true,
                     ty: ColumnType {
                         scalar: ScalarType::Signed64,
                         nullable: false,
@@ -132,6 +134,7 @@ fn binds_visible_column_and_keeps_spelling_and_dependency() {
                 precision: 11,
                 ..
             },
+            ..
         }))
     ));
 }
@@ -497,5 +500,54 @@ fn binds_native_literals_and_parameters_in_predicates() {
                 negated: false
             },
         ]
+    ));
+}
+
+#[test]
+fn update_binds_ordered_assignments_before_filter_diagnostics() {
+    let sql = b"UPDATE db.tab t SET t.id = ?, t.secret = id, t.id = DEFAULT WHERE missing = 1";
+    let parsed = parse_query(sql);
+    let statement = bind_statement(
+        parsed.root(),
+        sql,
+        StatementContext {
+            query: QueryContext::default(),
+            safe_updates: false,
+        },
+        &mut TestCatalog,
+    )
+    .unwrap()
+    .unwrap();
+    let BoundStatement::Update(update) = statement else {
+        panic!("expected update binding");
+    };
+    assert_eq!(update.relation.alias, Some(&b"t"[..]));
+    assert!(!update.assignments[0].rejects_generated_write());
+    assert!(update.assignments[1].rejects_generated_write());
+    assert!(matches!(
+        update.assignments.as_slice(),
+        [
+            BoundAssignment {
+                target: ColumnRef { id: 19, .. },
+                value: AssignmentValue::Scalar(Expression::Parameter(BoundParameter::Prepare {
+                    index: 0
+                })),
+            },
+            BoundAssignment {
+                target: ColumnRef { id: 20, .. },
+                value: AssignmentValue::Scalar(Expression::Column(ValueRef::Column(ColumnRef {
+                    id: 19,
+                    ..
+                }))),
+            },
+            BoundAssignment {
+                target: ColumnRef { id: 19, .. },
+                value: AssignmentValue::Default,
+            }
+        ]
+    ));
+    assert!(matches!(
+        update.filter,
+        Err(BindError::UnknownColumn(name, ColumnScope::Where)) if name == b"missing"
     ));
 }

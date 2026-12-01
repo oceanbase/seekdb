@@ -361,13 +361,13 @@ int ObInsertResolver::resolve_insert_field(const peg::Node &query, TableItem*& t
     ObSEArray<const ObTableSchema *, 1> schemas;
     binding::CatalogReader catalog(params_, schemas);
     OZ(binding::bind(query, params_, false, catalog, bound));
-    if (OB_SUCC(ret) && bound.status == binding::BindStatus::Bound) {
+    if (OB_SUCC(ret) && bound.diagnostic.status == binding::BindStatus::Bound) {
       bound_schema = catalog.table(0);
       CK(OB_NOT_NULL(bound_schema), bound.relations.size() == 1);
       OZ(binding::lower_table(bound.relations[0], *bound_schema, generate_table_id(),
                               *insert_stmt, params_, table_item));
-    } else if (OB_SUCC(ret) && bound.status != binding::BindStatus::Unsupported) {
-      ret = binding::report_error(bound);
+    } else if (OB_SUCC(ret) && bound.diagnostic.status != binding::BindStatus::Unsupported) {
+      ret = binding::report_error(bound.diagnostic);
     }
   }
   if (OB_SUCC(ret) && bound_schema == nullptr) {

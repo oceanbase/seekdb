@@ -25,6 +25,8 @@ namespace oceanbase
 namespace sql
 {
 
+namespace binding { struct StatementBinding; }
+
 // all assignments of one table
 struct ObTableAssignment
 {
@@ -59,6 +61,13 @@ protected:
   int resolve_assignments(rust::Slice<const peg::Node> assignments,
                           common::ObIArray<ObTableAssignment> &table_assigns,
                           ObStmtScope scope);
+
+  int apply_assignments(const common::ObIArray<ObColumnRefRawExpr *> &columns,
+                        const common::ObIArray<ObRawExpr *> &values,
+                        common::ObIArray<ObTableAssignment> &table_assigns,
+                        ObStmtScope scope, const binding::StatementBinding *bound = nullptr);
+
+  int prepare_assignment_parameter(const ObColumnRefRawExpr &column, ObRawExpr &value);
 
   int resolve_column_and_values(rust::Slice<const peg::Node> assignments,
                                 ObIArray<ObColumnRefRawExpr *> &target_list,

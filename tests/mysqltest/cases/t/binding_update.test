@@ -1,0 +1,46 @@
+CREATE TABLE binding_update_rows (id INT PRIMARY KEY, a INT DEFAULT 11, b INT DEFAULT 12);
+INSERT INTO binding_update_rows VALUES (1, 10, 20), (2, 30, 40);
+
+SET ob_enable_plan_cache = OFF;
+START TRANSACTION;
+UPDATE binding_update_rows r SET r.a=r.b,r.b=r.a WHERE r.id=1;
+SELECT * FROM binding_update_rows ORDER BY id;
+UPDATE binding_update_rows SET a=5,a=b,b=a WHERE id=2;
+SELECT * FROM binding_update_rows ORDER BY id;
+UPDATE binding_update_rows SET a=DEFAULT,b=NULL ORDER BY id DESC LIMIT 1;
+SELECT * FROM binding_update_rows ORDER BY id;
+ROLLBACK;
+
+--error 1054
+UPDATE binding_update_rows r SET binding_update_rows.a=5 WHERE r.id=1;
+--error 1054
+UPDATE binding_update_rows SET a=absent WHERE missing=1;
+--error 1054
+UPDATE binding_update_rows SET a=7 WHERE missing=1;
+
+SET ob_enable_plan_cache = ON;
+SET sql_safe_updates = ON;
+--error 1175
+UPDATE binding_update_rows SET a=7;
+PREPARE binding_update_ps FROM 'UPDATE binding_update_rows SET a=?,a=?,b=a WHERE id=?';
+SET @a=55,@other=77,@id=1;
+EXECUTE binding_update_ps USING @a,@other,@id;
+SELECT * FROM binding_update_rows ORDER BY id;
+SET @a=66,@other=NULL,@id=2;
+EXECUTE binding_update_ps USING @a,@other,@id;
+SELECT * FROM binding_update_rows ORDER BY id;
+DEALLOCATE PREPARE binding_update_ps;
+SET sql_safe_updates = OFF;
+DROP TABLE binding_update_rows;
+
+CREATE TABLE binding_update_generated (id INT PRIMARY KEY, a INT DEFAULT (2+3), g INT AS (a*2) STORED);
+INSERT INTO binding_update_generated VALUES (1, 10, DEFAULT), (2, 11, DEFAULT);
+UPDATE binding_update_generated SET a=DEFAULT,g=DEFAULT WHERE g=20;
+SELECT * FROM binding_update_generated ORDER BY id;
+--error 1054
+UPDATE binding_update_generated SET g=1,a=missing WHERE id=1;
+--error 3105
+UPDATE binding_update_generated SET g=21 WHERE missing=1;
+UPDATE binding_update_generated SET a=g WHERE id=2;
+SELECT * FROM binding_update_generated ORDER BY id;
+DROP TABLE binding_update_generated;

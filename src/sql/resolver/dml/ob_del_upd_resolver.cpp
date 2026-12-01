@@ -19,6 +19,7 @@
 #include "sql/resolver/dml/ob_default_value_utils.h"
 #include "sql/resolver/dml/ob_update_stmt.h"
 #include "sql/resolver/dml/ob_insert_stmt.h"
+#include "sql/resolver/dml/sql_binding_adapter.h"
 #include "sql/rewrite/ob_transform_utils.h"
 #include "sql/pl/ob_pl_resolver.h"
 #include "query/vector/ob_vector_index_util.h"
@@ -81,8 +82,22 @@ int ObDelUpdResolver::resolve_assignments(rust::Slice<const peg::Node> assignmen
     ret = OB_ERR_UNEXPECTED;
     LOG_WARN("resolver invalid status", K(stmt), KP_(params_.expr_factory));
   } else if (OB_FAIL(resolve_column_and_values(assignments, column_list, value_list))) {
+  } else if (OB_FAIL(apply_assignments(column_list, value_list, table_assigns, scope))) {
+  }
+  return ret;
+}
+
+int ObDelUpdResolver::apply_assignments(const ObIArray<ObColumnRefRawExpr *> &column_list,
+                                        const ObIArray<ObRawExpr *> &value_list,
+                                        ObIArray<ObTableAssignment> &table_assigns,
+                                        ObStmtScope scope, const binding::StatementBinding *bound)
+{
+  int ret = OB_SUCCESS;
+  ObDMLStmt *stmt = get_stmt();
+  if (OB_ISNULL(stmt) || column_list.count() != value_list.count()
+      || (bound != nullptr && bound->assignments.size() != static_cast<size_t>(column_list.count()))) {
+    ret = OB_ERR_UNEXPECTED;
   } else {
-  // Process the paired value
     ObAssignment assignment;
     ColumnItem *column = NULL;
     TableItem *table = NULL;
@@ -126,15 +141,18 @@ int ObDelUpdResolver::resolve_assignments(rust::Slice<const peg::Node> assignmen
       if (OB_SUCC(ret)) {
         assignment.column_expr_ = column->expr_;
         ObRawExpr *expr = value_list.at(i);
-        bool is_generated_column = true;
-        // Mysql only allows updating generated columns to their default value
-        if (OB_FAIL(check_basic_column_generated(ref_expr, stmt, is_generated_column))) {
+        bool rejects_generated_write = false;
+        if (bound == nullptr) {
+          OZ(check_basic_column_generated(ref_expr, stmt, rejects_generated_write));
         } else {
+          rejects_generated_write = bound->assignments[i].rejects_generated_write;
+        }
+        if (OB_SUCC(ret)) {
           if (T_DEFAULT == expr->get_expr_type()) {
             ObDefaultValueUtils utils(stmt, &params_, this);
             if (OB_FAIL(utils.resolve_default_expr(*column, expr, scope))) {
             }
-          } else if (is_generated_column) {
+          } else if (rejects_generated_write) {
             ret = OB_NON_DEFAULT_VALUE_FOR_GENERATED_COLUMN;
             const ObString &column_name = ref_expr->get_column_name();
             const ObString &table_name = ref_expr->get_table_name();
@@ -178,6 +196,29 @@ int ObDelUpdResolver::resolve_assignments(rust::Slice<const peg::Node> assignmen
   return ret;
 }
 
+int ObDelUpdResolver::prepare_assignment_parameter(const ObColumnRefRawExpr &column,
+                                                    ObRawExpr &value)
+{
+  int ret = OB_SUCCESS;
+  if (value.get_expr_type() == T_QUESTIONMARK && !params_.is_prepare_stage_) {
+    auto &parameter = static_cast<ObConstRawExpr &>(value);
+    const auto &type = column.get_result_type();
+    if (type.get_obj_meta().is_enum_or_set() || params_.is_batch_stmt_) {
+      int64_t index = 0;
+      OZ(parameter.get_value().get_unknown(index));
+      CK(OB_NOT_NULL(params_.param_list_), index >= 0, index < params_.param_list_->count());
+      OX(const_cast<ObObjParam &>(params_.param_list_->at(index)).set_need_to_check_type(true));
+    } else {
+      OZ(parameter.add_flag(IS_TABLE_ASSIGN));
+      OX(parameter.set_result_type(type));
+      if (type.get_obj_meta().is_collection_sql_type()) {
+        OX(parameter.set_subschema_id(column.get_subschema_id()));
+      }
+    }
+  }
+  return ret;
+}
+
 int ObDelUpdResolver::resolve_column_and_values(rust::Slice<const peg::Node> assignments,
                                                 ObIArray<ObColumnRefRawExpr *> &target_list,
                                                 ObIArray<ObRawExpr *> &value_list)
@@ -204,29 +245,7 @@ int ObDelUpdResolver::resolve_column_and_values(rust::Slice<const peg::Node> ass
             } else if (1 < sel_stmt->get_select_item_size()) {
               ret = OB_ERR_TOO_MANY_VALUES;
             }
-          } else if (T_QUESTIONMARK == value_expr->get_expr_type()
-            && !params_.is_prepare_stage_) {
-            const ObColumnRefRawExpr *col_expr = columns.at(0);
-            ObConstRawExpr *c_expr = static_cast<ObConstRawExpr*>(value_expr);
-            CK (OB_NOT_NULL(col_expr));
-            CK (OB_NOT_NULL(c_expr));
-            if (OB_FAIL(ret)) {
-            } else if (col_expr->get_result_type().get_obj_meta().is_enum_or_set()
-              || params_.is_batch_stmt_) {
-              // enum, set, rowid do not support cast
-              int64_t param_idx = 0;
-              OZ (c_expr->get_value().get_unknown(param_idx));
-              CK (OB_NOT_NULL(params_.param_list_));
-              CK (param_idx < params_.param_list_->count());
-              OX (const_cast<ObObjParam &>(
-              params_.param_list_->at(param_idx)).set_need_to_check_type(true));
-            } else {
-              OZ (c_expr->add_flag(IS_TABLE_ASSIGN));
-              OX (c_expr->set_result_type(col_expr->get_result_type()));
-              if (col_expr->get_result_type().get_obj_meta().is_collection_sql_type()) {
-                c_expr->set_subschema_id(col_expr->get_subschema_id());
-              }
-            }
+          } else if (OB_FAIL(prepare_assignment_parameter(*columns.at(0), *value_expr))) {
           }
         } else if (OB_UNLIKELY(!value_expr->is_query_ref_expr())) {
           ret = OB_ERR_UNEXPECTED;

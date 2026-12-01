@@ -1165,6 +1165,17 @@ int ObDMLResolver::resolve_basic_column_item(const TableItem &table_item,
   return ret;
 }
 
+int ObDMLResolver::lower_stored_column(const TableItem &table, const ObColumnSchemaV2 &column,
+                                       ObDMLStmt &stmt, ObRawExpr *&expr)
+{
+  int ret = OB_SUCCESS;
+  ColumnItem *item = nullptr;
+  OZ(resolve_basic_column_item(table, column.get_column_name_str(), false, item, &stmt));
+  CK(OB_NOT_NULL(item));
+  OX(expr = item->expr_);
+  return ret;
+}
+
 int ObDMLResolver::replace_col_ref_prefix(ObQualifiedName &col_ref, uint64_t idx, ObQualifiedName &q_name, bool &try_success)
 {
   int ret = OB_SUCCESS;

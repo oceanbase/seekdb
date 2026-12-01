@@ -20,6 +20,8 @@
 
 namespace oceanbase::common {
 class ObObjParam;
+template <typename T>
+class ObIArray;
 }
 
 namespace oceanbase::share::schema {
@@ -29,8 +31,10 @@ class ObColumnSchemaV2;
 namespace oceanbase::sql {
 
 class ObDMLStmt;
+class ObDMLResolver;
 class ObConstRawExpr;
 class ObRawExpr;
+class ObColumnRefRawExpr;
 class ObSQLSessionInfo;
 struct ObResolverParams;
 struct TableItem;
@@ -42,7 +46,7 @@ bool is_candidate(const peg::Node &syntax, const ObResolverParams &params,
                   bool allow_insert_source = false);
 int bind(const peg::Node &syntax, const ObResolverParams &params,
                    bool safe_updates, CatalogReader &catalog, StatementBinding &result);
-int report_error(const StatementBinding &result);
+int report_error(const Diagnostic &result);
 
 int initialize_column(const share::schema::ObTableSchema &table_schema,
                       const share::schema::ObColumnSchemaV2 &column_schema,
@@ -54,10 +58,16 @@ int lower_table(const TableBinding &relation, const share::schema::ObTableSchema
 
 int lower_column(uint64_t column_id, const share::schema::ObTableSchema &schema,
                  TableItem &table, ObDMLStmt &stmt, ObResolverParams &params,
-                 ObRawExpr *&expr);
+                 ObRawExpr *&expr, ObDMLResolver *stored_column_resolver = nullptr);
 
 int lower_filter(const StatementBinding &result, const CatalogReader &catalog,
-                 ObDMLStmt &stmt, ObResolverParams &params);
+                 ObDMLStmt &stmt, ObResolverParams &params,
+                 ObDMLResolver *stored_column_resolver = nullptr);
+
+int lower_assignments(const StatementBinding &result, const CatalogReader &catalog,
+                      ObDMLStmt &stmt, ObResolverParams &params, ObDMLResolver &resolver,
+                      common::ObIArray<ObColumnRefRawExpr *> &targets,
+                      common::ObIArray<ObRawExpr *> &values);
 
 void apply_scalar_parameter(const common::ObObjParam &value, bool binary_protocol,
                             const ObSQLSessionInfo &session, ObConstRawExpr &expr);
