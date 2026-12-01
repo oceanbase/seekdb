@@ -1,0 +1,95 @@
+CREATE TABLE binding_groups (id INT PRIMARY KEY, weight BIGINT, label VARCHAR(8));
+INSERT INTO binding_groups VALUES (1,10,'a'),(2,20,'b'),(3,NULL,'c'),(4,10,'a');
+SET ob_enable_plan_cache = OFF;
+SELECT weight AS g, COUNT(*) AS n FROM binding_groups GROUP BY g ORDER BY g;
+g	n
+NULL	1
+10	2
+20	1
+SELECT weight AS id, COUNT(*) AS n FROM binding_groups GROUP BY id ORDER BY 1;
+id	n
+NULL	1
+10	1
+10	1
+20	1
+Warnings:
+Warning	1052	Column 'id' in group statement is ambiguous
+SHOW WARNINGS;
+Level	Code	Message
+Warning	1052	Column 'id' in group statement is ambiguous
+SELECT weight AS id, COUNT(*) AS n FROM binding_groups GROUP BY binding_groups.id HAVING id>1 ORDER BY 1;
+id	n
+NULL	1
+10	1
+20	1
+Warnings:
+Warning	1052	Column 'id' in having clause is ambiguous
+SHOW WARNINGS;
+Level	Code	Message
+Warning	1052	Column 'id' in having clause is ambiguous
+SELECT weight, COUNT(*) AS n FROM binding_groups GROUP BY (weight,label) HAVING n>1 ORDER BY weight;
+weight	n
+10	2
+SELECT weight, SUM(id) AS total FROM binding_groups GROUP BY weight HAVING total>2 ORDER BY weight;
+weight	total
+NULL	3
+10	5
+SELECT weight, COUNT(*) FROM binding_groups GROUP BY weight HAVING id>1;
+ERROR 42S22: Unknown column 'id' in 'having clause'
+SELECT COUNT(*) AS n FROM binding_groups GROUP BY 1;
+ERROR 42000: Can't group on 'n'
+SELECT id FROM binding_groups WHERE COUNT(*)>0;
+ERROR HY000: Invalid use of group function
+SELECT weight, COUNT(*) FROM binding_groups GROUP BY ((weight,label),id);
+ERROR 0A000: group by nested row not supported
+SELECT COUNT(weight) AS n, COUNT(DISTINCT weight,label) AS pairs, SUM(weight) AS s,
+AVG(weight) AS av, MIN(weight) AS lo, MAX(weight) AS hi FROM binding_groups;
+n	pairs	s	av	lo	hi
+3	2	40	13.3333	10	20
+SELECT COUNT(*) AS n, SUM(weight) AS s, AVG(weight) AS av, MIN(weight) AS lo
+FROM binding_groups WHERE id<0;
+n	s	av	lo
+0	NULL	NULL	NULL
+SELECT weight, COUNT(*) AS n FROM binding_groups GROUP BY weight WITH ROLLUP
+ORDER BY n, weight;
+weight	n
+NULL	1
+20	1
+10	2
+NULL	4
+SELECT weight, COUNT(*) AS n FROM binding_groups GROUP BY weight DESC;
+weight	n
+20	1
+10	2
+NULL	1
+SET ob_enable_plan_cache = ON;
+PREPARE group_filter FROM 'SELECT weight AS g, COUNT(*) AS n FROM binding_groups GROUP BY g HAVING n>=? ORDER BY g LIMIT ?';
+SET @minimum=1,@lim=2;
+EXECUTE group_filter USING @minimum,@lim;
+g	n
+NULL	1
+10	2
+SET @minimum=2,@lim=3;
+EXECUTE group_filter USING @minimum,@lim;
+g	n
+10	2
+DEALLOCATE PREPARE group_filter;
+CREATE TABLE grouped_output (bucket BIGINT PRIMARY KEY, copies BIGINT);
+INSERT INTO grouped_output SELECT weight AS bucket, COUNT(*) AS n FROM binding_groups
+WHERE weight IS NOT NULL GROUP BY bucket HAVING n>1;
+SELECT * FROM grouped_output ORDER BY bucket;
+bucket	copies
+10	2
+DROP TABLE grouped_output;
+SET @saved_mode=@@sql_mode;
+SET sql_mode='ONLY_FULL_GROUP_BY';
+SELECT id, weight, COUNT(*) AS n FROM binding_groups GROUP BY id ORDER BY id;
+id	weight	n
+1	10	1
+2	20	1
+3	NULL	1
+4	10	1
+SELECT weight, id, COUNT(*) AS n FROM binding_groups GROUP BY weight;
+ERROR 42000: nonaggregated column 'test.binding_groups.id' is not functionally dependent on columns in GROUP BY clause; this is incompatible with sql_mode=only_full_group_by
+SET sql_mode=@saved_mode;
+DROP TABLE binding_groups;

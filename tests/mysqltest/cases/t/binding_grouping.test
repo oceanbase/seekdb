@@ -1,0 +1,49 @@
+CREATE TABLE binding_groups (id INT PRIMARY KEY, weight BIGINT, label VARCHAR(8));
+INSERT INTO binding_groups VALUES (1,10,'a'),(2,20,'b'),(3,NULL,'c'),(4,10,'a');
+
+SET ob_enable_plan_cache = OFF;
+SELECT weight AS g, COUNT(*) AS n FROM binding_groups GROUP BY g ORDER BY g;
+SELECT weight AS id, COUNT(*) AS n FROM binding_groups GROUP BY id ORDER BY 1;
+SHOW WARNINGS;
+SELECT weight AS id, COUNT(*) AS n FROM binding_groups GROUP BY binding_groups.id HAVING id>1 ORDER BY 1;
+SHOW WARNINGS;
+SELECT weight, COUNT(*) AS n FROM binding_groups GROUP BY (weight,label) HAVING n>1 ORDER BY weight;
+SELECT weight, SUM(id) AS total FROM binding_groups GROUP BY weight HAVING total>2 ORDER BY weight;
+--error 1054
+SELECT weight, COUNT(*) FROM binding_groups GROUP BY weight HAVING id>1;
+--error 1056
+SELECT COUNT(*) AS n FROM binding_groups GROUP BY 1;
+--error 1111
+SELECT id FROM binding_groups WHERE COUNT(*)>0;
+--error 1235
+SELECT weight, COUNT(*) FROM binding_groups GROUP BY ((weight,label),id);
+
+SELECT COUNT(weight) AS n, COUNT(DISTINCT weight,label) AS pairs, SUM(weight) AS s,
+       AVG(weight) AS av, MIN(weight) AS lo, MAX(weight) AS hi FROM binding_groups;
+SELECT COUNT(*) AS n, SUM(weight) AS s, AVG(weight) AS av, MIN(weight) AS lo
+       FROM binding_groups WHERE id<0;
+SELECT weight, COUNT(*) AS n FROM binding_groups GROUP BY weight WITH ROLLUP
+       ORDER BY n, weight;
+SELECT weight, COUNT(*) AS n FROM binding_groups GROUP BY weight DESC;
+
+SET ob_enable_plan_cache = ON;
+PREPARE group_filter FROM 'SELECT weight AS g, COUNT(*) AS n FROM binding_groups GROUP BY g HAVING n>=? ORDER BY g LIMIT ?';
+SET @minimum=1,@lim=2;
+EXECUTE group_filter USING @minimum,@lim;
+SET @minimum=2,@lim=3;
+EXECUTE group_filter USING @minimum,@lim;
+DEALLOCATE PREPARE group_filter;
+
+CREATE TABLE grouped_output (bucket BIGINT PRIMARY KEY, copies BIGINT);
+INSERT INTO grouped_output SELECT weight AS bucket, COUNT(*) AS n FROM binding_groups
+       WHERE weight IS NOT NULL GROUP BY bucket HAVING n>1;
+SELECT * FROM grouped_output ORDER BY bucket;
+DROP TABLE grouped_output;
+
+SET @saved_mode=@@sql_mode;
+SET sql_mode='ONLY_FULL_GROUP_BY';
+SELECT id, weight, COUNT(*) AS n FROM binding_groups GROUP BY id ORDER BY id;
+--error 1055
+SELECT weight, id, COUNT(*) AS n FROM binding_groups GROUP BY weight;
+SET sql_mode=@saved_mode;
+DROP TABLE binding_groups;

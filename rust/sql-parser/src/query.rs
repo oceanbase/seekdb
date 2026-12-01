@@ -29,6 +29,18 @@ pub struct SortKey<'a> {
     pub nulls: NullPlacement,
 }
 
+pub struct Grouping<'a>(&'a Node);
+
+impl<'a> Grouping<'a> {
+    pub fn keys(&self) -> impl ExactSizeIterator<Item = SortKey<'a>> {
+        grouping_keys(self.0).iter().map(sort_key)
+    }
+
+    pub fn rollup(&self) -> bool {
+        grouping_with_rollup(self.0)
+    }
+}
+
 pub struct Limit<'a> {
     pub count: &'a Node,
     pub offset: Option<&'a Node>,
@@ -197,13 +209,15 @@ impl<'a> Delete<'a> {
 }
 
 impl<'a> Query<'a> {
-    pub fn has_only_projection_sources_filter_and_tail(self) -> bool {
+    pub fn has_only_binding_clauses(self) -> bool {
         self.0.children.iter().all(|node| {
             matches!(
                 node.kind,
                 Kind::ProjectList
                     | Kind::FromList
                     | Kind::Where
+                    | Kind::GroupBy
+                    | Kind::Having
                     | Kind::Order
                     | Kind::Limit
                     | Kind::CommaLimit
@@ -223,6 +237,14 @@ impl<'a> Query<'a> {
         query_has_filter(self.0).then(|| query_filter(self.0))
     }
 
+    pub fn grouping(self) -> Option<Grouping<'a>> {
+        query_has_grouping(self.0).then(|| Grouping(query_grouping(self.0)))
+    }
+
+    pub fn having(self) -> Option<&'a Node> {
+        query_has_having(self.0).then(|| query_having(self.0))
+    }
+
     pub fn order(self) -> impl ExactSizeIterator<Item = SortKey<'a>> {
         sort_keys(self.0)
     }
@@ -233,11 +255,15 @@ impl<'a> Query<'a> {
 }
 
 fn sort_keys(query: &Node) -> impl ExactSizeIterator<Item = SortKey<'_>> {
-    query_order(query).iter().map(|sort| SortKey {
+    query_order(query).iter().map(sort_key)
+}
+
+fn sort_key(sort: &Node) -> SortKey<'_> {
+    SortKey {
         expression: sort_expression(sort),
         direction: sort_direction(sort),
         nulls: sort_null_placement(sort),
-    })
+    }
 }
 
 fn limit_parts(query: &Node) -> Option<Limit<'_>> {

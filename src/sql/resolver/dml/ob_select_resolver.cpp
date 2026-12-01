@@ -1052,23 +1052,39 @@ int binding::bind(const peg::Node &syntax, const ObResolverParams &params,
   return ret;
 }
 
+static ObStmtScope binding_column_scope(binding::ColumnScope scope)
+{
+  using Scope = binding::ColumnScope;
+  switch (scope) {
+    case Scope::From: return T_FROM_SCOPE;
+    case Scope::On: return T_ON_SCOPE;
+    case Scope::Where: return T_WHERE_SCOPE;
+    case Scope::Group: return T_GROUP_SCOPE;
+    case Scope::Having: return T_HAVING_SCOPE;
+    case Scope::Order: return T_ORDER_SCOPE;
+    default: return T_FIELD_LIST_SCOPE;
+  }
+}
+
 int binding::report_error(const Diagnostic &result)
 {
   using Status = binding::BindStatus;
-  ObStmtScope scope_name = T_FIELD_LIST_SCOPE;
-  switch (result.scope) {
-    case ColumnScope::From: scope_name = T_FROM_SCOPE; break;
-    case ColumnScope::On: scope_name = T_ON_SCOPE; break;
-    case ColumnScope::Where: scope_name = T_WHERE_SCOPE; break;
-    case ColumnScope::Order: scope_name = T_ORDER_SCOPE; break;
-    default: break;
-  }
-  const ObString scope = ObString::make_string(get_scope_name(scope_name));
+  const ObString scope = ObString::make_string(get_scope_name(binding_column_scope(result.scope)));
   switch (result.status) {
     case Status::MissingParameter:
       return OB_ERR_BIND_VARIABLE_NOT_EXIST;
     case Status::QualifiedUsingColumn:
       return OB_ERR_QUALIFIER_EXISTS_FOR_USING_COLUMN;
+    case Status::InvalidAggregate:
+      return OB_ERR_INVALID_GROUP_FUNC_USE;
+    case Status::InvalidGroupKey: {
+      const ObString name = syntax_text(result.name);
+      LOG_USER_ERROR(OB_WRONG_GROUP_FIELD, name.length(), name.ptr());
+      return OB_WRONG_GROUP_FIELD;
+    }
+    case Status::NestedGroupRow:
+      LOG_USER_ERROR(OB_NOT_SUPPORTED, "group by nested row");
+      return OB_NOT_SUPPORTED;
     case Status::NoDatabase:
       return OB_ERR_NO_DB_SELECTED;
     case Status::SafeUpdatesRequiresFilter:
@@ -1180,6 +1196,24 @@ int binding::lower_column(uint64_t column_id, const ObTableSchema &schema, Table
 
 namespace {
 
+int apply_group_ordering(ObSelectStmt &stmt, const ObIArray<OrderItem> &order_items)
+{
+  int ret = OB_SUCCESS;
+  bool sort_output = true;
+  if (!stmt.get_rollup_exprs().empty()) {
+    for (int64_t i = 0; OB_SUCC(ret) && i < order_items.count(); ++i) {
+      OZ(stmt.add_rollup_dir(order_items.at(i).order_type_));
+    }
+    const rust::String rollup_value = config::_use_hash_rollup();
+    const ObString policy(static_cast<int32_t>(rollup_value.size()), rollup_value.data());
+    sort_output = policy.case_compare("auto") == 0 || policy.case_compare("forced") == 0;
+  }
+  if (sort_output) {
+    OZ(append(stmt.get_order_items(), order_items));
+  }
+  return ret;
+}
+
 int lower_bound_parameter(const binding::ExpressionBinding &expression, ObResolverParams &params,
                           ObRawExpr *&output);
 int lower_bound_constant(const binding::ExpressionBinding &expression, ObResolverParams &params,
@@ -1196,6 +1230,7 @@ struct BoundExpressions {
   int lower(const binding::ExpressionBinding &expression, ObRawExpr *&expr);
   int share(ObRawExpr *&expr);
   int lower_operation(const binding::OperationBinding &operation, ObRawExpr *&expr);
+  int lower_aggregate(const binding::OperationBinding &operation, ObItemType type, ObRawExpr *&expr);
   int lower_order(const binding::OrderBinding &key, OrderItem &item);
   int lower_limit();
   int lower_operands(const binding::OperationBinding &operation, ObOpRawExpr &expr);
@@ -1333,6 +1368,11 @@ ObItemType bound_operation_type(binding::OperationKind kind)
     case Kind::In: return T_OP_IN;
     case Kind::NotIn: return T_OP_NOT_IN;
     case Kind::Row: return T_OP_ROW;
+    case Kind::Count: return T_FUN_COUNT;
+    case Kind::Sum: return T_FUN_SUM;
+    case Kind::Avg: return T_FUN_AVG;
+    case Kind::Min: return T_FUN_MIN;
+    case Kind::Max: return T_FUN_MAX;
     default: return T_INVALID;
   }
 }
@@ -1360,7 +1400,9 @@ int BoundExpressions::lower_operation(const binding::OperationBinding &operation
   ObOpRawExpr *node = nullptr;
   const Kind kind = operation.kind;
   const ObItemType type = bound_operation_type(kind);
-  if (kind == Kind::And || kind == Kind::Or || kind == Kind::Xor || kind == Kind::Row) {
+  if (IS_AGGR_FUN(type)) {
+    OZ(lower_aggregate(operation, type, expr));
+  } else if (kind == Kind::And || kind == Kind::Or || kind == Kind::Xor || kind == Kind::Row) {
     OZ(params.expr_factory_->create_raw_expr(type, node));
     OZ(node->init_param_exprs(operation.operand_count));
     OZ(lower_operands(operation, *node));
@@ -1400,6 +1442,28 @@ int BoundExpressions::lower_operation(const binding::OperationBinding &operation
       OZ(ObRawExprUtils::build_common_binary_op_expr(*params.expr_factory_, type, left, right, expr));
     }
   }
+  return ret;
+}
+
+int BoundExpressions::lower_aggregate(const binding::OperationBinding &operation,
+                                     ObItemType type, ObRawExpr *&expr)
+{
+  int ret = OB_SUCCESS;
+  ObAggFunRawExpr *aggregate = nullptr;
+  CK(stmt.is_select_stmt());
+  const size_t first = operation.first_operand;
+  const size_t count = operation.operand_count;
+  CK(first <= bound.operands.size(), count <= bound.operands.size() - first);
+  OZ(params.expr_factory_->create_raw_expr(type, aggregate));
+  for (size_t i = 0; OB_SUCC(ret) && i < count; ++i) {
+    ObRawExpr *argument = nullptr;
+    OZ(lower(bound.operands[first + i], argument));
+    OZ(aggregate->add_real_param_expr(argument));
+  }
+  OX(aggregate->set_param_distinct(operation.distinct));
+  OZ(aggregate->get_relation_ids().add_member(0));
+  OZ(static_cast<ObSelectResolver &>(resolver).add_aggr_expr(aggregate));
+  OX(expr = aggregate);
   return ret;
 }
 
@@ -1718,6 +1782,11 @@ int ObSelectResolver::resolve_normal_query(const peg::Node &parse_tree)
     if (result.diagnostic.status == binding::BindStatus::Bound) {
       select_stmt->assign_set_op(ObSelectStmt::NONE);
       select_stmt->assign_all();
+      const bool grouped = result.has_aggregate || !result.grouping.empty();
+      const bool strict_group = grouped && is_only_full_group_by_on(session_info_->get_sql_mode());
+      if (strict_group) {
+        OZ(standard_group_checker_.init(select_stmt, session_info_, params_.schema_checker_));
+      }
       OZ(resolve_hints({}));
       BoundExpressions expressions{catalog, *select_stmt, params_, result, *this, {}};
       ObSEArray<uint64_t, 8> occurrence_ids;
@@ -1762,6 +1831,9 @@ int ObSelectResolver::resolve_normal_query(const peg::Node &parse_tree)
       }
       OZ(expressions.predicates(result.filter, select_stmt->get_condition_exprs()));
       current_scope_ = T_FIELD_LIST_SCOPE;
+      if (!result.grouping.empty() && result.grouping[0].rollup) {
+        expr_resv_ctx_.set_new_scope();
+      }
       bool formalize_projections = false;
       for (const auto &column : result.projection) {
         if (OB_FAIL(ret)) { break; }
@@ -1773,10 +1845,48 @@ int ObSelectResolver::resolve_normal_query(const peg::Node &parse_tree)
         }
         OZ(lower_projection_names(column, result.projection_templates, params_, item));
         OZ(set_select_item(item, !column.explicit_alias));
+        if (strict_group) {
+          OZ(standard_group_checker_.add_unsettled_expr(item.expr_));
+        }
         OZ(item.expr_->fast_check_status());
+      }
+      for (const auto &group : result.grouping) {
+        if (OB_FAIL(ret)) { break; }
+        if (group.present) {
+          set_has_group_by_clause();
+          current_scope_ = T_GROUP_SCOPE;
+          ObSEArray<OrderItem, 4> group_order;
+          for (const auto &key : group.keys) {
+            if (OB_FAIL(ret)) { break; }
+            OrderItem item;
+            OZ(expressions.lower_order(key, item));
+            OZ((group.rollup ? select_stmt->get_rollup_exprs()
+                             : select_stmt->get_group_exprs()).push_back(item.expr_));
+            if (strict_group) {
+              OZ(standard_group_checker_.add_group_by_expr(item.expr_));
+            }
+            if (group.explicit_direction) {
+              OZ(group_order.push_back(item));
+            }
+          }
+          if (group.explicit_direction) {
+            OZ(apply_group_ordering(*select_stmt, group_order));
+          }
+        }
+        for (const auto &warning : group.warnings) {
+          if (OB_FAIL(ret)) { break; }
+          const ObString name = syntax_text(warning.column);
+          const ObString scope = ObString::make_string(get_scope_name(binding_column_scope(warning.scope)));
+          LOG_USER_WARN(OB_NON_UNIQ_ERROR, name.length(), name.ptr(), scope.length(), scope.ptr());
+        }
+        if (!group.having.empty()) {
+          current_scope_ = T_HAVING_SCOPE;
+          OZ(expressions.predicates(group.having, select_stmt->get_having_exprs()));
+        }
       }
       if (!result.order.empty()) {
         current_scope_ = T_ORDER_SCOPE;
+        select_stmt->get_order_items().reset();
       }
       for (const auto &key : result.order) {
         if (OB_FAIL(ret)) { break; }
@@ -1785,6 +1895,9 @@ int ObSelectResolver::resolve_normal_query(const peg::Node &parse_tree)
         if (key.expression.kind != binding::ExpressionKind::OutputColumn) {
           OZ(resolve_shared_order_item(item, select_stmt));
         }
+        if (strict_group) {
+          OZ(standard_group_checker_.add_unsettled_expr(item.expr_));
+        }
         OZ(select_stmt->add_order_item(item));
       }
       OZ(expressions.lower_limit());
@@ -1792,17 +1905,22 @@ int ObSelectResolver::resolve_normal_query(const peg::Node &parse_tree)
         OX(select_stmt->set_has_top_limit(!result.limit.empty()));
         has_top_limit_ = false;
       }
-      if (formalize_projections) {
+      if (grouped) {
+        OZ(select_stmt->formalize_stmt(session_info_));
+        OZ(check_group_by());
+      } else if (formalize_projections) {
         for (size_t i = 0; OB_SUCC(ret) && i < result.projection.size(); ++i) {
           if (result.projection[i].expression.kind == binding::ExpressionKind::Operation) {
             OZ(select_stmt->get_select_item(i).expr_->formalize(session_info_));
           }
         }
       }
-      for (int64_t i = 0; OB_SUCC(ret) && i < select_stmt->get_order_items().count(); ++i) {
-        OZ(select_stmt->get_order_items().at(i).expr_->formalize(session_info_));
+      if (!grouped) {
+        for (int64_t i = 0; OB_SUCC(ret) && i < select_stmt->get_order_items().count(); ++i) {
+          OZ(select_stmt->get_order_items().at(i).expr_->formalize(session_info_));
+        }
+        OZ(select_stmt->formalize_stmt(session_info_, false));
       }
-      OZ(select_stmt->formalize_stmt(session_info_, false));
       return ret;
     } else if (result.diagnostic.status != binding::BindStatus::Unsupported) {
       return binding::report_error(result.diagnostic);
@@ -3155,23 +3273,9 @@ int ObSelectResolver::resolve_group_clause(const peg::Node *node)
                                            rollup_exprs,
                                            order_items,
                                            has_explicit_dir))) {
-  } else if (!has_explicit_dir) {
-    /* do nothing. */
-  } else if (rollup_exprs.count() > 0) {
-    for (int64_t i = 0; OB_SUCC(ret) && i < order_items.count(); i++) {
-      if (OB_FAIL(select_stmt->add_rollup_dir(order_items.at(i).order_type_))) {
-      } else {/* do nothing. */}
-    }
-    const rust::String rollup_value = config::_use_hash_rollup();
-    const ObString rollup_policy(static_cast<int32_t>(rollup_value.size()), rollup_value.data());
-    bool enable_hash_rollup = rollup_policy.case_compare("auto") == 0
-                              || rollup_policy.case_compare("forced") == 0;
-    if (OB_SUCC(ret) && enable_hash_rollup) {
-      if (OB_FAIL(append(select_stmt->get_order_items(), order_items))) {
-      }
-    }
-  } else if (OB_FAIL(append(select_stmt->get_order_items(), order_items))) {
-  } else { /* do nothing. */}
+  } else if (has_explicit_dir) {
+    OZ(apply_group_ordering(*select_stmt, order_items));
+  }
 
   //for mysql mode, check grouping here
   if (OB_FAIL(ret)) {

@@ -1,0 +1,252 @@
+// Copyright (c) 2026 OceanBase.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+use sql_parser::{AggregateQuantifier, Node, NodeKind};
+
+use crate::scalar::{OperandInput, MAX_EXPRESSION_DEPTH};
+use crate::types::{ColumnType, ScalarType};
+use crate::{
+    BindError, BoundParameter, ColumnScope, Expression, Namespace, ParameterFacts, ParameterType,
+    QueryContext,
+};
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum AggregateFunction {
+    Count,
+    Sum,
+    Avg,
+    Min,
+    Max,
+}
+
+#[derive(Clone, PartialEq)]
+pub struct Aggregate {
+    pub function: AggregateFunction,
+    pub distinct: bool,
+    pub arguments: Vec<Expression>,
+    pub ty: Option<ColumnType>,
+}
+
+pub(crate) struct AggregateInput<'sql> {
+    function: AggregateFunction,
+    distinct: bool,
+    arguments: Vec<OperandInput<'sql>>,
+}
+
+impl<'sql> AggregateInput<'sql> {
+    pub(crate) fn read(node: &'sql Node, context: QueryContext<'_>, depth: usize) -> Option<Self> {
+        let (kind, arguments, quantifier) = node.aggregate_call();
+        let function = match kind {
+            NodeKind::Count => AggregateFunction::Count,
+            NodeKind::Sum => AggregateFunction::Sum,
+            NodeKind::Avg => AggregateFunction::Avg,
+            NodeKind::Min => AggregateFunction::Min,
+            NodeKind::Max => AggregateFunction::Max,
+            _ => return None,
+        };
+        if depth >= MAX_EXPRESSION_DEPTH {
+            return None;
+        }
+        let distinct = quantifier == AggregateQuantifier::Distinct;
+        let arguments = match arguments {
+            [star]
+                if star.kind() == NodeKind::Star
+                    && function == AggregateFunction::Count
+                    && !distinct =>
+            {
+                Vec::new()
+            }
+            [] => return None,
+            args if args.len() == 1 || (function == AggregateFunction::Count && distinct) => args
+                .iter()
+                .map(|arg| OperandInput::read_nested(arg, context, false, depth + 1))
+                .collect::<Option<Vec<_>>>()?,
+            _ => return None,
+        };
+        Some(Self {
+            function,
+            distinct,
+            arguments,
+        })
+    }
+
+    pub(crate) fn references_column(&self) -> bool {
+        self.arguments.iter().any(OperandInput::references_column)
+    }
+
+    pub(crate) fn bind<E>(
+        &self,
+        scope: &Namespace<'_, '_>,
+        context: QueryContext<'_>,
+        location: ColumnScope,
+        parameters: &impl ParameterFacts,
+    ) -> Result<Option<Expression>, BindError<E>> {
+        if !scope.query_aggregates {
+            return Ok(None);
+        }
+        // HAVING aggregate arguments can refer to any input column.
+        let argument_scope = if location == ColumnScope::Having {
+            ColumnScope::HavingAggregate
+        } else {
+            location
+        };
+        let mut arguments = Vec::with_capacity(self.arguments.len());
+        for argument in &self.arguments {
+            let Some(argument) = argument.bind(scope, context, argument_scope, parameters)? else {
+                return Ok(None);
+            };
+            if matches!(argument, Expression::Row(_)) {
+                return Ok(None);
+            }
+            if argument.has_aggregate(scope) {
+                return Ok(None);
+            }
+            arguments.push(argument);
+        }
+        if !matches!(
+            location,
+            ColumnScope::FieldList | ColumnScope::Having | ColumnScope::Order
+        ) {
+            return Err(BindError::InvalidAggregate);
+        }
+        let ty = result_type(self.function, arguments.first(), context);
+        Ok(Some(Expression::Aggregate(Box::new(Aggregate {
+            function: self.function,
+            distinct: self.distinct,
+            arguments,
+            ty,
+        }))))
+    }
+}
+
+fn result_type(
+    function: AggregateFunction,
+    argument: Option<&Expression>,
+    context: QueryContext<'_>,
+) -> Option<ColumnType> {
+    use AggregateFunction::{Avg, Count, Max, Min, Sum};
+    if function == Count {
+        return Some(ColumnType {
+            scalar: ScalarType::Signed64,
+            nullable: true,
+            precision: 20,
+            scale: 0,
+            length: 20,
+            length_in_characters: false,
+            collation: 63,
+        });
+    }
+    let argument = argument?;
+    let mut ty = match argument.scalar_type() {
+        Some(ty) => ty,
+        None if matches!(function, Sum | Avg)
+            && matches!(
+                argument,
+                Expression::Null
+                    | Expression::Parameter(BoundParameter::Value {
+                        ty: ParameterType::Null,
+                        ..
+                    })
+            ) =>
+        {
+            return Some(ColumnType {
+                scalar: ScalarType::Float64,
+                nullable: true,
+                precision: -1,
+                scale: if function == Avg {
+                    context.div_precision_increment
+                } else {
+                    0
+                },
+                length: -1,
+                length_in_characters: false,
+                collation: 63,
+            });
+        }
+        None => return None,
+    };
+    ty.nullable = true;
+    match function {
+        Min | Max => Some(ty),
+        Sum | Avg => Some(numeric_result(
+            ty,
+            function == Avg,
+            context.div_precision_increment,
+        )),
+        Count => unreachable!(),
+    }
+}
+
+fn numeric_result(mut ty: ColumnType, average: bool, div_precision_increment: i16) -> ColumnType {
+    use ScalarType::*;
+
+    let increment = if average { div_precision_increment } else { 0 };
+    let width = match ty.scalar {
+        Signed8 => 4,
+        Signed16 => 6,
+        Signed24 => 9,
+        Signed32 => 11,
+        Signed64 | Unsigned64 => 20,
+        Unsigned8 => 3,
+        Unsigned16 => 5,
+        Unsigned24 => 8,
+        Unsigned32 => 10,
+        Float32 | UnsignedFloat32 | Float64 | UnsignedFloat64 => {
+            ty.scalar = Float64;
+            if ty.scale >= 0 {
+                ty.scale = ty.scale.saturating_add(increment);
+                ty.precision = if average {
+                    ty.precision.saturating_add(increment)
+                } else {
+                    f64::DIGITS as i16 + 2 + ty.scale
+                };
+                if ty.scale > 30 || ty.precision > 255 {
+                    ty.scale = -1;
+                    ty.precision = -1;
+                }
+                ty.length = i32::from(ty.precision);
+            }
+            return ty;
+        }
+        Character | Varchar | TinyText | Text | MediumText | LongText | Json => {
+            ty.scalar = Float64;
+            ty.scale = if ty.scale >= 0 {
+                ty.scale.saturating_add(increment)
+            } else {
+                ty.scale
+            };
+            ty.length_in_characters = false;
+            ty.collation = 63;
+            return ty;
+        }
+        _ => ty.precision,
+    };
+    let max_precision = if ty.scalar.integer_signedness().is_some() {
+        65
+    } else {
+        81
+    };
+    ty.scalar = Decimal;
+    ty.precision = if average {
+        ty.precision.saturating_add(increment)
+    } else {
+        ty.precision
+            .max(width)
+            .saturating_add(22)
+            .min(max_precision)
+    };
+    ty.scale = ty.scale.max(0).saturating_add(increment).min(30);
+    ty.length = i32::from(ty.precision);
+    ty
+}

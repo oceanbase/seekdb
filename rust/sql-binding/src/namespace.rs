@@ -16,8 +16,9 @@ use std::ops::Range;
 
 use sql_parser::Node;
 
+use crate::grouping::GroupScope;
 use crate::{
-    column_named, matches_qualifiers, qualified_name, BindError, ColumnScope, OutputColumn,
+    column_named, matches_qualifiers, qualified_name, BindError, ColumnScope, Expression, OutputColumn,
     QueryContext, RelationId, Scope, ScopedTable, ValueRef,
 };
 
@@ -45,6 +46,8 @@ pub(crate) struct Namespace<'scope, 'sql> {
     pub(crate) rows: Option<[&'scope [RowColumn]; 2]>,
     pub(crate) full_keys: &'scope [FullJoinKeys],
     pub(crate) output: Option<&'scope [OutputColumn<'sql>]>,
+    pub(crate) grouping: Option<GroupScope<'scope>>,
+    pub(crate) query_aggregates: bool,
 }
 
 impl<'scope, 'sql> Namespace<'scope, 'sql> {
@@ -54,6 +57,16 @@ impl<'scope, 'sql> Namespace<'scope, 'sql> {
             rows: None,
             full_keys: &[],
             output: None,
+            grouping: None,
+            query_aggregates: false,
+        }
+    }
+
+    pub(crate) fn target<'a>(&'a self, expression: &'a Expression) -> &'a Expression {
+        if let Expression::OutputColumn { index, .. } = expression {
+            &self.output.expect("bound output namespace")[*index].expression
+        } else {
+            expression
         }
     }
 

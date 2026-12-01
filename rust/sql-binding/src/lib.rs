@@ -12,9 +12,11 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+mod aggregate;
 mod arithmetic;
 mod bridge;
 pub mod catalog;
+mod grouping;
 mod namespace;
 mod parameters;
 mod predicate;
@@ -27,12 +29,14 @@ mod update;
 #[cfg(test)]
 mod tests;
 
-use std::borrow::Cow;
+use std::{borrow::Cow, cell::RefCell};
 
 use catalog::{CatalogSnapshot, Column, ColumnType, RelationLookup, Table, TableName};
 use sql_parser::{query::NamedTable, Node, NodeKind, ParameterEffects};
 
+pub use aggregate::{Aggregate, AggregateFunction};
 pub use arithmetic::{Arithmetic, ArithmeticOperator};
+pub use grouping::{BindingWarning, BoundGrouping};
 use namespace::Namespace;
 pub use parameters::{
     BoundParameter, ParameterFacts, ParameterLookup, ParameterType, ProjectionTemplate,
@@ -109,6 +113,9 @@ pub struct BoundQuery<'sql> {
     pub relations: Vec<BoundTable<'sql>>,
     pub sources: Sources,
     pub filter: Vec<Predicate>,
+    pub grouping: Option<BoundGrouping>,
+    pub having: Vec<Predicate>,
+    pub warnings: Vec<BindingWarning>,
     pub order: Vec<BoundOrder>,
     pub limit: Option<BoundLimit>,
 }
@@ -151,6 +158,7 @@ pub enum Expression {
         precision: i16,
     },
     Arithmetic(Box<Arithmetic>),
+    Aggregate(Box<Aggregate>),
     Predicate(Box<Predicate>),
     Row(Vec<Expression>),
     OutputColumn {
@@ -195,6 +203,9 @@ pub enum ColumnScope {
     From,
     Where,
     On,
+    Group,
+    Having,
+    HavingAggregate,
     Order,
 }
 
@@ -213,6 +224,9 @@ pub enum BindError<CatalogError> {
     DuplicateStar,
     UnknownStarTable(Vec<u8>),
     QualifiedUsingColumn,
+    InvalidAggregate,
+    InvalidGroupKey(Vec<u8>),
+    NestedGroupRow,
     Catalog(CatalogError),
 }
 
@@ -359,11 +373,23 @@ pub fn bind_query<'sql, C: CatalogSnapshot + ParameterFacts>(
 ) -> Result<Option<BoundQuery<'sql>>, BindError<C::Error>> {
     let Some(query) = syntax
         .as_query()
-        .filter(|query| query.has_only_projection_sources_filter_and_tail())
+        .filter(|query| query.has_only_binding_clauses())
     else {
         return Ok(None);
     };
     let Some(filter) = Conditions::read(query.filter(), context) else {
+        return Ok(None);
+    };
+    let grouping = match query.grouping() {
+        Some(grouping) => {
+            let Some(grouping) = grouping::GroupingInput::read(grouping, context) else {
+                return Ok(None);
+            };
+            Some(grouping)
+        }
+        None => None,
+    };
+    let Some(having) = Conditions::read(query.having(), context) else {
         return Ok(None);
     };
     let Some(tail) = tail::TailInput::read(
@@ -410,6 +436,8 @@ pub fn bind_query<'sql, C: CatalogSnapshot + ParameterFacts>(
         rows: row.as_ref().map(|row| [row.columns.as_slice(), &[]]),
         full_keys: row.as_ref().map_or(&[], |row| row.full_keys.as_slice()),
         output: None,
+        grouping: None,
+        query_aggregates: true,
     };
     let Some(filter) = filter.bind(&namespace, context, ColumnScope::Where, catalog)? else {
         return Ok(None);
@@ -511,14 +539,48 @@ pub fn bind_query<'sql, C: CatalogSnapshot + ParameterFacts>(
             parameter_template,
         });
     }
-    let Some(tail::BoundTail { order, limit }) = tail.bind(
-        &Namespace {
-            output: Some(&projection),
-            ..namespace
-        },
-        context,
-        catalog,
-    )?
+    if (grouping.is_some() || query.having().is_some())
+        && projection.iter().any(|column| !column.display_name.is_ascii())
+    {
+        return Ok(None);
+    }
+    let warnings = RefCell::new(Vec::new());
+    let output = Namespace {
+        output: Some(&projection),
+        grouping: Some(grouping::GroupScope {
+            warnings: &warnings,
+            keys: &[],
+        }),
+        ..namespace
+    };
+    let Some((grouping, having, tail::BoundTail { order, limit })) =
+        (|| -> Result<_, BindError<C::Error>> {
+            let grouping = if let Some(grouping) = grouping {
+                let Some(grouping) = grouping.bind(&output, context, catalog)? else {
+                    return Ok(None);
+                };
+                Some(grouping)
+            } else {
+                None
+            };
+            let output = Namespace {
+                grouping: Some(grouping::GroupScope {
+                    warnings: &warnings,
+                    keys: grouping.as_ref().map_or(&[], |group| &group.keys),
+                }),
+                ..output
+            };
+            let Some(having) = having.bind(&output, context, ColumnScope::Having, catalog)? else {
+                return Ok(None);
+            };
+            let Some(tail) = tail.bind(&output, context, catalog)? else {
+                return Ok(None);
+            };
+            Ok(Some((grouping, having, tail)))
+        })().or_else(|error| {
+            // Preserve earlier warnings when a later clause fails until diagnostics can carry both.
+            if warnings.borrow().is_empty() { Err(error) } else { Ok(None) }
+        })?
     else {
         return Ok(None);
     };
@@ -527,6 +589,9 @@ pub fn bind_query<'sql, C: CatalogSnapshot + ParameterFacts>(
         relations: scope.into_iter().map(|table| table.relation).collect(),
         sources,
         filter,
+        grouping,
+        having,
+        warnings: warnings.into_inner(),
         order,
         limit,
     }))

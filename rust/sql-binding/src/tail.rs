@@ -167,7 +167,7 @@ impl<'sql> TailInput<'sql> {
                 }
                 OrderInput::Expression(operand) => {
                     let preferred = if let OperandInput::Column([name]) = operand {
-                        output_column(scope, name.as_text())?
+                        output_column(scope, name.as_text(), ColumnScope::Order)?
                     } else {
                         OutputReference::Missing
                     };
@@ -230,6 +230,7 @@ impl<'sql> TailInput<'sql> {
 pub(crate) fn output_column<E>(
     scope: &Namespace<'_, '_>,
     name: &[u8],
+    location: ColumnScope,
 ) -> Result<OutputReference, BindError<E>> {
     let Some(output) = scope.output else {
         return Ok(OutputReference::Missing);
@@ -257,7 +258,7 @@ pub(crate) fn output_column<E>(
             }
             return Err(BindError::AmbiguousColumn(
                 name.to_vec(),
-                ColumnScope::Order,
+                location,
             ));
         }
     }

@@ -60,6 +60,20 @@ pub enum ScalarType {
 }
 
 impl ScalarType {
+    pub(crate) fn is_numeric(self) -> bool {
+        self.integer_signedness().is_some()
+            || matches!(
+                self,
+                Self::Float32
+                    | Self::Float64
+                    | Self::UnsignedFloat32
+                    | Self::UnsignedFloat64
+                    | Self::Decimal
+                    | Self::UnsignedDecimal
+                    | Self::CompactDecimal
+            )
+    }
+
     pub(crate) fn integer_signedness(self) -> Option<bool> {
         match self {
             Self::Signed8 | Self::Signed16 | Self::Signed24 | Self::Signed32 | Self::Signed64 => {

@@ -330,6 +330,13 @@ pub(crate) fn aggregate_quantifier(aggregate: &Node) -> AggregateQuantifier {
         AggregateQuantifier::Default
     }
 }
+
+impl Node {
+    pub fn aggregate_call(&self) -> (Kind, &[Node], AggregateQuantifier) {
+        let node = self.unparenthesized();
+        (node.kind(), call_arguments(node), aggregate_quantifier(node))
+    }
+}
 pub(crate) fn aggregate_order(aggregate: &Node) -> &[Node] {
     list(aggregate, Kind::Order)
 }

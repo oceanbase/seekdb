@@ -71,7 +71,7 @@ pub enum Predicate {
 }
 
 impl Predicate {
-    fn any_operand(&self, test: impl Fn(&Expression) -> bool) -> bool {
+    pub(crate) fn any_operand(&self, test: impl Fn(&Expression) -> bool) -> bool {
         match self {
             Self::NullTest { operand, .. } | Self::Not(operand) | Self::Truth(operand) => {
                 test(operand)
@@ -446,9 +446,5 @@ fn comparable_expressions(left: &Expression, right: &Expression) -> bool {
     let (Some(left), Some(right)) = (left.scalar_type(), right.scalar_type()) else {
         return true;
     };
-    same_comparison_type(left, right)
-        || left
-            .scalar
-            .integer_signedness()
-            .is_some_and(|signed| right.scalar.integer_signedness() == Some(signed))
+    same_comparison_type(left, right) || (left.scalar.is_numeric() && right.scalar.is_numeric())
 }

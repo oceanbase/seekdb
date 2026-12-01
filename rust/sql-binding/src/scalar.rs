@@ -14,6 +14,8 @@
 
 use sql_parser::{LiteralKind, Node, ParameterLoweringKind};
 
+use crate::aggregate::AggregateInput;
+use crate::grouping::bind_column_reference;
 use crate::namespace::{bind_column, Namespace};
 use crate::predicate::PredicateInput;
 use crate::tail::{output_column, OutputReference};
@@ -32,6 +34,7 @@ pub(crate) enum OperandInput<'sql> {
     Constant(Expression),
     Parameter(usize),
     Arithmetic(ArithmeticOperator, Box<[Self; 2]>),
+    Aggregate(AggregateInput<'sql>),
     Predicate(Box<PredicateInput<'sql>>),
     Row(Vec<Self>),
 }
@@ -113,6 +116,9 @@ impl<'sql> OperandInput<'sql> {
         if depth == MAX_EXPRESSION_DEPTH {
             return None;
         }
+        if let Some(aggregate) = AggregateInput::read(node, context, depth) {
+            return Some(Self::Aggregate(aggregate));
+        }
         if let Some(predicate) = PredicateInput::read(node, context, depth) {
             return Some(Self::Predicate(Box::new(predicate)));
         }
@@ -132,6 +138,7 @@ impl<'sql> OperandInput<'sql> {
         match self {
             Self::Column(_) => true,
             Self::Arithmetic(_, operands) => operands.iter().any(Self::references_column),
+            Self::Aggregate(aggregate) => aggregate.references_column(),
             Self::Predicate(predicate) => predicate.references_column(),
             Self::Row(items) => items.iter().any(Self::references_column),
             _ => false,
@@ -153,13 +160,16 @@ impl<'sql> OperandInput<'sql> {
         parameters: &impl ParameterFacts,
     ) -> Result<Option<Expression>, BindError<E>> {
         let value = match self {
+            Self::Column(path) if matches!(
+                location, ColumnScope::Group | ColumnScope::Having | ColumnScope::HavingAggregate
+            ) => return bind_column_reference(path, scope, context, location),
             Self::Column(path) => match bind_column(path, scope, context, location) {
                 Ok(column) => Expression::Column(column),
                 Err(error @ BindError::UnknownColumn(..)) if location == ColumnScope::Order => {
                     let [name] = *path else {
                         return Err(error);
                     };
-                    match output_column(scope, name.as_text())? {
+                    match output_column(scope, name.as_text(), location)? {
                         OutputReference::Found(expression) => expression,
                         OutputReference::NeedsParameterEquality => return Ok(None),
                         OutputReference::Missing => return Err(error),
@@ -188,6 +198,7 @@ impl<'sql> OperandInput<'sql> {
                 };
                 return Ok(Arithmetic::bind(*operator, left, right, context));
             }
+            Self::Aggregate(aggregate) => return aggregate.bind(scope, context, location, parameters),
             Self::Predicate(predicate) => {
                 return predicate
                     .bind(scope, context, location, parameters)
@@ -217,8 +228,21 @@ impl Expression {
             Self::Arithmetic(expression) => {
                 expression.left.uses_parameter() || expression.right.uses_parameter()
             }
+            Self::Aggregate(aggregate) => aggregate.arguments.iter().any(Expression::uses_parameter),
             Self::Predicate(predicate) => predicate.uses_parameter(),
             Self::Row(items) => items.iter().any(Expression::uses_parameter),
+            _ => false,
+        }
+    }
+
+    pub(crate) fn has_aggregate(&self, scope: &Namespace<'_, '_>) -> bool {
+        match scope.target(self) {
+            Self::Aggregate(_) => true,
+            Self::Arithmetic(expression) => {
+                expression.left.has_aggregate(scope) || expression.right.has_aggregate(scope)
+            }
+            Self::Predicate(predicate) => predicate.any_operand(|value| value.has_aggregate(scope)),
+            Self::Row(items) => items.iter().any(|value| value.has_aggregate(scope)),
             _ => false,
         }
     }
@@ -237,6 +261,7 @@ impl Expression {
                 length, precision, ..
             } => (ScalarType::Unsigned64, *length, *precision),
             Self::Arithmetic(expression) => return Some(expression.ty),
+            Self::Aggregate(aggregate) => return aggregate.ty,
             Self::OutputColumn { ty, .. } => return *ty,
             Self::Predicate(predicate) => return Some(predicate.ty()),
             Self::Boolean(_) => (ScalarType::Signed8, 1, 1),

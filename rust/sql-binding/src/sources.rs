@@ -433,6 +433,8 @@ impl JoinInput<'_> {
                     rows: Some([left_row.columns.as_slice(), right_row.columns.as_slice()]),
                     full_keys,
                     output: None,
+                    grouping: None,
+                    query_aggregates: false,
                 };
                 return conditions
                     .bind(&namespace, context, ColumnScope::On, parameters)

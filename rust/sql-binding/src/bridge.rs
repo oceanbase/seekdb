@@ -54,6 +54,9 @@ mod ffi {
         DuplicateStar,
         UnknownStarTable,
         QualifiedUsingColumn,
+        InvalidAggregate,
+        InvalidGroupKey,
+        NestedGroupRow,
         CatalogError,
     }
 
@@ -69,6 +72,8 @@ mod ffi {
         From,
         Where,
         On,
+        Group,
+        Having,
         Order,
     }
 
@@ -113,6 +118,11 @@ mod ffi {
         NotIn,
         Truth,
         Row,
+        Count,
+        Sum,
+        Avg,
+        Min,
+        Max,
     }
 
     enum CatalogScalar {
@@ -236,11 +246,27 @@ mod ffi {
         projection_templates: Vec<ProjectionTemplateBinding>,
         write_columns: Vec<u64>,
         explicit_write_columns: bool,
+        has_aggregate: bool,
         filter: Vec<OperationBinding>,
         sources: Vec<SourceBinding>,
         from: Vec<usize>,
         order: Vec<OrderBinding>,
         limit: Vec<LimitValueBinding>,
+        grouping: Vec<QueryGrouping>,
+    }
+
+    struct GroupWarning {
+        column: Vec<u8>,
+        scope: ColumnScope,
+    }
+
+    struct QueryGrouping {
+        present: bool,
+        rollup: bool,
+        explicit_direction: bool,
+        keys: Vec<OrderBinding>,
+        having: Vec<OperationBinding>,
+        warnings: Vec<GroupWarning>,
     }
 
     struct OrderBinding {
@@ -289,6 +315,7 @@ mod ffi {
 
     struct OperationBinding {
         kind: OperationKind,
+        distinct: bool,
         left: ExpressionBinding,
         right: ExpressionBinding,
         first_operand: usize,
@@ -526,6 +553,12 @@ fn diagnostic(error: BindError<i32>) -> ffi::Diagnostic {
             BindStatus::UnknownStarTable
         }
         BindError::QualifiedUsingColumn => BindStatus::QualifiedUsingColumn,
+        BindError::InvalidAggregate => BindStatus::InvalidAggregate,
+        BindError::InvalidGroupKey(name) => {
+            diagnostic.name = name;
+            BindStatus::InvalidGroupKey
+        }
+        BindError::NestedGroupRow => BindStatus::NestedGroupRow,
         BindError::Catalog(code) => {
             diagnostic.catalog_error = code;
             BindStatus::CatalogError
@@ -575,11 +608,13 @@ unsafe fn bind_statement(
         projection_templates: Vec::new(),
         write_columns: Vec::new(),
         explicit_write_columns: false,
+        has_aggregate: false,
         filter: Vec::new(),
         sources: Vec::new(),
         from: Vec::new(),
         order: Vec::new(),
         limit: Vec::new(),
+        grouping: Vec::new(),
     };
     let statement = match bind_native_statement(syntax, original_sql, context, &mut Catalog(reader))
     {
@@ -593,6 +628,28 @@ unsafe fn bind_statement(
     let mut expressions = EncodedExpressions::default();
     let (relations, projection, filter) = match statement {
         BoundStatement::Query(query) => {
+            if query.grouping.is_some() || !query.having.is_empty() {
+                let (keys, present, rollup, explicit_direction) = match query.grouping {
+                    Some(group) => (
+                        expressions.order(group.keys),
+                        true,
+                        group.rollup,
+                        group.explicit_direction,
+                    ),
+                    None => (Vec::new(), false, false, false),
+                };
+                result.grouping.push(ffi::QueryGrouping {
+                    present,
+                    rollup,
+                    explicit_direction,
+                    keys,
+                    having: query.having.into_iter().map(|test| expressions.predicate(test)).collect(),
+                    warnings: query.warnings.into_iter().map(|warning| ffi::GroupWarning {
+                        column: warning.column,
+                        scope: warning.location.into(),
+                    }).collect(),
+                });
+            }
             expressions.tail(
                 BoundTail {
                     order: query.order,
@@ -755,6 +812,7 @@ unsafe fn bind_statement(
         .collect();
     result.operations = expressions.operations;
     result.operands = expressions.operands;
+    result.has_aggregate = expressions.has_aggregate;
     result.diagnostic.status = BindStatus::Bound;
     result
 }
@@ -766,6 +824,8 @@ impl From<ColumnScope> for ffi::ColumnScope {
             ColumnScope::From => Self::From,
             ColumnScope::Where => Self::Where,
             ColumnScope::On => Self::On,
+            ColumnScope::Group => Self::Group,
+            ColumnScope::Having | ColumnScope::HavingAggregate => Self::Having,
             ColumnScope::Order => Self::Order,
         }
     }
@@ -775,6 +835,7 @@ impl From<ColumnScope> for ffi::ColumnScope {
 struct EncodedExpressions {
     operations: Vec<ffi::OperationBinding>,
     operands: Vec<ffi::ExpressionBinding>,
+    has_aggregate: bool,
 }
 
 impl EncodedExpressions {
@@ -826,6 +887,20 @@ impl EncodedExpressions {
                 let binding = self.operation(kind, operation.left, operation.right, Vec::new());
                 return self.push_operation(binding);
             }
+            Expression::Aggregate(aggregate) => {
+                use crate::AggregateFunction;
+                self.has_aggregate = true;
+                let kind = match aggregate.function {
+                    AggregateFunction::Count => ffi::OperationKind::Count,
+                    AggregateFunction::Sum => ffi::OperationKind::Sum,
+                    AggregateFunction::Avg => ffi::OperationKind::Avg,
+                    AggregateFunction::Min => ffi::OperationKind::Min,
+                    AggregateFunction::Max => ffi::OperationKind::Max,
+                };
+                let mut binding = self.operation(kind, Expression::Null, Expression::Null, aggregate.arguments);
+                binding.distinct = aggregate.distinct;
+                return self.push_operation(binding);
+            }
             Expression::Predicate(predicate) => {
                 let binding = self.predicate(*predicate);
                 return self.push_operation(binding);
@@ -851,15 +926,7 @@ impl EncodedExpressions {
 
     fn tail(&mut self, tail: BoundTail, result: &mut ffi::StatementBinding) {
         result.tail_diagnostic.status = ffi::BindStatus::Bound;
-        result.order = tail
-            .order
-            .into_iter()
-            .map(|key| ffi::OrderBinding {
-                expression: self.expression(key.expression),
-                descending: key.descending,
-                nulls_first: key.nulls_first,
-            })
-            .collect();
+        result.order = self.order(tail.order);
         if let Some(limit) = tail.limit {
             result.limit = std::iter::once(limit.count)
                 .chain(limit.offset)
@@ -869,6 +936,17 @@ impl EncodedExpressions {
                 })
                 .collect();
         }
+    }
+
+    fn order(&mut self, order: Vec<crate::BoundOrder>) -> Vec<ffi::OrderBinding> {
+        order
+            .into_iter()
+            .map(|key| ffi::OrderBinding {
+                expression: self.expression(key.expression),
+                descending: key.descending,
+                nulls_first: key.nulls_first,
+            })
+            .collect()
     }
 
     fn push_operation(&mut self, binding: ffi::OperationBinding) -> ffi::ExpressionBinding {
@@ -905,6 +983,7 @@ impl EncodedExpressions {
         }
         ffi::OperationBinding {
             kind,
+            distinct: false,
             left,
             right,
             first_operand,

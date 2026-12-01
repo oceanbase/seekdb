@@ -733,3 +733,69 @@ fn safe_delete_with_limit_requires_a_column_filter() {
         Err(BindError::SafeUpdatesRequiresFilter)
     ));
 }
+
+#[test]
+fn binds_group_conflicts_and_having_in_clause_order() {
+    let sql = b"SELECT secret AS Id, COUNT(*) AS n FROM db.tab GROUP BY Id HAVING Id>0 AND n>=?";
+    let parsed = parse_query(sql);
+    let query = bind_query(parsed.root(), sql, QueryContext::default(), &mut TestCatalog)
+        .unwrap()
+        .unwrap();
+    let grouping = query.grouping.unwrap();
+    assert!(matches!(
+        grouping.keys[0].expression,
+        Expression::Column(ValueRef::Column(ColumnRef { id: 19, .. }))
+    ));
+    assert!(matches!(
+        &query.having[0],
+        Predicate::Compare { left: Expression::Column(ValueRef::Column(ColumnRef { id: 19, .. })), .. }
+    ));
+    assert!(matches!(
+        &query.having[1],
+        Predicate::Compare {
+            left: Expression::OutputColumn { index: 1, .. },
+            right: Expression::Parameter(BoundParameter::Prepare { index: 0 }),
+            ..
+        }
+    ));
+    assert_eq!(query.warnings.len(), 2);
+    assert_eq!(query.warnings[0].location, ColumnScope::Group);
+    assert_eq!(query.warnings[1].location, ColumnScope::Having);
+    assert_eq!(query.warnings[0].column, b"Id");
+    assert!(matches!(
+        query.projection[1].expression,
+        Expression::Aggregate(ref aggregate)
+            if aggregate.function == AggregateFunction::Count && aggregate.arguments.is_empty()
+    ));
+}
+
+#[test]
+fn checks_group_positions_and_having_visibility() {
+    for (sql, scope) in [
+        (b"SELECT Id FROM db.tab GROUP BY 4294967297".as_slice(), ColumnScope::Group),
+        (b"SELECT COUNT(*) FROM db.tab GROUP BY Id HAVING secret>0".as_slice(), ColumnScope::Having),
+    ] {
+        let parsed = parse_query(sql);
+        assert!(matches!(
+            bind_query(parsed.root(), sql, QueryContext::default(), &mut TestCatalog),
+            Err(BindError::UnknownColumn(_, location)) if location == scope
+        ));
+    }
+}
+
+#[test]
+fn binds_a_numeric_having_comparison_against_an_aggregate() {
+    let sql = b"SELECT Id AS bucket, SUM(secret) AS total FROM db.tab GROUP BY bucket HAVING total>1";
+    let parsed = parse_query(sql);
+    let query = bind_query(parsed.root(), sql, QueryContext::default(), &mut TestCatalog)
+        .unwrap()
+        .unwrap();
+    assert!(matches!(
+        &query.having[0],
+        Predicate::Compare {
+            left: Expression::OutputColumn { index: 1, ty: Some(ty) },
+            operator: Comparison::Greater,
+            ..
+        } if ty.scalar == ScalarType::Decimal && ty.precision == 42 && ty.nullable
+    ));
+}
