@@ -14,7 +14,7 @@
 use crate::{
     Completion, Event, Fault, FrameId, Instruction, Program, RequestId, Return, Runtime, SqlReply,
 };
-use sql_scalar::{BinaryOp, Node, Value};
+use sql_scalar::{BinaryOp, IntegerOverflow, Node, SignedWidth, Value};
 use std::sync::Arc;
 
 #[cxx::bridge(namespace = "oceanbase::pl::runtime")]
@@ -54,6 +54,7 @@ mod ffi {
         Truth,
         IsNull,
         IsNotNull,
+        CastSigned,
     }
 
     struct ExpressionSpec {
@@ -61,6 +62,8 @@ mod ffi {
         value: Scalar,
         input: usize,
         operands: Vec<usize>,
+        signed_width: u8,
+        strict: bool,
     }
 
     enum StatementOp {
@@ -89,6 +92,7 @@ mod ffi {
         ReturnVoid,
         ReturnValue,
         Overflow,
+        IntegerOutOfRange,
         DivisionByZero,
         SqlError,
         Cancelled,
@@ -220,6 +224,27 @@ fn expression(spec: &ffi::ExpressionSpec, slots: usize) -> Option<Node> {
         Op::Truth => unary(Node::Truth),
         Op::IsNull => unary(Node::IsNull),
         Op::IsNotNull => unary(Node::IsNotNull),
+        Op::CastSigned => {
+            let [input] = *operands else { return None };
+            let width = match spec.signed_width {
+                8 => SignedWidth::Bits8,
+                16 => SignedWidth::Bits16,
+                24 => SignedWidth::Bits24,
+                32 => SignedWidth::Bits32,
+                64 => SignedWidth::Bits64,
+                _ => return None,
+            };
+            let overflow = if spec.strict {
+                IntegerOverflow::Error
+            } else {
+                IntegerOverflow::Clamp
+            };
+            Some(Node::CastSigned {
+                input,
+                width,
+                overflow,
+            })
+        }
         _ => None,
     }
 }
@@ -347,6 +372,9 @@ impl From<Event> for ffi::StepResult {
             },
             Event::Complete(Err(Fault::Scalar(sql_scalar::Error::DivisionByZero))) => {
                 Self::new(Kind::DivisionByZero)
+            }
+            Event::Complete(Err(Fault::Scalar(sql_scalar::Error::SignedOutOfRange { .. }))) => {
+                Self::new(Kind::IntegerOutOfRange)
             }
             Event::Complete(Err(Fault::Sql(condition))) => Self {
                 error_code: condition.code,

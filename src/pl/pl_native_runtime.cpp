@@ -77,8 +77,21 @@ struct FrameGuard
 bool supported_slot_type(const ObPLDataType &type)
 {
   return type.is_obj_type()
+      && !type.is_pl_integer_type()
       && !type.get_not_null()
-      && type.get_data_type()->get_obj_type() == ObIntType;
+      && ob_is_int_tc(type.get_data_type()->get_obj_type());
+}
+
+uint8_t signed_width(ObObjType type)
+{
+  switch (type) {
+    case ObTinyIntType: return 8;
+    case ObSmallIntType: return 16;
+    case ObMediumIntType: return 24;
+    case ObInt32Type: return 32;
+    case ObIntType: return 64;
+    default: return 0;
+  }
 }
 
 class NativeLowering
@@ -290,21 +303,39 @@ private:
       }
     } else if (T_FUN_COLUMN_CONV == expr->get_expr_type()
                || T_FUN_SYS_CAST == expr->get_expr_type()) {
-      const int64_t input = T_FUN_COLUMN_CONV == expr->get_expr_type()
+      const bool column_conversion = T_FUN_COLUMN_CONV == expr->get_expr_type();
+      const int64_t input = column_conversion
           ? static_cast<int64_t>(ObExprColumnConv::VALUE_EXPR) : 0;
-      if (expr->get_param_count() <= input || expr->get_data_type() != ObIntType) {
+      const uint8_t width = signed_width(expr->get_data_type());
+      if (expr->get_param_count() <= input || width == 0
+          || (!column_conversion && width != 64)) {
         return false;
       }
       const ObRawExpr *child = expr->get_param_expr(input);
+      if (column_conversion && child != nullptr && child->get_expr_type() == T_FUN_SYS_CAST
+          && child->has_flag(IS_OP_OPERAND_IMPLICIT_CAST) && child->get_param_count() > 0
+          && child->get_data_type() == expr->get_data_type()) {
+        child = child->get_param_expr(0);
+      }
+      size_t operand = 0;
       if (child == nullptr
-          || (!ob_is_int_tc(child->get_data_type()) && child->get_data_type() != ObNullType)) {
-        LOG_TRACE("PL cast needs legacy evaluation", "cast", *expr);
+          || (!ob_is_int_tc(child->get_data_type()) && child->get_data_type() != ObNullType)
+          || !expression(child, operand, depth + 1)) {
+        LOG_TRACE("PL cast needs legacy evaluation", "target_type", expr->get_data_type());
         return false;
       }
-      return expression(child, root, depth + 1);
+      if (width == 64) {
+        root = operand;
+        return true;
+      }
+      spec.op = ExpressionOp::CastSigned;
+      spec.operands.push_back(operand);
+      spec.signed_width = width;
+      spec.strict = is_strict_mode(function_.get_exec_env().get_sql_mode());
     } else {
       if (!expression_op(*expr, spec.op)) {
-        LOG_TRACE("PL operator needs legacy evaluation", "expression", *expr);
+        LOG_TRACE("PL operator needs legacy evaluation", "item_type", expr->get_expr_type(),
+            "result_type", expr->get_data_type());
         return false;
       }
       for (int64_t index = 0; index < expr->get_param_count(); ++index) {
@@ -372,8 +403,11 @@ private:
     const auto &statements = body->get_stmts();
     for (int64_t index = 0; index < statements.count(); ++index) {
       const ObPLStmt *statement = statements.at(index);
-      if (statement == nullptr || !lower(*statement, depth + 1)) {
-        LOG_TRACE("PL statement needs legacy evaluation", KP(statement));
+      if (statement == nullptr) {
+        return false;
+      }
+      if (!lower(*statement, depth + 1)) {
+        LOG_TRACE("PL statement needs legacy evaluation", "statement_type", statement->get_type());
         return false;
       }
     }
@@ -483,7 +517,7 @@ private:
         for (int64_t index = 0; index < sql.get_into().count(); ++index) {
           size_t slot = 0;
           const auto &type = sql.get_data_type(index);
-          if (type.get_obj_type() != ObIntType
+          if (!ob_is_int_tc(type.get_obj_type())
               || !local_slot(sql.get_expr(sql.get_into(index)), slot)) {
             return false;
           }
@@ -510,7 +544,7 @@ bool read_scalar(const ObObj &object, runtime::Scalar &value)
 {
   if (object.is_null()) {
     value.kind = runtime::ScalarKind::Null;
-  } else if (object.get_type() == ObIntType) {
+  } else if (object.is_signed_integer()) {
     value.kind = runtime::ScalarKind::Signed;
     value.signed_value = object.get_int();
   } else {
@@ -519,10 +553,10 @@ bool read_scalar(const ObObj &object, runtime::Scalar &value)
   return true;
 }
 
-int write_scalar(const runtime::Scalar &value, ObObj &target)
+int write_scalar(const runtime::Scalar &value, ObObjType type, ObObj &target)
 {
-  if (value.kind == runtime::ScalarKind::Signed) {
-    target.set_int(value.signed_value);
+  if (value.kind == runtime::ScalarKind::Signed && ob_is_int_tc(type)) {
+    target.set_int(type, value.signed_value);
   } else if (value.kind == runtime::ScalarKind::Null) {
     target.set_null();
   } else {
@@ -635,7 +669,7 @@ int ObPLExecState::execute_native(bool &used)
       ParamStore bindings{ObWrapperAllocator(bind_allocator)};
       for (size_t index = 0; OB_SUCC(ret) && index < result.values.size(); ++index) {
         ObObjParam binding;
-        OZ (write_scalar(result.values[index], binding));
+        OZ (write_scalar(result.values[index], sql.bind_types_[index].meta_.get_type(), binding));
         OX (binding.set_param_meta(sql.bind_types_[index].meta_));
         OX (binding.set_accuracy(sql.bind_types_[index].accuracy_));
         OX (binding.set_need_to_check_type(true));
@@ -677,17 +711,23 @@ int ObPLExecState::execute_native(bool &used)
           ret = OB_ER_SP_NORETURNEND;
         } else {
           if (result.kind == Kind::ReturnValue && ctx.result_ != nullptr) {
-            ret = write_scalar(result.returned, *ctx.result_);
+            ret = write_scalar(result.returned,
+                get_function().get_ret_type().get_data_type()->get_obj_type(), *ctx.result_);
           }
           for (size_t i = 0; OB_SUCC(ret) && i < result.values.size(); ++i) {
-            ObObjParam &target = ctx.params_->at(routine->outputs_[i]);
-            OZ (write_scalar(result.values[i], target));
+            const size_t slot = routine->outputs_[i];
+            ObObjParam &target = ctx.params_->at(slot);
+            OZ (write_scalar(result.values[i],
+                get_function().get_variables().at(slot).get_data_type()->get_obj_type(), target));
             OX (target.set_param_meta());
           }
         }
         break;
       case Kind::SqlError:
         ret = result.error_code;
+        break;
+      case Kind::IntegerOutOfRange:
+        ret = OB_DATA_OUT_OF_RANGE;
         break;
       case Kind::Overflow: {
         char expression[80];

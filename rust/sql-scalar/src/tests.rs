@@ -196,3 +196,39 @@ fn decimal_cast_checks_rounding_overflow_and_preserves_sign_at_the_boundary() {
     assert!(Decimal::parse_literal(b"-000.000", wide).unwrap().is_zero());
     assert_eq!(DecimalType::new(65, 31), Err(DecimalError::InvalidType));
 }
+
+#[test]
+fn signed_casts_use_the_resolved_width_and_overflow_policy() {
+    let width = SignedWidth::Bits8;
+    let program = Program::prepare(vec![
+        Node::Input(0),
+        Node::CastSigned {
+            input: 0,
+            width,
+            overflow: IntegerOverflow::Error,
+        },
+        Node::CastSigned {
+            input: 0,
+            width,
+            overflow: IntegerOverflow::Clamp,
+        },
+    ])
+    .unwrap();
+    assert_eq!(
+        program.evaluate(1, &[Value::Signed(127)]),
+        Ok(Value::Signed(127))
+    );
+    assert_eq!(
+        program.evaluate(1, &[Value::Signed(128)]),
+        Err(Error::SignedOutOfRange { width, value: 128 })
+    );
+    assert_eq!(
+        program.evaluate(2, &[Value::Signed(128)]),
+        Ok(Value::Signed(127))
+    );
+    assert_eq!(
+        program.evaluate(2, &[Value::Signed(-129)]),
+        Ok(Value::Signed(-128))
+    );
+    assert_eq!(program.evaluate(2, &[Value::Null]), Ok(Value::Null));
+}

@@ -4508,7 +4508,7 @@ int ObSPIService::get_result(ObPLExecCtx *ctx,
                 for (int64_t i = 0; OB_SUCC(ret) && i < converted_values.count(); ++i) {
                   const ObObj &value = converted_values.at(i);
                   ObObjParam param;
-                  CK (value.is_null() || value.get_type() == ObIntType);
+                  CK (value.is_null() || value.is_signed_integer());
                   OX (static_cast<ObObj &>(param) = value);
                   OX (param.set_param_meta(column_types[i].get_meta_type()));
                   OX (param.set_accuracy(column_types[i].get_accuracy()));

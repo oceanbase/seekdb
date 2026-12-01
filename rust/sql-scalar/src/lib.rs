@@ -83,6 +83,47 @@ pub enum Error {
     },
     DivisionByZero,
     Decimal(DecimalError),
+    SignedOutOfRange {
+        width: SignedWidth,
+        value: i64,
+    },
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SignedWidth {
+    Bits8,
+    Bits16,
+    Bits24,
+    Bits32,
+    Bits64,
+}
+
+impl SignedWidth {
+    pub fn convert(self, value: &Value, overflow: IntegerOverflow) -> Result<Value, Error> {
+        let value = match value {
+            Value::Null => return Ok(Value::Null),
+            Value::Signed(value) => *value,
+            _ => return Err(Error::TypeMismatch),
+        };
+        let max = match self {
+            Self::Bits8 => i8::MAX.into(),
+            Self::Bits16 => i16::MAX.into(),
+            Self::Bits24 => (1 << 23) - 1,
+            Self::Bits32 => i32::MAX.into(),
+            Self::Bits64 => i64::MAX,
+        };
+        let clamped = value.clamp(-max - 1, max);
+        if clamped != value && overflow == IntegerOverflow::Error {
+            return Err(Error::SignedOutOfRange { width: self, value });
+        }
+        Ok(Value::Signed(clamped))
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum IntegerOverflow {
+    Clamp,
+    Error,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -230,6 +271,11 @@ pub enum Node {
     Truth(NodeId),
     IsNull(NodeId),
     IsNotNull(NodeId),
+    CastSigned {
+        input: NodeId,
+        width: SignedWidth,
+        overflow: IntegerOverflow,
+    },
     Case {
         arms: Vec<(NodeId, NodeId)>,
         otherwise: Option<NodeId>,
@@ -291,6 +337,7 @@ impl Program {
                         visit(*child)?;
                     }
                 }
+                Node::CastSigned { input, .. } => visit(*input)?,
             }
             costs.push((depth, size));
         }
@@ -345,6 +392,11 @@ impl Program {
             Node::Truth(id) => Ok(child(*id)?.truth()?.into()),
             Node::IsNull(id) => Ok(Truth::from(child(*id)?.is_null()).into()),
             Node::IsNotNull(id) => Ok(Truth::from(!child(*id)?.is_null()).into()),
+            Node::CastSigned {
+                input,
+                width,
+                overflow,
+            } => width.convert(&child(*input)?, *overflow),
             Node::Case { arms, otherwise } => {
                 for &(condition, value) in arms {
                     if child(condition)?.truth()? == Truth::True {
