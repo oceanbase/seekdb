@@ -681,7 +681,7 @@ int ObLoadDataSPImpl::exec_shuffle(int64_t task_id, ObShuffleTaskHandle *handle)
   ObArrayHashMap<ObTabletID, ObDataFrag *> part_buf_mgr;
   ObSEArray<ObString, 32> insert_values;
   int64_t parsed_line_num = 0;
-  ObStringBuf str_buf("LoadDataStrBuf", OB_MALLOC_MIDDLE_BLOCK_SIZE);
+  ObStringBuf str_buf("LoadDataStrBuf", MIDDLE_BLOCK_SIZE);
   // To call part_buf_mgr.for_each, an anonymous function is used, & references the external frag_mgr
   auto save_frag = [&] (ObTabletID tablet_id, ObDataFrag *frag) -> bool
   {

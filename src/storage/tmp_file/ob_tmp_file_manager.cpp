@@ -53,18 +53,18 @@ int ObTmpFileManager::init()
   if (OB_UNLIKELY(IS_INIT)) {
     ret = OB_INIT_TWICE;
   } else if (OB_FAIL(files_.init("TmpFileMap"))) {
-  } else if (OB_FAIL(tmp_file_allocator_.init(common::OB_MALLOC_MIDDLE_BLOCK_SIZE,
+  } else if (OB_FAIL(tmp_file_allocator_.init(common::MIDDLE_BLOCK_SIZE,
                                               ObModIds::OB_TMP_FILE_MANAGER,
                                               INT64_MAX))) {
   } else if (OB_FAIL(callback_allocator_.init(lib::ObMallocAllocator::get_instance(),
-                                              OB_MALLOC_MIDDLE_BLOCK_SIZE,
+                                              MIDDLE_BLOCK_SIZE,
                                               ObMemAttr("TmpFileCallback", ObCtxIds::DEFAULT_CTX_ID)))) {
   } else if (OB_FAIL(wbp_index_cache_allocator_.init(lib::ObMallocAllocator::get_instance(),
                                                      OB_MALLOC_NORMAL_BLOCK_SIZE,
                                                      ObMemAttr("TmpFileIndCache",
                                                      ObCtxIds::DEFAULT_CTX_ID)))) {
   } else if (OB_FAIL(wbp_index_cache_bucket_allocator_.init(lib::ObMallocAllocator::get_instance(),
-                                                            OB_MALLOC_MIDDLE_BLOCK_SIZE,
+                                                            MIDDLE_BLOCK_SIZE,
                                                             ObMemAttr("TmpFileIndCBkt",
                                                             ObCtxIds::DEFAULT_CTX_ID)))) {
   } else if (OB_FAIL(init_sub_module_())) {

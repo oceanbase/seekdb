@@ -32,7 +32,7 @@ int ObTmpFilePageCacheController::init()
     ret = OB_INIT_TWICE;
     STORAGE_LOG(WARN, "ObTmpFilePageCacheController init twice");
   } else if (OB_FAIL(task_allocator_.init(lib::ObMallocAllocator::get_instance(),
-                                          OB_MALLOC_MIDDLE_BLOCK_SIZE,
+                                          MIDDLE_BLOCK_SIZE,
                                           ObMemAttr("TmpFileCtl", ObCtxIds::DEFAULT_CTX_ID)))) {
   } else if (OB_FAIL(flush_mgr_.init())) {
   } else if (OB_FAIL(flush_priority_mgr_.init())) {

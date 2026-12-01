@@ -307,7 +307,7 @@ int ObBasicEnglishNormalizer::get_next(ObDatum &next_token, int64_t &token_freq)
 
 ObTextTokenGroupNormalizer::ObTextTokenGroupNormalizer()
   : ObTokenNormalizer(),
-    token_allocator_("TxtTokGrpFilter", OB_MALLOC_MIDDLE_BLOCK_SIZE),
+    token_allocator_("TxtTokGrpFilter", MIDDLE_BLOCK_SIZE),
     grouping_map_(),
     map_iter_(),
     map_end_iter_(),

@@ -70,7 +70,7 @@ int ObTmpWriteBufferPoolEntryArray::init()
   if (IS_INIT) {
     ret = OB_INIT_TWICE;
   } else if (OB_FAIL(allocator_.init(lib::ObMallocAllocator::get_instance(),
-                                     OB_MALLOC_MIDDLE_BLOCK_SIZE,
+                                     MIDDLE_BLOCK_SIZE,
                                      ObMemAttr("TmpFileEntArPt")))) {
   } else {
     extend_allocator_.set_attr(ObMemAttr("TmpFileEntBkt"));
