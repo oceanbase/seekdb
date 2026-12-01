@@ -48,6 +48,7 @@ public:
   ParameterFact read_parameter(size_t index) const;
   ProjectionTemplateBinding read_projection_template(const peg::Node &projection) const;
   const share::schema::ObTableSchema *table(size_t index) const;
+  const share::schema::ObTableSchema *table_by_id(uint64_t id, size_t local_index) const;
 
 private:
   TableFacts read_table(const TableRequest &request);

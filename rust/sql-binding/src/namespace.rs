@@ -124,7 +124,7 @@ pub(crate) fn bind_column<E>(
             if !matches_qualifiers(qualifier, &table.relation, context) {
                 return None;
             }
-            column_named(&table.facts, name).map(|column| (table, table.column_ref(column)))
+            column_named(&table.columns, name).map(|column| (table, table.column_ref(column)))
         }),
         diagnostic,
         location,

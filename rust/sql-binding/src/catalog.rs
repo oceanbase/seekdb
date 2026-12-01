@@ -27,7 +27,8 @@ pub enum RelationLookup {
 pub trait CatalogSnapshot {
     type Error;
 
-    /// Returns one lookup in source order for each name in the same snapshot.
+    /// Returns one lookup in source order for each name.
+    /// Every batch in the binding request uses the same snapshot.
     fn read_tables(&mut self, names: &[TableName<'_>]) -> Vec<Result<RelationLookup, Self::Error>>;
 }
 

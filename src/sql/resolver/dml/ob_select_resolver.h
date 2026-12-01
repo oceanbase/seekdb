@@ -30,6 +30,11 @@ namespace oceanbase
 namespace sql
 {
 struct ObExternalFileFormat;
+namespace binding {
+class CatalogReader;
+struct StatementBinding;
+struct DerivedBinding;
+}
 
 // Provide an interface class for parsing various subqueries, including where subqueries, union subqueries, view subqueries, generated table subqueries
 // The purpose of this is to hide some details of subquery parsing, without passing the entire dml resolver structure to the subquery parsing function
@@ -113,6 +118,12 @@ protected:
   int set_stmt_set_type(ObSelectStmt *select_stmt, peg::SetOperator operation);
   int check_recursive_cte_limited();
   int resolve_normal_query(const peg::Node &parse_node);
+  int lower_bound_query(const binding::StatementBinding &result,
+                        const binding::CatalogReader &catalog,
+                        bool insert_source);
+  int lower_bound_derived(const binding::DerivedBinding &bound,
+                          const binding::CatalogReader &catalog,
+                          const ObString &alias, uint64_t table_id, TableItem *&item);
   virtual int check_special_join_table(const TableItem &join_table, bool is_left_child, peg::JoinKind join_type) override;
   int add_parent_cte_table_item(TableItem *table_item);
   int resolve_from_clause(rust::Slice<const peg::Node> sources);

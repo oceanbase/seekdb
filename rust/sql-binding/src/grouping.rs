@@ -248,7 +248,7 @@ fn matched_column(
     match *value {
         ValueRef::Column(reference) => {
             let table = &scope.tables[reference.relation.0];
-            let column = crate::column_named(&table.facts, name.as_text())?;
+            let column = crate::column_named(&table.columns, name.as_text())?;
             (column.id == reference.id && matches_qualifiers(qualifier, &table.relation, context))
                 .then_some(*value)
         }

@@ -25,6 +25,7 @@ pub struct ColumnType {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum ScalarType {
+    Untyped,
     Signed8,
     Signed16,
     Signed24,

@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use super::*;
-use crate::catalog::Column;
+use crate::catalog::{Column, Table};
 use crate::types::ScalarType;
 use sql_parser::{parse, ParseMode, Parsed, SqlMode, StackBounds};
 use std::convert::Infallible;
@@ -114,7 +114,7 @@ fn binds_visible_column_and_keeps_spelling_and_dependency() {
     )
     .unwrap()
     .unwrap();
-    let [relation] = bound.relations.as_slice() else {
+    let [BoundRelation::Table(relation)] = bound.relations.as_slice() else {
         panic!("expected one table")
     };
     assert_eq!((relation.id, relation.version), (910, 13));
@@ -174,7 +174,10 @@ fn resolves_two_aliases_of_the_same_table_to_distinct_occurrences() {
         bound
             .relations
             .iter()
-            .map(|table| table.id)
+            .map(|relation| match relation {
+                BoundRelation::Table(table) => table.id,
+                BoundRelation::Derived { .. } => panic!("expected a catalog table"),
+            })
             .collect::<Vec<_>>(),
         [910, 910]
     );
@@ -798,4 +801,52 @@ fn binds_a_numeric_having_comparison_against_an_aggregate() {
             ..
         } if ty.scalar == ScalarType::Decimal && ty.precision == 42 && ty.nullable
     ));
+}
+
+#[test]
+fn keeps_derived_outputs_and_catalog_columns_in_their_own_scopes() {
+    let sql = b"SELECT q.renamed, t.Id FROM (SELECT Id, secret FROM db.tab) q(k, renamed) LEFT JOIN db.tab t ON t.Id=q.k ORDER BY q.k";
+    let parsed = parse_query(sql);
+    let bound = bind_query(parsed.root(), sql, QueryContext::default(), &mut TestCatalog)
+        .unwrap()
+        .unwrap();
+    let [BoundRelation::Derived { query, column_aliases, .. }, BoundRelation::Table(table)] =
+        bound.relations.as_slice()
+    else {
+        panic!("expected one derived and one catalog table");
+    };
+    assert_eq!(column_aliases, &[b"k".as_slice(), b"renamed".as_slice()]);
+    assert_eq!(table.id, 910);
+    assert!(matches!(
+        query.projection[1].expression,
+        Expression::Column(ValueRef::Column(ColumnRef {
+            relation: RelationId(0), id: 20, ..
+        }))
+    ));
+    assert!(matches!(
+        bound.projection[0].expression,
+        Expression::Column(ValueRef::Column(ColumnRef {
+            relation: RelationId(0), id: 1, ..
+        }))
+    ));
+    assert!(matches!(
+        bound.projection[1].expression,
+        Expression::Column(ValueRef::Column(ColumnRef {
+            relation: RelationId(1), id: 19, ..
+        }))
+    ));
+}
+
+#[test]
+fn checks_derived_column_names_after_applying_the_alias_list() {
+    for (sql, duplicate) in [
+        (b"SELECT q.* FROM (SELECT Id AS n, secret AS n FROM db.tab) q".as_slice(), b"n".as_slice()),
+        (b"SELECT q.* FROM (SELECT Id, secret FROM db.tab) q(K, k)".as_slice(), b"k".as_slice()),
+    ] {
+        let parsed = parse_query(sql);
+        assert!(matches!(
+            bind_query(parsed.root(), sql, QueryContext::default(), &mut TestCatalog),
+            Err(BindError::DuplicateDerivedColumn(name)) if name == duplicate
+        ));
+    }
 }

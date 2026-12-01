@@ -2536,7 +2536,8 @@ int ObDMLResolver::extract_var_init_exprs(ObSelectStmt *ref_query, ObIArray<ObRa
 
 int ObDMLResolver::resolve_generate_table_item(ObSelectStmt *ref_query,
                                                const ObString &alias_name,
-                                               TableItem *&tbl_item)
+                                               TableItem *&tbl_item,
+                                               uint64_t bound_id)
 {
   int ret = OB_SUCCESS;
   TableItem *item = NULL;
@@ -2551,15 +2552,15 @@ int ObDMLResolver::resolve_generate_table_item(ObSelectStmt *ref_query,
              && OB_FAIL(dml_stmt->generate_anonymous_view_name(*allocator_, used_alias_name))) {
   } else {
     item->ref_query_ = ref_query;
-    item->table_id_ = generate_table_id();
+    item->table_id_ = bound_id == OB_INVALID_ID ? generate_table_id() : bound_id;
     item->table_name_ = used_alias_name;
     item->alias_name_ = used_alias_name;
     item->type_ = TableItem::GENERATED_TABLE;
     item->is_view_table_ = false;
-    if (OB_FAIL(dml_stmt->add_table_item(session_info_, item, params_.have_same_table_name_))) {
-    } else {
-      tbl_item = item;
-    }
+    ret = bound_id == OB_INVALID_ID
+        ? dml_stmt->add_table_item(session_info_, item, params_.have_same_table_name_)
+        : dml_stmt->add_bound_table_item(*item);
+    OX(tbl_item = item);
   }
   return ret;
 }
@@ -6049,6 +6050,19 @@ int ObDMLResolver::resolve_function_table_column_item_sys_func(const TableItem &
 
 //
 // columns with is json constraint should set_strict_json_column > 00
+
+int ObDMLResolver::lower_derived_column(const TableItem &table, uint64_t ordinal, ObRawExpr *&expr)
+{
+  int ret = OB_SUCCESS;
+  ColumnItem *column = nullptr;
+  CK(OB_NOT_NULL(table.ref_query_));
+  CK(ordinal < static_cast<uint64_t>(table.ref_query_->get_select_item_size()));
+  OZ(resolve_generated_table_column_item(table, ObString(), column, get_stmt(),
+       OB_APP_MIN_COLUMN_ID + ordinal, ordinal));
+  CK(OB_NOT_NULL(column));
+  OX(expr = column->expr_);
+  return ret;
+}
 
 int ObDMLResolver::resolve_generated_table_column_item(const TableItem &table_item,
                                                        const common::ObString &column_name,

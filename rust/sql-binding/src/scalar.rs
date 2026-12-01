@@ -249,7 +249,10 @@ impl Expression {
 
     pub fn scalar_type(&self) -> Option<ColumnType> {
         let (scalar, length, precision) = match self {
-            Self::Column(value) => return Some(value.ty()),
+            Self::Column(value) => {
+                let ty = value.ty();
+                return (ty.scalar != ScalarType::Untyped).then_some(ty);
+            }
             Self::Parameter(BoundParameter::Value {
                 ty: ParameterType::Scalar(ty),
                 ..

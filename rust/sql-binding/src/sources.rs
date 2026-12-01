@@ -13,20 +13,23 @@
 // limitations under the License.
 
 use std::{
+    cell::Cell,
     collections::{HashMap, HashSet},
     ops::Range,
 };
 
 use sql_parser::{
-    query::{JoinConstraint, NamedTable},
+    query::{DerivedTable, JoinConstraint, NamedTable},
     JoinKind, Node,
 };
 
 use crate::namespace::{unique, FullJoinKeys, Namespace, RowColumn};
 use crate::predicate::{comparable_columns, Comparison, Conditions, Predicate};
+use crate::types::ScalarType;
 use crate::{
-    append_relation, ordinary_identifier, read_relations, BindError, CatalogSnapshot, ColumnScope,
-    Expression, ParameterFacts, QueryContext, RelationId, Scope, ScopedTable, ValueRef,
+    append_relation, bind_query_block, ordinary_identifier, read_relations, table_name_matches,
+    BindError, BoundRelation, CatalogSnapshot, Column, ColumnScope, ColumnType, Expression,
+    ParameterFacts, QueryContext, RelationId, Scope, ScopedTable, ValueRef,
 };
 
 #[derive(Clone, Copy)]
@@ -75,6 +78,7 @@ impl CoalescedColumn {
 
 pub(crate) struct SourceInput<'sql> {
     names: Vec<NamedTable<'sql>>,
+    leaves: usize,
     nodes: Vec<(SourceId, SourceInputNode<'sql>)>,
     roots: Vec<SourceId>,
     needs_rows: bool,
@@ -88,6 +92,7 @@ pub(crate) struct BoundFrom<'sql> {
 
 enum SourceInputNode<'sql> {
     Table,
+    Derived(DerivedTable<'sql>),
     Join(JoinInput<'sql>),
 }
 
@@ -128,7 +133,6 @@ impl JoinRow {
     fn from_table(table: &ScopedTable<'_>) -> Self {
         Self {
             columns: table
-                .facts
                 .columns
                 .iter()
                 .map(|column| RowColumn {
@@ -199,6 +203,7 @@ impl<'sql> SourceInput<'sql> {
     pub(crate) fn read(roots: &'sql [Node], context: QueryContext<'_>) -> Option<Self> {
         let mut input = Self {
             names: Vec::new(),
+            leaves: 0,
             nodes: Vec::new(),
             roots: Vec::with_capacity(roots.len()),
             needs_rows: false,
@@ -216,10 +221,18 @@ impl<'sql> SourceInput<'sql> {
                         if let Some(table) = node.as_named_table() {
                             completed.push(Subtree {
                                 id,
-                                first_table: input.names.len(),
+                                first_table: input.leaves,
                             });
+                            input.leaves += 1;
                             input.names.push(table);
                             input.nodes.push((id, SourceInputNode::Table));
+                        } else if let Some(table) = node.as_derived_table() {
+                            completed.push(Subtree {
+                                id,
+                                first_table: input.leaves,
+                            });
+                            input.leaves += 1;
+                            input.nodes.push((id, SourceInputNode::Derived(table)));
                         } else {
                             let join = node.as_joined_table()?;
                             let constraint = match join.constraint {
@@ -254,7 +267,7 @@ impl<'sql> SourceInput<'sql> {
                                 kind,
                                 left: left.id,
                                 right: right.id,
-                                tables: left.first_table..input.names.len(),
+                                tables: left.first_table..input.leaves,
                                 right_start: right.first_table,
                                 constraint,
                             }),
@@ -273,10 +286,13 @@ impl<'sql> SourceInput<'sql> {
 
     pub(crate) fn bind<C: CatalogSnapshot + ParameterFacts>(
         self,
+        original_sql: &'sql [u8],
         context: QueryContext<'_>,
         catalog: &mut C,
+        depth: usize,
+        deferred_child_checks: &Cell<bool>,
     ) -> Result<Option<BoundFrom<'sql>>, BindError<C::Error>> {
-        let count = self.names.len();
+        let count = self.leaves;
         let Some(mut lookups) = read_relations(self.names, context, catalog) else {
             return Ok(None);
         };
@@ -292,6 +308,18 @@ impl<'sql> SourceInput<'sql> {
                     let (source, lookup) = lookups.next().expect("catalog lookup for FROM table");
                     let Some(relation) = append_relation(&mut scope, source, lookup, context)?
                     else {
+                        return Ok(None);
+                    };
+                    if let Some(rows) = &mut rows {
+                        rows.rows[id.0] = Some(JoinRow::from_table(&scope[relation.0]));
+                    }
+                    Source::Table(relation)
+                }
+                SourceInputNode::Derived(table) => {
+                    let Some(relation) = bind_derived_table(
+                        table, &mut scope, original_sql, context, catalog, depth + 1,
+                        deferred_child_checks,
+                    )? else {
                         return Ok(None);
                     };
                     if let Some(rows) = &mut rows {
@@ -320,6 +348,90 @@ impl<'sql> SourceInput<'sql> {
             row,
         }))
     }
+}
+
+fn bind_derived_table<'sql, C: CatalogSnapshot + ParameterFacts>(
+    table: DerivedTable<'sql>,
+    scope: &mut Vec<ScopedTable<'sql>>,
+    original_sql: &'sql [u8],
+    context: QueryContext<'_>,
+    catalog: &mut C,
+    depth: usize,
+    deferred_child_checks: &Cell<bool>,
+) -> Result<Option<RelationId>, BindError<C::Error>> {
+    let alias = table.alias.map(Node::as_text);
+    if alias.is_some_and(|name| !ordinary_identifier(name)) {
+        return Ok(None);
+    }
+    let Some(query) = bind_query_block(table.query, original_sql, context, catalog, depth, deferred_child_checks)? else {
+        return Ok(None);
+    };
+    if !deferred_child_checks.get() {
+        let output = Namespace {
+            output: Some(&query.projection),
+            ..Namespace::from_tables(&[])
+        };
+        deferred_child_checks.set(
+            query.grouping.is_some()
+                || !query.having.is_empty()
+                || query.projection.iter().any(|column| column.expression.has_aggregate(&output))
+                || query.order.iter().any(|key| key.expression.has_aggregate(&output)),
+        );
+    }
+    if !table.columns.is_empty() && table.columns.len() != query.projection.len() {
+        return Err(BindError::DerivedColumnCount);
+    }
+    let rollup = query.grouping.as_ref().is_some_and(|grouping| grouping.rollup);
+    let aliases: Vec<_> = table.columns.iter().map(Node::as_text).collect();
+    let mut names = HashSet::with_capacity(query.projection.len());
+    let mut columns = Vec::with_capacity(query.projection.len());
+    for (index, output) in query.projection.iter().enumerate() {
+        let name = aliases.get(index).copied().unwrap_or(&output.display_name);
+        if !name.is_ascii() {
+            return Ok(None);
+        }
+        if !names.insert(name.to_ascii_lowercase()) {
+            return Err(BindError::DuplicateDerivedColumn(name.to_vec()));
+        }
+        let mut ty = output.expression.scalar_type().unwrap_or(ColumnType {
+            scalar: ScalarType::Untyped,
+            nullable: true,
+            precision: -1,
+            scale: -1,
+            length: -1,
+            collation: 63,
+            length_in_characters: false,
+        });
+        ty.nullable |= rollup;
+        columns.push(Column {
+            id: index as u64,
+            name: name.to_vec(),
+            star_visible: true,
+            generated: false,
+            ty,
+        });
+    }
+    if let Some(alias) = alias {
+        if scope.iter().any(|other| {
+            other.relation.database().is_empty()
+                && table_name_matches(alias, other.relation.visible_name(), context)
+        }) {
+            return Err(BindError::DuplicateTable(alias.to_vec()));
+        }
+    }
+    let id = RelationId(scope.len());
+    scope.push(ScopedTable {
+        id,
+        relation: BoundRelation::Derived {
+            query: Box::new(query),
+            alias,
+            column_aliases: aliases,
+        },
+        columns,
+        has_triggers: false,
+        null_extended: false,
+    });
+    Ok(Some(id))
 }
 
 impl JoinInput<'_> {
@@ -483,12 +595,12 @@ fn natural_names<'a>(
 ) -> Vec<&'a [u8]> {
     let right: HashSet<_> = scope[right_start..tables.end]
         .iter()
-        .flat_map(|table| &table.facts.columns)
+        .flat_map(|table| &table.columns)
         .map(|column| column.name.to_ascii_lowercase())
         .collect();
     scope[tables.start..right_start]
         .iter()
-        .flat_map(|table| &table.facts.columns)
+        .flat_map(|table| &table.columns)
         .map(|column| column.name.as_slice())
         .filter(|name| right.contains(&name.to_ascii_lowercase()))
         .collect()

@@ -61,6 +61,12 @@ pub struct NamedTable<'a> {
     pub alias: Option<&'a Node>,
 }
 
+pub struct DerivedTable<'a> {
+    pub query: &'a Node,
+    pub alias: Option<&'a Node>,
+    pub columns: &'a [Node],
+}
+
 pub struct JoinedTable<'a> {
     pub kind: JoinKind,
     pub left: &'a Node,
@@ -147,6 +153,27 @@ impl Node {
             database: relation_has_database(relation).then(|| relation_database(relation)),
             name: relation_name(relation),
             alias: table_has_alias(self).then(|| table_alias(self)),
+        })
+    }
+
+    pub fn as_derived_table(&self) -> Option<DerivedTable<'_>> {
+        if self.kind != Kind::Table {
+            return None;
+        }
+        let [query, attributes @ ..] = self.children.as_slice() else {
+            return None;
+        };
+        if query.kind != Kind::Select
+            || !attributes.iter().all(|node| {
+                matches!(node.kind, Kind::TableAlias | Kind::DerivedColumns | Kind::ParenthesizedTable)
+            })
+        {
+            return None;
+        }
+        Some(DerivedTable {
+            query,
+            alias: table_has_alias(self).then(|| table_alias(self)),
+            columns: table_columns(self),
         })
     }
 

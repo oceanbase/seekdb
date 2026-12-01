@@ -50,6 +50,8 @@ mod ffi {
         AmbiguousColumn,
         DuplicateTable,
         DuplicateWriteColumn,
+        DuplicateDerivedColumn,
+        DerivedColumnCount,
         NoTablesUsed,
         DuplicateStar,
         UnknownStarTable,
@@ -224,6 +226,7 @@ mod ffi {
         name: Vec<u8>,
         alias: Vec<u8>,
         database_explicit: bool,
+        derived_index: usize,
     }
 
     struct Diagnostic {
@@ -253,6 +256,16 @@ mod ffi {
         order: Vec<OrderBinding>,
         limit: Vec<LimitValueBinding>,
         grouping: Vec<QueryGrouping>,
+        derived: Vec<DerivedBinding>,
+    }
+
+    struct DerivedBinding {
+        query: StatementBinding,
+        column_aliases: Vec<DerivedColumnAlias>,
+    }
+
+    struct DerivedColumnAlias {
+        name: Vec<u8>,
     }
 
     struct GroupWarning {
@@ -546,6 +559,11 @@ fn diagnostic(error: BindError<i32>) -> ffi::Diagnostic {
             diagnostic.name = name;
             BindStatus::DuplicateWriteColumn
         }
+        BindError::DuplicateDerivedColumn(name) => {
+            diagnostic.name = name;
+            BindStatus::DuplicateDerivedColumn
+        }
+        BindError::DerivedColumnCount => BindStatus::DerivedColumnCount,
         BindError::NoTablesUsed => BindStatus::NoTablesUsed,
         BindError::DuplicateStar => BindStatus::DuplicateStar,
         BindError::UnknownStarTable(name) => {
@@ -575,7 +593,6 @@ unsafe fn bind_statement(
     modes: ffi::Context,
     reader: core::pin::Pin<&mut ffi::CatalogReader>,
 ) -> ffi::StatementBinding {
-    use ffi::BindStatus;
     let context = StatementContext {
         query: QueryContext {
             decimal_integers: modes.decimal_integers,
@@ -596,7 +613,19 @@ unsafe fn bind_statement(
         },
         safe_updates: modes.safe_updates,
     };
-    let mut result = ffi::StatementBinding {
+    match bind_native_statement(syntax, original_sql, context, &mut Catalog(reader)) {
+        Ok(Some(statement)) => encode_statement(statement),
+        Ok(None) => empty_binding(),
+        Err(error) => ffi::StatementBinding {
+            diagnostic: diagnostic(error),
+            ..empty_binding()
+        },
+    }
+}
+
+fn empty_binding() -> ffi::StatementBinding {
+    use ffi::BindStatus;
+    ffi::StatementBinding {
         diagnostic: empty_diagnostic(BindStatus::Unsupported),
         filter_diagnostic: empty_diagnostic(BindStatus::Unsupported),
         tail_diagnostic: empty_diagnostic(BindStatus::Unsupported),
@@ -615,16 +644,14 @@ unsafe fn bind_statement(
         order: Vec::new(),
         limit: Vec::new(),
         grouping: Vec::new(),
-    };
-    let statement = match bind_native_statement(syntax, original_sql, context, &mut Catalog(reader))
-    {
-        Ok(Some(statement)) => statement,
-        Ok(None) => return result,
-        Err(error) => {
-            result.diagnostic = diagnostic(error);
-            return result;
-        }
-    };
+        derived: Vec::new(),
+    }
+}
+
+fn encode_statement(statement: BoundStatement<'_, i32>) -> ffi::StatementBinding {
+    use crate::BoundRelation;
+    use ffi::BindStatus;
+    let mut result = empty_binding();
     let mut expressions = EncodedExpressions::default();
     let (relations, projection, filter) = match statement {
         BoundStatement::Query(query) => {
@@ -723,7 +750,7 @@ unsafe fn bind_statement(
         }
         BoundStatement::Delete(delete) => {
             expressions.tail(delete.tail, &mut result);
-            (vec![delete.relation], Vec::new(), delete.filter)
+            (vec![BoundRelation::Table(delete.relation)], Vec::new(), delete.filter)
         }
         BoundStatement::Update(update) => {
             result.assignments = update
@@ -758,12 +785,12 @@ unsafe fn bind_statement(
                 Ok(None) => (),
                 Err(error) => result.tail_diagnostic = diagnostic(error),
             }
-            (vec![update.relation], Vec::new(), filter)
+            (vec![BoundRelation::Table(update.relation)], Vec::new(), filter)
         }
         BoundStatement::InsertTarget(target) => {
             result.write_columns = target.columns.into_iter().map(|column| column.id).collect();
             result.explicit_write_columns = target.explicit_columns;
-            (vec![target.relation], Vec::new(), Vec::new())
+            (vec![BoundRelation::Table(target.relation)], Vec::new(), Vec::new())
         }
     };
     result.filter = filter
@@ -772,13 +799,29 @@ unsafe fn bind_statement(
         .collect();
     result.relations = relations
         .into_iter()
-        .map(|relation| ffi::TableBinding {
-            id: relation.id,
-            version: relation.version,
-            database: relation.database,
-            name: relation.name,
-            alias: relation.alias.unwrap_or_default().to_vec(),
-            database_explicit: relation.database_explicit,
+        .map(|relation| match relation {
+            BoundRelation::Table(table) => ffi::TableBinding {
+                id: table.id,
+                version: table.version,
+                database: table.database,
+                name: table.name,
+                alias: table.alias.unwrap_or_default().to_vec(),
+                database_explicit: table.database_explicit,
+                derived_index: 0,
+            },
+            BoundRelation::Derived { query, alias, column_aliases } => {
+                result.derived.push(ffi::DerivedBinding {
+                    query: encode_statement(BoundStatement::Query(*query)),
+                    column_aliases: column_aliases.into_iter().map(|name| ffi::DerivedColumnAlias {
+                        name: name.to_vec(),
+                    }).collect(),
+                });
+                ffi::TableBinding {
+                    alias: alias.unwrap_or_default().to_vec(),
+                    derived_index: result.derived.len(),
+                    ..Default::default()
+                }
+            }
         })
         .collect();
     result.projection = projection

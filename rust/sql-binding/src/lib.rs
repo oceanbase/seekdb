@@ -29,9 +29,12 @@ mod update;
 #[cfg(test)]
 mod tests;
 
-use std::{borrow::Cow, cell::RefCell};
+use std::{
+    borrow::Cow,
+    cell::{Cell, RefCell},
+};
 
-use catalog::{CatalogSnapshot, Column, ColumnType, RelationLookup, Table, TableName};
+use catalog::{CatalogSnapshot, Column, ColumnType, RelationLookup, TableName};
 use sql_parser::{query::NamedTable, Node, NodeKind, ParameterEffects};
 
 pub use aggregate::{Aggregate, AggregateFunction};
@@ -110,7 +113,7 @@ pub struct WriteColumn {
 
 pub struct BoundQuery<'sql> {
     pub projection: Vec<OutputColumn<'sql>>,
-    pub relations: Vec<BoundTable<'sql>>,
+    pub relations: Vec<BoundRelation<'sql>>,
     pub sources: Sources,
     pub filter: Vec<Predicate>,
     pub grouping: Option<BoundGrouping>,
@@ -118,6 +121,15 @@ pub struct BoundQuery<'sql> {
     pub warnings: Vec<BindingWarning>,
     pub order: Vec<BoundOrder>,
     pub limit: Option<BoundLimit>,
+}
+
+pub enum BoundRelation<'sql> {
+    Table(BoundTable<'sql>),
+    Derived {
+        query: Box<BoundQuery<'sql>>,
+        alias: Option<&'sql [u8]>,
+        column_aliases: Vec<&'sql [u8]>,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -170,6 +182,7 @@ pub enum Expression {
 #[derive(Clone, Copy, PartialEq)]
 pub struct ColumnRef {
     pub relation: RelationId,
+    /// Catalog column identifier for a base table, output ordinal for a derived table.
     pub id: u64,
     pub ty: ColumnType,
     pub generated: bool,
@@ -220,6 +233,8 @@ pub enum BindError<CatalogError> {
     AmbiguousColumn(Vec<u8>, ColumnScope),
     DuplicateTable(Vec<u8>),
     DuplicateWriteColumn(Vec<u8>),
+    DuplicateDerivedColumn(Vec<u8>),
+    DerivedColumnCount,
     NoTablesUsed,
     DuplicateStar,
     UnknownStarTable(Vec<u8>),
@@ -272,7 +287,7 @@ fn bind_delete<'sql, C: CatalogSnapshot + ParameterFacts>(
     let Some(mut scope) = bind_relations([delete.target], context.query, catalog)? else {
         return Ok(None);
     };
-    if scope[0].facts.has_triggers {
+    if scope[0].has_triggers {
         return Ok(None);
     }
     let namespace = Namespace::from_tables(&scope);
@@ -286,7 +301,7 @@ fn bind_delete<'sql, C: CatalogSnapshot + ParameterFacts>(
     if context.safe_updates && (filter.is_empty() || (tail.limit.is_some() && !has_column_filter)) {
         return Err(BindError::SafeUpdatesRequiresFilter);
     }
-    let relation = scope.pop().expect("one delete target").relation;
+    let relation = scope.pop().expect("one delete target").into_write_target();
     Ok(Some(BoundDelete {
         relation,
         filter,
@@ -317,17 +332,16 @@ fn bind_insert_target<'sql, C: CatalogSnapshot>(
     let Some(mut scope) = bind_relations([target], context, catalog)? else {
         return Ok(None);
     };
-    let ScopedTable {
-        relation,
-        facts: table,
-        ..
-    } = scope.pop().expect("one insert target");
-    if table.has_triggers {
+    let ScopedTable { relation, columns: table_columns, has_triggers, .. } =
+        scope.pop().expect("one insert target");
+    let BoundRelation::Table(relation) = relation else {
+        unreachable!("a named write target resolves to a catalog table");
+    };
+    if has_triggers {
         return Ok(None);
     }
     let columns = if explicit_columns.is_empty() {
-        table
-            .columns
+        table_columns
             .iter()
             .filter(|column| column.star_visible)
             .map(WriteColumn::from)
@@ -337,7 +351,7 @@ fn bind_insert_target<'sql, C: CatalogSnapshot>(
         explicit_columns
             .iter()
             .map(|name| {
-                let column = column_named(&table, name).ok_or_else(|| {
+                let column = column_named(&table_columns, name).ok_or_else(|| {
                     BindError::UnknownColumn(name.to_vec(), ColumnScope::FieldList)
                 })?;
                 if !seen.insert(column.id) {
@@ -371,6 +385,27 @@ pub fn bind_query<'sql, C: CatalogSnapshot + ParameterFacts>(
     context: QueryContext<'_>,
     catalog: &mut C,
 ) -> Result<Option<BoundQuery<'sql>>, BindError<C::Error>> {
+    let deferred_child_checks = Cell::new(false);
+    let result = bind_query_block(syntax, original_sql, context, catalog, 0, &deferred_child_checks);
+    if result.is_err() && deferred_child_checks.get() {
+        // Child grouping validation and warnings must precede any enclosing diagnostic.
+        Ok(None)
+    } else {
+        result
+    }
+}
+
+fn bind_query_block<'sql, C: CatalogSnapshot + ParameterFacts>(
+    syntax: &'sql Node,
+    original_sql: &'sql [u8],
+    context: QueryContext<'_>,
+    catalog: &mut C,
+    depth: usize,
+    deferred_child_checks: &Cell<bool>,
+) -> Result<Option<BoundQuery<'sql>>, BindError<C::Error>> {
+    if depth >= 32 {
+        return Ok(None);
+    }
     let Some(query) = syntax
         .as_query()
         .filter(|query| query.has_only_binding_clauses())
@@ -427,7 +462,7 @@ pub fn bind_query<'sql, C: CatalogSnapshot + ParameterFacts>(
         scope,
         sources,
         row,
-    }) = sources.bind(context, catalog)?
+    }) = sources.bind(original_sql, context, catalog, depth, deferred_child_checks)?
     else {
         return Ok(None);
     };
@@ -485,7 +520,6 @@ pub fn bind_query<'sql, C: CatalogSnapshot + ParameterFacts>(
                     }
                     matched = true;
                     for column in table
-                        .facts
                         .columns
                         .iter()
                         .filter(|column| column.star_visible)
@@ -612,8 +646,9 @@ type Scope<'sql> = [ScopedTable<'sql>];
 
 struct ScopedTable<'sql> {
     id: RelationId,
-    relation: BoundTable<'sql>,
-    facts: Table,
+    relation: BoundRelation<'sql>,
+    columns: Vec<Column>,
+    has_triggers: bool,
     null_extended: bool,
 }
 
@@ -627,6 +662,15 @@ impl ScopedTable<'_> {
             ty,
             generated: column.generated,
         }
+    }
+}
+
+impl<'sql> ScopedTable<'sql> {
+    fn into_write_target(self) -> BoundTable<'sql> {
+        let BoundRelation::Table(table) = self.relation else {
+            unreachable!("a named write target resolves to a catalog table");
+        };
+        table
     }
 }
 
@@ -713,7 +757,7 @@ fn append_relation<'sql, E>(
     }
     let visible_name = alias.unwrap_or(&name);
     if scope.iter().any(|other| {
-        table_name_matches(&database, &other.relation.database, context)
+        table_name_matches(&database, other.relation.database(), context)
             && table_name_matches(visible_name, other.relation.visible_name(), context)
     }) {
         return Err(BindError::DuplicateTable(visible_name.to_vec()));
@@ -721,15 +765,16 @@ fn append_relation<'sql, E>(
     let id = RelationId(scope.len());
     scope.push(ScopedTable {
         id,
-        relation: BoundTable {
+        relation: BoundRelation::Table(BoundTable {
             id: table.id,
             version: table.version,
             database,
             name,
             alias,
             database_explicit,
-        },
-        facts: table,
+        }),
+        columns: table.columns,
+        has_triggers: table.has_triggers,
         null_extended: false,
     });
     Ok(Some(id))
@@ -787,9 +832,8 @@ fn ordinary_identifier(name: &[u8]) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || *byte == b'_')
 }
 
-fn column_named<'a>(table: &'a Table, name: &[u8]) -> Option<&'a Column> {
-    table
-        .columns
+fn column_named<'a>(columns: &'a [Column], name: &[u8]) -> Option<&'a Column> {
+    columns
         .iter()
         .find(|column| column.name.eq_ignore_ascii_case(name))
 }
@@ -809,9 +853,19 @@ fn qualified_name(path: &[Node], lowercase: usize) -> Vec<u8> {
     name
 }
 
-impl BoundTable<'_> {
+impl BoundRelation<'_> {
+    fn database(&self) -> &[u8] {
+        match self {
+            Self::Table(table) => &table.database,
+            Self::Derived { .. } => &[],
+        }
+    }
+
     fn visible_name(&self) -> &[u8] {
-        self.alias.unwrap_or(&self.name)
+        match self {
+            Self::Table(table) => table.alias.unwrap_or(&table.name),
+            Self::Derived { alias, .. } => alias.unwrap_or_default(),
+        }
     }
 }
 
@@ -825,7 +879,7 @@ fn table_name_matches(a: &[u8], b: &[u8], context: QueryContext<'_>) -> bool {
 
 fn matches_qualifiers(
     qualifier: &[Node],
-    relation: &BoundTable<'_>,
+    relation: &BoundRelation<'_>,
     context: QueryContext<'_>,
 ) -> bool {
     let matches = |a: &[u8], b: &[u8]| table_name_matches(a, b, context);
@@ -834,7 +888,7 @@ fn matches_qualifiers(
         [] => true,
         [table] => matches(table.as_text(), visible_table),
         [database, table] => {
-            matches(database.as_text(), &relation.database)
+            matches(database.as_text(), relation.database())
                 && matches(table.as_text(), visible_table)
         }
         _ => unreachable!("column path has at most three parts"),

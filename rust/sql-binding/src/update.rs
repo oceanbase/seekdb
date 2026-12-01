@@ -74,7 +74,7 @@ pub(crate) fn bind_update<'sql, C: CatalogSnapshot + ParameterFacts>(
     let Some(mut tables) = bind_relations([update.target], context, catalog)? else {
         return Ok(None);
     };
-    if tables[0].facts.has_triggers {
+    if tables[0].has_triggers {
         return Ok(None);
     }
     let scope = Namespace::from_tables(&tables);
@@ -104,7 +104,7 @@ pub(crate) fn bind_update<'sql, C: CatalogSnapshot + ParameterFacts>(
         Some(tail) => tail.bind(&scope, context, catalog),
         None => Ok(None),
     };
-    let relation = tables.pop().expect("one update table").relation;
+    let relation = tables.pop().expect("one update table").into_write_target();
     Ok(Some(BoundUpdate {
         relation,
         assignments,
