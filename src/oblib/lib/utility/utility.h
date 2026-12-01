@@ -1034,6 +1034,9 @@ template<bool, typename T> struct __has_assign__;
 template <typename T>
 struct __has_assign__<true, T>
 {
+  // Exact assign(const T &) match. Do not use expression SFINAE here: public
+  // wrappers like ObSEArray inherit assign(const Base &) and must keep using
+  // their copy ctor in construct_assign so allocator/block_size are preserved.
   typedef int (T::*Sign)(const T &);
   typedef char yes[1];
   typedef char no[2];
@@ -1051,23 +1054,10 @@ struct __has_assign__<false, T>
 };
 
 template <typename T>
-inline int get_copy_assign_ret_wrap(T &dest, FalseType)
-{
-  UNUSED(dest);
-  return OB_SUCCESS;
-}
-
-template <typename T>
-inline int get_copy_assign_ret_wrap(T &dest, TrueType)
-{
-  return dest.get_copy_assign_ret();
-}
-
-template <typename T>
 inline int copy_assign_wrap(T &dest, const T &src, FalseType)
 {
   dest = src;
-  return get_copy_assign_ret_wrap(dest, BoolType<HAS_MEMBER(T, get_copy_assign_ret)>());
+  return OB_SUCCESS;
 }
 
 template <typename T>
@@ -1096,9 +1086,11 @@ inline void set_member_allocator(T &dest, common::ObIAllocator *alloc)
 }
 
 template <typename T>
-inline int construct_assign_wrap(T &dest, const T &src, TrueType)
+inline int construct_assign_wrap(T &dest, const T &src, TrueType /*has_assign*/)
 {
   int ret = OB_SUCCESS;
+  // Default-construct then assign(). Do not copy-construct here:
+  // DISALLOW_COPY_AND_ASSIGN often leaves a declared-but-undefined copy ctor.
   new(&dest) T();
   if (OB_FAIL(dest.assign(src))) {
     dest.~T();
@@ -1107,24 +1099,16 @@ inline int construct_assign_wrap(T &dest, const T &src, TrueType)
 }
 
 template <typename T>
-inline int construct_assign_wrap(T &dest, const T &src, FalseType)
+inline int construct_assign_wrap(T &dest, const T &src, FalseType /*no_assign*/)
 {
-  int ret = OB_SUCCESS;
   new(&dest) T(src);
-  if (OB_FAIL(get_copy_assign_ret_wrap(dest, BoolType<HAS_MEMBER(T, get_copy_assign_ret)>()))) {
-    dest.~T();
-  }
-  return ret;
+  return OB_SUCCESS;
 }
 
 // This function is used for copy assignment
 // -If T has a member function int assign(const T &), call dest.assign(src),
 //   And take the return value of the assign function as the return value;
-// -If T is class && without member function int assign(const T &), then:
-//    -If T has a member function get_copy_assign_ret(), call dest=src,
-//      And get the return value through dest.get_copy_assign_ret() function;
-//    -If T has no member function get_copy_assign_ret(), call dest=src,
-//      And return OB_SUCCESS.
+// -Otherwise, call dest=src and return OB_SUCCESS.
 template <typename T>
 inline int copy_assign(T &dest, const T &src)
 {
@@ -1132,17 +1116,13 @@ inline int copy_assign(T &dest, const T &src)
 }
 
 // This function is used for copy construction
-// -If T has a member function int assign(const T &) and no get_copy_assign_ret(),
-//   Call new(&dest) T() and dest.assign(src), and use the return value of the assign function as the return value;
-// -Otherwise, call new(&dest) T(src), and at the same time:
-//    -If T has a member function get_copy_assign_ret(), then
-//      Obtain the return value through the dest.get_copy_assign_ret() function;
-//    -If T has no member function get_copy_assign_ret(), it returns OB_SUCCESS.
+// -If T has assign(const T &), call new(&dest) T() then dest.assign(src);
+// -Otherwise, call new(&dest) T(src) and return OB_SUCCESS.
 template <typename T>
 inline int construct_assign(T &dest, const T &src)
 {
   return construct_assign_wrap(dest, src,
-      BoolType<__has_assign__<__is_class(T), T>::value && !HAS_MEMBER(T, get_copy_assign_ret)>());
+      BoolType<__has_assign__<__is_class(T), T>::value>());
 }
 
 template <typename T>

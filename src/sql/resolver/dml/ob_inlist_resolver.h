@@ -34,7 +34,7 @@ struct InListRows
   // Original membership nodes, borrowed until deferred expression resolution finishes.
   common::ObSEArray<const peg::Node *, 4> segments_;
   int64_t row_count() const;
-  int get_copy_assign_ret() const { return segments_.get_copy_assign_ret(); }
+  int assign(const InListRows &other) { return segments_.assign(other.segments_); }
 };
 
 struct InListGroup
@@ -43,7 +43,11 @@ struct InListGroup
   const peg::Node *node_;
   // Empty when this operand was not combined with another membership predicate.
   InListRows rows_;
-  int get_copy_assign_ret() const { return rows_.get_copy_assign_ret(); }
+  int assign(const InListGroup &other)
+  {
+    node_ = other.node_;
+    return rows_.assign(other.rows_);
+  }
 };
 
 struct ObInListInfo
@@ -55,7 +59,17 @@ struct ObInListInfo
   int64_t row_cnt_;
   int64_t column_cnt_;
   bool is_question_mark_;
-  int get_copy_assign_ret() const { return rows_.get_copy_assign_ret(); }
+  int assign(const ObInListInfo &other)
+  {
+    int ret = rows_.assign(other.rows_);
+    if (OB_SUCC(ret)) {
+      in_list_expr_ = other.in_list_expr_;
+      row_cnt_ = other.row_cnt_;
+      column_cnt_ = other.column_cnt_;
+      is_question_mark_ = other.is_question_mark_;
+    }
+    return ret;
+  }
 };
 
 struct ObInListsResolverHelper 
