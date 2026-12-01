@@ -32,9 +32,9 @@ as the SDK recipe does. The SDK uses GCC 12.4.0 and architecture-specific
 CFLAGS recorded in each SDK manifest; these instructions demonstrate a
 compatible replacement, not a byte-for-byte reproduction of the SDK.
 
-Portable Linux distributions load the bundled lib/libaio.so.1 shared
-library. With the database stopped, replace its libaio.so.1.0.1 file with
-the rebuilt library and retain the libaio.so.1 symlink to that file. Keep
+Portable Linux distributions load the bundled lib/seekdb/libaio.so.1 shared
+library. With the database stopped, copy the rebuilt src/libaio.so.1.0.1
+over the distribution's lib/seekdb/libaio.so.1 file. Keep
 the same architecture and SONAME/symbol versions. A separate test copy can
 instead load it using LD_LIBRARY_PATH with a directory containing the
 rebuilt library and a libaio.so.1 symlink. No SeekDB relink is required.
