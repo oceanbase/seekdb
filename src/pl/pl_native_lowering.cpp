@@ -73,13 +73,7 @@ runtime::ScalarKind string_kind(const ObObjMeta &meta)
   if (is_native_binary(meta)) {
     return runtime::ScalarKind::Binary;
   }
-  return meta.get_collation_type() == CS_TYPE_UTF8MB4_BIN
-      ? runtime::ScalarKind::Utf8mb4Bin : runtime::ScalarKind::Utf8mb4GeneralCi;
-}
-
-bool is_native_text_collation(ObCollationType collation)
-{
-  return collation == CS_TYPE_UTF8MB4_BIN || collation == CS_TYPE_UTF8MB4_GENERAL_CI;
+  return native_text_kind(meta.get_collation_type());
 }
 
 bool same_value_type(const ObObjMeta &left, const ObObjMeta &right)
@@ -462,8 +456,7 @@ private:
   void enum_spec(const ObEnumSetMeta &definition, runtime::ExpressionSpec &spec) const
   {
     spec.enum_kind = definition.get_type() == ObEnumType ? runtime::ScalarKind::Enum : runtime::ScalarKind::Set;
-    spec.enum_collation = definition.get_collation_type() == CS_TYPE_UTF8MB4_BIN
-        ? runtime::ScalarKind::Utf8mb4Bin : runtime::ScalarKind::Utf8mb4GeneralCi;
+    spec.enum_collation = native_text_kind(definition.get_collation_type());
     const auto &labels = *definition.get_str_values();
     spec.enum_labels.reserve(labels.count());
     for (int64_t index = 0; index < labels.count(); ++index) {
@@ -554,8 +547,7 @@ private:
         if (!is_native_text_collation(collation)) {
           return false;
         }
-        spec.case_collation = collation == CS_TYPE_UTF8MB4_BIN
-            ? runtime::ScalarKind::Utf8mb4Bin : runtime::ScalarKind::Utf8mb4GeneralCi;
+        spec.case_collation = native_text_kind(collation);
       } else if (!selector_type->is_integer_type() && !selector_type->is_null()) {
         return false;
       }
@@ -963,8 +955,7 @@ private:
         spec.operands.push_back(child);
       }
       if (comparison_type != nullptr && is_native_text(*comparison_type)) {
-        spec.text_kind = comparison_collation == CS_TYPE_UTF8MB4_BIN
-            ? runtime::ScalarKind::Utf8mb4Bin : runtime::ScalarKind::Utf8mb4GeneralCi;
+        spec.text_kind = native_text_kind(comparison_collation);
       }
     }
     root = expressions_.size();

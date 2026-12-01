@@ -66,11 +66,8 @@ static runtime::ScalarKind native_byte_kind(const ObObjMeta &meta)
     return Kind::Binary;
   }
   if (meta.is_varchar_or_char() || meta.is_text()) {
-    switch (meta.get_collation_type()) {
-      case CS_TYPE_UTF8MB4_BIN: return Kind::Utf8mb4Bin;
-      case CS_TYPE_UTF8MB4_GENERAL_CI: return Kind::Utf8mb4GeneralCi;
-      default: return Kind::OtherCollationText;
-    }
+    const auto kind = native_text_kind(meta.get_collation_type());
+    return kind == Kind::Null ? Kind::OtherCollationText : kind;
   }
   return Kind::Null;
 }
@@ -78,7 +75,8 @@ static runtime::ScalarKind native_byte_kind(const ObObjMeta &meta)
 static bool is_text_kind(runtime::ScalarKind kind)
 {
   using Kind = runtime::ScalarKind;
-  return kind == Kind::Utf8mb4Bin || kind == Kind::Utf8mb4GeneralCi || kind == Kind::OtherCollationText;
+  return kind == Kind::Utf8mb4Bin || kind == Kind::Utf8mb4GeneralCi
+      || kind == Kind::Utf8mb4UnicodeCi || kind == Kind::OtherCollationText;
 }
 
 static void copy_scalar_bytes(runtime::Scalar &value, runtime::ScalarKind kind, const ObString &bytes,
@@ -354,6 +352,7 @@ int write_scalar(const runtime::Scalar &value, const ObObjMeta &meta, ObIAllocat
     if (OB_SUCC(ret) && is_text_kind(value.kind)) {
       const auto collation = value.kind == runtime::ScalarKind::Utf8mb4Bin ? CS_TYPE_UTF8MB4_BIN
           : value.kind == runtime::ScalarKind::Utf8mb4GeneralCi ? CS_TYPE_UTF8MB4_GENERAL_CI
+          : value.kind == runtime::ScalarKind::Utf8mb4UnicodeCi ? CS_TYPE_UTF8MB4_UNICODE_CI
           : static_cast<ObCollationType>(value.text_collation_id);
       target.set_collation_type(collation);
       target.set_collation_level(static_cast<ObCollationLevel>(value.text_coercibility));

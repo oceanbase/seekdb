@@ -43,6 +43,7 @@ mod ffi {
         Decimal,
         Utf8mb4Bin,
         Utf8mb4GeneralCi,
+        Utf8mb4UnicodeCi,
         OtherCollationText,
         Json,
         Geometry,
@@ -365,6 +366,7 @@ impl ffi::Scalar {
             }
             ffi::ScalarKind::Utf8mb4Bin
             | ffi::ScalarKind::Utf8mb4GeneralCi
+            | ffi::ScalarKind::Utf8mb4UnicodeCi
             | ffi::ScalarKind::OtherCollationText => Value::Text(
                 Arc::from(self.bytes.as_slice()),
                 TextType {
@@ -492,6 +494,7 @@ impl From<Value> for ffi::Scalar {
                 scalar.kind = match ty.collation {
                     SqlCollation::Native(TextCollation::Utf8mb4Bin) => ffi::ScalarKind::Utf8mb4Bin,
                     SqlCollation::Native(TextCollation::Utf8mb4GeneralCi) => ffi::ScalarKind::Utf8mb4GeneralCi,
+                    SqlCollation::Native(TextCollation::Utf8mb4UnicodeCi) => ffi::ScalarKind::Utf8mb4UnicodeCi,
                     SqlCollation::Other(id) => {
                         scalar.text_collation_id = id;
                         ffi::ScalarKind::OtherCollationText
@@ -517,6 +520,7 @@ fn native_collation(kind: ffi::ScalarKind) -> Option<TextCollation> {
     match kind {
         ffi::ScalarKind::Utf8mb4Bin => Some(TextCollation::Utf8mb4Bin),
         ffi::ScalarKind::Utf8mb4GeneralCi => Some(TextCollation::Utf8mb4GeneralCi),
+        ffi::ScalarKind::Utf8mb4UnicodeCi => Some(TextCollation::Utf8mb4UnicodeCi),
         _ => None,
     }
 }

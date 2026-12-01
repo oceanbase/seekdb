@@ -151,11 +151,25 @@ inline bool is_trigger_row_argument(const ObPLFunction &function, int64_t slot)
   return slot < function.get_arg_count() && function.get_variables().at(slot).is_record_type();
 }
 
+inline runtime::ScalarKind native_text_kind(common::ObCollationType collation)
+{
+  switch (collation) {
+    case common::CS_TYPE_UTF8MB4_BIN: return runtime::ScalarKind::Utf8mb4Bin;
+    case common::CS_TYPE_UTF8MB4_GENERAL_CI: return runtime::ScalarKind::Utf8mb4GeneralCi;
+    case common::CS_TYPE_UTF8MB4_UNICODE_CI: return runtime::ScalarKind::Utf8mb4UnicodeCi;
+    default: return runtime::ScalarKind::Null;
+  }
+}
+
+inline bool is_native_text_collation(common::ObCollationType collation)
+{
+  return native_text_kind(collation) != runtime::ScalarKind::Null;
+}
+
 inline bool is_native_text(const common::ObObjMeta &meta)
 {
   return (meta.is_varchar() || meta.is_char() || meta.is_text())
-      && (meta.get_collation_type() == common::CS_TYPE_UTF8MB4_BIN
-      || meta.get_collation_type() == common::CS_TYPE_UTF8MB4_GENERAL_CI);
+      && is_native_text_collation(meta.get_collation_type());
 }
 
 inline bool is_native_binary(const common::ObObjMeta &meta)

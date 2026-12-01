@@ -14,6 +14,8 @@
 
 use std::cmp::Ordering;
 
+mod unicode;
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct TextType {
     pub collation: SqlCollation,
@@ -61,6 +63,7 @@ impl TryFrom<u8> for CollationCoercibility {
 pub enum TextCollation {
     Utf8mb4Bin,
     Utf8mb4GeneralCi,
+    Utf8mb4UnicodeCi,
 }
 
 impl TextCollation {
@@ -73,6 +76,7 @@ impl TextCollation {
                     .then_with(|| compare_pad_space(&left[common..], &right[common..]))
             }
             Self::Utf8mb4GeneralCi => compare_general_ci(left, right, true),
+            Self::Utf8mb4UnicodeCi => unicode::compare(left, right, true),
         }
     }
 
@@ -80,6 +84,7 @@ impl TextCollation {
         match self {
             Self::Utf8mb4Bin => left.cmp(right),
             Self::Utf8mb4GeneralCi => compare_general_ci(left, right, false),
+            Self::Utf8mb4UnicodeCi => unicode::compare(left, right, false),
         }
     }
 }

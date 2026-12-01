@@ -19,6 +19,24 @@ fn signed(value: i64) -> Node {
 }
 
 #[test]
+fn unicode_collation_expands_weights_and_applies_sql_space_padding() {
+    let collation = TextCollation::Utf8mb4UnicodeCi;
+    for (left, right, expected) in [
+        ("Straße", "strasse", Ordering::Equal),
+        ("e\u{301}", "é", Ordering::Equal),
+        ("a ", "a", Ordering::Equal),
+        ("a-", "a", Ordering::Greater),
+        ("㐀", "一", Ordering::Greater),
+        ("一", "二", Ordering::Less),
+        ("😀", "🚀", Ordering::Equal),
+        ("", "\0", Ordering::Equal),
+    ] {
+        assert_eq!(collation.compare(left.as_bytes(), right.as_bytes()), expected);
+    }
+    assert_eq!(collation.compare_no_pad(b"a ", b"a"), Ordering::Greater);
+}
+
+#[test]
 fn enum_and_set_casts_resolve_labels_and_numeric_fallback() {
     let text_type = TextType {
         collation: SqlCollation::Native(TextCollation::Utf8mb4GeneralCi),
