@@ -18,7 +18,7 @@
 #include "sql/resolver/dml/ob_select_resolver.h"
 #include <inttypes.h>
 #include "sql/syntax.h"
-#include "rust/sql_binding.h"
+#include "sql/resolver/dml/sql_binding_adapter.h"
 #include "sql/resolver/dml/ob_del_upd_resolver.h"
 #include "share/ob_time_utility2.h"
 #include "sql/resolver/dml/ob_aggr_expr_push_up_analyzer.h"
@@ -913,19 +913,51 @@ binding::TableFacts binding::CatalogReader::read_table(
     facts.status = LookupStatus::Table;
     facts.id = schema->get_table_id();
     facts.version = schema->get_schema_version();
+    facts.has_triggers = !schema->get_trigger_list().empty();
     table_ = schema;
   }
   return facts;
 }
 
-namespace {
+bool binding::is_top_level_candidate(const peg::Node &syntax, const ObResolverParams &params)
+{
+  const ObSQLSessionInfo *session = params.session_info_;
+  return session != nullptr && params.syntax_ != nullptr
+      && params.syntax_->statement() == &syntax
+      && params.syntax_->metadata().parse_mode_ == peg::ParseMode::Sql
+      && !params.syntax_->metadata().pl_context_
+      && params.secondary_namespace_ == nullptr
+      && !params.is_from_create_view_ && !params.is_from_create_table_
+      && !session->is_inner() && !params.is_restore_
+      && !session->get_ddl_info().is_ddl()
+      && !session->get_ddl_info().is_dummy_ddl_for_inner_visibility();
+}
 
-int report_binding_error(const binding::ProjectionBinding &result)
+int binding::bind_top_level(const peg::Node &syntax, const ObResolverParams &params,
+                            bool safe_updates, CatalogReader &catalog, StatementBinding &result)
+{
+  int ret = OB_SUCCESS;
+  bool decimal_integers = false;
+  ObNameCaseMode case_mode = OB_NAME_CASE_INVALID;
+  OZ(ObSQLUtils::check_enable_decimalint(params.session_info_, decimal_integers));
+  OZ(params.session_info_->get_name_case_mode(case_mode));
+  const bool parameterized = params.parameterization_ != nullptr
+      && params.parameterization_->effects() != nullptr;
+  const Context context{decimal_integers, parameterized,
+      case_mode == OB_ORIGIN_AND_SENSITIVE, case_mode == OB_LOWERCASE_AND_INSENSITIVE, safe_updates};
+  OX(result = bind_statement(syntax, sql_bytes(params.syntax_->original_source()),
+      sql_bytes(params.session_info_->get_database_name()), context, catalog));
+  return ret;
+}
+
+int binding::report_error(const StatementBinding &result)
 {
   using Status = binding::BindStatus;
   switch (result.status) {
     case Status::NoDatabase:
       return OB_ERR_NO_DB_SELECTED;
+    case Status::SafeUpdatesRequiresFilter:
+      return OB_ERR_SAFE_UPDATE_MODE_NEED_WHERE_OR_LIMIT;
     case Status::MissingTable: {
       ObCStringHelper helper;
       LOG_USER_ERROR(OB_TABLE_NOT_EXIST, helper.convert(syntax_text(result.relation.database)),
@@ -954,8 +986,8 @@ int report_binding_error(const binding::ProjectionBinding &result)
   }
 }
 
-int lower_bound_relation(const binding::TableBinding &relation, const ObTableSchema &schema,
-                         uint64_t occurrence_id, ObSelectStmt &stmt, ObResolverParams &params,
+int binding::lower_table(const TableBinding &relation, const ObTableSchema &schema,
+                         uint64_t occurrence_id, ObDMLStmt &stmt, ObResolverParams &params,
                          TableItem *&item)
 {
   int ret = OB_SUCCESS;
@@ -984,6 +1016,8 @@ int lower_bound_relation(const binding::TableBinding &relation, const ObTableSch
   OZ(stmt.add_from_item(item->table_id_, false));
   return ret;
 }
+
+namespace {
 
 int lower_bound_column(uint64_t column_id, const ObTableSchema &schema, TableItem &table,
                        ObSelectStmt &stmt, ObResolverParams &params, ObRawExpr *&expr)
@@ -1104,32 +1138,13 @@ int ObSelectResolver::resolve_normal_query(const peg::Node &parse_tree)
      OB_NOT_NULL(session_info_),
      OB_NOT_NULL(select_stmt->get_query_ctx()));
 
-  // Parent scopes, hidden objects and parameter effects are still provided by
-  // the legacy path while those binding contexts are moved to Rust.
-  if (OB_SUCC(ret) && has_top_limit_ && params_.syntax_ != nullptr
-      && params_.syntax_->statement() == &parse_tree
-      && params_.syntax_->metadata().parse_mode_ == peg::ParseMode::Sql
-      && !params_.syntax_->metadata().pl_context_
-      && params_.secondary_namespace_ == nullptr
-      && !params_.is_from_create_view_ && !params_.is_from_create_table_
-      && !session_info_->is_inner() && !params_.is_restore_
-      && !session_info_->get_ddl_info().is_ddl()
-      && !session_info_->get_ddl_info().is_dummy_ddl_for_inner_visibility()) {
-    bool decimal_integers = false;
-    ObNameCaseMode case_mode = OB_NAME_CASE_INVALID;
-    OZ(ObSQLUtils::check_enable_decimalint(session_info_, decimal_integers));
-    OZ(session_info_->get_name_case_mode(case_mode));
-    if (OB_FAIL(ret)) {
+  // The native binder is being extended to nested and parameterized statements.
+  if (OB_SUCC(ret) && has_top_limit_ && binding::is_top_level_candidate(parse_tree, params_)) {
+    binding::CatalogReader catalog(params_);
+    binding::StatementBinding result;
+    if (OB_FAIL(binding::bind_top_level(parse_tree, params_, false, catalog, result))) {
       return ret;
     }
-    const bool parameterized = params_.parameterization_ != nullptr
-        && params_.parameterization_->effects() != nullptr;
-    const binding::Context context{decimal_integers, parameterized,
-        case_mode == OB_ORIGIN_AND_SENSITIVE, case_mode == OB_LOWERCASE_AND_INSENSITIVE};
-    binding::CatalogReader catalog(params_);
-    const auto result = binding::bind_projection_query(parse_tree,
-        sql_bytes(params_.syntax_->original_source()), sql_bytes(session_info_->get_database_name()),
-        context, catalog);
     if (result.status == binding::BindStatus::Bound) {
       select_stmt->assign_set_op(ObSelectStmt::NONE);
       select_stmt->assign_all();
@@ -1138,7 +1153,7 @@ int ObSelectResolver::resolve_normal_query(const peg::Node &parse_tree)
       TableItem *table = nullptr;
       if (schema != nullptr) {
         const uint64_t occurrence_id = generate_table_id();
-        OZ(lower_bound_relation(result.relation, *schema, occurrence_id, *select_stmt, params_, table));
+        OZ(binding::lower_table(result.relation, *schema, occurrence_id, *select_stmt, params_, table));
       }
       current_scope_ = T_FIELD_LIST_SCOPE;
       for (const auto &column : result.projection) {
@@ -1159,7 +1174,7 @@ int ObSelectResolver::resolve_normal_query(const peg::Node &parse_tree)
       OZ(select_stmt->formalize_stmt(session_info_, false));
       return ret;
     } else if (result.status != binding::BindStatus::Unsupported) {
-      return report_binding_error(result);
+      return binding::report_error(result);
     }
   }
 

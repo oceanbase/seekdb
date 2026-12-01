@@ -22,7 +22,7 @@ mod tests;
 use std::borrow::Cow;
 
 use catalog::{CatalogSnapshot, ColumnType, RelationLookup, Table, TableName};
-use sql_parser::{LiteralKind, Node};
+use sql_parser::{query::NamedTable, LiteralKind, Node, NodeKind};
 
 #[derive(Clone, Copy, Default)]
 pub struct QueryContext<'a> {
@@ -31,6 +31,16 @@ pub struct QueryContext<'a> {
     pub default_database: &'a [u8],
     pub case_sensitive_table_names: bool,
     pub lowercase_table_names: bool,
+}
+
+pub struct StatementContext<'a> {
+    pub query: QueryContext<'a>,
+    pub safe_updates: bool,
+}
+
+pub enum BoundStatement<'sql> {
+    Query(BoundQuery<'sql>),
+    DeleteAll(BoundTable<'sql>),
 }
 
 pub struct BoundQuery<'sql> {
@@ -77,12 +87,41 @@ pub enum Expression {
 pub enum BindError<CatalogError> {
     InvalidSourceSpan,
     NoDatabase,
+    SafeUpdatesRequiresFilter,
     MissingTable { database: Vec<u8>, name: Vec<u8> },
     UnknownColumn(Vec<u8>),
     NoTablesUsed,
     DuplicateStar,
     UnknownStarTable(Vec<u8>),
     Catalog(CatalogError),
+}
+
+pub fn bind_statement<'sql, C: CatalogSnapshot>(
+    syntax: &'sql Node,
+    original_sql: &'sql [u8],
+    context: StatementContext<'_>,
+    catalog: &mut C,
+) -> Result<Option<BoundStatement<'sql>>, BindError<C::Error>> {
+    match syntax.kind() {
+        NodeKind::Select => bind_query(syntax, original_sql, context.query, catalog)
+            .map(|query| query.map(BoundStatement::Query)),
+        NodeKind::Delete => {
+            let Some(target) = syntax.unfiltered_delete_target() else {
+                return Ok(None);
+            };
+            let Some((relation, table)) = bind_table(target, context.query, catalog)? else {
+                return Ok(None);
+            };
+            if table.has_triggers {
+                return Ok(None);
+            }
+            if context.safe_updates {
+                return Err(BindError::SafeUpdatesRequiresFilter);
+            }
+            Ok(Some(BoundStatement::DeleteAll(relation)))
+        }
+        _ => Ok(None),
+    }
 }
 
 /// Binds a query using the original SQL for field names.
@@ -105,13 +144,6 @@ pub fn bind_query<'sql, C: CatalogSnapshot>(
             let Some(table) = source.as_named_table() else {
                 return Ok(None);
             };
-            if [table.database, Some(table.name), table.alias]
-                .into_iter()
-                .flatten()
-                .any(|identifier| !ordinary_identifier(identifier.as_text()))
-            {
-                return Ok(None);
-            }
             Some(table)
         }
         _ => return Ok(None),
@@ -143,48 +175,10 @@ pub fn bind_query<'sql, C: CatalogSnapshot>(
         }
     }
     let resolved_source = if let Some(source) = source {
-        let database = source
-            .database
-            .map_or(context.default_database, Node::as_text);
-        if database.is_empty() {
-            return Err(BindError::NoDatabase);
-        }
-        if !ordinary_identifier(database) {
+        let Some(source) = bind_table(source, context, catalog)? else {
             return Ok(None);
-        }
-        let name = source.name.as_text();
-        let (database, name) = if context.lowercase_table_names {
-            (database.to_ascii_lowercase(), name.to_ascii_lowercase())
-        } else {
-            (database.to_vec(), name.to_vec())
         };
-        let table = match catalog
-            .read_table(TableName {
-                database: &database,
-                name: &name,
-            })
-            .map_err(BindError::Catalog)?
-        {
-            RelationLookup::Table(table) => table,
-            RelationLookup::Missing => return Err(BindError::MissingTable { database, name }),
-            RelationLookup::Unsupported => return Ok(None),
-        };
-        if table
-            .columns
-            .iter()
-            .any(|column| !ordinary_identifier(&column.name))
-        {
-            return Ok(None);
-        }
-        let relation = BoundTable {
-            id: table.id,
-            version: table.version,
-            database,
-            name,
-            alias: source.alias.map(Node::as_text),
-            database_explicit: source.database.is_some(),
-        };
-        Some((relation, table))
+        Some(source)
     } else {
         None
     };
@@ -253,6 +247,62 @@ pub fn bind_query<'sql, C: CatalogSnapshot>(
         projection,
         relation: resolved_source.map(|(relation, _)| relation),
     }))
+}
+
+fn bind_table<'sql, C: CatalogSnapshot>(
+    source: NamedTable<'sql>,
+    context: QueryContext<'_>,
+    catalog: &mut C,
+) -> Result<Option<(BoundTable<'sql>, Table)>, BindError<C::Error>> {
+    if [source.database, Some(source.name), source.alias]
+        .into_iter()
+        .flatten()
+        .any(|identifier| !ordinary_identifier(identifier.as_text()))
+    {
+        return Ok(None);
+    }
+    let database = source
+        .database
+        .map_or(context.default_database, Node::as_text);
+    if database.is_empty() {
+        return Err(BindError::NoDatabase);
+    }
+    if !ordinary_identifier(database) {
+        return Ok(None);
+    }
+    let name = source.name.as_text();
+    let (database, name) = if context.lowercase_table_names {
+        (database.to_ascii_lowercase(), name.to_ascii_lowercase())
+    } else {
+        (database.to_vec(), name.to_vec())
+    };
+    let table = match catalog
+        .read_table(TableName {
+            database: &database,
+            name: &name,
+        })
+        .map_err(BindError::Catalog)?
+    {
+        RelationLookup::Table(table) => table,
+        RelationLookup::Missing => return Err(BindError::MissingTable { database, name }),
+        RelationLookup::Unsupported => return Ok(None),
+    };
+    if table
+        .columns
+        .iter()
+        .any(|column| !ordinary_identifier(&column.name))
+    {
+        return Ok(None);
+    }
+    let relation = BoundTable {
+        id: table.id,
+        version: table.version,
+        database,
+        name,
+        alias: source.alias.map(Node::as_text),
+        database_explicit: source.database.is_some(),
+    };
+    Ok(Some((relation, table)))
 }
 
 enum ProjectionInput<'a> {

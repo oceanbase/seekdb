@@ -1,0 +1,39 @@
+/*
+ * Copyright (c) 2026 OceanBase.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+#pragma once
+
+#include "rust/sql_binding.h"
+
+namespace oceanbase::sql {
+
+class ObDMLStmt;
+struct ObResolverParams;
+struct TableItem;
+
+namespace binding {
+
+bool is_top_level_candidate(const peg::Node &syntax, const ObResolverParams &params);
+int bind_top_level(const peg::Node &syntax, const ObResolverParams &params,
+                   bool safe_updates, CatalogReader &catalog, StatementBinding &result);
+int report_error(const StatementBinding &result);
+
+int lower_table(const TableBinding &relation, const share::schema::ObTableSchema &schema,
+                uint64_t occurrence_id, ObDMLStmt &stmt, ObResolverParams &params,
+                TableItem *&item);
+
+} // namespace binding
+} // namespace oceanbase::sql

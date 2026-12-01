@@ -14,9 +14,10 @@
 
 use crate::types::ScalarType;
 use crate::{
-    bind_query,
+    bind_statement as bind_native_statement,
     catalog::{CatalogSnapshot, Column, ColumnType, RelationLookup, Table, TableName},
-    integral_literal_precision, BindError, Expression, QueryContext,
+    integral_literal_precision, BindError, BoundStatement, Expression, QueryContext,
+    StatementContext,
 };
 
 #[cxx::bridge(namespace = "oceanbase::sql::binding")]
@@ -33,6 +34,7 @@ mod ffi {
         Unsupported,
         InvalidSourceSpan,
         NoDatabase,
+        SafeUpdatesRequiresFilter,
         MissingTable,
         UnknownColumn,
         NoTablesUsed,
@@ -101,6 +103,7 @@ mod ffi {
         error: i32,
         id: u64,
         version: i64,
+        has_triggers: bool,
         columns: Vec<CatalogColumn>,
     }
 
@@ -114,7 +117,7 @@ mod ffi {
         database_explicit: bool,
     }
 
-    struct ProjectionBinding {
+    struct StatementBinding {
         status: BindStatus,
         catalog_error: i32,
         diagnostic_name: Vec<u8>,
@@ -138,6 +141,7 @@ mod ffi {
         parameterized: bool,
         case_sensitive_table_names: bool,
         lowercase_table_names: bool,
+        safe_updates: bool,
     }
 
     unsafe extern "C++" {
@@ -158,13 +162,13 @@ mod ffi {
             minimum: i16,
         ) -> i16;
 
-        fn bind_projection_query(
+        fn bind_statement(
             syntax: &Node,
             original_sql: &[u8],
             default_database: &[u8],
             context: Context,
             reader: Pin<&mut CatalogReader>,
-        ) -> ProjectionBinding;
+        ) -> StatementBinding;
     }
 }
 
@@ -179,6 +183,7 @@ impl CatalogSnapshot for Catalog<'_> {
             ffi::LookupStatus::Table => RelationLookup::Table(Table {
                 id: facts.id,
                 version: facts.version,
+                has_triggers: facts.has_triggers,
                 columns: facts
                     .columns
                     .into_iter()
@@ -239,35 +244,40 @@ impl CatalogSnapshot for Catalog<'_> {
     }
 }
 
-fn bind_projection_query(
+fn bind_statement(
     syntax: &sql_parser::Node,
     original_sql: &[u8],
     default_database: &[u8],
     modes: ffi::Context,
     reader: core::pin::Pin<&mut ffi::CatalogReader>,
-) -> ffi::ProjectionBinding {
+) -> ffi::StatementBinding {
     use ffi::{BindStatus, ExpressionKind};
-    let context = QueryContext {
-        decimal_integers: modes.decimal_integers,
-        parameterized: modes.parameterized,
-        default_database,
-        case_sensitive_table_names: modes.case_sensitive_table_names,
-        lowercase_table_names: modes.lowercase_table_names,
+    let context = StatementContext {
+        query: QueryContext {
+            decimal_integers: modes.decimal_integers,
+            parameterized: modes.parameterized,
+            default_database,
+            case_sensitive_table_names: modes.case_sensitive_table_names,
+            lowercase_table_names: modes.lowercase_table_names,
+        },
+        safe_updates: modes.safe_updates,
     };
-    let mut result = ffi::ProjectionBinding {
+    let mut result = ffi::StatementBinding {
         status: BindStatus::Unsupported,
         catalog_error: 0,
         diagnostic_name: Vec::new(),
         relation: ffi::TableBinding::default(),
         projection: Vec::new(),
     };
-    let query = match bind_query(syntax, original_sql, context, &mut Catalog(reader)) {
-        Ok(Some(query)) => query,
+    let statement = match bind_native_statement(syntax, original_sql, context, &mut Catalog(reader))
+    {
+        Ok(Some(statement)) => statement,
         Ok(None) => return result,
         Err(error) => {
             result.status = match error {
                 BindError::InvalidSourceSpan => BindStatus::InvalidSourceSpan,
                 BindError::NoDatabase => BindStatus::NoDatabase,
+                BindError::SafeUpdatesRequiresFilter => BindStatus::SafeUpdatesRequiresFilter,
                 BindError::MissingTable { database, name } => {
                     result.relation.database = database;
                     result.relation.name = name;
@@ -291,7 +301,11 @@ fn bind_projection_query(
             return result;
         }
     };
-    if let Some(relation) = query.relation {
+    let (relation, projection) = match statement {
+        BoundStatement::Query(query) => (query.relation, query.projection),
+        BoundStatement::DeleteAll(relation) => (Some(relation), Vec::new()),
+    };
+    if let Some(relation) = relation {
         result.relation = ffi::TableBinding {
             id: relation.id,
             version: relation.version,
@@ -301,8 +315,7 @@ fn bind_projection_query(
             database_explicit: relation.database_explicit,
         };
     }
-    result.projection = query
-        .projection
+    result.projection = projection
         .into_iter()
         .map(|column| {
             let (kind, integer, length, precision) = match column.expression {

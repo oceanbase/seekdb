@@ -28,6 +28,7 @@ impl CatalogSnapshot for TestCatalog {
             RelationLookup::Table(Table {
                 id: 910,
                 version: 13,
+                has_triggers: false,
                 columns: vec![
                     Column {
                         id: 19,
@@ -187,4 +188,33 @@ fn rejects_duplicate_unqualified_star() {
         &mut TestCatalog,
     );
     assert!(matches!(result, Err(BindError::DuplicateStar)));
+}
+
+#[test]
+fn unfiltered_delete_honors_safe_updates() {
+    let sql = b"DELETE FROM db.tab";
+    let parsed = parse_query(sql);
+    let bind = |safe_updates| {
+        bind_statement(
+            parsed.root(),
+            sql,
+            StatementContext {
+                query: QueryContext::default(),
+                safe_updates,
+            },
+            &mut TestCatalog,
+        )
+    };
+    assert!(matches!(
+        bind(true),
+        Err(BindError::SafeUpdatesRequiresFilter)
+    ));
+    assert!(matches!(
+        bind(false),
+        Ok(Some(BoundStatement::DeleteAll(BoundTable {
+            id: 910,
+            version: 13,
+            ..
+        })))
+    ));
 }

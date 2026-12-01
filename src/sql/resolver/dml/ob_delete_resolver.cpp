@@ -15,6 +15,7 @@
  */
 
 #define USING_LOG_PREFIX SQL_RESV
+#include "sql/resolver/dml/sql_binding_adapter.h"
 #include "sql/resolver/dml/ob_delete_resolver.h"
 #include "sql/optimizer/ob_optimizer_util.h"
 
@@ -60,6 +61,7 @@ int ObDeleteResolver::resolve(const peg::Node &query)
   // create the delete stmt
   ObDeleteStmt *delete_stmt = NULL;
   bool is_multi_table_delete = false;
+  bool bound_in_rust = false;
   if (OB_ISNULL(session_info_)) {
     ret = OB_ERR_UNEXPECTED;
   } else if (OB_ISNULL(delete_stmt = create_stmt<ObDeleteStmt>())) {
@@ -69,10 +71,30 @@ int ObDeleteResolver::resolve(const peg::Node &query)
     ret = OB_ERR_UNEXPECTED;
   } else {
     stmt_ = delete_stmt;
-    if (OB_FAIL(resolve_outline_data_hints())) {
-    } else if (OB_FAIL(resolve_with_clause(query))) {
-    } else if (OB_FAIL(resolve_table_list(query, is_multi_table_delete))) {
-    } else {
+    OZ(resolve_outline_data_hints());
+    if (OB_SUCC(ret) && binding::is_top_level_candidate(query, params_)) {
+      bool safe_updates = false;
+      binding::CatalogReader catalog(params_);
+      binding::StatementBinding result;
+      OZ(session_info_->get_sql_safe_updates(safe_updates));
+      OZ(binding::bind_top_level(query, params_, safe_updates, catalog, result));
+      if (OB_SUCC(ret) && result.status == binding::BindStatus::Bound) {
+        bound_in_rust = true;
+        const auto *schema = catalog.table();
+        CK(OB_NOT_NULL(schema));
+        TableItem *target = nullptr;
+        OZ(binding::lower_table(result.relation, *schema, generate_table_id(),
+                                *delete_stmt, params_, target));
+        OZ(delete_tables_.push_back(target));
+      } else if (OB_SUCC(ret) && result.status != binding::BindStatus::Unsupported) {
+        ret = binding::report_error(result);
+      }
+    }
+    if (OB_SUCC(ret) && !bound_in_rust) {
+      OZ(resolve_with_clause(query));
+      OZ(resolve_table_list(query, is_multi_table_delete));
+    }
+    if (OB_SUCC(ret)) {
       for (int64_t i = 0; OB_SUCC(ret) && i < delete_tables_.count(); ++i) {
         const TableItem *table_item = delete_tables_.at(i);
         if (OB_ISNULL(table_item)) {
@@ -87,7 +109,10 @@ int ObDeleteResolver::resolve(const peg::Node &query)
       }
     }
 
-    if (OB_SUCC(ret)) {
+    if (OB_SUCC(ret) && bound_in_rust) {
+      OZ(resolve_hints({}));
+      OZ(delete_stmt->formalize_stmt(session_info_, false));
+    } else if (OB_SUCC(ret)) {
       if (OB_FAIL(resolve_hints(peg::query_hints(query)))) {
       } else if (OB_FAIL(resolve_where_clause(peg::query_has_filter(query) ? &peg::query_filter(query) : nullptr))) {
       } else if (OB_FAIL(resolve_order_clause(peg::query_order(query)))) {
@@ -101,7 +126,7 @@ int ObDeleteResolver::resolve(const peg::Node &query)
       } else if (OB_FAIL(check_view_deletable())) {
       } else if (OB_FAIL(delete_stmt->check_dml_need_filter_null())) {
       } else if (OB_FAIL(delete_stmt->check_dml_source_from_join())) {
-      } else if (OB_FAIL(check_safe_update_mode(delete_stmt, is_multi_table_delete))) {
+      } else if (!bound_in_rust && OB_FAIL(check_safe_update_mode(delete_stmt, is_multi_table_delete))) {
       } else { /*do nothing */ }
     }
   }

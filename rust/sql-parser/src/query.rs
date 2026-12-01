@@ -37,6 +37,19 @@ impl Node {
         (self.kind == Kind::Select).then_some(Query(self))
     }
 
+    pub fn unfiltered_delete_target(&self) -> Option<NamedTable<'_>> {
+        if self.kind == Kind::Delete {
+            if let [from] = self.children.as_slice() {
+                if from.kind == Kind::FromList {
+                    if let [table] = from.children.as_slice() {
+                        return table.as_named_table();
+                    }
+                }
+            }
+        }
+        None
+    }
+
     pub fn as_named_table(&self) -> Option<NamedTable<'_>> {
         if self.kind != Kind::Table {
             return None;

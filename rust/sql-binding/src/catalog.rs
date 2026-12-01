@@ -33,6 +33,7 @@ pub trait CatalogSnapshot {
 pub struct Table {
     pub id: u64,
     pub version: i64,
+    pub has_triggers: bool,
     pub columns: Vec<Column>,
 }
 
