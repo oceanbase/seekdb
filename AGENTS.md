@@ -50,8 +50,8 @@
 
 ### Guard the Context Window
 
-* Keep the main thread small.
-* Send the bulk elsewhere, and keep the summary.
+- Keep the main thread small.
+- Send the bulk elsewhere, and keep the summary.
 
 ### Worktree Cleanup
 
