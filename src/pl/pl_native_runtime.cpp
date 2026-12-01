@@ -122,6 +122,134 @@ public:
 private:
   static constexpr int MAX_DEPTH = 64;
 
+  struct Scope
+  {
+    const ObPLStmt *statement_;
+    bool loop_;
+    std::vector<size_t> leaves_;
+    std::vector<size_t> iterations_;
+  };
+
+  static bool has_label(const ObPLStmt &statement, const ObString &name)
+  {
+    const ObPLLabelTable *labels = statement.get_label_table();
+    if (labels != nullptr) {
+      for (int64_t i = 0; i < statement.get_label_cnt(); ++i) {
+        const ObString *label = labels->get_label(statement.get_label_idx(i));
+        if (label != nullptr && label->case_compare_equal(name)) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  void end_scope(size_t iterate_at = 0)
+  {
+    for (size_t address : scopes_.back().leaves_) {
+      statements_[address].destination = statements_.size();
+    }
+    for (size_t address : scopes_.back().iterations_) {
+      statements_[address].destination = iterate_at;
+    }
+    scopes_.pop_back();
+  }
+
+  bool loop_control(const ObPLLoopControl &statement)
+  {
+    const bool iterate = statement.get_type() == PL_ITERATE;
+    const ObString &label = statement.get_next_label();
+    for (auto scope = scopes_.rbegin(); scope != scopes_.rend(); ++scope) {
+      if ((iterate && !scope->loop_)
+          || (label.empty() ? !scope->loop_ : !has_label(*scope->statement_, label))) {
+        continue;
+      }
+      size_t condition = 0;
+      const bool conditional = statement.get_cond() != OB_INVALID_INDEX;
+      if (conditional) {
+        size_t value = 0;
+        if (!expression(statement.get_cond_expr(), value)) {
+          return false;
+        }
+        condition = emit(StatementOp::Branch, value);
+      }
+      const size_t jump = emit(StatementOp::Jump);
+      (iterate ? scope->iterations_ : scope->leaves_).push_back(jump);
+      if (conditional) {
+        statements_[condition].destination = statements_.size();
+      }
+      return true;
+    }
+    return false;
+  }
+
+  bool loop(const ObPLLoop &statement, int depth)
+  {
+    const ObPLStmtType type = statement.get_type();
+    const size_t entry = statements_.size();
+    if (type == PL_WHILE) {
+      size_t condition = 0;
+      if (!expression(static_cast<const ObPLWhileStmt &>(statement).get_cond_expr(), condition)) {
+        return false;
+      }
+      emit(StatementOp::Branch, condition);
+    }
+    scopes_.push_back({&statement, true, {}, {}});
+    if (!block(statement.get_body(), depth)) {
+      return false;
+    }
+    size_t iterate_at = entry;
+    if (type == PL_REPEAT) {
+      size_t condition = 0;
+      if (!expression(static_cast<const ObPLRepeatStmt &>(statement).get_cond_expr(), condition)) {
+        return false;
+      }
+      iterate_at = emit(StatementOp::Branch, condition, entry);
+    } else {
+      emit(StatementOp::Jump, 0, entry);
+    }
+    if (type == PL_WHILE) {
+      statements_[entry].destination = statements_.size();
+    }
+    end_scope(iterate_at);
+    return true;
+  }
+
+  bool lower_case(const ObPLCaseStmt &statement, int depth)
+  {
+    if (statement.get_case_expr() != OB_INVALID_INDEX && statement.get_case_var() != OB_INVALID_INDEX) {
+      size_t value = 0;
+      if (!expression(statement.get_expr(statement.get_case_expr()), value)) {
+        return false;
+      }
+      emit(StatementOp::Assign, value, static_cast<size_t>(statement.get_case_var()));
+    }
+
+    std::vector<size_t> completed;
+    const auto &branches = statement.get_when_clauses();
+    for (int64_t i = 0; i < branches.count(); ++i) {
+      const auto &branch = branches.at(i);
+      size_t value = 0;
+      if (!expression(statement.get_expr(branch.expr_), value)) {
+        return false;
+      }
+      const size_t condition = emit(StatementOp::Branch, value);
+      if (!block(branch.body_, depth)) {
+        return false;
+      }
+      completed.push_back(emit(StatementOp::Jump));
+      statements_[condition].destination = statements_.size();
+    }
+
+    if (!block(statement.get_else_clause(), depth)) {
+      return false;
+    }
+    for (size_t address : completed) {
+      statements_[address].destination = statements_.size();
+    }
+    return true;
+  }
+
   bool local_slot(const ObRawExpr *expr, size_t &slot) const
   {
     if (expr == nullptr || !expr->is_const_raw_expr()) {
@@ -234,9 +362,12 @@ private:
       return true;
     }
     if (depth >= MAX_DEPTH
-        || const_cast<ObPLStmtBlock *>(body)->get_eh() != nullptr
-        || body->get_label_cnt() != 0) {
+        || const_cast<ObPLStmtBlock *>(body)->get_eh() != nullptr) {
       return false;
+    }
+    const bool labeled = body->get_label_cnt() > 0;
+    if (labeled) {
+      scopes_.push_back({body, false, {}, {}});
     }
     const auto &statements = body->get_stmts();
     for (int64_t index = 0; index < statements.count(); ++index) {
@@ -245,6 +376,9 @@ private:
         LOG_TRACE("PL statement needs legacy evaluation", KP(statement));
         return false;
       }
+    }
+    if (labeled) {
+      end_scope();
     }
     return true;
   }
@@ -300,19 +434,15 @@ private:
         }
         return true;
       }
-      case PL_WHILE: {
-        const auto &loop = static_cast<const ObPLWhileStmt &>(statement);
-        if (!expression(loop.get_cond_expr(), value)) {
-          return false;
-        }
-        const size_t condition = emit(StatementOp::Branch, value);
-        if (!block(loop.get_body(), depth)) {
-          return false;
-        }
-        emit(StatementOp::Jump, 0, condition);
-        statements_[condition].destination = statements_.size();
-        return true;
-      }
+      case PL_CASE:
+        return lower_case(static_cast<const ObPLCaseStmt &>(statement), depth);
+      case PL_WHILE:
+      case PL_REPEAT:
+      case PL_LOOP:
+        return loop(static_cast<const ObPLLoop &>(statement), depth);
+      case PL_LEAVE:
+      case PL_ITERATE:
+        return loop_control(static_cast<const ObPLLoopControl &>(statement));
       case PL_RETURN: {
         const auto &return_statement = static_cast<const ObPLReturnStmt &>(statement);
         if (return_statement.get_ret() == OB_INVALID_INDEX) {
@@ -373,6 +503,7 @@ private:
   std::vector<runtime::ExpressionSpec> expressions_;
   std::vector<runtime::StatementSpec> statements_;
   std::vector<NativeSql> sql_;
+  std::vector<Scope> scopes_;
 };
 
 bool read_scalar(const ObObj &object, runtime::Scalar &value)
