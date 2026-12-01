@@ -17,6 +17,7 @@
 #define USING_LOG_PREFIX PL
 
 #include "ob_pl.h"
+#include "ob_pl_exception_handling.h"
 #include "ob_pl_stmt.h"
 #include "rust/pl_runtime.h"
 #include "sql/engine/expr/ob_expr_column_conv.h"
@@ -43,6 +44,7 @@ struct NativeSql
   ObString prepared_text_;
   stmt::StmtType kind_;
   std::vector<BindType> bind_types_;
+  std::vector<ObDataType> output_types_;
 };
 
 struct NativeRoutine
@@ -317,13 +319,15 @@ private:
       case PL_SQL: {
         const auto &sql = static_cast<const ObPLSqlStmt &>(statement);
         const auto kind = sql.get_stmt_type();
-        if (!sql.get_into().empty()
-            || (kind != stmt::T_INSERT && kind != stmt::T_UPDATE && kind != stmt::T_DELETE)
-            || sql.is_type_record() || sql.is_for_update()
-            || sql_.size() >= UINT32_MAX) {
+        const bool select_into = kind == stmt::T_SELECT && sql.get_into().count() == 1;
+        const bool dml = sql.get_into().empty()
+            && (kind == stmt::T_INSERT || kind == stmt::T_UPDATE || kind == stmt::T_DELETE);
+        if ((!select_into && !dml) || sql.is_type_record() || sql.is_for_update()
+            || sql_.size() >= UINT32_MAX
+            || sql.get_into().count() != sql.get_data_type().count()) {
           return false;
         }
-        NativeSql command{sql.get_sql(), sql.get_ps_sql(), kind, {}};
+        NativeSql command{sql.get_sql(), sql.get_ps_sql(), kind, {}, {}};
         runtime::StatementSpec spec{};
         spec.op = StatementOp::Sql;
         spec.sql = static_cast<uint32_t>(sql_.size());
@@ -337,6 +341,16 @@ private:
           spec.bindings.push_back(value);
           command.bind_types_.push_back({
               bind->get_result_type().get_obj_meta(), bind->get_result_type().get_accuracy()});
+        }
+        for (int64_t index = 0; index < sql.get_into().count(); ++index) {
+          size_t slot = 0;
+          const auto &type = sql.get_data_type(index);
+          if (type.get_obj_type() != ObIntType
+              || !local_slot(sql.get_expr(sql.get_into(index)), slot)) {
+            return false;
+          }
+          spec.outputs.push_back(slot);
+          command.output_types_.push_back(type);
         }
         statements_.push_back(std::move(spec));
         sql_.push_back(std::move(command));
@@ -353,13 +367,44 @@ private:
   std::vector<NativeSql> sql_;
 };
 
-void write_scalar(const runtime::Scalar &value, ObObj &target)
+bool read_scalar(const ObObj &object, runtime::Scalar &value)
+{
+  if (object.is_null()) {
+    value.kind = runtime::ScalarKind::Null;
+  } else if (object.get_type() == ObIntType) {
+    value.kind = runtime::ScalarKind::Signed;
+    value.signed_value = object.get_int();
+  } else {
+    return false;
+  }
+  return true;
+}
+
+int write_scalar(const runtime::Scalar &value, ObObj &target)
 {
   if (value.kind == runtime::ScalarKind::Signed) {
     target.set_int(value.signed_value);
-  } else {
+  } else if (value.kind == runtime::ScalarKind::Null) {
     target.set_null();
+  } else {
+    return OB_ERR_UNEXPECTED;
   }
+  return OB_SUCCESS;
+}
+
+bool sql_completion(int code)
+{
+  if (code == OB_SUCCESS) {
+    return false;
+  }
+  const char *state = ob_sqlstate(code);
+  if (code == OB_ERR_SIGNAL_EXCEPTION) {
+    if (const auto *warnings = ob_get_tsi_warning_buffer(); warnings != nullptr) {
+      state = warnings->get_sql_state();
+    }
+  }
+  const auto condition = ObPLEH::eh_classify_exception(state);
+  return condition == NOT_FOUND || condition == SQL_WARNING;
 }
 
 } // namespace
@@ -396,14 +441,8 @@ int ObPLExecState::execute_native(bool &used)
 
   rust::Vec<runtime::Scalar> inputs;
   for (int64_t slot = 0; slot < ctx.params_->count(); ++slot) {
-    const ObObj &object = ctx.params_->at(slot);
     runtime::Scalar value{};
-    if (object.is_null()) {
-      value.kind = runtime::ScalarKind::Null;
-    } else if (object.get_type() == ObIntType) {
-      value.kind = runtime::ScalarKind::Signed;
-      value.signed_value = object.get_int();
-    } else {
+    if (!read_scalar(ctx.params_->at(slot), value)) {
       return ret;
     }
     inputs.push_back(std::move(value));
@@ -438,18 +477,33 @@ int ObPLExecState::execute_native(bool &used)
       ParamStore bindings{ObWrapperAllocator(bind_allocator)};
       for (size_t index = 0; OB_SUCC(ret) && index < result.values.size(); ++index) {
         ObObjParam binding;
-        write_scalar(result.values[index], binding);
-        binding.set_param_meta(sql.bind_types_[index].meta_);
-        binding.set_accuracy(sql.bind_types_[index].accuracy_);
-        binding.set_need_to_check_type(true);
-        ret = bindings.push_back(binding);
+        OZ (write_scalar(result.values[index], binding));
+        OX (binding.set_param_meta(sql.bind_types_[index].meta_));
+        OX (binding.set_accuracy(sql.bind_types_[index].accuracy_));
+        OX (binding.set_need_to_check_type(true));
+        OZ (bindings.push_back(binding));
       }
       if (OB_SUCC(ret)) {
         ++sql_requests;
         runtime::SqlFailure failure{};
-        failure.error_code = ObSPIService::execute_pl_dml(
-            ctx, sql.text_, sql.prepared_text_, sql.kind_, bindings);
-        result = runtime::resume(*executor, frame, result.ordinal, {}, std::move(failure));
+        ParamStore values{ObWrapperAllocator(bind_allocator)};
+        failure.error_code = ObSPIService::execute_bound_sql(
+            ctx, sql.text_, sql.prepared_text_, sql.kind_, bindings,
+            sql.output_types_.data(), static_cast<int64_t>(sql.output_types_.size()), values);
+        failure.leave_outputs_unchanged = sql_completion(failure.error_code);
+        rust::Vec<runtime::Scalar> outputs;
+        for (int64_t index = 0; failure.error_code == OB_SUCCESS && OB_SUCC(ret) && index < values.count(); ++index) {
+          runtime::Scalar value{};
+          if (read_scalar(values.at(index), value)) {
+            outputs.push_back(std::move(value));
+          } else {
+            ret = OB_ERR_UNEXPECTED;
+          }
+        }
+        if (OB_SUCC(ret)) {
+          result = runtime::resume(*executor, frame, result.ordinal,
+              std::move(outputs), std::move(failure));
+        }
       }
     }
   }
@@ -465,12 +519,12 @@ int ObPLExecState::execute_native(bool &used)
           ret = OB_ER_SP_NORETURNEND;
         } else {
           if (result.kind == Kind::ReturnValue && ctx.result_ != nullptr) {
-            write_scalar(result.returned, *ctx.result_);
+            ret = write_scalar(result.returned, *ctx.result_);
           }
-          for (size_t i = 0; i < result.values.size(); ++i) {
+          for (size_t i = 0; OB_SUCC(ret) && i < result.values.size(); ++i) {
             ObObjParam &target = ctx.params_->at(routine->outputs_[i]);
-            write_scalar(result.values[i], target);
-            target.set_param_meta();
+            OZ (write_scalar(result.values[i], target));
+            OX (target.set_param_meta());
           }
         }
         break;

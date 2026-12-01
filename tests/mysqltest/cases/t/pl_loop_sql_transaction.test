@@ -1,7 +1,7 @@
 --disable_query_log
 CREATE TABLE pl_loop_writes (id BIGINT PRIMARY KEY);
 DELIMITER //;
-CREATE PROCEDURE pl_loop_and_write(IN lim BIGINT, OUT out_count BIGINT)
+CREATE PROCEDURE pl_loop_and_write(IN lim BIGINT, OUT out_count BIGINT, OUT readback BIGINT)
 BEGIN
   DECLARE i BIGINT DEFAULT 0;
   WHILE i < lim DO
@@ -11,6 +11,8 @@ BEGIN
     INSERT INTO pl_loop_writes VALUES (i);
   END IF;
   SET out_count = i;
+  SET readback = -1;
+  SELECT id INTO readback FROM pl_loop_writes WHERE id = i;
 END//
 CREATE FUNCTION pl_double_value(n BIGINT) RETURNS BIGINT DETERMINISTIC
 BEGIN
@@ -22,9 +24,9 @@ END//
 DELIMITER ;//
 START TRANSACTION;
 SAVEPOINT before_call;
-CALL pl_loop_and_write(10000, @out_count);
+CALL pl_loop_and_write(10000, @out_count, @row_value);
 --enable_query_log
-SELECT @out_count AS iterations, COUNT(*) AS writes, MAX(id) AS written_value FROM pl_loop_writes;
+SELECT @out_count AS iterations, COUNT(*) AS writes, MAX(id) AS written_value, @row_value AS returned_value FROM pl_loop_writes;
 --disable_query_log
 ROLLBACK TO SAVEPOINT before_call;
 --enable_query_log

@@ -1480,7 +1480,8 @@ int ObSPIService::spi_inner_execute(ObPLExecCtx *ctx,
                                     bool for_update,
                                     bool is_dynamic_sql,
                                     bool is_cursor_params,
-                                    const ParamStore *evaluated_bindings)
+                                    const ParamStore *evaluated_bindings,
+                                    ParamStore *evaluated_outputs)
 {
   int ret = OB_SUCCESS;
   CK (OB_NOT_NULL(ctx));
@@ -1550,6 +1551,9 @@ int ObSPIService::spi_inner_execute(ObPLExecCtx *ctx,
                              is_dynamic_sql,
                              is_cursor_params), K(sql), K(ps_sql));
             }
+            if (evaluated_outputs != nullptr) {
+              evaluated_outputs->reuse();
+            }
             OZ (inner_fetch(ctx,
                             can_retry,
                             spi_result,
@@ -1565,7 +1569,8 @@ int ObSPIService::spi_inner_execute(ObPLExecCtx *ctx,
                             false,
                             NULL,
                             0,
-                            is_type_record), K(ps_sql), K(sql), K(type));
+                            is_type_record,
+                            evaluated_outputs), K(ps_sql), K(sql), K(type));
 
             if (OB_SUCC(ret) && (is_dynamic_sql || is_cursor_params)) {
               OZ (dynamic_out_params(
@@ -1623,19 +1628,20 @@ int ObSPIService::spi_inner_execute(ObPLExecCtx *ctx,
   return ret;
 }
 
-int ObSPIService::execute_pl_dml(ObPLExecCtx &ctx,
-                                 const ObString &sql,
-                                 const ObString &prepared_sql,
-                                 stmt::StmtType type,
-                                 const ParamStore &bindings)
+int ObSPIService::execute_bound_sql(ObPLExecCtx &ctx,
+                                    const ObString &sql,
+                                    const ObString &prepared_sql,
+                                    stmt::StmtType type,
+                                    const ParamStore &bindings,
+                                    const ObDataType *output_types,
+                                    int64_t output_count,
+                                    ParamStore &outputs)
 {
-  if (bindings.empty()) {
-    return spi_query(&ctx, sql, static_cast<int64_t>(type));
-  }
   return spi_inner_execute(&ctx, *ctx.get_top_expr_allocator(),
-      ObString(), prepared_sql, static_cast<int64_t>(type),
-      nullptr, bindings.count(), nullptr, 0, nullptr, 0, nullptr, nullptr,
-      false, false, false, false, &bindings);
+      bindings.empty() ? sql : ObString(), prepared_sql, static_cast<int64_t>(type),
+      nullptr, bindings.count(), nullptr, output_count, output_types, output_count,
+      nullptr, nullptr, false, false, false, false, &bindings,
+      output_count == 0 ? nullptr : &outputs);
 }
 
 int ObSPIService::spi_query_into_expr_idx(ObPLExecCtx *ctx,
@@ -4049,7 +4055,8 @@ int ObSPIService::inner_fetch(ObPLExecCtx *ctx,
                               bool for_cursor,
                               const ObDataType *return_types,
                               int64_t return_type_count,
-                              bool is_type_record)
+                              bool is_type_record,
+                              ParamStore *evaluated_outputs)
 {
   int ret = OB_SUCCESS;
   ObResultSet *result_set = spi_result.get_result_set();
@@ -4077,7 +4084,8 @@ int ObSPIService::inner_fetch(ObPLExecCtx *ctx,
                               for_cursor,
                               return_types,
                               return_type_count,
-                              is_type_record)))) {
+                              is_type_record,
+                              evaluated_outputs)))) {
         if (!for_cursor || (for_cursor && ret != OB_READ_NOTHING)) {
         }
       }
@@ -4319,7 +4327,8 @@ int ObSPIService::get_result(ObPLExecCtx *ctx,
                              bool for_cursor, // whether to check single line and not found
                              const ObDataType *return_types,
                              int64_t return_type_count,
-                             bool is_type_record)
+                             bool is_type_record,
+                             ParamStore *evaluated_outputs)
 {
   int ret = OB_SUCCESS;
   ObArenaAllocator tmp_allocator(GET_PL_MOD_STRING(PL_MOD_IDX::OB_PL_ARENA), OB_MALLOC_NORMAL_BLOCK_SIZE);
@@ -4337,7 +4346,7 @@ int ObSPIService::get_result(ObPLExecCtx *ctx,
     // SELECT INTO and FETCH INTO
     if (OB_ISNULL(result_set)
         || ((NULL == column_types || type_count <= 0) && into_count > 0)
-        || (NULL == into_exprs && into_count > 0)
+        || (NULL == into_exprs && NULL == evaluated_outputs && into_count > 0)
         || (!is_streaming && !for_cursor)) { // If not streaming, then it must be cursor
       ret = OB_INVALID_ARGUMENT;
     } else if (!is_streaming
@@ -4487,11 +4496,31 @@ int ObSPIService::get_result(ObPLExecCtx *ctx,
               // Isolate just the assignment instead of clearing the complete
               // statement warning buffer after SELECT ... INTO.
               ObWarningBufferIgnoreScope ignore_into_assignment_warnings;
-              OZ (store_into_result(ctx, cast_ctx, current_row, into_exprs, column_types, type_count,
+              if (evaluated_outputs != nullptr) {
+                ObSEArray<ObObj, 4> source_values;
+                ObSEArray<ObObj, 4> converted_values;
+                CK (actual_column_count == type_count && current_row.get_count() >= type_count);
+                for (int64_t i = 0; OB_SUCC(ret) && i < type_count; ++i) {
+                  OZ (source_values.push_back(current_row.get_cell(i)));
+                }
+                OZ (convert_obj(ctx, cast_ctx, is_strict, nullptr, row_desc,
+                    source_values, column_types, type_count, converted_values));
+                for (int64_t i = 0; OB_SUCC(ret) && i < converted_values.count(); ++i) {
+                  const ObObj &value = converted_values.at(i);
+                  ObObjParam param;
+                  CK (value.is_null() || value.get_type() == ObIntType);
+                  OX (static_cast<ObObj &>(param) = value);
+                  OX (param.set_param_meta(column_types[i].get_meta_type()));
+                  OX (param.set_accuracy(column_types[i].get_accuracy()));
+                  OZ (evaluated_outputs->push_back(param));
+                }
+              } else {
+                OZ (store_into_result(ctx, cast_ctx, current_row, into_exprs, column_types, type_count,
                                into_count, exprs_not_null, pl_integer_ranges, return_types, return_type_count,
                                actual_column_count, row_desc, is_type_record));
+              }
             }
-            for (int64_t i = 0; OB_SUCC(ret) && i < into_count; ++i) {
+            for (int64_t i = 0; evaluated_outputs == nullptr && OB_SUCC(ret) && i < into_count; ++i) {
               if (is_obj_access_expression(*into_exprs[i])) {
                 std::pair<uint64_t, uint64_t> package_var_info = std::pair<uint64_t, uint64_t>(OB_INVALID_ID, OB_INVALID_ID);
                 OZ (get_package_var_info_by_expr(into_exprs[i], package_var_info.first, package_var_info.second));

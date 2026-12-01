@@ -121,6 +121,13 @@ pub struct Condition {
 }
 
 #[derive(Debug, PartialEq)]
+pub enum SqlReply {
+    Values(Vec<Value>),
+    Unchanged,
+    Failure(Condition),
+}
+
+#[derive(Debug, PartialEq)]
 pub enum Fault {
     Scalar(sql_scalar::Error),
     Sql(Condition),
@@ -297,15 +304,16 @@ impl Runtime {
     pub fn resume(
         &mut self,
         request: RequestId,
-        result: Result<Vec<Value>, Condition>,
+        result: SqlReply,
     ) -> Result<Option<Event>, ProtocolError> {
         let frame = self.current(request.frame)?;
         if frame.pending != Some(request) {
             return Err(ProtocolError::WrongReply);
         }
         let values = match result {
-            Ok(values) => values,
-            Err(condition) => {
+            SqlReply::Values(values) => Some(values),
+            SqlReply::Unchanged => None,
+            SqlReply::Failure(condition) => {
                 self.frames.pop();
                 return Ok(Some(Event::Complete(Err(Fault::Sql(condition)))));
             }
@@ -313,15 +321,20 @@ impl Runtime {
         let Instruction::Sql { outputs, .. } = &frame.program.instructions[frame.next] else {
             unreachable!("only the SQL instruction can issue a request");
         };
-        if values.len() != outputs.len() {
+        if values
+            .as_ref()
+            .is_some_and(|values| values.len() != outputs.len())
+        {
             return Err(ProtocolError::InvalidOutputCount);
         }
         frame.ordinal = frame
             .ordinal
             .checked_add(1)
             .ok_or(ProtocolError::IdentifierExhausted)?;
-        for (&slot, value) in outputs.iter().zip(values) {
-            frame.locals[slot] = value;
+        if let Some(values) = values {
+            for (&slot, value) in outputs.iter().zip(values) {
+                frame.locals[slot] = value;
+            }
         }
         frame.pending = None;
         frame.next += 1;

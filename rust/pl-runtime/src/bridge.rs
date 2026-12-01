@@ -11,7 +11,9 @@
 // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 // See the License for the specific language governing permissions and
 
-use crate::{Completion, Event, Fault, FrameId, Instruction, Program, RequestId, Return, Runtime};
+use crate::{
+    Completion, Event, Fault, FrameId, Instruction, Program, RequestId, Return, Runtime, SqlReply,
+};
 use sql_scalar::{BinaryOp, Node, Value};
 use std::sync::Arc;
 
@@ -105,6 +107,7 @@ mod ffi {
     }
 
     struct SqlFailure {
+        leave_outputs_unchanged: bool,
         error_code: i32,
         mysql_errno: u32,
         sqlstate: [u8; 5],
@@ -368,7 +371,9 @@ fn resume(
     outputs: Vec<ffi::Scalar>,
     failure: ffi::SqlFailure,
 ) -> ffi::StepResult {
-    let reply = if failure.error_code == 0 {
+    let reply = if failure.leave_outputs_unchanged {
+        SqlReply::Unchanged
+    } else if failure.error_code == 0 {
         let Some(values) = outputs
             .iter()
             .map(ffi::Scalar::to_native)
@@ -376,9 +381,9 @@ fn resume(
         else {
             return ffi::StepResult::new(ffi::StepKind::Invalid);
         };
-        Ok(values)
+        SqlReply::Values(values)
     } else {
-        Err(crate::Condition {
+        SqlReply::Failure(crate::Condition {
             code: failure.error_code,
             mysql_errno: failure.mysql_errno,
             sqlstate: failure.sqlstate,

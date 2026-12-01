@@ -484,11 +484,14 @@ public:
                        const int64_t *pl_integer_ranges = NULL,
                        bool is_type_record = false,
                        bool for_update = false);
-  static int execute_pl_dml(pl::ObPLExecCtx &ctx,
-                            const ObString &sql,
-                            const ObString &prepared_sql,
-                            stmt::StmtType type,
-                            const ParamStore &bindings);
+  static int execute_bound_sql(pl::ObPLExecCtx &ctx,
+                               const ObString &sql,
+                               const ObString &prepared_sql,
+                               stmt::StmtType type,
+                               const ParamStore &bindings,
+                               const ObDataType *output_types,
+                               int64_t output_count,
+                               ParamStore &outputs);
   static int spi_prepare(common::ObIAllocator &allocator,
                          ObSQLSessionInfo &session,
                          ObMySQLProxy &sql_proxy,
@@ -861,7 +864,8 @@ private:
                                bool for_update = false,
                                bool is_dynamic_sql = false,
                                bool is_cursor_params = false,
-                               const ParamStore *evaluated_bindings = nullptr);
+                               const ParamStore *evaluated_bindings = nullptr,
+                               ParamStore *evaluated_outputs = nullptr);
 
   static int adjust_out_params(ObResultSet &result_set,
                                ObSPIOutParams &out_params);
@@ -901,7 +905,8 @@ private:
                          bool for_cursor = false,
                          const ObDataType *return_types = nullptr,
                          int64_t return_type_count = 0,
-                         bool is_type_record = false);
+                         bool is_type_record = false,
+                         ParamStore *evaluated_outputs = nullptr);
     static int inner_fetch_with_retry(
                          pl::ObPLExecCtx *ctx,
                          ObSPIResultSet &spi_result,
@@ -946,7 +951,8 @@ private:
                          bool for_cursor = false,
                          const ObDataType *return_types = nullptr,
                          int64_t return_type_count = 0,
-                         bool is_type_record = false);
+                         bool is_type_record = false,
+                         ParamStore *evaluated_outputs = nullptr);
 
   static int fetch_row(void *result_set,
                        bool is_streaming,

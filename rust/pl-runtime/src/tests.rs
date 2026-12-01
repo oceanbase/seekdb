@@ -78,7 +78,10 @@ fn native_loop_yields_one_query_and_resumes_with_its_owned_result() {
     assert_eq!(query.bindings, [Value::Signed(10000)]);
 
     let bytes = Value::Binary(Arc::from([0, 255]));
-    assert_eq!(runtime.resume(query.id, Ok(vec![bytes.clone()])), Ok(None));
+    assert_eq!(
+        runtime.resume(query.id, SqlReply::Values(vec![bytes.clone()])),
+        Ok(None)
+    );
     assert_eq!(
         runtime.step(frame, 100),
         Ok(Event::Complete(Ok(Completion {
@@ -102,11 +105,11 @@ fn reentry_keeps_the_parent_suspended_and_replies_are_frame_scoped() {
     let child_query = run_to_query(&mut runtime, child);
 
     assert_eq!(
-        runtime.resume(parent_query.id, Ok(vec![Value::Null])),
+        runtime.resume(parent_query.id, SqlReply::Values(vec![Value::Null])),
         Err(ProtocolError::InvalidFrame)
     );
     assert_eq!(
-        runtime.resume(child_query.id, Ok(vec![])),
+        runtime.resume(child_query.id, SqlReply::Values(vec![])),
         Err(ProtocolError::InvalidOutputCount)
     );
     assert_eq!(runtime.step(child, 100), Err(ProtocolError::WrongReply));
@@ -115,11 +118,11 @@ fn reentry_keeps_the_parent_suspended_and_replies_are_frame_scoped() {
         Ok(Event::Complete(Err(Fault::Cancelled)))
     );
     assert_eq!(
-        runtime.resume(child_query.id, Ok(vec![Value::Null])),
+        runtime.resume(child_query.id, SqlReply::Values(vec![Value::Null])),
         Err(ProtocolError::InvalidFrame)
     );
     assert_eq!(
-        runtime.resume(parent_query.id, Ok(vec![Value::Null])),
+        runtime.resume(parent_query.id, SqlReply::Values(vec![Value::Null])),
         Ok(None)
     );
     assert_eq!(
@@ -168,8 +171,28 @@ fn host_conditions_preserve_identity_and_message() {
         message: Box::from(b"host condition".as_slice()),
     };
     assert_eq!(
-        runtime.resume(query.id, Err(condition())),
+        runtime.resume(query.id, SqlReply::Failure(condition())),
         Ok(Some(Event::Complete(Err(Fault::Sql(condition()))))),
     );
     assert_eq!(runtime.step(frame, 100), Err(ProtocolError::InvalidFrame));
+}
+
+#[test]
+fn a_query_without_a_row_leaves_its_destinations_unchanged() {
+    let mut runtime = Runtime::default();
+    let frame = runtime
+        .enter(
+            loop_and_query(),
+            vec![Value::Signed(0), Value::Signed(1), Value::Signed(7)],
+        )
+        .unwrap();
+    let query = run_to_query(&mut runtime, frame);
+    assert_eq!(runtime.resume(query.id, SqlReply::Unchanged), Ok(None));
+    assert_eq!(
+        runtime.step(frame, 100),
+        Ok(Event::Complete(Ok(Completion {
+            returned: Return::Value(Value::Signed(1)),
+            outputs: vec![Value::Signed(7)],
+        }))),
+    );
 }
