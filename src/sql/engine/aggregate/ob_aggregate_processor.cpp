@@ -132,14 +132,6 @@ using namespace common::number;
 namespace sql
 {
 
-// Workarea backing forwards each arena page request to ObMalloc.
-#if defined(__linux__) && defined(__x86_64__) && defined(OB_HAVE_BUNDLED_JEMALLOC) \
-    && !defined(OB_USE_ASAN) && !defined(ENABLE_SANITY)
-static constexpr int64_t AGGREGATE_ARENA_PAGE_SIZE = common::MIDDLE_BLOCK_SIZE;
-#else
-static constexpr int64_t AGGREGATE_ARENA_PAGE_SIZE = common::OB_MALLOC_MIDDLE_BLOCK_SIZE;
-#endif
-
 OB_SERIALIZE_MEMBER(HashRollupRTInfo, rollup_grouping_id_, expand_exprs_, gby_exprs_, dup_expr_pairs_);
 
 
@@ -1289,7 +1281,7 @@ ObAggregateProcessor::ObAggregateProcessor(ObEvalCtx &eval_ctx,
       eval_ctx_(eval_ctx),
       datum_access_ctx_(nullptr),
       aggr_alloc_(ObMemAttr(label, ObCtxIds::WORK_AREA),
-                  AGGREGATE_ARENA_PAGE_SIZE,
+                  common::MIDDLE_BLOCK_SIZE,
                   &get_workarea_backing_allocator()),
       cur_batch_group_idx_(0),
       cur_batch_group_buf_(nullptr),
