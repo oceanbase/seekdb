@@ -7,6 +7,7 @@ rust_library(
     name = "sql_scalar",
     crate_root = "src/lib.rs",
     srcs = glob(["src/**/*.rs"]),
+    compile_data = ["//src/oblib:utf8_collation_data"],
     edition = "2021",
     deps = all_crate_deps(normal = True),
     aliases = aliases(),

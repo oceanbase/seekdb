@@ -30,6 +30,18 @@ namespace oceanbase::pl
 using namespace common;
 using namespace sql;
 
+static runtime::ScalarKind native_string_kind(const ObObjMeta &meta)
+{
+  if (meta.is_varbinary()) {
+    return runtime::ScalarKind::Binary;
+  }
+  if (!is_native_text(meta)) {
+    return runtime::ScalarKind::Null;
+  }
+  return meta.get_collation_type() == CS_TYPE_UTF8MB4_BIN
+      ? runtime::ScalarKind::Utf8mb4Bin : runtime::ScalarKind::Utf8mb4GeneralCi;
+}
+
 bool read_native_scalar(const ObObj &object, runtime::Scalar &value)
 {
   if (object.is_null()) {
@@ -37,8 +49,8 @@ bool read_native_scalar(const ObObj &object, runtime::Scalar &value)
   } else if (object.is_signed_integer()) {
     value.kind = runtime::ScalarKind::Signed;
     value.signed_value = object.get_int();
-  } else if (object.is_varbinary() || is_native_text(object.get_meta())) {
-    value.kind = object.is_varbinary() ? runtime::ScalarKind::Binary : runtime::ScalarKind::Utf8mb4Bin;
+  } else if (const auto kind = native_string_kind(object.get_meta()); kind != runtime::ScalarKind::Null) {
+    value.kind = kind;
     const ObString bytes = object.get_string();
     value.bytes.reserve(bytes.length());
     for (int32_t i = 0; i < bytes.length(); ++i) {
@@ -68,8 +80,9 @@ int write_scalar(const runtime::Scalar &value, const ObObjMeta &meta, ObIAllocat
   int ret = OB_SUCCESS;
   if (value.kind == runtime::ScalarKind::Signed && meta.is_signed_integer()) {
     target.set_int(meta.get_type(), value.signed_value);
-  } else if ((value.kind == runtime::ScalarKind::Binary && meta.is_varbinary())
-      || (value.kind == runtime::ScalarKind::Utf8mb4Bin && is_native_text(meta))) {
+  } else if (value.kind == runtime::ScalarKind::Null) {
+    target.set_null();
+  } else if (value.kind == native_string_kind(meta)) {
     CK (value.bytes.size() <= INT32_MAX);
     const ObString view(static_cast<int32_t>(value.bytes.size()),
         reinterpret_cast<const char *>(value.bytes.data()));
@@ -77,8 +90,6 @@ int write_scalar(const runtime::Scalar &value, const ObObjMeta &meta, ObIAllocat
     OZ (ob_write_string(allocator, view, owned));
     OX (target.set_varchar(owned));
     OX (target.set_meta_type(meta));
-  } else if (value.kind == runtime::ScalarKind::Null) {
-    target.set_null();
   } else {
     ret = OB_ERR_UNEXPECTED;
   }

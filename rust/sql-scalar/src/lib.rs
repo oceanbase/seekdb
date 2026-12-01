@@ -16,7 +16,9 @@
 use std::cmp::Ordering;
 use std::sync::Arc;
 
+mod collation;
 mod decimal;
+pub use collation::TextCollation;
 pub use decimal::{Decimal, DecimalError, DecimalType};
 
 #[derive(Clone, Debug, PartialEq)]
@@ -58,33 +60,6 @@ pub enum ValueRef<'a> {
     Decimal(&'a Decimal),
     Binary(&'a [u8]),
     Text(&'a [u8], TextCollation),
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum TextCollation {
-    Utf8mb4Bin,
-}
-
-impl TextCollation {
-    pub fn compare(self, left: &[u8], right: &[u8]) -> Ordering {
-        match self {
-            Self::Utf8mb4Bin => {
-                let common = left.len().min(right.len());
-                left[..common].cmp(&right[..common]).then_with(|| {
-                    compare_space_suffix(&left[common..])
-                        .then_with(|| compare_space_suffix(&right[common..]).reverse())
-                })
-            }
-        }
-    }
-}
-
-fn compare_space_suffix(suffix: &[u8]) -> Ordering {
-    suffix
-        .iter()
-        .map(|byte| byte.cmp(&b' '))
-        .find(|order| *order != Ordering::Equal)
-        .unwrap_or(Ordering::Equal)
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

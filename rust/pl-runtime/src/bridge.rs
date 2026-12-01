@@ -26,6 +26,7 @@ mod ffi {
         Binary,
         Decimal,
         Utf8mb4Bin,
+        Utf8mb4GeneralCi,
     }
 
     struct Scalar {
@@ -202,6 +203,10 @@ impl ffi::Scalar {
             ffi::ScalarKind::Utf8mb4Bin => {
                 Value::Text(Arc::from(self.bytes.as_slice()), TextCollation::Utf8mb4Bin)
             }
+            ffi::ScalarKind::Utf8mb4GeneralCi => Value::Text(
+                Arc::from(self.bytes.as_slice()),
+                TextCollation::Utf8mb4GeneralCi,
+            ),
             ffi::ScalarKind::Decimal => Value::Decimal(Arc::new(
                 sql_scalar::Decimal::from_signed_bytes(&self.bytes, self.scale).ok()?,
             )),
@@ -233,8 +238,11 @@ impl From<Value> for ffi::Scalar {
                 scalar.kind = ffi::ScalarKind::Binary;
                 scalar.bytes = value.to_vec();
             }
-            Value::Text(value, TextCollation::Utf8mb4Bin) => {
-                scalar.kind = ffi::ScalarKind::Utf8mb4Bin;
+            Value::Text(value, collation) => {
+                scalar.kind = match collation {
+                    TextCollation::Utf8mb4Bin => ffi::ScalarKind::Utf8mb4Bin,
+                    TextCollation::Utf8mb4GeneralCi => ffi::ScalarKind::Utf8mb4GeneralCi,
+                };
                 scalar.bytes = value.to_vec();
             }
             Value::Decimal(value) => {

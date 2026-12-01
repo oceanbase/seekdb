@@ -98,7 +98,8 @@ NativeRoutine *prepare_native_routine(ObPLFunction &function, ObPLStmtBlock *bod
 
 inline bool is_native_text(const common::ObObjMeta &meta)
 {
-  return meta.is_varchar() && meta.get_collation_type() == common::CS_TYPE_UTF8MB4_BIN;
+  return meta.is_varchar() && (meta.get_collation_type() == common::CS_TYPE_UTF8MB4_BIN
+      || meta.get_collation_type() == common::CS_TYPE_UTF8MB4_GENERAL_CI);
 }
 
 bool read_native_scalar(const common::ObObj &object, runtime::Scalar &value);

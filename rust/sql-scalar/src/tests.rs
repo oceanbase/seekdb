@@ -271,3 +271,16 @@ fn utf8_binary_collation_orders_utf8_bytes_and_compares_missing_bytes_as_spaces(
     assert_eq!(Utf8mb4Bin.compare("é".as_bytes(), "海".as_bytes()), Less);
     assert_eq!(Utf8mb4Bin.compare("海x".as_bytes(), "海".as_bytes()), Greater);
 }
+
+#[test]
+fn utf8_general_collation_uses_seekdb_weights_for_case_and_accents() {
+    use crate::TextCollation::Utf8mb4GeneralCi;
+    use std::cmp::Ordering::{Equal, Greater, Less};
+
+    assert_eq!(Utf8mb4GeneralCi.compare("café ".as_bytes(), b"CAFE"), Equal);
+    assert_eq!(Utf8mb4GeneralCi.compare("Å".as_bytes(), b"a"), Equal);
+    assert_eq!(Utf8mb4GeneralCi.compare("海".as_bytes(), "你".as_bytes()), Greater);
+    assert_eq!(Utf8mb4GeneralCi.compare("😀".as_bytes(), "𠮷".as_bytes()), Equal);
+    assert_eq!(Utf8mb4GeneralCi.compare(b"A\0", b"a"), Less);
+    assert_eq!(Utf8mb4GeneralCi.compare(b"A\xff", b"a\xfe"), Greater);
+}

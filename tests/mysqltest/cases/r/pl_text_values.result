@@ -18,3 +18,10 @@ ROLLBACK;
 SELECT COUNT(*) FROM text_rows;
 COUNT(*)
 0
+SELECT text_compare_general('café ', 'CAFE') AS accents,
+text_compare_general('海', '你') AS cjk,
+text_compare_general('😀', '𠮷') AS supplementary,
+text_compare_general(CONCAT('A', CHAR(0)), 'a') AS embedded_nul,
+text_compare_general(NULL, '') AS null_value;
+accents	cjk	supplementary	embedded_nul	null_value
+0	1	0	-1	NULL
