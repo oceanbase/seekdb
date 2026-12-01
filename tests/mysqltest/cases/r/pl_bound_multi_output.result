@@ -1,0 +1,8 @@
+CALL multi_output(1, @s, @s_data, @f, @f_data, @misses);
+SELECT @s, HEX(@s_data), @f, HEX(@f_data), @misses;
+@s	HEX(@s_data)	@f	HEX(@f_data)	@misses
+1	4100FF	1	4100FF	1
+CALL multi_output(2, @s, @s_data, @f, @f_data, @misses);
+SELECT @s, HEX(@s_data), @f, HEX(@f_data), @misses;
+@s	HEX(@s_data)	@f	HEX(@f_data)	@misses
+100	NULL	200	NULL	3

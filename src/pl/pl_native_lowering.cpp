@@ -532,13 +532,11 @@ private:
   bool lower_sql(const ObPLSqlStmt &statement)
   {
     const auto kind = statement.get_stmt_type();
-    const bool select_into = kind == stmt::T_SELECT && statement.get_into().count() == 1;
+    const bool select_into = kind == stmt::T_SELECT && !statement.get_into().empty();
     const bool direct_sql = statement.get_into().empty()
         && (kind == stmt::T_SELECT || kind == stmt::T_INSERT || kind == stmt::T_UPDATE || kind == stmt::T_DELETE
             || ObStmt::is_tcl_stmt(kind) || ObStmt::is_savepoint_stmt(kind));
-    if ((!select_into && !direct_sql) || statement.is_type_record()
-        || commands_.size() >= UINT32_MAX
-        || statement.get_into().count() != statement.get_data_type().count()) {
+    if ((!select_into && !direct_sql) || statement.is_type_record() || commands_.size() >= UINT32_MAX) {
       return false;
     }
     NativeCommand command{NativeSql{
@@ -550,6 +548,19 @@ private:
         return false;
       }
     }
+    if (!bind_outputs(statement, sql.output_types_, spec)) {
+      return false;
+    }
+    emit_command(std::move(command), std::move(spec));
+    return true;
+  }
+
+  template <typename Statement>
+  bool bind_outputs(const Statement &statement, std::vector<ObDataType> &types, runtime::StatementSpec &spec)
+  {
+    if (statement.get_into().count() != statement.get_data_type().count()) {
+      return false;
+    }
     for (int64_t index = 0; index < statement.get_into().count(); ++index) {
       size_t slot = 0;
       const auto &type = statement.get_data_type(index);
@@ -558,9 +569,8 @@ private:
         return false;
       }
       spec.outputs.push_back(slot);
-      sql.output_types_.push_back(type);
+      types.push_back(type);
     }
-    emit_command(std::move(command), std::move(spec));
     return true;
   }
 
@@ -598,23 +608,20 @@ private:
 
   bool lower_fetch(const ObPLFetchStmt &statement)
   {
-    if (statement.get_into().count() != 1 || statement.get_data_type().count() != 1
-        || statement.is_type_record() || commands_.size() >= UINT32_MAX
+    if (statement.get_into().empty() || statement.is_type_record() || commands_.size() >= UINT32_MAX
         || !cursor_slot(statement.get_index(), statement.get_package_id(), statement.get_routine_id())) {
       return false;
     }
-    size_t output = 0;
-    const auto &type = statement.get_data_type(0);
-    if (!supported_value(type.get_meta_type()) || !local_slot(statement.get_expr(statement.get_into(0)), output)) {
-      return false;
-    }
     const size_t slot = static_cast<size_t>(statement.get_index());
+    NativeCommand command{NativeCursor{slot, StatementOp::CursorFetch, {}, {}, false, false, {}}, {}};
+    auto &cursor = std::get<NativeCursor>(command.operation_);
     runtime::StatementSpec spec{};
     spec.cursor = slot;
-    spec.outputs.push_back(output);
+    if (!bind_outputs(statement, cursor.output_types_, spec)) {
+      return false;
+    }
     cursor_slots_ = MAX(cursor_slots_, slot + 1);
-    emit_command(NativeCommand{NativeCursor{slot, StatementOp::CursorFetch, {}, {}, false, false, {type}}, {}},
-        std::move(spec), StatementOp::CursorFetch);
+    emit_command(std::move(command), std::move(spec), StatementOp::CursorFetch);
     return true;
   }
 

@@ -4550,6 +4550,8 @@ int ObSPIService::get_result(ObPLExecCtx *ctx,
               // statement warning buffer after SELECT ... INTO.
               ObWarningBufferIgnoreScope ignore_into_assignment_warnings;
               if (evaluated_outputs != nullptr) {
+                // Keep reply payloads alive only until the Rust frame consumes this request.
+                ObWrapperAllocator output_allocator(evaluated_outputs->get_block_allocator());
                 ObSEArray<ObObj, 4> source_values;
                 ObSEArray<ObObj, 4> converted_values;
                 CK (actual_column_count == type_count && current_row.get_count() >= type_count);
@@ -4561,7 +4563,7 @@ int ObSPIService::get_result(ObPLExecCtx *ctx,
                 for (int64_t i = 0; OB_SUCC(ret) && i < converted_values.count(); ++i) {
                   const ObObj &value = converted_values.at(i);
                   ObObjParam param;
-                  OZ (ob_write_obj(*ctx->get_top_expr_allocator(), value, param));
+                  OZ (ob_write_obj(output_allocator, value, param));
                   OX (param.set_param_meta(column_types[i].get_meta_type()));
                   OX (param.set_accuracy(column_types[i].get_accuracy()));
                   OZ (evaluated_outputs->push_back(param));
