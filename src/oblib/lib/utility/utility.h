@@ -1084,13 +1084,50 @@ inline void set_member_allocator(T &dest, common::ObIAllocator *alloc)
 }
 
 template <typename T>
+struct __has_prepare_construct_assign__
+{
+  template <typename U>
+  static auto check(int) -> decltype(
+      std::declval<U &>().prepare_construct_assign(std::declval<const U &>()),
+      std::true_type());
+  template <typename>
+  static std::false_type check(...);
+  static bool const value = decltype(check<T>(0))::value;
+};
+
+template <typename T>
+inline void prepare_construct_assign_wrap(T &dest, const T &src, TrueType)
+{
+  dest.prepare_construct_assign(src);
+}
+
+template <typename T>
+inline void prepare_construct_assign_wrap(T &dest, const T &src, FalseType)
+{
+  UNUSED(dest);
+  UNUSED(src);
+}
+
+// Optional hook used only by construct_assign: copy allocator / construction
+// state from src without performing a deep element copy.
+template <typename T>
+inline void prepare_construct_assign(T &dest, const T &src)
+{
+  prepare_construct_assign_wrap(
+      dest, src, BoolType<__has_prepare_construct_assign__<T>::value>());
+}
+
+template <typename T>
 inline int construct_assign_wrap(T &dest, const T &src, TrueType /*has_assign*/)
 {
   int ret = OB_SUCCESS;
   // Always default-construct then assign(). Do not copy-construct here:
   // DISALLOW_COPY_AND_ASSIGN often leaves a declared-but-undefined copy ctor,
   // and is_copy_constructible can still be true for those types.
+  // prepare_construct_assign() restores allocator / block-size state that the
+  // default ctor does not copy from src.
   new(&dest) T();
+  prepare_construct_assign(dest, src);
   if (OB_FAIL(dest.assign(src))) {
     dest.~T();
   }
@@ -1115,7 +1152,8 @@ inline int copy_assign(T &dest, const T &src)
 }
 
 // This function is used for copy construction
-// -If T has assign(), call new(&dest) T() then dest.assign(src);
+// -If T has assign(), call new(&dest) T(), optionally prepare_construct_assign()
+//   for allocator/state, then dest.assign(src);
 // -Otherwise, call new(&dest) T(src) and return OB_SUCCESS.
 template <typename T>
 inline int construct_assign(T &dest, const T &src)

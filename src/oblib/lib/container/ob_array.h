@@ -311,6 +311,13 @@ public:
   ObSEArrayImpl &operator=(const ObSEArrayImpl &other);
   int assign(const ObIArray<T> &other);
   int assign(const ObSEArrayImpl &other);
+  // Used by construct_assign only: adopt source allocator/block size before
+  // a single fallible deep copy via assign().
+  void prepare_construct_assign(const ObSEArrayImpl &other)
+  {
+    block_allocator_ = other.block_allocator_;
+    block_size_ = other.block_size_;
+  }
 
   int push_back(const T &obj);
   int push_back(const ObIArray<T> &other);
