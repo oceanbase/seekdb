@@ -41,15 +41,11 @@ public:
   obcall::ObAlterTableArg& get_alter_table_arg(){ return alter_table_arg_; }
   //check duplicate alter of same column in one clause
   bool is_column_modified(const common::ObString &column_name);
-  bool is_comment_table() const { return is_comment_table_; }
-  void set_is_comment_table(const bool flag) { is_comment_table_ = flag; }
 
   uint64_t get_alter_table_action_count() { return alter_table_action_count_; }
   void inc_alter_table_action_count() { ++alter_table_action_count_; }
 
 
-  bool is_alter_system() const { return is_alter_system_; }
-  void set_is_alter_system(const bool flag) { is_alter_system_ = flag; }
 
 
   int set_origin_database_name(const common::ObString &origin_db_name);
@@ -103,8 +99,6 @@ public:
   void set_lock_priority();
 private:
   obcall::ObAlterTableArg alter_table_arg_;
-  bool is_comment_table_;
-  bool is_alter_system_;
   common::ObSArray<obcall::ObCreateIndexArg*> index_arg_list_;
   common::ObIAllocator *fts_arg_allocator_;
   uint64_t alter_table_action_count_;

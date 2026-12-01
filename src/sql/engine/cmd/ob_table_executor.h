@@ -114,18 +114,6 @@ public:
   virtual ~ObAlterTableExecutor();
   int execute(ObExecContext &ctx, ObAlterTableStmt &stmt);
 private:
-  static const int64_t TIME_INTERVAL_PER_PART_US = 50 * 1000; // 50ms
-  static const int64_t MAX_WAIT_CHECK_SCHEMA_VERSION_INTERVAL_US = 120LL * 1000000LL; // 120s
-  static const int64_t MIN_WAIT_CHECK_SCHEMA_VERSION_INTERVAL_US = 20LL * 1000000LL; // 20s
-  static const int64_t WAIT_US = 500 * 1000; // 500ms
-  static const int64_t GET_ASSOCIATED_SNAPSHOT_TIMEOUT = 9000000LL; // 9s
-  int check_constraint_validity(ObExecContext &ctx,
-      obcall::ObAlterTableArg &alter_table_arg,
-      common::ObIAllocator &allocator,
-      obcall::ObAlterTableRes &res,
-      ObString first_stmt,
-      const bool need_modify_notnull_validate);
-
   friend struct command::AlterTableExecutionAdapter;
 
   int check_alter_partition(

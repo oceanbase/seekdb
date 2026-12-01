@@ -24,6 +24,11 @@ namespace oceanbase
 {
 namespace sql
 {
+namespace command
+{
+struct AlterTableCompileAdapter;
+}
+
 typedef common::hash::ObPlacementHashSet<share::schema::ObColumnNameHashWrapper, common::OB_MAX_COLUMN_NUMBER> ObColumnNameSet;
 /*
 #define ADD_COLUMN_NOT_NULL       (1UL << 0)
@@ -43,15 +48,6 @@ public:
   explicit ObAlterTableResolver(ObResolverParams &params);
   virtual ~ObAlterTableResolver();
   virtual int resolve(const peg::Node &parse_tree);
-  int resolve_action_list(rust::Slice<const peg::Node> actions);
-  int resolve_column_options(const peg::Node &node,
-                             bool &is_modify_column_visibility,
-                             bool &is_drop_column,
-                             ObColumnNameSet &add_column_names_set,
-                             ObReducedVisibleColSet &reduced_visible_col_set,
-                             ObReducedVisibleColSet &drop_column_names_set,
-                             bool &has_add_column,
-                             bool &has_drop_column);
   int resolve_index_options(rust::Slice<const peg::Node> actions, const peg::Node &node,
                             bool &is_add_index);
   int resolve_partition_options(const peg::Node &node);
@@ -80,6 +76,12 @@ public:
   int resolve_column_index(const common::ObString &column_name);
 
 private:
+  friend struct command::AlterTableCompileAdapter;
+  int resolve_column_options(const peg::Node &node,
+                             bool &is_modify_column_visibility,
+                             ObColumnNameSet &add_column_names_set,
+                             ObReducedVisibleColSet &reduced_visible_col_set);
+
   int check_dup_foreign_keys_exist(
       share::schema::ObSchemaGetterGuard *schema_guard,
       const obcall::ObCreateForeignKeyArg &foreign_key_arg);

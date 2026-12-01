@@ -84,9 +84,10 @@ use crate::routine_mutation::{
 };
 use crate::storage_admin::{self, StorageOutcome, StorageService, Tracepoint};
 use crate::table_alteration::{
-    AddedIndex, AlterTableService, AlterationError, ConstraintFact, ConstraintKind,
+    AddedIndex, AlterAction, AlterBindError, AlterClause, AlterDefinitionCompiler,
+    AlterTableService, AlterationError, ConstraintChanges, ConstraintFact, ConstraintKind,
     ConstraintValidation, ForeignKeyFact, IndexAction, PreparedAlteration, SubmittedAlteration,
-    TableAlteration,
+    TableAlteration, VisibleColumns,
 };
 use crate::table_comparison::{
     self, Column, ComparisonCatalog, ComparisonFacts, MergeError, MergeSession, TableComparison,
@@ -567,6 +568,53 @@ mod ffi {
         code: i32,
         name: TableNameFact,
         protected_database: bool,
+    }
+
+    enum AlterDefinitionStatus {
+        Bound,
+        NotAlterTable,
+        CompilerError,
+        UnknownClause,
+        ColumnsAndPartitions,
+        InvisibleColumnsOnly,
+        ForeignKeyWithOtherActions,
+        CheckWithOtherActions,
+        RenameToMockParentWithOtherActions,
+    }
+
+    enum AlterClauseKind {
+        RenameTable,
+        TableOptions,
+        ConvertCharset,
+        Column,
+        Index,
+        Partition,
+        Check,
+        CheckState,
+        ForeignKey,
+        DropConstraint,
+    }
+
+    struct AlterCompilerAction {
+        code: i32,
+        defer_index: bool,
+    }
+
+    struct AlterVisibility {
+        code: i32,
+        visible: bool,
+        invisible: bool,
+        hidden_generated: bool,
+    }
+
+    struct AlterConstraintChanges {
+        foreign_keys: bool,
+        checks_added_or_modified: bool,
+    }
+
+    struct AlterOptionsFact {
+        code: i32,
+        mock_parent: bool,
     }
 
     enum TableCreationStatus {
@@ -1653,6 +1701,39 @@ mod ffi {
             account: &Node,
         ) -> UserIdentityFact;
         fn check_account_password(ctx: Pin<&mut ObResolverParams>, password: &[u8]) -> i32;
+        type AlterTableCompileAdapter;
+        fn resolve_alteration_target(
+            ctx: Pin<&mut AlterTableCompileAdapter>,
+            name: TableNameInput<'_>,
+        ) -> TableMutationName;
+        fn begin_alteration_actions(ctx: Pin<&mut AlterTableCompileAdapter>) -> i32;
+        fn compile_alteration_action(
+            ctx: Pin<&mut AlterTableCompileAdapter>,
+            kind: AlterClauseKind,
+            action: &Node,
+            actions: &[Node],
+        ) -> AlterCompilerAction;
+        fn check_alteration_skip_indexes(ctx: Pin<&mut AlterTableCompileAdapter>) -> i32;
+        fn compile_alteration_drop_column(
+            ctx: Pin<&mut AlterTableCompileAdapter>,
+            action: &Node,
+        ) -> i32;
+        fn compile_alteration_add_index(
+            ctx: Pin<&mut AlterTableCompileAdapter>,
+            action: &Node,
+        ) -> i32;
+        fn alteration_column_visibility(ctx: Pin<&mut AlterTableCompileAdapter>)
+            -> AlterVisibility;
+        fn alteration_constraint_changes(ctx: &AlterTableCompileAdapter) -> AlterConstraintChanges;
+        fn check_alteration_columns(ctx: Pin<&mut AlterTableCompileAdapter>) -> i32;
+        fn use_alteration_inplace_algorithm(ctx: Pin<&mut AlterTableCompileAdapter>);
+        fn finalize_alteration_options(ctx: Pin<&mut AlterTableCompileAdapter>)
+            -> AlterOptionsFact;
+        fn pin_alteration_dependencies(ctx: Pin<&mut AlterTableCompileAdapter>) -> i32;
+        fn compile_alteration_hints(ctx: Pin<&mut AlterTableCompileAdapter>, hints: &[Node])
+            -> i32;
+        fn finish_alteration_definition(ctx: Pin<&mut AlterTableCompileAdapter>) -> i32;
+
         type AlterTableExecutionAdapter;
         fn prepare_alter_table(ctx: Pin<&mut AlterTableExecutionAdapter>)
             -> PreparedAlterationFact;
@@ -2180,8 +2261,14 @@ mod ffi {
         ) -> TaskWaitResult;
 
         type TableAlterationBinding;
-        fn bind_table_alteration(statement: &Node) -> Box<TableAlterationBinding>;
-        fn alteration_is_bound(self: &TableAlterationBinding) -> bool;
+        fn bind_table_alteration(
+            statement: &Node,
+            compiler: Pin<&mut AlterTableCompileAdapter>,
+        ) -> Box<TableAlterationBinding>;
+        fn alteration_status(self: &TableAlterationBinding) -> AlterDefinitionStatus;
+        fn alteration_compiler_code(self: &TableAlterationBinding) -> i32;
+        fn alteration_database(self: &TableAlterationBinding) -> &[u8];
+        fn alteration_table(self: &TableAlterationBinding) -> &[u8];
         fn execute_table_alteration(
             self: &TableAlterationBinding,
             ctx: Pin<&mut AlterTableExecutionAdapter>,
@@ -5380,19 +5467,157 @@ impl AlterTableService for AlterTableServiceWire<'_> {
     }
 }
 
-struct TableAlterationBinding(Option<TableAlteration>);
+struct AlterDefinitionWire<'a>(Pin<&'a mut ffi::AlterTableCompileAdapter>);
 
-fn bind_table_alteration(statement: &Node) -> Box<TableAlterationBinding> {
-    Box::new(TableAlterationBinding(TableAlteration::bind(statement)))
+impl AlterDefinitionCompiler for AlterDefinitionWire<'_> {
+    type Error = i32;
+
+    fn target(&mut self, name: TableNameSyntax<'_>) -> Result<TableName, i32> {
+        let fact = ffi::resolve_alteration_target(self.0.as_mut(), table_name_input(&name));
+        service_result(fact.code)?;
+        Ok(table_name_fact(fact.name))
+    }
+
+    fn begin_actions(&mut self) -> Result<(), i32> {
+        service_result(ffi::begin_alteration_actions(self.0.as_mut()))
+    }
+
+    fn compile_action(
+        &mut self,
+        clause: AlterClause,
+        node: &Node,
+        actions: &[Node],
+    ) -> Result<AlterAction, i32> {
+        use ffi::AlterClauseKind as Wire;
+        let kind = match clause {
+            AlterClause::RenameTable => Wire::RenameTable,
+            AlterClause::TableOptions => Wire::TableOptions,
+            AlterClause::ConvertCharset => Wire::ConvertCharset,
+            AlterClause::Column => Wire::Column,
+            AlterClause::Index => Wire::Index,
+            AlterClause::Partition => Wire::Partition,
+            AlterClause::Check => Wire::Check,
+            AlterClause::CheckState => Wire::CheckState,
+            AlterClause::ForeignKey => Wire::ForeignKey,
+            AlterClause::DropConstraint => Wire::DropConstraint,
+        };
+        let action = ffi::compile_alteration_action(self.0.as_mut(), kind, node, actions);
+        service_result(action.code)?;
+        Ok(AlterAction {
+            defer_index: action.defer_index,
+        })
+    }
+
+    fn check_skip_indexes(&mut self) -> Result<(), i32> {
+        service_result(ffi::check_alteration_skip_indexes(self.0.as_mut()))
+    }
+
+    fn drop_column(&mut self, action: &Node) -> Result<(), i32> {
+        service_result(ffi::compile_alteration_drop_column(self.0.as_mut(), action))
+    }
+
+    fn add_index(&mut self, action: &Node) -> Result<(), i32> {
+        service_result(ffi::compile_alteration_add_index(self.0.as_mut(), action))
+    }
+
+    fn column_visibility(&mut self) -> Result<VisibleColumns, i32> {
+        let fact = ffi::alteration_column_visibility(self.0.as_mut());
+        service_result(fact.code)?;
+        Ok(VisibleColumns {
+            visible: fact.visible,
+            invisible: fact.invisible,
+            hidden_generated: fact.hidden_generated,
+        })
+    }
+
+    fn constraint_changes(&self) -> ConstraintChanges {
+        let fact = ffi::alteration_constraint_changes(&self.0);
+        ConstraintChanges {
+            foreign_keys: fact.foreign_keys,
+            checks_added_or_modified: fact.checks_added_or_modified,
+        }
+    }
+
+    fn check_columns(&mut self) -> Result<(), i32> {
+        service_result(ffi::check_alteration_columns(self.0.as_mut()))
+    }
+
+    fn use_inplace_algorithm(&mut self) {
+        ffi::use_alteration_inplace_algorithm(self.0.as_mut());
+    }
+
+    fn finalize_table_options(&mut self) -> Result<bool, i32> {
+        let fact = ffi::finalize_alteration_options(self.0.as_mut());
+        service_result(fact.code)?;
+        Ok(fact.mock_parent)
+    }
+
+    fn pin_schema_dependencies(&mut self) -> Result<(), i32> {
+        service_result(ffi::pin_alteration_dependencies(self.0.as_mut()))
+    }
+
+    fn compile_hints(&mut self, hints: &[Node]) -> Result<(), i32> {
+        service_result(ffi::compile_alteration_hints(self.0.as_mut(), hints))
+    }
+
+    fn finish_definition(&mut self) -> Result<(), i32> {
+        service_result(ffi::finish_alteration_definition(self.0.as_mut()))
+    }
+}
+
+struct TableAlterationBinding(Result<Option<TableAlteration>, AlterBindError<i32>>);
+
+fn bind_table_alteration(
+    statement: &Node,
+    compiler: Pin<&mut ffi::AlterTableCompileAdapter>,
+) -> Box<TableAlterationBinding> {
+    Box::new(TableAlterationBinding(TableAlteration::bind(
+        statement,
+        &mut AlterDefinitionWire(compiler),
+    )))
 }
 
 impl TableAlterationBinding {
-    fn alteration_is_bound(&self) -> bool {
-        self.0.is_some()
+    fn alteration_status(&self) -> ffi::AlterDefinitionStatus {
+        use ffi::AlterDefinitionStatus as Status;
+        match &self.0 {
+            Ok(Some(_)) => Status::Bound,
+            Ok(None) => Status::NotAlterTable,
+            Err(AlterBindError::Compiler(_)) => Status::CompilerError,
+            Err(AlterBindError::UnknownClause) => Status::UnknownClause,
+            Err(AlterBindError::ColumnsAndPartitions) => Status::ColumnsAndPartitions,
+            Err(AlterBindError::InvisibleColumnsOnly) => Status::InvisibleColumnsOnly,
+            Err(AlterBindError::ForeignKeyWithOtherActions) => Status::ForeignKeyWithOtherActions,
+            Err(AlterBindError::CheckWithOtherActions) => Status::CheckWithOtherActions,
+            Err(AlterBindError::RenameToMockParentWithOtherActions) => {
+                Status::RenameToMockParentWithOtherActions
+            }
+        }
+    }
+
+    fn alteration_compiler_code(&self) -> i32 {
+        match self.0 {
+            Err(AlterBindError::Compiler(code)) => code,
+            _ => ERR_UNEXPECTED,
+        }
+    }
+
+    fn alteration_database(&self) -> &[u8] {
+        match &self.0 {
+            Ok(Some(command)) => &command.name.database,
+            _ => &[],
+        }
+    }
+
+    fn alteration_table(&self) -> &[u8] {
+        match &self.0 {
+            Ok(Some(command)) => &command.name.table,
+            _ => &[],
+        }
     }
 
     fn execute_table_alteration(&self, ctx: Pin<&mut ffi::AlterTableExecutionAdapter>) -> i32 {
-        let Some(command) = &self.0 else {
+        let Ok(Some(command)) = &self.0 else {
             return ERR_UNEXPECTED;
         };
         match command.execute(&mut AlterTableServiceWire(ctx)) {

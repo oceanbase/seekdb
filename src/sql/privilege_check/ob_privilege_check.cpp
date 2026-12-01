@@ -21,7 +21,7 @@
 
 #include "sql/resolver/ddl/create_table_command.h"
 #include "sql/resolver/ddl/ob_create_table_stmt.h"
-#include "sql/resolver/ddl/ob_alter_table_stmt.h"
+#include "sql/resolver/ddl/alter_table_command.h"
 #include "sql/resolver/cmd/ob_variable_set_stmt.h" // ObVariableSetStmt
 #include "sql/resolver/ddl/outline_command.h"
 #include "sql/resolver/ddl/table_mutation_command.h"
@@ -398,11 +398,14 @@ int get_alter_table_stmt_need_privs(
     ret = OB_INVALID_ARGUMENT;
   } else {
     ObNeedPriv need_priv;
-    const ObAlterTableStmt *stmt = static_cast<const ObAlterTableStmt*>(basic_stmt);
+    const auto *stmt = static_cast<const AlterTableCommandStmt *>(basic_stmt);
+    const auto *request = stmt->alteration_request();
     const ObSArray<obcall::ObCreateForeignKeyArg> &foreign_keys = stmt->get_read_only_foreign_key_arg_list();
-    if (stmt->has_rename_action()) {
-      need_priv.db_ = stmt->get_org_database_name();
-      need_priv.table_ = stmt->get_org_table_name();
+    if (OB_ISNULL(request)) {
+      ret = OB_ERR_UNEXPECTED;
+    } else if (stmt->has_rename_action()) {
+      need_priv.db_ = syntax_text(request->alteration_database());
+      need_priv.table_ = syntax_text(request->alteration_table());
       need_priv.priv_set_ = OB_PRIV_ALTER | OB_PRIV_DROP;
       need_priv.priv_level_ = OB_PRIV_TABLE_LEVEL;
       ADD_NEED_PRIV(need_priv);
@@ -412,8 +415,8 @@ int get_alter_table_stmt_need_privs(
       need_priv.priv_level_ = OB_PRIV_TABLE_LEVEL;
       ADD_NEED_PRIV(need_priv);
     } else {
-      need_priv.db_ = stmt->get_org_database_name();
-      need_priv.table_ = stmt->get_org_table_name();
+      need_priv.db_ = syntax_text(request->alteration_database());
+      need_priv.table_ = syntax_text(request->alteration_table());
       need_priv.priv_set_ = OB_PRIV_ALTER;
       need_priv.priv_level_ = OB_PRIV_TABLE_LEVEL;
       ADD_NEED_PRIV(need_priv);

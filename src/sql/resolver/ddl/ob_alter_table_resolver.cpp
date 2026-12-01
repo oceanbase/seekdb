@@ -53,158 +53,435 @@ ObAlterTableResolver::~ObAlterTableResolver()
 }
 
 
+namespace command
+{
+struct AlterTableCompileAdapter
+{
+  ObAlterTableResolver &resolver;
+  AlterTableCommandStmt &statement;
+  ObColumnNameSet added_columns;
+  ObReducedVisibleColSet reduced_visibility;
+  ObReducedVisibleColSet dropped_columns;
+
+  AlterTableCompileAdapter(ObAlterTableResolver &resolver, AlterTableCommandStmt &statement)
+    : resolver(resolver), statement(statement)
+  {}
+
+  TableMutationName target(TableNameInput syntax)
+  {
+    int ret = OB_SUCCESS;
+    TableMutationName result{};
+    ObString database;
+    ObString table;
+    bool explicit_database = false;
+    auto &session = *resolver.session_info_;
+    OZ(statement.set_tz_info_wrap(session.get_tz_info_wrap()));
+    OZ(statement.fill_session_vars(session));
+    if (OB_SUCC(ret)) {
+      statement.set_lock_priority();
+      statement.set_lock_session_info(session.get_server_sid(), session.get_sess_create_time());
+    }
+    OZ(resolver.resolve_table_name(syntax_text(syntax.table), syntax.has_database,
+        syntax_text(syntax.database), table, database, explicit_database));
+    OZ(resolver.set_database_name(database));
+    OZ(statement.set_origin_table_name(table));
+    OZ(resolver.set_table_name(table));
+    OZ(statement.set_origin_database_name(database));
+    if (OB_SUCC(ret) && OB_FAIL(resolver.schema_checker_->get_table_schema(
+        database, table, false, resolver.table_schema_))) {
+      if (OB_TABLE_NOT_EXIST == ret) {
+        ObCStringHelper helper;
+        LOG_USER_ERROR(OB_TABLE_NOT_EXIST, helper.convert(database), helper.convert(table));
+      }
+    }
+    if (OB_SUCC(ret) && OB_ISNULL(resolver.table_schema_)) {
+      ret = OB_ERR_UNEXPECTED;
+    }
+    if (OB_SUCC(ret)) {
+      const auto &current = *resolver.table_schema_;
+      statement.set_table_id(current.get_table_id());
+      auto &changed = statement.get_alter_table_arg().alter_table_schema_;
+      changed.set_charset_type(current.get_charset_type());
+      changed.set_collation_type(current.get_collation_type());
+      for (const auto byte : sql_bytes(table)) {
+        result.name.table.push_back(byte);
+      }
+      for (const auto byte : sql_bytes(database)) {
+        result.name.database.push_back(byte);
+      }
+    }
+    result.code = ret;
+    return result;
+  }
+
+  int begin_actions()
+  {
+    int ret = OB_SUCCESS;
+    ObSEArray<ObAuxTableMetaInfo, 16> indexes;
+    OZ(resolver.table_schema_->get_simple_index_infos(indexes));
+    for (int64_t i = 0; OB_SUCC(ret) && i < indexes.count(); ++i) {
+      const ObTableSchema *index = nullptr;
+      ObString name;
+      if (OB_FAIL(resolver.schema_checker_->get_table_schema(indexes.at(i).table_id_, index))) {
+      } else if (OB_ISNULL(index)) {
+        ret = OB_ERR_UNEXPECTED;
+      } else if (index->is_built_in_fts_index()) {
+      } else if (OB_FAIL(index->get_index_name(name))) {
+      } else {
+        ret = resolver.current_index_name_set_.set_refactored(ObIndexNameHashWrapper(name));
+      }
+    }
+    return ret;
+  }
+
+  AlterCompilerAction compile(AlterClauseKind clause, const peg::Node &node, rust::Slice<const peg::Node> actions)
+  {
+    AlterCompilerAction result{};
+    statement.inc_alter_table_action_count();
+    switch (clause) {
+      case AlterClauseKind::RenameTable:
+        statement.set_alter_table_option();
+        result.code = resolver.resolve_table_option(node, false);
+        break;
+      case AlterClauseKind::TableOptions:
+        statement.set_alter_table_option();
+        result.code = resolver.resolve_alter_table_option_list(node);
+        break;
+      case AlterClauseKind::ConvertCharset:
+        statement.set_convert_to_character();
+        result.code = resolver.resolve_convert_to_character(node);
+        break;
+      case AlterClauseKind::Column: {
+        statement.set_alter_table_column();
+        bool visibility_changed = false;
+        result.code = resolver.resolve_column_options(node, visibility_changed, added_columns, reduced_visibility);
+        break;
+      }
+      case AlterClauseKind::Index:
+        statement.set_alter_table_index();
+        result.code = resolver.resolve_index_options(actions, node, result.defer_index);
+        break;
+      case AlterClauseKind::Partition:
+        statement.set_alter_table_partition();
+        result.code = resolver.resolve_partition_options(node);
+        break;
+      case AlterClauseKind::Check:
+        result.code = resolver.resolve_constraint_options(node, actions.size() > 1);
+        break;
+      case AlterClauseKind::CheckState:
+        statement.set_alter_table_index();
+        result.code = resolver.resolve_constraint_state(node);
+        break;
+      case AlterClauseKind::ForeignKey:
+        statement.set_alter_table_index();
+        result.code = resolver.resolve_foreign_key_options(node);
+        break;
+      case AlterClauseKind::DropConstraint:
+        result.code = drop_constraint(node, actions.size() > 1);
+        break;
+      default:
+        result.code = OB_ERR_UNEXPECTED;
+        break;
+    }
+    return result;
+  }
+
+  int drop_constraint(const peg::Node &node, bool compound)
+  {
+    int ret = OB_SUCCESS;
+    const ObString name = syntax_text(peg::alter_constraint_name(node).text());
+    const auto &table = *resolver.table_schema_;
+    auto *guard = resolver.schema_checker_->get_schema_guard();
+    uint64_t identifier = OB_INVALID_ID;
+    bool check = false;
+    if (name.empty()) {
+      ret = OB_ERR_UNEXPECTED;
+    } else if (!table.is_mysql_tmp_table()) {
+      OZ(guard->get_constraint_id(table.get_database_id(), name, identifier));
+      check = OB_SUCC(ret) && identifier != OB_INVALID_ID;
+    } else {
+      for (auto iter = table.constraint_begin(); !check && iter != table.constraint_end(); ++iter) {
+        check = name.case_compare((*iter)->get_constraint_name_str()) == 0;
+      }
+    }
+    OZ(guard->get_foreign_key_id(table.get_database_id(), name, identifier));
+    if (OB_SUCC(ret)) {
+      const bool foreign_key = identifier != OB_INVALID_ID;
+      if (check && foreign_key) {
+        const ObString drop("drop");
+        ret = OB_ERR_MULTIPLE_CONSTRAINTS_WITH_SAME_NAME;
+        LOG_USER_ERROR(OB_ERR_MULTIPLE_CONSTRAINTS_WITH_SAME_NAME, name.length(), name.ptr(), drop.length(), drop.ptr());
+      } else if (check) {
+        ret = resolver.resolve_constraint_options(node, compound);
+      } else if (foreign_key) {
+        statement.set_alter_table_index();
+        ret = resolver.resolve_foreign_key_options(node);
+      } else {
+        ret = OB_ERR_NONEXISTENT_CONSTRAINT;
+        LOG_USER_ERROR(OB_ERR_NONEXISTENT_CONSTRAINT, name.length(), name.ptr());
+      }
+    }
+    return ret;
+  }
+
+  AlterVisibility visibility()
+  {
+    int ret = OB_SUCCESS;
+    AlterVisibility fact{};
+    const ObColumnSchemaV2 *column = nullptr;
+    ObColumnIterByPrevNextID iter(*resolver.table_schema_);
+    while (OB_SUCC(ret) && OB_SUCC(iter.next(column)) && !fact.visible) {
+      if (OB_ISNULL(column)) {
+        ret = OB_ERR_UNEXPECTED;
+      } else if (column->is_shadow_column()) {
+      } else if (column->is_invisible_column()) {
+        fact.invisible |= OB_HASH_NOT_EXIST == reduced_visibility.exist_refactored(
+            ObColumnNameHashWrapper(column->get_column_name_str()));
+      } else if (column->is_hidden()) {
+        fact.hidden_generated |= column->is_virtual_generated_column();
+      } else {
+        fact.visible = OB_HASH_NOT_EXIST == reduced_visibility.exist_refactored(
+            ObColumnNameHashWrapper(column->get_column_name_str()));
+      }
+    }
+    if (ret == OB_ITER_END) {
+      ret = OB_SUCCESS;
+    }
+    if (OB_SUCC(ret) && !fact.visible) {
+      const auto &schema = statement.get_alter_table_arg().alter_table_schema_;
+      bool added_visible = false;
+      bool added_invisible = false;
+      for (auto current = schema.column_begin();
+           OB_SUCC(ret) && current != schema.column_end() && (!added_visible || !added_invisible);
+           ++current) {
+        const auto *changed = static_cast<const AlterColumnSchema *>(*current);
+        if (OB_ISNULL(changed)) {
+          ret = OB_ERR_UNEXPECTED;
+        } else if (changed->alter_type_ == OB_DDL_ADD_COLUMN || changed->alter_type_ == OB_DDL_MODIFY_COLUMN) {
+          added_invisible |= changed->is_invisible_column();
+          added_visible |= !changed->is_invisible_column();
+        }
+      }
+      fact.invisible |= added_invisible;
+      fact.visible = added_visible;
+    }
+    fact.code = ret;
+    return fact;
+  }
+
+  int check_skip_indexes()
+  {
+    return resolver.check_skip_index(statement.get_alter_table_arg().alter_table_schema_);
+  }
+
+  int drop_column(const peg::Node &action)
+  {
+    return resolver.resolve_drop_column(action, reduced_visibility, dropped_columns);
+  }
+
+  int add_index(const peg::Node &action)
+  {
+    return resolver.resolve_add_index(action);
+  }
+
+  AlterConstraintChanges changes() const
+  {
+    return {statement.get_foreign_key_arg_list().count() != 0, resolver.add_or_modify_check_cst_times_ != 0};
+  }
+
+  int check_columns()
+  {
+    return resolver.check_alter_column_schemas_valid(statement);
+  }
+
+  AlterOptionsFact table_options()
+  {
+    int ret = OB_SUCCESS;
+    AlterOptionsFact fact{};
+    auto &request = statement.get_alter_table_arg();
+    auto &changed = request.alter_table_schema_;
+    OZ(resolver.set_table_options());
+    OZ(resolver.check_semistruct_encoding_type(*resolver.table_schema_, changed));
+    if (OB_SUCC(ret) && resolver.alter_table_bitset_.has_member(obcall::ObAlterTableArg::TABLE_NAME)) {
+      auto *guard = resolver.schema_checker_->get_schema_guard();
+      const ObString &source_db = changed.get_origin_database_name();
+      const ObString &target_db = changed.get_database_name();
+      const ObTableSchema *original = nullptr;
+      const ObMockFKParentTableSchema *mock_parent = nullptr;
+      ObNameCaseMode mode = OB_NAME_CASE_INVALID;
+      uint64_t database_id = OB_INVALID_ID;
+      if (OB_ISNULL(guard)) {
+        ret = OB_ERR_UNEXPECTED;
+      } else if (OB_FAIL(guard->get_table_schema(source_db, changed.get_origin_table_name(), false, original))) {
+      } else if (OB_ISNULL(original)) {
+        ret = OB_ERR_TABLE_EXIST;
+      } else if (OB_FAIL(guard->get_runtime_name_case_mode(mode))) {
+      } else {
+        const bool use_target = !target_db.empty() && !ObCharset::case_mode_equal(mode, target_db, source_db);
+        OZ(guard->get_database_id(use_target ? target_db : source_db, database_id));
+        if (OB_SUCC(ret) && database_id != OB_INVALID_ID) {
+          OZ(resolver.schema_checker_->get_mock_fk_parent_table_with_name(database_id,
+              changed.get_table_name_str(), mock_parent));
+          fact.mock_parent = OB_SUCC(ret) && mock_parent != nullptr;
+        }
+      }
+    }
+    fact.code = ret;
+    return fact;
+  }
+
+  int pin_schema()
+  {
+    int ret = OB_SUCCESS;
+    auto &dependencies = statement.get_alter_table_arg().based_schema_object_infos_;
+    if (resolver.table_schema_ != nullptr) {
+      auto &table = *resolver.table_schema_;
+      OZ(dependencies.push_back(ObBasedSchemaObjectInfo(table.get_table_id(), TABLE_SCHEMA, table.get_schema_version())));
+    }
+    if (resolver.index_schema_ != nullptr) {
+      auto &index = *resolver.index_schema_;
+      OZ(dependencies.push_back(ObBasedSchemaObjectInfo(index.get_table_id(), TABLE_SCHEMA, index.get_schema_version())));
+    }
+    return ret;
+  }
+
+  int hints(rust::Slice<const peg::Node> syntax)
+  {
+    const auto &schema = resolver.index_schema_ == nullptr ? *resolver.table_schema_ : *resolver.index_schema_;
+    return resolver.resolve_hints(syntax, statement, schema);
+  }
+
+  int finish()
+  {
+    int ret = OB_SUCCESS;
+    const ObTableSchema *schema = nullptr;
+    OZ(resolver.deep_copy_string_in_part_expr(&statement));
+    OZ(resolver.get_table_schema_for_check(schema));
+    if (OB_SUCC(ret) && OB_ISNULL(schema)) {
+      ret = OB_ERR_UNEXPECTED;
+    }
+    return ret;
+  }
+};
+
+TableMutationName resolve_alteration_target(AlterTableCompileAdapter &ctx, TableNameInput name) noexcept
+{
+  return ctx.target(name);
+}
+
+int32_t begin_alteration_actions(AlterTableCompileAdapter &ctx) noexcept
+{
+  return ctx.begin_actions();
+}
+
+AlterCompilerAction compile_alteration_action(AlterTableCompileAdapter &ctx, AlterClauseKind kind,
+    const peg::Node &action, rust::Slice<const peg::Node> actions) noexcept
+{
+  return ctx.compile(kind, action, actions);
+}
+
+int32_t check_alteration_skip_indexes(AlterTableCompileAdapter &ctx) noexcept
+{
+  return ctx.check_skip_indexes();
+}
+
+int32_t compile_alteration_drop_column(AlterTableCompileAdapter &ctx, const peg::Node &action) noexcept
+{
+  return ctx.drop_column(action);
+}
+
+int32_t compile_alteration_add_index(AlterTableCompileAdapter &ctx, const peg::Node &action) noexcept
+{
+  return ctx.add_index(action);
+}
+
+AlterVisibility alteration_column_visibility(AlterTableCompileAdapter &ctx) noexcept
+{
+  return ctx.visibility();
+}
+
+AlterConstraintChanges alteration_constraint_changes(const AlterTableCompileAdapter &ctx) noexcept
+{
+  return ctx.changes();
+}
+
+int32_t check_alteration_columns(AlterTableCompileAdapter &ctx) noexcept
+{
+  return ctx.check_columns();
+}
+
+void use_alteration_inplace_algorithm(AlterTableCompileAdapter &ctx) noexcept
+{
+  ctx.statement.get_alter_table_arg().alter_algorithm_ = obcall::ObAlterTableArg::AlterAlgorithm::INPLACE;
+}
+
+AlterOptionsFact finalize_alteration_options(AlterTableCompileAdapter &ctx) noexcept
+{
+  return ctx.table_options();
+}
+
+int32_t pin_alteration_dependencies(AlterTableCompileAdapter &ctx) noexcept
+{
+  return ctx.pin_schema();
+}
+
+int32_t compile_alteration_hints(AlterTableCompileAdapter &ctx, rust::Slice<const peg::Node> hints) noexcept
+{
+  return ctx.hints(hints);
+}
+
+int32_t finish_alteration_definition(AlterTableCompileAdapter &ctx) noexcept
+{
+  return ctx.finish();
+}
+} // namespace command
+
 int ObAlterTableResolver::resolve(const peg::Node &parse_tree)
 {
   int ret = OB_SUCCESS;
+  AlterTableCommandStmt *statement = nullptr;
   if (OB_ISNULL(session_info_)) {
     ret = OB_ERR_UNEXPECTED;
-    SQL_RESV_LOG(WARN, "session_info should not be null", K(ret));
+  } else if (OB_ISNULL(statement = create_stmt<AlterTableCommandStmt>())) {
+    ret = OB_ALLOCATE_MEMORY_FAILED;
   } else {
-    AlterTableCommandStmt *alter_table_stmt = nullptr;
-    if (NULL == (alter_table_stmt = create_stmt<AlterTableCommandStmt>())) {
-      ret = OB_ALLOCATE_MEMORY_FAILED;
-      SQL_RESV_LOG(ERROR, "failed to create alter table stmt", K(ret));
-    } else if (OB_FAIL(alter_table_stmt->set_tz_info_wrap(session_info_->get_tz_info_wrap()))) {
-    } else if (OB_FAIL(alter_table_stmt->fill_session_vars(*session_info_))) {
-    } else {
-      alter_table_stmt->set_lock_priority();
-      alter_table_stmt->set_lock_session_info(session_info_->get_server_sid(),
-                                              session_info_->get_sess_create_time());
-      stmt_ = alter_table_stmt;
-    }
-    //resolve table
-    if (OB_SUCC(ret)) {
-      //alter table database_name.table_name ...
-      ObString database_name;
-      ObString table_name;
-      if (OB_FAIL(resolve_table_relation_node(&peg::alter_table_relation(parse_tree),
-                                                     table_name,
-                                                     database_name,
-                                                     false))) {
-      } else if (OB_FAIL(set_database_name(database_name))) {
-      } else {
-        
-        if (OB_FAIL(alter_table_stmt->set_origin_table_name(table_name))) {
-        } else if (OB_FAIL(set_table_name(table_name))) {
-        } else if (OB_FAIL(alter_table_stmt->set_origin_database_name(database_name))) {
-        } else if (OB_FAIL(schema_checker_->get_table_schema(
-                      database_name,
-                      table_name,
-                      false/*not index table*/,
-                      table_schema_))) {
-          if (OB_TABLE_NOT_EXIST == ret) {
-            ObCStringHelper helper;
-            LOG_USER_ERROR(OB_TABLE_NOT_EXIST, helper.convert(database_name),
-                helper.convert(table_name));
-          }
-        }
-        if (OB_FAIL(ret)) {
-        } else if (OB_ISNULL(table_schema_)) {
+    stmt_ = statement;
+    HEAP_VAR(command::AlterTableCompileAdapter, compiler, *this, *statement) {
+      auto request = command::bind_table_alteration(parse_tree, compiler);
+      using Status = command::AlterDefinitionStatus;
+      switch (request->alteration_status()) {
+        case Status::Bound:
+          statement->set_alteration_request(std::move(request));
+          break;
+        case Status::CompilerError:
+          ret = request->alteration_compiler_code();
+          break;
+        case Status::ColumnsAndPartitions:
+          ret = OB_NOT_SUPPORTED;
+          LOG_USER_ERROR(OB_NOT_SUPPORTED,
+              "specify alter_column_action and alter_partition_action in a single alter table stmt");
+          break;
+        case Status::InvisibleColumnsOnly:
+          ret = OB_ERR_ONLY_HAVE_INVISIBLE_COL_IN_TABLE;
+          break;
+        case Status::ForeignKeyWithOtherActions:
+          ret = OB_NOT_SUPPORTED;
+          LOG_USER_ERROR(OB_NOT_SUPPORTED, "Add/modify foreign key together with other DDLs");
+          break;
+        case Status::CheckWithOtherActions:
+          ret = OB_NOT_SUPPORTED;
+          LOG_USER_ERROR(OB_NOT_SUPPORTED, "Add/modify constraint together with other DDLs");
+          break;
+        case Status::RenameToMockParentWithOtherActions:
+          ret = OB_NOT_SUPPORTED;
+          LOG_USER_ERROR(OB_NOT_SUPPORTED, "Alter table rename to mock fk parent table name with other actions");
+          break;
+        default:
           ret = OB_ERR_UNEXPECTED;
-
-        }
+          break;
       }
-    }
-    if (OB_SUCC(ret)) {
-      
-      alter_table_stmt->set_table_id(table_schema_->get_table_id());
-      alter_table_stmt->get_alter_table_arg().alter_table_schema_.set_charset_type(table_schema_->get_charset_type());
-      alter_table_stmt->get_alter_table_arg().alter_table_schema_.set_collation_type(table_schema_->get_collation_type());
-    }
-    //resolve action list
-    if (OB_SUCCESS == ret){
-      if (OB_FAIL(resolve_action_list(peg::alter_table_actions(parse_tree)))) {
-      } else if (OB_FAIL(set_table_options())) {
-      } else if (OB_FAIL(check_semistruct_encoding_type(*table_schema_, alter_table_stmt->get_alter_table_schema()))) {
-      } else {
-        // deal with alter table rename to mock_fk_parent_table_name
-        if (alter_table_bitset_.has_member(obcall::ObAlterTableArg::TABLE_NAME)) {
-          ObSchemaGetterGuard *schema_guard = schema_checker_->get_schema_guard();
-          const AlterTableSchema &alter_table_schema = alter_table_stmt->get_alter_table_arg().alter_table_schema_;
-          const ObString &new_table_name = alter_table_schema.get_table_name_str();
-          const ObString &origin_table_name = alter_table_schema.get_origin_table_name();
-          const ObString &new_database_name = alter_table_schema.get_database_name();
-          const ObString &origin_database_name = alter_table_schema.get_origin_database_name();
-          const ObTableSchema *orig_table_schema = NULL;
-          const ObMockFKParentTableSchema *mock_parent_table_schema = NULL;
-          if (OB_ISNULL(schema_guard)) {
-            ret = OB_ERR_UNEXPECTED;
-            SQL_RESV_LOG(WARN, "schema_guard is null", K(ret));
-          } else if (OB_FAIL(schema_guard->get_table_schema(
-                             origin_database_name, origin_table_name, false, orig_table_schema))) {
-          } else if (OB_ISNULL(orig_table_schema)) {
-            ret = OB_ERR_TABLE_EXIST;
-          } else {
-            ObString database_name;
-            uint64_t database_id = OB_INVALID_ID;
-            ObNameCaseMode mode = OB_NAME_CASE_INVALID;
-            if (OB_FAIL(schema_guard->get_runtime_name_case_mode(mode))) {
-            } else if (!new_database_name.empty() && !ObCharset::case_mode_equal(mode, new_database_name, origin_database_name)) {
-              database_name = new_database_name;
-            } else {
-              database_name = origin_database_name;
-            }
-            if (OB_FAIL(ret)) {
-            } else if (OB_FAIL(schema_guard->get_database_id(database_name, database_id))) {
-            } else if (OB_INVALID_ID == database_id) {
-              // do nothing
-            } else if (OB_FAIL(schema_checker_->get_mock_fk_parent_table_with_name(database_id,
-                new_table_name, mock_parent_table_schema))) {
-            } else if (OB_NOT_NULL(mock_parent_table_schema)) {
-              if (alter_table_stmt->get_alter_table_action_count() > 1) {
-                ret = OB_NOT_SUPPORTED;
-                LOG_USER_ERROR(OB_NOT_SUPPORTED, "Alter table rename to mock fk parent table name with other actions");
-              }
-            }
-          }
-        }
-      }
-    }
-    if (OB_SUCC(ret)) {
-      // alter table path
-      if (OB_SUCC(ret) && OB_NOT_NULL(table_schema_)) {
-        if (OB_FAIL(alter_table_stmt->get_alter_table_arg().based_schema_object_infos_.
-                    push_back(ObBasedSchemaObjectInfo(
-                              table_schema_->get_table_id(),
-                              TABLE_SCHEMA,
-                              table_schema_->get_schema_version())))) {
-        }
-      }
-      // alter index path
-      if (OB_SUCC(ret) && OB_NOT_NULL(index_schema_)) {
-        if (OB_FAIL(alter_table_stmt->get_alter_table_arg().based_schema_object_infos_.
-                    push_back(ObBasedSchemaObjectInfo(
-                              index_schema_->get_table_id(),
-                              TABLE_SCHEMA,
-                              index_schema_->get_schema_version())))) {
-        }
-      }
-    }
-    
-    if (OB_SUCC(ret)) {
-      if (OB_FAIL(resolve_hints(peg::query_hints(parse_tree),
-          *alter_table_stmt, nullptr == index_schema_ ? *table_schema_ : *index_schema_))) {
-      }
-    }
-    if (OB_SUCC(ret)){
-      if (OB_FAIL(deep_copy_string_in_part_expr(get_alter_table_stmt()))) {
-      }
-    }
-
-    if (OB_SUCC(ret)) {
-      const ObTableSchema *tbl_schema = nullptr;
-      if (OB_FAIL(get_table_schema_for_check(tbl_schema))) {
-      } else if (OB_ISNULL(tbl_schema)) {
-        ret = OB_ERR_UNEXPECTED;
-      }
-    }
-    if (OB_SUCC(ret)) {
-      auto request = command::bind_table_alteration(parse_tree);
-      if (request->alteration_is_bound()) {
-        alter_table_stmt->set_alteration_request(std::move(request));
-      } else {
-        ret = OB_ERR_UNEXPECTED;
-      }
+    } else {
+      ret = compilerret;
     }
   }
   DEBUG_SYNC(HANG_BEFORE_RESOLVER_FINISH);
@@ -315,405 +592,12 @@ int ObAlterTableResolver::check_alter_column_schemas_valid(ObAlterTableStmt &stm
   return ret;
 }
 
-int ObAlterTableResolver::resolve_action_list(rust::Slice<const peg::Node> actions)
-{
-  int ret = OB_SUCCESS;
-  ObAlterTableStmt *alter_table_stmt = get_alter_table_stmt();
-  if (OB_ISNULL(alter_table_stmt)) {
-    ret = OB_ERR_UNEXPECTED;
-    SQL_RESV_LOG(WARN, "alter table stmt should not be null", K(ret));
-  } else if (OB_ISNULL(table_schema_)) {
-    ret = OB_ERR_UNEXPECTED;
-    SQL_RESV_LOG(WARN, "alter table stmt should not be null", K(ret));
-  } else {
-    // Get the existing index name in the table, and initialize current_index_name_set_
-    ObSEArray<ObAuxTableMetaInfo, 16> simple_index_infos;
-    // drop_col_act_position_list is only used in mysql mode
-    // to resolve drop_column_nodes after drop constraint nodes resolved
-    ObArray<int> drop_col_act_position_list;
-    if (OB_FAIL(table_schema_->get_simple_index_infos(simple_index_infos))) {
-    }
-    for (int64_t i = 0; OB_SUCC(ret) && i < simple_index_infos.count(); ++i) {
-      const ObTableSchema *index_table_schema = NULL;
-      ObString index_name;
-      if (OB_FAIL(schema_checker_->get_table_schema( simple_index_infos.at(i).table_id_, index_table_schema))) {
-      } else if (OB_ISNULL(index_table_schema)) {
-        ret = OB_ERR_UNEXPECTED;
-      } else if (index_table_schema->is_built_in_fts_index()) {
-        // skip built-in fts index
-      } else if (OB_FAIL(index_table_schema->get_index_name(index_name))) {
-      } else {
-        ObIndexNameHashWrapper index_key(index_name);
-        if (OB_FAIL(current_index_name_set_.set_refactored(index_key))) {
-        }
-      }
-    }
-    HEAP_VARS_3((ObColumnNameSet, add_column_names_set),
-                (ObReducedVisibleColSet, reduced_visible_col_set),
-                (ObReducedVisibleColSet, drop_column_names_set)) {
-    // Column visibility bookkeeping for alter table.
-    bool is_modify_column_visibility = false;
-    int64_t alter_column_times = 0;
-    int64_t alter_column_visibility_times = 0;
-    bool has_alter_column_option = false;
-    bool has_add_column = false;
-    bool has_drop_column = false;
-    bool has_alter_partition = false;
-    //in mysql mode, resolve add index after resolve column actions
-    ObSEArray<int64_t, 4> add_index_action_idxs;
-    for (int64_t i = 0; OB_SUCC(ret) && i < actions.size(); ++i) {
-      const peg::Node *action_node = &actions[i];
-      if (OB_ISNULL(action_node)) {
-        ret = OB_ERR_UNEXPECTED;
-        SQL_RESV_LOG(WARN, "invalid parse tree!", K(ret));
-      } else if (FALSE_IT(alter_table_stmt->inc_alter_table_action_count())) {
-      } else {
-        switch (action_node->kind()) {
-        //deal with alter table option
-        case peg::NodeKind::TableRename: {
-            alter_table_stmt->set_alter_table_option();
-            OZ(resolve_table_option(*action_node, false));
-            break;
-          }
-        case peg::NodeKind::TableOptions: {
-            alter_table_stmt->set_alter_table_option();
-            if (OB_FAIL(resolve_alter_table_option_list(*action_node))) {
-            }
-            break;
-          }
-        case peg::NodeKind::ConvertTableCharset: {
-          alter_table_stmt->set_convert_to_character();
-          if (OB_FAIL(resolve_convert_to_character(*action_node))) {
-          }
-          break;
-        }
-        //deal with add column, alter column, drop column, change column, modify column
-        case peg::NodeKind::ColumnAdd:
-        case peg::NodeKind::ColumnDrop:
-        case peg::NodeKind::ColumnModify:
-        case peg::NodeKind::ColumnChange:
-        case peg::NodeKind::ColumnRename:
-        case peg::NodeKind::TableForce:
-        case peg::NodeKind::ColumnAlter: {
-            alter_table_stmt->set_alter_table_column();
-            bool temp_is_modify_column_visibility = false;
-            bool is_mysql_drop_column = false;
-            has_alter_column_option = true;
-            bool tmp_has_add_column = false;
-            bool tmp_has_drop_column = false;
-            if (OB_FAIL(resolve_column_options(*action_node, temp_is_modify_column_visibility,
-                                              is_mysql_drop_column, add_column_names_set,
-                                              reduced_visible_col_set, drop_column_names_set,
-                                              tmp_has_add_column, tmp_has_drop_column))) {
-            } else {
-              if (temp_is_modify_column_visibility) {
-                is_modify_column_visibility = temp_is_modify_column_visibility;
-                ++alter_column_visibility_times;
-              }
-              if (is_mysql_drop_column) {
-                if (OB_FAIL(drop_col_act_position_list.push_back(i))) {
-                }
-              }
-              if (!has_add_column) {
-                has_add_column = tmp_has_add_column;
-              }
-              if (!has_drop_column) {
-                has_drop_column = tmp_has_drop_column;
-              }
-              ++alter_column_times;
-            }
-            break;
-          }
-        //deal with add index drop index rename index
-        case peg::NodeKind::IndexAdd:
-        case peg::NodeKind::IndexDrop:
-        case peg::NodeKind::IndexRename:
-        case peg::NodeKind::IndexVisibility:
-        case peg::NodeKind::IndexParallel:
-        case peg::NodeKind::PrimaryKey:
-        case peg::NodeKind::PrimaryKeyDrop: {
-            // mysql corresponds to alter index
-            bool is_add_index = false;
-            alter_table_stmt->set_alter_table_index();
-            if (OB_FAIL(resolve_index_options(actions, *action_node, is_add_index))) {
-            } else if (is_add_index) {
-              if (OB_FAIL(add_index_action_idxs.push_back(i))) {
-              }
-            }
-            break;
-          }
-        case peg::NodeKind::Repartition:
-        case peg::NodeKind::PartitionAdd:
-        case peg::NodeKind::PartitionExchange:
-        case peg::NodeKind::PartitionDrop:
-        case peg::NodeKind::PartitionTruncate:
-        case peg::NodeKind::SubpartitionAdd:
-        case peg::NodeKind::SubpartitionDrop:
-        case peg::NodeKind::SubpartitionTruncate: {
-            has_alter_partition = true;
-            alter_table_stmt->set_alter_table_partition();
-            if (alter_table_stmt->get_alter_table_arg().is_alter_columns_) {
-              ret = OB_NOT_SUPPORTED;
-              LOG_USER_ERROR(
-                OB_NOT_SUPPORTED,
-                "specify alter_column_action and alter_partition_action in a single alter table stmt");
-            } else if (OB_FAIL(resolve_partition_options(*action_node))) {
-            }
-            break;
-          }
-        // Process alter table add check constraint in the MySQL syntax path.
-        case peg::NodeKind::CheckConstraint:
-        case peg::NodeKind::CheckConstraintDrop: {
-            if (OB_FAIL(resolve_constraint_options(*action_node, actions.size() > 1))) {
-            }
-            break;
-          }
-        case peg::NodeKind::AlterCheckConstraint: {
-            alter_table_stmt->set_alter_table_index();
-            OZ(resolve_constraint_state(*action_node));
-            break;
-          }
-        case peg::NodeKind::ForeignKey:
-        case peg::NodeKind::ForeignKeyDrop: {
-            alter_table_stmt->set_alter_table_index();
-            if (OB_FAIL(resolve_foreign_key_options(*action_node))) {
-            }
-            break;
-          }
-        case peg::NodeKind::DropConstraint: {
-            // Drop check constraint or foreign key.
-            ObString constraint_name;
-            uint64_t constraint_id = OB_INVALID_ID;
-            bool is_constraint = false; // indicates other constraints except foreign keys and unique keys
-            bool is_foreign_key = false;
-            ObSchemaGetterGuard *schema_guard = schema_checker_->get_schema_guard();
-
-            const auto &name = peg::alter_constraint_name(*action_node);
-            const auto name_text = name.text();
-            constraint_name.assign_ptr(syntax_text(name_text).ptr(), static_cast<int64_t>(name_text.size()));
-            if (constraint_name.empty()) { ret = OB_ERR_UNEXPECTED; }
-            if (OB_SUCC(ret)) {
-              if (!table_schema_->is_mysql_tmp_table()) {
-                if (OB_FAIL(schema_guard->get_constraint_id(table_schema_->get_database_id(),
-                                                            constraint_name,
-                                                            constraint_id))) {
-                } else {
-                  is_constraint = OB_INVALID_ID != constraint_id;
-                }
-              } else { // tmp table in mysql mode
-                ObTableSchema::const_constraint_iterator iter = table_schema_->constraint_begin();
-                for (; OB_SUCC(ret) && iter != table_schema_->constraint_end(); ++iter) {
-                  if (0 == constraint_name.case_compare((*iter)->get_constraint_name_str())) {
-                    is_constraint = true;
-                    break;
-                  }
-                }
-              }
-              if (OB_SUCC(ret)) { // drop foreign key
-                // When dropping constraint check if the constraint type is foreign key or unique constraint
-                if (OB_FAIL(schema_guard->get_foreign_key_id(table_schema_->get_database_id(),
-                                                             constraint_name,
-                                                             constraint_id))) {
-                } else if (OB_INVALID_ID != constraint_id) {
-                  if (is_constraint) {
-                    ObString action("drop");
-                    ret = OB_ERR_MULTIPLE_CONSTRAINTS_WITH_SAME_NAME;
-                    LOG_USER_ERROR(OB_ERR_MULTIPLE_CONSTRAINTS_WITH_SAME_NAME,
-                                   constraint_name.length(), constraint_name.ptr(),
-                                   action.length(), action.ptr());
-                  }
-                  is_foreign_key = true;
-                }
-              }
-            }
-            if (OB_SUCC(ret)) {
-              if (is_constraint) {
-                if (OB_FAIL(resolve_constraint_options(*action_node, actions.size() > 1))) {
-                }
-              } else if(is_foreign_key) {
-                alter_table_stmt->set_alter_table_index();
-                if (OB_FAIL(resolve_foreign_key_options(*action_node))) {
-                }
-              } else {
-                ret = OB_ERR_NONEXISTENT_CONSTRAINT;
-                LOG_USER_ERROR(OB_ERR_NONEXISTENT_CONSTRAINT, constraint_name.length(), constraint_name.ptr());
-                SQL_RESV_LOG(WARN,
-                    "Cannot drop constraint  - nonexistent constraint",
-                    K(ret),
-                    K(*table_schema_),
-                    K(constraint_name));
-              }
-            }
-            break;
-        }
-        default: {
-            ret = OB_ERR_UNEXPECTED;
-            SQL_RESV_LOG(WARN, "Unknown alter table action %d", K(action_node->kind()), K(ret));
-            /* won't be here */
-            break;
-          }
-        }
-      }
-    }
-    if (OB_FAIL(ret)) {
-    } else if (OB_FAIL(check_skip_index(alter_table_stmt->get_alter_table_arg().alter_table_schema_))) {
-    }
-    //deal with drop column affer drop constraint (mysql mode)
-    if (OB_SUCC(ret) && drop_col_act_position_list.count() > 0) {
-      for (uint64_t i = 0; OB_SUCC(ret) && i < drop_col_act_position_list.count(); ++i) {
-        if (OB_FAIL(resolve_drop_column(actions[drop_col_act_position_list.at(i)], reduced_visible_col_set, drop_column_names_set))) {
-        }
-      }
-    }
-    if (OB_SUCC(ret)) {
-      for (int64_t i = 0; OB_SUCC(ret) && i < add_index_action_idxs.count(); ++i) {
-        const int64_t position = add_index_action_idxs.at(i);
-        if (position < 0 || static_cast<size_t>(position) >= actions.size()) {
-          ret = OB_ERR_UNEXPECTED;
-        } else {
-          OZ(resolve_add_index(actions[position]));
-        }
-      }
-    }
-    if (OB_SUCC(ret)) {
-      bool has_visible_col = false;
-      bool has_invisible_col = false;
-      bool has_hidden_gencol = false;
-      ObColumnIterByPrevNextID iter(*table_schema_);
-      const ObColumnSchemaV2 *column_schema = NULL;
-      while (OB_SUCC(ret) && OB_SUCC(iter.next(column_schema)) && !has_visible_col) {
-        if (OB_ISNULL(column_schema)) {
-          ret = OB_ERR_UNEXPECTED;
-          SQL_RESV_LOG(WARN, "The column is null", K(ret));
-        } else if (column_schema->is_shadow_column()) {
-          // skip shadow column
-          continue;
-        } else if (column_schema->is_invisible_column()) {
-          // skip invisible column
-          if (!has_invisible_col) {
-            // Check if the invisible_col been dropped.
-            ObColumnNameHashWrapper col_key(column_schema->get_column_name_str());
-            if (OB_HASH_NOT_EXIST == reduced_visible_col_set.exist_refactored(col_key)) {
-              has_invisible_col = true;
-              ret = OB_SUCCESS; // change ret from OB_HASH_NOT_EXIST to OB_SUCCESS
-            } else {            // OB_HASH_EXIST
-              ret = OB_SUCCESS; // change ret from OB_HASH_EXIST to OB_SUCCESS
-            }
-          }
-          continue;
-        } else if (column_schema->is_hidden()) {
-          // skip hidden column
-          has_hidden_gencol |= column_schema->is_virtual_generated_column();
-          continue;
-        } else { // is visible column
-          ObColumnNameHashWrapper col_key(column_schema->get_column_name_str());
-          if (OB_HASH_NOT_EXIST == reduced_visible_col_set.exist_refactored(col_key)) {
-            has_visible_col = true;
-            ret = OB_SUCCESS; // change ret from OB_HASH_NOT_EXIST to OB_SUCCESS
-          } else { // OB_HASH_EXIST
-            ret = OB_SUCCESS; // change ret from OB_HASH_EXIST to OB_SUCCESS
-          }
-        }
-      }
-      if (OB_FAIL(ret) && OB_ITER_END != ret) {
-        SQL_RESV_LOG(WARN, "failed to check column visibility", K(ret));
-        if (NULL != column_schema) {
-          SQL_RESV_LOG(WARN, "failed column schema", K(*column_schema),
-                                                      K(column_schema->is_hidden()));
-        }
-      } else {
-        ret = OB_SUCCESS;
-      }
-      if (OB_SUCC(ret) && !has_visible_col) {
-        share::schema::AlterTableSchema &alter_table_schema =
-          alter_table_stmt->get_alter_table_arg().alter_table_schema_;
-        bool has_add_visible_col = false;
-        bool has_add_invisible_col = false;
-
-        for (ObTableSchema::const_column_iterator it = alter_table_schema.column_begin();
-              OB_SUCC(ret) && it < alter_table_schema.column_end()
-              && (!has_add_visible_col || !has_add_invisible_col);
-              it++) {
-          const AlterColumnSchema *alter_column_schema = nullptr;
-          if (OB_ISNULL(alter_column_schema = static_cast<AlterColumnSchema *>(*it))) {
-            ret = OB_ERR_UNEXPECTED;
-          } else {
-            if (alter_column_schema->alter_type_ != OB_DDL_ADD_COLUMN &&
-                alter_column_schema->alter_type_ != OB_DDL_MODIFY_COLUMN) {
-              continue;
-            } else if (alter_column_schema->is_invisible_column()) {
-              has_add_invisible_col = true;
-            } else {
-              has_add_visible_col = true;
-            }
-          }
-        }
-        if (!has_add_visible_col) {
-          has_invisible_col |= has_add_invisible_col;
-          if (has_invisible_col || has_hidden_gencol) {
-            // If there has invisible column after alter, use this error code.
-            ret = OB_ERR_ONLY_HAVE_INVISIBLE_COL_IN_TABLE;
-            SQL_RESV_LOG(WARN, "table must have at least one column that is not invisible",
-                          K(ret));
-          } else {
-            // RootServer will handle the case there is no visible column or invisible column,
-            // it will use OB_CANT_REMOVE_ALL_FIELDS.
-          }
-        }
-      }
-    }
-    if (OB_SUCC(ret)) {
-      if (alter_table_stmt->get_alter_table_action_count() > 1) {
-        if(0 != alter_table_stmt->get_foreign_key_arg_list().count()) {
-          // suppored in mysql
-          ret = OB_NOT_SUPPORTED;
-          LOG_USER_ERROR(OB_NOT_SUPPORTED, "Add/modify foreign key together with other DDLs");
-        }
-      }
-    }
-    LOG_DEBUG("check add/modify cst allowed", K(alter_table_stmt->get_alter_table_action_count()), K(add_or_modify_check_cst_times_),
-              K(add_not_null_constraint_), K(add_column_cnt_));
-    const AlterTableSchema &table_schema = alter_table_stmt->get_alter_table_arg().alter_table_schema_;
-    if (OB_SUCC(ret)) {
-      if (alter_table_stmt->get_alter_table_action_count() > 1) {
-        if (0 != add_or_modify_check_cst_times_) {
-          // suppored in mysql
-          ret = OB_NOT_SUPPORTED;
-          LOG_USER_ERROR(OB_NOT_SUPPORTED, "Add/modify constraint together with other DDLs");
-        }
-      }
-    }
-    if (OB_SUCC(ret) && OB_FAIL(check_alter_column_schemas_valid(*alter_table_stmt))) {
-    }
-
-    if (OB_SUCC(ret)) {
-      ObAlterTableStmt *alter_table_stmt = get_alter_table_stmt();
-      if (OB_ISNULL(alter_table_stmt) || OB_ISNULL(table_schema_)) {
-        ret = OB_ERR_UNEXPECTED;
-      // Keep the alter algorithm correct: after 4352, add/drop column can be
-      // instant, but compound DDL is offline.
-      } else if (has_add_column
-                 && has_drop_column) {
-        alter_table_stmt->get_alter_table_arg().alter_algorithm_ = obcall::ObAlterTableArg::AlterAlgorithm::INPLACE;
-      }
-    }
-    } // end for heap_vars_2.
-  }
-  return ret;
-}
-
 int ObAlterTableResolver::resolve_column_options(const peg::Node &node,
                                                  bool &is_modify_column_visibility,
-                                                 bool &is_mysql_drop_column,
                                                  ObColumnNameSet &add_column_names_set,
-                                                 ObReducedVisibleColSet &reduced_visible_col_set,
-                                                 ObReducedVisibleColSet &drop_column_names_set,
-                                                 bool &has_add_column,
-                                                 bool &has_drop_column)
+                                                 ObReducedVisibleColSet &reduced_visible_col_set)
 {
   int ret = OB_SUCCESS;
-  has_add_column = node.kind() == peg::NodeKind::ColumnAdd;
-  has_drop_column = node.kind() == peg::NodeKind::ColumnDrop;
   if (OB_ISNULL(table_schema_)) {
     ret = OB_ERR_UNEXPECTED;
   } else {
@@ -729,7 +613,7 @@ int ObAlterTableResolver::resolve_column_options(const peg::Node &node,
       case peg::NodeKind::ColumnRename: OZ(resolve_rename_column(node)); break;
       case peg::NodeKind::ColumnModify:
         OZ(resolve_modify_column(node, is_modify_column_visibility, reduced_visible_col_set)); break;
-      case peg::NodeKind::ColumnDrop: is_mysql_drop_column = true; break;
+      case peg::NodeKind::ColumnDrop: break;
       case peg::NodeKind::TableForce:
         if (!check_can_drop_column_instant()) {
           ret = OB_NOT_SUPPORTED;
