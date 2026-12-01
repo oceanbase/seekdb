@@ -89,6 +89,7 @@ struct NativeSqlScalar
 struct NativeSessionAssignment
 {
   int64_t target_expression_;
+  bool is_default_;
   std::optional<NativeSqlScalar> sql_value_;
 };
 

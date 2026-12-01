@@ -490,7 +490,7 @@ int assign_session_variable(ObPLExecCtx &ctx, const NativeSessionAssignment &req
     CK (bindings.count() == 1);
     OX (value = bindings.at(0));
   }
-  OZ (ObSPIService::spi_set_variable_to_expr(&ctx, request.target_expression_, &value, false));
+  OZ (ObSPIService::spi_set_variable_to_expr(&ctx, request.target_expression_, &value, request.is_default_));
   return ret;
 }
 

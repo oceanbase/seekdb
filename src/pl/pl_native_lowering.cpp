@@ -1540,9 +1540,10 @@ private:
         || (target->get_expr_type() != T_OP_GET_USER_VAR && target->get_expr_type() != T_OP_GET_SYS_VAR)) {
       return false;
     }
-    NativeCommand command{NativeSessionAssignment{assignment.get_into_index(index), std::nullopt}, {}};
-    runtime::StatementSpec spec{};
     const auto *source = assignment.get_value_expr(index);
+    NativeCommand command{NativeSessionAssignment{
+        assignment.get_into_index(index), source != nullptr && source->get_expr_type() == T_DEFAULT, std::nullopt}, {}};
+    runtime::StatementSpec spec{};
     if (!bind(source, command, spec)) {
       if (trigger_body_ || assignment.get_into().count() != 1) {
         return false;

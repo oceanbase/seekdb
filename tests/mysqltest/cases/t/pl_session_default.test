@@ -1,0 +1,17 @@
+--disable_query_log
+SET @original_sql_mode=@@sql_mode;
+SET @@sql_mode='';
+DELIMITER //;
+CREATE PROCEDURE mode_defaults()
+BEGIN
+ SET @@sql_mode=DEFAULT;
+ SELECT @@sql_mode AS restored_mode;
+END//
+DELIMITER ;//
+--enable_query_log
+CALL mode_defaults();
+SELECT LENGTH(@@sql_mode) AS caller_mode_length;
+--disable_query_log
+DROP PROCEDURE mode_defaults;
+SET @@sql_mode=@original_sql_mode;
+--enable_query_log
