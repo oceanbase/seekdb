@@ -18,8 +18,8 @@
 #include <cstdint>
 #define USING_LOG_PREFIX LIB
 #include "ob_wkb_to_json_bin_visitor.h"
+#include "lib/utility/ob_fast_convert.h"
 #include "share/geo/ob_geo_func_register.h"
-#include "share/geo/ob_wkb_to_json_visitor.h"
 #include "rust/json.h"
 
 namespace oceanbase {
@@ -66,6 +66,12 @@ const ObString key_name_table[]
   "name"
 };
 namespace {
+enum ObGeoJsonFormat {
+  BBOX = 1,
+  SHORT_SRID = 2,
+  LONG_SRID = 4
+};
+
 int binary_writer_status(int status)
 {
   return status == 0 ? OB_SUCCESS : status == 1 ? OB_ALLOCATE_MEMORY_FAILED : OB_ERR_UNEXPECTED;

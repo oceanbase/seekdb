@@ -26,10 +26,8 @@ using namespace oceanbase::common;
 #define UNLIMITED_MEM 0
 
 ObWinbufWholeMsg::ObWinbufWholeMsg()
-  : ready_state_(0), is_empty_(true), is_datum_(false),
-    row_store_(&get_workarea_backing_allocator()),
-    datum_store_("PXDhWinbuf", &get_workarea_backing_allocator()),
-    assign_allocator_()
+  : ready_state_(0), is_empty_(true),
+    datum_store_("PXDhWinbuf", &get_workarea_backing_allocator())
 {}
 
 int ObWinbufPieceMsgListener::on_message(
@@ -47,15 +45,10 @@ int ObWinbufPieceMsgListener::on_message(
              K(pkt), K(ctx));
   } else if (pkt.is_end_) {
     /*do nothing*/
-  } else if (pkt.is_datum_) {
+  } else {
     if (!ctx.whole_msg_.datum_store_.is_inited() && OB_FAIL(ctx.whole_msg_.datum_store_.init(
         UNLIMITED_MEM, common::ObCtxIds::WORK_AREA, "PXDhWinbuf", false))) {
     } else if (OB_FAIL(ctx.whole_msg_.datum_store_.add_row(*pkt.datum_row_))) {
-    }
-  } else {
-    if (!ctx.whole_msg_.row_store_.is_inited() && OB_FAIL(ctx.whole_msg_.row_store_.init(
-         UNLIMITED_MEM, common::ObCtxIds::WORK_AREA, "PXDhWinbuf", false))) {
-    } else if (OB_FAIL(ctx.whole_msg_.row_store_.add_row(pkt.row_))) {
     }
   }
   if (OB_SUCC(ret)) {
@@ -96,7 +89,6 @@ int ObWinbufPieceMsgCtx::alloc_piece_msg_ctx(const ObWinbufPieceMsg &pkt,
 int ObWinbufPieceMsgCtx::send_whole_msg(common::ObIArray<ObPxSqcMeta> &sqcs)
 {
   int ret = OB_SUCCESS;
-  whole_msg_.is_datum_ = true;
   whole_msg_.op_id_ = op_id_;
   whole_msg_.is_empty_ = (!whole_msg_.datum_store_.is_inited());
   ARRAY_FOREACH_X(sqcs, idx, cnt, OB_SUCC(ret)) {
@@ -119,40 +111,28 @@ void ObWinbufPieceMsgCtx::reset_resource()
   received_ = 0;
 }
 
+// Keep the Datum discriminator in the version 1 DTL message layout.
 OB_DEF_SERIALIZE(ObWinbufPieceMsg)
 {
-  int ret = OB_SUCCESS;
-  ret = ObDatahubPieceMsg::serialize(buf, buf_len, pos);
+  const bool is_datum = true;
+  int ret = ObDatahubPieceMsg::serialize(buf, buf_len, pos);
   if (OB_SUCC(ret)) {
-    if (is_datum_) {
-       LST_DO_CODE(OB_UNIS_ENCODE,
-                 is_end_,
-                 is_datum_,
-                 col_count_,
-                 row_size_,
-                 payload_len_);
-      if (OB_SUCC(ret)) {
-        if (row_size_ > 0) {
-          if (OB_ISNULL(datum_row_) || row_size_ != datum_row_->row_size_
-              || row_size_ < sizeof(ObChunkDatumStore::StoredRow) ||
-                 payload_len_ < 0) {
-            ret = OB_ERR_UNEXPECTED;
-          } else {
-            MEMCPY(buf + pos, datum_row_->payload_, payload_len_);
-            common::ObDatum *cells = reinterpret_cast<common::ObDatum *>(buf + pos);
-            for (int i = 0; i < datum_row_->cnt_; ++i) {
-              ObChunkStoreUtil::pointer_to_offset(*(const char **)&cells[i].ptr_, datum_row_->payload_);
-            }
-            pos += payload_len_;
+    LST_DO_CODE(OB_UNIS_ENCODE, is_end_, is_datum, col_count_, row_size_, payload_len_);
+    if (OB_SUCC(ret)) {
+      if (row_size_ > 0) {
+        if (OB_ISNULL(datum_row_) || row_size_ != datum_row_->row_size_
+            || row_size_ < sizeof(ObChunkDatumStore::StoredRow) ||
+               payload_len_ < 0) {
+          ret = OB_ERR_UNEXPECTED;
+        } else {
+          MEMCPY(buf + pos, datum_row_->payload_, payload_len_);
+          common::ObDatum *cells = reinterpret_cast<common::ObDatum *>(buf + pos);
+          for (int i = 0; i < datum_row_->cnt_; ++i) {
+            ObChunkStoreUtil::pointer_to_offset(*(const char **)&cells[i].ptr_, datum_row_->payload_);
           }
+          pos += payload_len_;
         }
       }
-    } else {
-      LST_DO_CODE(OB_UNIS_ENCODE,
-                  is_end_,
-                  is_datum_,
-                  col_count_,
-                  row_);
     }
   }
   return ret;
@@ -160,14 +140,14 @@ OB_DEF_SERIALIZE(ObWinbufPieceMsg)
 
 OB_DEF_DESERIALIZE(ObWinbufPieceMsg)
 {
-  int ret = OB_SUCCESS;
-  ret = ObDatahubPieceMsg::deserialize(buf, data_len, pos);
+  bool is_datum = false;
+  int ret = ObDatahubPieceMsg::deserialize(buf, data_len, pos);
   if (OB_SUCC(ret)) {
-    LST_DO_CODE(OB_UNIS_DECODE,
-                is_end_,
-                is_datum_,
-                col_count_);
-    if (is_datum_) {
+    LST_DO_CODE(OB_UNIS_DECODE, is_end_, is_datum, col_count_);
+    if (OB_FAIL(ret)) {
+    } else if (!is_datum) {
+      ret = OB_DESERIALIZE_ERROR;
+    } else {
       OB_UNIS_DECODE(row_size_);
       OB_UNIS_DECODE(payload_len_);
       if (OB_SUCC(ret) && row_size_ > 0) {
@@ -191,12 +171,6 @@ OB_DEF_DESERIALIZE(ObWinbufPieceMsg)
           }
         }
       }
-    } else {
-      if (col_count_ > 0 &&
-          OB_FAIL(ob_create_row(deseria_allocator_, col_count_, row_))) {
-      } else {
-        LST_DO_CODE(OB_UNIS_DECODE, row_);
-      }
     }
   }
   return ret;
@@ -204,39 +178,24 @@ OB_DEF_DESERIALIZE(ObWinbufPieceMsg)
 
 OB_DEF_SERIALIZE_SIZE(ObWinbufPieceMsg)
 {
-  int64_t len = 0;
-  len += ObDatahubPieceMsg::get_serialize_size();
-  if (is_datum_) {
-    LST_DO_CODE(OB_UNIS_ADD_LEN,
-                is_end_,
-                is_datum_,
-                col_count_,
-                row_size_,
-                payload_len_);
-    len += payload_len_ > 0 ? payload_len_ : 0;
-  } else {
-    LST_DO_CODE(OB_UNIS_ADD_LEN,
-                is_end_,
-                is_datum_,
-                col_count_,
-                row_);
-  }
-
+  const bool is_datum = true;
+  int64_t len = ObDatahubPieceMsg::get_serialize_size();
+  LST_DO_CODE(OB_UNIS_ADD_LEN, is_end_, is_datum, col_count_, row_size_, payload_len_);
+  len += payload_len_ > 0 ? payload_len_ : 0;
   return len;
 }
 
 OB_DEF_DESERIALIZE(ObWinbufWholeMsg)
 {
-  int ret = OB_SUCCESS;
-  ret = ObDatahubWholeMsg::deserialize(buf, data_len, pos);
+  bool is_datum = false;
+  int ret = ObDatahubWholeMsg::deserialize(buf, data_len, pos);
   if (OB_SUCC(ret)) {
-    LST_DO_CODE(OB_UNIS_DECODE,
-                is_empty_,
-                is_datum_)
-    if (is_datum_ && !is_empty_) {
+    LST_DO_CODE(OB_UNIS_DECODE, is_empty_, is_datum);
+    if (OB_FAIL(ret)) {
+    } else if (!is_datum) {
+      ret = OB_DESERIALIZE_ERROR;
+    } else if (!is_empty_) {
       LST_DO_CODE(OB_UNIS_DECODE, datum_store_);
-    } else if (!is_empty_){
-      LST_DO_CODE(OB_UNIS_DECODE, row_store_);
     }
   }
   return ret;
@@ -244,16 +203,12 @@ OB_DEF_DESERIALIZE(ObWinbufWholeMsg)
 
 OB_DEF_SERIALIZE(ObWinbufWholeMsg)
 {
-  int ret = OB_SUCCESS;
-  ret = ObDatahubWholeMsg::serialize(buf, buf_len, pos);
+  const bool is_datum = true;
+  int ret = ObDatahubWholeMsg::serialize(buf, buf_len, pos);
   if (OB_SUCC(ret)) {
-    LST_DO_CODE(OB_UNIS_ENCODE,
-                is_empty_,
-                is_datum_);
-    if (is_datum_ && !is_empty_) {
+    LST_DO_CODE(OB_UNIS_ENCODE, is_empty_, is_datum);
+    if (!is_empty_) {
       LST_DO_CODE(OB_UNIS_ENCODE, datum_store_);
-    } else if (!is_empty_) {
-      LST_DO_CODE(OB_UNIS_ENCODE, row_store_);
     }
   }
   return ret;
@@ -261,53 +216,27 @@ OB_DEF_SERIALIZE(ObWinbufWholeMsg)
 
 OB_DEF_SERIALIZE_SIZE(ObWinbufWholeMsg)
 {
-  int64_t len = 0;
-  len += ObDatahubWholeMsg::get_serialize_size();
-  LST_DO_CODE(OB_UNIS_ADD_LEN,
-              is_empty_,
-              is_datum_);
-  if (is_datum_ && !is_empty_) {
+  const bool is_datum = true;
+  int64_t len = ObDatahubWholeMsg::get_serialize_size();
+  LST_DO_CODE(OB_UNIS_ADD_LEN, is_empty_, is_datum);
+  if (!is_empty_) {
     LST_DO_CODE(OB_UNIS_ADD_LEN, datum_store_);
-  } else if (!is_empty_){
-    LST_DO_CODE(OB_UNIS_ADD_LEN, row_store_);
   }
   return len;
 }
 
-int ObWinbufWholeMsg::assign(const ObWinbufWholeMsg &other, common::ObIAllocator *allocator)
- {
+int ObWinbufWholeMsg::assign(const ObWinbufWholeMsg &other)
+{
   int ret = OB_SUCCESS;
-  if (OB_ISNULL(allocator)) {
-    allocator = &assign_allocator_;
-  }
   ready_state_ = other.ready_state_;
-  is_datum_ = other.is_datum_;
   is_empty_ = other.is_empty_;
   if (!is_empty_) {
-    int64_t ser_len = 0;
-    void *ser_ptr = NULL;
-    int64_t ser_pos = 0;
-    int64_t des_pos = 0;
-    if (is_datum_) {
-      datum_store_.reset();
-      int64_t mem_limit = other.datum_store_.get_mem_limit();
-      
-      int64_t ctx_id = other.datum_store_.get_mem_ctx_id();
-      const char *label = other.datum_store_.get_label();
-      if (OB_FAIL(datum_store_.init(mem_limit, ctx_id, label, false))) {
-      } else if (OB_FAIL(datum_store_.append_datum_store(other.datum_store_))) {
-      }
-    } else {
-      ser_len = other.row_store_.get_serialize_size();
-      if (OB_ISNULL(ser_ptr = allocator->alloc(ser_len))) {
-        ret = OB_ALLOCATE_MEMORY_FAILED;
-      } else if (OB_FAIL(other.row_store_.serialize(static_cast<char *>(ser_ptr),
-            ser_len, ser_pos))) {
-      } else if (OB_FAIL(row_store_.deserialize(static_cast<const char *>(ser_ptr),
-           ser_pos, des_pos))) {
-      } else if (ser_pos != des_pos) {
-        ret = OB_DESERIALIZE_ERROR;
-      }
+    datum_store_.reset();
+    const int64_t mem_limit = other.datum_store_.get_mem_limit();
+    const int64_t ctx_id = other.datum_store_.get_mem_ctx_id();
+    const char *label = other.datum_store_.get_label();
+    if (OB_FAIL(datum_store_.init(mem_limit, ctx_id, label, false))) {
+    } else if (OB_FAIL(datum_store_.append_datum_store(other.datum_store_))) {
     }
   }
   return ret;

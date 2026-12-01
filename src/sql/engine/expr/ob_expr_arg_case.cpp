@@ -30,7 +30,6 @@ ObExprArgCase::ObExprArgCase(ObIAllocator &alloc)
                      N_ARG_CASE, MORE_THAN_ONE, VALID_FOR_GENERATED_COL, NOT_ROW_DIMENSION,
                      INTERNAL_IN_MYSQL_MODE), need_cast_(true)
 {
-  disable_operand_auto_cast();
 }
 
 ObExprArgCase::~ObExprArgCase()
