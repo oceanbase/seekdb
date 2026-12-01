@@ -73,7 +73,7 @@ int ObUpdateResolver::resolve(const peg::Node &query)
       TableItem *target = nullptr;
       const uint64_t occurrence_id = generate_table_id();
       OZ(binding::lower_table(bound.relations[0], *schema, occurrence_id,
-                              *update_stmt, params_, target));
+                              *update_stmt, params_, *this, target));
       OZ(column_namespace_checker_.add_reference_table(target));
       OZ(update_stmt->add_from_item(occurrence_id, false));
     } else if (OB_SUCC(ret) && bound.diagnostic.status != binding::BindStatus::Unsupported) {

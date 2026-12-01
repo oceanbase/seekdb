@@ -363,7 +363,7 @@ int ObInsertResolver::resolve_insert_field(const peg::Node &query, binding::Cata
       bound_schema = catalog.table(0);
       CK(OB_NOT_NULL(bound_schema), bound.relations.size() == 1);
       OZ(binding::lower_table(bound.relations[0], *bound_schema, generate_table_id(),
-                              *insert_stmt, params_, table_item));
+                              *insert_stmt, params_, *this, table_item));
     } else if (OB_SUCC(ret) && bound.diagnostic.status != binding::BindStatus::Unsupported) {
       ret = binding::report_error(bound.diagnostic);
     }

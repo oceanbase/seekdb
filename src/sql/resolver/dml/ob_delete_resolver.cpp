@@ -86,7 +86,7 @@ int ObDeleteResolver::resolve(const peg::Node &query)
         TableItem *target = nullptr;
         const uint64_t occurrence_id = generate_table_id();
         OZ(binding::lower_table(result.relations[0], *schema, occurrence_id,
-                                *delete_stmt, params_, target));
+                                *delete_stmt, params_, *this, target));
         OZ(delete_stmt->add_from_item(occurrence_id, false));
         OZ(delete_tables_.push_back(target));
       } else if (OB_SUCC(ret) && result.diagnostic.status != binding::BindStatus::Unsupported) {

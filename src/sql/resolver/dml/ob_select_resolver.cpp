@@ -1190,7 +1190,7 @@ int binding::report_error(const Diagnostic &result)
 
 int binding::lower_table(const TableBinding &relation, const ObTableSchema &schema,
                          uint64_t occurrence_id, ObDMLStmt &stmt, ObResolverParams &params,
-                         TableItem *&item)
+                         ObDMLResolver &resolver, TableItem *&item)
 {
   int ret = OB_SUCCESS;
   ObIAllocator &allocator = *params.allocator_;
@@ -1215,6 +1215,9 @@ int binding::lower_table(const TableBinding &relation, const ObTableSchema &sche
   OZ(stmt.add_ref_obj_version(OB_INVALID_ID, schema.get_database_id(), ObObjectType::VIEW,
       dependency, allocator));
   OZ(stmt.add_bound_table_item(*item));
+  if (schema.get_part_level() != PARTITION_LEVEL_ZERO || !schema.get_simple_index_infos().empty()) {
+    OZ(resolver.resolve_table_partition_expr(*item, schema));
+  }
   return ret;
 }
 
@@ -2337,7 +2340,7 @@ int ObSelectResolver::lower_bound_query(const binding::StatementBinding &result,
         } else {
           const ObTableSchema *schema = catalog.table_by_id(relation.id, source.table);
           CK(OB_NOT_NULL(schema));
-          OZ(binding::lower_table(relation, *schema, table_id, *select_stmt, params_, item));
+          OZ(binding::lower_table(relation, *schema, table_id, *select_stmt, params_, *this, item));
         }
       }
     } else {
