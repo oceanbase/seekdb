@@ -36,11 +36,6 @@
 - Change the structure.
 - Prove the behavior did not change.
 
-## Code Quality Checks
-
-- On supported code, Dryer can flag structurally similar code. Share an
-  implementation when the paths follow the same rule.
-
 ## Development Practices
 
 ### Keep a Work Log
