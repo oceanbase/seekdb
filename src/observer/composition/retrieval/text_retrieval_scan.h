@@ -90,7 +90,6 @@ private:
       rust::Slice<fulltext::Posting> out, fulltext::ReadResult &result);
   int read_block(size_t term, const fulltext::DocKey &id, fulltext::Block &out);
   int filter_hits(rust::Slice<const fulltext::Hit> hits, rust::Slice<uint8_t> passed);
-  void reset_blocks();
   int set_children_iter_rangekey();
   int init_topk_limit();
   int init_block_max_iter_param();
@@ -106,7 +105,7 @@ private:
   ObArray<double> dim_weights_;
   std::optional<rust::Box<fulltext::Ranking>> ranking_;
   rust::Vec<fulltext::DocKey> lookup_keys_;
-  rust::Vec<fulltext::BooleanNode> boolean_program_;
+  std::optional<rust::Box<fulltext::BooleanProgram>> boolean_program_;
   ObSEArray<ObDocIdExt, 4> lookup_ranges_;
   storage::ObBM25ParamEstimator estimator_;
   bool estimator_initialized_;

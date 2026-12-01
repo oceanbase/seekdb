@@ -58,7 +58,7 @@ int prepare_special_fts_query(
     ObIAllocator &allocator,
     ObIArray<ObString> &tokens,
     ObIArray<double> *boosts,
-    rust::Vec<fulltext::QueryBooleanNode> *boolean,
+    std::optional<rust::Box<fulltext::BooleanProgram>> *boolean,
     bool *has_duplicate_terms)
 {
   int ret = OB_SUCCESS;
@@ -104,7 +104,7 @@ int prepare_special_fts_query(
     }
     if (OB_SUCC(ret)) {
       if (nullptr != boolean) {
-        *boolean = std::move(parsed.boolean);
+        boolean->emplace(std::move(parsed.boolean));
       }
       if (nullptr != has_duplicate_terms) {
         *has_duplicate_terms = parsed.repeated_boolean_terms;
@@ -284,7 +284,7 @@ int ObDASTRMergeIter::build_query_tokens(
     common::ObIAllocator &allocator,
     ObArray<ObString> &query_tokens,
     ObArray<double> &boost_values,
-    rust::Vec<fulltext::QueryBooleanNode> &nodes,
+    std::optional<rust::Box<fulltext::BooleanProgram>> &nodes,
     bool &has_duplicate_boolean_tokens)
 {
   int ret = OB_SUCCESS;

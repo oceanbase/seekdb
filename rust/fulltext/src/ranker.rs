@@ -18,6 +18,7 @@ use std::{
 };
 
 use crate::bm25::{CorpusStats, DocumentCount, TermScorer};
+use crate::query::BooleanExpression;
 
 /// An order-preserving, reversible key within one storage layout.
 pub type DocId = [u8; 16];
@@ -77,64 +78,9 @@ pub trait Source {
     }
 }
 
-#[derive(Clone, Copy)]
-pub enum Occurrence {
-    Required,
-    Excluded,
-    Alternative,
-    Optional,
-}
-
-pub enum Boolean {
-    Term(usize),
-    Group(Vec<(Occurrence, Boolean)>),
-}
-
-impl Boolean {
-    fn matches(&self, scores: &[f64]) -> f64 {
-        match self {
-            Self::Term(index) => scores[*index],
-            Self::Group(children) => {
-                let mut score = 0.0;
-                let mut alternative = false;
-                let mut required_satisfied = true;
-                let mut excluded = false;
-                for (occurrence, child) in children {
-                    let contribution = child.matches(scores);
-                    let present = contribution > 0.0;
-                    match occurrence {
-                        Occurrence::Required => required_satisfied &= present,
-                        Occurrence::Excluded => {
-                            excluded |= present;
-                            continue;
-                        }
-                        Occurrence::Alternative => alternative |= present,
-                        Occurrence::Optional => {}
-                    }
-                    if present {
-                        score += contribution;
-                    }
-                }
-                if alternative || (required_satisfied && !excluded) {
-                    score
-                } else {
-                    -1.0
-                }
-            }
-        }
-    }
-
-    fn valid(&self, terms: usize) -> bool {
-        match self {
-            Self::Term(term) => *term < terms,
-            Self::Group(children) => children.iter().all(|(_, child)| child.valid(terms)),
-        }
-    }
-}
-
 pub enum MatchRule {
     Minimum(usize),
-    Boolean(Boolean),
+    Boolean(std::sync::Arc<BooleanExpression>),
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -601,7 +547,7 @@ impl Ranker {
                 .any(|boost| !boost.is_finite() || *boost <= 0.0)
             || (matches!(query.mode, Mode::TopK(_)) && (!query.score || query.lookup.is_some()))
             || (is_boolean && (matches!(query.mode, Mode::Accumulate) || !query.score))
-            || matches!(&query.rule, MatchRule::Boolean(tree) if !tree.valid(terms))
+            || matches!(&query.rule, MatchRule::Boolean(tree) if tree.term_count() != terms)
         {
             return Err(Error::Invalid);
         }

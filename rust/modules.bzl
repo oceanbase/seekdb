@@ -20,6 +20,7 @@ MODULES = {
         "crate_dir": "fulltext",
         "bridge": "src/rank_bridge.rs",
         "headers": ["include/posting_source.h"],
+        "deps": [":fulltext_headers"],
     },
     "standby-rpc": {
         "bridge": "src/bridge.rs",

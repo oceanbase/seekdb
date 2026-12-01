@@ -19,6 +19,7 @@
 
 #include "sql/das/iter/ob_das_iter.h"
 #include "sql/das/ob_das_ir_define.h"
+#include <optional>
 #include "rust/fulltext.h"
 
 namespace oceanbase
@@ -42,7 +43,7 @@ struct ObDASTRMergeIterParam : public ObDASIterParam
       query_tokens_(),
       dim_weights_(),
       max_batch_size_(0),
-      boolean_nodes_(),
+      boolean_program_(),
       flags_(0)
   {}
 
@@ -58,7 +59,7 @@ struct ObDASTRMergeIterParam : public ObDASIterParam
   ObArray<ObString> query_tokens_;
   ObArray<double> dim_weights_;
   int64_t max_batch_size_;
-  rust::Vec<fulltext::QueryBooleanNode> boolean_nodes_;
+  std::optional<rust::Box<fulltext::BooleanProgram>> boolean_program_;
   union {
     struct {
       uint32_t function_lookup_mode_  : 1;
@@ -96,7 +97,7 @@ public:
       common::ObIAllocator &alloc,
       ObArray<ObString> &query_tokens,
       ObArray<double> &boost_values,
-      rust::Vec<fulltext::QueryBooleanNode> &nodes,
+      std::optional<rust::Box<fulltext::BooleanProgram>> &nodes,
       bool &has_duplicate_boolean_tokens);
   int set_children_iter_rangekey(const common::ObIArray<std::pair<ObDocIdExt, int>> &virtual_rangekeys, const int64_t batch_size);
   bool is_taat_mode();

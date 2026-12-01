@@ -92,9 +92,7 @@ int TextRetrievalScan::inner_init(ObDASIterParam &param)
       if (OB_FAIL(query_tokens_.push_back(merge_param.query_tokens_.at(i)))) {
       }
     }
-    for (const auto &node : merge_param.boolean_nodes_) {
-      boolean_program_.push_back({node.term, node.children, node.occurrence});
-    }
+    boolean_program_ = std::move(merge_param.boolean_program_);
     if (merge_param.dim_weights_.count() >= 1) {
       for (int64_t i = 0; OB_SUCC(ret) && i < merge_param.dim_weights_.count(); ++i) {
         if (OB_FAIL(dim_weights_.push_back(merge_param.dim_weights_.at(i)))) {
@@ -392,11 +390,11 @@ int TextRetrievalScan::init_ranking()
     fulltext::RankStatus status;
     auto ranker = fulltext::new_ranking(options,
         rust::Slice<const double>(boosts.data(), boosts.size()),
-        rust::Slice<const fulltext::BooleanNode>(boolean_program_.data(), boolean_program_.size()),
+        boolean_program_ ? &**boolean_program_ : nullptr,
         rust::Slice<const fulltext::DocKey>(lookup_keys_.data(), lookup_keys_.size()), status);
     if (OB_FAIL(rank_status(status))) {
     } else {
-      ranking_.emplace(std::move(ranker));
+      ranking_.emplace(rust::Box<fulltext::Ranking>::from_raw(ranker));
     }
   }
   return ret;
@@ -573,7 +571,11 @@ int TextRetrievalScan::inner_reuse()
   if (IS_NOT_INIT) {
     ret = OB_NOT_INIT;
   } else if (query_tokens_.count() > 0) {
-    reset_blocks();
+    for (int64_t i = 0; i < block_iters_.count(); ++i) {
+      if (nullptr != block_iters_[i]) {
+        block_iters_[i]->reset();
+      }
+    }
     if (OB_NOT_NULL(total_doc_cnt_scan_param_)) {
       if (OB_FAIL(reuse_das_iter_scan_param(total_doc_cnt_tablet_id_, *total_doc_cnt_scan_param_))) {
       }
@@ -627,21 +629,12 @@ int TextRetrievalScan::rescan()
   return ret;
 }
 
-void TextRetrievalScan::reset_blocks()
-{
-  for (int64_t i = 0; i < block_iters_.count(); ++i) {
-    if (nullptr != block_iters_[i]) {
-      block_iters_[i]->reset();
-    }
-  }
-}
-
 int TextRetrievalScan::inner_release()
 {
   int ret = OB_SUCCESS;
   ranking_.reset();
   lookup_keys_ = rust::Vec<fulltext::DocKey>();
-  boolean_program_ = rust::Vec<fulltext::BooleanNode>();
+  boolean_program_.reset();
   lookup_ranges_.reset();
   estimator_.reset();
   for (int64_t i = 0; i < block_iters_.count(); ++i) {

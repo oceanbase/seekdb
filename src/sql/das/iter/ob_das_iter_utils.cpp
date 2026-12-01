@@ -1434,7 +1434,7 @@ int ObDASIterUtils::create_text_retrieval_sub_tree(
   if (OB_FAIL(ObDASTRMergeIter::build_query_tokens(ir_scan_ctdef, ir_scan_rtdef, alloc,
                                                    merge_iter_param.query_tokens_,
                                                    merge_iter_param.dim_weights_,
-                                                   merge_iter_param.boolean_nodes_,
+                                                   merge_iter_param.boolean_program_,
                                                    has_duplicate_boolean_tokens))) {
   } else if (OB_UNLIKELY(is_func_lookup && !ir_scan_ctdef->need_proj_relevance_score())) {
     ret = OB_ERR_UNEXPECTED;

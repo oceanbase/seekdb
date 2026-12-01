@@ -18,6 +18,7 @@
 
 #include "lib/charset/ob_charset.h"
 #include "lib/container/ob_iarray.h"
+#include <optional>
 #include "rust/fulltext.h"
 
 namespace oceanbase
@@ -33,7 +34,7 @@ int prepare_special_fts_query(
     common::ObIAllocator &allocator,
     common::ObIArray<common::ObString> &tokens,
     common::ObIArray<double> *boosts,
-    rust::Vec<fulltext::QueryBooleanNode> *boolean,
+    std::optional<rust::Box<fulltext::BooleanProgram>> *boolean,
     bool *has_duplicate_terms);
 
 } // namespace sql

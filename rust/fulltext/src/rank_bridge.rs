@@ -16,7 +16,7 @@ use std::pin::Pin;
 
 use crate::{
     bm25::{AverageLength, CorpusStats, DocumentCount},
-    ranker::{self, Boolean, MatchRule, Mode, Occurrence, Query, Ranker, Source, Start},
+    ranker::{self, MatchRule, Mode, Query, Ranker, Source, Start},
 };
 
 #[cxx::bridge(namespace = "oceanbase::fulltext")]
@@ -73,12 +73,6 @@ mod ffi {
         limit: usize,
     }
 
-    struct BooleanNode {
-        term: i32,
-        children: u32,
-        occurrence: u8,
-    }
-
     struct Corpus {
         count: u64,
         count_exact: bool,
@@ -109,10 +103,13 @@ mod ffi {
     }
 
     impl Vec<DocKey> {}
-    impl Vec<BooleanNode> {}
+    impl Box<Ranking> {}
 
     unsafe extern "C++" {
         include!("rust/fulltext/include/posting_source.h");
+        include!("rust/fulltext.h");
+
+        type BooleanProgram = crate::bridge::BooleanProgram;
 
         type PostingSource;
 
@@ -138,13 +135,13 @@ mod ffi {
     extern "Rust" {
         type Ranking;
 
-        fn new_ranking(
+        unsafe fn new_ranking(
             options: RankOptions,
             boosts: &[f64],
-            boolean: &[BooleanNode],
+            boolean: *const BooleanProgram,
             keys: &[DocKey],
             status: &mut RankStatus,
-        ) -> Box<Ranking>;
+        ) -> *mut Ranking;
         fn pull_ranking(
             self: &mut Ranking,
             source: Pin<&mut PostingSource>,
@@ -309,57 +306,18 @@ impl From<Result<(), ranker::Error>> for RankStatus {
     }
 }
 
-fn read_boolean(
-    nodes: &mut &[ffi::BooleanNode],
-    depth: usize,
-) -> Result<(Occurrence, Boolean), ranker::Error> {
-    if depth >= 256 {
-        return Err(ranker::Error::Invalid);
-    }
-    let (node, rest) = nodes.split_first().ok_or(ranker::Error::Invalid)?;
-    *nodes = rest;
-    let occurrence = match node.occurrence {
-        0 => Occurrence::Optional,
-        1 => Occurrence::Required,
-        2 => Occurrence::Excluded,
-        3 => Occurrence::Alternative,
-        _ => return Err(ranker::Error::Invalid),
-    };
-    let value = if node.term >= 0 {
-        if node.children != 0 {
-            return Err(ranker::Error::Invalid);
-        }
-        Boolean::Term(node.term as usize)
-    } else {
-        if node.children as usize > nodes.len() {
-            return Err(ranker::Error::Invalid);
-        }
-        let mut children = ranker::reserved(node.children as usize)?;
-        for _ in 0..node.children {
-            children.push(read_boolean(nodes, depth + 1)?);
-        }
-        Boolean::Group(children)
-    };
-    Ok((occurrence, value))
-}
-
-pub struct Ranking(Option<Ranker>);
+pub struct Ranking(Ranker);
 
 fn build_ranking(
     options: ffi::RankOptions,
     boosts: &[f64],
-    mut boolean: &[ffi::BooleanNode],
+    boolean: Option<&crate::bridge::BooleanProgram>,
     keys: &[DocKey],
 ) -> Result<Ranker, ranker::Error> {
-    let rule = if boolean.is_empty() {
-        MatchRule::Minimum(options.minimum_match)
-    } else {
-        let (_, tree) = read_boolean(&mut boolean, 0)?;
-        if !boolean.is_empty() {
-            return Err(ranker::Error::Invalid);
-        }
-        MatchRule::Boolean(tree)
-    };
+    let rule = boolean.and_then(|program| program.0.clone()).map_or(
+        MatchRule::Minimum(options.minimum_match),
+        MatchRule::Boolean,
+    );
     let mode = match options.mode {
         ffi::RankMode::Ordered => Mode::Ordered,
         ffi::RankMode::TopK => Mode::TopK(options.top_k),
@@ -387,16 +345,25 @@ fn build_ranking(
     })
 }
 
-fn new_ranking(
+/// The caller borrows the optional program for this call and owns the returned box.
+unsafe fn new_ranking(
     options: ffi::RankOptions,
     boosts: &[f64],
-    boolean: &[ffi::BooleanNode],
+    boolean: *const crate::bridge::BooleanProgram,
     keys: &[DocKey],
     status: &mut RankStatus,
-) -> Box<Ranking> {
-    let ranking = build_ranking(options, boosts, boolean, keys);
-    *status = ranking.as_ref().map(|_| ()).map_err(|&error| error).into();
-    Box::new(Ranking(ranking.ok()))
+) -> *mut Ranking {
+    // SAFETY: the C++ scan owns the program during this synchronous call.
+    match build_ranking(options, boosts, unsafe { boolean.as_ref() }, keys) {
+        Ok(ranker) => {
+            *status = Ok(()).into();
+            Box::into_raw(Box::new(Ranking(ranker)))
+        }
+        Err(error) => {
+            *status = Err(error).into();
+            std::ptr::null_mut()
+        }
+    }
 }
 
 impl Ranking {
@@ -411,32 +378,28 @@ impl Ranking {
             score: 0.0,
         }; BATCH_ROWS];
         *count = 0;
-        let result = self
-            .0
-            .as_mut()
-            .ok_or(ranker::Error::Invalid)
-            .and_then(|ranker| {
-                let mut source = Adapter(source);
-                while *count < out.len() {
-                    let capacity = rows.len().min(out.len() - *count);
-                    let read = ranker.pull(&mut source, &mut rows[..capacity])?;
-                    for (src, dst) in rows[..read].iter().zip(&mut out[*count..]) {
-                        *dst = ffi::Hit {
-                            id: DocKey { bytes: src.id },
-                            score: src.score,
-                        };
-                    }
-                    *count += read;
-                    if read < capacity {
-                        break;
-                    }
+        let mut source = Adapter(source);
+        while *count < out.len() {
+            let capacity = rows.len().min(out.len() - *count);
+            let read = match self.0.pull(&mut source, &mut rows[..capacity]) {
+                Ok(read) => read,
+                Err(error) => {
+                    *count = 0;
+                    return Err(error).into();
                 }
-                Ok(())
-            });
-        if result.is_err() {
-            *count = 0;
+            };
+            for (src, dst) in rows[..read].iter().zip(&mut out[*count..]) {
+                *dst = ffi::Hit {
+                    id: DocKey { bytes: src.id },
+                    score: src.score,
+                };
+            }
+            *count += read;
+            if read < capacity {
+                break;
+            }
         }
-        result.into()
+        Ok(()).into()
     }
 
     fn max_query_score(
@@ -445,9 +408,7 @@ impl Ranking {
         score: &mut f64,
     ) -> RankStatus {
         self.0
-            .as_mut()
-            .ok_or(ranker::Error::Invalid)
-            .and_then(|ranker| ranker.query_max_score(&mut Adapter(source)))
+            .query_max_score(&mut Adapter(source))
             .map(|value| *score = value)
             .into()
     }

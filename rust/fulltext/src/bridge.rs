@@ -33,22 +33,17 @@ mod ffi {
         boost: f64,
     }
 
-    #[derive(Clone, Copy)]
-    struct QueryBooleanNode {
-        term: i32,
-        children: u32,
-        occurrence: u8,
-    }
-
     struct QueryBatch {
         code: QueryCode,
         bytes: Vec<u8>,
         terms: Vec<QueryTerm>,
-        boolean: Vec<QueryBooleanNode>,
+        boolean: Box<BooleanProgram>,
         repeated_boolean_terms: bool,
     }
 
     extern "Rust" {
+        type BooleanProgram;
+
         fn compile_query(input: &[u8], syntax: QuerySyntax, compact: bool) -> QueryBatch;
         fn bm25_weighted_score(
             weight: f64,
@@ -78,8 +73,16 @@ fn bm25_default_average_length() -> f64 {
     crate::bm25::DEFAULT_AVERAGE_LENGTH
 }
 
+pub struct BooleanProgram(pub(super) Option<std::sync::Arc<crate::query::BooleanExpression>>);
+
+// SAFETY: both bridges name the same Rust-owned opaque type.
+unsafe impl cxx::ExternType for BooleanProgram {
+    type Id = cxx::type_id!("oceanbase::fulltext::BooleanProgram");
+    type Kind = cxx::kind::Opaque;
+}
+
 fn compile_query(input: &[u8], syntax: ffi::QuerySyntax, compact: bool) -> ffi::QueryBatch {
-    use crate::query::{compile_boolean, compile_boosted, QueryError};
+    use crate::query::{QueryError, compile_boolean, compile_boosted};
     let query = match syntax {
         ffi::QuerySyntax::Boolean => compile_boolean(input),
         ffi::QuerySyntax::Boosted => compile_boosted(input, compact),
@@ -95,14 +98,14 @@ fn compile_query(input: &[u8], syntax: ffi::QuerySyntax, compact: bool) -> ffi::
             },
             bytes: Vec::new(),
             terms: Vec::new(),
-            boolean: Vec::new(),
+            boolean: Box::new(BooleanProgram(None)),
             repeated_boolean_terms: false,
         },
     }
 }
 
 fn convert_query(query: crate::query::Query) -> Result<ffi::QueryBatch, crate::query::QueryError> {
-    use crate::query::{Node, Occurrence, QueryError};
+    use crate::query::QueryError;
 
     let mut terms = Vec::new();
     terms
@@ -113,42 +116,11 @@ fn convert_query(query: crate::query::Query) -> Result<ffi::QueryBatch, crate::q
         offset: term.bytes.start,
         boost: term.boost,
     }));
-    let mut boolean = Vec::new();
-    boolean
-        .try_reserve_exact(query.boolean.len())
-        .map_err(|_| QueryError::NoMemory)?;
-    for node in query.boolean {
-        let (term, children, occurrence) = match node {
-            Node::Term { index, occurrence } => (
-                i32::try_from(index).map_err(|_| QueryError::Syntax)?,
-                0,
-                occurrence,
-            ),
-            Node::Group {
-                children,
-                occurrence,
-            } => (
-                -1,
-                u32::try_from(children).map_err(|_| QueryError::Syntax)?,
-                occurrence,
-            ),
-        };
-        boolean.push(ffi::QueryBooleanNode {
-            term,
-            children,
-            occurrence: match occurrence {
-                Occurrence::Optional => 0,
-                Occurrence::Required => 1,
-                Occurrence::Excluded => 2,
-                Occurrence::Alternative => 3,
-            },
-        });
-    }
     Ok(ffi::QueryBatch {
         code: ffi::QueryCode::Ok,
         bytes: query.bytes,
         terms,
-        boolean,
+        boolean: Box::new(BooleanProgram(query.boolean)),
         repeated_boolean_terms: query.repeated_boolean_terms,
     })
 }

@@ -16,27 +16,73 @@
 
 use std::collections::HashMap;
 use std::ops::Range;
+use std::sync::Arc;
 
-use sql_parser::{parse_search_query, SearchNode, SearchOccurrence};
+use sql_parser::{SearchNode, SearchOccurrence, parse_search_query};
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum Occurrence {
-    Optional,
+#[derive(Clone, Copy, Debug)]
+enum Occurrence {
     Required,
     Excluded,
     Alternative,
+    Optional,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum Node {
-    Term {
-        index: usize,
-        occurrence: Occurrence,
-    },
-    Group {
-        children: usize,
-        occurrence: Occurrence,
-    },
+#[derive(Debug)]
+enum Boolean {
+    Term(usize),
+    Group(Vec<(Occurrence, Boolean)>),
+}
+
+impl Boolean {
+    fn matches(&self, scores: &[f64]) -> f64 {
+        match self {
+            Self::Term(index) => scores[*index],
+            Self::Group(children) => {
+                let mut score = 0.0;
+                let mut alternative = false;
+                let mut required_satisfied = true;
+                let mut excluded = false;
+                for (occurrence, child) in children {
+                    let contribution = child.matches(scores);
+                    let present = contribution > 0.0;
+                    match occurrence {
+                        Occurrence::Required => required_satisfied &= present,
+                        Occurrence::Excluded => {
+                            excluded |= present;
+                            continue;
+                        }
+                        Occurrence::Alternative => alternative |= present,
+                        Occurrence::Optional => {}
+                    }
+                    if present {
+                        score += contribution;
+                    }
+                }
+                if alternative || (required_satisfied && !excluded) {
+                    score
+                } else {
+                    -1.0
+                }
+            }
+        }
+    }
+}
+
+#[derive(Debug)]
+pub struct BooleanExpression {
+    root: Boolean,
+    term_count: usize,
+}
+
+impl BooleanExpression {
+    pub(super) fn matches(&self, scores: &[f64]) -> f64 {
+        self.root.matches(scores)
+    }
+
+    pub(super) fn term_count(&self) -> usize {
+        self.term_count
+    }
 }
 
 #[derive(Debug, Eq, PartialEq)]
@@ -57,8 +103,7 @@ pub struct Query {
     /// Encoded term bytes in query order.
     pub bytes: Vec<u8>,
     pub terms: Vec<Term>,
-    /// Boolean expression in preorder. Empty for a boosted or empty query.
-    pub boolean: Vec<Node>,
+    pub boolean: Option<Arc<BooleanExpression>>,
     pub repeated_boolean_terms: bool,
 }
 
@@ -90,7 +135,11 @@ pub fn compile_boolean(input: &[u8]) -> Result<Query, QueryError> {
     }
     let mut output = Query::default();
     if !parsed.root().children().is_empty() {
-        bind_boolean(parsed.root(), &mut output, &mut HashMap::new())?;
+        let (_, root) = bind_boolean(parsed.root(), &mut output, &mut HashMap::new())?;
+        output.boolean = Some(Arc::new(BooleanExpression {
+            root,
+            term_count: output.terms.len(),
+        }));
     }
     Ok(output)
 }
@@ -99,7 +148,7 @@ fn bind_boolean<'a>(
     node: &'a SearchNode,
     output: &mut Query,
     indexes: &mut HashMap<&'a [u8], usize>,
-) -> Result<(), QueryError> {
+) -> Result<(Occurrence, Boolean), QueryError> {
     let occurrence = match node.occurrence() {
         SearchOccurrence::Optional => Occurrence::Optional,
         SearchOccurrence::Required => Occurrence::Required,
@@ -108,11 +157,7 @@ fn bind_boolean<'a>(
         _ => return Err(QueryError::Syntax),
     };
 
-    output
-        .boolean
-        .try_reserve(1)
-        .map_err(|_| QueryError::NoMemory)?;
-    if node.is_term() {
+    let expression = if node.is_term() {
         let bytes = node.text().as_bytes();
         let index = match indexes.get(bytes) {
             Some(&index) => {
@@ -126,17 +171,18 @@ fn bind_boolean<'a>(
                 index
             }
         };
-        output.boolean.push(Node::Term { index, occurrence });
+        Boolean::Term(index)
     } else {
-        output.boolean.push(Node::Group {
-            children: node.children().len(),
-            occurrence,
-        });
+        let mut children = Vec::new();
+        children
+            .try_reserve_exact(node.children().len())
+            .map_err(|_| QueryError::NoMemory)?;
         for child in node.children() {
-            bind_boolean(child, output, indexes)?;
+            children.push(bind_boolean(child, output, indexes)?);
         }
-    }
-    Ok(())
+        Boolean::Group(children)
+    };
+    Ok((occurrence, expression))
 }
 
 fn trim(input: &[u8]) -> &[u8] {
@@ -206,26 +252,15 @@ mod tests {
         assert_eq!(query.bytes, b"databaselogsstorage");
         assert_eq!(query.terms.len(), 3);
         assert!(query.repeated_boolean_terms);
-        assert_eq!(
-            query.boolean[0],
-            Node::Group {
-                children: 3,
-                occurrence: Occurrence::Optional
-            }
-        );
-        assert!(query.boolean.contains(&Node::Term {
-            index: 0,
-            occurrence: Occurrence::Required
-        }));
-        assert!(query.boolean.contains(&Node::Term {
-            index: 1,
-            occurrence: Occurrence::Excluded
-        }));
+        let expression = query.boolean.unwrap();
+        assert_eq!(expression.matches(&[1.0, 0.0, 2.0]), 4.0);
+        assert_eq!(expression.matches(&[0.0, 0.0, 2.0]), 2.0);
+        assert_eq!(expression.matches(&[1.0, 1.0, 2.0]), 2.0);
         assert!(matches!(
             compile_boolean(b"database*"),
             Err(QueryError::Syntax)
         ));
-        assert!(compile_boolean(b"\t ").unwrap().boolean.is_empty());
+        assert!(compile_boolean(b"\t ").unwrap().boolean.is_none());
     }
 
     #[test]
