@@ -33,12 +33,17 @@ namespace
 using runtime::ExpressionOp;
 using runtime::StatementOp;
 
+bool supported_value(const ObObjMeta &type)
+{
+  return type.is_signed_integer() || type.is_varbinary();
+}
+
 bool supported_slot_type(const ObPLDataType &type)
 {
   return type.is_obj_type()
       && !type.is_pl_integer_type()
       && !type.get_not_null()
-      && ob_is_int_tc(type.get_data_type()->get_obj_type());
+      && supported_value(type.get_data_type()->get_meta_type());
 }
 
 uint8_t signed_width(ObObjType type)
@@ -368,6 +373,13 @@ private:
         spec.op = ExpressionOp::Constant;
         spec.value.kind = runtime::ScalarKind::Signed;
         spec.value.signed_value = value.get_int();
+      } else if (value.is_varbinary()) {
+        spec.op = ExpressionOp::Constant;
+        spec.value.kind = runtime::ScalarKind::Binary;
+        const auto &bytes = value.get_string();
+        for (int32_t i = 0; i < bytes.length(); ++i) {
+          spec.value.bytes.push_back(static_cast<uint8_t>(bytes.ptr()[i]));
+        }
       } else {
         return false;
       }
@@ -377,8 +389,9 @@ private:
       const int64_t input = column_conversion
           ? static_cast<int64_t>(ObExprColumnConv::VALUE_EXPR) : 0;
       const uint8_t width = signed_width(expr->get_data_type());
-      if (expr->get_param_count() <= input || width == 0
-          || (!column_conversion && width != 64)) {
+      const bool binary = expr->get_result_type().get_obj_meta().is_varbinary();
+      if (expr->get_param_count() <= input
+          || (binary ? !column_conversion : width == 0 || (!column_conversion && width != 64))) {
         return false;
       }
       const ObRawExpr *child = expr->get_param_expr(input);
@@ -386,6 +399,19 @@ private:
           && child->has_flag(IS_OP_OPERAND_IMPLICIT_CAST) && child->get_param_count() > 0
           && child->get_data_type() == expr->get_data_type()) {
         child = child->get_param_expr(0);
+      }
+      if (binary) {
+        if (child == nullptr) {
+          return false;
+        }
+        const auto &source = child->get_result_type();
+        if (!(source.get_obj_meta().is_null()
+              || (source.get_obj_meta().is_varbinary()
+                  && source.get_length() >= 0
+                  && source.get_length() <= expr->get_result_type().get_length()))) {
+          return false;
+        }
+        return expression(child, root, depth + 1);
       }
       size_t operand = 0;
       if (child == nullptr
@@ -408,11 +434,26 @@ private:
             "result_type", expr->get_data_type());
         return false;
       }
+      const bool comparison = spec.op == ExpressionOp::Eq || spec.op == ExpressionOp::Ne
+          || spec.op == ExpressionOp::Lt || spec.op == ExpressionOp::Le
+          || spec.op == ExpressionOp::Gt || spec.op == ExpressionOp::Ge
+          || spec.op == ExpressionOp::NullSafeEq;
+      const ObRawExpr *first = expr->get_param_count() == 0 ? nullptr : expr->get_param_expr(0);
       for (int64_t index = 0; index < expr->get_param_count(); ++index) {
         const ObRawExpr *operand = expr->get_param_expr(index);
+        if (operand == nullptr) {
+          return false;
+        }
+        const auto &type = operand->get_result_type().get_obj_meta();
+        if (comparison && first != nullptr && type.is_signed_integer()
+            && first->get_result_type().get_obj_meta().is_varbinary()) {
+          return false;
+        }
+        const bool binary_comparison = comparison && first != nullptr && type.is_varbinary()
+            && (first->get_result_type().get_obj_meta().is_varbinary()
+                || first->get_result_type().get_obj_meta().is_null());
         size_t child = 0;
-        if (operand == nullptr
-            || (!ob_is_int_tc(operand->get_data_type()) && operand->get_data_type() != ObNullType)
+        if ((!type.is_signed_integer() && !type.is_null() && !binary_comparison)
             || !expression(operand, child, depth + 1)) {
           return false;
         }
@@ -513,7 +554,7 @@ private:
     for (int64_t index = 0; index < statement.get_into().count(); ++index) {
       size_t slot = 0;
       const auto &type = statement.get_data_type(index);
-      if (!ob_is_int_tc(type.get_obj_type())
+      if (!supported_value(type.get_meta_type())
           || !local_slot(statement.get_expr(statement.get_into(index)), slot)) {
         return false;
       }
@@ -565,7 +606,7 @@ private:
     }
     size_t output = 0;
     const auto &type = statement.get_data_type(0);
-    if (!ob_is_int_tc(type.get_obj_type()) || !local_slot(statement.get_expr(statement.get_into(0)), output)) {
+    if (!supported_value(type.get_meta_type()) || !local_slot(statement.get_expr(statement.get_into(0)), output)) {
       return false;
     }
     const size_t slot = static_cast<size_t>(statement.get_index());
@@ -681,8 +722,11 @@ private:
   bool bind(const ObRawExpr *expr, NativeCommand &command, runtime::StatementSpec &spec)
   {
     size_t value = 0;
-    if (expr == nullptr || (!ob_is_int_tc(expr->get_data_type()) && expr->get_data_type() != ObNullType)
-        || !expression(expr, value)) {
+    if (expr == nullptr) {
+      return false;
+    }
+    const auto &type = expr->get_result_type().get_obj_meta();
+    if ((!supported_value(type) && !type.is_null()) || !expression(expr, value)) {
       return false;
     }
     spec.bindings.push_back(value);

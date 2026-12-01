@@ -50,22 +50,37 @@ bool read_scalar(const ObObj &object, runtime::Scalar &value)
   } else if (object.is_signed_integer()) {
     value.kind = runtime::ScalarKind::Signed;
     value.signed_value = object.get_int();
+  } else if (object.is_varbinary()) {
+    value.kind = runtime::ScalarKind::Binary;
+    const ObString bytes = object.get_string();
+    for (int32_t i = 0; i < bytes.length(); ++i) {
+      value.bytes.push_back(static_cast<uint8_t>(bytes.ptr()[i]));
+    }
   } else {
     return false;
   }
   return true;
 }
 
-int write_scalar(const runtime::Scalar &value, ObObjType type, ObObj &target)
+int write_scalar(const runtime::Scalar &value, const ObObjMeta &meta, ObIAllocator &allocator, ObObj &target)
 {
-  if (value.kind == runtime::ScalarKind::Signed && ob_is_int_tc(type)) {
-    target.set_int(type, value.signed_value);
+  int ret = OB_SUCCESS;
+  if (value.kind == runtime::ScalarKind::Signed && meta.is_signed_integer()) {
+    target.set_int(meta.get_type(), value.signed_value);
+  } else if (value.kind == runtime::ScalarKind::Binary && meta.is_varbinary()) {
+    CK (value.bytes.size() <= INT32_MAX);
+    const ObString view(static_cast<int32_t>(value.bytes.size()),
+        reinterpret_cast<const char *>(value.bytes.data()));
+    ObString owned;
+    OZ (ob_write_string(allocator, view, owned));
+    OX (target.set_varchar(owned));
+    OX (target.set_meta_type(meta));
   } else if (value.kind == runtime::ScalarKind::Null) {
     target.set_null();
   } else {
-    return OB_ERR_UNEXPECTED;
+    ret = OB_ERR_UNEXPECTED;
   }
-  return OB_SUCCESS;
+  return ret;
 }
 
 int invoke_routine(ObPLExecCtx &ctx, const NativeCall &routine, ParamStore &args, ParamStore &outputs)
@@ -317,7 +332,7 @@ int ObPLExecState::execute_native(bool &used)
       ParamStore bindings{ObWrapperAllocator(bind_allocator)};
       for (size_t index = 0; OB_SUCC(ret) && index < result.values.size(); ++index) {
         ObObjParam binding;
-        OZ (write_scalar(result.values[index], command.bind_types_[index].meta_.get_type(), binding));
+        OZ (write_scalar(result.values[index], command.bind_types_[index].meta_, bind_allocator, binding));
         OX (binding.set_param_meta(command.bind_types_[index].meta_));
         OX (binding.set_accuracy(command.bind_types_[index].accuracy_));
         OX (binding.set_need_to_check_type(true));
@@ -380,13 +395,13 @@ int ObPLExecState::execute_native(bool &used)
         } else {
           if (result.kind == Kind::ReturnValue && ctx.result_ != nullptr) {
             ret = write_scalar(result.returned,
-                get_function().get_ret_type().get_data_type()->get_obj_type(), *ctx.result_);
+                get_function().get_ret_type().get_data_type()->get_meta_type(), *ctx.allocator_, *ctx.result_);
           }
           for (size_t i = 0; OB_SUCC(ret) && i < result.values.size(); ++i) {
             const size_t slot = routine->outputs_[i];
             ObObjParam &target = ctx.params_->at(slot);
             OZ (write_scalar(result.values[i],
-                get_function().get_variables().at(slot).get_data_type()->get_obj_type(), target));
+                get_function().get_variables().at(slot).get_data_type()->get_meta_type(), *ctx.allocator_, target));
             OX (target.set_param_meta());
           }
         }
