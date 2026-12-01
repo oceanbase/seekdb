@@ -48,8 +48,7 @@ ObTableSchemaParam::ObTableSchemaParam(ObIAllocator &allocator)
     spatial_cellid_col_id_(OB_INVALID_ID),
     spatial_mbr_col_id_(OB_INVALID_ID),
     index_name_(),
-    fts_parser_name_(),
-    fts_parser_properties_(),
+    fts_parser_config_(nullptr),
     columns_(allocator),
     col_map_(allocator),
     pk_name_(),
@@ -88,8 +87,7 @@ void ObTableSchemaParam::reset()
   spatial_cellid_col_id_ = OB_INVALID_ID;
   spatial_mbr_col_id_ = OB_INVALID_ID;
   index_name_.reset();
-  fts_parser_name_.reset();
-  fts_parser_properties_.reset();
+  storage::FtsParserConfig::release(allocator_, fts_parser_config_);
   columns_.reset();
   col_map_.clear();
   pk_name_.reset();
@@ -111,6 +109,7 @@ void ObTableSchemaParam::reset()
 int ObTableSchemaParam::convert(const ObTableSchema *schema)
 {
   int ret = OB_SUCCESS;
+  storage::FtsParserConfig::release(allocator_, fts_parser_config_);
   static const int64_t COMMON_COLUMN_NUM = 16;
   ObSEArray<ObColumnParam *, COMMON_COLUMN_NUM> tmp_cols;
   ObSEArray<ObColDesc, COMMON_COLUMN_NUM> all_column_ids;
@@ -152,8 +151,8 @@ int ObTableSchemaParam::convert(const ObTableSchema *schema)
         ret = OB_INVALID_ARGUMENT;
       } else if (doc_id_type == ObDocIDType::TABLET_SEQUENCE && FALSE_IT(doc_id_col_id_ = docid_col_id)) {
       } else if (doc_id_type == ObDocIDType::HIDDEN_INC_PK && FALSE_IT(inc_pk_doc_id_col_id_ = docid_col_id)) {
-      } else if (OB_FAIL(ob_write_string(allocator_, schema->get_parser_name_str(), fts_parser_name_))) {
-      } else if (OB_FAIL(ob_write_string(allocator_, schema->get_parser_property_str(), fts_parser_properties_))) {
+      } else if (OB_FAIL(storage::FtsParserConfig::set(
+          allocator_, schema->get_parser_name_str(), schema->get_parser_property_str(), fts_parser_config_))) {
       }
     } else if (schema->is_multivalue_index_aux()) {
       for (int64_t i = 0; OB_SUCC(ret) && i < schema->get_column_count(); ++i) {
@@ -455,8 +454,8 @@ int64_t ObTableSchemaParam::to_string(char *buf, const int64_t buf_len) const
        K_(doc_id_col_id),
        K_(fulltext_col_id),
        K_(index_name),
-       K_(fts_parser_name),
-       K_(fts_parser_properties),
+       "fts_parser_name", get_fts_parser_name(),
+       "fts_parser_properties", get_fts_parser_property(),
        K_(pk_name),
        K_(columns),
        K_(read_info),
@@ -498,7 +497,7 @@ OB_DEF_SERIALIZE(ObTableSchemaParam)
   OB_UNIS_ENCODE(data_table_rowkey_column_num_);
   OB_UNIS_ENCODE(doc_id_col_id_);
   if (OB_SUCC(ret)) {
-    if (OB_FAIL(fts_parser_name_.serialize(buf, buf_len, pos))) {
+    if (OB_FAIL(get_fts_parser_name().serialize(buf, buf_len, pos))) {
     }
   }
   OB_UNIS_ENCODE(vec_id_col_id_);
@@ -508,7 +507,7 @@ OB_DEF_SERIALIZE(ObTableSchemaParam)
   }
   OB_UNIS_ENCODE(vec_dim_);
   OB_UNIS_ENCODE(vec_vector_col_id_);
-  if (FAILEDx(fts_parser_properties_.serialize(buf, buf_len, pos))) {
+  if (FAILEDx(get_fts_parser_property().serialize(buf, buf_len, pos))) {
   }
   OB_UNIS_ENCODE(inc_pk_doc_id_col_id_);
   OB_UNIS_ENCODE(vec_chunk_col_id_);
@@ -520,6 +519,7 @@ OB_DEF_SERIALIZE(ObTableSchemaParam)
 OB_DEF_DESERIALIZE(ObTableSchemaParam)
 {
   int ret = OB_SUCCESS;
+  storage::FtsParserConfig::release(allocator_, fts_parser_config_);
   LST_DO_CODE(OB_UNIS_DECODE,
               table_id_,
               schema_version_,
@@ -557,12 +557,8 @@ OB_DEF_DESERIALIZE(ObTableSchemaParam)
   OB_UNIS_DECODE(data_table_rowkey_column_num_);
   OB_UNIS_DECODE(doc_id_col_id_);
 
-  if (OB_SUCC(ret)) {
-    ObString tmp_name;
-    if (OB_FAIL(tmp_name.deserialize(buf, data_len, pos))) {
-    } else if (OB_FAIL(ob_write_string(allocator_, tmp_name, fts_parser_name_))) {
-    }
-  }
+  ObString parser_name;
+  OB_UNIS_DECODE(parser_name);
   OB_UNIS_DECODE(vec_id_col_id_);
   if (OB_SUCC(ret)) {
     ObString tmp_vec_index_param;
@@ -572,11 +568,11 @@ OB_DEF_DESERIALIZE(ObTableSchemaParam)
   }
   OB_UNIS_DECODE(vec_dim_);
   OB_UNIS_DECODE(vec_vector_col_id_);
-  if (OB_SUCC(ret)) {
-    ObString tmp_properties;
-    if (OB_FAIL(tmp_properties.deserialize(buf, data_len, pos))) {
-    } else if (OB_FAIL(ob_write_string(allocator_, tmp_properties, fts_parser_properties_))) {
-    }
+  ObString parser_properties;
+  OB_UNIS_DECODE(parser_properties);
+  if (OB_SUCC(ret) && (!parser_name.empty() || !parser_properties.empty()) &&
+      OB_FAIL(storage::FtsParserConfig::set(
+          allocator_, parser_name, parser_properties, fts_parser_config_))) {
   }
   OB_UNIS_DECODE(inc_pk_doc_id_col_id_);
   OB_UNIS_DECODE(vec_chunk_col_id_);
@@ -621,12 +617,12 @@ OB_DEF_SERIALIZE_SIZE(ObTableSchemaParam)
   OB_UNIS_ADD_LEN(multivalue_arr_col_id_);
   OB_UNIS_ADD_LEN(data_table_rowkey_column_num_);
   OB_UNIS_ADD_LEN(doc_id_col_id_);
-  len += fts_parser_name_.get_serialize_size();
+  len += get_fts_parser_name().get_serialize_size();
   OB_UNIS_ADD_LEN(vec_id_col_id_);
   len += vec_index_param_.get_serialize_size();
   OB_UNIS_ADD_LEN(vec_dim_);
   OB_UNIS_ADD_LEN(vec_vector_col_id_);
-  len += fts_parser_properties_.get_serialize_size();
+  len += get_fts_parser_property().get_serialize_size();
   OB_UNIS_ADD_LEN(inc_pk_doc_id_col_id_);
   OB_UNIS_ADD_LEN(vec_chunk_col_id_);
   OB_UNIS_ADD_LEN(vec_embedded_col_id_);
@@ -650,25 +646,36 @@ int ObTableSchemaParam::has_udf_column(bool &has_udf) const
 }
 
 // ------ ObTableDMLParam ------ //
-ObTableDMLParam::ObTableDMLParam(common::ObIAllocator &allocator, const bool needs_update_col_map)
+ObTableDMLParam::ObTableDMLParam(common::ObIAllocator &allocator, bool needs_update_col_map,
+                               const ObTableDMLParam *schema_source)
   : allocator_(allocator),
-    runtime_schema_version_(OB_INVALID_VERSION),
-    data_table_(allocator),
+    runtime_schema_version_(schema_source == nullptr
+        ? OB_INVALID_VERSION : schema_source->runtime_schema_version_),
+    data_table_(schema_source == nullptr
+        ? OB_NEWx(ObTableSchemaParam, &allocator, allocator) : schema_source->data_table_),
     col_descs_(allocator),
     update_col_map_(nullptr),
-    needs_update_col_map_(needs_update_col_map)
+    needs_update_col_map_(needs_update_col_map),
+    owns_data_table_(schema_source == nullptr)
 {
 }
 
 ObTableDMLParam::~ObTableDMLParam()
 {
   reset();
+  if (owns_data_table_ && data_table_ != nullptr) {
+    OB_DELETEx(ObTableSchemaParam, &allocator_, data_table_);
+  }
 }
 
 void ObTableDMLParam::reset()
 {
-  runtime_schema_version_ = OB_INVALID_VERSION;
-  data_table_.reset();
+  if (owns_data_table_) {
+    runtime_schema_version_ = OB_INVALID_VERSION;
+    if (data_table_ != nullptr) {
+      data_table_->reset();
+    }
+  }
   col_descs_.reset();
   if (nullptr != update_col_map_) {
     update_col_map_->clear();
@@ -683,7 +690,11 @@ int ObTableDMLParam::convert(const ObTableSchema *table_schema,
   int ret = OB_SUCCESS;
   if (OB_ISNULL(table_schema) || OB_INVALID_VERSION == runtime_schema_version) {
     ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(data_table_.convert(table_schema))) {
+  } else if (OB_ISNULL(data_table_)) {
+    ret = OB_ALLOCATE_MEMORY_FAILED;
+  } else if (!owns_data_table_) {
+    ret = OB_ERR_UNEXPECTED;
+  } else if (OB_FAIL(data_table_->convert(table_schema))) {
   } else if (OB_FAIL(prepare_storage_param(column_ids))) {
   } else if (OB_FAIL(prepare_update_col_map())) {
   } else {
@@ -692,12 +703,17 @@ int ObTableDMLParam::convert(const ObTableSchema *table_schema,
   return ret;
 }
 
+int ObTableDMLParam::build_shared_projection(const ObIArray<uint64_t> &column_ids)
+{
+  return owns_data_table_ || !is_valid() ? OB_ERR_UNEXPECTED : prepare_storage_param(column_ids);
+}
+
 int64_t ObTableDMLParam::to_string(char *buf, const int64_t buf_len) const
 {
   int64_t pos = 0;
   J_OBJ_START();
   J_KV(K_(runtime_schema_version),
-       K_(data_table),
+       KPC_(data_table),
        K_(col_descs),
        KPC_(update_col_map)
        );
@@ -716,7 +732,9 @@ OB_DEF_SERIALIZE(ObTableDMLParam)
   }
 
   if (OB_SUCC(ret)) {
-    if (OB_FAIL(data_table_.serialize(buf, buf_len, pos))) {
+    if (OB_ISNULL(data_table_)) {
+      ret = OB_ALLOCATE_MEMORY_FAILED;
+    } else if (OB_FAIL(data_table_->serialize(buf, buf_len, pos))) {
     }
   }
   OB_UNIS_ENCODE(col_descs_);
@@ -733,7 +751,11 @@ OB_DEF_DESERIALIZE(ObTableDMLParam)
   }
 
   if (OB_SUCC(ret)) {
-    if (OB_FAIL(data_table_.deserialize(buf, data_len, pos))) {
+    if (OB_ISNULL(data_table_)) {
+      ret = OB_ALLOCATE_MEMORY_FAILED;
+    } else if (!owns_data_table_) {
+      ret = OB_ERR_UNEXPECTED;
+    } else if (OB_FAIL(data_table_->deserialize(buf, data_len, pos))) {
     }
   }
   OB_UNIS_DECODE(col_descs_);
@@ -748,7 +770,7 @@ OB_DEF_SERIALIZE_SIZE(ObTableDMLParam)
   int ret = OB_SUCCESS;
   int64_t len = 0;
   LST_DO_CODE(OB_UNIS_ADD_LEN, runtime_schema_version_);
-  len += data_table_.get_serialize_size();
+  len += data_table_ == nullptr ? 0 : data_table_->get_serialize_size();
   OB_UNIS_ADD_LEN(col_descs_);
   return len;
 }
@@ -766,7 +788,7 @@ int ObTableDMLParam::prepare_storage_param(const ObIArray<uint64_t> &column_ids)
     col_descs_.set_capacity(static_cast<uint32_t>(col_cnt));
     for (int64_t i = 0; OB_SUCC(ret) && i < col_cnt; ++i) {
       column_id = column_ids.at(i);
-      if (nullptr == (col_param = data_table_.get_column(column_id))) {
+      if (nullptr == (col_param = get_data_table().get_column(column_id))) {
         ret = OB_INVALID_ARGUMENT;
       } else {
         col_desc.col_id_ = static_cast<uint32_t>(column_id);
@@ -806,10 +828,12 @@ int ObTableDMLParam::set_data_table_rowkey_tags(share::schema::ObSchemaGetterGua
   int ret = OB_SUCCESS;
   if (OB_UNLIKELY(nullptr == guard || nullptr == index_schema)) {
     ret = OB_INVALID_ARGUMENT;
+  } else if (!owns_data_table_ || data_table_ == nullptr) {
+    ret = OB_ERR_UNEXPECTED;
   } else {
     const ObTableSchema *data_table_schema = index_schema;
     common::ObSEArray<uint64_t, 4> data_table_rowkey_cids;
-    const common::ObIArray<ObColumnParam *> &columns = data_table_.get_columns();
+    const common::ObIArray<ObColumnParam *> &columns = get_data_table().get_columns();
     if (index_schema->is_index_table()) {
       if (OB_FAIL(guard->get_table_schema( index_schema->get_data_table_id(), data_table_schema))) {
       } else if (OB_ISNULL(data_table_schema)) {
@@ -846,8 +870,9 @@ namespace data_plane
 class ObStorageDmlTablePlanState final : public ObIDmlTablePlanState
 {
 public:
-  ObStorageDmlTablePlanState(common::ObIAllocator &allocator, const bool needs_update_col_map)
-    : allocator_(allocator), legacy_(allocator, needs_update_col_map)
+  ObStorageDmlTablePlanState(common::ObIAllocator &allocator, bool needs_update_col_map,
+                             const share::schema::ObTableDMLParam *schema_source)
+    : allocator_(allocator), legacy_(allocator, needs_update_col_map, schema_source)
   {}
   virtual ~ObStorageDmlTablePlanState() {}
 
@@ -971,12 +996,21 @@ const ObIDmlTablePlanState *table_view(const ObIDmlTablePlanState *state)
 }
 }
 
-ObDmlTablePlan::ObDmlTablePlan(common::ObIAllocator &allocator, const bool needs_update_col_map)
+ObDmlTablePlan::ObDmlTablePlan(common::ObIAllocator &allocator, bool needs_update_col_map,
+                             const ObDmlTablePlan *schema_source)
   : allocator_(allocator), state_(nullptr)
 {
   void *buf = allocator_.alloc(sizeof(ObStorageDmlTablePlanState));
   if (nullptr != buf) {
-    state_ = new (buf) ObStorageDmlTablePlanState(allocator_, needs_update_col_map);
+    const auto *source = schema_source == nullptr ? nullptr :
+        static_cast<const ObStorageDmlTablePlanState *>(schema_source->state_);
+    auto *state = new (buf) ObStorageDmlTablePlanState(
+        allocator_, needs_update_col_map, source == nullptr ? nullptr : &source->legacy_);
+    if (state->legacy_.has_table_schema()) {
+      state_ = state;
+    } else {
+      state->destroy();
+    }
   }
 }
 
@@ -1007,6 +1041,12 @@ int ObDmlTablePlan::build(const share::schema::ObTableSchema *table_schema,
   return nullptr == state_
       ? common::OB_ALLOCATE_MEMORY_FAILED
       : state_->build(table_schema, tenant_schema_version, column_ids);
+}
+
+int ObDmlTablePlan::build_shared_projection(const common::ObIArray<uint64_t> &column_ids)
+{
+  return nullptr == state_ ? common::OB_ALLOCATE_MEMORY_FAILED
+      : static_cast<ObStorageDmlTablePlanState *>(state_)->legacy_.build_shared_projection(column_ids);
 }
 
 int ObDmlTablePlan::set_data_table_rowkey_tags(

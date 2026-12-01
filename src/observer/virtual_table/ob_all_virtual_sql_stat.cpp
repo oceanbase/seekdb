@@ -158,7 +158,7 @@ bool ObAllVirtualSqlStatIter::operator()(sql::ObSQLSessionMgr::Key key, ObSQLSes
         } else if (OB_ISNULL(buf = allocator_->alloc(sizeof(OwnedSqlStatRecord), ObMemAttr("TmpSqlStatMgr")))) {
           ret = OB_ALLOCATE_MEMORY_FAILED;
         } else if (FALSE_IT(value = new(buf) OwnedSqlStatRecord())) {
-        } else if (OB_FAIL(value->get_sql_stat_info().init(key, *sess_info, sql, nullptr /*phy_plan*/))) {
+        } else if (OB_FAIL(value->get_sql_stat_info().init(key, *sess_info, sql))) {
         } else if (OB_FAIL(value->sum_stat_value(executing_sql_stat_record))) {
         } else if (OB_FAIL(tmp_sql_stat_map_.set_refactored(key, value))) {
         }
@@ -201,49 +201,28 @@ int ObAllVirtualSqlStatIter::get_next_sql_stat (
           } else if (OB_ISNULL(guard.get_cache_obj())) {
             ret = OB_ERR_UNEXPECTED;
           } else {
-            bool is_succ_get_stat_value = false;
-            const ObExecutedSqlStatRecord *tmp_sql_stat_value = nullptr;
-            const ObPhysicalPlan *source_plan = nullptr;
+            bool have_snapshot = false;
             if (ObLibCacheNameSpace::NS_SQLSTAT == guard.get_cache_obj()->get_ns()) {
-              ObSqlStatRecordObj *cache_obj = static_cast<ObSqlStatRecordObj *>(guard.get_cache_obj());
-              if (OB_NOT_NULL(cache_obj) && OB_NOT_NULL(cache_obj->get_record_value()) && 
-                  cache_obj->get_record_value()->get_key().is_valid()) {
-                tmp_sql_stat_value = cache_obj->get_record_value();
-                is_succ_get_stat_value = true;
-              } 
+              const auto *cache_obj = static_cast<const ObSqlStatRecordObj *>(guard.get_cache_obj());
+              if (cache_obj->get_record_value()->get_key().is_valid()
+                  && OB_SUCC(ret = sql_stat_value.assign(*cache_obj->get_record_value()))) {
+                have_snapshot = true;
+              }
             } else if (ObLibCacheNameSpace::NS_CRSR == guard.get_cache_obj()->get_ns()) {
-              ObPhysicalPlan *plan = static_cast<ObPhysicalPlan *>(guard.get_cache_obj());
-              if (OB_NOT_NULL(plan) && plan->sql_stat_record_value_.get_key().is_valid()) {
-                tmp_sql_stat_value = &(plan->sql_stat_record_value_);
-                source_plan = plan;
-                is_succ_get_stat_value = true;
-              } 
-            } 
-            if (OB_SUCC(ret) && is_succ_get_stat_value) {
-              if (OB_ISNULL(tmp_sql_stat_value)) {
-                // continue, do nothing
-              } else {
-                ObExecutedSqlStatRecord *value = nullptr;
-                if (OB_FAIL(sql_stat_value.assign(*(tmp_sql_stat_value)))) {
-                } else {
-                  if (nullptr != source_plan) {
-                    sql_stat_value.get_sql_stat_info().copy_query_sql_from_plan(*source_plan);
-                  }
-                  int tmp_ret = tmp_sql_stat_map_.get_refactored(sql_stat_value.get_key(), value);
-                  if (OB_HASH_NOT_EXIST == tmp_ret) {
-                    // do nothing
-                  } else if (OB_SUCCESS == tmp_ret) {
-                    if (OB_FAIL(sql_stat_value.sum_stat_value(*value))) {
-                    } else if (OB_FAIL(tmp_sql_stat_map_.erase_refactored(sql_stat_value.get_key()))) {
-                    }
-                  } else {
-                    ret = OB_ERR_UNEXPECTED;
-                    LOG_WARN("fail to get from refactored", KR(ret), KR(tmp_ret));
-                  }
-                }
+              const auto *plan = static_cast<const ObPhysicalPlan *>(guard.get_cache_obj());
+              have_snapshot = plan->sql_stat_record_value_.copy_to(*plan, sql_stat_value);
+            }
+            if (OB_SUCC(ret) && have_snapshot) {
+              ObExecutedSqlStatRecord *value = nullptr;
+              const int lookup_ret = tmp_sql_stat_map_.get_refactored(sql_stat_value.get_key(), value);
+              if (OB_HASH_NOT_EXIST == lookup_ret) {
+              } else if (OB_SUCCESS != lookup_ret) {
+                ret = OB_ERR_UNEXPECTED;
+                LOG_WARN("fail to get from refactored", KR(ret), KR(lookup_ret));
+              } else if (OB_FAIL(sql_stat_value.sum_stat_value(*value))) {
+              } else if (OB_FAIL(tmp_sql_stat_map_.erase_refactored(sql_stat_value.get_key()))) {
               }
             }
-
           }
         }
       } else if (!tmp_sql_stat_map_.empty()) {

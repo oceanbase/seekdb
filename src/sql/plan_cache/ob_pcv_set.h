@@ -39,6 +39,7 @@ class ObPhysicalPlan;
 class ObPlanCache;
 class ObPlanCacheValue;
 class ObPlanCacheCtx;
+class ObPlanCacheEnvironment;
 
 class ObPCVSet : public ObILibCacheNode
 {
@@ -95,6 +96,7 @@ public:
   ObLibCacheNameSpace get_key_namespace() const { return key_namespace_; }
   int check_contains_table(uint64_t db_id, common::ObString tab_name, bool &contains);
   bool set_expired_time();
+  ObPlanCacheEnvironment *get_cache_environment() const { return cache_environment_; }
 
   TO_STRING_KV(K_(is_inited));
 
@@ -116,6 +118,7 @@ private:
 private:
   bool is_inited_;
   uint64_t key_db_id_;
+  ObPlanCacheEnvironment *cache_environment_ = nullptr;
   ObLibCacheNameSpace key_namespace_;
   common::ObIAllocator *pc_alloc_;
   common::ObDList<ObPlanCacheValue> pcv_list_;

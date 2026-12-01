@@ -1024,8 +1024,8 @@ int ObDASLegacyTRMergeIter::build_query_tokens(const ObDASIRScanCtDef *ir_ctdef,
     // TODO: FTParseHelper currently does not support deduplicate tokens
     //       We should abstract such universal analyse functors into utility structs
     const ObString &search_text_string = search_text_datum->get_string();
-    const ObString &parser_name = ir_ctdef->get_inv_idx_scan_ctdef()->table_param_.get_parser_name();
-    const ObString &parser_properties = ir_ctdef->get_inv_idx_scan_ctdef()->table_param_.get_parser_property();
+    const ObString &parser_name = ir_ctdef->parser_config_.name_;
+    const ObString &parser_properties = ir_ctdef->parser_config_.properties_;
 
     const ObObjMeta &meta = search_text->obj_meta_;
     int64_t doc_length = 0;

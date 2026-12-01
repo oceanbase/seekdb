@@ -64,7 +64,7 @@ public:
   void set_onetime_plan() { onetime_plan_ = true; }
   void set_init_plan() { init_plan_ = true;}
 
-  const ExprFixedArray &get_output() const { return op_.get_spec().output_; }
+  const ObExprPtrIArray &get_output() const { return op_.get_spec().output_; }
   ObOperator &get_op() const { return op_; }
 
   int get_next_row();

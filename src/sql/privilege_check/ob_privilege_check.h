@@ -47,6 +47,8 @@ public:
   ///@param stmt_need_priv[in] privs needed in executing a query
   static int check_privilege(const ObSqlCtx &ctx,
                              const share::schema::ObStmtNeedPrivs &stmt_need_priv);
+  static int check_privilege(const ObSqlCtx &ctx,
+                             const share::schema::ObCachedStmtNeedPrivs &stmt_need_priv);
 
   static int check_privilege_new(const ObSqlCtx &ctx,
                                  const ObStmt *basic_stmt,
@@ -88,6 +90,10 @@ public:
                              const stmt::StmtType stmt_type,
                              const bool has_global_variable,
                              const share::schema::ObStmtNeedPrivs &stmt_need_privs);
+  static int check_read_only(const ObSqlCtx &ctx,
+                             const stmt::StmtType stmt_type,
+                             const bool has_global_variable,
+                             const share::schema::ObCachedStmtNeedPrivs &stmt_need_privs);
 private:
   static int append_cte_stmts(const ObDMLStmt &stmt,
                               bool include_unreferenced_ctes,

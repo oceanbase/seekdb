@@ -406,11 +406,14 @@ int ObDmlCgService::generate_update_ctdef(ObLogDelUpd &op,
   if (OB_SUCC(ret)) {
     //the updated row may not be changed, so need to generate das lock op
     ObDMLCtDefAllocator<ObDASLockCtDef> dlock_allocator(cg_.phy_plan_->get_allocator());
-    if (OB_ISNULL(upd_ctdef.dlock_ctdef_ = dlock_allocator.alloc())) {
+    const data_plane::ObDmlTablePlan &update_table = upd_ctdef.dupd_ctdef_.table_param_;
+    const data_plane::ObDmlTablePlan *schema_source = update_table.is_valid() ? &update_table : nullptr;
+    if (OB_ISNULL(upd_ctdef.dlock_ctdef_ = dlock_allocator.alloc(schema_source))) {
       ret = OB_ALLOCATE_MEMORY_FAILED;
     } else if (OB_FAIL(generate_das_lock_ctdef(op, index_dml_info,
                                                *upd_ctdef.dlock_ctdef_,
-                                               old_row))) {
+                                               old_row,
+                                               schema_source != nullptr))) {
     }
   }
 
@@ -818,6 +821,7 @@ int ObDmlCgService::generate_scan_ctdef(ObLogInsert &op,
   // The index_tid_ and ref_table_id_ of the main table are the same
   scan_ctdef.ref_table_id_ = ref_table_id;
   
+  DASScanDomainInfo *domain_info = nullptr;
   if (OB_ISNULL(op.get_plan()) ||
       OB_ISNULL(schema_guard = op.get_plan()->get_optimizer_context().get_sql_schema_guard()) ||
       OB_ISNULL(schema_guard->get_schema_guard())) {
@@ -843,13 +847,14 @@ int ObDmlCgService::generate_scan_ctdef(ObLogInsert &op,
                                            scan_ctdef.pd_expr_spec_.access_exprs_))) {
   } else if (OB_FAIL(cg_.generate_rt_exprs(domain_id_raw_expr, domain_id_expr))) {
   } else if (OB_FAIL(scan_ctdef.access_column_ids_.init(access_exprs.count()))) {
-  } else if (OB_FAIL(scan_ctdef.domain_id_idxs_.prepare_allocate(domain_id_col_ids.count()))) {
-  } else if (OB_FAIL(scan_ctdef.domain_types_.assign(domain_types))) {
-  } else if (OB_FAIL(scan_ctdef.domain_tids_.assign(domain_tids))) {
+  } else if (!domain_types.empty() && OB_FAIL(scan_ctdef.init_domain_info(domain_info))) {
   } else {
-    // prepare domain_id_idxs_
-    ARRAY_FOREACH(scan_ctdef.domain_id_idxs_, i) {
-      if (OB_FAIL(scan_ctdef.domain_id_idxs_.at(i).prepare_allocate(domain_id_col_ids.at(i).count()))) {
+    if (nullptr != domain_info) {
+      OZ(domain_info->id_idxs_.prepare_allocate(domain_id_col_ids.count()));
+      OZ(domain_info->types_.assign(domain_types));
+      OZ(domain_info->tids_.assign(domain_tids));
+      ARRAY_FOREACH(domain_info->id_idxs_, i) {
+        OZ(domain_info->id_idxs_.at(i).prepare_allocate(domain_id_col_ids.at(i).count()));
       }
     }
     ARRAY_FOREACH(index_dml_info.column_exprs_, i) {
@@ -871,7 +876,7 @@ int ObDmlCgService::generate_scan_ctdef(ObLogInsert &op,
       } else {
         for (int64_t j = 0; OB_SUCC(ret) && j < domain_id_col_ids.count(); ++j) {
           if (has_exist_in_array(domain_id_col_ids.at(j), base_cid, &idx)) {
-            scan_ctdef.domain_id_idxs_.at(j).at(idx) = tsc_col_ids.count() - 1;
+            domain_info->id_idxs_.at(j).at(idx) = tsc_col_ids.count() - 1;
             need_push = false;
           }
         }
@@ -1969,7 +1974,8 @@ int ObDmlCgService::generate_related_upd_ctdef(ObLogDelUpd &op,
 int ObDmlCgService::generate_das_lock_ctdef(ObLogicalOperator &op,
                                             const IndexDMLInfo &index_dml_info,
                                             ObDASLockCtDef &das_lock_ctdef,
-                                            const ObIArray<ObRawExpr*> &old_row)
+                                            const ObIArray<ObRawExpr*> &old_row,
+                                            bool shared_table_schema)
 {
   int ret = OB_SUCCESS;
   ObArray<ObRawExpr*> empty_new_row;
@@ -1982,7 +1988,9 @@ int ObDmlCgService::generate_das_lock_ctdef(ObLogicalOperator &op,
   } else if (OB_FAIL(get_table_schema_version(op,
                                               index_dml_info.ref_table_id_,
                                               das_lock_ctdef.schema_version_))) {
-  } else if (OB_FAIL(convert_table_dml_param(op, das_lock_ctdef))) {
+  } else if (shared_table_schema
+             && OB_FAIL(das_lock_ctdef.table_param_.build_shared_projection(das_lock_ctdef.column_ids_))) {
+  } else if (!shared_table_schema && OB_FAIL(convert_table_dml_param(op, das_lock_ctdef))) {
   } else if (OB_FAIL(generate_dml_column_ids(op, index_dml_info.column_exprs_, dml_column_ids))) {
   } else if (OB_FAIL(generate_das_projector(dml_column_ids,
                                             das_lock_ctdef.column_ids_,

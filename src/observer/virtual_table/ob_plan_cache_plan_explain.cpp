@@ -214,34 +214,23 @@ int ObExpVisitor::get_property<ObOpSpec>(const ObOpSpec &cur_op,
                                          common::ObString &property)
 {
   int ret = OB_SUCCESS;
-  char *buf = NULL;
-  int64_t pos = 0;
-  if (OB_ISNULL(buf = static_cast<char *> (allocator_.alloc(OB_MAX_OPERATOR_PROPERTY_LENGTH)))) {
-    ret = OB_ALLOCATE_MEMORY_FAILED;
-    SERVER_LOG(WARN, "failed to allocate memory", K(ret));
-  } else {
-    switch (cur_op.get_type()) {
-    case PHY_TABLE_SCAN: {
-      if (OB_FAIL(static_cast<const ObTableScanSpec &>(cur_op).explain_index_selection_info(
-                  buf, OB_MAX_OPERATOR_PROPERTY_LENGTH, pos))) {
-        if (ret == OB_SIZE_OVERFLOW) {
-          ret = OB_SUCCESS;
-          SERVER_LOG(INFO,
-                     "The properties of ObTableScanSpec exceed "
-                     "OB_MAX_OPERATOR_PROPERTY_LENGTH and have been truncated.",
-                     K(ret), K(OB_MAX_OPERATOR_PROPERTY_LENGTH));
-        } else {
-          SERVER_LOG(WARN, "fail to gen property", K(ret));
-        }
-      } else {
-        property.assign_ptr(buf, pos);
+  property = ObString::make_string("NULL");
+  if (PHY_TABLE_SCAN == cur_op.get_type()) {
+    if (!plan_properties_loaded_) {
+      plan_properties_loaded_ = true;
+      const ObPhysicalPlan *plan = cur_op.get_phy_plan();
+      const ObLogicalPlanRawData *raw_plan = nullptr == plan ? nullptr : plan->get_logical_plan();
+      if (nullptr != raw_plan && OB_FAIL(raw_plan->uncompress_logical_plan(
+                                          plan_properties_allocator_, plan_items_))) {
       }
-      break;
     }
-    default: {
-      property = ObString::make_string("NULL");
-      break;
-    }
+    for (int64_t i = 0; OB_SUCC(ret) && i < plan_items_.count(); ++i) {
+      const ObSqlPlanItem &item = *plan_items_.at(i);
+      if (item.id_ == cur_op.get_id() && item.optimizer_len_ > 0) {
+        property.assign_ptr(item.optimizer_,
+                            std::min<int64_t>(item.optimizer_len_, OB_MAX_OPERATOR_PROPERTY_LENGTH - 1));
+        break;
+      }
     }
   }
   return ret;

@@ -45,6 +45,37 @@ class ObString;
 namespace sql
 {
 class ObPhysicalPlan;
+class ObPlanCache;
+
+// Immutable settings shared by a cache node and its physical plans.
+class ObPlanCacheEnvironment
+{
+public:
+  static int create(ObPlanCache &cache, const common::ObString &sys_vars,
+                    const common::ObString &config, ObPlanCacheEnvironment *&env);
+  void retain() { ATOMIC_INC(&ref_count_); }
+  void release();
+
+  common::ObString sys_vars() const
+  {
+    return common::ObString(sys_vars_len_, reinterpret_cast<const char *>(this + 1));
+  }
+  common::ObString config() const
+  {
+    return common::ObString(config_len_, reinterpret_cast<const char *>(this + 1) + sys_vars_len_);
+  }
+
+private:
+  ObPlanCacheEnvironment(ObPlanCache &cache, const int32_t sys_vars_len, const int32_t config_len)
+    : cache_(cache), ref_count_(1), sys_vars_len_(sys_vars_len), config_len_(config_len)
+  {}
+
+  ObPlanCache &cache_;
+  int64_t ref_count_;
+  int32_t sys_vars_len_;
+  int32_t config_len_;
+  DISALLOW_COPY_AND_ASSIGN(ObPlanCacheEnvironment);
+};
 
 typedef common::ObSEArray<ObString, 1, common::ModulePageAllocator, true> TmpTableNameArray;
 
@@ -117,14 +148,21 @@ struct ObPlanCacheKey : public ObILibCacheKey
   virtual inline int deep_copy(common::ObIAllocator &allocator,
                                const ObILibCacheKey &other)
   {
+    return deep_copy(allocator, static_cast<const ObPlanCacheKey &>(other), nullptr);
+  }
+
+  int deep_copy(common::ObIAllocator &allocator, const ObPlanCacheKey &pc_key,
+                const ObPlanCacheEnvironment *env)
+  {
     int ret = common::OB_SUCCESS;
-    const ObPlanCacheKey &pc_key = static_cast<const ObPlanCacheKey&>(other);
     if (OB_FAIL(common::ob_write_string(allocator, pc_key.name_, name_))) {
-    } else if (OB_FAIL(common::ob_write_string(allocator, pc_key.sys_vars_str_,
-                                               sys_vars_str_))) {
-    } else if (OB_FAIL(common::ob_write_string(allocator, pc_key.config_str_,
-                                                config_str_))) {
-    } else {
+    } else if (env != nullptr) {
+      sys_vars_str_ = env->sys_vars();
+      config_str_ = env->config();
+    } else if (OB_FAIL(common::ob_write_string(allocator, pc_key.sys_vars_str_, sys_vars_str_))) {
+    } else if (OB_FAIL(common::ob_write_string(allocator, pc_key.config_str_, config_str_))) {
+    }
+    if (OB_SUCC(ret)) {
       db_id_ = pc_key.db_id_;
       key_id_ = pc_key.key_id_;
       sessid_ = pc_key.sessid_;
@@ -136,18 +174,6 @@ struct ObPlanCacheKey : public ObILibCacheKey
     return ret;
   }
 
-  inline void destory(common::ObIAllocator &allocator)
-  {
-    if (NULL != name_.ptr()) {
-      allocator.free(name_.ptr());
-    }
-    if (NULL != sys_vars_str_.ptr()) {
-      allocator.free(sys_vars_str_.ptr());
-    }
-    if (NULL != config_str_.ptr()) {
-      allocator.free(config_str_.ptr());
-    }
-  }
   virtual inline uint64_t hash() const
   {
     int ret = common::OB_SUCCESS;

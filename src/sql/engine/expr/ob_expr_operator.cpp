@@ -3339,7 +3339,7 @@ int ObSubQueryRelationalExpr::setup_row(
         ret = OB_ERR_UNEXPECTED;
       } else if (OB_FAIL(iter->rewind())) {
       } else {
-        row = &const_cast<ExprFixedArray &>(iter->get_output()).at(0);
+        row = iter->get_output().get_data();
         used_ctx = &iter->get_eval_ctx();
       }
     }

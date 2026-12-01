@@ -553,6 +553,20 @@ int ObStaticEngineCG::generate_rt_exprs(const ObIArray<ObRawExpr *> &src,
   return ret;
 }
 
+int ObStaticEngineCG::generate_rt_exprs(const ObIArray<ObRawExpr *> &src, OpExprArray &dst)
+{
+  int ret = dst.allocate(phy_plan_->get_allocator(), src.count());
+  for (int64_t i = 0; OB_SUCC(ret) && i < src.count(); ++i) {
+    ObRawExpr *raw_expr = src.at(i);
+    ObExpr *expr = nullptr;
+    CK(OB_NOT_NULL(raw_expr));
+    OZ(generate_rt_expr(*raw_expr, expr));
+    CK(OB_NOT_NULL(expr));
+    OX(dst.at(i) = expr);
+  }
+  return ret;
+}
+
 int ObStaticEngineCG::generate_spec_basic(ObLogicalOperator &op,
                                           ObOpSpec &spec,
                                           const bool check_eval_once,
@@ -682,10 +696,11 @@ int ObStaticEngineCG::get_query_compress_type(const ObLogPlan &log_plan,
   return ret;
 }
 
+template <typename ExprArray>
 int ObStaticEngineCG::generate_calc_exprs(
     const ObIArray<ObRawExpr *> &dep_exprs,
     const ObIArray<ObRawExpr *> &cur_exprs,
-    ObIArray<ObExpr *> &calc_exprs,
+    ExprArray &calc_exprs,
     const log_op_def::ObLogOpType log_type,
     bool check_eval_once,
     bool need_flatten_gen_col)
@@ -747,6 +762,14 @@ int ObStaticEngineCG::generate_calc_exprs(
 
   return ret;
 }
+
+template int ObStaticEngineCG::generate_calc_exprs<ExprFixedArray>(
+    const ObIArray<ObRawExpr *> &dep_exprs,
+    const ObIArray<ObRawExpr *> &cur_exprs,
+    ExprFixedArray &calc_exprs,
+    log_op_def::ObLogOpType log_type,
+    bool check_eval_once,
+    bool need_flatten_gen_col);
 
 // CAUTION: generate_rt_expr()/generate_rt_exprs() can't be invoked in this function,
 // because calc_exprs_ is already generated.
@@ -1490,10 +1513,10 @@ int ObStaticEngineCG::prepare_topn_runtime_filter_info(ObLogSort &op, ObOpSpec &
       } else if (OB_FAIL(cmp_metas.push_back(cmp_meta))) {
       }
     }
-    ObPushDownTopNFilterInfo *topn_filter_info =
-        &static_cast<ObSortSpec &>(spec).pd_topn_filter_info_;
+    ObSortSpec &sort_spec = static_cast<ObSortSpec &>(spec);
     if (OB_FAIL(ret)) {
-    } else if (OB_FAIL(topn_filter_info->init(
+    } else if (OB_FAIL(sort_spec.init_pd_topn_filter())) {
+    } else if (OB_FAIL(sort_spec.pd_topn_filter_info_->init(
                    op.get_p2p_sequence_id(), effective_sk_cnt, total_sk_cnt, cmp_metas,
                    ObP2PDatahubMsgBase::PD_TOPN_FILTER_MSG, pd_topn_filter_rt_expr->expr_ctx_id_,
                    is_shared_pd_topn_filter, is_shuffle_pd_topn_filter, max_batch_size,
@@ -1544,7 +1567,6 @@ int ObStaticEngineCG::generate_spec(ObLogExprValues &op,
     if (OB_FAIL(ret)) { /* do nothing */
     } else if (OB_FAIL(spec.values_.prepare_allocate(op.get_value_exprs().count()))) {
     } else if (OB_FAIL(spec.column_names_.prepare_allocate(op.get_value_desc().count()))) {
-    } else if (OB_FAIL(spec.str_values_array_.prepare_allocate(op.get_output_exprs().count()))) {
     } else if (OB_FAIL(spec.is_strict_json_desc_.prepare_allocate(op.get_value_desc().count()))) {
     } else {
       for (int64_t i = 0; OB_SUCC(ret) && i < op.get_value_exprs().count(); i++) {
@@ -1577,7 +1599,9 @@ int ObStaticEngineCG::generate_spec(ObLogExprValues &op,
         if (ob_is_enumset_tc(output_raw_expr->get_data_type())) {
           const uint16_t subschema_id = output_raw_expr->get_subschema_id();
           const ObEnumSetMeta *meta = NULL;
-          if (OB_FAIL(exec_ctx->get_enumset_meta_by_subschema_id(subschema_id, false, meta))) {
+          if (spec.str_values_array_.empty()
+              && OB_FAIL(spec.str_values_array_.prepare_allocate(op.get_output_exprs().count()))) {
+          } else if (OB_FAIL(exec_ctx->get_enumset_meta_by_subschema_id(subschema_id, false, meta))) {
           } else if (OB_ISNULL(meta) || OB_ISNULL(meta->get_str_values())) {
             ret = OB_ERR_UNEXPECTED;
           } else {
@@ -3409,7 +3433,9 @@ int ObStaticEngineCG::generate_normal_tsc(ObLogTableScan &op, ObTableScanSpec &s
     }
   }
   OZ(generate_tsc_flags(op, spec));
-  OX(spec.set_est_cost_simple_info(op.get_est_cost_simple_info()));
+  if (opt_ctx_->is_use_auto_dop()) {
+    OZ(spec.set_est_cost_simple_info(op.get_est_cost_simple_info()));
+  }
 
   OZ(ob_write_string(phy_plan_->get_allocator(), op.get_table_name(), tbl_name));
   OZ(ob_write_string(phy_plan_->get_allocator(), op.get_index_name(), index_name));
@@ -3418,7 +3444,6 @@ int ObStaticEngineCG::generate_normal_tsc(ObLogTableScan &op, ObTableScanSpec &s
   OZ(op.is_top_table_scan(is_top_table_scan));
   spec.is_top_table_scan_ = is_top_table_scan;
 
-  OZ(set_optimization_info(op, spec));
   OZ(set_partition_range_info(op, spec));
 
   if (OB_SUCC(ret)) {
@@ -3428,10 +3453,6 @@ int ObStaticEngineCG::generate_normal_tsc(ObLogTableScan &op, ObTableScanSpec &s
     spec.frozen_version_ = op.get_plan()->get_optimizer_context().get_global_hint().frozen_version_;
     spec.use_dist_das_ = op.use_das();
     spec.batch_scan_flag_ = op.use_batch();
-    spec.table_row_count_ = op.get_table_row_count();
-    spec.output_row_count_ = static_cast<int64_t>(op.get_output_row_count());
-    spec.query_range_row_count_ = static_cast<int64_t>(op.get_logical_query_range_row_count());
-    spec.index_back_row_count_ = static_cast<int64_t>(op.get_index_back_row_count());
     spec.table_name_ = tbl_name;
     spec.index_name_ = index_name;
     // das path not under gi control (TODO: separate gi_above flag from das tsc spec)
@@ -3570,8 +3591,9 @@ int ObStaticEngineCG::generate_normal_tsc(ObLogTableScan &op, ObTableScanSpec &s
         if (OB_UNLIKELY(ddl_table_schema->get_parser_name_str().empty())) {
           ret = OB_ERR_UNEXPECTED;
         } else {
-          OZ(ob_write_string(phy_plan_->get_allocator(), ddl_table_schema->get_parser_name_str(), spec.parser_name_));
-          OZ(ob_write_string(phy_plan_->get_allocator(), ddl_table_schema->get_parser_property_str(), spec.parser_properties_));
+          OZ(storage::FtsParserConfig::set(phy_plan_->get_allocator(),
+              ddl_table_schema->get_parser_name_str(), ddl_table_schema->get_parser_property_str(),
+              spec.fts_parser_config_));
         }
       } else if (ddl_table_schema->is_index_table()) {
         const bool is_vec_data_complement = (ddl_table_schema->is_vec_index_snapshot_data_type() ||
@@ -4020,29 +4042,6 @@ int ObStaticEngineCG::calc_equal_cond_opposite(const ObLogJoin &op,
     } else {
       ret = OB_ERR_UNEXPECTED;
     }
-  }
-  return ret;
-}
-
-int ObStaticEngineCG::set_optimization_info(ObLogTableScan &op, ObTableScanSpec &spec)
-{
-  int ret = OB_SUCCESS;
-  CK(OB_NOT_NULL(phy_plan_));
-  OZ(spec.set_est_row_count_record(op.get_est_row_count_record()));
-  if (OB_SUCC(ret)) {
-    spec.table_row_count_ = op.get_table_row_count();
-    spec.output_row_count_ = static_cast<int64_t>(op.get_output_row_count());
-    spec.phy_query_range_row_count_ = static_cast<int64_t>(op.get_phy_query_range_row_count());
-    spec.query_range_row_count_ = static_cast<int64_t>(op.get_logical_query_range_row_count());
-    spec.index_back_row_count_ = static_cast<int64_t>(op.get_index_back_row_count());
-  }
-  if (OB_NOT_NULL(op.get_table_opt_info())) {
-    OZ(spec.set_available_index_name(op.get_table_opt_info()->available_index_name_,
-                                     phy_plan_->get_allocator()));
-    OZ(spec.set_unstable_index_name(op.get_table_opt_info()->unstable_index_name_,
-                                  phy_plan_->get_allocator()));
-    OZ(spec.set_pruned_index_name(op.get_table_opt_info()->pruned_index_name_,
-                                  phy_plan_->get_allocator()));
   }
   return ret;
 }
@@ -5584,7 +5583,6 @@ int ObStaticEngineCG::set_properties_post(const ObLogPlan &log_plan, ObPhysicalP
     phy_plan.set_access_shape(log_plan.get_optimizer_context().get_access_shape());
     phy_plan.set_param_count(log_plan.get_stmt()->get_pre_param_size());
     phy_plan.set_signature(log_plan.get_signature());
-    phy_plan.set_plan_hash_value(log_plan.get_signature());
     phy_plan.set_stmt_type(log_plan.get_stmt()->get_stmt_type());
     phy_plan.set_literal_stmt_type(exec_ctx->get_stmt_factory()->get_query_ctx()->get_literal_stmt_type());
     if (exec_ctx->get_stmt_factory()->get_query_ctx()->has_nested_sql()) {
@@ -5605,7 +5603,6 @@ int ObStaticEngineCG::set_properties_post(const ObLogPlan &log_plan, ObPhysicalP
     phy_plan.set_minimal_worker_count(log_plan.get_optimizer_context().get_minimal_worker_count());
     phy_plan.set_is_batched_multi_stmt(log_plan.get_optimizer_context().is_batched_multi_stmt());
     phy_plan.set_need_consistent_snapshot(log_plan.need_consistent_read());
-    phy_plan.set_is_inner_sql(my_session->is_inner());
     phy_plan.set_is_batch_params_execute(sql_ctx->is_batch_params_execute());
     if (log_plan.get_optimizer_context().is_online_ddl()) {
       if (log_plan.get_stmt()->get_table_items().count() > 0) {

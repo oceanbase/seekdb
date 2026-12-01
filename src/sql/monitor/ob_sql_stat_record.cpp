@@ -77,35 +77,43 @@ bool ObSqlStatRecordKey::is_equal(const ObILibCacheKey &other) const
   return cmp_ret;
 }
 
-int ObSqlStatInfo::init(
-  const ObSqlStatRecordKey& key,
-  const ObSQLSessionInfo &session_info,
-  const ObString &sql,
-  const ObPhysicalPlan *plan)
+void SqlStatParsingInfo::capture(const ObSQLSessionInfo &session)
+{
+  sql_type_ = session.get_stmt_type();
+  collation_ = session.get_local_collation_connection();
+  db_id_ = session.get_database_id();
+  user_id_ = session.get_user_id();
+  const ObString db_name = session.get_database_name();
+  const int64_t length = std::min<int64_t>(db_name.length(), OB_MAX_DATABASE_NAME_LENGTH);
+  if (length > 0) {
+    MEMCPY(db_name_, db_name.ptr(), length);
+  }
+  db_name_[length] = '\0';
+}
+
+int ObSqlStatInfo::init(const ObSqlStatRecordKey &key, const ObSQLSessionInfo &session_info,
+                      const ObString &sql)
 {
   int ret = OB_SUCCESS;
-  if (OB_FAIL(key_.deep_copy(key))){
+  if (OB_FAIL(key_.deep_copy(key))) {
   } else {
-    sql_type_ = session_info.get_stmt_type();
-    sql_cs_type_ = session_info.get_local_collation_connection();
-    parsing_db_id_ = session_info.get_database_id();
-    parsing_user_id_= session_info.get_user_id() < 0 ? 0: session_info.get_user_id();
-    ObString db_name = session_info.get_database_name();
-    if (!db_name.empty()) {
-      ObString::obstr_size_t size = MIN(static_cast<ObString::obstr_size_t>(STRLEN(db_name.ptr()) + 1), OB_MAX_DATABASE_NAME_LENGTH);
-      MEMCPY(parsing_db_name_, db_name.ptr(), size);
-      parsing_db_name_[size] = '\0';
-    }
-
-    if (OB_ISNULL(plan)) {
-      write_query_sql(sql);
-    } else {
-      plan_id_ = plan->get_plan_id();
-      plan_type_ = plan->get_plan_type();
-      first_load_time_ = plan->stat_.gen_time_;
-    }
+    parsing_info_.capture(session_info);
+    write_query_sql(sql);
   }
   return ret;
+}
+
+void ObSqlStatInfo::init_from_plan(const ObPhysicalPlan &plan, const char *sql_id,
+                                   const SqlStatParsingInfo &parsing_info)
+{
+  key_.reset();
+  MEMCPY(key_.sql_id_, sql_id, common::OB_MAX_SQL_ID_LENGTH);
+  key_.set_plan_hash(plan.get_plan_hash_value());
+  plan_id_ = plan.get_plan_id();
+  plan_type_ = plan.get_plan_type();
+  first_load_time_ = plan.stat_.gen_time_;
+  parsing_info_ = parsing_info;
+  write_query_sql(plan.need_param() ? plan.stat_.stmt_ : plan.stat_.raw_sql_);
 }
 
 void ObSqlStatInfo::write_query_sql(const ObString &sql)
@@ -118,44 +126,30 @@ void ObSqlStatInfo::write_query_sql(const ObString &sql)
   }
 }
 
-void ObSqlStatInfo::copy_query_sql_from_plan(const ObPhysicalPlan &plan)
-{
-  write_query_sql(plan.need_param() ? plan.stat_.stmt_ : plan.stat_.raw_sql_);
-}
-
 void ObSqlStatInfo::reset()
 {
   key_.reset();
   plan_id_ = 0;
   plan_type_ = 0;
-  parsing_db_id_ = 0;
+  parsing_info_ = SqlStatParsingInfo{};
   if (nullptr != query_sql_) {
     query_sql_[0] = '\0';
   }
-  sql_cs_type_ = common::CS_TYPE_INVALID;
-  sql_type_ = 0;
-  parsing_db_name_[0] = '\0';
-  parsing_db_name_[OB_MAX_DATABASE_NAME_LENGTH] = '\0';
   first_load_time_ = 0;
 }
 
-int ObSqlStatInfo::assign(const ObSqlStatInfo& other)
+int ObSqlStatInfo::assign(const ObSqlStatInfo &other)
 {
   int ret = OB_SUCCESS;
-  common::ObArenaAllocator no_use;
-  if (OB_FAIL(key_.deep_copy(no_use , other.get_key()))){
+  if (OB_FAIL(key_.deep_copy(other.get_key()))) {
   } else {
-    plan_id_ = other.get_plan_id();
-    plan_type_ = other.get_plan_type();
-    parsing_db_id_ = other.get_parsing_db_id();
-    parsing_user_id_ = other.get_parsing_user_id();
+    plan_id_ = other.plan_id_;
+    plan_type_ = other.plan_type_;
+    parsing_info_ = other.parsing_info_;
     if (nullptr != query_sql_) {
       MEMCPY(query_sql_, other.get_query_sql(), STRLEN(other.get_query_sql()) + 1);
     }
-    MEMCPY(parsing_db_name_, other.get_parsing_db_name(), static_cast<ObString::obstr_size_t>(STRLEN(other.get_parsing_db_name()) + 1));
-    sql_cs_type_ = other.get_sql_cs_type();
-    sql_type_ = other.get_sql_type();
-    first_load_time_ = other.get_first_load_time();
+    first_load_time_ = other.first_load_time_;
   }
   return ret;
 }
@@ -259,7 +253,7 @@ int ObExecutingSqlStatRecord::move_to_sqlstat_cache(
           ObSqlStatRecordObj *cache_obj = static_cast<ObSqlStatRecordObj *>(guard.get_cache_obj());
           ObExecutedSqlStatRecord *sql_stat_value = cache_obj->get_record_value();
           if (!is_use_cache) {
-            if (OB_FAIL(sql_stat_value->get_sql_stat_info().init(key, session_info, cur_sql, plan))) {
+            if (OB_FAIL(sql_stat_value->get_sql_stat_info().init(key, session_info, cur_sql))) {
             } 
           }
 
@@ -270,18 +264,7 @@ int ObExecutingSqlStatRecord::move_to_sqlstat_cache(
         }
       }
     } else {
-      ObExecutedSqlStatRecord *sql_stat_value = const_cast<ObExecutedSqlStatRecord *>(&(plan->sql_stat_record_value_));
-      if (OB_ISNULL(sql_stat_value)) {
-        ret = OB_ERR_UNEXPECTED;
-      } else {
-        if (!sql_stat_value->get_key().is_valid()) {
-          if (OB_FAIL(sql_stat_value->get_sql_stat_info().init(key, session_info, cur_sql, plan))) {
-          } 
-        }
-
-        if (OB_SUCC(ret) && OB_FAIL(sql_stat_value->sum_stat_value(*this))) {
-        }
-      } 
+      ret = plan->record_sql_stat(key.sql_id_, session_info, *this);
     }
   } else {
   }
@@ -289,7 +272,7 @@ int ObExecutingSqlStatRecord::move_to_sqlstat_cache(
 }
 
 
-int ObExecutedSqlStatRecord::sum_stat_value(ObExecutingSqlStatRecord& executing_record)
+int SqlStatCounters::sum_stat_value(ObExecutingSqlStatRecord &executing_record)
 {
   int ret = OB_SUCCESS;
   (void)ATOMIC_AAF(&executions_total_, executing_record.get_is_in_retry()? 0:1 );
@@ -303,7 +286,7 @@ int ObExecutedSqlStatRecord::sum_stat_value(ObExecutingSqlStatRecord& executing_
   return OB_SUCCESS;
 }
 
-int ObExecutedSqlStatRecord::sum_stat_value(ObExecutedSqlStatRecord& executed_record)
+int SqlStatCounters::sum_stat_value(const SqlStatCounters &executed_record)
 {
   int ret = OB_SUCCESS;
   (void)ATOMIC_AAF(&executions_total_, executed_record.get_executions_total() );
@@ -315,41 +298,86 @@ int ObExecutedSqlStatRecord::sum_stat_value(ObExecutedSqlStatRecord& executed_re
   (void)ATOMIC_AAF(&partition_total_, executed_record.get_partition_total());
   return OB_SUCCESS;
 }
-int ObExecutedSqlStatRecord::assign(const ObExecutedSqlStatRecord& other)
+void SqlStatCounters::assign_counters(const SqlStatCounters &other)
 {
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(sql_stat_info_.assign(other.get_sql_stat_info()))){
-  } else {
-#define DEF_ASSIGN_FUNC(def_name)                                           \
-    def_name##_total_ = other.get_##def_name##_total();
-    DEF_ASSIGN_FUNC(executions);
-    DEF_ASSIGN_FUNC(elapsed_time);
-    DEF_ASSIGN_FUNC(rows_processed);
-    DEF_ASSIGN_FUNC(fetches);
-    DEF_ASSIGN_FUNC(retry);
-    DEF_ASSIGN_FUNC(partition);
-    DEF_ASSIGN_FUNC(plan_cache_hit);
+#define DEF_ASSIGN_FUNC(def_name) def_name##_total_ = other.get_##def_name##_total()
+  DEF_ASSIGN_FUNC(executions);
+  DEF_ASSIGN_FUNC(elapsed_time);
+  DEF_ASSIGN_FUNC(rows_processed);
+  DEF_ASSIGN_FUNC(fetches);
+  DEF_ASSIGN_FUNC(retry);
+  DEF_ASSIGN_FUNC(partition);
+  DEF_ASSIGN_FUNC(plan_cache_hit);
 #undef DEF_ASSIGN_FUNC
+}
+
+void SqlStatCounters::reset_counters()
+{
+  assign_counters(SqlStatCounters{});
+}
+
+int ObExecutedSqlStatRecord::assign(const ObExecutedSqlStatRecord &other)
+{
+  int ret = sql_stat_info_.assign(other.sql_stat_info_);
+  if (OB_SUCC(ret)) {
+    assign_counters(other);
   }
   return ret;
 }
 
 int ObExecutedSqlStatRecord::reset()
 {
-  int ret = OB_SUCCESS;
   sql_stat_info_.reset();
-#define DEF_RESET_FUNC(def_name)             \
-    def_name##_total_ = 0;
-    DEF_RESET_FUNC(executions);
-    DEF_RESET_FUNC(elapsed_time);
-    DEF_RESET_FUNC(rows_processed);
-    DEF_RESET_FUNC(fetches);
-    DEF_RESET_FUNC(retry);
-    DEF_RESET_FUNC(partition);
-    DEF_RESET_FUNC(plan_cache_hit);
-#undef DEF_RESET_FUNC
+  reset_counters();
+  return OB_SUCCESS;
+}
 
+int PlanSqlStatRecord::record(const char *sql_id, const ObString &plan_sql_id, ObIAllocator &allocator,
+                              const ObSQLSessionInfo &session, ObExecutingSqlStatRecord &execution)
+{
+  int ret = OB_SUCCESS;
+  State expected = EMPTY;
+  const bool first = EMPTY == state_.load(std::memory_order_relaxed)
+      && state_.compare_exchange_strong(expected, INITIALIZING, std::memory_order_relaxed);
+  if (first) {
+    constexpr int64_t SQL_ID_LENGTH = common::OB_MAX_SQL_ID_LENGTH;
+    if (plan_sql_id.length() != SQL_ID_LENGTH
+        || 0 != MEMCMP(sql_id, plan_sql_id.ptr(), SQL_ID_LENGTH)) {
+      char *saved_sql_id = static_cast<char *>(allocator.alloc(SQL_ID_LENGTH));
+      if (OB_ISNULL(saved_sql_id)) {
+        ret = OB_ALLOCATE_MEMORY_FAILED;
+      } else {
+        MEMCPY(saved_sql_id, sql_id, SQL_ID_LENGTH);
+        sql_id_override_ = saved_sql_id;
+      }
+    }
+    if (OB_SUCC(ret)) {
+      parsing_info_.capture(session);
+    }
+  }
+  sum_stat_value(execution);
+  if (first) {
+    state_.store(OB_SUCC(ret) ? READY : EMPTY, std::memory_order_release);
+  }
   return ret;
+}
+
+bool PlanSqlStatRecord::copy_to(const ObPhysicalPlan &plan, ObExecutedSqlStatRecord &snapshot) const
+{
+  const bool ready = READY == state_.load(std::memory_order_acquire);
+  if (ready) {
+    const char *sql_id = nullptr == sql_id_override_ ? plan.get_sql_id() : sql_id_override_;
+    snapshot.get_sql_stat_info().init_from_plan(plan, sql_id, parsing_info_);
+    snapshot.assign_counters(*this);
+  }
+  return ready;
+}
+
+void PlanSqlStatRecord::reset()
+{
+  reset_counters();
+  sql_id_override_ = nullptr;
+  state_.store(EMPTY, std::memory_order_relaxed);
 }
 
 /*************************************************************************************************/

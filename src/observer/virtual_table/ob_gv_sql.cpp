@@ -350,7 +350,7 @@ int ObGVSql::fill_cells(const ObILibCacheObject *cache_obj, const ObPlanCache &p
                  NULL != pl_object) {
         ObString sys_vars_str, origin_str;
         if (cache_obj->is_sql_crsr()) {
-          origin_str = plan->stat_.sys_vars_str_;
+          origin_str = plan->get_plan_cache_sys_vars();
         } else {
           origin_str = pl_object->get_stat().sys_vars_str_;
         }
@@ -378,16 +378,14 @@ int ObGVSql::fill_cells(const ObILibCacheObject *cache_obj, const ObPlanCache &p
       if (!cache_stat_updated) {
         cells[i].set_null();
       } else if (cache_obj->is_sql_crsr()) {
+        const ObString origin_str = plan->get_plan_cache_config();
         ObString config_str;
         char *buf = nullptr;
-        int64_t buf_len =
-            plan->stat_.config_str_.length() > OB_MAX_COMMAND_LENGTH
-                ? OB_MAX_COMMAND_LENGTH
-                : plan->stat_.config_str_.length();
+        int64_t buf_len = std::min<int64_t>(origin_str.length(), OB_MAX_COMMAND_LENGTH);
         if (buf_len > 0 && OB_ISNULL(buf = static_cast<char *>(allocator_->alloc(buf_len)))) {
           ret = OB_ALLOCATE_MEMORY_FAILED;
           SERVER_LOG(ERROR, "allocate memory failed!", K(ret), K(buf_len));
-        } else if (OB_FALSE_IT(plan->stat_.config_str_.to_string(buf, buf_len))) {
+        } else if (OB_FALSE_IT(origin_str.to_string(buf, buf_len))) {
         } else if (OB_FALSE_IT(config_str.assign(buf, buf_len))) {
         } else {
           cells[i].set_varchar(config_str);
@@ -403,7 +401,7 @@ int ObGVSql::fill_cells(const ObILibCacheObject *cache_obj, const ObPlanCache &p
       if (!cache_stat_updated) {
         cells[i].set_null();
       } else if (cache_obj->is_sql_crsr()) {
-        cells[i].set_uint64(plan->stat_.plan_hash_value_);
+        cells[i].set_uint64(plan->get_plan_hash_value());
       } else {
         cells[i].set_uint64(0);
       }
@@ -425,7 +423,7 @@ int ObGVSql::fill_cells(const ObILibCacheObject *cache_obj, const ObPlanCache &p
       if (!cache_stat_updated) {
         cells[i].set_null();
       } else if (cache_obj->is_sql_crsr()) {
-        cells[i].set_int(plan->stat_.schema_version_);
+        cells[i].set_int(plan->get_runtime_schema_version());
       } else if (NULL != pl_object) {
         cells[i].set_int(pl_object->get_stat().schema_version_);
       } else {
@@ -654,7 +652,7 @@ int ObGVSql::fill_cells(const ObILibCacheObject *cache_obj, const ObPlanCache &p
       if (!cache_stat_updated) {
         cells[i].set_null();
       } else if (cache_obj->is_sql_crsr()) {
-        cells[i].set_int(plan->stat_.outline_version_);
+        cells[i].set_int(plan->get_outline_state().outline_version_.version_);
       } else if (NULL != pl_object) {
         cells[i].set_int(pl_object->get_stat().outline_version_.version_);
       } else {
@@ -666,7 +664,7 @@ int ObGVSql::fill_cells(const ObILibCacheObject *cache_obj, const ObPlanCache &p
       if (!cache_stat_updated) {
         cells[i].set_null();
       } else if (cache_obj->is_sql_crsr()) {
-        cells[i].set_int(plan->stat_.outline_id_);
+        cells[i].set_int(plan->get_outline_state().outline_version_.object_id_);
       } else if (NULL != pl_object) {
         cells[i].set_int(pl_object->get_stat().outline_version_.object_id_);
       } else {

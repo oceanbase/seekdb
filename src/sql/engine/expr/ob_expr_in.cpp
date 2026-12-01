@@ -1460,7 +1460,7 @@ int ObExprInOrNotIn::setup_row(ObExpr **expr,
         ret = OB_ERR_UNEXPECTED;
       } else if (OB_FAIL(iter->rewind())) {
       } else {
-        row = &const_cast<ExprFixedArray &>(iter->get_output()).at(0);
+        row = iter->get_output().get_data();
       }
     }
   } else if (T_OP_ROW == expr[0]->type_) {

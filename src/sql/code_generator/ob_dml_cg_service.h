@@ -278,7 +278,8 @@ private:
   int generate_das_lock_ctdef(ObLogicalOperator &op,
                               const IndexDMLInfo &index_dml_info,
                               ObDASLockCtDef &das_lock_ctdef,
-                              const common::ObIArray<ObRawExpr*> &old_row);
+                              const common::ObIArray<ObRawExpr*> &old_row,
+                              bool shared_table_schema = false);
   int convert_table_dml_param(ObLogicalOperator &op, ObDASDMLBaseCtDef &das_dml_ctdef);
   int fill_table_dml_param(share::schema::ObSchemaGetterGuard *guard,
                            uint64_t table_id,

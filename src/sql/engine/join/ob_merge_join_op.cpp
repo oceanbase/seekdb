@@ -1512,8 +1512,8 @@ int ObMergeJoinOp::output_cache_rows()
   ObRADatumStore::StoredRow *left_row = NULL;
   ObRADatumStore::StoredRow *right_row = NULL;
   LOG_DEBUG("start output rows in cache", K(output_cache_.count()));
-  const ExprFixedArray &left_output = left_->get_spec().output_;
-  const ExprFixedArray &right_output = right_->get_spec().output_;
+  const ObExprPtrIArray &left_output = left_->get_spec().output_;
+  const ObExprPtrIArray &right_output = right_->get_spec().output_;
   brs_.size_ = output_cache_.count();
   guard.set_batch_size(brs_.size_);
   set_output_it_age(&output_rows_it_age_);
@@ -1571,7 +1571,7 @@ bool ObMergeJoinOp::has_enough_datums()
 }
 
 int ObMergeJoinOp::output_side_rows(ChildBatchFetcher &batch_fetcher,
-                                    const ExprFixedArray *blank_exprs,
+                                    const ObExprPtrIArray *blank_exprs,
                                     const int64_t max_row_cnt)
 {
   int ret = OB_SUCCESS;

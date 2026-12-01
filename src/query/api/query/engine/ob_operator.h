@@ -212,6 +212,32 @@ public:
 };
 
 class ObOpSpecVisitor;
+
+// The plan arena owns the elements. Code generation and decoding fill an exact-sized list.
+class OpExprArray final : public ObExprPtrIArray
+{
+public:
+  using ObExprPtrIArray::at;
+
+  int allocate(common::ObIAllocator &allocator, int64_t count);
+  int serialize(char *buf, int64_t buf_len, int64_t &pos) const;
+  int deserialize(common::ObIAllocator &allocator, const char *buf, int64_t data_len, int64_t &pos);
+  int64_t get_serialize_size() const;
+  int at(int64_t idx, ObExpr *&expr) const override;
+  void extra_access_check() const override {}
+
+private:
+  int push_back(ObExpr *const &) override { return common::OB_NOT_SUPPORTED; }
+  void pop_back() override {}
+  int pop_back(ObExpr *&) override { return common::OB_NOT_SUPPORTED; }
+  int remove(int64_t) override { return common::OB_NOT_SUPPORTED; }
+  void reset() override { data_ = nullptr; count_ = 0; }
+  void reuse() override { reset(); }
+  void destroy() override { reset(); }
+  int reserve(int64_t) override { return common::OB_NOT_SUPPORTED; }
+  int assign(const ObExprPtrIArray &) override { return common::OB_NOT_SUPPORTED; }
+  int prepare_allocate(int64_t) override { return common::OB_NOT_SUPPORTED; }
+};
 // Physical operator specification, immutable in execution.
 // (same with the old ObPhyOperator)
 class ObOpSpec
@@ -307,14 +333,14 @@ protected:
 public:
 
   // Operator output expressions
-  ExprFixedArray output_;
+  OpExprArray output_;
   // Startup filter expressions
-  ExprFixedArray startup_filters_;
+  OpExprArray startup_filters_;
   // Filter expressions
-  ExprFixedArray filters_;
+  OpExprArray filters_;
   // All expressions used in this operator but not exists in children's output.
   // Need to reset those expressions' evaluated_ flag after fetch row from child.
-  ExprFixedArray calc_exprs_;
+  OpExprArray calc_exprs_;
 
   // Optimizer estimated info
   int64_t cost_;

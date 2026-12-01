@@ -27,6 +27,7 @@ namespace oceanbase
 namespace sql
 {
 class ObILibCacheObject;
+struct ObSqlPlanItem;
 }
 namespace observer
 {
@@ -40,7 +41,8 @@ public:
     cur_row_(cur_row),
     scanner_(scanner),
     plan_id_(common::OB_INVALID_ID),
-    allocator_() {}
+    allocator_(),
+    plan_properties_loaded_(false) {}
 
   template<class Op>
   int add_row(const Op &cur_op);
@@ -58,8 +60,10 @@ public:
 
   int init(const uint64_t plan_id)
   {
-    
     plan_id_ = plan_id;
+    plan_items_.reset();
+    plan_properties_allocator_.reuse();
+    plan_properties_loaded_ = false;
     return OB_SUCCESS;
   }
 private:
@@ -72,6 +76,9 @@ protected:
   
   int64_t plan_id_;
   common::ObArenaAllocator allocator_;
+  common::ObArenaAllocator plan_properties_allocator_;
+  common::ObSEArray<sql::ObSqlPlanItem *, 16> plan_items_;
+  bool plan_properties_loaded_;
   DISALLOW_COPY_AND_ASSIGN(ObExpVisitor);
 };
 

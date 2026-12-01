@@ -49,7 +49,7 @@ ObMonitoringDumpOp::ObMonitoringDumpOp(ObExecContext &exec_ctx, const ObOpSpec &
 int ObMonitoringDumpOp::inner_open()
 {
   int ret = OB_SUCCESS;
-  const ExprFixedArray &output = MY_SPEC.output_;
+  const ObExprPtrIArray &output = MY_SPEC.output_;
   if (OB_ISNULL(child_)) {
     ret = OB_ERR_UNEXPECTED;
   } else {
@@ -77,7 +77,7 @@ int ObMonitoringDumpOp::inner_close()
   }
   uint64_t id = MY_SPEC.id_;
   uint64_t sum_hash = 0;
-  const ExprFixedArray &output = MY_SPEC.output_;
+  const ObExprPtrIArray &output = MY_SPEC.output_;
   for (int64_t i = 0; i < output_hash_.count(); i++) {
     uint64_t output_hash = output_hash_.at(i);
     LOG_INFO("monitoring dump output hash value", K(id), K(i), K(output_hash),
@@ -133,7 +133,7 @@ int ObMonitoringDumpOp::inner_get_next_row()
 int ObMonitoringDumpOp::calc_hash_value()
 {
   int ret = OB_SUCCESS;
-  const ExprFixedArray &output = MY_SPEC.output_;
+  const ObExprPtrIArray &output = MY_SPEC.output_;
   for (int64_t i = 0; i < output.count() && OB_SUCC(ret); i++) {
     ObExpr *expr = output.at(i);
     ObDatum *datum = NULL;

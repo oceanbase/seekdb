@@ -40,6 +40,8 @@ int ObPCVSet::init(ObILibCacheCtx &ctx, const ObILibCacheObject *obj)
     SQL_PC_LOG(WARN, "session info is null", K(ret));
   } else if (NULL == (pc_alloc_ = lib_cache_->get_pc_allocator())) {
     ret = OB_INVALID_ARGUMENT;
+  } else if (OB_FAIL(ObPlanCacheEnvironment::create(*lib_cache_, pc_ctx.fp_result_.pc_key_.sys_vars_str_,
+                                                     pc_ctx.fp_result_.pc_key_.config_str_, cache_environment_))) {
   } else {
     const ObPlanCacheKey &key = pc_ctx.fp_result_.pc_key_;
     key_db_id_ = key.db_id_;
@@ -53,6 +55,10 @@ int ObPCVSet::init(ObILibCacheCtx &ctx, const ObILibCacheObject *obj)
 
 void ObPCVSet::destroy()
 {
+  if (cache_environment_ != nullptr) {
+    cache_environment_->release();
+    cache_environment_ = nullptr;
+  }
   if (is_inited_) {
     while (!pcv_list_.is_empty()) {
       ObPlanCacheValue *pcv= pcv_list_.get_first();

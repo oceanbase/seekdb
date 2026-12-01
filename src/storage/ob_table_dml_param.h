@@ -17,6 +17,7 @@
 #ifndef OB_TABLE_DML_PARAM_H_
 #define OB_TABLE_DML_PARAM_H_
 
+#include "data_plane/fts/ob_fts_parser_config.h"
 #include "share/schema/ob_schema_struct.h"
 #include "share/schema/ob_table_schema.h"
 #include "storage/access/ob_table_param.h"
@@ -60,8 +61,16 @@ public:
   OB_INLINE int64_t get_doc_id_col_id() const { return doc_id_col_id_; }
   int get_typed_doc_id_col_id(uint64_t &doc_id_col_id, ObDocIDType &type) const;
   OB_INLINE int64_t get_fulltext_col_id() const { return fulltext_col_id_; }
-  OB_INLINE const common::ObString &get_fts_parser_name() const { return fts_parser_name_; }
-  OB_INLINE const common::ObString &get_fts_parser_property() const { return fts_parser_properties_; }
+  OB_INLINE const common::ObString &get_fts_parser_name() const
+  {
+    static const common::ObString empty;
+    return nullptr == fts_parser_config_ ? empty : fts_parser_config_->name_;
+  }
+  OB_INLINE const common::ObString &get_fts_parser_property() const
+  {
+    static const common::ObString empty;
+    return nullptr == fts_parser_config_ ? empty : fts_parser_config_->properties_;
+  }
   OB_INLINE uint64_t get_spatial_geo_col_id() const { return spatial_geo_col_id_; }
   OB_INLINE uint64_t get_spatial_cellid_col_id() const { return spatial_cellid_col_id_; }
   OB_INLINE uint64_t get_spatial_mbr_col_id() const { return spatial_mbr_col_id_; }
@@ -148,8 +157,7 @@ private:
   uint64_t spatial_cellid_col_id_; // cellid column id in index table_schema.
   uint64_t spatial_mbr_col_id_; // mbr column id in index table_schema.
   common::ObString index_name_;
-  common::ObString fts_parser_name_;
-  common::ObString fts_parser_properties_;
+  storage::FtsParserConfig *fts_parser_config_;
   //generated storage param from columns_ids_ in ObTableModify, for performance improvement
   Columns columns_;
   ColumnMap col_map_;
@@ -177,7 +185,8 @@ public:
   typedef common::ObFixedArray<ObColDesc, common::ObIAllocator> ObColDescArray;
 
   explicit ObTableDMLParam(common::ObIAllocator &allocator,
-                           const bool needs_update_col_map = false);
+                           bool needs_update_col_map = false,
+                           const ObTableDMLParam *schema_source = nullptr);
   virtual ~ObTableDMLParam();
   void reset();
   int convert(const ObTableSchema *table_schema,
@@ -185,9 +194,15 @@ public:
               const common::ObIArray<uint64_t> &column_ids);
   int set_data_table_rowkey_tags(share::schema::ObSchemaGetterGuard *guard,
                                  const ObTableSchema *index_schema);
-  OB_INLINE bool is_valid() const { return data_table_.is_valid(); }
-  OB_INLINE const ObTableSchemaParam & get_data_table() const { return data_table_; }
-  OB_INLINE ObTableSchemaParam& get_data_table_ref() { return data_table_; }
+  bool has_table_schema() const { return data_table_ != nullptr; }
+  bool is_valid() const { return has_table_schema() && data_table_->is_valid(); }
+  const ObTableSchemaParam &get_data_table() const { return *data_table_; }
+  ObTableSchemaParam &get_data_table_ref()
+  {
+    OB_ASSERT(owns_data_table_ && data_table_ != nullptr);
+    return *data_table_;
+  }
+  int build_shared_projection(const common::ObIArray<uint64_t> &column_ids);
   OB_INLINE const ObColDescArray & get_col_descs() const { return col_descs_; }
   OB_INLINE const ColumnMap *get_update_col_map() const { return update_col_map_; }
   DECLARE_TO_STRING;
@@ -201,12 +216,13 @@ private:
 private:
   common::ObIAllocator &allocator_;
   int64_t runtime_schema_version_;
-  ObTableSchemaParam data_table_;
+  ObTableSchemaParam *data_table_;
 
   //generated storage param from columns_ids_ in ObTableModify, for performance improvement
   ObColDescArray col_descs_;
   ColumnMap *update_col_map_;
   const bool needs_update_col_map_;
+  const bool owns_data_table_;
 };
 }//namespace oceanbase
 }//namespace share

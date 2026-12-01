@@ -18,6 +18,7 @@
 
 #include "ob_operator.h"
 #include "ob_operator_factory.h"
+#include "ob_physical_plan.h"
 #include "query/runtime/ob_query_runtime_environment.h"
 #include "sql/engine/expr/ob_array_expr_utils.h"
 
@@ -112,10 +113,6 @@ ObOpSpec::ObOpSpec(ObIAllocator &alloc, const ObPhyOperatorType type)
     child_cnt_(0),
     left_(NULL),
     right_(NULL),
-    output_(&alloc),
-    startup_filters_(&alloc),
-    filters_(&alloc),
-    calc_exprs_(&alloc),
     cost_(0),
     rows_(0),
     width_(0),
@@ -131,20 +128,108 @@ ObOpSpec::~ObOpSpec()
 {
 }
 
-OB_SERIALIZE_MEMBER(ObOpSpec,
-                    id_,
-                    output_,
-                    startup_filters_,
-                    filters_,
-                    calc_exprs_,
-                    cost_,
-                    rows_,
-                    width_,
-                    px_est_size_factor_,
-                    plan_depth_,
-                    max_batch_size_,
-                    need_check_output_datum_,
-                    compress_type_);
+int OpExprArray::allocate(ObIAllocator &allocator, int64_t count)
+{
+  int ret = OB_SUCCESS;
+  reset();
+  if (OB_UNLIKELY(count < 0 || count > UINT32_MAX)) {
+    ret = OB_INVALID_ARGUMENT;
+  } else if (count > 0) {
+    if (OB_ISNULL(data_ = static_cast<ObExpr **>(allocator.alloc(count * sizeof(ObExpr *))))) {
+      ret = OB_ALLOCATE_MEMORY_FAILED;
+    } else {
+      std::fill_n(data_, count, nullptr);
+      count_ = count;
+    }
+  }
+  return ret;
+}
+
+int OpExprArray::at(int64_t idx, ObExpr *&expr) const
+{
+  int ret = OB_SUCCESS;
+  if (OB_UNLIKELY(idx < 0 || idx >= count_)) {
+    ret = OB_ARRAY_OUT_OF_RANGE;
+  } else {
+    expr = data_[idx];
+  }
+  return ret;
+}
+
+int OpExprArray::serialize(char *buf, int64_t buf_len, int64_t &pos) const
+{
+  int ret = OB_SUCCESS;
+  OB_UNIS_ENCODE_ARRAY(data_, count_);
+  return ret;
+}
+
+int OpExprArray::deserialize(ObIAllocator &allocator, const char *buf,
+                             int64_t data_len, int64_t &pos)
+{
+  int64_t count = 0;
+  int ret = serialization::decode(buf, data_len, pos, count);
+  if (OB_FAIL(ret)) {
+  } else if (OB_UNLIKELY(count < 0 || count > (data_len - pos) / static_cast<int64_t>(sizeof(uint32_t)))) {
+    ret = OB_DESERIALIZE_ERROR;
+  } else if (OB_FAIL(allocate(allocator, count))) {
+  } else {
+    for (int64_t i = 0; OB_SUCC(ret) && i < count; ++i) {
+      ret = serialization::decode(buf, data_len, pos, data_[i]);
+    }
+  }
+  if (OB_FAIL(ret)) {
+    reset();
+  }
+  return ret;
+}
+
+int64_t OpExprArray::get_serialize_size() const
+{
+  int64_t len = 0;
+  OB_UNIS_ADD_LEN_ARRAY(data_, count_);
+  return len;
+}
+
+#define OP_SPEC_PROPERTIES cost_, rows_, width_, px_est_size_factor_, plan_depth_, \
+  max_batch_size_, need_check_output_datum_, compress_type_
+
+OB_DEF_SERIALIZE(ObOpSpec)
+{
+  int ret = OB_SUCCESS;
+  LST_DO_CODE(OB_UNIS_ENCODE, id_, output_, startup_filters_, filters_, calc_exprs_,
+              OP_SPEC_PROPERTIES);
+  return ret;
+}
+
+OB_DEF_DESERIALIZE(ObOpSpec)
+{
+  int ret = OB_SUCCESS;
+  OB_UNIS_DECODE(id_);
+  if (OB_FAIL(ret)) {
+  } else if (OB_ISNULL(plan_)) {
+    ret = OB_ERR_UNEXPECTED;
+  } else {
+    ObIAllocator &allocator = plan_->get_allocator();
+    if (OB_FAIL(output_.deserialize(allocator, buf, data_len, pos))) {
+    } else if (OB_FAIL(startup_filters_.deserialize(allocator, buf, data_len, pos))) {
+    } else if (OB_FAIL(filters_.deserialize(allocator, buf, data_len, pos))) {
+    } else if (OB_FAIL(calc_exprs_.deserialize(allocator, buf, data_len, pos))) {
+    } else {
+      LST_DO_CODE(OB_UNIS_DECODE, OP_SPEC_PROPERTIES);
+    }
+  }
+  return ret;
+}
+
+OB_DEF_SERIALIZE_SIZE(ObOpSpec)
+{
+  int64_t len = 0;
+  LST_DO_CODE(OB_UNIS_ADD_LEN, id_, output_, startup_filters_, filters_, calc_exprs_,
+              OP_SPEC_PROPERTIES);
+  return len;
+}
+
+#undef OP_SPEC_PROPERTIES
 
 DEF_TO_STRING(ObOpSpec)
 {
@@ -508,7 +593,7 @@ int ObOperator::output_expr_decint_datum_len_check()
   int ret = OB_SUCCESS;
   for (int64_t i = 0; OB_SUCC(ret) && i < spec_.output_.count(); ++i) {
     ObDatum *datum = NULL;
-    const ObExpr *expr = spec_.output_[i];
+    const ObExpr *expr = spec_.output_.at(i);
     if (OB_ISNULL(expr)) {
       ret = OB_ERR_UNEXPECTED;
     } else if (!ob_is_decimal_int(expr->datum_meta_.get_type())) {
@@ -530,7 +615,7 @@ int ObOperator::output_expr_decint_datum_len_check_batch()
 {
   int ret = OB_SUCCESS;
   for (int64_t i = 0; OB_SUCC(ret) && i < spec_.output_.count(); ++i) {
-    const ObExpr *expr = spec_.output_[i];
+    const ObExpr *expr = spec_.output_.at(i);
     if (OB_ISNULL(expr)) {
       ret = OB_ERR_UNEXPECTED;
     } else if (!ob_is_decimal_int(expr->datum_meta_.get_type())) {

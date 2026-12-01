@@ -68,7 +68,7 @@ int ObSubPlanScanOp::inner_get_next_row()
     // e.g.
     //      select 1 from (select @a=3);
     for (int64_t i = 0; OB_SUCC(ret) && i < child_->get_spec().output_.count(); i++) {
-      ObExpr *expr = child_->get_spec().output_[i];
+      ObExpr *expr = child_->get_spec().output_.at(i);
       ObDatum *datum = NULL;
       if (OB_FAIL(expr->eval(eval_ctx_, datum))) {
       }

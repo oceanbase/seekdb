@@ -55,8 +55,13 @@ class ObSqlSchemaGuard;
 typedef common::ObFixedArray<TableAccessPlan, common::ObIAllocator> TableAccessPlanArray;
 typedef common::ObFixedArray<ObPlanPwjConstraint, common::ObIAllocator> PlanPwjConstraintArray;
 
+class ObPlanCacheEnvironment;
+
 class ObPhysicalPlan : public ObPlanCacheObject
 {
+  friend class ObPlanCache;
+
+  void set_cache_environment(ObPlanCacheEnvironment *env);
 public:
   static const int32_t SLOW_QUERY_TIME = 100000; //100ms
   static const int64_t SLOW_QUERY_TIME_FOR_PLAN_EXPIRE = 5000; // 5ms
@@ -167,8 +172,6 @@ public:
   void set_for_update(bool is_sfu) { is_sfu_ = is_sfu_ || is_sfu; }
   bool has_for_update() const { return is_sfu_; }
   void set_signature(uint64_t sign) { signature_ = sign; }
-  uint64_t get_signature() const { return signature_; }
-  void set_plan_hash_value(uint64_t v) { stat_.plan_hash_value_ = v; }
   int32_t *alloc_projector(int64_t projector_size);
   ObExprOperatorFactory &get_expr_op_factory() { return expr_op_factory_; }
   const ObExprOperatorFactory &get_expr_op_factory() const { return expr_op_factory_; }
@@ -179,11 +182,8 @@ public:
   {
     return field_columns_;
   }
-  int set_param_fields(const common::ParamsFieldArray &fields);
-  inline const common::ParamsFieldArray &get_param_fields() const
-  {
-    return param_columns_;
-  }
+  int set_param_fields(const common::ParamsFieldArray &fields, bool ordinary_ps);
+  const common::ParamsFieldIArray &get_param_fields() const;
   void set_literal_stmt_type(stmt::StmtType literal_stmt_type) { literal_stmt_type_ = literal_stmt_type; }
   stmt::StmtType get_literal_stmt_type() const { return literal_stmt_type_; }
   int set_autoinc_params(const common::ObIArray<share::AutoincParam> &autoinc_params);
@@ -229,7 +229,7 @@ public:
   const common::ObIArray<TableAccessPlan> &get_table_access_plans() const { return table_access_plans_; }
   const common::ObIArray<TableAccessPlan> &get_das_table_access_plans() const { return das_table_access_plans_; }
 
-  inline const share::schema::ObStmtNeedPrivs &get_stmt_need_privs() const { return stmt_need_privs_; }
+  inline const share::schema::ObCachedStmtNeedPrivs &get_stmt_need_privs() const { return stmt_need_privs_; }
   int set_stmt_need_privs(const share::schema::ObStmtNeedPrivs& stmt_need_privs);
   inline int16_t get_regexp_op_count() const { return regexp_op_count_; }
   inline void set_regexp_op_count(int16_t regexp_op_count) { regexp_op_count_ = regexp_op_count; }
@@ -313,7 +313,6 @@ public:
 
   inline void set_is_plain_insert(bool v) { is_plain_insert_ = v; }
   inline bool is_plain_insert() const { return is_plain_insert_; }
-  inline void set_is_inner_sql(bool v) { is_inner_sql_ = v; }
   inline void set_is_batch_params_execute(bool v) { is_batch_params_execute_ = v; }
   inline bool is_dml_write_stmt() const { return ObStmt::is_dml_write_stmt(stmt_type_); }
   inline bool is_plain_select() const
@@ -343,13 +342,17 @@ public:
   void set_is_packed(const bool is_packed) { is_packed_ = is_packed; }
   bool is_packed() const { return is_packed_; }
   virtual int update_cache_obj_stat(ObILibCacheCtx &ctx);
+  int record_sql_stat(const char *sql_id, const ObSQLSessionInfo &session,
+                      ObExecutingSqlStatRecord &execution) const;
   void calc_whether_need_trans();
   inline bool is_disable_auto_memory_mgr() const { return disable_auto_memory_mgr_; }
   inline void disable_auto_memory_mgr() { disable_auto_memory_mgr_ = true; }
 
-  int set_logical_plan(ObLogicalPlanRawData &logical_plan);
-  inline ObLogicalPlanRawData& get_logical_plan() { return logical_plan_; }
-  inline const ObLogicalPlanRawData& get_logical_plan()const { return logical_plan_; }
+  int set_logical_plan(const ObLogicalPlanRawData &logical_plan);
+  const ObLogicalPlanRawData *get_logical_plan() const
+  {
+    return logical_plan_.load(std::memory_order_acquire);
+  }
   int set_feedback_info(ObExecContext &ctx);
   int check_pdml_affected_rows(ObExecContext &ctx);
   int print_this_plan_info(ObExecContext &ctx);
@@ -402,23 +405,22 @@ private:
   //for fill_result_set
   common::ColumnsFieldArray field_columns_;
   common::ParamsFieldArray param_columns_;
+  uint8_t default_param_count_ = 0;
   common::ObFixedArray<share::AutoincParam, common::ObIAllocator> autoinc_params_; //auto-increment param
   share::ObTabletAutoincParam tablet_autoinc_param_;
   // for privilege check
-  share::schema::ObStmtNeedPrivs stmt_need_privs_;
+  share::schema::ObCachedStmtNeedPrivs stmt_need_privs_;
+  ObPlanCacheEnvironment *cache_environment_ = nullptr;
   // Involved system variables and user variables
   common::ObFixedArray<ObVarInfo, common::ObIAllocator> vars_;
   ObSqlExpressionFactory sql_expression_factory_;
   ObExprOperatorFactory expr_op_factory_;
+  int64_t px_dop_;
   stmt::StmtType literal_stmt_type_; // meaning reference ObBasicStmt corresponding definition
   // Indicate the distributed executor with which scheduling method to execute this plan
   ObPhyPlanType plan_type_;
   // For transactions, indicating the distribution of data involved in this plan
   ObPhyPlanType access_shape_;
-  // Indicates whether the plan must be executed locally.
-  bool require_local_execution_; // not need serialize
-  bool use_px_;
-  int64_t px_dop_;
   PXParallelRule px_parallel_rule_;
   uint32_t next_phy_operator_id_; //share val
   uint32_t next_expr_operator_id_; //share val
@@ -428,27 +430,15 @@ private:
   int16_t like_op_count_;
   // for px fast path 
   int16_t px_exchange_out_op_count_;
-  bool is_sfu_;
-  //if the stmt  contains user variable assignment
-  //such as @a:=123
-  //the assignment map is serialized with the physical plan when needed
-  bool is_contains_assignment_;
-  bool affected_last_insert_id_; // Only needed when generating an execution plan and opening the result set.
-  bool is_affect_found_row_; //not need serialize，mark whether this plan affects the return value of the found_rows() function
-                             // found_rows() details see https://mariadb.com/kb/en/found_rows/
-  bool has_top_limit_; //not need serialize
-  bool is_wise_join_; // not need serialize
-  bool contain_table_scan_; // whether it contains primary key scan
-  bool has_nested_sql_; // whether nested statements may be executed
+  // Indicates whether the plan must be executed locally.
+  bool require_local_execution_; // not need serialize
+  bool use_px_;
   uint64_t  session_id_; // When the plan includes temporary tables, record table_schema->session_id, used to determine if the plan can be reused
 
   //for plan cache, not need serialize
   TableAccessPlanArray table_access_plans_; // ordinary table's table access, participate in plan cache plan selection
   TableAccessPlanArray das_table_access_plans_; // DAS table's table access, used for calculating DAS partition information
 
-  bool is_update_uniq_index_;
-  // Determine whether the base tables involved in this plan contain a global index
-  bool has_index_access_plan_;
   // Used for distributed plan comparison
   // Base table access constraint, including base tables on TABLE_SCAN operator and base tables on INSERT operator
   PlanTableAccessConstraints base_constraints_;
@@ -464,14 +454,46 @@ private:
 public:
   ObExprFrameInfo expr_frame_info_;
 
+  common::ObString get_plan_cache_sys_vars() const;
+  common::ObString get_plan_cache_config() const;
   ObPlanStat stat_;
-  const int64_t MAX_BINARY_CODE_LEN = 1024 * 256; //256k
-  //@todo: yuchen.wyc add a temporary member to mark whether
-  //the DML statement needs to be executed through get_next_row
-  bool need_drive_dml_query_;
   ExprFixedArray var_init_exprs_;
-  sql::ObExecutedSqlStatRecord sql_stat_record_value_;
+  mutable PlanSqlStatRecord sql_stat_record_value_;
+
 private:
+#ifndef NDEBUG
+public:
+  common::ObBitSet<common::OB_DEFAULT_BITSET_SIZE, common::ModulePageAllocator> bit_set_;
+#endif
+  // batch row count in vectorized execution
+  int64_t batch_size_;
+  int64_t ddl_schema_version_;
+  int64_t ddl_table_id_;
+  int64_t ddl_execution_id_;
+  int64_t ddl_task_id_;
+  std::atomic<ObLogicalPlanRawData *> logical_plan_;
+  ObSubSchemaCtx subschema_ctx_;
+  int64_t das_dop_;
+private:
+  common::ObFixedArray<ObLocalSessionVar, common::ObIAllocator> all_local_session_vars_;
+  int64_t px_worker_share_plan_enabled_;
+
+  // Keep the one-byte flags together to reduce alignment padding.
+  bool is_sfu_;
+  //if the stmt  contains user variable assignment
+  //such as @a:=123
+  //the assignment map is serialized with the physical plan when needed
+  bool is_contains_assignment_;
+  bool affected_last_insert_id_; // Only needed when generating an execution plan and opening the result set.
+  bool is_affect_found_row_; //not need serialize，mark whether this plan affects the return value of the found_rows() function
+                             // found_rows() details see https://mariadb.com/kb/en/found_rows/
+  bool has_top_limit_; //not need serialize
+  bool is_wise_join_; // not need serialize
+  bool contain_table_scan_; // whether it contains primary key scan
+  bool has_nested_sql_; // whether nested statements may be executed
+  bool is_update_uniq_index_;
+  // Determine whether the base tables involved in this plan contain a global index
+  bool has_index_access_plan_;
   // Mark whether the plan is a late materialization plan
   bool is_late_materialized_;
   // Whether this is INSERT INTO ... VALUES (...).
@@ -481,42 +503,29 @@ private:
   bool contain_paramed_column_field_;
   bool need_consistent_snapshot_;
   bool is_batched_multi_stmt_;
-#ifndef NDEBUG
+  std::atomic<bool> can_set_feedback_info_;
+  bool need_switch_to_table_lock_worker_; // for table lock switch worker thread
+  bool data_complement_gen_doc_id_;
+  bool insertup_can_do_gts_opt_;
 public:
-  common::ObBitSet<common::OB_DEFAULT_BITSET_SIZE, common::ModulePageAllocator> bit_set_;
+  //@todo: yuchen.wyc add a temporary member to mark whether
+  //the DML statement needs to be executed through get_next_row
+  bool need_drive_dml_query_;
+  bool udf_has_dml_stmt_;
+#ifdef NDEBUG
+private:
 #endif
   bool use_pdml_; //is parallel dml plan
   bool use_temp_table_;
   bool has_link_sfd_;
   bool need_serial_exec_;//mark if need serial execute?
   bool is_need_trans_;
-  // batch row count in vectorized execution
-  int64_t batch_size_;
   bool contain_pl_udf_or_trigger_;//mark if need sync pkg variables
-  int64_t ddl_schema_version_;
-  int64_t ddl_table_id_;
-  int64_t ddl_execution_id_;
-  int64_t ddl_task_id_;
   //parallel encoding of output_expr in advance to speed up packet response
   bool is_packed_;
   bool need_record_plan_info_;
-  ObLogicalPlanRawData logical_plan_;
-  ObSubSchemaCtx subschema_ctx_;
-  int64_t das_dop_;
   bool disable_auto_memory_mgr_;
-  bool is_inner_sql_;
   bool is_batch_params_execute_;
-private:
-  common::ObFixedArray<ObLocalSessionVar, common::ObIAllocator> all_local_session_vars_;
-public:
-  bool udf_has_dml_stmt_;
-private:
-  std::atomic<bool> can_set_feedback_info_;
-  bool need_switch_to_table_lock_worker_; // for table lock switch worker thread
-  bool data_complement_gen_doc_id_;
-private:
-  bool insertup_can_do_gts_opt_;
-  int64_t px_worker_share_plan_enabled_;
 };
 
 inline void ObPhysicalPlan::set_affected_last_insert_id(bool affected_last_insert_id)

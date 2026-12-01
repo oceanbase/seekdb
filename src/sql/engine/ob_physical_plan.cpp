@@ -18,6 +18,7 @@
 #include "rust/config.h"
 #include "ob_physical_plan.h"
 #include "lib/utility/ob_smart_call.h"
+#include "lib/container/ob_array_helper.h"
 #include "sql/engine/ob_operator_factory.h"
 #include "share/ob_truncated_string.h"
 #include "sql/code_generator/ob_static_engine_cg.h"
@@ -45,18 +46,37 @@ ObPhysicalPlan::ObPhysicalPlan(MemoryContext &mem_context /* = CURRENT_CONTEXT *
     vars_(allocator_),
     sql_expression_factory_(allocator_),
     expr_op_factory_(allocator_),
+    px_dop_(0),
     literal_stmt_type_(stmt::T_NONE),
     plan_type_(OB_PHY_PLAN_UNINITIALIZED),
     access_shape_(OB_PHY_PLAN_UNINITIALIZED),
-    require_local_execution_(false),
-    use_px_(false),
-    px_dop_(0),
     px_parallel_rule_(PXParallelRule::USE_PX_DEFAULT),
     next_phy_operator_id_(0),
     next_expr_operator_id_(0),
     regexp_op_count_(0),
     like_op_count_(0),
     px_exchange_out_op_count_(0),
+    require_local_execution_(false),
+    use_px_(false),
+    session_id_(0),
+    table_access_plans_(allocator_),
+    das_table_access_plans_(allocator_),
+    base_constraints_(allocator_),
+    strict_constrinats_(allocator_),
+    non_strict_constrinats_(allocator_),
+    expr_frame_info_(allocator_),
+    stat_(),
+    var_init_exprs_(allocator_),
+    batch_size_(0),
+    ddl_schema_version_(0),
+    ddl_table_id_(0),
+    ddl_execution_id_(-1),
+    ddl_task_id_(0),
+    logical_plan_(nullptr),
+    subschema_ctx_(allocator_),
+    das_dop_(0),
+    all_local_session_vars_(&allocator_),
+    px_worker_share_plan_enabled_(false),
     is_sfu_(false),
     is_contains_assignment_(false),
     affected_last_insert_id_(false),
@@ -65,49 +85,29 @@ ObPhysicalPlan::ObPhysicalPlan(MemoryContext &mem_context /* = CURRENT_CONTEXT *
     is_wise_join_(false),
     contain_table_scan_(false),
     has_nested_sql_(false),
-    session_id_(0),
-    table_access_plans_(allocator_),
-    das_table_access_plans_(allocator_),
     is_update_uniq_index_(false),
     has_index_access_plan_(false),
-    base_constraints_(allocator_),
-    strict_constrinats_(allocator_),
-    non_strict_constrinats_(allocator_),
-    expr_frame_info_(allocator_),
-    stat_(),
-    need_drive_dml_query_(false),
-    var_init_exprs_(allocator_),
     is_late_materialized_(false),
     is_plain_insert_(false),
     contain_paramed_column_field_(false),
     need_consistent_snapshot_(true),
     is_batched_multi_stmt_(false),
+    can_set_feedback_info_(true),
+    need_switch_to_table_lock_worker_(false),
+    data_complement_gen_doc_id_(false),
+    insertup_can_do_gts_opt_(false),
+    need_drive_dml_query_(false),
+    udf_has_dml_stmt_(false),
     use_pdml_(false),
     use_temp_table_(false),
     has_link_sfd_(false),
     need_serial_exec_(false),
     is_need_trans_(false),
-    batch_size_(0),
     contain_pl_udf_or_trigger_(false),
-    ddl_schema_version_(0),
-    ddl_table_id_(0),
-    ddl_execution_id_(-1),
-    ddl_task_id_(0),
     is_packed_(false),
     need_record_plan_info_(false),
-    logical_plan_(),
-    subschema_ctx_(allocator_),
-    das_dop_(0),
     disable_auto_memory_mgr_(false),
-    is_inner_sql_(false),
-    is_batch_params_execute_(false),
-    all_local_session_vars_(&allocator_),
-    udf_has_dml_stmt_(false),
-    can_set_feedback_info_(true),
-    need_switch_to_table_lock_worker_(false),
-    data_complement_gen_doc_id_(false),
-    insertup_can_do_gts_opt_(false),
-    px_worker_share_plan_enabled_(false)
+    is_batch_params_execute_(false)
 {
 }
 
@@ -118,6 +118,7 @@ ObPhysicalPlan::~ObPhysicalPlan()
 
 void ObPhysicalPlan::reset()
 {
+  set_cache_environment(nullptr);
   ObPlanCacheObject::reset();
   phy_hint_.reset();
   root_op_spec_ = NULL;
@@ -125,6 +126,7 @@ void ObPhysicalPlan::reset()
   signature_ = 0;
   field_columns_.reset();
   param_columns_.reset();
+  default_param_count_ = 0;
   autoinc_params_.reset();
   stmt_need_privs_.reset();
   vars_.reset();
@@ -174,13 +176,12 @@ void ObPhysicalPlan::reset()
   contain_pl_udf_or_trigger_ = false;
   is_packed_ = false;
   need_record_plan_info_ = false;
-  logical_plan_.reset();
+  logical_plan_.store(nullptr, std::memory_order_relaxed);
   subschema_ctx_.reset();
   das_dop_ = 0;
   all_local_session_vars_.reset();
   sql_stat_record_value_.reset();
   udf_has_dml_stmt_ = false;
-  is_inner_sql_ = false;
   is_batch_params_execute_ = false;
   can_set_feedback_info_.store(true);
   need_switch_to_table_lock_worker_ = false;
@@ -190,6 +191,7 @@ void ObPhysicalPlan::reset()
 }
 void ObPhysicalPlan::destroy()
 {
+  set_cache_environment(nullptr);
 #ifndef NDEBUG
   bit_set_.reset();
 #endif
@@ -274,10 +276,47 @@ int ObPhysicalPlan::set_field_columns(const ColumnsFieldArray &fields)
   return ret;
 }
 
-int ObPhysicalPlan::set_param_fields(const common::ParamsFieldArray &params)
+namespace
+{
+class DefaultPreparedParamFields
+{
+public:
+  DefaultPreparedParamFields()
+  {
+    for (ObField &field : fields_) {
+      field.type_.set_type(ObIntType);
+      field.cname_ = ObString::make_string("?");
+    }
+    for (int64_t count = 0; count <= COMMON_PARAM_NUM; ++count) {
+      views_[count].init(count, fields_, count);
+    }
+  }
+
+  const ParamsFieldIArray &get(const int64_t count) const { return views_[count]; }
+
+private:
+  ObField fields_[COMMON_PARAM_NUM];
+  ObArrayHelper<ObField> views_[COMMON_PARAM_NUM + 1];
+};
+} // namespace
+
+const ParamsFieldIArray &ObPhysicalPlan::get_param_fields() const
+{
+  if (default_param_count_ == 0) {
+    return param_columns_;
+  }
+  static const DefaultPreparedParamFields default_fields;
+  return default_fields.get(default_param_count_);
+}
+
+int ObPhysicalPlan::set_param_fields(const common::ParamsFieldArray &params, bool ordinary_ps)
 {
   int ret = OB_SUCCESS;
-  int64_t N = params.count();
+  const int64_t N = params.count();
+  if (ordinary_ps && N <= COMMON_PARAM_NUM) {
+    default_param_count_ = static_cast<uint8_t>(N);
+    return ret;
+  }
   WITH_CONTEXT(mem_context_) {
     if(N > 0 && OB_FAIL(param_columns_.reserve(N))) {
     }
@@ -299,11 +338,7 @@ int ObPhysicalPlan::set_autoinc_params(const ObIArray<share::AutoincParam> &auto
 
 int ObPhysicalPlan::set_stmt_need_privs(const ObStmtNeedPrivs& stmt_need_privs)
 {
-  int ret = OB_SUCCESS;
-  stmt_need_privs_.reset();
-  if (OB_FAIL(stmt_need_privs_.deep_copy(stmt_need_privs, allocator_))) {
-  }
-  return ret;
+  return stmt_need_privs_.deep_copy(stmt_need_privs, allocator_);
 }
 
 void ObPhysicalPlan::inc_delayed_px_querys()
@@ -438,10 +473,10 @@ void ObPhysicalPlan::update_plan_expired_info(const ObAuditRecordData &record,
       if (is_plan_unstable(sample_count, sample_exec_row_count, sample_exec_usec)) {
         set_is_expired(EXPIRED_BY_EXEC_TIME);
         if (stat_.elapsed_time_ > SLOW_QUERY_TIME_FOR_PLAN_EXPIRE * stat_.execute_times_) {
-          LOG_INFO("plan expired for physical plan avg elapsed_time more than 5ms", K(stat_.plan_id_),
+          LOG_INFO("plan expired for physical plan avg elapsed_time more than 5ms", "plan_id", get_plan_id(),
                                       K(stat_.elapsed_time_), K(stat_.execute_times_));
         } else {
-          LOG_INFO("plan expired for physical plan avg elapsed_time no more than 5ms", K(stat_.plan_id_),
+          LOG_INFO("plan expired for physical plan avg elapsed_time no more than 5ms", "plan_id", get_plan_id(),
                                       K(stat_.elapsed_time_), K(stat_.execute_times_));
         }
       }
@@ -596,7 +631,6 @@ OB_SERIALIZE_MEMBER(ObPhysicalPlan,
                     is_plain_insert_,
                     ddl_execution_id_,
                     ddl_task_id_,
-                    stat_.plan_id_,
                     need_record_plan_info_,
                     subschema_ctx_,
                     disable_auto_memory_mgr_,
@@ -880,6 +914,29 @@ void ObPhysicalPlan::calc_whether_need_trans()
   is_need_trans_ = bool_ret;
 }
 
+void ObPhysicalPlan::set_cache_environment(ObPlanCacheEnvironment *env)
+{
+  if (cache_environment_ != env) {
+    if (env != nullptr) {
+      env->retain();
+    }
+    if (cache_environment_ != nullptr) {
+      cache_environment_->release();
+    }
+    cache_environment_ = env;
+  }
+}
+
+ObString ObPhysicalPlan::get_plan_cache_sys_vars() const
+{
+  return cache_environment_ == nullptr ? ObString() : cache_environment_->sys_vars();
+}
+
+ObString ObPhysicalPlan::get_plan_cache_config() const
+{
+  return cache_environment_ == nullptr ? ObString() : cache_environment_->config();
+}
+
 int ObPhysicalPlan::update_cache_obj_stat(ObILibCacheCtx &ctx)
 {
   int ret = OB_SUCCESS;
@@ -888,47 +945,31 @@ int ObPhysicalPlan::update_cache_obj_stat(ObILibCacheCtx &ctx)
     ret = OB_INVALID_ARGUMENT;
     SQL_PC_LOG(WARN, "session is null", K(ret));
   } else  {
-    stat_.plan_hash_value_ = get_signature();
     stat_.gen_time_ = ObTimeUtility::current_time();
-    stat_.schema_version_ = get_runtime_schema_version();
     stat_.hit_count_ = 0;
     stat_.mem_used_ = get_mem_size();
     stat_.slow_count_ = 0;
     stat_.slowest_exec_time_ = 0;
     stat_.slowest_exec_usec_ = 0;
-    int64_t sql_length = pc_ctx.sql_ctx_.session_info_->get_query_record_size_limit();
-    if (PC_PS_MODE == pc_ctx.mode_ || PC_PL_MODE == pc_ctx.mode_) {
-      ObTruncatedString trunc_stmt(pc_ctx.raw_sql_, sql_length);
-      if (OB_FAIL(ob_write_string(get_allocator(),
-                                  trunc_stmt.string(),
-                                  stat_.stmt_))) {
-      }
+    const int64_t sql_length = pc_ctx.sql_ctx_.session_info_->get_query_record_size_limit();
+    const bool use_raw_statement = PC_PS_MODE == pc_ctx.mode_ || PC_PL_MODE == pc_ctx.mode_;
+    ObTruncatedString trunc_raw_sql(pc_ctx.raw_sql_, sql_length);
+    ObTruncatedString trunc_stmt(
+        use_raw_statement ? pc_ctx.raw_sql_ : pc_ctx.sql_ctx_.plan_key_.constructed_sql_, sql_length);
+    if (OB_FAIL(ob_write_string(get_allocator(), trunc_stmt.string(), stat_.stmt_))) {
+    }
+    if (use_raw_statement) {
       stat_.ps_stmt_id_ = pc_ctx.sql_ctx_.statement_id_;
-    } else {
-      ObTruncatedString trunc_stmt(pc_ctx.sql_ctx_.plan_key_.constructed_sql_, sql_length);
-      if (OB_FAIL(ob_write_string(get_allocator(),
-                                  trunc_stmt.string(),
-                                  stat_.stmt_))) {
-      }
     }
     stat_.delayed_px_querys_= 0;
-    stat_.outline_version_ = get_outline_state().outline_version_.version_;
-    stat_.outline_id_ = get_outline_state().outline_version_.object_id_;
-    // Truncate the raw sql to avoid the plan memory being too large due to the long raw sql
-    ObTruncatedString trunc_raw_sql(pc_ctx.raw_sql_, sql_length);
     if (OB_FAIL(ret)) {
     } else if (OB_FAIL(pc_ctx.get_not_param_info_str(get_allocator(), stat_.sp_info_str_))) {
-    } else if (OB_FAIL(ob_write_string(get_allocator(),
-                                       pc_ctx.fp_result_.pc_key_.sys_vars_str_,
-                                       stat_.sys_vars_str_))) {
-    } else if (OB_FAIL(ob_write_string(get_allocator(),
-                                       pc_ctx.fp_result_.pc_key_.config_str_,
-                                       stat_.config_str_))) {
     } else if (OB_FAIL(init_params_info_str(pc_ctx.compiled_param_infos_))) {
-    } else if (OB_FAIL(ob_write_string(get_allocator(),
-                                       trunc_raw_sql.string(),
-                                       stat_.raw_sql_))) {
-    } else {
+    } else if (stat_.stmt_ == trunc_raw_sql.string()) {
+      stat_.raw_sql_ = stat_.stmt_;
+    } else if (OB_FAIL(ob_write_string(get_allocator(), trunc_raw_sql.string(), stat_.raw_sql_))) {
+    }
+    if (OB_SUCC(ret)) {
       stat_.sql_cs_type_ = pc_ctx.sql_ctx_.session_info_->get_local_collation_connection();
     }
 
@@ -991,19 +1032,26 @@ int ObPhysicalPlan::update_cache_obj_stat(ObILibCacheCtx &ctx)
   return ret;
 }
 
-int ObPhysicalPlan::set_logical_plan(ObLogicalPlanRawData &logical_plan)
+int ObPhysicalPlan::record_sql_stat(const char *sql_id, const ObSQLSessionInfo &session,
+                                    ObExecutingSqlStatRecord &execution) const
+{
+  return sql_stat_record_value_.record(sql_id, get_sql_id_string(), allocator_, session, execution);
+}
+
+int ObPhysicalPlan::set_logical_plan(const ObLogicalPlanRawData &logical_plan)
 {
   int ret = OB_SUCCESS;
-  char *buf = NULL;
-  if (OB_ISNULL(buf = (char*)allocator_.alloc(logical_plan.logical_plan_len_))) {
+  void *buf = allocator_.alloc(sizeof(ObLogicalPlanRawData) + logical_plan.logical_plan_len_);
+  if (OB_ISNULL(buf)) {
     ret = OB_ALLOCATE_MEMORY_FAILED;
   } else {
-    if (NULL != logical_plan_.logical_plan_) {
-      allocator_.free(logical_plan_.logical_plan_);
-    }
-    MEMCPY(buf, logical_plan.logical_plan_, logical_plan.logical_plan_len_);
-    logical_plan_ = logical_plan;
-    logical_plan_.logical_plan_ = buf;
+    auto *snapshot = new (buf) ObLogicalPlanRawData();
+    snapshot->logical_plan_ = reinterpret_cast<char *>(snapshot + 1);
+    snapshot->logical_plan_len_ = logical_plan.logical_plan_len_;
+    snapshot->uncompress_len_ = logical_plan.uncompress_len_;
+    snapshot->plan_item_count_ = logical_plan.plan_item_count_;
+    MEMCPY(snapshot->logical_plan_, logical_plan.logical_plan_, logical_plan.logical_plan_len_);
+    logical_plan_.store(snapshot, std::memory_order_release);
   }
   return ret;
 }
@@ -1033,7 +1081,9 @@ int ObPhysicalPlan::print_this_plan_info(ObExecContext &ctx)
   ObSqlPlan sql_plan(ctx.get_allocator());
   ExplainType type = EXPLAIN_EXTENDED;
   ObSEArray<ObSqlPlanItem*, 4> plan_items;
-  if (OB_FAIL(logical_plan_.uncompress_logical_plan(ctx.get_allocator(), plan_items))) {
+  const ObLogicalPlanRawData *snapshot = get_logical_plan();
+  if (nullptr == snapshot) {
+  } else if (OB_FAIL(snapshot->uncompress_logical_plan(ctx.get_allocator(), plan_items))) {
   } else if (OB_FAIL(sql_plan.format_sql_plan(plan_items,
                                               type,
                                               option,
@@ -1098,48 +1148,9 @@ int ObPhysicalPlan::check_pdml_affected_rows(ObExecContext &ctx)
 
 int ObPhysicalPlan::set_feedback_info(ObExecContext &ctx)
 {
-  int ret = OB_SUCCESS;
-  int64_t plan_open_time = 0;
-  ObSEArray<ObSqlPlanItem*, 4> plan_items;
-  ObExecFeedbackInfo &feedback_info = ctx.get_feedback_info();
-  const common::ObIArray<ObExecFeedbackNode> &feedback_nodes = feedback_info.get_feedback_nodes();
-  if (OB_FAIL(logical_plan_.uncompress_logical_plan(ctx.get_allocator(), plan_items))) {
-  } else if (feedback_nodes.count() != plan_items.count()) {
-    //ignore error code
-  } else {
-    for (int64_t i = 0; OB_SUCC(ret) && i < plan_items.count(); ++i) {
-      const ObExecFeedbackNode &feedback_node = feedback_nodes.at(i);
-      ObSqlPlanItem *plan_item = plan_items.at(i);
-      if (0 == i) {
-        plan_open_time = feedback_node.op_open_time_;
-      }
-      if (OB_ISNULL(plan_item)) {
-        ret = OB_ERR_UNEXPECTED;
-      } else if (feedback_node.op_id_ != plan_item->id_) {
-        ret = OB_SUCCESS;
-      } else {
-        int64_t real_cost = 0;
-        if (0 != feedback_node.output_row_count_ &&
-            0 != feedback_node.op_last_row_time_) {
-          real_cost = feedback_node.op_last_row_time_ - plan_open_time;
-        } else if (0 != feedback_node.op_close_time_) {
-          real_cost = feedback_node.op_close_time_ - plan_open_time;
-        }
-        plan_item->real_cardinality_ = feedback_node.output_row_count_;
-        plan_item->real_cost_ = real_cost;
-        plan_item->cpu_cost_ = feedback_node.db_time_;
-        plan_item->io_cost_ = feedback_node.block_time_;
-        plan_item->search_columns_ = feedback_node.worker_count_;
-      }
-    }
-    if (OB_SUCC(ret)) {
-      ObLogicalPlanRawData new_logical_plan;
-      if (OB_FAIL(new_logical_plan.compress_logical_plan(ctx.get_allocator(), plan_items))) {
-      } else if (OB_FAIL(set_logical_plan(new_logical_plan))) {
-      }
-    }
-  }
-  return ret;
+  ObLogicalPlanRawData *snapshot = logical_plan_.load(std::memory_order_acquire);
+  return nullptr == snapshot ? OB_SUCCESS
+      : snapshot->record_feedback(allocator_, ctx.get_feedback_info().get_feedback_nodes());
 }
 
 int ObPhysicalPlan::set_all_local_session_vars(ObIArray<ObLocalSessionVar> *all_local_session_vars)

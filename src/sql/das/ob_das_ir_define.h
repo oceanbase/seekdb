@@ -18,6 +18,7 @@
 #define OB_DAS_IR_DEFINE_H_
 
 #include "data_plane/blocksstable/ob_index_block_util.h"
+#include "data_plane/fts/ob_fts_parser_config.h"
 #include "query/das/ob_das_id_protocol.h"
 #include "ob_das_attach_define.h"
 
@@ -84,6 +85,7 @@ public:
       mode_flag_(NATURAL_LANGUAGE_MODE),
       flags_(0),
       field_boost_expr_(nullptr) {}
+  ~ObDASIRScanCtDef() override;
   int build_inv_idx_token_range(
       common::ObArenaAllocator &ctx_alloc,
       const common::ObString &query_token,
@@ -204,6 +206,7 @@ public:
     };
   };
   ObExpr *field_boost_expr_;
+  storage::FtsParserConfig parser_config_;
 };
 
 struct ObDASIRScanRtDef : ObDASAttachRtDef

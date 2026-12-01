@@ -428,11 +428,7 @@ struct ObPlanStat
   static constexpr double ENABLE_ROW_CACHE_THRESHOLD = 0.06;
   static const int64_t ROW_CACHE_GROWTH_SLOPE = common::DEFAULT_MAX_MULTI_GET_CACHE_AWARE_ROW_NUM / ENABLE_ROW_CACHE_THRESHOLD;
 
-  char exact_mode_sql_id_[common::OB_MAX_SQL_ID_LENGTH + 1]; // sql id for exact mode
-  uint64_t plan_id_;              // plan id
-  //uint64_t hash_;                 // plan hash value
   int64_t  gen_time_;             // plan generated time
-  int64_t  schema_version_;       // plan schema version when generated
   int64_t  last_active_time_;     // plan last hit time
   uint64_t hit_count_;            // plan hit count
   uint64_t mem_used_;             // plan memory size
@@ -440,7 +436,6 @@ struct ObPlanStat
   int64_t  slowest_exec_time_;    // plan execution slowest time
   uint64_t slowest_exec_usec_;    // plan execution slowest usec
   common::ObString stmt_;       //  sql stmt
-  ObPhysicalPlan *plan_;          // used in explain
 
   int64_t execute_times_;        // Execution count under SUCC
   int64_t disk_reads_;           // physical read count
@@ -455,13 +450,9 @@ struct ObPlanStat
   int64_t delayed_px_querys_;    // px query retries after being put back in the queue
   int64_t expected_worker_count_;  // px expected worker count
   int64_t minimal_worker_count_;  // minimal threads required for query
-  int64_t outline_version_;
-  int64_t outline_id_;
   bool is_last_exec_succ_;        // record whether last execute success
   common::ObString sp_info_str_; // record non-parameter constant information
   common::ObString param_infos_;  // record all parameterized parameter data types
-  common::ObString sys_vars_str_;
-  common::ObString config_str_;
   common::ObString raw_sql_; // record the original sql when generating plan
   common::ObCollationType sql_cs_type_;
   // SQL identity retained with the cached plan for diagnostics and outline matching.
@@ -507,7 +498,6 @@ struct ObPlanStat
 
   // following fields will be used for plan set memory management
   PreCalcExprHandler* pre_cal_expr_handler_; //the handler that pre-calculable expression holds
-  uint64_t plan_hash_value_;
   common::ObString outline_data_;
   common::ObString hints_info_;
   bool hints_all_worked_;
@@ -517,17 +507,13 @@ struct ObPlanStat
 
 
   ObPlanStat()
-    : plan_id_(0),
-      //hash_(0),
-      gen_time_(0),
-      schema_version_(0),
+    : gen_time_(0),
       last_active_time_(0),
       hit_count_(0),
       mem_used_(0),
       slow_count_(0),
       slowest_exec_time_(0),
       slowest_exec_usec_(0),
-      plan_(NULL),
       execute_times_(0),
       disk_reads_(0),
       direct_writes_(0),
@@ -541,8 +527,6 @@ struct ObPlanStat
       delayed_px_querys_(0),
       expected_worker_count_(-1),
       minimal_worker_count_(-1),
-      outline_version_(common::OB_INVALID_VERSION),
-      outline_id_(common::OB_INVALID_ID),
       is_last_exec_succ_(true),
       sql_cs_type_(common::CS_TYPE_INVALID),
       db_id_(common::OB_INVALID_ID),
@@ -576,20 +560,14 @@ struct ObPlanStat
       block_cache_miss_cnt_(0),
       in_row_cache_threshold_(common::DEFAULT_MAX_MULTI_GET_CACHE_AWARE_ROW_NUM),
       pre_cal_expr_handler_(NULL),
-      plan_hash_value_(0),
       hints_all_worked_(true),
       is_inner_(false),
       is_use_auto_dop_(false),
       vec_index_exec_ctx_()
-{
-  exact_mode_sql_id_[0] = '\0';
-}
+  {}
 
   ObPlanStat(const ObPlanStat &rhs)
-    : plan_id_(rhs.plan_id_),
-      //hash_(rhs.hash_),
-      gen_time_(rhs.gen_time_),
-      schema_version_(rhs.schema_version_),
+    : gen_time_(rhs.gen_time_),
       last_active_time_(rhs.last_active_time_),
       hit_count_(rhs.hit_count_),
       mem_used_(rhs.mem_used_),
@@ -597,7 +575,6 @@ struct ObPlanStat
       slowest_exec_time_(rhs.slowest_exec_time_),
       slowest_exec_usec_(rhs.slowest_exec_usec_),
       stmt_(rhs.stmt_),
-      plan_(rhs.plan_),
       execute_times_(rhs.execute_times_),
       disk_reads_(rhs.disk_reads_),
       direct_writes_(rhs.direct_writes_),
@@ -611,8 +588,6 @@ struct ObPlanStat
       delayed_px_querys_(rhs.delayed_px_querys_),
       expected_worker_count_(rhs.expected_worker_count_),
       minimal_worker_count_(rhs.minimal_worker_count_),
-      outline_version_(rhs.outline_version_),
-      outline_id_(rhs.outline_id_),
       is_last_exec_succ_(rhs.is_last_exec_succ_),
       sql_cs_type_(rhs.sql_cs_type_),
       db_id_(rhs.db_id_),
@@ -644,14 +619,11 @@ struct ObPlanStat
       block_cache_miss_cnt_(rhs.block_cache_miss_cnt_),
       in_row_cache_threshold_(rhs.in_row_cache_threshold_),
       pre_cal_expr_handler_(rhs.pre_cal_expr_handler_),
-      plan_hash_value_(rhs.plan_hash_value_),
       hints_all_worked_(rhs.hints_all_worked_),
       is_inner_(rhs.is_inner_),
       is_use_auto_dop_(rhs.is_use_auto_dop_),
       vec_index_exec_ctx_(rhs.vec_index_exec_ctx_)
-  {
-    exact_mode_sql_id_[0] = '\0';
-  }
+  {}
 
   // Include the execution count of timeout and SUCC
   int64_t get_execute_count()
@@ -716,11 +688,9 @@ struct ObPlanStat
   /* XXX: support printing maxium 30 class members.
    * if you want to print more members, remove some first
    */
-  TO_STRING_KV(K_(plan_id),
-               "sql_text", stmt_,
+  TO_STRING_KV("sql_text", stmt_,
                K_(raw_sql),
                K_(gen_time),
-               K_(schema_version),
                K_(last_active_time),
                K_(hit_count),
                K_(mem_used),
@@ -737,12 +707,9 @@ struct ObPlanStat
                K_(rows_processed),
                K_(elapsed_time),
                K_(cpu_time),
-               K_(outline_version),
-               K_(outline_id),
                K_(is_last_exec_succ),
                K_(is_last_exec_succ),
                K_(timeout_count),
-               K_(plan_hash_value),
                K_(hints_all_worked),
                K_(vec_index_exec_ctx));
 };

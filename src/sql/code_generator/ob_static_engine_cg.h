@@ -164,6 +164,7 @@ public:
   // Spoken meaning: Get rt_expr from raw expr and push raw expr to cur_op_exprs_
   int generate_rt_expr(const ObRawExpr &raw_expr, ObExpr *&rt_expr);
   int generate_rt_exprs(const common::ObIArray<ObRawExpr *> &src, common::ObIArray<ObExpr *> &dst);
+  int generate_rt_exprs(const common::ObIArray<ObRawExpr *> &src, OpExprArray &dst);
   // Mark support true if any operator (in the plan tree) supports vectorization
   static int check_vectorize_supported(bool &support, bool &stop_checking,
                                        double &scan_cardinality,
@@ -225,9 +226,10 @@ private:
   // some operator need this phase to do some special generation.
   int generate_spec_final(ObLogicalOperator &op, ObOpSpec &spec);
 
+  template <typename ExprArray>
   int generate_calc_exprs(const common::ObIArray<ObRawExpr *> &dep_exprs,
                           const common::ObIArray<ObRawExpr *> &cur_exprs,
-                          common::ObIArray<ObExpr *> &calc_exprs,
+                          ExprArray &calc_exprs,
                           const log_op_def::ObLogOpType log_type,
                           bool check_eval_once,
                           bool need_flatten_gen_col = true);
@@ -293,7 +295,6 @@ private:
 
   int generate_join_spec(ObLogJoin &op, ObJoinSpec &spec);
 
-  int set_optimization_info(ObLogTableScan &op, ObTableScanSpec &spec);
   int set_partition_range_info(ObLogTableScan &op, ObTableScanSpec &spec);
 
   int generate_spec(ObLogExprValues &op, ObExprValuesSpec &spec, const bool in_root_job);

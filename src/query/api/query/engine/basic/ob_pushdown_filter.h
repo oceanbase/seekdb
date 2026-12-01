@@ -1372,7 +1372,7 @@ public:
                K_(pd_storage_flag),
                KPC_(trans_info_expr));
 
-  int set_calc_exprs(const ExprFixedArray &calc_exprs, int64_t max_batch_size)
+  int set_calc_exprs(const ObExprPtrIArray &calc_exprs, int64_t max_batch_size)
   {
     max_batch_size_ = max_batch_size;
     return calc_exprs_.assign(calc_exprs);

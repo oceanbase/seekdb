@@ -18,6 +18,7 @@
 #define OCEANBASE_TABLE_OB_TABLE_SCAN_OP_H_
 
 #include "data_plane/access/ob_tablet_scan.h"
+#include "data_plane/fts/ob_fts_parser_config.h"
 #include "sql/engine/ob_operator.h"
 #include "sql/engine/ob_operator_reg.h"
 #include "sql/optimizer/ob_join_order.h"
@@ -314,19 +315,6 @@ public:
    * We must change this id before send this range to storage layer.
    */
   inline uint64_t get_scan_key_id() const { return tsc_ctdef_.scan_ctdef_.ref_table_id_; }
-  int set_pruned_index_name(
-      const common::ObIArray<common::ObString> &pruned_index_name,
-      common::ObIAllocator &phy_alloc);
-  int set_unstable_index_name(
-      const common::ObIArray<common::ObString> &unstable_index_name,
-      common::ObIAllocator &phy_alloc);
-  int set_available_index_name(
-      const common::ObIArray<common::ObString> &available_index_name,
-      common::ObIAllocator &phy_alloc);
-  int set_est_row_count_record(const common::ObIArray<common::ObEstRowCountRecord> &est_records);
-
-  int explain_index_selection_info(char *buf, int64_t buf_len, int64_t &pos) const;
-
   virtual bool is_table_scan() const override { return true; }
   inline const ObQueryRangeProvider &get_query_range_provider() const { return tsc_ctdef_.get_query_range_provider(); }
   inline uint64_t get_table_ref_id() const { return table_ref_id_; }
@@ -341,12 +329,8 @@ public:
   inline bool is_multivalue_ddl() const { return is_multivalue_ddl_; }
   inline void set_spiv_ddl(bool is_spiv_ddl) { is_spiv_ddl_ = is_spiv_ddl; }
   inline bool is_spiv_ddl() const { return is_spiv_ddl_; }
-  void set_est_cost_simple_info(const ObCostTableScanSimpleInfo &info)
-  {
-    est_cost_simple_info_ = info;
-  }
-  ObCostTableScanSimpleInfo& get_est_cost_simple_info() { return est_cost_simple_info_; }
-  const ObCostTableScanSimpleInfo& get_est_cost_simple_info() const { return est_cost_simple_info_; }
+  int set_est_cost_simple_info(const ObCostTableScanSimpleInfo &info);
+  const ObCostTableScanSimpleInfo &get_est_cost_simple_info() const;
   ObQueryFlag get_query_flag() const { return tsc_ctdef_.scan_flags_; }
 
   DECLARE_VIRTUAL_TO_STRING;
@@ -365,18 +349,6 @@ public:
   ObExpr *offset_;
   int64_t frozen_version_; // from hint
 
-  //
-  // for plan explain
-  //
-  int64_t table_row_count_;
-  int64_t output_row_count_;
-  int64_t phy_query_range_row_count_;
-  int64_t query_range_row_count_;
-  int64_t index_back_row_count_;
-  common::ObFixedArray<common::ObEstRowCountRecord, common::ObIAllocator> est_records_;
-  common::ObFixedArray<common::ObString, common::ObIAllocator> available_index_name_;
-  common::ObFixedArray<common::ObString, common::ObIAllocator> pruned_index_name_;
-  common::ObFixedArray<common::ObString, common::ObIAllocator> unstable_index_name_;
   common::ObFixedArray<common::ObTableID, common::ObIAllocator> ddl_output_cids_; //ddl output column ids
 
   /**
@@ -425,12 +397,11 @@ public:
   int64_t id_col_idx_;
   int64_t partition_id_calc_type_;
 
-  common::ObString parser_name_; // word segment for ddl.
-  common::ObString parser_properties_;
-  ObCostTableScanSimpleInfo est_cost_simple_info_;
+  storage::FtsParserConfig *fts_parser_config_;
   int64_t lob_inrow_threshold_;
 private:
   void release_partition_range_pruning();
+  ObCostTableScanSimpleInfo *est_cost_simple_info_;
   PartitionRangePruning *partition_range_pruning_;
 };
 

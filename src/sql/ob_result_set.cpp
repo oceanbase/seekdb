@@ -658,7 +658,8 @@ int ObResultSet::deal_feedback_info(ObPhysicalPlan *physical_plan, bool is_rollb
 {
   int ret = OB_SUCCESS;
   ObPhysicalPlanCtx *physical_ctx = get_exec_context().get_physical_plan_ctx();
-  if (ctx.get_feedback_info().is_valid() && physical_plan->get_logical_plan().is_valid()) {
+  const ObLogicalPlanRawData *logical_plan = physical_plan->get_logical_plan();
+  if (ctx.get_feedback_info().is_valid() && nullptr != logical_plan && logical_plan->is_valid()) {
     if (physical_ctx != nullptr && !is_rollback && physical_ctx->get_check_pdml_affected_rows()) {
       if (OB_FAIL(physical_plan->check_pdml_affected_rows(ctx))) {
       }
@@ -991,9 +992,13 @@ int ObResultSet::to_plan(const PlanCacheMode mode, ObPhysicalPlan *phy_plan)
     LOG_ERROR("invalid argument", K(phy_plan));
     ret = OB_INVALID_ARGUMENT;
   } else {
+    // Ordinary PS parameters are generated as the same INT field named "?". PL
+    // statements can carry argument directions and their own metadata.
+    const bool ordinary_ps = PC_PS_MODE == mode
+        && stmt_type_ != stmt::T_ANONYMOUS_BLOCK && stmt_type_ != stmt::T_CALL_PROCEDURE;
     if (OB_FAIL(phy_plan->set_field_columns(field_columns_))) {
     } else if ((PC_PS_MODE == mode || PC_PL_MODE == mode)
-               && OB_FAIL(phy_plan->set_param_fields(param_columns_))) {
+               && OB_FAIL(phy_plan->set_param_fields(param_columns_, ordinary_ps))) {
       // param fields is only needed ps mode
     }
   }

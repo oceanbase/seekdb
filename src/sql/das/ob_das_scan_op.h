@@ -33,6 +33,17 @@ namespace sql
 {
 class ObLocalIndexLookupOp;
 
+struct DASScanDomainInfo
+{
+  OB_UNIS_VERSION(1);
+public:
+  explicit DASScanDomainInfo(common::ObIAllocator &alloc)
+      : id_idxs_(alloc), types_(alloc), tids_(alloc) {}
+  ObFixedArray<share::DomainIdxs, common::ObIAllocator> id_idxs_;
+  ObFixedArray<int64_t, common::ObIAllocator> types_;
+  ObFixedArray<uint64_t, common::ObIAllocator> tids_;
+};
+
 struct ObDASScanCtDef : ObDASBaseCtDef
 {
   OB_UNIS_VERSION(2);
@@ -44,8 +55,6 @@ public:
       schema_version_(-1),
       table_param_(alloc),
       pd_expr_spec_(alloc),
-      aggregate_column_ids_(alloc),
-      group_by_column_ids_(alloc),
       group_id_expr_(nullptr),
       result_output_(alloc),
       is_get_(false),
@@ -59,10 +68,8 @@ public:
       multivalue_type_(0),
       index_merge_idx_(OB_INVALID_ID),
       flags_(0),
-      domain_id_idxs_(alloc),
-      domain_types_(alloc),
-      domain_tids_(alloc),
       semantic_index_info_(),
+      domain_info_(nullptr),
       pre_range_graph_(nullptr)
   { }
   ~ObDASScanCtDef() override;
@@ -91,8 +98,6 @@ public:
   INHERIT_TO_STRING_KV("ObDASBaseCtDef", ObDASBaseCtDef,
                        K_(ref_table_id),
                        K_(access_column_ids),
-                       K_(aggregate_column_ids),
-                       K_(group_by_column_ids),
                        K_(schema_version),
                        K_(table_param),
                        K_(pd_expr_spec),
@@ -113,8 +118,6 @@ public:
   int64_t schema_version_;
   share::schema::ObTableParam table_param_;
   ObPushdownExprSpec pd_expr_spec_;
-  UIntFixedArray aggregate_column_ids_;
-  UIntFixedArray group_by_column_ids_;
   ObExpr *group_id_expr_;
   //different from access expr, since we may eliminate some exprs
   //which could not be output in access exprs,
@@ -137,11 +140,12 @@ public:
       uint64_t reserved_                     : 63;
     };
   };
-  ObFixedArray<share::DomainIdxs, common::ObIAllocator> domain_id_idxs_;
-  ObFixedArray<int64_t, common::ObIAllocator> domain_types_;
-  ObFixedArray<uint64_t, common::ObIAllocator> domain_tids_;
   share::ObDasSemanticIndexInfo semantic_index_info_;
+  int init_domain_info(DASScanDomainInfo *&info);
+  const DASScanDomainInfo *get_domain_info() const { return domain_info_; }
 private:
+  void release_domain_info();
+  DASScanDomainInfo *domain_info_;
   int allocate_pre_range_graph();
   void release_pre_range_graph();
   ObPreRangeGraph *pre_range_graph_;

@@ -56,6 +56,8 @@ public:
   common::ObArray<common::ObTabletID> rowkey_domain_tablet_ids_;
   ObDASScanIter* data_table_iter_;
   ObDASScanCtDef* data_table_ctdef_;
+  int64_t fallback_domain_type_;
+  int64_t fallback_column_idx_;
   ObDASScanRtDef *data_table_rtdef_;
   common::ObArray<ObDASScanIter*> rowkey_domain_table_iters_;
   common::ObArray<ObDASScanCtDef*> rowkey_domain_ctdefs_;
@@ -171,6 +173,9 @@ private:
   ObDASScanIter *data_table_iter_;
   ObArray<ObDASScanCtDef *> rowkey_domain_ctdefs_;
   const ObDASScanCtDef *data_table_ctdef_;
+  const DASScanDomainInfo *domain_info_;
+  int init_fallback_domain_info(ObIAllocator &alloc, uint64_t table_id,
+                                int64_t domain_type, int64_t column_idx);
   ObArray<ObDASScanRtDef *> rowkey_domain_rtdefs_;
   ObDASScanRtDef *data_table_rtdef_;
   ObArray<ObTabletID> rowkey_domain_tablet_ids_;

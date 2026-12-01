@@ -1027,12 +1027,13 @@ public:
     : alloc_(alloc)
   { }
 
-  T *alloc()
+  template <typename... Args>
+  T *alloc(Args &&...args)
   {
     T *ctx = nullptr;
     void *buf = alloc_.alloc(sizeof(T));
     if (buf != nullptr) {
-      ctx = new(buf) T(alloc_);
+      ctx = new(buf) T(alloc_, std::forward<Args>(args)...);
     }
     return ctx;
   }

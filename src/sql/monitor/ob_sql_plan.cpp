@@ -85,6 +85,7 @@ int ObSqlPlan::store_sql_plan(ObLogPlan* log_plan, ObPhysicalPlan* phy_plan)
   PlanText plan_text;
   ObSEArray<ObSqlPlanItem*, 16> sql_plan_infos;
   ObLogicalPlanRawData compress_plan;
+  plan_text.for_cached_plan_ = true;
   if (OB_ISNULL(phy_plan)) {
     ret = OB_ERR_UNEXPECTED;
   } else if (OB_FAIL(init_buffer(plan_text))) {
