@@ -47,6 +47,10 @@ use crate::index_definition::{
     IndexLayout, IndexOptions, IndexPlacement, IndexTable,
 };
 use crate::index_drop::{self, DropIndex, DropIndexCatalog, DropIndexFacts};
+use crate::object_privileges::{
+    Action, Names, Object, ObjectFact, PrivilegeBindError, PrivilegeCatalog, PrivilegeChange,
+    PrivilegeService, PrivilegeSet, RevocableMember, Scope, Target,
+};
 use crate::package_command::{
     PackageCatalog, PackageChange, PackageCommand, PackageDefinition, PackageService,
 };
@@ -91,14 +95,15 @@ use crate::trigger_lifecycle::{
     self, TriggerCreationService, TriggerOutcome, TriggerVersions, TriggerWriteError,
 };
 use crate::user_creation::{
-    Credential, LimitKind, TlsPolicy, UserCreation, UserCreationError, UserCreationService,
-    UserIdentityService,
+    Credential, LimitKind, NewUser, TlsPolicy, UserCreation, UserCreationError,
+    UserCreationService, UserIdentityService,
 };
 use crate::view_definition::{
     ViewBindError, ViewChange, ViewColumnFacts, ViewCommand, ViewDefinitionService, ViewService,
 };
 use crate::{ManagementBindError, ManagementCommand, ManagementError, MergeService};
 use sql_parser::PackagePart;
+use sql_parser::PrivilegeObject;
 use sql_parser::{
     AccountMutationKind, AccountMutationSyntax, AccountPrincipal, ConfigurationAction,
     ConfigurationSyntax, CreateIndexSyntax, ForkDatabaseSyntax, IndexKind, IndexMethod, Node,
@@ -467,6 +472,89 @@ mod ffi {
         cipher: &'a [u8],
         issuer: &'a [u8],
         subject: &'a [u8],
+    }
+
+    enum AccessScope {
+        Global,
+        Database,
+        Table,
+        Routine,
+    }
+
+    enum AccessObject {
+        Invalid,
+        Wildcard,
+        Table,
+        Index,
+        Procedure,
+        Function,
+    }
+
+    enum PrivilegeBindStatus {
+        Grant,
+        Revoke,
+        RevokeWarning,
+        WrongStatement,
+        CatalogError,
+        QualifiedWildcard,
+        InvalidPrivilege,
+        DbScope,
+        ObjectScope,
+        MissingTable,
+        LongName,
+        EmptyName,
+        InvalidHash,
+        UnknownRevokeMember,
+        RevokeRootGlobally,
+    }
+
+    struct AccessNameFact {
+        code: i32,
+        database: Vec<u8>,
+        name: Vec<u8>,
+    }
+
+    struct AccessObjectFact {
+        code: i32,
+        kind: AccessObject,
+        id: u64,
+    }
+
+    struct AccessMemberFact {
+        code: i32,
+        found: bool,
+        root: bool,
+        id: u64,
+    }
+
+    struct AccessCatalogOptions {
+        name: Vec<u8>,
+        may_create_implicitly: bool,
+        allow_missing_table: bool,
+    }
+
+    struct AccessTargetInput<'a> {
+        scope: AccessScope,
+        kind: AccessObject,
+        database: &'a [u8],
+        name: &'a [u8],
+        id: u64,
+    }
+
+    struct AccessColumnInput<'a> {
+        name: &'a [u8],
+        mask: i64,
+    }
+
+    struct AccessActorFact {
+        code: i32,
+        name: Vec<u8>,
+        host: Vec<u8>,
+    }
+
+    struct AccessActorInput<'a> {
+        name: &'a [u8],
+        host: &'a [u8],
     }
 
     struct MembershipMemberFact {
@@ -1058,6 +1146,10 @@ mod ffi {
 
         #[namespace = "oceanbase::sql::peg"]
         type Node = sql_parser::Node;
+        #[namespace = "oceanbase::sql::peg"]
+        type Privilege = sql_parser::Privilege;
+        #[namespace = "oceanbase::sql::peg"]
+        type PrivilegeObject = sql_parser::PrivilegeObject;
 
         #[namespace = "oceanbase::sql"]
         type ObExecContext;
@@ -1343,6 +1435,86 @@ mod ffi {
             account: &Node,
         ) -> UserIdentityFact;
         fn check_account_password(ctx: Pin<&mut ObResolverParams>, password: &[u8]) -> i32;
+        fn access_catalog_options(ctx: &ObResolverParams) -> AccessCatalogOptions;
+        fn select_privilege_names(
+            ctx: Pin<&mut ObResolverParams>,
+            scope: AccessScope,
+            explicit_db: bool,
+            database: &[u8],
+            name: &[u8],
+        ) -> AccessNameFact;
+        fn normalize_privilege_names(
+            ctx: Pin<&mut ObResolverParams>,
+            database: &[u8],
+            name: &[u8],
+        ) -> AccessNameFact;
+        fn lookup_privilege_object(
+            ctx: Pin<&mut ObResolverParams>,
+            kind: PrivilegeObject,
+            database: &[u8],
+            name: &[u8],
+            granting: bool,
+        ) -> AccessObjectFact;
+        fn check_privilege_table(
+            ctx: Pin<&mut ObResolverParams>,
+            database: &[u8],
+            table: &[u8],
+            exists: &mut bool,
+        ) -> i32;
+        fn resolve_privilege_member(
+            ctx: Pin<&mut ObResolverParams>,
+            spec: &Node,
+            grant: bool,
+        ) -> UserIdentityFact;
+        fn lookup_revocable_member(
+            ctx: Pin<&mut ObResolverParams>,
+            account: AccountLookup<'_>,
+        ) -> AccessMemberFact;
+        fn check_revocable_member(ctx: Pin<&mut ObResolverParams>, id: u64) -> i32;
+        fn check_revoke_all_authorization(ctx: Pin<&mut ObResolverParams>) -> i32;
+        fn encode_access_privilege(privilege: Privilege, scope: AccessScope) -> i64;
+        fn read_access_actor(ctx: &ObExecContext) -> AccessActorFact;
+        fn apply_object_grant(
+            ctx: &ObExecContext,
+            target: AccessTargetInput<'_>,
+            mask: i64,
+            columns: &[AccessColumnInput<'_>],
+            members: &[NewUserInput<'_>],
+            auto_create: bool,
+            ddl_sql: &[u8],
+        ) -> i32;
+        fn apply_global_revoke(
+            ctx: &ObExecContext,
+            mask: i64,
+            all: bool,
+            member: u64,
+            ddl_sql: &[u8],
+        ) -> i32;
+        fn apply_database_revoke(
+            ctx: &ObExecContext,
+            db: &[u8],
+            mask: i64,
+            member: u64,
+            ddl_sql: &[u8],
+        ) -> i32;
+        fn apply_table_revoke(
+            ctx: &ObExecContext,
+            target: AccessTargetInput<'_>,
+            mask: i64,
+            columns: &[AccessColumnInput<'_>],
+            actor: AccessActorInput<'_>,
+            member: u64,
+            ddl_sql: &[u8],
+        ) -> i32;
+        fn apply_routine_revoke(
+            ctx: &ObExecContext,
+            target: AccessTargetInput<'_>,
+            mask: i64,
+            actor: AccessActorInput<'_>,
+            member: u64,
+            ddl_sql: &[u8],
+        ) -> i32;
+
         fn resolve_membership_member(
             ctx: Pin<&mut ObResolverParams>,
             spec: &Node,
@@ -1613,6 +1785,32 @@ mod ffi {
             mode: TaskWaitMode,
             retry_at_executor: bool,
         ) -> TaskWaitResult;
+
+        type PrivilegeChangeBinding;
+        fn bind_privilege_change(
+            statement: &Node,
+            ctx: Pin<&mut ObResolverParams>,
+            max_name_len: usize,
+        ) -> Box<PrivilegeChangeBinding>;
+        fn privilege_bind_status(self: &PrivilegeChangeBinding) -> PrivilegeBindStatus;
+        fn privilege_bind_code(self: &PrivilegeChangeBinding) -> i32;
+        fn privilege_error_detail(self: &PrivilegeChangeBinding) -> AccessNameFact;
+        fn access_scope(self: &PrivilegeChangeBinding) -> AccessScope;
+        fn access_object(self: &PrivilegeChangeBinding) -> AccessObject;
+        fn access_database(self: &PrivilegeChangeBinding) -> &[u8];
+        fn access_name(self: &PrivilegeChangeBinding) -> &[u8];
+        fn access_mask(self: &PrivilegeChangeBinding) -> i64;
+        fn access_column_count(self: &PrivilegeChangeBinding) -> usize;
+        fn access_column(self: &PrivilegeChangeBinding, index: usize) -> &[u8];
+        fn access_column_mask(self: &PrivilegeChangeBinding, index: usize) -> i64;
+        fn access_create_user_privilege(self: &PrivilegeChangeBinding) -> bool;
+        fn access_revoke_all(self: &PrivilegeChangeBinding) -> bool;
+        fn access_revoked_members(self: &PrivilegeChangeBinding) -> &[u64];
+        fn execute_privilege_change(
+            self: &PrivilegeChangeBinding,
+            ctx: &ObExecContext,
+            ddl_sql: &[u8],
+        ) -> i32;
 
         type RoleMembershipBinding;
         fn bind_role_membership(
@@ -4598,6 +4796,444 @@ fn user_tls_input(tls: &TlsPolicy) -> ffi::UserTlsInput<'_> {
     }
 }
 
+struct PrivilegeCatalogWire<'a> {
+    ctx: Pin<&'a mut ffi::ObResolverParams>,
+    options: ffi::AccessCatalogOptions,
+}
+
+fn access_scope(scope: Scope) -> ffi::AccessScope {
+    match scope {
+        Scope::Global => ffi::AccessScope::Global,
+        Scope::Database => ffi::AccessScope::Database,
+        Scope::Table => ffi::AccessScope::Table,
+        Scope::Routine => ffi::AccessScope::Routine,
+    }
+}
+
+fn access_object(object: Object) -> ffi::AccessObject {
+    match object {
+        Object::Invalid => ffi::AccessObject::Invalid,
+        Object::Wildcard => ffi::AccessObject::Wildcard,
+        Object::Table => ffi::AccessObject::Table,
+        Object::Index => ffi::AccessObject::Index,
+        Object::Procedure => ffi::AccessObject::Procedure,
+        Object::Function => ffi::AccessObject::Function,
+    }
+}
+
+fn access_names(fact: ffi::AccessNameFact) -> Result<Names, i32> {
+    service_result(fact.code)?;
+    Ok(Names {
+        database: fact.database.into_boxed_slice(),
+        object: fact.name.into_boxed_slice(),
+    })
+}
+
+impl PrivilegeCatalog for PrivilegeCatalogWire<'_> {
+    type Error = i32;
+
+    fn actor_name(&self) -> &[u8] {
+        &self.options.name
+    }
+
+    fn may_create_implicitly(&self) -> bool {
+        self.options.may_create_implicitly
+    }
+
+    fn allow_missing_table(&self) -> bool {
+        self.options.allow_missing_table
+    }
+
+    fn select_names(
+        &mut self,
+        scope: Scope,
+        database: Option<&[u8]>,
+        object: &[u8],
+    ) -> Result<Names, i32> {
+        access_names(ffi::select_privilege_names(
+            self.ctx.as_mut(),
+            access_scope(scope),
+            database.is_some(),
+            database.unwrap_or_default(),
+            object,
+        ))
+    }
+
+    fn normalize_names(&mut self, names: &Names) -> Result<Names, i32> {
+        access_names(ffi::normalize_privilege_names(
+            self.ctx.as_mut(),
+            &names.database,
+            &names.object,
+        ))
+    }
+
+    fn resolve_object(
+        &mut self,
+        kind: PrivilegeObject,
+        names: &Names,
+        granting: bool,
+    ) -> Result<ObjectFact, i32> {
+        let fact = ffi::lookup_privilege_object(
+            self.ctx.as_mut(),
+            kind,
+            &names.database,
+            &names.object,
+            granting,
+        );
+        service_result(fact.code)?;
+        let kind = match fact.kind {
+            ffi::AccessObject::Invalid => Object::Invalid,
+            ffi::AccessObject::Wildcard => Object::Wildcard,
+            ffi::AccessObject::Table => Object::Table,
+            ffi::AccessObject::Index => Object::Index,
+            ffi::AccessObject::Procedure => Object::Procedure,
+            ffi::AccessObject::Function => Object::Function,
+            _ => return Err(ERR_UNEXPECTED),
+        };
+        Ok(ObjectFact {
+            kind,
+            id: (fact.id != u64::MAX).then_some(fact.id),
+        })
+    }
+
+    fn table_exists(&mut self, names: &Names) -> Result<bool, i32> {
+        let mut exists = false;
+        service_result(ffi::check_privilege_table(
+            self.ctx.as_mut(),
+            &names.database,
+            &names.object,
+            &mut exists,
+        ))?;
+        Ok(exists)
+    }
+
+    fn grant_member(&mut self, spec: &Node) -> Result<Account, i32> {
+        self.resolve_member(spec, true)
+    }
+
+    fn revoke_member(&mut self, spec: &Node) -> Result<Account, i32> {
+        self.resolve_member(spec, false)
+    }
+
+    fn check_password(&mut self, password: &[u8]) -> Result<(), i32> {
+        service_result(ffi::check_account_password(self.ctx.as_mut(), password))
+    }
+
+    fn check_grant_account(&mut self, account: &Account) -> Result<(), i32> {
+        service_result(ffi::check_password_target(
+            self.ctx.as_mut(),
+            bound_account(account),
+        ))
+    }
+
+    fn check_revoke_account(&mut self, id: u64) -> Result<(), i32> {
+        service_result(ffi::check_revocable_member(self.ctx.as_mut(), id))
+    }
+
+    fn check_revoke_all_privilege(&mut self) -> Result<(), i32> {
+        service_result(ffi::check_revoke_all_authorization(self.ctx.as_mut()))
+    }
+
+    fn find_revoke_member(&mut self, account: &Account) -> Result<Option<RevocableMember>, i32> {
+        let fact = ffi::lookup_revocable_member(self.ctx.as_mut(), bound_account(account));
+        service_result(fact.code)?;
+        Ok(fact.found.then_some(RevocableMember {
+            id: fact.id,
+            root: fact.root,
+        }))
+    }
+}
+
+impl PrivilegeCatalogWire<'_> {
+    fn resolve_member(&mut self, spec: &Node, granting: bool) -> Result<Account, i32> {
+        let fact = ffi::resolve_privilege_member(self.ctx.as_mut(), spec, granting);
+        service_result(fact.code)?;
+        Ok(Account {
+            name: fact.name.into_boxed_slice(),
+            host: fact.host.into_boxed_slice(),
+        })
+    }
+}
+
+struct PrivilegeExecutionWire<'a> {
+    ctx: &'a ffi::ObExecContext,
+    ddl_sql: &'a [u8],
+    mask: i64,
+}
+
+fn access_target(target: &Target) -> ffi::AccessTargetInput<'_> {
+    ffi::AccessTargetInput {
+        scope: access_scope(target.scope),
+        kind: access_object(target.object.kind),
+        database: &target.names.database,
+        name: &target.names.object,
+        id: target.object.id.unwrap_or(u64::MAX),
+    }
+}
+
+fn access_columns(selection: &PrivilegeSet) -> Vec<ffi::AccessColumnInput<'_>> {
+    selection
+        .columns
+        .iter()
+        .map(|column| ffi::AccessColumnInput {
+            name: &column.name,
+            mask: ffi::encode_access_privilege(column.privilege, ffi::AccessScope::Table),
+        })
+        .collect()
+}
+
+impl PrivilegeService for PrivilegeExecutionWire<'_> {
+    type Error = i32;
+    type Revoker = Option<ffi::AccessActorFact>;
+
+    fn grant(
+        &mut self,
+        target: &Target,
+        selection: &PrivilegeSet,
+        members: &[NewUser],
+        may_create_implicitly: bool,
+    ) -> Result<(), i32> {
+        let members: Vec<_> = members.iter().map(new_user_input).collect();
+        let columns = access_columns(selection);
+        service_result(ffi::apply_object_grant(
+            self.ctx,
+            access_target(target),
+            self.mask,
+            &columns,
+            &members,
+            may_create_implicitly,
+            self.ddl_sql,
+        ))
+    }
+
+    fn prepare_revoke(&mut self, target: &Target) -> Result<Self::Revoker, i32> {
+        if matches!(target.scope, Scope::Table | Scope::Routine) {
+            let actor = ffi::read_access_actor(self.ctx);
+            service_result(actor.code)?;
+            Ok(Some(actor))
+        } else {
+            Ok(None)
+        }
+    }
+
+    fn revoke(
+        &mut self,
+        actor: &Self::Revoker,
+        target: &Target,
+        selection: &PrivilegeSet,
+        all: bool,
+        member: u64,
+    ) -> Result<(), i32> {
+        let actor = actor.as_ref().map_or_else(
+            || ffi::AccessActorInput {
+                name: &[],
+                host: &[],
+            },
+            |actor| ffi::AccessActorInput {
+                name: &actor.name,
+                host: &actor.host,
+            },
+        );
+        let code = match target.scope {
+            Scope::Global => {
+                ffi::apply_global_revoke(self.ctx, self.mask, all, member, self.ddl_sql)
+            }
+            Scope::Database => ffi::apply_database_revoke(
+                self.ctx,
+                &target.names.database,
+                self.mask,
+                member,
+                self.ddl_sql,
+            ),
+            Scope::Table => ffi::apply_table_revoke(
+                self.ctx,
+                access_target(target),
+                self.mask,
+                &access_columns(selection),
+                actor,
+                member,
+                self.ddl_sql,
+            ),
+            Scope::Routine => ffi::apply_routine_revoke(
+                self.ctx,
+                access_target(target),
+                self.mask,
+                actor,
+                member,
+                self.ddl_sql,
+            ),
+        };
+        service_result(code)
+    }
+}
+
+struct PrivilegeChangeBinding {
+    result: Result<Option<PrivilegeChange>, PrivilegeBindError<i32>>,
+    mask: i64,
+}
+
+fn bind_privilege_change(
+    statement: &Node,
+    ctx: Pin<&mut ffi::ObResolverParams>,
+    max_name_len: usize,
+) -> Box<PrivilegeChangeBinding> {
+    let options = ffi::access_catalog_options(&ctx);
+    let mut catalog = PrivilegeCatalogWire { ctx, options };
+    let result = PrivilegeChange::bind(statement, &mut catalog, max_name_len);
+    let mask = match &result {
+        Ok(Some(change)) => change
+            .selection
+            .privileges
+            .iter()
+            .fold(0, |mask, privilege| {
+                mask | ffi::encode_access_privilege(*privilege, access_scope(change.target.scope))
+            }),
+        _ => 0,
+    };
+    Box::new(PrivilegeChangeBinding { result, mask })
+}
+
+impl PrivilegeChangeBinding {
+    fn command(&self) -> Option<&PrivilegeChange> {
+        self.result.as_ref().ok().and_then(Option::as_ref)
+    }
+
+    fn privilege_bind_status(&self) -> ffi::PrivilegeBindStatus {
+        use ffi::PrivilegeBindStatus as Status;
+        use PrivilegeBindError::*;
+        match &self.result {
+            Ok(Some(request)) => match &request.action {
+                Action::Grant { .. } => Status::Grant,
+                Action::Revoke {
+                    missing: Some(_), ..
+                } => Status::RevokeWarning,
+                Action::Revoke { .. } => Status::Revoke,
+            },
+            Ok(None) => Status::WrongStatement,
+            Err(Catalog(_)) => Status::CatalogError,
+            Err(QualifiedWildcard) => Status::QualifiedWildcard,
+            Err(InvalidPrivilege) => Status::InvalidPrivilege,
+            Err(DbScope) => Status::DbScope,
+            Err(ObjectScope) => Status::ObjectScope,
+            Err(MissingTable(_)) => Status::MissingTable,
+            Err(LongName(_)) => Status::LongName,
+            Err(EmptyName(_)) => Status::EmptyName,
+            Err(InvalidHash) => Status::InvalidHash,
+            Err(UnknownRevokeMember(_)) => Status::UnknownRevokeMember,
+            Err(RevokeRootGlobally) => Status::RevokeRootGlobally,
+        }
+    }
+
+    fn privilege_bind_code(&self) -> i32 {
+        match self.result {
+            Err(PrivilegeBindError::Catalog(code)) => code,
+            _ => ERR_UNEXPECTED,
+        }
+    }
+
+    fn privilege_error_detail(&self) -> ffi::AccessNameFact {
+        use PrivilegeBindError::*;
+        let (database, name): (&[u8], &[u8]) = match &self.result {
+            Err(MissingTable(names)) => (&names.database, &names.object),
+            Err(LongName(name)) | Err(EmptyName(name)) => (&[], name),
+            Err(UnknownRevokeMember(account)) => (&account.host, &account.name),
+            Ok(Some(PrivilegeChange {
+                action:
+                    Action::Revoke {
+                        missing: Some(account),
+                        ..
+                    },
+                ..
+            })) => (&account.host, &account.name),
+            _ => (&[], &[]),
+        };
+        ffi::AccessNameFact {
+            code: 0,
+            database: database.to_vec(),
+            name: name.to_vec(),
+        }
+    }
+
+    fn access_scope(&self) -> ffi::AccessScope {
+        self.command()
+            .map_or(ffi::AccessScope::Global, |c| access_scope(c.target.scope))
+    }
+
+    fn access_object(&self) -> ffi::AccessObject {
+        self.command().map_or(ffi::AccessObject::Invalid, |c| {
+            access_object(c.target.object.kind)
+        })
+    }
+
+    fn access_database(&self) -> &[u8] {
+        self.command().map_or(&[], |c| &c.target.names.database)
+    }
+
+    fn access_name(&self) -> &[u8] {
+        self.command().map_or(&[], |c| &c.target.names.object)
+    }
+
+    fn access_mask(&self) -> i64 {
+        self.mask
+    }
+
+    fn access_column_count(&self) -> usize {
+        self.command().map_or(0, |c| c.selection.columns.len())
+    }
+
+    fn access_column(&self, index: usize) -> &[u8] {
+        self.command()
+            .and_then(|c| c.selection.columns.get(index))
+            .map_or(&[], |c| &c.name)
+    }
+
+    fn access_column_mask(&self, index: usize) -> i64 {
+        self.command()
+            .and_then(|c| c.selection.columns.get(index))
+            .map_or(0, |c| {
+                ffi::encode_access_privilege(c.privilege, ffi::AccessScope::Table)
+            })
+    }
+
+    fn access_create_user_privilege(&self) -> bool {
+        matches!(
+            self.command().map(|c| &c.action),
+            Some(Action::Grant {
+                requires_create_user: true,
+                ..
+            })
+        )
+    }
+
+    fn access_revoke_all(&self) -> bool {
+        matches!(
+            self.command().map(|c| &c.action),
+            Some(Action::Revoke { all: true, .. })
+        )
+    }
+
+    fn access_revoked_members(&self) -> &[u64] {
+        match self.command().map(|c| &c.action) {
+            Some(Action::Revoke { members, .. }) => members,
+            _ => &[],
+        }
+    }
+
+    fn execute_privilege_change(&self, ctx: &ffi::ObExecContext, ddl_sql: &[u8]) -> i32 {
+        match self.command() {
+            Some(command) => command
+                .execute(&mut PrivilegeExecutionWire {
+                    ctx,
+                    ddl_sql,
+                    mask: self.mask,
+                })
+                .err()
+                .unwrap_or(0),
+            _ => ERR_UNEXPECTED,
+        }
+    }
+}
+
 struct RoleCatalogWire<'a>(Pin<&'a mut ffi::ObResolverParams>);
 
 fn role_lookup<T>(
@@ -5051,6 +5687,19 @@ impl PasswordChangeBinding {
     }
 }
 
+fn new_user_input(user: &NewUser) -> ffi::NewUserInput<'_> {
+    let (password, encrypt) = match &user.credential {
+        Credential::Absent => (&[][..], false),
+        Credential::Plaintext(text) => (text.as_ref(), true),
+        Credential::Encoded(text) => (text.as_ref(), false),
+    };
+    ffi::NewUserInput {
+        account: bound_account(&user.account),
+        password,
+        encrypt,
+    }
+}
+
 struct UserCreationWriter<'a> {
     execution: &'a ffi::ObExecContext,
     ddl_sql: &'a [u8],
@@ -5060,22 +5709,7 @@ impl UserCreationService for UserCreationWriter<'_> {
     type Error = i32;
 
     fn create(&mut self, request: &UserCreation) -> Result<AccountWrite<i32>, i32> {
-        let users: Vec<_> = request
-            .accounts
-            .iter()
-            .map(|user| {
-                let (password, encrypt) = match &user.credential {
-                    Credential::Absent => (&[][..], false),
-                    Credential::Plaintext(text) => (text.as_ref(), true),
-                    Credential::Encoded(text) => (text.as_ref(), false),
-                };
-                ffi::NewUserInput {
-                    account: bound_account(&user.account),
-                    password,
-                    encrypt,
-                }
-            })
-            .collect();
+        let users: Vec<_> = request.accounts.iter().map(new_user_input).collect();
         let write = ffi::create_login_accounts(
             self.execution,
             &users,

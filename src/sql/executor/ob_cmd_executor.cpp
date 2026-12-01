@@ -40,8 +40,7 @@
 #include "sql/resolver/dcl/account_lock_stmt.h"
 #include "sql/resolver/dcl/role_membership_stmt.h"
 #include "sql/resolver/dcl/ob_set_password_stmt.h"
-#include "sql/resolver/dcl/ob_grant_stmt.h"
-#include "sql/resolver/dcl/ob_revoke_stmt.h"
+#include "sql/resolver/dcl/access_privilege_stmt.h"
 #include "sql/resolver/dcl/ob_alter_user_role_stmt.h"
 #include "sql/resolver/tcl/ob_start_trans_stmt.h"
 #include "sql/resolver/tcl/ob_end_trans_stmt.h"
@@ -277,14 +276,9 @@ int ObCmdExecutor::execute(ObExecContext &ctx, ObICmd &cmd)
         DEFINE_EXECUTE_CMD(RoleMembershipStmt, RoleMembershipExecutor);
         break;
       }
-      case stmt::T_SYSTEM_GRANT:
-      case stmt::T_GRANT: {
-        DEFINE_EXECUTE_CMD(ObGrantStmt, ObGrantExecutor);
-        break;
-      }
-      case stmt::T_SYSTEM_REVOKE:
+      case stmt::T_GRANT:
       case stmt::T_REVOKE: {
-        DEFINE_EXECUTE_CMD(ObRevokeStmt, ObRevokeExecutor);
+        DEFINE_EXECUTE_CMD(PrivilegeChangeStmt, PrivilegeChangeExecutor);
         break;
       }
       case stmt::T_PREPARE: {

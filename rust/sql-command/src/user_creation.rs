@@ -79,6 +79,10 @@ impl ConnectionLimits {
     }
 }
 
+pub(crate) fn is_encoded_password(text: &[u8]) -> bool {
+    text.len() == 41 && text[0] == b'*' && text[1..].iter().all(u8::is_ascii_hexdigit)
+}
+
 pub enum Credential {
     Absent,
     Plaintext(Box<[u8]>),
@@ -147,10 +151,7 @@ impl UserCreation {
                     Credential::Plaintext(text.into())
                 }
                 CredentialSyntax::Encoded(text) => {
-                    if text.len() != 41
-                        || text[0] != b'*'
-                        || !text[1..].iter().all(u8::is_ascii_hexdigit)
-                    {
+                    if !is_encoded_password(text) {
                         return Err(InvalidHash);
                     }
                     Credential::Encoded(text.into())

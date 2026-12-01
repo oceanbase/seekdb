@@ -27,6 +27,8 @@ struct ObResolverParams;
 namespace peg
 {
 struct Node;
+enum class Privilege : uint8_t;
+enum class PrivilegeObject : uint8_t;
 } // namespace peg
 
 namespace command
@@ -158,6 +160,42 @@ struct UserIdentityFact;
 struct NewUserInput;
 struct UserTlsInput;
 struct UserConnectionLimits;
+enum class AccessScope : uint8_t;
+struct NewUserInput;
+struct AccessCatalogOptions;
+struct AccessNameFact;
+struct AccessObjectFact;
+struct AccessMemberFact;
+struct AccessTargetInput;
+struct AccessColumnInput;
+struct AccessActorFact;
+struct AccessActorInput;
+AccessCatalogOptions access_catalog_options(const ObResolverParams &ctx) noexcept;
+AccessNameFact select_privilege_names(ObResolverParams &ctx, AccessScope scope, bool explicit_db,
+    rust::Slice<const uint8_t> database, rust::Slice<const uint8_t> name) noexcept;
+AccessNameFact normalize_privilege_names(ObResolverParams &ctx, rust::Slice<const uint8_t> database,
+    rust::Slice<const uint8_t> name) noexcept;
+AccessObjectFact lookup_privilege_object(ObResolverParams &ctx, peg::PrivilegeObject kind,
+    rust::Slice<const uint8_t> database, rust::Slice<const uint8_t> name, bool granting) noexcept;
+int32_t check_privilege_table(ObResolverParams &ctx, rust::Slice<const uint8_t> database,
+    rust::Slice<const uint8_t> name, bool &exists) noexcept;
+AccessMemberFact lookup_revocable_member(ObResolverParams &ctx, AccountLookup account) noexcept;
+int32_t check_revocable_member(ObResolverParams &ctx, uint64_t id) noexcept;
+int32_t check_revoke_all_authorization(ObResolverParams &ctx) noexcept;
+int64_t encode_access_privilege(peg::Privilege privilege, AccessScope scope) noexcept;
+AccessActorFact read_access_actor(const ObExecContext &ctx) noexcept;
+int32_t apply_object_grant(const ObExecContext &ctx, AccessTargetInput target, int64_t mask,
+    rust::Slice<const AccessColumnInput> columns, rust::Slice<const NewUserInput> members,
+    bool auto_create, rust::Slice<const uint8_t> ddl_sql) noexcept;
+int32_t apply_global_revoke(const ObExecContext &ctx, int64_t mask, bool all, uint64_t member,
+    rust::Slice<const uint8_t> ddl_sql) noexcept;
+int32_t apply_database_revoke(const ObExecContext &ctx, rust::Slice<const uint8_t> database, int64_t mask,
+    uint64_t member, rust::Slice<const uint8_t> ddl_sql) noexcept;
+int32_t apply_table_revoke(const ObExecContext &ctx, AccessTargetInput target, int64_t mask,
+    rust::Slice<const AccessColumnInput> columns, AccessActorInput actor, uint64_t member,
+    rust::Slice<const uint8_t> ddl_sql) noexcept;
+int32_t apply_routine_revoke(const ObExecContext &ctx, AccessTargetInput target, int64_t mask, AccessActorInput actor,
+    uint64_t member, rust::Slice<const uint8_t> ddl_sql) noexcept;
 struct RoleCatalogEntry;
 struct MembershipMemberFact;
 RoleCatalogEntry resolve_membership_member(ObResolverParams &ctx, const peg::Node &spec) noexcept;
@@ -190,6 +228,7 @@ int32_t check_password_target(ObResolverParams &ctx, AccountLookup account) noex
 PasswordWrite write_account_password(const ObExecContext &ctx, PasswordUpdate change) noexcept;
 void clear_password_expiration(const ObExecContext &ctx, rust::Slice<const uint8_t> username) noexcept;
 UserIdentityFact resolve_login_account(ObResolverParams &ctx, const peg::Node &account) noexcept;
+UserIdentityFact resolve_privilege_member(ObResolverParams &ctx, const peg::Node &spec, bool grant) noexcept;
 int32_t check_account_password(ObResolverParams &ctx, rust::Slice<const uint8_t> password) noexcept;
 AccountWriteResult create_login_accounts(const ObExecContext &ctx, rust::Slice<const NewUserInput> users,
     UserTlsInput tls, UserConnectionLimits limits, bool if_not_exists, rust::Slice<const uint8_t> ddl_sql) noexcept;

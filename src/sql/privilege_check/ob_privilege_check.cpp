@@ -26,11 +26,9 @@
 #include "sql/resolver/ddl/ob_alter_outline_stmt.h"
 #include "sql/resolver/ddl/ob_drop_outline_stmt.h"
 #include "sql/resolver/ddl/table_mutation_command.h"
-#include "sql/resolver/dcl/ob_revoke_stmt.h"
 #include "sql/resolver/dcl/ob_set_password_stmt.h"
 #include "sql/resolver/dml/ob_update_stmt.h"
-#include "sql/resolver/dcl/ob_grant_stmt.h"
-#include "sql/resolver/dcl/ob_revoke_stmt.h"
+#include "sql/resolver/dcl/access_privilege_stmt.h"
 #include "sql/resolver/ddl/table_copy_command.h"
 #include "sql/resolver/ddl/database_command_stmt.h"
 #include "sql/syntax.h"
@@ -720,21 +718,20 @@ int get_drop_index_stmt_need_privs(
   return get_table_mutation_need_privs(basic_stmt, stmt::T_DROP_INDEX, need_privs);
 }
 
-template <typename Stmt>
-static int append_grant_or_revoke_need_privs(const Stmt *stmt, ObNeedPriv &need_priv,
+static int append_grant_or_revoke_need_privs(const command::PrivilegeChangeBinding *stmt, ObNeedPriv &need_priv,
                                              ObIArray<ObNeedPriv> &need_privs)
 {
   int ret = OB_SUCCESS;
-  need_priv.db_ = stmt->get_database_name();
-  need_priv.table_ = stmt->get_table_name();
-  need_priv.priv_set_ = stmt->get_priv_set() | OB_PRIV_GRANT;
-  need_priv.priv_level_ = stmt->get_grant_level();
-  need_priv.obj_type_ = stmt->get_object_type();
+  need_priv.db_ = syntax_text(stmt->access_database());
+  need_priv.table_ = syntax_text(stmt->access_name());
+  need_priv.priv_set_ = stmt->access_mask() | OB_PRIV_GRANT;
+  need_priv.priv_level_ = access_privilege_level(stmt->access_scope());
+  need_priv.obj_type_ = access_privilege_object(stmt->access_object());
   ADD_NEED_PRIV(need_priv);
   #define DEF_COLUM_NEED_PRIV(priv_prefix, priv_type) \
     ObNeedPriv priv_prefix##_need_priv;  \
-    priv_prefix##_need_priv.db_ = stmt->get_database_name(); \
-    priv_prefix##_need_priv.table_ = stmt->get_table_name(); \
+    priv_prefix##_need_priv.db_ = syntax_text(stmt->access_database()); \
+    priv_prefix##_need_priv.table_ = syntax_text(stmt->access_name()); \
     priv_prefix##_need_priv.priv_set_ = priv_type | OB_PRIV_GRANT; \
     priv_prefix##_need_priv.priv_level_ = OB_PRIV_TABLE_LEVEL;
 
@@ -745,10 +742,10 @@ static int append_grant_or_revoke_need_privs(const Stmt *stmt, ObNeedPriv &need_
 
   #undef DEF_COLUM_NEED_PRIV
 
-  for (int64_t i = 0; OB_SUCC(ret) && i < stmt->get_column_privs().count(); i++) {
-    const ObString &column_name = stmt->get_column_privs().at(i).first;
-    ObPrivSet priv_set = stmt->get_column_privs().at(i).second;
-    if ((stmt->get_priv_set() & priv_set) != 0) {
+  for (size_t i = 0; OB_SUCC(ret) && i < stmt->access_column_count(); ++i) {
+    const ObString column_name = syntax_text(stmt->access_column(i));
+    const ObPrivSet priv_set = stmt->access_column_mask(i);
+    if ((stmt->access_mask() & priv_set) != 0) {
       //contains in table priv already.
     } else if (0 != (priv_set & OB_PRIV_SELECT)) {
       ret = sel_need_priv.columns_.push_back(column_name);
@@ -787,11 +784,13 @@ int get_grant_stmt_need_privs(
     ret = OB_INVALID_ARGUMENT;
   } else {
     ObNeedPriv need_priv;
-    const ObGrantStmt *stmt = static_cast<const ObGrantStmt *>(basic_stmt);
-    if (OB_FAIL(ObPrivilegeCheck::can_do_grant_on_db_table(session_priv, stmt->get_priv_set(),
-                                         stmt->get_database_name(),
-                                         stmt->get_table_name()))) {
-    } else if (stmt->need_create_user_priv() &&
+    const auto *stmt = static_cast<const PrivilegeChangeStmt *>(basic_stmt)->request();
+    if (OB_ISNULL(stmt)) {
+      ret = OB_ERR_UNEXPECTED;
+    } else if (OB_FAIL(ObPrivilegeCheck::can_do_grant_on_db_table(session_priv, stmt->access_mask(),
+                                         syntax_text(stmt->access_database()),
+                                         syntax_text(stmt->access_name())))) {
+    } else if (stmt->access_create_user_privilege() &&
                !(session_priv.user_priv_set_ & OB_PRIV_CREATE_USER)) {
       ret = OB_ERR_CREATE_USER_WITH_GRANT;
       LOG_WARN("Need create user priv", K(ret), "user priv", ObPrintPrivSet(session_priv.user_priv_set_));
@@ -818,38 +817,43 @@ int get_revoke_stmt_need_privs(
     // not necessary
   } else {
     ObNeedPriv need_priv;
-    const ObRevokeStmt *stmt = static_cast<const ObRevokeStmt *>(basic_stmt);
-    if (stmt->get_grant_level() == OB_PRIV_USER_LEVEL && stmt->get_priv_set() == OB_PRIV_ALL) {
-      need_priv.db_ = stmt->get_database_name();
-      need_priv.table_ = stmt->get_table_name();
+    const auto *stmt = static_cast<const PrivilegeChangeStmt *>(basic_stmt)->request();
+    if (OB_ISNULL(stmt)) {
+      ret = OB_ERR_UNEXPECTED;
+    } else if (access_privilege_level(stmt->access_scope()) == OB_PRIV_USER_LEVEL && stmt->access_mask() == OB_PRIV_ALL) {
+      need_priv.db_ = syntax_text(stmt->access_database());
+      need_priv.table_ = syntax_text(stmt->access_name());
       need_priv.priv_set_ = OB_PRIV_CREATE_USER;
-      need_priv.priv_level_ = stmt->get_grant_level();
-      need_priv.obj_type_ = stmt->get_object_type();
+      need_priv.priv_level_ = access_privilege_level(stmt->access_scope());
+      need_priv.obj_type_ = access_privilege_object(stmt->access_object());
       ADD_NEED_PRIV(need_priv);
 
       ObSchemaGetterGuard schema_guard;
       bool need_add = false;
       CK (GCTX.schema_service_ != NULL);
       OZ(GCTX.schema_service_->get_runtime_schema_guard(schema_guard));
-      for (int i = 0; OB_SUCC(ret) && i < stmt->get_users().count(); i++) {
-        const ObUserInfo *user_info = NULL;
-        OZ(schema_guard.get_user_info(stmt->get_users().at(i), user_info));
+      for (const auto member : stmt->access_revoked_members()) {
+        if (OB_FAIL(ret)) {
+          break;
+        }
+        const ObUserInfo *user_info = nullptr;
+        OZ(schema_guard.get_user_info(member, user_info));
         CK (user_info != NULL);
         OX(need_add = (0 != (user_info->get_priv_set() & OB_PRIV_SUPER)));
       }
       if (OB_FAIL(ret)) {
       } else if (need_add) { //mysql8.0 if exists dynamic privs, then need SYSTEM_USER dynamic privilge to revoke all, now use SUPER to do so.
-        need_priv.db_ = stmt->get_database_name();
-        need_priv.table_ = stmt->get_table_name();
+        need_priv.db_ = syntax_text(stmt->access_database());
+        need_priv.table_ = syntax_text(stmt->access_name());
         need_priv.priv_set_ = OB_PRIV_SUPER;
-        need_priv.priv_level_ = stmt->get_grant_level();
-        need_priv.obj_type_ = stmt->get_object_type();
+        need_priv.priv_level_ = access_privilege_level(stmt->access_scope());
+        need_priv.obj_type_ = access_privilege_object(stmt->access_object());
         ADD_NEED_PRIV(need_priv);
       }
-    } else if (OB_FAIL(ObPrivilegeCheck::can_do_grant_on_db_table(session_priv, stmt->get_priv_set(),
-                                         stmt->get_database_name(),
-                                         stmt->get_table_name()))) {
-    } else if (stmt->get_revoke_all()) {
+    } else if (OB_FAIL(ObPrivilegeCheck::can_do_grant_on_db_table(session_priv, stmt->access_mask(),
+                                         syntax_text(stmt->access_database()),
+                                         syntax_text(stmt->access_name())))) {
+    } else if (stmt->access_revoke_all()) {
       //check privs at resolver
     } else {
       ret = append_grant_or_revoke_need_privs(stmt, need_priv, need_privs);

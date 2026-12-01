@@ -14,48 +14,16 @@
  * limitations under the License.
  */
 
-#ifndef OCEANBASE_SQL_ENGINE_CMD_OB_DCL_EXECUTOR_
-#define OCEANBASE_SQL_ENGINE_CMD_OB_DCL_EXECUTOR_
+#pragma once
 
-#include "share/ob_define.h"
-
-namespace oceanbase
-{
-namespace common
-{
-class ObString;
-}
-namespace sql
+namespace oceanbase::sql
 {
 class ObExecContext;
-class ObGrantStmt;
-class ObGrantExecutor
-{
-public:
-  ObGrantExecutor() {}
-  virtual ~ObGrantExecutor() {}
-  int execute(ObExecContext &ctx, ObGrantStmt &stmt);
-private:
-  DISALLOW_COPY_AND_ASSIGN(ObGrantExecutor);
-};
+class PrivilegeChangeStmt;
 
-class ObRevokeStmt;
-class ObRevokeExecutor
+class PrivilegeChangeExecutor
 {
 public:
-  ObRevokeExecutor() {}
-  virtual ~ObRevokeExecutor() {}
-  int execute(ObExecContext &ctx, ObRevokeStmt &stmt);
-private:
-  int revoke_user(ObRevokeStmt &stmt, ObExecContext &ctx);
-  int revoke_db(ObRevokeStmt &stmt, ObExecContext &ctx);
-  int revoke_table(ObRevokeStmt &stmt,
-                   ObExecContext &ctx);
-  int revoke_routine(ObRevokeStmt &stmt,
-                     ObExecContext &ctx);
-private:
-  DISALLOW_COPY_AND_ASSIGN(ObRevokeExecutor);
+  int execute(ObExecContext &ctx, PrivilegeChangeStmt &stmt);
 };
-}
-}
-#endif //OCEANBASE_SQL_ENGINE_CMD_OB_DCL_EXECUTOR_
+} // namespace oceanbase::sql

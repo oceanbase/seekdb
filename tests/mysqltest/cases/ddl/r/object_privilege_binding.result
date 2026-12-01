@@ -1,0 +1,48 @@
+CREATE TABLE privilege_binding_table (a INT PRIMARY KEY, b INT);
+INSERT INTO privilege_binding_table VALUES (1, 2);
+CREATE USER privilege_binding_reader;
+CREATE USER privilege_binding_grantor;
+GRANT SELECT ON test.* TO privilege_binding_grantor;
+GRANT SELECT(a), UPDATE(b) ON test.privilege_binding_table TO privilege_binding_reader;
+SELECT a FROM privilege_binding_table;
+a
+1
+SELECT b FROM privilege_binding_table;
+ERROR 42000: SELECT command denied to user 'privilege_binding_reader'@'%' for column 'b' in table 'privilege_binding_table'
+UPDATE privilege_binding_table SET b = 3 WHERE a = 1;
+SELECT b FROM privilege_binding_table;
+b
+3
+GRANT SELECT ON test.privilege_binding_table TO privilege_binding_reader;
+ERROR 42000: GRANT command denied to user 'privilege_binding_grantor'@'%' for table 'privilege_binding_table'
+GRANT SUPER ON test.* TO privilege_binding_reader;
+ERROR HY000: Incorrect usage of DB GRANT and GLOBAL PRIVILEGES
+GRANT EXECUTE ON test.privilege_binding_table TO privilege_binding_reader;
+ERROR 42000: Illegal GRANT/REVOKE command; please consult the manual to see which privileges can be used
+GRANT SELECT ON test.privilege_binding_missing TO privilege_binding_reader;
+ERROR 42S02: Table 'test.privilege_binding_missing' doesn't exist
+GRANT CREATE ON test.privilege_binding_missing TO privilege_binding_reader;
+REVOKE CREATE ON test.privilege_binding_missing FROM privilege_binding_reader;
+REVOKE SELECT(a) ON test.privilege_binding_table FROM privilege_binding_reader, privilege_binding_absent IGNORE UNKNOWN USER;
+Warnings:
+Warning	3523	Unknown authorization ID `privilege_binding_absent`@`%`
+SELECT a FROM privilege_binding_table;
+a
+1
+REVOKE SELECT(a), UPDATE(b) ON test.privilege_binding_table FROM privilege_binding_reader;
+CREATE PROCEDURE test.privilege_binding_procedure() SELECT 12 AS routine_value;
+GRANT EXECUTE ON PROCEDURE test.privilege_binding_procedure TO privilege_binding_reader;
+GRANT SELECT ON test.* TO privilege_binding_reader;
+CALL test.privilege_binding_procedure();
+routine_value
+12
+REVOKE EXECUTE ON PROCEDURE test.privilege_binding_procedure FROM privilege_binding_reader;
+REVOKE ALL PRIVILEGES, GRANT OPTION FROM privilege_binding_reader;
+SHOW GRANTS FOR privilege_binding_reader;
+Grants for privilege_binding_reader@%
+GRANT USAGE ON *.* TO 'privilege_binding_reader'
+REVOKE SELECT ON *.* FROM root;
+ERROR 0A000: Revoke privilege from root at global level not supported
+DROP PROCEDURE test.privilege_binding_procedure;
+DROP USER privilege_binding_reader, privilege_binding_grantor;
+DROP TABLE privilege_binding_table;

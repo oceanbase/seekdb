@@ -226,6 +226,18 @@ int32_t check_password_target(ObResolverParams &ctx, AccountLookup account) noex
   return access_control::check_reserved_account(ctx, syntax_text(account.name), syntax_text(account.host));
 }
 
+UserIdentityFact resolve_privilege_member(ObResolverParams &ctx, const peg::Node &spec, bool grant) noexcept
+{
+  int ret = OB_SUCCESS;
+  ObString name;
+  ObString host;
+  OZ(access_control::resolve_account(spec, ctx, access_control::AccountNameMode::Verbatim, name, host));
+  if (grant) {
+    OZ(access_control::check_plugin(spec, ctx, true));
+  }
+  return user_identity(ret, name, host);
+}
+
 int32_t check_account_password(ObResolverParams &ctx, rust::Slice<const uint8_t> text) noexcept
 {
   ObString password = syntax_text(text);
@@ -387,15 +399,6 @@ int check_password_strength(ObString &password, ObResolverParams &params)
     ret = OB_ERR_NOT_VALID_PASSWORD;
   }
   return ret;
-}
-
-bool valid_encoded_password(const ObString &password)
-{
-  bool valid = password.length() == 41 && password[0] == '*';
-  for (int32_t i = 1; valid && i < password.length(); ++i) {
-    valid = std::isxdigit(static_cast<unsigned char>(password[i]));
-  }
-  return valid;
 }
 
 namespace

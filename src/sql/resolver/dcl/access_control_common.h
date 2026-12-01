@@ -37,7 +37,6 @@ int check_reserved_account(ObResolverParams &params, uint64_t user_id);
 int check_reserved_account(ObResolverParams &params, const common::ObString &name,
                             const common::ObString &host);
 int check_password_strength(common::ObString &password, ObResolverParams &params);
-bool valid_encoded_password(const common::ObString &password);
 int resolve_privileges(const peg::Node &node, ObResolverParams &params, ObStmt *&stmt);
 int resolve_roles(const peg::Node &node, ObResolverParams &params, ObStmt *&stmt);
 }

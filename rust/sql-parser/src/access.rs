@@ -14,7 +14,7 @@
 
 use crate::bridge::ffi::{
     AccessOptions, AccountIdentity, AccountKind, AccountLimits, AccountNameForm, AuthenticationKind,
-    PrivilegeObject, PrivilegeScope, PrivilegeTarget, RoleSelection, TlsMode, TlsField, TlsOption, TlsRequirement,
+    Privilege, PrivilegeObject, PrivilegeScope, PrivilegeTarget, RoleSelection, TlsMode, TlsField, TlsOption, TlsRequirement,
 };
 use crate::node::{Kind, Node};
 
@@ -118,6 +118,129 @@ pub enum CredentialSyntax<'a> {
     Encoded(&'a [u8]),
 }
 
+impl Privilege {
+    fn parse(node: &Node) -> Option<Self> {
+        if node.kind != Kind::Privilege {
+            return None;
+        }
+        Some(match privilege_name(node) {
+            b"alter" => Self::Alter,
+            b"create" => Self::Create,
+            b"create user" => Self::CreateUser,
+            b"delete" => Self::Delete,
+            b"drop" => Self::Drop,
+            b"grant option" => Self::GrantOption,
+            b"insert" => Self::Insert,
+            b"update" => Self::Update,
+            b"select" => Self::Select,
+            b"index" => Self::Index,
+            b"create view" => Self::CreateView,
+            b"show view" => Self::ShowView,
+            b"show databases" => Self::ShowDatabases,
+            b"super" => Self::Super,
+            b"process" => Self::Process,
+            b"file" => Self::File,
+            b"replication slave" => Self::ReplicationSlave,
+            b"replication client" => Self::ReplicationClient,
+            b"alter system" => Self::AlterSystem,
+            b"execute" => Self::Execute,
+            b"alter routine" => Self::AlterRoutine,
+            b"create routine" => Self::CreateRoutine,
+            b"shutdown" => Self::Shutdown,
+            b"reload" => Self::Reload,
+            b"lock tables" => Self::LockTables,
+            b"references" => Self::References,
+            b"create role" => Self::CreateRole,
+            b"drop role" => Self::DropRole,
+            b"trigger" => Self::Trigger,
+            b"read" => Self::Read,
+            b"write" => Self::Write,
+            b"create ai model" => Self::CreateAiModel,
+            b"alter ai model" => Self::AlterAiModel,
+            b"drop ai model" => Self::DropAiModel,
+            b"access ai model" => Self::AccessAiModel,
+            b"usage" => Self::Usage,
+            b"all" => Self::All,
+            _ => return None,
+        })
+    }
+}
+
+pub enum PrivilegeMutation {
+    Grant,
+    Revoke,
+    RevokeAll,
+}
+
+pub struct PrivilegeEntry<'a> {
+    pub privilege: Option<Privilege>,
+    columns: &'a [Node],
+}
+
+impl PrivilegeEntry<'_> {
+    pub fn columns(&self) -> impl Iterator<Item = &[u8]> {
+        self.columns.iter().map(|column| column.text.as_bytes())
+    }
+}
+
+pub struct PrivilegeTargetSyntax<'a> {
+    pub scope: PrivilegeScope,
+    pub object: PrivilegeObject,
+    pub database: Option<&'a [u8]>,
+    pub name: &'a [u8],
+}
+
+pub struct PrivilegeChangeSyntax<'a> {
+    pub mutation: PrivilegeMutation,
+    pub grant_option: bool,
+    pub ignore_unknown_user: bool,
+    pub target: Option<PrivilegeTargetSyntax<'a>>,
+    privileges: &'a [Node],
+    accounts: &'a [Node],
+}
+
+impl PrivilegeChangeSyntax<'_> {
+    pub fn privileges(&self) -> impl Iterator<Item = PrivilegeEntry<'_>> {
+        self.privileges.iter().map(|node| PrivilegeEntry {
+            privilege: Privilege::parse(node),
+            columns: privilege_columns(node),
+        })
+    }
+
+    pub fn accounts(&self) -> impl Iterator<Item = UserCreationInput<'_>> {
+        self.accounts.iter().map(credential_account)
+    }
+}
+
+impl Node {
+    pub fn privilege_change(&self) -> Option<PrivilegeChangeSyntax<'_>> {
+        let mutation = match self.kind {
+            Kind::Grant => PrivilegeMutation::Grant,
+            Kind::Revoke => PrivilegeMutation::Revoke,
+            Kind::RevokeAll => PrivilegeMutation::RevokeAll,
+            _ => return None,
+        };
+        let options = access_options(self);
+        let target = (!matches!(mutation, PrivilegeMutation::RevokeAll)).then(|| {
+            let target = access_target(self);
+            PrivilegeTargetSyntax {
+                scope: target.scope,
+                object: target.object,
+                database: target.explicit_database.then(|| access_target_database(self)),
+                name: if target.scope == PrivilegeScope::Object { access_target_object(self) } else { &[] },
+            }
+        });
+        Some(PrivilegeChangeSyntax {
+            mutation,
+            grant_option: options.grant_option,
+            ignore_unknown_user: options.ignore_unknown_user,
+            target,
+            privileges: access_privileges(self),
+            accounts: access_accounts(self),
+        })
+    }
+}
+
 pub enum RoleMembershipSyntax<'a> {
     Grant {
         roles: &'a [Node],
@@ -216,15 +339,19 @@ pub struct UserCreationSyntax<'a> {
 
 impl UserCreationSyntax<'_> {
     pub fn accounts(&self) -> impl Iterator<Item = UserCreationInput<'_>> {
-        self.accounts.iter().map(|account| UserCreationInput {
-            account,
-            credential: match account_authentication(account) {
-                AuthenticationKind::Absent => CredentialSyntax::Absent,
-                AuthenticationKind::Plaintext => CredentialSyntax::Plaintext(account_password(account)),
-                AuthenticationKind::Encoded => CredentialSyntax::Encoded(account_password(account)),
-                _ => unreachable!("validated account credential"),
-            },
-        })
+        self.accounts.iter().map(credential_account)
+    }
+}
+
+fn credential_account(account: &Node) -> UserCreationInput<'_> {
+    UserCreationInput {
+        account,
+        credential: match account_authentication(account) {
+            AuthenticationKind::Absent => CredentialSyntax::Absent,
+            AuthenticationKind::Plaintext => CredentialSyntax::Plaintext(account_password(account)),
+            AuthenticationKind::Encoded => CredentialSyntax::Encoded(account_password(account)),
+            _ => unreachable!("validated account credential"),
+        },
     }
 }
 
