@@ -10,6 +10,7 @@
 // distributed under the License is distributed on an "AS IS" BASIS,
 // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 // See the License for the specific language governing permissions and
+// limitations under the License.
 
 //! Execution of bound stored programs. A frame borrows no host state and can
 //! suspend at a SQL request while the session enters another stored routine.
