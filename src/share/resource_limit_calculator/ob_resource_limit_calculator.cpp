@@ -266,8 +266,7 @@ int ObResourceLimitCalculator::get_min_phy_resource_value(
       }
     }
     if (OB_SUCC(ret)) {
-      res = min_res;
-      ret = res.get_copy_assign_ret();
+      ret = res.assign(min_res);
     }
   }
   return ret;
