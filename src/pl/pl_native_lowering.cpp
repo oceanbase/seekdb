@@ -493,15 +493,16 @@ private:
   {
     const auto kind = statement.get_stmt_type();
     const bool select_into = kind == stmt::T_SELECT && statement.get_into().count() == 1;
-    const bool dml = statement.get_into().empty()
-        && (kind == stmt::T_INSERT || kind == stmt::T_UPDATE || kind == stmt::T_DELETE);
-    if ((!select_into && !dml) || statement.is_type_record() || statement.is_for_update()
+    const bool direct_sql = statement.get_into().empty()
+        && (kind == stmt::T_SELECT || kind == stmt::T_INSERT || kind == stmt::T_UPDATE || kind == stmt::T_DELETE
+            || ObStmt::is_tcl_stmt(kind) || ObStmt::is_savepoint_stmt(kind));
+    if ((!select_into && !direct_sql) || statement.is_type_record()
         || commands_.size() >= UINT32_MAX
         || statement.get_into().count() != statement.get_data_type().count()) {
       return false;
     }
     NativeCommand command{NativeSql{
-        statement.get_sql(), statement.get_ps_sql(), kind, {}}, {}};
+        statement.get_sql(), statement.get_ps_sql(), kind, statement.is_for_update(), {}}, {}};
     auto &sql = std::get<NativeSql>(command.operation_);
     runtime::StatementSpec spec{};
     for (int64_t index = 0; index < statement.get_params().count(); ++index) {
@@ -786,6 +787,16 @@ private:
         const auto *cursor = declaration.get_cursor();
         return cursor != nullptr
             && cursor_slot(cursor->get_index(), cursor->get_package_id(), cursor->get_routine_id());
+      }
+      case PL_DO: {
+        const auto &evaluate = static_cast<const ObPLDoStmt &>(statement);
+        for (int64_t i = 0; i < evaluate.get_value().count(); ++i) {
+          if (!expression(evaluate.get_value_expr(i), value)) {
+            return false;
+          }
+          emit(StatementOp::Evaluate, value);
+        }
+        return true;
       }
       case PL_COND:
       case PL_HANDLER:

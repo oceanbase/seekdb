@@ -30,6 +30,7 @@ pub enum Instruction {
         slot: Slot,
         expression: NodeId,
     },
+    Evaluate(NodeId),
     Branch {
         condition: NodeId,
         otherwise: Address,
@@ -96,6 +97,7 @@ impl Program {
                 Instruction::Assign { slot, expression } => {
                     valid_slot(*slot) && valid_expr(*expression)
                 }
+                Instruction::Evaluate(expression) => valid_expr(*expression),
                 Instruction::Branch {
                     condition,
                     otherwise,
@@ -261,6 +263,9 @@ impl Frame {
         match statement {
             Instruction::Assign { slot, expression } => {
                 self.locals[*slot] = eval(*expression).map_err(Fault::Scalar)?;
+            }
+            Instruction::Evaluate(expression) => {
+                eval(*expression).map_err(Fault::Scalar)?;
             }
             Instruction::Jump(address) => next = *address,
             Instruction::Branch {

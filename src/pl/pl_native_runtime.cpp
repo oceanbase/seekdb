@@ -331,7 +331,7 @@ int ObPLExecState::execute_native(bool &used)
         int code = OB_SUCCESS;
         if (const auto *sql = std::get_if<NativeSql>(&command.operation_); sql != nullptr) {
           code = ObSPIService::execute_bound_sql(
-              ctx, sql->text_, sql->prepared_text_, sql->kind_, bindings,
+              ctx, sql->text_, sql->prepared_text_, sql->kind_, sql->for_update_, bindings,
               sql->output_types_.data(), static_cast<int64_t>(sql->output_types_.size()), values);
           if (code != OB_SUCCESS) {
             failure.condition = sql_error(code);

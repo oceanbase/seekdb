@@ -68,6 +68,7 @@ mod ffi {
 
     enum StatementOp {
         Assign,
+        Evaluate,
         Branch,
         Jump,
         Sql,
@@ -302,6 +303,7 @@ fn instruction(spec: &ffi::StatementSpec) -> Option<Instruction> {
             slot: spec.destination,
             expression: spec.expression,
         },
+        Op::Evaluate => Instruction::Evaluate(spec.expression),
         Op::Branch => Instruction::Branch {
             condition: spec.expression,
             otherwise: spec.destination,

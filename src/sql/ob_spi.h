@@ -488,6 +488,7 @@ public:
                                const ObString &sql,
                                const ObString &prepared_sql,
                                stmt::StmtType type,
+                               bool for_update,
                                const ParamStore &bindings,
                                const ObDataType *output_types,
                                int64_t output_count,

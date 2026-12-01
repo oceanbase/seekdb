@@ -1632,6 +1632,7 @@ int ObSPIService::execute_bound_sql(ObPLExecCtx &ctx,
                                     const ObString &sql,
                                     const ObString &prepared_sql,
                                     stmt::StmtType type,
+                                    bool for_update,
                                     const ParamStore &bindings,
                                     const ObDataType *output_types,
                                     int64_t output_count,
@@ -1640,7 +1641,7 @@ int ObSPIService::execute_bound_sql(ObPLExecCtx &ctx,
   return spi_inner_execute(&ctx, *ctx.get_top_expr_allocator(),
       bindings.empty() ? sql : ObString(), prepared_sql, static_cast<int64_t>(type),
       nullptr, bindings.count(), nullptr, output_count, output_types, output_count,
-      nullptr, nullptr, false, false, false, false, &bindings,
+      nullptr, nullptr, false, for_update, false, false, &bindings,
       output_count == 0 ? nullptr : &outputs);
 }
 

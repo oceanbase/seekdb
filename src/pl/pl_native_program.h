@@ -36,6 +36,7 @@ struct NativeSql
   common::ObString text_;
   common::ObString prepared_text_;
   sql::stmt::StmtType kind_;
+  bool for_update_;
   std::vector<common::ObDataType> output_types_;
 };
 
