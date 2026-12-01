@@ -46,6 +46,7 @@ struct NativeSql
   sql::stmt::StmtType kind_;
   bool for_update_;
   std::vector<common::ObDataType> output_types_;
+  std::vector<size_t> diagnostic_slots_;
 };
 
 struct NativeCall

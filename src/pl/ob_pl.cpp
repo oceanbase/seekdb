@@ -1773,60 +1773,58 @@ ObPLExecState::~ObPLExecState()
 int ObPLExecState::get_var(int64_t var_idx, ObObjParam& result)
 {
   int ret = OB_SUCCESS;
-  ParamStore *params = ctx_.params_;
-  CK (OB_NOT_NULL(params));
-  CK (var_idx >= 0 && var_idx < params->count());
-  OX (result = params->at(var_idx));
+  const ObObjParam *slot = variable_slot(var_idx);
+  CK (OB_NOT_NULL(slot));
+  OX (result = *slot);
   return ret;
 }
 
 int ObPLExecState::set_var(int64_t var_idx, const ObObjParam& value)
 {
   int ret = OB_SUCCESS;
-  ParamStore *params = ctx_.params_;
+  ObObjParam *slot = variable_slot(var_idx);
+  ObIAllocator *allocator = variable_allocator();
   ObObjParam copy_value;
 
-  CK (OB_NOT_NULL(params));
-  CK (OB_NOT_NULL(get_allocator()));
-  CK (var_idx >= 0 && var_idx < params->count());
+  CK (OB_NOT_NULL(slot), OB_NOT_NULL(allocator));
 
   if (OB_FAIL(ret)) {
   } else if (value.is_pl_extend() && value.get_ext() != 0) {
-    OZ (ObUserDefinedType::deep_copy_obj(*get_allocator(), value, copy_value));
+    OZ (ObUserDefinedType::deep_copy_obj(*allocator, value, copy_value));
   } else {
-    OZ (deep_copy_objparam(*get_allocator(), value, copy_value));
+    OZ (deep_copy_objparam(*allocator, value, copy_value));
   }
 
   if (OB_FAIL(ret)) {
-  } else if (copy_value.is_null() && params->at(var_idx).is_pl_extend()) {
+  } else if (copy_value.is_null() && slot->is_pl_extend()) {
     const ObUserDefinedType *user_type = NULL;
-    uint64_t udt_id = params->at(var_idx).get_udt_id();
-    if (params->at(var_idx).get_ext() != 0) {
-      int8_t extend_type = params->at(var_idx).get_meta().get_extend_type();
-      int32_t val_len = params->at(var_idx).get_val_len();
-      OZ (ObUserDefinedType::destruct_objparam(*get_allocator(), params->at(var_idx), ctx_.exec_ctx_->get_my_session()));
-      OX (params->at(var_idx).set_extend(0, extend_type, val_len));
+    uint64_t udt_id = slot->get_udt_id();
+    if (slot->get_ext() != 0) {
+      int8_t extend_type = slot->get_meta().get_extend_type();
+      int32_t val_len = slot->get_val_len();
+      OZ (ObUserDefinedType::destruct_objparam(*allocator, *slot, ctx_.exec_ctx_->get_my_session()));
+      OX (slot->set_extend(0, extend_type, val_len));
     }
-    if (PL_CURSOR_TYPE != params->at(var_idx).get_meta().get_extend_type()) {
+    if (PL_CURSOR_TYPE != slot->get_meta().get_extend_type()) {
       OZ (ctx_.get_user_type(udt_id, user_type), K(udt_id));
       CK (OB_NOT_NULL(user_type));
-      OZ (init_complex_obj(*get_allocator(), *user_type, params->at(var_idx)));
+      OZ (init_complex_obj(*allocator, *user_type, *slot));
     }
   } else if (!copy_value.is_ext()) {
-    copy_value.ObObj::set_scale(params->at(var_idx).get_meta().get_scale());
-    copy_value.set_accuracy(params->at(var_idx).get_accuracy());
-    OZ (ObUserDefinedType::destruct_objparam(*get_allocator(), params->at(var_idx), ctx_.exec_ctx_->get_my_session()));
-    OX (params->at(var_idx) = copy_value);
-    OX (params->at(var_idx).set_param_meta());
+    copy_value.ObObj::set_scale(slot->get_meta().get_scale());
+    copy_value.set_accuracy(slot->get_accuracy());
+    OZ (ObUserDefinedType::destruct_objparam(*allocator, *slot, ctx_.exec_ctx_->get_my_session()));
+    OX (*slot = copy_value);
+    OX (slot->set_param_meta());
   } else {
-    int64_t udt_id = params->at(var_idx).get_udt_id();
-    if (params->at(var_idx).get_ext() != 0) {
-      OZ (ObUserDefinedType::destruct_objparam(*get_allocator(), params->at(var_idx), ctx_.exec_ctx_->get_my_session()));
+    int64_t udt_id = slot->get_udt_id();
+    if (slot->get_ext() != 0) {
+      OZ (ObUserDefinedType::destruct_objparam(*allocator, *slot, ctx_.exec_ctx_->get_my_session()));
     }
-    OX (params->at(var_idx) = copy_value);
-    OX (params->at(var_idx).set_udt_id(udt_id));
+    OX (*slot = copy_value);
+    OX (slot->set_udt_id(udt_id));
   }
-  OX (params->at(var_idx).set_param_meta());
+  OX (slot->set_param_meta());
   return ret;
 }
 

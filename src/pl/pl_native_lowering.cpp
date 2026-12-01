@@ -712,19 +712,27 @@ private:
   bool lower_sql(const ObPLSqlStmt &statement)
   {
     const auto kind = statement.get_stmt_type();
-    // The existing diagnostics executor can consume the session's current area directly.
-    const bool needs_procedural_diagnostics = kind == stmt::T_DIAGNOSTICS
-        && (statement.uses_stacked_diagnostics() || !statement.get_params().empty());
-    if (needs_procedural_diagnostics || statement.is_type_record() || commands_.size() >= UINT32_MAX) {
+    const bool diagnostics = kind == stmt::T_DIAGNOSTICS;
+    if ((diagnostics && statement.uses_stacked_diagnostics())
+        || statement.is_type_record() || commands_.size() >= UINT32_MAX) {
       return false;
     }
     NativeCommand command{NativeSql{
-        statement.get_sql(), statement.get_ps_sql(), kind, statement.is_for_update(), {}}, {}};
+        statement.get_sql(), statement.get_ps_sql(), kind, statement.is_for_update(), {}, {}}, {}};
     auto &sql = std::get<NativeSql>(command.operation_);
     runtime::StatementSpec spec{};
     for (int64_t index = 0; index < statement.get_params().count(); ++index) {
-      if (!bind(statement.get_expr(statement.get_params().at(index)), command, spec)) {
+      const auto *expr = statement.get_expr(statement.get_params().at(index));
+      if (!bind(expr, command, spec)) {
         return false;
+      }
+      if (diagnostics) {
+        size_t slot = 0;
+        if (!expr->get_result_type().get_obj_meta().is_signed_integer() || !local_slot(expr, slot)) {
+          return false;
+        }
+        sql.diagnostic_slots_.push_back(slot);
+        spec.outputs.push_back(slot);
       }
     }
     if (!bind_outputs(statement, sql.output_types_, spec)) {

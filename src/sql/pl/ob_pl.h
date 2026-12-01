@@ -243,6 +243,8 @@ protected:
 class ObPLSymbolTable;
 class ObPLFunctionAST;
 struct NativeRoutine;
+struct NativeSql;
+struct DiagnosticBindings;
 namespace runtime { struct Runtime; }
 
 class ObPLFunction : public ObPLFunctionBase, public ObPLExecutableUnit
@@ -639,6 +641,10 @@ public:
                K_(pure_plsql_exec_time),
                K_(pure_sub_plsql_exec_time));
 private:
+  ObObjParam *variable_slot(int64_t index);
+  common::ObIAllocator *variable_allocator();
+  int execute_native_sql(const NativeSql &sql, const ParamStore &bindings,
+                         common::ObIAllocator &request_allocator, ParamStore &outputs);
   int init_parameter_slots(int64_t count, int64_t input_count);
   int init_sql_expression_context();
 
@@ -654,6 +660,7 @@ private:
   ExecCtxBak self_exec_ctx_bak_;
   bool need_reset_physical_plan_;
   bool sql_expression_context_initialized_;
+  DiagnosticBindings *diagnostic_bindings_ = nullptr;
 
   ObPLContext *top_context_;
   uint64_t loc_; // combine of line and column number

@@ -21,8 +21,11 @@
 #include "common/timezone/ob_time_convert.h"
 #include "lib/oblog/ob_warning_buffer.h"
 #include "lib/string/ob_sql_string.h"
+#include "lib/utility/ob_defer.h"
 #include "share/mysql_errno.h"
 #include "sql/engine/dml/ob_trigger_handler.h"
+
+#include <algorithm>
 #include "sql/ob_spi.h"
 
 #include <utility>
@@ -33,6 +36,13 @@ namespace oceanbase::pl
 {
 using namespace common;
 using namespace sql;
+
+struct DiagnosticBindings
+{
+  const std::vector<size_t> &slots_;
+  ParamStore &values_;
+  ObIAllocator &allocator_;
+};
 
 bool is_native_trigger_body(const ObPLFunction &function)
 {
@@ -532,6 +542,54 @@ bool ObPLFunction::needs_sql_expression_context() const
   return native_routine_ == nullptr || native_routine_->uses_sql_expressions_;
 }
 
+ObObjParam *ObPLExecState::variable_slot(int64_t index)
+{
+  if (index < 0) {
+    return nullptr;
+  }
+  if (diagnostic_bindings_ != nullptr) {
+    const auto &slots = diagnostic_bindings_->slots_;
+    const auto found = std::find(slots.begin(), slots.end(), static_cast<size_t>(index));
+    return found == slots.end() ? nullptr : &diagnostic_bindings_->values_.at(found - slots.begin());
+  }
+  return ctx_.params_ == nullptr || index >= ctx_.params_->count() ? nullptr : &ctx_.params_->at(index);
+}
+
+ObIAllocator *ObPLExecState::variable_allocator()
+{
+  return diagnostic_bindings_ == nullptr ? get_allocator() : &diagnostic_bindings_->allocator_;
+}
+
+int ObPLExecState::execute_native_sql(const NativeSql &sql, const ParamStore &bindings,
+                                      ObIAllocator &request_allocator, ParamStore &outputs)
+{
+  auto execute = [&]() {
+    return ObSPIService::execute_bound_sql(ctx_, sql.text_, sql.prepared_text_, sql.kind_,
+        sql.for_update_, bindings, sql.output_types_.data(), static_cast<int64_t>(sql.output_types_.size()), outputs);
+  };
+  if (sql.diagnostic_slots_.empty()) {
+    return execute();
+  }
+  int ret = OB_SUCCESS;
+  ParamStore projected{ObWrapperAllocator(request_allocator)};
+  CK (sql.diagnostic_slots_.size() == static_cast<size_t>(bindings.count()));
+  // A diagnostic assignment can update a slot that is also a prepared SQL bind.
+  for (int64_t index = 0; OB_SUCC(ret) && index < bindings.count(); ++index) {
+    ObObjParam value;
+    OZ (deep_copy_objparam(request_allocator, bindings.at(index), value));
+    OZ (projected.push_back(value));
+  }
+  if (OB_SUCC(ret)) {
+    DiagnosticBindings view{sql.diagnostic_slots_, projected, request_allocator};
+    auto *previous = diagnostic_bindings_;
+    diagnostic_bindings_ = &view;
+    DEFER(diagnostic_bindings_ = previous);
+    ret = execute();
+    OZ (outputs.assign(projected));
+  }
+  return ret;
+}
+
 runtime::Runtime &ObPLContext::native_runtime()
 {
   if (native_runtime_ == nullptr) {
@@ -638,9 +696,7 @@ int ObPLExecState::execute_native(bool &used)
         const WarningSnapshot warnings(routine->has_handlers_);
         int code = OB_SUCCESS;
         if (const auto *sql = std::get_if<NativeSql>(&command.operation_); sql != nullptr) {
-          code = ObSPIService::execute_bound_sql(
-              ctx, sql->text_, sql->prepared_text_, sql->kind_, sql->for_update_, bindings,
-              sql->output_types_.data(), static_cast<int64_t>(sql->output_types_.size()), values);
+          code = execute_native_sql(*sql, bindings, bind_allocator, values);
           if (code != OB_SUCCESS) {
             failure.condition = sql_error(code);
             failure.leave_outputs_unchanged = sql_completion(failure.condition);
