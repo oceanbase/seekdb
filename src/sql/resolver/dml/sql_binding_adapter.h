@@ -50,5 +50,8 @@ int lower_column(uint64_t column_id, const share::schema::ObTableSchema &schema,
                  TableItem &table, ObDMLStmt &stmt, ObResolverParams &params,
                  ObRawExpr *&expr);
 
+int lower_filter(const StatementBinding &result, const CatalogReader &catalog,
+                 ObDMLStmt &stmt, ObResolverParams &params);
+
 } // namespace binding
 } // namespace oceanbase::sql

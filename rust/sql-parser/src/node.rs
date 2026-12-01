@@ -217,6 +217,18 @@ impl Node {
         (node.kind == Kind::Column && !node.is_wildcard()).then(|| crate::query::name_parts(node))
     }
 
+    pub fn null_test(&self) -> Option<(&Self, bool)> {
+        let node = self.unparenthesized();
+        if node.kind == Kind::Is && crate::expression::is_test(node).kind == Kind::Null {
+            Some((
+                crate::expression::predicate_subject(node),
+                crate::expression::predicate_negated(node),
+            ))
+        } else {
+            None
+        }
+    }
+
     pub fn wildcard_path(&self) -> Option<&[Self]> {
         match self.kind {
             Kind::Star => Some(&[]),

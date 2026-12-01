@@ -109,7 +109,7 @@ fn binds_visible_column_and_keeps_spelling_and_dependency() {
     assert_eq!(column.display_name.as_ref(), b"iD");
     assert!(matches!(
         column.expression,
-        Expression::Column {
+        Expression::Column(ColumnRef {
             relation: RelationId(0),
             id: 19,
             ty: ColumnType {
@@ -118,7 +118,7 @@ fn binds_visible_column_and_keeps_spelling_and_dependency() {
                 precision: 11,
                 ..
             },
-        }
+        })
     ));
 }
 
@@ -135,7 +135,10 @@ fn alias_shadows_original_table_name() {
         },
         &mut TestCatalog,
     );
-    assert!(matches!(failure, Err(BindError::UnknownColumn(name)) if name == b"tAb.Id"));
+    assert!(matches!(
+        failure,
+        Err(BindError::UnknownColumn(name, ColumnScope::FieldList)) if name == b"tAb.Id"
+    ));
 }
 
 #[test]
@@ -163,19 +166,19 @@ fn resolves_two_aliases_of_the_same_table_to_distinct_occurrences() {
     };
     assert!(matches!(
         right.expression,
-        Expression::Column {
+        Expression::Column(ColumnRef {
             relation: RelationId(1),
             id: 19,
             ..
-        }
+        })
     ));
     assert!(matches!(
         left.expression,
-        Expression::Column {
+        Expression::Column(ColumnRef {
             relation: RelationId(0),
             id: 19,
             ..
-        }
+        })
     ));
 }
 
@@ -259,11 +262,52 @@ fn unfiltered_delete_honors_safe_updates() {
     ));
     assert!(matches!(
         bind(false),
-        Ok(Some(BoundStatement::DeleteAll(BoundTable {
-            id: 910,
-            version: 13,
-            ..
+        Ok(Some(BoundStatement::Delete(BoundDelete {
+            relation: BoundTable {
+                id: 910,
+                version: 13,
+                ..
+            },
+            filter: None,
         })))
+    ));
+}
+
+#[test]
+fn where_null_test_binds_the_qualified_occurrence_before_projection() {
+    let sql = b"SELECT a.Id FROM db.tab a, db.tab b WHERE (b.secret IS NOT NULL)";
+    let parsed = parse_query(sql);
+    let bound = bind_query(
+        parsed.root(),
+        sql,
+        QueryContext::default(),
+        &mut TestCatalog,
+    )
+    .unwrap()
+    .unwrap();
+    assert!(matches!(
+        bound.filter,
+        Some(NullTest {
+            column: ColumnRef {
+                relation: RelationId(1),
+                id: 20,
+                ..
+            },
+            negated: true,
+        })
+    ));
+
+    let sql = b"SELECT bad_field FROM db.tab WHERE bad_filter IS NULL";
+    let parsed = parse_query(sql);
+    let result = bind_query(
+        parsed.root(),
+        sql,
+        QueryContext::default(),
+        &mut TestCatalog,
+    );
+    assert!(matches!(
+        result,
+        Err(BindError::UnknownColumn(name, ColumnScope::Where)) if name == b"bad_filter"
     ));
 }
 

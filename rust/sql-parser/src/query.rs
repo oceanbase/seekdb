@@ -37,17 +37,16 @@ impl Node {
         (self.kind == Kind::Select).then_some(Query(self))
     }
 
-    pub fn unfiltered_delete_target(&self) -> Option<NamedTable<'_>> {
-        if self.kind == Kind::Delete {
-            if let [from] = self.children.as_slice() {
-                if from.kind == Kind::FromList {
-                    if let [table] = from.children.as_slice() {
-                        return table.as_named_table();
-                    }
-                }
-            }
+    pub fn simple_delete(&self) -> Option<(NamedTable<'_>, Option<&Node>)> {
+        if self.kind != Kind::Delete
+            || !self.children.iter().all(|node| matches!(node.kind, Kind::FromList | Kind::Where))
+        {
+            return None;
         }
-        None
+        let [table] = query_sources(self) else {
+            return None;
+        };
+        Some((table.as_named_table()?, query_has_filter(self).then(|| query_filter(self))))
     }
 
     pub fn simple_insert_target(&self) -> Option<(NamedTable<'_>, &[Node])> {
@@ -89,8 +88,10 @@ impl Node {
 }
 
 impl<'a> Query<'a> {
-    pub fn has_only_projection_and_sources(self) -> bool {
-        self.0.children.iter().all(|node| matches!(node.kind, Kind::ProjectList | Kind::FromList))
+    pub fn has_only_projection_sources_and_filter(self) -> bool {
+        self.0.children.iter().all(|node| {
+            matches!(node.kind, Kind::ProjectList | Kind::FromList | Kind::Where)
+        })
     }
 
     pub fn projections(self) -> impl ExactSizeIterator<Item = Projection<'a>> + 'a {

@@ -16,8 +16,8 @@ use crate::types::ScalarType;
 use crate::{
     bind_statement as bind_native_statement,
     catalog::{CatalogSnapshot, Column, ColumnType, RelationLookup, Table, TableName},
-    integral_literal_precision, BindError, BoundStatement, Expression, QueryContext,
-    StatementContext,
+    integral_literal_precision, BindError, BoundStatement, ColumnRef, ColumnScope, Expression,
+    QueryContext, StatementContext,
 };
 
 #[cxx::bridge(namespace = "oceanbase::sql::binding")]
@@ -51,6 +51,11 @@ mod ffi {
         Missing,
         Unsupported,
         Error,
+    }
+
+    enum ColumnScope {
+        FieldList,
+        Where,
     }
 
     enum CatalogScalar {
@@ -130,10 +135,18 @@ mod ffi {
         catalog_error: i32,
         diagnostic_database: Vec<u8>,
         diagnostic_name: Vec<u8>,
+        diagnostic_scope: ColumnScope,
         relations: Vec<TableBinding>,
         projection: Vec<Projection>,
         write_columns: Vec<u64>,
         explicit_write_columns: bool,
+        filter: Vec<NullTestBinding>,
+    }
+
+    struct NullTestBinding {
+        relation: usize,
+        column_id: u64,
+        negated: bool,
     }
 
     struct Projection {
@@ -297,10 +310,12 @@ fn bind_statement(
         catalog_error: 0,
         diagnostic_database: Vec::new(),
         diagnostic_name: Vec::new(),
+        diagnostic_scope: ffi::ColumnScope::FieldList,
         relations: Vec::new(),
         projection: Vec::new(),
         write_columns: Vec::new(),
         explicit_write_columns: false,
+        filter: Vec::new(),
     };
     let statement = match bind_native_statement(syntax, original_sql, context, &mut Catalog(reader))
     {
@@ -316,12 +331,14 @@ fn bind_statement(
                     result.diagnostic_name = name;
                     BindStatus::MissingTable
                 }
-                BindError::UnknownColumn(name) => {
+                BindError::UnknownColumn(name, scope) => {
                     result.diagnostic_name = name;
+                    result.diagnostic_scope = scope.into();
                     BindStatus::UnknownColumn
                 }
-                BindError::AmbiguousColumn(name) => {
+                BindError::AmbiguousColumn(name, scope) => {
                     result.diagnostic_name = name;
+                    result.diagnostic_scope = scope.into();
                     BindStatus::AmbiguousColumn
                 }
                 BindError::DuplicateTable(name) => {
@@ -346,15 +363,22 @@ fn bind_statement(
             return result;
         }
     };
-    let (relations, projection) = match statement {
-        BoundStatement::Query(query) => (query.relations, query.projection),
-        BoundStatement::DeleteAll(relation) => (vec![relation], Vec::new()),
+    let (relations, projection, filter) = match statement {
+        BoundStatement::Query(query) => (query.relations, query.projection, query.filter),
+        BoundStatement::Delete(delete) => (vec![delete.relation], Vec::new(), delete.filter),
         BoundStatement::InsertTarget(target) => {
             result.write_columns = target.columns.into_iter().map(|column| column.id).collect();
             result.explicit_write_columns = target.explicit_columns;
-            (vec![target.relation], Vec::new())
+            (vec![target.relation], Vec::new(), None)
         }
     };
+    if let Some(test) = filter {
+        result.filter.push(ffi::NullTestBinding {
+            relation: test.column.relation.0,
+            column_id: test.column.id,
+            negated: test.negated,
+        });
+    }
     result.relations = relations
         .into_iter()
         .map(|relation| ffi::TableBinding {
@@ -371,7 +395,7 @@ fn bind_statement(
         .map(|column| {
             let (kind, relation, integer, length, precision) = match column.expression {
                 Expression::Null => (ExpressionKind::Null, 0, 0, 0, 0),
-                Expression::Column { relation, id, ty } => {
+                Expression::Column(ColumnRef { relation, id, ty }) => {
                     (ExpressionKind::Column, relation.0, id, 0, ty.precision)
                 }
                 Expression::SignedInteger {
@@ -406,4 +430,13 @@ fn bind_statement(
         .collect();
     result.status = BindStatus::Bound;
     result
+}
+
+impl From<ColumnScope> for ffi::ColumnScope {
+    fn from(scope: ColumnScope) -> Self {
+        match scope {
+            ColumnScope::FieldList => Self::FieldList,
+            ColumnScope::Where => Self::Where,
+        }
+    }
 }

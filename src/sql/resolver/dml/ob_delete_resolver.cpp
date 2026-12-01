@@ -71,12 +71,12 @@ int ObDeleteResolver::resolve(const peg::Node &query)
     ret = OB_ERR_UNEXPECTED;
   } else {
     stmt_ = delete_stmt;
+    ObSEArray<const ObTableSchema *, 1> schemas;
+    binding::CatalogReader catalog(params_, schemas);
+    binding::StatementBinding result;
     OZ(resolve_outline_data_hints());
     if (OB_SUCC(ret) && binding::is_candidate(query, params_)) {
       bool safe_updates = false;
-      ObSEArray<const ObTableSchema *, 1> schemas;
-      binding::CatalogReader catalog(params_, schemas);
-      binding::StatementBinding result;
       OZ(session_info_->get_sql_safe_updates(safe_updates));
       OZ(binding::bind(query, params_, safe_updates, catalog, result));
       if (OB_SUCC(ret) && result.status == binding::BindStatus::Bound) {
@@ -114,6 +114,7 @@ int ObDeleteResolver::resolve(const peg::Node &query)
 
     if (OB_SUCC(ret) && bound_in_rust) {
       OZ(resolve_hints({}));
+      OZ(binding::lower_filter(result, catalog, *delete_stmt, params_));
       OZ(delete_stmt->formalize_stmt(session_info_, false));
     } else if (OB_SUCC(ret)) {
       if (OB_FAIL(resolve_hints(peg::query_hints(query)))) {

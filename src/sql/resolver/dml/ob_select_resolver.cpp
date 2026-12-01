@@ -986,6 +986,8 @@ int binding::bind(const peg::Node &syntax, const ObResolverParams &params,
 int binding::report_error(const StatementBinding &result)
 {
   using Status = binding::BindStatus;
+  const ObString scope = ObString::make_string(result.diagnostic_scope == ColumnScope::Where
+      ? get_scope_name(T_WHERE_SCOPE) : get_scope_name(T_FIELD_LIST_SCOPE));
   switch (result.status) {
     case Status::NoDatabase:
       return OB_ERR_NO_DB_SELECTED;
@@ -999,13 +1001,11 @@ int binding::report_error(const StatementBinding &result)
     }
     case Status::UnknownColumn: {
       const ObString name = syntax_text(result.diagnostic_name);
-      const ObString scope = ObString::make_string("field list");
       LOG_USER_ERROR(OB_ERR_BAD_FIELD_ERROR, name.length(), name.ptr(), scope.length(), scope.ptr());
       return OB_ERR_BAD_FIELD_ERROR;
     }
     case Status::AmbiguousColumn: {
       const ObString name = syntax_text(result.diagnostic_name);
-      const ObString scope = ObString::make_string("field list");
       LOG_USER_ERROR(OB_NON_UNIQ_ERROR, name.length(), name.ptr(), scope.length(), scope.ptr());
       return OB_NON_UNIQ_ERROR;
     }
@@ -1089,6 +1089,29 @@ int binding::lower_column(uint64_t column_id, const ObTableSchema &schema, Table
     OZ(column_expr->pull_relation_id());
     OZ(column_expr->calc_hash());
     expr = column_expr;
+  }
+  return ret;
+}
+
+int binding::lower_filter(const StatementBinding &result, const CatalogReader &catalog,
+                          ObDMLStmt &stmt, ObResolverParams &params)
+{
+  int ret = OB_SUCCESS;
+  for (const auto &test : result.filter) {
+    const ObTableSchema *schema = catalog.table(test.relation);
+    TableItem *table = test.relation < static_cast<size_t>(stmt.get_table_size())
+        ? stmt.get_table_item(test.relation) : nullptr;
+    ObRawExpr *column = nullptr;
+    ObRawExpr *predicate = nullptr;
+    ObRawExpr *condition = nullptr;
+    CK(OB_NOT_NULL(schema), OB_NOT_NULL(table));
+    OZ(lower_column(test.column_id, *schema, *table, stmt, params, column));
+    OZ(ObRawExprUtils::build_is_not_null_expr(*params.expr_factory_, column, test.negated, predicate));
+    OZ(predicate->formalize(params.session_info_));
+    OZ(ObRawExprUtils::try_create_bool_expr(predicate, condition, *params.expr_factory_));
+    OZ(condition->formalize(params.session_info_));
+    OZ(stmt.add_condition_expr(condition));
+    if (OB_FAIL(ret)) { break; }
   }
   return ret;
 }
@@ -1200,6 +1223,7 @@ int ObSelectResolver::resolve_normal_query(const peg::Node &parse_tree)
           OZ(column_namespace_checker_.add_reference_table(table));
         }
       }
+      OZ(binding::lower_filter(result, catalog, *select_stmt, params_));
       current_scope_ = T_FIELD_LIST_SCOPE;
       for (const auto &column : result.projection) {
         if (OB_FAIL(ret)) { break; }
