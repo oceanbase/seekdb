@@ -94,18 +94,11 @@ private:
   DISALLOW_COPY_AND_ASSIGN(ObDropUserExecutor);
 };
 
-class ObLockUserStmt;
-class ObLockUserExecutor
+class AccountLockStmt;
+class AccountLockExecutor
 {
 public:
-  ObLockUserExecutor() {}
-  virtual ~ObLockUserExecutor() {}
-  int execute(ObExecContext &ctx, ObLockUserStmt &stmt);
-
-private:
-  int lock_user(const obcall::ObLockUserArg &arg,
-                query::ObIRootCommandService &root_commands);
-  DISALLOW_COPY_AND_ASSIGN(ObLockUserExecutor);
+  int execute(ObExecContext &ctx, AccountLockStmt &stmt);
 };
 
 class ObAlterUserRoleStmt;

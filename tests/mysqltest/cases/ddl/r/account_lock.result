@@ -1,0 +1,21 @@
+CREATE USER account_lock_target;
+CREATE USER account_lock_actor;
+ALTER USER account_lock_target ACCOUNT LOCK;
+ERROR 42501: Access denied; you need (at least one of) the CREATE USER privilege(s) for this operation
+SELECT CURRENT_USER();
+CURRENT_USER()
+account_lock_target@%
+ALTER USER account_lock_target, account_lock_missing ACCOUNT LOCK;
+ERROR HY000: Operation LOCK USER failed for 'account_lock_missing'@'%'
+ERROR HY000: User locked
+ALTER USER account_lock_target ACCOUNT UNLOCK;
+SELECT CURRENT_USER();
+CURRENT_USER()
+account_lock_target@%
+GRANT CREATE USER ON *.* TO account_lock_actor;
+ALTER USER 'root'@'%' ACCOUNT LOCK;
+ERROR 0A000: modify on reserved user not supported
+ALTER USER CURRENT_USER() ACCOUNT LOCK;
+ERROR HY000: User locked
+ALTER USER account_lock_actor ACCOUNT UNLOCK;
+DROP USER account_lock_target, account_lock_actor;

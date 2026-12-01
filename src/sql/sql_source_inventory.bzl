@@ -1276,7 +1276,6 @@ SQL_UNITY_GROUPS = [
             "src/sql/resolver/dcl/ob_drop_role_stmt.cpp",
             "src/sql/resolver/dcl/ob_drop_user_stmt.cpp",
             "src/sql/resolver/dcl/ob_grant_stmt.cpp",
-            "src/sql/resolver/dcl/ob_lock_user_stmt.cpp",
             "src/sql/resolver/dcl/ob_rename_user_stmt.cpp",
             "src/sql/resolver/dcl/ob_revoke_stmt.cpp",
             "src/sql/resolver/dcl/ob_set_password_stmt.cpp",

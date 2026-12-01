@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+pub mod account_lock;
 mod bridge;
 pub mod database_recycle;
 pub mod task;

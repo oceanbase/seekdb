@@ -70,6 +70,7 @@ pub use bridge::ffi::{
     IntoKind, FileOutputDefinition, FileOptionKind, FileOption, ExternalFormatKind, ExternalFormatOption,
     ShowFilter, LiteralReference, StatisticsScope, StatisticsSizeKind, StatisticsColumnKind,
 };
+pub use access::{AccountLockSyntax, AccountPrincipal};
 pub use ddl::DatabaseRecycleSyntax;
 pub use node::Node;
 pub use parser::{parse, Parsed};

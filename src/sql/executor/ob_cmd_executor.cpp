@@ -48,7 +48,7 @@
 #include "sql/resolver/dcl/ob_create_user_stmt.h"
 #include "sql/resolver/dcl/ob_drop_user_stmt.h"
 #include "sql/resolver/dcl/ob_rename_user_stmt.h"
-#include "sql/resolver/dcl/ob_lock_user_stmt.h"
+#include "sql/resolver/dcl/account_lock_stmt.h"
 #include "sql/resolver/dcl/ob_set_password_stmt.h"
 #include "sql/resolver/dcl/ob_grant_stmt.h"
 #include "sql/resolver/dcl/ob_revoke_stmt.h"
@@ -332,7 +332,7 @@ int ObCmdExecutor::execute(ObExecContext &ctx, ObICmd &cmd)
         break;
       }
       case stmt::T_LOCK_USER: {
-        DEFINE_EXECUTE_CMD(ObLockUserStmt, ObLockUserExecutor);
+        DEFINE_EXECUTE_CMD(AccountLockStmt, AccountLockExecutor);
         break;
       }
       case stmt::T_SYSTEM_GRANT:

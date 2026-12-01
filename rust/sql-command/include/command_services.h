@@ -22,6 +22,7 @@
 namespace oceanbase::sql
 {
 class ObExecContext;
+struct ObResolverParams;
 
 namespace peg
 {
@@ -30,6 +31,15 @@ struct Node;
 
 namespace command
 {
+struct AccountLookup;
+struct AccountCatalogSnapshot;
+struct AccountUpdateResult;
+
+AccountCatalogSnapshot read_account_catalog(const ObResolverParams &ctx,
+    rust::Slice<const AccountLookup> accounts) noexcept;
+AccountUpdateResult apply_account_lock(const ObExecContext &ctx,
+    rust::Slice<const AccountLookup> accounts, bool locked) noexcept;
+
 int32_t suspend_merge(const ObExecContext &ctx) noexcept;
 int32_t resume_merge(const ObExecContext &ctx) noexcept;
 int32_t clear_merge_error(const ObExecContext &ctx) noexcept;

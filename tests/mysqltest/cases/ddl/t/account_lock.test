@@ -1,0 +1,37 @@
+CREATE USER account_lock_target;
+CREATE USER account_lock_actor;
+connect (actor,$OBMYSQL_MS0,account_lock_actor,,information_schema,$OBMYSQL_PORT);
+--error 1227
+ALTER USER account_lock_target ACCOUNT LOCK;
+disconnect actor;
+
+connection default;
+connect (before_lock,$OBMYSQL_MS0,account_lock_target,,information_schema,$OBMYSQL_PORT);
+SELECT CURRENT_USER();
+disconnect before_lock;
+
+connection default;
+--error 1396
+ALTER USER account_lock_target, account_lock_missing ACCOUNT LOCK;
+--error 3118
+connect (locked,$OBMYSQL_MS0,account_lock_target,,information_schema,$OBMYSQL_PORT);
+connection default;
+ALTER USER account_lock_target ACCOUNT UNLOCK;
+connect (unlocked,$OBMYSQL_MS0,account_lock_target,,information_schema,$OBMYSQL_PORT);
+SELECT CURRENT_USER();
+disconnect unlocked;
+
+connection default;
+GRANT CREATE USER ON *.* TO account_lock_actor;
+connect (creator,$OBMYSQL_MS0,account_lock_actor,,information_schema,$OBMYSQL_PORT);
+--error 1235
+ALTER USER 'root'@'%' ACCOUNT LOCK;
+ALTER USER CURRENT_USER() ACCOUNT LOCK;
+disconnect creator;
+
+connection default;
+--error 3118
+connect (creator_locked,$OBMYSQL_MS0,account_lock_actor,,information_schema,$OBMYSQL_PORT);
+connection default;
+ALTER USER account_lock_actor ACCOUNT UNLOCK;
+DROP USER account_lock_target, account_lock_actor;

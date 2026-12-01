@@ -46,7 +46,6 @@ pub(crate) fn access_options(statement: &Node) -> AccessOptions {
         grant_option: child(statement, Kind::WithGrantOption).is_some(),
         admin_option: child(statement, Kind::WithAdminOption).is_some(),
         ignore_unknown_user: child(statement, Kind::IgnoreUnknownUser).is_some(),
-        locked: statement.kind == Kind::LockUser && statement.value != 0,
     }
 }
 
@@ -92,6 +91,41 @@ pub(crate) fn account_tls(statement: &Node) -> TlsRequirement<'_> {
 
 pub(crate) fn access_accounts(statement: &Node) -> &[Node] {
     list(statement, Kind::Users)
+}
+
+#[derive(Clone, Copy)]
+pub enum AccountPrincipal<'a> {
+    Current,
+    Named {
+        name: &'a [u8],
+        host: Option<&'a [u8]>,
+    },
+}
+
+pub struct AccountLockSyntax<'a> {
+    pub locked: bool,
+    accounts: &'a [Node],
+}
+
+impl AccountLockSyntax<'_> {
+    pub fn accounts(&self) -> impl Iterator<Item = AccountPrincipal<'_>> {
+        self.accounts.iter().map(|node| match account_kind(node) {
+            AccountKind::Current => AccountPrincipal::Current,
+            _ => AccountPrincipal::Named {
+                name: account_name(node),
+                host: account_has_host(node).then(|| account_host(node)),
+            },
+        })
+    }
+}
+
+impl Node {
+    pub fn account_lock(&self) -> Option<AccountLockSyntax<'_>> {
+        (self.kind == Kind::LockUser).then(|| AccountLockSyntax {
+            locked: self.value != 0,
+            accounts: access_accounts(self),
+        })
+    }
 }
 
 pub(crate) fn account_renames(statement: &Node) -> &[Node] {

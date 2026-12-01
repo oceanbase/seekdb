@@ -22,10 +22,11 @@
 #include "lib/encrypt/ob_encrypted_helper.h"
 #include "sql/resolver/dcl/ob_create_user_stmt.h"
 #include "sql/resolver/dcl/ob_drop_user_stmt.h"
-#include "sql/resolver/dcl/ob_lock_user_stmt.h"
+#include "sql/resolver/dcl/account_lock_stmt.h"
 #include "sql/resolver/dcl/ob_rename_user_stmt.h"
 #include "sql/resolver/dcl/ob_alter_user_role_stmt.h"
 #include "sql/engine/ob_exec_context.h"
+#include "sql/syntax.h"
 
 namespace oceanbase
 {
@@ -362,75 +363,68 @@ int ObDropUserExecutor::drop_user(const obcall::ObDropUserArg &arg,
   return ret;
 }
 
-int ObLockUserExecutor::execute(ObExecContext &ctx, ObLockUserStmt &stmt)
+namespace command
+{
+AccountUpdateResult apply_account_lock(const ObExecContext &ctx,
+    rust::Slice<const AccountLookup> accounts, bool locked) noexcept
 {
   int ret = OB_SUCCESS;
-  ObSqlExecutorCtx *task_exec_ctx = NULL;
-  
-  const ObStrings *user_names = NULL;
-  if (OB_ISNULL(user_names = stmt.get_users())) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (OB_UNLIKELY(user_names->count() % 2 != 0)) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (OB_ISNULL(task_exec_ctx = GET_SQL_EXECUTOR_CTX(ctx))) {
-    ret = OB_NOT_INIT;
-  } else {
-    ObString user_name;
-    ObString host_name;
-    ObLockUserArg &arg = static_cast<ObLockUserArg &>(stmt.get_ddl_arg());
-    
-    arg.locked_ = stmt.is_locked();
-    for (int64_t i = 0; OB_SUCC(ret) && i < user_names->count(); i += 2) {
-      if (OB_FAIL(user_names->get_string(i, user_name))) {
-      } else if (OB_FAIL(user_names->get_string(i + 1, host_name))) {
-      } else if (OB_FAIL(arg.users_.push_back(user_name))) {
-      } else if (OB_FAIL(arg.hosts_.push_back(host_name))) {
-      } else {
-        //do nothing
-      }
-    }
-    if (OB_SUCC(ret)) {
-      if (OB_FAIL(lock_user(arg, ctx.root_command_service()))) {
-      } else {
-        //do nothing
+  AccountUpdateResult result;
+  result.all_failed = false;
+  obcall::ObLockUserArg arg;
+  arg.locked_ = locked;
+  for (const auto &account : accounts) {
+    OZ (arg.users_.push_back(syntax_text(account.name)));
+    OZ (arg.hosts_.push_back(syntax_text(account.host)));
+  }
+  if (OB_SUCC(ret)) {
+    ObSArray<int64_t> failed;
+    if (!arg.is_valid() || accounts.empty()) {
+      ret = OB_INVALID_ARGUMENT;
+    } else if (OB_SUCCESS != share::local_ddl_serial_call([&] {
+                 return ctx.root_command_service().lock_user(arg, failed);
+               })) {
+      result.all_failed = true;
+    } else {
+      result.failed.reserve(failed.count());
+      for (int64_t i = 0; i < failed.count(); ++i) {
+        result.failed.push_back(failed.at(i));
       }
     }
   }
-  return ret;
+  result.adapter_error = ret;
+  return result;
 }
+} // namespace command
 
-int ObLockUserExecutor::lock_user(
-    const obcall::ObLockUserArg &arg,
-    query::ObIRootCommandService &root_commands)
+int AccountLockExecutor::execute(ObExecContext &ctx, AccountLockStmt &stmt)
 {
   int ret = OB_SUCCESS;
-  if (OB_UNLIKELY(!arg.is_valid())) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (OB_UNLIKELY(arg.users_.count() < 1)) {
-    ret = OB_INVALID_ARGUMENT;
+  const auto *request = stmt.request();
+  if (OB_ISNULL(request)) {
+    ret = OB_ERR_UNEXPECTED;
+  } else if (GET_SQL_EXECUTOR_CTX(ctx) == nullptr) {
+    ret = OB_NOT_INIT;
   } else {
-    ObSArray<int64_t> failed_index;
-    ObSqlString fail_msg;
-    if (OB_FAIL(share::local_ddl_serial_call([&]{ return root_commands.lock_user(arg, failed_index); }))) {
-      if (OB_FAIL(ObDropUserExecutor::build_fail_msg(arg.users_, arg.hosts_, fail_msg))) {
-      } else {
+    const auto result = request->execute_account_lock(ctx);
+    switch (result.status) {
+      case command::AccountLockStatus::Done:
+        break;
+      case command::AccountLockStatus::ServiceError:
+        ret = result.service_code;
+        break;
+      case command::AccountLockStatus::InvalidFailureIndex:
+        ret = OB_INVALID_ARGUMENT;
+        break;
+      case command::AccountLockStatus::AccountFailure: {
+        const auto message = syntax_text(result.detail);
         ret = OB_CANNOT_USER;
-        LOG_USER_ERROR(OB_CANNOT_USER, (int)strlen("LOCK USER"), "LOCK USER", (int)fail_msg.length(), fail_msg.ptr());
+        LOG_USER_ERROR(OB_CANNOT_USER, 9, "LOCK USER", message.length(), message.ptr());
+        break;
       }
-    } else if (0 != failed_index.count()) {
-      ObSArray<ObString> failed_users;
-      ObSArray<ObString> failed_hosts;
-      if (OB_FAIL(ObDropUserExecutor::string_array_index_extract(
-          arg.users_, arg.hosts_, failed_index, failed_users, failed_hosts))) {
-      } else {
-        if (OB_FAIL(ObDropUserExecutor::build_fail_msg(failed_users, failed_hosts, fail_msg))) {
-        } else {
-          ret = OB_CANNOT_USER;
-          LOG_USER_ERROR(OB_CANNOT_USER, (int)strlen("LOCK USER"), "LOCK USER", (int)fail_msg.length(), fail_msg.ptr());
-        }
-      }
-    } else {
-      //do nothing
+      default:
+        ret = OB_ERR_UNEXPECTED;
+        break;
     }
   }
   return ret;

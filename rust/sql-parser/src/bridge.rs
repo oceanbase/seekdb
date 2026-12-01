@@ -1098,7 +1098,6 @@ pub(crate) mod ffi {
         grant_option: bool,
         admin_option: bool,
         ignore_unknown_user: bool,
-        locked: bool,
     }
 
     struct AccountLimits<'a> {

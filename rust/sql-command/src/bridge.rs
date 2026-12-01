@@ -12,13 +12,63 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use crate::account_lock::{
+    self, Account, AccountCatalog, AccountFact, AccountFacts, AccountLock, AccountLockService,
+    LockError, LockOutcome,
+};
 use crate::database_recycle::{BindError, DatabaseRecycleCommand, RecycleDatabaseService};
 use crate::task::{EmptyTaskId, TaskCancellationService, TaskIdError, TaskIdentifier};
 use crate::{ManagementCommand, ManagementError, MergeService};
-use sql_parser::Node;
+use sql_parser::{AccountPrincipal, Node};
 
 #[cxx::bridge(namespace = "oceanbase::sql::command")]
 mod ffi {
+    struct AccountLookup<'a> {
+        current: bool,
+        name: &'a [u8],
+        host: &'a [u8],
+    }
+
+    struct AccountCatalogEntry {
+        service_code: i32,
+        system: bool,
+        current_name: Vec<u8>,
+        current_host: Vec<u8>,
+    }
+
+    struct AccountCatalogSnapshot {
+        actor_is_system: bool,
+        entries: Vec<AccountCatalogEntry>,
+    }
+
+    struct AccountUpdateResult {
+        adapter_error: i32,
+        all_failed: bool,
+        failed: Vec<i64>,
+    }
+
+    enum AccountLockStatus {
+        Done,
+        InternalError,
+        ServiceError,
+        EmptyName,
+        SystemAccount,
+        AccountFailure,
+        InvalidFailureIndex,
+    }
+
+    struct AccountLockDiagnostic<'a> {
+        status: AccountLockStatus,
+        service_code: i32,
+        detail: &'a [u8],
+    }
+
+    struct AccountLockResult {
+        status: AccountLockStatus,
+        service_code: i32,
+        detail: Vec<u8>,
+    }
+
     enum ManagementBindStatus {
         Bound,
         WrongStatement,
@@ -52,6 +102,19 @@ mod ffi {
         #[namespace = "oceanbase::sql"]
         type ObExecContext;
 
+        #[namespace = "oceanbase::sql"]
+        type ObResolverParams;
+
+        fn read_account_catalog(
+            ctx: &ObResolverParams,
+            accounts: &[AccountLookup<'_>],
+        ) -> AccountCatalogSnapshot;
+        fn apply_account_lock(
+            ctx: &ObExecContext,
+            accounts: &[AccountLookup<'_>],
+            locked: bool,
+        ) -> AccountUpdateResult;
+
         fn suspend_merge(ctx: &ObExecContext) -> i32;
         fn resume_merge(ctx: &ObExecContext) -> i32;
         fn clear_merge_error(ctx: &ObExecContext) -> i32;
@@ -66,6 +129,15 @@ mod ffi {
     }
 
     extern "Rust" {
+        type AccountLockBinding;
+        fn bind_account_lock(statement: &Node, ctx: &ObResolverParams) -> Box<AccountLockBinding>;
+        // C++ consumes the diagnostic before moving or dropping the binding.
+        unsafe fn diagnostic<'a>(self: &'a AccountLockBinding) -> AccountLockDiagnostic<'a>;
+        fn execute_account_lock(
+            self: &AccountLockBinding,
+            ctx: &ObExecContext,
+        ) -> AccountLockResult;
+
         type DatabaseBinding;
         fn bind_database_recycle(statement: &Node, max_name_len: usize) -> Box<DatabaseBinding>;
         fn status(self: &DatabaseBinding) -> DatabaseBindStatus;
@@ -226,6 +298,138 @@ impl DatabaseBinding {
                 .err()
                 .unwrap_or(0),
             _ => ERR_UNEXPECTED,
+        }
+    }
+}
+
+struct AccountCatalogAdapter<'a>(&'a ffi::ObResolverParams);
+
+impl AccountCatalog for AccountCatalogAdapter<'_> {
+    type Error = i32;
+
+    fn read_accounts(
+        &mut self,
+        principals: &[AccountPrincipal<'_>],
+    ) -> Result<AccountFacts<i32>, i32> {
+        let lookups: Vec<_> = principals
+            .iter()
+            .map(|principal| match *principal {
+                AccountPrincipal::Current => ffi::AccountLookup {
+                    current: true,
+                    name: &[],
+                    host: &[],
+                },
+                AccountPrincipal::Named { name, host } => ffi::AccountLookup {
+                    current: false,
+                    name,
+                    host: host.unwrap_or(account_lock::DEFAULT_HOST),
+                },
+            })
+            .collect();
+        let snapshot = ffi::read_account_catalog(self.0, &lookups);
+        if snapshot.entries.len() != lookups.len() {
+            return Err(ERR_UNEXPECTED);
+        }
+        let targets = snapshot
+            .entries
+            .into_iter()
+            .zip(lookups)
+            .map(|(entry, lookup)| {
+                service_result(entry.service_code)?;
+                let current = lookup.current.then(|| Account {
+                    name: entry.current_name.into_boxed_slice(),
+                    host: entry.current_host.into_boxed_slice(),
+                });
+                Ok(AccountFact {
+                    current,
+                    system: entry.system,
+                })
+            })
+            .collect();
+        Ok(AccountFacts {
+            actor_is_system: snapshot.actor_is_system,
+            targets,
+        })
+    }
+}
+
+struct AccountLockAdapter<'a>(&'a ffi::ObExecContext);
+
+impl AccountLockService for AccountLockAdapter<'_> {
+    type Error = i32;
+
+    fn change_lock(
+        &mut self,
+        accounts: &[Account],
+        locked: bool,
+    ) -> Result<LockOutcome, Self::Error> {
+        let accounts: Vec<_> = accounts
+            .iter()
+            .map(|account| ffi::AccountLookup {
+                current: false,
+                name: &account.name,
+                host: &account.host,
+            })
+            .collect();
+        let result = ffi::apply_account_lock(self.0, &accounts, locked);
+        service_result(result.adapter_error)?;
+        if result.all_failed {
+            Ok(LockOutcome::AllFailed)
+        } else {
+            // An index that cannot fit in usize is invalid for any account list.
+            Ok(LockOutcome::FailedAccounts(
+                result
+                    .failed
+                    .iter()
+                    .map(|&index| usize::try_from(index).unwrap_or(usize::MAX))
+                    .collect(),
+            ))
+        }
+    }
+}
+
+struct AccountLockBinding(Result<Option<AccountLock>, account_lock::BindError<i32>>);
+
+fn bind_account_lock(statement: &Node, ctx: &ffi::ObResolverParams) -> Box<AccountLockBinding> {
+    Box::new(AccountLockBinding(AccountLock::bind(
+        statement,
+        &mut AccountCatalogAdapter(ctx),
+    )))
+}
+
+impl AccountLockBinding {
+    fn diagnostic(&self) -> ffi::AccountLockDiagnostic<'_> {
+        use account_lock::BindError;
+        use ffi::AccountLockStatus as Status;
+        let (status, service_code, detail) = match &self.0 {
+            Ok(Some(_)) => (Status::Done, 0, &[][..]),
+            Ok(None) | Err(BindError::MissingFacts) => (Status::InternalError, 0, &[][..]),
+            Err(BindError::Catalog(code)) => (Status::ServiceError, *code, &[][..]),
+            Err(BindError::EmptyName(host)) => (Status::EmptyName, 0, host.as_ref()),
+            Err(BindError::SystemAccount) => (Status::SystemAccount, 0, &[][..]),
+        };
+        ffi::AccountLockDiagnostic {
+            status,
+            service_code,
+            detail,
+        }
+    }
+
+    fn execute_account_lock(&self, ctx: &ffi::ObExecContext) -> ffi::AccountLockResult {
+        use ffi::AccountLockStatus as Status;
+        let (status, service_code, detail) = match &self.0 {
+            Ok(Some(request)) => match request.execute(&mut AccountLockAdapter(ctx)) {
+                Ok(()) => (Status::Done, 0, Vec::new()),
+                Err(LockError::Service(code)) => (Status::ServiceError, code, Vec::new()),
+                Err(LockError::AccountFailure(message)) => (Status::AccountFailure, 0, message),
+                Err(LockError::InvalidAccountIndex) => (Status::InvalidFailureIndex, 0, Vec::new()),
+            },
+            _ => (Status::InternalError, 0, Vec::new()),
+        };
+        ffi::AccountLockResult {
+            status,
+            service_code,
+            detail,
         }
     }
 }

@@ -22,7 +22,7 @@
 #include "sql/resolver/dcl/access_control_common.h"
 #include "sql/resolver/dcl/ob_create_user_stmt.h"
 #include "sql/resolver/dcl/ob_drop_user_stmt.h"
-#include "sql/resolver/dcl/ob_lock_user_stmt.h"
+#include "sql/resolver/dcl/account_lock_stmt.h"
 #include "sql/resolver/dcl/ob_rename_user_stmt.h"
 #include "sql/resolver/dcl/ob_set_password_stmt.h"
 #include "sql/engine/expr/ob_expr_validate_password_strength.h"
@@ -33,6 +33,58 @@ namespace oceanbase::sql
 using namespace common;
 using namespace share;
 using namespace share::schema;
+namespace command
+{
+AccountCatalogSnapshot read_account_catalog(const ObResolverParams &ctx,
+    rust::Slice<const AccountLookup> accounts) noexcept
+{
+  const uint64_t actor = ctx.session_info_->get_priv_user_id();
+  AccountCatalogSnapshot snapshot;
+  snapshot.actor_is_system = actor == OB_SYS_USER_ID;
+  snapshot.entries.reserve(accounts.size());
+  for (const auto &account : accounts) {
+    int ret = OB_SUCCESS;
+    uint64_t user_id = OB_INVALID_ID;
+    AccountCatalogEntry entry;
+    ObString name = syntax_text(account.name);
+    ObString host = syntax_text(account.host);
+    if (account.current) {
+      const ObUserInfo *current = nullptr;
+      if (OB_FAIL(ctx.schema_checker_->get_user_info(actor, current))) {
+      } else if (OB_ISNULL(current)) {
+        ret = OB_ERR_UNEXPECTED;
+      } else {
+        name = current->get_user_name_str();
+        host = current->get_host_name_str();
+        for (auto byte : sql_bytes(name)) {
+          entry.current_name.push_back(byte);
+        }
+        for (auto byte : sql_bytes(host)) {
+          entry.current_host.push_back(byte);
+        }
+      }
+    }
+    if (OB_FAIL(ret)) {
+    } else if (name.empty()) {
+      // The Rust binder reports the empty identifier with its host.
+    } else if (actor == OB_INVALID_ID) {
+      ret = OB_ERR_UNEXPECTED;
+    } else if (OB_FAIL(ctx.schema_checker_->get_user_id(name, host, user_id))) {
+      if (ret == OB_USER_NOT_EXIST) {
+        ret = OB_SUCCESS;
+      }
+    } else if (user_id == OB_INVALID_ID) {
+      ret = OB_ERR_UNEXPECTED;
+    } else {
+      entry.system = user_id == OB_SYS_USER_ID;
+    }
+    entry.service_code = ret;
+    snapshot.entries.push_back(std::move(entry));
+  }
+  return snapshot;
+}
+} // namespace command
+
 namespace access_control
 {
 int copy_text(rust::Slice<const uint8_t> text, ObResolverParams &params, ObString &copy)
@@ -327,24 +379,34 @@ int resolve_drop_user(const peg::Node &node, ObResolverParams &params, ObStmt *&
 int resolve_account_lock(const peg::Node &node, ObResolverParams &params, ObStmt *&stmt)
 {
   int ret = OB_SUCCESS;
-  ObLockUserStmt *changed = nullptr;
+  AccountLockStmt *changed = nullptr;
   OZ (create_resolved_statement(params, changed));
   if (OB_SUCC(ret)) {
-    changed->set_locked(peg::access_options(node).locked);
-    for (const auto &account : peg::access_accounts(node)) {
-      if (OB_FAIL(ret)) { break; }
-      ObString name;
-      ObString host;
-      OZ (resolve_account(account, params, AccountNameMode::Verbatim, name, host));
-      if (OB_SUCC(ret) && name.empty()) {
+    auto request = command::bind_account_lock(node, params);
+    const auto diagnostic = request->diagnostic();
+    switch (diagnostic.status) {
+      case command::AccountLockStatus::Done:
+        changed->set_request(std::move(request));
+        stmt = changed;
+        break;
+      case command::AccountLockStatus::EmptyName: {
+        const auto host = syntax_text(diagnostic.detail);
         ret = OB_CANNOT_USER;
         LOG_USER_ERROR(OB_CANNOT_USER, 10, "ALTER USER", host.length(), host.ptr());
+        break;
       }
-      OZ (check_reserved_account(params, name, host));
-      OZ (changed->add_user(name, host));
+      case command::AccountLockStatus::SystemAccount:
+        ret = OB_NOT_SUPPORTED;
+        LOG_USER_ERROR(OB_NOT_SUPPORTED, "modify on reserved user");
+        break;
+      case command::AccountLockStatus::ServiceError:
+        ret = diagnostic.service_code;
+        break;
+      default:
+        ret = OB_ERR_UNEXPECTED;
+        break;
     }
   }
-  if (OB_SUCC(ret)) { stmt = changed; }
   return ret;
 }
 
