@@ -23,46 +23,50 @@ struct TestCatalog;
 impl CatalogSnapshot for TestCatalog {
     type Error = Infallible;
 
-    fn read_table(&mut self, name: TableName<'_>) -> Result<RelationLookup, Self::Error> {
-        Ok(if name.database == b"db" && name.name == b"tab" {
-            RelationLookup::Table(Table {
-                id: 910,
-                version: 13,
-                has_triggers: false,
-                columns: vec![
-                    Column {
-                        id: 19,
-                        name: b"Id".to_vec(),
-                        star_visible: true,
-                        ty: ColumnType {
-                            scalar: ScalarType::Signed32,
-                            nullable: true,
-                            precision: 11,
-                            scale: 0,
-                            length: 4,
-                            collation: 63,
-                            length_in_characters: false,
-                        },
+    fn read_tables(&mut self, names: &[TableName<'_>]) -> Vec<Result<RelationLookup, Self::Error>> {
+        names.iter().map(|name| Ok(test_table(*name))).collect()
+    }
+}
+
+fn test_table(name: TableName<'_>) -> RelationLookup {
+    if name.database == b"db" && name.name == b"tab" {
+        RelationLookup::Table(Table {
+            id: 910,
+            version: 13,
+            has_triggers: false,
+            columns: vec![
+                Column {
+                    id: 19,
+                    name: b"Id".to_vec(),
+                    star_visible: true,
+                    ty: ColumnType {
+                        scalar: ScalarType::Signed32,
+                        nullable: true,
+                        precision: 11,
+                        scale: 0,
+                        length: 4,
+                        collation: 63,
+                        length_in_characters: false,
                     },
-                    Column {
-                        id: 20,
-                        name: b"secret".to_vec(),
-                        star_visible: false,
-                        ty: ColumnType {
-                            scalar: ScalarType::Signed64,
-                            nullable: false,
-                            precision: 20,
-                            scale: 0,
-                            length: 8,
-                            collation: 63,
-                            length_in_characters: false,
-                        },
+                },
+                Column {
+                    id: 20,
+                    name: b"secret".to_vec(),
+                    star_visible: false,
+                    ty: ColumnType {
+                        scalar: ScalarType::Signed64,
+                        nullable: false,
+                        precision: 20,
+                        scale: 0,
+                        length: 8,
+                        collation: 63,
+                        length_in_characters: false,
                     },
-                ],
-            })
-        } else {
-            RelationLookup::Missing
+                },
+            ],
         })
+    } else {
+        RelationLookup::Missing
     }
 }
 
@@ -94,7 +98,9 @@ fn binds_visible_column_and_keeps_spelling_and_dependency() {
     )
     .unwrap()
     .unwrap();
-    let relation = bound.relation.unwrap();
+    let [relation] = bound.relations.as_slice() else {
+        panic!("expected one table")
+    };
     assert_eq!((relation.id, relation.version), (910, 13));
     assert!(relation.database_explicit);
     let [column] = bound.projection.as_slice() else {
@@ -104,6 +110,7 @@ fn binds_visible_column_and_keeps_spelling_and_dependency() {
     assert!(matches!(
         column.expression,
         Expression::Column {
+            relation: RelationId(0),
             id: 19,
             ty: ColumnType {
                 scalar: ScalarType::Signed32,
@@ -129,6 +136,47 @@ fn alias_shadows_original_table_name() {
         &mut TestCatalog,
     );
     assert!(matches!(failure, Err(BindError::UnknownColumn(name)) if name == b"tAb.Id"));
+}
+
+#[test]
+fn resolves_two_aliases_of_the_same_table_to_distinct_occurrences() {
+    let sql = b"SELECT b.Id, a.* FROM db.tab a, db.tab b";
+    let parsed = parse_query(sql);
+    let bound = bind_query(
+        parsed.root(),
+        sql,
+        QueryContext::default(),
+        &mut TestCatalog,
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(
+        bound
+            .relations
+            .iter()
+            .map(|table| table.id)
+            .collect::<Vec<_>>(),
+        [910, 910]
+    );
+    let [right, left] = bound.projection.as_slice() else {
+        panic!("expected two fields");
+    };
+    assert!(matches!(
+        right.expression,
+        Expression::Column {
+            relation: RelationId(1),
+            id: 19,
+            ..
+        }
+    ));
+    assert!(matches!(
+        left.expression,
+        Expression::Column {
+            relation: RelationId(0),
+            id: 19,
+            ..
+        }
+    ));
 }
 
 #[test]

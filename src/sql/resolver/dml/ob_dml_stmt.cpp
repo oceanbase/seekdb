@@ -2254,9 +2254,7 @@ int ObDMLStmt::add_table_item(const ObSQLSessionInfo *session_info, TableItem *t
       LOG_USER_ERROR(OB_ERR_NONUNIQ_TABLE, object_name.length(), object_name.ptr());
     }
     if (OB_SUCC(ret)) {
-      if (OB_FAIL(table_items_.push_back(table_item))) {
-      } else if (OB_FAIL(set_table_bit_index(table_item->table_id_))) {
-      }
+      ret = add_bound_table_item(*table_item);
     }
   }
   LOG_DEBUG("finish to add table item", K(*table_item), KPC(table_item->ref_query_),
@@ -2282,12 +2280,18 @@ int ObDMLStmt::add_table_item(const ObSQLSessionInfo *session_info, TableItem *t
       LOG_USER_ERROR(OB_ERR_NONUNIQ_TABLE, object_name.length(), object_name.ptr());
     }
     if (OB_SUCC(ret)) {
-      if (OB_FAIL(table_items_.push_back(table_item))) {
-      } else if (OB_FAIL(set_table_bit_index(table_item->table_id_))) {
-      }
+      ret = add_bound_table_item(*table_item);
     }
   }
   LOG_DEBUG("finish to add table item", K(*table_item), K(common::lbt()));
+  return ret;
+}
+
+int ObDMLStmt::add_bound_table_item(TableItem &table_item)
+{
+  int ret = OB_SUCCESS;
+  OZ(table_items_.push_back(&table_item));
+  OZ(set_table_bit_index(table_item.table_id_));
   return ret;
 }
 

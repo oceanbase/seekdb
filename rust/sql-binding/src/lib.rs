@@ -45,8 +45,11 @@ pub enum BoundStatement<'sql> {
 
 pub struct BoundQuery<'sql> {
     pub projection: Vec<OutputColumn<'sql>>,
-    pub relation: Option<BoundTable<'sql>>,
+    pub relations: Vec<BoundTable<'sql>>,
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RelationId(pub usize);
 
 pub struct BoundTable<'sql> {
     pub id: u64,
@@ -68,6 +71,7 @@ pub struct OutputColumn<'sql> {
 pub enum Expression {
     Null,
     Column {
+        relation: RelationId,
         id: u64,
         ty: ColumnType,
     },
@@ -90,6 +94,8 @@ pub enum BindError<CatalogError> {
     SafeUpdatesRequiresFilter,
     MissingTable { database: Vec<u8>, name: Vec<u8> },
     UnknownColumn(Vec<u8>),
+    AmbiguousColumn(Vec<u8>),
+    DuplicateTable(Vec<u8>),
     NoTablesUsed,
     DuplicateStar,
     UnknownStarTable(Vec<u8>),
@@ -109,9 +115,10 @@ pub fn bind_statement<'sql, C: CatalogSnapshot>(
             let Some(target) = syntax.unfiltered_delete_target() else {
                 return Ok(None);
             };
-            let Some((relation, table)) = bind_table(target, context.query, catalog)? else {
+            let Some(mut relations) = bind_relations([target], context.query, catalog)? else {
                 return Ok(None);
             };
+            let (relation, table) = relations.pop().expect("one delete target");
             if table.has_triggers {
                 return Ok(None);
             }
@@ -138,15 +145,13 @@ pub fn bind_query<'sql, C: CatalogSnapshot>(
     else {
         return Ok(None);
     };
-    let source = match query.sources() {
-        [] => None,
-        [source] => {
-            let Some(table) = source.as_named_table() else {
-                return Ok(None);
-            };
-            Some(table)
-        }
-        _ => return Ok(None),
+    let Some(sources) = query
+        .sources()
+        .iter()
+        .map(Node::as_named_table)
+        .collect::<Option<Vec<_>>>()
+    else {
+        return Ok(None);
     };
     let mut expressions = Vec::with_capacity(query.projections().len());
     for item in query.projections() {
@@ -157,7 +162,7 @@ pub fn bind_query<'sql, C: CatalogSnapshot>(
             }
             expressions.push(ProjectionInput::Literal(literal));
         } else if let Some(path) = node.column_path().filter(|path| {
-            source.is_some()
+            !sources.is_empty()
                 && (1..=3).contains(&path.len())
                 && path.iter().all(|part| ordinary_identifier(part.as_text()))
                 && path.last().is_some_and(|name| {
@@ -174,55 +179,59 @@ pub fn bind_query<'sql, C: CatalogSnapshot>(
             return Ok(None);
         }
     }
-    let resolved_source = if let Some(source) = source {
-        let Some(source) = bind_table(source, context, catalog)? else {
-            return Ok(None);
-        };
-        Some(source)
-    } else {
-        None
+    let Some(scope) = bind_relations(sources, context, catalog)? else {
+        return Ok(None);
     };
     let mut projection = Vec::with_capacity(expressions.len());
     let mut has_bare_star = false;
     for (item, input) in query.projections().zip(expressions) {
         let (expression, column_name) = match input {
             ProjectionInput::Literal(literal) => (literal, None),
-            ProjectionInput::Column(path) => {
-                let (relation, table) = resolved_source.as_ref().expect("column has a source");
-                let (expression, name) =
-                    bind_column(path, relation, table, context.case_sensitive_table_names)?;
-                (expression, Some(name))
-            }
+            ProjectionInput::Column(path) => (
+                bind_column(path, &scope, context)?,
+                path.last().map(Node::as_text),
+            ),
             ProjectionInput::Star(qualifiers) => {
                 if qualifiers.is_empty() && std::mem::replace(&mut has_bare_star, true) {
                     return Err(BindError::DuplicateStar);
                 }
-                let Some((relation, table)) = &resolved_source else {
-                    return Err(if qualifiers.is_empty() {
-                        BindError::NoTablesUsed
-                    } else {
-                        BindError::UnknownStarTable(qualified_name(qualifiers))
-                    });
-                };
-                if !matches_qualifiers(qualifiers, relation, context.case_sensitive_table_names) {
-                    return Err(BindError::UnknownStarTable(qualified_name(qualifiers)));
+                if qualifiers.is_empty() && scope.is_empty() {
+                    return Err(BindError::NoTablesUsed);
                 }
-                projection.extend(
-                    table
-                        .columns
-                        .iter()
-                        .filter(|column| column.star_visible)
-                        .map(|column| OutputColumn {
-                            expression: Expression::Column {
-                                id: column.id,
-                                ty: column.ty,
-                            },
-                            source_name: Cow::Owned(column.name.clone()),
-                            display_name: Cow::Owned(column.name.clone()),
-                            from_star: true,
-                            explicit_alias: false,
-                        }),
-                );
+                let mut matched = false;
+                for (index, (relation, table)) in scope.iter().enumerate() {
+                    if !matches_qualifiers(qualifiers, relation, context) {
+                        continue;
+                    }
+                    matched = true;
+                    projection.extend(
+                        table
+                            .columns
+                            .iter()
+                            .filter(|column| column.star_visible)
+                            .map(|column| OutputColumn {
+                                expression: Expression::Column {
+                                    relation: RelationId(index),
+                                    id: column.id,
+                                    ty: column.ty,
+                                },
+                                source_name: Cow::Owned(column.name.clone()),
+                                display_name: Cow::Owned(column.name.clone()),
+                                from_star: true,
+                                explicit_alias: false,
+                            }),
+                    );
+                }
+                if !matched {
+                    return Err(BindError::UnknownStarTable(qualified_name(
+                        qualifiers,
+                        if context.lowercase_table_names {
+                            qualifiers.len()
+                        } else {
+                            0
+                        },
+                    )));
+                }
                 continue;
             }
         };
@@ -245,64 +254,115 @@ pub fn bind_query<'sql, C: CatalogSnapshot>(
     }
     Ok(Some(BoundQuery {
         projection,
-        relation: resolved_source.map(|(relation, _)| relation),
+        relations: scope.into_iter().map(|(relation, _)| relation).collect(),
     }))
 }
 
-fn bind_table<'sql, C: CatalogSnapshot>(
-    source: NamedTable<'sql>,
+type Scope<'sql> = Vec<(BoundTable<'sql>, Table)>;
+
+struct SourceName<'sql> {
+    database: Vec<u8>,
+    name: Vec<u8>,
+    alias: Option<&'sql [u8]>,
+    database_explicit: bool,
+}
+
+fn bind_relations<'sql, C: CatalogSnapshot>(
+    sources: impl IntoIterator<Item = NamedTable<'sql>>,
     context: QueryContext<'_>,
     catalog: &mut C,
-) -> Result<Option<(BoundTable<'sql>, Table)>, BindError<C::Error>> {
-    if [source.database, Some(source.name), source.alias]
+) -> Result<Option<Scope<'sql>>, BindError<C::Error>> {
+    let Some(sources) = sources
         .into_iter()
-        .flatten()
-        .any(|identifier| !ordinary_identifier(identifier.as_text()))
-    {
+        .map(|source| source_names(source, context))
+        .collect::<Option<Vec<_>>>()
+    else {
         return Ok(None);
+    };
+    let names: Vec<_> = sources
+        .iter()
+        .map(|source| TableName {
+            database: &source.database,
+            name: &source.name,
+        })
+        .collect();
+    let lookups = if names.is_empty() {
+        Vec::new()
+    } else {
+        catalog.read_tables(&names)
+    };
+    assert_eq!(names.len(), lookups.len());
+    let mut scope = Scope::with_capacity(sources.len());
+    for (source, lookup) in sources.into_iter().zip(lookups) {
+        let SourceName {
+            database,
+            name,
+            alias,
+            database_explicit,
+        } = source;
+        if database.is_empty() {
+            return Err(BindError::NoDatabase);
+        }
+        let table = match lookup.map_err(BindError::Catalog)? {
+            RelationLookup::Table(table) => table,
+            RelationLookup::Missing => return Err(BindError::MissingTable { database, name }),
+            RelationLookup::Unsupported => return Ok(None),
+        };
+        if table
+            .columns
+            .iter()
+            .any(|column| !ordinary_identifier(&column.name))
+        {
+            return Ok(None);
+        }
+        let visible_name = alias.unwrap_or(&name);
+        if scope.iter().any(|(other, _)| {
+            table_name_matches(&database, &other.database, context)
+                && table_name_matches(visible_name, other.visible_name(), context)
+        }) {
+            return Err(BindError::DuplicateTable(visible_name.to_vec()));
+        }
+        scope.push((
+            BoundTable {
+                id: table.id,
+                version: table.version,
+                database,
+                name,
+                alias,
+                database_explicit,
+            },
+            table,
+        ));
     }
+    Ok(Some(scope))
+}
+
+fn source_names<'sql>(
+    source: NamedTable<'sql>,
+    context: QueryContext<'_>,
+) -> Option<SourceName<'sql>> {
     let database = source
         .database
         .map_or(context.default_database, Node::as_text);
-    if database.is_empty() {
-        return Err(BindError::NoDatabase);
-    }
-    if !ordinary_identifier(database) {
-        return Ok(None);
-    }
     let name = source.name.as_text();
+    let alias = source.alias.map(Node::as_text);
+    if (!database.is_empty() && !ordinary_identifier(database))
+        || !ordinary_identifier(name)
+        || alias.is_some_and(|name| !ordinary_identifier(name))
+    {
+        return None;
+    }
     let (database, name) = if context.lowercase_table_names {
         (database.to_ascii_lowercase(), name.to_ascii_lowercase())
     } else {
         (database.to_vec(), name.to_vec())
     };
-    let table = match catalog
-        .read_table(TableName {
-            database: &database,
-            name: &name,
-        })
-        .map_err(BindError::Catalog)?
-    {
-        RelationLookup::Table(table) => table,
-        RelationLookup::Missing => return Err(BindError::MissingTable { database, name }),
-        RelationLookup::Unsupported => return Ok(None),
-    };
-    if table
-        .columns
-        .iter()
-        .any(|column| !ordinary_identifier(&column.name))
-    {
-        return Ok(None);
-    }
-    let relation = BoundTable {
-        id: table.id,
-        version: table.version,
+    Some(SourceName {
         database,
         name,
-        alias: source.alias.map(Node::as_text),
+        alias,
         database_explicit: source.database.is_some(),
-    };
-    Ok(Some((relation, table)))
+    })
 }
 
 enum ProjectionInput<'a> {
@@ -319,49 +379,86 @@ fn ordinary_identifier(name: &[u8]) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || *byte == b'_')
 }
 
-fn bind_column<'sql, E>(
-    path: &'sql [Node],
-    relation: &BoundTable<'_>,
-    table: &Table,
-    case_sensitive: bool,
-) -> Result<(Expression, &'sql [u8]), BindError<E>> {
+fn bind_column<E>(
+    path: &[Node],
+    scope: &Scope<'_>,
+    context: QueryContext<'_>,
+) -> Result<Expression, BindError<E>> {
     let [qualifier @ .., name] = path else {
         unreachable!("nonempty column path")
     };
-    if matches_qualifiers(qualifier, relation, case_sensitive) {
-        if let Some(column) = table
-            .columns
-            .iter()
-            .find(|column| column.name.eq_ignore_ascii_case(name.as_text()))
-        {
-            return Ok((
-                Expression::Column {
+    let mut matches = scope
+        .iter()
+        .enumerate()
+        .filter_map(|(index, (relation, table))| {
+            if !matches_qualifiers(qualifier, relation, context) {
+                return None;
+            }
+            table
+                .columns
+                .iter()
+                .find(|column| column.name.eq_ignore_ascii_case(name.as_text()))
+                .map(|column| Expression::Column {
+                    relation: RelationId(index),
                     id: column.id,
                     ty: column.ty,
-                },
-                name.as_text(),
-            ));
+                })
+        });
+    let diagnostic = || {
+        qualified_name(
+            path,
+            if context.lowercase_table_names {
+                qualifier.len()
+            } else {
+                0
+            },
+        )
+    };
+    let column = matches
+        .next()
+        .ok_or_else(|| BindError::UnknownColumn(diagnostic()))?;
+    if matches.next().is_some() {
+        return Err(BindError::AmbiguousColumn(diagnostic()));
+    }
+    Ok(column)
+}
+
+fn qualified_name(path: &[Node], lowercase: usize) -> Vec<u8> {
+    let mut name = Vec::new();
+    for (index, part) in path.iter().enumerate() {
+        if index != 0 {
+            name.push(b'.');
+        }
+        let start = name.len();
+        name.extend_from_slice(part.as_text());
+        if index < lowercase {
+            name[start..].make_ascii_lowercase();
         }
     }
-    Err(BindError::UnknownColumn(qualified_name(path)))
+    name
 }
 
-fn qualified_name(path: &[Node]) -> Vec<u8> {
-    path.iter()
-        .map(Node::as_text)
-        .collect::<Vec<_>>()
-        .join(&b'.')
+impl BoundTable<'_> {
+    fn visible_name(&self) -> &[u8] {
+        self.alias.unwrap_or(&self.name)
+    }
 }
 
-fn matches_qualifiers(qualifier: &[Node], relation: &BoundTable<'_>, case_sensitive: bool) -> bool {
-    let matches = |a: &[u8], b: &[u8]| {
-        if case_sensitive {
-            a == b
-        } else {
-            a.eq_ignore_ascii_case(b)
-        }
-    };
-    let visible_table = relation.alias.unwrap_or(&relation.name);
+fn table_name_matches(a: &[u8], b: &[u8], context: QueryContext<'_>) -> bool {
+    if context.case_sensitive_table_names {
+        a == b
+    } else {
+        a.eq_ignore_ascii_case(b)
+    }
+}
+
+fn matches_qualifiers(
+    qualifier: &[Node],
+    relation: &BoundTable<'_>,
+    context: QueryContext<'_>,
+) -> bool {
+    let matches = |a: &[u8], b: &[u8]| table_name_matches(a, b, context);
+    let visible_table = relation.visible_name();
     match qualifier {
         [] => true,
         [table] => matches(table.as_text(), visible_table),

@@ -74,16 +74,17 @@ int ObDeleteResolver::resolve(const peg::Node &query)
     OZ(resolve_outline_data_hints());
     if (OB_SUCC(ret) && binding::is_candidate(query, params_)) {
       bool safe_updates = false;
-      binding::CatalogReader catalog(params_);
+      ObSEArray<const ObTableSchema *, 1> schemas;
+      binding::CatalogReader catalog(params_, schemas);
       binding::StatementBinding result;
       OZ(session_info_->get_sql_safe_updates(safe_updates));
       OZ(binding::bind(query, params_, safe_updates, catalog, result));
       if (OB_SUCC(ret) && result.status == binding::BindStatus::Bound) {
         bound_in_rust = true;
-        const auto *schema = catalog.table();
-        CK(OB_NOT_NULL(schema));
+        const auto *schema = catalog.table(0);
+        CK(OB_NOT_NULL(schema), result.relations.size() == 1);
         TableItem *target = nullptr;
-        OZ(binding::lower_table(result.relation, *schema, generate_table_id(),
+        OZ(binding::lower_table(result.relations[0], *schema, generate_table_id(),
                                 *delete_stmt, params_, target));
         OZ(delete_tables_.push_back(target));
       } else if (OB_SUCC(ret) && result.status != binding::BindStatus::Unsupported) {

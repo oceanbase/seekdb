@@ -847,16 +847,38 @@ std::optional<binding::CatalogScalar> catalog_scalar(ObObjType type)
 
 } // namespace
 
-binding::TableFacts binding::CatalogReader::read_table(
-    rust::Slice<const uint8_t> database, rust::Slice<const uint8_t> name)
+const ObTableSchema *binding::CatalogReader::table(size_t index) const
+{
+  return index < static_cast<size_t>(tables_.count()) ? tables_.at(index) : nullptr;
+}
+
+rust::Vec<binding::TableFacts> binding::CatalogReader::read_tables(
+    rust::Slice<const TableRequest> names)
+{
+  rust::Vec<TableFacts> result;
+  result.reserve(names.size());
+  tables_.reuse();
+  bool continue_lookup = true;
+  for (const auto &name : names) {
+    TableFacts facts{};
+    facts.status = LookupStatus::Unsupported;
+    if (continue_lookup && !name.database.empty()) {
+      facts = read_table(name);
+    }
+    continue_lookup = facts.status == LookupStatus::Table;
+    result.push_back(std::move(facts));
+  }
+  return result;
+}
+
+binding::TableFacts binding::CatalogReader::read_table(const TableRequest &request)
 {
   TableFacts facts{};
   facts.status = LookupStatus::Unsupported;
-  table_ = nullptr;
   auto &checker = *params_.schema_checker_;
   uint64_t database_id = OB_INVALID_ID;
-  const ObString db = syntax_text(database);
-  const ObString table_name = syntax_text(name);
+  const ObString db = syntax_text(request.database);
+  const ObString table_name = syntax_text(request.name);
   int ret = checker.get_database_id(db, database_id);
   if (OB_ERR_BAD_DATABASE == ret) {
     facts.status = LookupStatus::Missing;
@@ -910,11 +932,15 @@ binding::TableFacts binding::CatalogReader::read_table(
       facts.error = ret;
       return facts;
     }
-    facts.status = LookupStatus::Table;
-    facts.id = schema->get_table_id();
-    facts.version = schema->get_schema_version();
-    facts.has_triggers = !schema->get_trigger_list().empty();
-    table_ = schema;
+    if (OB_FAIL(tables_.push_back(schema))) {
+      facts.status = LookupStatus::Error;
+      facts.error = ret;
+    } else {
+      facts.status = LookupStatus::Table;
+      facts.id = schema->get_table_id();
+      facts.version = schema->get_schema_version();
+      facts.has_triggers = !schema->get_trigger_list().empty();
+    }
   }
   return facts;
 }
@@ -967,8 +993,8 @@ int binding::report_error(const StatementBinding &result)
       return OB_ERR_SAFE_UPDATE_MODE_NEED_WHERE_OR_LIMIT;
     case Status::MissingTable: {
       ObCStringHelper helper;
-      LOG_USER_ERROR(OB_TABLE_NOT_EXIST, helper.convert(syntax_text(result.relation.database)),
-          helper.convert(syntax_text(result.relation.name)));
+      LOG_USER_ERROR(OB_TABLE_NOT_EXIST, helper.convert(syntax_text(result.diagnostic_database)),
+          helper.convert(syntax_text(result.diagnostic_name)));
       return OB_TABLE_NOT_EXIST;
     }
     case Status::UnknownColumn: {
@@ -976,6 +1002,17 @@ int binding::report_error(const StatementBinding &result)
       const ObString scope = ObString::make_string("field list");
       LOG_USER_ERROR(OB_ERR_BAD_FIELD_ERROR, name.length(), name.ptr(), scope.length(), scope.ptr());
       return OB_ERR_BAD_FIELD_ERROR;
+    }
+    case Status::AmbiguousColumn: {
+      const ObString name = syntax_text(result.diagnostic_name);
+      const ObString scope = ObString::make_string("field list");
+      LOG_USER_ERROR(OB_NON_UNIQ_ERROR, name.length(), name.ptr(), scope.length(), scope.ptr());
+      return OB_NON_UNIQ_ERROR;
+    }
+    case Status::DuplicateTable: {
+      const ObString name = syntax_text(result.diagnostic_name);
+      LOG_USER_ERROR(OB_ERR_NONUNIQ_TABLE, name.length(), name.ptr());
+      return OB_ERR_NONUNIQ_TABLE;
     }
     case Status::NoTablesUsed:
       return OB_ERR_NO_TABLES_USED;
@@ -1019,7 +1056,7 @@ int binding::lower_table(const TableBinding &relation, const ObTableSchema &sche
   OZ(stmt.add_global_dependency_table(dependency));
   OZ(stmt.add_ref_obj_version(OB_INVALID_ID, schema.get_database_id(), ObObjectType::VIEW,
       dependency, allocator));
-  OZ(stmt.add_table_item(params.session_info_, item, params.have_same_table_name_));
+  OZ(stmt.add_bound_table_item(*item));
   OZ(stmt.add_from_item(item->table_id_, false));
   return ret;
 }
@@ -1133,7 +1170,8 @@ int ObSelectResolver::resolve_normal_query(const peg::Node &parse_tree)
   const bool insert_source = upper_insert_resolver_ != nullptr;
   if (OB_SUCC(ret) && (has_top_limit_ || insert_source)
       && binding::is_candidate(parse_tree, params_, insert_source)) {
-    binding::CatalogReader catalog(params_);
+    ObSEArray<const ObTableSchema *, 4> schemas;
+    binding::CatalogReader catalog(params_, schemas);
     binding::StatementBinding result;
     if (OB_FAIL(binding::bind(parse_tree, params_, false, catalog, result))) {
       return ret;
@@ -1142,11 +1180,15 @@ int ObSelectResolver::resolve_normal_query(const peg::Node &parse_tree)
       select_stmt->assign_set_op(ObSelectStmt::NONE);
       select_stmt->assign_all();
       OZ(resolve_hints({}));
-      const ObTableSchema *schema = catalog.table();
-      TableItem *table = nullptr;
-      if (schema != nullptr) {
+      ObSEArray<TableItem *, 4> tables;
+      for (size_t index = 0; OB_SUCC(ret) && index < result.relations.size(); ++index) {
+        const ObTableSchema *schema = catalog.table(index);
+        TableItem *table = nullptr;
         const uint64_t occurrence_id = generate_table_id();
-        OZ(binding::lower_table(result.relation, *schema, occurrence_id, *select_stmt, params_, table));
+        CK(OB_NOT_NULL(schema));
+        OZ(binding::lower_table(result.relations[index], *schema, occurrence_id,
+                               *select_stmt, params_, table));
+        OZ(tables.push_back(table));
         if (insert_source) {
           // Duplicate-key assignments can reference source columns outside the projection.
           OZ(column_namespace_checker_.add_reference_table(table));
@@ -1157,8 +1199,10 @@ int ObSelectResolver::resolve_normal_query(const peg::Node &parse_tree)
         if (OB_FAIL(ret)) { break; }
         SelectItem item;
         if (column.kind == binding::ExpressionKind::Column) {
-          CK(OB_NOT_NULL(schema), OB_NOT_NULL(table));
-          OZ(lower_bound_column(column.integer, *schema, *table, *select_stmt, params_, item.expr_));
+          const ObTableSchema *schema = catalog.table(column.relation);
+          CK(OB_NOT_NULL(schema), column.relation < static_cast<size_t>(tables.count()));
+          OZ(lower_bound_column(column.integer, *schema, *tables.at(column.relation),
+                                *select_stmt, params_, item.expr_));
         } else {
           OZ(lower_bound_constant(column, params_, item));
         }

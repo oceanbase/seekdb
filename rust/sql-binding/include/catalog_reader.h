@@ -17,6 +17,11 @@
 #include <cstdint>
 #include "rust/cxx.h"
 
+namespace oceanbase::common {
+template <typename T>
+class ObIArray;
+}
+
 namespace oceanbase::share::schema {
 class ObTableSchema;
 }
@@ -27,16 +32,20 @@ struct ObResolverParams;
 namespace binding {
 
 struct TableFacts;
+struct TableRequest;
 
 class CatalogReader {
 public:
-  explicit CatalogReader(ObResolverParams &params) : params_(params) {}
-  TableFacts read_table(rust::Slice<const uint8_t> database, rust::Slice<const uint8_t> name);
-  const share::schema::ObTableSchema *table() const { return table_; }
+  CatalogReader(ObResolverParams &params,
+                common::ObIArray<const share::schema::ObTableSchema *> &tables)
+      : params_(params), tables_(tables) {}
+  rust::Vec<TableFacts> read_tables(rust::Slice<const TableRequest> names);
+  const share::schema::ObTableSchema *table(size_t index) const;
 
 private:
+  TableFacts read_table(const TableRequest &request);
   ObResolverParams &params_;
-  const share::schema::ObTableSchema *table_ = nullptr;
+  common::ObIArray<const share::schema::ObTableSchema *> &tables_;
 };
 
 } // namespace binding

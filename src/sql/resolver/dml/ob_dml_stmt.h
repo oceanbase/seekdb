@@ -838,6 +838,7 @@ public:
 
   int add_table_item(const ObSQLSessionInfo *session_info, TableItem *table_item);
   int add_table_item(const ObSQLSessionInfo *session_info, TableItem *table_item, bool &have_same_table_name);
+  int add_bound_table_item(TableItem &table_item);
 
   int generate_view_name(ObIAllocator &allocator, ObString &view_name, bool is_temp = false);
   int generate_anonymous_view_name(ObIAllocator &allocator, ObString &view_name);

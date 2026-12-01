@@ -37,6 +37,8 @@ mod ffi {
         SafeUpdatesRequiresFilter,
         MissingTable,
         UnknownColumn,
+        AmbiguousColumn,
+        DuplicateTable,
         NoTablesUsed,
         DuplicateStar,
         UnknownStarTable,
@@ -107,6 +109,11 @@ mod ffi {
         columns: Vec<CatalogColumn>,
     }
 
+    struct TableRequest<'a> {
+        database: &'a [u8],
+        name: &'a [u8],
+    }
+
     #[derive(Default)]
     struct TableBinding {
         id: u64,
@@ -120,13 +127,15 @@ mod ffi {
     struct StatementBinding {
         status: BindStatus,
         catalog_error: i32,
+        diagnostic_database: Vec<u8>,
         diagnostic_name: Vec<u8>,
-        relation: TableBinding,
+        relations: Vec<TableBinding>,
         projection: Vec<Projection>,
     }
 
     struct Projection {
         kind: ExpressionKind,
+        relation: usize,
         integer: u64,
         length: i16,
         precision: i16,
@@ -151,7 +160,10 @@ mod ffi {
 
         include!("rust/sql-binding/include/catalog_reader.h");
         type CatalogReader;
-        fn read_table(self: Pin<&mut CatalogReader>, database: &[u8], name: &[u8]) -> TableFacts;
+        fn read_tables(
+            self: Pin<&mut CatalogReader>,
+            names: &[TableRequest<'_>],
+        ) -> Vec<TableFacts>;
     }
 
     extern "Rust" {
@@ -177,71 +189,86 @@ struct Catalog<'a>(core::pin::Pin<&'a mut ffi::CatalogReader>);
 impl CatalogSnapshot for Catalog<'_> {
     type Error = i32;
 
-    fn read_table(&mut self, name: TableName<'_>) -> Result<RelationLookup, Self::Error> {
-        let facts = self.0.as_mut().read_table(name.database, name.name);
-        Ok(match facts.status {
-            ffi::LookupStatus::Table => RelationLookup::Table(Table {
-                id: facts.id,
-                version: facts.version,
-                has_triggers: facts.has_triggers,
-                columns: facts
-                    .columns
-                    .into_iter()
-                    .map(|column| Column {
-                        id: column.id,
-                        name: column.name,
-                        star_visible: column.star_visible,
-                        ty: ColumnType {
-                            scalar: match column.scalar {
-                                ffi::CatalogScalar::Signed8 => ScalarType::Signed8,
-                                ffi::CatalogScalar::Signed16 => ScalarType::Signed16,
-                                ffi::CatalogScalar::Signed24 => ScalarType::Signed24,
-                                ffi::CatalogScalar::Signed32 => ScalarType::Signed32,
-                                ffi::CatalogScalar::Signed64 => ScalarType::Signed64,
-                                ffi::CatalogScalar::Unsigned8 => ScalarType::Unsigned8,
-                                ffi::CatalogScalar::Unsigned16 => ScalarType::Unsigned16,
-                                ffi::CatalogScalar::Unsigned24 => ScalarType::Unsigned24,
-                                ffi::CatalogScalar::Unsigned32 => ScalarType::Unsigned32,
-                                ffi::CatalogScalar::Unsigned64 => ScalarType::Unsigned64,
-                                ffi::CatalogScalar::Float32 => ScalarType::Float32,
-                                ffi::CatalogScalar::Float64 => ScalarType::Float64,
-                                ffi::CatalogScalar::UnsignedFloat32 => ScalarType::UnsignedFloat32,
-                                ffi::CatalogScalar::UnsignedFloat64 => ScalarType::UnsignedFloat64,
-                                ffi::CatalogScalar::Decimal => ScalarType::Decimal,
-                                ffi::CatalogScalar::UnsignedDecimal => ScalarType::UnsignedDecimal,
-                                ffi::CatalogScalar::CompactDecimal => ScalarType::CompactDecimal,
-                                ffi::CatalogScalar::DateTime => ScalarType::DateTime,
-                                ffi::CatalogScalar::Timestamp => ScalarType::Timestamp,
-                                ffi::CatalogScalar::Date => ScalarType::Date,
-                                ffi::CatalogScalar::Time => ScalarType::Time,
-                                ffi::CatalogScalar::Year => ScalarType::Year,
-                                ffi::CatalogScalar::MysqlDate => ScalarType::MysqlDate,
-                                ffi::CatalogScalar::MysqlDateTime => ScalarType::MysqlDateTime,
-                                ffi::CatalogScalar::Character => ScalarType::Character,
-                                ffi::CatalogScalar::Varchar => ScalarType::Varchar,
-                                ffi::CatalogScalar::TinyText => ScalarType::TinyText,
-                                ffi::CatalogScalar::Text => ScalarType::Text,
-                                ffi::CatalogScalar::MediumText => ScalarType::MediumText,
-                                ffi::CatalogScalar::LongText => ScalarType::LongText,
-                                ffi::CatalogScalar::Bit => ScalarType::Bit,
-                                ffi::CatalogScalar::Json => ScalarType::Json,
-                                _ => unreachable!("catalog reader emits a supported scalar type"),
-                            },
-                            nullable: column.nullable,
-                            precision: column.precision,
-                            scale: column.scale,
-                            length: column.length,
-                            length_in_characters: column.length_in_characters,
-                            collation: column.collation,
-                        },
-                    })
-                    .collect(),
-            }),
-            ffi::LookupStatus::Missing => RelationLookup::Missing,
-            ffi::LookupStatus::Unsupported => RelationLookup::Unsupported,
-            _ => return Err(facts.error),
-        })
+    fn read_tables(&mut self, names: &[TableName<'_>]) -> Vec<Result<RelationLookup, Self::Error>> {
+        let requests: Vec<_> = names
+            .iter()
+            .map(|name| ffi::TableRequest {
+                database: name.database,
+                name: name.name,
+            })
+            .collect();
+        self.0
+            .as_mut()
+            .read_tables(&requests)
+            .into_iter()
+            .map(table_lookup)
+            .collect()
     }
+}
+
+fn table_lookup(facts: ffi::TableFacts) -> Result<RelationLookup, i32> {
+    Ok(match facts.status {
+        ffi::LookupStatus::Table => RelationLookup::Table(Table {
+            id: facts.id,
+            version: facts.version,
+            has_triggers: facts.has_triggers,
+            columns: facts
+                .columns
+                .into_iter()
+                .map(|column| Column {
+                    id: column.id,
+                    name: column.name,
+                    star_visible: column.star_visible,
+                    ty: ColumnType {
+                        scalar: match column.scalar {
+                            ffi::CatalogScalar::Signed8 => ScalarType::Signed8,
+                            ffi::CatalogScalar::Signed16 => ScalarType::Signed16,
+                            ffi::CatalogScalar::Signed24 => ScalarType::Signed24,
+                            ffi::CatalogScalar::Signed32 => ScalarType::Signed32,
+                            ffi::CatalogScalar::Signed64 => ScalarType::Signed64,
+                            ffi::CatalogScalar::Unsigned8 => ScalarType::Unsigned8,
+                            ffi::CatalogScalar::Unsigned16 => ScalarType::Unsigned16,
+                            ffi::CatalogScalar::Unsigned24 => ScalarType::Unsigned24,
+                            ffi::CatalogScalar::Unsigned32 => ScalarType::Unsigned32,
+                            ffi::CatalogScalar::Unsigned64 => ScalarType::Unsigned64,
+                            ffi::CatalogScalar::Float32 => ScalarType::Float32,
+                            ffi::CatalogScalar::Float64 => ScalarType::Float64,
+                            ffi::CatalogScalar::UnsignedFloat32 => ScalarType::UnsignedFloat32,
+                            ffi::CatalogScalar::UnsignedFloat64 => ScalarType::UnsignedFloat64,
+                            ffi::CatalogScalar::Decimal => ScalarType::Decimal,
+                            ffi::CatalogScalar::UnsignedDecimal => ScalarType::UnsignedDecimal,
+                            ffi::CatalogScalar::CompactDecimal => ScalarType::CompactDecimal,
+                            ffi::CatalogScalar::DateTime => ScalarType::DateTime,
+                            ffi::CatalogScalar::Timestamp => ScalarType::Timestamp,
+                            ffi::CatalogScalar::Date => ScalarType::Date,
+                            ffi::CatalogScalar::Time => ScalarType::Time,
+                            ffi::CatalogScalar::Year => ScalarType::Year,
+                            ffi::CatalogScalar::MysqlDate => ScalarType::MysqlDate,
+                            ffi::CatalogScalar::MysqlDateTime => ScalarType::MysqlDateTime,
+                            ffi::CatalogScalar::Character => ScalarType::Character,
+                            ffi::CatalogScalar::Varchar => ScalarType::Varchar,
+                            ffi::CatalogScalar::TinyText => ScalarType::TinyText,
+                            ffi::CatalogScalar::Text => ScalarType::Text,
+                            ffi::CatalogScalar::MediumText => ScalarType::MediumText,
+                            ffi::CatalogScalar::LongText => ScalarType::LongText,
+                            ffi::CatalogScalar::Bit => ScalarType::Bit,
+                            ffi::CatalogScalar::Json => ScalarType::Json,
+                            _ => unreachable!("catalog reader emits a supported scalar type"),
+                        },
+                        nullable: column.nullable,
+                        precision: column.precision,
+                        scale: column.scale,
+                        length: column.length,
+                        length_in_characters: column.length_in_characters,
+                        collation: column.collation,
+                    },
+                })
+                .collect(),
+        }),
+        ffi::LookupStatus::Missing => RelationLookup::Missing,
+        ffi::LookupStatus::Unsupported => RelationLookup::Unsupported,
+        _ => return Err(facts.error),
+    })
 }
 
 fn bind_statement(
@@ -265,8 +292,9 @@ fn bind_statement(
     let mut result = ffi::StatementBinding {
         status: BindStatus::Unsupported,
         catalog_error: 0,
+        diagnostic_database: Vec::new(),
         diagnostic_name: Vec::new(),
-        relation: ffi::TableBinding::default(),
+        relations: Vec::new(),
         projection: Vec::new(),
     };
     let statement = match bind_native_statement(syntax, original_sql, context, &mut Catalog(reader))
@@ -279,13 +307,21 @@ fn bind_statement(
                 BindError::NoDatabase => BindStatus::NoDatabase,
                 BindError::SafeUpdatesRequiresFilter => BindStatus::SafeUpdatesRequiresFilter,
                 BindError::MissingTable { database, name } => {
-                    result.relation.database = database;
-                    result.relation.name = name;
+                    result.diagnostic_database = database;
+                    result.diagnostic_name = name;
                     BindStatus::MissingTable
                 }
                 BindError::UnknownColumn(name) => {
                     result.diagnostic_name = name;
                     BindStatus::UnknownColumn
+                }
+                BindError::AmbiguousColumn(name) => {
+                    result.diagnostic_name = name;
+                    BindStatus::AmbiguousColumn
+                }
+                BindError::DuplicateTable(name) => {
+                    result.diagnostic_name = name;
+                    BindStatus::DuplicateTable
                 }
                 BindError::NoTablesUsed => BindStatus::NoTablesUsed,
                 BindError::DuplicateStar => BindStatus::DuplicateStar,
@@ -301,32 +337,36 @@ fn bind_statement(
             return result;
         }
     };
-    let (relation, projection) = match statement {
-        BoundStatement::Query(query) => (query.relation, query.projection),
-        BoundStatement::DeleteAll(relation) => (Some(relation), Vec::new()),
+    let (relations, projection) = match statement {
+        BoundStatement::Query(query) => (query.relations, query.projection),
+        BoundStatement::DeleteAll(relation) => (vec![relation], Vec::new()),
     };
-    if let Some(relation) = relation {
-        result.relation = ffi::TableBinding {
+    result.relations = relations
+        .into_iter()
+        .map(|relation| ffi::TableBinding {
             id: relation.id,
             version: relation.version,
             database: relation.database,
             name: relation.name,
             alias: relation.alias.unwrap_or_default().to_vec(),
             database_explicit: relation.database_explicit,
-        };
-    }
+        })
+        .collect();
     result.projection = projection
         .into_iter()
         .map(|column| {
-            let (kind, integer, length, precision) = match column.expression {
-                Expression::Null => (ExpressionKind::Null, 0, 0, 0),
-                Expression::Column { id, ty } => (ExpressionKind::Column, id, 0, ty.precision),
+            let (kind, relation, integer, length, precision) = match column.expression {
+                Expression::Null => (ExpressionKind::Null, 0, 0, 0, 0),
+                Expression::Column { relation, id, ty } => {
+                    (ExpressionKind::Column, relation.0, id, 0, ty.precision)
+                }
                 Expression::SignedInteger {
                     value,
                     length,
                     precision,
                 } => (
                     ExpressionKind::SignedInteger,
+                    0,
                     value as u64,
                     length,
                     precision,
@@ -335,10 +375,11 @@ fn bind_statement(
                     value,
                     length,
                     precision,
-                } => (ExpressionKind::UnsignedInteger, value, length, precision),
+                } => (ExpressionKind::UnsignedInteger, 0, value, length, precision),
             };
             ffi::Projection {
                 kind,
+                relation,
                 integer,
                 length,
                 precision,
