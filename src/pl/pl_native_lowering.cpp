@@ -37,7 +37,13 @@ using runtime::StatementOp;
 
 bool supported_value(const ObObjMeta &type)
 {
-  return type.is_integer_type() || type.is_varbinary() || is_native_text(type) || is_native_decimal(type);
+  return type.is_integer_type() || type.is_varbinary() || is_native_text(type)
+      || is_native_decimal(type) || ob_is_real_type(type.get_type());
+}
+
+bool has_fixed_scale(ObScale scale)
+{
+  return scale >= 0 && scale < OB_NOT_FIXED_SCALE;
 }
 
 bool bounded_decimal_accuracy(ObPrecision precision, ObScale scale)
@@ -423,8 +429,9 @@ private:
       const auto &target = expr->get_result_type();
       const bool string = target.get_obj_meta().is_varbinary() || is_native_text(target.get_obj_meta());
       const bool decimal = bounded_decimal_type(target);
+      const bool floating = ob_is_real_type(target.get_type()) && !has_fixed_scale(target.get_scale());
       if (expr->get_param_count() <= input
-          || (string ? !column_conversion : !decimal && (width == 0 || (!column_conversion && width != 64)))) {
+          || (string || floating ? !column_conversion : !decimal && (width == 0 || (!column_conversion && width != 64)))) {
         return false;
       }
       const ObRawExpr *child = expr->get_param_expr(input);
@@ -456,6 +463,15 @@ private:
         return (source.is_null()
             || (bounded_decimal_type(source) && source.get_scale() <= target.get_scale()
                 && source.get_precision() - source.get_scale() <= target.get_precision() - target.get_scale()))
+            && expression(child, root, depth + 1);
+      }
+      if (floating) {
+        if (child == nullptr) {
+          return false;
+        }
+        const auto &source = child->get_result_type();
+        return (source.is_null() || (source.get_type() == target.get_type()
+            && !has_fixed_scale(source.get_scale()) && source.get_precision() == target.get_precision()))
             && expression(child, root, depth + 1);
       }
       size_t operand = 0;
@@ -492,6 +508,7 @@ private:
         return false;
       }
       const ObObjMeta *comparison_type = nullptr;
+      ObScale comparison_scale = -1;
       const int64_t operands = null_test ? 1 : expr->get_param_count();
       for (int64_t index = 0; index < operands; ++index) {
         const ObRawExpr *operand = expr->get_param_expr(index);
@@ -500,13 +517,20 @@ private:
         }
         const auto &type = operand->get_result_type().get_obj_meta();
         if (comparison && !type.is_null()) {
+          const ObScale scale = operand->get_result_type().get_scale();
+          const bool float_comparison = comparison_type != nullptr
+              && ((ob_is_float_type(type.get_type()) && ob_is_float_type(comparison_type->get_type()))
+                  || (ob_is_double_type(type.get_type()) && ob_is_double_type(comparison_type->get_type())
+                      && !(has_fixed_scale(scale) && has_fixed_scale(comparison_scale))));
           if (comparison_type != nullptr
               && !(type.is_integer_type() && comparison_type->is_integer_type())
               && !(is_native_decimal(type) && is_native_decimal(*comparison_type))
+              && !float_comparison
               && !same_string_type(type, *comparison_type)) {
             return false;
           }
           comparison_type = &type;
+          comparison_scale = scale;
         }
         size_t child = 0;
         if ((!type.is_signed_integer() && !type.is_null() && !((comparison || null_test) && supported_value(type))

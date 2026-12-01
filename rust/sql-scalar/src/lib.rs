@@ -27,6 +27,8 @@ pub enum Value {
     Null,
     Signed(i64),
     Unsigned(u64),
+    Float32(f32),
+    Float64(f64),
     Decimal(Arc<Decimal>),
     Binary(Arc<[u8]>),
     Text(Arc<[u8]>, TextCollation),
@@ -38,6 +40,8 @@ impl Value {
             Self::Null => ValueRef::Null,
             Self::Signed(value) => ValueRef::Signed(*value),
             Self::Unsigned(value) => ValueRef::Unsigned(*value),
+            Self::Float32(value) => ValueRef::Float32(*value),
+            Self::Float64(value) => ValueRef::Float64(*value),
             Self::Decimal(value) => ValueRef::Decimal(value),
             Self::Binary(value) => ValueRef::Binary(value),
             Self::Text(value, collation) => ValueRef::Text(value, *collation),
@@ -58,6 +62,8 @@ pub enum ValueRef<'a> {
     Null,
     Signed(i64),
     Unsigned(u64),
+    Float32(f32),
+    Float64(f64),
     Decimal(&'a Decimal),
     Binary(&'a [u8]),
     Text(&'a [u8], TextCollation),
@@ -75,6 +81,8 @@ impl ValueRef<'_> {
             Self::Null => Value::Null,
             Self::Signed(value) => Value::Signed(value),
             Self::Unsigned(value) => Value::Unsigned(value),
+            Self::Float32(value) => Value::Float32(value),
+            Self::Float64(value) => Value::Float64(value),
             Self::Decimal(value) => Value::Decimal(Arc::new(value.clone())),
             Self::Binary(value) => Value::Binary(Arc::from(value)),
             Self::Text(value, collation) => Value::Text(Arc::from(value), collation),
@@ -86,6 +94,8 @@ impl ValueRef<'_> {
             Self::Null => Ok(Truth::Unknown),
             Self::Signed(value) => Ok(Truth::from(value != 0)),
             Self::Unsigned(value) => Ok(Truth::from(value != 0)),
+            Self::Float32(value) => Ok(Truth::from(value != 0.0)),
+            Self::Float64(value) => Ok(Truth::from(value != 0.0)),
             Self::Decimal(value) => Ok(Truth::from(!value.is_zero())),
             Self::Binary(_) | Self::Text(..) => Err(Error::TypeMismatch),
         }
@@ -101,6 +111,10 @@ impl ValueRef<'_> {
             (Self::Unsigned(left), ValueRef::Signed(right)) => {
                 compare_signed_unsigned(right, left).reverse()
             }
+            (Self::Float32(left), ValueRef::Float32(right)) => {
+                compare_float(f64::from(left), f64::from(right))
+            }
+            (Self::Float64(left), ValueRef::Float64(right)) => compare_float(left, right),
             (Self::Decimal(left), ValueRef::Decimal(right)) => left.compare(right),
             (Self::Binary(left), ValueRef::Binary(right)) => left.cmp(right),
             (Self::Text(left, collation), ValueRef::Text(right, right_collation))
@@ -343,6 +357,11 @@ fn compare_signed_unsigned(left: i64, right: u64) -> Ordering {
         Ok(left) => left.cmp(&right),
         Err(_) => Ordering::Less,
     }
+}
+
+fn compare_float(left: f64, right: f64) -> Ordering {
+    left.partial_cmp(&right)
+        .unwrap_or_else(|| left.is_nan().cmp(&right.is_nan()))
 }
 
 pub type NodeId = usize;

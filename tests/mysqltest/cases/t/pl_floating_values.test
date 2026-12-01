@@ -1,0 +1,34 @@
+--disable_query_log
+CREATE TABLE fp_rows (seq BIGINT PRIMARY KEY, single_value FLOAT, double_value DOUBLE);
+DELIMITER //;
+CREATE PROCEDURE fp_copy(IN seq_in BIGINT, IN a FLOAT, IN b DOUBLE, IN comparison DOUBLE,
+    OUT s FLOAT, OUT d DOUBLE, OUT order_flag BIGINT)
+BEGIN
+  DECLARE single_local FLOAT;
+  DECLARE double_local DOUBLE;
+  SET single_local = a;
+  SET double_local = b;
+  IF single_local IS NULL OR double_local IS NULL THEN
+    SET order_flag = NULL;
+  ELSEIF double_local < comparison THEN
+    SET order_flag = -1;
+  ELSEIF double_local > comparison THEN
+    SET order_flag = 1;
+  ELSE
+    SET order_flag = 0;
+  END IF;
+  INSERT INTO fp_rows VALUES (seq_in, single_local, double_local);
+  SELECT single_value, double_value INTO s, d FROM fp_rows WHERE seq = seq_in;
+END//
+DELIMITER ;//
+--enable_query_log
+CALL fp_copy(1, 0.3333333333333, -1.234567890123, -1.0, @s, @d, @order_flag);
+SELECT @s, @d, @order_flag, single_value, double_value FROM fp_rows WHERE seq=1;
+CALL fp_copy(2, NULL, -0.125, -0.125, @s, @d, @order_flag);
+SELECT @s, @d, @order_flag, single_value, double_value FROM fp_rows WHERE seq=2;
+CALL fp_copy(3, 0.125, 1.25, 1.0, @s, @d, @order_flag);
+SELECT @s, @d, @order_flag, single_value, double_value FROM fp_rows WHERE seq=3;
+--disable_query_log
+DROP PROCEDURE fp_copy;
+DROP TABLE fp_rows;
+--enable_query_log

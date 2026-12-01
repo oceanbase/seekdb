@@ -60,6 +60,12 @@ bool read_native_scalar(const ObObj &object, runtime::Scalar &value)
   } else if (object.is_unsigned_integer()) {
     value.kind = runtime::ScalarKind::Unsigned;
     value.unsigned_value = object.get_uint64();
+  } else if (ob_is_float_type(object.get_type())) {
+    value.kind = runtime::ScalarKind::Float32;
+    value.float_value = object.get_float();
+  } else if (ob_is_double_type(object.get_type())) {
+    value.kind = runtime::ScalarKind::Float64;
+    value.float_value = object.get_double();
   } else if (is_native_decimal(object.get_meta())) {
     char text[128];
     int64_t length = 0;
@@ -112,6 +118,10 @@ int write_scalar(const runtime::Scalar &value, const ObObjMeta &meta, ObIAllocat
     target.set_int(meta.get_type(), value.signed_value);
   } else if (value.kind == runtime::ScalarKind::Unsigned && meta.is_unsigned_integer()) {
     target.set_uint(meta.get_type(), value.unsigned_value);
+  } else if (value.kind == runtime::ScalarKind::Float32 && ob_is_float_type(meta.get_type())) {
+    target.set_float(meta.get_type(), static_cast<float>(value.float_value));
+  } else if (value.kind == runtime::ScalarKind::Float64 && ob_is_double_type(meta.get_type())) {
+    target.set_double(meta.get_type(), value.float_value);
   } else if (value.kind == runtime::ScalarKind::Decimal && is_native_decimal(meta)) {
     number::ObNumber number;
     OZ (number.from(reinterpret_cast<const char *>(value.bytes.data()), value.bytes.size(), allocator));

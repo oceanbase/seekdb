@@ -27,6 +27,8 @@ mod ffi {
         Null,
         Signed,
         Unsigned,
+        Float32,
+        Float64,
         Binary,
         Decimal,
         Utf8mb4Bin,
@@ -37,6 +39,7 @@ mod ffi {
         kind: ScalarKind,
         signed_value: i64,
         unsigned_value: u64,
+        float_value: f64,
         bytes: Vec<u8>,
         decimal_display_scale: i16,
         has_decimal_display_scale: bool,
@@ -225,6 +228,8 @@ impl ffi::Scalar {
             ffi::ScalarKind::Null => Value::Null,
             ffi::ScalarKind::Signed => Value::Signed(self.signed_value),
             ffi::ScalarKind::Unsigned => Value::Unsigned(self.unsigned_value),
+            ffi::ScalarKind::Float32 => Value::Float32(self.float_value as f32),
+            ffi::ScalarKind::Float64 => Value::Float64(self.float_value),
             ffi::ScalarKind::Binary => Value::Binary(Arc::from(self.bytes.as_slice())),
             ffi::ScalarKind::Utf8mb4Bin => {
                 Value::Text(Arc::from(self.bytes.as_slice()), TextCollation::Utf8mb4Bin)
@@ -253,6 +258,7 @@ impl From<Value> for ffi::Scalar {
             kind: ffi::ScalarKind::Null,
             signed_value: 0,
             unsigned_value: 0,
+            float_value: 0.0,
             bytes: Vec::new(),
             decimal_display_scale: -1,
             has_decimal_display_scale: false,
@@ -266,6 +272,14 @@ impl From<Value> for ffi::Scalar {
             Value::Unsigned(value) => {
                 scalar.kind = ffi::ScalarKind::Unsigned;
                 scalar.unsigned_value = value;
+            }
+            Value::Float32(value) => {
+                scalar.kind = ffi::ScalarKind::Float32;
+                scalar.float_value = f64::from(value);
+            }
+            Value::Float64(value) => {
+                scalar.kind = ffi::ScalarKind::Float64;
+                scalar.float_value = value;
             }
             Value::Binary(value) => {
                 scalar.kind = ffi::ScalarKind::Binary;

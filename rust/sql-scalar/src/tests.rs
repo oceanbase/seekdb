@@ -316,3 +316,10 @@ fn decimal_sql_text_keeps_exact_digits_separate_from_display_scale() {
     assert_eq!(value.compare(&Decimal::from_sql_text(b"-0.000310").unwrap()), Ordering::Equal);
     assert_eq!(Decimal::from_sql_text(b"0.00").unwrap().to_sql_text(), "0.00");
 }
+
+#[test]
+fn floating_values_order_nan_after_numbers_and_treat_signed_zero_as_equal() {
+    assert_eq!(ValueRef::Float32(-0.0).compare(ValueRef::Float32(0.0)), Ok(Ordering::Equal));
+    assert_eq!(ValueRef::Float64(f64::NAN).compare(ValueRef::Float64(f64::INFINITY)), Ok(Ordering::Greater));
+    assert_eq!(ValueRef::Float64(f64::NAN).compare(ValueRef::Float64(-f64::NAN)), Ok(Ordering::Equal));
+}
