@@ -1,0 +1,11 @@
+CALL DBMS_SPACE.CREATE_INDEX_COST('CREATE INDEX cost_index ON system_cost_source (indexed_value)', @used, @allocated, NULL);
+SELECT @used IS NOT NULL AS has_used, @allocated IS NOT NULL AS has_allocated;
+has_used	has_allocated
+1	1
+SELECT COUNT(*) AS row_count FROM system_cost_source;
+row_count
+2
+SELECT DBMS_STATS.GET_STATS_HISTORY_RETENTION() AS retention_days;
+retention_days
+31
+CALL package_nested('nested-client');

@@ -266,7 +266,7 @@ int invoke_routine(ObPLExecCtx &ctx, const NativeCall &routine, ParamStore &args
   for (int64_t i = 0; OB_SUCC(ret) && i < args.count(); ++i) {
     OZ (argv.push_back(&args.at(i)));
   }
-  OZ (SMART_CALL(ObPL::execute_proc(ctx, OB_INVALID_ID, routine.routine_id_, nullptr, 0, 0,
+  OZ (SMART_CALL(ObPL::execute_proc(ctx, routine.package_id_, routine.routine_id_, nullptr, 0, 0,
       argv.count(), argv.empty() ? nullptr : &argv.at(0))));
   for (const auto &output : routine.outputs_) {
     ObObjParam param;
@@ -276,15 +276,22 @@ int invoke_routine(ObPLExecCtx &ctx, const NativeCall &routine, ParamStore &args
   return ret;
 }
 
-int invoke_interface(ObPLExecCtx &ctx, const NativeInterface &operation, ParamStore &arguments)
+int invoke_interface(ObPLExecCtx &ctx, const NativeInterface &operation, ParamStore &arguments,
+                     ObIAllocator &request_allocator, ParamStore &outputs)
 {
   int ret = OB_SUCCESS;
   ObSqlString entry;
-  ObObj unused_result;
-  ObPLExecCtx interface_ctx(ctx.allocator_, ctx.exec_ctx_, &arguments, &unused_result,
+  ObObjParam result;
+  ObPLExecCtx interface_ctx(&request_allocator, ctx.exec_ctx_, &arguments, &result,
       ctx.status_, ctx.func_, ctx.in_function_, ctx.guard_, ctx.ai_endpoint_admin_, ctx.resource_limit_calculator_);
   OZ (entry.assign(operation.entry_));
   OZ (ObSPIService::spi_interface_impl(&interface_ctx, entry.ptr()));
+  for (const auto index : operation.outputs_) {
+    OZ (outputs.push_back(arguments.at(index)));
+  }
+  if (operation.returns_value_) {
+    OZ (outputs.push_back(result));
+  }
   return ret;
 }
 
@@ -545,6 +552,7 @@ void ObPLFunction::set_ast(ObPLFunctionAST *ast)
       && (get_proc_type() == STANDALONE_PROCEDURE || get_proc_type() == STANDALONE_FUNCTION
           || get_proc_type() == STANDALONE_ANONYMOUS
           || get_proc_type() == PACKAGE_PROCEDURE
+          || get_proc_type() == PACKAGE_FUNCTION
           || is_native_trigger_body(*this))) {
     native_routine_ = prepare_native_routine(*this, ast->get_body());
     LOG_TRACE("prepared native PL routine", "routine", get_function_name(), "proc_type", get_proc_type(),
@@ -673,6 +681,7 @@ int ObPLExecState::execute_native(bool &used)
   }
   const FrameGuard frame_guard{executor, frame};
   CursorResources cursors(ctx, routine->cursor_slots_);
+  ObSEArray<ObObjMeta, 4> interface_outputs;
 
   using Kind = runtime::StepKind;
   constexpr size_t STEP_BUDGET = 10000;
@@ -754,7 +763,7 @@ int ObPLExecState::execute_native(bool &used)
           if (const auto *call = std::get_if<NativeCall>(&command.operation_); call != nullptr) {
             code = invoke_routine(ctx, *call, bindings, values);
           } else if (const auto *interface = std::get_if<NativeInterface>(&command.operation_); interface != nullptr) {
-            code = invoke_interface(ctx, *interface, bindings);
+            code = invoke_interface(ctx, *interface, bindings, bind_allocator, values);
           } else if (const auto *signal = std::get_if<NativeSignal>(&command.operation_); signal != nullptr) {
             code = raise_signal(ctx, *signal);
           } else if (const auto *assignment = std::get_if<NativeSessionAssignment>(&command.operation_);
@@ -778,6 +787,10 @@ int ObPLExecState::execute_native(bool &used)
           runtime::Scalar value{};
           if (read_native_scalar(values.at(index), value)) {
             outputs.push_back(std::move(value));
+            // A package callback can return a scalar whose SQL type differs from its declaration.
+            if (std::holds_alternative<NativeInterface>(command.operation_)) {
+              OZ (interface_outputs.push_back(values.at(index).get_meta()));
+            }
           } else {
             ret = OB_ERR_UNEXPECTED;
           }
@@ -799,15 +812,21 @@ int ObPLExecState::execute_native(bool &used)
     switch (result.kind) {
       case Kind::FellThrough:
       case Kind::ReturnVoid:
-      case Kind::ReturnValue:
+      case Kind::ReturnValue: {
+        const bool returns_value = result.kind == Kind::ReturnValue;
         if (result.values.size() != routine->outputs_.size()) {
           ret = OB_ERR_UNEXPECTED;
-        } else if (result.kind != Kind::ReturnValue && get_function().is_function()) {
+        } else if (!interface_outputs.empty()
+                   && static_cast<size_t>(interface_outputs.count()) != result.values.size() + returns_value) {
+          ret = OB_ERR_UNEXPECTED;
+        } else if (!returns_value && get_function().is_function()) {
           ret = OB_ER_SP_NORETURNEND;
         } else {
-          if (result.kind == Kind::ReturnValue && ctx.result_ != nullptr) {
-            ret = write_scalar(result.returned,
-                get_function().get_ret_type().get_data_type()->get_meta_type(), *ctx.allocator_, *ctx.result_);
+          if (returns_value && ctx.result_ != nullptr) {
+            const auto &meta = interface_outputs.empty()
+                ? get_function().get_ret_type().get_data_type()->get_meta_type()
+                : interface_outputs.at(interface_outputs.count() - 1);
+            ret = write_scalar(result.returned, meta, *ctx.allocator_, *ctx.result_);
           }
           for (size_t i = 0; OB_SUCC(ret) && i < result.values.size(); ++i) {
             const size_t slot = routine->outputs_[i];
@@ -817,8 +836,9 @@ int ObPLExecState::execute_native(bool &used)
                 break;
               }
               ObObjParam &target = ctx.params_->at(slot);
-              OZ (write_scalar(result.values[i],
-                  get_function().get_variables().at(slot).get_data_type()->get_meta_type(), *ctx.allocator_, target));
+              const auto &meta = interface_outputs.empty()
+                  ? get_function().get_variables().at(slot).get_data_type()->get_meta_type() : interface_outputs.at(i);
+              OZ (write_scalar(result.values[i], meta, *ctx.allocator_, target));
               OX (target.set_param_meta());
             } else {
               const auto &field = routine->row_fields_[slot - declared_slots];
@@ -832,6 +852,7 @@ int ObPLExecState::execute_native(bool &used)
           }
         }
         break;
+      }
       case Kind::SqlError:
         ret = result.error_code;
         break;

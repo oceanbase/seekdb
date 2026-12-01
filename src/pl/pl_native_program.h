@@ -58,6 +58,7 @@ struct NativeCall
     int64_t slot_;
   };
 
+  uint64_t package_id_;
   uint64_t routine_id_;
   std::vector<Output> outputs_;
 };
@@ -65,6 +66,8 @@ struct NativeCall
 struct NativeInterface
 {
   common::ObString entry_;
+  std::vector<int64_t> outputs_;
+  bool returns_value_;
 };
 
 struct NativeSignal

@@ -64,13 +64,13 @@ bool same_string_type(const ObObjMeta &left, const ObObjMeta &right)
           && left.get_collation_type() == right.get_collation_type());
 }
 
-bool supported_slot_type(const ObPLDataType &type)
+bool supported_slot_type(const ObPLDataType &type, bool require_bounded_decimal = true)
 {
   if (!type.is_obj_type() || type.is_pl_integer_type() || type.get_not_null() || type.get_data_type() == nullptr) {
     return false;
   }
   const auto &data = *type.get_data_type();
-  return supported_value(data.get_meta_type()) && (!is_native_decimal(data.get_meta_type())
+  return supported_value(data.get_meta_type()) && (!require_bounded_decimal || !is_native_decimal(data.get_meta_type())
       || bounded_decimal_accuracy(data.get_precision(), data.get_scale()));
 }
 
@@ -96,17 +96,19 @@ public:
   NativeRoutine *prepare(ObIAllocator &allocator, ObPLStmtBlock *body)
   {
     const auto &variables = function_.get_variables();
-    if (function_.get_proc_type() == PACKAGE_PROCEDURE && !trigger_body_
+    const auto type = function_.get_proc_type();
+    const bool package_routine = !trigger_body_ && (type == PACKAGE_PROCEDURE || type == PACKAGE_FUNCTION);
+    if (package_routine
         && (body == nullptr || body->get_stmts().count() != 1
             || body->get_stmts().at(0) == nullptr || body->get_stmts().at(0)->get_type() != PL_INTERFACE)) {
       return nullptr;
     }
-    if ((function_.get_proc_type() == STANDALONE_FUNCTION || function_.get_proc_type() == PACKAGE_FUNCTION)
-        && !supported_slot_type(function_.get_ret_type())) {
+    if ((type == STANDALONE_FUNCTION || type == PACKAGE_FUNCTION)
+        && !supported_slot_type(function_.get_ret_type(), !package_routine)) {
       return nullptr;
     }
     for (int64_t slot = 0; slot < variables.count(); ++slot) {
-      if (!supported_slot_type(variables.at(slot))
+      if (!supported_slot_type(variables.at(slot), !package_routine)
           && !(trigger_body_ && is_trigger_row_argument(function_, slot))
           && !(slot >= function_.get_arg_count() && variables.at(slot).is_cursor_type())) {
         LOG_TRACE("PL slot needs legacy type handling", K(slot), "type", variables.at(slot));
@@ -914,11 +916,10 @@ private:
 
   bool lower_call(const ObPLCallStmt &statement)
   {
-    if (statement.get_package_id() != OB_INVALID_ID || !statement.get_subprogram_path().empty()
-        || statement.get_is_object_udf() || commands_.size() >= UINT32_MAX) {
+    if (!statement.get_subprogram_path().empty() || statement.get_is_object_udf() || commands_.size() >= UINT32_MAX) {
       return false;
     }
-    NativeCommand command{NativeCall{static_cast<uint64_t>(statement.get_proc_id()), {}}, {}};
+    NativeCommand command{NativeCall{statement.get_package_id(), static_cast<uint64_t>(statement.get_proc_id()), {}}, {}};
     auto &call = std::get<NativeCall>(command.operation_);
     runtime::StatementSpec spec{};
     for (int64_t index = 0; index < statement.get_params().count(); ++index) {
@@ -951,18 +952,33 @@ private:
   bool lower_interface(const ObPLInterfaceStmt &statement)
   {
     const auto &variables = function_.get_variables();
-    if (function_.get_proc_type() != PACKAGE_PROCEDURE || !function_.get_out_args().is_empty()
+    const auto type = function_.get_proc_type();
+    if ((type != PACKAGE_PROCEDURE && type != PACKAGE_FUNCTION)
         || variables.count() != function_.get_arg_count() || statement.get_entry().empty()) {
       return false;
     }
-    NativeCommand command{NativeInterface{statement.get_entry()}, {}};
+    const bool returns_value = type == PACKAGE_FUNCTION;
+    NativeCommand command{NativeInterface{statement.get_entry(), {}, returns_value}, {}};
+    auto &interface = std::get<NativeInterface>(command.operation_);
     runtime::StatementSpec spec{};
     for (int64_t index = 0; index < variables.count(); ++index) {
       const auto &data = *variables.at(index).get_data_type();
       spec.bindings.push_back(slot_expression(static_cast<size_t>(index)));
       command.bind_types_.push_back({data.get_meta_type(), data.get_accuracy()});
+      if (function_.get_out_args().has_member(index)) {
+        interface.outputs_.push_back(index);
+        spec.outputs.push_back(static_cast<size_t>(index));
+      }
+    }
+    const size_t result_slot = static_cast<size_t>(variables.count());
+    if (returns_value) {
+      uses_sql_control_ = true;
+      spec.outputs.push_back(result_slot);
     }
     emit_command(std::move(command), std::move(spec));
+    if (returns_value) {
+      emit(StatementOp::Return, slot_expression(result_slot));
+    }
     return true;
   }
 
