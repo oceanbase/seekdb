@@ -1766,7 +1766,10 @@ int ObPLExecState::set_var(int64_t var_idx, const ObObjParam& value)
       OZ (init_complex_obj(*allocator, *user_type, *slot));
     }
   } else if (!copy_value.is_ext()) {
-    copy_value.ObObj::set_scale(slot->get_meta().get_scale());
+    // LOB payloads store their header flags in the object's scale byte.
+    if (!copy_value.is_lob_storage()) {
+      copy_value.ObObj::set_scale(slot->get_meta().get_scale());
+    }
     copy_value.set_accuracy(slot->get_accuracy());
     OZ (ObUserDefinedType::destruct_objparam(*allocator, *slot, ctx_.exec_ctx_->get_my_session()));
     OX (*slot = copy_value);
