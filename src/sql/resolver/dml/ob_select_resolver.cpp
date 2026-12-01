@@ -919,11 +919,18 @@ binding::TableFacts binding::CatalogReader::read_table(
   return facts;
 }
 
-bool binding::is_top_level_candidate(const peg::Node &syntax, const ObResolverParams &params)
+bool binding::is_candidate(const peg::Node &syntax, const ObResolverParams &params,
+                           bool allow_insert_source)
 {
   const ObSQLSessionInfo *session = params.session_info_;
-  return session != nullptr && params.syntax_ != nullptr
-      && params.syntax_->statement() == &syntax
+  const peg::Node *statement = params.syntax_ != nullptr ? params.syntax_->statement() : nullptr;
+  if (session == nullptr || statement == nullptr) {
+    return false;
+  }
+  const bool insert_source = allow_insert_source && statement->kind() == peg::NodeKind::Insert
+      && peg::insert_source(*statement) == peg::InsertSource::Query
+      && &peg::insert_query(*statement) == &syntax;
+  return (statement == &syntax || insert_source)
       && params.syntax_->metadata().parse_mode_ == peg::ParseMode::Sql
       && !params.syntax_->metadata().pl_context_
       && params.secondary_namespace_ == nullptr
@@ -933,7 +940,7 @@ bool binding::is_top_level_candidate(const peg::Node &syntax, const ObResolverPa
       && !session->get_ddl_info().is_dummy_ddl_for_inner_visibility();
 }
 
-int binding::bind_top_level(const peg::Node &syntax, const ObResolverParams &params,
+int binding::bind(const peg::Node &syntax, const ObResolverParams &params,
                             bool safe_updates, CatalogReader &catalog, StatementBinding &result)
 {
   int ret = OB_SUCCESS;
@@ -1138,11 +1145,13 @@ int ObSelectResolver::resolve_normal_query(const peg::Node &parse_tree)
      OB_NOT_NULL(session_info_),
      OB_NOT_NULL(select_stmt->get_query_ctx()));
 
-  // The native binder is being extended to nested and parameterized statements.
-  if (OB_SUCC(ret) && has_top_limit_ && binding::is_top_level_candidate(parse_tree, params_)) {
+  // INSERT SELECT has a separate source namespace with no outer tables.
+  const bool insert_source = upper_insert_resolver_ != nullptr;
+  if (OB_SUCC(ret) && (has_top_limit_ || insert_source)
+      && binding::is_candidate(parse_tree, params_, insert_source)) {
     binding::CatalogReader catalog(params_);
     binding::StatementBinding result;
-    if (OB_FAIL(binding::bind_top_level(parse_tree, params_, false, catalog, result))) {
+    if (OB_FAIL(binding::bind(parse_tree, params_, false, catalog, result))) {
       return ret;
     }
     if (result.status == binding::BindStatus::Bound) {

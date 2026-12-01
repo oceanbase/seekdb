@@ -26,8 +26,9 @@ struct TableItem;
 
 namespace binding {
 
-bool is_top_level_candidate(const peg::Node &syntax, const ObResolverParams &params);
-int bind_top_level(const peg::Node &syntax, const ObResolverParams &params,
+bool is_candidate(const peg::Node &syntax, const ObResolverParams &params,
+                  bool allow_insert_source = false);
+int bind(const peg::Node &syntax, const ObResolverParams &params,
                    bool safe_updates, CatalogReader &catalog, StatementBinding &result);
 int report_error(const StatementBinding &result);
 

@@ -72,12 +72,12 @@ int ObDeleteResolver::resolve(const peg::Node &query)
   } else {
     stmt_ = delete_stmt;
     OZ(resolve_outline_data_hints());
-    if (OB_SUCC(ret) && binding::is_top_level_candidate(query, params_)) {
+    if (OB_SUCC(ret) && binding::is_candidate(query, params_)) {
       bool safe_updates = false;
       binding::CatalogReader catalog(params_);
       binding::StatementBinding result;
       OZ(session_info_->get_sql_safe_updates(safe_updates));
-      OZ(binding::bind_top_level(query, params_, safe_updates, catalog, result));
+      OZ(binding::bind(query, params_, safe_updates, catalog, result));
       if (OB_SUCC(ret) && result.status == binding::BindStatus::Bound) {
         bound_in_rust = true;
         const auto *schema = catalog.table();
