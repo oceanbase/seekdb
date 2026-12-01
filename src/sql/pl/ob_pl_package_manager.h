@@ -145,9 +145,6 @@ public:
                         ObPLPackageState *&package_state,
                         bool for_static_member = false);
 
-  static int load_sys_package(common::ObMySQLProxy &sql_proxy,
-                              common::ObString &package_name,
-                              bool from_file);
   static int load_all_common_sys_package(common::ObMySQLProxy &sql_proxy,
                                          bool from_file);
   static int load_all_special_sys_package(common::ObMySQLProxy &sql_proxy);
