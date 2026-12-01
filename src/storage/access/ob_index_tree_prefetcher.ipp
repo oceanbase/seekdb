@@ -593,7 +593,7 @@ inline int ObIndexTreeMultiPrefetcher::multi_prefetch()
              && ObSSTableMicroBlockState::NEED_SYNC_IO != read_handle.micro_handle_->block_state_))) {
           ret = OB_ERR_UNEXPECTED;
         } else if (OB_FAIL(access_ctx_->micro_block_handle_mgr_.get_micro_block_handle(
-                         sstable_->block_file(),
+                    sstable_->block_file(),
                     access_ctx_,
                     cur_index_info,
                     cur_index_info.is_data_block(),

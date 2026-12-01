@@ -678,7 +678,7 @@ int ObTabletPersister::persist_aggregated_meta(
   } else if (FALSE_IT(new_tablet->set_tablet_addr(write_ctx.addr_))) {
   } else if (OB_FAIL(write_ctx.addr_.get_block_addr(macro_id, offset, size))) {
   } else if (OB_FAIL(new_tablet->set_macro_info_addr(macro_id, offset + (size - secondary_meta_size), secondary_meta_size, ObMetaDiskAddr::DiskType::RAW_BLOCK))) {
-  } else if (OB_FAIL(macro_iter.init(ObTabletMacroType::MAX, tablet_macro_info))) {
+  } else if (OB_FAIL(macro_iter.init(new_tablet->block_file(), ObTabletMacroType::MAX, tablet_macro_info))) {
   } else if (OB_FAIL(new_tablet->hold_aggregated_blocks(macro_iter))) {
   } else {
     space_usage.tablet_clustered_meta_size_ += upper_align(write_ctx.addr_.size(), DIO_READ_ALIGN_SIZE);

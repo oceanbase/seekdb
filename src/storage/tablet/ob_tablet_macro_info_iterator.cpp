@@ -71,11 +71,13 @@ void ObMacroInfoIterator::destroy()
   target_type_ = ObTabletMacroType::INVALID_TYPE;
   block_info_arr_.reset();
   is_linked_ = false;
+  block_file_ = nullptr;
   macro_info_ = nullptr;
   is_inited_ = false;
 }
 
-int ObMacroInfoIterator::init(const ObTabletMacroType target_type, const ObTabletMacroInfo &macro_info)
+int ObMacroInfoIterator::init(
+    storage_io::BlockOwner &block_file, const ObTabletMacroType target_type, const ObTabletMacroInfo &macro_info)
 {
   int ret = OB_SUCCESS;
   if (OB_UNLIKELY(is_inited_)) {
@@ -86,7 +88,7 @@ int ObMacroInfoIterator::init(const ObTabletMacroType target_type, const ObTable
     const MacroBlockId &entry_block = macro_info.entry_block_;
     ObMemAttr mem_attr("TabletBlockId");
     if (!entry_block.is_empty_list_entry()) {
-      if (OB_FAIL(block_reader_.init(entry_block, mem_attr))) {
+      if (OB_FAIL(block_reader_.init(block_file, entry_block, mem_attr))) {
       } else {
         is_linked_ = true;
       }
@@ -100,6 +102,7 @@ int ObMacroInfoIterator::init(const ObTabletMacroType target_type, const ObTable
     cur_size_ = 0;
     cur_type_ = ObTabletMacroType::MAX;
     target_type_ = target_type;
+    block_file_ = &block_file;
     macro_info_ = &macro_info;
     is_inited_ = true;
   }
@@ -124,7 +127,7 @@ int ObMacroInfoIterator::reuse()
       ObMemAttr mem_attr("TabletBlockId");
       if (OB_UNLIKELY(!entry_block.is_valid() || entry_block.is_empty_list_entry())) {
         ret = OB_ERR_UNEXPECTED;
-      } else if (OB_FAIL(block_reader_.init(entry_block, mem_attr))) {
+      } else if (OB_FAIL(block_reader_.init(*block_file_, entry_block, mem_attr))) {
       }
     }
   }

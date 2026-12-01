@@ -1922,7 +1922,7 @@ int ObTablet::hold_blocks_from_metadata()
   bool in_memory = true;
   ObMacroInfoIterator iter;
   if (OB_FAIL(load_macro_info(allocator, macro_info, in_memory))) {
-  } else if (OB_FAIL(iter.init(ObTabletMacroType::MAX, *macro_info))) {
+  } else if (OB_FAIL(iter.init(block_file(), ObTabletMacroType::MAX, *macro_info))) {
   } else if (OB_FAIL(hold_aggregated_blocks(iter))) {
   }
   if (macro_info != nullptr && !in_memory) {
