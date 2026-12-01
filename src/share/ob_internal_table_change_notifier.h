@@ -20,6 +20,7 @@
 
 #include "lib/container/ob_array.h"
 #include "lib/lock/ob_spin_lock.h"
+#include "share/inner_table/ob_inner_table_schema_constants.h"
 #include "share/ob_internal_table_change_version.h"
 #include "share/scn.h"
 
@@ -40,11 +41,20 @@ public:
   int init();
   void destroy();
 
-  // Registration happens during server initialization. seal() freezes and
-  // sorts the registry so commit and timer threads can use lock-free lookup.
-  int register_table(uint64_t table_id);
+  // seal() sorts the fixed registry so commit and timer threads can use
+  // lock-free lookup.
   int seal();
   int set_gts_provider(GtsProvider provider);
+
+  static constexpr bool watches_table(const uint64_t table_id)
+  {
+    for (const uint64_t watched_id : WATCHED_TABLE_IDS) {
+      if (watched_id == table_id) {
+        return true;
+      }
+    }
+    return false;
+  }
 
   // Publish the committed MVCC version after a table-lock transaction ends.
   // Consumers wait for GTS to reach it before starting an inner-SQL refresh.
@@ -56,6 +66,17 @@ public:
 
 private:
   DISALLOW_COPY_AND_ASSIGN(InternalTableChangeNotifier);
+
+  inline static constexpr uint64_t WATCHED_TABLE_IDS[] = {
+      OB_ALL_CORE_TABLE_TID,
+      OB_ALL_SYS_STAT_TID,
+      OB_ALL_ACQUIRED_SNAPSHOT_TID,
+      OB_ALL_TIME_ZONE_NAME_TID,
+      OB_ALL_TIME_ZONE_TRANSITION_TID,
+      OB_ALL_TIME_ZONE_TRANSITION_TYPE_TID,
+      OB_ALL_SCHEDULER_JOB_TID,
+      OB_ALL_FREEZE_INFO_TID,
+  };
 
   struct TableEntry {
     uint64_t table_id_;
@@ -85,7 +106,7 @@ private:
   }
 
   common::ObArray<TableEntry> table_entries_;
-  common::ObSpinLock lock_;  // protects initialization-time registrations
+  common::ObSpinLock lock_;  // protects sealing and GTS provider setup
   bool is_inited_;
   bool is_sealed_;
   GtsProvider gts_provider_;
@@ -108,8 +129,8 @@ public:
   ~InternalTableChangeWatcher() = default;
   DISALLOW_COPY_AND_ASSIGN(InternalTableChangeWatcher);
 
-  // Must be called during module initialization, before the notifier is sealed.
-  // Calling it while watched_tables_ is non-empty triggers OB_ASSERT.
+  // Called once during module initialization. The notifier already owns all
+  // supported table entries, so a late-initialized watcher is safe.
   int init_watched_tables(std::initializer_list<uint64_t> table_ids);
 
   // Captures the current target versions and checks GTS visibility. The caller

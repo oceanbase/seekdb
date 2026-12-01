@@ -63,7 +63,7 @@ int ObTimezoneMgr::init(ObMySQLProxy &sql_proxy)
                   share::OB_ALL_TIME_ZONE_NAME_TID,
                   share::OB_ALL_TIME_ZONE_TRANSITION_TID,
                   share::OB_ALL_TIME_ZONE_TRANSITION_TYPE_TID}))) {
-    LOG_WARN("register timezone table change tracking failed", K(ret));
+    LOG_WARN("initialize timezone table change tracking failed", K(ret));
   }
   return ret;
 }

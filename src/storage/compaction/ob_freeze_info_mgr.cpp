@@ -439,7 +439,7 @@ int ObFreezeInfoMgr::ReloadTask::init() {
   } else if (OB_FAIL(table_change_watcher_.init_watched_tables(
                  {OB_ALL_CORE_TABLE_TID, OB_ALL_FREEZE_INFO_TID,
                   OB_ALL_ACQUIRED_SNAPSHOT_TID}))) {
-    STORAGE_LOG(WARN, "fail to register freeze table change tracking", K(ret));
+    STORAGE_LOG(WARN, "fail to initialize freeze table change tracking", K(ret));
   } else {
     inited_ = true;
   }

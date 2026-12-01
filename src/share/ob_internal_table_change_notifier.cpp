@@ -46,8 +46,18 @@ int InternalTableChangeNotifier::init()
   if (ATOMIC_LOAD(&is_inited_)) {
   } else {
     ATOMIC_STORE(&is_sealed_, false);
-    ATOMIC_STORE(&is_inited_, true);
-    LOG_INFO("InternalTableChangeNotifier inited");
+    for (const uint64_t table_id : WATCHED_TABLE_IDS) {
+      if (OB_FAIL(table_entries_.push_back(TableEntry(table_id)))) {
+        LOG_WARN("failed to initialize internal table change registry", K(ret), K(table_id));
+        break;
+      }
+    }
+    if (OB_SUCC(ret)) {
+      ATOMIC_STORE(&is_inited_, true);
+      LOG_INFO("InternalTableChangeNotifier inited", "table_count", table_entries_.count());
+    } else {
+      table_entries_.reset();
+    }
   }
   return ret;
 }
@@ -60,32 +70,6 @@ void InternalTableChangeNotifier::destroy()
   gts_provider_ = nullptr;
   table_entries_.destroy();
   LOG_INFO("InternalTableChangeNotifier destroyed");
-}
-
-int InternalTableChangeNotifier::register_table(const uint64_t table_id)
-{
-  int ret = OB_SUCCESS;
-  bool found = false;
-  if (OB_UNLIKELY(!common::is_inner_table(table_id))) {
-    ret = OB_INVALID_ARGUMENT;
-    LOG_WARN("only inner tables can be registered", K(ret), K(table_id));
-  } else if (!ATOMIC_LOAD(&is_inited_)) {
-    ret = OB_NOT_INIT;
-    LOG_WARN("internal table change notifier is not initialized", K(ret), K(table_id));
-  } else {
-    common::ObSpinLockGuard guard(lock_);
-    for (int64_t i = 0; !found && i < table_entries_.count(); ++i) {
-      found = table_id == table_entries_.at(i).table_id_;
-    }
-    if (found) {
-    } else if (ATOMIC_LOAD(&is_sealed_)) {
-      ret = OB_STATE_NOT_MATCH;
-      LOG_WARN("cannot add table after notifier is sealed", K(ret), K(table_id));
-    } else if (OB_FAIL(table_entries_.push_back(TableEntry(table_id)))) {
-      LOG_WARN("failed to register internal table", K(ret), K(table_id));
-    }
-  }
-  return ret;
 }
 
 int InternalTableChangeNotifier::seal()
@@ -235,25 +219,14 @@ int InternalTableChangeWatcher::init_watched_tables(
 {
   int ret = OB_SUCCESS;
   OB_ASSERT(watched_tables_.count() == 0);
-  InternalTableChangeNotifier *notifier = GCTX.internal_table_change_notifier_;
-  if (OB_ISNULL(notifier)) {
-    ret = OB_NOT_INIT;
-    LOG_WARN("internal table change notifier is not initialized", K(ret));
-  } else {
-    for (const uint64_t table_id : table_ids) {
-      if (OB_FAIL(notifier->register_table(table_id))) {
-        LOG_WARN("failed to register table with internal table change notifier",
-                 K(ret), K(table_id));
-      } else {
-        WatchedTable watched_table;
-        watched_table.table_id_ = table_id;
-        if (OB_FAIL(watched_tables_.push_back(watched_table))) {
-          LOG_WARN("failed to save watched table", K(ret), K(table_id));
-        }
-      }
-      if (OB_FAIL(ret)) {
-        break;
-      }
+  OB_ASSERT(table_ids.size() > 0);
+  for (const uint64_t table_id : table_ids) {
+    OB_ASSERT(InternalTableChangeNotifier::watches_table(table_id));
+    WatchedTable watched_table;
+    watched_table.table_id_ = table_id;
+    if (OB_FAIL(watched_tables_.push_back(watched_table))) {
+      LOG_WARN("failed to save watched table", K(ret), K(table_id));
+      break;
     }
   }
   if (OB_FAIL(ret)) {

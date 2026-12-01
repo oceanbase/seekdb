@@ -69,7 +69,7 @@ int ObMajorMergeInfoDetector::init(
     if (OB_FAIL(timer_.init("FrzInfoDetTimer", ObMemAttr("FrzInfoDet")))) {
     } else if (OB_FAIL(table_change_watcher_.init_watched_tables(
                    {OB_ALL_CORE_TABLE_TID, OB_ALL_FREEZE_INFO_TID}))) {
-      LOG_WARN("register freeze table change tracking failed", KR(ret));
+      LOG_WARN("initialize freeze table change tracking failed", KR(ret));
     } else {
       is_inited_ = true;
       LOG_INFO("freeze info detector init succ");
