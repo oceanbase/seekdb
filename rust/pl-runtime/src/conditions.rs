@@ -32,6 +32,50 @@ pub struct Condition {
     pub internal: bool,
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Signal {
+    pub sqlstate: [u8; 5],
+    pub mysql_errno: Option<u16>,
+    pub message: Option<Box<[u8]>>,
+}
+
+impl Signal {
+    pub(crate) fn condition(&self) -> Condition {
+        let class = &self.sqlstate[..2];
+        let warning = class == b"01";
+        let not_found = class == b"02";
+        let default_errno = match class {
+            b"01" => 1642,
+            b"02" => 1643,
+            _ => 1644,
+        };
+        let default_message: &[u8] = if not_found {
+            b"Unhandled user-defined not found condition"
+        } else {
+            b"Unhandled user-defined exception condition"
+        };
+        Condition {
+            code: 0,
+            mysql_errno: u32::from(self.mysql_errno.unwrap_or(default_errno)),
+            sqlstate: if warning && self.mysql_errno.is_none() {
+                *b"01000"
+            } else {
+                self.sqlstate
+            },
+            message: self
+                .message
+                .clone()
+                .unwrap_or_else(|| Box::from(default_message)),
+            severity: if warning {
+                Severity::Warning
+            } else {
+                Severity::Error
+            },
+            internal: false,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub enum Matcher {
     ErrorNumber(u32),

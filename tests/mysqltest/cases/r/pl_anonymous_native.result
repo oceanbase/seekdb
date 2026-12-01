@@ -9,3 +9,15 @@ ERROR 45000: anonymous failure
 SHOW WARNINGS;
 Level	Code	Message
 Error	30007	anonymous failure
+SIGNAL SQLSTATE '01004';
+Warnings:
+Warning	1642	Unhandled user-defined exception condition
+SHOW WARNINGS;
+Level	Code	Message
+Warning	1642	Unhandled user-defined exception condition
+SIGNAL SQLSTATE '01004' SET MYSQL_ERRNO = 30019;
+Warnings:
+Warning	30019	Unhandled user-defined exception condition
+SHOW WARNINGS;
+Level	Code	Message
+Warning	30019	Unhandled user-defined exception condition

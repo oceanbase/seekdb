@@ -91,6 +91,7 @@ mod ffi {
         Return,
         ReturnVoid,
         EndHandler,
+        Signal,
         Resignal,
     }
 
@@ -118,8 +119,8 @@ mod ffi {
         CursorNotOpen,
         DivisionByZero,
         SqlError,
-        ResignalError,
-        ResignalWarning,
+        SignalError,
+        Warning,
         Cancelled,
     }
 
@@ -181,6 +182,13 @@ mod ffi {
         filters: Vec<HandlerFilter>,
     }
 
+    struct SignalSpec {
+        sqlstate: [u8; 5],
+        mysql_errno: u16,
+        has_message: bool,
+        message: Vec<u8>,
+    }
+
     extern "Rust" {
         type PreparedRoutine;
         type Runtime;
@@ -191,6 +199,7 @@ mod ffi {
             outputs: &[usize],
             slots: usize,
             handlers: &[HandlerSpec],
+            signals: &[SignalSpec],
         ) -> Box<PreparedRoutine>;
         fn is_valid(self: &PreparedRoutine) -> bool;
 
@@ -351,7 +360,7 @@ fn expression(spec: &ffi::ExpressionSpec, slots: usize) -> Option<Node> {
     }
 }
 
-fn instruction(spec: &ffi::StatementSpec) -> Option<Instruction> {
+fn instruction(spec: &ffi::StatementSpec, signals: &[ffi::SignalSpec]) -> Option<Instruction> {
     use ffi::StatementOp as Op;
     Some(match spec.op {
         Op::Assign => Instruction::Assign {
@@ -387,6 +396,16 @@ fn instruction(spec: &ffi::StatementSpec) -> Option<Instruction> {
         Op::Return => Instruction::Return(Some(spec.expression)),
         Op::ReturnVoid => Instruction::Return(None),
         Op::EndHandler => Instruction::EndHandler,
+        Op::Signal => {
+            let signal = signals.get(spec.expression)?;
+            Instruction::Signal(crate::Signal {
+                sqlstate: signal.sqlstate,
+                mysql_errno: (signal.mysql_errno != 0).then_some(signal.mysql_errno),
+                message: signal
+                    .has_message
+                    .then(|| Box::from(signal.message.as_slice())),
+            })
+        }
         Op::Resignal => Instruction::Resignal,
         _ => return None,
     })
@@ -406,6 +425,7 @@ fn prepare(
     outputs: &[usize],
     slots: usize,
     handlers: &[ffi::HandlerSpec],
+    signals: &[ffi::SignalSpec],
 ) -> Box<PreparedRoutine> {
     let program = (|| {
         let nodes = expressions
@@ -413,7 +433,10 @@ fn prepare(
             .map(|spec| expression(spec, slots))
             .collect::<Option<_>>()?;
         let expressions = sql_scalar::Program::prepare(nodes).ok()?;
-        let instructions = statements.iter().map(instruction).collect::<Option<_>>()?;
+        let instructions = statements
+            .iter()
+            .map(|spec| instruction(spec, signals))
+            .collect::<Option<_>>()?;
         let handlers = handlers.iter().map(handler).collect::<Option<_>>()?;
         Program::prepare(instructions, expressions, outputs.to_vec(), slots)
             .ok()
@@ -530,9 +553,9 @@ impl From<Event> for ffi::StepResult {
         match event {
             Event::CheckStatus => Self::new(Kind::CheckStatus),
             Event::HandlerBoundary => Self::new(Kind::HandlerBoundary),
-            Event::ResignalWarning(condition) => Self {
+            Event::Warning(condition) => Self {
                 condition: condition.into(),
-                ..Self::new(Kind::ResignalWarning)
+                ..Self::new(Kind::Warning)
             },
             Event::Sql(request) => Self {
                 values: request.bindings.into_iter().map(Into::into).collect(),
@@ -580,9 +603,9 @@ impl From<Event> for ffi::StepResult {
                 error_code: condition.code,
                 ..Self::new(Kind::SqlError)
             },
-            Event::Complete(Err(Fault::Resignal(condition))) => Self {
+            Event::Complete(Err(Fault::Signal(condition))) => Self {
                 condition: condition.into(),
-                ..Self::new(Kind::ResignalError)
+                ..Self::new(Kind::SignalError)
             },
             Event::Complete(Err(Fault::Cancelled)) => Self::new(Kind::Cancelled),
             Event::Complete(Err(Fault::Cursor(crate::CursorError::AlreadyOpen))) => {

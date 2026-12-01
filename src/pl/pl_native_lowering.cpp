@@ -120,7 +120,7 @@ public:
     auto program = runtime::prepare(
         {expressions_.data(), expressions_.size()}, {statements_.data(), statements_.size()},
         {outputs.data(), outputs.size()}, static_cast<size_t>(variables.count()) + row_fields_.size(),
-        {handlers_.data(), handlers_.size()});
+        {handlers_.data(), handlers_.size()}, {signals_.data(), signals_.size()});
     if (!program->is_valid()) {
       return nullptr;
     }
@@ -793,10 +793,47 @@ private:
         || (message_index != nullptr && !literal(signal.get_expr(*message_index)))) {
       return false;
     }
+    if (lower_literal_signal(signal, errno_index, message_index)) {
+      return true;
+    }
     NativeCommand command{NativeSignal{signal.get_sql_state(),
         errno_index == nullptr ? static_cast<int64_t>(OB_INVALID_ID) : *errno_index,
         message_index == nullptr ? static_cast<int64_t>(OB_INVALID_ID) : *message_index}, {}};
     emit_command(std::move(command), runtime::StatementSpec{});
+    return true;
+  }
+
+  bool lower_literal_signal(const ObPLSignalStmt &signal, const int64_t *errno_index,
+                            const int64_t *message_index)
+  {
+    runtime::SignalSpec spec{};
+    MEMCPY(spec.sqlstate.data(), signal.get_sql_state(), spec.sqlstate.size());
+    if (errno_index != nullptr) {
+      const auto &value = static_cast<const ObConstRawExpr *>(signal.get_expr(*errno_index))->get_value();
+      if (!value.is_signed_integer() || value.get_int() <= 0 || value.get_int() > UINT16_MAX) {
+        return false;
+      }
+      spec.mysql_errno = static_cast<uint16_t>(value.get_int());
+    }
+    if (message_index != nullptr) {
+      const auto &value = static_cast<const ObConstRawExpr *>(signal.get_expr(*message_index))->get_value();
+      if (!value.get_meta().is_varchar_or_char()) {
+        return false;
+      }
+      const ObString message = value.get_string();
+      if (message.length() > 127) {
+        return false;
+      }
+      spec.has_message = true;
+      for (int32_t index = 0; index < message.length(); ++index) {
+        if (message.ptr()[index] == '\0') {
+          return false;
+        }
+        spec.message.push_back(static_cast<uint8_t>(message.ptr()[index]));
+      }
+    }
+    emit(StatementOp::Signal, signals_.size());
+    signals_.push_back(std::move(spec));
     return true;
   }
 
@@ -1106,6 +1143,7 @@ private:
   std::vector<HandlerBody> handler_bodies_;
   std::vector<ProtectedBlock> protections_;
   std::vector<runtime::HandlerSpec> handlers_;
+  std::vector<runtime::SignalSpec> signals_;
   size_t cursor_slots_ = 0;
 };
 

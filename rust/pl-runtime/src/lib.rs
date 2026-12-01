@@ -19,7 +19,7 @@ use sql_scalar::{NodeId, Program as Expressions, Truth, Value};
 use std::sync::Arc;
 
 mod conditions;
-pub use conditions::{Condition, Handler, Matcher, Severity};
+pub use conditions::{Condition, Handler, Matcher, Severity, Signal};
 
 pub type Slot = usize;
 pub type Address = usize;
@@ -51,6 +51,7 @@ pub enum Instruction {
     },
     Return(Option<NodeId>),
     Raise(Condition),
+    Signal(Signal),
     Resignal,
     EndHandler,
 }
@@ -132,7 +133,10 @@ impl Program {
                     }
                 }
                 Instruction::Return(expression) => expression.is_none_or(valid_expr),
-                Instruction::Raise(_) | Instruction::Resignal | Instruction::EndHandler => true,
+                Instruction::Raise(_)
+                | Instruction::Signal(_)
+                | Instruction::Resignal
+                | Instruction::EndHandler => true,
             };
             if !valid {
                 return Err(InvalidProgram);
@@ -194,7 +198,7 @@ pub enum SqlReply {
 pub enum Fault {
     Scalar(sql_scalar::Error),
     Sql(Condition),
-    Resignal(Condition),
+    Signal(Condition),
     Cancelled,
     Cursor(CursorError),
     InvalidProgram,
@@ -218,7 +222,7 @@ pub enum Event {
     Sql(SqlRequest),
     CheckStatus,
     HandlerBoundary,
-    ResignalWarning(Condition),
+    Warning(Condition),
     Complete(Result<Completion, Fault>),
 }
 
@@ -252,7 +256,7 @@ struct ActiveHandler {
 
 enum Progress {
     Running,
-    ResignalWarning(Condition),
+    Warning(Condition),
     Sql(SqlRequest),
     Return(Return),
 }
@@ -291,16 +295,24 @@ impl Frame {
                 return Ok(Progress::Return(result));
             }
             Instruction::Raise(condition) => return Err(Fault::Sql(condition.clone())),
+            Instruction::Signal(signal) => {
+                let condition = signal.condition();
+                return if condition.severity == Severity::Warning {
+                    Ok(Progress::Warning(condition))
+                } else {
+                    Err(Fault::Signal(condition))
+                };
+            }
             Instruction::Resignal => {
                 let handler = self.handlers.last().ok_or(Fault::InvalidProgram)?;
                 let mut condition = handler.condition.clone();
                 if condition.severity == Severity::Error || &condition.sqlstate[..2] != b"01" {
-                    return Err(Fault::Resignal(condition));
+                    return Err(Fault::Signal(condition));
                 }
                 condition.mysql_errno = 1642;
                 condition.sqlstate = *b"01000";
                 condition.severity = Severity::Warning;
-                return Ok(Progress::ResignalWarning(condition));
+                return Ok(Progress::Warning(condition));
             }
             Instruction::EndHandler => {
                 let handler = self.handlers.pop().ok_or(Fault::InvalidProgram)?;
@@ -448,11 +460,11 @@ impl Runtime {
         for _ in 0..budget {
             match frame.run_one() {
                 Ok(Progress::Running) => {}
-                Ok(Progress::ResignalWarning(condition)) => match frame.handle(condition) {
+                Ok(Progress::Warning(condition)) => match frame.handle(condition) {
                     Ok(()) => return Ok(Event::HandlerBoundary),
                     Err(unhandled) => {
                         frame.next += 1;
-                        return Ok(Event::ResignalWarning(unhandled));
+                        return Ok(Event::Warning(unhandled));
                     }
                 },
                 Ok(Progress::Sql(request)) => return Ok(Event::Sql(request)),
@@ -473,10 +485,10 @@ impl Runtime {
                     }
                     return Ok(Event::HandlerBoundary);
                 }
-                Err(Fault::Resignal(condition)) => {
+                Err(Fault::Signal(condition)) => {
                     if let Err(unhandled) = frame.handle(condition) {
                         self.frames.pop();
-                        return Ok(Event::Complete(Err(Fault::Resignal(unhandled))));
+                        return Ok(Event::Complete(Err(Fault::Signal(unhandled))));
                     }
                     return Ok(Event::HandlerBoundary);
                 }
