@@ -234,6 +234,7 @@ private:
   common::hash::ObPlacementHashSet<uint64_t, 4229> insert_column_ids_;
   bool is_column_specify_;
 protected:
+  void set_insert_columns_explicit(bool explicit_columns) { is_column_specify_ = explicit_columns; }
   bool is_resolve_insert_update_;
 };
 

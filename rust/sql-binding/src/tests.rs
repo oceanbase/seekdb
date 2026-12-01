@@ -266,3 +266,36 @@ fn unfiltered_delete_honors_safe_updates() {
         })))
     ));
 }
+
+#[test]
+fn insert_target_keeps_explicit_order_and_skips_invisible_columns_by_default() {
+    for (sql, expected) in [
+        (b"INSERT INTO db.tab VALUES(7)".as_slice(), vec![19]),
+        (
+            b"REPLACE INTO db.tab(secret, ID) VALUES(9, 7)".as_slice(),
+            vec![20, 19],
+        ),
+    ] {
+        let parsed = parse_query(sql);
+        let Ok(Some(BoundStatement::InsertTarget(bound))) = bind_statement(
+            parsed.root(),
+            sql,
+            StatementContext {
+                query: QueryContext::default(),
+                safe_updates: false,
+            },
+            &mut TestCatalog,
+        ) else {
+            panic!("expected an insert target")
+        };
+        assert_eq!(bound.relation.id, 910);
+        assert_eq!(
+            bound
+                .columns
+                .iter()
+                .map(|column| column.id)
+                .collect::<Vec<_>>(),
+            expected
+        );
+    }
+}

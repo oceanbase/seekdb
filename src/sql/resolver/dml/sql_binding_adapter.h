@@ -25,6 +25,7 @@ class ObColumnSchemaV2;
 namespace oceanbase::sql {
 
 class ObDMLStmt;
+class ObRawExpr;
 struct ObResolverParams;
 struct TableItem;
 struct ColumnItem;
@@ -44,6 +45,10 @@ int initialize_column(const share::schema::ObTableSchema &table_schema,
 int lower_table(const TableBinding &relation, const share::schema::ObTableSchema &schema,
                 uint64_t occurrence_id, ObDMLStmt &stmt, ObResolverParams &params,
                 TableItem *&item);
+
+int lower_column(uint64_t column_id, const share::schema::ObTableSchema &schema,
+                 TableItem &table, ObDMLStmt &stmt, ObResolverParams &params,
+                 ObRawExpr *&expr);
 
 } // namespace binding
 } // namespace oceanbase::sql

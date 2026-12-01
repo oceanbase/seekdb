@@ -50,6 +50,26 @@ impl Node {
         None
     }
 
+    pub fn simple_insert_target(&self) -> Option<(NamedTable<'_>, &[Node])> {
+        if self.kind != Kind::Insert
+            || !self.children.iter().all(|child| {
+                matches!(
+                    child.kind,
+                    Kind::InsertTarget
+                        | Kind::InsertColumns
+                        | Kind::InsertRows
+                        | Kind::InsertQuery
+                        | Kind::Replace
+                        | Kind::DuplicateKeyAssignments
+                )
+            })
+        {
+            return None;
+        }
+        let table = insert_target(self).as_named_table()?;
+        table.alias.is_none().then(|| (table, insert_columns(self)))
+    }
+
     pub fn as_named_table(&self) -> Option<NamedTable<'_>> {
         if self.kind != Kind::Table {
             return None;

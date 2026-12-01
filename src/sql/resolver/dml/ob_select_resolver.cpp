@@ -1014,6 +1014,12 @@ int binding::report_error(const StatementBinding &result)
       LOG_USER_ERROR(OB_ERR_NONUNIQ_TABLE, name.length(), name.ptr());
       return OB_ERR_NONUNIQ_TABLE;
     }
+    case Status::DuplicateWriteColumn: {
+      ObCStringHelper helper;
+      LOG_USER_ERROR(OB_ERR_FIELD_SPECIFIED_TWICE,
+                     helper.convert(syntax_text(result.diagnostic_name)));
+      return OB_ERR_FIELD_SPECIFIED_TWICE;
+    }
     case Status::NoTablesUsed:
       return OB_ERR_NO_TABLES_USED;
     case Status::DuplicateStar:
@@ -1057,14 +1063,11 @@ int binding::lower_table(const TableBinding &relation, const ObTableSchema &sche
   OZ(stmt.add_ref_obj_version(OB_INVALID_ID, schema.get_database_id(), ObObjectType::VIEW,
       dependency, allocator));
   OZ(stmt.add_bound_table_item(*item));
-  OZ(stmt.add_from_item(item->table_id_, false));
   return ret;
 }
 
-namespace {
-
-int lower_bound_column(uint64_t column_id, const ObTableSchema &schema, TableItem &table,
-                       ObSelectStmt &stmt, ObResolverParams &params, ObRawExpr *&expr)
+int binding::lower_column(uint64_t column_id, const ObTableSchema &schema, TableItem &table,
+                          ObDMLStmt &stmt, ObResolverParams &params, ObRawExpr *&expr)
 {
   int ret = OB_SUCCESS;
   if (const ColumnItem *existing = stmt.get_column_item_by_id(table.table_id_, column_id)) {
@@ -1089,6 +1092,8 @@ int lower_bound_column(uint64_t column_id, const ObTableSchema &schema, TableIte
   }
   return ret;
 }
+
+namespace {
 
 int lower_bound_constant(const binding::Projection &column, ObResolverParams &params,
                          SelectItem &item)
@@ -1188,6 +1193,7 @@ int ObSelectResolver::resolve_normal_query(const peg::Node &parse_tree)
         CK(OB_NOT_NULL(schema));
         OZ(binding::lower_table(result.relations[index], *schema, occurrence_id,
                                *select_stmt, params_, table));
+        OZ(select_stmt->add_from_item(occurrence_id, false));
         OZ(tables.push_back(table));
         if (insert_source) {
           // Duplicate-key assignments can reference source columns outside the projection.
@@ -1201,8 +1207,8 @@ int ObSelectResolver::resolve_normal_query(const peg::Node &parse_tree)
         if (column.kind == binding::ExpressionKind::Column) {
           const ObTableSchema *schema = catalog.table(column.relation);
           CK(OB_NOT_NULL(schema), column.relation < static_cast<size_t>(tables.count()));
-          OZ(lower_bound_column(column.integer, *schema, *tables.at(column.relation),
-                                *select_stmt, params_, item.expr_));
+          OZ(binding::lower_column(column.integer, *schema, *tables.at(column.relation),
+                                  *select_stmt, params_, item.expr_));
         } else {
           OZ(lower_bound_constant(column, params_, item));
         }

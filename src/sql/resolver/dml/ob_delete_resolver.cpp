@@ -84,8 +84,10 @@ int ObDeleteResolver::resolve(const peg::Node &query)
         const auto *schema = catalog.table(0);
         CK(OB_NOT_NULL(schema), result.relations.size() == 1);
         TableItem *target = nullptr;
-        OZ(binding::lower_table(result.relations[0], *schema, generate_table_id(),
+        const uint64_t occurrence_id = generate_table_id();
+        OZ(binding::lower_table(result.relations[0], *schema, occurrence_id,
                                 *delete_stmt, params_, target));
+        OZ(delete_stmt->add_from_item(occurrence_id, false));
         OZ(delete_tables_.push_back(target));
       } else if (OB_SUCC(ret) && result.status != binding::BindStatus::Unsupported) {
         ret = binding::report_error(result);

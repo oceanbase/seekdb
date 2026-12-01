@@ -17,6 +17,7 @@
 #define USING_LOG_PREFIX SQL_RESV
 #include "sql/resolver/dml/ob_insert_resolver.h"
 #include "sql/resolver/dml/ob_select_resolver.h"
+#include "sql/resolver/dml/sql_binding_adapter.h"
 #include "sql/rewrite/ob_transform_utils.h"
 #include "ob_default_value_utils.h"
 
@@ -354,11 +355,28 @@ int ObInsertResolver::resolve_insert_field(const peg::Node &query, TableItem*& t
   ObInsertStmt *insert_stmt = get_insert_stmt();
   table_item = NULL;
   CK(OB_NOT_NULL(insert_stmt));
-  const bool old_flag = session_info_->is_table_name_hidden();
-  session_info_->set_table_name_hidden(session_info_->get_ddl_info().is_ddl()
+  binding::StatementBinding bound;
+  const ObTableSchema *bound_schema = nullptr;
+  if (OB_SUCC(ret) && binding::is_candidate(query, params_)) {
+    ObSEArray<const ObTableSchema *, 1> schemas;
+    binding::CatalogReader catalog(params_, schemas);
+    OZ(binding::bind(query, params_, false, catalog, bound));
+    if (OB_SUCC(ret) && bound.status == binding::BindStatus::Bound) {
+      bound_schema = catalog.table(0);
+      CK(OB_NOT_NULL(bound_schema), bound.relations.size() == 1);
+      OZ(binding::lower_table(bound.relations[0], *bound_schema, generate_table_id(),
+                              *insert_stmt, params_, table_item));
+    } else if (OB_SUCC(ret) && bound.status != binding::BindStatus::Unsupported) {
+      ret = binding::report_error(bound);
+    }
+  }
+  if (OB_SUCC(ret) && bound_schema == nullptr) {
+    const bool old_flag = session_info_->is_table_name_hidden();
+    session_info_->set_table_name_hidden(session_info_->get_ddl_info().is_ddl()
                                         && session_info_->get_ddl_info().is_dest_table_hidden());
-  OZ(resolve_basic_table(peg::insert_target(query), table_item));
-  session_info_->set_table_name_hidden(old_flag);
+    OZ(resolve_basic_table(peg::insert_target(query), table_item));
+    session_info_->set_table_name_hidden(old_flag);
+  }
   OZ(column_namespace_checker_.add_reference_table(table_item));
   if (OB_SUCC(ret)) {
     current_scope_ = T_INSERT_SCOPE;
@@ -372,8 +390,16 @@ int ObInsertResolver::resolve_insert_field(const peg::Node &query, TableItem*& t
     } else { /*do nothing*/ }
   }
 
-  if (OB_SUCC(ret) && peg::insert_source(query) != peg::InsertSource::Assignments &&
-      OB_FAIL(resolve_insert_columns(peg::insert_columns(query), insert_stmt->get_insert_table_info()))) {
+  if (OB_SUCC(ret) && bound_schema != nullptr) {
+    set_insert_columns_explicit(bound.explicit_write_columns);
+    for (uint64_t id : bound.write_columns) {
+      ObRawExpr *expr = nullptr;
+      OZ(binding::lower_column(id, *bound_schema, *table_item, *insert_stmt, params_, expr));
+      OZ(mock_values_column_ref(static_cast<ObColumnRefRawExpr *>(expr)));
+      if (OB_FAIL(ret)) { break; }
+    }
+  } else if (OB_SUCC(ret) && peg::insert_source(query) != peg::InsertSource::Assignments) {
+    OZ(resolve_insert_columns(peg::insert_columns(query), insert_stmt->get_insert_table_info()));
   }
 
   if (OB_SUCC(ret)) {

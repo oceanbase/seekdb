@@ -39,6 +39,7 @@ mod ffi {
         UnknownColumn,
         AmbiguousColumn,
         DuplicateTable,
+        DuplicateWriteColumn,
         NoTablesUsed,
         DuplicateStar,
         UnknownStarTable,
@@ -131,6 +132,8 @@ mod ffi {
         diagnostic_name: Vec<u8>,
         relations: Vec<TableBinding>,
         projection: Vec<Projection>,
+        write_columns: Vec<u64>,
+        explicit_write_columns: bool,
     }
 
     struct Projection {
@@ -296,6 +299,8 @@ fn bind_statement(
         diagnostic_name: Vec::new(),
         relations: Vec::new(),
         projection: Vec::new(),
+        write_columns: Vec::new(),
+        explicit_write_columns: false,
     };
     let statement = match bind_native_statement(syntax, original_sql, context, &mut Catalog(reader))
     {
@@ -323,6 +328,10 @@ fn bind_statement(
                     result.diagnostic_name = name;
                     BindStatus::DuplicateTable
                 }
+                BindError::DuplicateWriteColumn(name) => {
+                    result.diagnostic_name = name;
+                    BindStatus::DuplicateWriteColumn
+                }
                 BindError::NoTablesUsed => BindStatus::NoTablesUsed,
                 BindError::DuplicateStar => BindStatus::DuplicateStar,
                 BindError::UnknownStarTable(name) => {
@@ -340,6 +349,11 @@ fn bind_statement(
     let (relations, projection) = match statement {
         BoundStatement::Query(query) => (query.relations, query.projection),
         BoundStatement::DeleteAll(relation) => (vec![relation], Vec::new()),
+        BoundStatement::InsertTarget(target) => {
+            result.write_columns = target.columns.into_iter().map(|column| column.id).collect();
+            result.explicit_write_columns = target.explicit_columns;
+            (vec![target.relation], Vec::new())
+        }
     };
     result.relations = relations
         .into_iter()

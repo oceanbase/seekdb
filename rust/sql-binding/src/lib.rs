@@ -21,7 +21,7 @@ mod tests;
 
 use std::borrow::Cow;
 
-use catalog::{CatalogSnapshot, ColumnType, RelationLookup, Table, TableName};
+use catalog::{CatalogSnapshot, Column, ColumnType, RelationLookup, Table, TableName};
 use sql_parser::{query::NamedTable, LiteralKind, Node, NodeKind};
 
 #[derive(Clone, Copy, Default)]
@@ -41,6 +41,18 @@ pub struct StatementContext<'a> {
 pub enum BoundStatement<'sql> {
     Query(BoundQuery<'sql>),
     DeleteAll(BoundTable<'sql>),
+    InsertTarget(BoundInsertTarget<'sql>),
+}
+
+pub struct BoundInsertTarget<'sql> {
+    pub relation: BoundTable<'sql>,
+    pub explicit_columns: bool,
+    pub columns: Vec<WriteColumn>,
+}
+
+pub struct WriteColumn {
+    pub id: u64,
+    pub ty: ColumnType,
 }
 
 pub struct BoundQuery<'sql> {
@@ -96,6 +108,7 @@ pub enum BindError<CatalogError> {
     UnknownColumn(Vec<u8>),
     AmbiguousColumn(Vec<u8>),
     DuplicateTable(Vec<u8>),
+    DuplicateWriteColumn(Vec<u8>),
     NoTablesUsed,
     DuplicateStar,
     UnknownStarTable(Vec<u8>),
@@ -127,7 +140,73 @@ pub fn bind_statement<'sql, C: CatalogSnapshot>(
             }
             Ok(Some(BoundStatement::DeleteAll(relation)))
         }
+        NodeKind::Insert => bind_insert_target(syntax, context.query, catalog)
+            .map(|target| target.map(BoundStatement::InsertTarget)),
         _ => Ok(None),
+    }
+}
+
+fn bind_insert_target<'sql, C: CatalogSnapshot>(
+    syntax: &'sql Node,
+    context: QueryContext<'_>,
+    catalog: &mut C,
+) -> Result<Option<BoundInsertTarget<'sql>>, BindError<C::Error>> {
+    let Some((target, columns)) = syntax.simple_insert_target() else {
+        return Ok(None);
+    };
+    let Some(explicit_columns) = columns
+        .iter()
+        .map(|column| match column.column_path()? {
+            [name] if ordinary_identifier(name.as_text()) && !name.as_text().starts_with(b"__") => {
+                Some(name.as_text())
+            }
+            _ => None,
+        })
+        .collect::<Option<Vec<_>>>()
+    else {
+        return Ok(None);
+    };
+    let Some(mut scope) = bind_relations([target], context, catalog)? else {
+        return Ok(None);
+    };
+    let (relation, table) = scope.pop().expect("one insert target");
+    if table.has_triggers {
+        return Ok(None);
+    }
+    let columns = if explicit_columns.is_empty() {
+        table
+            .columns
+            .iter()
+            .filter(|column| column.star_visible)
+            .map(WriteColumn::from)
+            .collect()
+    } else {
+        let mut seen = std::collections::HashSet::with_capacity(explicit_columns.len());
+        explicit_columns
+            .iter()
+            .map(|name| {
+                let column = column_named(&table, name)
+                    .ok_or_else(|| BindError::UnknownColumn(name.to_vec()))?;
+                if !seen.insert(column.id) {
+                    return Err(BindError::DuplicateWriteColumn(column.name.clone()));
+                }
+                Ok(WriteColumn::from(column))
+            })
+            .collect::<Result<Vec<_>, _>>()?
+    };
+    Ok(Some(BoundInsertTarget {
+        relation,
+        explicit_columns: !explicit_columns.is_empty(),
+        columns,
+    }))
+}
+
+impl From<&Column> for WriteColumn {
+    fn from(column: &Column) -> Self {
+        Self {
+            id: column.id,
+            ty: column.ty,
+        }
     }
 }
 
@@ -394,15 +473,11 @@ fn bind_column<E>(
             if !matches_qualifiers(qualifier, relation, context) {
                 return None;
             }
-            table
-                .columns
-                .iter()
-                .find(|column| column.name.eq_ignore_ascii_case(name.as_text()))
-                .map(|column| Expression::Column {
-                    relation: RelationId(index),
-                    id: column.id,
-                    ty: column.ty,
-                })
+            column_named(table, name.as_text()).map(|column| Expression::Column {
+                relation: RelationId(index),
+                id: column.id,
+                ty: column.ty,
+            })
         });
     let diagnostic = || {
         qualified_name(
@@ -421,6 +496,13 @@ fn bind_column<E>(
         return Err(BindError::AmbiguousColumn(diagnostic()));
     }
     Ok(column)
+}
+
+fn column_named<'a>(table: &'a Table, name: &[u8]) -> Option<&'a Column> {
+    table
+        .columns
+        .iter()
+        .find(|column| column.name.eq_ignore_ascii_case(name))
 }
 
 fn qualified_name(path: &[Node], lowercase: usize) -> Vec<u8> {

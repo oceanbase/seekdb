@@ -1,0 +1,20 @@
+CREATE TABLE write_columns (id INT PRIMARY KEY, payload INT, hidden_value INT INVISIBLE DEFAULT 7);
+ALTER TABLE write_columns ADD first_value INT DEFAULT 9 FIRST;
+INSERT INTO write_columns VALUES (8, 1, 11);
+INSERT INTO write_columns (PAYLOAD, hidden_value, id) VALUES (22, 2, 2), (33, 3, 3);
+REPLACE INTO write_columns (id, payload, first_value) VALUES (1, 44, 6);
+INSERT INTO write_columns (payload, id) SELECT 55, 4;
+INSERT INTO write_columns (id, payload) VALUES (2, 66) ON DUPLICATE KEY UPDATE payload = VALUES(payload);
+SELECT id, first_value, payload, hidden_value FROM write_columns ORDER BY id;
+id	first_value	payload	hidden_value
+1	6	44	7
+2	9	66	2
+3	9	33	3
+4	9	55	7
+INSERT INTO write_columns (PAYLOAD, payload, id) VALUES (1, 2, 5);
+ERROR 42000: Column 'payload' specified twice
+INSERT INTO write_columns (id, absent) VALUES (6, 1);
+ERROR 42S22: Unknown column 'absent' in 'field list'
+INSERT INTO write_columns VALUES (5, 6);
+ERROR 21S01: Column count doesn't match value count at row 1
+DROP TABLE write_columns;
