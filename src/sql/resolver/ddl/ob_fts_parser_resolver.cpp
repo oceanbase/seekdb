@@ -67,18 +67,6 @@ int ObFTParserResolverHelper::resolve_fts_index_parser_properties(
       ret = property.set_integer_property(storage::ObFTSLiteral::CONFIG_NAME_MAX_NGRAM_SIZE,
                                           peg::table_option_number(node));
       break;
-    case peg::NodeKind::ParserStopwordTable:
-      ret = property.set_string_property(storage::ObFTSLiteral::CONFIG_NAME_STOPWORD_TABLE,
-                                         syntax_text(peg::table_option_text(node)));
-      break;
-    case peg::NodeKind::ParserDictTable:
-      ret = property.set_string_property(storage::ObFTSLiteral::CONFIG_NAME_DICT_TABLE,
-                                         syntax_text(peg::table_option_text(node)));
-      break;
-    case peg::NodeKind::ParserQuantifierTable:
-      ret = property.set_string_property(storage::ObFTSLiteral::CONFIG_NAME_QUANTIFIER_TABLE,
-                                         syntax_text(peg::table_option_text(node)));
-      break;
     case peg::NodeKind::ParserIkMode:
       ret = property.set_string_property(storage::ObFTSLiteral::CONFIG_NAME_IK_MODE,
                                          syntax_text(peg::table_option_text(node)));

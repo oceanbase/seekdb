@@ -234,11 +234,6 @@ int ObFtsIndexBuildTask::process()
       }
       break;
     }
-    case ObDDLTaskStatus::LOAD_DICTIONARY: {
-      // Resume a task recorded at the old dictionary preparation step.
-      ret = switch_status(ObDDLTaskStatus::GENERATE_DOC_AUX_SCHEMA, true, OB_SUCCESS);
-      break;
-    }
     case ObDDLTaskStatus::GENERATE_DOC_AUX_SCHEMA: {
       if (OB_FAIL(prepare_aux_index_tables())) {
       }
@@ -330,8 +325,7 @@ int ObFtsIndexBuildTask::get_next_status(share::ObDDLTaskStatus &next_status)
         next_status = ObDDLTaskStatus::WAIT_ROWKEY_DOC_TABLE_COMPLEMENT;
         break;
       }
-      case ObDDLTaskStatus::WAIT_ROWKEY_DOC_TABLE_COMPLEMENT:
-      case ObDDLTaskStatus::LOAD_DICTIONARY: {
+      case ObDDLTaskStatus::WAIT_ROWKEY_DOC_TABLE_COMPLEMENT: {
         next_status = ObDDLTaskStatus::GENERATE_DOC_AUX_SCHEMA;
         break;
       }
@@ -1059,7 +1053,6 @@ int ObFtsIndexBuildTask::refresh_task_context(const share::ObDDLTaskStatus statu
           }
           break;
         }
-        case ObDDLTaskStatus::LOAD_DICTIONARY:
         case ObDDLTaskStatus::GENERATE_DOC_AUX_SCHEMA: {
           break;
         }
@@ -1348,14 +1341,6 @@ int ObFtsIndexBuildTask::collect_longops_stat(ObLongopsValue &value)
                   "STATUS: WAIT_ROWKEY_DOC_TABLE_COMPLEMENT, \
                   DOC_ROWKEY_TASK_ID: %" PRId64 ", DOMAIN_INDEX_AUX_TASK_ID: %" PRId64 ", FTS_DOC_WORD_TASK_ID: %" PRId64 "", \
                   doc_rowkey_task_id_, domain_index_aux_task_id_, fts_doc_word_task_id_))) {
-      }
-      break;
-    }
-    case ObDDLTaskStatus::LOAD_DICTIONARY: {
-      if (OB_FAIL(databuff_printf(stat_info_.message_,
-                          MAX_LONG_OPS_MESSAGE_LENGTH,
-                          pos,
-                          "STATUS: LOAD_DICTIONARY"))) {
       }
       break;
     }
