@@ -167,39 +167,57 @@ pub enum Error {
     DivisionByZero,
     Decimal(DecimalError),
     SignedOutOfRange {
-        width: SignedWidth,
+        width: IntegerWidth,
         value: i64,
+    },
+    UnsignedOutOfRange {
+        width: IntegerWidth,
+        value: u64,
     },
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum SignedWidth {
-    Bits8,
-    Bits16,
-    Bits24,
-    Bits32,
-    Bits64,
+pub enum IntegerWidth {
+    Bits8 = 8,
+    Bits16 = 16,
+    Bits24 = 24,
+    Bits32 = 32,
+    Bits64 = 64,
 }
 
-impl SignedWidth {
+impl IntegerWidth {
+    fn unsigned_max(self) -> u64 {
+        u64::MAX >> (u64::BITS - self as u32)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum IntegerType {
+    Signed(IntegerWidth),
+    Unsigned(IntegerWidth),
+}
+
+impl IntegerType {
     pub fn convert(self, value: &Value, overflow: IntegerOverflow) -> Result<Value, Error> {
-        let value = match value {
-            Value::Null => return Ok(Value::Null),
-            Value::Signed(value) => *value,
-            _ => return Err(Error::TypeMismatch),
-        };
-        let max = match self {
-            Self::Bits8 => i8::MAX.into(),
-            Self::Bits16 => i16::MAX.into(),
-            Self::Bits24 => (1 << 23) - 1,
-            Self::Bits32 => i32::MAX.into(),
-            Self::Bits64 => i64::MAX,
-        };
-        let clamped = value.clamp(-max - 1, max);
-        if clamped != value && overflow == IntegerOverflow::Error {
-            return Err(Error::SignedOutOfRange { width: self, value });
+        match (self, value) {
+            (_, Value::Null) => Ok(Value::Null),
+            (Self::Signed(width), &Value::Signed(value)) => {
+                let max = (width.unsigned_max() >> 1) as i64;
+                let clamped = value.clamp(-max - 1, max);
+                if clamped != value && overflow == IntegerOverflow::Error {
+                    return Err(Error::SignedOutOfRange { width, value });
+                }
+                Ok(Value::Signed(clamped))
+            }
+            (Self::Unsigned(width), &Value::Unsigned(value)) => {
+                let clamped = value.min(width.unsigned_max());
+                if clamped != value && overflow == IntegerOverflow::Error {
+                    return Err(Error::UnsignedOutOfRange { width, value });
+                }
+                Ok(Value::Unsigned(clamped))
+            }
+            _ => Err(Error::TypeMismatch),
         }
-        Ok(Value::Signed(clamped))
     }
 }
 
@@ -340,9 +358,9 @@ pub enum Node {
     Truth(NodeId),
     IsNull(NodeId),
     IsNotNull(NodeId),
-    CastSigned {
+    CastInteger {
         input: NodeId,
-        width: SignedWidth,
+        target: IntegerType,
         overflow: IntegerOverflow,
     },
     Case {
@@ -406,7 +424,7 @@ impl Program {
                         visit(*child)?;
                     }
                 }
-                Node::CastSigned { input, .. } => visit(*input)?,
+                Node::CastInteger { input, .. } => visit(*input)?,
             }
             costs.push((depth, size));
         }
@@ -461,11 +479,11 @@ impl Program {
             Node::Truth(id) => Ok(child(*id)?.truth()?.into()),
             Node::IsNull(id) => Ok(Truth::from(child(*id)?.is_null()).into()),
             Node::IsNotNull(id) => Ok(Truth::from(!child(*id)?.is_null()).into()),
-            Node::CastSigned {
+            Node::CastInteger {
                 input,
-                width,
+                target,
                 overflow,
-            } => width.convert(&child(*input)?, *overflow),
+            } => target.convert(&child(*input)?, *overflow),
             Node::Case { arms, otherwise } => {
                 for &(condition, value) in arms {
                     if child(condition)?.truth()? == Truth::True {

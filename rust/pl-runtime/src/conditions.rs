@@ -104,7 +104,9 @@ pub(crate) fn scalar_condition(error: sql_scalar::Error) -> Option<Condition> {
     let (mysql_errno, sqlstate) = match error {
         Error::Overflow { .. } => (1690, *b"22003"),
         Error::DivisionByZero => (1365, *b"22012"),
-        Error::SignedOutOfRange { .. } | Error::Decimal(sql_scalar::DecimalError::OutOfRange) => {
+        Error::SignedOutOfRange { .. }
+        | Error::UnsignedOutOfRange { .. }
+        | Error::Decimal(sql_scalar::DecimalError::OutOfRange) => {
             (1264, *b"22003")
         }
         _ => return None,

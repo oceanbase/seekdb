@@ -16,7 +16,7 @@ use crate::{
     Completion, Event, Fault, FrameId, Instruction, Program, RequestId, Return, Runtime, SqlReply,
 };
 use sql_scalar::{
-    BinaryOp, DecimalDisplay, DecimalOp, DecimalType, IntegerOverflow, Node, SignedWidth,
+    BinaryOp, DecimalDisplay, DecimalOp, DecimalType, IntegerOverflow, IntegerType, IntegerWidth, Node,
     TextCollation, Value,
 };
 use std::sync::Arc;
@@ -65,6 +65,7 @@ mod ffi {
         IsNull,
         IsNotNull,
         CastSigned,
+        CastUnsigned,
     }
 
     struct ExpressionSpec {
@@ -72,7 +73,7 @@ mod ffi {
         value: Scalar,
         input: usize,
         operands: Vec<usize>,
-        signed_width: u8,
+        integer_width: u8,
         precision: u8,
         scale: u8,
         strict: bool,
@@ -320,14 +321,14 @@ fn expression(spec: &ffi::ExpressionSpec, slots: usize) -> Option<Node> {
         Op::Truth => unary(Node::Truth),
         Op::IsNull => unary(Node::IsNull),
         Op::IsNotNull => unary(Node::IsNotNull),
-        Op::CastSigned => {
+        Op::CastSigned | Op::CastUnsigned => {
             let [input] = *operands else { return None };
-            let width = match spec.signed_width {
-                8 => SignedWidth::Bits8,
-                16 => SignedWidth::Bits16,
-                24 => SignedWidth::Bits24,
-                32 => SignedWidth::Bits32,
-                64 => SignedWidth::Bits64,
+            let width = match spec.integer_width {
+                8 => IntegerWidth::Bits8,
+                16 => IntegerWidth::Bits16,
+                24 => IntegerWidth::Bits24,
+                32 => IntegerWidth::Bits32,
+                64 => IntegerWidth::Bits64,
                 _ => return None,
             };
             let overflow = if spec.strict {
@@ -335,9 +336,14 @@ fn expression(spec: &ffi::ExpressionSpec, slots: usize) -> Option<Node> {
             } else {
                 IntegerOverflow::Clamp
             };
-            Some(Node::CastSigned {
+            let target = if spec.op == Op::CastSigned {
+                IntegerType::Signed(width)
+            } else {
+                IntegerType::Unsigned(width)
+            };
+            Some(Node::CastInteger {
                 input,
-                width,
+                target,
                 overflow,
             })
         }
@@ -564,7 +570,10 @@ impl From<Event> for ffi::StepResult {
             Event::Complete(Err(Fault::Scalar(sql_scalar::Error::DivisionByZero))) => {
                 Self::new(Kind::DivisionByZero)
             }
-            Event::Complete(Err(Fault::Scalar(sql_scalar::Error::SignedOutOfRange { .. }))) => {
+            Event::Complete(Err(Fault::Scalar(
+                sql_scalar::Error::SignedOutOfRange { .. }
+                | sql_scalar::Error::UnsignedOutOfRange { .. },
+            ))) => {
                 Self::new(Kind::IntegerOutOfRange)
             }
             Event::Complete(Err(Fault::Sql(condition))) => Self {

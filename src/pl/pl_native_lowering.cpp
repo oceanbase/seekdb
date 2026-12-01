@@ -35,7 +35,7 @@ using runtime::StatementOp;
 
 bool supported_value(const ObObjMeta &type)
 {
-  return type.is_signed_integer() || type.is_varbinary() || is_native_text(type) || is_native_decimal(type);
+  return type.is_integer_type() || type.is_varbinary() || is_native_text(type) || is_native_decimal(type);
 }
 
 bool bounded_decimal_accuracy(ObPrecision precision, ObScale scale)
@@ -66,14 +66,14 @@ bool supported_slot_type(const ObPLDataType &type)
       || bounded_decimal_accuracy(data.get_precision(), data.get_scale()));
 }
 
-uint8_t signed_width(ObObjType type)
+uint8_t integer_width(ObObjType type)
 {
   switch (type) {
-    case ObTinyIntType: return 8;
-    case ObSmallIntType: return 16;
-    case ObMediumIntType: return 24;
-    case ObInt32Type: return 32;
-    case ObIntType: return 64;
+    case ObTinyIntType: case ObUTinyIntType: return 8;
+    case ObSmallIntType: case ObUSmallIntType: return 16;
+    case ObMediumIntType: case ObUMediumIntType: return 24;
+    case ObInt32Type: case ObUInt32Type: return 32;
+    case ObIntType: case ObUInt64Type: return 64;
     default: return 0;
   }
 }
@@ -412,7 +412,7 @@ private:
       const bool column_conversion = T_FUN_COLUMN_CONV == expr->get_expr_type();
       const int64_t input = column_conversion
           ? static_cast<int64_t>(ObExprColumnConv::VALUE_EXPR) : 0;
-      const uint8_t width = signed_width(expr->get_data_type());
+      const uint8_t width = integer_width(expr->get_data_type());
       const auto &target = expr->get_result_type();
       const bool string = target.get_obj_meta().is_varbinary() || is_native_text(target.get_obj_meta());
       const bool decimal = bounded_decimal_type(target);
@@ -452,8 +452,10 @@ private:
             && expression(child, root, depth + 1);
       }
       size_t operand = 0;
+      const bool is_unsigned = target.get_obj_meta().is_unsigned_integer();
       if (child == nullptr
-          || (!ob_is_int_tc(child->get_data_type()) && child->get_data_type() != ObNullType)
+          || (child->get_data_type() != ObNullType
+              && !(is_unsigned ? ob_is_uint_tc(child->get_data_type()) : ob_is_int_tc(child->get_data_type())))
           || !expression(child, operand, depth + 1)) {
         LOG_TRACE("PL cast needs legacy evaluation", "target_type", expr->get_data_type());
         return false;
@@ -462,9 +464,9 @@ private:
         root = operand;
         return true;
       }
-      spec.op = ExpressionOp::CastSigned;
+      spec.op = is_unsigned ? ExpressionOp::CastUnsigned : ExpressionOp::CastSigned;
       spec.operands.push_back(operand);
-      spec.signed_width = width;
+      spec.integer_width = width;
       spec.strict = is_strict_mode(function_.get_exec_env().get_sql_mode());
     } else {
       if (!expression_op(*expr, spec.op)) {
@@ -478,11 +480,13 @@ private:
           || spec.op == ExpressionOp::NullSafeEq;
       const bool decimal = spec.op == ExpressionOp::AddDecimal || spec.op == ExpressionOp::SubDecimal
           || spec.op == ExpressionOp::MulDecimal;
+      const bool null_test = spec.op == ExpressionOp::IsNull || spec.op == ExpressionOp::IsNotNull;
       if (decimal && !decimal_arithmetic_type(*expr, spec)) {
         return false;
       }
       const ObObjMeta *comparison_type = nullptr;
-      for (int64_t index = 0; index < expr->get_param_count(); ++index) {
+      const int64_t operands = null_test ? 1 : expr->get_param_count();
+      for (int64_t index = 0; index < operands; ++index) {
         const ObRawExpr *operand = expr->get_param_expr(index);
         if (operand == nullptr) {
           return false;
@@ -490,7 +494,7 @@ private:
         const auto &type = operand->get_result_type().get_obj_meta();
         if (comparison && !type.is_null()) {
           if (comparison_type != nullptr
-              && !(type.is_signed_integer() && comparison_type->is_signed_integer())
+              && !(type.is_integer_type() && comparison_type->is_integer_type())
               && !(is_native_decimal(type) && is_native_decimal(*comparison_type))
               && !same_string_type(type, *comparison_type)) {
             return false;
@@ -498,7 +502,7 @@ private:
           comparison_type = &type;
         }
         size_t child = 0;
-        if ((!type.is_signed_integer() && !type.is_null() && !(comparison && supported_value(type))
+        if ((!type.is_signed_integer() && !type.is_null() && !((comparison || null_test) && supported_value(type))
               && !(decimal && is_native_decimal(type)))
             || !expression(operand, child, depth + 1)) {
           return false;
@@ -571,6 +575,12 @@ private:
       case T_OP_GT: op = ExpressionOp::Gt; return true;
       case T_OP_GE: op = ExpressionOp::Ge; return true;
       case T_OP_NSEQ: op = ExpressionOp::NullSafeEq; return true;
+      case T_OP_IS:
+      case T_OP_IS_NOT: {
+        const auto *right = expr.get_param_count() == 2 ? expr.get_param_expr(1) : nullptr;
+        op = expr.get_expr_type() == T_OP_IS ? ExpressionOp::IsNull : ExpressionOp::IsNotNull;
+        return right != nullptr && right->get_expr_type() == T_NULL;
+      }
       case T_OP_AND: op = ExpressionOp::And; return true;
       case T_OP_OR: op = ExpressionOp::Or; return true;
       case T_OP_NOT: op = ExpressionOp::Not; return true;
@@ -843,8 +853,11 @@ private:
       return false;
     }
     const auto *child = expr->get_param_expr(index);
-    const uint8_t width = signed_width(expr->get_data_type());
-    return child != nullptr && width != 0 && width >= signed_width(child->get_data_type())
+    const uint8_t width = integer_width(expr->get_data_type());
+    const uint8_t child_width = child == nullptr ? 0 : integer_width(child->get_data_type());
+    return child != nullptr && width != 0 && width >= child_width
+        && (child->get_data_type() == ObNullType || (child_width > 0
+            && ob_is_uint_tc(child->get_data_type()) == ob_is_uint_tc(expr->get_data_type())))
         && safe_call_input(child, depth + 1);
   }
 

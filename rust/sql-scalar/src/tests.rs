@@ -200,17 +200,18 @@ fn decimal_cast_checks_rounding_overflow_and_preserves_sign_at_the_boundary() {
 
 #[test]
 fn signed_casts_use_the_resolved_width_and_overflow_policy() {
-    let width = SignedWidth::Bits8;
+    let width = IntegerWidth::Bits8;
+    let target = IntegerType::Signed(width);
     let program = Program::prepare(vec![
         Node::Input(0),
-        Node::CastSigned {
+        Node::CastInteger {
             input: 0,
-            width,
+            target,
             overflow: IntegerOverflow::Error,
         },
-        Node::CastSigned {
+        Node::CastInteger {
             input: 0,
-            width,
+            target,
             overflow: IntegerOverflow::Clamp,
         },
     ])
@@ -232,6 +233,25 @@ fn signed_casts_use_the_resolved_width_and_overflow_policy() {
         Ok(Value::Signed(-128))
     );
     assert_eq!(program.evaluate(2, &[Value::Null]), Ok(Value::Null));
+}
+
+#[test]
+fn unsigned_casts_use_the_resolved_width_and_preserve_u64_values() {
+    let width = IntegerWidth::Bits24;
+    let narrow = IntegerType::Unsigned(width);
+    let full_range = Value::Unsigned(u64::MAX);
+    assert_eq!(
+        narrow.convert(&full_range, IntegerOverflow::Error),
+        Err(Error::UnsignedOutOfRange { width, value: u64::MAX })
+    );
+    assert_eq!(
+        narrow.convert(&full_range, IntegerOverflow::Clamp),
+        Ok(Value::Unsigned(16_777_215))
+    );
+    assert_eq!(
+        IntegerType::Unsigned(IntegerWidth::Bits64).convert(&full_range, IntegerOverflow::Error),
+        Ok(full_range)
+    );
 }
 
 #[test]
