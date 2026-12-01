@@ -31,6 +31,15 @@ struct Node;
 
 namespace command
 {
+struct DdlWaitAdapter;
+struct TaskObservation;
+TaskObservation observe_ddl_task(DdlWaitAdapter &ctx, int64_t task_id, bool retry_task) noexcept;
+bool ddl_writes_blocked() noexcept;
+int32_t ddl_session_interruption(const DdlWaitAdapter &ctx) noexcept;
+bool request_ddl_cancel(const DdlWaitAdapter &ctx) noexcept;
+bool ddl_runtime_stopping(const DdlWaitAdapter &ctx) noexcept;
+void pause_ddl_poll(uint64_t interval_us) noexcept;
+
 struct AccountLookup;
 struct AccountCatalogSnapshot;
 struct AccountUpdateResult;

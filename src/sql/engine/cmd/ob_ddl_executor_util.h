@@ -69,15 +69,7 @@ public:
       query::ObILocalCommandService &local_command_service,
       int64_t &affected_rows);
   static int wait_build_index_finish(const int64_t task_id, bool &is_finish);
-  static int wait_ddl_task_to_status(
-      const int64_t task_id,
-      const share::ObDDLTaskStatus target_status,
-      ObSQLSessionInfo *session,
-      bool &is_reached);
   static int handle_session_exception(ObSQLSessionInfo &session);
-  static int cancel_ddl_task(query::ObILocalCommandService &local_command_service);
-private:
-  static bool is_server_stopped(query::ObIQueryRuntimeEnvironment &runtime_environment);
 private:
   DISALLOW_COPY_AND_ASSIGN(ObDDLExecutorUtil);
 };

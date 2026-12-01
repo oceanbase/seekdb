@@ -17,12 +17,46 @@ use crate::account_lock::{
     LockError, LockOutcome,
 };
 use crate::database_recycle::{BindError, DatabaseRecycleCommand, RecycleDatabaseService};
+use crate::ddl_wait::{
+    wait_for_task, DdlTaskId, DdlTaskObserver, TaskCompletion, UnknownStatus, WaitOutcome,
+    WaitPolicy,
+};
 use crate::task::{EmptyTaskId, TaskCancellationService, TaskIdError, TaskIdentifier};
 use crate::{ManagementCommand, ManagementError, MergeService};
 use sql_parser::{AccountPrincipal, Node};
+use std::pin::Pin;
+use std::time::Duration;
 
 #[cxx::bridge(namespace = "oceanbase::sql::command")]
 mod ffi {
+    enum TaskWaitMode {
+        Observe,
+        SchemaChange,
+        CancellableSchemaChange,
+        RetryingChange,
+    }
+
+    enum TaskWaitStatus {
+        InvalidTask,
+        Pending,
+        Completed,
+        CompletedSilently,
+        Retry,
+        Interrupted,
+        Standby,
+        ShuttingDown,
+    }
+
+    struct TaskObservation {
+        finished: bool,
+        retryable: bool,
+    }
+
+    struct TaskWaitResult {
+        status: TaskWaitStatus,
+        session_error: i32,
+    }
+
     struct AccountLookup<'a> {
         current: bool,
         name: &'a [u8],
@@ -105,6 +139,18 @@ mod ffi {
         #[namespace = "oceanbase::sql"]
         type ObResolverParams;
 
+        type DdlWaitAdapter;
+        fn observe_ddl_task(
+            ctx: Pin<&mut DdlWaitAdapter>,
+            task_id: i64,
+            retry_task: bool,
+        ) -> TaskObservation;
+        fn ddl_writes_blocked() -> bool;
+        fn ddl_session_interruption(ctx: &DdlWaitAdapter) -> i32;
+        fn request_ddl_cancel(ctx: &DdlWaitAdapter) -> bool;
+        fn ddl_runtime_stopping(ctx: &DdlWaitAdapter) -> bool;
+        fn pause_ddl_poll(interval_us: u64);
+
         fn read_account_catalog(
             ctx: &ObResolverParams,
             accounts: &[AccountLookup<'_>],
@@ -129,6 +175,13 @@ mod ffi {
     }
 
     extern "Rust" {
+        fn wait_ddl_task(
+            ctx: Pin<&mut DdlWaitAdapter>,
+            task_id: i64,
+            mode: TaskWaitMode,
+            retry_at_executor: bool,
+        ) -> TaskWaitResult;
+
         type AccountLockBinding;
         fn bind_account_lock(statement: &Node, ctx: &ObResolverParams) -> Box<AccountLockBinding>;
         // C++ consumes the diagnostic before moving or dropping the binding.
@@ -432,4 +485,93 @@ impl AccountLockBinding {
             detail,
         }
     }
+}
+
+struct TaskWaitAdapter<'a>(Pin<&'a mut ffi::DdlWaitAdapter>);
+
+impl DdlTaskObserver for TaskWaitAdapter<'_> {
+    // The C++ catalog adapter retains the row for formatting and forwarding
+    // its diagnostic in the existing SQL protocol.
+    type Completion = ();
+    type Interruption = i32;
+
+    fn observe(&mut self, task: DdlTaskId, policy: WaitPolicy) -> Option<TaskCompletion<()>> {
+        let observation = ffi::observe_ddl_task(
+            self.0.as_mut(),
+            task.get(),
+            matches!(policy, WaitPolicy::RetryingChange),
+        );
+        observation.finished.then_some(TaskCompletion {
+            result: (),
+            retryable: observation.retryable,
+        })
+    }
+
+    fn write_blocked(&mut self) -> bool {
+        ffi::ddl_writes_blocked()
+    }
+
+    fn session_interruption(&mut self) -> Option<i32> {
+        service_result(ffi::ddl_session_interruption(&self.0)).err()
+    }
+
+    fn cancel(&mut self) -> bool {
+        ffi::request_ddl_cancel(&self.0)
+    }
+
+    fn shutting_down(&mut self) -> bool {
+        ffi::ddl_runtime_stopping(&self.0)
+    }
+
+    fn wait_for_update(&mut self, interval: Duration) {
+        ffi::pause_ddl_poll(interval.as_micros() as u64);
+    }
+}
+
+fn wait_ddl_task(
+    ctx: Pin<&mut ffi::DdlWaitAdapter>,
+    task_id: i64,
+    mode: ffi::TaskWaitMode,
+    retry_at_executor: bool,
+) -> ffi::TaskWaitResult {
+    use ffi::{TaskWaitMode as Mode, TaskWaitStatus as Status};
+    let mut result = ffi::TaskWaitResult {
+        status: Status::InvalidTask,
+        session_error: 0,
+    };
+    let Some(task_id) = DdlTaskId::new(task_id) else {
+        return result;
+    };
+    let policy = match mode {
+        Mode::Observe => WaitPolicy::Observe,
+        Mode::SchemaChange => WaitPolicy::SchemaChange {
+            cancel_on_interrupt: false,
+            retry_at_executor,
+        },
+        Mode::CancellableSchemaChange => WaitPolicy::SchemaChange {
+            cancel_on_interrupt: true,
+            retry_at_executor,
+        },
+        Mode::RetryingChange => WaitPolicy::RetryingChange,
+        _ => return result,
+    };
+    result.status = match wait_for_task(task_id, policy, &mut TaskWaitAdapter(ctx)) {
+        WaitOutcome::Pending => Status::Pending,
+        WaitOutcome::Completed {
+            forward_diagnostic: true,
+            ..
+        } => Status::Completed,
+        WaitOutcome::Completed {
+            forward_diagnostic: false,
+            ..
+        } => Status::CompletedSilently,
+        WaitOutcome::Retry => Status::Retry,
+        WaitOutcome::Interrupted(error) => {
+            result.session_error = error;
+            Status::Interrupted
+        }
+        WaitOutcome::Unknown(UnknownStatus::Standby) => Status::Standby,
+        WaitOutcome::Unknown(UnknownStatus::ShuttingDown) => Status::ShuttingDown,
+    };
+    result
 }
