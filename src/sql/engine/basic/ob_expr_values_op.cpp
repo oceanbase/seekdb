@@ -169,7 +169,7 @@ int ObExprValuesOp::get_real_batch_obj_type(ObDatumMeta &src_meta,
   const ObExprValuesSpec &my_spec = MY_SPEC;
   if ((my_spec.ins_values_batch_opt_ || (ctx_.has_dynamic_values_table() && my_spec.array_group_idx_ >= 0)) &&
       T_QUESTIONMARK == src_expr->type_ &&
-      src_expr->frame_idx_ < spec_.plan_->get_expr_frame_info().const_frame_.count() +
+      src_expr->frame_idx_ < spec_.plan_->get_expr_frame_info().get_const_frame_count() +
                              spec_.plan_->get_expr_frame_info().param_frame_.count()) {
     int64_t param_idx = src_expr->extra_;
     ObPhysicalPlanCtx *plan_ctx = GET_PHY_PLAN_CTX(ctx_);
@@ -288,7 +288,7 @@ OB_INLINE int ObExprValuesOp::calc_next_row()
       } else {
         if (T_QUESTIONMARK == src_expr->type_
           && (src_expr->frame_idx_
-              < spec_.plan_->get_expr_frame_info().const_frame_.count()
+              < spec_.plan_->get_expr_frame_info().get_const_frame_count()
                   + spec_.plan_->get_expr_frame_info().param_frame_.count())) {
           /*
            * the 2nd condition with frame_idx is used to support subquery in values,

@@ -153,7 +153,7 @@ public:
   void set_contain_dynamic_eval_rt_qm(const bool v) { contain_dynamic_eval_rt_qm_ = v; }
 
   static int generate_partial_expr_frame(const ObPhysicalPlan &plan,
-                                         ObExprFrameInfo &partial_expr_frame_info,
+                                         ObPartialExprFrameInfo &partial,
                                          ObIArray<ObRawExpr *> &raw_exprs);
 
   void set_need_flatten_gen_col(const bool v) { need_flatten_gen_col_ = v; }

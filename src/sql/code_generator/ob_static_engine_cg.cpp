@@ -252,9 +252,9 @@ int ObStaticEngineCG::postorder_generate_op(ObLogicalOperator &op,
   } else if (spec->is_dml_operator()) {
     ObTableModifySpec *dml_spec = static_cast<ObTableModifySpec *>(spec);
     if (dml_spec->use_dist_das()) {
-      ObExprFrameInfo *partial_frame = OB_NEWx(ObExprFrameInfo, (&phy_plan_->get_allocator()),
-                                               phy_plan_->get_allocator(),
-                                               phy_plan_->get_expr_frame_info().rt_exprs_);
+      ObPartialExprFrameInfo *partial_frame = OB_NEWx(
+          ObPartialExprFrameInfo, (&phy_plan_->get_allocator()),
+          phy_plan_->get_allocator(), phy_plan_->get_expr_frame_info().rt_exprs_);
       OV(NULL != partial_frame, OB_ALLOCATE_MEMORY_FAILED);
       OZ(ObStaticEngineExprCG::generate_partial_expr_frame(
               *phy_plan_, *partial_frame, cur_op_exprs_));
@@ -270,9 +270,9 @@ int ObStaticEngineCG::postorder_generate_op(ObLogicalOperator &op,
       }
     }
     if (OB_SUCC(ret) && is_transmit) {
-      ObExprFrameInfo *partial_frame = OB_NEWx(ObExprFrameInfo, (&phy_plan_->get_allocator()),
-                                               phy_plan_->get_allocator(),
-                                               phy_plan_->get_expr_frame_info().rt_exprs_);
+      ObPartialExprFrameInfo *partial_frame = OB_NEWx(
+          ObPartialExprFrameInfo, (&phy_plan_->get_allocator()),
+          phy_plan_->get_allocator(), phy_plan_->get_expr_frame_info().rt_exprs_);
       OV(NULL != partial_frame, OB_ALLOCATE_MEMORY_FAILED);
       OZ(ObStaticEngineExprCG::generate_partial_expr_frame(
               *phy_plan_, *partial_frame, *partial_frame_gen.dfo_raw_exprs_));

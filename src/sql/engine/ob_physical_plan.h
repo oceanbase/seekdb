@@ -293,10 +293,8 @@ public:
 
   ObIArray<TableAccessConstraint>& get_base_constraints() { return base_constraints_; }
   const ObIArray<TableAccessConstraint>& get_base_constraints() const { return base_constraints_; }
-  ObIArray<ObPlanPwjConstraint>& get_strict_constraints() { return strict_constrinats_; }
-  const ObIArray<ObPlanPwjConstraint>& get_strict_constraints() const { return strict_constrinats_; }
-  ObIArray<ObPlanPwjConstraint>& get_non_strict_constraints() { return non_strict_constrinats_; }
-  const ObIArray<ObPlanPwjConstraint>& get_non_strict_constraints() const { return non_strict_constrinats_; }
+  const ObIArray<ObPlanPwjConstraint> &get_strict_constraints() const;
+  const ObIArray<ObPlanPwjConstraint> &get_non_strict_constraints() const;
   int set_access_constraints(const ObIArray<TableAccessConstraint> &base_constraints,
                                const ObIArray<ObPwjConstraint *> &strict_constraints,
                                const ObIArray<ObPwjConstraint *> &non_strict_constraints);
@@ -404,7 +402,7 @@ private:
 
   //for fill_result_set
   common::ColumnsFieldArray field_columns_;
-  common::ParamsFieldArray param_columns_;
+  common::ParamsFieldArray *param_columns_ = nullptr;
   uint8_t default_param_count_ = 0;
   common::ObFixedArray<share::AutoincParam, common::ObIAllocator> autoinc_params_; //auto-increment param
   share::ObTabletAutoincParam tablet_autoinc_param_;
@@ -442,15 +440,17 @@ private:
   // Used for distributed plan comparison
   // Base table access constraint, including base tables on TABLE_SCAN operator and base tables on INSERT operator
   PlanTableAccessConstraints base_constraints_;
-  // Strict partition-wise join constraint, requires that the base table partitions within the same group are logically and physically equal.
-  // Each group is an array, saving the offset of the corresponding base table in base_table_constraints_
-  // If t1, t2 need to satisfy strict constraints, then for each partition of t1 (after partition pruning), there must be a corresponding partition of t2 with the same definition (after partition pruning)
-  // Instead of on the same physical machine
-  PlanPwjConstraintArray strict_constrinats_;
-  // Non-strict partition wise join constraint, requires that the base table partitions within a group are physically equal, currently only UNION ALL uses non-strict constraints
-  // Each group is an array, saving the offset of the corresponding base table in base_table_constraints_
-  // If t1, t2 need to satisfy non-strict constraints, then for each partition of t1 after partition pruning, there must be a partition of t2 on the same physical machine
-  PlanPwjConstraintArray non_strict_constrinats_;
+  struct PartitionWiseJoinConstraints
+  {
+    explicit PartitionWiseJoinConstraints(common::ObIAllocator &allocator)
+      : strict_(allocator), non_strict_(allocator)
+    {}
+
+    // Each group stores offsets into base_constraints_.
+    PlanPwjConstraintArray strict_;      // Matching partition definitions and placement.
+    PlanPwjConstraintArray non_strict_;  // Matching placement only.
+  };
+  PartitionWiseJoinConstraints *pwj_constraints_ = nullptr;
 public:
   ObExprFrameInfo expr_frame_info_;
 

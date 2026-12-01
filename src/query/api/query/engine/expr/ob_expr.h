@@ -698,10 +698,10 @@ public:
     // helper member for inner_functions_ serialize && deserialize
     sql::serializable_function *ser_inner_functions_;
   };
-  uint32_t inner_func_cnt_;
   ObExpr **args_;
-  uint32_t arg_cnt_;
   ObExpr **parents_;
+  uint32_t inner_func_cnt_;
+  uint32_t arg_cnt_;
   uint32_t parent_cnt_;
   // frame index
   uint32_t frame_idx_;

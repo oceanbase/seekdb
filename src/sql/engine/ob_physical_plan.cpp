@@ -40,7 +40,6 @@ ObPhysicalPlan::ObPhysicalPlan(MemoryContext &mem_context /* = CURRENT_CONTEXT *
     param_count_(0),
     signature_(0),
     field_columns_(mem_context->get_arena_allocator()),
-    param_columns_(mem_context->get_arena_allocator()),
     autoinc_params_(allocator_),
     stmt_need_privs_(allocator_),
     vars_(allocator_),
@@ -62,8 +61,6 @@ ObPhysicalPlan::ObPhysicalPlan(MemoryContext &mem_context /* = CURRENT_CONTEXT *
     table_access_plans_(allocator_),
     das_table_access_plans_(allocator_),
     base_constraints_(allocator_),
-    strict_constrinats_(allocator_),
-    non_strict_constrinats_(allocator_),
     expr_frame_info_(allocator_),
     stat_(),
     var_init_exprs_(allocator_),
@@ -125,7 +122,7 @@ void ObPhysicalPlan::reset()
   param_count_ = 0;
   signature_ = 0;
   field_columns_.reset();
-  param_columns_.reset();
+  OB_DELETEx(ParamsFieldArray, (&allocator_), param_columns_);
   default_param_count_ = 0;
   autoinc_params_.reset();
   stmt_need_privs_.reset();
@@ -160,8 +157,7 @@ void ObPhysicalPlan::reset()
   is_late_materialized_ = false;
   is_plain_insert_ = false;
   base_constraints_.reset();
-  strict_constrinats_.reset();
-  non_strict_constrinats_.reset();
+  OB_DELETEx(PartitionWiseJoinConstraints, (&allocator_), pwj_constraints_);
   contain_paramed_column_field_ = false;
   need_consistent_snapshot_ = true;
   is_batched_multi_stmt_ = false;
@@ -197,6 +193,8 @@ void ObPhysicalPlan::destroy()
 #endif
   sql_expression_factory_.destroy();
   expr_op_factory_.destroy();
+  OB_DELETEx(ParamsFieldArray, (&allocator_), param_columns_);
+  OB_DELETEx(PartitionWiseJoinConstraints, (&allocator_), pwj_constraints_);
   subschema_ctx_.destroy();
 }
 
@@ -302,8 +300,8 @@ private:
 
 const ParamsFieldIArray &ObPhysicalPlan::get_param_fields() const
 {
-  if (default_param_count_ == 0) {
-    return param_columns_;
+  if (param_columns_ != nullptr) {
+    return *param_columns_;
   }
   static const DefaultPreparedParamFields default_fields;
   return default_fields.get(default_param_count_);
@@ -312,20 +310,27 @@ const ParamsFieldIArray &ObPhysicalPlan::get_param_fields() const
 int ObPhysicalPlan::set_param_fields(const common::ParamsFieldArray &params, bool ordinary_ps)
 {
   int ret = OB_SUCCESS;
-  const int64_t N = params.count();
-  if (ordinary_ps && N <= COMMON_PARAM_NUM) {
-    default_param_count_ = static_cast<uint8_t>(N);
-    return ret;
-  }
-  WITH_CONTEXT(mem_context_) {
-    if(N > 0 && OB_FAIL(param_columns_.reserve(N))) {
-    }
-    ObField tmp_field;
-    for (int i = 0; OB_SUCC(ret) && i < N; ++i) {
-      const ObField &param_field = params.at(i);
-      if (OB_FAIL(tmp_field.deep_copy(param_field, &allocator_))) {
-      } else if (OB_FAIL(param_columns_.push_back(tmp_field))) {
+  const int64_t param_count = params.count();
+  OB_DELETEx(ParamsFieldArray, (&allocator_), param_columns_);
+  default_param_count_ = 0;
+  if (ordinary_ps && param_count <= COMMON_PARAM_NUM) {
+    default_param_count_ = static_cast<uint8_t>(param_count);
+  } else if (param_count > 0) {
+    WITH_CONTEXT(mem_context_) {
+      if (OB_ISNULL(param_columns_ = OB_NEWx(ParamsFieldArray, (&allocator_), allocator_))) {
+        ret = OB_ALLOCATE_MEMORY_FAILED;
+      } else if (OB_FAIL(param_columns_->reserve(param_count))) {
+      } else {
+        ObField tmp_field;
+        for (int64_t i = 0; OB_SUCC(ret) && i < param_count; ++i) {
+          if (OB_FAIL(tmp_field.deep_copy(params.at(i), &allocator_))) {
+          } else if (OB_FAIL(param_columns_->push_back(tmp_field))) {
+          }
+        }
       }
+    }
+    if (OB_FAIL(ret)) {
+      OB_DELETEx(ParamsFieldArray, (&allocator_), param_columns_);
     }
   }
   return ret;
@@ -673,6 +678,52 @@ int ObPhysicalPlan::set_table_access_plans(const ObTablePartitionInfoArray &info
   return ret;
 }
 
+namespace
+{
+const PlanPwjConstraintArray empty_pwj_constraints;
+
+int copy_pwj_constraints(const ObIArray<ObPwjConstraint *> &src,
+                         ObIAllocator &allocator,
+                         PlanPwjConstraintArray &dest)
+{
+  int ret = OB_SUCCESS;
+  if (!src.empty()) {
+    dest.reset();
+    dest.set_allocator(&allocator);
+    if (OB_FAIL(dest.init(src.count()))) {
+    } else if (OB_FAIL(dest.prepare_allocate(src.count()))) {
+    } else {
+      for (int64_t i = 0; OB_SUCC(ret) && i < src.count(); ++i) {
+        const ObPwjConstraint *constraint = src.at(i);
+        if (OB_ISNULL(constraint) || constraint->empty()) {
+          ret = OB_ERR_UNEXPECTED;
+        } else {
+          ObPlanPwjConstraint &copy = dest.at(i);
+          copy.reset();
+          copy.set_allocator(&allocator);
+          if (OB_FAIL(copy.init(constraint->count()))) {
+          }
+          for (int64_t j = 0; OB_SUCC(ret) && j < constraint->count(); ++j) {
+            ret = copy.push_back(constraint->at(j));
+          }
+        }
+      }
+    }
+  }
+  return ret;
+}
+} // namespace
+
+const ObIArray<ObPlanPwjConstraint> &ObPhysicalPlan::get_strict_constraints() const
+{
+  return pwj_constraints_ == nullptr ? empty_pwj_constraints : pwj_constraints_->strict_;
+}
+
+const ObIArray<ObPlanPwjConstraint> &ObPhysicalPlan::get_non_strict_constraints() const
+{
+  return pwj_constraints_ == nullptr ? empty_pwj_constraints : pwj_constraints_->non_strict_;
+}
+
 int ObPhysicalPlan::set_access_constraints(const ObIArray<TableAccessConstraint> &base_constraints,
                                              const ObIArray<ObPwjConstraint *> &strict_constraints,
                                              const ObIArray<ObPwjConstraint *> &non_strict_constraints)
@@ -690,63 +741,17 @@ int ObPhysicalPlan::set_access_constraints(const ObIArray<TableAccessConstraint>
     }
   }
 
-  if (OB_SUCC(ret) && strict_constraints.count() > 0) {
-    strict_constrinats_.reset();
-    strict_constrinats_.set_allocator(&allocator_);
-    if (OB_FAIL(strict_constrinats_.init(strict_constraints.count()))) {
-    } else if (OB_FAIL(strict_constrinats_.prepare_allocate(strict_constraints.count()))) {
-    } else {
-      ObPwjConstraint *cur_cons;
-      for (int64_t i = 0; OB_SUCC(ret) && i < strict_constraints.count(); ++i) {
-        if (OB_ISNULL(cur_cons = strict_constraints.at(i))) {
-          ret = OB_ERR_UNEXPECTED;
-        } else if (cur_cons->count() <= 0) {
-          ret = OB_ERR_UNEXPECTED;
-        } else {
-          strict_constrinats_.at(i).reset();
-          strict_constrinats_.at(i).set_allocator(&allocator_);
-          if (OB_FAIL(strict_constrinats_.at(i).init(cur_cons->count()))) {
-          }
-          for (int64_t j = 0; OB_SUCC(ret) && j < cur_cons->count(); ++j) {
-            if (OB_FAIL(strict_constrinats_.at(i).push_back(cur_cons->at(j)))) {
-            } else { /*do nothing*/ }
-          }
-        }
-      }
+  if (OB_SUCC(ret) && (!strict_constraints.empty() || !non_strict_constraints.empty())) {
+    if (pwj_constraints_ == nullptr
+        && OB_ISNULL(pwj_constraints_ = OB_NEWx(PartitionWiseJoinConstraints, (&allocator_), allocator_))) {
+      ret = OB_ALLOCATE_MEMORY_FAILED;
+    } else if (OB_FAIL(copy_pwj_constraints(strict_constraints, allocator_, pwj_constraints_->strict_))) {
+    } else if (OB_FAIL(copy_pwj_constraints(non_strict_constraints, allocator_, pwj_constraints_->non_strict_))) {
     }
   }
-
-  if (OB_SUCC(ret) && non_strict_constraints.count() > 0) {
-    non_strict_constrinats_.reset();
-    non_strict_constrinats_.set_allocator(&allocator_);
-    if (OB_FAIL(non_strict_constrinats_.init(non_strict_constraints.count()))) {
-    } else if (OB_FAIL(non_strict_constrinats_.prepare_allocate(non_strict_constraints.count()))) {
-    } else {
-      ObPwjConstraint *cur_cons;
-      for (int64_t i = 0; OB_SUCC(ret) && i < non_strict_constraints.count(); ++i) {
-        if (OB_ISNULL(cur_cons = non_strict_constraints.at(i))) {
-          ret = OB_ERR_UNEXPECTED;
-        } else if (cur_cons->count() <= 0) {
-          ret = OB_ERR_UNEXPECTED;
-        } else {
-          non_strict_constrinats_.at(i).reset();
-          non_strict_constrinats_.at(i).set_allocator(&allocator_);
-          if (OB_FAIL(non_strict_constrinats_.at(i).init(cur_cons->count()))) {
-          }
-          for (int64_t j = 0; OB_SUCC(ret) && j < cur_cons->count(); ++j) {
-            if (OB_FAIL(non_strict_constrinats_.at(i).push_back(cur_cons->at(j)))) {
-            } else { /*do nothing*/ }
-          }
-        }
-      }
-    }
-  }
-
   if (OB_FAIL(ret)) {
     base_constraints_.reset();
-    strict_constrinats_.reset();
-    non_strict_constrinats_.reset();
-  } else {
+    OB_DELETEx(PartitionWiseJoinConstraints, (&allocator_), pwj_constraints_);
   }
 
   return ret;
