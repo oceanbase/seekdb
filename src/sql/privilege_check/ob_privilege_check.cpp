@@ -1094,24 +1094,17 @@ int get_trigger_stmt_need_privs(
                         && stmt::T_DROP_TRIGGER != basic_stmt->get_stmt_type())) {
     ret = OB_INVALID_ARGUMENT;
   } else {
-    if (stmt::T_CREATE_TRIGGER == basic_stmt->get_stmt_type()) {
-      const ObCreateTriggerStmt *stmt = static_cast<const ObCreateTriggerStmt*>(basic_stmt);
+    const auto *stmt = static_cast<const TriggerMutationStmt *>(basic_stmt);
+    const auto *binding = stmt->request();
+    if (OB_ISNULL(binding)) {
+      ret = OB_ERR_UNEXPECTED;
+    } else if (binding->trigger_has_base_table()) {
       ObNeedPriv need_priv;
-      need_priv.table_ = stmt->get_trigger_arg().base_object_name_;
-      need_priv.db_ = stmt->get_trigger_arg().base_object_database_;
+      need_priv.table_ = syntax_text(binding->trigger_base_table());
+      need_priv.db_ = syntax_text(binding->trigger_base_database());
       need_priv.priv_level_ = OB_PRIV_TABLE_LEVEL;
       need_priv.priv_set_ = OB_PRIV_TRIGGER;
       ADD_NEED_PRIV(need_priv);
-    } else if (stmt::T_DROP_TRIGGER == basic_stmt->get_stmt_type()) {
-      const ObDropTriggerStmt *stmt = static_cast<const ObDropTriggerStmt*>(basic_stmt);
-      if(stmt->is_exist) {
-        ObNeedPriv need_priv;
-        need_priv.table_ = stmt->trigger_table_name_;
-        need_priv.db_ = stmt->get_trigger_arg().trigger_database_;
-        need_priv.priv_level_ = OB_PRIV_TABLE_LEVEL;
-        need_priv.priv_set_ = OB_PRIV_TRIGGER;
-        ADD_NEED_PRIV(need_priv);
-      }
     }
   }
   return ret;

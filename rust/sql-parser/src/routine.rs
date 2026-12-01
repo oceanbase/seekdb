@@ -468,6 +468,72 @@ pub(crate) fn package_replace(node: &Node) -> bool {
     node.value != 0
 }
 
+#[derive(Clone, Copy)]
+pub enum TriggerEvent {
+    Insert,
+    Update,
+    Delete,
+}
+
+pub struct TriggerOrderSyntax<'a> {
+    pub follows: bool,
+    pub reference: &'a Node,
+}
+
+pub struct CreateTriggerSyntax<'a> {
+    pub name: &'a Node,
+    pub table: &'a Node,
+    pub definition: &'a Node,
+    pub body: &'a Node,
+    pub definer: Option<crate::AccountIdentity<'a>>,
+    pub order: Option<TriggerOrderSyntax<'a>>,
+    pub after: bool,
+    pub event: TriggerEvent,
+    pub if_not_exists: bool,
+}
+
+pub enum TriggerSyntax<'a> {
+    Create(CreateTriggerSyntax<'a>),
+    Drop { name: &'a Node, if_exists: bool },
+}
+
+impl Node {
+    pub fn trigger_command(&self) -> Option<TriggerSyntax<'_>> {
+        match self.kind {
+            Kind::CreateTrigger => {
+                let source = trigger_source(self);
+                let definition = trigger_definition(source);
+                let event = match trigger_event(definition) {
+                    Kind::Insert => TriggerEvent::Insert,
+                    Kind::Update => TriggerEvent::Update,
+                    Kind::Delete => TriggerEvent::Delete,
+                    _ => unreachable!("validated trigger event"),
+                };
+                Some(TriggerSyntax::Create(CreateTriggerSyntax {
+                    name: trigger_name(source),
+                    table: trigger_table(definition),
+                    definition,
+                    body: trigger_body(definition),
+                    definer: trigger_has_definer(self)
+                        .then(|| crate::access::account_identity(trigger_definer(self))),
+                    order: trigger_has_order(definition).then(|| TriggerOrderSyntax {
+                        follows: trigger_order_follows(definition),
+                        reference: trigger_order_name(definition),
+                    }),
+                    after: trigger_after(definition),
+                    event,
+                    if_not_exists: trigger_if_not_exists(source),
+                }))
+            }
+            Kind::DropTrigger => Some(TriggerSyntax::Drop {
+                name: trigger_name(self),
+                if_exists: trigger_if_exists(self),
+            }),
+            _ => None,
+        }
+    }
+}
+
 pub(crate) fn trigger_source(node: &Node) -> &Node {
     &node.children[1]
 }

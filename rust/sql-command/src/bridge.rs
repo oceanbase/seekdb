@@ -71,6 +71,12 @@ use crate::table_mutation::{
     Submitted, TableMutation, TableMutationCatalog, TableMutationService,
 };
 use crate::task::{TaskCancellationService, TaskIdError, TaskIdentifier};
+use crate::trigger_binding::{
+    DropTarget, TriggerBindError, TriggerCatalog, TriggerCommand, TriggerOrdering,
+};
+use crate::trigger_lifecycle::{
+    self, TriggerCreationService, TriggerOutcome, TriggerVersions, TriggerWriteError,
+};
 use crate::view_definition::{
     ViewBindError, ViewChange, ViewColumnFacts, ViewCommand, ViewDefinitionService, ViewService,
 };
@@ -116,6 +122,71 @@ mod ffi {
     struct TaskWaitResult {
         status: TaskWaitStatus,
         session_error: i32,
+    }
+
+    enum TriggerBindingStatus {
+        Bound,
+        WrongStatement,
+        CatalogError,
+        DefinerDenied,
+        OrderReference,
+        Missing,
+    }
+
+    enum TriggerEvent {
+        Insert,
+        Update,
+        Delete,
+    }
+
+    struct TriggerHeader<'a> {
+        name: &'a Node,
+        table: &'a Node,
+        definition: &'a Node,
+        definer: RoutineDefinerInput<'a>,
+        after: bool,
+        event: TriggerEvent,
+    }
+
+    struct TriggerTableFact {
+        code: i32,
+        database: Vec<u8>,
+        table: Vec<u8>,
+    }
+
+    struct TriggerReferenceFact {
+        code: i32,
+        name: Vec<u8>,
+        has_database: bool,
+        found: bool,
+        same_table_and_event: bool,
+    }
+
+    struct TriggerDropFact {
+        code: i32,
+        database: Vec<u8>,
+        name: Vec<u8>,
+        table: Vec<u8>,
+        exists: bool,
+    }
+
+    enum TriggerPublishStatus {
+        Applied,
+        AlreadyExists,
+        ConcurrentChange,
+        Failed,
+    }
+
+    struct TriggerPublishResult {
+        status: TriggerPublishStatus,
+        code: i32,
+        table_version: i64,
+        trigger_version: i64,
+    }
+
+    struct TriggerExecutionResult {
+        code: i32,
+        already_exists: bool,
     }
 
     enum RoutineDefinitionStatus {
@@ -956,6 +1027,39 @@ mod ffi {
         fn ddl_runtime_stopping(ctx: &DdlWaitAdapter) -> bool;
         fn pause_ddl_poll(interval_us: u64);
 
+        type TriggerDefinitionAdapter;
+        fn begin_trigger_definition(ctx: Pin<&mut TriggerDefinitionAdapter>) -> RoutineActorFact;
+        fn prepare_trigger_header(
+            ctx: Pin<&mut TriggerDefinitionAdapter>,
+            header: TriggerHeader<'_>,
+        ) -> TriggerTableFact;
+        fn prepare_trigger_order(
+            ctx: Pin<&mut TriggerDefinitionAdapter>,
+            reference: &Node,
+            follows: bool,
+        ) -> TriggerReferenceFact;
+        fn compile_trigger_body(ctx: Pin<&mut TriggerDefinitionAdapter>, body: &Node) -> i32;
+        fn read_trigger_drop_target(
+            ctx: Pin<&mut TriggerDefinitionAdapter>,
+            name: &Node,
+        ) -> TriggerDropFact;
+
+        type TriggerApplyAdapter;
+        fn publish_trigger(ctx: Pin<&mut TriggerApplyAdapter>) -> TriggerPublishResult;
+        fn analyze_trigger_dependencies(ctx: Pin<&mut TriggerApplyAdapter>)
+            -> TriggerPublishResult;
+        fn publish_trigger_dependencies(
+            ctx: Pin<&mut TriggerApplyAdapter>,
+            table_version: i64,
+            trigger_version: i64,
+        ) -> TriggerPublishResult;
+        fn drop_bound_trigger(
+            ctx: &TriggerApplyAdapter,
+            database: &[u8],
+            name: &[u8],
+            if_exists: bool,
+        ) -> i32;
+
         type RoutineDefinitionAdapter;
         fn begin_routine_definition(ctx: Pin<&mut RoutineDefinitionAdapter>) -> RoutineActorFact;
         fn prepare_routine_header(
@@ -1157,6 +1261,22 @@ mod ffi {
     }
 
     extern "Rust" {
+        type TriggerBinding;
+        fn bind_trigger_definition(
+            syntax: &Node,
+            ctx: Pin<&mut TriggerDefinitionAdapter>,
+        ) -> Box<TriggerBinding>;
+        fn trigger_status(self: &TriggerBinding) -> TriggerBindingStatus;
+        fn trigger_error_code(self: &TriggerBinding) -> i32;
+        fn trigger_order_name(self: &TriggerBinding) -> &[u8];
+        fn trigger_has_base_table(self: &TriggerBinding) -> bool;
+        fn trigger_base_database(self: &TriggerBinding) -> &[u8];
+        fn trigger_base_table(self: &TriggerBinding) -> &[u8];
+        fn execute_trigger(
+            self: &TriggerBinding,
+            ctx: Pin<&mut TriggerApplyAdapter>,
+        ) -> TriggerExecutionResult;
+
         type RoutineDefinitionBinding;
         fn bind_create_routine(
             statement: &Node,
@@ -3753,6 +3873,223 @@ impl RoutineDefinitionBinding {
                 already_exists: matches!(outcome, RoutineOutcome::Existing),
             },
             Err(code) => ffi::RoutineCreateResult {
+                code,
+                already_exists: false,
+            },
+        }
+    }
+}
+
+struct TriggerCatalogWire<'a>(Pin<&'a mut ffi::TriggerDefinitionAdapter>);
+
+impl TriggerCatalog for TriggerCatalogWire<'_> {
+    type Error = i32;
+
+    fn begin_creation(&mut self) -> Result<RoutineActor, i32> {
+        let actor = ffi::begin_trigger_definition(self.0.as_mut());
+        service_result(actor.code)?;
+        Ok(RoutineActor {
+            username: actor.username.into_boxed_slice(),
+            host: actor.host.into_boxed_slice(),
+            superuser: actor.superuser,
+            internal: actor.internal,
+        })
+    }
+
+    fn prepare_definition(
+        &mut self,
+        syntax: &sql_parser::CreateTriggerSyntax<'_>,
+        definer: RoutineDefiner<'_>,
+    ) -> Result<TableName, i32> {
+        use sql_parser::TriggerEvent;
+        let event = match syntax.event {
+            TriggerEvent::Insert => ffi::TriggerEvent::Insert,
+            TriggerEvent::Update => ffi::TriggerEvent::Update,
+            TriggerEvent::Delete => ffi::TriggerEvent::Delete,
+        };
+        let result = ffi::prepare_trigger_header(
+            self.0.as_mut(),
+            ffi::TriggerHeader {
+                name: syntax.name,
+                table: syntax.table,
+                definition: syntax.definition,
+                definer: ffi::RoutineDefinerInput {
+                    username: definer.username,
+                    host: definer.host,
+                    explicitly_named: definer.explicitly_named,
+                },
+                after: syntax.after,
+                event,
+            },
+        );
+        service_result(result.code)?;
+        Ok(TableName {
+            database: result.database.into_boxed_slice(),
+            table: result.table.into_boxed_slice(),
+        })
+    }
+
+    fn order(&mut self, order: sql_parser::TriggerOrderSyntax<'_>) -> Result<TriggerOrdering, i32> {
+        let fact = ffi::prepare_trigger_order(self.0.as_mut(), order.reference, order.follows);
+        service_result(fact.code)?;
+        Ok(TriggerOrdering {
+            database_qualified: fact.has_database,
+            reference_present: fact.found,
+            same_table_and_event: fact.same_table_and_event,
+            reference_name: fact.name.into_boxed_slice(),
+        })
+    }
+
+    fn compile_body(&mut self, body: &Node) -> Result<(), i32> {
+        service_result(ffi::compile_trigger_body(self.0.as_mut(), body))
+    }
+
+    fn drop_target(&mut self, name: &Node) -> Result<DropTarget, i32> {
+        let result = ffi::read_trigger_drop_target(self.0.as_mut(), name);
+        service_result(result.code)?;
+        Ok(DropTarget {
+            base_table: result.exists.then(|| TableName {
+                database: result.database.clone().into_boxed_slice(),
+                table: result.table.into_boxed_slice(),
+            }),
+            name: RoutineName {
+                database: result.database.into_boxed_slice(),
+                name: result.name.into_boxed_slice(),
+            },
+        })
+    }
+}
+
+struct TriggerApplyWire<'a>(Pin<&'a mut ffi::TriggerApplyAdapter>);
+
+fn trigger_versions(
+    result: ffi::TriggerPublishResult,
+) -> Result<TriggerVersions, TriggerWriteError<i32>> {
+    use ffi::TriggerPublishStatus as Status;
+    match result.status {
+        Status::Applied => Ok(TriggerVersions {
+            table: result.table_version,
+            trigger: result.trigger_version,
+        }),
+        Status::AlreadyExists => Err(TriggerWriteError::AlreadyExists(result.code)),
+        Status::ConcurrentChange => Err(TriggerWriteError::ConcurrentChange(result.code)),
+        Status::Failed => Err(TriggerWriteError::Failed(result.code)),
+        _ => Err(TriggerWriteError::Failed(ERR_UNEXPECTED)),
+    }
+}
+
+impl TriggerCreationService for TriggerApplyWire<'_> {
+    type Error = i32;
+
+    fn publish(&mut self) -> Result<TriggerVersions, TriggerWriteError<i32>> {
+        trigger_versions(ffi::publish_trigger(self.0.as_mut()))
+    }
+
+    fn analyze_dependencies(&mut self) -> Result<(), TriggerWriteError<i32>> {
+        trigger_versions(ffi::analyze_trigger_dependencies(self.0.as_mut())).map(|_| ())
+    }
+
+    fn publish_dependencies(
+        &mut self,
+        versions: TriggerVersions,
+    ) -> Result<(), TriggerWriteError<i32>> {
+        trigger_versions(ffi::publish_trigger_dependencies(
+            self.0.as_mut(),
+            versions.table,
+            versions.trigger,
+        ))
+        .map(|_| ())
+    }
+}
+
+struct TriggerBinding(Result<Option<TriggerCommand>, TriggerBindError<i32>>);
+
+fn bind_trigger_definition(
+    statement: &Node,
+    ctx: Pin<&mut ffi::TriggerDefinitionAdapter>,
+) -> Box<TriggerBinding> {
+    Box::new(TriggerBinding(TriggerCommand::bind(
+        statement,
+        &mut TriggerCatalogWire(ctx),
+    )))
+}
+
+impl TriggerBinding {
+    fn trigger_status(&self) -> ffi::TriggerBindingStatus {
+        use ffi::TriggerBindingStatus as Status;
+        match &self.0 {
+            Ok(Some(_)) => Status::Bound,
+            Ok(None) => Status::WrongStatement,
+            Err(TriggerBindError::Catalog(_)) => Status::CatalogError,
+            Err(TriggerBindError::DefinerDenied) => Status::DefinerDenied,
+            Err(TriggerBindError::OrderReference(_)) => Status::OrderReference,
+            Err(TriggerBindError::Missing) => Status::Missing,
+        }
+    }
+
+    fn trigger_error_code(&self) -> i32 {
+        match self.0 {
+            Err(TriggerBindError::Catalog(code)) => code,
+            _ => ERR_UNEXPECTED,
+        }
+    }
+
+    fn trigger_order_name(&self) -> &[u8] {
+        match &self.0 {
+            Err(TriggerBindError::OrderReference(name)) => name,
+            _ => &[],
+        }
+    }
+
+    fn trigger_privilege_target(&self) -> Option<&TableName> {
+        match &self.0 {
+            Ok(Some(TriggerCommand::Create(command))) => Some(&command.base_table),
+            Ok(Some(TriggerCommand::Drop(command))) => command.target.base_table.as_ref(),
+            _ => None,
+        }
+    }
+
+    fn trigger_has_base_table(&self) -> bool {
+        self.trigger_privilege_target().is_some()
+    }
+
+    fn trigger_base_database(&self) -> &[u8] {
+        self.trigger_privilege_target()
+            .map_or(&[], |table| &table.database)
+    }
+
+    fn trigger_base_table(&self) -> &[u8] {
+        self.trigger_privilege_target()
+            .map_or(&[], |table| &table.table)
+    }
+
+    fn execute_trigger(
+        &self,
+        ctx: Pin<&mut ffi::TriggerApplyAdapter>,
+    ) -> ffi::TriggerExecutionResult {
+        let result = match &self.0 {
+            Ok(Some(TriggerCommand::Create(command))) => {
+                trigger_lifecycle::create_trigger(&mut TriggerApplyWire(ctx), command.if_not_exists)
+                    .map(|outcome| matches!(outcome, TriggerOutcome::Existing))
+            }
+            Ok(Some(TriggerCommand::Drop(command))) => {
+                let name = &command.target.name;
+                service_result(ffi::drop_bound_trigger(
+                    &ctx,
+                    &name.database,
+                    &name.name,
+                    command.if_exists,
+                ))
+                .map(|()| false)
+            }
+            _ => Err(ERR_UNEXPECTED),
+        };
+        match result {
+            Ok(already_exists) => ffi::TriggerExecutionResult {
+                code: 0,
+                already_exists,
+            },
+            Err(code) => ffi::TriggerExecutionResult {
                 code,
                 already_exists: false,
             },

@@ -31,6 +31,8 @@ pub mod table_comparison;
 pub mod table_copy;
 pub mod table_mutation;
 pub mod task;
+pub mod trigger_binding;
+pub mod trigger_lifecycle;
 pub mod view_definition;
 
 use cache::{CacheCommand, CacheService};

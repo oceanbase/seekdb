@@ -1,0 +1,23 @@
+CREATE TABLE trigger_source (id INT PRIMARY KEY);
+CREATE TABLE trigger_events (seq INT NOT NULL AUTO_INCREMENT PRIMARY KEY, marker INT);
+CREATE TRIGGER first_event BEFORE INSERT ON trigger_source FOR EACH ROW INSERT INTO trigger_events(marker) VALUES (NEW.id);
+CREATE TRIGGER second_event BEFORE INSERT ON trigger_source FOR EACH ROW FOLLOWS first_event INSERT INTO trigger_events(marker) VALUES (NEW.id + 100);
+CREATE TRIGGER IF NOT EXISTS second_event BEFORE INSERT ON trigger_source FOR EACH ROW INSERT INTO trigger_events(marker) VALUES (999);
+INSERT INTO trigger_source VALUES (1);
+SELECT marker FROM trigger_events ORDER BY seq;
+CREATE USER trigger_reader IDENTIFIED BY 'test_password';
+GRANT SELECT ON test.trigger_source TO trigger_reader;
+connect (reader,localhost,trigger_reader,test_password,test,$MASTER_MYPORT);
+--error 1142
+DROP TRIGGER first_event;
+disconnect reader;
+connection default;
+DROP USER trigger_reader;
+DROP TRIGGER first_event;
+DROP TRIGGER IF EXISTS first_event;
+INSERT INTO trigger_source VALUES (2);
+SELECT marker FROM trigger_events ORDER BY seq;
+--error 1360
+DROP TRIGGER missing_event;
+DROP TRIGGER second_event;
+DROP TABLE trigger_source, trigger_events;

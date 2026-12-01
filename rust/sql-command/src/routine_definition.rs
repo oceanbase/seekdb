@@ -71,7 +71,7 @@ pub trait RoutineCreationService {
     fn submit(&mut self) -> RoutineSubmission<Self::Error>;
 }
 
-fn select_definer<'a>(
+pub(crate) fn select_definer<'a>(
     definer: Option<AccountIdentity<'a>>,
     actor: &'a RoutineActor,
 ) -> Option<RoutineDefiner<'a>> {

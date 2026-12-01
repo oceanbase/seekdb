@@ -72,6 +72,27 @@ struct RoutineCreationAdapter;
 struct RoutineCreateResult;
 RoutineCreateResult publish_routine(RoutineCreationAdapter &ctx) noexcept;
 
+struct TriggerDefinitionAdapter;
+struct TriggerHeader;
+struct TriggerTableFact;
+struct TriggerReferenceFact;
+struct TriggerDropFact;
+RoutineActorFact begin_trigger_definition(TriggerDefinitionAdapter &ctx) noexcept;
+TriggerTableFact prepare_trigger_header(TriggerDefinitionAdapter &ctx, TriggerHeader header) noexcept;
+TriggerReferenceFact prepare_trigger_order(TriggerDefinitionAdapter &ctx, const peg::Node &reference,
+    bool follows) noexcept;
+int32_t compile_trigger_body(TriggerDefinitionAdapter &ctx, const peg::Node &body) noexcept;
+TriggerDropFact read_trigger_drop_target(TriggerDefinitionAdapter &ctx, const peg::Node &name) noexcept;
+
+struct TriggerApplyAdapter;
+struct TriggerPublishResult;
+TriggerPublishResult publish_trigger(TriggerApplyAdapter &ctx) noexcept;
+TriggerPublishResult analyze_trigger_dependencies(TriggerApplyAdapter &ctx) noexcept;
+TriggerPublishResult publish_trigger_dependencies(TriggerApplyAdapter &ctx, int64_t table_version,
+    int64_t trigger_version) noexcept;
+int32_t drop_bound_trigger(const TriggerApplyAdapter &ctx, rust::Slice<const uint8_t> database,
+    rust::Slice<const uint8_t> name, bool if_exists) noexcept;
+
 struct RoutineCatalogAdapter;
 struct RoutineTargetFact;
 struct RoutineChange;

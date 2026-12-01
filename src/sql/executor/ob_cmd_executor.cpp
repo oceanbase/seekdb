@@ -380,12 +380,9 @@ int ObCmdExecutor::execute(ObExecContext &ctx, ObICmd &cmd)
         DEFINE_EXECUTE_CMD(ObDropPackageStmt, ObDropPackageExecutor);
         break;
       }
-      case stmt::T_CREATE_TRIGGER: {
-        DEFINE_EXECUTE_CMD(ObCreateTriggerStmt, ObCreateTriggerExecutor);
-        break;
-      }
+      case stmt::T_CREATE_TRIGGER:
       case stmt::T_DROP_TRIGGER: {
-        DEFINE_EXECUTE_CMD(ObDropTriggerStmt, ObDropTriggerExecutor);
+        DEFINE_EXECUTE_CMD(TriggerMutationStmt, TriggerMutationExecutor);
         break;
       }
       case stmt::T_ANALYZE: {

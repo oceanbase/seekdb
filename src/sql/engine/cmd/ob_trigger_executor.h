@@ -30,37 +30,12 @@ namespace sql
 {
 class ObExecContext;
 class ObIPLSqlRuntime;
-class ObCreateTriggerStmt;
-class ObDropTriggerStmt;
+class TriggerMutationStmt;
 
-class ObCreateTriggerExecutor
+class TriggerMutationExecutor
 {
 public:
-  ObCreateTriggerExecutor() {}
-  virtual ~ObCreateTriggerExecutor() {}
-  int execute(ObExecContext &ctx, ObCreateTriggerStmt &stmt);
-  int analyze_dependencies(share::schema::ObSchemaGetterGuard &schema_guard,
-                           ObSQLSessionInfo *session_info,
-                           ObPlanCache &plan_cache,
-                           ObIPLSqlRuntime *pl_sql_runtime,
-                           pl::ObPL *pl_engine,
-                           common::ObMySQLProxy *sql_proxy,
-                           ObIAllocator &allocator,
-                           obcall::ObCreateTriggerArg &arg);
-private:
-  ObCreateTriggerExecutor(const ObCreateTriggerExecutor&);
-  void operator=(const ObCreateTriggerExecutor&);
-};
-
-class ObDropTriggerExecutor
-{
-public:
-  ObDropTriggerExecutor() {}
-  virtual ~ObDropTriggerExecutor() {}
-  int execute(ObExecContext &ctx, ObDropTriggerStmt &stmt);
-private:
-  ObDropTriggerExecutor(const ObDropTriggerExecutor&);
-  void operator=(const ObDropTriggerExecutor&);
+  int execute(ObExecContext &ctx, TriggerMutationStmt &stmt);
 };
 
 } // namespace sql

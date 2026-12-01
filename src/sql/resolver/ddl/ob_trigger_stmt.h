@@ -14,67 +14,32 @@
  * limitations under the License.
  */
 
-#ifndef OCEANBASE_SQL_RESOLVER_DDL_OB_TRIGGER_STMT_
-#define OCEANBASE_SQL_RESOLVER_DDL_OB_TRIGGER_STMT_
+#pragma once
 
+#include "rust/sql_command.h"
 #include "share/ob_rpc_struct.h"
-#include "sql/resolver/ddl/ob_ddl_stmt.h"
+#include "sql/resolver/ddl/command_stmt.h"
 
-namespace oceanbase
+namespace oceanbase::sql
 {
-namespace sql
-{
-
-class ObCreateTriggerStmt : public ObDDLStmt
+class TriggerMutationStmt : public DdlCommandStmt<command::TriggerBinding>
 {
 public:
-  explicit ObCreateTriggerStmt(common::ObIAllocator *name_pool)
-    : ObDDLStmt(name_pool, stmt::T_CREATE_TRIGGER),
-      trigger_arg_()
-  {}
-  explicit ObCreateTriggerStmt()
-    : ObDDLStmt(stmt::T_CREATE_TRIGGER),
-      trigger_arg_()
-  {}
-  virtual ~ObCreateTriggerStmt()
-  {}
-  virtual obcall::ObDDLArg &get_ddl_arg() { return trigger_arg_; }
-  obcall::ObCreateTriggerArg &get_trigger_arg() { return trigger_arg_; }
-  const obcall::ObCreateTriggerArg &get_trigger_arg() const { return trigger_arg_; }
-private:
-  obcall::ObCreateTriggerArg trigger_arg_;
-  DISALLOW_COPY_AND_ASSIGN(ObCreateTriggerStmt);
+  TriggerMutationStmt() : TriggerMutationStmt(stmt::T_DROP_TRIGGER) {}
+
+protected:
+  explicit TriggerMutationStmt(stmt::StmtType type) : DdlCommandStmt(type) {}
 };
 
-class ObDropTriggerStmt : public ObDDLStmt
+class TriggerCreateStmt final : public TriggerMutationStmt
 {
 public:
-  explicit ObDropTriggerStmt(common::ObIAllocator *name_pool)
-    : ObDDLStmt(name_pool, stmt::T_DROP_TRIGGER),
-      trigger_table_name_(),
-      is_exist(true),
-      trigger_arg_()
-  {}
-  explicit ObDropTriggerStmt()
-    : ObDDLStmt(stmt::T_DROP_TRIGGER),
-      trigger_table_name_(),
-      is_exist(true),
-      trigger_arg_()
-  {}
-  virtual ~ObDropTriggerStmt()
-  {}
-  virtual obcall::ObDDLArg &get_ddl_arg() { return trigger_arg_; }
-  obcall::ObDropTriggerArg &get_trigger_arg() { return trigger_arg_; }
-  const obcall::ObDropTriggerArg &get_trigger_arg() const { return trigger_arg_; }
-  common::ObString trigger_table_name_;
-  bool is_exist;
+  TriggerCreateStmt() : TriggerMutationStmt(stmt::T_CREATE_TRIGGER) {}
+
+  obcall::ObDDLArg &get_ddl_arg() override { return physical_; }
+  obcall::ObCreateTriggerArg &physical() { return physical_; }
+
 private:
-  obcall::ObDropTriggerArg trigger_arg_;
-  DISALLOW_COPY_AND_ASSIGN(ObDropTriggerStmt);
+  obcall::ObCreateTriggerArg physical_;
 };
-
-} // namespace sql
-} // namespace oceanbase
-
-#endif // OCEANBASE_SQL_RESOLVER_DDL_OB_TRIGGER_STMT_
-
+} // namespace oceanbase::sql

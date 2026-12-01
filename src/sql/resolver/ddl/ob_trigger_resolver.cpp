@@ -31,244 +31,284 @@ using namespace obcall;
 using namespace share::schema;
 using namespace pl;
 
-int ObTriggerResolver::resolve(const peg::Node &parse_tree)
+namespace command
 {
-  int ret = OB_SUCCESS;
-  switch (parse_tree.kind()) {
-  case peg::NodeKind::CreateTrigger: {
-    ObCreateTriggerStmt *stmt = create_stmt<ObCreateTriggerStmt>();
-    OV (OB_NOT_NULL(stmt), OB_ALLOCATE_MEMORY_FAILED);
-    OZ (resolve_create_trigger_stmt(parse_tree, stmt->get_trigger_arg()));
-    break;
+struct TriggerDefinitionAdapter
+{
+  ObTriggerResolver &resolver;
+  TriggerMutationStmt *statement = nullptr;
+
+  RoutineActorFact begin_create();
+  TriggerTableFact prepare_header(const TriggerHeader &header);
+  TriggerReferenceFact prepare_order(const peg::Node &reference, bool follows);
+  int compile_body(const peg::Node &body);
+  TriggerDropFact read_drop_target(const peg::Node &name);
+};
+
+static rust::Vec<uint8_t> trigger_bytes(const ObString &text)
+{
+  rust::Vec<uint8_t> bytes;
+  bytes.reserve(text.length());
+  for (const uint8_t byte : sql_bytes(text)) {
+    bytes.push_back(byte);
   }
-  case peg::NodeKind::DropTrigger: {
-    ObDropTriggerStmt *stmt = create_stmt<ObDropTriggerStmt>();
-    OV (OB_NOT_NULL(stmt), OB_ALLOCATE_MEMORY_FAILED);
-    OZ (resolve_drop_trigger_stmt(parse_tree, stmt->get_trigger_arg()));
-    OZ (get_drop_trigger_stmt_table_name(stmt));
-    break;
-  }
-  default:
-    ret = OB_INVALID_ARGUMENT;
-  }
-  return ret;
+  return bytes;
 }
 
-int ObTriggerResolver::get_drop_trigger_stmt_table_name(ObDropTriggerStmt *stmt)
+RoutineActorFact TriggerDefinitionAdapter::begin_create()
+{
+  RoutineActorFact actor{};
+  if (OB_ISNULL(statement = resolver.create_stmt<TriggerCreateStmt>())) {
+    actor.code = OB_ALLOCATE_MEMORY_FAILED;
+  } else if (OB_ISNULL(resolver.session_info_) || OB_ISNULL(resolver.schema_checker_) ||
+             OB_ISNULL(resolver.schema_checker_->get_schema_guard()) || OB_ISNULL(resolver.allocator_)) {
+    actor.code = OB_ERR_UNEXPECTED;
+  } else {
+    const auto &session = *resolver.session_info_;
+    actor.username = trigger_bytes(session.get_user_name());
+    actor.host = trigger_bytes(session.get_host_name());
+    actor.superuser = session.has_user_super_privilege();
+    actor.internal = session.is_inner();
+  }
+  return actor;
+}
+
+TriggerTableFact TriggerDefinitionAdapter::prepare_header(const TriggerHeader &header)
 {
   int ret = OB_SUCCESS;
-  if (OB_ISNULL(stmt)) {
+  TriggerTableFact result{};
+  auto &arg = static_cast<TriggerCreateStmt &>(*statement).physical();
+  auto &trigger = arg.trigger_info_;
+  arg.with_replace_ = false;
+  trigger.set_owner_id(resolver.session_info_->get_user_id());
+  ObString name;
+  if (OB_FAIL(resolver.store_definer(syntax_text(header.definer.username), syntax_text(header.definer.host),
+      header.definer.explicitly_named, trigger))) {
+  } else if (OB_ISNULL(resolver.params_.syntax_)) {
     ret = OB_ERR_UNEXPECTED;
+  } else if (OB_FAIL(resolver.resolve_schema_name(header.name, arg.trigger_database_, name))) {
+  } else if (OB_FAIL(trigger.set_trigger_name(name))) {
   } else {
-    const obcall::ObDropTriggerArg &arg = stmt->get_trigger_arg();
-
-    const ObString &trigger_database = arg.trigger_database_;
-    const ObString &trigger_name = arg.trigger_name_;
-    ObSchemaGetterGuard *schema_guard = NULL;
-    const ObDatabaseSchema *db_schema = NULL;
-    uint64_t trigger_database_id = OB_INVALID_ID;
-    const ObTriggerInfo *trigger_info = NULL;
-    const ObTableSchema *table = NULL;
-
-    CK (OB_NOT_NULL(schema_checker_));
-    CK (OB_NOT_NULL(schema_checker_->get_schema_guard()));
-    OX (schema_guard = schema_checker_->get_schema_guard());
-    if (OB_SUCC(ret)) {
-      if(OB_FAIL(schema_guard->get_database_schema( trigger_database, db_schema))) {
-      } else if (NULL == db_schema) {
-        ret = OB_ERR_BAD_DATABASE;
-        LOG_USER_ERROR(OB_ERR_BAD_DATABASE, trigger_database.length(), trigger_database.ptr());
-      } else if (db_schema->is_or_in_recyclebin()) {
-        ret = OB_ERR_OPERATION_ON_RECYCLE_OBJECT;
-      } else if (OB_INVALID_ID == (trigger_database_id = db_schema->get_database_id())) {
-        ret = OB_ERR_BAD_DATABASE;
-      } else if (OB_FAIL(schema_guard->get_trigger_info( trigger_database_id,
-                                                       trigger_name, trigger_info))) {
-      } else if (OB_ISNULL(trigger_info)) {
-        ret = OB_ERR_TRIGGER_NOT_EXIST;
-      } else if (trigger_info->is_in_recyclebin()) {
-        ret = OB_ERR_OPERATION_ON_RECYCLE_OBJECT;
-      } else if (OB_FAIL(schema_guard->get_table_schema(
-                                                  trigger_info->get_base_object_id(),
-                                                  table))) {
-      } else if (OB_ISNULL(table)) {
-        ret = OB_ERR_UNEXPECTED;
+    ObString definition = resolver.params_.syntax_->source(header.definition);
+    if (OB_FAIL(ObSQLUtils::convert_sql_text_to_schema_for_storing(*resolver.allocator_,
+        resolver.session_info_->get_dtc_params(), definition))) {
+    } else if (OB_FAIL(trigger.set_trigger_body(definition))) {
+    } else {
+      trigger.set_simple_dml_type();
+      if (header.after) {
+        trigger.add_after_row();
       } else {
-        stmt->trigger_table_name_ = table->get_table_name_str();
+        trigger.add_before_row();
       }
-      if (OB_ERR_TRIGGER_NOT_EXIST == ret || OB_ERR_BAD_DATABASE == ret) {
-        ret = OB_ERR_TRIGGER_NOT_EXIST;
-        stmt->is_exist = false;
-        if (arg.if_exist_) {
-          ret = OB_SUCCESS;
-        } else {
-          LOG_MYSQL_USER_ERROR(OB_ERR_TRIGGER_NOT_EXIST);
-        }
+      switch (header.event) {
+        case TriggerEvent::Insert: trigger.add_insert_event(); break;
+        case TriggerEvent::Update: trigger.add_update_event(); break;
+        case TriggerEvent::Delete: trigger.add_delete_event(); break;
+      }
+      trigger.set_enable();
+      OZ (trigger.set_ref_old_name(ObTriggerResolver::REF_OLD));
+      OZ (trigger.set_ref_new_name(ObTriggerResolver::REF_NEW));
+      OZ (trigger.set_ref_parent_name(ObTriggerResolver::REF_PARENT));
+      OZ (resolver.resolve_schema_name(header.table, arg.base_object_database_, arg.base_object_name_));
+      OZ (resolver.resolve_base_object(arg, false));
+      if (OB_SUCC(ret)) {
+        result.database = trigger_bytes(arg.base_object_database_);
+        result.table = trigger_bytes(arg.base_object_name_);
       }
     }
   }
-  return ret;
+  result.code = ret;
+  return result;
 }
 
-int ObTriggerResolver::resolve_sp_definer(const peg::Node *parse_node,
-                                          ObCreateTriggerArg &trigger_arg)
+TriggerReferenceFact TriggerDefinitionAdapter::prepare_order(const peg::Node &reference, bool follows)
 {
   int ret = OB_SUCCESS;
-  CK(OB_NOT_NULL(schema_checker_));
-  CK(OB_NOT_NULL(schema_checker_->get_schema_guard()));
-  CK(OB_NOT_NULL(session_info_));
-  CK(OB_NOT_NULL(allocator_));
-  ObString user_name, host_name;
-  ObString cur_user_name, cur_host_name;
-  cur_user_name = session_info_->get_user_name();
-  cur_host_name = session_info_->get_host_name();
-  if (OB_NOT_NULL(parse_node)) {
-    CK(peg::NodeKind::UserHost == parse_node->kind());
-    if (OB_SUCC(ret)) {
-      const auto account = peg::account_identity(*parse_node);
-      {
-        // Need to check if the current user has superuser permissions or set user ID permissions
-        if (!session_info_->has_user_super_privilege()) {
-          ret = OB_ERR_NO_PRIVILEGE;
-          LOG_WARN("no privilege", K(ret));
-        } else {
-          user_name = syntax_text(account.name);
-          // Need to distinguish between current_user and "current_user", the former needs to obtain the current user and host, the latter exists as a username
-          if (0 == user_name.case_compare("current_user") && peg::AccountNameForm::Identifier == account.name_form) {
-            user_name = cur_user_name;
-            host_name = cur_host_name;
-          } else if (!account.has_host) {
-            host_name.assign_ptr("%", 1);
-          } else {
-            host_name = syntax_text(account.host);
-          }
-        }
-        if (OB_SUCC(ret)) {
-          // Check if user@host is in the mysql.user table
-          const ObUserInfo* user_info = nullptr;
-          if (OB_FAIL(schema_checker_->get_schema_guard()->get_user_info(user_name,
-                                                                         host_name,
-                                                                         user_info))) {
-            ret = OB_ERR_UNEXPECTED;
-          } else if (OB_ISNULL(user_info)) {
-            LOG_USER_WARN(OB_ERR_USER_NOT_EXIST, user_name.length(), user_name.ptr());
-            pl::ObPL::insert_error_msg(OB_ERR_USER_NOT_EXIST);
-            ret = OB_SUCCESS;
-          }
-        }
-      }
-    }
+  auto &trigger = static_cast<TriggerCreateStmt &>(*statement).physical().trigger_info_;
+  TriggerReferenceFact fact{};
+  ObString db_name;
+  ObString ref_name;
+  trigger.set_order_type(follows ? ObTriggerInfo::OT_FOLLOWS : ObTriggerInfo::OT_PRECEDES);
+  if (OB_FAIL(resolver.resolve_schema_name(reference, db_name, ref_name))) {
+  } else if (OB_FAIL(trigger.set_ref_trg_db_name(db_name))) {
+  } else if (OB_FAIL(trigger.set_ref_trg_name(ref_name))) {
   } else {
-    // When definer is not specified, it defaults to the current user and host
-    user_name = cur_user_name;
-    host_name = cur_host_name;
-  }
-  if (OB_SUCC(ret)) {
-    // user@host as a whole is stored in the priv_user field
-    char tmp_buf[common::OB_MAX_USER_NAME_LENGTH + common::OB_MAX_HOST_NAME_LENGTH + 2] = {};
-    snprintf(tmp_buf, sizeof(tmp_buf), "%.*s@%.*s", user_name.length(), user_name.ptr(),
-                                                    host_name.length(), host_name.ptr());
-
-    ObString priv_user(tmp_buf);
-    if (OB_FAIL(ObSQLUtils::convert_sql_text_to_schema_for_storing(
-              *allocator_, session_info_->get_dtc_params(), priv_user))) {
-    } else if (OB_FAIL(trigger_arg.trigger_info_.set_trigger_priv_user(priv_user))) {
+    fact.name = trigger_bytes(ref_name);
+    fact.has_database = !db_name.empty();
+    if (fact.has_database) {
+      const ObTriggerInfo *existing = nullptr;
+      if (ref_name.empty()) {
+        ret = OB_ERR_UNEXPECTED;
+      } else if (OB_FAIL(resolver.schema_checker_->get_trigger_info(db_name, ref_name, existing))) {
+      } else if (existing != nullptr) {
+        fact.found = true;
+        fact.same_table_and_event = ObTriggerInfo::is_same_timing_event(trigger, *existing)
+            && trigger.get_base_object_id() == existing->get_base_object_id();
+      }
     }
   }
-
-  return ret;
+  fact.code = ret;
+  return fact;
 }
 
-int ObTriggerResolver::resolve_create_trigger_stmt(const peg::Node &parse_node,
-                                                   ObCreateTriggerArg &trigger_arg)
+int TriggerDefinitionAdapter::compile_body(const peg::Node &body)
 {
   int ret = OB_SUCCESS;
-  OV (parse_node.kind() == peg::NodeKind::CreateTrigger);
-  OV (OB_NOT_NULL(session_info_));
-  OX (trigger_arg.with_replace_ = false);
-  OX (trigger_arg.trigger_info_.set_owner_id(session_info_->get_user_id()));
-  OZ (resolve_sp_definer(peg::trigger_has_definer(parse_node) ? &peg::trigger_definer(parse_node) : nullptr, trigger_arg));
-  OZ (resolve_trigger_source(peg::trigger_source(parse_node), trigger_arg));
-  if (OB_SUCC(ret)) {
-    const ObTableSchema *table_schema = NULL;
-    CK (OB_NOT_NULL(schema_checker_));
-    CK (OB_NOT_NULL(schema_checker_->get_schema_guard()));
-    OZ (schema_checker_->get_schema_guard()->get_table_schema(
-                                                              trigger_arg.trigger_info_.get_base_object_id(),
-                                                              table_schema));
-    CK (OB_NOT_NULL(table_schema));
-    OZ (trigger_arg.based_schema_object_infos_.push_back(ObBasedSchemaObjectInfo(table_schema->get_table_id(),
-                                                                                TABLE_SCHEMA,
-                                                                                table_schema->get_schema_version())));
-  }
-  if (OB_SUCC(ret)) {
-    ObErrorInfo &error_info = trigger_arg.error_info_;
-    error_info.collect_error_info(&(trigger_arg.trigger_info_));
+  auto &arg = static_cast<TriggerCreateStmt &>(*statement).physical();
+  const ObTableSchema *table = nullptr;
+  if (OB_FAIL(resolver.resolve_trigger_body(body, arg))) {
+  } else if (OB_FAIL(resolver.fill_package_info(arg.trigger_info_))) {
+  } else if (OB_FAIL(resolver.schema_checker_->get_schema_guard()->get_table_schema(
+      arg.trigger_info_.get_base_object_id(), table))) {
+  } else if (OB_ISNULL(table)) {
+    ret = OB_ERR_UNEXPECTED;
+  } else if (OB_FAIL(arg.based_schema_object_infos_.push_back(
+      ObBasedSchemaObjectInfo(table->get_table_id(), TABLE_SCHEMA, table->get_schema_version())))) {
+  } else {
+    arg.error_info_.collect_error_info(&arg.trigger_info_);
   }
   return ret;
 }
 
-int ObTriggerResolver::resolve_drop_trigger_stmt(const peg::Node &command,
-                                                 ObDropTriggerArg &trigger_arg)
+TriggerDropFact TriggerDefinitionAdapter::read_drop_target(const peg::Node &name)
 {
   int ret = OB_SUCCESS;
-  CK (OB_NOT_NULL(session_info_), OB_NOT_NULL(schema_checker_));
-  OZ (resolve_schema_name(peg::trigger_name(command), trigger_arg.trigger_database_, trigger_arg.trigger_name_));
-  OX (trigger_arg.if_exist_ = peg::trigger_if_exists(command));
-  return ret;
-}
-
-
-
-int ObTriggerResolver::resolve_trigger_source(const peg::Node &source,
-                                              ObCreateTriggerArg &trigger_arg)
-{
-  int ret = OB_SUCCESS;
+  TriggerDropFact fact{};
+  ObString database;
   ObString trigger_name;
-  const auto &definition = peg::trigger_definition(source);
-  CK (OB_NOT_NULL(session_info_), OB_NOT_NULL(schema_checker_), OB_NOT_NULL(params_.syntax_));
-  OZ (resolve_schema_name(peg::trigger_name(source), trigger_arg.trigger_database_, trigger_name));
-  OZ (trigger_arg.trigger_info_.set_trigger_name(trigger_name));
-  ObString trigger_body = params_.syntax_->source(definition);
-  OZ (ObSQLUtils::convert_sql_text_to_schema_for_storing(
-        *allocator_, session_info_->get_dtc_params(), trigger_body));
-  OZ (trigger_arg.trigger_info_.set_trigger_body(trigger_body));
-  OX (trigger_arg.trigger_info_.set_simple_dml_type());
-  OZ (resolve_simple_dml_trigger(definition, trigger_arg));
-  OX (trigger_arg.with_if_not_exist_ = peg::trigger_if_not_exists(source));
-  return ret;
+  if (OB_ISNULL(statement = resolver.create_stmt<TriggerMutationStmt>())) {
+    ret = OB_ALLOCATE_MEMORY_FAILED;
+  } else if (OB_ISNULL(resolver.session_info_) || OB_ISNULL(resolver.schema_checker_) ||
+             OB_ISNULL(resolver.schema_checker_->get_schema_guard())) {
+    ret = OB_ERR_UNEXPECTED;
+  } else if (OB_FAIL(resolver.resolve_schema_name(name, database, trigger_name))) {
+  } else {
+    auto &guard = *resolver.schema_checker_->get_schema_guard();
+    const ObDatabaseSchema *db_schema = nullptr;
+    const ObTriggerInfo *trigger = nullptr;
+    const ObTableSchema *table = nullptr;
+    if (OB_FAIL(guard.get_database_schema(database, db_schema))) {
+    } else if (OB_ISNULL(db_schema)) {
+      ret = OB_ERR_BAD_DATABASE;
+      LOG_USER_ERROR(OB_ERR_BAD_DATABASE, database.length(), database.ptr());
+    } else if (db_schema->is_or_in_recyclebin()) {
+      ret = OB_ERR_OPERATION_ON_RECYCLE_OBJECT;
+    } else if (db_schema->get_database_id() == OB_INVALID_ID) {
+      ret = OB_ERR_BAD_DATABASE;
+    } else if (OB_FAIL(guard.get_trigger_info(db_schema->get_database_id(), trigger_name, trigger))) {
+    } else if (OB_ISNULL(trigger)) {
+      ret = OB_ERR_TRIGGER_NOT_EXIST;
+    } else if (trigger->is_in_recyclebin()) {
+      ret = OB_ERR_OPERATION_ON_RECYCLE_OBJECT;
+    } else if (OB_FAIL(guard.get_table_schema(trigger->get_base_object_id(), table))) {
+    } else if (OB_ISNULL(table)) {
+      ret = OB_ERR_UNEXPECTED;
+    } else {
+      fact.exists = true;
+      fact.table = trigger_bytes(table->get_table_name_str());
+    }
+
+    if (ret == OB_ERR_BAD_DATABASE || ret == OB_ERR_TRIGGER_NOT_EXIST) {
+      ret = OB_SUCCESS;
+    }
+    if (OB_SUCC(ret)) {
+      fact.database = trigger_bytes(database);
+      fact.name = trigger_bytes(trigger_name);
+    }
+  }
+  fact.code = ret;
+  return fact;
 }
 
-int ObTriggerResolver::resolve_simple_dml_trigger(const peg::Node &definition,
-                                                  ObCreateTriggerArg &trigger_arg)
+RoutineActorFact begin_trigger_definition(TriggerDefinitionAdapter &ctx) noexcept
+{
+  return ctx.begin_create();
+}
+
+TriggerTableFact prepare_trigger_header(TriggerDefinitionAdapter &ctx, TriggerHeader header) noexcept
+{
+  return ctx.prepare_header(header);
+}
+
+TriggerReferenceFact prepare_trigger_order(TriggerDefinitionAdapter &ctx, const peg::Node &reference,
+    bool follows) noexcept
+{
+  return ctx.prepare_order(reference, follows);
+}
+
+int32_t compile_trigger_body(TriggerDefinitionAdapter &ctx, const peg::Node &body) noexcept
+{
+  return ctx.compile_body(body);
+}
+
+TriggerDropFact read_trigger_drop_target(TriggerDefinitionAdapter &ctx, const peg::Node &name) noexcept
+{
+  return ctx.read_drop_target(name);
+}
+} // namespace command
+
+int ObTriggerResolver::resolve(const peg::Node &statement)
 {
   int ret = OB_SUCCESS;
-  if (peg::trigger_after(definition)) {
-    trigger_arg.trigger_info_.add_after_row();
-  } else {
-    trigger_arg.trigger_info_.add_before_row();
+  command::TriggerDefinitionAdapter adapter{*this};
+  auto binding = command::bind_trigger_definition(statement, adapter);
+  using Status = command::TriggerBindingStatus;
+  switch (binding->trigger_status()) {
+    case Status::Bound:
+      adapter.statement->set_request(std::move(binding));
+      break;
+    case Status::WrongStatement:
+      ret = OB_INVALID_ARGUMENT;
+      break;
+    case Status::CatalogError:
+      ret = binding->trigger_error_code();
+      break;
+    case Status::DefinerDenied:
+      ret = OB_ERR_NO_PRIVILEGE;
+      LOG_WARN("no privilege", K(ret));
+      break;
+    case Status::OrderReference: {
+      const auto reference = binding->trigger_order_name();
+      const auto name = ObString(static_cast<int32_t>(reference.size()),
+          reinterpret_cast<const char *>(reference.data()));
+      ObCStringHelper helper;
+      ret = OB_ERR_TRG_ORDER;
+      LOG_MYSQL_USER_ERROR(OB_ERR_TRG_ORDER, helper.convert(name));
+      break;
+    }
+    case Status::Missing:
+      ret = OB_ERR_TRIGGER_NOT_EXIST;
+      LOG_MYSQL_USER_ERROR(OB_ERR_TRIGGER_NOT_EXIST);
+      break;
   }
-  switch (peg::trigger_event(definition)) {
-  case peg::NodeKind::Insert: trigger_arg.trigger_info_.add_insert_event(); break;
-  case peg::NodeKind::Update: trigger_arg.trigger_info_.add_update_event(); break;
-  case peg::NodeKind::Delete: trigger_arg.trigger_info_.add_delete_event(); break;
-  default: ret = OB_INVALID_ARGUMENT; break;
-  }
-  OX (trigger_arg.trigger_info_.set_enable());
-  OZ (trigger_arg.trigger_info_.set_ref_old_name(REF_OLD));
-  OZ (trigger_arg.trigger_info_.set_ref_new_name(REF_NEW));
-  OZ (trigger_arg.trigger_info_.set_ref_parent_name(REF_PARENT));
-  OZ (resolve_schema_name(peg::trigger_table(definition),
-                          trigger_arg.base_object_database_, trigger_arg.base_object_name_));
-  OZ (resolve_base_object(trigger_arg, false));
-  OZ (resolve_order_clause(definition, trigger_arg));
-  OZ (resolve_trigger_body(peg::trigger_body(definition), trigger_arg));
-  OZ (fill_package_info(trigger_arg.trigger_info_));
   return ret;
 }
 
-
-
+int ObTriggerResolver::store_definer(const ObString &username, const ObString &host, bool explicitly_named,
+    ObTriggerInfo &trigger)
+{
+  int ret = OB_SUCCESS;
+  if (explicitly_named) {
+    const ObUserInfo *user = nullptr;
+    if (OB_FAIL(schema_checker_->get_schema_guard()->get_user_info(username, host, user))) {
+      ret = OB_ERR_UNEXPECTED;
+    } else if (OB_ISNULL(user)) {
+      LOG_USER_WARN(OB_ERR_USER_NOT_EXIST, username.length(), username.ptr());
+      pl::ObPL::insert_error_msg(OB_ERR_USER_NOT_EXIST);
+    }
+  }
+  if (OB_SUCC(ret)) {
+    char text[OB_MAX_USER_NAME_LENGTH + OB_MAX_HOST_NAME_LENGTH + 2] = {};
+    snprintf(text, sizeof(text), "%.*s@%.*s", username.length(), username.ptr(), host.length(), host.ptr());
+    ObString qualified(text);
+    if (OB_FAIL(ObSQLUtils::convert_sql_text_to_schema_for_storing(
+        *allocator_, session_info_->get_dtc_params(), qualified))) {
+    } else {
+      ret = trigger.set_trigger_priv_user(qualified);
+    }
+  }
+  return ret;
+}
 
 int ObTriggerResolver::resolve_trigger_body(const peg::Node &parse_node,
                                             ObCreateTriggerArg &trigger_arg)
@@ -389,40 +429,6 @@ int ObTriggerResolver::resolve_base_object(ObCreateTriggerArg &tg_arg,
     tg_info.set_database_id(tg_db_id);
     tg_info.set_base_object_type(TABLE_SCHEMA);
     tg_info.set_base_object_id(table_schema->get_table_id());
-  }
-  return ret;
-}
-
-int ObTriggerResolver::resolve_order_clause(const peg::Node &definition, ObCreateTriggerArg &trigger_arg)
-{
-  int ret = OB_SUCCESS;
-  if (peg::trigger_has_order(definition)) {
-    ObTriggerInfo &trg_info = trigger_arg.trigger_info_;
-    if (OB_SUCC(ret)) {
-      ObString ref_trg_db_name;
-      ObString ref_trg_name;
-      trg_info.set_order_type(peg::trigger_order_follows(definition) ? ObTriggerInfo::OT_FOLLOWS : ObTriggerInfo::OT_PRECEDES);
-      OZ (resolve_schema_name(peg::trigger_order_name(definition), ref_trg_db_name, ref_trg_name), ref_trg_db_name, ref_trg_name);
-      OZ (trg_info.set_ref_trg_db_name(ref_trg_db_name));
-      OZ (trg_info.set_ref_trg_name(ref_trg_name));
-      if (OB_SUCC(ret) && !ref_trg_db_name.empty()) {
-        const ObTriggerInfo *ref_trg_info = NULL;
-        OV (OB_NOT_NULL(schema_checker_));
-        OV (!ref_trg_name.empty(), OB_ERR_UNEXPECTED, ref_trg_db_name, ref_trg_name);
-        OZ (schema_checker_->get_trigger_info( ref_trg_db_name, ref_trg_name, ref_trg_info));
-        if (OB_FAIL(ret)) {
-        } else if (NULL == ref_trg_info) {
-          ret = OB_ERR_TRG_ORDER;
-          LOG_MYSQL_USER_ERROR(OB_ERR_TRG_ORDER, trg_info.get_ref_trg_name().ptr());
-        } else {
-          if (!ObTriggerInfo::is_same_timing_event(trg_info, *ref_trg_info)
-              || trg_info.get_base_object_id() != ref_trg_info->get_base_object_id()) {
-            ret = OB_ERR_TRG_ORDER;
-            LOG_MYSQL_USER_ERROR(OB_ERR_TRG_ORDER, trg_info.get_ref_trg_name().ptr());
-          }
-        }
-      }
-    }
   }
   return ret;
 }
