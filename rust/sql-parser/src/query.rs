@@ -160,6 +160,7 @@ impl Node {
                         | Kind::InsertColumns
                         | Kind::InsertRows
                         | Kind::InsertQuery
+                        | Kind::InsertAssignments
                         | Kind::Replace
                         | Kind::Ignore
                         | Kind::DuplicateKeyAssignments
@@ -175,6 +176,11 @@ impl Node {
     pub fn insert_value_rows(&self) -> Option<impl ExactSizeIterator<Item = &[Node]>> {
         let rows = child(self, Kind::InsertRows)?;
         Some(rows.children.iter().map(row_elements))
+    }
+
+    pub fn insert_set_assignments(&self) -> Option<impl ExactSizeIterator<Item = (&Node, &Node)>> {
+        let assignments = child(self, Kind::InsertAssignments)?;
+        Some(assignments.children.iter().map(assignment_pair))
     }
 
     pub fn as_named_table(&self) -> Option<NamedTable<'_>> {
@@ -241,9 +247,7 @@ pub struct Update<'a> {
 
 impl<'a> Update<'a> {
     pub fn assignments(&self) -> impl ExactSizeIterator<Item = (&'a Node, &'a Node)> {
-        query_assignments(self.syntax).iter().map(|assignment| {
-            (assignment_target(assignment), assignment_value(assignment))
-        })
+        query_assignments(self.syntax).iter().map(assignment_pair)
     }
 
     pub fn filter(&self) -> Option<&'a Node> {
@@ -704,6 +708,10 @@ pub(crate) fn assignment_target(assignment: &Node) -> &Node {
 }
 pub(crate) fn assignment_value(assignment: &Node) -> &Node {
     &assignment.children[1]
+}
+
+fn assignment_pair(assignment: &Node) -> (&Node, &Node) {
+    (assignment_target(assignment), assignment_value(assignment))
 }
 pub(crate) fn insert_target(insert: &Node) -> &Node {
     &required(insert, Kind::InsertTarget).children[0]

@@ -276,7 +276,7 @@ mod ffi {
         projection: Vec<Projection>,
         projection_templates: Vec<ProjectionTemplateBinding>,
         write_columns: Vec<u64>,
-        insert_rows: Vec<InsertRowsBinding>,
+        insert_source: Vec<InsertSourceBinding>,
         has_aggregate: bool,
         recursive_set: bool,
         set_operator: SetOperator,
@@ -293,7 +293,13 @@ mod ffi {
         values_count: usize,
     }
 
-    struct InsertRowsBinding {
+    enum InsertSourceKind {
+        Rows,
+        Assignments,
+    }
+
+    struct InsertSourceBinding {
+        kind: InsertSourceKind,
         column_order: Vec<usize>,
         row_ends: Vec<usize>,
         values: Vec<ExpressionBinding>,
@@ -743,7 +749,7 @@ fn empty_binding() -> ffi::StatementBinding {
         projection: Vec::new(),
         projection_templates: Vec::new(),
         write_columns: Vec::new(),
-        insert_rows: Vec::new(),
+        insert_source: Vec::new(),
         has_aggregate: false,
         recursive_set: false,
         set_operator: sql_parser::SetOperator::None,
@@ -906,12 +912,7 @@ fn encode_statement(statement: BoundStatement<'_, i32>) -> ffi::StatementBinding
             result.assignments = update
                 .assignments
                 .into_iter()
-                .map(|assignment| ffi::AssignmentBinding {
-                    rejects_generated_write: assignment.rejects_generated_write(),
-                    target: expressions
-                        .expression(Expression::Column(ValueRef::Column(assignment.target))),
-                    value: expressions.assignment_value(assignment.value),
-                })
+                .map(|assignment| expressions.assignment(assignment))
                 .collect();
             let filter = match update.filter {
                 Ok(Some(conditions)) => {
@@ -933,8 +934,23 @@ fn encode_statement(statement: BoundStatement<'_, i32>) -> ffi::StatementBinding
         }
         BoundStatement::Insert(insert) => {
             result.write_columns = insert.columns.into_iter().map(|column| column.id).collect();
-            if let Some(rows) = insert.rows {
-                result.insert_rows.push(expressions.insert_rows(rows));
+            match insert.source {
+                Some(crate::BoundInsertSource::Rows(rows)) => {
+                    result.insert_source.push(expressions.insert_rows(rows));
+                }
+                Some(crate::BoundInsertSource::Assignments(source)) => {
+                    result.assignments = source.assignments.into_iter()
+                        .map(|assignment| expressions.assignment(assignment))
+                        .collect();
+                    result.insert_source.push(ffi::InsertSourceBinding {
+                        kind: ffi::InsertSourceKind::Assignments,
+                        column_order: Vec::new(),
+                        row_ends: Vec::new(),
+                        values: Vec::new(),
+                        diagnostic: source.error.map_or_else(|| empty_diagnostic(BindStatus::Bound), diagnostic),
+                    });
+                }
+                None => (),
             }
             (vec![BoundRelation::Table(insert.relation)], Vec::new(), Vec::new())
         }
@@ -1042,6 +1058,14 @@ struct EncodedExpressions {
 }
 
 impl EncodedExpressions {
+    fn assignment(&mut self, assignment: crate::BoundAssignment) -> ffi::AssignmentBinding {
+        ffi::AssignmentBinding {
+            rejects_generated_write: assignment.rejects_generated_write(),
+            target: self.expression(Expression::Column(ValueRef::Column(assignment.target))),
+            value: self.assignment_value(assignment.value),
+        }
+    }
+
     fn assignment_value(&mut self, value: AssignmentValue) -> ffi::ExpressionBinding {
         match value {
             AssignmentValue::Default => ffi::ExpressionBinding {
@@ -1052,9 +1076,10 @@ impl EncodedExpressions {
         }
     }
 
-    fn insert_rows(&mut self, source: crate::InsertRows<i32>) -> ffi::InsertRowsBinding {
+    fn insert_rows(&mut self, source: crate::InsertRows<i32>) -> ffi::InsertSourceBinding {
         use crate::InsertRow;
-        let mut result = ffi::InsertRowsBinding {
+        let mut result = ffi::InsertSourceBinding {
+            kind: ffi::InsertSourceKind::Rows,
             column_order: source.column_order,
             row_ends: Vec::with_capacity(source.rows.len()),
             values: Vec::new(),

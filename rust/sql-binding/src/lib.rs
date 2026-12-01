@@ -45,7 +45,7 @@ use sql_parser::{query::NamedTable, Node, NodeKind, ParameterEffects};
 pub use aggregate::{Aggregate, AggregateFunction};
 pub use arithmetic::{Arithmetic, ArithmeticOperator};
 pub use grouping::{BindingWarning, BoundGrouping};
-pub use insert::{BoundInsert, InsertRow, InsertRows, WriteColumn};
+pub use insert::{BoundInsert, BoundInsertSource, InsertAssignments, InsertRow, InsertRows, WriteColumn};
 use namespace::Namespace;
 pub use parameters::{
     BoundParameter, ParameterFacts, ParameterLookup, ParameterType, ProjectionTemplate,

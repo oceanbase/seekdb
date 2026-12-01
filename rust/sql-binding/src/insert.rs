@@ -14,17 +14,28 @@
 
 use sql_parser::{Node, NodeKind};
 
+use crate::update::AssignmentInput;
 use crate::{
-    AssignmentValue, BindError, BindingCatalog, BoundRelation, BoundTable, Column, ColumnScope,
-    ColumnType, Namespace, OperandInput, QueryContext, ScopedTable, bind_relations, column_named,
-    ordinary_identifier,
+    AssignmentValue, BindError, BindingCatalog, BoundAssignment, BoundRelation, BoundTable, Column,
+    ColumnScope, ColumnType, Namespace, OperandInput, QueryContext, ScopedTable, bind_relations,
+    column_named, ordinary_identifier,
 };
 
 pub struct BoundInsert<'sql, E> {
     pub relation: BoundTable<'sql>,
     pub explicit_columns: bool,
     pub columns: Vec<WriteColumn>,
-    pub rows: Option<InsertRows<E>>,
+    pub source: Option<BoundInsertSource<E>>,
+}
+
+pub enum BoundInsertSource<E> {
+    Rows(InsertRows<E>),
+    Assignments(InsertAssignments<E>),
+}
+
+pub struct InsertAssignments<E> {
+    pub assignments: Vec<BoundAssignment>,
+    pub error: Option<BindError<E>>,
 }
 
 pub struct WriteColumn {
@@ -76,6 +87,17 @@ pub(crate) fn bind_insert<'sql, C: BindingCatalog>(
         return Ok(None);
     }
 
+    if let Some(input) = syntax.insert_set_assignments() {
+        let source =
+            bind_assignments(input, table, context, catalog).map(BoundInsertSource::Assignments);
+        return Ok(Some(BoundInsert {
+            relation: tables.pop().expect("one INSERT target").into_write_target(),
+            explicit_columns: false,
+            columns: Vec::new(),
+            source,
+        }));
+    }
+
     let explicit = !explicit_columns.is_empty();
     let columns = if explicit {
         let mut seen = std::collections::HashSet::with_capacity(explicit_columns.len());
@@ -98,9 +120,10 @@ pub(crate) fn bind_insert<'sql, C: BindingCatalog>(
             .filter(|column| column.star_visible)
             .collect()
     };
-    let rows = syntax
+    let source = syntax
         .insert_value_rows()
-        .and_then(|rows| bind_rows(rows, table, &columns, explicit, context, catalog));
+        .and_then(|rows| bind_rows(rows, table, &columns, explicit, context, catalog))
+        .map(BoundInsertSource::Rows);
     let columns = columns
         .into_iter()
         .map(|column| WriteColumn {
@@ -112,8 +135,42 @@ pub(crate) fn bind_insert<'sql, C: BindingCatalog>(
         relation: tables.pop().expect("one INSERT target").into_write_target(),
         explicit_columns: explicit,
         columns,
-        rows,
+        source,
     }))
+}
+
+fn bind_assignments<'sql, C: BindingCatalog>(
+    input: impl ExactSizeIterator<Item = (&'sql Node, &'sql Node)>,
+    table: &ScopedTable<'sql>,
+    context: QueryContext<'_>,
+    catalog: &C,
+) -> Option<InsertAssignments<C::Error>> {
+    let scope = Namespace::from_tables(std::slice::from_ref(table));
+    let mut assignments = Vec::with_capacity(input.len());
+    for (target, value) in input {
+        let input = AssignmentInput::read(target, value, context)?;
+        if input
+            .value
+            .as_ref()
+            .is_some_and(|value| !is_insert_scalar(value))
+        {
+            return None;
+        }
+        match input.bind(&scope, context, catalog) {
+            Ok(Some(assignment)) => assignments.push(assignment),
+            Ok(None) => return None,
+            Err(error) => {
+                return Some(InsertAssignments {
+                    assignments,
+                    error: Some(error),
+                });
+            }
+        }
+    }
+    Some(InsertAssignments {
+        assignments,
+        error: None,
+    })
 }
 
 fn bind_rows<'sql, C: BindingCatalog>(

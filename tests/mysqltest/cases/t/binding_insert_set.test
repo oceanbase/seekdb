@@ -1,0 +1,33 @@
+SET ob_enable_plan_cache=OFF;
+CREATE TABLE insert_set_target (
+  id INT PRIMARY KEY,
+  a INT DEFAULT 11,
+  b INT DEFAULT 22,
+  label VARCHAR(12) DEFAULT 'none',
+  gen INT GENERATED ALWAYS AS (a+b) STORED
+);
+INSERT INTO insert_set_target SET id=1, a=3, b=a+1, gen=DEFAULT;
+INSERT INTO insert_set_target SET id=2, b=a+1, a=3;
+INSERT INTO insert_set_target SET id=3, a=a+1;
+INSERT INTO insert_set_target SET id=4, a=4, b=5;
+REPLACE INTO insert_set_target SET id=4, a=6, b=a+1, label='ø';
+--error 3105
+INSERT INTO insert_set_target SET id=5, gen=99, a=3;
+--error 1054
+INSERT INTO insert_set_target SET id=5, gen=99, a=missing;
+--error 1110
+INSERT INTO insert_set_target SET id=5, a=1, a=2;
+--error 1054
+INSERT INTO insert_set_target SET id=5, a=1, a=2, b=missing;
+SELECT id,a,b,label,gen FROM insert_set_target ORDER BY id;
+
+SET ob_enable_plan_cache=ON;
+PREPARE set_rows FROM 'INSERT INTO insert_set_target SET id=?,a=?,b=?,label=?';
+SET @id=5,@a=15,@b=16,@label='first';
+EXECUTE set_rows USING @id,@a,@b,@label;
+SET @id=6,@a=17,@b=18,@label='second';
+EXECUTE set_rows USING @id,@a,@b,@label;
+DEALLOCATE PREPARE set_rows;
+INSERT INTO insert_set_target SET id=6,a=30 ON DUPLICATE KEY UPDATE a=VALUES(a)+1;
+SELECT id,a,b,label,gen FROM insert_set_target WHERE id>=5 ORDER BY id;
+DROP TABLE insert_set_target;

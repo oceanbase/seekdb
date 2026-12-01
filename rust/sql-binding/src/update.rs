@@ -17,9 +17,9 @@ use sql_parser::{Node, NodeKind};
 use crate::namespace::bind_column;
 use crate::tail::{BoundTail, TailInput, TailScope};
 use crate::{
-    bind_relations, ordinary_column_path, BindError, BoundTable, CatalogSnapshot, ColumnRef,
-    ColumnScope, Conditions, Expression, Namespace, OperandInput, ParameterFacts, Predicate,
-    QueryContext, ValueRef,
+    BindError, BoundTable, CatalogSnapshot, ColumnRef, ColumnScope, Conditions, Expression,
+    Namespace, OperandInput, ParameterFacts, Predicate, QueryContext, ValueRef, bind_relations,
+    ordinary_column_path,
 };
 
 pub struct BoundUpdate<'sql, E> {
@@ -47,6 +47,51 @@ pub enum AssignmentValue {
     Scalar(Expression),
 }
 
+pub(crate) struct AssignmentInput<'sql> {
+    target: &'sql [Node],
+    pub(crate) value: Option<OperandInput<'sql>>,
+}
+
+impl<'sql> AssignmentInput<'sql> {
+    pub(crate) fn read(
+        target: &'sql Node,
+        value: &'sql Node,
+        context: QueryContext<'_>,
+    ) -> Option<Self> {
+        Some(Self {
+            target: ordinary_column_path(target)?,
+            value: if value.kind() == NodeKind::Default {
+                None
+            } else {
+                Some(OperandInput::read(value, context)?)
+            },
+        })
+    }
+
+    pub(crate) fn bind<C: CatalogSnapshot + ParameterFacts>(
+        &self,
+        scope: &Namespace<'_, 'sql>,
+        context: QueryContext<'_>,
+        catalog: &C,
+    ) -> Result<Option<BoundAssignment>, BindError<C::Error>> {
+        let ValueRef::Column(target) =
+            bind_column(self.target, scope, context, ColumnScope::FieldList)?
+        else {
+            return Ok(None);
+        };
+        let value = if let Some(value) = &self.value {
+            let Some(expression) = value.bind(scope, context, ColumnScope::FieldList, catalog)?
+            else {
+                return Ok(None);
+            };
+            AssignmentValue::Scalar(expression)
+        } else {
+            AssignmentValue::Default
+        };
+        Ok(Some(BoundAssignment { target, value }))
+    }
+}
+
 pub(crate) fn bind_update<'sql, C: CatalogSnapshot + ParameterFacts>(
     syntax: &'sql Node,
     context: QueryContext<'_>,
@@ -57,16 +102,7 @@ pub(crate) fn bind_update<'sql, C: CatalogSnapshot + ParameterFacts>(
     };
     let Some(inputs) = update
         .assignments()
-        .map(|(target, value)| {
-            Some((
-                ordinary_column_path(target)?,
-                if value.kind() == NodeKind::Default {
-                    None
-                } else {
-                    Some(OperandInput::read(value, context)?)
-                },
-            ))
-        })
+        .map(|(target, value)| AssignmentInput::read(target, value, context))
         .collect::<Option<Vec<_>>>()
     else {
         return Ok(None);
@@ -79,22 +115,11 @@ pub(crate) fn bind_update<'sql, C: CatalogSnapshot + ParameterFacts>(
     }
     let scope = Namespace::from_tables(&tables);
     let mut assignments = Vec::with_capacity(inputs.len());
-    for (target, value) in inputs {
-        let ValueRef::Column(target) =
-            bind_column(target, &scope, context, ColumnScope::FieldList)?
-        else {
-            unreachable!("single named update table");
+    for input in inputs {
+        let Some(assignment) = input.bind(&scope, context, catalog)? else {
+            return Ok(None);
         };
-        let value = if let Some(value) = value {
-            let Some(expression) = value.bind(&scope, context, ColumnScope::FieldList, catalog)?
-            else {
-                return Ok(None);
-            };
-            AssignmentValue::Scalar(expression)
-        } else {
-            AssignmentValue::Default
-        };
-        assignments.push(BoundAssignment { target, value });
+        assignments.push(assignment);
     }
     let filter = match Conditions::read(update.filter(), context) {
         Some(filter) => filter.bind(&scope, context, ColumnScope::Where, catalog),

@@ -1763,11 +1763,12 @@ int ObInsertResolver::lower_bound_insert_rows(const binding::StatementBinding &b
 {
   int ret = OB_SUCCESS;
   auto *stmt = get_insert_stmt();
-  CK(OB_NOT_NULL(stmt), bound.insert_rows.size() == 1);
+  CK(OB_NOT_NULL(stmt), bound.insert_source.size() == 1,
+     bound.insert_source[0].kind == binding::InsertSourceKind::Rows);
   if (OB_FAIL(ret)) {
     return ret;
   }
-  const auto &source = bound.insert_rows[0];
+  const auto &source = bound.insert_source[0];
   auto &table = stmt->get_insert_table_info();
   const size_t width = table.values_desc_.count();
   CK(source.column_order.size() == width);
@@ -1848,10 +1849,12 @@ int binding::lower_assignments(const StatementBinding &result, const CatalogRead
     CK(assignment.target.kind == binding::ExpressionKind::Column);
     OZ(expressions.lower(assignment.target, target));
     OZ(expressions.lower(assignment.value, value));
-    if (assignment.value.kind == binding::ExpressionKind::Operation) {
+    if (stmt.is_insert_stmt() || assignment.value.kind == binding::ExpressionKind::Operation) {
       OZ(expressions.share(value));
     }
-    OZ(value->formalize(params.session_info_));
+    if (!stmt.is_insert_stmt()) {
+      OZ(value->formalize(params.session_info_));
+    }
     OZ(targets.push_back(static_cast<ObColumnRefRawExpr *>(target)));
     OZ(values.push_back(value));
     if (OB_FAIL(ret)) { break; }

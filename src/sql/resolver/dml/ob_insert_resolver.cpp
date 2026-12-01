@@ -499,6 +499,20 @@ int ObInsertResolver::materialize_insert_value(ObRawExpr *expr, const ObColumnRe
       OZ(defaults.resolve_default_expr(*item, expr, T_INSERT_SCOPE));
     }
   }
+  OZ(resolve_generated_partition_defaults(table_info));
+  if (OB_SUCC(ret) && expr->has_flag(CNT_COLUMN)) {
+    OZ(replace_column_ref(row, expr));
+  }
+  OZ(expr->formalize(session_info_));
+  OZ(row.push_back(expr));
+  return ret;
+}
+
+int ObInsertResolver::resolve_generated_partition_defaults(ObInsertTableInfo &table_info)
+{
+  int ret = OB_SUCCESS;
+  auto *stmt = get_insert_stmt();
+  ObDefaultValueUtils defaults(stmt, &params_, this);
   for (const ObColumnRefRawExpr *dependency : table_info.part_generated_col_dep_cols_) {
     if (OB_FAIL(ret)) { break; }
     CK(OB_NOT_NULL(dependency));
@@ -509,11 +523,6 @@ int ObInsertResolver::materialize_insert_value(ObRawExpr *expr, const ObColumnRe
       OZ(defaults.resolve_default_expr(*item, item->default_value_expr_, T_INSERT_SCOPE));
     }
   }
-  if (OB_SUCC(ret) && expr->has_flag(CNT_COLUMN)) {
-    OZ(replace_column_ref(row, expr));
-  }
-  OZ(expr->formalize(session_info_));
-  OZ(row.push_back(expr));
   return ret;
 }
 
@@ -559,68 +568,53 @@ int ObInsertResolver::build_row_for_empty_brackets(ObArray<ObRawExpr*> &value_ro
   return ret;
 }
 
-int ObInsertResolver::resolve_insert_assign(rust::Slice<const peg::Node> assignments)
+int ObInsertResolver::resolve_insert_assign(rust::Slice<const peg::Node> assignments,
+                                            const binding::StatementBinding &bound,
+                                            const binding::CatalogReader &catalog)
 {
   int ret = OB_SUCCESS;
-  //insert into t1 set c1=1, c2=1;
   ObSEArray<ObTableAssignment, 2> tables_assign;
   ObInsertStmt *insert_stmt = get_insert_stmt();
   if (OB_ISNULL(insert_stmt)) {
-    ret = OB_ERR_UNEXPECTED;
-    LOG_ERROR("invalid insert stmt", K(ret), K(insert_stmt));
-  } else if (OB_FAIL(resolve_assignments(assignments, tables_assign, current_scope_))) {
+    return OB_ERR_UNEXPECTED;
+  } else if (bound.insert_source.empty()) {
+    OZ(resolve_assignments(assignments, tables_assign, current_scope_));
   } else {
-    ObArray<ObRawExpr*> value_row;
-    int64_t table_count = tables_assign.count();
-    for (int64_t i = 0 ; OB_SUCC(ret) && i < table_count; i++) {
-      ObTableAssignment &ts = tables_assign.at(i);
-      int64_t assign_count = ts.assignments_.count();
-      for (int64_t j = 0; OB_SUCC(ret) && j < assign_count; j++) {
-        ObAssignment &assign = ts.assignments_.at(j);
-        //add column_item
-        if (OB_ISNULL(assign.column_expr_)) {
-          ret = OB_ERR_UNEXPECTED;
-          LOG_WARN("invalid assignment variable", K(i), K(j), K(assign));
-        } else if (assign.is_duplicated_) {
-          ret = OB_ERR_FIELD_SPECIFIED_TWICE;
-          ObCStringHelper helper;
-          LOG_USER_ERROR(OB_ERR_FIELD_SPECIFIED_TWICE,
-              helper.convert(assign.column_expr_->get_column_name()));
-        } else if (OB_FAIL(replace_column_to_default(assign.expr_))) {
-        } else if (OB_FAIL(assign.expr_->formalize(session_info_))) {
-        } else if (OB_FAIL(value_row.push_back(assign.expr_))) {
-        }
-      }
+    CK(bound.insert_source.size() == 1,
+       bound.insert_source[0].kind == binding::InsertSourceKind::Assignments);
+    ObSEArray<ObColumnRefRawExpr *, 8> columns;
+    ObSEArray<ObRawExpr *, 8> values;
+    OZ(binding::lower_assignments(bound, catalog, *insert_stmt, params_, *this, columns, values));
+    for (int64_t i = 0; OB_SUCC(ret) && i < columns.count(); ++i) {
+      OZ(prepare_assignment_parameter(*columns.at(i), *values.at(i)));
     }
-    if (OB_SUCC(ret)) {
-      if (OB_FAIL(append(insert_stmt->get_insert_table_info().values_vector_, value_row))) {
-      }
+    if (OB_SUCC(ret) && bound.insert_source[0].diagnostic.status != binding::BindStatus::Bound) {
+      ret = binding::report_error(bound.insert_source[0].diagnostic);
     }
-  }
-  if (OB_SUCC(ret)) {
-    if (OB_FAIL(check_need_match_all_params(insert_stmt->get_insert_table_info().values_desc_,
-                                            insert_stmt->get_query_ctx()->need_match_all_params_))) {
-    }
-  }
-  const ObIArray<ObColumnRefRawExpr*> &dep_cols = insert_stmt->get_insert_table_info().part_generated_col_dep_cols_;
-  if (OB_SUCC(ret) && 0 != dep_cols.count()) {
-    ColumnItem *col_item = NULL;
-    ObDefaultValueUtils utils(insert_stmt, &params_, this);
-    for (int64_t i = 0; OB_SUCC(ret) && i < dep_cols.count(); ++i) {
-      const ObColumnRefRawExpr *col_ref = dep_cols.at(i);
-      CK(OB_NOT_NULL(col_ref));
-      CK(OB_NOT_NULL(col_item = insert_stmt->get_column_item_by_id(
-                                col_ref->get_table_id(),
-                                col_ref->get_column_id())));
-      if (OB_SUCC(ret)) {
-        if (NULL == col_item->default_value_expr_) {
-          OZ(utils.resolve_default_expr(*col_item, col_item->default_value_expr_,
-                                        T_INSERT_SCOPE));
-        }
-      }
-    }
+    OZ(apply_assignments(columns, values, tables_assign, current_scope_, &bound));
   }
 
+  ObArray<ObRawExpr *> values;
+  for (auto &table : tables_assign) {
+    if (OB_FAIL(ret)) { break; }
+    for (auto &assignment : table.assignments_) {
+      if (OB_FAIL(ret)) { break; }
+      CK(OB_NOT_NULL(assignment.column_expr_));
+      if (OB_SUCC(ret) && assignment.is_duplicated_) {
+        ret = OB_ERR_FIELD_SPECIFIED_TWICE;
+        ObCStringHelper helper;
+        LOG_USER_ERROR(OB_ERR_FIELD_SPECIFIED_TWICE,
+                       helper.convert(assignment.column_expr_->get_column_name()));
+      }
+      OZ(replace_column_to_default(assignment.expr_));
+      OZ(assignment.expr_->formalize(session_info_));
+      OZ(values.push_back(assignment.expr_));
+    }
+  }
+  auto &table_info = insert_stmt->get_insert_table_info();
+  OZ(append(table_info.values_vector_, values));
+  OZ(check_need_match_all_params(table_info.values_desc_, insert_stmt->get_query_ctx()->need_match_all_params_));
+  OZ(resolve_generated_partition_defaults(table_info));
   return ret;
 }
 
@@ -634,14 +628,14 @@ int ObInsertResolver::resolve_source(const peg::Node &query, TableItem *table_it
   if (OB_ISNULL(insert_stmt) || OB_ISNULL(allocator_)) {
     ret = OB_ERR_UNEXPECTED;
   } else if (peg::insert_source(query) == peg::InsertSource::Rows) {
-    if (bound.insert_rows.empty()) {
+    if (bound.insert_source.empty()) {
       OZ(resolve_insert_values(peg::insert_rows(query), !peg::insert_columns(query).empty(),
                                insert_stmt->get_insert_table_info()));
     } else {
       OZ(lower_bound_insert_rows(bound, catalog));
     }
   } else if (peg::insert_source(query) == peg::InsertSource::Assignments) {
-    OZ(resolve_insert_assign(peg::insert_assignments(query)));
+    OZ(resolve_insert_assign(peg::insert_assignments(query), bound, catalog));
   } else if (OB_ISNULL(select_buffer = allocator_->alloc(sizeof(ObSelectResolver)))) {
     ret = OB_ALLOCATE_MEMORY_FAILED;
   } else {

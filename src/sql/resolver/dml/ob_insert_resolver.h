@@ -61,9 +61,11 @@ private:
   int lower_bound_insert_rows(const binding::StatementBinding &bound, const binding::CatalogReader &catalog);
   int materialize_insert_value(ObRawExpr *expr, const ObColumnRefRawExpr &column,
                                ObInsertTableInfo &table_info, common::ObArray<ObRawExpr *> &row);
+  int resolve_generated_partition_defaults(ObInsertTableInfo &table_info);
   int build_row_for_empty_brackets(common::ObArray<ObRawExpr *> &value_row,
                                    ObInsertTableInfo &table_info);
-  int resolve_insert_assign(rust::Slice<const peg::Node> assignments);
+  int resolve_insert_assign(rust::Slice<const peg::Node> assignments,
+                            const binding::StatementBinding &bound, const binding::CatalogReader &catalog);
   int fill_insert_stmt_default_value();
   int check_and_fill_default_value(int64_t col_index, const ColumnItem *column);
   int check_and_build_default_expr(const ColumnItem *column, ObRawExpr* &expr);

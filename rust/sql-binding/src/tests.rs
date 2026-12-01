@@ -423,7 +423,9 @@ fn insert_rows_bind_basic_columns_before_generated_columns() {
     ) else {
         panic!("expected INSERT")
     };
-    let source = insert.rows.unwrap();
+    let Some(BoundInsertSource::Rows(source)) = insert.source else {
+        panic!("expected INSERT rows")
+    };
     assert_eq!(source.column_order, [1, 0]);
     assert!(matches!(&source.rows[..], [
         InsertRow::Values(first),
@@ -437,6 +439,26 @@ fn insert_rows_bind_basic_columns_before_generated_columns() {
     ]) && matches!(&prefix[..], [
         AssignmentValue::Scalar(Expression::SignedInteger { value: 8, .. })
     ]) && table == b"tab" && column == b"secret"));
+}
+
+#[test]
+fn insert_set_preserves_name_errors_before_generated_assignment_checks() {
+    let sql = b"INSERT INTO db.tab SET secret=7, id=missing";
+    let parsed = parse_query(sql);
+    let Ok(Some(BoundStatement::Insert(insert))) = bind_statement(
+        parsed.root(),
+        sql,
+        StatementContext { query: QueryContext::default(), safe_updates: false },
+        &TestCatalog,
+    ) else {
+        panic!("expected INSERT")
+    };
+    let Some(BoundInsertSource::Assignments(source)) = insert.source else {
+        panic!("expected INSERT SET")
+    };
+    assert!(matches!(source.assignments.as_slice(), [first] if first.rejects_generated_write()));
+    assert!(matches!(source.error, Some(BindError::UnknownColumn(name, ColumnScope::FieldList))
+        if name == b"missing"));
 }
 
 #[test]
