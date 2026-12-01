@@ -114,20 +114,8 @@ impl Header {
         (self.flags >> HASH_INDEX_OFFSET_SHIFT) & HASH_INDEX_OFFSET_MASK
     }
 
-    pub fn flat_hash_trailer(self, bytes: &[u8]) -> Result<&[u8]> {
-        let start = bytes
-            .len()
-            .checked_sub(self.hash_index_size().into())
-            .ok_or(Error::InvalidData)?;
-        Ok(&bytes[start..])
-    }
-
     pub fn validate_flat_hash_trailer(self, bytes: &[u8]) -> Result<()> {
-        let trailer = self.flat_hash_trailer(bytes)?;
-        if !trailer.is_empty() {
-            Buckets::parse(trailer)?.validate_rows(self.row_count)?;
-        }
-        Ok(())
+        validate_flat_hash_trailer(bytes, self.hash_index_size(), self.row_count)
     }
 
     pub fn check_header_checksum(self, bytes: &[u8]) -> Result<()> {
@@ -161,6 +149,22 @@ impl Header {
         self.data_checksum = crc32c(0, payload);
         Ok(self)
     }
+}
+
+pub(crate) fn flat_hash_trailer(bytes: &[u8], index_size: u16) -> Result<&[u8]> {
+    let start = bytes
+        .len()
+        .checked_sub(index_size.into())
+        .ok_or(Error::InvalidData)?;
+    Ok(&bytes[start..])
+}
+
+pub(crate) fn validate_flat_hash_trailer(bytes: &[u8], index_size: u16, rows: usize) -> Result<()> {
+    let trailer = flat_hash_trailer(bytes, index_size)?;
+    if !trailer.is_empty() {
+        Buckets::parse(trailer)?.validate_rows(rows)?;
+    }
+    Ok(())
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -611,9 +615,19 @@ pub(crate) fn read_uint(bytes: &[u8], offset: usize, width: usize) -> Result<usi
         return Err(Error::InvalidData);
     }
     let raw = checked_slice(bytes, offset, width)?;
-    let mut value = [0u8; 8];
-    value[..width].copy_from_slice(raw);
-    usize::try_from(u64::from_le_bytes(value)).map_err(|_| Error::SizeOverflow)
+    let value = match raw {
+        [] => 0,
+        &[a] => u64::from(a),
+        &[a, b] => u64::from(u16::from_le_bytes([a, b])),
+        &[a, b, c, d] => u64::from(u32::from_le_bytes([a, b, c, d])),
+        &[a, b, c, d, e, f, g, h] => u64::from_le_bytes([a, b, c, d, e, f, g, h]),
+        _ => {
+            let mut value = [0u8; 8];
+            value[..width].copy_from_slice(raw);
+            u64::from_le_bytes(value)
+        }
+    };
+    usize::try_from(value).map_err(|_| Error::SizeOverflow)
 }
 
 #[cfg(test)]

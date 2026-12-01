@@ -16,6 +16,7 @@ use crate::format::{
     self, Header, ALL_LOB_IN_ROW, CONTAINS_HASH_INDEX, CONTAIN_UNCOMMITTED_ROWS, FLAT_ROW_STORE,
     HAS_STRING_OUT_ROW, IS_LAST_ROW_LAST_FLAG, SINGLE_VERSION_ROWS,
 };
+use crate::read::PaxLayout;
 use crate::{
     Block, BlockWriter, BorrowedDatum, Cell, ColumnSpec, Error, FlatBlock, FlatDatum, FlatRowInfo,
     FlatWriter, FlatWriterConfig, Result, RowRange, WriterConfig,
@@ -66,7 +67,6 @@ mod ffi {
         Bytes,
         Null,
         Nop,
-        UInt,
         Outrow,
     }
 
@@ -85,10 +85,9 @@ mod ffi {
     }
 
     struct InputCell {
-        kind: InputKind,
         pointer: usize,
         length: u32,
-        value: u64,
+        kind: InputKind,
     }
 
     struct CellDesc {
@@ -101,7 +100,13 @@ mod ffi {
 
     struct FlatCellResult {
         code: Code,
-        cell: CellDesc,
+        cell: FlatCellDesc,
+    }
+
+    struct FlatCellDesc {
+        offset_or_value: u64,
+        length: u32,
+        kind: CellKind,
     }
 
     enum FlatHashKind {
@@ -129,6 +134,7 @@ mod ffi {
         row: u8,
     }
 
+    #[derive(Default)]
     struct FlatRowMeta {
         row_flag: u8,
         multi_version_flag: u8,
@@ -138,6 +144,12 @@ mod ffi {
     struct FlatRowMetaResult {
         code: Code,
         meta: FlatRowMeta,
+    }
+
+    struct FlatScanRowResult<'a> {
+        code: Code,
+        meta: FlatRowMeta,
+        cells: &'a [FlatCellDesc],
     }
 
     struct FlatFinishOptionsDesc {
@@ -175,12 +187,28 @@ mod ffi {
         rows: Vec<u32>,
         cells: Vec<CellDesc>,
         data: Vec<u8>,
+    }
+
+    struct FlatBatchResult {
+        code: Code,
+        cells: Vec<FlatCellDesc>,
         row_meta: Vec<FlatRowMeta>,
     }
 
     struct CountResult {
         code: Code,
         count: u64,
+    }
+
+    struct PaxReaderResult {
+        code: Code,
+        reader: Box<PaxReader>,
+    }
+
+    struct PaxRowResult<'a> {
+        code: Code,
+        cells: &'a [CellDesc],
+        data: &'a [u8],
     }
 
     enum RowkeySearch {
@@ -241,6 +269,7 @@ mod ffi {
 
         type PaxWriter;
         type FlatWriter;
+        type PaxReader;
 
         fn new_pax_writer() -> Box<PaxWriter>;
 
@@ -309,11 +338,52 @@ mod ffi {
         /// pin must remain valid while C++ uses the returned descriptors.
         fn project_pax_block(block: &[u8], rows: &[u32], columns: &[u32]) -> BatchResult;
 
-        fn count_pax_non_null(block: &[u8], rows: &[u32], column: u32) -> CountResult;
+        fn open_pax_reader(block: &[u8], row_columns: &[i32]) -> PaxReaderResult;
+
+        /// The returned slices borrow the reader's scratch space until the next
+        /// mutable call. Bytes described as borrowed still refer to the block.
+        unsafe fn project_pax_row<'a>(
+            reader: &'a mut PaxReader,
+            block: &[u8],
+            row: u32,
+        ) -> PaxRowResult<'a>;
+
+        /// The slice must be the same immutable, pinned block used to open the reader.
+        fn project_validated_pax_block(
+            reader: &PaxReader,
+            block: &[u8],
+            rows: &[u32],
+            columns: &[u32],
+        ) -> BatchResult;
+
+        fn count_pax_non_null(
+            reader: &PaxReader,
+            block: &[u8],
+            rows: &[u32],
+            column: u32,
+        ) -> CountResult;
 
         /// Missing physical columns are returned as NOP. All byte cells borrow
         /// the pinned block and remain valid only for the caller's batch use.
-        fn project_flat_block(block: &[u8], rows: &[u32], columns: &[u32]) -> BatchResult;
+        fn project_flat_block(block: &[u8], rows: &[i32], columns: &[u32]) -> FlatBatchResult;
+        fn project_flat_row(
+            block: &[u8],
+            row: u32,
+            columns: &[i32],
+            cells: &mut [FlatCellDesc],
+        ) -> FlatRowMetaResult;
+        fn validate_flat_layout(block: &[u8]) -> Code;
+        type FlatScan;
+        fn new_flat_scan() -> Box<FlatScan>;
+        /// Bind the scan to immutable bytes that were validated on admission.
+        fn bind_flat_scan(scan: &mut FlatScan, block: &[u8], columns: &[u32]) -> Code;
+        /// The caller must consume the returned scratch before reusing or dropping the scanner.
+        unsafe fn project_flat_scan_row<'a>(
+            scan: &'a mut FlatScan,
+            block: &[u8],
+            row: u32,
+        ) -> FlatScanRowResult<'a>;
+        /// The reader must hold the same immutable bytes checked by validate_flat_layout.
         fn read_flat_row_meta(block: &[u8], row: u32) -> FlatRowMetaResult;
         fn read_flat_cell(block: &[u8], row: u32, column: u32) -> FlatCellResult;
         fn lookup_flat_hash(block: &[u8], hash: u64) -> FlatHashResult;
@@ -329,9 +399,11 @@ mod ffi {
 
         /// The comparator and block are borrowed only for this call. A
         /// negative comparison orders the query before the stored row.
+        /// A validated Flat layout refers to these same immutable bytes.
         fn locate_rowkey_by(
             block: &[u8],
             row_store_type: u8,
+            flat_layout_validated: bool,
             column_count: u32,
             search: RowkeySearch,
             range_start: u32,
@@ -425,7 +497,6 @@ unsafe fn append_pax_row(
                 ffi::InputKind::Bytes => BorrowedDatum::Bytes(bytes()?),
                 ffi::InputKind::Null => BorrowedDatum::Null,
                 ffi::InputKind::Nop => BorrowedDatum::Nop,
-                ffi::InputKind::UInt => BorrowedDatum::UInt(cell.value),
                 _ => return Err(Error::InvalidArgument),
             });
         }
@@ -551,7 +622,7 @@ unsafe fn append_flat_row(
         writer.set_block_size_upper_bound(
             usize::try_from(block_size_upper_bound).map_err(|_| Error::SizeOverflow)?,
         )?;
-        let mut datums = Vec::new();
+        let mut datums = smallvec::SmallVec::<[FlatDatum<'_>; 16]>::new();
         datums
             .try_reserve_exact(cells.len())
             .map_err(|_| Error::SizeOverflow)?;
@@ -804,14 +875,12 @@ fn batch_result(result: Result<(Vec<u32>, Vec<ffi::CellDesc>, Vec<u8>)>) -> ffi:
             rows,
             cells,
             data,
-            row_meta: Vec::new(),
         },
         Err(error) => ffi::BatchResult {
             code: code(error),
             rows: Vec::new(),
             cells: Vec::new(),
             data: Vec::new(),
-            row_meta: Vec::new(),
         },
     }
 }
@@ -891,16 +960,144 @@ fn describe_pax_cells(
 }
 
 fn project_pax_block(block: &[u8], rows: &[u32], columns: &[u32]) -> ffi::BatchResult {
-    batch_result((|| {
-        let parsed = Block::new(block)?;
+    project_pax(Block::new(block), block, rows, columns)
+}
+
+struct PaxSource {
+    layout: PaxLayout,
+    address: usize,
+    size: usize,
+}
+
+impl PaxSource {
+    fn view<'a>(&'a self, block: &'a [u8]) -> Result<Block<'a>> {
+        if block.as_ptr() as usize != self.address || block.len() != self.size {
+            return Err(Error::InvalidArgument);
+        }
+        self.layout.view(block)
+    }
+}
+
+#[derive(Default)]
+struct PaxRowProjection {
+    columns: Vec<(usize, u8)>,
+    cells: Vec<ffi::CellDesc>,
+    data: Vec<u8>,
+    visiting: Vec<usize>,
+}
+
+pub struct PaxReader {
+    source: Option<PaxSource>,
+    row: PaxRowProjection,
+}
+
+impl PaxReader {
+    fn view<'a>(&'a self, block: &'a [u8]) -> Result<Block<'a>> {
+        self.source.as_ref().ok_or(Error::InvalidArgument)?.view(block)
+    }
+}
+
+fn open_pax_reader(block: &[u8], row_columns: &[i32]) -> ffi::PaxReaderResult {
+    let result = (|| {
+        let source = PaxSource {
+            layout: PaxLayout::new(block)?,
+            address: block.as_ptr() as usize,
+            size: block.len(),
+        };
+        let parsed = source.view(block)?;
+        let mut row = PaxRowProjection::default();
+        row.columns
+            .try_reserve_exact(row_columns.len())
+            .map_err(|_| Error::SizeOverflow)?;
+        for &column in row_columns {
+            if column >= 0 {
+                let column = column as usize;
+                row.columns.push((column, parsed.column_obj_type(column)?));
+            }
+        }
+        row.cells
+            .try_reserve_exact(row.columns.len())
+            .map_err(|_| Error::SizeOverflow)?;
+        Ok(PaxReader { source: Some(source), row })
+    })();
+    let (status, reader) = match result {
+        Ok(reader) => (ffi::Code::Ok, reader),
+        Err(error) => (code(error), PaxReader {
+            source: None,
+            row: PaxRowProjection::default(),
+        }),
+    };
+    ffi::PaxReaderResult {
+        code: status,
+        reader: Box::new(reader),
+    }
+}
+
+// C++ must consume the scratch slices before calling this again or dropping the reader.
+unsafe fn project_pax_row<'a>(
+    reader: &'a mut PaxReader,
+    block: &[u8],
+    row_id: u32,
+) -> ffi::PaxRowResult<'a> {
+    let scratch = &mut reader.row;
+    scratch.cells.clear();
+    scratch.data.clear();
+    let result = (|| {
+        let parsed = reader.source.as_ref().ok_or(Error::InvalidArgument)?.view(block)?;
+        let row = parsed.row(row_id as usize)?;
+        for &(column, obj_type) in &scratch.columns {
+            let projected = parsed.project_cell_with_scratch(
+                row, column, &mut scratch.data, &mut scratch.visiting,
+            )?;
+            let mut cell = describe_cell(block, &projected);
+            cell.obj_type = obj_type;
+            scratch.cells.push(cell);
+        }
+        Ok(())
+    })();
+    match result {
+        Ok(()) => ffi::PaxRowResult {
+            code: ffi::Code::Ok,
+            cells: &scratch.cells,
+            data: &scratch.data,
+        },
+        Err(error) => ffi::PaxRowResult {
+            code: code(error),
+            cells: &[],
+            data: &[],
+        },
+    }
+}
+
+fn project_validated_pax_block(
+    reader: &PaxReader,
+    block: &[u8],
+    rows: &[u32],
+    columns: &[u32],
+) -> ffi::BatchResult {
+    project_pax(reader.view(block), block, rows, columns)
+}
+
+fn project_pax(
+    parsed: Result<Block<'_>>,
+    block: &[u8],
+    rows: &[u32],
+    columns: &[u32],
+) -> ffi::BatchResult {
+    batch_result(parsed.and_then(|parsed| {
         let projection = parsed.project(rows, columns)?;
         let (cells, data) = describe_pax_cells(block, &parsed, projection, columns)?;
         Ok((rows.to_vec(), cells, data))
-    })())
+    }))
 }
 
-fn count_pax_non_null(block: &[u8], rows: &[u32], column: u32) -> ffi::CountResult {
-    match Block::new(block).and_then(|parsed| parsed.count_non_null(rows, column as usize)) {
+fn count_pax_non_null(
+    reader: &PaxReader,
+    block: &[u8],
+    rows: &[u32],
+    column: u32,
+) -> ffi::CountResult {
+    match reader.view(block).and_then(|parsed| parsed.count_non_null(rows, column as usize)) {
         Ok(count) => ffi::CountResult {
             code: ffi::Code::Ok,
             count: count as u64,
@@ -920,8 +1117,93 @@ fn flat_row_meta(info: FlatRowInfo) -> ffi::FlatRowMeta {
     }
 }
 
-fn read_flat_row_meta(block: &[u8], row: u32) -> ffi::FlatRowMetaResult {
-    match FlatBlock::open(block).and_then(|parsed| parsed.row_info(row as usize)) {
+fn validate_flat_layout(block: &[u8]) -> ffi::Code {
+    match FlatBlock::open(block).and_then(|parsed| parsed.validate_layout()) {
+        Ok(()) => ffi::Code::Ok,
+        Err(error) => code(error),
+    }
+}
+
+#[derive(Default)]
+pub struct FlatScan {
+    layout: Option<crate::flat::FlatLayout>,
+    address: usize,
+    size: usize,
+    columns: Vec<u32>,
+    cells: Vec<ffi::FlatCellDesc>,
+}
+
+fn new_flat_scan() -> Box<FlatScan> {
+    Box::new(FlatScan::default())
+}
+
+fn bind_flat_scan(scan: &mut FlatScan, block: &[u8], projection: &[u32]) -> ffi::Code {
+    scan.layout = None;
+    scan.columns.clear();
+    let result = (|| {
+        let parsed = FlatBlock::open_validated(block)?;
+        scan.columns
+            .try_reserve_exact(projection.len())
+            .map_err(|_| Error::SizeOverflow)?;
+        scan.cells
+            .try_reserve_exact(projection.len().saturating_sub(scan.cells.len()))
+            .map_err(|_| Error::SizeOverflow)?;
+        scan.cells.resize_with(projection.len(), || describe_flat_cell(block, Cell::Nop));
+        scan.columns.extend_from_slice(projection);
+        scan.address = block.as_ptr() as usize;
+        scan.size = block.len();
+        scan.layout = Some(parsed.layout());
+        Ok(())
+    })();
+    match result {
+        Ok(()) => ffi::Code::Ok,
+        Err(error) => code(error),
+    }
+}
+
+// C++ consumes the scratch and keeps the same validated block pinned
+// until the returned descriptors are materialized.
+unsafe fn project_flat_scan_row<'a>(
+    scan: &'a mut FlatScan,
+    block: &[u8],
+    row: u32,
+) -> ffi::FlatScanRowResult<'a> {
+    let result = (|| {
+        if block.as_ptr() as usize != scan.address || block.len() != scan.size {
+            return Err(Error::InvalidArgument);
+        }
+        let layout = scan.layout.ok_or(Error::InvalidArgument)?;
+        let parsed = FlatBlock::from_pinned_layout(block, layout);
+        let mut slots = scan.cells.iter_mut();
+        let mut too_many_cells = false;
+        let info = parsed.project_row(row as usize, &scan.columns, |cell| {
+            if let Some(slot) = slots.next() {
+                *slot = describe_flat_cell(block, cell);
+            } else {
+                too_many_cells = true;
+            }
+        })?;
+        if too_many_cells || slots.len() != 0 {
+            return Err(Error::InvalidData);
+        }
+        Ok(info)
+    })();
+    match result {
+        Ok(info) => ffi::FlatScanRowResult {
+            code: ffi::Code::Ok,
+            meta: flat_row_meta(info),
+            cells: &scan.cells,
+        },
+        Err(error) => ffi::FlatScanRowResult {
+            code: code(error),
+            meta: ffi::FlatRowMeta::default(),
+            cells: &[],
+        },
+    }
+}
+
+fn flat_row_meta_result(result: Result<FlatRowInfo>) -> ffi::FlatRowMetaResult {
+    match result {
         Ok(info) => ffi::FlatRowMetaResult {
             code: ffi::Code::Ok,
             meta: flat_row_meta(info),
@@ -937,8 +1219,12 @@ fn read_flat_row_meta(block: &[u8], row: u32) -> ffi::FlatRowMetaResult {
     }
 }
 
+fn read_flat_row_meta(block: &[u8], row: u32) -> ffi::FlatRowMetaResult {
+    flat_row_meta_result(FlatBlock::open_validated(block).and_then(|parsed| parsed.row_info(row as usize)))
+}
+
 fn read_flat_cell(block: &[u8], row: u32, column: u32) -> ffi::FlatCellResult {
-    let (status, cell) = match FlatBlock::open(block)
+    let (status, cell) = match FlatBlock::open_validated(block)
         .and_then(|parsed| parsed.cell(row as usize, column as usize))
     {
         Ok(cell) => (ffi::Code::Ok, cell),
@@ -946,8 +1232,22 @@ fn read_flat_cell(block: &[u8], row: u32, column: u32) -> ffi::FlatCellResult {
     };
     ffi::FlatCellResult {
         code: status,
-        cell: describe_cell(block, &crate::read::ProjectionCell::Borrowed(cell)),
+        cell: describe_flat_cell(block, cell),
     }
+}
+
+fn describe_flat_cell(block: &[u8], cell: Cell<'_>) -> ffi::FlatCellDesc {
+    let (kind, offset_or_value, length) = match cell {
+        Cell::Null => (ffi::CellKind::Null, 0, 0),
+        Cell::Nop => (ffi::CellKind::Nop, 0, 0),
+        Cell::UInt(value) => (ffi::CellKind::UInt, value, 0),
+        Cell::Bytes(bytes) | Cell::Outrow(bytes) => (
+            if matches!(cell, Cell::Outrow(_)) { ffi::CellKind::Outrow } else { ffi::CellKind::Borrowed },
+            (bytes.as_ptr() as usize - block.as_ptr() as usize) as u64,
+            bytes.len() as u32,
+        ),
+    };
+    ffi::FlatCellDesc { offset_or_value, length, kind }
 }
 
 fn lookup_flat_hash(block: &[u8], hash: u64) -> ffi::FlatHashResult {
@@ -963,24 +1263,60 @@ fn lookup_flat_hash(block: &[u8], hash: u64) -> ffi::FlatHashResult {
     ffi::FlatHashResult { code, kind, row }
 }
 
-fn project_flat_block(block: &[u8], rows: &[u32], columns: &[u32]) -> ffi::BatchResult {
+fn project_flat_block(block: &[u8], rows: &[i32], columns: &[u32]) -> ffi::FlatBatchResult {
     let result = (|| {
-        let parsed = FlatBlock::open(block)?;
-        let (projection, row_info) = parsed.project(rows, columns)?;
-        let (cells, data) = describe_cells(block, projection);
-        let row_meta = row_info.into_iter().map(flat_row_meta).collect();
-        Ok((rows.to_vec(), cells, data, row_meta))
+        let parsed = FlatBlock::open_validated(block)?;
+        let cell_count = rows.len().checked_mul(columns.len()).ok_or(Error::SizeOverflow)?;
+        let mut cells = Vec::new();
+        let mut row_meta = Vec::new();
+        cells.try_reserve_exact(cell_count).map_err(|_| Error::SizeOverflow)?;
+        row_meta.try_reserve_exact(rows.len()).map_err(|_| Error::SizeOverflow)?;
+        for &row in rows {
+            let row = usize::try_from(row).map_err(|_| Error::InvalidArgument)?;
+            let info = parsed.project_row(row, columns, |cell| {
+                cells.push(describe_flat_cell(block, cell));
+            })?;
+            row_meta.push(flat_row_meta(info));
+        }
+        Ok((cells, row_meta))
     })();
     match result {
-        Ok((rows, cells, data, row_meta)) => ffi::BatchResult {
+        Ok((cells, row_meta)) => ffi::FlatBatchResult {
             code: ffi::Code::Ok,
-            rows,
             cells,
-            data,
             row_meta,
         },
-        Err(error) => batch_result(Err(error)),
+        Err(error) => ffi::FlatBatchResult {
+            code: code(error),
+            cells: Vec::new(),
+            row_meta: Vec::new(),
+        },
     }
+}
+
+fn project_flat_row(
+    block: &[u8],
+    row: u32,
+    columns: &[i32],
+    cells: &mut [ffi::FlatCellDesc],
+) -> ffi::FlatRowMetaResult {
+    let result = (|| {
+        if columns.len() != cells.len() {
+            return Err(Error::InvalidArgument);
+        }
+        let mut cells = cells.iter_mut();
+        FlatBlock::open_validated(block)?.project_row_columns(
+            row as usize,
+            columns,
+            |&column| column as u32 as usize,
+            |cell| {
+                if let Some(slot) = cells.next() {
+                    *slot = describe_flat_cell(block, cell);
+                }
+            },
+        )
+    })();
+    flat_row_meta_result(result)
 }
 
 fn filter_project_uint(
@@ -1037,6 +1373,7 @@ impl From<Error> for LocateError {
 fn locate_rowkey_by(
     block: &[u8],
     row_store_type: u8,
+    flat_layout_validated: bool,
     column_count: u32,
     search: ffi::RowkeySearch,
     range_start: u32,
@@ -1046,66 +1383,34 @@ fn locate_rowkey_by(
     let result: core::result::Result<_, LocateError> = (|| {
         let range = crate::RowRange::new(range_start as usize, range_end as usize)?;
         let column_count = column_count as usize;
-        let mut cells = Vec::new();
-        let mut compare = |key: &crate::RowkeyCells<'_>, encoded: Option<&Block<'_>>| {
+        if row_store_type == FLAT_ROW_STORE {
+            return locate_flat_rowkey(block, flat_layout_validated, column_count, search, range, comparator);
+        }
+        let lower_bound = match search {
+            ffi::RowkeySearch::LowerBound => true,
+            ffi::RowkeySearch::UpperBound => false,
+            _ => return Err(Error::InvalidArgument.into()),
+        };
+        if !matches!(
+            row_store_type,
+            format::ENCODING_ROW_STORE | format::SELECTIVE_ENCODING_ROW_STORE
+        ) {
+            return Err(Error::Unsupported.into());
+        }
+        let encoded = Block::new(block)?;
+        let mut cells = smallvec::SmallVec::<[ffi::CellDesc; 4]>::new();
+        let bound = encoded.find_rowkey_bound_by(column_count, lower_bound, range, |key| {
             cells.clear();
             cells
                 .try_reserve_exact(key.len())
                 .map_err(|_| Error::SizeOverflow)?;
             for (column, cell) in key.cells.iter().enumerate() {
                 let mut cell = describe_cell(block, cell);
-                if let Some(encoded) = encoded {
-                    cell.obj_type = encoded.column_obj_type(column)?;
-                }
+                cell.obj_type = encoded.column_obj_type(column)?;
                 cells.push(cell);
             }
-            let mut ordering = 0;
-            let ret = comparator.run(&cells, &key.decoded, &mut ordering);
-            if ret == 0 {
-                Ok(ordering.cmp(&0))
-            } else {
-                Err(LocateError::Compare(ret))
-            }
-        };
-        let lower_bound = match search {
-            ffi::RowkeySearch::LowerBound => true,
-            ffi::RowkeySearch::UpperBound => false,
-            ffi::RowkeySearch::Compare | ffi::RowkeySearch::EqualRunEnd
-                if row_store_type == crate::format::FLAT_ROW_STORE =>
-            {
-                let parsed = FlatBlock::open(block)?;
-                if search == ffi::RowkeySearch::Compare {
-                    let ordering = parsed
-                        .compare_rowkey_by(range.start, column_count, |key| compare(key, None))?;
-                    return Ok(ffi::LocateResult {
-                        code: ffi::Code::Ok,
-                        compare_error: 0,
-                        ordering: ordering as i32,
-                        row: range_start,
-                        equal: ordering.is_eq(),
-                    });
-                }
-                let row =
-                    parsed.find_equal_run_end_by(column_count, range, |key| compare(key, None))?;
-                return Ok(locate_result(Ok(crate::RowkeyBound { row, equal: false })));
-            }
-            _ => return Err(Error::InvalidArgument.into()),
-        };
-        let bound = match row_store_type {
-            crate::format::FLAT_ROW_STORE => FlatBlock::open(block)?.find_rowkey_bound_by(
-                column_count,
-                lower_bound,
-                range,
-                |key| compare(key, None),
-            ),
-            crate::format::ENCODING_ROW_STORE | crate::format::SELECTIVE_ENCODING_ROW_STORE => {
-                let encoded = Block::new(block)?;
-                encoded.find_rowkey_bound_by(column_count, lower_bound, range, |key| {
-                    compare(key, Some(&encoded))
-                })
-            }
-            _ => Err(Error::Unsupported.into()),
-        }?;
+            run_rowkey_comparison(comparator, &cells, &key.decoded)
+        })?;
         Ok(locate_result(Ok(bound)))
     })();
     match result {
@@ -1118,5 +1423,67 @@ fn locate_rowkey_by(
             row: u32::MAX,
             equal: false,
         },
+    }
+}
+
+fn locate_flat_rowkey(
+    block: &[u8],
+    layout_validated: bool,
+    column_count: usize,
+    search: ffi::RowkeySearch,
+    range: RowRange,
+    comparator: &ffi::RowkeyComparator,
+) -> core::result::Result<ffi::LocateResult, LocateError> {
+    let parsed = if layout_validated {
+        FlatBlock::open_validated(block)?
+    } else {
+        FlatBlock::open(block)?
+    };
+    parsed.check_rowkey_range(column_count, range)?;
+    let mut cells = smallvec::SmallVec::<[ffi::CellDesc; 4]>::new();
+    cells
+        .try_reserve_exact(column_count)
+        .map_err(|_| Error::SizeOverflow)?;
+    let mut compare = |row| {
+        cells.clear();
+        parsed.project_rowkey(row, column_count, |cell| {
+            cells.push(describe_cell(block, &crate::read::ProjectionCell::Borrowed(cell)));
+        })?;
+        run_rowkey_comparison(comparator, &cells, &[])
+    };
+    let bound = match search {
+        ffi::RowkeySearch::Compare => {
+            let ordering = compare(range.start)?;
+            return Ok(ffi::LocateResult {
+                code: ffi::Code::Ok,
+                compare_error: 0,
+                ordering: ordering as i32,
+                row: range.start as u32,
+                equal: ordering.is_eq(),
+            });
+        }
+        ffi::RowkeySearch::EqualRunEnd => crate::RowkeyBound {
+            row: crate::rowkey::search_equal_run_end(range, compare)?,
+            equal: false,
+        },
+        ffi::RowkeySearch::LowerBound | ffi::RowkeySearch::UpperBound => {
+            crate::rowkey::search_bound(search == ffi::RowkeySearch::LowerBound, range, compare)?
+        }
+        _ => return Err(Error::InvalidArgument.into()),
+    };
+    Ok(locate_result(Ok(bound)))
+}
+
+fn run_rowkey_comparison(
+    comparator: &ffi::RowkeyComparator,
+    cells: &[ffi::CellDesc],
+    decoded: &[u8],
+) -> core::result::Result<core::cmp::Ordering, LocateError> {
+    let mut ordering = 0;
+    let ret = comparator.run(cells, decoded, &mut ordering);
+    if ret == 0 {
+        Ok(ordering.cmp(&0))
+    } else {
+        Err(LocateError::Compare(ret))
     }
 }

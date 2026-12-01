@@ -1067,6 +1067,7 @@ name = "micro-block"
 version = "0.1.0"
 dependencies = [
  "cxx",
+ "smallvec",
 ]
 
 [[package]]

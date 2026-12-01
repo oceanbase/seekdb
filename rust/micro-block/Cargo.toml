@@ -6,3 +6,4 @@ publish = false
 
 [dependencies]
 cxx = "=1.0.202"
+smallvec = "1.16.2"

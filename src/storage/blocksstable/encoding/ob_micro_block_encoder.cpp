@@ -219,7 +219,6 @@ int ObMicroBlockEncoder::append_row(const ObDatumRow &row)
           : (datum.is_nop() ? micro_block::InputKind::Nop : micro_block::InputKind::Bytes);
       cell.pointer = 0;
       cell.length = 0;
-      cell.value = 0;
       if (OB_UNLIKELY(datum.len_ < 0)) {
         ret = OB_INVALID_DATA;
       } else if (OB_UNLIKELY(!datum.is_null() && !datum.is_nop() && datum.is_ext())) {

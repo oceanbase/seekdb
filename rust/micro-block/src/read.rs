@@ -18,6 +18,7 @@ use crate::format::{
     COLUMN_HEADER_SIZE,
 };
 use crate::{Error, Result};
+use std::borrow::Cow;
 
 const RAW: u8 = 0;
 const DICT: u8 = 1;
@@ -165,7 +166,8 @@ impl<'a> Projection<'a> {
 }
 
 #[derive(Clone, Copy)]
-struct RowRef<'a> {
+pub(crate) struct RowRef<'a> {
+    id: usize,
     bytes: &'a [u8],
 }
 
@@ -173,11 +175,48 @@ struct RowRef<'a> {
 pub struct Block<'a> {
     bytes: &'a [u8],
     pub(crate) header: Header,
-    columns: Vec<ColumnHeader>,
+    columns: Cow<'a, [ColumnHeader]>,
     meta: &'a [u8],
     row_data: &'a [u8],
     row_content_len: usize,
     row_index_offset: usize,
+}
+
+pub(crate) struct PaxLayout {
+    header: Header,
+    columns: Vec<ColumnHeader>,
+    meta_offset: usize,
+    row_content_len: usize,
+    row_index_offset: usize,
+}
+
+impl PaxLayout {
+    pub(crate) fn new(bytes: &[u8]) -> Result<Self> {
+        let block = Block::new(bytes)?;
+        Ok(Self {
+            header: block.header,
+            columns: block.columns.into_owned(),
+            meta_offset: block.header.row_data_offset - block.meta.len(),
+            row_content_len: block.row_content_len,
+            row_index_offset: block.row_index_offset,
+        })
+    }
+
+    // The caller supplies the same immutable bytes used to validate the layout.
+    pub(crate) fn view<'a>(&'a self, bytes: &'a [u8]) -> Result<Block<'a>> {
+        let row_offset = self.header.row_data_offset;
+        let meta = checked_slice(bytes, self.meta_offset, row_offset - self.meta_offset)?;
+        let row_data = bytes.get(row_offset..).ok_or(Error::InvalidData)?;
+        Ok(Block {
+            bytes,
+            header: self.header,
+            columns: Cow::Borrowed(&self.columns),
+            meta,
+            row_data,
+            row_content_len: self.row_content_len,
+            row_index_offset: self.row_index_offset,
+        })
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -301,7 +340,7 @@ impl<'a> Block<'a> {
         let block = Self {
             bytes,
             header,
-            columns,
+            columns: Cow::Owned(columns),
             meta,
             row_data,
             row_content_len,
@@ -339,7 +378,7 @@ impl<'a> Block<'a> {
         if self.header.var_column_count > self.header.column_count {
             return Err(Error::InvalidData);
         }
-        for column in &self.columns {
+        for column in self.columns.iter() {
             match column.kind {
                 RAW => self.validate_raw_column(column)?,
                 DICT => self.validate_dict_column(column)?,
@@ -851,7 +890,7 @@ impl<'a> Block<'a> {
         checked_slice(self.meta, column.offset, column.length)
     }
 
-    fn row(&self, row_id: usize) -> Result<RowRef<'a>> {
+    pub(crate) fn row(&self, row_id: usize) -> Result<RowRef<'a>> {
         if row_id >= self.header.row_count {
             return Err(Error::InvalidArgument);
         }
@@ -860,6 +899,7 @@ impl<'a> Block<'a> {
             let row_size = self.row_content_len / self.header.row_count;
             let start = row_id.checked_mul(row_size).ok_or(Error::SizeOverflow)?;
             return Ok(RowRef {
+                id: row_id,
                 bytes: checked_slice(self.row_data, start, row_size)?,
             });
         }
@@ -870,13 +910,18 @@ impl<'a> Block<'a> {
             width,
         )?;
         Ok(RowRef {
+            id: row_id,
             bytes: checked_slice(self.row_data, start, end - start)?,
         })
     }
 
     pub fn cell(&self, row_id: usize, column_id: usize) -> Result<Cell<'a>> {
         let column = *self.columns.get(column_id).ok_or(Error::InvalidArgument)?;
-        let row = self.row(row_id)?;
+        self.cell_in_row(self.row(row_id)?, column)
+    }
+
+    fn cell_in_row(&self, row: RowRef<'a>, column: ColumnHeader) -> Result<Cell<'a>> {
+        let row_id = row.id;
         match column.kind {
             RAW => self.decode_raw(row_id, row, column),
             DICT => self.decode_dict(row_id, column),
@@ -1546,24 +1591,24 @@ impl<'a> Block<'a> {
 
     fn decode_column_equal_projection(
         &self,
-        row_id: usize,
+        row: RowRef<'a>,
         column: ColumnHeader,
         decoded: &mut Vec<u8>,
         visiting: &mut Vec<usize>,
         column_id: usize,
     ) -> Result<ProjectionCell<'a>> {
         if let Some(exceptions) = self.column_equal_exceptions(&column)? {
-            if let Some(cell) = exceptions.decode(row_id)? {
+            if let Some(cell) = exceptions.decode(row.id)? {
                 return Ok(ProjectionCell::Borrowed(cell));
             }
         }
         let ref_col_idx = u16_at(self.column_meta(&column)?, 1)? as usize;
-        self.project_cell_nested(row_id, ref_col_idx, decoded, visiting, column_id)
+        self.project_cell_nested(row, ref_col_idx, decoded, visiting, column_id)
     }
 
     fn decode_column_substr_projection(
         &self,
-        row_id: usize,
+        row: RowRef<'a>,
         column: ColumnHeader,
         decoded: &mut Vec<u8>,
         visiting: &mut Vec<usize>,
@@ -1571,13 +1616,13 @@ impl<'a> Block<'a> {
     ) -> Result<ProjectionCell<'a>> {
         let meta = self.column_substr_meta(&column)?;
         if let Some(exceptions) = meta.exceptions {
-            if let Some(cell) = exceptions.decode(row_id)? {
+            if let Some(cell) = exceptions.decode(row.id)? {
                 return Ok(ProjectionCell::Borrowed(cell));
             }
         }
         let referenced =
-            self.project_cell_nested(row_id, meta.ref_col_idx, decoded, visiting, column_id)?;
-        let (start, length) = self.column_substr_range(row_id, &column, &meta)?;
+            self.project_cell_nested(row, meta.ref_col_idx, decoded, visiting, column_id)?;
+        let (start, length) = self.column_substr_range(row.id, &column, &meta)?;
         match referenced {
             ProjectionCell::Borrowed(Cell::Null) => Ok(ProjectionCell::Borrowed(Cell::Null)),
             ProjectionCell::Borrowed(Cell::Nop) => Ok(ProjectionCell::Borrowed(Cell::Nop)),
@@ -1606,12 +1651,28 @@ impl<'a> Block<'a> {
         column_id: usize,
         decoded: &mut Vec<u8>,
     ) -> Result<ProjectionCell<'a>> {
-        self.project_cell_nested(row_id, column_id, decoded, &mut Vec::new(), column_id)
+        self.project_cell_with_scratch(self.row(row_id)?, column_id, decoded, &mut Vec::new())
+    }
+
+    pub(crate) fn project_cell_with_scratch(
+        &self,
+        row: RowRef<'a>,
+        column_id: usize,
+        decoded: &mut Vec<u8>,
+        visiting: &mut Vec<usize>,
+    ) -> Result<ProjectionCell<'a>> {
+        let column = *self.columns.get(column_id).ok_or(Error::InvalidArgument)?;
+        match column.kind {
+            COLUMN_EQUAL | COLUMN_SUBSTR => {
+                self.project_cell_nested(row, column_id, decoded, visiting, column_id)
+            }
+            _ => self.project_cell_inner(row, column_id, column, decoded, visiting, column_id),
+        }
     }
 
     fn project_cell_nested(
         &self,
-        row_id: usize,
+        row: RowRef<'a>,
         column_id: usize,
         decoded: &mut Vec<u8>,
         visiting: &mut Vec<usize>,
@@ -1620,36 +1681,37 @@ impl<'a> Block<'a> {
         if visiting.contains(&column_id) {
             return Err(Error::InvalidData);
         }
+        let column = *self.columns.get(column_id).ok_or(Error::InvalidArgument)?;
         visiting.push(column_id);
-        let result = self.project_cell_inner(row_id, column_id, decoded, visiting, root_column_id);
+        let result = self.project_cell_inner(row, column_id, column, decoded, visiting, root_column_id);
         visiting.pop();
         result
     }
 
     fn project_cell_inner(
         &self,
-        row_id: usize,
+        row: RowRef<'a>,
         column_id: usize,
+        column: ColumnHeader,
         decoded: &mut Vec<u8>,
         visiting: &mut Vec<usize>,
         root_column_id: usize,
     ) -> Result<ProjectionCell<'a>> {
-        let column = *self.columns.get(column_id).ok_or(Error::InvalidArgument)?;
         match column.kind {
-            HEX_PACKING => self.decode_hex(row_id, self.row(row_id)?, column, decoded),
-            STRING_DIFF => self.decode_string_diff(row_id, self.row(row_id)?, column, decoded),
-            STRING_PREFIX => self.decode_string_prefix(row_id, self.row(row_id)?, column, decoded),
+            HEX_PACKING => self.decode_hex(row.id, row, column, decoded),
+            STRING_DIFF => self.decode_string_diff(row.id, row, column, decoded),
+            STRING_PREFIX => self.decode_string_prefix(row.id, row, column, decoded),
             COLUMN_EQUAL => {
-                self.decode_column_equal_projection(row_id, column, decoded, visiting, column_id)
+                self.decode_column_equal_projection(row, column, decoded, visiting, column_id)
             }
             COLUMN_SUBSTR => self.decode_column_substr_projection(
-                row_id,
+                row,
                 column,
                 decoded,
                 visiting,
                 root_column_id,
             ),
-            _ => Ok(ProjectionCell::Borrowed(self.cell(row_id, column_id)?)),
+            _ => Ok(ProjectionCell::Borrowed(self.cell_in_row(row, column)?)),
         }
     }
 
@@ -1783,14 +1845,10 @@ impl<'a> Block<'a> {
         }
         key.cells.clear();
         key.decoded.clear();
+        let row = self.row(row)?;
         let mut visiting = Vec::new();
         for column in 0..column_count {
-            let cell = match self.columns[column].kind {
-                COLUMN_EQUAL | COLUMN_SUBSTR => {
-                    self.project_cell_nested(row, column, &mut key.decoded, &mut visiting, column)?
-                }
-                _ => self.project_cell_inner(row, column, &mut key.decoded, &mut visiting, column)?,
-            };
+            let cell = self.project_cell_with_scratch(row, column, &mut key.decoded, &mut visiting)?;
             key.cells.push(cell);
         }
         Ok(())

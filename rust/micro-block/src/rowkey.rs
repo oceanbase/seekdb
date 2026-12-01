@@ -17,17 +17,18 @@ use core::cmp::Ordering;
 use crate::format::checked_slice;
 use crate::read::ProjectionCell;
 use crate::{Cell, Error, Result};
+use smallvec::SmallVec;
 
 /// The decoded key columns of one candidate row. Variable-length cells
 /// borrow either the block or the scratch bytes for the current comparison.
 pub struct RowkeyCells<'a> {
-    pub(crate) cells: Vec<ProjectionCell<'a>>,
+    pub(crate) cells: SmallVec<[ProjectionCell<'a>; 4]>,
     pub(crate) decoded: Vec<u8>,
 }
 
 impl<'a> RowkeyCells<'a> {
     pub(crate) fn new(column_count: usize) -> Result<Self> {
-        let mut cells = Vec::new();
+        let mut cells = SmallVec::new();
         cells
             .try_reserve_exact(column_count)
             .map_err(|_| Error::SizeOverflow)?;
@@ -125,6 +126,18 @@ pub(crate) fn search_bound<E>(
         }
     }
     Ok(crate::RowkeyBound { row: low, equal })
+}
+
+pub(crate) fn search_equal_run_end<E>(
+    range: crate::RowRange,
+    mut compare: impl FnMut(usize) -> core::result::Result<Ordering, E>,
+) -> core::result::Result<usize, E> {
+    for row in range.start..range.end {
+        if !compare(row)?.is_eq() {
+            return Ok(row);
+        }
+    }
+    Ok(range.end)
 }
 
 pub(crate) fn compare_cell(

@@ -188,7 +188,7 @@ int search_encoded_rowkey(
       : micro_block::RowkeySearch::UpperBound;
   const auto result = micro_block::locate_rowkey_by(
       rust::Slice<const uint8_t>(reinterpret_cast<const uint8_t *>(block), block_size),
-      header->row_store_type_, key.get_datum_cnt(), search, begin_idx, end_idx, comparator);
+      header->row_store_type_, false, key.get_datum_cnt(), search, begin_idx, end_idx, comparator);
   if (OB_SUCCESS != result.compare_error) {
     return result.compare_error;
   }
@@ -559,10 +559,38 @@ int ObEncodeBlockGetReader::get_row_id(
 
 ////////////////////////// ObMicroBlockDecoderV2 ////////////////////////////////
 
+static int pax_reader_code_to_ret(const micro_block::Code code)
+{
+  switch (code) {
+    case micro_block::Code::Ok:
+      return OB_SUCCESS;
+    case micro_block::Code::Unsupported:
+      return OB_NOT_SUPPORTED;
+    case micro_block::Code::InvalidArgument:
+      return OB_INVALID_ARGUMENT;
+    case micro_block::Code::InvalidData:
+      return OB_INVALID_DATA;
+    case micro_block::Code::ChecksumMismatch:
+      return OB_CHECKSUM_ERROR;
+    case micro_block::Code::OutputTooSmall:
+      return OB_BUF_NOT_ENOUGH;
+    case micro_block::Code::SizeOverflow:
+      return OB_SIZE_OVERFLOW;
+    default:
+      return OB_ERR_UNEXPECTED;
+  }
+}
+
+void ObMicroBlockDecoder::PaxReaderDeleter::operator()(micro_block::PaxReader *reader) const
+{
+  rust::Box<micro_block::PaxReader>::from_raw(reader);
+}
+
 ObMicroBlockDecoder::ObMicroBlockDecoder()
   : request_cnt_(0),
     block_data_(nullptr),
     block_size_(0),
+    pax_reader_(),
     columns_(nullptr),
     decoder_allocator_(ObModIds::OB_DECODER_CTX),
     buf_allocator_(ObMemAttr("OB_MICB_DECODER"), OB_MALLOC_NORMAL_BLOCK_SIZE),
@@ -579,6 +607,7 @@ ObMicroBlockDecoder::~ObMicroBlockDecoder()
 
 void ObMicroBlockDecoder::inner_reset()
 {
+  pax_reader_.reset();
   header_.reset();
   block_data_ = NULL;
   block_size_ = 0;
@@ -706,7 +735,23 @@ int ObMicroBlockDecoder::do_init(const ObMicroBlockData &block_data)
     block_size_ = block_data.get_buf_size();
     if (OB_FAIL(init_columns())) {
     } else {
-      is_inited_ = true;
+      ObSEArray<int32_t, 16> row_columns;
+      for (int64_t i = 0; OB_SUCC(ret) && i < request_cnt_; ++i) {
+        ret = row_columns.push_back(static_cast<int32_t>(columns_[i].store_idx_));
+      }
+      if (OB_FAIL(ret)) {
+      } else {
+        const rust::Slice<const uint8_t> block(
+            reinterpret_cast<const uint8_t *>(block_data_), static_cast<std::size_t>(block_size_));
+        const rust::Slice<const int32_t> projection(
+            row_columns.empty() ? nullptr : &row_columns.at(0), row_columns.count());
+        auto result = micro_block::open_pax_reader(block, projection);
+        if (OB_FAIL(pax_reader_code_to_ret(result.code))) {
+        } else {
+          pax_reader_.reset(result.reader.into_raw());
+          is_inited_ = true;
+        }
+      }
     }
   }
   if (OB_FAIL(ret)) {
@@ -734,19 +779,39 @@ OB_INLINE int ObMicroBlockDecoder::get_row_impl(int64_t index, ObDatumRow &row)
   } else if (row.get_capacity() < request_cnt_) {
     ret = OB_BUF_NOT_ENOUGH;
   } else {
-    ObSEArray<int32_t, 16> cols;
-    ObSEArray<ObSqlDatumInfo, 16> datum_infos;
-    const int32_t row_id = static_cast<int32_t>(index);
-    for (int64_t i = 0; OB_SUCC(ret) && i < request_cnt_; ++i) {
-      row.storage_datums_[i].reuse();
-      if (OB_FAIL(cols.push_back(static_cast<int32_t>(i)))) {
-      } else {
-        ret = datum_infos.push_back(ObSqlDatumInfo(row.storage_datums_ + i, nullptr));
-      }
-    }
-    if (OB_FAIL(ret)) {
+    const rust::Slice<const uint8_t> block(
+        reinterpret_cast<const uint8_t *>(block_data_), static_cast<std::size_t>(block_size_));
+    const auto result = micro_block::project_pax_row(*pax_reader_, block, static_cast<uint32_t>(index));
+    if (OB_FAIL(pax_reader_code_to_ret(result.code))) {
     } else {
-      ret = try_get_rows_rust(cols, &row_id, nullptr, 1, datum_infos, 0, true);
+      auto &allocator = decoder_allocator_.get_inner_allocator();
+      std::size_t cell_idx = 0;
+      for (int64_t i = 0; OB_SUCC(ret) && i < request_cnt_; ++i) {
+        auto &datum = row.storage_datums_[i];
+        datum.reuse();
+        const ColumnReadInfo &column = columns_[i];
+        if (column.store_idx_ < 0) {
+          if (nullptr != column.col_param_) {
+            ret = ObNewColumnCommonDecoder().decode(column.col_param_, &allocator, datum);
+          } else {
+            datum.set_ext();
+            const_cast<ObObj *>(datum.extend_obj_)->set_ext(ObActionFlag::OP_NOP);
+          }
+        } else if (cell_idx >= result.cells.size() || result.cells[cell_idx].obj_type >= ObMaxType) {
+          ret = OB_INVALID_DATA;
+        } else {
+          const auto &cell = result.cells[cell_idx++];
+          const auto obj_type = static_cast<ObObjType>(cell.obj_type);
+          const int64_t integer_mask = ObIntTC == ob_obj_type_class(obj_type)
+              ? ~INTEGER_MASK_TABLE[get_type_size_map()[obj_type]] : 0;
+          ret = materialize_rust_cell(
+              cell, result.data, block_data_, block_size_, obj_type, integer_mask, integer_mask,
+              RustNopMode::AS_EXTENDED, &allocator, datum);
+        }
+      }
+      if (OB_SUCC(ret) && cell_idx != result.cells.size()) {
+        ret = OB_INVALID_DATA;
+      }
     }
     if (OB_SUCC(ret)) {
       row.row_flag_.reset();
@@ -1067,24 +1132,10 @@ int ObMicroBlockDecoder::try_get_rows_rust(
         reinterpret_cast<const uint8_t *>(block_data_), static_cast<std::size_t>(block_size_));
     const rust::Slice<const uint32_t> rows(rust_rows.data(), rust_rows.size());
     const rust::Slice<const uint32_t> columns(rust_columns.data(), rust_columns.size());
-    micro_block::BatchResult result = micro_block::project_pax_block(block, rows, columns);
-    switch (result.code) {
-      case micro_block::Code::Ok:
-        break;
-      case micro_block::Code::Unsupported:
-        return OB_NOT_SUPPORTED;
-      case micro_block::Code::InvalidArgument:
-        return OB_INVALID_ARGUMENT;
-      case micro_block::Code::InvalidData:
-        return OB_INVALID_DATA;
-      case micro_block::Code::ChecksumMismatch:
-        return OB_CHECKSUM_ERROR;
-      case micro_block::Code::OutputTooSmall:
-        return OB_BUF_NOT_ENOUGH;
-      case micro_block::Code::SizeOverflow:
-        return OB_SIZE_OVERFLOW;
-      default:
-        return OB_ERR_UNEXPECTED;
+    micro_block::BatchResult result = micro_block::project_validated_pax_block(
+        *pax_reader_, block, rows, columns);
+    if (OB_FAIL(pax_reader_code_to_ret(result.code))) {
+      return ret;
     }
     if (result.cells.size() != rust_rows.size() * rust_columns.size()) {
       return OB_INVALID_DATA;
@@ -1187,31 +1238,10 @@ int ObMicroBlockDecoder::get_row_count(
           reinterpret_cast<const uint8_t *>(block_data_), static_cast<std::size_t>(block_size_));
       const rust::Slice<const uint32_t> rows(rust_rows.data(), rust_rows.size());
       const micro_block::CountResult result = micro_block::count_pax_non_null(
-          block, rows, static_cast<uint32_t>(store_idx));
-      switch (result.code) {
-        case micro_block::Code::Ok:
-          count = static_cast<int64_t>(result.count);
-          break;
-        case micro_block::Code::Unsupported:
-          ret = OB_NOT_SUPPORTED;
-          break;
-        case micro_block::Code::InvalidArgument:
-          ret = OB_INVALID_ARGUMENT;
-          break;
-        case micro_block::Code::InvalidData:
-          ret = OB_INVALID_DATA;
-          break;
-        case micro_block::Code::ChecksumMismatch:
-          ret = OB_CHECKSUM_ERROR;
-          break;
-        case micro_block::Code::OutputTooSmall:
-          ret = OB_BUF_NOT_ENOUGH;
-          break;
-        case micro_block::Code::SizeOverflow:
-          ret = OB_SIZE_OVERFLOW;
-          break;
-        default:
-          ret = OB_ERR_UNEXPECTED;
+          *pax_reader_, block, rows, static_cast<uint32_t>(store_idx));
+      if (OB_FAIL(pax_reader_code_to_ret(result.code))) {
+      } else {
+        count = static_cast<int64_t>(result.count);
       }
     }
   }

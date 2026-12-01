@@ -170,6 +170,12 @@ public:
       ? static_cast<ObRowStoreType>(header.row_store_type_)
       : MAX_ROW_STORE;
   }
+  int validate_flat_layout(const ObMicroBlockHeader &header);
+  bool has_validated_flat_layout() const
+  {
+    return nullptr != flat_validated_buf_ && buf_ == flat_validated_buf_
+        && size_ == flat_validated_size_;
+  }
 
   TO_STRING_KV(KP_(buf), K_(size), KP_(extra_buf), K_(extra_size), K_(type));
 
@@ -181,6 +187,12 @@ public:
 
   static const uint64_t ALIGN_SIZE = 8;
   static const int64_t ALIGN_REDUNDANCY_SIZE = ALIGN_SIZE - 1;
+
+private:
+  friend class ObMicroBlockCacheValue;
+  // Proof follows a pinned, immutable buffer. A deep copy must rebind it.
+  const char *flat_validated_buf_ = nullptr;
+  int64_t flat_validated_size_ = 0;
 };
 
 class ObMicroBlock

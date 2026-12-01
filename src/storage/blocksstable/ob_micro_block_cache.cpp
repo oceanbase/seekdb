@@ -227,6 +227,10 @@ int ObMicroBlockCacheValue::deep_copy(char *buf, const int64_t buf_len, ObIKVCac
       pvalue = new (buf) ObMicroBlockCacheValue(new_buf, block_data_.get_buf_size(),
           nullptr, 0, block_data_.type_);
     }
+    if (nullptr != pvalue && block_data_.has_validated_flat_layout()) {
+      pvalue->block_data_.flat_validated_buf_ = new_buf;
+      pvalue->block_data_.flat_validated_size_ = block_data_.size_;
+    }
     value = pvalue;
   }
   return ret;
@@ -452,9 +456,11 @@ int ObIMicroBlockIOCallback::read_block_and_copy(
         is_compressed, false/*need deep copy*/, nullptr))) {
   }
 
-  if (OB_SUCC(ret)) {
-    ObMicroBlockCacheValue value(
-        block_data.get_buf(), block_data.get_buf_size(), nullptr, 0, block_data.type_);
+  if (OB_FAIL(ret)) {
+  } else if (OB_FAIL(block_data.validate_flat_layout(header))) {
+  } else {
+    ObMicroBlockCacheValue value;
+    value.get_block_data() = block_data;
     char *buf = nullptr;
     const int64_t buf_len = value.size();
     handle.reset();
@@ -738,6 +744,7 @@ int ObSyncSingleMicroBLockIOCallback::process(const char *data_buffer, const int
         if (OB_FAIL(macro_reader_->do_decompress_data(
             header, block_des_meta_, src_block_buf, src_buf_size, block_data_->get_buf(),
             block_data_->get_buf_size(), is_compressed, true /* need_deep_copy */, allocator_))) {
+        } else if (OB_FAIL(block_data_->validate_flat_layout(header))) {
         }
       }
     }
@@ -1091,6 +1098,7 @@ int ObDataMicroBlockCache::put_cache_block(
       ObMicroBlockData &micro_data = cache_value->get_block_data();
       micro_data.type_ = get_type();
       if (OB_FAIL(buf_transformer.transfrom(block_buf, block_size))) {
+      } else if (OB_FAIL(micro_data.validate_flat_layout(header))) {
       } else if (FALSE_IT(micro_block = cache_value)) {
       } else if (OB_FAIL(put_kvpair(inst_handle, kvpair, cache_handle, false /* overwrite */))) {
         if (OB_ENTRY_EXIST != ret) {
@@ -1145,6 +1153,7 @@ int ObDataMicroBlockCache::reserve_kvpair(
       if (OB_FAIL(micro_block_desc.header_->serialize(block_buf, block_size, pos))) {
       } else {
         MEMCPY(block_buf + pos, micro_block_desc.buf_, micro_block_desc.buf_size_);
+        ret = cache_value->get_block_data().validate_flat_layout(*micro_block_desc.header_);
       }
     }
   }
@@ -1294,7 +1303,8 @@ int ObIndexMicroBlockCache::put_cache_block(
       ObMicroBlockData &block_data = cache_value.get_block_data();
       block_data.type_ = get_type();
       char *allocated_buf = nullptr;
-      if (OB_FAIL(idx_transformer.transform(block_data, block_data, allocator, allocated_buf, table_read_info))) {
+      if (OB_FAIL(block_data.validate_flat_layout(header))) {
+      } else if (OB_FAIL(idx_transformer.transform(block_data, block_data, allocator, allocated_buf, table_read_info))) {
       } else if (OB_FAIL(put_and_fetch(key, cache_value, micro_block, cache_handle, false /* overwrite */))) {
         if (OB_ENTRY_EXIST != ret) {
         } else {

@@ -235,7 +235,6 @@ int ObMicroBlockWriter::append_row(const ObDatumRow &row)
       cell.kind = datum.is_null() ? micro_block::InputKind::Null
           : (datum.is_nop() ? micro_block::InputKind::Nop
           : (datum.is_outrow() ? micro_block::InputKind::Outrow : micro_block::InputKind::Bytes));
-      cell.value = 0;
       if (OB_UNLIKELY(datum.len_ < 0)) {
         ret = OB_INVALID_DATA;
       } else {

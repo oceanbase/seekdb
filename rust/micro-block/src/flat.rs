@@ -13,7 +13,8 @@
 // limitations under the License.
 
 use crate::format::{
-    checked_slice, i32_at, parse_flat_header, read_uint, u16_at, u64_at, Header,
+    checked_slice, flat_hash_trailer, parse_flat_header, u16_at, u32_at, u64_at,
+    validate_flat_hash_trailer, Header,
 };
 use crate::hash_index::{Bucket, Buckets};
 use crate::read::ProjectionCell;
@@ -37,10 +38,48 @@ pub struct FlatRowInfo {
     pub trans_id: i64,
 }
 
+impl FlatRowInfo {
+    fn from_header(header: &[u8; ROW_HEADER_SIZE]) -> Result<Self> {
+        Ok(Self {
+            row_flag: header[1],
+            multi_version_flag: header[2],
+            rowkey_column_count: header[3] as usize,
+            column_count: u16::from_le_bytes([header[4], header[5]]) as usize,
+            trans_id: u64_at(header, 8)? as i64,
+        })
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct FlatLayout {
+    header_size: usize,
+    row_data_offset: usize,
+    row_count: usize,
+    column_count: usize,
+    rowkey_column_count: usize,
+    hash_index_size: u16,
+}
+
+impl FlatLayout {
+    fn from_header(header: Header) -> Self {
+        Self {
+            header_size: header.header_size,
+            row_data_offset: header.row_data_offset,
+            row_count: header.row_count,
+            column_count: header.column_count,
+            rowkey_column_count: header.rowkey_column_count,
+            hash_index_size: header.hash_index_size(),
+        }
+    }
+}
+
 /// A validated, uncompressed Flat micro-block borrowing its input storage.
 pub struct FlatBlock<'a> {
     bytes: &'a [u8],
-    header: Header,
+    row_data: &'a [u8],
+    row_offsets: &'a [[u8; 4]],
+    layout: FlatLayout,
+    layout_validated: bool,
 }
 
 struct FlatRow<'a> {
@@ -64,59 +103,89 @@ struct Cluster<'a> {
     special_array: usize,
 }
 
-fn width_from_kind(kind: u8) -> Result<usize> {
-    match kind {
-        0 => Ok(0),
-        1 => Ok(1),
-        2 => Ok(2),
-        3 => Ok(4),
+fn width_from_kind(kind: u8) -> usize {
+    [0, 1, 2, 4][usize::from(kind & 0x3)]
+}
+
+#[inline]
+fn read_flat_uint(bytes: &[u8], offset: usize, width: usize) -> Result<usize> {
+    match width {
+        0 => Ok(checked_slice(bytes, offset, 0)?.len()),
+        1 => bytes.get(offset).copied().map(usize::from).ok_or(Error::InvalidData),
+        2 => Ok(usize::from(u16_at(bytes, offset)?)),
+        4 => Ok(u32_at(bytes, offset)? as usize),
         _ => Err(Error::InvalidData),
     }
 }
 
 impl<'a> FlatBlock<'a> {
-    // Storage verifies the block on ingest. A row metadata read validates
-    // the layout and the requested row without walking unrelated rows.
     pub(crate) fn open(bytes: &'a [u8]) -> Result<Self> {
-        Ok(Self { bytes, header: parse_flat_header(bytes)? })
+        let layout = FlatLayout::from_header(parse_flat_header(bytes)?);
+        Ok(Self::from_layout(bytes, layout))
+    }
+
+    fn from_layout(bytes: &'a [u8], layout: FlatLayout) -> Self {
+        // The header parser checked that both sections fit in this block.
+        let offsets_end = bytes.len() - usize::from(layout.hash_index_size);
+        Self {
+            bytes,
+            row_data: &bytes[layout.header_size..layout.row_data_offset],
+            row_offsets: bytes[layout.row_data_offset..offsets_end].as_chunks::<4>().0,
+            layout,
+            layout_validated: false,
+        }
+    }
+
+    pub(crate) fn open_validated(bytes: &'a [u8]) -> Result<Self> {
+        let mut block = Self::open(bytes)?;
+        block.layout_validated = true;
+        Ok(block)
+    }
+
+    // The caller has checked the identity and length of the immutable
+    // bytes from which the verified layout was obtained.
+    pub(crate) fn from_pinned_layout(bytes: &'a [u8], layout: FlatLayout) -> Self {
+        let mut block = Self::from_layout(bytes, layout);
+        block.layout_validated = true;
+        block
+    }
+
+    pub(crate) fn layout(&self) -> FlatLayout {
+        self.layout
     }
 
     pub(crate) fn open_checked(bytes: &'a [u8]) -> Result<Self> {
-        let block = Self::open(bytes)?;
-        block.header.check_expanded_record(bytes)?;
-        Ok(block)
+        let header = parse_flat_header(bytes)?;
+        header.check_expanded_record(bytes)?;
+        Ok(Self::from_layout(bytes, FlatLayout::from_header(header)))
     }
 
     pub fn new(bytes: &'a [u8]) -> Result<Self> {
-        let block = Self::open_checked(bytes)?;
-        let header = block.header;
-        let mut previous = 0usize;
-        for row in 0..=block.row_count() {
-            let offset = block.row_offset(row)?;
-            if (row == 0 && offset != 0) || offset < previous {
-                return Err(Error::InvalidData);
-            }
-            previous = offset;
-        }
-        if previous != header.row_data_offset - header.header_size {
-            return Err(Error::InvalidData);
-        }
-        header.validate_flat_hash_trailer(bytes)?;
-        for row in 0..block.row_count() {
-            let parsed = block.row(row)?;
-            if parsed.info.column_count != header.column_count {
-                return Err(Error::InvalidData);
-            }
-        }
+        let mut block = Self::open_checked(bytes)?;
+        block.validate_layout()?;
+        block.layout_validated = true;
         Ok(block)
     }
 
+    pub(crate) fn validate_layout(&self) -> Result<()> {
+        if self.row_offset(0)? != 0
+            || self.row_offset(self.row_count())? != self.row_data.len()
+        {
+            return Err(Error::InvalidData);
+        }
+        validate_flat_hash_trailer(self.bytes, self.layout.hash_index_size, self.row_count())?;
+        for row in 0..self.row_count() {
+            self.open_row::<true>(row)?.validate_cells()?;
+        }
+        Ok(())
+    }
+
     pub fn row_count(&self) -> usize {
-        self.header.row_count
+        self.layout.row_count
     }
 
     pub fn column_count(&self) -> usize {
-        self.header.column_count
+        self.layout.column_count
     }
 
     pub fn copied_input_bytes(&self) -> usize {
@@ -129,52 +198,56 @@ impl<'a> FlatBlock<'a> {
     }
 
     fn hash_trailer(&self) -> Result<&'a [u8]> {
-        self.header.flat_hash_trailer(self.bytes)
+        flat_hash_trailer(self.bytes, self.layout.hash_index_size)
     }
 
     fn row_offset(&self, row: usize) -> Result<usize> {
-        let offset = self
-            .header
-            .row_data_offset
-            .checked_add(row.checked_mul(4).ok_or(Error::SizeOverflow)?)
-            .ok_or(Error::SizeOverflow)?;
-        let value = i32_at(self.bytes, offset)?;
-        usize::try_from(value).map_err(|_| Error::InvalidData)
+        let bytes = self.row_offsets.get(row).ok_or(Error::InvalidData)?;
+        usize::try_from(i32::from_le_bytes(*bytes)).map_err(|_| Error::InvalidData)
     }
 
-    fn open_row(&self, row: usize) -> Result<FlatRow<'a>> {
-        if row >= self.row_count() {
-            return Err(Error::InvalidArgument);
-        }
-        let offset = self.row_offset(row)?;
-        let end = self.row_offset(row + 1)?;
-        if end > self.header.row_data_offset - self.header.header_size {
+    fn row_bytes<const CHECK_LAYOUT: bool>(&self, row: usize) -> Result<&'a [u8]> {
+        // The offset table has one sentinel after the last row.
+        let [start, end] = self.row_offsets
+            .get(row..)
+            .and_then(|offsets| offsets.first_chunk::<2>())
+            .ok_or(Error::InvalidArgument)?;
+        let offset = u32::from_le_bytes(*start) as usize;
+        let end = u32::from_le_bytes(*end) as usize;
+        if CHECK_LAYOUT && end > i32::MAX as usize {
             return Err(Error::InvalidData);
         }
-        let start = self
-            .header
-            .header_size
-            .checked_add(offset)
-            .ok_or(Error::SizeOverflow)?;
-        let row = FlatRow::open(checked_slice(
-            self.bytes,
-            start,
-            end.checked_sub(offset).ok_or(Error::InvalidData)?,
-        )?)?;
-        if row.info.column_count != self.column_count() {
+        self.row_data.get(offset..end).ok_or(Error::InvalidData)
+    }
+
+    fn open_row<const CHECK_LAYOUT: bool>(&self, row: usize) -> Result<FlatRow<'a>> {
+        let bytes = self.row_bytes::<CHECK_LAYOUT>(row)?;
+        let row = FlatRow::open_with_layout::<CHECK_LAYOUT>(bytes)?;
+        if CHECK_LAYOUT && row.info.column_count != self.column_count() {
             return Err(Error::InvalidData);
         }
         Ok(row)
     }
 
     fn row(&self, row: usize) -> Result<FlatRow<'a>> {
-        let row = self.open_row(row)?;
-        row.validate_cells()?;
-        Ok(row)
+        if self.layout_validated {
+            self.open_row::<false>(row)
+        } else {
+            let row = self.open_row::<true>(row)?;
+            row.validate_cells()?;
+            Ok(row)
+        }
     }
 
     pub fn row_info(&self, row: usize) -> Result<FlatRowInfo> {
-        Ok(self.row(row)?.info)
+        if self.layout_validated {
+            let header = self.row_bytes::<false>(row)?
+                .first_chunk::<ROW_HEADER_SIZE>()
+                .ok_or(Error::InvalidData)?;
+            FlatRowInfo::from_header(header)
+        } else {
+            Ok(self.row(row)?.info)
+        }
     }
 
     pub fn cell(&self, row: usize, column: usize) -> Result<Cell<'a>> {
@@ -191,14 +264,37 @@ impl<'a> FlatBlock<'a> {
         column_count: usize,
         key: &mut RowkeyCells<'a>,
     ) -> Result<()> {
-        let parsed = self.open_row(row)?;
+        key.cells.clear();
+        self.project_rowkey(row, column_count, |cell| {
+            key.cells.push(ProjectionCell::Borrowed(cell));
+        })
+    }
+
+    pub(crate) fn project_rowkey(
+        &self,
+        row: usize,
+        column_count: usize,
+        push: impl FnMut(Cell<'a>),
+    ) -> Result<()> {
+        let parsed = if self.layout_validated {
+            self.open_row::<false>(row)?
+        } else {
+            self.open_row::<true>(row)?
+        };
         if column_count == 0 || column_count > parsed.info.rowkey_column_count {
             return Err(Error::InvalidArgument);
         }
-        key.cells.clear();
-        parsed.project_cells(0..column_count, |cell| {
-            key.cells.push(ProjectionCell::Borrowed(cell));
-        })?;
+        parsed.project_cells(0..column_count, push)
+    }
+
+    pub(crate) fn check_rowkey_range(&self, column_count: usize, range: RowRange) -> Result<()> {
+        if range.start > range.end
+            || range.end > self.row_count()
+            || column_count == 0
+            || column_count > self.layout.rowkey_column_count
+        {
+            return Err(Error::InvalidArgument);
+        }
         Ok(())
     }
 
@@ -208,7 +304,7 @@ impl<'a> FlatBlock<'a> {
         column_count: usize,
         compare: impl FnOnce(&RowkeyCells<'_>) -> core::result::Result<core::cmp::Ordering, E>,
     ) -> core::result::Result<core::cmp::Ordering, E> {
-        if column_count == 0 || column_count > self.header.rowkey_column_count {
+        if column_count == 0 || column_count > self.layout.rowkey_column_count {
             return Err(Error::InvalidArgument.into());
         }
         let mut key = RowkeyCells::new(column_count)?;
@@ -223,21 +319,12 @@ impl<'a> FlatBlock<'a> {
         range: RowRange,
         mut compare: impl FnMut(&RowkeyCells<'_>) -> core::result::Result<core::cmp::Ordering, E>,
     ) -> core::result::Result<usize, E> {
-        if range.start > range.end
-            || range.end > self.row_count()
-            || column_count == 0
-            || column_count > self.header.rowkey_column_count
-        {
-            return Err(Error::InvalidArgument.into());
-        }
+        self.check_rowkey_range(column_count, range)?;
         let mut key = RowkeyCells::new(column_count)?;
-        for row in range.start..range.end {
+        crate::rowkey::search_equal_run_end(range, |row| {
             self.read_rowkey(row, column_count, &mut key)?;
-            if compare(&key)? != core::cmp::Ordering::Equal {
-                return Ok(row);
-            }
-        }
-        Ok(range.end)
+            compare(&key)
+        })
     }
 
     pub fn find_rowkey_bound_by<E: From<Error>>(
@@ -247,13 +334,7 @@ impl<'a> FlatBlock<'a> {
         range: RowRange,
         mut compare: impl FnMut(&RowkeyCells<'_>) -> core::result::Result<core::cmp::Ordering, E>,
     ) -> core::result::Result<RowkeyBound, E> {
-        if range.start > range.end
-            || range.end > self.row_count()
-            || column_count == 0
-            || column_count > self.header.rowkey_column_count
-        {
-            return Err(Error::InvalidArgument.into());
-        }
+        self.check_rowkey_range(column_count, range)?;
         let mut key = RowkeyCells::new(column_count)?;
         crate::rowkey::search_bound(lower_bound, range, |row| {
             self.read_rowkey(row, column_count, &mut key)?;
@@ -302,51 +383,68 @@ impl<'a> FlatBlock<'a> {
             .try_reserve_exact(rows.len())
             .map_err(|_| Error::SizeOverflow)?;
         for &row in rows {
-            let parsed = self.row(row as usize)?;
-            row_info.push(parsed.info);
-            parsed.project_cells(columns.iter().map(|&column| column as usize), |cell| {
+            row_info.push(self.project_row(row as usize, columns, |cell| {
                 cells.push(cell);
-            })?;
+            })?);
         }
         Ok((Projection::new(rows.len(), columns.len(), cells), row_info))
+    }
+
+    pub(crate) fn project_row(
+        &self,
+        row: usize,
+        columns: &[u32],
+        push: impl FnMut(Cell<'a>),
+    ) -> Result<FlatRowInfo> {
+        self.project_row_columns(row, columns, |&column| column as usize, push)
+    }
+
+    pub(crate) fn project_row_columns<T>(
+        &self,
+        row: usize,
+        columns: &[T],
+        column_index: impl Fn(&T) -> usize,
+        mut push: impl FnMut(Cell<'a>),
+    ) -> Result<FlatRowInfo> {
+        let parsed = self.row(row)?;
+        if let [column] = columns {
+            push(parsed.cell(column_index(column))?);
+        } else {
+            parsed.project_cells(columns.iter().map(column_index), push)?;
+        }
+        Ok(parsed.info)
     }
 }
 
 impl<'a> FlatRow<'a> {
+    #[cfg(test)]
     fn open(bytes: &'a [u8]) -> Result<Self> {
-        if bytes.len() <= ROW_HEADER_SIZE || bytes[0] != 0 || bytes[6] & 0xf8 != 0 || bytes[7] != 0
-        {
+        Self::open_with_layout::<true>(bytes)
+    }
+
+    fn open_with_layout<const CHECK_LAYOUT: bool>(bytes: &'a [u8]) -> Result<Self> {
+        let header = bytes.first_chunk::<ROW_HEADER_SIZE>().ok_or(Error::InvalidData)?;
+        if CHECK_LAYOUT && (header[0] != 0 || header[6] & 0xf8 != 0 || header[7] != 0) {
             return Err(Error::InvalidData);
         }
-        let info = FlatRowInfo {
-            row_flag: bytes[1],
-            multi_version_flag: bytes[2],
-            rowkey_column_count: bytes[3] as usize,
-            column_count: u16_at(bytes, 4)? as usize,
-            trans_id: u64_at(bytes, 8)? as i64,
-        };
-        let cluster_offset_width = width_from_kind(bytes[6] & 0x3)?;
-        let single_cluster = bytes[6] & 0x4 != 0;
+        let info = FlatRowInfo::from_header(header)?;
+        let cluster_offset_width = width_from_kind(header[6]);
+        let single_cluster = header[6] & 0x4 != 0;
         let rowkey_independent_cluster =
             (CLUSTER_COLUMNS..=ROWKEY_INDEPENDENT_MAX).contains(&info.rowkey_column_count);
-        if info.column_count == 0 || info.rowkey_column_count > info.column_count {
+        if CHECK_LAYOUT && (info.column_count == 0 || info.rowkey_column_count > info.column_count) {
             return Err(Error::InvalidData);
         }
         let cluster_count = if single_cluster {
             1
         } else if rowkey_independent_cluster {
-            1 + (info.column_count - info.rowkey_column_count).div_ceil(CLUSTER_COLUMNS)
+            1 + info.column_count.saturating_sub(info.rowkey_column_count).div_ceil(CLUSTER_COLUMNS)
         } else {
             info.column_count.div_ceil(CLUSTER_COLUMNS)
         };
-        let cluster_offset_length = cluster_count
-            .checked_mul(cluster_offset_width)
-            .ok_or(Error::SizeOverflow)?;
-        if ROW_HEADER_SIZE
-            .checked_add(cluster_offset_length)
-            .ok_or(Error::SizeOverflow)?
-            >= bytes.len()
-        {
+        // The column count is stored as u16 and an offset is at most four bytes.
+        let cluster_offset_length = cluster_count * cluster_offset_width;
+        if ROW_HEADER_SIZE + cluster_offset_length >= bytes.len() {
             return Err(Error::InvalidData);
         }
         Ok(Self {
@@ -393,7 +491,7 @@ impl<'a> FlatRow<'a> {
         let start = if cluster == 0 {
             ROW_HEADER_SIZE
         } else {
-            read_uint(
+            read_flat_uint(
                 self.bytes,
                 offset_array + cluster * self.cluster_offset_width,
                 self.cluster_offset_width,
@@ -402,7 +500,7 @@ impl<'a> FlatRow<'a> {
         let end = if cluster + 1 == self.cluster_count {
             offset_array
         } else {
-            read_uint(
+            read_flat_uint(
                 self.bytes,
                 offset_array + (cluster + 1) * self.cluster_offset_width,
                 self.cluster_offset_width,
@@ -442,7 +540,7 @@ impl<'a> FlatRow<'a> {
                 Some((cached_index, cluster)) if *cached_index == index => cluster,
                 cache => &mut cache.insert((index, self.cluster(index)?)).1,
             };
-            push(cluster.cell(local_column)?);
+            cluster.cell_with(local_column, &mut push)?;
         }
         Ok(())
     }
@@ -479,25 +577,19 @@ impl<'a> Cluster<'a> {
         if serialized_count > column_count {
             return Err(Error::InvalidData);
         }
-        let offset_width = width_from_kind(mask & 0x3)?;
+        let offset_width = width_from_kind(mask);
         let column_index_width = if sparse {
-            width_from_kind((mask >> 3) & 0x1)?
+            usize::from((mask >> 3) & 0x1)
         } else {
             0
         };
+        // The serialized count is bounded by the row's u16 column count.
+        let column_index_length = column_index_width * serialized_count;
+        let offset_length = offset_width * serialized_count;
         let special_length = serialized_count.div_ceil(2);
-        let offset_array = bytes
-            .len()
-            .checked_sub(special_length)
-            .and_then(|position| position.checked_sub(offset_width.checked_mul(serialized_count)?))
-            .ok_or(Error::InvalidData)?;
-        let cell_end = offset_array
-            .checked_sub(
-                column_index_width
-                    .checked_mul(serialized_count)
-                    .ok_or(Error::SizeOverflow)?,
-            )
-            .ok_or(Error::InvalidData)?;
+        let tail_length = column_index_length + offset_length + special_length;
+        let cell_end = bytes.len().checked_sub(tail_length).ok_or(Error::InvalidData)?;
+        let offset_array = cell_end + column_index_length;
         if cell_end < 2 {
             return Err(Error::InvalidData);
         }
@@ -527,24 +619,13 @@ impl<'a> Cluster<'a> {
 
     fn validate_cells(&self) -> Result<()> {
         for index in 0..self.serialized_count {
-            self.decode_serialized(index)?;
+            self.decode_serialized(index, |_| ())?;
         }
         Ok(())
     }
 
-    fn offset(&self, index: usize) -> Result<usize> {
-        if index >= self.serialized_count {
-            return Err(Error::InvalidArgument);
-        }
-        read_uint(
-            self.bytes,
-            self.offset_array + index * self.offset_width,
-            self.offset_width,
-        )
-    }
-
     fn sparse_column(&self, index: usize) -> Result<usize> {
-        read_uint(
+        read_flat_uint(
             self.bytes,
             self.cell_end + index * self.column_index_width,
             self.column_index_width,
@@ -559,35 +640,59 @@ impl<'a> Cluster<'a> {
         Ok((packed >> ((index % 2) * 4)) & 0x0f)
     }
 
-    fn decode_serialized(&self, index: usize) -> Result<Cell<'a>> {
-        let start = self.offset(index)?;
-        let end = if index + 1 < self.serialized_count {
-            self.offset(index + 1)?
+    fn decode_serialized<T>(
+        &self,
+        index: usize,
+        consume: impl FnOnce(Cell<'a>) -> T,
+    ) -> Result<T> {
+        if index >= self.serialized_count {
+            return Err(Error::InvalidArgument);
+        }
+        let position = self.offset_array + index * self.offset_width;
+        let (start, end) = if index + 1 == self.serialized_count {
+            (read_flat_uint(self.bytes, position, self.offset_width)?, self.cell_end)
         } else {
-            self.cell_end
+            match self.offset_width {
+                1 => {
+                    let pair = u16_at(self.bytes, position)?;
+                    (usize::from(pair as u8), usize::from((pair >> 8) as u8))
+                }
+                2 => {
+                    let pair = u32_at(self.bytes, position)?;
+                    (usize::from(pair as u16), (pair >> 16) as usize)
+                }
+                4 => {
+                    let pair = u64_at(self.bytes, position)?;
+                    (pair as u32 as usize, (pair >> 32) as usize)
+                }
+                _ => return Err(Error::InvalidData),
+            }
         };
         if start < 2 || end > self.cell_end {
             return Err(Error::InvalidData);
         }
-        let bytes = checked_slice(
-            self.bytes,
-            start,
-            end.checked_sub(start).ok_or(Error::InvalidData)?,
-        )?;
-        match self.special_value(index)? {
-            VAL_NORMAL => Ok(Cell::Bytes(bytes)),
-            VAL_OUTROW => Ok(Cell::Outrow(bytes)),
-            VAL_NOP => Ok(Cell::Nop),
-            VAL_NULL => Ok(Cell::Null),
-            VAL_ENCODING_NORMAL => match bytes.len() {
-                1 | 2 | 4 => Ok(Cell::UInt(read_uint(bytes, 0, bytes.len())? as u64)),
-                _ => Err(Error::InvalidData),
+        let bytes = self.bytes.get(start..end).ok_or(Error::InvalidData)?;
+        let cell = match self.special_value(index)? {
+            VAL_NORMAL => Cell::Bytes(bytes),
+            VAL_OUTROW => Cell::Outrow(bytes),
+            VAL_NOP => Cell::Nop,
+            VAL_NULL => Cell::Null,
+            VAL_ENCODING_NORMAL => match bytes {
+                &[a] => Cell::UInt(u64::from(a)),
+                &[a, b] => Cell::UInt(u64::from(u16::from_le_bytes([a, b]))),
+                &[a, b, c, d] => Cell::UInt(u64::from(u32::from_le_bytes([a, b, c, d]))),
+                _ => return Err(Error::InvalidData),
             },
-            _ => Err(Error::InvalidData),
-        }
+            _ => return Err(Error::InvalidData),
+        };
+        Ok(consume(cell))
     }
 
     fn cell(&self, column: usize) -> Result<Cell<'a>> {
+        self.cell_with(column, core::convert::identity)
+    }
+
+    fn cell_with<T>(&self, column: usize, consume: impl FnOnce(Cell<'a>) -> T) -> Result<T> {
         if column >= self.column_count {
             return Err(Error::InvalidArgument);
         }
@@ -607,8 +712,8 @@ impl<'a> Cluster<'a> {
             Some(column)
         };
         match serialized {
-            Some(index) => self.decode_serialized(index),
-            None => Ok(Cell::Nop),
+            Some(index) => self.decode_serialized(index, consume),
+            None => Ok(consume(Cell::Nop)),
         }
     }
 }

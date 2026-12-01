@@ -17,6 +17,8 @@
 #ifndef OB_STORAGE_BLOCKSSTABLE_ENCODING_OB_MICRO_BLOCK_DECODER_H_
 #define OB_STORAGE_BLOCKSSTABLE_ENCODING_OB_MICRO_BLOCK_DECODER_H_
 
+#include <memory>
+
 #include "ob_imicro_block_decoder.h"
 #include "storage/blocksstable/ob_row_reader.h"
 #include "storage/ob_i_store.h"
@@ -27,6 +29,11 @@ namespace oceanbase
 {
 namespace blocksstable
 {
+namespace micro_block
+{
+struct PaxReader;
+}
+
 struct ColumnReadInfo
 {
   int64_t store_idx_ = -1;
@@ -232,10 +239,15 @@ private:
       const bool reverse_trans_version = false);
   int get_row_impl(int64_t index, ObDatumRow &row);
 private:
+  struct PaxReaderDeleter
+  {
+    void operator()(micro_block::PaxReader *reader) const;
+  };
   ObMicroBlockHeader header_;
   int64_t request_cnt_; // request column count
   const char *block_data_;
   int64_t block_size_;
+  std::unique_ptr<micro_block::PaxReader, PaxReaderDeleter> pax_reader_;
   ColumnReadInfo *columns_;
   ObBlockReaderAllocator decoder_allocator_;
   common::ObArenaAllocator buf_allocator_;

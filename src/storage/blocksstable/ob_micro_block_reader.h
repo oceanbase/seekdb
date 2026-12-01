@@ -20,6 +20,7 @@
 #include "ob_imicro_block_reader.h"
 #include "ob_row_reader.h"
 #include "query/engine/basic/ob_pushdown_filter.h"
+#include <memory>
 
 namespace oceanbase
 {
@@ -31,6 +32,10 @@ class ObTruncateFilterEvaluator;
 }
 namespace blocksstable
 {
+namespace micro_block
+{
+struct FlatScan;
+}
 
 class ObIMicroBlockFlatReader
 {
@@ -205,6 +210,14 @@ protected:
       bool &equal,
       int64_t &end_key_begin_idx,
       int64_t &end_key_end_idx) override;
+private:
+  void reset_block();
+  struct FlatScanDeleter
+  {
+    void operator()(micro_block::FlatScan *scan) const;
+  };
+  std::unique_ptr<micro_block::FlatScan, FlatScanDeleter> flat_scan_;
+  bool flat_scan_ready_ = false;
 };
 
 class ObMicroBlockGetReader : public ObIMicroBlockFlatReader, public ObIMicroBlockGetReader
