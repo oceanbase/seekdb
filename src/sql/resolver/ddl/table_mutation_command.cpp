@@ -50,6 +50,13 @@ int resolve_mutation_name(ObStmtResolver &resolver, TableNameInput syntax, ObStr
 }
 } // namespace
 
+OptimizeCatalogContext optimize_table_context(const TableMutationCatalogAdapter &ctx) noexcept
+{
+  ObNameCaseMode mode = OB_NAME_CASE_INVALID;
+  const int ret = ctx.session.get_name_case_mode(mode);
+  return {ret, static_cast<int8_t>(mode), mode != OB_NAME_CASE_INVALID, 1031};
+}
+
 DropCatalogContext drop_table_context(const TableMutationCatalogAdapter &ctx) noexcept
 {
   int ret = OB_SUCCESS;

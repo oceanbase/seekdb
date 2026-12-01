@@ -213,15 +213,6 @@ public:
   int execute(ObExecContext &ctx, TableCopyStmt &stmt);
 };
 
-class ObOptimizeTableStmt;
-class ObOptimizeTableExecutor
-{
-public:
-  ObOptimizeTableExecutor() = default;
-  virtual ~ObOptimizeTableExecutor() = default;
-  int execute(ObExecContext &ctx, ObOptimizeTableStmt &stmt);
-};
-
 } //end namespace sql
 } //end namespace oceanbase
 

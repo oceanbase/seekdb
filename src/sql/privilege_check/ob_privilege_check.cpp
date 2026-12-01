@@ -36,7 +36,6 @@
 #include "sql/resolver/ddl/routine_mutation_command.h"
 #include "sql/resolver/ddl/ob_trigger_stmt.h"
 #include "sql/resolver/ddl/ob_create_package_stmt.h"
-#include "sql/resolver/ddl/ob_optimize_stmt.h"
 #include "sql/resolver/ddl/ob_analyze_stmt.h"
 #include "sql/resolver/dcl/ob_alter_user_role_stmt.h"
 #include "sql/optimizer/ob_optimizer_util.h"
@@ -596,6 +595,7 @@ static int get_table_mutation_need_privs(
           case command::TablePrivilege::Drop: need_priv.priv_set_ = OB_PRIV_DROP; break;
           case command::TablePrivilege::Index: need_priv.priv_set_ = OB_PRIV_INDEX; break;
           case command::TablePrivilege::RenameFrom: need_priv.priv_set_ = OB_PRIV_DROP | OB_PRIV_ALTER; break;
+          case command::TablePrivilege::Optimize: need_priv.priv_set_ = OB_PRIV_SELECT | OB_PRIV_INSERT; break;
           case command::TablePrivilege::RenameTo: need_priv.priv_set_ = OB_PRIV_CREATE | OB_PRIV_INSERT; break;
           default: ret = OB_ERR_UNEXPECTED; break;
         }
@@ -1037,15 +1037,7 @@ int get_table_maintenance_stmt_need_privs(
   if (OB_ISNULL(basic_stmt)) {
     ret = OB_INVALID_ARGUMENT;
   } else if (stmt::T_OPTIMIZE_TABLE == basic_stmt->get_stmt_type()) {
-    const auto &tables = static_cast<const ObOptimizeTableStmt *>(basic_stmt)->get_optimize_table_arg().tables_;
-    for (int64_t i = 0; OB_SUCC(ret) && i < tables.count(); ++i) {
-      ObNeedPriv need_priv;
-      need_priv.priv_level_ = OB_PRIV_TABLE_LEVEL;
-      need_priv.db_ = tables.at(i).database_name_;
-      need_priv.table_ = tables.at(i).table_name_;
-      need_priv.priv_set_ = OB_PRIV_SELECT | OB_PRIV_INSERT;
-      ADD_NEED_PRIV(need_priv);
-    }
+    ret = get_table_mutation_need_privs(basic_stmt, stmt::T_OPTIMIZE_TABLE, need_privs);
   } else if (stmt::T_ANALYZE == basic_stmt->get_stmt_type()) {
     const auto &tables = static_cast<const ObAnalyzeStmt *>(basic_stmt)->get_tables();
     for (int64_t i = 0; OB_SUCC(ret) && i < tables.count(); ++i) {

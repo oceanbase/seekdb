@@ -50,7 +50,6 @@
 #include "sql/resolver/prepare/ob_prepare_stmt.h"
 #include "sql/resolver/prepare/ob_execute_stmt.h"
 #include "sql/resolver/prepare/ob_deallocate_stmt.h"
-#include "sql/resolver/ddl/ob_optimize_stmt.h"
 #include "sql/engine/ob_exec_context.h"
 #include "sql/engine/cmd/ob_empty_query_executor.h"
 #include "sql/engine/cmd/ob_dcl_executor.h"
@@ -241,7 +240,7 @@ int ObCmdExecutor::execute(ObExecContext &ctx, ObICmd &cmd)
         break;
       }
       case stmt::T_OPTIMIZE_TABLE: {
-        DEFINE_EXECUTE_CMD(ObOptimizeTableStmt, ObOptimizeTableExecutor);
+        DEFINE_EXECUTE_CMD(TableMutationStmt, TableMutationExecutor);
         break;
       }
       case stmt::T_CREATE_USER: {

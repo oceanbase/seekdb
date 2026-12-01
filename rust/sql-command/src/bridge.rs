@@ -88,8 +88,8 @@ use crate::table_copy::{
     Tables,
 };
 use crate::table_mutation::{
-    self, DropContext, DropTables, DropType, RenameContext, RenameTable, RenameTables, Submission,
-    Submitted, TableMutation, TableMutationCatalog, TableMutationService,
+    self, DropContext, DropTables, DropType, NameListRules, RenameContext, RenameTable,
+    RenameTables, Submission, Submitted, TableMutation, TableMutationCatalog, TableMutationService,
 };
 use crate::task::{TaskCancellationService, TaskIdError, TaskIdentifier};
 use crate::trigger_binding::{
@@ -997,6 +997,7 @@ mod ffi {
         Index,
         RenameFrom,
         RenameTo,
+        Optimize,
     }
 
     enum DropObjectType {
@@ -1016,6 +1017,13 @@ mod ffi {
         if_exists: bool,
         recycle: bool,
         case_mode: i8,
+    }
+
+    struct OptimizeCatalogContext {
+        code: i32,
+        case_mode: i8,
+        comparable_names: bool,
+        max_tables: usize,
     }
 
     struct DropCatalogContext {
@@ -1271,6 +1279,7 @@ mod ffi {
             ddl_sql: &[u8],
         ) -> RecyclePurgeCount;
 
+        fn optimize_table_context(ctx: &TableMutationCatalogAdapter) -> OptimizeCatalogContext;
         fn drop_table_context(ctx: &TableMutationCatalogAdapter) -> DropCatalogContext;
         fn read_mutation_table(
             ctx: &TableMutationCatalogAdapter,
@@ -1283,6 +1292,12 @@ mod ffi {
             destination: TableNameInput<'_>,
         ) -> TableMutationPair;
         fn read_rename_context(ctx: &TableMutationCatalogAdapter) -> RenameCatalogContext;
+        fn write_optimize_tables(
+            ctx: &ObExecContext,
+            names: &[TableNameInput<'_>],
+            mode: i8,
+            ddl_sql: &[u8],
+        ) -> i32;
         fn submit_drop_tables(
             ctx: &ObExecContext,
             names: &[TableNameInput<'_>],
@@ -2383,6 +2398,16 @@ struct MutationTableCatalog<'a>(&'a ffi::TableMutationCatalogAdapter);
 impl TableMutationCatalog for MutationTableCatalog<'_> {
     type Error = i32;
 
+    fn optimize_context(&mut self) -> Result<NameListRules, i32> {
+        let result = ffi::optimize_table_context(self.0);
+        service_result(result.code)?;
+        Ok(NameListRules {
+            case_mode: result.case_mode,
+            comparable_names: result.comparable_names,
+            max_tables: result.max_tables,
+        })
+    }
+
     fn drop_context(&mut self) -> Result<DropContext, i32> {
         let context = ffi::drop_table_context(self.0);
         service_result(context.code)?;
@@ -2394,7 +2419,7 @@ impl TableMutationCatalog for MutationTableCatalog<'_> {
         })
     }
 
-    fn drop_target(&mut self, name: TableNameSyntax<'_>) -> Result<TableName, i32> {
+    fn named_table(&mut self, name: TableNameSyntax<'_>) -> Result<TableName, i32> {
         let result = ffi::read_mutation_table(self.0, table_name_input(&name), false);
         service_result(result.code)?;
         Ok(table_name_fact(result.name))
@@ -2581,6 +2606,16 @@ impl TableMutationService for MutationTableService<'_> {
         ))
     }
 
+    fn optimize_tables(&mut self, names: &[TableName], case_mode: i8) -> Result<(), i32> {
+        let names: Vec<_> = names.iter().map(bound_table).collect();
+        service_result(ffi::write_optimize_tables(
+            self.ctx,
+            &names,
+            case_mode,
+            self.ddl_sql,
+        ))
+    }
+
     fn rename_tables(&mut self, request: &RenameTables) -> Result<(), i32> {
         let pairs: Vec<_> = request
             .pairs
@@ -2742,6 +2777,7 @@ impl TableMutationBinding {
                     Privilege::Drop => ffi::TablePrivilege::Drop,
                     Privilege::Index => ffi::TablePrivilege::Index,
                     Privilege::RenameFrom => ffi::TablePrivilege::RenameFrom,
+                    Privilege::Optimize => ffi::TablePrivilege::Optimize,
                     Privilege::RenameTo => ffi::TablePrivilege::RenameTo,
                 };
                 privileges.push(ffi::MutationPrivilege {

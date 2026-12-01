@@ -332,6 +332,8 @@ DropIndexCatalogEntry read_drop_index(const TableMutationCatalogAdapter &ctx, Ta
 MutationSubmission submit_drop_index(const ObExecContext &ctx, TableNameInput table,
     rust::Slice<const uint8_t> index, rust::Slice<const uint8_t> ddl_sql) noexcept;
 int32_t wait_for_index_drop(const ObExecContext &ctx, int64_t task_id) noexcept;
+struct OptimizeCatalogContext;
+OptimizeCatalogContext optimize_table_context(const TableMutationCatalogAdapter &ctx) noexcept;
 struct DropCatalogContext;
 struct RenameCatalogContext;
 struct TableMutationName;
@@ -345,6 +347,8 @@ TableMutationName read_mutation_table(const TableMutationCatalogAdapter &ctx,
 TableMutationPair read_rename_pair(const TableMutationCatalogAdapter &ctx,
     TableNameInput source, TableNameInput destination) noexcept;
 RenameCatalogContext read_rename_context(const TableMutationCatalogAdapter &ctx) noexcept;
+int32_t write_optimize_tables(const ObExecContext &ctx, rust::Slice<const TableNameInput> names,
+    int8_t mode, rust::Slice<const uint8_t> ddl_sql) noexcept;
 MutationSubmission submit_drop_tables(const ObExecContext &ctx, rust::Slice<const TableNameInput> names,
     DropTableOptions options, rust::Slice<const uint8_t> ddl_sql) noexcept;
 MutationSubmission submit_truncate_table(const ObExecContext &ctx, TableNameInput name,

@@ -38,7 +38,6 @@
 #include "sql/resolver/ddl/lock_table_resolver.h"
 #include "sql/resolver/ddl/ob_explain_resolver.h"
 #include "sql/resolver/ddl/ob_trigger_resolver.h"
-#include "sql/resolver/ddl/ob_optimize_resolver.h"
 #include "sql/resolver/ddl/ob_create_routine_resolver.h"
 #include "sql/resolver/ddl/routine_mutation_command.h"
 #include "sql/resolver/ddl/ob_create_package_resolver.h"
@@ -375,7 +374,7 @@ int ObResolver::resolve(const peg::Node &statement, ObStmt *&stmt)
         break;
       case peg::NodeKind::OptimizeTable:
         params_.resolver_scope_stmt_type_ = T_OPTIMIZE_TABLE;
-        ret = stmt_resolver_func<ObOptimizeTableResolver>(params_, statement, stmt);
+        ret = stmt_resolver_func<TableMutationResolver>(params_, statement, stmt);
         break;
       case peg::NodeKind::SetTransaction:
         params_.resolver_scope_stmt_type_ = T_TRANSACTION;

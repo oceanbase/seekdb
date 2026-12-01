@@ -1,0 +1,18 @@
+CREATE TABLE optimize_binding_a (n INT PRIMARY KEY);
+CREATE TABLE optimize_binding_b (n INT PRIMARY KEY);
+INSERT INTO optimize_binding_a VALUES (1);
+INSERT INTO optimize_binding_b VALUES (2);
+--error 1066
+OPTIMIZE TABLE optimize_binding_a, test.optimize_binding_a;
+CREATE USER optimize_binding_reader;
+GRANT SELECT ON test.* TO optimize_binding_reader;
+connect (optimize_role,localhost,optimize_binding_reader,,test,$MASTER_MYPORT);
+--error 1142
+OPTIMIZE TABLE optimize_binding_a;
+disconnect optimize_role;
+connection default;
+OPTIMIZE TABLE test.optimize_binding_a, optimize_binding_b;
+SELECT n FROM optimize_binding_a;
+SELECT n FROM optimize_binding_b;
+DROP USER optimize_binding_reader;
+DROP TABLE optimize_binding_a, optimize_binding_b;

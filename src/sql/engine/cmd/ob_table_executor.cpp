@@ -33,7 +33,6 @@
 #include "sql/resolver/ddl/ob_alter_table_stmt.h"
 #include "sql/resolver/ddl/table_mutation_command.h"
 #include "sql/resolver/ddl/table_copy_command.h"
-#include "sql/resolver/ddl/ob_optimize_stmt.h"
 #include "sql/resolver/dml/ob_delete_resolver.h"
 #include "sql/engine/cmd/ob_partition_executor_utils.h"
 
@@ -1432,6 +1431,25 @@ int ObAlterTableExecutor::set_index_arg_list(ObExecContext &ctx, ObAlterTableStm
 
 namespace command
 {
+int32_t write_optimize_tables(const ObExecContext &ctx, rust::Slice<const TableNameInput> names,
+    int8_t mode, rust::Slice<const uint8_t> ddl_sql) noexcept
+{
+  int ret = OB_SUCCESS;
+  obcall::ObOptimizeTableArg request;
+  request.ddl_stmt_str_ = syntax_text(ddl_sql);
+  for (const auto &name : names) {
+    obcall::ObTableItem item;
+    item.mode_ = static_cast<ObNameCaseMode>(mode);
+    item.database_name_ = syntax_text(name.database);
+    item.table_name_ = syntax_text(name.table);
+    if (OB_FAIL(request.tables_.push_back(item))) {
+      break;
+    }
+  }
+  OZ(share::local_ddl_serial_call([&] { return ctx.root_command_service().optimize_table(request); }));
+  return ret;
+}
+
 MutationSubmission submit_drop_tables(const ObExecContext &ctx, rust::Slice<const TableNameInput> names,
     DropTableOptions options, rust::Slice<const uint8_t> ddl_sql) noexcept
 {
@@ -1552,7 +1570,7 @@ int TableMutationExecutor::execute(ObExecContext &ctx, TableMutationStmt &stmt)
   } else if (request == nullptr || (needs_session && ctx.get_my_session() == nullptr)) {
     ret = OB_ERR_UNEXPECTED;
   } else if (GET_SQL_EXECUTOR_CTX(ctx) == nullptr) {
-    ret = OB_NOT_INIT;
+    ret = type == stmt::T_OPTIMIZE_TABLE ? OB_ERR_UNEXPECTED : OB_NOT_INIT;
     LOG_WARN("get task executor context failed");
   } else {
     const auto result = request->execute_table_mutation(ctx, sql_bytes(first_stmt));
@@ -1634,24 +1652,6 @@ int TableCopyExecutor::execute(ObExecContext &ctx, TableCopyStmt &stmt)
     LOG_WARN("get task executor context failed");
   } else {
     ret = stmt.request()->execute_table_copy(ctx, sql_bytes(first_stmt));
-  }
-  return ret;
-}
-
-int ObOptimizeTableExecutor::execute(ObExecContext &ctx, ObOptimizeTableStmt &stmt)
-{
-  int ret = OB_SUCCESS;
-  obcall::ObOptimizeTableArg &arg = stmt.get_optimize_table_arg();
-  ObString first_stmt;
-  if (OB_FAIL(stmt.get_first_stmt(first_stmt))) {
-  } else {
-    arg.ddl_stmt_str_ = first_stmt;
-    ObSqlExecutorCtx *task_exec_ctx = nullptr;
-    if (OB_ISNULL(task_exec_ctx = GET_SQL_EXECUTOR_CTX(ctx))) {
-      ret = OB_ERR_UNEXPECTED;
-    } else if (OB_FAIL(share::local_ddl_serial_call(
-                   [&]{ return ctx.root_command_service().optimize_table(arg); }))) {
-    }
   }
   return ret;
 }

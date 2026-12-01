@@ -1307,8 +1307,6 @@ SQL_UNITY_GROUPS = [
         srcs = [
             "src/sql/resolver/ddl/lock_table_resolver.cpp",
             "src/sql/resolver/ddl/ob_lock_table_stmt.cpp",
-            "src/sql/resolver/ddl/ob_optimize_resolver.cpp",
-            "src/sql/resolver/ddl/ob_optimize_stmt.cpp",
             "src/sql/resolver/ddl/database_command_resolver.cpp",
             "src/sql/resolver/ddl/routine_mutation_command.cpp",
             "src/sql/resolver/ddl/table_copy_command.cpp",

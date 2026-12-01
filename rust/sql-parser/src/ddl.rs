@@ -982,6 +982,7 @@ pub enum TableMutationSyntax<'a> {
     },
     Truncate(TableNameSyntax<'a>),
     Rename(TableRenameSyntax<'a>),
+    Optimize(&'a [Node]),
 }
 
 impl Node {
@@ -996,6 +997,7 @@ impl Node {
             Kind::TruncateTable => Some(TableMutationSyntax::Truncate(
                 TableNameSyntax::from_relation(truncate_relation(self)),
             )),
+            Kind::OptimizeTable => Some(TableMutationSyntax::Optimize(optimize_relations(self))),
             Kind::RenameTables => Some(TableMutationSyntax::Rename(TableRenameSyntax(rename_actions(self)))),
             _ => None,
         }

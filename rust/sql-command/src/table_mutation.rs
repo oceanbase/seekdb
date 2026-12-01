@@ -31,6 +31,12 @@ pub struct DropContext {
     pub max_tables: usize,
 }
 
+pub struct NameListRules {
+    pub case_mode: i8,
+    pub comparable_names: bool,
+    pub max_tables: usize,
+}
+
 pub struct RenameContext {
     pub lock_session: u32,
     pub session_creation: i64,
@@ -46,7 +52,8 @@ pub trait TableMutationCatalog {
     type Error;
 
     fn drop_context(&mut self) -> Result<DropContext, Self::Error>;
-    fn drop_target(&mut self, syntax: TableNameSyntax<'_>) -> Result<TableName, Self::Error>;
+    fn optimize_context(&mut self) -> Result<NameListRules, Self::Error>;
+    fn named_table(&mut self, syntax: TableNameSyntax<'_>) -> Result<TableName, Self::Error>;
     fn truncate_target(&mut self, syntax: TableNameSyntax<'_>) -> Result<TableName, Self::Error>;
     fn rename_pair(
         &mut self,
@@ -75,6 +82,10 @@ pub enum TableMutation {
     Drop(DropTables),
     Truncate(TableName),
     Rename(RenameTables),
+    Optimize {
+        names: Vec<TableName>,
+        case_mode: i8,
+    },
     Recycle(RecycleCommand),
     DropIndex(DropIndex),
 }
@@ -110,6 +121,7 @@ pub trait TableMutationService {
     fn truncate_table(&mut self, request: &TableName) -> Submitted<Self::Error>;
     fn drop_index(&mut self, request: &DropIndex) -> Submitted<Self::Error>;
     fn wait_for_index_drop(&mut self, task: Option<DdlTaskId>) -> Result<(), Self::Error>;
+    fn optimize_tables(&mut self, names: &[TableName], case_mode: i8) -> Result<(), Self::Error>;
     fn rename_tables(&mut self, request: &RenameTables) -> Result<(), Self::Error>;
 
     fn wait_for_table_change(&mut self, task: DdlTaskId) -> Result<(), Self::Error>;
@@ -120,6 +132,34 @@ pub enum Privilege {
     Index,
     RenameFrom,
     RenameTo,
+    Optimize,
+}
+
+fn bind_table_names<C: TableMutationCatalog>(
+    relations: &[Node],
+    catalog: &mut C,
+    comparable: bool,
+    max_tables: usize,
+) -> Result<Vec<TableName>, BindError<C::Error>> {
+    let mut names = Vec::with_capacity(relations.len().min(max_tables));
+    let mut seen = HashSet::new();
+    for relation in relations {
+        let table = catalog
+            .named_table(TableNameSyntax::from_relation(relation))
+            .map_err(BindError::Catalog)?;
+        if comparable
+            && !table.database.is_empty()
+            && !table.table.is_empty()
+            && !seen.insert((table.database.clone(), table.table.clone()))
+        {
+            return Err(BindError::DuplicateTable(table.table));
+        }
+        if names.len() == max_tables {
+            return Err(BindError::TooManyTables);
+        }
+        names.push(table);
+    }
+    Ok(names)
 }
 
 impl TableMutation {
@@ -145,24 +185,12 @@ impl TableMutation {
                 if_exists,
             } => {
                 let context = catalog.drop_context().map_err(BindError::Catalog)?;
-                let mut names = Vec::with_capacity(relations.len().min(context.max_tables));
-                let mut seen = HashSet::new();
-                for relation in relations {
-                    let table = catalog
-                        .drop_target(TableNameSyntax::from_relation(relation))
-                        .map_err(BindError::Catalog)?;
-                    if context.comparable_names
-                        && !table.database.is_empty()
-                        && !table.table.is_empty()
-                        && !seen.insert((table.database.clone(), table.table.clone()))
-                    {
-                        return Err(BindError::DuplicateTable(table.table));
-                    }
-                    if names.len() == context.max_tables {
-                        return Err(BindError::TooManyTables);
-                    }
-                    names.push(table);
-                }
+                let names = bind_table_names(
+                    relations,
+                    catalog,
+                    context.comparable_names,
+                    context.max_tables,
+                )?;
                 let kind = if view {
                     DropType::View
                 } else if temporary {
@@ -177,6 +205,19 @@ impl TableMutation {
                     recycle: context.recycle,
                     case_mode: context.case_mode,
                 })
+            }
+            TableMutationSyntax::Optimize(relations) => {
+                let context = catalog.optimize_context().map_err(BindError::Catalog)?;
+                let names = bind_table_names(
+                    relations,
+                    catalog,
+                    context.comparable_names,
+                    context.max_tables,
+                )?;
+                Self::Optimize {
+                    names,
+                    case_mode: context.case_mode,
+                }
             }
             TableMutationSyntax::Truncate(name) => {
                 Self::Truncate(catalog.truncate_target(name).map_err(BindError::Catalog)?)
@@ -210,6 +251,11 @@ impl TableMutation {
                     add(name, Privilege::Drop);
                 }
             }
+            Self::Optimize { names, .. } => {
+                for name in names {
+                    add(name, Privilege::Optimize);
+                }
+            }
             Self::Truncate(name) => add(name, Privilege::Drop),
             Self::Recycle(_) => {}
             Self::DropIndex(index) => add(&index.table, Privilege::Index),
@@ -241,6 +287,12 @@ impl TableMutation {
                 return MutationOutcome {
                     submission: None,
                     result: request.execute(service),
+                };
+            }
+            Self::Optimize { names, case_mode } => {
+                return MutationOutcome {
+                    submission: None,
+                    result: service.optimize_tables(names, *case_mode),
                 };
             }
             Self::Rename(request) => {
