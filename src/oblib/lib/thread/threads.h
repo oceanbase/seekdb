@@ -102,14 +102,6 @@ public:
     IGNORE_RETURN lib::Thread::update_loop_ts();
     return stop_;
   }
-  pthread_t get_pthread(int64_t idx)
-  {
-    pthread_t pth = pthread_null();
-    if (idx < n_threads_) {
-      pth = threads_[idx]->get_pthread();
-    }
-    return pth;
-  }
   int64_t get_thread_count() const { return n_threads_; }
 protected:
   uint64_t get_thread_idx() const { return thread_idx_; }

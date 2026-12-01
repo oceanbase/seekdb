@@ -21,6 +21,9 @@
 #include "lib/thread/ob_thread_name.h"
 #ifdef _WIN32
 #include <sys/timeb.h>
+#include <mutex>
+#include <condition_variable>
+#include <chrono>
 #else
 #include <dlfcn.h>
 #include <poll.h>
@@ -125,32 +128,36 @@ int ob_epoll_wait(int __epfd, struct epoll_event *__events,
 }
 #endif
 
+#if defined(_WIN32)
+int ob_pthread_cond_timedwait_us(std::condition_variable *__restrict __cond,
+                                 std::mutex *__restrict __mutex,
+                                 int64_t timeout_us,
+                                 bool use_monotonic)
+{
+  (void)use_monotonic;
+  // The caller holds the mutex (same contract as pthread_cond_timedwait);
+  // adopt_lock hands it to the condition_variable and release() keeps it
+  // locked on return. steady_clock-based relative wait: no wall-clock jump
+  // sensitivity and no dependence on the removed pthreads4w package.
+  std::unique_lock<std::mutex> ul(*__mutex, std::adopt_lock);
+  const std::cv_status status =
+      __cond->wait_for(ul, std::chrono::microseconds(timeout_us));
+  (void)ul.release();
+  return (std::cv_status::timeout == status) ? ETIMEDOUT : 0;
+}
+#else
 int ob_pthread_cond_timedwait_us(pthread_cond_t *__restrict __cond,
                                  pthread_mutex_t *__restrict __mutex,
                                  int64_t timeout_us,
                                  bool use_monotonic)
 {
   int ret = 0;
-#ifdef __APPLE__
+#if defined(__APPLE__)
   (void)use_monotonic;
   struct timespec reltime;
   reltime.tv_sec = static_cast<time_t>(timeout_us / 1000000);
   reltime.tv_nsec = static_cast<long>((timeout_us % 1000000) * 1000);
   ret = pthread_cond_timedwait_relative_np(__cond, __mutex, &reltime);
-#elif defined(_WIN32)
-  (void)use_monotonic;
-  struct timespec abstime;
-  struct _timeb tb;
-  _ftime_s(&tb);
-  abstime.tv_sec = (time_t)tb.time;
-  abstime.tv_nsec = tb.millitm * 1000000L;
-  abstime.tv_sec += static_cast<time_t>(timeout_us / 1000000);
-  abstime.tv_nsec += static_cast<long>((timeout_us % 1000000) * 1000);
-  if (abstime.tv_nsec >= 1000000000L) {
-    abstime.tv_sec += 1;
-    abstime.tv_nsec -= 1000000000L;
-  }
-  ret = pthread_cond_timedwait(__cond, __mutex, &abstime);
 #else
   struct timespec abstime;
   clock_gettime(use_monotonic ? CLOCK_MONOTONIC : CLOCK_REALTIME, &abstime);
@@ -164,6 +171,7 @@ int ob_pthread_cond_timedwait_us(pthread_cond_t *__restrict __cond,
 #endif
   return ret;
 }
+#endif
 
 #if defined(_WIN32)
 #define FUTEX_WAIT          0

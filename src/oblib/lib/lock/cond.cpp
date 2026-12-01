@@ -21,20 +21,34 @@ using namespace oceanbase::common;
 
 namespace obutil
 {
+#ifdef _WIN32
+
+Cond::Cond()
+{
+}
+
+Cond::~Cond()
+{
+}
+
+void Cond::signal()
+{
+  _cond.notify_one();
+}
+
+void Cond::broadcast()
+{
+  _cond.notify_all();
+}
+
+#else
+
 Cond::Cond()
 {
 
     int rt = pthread_condattr_init(&_attr);
     if (0 != rt) {
       _OB_LOG_RET(WARN, OB_ERR_SYS, "Failed to init cond attr, err=%d", rt);
-#ifdef _WIN32
-      // On Windows (pthreads4w), pthread_cond_t is an opaque pointer. If init
-      // fails (e.g. kernel object exhaustion, errno=ENOSPC=28), subsequent
-      // signal/broadcast/wait on the uninitialized _cond dereferences a NULL
-      // internal pointer inside pthreadVC3.dll and causes a native crash.
-      // Fast-fail here to produce a clear failure instead of a follow-up AV.
-      ob_abort();
-#endif
     }
     // Set the attribute to use CLOCK_MONOTONIC clock source
     // Note: pthread_condattr_setclock is not available on macOS
@@ -52,9 +66,6 @@ Cond::Cond()
     rt = pthread_cond_init(&_cond, &_attr);
     if (0 != rt) {
       _OB_LOG_RET(WARN, OB_ERR_SYS, "Failed to init cond, err=%d", rt);
-#ifdef _WIN32
-      ob_abort();
-#endif
     }
 }
 
@@ -85,4 +96,5 @@ void Cond::broadcast()
       _OB_LOG_RET(WARN, OB_ERR_SYS, "Failed to broadcast condition, err=%d", rt);
     }
 }
+#endif
 }//end namespace obutil

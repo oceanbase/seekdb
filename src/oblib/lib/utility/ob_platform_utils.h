@@ -43,7 +43,12 @@ typedef int mode_t;
 #include <sys/types.h>
 #include <sys/stat.h>
 #include <fcntl.h>
+#ifndef _WIN32
 #include <pthread.h>
+#else
+#include <atomic>
+#include <errno.h>
+#endif
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -149,6 +154,75 @@ typedef pthread_mutex_t pthread_spinlock_t;
 #ifndef PTHREAD_PROCESS_PRIVATE
 #define PTHREAD_PROCESS_PRIVATE 0
 #endif
+#endif
+
+#elif defined(_WIN32)
+
+// Windows: devdeps-pthreads is gone. Implement a true spinlock (not a mutex
+// wrapper) on std::atomic<bool> with a test-and-test-and-set loop; atomic<bool>
+// is lock-free on supported Windows targets and keeps C++17 compatibility
+// (std::atomic_flag::test would need C++20).
+class ob_pthread_spinlock_t
+{
+public:
+  ob_pthread_spinlock_t() : locked_(false) {}
+  int lock()
+  {
+    bool expected = false;
+    while (!locked_.compare_exchange_strong(expected, true,
+            std::memory_order_acquire, std::memory_order_relaxed)) {
+      expected = false;
+      // TATAS: spin on a plain load before retrying the read-modify-write.
+      while (locked_.load(std::memory_order_relaxed)) {
+      }
+    }
+    return 0;
+  }
+  int trylock()
+  {
+    bool expected = false;
+    return locked_.compare_exchange_strong(expected, true,
+               std::memory_order_acquire, std::memory_order_relaxed) ? 0 : EBUSY;
+  }
+  void unlock()
+  {
+    locked_.store(false, std::memory_order_release);
+  }
+private:
+  std::atomic<bool> locked_;
+};
+
+inline int ob_pthread_spin_init(ob_pthread_spinlock_t *lock, int pshared)
+{
+  (void)pshared;
+  (void)lock;
+  return 0;
+}
+
+inline int ob_pthread_spin_lock(ob_pthread_spinlock_t *lock)
+{
+  return lock->lock();
+}
+
+inline int ob_pthread_spin_trylock(ob_pthread_spinlock_t *lock)
+{
+  return lock->trylock();
+}
+
+inline int ob_pthread_spin_unlock(ob_pthread_spinlock_t *lock)
+{
+  lock->unlock();
+  return 0;
+}
+
+inline int ob_pthread_spin_destroy(ob_pthread_spinlock_t *lock)
+{
+  (void)lock;
+  return 0;
+}
+
+#ifndef PTHREAD_PROCESS_PRIVATE
+#define PTHREAD_PROCESS_PRIVATE 0
 #endif
 
 #else // __linux__
@@ -382,6 +456,7 @@ inline int ob_set_thread_qos(ObThreadQoS qos)
 }
 
 // Set pthread attribute QoS for new thread creation
+#ifndef _WIN32
 inline int ob_pthread_attr_set_qos(pthread_attr_t *attr, ObThreadQoS qos)
 {
 #ifdef __APPLE__
@@ -413,6 +488,7 @@ inline int ob_pthread_attr_set_qos(pthread_attr_t *attr, ObThreadQoS qos)
   return 0;
 #endif
 }
+#endif // !defined(_WIN32)
 
 // ============================================================================
 // Section 8: Process Information

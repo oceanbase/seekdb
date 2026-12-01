@@ -4,22 +4,51 @@
 using namespace oceanbase::common;
 namespace obutil
 {
+#ifdef _WIN32
+
+ObUtilMutex::ObUtilMutex()
+{
+}
+
+ObUtilMutex::~ObUtilMutex()
+{
+}
+
+bool ObUtilMutex::trylock() const
+{
+  return _mutex.try_lock();
+}
+
+void ObUtilMutex::lock() const
+{
+  _mutex.lock();
+}
+
+void ObUtilMutex::lock(LockState&) const
+{
+}
+
+void ObUtilMutex::unlock() const
+{
+  _mutex.unlock();
+}
+
+void ObUtilMutex::unlock(LockState& state) const
+{
+  state.mutex = &_mutex;
+}
+
+bool ObUtilMutex::will_unlock() const
+{
+  return true;
+}
+
+#else
+
 ObUtilMutex::ObUtilMutex()
 {
   const int rt = pthread_mutex_init(&_mutex, NULL);
-#ifdef _WIN32
-  // On Windows (pthreads4w), pthread_mutex_t is an opaque pointer and init
-  // may fail with ENOSPC (errno=28) when the kernel object (CreateEvent)
-  // limit is reached. Leaving _mutex uninitialized and continuing would
-  // cause later lock/unlock to dereference NULL inside pthreadVC3.dll and
-  // produce an unrecoverable AccessViolation. Fast-fail instead so the
-  // failure is visible and does not cascade into thread-specific native
-  // crashes that corrupt the whole process.
-  if (rt != 0) {
-    _OB_LOG_RET(ERROR, OB_ERR_SYS, "%s. rt:%d", "ThreadSyscallException", rt);
-    ob_abort();
-  }
-#elif defined(_NO_EXCEPTION)
+#if defined(_NO_EXCEPTION)
   if ( rt != 0 ) {
     _OB_LOG_RET(ERROR,OB_ERR_SYS, "%s. rt:%d", "ThreadSyscallException", rt);
   }
@@ -117,4 +146,5 @@ bool ObUtilMutex::will_unlock() const
 {
   return true;
 }
+#endif
 }//end namespace obutil

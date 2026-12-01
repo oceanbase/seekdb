@@ -17,7 +17,9 @@
 #ifndef OCEANBASE_COMMON_OB_TRACE_ID_H
 #define OCEANBASE_COMMON_OB_TRACE_ID_H
 #include <stdint.h>
+#ifndef _WIN32
 #include <pthread.h>
+#endif
 #include <type_traits>
 #include "rust/logger.h"
 #include "lib/net/ob_addr.h"

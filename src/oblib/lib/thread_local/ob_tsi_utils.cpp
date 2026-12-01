@@ -16,7 +16,7 @@
 
 #include "ob_tsi_utils.h"
 #include "lib/utility/utility.h"
-#include "lib/utility/ob_platform_utils.h"  // ffsl() on Windows
+#include "lib/utility/ob_platform_utils.h"  // ffsl() on Windows; windows.h on _WIN32
 
 namespace oceanbase
 {
@@ -28,6 +28,41 @@ volatile int64_t max_used_itid = INVALID_ITID;
 // This class defines a class which is used to free thread local itid
 // when thread exits.
 class FreeItid {
+#ifdef _WIN32
+  // pthread_key_t is gone on Windows (devdeps-pthreads removed). FlsAlloc
+  // provides the same per-thread slot with an exit callback (TlsAlloc would
+  // not invoke one when a thread exits).
+  static DWORD the_key;
+public:
+  static void WINAPI free_itid_cb(void *arg)
+  {
+    int64_t itid_plus_1 = reinterpret_cast<int64_t>(arg);
+    if (itid_plus_1 != INVALID_ITID) {
+      free_itid(itid_plus_1-1);
+    }
+  }
+  FreeItid() {
+    the_key = FlsAlloc(&FreeItid::free_itid_cb);
+    ret_ = (FLS_OUT_OF_INDEXES == the_key) ? OB_ERR_SYS : OB_SUCCESS;
+  }
+  ~FreeItid()
+  {
+    if (OB_SUCCESS == ret_) {
+      (void)FlsFree(the_key);
+    }
+  }
+  int set_itid(int64_t itid) {
+    int ret = ret_;
+    if (OB_SUCC(ret)) {
+      if (itid != INVALID_ITID) {
+        (void)FlsSetValue(the_key, (void*)(itid+1));
+      } else {
+        (void)FlsSetValue(the_key, (void*)(INVALID_ITID));
+      }
+    }
+    return ret;
+  }
+#else
   static pthread_key_t the_key;
 public:
   FreeItid() {
@@ -60,9 +95,14 @@ public:
     }
     return ret;
   }
+#endif
   int ret_;
 };
+#ifdef _WIN32
+DWORD FreeItid::the_key;
+#else
 pthread_key_t FreeItid::the_key;
+#endif
 
 // Construct early so ~FreeItid is registered with atexit before libc may
 // re-enter OB malloc hooks from nested __cxa_atexit during static init.

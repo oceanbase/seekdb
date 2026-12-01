@@ -65,7 +65,9 @@
 #include <memory.h>
 #include <stddef.h>
 #include <stdarg.h>
-#include <pthread.h>		
+#ifndef _WIN32
+#include <pthread.h>
+#endif
 
 #include <math.h>
 #include <limits.h>

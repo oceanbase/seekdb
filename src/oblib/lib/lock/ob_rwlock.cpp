@@ -20,6 +20,57 @@
 using namespace oceanbase;
 using namespace obsys;
 
+#ifdef _WIN32
+
+int ObRLock::lock() const
+{
+  rlock_->lock_shared();
+  return 0;
+}
+
+int ObRLock::trylock() const
+{
+  return rlock_->try_lock_shared() ? 0 : EBUSY;
+}
+
+int ObRLock::unlock() const
+{
+  rlock_->unlock_shared();
+  return 0;
+}
+
+int ObWLock::lock() const
+{
+  wlock_->lock();
+  return 0;
+}
+
+int ObWLock::trylock() const
+{
+  return wlock_->try_lock() ? 0 : EBUSY;
+}
+
+int ObWLock::unlock() const
+{
+  wlock_->unlock();
+  return 0;
+}
+
+ObRWLock::ObRWLock(LockMode lockMode)
+  : rlock_(&rwlock_),
+    wlock_(&rwlock_)
+{
+  // std::shared_mutex is ready after construction; the Linux-specific
+  // pthread_rwlockattr_setkind_np priority modes have no Windows equivalent.
+  (void)lockMode;
+}
+
+ObRWLock::~ObRWLock()
+{
+}
+
+#else
+
 int ObRLock::lock() const
 {
   return pthread_rwlock_rdlock(rlock_);
@@ -75,3 +126,5 @@ ObRWLock::~ObRWLock()
 {
   pthread_rwlock_destroy(&rwlock_);
 }
+
+#endif
