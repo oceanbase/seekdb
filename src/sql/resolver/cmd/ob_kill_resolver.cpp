@@ -23,19 +23,34 @@ namespace oceanbase
 using namespace oceanbase::common;
 namespace sql
 {
+namespace command
+{
+struct SessionKillCompiler
+{
+  ObResolverParams &params;
+  ObRawExpr *target = nullptr;
+};
+
+int32_t compile_session_kill_target(SessionKillCompiler &ctx, const peg::Node &target) noexcept
+{
+  return ObResolverUtils::resolve_const_expr(ctx.params, target, ctx.target, nullptr);
+}
+} // namespace command
+
 int ObKillResolver::resolve(const peg::Node &statement)
 {
   int ret = OB_SUCCESS;
   ObKillStmt *kill = create_stmt<ObKillStmt>();
-  ObRawExpr *target = nullptr;
   if (kill == nullptr) {
     ret = OB_ALLOCATE_MEMORY_FAILED;
-  } else if (OB_FAIL(ObResolverUtils::resolve_const_expr(params_, peg::kill_target(statement), target, nullptr))) {
   } else {
-    kill->set_is_query(peg::kill_query_only(statement));
-    kill->set_value_expr(target);
+    command::SessionKillCompiler compiler{params_};
+    auto request = command::bind_session_kill(statement, compiler);
+    if (OB_SUCC(ret = request->kill_bind_status())) {
+      kill->bind(std::move(request), compiler.target);
+    }
   }
   return ret;
 }
-} // sql
-} // oceanbase
+} // namespace sql
+} // namespace oceanbase

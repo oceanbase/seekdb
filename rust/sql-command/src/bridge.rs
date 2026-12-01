@@ -82,6 +82,10 @@ use crate::routine_mutation::{
     BindError as RoutineBindError, RoutineCatalog, RoutineMutation, RoutineMutationService,
     RoutineName, RoutineTarget,
 };
+use crate::session_management::{
+    KillActor, KillFailure, KillMode, KillTarget, SessionKill, SessionKillService,
+    TableLockCommand, TableLockError, TableLockMode, TableLockService, TableLockTarget,
+};
 use crate::storage_admin::{self, StorageOutcome, StorageService, Tracepoint};
 use crate::system_variables::{GlobalVariableUpdate, VariableUpdateService};
 use crate::table_alteration::{
@@ -570,6 +574,50 @@ mod ffi {
         code: i32,
         name: TableNameFact,
         protected_database: bool,
+    }
+
+    enum SessionTerminationMode {
+        Query,
+        Connection,
+    }
+
+    struct KillSessionId {
+        code: i32,
+        session_id: u32,
+    }
+
+    struct KillSessionActor {
+        code: i32,
+        identified: bool,
+        login_user: u64,
+        super_privilege: bool,
+    }
+
+    struct KillSessionTarget {
+        code: i32,
+        identified: bool,
+        owner: u64,
+        internal: bool,
+    }
+
+    struct SessionKillResult {
+        code: i32,
+        denied: bool,
+    }
+
+    enum SessionTableLockMode {
+        Read,
+        Write,
+    }
+
+    struct SessionTableLockTarget {
+        table_id: u64,
+        mode: SessionTableLockMode,
+    }
+
+    struct CompiledTableLock {
+        code: i32,
+        table_id: u64,
     }
 
     enum VariableUpdateScope {
@@ -1708,6 +1756,32 @@ mod ffi {
             account: &Node,
         ) -> UserIdentityFact;
         fn check_account_password(ctx: Pin<&mut ObResolverParams>, password: &[u8]) -> i32;
+        type SessionKillCompiler;
+        fn compile_session_kill_target(ctx: Pin<&mut SessionKillCompiler>, target: &Node) -> i32;
+        type SessionKillAdapter;
+        fn evaluate_session_kill_id(ctx: Pin<&mut SessionKillAdapter>) -> KillSessionId;
+        fn read_session_kill_actor(ctx: Pin<&mut SessionKillAdapter>) -> KillSessionActor;
+        fn pin_session_kill_target(
+            ctx: Pin<&mut SessionKillAdapter>,
+            session_id: u32,
+        ) -> KillSessionTarget;
+        fn terminate_bound_session(
+            ctx: Pin<&mut SessionKillAdapter>,
+            mode: SessionTerminationMode,
+        ) -> i32;
+
+        type TableLockCompiler;
+        fn compile_table_lock_target(
+            ctx: Pin<&mut TableLockCompiler>,
+            table: &Node,
+        ) -> CompiledTableLock;
+        type TableLockAdapter;
+        fn apply_session_table_locks(
+            ctx: Pin<&mut TableLockAdapter>,
+            targets: &[SessionTableLockTarget],
+        ) -> i32;
+        fn release_session_table_locks(ctx: Pin<&mut TableLockAdapter>) -> i32;
+
         type VariableUpdateAdapter;
         fn apply_variable_update(
             ctx: Pin<&mut VariableUpdateAdapter>,
@@ -2274,6 +2348,30 @@ mod ffi {
             mode: TaskWaitMode,
             retry_at_executor: bool,
         ) -> TaskWaitResult;
+
+        type SessionKillBinding;
+        fn bind_session_kill(
+            statement: &Node,
+            compiler: Pin<&mut SessionKillCompiler>,
+        ) -> Box<SessionKillBinding>;
+        fn kill_bind_status(self: &SessionKillBinding) -> i32;
+        fn execute_session_kill(
+            self: &SessionKillBinding,
+            ctx: Pin<&mut SessionKillAdapter>,
+        ) -> SessionKillResult;
+
+        type TableLockBinding;
+        fn bind_table_lock(
+            statement: &Node,
+            enabled: bool,
+            compiler: Pin<&mut TableLockCompiler>,
+        ) -> Box<TableLockBinding>;
+        fn table_lock_bind_status(self: &TableLockBinding) -> i32;
+        fn execute_table_lock(
+            self: &TableLockBinding,
+            enabled: bool,
+            ctx: Pin<&mut TableLockAdapter>,
+        ) -> i32;
 
         type GlobalVariableBinding;
         fn bind_global_variables(statement: &Node) -> Box<GlobalVariableBinding>;
@@ -5489,6 +5587,154 @@ impl AlterTableService for AlterTableServiceWire<'_> {
 
     fn observe_failed_index(&mut self) {
         ffi::observe_failed_alter_index(self.0.as_mut());
+    }
+}
+
+struct SessionKillBinding(Result<Option<SessionKill>, i32>);
+
+fn bind_session_kill(
+    statement: &Node,
+    compiler: Pin<&mut ffi::SessionKillCompiler>,
+) -> Box<SessionKillBinding> {
+    Box::new(SessionKillBinding(SessionKill::bind(statement, |target| {
+        service_result(ffi::compile_session_kill_target(compiler, target))
+    })))
+}
+
+struct SessionKillWire<'a>(Pin<&'a mut ffi::SessionKillAdapter>);
+
+impl SessionKillService for SessionKillWire<'_> {
+    type Error = i32;
+
+    fn evaluate_session_id(&mut self) -> Result<u32, i32> {
+        let fact = ffi::evaluate_session_kill_id(self.0.as_mut());
+        service_result(fact.code)?;
+        Ok(fact.session_id)
+    }
+
+    fn actor(&mut self) -> Result<KillActor, i32> {
+        let fact = ffi::read_session_kill_actor(self.0.as_mut());
+        service_result(fact.code)?;
+        Ok(KillActor {
+            login_user: fact.identified.then_some(fact.login_user),
+            super_privilege: fact.super_privilege,
+        })
+    }
+
+    fn pin_target(&mut self, session_id: u32) -> Result<KillTarget, i32> {
+        let fact = ffi::pin_session_kill_target(self.0.as_mut(), session_id);
+        service_result(fact.code)?;
+        Ok(KillTarget {
+            owner: fact.identified.then_some(fact.owner),
+            internal: fact.internal,
+        })
+    }
+
+    fn terminate(&mut self, mode: KillMode) -> Result<(), i32> {
+        service_result(ffi::terminate_bound_session(
+            self.0.as_mut(),
+            match mode {
+                KillMode::Query => ffi::SessionTerminationMode::Query,
+                KillMode::Connection => ffi::SessionTerminationMode::Connection,
+            },
+        ))
+    }
+}
+
+impl SessionKillBinding {
+    fn kill_bind_status(&self) -> i32 {
+        match self.0 {
+            Ok(Some(_)) => 0,
+            Ok(None) => ERR_UNEXPECTED,
+            Err(code) => code,
+        }
+    }
+
+    fn execute_session_kill(
+        &self,
+        service: Pin<&mut ffi::SessionKillAdapter>,
+    ) -> ffi::SessionKillResult {
+        let result = match &self.0 {
+            Ok(Some(command)) => command.execute(&mut SessionKillWire(service)),
+            _ => Err(KillFailure::Service(ERR_UNEXPECTED)),
+        };
+        match result {
+            Ok(()) => ffi::SessionKillResult {
+                code: 0,
+                denied: false,
+            },
+            Err(KillFailure::Service(code)) => ffi::SessionKillResult {
+                code,
+                denied: false,
+            },
+            Err(KillFailure::Denied) => ffi::SessionKillResult {
+                code: 0,
+                denied: true,
+            },
+        }
+    }
+}
+
+struct TableLockBinding(Result<Option<TableLockCommand>, i32>);
+
+fn bind_table_lock(
+    statement: &Node,
+    enabled: bool,
+    mut compiler: Pin<&mut ffi::TableLockCompiler>,
+) -> Box<TableLockBinding> {
+    Box::new(TableLockBinding(TableLockCommand::bind(
+        statement,
+        enabled,
+        |table| {
+            let fact = ffi::compile_table_lock_target(compiler.as_mut(), table);
+            service_result(fact.code)?;
+            Ok(fact.table_id)
+        },
+    )))
+}
+
+struct TableLockWire<'a>(Pin<&'a mut ffi::TableLockAdapter>);
+
+impl TableLockService for TableLockWire<'_> {
+    type Error = i32;
+
+    fn lock(&mut self, targets: &[TableLockTarget]) -> Result<(), i32> {
+        let targets: Vec<_> = targets
+            .iter()
+            .map(|target| ffi::SessionTableLockTarget {
+                table_id: target.table_id,
+                mode: match target.mode {
+                    TableLockMode::Read => ffi::SessionTableLockMode::Read,
+                    TableLockMode::Write => ffi::SessionTableLockMode::Write,
+                },
+            })
+            .collect();
+        service_result(ffi::apply_session_table_locks(self.0.as_mut(), &targets))
+    }
+
+    fn unlock(&mut self) -> Result<(), i32> {
+        service_result(ffi::release_session_table_locks(self.0.as_mut()))
+    }
+}
+
+impl TableLockBinding {
+    fn table_lock_bind_status(&self) -> i32 {
+        match self.0 {
+            Ok(Some(_)) => 0,
+            Ok(None) => ERR_UNEXPECTED,
+            Err(code) => code,
+        }
+    }
+
+    fn execute_table_lock(&self, enabled: bool, service: Pin<&mut ffi::TableLockAdapter>) -> i32 {
+        match &self.0 {
+            Ok(Some(command)) => match command.execute(enabled, &mut TableLockWire(service)) {
+                Ok(()) => 0,
+                Err(TableLockError::Service(code)) => code,
+                Err(TableLockError::Unbound) => ERR_UNEXPECTED,
+            },
+            _ => ERR_UNEXPECTED,
+        }
     }
 }
 

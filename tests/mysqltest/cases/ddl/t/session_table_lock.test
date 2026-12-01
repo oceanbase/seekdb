@@ -1,0 +1,36 @@
+LOCK TABLES session_lock_missing READ;
+UNLOCK TABLES;
+ALTER SYSTEM SET enable_lock_priority = true;
+CREATE TABLE session_lock_data (n INT PRIMARY KEY);
+CREATE USER session_lock_reader;
+GRANT SELECT ON test.session_lock_data TO session_lock_reader;
+SET SESSION ob_query_timeout = 1500000;
+LOCK TABLES session_lock_data WRITE;
+--disable_result_log
+--error 1205
+INSERT INTO session_lock_data VALUES (3);
+--enable_result_log
+UNLOCK TABLES;
+INSERT INTO session_lock_data VALUES (1), (2);
+SET SESSION ob_query_timeout = DEFAULT;
+connect (lock_reader_denied,localhost,session_lock_reader,,test,$MASTER_MYPORT);
+--disable_result_log
+--error 1044
+LOCK TABLES session_lock_data READ;
+--enable_result_log
+disconnect lock_reader_denied;
+connection default;
+GRANT LOCK TABLES ON test.* TO session_lock_reader;
+connect (lock_reader_allowed,localhost,session_lock_reader,,test,$MASTER_MYPORT);
+LOCK TABLES session_lock_data READ LOCAL;
+SELECT n FROM session_lock_data ORDER BY n;
+UNLOCK TABLE;
+disconnect lock_reader_allowed;
+connection default;
+--disable_result_log
+--error 1146
+LOCK TABLES session_lock_missing WRITE;
+--enable_result_log
+DROP USER session_lock_reader;
+DROP TABLE session_lock_data;
+ALTER SYSTEM SET enable_lock_priority = false;

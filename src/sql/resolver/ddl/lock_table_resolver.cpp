@@ -21,6 +21,35 @@
 namespace oceanbase::sql {
 using namespace common;
 
+namespace command
+{
+struct TableLockCompiler
+{
+  LockTableResolver &resolver;
+
+  CompiledTableLock compile(const peg::Node &node)
+  {
+    int ret = OB_SUCCESS;
+    uint64_t identifier = 0;
+    TableItem *table = nullptr;
+    if (OB_FAIL(resolver.resolve_table(node, table))) {
+    } else if (OB_ISNULL(table)) {
+      ret = OB_ERR_UNEXPECTED;
+    } else if (table->is_function_table() || table->is_json_table()) {
+      ret = OB_WRONG_TABLE_NAME;
+    } else {
+      identifier = table->ref_id_;
+    }
+    return {ret, identifier};
+  }
+};
+
+CompiledTableLock compile_table_lock_target(TableLockCompiler &ctx, const peg::Node &node) noexcept
+{
+  return ctx.compile(node);
+}
+} // namespace command
+
 int LockTableResolver::resolve(const peg::Node &node)
 {
   int ret = OB_SUCCESS;
@@ -29,30 +58,14 @@ int LockTableResolver::resolve(const peg::Node &node)
     ret = OB_ERR_UNEXPECTED;
   } else if (OB_ISNULL(statement = create_stmt<ObLockTableStmt>())) {
     ret = OB_ALLOCATE_MEMORY_FAILED;
-  } else if (config::enable_lock_priority()) {
-    if (node.kind() == peg::NodeKind::UnlockTables) {
-      statement->set_lock_stmt_type(ObLockTableStmt::MYSQL_UNLOCK_TABLE_STMT);
-    } else {
-      for (const auto &entry : peg::lock_tables(node)) {
-        if (OB_FAIL(ret)) { break; }
-        const auto lock = peg::table_lock(entry);
-        TableItem *table = nullptr;
-        if (OB_FAIL(ObDMLResolver::resolve_table(lock.table, table))) {
-        } else if (OB_ISNULL(table)) {
-          ret = OB_ERR_UNEXPECTED;
-        } else if (table->is_function_table() || table->is_json_table()) {
-          ret = OB_WRONG_TABLE_NAME;
-        } else {
-          ObMySQLLockNode resolved;
-          resolved.table_item_ = table;
-          resolved.lock_mode_ = lock.write ? 1 : 2;
-          OZ(statement->add_mysql_lock_node(resolved));
-        }
-      }
-      OX(statement->set_lock_stmt_type(ObLockTableStmt::MYSQL_LOCK_TABLE_STMT));
+  } else {
+    command::TableLockCompiler compiler{*this};
+    auto bound = command::bind_table_lock(node, config::enable_lock_priority(), compiler);
+    if (OB_SUCC(ret = bound->table_lock_bind_status())) {
+      statement->bind(std::move(bound));
     }
   }
   return ret;
 }
 
-}
+} // namespace oceanbase::sql

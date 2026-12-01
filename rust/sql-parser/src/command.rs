@@ -28,13 +28,46 @@ pub(crate) fn execution_arguments(node: &Node) -> &[Node] {
     &node.children
 }
 
-pub(crate) fn lock_tables(node: &Node) -> &[Node] {
-    &node.children
+pub struct TableLockInput<'a> {
+    pub table: &'a Node,
+    pub write: bool,
 }
-pub(crate) fn table_lock(node: &Node) -> crate::bridge::ffi::TableLock<'_> {
-    crate::bridge::ffi::TableLock {
-        table: &node.children[0],
-        write: node.value != 0,
+
+pub struct TableLocks<'a>(std::slice::Iter<'a, Node>);
+
+impl<'a> Iterator for TableLocks<'a> {
+    type Item = TableLockInput<'a>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let lock = self.0.next()?;
+        Some(TableLockInput { table: &lock.children[0], write: lock.value != 0 })
+    }
+}
+
+pub enum TableLockSyntax<'a> {
+    Lock(TableLocks<'a>),
+    Unlock,
+}
+
+pub struct SessionKillSyntax<'a> {
+    pub target: &'a Node,
+    pub query_only: bool,
+}
+
+impl Node {
+    pub fn table_lock_command(&self) -> Option<TableLockSyntax<'_>> {
+        match self.kind {
+            Kind::LockTables => Some(TableLockSyntax::Lock(TableLocks(self.children.iter()))),
+            Kind::UnlockTables => Some(TableLockSyntax::Unlock),
+            _ => None,
+        }
+    }
+
+    pub fn kill_session(&self) -> Option<SessionKillSyntax<'_>> {
+        (self.kind == Kind::Kill).then(|| SessionKillSyntax {
+            target: &self.children[1],
+            query_only: self.children[0].value != 0,
+        })
     }
 }
 
@@ -481,14 +514,6 @@ pub(crate) fn setting_has_collation(statement: &Node) -> bool {
 }
 
 pub(crate) fn setting_collation(statement: &Node) -> &Node {
-    &statement.children[1]
-}
-
-pub(crate) fn kill_query_only(statement: &Node) -> bool {
-    statement.children[0].value != 0
-}
-
-pub(crate) fn kill_target(statement: &Node) -> &Node {
     &statement.children[1]
 }
 

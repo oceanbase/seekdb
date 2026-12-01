@@ -22,29 +22,10 @@ namespace sql
 {
 class ObExecContext;
 class ObKillStmt;
-class ObSQLSessionInfo;
-class ObSQLSessionMgr;
-class ObKillSessionArg;
-
-class ObKillSession
+class ObKillExecutor
 {
 public:
-  ObKillSession() {}
-  virtual ~ObKillSession() {}
-protected:
-  int kill_session(const ObKillSessionArg &arg, ObSQLSessionMgr &sess_mgr);
-private:
-  DISALLOW_COPY_AND_ASSIGN(ObKillSession);
-};
-
-class ObKillExecutor : public ObKillSession
-{
-public:
-  ObKillExecutor() {}
-  virtual ~ObKillExecutor() {}
   int execute(ObExecContext &ctx, ObKillStmt &stmt);
-private:
-  DISALLOW_COPY_AND_ASSIGN(ObKillExecutor);
 };
 }
 }

@@ -165,6 +165,26 @@ struct NewUserInput;
 struct AccessCatalogOptions;
 struct AccessNameFact;
 struct TableNameInput;
+struct SessionKillCompiler;
+struct SessionKillAdapter;
+struct KillSessionId;
+struct KillSessionActor;
+struct KillSessionTarget;
+enum class SessionTerminationMode : uint8_t;
+int32_t compile_session_kill_target(SessionKillCompiler &ctx, const peg::Node &target) noexcept;
+KillSessionId evaluate_session_kill_id(SessionKillAdapter &ctx) noexcept;
+KillSessionActor read_session_kill_actor(SessionKillAdapter &ctx) noexcept;
+KillSessionTarget pin_session_kill_target(SessionKillAdapter &ctx, uint32_t id) noexcept;
+int32_t terminate_bound_session(SessionKillAdapter &ctx, SessionTerminationMode mode) noexcept;
+
+struct TableLockCompiler;
+struct TableLockAdapter;
+struct CompiledTableLock;
+struct SessionTableLockTarget;
+CompiledTableLock compile_table_lock_target(TableLockCompiler &ctx, const peg::Node &node) noexcept;
+int32_t apply_session_table_locks(TableLockAdapter &ctx, rust::Slice<const SessionTableLockTarget> targets) noexcept;
+int32_t release_session_table_locks(TableLockAdapter &ctx) noexcept;
+
 struct VariableUpdateAdapter;
 enum class VariableUpdateScope : uint8_t;
 int32_t apply_variable_update(VariableUpdateAdapter &ctx, size_t index, VariableUpdateScope scope) noexcept;

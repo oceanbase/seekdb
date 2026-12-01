@@ -31,6 +31,7 @@ pub mod recycle_objects;
 pub mod role_membership;
 pub mod routine_definition;
 pub mod routine_mutation;
+pub mod session_management;
 pub mod storage_admin;
 pub mod system_variables;
 pub mod table_comparison;

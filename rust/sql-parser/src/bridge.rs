@@ -1598,10 +1598,7 @@ pub(crate) mod ffi {
         valid_hint: bool,
     }
 
-    struct TableLock<'a> {
-        table: &'a Node,
-        write: bool,
-    }
+
 
     enum TransactionIsolation {
         Default,
@@ -2299,8 +2296,8 @@ pub(crate) mod ffi {
         fn setting_charset(assignment: &Node) -> &Node;
         fn setting_has_collation(assignment: &Node) -> bool;
         fn setting_collation(assignment: &Node) -> &Node;
-        fn kill_query_only(statement: &Node) -> bool;
-        fn kill_target(statement: &Node) -> &Node;
+
+
         fn diagnostics_stacked(statement: &Node) -> bool;
         fn diagnostics_has_condition(statement: &Node) -> bool;
         fn diagnostics_condition(statement: &Node) -> &Node;
@@ -2344,8 +2341,7 @@ pub(crate) mod ffi {
         fn error(self: &SearchTree) -> &str;
         fn parse_search_query(input: &[u8]) -> Box<SearchTree>;
         fn inspect_expression(sql: &[u8], mode: SqlMode, bounds: StackBounds) -> ExpressionInfo;
-        fn lock_tables(node: &Node) -> &[Node];
-        unsafe fn table_lock<'a>(node: &'a Node) -> TableLock<'a>;
+
         fn transaction_options(node: &Node) -> TransactionOptions;
         fn prepared_source(node: &Node) -> &Node;
         fn execution_arguments(node: &Node) -> &[Node];
@@ -2730,7 +2726,7 @@ use crate::expression::{
 use crate::command::{
     prepared_source, execution_arguments, transaction_options,
     diagnostics_condition, diagnostics_has_condition, diagnostics_item_name, diagnostics_items,
-    diagnostics_parameter, diagnostics_stacked, diagnostics_target, kill_query_only, kill_target, setting_assignments,
+    diagnostics_parameter, diagnostics_stacked, diagnostics_target, setting_assignments,
     setting_charset, setting_collation, setting_has_collation, setting_scope,
 };
 
@@ -2758,7 +2754,7 @@ use crate::routine::{routine_characteristics, routine_data_access, routine_invok
 
 use crate::command::{
     empty_query_has_comment,
-    lock_tables, table_lock, transaction_setting,
+    transaction_setting,
 };
 use crate::inspect::embedded_sql_references;
 

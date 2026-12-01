@@ -244,7 +244,6 @@ SQL_UNITY_GROUPS = [
             "src/sql/engine/cmd/ob_get_diagnostics_executor.cpp",
             "src/sql/engine/cmd/ob_index_executor.cpp",
             "src/sql/engine/cmd/ob_kill_executor.cpp",
-            "src/sql/engine/cmd/ob_kill_session_arg.cpp",
             "src/sql/engine/cmd/ob_load_data_file_reader.cpp",
             "src/sql/engine/cmd/ob_load_data_executor.cpp",
             "src/sql/engine/cmd/ob_load_data_impl.cpp",
@@ -1306,7 +1305,6 @@ SQL_UNITY_GROUPS = [
         language = "c++",
         srcs = [
             "src/sql/resolver/ddl/lock_table_resolver.cpp",
-            "src/sql/resolver/ddl/ob_lock_table_stmt.cpp",
             "src/sql/resolver/ddl/database_command_resolver.cpp",
             "src/sql/resolver/ddl/routine_mutation_command.cpp",
             "src/sql/resolver/ddl/table_copy_command.cpp",
