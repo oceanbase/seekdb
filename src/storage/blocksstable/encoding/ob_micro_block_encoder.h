@@ -41,10 +41,10 @@ public:
 
   int init(const ObMicroBlockEncodingCtx &ctx);
   virtual int append_row(const ObDatumRow &row) override;
-  virtual int build_block(char *&buf, int64_t &size) override;
+  virtual int build_block(ObMicroBlockDesc &micro_block_desc) override;
   virtual void reset() override;
   virtual void reuse() override;
-  virtual int64_t get_row_count() const override;
+  virtual int64_t get_row_count() const override { return accepted_rows_; }
   virtual int64_t get_block_size() const override;
   virtual int64_t get_column_count() const override { return ctx_.column_cnt_;}
   virtual int64_t get_original_size() const override;
@@ -60,6 +60,7 @@ private:
   ObMicroBlockEncodingCtx ctx_;
   std::unique_ptr<RustBlockBuffer> rust_block_;
   common::ObArray<int64_t> column_checksums_;
+  int64_t accepted_rows_ = 0;
   uint64_t expand_pct_;
   bool is_inited_;
 

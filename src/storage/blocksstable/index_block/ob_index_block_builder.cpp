@@ -1733,6 +1733,7 @@ int ObBaseIndexBlockBuilder::close(ObIAllocator &allocator, ObIndexTreeInfo &tre
                 root_row_desc.block_size_, ObMetaDiskAddr::DiskType::BLOCK))) {
         }
       }
+    } else if (OB_FAIL(micro_block_desc.seal_original())) {
     } else {
       char *&root_buf = desc.buf_;
       const int64_t buf_size =
@@ -1742,7 +1743,7 @@ int ObBaseIndexBlockBuilder::close(ObIAllocator &allocator, ObIndexTreeInfo &tre
                         static_cast<char *>(allocator.alloc(buf_size)))) {
         ret = OB_ALLOCATE_MEMORY_FAILED;
         STORAGE_LOG(WARN, "fail to alloc root buf", K(ret), K(buf_size));
-      } else if (OB_FAIL(micro_block_desc.header_->serialize(root_buf, buf_size,
+      } else if (OB_FAIL(micro_block_desc.header_->copy_prefix(root_buf, buf_size,
                                                              pos))) {
       } else {
         MEMCPY(root_buf + pos, micro_block_desc.buf_, buf_size - pos);
@@ -2892,6 +2893,7 @@ int ObMetaIndexBlockBuilder::close(
     // Meta block's size is smaller than ROOT_BLOCK_SIZE_LIMIT, all meta data
     // will be stored in root.
     if (OB_FAIL(ObBaseIndexBlockBuilder::close(allocator, tree_info))) {
+    } else if (OB_FAIL(micro_block_desc.seal_original())) {
     } else if (OB_FAIL(build_single_node_tree(allocator, micro_block_desc,
                                               block_desc))) {
     }
@@ -2997,7 +2999,7 @@ int ObMetaIndexBlockBuilder::build_single_node_tree(
   if (OB_ISNULL(root_buf = static_cast<char *>(allocator.alloc(buf_size)))) {
     ret = OB_ALLOCATE_MEMORY_FAILED;
     STORAGE_LOG(WARN, "fail to alloc root buf", K(ret), K(buf_size));
-  } else if (OB_FAIL(micro_block_desc.header_->serialize(root_buf, buf_size,
+  } else if (OB_FAIL(micro_block_desc.header_->copy_prefix(root_buf, buf_size,
                                                          pos))) {
   } else {
     MEMCPY(root_buf + pos, micro_block_desc.buf_, buf_size - pos);

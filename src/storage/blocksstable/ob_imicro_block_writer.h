@@ -17,6 +17,7 @@
 #ifndef OCEANBASE_BLOCKSSTABLE_OB_IMICRO_BLOCK_WRITER_H_
 #define OCEANBASE_BLOCKSSTABLE_OB_IMICRO_BLOCK_WRITER_H_
 
+#include <memory>
 #include "share/ob_define.h"
 #include "lib/string/ob_string.h"
 #include "share/config/ob_server_config.h"
@@ -35,6 +36,7 @@ namespace oceanbase
 namespace blocksstable
 {
 class ObSkipIndexAggResult;
+namespace micro_block { struct PendingRecord; }
 struct ObMicroBlockDesc
 {
   ObDatumRowkey last_rowkey_;
@@ -64,10 +66,11 @@ struct ObMicroBlockDesc
   void reset();
   bool is_complete_micro_block_memory() const;
   int64_t get_block_size() const { return buf_size_ + header_->header_size_; }
-  const char *get_block_buf() const { return serialized_header_; }
-  void set_header(const ObMicroBlockHeader &header, const char *serialized_header = nullptr);
-  int init_header(const char *block, const int64_t size);
-  int init_writable_header(char *block, const int64_t size);
+  const char *get_block_buf() const { return header_storage_.get_prefix(); }
+  void set_header(const ObMicroBlockHeader &header, const char *serialized_header);
+  void set_pending_record(micro_block::PendingRecord &record, const char *payload,
+                          const micro_block::RecordMetadata &metadata);
+  int seal_original();
   int seal(const char *payload, const int64_t size, common::ObIAllocator &allocator);
 
   int deep_copy(
@@ -98,8 +101,8 @@ struct ObMicroBlockDesc
 
 private:
   ObMicroBlockHeader header_storage_;
-  const char *serialized_header_;
-  char *writable_header_;
+  micro_block::PendingRecord *pending_;
+  int seal_pending(const char *payload, int64_t size);
 
   DISALLOW_COPY_AND_ASSIGN(ObMicroBlockDesc);
 };
@@ -143,7 +146,7 @@ public:
     STORAGE_LOG(ERROR, "Unspport append_batch", K(ret));
     return ret;
   }
-  virtual int build_block(char *&buf, int64_t &size) = 0;
+  virtual int build_block(ObMicroBlockDesc &micro_block_desc) = 0;
   virtual int64_t get_row_count() const = 0;
   virtual int64_t get_block_size() const = 0; // estimate block size after encoding
   virtual int64_t get_original_size() const = 0; // estimate block size before ecnoding
@@ -152,6 +155,7 @@ public:
   {
     ObIMicroBlockWriter::reuse();
     checksum_helper_.reset();
+    pending_record_.reset();
   }
   virtual void dump_diagnose_info() { STORAGE_LOG(INFO, "IMicroBlockWriter", K(checksum_helper_)); }
   virtual void reuse()
@@ -250,6 +254,11 @@ protected:
   bool need_check_lob_;
   bool is_last_row_last_flag_;
   ObMicroBlockChecksumHelper checksum_helper_;
+  struct PendingRecordDeleter
+  {
+    void operator()(micro_block::PendingRecord *record) const;
+  };
+  std::unique_ptr<micro_block::PendingRecord, PendingRecordDeleter> pending_record_;
 };
 
 } // end namespace blocksstable

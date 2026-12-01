@@ -12,25 +12,21 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use crate::flat::{
+    CLUSTER_COLUMNS, ROWKEY_INDEPENDENT_MAX, ROW_HEADER_SIZE, VAL_ENCODING_NORMAL, VAL_NOP,
+    VAL_NORMAL, VAL_NULL, VAL_OUTROW,
+};
 use crate::format::{
-    record_header_size, write_record_header, Header, ALL_LOB_IN_ROW, CONTAINS_HASH_INDEX,
+    record_header_size, prepare_record_header, PendingRecord, Header, ALL_LOB_IN_ROW, CONTAINS_HASH_INDEX,
     CONTAIN_UNCOMMITTED_ROWS, FIXED_HEADER_SIZE, FLAT_ROW_STORE, HASH_INDEX_OFFSET_SHIFT, HAS_COLUMN_CHECKSUM,
     HAS_MIN_MERGED_TRANS_VERSION, HAS_STRING_OUT_ROW, IS_LAST_ROW_LAST_FLAG, SINGLE_VERSION_ROWS,
 };
 use crate::hash_index;
 use crate::{AppendOutcome, Error, FlatRowInfo, Result};
 
-const ROW_HEADER_SIZE: usize = 16;
-const CLUSTER_COLUMNS: usize = 32;
-const ROWKEY_INDEPENDENT_MAX: usize = 48;
 const MAX_CLUSTER_COLUMN_COUNT: usize = 256;
 const MAX_SPARSE_COLUMNS: usize = 3;
 const SPARSE_NOP_THRESHOLD: usize = CLUSTER_COLUMNS - MAX_SPARSE_COLUMNS;
-const VAL_NORMAL: u8 = 0;
-const VAL_OUTROW: u8 = 1;
-const VAL_NOP: u8 = 2;
-const VAL_NULL: u8 = 3;
-const VAL_ENCODING_NORMAL: u8 = 4;
 
 #[cfg(test)]
 thread_local! {
@@ -67,12 +63,19 @@ pub struct FlatFinishOptions {
     pub max_merged_trans_version: i64,
 }
 
+pub struct FlatAppendOptions {
+    pub block_size_upper_bound: usize,
+    pub skip_hash_index: bool,
+    pub ends_rowkey: bool,
+}
+
 pub struct FlatWriter {
     config: FlatWriterConfig,
     header_size: usize,
     block: Vec<u8>,
     row_offsets: Vec<u32>,
     hash_index: Option<hash_index::Builder>,
+    previous_row_ended_key: bool,
     finished_hash_index_size: usize,
     frozen: bool,
 }
@@ -92,6 +95,7 @@ impl Default for FlatWriter {
             block: vec![0; FIXED_HEADER_SIZE],
             row_offsets: vec![0],
             hash_index: None,
+            previous_row_ended_key: false,
             finished_hash_index_size: 0,
             frozen: false,
         }
@@ -120,6 +124,7 @@ impl FlatWriter {
             block,
             row_offsets: vec![0],
             hash_index: config.build_hash_index.then(hash_index::Builder::new),
+            previous_row_ended_key: false,
             finished_hash_index_size: 0,
             frozen: false,
         })
@@ -167,43 +172,12 @@ impl FlatWriter {
         }
     }
 
-    pub(crate) fn hash_index_empty(&self) -> Option<bool> {
-        self.hash_index.as_ref().map(hash_index::Builder::is_empty)
-    }
-
-    pub(crate) fn disable_hash_index(&mut self) {
-        self.hash_index = None;
-    }
-
-    pub fn add_hash_entry(&mut self, row: usize, hash: u64) -> Result<()> {
-        if self.frozen {
-            return Err(Error::Frozen);
-        }
-        if row.checked_add(1) != Some(self.row_count()) {
-            return Err(Error::InvalidArgument);
-        }
-        if let Some(index) = &mut self.hash_index {
-            match index.append(hash, row) {
-                Ok(()) => {}
-                Err(Error::Unsupported) => self.disable_hash_index(),
-                Err(error) => return Err(error),
-            }
-        }
-        Ok(())
-    }
-
-    pub fn set_block_size_upper_bound(&mut self, block_size_upper_bound: usize) -> Result<()> {
-        if 0 == block_size_upper_bound {
-            return Err(Error::InvalidArgument);
-        }
-        self.config.block_size_upper_bound = block_size_upper_bound;
-        Ok(())
-    }
-
     pub fn append_row(
         &mut self,
         cells: &[FlatDatum<'_>],
         info: FlatRowInfo,
+        options: FlatAppendOptions,
+        hash: impl FnOnce() -> Result<u64>,
     ) -> Result<AppendOutcome> {
         if self.frozen {
             return Err(Error::Frozen);
@@ -211,12 +185,13 @@ impl FlatWriter {
         if cells.len() != self.config.column_count
             || info.column_count != self.config.column_count
             || info.rowkey_column_count != self.config.rowkey_column_count
+            || options.block_size_upper_bound == 0
             || self.row_count() >= u32::MAX as usize
         {
             return Err(Error::InvalidArgument);
         }
         let row_start = self.block.len();
-        let result = self.append_encoded_row(cells, info);
+        let result = self.append_encoded_row(cells, info, options, hash);
         if !matches!(&result, Ok(outcome) if !outcome.is_full) {
             self.block.truncate(row_start);
         }
@@ -227,6 +202,8 @@ impl FlatWriter {
         &mut self,
         cells: &[FlatDatum<'_>],
         info: FlatRowInfo,
+        options: FlatAppendOptions,
+        hash: impl FnOnce() -> Result<u64>,
     ) -> Result<AppendOutcome> {
         encode_row_into(cells, info, &mut self.block)?;
         let accepted_rows = self.row_count();
@@ -238,7 +215,7 @@ impl FlatWriter {
             self.hash_index_size(true),
         )?;
         if (accepted_rows > 0 && new_size > self.config.micro_block_size_limit)
-            || new_size > self.config.block_size_upper_bound
+            || new_size > options.block_size_upper_bound
         {
             return Ok(AppendOutcome {
                 accepted_rows,
@@ -253,6 +230,16 @@ impl FlatWriter {
         self.row_offsets
             .try_reserve(1)
             .map_err(|_| Error::SizeOverflow)?;
+        if let Some(index) = &mut self.hash_index {
+            if !options.skip_hash_index && (self.previous_row_ended_key || index.is_empty()) {
+                match index.append(hash()?, accepted_rows) {
+                    Ok(()) => {}
+                    Err(Error::Unsupported) => self.hash_index = None,
+                    Err(error) => return Err(error),
+                }
+            }
+        }
+        self.previous_row_ended_key = options.ends_rowkey;
         self.row_offsets.push(new_offset);
         Ok(AppendOutcome {
             accepted_rows: accepted_rows + 1,
@@ -265,6 +252,15 @@ impl FlatWriter {
         options: FlatFinishOptions,
         column_checksums: &[u64],
     ) -> Result<Vec<u8>> {
+        self.prepare_record(options, column_checksums)?
+            .seal_original().map(|(bytes, _)| bytes)
+    }
+
+    pub(crate) fn prepare_record(
+        &mut self,
+        options: FlatFinishOptions,
+        column_checksums: &[u64],
+    ) -> Result<PendingRecord> {
         if self.frozen {
             return Err(Error::Frozen);
         }
@@ -346,23 +342,22 @@ impl FlatWriter {
             self.block.extend_from_slice(&offset.to_le_bytes());
         }
         self.block.extend_from_slice(hash_index);
-        let (prefix, payload) = self.block.split_at_mut(header_size);
-        let result = header.with_stored_payload(payload).and_then(|header| {
-            write_record_header(
-                prefix,
-                &header,
-                options.min_merged_trans_version,
-                column_checksums.iter().copied().map(Ok),
-            )
-        });
-        if let Err(error) = result {
+        if let Err(error) = prepare_record_header(
+            &mut self.block,
+            &header,
+            column_checksums.iter().copied().map(Ok),
+        ) {
             self.block.truncate(row_index_offset);
             return Err(error);
         }
 
         self.finished_hash_index_size = hash_index.len();
         self.frozen = true;
-        Ok(core::mem::take(&mut self.block))
+        Ok(PendingRecord {
+            bytes: core::mem::take(&mut self.block),
+            header,
+            min_merged_trans_version: options.min_merged_trans_version,
+        })
     }
 }
 
@@ -600,6 +595,14 @@ mod tests {
     use crate::format::{header_checksum, parse_flat_header, write_u16, write_u32, write_u64};
     use crate::{Error, FlatBlock, FlatRowInfo};
 
+    fn append(writer: &mut FlatWriter, cells: &[FlatDatum<'_>], info: FlatRowInfo) -> Result<AppendOutcome> {
+        writer.append_row(cells, info, FlatAppendOptions {
+            block_size_upper_bound: writer.config.block_size_upper_bound,
+            skip_hash_index: true,
+            ends_rowkey: false,
+        }, || unreachable!())
+    }
+
     fn info(column_count: usize, rowkey_column_count: usize) -> FlatRowInfo {
         FlatRowInfo {
             row_flag: 3,
@@ -695,8 +698,7 @@ mod tests {
             build_hash_index: false,
         };
         let mut writer = FlatWriter::new(config).unwrap();
-        let outcome = writer
-            .append_row(cells, info(cells.len(), rowkey_column_count))
+        let outcome = append(&mut writer, cells, info(cells.len(), rowkey_column_count))
             .unwrap();
         assert_eq!(1, outcome.accepted_rows);
         writer
@@ -752,10 +754,6 @@ mod tests {
             FlatBlock::new(&bad_payload),
             Err(Error::ChecksumMismatch)
         ));
-        assert!(matches!(
-            crate::format::read_expanded_record_header(&bad_payload),
-            Err(Error::ChecksumMismatch)
-        ));
 
         let header = parse_flat_header(&bytes).unwrap();
         let mut bad_offset = bytes.clone();
@@ -766,7 +764,7 @@ mod tests {
             Err(Error::InvalidData)
         ));
         assert!(matches!(
-            FlatBlock::open_checked(&bad_offset).unwrap().cell(0, 0),
+            FlatBlock::open(&bad_offset).unwrap().cell(0, 0),
             Err(Error::InvalidData)
         ));
 
@@ -796,8 +794,8 @@ mod tests {
             build_hash_index: false,
         };
         let mut writer = FlatWriter::new(config).unwrap();
-        assert!(!writer.append_row(&cells, info(1, 1)).unwrap().is_full);
-        let full = writer.append_row(&cells, info(1, 1)).unwrap();
+        assert!(!append(&mut writer, &cells, info(1, 1)).unwrap().is_full);
+        let full = append(&mut writer, &cells, info(1, 1)).unwrap();
         assert!(full.is_full);
         assert_eq!(1, full.accepted_rows);
         assert_eq!(1, writer.row_count());
@@ -832,17 +830,15 @@ mod tests {
             build_hash_index: false,
         };
         let mut writer = FlatWriter::new(config).unwrap();
-        writer
-            .append_row(&[FlatDatum::Bytes(b"first")], info(1, 1))
+        append(&mut writer, &[FlatDatum::Bytes(b"first")], info(1, 1))
             .unwrap();
         FAIL_NEXT_ROW_RESERVE.with(|fail| fail.set(true));
         assert_eq!(
-            writer.append_row(&[FlatDatum::Bytes(b"second")], info(1, 1)),
+            append(&mut writer, &[FlatDatum::Bytes(b"second")], info(1, 1)),
             Err(Error::SizeOverflow)
         );
         assert_eq!(writer.row_count(), 1);
-        let outcome = writer
-            .append_row(&[FlatDatum::Bytes(b"second")], info(1, 1))
+        let outcome = append(&mut writer, &[FlatDatum::Bytes(b"second")], info(1, 1))
             .unwrap();
         assert_eq!(outcome.accepted_rows, 2);
         assert!(!outcome.is_full);
@@ -880,9 +876,17 @@ mod tests {
         };
         let mut writer = FlatWriter::new(config).unwrap();
         for row in 0..17 {
-            writer.append_row(&cells, info(1, 1)).unwrap();
             let hash = if row == 2 { 24 } else { row as u64 };
-            writer.add_hash_entry(row, hash).unwrap();
+            writer.append_row(
+                &cells,
+                info(1, 1),
+                FlatAppendOptions {
+                    block_size_upper_bound: config.block_size_upper_bound,
+                    skip_hash_index: false,
+                    ends_rowkey: true,
+                },
+                || Ok(hash),
+            ).unwrap();
         }
         let estimated_size = writer.block_size().unwrap();
         let block = writer
@@ -938,11 +942,9 @@ mod tests {
         };
         let mut writer = FlatWriter::new(config).unwrap();
         assert_eq!(0, writer.original_size().unwrap());
-        writer
-            .append_row(&[FlatDatum::Bytes(b"first")], info(1, 1))
+        append(&mut writer, &[FlatDatum::Bytes(b"first")], info(1, 1))
             .unwrap();
-        writer
-            .append_row(&[FlatDatum::Bytes(b"second")], info(1, 1))
+        append(&mut writer, &[FlatDatum::Bytes(b"second")], info(1, 1))
             .unwrap();
         assert_eq!(writer.row_data_size() + 12, writer.original_size().unwrap());
         assert_eq!(
@@ -962,20 +964,15 @@ mod tests {
             build_hash_index: false,
         };
         let mut writer = FlatWriter::new(config).unwrap();
-        writer
-            .append_row(&[FlatDatum::Bytes(b"first")], info(1, 1))
+        append(&mut writer, &[FlatDatum::Bytes(b"first")], info(1, 1))
             .unwrap();
-        writer
-            .set_block_size_upper_bound(writer.block_size().unwrap())
-            .unwrap();
-        let full = writer
-            .append_row(&[FlatDatum::Bytes(b"second")], info(1, 1))
+        writer.config.block_size_upper_bound = writer.block_size().unwrap();
+        let full = append(&mut writer, &[FlatDatum::Bytes(b"second")], info(1, 1))
             .unwrap();
         assert!(full.is_full);
         assert_eq!(1, full.accepted_rows);
-        writer.set_block_size_upper_bound(1024).unwrap();
-        let retry = writer
-            .append_row(&[FlatDatum::Bytes(b"second")], info(1, 1))
+        writer.config.block_size_upper_bound = 1024;
+        let retry = append(&mut writer, &[FlatDatum::Bytes(b"second")], info(1, 1))
             .unwrap();
         assert!(!retry.is_full);
         assert_eq!(2, retry.accepted_rows);

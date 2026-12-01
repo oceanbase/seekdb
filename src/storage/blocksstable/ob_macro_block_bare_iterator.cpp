@@ -215,16 +215,21 @@ int ObMicroBlockBareIterator::read_stored_record(const int64_t offset, ObMicroBl
 }
 
 int ObMicroBlockBareIterator::expand_record(ObMacroBlockReader &reader, const ObMicroBlockHeader &header,
-    const char *buf, const int64_t size, const bool need_copy, ObMicroBlockData &block)
+    const bool need_copy, ObMicroBlockData &block)
 {
-  const ObMicroBlockDesMeta meta(macro_block_header_.get_compressor_type(),
-      static_cast<ObRowStoreType>(header.row_store_type_));
   bool is_compressed = false;
-  return reader.do_decompress_data(header, meta, buf, size,
+  return reader.expand_record(header, macro_block_header_.get_compressor_type(),
       block.get_buf(), block.get_buf_size(), is_compressed, need_copy, nullptr);
 }
 
 int ObMicroBlockBareIterator::get_next_micro_block_data_and_offset(ObMicroBlockData &micro_block, int64_t &offset)
+{
+  ObMicroBlockHeader header;
+  return next_record(micro_block, offset, header);
+}
+
+int ObMicroBlockBareIterator::next_record(
+    ObMicroBlockData &micro_block, int64_t &offset, ObMicroBlockHeader &header)
 {
   int ret = OB_SUCCESS;
   if (IS_NOT_INIT) {
@@ -233,7 +238,6 @@ int ObMicroBlockBareIterator::get_next_micro_block_data_and_offset(ObMicroBlockD
     ret = OB_ITER_END;
   } else {
     offset = read_pos_;
-    ObMicroBlockHeader header;
     if (OB_FAIL(read_stored_record(read_pos_, header))) {
     } else {
       const char *micro_buf = macro_block_buf_ + read_pos_;
@@ -241,7 +245,7 @@ int ObMicroBlockBareIterator::get_next_micro_block_data_and_offset(ObMicroBlockD
       if (!need_deserialize_) {
         micro_block.get_buf() = micro_buf;
         micro_block.get_buf_size() = micro_buf_size;
-      } else if (OB_FAIL(expand_record(macro_reader_, header, micro_buf, micro_buf_size, false, micro_block))) {
+      } else if (OB_FAIL(expand_record(macro_reader_, header, false, micro_block))) {
       }
     }
 
@@ -271,6 +275,7 @@ int ObMicroBlockBareIterator::get_next_micro_block_desc(
   ObIndexBlockRowParser row_parser;
   ObMicroBlockHeader logical_header;
   const ObMicroBlockHeader *header = &logical_header;
+  int64_t offset = 0;
 
   if (IS_NOT_INIT) {
     ret = OB_NOT_INIT;
@@ -282,19 +287,18 @@ int ObMicroBlockBareIterator::get_next_micro_block_desc(
   } else if (OB_FAIL(row_parser.get_header(micro_index_data.row_header_))) {
   } else if (OB_FAIL(row_parser.parse_minor_meta_and_agg_row(
       micro_index_data.minor_meta_info_, micro_index_data.agg_row_buf_, micro_index_data.agg_buf_size_))) {
-  } else if (OB_FAIL(get_next_micro_block_data(micro_block))) {
+  } else if (OB_FAIL(next_record(micro_block, offset, logical_header))) {
   } else if (OB_UNLIKELY(!micro_block.is_valid())) {
     ret = OB_ERR_UNEXPECTED;
   } else if (OB_FAIL(rowkey.assign(index_row.storage_datums_, index_rowkey_cnt_))) {
   } else if (OB_FAIL(rowkey.deep_copy(micro_block_desc.last_rowkey_, rowkey_allocator))) {
-  } else if (OB_FAIL(micro_block.get_micro_header(logical_header))) {
   } else {
     micro_block_desc.set_header(*header, micro_block.get_buf());
     micro_block_desc.data_size_ = header->data_length_;
     micro_block_desc.column_count_ = header->column_count_;
     micro_block_desc.row_count_ = header->row_count_;
     micro_block_desc.buf_ = micro_block.get_buf() + header->header_size_;
-    micro_block_desc.buf_size_ = micro_block.get_buf_size() - header->header_size_;
+    micro_block_desc.buf_size_ = need_deserialize_ ? header->data_length_ : header->data_zlength_;
     micro_block_desc.max_merged_trans_version_ = header->max_merged_trans_version_; // do not get from index
     micro_block_desc.is_last_row_last_flag_ = header->is_last_row_last_flag_;
     micro_block_desc.original_size_ = header->original_length_;
@@ -334,12 +338,12 @@ int ObMicroBlockBareIterator::get_next_micro_block_desc(
     if (OB_FAIL(read_stored_record(read_pos_, logical_header))) {
     } else if (FALSE_IT(micro_buf = macro_block_buf_ + read_pos_)) {
     } else if (FALSE_IT(micro_buf_size = header->get_stored_size())) {
-    } else if (OB_FAIL(expand_record(macro_reader_, *header, micro_buf, micro_buf_size, false, micro_block))) {
+    } else if (OB_FAIL(expand_record(macro_reader_, *header, false, micro_block))) {
     } else if (OB_FAIL(last_row.init(allocator, column_cnt_ + 1))) {
     } else if (OB_UNLIKELY(!micro_block.is_valid())) {
       ret = OB_ERR_UNEXPECTED;
       STORAGE_LOG(WARN, "invalid micro block data", K(ret), K(micro_block));
-    } else if (OB_FAIL(set_reader(static_cast<ObRowStoreType>(micro_block.get_store_type())))) {
+    } else if (OB_FAIL(set_reader(static_cast<ObRowStoreType>(header->row_store_type_)))) {
     } else if (OB_FAIL(reader_->init(micro_block, nullptr))) {
     } else if (OB_FAIL(reader_->get_row(header->row_count_ - 1, last_row))) {
     } else if (OB_FAIL(rowkey.assign(last_row.storage_datums_, index_rowkey_cnt_))) {
@@ -362,7 +366,7 @@ int ObMicroBlockBareIterator::get_next_micro_block_desc(
       if (need_check_sum) {
         // use decompress
         micro_block_desc.buf_ = micro_block.get_buf() + header->header_size_;
-        micro_block_desc.buf_size_ = micro_block.get_buf_size() - header->header_size_;
+        micro_block_desc.buf_size_ = header->data_length_;
         micro_block_desc.data_size_ = micro_block_desc.buf_size_;
       } else {
         micro_block_desc.block_offset_ = read_pos_;
@@ -383,27 +387,6 @@ int ObMicroBlockBareIterator::get_next_micro_block_desc(
       //micro_block_desc.aggregated_row_ = nullptr;
       ++iter_idx_;
       read_pos_ += micro_buf_size;
-    }
-  }
-  return ret;
-}
-
-int ObMicroBlockBareIterator::generate_uncompressed_micro_block(
-    const ObDatumRowkey &rowkey,
-    const ObMicroBlockHeader *header,
-    const ObMicroBlockData &micro_block,
-    ObIAllocator &allocator,
-    ObMicroBlockDesc &micro_block_desc)
-{
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(generate_basic_micro_block_desc(rowkey, header, allocator, micro_block_desc))) {
-  } else {
-    micro_block_desc.set_header(*header, micro_block.get_buf());
-    micro_block_desc.buf_ = micro_block.get_buf() + header->header_size_;
-    micro_block_desc.buf_size_ = micro_block.get_buf_size() - header->header_size_;
-    micro_block_desc.data_size_ = micro_block_desc.buf_size_;
-    if (OB_UNLIKELY(!micro_block_desc.header_->is_valid())) {
-      ret = OB_INVALID_DATA;
     }
   }
   return ret;
@@ -453,7 +436,7 @@ int ObMicroBlockBareIterator::generate_basic_micro_block_desc(
 }
 
 int ObMicroBlockBareIterator::get_next_micro_block_desc(
-    ObMicroBlockDesc &uncompressed_micro_block_desc,
+    ObMicroBlockData &expanded_block,
     ObMicroBlockDesc &micro_block_desc,
     ObIAllocator &allocator)
 {
@@ -463,7 +446,7 @@ int ObMicroBlockBareIterator::get_next_micro_block_desc(
   } else if (iter_idx_ > end_idx_) {
     ret = OB_ITER_END;
   } else {
-    uncompressed_micro_block_desc.reset();
+    expanded_block.reset();
     micro_block_desc.reset();
     ObMicroBlockHeader logical_header;
     const ObMicroBlockHeader *header = &logical_header;
@@ -471,20 +454,16 @@ int ObMicroBlockBareIterator::get_next_micro_block_desc(
     int64_t micro_buf_size = 0;
     ObDatumRow last_row;
     ObDatumRowkey rowkey;
-    ObMicroBlockData micro_block;
     if (OB_FAIL(read_stored_record(read_pos_, logical_header))) {
     } else if (FALSE_IT(micro_buf = macro_block_buf_ + read_pos_)) {
     } else if (FALSE_IT(micro_buf_size = header->get_stored_size())) {
-    } else if (OB_FAIL(expand_record(macro_reader_, *header, micro_buf, micro_buf_size, true, micro_block))) {
+    } else if (OB_FAIL(expand_record(macro_reader_, *header, true, expanded_block))) {
+    } else if (OB_FAIL(expanded_block.admit_expanded_layout(logical_header))) {
     } else if (OB_FAIL(last_row.init(allocator, column_cnt_ + 1))) {
-    } else if (OB_UNLIKELY(!micro_block.is_valid())) {
-      ret = OB_ERR_UNEXPECTED;
-      STORAGE_LOG(WARN, "invalid micro block data", K(ret), K(micro_block));
-    } else if (OB_FAIL(set_reader(static_cast<ObRowStoreType>(micro_block.get_store_type())))) {
-    } else if (OB_FAIL(reader_->init(micro_block, nullptr))) {
+    } else if (OB_FAIL(set_reader(static_cast<ObRowStoreType>(header->row_store_type_)))) {
+    } else if (OB_FAIL(reader_->init(expanded_block, nullptr))) {
     } else if (OB_FAIL(reader_->get_row(header->row_count_ - 1, last_row))) {
     } else if (OB_FAIL(rowkey.assign(last_row.storage_datums_, index_rowkey_cnt_))) {
-    } else if (OB_FAIL(generate_uncompressed_micro_block(rowkey, header, micro_block, allocator, uncompressed_micro_block_desc))) {
     } else if (OB_FAIL(generate_micro_block(rowkey, header, read_pos_, micro_buf, allocator, micro_block_desc))) {
     }
 
@@ -536,7 +515,7 @@ int ObMicroBlockBareIterator::get_index_block(ObMicroBlockData &micro_block,
       if (!need_deserialize_ && !force_deserialize) {
         micro_block.get_buf() = micro_buf;
         micro_block.get_buf_size() = micro_buf_size;
-      } else if (OB_FAIL(expand_record(index_reader_, header, micro_buf, micro_buf_size, false, micro_block))) {
+      } else if (OB_FAIL(expand_record(index_reader_, header, false, micro_block))) {
       }
     }
   }

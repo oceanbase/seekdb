@@ -19,7 +19,8 @@
 
 #include <memory>
 
-#include "ob_imicro_block_decoder.h"
+#include "storage/blocksstable/ob_imicro_block_reader.h"
+#include "query/engine/basic/ob_pushdown_filter.h"
 #include "storage/blocksstable/ob_row_reader.h"
 #include "storage/ob_i_store.h"
 #include "ob_new_column_decoder.h"
@@ -27,11 +28,19 @@
 
 namespace oceanbase
 {
+namespace storage
+{
+class ObTruncateFilterEvaluator;
+}
 namespace blocksstable
 {
 namespace micro_block
 {
 struct PaxReader;
+struct PaxReaderDeleter
+{
+  void operator()(PaxReader *reader) const;
+};
 }
 
 struct ColumnReadInfo
@@ -40,34 +49,11 @@ struct ColumnReadInfo
   const ObColumnParam *col_param_ = nullptr;
 };
 
-class ObIEncodeBlockReader
-{
-public:
-  ObIEncodeBlockReader();
-  virtual ~ObIEncodeBlockReader();
-  void reset();
-  void reuse();
-protected:
-  int prepare(const int64_t column_cnt);
-  int do_init(const ObMicroBlockData &block_data, const int64_t request_cnt);
-protected:
-  static const int64_t DEFAULT_DECODER_CNT = 16;
-
-  int64_t request_cnt_; // request column count
-  ObMicroBlockHeader header_;
-  const char *block_data_;
-  int64_t block_size_;
-  common::ObArenaAllocator decoder_allocator_;
-  int64_t *store_id_array_;
-  int64_t default_store_ids_[DEFAULT_DECODER_CNT];
-};
-
-class ObEncodeBlockGetReader : public ObIMicroBlockGetReader, public ObIEncodeBlockReader
+class ObEncodeBlockGetReader : public ObIMicroBlockGetReader
 {
 public:
   void reuse();
-  ObEncodeBlockGetReader() = default;
-  virtual ~ObEncodeBlockGetReader() = default;
+  ObEncodeBlockGetReader();
   virtual int get_row(
       const ObMicroBlockData &block_data,
       const ObDatumRowkey &rowkey,
@@ -89,35 +75,36 @@ public:
       const ObDatumRowkey &rowkey,
       const ObITableReadInfo &read_info,
       int64_t &row_id) final;
-protected:
+private:
   int get_all_columns(
       const int64_t row_id,
       ObDatumRow &row);
-private:
-  int get_columns_rust(
-      const int64_t row_id,
-      const int64_t column_count,
-      ObStorageDatum *datums);
   int init_by_read_info(
       const ObMicroBlockData &block_data,
       const storage::ObITableReadInfo &read_info);
-  int init_by_columns_desc(
-      const ObMicroBlockData &block_data,
-      const int64_t schema_rowkey_cnt,
-      const ObColDescIArray &cols_desc,
-      const int64_t request_cnt);
+  int prepare(const int64_t column_cnt);
+  int do_init(const ObMicroBlockData &block_data, const int64_t request_cnt);
   int locate_row(
       const ObDatumRowkey &rowkey,
       const ObITableReadInfo &read_info,
       int64_t &row_id,
       bool &found);
+
+  static const int64_t DEFAULT_DECODER_CNT = 16;
+
+  int64_t request_cnt_; // request column count
+  int64_t column_count_;
+  const char *block_data_;
+  int64_t block_size_;
+  std::unique_ptr<micro_block::PaxReader, micro_block::PaxReaderDeleter> pax_reader_;
+  common::ObArenaAllocator decoder_allocator_;
+  int32_t *store_id_array_;
+  int32_t default_store_ids_[DEFAULT_DECODER_CNT];
 };
 
-class ObMicroBlockDecoder : public ObIMicroBlockDecoder
+class ObMicroBlockDecoder : public ObIMicroBlockReader
 {
 public:
-  static const int64_t ROW_CACHE_BUF_SIZE = 64 * 1024;
-  static const int64_t CPU_CACHE_LINE_SIZE = 64;
   ObMicroBlockDecoder();
   virtual ~ObMicroBlockDecoder();
 
@@ -150,22 +137,21 @@ public:
       int64_t &row_idx,
       bool &equal) override;
   // Filter interface for filter pushdown
-  virtual int filter_truncate_evaluator(
+  int filter_truncate_evaluator(
       storage::ObTruncateFilterEvaluator &evaluator,
       const int64_t start,
       const int64_t count,
       const common::ObBitmap *candidate_rows,
-      common::ObBitmap &result_bitmap) override;
+      common::ObBitmap &result_bitmap);
 
-  virtual int get_rows(
+  int get_rows(
       const common::ObIArray<int32_t> &cols,
       const common::ObIArray<const share::schema::ObColumnParam *> &col_params,
       const bool is_padding_mode,
       const int32_t *row_ids,
-      const char **cell_datas,
       const int64_t row_cap,
       common::ObIArray<ObSqlDatumInfo> &datum_infos,
-      const int64_t datum_offset = 0) override;
+      const int64_t datum_offset = 0);
   virtual int get_row_count(
       int32_t col_id,
       const int32_t *row_ids,
@@ -185,7 +171,7 @@ public:
   virtual int64_t get_column_count() const override
   {
     OB_ASSERT(nullptr != block_data_);
-    return header_.column_count_;
+    return column_count_;
   }
   virtual int get_column_datum(
       const ObTableIterParam &iter_param,
@@ -200,7 +186,7 @@ public:
     decoder_allocator_.set_reserve_memory(reserve);
   }
   virtual bool has_lob_out_row() const override final
-  { return nullptr != block_data_ && header_.has_lob_out_row(); }
+  { return nullptr != block_data_ && has_lob_out_row_; }
 
 private:
   // use inner_reset to reuse the decoder buffer
@@ -225,13 +211,11 @@ private:
 
   int get_col_datums(int32_t col_id,
                      const int32_t *row_ids,
-                     const char **cell_datas,
                      const int64_t row_cap,
                      common::ObDatum *col_datums);
   int try_get_rows_rust(
       const common::ObIArray<int32_t> &cols,
       const int32_t *row_ids,
-      const char **cell_datas,
       const int64_t row_cap,
       common::ObIArray<ObSqlDatumInfo> &datum_infos,
       const int64_t datum_offset,
@@ -239,15 +223,13 @@ private:
       const bool reverse_trans_version = false);
   int get_row_impl(int64_t index, ObDatumRow &row);
 private:
-  struct PaxReaderDeleter
-  {
-    void operator()(micro_block::PaxReader *reader) const;
-  };
-  ObMicroBlockHeader header_;
+  int64_t column_count_;
+  int64_t rowkey_column_count_;
+  bool has_lob_out_row_;
   int64_t request_cnt_; // request column count
   const char *block_data_;
   int64_t block_size_;
-  std::unique_ptr<micro_block::PaxReader, PaxReaderDeleter> pax_reader_;
+  std::unique_ptr<micro_block::PaxReader, micro_block::PaxReaderDeleter> pax_reader_;
   ColumnReadInfo *columns_;
   ObBlockReaderAllocator decoder_allocator_;
   common::ObArenaAllocator buf_allocator_;

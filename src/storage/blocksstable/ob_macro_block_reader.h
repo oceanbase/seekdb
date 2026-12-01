@@ -47,13 +47,12 @@ public:
       const char *&uncomp_buf,
       int64_t &uncomp_size,
       bool &is_compressed);
-  // both payload_buf and uncomp_buf don't contain micro block header
-  int decompress_data_with_prealloc_buf(
+  // Expand the checked stored record into caller-owned space.
+  int expand_record_into(
+      const ObMicroBlockHeader &header,
       const common::ObCompressorType compressor_type,
-      const char *buf,
-      const int64_t size,
-      char *uncomp_buf,
-      const int64_t uncomp_buf_size);
+      char *out,
+      const int64_t out_size);
   int decompress_data(
       const ObSSTableMacroBlockHeader &block_header,
       const char *buf,
@@ -79,11 +78,9 @@ public:
       bool &is_compressed,
       const bool need_deep_copy = false,
       ObIAllocator *ext_allocator = nullptr);
-  int do_decompress_data(
+  int expand_record(
       const ObMicroBlockHeader &header,
-      const ObMicroBlockDesMeta &deserialize_meta,
-      const char *src_buf,
-      const int64_t src_buf_size,
+      const common::ObCompressorType compressor_type,
       const char *&uncomp_buf,
       int64_t &uncomp_size,
       bool &is_compressed,

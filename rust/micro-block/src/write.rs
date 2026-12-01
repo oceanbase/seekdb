@@ -14,7 +14,7 @@
 
 use crate::checksum::crc32c;
 use crate::format::{
-    integer_store_size, is_signed_store_type, record_header_size, write_record_header, write_u16,
+    integer_store_size, is_signed_store_type, record_header_size, prepare_record_header, PendingRecord, write_u16,
     write_u32, ColumnHeader, Header, ALL_LOB_IN_ROW, COLUMN_BIT_PACKING, COLUMN_FIX_LENGTH,
     COLUMN_HAS_EXTEND_VALUE, COLUMN_HEADER_SIZE, COLUMN_LAST_VAR_FIELD, ENCODING_ROW_STORE,
     HAS_COLUMN_CHECKSUM, SELECTIVE_ENCODING_ROW_STORE,
@@ -615,14 +615,14 @@ impl BlockWriter {
     }
 
     pub fn finish(&mut self) -> Result<Vec<u8>> {
-        self.finish_inner(None)
+        self.prepare_record(None)?.seal_original().map(|(bytes, _)| bytes)
     }
 
     pub fn finish_with_column_checksums(&mut self, column_checksums: &[u64]) -> Result<Vec<u8>> {
-        self.finish_inner(Some(column_checksums))
+        self.prepare_record(Some(column_checksums))?.seal_original().map(|(bytes, _)| bytes)
     }
 
-    fn finish_inner(&mut self, column_checksums: Option<&[u64]>) -> Result<Vec<u8>> {
+    pub(crate) fn prepare_record(&mut self, column_checksums: Option<&[u64]>) -> Result<PendingRecord> {
         if self.frozen {
             return Err(Error::Frozen);
         }
@@ -2260,7 +2260,7 @@ impl BlockWriter {
         var_column_count: usize,
         extend_width: usize,
         column_checksums: Option<&[u64]>,
-    ) -> Result<Vec<u8>> {
+    ) -> Result<PendingRecord> {
         let header_size = record_header_size(columns.len(), self.config.need_column_checksums)?;
         let row_data_offset = header_size + columns.len() * COLUMN_HEADER_SIZE + meta.len();
         let total_size = row_data_offset
@@ -2311,15 +2311,13 @@ impl BlockWriter {
         let meta_offset = header_size + columns.len() * COLUMN_HEADER_SIZE;
         block[meta_offset..row_data_offset].copy_from_slice(&meta);
         block[row_data_offset..].copy_from_slice(&row_data);
-        let (prefix, payload) = block.split_at_mut(header_size);
-        let header = header.with_stored_payload(payload)?;
         let checksums = (0..header.column_checksum_count()).map(|column| match column_checksums {
             Some(checksums) => Ok(checksums[column]),
             None => self.column_checksum(column),
         });
-        write_record_header(prefix, &header, 0, checksums)?;
+        prepare_record_header(&mut block, &header, checksums)?;
         self.frozen = true;
-        Ok(block)
+        Ok(PendingRecord { bytes: block, header, min_merged_trans_version: 0 })
     }
 
     fn column_checksum(&self, column: usize) -> Result<u64> {

@@ -52,7 +52,6 @@ ObIMicroBlockRowScanner::ObIMicroBlockRowScanner(common::ObIAllocator &allocator
     reader_(nullptr),
     flat_reader_(nullptr),
     decoder_(nullptr),
-    pax_decoder_(nullptr),
     param_(nullptr),
     context_(nullptr),
     allocator_(allocator),
@@ -66,9 +65,9 @@ ObIMicroBlockRowScanner::~ObIMicroBlockRowScanner()
     flat_reader_->~ObMicroBlockReader();
     allocator_.free(flat_reader_);
   }
-  if (nullptr != pax_decoder_) {
-    pax_decoder_->~ObMicroBlockDecoder();
-    allocator_.free(pax_decoder_);
+  if (nullptr != decoder_) {
+    decoder_->~ObMicroBlockDecoder();
+    allocator_.free(decoder_);
   }
   if (nullptr != filter_bitmap_) {
     filter_bitmap_->~ObRowBitmap();
@@ -342,8 +341,7 @@ int ObIMicroBlockRowScanner::set_reader(const ObRowStoreType store_type)
       if (OB_UNLIKELY(nullptr != sstable_ && sstable_->is_multi_version_minor_sstable())) {
         ret = OB_NOT_SUPPORTED;
       } else {
-        INIT_MICRO_READER(pax_decoder_, ObMicroBlockDecoder);
-        decoder_ = pax_decoder_;
+        INIT_MICRO_READER(decoder_, ObMicroBlockDecoder);
       }
       break;
     }
@@ -482,7 +480,6 @@ int ObIMicroBlockRowScanner::apply_black_filter_batch(
                                                  row_ids,
                                                  row_cap,
                                                  0,
-                                                 pd_filter_info.cell_data_ptrs_,
                                                  filter.get_filter_node().column_exprs_,
                                                  datum_infos,
                                                  &filter.get_default_datums(),
@@ -533,7 +530,6 @@ int ObIMicroBlockRowScanner::apply_white_filter(
                                         row_ids,
                                         row_cap,
                                         0,
-                                        pd_filter_info.cell_data_ptrs_,
                                         filter.get_filter_node().column_exprs_,
                                         datum_infos,
                                         &filter.get_default_datums(),
@@ -589,10 +585,9 @@ int ObIMicroBlockRowScanner::apply_scalar_filter(
       datum_infos.at(col).datum_ptr_ = &column_exprs->at(col)->locate_datum_for_write(eval_ctx);
     }
     const int32_t row_id = static_cast<int32_t>(pd_filter_info.start_ + offset);
-    const char *cell_data = nullptr;
     bool filtered = false;
     if (!datum_infos.empty() && OB_FAIL(get_rows_for_old_format(
-            filter.get_col_offsets(), filter.get_col_params(), &row_id, 1, 0, &cell_data,
+            filter.get_col_offsets(), filter.get_col_params(), &row_id, 1, 0,
             *column_exprs, datum_infos, &filter.get_default_datums(), filter.is_padding_mode(), true))) {
     } else if (OB_FAIL(filter.filter(eval_ctx, skip, filtered))) {
     } else if (!filtered && OB_FAIL(result_bitmap.set(offset))) {
@@ -607,7 +602,6 @@ int ObIMicroBlockRowScanner::get_rows_for_old_format(
     const int32_t *row_ids,
     const int64_t row_cap,
     const int64_t vector_offset,
-    const char **cell_datas,
     const sql::ObExprPtrIArray &exprs,
     common::ObIArray<ObSqlDatumInfo> &datum_infos,
     const common::ObIArray<blocksstable::ObStorageDatum> *default_datums,
@@ -632,12 +626,11 @@ int ObIMicroBlockRowScanner::get_rows_for_old_format(
                                       use_scratch_datums))) {
     }
   } else if (ObIMicroBlockReader::Decoder == reader_->get_type()) {
-    ObIMicroBlockDecoder *decoder = static_cast<ObIMicroBlockDecoder *>(reader_);
+    ObMicroBlockDecoder *decoder = static_cast<ObMicroBlockDecoder *>(reader_);
     if (OB_FAIL(decoder->get_rows(col_offsets,
                                   col_params,
                                   is_padding_mode,
                                   row_ids,
-                                  cell_datas,
                                   row_cap,
                                   datum_infos,
                                   vector_offset))) {
@@ -861,7 +854,7 @@ int ObIMicroBlockRowScanner::read_distinct(
   int ret = OB_SUCCESS;
   if (OB_UNLIKELY(blocksstable::ObIMicroBlockReader::Decoder != reader_->get_type())) {
     ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL((static_cast<blocksstable::ObIMicroBlockDecoder*>(reader_))->read_distinct(
+  } else if (OB_FAIL((static_cast<blocksstable::ObMicroBlockDecoder*>(reader_))->read_distinct(
       group_by_col, cell_datas, is_padding_mode, group_by_cell))) {
   }
   return ret;
@@ -875,7 +868,7 @@ int ObIMicroBlockRowScanner::read_reference(
 {
   int ret = OB_SUCCESS;
   if (OB_UNLIKELY(blocksstable::ObIMicroBlockReader::Decoder != reader_->get_type())) {
-  } else if (OB_FAIL((static_cast<blocksstable::ObIMicroBlockDecoder*>(reader_))->read_reference(
+  } else if (OB_FAIL((static_cast<blocksstable::ObMicroBlockDecoder*>(reader_))->read_reference(
       group_by_col, row_ids, row_cap, group_by_cell))) {
   }
   return ret;

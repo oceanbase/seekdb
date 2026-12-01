@@ -162,7 +162,6 @@ STORAGE_INTERFACE_CLOSURE_HEADERS = [
     "allocator/ob_tx_data_allocator.h",
     "blocksstable/encoding/ob_encoding_query_util.h",
     "blocksstable/encoding/ob_encoding_util.h",
-    "blocksstable/encoding/ob_imicro_block_decoder.h",
     "blocksstable/encoding/ob_integer_array.h",
     "blocksstable/encoding/ob_micro_block_decoder.h",
     "blocksstable/encoding/ob_micro_block_encoder.h",

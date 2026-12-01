@@ -15,7 +15,7 @@ MODULES = {
     "mvt": {"bridge": "src/bridge.rs"},
     "micro-block": {
         "bridge": "src/bridge.rs",
-        "headers": ["include/rowkey_comparator.h"],
+        "headers": ["include/rowkey_callbacks.h"],
     },
     "standby-rpc": {
         "bridge": "src/bridge.rs",

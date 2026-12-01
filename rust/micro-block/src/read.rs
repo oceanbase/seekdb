@@ -13,8 +13,8 @@
 // limitations under the License.
 
 use crate::format::{
-    checked_slice, integer_store_size, is_signed_store_type, parse_column_header, parse_header,
-    read_uint, u16_at, u32_at, ColumnHeader, Header,
+    checked_slice, integer_store_size, is_signed_store_type, parse_column_header, read_record_header,
+    read_uint, u16_at, u32_at, validate_pax_header, ColumnHeader, ExpandedSource, Header,
     COLUMN_HEADER_SIZE,
 };
 use crate::{Error, Result};
@@ -178,12 +178,14 @@ pub struct Block<'a> {
     columns: Cow<'a, [ColumnHeader]>,
     meta: &'a [u8],
     row_data: &'a [u8],
-    row_content_len: usize,
+    pub(super) row_content_len: usize,
     row_index_offset: usize,
 }
 
 pub(crate) struct PaxLayout {
-    header: Header,
+    address: usize,
+    size: usize,
+    pub(super) header: Header,
     columns: Vec<ColumnHeader>,
     meta_offset: usize,
     row_content_len: usize,
@@ -194,6 +196,8 @@ impl PaxLayout {
     pub(crate) fn new(bytes: &[u8]) -> Result<Self> {
         let block = Block::new(bytes)?;
         Ok(Self {
+            address: bytes.as_ptr() as usize,
+            size: bytes.len(),
             header: block.header,
             columns: block.columns.into_owned(),
             meta_offset: block.header.row_data_offset - block.meta.len(),
@@ -202,16 +206,50 @@ impl PaxLayout {
         })
     }
 
-    // The caller supplies the same immutable bytes used to validate the layout.
+    pub(crate) fn from_admitted(
+        bytes: &[u8],
+        header: Header,
+        row_content_len: usize,
+        mut columns: Vec<ColumnHeader>,
+    ) -> Result<Self> {
+        let columns_size = header.column_count.checked_mul(COLUMN_HEADER_SIZE)
+            .ok_or(Error::SizeOverflow)?;
+        let meta_offset = header.header_size.checked_add(columns_size)
+            .ok_or(Error::SizeOverflow)?;
+        if meta_offset > header.row_data_offset
+            || header.row_data_offset.checked_add(row_content_len).is_none_or(|end| end > bytes.len()) {
+            return Err(Error::InvalidArgument);
+        }
+        let (encoded, _) = checked_slice(bytes, header.header_size, columns_size)?
+            .as_chunks::<COLUMN_HEADER_SIZE>();
+        columns.clear();
+        columns.try_reserve_exact(encoded.len()).map_err(|_| Error::SizeOverflow)?;
+        columns.extend(encoded.iter().map(crate::format::decode_column_header));
+        Ok(Self {
+            address: bytes.as_ptr() as usize,
+            size: bytes.len(),
+            header,
+            columns,
+            meta_offset,
+            row_content_len,
+            row_index_offset: row_content_len,
+        })
+    }
+
+    pub(crate) fn into_columns(self) -> Vec<ColumnHeader> {
+        self.columns
+    }
+
     pub(crate) fn view<'a>(&'a self, bytes: &'a [u8]) -> Result<Block<'a>> {
-        let row_offset = self.header.row_data_offset;
-        let meta = checked_slice(bytes, self.meta_offset, row_offset - self.meta_offset)?;
-        let row_data = bytes.get(row_offset..).ok_or(Error::InvalidData)?;
+        if bytes.as_ptr() as usize != self.address || bytes.len() != self.size {
+            return Err(Error::InvalidArgument);
+        }
+        let (prefix, row_data) = bytes.split_at(self.header.row_data_offset);
         Ok(Block {
             bytes,
             header: self.header,
             columns: Cow::Borrowed(&self.columns),
-            meta,
+            meta: &prefix[self.meta_offset..],
             row_data,
             row_content_len: self.row_content_len,
             row_index_offset: self.row_index_offset,
@@ -275,8 +313,16 @@ impl<'a> StringDiffMeta<'a> {
 
 impl<'a> Block<'a> {
     pub fn new(bytes: &'a [u8]) -> Result<Self> {
-        let header = parse_header(bytes)?;
-        header.check_expanded_record(bytes)?;
+        Self::open_expanded(bytes, read_record_header(bytes)?, ExpandedSource::Unchecked)
+    }
+
+    pub(super) fn open_expanded(bytes: &'a [u8], header: Header, source: ExpandedSource) -> Result<Self> {
+        let header = validate_pax_header(bytes, header)?;
+        source.check_integrity(bytes, header)?;
+        Self::from_layout(bytes, header)
+    }
+
+    pub(crate) fn from_layout(bytes: &'a [u8], header: Header) -> Result<Self> {
         let column_headers_len = header
             .column_count
             .checked_mul(COLUMN_HEADER_SIZE)

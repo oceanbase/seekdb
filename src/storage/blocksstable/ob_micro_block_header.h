@@ -25,6 +25,15 @@ using namespace common;
 using namespace storage;
 namespace blocksstable
 {
+namespace micro_block
+{
+enum class RecordReadMode : uint8_t;
+struct RecordMetadata;
+enum class Code : uint8_t;
+}
+
+int record_status(micro_block::Code code);
+
 struct ObMicroBlockHeader
 {
   uint32_t header_size_ = 0;
@@ -49,18 +58,22 @@ struct ObMicroBlockHeader
 
   void reset() { *this = ObMicroBlockHeader(); }
   bool is_valid() const { return header_size_ != 0; }
+  void set_record(const micro_block::RecordMetadata &metadata, const char *prefix);
   int accumulate_column_checksums(int64_t *sums) const;
-  void set_column_checksums(const uint16_t column_count, const int64_t *checksums);
   int deserialize_and_check_record(const char *ptr, const int64_t size);
   int deserialize_and_check_record_prefix(const char *ptr, const int64_t size);
-  int deserialize_expanded_record(const char *ptr, const int64_t size);
   int deserialize_and_check_header(const char *ptr, const int64_t size);
-  int serialize(char *buf, const int64_t buf_len, int64_t &pos) const;
+  int copy_prefix(char *buf, const int64_t buf_len, int64_t &pos) const;
   int deserialize(const char *buf, const int64_t buf_len, int64_t &pos);
-  int seal(char *prefix, const char *payload, const int64_t size);
-  int64_t get_stored_size() const { return static_cast<int64_t>(header_size_) + data_zlength_; }
-  uint32_t get_serialize_size() const { return header_size_; }
-  static uint32_t get_serialize_size(const int64_t column_count, const bool has_column_checksum);
+  int64_t get_stored_size() const { return stored_size_; }
+  int64_t get_expanded_size() const { return expanded_size_; }
+  const char *get_prefix() const { return prefix_; }
+  bool has_checked_stored_record() const { return stored_record_checked_; }
+  void rebind_prefix(const char *prefix)
+  {
+    prefix_ = prefix;
+    stored_record_checked_ = false;
+  }
 
   TO_STRING_KV(K_(header_size), K_(column_count), K_(rowkey_column_count),
       K_(has_column_checksum), K_(row_count), K_(row_store_type),
@@ -76,13 +89,12 @@ struct ObMicroBlockHeader
   bool is_trans_version_column_idx(const int64_t col_idx) const
   { return  rowkey_column_count_ > 0 && col_idx == rowkey_column_count_ - ObMultiVersionRowkeyHelpper::get_extra_rowkey_col_cnt(); }
 private:
-  enum class ReadMode { HEADER, CHECKED_HEADER, STORED_RECORD, STORED_PREFIX, EXPANDED };
-  int read(const char *buf, const int64_t buf_len, const ReadMode mode);
+  int read(const char *buf, const int64_t buf_len, micro_block::RecordReadMode mode);
 
   const char *prefix_ = nullptr;
-  uint32_t prefix_size_ = 0;
-  const int64_t *column_checksums_ = nullptr;
-  bool rewrite_column_checksums_ = false;
+  int64_t stored_size_ = 0;
+  int64_t expanded_size_ = 0;
+  bool stored_record_checked_ = false;
 };
 }//end namespace blocksstable
 }//end namespace oceanbase

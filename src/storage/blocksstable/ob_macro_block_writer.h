@@ -73,16 +73,18 @@ public:
       const ObDataStoreDesc &data_store_desc,
       common::ObIAllocator &allocator);
   int compress_micro_block(ObMicroBlockDesc &micro_block_desc);
-  int dump_micro_block_writer_buffer(const char *buf, const int64_t size);
+  int dump_micro_block_writer_buffer(const char *buf, const int64_t size, ObRowStoreType row_store_type);
   void reset();
 private:
   int prepare_micro_block_reader(
       const char *buf,
       const int64_t size,
+      ObRowStoreType row_store_type,
       ObIMicroBlockReader *&micro_reader);
   int check_micro_block_checksum(
       const char *buf,
       const int64_t size,
+      ObRowStoreType row_store_type,
       const int64_t checksum/*check this checksum*/);
   int check_micro_block(
       const char *compressed_buf,
@@ -100,6 +102,7 @@ private:
   ObMicroBlockChecksumHelper checksum_helper_;
   blocksstable::ObDatumRow check_datum_row_;
   compaction::ObLocalArena allocator_;
+  compaction::ObLocalArena seal_allocator_;
 };
 
 class ObMicroBlockAdaptiveSplitter
@@ -257,14 +260,15 @@ private:
   void release_pre_agg_util();
   int agg_micro_block(const ObMicroIndexData &micro_index_data);
   int agg_micro_block(const ObMicroIndexInfo &micro_index_info);
+  struct RewriteBuffer;
   int build_micro_block_desc(
       const ObMicroBlock &micro_block,
       ObMicroBlockDesc &micro_block_desc,
-      ObMicroBlockHeader &header_for_rewrite);
+      RewriteBuffer &rewrite);
   int build_micro_block_desc_with_rewrite(
       const ObMicroBlock &micro_block,
       ObMicroBlockDesc &micro_block_desc,
-      ObMicroBlockHeader &header);
+      RewriteBuffer &rewrite);
   int build_micro_block_desc_with_reuse(const ObMicroBlock &micro_block, ObMicroBlockDesc &micro_block_desc);
   int write_micro_block(ObMicroBlockDesc &micro_block_desc, const bool need_pre_warm);
   int check_micro_block_need_merge(const ObMicroBlock &micro_block, bool &need_merge);

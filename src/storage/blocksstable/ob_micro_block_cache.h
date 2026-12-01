@@ -275,8 +275,6 @@ private:
   int read_block_and_copy(
       const ObMicroBlockHeader &header,
       ObMacroBlockReader &reader,
-      const char *buffer,
-      const int64_t size,
       ObMicroBlockData &block_data,
       const ObMicroBlockCacheValue *&micro_block,
       common::ObKVCacheHandle &handle);
@@ -350,28 +348,6 @@ protected:
   bool is_data_block_;
 };
 
-class ObMicroBlockBufTransformer final
-{
- public:
-   ObMicroBlockBufTransformer(const ObMicroBlockDesMeta &block_des_meta,
-                              ObMacroBlockReader *reader,
-                              ObMicroBlockHeader &header,
-                              const char *buf,
-                              const int64_t buf_size);
-   int init();
-   int get_buf_size(int64_t &buf_size) const;
-   int transfrom(char *block_buf, const int64_t buf_size);
-
- private:
-   bool is_inited_;
-   const ObMicroBlockDesMeta &block_des_meta_;
-   ObMacroBlockReader *reader_;
-   ObMicroBlockHeader &header_;
-   const char *payload_buf_;
-   int64_t payload_size_;
-};
-
-
 class ObIMicroBlockCache
 {
 public:
@@ -400,8 +376,7 @@ public:
   virtual int get_allocator(common::ObIAllocator *&allocator) = 0;
   virtual int put_cache_block(
       const ObMicroBlockDesMeta &des_meta,
-      const char *raw_block_buf,
-      const int64_t buf_size,
+      const ObMicroBlockHeader &record,
       const ObMicroBlockCacheKey &key,
       ObMacroBlockReader &reader,
       ObIAllocator &allocator,
@@ -409,7 +384,7 @@ public:
       common::ObKVCacheHandle &cache_handle,
       const ObITableReadInfo *table_read_info = nullptr) = 0;
   virtual int reserve_kvpair(
-      const ObMicroBlockDesc &micro_block_desc,
+      const ObMicroBlockData &expanded_block,
       ObKVCacheInstHandle &inst_handle,
       ObKVCacheHandle &cache_handle,
       ObKVCachePair *&kvpair,
@@ -460,8 +435,7 @@ public:
   virtual int get_allocator(common::ObIAllocator *&allocator) override;
   virtual int put_cache_block(
       const ObMicroBlockDesMeta &des_meta,
-      const char *raw_block_buf,
-      const int64_t buf_size,
+      const ObMicroBlockHeader &record,
       const ObMicroBlockCacheKey &key,
       ObMacroBlockReader &reader,
       ObIAllocator &allocator,
@@ -469,7 +443,7 @@ public:
       common::ObKVCacheHandle &cache_handle,
       const ObITableReadInfo *table_read_info = nullptr) override;
   virtual int reserve_kvpair(
-      const ObMicroBlockDesc &micro_block_desc,
+      const ObMicroBlockData &expanded_block,
       ObKVCacheInstHandle &inst_handle,
       ObKVCacheHandle &cache_handle,
       ObKVCachePair *&kvpair,
@@ -501,8 +475,7 @@ public:
       ObIAllocator *allocator) override;
   virtual int put_cache_block(
       const ObMicroBlockDesMeta &des_meta,
-      const char *raw_block_buf,
-      const int64_t buf_size,
+      const ObMicroBlockHeader &record,
       const ObMicroBlockCacheKey &key,
       ObMacroBlockReader &reader,
       ObIAllocator &allocator,
@@ -510,7 +483,7 @@ public:
       common::ObKVCacheHandle &cache_handle,
       const ObITableReadInfo *table_read_info = nullptr) override;
   virtual int reserve_kvpair(
-      const ObMicroBlockDesc &micro_block_desc,
+      const ObMicroBlockData &expanded_block,
       ObKVCacheInstHandle &inst_handle,
       ObKVCacheHandle &cache_handle,
       ObKVCachePair *&kvpair,

@@ -58,11 +58,6 @@ protected:
       ObDatumRow &row);
 protected:
   struct RustFlatBatch;
-  int try_get_rows_rust(
-      const storage::ObITableReadInfo &read_info,
-      const int32_t *row_ids,
-      const int64_t row_cap,
-      RustFlatBatch &batch);
   int try_project_rust(
       const int32_t *row_ids,
       const int64_t row_cap,

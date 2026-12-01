@@ -160,10 +160,32 @@ struct EncodedRowkeyComparison
   bool point_get_;
 };
 
+int pax_reader_code_to_ret(const micro_block::Code code)
+{
+  switch (code) {
+    case micro_block::Code::Ok:
+      return OB_SUCCESS;
+    case micro_block::Code::Unsupported:
+      return OB_NOT_SUPPORTED;
+    case micro_block::Code::InvalidArgument:
+      return OB_INVALID_ARGUMENT;
+    case micro_block::Code::InvalidData:
+      return OB_INVALID_DATA;
+    case micro_block::Code::ChecksumMismatch:
+      return OB_CHECKSUM_ERROR;
+    case micro_block::Code::OutputTooSmall:
+      return OB_BUF_NOT_ENOUGH;
+    case micro_block::Code::SizeOverflow:
+      return OB_SIZE_OVERFLOW;
+    default:
+      return OB_ERR_UNEXPECTED;
+  }
+}
+
 int search_encoded_rowkey(
+    const micro_block::PaxReader &reader,
     const char *block,
     int64_t block_size,
-    const ObMicroBlockHeader *header,
     const ObDatumRowkey &key,
     const ObStorageDatumUtils &datum_utils,
     bool point_get,
@@ -175,59 +197,45 @@ int search_encoded_rowkey(
 {
   row_idx = ObIMicroBlockReaderInfo::INVALID_ROW_INDEX;
   equal = false;
-  if (OB_UNLIKELY(nullptr == header || nullptr == block || block_size <= 0
-                  || !key.is_valid() || !datum_utils.is_valid()
+  if (OB_UNLIKELY(!key.is_valid() || !datum_utils.is_valid()
                   || key.get_datum_cnt() > datum_utils.get_rowkey_count()
-                  || begin_idx < 0 || begin_idx > end_idx || end_idx > header->row_count_)) {
+                  || begin_idx < 0 || begin_idx > end_idx || end_idx > UINT32_MAX)) {
     return OB_INVALID_ARGUMENT;
   }
   EncodedRowkeyComparison context{block, block_size, key, datum_utils, point_get};
   const micro_block::RowkeyComparator comparator(&context, EncodedRowkeyComparison::compare);
-  const auto search = lower_bound
-      ? micro_block::RowkeySearch::LowerBound
-      : micro_block::RowkeySearch::UpperBound;
-  const auto result = micro_block::locate_rowkey_by(
-      rust::Slice<const uint8_t>(reinterpret_cast<const uint8_t *>(block), block_size),
-      header->row_store_type_, false, key.get_datum_cnt(), search, begin_idx, end_idx, comparator);
+  const auto result = micro_block::locate_pax_rowkey_by(
+      reader, rust::Slice<const uint8_t>(reinterpret_cast<const uint8_t *>(block), block_size),
+      key.get_datum_cnt(), lower_bound, begin_idx, end_idx, comparator);
   if (OB_SUCCESS != result.compare_error) {
     return result.compare_error;
   }
-  switch (result.code) {
-    case micro_block::Code::Ok:
-      row_idx = result.row;
-      equal = result.equal;
-      return OB_SUCCESS;
-    case micro_block::Code::InvalidArgument:
-      return OB_INVALID_ARGUMENT;
-    case micro_block::Code::InvalidData:
-      return OB_INVALID_DATA;
-    case micro_block::Code::ChecksumMismatch:
-      return OB_CHECKSUM_ERROR;
-    case micro_block::Code::SizeOverflow:
-      return OB_SIZE_OVERFLOW;
-    case micro_block::Code::Unsupported:
-      return OB_NOT_SUPPORTED;
-    default:
-      return OB_ERR_UNEXPECTED;
+  const int ret = pax_reader_code_to_ret(result.code);
+  if (OB_SUCCESS == ret) {
+    row_idx = result.row;
+    equal = result.equal;
   }
+  return ret;
 }
 } // namespace
 
-//////////////////////////ObIEncodeBlockGetReader/////////////////////////
-ObIEncodeBlockReader::ObIEncodeBlockReader()
+void micro_block::PaxReaderDeleter::operator()(PaxReader *reader) const
+{
+  rust::Box<micro_block::PaxReader>::from_raw(reader);
+}
+
+ObEncodeBlockGetReader::ObEncodeBlockGetReader()
   : request_cnt_(0),
+    column_count_(0),
     block_data_(NULL), block_size_(0),
     decoder_allocator_(ObMemAttr(common::ObModIds::OB_DECODER_CTX), OB_MALLOC_NORMAL_BLOCK_SIZE),
     store_id_array_(NULL), default_store_ids_()
 {}
 
-ObIEncodeBlockReader::~ObIEncodeBlockReader()
+void ObEncodeBlockGetReader::reuse()
 {
-}
-
-void ObIEncodeBlockReader::reuse()
-{
-  header_.reset();
+  ObIMicroBlockReaderInfo::reset();
+  column_count_ = 0;
   request_cnt_ = 0;
   block_data_ = nullptr;
   block_size_ = 0;
@@ -235,17 +243,7 @@ void ObIEncodeBlockReader::reuse()
   decoder_allocator_.reuse();
 }
 
-void ObIEncodeBlockReader::reset()
-{
-  header_.reset();
-  request_cnt_ = 0;
-  block_data_ = NULL;
-  block_size_ = 0;
-  store_id_array_ = NULL;
-  decoder_allocator_.reset();
-}
-
-int ObIEncodeBlockReader::prepare(const int64_t column_cnt)
+int ObEncodeBlockGetReader::prepare(const int64_t column_cnt)
 {
   int ret = OB_SUCCESS;
   if (column_cnt > DEFAULT_DECODER_CNT) {
@@ -256,7 +254,7 @@ int ObIEncodeBlockReader::prepare(const int64_t column_cnt)
           store_ids_size)))) {
       ret = OB_ALLOCATE_MEMORY_FAILED;
     } else {
-      store_id_array_ = reinterpret_cast<int64_t *>(buf);
+      store_id_array_ = reinterpret_cast<int32_t *>(buf);
     }
   } else {
     store_id_array_ = &default_store_ids_[0];
@@ -264,35 +262,45 @@ int ObIEncodeBlockReader::prepare(const int64_t column_cnt)
   return ret;
 }
 
-int ObIEncodeBlockReader::do_init(
+int ObEncodeBlockGetReader::do_init(
     const ObMicroBlockData &block_data,
     const int64_t request_cnt)
 {
   int ret = OB_SUCCESS;
   if (OB_UNLIKELY(!block_data.is_valid() || request_cnt <= 0)) {
     ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(block_data.get_expanded_micro_header(header_))) {
-  } else if (OB_UNLIKELY(!ObStoreFormat::is_row_store_type_with_pax_encoding(
-                 static_cast<ObRowStoreType>(header_.row_store_type_)))) {
-    ret = OB_INVALID_DATA;
   } else {
-    request_cnt_ = request_cnt;
-    block_data_ = block_data.get_buf();
-    block_size_ = block_data.get_buf_size();
+    const rust::Slice<const uint8_t> block(
+        reinterpret_cast<const uint8_t *>(block_data.get_buf()), block_data.get_buf_size());
+    const auto *layout = block_data.get_pax_layout();
+    const auto proof = nullptr == layout ? rust::Slice<const uint32_t>()
+        : rust::Slice<const uint32_t>(layout->data(), layout->size());
+    if (!pax_reader_) {
+      pax_reader_.reset(micro_block::new_pax_reader().into_raw());
+    }
+    const auto result = micro_block::bind_pax_reader(*pax_reader_, block, proof);
+    if (OB_FAIL(pax_reader_code_to_ret(result.code))) {
+    } else {
+      column_count_ = result.column_count;
+      row_count_ = result.row_count;
+      original_data_length_ = result.original_length;
+      request_cnt_ = request_cnt;
+      block_data_ = block_data.get_buf();
+      block_size_ = block_data.get_buf_size();
+    }
   }
   if (OB_FAIL(ret)) {
-    reset();
+    column_count_ = 0;
+    request_cnt_ = 0;
+    block_data_ = nullptr;
+    block_size_ = 0;
+    pax_reader_.reset();
+    store_id_array_ = NULL;
+    decoder_allocator_.reset();
   }
   return ret;
 }
 
-
-//////////////////////////////// ObEncodeBlockReaderV2 /////////////////////////////////
-void ObEncodeBlockGetReader::reuse()
-{
-  ObIEncodeBlockReader::reuse();
-  read_info_ = nullptr;
-}
 
 int ObEncodeBlockGetReader::init_by_read_info(
     const ObMicroBlockData &block_data,
@@ -304,23 +312,19 @@ int ObEncodeBlockGetReader::init_by_read_info(
     ret = OB_INVALID_ARGUMENT;
   } else {
     const int64_t request_cnt = read_info.get_request_count();
-    if (OB_FAIL(prepare(request_cnt))) {
+    if (OB_FAIL(do_init(block_data, request_cnt))) {
+    } else if (OB_FAIL(prepare(request_cnt))) {
     } else if (typeid(ObRowkeyReadInfo) == typeid(read_info)) {
       for (int64_t idx = 0; idx < request_cnt; ++idx) {
-        store_id_array_[idx] = idx;
+        store_id_array_[idx] = idx < column_count_ ? static_cast<int32_t>(idx) : -1;
       }
     } else {
       const ObColumnIndexArray &cols_index = read_info.get_columns_index();
-      for (int64_t idx = 0; idx < request_cnt; idx++) {
-        store_id_array_[idx] = cols_index.at(idx);
+      for (int64_t idx = 0; idx < request_cnt; ++idx) {
+        const int64_t store_idx = cols_index.at(idx);
+        store_id_array_[idx] = store_idx >= 0 && store_idx < column_count_
+            ? static_cast<int32_t>(store_idx) : -1;
       }
-    }
-
-    if (OB_FAIL(ret)) {
-    } else if (OB_FAIL(do_init(block_data, request_cnt))) {
-    } else {
-      row_count_ = header_.row_count_;
-      original_data_length_ = header_.original_length_;
     }
   }
   return ret;
@@ -364,87 +368,43 @@ int ObEncodeBlockGetReader::get_all_columns(
   if (OB_UNLIKELY(row.get_capacity() < request_cnt_)) {
     return OB_BUF_NOT_ENOUGH;
   }
-  return get_columns_rust(row_id, request_cnt_, row.storage_datums_);
-}
-
-int ObEncodeBlockGetReader::get_columns_rust(
-    const int64_t row_id,
-    const int64_t column_count,
-    ObStorageDatum *datums)
-{
-  if (row_id < 0 || row_id >= header_.row_count_ || row_id > UINT32_MAX
-      || column_count <= 0 || column_count > request_cnt_ || nullptr == datums
-      || nullptr == block_data_ || block_size_ <= 0) {
+  if (row_id < 0 || row_id >= row_count_) {
     return OB_INVALID_ARGUMENT;
   }
-  std::vector<uint32_t> columns;
-  std::vector<uint32_t> result_columns(column_count, UINT32_MAX);
-  columns.reserve(column_count);
-  for (int64_t i = 0; i < column_count; ++i) {
-    const int64_t store_idx = store_id_array_[i];
-    if (store_idx < 0 || store_idx >= header_.column_count_) {
-      datums[i].set_nop();
-      continue;
-    }
-    result_columns[i] = columns.size();
-    columns.push_back(static_cast<uint32_t>(store_idx));
-  }
-  if (columns.empty()) {
-    return OB_SUCCESS;
-  }
-  const uint32_t rust_row = static_cast<uint32_t>(row_id);
   const rust::Slice<const uint8_t> block(
       reinterpret_cast<const uint8_t *>(block_data_), static_cast<std::size_t>(block_size_));
-  const rust::Slice<const uint32_t> rows(&rust_row, 1);
-  const rust::Slice<const uint32_t> rust_columns(columns.data(), columns.size());
-  micro_block::BatchResult result = micro_block::project_pax_block(block, rows, rust_columns);
-  int ret = OB_SUCCESS;
-  switch (result.code) {
-    case micro_block::Code::Ok:
-      ret = OB_SUCCESS;
-      break;
-    case micro_block::Code::Unsupported:
-      return OB_NOT_SUPPORTED;
-    case micro_block::Code::InvalidArgument:
-      return OB_INVALID_ARGUMENT;
-    case micro_block::Code::InvalidData:
-      return OB_INVALID_DATA;
-    case micro_block::Code::ChecksumMismatch:
-      return OB_CHECKSUM_ERROR;
-    case micro_block::Code::OutputTooSmall:
-      return OB_BUF_NOT_ENOUGH;
-    case micro_block::Code::SizeOverflow:
-      return OB_SIZE_OVERFLOW;
-    default:
-      return OB_ERR_UNEXPECTED;
+  const rust::Slice<const int32_t> projection(store_id_array_, request_cnt_);
+  int ret = pax_reader_code_to_ret(micro_block::set_pax_row_projection(*pax_reader_, block, projection));
+  if (OB_SUCCESS != ret) {
+    return ret;
   }
-  if (result.cells.size() != columns.size()) {
-    return OB_INVALID_DATA;
+  const auto result = micro_block::project_pax_row(*pax_reader_, block, static_cast<uint32_t>(row_id));
+  if (OB_FAIL(pax_reader_code_to_ret(result.code))) {
+    return ret;
   }
-  for (int64_t i = 0; OB_SUCC(ret) && i < column_count; ++i) {
-    if (UINT32_MAX == result_columns[i]) {
-      continue;
-    }
-    const uint32_t result_column = result_columns[i];
-    const micro_block::CellDesc &cell = result.cells[result_column];
-    ObStorageDatum &datum = datums[i];
-    if (cell.obj_type >= ObMaxType) {
-      return OB_INVALID_DATA;
-    }
-    const auto obj_type = static_cast<ObObjType>(cell.obj_type);
-    int64_t integer_mask = 0;
-    if (ObIntTC == ob_obj_type_class(obj_type)) {
-      integer_mask = ~INTEGER_MASK_TABLE[get_type_size_map()[obj_type]];
-    }
-    datum.reuse();
-    if (micro_block::CellKind::Nop == cell.kind) {
+  std::size_t cell_idx = 0;
+  for (int64_t i = 0; OB_SUCC(ret) && i < request_cnt_; ++i) {
+    auto &datum = row.storage_datums_[i];
+    if (store_id_array_[i] < 0) {
       datum.set_nop();
+    } else if (cell_idx >= result.cells.size() || result.cells[cell_idx].obj_type >= ObMaxType) {
+      ret = OB_INVALID_DATA;
     } else {
-      ret = materialize_rust_cell(
-          cell, rust::Slice<const uint8_t>(result.data.data(), result.data.size()),
-          block_data_, block_size_, obj_type, integer_mask, 0,
-          RustNopMode::AS_NULL, &decoder_allocator_, datum);
+      const auto &cell = result.cells[cell_idx++];
+      const auto obj_type = static_cast<ObObjType>(cell.obj_type);
+      const int64_t integer_mask = ObIntTC == ob_obj_type_class(obj_type)
+          ? ~INTEGER_MASK_TABLE[get_type_size_map()[obj_type]] : 0;
+      datum.reuse();
+      if (micro_block::CellKind::Nop == cell.kind) {
+        datum.set_nop();
+      } else {
+        ret = materialize_rust_cell(cell, result.data, block_data_, block_size_, obj_type,
+                                   integer_mask, 0, RustNopMode::AS_NULL, &decoder_allocator_, datum);
+      }
     }
+  }
+  if (OB_SUCC(ret) && cell_idx != result.cells.size()) {
+    ret = OB_INVALID_DATA;
   }
   return ret;
 }
@@ -460,31 +420,8 @@ int ObEncodeBlockGetReader::locate_row(
     return OB_NOT_INIT;
   }
   return search_encoded_rowkey(
-      block_data_, block_size_, &header_, rowkey, read_info.get_datum_utils(),
-      true, true, 0, header_.row_count_, row_id, found);
-}
-
-int ObEncodeBlockGetReader::init_by_columns_desc(
-    const ObMicroBlockData &block_data,
-    const int64_t schema_rowkey_cnt,
-    const ObColDescIArray &cols_desc,
-    const int64_t request_cnt)
-{
-  int ret = OB_SUCCESS;
-  UNUSED(cols_desc);
-  if (OB_FAIL(prepare(MAX(schema_rowkey_cnt, request_cnt)))) {
-  } else {
-    int64_t idx = 0;
-    for (idx = 0; idx < schema_rowkey_cnt; idx++) {
-      store_id_array_[idx] = idx;
-    }
-    for (; idx < request_cnt; ++idx) {
-      store_id_array_[idx] = idx;
-    }
-    if (OB_FAIL(do_init(block_data, request_cnt))) {
-    }
-  }
-  return ret;
+      *pax_reader_, block_data_, block_size_, rowkey, read_info.get_datum_utils(),
+      true, true, 0, row_count_, row_id, found);
 }
 
 int ObEncodeBlockGetReader::exist_row(
@@ -503,11 +440,7 @@ int ObEncodeBlockGetReader::exist_row(
   reuse();
   if (OB_UNLIKELY(!read_info.is_valid())) {
     ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(init_by_columns_desc(
-              block_data,
-              read_info.get_schema_rowkey_count(),
-              read_info.get_columns_desc(),
-              rowkey_cnt))) {
+  } else if (OB_FAIL(do_init(block_data, rowkey_cnt))) {
   } else if (OB_FAIL(locate_row(rowkey, read_info, row_id, found))) {
   } else if (found) {
     exist = true;
@@ -549,7 +482,7 @@ int ObEncodeBlockGetReader::get_row_id(
   reuse();
   if (OB_UNLIKELY(!read_info.is_valid())) {
     ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(init_by_read_info(block_data, read_info))) {
+  } else if (OB_FAIL(do_init(block_data, rowkey.get_datum_cnt()))) {
   } else if (OB_FAIL(locate_row(rowkey, read_info, row_id, found))) {
   } else if (!found) {
     ret = OB_BEYOND_THE_RANGE;
@@ -559,35 +492,11 @@ int ObEncodeBlockGetReader::get_row_id(
 
 ////////////////////////// ObMicroBlockDecoderV2 ////////////////////////////////
 
-static int pax_reader_code_to_ret(const micro_block::Code code)
-{
-  switch (code) {
-    case micro_block::Code::Ok:
-      return OB_SUCCESS;
-    case micro_block::Code::Unsupported:
-      return OB_NOT_SUPPORTED;
-    case micro_block::Code::InvalidArgument:
-      return OB_INVALID_ARGUMENT;
-    case micro_block::Code::InvalidData:
-      return OB_INVALID_DATA;
-    case micro_block::Code::ChecksumMismatch:
-      return OB_CHECKSUM_ERROR;
-    case micro_block::Code::OutputTooSmall:
-      return OB_BUF_NOT_ENOUGH;
-    case micro_block::Code::SizeOverflow:
-      return OB_SIZE_OVERFLOW;
-    default:
-      return OB_ERR_UNEXPECTED;
-  }
-}
-
-void ObMicroBlockDecoder::PaxReaderDeleter::operator()(micro_block::PaxReader *reader) const
-{
-  rust::Box<micro_block::PaxReader>::from_raw(reader);
-}
-
 ObMicroBlockDecoder::ObMicroBlockDecoder()
-  : request_cnt_(0),
+  : column_count_(0),
+    rowkey_column_count_(0),
+    has_lob_out_row_(false),
+    request_cnt_(0),
     block_data_(nullptr),
     block_size_(0),
     pax_reader_(),
@@ -607,9 +516,10 @@ ObMicroBlockDecoder::~ObMicroBlockDecoder()
 
 void ObMicroBlockDecoder::inner_reset()
 {
-  pax_reader_.reset();
-  header_.reset();
-  block_data_ = NULL;
+  column_count_ = 0;
+  rowkey_column_count_ = 0;
+  has_lob_out_row_ = false;
+  block_data_ = nullptr;
   block_size_ = 0;
   ObIMicroBlockReader::reset();
   decoder_allocator_.reuse();
@@ -619,6 +529,7 @@ void ObMicroBlockDecoder::inner_reset()
 void ObMicroBlockDecoder::reset()
 {
   inner_reset();
+  pax_reader_.reset();
   request_cnt_ = 0;
   buf_allocator_.reset();
   decoder_allocator_.reset();
@@ -648,12 +559,12 @@ int ObMicroBlockDecoder::init_columns()
   }
   if (OB_FAIL(ret)) {
   } else if (nullptr == read_info_ || typeid(ObRowkeyReadInfo) == typeid(*read_info_)) {
-    if (OB_UNLIKELY((header_.column_count_ < request_cnt_ && nullptr == read_info_)
-        || header_.column_count_ > request_cnt_)) {
+    if (OB_UNLIKELY((column_count_ < request_cnt_ && nullptr == read_info_)
+        || column_count_ > request_cnt_)) {
       ret = OB_ERR_UNEXPECTED;
     }
     for (int64_t i = 0; OB_SUCC(ret) && i < request_cnt_; ++i) {
-      columns_[i].store_idx_ = i < header_.column_count_ ? i : -1;
+      columns_[i].store_idx_ = i < column_count_ ? i : -1;
       columns_[i].col_param_ = nullptr;
     }
   } else {
@@ -665,7 +576,7 @@ int ObMicroBlockDecoder::init_columns()
       columns_[i].store_idx_ = -1;
       columns_[i].col_param_ = nullptr;
       if (store_idx < 0) {
-      } else if (store_idx >= header_.column_count_) {
+      } else if (store_idx >= column_count_) {
         columns_[i].col_param_ = has_params ? cols_param->at(i) : nullptr;
       } else {
         columns_[i].store_idx_ = store_idx;
@@ -723,32 +634,39 @@ int ObMicroBlockDecoder::do_init(const ObMicroBlockData &block_data)
   int ret = OB_SUCCESS;
   if (OB_UNLIKELY(!block_data.is_valid())) {
     ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(block_data.get_expanded_micro_header(header_))) {
-  } else if (OB_UNLIKELY(!ObStoreFormat::is_row_store_type_with_pax_encoding(
-                 static_cast<ObRowStoreType>(header_.row_store_type_)))) {
-    ret = OB_INVALID_DATA;
   } else {
-    request_cnt_ = nullptr == read_info_ ? header_.column_count_ : read_info_->get_request_count();
-    row_count_ = header_.row_count_;
-    original_data_length_ = header_.original_length_;
-    block_data_ = block_data.get_buf();
-    block_size_ = block_data.get_buf_size();
-    if (OB_FAIL(init_columns())) {
+    const rust::Slice<const uint8_t> block(
+        reinterpret_cast<const uint8_t *>(block_data.get_buf()), block_data.get_buf_size());
+    const auto *layout = block_data.get_pax_layout();
+    const auto proof = nullptr == layout ? rust::Slice<const uint32_t>()
+        : rust::Slice<const uint32_t>(layout->data(), layout->size());
+    if (!pax_reader_) {
+      pax_reader_.reset(micro_block::new_pax_reader().into_raw());
+    }
+    const auto result = micro_block::bind_pax_reader(*pax_reader_, block, proof);
+    if (OB_FAIL(pax_reader_code_to_ret(result.code))) {
     } else {
-      ObSEArray<int32_t, 16> row_columns;
-      for (int64_t i = 0; OB_SUCC(ret) && i < request_cnt_; ++i) {
-        ret = row_columns.push_back(static_cast<int32_t>(columns_[i].store_idx_));
-      }
-      if (OB_FAIL(ret)) {
+      column_count_ = result.column_count;
+      rowkey_column_count_ = result.rowkey_column_count;
+      has_lob_out_row_ = result.has_lob_out_row;
+      request_cnt_ = nullptr == read_info_ ? column_count_ : read_info_->get_request_count();
+      row_count_ = result.row_count;
+      original_data_length_ = result.original_length;
+      block_data_ = block_data.get_buf();
+      block_size_ = block_data.get_buf_size();
+      if (OB_FAIL(init_columns())) {
       } else {
-        const rust::Slice<const uint8_t> block(
-            reinterpret_cast<const uint8_t *>(block_data_), static_cast<std::size_t>(block_size_));
-        const rust::Slice<const int32_t> projection(
-            row_columns.empty() ? nullptr : &row_columns.at(0), row_columns.count());
-        auto result = micro_block::open_pax_reader(block, projection);
-        if (OB_FAIL(pax_reader_code_to_ret(result.code))) {
-        } else {
-          pax_reader_.reset(result.reader.into_raw());
+        ObSEArray<int32_t, 16> row_columns;
+        for (int64_t i = 0; OB_SUCC(ret) && i < request_cnt_; ++i) {
+          ret = row_columns.push_back(static_cast<int32_t>(columns_[i].store_idx_));
+        }
+        if (OB_SUCC(ret)) {
+          const rust::Slice<const int32_t> projection(
+              row_columns.empty() ? nullptr : &row_columns.at(0), row_columns.count());
+          ret = pax_reader_code_to_ret(micro_block::set_pax_row_projection(
+              *pax_reader_, block, projection));
+        }
+        if (OB_SUCC(ret)) {
           is_inited_ = true;
         }
       }
@@ -851,7 +769,7 @@ int ObMicroBlockDecoder::compare_rowkey(const ObDatumRowkey &rowkey, const int64
       }
       if (OB_FAIL(ret)) {
       } else {
-        ret = try_get_rows_rust(cols, &row_id, nullptr, 1, datum_infos, 0);
+        ret = try_get_rows_rust(cols, &row_id, 1, datum_infos, 0);
       }
       for (int64_t i = 0; OB_SUCC(ret) && i < compare_column_count && 0 == compare_result; ++i) {
         if (OB_FAIL(datum_utils.get_cmp_funcs().at(i).compare(
@@ -896,7 +814,7 @@ int ObMicroBlockDecoder::find_bound(
     ret = OB_INVALID_ARGUMENT;
   } else {
     ret = search_encoded_rowkey(
-        block_data_, block_size_, &header_, key, *datum_utils_,
+        *pax_reader_, block_data_, block_size_, key, *datum_utils_,
         false, lower_bound, begin_idx, end_idx, row_idx, equal);
   }
   return ret;
@@ -916,7 +834,7 @@ int ObMicroBlockDecoder::find_bound(
   } else if (OB_UNLIKELY(nullptr == datum_utils_ || !range.is_valid())) {
     ret = OB_INVALID_ARGUMENT;
   } else if (OB_FAIL(search_encoded_rowkey(
-          block_data_, block_size_, &header_, range.get_start_key(), *datum_utils_,
+          *pax_reader_, block_data_, block_size_, range.get_start_key(), *datum_utils_,
           false, true, begin_idx, row_count_, row_idx, equal))) {
   } else {
     end_key_begin_idx = row_idx;
@@ -946,7 +864,7 @@ int ObMicroBlockDecoder::get_row_count(int64_t &row_count)
   if (IS_NOT_INIT) {
     ret = OB_NOT_INIT;
   } else {
-    row_count = header_.row_count_;
+    row_count = row_count_;
   }
   return ret;
 }
@@ -980,7 +898,6 @@ int ObMicroBlockDecoder::filter_truncate_evaluator(
     ObArenaAllocator &allocator = decoder_allocator_.get_inner_allocator();
     int32_t *row_ids = nullptr;
     int32_t *result_offsets = nullptr;
-    const char **cell_datas = nullptr;
     ObDatum *column_datums = nullptr;
     char *datum_payloads = nullptr;
     ObStorageDatum *projected_row = nullptr;
@@ -988,7 +905,6 @@ int ObMicroBlockDecoder::filter_truncate_evaluator(
     if (OB_UNLIKELY(column_count <= 0) ||
         OB_ISNULL(row_ids = static_cast<int32_t *>(allocator.alloc(sizeof(int32_t) * count))) ||
         OB_ISNULL(result_offsets = static_cast<int32_t *>(allocator.alloc(sizeof(int32_t) * count))) ||
-        OB_ISNULL(cell_datas = static_cast<const char **>(allocator.alloc(sizeof(char *) * count))) ||
         OB_ISNULL(column_datums = static_cast<ObDatum *>(
             allocator.alloc(sizeof(ObDatum) * column_count * count))) ||
         OB_ISNULL(datum_payloads = static_cast<char *>(
@@ -997,7 +913,6 @@ int ObMicroBlockDecoder::filter_truncate_evaluator(
             allocator.alloc(sizeof(ObStorageDatum) * column_count)))) {
       ret = OB_ALLOCATE_MEMORY_FAILED;
     } else {
-      MEMSET(cell_datas, 0, sizeof(char *) * count);
       for (int64_t i = 0; i < column_count * count; ++i) {
         new (column_datums + i) ObDatum();
         column_datums[i].ptr_ = datum_payloads + i * OBJ_DATUM_DECIMALINT_MAX_RES_SIZE;
@@ -1020,10 +935,10 @@ int ObMicroBlockDecoder::filter_truncate_evaluator(
     for (int64_t column = 0; OB_SUCC(ret) && column < column_count && active_count > 0; ++column) {
       const int64_t column_index = evaluator.referenced_column(column);
       ObDatum *datums = column_datums + column * count;
-      if (OB_UNLIKELY(column_index < 0 || column_index >= header_.column_count_)) {
+      if (OB_UNLIKELY(column_index < 0 || column_index >= column_count_)) {
         ret = OB_INDEX_OUT_OF_RANGE;
       } else if (OB_FAIL(get_col_datums(
-                     column_index, row_ids, cell_datas, active_count, datums))) {
+                     column_index, row_ids, active_count, datums))) {
       }
     }
     for (int64_t row = 0; OB_SUCC(ret) && row < active_count; ++row) {
@@ -1041,7 +956,7 @@ int ObMicroBlockDecoder::filter_truncate_evaluator(
       }
     }
     LOG_TRACE("[TRUNCATE INFO] encoded micro block truncate filter", K(ret), K(start), K(count),
-              K(result_bitmap.popcnt()), K(result_bitmap), K_(header));
+              K(result_bitmap.popcnt()), K(result_bitmap), K_(row_count), K_(column_count));
   }
   return ret;
 }
@@ -1051,7 +966,6 @@ int ObMicroBlockDecoder::get_rows(
     const common::ObIArray<const share::schema::ObColumnParam *> &col_params,
     const bool is_padding_mode,
     const int32_t *row_ids,
-    const char **cell_datas,
     const int64_t row_cap,
     common::ObIArray<ObSqlDatumInfo> &datum_infos,
     const int64_t datum_offset)
@@ -1060,11 +974,10 @@ int ObMicroBlockDecoder::get_rows(
   decoder_allocator_.reuse();
   if (IS_NOT_INIT) {
     ret = OB_NOT_INIT;
-  } else if (OB_UNLIKELY(nullptr == row_ids || nullptr == cell_datas ||
-                         cols.count() != datum_infos.count())) {
+  } else if (OB_UNLIKELY(nullptr == row_ids || cols.count() != datum_infos.count())) {
     ret = OB_INVALID_ARGUMENT;
   } else {
-    ret = try_get_rows_rust(cols, row_ids, cell_datas, row_cap, datum_infos, datum_offset,
+    ret = try_get_rows_rust(cols, row_ids, row_cap, datum_infos, datum_offset,
                             false, true);
     for (int64_t i = 0; OB_SUCC(ret) && i < cols.count(); i++) {
       common::ObDatum *col_datums = datum_infos.at(i).datum_ptr_ + datum_offset;
@@ -1086,7 +999,6 @@ int ObMicroBlockDecoder::get_rows(
 int ObMicroBlockDecoder::try_get_rows_rust(
     const common::ObIArray<int32_t> &cols,
     const int32_t *row_ids,
-    const char **cell_datas,
     const int64_t row_cap,
     common::ObIArray<ObSqlDatumInfo> &datum_infos,
     const int64_t datum_offset,
@@ -1094,7 +1006,6 @@ int ObMicroBlockDecoder::try_get_rows_rust(
     const bool reverse_trans_version)
 {
   int ret = OB_SUCCESS;
-  UNUSED(cell_datas);
   if (row_cap < 0 || row_cap > UINT32_MAX || block_size_ <= 0 || nullptr == block_data_) {
     return OB_INVALID_ARGUMENT;
   }
@@ -1120,9 +1031,6 @@ int ObMicroBlockDecoder::try_get_rows_rust(
     const int64_t store_idx = columns_[col_id].store_idx_;
     if (store_idx < 0) {
       continue;
-    }
-    if (store_idx < 0 || store_idx >= header_.column_count_) {
-      return OB_INVALID_DATA;
     }
     rust_result_columns[i] = rust_columns.size();
     rust_columns.push_back(static_cast<uint32_t>(store_idx));
@@ -1161,8 +1069,9 @@ int ObMicroBlockDecoder::try_get_rows_rust(
             preserve_nop ? RustNopMode::AS_EXTENDED : RustNopMode::AS_NULL,
             &decoder_allocator_.get_inner_allocator(), datum);
       }
-      if (OB_SUCC(ret) && reverse_trans_version && header_.is_trans_version_column_idx(
-              static_cast<int64_t>(rust_columns[rust_result_columns[col_idx]]))) {
+      if (OB_SUCC(ret) && reverse_trans_version && rowkey_column_count_ > 0 &&
+          rust_columns[rust_result_columns[col_idx]] ==
+              rowkey_column_count_ - ObMultiVersionRowkeyHelpper::get_extra_rowkey_col_cnt()) {
         ret = storage::reverse_trans_version_val(datums, row_cap);
       }
     }
@@ -1231,7 +1140,7 @@ int ObMicroBlockDecoder::get_row_count(
         count = 0;
       }
     } else {
-      if (store_idx < 0 || store_idx >= header_.column_count_) {
+      if (store_idx < 0 || store_idx >= column_count_) {
         return OB_INVALID_DATA;
       }
       const rust::Slice<const uint8_t> block(
@@ -1260,16 +1169,15 @@ int ObMicroBlockDecoder::get_aggregate_result(
 {
   int ret = OB_SUCCESS;
   decoder_allocator_.reuse();
-  const char **cell_datas = agg_datum_buf.get_cell_datas();
   ObDatum *datum_buf = agg_datum_buf.get_datums();
-  if (OB_FAIL(get_col_datums(col_offset, row_ids, cell_datas, row_cap, datum_buf))) {
+  if (OB_FAIL(get_col_datums(col_offset, row_ids, row_cap, datum_buf))) {
   } else if (agg_cell.need_padding() && OB_FAIL(storage::pad_on_datums(
                                           col_param.get_accuracy(),
                                           col_param.get_meta_type().get_collation_type(),
                                           decoder_allocator_.get_inner_allocator(),
                                           row_cap,
                                           datum_buf))) {
-  } else if (col_param.get_meta_type().is_lob_storage() && header_.has_lob_out_row() &&
+  } else if (col_param.get_meta_type().is_lob_storage() && has_lob_out_row_ &&
         OB_FAIL(fill_datums_lob_locator(iter_param, context, col_param, row_cap, datum_buf))) {
   } else if (OB_FAIL(agg_cell.eval_batch(datum_buf, row_cap))) {
   }
@@ -1279,7 +1187,6 @@ int ObMicroBlockDecoder::get_aggregate_result(
 int ObMicroBlockDecoder::get_col_datums(
     int32_t col_id,
     const int32_t *row_ids,
-    const char **cell_datas,
     const int64_t row_cap,
     common::ObDatum *col_datums)
 {
@@ -1289,7 +1196,7 @@ int ObMicroBlockDecoder::get_col_datums(
   if (OB_FAIL(rust_cols.push_back(col_id))) {
   } else if (OB_FAIL(rust_infos.push_back(ObSqlDatumInfo(col_datums, nullptr)))) {
   } else {
-    ret = try_get_rows_rust(rust_cols, row_ids, cell_datas, row_cap, rust_infos, 0, false, true);
+    ret = try_get_rows_rust(rust_cols, row_ids, row_cap, rust_infos, 0, false, true);
   }
   return ret;
 }
@@ -1305,14 +1212,13 @@ int ObMicroBlockDecoder::get_column_datum(
   int ret = OB_SUCCESS;
   if (IS_NOT_INIT) {
     ret = OB_NOT_INIT;
-  } else if (OB_UNLIKELY(col_offset < 0 || col_offset >= header_.column_count_
+  } else if (OB_UNLIKELY(col_offset < 0 || col_offset >= column_count_
              || row_index < 0 || row_index >= row_count_ || row_index > INT32_MAX)) {
     ret = OB_INVALID_ARGUMENT;
   } else {
     const int32_t row_id = static_cast<int32_t>(row_index);
-    const char *cell_data = nullptr;
     datum.reuse();
-    if (OB_FAIL(get_col_datums(col_offset, &row_id, &cell_data, 1, &datum))) {
+    if (OB_FAIL(get_col_datums(col_offset, &row_id, 1, &datum))) {
     } else if (col_param.get_meta_type().is_lob_storage() && !datum.is_null() && !datum.get_lob_data().in_row_) {
       if (OB_FAIL(context.lob_locator_helper_->fill_lob_locator_v2(datum, col_param, iter_param, context))) {
       }

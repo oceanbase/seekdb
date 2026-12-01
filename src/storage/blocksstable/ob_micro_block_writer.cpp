@@ -28,10 +28,9 @@ namespace blocksstable
 struct ObMicroBlockWriter::RustBlockBuffer
 {
   RustBlockBuffer()
-    : writer(micro_block::new_flat_writer()), bytes()
+    : writer(micro_block::new_flat_writer())
   {}
   rust::Box<micro_block::FlatWriter> writer;
-  rust::Vec<uint8_t> bytes;
 };
 
 static int rust_code_to_ret(const micro_block::Code code)
@@ -65,7 +64,6 @@ ObMicroBlockWriter::ObMicroBlockWriter()
    rust_block_(),
    column_checksums_(),
    hash_index_store_desc_(nullptr),
-   previous_row_ended_key_(false),
    is_major_(false),
    is_inited_(false)
 {
@@ -255,20 +253,39 @@ int ObMicroBlockWriter::append_row(const ObDatumRow &row)
     row_meta.multi_version_flag = row.mvcc_row_flag_.flag_;
     row_meta.trans_id = row.trans_id_.get_id();
     const rust::Slice<const micro_block::InputCell> input(cells.begin(), cells.count());
-    micro_block::FlatAppendResult result = micro_block::append_flat_row(
+    struct HashContext {
+      const ObDatumRow &row;
+      const ObDataStoreDesc *desc;
+    };
+    const HashContext hash_context{row, hash_index_store_desc_};
+    const micro_block::RowkeyHasher hasher(&hash_context, [](const void *opaque, uint64_t &hash) noexcept {
+      const auto &context = *static_cast<const HashContext *>(opaque);
+      int ret = OB_SUCCESS;
+      ObDatumRowkey rowkey;
+      if (OB_ISNULL(context.desc)
+          || context.row.get_column_count() < context.desc->get_schema_rowkey_col_cnt()) {
+        ret = OB_INVALID_ARGUMENT;
+      } else if (OB_FAIL(rowkey.assign(context.row.storage_datums_, context.desc->get_schema_rowkey_col_cnt()))) {
+      } else {
+        ret = rowkey.murmurhash(0, context.desc->get_datum_utils(), hash);
+      }
+      return ret;
+    });
+    const auto result = micro_block::append_flat_row(
         *rust_block_->writer, input, row_meta,
         static_cast<uint32_t>(rowkey_column_count_),
-        static_cast<uint64_t>(block_size_upper_bound_));
-    if (OB_FAIL(rust_code_to_ret(result.code))) {
+        static_cast<uint64_t>(block_size_upper_bound_),
+        row.is_ghost_row(), row.mvcc_row_flag_.is_last_multi_version_row(), hasher);
+    if (OB_SUCCESS != result.hash_error) {
+      ret = result.hash_error;
+      STORAGE_LOG(WARN, "failed to hash flat rowkey", KR(ret), K(row));
+    } else if (OB_FAIL(rust_code_to_ret(result.code))) {
     } else if (OB_UNLIKELY(result.accepted_rows != static_cast<std::size_t>(row_count_)
                            + (result.is_full ? 0 : 1))) {
       ret = OB_INVALID_DATA;
     } else if (result.is_full) {
       ret = OB_BUF_NOT_ENOUGH;
     } else if (FALSE_IT(++row_count_)) {
-    } else if (micro_block::FlatHashWriteState::Disabled != result.hash_state
-               && OB_FAIL(append_row_to_hash_index(
-                   row, micro_block::FlatHashWriteState::Empty == result.hash_state))) {
     } else if (is_major_ && OB_FAIL(checksum_helper_.cal_column_checksum(
         row, &column_checksums_[0]))) {
       STORAGE_LOG(WARN, "fail to cal column chksum", K(ret), K(row));
@@ -283,7 +300,7 @@ int ObMicroBlockWriter::append_row(const ObDatumRow &row)
   return ret;
 }
 
-int ObMicroBlockWriter::build_block(char *&buf, int64_t &size)
+int ObMicroBlockWriter::build_block(ObMicroBlockDesc &micro_block_desc)
 {
   int ret = OB_SUCCESS;
   if(!is_inited_){
@@ -306,17 +323,16 @@ int ObMicroBlockWriter::build_block(char *&buf, int64_t &size)
     const uint64_t *checksums = is_major_
         ? reinterpret_cast<const uint64_t *>(&column_checksums_[0]) : &empty_checksum;
     micro_block::BuildResult result = micro_block::finish_flat_writer(
-        *rust_block_->writer, options,
+        *rust_block_->writer, *pending_record_, options,
         rust::Slice<const uint64_t>(checksums, column_checksums_.count()));
     if (OB_FAIL(rust_code_to_ret(result.code))) {
-    } else if (OB_UNLIKELY(result.accepted_rows != static_cast<std::size_t>(row_count_)
-                           || result.block.empty()
-                           || result.block.size() > static_cast<std::size_t>(INT64_MAX))) {
+    } else if (OB_UNLIKELY(result.metadata.row_count != static_cast<std::size_t>(row_count_)
+                           || result.payload.empty()
+                           || result.payload.size() > static_cast<std::size_t>(INT64_MAX))) {
       ret = OB_INVALID_DATA;
     } else {
-      rust_block_->bytes = std::move(result.block);
-      buf = reinterpret_cast<char *>(rust_block_->bytes.data());
-      size = rust_block_->bytes.size();
+      micro_block_desc.set_pending_record(*pending_record_,
+          reinterpret_cast<const char *>(result.payload.data()), result.metadata);
     }
   }
   return ret;
@@ -333,7 +349,6 @@ void ObMicroBlockWriter::reset()
   rust_block_.reset();
   column_checksums_.reset();
   hash_index_store_desc_ = nullptr;
-  previous_row_ended_key_ = false;
   col_desc_array_ = nullptr;
   is_inited_ = false;
 }
@@ -341,11 +356,7 @@ void ObMicroBlockWriter::reset()
 void ObMicroBlockWriter::reuse()
 {
   ObIMicroBlockWriter::reuse();
-  if (rust_block_) {
-    rust_block_->bytes = rust::Vec<uint8_t>();
-  }
   column_checksums_.reuse();
-  previous_row_ended_key_ = false;
   row_count_ = 0;
 }
 
@@ -399,31 +410,6 @@ int ObMicroBlockWriter::init_hash_index_policy(const ObDataStoreDesc &data_store
         hash_index_store_desc_ = &data_store_desc;
       }
     }
-  }
-  return ret;
-}
-
-int ObMicroBlockWriter::append_row_to_hash_index(const ObDatumRow &row, bool hash_index_empty)
-{
-  int ret = OB_SUCCESS;
-  const int64_t rowkey_count = hash_index_store_desc_->get_schema_rowkey_col_cnt();
-  if (OB_UNLIKELY(!row.is_valid() || row.get_column_count() < rowkey_count)) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (!row.is_ghost_row() && (previous_row_ended_key_ || hash_index_empty)) {
-    ObDatumRowkey rowkey;
-    uint64_t hash = 0;
-    if (OB_FAIL(rowkey.assign(row.storage_datums_, rowkey_count))) {
-    } else if (OB_FAIL(rowkey.murmurhash(0, hash_index_store_desc_->get_datum_utils(), hash))) {
-    } else if (OB_FAIL(rust_code_to_ret(micro_block::add_flat_hash_entry(
-        *rust_block_->writer, static_cast<std::size_t>(row_count_ - 1), hash)))) {
-    }
-  }
-  if (OB_SUCC(ret)) {
-    previous_row_ended_key_ = row.mvcc_row_flag_.is_last_multi_version_row();
-  } else {
-    micro_block::disable_flat_hash_index(*rust_block_->writer);
-    hash_index_store_desc_ = nullptr;
-    STORAGE_LOG(WARN, "failed to add row to flat hash index", KR(ret), K(row));
   }
   return ret;
 }

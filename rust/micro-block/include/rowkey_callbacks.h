@@ -44,4 +44,19 @@ private:
   Compare compare_;
 };
 
+class RowkeyHasher
+{
+public:
+  using Hash = int32_t (*)(const void *, uint64_t &) noexcept;
+
+  RowkeyHasher(const void *context, Hash hash) noexcept : context_(context), hash_(hash) {}
+
+  // The writer invokes this synchronously before committing an eligible row.
+  int32_t hash(uint64_t &value) const noexcept { return hash_(context_, value); }
+
+private:
+  const void *context_;
+  Hash hash_;
+};
+
 } // namespace oceanbase::blocksstable::micro_block

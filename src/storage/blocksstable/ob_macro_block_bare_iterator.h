@@ -68,7 +68,7 @@ public:
                                 const ObDataStoreDesc &data_store_desc,
                                 ObIAllocator &allocator,
                                 const bool need_check_sum);
-  int get_next_micro_block_desc(ObMicroBlockDesc &uncompressed_micro_block_desc,
+  int get_next_micro_block_desc(ObMicroBlockData &expanded_block,
                                 ObMicroBlockDesc &micro_block_desc,
                                 ObIAllocator &allocator);
   int get_next_micro_block_desc(
@@ -92,12 +92,7 @@ protected:
       const bool is_right_border);
   int set_reader(const ObRowStoreType store_type);
 private:
-  int generate_uncompressed_micro_block(
-    const ObDatumRowkey &rowkey,
-    const ObMicroBlockHeader *header,
-    const ObMicroBlockData &micro_block,
-    ObIAllocator &allocator,
-    ObMicroBlockDesc &micro_block_desc);
+  int next_record(ObMicroBlockData &micro_block, int64_t &offset, ObMicroBlockHeader &header);
   int generate_micro_block(
     const ObDatumRowkey &rowkey,
     const ObMicroBlockHeader *header,
@@ -112,7 +107,7 @@ private:
     ObMicroBlockDesc &micro_block_desc);
   int read_stored_record(const int64_t offset, ObMicroBlockHeader &header) const;
   int expand_record(ObMacroBlockReader &reader, const ObMicroBlockHeader &header,
-      const char *buf, const int64_t size, const bool need_copy, ObMicroBlockData &block);
+      const bool need_copy, ObMicroBlockData &block);
 protected:
   ObArenaAllocator allocator_;
   const char *macro_block_buf_;

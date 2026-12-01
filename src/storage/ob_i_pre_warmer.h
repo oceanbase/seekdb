@@ -27,6 +27,7 @@ class ObITableReadInfo;
 namespace blocksstable
 {
 struct ObMicroBlockDesc;
+struct ObMicroBlockData;
 }
 namespace common
 {
@@ -41,7 +42,7 @@ public:
   virtual ~ObIPreWarmer() {}
   virtual int init(const storage::ObITableReadInfo *table_read_info) = 0;
   virtual void reuse() = 0;
-  virtual int reserve(const blocksstable::ObMicroBlockDesc &micro_block_desc,
+  virtual int reserve(const blocksstable::ObMicroBlockData &expanded_block,
                       bool &reserve_succ_flag,
                       const int64_t level = 0) = 0;
   virtual int add(const blocksstable::ObMicroBlockDesc &micro_block_desc, const bool reserve_succ_flag) = 0;

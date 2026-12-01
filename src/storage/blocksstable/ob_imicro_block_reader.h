@@ -17,7 +17,7 @@
 #ifndef OB_STORAGE_BLOCKSSTABLE_OB_IMICRO_BLOCK_READER_H_
 #define OB_STORAGE_BLOCKSSTABLE_OB_IMICRO_BLOCK_READER_H_
 
-//#include "ob_imicro_block_reader.h"
+#include <array>
 #include "share/ob_define.h"
 #include "lib/utility/ob_print_utils.h"
 #include "common/ob_store_format.h"
@@ -50,6 +50,10 @@ class ObIMvccCtx;
 };
 namespace blocksstable
 {
+namespace micro_block
+{
+enum class ExpandedOrigin : uint8_t;
+}
 struct ObMicroIndexInfo;
 struct MicroBlockRowMeta
 {
@@ -159,22 +163,29 @@ public:
     int64_t pos = 0;
     return header.deserialize(buf_, size_, pos);
   }
-  int get_expanded_micro_header(ObMicroBlockHeader &header) const
-  {
-    return header.deserialize_expanded_record(buf_, size_);
-  }
   ObRowStoreType get_store_type() const
   {
+    if (has_admitted_layout()) {
+      return row_store_type_;
+    }
     ObMicroBlockHeader header;
     return OB_SUCCESS == get_micro_header(header)
       ? static_cast<ObRowStoreType>(header.row_store_type_)
       : MAX_ROW_STORE;
   }
-  int validate_flat_layout(const ObMicroBlockHeader &header);
-  bool has_validated_flat_layout() const
+  int admit_expanded_layout();
+  // The block must be the direct expansion or an exact copy of this record.
+  int admit_expanded_layout(const ObMicroBlockHeader &record);
+  const std::array<uint32_t, 7> &get_flat_layout() const { return layout_; }
+  const std::array<uint32_t, 7> *get_pax_layout() const
   {
-    return nullptr != flat_validated_buf_ && buf_ == flat_validated_buf_
-        && size_ == flat_validated_size_;
+    return has_admitted_layout()
+        && (row_store_type_ == ENCODING_ROW_STORE || row_store_type_ == SELECTIVE_ENCODING_ROW_STORE)
+        ? &layout_ : nullptr;
+  }
+  bool has_admitted_layout() const
+  {
+    return nullptr != admitted_buf_ && buf_ == admitted_buf_ && size_ == admitted_size_;
   }
 
   TO_STRING_KV(KP_(buf), K_(size), KP_(extra_buf), K_(extra_size), K_(type));
@@ -189,10 +200,14 @@ public:
   static const int64_t ALIGN_REDUNDANCY_SIZE = ALIGN_SIZE - 1;
 
 private:
+  int admit_expanded_layout(micro_block::ExpandedOrigin origin);
   friend class ObMicroBlockCacheValue;
+  friend class ObIMicroBlockFlatReader;
+  std::array<uint32_t, 7> layout_{};
   // Proof follows a pinned, immutable buffer. A deep copy must rebind it.
-  const char *flat_validated_buf_ = nullptr;
-  int64_t flat_validated_size_ = 0;
+  const char *admitted_buf_ = nullptr;
+  int64_t admitted_size_ = 0;
+  ObRowStoreType row_store_type_ = MAX_ROW_STORE;
 };
 
 class ObMicroBlock

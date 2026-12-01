@@ -34,10 +34,9 @@ using namespace common;
 struct ObMicroBlockEncoder::RustBlockBuffer
 {
   RustBlockBuffer()
-    : writer(micro_block::new_pax_writer()), bytes()
+    : writer(micro_block::new_pax_writer())
   {}
   rust::Box<micro_block::PaxWriter> writer;
-  rust::Vec<uint8_t> bytes;
 };
 
 static int rust_code_to_ret(const micro_block::Code code)
@@ -156,6 +155,7 @@ void ObMicroBlockEncoder::reset()
   ObIMicroBlockWriter::reset();
   rust_block_.reset();
   column_checksums_.reset();
+  accepted_rows_ = 0;
   is_inited_ = false;
   expand_pct_ = DEFAULT_ESTIMATE_REAL_SIZE_PCT;
 }
@@ -165,6 +165,7 @@ void ObMicroBlockEncoder::reuse()
   ObIMicroBlockWriter::reuse();
   rust_block_.reset();
   column_checksums_.reuse();
+  accepted_rows_ = 0;
 }
 
 void ObMicroBlockEncoder::dump_diagnose_info()
@@ -256,6 +257,7 @@ int ObMicroBlockEncoder::append_row(const ObDatumRow &row)
         STORAGE_LOG(WARN, "fail to cal row chksum", K(ret), K(row), K_(checksum_helper));
       }
       if (OB_SUCC(ret)) {
+        accepted_rows_ = result.accepted_rows;
         has_lob_out_row_ = has_lob_out_row;
         cal_row_stat(row);
       } else {
@@ -284,7 +286,7 @@ int ObMicroBlockEncoder::check_out_row_columns(const ObDatumRow &row, bool &has_
   return ret;
 }
 
-int ObMicroBlockEncoder::build_block(char *&buf, int64_t &size)
+int ObMicroBlockEncoder::build_block(ObMicroBlockDesc &micro_block_desc)
 {
   int ret = OB_SUCCESS;
   if (IS_NOT_INIT) {
@@ -297,34 +299,23 @@ int ObMicroBlockEncoder::build_block(char *&buf, int64_t &size)
         ? reinterpret_cast<const uint64_t *>(&column_checksums_[0]) : &empty_checksum;
     const std::size_t column_checksum_count = ctx_.need_calc_column_chksum_
         ? static_cast<std::size_t>(ctx_.column_cnt_) : 0;
-    const std::size_t header_size = micro_block::pax_writer_header_size(*rust_block_->writer);
-    const micro_block::WriterStatsResult stats = micro_block::pax_writer_stats(
-        *rust_block_->writer, static_cast<uint64_t>(expand_pct_));
-    micro_block::BuildResult result = micro_block::finish_pax_writer(
-        *rust_block_->writer,
+    auto result = micro_block::finish_pax_writer(
+        *rust_block_->writer, *pending_record_,
         rust::Slice<const uint64_t>(column_checksums, column_checksum_count),
         !has_lob_out_row_, max_merged_trans_version_);
-    if (OB_FAIL(rust_code_to_ret(stats.code))) {
-    } else if (OB_FAIL(rust_code_to_ret(result.code))) {
-    } else if (OB_UNLIKELY(stats.original_size > static_cast<uint64_t>(INT64_MAX)
-                           || result.block.size() > static_cast<std::size_t>(INT64_MAX)
-                           || result.block.size() < header_size)) {
+    if (OB_FAIL(rust_code_to_ret(result.code))) {
+    } else if (OB_UNLIKELY(result.original_size > static_cast<uint64_t>(INT64_MAX)
+                           || result.payload.size() > static_cast<std::size_t>(INT64_MAX))) {
       ret = OB_INVALID_DATA;
     } else {
-      ctx_.estimate_block_size_ += stats.original_size;
-      ctx_.real_block_size_ += result.block.size() - header_size;
+      ctx_.estimate_block_size_ += result.original_size;
+      ctx_.real_block_size_ += result.encoded_body_size;
       ctx_.micro_block_cnt_++;
-      rust_block_->bytes = std::move(result.block);
-      buf = reinterpret_cast<char *>(rust_block_->bytes.data());
-      size = static_cast<int64_t>(rust_block_->bytes.size());
+      micro_block_desc.set_pending_record(*pending_record_,
+          reinterpret_cast<const char *>(result.payload.data()), result.metadata);
     }
   }
   return ret;
-}
-
-int64_t ObMicroBlockEncoder::get_row_count() const
-{
-  return rust_block_ ? micro_block::pax_writer_row_count(*rust_block_->writer) : 0;
 }
 
 int64_t ObMicroBlockEncoder::get_block_size() const

@@ -125,7 +125,7 @@ int ObIndexBlockDataTransformer::transform(
   } else {
     const int64_t col_cnt = micro_header.column_count_;
     const int64_t row_cnt = micro_header.row_count_;
-    const int64_t micro_header_size = micro_header.get_serialize_size();
+    const int64_t micro_header_size = micro_header.header_size_;
     MEMCPY(block_buf, block_data.get_buf(), micro_header_size);
     pos = micro_header_size;
     ObIndexBlockDataHeader *idx_header = new (block_buf + pos) ObIndexBlockDataHeader();
@@ -200,7 +200,7 @@ int ObIndexBlockDataTransformer::get_transformed_upper_mem_size(
 {
   int ret = OB_SUCCESS;
   int64_t rowkey_vector_size = 0;
-  mem_limit = micro_header.get_serialize_size()
+  mem_limit = micro_header.header_size_
       + sizeof(ObIndexBlockDataHeader)
       + micro_header.row_count_ * sizeof(ObStorageDatum)
       + micro_header.row_count_ * sizeof(common::ObPointerSwizzleNode);

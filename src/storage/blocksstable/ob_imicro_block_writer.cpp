@@ -15,6 +15,7 @@
  */
 
 #include "ob_imicro_block_writer.h"
+#include "rust/micro_block.h"
 #include "storage/blocksstable/index_block/ob_index_block_aggregator.h"
 namespace oceanbase
 {
@@ -39,8 +40,7 @@ void ObMicroBlockDesc::reset()
   buf_ = NULL;
   header_ = nullptr;
   header_storage_.reset();
-  serialized_header_ = nullptr;
-  writable_header_ = nullptr;
+  pending_ = nullptr;
   aggregated_row_ = NULL;
   buf_size_ = 0;
   data_size_ = 0;
@@ -62,33 +62,56 @@ void ObMicroBlockDesc::reset()
 
 bool ObMicroBlockDesc::is_complete_micro_block_memory() const
 {
-  return nullptr != header_ && nullptr != serialized_header_
-      && serialized_header_ + header_->header_size_ == buf_;
+  return nullptr != header_ && nullptr != get_block_buf()
+      && get_block_buf() + header_->header_size_ == buf_;
 }
 
 void ObMicroBlockDesc::set_header(const ObMicroBlockHeader &header, const char *serialized_header)
 {
   header_storage_ = header;
   header_ = &header_storage_;
-  serialized_header_ = serialized_header;
-  writable_header_ = nullptr;
+  header_storage_.rebind_prefix(serialized_header);
+  pending_ = nullptr;
 }
 
-int ObMicroBlockDesc::init_header(const char *block, const int64_t size)
+void ObMicroBlockDesc::set_pending_record(
+    micro_block::PendingRecord &record, const char *payload, const micro_block::RecordMetadata &metadata)
 {
-  ObMicroBlockHeader header;
-  const int ret = header.deserialize_and_check_header(block, size);
-  if (OB_SUCCESS == ret) {
-    set_header(header, block);
-  }
-  return ret;
+  header_storage_.set_record(metadata, nullptr);
+  header_ = &header_storage_;
+  pending_ = &record;
+  buf_ = payload;
+  buf_size_ = metadata.data_length;
+  data_size_ = metadata.data_length;
+  original_size_ = metadata.original_length;
+  row_count_ = metadata.row_count;
+  column_count_ = metadata.column_count;
 }
 
-int ObMicroBlockDesc::init_writable_header(char *block, const int64_t size)
+int ObMicroBlockDesc::seal_original()
 {
-  const int ret = init_header(block, size);
-  if (OB_SUCCESS == ret) {
-    writable_header_ = block;
+  return nullptr != pending_ ? seal_pending(buf_, buf_size_)
+      : nullptr != get_block_buf() ? OB_SUCCESS : OB_INVALID_ARGUMENT;
+}
+
+int ObMicroBlockDesc::seal_pending(const char *payload, const int64_t size)
+{
+  int ret = OB_SUCCESS;
+  const bool original = payload == buf_;
+  if (OB_UNLIKELY(nullptr == payload || size <= 0 || (original && size != buf_size_))) {
+    ret = OB_INVALID_ARGUMENT;
+  } else {
+    const auto input = original ? rust::Slice<const uint8_t>()
+        : rust::Slice<const uint8_t>(reinterpret_cast<const uint8_t *>(payload), size);
+    const auto result = micro_block::seal_pending_record(*pending_, input);
+    if (OB_FAIL(record_status(result.code))) {
+    } else {
+      const char *prefix = reinterpret_cast<const char *>(result.bytes.data());
+      header_storage_.set_record(result.metadata, prefix);
+      pending_ = nullptr;
+      buf_ = payload;
+      buf_size_ = result.metadata.data_zlength;
+    }
   }
   return ret;
 }
@@ -96,23 +119,28 @@ int ObMicroBlockDesc::init_writable_header(char *block, const int64_t size)
 int ObMicroBlockDesc::seal(const char *payload, const int64_t size, common::ObIAllocator &allocator)
 {
   int ret = OB_SUCCESS;
-  ObMicroBlockHeader final_header = header_storage_;
-  char *prefix = writable_header_;
-  if (nullptr == prefix) {
-    int64_t pos = 0;
-    if (OB_ISNULL(prefix = static_cast<char *>(allocator.alloc(final_header.header_size_)))) {
+  if (nullptr != pending_) {
+    ret = seal_pending(payload, size);
+  } else if (OB_UNLIKELY(nullptr == get_block_buf() || nullptr == payload || size <= 0)) {
+    ret = OB_INVALID_ARGUMENT;
+  } else if (payload != buf_ || size != header_storage_.data_zlength_) {
+    const size_t prefix_size = header_storage_.header_size_;
+    auto *prefix = static_cast<uint8_t *>(allocator.alloc(prefix_size));
+    if (OB_ISNULL(prefix)) {
       ret = OB_ALLOCATE_MEMORY_FAILED;
-    } else if (OB_FAIL(header_storage_.serialize(prefix, final_header.header_size_, pos))) {
-    } else if (OB_FAIL(final_header.deserialize_and_check_header(prefix, pos))) {
+    } else {
+      const auto result = micro_block::seal_stored_record_prefix(
+          rust::Slice<const uint8_t>(reinterpret_cast<const uint8_t *>(get_block_buf()), prefix_size),
+          rust::Slice<uint8_t>(prefix, prefix_size),
+          rust::Slice<const uint8_t>(reinterpret_cast<const uint8_t *>(payload), size));
+      if (OB_FAIL(record_status(result.code))) {
+      } else {
+        const char *serialized = reinterpret_cast<const char *>(prefix);
+        header_storage_.set_record(result.metadata, serialized);
+        buf_ = payload;
+        buf_size_ = result.metadata.data_zlength;
+      }
     }
-  }
-  if (OB_FAIL(ret)) {
-  } else if (OB_FAIL(final_header.seal(prefix, payload, size))) {
-  } else {
-    set_header(final_header, prefix);
-    writable_header_ = prefix;
-    buf_ = payload;
-    buf_size_ = size;
   }
   return ret;
 }
@@ -141,9 +169,9 @@ int ObMicroBlockDesc::deep_copy(
       } else if (OB_ISNULL(block_buffer = (char *)allocator.alloc(block_size))) {
         ret = OB_ALLOCATE_MEMORY_FAILED;
         STORAGE_LOG(WARN, "failed to alloc micro block buf", K(ret));
-      } else if (OB_FAIL(header_->serialize(block_buffer, block_size, pos))) {
-      } else if (OB_FAIL(dst.init_header(block_buffer, pos))) {
+      } else if (OB_FAIL(header_->copy_prefix(block_buffer, block_size, pos))) {
       } else {
+        dst.set_header(*header_, block_buffer);
         MEMCPY(block_buffer + pos, buf_, buf_size_);
         dst.buf_ = block_buffer + pos;
         dst.buf_size_ = buf_size_;
@@ -196,28 +224,26 @@ int ObMicroBlockDesc::deep_copy(
  /**
  * -------------------------------------------------------------------ObIMicroBlockWriter-------------------------------------------------------------------
  */
+void ObIMicroBlockWriter::PendingRecordDeleter::operator()(micro_block::PendingRecord *record) const
+{
+  rust::Box<micro_block::PendingRecord>::from_raw(record);
+}
+
 int ObIMicroBlockWriter::build_micro_block_desc(ObMicroBlockDesc &micro_block_desc)
 {
   int ret = OB_SUCCESS;
   micro_block_desc.reset();
-
-  char *block_buffer = NULL;
-  int64_t block_size = 0;
-  if (OB_FAIL(build_block(block_buffer, block_size))) {
-  } else if (OB_FAIL(micro_block_desc.init_writable_header(block_buffer, block_size))) {
+  if (!pending_record_) {
+    pending_record_.reset(micro_block::new_pending_record().into_raw());
+  }
+  if (OB_FAIL(build_block(micro_block_desc))) {
   } else {
-    micro_block_desc.buf_ = block_buffer + micro_block_desc.header_->header_size_;
-    micro_block_desc.buf_size_ = block_size - micro_block_desc.header_->header_size_;
-    micro_block_desc.data_size_ = micro_block_desc.buf_size_;
-    micro_block_desc.row_count_ = get_row_count();
-    micro_block_desc.column_count_ = get_column_count();
     micro_block_desc.row_count_delta_ = get_row_count_delta();
     micro_block_desc.max_merged_trans_version_ = get_max_merged_trans_version();
     micro_block_desc.contain_uncommitted_row_ = is_contain_uncommitted_row();
     micro_block_desc.block_checksum_ = get_micro_block_checksum();
     micro_block_desc.has_string_out_row_ = has_string_out_row_;
     micro_block_desc.has_lob_out_row_ = has_lob_out_row_;
-    micro_block_desc.original_size_ = micro_block_desc.header_->original_length_;
     micro_block_desc.is_last_row_last_flag_ = is_last_row_last_flag();
   }
   // do not reuse micro writer here

@@ -114,7 +114,6 @@ public:
       const int32_t *row_ids,
       const int64_t row_cap,
       const int64_t vector_offset,
-      const char **cell_datas,
       const sql::ObExprPtrIArray &exprs,
       common::ObIArray<ObSqlDatumInfo> &datum_infos,
       const common::ObIArray<blocksstable::ObStorageDatum> *default_datums,
@@ -205,8 +204,7 @@ protected:
   const blocksstable::ObSSTable *sstable_;
   ObIMicroBlockReader *reader_;
   ObMicroBlockReader *flat_reader_;
-  ObIMicroBlockDecoder *decoder_;
-  ObMicroBlockDecoder *pax_decoder_;
+  ObMicroBlockDecoder *decoder_;
   const storage::ObTableIterParam *param_;
   storage::ObTableAccessContext *context_;
   ObIAllocator &allocator_;

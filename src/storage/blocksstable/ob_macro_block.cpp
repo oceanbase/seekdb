@@ -223,14 +223,12 @@ int64_t ObMacroBlock::calc_basic_micro_block_data_offset(
 int ObMacroBlock::check_micro_block(const ObMicroBlockDesc &micro_block_desc) const
 {
   int ret = OB_SUCCESS;
-  if (OB_UNLIKELY(!micro_block_desc.is_valid())) {
+  if (OB_UNLIKELY(!micro_block_desc.is_valid()
+      || micro_block_desc.buf_size_ != micro_block_desc.header_->data_zlength_)) {
     ret = OB_INVALID_ARGUMENT;
     STORAGE_LOG(WARN, "invalid arguments", K(micro_block_desc), K(ret));
-  } else {
-    const int64_t header_size = micro_block_desc.header_->header_size_;
-    if (micro_block_desc.buf_size_ + header_size > get_remain_size()) {
-      ret = OB_BUF_NOT_ENOUGH;
-    }
+  } else if (micro_block_desc.header_->get_stored_size() > get_remain_size()) {
+    ret = OB_BUF_NOT_ENOUGH;
   }
   return ret;
 }
@@ -257,9 +255,9 @@ int ObMacroBlock::write_micro_block(const ObMicroBlockDesc &micro_block_desc,
     const ObMicroBlockHeader *header = micro_block_desc.header_;
     is_dirty_ = true;
     int64_t pos = 0;
-    if (OB_FAIL(header->serialize(data_.current(), header->header_size_, pos))) {
+    if (OB_FAIL(header->copy_prefix(data_.current(), header->header_size_, pos))) {
     } else if (FALSE_IT(MEMCPY(data_.current() + pos, data_buf, data_size))) {
-    } else if (OB_FAIL(data_.advance(header->header_size_ + data_size))) {
+    } else if (OB_FAIL(data_.advance(header->get_stored_size()))) {
     } else {
       ++macro_header_.fixed_header_.micro_block_count_;
       macro_header_.fixed_header_.micro_block_data_size_ = static_cast<int32_t>(get_data_size() - data_base_offset_);
@@ -301,9 +299,9 @@ int ObMacroBlock::write_index_micro_block(
     const char *data_buf = micro_block_desc.buf_;
     const int64_t data_size = micro_block_desc.buf_size_;
     const ObMicroBlockHeader *header = micro_block_desc.header_;
-    const int64_t block_size = header->header_size_ + data_size;
+    const int64_t block_size = header->get_stored_size();
     int64_t pos = 0;
-    if (OB_FAIL(header->serialize(data_.current(), header->header_size_, pos))) {
+    if (OB_FAIL(header->copy_prefix(data_.current(), header->header_size_, pos))) {
     } else if (FALSE_IT(MEMCPY(data_.current() + pos, data_buf, data_size))) {
     } else if (OB_FAIL(data_.advance(block_size))) {
     } else if (is_leaf_index_block) {

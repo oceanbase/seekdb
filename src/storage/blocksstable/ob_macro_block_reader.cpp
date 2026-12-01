@@ -102,31 +102,29 @@ int ObMacroBlockReader::decompress_data(
   return ret;
 }
 
-int ObMacroBlockReader::decompress_data_with_prealloc_buf(
+int ObMacroBlockReader::expand_record_into(
+    const ObMicroBlockHeader &header,
     const common::ObCompressorType compressor_type,
-    const char *buf,
-    const int64_t size,
-    char *uncomp_buf,
-    const int64_t uncomp_buf_size)
+    char *out,
+    const int64_t out_size)
 {
   int ret = OB_SUCCESS;
-  int64_t uncomp_size = 0;
-  if (OB_ISNULL(buf) || OB_UNLIKELY(size <= 0) || OB_ISNULL(uncomp_buf)
-      || OB_UNLIKELY(uncomp_buf_size <= 0)) {
+  const char *record = header.get_prefix();
+  if (OB_ISNULL(out) || OB_UNLIKELY(!header.has_checked_stored_record()
+      || out_size != header.get_expanded_size() || header.data_zlength_ == 0 || header.data_length_ == 0)) {
     ret = OB_INVALID_ARGUMENT;
-  } else if (size == uncomp_buf_size) {
-    MEMCPY(uncomp_buf, buf, size);
+  } else if (!header.is_compressed_data()) {
+    MEMCPY(out, record, out_size);
   } else {
     const auto result = compression::decompress(
         static_cast<uint8_t>(compressor_type),
-        reinterpret_cast<const uint8_t *>(buf), size,
-        reinterpret_cast<uint8_t *>(uncomp_buf), uncomp_buf_size);
+        reinterpret_cast<const uint8_t *>(record + header.header_size_), header.data_zlength_,
+        reinterpret_cast<uint8_t *>(out + header.header_size_), header.data_length_);
     if (OB_FAIL(compression_error_code(result.code))) {
+    } else if (OB_UNLIKELY(result.size != header.data_length_)) {
+      ret = OB_ERR_UNEXPECTED;
     } else {
-      uncomp_size = static_cast<int64_t>(result.size);
-      if (OB_UNLIKELY(uncomp_size != uncomp_buf_size)) {
-        ret = OB_ERR_UNEXPECTED;
-      }
+      MEMCPY(out, record, header.header_size_);
     }
   }
   return ret;
@@ -173,18 +171,16 @@ int ObMacroBlockReader::decompress_data(
   int ret = OB_SUCCESS;
   ObMicroBlockHeader header;
   if (OB_FAIL(header.deserialize_and_check_record(input, size))) {
-  } else if (OB_FAIL(do_decompress_data(header, deserialize_meta, input, size,
+  } else if (OB_FAIL(expand_record(header, deserialize_meta.compressor_type_,
       uncomp_buf, uncomp_size, is_compressed, need_deep_copy, ext_allocator))) {
   }
 
   return ret;
 }
 
-int ObMacroBlockReader::do_decompress_data(
+int ObMacroBlockReader::expand_record(
     const ObMicroBlockHeader &header,
-    const ObMicroBlockDesMeta &deserialize_meta,
-    const char *src_buf,
-    const int64_t src_buf_size,
+    const common::ObCompressorType compressor_type,
     const char *&uncomp_buf,
     int64_t &uncomp_size,
     bool &is_compressed,
@@ -192,16 +188,15 @@ int ObMacroBlockReader::do_decompress_data(
     ObIAllocator *ext_allocator)
 {
   int ret = OB_SUCCESS;
-  if (OB_ISNULL(src_buf) || OB_UNLIKELY(!header.is_valid()
-      || src_buf_size != header.get_stored_size())) {
+  if (OB_UNLIKELY(!header.has_checked_stored_record())) {
     ret = OB_INVALID_ARGUMENT;
   } else {
     is_compressed = header.is_compressed_data();
     if (!is_compressed && !need_deep_copy) {
-      uncomp_buf = src_buf;
-      uncomp_size = src_buf_size;
+      uncomp_buf = header.get_prefix();
+      uncomp_size = header.get_stored_size();
     } else {
-      const int64_t output_size = static_cast<int64_t>(header.header_size_) + header.data_length_;
+      const int64_t output_size = header.get_expanded_size();
       char *out = nullptr;
       if (nullptr != ext_allocator) {
         ret = alloc_buf(*ext_allocator, output_size, out);
@@ -209,11 +204,8 @@ int ObMacroBlockReader::do_decompress_data(
         out = uncomp_buf_;
       }
       if (OB_FAIL(ret)) {
-      } else if (OB_FAIL(decompress_data_with_prealloc_buf(deserialize_meta.compressor_type_,
-          src_buf + header.header_size_, header.data_zlength_,
-          out + header.header_size_, header.data_length_))) {
+      } else if (OB_FAIL(expand_record_into(header, compressor_type, out, output_size))) {
       } else {
-        MEMCPY(out, src_buf, header.header_size_);
         uncomp_buf = out;
         uncomp_size = output_size;
       }

@@ -41,7 +41,7 @@ public:
            const int64_t column_count);
 
   virtual int append_row(const ObDatumRow &row);
-  virtual int build_block(char *&buf, int64_t &size);
+  virtual int build_block(ObMicroBlockDesc &micro_block_desc);
   virtual void reuse();
 
   virtual int64_t get_block_size() const override;
@@ -55,7 +55,6 @@ private:
   int process_out_row_columns(const ObDatumRow &row);
 
   int init_hash_index_policy(const ObDataStoreDesc &data_store_desc);
-  int append_row_to_hash_index(const ObDatumRow &row, bool hash_index_empty);
 
 private:
   int64_t micro_block_size_limit_;
@@ -66,7 +65,6 @@ private:
   std::unique_ptr<RustBlockBuffer> rust_block_;
   common::ObArray<int64_t> column_checksums_;
   const ObDataStoreDesc *hash_index_store_desc_;
-  bool previous_row_ended_key_;
   bool is_major_;
   bool is_inited_;
 };

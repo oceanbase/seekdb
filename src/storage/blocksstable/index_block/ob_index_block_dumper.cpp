@@ -339,6 +339,7 @@ int ObBaseIndexBlockDumper::close_to_mem(ObIndexBlockInfo& index_block_info)
   ObMicroBlockDesc tmp_desc;
   if (OB_UNLIKELY(0 == meta_micro_writer_->get_row_count())) {
   } else if (OB_FAIL(meta_micro_writer_->build_micro_block_desc(tmp_desc))) {
+  } else if (OB_FAIL(tmp_desc.seal_original())) {
   } else if (FALSE_IT(tmp_desc.last_rowkey_ = last_rowkey_)) {
   } else if (OB_ISNULL(index_block_info.micro_block_desc_ = OB_NEWx(ObMicroBlockDesc, sstable_allocator_))){
     ret = OB_ALLOCATE_MEMORY_FAILED;
