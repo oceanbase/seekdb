@@ -1916,20 +1916,6 @@ pub(crate) mod ffi {
         select_mode: TableSelectMode,
         has_partition: bool,
     }
-    enum MergeStrategy {
-        Fail,
-        Theirs,
-        Ours,
-    }
-    struct MergeTableDefinition<'a> {
-        incoming: &'a Node,
-        current: &'a Node,
-        strategy: MergeStrategy,
-    }
-    struct DiffTableDefinition<'a> {
-        incoming: &'a Node,
-        current: &'a Node,
-    }
     struct RuntimeSelector<'a> {
         marker: &'a [u8],
         target: &'a [u8],
@@ -2187,8 +2173,6 @@ pub(crate) mod ffi {
         fn drop_if_exists(node: &Node) -> bool;
         fn drop_temporary(node: &Node) -> bool;
         fn drop_relations(node: &Node) -> &[Node];
-        unsafe fn merge_table_definition<'a>(node: &'a Node) -> MergeTableDefinition<'a>;
-        unsafe fn diff_table_definition<'a>(node: &'a Node) -> DiffTableDefinition<'a>;
         fn rename_actions(node: &Node) -> &[Node];
         fn rename_source(node: &Node) -> &Node;
         fn rename_destination(node: &Node) -> &Node;
@@ -2797,7 +2781,7 @@ use crate::ddl::{
     column_generation_expression, column_position_name, column_skip_index, column_srid,
     database_name, drop_if_exists, drop_index_name, drop_index_relation,
     drop_relations, drop_temporary, foreign_key_definition,
-    foreign_key_name, merge_table_definition, diff_table_definition,
+    foreign_key_name,
     index_column_expression, index_column_has_prefix, index_column_prefix, index_definition,
     index_definition_name, index_definition_partition, index_definition_table, index_option_global,
     partition_definition, partition_element, partition_subpartition, primary_key_columns,

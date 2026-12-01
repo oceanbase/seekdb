@@ -92,8 +92,7 @@
 #include "sql/engine/prepare/ob_execute_executor.h"
 #include "sql/engine/prepare/ob_deallocate_executor.h"
 #include "share/ob_structured_event_logger.h"
-#include "sql/resolver/cmd/ob_merge_table_stmt.h"
-#include "sql/engine/cmd/ob_merge_table_executor.h"
+#include "sql/resolver/cmd/table_comparison_command.h"
 
 namespace oceanbase
 {
@@ -253,7 +252,7 @@ int ObCmdExecutor::execute(ObExecContext &ctx, ObICmd &cmd)
         break;
       }
       case stmt::T_MERGE_TABLE: {
-        DEFINE_EXECUTE_CMD(ObMergeTableStmt, ObMergeTableExecutor);
+        DEFINE_EXECUTE_CMD(TableMergeStmt, TableMergeExecutor);
         break;
       }
       case stmt::T_RECYCLEBIN_RESTORE_TABLE: {

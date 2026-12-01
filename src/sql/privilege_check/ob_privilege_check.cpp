@@ -49,7 +49,7 @@
 #include "sql/resolver/ddl/ob_analyze_stmt.h"
 #include "sql/resolver/dcl/ob_alter_user_role_stmt.h"
 #include "sql/optimizer/ob_optimizer_util.h"
-#include "sql/resolver/cmd/ob_merge_table_stmt.h"
+#include "sql/resolver/cmd/table_comparison_command.h"
 
 namespace oceanbase {
 using namespace share;
@@ -1515,19 +1515,25 @@ int get_merge_table_stmt_need_privs(
   } else if (stmt::T_MERGE_TABLE != basic_stmt->get_stmt_type()) {
     ret = OB_ERR_UNEXPECTED;
   } else {
-    const ObMergeTableStmt *merge_stmt = static_cast<const ObMergeTableStmt *>(basic_stmt);
-    ObNeedPriv need_priv;
-    need_priv.priv_level_ = OB_PRIV_TABLE_LEVEL;
-    need_priv.is_sys_table_ = false;
-    need_priv.db_ = merge_stmt->get_inc_db_name();
-    need_priv.table_ = merge_stmt->get_inc_table_name();
-    need_priv.priv_set_ = OB_PRIV_SELECT;
-    ADD_NEED_PRIV(need_priv);
-    if (OB_SUCC(ret)) {
-      need_priv.db_ = merge_stmt->get_cur_db_name();
-      need_priv.table_ = merge_stmt->get_cur_table_name();
-      need_priv.priv_set_ = OB_PRIV_SELECT | OB_PRIV_INSERT | OB_PRIV_UPDATE;
+    const auto *request = static_cast<const TableMergeStmt *>(basic_stmt)->request();
+    if (OB_ISNULL(request)) {
+      ret = OB_ERR_UNEXPECTED;
+    } else if (const auto tables = request->merge_privileges(); !tables.available) {
+      ret = OB_ERR_UNEXPECTED;
+    } else {
+      ObNeedPriv need_priv;
+      need_priv.priv_level_ = OB_PRIV_TABLE_LEVEL;
+      need_priv.is_sys_table_ = false;
+      need_priv.db_ = syntax_text(tables.source_database);
+      need_priv.table_ = syntax_text(tables.source_table);
+      need_priv.priv_set_ = OB_PRIV_SELECT;
       ADD_NEED_PRIV(need_priv);
+      if (OB_SUCC(ret)) {
+        need_priv.db_ = syntax_text(tables.destination_database);
+        need_priv.table_ = syntax_text(tables.destination_table);
+        need_priv.priv_set_ = OB_PRIV_SELECT | OB_PRIV_INSERT | OB_PRIV_UPDATE;
+        ADD_NEED_PRIV(need_priv);
+      }
     }
   }
   return ret;

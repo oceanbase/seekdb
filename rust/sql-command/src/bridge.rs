@@ -29,6 +29,9 @@ use crate::ddl_wait::{
     wait_for_task, DdlTaskId, DdlTaskObserver, TaskCompletion, UnknownStatus, WaitOutcome,
     WaitPolicy,
 };
+use crate::table_comparison::{
+    self, Column, ComparisonCatalog, ComparisonFacts, MergeError, MergeSession, TableComparison,
+};
 use crate::table_copy::{
     self, LikeOptions, TableCopy, TableCopyCatalog, TableCopyFacts, TableCopyService, TableName,
     Tables,
@@ -36,7 +39,8 @@ use crate::table_copy::{
 use crate::task::{TaskCancellationService, TaskIdError, TaskIdentifier};
 use crate::{ManagementBindError, ManagementCommand, ManagementError, MergeService};
 use sql_parser::{
-    AccountPrincipal, ForkDatabaseSyntax, Node, TableCopyKind, TableCopySyntax, TableNameSyntax,
+    AccountPrincipal, ForkDatabaseSyntax, Node, TableComparisonKind, TableComparisonSyntax,
+    TableCopyKind, TableCopySyntax, TableNameSyntax,
 };
 use std::pin::Pin;
 use std::time::Duration;
@@ -133,6 +137,39 @@ mod ffi {
     struct ManagementResult {
         status: ManagementStatus,
         service_code: i32,
+    }
+
+    struct ComparisonColumn {
+        name: Vec<u8>,
+        primary_key: bool,
+        generated: bool,
+    }
+
+    struct ComparisonSnapshot {
+        code: i32,
+        current: TableNameFact,
+        incoming: TableNameFact,
+        identical_columns: bool,
+        columns: Vec<ComparisonColumn>,
+    }
+
+    enum ComparisonStatus {
+        Bound,
+        WrongStatement,
+        CatalogError,
+        DifferentColumns,
+        MissingPrimaryKey,
+    }
+
+    struct MergeResult {
+        code: i32,
+        affected_rows: i64,
+        conflicts: i64,
+    }
+
+    struct MergeRows {
+        code: i32,
+        rows: i64,
     }
 
     struct TableNameInput<'a> {
@@ -272,6 +309,22 @@ mod ffi {
         #[namespace = "oceanbase::sql"]
         type ObResolverParams;
 
+        type ComparisonCatalogAdapter;
+        fn read_comparison_catalog(
+            ctx: &ComparisonCatalogAdapter,
+            incoming: TableNameInput<'_>,
+            current: TableNameInput<'_>,
+            merge: bool,
+        ) -> ComparisonSnapshot;
+
+        type MergeSessionAdapter;
+        fn merge_in_transaction(session: &MergeSessionAdapter) -> bool;
+        fn merge_start_transaction(session: Pin<&mut MergeSessionAdapter>) -> i32;
+        fn merge_commit(session: Pin<&mut MergeSessionAdapter>) -> i32;
+        fn merge_rollback(session: Pin<&mut MergeSessionAdapter>) -> i32;
+        fn merge_count_conflicts(session: Pin<&mut MergeSessionAdapter>, sql: &[u8]) -> MergeRows;
+        fn merge_write(session: Pin<&mut MergeSessionAdapter>, sql: &[u8]) -> MergeRows;
+
         type TableCopyCatalogAdapter;
         fn resolve_copy_tables(
             ctx: &TableCopyCatalogAdapter,
@@ -386,6 +439,21 @@ mod ffi {
             self: &AccountLockBinding,
             ctx: &ObExecContext,
         ) -> AccountLockResult;
+
+        type TableComparisonBinding;
+        fn bind_table_comparison(
+            statement: &Node,
+            ctx: &ComparisonCatalogAdapter,
+        ) -> Box<TableComparisonBinding>;
+        fn status(self: &TableComparisonBinding) -> ComparisonStatus;
+        fn catalog_error(self: &TableComparisonBinding) -> i32;
+        fn diff_sql(self: &TableComparisonBinding) -> &[u8];
+        // The statement keeps the binding alive for privilege checking.
+        unsafe fn merge_privileges<'a>(self: &'a TableComparisonBinding) -> TablePair<'a>;
+        fn execute_table_merge(
+            self: &TableComparisonBinding,
+            session: Pin<&mut MergeSessionAdapter>,
+        ) -> MergeResult;
 
         type TableCopyBinding;
         fn bind_table_copy(
@@ -513,6 +581,155 @@ impl ManagementBinding {
     }
 }
 
+struct TableComparisonBinding(Result<Option<TableComparison>, table_comparison::BindError<i32>>);
+
+struct ComparisonAdapter<'a>(&'a ffi::ComparisonCatalogAdapter);
+
+impl ComparisonCatalog for ComparisonAdapter<'_> {
+    type Error = i32;
+    fn comparison_facts(
+        &mut self,
+        syntax: &TableComparisonSyntax<'_>,
+    ) -> Result<ComparisonFacts, Self::Error> {
+        let result = ffi::read_comparison_catalog(
+            self.0,
+            table_name_input(&syntax.incoming),
+            table_name_input(&syntax.current),
+            matches!(syntax.kind, TableComparisonKind::Merge(_)),
+        );
+        service_result(result.code)?;
+        Ok(ComparisonFacts {
+            current: table_name_fact(result.current),
+            incoming: table_name_fact(result.incoming),
+            identical_columns: result.identical_columns,
+            columns: result
+                .columns
+                .into_iter()
+                .map(|column| Column {
+                    name: column.name.into_boxed_slice(),
+                    primary_key: column.primary_key,
+                    generated: column.generated,
+                })
+                .collect(),
+        })
+    }
+}
+
+fn bind_table_comparison(
+    statement: &Node,
+    ctx: &ffi::ComparisonCatalogAdapter,
+) -> Box<TableComparisonBinding> {
+    Box::new(TableComparisonBinding(TableComparison::bind(
+        statement,
+        &mut ComparisonAdapter(ctx),
+    )))
+}
+
+struct MergeAdapter<'a>(Pin<&'a mut ffi::MergeSessionAdapter>);
+
+impl MergeSession for MergeAdapter<'_> {
+    type Error = i32;
+
+    fn in_transaction(&self) -> bool {
+        ffi::merge_in_transaction(&self.0)
+    }
+
+    fn start(&mut self) -> Result<(), i32> {
+        service_result(ffi::merge_start_transaction(self.0.as_mut()))
+    }
+
+    fn commit(&mut self) -> Result<(), i32> {
+        service_result(ffi::merge_commit(self.0.as_mut()))
+    }
+
+    fn rollback(&mut self) -> Result<(), i32> {
+        service_result(ffi::merge_rollback(self.0.as_mut()))
+    }
+
+    fn count_conflicts(&mut self, sql: &[u8]) -> Result<i64, i32> {
+        let result = ffi::merge_count_conflicts(self.0.as_mut(), sql);
+        service_result(result.code)?;
+        Ok(result.rows)
+    }
+
+    fn write(&mut self, sql: &[u8]) -> Result<i64, i32> {
+        let result = ffi::merge_write(self.0.as_mut(), sql);
+        service_result(result.code)?;
+        Ok(result.rows)
+    }
+}
+
+impl TableComparisonBinding {
+    fn status(&self) -> ffi::ComparisonStatus {
+        use ffi::ComparisonStatus as Status;
+        use table_comparison::BindError;
+        match self.0 {
+            Ok(Some(_)) => Status::Bound,
+            Ok(None) => Status::WrongStatement,
+            Err(BindError::Catalog(_)) => Status::CatalogError,
+            Err(BindError::DifferentColumns) => Status::DifferentColumns,
+            Err(BindError::MissingPrimaryKey) => Status::MissingPrimaryKey,
+        }
+    }
+
+    fn catalog_error(&self) -> i32 {
+        match self.0 {
+            Err(table_comparison::BindError::Catalog(code)) => code,
+            _ => ERR_UNEXPECTED,
+        }
+    }
+
+    fn diff_sql(&self) -> &[u8] {
+        match &self.0 {
+            Ok(Some(TableComparison::Diff(sql))) => sql,
+            _ => &[],
+        }
+    }
+
+    fn merge_privileges(&self) -> ffi::TablePair<'_> {
+        match &self.0 {
+            Ok(Some(TableComparison::Merge(command))) => {
+                table_pair(Some((&command.incoming, &command.current)))
+            }
+            _ => table_pair(None),
+        }
+    }
+
+    fn execute_table_merge(&self, session: Pin<&mut ffi::MergeSessionAdapter>) -> ffi::MergeResult {
+        let mut result = ffi::MergeResult {
+            code: 0,
+            affected_rows: 0,
+            conflicts: 0,
+        };
+        match &self.0 {
+            Ok(Some(TableComparison::Merge(command))) => {
+                match command.execute(&mut MergeAdapter(session)) {
+                    Ok(rows) => result.affected_rows = rows,
+                    Err(MergeError::Service(code)) => result.code = code,
+                    Err(MergeError::Conflicts(count)) => result.conflicts = count,
+                }
+            }
+            _ => result.code = ERR_UNEXPECTED,
+        }
+        result
+    }
+}
+
+fn table_name_input<'a>(name: &TableNameSyntax<'a>) -> ffi::TableNameInput<'a> {
+    ffi::TableNameInput {
+        table: name.table.as_text(),
+        database: name.database.map_or(&[], |name| name.as_text()),
+        has_database: name.database.is_some(),
+    }
+}
+
+fn table_name_fact(name: ffi::TableNameFact) -> TableName {
+    TableName {
+        database: name.database.into_boxed_slice(),
+        table: name.table.into_boxed_slice(),
+    }
+}
+
 struct TableCopyBinding(Result<Option<TableCopy>, table_copy::BindError<i32>>);
 
 struct TableCatalog<'a>(&'a ffi::TableCopyCatalogAdapter);
@@ -521,28 +738,17 @@ impl TableCopyCatalog for TableCatalog<'_> {
     type Error = i32;
 
     fn resolve_tables(&mut self, syntax: &TableCopySyntax<'_>) -> Result<TableCopyFacts, i32> {
-        fn name_input<'a>(name: &TableNameSyntax<'a>) -> ffi::TableNameInput<'a> {
-            ffi::TableNameInput {
-                table: name.table.as_text(),
-                database: name.database.map_or(&[], |name| name.as_text()),
-                has_database: name.database.is_some(),
-            }
-        }
         let result = ffi::resolve_copy_tables(
             self.0,
-            name_input(&syntax.source),
-            name_input(&syntax.destination),
+            table_name_input(&syntax.source),
+            table_name_input(&syntax.destination),
             matches!(syntax.kind, TableCopyKind::Like { .. }),
         );
         service_result(result.code)?;
-        let name = |name: ffi::TableNameFact| TableName {
-            database: name.database.into_boxed_slice(),
-            table: name.table.into_boxed_slice(),
-        };
         Ok(TableCopyFacts {
             tables: Tables {
-                source: name(result.source),
-                destination: name(result.destination),
+                source: table_name_fact(result.source),
+                destination: table_name_fact(result.destination),
             },
             same_table: result.same_table,
             protected_destination: result.protected_destination,
@@ -558,13 +764,13 @@ fn bind_table_copy(statement: &Node, ctx: &ffi::TableCopyCatalogAdapter) -> Box<
     )))
 }
 
-fn table_pair(tables: Option<&Tables>) -> ffi::TablePair<'_> {
+fn table_pair<'a>(tables: Option<(&'a TableName, &'a TableName)>) -> ffi::TablePair<'a> {
     ffi::TablePair {
         available: tables.is_some(),
-        source_database: tables.map_or(&[], |tables| &tables.source.database),
-        source_table: tables.map_or(&[], |tables| &tables.source.table),
-        destination_database: tables.map_or(&[], |tables| &tables.destination.database),
-        destination_table: tables.map_or(&[], |tables| &tables.destination.table),
+        source_database: tables.map_or(&[], |(source, _)| &source.database),
+        source_table: tables.map_or(&[], |(source, _)| &source.table),
+        destination_database: tables.map_or(&[], |(_, destination)| &destination.database),
+        destination_table: tables.map_or(&[], |(_, destination)| &destination.table),
     }
 }
 
@@ -579,7 +785,7 @@ impl TableCopyService for TableService<'_> {
     fn create_like(&mut self, tables: &Tables, options: LikeOptions) -> Result<(), i32> {
         service_result(ffi::create_table_like(
             self.ctx,
-            table_pair(Some(tables)),
+            table_pair(Some((&tables.source, &tables.destination))),
             ffi::TableLikeOptions {
                 temporary: options.temporary,
                 if_not_exists: options.if_not_exists,
@@ -590,7 +796,11 @@ impl TableCopyService for TableService<'_> {
     }
 
     fn submit_fork(&mut self, tables: &Tables) -> Result<table_copy::ForkSubmission, i32> {
-        let result = ffi::submit_fork_table(self.ctx, table_pair(Some(tables)), self.ddl_sql);
+        let result = ffi::submit_fork_table(
+            self.ctx,
+            table_pair(Some((&tables.source, &tables.destination))),
+            self.ddl_sql,
+        );
         service_result(result.code)?;
         Ok(table_copy::ForkSubmission {
             table_id: result.schema_id,
@@ -639,7 +849,7 @@ impl TableCopyBinding {
                 .as_ref()
                 .ok()
                 .and_then(|request| request.as_ref())
-                .map(|request| &request.tables),
+                .map(|request| (&request.tables.source, &request.tables.destination)),
         )
     }
 

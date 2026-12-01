@@ -71,7 +71,7 @@ pub use bridge::ffi::{
     ShowFilter, LiteralReference, StatisticsScope, StatisticsSizeKind, StatisticsColumnKind,
 };
 pub use access::{AccountLockSyntax, AccountPrincipal};
-pub use ddl::{DatabaseDefinitionSyntax, DatabaseOption, DatabaseRecycleSyntax, DropDatabaseSyntax, ForkDatabaseSyntax, TableCopyKind, TableCopySyntax, TableNameSyntax};
+pub use ddl::{DatabaseDefinitionSyntax, DatabaseOption, DatabaseRecycleSyntax, DropDatabaseSyntax, ForkDatabaseSyntax, TableComparisonKind, TableComparisonSyntax, TableMergeStrategy, TableCopyKind, TableCopySyntax, TableNameSyntax};
 pub use node::Node;
 pub use parser::{parse, Parsed};
 pub use diagnostic::ParseFailure;

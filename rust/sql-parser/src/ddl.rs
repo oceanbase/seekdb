@@ -812,25 +812,43 @@ pub(crate) fn fork_source(node: &Node) -> &Node {
 pub(crate) fn fork_destination(node: &Node) -> &Node {
     &node.children[0]
 }
-pub(crate) fn merge_table_definition(node: &Node) -> crate::bridge::ffi::MergeTableDefinition<'_> {
-    use crate::bridge::ffi::{MergeStrategy, MergeTableDefinition};
-    MergeTableDefinition {
-        incoming: &node.children[0],
-        current: &node.children[1],
-        strategy: match node.value {
-            0 => MergeStrategy::Fail,
-            1 => MergeStrategy::Theirs,
-            2 => MergeStrategy::Ours,
-            _ => unreachable!(),
-        },
+pub enum TableMergeStrategy {
+    Fail,
+    Theirs,
+    Ours,
+}
+
+pub enum TableComparisonKind {
+    Diff,
+    Merge(TableMergeStrategy),
+}
+
+pub struct TableComparisonSyntax<'a> {
+    pub incoming: TableNameSyntax<'a>,
+    pub current: TableNameSyntax<'a>,
+    pub kind: TableComparisonKind,
+}
+
+impl Node {
+    pub fn table_comparison(&self) -> Option<TableComparisonSyntax<'_>> {
+        let kind = match self.kind {
+            Kind::MergeTable => TableComparisonKind::Merge(match self.value {
+                0 => TableMergeStrategy::Fail,
+                1 => TableMergeStrategy::Theirs,
+                2 => TableMergeStrategy::Ours,
+                _ => unreachable!(),
+            }),
+            Kind::DiffTable => TableComparisonKind::Diff,
+            _ => return None,
+        };
+        Some(TableComparisonSyntax {
+            incoming: TableNameSyntax::from_relation(&self.children[0]),
+            current: TableNameSyntax::from_relation(&self.children[1]),
+            kind,
+        })
     }
 }
-pub(crate) fn diff_table_definition(node: &Node) -> crate::bridge::ffi::DiffTableDefinition<'_> {
-    crate::bridge::ffi::DiffTableDefinition {
-        incoming: &node.children[0],
-        current: &node.children[1],
-    }
-}
+
 pub(crate) fn rename_actions(node: &Node) -> &[Node] {
     &node.children
 }

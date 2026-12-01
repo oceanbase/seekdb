@@ -30,8 +30,7 @@
 #include "sql/resolver/ddl/ob_rename_table_resolver.h"
 #include "sql/resolver/ddl/ob_truncate_table_resolver.h"
 #include "sql/resolver/ddl/table_copy_command.h"
-#include "sql/resolver/cmd/merge_table_resolver.h"
-#include "sql/resolver/cmd/diff_table_resolver.h"
+#include "sql/resolver/cmd/table_comparison_command.h"
 #include "sql/resolver/ddl/ob_alter_table_resolver.h"
 #include "sql/resolver/ddl/ob_drop_table_resolver.h"
 #include "sql/resolver/ddl/ob_create_index_resolver.h"
@@ -274,11 +273,11 @@ int ObResolver::resolve(const peg::Node &statement, ObStmt *&stmt)
         break;
       case peg::NodeKind::DiffTable:
         params_.resolver_scope_stmt_type_ = T_DIFF_TABLE;
-        ret = select_stmt_resolver_func<DiffTableResolver>(params_, statement, stmt);
+        ret = select_stmt_resolver_func<TableDiffResolver>(params_, statement, stmt);
         break;
       case peg::NodeKind::MergeTable:
         params_.resolver_scope_stmt_type_ = T_MERGE_TABLE;
-        ret = stmt_resolver_func<MergeTableResolver>(params_, statement, stmt);
+        ret = stmt_resolver_func<TableMergeResolver>(params_, statement, stmt);
         break;
       case peg::NodeKind::Freeze:
         params_.resolver_scope_stmt_type_ = T_FREEZE;

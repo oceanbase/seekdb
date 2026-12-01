@@ -53,8 +53,21 @@ int32_t suspend_merge(const ObExecContext &ctx) noexcept;
 int32_t resume_merge(const ObExecContext &ctx) noexcept;
 int32_t clear_merge_error(const ObExecContext &ctx) noexcept;
 int32_t cancel_task(const ObExecContext &ctx, rust::Slice<const uint8_t> id) noexcept;
-struct TableCopyCatalogAdapter;
+struct ComparisonCatalogAdapter;
+struct ComparisonSnapshot;
+struct MergeSessionAdapter;
+struct MergeRows;
 struct TableNameInput;
+ComparisonSnapshot read_comparison_catalog(const ComparisonCatalogAdapter &ctx,
+    TableNameInput incoming, TableNameInput current, bool merge) noexcept;
+bool merge_in_transaction(const MergeSessionAdapter &ctx) noexcept;
+int32_t merge_start_transaction(MergeSessionAdapter &ctx) noexcept;
+int32_t merge_commit(MergeSessionAdapter &ctx) noexcept;
+int32_t merge_rollback(MergeSessionAdapter &ctx) noexcept;
+MergeRows merge_count_conflicts(MergeSessionAdapter &ctx, rust::Slice<const uint8_t> sql) noexcept;
+MergeRows merge_write(MergeSessionAdapter &ctx, rust::Slice<const uint8_t> sql) noexcept;
+
+struct TableCopyCatalogAdapter;
 struct ResolvedTablePair;
 struct TablePair;
 struct TableLikeOptions;

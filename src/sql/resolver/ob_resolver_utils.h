@@ -777,35 +777,6 @@ public:
   static int append_qualified_identifier(common::ObSqlString &sql,
                                          const common::ObString &db_name,
                                          const common::ObString &object_name);
-  static int append_qualified_name_literal(common::ObSqlString &sql,
-                                           const common::ObString &db_name,
-                                           const common::ObString &object_name);
-  static int append_col_list(common::ObSqlString &sql,
-                             const common::ObIArray<common::ObString> &cols,
-                             const char *prefix,
-                             bool start_with_comma = false);
-  static int append_binary_cond(common::ObSqlString &sql,
-                                const common::ObIArray<common::ObString> &cols,
-                                const char *op);
-  static int check_same_column_definition(const share::schema::ObColumnSchemaV2 &lhs,
-                                          const share::schema::ObColumnSchemaV2 &rhs,
-                                          bool &is_same);
-  static int advance_to_visible_column(
-      share::schema::ObTableSchema::const_column_iterator &it,
-      share::schema::ObTableSchema::const_column_iterator end);
-  static int get_comparison_table_schemas(
-      ObSchemaChecker *schema_checker,
-      const common::ObString &cur_db_name,
-      const common::ObString &cur_table_name,
-      const common::ObString &inc_db_name,
-      const common::ObString &inc_table_name,
-      const share::schema::ObTableSchema *&cur_schema,
-      const share::schema::ObTableSchema *&inc_schema);
-  static int collect_and_validate_columns(const share::schema::ObTableSchema *cur_schema,
-                                          const share::schema::ObTableSchema *inc_schema,
-                                          common::ObIArray<common::ObString> &pk_cols,
-                                          common::ObIArray<common::ObString> &val_cols,
-                                          const char *stmt_name);
 private:
 
   static double strntod(const char *str, size_t str_len, ObItemType type,

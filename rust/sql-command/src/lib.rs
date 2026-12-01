@@ -17,6 +17,7 @@ mod bridge;
 pub mod database;
 pub mod database_definition;
 pub mod ddl_wait;
+pub mod table_comparison;
 pub mod table_copy;
 pub mod task;
 
