@@ -31,7 +31,7 @@ pub enum ArithmeticOperator {
     Modulo,
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub struct Arithmetic {
     pub operator: ArithmeticOperator,
     pub left: Expression,

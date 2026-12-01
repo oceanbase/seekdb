@@ -20,6 +20,7 @@ mod parameters;
 mod predicate;
 mod scalar;
 mod sources;
+mod tail;
 pub mod types;
 mod update;
 
@@ -41,6 +42,7 @@ pub use predicate::{Comparison, LogicalOperator, Predicate};
 use scalar::OperandInput;
 use sources::{BoundFrom, SourceInput};
 pub use sources::{Source, SourceId, Sources};
+pub use tail::{BoundLimit, BoundOrder, BoundTail, LimitValue, OrderParameter};
 pub use update::{AssignmentValue, BoundAssignment, BoundUpdate};
 
 #[derive(Clone, Copy)]
@@ -50,6 +52,7 @@ pub struct QueryContext<'a> {
     pub no_unsigned_subtraction: bool,
     pub div_precision_increment: i16,
     pub inlist_rewrite_threshold: usize,
+    pub order_parameter: OrderParameter,
     pub parameterization: Option<&'a ParameterEffects>,
     pub default_database: &'a [u8],
     pub case_sensitive_table_names: bool,
@@ -64,6 +67,7 @@ impl Default for QueryContext<'_> {
             no_unsigned_subtraction: false,
             div_precision_increment: 4,
             inlist_rewrite_threshold: usize::MAX,
+            order_parameter: OrderParameter::Unsupported,
             parameterization: None,
             default_database: &[],
             case_sensitive_table_names: false,
@@ -86,6 +90,7 @@ pub enum BoundStatement<'sql, E> {
 pub struct BoundDelete<'sql> {
     pub relation: BoundTable<'sql>,
     pub filter: Vec<Predicate>,
+    pub tail: BoundTail,
 }
 
 pub struct BoundInsertTarget<'sql> {
@@ -104,6 +109,8 @@ pub struct BoundQuery<'sql> {
     pub relations: Vec<BoundTable<'sql>>,
     pub sources: Sources,
     pub filter: Vec<Predicate>,
+    pub order: Vec<BoundOrder>,
+    pub limit: Option<BoundLimit>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -127,7 +134,7 @@ pub struct OutputColumn<'sql> {
     pub parameter_template: Option<Box<ProjectionTemplate>>,
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub enum Expression {
     Null,
     Boolean(bool),
@@ -146,9 +153,13 @@ pub enum Expression {
     Arithmetic(Box<Arithmetic>),
     Predicate(Box<Predicate>),
     Row(Vec<Expression>),
+    OutputColumn {
+        index: usize,
+        ty: Option<ColumnType>,
+    },
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub struct ColumnRef {
     pub relation: RelationId,
     pub id: u64,
@@ -156,7 +167,7 @@ pub struct ColumnRef {
     pub generated: bool,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub enum ValueRef {
     Column(ColumnRef),
     Coalesced { index: usize, ty: ColumnType },
@@ -184,6 +195,7 @@ pub enum ColumnScope {
     From,
     Where,
     On,
+    Order,
 }
 
 #[derive(Debug)]
@@ -229,32 +241,43 @@ fn bind_delete<'sql, C: CatalogSnapshot + ParameterFacts>(
     context: StatementContext<'_>,
     catalog: &mut C,
 ) -> Result<Option<BoundDelete<'sql>>, BindError<C::Error>> {
-    let Some((target, filter)) = syntax.simple_delete() else {
+    let Some(delete) = syntax.simple_delete() else {
         return Ok(None);
     };
-    let Some(filter) = Conditions::read(filter, context.query) else {
+    let Some(filter) = Conditions::read(delete.filter(), context.query) else {
         return Ok(None);
     };
-    let Some(mut scope) = bind_relations([target], context.query, catalog)? else {
+    let Some(tail) = tail::TailInput::read(
+        delete.order(),
+        delete.limit(),
+        context.query,
+        tail::TailScope::Write,
+    ) else {
+        return Ok(None);
+    };
+    let Some(mut scope) = bind_relations([delete.target], context.query, catalog)? else {
         return Ok(None);
     };
     if scope[0].facts.has_triggers {
         return Ok(None);
     }
-    let Some(filter) = filter.bind(
-        &Namespace::from_tables(&scope),
-        context.query,
-        ColumnScope::Where,
-        catalog,
-    )?
-    else {
+    let namespace = Namespace::from_tables(&scope);
+    let has_column_filter = filter.references_column();
+    let Some(filter) = filter.bind(&namespace, context.query, ColumnScope::Where, catalog)? else {
         return Ok(None);
     };
-    if context.safe_updates && filter.is_empty() {
+    let Some(tail) = tail.bind(&namespace, context.query, catalog)? else {
+        return Ok(None);
+    };
+    if context.safe_updates && (filter.is_empty() || (tail.limit.is_some() && !has_column_filter)) {
         return Err(BindError::SafeUpdatesRequiresFilter);
     }
     let relation = scope.pop().expect("one delete target").relation;
-    Ok(Some(BoundDelete { relation, filter }))
+    Ok(Some(BoundDelete {
+        relation,
+        filter,
+        tail,
+    }))
 }
 
 fn bind_insert_target<'sql, C: CatalogSnapshot>(
@@ -336,11 +359,19 @@ pub fn bind_query<'sql, C: CatalogSnapshot + ParameterFacts>(
 ) -> Result<Option<BoundQuery<'sql>>, BindError<C::Error>> {
     let Some(query) = syntax
         .as_query()
-        .filter(|query| query.has_only_projection_sources_and_filter())
+        .filter(|query| query.has_only_projection_sources_filter_and_tail())
     else {
         return Ok(None);
     };
     let Some(filter) = Conditions::read(query.filter(), context) else {
+        return Ok(None);
+    };
+    let Some(tail) = tail::TailInput::read(
+        query.order(),
+        query.limit(),
+        context,
+        tail::TailScope::Select,
+    ) else {
         return Ok(None);
     };
     let Some(sources) = SourceInput::read(query.sources(), context) else {
@@ -378,6 +409,7 @@ pub fn bind_query<'sql, C: CatalogSnapshot + ParameterFacts>(
         tables: &scope,
         rows: row.as_ref().map(|row| [row.columns.as_slice(), &[]]),
         full_keys: row.as_ref().map_or(&[], |row| row.full_keys.as_slice()),
+        output: None,
     };
     let Some(filter) = filter.bind(&namespace, context, ColumnScope::Where, catalog)? else {
         return Ok(None);
@@ -479,11 +511,24 @@ pub fn bind_query<'sql, C: CatalogSnapshot + ParameterFacts>(
             parameter_template,
         });
     }
+    let Some(tail::BoundTail { order, limit }) = tail.bind(
+        &Namespace {
+            output: Some(&projection),
+            ..namespace
+        },
+        context,
+        catalog,
+    )?
+    else {
+        return Ok(None);
+    };
     Ok(Some(BoundQuery {
         projection,
         relations: scope.into_iter().map(|table| table.relation).collect(),
         sources,
         filter,
+        order,
+        limit,
     }))
 }
 

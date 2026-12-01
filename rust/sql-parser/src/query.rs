@@ -14,13 +14,30 @@
 
 use crate::bridge::ffi::{
     WindowDistributionOptions, AggregationSort, AliasForm, ExplainDisplay, ExplainFormat, IndexHintKind, InsertSource,
-    JoinCondition, JoinKind, LockKind, LockWait, MergeDirection, NullPlacement, ParallelPolicy, PlanCachePolicy,
-    ReadConsistency, SampleMethod, SampleScope, SetOperator, SortDirection,
+    JoinCondition, JoinKind, LockKind, LockWait, MergeDirection, ParallelPolicy, PlanCachePolicy,
+    ReadConsistency, SampleMethod, SampleScope, SetOperator,
 };
+pub use crate::bridge::ffi::{NullPlacement, SortDirection};
 use crate::node::{Kind, Node};
 
 #[derive(Clone, Copy)]
 pub struct Query<'a>(&'a Node);
+
+pub struct SortKey<'a> {
+    pub expression: &'a Node,
+    pub direction: SortDirection,
+    pub nulls: NullPlacement,
+}
+
+pub struct Limit<'a> {
+    pub count: &'a Node,
+    pub offset: Option<&'a Node>,
+}
+
+pub struct Delete<'a> {
+    syntax: &'a Node,
+    pub target: NamedTable<'a>,
+}
 
 #[derive(Clone, Copy)]
 pub struct Projection<'a>(&'a Node);
@@ -51,22 +68,30 @@ impl Node {
         (self.kind == Kind::Select).then_some(Query(self))
     }
 
-    pub fn simple_delete(&self) -> Option<(NamedTable<'_>, Option<&Node>)> {
+    pub fn simple_delete(&self) -> Option<Delete<'_>> {
         if self.kind != Kind::Delete
-            || !self.children.iter().all(|node| matches!(node.kind, Kind::FromList | Kind::Where))
+            || !self.children.iter().all(|node| {
+                matches!(
+                    node.kind,
+                    Kind::FromList | Kind::Where | Kind::Order | Kind::Limit | Kind::CommaLimit
+                )
+            })
         {
             return None;
         }
         let [table] = query_sources(self) else {
             return None;
         };
-        Some((table.as_named_table()?, query_has_filter(self).then(|| query_filter(self))))
+        Some(Delete {
+            syntax: self,
+            target: table.as_named_table()?,
+        })
     }
 
     pub fn simple_update(&self) -> Option<Update<'_>> {
         if self.kind != Kind::Update
             || !self.children.iter().all(|node| matches!(node.kind,
-                Kind::FromList | Kind::AssignList | Kind::Where | Kind::Order | Kind::Limit | Kind::Ignore))
+                Kind::FromList | Kind::AssignList | Kind::Where | Kind::Order | Kind::Limit | Kind::CommaLimit | Kind::Ignore))
         {
             return None;
         }
@@ -147,12 +172,42 @@ impl<'a> Update<'a> {
     pub fn filter(&self) -> Option<&'a Node> {
         query_has_filter(self.syntax).then(|| query_filter(self.syntax))
     }
+
+    pub fn order(&self) -> impl ExactSizeIterator<Item = SortKey<'a>> {
+        sort_keys(self.syntax)
+    }
+
+    pub fn limit(&self) -> Option<Limit<'a>> {
+        limit_parts(self.syntax)
+    }
+}
+
+impl<'a> Delete<'a> {
+    pub fn filter(&self) -> Option<&'a Node> {
+        query_has_filter(self.syntax).then(|| query_filter(self.syntax))
+    }
+
+    pub fn order(&self) -> impl ExactSizeIterator<Item = SortKey<'a>> {
+        sort_keys(self.syntax)
+    }
+
+    pub fn limit(&self) -> Option<Limit<'a>> {
+        limit_parts(self.syntax)
+    }
 }
 
 impl<'a> Query<'a> {
-    pub fn has_only_projection_sources_and_filter(self) -> bool {
+    pub fn has_only_projection_sources_filter_and_tail(self) -> bool {
         self.0.children.iter().all(|node| {
-            matches!(node.kind, Kind::ProjectList | Kind::FromList | Kind::Where)
+            matches!(
+                node.kind,
+                Kind::ProjectList
+                    | Kind::FromList
+                    | Kind::Where
+                    | Kind::Order
+                    | Kind::Limit
+                    | Kind::CommaLimit
+            )
         })
     }
 
@@ -167,6 +222,32 @@ impl<'a> Query<'a> {
     pub fn filter(self) -> Option<&'a Node> {
         query_has_filter(self.0).then(|| query_filter(self.0))
     }
+
+    pub fn order(self) -> impl ExactSizeIterator<Item = SortKey<'a>> {
+        sort_keys(self.0)
+    }
+
+    pub fn limit(self) -> Option<Limit<'a>> {
+        limit_parts(self.0)
+    }
+}
+
+fn sort_keys(query: &Node) -> impl ExactSizeIterator<Item = SortKey<'_>> {
+    query_order(query).iter().map(|sort| SortKey {
+        expression: sort_expression(sort),
+        direction: sort_direction(sort),
+        nulls: sort_null_placement(sort),
+    })
+}
+
+fn limit_parts(query: &Node) -> Option<Limit<'_>> {
+    query_has_limit(query).then(|| {
+        let limit = query_limit(query);
+        Limit {
+            count: limit_count(limit),
+            offset: limit_has_offset(limit).then(|| limit_offset(limit)),
+        }
+    })
 }
 
 impl<'a> Projection<'a> {

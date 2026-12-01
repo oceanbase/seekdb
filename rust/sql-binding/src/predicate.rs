@@ -22,7 +22,7 @@ use crate::{
     QueryContext, ValueRef,
 };
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub enum Comparison {
     Equal,
     NullSafeEqual,
@@ -33,14 +33,14 @@ pub enum Comparison {
     GreaterEqual,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub enum LogicalOperator {
     And,
     Or,
     Xor,
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub enum Predicate {
     NullTest {
         operand: Expression,

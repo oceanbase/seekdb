@@ -1044,7 +1044,9 @@ int binding::bind(const peg::Node &syntax, const ObResolverParams &params,
   const Context context{decimal_integers, params.session_info_->get_min_const_integer_precision(),
       is_no_unsigned_subtraction(params.session_info_->get_sql_mode()), static_cast<int16_t>(div_precision_increment),
       static_cast<size_t>(std::max<int64_t>(0, inlist_threshold)),
-      case_mode == OB_ORIGIN_AND_SENSITIVE, case_mode == OB_LOWERCASE_AND_INSENSITIVE, safe_updates};
+      case_mode == OB_ORIGIN_AND_SENSITIVE, case_mode == OB_LOWERCASE_AND_INSENSITIVE, safe_updates,
+      !params.is_prepare_protocol_ ? OrderParameterMode::Unsupported
+          : params.is_prepare_stage_ ? OrderParameterMode::Prepare : OrderParameterMode::Constant};
   OX(result = bind_statement(syntax, effects, sql_bytes(params.syntax_->original_source()),
       sql_bytes(params.session_info_->get_database_name()), context, catalog));
   return ret;
@@ -1058,6 +1060,7 @@ int binding::report_error(const Diagnostic &result)
     case ColumnScope::From: scope_name = T_FROM_SCOPE; break;
     case ColumnScope::On: scope_name = T_ON_SCOPE; break;
     case ColumnScope::Where: scope_name = T_WHERE_SCOPE; break;
+    case ColumnScope::Order: scope_name = T_ORDER_SCOPE; break;
     default: break;
   }
   const ObString scope = ObString::make_string(get_scope_name(scope_name));
@@ -1193,6 +1196,8 @@ struct BoundExpressions {
   int lower(const binding::ExpressionBinding &expression, ObRawExpr *&expr);
   int share(ObRawExpr *&expr);
   int lower_operation(const binding::OperationBinding &operation, ObRawExpr *&expr);
+  int lower_order(const binding::OrderBinding &key, OrderItem &item);
+  int lower_limit();
   int lower_operands(const binding::OperationBinding &operation, ObOpRawExpr &expr);
   int predicates(const rust::Vec<binding::OperationBinding> &predicates,
                  ObIArray<ObRawExpr *> &conditions);
@@ -1230,6 +1235,13 @@ int BoundExpressions::lower(const binding::ExpressionBinding &value, ObRawExpr *
       CK(value.relation < bound.operations.size());
       OZ(lower_operation(bound.operations[value.relation], expr));
       break;
+    case Kind::OutputColumn: {
+      CK(stmt.is_select_stmt());
+      auto &query = static_cast<ObSelectStmt &>(stmt);
+      CK(value.relation < static_cast<size_t>(query.get_select_item_size()));
+      OX(expr = query.get_select_item(value.relation).expr_);
+      break;
+    }
     case Kind::Default: {
       ObConstRawExpr *value_expr = nullptr;
       OZ(params.expr_factory_->create_raw_expr(T_DEFAULT, value_expr));
@@ -1254,6 +1266,44 @@ int BoundExpressions::share(ObRawExpr *&expr)
   OZ(expr->extract_info());
   OZ(expr->calc_hash());
   OZ(resolver.share_resolved_expr(expr));
+  return ret;
+}
+
+int BoundExpressions::lower_order(const binding::OrderBinding &key, OrderItem &item)
+{
+  int ret = OB_SUCCESS;
+  item.order_type_ = key.descending
+      ? (key.nulls_first ? NULLS_FIRST_DESC : NULLS_LAST_DESC)
+      : (key.nulls_first ? NULLS_FIRST_ASC : NULLS_LAST_ASC);
+  OZ(lower(key.expression, item.expr_));
+  if (key.expression.kind != binding::ExpressionKind::OutputColumn) {
+    OZ(share(item.expr_));
+  }
+  return ret;
+}
+
+int BoundExpressions::lower_limit()
+{
+  int ret = OB_SUCCESS;
+  if (bound.limit.empty()) {
+    return ret;
+  }
+  ObRawExpr *values[2]{nullptr, nullptr};
+  CK(bound.limit.size() <= ARRAYSIZEOF(values));
+  for (size_t i = 0; OB_SUCC(ret) && i < bound.limit.size(); ++i) {
+    const auto &value = bound.limit[i];
+    OZ(lower(value.expression, values[i]));
+    OZ(values[i]->formalize(params.session_info_));
+    if (value.cast_signed) {
+      ObRawExprResType target;
+      target.set_int();
+      ObSysFunRawExpr *cast = nullptr;
+      OZ(ObRawExprUtils::create_cast_expr(*params.expr_factory_, values[i], target, cast, params.session_info_));
+      CK(OB_NOT_NULL(cast));
+      OX(values[i] = cast);
+    }
+  }
+  OX(stmt.set_limit_offset(values[0], values[1]));
   return ret;
 }
 
@@ -1450,6 +1500,22 @@ int binding::lower_filter(const StatementBinding &result, const CatalogReader &c
 {
   BoundExpressions expressions{catalog, stmt, params, result, resolver, {}};
   return expressions.predicates(result.filter, stmt.get_condition_exprs());
+}
+
+int binding::lower_write_tail(const StatementBinding &result, const CatalogReader &catalog,
+                              ObDMLStmt &stmt, ObResolverParams &params, ObDMLResolver &resolver)
+{
+  int ret = OB_SUCCESS;
+  BoundExpressions expressions{catalog, stmt, params, result, resolver, {}};
+  for (const auto &key : result.order) {
+    if (OB_FAIL(ret)) { break; }
+    OrderItem item;
+    OZ(expressions.lower_order(key, item));
+    OZ(item.expr_->formalize(params.session_info_));
+    OZ(stmt.add_order_item(item));
+  }
+  OZ(expressions.lower_limit());
+  return ret;
 }
 
 int binding::lower_assignments(const StatementBinding &result, const CatalogReader &catalog,
@@ -1709,6 +1775,23 @@ int ObSelectResolver::resolve_normal_query(const peg::Node &parse_tree)
         OZ(set_select_item(item, !column.explicit_alias));
         OZ(item.expr_->fast_check_status());
       }
+      if (!result.order.empty()) {
+        current_scope_ = T_ORDER_SCOPE;
+      }
+      for (const auto &key : result.order) {
+        if (OB_FAIL(ret)) { break; }
+        OrderItem item;
+        OZ(expressions.lower_order(key, item));
+        if (key.expression.kind != binding::ExpressionKind::OutputColumn) {
+          OZ(resolve_shared_order_item(item, select_stmt));
+        }
+        OZ(select_stmt->add_order_item(item));
+      }
+      OZ(expressions.lower_limit());
+      if (has_top_limit_) {
+        OX(select_stmt->set_has_top_limit(!result.limit.empty()));
+        has_top_limit_ = false;
+      }
       if (formalize_projections) {
         for (size_t i = 0; OB_SUCC(ret) && i < result.projection.size(); ++i) {
           if (result.projection[i].expression.kind == binding::ExpressionKind::Operation) {
@@ -1716,8 +1799,9 @@ int ObSelectResolver::resolve_normal_query(const peg::Node &parse_tree)
           }
         }
       }
-      has_top_limit_ = false;
-      select_stmt->set_has_top_limit(false);
+      for (int64_t i = 0; OB_SUCC(ret) && i < select_stmt->get_order_items().count(); ++i) {
+        OZ(select_stmt->get_order_items().at(i).expr_->formalize(session_info_));
+      }
       OZ(select_stmt->formalize_stmt(session_info_, false));
       return ret;
     } else if (result.diagnostic.status != binding::BindStatus::Unsupported) {

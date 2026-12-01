@@ -285,6 +285,7 @@ fn unfiltered_delete_honors_safe_updates() {
                 ..
             },
             filter,
+            ..
         }))) if filter.is_empty()
     ));
 }
@@ -692,4 +693,43 @@ fn preserves_the_root_in_list_rewrite_threshold() {
     assert!(bind_query(parsed.root(), sql, context, &mut TestCatalog)
         .unwrap()
         .is_none());
+}
+
+#[test]
+fn binds_order_scope_and_keeps_comma_limit_parameter_positions() {
+    let sql = b"SELECT 0-Id AS Id FROM db.tab ORDER BY Id DESC, Id+1 LIMIT ?,?";
+    let parsed = parse_query(sql);
+    let query = bind_query(parsed.root(), sql, QueryContext::default(), &mut TestCatalog)
+        .unwrap()
+        .unwrap();
+    assert!(matches!(
+        query.order[0],
+        BoundOrder {
+            expression: Expression::OutputColumn { index: 0, .. },
+            descending: true,
+            nulls_first: false
+        }
+    ));
+    let Expression::Arithmetic(operation) = &query.order[1].expression else {
+        panic!("expected arithmetic sort key");
+    };
+    assert!(matches!(operation.left, Expression::Column(ValueRef::Column(ColumnRef { id: 19, .. }))));
+    let limit = query.limit.unwrap();
+    assert!(matches!(limit.count.expression, Expression::Parameter(BoundParameter::Prepare { index: 1 })));
+    let offset = limit.offset.unwrap();
+    assert!(matches!(offset.expression, Expression::Parameter(BoundParameter::Prepare { index: 0 })));
+    assert!(limit.count.cast_signed && offset.cast_signed);
+}
+
+#[test]
+fn safe_delete_with_limit_requires_a_column_filter() {
+    let sql = b"DELETE FROM db.tab WHERE 1=1 ORDER BY Id LIMIT 1";
+    let parsed = parse_query(sql);
+    assert!(matches!(
+        bind_statement(parsed.root(), sql, StatementContext {
+            query: QueryContext::default(),
+            safe_updates: true,
+        }, &mut TestCatalog),
+        Err(BindError::SafeUpdatesRequiresFilter)
+    ));
 }

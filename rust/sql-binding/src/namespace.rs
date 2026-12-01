@@ -17,8 +17,8 @@ use std::ops::Range;
 use sql_parser::Node;
 
 use crate::{
-    column_named, matches_qualifiers, qualified_name, BindError, ColumnScope, QueryContext,
-    RelationId, Scope, ScopedTable, ValueRef,
+    column_named, matches_qualifiers, qualified_name, BindError, ColumnScope, OutputColumn,
+    QueryContext, RelationId, Scope, ScopedTable, ValueRef,
 };
 
 pub(crate) struct RowColumn {
@@ -44,6 +44,7 @@ pub(crate) struct Namespace<'scope, 'sql> {
     pub(crate) tables: &'scope Scope<'sql>,
     pub(crate) rows: Option<[&'scope [RowColumn]; 2]>,
     pub(crate) full_keys: &'scope [FullJoinKeys],
+    pub(crate) output: Option<&'scope [OutputColumn<'sql>]>,
 }
 
 impl<'scope, 'sql> Namespace<'scope, 'sql> {
@@ -52,6 +53,7 @@ impl<'scope, 'sql> Namespace<'scope, 'sql> {
             tables,
             rows: None,
             full_keys: &[],
+            output: None,
         }
     }
 

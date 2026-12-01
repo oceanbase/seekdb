@@ -15,6 +15,7 @@
 use sql_parser::{Node, NodeKind};
 
 use crate::namespace::bind_column;
+use crate::tail::{BoundTail, TailInput, TailScope};
 use crate::{
     bind_relations, ordinary_column_path, BindError, BoundTable, CatalogSnapshot, ColumnRef,
     ColumnScope, Conditions, Expression, Namespace, OperandInput, ParameterFacts, Predicate,
@@ -26,6 +27,8 @@ pub struct BoundUpdate<'sql, E> {
     pub assignments: Vec<BoundAssignment>,
     /// Conditions are consumed after checking assignments and write constraints.
     pub filter: Result<Option<Vec<Predicate>>, BindError<E>>,
+    /// Ordering and limits are applied after resolving the WHERE condition.
+    pub tail: Result<Option<BoundTail>, BindError<E>>,
 }
 
 pub struct BoundAssignment {
@@ -97,10 +100,15 @@ pub(crate) fn bind_update<'sql, C: CatalogSnapshot + ParameterFacts>(
         Some(filter) => filter.bind(&scope, context, ColumnScope::Where, catalog),
         None => Ok(None),
     };
+    let tail = match TailInput::read(update.order(), update.limit(), context, TailScope::Write) {
+        Some(tail) => tail.bind(&scope, context, catalog),
+        None => Ok(None),
+    };
     let relation = tables.pop().expect("one update table").relation;
     Ok(Some(BoundUpdate {
         relation,
         assignments,
         filter,
+        tail,
     }))
 }

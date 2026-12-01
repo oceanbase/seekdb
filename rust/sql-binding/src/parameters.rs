@@ -23,13 +23,13 @@ pub enum ParameterLookup {
     Unsupported,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub enum ParameterType {
     Null,
     Scalar(ColumnType),
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub enum BoundParameter {
     Prepare { index: usize },
     Value { index: usize, ty: ParameterType },

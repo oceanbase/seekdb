@@ -432,6 +432,7 @@ impl JoinInput<'_> {
                     tables: &scope[self.tables.clone()],
                     rows: Some([left_row.columns.as_slice(), right_row.columns.as_slice()]),
                     full_keys,
+                    output: None,
                 };
                 return conditions
                     .bind(&namespace, context, ColumnScope::On, parameters)

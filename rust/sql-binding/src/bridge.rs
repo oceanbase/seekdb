@@ -17,9 +17,9 @@ use crate::{
     bind_statement as bind_native_statement,
     catalog::{CatalogSnapshot, Column, ColumnType, RelationLookup, Table, TableName},
     integral_literal_precision, ArithmeticOperator, AssignmentValue, BindError, BoundParameter,
-    BoundStatement, ColumnRef, ColumnScope, Comparison, Expression, LogicalOperator,
-    ParameterFacts, ParameterLookup, ParameterType, Predicate, ProjectionTemplate, QueryContext,
-    Source, StatementContext, ValueRef,
+    BoundStatement, BoundTail, ColumnRef, ColumnScope, Comparison, Expression, LogicalOperator,
+    OrderParameter, ParameterFacts, ParameterLookup, ParameterType, Predicate, ProjectionTemplate,
+    QueryContext, Source, StatementContext, ValueRef,
 };
 
 #[cxx::bridge(namespace = "oceanbase::sql::binding")]
@@ -35,6 +35,7 @@ mod ffi {
         Parameter,
         Operation,
         Boolean,
+        OutputColumn,
     }
 
     enum BindStatus {
@@ -68,6 +69,13 @@ mod ffi {
         From,
         Where,
         On,
+        Order,
+    }
+
+    enum OrderParameterMode {
+        Unsupported,
+        Prepare,
+        Constant,
     }
 
     enum SourceKind {
@@ -219,6 +227,7 @@ mod ffi {
     struct StatementBinding {
         diagnostic: Diagnostic,
         filter_diagnostic: Diagnostic,
+        tail_diagnostic: Diagnostic,
         assignments: Vec<AssignmentBinding>,
         operations: Vec<OperationBinding>,
         operands: Vec<ExpressionBinding>,
@@ -230,6 +239,19 @@ mod ffi {
         filter: Vec<OperationBinding>,
         sources: Vec<SourceBinding>,
         from: Vec<usize>,
+        order: Vec<OrderBinding>,
+        limit: Vec<LimitValueBinding>,
+    }
+
+    struct OrderBinding {
+        expression: ExpressionBinding,
+        descending: bool,
+        nulls_first: bool,
+    }
+
+    struct LimitValueBinding {
+        expression: ExpressionBinding,
+        cast_signed: bool,
     }
 
     struct AssignmentBinding {
@@ -291,6 +313,7 @@ mod ffi {
         case_sensitive_table_names: bool,
         lowercase_table_names: bool,
         safe_updates: bool,
+        order_parameter: OrderParameterMode,
     }
 
     unsafe extern "C++" {
@@ -527,6 +550,11 @@ unsafe fn bind_statement(
             no_unsigned_subtraction: modes.no_unsigned_subtraction,
             div_precision_increment: modes.div_precision_increment,
             inlist_rewrite_threshold: modes.inlist_rewrite_threshold,
+            order_parameter: match modes.order_parameter {
+                ffi::OrderParameterMode::Prepare => OrderParameter::Prepare,
+                ffi::OrderParameterMode::Constant => OrderParameter::Constant,
+                _ => OrderParameter::Unsupported,
+            },
             // SAFETY: The caller borrows the parser effects for this binding request.
             parameterization: unsafe { effects.as_ref() },
             default_database,
@@ -538,6 +566,7 @@ unsafe fn bind_statement(
     let mut result = ffi::StatementBinding {
         diagnostic: empty_diagnostic(BindStatus::Unsupported),
         filter_diagnostic: empty_diagnostic(BindStatus::Unsupported),
+        tail_diagnostic: empty_diagnostic(BindStatus::Unsupported),
         assignments: Vec::new(),
         operations: Vec::new(),
         operands: Vec::new(),
@@ -549,6 +578,8 @@ unsafe fn bind_statement(
         filter: Vec::new(),
         sources: Vec::new(),
         from: Vec::new(),
+        order: Vec::new(),
+        limit: Vec::new(),
     };
     let statement = match bind_native_statement(syntax, original_sql, context, &mut Catalog(reader))
     {
@@ -562,6 +593,13 @@ unsafe fn bind_statement(
     let mut expressions = EncodedExpressions::default();
     let (relations, projection, filter) = match statement {
         BoundStatement::Query(query) => {
+            expressions.tail(
+                BoundTail {
+                    order: query.order,
+                    limit: query.limit,
+                },
+                &mut result,
+            );
             result.from = query.sources.roots.into_iter().map(|id| id.0).collect();
             result.sources = query
                 .sources
@@ -626,7 +664,10 @@ unsafe fn bind_statement(
                 .collect();
             (query.relations, query.projection, query.filter)
         }
-        BoundStatement::Delete(delete) => (vec![delete.relation], Vec::new(), delete.filter),
+        BoundStatement::Delete(delete) => {
+            expressions.tail(delete.tail, &mut result);
+            (vec![delete.relation], Vec::new(), delete.filter)
+        }
         BoundStatement::Update(update) => {
             result.assignments = update
                 .assignments
@@ -655,6 +696,11 @@ unsafe fn bind_statement(
                     Vec::new()
                 }
             };
+            match update.tail {
+                Ok(Some(tail)) => expressions.tail(tail, &mut result),
+                Ok(None) => (),
+                Err(error) => result.tail_diagnostic = diagnostic(error),
+            }
             (vec![update.relation], Vec::new(), filter)
         }
         BoundStatement::InsertTarget(target) => {
@@ -720,6 +766,7 @@ impl From<ColumnScope> for ffi::ColumnScope {
             ColumnScope::From => Self::From,
             ColumnScope::Where => Self::Where,
             ColumnScope::On => Self::On,
+            ColumnScope::Order => Self::Order,
         }
     }
 }
@@ -734,6 +781,9 @@ impl EncodedExpressions {
     fn expression(&mut self, expression: Expression) -> ffi::ExpressionBinding {
         use ffi::ExpressionKind;
         let (kind, relation, integer, length, precision) = match expression {
+            Expression::OutputColumn { index, .. } => {
+                (ExpressionKind::OutputColumn, index, 0, 0, 0)
+            }
             Expression::Boolean(value) => (ExpressionKind::Boolean, 0, u64::from(value), 1, 1),
             Expression::Null => (ExpressionKind::Null, 0, 0, 0, 0),
             Expression::Parameter(BoundParameter::Prepare { index }) => {
@@ -796,6 +846,28 @@ impl EncodedExpressions {
             integer,
             length,
             precision,
+        }
+    }
+
+    fn tail(&mut self, tail: BoundTail, result: &mut ffi::StatementBinding) {
+        result.tail_diagnostic.status = ffi::BindStatus::Bound;
+        result.order = tail
+            .order
+            .into_iter()
+            .map(|key| ffi::OrderBinding {
+                expression: self.expression(key.expression),
+                descending: key.descending,
+                nulls_first: key.nulls_first,
+            })
+            .collect();
+        if let Some(limit) = tail.limit {
+            result.limit = std::iter::once(limit.count)
+                .chain(limit.offset)
+                .map(|value| ffi::LimitValueBinding {
+                    expression: self.expression(value.expression),
+                    cast_signed: value.cast_signed,
+                })
+                .collect();
         }
     }
 

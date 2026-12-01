@@ -1,0 +1,281 @@
+// Copyright (c) 2026 OceanBase.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+use sql_parser::{
+    query::{Limit, NullPlacement, SortDirection, SortKey},
+    LiteralKind, NodeKind,
+};
+
+use crate::namespace::Namespace;
+use crate::{BindError, ColumnScope, Expression, OperandInput, ParameterFacts, QueryContext};
+
+#[derive(Clone, Copy)]
+pub enum OrderParameter {
+    Unsupported,
+    Prepare,
+    Constant,
+}
+
+pub struct BoundOrder {
+    pub expression: Expression,
+    pub descending: bool,
+    pub nulls_first: bool,
+}
+
+pub struct BoundLimit {
+    pub count: LimitValue,
+    pub offset: Option<LimitValue>,
+}
+
+pub struct LimitValue {
+    pub expression: Expression,
+    pub cast_signed: bool,
+}
+
+pub struct BoundTail {
+    pub order: Vec<BoundOrder>,
+    pub limit: Option<BoundLimit>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TailScope {
+    Select,
+    Write,
+}
+
+pub(crate) struct TailInput<'sql> {
+    order: Vec<SortInput<'sql>>,
+    limit: Option<(OperandInput<'sql>, Option<OperandInput<'sql>>)>,
+}
+
+struct SortInput<'sql> {
+    value: OrderInput<'sql>,
+    descending: bool,
+    nulls_first: bool,
+}
+
+enum OrderInput<'sql> {
+    Position(i32),
+    Expression(OperandInput<'sql>),
+}
+
+pub(crate) enum OutputReference {
+    Found(Expression),
+    Missing,
+    NeedsParameterEquality,
+}
+
+impl<'sql> TailInput<'sql> {
+    pub(crate) fn read(
+        order: impl ExactSizeIterator<Item = SortKey<'sql>>,
+        limit: Option<Limit<'sql>>,
+        context: QueryContext<'_>,
+        scope: TailScope,
+    ) -> Option<Self> {
+        let mut keys = Vec::with_capacity(order.len());
+        for sort in order {
+            let descending = sort.direction == SortDirection::Descending;
+            let nulls_first = sort.nulls == NullPlacement::First
+                || (sort.nulls == NullPlacement::Default && !descending);
+            let value = match sort.expression.literal() {
+                Some(literal) if literal.kind == LiteralKind::Integer => {
+                    if scope == TailScope::Write {
+                        return None;
+                    }
+                    OrderInput::Position(literal.integer as i32)
+                }
+                Some(literal)
+                    if literal.kind == LiteralKind::Placeholder && scope == TailScope::Select =>
+                {
+                    match context.order_parameter {
+                        OrderParameter::Unsupported => return None,
+                        OrderParameter::Prepare => {
+                            OrderInput::Expression(OperandInput::read(sort.expression, context)?)
+                        }
+                        OrderParameter::Constant => {
+                            OrderInput::Expression(OperandInput::Constant(Expression::Null))
+                        }
+                    }
+                }
+                _ => OrderInput::Expression(OperandInput::read(sort.expression, context)?),
+            };
+            keys.push(SortInput {
+                value,
+                descending,
+                nulls_first,
+            });
+        }
+        let limit = if let Some(limit) = limit {
+            if scope == TailScope::Write && limit.offset.is_some() {
+                return None;
+            }
+            let operand = |node: &'sql sql_parser::Node| {
+                matches!(
+                    node.kind(),
+                    NodeKind::Int | NodeKind::Uint | NodeKind::Parameter
+                )
+                .then(|| OperandInput::read(node, context))
+                .flatten()
+            };
+            let offset = match limit.offset {
+                Some(offset) => Some(operand(offset)?),
+                None => None,
+            };
+            Some((operand(limit.count)?, offset))
+        } else {
+            None
+        };
+        Some(Self { order: keys, limit })
+    }
+
+    pub(crate) fn bind<E>(
+        &self,
+        scope: &Namespace<'_, '_>,
+        context: QueryContext<'_>,
+        parameters: &impl ParameterFacts,
+    ) -> Result<Option<BoundTail>, BindError<E>> {
+        let output = scope.output.unwrap_or_default();
+        if !self.order.is_empty() && output.iter().any(|column| !column.display_name.is_ascii()) {
+            return Ok(None);
+        }
+        let mut order = Vec::with_capacity(self.order.len());
+        for key in &self.order {
+            let expression = match &key.value {
+                OrderInput::Position(pos) => {
+                    let index = (*pos as usize).wrapping_sub(1);
+                    let Some(column) = output.get(index) else {
+                        return Err(BindError::UnknownColumn(
+                            pos.to_string().into_bytes(),
+                            ColumnScope::Order,
+                        ));
+                    };
+                    Expression::OutputColumn {
+                        index,
+                        ty: column.expression.scalar_type(),
+                    }
+                }
+                OrderInput::Expression(operand) => {
+                    let preferred = if let OperandInput::Column([name]) = operand {
+                        output_column(scope, name.as_text())?
+                    } else {
+                        OutputReference::Missing
+                    };
+                    match preferred {
+                        OutputReference::Found(expression) => expression,
+                        OutputReference::NeedsParameterEquality => return Ok(None),
+                        OutputReference::Missing => {
+                            let Some(expression) =
+                                operand.bind(scope, context, ColumnScope::Order, parameters)?
+                            else {
+                                return Ok(None);
+                            };
+                            expression
+                        }
+                    }
+                }
+            };
+            order.push(BoundOrder {
+                expression,
+                descending: key.descending,
+                nulls_first: key.nulls_first,
+            });
+        }
+        let limit = if let Some((count, offset)) = &self.limit {
+            let value = |input: &OperandInput<'_>| {
+                input
+                    .bind(scope, context, ColumnScope::Order, parameters)
+                    .map(|bound| {
+                        bound.map(|expression| {
+                            let cast_signed = expression
+                                .scalar_type()
+                                .is_none_or(|ty| ty.scalar.integer_signedness() != Some(true));
+                            LimitValue {
+                                expression,
+                                cast_signed,
+                            }
+                        })
+                    })
+            };
+            let Some(count) = value(count)? else {
+                return Ok(None);
+            };
+            let offset = match offset {
+                Some(offset) => {
+                    let Some(offset) = value(offset)? else {
+                        return Ok(None);
+                    };
+                    Some(offset)
+                }
+                None => None,
+            };
+            Some(BoundLimit { count, offset })
+        } else {
+            None
+        };
+        Ok(Some(BoundTail { order, limit }))
+    }
+}
+
+pub(crate) fn output_column<E>(
+    scope: &Namespace<'_, '_>,
+    name: &[u8],
+) -> Result<OutputReference, BindError<E>> {
+    let Some(output) = scope.output else {
+        return Ok(OutputReference::Missing);
+    };
+    let mut matches = output
+        .iter()
+        .enumerate()
+        .filter(|(_, column)| column.display_name.eq_ignore_ascii_case(name));
+    let first = matches.next();
+    if let Some((_, first)) = first {
+        for (_, column) in matches {
+            let left = &first.expression;
+            let right = &column.expression;
+            if left == right {
+                continue;
+            }
+            // Shared expressions with equal bound operands can carry plan cache constraints.
+            if matches!(
+                (left, right),
+                (Expression::Arithmetic(_), Expression::Arithmetic(_))
+                    | (Expression::Predicate(_), Expression::Predicate(_))
+            ) && (left.uses_parameter() || right.uses_parameter())
+            {
+                return Ok(OutputReference::NeedsParameterEquality);
+            }
+            return Err(BindError::AmbiguousColumn(
+                name.to_vec(),
+                ColumnScope::Order,
+            ));
+        }
+    }
+    let found = first.or_else(|| {
+        output.iter().enumerate().find(|(_, column)| {
+            column.explicit_alias
+                && matches!(
+                    column.expression,
+                    Expression::Column(crate::ValueRef::Column(_))
+                )
+                && column.source_name.eq_ignore_ascii_case(name)
+        })
+    });
+    Ok(match found {
+        Some((index, column)) => OutputReference::Found(Expression::OutputColumn {
+            index,
+            ty: column.expression.scalar_type(),
+        }),
+        None => OutputReference::Missing,
+    })
+}

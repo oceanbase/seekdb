@@ -1,0 +1,95 @@
+CREATE TABLE ordering_rows (id INT PRIMARY KEY, weight BIGINT);
+INSERT INTO ordering_rows VALUES (1, 10), (2, 20), (3, NULL);
+SET ob_enable_plan_cache = OFF;
+SELECT 0-id AS weight, id FROM ordering_rows ORDER BY WEIGHT;
+weight	id
+-3	3
+-2	2
+-1	1
+SELECT 0-id AS weight, id FROM ordering_rows ORDER BY ordering_rows.weight;
+weight	id
+-3	3
+-1	1
+-2	2
+SELECT 0-id AS weight, id FROM ordering_rows ORDER BY weight+1;
+weight	id
+-3	3
+-1	1
+-2	2
+SELECT 0-id AS score, id FROM ordering_rows ORDER BY score+1;
+score	id
+-3	3
+-2	2
+-1	1
+SELECT id AS label, id AS label FROM ordering_rows ORDER BY label DESC LIMIT 2;
+label	label
+3	3
+2	2
+SELECT id AS label, weight AS label FROM ordering_rows ORDER BY label;
+ERROR 23000: Column 'label' in order clause is ambiguous
+SELECT * FROM ordering_rows ORDER BY 0;
+ERROR 42S22: Unknown column '0' in 'order clause'
+SELECT id FROM ordering_rows ORDER BY missing;
+ERROR 42S22: Unknown column 'missing' in 'order clause'
+SELECT * FROM ordering_rows ORDER BY 2 LIMIT 1 OFFSET 1;
+id	weight
+1	10
+SET ob_enable_plan_cache = ON;
+SELECT id+1 AS label, id+1 AS label FROM ordering_rows ORDER BY label;
+label	label
+2	2
+3	3
+4	4
+SELECT id+1 AS label, id+2 AS label FROM ordering_rows ORDER BY label;
+ERROR 23000: Column 'label' in order clause is ambiguous
+SELECT id+2 AS label, id+2 AS label FROM ordering_rows ORDER BY label;
+label	label
+3	3
+4	4
+5	5
+SELECT id FROM ordering_rows ORDER BY id DESC LIMIT 1,2;
+id
+2
+1
+SELECT id FROM ordering_rows ORDER BY id DESC LIMIT 2,1;
+id
+1
+PREPARE ordered_limit FROM 'SELECT id FROM ordering_rows ORDER BY id DESC LIMIT ? OFFSET ?';
+SET @count=2,@offset=1;
+EXECUTE ordered_limit USING @count,@offset;
+id
+2
+1
+SET @count=1,@offset=0;
+EXECUTE ordered_limit USING @count,@offset;
+id
+3
+SET @count=NULL,@offset=0;
+EXECUTE ordered_limit USING @count,@offset;
+id
+DEALLOCATE PREPARE ordered_limit;
+START TRANSACTION;
+UPDATE ordering_rows SET weight=77 ORDER BY id DESC LIMIT 1;
+SELECT * FROM ordering_rows ORDER BY id;
+id	weight
+1	10
+2	20
+3	77
+PREPARE limited_delete FROM 'DELETE FROM ordering_rows ORDER BY id DESC LIMIT ?';
+SET @count=1;
+EXECUTE limited_delete USING @count;
+DEALLOCATE PREPARE limited_delete;
+SELECT * FROM ordering_rows ORDER BY id;
+id	weight
+1	10
+2	20
+ROLLBACK;
+SET sql_safe_updates = 1;
+DELETE FROM ordering_rows WHERE 1=1 LIMIT 1;
+ERROR HY000: You are using safe update mode and you tried to update a table without a WHERE that uses a KEY column
+DELETE FROM ordering_rows WHERE 1=1 ORDER BY missing LIMIT 1;
+ERROR 42S22: Unknown column 'missing' in 'order clause'
+UPDATE ordering_rows SET weight=1 WHERE absent=1 ORDER BY missing LIMIT 1;
+ERROR 42S22: Unknown column 'absent' in 'where clause'
+SET sql_safe_updates = 0;
+DROP TABLE ordering_rows;

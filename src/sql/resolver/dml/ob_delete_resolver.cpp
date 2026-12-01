@@ -115,6 +115,10 @@ int ObDeleteResolver::resolve(const peg::Node &query)
     if (OB_SUCC(ret) && bound_in_rust) {
       OZ(resolve_hints({}));
       OZ(binding::lower_filter(result, catalog, *delete_stmt, params_, *this));
+      if (!result.order.empty()) {
+        current_scope_ = T_ORDER_SCOPE;
+      }
+      OZ(binding::lower_write_tail(result, catalog, *delete_stmt, params_, *this));
       OZ(delete_stmt->formalize_stmt(session_info_, false));
     } else if (OB_SUCC(ret)) {
       if (OB_FAIL(resolve_hints(peg::query_hints(query)))) {

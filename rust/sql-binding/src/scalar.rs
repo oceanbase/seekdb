@@ -16,6 +16,7 @@ use sql_parser::{LiteralKind, Node, ParameterLoweringKind};
 
 use crate::namespace::{bind_column, Namespace};
 use crate::predicate::PredicateInput;
+use crate::tail::{output_column, OutputReference};
 use crate::types::{ColumnType, ScalarType};
 use crate::{
     integral_literal_precision, ordinary_column_path, Arithmetic, ArithmeticOperator, BindError,
@@ -152,7 +153,20 @@ impl<'sql> OperandInput<'sql> {
         parameters: &impl ParameterFacts,
     ) -> Result<Option<Expression>, BindError<E>> {
         let value = match self {
-            Self::Column(path) => Expression::Column(bind_column(path, scope, context, location)?),
+            Self::Column(path) => match bind_column(path, scope, context, location) {
+                Ok(column) => Expression::Column(column),
+                Err(error @ BindError::UnknownColumn(..)) if location == ColumnScope::Order => {
+                    let [name] = *path else {
+                        return Err(error);
+                    };
+                    match output_column(scope, name.as_text())? {
+                        OutputReference::Found(expression) => expression,
+                        OutputReference::NeedsParameterEquality => return Ok(None),
+                        OutputReference::Missing => return Err(error),
+                    }
+                }
+                Err(error) => return Err(error),
+            },
             Self::Constant(value) => value.clone(),
             Self::Parameter(index) => {
                 let index = *index;
@@ -223,6 +237,7 @@ impl Expression {
                 length, precision, ..
             } => (ScalarType::Unsigned64, *length, *precision),
             Self::Arithmetic(expression) => return Some(expression.ty),
+            Self::OutputColumn { ty, .. } => return *ty,
             Self::Predicate(predicate) => return Some(predicate.ty()),
             Self::Boolean(_) => (ScalarType::Signed8, 1, 1),
             Self::Null | Self::Parameter(_) | Self::Row(_) => return None,

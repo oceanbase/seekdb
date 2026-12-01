@@ -155,11 +155,23 @@ int ObUpdateResolver::resolve(const peg::Node &query)
     }
   }
 
+  if (params_.is_batch_stmt_) {
+    OZ(generate_batched_stmt_info());
+  }
+  if (OB_SUCC(ret) && bound_in_rust && bound.tail_diagnostic.status == binding::BindStatus::Bound) {
+    if (!bound.order.empty()) {
+      current_scope_ = T_ORDER_SCOPE;
+    }
+    OZ(binding::lower_write_tail(bound, catalog, *update_stmt, params_, *this));
+  } else if (OB_SUCC(ret) && bound_in_rust &&
+             bound.tail_diagnostic.status != binding::BindStatus::Unsupported) {
+    ret = binding::report_error(bound.tail_diagnostic);
+  } else {
+    OZ(resolve_order_clause(peg::query_order(query)));
+    OZ(resolve_limit_clause(peg::query_has_limit(query) ? &peg::query_limit(query) : nullptr, true));
+  }
   if (OB_SUCC(ret)) {
-    if (params_.is_batch_stmt_ && OB_FAIL(generate_batched_stmt_info())) {
-    } else if (OB_FAIL(resolve_order_clause(peg::query_order(query)))) {
-    } else if (OB_FAIL(resolve_limit_clause(peg::query_has_limit(query) ? &peg::query_limit(query) : nullptr, true))) {
-    } else if (!update_stmt->is_ignore() &&
+    if (!update_stmt->is_ignore() &&
                OB_FAIL(check_join_update_conflict())) {
     } else if (OB_FAIL(update_stmt->formalize_stmt(session_info_))) {
     } else { /*do nothing*/ }
