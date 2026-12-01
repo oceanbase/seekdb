@@ -84,16 +84,11 @@ int ObExprBM25::eval_bm25_relevance_expr(const ObExpr &expr, ObEvalCtx &ctx, ObD
       || avg_doc_token_cnt_datum->is_null() || related_token_cnt_datum->is_null())) {
     ret = OB_ERR_UNEXPECTED;
   } else {
-    const int64_t token_doc_cnt = token_doc_cnt_datum->get_int();
-    const int64_t total_doc_cnt = total_doc_cnt_datum->get_int();
     const int64_t related_token_cnt = related_token_cnt_datum->get_uint();
     const int64_t doc_token_cnt = doc_length_datum->get_uint();
     const double avg_doc_token_cnt = avg_doc_token_cnt_datum->get_double();
-    const double norm_len = doc_token_cnt / avg_doc_token_cnt;
-    const double token_weight = token_weight_datum->get_double();
-    const double doc_weight = doc_token_weight(related_token_cnt, norm_len);
-    const double relevance = token_weight * doc_weight;
-    res_datum.set_double(relevance);
+    res_datum.set_double(fulltext::bm25_weighted_score(
+        token_weight_datum->get_double(), related_token_cnt, doc_token_cnt, avg_doc_token_cnt));
   }
   return ret;
 }
@@ -121,8 +116,6 @@ int ObExprBM25::eval_batch_bm25_relevance_expr(const ObExpr &expr, ObEvalCtx &ct
       || token_weight_datum.at(0)->is_null() || avg_doc_token_cnt_datum.at(0)->is_null())) {
       ret = OB_ERR_UNEXPECTED;
   } else {
-    const int64_t token_doc_cnt = token_doc_cnt_datum.at(0)->get_int();
-    const int64_t total_doc_cnt = total_doc_cnt_datum.at(0)->get_int();
     const double token_weight = token_weight_datum.at(0)->get_double();
     const double avg_doc_token_cnt = avg_doc_token_cnt_datum.at(0)->get_double();
     ObDatum *res_datum = expr.locate_batch_datums(ctx);
@@ -133,27 +126,14 @@ int ObExprBM25::eval_batch_bm25_relevance_expr(const ObExpr &expr, ObEvalCtx &ct
       } else if (!skip.contain(i) && !eval_flags.at(i)) {
         const int64_t related_token_cnt = related_token_cnt_datum.at(i)->get_uint();
         const uint64_t doc_token_cnt = doc_length_datum.at(i)->get_uint();
-        const double norm_len = doc_token_cnt / avg_doc_token_cnt;
-        const double doc_weight = doc_token_weight(related_token_cnt, norm_len);
-        const double relevance = token_weight * doc_weight;
-        res_datum[i].set_double(relevance);
+        res_datum[i].set_double(fulltext::bm25_weighted_score(
+            token_weight, related_token_cnt, doc_token_cnt, avg_doc_token_cnt));
         eval_flags.set(i);
       }
     }
   }
   return ret;
 }
-
-double ObExprBM25::doc_token_weight(const int64_t token_freq, const double norm_len)
-{
-  return fulltext::bm25_document_weight(token_freq, norm_len);
-}
-
-double ObExprBM25::query_token_weight(const int64_t doc_freq, const int64_t doc_cnt)
-{
-  return fulltext::bm25_query_weight(doc_freq, doc_cnt);
-}
-
 
 } // namespace sql
 } // namespace oceanbase

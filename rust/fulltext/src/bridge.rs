@@ -50,14 +50,24 @@ mod ffi {
 
     extern "Rust" {
         fn compile_query(input: &[u8], syntax: QuerySyntax, compact: bool) -> QueryBatch;
-        fn bm25_query_weight(document_frequency: i64, document_count: i64) -> f64;
+        fn bm25_weighted_score(
+            weight: f64,
+            frequency: i64,
+            document_length: f64,
+            average_length: f64,
+        ) -> f64;
         fn bm25_document_weight(frequency: i64, normalized_length: f64) -> f64;
         fn bm25_default_average_length() -> f64;
     }
 }
 
-fn bm25_query_weight(document_frequency: i64, document_count: i64) -> f64 {
-    crate::bm25::query_weight(document_frequency as f64, document_count as f64)
+fn bm25_weighted_score(
+    weight: f64,
+    frequency: i64,
+    document_length: f64,
+    average_length: f64,
+) -> f64 {
+    crate::bm25::score_with_weight(weight, frequency as f64, document_length, average_length)
 }
 
 fn bm25_document_weight(frequency: i64, normalized_length: f64) -> f64 {

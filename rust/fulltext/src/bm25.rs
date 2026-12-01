@@ -75,7 +75,12 @@ pub struct TermScorer {
 
 impl TermScorer {
     pub fn score(self, frequency: u64, document_length: u64) -> f64 {
-        score_with_weight(self.weight, frequency, document_length, self.average_length)
+        score_with_weight(
+            self.weight,
+            frequency as f64,
+            document_length as f64,
+            self.average_length,
+        )
     }
 
     /// The stored pair maximizes the reference contribution at average
@@ -111,11 +116,11 @@ pub(crate) fn document_weight(tf: f64, normalized_length: f64) -> f64 {
 
 pub(crate) fn score_with_weight(
     weight: f64,
-    frequency: u64,
-    document_length: u64,
+    frequency: f64,
+    document_length: f64,
     average_length: f64,
 ) -> f64 {
-    weight * document_weight(frequency as f64, document_length as f64 / average_length)
+    weight * document_weight(frequency, document_length / average_length)
 }
 
 #[cfg(test)]
