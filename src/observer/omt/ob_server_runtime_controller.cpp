@@ -45,7 +45,7 @@
 #include "storage/compaction/ob_tablet_scheduler.h"
 #include "storage/ddl/ob_direct_load_struct.h"
 #include "storage/tx_storage/ob_checkpoint_service.h"
-#include "storage/tmp_file/ob_tmp_file_manager.h"
+#include "storage/tmp_file/tmp_file_service.h"
 #include "storage/tx_storage/ob_memory_printer.h"
 #include "storage/compaction/ob_compaction_progress.h"
 #include "storage/compaction/ob_server_compaction_event_history.h"
@@ -1364,7 +1364,6 @@ int ObServer::obs_start_modules()
   if (OB_SUCC(ret) && OB_FAIL(server_module_start_default(mods_trans_service_))) { SERVER_LOG(WARN, "mods_trans_service_ fail", KR(ret)); }
   if (OB_SUCC(ret) && OB_FAIL(server_module_start_default(mods_log_service_))) { SERVER_LOG(WARN, "mods_log_service_ fail", KR(ret)); }
   if (OB_SUCC(ret) && OB_FAIL(server_module_start_default(mods_ls_service_))) { SERVER_LOG(WARN, "mods_ls_service_ fail", KR(ret)); }
-  if (OB_SUCC(ret) && OB_FAIL(server_module_start_default(mods_tmp_file_manager_))) { SERVER_LOG(WARN, "mods_tmp_file_manager_ fail", KR(ret)); }
   if (OB_SUCC(ret) && OB_FAIL(server_module_start_default(mods_lock_wait_mgr_))) { SERVER_LOG(WARN, "mods_lock_wait_mgr_ fail", KR(ret)); }
   if (OB_SUCC(ret) && OB_FAIL(server_module_start_default(mods_table_lock_service_))) { SERVER_LOG(WARN, "mods_table_lock_service_ fail", KR(ret)); }
   if (OB_SUCC(ret) && OB_FAIL(server_module_start_default(mods_primary_major_freeze_service_))) { SERVER_LOG(WARN, "mods_primary_major_freeze_service_ fail", KR(ret)); }
@@ -1421,7 +1420,6 @@ void ObServer::obs_stop_modules()
   server_module_stop_default(mods_table_lock_service_);
   server_module_stop_default(mods_lock_wait_mgr_);
   server_module_stop_default(mods_tablet_stat_mgr_);
-  server_module_stop_default(mods_tmp_file_manager_);
   server_module_stop_default(mods_ls_service_);
   server_module_stop_default(mods_log_service_);
   server_module_stop_default(mods_trans_service_);
@@ -1460,7 +1458,6 @@ void ObServer::obs_wait_modules()
   server_module_wait_default(mods_table_lock_service_);
   server_module_wait_default(mods_lock_wait_mgr_);
   server_module_wait_default(mods_tablet_stat_mgr_);
-  server_module_wait_default(mods_tmp_file_manager_);
   // Deferred memtable GC reads the LS log handler until all metadata is released.
   // Drain it before ObLSService::wait() frees the LS and its log handler.
   server_module_wait_default(mods_storage_meta_mem_mgr_);

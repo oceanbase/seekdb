@@ -929,6 +929,8 @@ public:
 
   void set_allocator(common::ObIAllocator &alloc) { allocator_ = &alloc; }
 
+  void start_write_batch();
+  int finish_write_batch();
   void reset();
 
   /// begin iterator
@@ -1082,6 +1084,9 @@ private:
   inline int dump_one_block(BlockBuffer *item);
 
   int write_file(void *buf, int64_t size);
+  int submit_file_write(void *buf, int64_t size);
+  int flush_write_batch();
+  void free_write_batch();
   int aio_read_file(void *buf,
                     const int64_t size,
                     const int64_t offset,
@@ -1142,6 +1147,8 @@ private:
   ObSqlMemoryCallback *callback_;
   BatchCtx *batch_ctx_;
   Block *tmp_dump_blk_;
+  char *write_batch_ = nullptr;
+  int64_t write_batch_size_ = 0;
 
   DISALLOW_COPY_AND_ASSIGN(ObChunkDatumStore);
 };

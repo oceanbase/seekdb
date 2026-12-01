@@ -956,6 +956,9 @@ int ObSortOpImpl::build_chunk(const int64_t level, Input &input, int64_t extra_s
     chunk->datum_store_.set_allocator(mem_context_->get_malloc_allocator());
     chunk->datum_store_.set_callback(&sql_mem_processor_);
     chunk->datum_store_.set_io_event_observer(io_event_observer_);
+    if (!use_compact_store()) {
+      chunk->datum_store_.datum_store_.start_write_batch();
+    }
     int64_t total_size = 0;
     while (OB_SUCC(ret)) {
       if (use_heap_sort_ && !is_fetch_with_ties_ && stored_row_cnt >= topn_cnt_) {
@@ -979,6 +982,7 @@ int ObSortOpImpl::build_chunk(const int64_t level, Input &input, int64_t extra_s
     // Must force dump first, then finish dump is effective
     if (OB_FAIL(ret)) {
     } else if (OB_FAIL(chunk->datum_store_.dump(false, true))) {
+    } else if (OB_FAIL(chunk->datum_store_.datum_store_.finish_write_batch())) {
     } else if (OB_FAIL(chunk->datum_store_.finish_add_row(true/*+ need dump */))) {
     } else {
       const int64_t sort_io_time = ObTimeUtility::fast_current_time() - curr_time;

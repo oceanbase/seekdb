@@ -138,7 +138,7 @@ int ObMacroMetaTempStore::init(const int64_t dir_id)
   int ret = OB_SUCCESS;
   if (IS_INIT) {
     ret = OB_INIT_TWICE;
-  } else if (OB_FAIL(::oceanbase::share::server_service<::oceanbase::tmp_file::ObTmpFileManager>()->open(io_.fd_, io_.dir_id_))) {
+  } else if (OB_FAIL(data_plane::tmp_file_open(io_.fd_, io_.dir_id_))) {
   } else {
     
     
@@ -154,7 +154,7 @@ void ObMacroMetaTempStore::reset()
   int ret = OB_SUCCESS;
   if (io_.fd_ > 0) {
     io_handle_.reset();
-    if (OB_FAIL(::oceanbase::share::server_service<::oceanbase::tmp_file::ObTmpFileManager>()->remove(io_.fd_))) {
+    if (OB_FAIL(data_plane::tmp_file_remove(io_.fd_))) {
     } else {
       LOG_INFO("remove tmp file success", K(ret), K_(io));
     }
@@ -252,7 +252,7 @@ int ObMacroMetaTempStore::inner_append(const ObDataMacroBlockMeta &macro_meta, c
       io_.size_ = buffer_.pos();
       const int64_t timeout_us = THIS_WORKER.get_timeout_remain();
       io_.io_timeout_ms_ = timeout_us <= 0 ? 0 : timeout_us / 1000;
-      if (OB_FAIL(::oceanbase::share::server_service<::oceanbase::tmp_file::ObTmpFileManager>()->aio_write(io_, io_handle_))) {
+      if (OB_FAIL(data_plane::tmp_file_aio_write(io_, io_handle_))) {
       }
     }
   }
@@ -370,7 +370,7 @@ int ObMacroMetaTempStoreIter::init(ObMacroMetaTempStore &temp_meta_store)
   } else if (OB_UNLIKELY(!temp_meta_store.is_valid())) {
     ret = OB_INVALID_ARGUMENT;
   } else if (OB_FAIL(temp_meta_store.wait())) {
-  } else if (OB_FAIL(::oceanbase::share::server_service<::oceanbase::tmp_file::ObTmpFileManager>()->get_tmp_file_size(temp_meta_store.io_.fd_,
+  } else if (OB_FAIL(data_plane::tmp_file_get_size(temp_meta_store.io_.fd_,
                                                                              meta_store_file_length_))) {
   } else {
     io_info_ = temp_meta_store.io_;
@@ -432,8 +432,8 @@ int ObMacroMetaTempStoreIter::try_submit_io()
       ret = OB_ALLOCATE_MEMORY_FAILED;
     } else {
       // submit io and update fragment info.
-      tmp_file::ObTmpFileIOHandle read_handle;
-      tmp_file::ObTmpFileIOInfo io_info = io_info_;
+      data_plane::ObTmpFileIOHandle read_handle;
+      data_plane::ObTmpFileIOInfo io_info = io_info_;
       io_info.buf_ = meta_store_fragment_;
       io_info.size_ = curr_read_size;
       const int64_t timeout_us = THIS_WORKER.get_timeout_remain();
@@ -445,7 +445,7 @@ int ObMacroMetaTempStoreIter::try_submit_io()
       }
       if (OB_FAIL(ret)) {
         // pass
-      } else if (OB_FAIL(::oceanbase::share::server_service<::oceanbase::tmp_file::ObTmpFileManager>()->pread(io_info, meta_store_read_offset_, read_handle))) {
+      } else if (OB_FAIL(data_plane::tmp_file_pread(io_info, meta_store_read_offset_, read_handle))) {
       } else if (OB_FAIL(read_handle.wait())) {
       } else {
         fragment_offset_ = meta_store_read_offset_;

@@ -22,12 +22,21 @@
 #include "sql/engine/basic/ob_chunk_row_store.h"
 #include "sql/engine/ob_exec_context.h"
 
+#include <atomic>
+
 namespace oceanbase
 {
 using namespace common;
 
 namespace sql
 {
+
+namespace
+{
+constexpr int64_t WRITE_BATCH_CAPACITY = 1L << 20;
+constexpr int64_t MAX_WRITE_BATCHES = (4L << 20) / WRITE_BATCH_CAPACITY;
+std::atomic<int64_t> active_write_batches{0};
+}
 
 int ObChunkDatumStore::BlockBuffer::init(char *buf, const int64_t buf_size)
 {
@@ -495,6 +504,7 @@ int ObChunkDatumStore::init(int64_t mem_limit,
 void ObChunkDatumStore::reset()
 {
   int ret = OB_SUCCESS;
+  free_write_batch();
   if (is_file_open()) {
     aio_write_handle_.reset();
     if (OB_FAIL(data_plane::tmp_file_remove(io_.fd_))) {
@@ -1642,7 +1652,60 @@ int ObChunkDatumStore::alloc_dir_id()
   return ObChunkStoreUtil::ensure_dir_id(io_.dir_id_);
 }
 
+void ObChunkDatumStore::start_write_batch()
+{
+  if (nullptr == write_batch_) {
+    if (active_write_batches.fetch_add(1, std::memory_order_relaxed) < MAX_WRITE_BATCHES) {
+      write_batch_ = static_cast<char *>(allocator_->alloc(WRITE_BATCH_CAPACITY));
+    }
+    if (nullptr == write_batch_) {
+      active_write_batches.fetch_sub(1, std::memory_order_relaxed);
+    }
+  }
+}
+
+void ObChunkDatumStore::free_write_batch()
+{
+  if (nullptr != write_batch_) {
+    allocator_->free(write_batch_);
+    write_batch_ = nullptr;
+    write_batch_size_ = 0;
+    active_write_batches.fetch_sub(1, std::memory_order_relaxed);
+  }
+}
+
+int ObChunkDatumStore::flush_write_batch()
+{
+  int ret = OB_SUCCESS;
+  if (write_batch_size_ > 0 && OB_SUCC(ret = submit_file_write(write_batch_, write_batch_size_))) {
+    write_batch_size_ = 0;
+  }
+  return ret;
+}
+
+int ObChunkDatumStore::finish_write_batch()
+{
+  const int ret = flush_write_batch();
+  free_write_batch();
+  return ret;
+}
+
 int ObChunkDatumStore::write_file(void *buf, int64_t size)
+{
+  int ret = OB_SUCCESS;
+  if (nullptr == write_batch_ || size <= 0 || nullptr == buf) {
+    ret = submit_file_write(buf, size);
+  } else if (size > WRITE_BATCH_CAPACITY - write_batch_size_ && OB_FAIL(flush_write_batch())) {
+  } else if (size >= WRITE_BATCH_CAPACITY) {
+    ret = submit_file_write(buf, size);
+  } else {
+    MEMCPY(write_batch_ + write_batch_size_, buf, size);
+    write_batch_size_ += size;
+  }
+  return ret;
+}
+
+int ObChunkDatumStore::submit_file_write(void *buf, int64_t size)
 {
   int ret = OB_SUCCESS;
   int64_t timeout_ms = 0;
@@ -1658,7 +1721,6 @@ int ObChunkDatumStore::write_file(void *buf, int64_t size)
       } else if (OB_FAIL(data_plane::tmp_file_open(io_.fd_, io_.dir_id_))) {
       } else {
         file_size_ = 0;
-        io_.io_timeout_ms_ = timeout_ms;
         LOG_INFO("open file success", K_(io_.fd), K_(io_.dir_id));
       }
     }
@@ -1666,6 +1728,7 @@ int ObChunkDatumStore::write_file(void *buf, int64_t size)
   }
   if (OB_SUCC(ret) && size > 0) {
     set_io(size, static_cast<char *>(buf));
+    io_.io_timeout_ms_ = timeout_ms;
     if (aio_write_handle_.is_valid() && OB_FAIL(aio_write_handle_.wait())) {
     } else if (OB_FAIL(data_plane::tmp_file_aio_write(io_, aio_write_handle_))) {
     }

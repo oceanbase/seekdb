@@ -22,7 +22,7 @@
 #include "storage/tx_storage/ob_ls_service.h"
 #include "storage/meta_store/storage_meta_service.h"
 #include "storage/meta_store/ob_local_storage_meta_service.h"
-#include "storage/tmp_file/ob_tmp_file_manager.h"
+#include "storage/tmp_file/tmp_file_service.h"
 #include "logservice/ob_server_log_block_mgr.h"
 
 namespace oceanbase

@@ -1,0 +1,10 @@
+[package]
+name = "tmp-file"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+file-io = { path = "../file-io" }
+tokio = { version = "=1.52.3", default-features = false, features = ["rt"] }
+cxx = { version = "=1.0.202", optional = true }

@@ -64,6 +64,7 @@ static void seekdb_cov_init_profile_file(int argc, char **argv)
 #include "observer/ob_signal_handle.h"
 #include "share/config/ob_server_config.h"
 #include "share/ob_version.h"
+#include "storage/tmp_file/tmp_file_service.h"
 #include <stdlib.h>
 #ifndef _WIN32
 #include <getopt.h>
@@ -710,6 +711,9 @@ int inner_main(int argc, char *argv[])
       }
       if (initialize) {
         LOG_INFO("seekdb starts in initialize mode, exit now", K(initialize));
+        if (auto *tmp_files = observer.tmp_file_manager(); OB_NOT_NULL(tmp_files)) {
+          tmp_files->shutdown();
+        }
         _exit(OB_SUCC(ret) ? 0 : 1);
       }
       if (OB_FAIL(ret)) {
