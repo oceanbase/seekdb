@@ -1,0 +1,9 @@
+[package]
+name = "sql-binding"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+cxx = "=1.0.202"
+sql-parser = { path = "../sql-parser" }

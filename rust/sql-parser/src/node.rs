@@ -61,6 +61,13 @@ pub struct Node {
     pub(crate) operator: Option<Operator>,
 }
 
+// SAFETY: CXX defines this as an opaque Rust type in the parser bridge.
+// Other bridges may borrow it using the same C++ identity.
+unsafe impl cxx::ExternType for Node {
+    type Id = cxx::type_id!("oceanbase::sql::peg::Node");
+    type Kind = cxx::kind::Opaque;
+}
+
 impl Drop for Node {
     fn drop(&mut self) {
         let mut pending = std::mem::take(&mut self.children);
@@ -191,6 +198,14 @@ impl Node {
     pub fn kind(&self) -> Kind { self.kind }
     pub fn as_text(&self) -> &[u8] { self.text.as_bytes() }
     pub fn span(&self) -> ffi::Span { ffi::Span { start: self.start, end: self.end } }
+
+    pub fn literal(&self) -> Option<ffi::ExpressionLiteral<'_>> {
+        let mut node = self;
+        while node.kind == Kind::Parenthesized {
+            node = crate::expression::parenthesized_expression(node);
+        }
+        crate::expression::is_literal(node).then(|| crate::expression::expression_literal(node))
+    }
 
     fn reads_user_variable(&self) -> bool {
         let mut pending = vec![self];

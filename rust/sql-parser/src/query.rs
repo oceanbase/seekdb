@@ -32,6 +32,10 @@ impl Node {
 }
 
 impl<'a> Query<'a> {
+    pub fn is_projection_only(self) -> bool {
+        matches!(self.0.children.as_slice(), [list] if list.kind == Kind::ProjectList)
+    }
+
     pub fn projections(self) -> impl ExactSizeIterator<Item = Projection<'a>> + 'a {
         query_projection(self.0).iter().map(Projection)
     }

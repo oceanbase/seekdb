@@ -18,6 +18,7 @@
 #include "sql/resolver/dml/ob_select_resolver.h"
 #include <inttypes.h>
 #include "sql/syntax.h"
+#include "rust/sql_binding.h"
 #include "sql/resolver/dml/ob_del_upd_resolver.h"
 #include "share/ob_time_utility2.h"
 #include "sql/resolver/dml/ob_aggr_expr_push_up_analyzer.h"
@@ -791,6 +792,60 @@ int ObSelectResolver::mark_aggr_in_order_by_scope(ObSelectStmt *select_stmt) {
   return ret;
 }
 
+namespace {
+
+int lower_bound_constant(const binding::Projection &column, ObResolverParams &params,
+                         SelectItem &item)
+{
+  int ret = OB_SUCCESS;
+  ObObjParam value;
+  ObItemType type = T_NULL;
+  if (column.kind == binding::ConstantKind::Null) {
+    value.set_null();
+    value.unset_result_flag(NOT_NULL_FLAG);
+  } else {
+    if (column.kind == binding::ConstantKind::SignedInteger) {
+      type = T_INT;
+      value.set_int(static_cast<int64_t>(column.integer));
+    } else {
+      type = T_UINT64;
+      value.set_uint64(column.integer);
+    }
+    value.set_result_flag(NOT_NULL_FLAG);
+    value.set_scale(0);
+    value.set_precision(column.precision);
+  }
+  value.set_length(column.length);
+  value.set_param_meta(value.get_meta());
+
+  ObConstRawExpr *expr = nullptr;
+  OZ(params.expr_factory_->create_raw_expr(type, expr));
+  CK(OB_NOT_NULL(expr));
+  if (OB_SUCC(ret)) {
+    expr->set_value(value);
+    expr->set_expr_obj_meta(value.get_param_meta());
+    expr->set_meta_type(value.get_param_meta());
+    expr->set_accuracy(value.get_accuracy());
+    expr->set_result_flag(value.get_result_flag());
+    item.expr_ = expr;
+    item.is_real_alias_ = column.explicit_alias;
+  }
+  OZ(expr->calc_hash());
+  ObIAllocator &allocator = *params.allocator_;
+  const auto &dtc_params = params.session_info_->get_dtc_params();
+  OZ(ob_write_string(allocator, syntax_text(column.source_name), item.expr_name_));
+  OZ(ObSQLUtils::convert_sql_text_to_schema_for_storing(allocator, dtc_params,
+      item.expr_name_, ObCharset::REPLACE_UNKNOWN_CHARACTER));
+  OZ(ob_write_string(allocator, syntax_text(column.display_name), item.alias_name_));
+  if (!column.explicit_alias) {
+    OZ(ObSQLUtils::convert_sql_text_to_schema_for_storing(allocator, dtc_params,
+        item.alias_name_, ObCharset::REPLACE_UNKNOWN_CHARACTER));
+  }
+  return ret;
+}
+
+} // namespace
+
 int ObSelectResolver::resolve_normal_query(const peg::Node &parse_tree)
 {
   int ret = OB_SUCCESS;
@@ -805,6 +860,43 @@ int ObSelectResolver::resolve_normal_query(const peg::Node &parse_tree)
   CK(OB_NOT_NULL(select_stmt),
      OB_NOT_NULL(session_info_),
      OB_NOT_NULL(select_stmt->get_query_ctx()));
+
+  // The native path currently owns literal projections of standalone SELECT.
+  // Parent scopes and parameterized projections require additional context.
+  if (OB_SUCC(ret) && has_top_limit_ && params_.syntax_ != nullptr
+      && params_.syntax_->statement() == &parse_tree
+      && params_.syntax_->metadata().parse_mode_ == peg::ParseMode::Sql
+      && !params_.syntax_->metadata().pl_context_
+      && (params_.parameterization_ == nullptr || params_.parameterization_->effects() == nullptr)
+      && params_.secondary_namespace_ == nullptr
+      && !params_.is_from_create_view_ && !params_.is_from_create_table_) {
+    bool decimal_integers = false;
+    OZ(ObSQLUtils::check_enable_decimalint(session_info_, decimal_integers));
+    if (OB_FAIL(ret)) {
+      return ret;
+    }
+    const auto result = binding::bind_projection_query(
+        parse_tree, sql_bytes(params_.syntax_->original_source()), decimal_integers);
+    if (result.status == binding::BindStatus::InvalidSourceSpan) {
+      return OB_ERR_UNEXPECTED;
+    } else if (result.status == binding::BindStatus::Bound) {
+      select_stmt->assign_set_op(ObSelectStmt::NONE);
+      select_stmt->assign_all();
+      OZ(resolve_hints({}));
+      current_scope_ = T_FIELD_LIST_SCOPE;
+      for (const auto &column : result.projection) {
+        if (OB_FAIL(ret)) { break; }
+        SelectItem item;
+        OZ(lower_bound_constant(column, params_, item));
+        OZ(set_select_item(item, !column.explicit_alias));
+        OZ(item.expr_->fast_check_status());
+      }
+      has_top_limit_ = false;
+      select_stmt->set_has_top_limit(false);
+      OZ(select_stmt->formalize_stmt(session_info_, false));
+      return ret;
+    }
+  }
 
   /**
    * @muhang.zb

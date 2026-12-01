@@ -25,6 +25,7 @@ config = { path = "../config" }
 local = { path = "../local" }
 in-process = { path = "../in-process" }
 sql-parser = { path = "../sql-parser" }
+sql-binding = { path = "../sql-binding" }
 regex-engine = { path = "../regex-engine" }
 xml-parser = { path = "../xml-parser" }
 compression = { path = "../compression" }
