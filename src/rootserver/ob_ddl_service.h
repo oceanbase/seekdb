@@ -348,35 +348,6 @@ public:
                              const obcall::ObDDLRes &ddl_res,
                              const share::SCN &frozen_scn);
   int get_last_schema_version(int64_t &last_schema_version);
-  int check_db_and_table_is_exist(const obcall::ObTruncateTableArg &arg,
-                                  ObMySQLTransaction &trans,
-                                  uint64_t &database_id,
-                                  uint64_t &table_id);
-  int get_index_lob_table_schema(const ObTableSchema &orig_table_schema,
-                                 const ObRefreshSchemaStatus &schema_status,
-                                 common::ObArray<const ObTableSchema*> &table_schemas,
-                                 ObArenaAllocator &allocator,
-                                 ObMySQLTransaction &trans);
-  int check_table_schema_is_legal(const obcall::ObTruncateTableArg &arg,
-                                  const ObDatabaseSchema & databae_schema,
-                                  const ObTableSchema &table_schema,
-                                  const bool check_foreign_key,
-                                  ObMySQLTransaction &trans);
-  int check_is_foreign_key_parent_table(const ObTableSchema &table_schema,
-                                        ObMySQLTransaction &trans);
-
-  int drop_and_create_tablet(const int64_t &schema_version,
-                             const ObIArray<const ObTableSchema*> &orig_table_schemas,
-                             const ObIArray<ObTableSchema*> &new_table_schemas,
-                             ObMySQLTransaction &trans);
-  int generate_table_schemas(const ObIArray<const ObTableSchema*> &orig_table_schemas,
-                             ObIArray<ObTableSchema*> &new_table_schemas,
-                             ObIArray<int64_t> &gen_schema_version_array,
-                             ObArenaAllocator &allocator,
-                             int64_t &task_id);
-  virtual int new_truncate_table(const obcall::ObTruncateTableArg &arg,
-                                 obcall::ObDDLRes &ddl_res,
-                                 const share::SCN &frozen_scn);
   int drop_not_null_cst_in_column_flag(const ObTableSchema &orig_table_schema,
                                        const AlterTableSchema &alter_table_schema,
                                        ObTableSchema &new_table_schema,
@@ -795,11 +766,10 @@ static int get_runtime_schema_guard_with_version_in_inner_table(share::schema::O
   // delete unused columns from inner table or memory.
   // @param [in] orig_table_schema.
   // @param [in] need_remove_orig_table_unused_column, to decide whether to remove origin table's unused columns.
-  //             = true for new_truncate whose table id will not be changed.
   //             = false for old truncate table, offline ddl.
   // @param [in] need_redistribute_column_id, to decide whether to redistribute column ids.
   //             = true for offline_ddl.
-  //             = false for old truncate table, new truncate table.
+  //             = false for truncate table.
   // @param [in] ddl_operator, the operator to remove unused columns from inner table, valid when need_remove_orig_table_unused_column = true.
   // @param [in] trans, the operator to remove unused columns from inner table, valid when need_remove_orig_table_unused_column = true.
   // @param [out] new_table_schema, exclude unused columns compared to the orig_table_schema.
@@ -1320,10 +1290,6 @@ int check_will_be_having_domain_index_operation(
                               ObMySQLTransaction &trans,
                               const common::ObString *ddl_stmt_str,
                               const common::ObString &db_name);
-  int new_truncate_table_in_trans(const ObIArray<const share::schema::ObTableSchema*> &orig_table_schemas,
-                                  ObDDLSQLTransaction &trans,
-                                  const ObString *ddl_stmt_str,
-                                  obcall::ObDDLRes &ddl_res);
   int drop_aux_table_in_truncate(
       const share::schema::ObTableSchema &orig_table_schema,
       share::schema::ObSchemaGetterGuard &schema_guard,
@@ -1603,7 +1569,7 @@ public:
       const ObTableSchema *data_schema,
       bool &is_exist,
       const ObTableSchema *&index_schema) override;
-  int check_parallel_ddl_conflict(
+  int check_based_schema_objects(
     share::schema::ObSchemaGetterGuard &schema_guard,
     const obcall::ObDDLArg &arg);
   int construct_drop_sql(const obcall::ObTableItem &table_item,
@@ -1892,10 +1858,6 @@ private:
                                   ObDDLOperator &ddl_operator,
                                   ObMySQLTransaction &trans,
                                   common::ObIArray<share::schema::ObObjPriv> &orig_obj_privs_ora);
-  int inner_drop_and_create_tablet_(const int64_t &schema_version,
-                                    const ObIArray<const ObTableSchema*> &orig_table_schemas,
-                                    const ObIArray<ObTableSchema*> &new_table_schemas,
-                                    ObMySQLTransaction &trans);
 
 private:
 
@@ -1999,7 +1961,6 @@ public:
   ObDDLSQLTransaction(share::schema::ObMultiVersionSchemaService *schema_service,
                       const bool need_end_signal = true,
                       const bool enable_query_stash = false,
-                      const bool enable_ddl_parallel = false,
                       const bool enable_check_ddl_epoch = true,
                       const bool enable_check_newest_schema = true)
                       : common::ObMySQLTransaction(enable_query_stash),
@@ -2007,7 +1968,6 @@ public:
                         
                         start_operation_schema_version_(OB_INVALID_VERSION),
                         need_end_signal_(need_end_signal),
-                        enable_ddl_parallel_(enable_ddl_parallel),
                         enable_check_ddl_epoch_(enable_check_ddl_epoch),
                         trans_start_ddl_epoch_(OB_INVALID_VERSION),
                         enable_check_newest_schema_(enable_check_newest_schema)
@@ -2029,13 +1989,11 @@ public:
                     const int32_t group_id = 0) override;
   // use table_lock support ddl exclusive
   int lock_all_ddl_operation(
-      common::ObMySQLTransaction &trans,
-      const bool enable_ddl_parallel);
+      common::ObMySQLTransaction &trans);
   int register_tx_data(const transaction::ObTxDataSourceType &type,
                        const char *buf,
                        const int64_t buf_len);
   int register_ddl_trans_signal();
-  bool is_enable_parallel() {return enable_ddl_parallel_;}
 private:
   int lock_ddl_epoch_(common::ObMySQLTransaction &trans);
 
@@ -2046,8 +2004,6 @@ private:
   
   //no need to set end_signal while ddl end transaction
   bool need_end_signal_;
-  // enable ddl parallel
-  bool enable_ddl_parallel_;
 
   bool enable_check_ddl_epoch_;
   // for compare

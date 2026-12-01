@@ -28,7 +28,6 @@
 #include "share/schema/ob_partition_array_utils.h"
 #include "share/system_variable/ob_sys_var_class_type.h"
 #include "common/sql_mode/ob_sql_mode.h"
-#include "share/config/ob_parallel_ddl_control_mode.h"
 
 namespace oceanbase
 {
@@ -103,7 +102,6 @@ public:
   static bool is_spatial_generated_column(uint64_t flag);
   static bool is_generated_column(uint64_t flag) { return is_virtual_generated_column(flag) || is_stored_generated_column(flag); }
   static int convert_sys_param_to_sysvar_schema(const ObSysParam &sysparam, ObSysVarSchema &sysvar_schema);
-  static bool is_support_parallel_drop(const ObTableType table_type);
   static int get_runtime_int_variable(
       ObMultiVersionSchemaService &schema_service,
       share::ObSysVarClassType var_id,
@@ -187,7 +185,6 @@ public:
       const ObObjectID &table_id,
       ObSimpleTableSchemaV2 *&table_schema);
 
-  // wait_local_schema_visible has been demoted to ObDDLExecutorUtil::(sql)
 
 
 

@@ -15,7 +15,7 @@
  */
 
 #define USING_LOG_PREFIX RS
-#include "rootserver/parallel_ddl/ob_create_table_helper.h"
+#include "rootserver/ddl/ob_create_table_helper.h"
 #include "rootserver/ob_index_builder.h"
 #include "rootserver/ob_lob_meta_builder.h"
 #include "rootserver/ob_lob_piece_builder.h"
@@ -57,11 +57,8 @@ bool ObCreateTableHelper::MockFKParentTableNameWrapper::operator==(const MockFKP
 ObCreateTableHelper::ObCreateTableHelper(
     share::schema::ObMultiVersionSchemaService *schema_service,
     const obcall::ObCreateTableArg &arg,
-    obcall::ObCreateTableRes &res,
-    ObDDLSQLTransaction *external_trans,
-    bool enable_ddl_parallel)
-  : ObDDLHelper(schema_service, "[parallel create table]", external_trans, enable_ddl_parallel),
-    CheckedDDLCommitHelper(schema_service, "[parallel create table]", external_trans, enable_ddl_parallel),
+    obcall::ObCreateTableRes &res)
+  : ObTableHelper(schema_service, "create table"),
     arg_(arg),
     res_(res),
     replace_mock_fk_parent_table_id_(common::OB_INVALID_ID),
@@ -83,217 +80,15 @@ int ObCreateTableHelper::init_()
 }
 
 
-int ObCreateTableHelper::lock_objects_()
+int ObCreateTableHelper::check_schemas_()
 {
   int ret = OB_SUCCESS;
-  if (OB_FAIL(check_inner_stat_())) {
+  if (OB_FAIL(prefetch_schemas_())) {
+  } else if (OB_FAIL(schema_guard_wrapper_.get_mock_fk_parent_table_id(
+                 arg_.schema_.get_database_id(), arg_.schema_.get_table_name(),
+                 replace_mock_fk_parent_table_id_))) {
+  } else if (OB_FAIL(check_ddl_conflict_())) {
   }
-  // 1. lock database name first
-  if (FAILEDx(lock_database_by_obj_name_())) {
-  }
-  // 2. lock objects by name
-  if (FAILEDx(lock_objects_by_name_())) {
-  }
-  DEBUG_SYNC(AFTER_PARALLEL_DDL_LOCK_OBJ_BY_NAME);
-  // 3. prefetch schemas
-  if (FAILEDx(prefetch_schemas_())) {
-  }
-  // 4. lock objects by id
-  if (FAILEDx(lock_objects_by_id_())) {
-  }
-  // 5. lock objects by id after related objects are locked.
-  if (FAILEDx(post_lock_objects_by_id_())) {
-  }
-  // 6. check ddl conflict
-  if (FAILEDx(check_ddl_conflict_())) {
-  }
-  RS_TRACE(lock_objects);
-  return ret;
-}
-
-// Lock ddl related database by name
-// 1. database        (S)
-// - to create table
-// 2. parent database (S)
-// - in foreign key
-int ObCreateTableHelper::lock_database_by_obj_name_()
-{
-  int ret = OB_SUCCESS;
-  const int64_t start_ts =  ObTimeUtility::current_time();
-  if (OB_FAIL(check_inner_stat_())) {
-  } else {
-    const ObString &database_name = arg_.db_name_;
-    if (OB_FAIL(add_lock_object_by_database_name_(database_name, transaction::tablelock::SHARE))) {
-    }
-
-    for (int64_t i = 0; OB_SUCC(ret) && i < arg_.foreign_key_arg_list_.count(); i++) {
-      const obcall::ObCreateForeignKeyArg &foreign_key_arg = arg_.foreign_key_arg_list_.at(i);
-      const ObString &parent_database_name = foreign_key_arg.parent_database_;
-       if (OB_FAIL(add_lock_object_by_database_name_(parent_database_name, transaction::tablelock::SHARE))) {
-       }
-    } // end for
-
-    if (FAILEDx(lock_databases_by_name_())) {
-    }
-  }
-  const int64_t cost_ts = ObTimeUtility::current_time() - start_ts;
-  LOG_INFO("lock databases", KR(ret), K(cost_ts));
-  return ret;
-}
-
-// Lock related objects' name for create table (`X` for EXCLUSIVE, `S` for SHARE):
-// 1. table               (X)
-// 2. index               (X)
-// 3. constraint          (X)
-// 4. foreign key         (X)
-// 6. parent table        (X)
-// 7. mock fk parent table(X)
-int ObCreateTableHelper::lock_objects_by_name_()
-{
-  int ret = OB_SUCCESS;
-  const int64_t start_ts =  ObTimeUtility::current_time();
-  if (OB_FAIL(check_inner_stat_())) {
-  } else {
-    const ObString &database_name = arg_.db_name_;
-    const ObTableSchema &table = arg_.schema_;
-
-    // 1. table
-    const ObString &table_name = table.get_table_name();
-    if (OB_FAIL(add_lock_object_by_name_(database_name, table_name,
-        share::schema::TABLE_SCHEMA, transaction::tablelock::EXCLUSIVE))) {
-    }
-
-    // 3. constraint
-    for (int64_t i = 0; OB_SUCC(ret) && i < arg_.constraint_list_.count(); i++) {
-      const ObString &cst_name = arg_.constraint_list_.at(i).get_constraint_name_str();
-      if (OB_FAIL(add_lock_object_by_name_(database_name, cst_name,
-          share::schema::CONSTRAINT_SCHEMA, transaction::tablelock::EXCLUSIVE))) {
-      }
-    } // end for
-
-    // 4. foreign key
-    for (int64_t i = 0; OB_SUCC(ret) && i < arg_.foreign_key_arg_list_.count(); i++) {
-      const ObString &fk_name = arg_.foreign_key_arg_list_.at(i).foreign_key_name_;
-      if (OB_FAIL(add_lock_object_by_name_(database_name, fk_name,
-          share::schema::FOREIGN_KEY_SCHEMA, transaction::tablelock::EXCLUSIVE))) {
-      }
-    } // end for
-
-    // 6. parent table/mock fk parent table
-    // - here we don't distinguish between table and mocked table.
-    for (int64_t i = 0; OB_SUCC(ret) && i < arg_.foreign_key_arg_list_.count(); i++) {
-      const obcall::ObCreateForeignKeyArg &foreign_key_arg = arg_.foreign_key_arg_list_.at(i);
-      const ObString &parent_database_name = foreign_key_arg.parent_database_;
-      const ObString &parent_table_name = foreign_key_arg.parent_table_;
-      if (OB_FAIL(add_lock_object_by_name_(parent_database_name, parent_table_name,
-          share::schema::TABLE_SCHEMA, transaction::tablelock::EXCLUSIVE))) {
-      }
-    } // end for
-
-    if (FAILEDx(lock_existed_objects_by_name_())) {
-    }
-  }
-  const int64_t cost_ts = ObTimeUtility::current_time() - start_ts;
-  LOG_INFO("lock objects by name", KR(ret), K(cost_ts));
-  return ret;
-}
-
-// lock related objects' id for create table (`X` for EXCLUSIVE, `S` for SHARE):
-// 0. database            (S)
-// 4. parent table        (X)
-// 5. mock fk parent table(X)
-// 6. udt                 (S)
-
-// Specially, when table name is duplicated with existed mock fk parent table name,
-// we may replace mock fk parent table with new table and modified related foreign key/child table.
-// So after lock table/mock fk parent table by name, we should lock all foreign keys/child tables
-// from mock fk parent table by id.
-//
-// 6. mock fk parent table for replacement (X)
-int ObCreateTableHelper::lock_objects_by_id_()
-{
-  int ret = OB_SUCCESS;
-  const int64_t start_ts =  ObTimeUtility::current_time();
-  const ObTableSchema &table = arg_.schema_;
-  if (OB_FAIL(check_inner_stat_())) {
-  }
-  // 0. database
-  if (FAILEDx(add_lock_object_by_id_(arg_.schema_.get_database_id(),
-      share::schema::DATABASE_SCHEMA, transaction::tablelock::SHARE))) {
-  }
-  // 4. parent table/mock fk parent table
-  for (int64_t i = 0; OB_SUCC(ret) && i < arg_.foreign_key_arg_list_.count(); i++) {
-    const obcall::ObCreateForeignKeyArg &foreign_key_arg = arg_.foreign_key_arg_list_.at(i);
-    if (OB_INVALID_ID != foreign_key_arg.parent_table_id_) { // filled in check_and_set_parent_table_id_()
-      if (OB_FAIL(add_lock_object_by_id_(foreign_key_arg.parent_table_id_,
-          share::schema::TABLE_SCHEMA, transaction::tablelock::EXCLUSIVE))) {
-      }
-    }
-  } // end for
-  // 5. lock mock fk parent table for replacement
-  if (OB_SUCC(ret)) {
-    const ObString &table_name = table.get_table_name();
-    const uint64_t database_id = table.get_database_id();
-    //TODO(yanmu.ztl): this interface has poor performance.
-    if (OB_FAIL(schema_guard_wrapper_.get_mock_fk_parent_table_id(
-        database_id, table_name, replace_mock_fk_parent_table_id_))) {
-    } else if (OB_INVALID_ID != replace_mock_fk_parent_table_id_) {
-      // has existed mock fk parent table
-      if (OB_FAIL(add_lock_object_by_id_(replace_mock_fk_parent_table_id_,
-          share::schema::TABLE_SCHEMA, transaction::tablelock::EXCLUSIVE))) {
-      }
-    }
-  }
-  // 6. udt
-  if (FAILEDx(add_lock_table_udt_id_(table))) {
-  }
-
-  if (FAILEDx(lock_existed_objects_by_id_())) {
-  }
-  const int64_t cost_ts = ObTimeUtility::current_time() - start_ts;
-  LOG_INFO("lock objects by id", KR(ret), K(cost_ts));
-  return ret;
-}
-
-// Mock foreign-key parent tables for replacement are locked by id first.
-// 1. foreign key         (X)
-// - from mock fk parent table
-// 2. child table         (X)
-// - from mock fk parent table
-// TODO:(yanmu.ztl)
-// small timeout should be used here to avoid deadlock problem
-// since we have already locked some objects by id.
-int ObCreateTableHelper::post_lock_objects_by_id_()
-{
-  int ret = OB_SUCCESS;
-  const int64_t start_ts =  ObTimeUtility::current_time();
-  if (OB_FAIL(check_inner_stat_())) {
-  }
-  // lock foreign key/child table if need replace existed mock fk parent table.
-  if (OB_SUCC(ret) && OB_INVALID_ID != replace_mock_fk_parent_table_id_) {
-    const ObMockFKParentTableSchema *mock_fk_parent_table = NULL;
-    if (OB_FAIL(schema_guard_wrapper_.get_mock_fk_parent_table_schema(
-        replace_mock_fk_parent_table_id_, mock_fk_parent_table))) {
-    } else if (OB_ISNULL(mock_fk_parent_table)) {
-      ret = OB_ERR_PARALLEL_DDL_CONFLICT;
-    } else {
-      for (int64_t i = 0; OB_SUCC(ret) && i < mock_fk_parent_table->get_foreign_key_infos().count(); i++) {
-        const ObForeignKeyInfo &foreign_key = mock_fk_parent_table->get_foreign_key_infos().at(i);
-        const uint64_t foreign_key_id = foreign_key.foreign_key_id_;
-        const uint64_t child_table_id = foreign_key.child_table_id_;
-        if (OB_FAIL(add_lock_object_by_id_(child_table_id,
-            share::schema::TABLE_SCHEMA, transaction::tablelock::EXCLUSIVE))) {
-        } else if (OB_FAIL(add_lock_object_by_id_(foreign_key_id,
-            share::schema::FOREIGN_KEY_SCHEMA, transaction::tablelock::EXCLUSIVE))) {
-        }
-      } // end for
-    }
-  }
-
-  if (FAILEDx(lock_existed_objects_by_id_())) {
-  }
-  const int64_t cost_ts = ObTimeUtility::current_time() - start_ts;
-  LOG_INFO("lock objects by id in post", KR(ret), K(cost_ts));
   return ret;
 }
 
@@ -329,12 +124,11 @@ int ObCreateTableHelper::check_ddl_conflict_()
       }
     } // end for
 
-    if (FAILEDx(check_parallel_ddl_conflict_(arg_.based_schema_object_infos_))) {
+    if (FAILEDx(check_based_schema_objects_(arg_.based_schema_object_infos_))) {
     }
 
     // for replace mock fk parent table:
     // 1. check child tables still exist.
-    // 2. cache child tables' schema before gen_task_id_and_schema_versions_() to increase throughput.
     if (OB_SUCC(ret) && OB_INVALID_ID != replace_mock_fk_parent_table_id_) {
       const ObMockFKParentTableSchema *mock_fk_parent_table = NULL;
       if (OB_FAIL(schema_guard_wrapper_.get_mock_fk_parent_table_schema(
@@ -863,10 +657,10 @@ int ObCreateTableHelper::operate_schemas_()
   return create_table_checked_(arg_.ddl_stmt_str_, replace_mock_fk_parent_table_id_);
 }
 
-int ObCreateTableHelper::construct_and_adjust_result_(int &return_ret) {
-  int ret = return_ret;
+int ObCreateTableHelper::construct_and_adjust_result_(int ret)
+{
   if (FAILEDx(check_inner_stat_())) {
-  } else if (OB_FAIL(get_current_version_(res_.schema_version_))) {
+  } else if (OB_FAIL(ddl_service_->get_last_schema_version(res_.schema_version_))) {
   } else {
     res_.table_id_ = new_tables_.at(0).get_table_id();
   }

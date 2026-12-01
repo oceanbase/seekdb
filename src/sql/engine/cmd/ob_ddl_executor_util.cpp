@@ -35,16 +35,6 @@ using namespace share;
 using namespace share::schema;
 namespace sql
 {
-int ObDDLExecutorUtil::check_ddl_status()
-{
-  int ret = OB_SUCCESS;
-  if (THIS_WORKER.is_timeout() || ObTimeoutCtx::get_ctx().is_timeouted()) {
-    ret = OB_TIMEOUT;
-  } else if (OB_FAIL(THIS_WORKER.check_status())) {
-  }
-  return ret;
-}
-
 int ObDDLExecutorUtil::handle_session_exception(ObSQLSessionInfo &session)
 {
   int ret = OB_SUCCESS;
@@ -93,17 +83,6 @@ int ObDDLExecutorUtil::wait_ddl_finish(const int64_t task_id,
             ret = share::ObIDDLTask::in_ddl_retry_white_list(ret) ? OB_EAGAIN : ret;
           } else {
             FORWARD_USER_ERROR(ret, error_message.user_message_);
-          }
-        } else if (error_message.published_schema_version_ != OB_INVALID_VERSION) {
-          ObTimeoutCtx ctx;
-          int64_t start_time = ObTimeUtility::current_time();
-          if (OB_FAIL(ctx.set_timeout(THIS_WORKER.get_timeout_remain()))) {
-          } else if (OB_FAIL(ObDDLExecutorUtil::wait_local_schema_visible(
-                      session, error_message.published_schema_version_))) {
-          } else {
-            int64_t refresh_time = ObTimeUtility::current_time() - start_time;
-            LOG_INFO("parallel ddl wait schema", KR(ret), K(refresh_time),
-                                                 K_(error_message.published_schema_version));
           }
         }
         break;
@@ -292,72 +271,12 @@ int ObDDLExecutorUtil::cancel_ddl_task(
   return ret;
 }
 
-int ObDDLExecutorUtil::execute_pcreate_table(ObSQLSessionInfo *my_session,
-                                            query::ObIRootCommandService &root_commands,
-                                            const char* parallel_ddl_type,
-                                            const obcall::ObCreateTableArg &arg, obcall::ObCreateTableRes &res)
-{
-  int ret = OB_SUCCESS;
-  const int64_t start_time = ObTimeUtility::current_time();
-  if (OB_FAIL(root_commands.parallel_create_table(arg, res))) {
-  } else {
-    int64_t refresh_time = ObTimeUtility::current_time();
-    if (!res.do_nothing_ && OB_FAIL(ObDDLExecutorUtil::wait_local_schema_visible(
-        my_session, res.schema_version_))) {
-    }
-    int64_t end_time = ObTimeUtility::current_time();
-    LOG_INFO(parallel_ddl_type, KR(ret),
-            "cost", end_time - start_time,
-            "execute_time", refresh_time - start_time,
-            "wait_schema", end_time - refresh_time);
-  }
-  return ret;
-}
-
 bool ObDDLExecutorUtil::is_server_stopped(
     query::ObIQueryRuntimeEnvironment &runtime_environment)
 {
   return query::query_server_stopped(runtime_environment);
 }
 
-} //end namespace sql
-} //end namespace oceanbase
-
-namespace oceanbase
-{
-namespace sql
-{
-int ObDDLExecutorUtil::wait_local_schema_visible(
-    sql::ObSQLSessionInfo *session,
-    const int64_t schema_version)
-{
-  int ret = OB_SUCCESS;
-  ObMultiVersionSchemaService *schema_service = NULL;
-  bool schema_visible = false;
-  if (OB_ISNULL(session) || OB_UNLIKELY(schema_version <= 0)) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (OB_ISNULL(schema_service = GCTX.schema_service_)) {
-    ret = OB_ERR_UNEXPECTED;
-  }
-  while (OB_SUCC(ret) && !schema_visible) {
-    int64_t refreshed_schema_version = OB_INVALID_VERSION;
-    if (OB_FAIL(check_ddl_status())) {
-    } else if (OB_FAIL(ObDDLExecutorUtil::handle_session_exception(*session))) {
-    } else if (OB_FAIL(schema_service->get_runtime_refreshed_schema_version(refreshed_schema_version))) {
-    } else if (refreshed_schema_version >= schema_version) {
-      schema_visible = true;
-    } else {
-      if (REACH_TIME_INTERVAL(1000 * 1000L)) { // 1s
-        LOG_WARN("local schema version not visible", K(refreshed_schema_version), K(schema_version));
-      }
-      ob_usleep(10 * 1000L); // 10ms
-    }
-  }
-  if (OB_SUCC(ret) && !schema_visible) {
-    ret = OB_TIMEOUT;
-  }
-  return ret;
-}
 }  // namespace sql
 
 namespace query

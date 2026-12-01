@@ -377,7 +377,6 @@ int ObIndexBuildTask::init(const ObDDLTaskRecord &task_record)
     execution_id_ = task_record.execution_id_;
     task_status_ = static_cast<ObDDLTaskStatus>(task_record.task_status_);
     task_type_ = task_record.ddl_type_;
-    published_schema_version_ = task_record.published_schema_version_;
     if (ObDDLTaskStatus::VALIDATE_CHECKSUM == task_status_) {
       sstable_complete_ts_ = ObTimeUtility::current_time();
     }
@@ -1191,7 +1190,7 @@ int ObIndexBuildTask::enable_index()
         } else {
           ret = OB_ERR_UNEXPECTED;
         }
-      } else if (OB_FAIL(update_index_status_in_schema(*index_schema, INDEX_STATUS_AVAILABLE, schema_guard))) {
+      } else if (OB_FAIL(update_index_status_in_schema(*index_schema, INDEX_STATUS_AVAILABLE))) {
       } else {
         state_finished = true;
       }
@@ -1209,16 +1208,12 @@ int ObIndexBuildTask::enable_index()
   return ret;
 }
 
-int ObIndexBuildTask::update_index_status_in_schema(const ObTableSchema &index_schema, const ObIndexStatus new_status,
-                                                    ObSchemaGetterGuard &schema_guard)
+int ObIndexBuildTask::update_index_status_in_schema(const ObTableSchema &index_schema,
+                                                    const ObIndexStatus new_status)
 {
   int ret = OB_SUCCESS;
-  const ObDatabaseSchema *database_schema = nullptr;
   if (OB_UNLIKELY(!is_inited_)) {
     ret = OB_NOT_INIT;
-  } else if (OB_FAIL(schema_guard.get_database_schema( index_schema.get_database_id(), database_schema))) {
-  } else if (OB_ISNULL(database_schema)) {
-    ret = OB_ERR_UNEXPECTED;
   } else {
     obcall::ObUpdateIndexStatusArg arg;
     arg.index_table_id_ = index_schema.get_table_id();
@@ -1226,8 +1221,6 @@ int ObIndexBuildTask::update_index_status_in_schema(const ObTableSchema &index_s
 
     arg.in_offline_ddl_white_list_ = true;
     arg.task_id_ = task_id_;
-    arg.data_table_id_ = index_schema.get_data_table_id();
-    arg.database_name_ = database_schema->get_database_name();
     int64_t ddl_rpc_timeout = 0;
     int64_t tmp_timeout = 0;
     if (INDEX_STATUS_AVAILABLE == new_status) {
@@ -1251,23 +1244,11 @@ int ObIndexBuildTask::update_index_status_in_schema(const ObTableSchema &index_s
     if (FAILEDx(ObDDLUtil::get_ddl_rpc_timeout(index_schema.get_all_part_num(), ddl_rpc_timeout))) {
     } else if (OB_FAIL(ObDDLUtil::get_ddl_rpc_timeout_by_table(*GCTX.schema_service_, index_schema.get_data_table_id(), tmp_timeout))) {
     } else if (OB_FALSE_IT(ddl_rpc_timeout += tmp_timeout)) {
+    } else if (OB_FAIL(share::local_ddl_serial_call([&] {
+                 return local_management_service_->update_index_status(arg);
+               }))) {
     } else {
-      const bool is_parallel = create_index_arg_.is_parallel_;
-      if (!is_parallel) {
-        if (OB_FAIL(share::local_ddl_serial_call([&]{ return ::oceanbase::share::server_service<::oceanbase::rootserver::ObLocalManagementService>()->update_index_status(arg); }))) {
-        }
-      } else {
-        obcall::ObParallelDDLRes res;
-        ObTimeoutCtx ctx;
-        if (OB_FAIL(ObShareUtil::set_default_timeout_ctx(ctx, config::_ob_ddl_timeout()))) {
-        } else if (OB_FAIL(::oceanbase::share::server_service<::oceanbase::rootserver::ObLocalManagementService>()->parallel_update_index_status(arg, res))) {
-        } else {
-          published_schema_version_ = res.schema_version_;
-        }
-      }
-      if (OB_SUCC(ret)) {
-        LOG_INFO("notify index status changed finish", K(new_status), K(index_table_id_), K(ddl_rpc_timeout), "ddl_stmt_str", arg.ddl_stmt_str_);
-      }
+      LOG_INFO("notify index status changed finish", K(new_status), K(index_table_id_), K(ddl_rpc_timeout), "ddl_stmt_str", arg.ddl_stmt_str_);
     }
   }
   return ret;
@@ -1300,7 +1281,7 @@ int ObIndexBuildTask::clean_on_failed()
     } else if (index_schema->is_in_recyclebin()) {
       // the index has been dropped, just finish this task
     } else if (ObIndexStatus::INDEX_STATUS_UNAVAILABLE == index_schema->get_index_status()
-               && OB_FAIL(update_index_status_in_schema(*index_schema, ObIndexStatus::INDEX_STATUS_INDEX_ERROR, schema_guard))) {
+               && OB_FAIL(update_index_status_in_schema(*index_schema, ObIndexStatus::INDEX_STATUS_INDEX_ERROR))) {
     } else if (drop_index_on_failed) {
       DEBUG_SYNC(CREATE_INDEX_FAILED);
       bool is_trans_end = false;

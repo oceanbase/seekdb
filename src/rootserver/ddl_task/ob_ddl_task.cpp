@@ -638,7 +638,6 @@ int ObDDLTask::convert_to_record(
   task_record.task_version_ = get_task_version();
   task_record.execution_id_ = get_execution_id();
   task_record.ret_code_ = get_ret_code();
-  task_record.published_schema_version_ = get_published_schema_version();
   task_record.ddl_need_retry_at_executor_ = !is_ddl_retryable();
   task_record.snapshot_version_ = get_snapshot_version();
   const ObString &ddl_stmt_str = get_ddl_stmt_str();
@@ -933,7 +932,6 @@ int ObDDLTask::report_error_code(const ObString &forward_user_message, const int
       const int64_t buf_size = is_ddl_retry_task ? forward_user_message.length() + 1: OB_MAX_ERROR_MSG_LEN;
       error_message.ret_code_ = ret_code_;
       error_message.ddl_type_ = task_type_;
-      error_message.published_schema_version_ = published_schema_version_;
       if (OB_FAIL(databuff_printf(error_message.dba_message_, OB_MAX_ERROR_MSG_LEN, "%s", "Successful ddl"))) {
       } else if (OB_FAIL(error_message.prepare_user_message_buf(buf_size))) {
       } else if (is_ddl_retry_task) {
@@ -2004,7 +2002,6 @@ void ObDDLTaskRecord::reset()
   task_version_ = 0;
   ret_code_ = OB_SUCCESS;
   execution_id_ = -1;  // -1 is invalid
-  published_schema_version_ = OB_INVALID_VERSION;
   ddl_stmt_str_.reset();
 }
 
@@ -2386,25 +2383,6 @@ int ObDDLTaskRecordOperator::update_ret_code_and_message(
   return ret;
 }
 
-int ObDDLTaskRecordOperator::update_published_schema_version(
-    common::ObISQLClient &sql_client,
-    const int64_t task_id,
-    const int64_t published_schema_version)
-{
-  int ret = OB_SUCCESS;
-  ObSqlString sql_string;
-  int64_t affected_rows = 0;
-  if (OB_UNLIKELY(task_id <= 0
-                     || published_schema_version <= 0)) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(sql_string.assign_fmt("UPDATE %s SET published_schema_version=%" PRId64 " WHERE task_id=%" PRId64 " ",
-          OB_ALL_DDL_TASK_STATUS_TNAME, published_schema_version, task_id))) {
-  } else if (OB_FAIL(sql_client.write(sql_string.ptr(), affected_rows))) {
-  } else if (OB_UNLIKELY(affected_rows < 0)) {
-    ret = OB_ERR_UNEXPECTED;
-  }
-  return ret;
-}
 int ObDDLTaskRecordOperator::get_schedule_info(
     common::ObISQLClient &proxy,
     const int64_t task_id,
@@ -3100,7 +3078,6 @@ int ObDDLTaskRecordOperator::insert_record(
       } else if (OB_FAIL(dml.add_column("ret_code", record.ret_code_))) {
       } else if (OB_FAIL(dml.add_column("ddl_stmt_str", ddl_stmt_string.string()))) {
       } else if (OB_FAIL(dml.add_column("message", message_string.string()))) {
-      } else if (OB_FAIL(dml.add_column("published_schema_version", record.published_schema_version_))) {
       } else if (OB_FAIL(dml.add_column("snapshot_version", record.snapshot_version_))) {
       } else if (OB_FAIL(dml.splice_insert_sql(OB_ALL_DDL_TASK_STATUS_TNAME, sql_string))) {
       }
@@ -3144,8 +3121,6 @@ int ObDDLTaskRecordOperator::fill_task_record(const common::sqlclient::ObMySQLRe
     EXTRACT_INT_FIELD_MYSQL(*result_row, "execution_id", task_record.execution_id_, int64_t);
     EXTRACT_VARCHAR_FIELD_MYSQL(*result_row, "message_unhex", task_message);
     EXTRACT_VARCHAR_FIELD_MYSQL(*result_row, "ddl_stmt_str_unhex", ddl_stmt_str);
-    EXTRACT_INT_FIELD_MYSQL_WITH_DEFAULT_VALUE(*result_row, "published_schema_version", task_record.published_schema_version_, int64_t,
-                                               false /*skip null error*/, true /*skip column error*/, OB_INVALID_VERSION);
 
     if (OB_SUCC(ret)) {
       SCN check_snapshot_version;

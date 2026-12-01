@@ -13,10 +13,9 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-#ifndef OCEANBASE_ROOTSERVER_OB_TABLE_HELPER_H_
-#define OCEANBASE_ROOTSERVER_OB_TABLE_HELPER_H_
+#pragma once
 
-#include "rootserver/parallel_ddl/ob_ddl_helper.h"
+#include "rootserver/ddl/ob_ddl_helper.h"
 #include "lib/hash/ob_hashmap.h"
 
 namespace oceanbase
@@ -32,16 +31,11 @@ class ObMockFKParentTableSchema;
 namespace rootserver
 {
 class MockFKParentTableNameWrapper;
-class ObTableHelper : public virtual ObDDLHelper
+class ObTableHelper : public ObDDLHelper
 {
-public:
-  ObTableHelper(
-    share::schema::ObMultiVersionSchemaService *schema_service,
-    const char* parallel_ddl_type,
-    ObDDLSQLTransaction *external_trans,
-    bool enable_ddl_parallel);
-  virtual ~ObTableHelper() {};
 protected:
+  using ObDDLHelper::ObDDLHelper;
+
   int try_replace_mock_fk_parent_table_(
       const uint64_t replace_mock_fk_parent_table_id,
       share::schema::ObMockFKParentTableSchema *&new_mock_fk_parent_table);
@@ -64,7 +58,6 @@ protected:
   int deal_with_mock_fk_parent_tables_(
       const uint64_t replace_mock_fk_parent_table_id);
   int create_tablets_();
-  virtual int calc_schema_version_cnt_() override;
   void adjust_create_if_not_exist_(int &ret, bool if_not_exist, bool &do_nothing);
 
 protected:
@@ -76,6 +69,3 @@ private:
 
 } // end namespace rootserver
 } // end namespace oceanbase
-
-
-#endif//OCEANBASE_ROOTSERVER_OB_TABLE_HELPER_H_

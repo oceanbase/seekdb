@@ -13,10 +13,9 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-#ifndef OCEANBASE_ROOTSERVER_OB_CREATE_TABLE_LIKE_HELPER_H_
-#define OCEANBASE_ROOTSERVER_OB_CREATE_TABLE_LIKE_HELPER_H_
+#pragma once
 
-#include "rootserver/parallel_ddl/ob_table_helper.h"
+#include "rootserver/ddl/ob_table_helper.h"
 #include "lib/hash/ob_hashmap.h"
 
 namespace oceanbase
@@ -37,15 +36,11 @@ class ObCreateTableLikeHelper : public ObTableHelper
 public:
   ObCreateTableLikeHelper(share::schema::ObMultiVersionSchemaService *schema_service,
                           const obcall::ObCreateTableLikeArg &arg,
-                          obcall::ObCreateTableRes &res,
-                          bool enable_ddl_parallel,
-                          ObDDLSQLTransaction *external_trans);
+                          obcall::ObCreateTableRes &res);
   virtual ~ObCreateTableLikeHelper();
 
-  virtual int init_() override;
-  virtual int lock_objects_() override;
   virtual int operate_schemas_() override;
-  virtual int construct_and_adjust_result_(int &return_ret) override;
+  virtual int construct_and_adjust_result_(int ret) override;
   int check_schema_valid_(const ObTableSchema *&orig_table_schema, uint64_t &new_database_id);
   int check_and_set_parent_table_id_();
   virtual int generate_foreign_keys_() override;
@@ -62,6 +57,3 @@ private:
 
 } // end namespace rootserver
 } // end namespace oceanbase
-
-
-#endif//OCEANBASE_ROOTSERVER_OB_CREATE_TABLE_LIKE_HELPER_H_

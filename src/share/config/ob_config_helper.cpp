@@ -22,12 +22,10 @@
 #include "common/ob_store_format.h"
 #include "lib/ob_running_mode.h"
 #include "share/cache/ob_kvcache_struct.h"
-#include "share/config/ob_parallel_ddl_control_mode.h"
 #include "share/config/ob_server_config.h"
 
 namespace oceanbase
 {
-using namespace oceanbase::share::schema;
 using namespace share;
 using namespace obcall;
 
@@ -181,12 +179,6 @@ bool ObConfigWorkAreaPolicyChecker::check(const char *text) const
 {
   const ObString tmp_str(text);
   return ((0 == tmp_str.case_compare(MANUAL)) || (0 == tmp_str.case_compare(AUTO)));
-}
-
-bool ObParallelDDLControlChecker::check(const char *text) const
-{
-  ObParallelDDLControlMode mode;
-  return nullptr != text && OB_SUCCESS == mode.parse_config(ObString::make_string(text));
 }
 
 bool ObDutyDurationUtil::extract_value(const char *ptr, uint64_t len, int32_t &value)
@@ -497,133 +489,4 @@ bool ObHNSWIterFilterScanNumChecker::check(const char *text) const
 
 } // end of namepace common
 
-namespace share
-{
-namespace schema
-{
-
-using namespace common;
-
-static const char *const DDL_TYPES[] = {
-  "TRUNCATE_TABLE",
-  "SET_COMMENT",
-  "CREATE_INDEX",
-  "DROP_TABLE"
-};
-
-int ObParallelDDLControlMode::string_to_ddl_type(const ObString &ddl_string, ObParallelDDLType &ddl_type)
-{
-  int ret = OB_SUCCESS;
-  ddl_type = MAX_TYPE;
-  STATIC_ASSERT(ARRAYSIZEOF(DDL_TYPES) == MAX_TYPE, "size count not match");
-  for (uint64_t i = 0; MAX_TYPE == ddl_type && i < ARRAYSIZEOF(DDL_TYPES); ++i) {
-    if (0 == ddl_string.case_compare(DDL_TYPES[i])) {
-      ddl_type = static_cast<ObParallelDDLType>(i);
-    }
-  }
-  if (OB_UNLIKELY(MAX_TYPE == ddl_type)) {
-    ret = OB_INVALID_ARGUMENT;
-    OB_LOG(WARN, "unknown ddl_type", KR(ret), K(ddl_string));
-  }
-  return ret;
-}
-
-int ObParallelDDLControlMode::set_parallel_ddl_mode(const ObParallelDDLType type, const uint8_t mode)
-{
-  int ret = OB_SUCCESS;
-  if (TRUNCATE_TABLE <= type && type < MAX_TYPE) {
-    const uint64_t shift = static_cast<uint64_t>(type);
-    if (!check_mode_valid_(mode)) {
-      ret = OB_INVALID_ARGUMENT;
-      OB_LOG(WARN, "mode invalid", KR(ret), K(mode));
-    } else {
-      const uint64_t mask = MASK << (shift * MASK_SIZE);
-      value_ = (value_ & ~mask) | (static_cast<uint64_t>(mode) << (shift * MASK_SIZE));
-    }
-  } else {
-    ret = OB_INVALID_ARGUMENT;
-    OB_LOG(WARN, "type invalid", KR(ret), K(type));
-  }
-  return ret;
-}
-
-int ObParallelDDLControlMode::parse_config(const ObString &value)
-{
-  int ret = OB_SUCCESS;
-  ObParallelDDLControlMode parsed;
-  const char *const data = value.ptr();
-  const int64_t length = value.length();
-  int64_t start = 0;
-  while (OB_SUCC(ret) && start < length) {
-    int64_t end = start;
-    while (end < length && data[end] != ',') {
-      ++end;
-    }
-    const ObString item = ObString(static_cast<int32_t>(end - start), data + start).trim();
-    if (!item.empty()) {
-      const char *const colon = item.find(':');
-      if (nullptr == colon) {
-        ret = OB_INVALID_CONFIG;
-      } else {
-        const int32_t operation_len = static_cast<int32_t>(colon - item.ptr());
-        const int32_t state_len = item.length() - operation_len - 1;
-        const ObString operation = ObString(operation_len, item.ptr()).trim();
-        const ObString state = ObString(state_len, colon + 1).trim();
-        const uint8_t mode = 0 == state.case_compare("on") ? MODE_ON
-            : 0 == state.case_compare("off") ? MODE_OFF : MODE_DEFAULT;
-        ObParallelDDLType type = MAX_TYPE;
-        if (MODE_DEFAULT == mode) {
-          ret = OB_INVALID_CONFIG;
-        } else if (OB_FAIL(string_to_ddl_type(operation, type))) {
-        } else if (OB_FAIL(parsed.set_parallel_ddl_mode(type, mode))) {
-        }
-      }
-    }
-    start = end + 1;
-  }
-  if (OB_SUCC(ret)) {
-    value_ = parsed.value_;
-  }
-  return ret;
-}
-
-int ObParallelDDLControlMode::is_parallel_ddl(const ObParallelDDLType type, bool &is_parallel)
-{
-  int ret = OB_SUCCESS;
-  is_parallel = true;
-  if (TRUNCATE_TABLE <= type && type < MAX_TYPE) {
-    const uint64_t shift = static_cast<uint64_t>(type);
-    const uint8_t value = static_cast<uint8_t>((value_ >> (shift * MASK_SIZE)) & MASK);
-    if (ObParallelDDLControlMode::MODE_OFF == value) {
-      is_parallel = false;
-    } else if (ObParallelDDLControlMode::MODE_ON == value
-               || ObParallelDDLControlMode::MODE_DEFAULT == value) {
-      is_parallel = true;
-    } else {
-      ret = OB_ERR_UNEXPECTED;
-      OB_LOG(WARN, "invalid value unexpected", KR(ret), K(value));
-    }
-  } else {
-    ret = OB_INVALID_ARGUMENT;
-    OB_LOG(WARN, "type invalid", KR(ret), K(type));
-  }
-  return ret;
-}
-
-int ObParallelDDLControlMode::is_parallel_ddl_enable(const ObParallelDDLType ddl_type, bool &is_parallel)
-{
-  int ret = OB_SUCCESS;
-  is_parallel = true;
-  ObParallelDDLControlMode cfg;
-  const auto value = config::_parallel_ddl_control();
-  const ObString config_value(static_cast<int32_t>(value.size()), value.data());
-  if (OB_FAIL(cfg.parse_config(config_value))) {
-    OB_LOG(WARN, "invalid parallel DDL control", KR(ret), K(config_value));
-  } else if (OB_FAIL(cfg.is_parallel_ddl(ddl_type, is_parallel))) {
-  }
-  return ret;
-}
-
-} // namespace schema
-} // namespace share
 } // end of namespace oceanbase

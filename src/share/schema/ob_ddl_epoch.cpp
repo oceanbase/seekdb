@@ -183,7 +183,6 @@ int ObDDLEpochMgr::promote_ddl_epoch(int64_t wait_us, int64_t &ddl_epoch_ret)
 int ObDDLEpochMgr::promote_ddl_epoch_inner_(int64_t &new_ddl_epoch)
 {
   int ret = OB_SUCCESS;
-  // bugfix: 52360960
   // This function is called once after the management service restarts.
   // To simplify related logic and mangement of memory, single mutex lock will be used.
   lib::ObMutexGuard mutex_guard(mutex_for_promote_);
@@ -222,9 +221,6 @@ int ObDDLEpochMgr::check_and_lock_ddl_epoch(
 {
   int ret = OB_SUCCESS;
   int64_t ddl_epoch_core = 0;
-  // bugfix: 52360960
-  // Parallel ddl trans will commit serially controlled by wait_task_ready().
-  // So, we don't protect parallel ddl trans commit by lock.
   ObGlobalStatProxy global_stat_proxy(trans);
   if (OB_FAIL(global_stat_proxy.select_ddl_epoch_for_update(trans, ddl_epoch_core))) {
     if (OB_ERR_NULL_VALUE == ret) {

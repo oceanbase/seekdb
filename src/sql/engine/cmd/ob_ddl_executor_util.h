@@ -55,10 +55,6 @@ class ObTableStmt;
 class ObDDLExecutorUtil final
 {
 public:
-  static int check_ddl_status();
-  static int wait_local_schema_visible(
-      ObSQLSessionInfo *session,
-      const int64_t schema_version);
   ObDDLExecutorUtil() {}
   virtual ~ObDDLExecutorUtil() {}
   static int wait_ddl_finish(const int64_t task_id,
@@ -80,10 +76,6 @@ public:
       bool &is_reached);
   static int handle_session_exception(ObSQLSessionInfo &session);
   static int cancel_ddl_task(query::ObILocalCommandService &local_command_service);
-  static int execute_pcreate_table(ObSQLSessionInfo *my_session,
-                                  query::ObIRootCommandService &root_commands,
-                                  const char* parallel_ddl_type,
-                                  const obcall::ObCreateTableArg &arg, obcall::ObCreateTableRes &res);
 private:
   static bool is_server_stopped(query::ObIQueryRuntimeEnvironment &runtime_environment);
 private:

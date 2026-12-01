@@ -397,23 +397,6 @@ OB_SERIALIZE_MEMBER((ObCreateTableLikeArg, ObDDLArg),
 
 
 
-bool ObSetCommentArg::is_valid() const
-{
-  return !database_name_.empty()
-         && !table_name_.empty()
-         && op_type_ > MIN_OP_TYPE
-         && op_type_ < MAX_OP_TYPE;
-}
-
-OB_SERIALIZE_MEMBER((ObSetCommentArg, ObDDLArg),
-                     session_id_,
-                     database_name_,
-                     table_name_,
-                     column_name_list_,
-                     column_comment_list_,
-                     table_comment_,
-                     op_type_);
-
 bool ObAlterTableArg::is_valid() const
 {
   // TODO(shaohang.lsh): add more check if needed
@@ -2321,8 +2304,6 @@ OB_SERIALIZE_MEMBER((ObUpdateIndexStatusArg, ObDDLArg),
                     status_,
                     convert_status_,
                     in_offline_ddl_white_list_,
-                    data_table_id_,
-                    database_name_,
                     task_id_,
                     error_code_);
 

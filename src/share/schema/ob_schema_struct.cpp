@@ -48,40 +48,6 @@ bool check_hidden_partition(const ObCheckPartitionMode check_partition_mode)
   return (CHECK_PARTITION_HIDDEN_FLAG & check_partition_mode) > 0;
 }
 
-int ObIndexSchemaInfo::init(
-    const ObString &index_name,
-    const uint64_t index_id,
-    const int64_t schema_version,
-    const ObIndexType index_type)
-{
-  int ret = OB_SUCCESS;
-  if (OB_UNLIKELY(index_name.empty()
-      || OB_INVALID_ID == index_id
-      || schema_version <= 0
-      || index_type <= INDEX_TYPE_IS_NOT)) {
-    ret = OB_INVALID_ARGUMENT;
-  } else {
-    index_name_ = index_name;
-    index_id_ = index_id;
-    schema_version_ = schema_version;
-    index_type_ = index_type;
-  }
-  return ret;
-}
-bool ObIndexSchemaInfo::is_valid() const
-{
-  return !index_name_.empty() && OB_INVALID_ID != index_id_ && schema_version_ > 0 && index_type_ != INDEX_TYPE_IS_NOT;
-}
-int ObIndexSchemaInfo::assign(const ObIndexSchemaInfo &other)
-{
-  int ret = OB_SUCCESS;
-  index_name_ = other.get_index_name();
-  index_id_ = other.get_index_id();
-  schema_version_ = other.get_schema_version();
-  index_type_ = other.get_index_type();
-  return ret;
-}
-
 int ObSchemaIdVersion::init(
     const uint64_t schema_id,
     const int64_t schema_version)
@@ -101,66 +67,6 @@ void ObSchemaIdVersion::reset()
 {
   schema_id_ = OB_INVALID_ID;
   schema_version_ = OB_INVALID_VERSION;
-}
-
-int ObSchemaVersionGenerator::init(
-    const int64_t start_version,
-    const int64_t end_version)
-{
-  int ret = OB_SUCCESS;
-  if (OB_UNLIKELY(start_version <= 0
-      || end_version <= 0
-      || start_version > end_version)) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(ObIDGenerator::init(SCHEMA_VERSION_INC_STEP,
-                                         static_cast<uint64_t>(start_version),
-                                         static_cast<uint64_t>(end_version)))) {
-  }
-  return ret;
-}
-
-int ObSchemaVersionGenerator::next_version(int64_t &current_version)
-{
-  int ret = OB_SUCCESS;
-  uint64_t id = OB_INVALID_ID;
-  if (OB_FAIL(ObIDGenerator::next(id))) {
-  } else {
-    current_version = static_cast<int64_t>(id);
-  }
-  return ret;
-}
-
-int ObSchemaVersionGenerator::get_current_version(int64_t &current_version) const
-{
-  int ret = OB_SUCCESS;
-  uint64_t id = OB_INVALID_ID;
-  if (OB_FAIL(ObIDGenerator::get_current_id(id))) {
-  } else {
-    current_version = static_cast<int64_t>(id);
-  }
-  return ret;
-}
-
-int ObSchemaVersionGenerator::get_end_version(int64_t &end_version) const
-{
-  int ret = OB_SUCCESS;
-  uint64_t id = OB_INVALID_ID;
-  if (OB_FAIL(ObIDGenerator::get_end_id(id))) {
-  } else {
-    end_version = static_cast<int64_t>(id);
-  }
-  return ret;
-}
-
-int ObSchemaVersionGenerator::get_version_cnt(int64_t &version_cnt) const
-{
-  int ret = OB_SUCCESS;
-  uint64_t id_cnt = OB_INVALID_ID;
-  if (OB_FAIL(ObIDGenerator::get_id_cnt(id_cnt))) {
-  } else {
-    version_cnt = static_cast<int64_t>(id_cnt);
-  }
-  return ret;
 }
 
 uint64_t ObSysTableChecker::TableNameWrapper::hash() const

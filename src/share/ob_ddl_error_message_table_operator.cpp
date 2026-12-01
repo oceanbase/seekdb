@@ -49,7 +49,6 @@ int ObDDLErrorMessageTableOperator::ObBuildDDLErrorMessage::prepare_user_message
 bool ObDDLErrorMessageTableOperator::ObBuildDDLErrorMessage::operator==(const ObBuildDDLErrorMessage &other) const
 {
   bool equal = ret_code_ == other.ret_code_ && ddl_type_ == other.ddl_type_
-       && published_schema_version_ == other.published_schema_version_
        && 0 == STRNCMP(dba_message_, other.dba_message_, OB_MAX_ERROR_MSG_LEN);
   if (equal) {
     if (nullptr == user_message_ && nullptr == other.user_message_) {
@@ -180,9 +179,6 @@ static int read_ddl_error_message_row(
     EXTRACT_INT_FIELD_MYSQL(*result, "ret_code", error_message.ret_code_, int);
     EXTRACT_VARCHAR_FIELD_MYSQL(*result, "dba_message", str_dba_message);
     EXTRACT_VARCHAR_FIELD_MYSQL(*result, "user_message", str_user_message);
-    EXTRACT_INT_FIELD_MYSQL_WITH_DEFAULT_VALUE(*result, "published_schema_version",
-    error_message.published_schema_version_, int64_t, false /*skip null error*/,
-    true /*skip column error*/, OB_INVALID_VERSION);
     forward_user_msg_len = str_user_message.length();
     const int64_t buf_size = str_user_message.length() + 1;
     if (OB_FAIL(ret)) {
@@ -218,7 +214,6 @@ int ObDDLErrorMessageTableOperator::get_ddl_error_message(const int64_t task_id,
     if (OB_UNLIKELY(task_id <= 0 || target_object_id < -1)) {
       ret = OB_INVALID_ARGUMENT;
     } else if (OB_FAIL(sql.append("SELECT ret_code, ddl_type, affected_rows, dba_message "))) {
-    } else if (OB_FAIL(sql.append(" ,published_schema_version "))) {
     } else if (!is_ddl_retry_task && OB_FAIL(sql.append(" ,user_message "))) {
     } else if (is_ddl_retry_task && OB_FAIL(sql.append(" ,UNHEX(user_message) as user_message "))) {
     } else if (OB_FAIL(sql.append_fmt(" from %s "
@@ -325,8 +320,6 @@ int ObDDLErrorMessageTableOperator::report_ddl_error_message(const ObBuildDDLErr
       } else {
         if (OB_FAIL(dml_splicer.add_column("trace_id",ObHexEscapeSqlStr(trace_id)))) {
         } else if (OB_FAIL(dml_splicer.add_column(K(parent_task_id)))) {
-        } else if (0 < error_message.published_schema_version_ // prevent of reset to invalid after been valid
-                   && OB_FAIL(dml_splicer.add_column("published_schema_version", error_message.published_schema_version_))) {
         }
       }
       if (OB_SUCC(ret)) {

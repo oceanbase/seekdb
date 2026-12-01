@@ -1579,11 +1579,6 @@ int ObServer::stop()
     FLOG_INFO("sql nio stopped");
 
 
-    FLOG_INFO("begin to stop schema service");
-    schema_service_.stop();
-    FLOG_INFO("schema service stopped");
-
-
     FLOG_INFO("begin to stop storage object mgr");
     OB_STORAGE_OBJECT_MGR.stop();
     FLOG_INFO("storage object mgr stopped");

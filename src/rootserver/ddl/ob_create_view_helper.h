@@ -13,10 +13,9 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-#ifndef OCEANBASE_ROOTSERVER_OB_CREATE_VIEW_HELPER_H_
-#define OCEANBASE_ROOTSERVER_OB_CREATE_VIEW_HELPER_H_
+#pragma once
 
-#include "rootserver/parallel_ddl/ob_ddl_helper.h"
+#include "rootserver/ddl/ob_ddl_helper.h"
 
 namespace oceanbase
 {
@@ -40,20 +39,16 @@ public:
   ObCreateViewHelper(
     share::schema::ObMultiVersionSchemaService *schema_service,
     const obcall::ObCreateTableArg &arg,
-    obcall::ObCreateTableRes &res,
-    ObDDLSQLTransaction *external_trans = nullptr,
-    bool enable_ddl_parallel = true);
+    obcall::ObCreateTableRes &res);
   virtual ~ObCreateViewHelper();
 
 protected:
-  int init_();
-  virtual int lock_objects_() override;
-  int lock_and_check_database_();
-  int lock_and_check_view_name_();
-  int lock_object_id_();
-  int check_parallel_ddl_conflict_();
+  int init_() override;
+  virtual int check_schemas_() override;
+  int check_view_name_();
+  int fetch_view_dependencies_();
+  int check_view_dependencies_();
   virtual int generate_schemas_() override;
-  virtual int calc_schema_version_cnt_() override;
   int drop_schemas_();
   int drop_trigger_schemas_();
   int drop_obj_privs_();
@@ -68,7 +63,7 @@ protected:
   int restore_obj_privs_();
   int handle_error_info_();
   virtual int operate_schemas_() override;
-  virtual int construct_and_adjust_result_(int &return_ret) override;
+  virtual int construct_and_adjust_result_(int ret) override;
 protected:
   const obcall::ObCreateTableArg &arg_;
   obcall::ObCreateTableRes &res_;
@@ -88,6 +83,3 @@ private:
 
 } // end namespace rootserver
 } // end namespace oceanbase
-
-
-#endif//OCEANBASE_ROOTSERVER_OB_CREATE_VIEW_HELPER_H_

@@ -141,10 +141,8 @@ public:
   // ddl related
   int modify_system_variable(const obcall::ObModifySysVarArg &arg);
   int create_database(const obcall::ObCreateDatabaseArg &arg, obcall::UInt64 &db_id);
-  int parallel_create_table(const obcall::ObCreateTableArg &arg, obcall::ObCreateTableRes &res);
-  int create_table(const obcall::ObCreateTableArg &arg, obcall::ObCreateTableRes &res);
+  int create_table(const obcall::ObCreateTableArg &arg, obcall::ObCreateTableRes &res) override;
   int alter_database(const obcall::ObAlterDatabaseArg &arg);
-  int set_comment(const obcall::ObSetCommentArg &arg, obcall::ObParallelDDLRes &res);
   int alter_table(const obcall::ObAlterTableArg &arg, obcall::ObAlterTableRes &res);
   int start_redef_table(const obcall::ObStartRedefTableArg &arg, obcall::ObStartRedefTableRes &res);
   int copy_table_dependents(const obcall::ObCopyTableDependentsArg &arg);
@@ -158,15 +156,12 @@ public:
   int fork_table(const obcall::ObForkTableArg &arg, obcall::ObDDLRes &res);
   int fork_database(const obcall::ObForkDatabaseArg &arg, obcall::ObDDLRes &res);
   int truncate_table(const obcall::ObTruncateTableArg &arg, obcall::ObDDLRes &res);
-  int truncate_table_v2(const obcall::ObTruncateTableArg &arg, obcall::ObDDLRes &res);
   int exchange_partition(const obcall::ObExchangePartitionArg &arg, obcall::ObAlterTableRes &res);
   int create_aux_index(
       const obcall::ObCreateAuxIndexArg &arg,
       obcall::ObCreateAuxIndexRes &result);
   int create_index(const obcall::ObCreateIndexArg &arg, obcall::ObAlterTableRes &res);
-  int parallel_create_index(const obcall::ObCreateIndexArg &arg, obcall::ObAlterTableRes &res);
   int drop_table(const obcall::ObDropTableArg &arg, obcall::ObDDLRes &res);
-  int parallel_drop_table(const obcall::ObDropTableArg &arg, obcall::ObDropTableRes &res);
   int drop_database(const obcall::ObDropDatabaseArg &arg, obcall::ObDropDatabaseRes &drop_database_res);
   int drop_index(const obcall::ObDropIndexArg &arg, obcall::ObDropIndexRes &res);
   int drop_lob(const obcall::ObDropLobArg &arg);
@@ -176,7 +171,6 @@ public:
 
   int purge_index(const obcall::ObPurgeIndexArg &arg);
   int create_table_like(const obcall::ObCreateTableLikeArg &arg);
-  int parallel_create_table_like(const obcall::ObCreateTableLikeArg &arg, obcall::ObCreateTableRes &res);
   int root_minor_freeze(const obcall::ObMinorFreezeArg &arg) override;
   int tablet_major_freeze(const common::ObTabletID &tablet_id) override;
   int major_freeze() override;
@@ -184,7 +178,6 @@ public:
   int resume_merge() override;
   int clear_merge_error() override;
   int update_index_status(const obcall::ObUpdateIndexStatusArg &arg);
-  int parallel_update_index_status(const obcall::ObUpdateIndexStatusArg &arg, obcall::ObParallelDDLRes &res);
   int purge_table(const obcall::ObPurgeTableArg &arg);
   int restore_table_from_recyclebin(const obcall::ObRecyclebinRestoreTableArg &arg);
   int purge_database(const obcall::ObPurgeDatabaseArg &arg);
@@ -274,7 +267,7 @@ public:
   int purge_recyclebin_objects(int64_t purge_each_time);
   int recompile_all_views_batch(const obcall::ObRecompileAllViewsBatchArg &arg);
 private:
-  int check_parallel_ddl_conflict(
+  int check_based_schema_objects(
       share::schema::ObSchemaGetterGuard &schema_guard,
       const obcall::ObDDLArg &arg);
   int start_local_services_();
@@ -297,7 +290,6 @@ private:
   int set_config_after_bootstrap_();
 
 
-  int parallel_ddl_pre_check_();
   int check_freeze_trigger_percentage_(obcall::ObAdminSetConfigItem &item);
   int check_write_throttle_trigger_percentage(obcall::ObAdminSetConfigItem &item);
   int check_data_disk_write_limit_(obcall::ObAdminSetConfigItem &item);

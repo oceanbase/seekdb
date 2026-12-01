@@ -14,10 +14,10 @@
  * limitations under the License.
  */
 #define USING_LOG_PREFIX RS
-#include "rootserver/parallel_ddl/ob_table_helper.h"
+#include "rootserver/ddl/ob_table_helper.h"
 #include "sql/resolver/ddl/ob_fts_index_builder_util.h"
 #include "sql/resolver/ddl/ob_vec_index_builder_util.h"
-#include "rootserver/parallel_ddl/ob_create_table_like_helper.h"
+#include "rootserver/ddl/ob_create_table_like_helper.h"
 #include "share/ob_debug_sync_point.h"
 #include "share/schema/ob_multi_version_schema_service.h"
 #include "rootserver/ob_domain_index_builder_util.h"
@@ -34,11 +34,8 @@ using namespace oceanbase::rootserver;
 ObCreateTableLikeHelper::ObCreateTableLikeHelper(
     share::schema::ObMultiVersionSchemaService *schema_service,
     const obcall::ObCreateTableLikeArg &arg,
-    obcall::ObCreateTableRes &res,
-    bool enable_ddl_parallel,
-    ObDDLSQLTransaction *external_trans):
-    ObDDLHelper(schema_service, "[create table like]", external_trans, enable_ddl_parallel),
-    ObTableHelper(schema_service, "[create table like]", external_trans, enable_ddl_parallel),
+    obcall::ObCreateTableRes &res)
+  : ObTableHelper(schema_service, "create table like"),
     arg_(arg),
     res_(res),
     orig_table_id_(common::OB_INVALID_ID),
@@ -47,18 +44,6 @@ ObCreateTableLikeHelper::ObCreateTableLikeHelper(
 
 ObCreateTableLikeHelper::~ObCreateTableLikeHelper()
 {
-}
-
-int ObCreateTableLikeHelper::init_()
-{
-  int ret = OB_SUCCESS;
-  return ret;
-}
-
-int ObCreateTableLikeHelper::lock_objects_()
-{
-  //TODO: enable create table like parallel
-  return OB_SUCCESS;
 }
 
 
@@ -339,10 +324,10 @@ int ObCreateTableLikeHelper::operate_schemas_()
 }
 
 
-int ObCreateTableLikeHelper::construct_and_adjust_result_(int &return_ret) {
-  int ret = return_ret;
+int ObCreateTableLikeHelper::construct_and_adjust_result_(int ret)
+{
   if (FAILEDx(check_inner_stat_())) {
-  } else if (OB_FAIL(get_current_version_(res_.schema_version_))) {
+  } else if (OB_FAIL(ddl_service_->get_last_schema_version(res_.schema_version_))) {
   }
   if (OB_ERR_TABLE_EXIST == ret) {
     adjust_create_if_not_exist_(ret, arg_.if_not_exist_, res_.do_nothing_);

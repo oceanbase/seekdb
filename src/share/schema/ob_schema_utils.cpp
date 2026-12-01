@@ -243,13 +243,6 @@ int ObSchemaUtils::convert_sys_param_to_sysvar_schema(const ObSysParam &sysparam
   return ret;
 }
 
-bool ObSchemaUtils::is_support_parallel_drop(const ObTableType table_type)
-{
-  // TODO(ziqian.zzq): support more table type for parallel drop
-  return USER_TABLE == table_type
-         || TMP_TABLE == table_type;
-}
-
 int ObSchemaUtils::get_runtime_int_variable(
                                            ObMultiVersionSchemaService &schema_service,
                                            ObSysVarClassType var_id,
@@ -456,7 +449,7 @@ int ObSchemaUtils::generate_hard_code_schema_version(ObIArray<ObTableSchema> &ta
   hash::ObHashMap<uint64_t, ObTableSchema *> tid2table;
   if (OB_FAIL(tid2table.create(tables.count(), "Tid2Table"))) {
   } else {
-    int64_t current_schema_version = (HARD_CODE_SCHEMA_VERSION_BEGIN + tables.count()) * ObSchemaVersionGenerator::SCHEMA_VERSION_INC_STEP;
+    int64_t current_schema_version = (HARD_CODE_SCHEMA_VERSION_BEGIN + tables.count()) * SCHEMA_VERSION_INC_STEP;
     ObArray<uint64_t> table_id_in_schema_version_order;
     FOREACH_CNT_X(table, tables, OB_SUCC(ret)) {
       if (OB_ISNULL(table)) {
@@ -489,11 +482,11 @@ int ObSchemaUtils::generate_hard_code_schema_version(ObIArray<ObTableSchema> &ta
           (*iter)->set_schema_version(current_schema_version);
           (*iter)->set_table_id(table->get_table_id());
         }
-        current_schema_version -= ObSchemaVersionGenerator::SCHEMA_VERSION_INC_STEP;
+        current_schema_version -= SCHEMA_VERSION_INC_STEP;
       }
     }
     if (OB_SUCC(ret) && current_schema_version != HARD_CODE_SCHEMA_VERSION_BEGIN *
-        ObSchemaVersionGenerator::SCHEMA_VERSION_INC_STEP) {
+        SCHEMA_VERSION_INC_STEP) {
       ret = OB_ERR_UNEXPECTED;
     }
   }

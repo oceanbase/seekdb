@@ -81,8 +81,7 @@ int ObRuntimeDDLService::check_inner_stat()
   if (!inited_) {
     ret = OB_NOT_INIT;
   } else if (OB_ISNULL(ddl_service_)
-      || OB_ISNULL(sql_proxy_) || OB_ISNULL(schema_service_)
-      || OB_ISNULL(ddl_trans_controller_)) {
+      || OB_ISNULL(sql_proxy_) || OB_ISNULL(schema_service_)) {
     ret = OB_ERR_UNEXPECTED;
   }
   return ret;
@@ -178,7 +177,7 @@ int ObRuntimeDDLService::replace_sys_stat(ObSysStat &sys_stat,
 int ObRuntimeDDLService::create_system_runtime(share::schema::ObServerRuntimeSchema &runtime_schema)
 {
   int ret = OB_SUCCESS;
-  ObDDLSQLTransaction trans(schema_service_, true, false, false, false);
+  ObDDLSQLTransaction trans(schema_service_, true, false, false);
   ObSchemaService *schema_service = NULL;
   if (OB_FAIL(check_inner_stat())) {
   } else {
@@ -241,7 +240,6 @@ int ObRuntimeDDLService::init(
   ddl_service_ = &ddl_service;
   sql_proxy_ = &sql_proxy;
   schema_service_ = &schema_service;
-  ddl_trans_controller_ = &schema_service.get_ddl_trans_controller();
   inited_ = true;
   stopped_ = false;
   return ret;

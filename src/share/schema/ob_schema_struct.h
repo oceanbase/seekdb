@@ -458,27 +458,6 @@ public:
 
 };
 
-class ObIndexSchemaInfo
-{
-public:
-  ObIndexSchemaInfo()
-    : index_name_(), index_id_(common::OB_INVALID_ID), schema_version_(common::OB_INVALID_VERSION), index_type_(INDEX_TYPE_IS_NOT) {}
-  ~ObIndexSchemaInfo() {}
-  int init(const ObString &index_name, const uint64_t index_id, const int64_t schema_version, const ObIndexType index_type);
-  bool is_valid() const;
-  int assign(const ObIndexSchemaInfo &other);
-  const ObString &get_index_name() const { return index_name_; }
-  uint64_t get_index_id() const { return index_id_; }
-  int64_t get_schema_version() const {return schema_version_; }
-  ObIndexType get_index_type() const {return index_type_;}
-  TO_STRING_KV(K_(index_name), K_(index_id), K_(schema_version), K_(index_type));
-private:
-  ObString index_name_;
-  uint64_t index_id_;
-  int64_t schema_version_;
-  ObIndexType index_type_;
-};
-
 class ObSchemaIdVersion
 {
 public:
@@ -497,33 +476,8 @@ private:
   int64_t schema_version_;
 };
 
-class ObSchemaVersionGenerator : public ObIDGenerator
-{
-public:
-  // when refresh schema, if new ddl operations are as following:
-  // (ALTER USER TABLE, v1), (ALTER SYS TABLE, v2),
-  // if we replay new ddl operation one by one, when we execute sql to read sys table
-  // to fetch user table schema, leader partition server find sys table version not match,
-  // read new user table schema will fail, so we need first refresh sys table schema,
-  // then publish, then refresh new user table schemas and publish,
-  // but what version we used to publish sys table schema when we haven't refresh use table,
-  // we use a temporary version which means it don't contain all schema item whose version
-  // is small than temporary version. now we have temporary core versin for core table,
-  // temporary system version for system table, we set SCHEMA_VERSION_INC_STEP to 8 so that
-  // it is enough when we add more temporary version
-  static const int64_t SCHEMA_VERSION_INC_STEP = 8;
-public:
-  ObSchemaVersionGenerator()
-    : ObIDGenerator(SCHEMA_VERSION_INC_STEP) {}
-  virtual ~ObSchemaVersionGenerator() {}
-
-  int init(const int64_t start_version, const int64_t end_version);
-  int next_version(int64_t &current_version);
-  int get_current_version(int64_t &current_version) const;
-  int get_end_version(int64_t &end_version) const;
-  int get_version_cnt(int64_t &version_cnt) const;
-};
-typedef ObSchemaVersionGenerator TSISchemaVersionGenerator;
+// Leave space between schema versions for intermediate refresh versions.
+constexpr int64_t SCHEMA_VERSION_INC_STEP = 8;
 
 struct ObRefreshSchemaInfo;
 class ObDDLSequenceID
