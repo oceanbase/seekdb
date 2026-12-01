@@ -805,7 +805,7 @@ protected:
                                              OB_MALLOC_MIDDLE_BLOCK_SIZE,
                                              common::ModulePageAllocator>;
   using BucketNodeArray = common::ObSegmentArray<PartHashNode,
-                                                 OB_MALLOC_MIDDLE_BLOCK_SIZE,
+                                                 MIDDLE_BLOCK_SIZE,
                                                  common::ModulePageAllocator>;
   typedef common::ObBinaryHeap<ObChunkDatumStore::StoredRow **, Compare, 16> IMMSHeap;
   typedef common::ObBinaryHeap<ObSortOpChunk *, Compare, MAX_MERGE_WAYS> EMSHeap;
