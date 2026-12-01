@@ -1311,6 +1311,7 @@ private:
     bool needed = false;
     for (size_t index = first_request; index < after_requests; ++index) {
       if (statements_[index].op == StatementOp::Sql) {
+        statements_[index].warning_scope_start = first_request;
         statements_[index].warning_boundary = boundary;
         needed = true;
       }
@@ -1320,36 +1321,14 @@ private:
     }
   }
 
-  bool contains_transfer_out(size_t begin) const
-  {
-    const auto in_scope = [begin](size_t address) { return address >= begin; };
-    for (const auto &scope : scopes_) {
-      if (std::any_of(scope.leaves_.begin(), scope.leaves_.end(), in_scope)
-          || std::any_of(scope.iterations_.begin(), scope.iterations_.end(), in_scope)) {
-        return true;
-      }
-    }
-    for (size_t index = begin; index < statements_.size(); ++index) {
-      const auto &statement = statements_[index];
-      if (statement.op == StatementOp::Jump
-          && (statement.destination < begin || statement.destination > statements_.size())) {
-        return true;
-      }
-    }
-    return false;
-  }
-
   void finish_compound_warnings(size_t begin, const std::vector<size_t> &requests)
   {
     if (!requests.empty()) {
-      if (contains_transfer_out(begin)) {
-        unsupported_warning_order_ = true;
-      } else {
-        for (size_t request : requests) {
-          statements_[request].warning_boundary = statements_.size();
-        }
-        emit(StatementOp::ApplyDeferredWarnings);
+      for (size_t request : requests) {
+        statements_[request].warning_scope_start = begin;
+        statements_[request].warning_boundary = statements_.size();
       }
+      emit(StatementOp::ApplyDeferredWarnings);
     }
   }
 
@@ -1489,6 +1468,7 @@ private:
                                       &warning_requests)) {
           const size_t address = emit(StatementOp::Return, value);
           for (size_t request : warning_requests) {
+            statements_[request].warning_scope_start = request;
             statements_[request].warning_boundary = address;
           }
         } else {

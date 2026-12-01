@@ -145,6 +145,7 @@ mod ffi {
         destination: usize,
         sql: u32,
         cursor: usize,
+        warning_scope_start: usize,
         warning_boundary: usize,
         bindings: Vec<usize>,
         outputs: Vec<usize>,
@@ -154,6 +155,7 @@ mod ffi {
         Invalid,
         CheckStatus,
         ClearDiagnostics,
+        WarningConsumed,
         HandlerBoundary,
         HandlerExited,
         Sql,
@@ -641,16 +643,20 @@ fn prepare(
             .map(|spec| instruction(spec, signals, raised_conditions))
             .collect::<Option<_>>()?;
         let handlers = handlers.iter().map(handler).collect::<Option<_>>()?;
-        let warning_boundaries = statements
+        let warning_scopes = statements
             .iter()
             .enumerate()
             .filter(|(_, spec)| spec.warning_boundary != 0)
-            .map(|(address, spec)| (address, spec.warning_boundary))
+            .map(|(request, spec)| crate::WarningScope {
+                request,
+                start: spec.warning_scope_start,
+                end: spec.warning_boundary,
+            })
             .collect();
         Program::prepare(instructions, expressions, outputs.to_vec(), slots)
             .ok()
             .and_then(|program| program.with_handlers(handlers).ok())
-            .and_then(|program| program.with_warning_boundaries(warning_boundaries).ok())
+            .and_then(|program| program.with_warning_scopes(warning_scopes).ok())
             .map(Arc::new)
     })();
     Box::new(PreparedRoutine(program))
@@ -766,6 +772,7 @@ impl From<Event> for ffi::StepResult {
         match event {
             Event::CheckStatus => Self::new(Kind::CheckStatus),
             Event::ClearDiagnostics => Self::new(Kind::ClearDiagnostics),
+            Event::WarningConsumed => Self::new(Kind::WarningConsumed),
             Event::HandlerBoundary => Self::new(Kind::HandlerBoundary),
             Event::HandlerExited => Self::new(Kind::HandlerExited),
             Event::Warning(condition) => Self {

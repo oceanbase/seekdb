@@ -80,13 +80,26 @@ pub struct Program {
     expressions: Expressions,
     outputs: Box<[Slot]>,
     handlers: Box<[Handler]>,
-    warning_boundaries: Box<[(Address, Address)]>,
+    warning_scopes: Box<[WarningScope]>,
     slots: usize,
     cursor_slots: usize,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct InvalidProgram;
+
+#[derive(Clone, Copy, Debug)]
+pub struct WarningScope {
+    pub request: Address,
+    pub start: Address,
+    pub end: Address,
+}
+
+impl WarningScope {
+    fn contains(self, address: Address) -> bool {
+        self.start <= address && address <= self.end
+    }
+}
 
 impl Program {
     pub fn prepare(
@@ -162,7 +175,7 @@ impl Program {
             expressions,
             outputs: outputs.into_boxed_slice(),
             handlers: Box::new([]),
-            warning_boundaries: Box::new([]),
+            warning_scopes: Box::new([]),
             slots,
             cursor_slots,
         })
@@ -179,32 +192,32 @@ impl Program {
         Ok(self)
     }
 
-    pub fn with_warning_boundaries(
+    pub fn with_warning_scopes(
         mut self,
-        mut boundaries: Vec<(Address, Address)>,
+        mut scopes: Vec<WarningScope>,
     ) -> Result<Self, InvalidProgram> {
-        boundaries.sort_unstable();
-        if boundaries.windows(2).any(|pair| pair[0].0 == pair[1].0)
-            || boundaries.iter().any(|&(request, boundary)| {
-                request >= boundary
-                    || !matches!(self.instructions.get(request), Some(Instruction::Sql { .. }))
+        scopes.sort_unstable_by_key(|scope| scope.request);
+        if scopes.windows(2).any(|pair| pair[0].request == pair[1].request)
+            || scopes.iter().any(|scope| {
+                scope.request < scope.start || scope.request >= scope.end
+                    || !matches!(self.instructions.get(scope.request), Some(Instruction::Sql { .. }))
                     || !matches!(
-                        self.instructions.get(boundary),
+                        self.instructions.get(scope.end),
                         Some(Instruction::ApplyDeferredWarnings | Instruction::Return(_))
                     )
             })
         {
             return Err(InvalidProgram);
         }
-        self.warning_boundaries = boundaries.into_boxed_slice();
+        self.warning_scopes = scopes.into_boxed_slice();
         Ok(self)
     }
 
-    fn warning_boundary(&self, address: Address) -> Option<Address> {
-        self.warning_boundaries
-            .binary_search_by_key(&address, |&(request, _)| request)
+    fn warning_scope(&self, address: Address) -> Option<WarningScope> {
+        self.warning_scopes
+            .binary_search_by_key(&address, |scope| scope.request)
             .ok()
-            .map(|index| self.warning_boundaries[index].1)
+            .map(|index| self.warning_scopes[index])
     }
 }
 
@@ -277,6 +290,7 @@ pub struct Completion {
 pub enum Event {
     Sql(SqlRequest),
     ClearDiagnostics,
+    WarningConsumed,
     CheckStatus,
     HandlerBoundary,
     HandlerExited,
@@ -306,7 +320,7 @@ struct Frame {
 }
 
 struct DeferredWarning {
-    boundary: Address,
+    scope: WarningScope,
     ordinal: u32,
     condition: Condition,
 }
@@ -333,6 +347,7 @@ impl ActiveHandler {
 enum Progress {
     Running,
     ClearDiagnostics,
+    WarningConsumed,
     HandlerBoundary,
     HandlerExited,
     Warning(Condition),
@@ -362,7 +377,7 @@ impl Frame {
             }
             Instruction::ApplyDeferredWarnings => {
                 while let Some(index) = self.deferred_warnings.iter()
-                    .position(|warning| warning.boundary == self.next)
+                    .position(|warning| warning.scope.end == self.next)
                 {
                     let warning = self.deferred_warnings.remove(index);
                     if self.handle(warning.condition, false).is_ok() {
@@ -389,7 +404,7 @@ impl Frame {
                 // RETURN has already initiated control transfer. A matching
                 // warning is consumed without running the handler body.
                 let consume_warning = self.deferred_warnings.iter().any(|warning| {
-                    self.matching_handler(warning.boundary, &warning.condition).is_some()
+                    self.matching_handler(warning.scope.end, &warning.condition).is_some()
                 });
                 return Ok(Progress::Return { returned, consume_warning });
             }
@@ -443,8 +458,28 @@ impl Frame {
                 }));
             }
         }
+        let consume_warning = next != self.next + 1 && self.leave_warning_scopes(next);
         self.next = next;
+        if consume_warning {
+            return Ok(Progress::WarningConsumed);
+        }
         Ok(Progress::Running)
+    }
+
+    fn leave_warning_scopes(&mut self, destination: Address) -> bool {
+        if self.deferred_warnings.is_empty() {
+            return false;
+        }
+        let consumes_warning = self.deferred_warnings.iter().any(|warning| {
+            !warning.scope.contains(destination)
+                && self.matching_handler(warning.scope.end, &warning.condition).is_some()
+        });
+        if consumes_warning {
+            self.deferred_warnings.clear();
+        } else {
+            self.deferred_warnings.retain(|warning| warning.scope.contains(destination));
+        }
+        consumes_warning
     }
 
     fn raise_user_condition(condition: Condition) -> Result<Progress, Fault> {
@@ -577,6 +612,7 @@ impl Runtime {
             match frame.run_one() {
                 Ok(Progress::Running) => {}
                 Ok(Progress::ClearDiagnostics) => return Ok(Event::ClearDiagnostics),
+                Ok(Progress::WarningConsumed) => return Ok(Event::WarningConsumed),
                 Ok(Progress::HandlerBoundary) => return Ok(Event::HandlerBoundary),
                 Ok(Progress::HandlerExited) => return Ok(Event::HandlerExited),
                 Ok(Progress::Warning(condition)) => match frame.handle(condition, true) {
@@ -692,11 +728,11 @@ impl Runtime {
                 for (&slot, value) in outputs.iter().zip(values) {
                     frame.locals[slot] = value;
                 }
-                if let Some(boundary) = frame.program.warning_boundary(frame.next) {
+                if let Some(scope) = frame.program.warning_scope(frame.next) {
                     let first = warnings.total.saturating_sub(conditions.len() as u32);
                     frame.deferred_warnings.extend(
                         conditions.into_iter().enumerate().map(|(index, condition)| DeferredWarning {
-                            boundary,
+                            scope,
                             ordinal: first.saturating_add(index as u32),
                             condition,
                         }),

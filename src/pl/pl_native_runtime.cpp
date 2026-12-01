@@ -575,6 +575,13 @@ runtime::WarningWindow warning_window(bool reset = false)
   return {total - count, total, reset};
 }
 
+void consume_warning()
+{
+  if (auto *buffer = ob_get_tsi_warning_buffer(); buffer != nullptr) {
+    buffer->reset_warning();
+  }
+}
+
 void publish_caught_condition(ObWarningBuffer &buffer, const runtime::ConditionSpec &condition)
 {
   char state[6]{};
@@ -804,7 +811,8 @@ int ObPLExecState::execute_native(bool &used)
   size_t sql_requests = 0;
   while (ret == OB_SUCCESS && (result.kind == Kind::CheckStatus || result.kind == Kind::Sql
       || result.kind == Kind::HandlerBoundary || result.kind == Kind::HandlerExited
-      || result.kind == Kind::Warning || result.kind == Kind::ClearDiagnostics)) {
+      || result.kind == Kind::Warning || result.kind == Kind::ClearDiagnostics
+      || result.kind == Kind::WarningConsumed)) {
     if (result.kind == Kind::HandlerBoundary) {
       auto *buffer = ob_get_tsi_warning_buffer();
       const uint32_t count = buffer == nullptr ? 0 : buffer->get_readable_warning_count();
@@ -822,6 +830,10 @@ int ObPLExecState::execute_native(bool &used)
       result = runtime::step(executor, frame, STEP_BUDGET);
     } else if (result.kind == Kind::ClearDiagnostics) {
       ob_reset_tsi_warning_buffer();
+      result = runtime::step(executor, frame, STEP_BUDGET);
+    } else if (result.kind == Kind::WarningConsumed) {
+      consume_warning();
+      ctx.exec_ctx_->get_my_session()->set_show_warnings_buf(OB_SUCCESS);
       result = runtime::step(executor, frame, STEP_BUDGET);
     } else if (result.kind == Kind::Warning) {
       publish_signal(*ctx.exec_ctx_->get_my_session(), result.condition, true);
@@ -928,9 +940,7 @@ int ObPLExecState::execute_native(bool &used)
 
   if (ret == OB_SUCCESS) {
     if (result.consume_warning) {
-      if (auto *buffer = ob_get_tsi_warning_buffer(); buffer != nullptr) {
-        buffer->reset_warning();
-      }
+      consume_warning();
     }
     if (result.restore_diagnostics) {
       ctx.exec_ctx_->get_my_session()->set_show_warnings_buf(OB_SUCCESS);

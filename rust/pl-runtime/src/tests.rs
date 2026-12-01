@@ -424,7 +424,7 @@ fn deferred_warnings_fire_at_the_statement_end_while_still_readable() {
         conditions: Box::new([Matcher::ErrorNumber(33000)]),
     }])
     .unwrap()
-    .with_warning_boundaries(vec![(0, 2)])
+    .with_warning_scopes(vec![WarningScope { request: 0, start: 0, end: 2 }])
     .unwrap();
     let program = Arc::new(program);
     for (window, caught) in [
