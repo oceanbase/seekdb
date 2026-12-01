@@ -194,6 +194,10 @@ pub struct Program {
 }
 
 impl Program {
+    pub fn contains(&self, root: NodeId) -> bool {
+        root < self.nodes.len()
+    }
+
     /// Operands precede their consumers. Each root has bounded stack use and work,
     /// including when operand nodes are reused.
     pub fn prepare(nodes: Vec<Node>) -> Result<Self, Error> {
@@ -245,7 +249,7 @@ impl Program {
     }
 
     pub fn evaluate(&self, root: NodeId, inputs: &[Value]) -> Result<Value, Error> {
-        if root >= self.nodes.len() {
+        if !self.contains(root) {
             return Err(Error::InvalidProgram);
         }
         self.eval(root, inputs)

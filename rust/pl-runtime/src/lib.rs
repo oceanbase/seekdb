@@ -1,0 +1,346 @@
+// Copyright (c) 2026 OceanBase.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+
+//! Execution of bound stored programs. A frame borrows no host state and can
+//! suspend at a SQL request while the session enters another stored routine.
+
+use sql_scalar::{NodeId, Program as Expressions, Truth, Value};
+use std::sync::Arc;
+
+pub type Slot = usize;
+pub type Address = usize;
+pub type SqlId = u32;
+
+#[derive(Clone, Debug)]
+pub enum Instruction {
+    Assign {
+        slot: Slot,
+        expression: NodeId,
+    },
+    Branch {
+        condition: NodeId,
+        otherwise: Address,
+    },
+    Jump(Address),
+    Sql {
+        command: SqlId,
+        bindings: Box<[NodeId]>,
+        outputs: Box<[Slot]>,
+    },
+    Return(Option<NodeId>),
+}
+
+#[derive(Debug)]
+pub struct Program {
+    instructions: Box<[Instruction]>,
+    expressions: Expressions,
+    outputs: Box<[Slot]>,
+    slots: usize,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct InvalidProgram;
+
+impl Program {
+    pub fn prepare(
+        instructions: Vec<Instruction>,
+        expressions: Expressions,
+        outputs: Vec<Slot>,
+        slots: usize,
+    ) -> Result<Self, InvalidProgram> {
+        let valid_slot = |slot| slot < slots;
+        let valid_expr = |root| expressions.contains(root);
+        // The address following the last instruction is implicit fallthrough.
+        let valid_address = |address| address <= instructions.len();
+        for statement in &instructions {
+            let valid = match statement {
+                Instruction::Assign { slot, expression } => {
+                    valid_slot(*slot) && valid_expr(*expression)
+                }
+                Instruction::Branch {
+                    condition,
+                    otherwise,
+                } => valid_expr(*condition) && valid_address(*otherwise),
+                Instruction::Jump(address) => valid_address(*address),
+                Instruction::Sql {
+                    bindings, outputs, ..
+                } => {
+                    bindings.iter().copied().all(valid_expr)
+                        && outputs.iter().copied().all(valid_slot)
+                }
+                Instruction::Return(expression) => expression.is_none_or(valid_expr),
+            };
+            if !valid {
+                return Err(InvalidProgram);
+            }
+        }
+        if !outputs.iter().copied().all(valid_slot) {
+            return Err(InvalidProgram);
+        }
+        Ok(Self {
+            instructions: instructions.into_boxed_slice(),
+            expressions,
+            outputs: outputs.into_boxed_slice(),
+            slots,
+        })
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct FrameId(u64);
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct RequestId {
+    frame: FrameId,
+    ordinal: u64,
+}
+
+#[derive(Debug, PartialEq)]
+pub struct SqlRequest {
+    pub id: RequestId,
+    pub command: SqlId,
+    pub bindings: Vec<Value>,
+}
+
+#[derive(Debug, PartialEq)]
+pub struct Condition {
+    pub code: i32,
+    pub mysql_errno: u32,
+    pub sqlstate: [u8; 5],
+    pub message: Box<[u8]>,
+}
+
+#[derive(Debug, PartialEq)]
+pub enum Fault {
+    Scalar(sql_scalar::Error),
+    Sql(Condition),
+    Cancelled,
+}
+
+#[derive(Debug, PartialEq)]
+pub enum Return {
+    FellThrough,
+    Procedure,
+    Value(Value),
+}
+
+#[derive(Debug, PartialEq)]
+pub struct Completion {
+    pub returned: Return,
+    pub outputs: Vec<Value>,
+}
+
+#[derive(Debug, PartialEq)]
+pub enum Event {
+    Sql(SqlRequest),
+    CheckStatus,
+    Complete(Result<Completion, Fault>),
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ProtocolError {
+    InvalidFrame,
+    WrongReply,
+    InvalidOutputCount,
+    InvalidInputCount,
+    IdentifierExhausted,
+}
+
+struct Frame {
+    id: FrameId,
+    program: Arc<Program>,
+    locals: Vec<Value>,
+    next: Address,
+    pending: Option<RequestId>,
+    ordinal: u64,
+}
+
+enum Progress {
+    Running,
+    Sql(SqlRequest),
+    Return(Return),
+}
+
+impl Frame {
+    fn run_one(&mut self) -> Result<Progress, Fault> {
+        let Some(statement) = self.program.instructions.get(self.next) else {
+            return Ok(Progress::Return(Return::FellThrough));
+        };
+        let eval = |expression| self.program.expressions.evaluate(expression, &self.locals);
+        let mut next = self.next + 1;
+        match statement {
+            Instruction::Assign { slot, expression } => {
+                self.locals[*slot] = eval(*expression).map_err(Fault::Scalar)?;
+            }
+            Instruction::Jump(address) => next = *address,
+            Instruction::Branch {
+                condition,
+                otherwise,
+            } => {
+                let condition = eval(*condition)
+                    .and_then(|value| value.truth())
+                    .map_err(Fault::Scalar)?;
+                if condition != Truth::True {
+                    next = *otherwise;
+                }
+            }
+            Instruction::Return(expression) => {
+                let result = match expression {
+                    Some(expression) => Return::Value(eval(*expression).map_err(Fault::Scalar)?),
+                    None => Return::Procedure,
+                };
+                return Ok(Progress::Return(result));
+            }
+            Instruction::Sql {
+                command, bindings, ..
+            } => {
+                let bindings = bindings
+                    .iter()
+                    .copied()
+                    .map(eval)
+                    .collect::<Result<_, _>>()
+                    .map_err(Fault::Scalar)?;
+                let id = RequestId {
+                    frame: self.id,
+                    ordinal: self.ordinal,
+                };
+                self.pending = Some(id);
+                return Ok(Progress::Sql(SqlRequest {
+                    id,
+                    command: *command,
+                    bindings,
+                }));
+            }
+        }
+        self.next = next;
+        Ok(Progress::Running)
+    }
+}
+
+#[derive(Default)]
+pub struct Runtime {
+    frames: Vec<Frame>,
+    last_frame: u64,
+}
+
+impl Runtime {
+    pub fn enter(
+        &mut self,
+        program: Arc<Program>,
+        mut inputs: Vec<Value>,
+    ) -> Result<FrameId, ProtocolError> {
+        if inputs.len() > program.slots {
+            return Err(ProtocolError::InvalidInputCount);
+        }
+        if self
+            .frames
+            .last()
+            .is_some_and(|frame| frame.pending.is_none())
+        {
+            return Err(ProtocolError::InvalidFrame);
+        }
+        self.last_frame = self
+            .last_frame
+            .checked_add(1)
+            .ok_or(ProtocolError::IdentifierExhausted)?;
+        let id = FrameId(self.last_frame);
+        inputs.resize(program.slots, Value::Null);
+        self.frames.push(Frame {
+            id,
+            program,
+            locals: inputs,
+            next: 0,
+            pending: None,
+            ordinal: 0,
+        });
+        Ok(id)
+    }
+
+    pub fn step(&mut self, id: FrameId, budget: usize) -> Result<Event, ProtocolError> {
+        let frame = self.current(id)?;
+        if frame.pending.is_some() {
+            return Err(ProtocolError::WrongReply);
+        }
+        for _ in 0..budget {
+            match frame.run_one() {
+                Ok(Progress::Running) => {}
+                Ok(Progress::Sql(request)) => return Ok(Event::Sql(request)),
+                Ok(Progress::Return(returned)) => {
+                    let outputs = frame
+                        .program
+                        .outputs
+                        .iter()
+                        .map(|&slot| frame.locals[slot].clone())
+                        .collect();
+                    self.frames.pop();
+                    return Ok(Event::Complete(Ok(Completion { returned, outputs })));
+                }
+                Err(fault) => {
+                    self.frames.pop();
+                    return Ok(Event::Complete(Err(fault)));
+                }
+            }
+        }
+        Ok(Event::CheckStatus)
+    }
+
+    pub fn resume(
+        &mut self,
+        request: RequestId,
+        result: Result<Vec<Value>, Condition>,
+    ) -> Result<Option<Event>, ProtocolError> {
+        let frame = self.current(request.frame)?;
+        if frame.pending != Some(request) {
+            return Err(ProtocolError::WrongReply);
+        }
+        let values = match result {
+            Ok(values) => values,
+            Err(condition) => {
+                self.frames.pop();
+                return Ok(Some(Event::Complete(Err(Fault::Sql(condition)))));
+            }
+        };
+        let Instruction::Sql { outputs, .. } = &frame.program.instructions[frame.next] else {
+            unreachable!("only the SQL instruction can issue a request");
+        };
+        if values.len() != outputs.len() {
+            return Err(ProtocolError::InvalidOutputCount);
+        }
+        frame.ordinal = frame
+            .ordinal
+            .checked_add(1)
+            .ok_or(ProtocolError::IdentifierExhausted)?;
+        for (&slot, value) in outputs.iter().zip(values) {
+            frame.locals[slot] = value;
+        }
+        frame.pending = None;
+        frame.next += 1;
+        Ok(None)
+    }
+
+    pub fn cancel(&mut self, id: FrameId) -> Result<Event, ProtocolError> {
+        self.current(id)?;
+        self.frames.pop();
+        Ok(Event::Complete(Err(Fault::Cancelled)))
+    }
+
+    fn current(&mut self, id: FrameId) -> Result<&mut Frame, ProtocolError> {
+        self.frames
+            .last_mut()
+            .filter(|frame| frame.id == id)
+            .ok_or(ProtocolError::InvalidFrame)
+    }
+}
+
+#[cfg(test)]
+mod tests;

@@ -1,0 +1,175 @@
+// Copyright (c) 2026 OceanBase.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+
+use super::*;
+use sql_scalar::{BinaryOp, Node};
+
+fn expressions() -> Expressions {
+    Expressions::prepare(vec![
+        Node::Input(0),
+        Node::Input(1),
+        Node::Constant(Value::Signed(1)),
+        Node::Binary(BinaryOp::AddSigned, 0, 2),
+        Node::Binary(BinaryOp::Lt, 0, 1),
+        Node::Constant(Value::Null),
+    ])
+    .unwrap()
+}
+
+fn loop_and_query() -> Arc<Program> {
+    Arc::new(
+        Program::prepare(
+            vec![
+                Instruction::Branch {
+                    condition: 4,
+                    otherwise: 3,
+                },
+                Instruction::Assign {
+                    slot: 0,
+                    expression: 3,
+                },
+                Instruction::Jump(0),
+                Instruction::Sql {
+                    command: 42,
+                    bindings: Box::new([0]),
+                    outputs: Box::new([2]),
+                },
+                Instruction::Return(Some(0)),
+            ],
+            expressions(),
+            vec![2],
+            3,
+        )
+        .unwrap(),
+    )
+}
+
+fn run_to_query(runtime: &mut Runtime, frame: FrameId) -> SqlRequest {
+    loop {
+        match runtime.step(frame, 100).unwrap() {
+            Event::CheckStatus => {}
+            Event::Sql(request) => return request,
+            event => panic!("expected SQL request, got {event:?}"),
+        }
+    }
+}
+
+#[test]
+fn native_loop_yields_one_query_and_resumes_with_its_owned_result() {
+    let mut runtime = Runtime::default();
+    let frame = runtime
+        .enter(
+            loop_and_query(),
+            vec![Value::Signed(0), Value::Signed(10000)],
+        )
+        .unwrap();
+    let query = run_to_query(&mut runtime, frame);
+    assert_eq!(query.command, 42);
+    assert_eq!(query.bindings, [Value::Signed(10000)]);
+
+    let bytes = Value::Binary(Arc::from([0, 255]));
+    assert_eq!(runtime.resume(query.id, Ok(vec![bytes.clone()])), Ok(None));
+    assert_eq!(
+        runtime.step(frame, 100),
+        Ok(Event::Complete(Ok(Completion {
+            returned: Return::Value(Value::Signed(10000)),
+            outputs: vec![bytes],
+        }))),
+    );
+}
+
+#[test]
+fn reentry_keeps_the_parent_suspended_and_replies_are_frame_scoped() {
+    let mut runtime = Runtime::default();
+    let program = loop_and_query();
+    let parent = runtime
+        .enter(program.clone(), vec![Value::Signed(0), Value::Signed(1)])
+        .unwrap();
+    let parent_query = run_to_query(&mut runtime, parent);
+    let child = runtime
+        .enter(program, vec![Value::Signed(0), Value::Signed(2)])
+        .unwrap();
+    let child_query = run_to_query(&mut runtime, child);
+
+    assert_eq!(
+        runtime.resume(parent_query.id, Ok(vec![Value::Null])),
+        Err(ProtocolError::InvalidFrame)
+    );
+    assert_eq!(
+        runtime.resume(child_query.id, Ok(vec![])),
+        Err(ProtocolError::InvalidOutputCount)
+    );
+    assert_eq!(runtime.step(child, 100), Err(ProtocolError::WrongReply));
+    assert_eq!(
+        runtime.cancel(child),
+        Ok(Event::Complete(Err(Fault::Cancelled)))
+    );
+    assert_eq!(
+        runtime.resume(child_query.id, Ok(vec![Value::Null])),
+        Err(ProtocolError::InvalidFrame)
+    );
+    assert_eq!(
+        runtime.resume(parent_query.id, Ok(vec![Value::Null])),
+        Ok(None)
+    );
+    assert_eq!(
+        runtime.step(parent, 100),
+        Ok(Event::Complete(Ok(Completion {
+            returned: Return::Value(Value::Signed(1)),
+            outputs: vec![Value::Null],
+        }))),
+    );
+}
+
+#[test]
+fn distinguishing_null_return_from_absent_return() {
+    for (instructions, expected) in [
+        (vec![], Return::FellThrough),
+        (vec![Instruction::Return(None)], Return::Procedure),
+        (
+            vec![Instruction::Return(Some(5))],
+            Return::Value(Value::Null),
+        ),
+    ] {
+        let program = Program::prepare(instructions, expressions(), vec![], 2).unwrap();
+        let mut runtime = Runtime::default();
+        let frame = runtime.enter(Arc::new(program), vec![]).unwrap();
+        assert_eq!(
+            runtime.step(frame, 1),
+            Ok(Event::Complete(Ok(Completion {
+                returned: expected,
+                outputs: vec![],
+            }))),
+        );
+    }
+}
+
+#[test]
+fn host_conditions_preserve_identity_and_message() {
+    let mut runtime = Runtime::default();
+    let frame = runtime
+        .enter(loop_and_query(), vec![Value::Signed(0), Value::Signed(1)])
+        .unwrap();
+    let query = run_to_query(&mut runtime, frame);
+    let condition = || Condition {
+        code: -1,
+        mysql_errno: 1644,
+        sqlstate: *b"45000",
+        message: Box::from(b"host condition".as_slice()),
+    };
+    assert_eq!(
+        runtime.resume(query.id, Err(condition())),
+        Ok(Some(Event::Complete(Err(Fault::Sql(condition()))))),
+    );
+    assert_eq!(runtime.step(frame, 100), Err(ProtocolError::InvalidFrame));
+}
