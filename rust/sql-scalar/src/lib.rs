@@ -16,11 +16,15 @@
 use std::cmp::Ordering;
 use std::sync::Arc;
 
+mod decimal;
+pub use decimal::{Decimal, DecimalError, DecimalType};
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Value {
     Null,
     Signed(i64),
     Unsigned(u64),
+    Decimal(Arc<Decimal>),
     Binary(Arc<[u8]>),
 }
 
@@ -30,6 +34,7 @@ impl Value {
             Self::Null => Ok(Truth::Unknown),
             Self::Signed(value) => Ok(Truth::from(value != 0)),
             Self::Unsigned(value) => Ok(Truth::from(value != 0)),
+            Self::Decimal(ref value) => Ok(Truth::from(!value.is_zero())),
             Self::Binary(_) => Err(Error::TypeMismatch),
         }
     }
@@ -77,6 +82,7 @@ pub enum Error {
         right: i64,
     },
     DivisionByZero,
+    Decimal(DecimalError),
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -99,6 +105,7 @@ pub enum BinaryOp {
     SubSigned,
     MulSigned,
     DivSigned(DivisionByZero),
+    Decimal(DecimalOp, DecimalType),
     Eq,
     Ne,
     Lt,
@@ -106,6 +113,14 @@ pub enum BinaryOp {
     Gt,
     Ge,
     NullSafeEq,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum DecimalOp {
+    Add,
+    Sub,
+    Mul,
+    Div(DivisionByZero),
 }
 
 impl BinaryOp {
@@ -134,6 +149,25 @@ impl BinaryOp {
             Le => compare(left, right)?.is_le(),
             Gt => compare(left, right)?.is_gt(),
             Ge => compare(left, right)?.is_ge(),
+            Decimal(operation, ty) => {
+                let (Value::Decimal(left), Value::Decimal(right)) = (left, right) else {
+                    return Err(Error::TypeMismatch);
+                };
+                let result = match operation {
+                    DecimalOp::Add => left.add(right, ty),
+                    DecimalOp::Sub => left.sub(right, ty),
+                    DecimalOp::Mul => left.mul(right, ty),
+                    DecimalOp::Div(DivisionByZero::Null) if right.is_zero() => {
+                        return Ok(Value::Null);
+                    }
+                    DecimalOp::Div(_) => left.div(right, ty),
+                };
+                return match result {
+                    Ok(value) => Ok(Value::Decimal(Arc::new(value))),
+                    Err(DecimalError::DivisionByZero) => Err(Error::DivisionByZero),
+                    Err(error) => Err(Error::Decimal(error)),
+                };
+            }
             AddSigned | SubSigned | MulSigned | DivSigned(_) => {
                 let (Value::Signed(left), Value::Signed(right)) = (left, right) else {
                     return Err(Error::TypeMismatch);
@@ -171,6 +205,7 @@ fn compare(left: &Value, right: &Value) -> Result<Ordering, Error> {
             compare_signed_unsigned(*right, *left).reverse()
         }
         (Value::Binary(left), Value::Binary(right)) => left.cmp(right),
+        (Value::Decimal(left), Value::Decimal(right)) => left.compare(right),
         _ => return Err(Error::TypeMismatch),
     })
 }

@@ -22,6 +22,7 @@ mod ffi {
         Signed,
         Unsigned,
         Binary,
+        Decimal,
     }
 
     struct Scalar {
@@ -29,6 +30,7 @@ mod ffi {
         signed_value: i64,
         unsigned_value: u64,
         bytes: Vec<u8>,
+        scale: u8,
     }
 
     enum ExpressionOp {
@@ -142,6 +144,9 @@ impl ffi::Scalar {
             ffi::ScalarKind::Signed => Value::Signed(self.signed_value),
             ffi::ScalarKind::Unsigned => Value::Unsigned(self.unsigned_value),
             ffi::ScalarKind::Binary => Value::Binary(Arc::from(self.bytes.as_slice())),
+            ffi::ScalarKind::Decimal => Value::Decimal(Arc::new(
+                sql_scalar::Decimal::from_signed_bytes(&self.bytes, self.scale).ok()?,
+            )),
             _ => return None,
         })
     }
@@ -154,6 +159,7 @@ impl From<Value> for ffi::Scalar {
             signed_value: 0,
             unsigned_value: 0,
             bytes: Vec::new(),
+            scale: 0,
         };
         match value {
             Value::Null => {}
@@ -168,6 +174,11 @@ impl From<Value> for ffi::Scalar {
             Value::Binary(value) => {
                 scalar.kind = ffi::ScalarKind::Binary;
                 scalar.bytes = value.to_vec();
+            }
+            Value::Decimal(value) => {
+                scalar.kind = ffi::ScalarKind::Decimal;
+                scalar.bytes = value.signed_bytes();
+                scalar.scale = value.scale();
             }
         }
         scalar

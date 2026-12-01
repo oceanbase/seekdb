@@ -1,4 +1,5 @@
 load("@rules_rust//rust:defs.bzl", "rust_library", "rust_test")
+load("@rust_crates//:crates.bzl", "aliases", "all_crate_deps")
 
 package(default_visibility = ["//rust:__subpackages__"])
 
@@ -7,6 +8,8 @@ rust_library(
     crate_root = "src/lib.rs",
     srcs = glob(["src/**/*.rs"]),
     edition = "2021",
+    deps = all_crate_deps(normal = True),
+    aliases = aliases(),
 )
 
 rust_test(

@@ -134,3 +134,65 @@ fn malformed_programs_are_rejected_at_preparation() {
         Err(Error::InvalidProgram)
     ));
 }
+
+#[test]
+fn decimal_arithmetic_keeps_precision_and_uses_the_resolved_scale() {
+    let wide = DecimalType::new(65, 2).unwrap();
+    let unit = DecimalType::new(65, 0).unwrap();
+    let left = Decimal::parse_literal(b"123456789012345678901234567890123456789.25", wide).unwrap();
+    let addend = Decimal::parse_literal(b"-0.25", wide).unwrap();
+    let sum = Decimal::parse_literal(b"123456789012345678901234567890123456789", wide).unwrap();
+
+    let program = Program::prepare(vec![
+        Node::Input(0),
+        Node::Input(1),
+        Node::Constant(Value::Decimal(Arc::new(sum.clone()))),
+        Node::Binary(BinaryOp::Decimal(DecimalOp::Add, wide), 0, 1),
+        Node::Binary(BinaryOp::Eq, 3, 2),
+        Node::Binary(
+            BinaryOp::Decimal(DecimalOp::Div(DivisionByZero::Error), unit),
+            0,
+            1,
+        ),
+    ])
+    .unwrap();
+    let inputs = [
+        Value::Decimal(Arc::new(left)),
+        Value::Decimal(Arc::new(addend)),
+    ];
+
+    assert_eq!(
+        program.evaluate(3, &inputs),
+        Ok(Value::Decimal(Arc::new(sum)))
+    );
+    assert_eq!(program.evaluate(4, &inputs), Ok(Value::Signed(1)));
+
+    let one = Decimal::parse_literal(b"1.00", wide).unwrap();
+    let negative_two = Decimal::parse_literal(b"-2.0", DecimalType::new(65, 1).unwrap()).unwrap();
+    assert_eq!(
+        program.evaluate(
+            5,
+            &[
+                Value::Decimal(Arc::new(one)),
+                Value::Decimal(Arc::new(negative_two))
+            ]
+        ),
+        Ok(Value::Decimal(Arc::new(
+            Decimal::parse_literal(b"-1", unit).unwrap()
+        )))
+    );
+}
+
+#[test]
+fn decimal_cast_checks_rounding_overflow_and_preserves_sign_at_the_boundary() {
+    let wide = DecimalType::new(65, 2).unwrap();
+    let narrow = DecimalType::new(3, 1).unwrap();
+    let value = Decimal::parse_literal(b"-99.95", wide).unwrap();
+    assert_eq!(value.cast(narrow), Err(DecimalError::OutOfRange));
+    assert_eq!(
+        Decimal::from_signed_bytes(&value.signed_bytes(), value.scale()),
+        Ok(value)
+    );
+    assert!(Decimal::parse_literal(b"-000.000", wide).unwrap().is_zero());
+    assert_eq!(DecimalType::new(65, 31), Err(DecimalError::InvalidType));
+}
