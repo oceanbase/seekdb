@@ -454,7 +454,6 @@ ObExprInOrNotIn::ObExprInOrNotIn(ObIAllocator &alloc,
   : ObVectorExprOperator(alloc, type, name, 2, 1),
     param_flags_(0)
 {
-  param_lazy_eval_ = true;
   need_charset_convert_ = false;
 }
 

@@ -26,12 +26,6 @@ namespace sql
 class VariadicGeneratedColumnExpr : public ObFuncExprOperator
 {
 public:
-  int calc_resultN(common::ObObj &, const common::ObObj *, int64_t,
-                   common::ObExprCtx &) const override
-  {
-    return common::OB_NOT_SUPPORTED;
-  }
-
   common::ObCastMode get_cast_mode() const override { return CM_NULL_ON_WARN; }
 
 protected:

@@ -2421,7 +2421,6 @@ int ObWindowFunctionOp::get_whole_msg(bool is_end,
     piece.thread_id_ = GETTID();
     piece.source_dfo_id_ = proxy.get_dfo_id();
     piece.target_dfo_id_ = proxy.get_dfo_id();
-    piece.is_datum_ = true;
     piece.col_count_ = res_row ? res_row->cnt_ : 0;
     if (is_end) {
       piece.is_end_ = true;

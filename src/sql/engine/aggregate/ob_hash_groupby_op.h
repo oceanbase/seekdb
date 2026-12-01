@@ -246,7 +246,7 @@ public:
   static const int64_t MAX_GROUP_HT_INIT_SIZE = 1 << 20; // 1048576
   static constexpr const double MAX_PART_MEM_RATIO = 0.5;
   static constexpr const double EXTRA_MEM_RATIO = 0.25;
-  static const int64_t FIX_SIZE_PER_PART = sizeof(DatumStoreLinkPartition) + ObChunkRowStore::BLOCK_SIZE;
+  static const int64_t FIX_SIZE_PER_PART = sizeof(DatumStoreLinkPartition) + ObChunkDatumStore::BLOCK_SIZE;
   static const int8_t SKEW_TEST_STEP_SIZE = 5;
   constexpr static const float SKEW_POPULAR_MAX_RATIO = 0.5;
   constexpr static const float SKEW_POPULAR_MIN_RATIO = 0.3;
