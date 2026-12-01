@@ -17,6 +17,8 @@
 use std::cmp::Ordering;
 use std::sync::Arc;
 
+#[cfg(feature = "cxx")]
+mod bridge;
 mod collation;
 mod decimal;
 mod temporal;
@@ -256,6 +258,17 @@ pub enum SignedOperation {
     Div,
 }
 
+impl SignedOperation {
+    pub fn checked(self, left: i64, right: i64) -> Option<i64> {
+        match self {
+            Self::Add => left.checked_add(right),
+            Self::Sub => left.checked_sub(right),
+            Self::Mul => left.checked_mul(right),
+            Self::Div => left.checked_div(right),
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub enum DivisionByZero {
     Null,
@@ -335,20 +348,20 @@ impl BinaryOp {
                 let (Value::Signed(left), Value::Signed(right)) = (left, right) else {
                     return Err(Error::TypeMismatch);
                 };
-                let (operation, result) = match self {
-                    AddSigned => (SignedOperation::Add, left.checked_add(*right)),
-                    SubSigned => (SignedOperation::Sub, left.checked_sub(*right)),
-                    MulSigned => (SignedOperation::Mul, left.checked_mul(*right)),
+                let operation = match self {
+                    AddSigned => SignedOperation::Add,
+                    SubSigned => SignedOperation::Sub,
+                    MulSigned => SignedOperation::Mul,
                     DivSigned(policy) if *right == 0 => {
                         return match policy {
                             DivisionByZero::Null => Ok(Value::Null),
                             DivisionByZero::Error => Err(Error::DivisionByZero),
                         };
                     }
-                    DivSigned(_) => (SignedOperation::Div, left.checked_div(*right)),
+                    DivSigned(_) => SignedOperation::Div,
                     _ => unreachable!(),
                 };
-                return result.map(Value::Signed).ok_or(Error::Overflow {
+                return operation.checked(*left, *right).map(Value::Signed).ok_or(Error::Overflow {
                     operation,
                     left: *left,
                     right: *right,

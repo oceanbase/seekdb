@@ -1,0 +1,5 @@
+SELECT @scalar_left + @scalar_right AS sum_result, @scalar_left + NULL AS null_result;
+sum_result	null_result
+42	NULL
+SELECT @scalar_left + @scalar_right;
+ERROR 22003: BIGINT value is out of range in ''(9223372036854775807 + 1)''

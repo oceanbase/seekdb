@@ -1674,6 +1674,7 @@ dependencies = [
  "spatial-covering",
  "sql-nio",
  "sql-parser",
+ "sql-scalar",
  "standby-rpc",
  "storage-io",
  "tmp-file",
@@ -1867,6 +1868,7 @@ dependencies = [
 name = "sql-scalar"
 version = "0.1.0"
 dependencies = [
+ "cxx",
  "num-bigint",
 ]
 

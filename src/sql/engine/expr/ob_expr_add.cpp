@@ -21,6 +21,7 @@
 #include "sql/engine/expr/ob_batch_eval_util.h"
 #include "sql/resolver/expr/ob_raw_expr_util.h"
 #include "rpc/obmysql/ob_mysql_util.h"
+#include "rust/sql_scalar.h"
 
 
 namespace oceanbase
@@ -299,6 +300,30 @@ int ObExprAdd::cg_expr(ObExprCGCtx &op_cg_ctx,
 #undef SET_ADD_FUNC_PTR
 }
 
+static int signed_add_overflow(int64_t left, int64_t right)
+{
+  char expr_str[OB_MAX_TWO_OPERATOR_EXPR_LENGTH];
+  int64_t pos = 0;
+  databuff_printf(expr_str, sizeof(expr_str), pos, "'(%" PRId64 " + %" PRId64 ")'", left, right);
+  LOG_USER_ERROR(OB_OPERATE_OVERFLOW, "BIGINT", expr_str);
+  return OB_OPERATE_OVERFLOW;
+}
+
+struct SignedAddDatum
+{
+  int operator()(ObDatum &res, const ObDatum &left_datum, const ObDatum &right_datum) const
+  {
+    const auto left = left_datum.get_int();
+    const auto right = right_datum.get_int();
+    int64_t value = 0;
+    if (!scalar::add_signed(left, right, value)) {
+      return signed_add_overflow(left, right);
+    }
+    res.set_int(value);
+    return OB_SUCCESS;
+  }
+};
+
 struct ObIntIntBatchAddRaw : public ObArithOpRawType<int64_t, int64_t, int64_t>
 {
   static void raw_op(int64_t &res, const int64_t l, const int64_t r)
@@ -308,25 +333,14 @@ struct ObIntIntBatchAddRaw : public ObArithOpRawType<int64_t, int64_t, int64_t>
 
   static int raw_check(const int64_t res, const int64_t l, const int64_t r)
   {
-    int ret = OB_SUCCESS;
-    if (OB_UNLIKELY(ObExprAdd::is_int_int_out_of_range(l, r, res))) {
-      char expr_str[OB_MAX_TWO_OPERATOR_EXPR_LENGTH];
-      ret = OB_OPERATE_OVERFLOW;
-      int64_t pos = 0;
-      databuff_printf(expr_str,
-                      OB_MAX_TWO_OPERATOR_EXPR_LENGTH,
-                      pos,
-                      "'(%" PRId64 " + %" PRId64 ")'", l, r);
-      LOG_USER_ERROR(OB_OPERATE_OVERFLOW, "BIGINT", expr_str);
-    }
-    return ret;
+    return ObExprAdd::is_int_int_out_of_range(l, r, res) ? signed_add_overflow(l, r) : OB_SUCCESS;
   }
 };
 
 //calc_type is IntTC  left and right has same TC
 int ObExprAdd::add_int_int(EVAL_FUNC_ARG_DECL)
 {
-  return def_arith_eval_func<ObArithOpWrap<ObIntIntBatchAddRaw>>(EVAL_FUNC_ARG_LIST);
+  return def_arith_eval_func<SignedAddDatum>(EVAL_FUNC_ARG_LIST);
 }
 
 int ObExprAdd::add_int_int_batch(BATCH_EVAL_FUNC_ARG_DECL)

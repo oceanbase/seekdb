@@ -1,0 +1,9 @@
+--disable_query_log
+SET @scalar_left = CAST(40 AS SIGNED), @scalar_right = CAST(2 AS SIGNED);
+--enable_query_log
+SELECT @scalar_left + @scalar_right AS sum_result, @scalar_left + NULL AS null_result;
+--disable_query_log
+SET @scalar_left = CAST('9223372036854775807' AS SIGNED), @scalar_right = CAST(1 AS SIGNED);
+--enable_query_log
+--error 1690
+SELECT @scalar_left + @scalar_right;
