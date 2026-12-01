@@ -33,7 +33,34 @@ struct ObStorageObjectReadInfo;
 struct ObStorageObjectWriteInfo;
 class ObSharedMacroBlockMgr;
 
+struct ObBadBlockInfo final
+{
+public:
+  ObBadBlockInfo() { reset(); }
+  ~ObBadBlockInfo() {}
+  OB_INLINE void reset() { MEMSET(this, 0, sizeof(*this)); }
+  TO_STRING_KV(
+      K(disk_id_),
+      K(macro_block_id_),
+      K(error_type_),
+      K(store_file_path_),
+      K(error_msg_),
+      K(check_time_));
+
+public:
+  int64_t disk_id_;
+  MacroBlockId macro_block_id_;
+  int64_t error_type_;
+  char store_file_path_[MAX_PATH_SIZE];
+  char error_msg_[common::OB_MAX_ERROR_MSG_LEN];
+  int64_t check_time_;
+};
+
+int collect_bad_block_infos(storage_io::BlockOwner &blocks, common::ObIArray<ObBadBlockInfo> &out);
+int check_block_space(storage_io::BlockOwner &blocks, int64_t required_size, bool alarm_if_space_full = true);
+
 using BlockHold = std::shared_ptr<rust::Box<storage_io::BlockGroupHandle>>;
+int retain_block(storage_io::BlockOwner &blocks, const MacroBlockId &id, BlockHold &hold);
 int retain_block(const MacroBlockId &id, BlockHold &hold);
 
 class ObStorageObjectHandle final
@@ -67,6 +94,8 @@ public:
   const BlockHold &block_hold() const { return group_; }
   const MacroBlockId& get_macro_id() const { return macro_id_; }
   int64_t get_data_size() const { return io_handle_.get_data_size(); }
+  int allocate(storage_io::BlockOwner &blocks);
+  int allocate_and_write(storage_io::BlockOwner &blocks, const ObStorageObjectWriteInfo &write_info);
   int async_read(storage_io::BlockOwner &blocks, const ObStorageObjectReadInfo &read_info,
       std::unique_ptr<storage_io::CallbackAdapter> callback = nullptr);
   int read(storage_io::BlockOwner &blocks, const ObStorageObjectReadInfo &read_info,
@@ -83,12 +112,14 @@ public:
 
 private:
   int adopt(const MacroBlockId &id, rust::Box<storage_io::BlockGroupHandle> group);
+  int set_macro_block_id(storage_io::BlockOwner &blocks, const MacroBlockId &macro_block_id);
   int set_macro_block_id(const MacroBlockId &macro_block_id);
-  int report_bad_block() const;
+  void report_bad_block(int error_type) const;
 
   BlockHold group_;
   MacroBlockId macro_id_;
   common::ObIOHandle io_handle_;
+  storage_io::BlockOwner *blocks_ = nullptr;
 };
 
 class ObStorageObjectsHandle final

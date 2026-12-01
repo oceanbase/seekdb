@@ -21,7 +21,7 @@
 #include "storage/meta_store/ob_startup_accel_task_handler.h"
 #include "storage/meta_mem/ob_meta_obj_struct.h"
 
-namespace storage_io { struct BlockOwner; }
+namespace oceanbase::storage_io { struct BlockOwner; }
 
 namespace oceanbase
 {

@@ -51,12 +51,14 @@ impl BlockGroupHandle {
 pub struct BlockOwner {
     state: Mutex<State>,
     session: FileSession,
+    failures: Mutex<Vec<ffi::BlockFailure>>,
 }
 
 pub fn new_block_owner() -> Box<BlockOwner> {
     Box::new(BlockOwner {
         state: Mutex::new(State::Empty),
         session: FileSession::default(),
+        failures: Mutex::new(Vec::new()),
     })
 }
 
@@ -230,7 +232,10 @@ impl BlockOwner {
         requests::prepare_session(&self.session, service, directory, execution)
     }
     pub fn close_blocks(&self) -> i32 {
-        requests::status(self.session.close(|| *self.lock() = State::Empty))
+        requests::status(self.session.close(|| {
+            *self.lock() = State::Empty;
+            self.failures.lock().expect("block failures poisoned").clear();
+        }))
     }
     pub fn validate_block_workers(&self, configured: usize) -> i32 {
         requests::status(self.session.validate_workers(configured))
@@ -372,6 +377,35 @@ impl BlockOwner {
         self.with_ready(|file| {
             Ok(file.is_live(BlockId::new(address.index, address.generation)?))
         }).unwrap_or(false)
+    }
+
+    pub fn record_block_failure(&self, failure: ffi::BlockFailure) -> ffi::BlockStatus {
+        let state = self.lock();
+        let total_blocks = match &*state {
+            State::Empty => return code_status(ffi::BlockCode::NotOpen),
+            State::Marking(file) => file.snapshot().total_blocks,
+            State::Ready(file) => file.snapshot().total_blocks,
+        };
+        let mut failures = self.failures.lock().expect("block failures poisoned");
+        if failures.iter().any(|entry| {
+            entry.address.index == failure.address.index
+                && entry.address.generation == failure.address.generation
+                && entry.third_id == failure.third_id
+        }) {
+            return code_status(ffi::BlockCode::Ok);
+        }
+        if failures.len() as u64 >= (total_blocks / 100).max(10) {
+            return code_status(ffi::BlockCode::Exhausted);
+        }
+        if failures.try_reserve(1).is_err() {
+            return code_status(ffi::BlockCode::Memory);
+        }
+        failures.push(failure);
+        code_status(ffi::BlockCode::Ok)
+    }
+
+    pub fn block_failures(&self) -> Vec<ffi::BlockFailure> {
+        self.failures.lock().expect("block failures poisoned").clone()
     }
 
     pub fn finish_marking(&self) -> ffi::BlockStatus {

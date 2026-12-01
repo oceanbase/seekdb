@@ -54,19 +54,6 @@ int ObBlockManager::submit_read(const MacroBlockId &id, int64_t offset, int64_t 
   return accept_io_request(data_file_->submit_block(block_address(id), options, {}, std::move(callback)), handle);
 }
 
-int ObBlockManager::make_growth_policy(storage_io::BlockGrowth &policy) const
-{
-  int ret = OB_SUCCESS;
-  int64_t reserved = 0;
-  if (OB_FAIL(STORAGE_META_SERVICE.get_reserved_size(reserved))) {
-  } else {
-    policy.max_bytes = config::datafile_maxsize();
-    policy.next_bytes = config::datafile_next();
-    policy.reserved_bytes = reserved;
-  }
-  return ret;
-}
-
 int64_t ObBlockManager::get_max_block_size(int64_t reserved_size) const
 {
   uint64_t maximum = 0;
@@ -80,20 +67,7 @@ int64_t ObBlockManager::get_max_block_size(int64_t reserved_size) const
 
 int ObBlockManager::check_space_full(int64_t required_size, bool alarm_if_space_full) const
 {
-  if (data_file_ == nullptr) { return OB_NOT_INIT; }
-  if (required_size < 0) { return OB_INVALID_ARGUMENT; }
-  int ret = OB_SUCCESS;
-  int64_t reserved = 0;
-  if (OB_FAIL(STORAGE_META_SERVICE.get_reserved_size(reserved))) { return ret; }
-  ret = convert_block_status(data_file_->check_block_space(required_size,
-      config::datafile_maxsize(), reserved, config::data_disk_usage_limit_percentage()));
-  if (ret == OB_SERVER_OUTOF_DISK_SPACE && alarm_if_space_full
-      && REACH_TIME_INTERVAL(24 * 3600LL * 1000 * 1000)) {
-    LOG_DBA_ERROR_V2(OB_SHARE_OUTOF_DISK_SPACE, ret,
-        "disk is almost full. required size is ", required_size,
-        ". [suggestion] Increase the datafile_size or datafile_disk_percentage parameter. ");
-  }
-  return ret;
+  return data_file_ == nullptr ? OB_NOT_INIT : check_block_space(*data_file_, required_size, alarm_if_space_full);
 }
 
 int ObBlockManager::init(storage_io::BlockOwner &data_file)
@@ -108,35 +82,18 @@ int ObBlockManager::init(storage_io::BlockOwner &data_file)
 
 void ObBlockManager::destroy()
 {
-  lib::ObMutexGuard guard(bad_block_lock_);
-  bad_block_infos_.destroy();
   is_inited_ = false;
 }
 
 int ObBlockManager::alloc_object(ObStorageObjectHandle &handle)
 {
-  if (IS_NOT_INIT) { return OB_NOT_INIT; }
-  if (handle.macro_id_.is_valid()) { return OB_ERR_SYS; }
-  storage_io::BlockGrowth policy{};
-  int ret = make_growth_policy(policy);
-  if (OB_SUCC(ret)) {
-    auto allocated = data_file_->allocate_held_block(policy);
-    if (OB_FAIL(convert_block_status(allocated.status))) {
-    } else {
-      ret = handle.adopt(
-          MacroBlockId(allocated.address.generation, allocated.address.index, 0),
-          std::move(allocated.hold));
-    }
-  }
-  return ret;
+  return IS_NOT_INIT ? OB_NOT_INIT : handle.allocate(*data_file_);
 }
 
 int ObBlockManager::async_write_object(
     const ObStorageObjectWriteInfo &write_info, ObStorageObjectHandle &handle)
 {
-  if (!write_info.is_valid()) { return OB_INVALID_ARGUMENT; }
-  const int ret = alloc_object(handle);
-  return ret == OB_SUCCESS ? handle.async_write(write_info) : ret;
+  return IS_NOT_INIT ? OB_NOT_INIT : handle.allocate_and_write(*data_file_, write_info);
 }
 
 int64_t ObBlockManager::get_max_macro_block_count(int64_t reserved_size) const {
@@ -177,59 +134,6 @@ int ObBlockManager::check_macro_block_free(const MacroBlockId &macro_id, bool &i
   if (!macro_id.is_valid()) { return OB_INVALID_ARGUMENT; }
   is_free = !data_file_->block_live(block_address(macro_id));
   return OB_SUCCESS;
-}
-
-int ObBlockManager::get_bad_block_infos(
-    common::ObIArray<ObBadBlockInfo> &bad_block_infos) {
-  int ret = OB_SUCCESS;
-  if (OB_UNLIKELY(!is_inited_)) {
-    ret = OB_NOT_INIT;
-  } else {
-    lib::ObMutexGuard bad_block_guard(bad_block_lock_);
-    if (OB_FAIL(bad_block_infos.assign(bad_block_infos_))) {
-    }
-  }
-  return ret;
-}
-
-int ObBlockManager::report_bad_block(const MacroBlockId &macro_block_id,
-                                     const int64_t error_type,
-                                     const char *error_msg,
-                                     const char *file_path) {
-  int ret = OB_SUCCESS;
-  const int64_t MAX_BAD_BLOCK_NUMBER =
-      std::max(static_cast<int64_t>(10), OB_SERVER_BLOCK_MGR.get_total_macro_block_count() / 100);
-  if (OB_UNLIKELY(!is_inited_)) {
-    ret = OB_NOT_INIT;
-  } else if (OB_UNLIKELY(!macro_block_id.is_valid() ||
-                         OB_TIMEOUT == error_type || NULL == error_msg)) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (is_bad_block(macro_block_id)) {
-    ret = OB_SUCCESS; // No need to print warn log
-    LOG_INFO("already found this bad block, ", K(macro_block_id), K(error_type),
-             K(error_msg));
-  } else {
-    ObBadBlockInfo bad_block_info;
-    lib::ObMutexGuard bad_block_guard(bad_block_lock_);
-    if (bad_block_infos_.count() >= MAX_BAD_BLOCK_NUMBER) {
-      ret = OB_ERR_UNEXPECTED;
-    } else if (OB_FAIL(databuff_printf(bad_block_info.error_msg_,
-                                       sizeof(bad_block_info.error_msg_), "%s",
-                                       error_msg))) {
-    } else {
-      STRNCPY(bad_block_info.store_file_path_, file_path,
-              sizeof(bad_block_info.store_file_path_) - 1);
-      bad_block_info.disk_id_ = macro_block_id.first_id();
-      bad_block_info.macro_block_id_ = macro_block_id;
-      bad_block_info.error_type_ = error_type;
-      bad_block_info.check_time_ = ObTimeUtility::current_time();
-      if (OB_FAIL(bad_block_infos_.push_back(bad_block_info))) {
-      } else {
-        LOG_ERROR("add bad block info", K(bad_block_info));
-      }
-    }
-  }
-  return ret;
 }
 
 int ObBlockManager::resize_file(const int64_t new_data_file_size,
@@ -277,18 +181,6 @@ int ObBlockManager::get_marker_status(ObMacroBlockMarkerStatus &status)
     }
   }
   return ret;
-}
-
-bool ObBlockManager::is_bad_block(const MacroBlockId &macro_block_id) {
-  bool is_exist = false;
-  lib::ObMutexGuard bad_block_guard(bad_block_lock_);
-  for (int64_t i = 0; i < bad_block_infos_.count(); ++i) {
-    if (bad_block_infos_[i].macro_block_id_ == macro_block_id) {
-      is_exist = true;
-      break;
-    }
-  }
-  return is_exist;
 }
 
 ObBlockManager &ObBlockManager::get_instance() {

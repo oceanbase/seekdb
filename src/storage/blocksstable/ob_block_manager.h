@@ -18,7 +18,6 @@
 #define OCEANBASE_BLOCKSSTABLE_OB_BLOCK_MANAGER_H_
 
 #include "share/io_request.h"
-#include "lib/lock/ob_mutex.h"
 #include "storage/blocksstable/ob_block_sstable_struct.h"
 #include "storage/blocksstable/ob_storage_object_handle.h"
 #include "storage/blocksstable/ob_storage_object_rw_info.h"
@@ -28,29 +27,6 @@ namespace oceanbase
 
 namespace blocksstable
 {
-
-struct ObBadBlockInfo final
-{
-public:
-  ObBadBlockInfo() { reset(); }
-  ~ObBadBlockInfo() {}
-  OB_INLINE void reset() { MEMSET(this, 0, sizeof(*this)); }
-  TO_STRING_KV(
-      K(disk_id_),
-      K(macro_block_id_),
-      K(error_type_),
-      K(store_file_path_),
-      K(error_msg_),
-      K(check_time_));
-
-public:
-  int64_t disk_id_;
-  MacroBlockId macro_block_id_;
-  int64_t error_type_;
-  char store_file_path_[MAX_PATH_SIZE];
-  char error_msg_[common::OB_MAX_ERROR_MSG_LEN];
-  int64_t check_time_;
-};
 
 class ObBlockManager final
 {
@@ -73,12 +49,8 @@ public:
   int64_t get_total_macro_block_count() const;
 
   int check_macro_block_free(const MacroBlockId &macro_id, bool &is_free) const;
-  int get_bad_block_infos(common::ObIArray<ObBadBlockInfo> &bad_block_infos);
-  int report_bad_block(
-      const MacroBlockId &macro_block_id,
-      const int64_t error_type,
-      const char *error_msg,
-      const char *file_path);
+  int get_bad_block_infos(common::ObIArray<ObBadBlockInfo> &out)
+  { return data_file_ == nullptr ? OB_NOT_INIT : collect_bad_block_infos(*data_file_, out); }
 
   int resize_file(
       const int64_t new_data_file_size,
@@ -97,12 +69,7 @@ private:
 
   int64_t get_total_block_size() const;
 
-  bool is_bad_block(const MacroBlockId &macro_block_id);
-  int make_growth_policy(storage_io::BlockGrowth &policy) const;
   int64_t get_max_block_size(int64_t reserved_size) const;
-
-  lib::ObMutex bad_block_lock_;
-  common::ObArray<ObBadBlockInfo> bad_block_infos_;
 
   storage_io::BlockOwner *data_file_ = nullptr;
   bool is_inited_ = false;

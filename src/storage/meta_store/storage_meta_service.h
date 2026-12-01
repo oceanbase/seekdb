@@ -22,7 +22,7 @@
 #include "share/resource/ob_server_runtime_config.h"
 #include "storage/meta_mem/ob_meta_obj_struct.h"
 
-namespace storage_io { struct BlockOwner; }
+namespace oceanbase::storage_io { struct BlockOwner; }
 
 namespace oceanbase { namespace storage {
 class ObIServerRuntime;

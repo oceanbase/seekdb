@@ -39,8 +39,7 @@ public:
   ObLSService();
   ~ObLSService();
 
-  static int server_module_init(ObLSService* &ls_service);
-  int init();
+  int init(storage_io::BlockOwner &block_file);
   int start();
   int stop();
   int wait();
@@ -123,6 +122,7 @@ private:
   void del_ls_after_create_ls_failed_(ObLSCreateState& ls_create_state, ObLS *ls);
 
 private:
+  storage_io::BlockOwner *block_file_ = nullptr;
   bool is_inited_;
   bool is_running_; // used by create/remove, only can be used after start and before stop.
   bool is_stopped_;

@@ -115,6 +115,16 @@ pub mod ffi {
         kind: BlockKind,
     }
 
+    #[derive(Clone)]
+    struct BlockFailure {
+        address: BlockAddress,
+        third_id: i64,
+        error_type: i64,
+        observed_us: i64,
+        file: Vec<u8>,
+        message: Vec<u8>,
+    }
+
     struct BlockRead {
         request: Box<Request>,
         hold: Box<BlockGroupHandle>,
@@ -351,6 +361,8 @@ pub mod ffi {
         ) -> BlockStatus;
         fn allocate_held_block(self: &BlockOwner, policy: &BlockGrowth) -> BlockAllocation;
         fn block_live(self: &BlockOwner, address: BlockAddress) -> bool;
+        fn record_block_failure(self: &BlockOwner, failure: BlockFailure) -> BlockStatus;
+        fn block_failures(self: &BlockOwner) -> Vec<BlockFailure>;
         fn finish_marking(self: &BlockOwner) -> BlockStatus;
         fn sync_blocks(self: &BlockOwner) -> BlockStatus;
         fn resize_blocks(
