@@ -40,7 +40,7 @@ storage_io::BlockAddress block_address(const MacroBlockId &id)
 
 ObBlockManager::ObBlockManager()
     : default_block_size_(0), maintain_block_file_task_(*this),
-      inspect_bad_block_task_(*this), timer_(), bad_block_lock_(),
+      timer_(), bad_block_lock_(),
       data_file_(storage_io::new_block_owner()), data_path_{},
       initial_file_size_(0), disk_percentage_(0), is_inited_(false), is_started_(false) {}
 
@@ -263,12 +263,7 @@ int ObBlockManager::start(const int64_t reserved_size) {
     ret = OB_NOT_INIT;
   } else if (OB_FAIL(open_file(reserved_size))) {
   } else {
-    if (!timer_.task_exist(inspect_bad_block_task_)) {
-      if (OB_FAIL(timer_.schedule(inspect_bad_block_task_, INSPECT_DELAY_US,
-                                  true))) {
-      }
-    }
-    if (OB_SUCC(ret) && !timer_.task_exist(maintain_block_file_task_)) {
+    if (!timer_.task_exist(maintain_block_file_task_)) {
       if (OB_FAIL(timer_.schedule(maintain_block_file_task_, RECYCLE_DELAY_US, true))) {
       }
     }
@@ -301,7 +296,6 @@ void ObBlockManager::wait() {
 
 void ObBlockManager::destroy() {
   timer_.destroy();
-  inspect_bad_block_task_.reset();
   {
     lib::ObMutexGuard bad_block_guard(bad_block_lock_);
     bad_block_infos_.destroy();
@@ -503,160 +497,12 @@ void ObBlockManager::MaintainBlockFileTask::runTimerTask()
   blk_mgr_.extend_file_size_if_need();
 }
 
-const int64_t ObBlockManager::InspectBadBlockTask::ACCESS_TIME_INTERVAL =
-    2 * 86400 * 1000000ull;
-// block count inspected per round
-const int64_t ObBlockManager::InspectBadBlockTask::MIN_OPEN_BLOCKS_PER_ROUND =
-    1;
-// max search number per round
-const int64_t ObBlockManager::InspectBadBlockTask::MAX_SEARCH_COUNT_PER_ROUND =
-    1000;
-
-ObBlockManager::InspectBadBlockTask::InspectBadBlockTask(
-    ObBlockManager &blk_mgr)
-    : blk_mgr_(blk_mgr), last_macro_idx_(-1), last_check_time_(0) {}
-
-ObBlockManager::InspectBadBlockTask::~InspectBadBlockTask() { reset(); }
-
-void ObBlockManager::InspectBadBlockTask::reset() {
-  last_macro_idx_ = -1;
-  last_check_time_ = 0;
-}
-
-void ObBlockManager::InspectBadBlockTask::runTimerTask() {
-  const int64_t next_check_time = last_check_time_ + ACCESS_TIME_INTERVAL;
-  if (next_check_time <=
-      ObTimeUtility::fast_current_time()) { /* exceed 2 days */
-    inspect_bad_block();
-    if (last_macro_idx_ == -1) { // finished
-      last_check_time_ = ObTimeUtility::fast_current_time();
-    }
-  } else {
-    LOG_INFO("skip inspect bad block", K_(last_check_time), K_(last_macro_idx));
-  }
-}
-
-int ObBlockManager::InspectBadBlockTask::check_block(
-    const MacroBlockId &macro_id)
-{
-  int ret = OB_SUCCESS;
-  ObStorageObjectHandle macro_block_handle;
-  ObStorageObjectReadInfo read_info;
-  read_info.io_timeout_ms_ = std::max(config::_data_storage_io_timeout() / 1000,
-                                      DEFAULT_IO_WAIT_TIME_MS);
-  read_info.macro_block_id_ = macro_id;
-  read_info.offset_ = 0;
-  read_info.size_ = OB_SERVER_BLOCK_MGR.get_macro_block_size();
-  read_info.io_desc_.set_sys_module_id(ObIOModule::INSPECT_BAD_BLOCK_IO);
-
-  if (OB_FAIL(macro_block_handle.async_read(read_info))) {
-  } else if (OB_FAIL(macro_block_handle.wait())) {
-  } else if (macro_block_handle.get_data_size() != read_info.size_) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(ObSSTableMacroBlockChecker::check(
-                 macro_block_handle.get_buffer(), read_info.size_,
-                 ObMacroBlockCheckLevel::CHECK_LEVEL_PHYSICAL))) {
-    LOG_ERROR("fail to check sstable macro block", K(ret), K(macro_id),
-              KP(macro_block_handle.get_buffer()), K(read_info.size_));
-    char error_msg[common::OB_MAX_ERROR_MSG_LEN];
-    char macro_id_str[128];
-    MEMSET(error_msg, 0, sizeof(error_msg));
-    MEMSET(macro_id_str, 0, sizeof(macro_id_str));
-    int tmp_ret = OB_SUCCESS;
-    macro_id.to_string(macro_id_str, sizeof(macro_id_str));
-    if (OB_SUCCESS != (tmp_ret = databuff_printf(
-                           error_msg, sizeof(error_msg),
-                           "Bad data block: macro id=%s", macro_id_str))) {
-    } else if (OB_SUCCESS !=
-               (tmp_ret = blk_mgr_.report_bad_block(macro_id, ret, error_msg,
-                                                    config::data_dir().c_str()))) {
-    } else {
-      ret = OB_SUCCESS; // after report bad block, overwrite ret code and
-                        // continue to check.
-    }
-  }
-  return ret;
-}
-
 int ObBlockManager::extend_file_size_if_need() {
   if (IS_NOT_INIT) { return OB_NOT_INIT; }
   storage_io::BlockGrowth policy{};
   const int ret = make_growth_policy(policy);
   return ret == OB_SUCCESS
       ? convert_block_status(data_file_->extend_blocks(policy)) : ret;
-}
-
-static inline int64_t get_disk_allowed_iops(const int64_t macro_block_size) {
-  const int64_t max_bkgd_band_width = 64 * 1024 * 1024;
-  const int64_t max_check_iops = max_bkgd_band_width / macro_block_size;
-  return max_check_iops;
-}
-
-void ObBlockManager::InspectBadBlockTask::inspect_bad_block() {
-  int ret = OB_SUCCESS;
-  const int64_t macro_block_size = OB_SERVER_BLOCK_MGR.get_macro_block_size();
-  const int64_t verify_cycle = config::builtin_db_data_verify_cycle();
-  const int64_t sec_per_day = 24 * 3600;
-  const int64_t check_times_per_day =
-      sec_per_day * 1000 * 1000 / ObBlockManager::INSPECT_DELAY_US;
-  storage_io::BlockStats stats{};
-  if (verify_cycle <= 0 || !blk_mgr_.is_inited_) {
-  } else if (OB_FAIL(convert_block_status(blk_mgr_.data_file_->block_stats(stats)))) {
-  } else if (stats.ready && stats.total_blocks > 1) {
-    const int64_t total_used_macro_block_count = stats.total_blocks - stats.free_blocks - 1;
-    const int64_t check_blk_cnt_per_day = std::max(
-        MIN_OPEN_BLOCKS_PER_ROUND, total_used_macro_block_count / verify_cycle);
-    const int64_t blk_cnt_per_round =
-        check_blk_cnt_per_day / check_times_per_day;
-    const int64_t search_num_per_round =
-        0 == blk_cnt_per_round ? MIN_OPEN_BLOCKS_PER_ROUND : blk_cnt_per_round;
-    const int64_t disk_allowed_iops = get_disk_allowed_iops(macro_block_size);
-    const int64_t max_check_count_per_round =
-        std::min(search_num_per_round,
-                 std::max(MIN_OPEN_BLOCKS_PER_ROUND, disk_allowed_iops));
-    const int64_t inspect_timeout_us =
-        std::max(config::_data_storage_io_timeout() * 1,
-                 max_check_count_per_round * DEFAULT_IO_WAIT_TIME_MS * 1000);
-    const int64_t begin_time = ObTimeUtility::current_time();
-    int64_t check_count = 0;
-
-    int64_t remaining = MAX_SEARCH_COUNT_PER_ROUND;
-    while (remaining > 0 && check_count < max_check_count_per_round
-        && ObTimeUtility::current_time() - begin_time < inspect_timeout_us) {
-      const uint64_t start = last_macro_idx_ + 1;
-      if (start >= stats.total_blocks) {
-        last_macro_idx_ = -1;
-        break;
-      }
-      storage_io::BlockAddress candidates[128]{};
-      const size_t span = std::min<int64_t>(remaining, sizeof(candidates) / sizeof(candidates[0]));
-      size_t count = 0;
-      if (OB_FAIL(convert_block_status(blk_mgr_.data_file_->inspect_blocks(
-          start, begin_time - ACCESS_TIME_INTERVAL, {candidates, span}, count)))) {
-        break;
-      }
-      last_macro_idx_ = start + span - 1;
-      remaining -= span;
-      for (size_t i = 0; i < count; ++i) {
-        const auto &block = candidates[i];
-        const MacroBlockId macro_id(block.generation, block.index, 0);
-        ++check_count;
-        const int check_ret = check_block(macro_id);
-        if (check_ret != OB_SUCCESS && check_ret != OB_ENTRY_NOT_EXIST && check_ret != OB_STATE_NOT_MATCH) {
-          LOG_WARN("failed to inspect data block", K(check_ret), K(macro_id));
-        }
-        if (check_count >= max_check_count_per_round) {
-          last_macro_idx_ = block.index;
-          break;
-        }
-      }
-    }
-    if (REACH_COUNT_INTERVAL(60)) { // print log per 60 times.
-      const int64_t cost_time = ObTimeUtility::current_time() - begin_time;
-      LOG_INFO("inspect bad block cost time", K(cost_time), K(check_count),
-               K(total_used_macro_block_count), K(max_check_count_per_round));
-    }
-  }
 }
 
 ObBlockManager &ObBlockManager::get_instance() {

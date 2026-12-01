@@ -352,13 +352,6 @@ pub mod ffi {
         ) -> BlockStatus;
         fn allocate_held_block(self: &BlockOwner, policy: &BlockGrowth) -> BlockAllocation;
         fn block_live(self: &BlockOwner, address: BlockAddress) -> bool;
-        fn inspect_blocks(
-            self: &BlockOwner,
-            start: u64,
-            written_before: i64,
-            output: &mut [BlockAddress],
-            count: &mut usize,
-        ) -> BlockStatus;
         fn finish_marking(self: &BlockOwner) -> BlockStatus;
         fn sync_blocks(self: &BlockOwner) -> BlockStatus;
         fn extend_blocks(self: &BlockOwner, policy: &BlockGrowth) -> BlockStatus;

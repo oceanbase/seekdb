@@ -375,27 +375,6 @@ impl BlockOwner {
         }).unwrap_or(false)
     }
 
-    pub fn inspect_blocks(
-        &self,
-        start: u64,
-        written_before: i64,
-        output: &mut [ffi::BlockAddress],
-        count: &mut usize,
-    ) -> ffi::BlockStatus {
-        *count = 0;
-        self.with_ready(|file| {
-            let end = start.saturating_add(output.len() as u64);
-            file.inspect(start, end, written_before, |id| {
-                output[*count] = ffi::BlockAddress {
-                    index: id.index(),
-                    generation: id.generation(),
-                };
-                *count += 1;
-            });
-            Ok(())
-        }).map_or_else(|status| status, |()| code_status(ffi::BlockCode::Ok))
-    }
-
     pub fn finish_marking(&self) -> ffi::BlockStatus {
         let mut state = self.lock();
         match &*state {
@@ -513,7 +492,6 @@ impl BlockOwner {
             State::Empty => return Err(io::ErrorKind::NotConnected.into()),
             State::Marking(file) if !writable => file.region(id, range),
             State::Marking(_) => return Err(io::ErrorKind::NotConnected.into()),
-            State::Ready(file) if writable => file.writable_region(id, range),
             State::Ready(file) => file.region(id, range),
         }
         .map_err(block_io_error)

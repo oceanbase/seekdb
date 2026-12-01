@@ -18,9 +18,9 @@
 #define OCEANBASE_BLOCKSSTABLE_OB_BLOCK_MANAGER_H_
 
 #include "share/io_request.h"
-#include "lib/atomic/ob_atomic.h"
+#include "lib/lock/ob_mutex.h"
+#include "lib/task/ob_timer.h"
 #include "storage/blocksstable/ob_block_sstable_struct.h"
-#include "storage/blocksstable/ob_macro_block_checker.h"
 #include "storage/blocksstable/ob_storage_object_handle.h"
 #include "storage/blocksstable/ob_storage_object_rw_info.h"
 
@@ -118,7 +118,6 @@ private:
 
   int64_t get_total_block_size() const;
   static const int64_t RECYCLE_DELAY_US = 30 * 1000 * 1000;
-  static const int64_t INSPECT_DELAY_US = 1 * 1000 * 1000;
 
   bool is_bad_block(const MacroBlockId &macro_block_id);
   int extend_file_size_if_need();
@@ -142,37 +141,9 @@ private:
     ObBlockManager &blk_mgr_;
   };
 
-  class InspectBadBlockTask : public common::ObTimerTask
-  {
-  public:
-    InspectBadBlockTask(ObBlockManager &blk_mgr);
-    virtual ~InspectBadBlockTask();
-    virtual void runTimerTask();
-    void reset();
-
-  private:
-    int check_block(const MacroBlockId &macro_id);
-    void inspect_bad_block();
-
-  private:
-    static const int64_t ACCESS_TIME_INTERVAL;
-    static const int64_t MIN_OPEN_BLOCKS_PER_ROUND;
-    static const int64_t MAX_SEARCH_COUNT_PER_ROUND;
-
-    ObBlockManager &blk_mgr_;
-    int64_t last_macro_idx_;
-    int64_t last_check_time_;
-  private:
-    DISALLOW_COPY_AND_ASSIGN(InspectBadBlockTask);
-  };
-
-private:
-  friend class InspectBadBlockTask;
-
   int64_t default_block_size_;
 
   MaintainBlockFileTask maintain_block_file_task_;
-  InspectBadBlockTask inspect_bad_block_task_;
   common::ObTimer timer_;
 
   lib::ObMutex bad_block_lock_;

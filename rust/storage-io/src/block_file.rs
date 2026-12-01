@@ -115,7 +115,6 @@ enum Slot {
         leases: u32,
         published_data: u32,
         published_metadata: u32,
-        last_write_us: i64,
     },
     Pending { leases: u32 },
     Free,
@@ -641,36 +640,6 @@ impl BlockFile {
         self.inner.lock().allocated_mut(id).is_ok()
     }
 
-    #[cfg(feature = "cxx")]
-    pub(crate) fn inspect(
-        &self,
-        start: u64,
-        end: u64,
-        written_before: i64,
-        mut visit: impl FnMut(BlockId),
-    ) {
-        let state = self.inner.lock();
-        let end = end.min(state.slots.len() as u64);
-        for index in start..end {
-            if let Slot::Live { generation, last_write_us, .. } = state.slots[index as usize] {
-                if last_write_us < written_before {
-                    visit(BlockId { index, generation });
-                }
-            }
-        }
-    }
-
-    #[cfg(feature = "cxx")]
-    pub(crate) fn writable_region(
-        &self,
-        id: BlockId,
-        range: Range<u64>,
-    ) -> Result<BlockRegion, BlockError> {
-        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |elapsed| elapsed.as_micros().min(i64::MAX as u128) as i64);
-        self.inner.region_at(id, range, Some(now))
-    }
-
     /// Uses the caller's existing maintenance schedule; no worker is created.
     pub fn extend_if_needed(
         &self,
@@ -830,7 +799,6 @@ impl State {
             leases: 0,
             published_data: 0,
             published_metadata: 0,
-            last_write_us: i64::MAX,
         };
         Ok(BlockId {
             index: index as u64,
@@ -865,7 +833,6 @@ impl State {
                             leases: *leases,
                     published_data: 0,
                     published_metadata: 0,
-                    last_write_us: 0,
                 };
                 self.last_generation = self.last_generation.max(id.generation);
             }
@@ -992,15 +959,6 @@ impl Inner {
     }
 
     fn region(self: &Arc<Self>, id: BlockId, range: Range<u64>) -> Result<BlockRegion, BlockError> {
-        self.region_at(id, range, None)
-    }
-
-    fn region_at(
-        self: &Arc<Self>,
-        id: BlockId,
-        range: Range<u64>,
-        write_us: Option<i64>,
-    ) -> Result<BlockRegion, BlockError> {
         if range.start > range.end || range.end > self.block_size {
             return Err(BlockError::InvalidInput("range exceeds physical block"));
         }
@@ -1011,12 +969,9 @@ impl Inner {
             .get_mut(position)
             .ok_or(BlockError::InvalidBlock(id.index))?;
         let leases = match slot {
-            Slot::Live { generation, leases, last_write_us, .. } => {
+            Slot::Live { generation, leases, .. } => {
                 if *generation != id.generation {
                     return Err(BlockError::StaleBlock(id.index));
-                }
-                if let Some(time) = write_us {
-                    *last_write_us = time;
                 }
                 leases
             }
