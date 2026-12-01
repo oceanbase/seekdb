@@ -80,7 +80,7 @@ impl<'sql> OperandInput<'sql> {
             .filter(|lowering| lowering.operation != ParameterLoweringKind::AddNegatedOperand)
         {
             let value = &lowering.value;
-            return integer_literal(
+            return numeric_literal(
                 value.kind,
                 value.integer,
                 &value.text,
@@ -102,7 +102,10 @@ impl<'sql> OperandInput<'sql> {
             if literal.kind == LiteralKind::Boolean {
                 return Some(Self::Constant(Expression::Boolean(literal.integer == 1)));
             }
-            return integer_literal(
+            if literal.kind == LiteralKind::String && literal.charset.is_empty() {
+                return text_literal(literal.text, context).map(Self::Constant);
+            }
+            return numeric_literal(
                 literal.kind,
                 literal.integer,
                 literal.text,
@@ -311,6 +314,7 @@ impl Expression {
                 length, precision, ..
             } => (ScalarType::Unsigned64, *length, *precision),
             Self::Arithmetic(expression) => return Some(expression.ty),
+            Self::Literal(literal) => return Some(literal.ty),
             Self::Aggregate(aggregate) => return aggregate.ty,
             Self::OutputColumn { ty, .. } | Self::OuterOutput { ty, .. } | Self::Subquery { ty, .. } => return *ty,
             Self::Predicate(predicate) => return Some(predicate.ty()),
@@ -329,13 +333,75 @@ impl Expression {
     }
 }
 
-fn integer_literal(
+fn text_literal(text: &[u8], context: QueryContext<'_>) -> Option<Expression> {
+    i32::try_from(text.len()).ok()?;
+    let length = if text.is_ascii() || context.connection_collation == BINARY_COLLATION {
+        text.len()
+    } else if context.utf8_connection {
+        std::str::from_utf8(text).ok()?.chars().count()
+    } else {
+        return None;
+    };
+    Some(Expression::Literal(Box::new(crate::BoundLiteral {
+        bytes: text.to_vec(),
+        ty: ColumnType {
+            scalar: ScalarType::Varchar,
+            nullable: false,
+            precision: -1,
+            scale: -1,
+            length: i32::try_from(length).ok()?,
+            length_in_characters: true,
+            collation: context.connection_collation,
+        },
+    })))
+}
+
+fn decimal_literal(text: &[u8], context: QueryContext<'_>) -> Option<Expression> {
+    let digits = text
+        .strip_prefix(b"-")
+        .or_else(|| text.strip_prefix(b"+"))
+        .unwrap_or(text);
+    let mut parts = digits.splitn(2, |&byte| byte == b'.');
+    let whole = parts.next()?;
+    let fraction = parts.next().unwrap_or_default();
+    if (whole.is_empty() && fraction.is_empty())
+        || !whole.iter().chain(fraction).all(u8::is_ascii_digit)
+    {
+        return None;
+    }
+    let whole_digits = whole.iter().skip_while(|&&byte| byte == b'0').count();
+    let precision = whole_digits + fraction.len();
+    if precision > 65 || fraction.len() > 30 {
+        return None;
+    }
+    Some(Expression::Literal(Box::new(crate::BoundLiteral {
+        bytes: text.to_vec(),
+        ty: ColumnType {
+            scalar: if context.decimal_integers {
+                ScalarType::CompactDecimal
+            } else {
+                ScalarType::Decimal
+            },
+            nullable: false,
+            precision: precision.max(1) as i16,
+            scale: fraction.len() as i16,
+            length: i32::try_from(text.len()).ok()?,
+            length_in_characters: false,
+            collation: BINARY_COLLATION,
+        },
+    })))
+}
+
+fn numeric_literal(
     kind: LiteralKind,
     integer: u64,
     text: &[u8],
     context: QueryContext<'_>,
     arithmetic_precision: bool,
 ) -> Option<Expression> {
+    if kind == LiteralKind::Decimal {
+        return decimal_literal(text, context);
+    }
     let length = i16::try_from(text.len()).ok()?;
     let precision = integral_literal_precision(
         length,

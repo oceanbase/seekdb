@@ -28,6 +28,7 @@
 #include "sql/optimizer/ob_optimizer_util.h"
 #include "sql/rewrite/ob_transform_utils.h"
 #include "sql/resolver/cmd/ob_load_data_stmt.h"
+#include "sql/resolver/expr/numeric_literal.h"
 #include "sql/engine/expr/ob_json_param_type.h"
 
 #include "sql/executor/ob_memory_tracker.h"
@@ -1030,14 +1031,17 @@ bool binding::is_candidate(const peg::Node &syntax, const ObResolverParams &para
 }
 
 int binding::bind(const peg::Node &syntax, const ObResolverParams &params,
-                            bool safe_updates, CatalogReader &catalog, StatementBinding &result)
+                  bool safe_updates, CatalogReader &catalog, StatementBinding &result,
+                  rust::Slice<const ValuesTargetColumn> values_target)
 {
   int ret = OB_SUCCESS;
   bool decimal_integers = false;
   int64_t div_precision_increment = 0;
   ObNameCaseMode case_mode = OB_NAME_CASE_INVALID;
+  ObCollationType collation = CS_TYPE_INVALID;
   OZ(ObSQLUtils::check_enable_decimalint(params.session_info_, decimal_integers));
   OZ(params.session_info_->get_name_case_mode(case_mode));
+  OZ(params.session_info_->get_collation_connection(collation));
   OZ(params.session_info_->get_div_precision_increment(div_precision_increment));
   int64_t inlist_threshold = params.session_info_->get_inlist_rewrite_threshold();
   if (params.query_ctx_ != nullptr) {
@@ -1049,10 +1053,12 @@ int binding::bind(const peg::Node &syntax, const ObResolverParams &params,
       is_no_unsigned_subtraction(params.session_info_->get_sql_mode()), static_cast<int16_t>(div_precision_increment),
       static_cast<size_t>(std::max<int64_t>(0, inlist_threshold)),
       case_mode == OB_ORIGIN_AND_SENSITIVE, case_mode == OB_LOWERCASE_AND_INSENSITIVE, safe_updates,
+      !params.is_prepare_stage_ && !params.is_dynamic_sql_ && params.secondary_namespace_ == nullptr,
+      static_cast<uint16_t>(collation), ObCharset::charset_type_by_coll(collation) == CHARSET_UTF8MB4,
       !params.is_prepare_protocol_ ? OrderParameterMode::Unsupported
           : params.is_prepare_stage_ ? OrderParameterMode::Prepare : OrderParameterMode::Constant};
   OX(result = bind_statement(syntax, effects, sql_bytes(params.syntax_->original_source()),
-      sql_bytes(params.session_info_->get_database_name()), context, catalog));
+      sql_bytes(params.session_info_->get_database_name()), context, values_target, catalog));
   return ret;
 }
 
@@ -1148,6 +1154,16 @@ int binding::report_error(const Diagnostic &result)
       return OB_NOT_SUPPORTED;
     case Status::SetColumnCount:
       return OB_ERR_COLUMN_SIZE;
+    case Status::ValuesTargetColumnCount:
+      LOG_USER_ERROR(OB_ERR_COULUMN_VALUE_NOT_MATCH, 1l);
+      return OB_ERR_COULUMN_VALUE_NOT_MATCH;
+    case Status::GeneratedValuesTarget: {
+      const ObString table = syntax_text(result.database);
+      const ObString column = syntax_text(result.name);
+      LOG_USER_ERROR(OB_NON_DEFAULT_VALUE_FOR_GENERATED_COLUMN,
+          column.length(), column.ptr(), table.length(), table.ptr());
+      return OB_NON_DEFAULT_VALUE_FOR_GENERATED_COLUMN;
+    }
     case Status::SetOrderTable: {
       const ObString name = syntax_text(result.name);
       LOG_USER_ERROR(OB_ERR_TABLENAME_NOT_ALLOWED_HERE, name.length(), name.ptr());
@@ -1295,6 +1311,8 @@ int lower_bound_parameter(const binding::ExpressionBinding &expression, ObResolv
                           ObRawExpr *&output);
 int lower_bound_constant(const binding::ExpressionBinding &expression, ObResolverParams &params,
                          ObRawExpr *&output);
+int lower_bound_literal(binding::ExpressionKind kind, const ObString &text, ObResolverParams &params,
+                        ObRawExpr *&output);
 
 struct BoundExpressions {
   const binding::CatalogReader &catalog;
@@ -1358,6 +1376,18 @@ int BoundExpressions::lower(const binding::ExpressionBinding &value, ObRawExpr *
     case Kind::UnsignedInteger:
       OZ(lower_bound_constant(value, params, expr));
       break;
+    case Kind::TextLiteral:
+    case Kind::DecimalLiteral: {
+      CK(value.relation <= bound.literal_bytes.size(),
+         value.integer <= bound.literal_bytes.size() - value.relation,
+         value.integer <= INT32_MAX);
+      if (OB_SUCC(ret)) {
+        const auto *text = reinterpret_cast<const char *>(bound.literal_bytes.data() + value.relation);
+        OZ(lower_bound_literal(value.kind, ObString(static_cast<int32_t>(value.integer), text),
+                               params, expr));
+      }
+      break;
+    }
     case Kind::Operation:
       CK(value.relation < bound.operations.size());
       OZ(lower_operation(bound.operations[value.relation], expr));
@@ -1880,6 +1910,46 @@ int lower_bound_constant(const binding::ExpressionBinding &expression, ObResolve
   return ret;
 }
 
+int lower_bound_literal(binding::ExpressionKind kind, const ObString &text, ObResolverParams &params,
+                        ObRawExpr *&output)
+{
+  int ret = OB_SUCCESS;
+  const bool is_text = kind == binding::ExpressionKind::TextLiteral;
+  ObObjParam value;
+  ObString literal_prefix;
+  auto &allocator = params.expr_factory_->get_allocator();
+  if (is_text) {
+    ObCollationType collation = CS_TYPE_INVALID;
+    ObString owned;
+    value.set_result_flag(NOT_NULL_FLAG);
+    OZ(params.session_info_->get_collation_connection(collation));
+    OZ(ob_write_string(allocator, text, owned));
+    OZ(ObResolverUtils::resolve_string_literal(owned, ObVarcharType, collation, nullptr,
+                                               false, allocator, value));
+  } else {
+    bool decimal_integers = false;
+    OZ(ObSQLUtils::check_enable_decimalint(params.session_info_, decimal_integers));
+    const NumericLiteral literal{NumericKind::Decimal, 0, text};
+    const NumericLiteralOptions options{params.session_info_->get_stmt_type(), decimal_integers,
+        params.secondary_namespace_ != nullptr, false, params.session_info_->get_min_const_integer_precision()};
+    OZ(ObResolverUtils::resolve_numeric_literal(literal, options, allocator, value, literal_prefix));
+  }
+
+  ObConstRawExpr *expr = nullptr;
+  OZ(params.expr_factory_->create_raw_expr(is_text ? T_VARCHAR : T_NUMBER, expr));
+  CK(OB_NOT_NULL(expr));
+  if (OB_SUCC(ret)) {
+    expr->set_value(value);
+    expr->set_expr_obj_meta(value.get_param_meta());
+    expr->set_meta_type(value.get_param_meta());
+    expr->set_accuracy(value.get_accuracy());
+    expr->set_result_flag(value.get_result_flag());
+    output = expr;
+  }
+  OZ(expr->calc_hash());
+  return ret;
+}
+
 int lower_projection_names(const binding::Projection &column,
                            const rust::Vec<binding::ProjectionTemplateBinding> &templates,
                            ObResolverParams &params,
@@ -1973,6 +2043,52 @@ int ObSelectResolver::lower_bound_query_relation(const binding::DerivedBinding &
   return ret;
 }
 
+int ObSelectResolver::lower_bound_values(binding::BoundExpressions &expressions)
+{
+  int ret = OB_SUCCESS;
+  const auto &bound = expressions.bound;
+  auto &statement = static_cast<ObSelectStmt &>(expressions.stmt);
+  const size_t width = bound.projection.size();
+  CK(width > 0 && bound.values_count <= bound.operands.size()
+     && bound.values_count % width == 0 && bound.values_count / width >= 2);
+  void *buf = nullptr;
+  OX(buf = allocator_->alloc(sizeof(ObValuesTableDef)));
+  if (OB_SUCC(ret) && OB_ISNULL(buf)) {
+    ret = OB_ALLOCATE_MEMORY_FAILED;
+  }
+  if (OB_SUCC(ret)) {
+    auto *table = new (buf) ObValuesTableDef();
+    table->row_cnt_ = bound.values_count / width;
+    table->column_cnt_ = width;
+    table->access_type_ = ObValuesTableDef::ACCESS_EXPR;
+    table->is_const_ = true;
+    current_scope_ = T_FIELD_LIST_SCOPE;
+    const size_t start = bound.operands.size() - bound.values_count;
+    for (size_t i = 0; OB_SUCC(ret) && i < bound.values_count; ++i) {
+      const auto &value = bound.operands[start + i];
+      ObRawExpr *expr = nullptr;
+      OZ(expressions.lower(value, expr));
+      if (value.kind == binding::ExpressionKind::Operation) {
+        OZ(expr->formalize(session_info_));
+      }
+      if (i < width) {
+        const auto &column = bound.projection[i];
+        SelectItem item;
+        item.expr_ = expr;
+        OZ(lower_projection_names(column, bound.projection_templates, params_, item));
+        OZ(set_select_item(item, !column.explicit_alias));
+      }
+      OZ(table->access_exprs_.push_back(expr));
+    }
+    OZ(ObOptimizerUtil::try_add_cast_to_select_list(allocator_, session_info_, params_.expr_factory_,
+        table->column_cnt_, statement.is_set_distinct(), table->access_exprs_, &table->column_types_));
+    OZ(estimate_values_table_stats(*table));
+    OZ(ObResolverUtils::create_values_table_query(session_info_, allocator_, params_.expr_factory_,
+                                                 params_.query_ctx_, &statement, table));
+  }
+  return ret;
+}
+
 int ObSelectResolver::lower_bound_set(const binding::StatementBinding &bound,
                                       const binding::CatalogReader &catalog,
                                       const binding::OuterScope *outer,
@@ -1981,9 +2097,16 @@ int ObSelectResolver::lower_bound_set(const binding::StatementBinding &bound,
 {
   int ret = OB_SUCCESS;
   ObSelectStmt *statement = get_select_stmt();
-  CK(OB_NOT_NULL(statement));
+  if (OB_ISNULL(statement)) {
+    return OB_ERR_UNEXPECTED;
+  }
   CK(!bound.recursive_set || (OB_NOT_NULL(cte) && bound.set_branches.size() == 2));
   OZ(set_stmt_set_type(statement, bound.set_operator));
+  const bool values = bound.values_count != 0;
+  BoundExpressions expressions{catalog, *statement, params_, bound, *this, {}, outer, {}, ctes};
+  if (values) {
+    OZ(lower_bound_values(expressions));
+  }
   ObSEArray<ObString, 4> column_names;
   for (size_t i = 0; OB_SUCC(ret) && i < bound.set_branches.size(); ++i) {
     const auto &branch = bound.set_branches[i];
@@ -2021,10 +2144,11 @@ int ObSelectResolver::lower_bound_set(const binding::StatementBinding &bound,
       OZ(append_set_branch(*statement, *query, branch.pull_up));
     }
   }
-  OZ(ObOptimizerUtil::gen_set_target_list(allocator_, session_info_, params_.expr_factory_, statement));
-  OX(statement->set_recursive_union(bound.recursive_set));
-  OX(statement->set_calc_found_rows(statement->get_set_query(0)->is_calc_found_rows()));
-  BoundExpressions expressions{catalog, *statement, params_, bound, *this, {}, outer, {}, ctes};
+  if (!values) {
+    OZ(ObOptimizerUtil::gen_set_target_list(allocator_, session_info_, params_.expr_factory_, statement));
+    OX(statement->set_recursive_union(bound.recursive_set));
+    OX(statement->set_calc_found_rows(statement->get_set_query(0)->is_calc_found_rows()));
+  }
   current_scope_ = T_ORDER_SCOPE;
   for (const auto &key : bound.order) {
     if (OB_FAIL(ret)) { break; }
@@ -2033,11 +2157,22 @@ int ObSelectResolver::lower_bound_set(const binding::StatementBinding &bound,
     OZ(statement->add_order_item(item));
   }
   OZ(expressions.lower_limit());
-  OZ(resolve_set_query_hint());
+  if (!values) {
+    OZ(resolve_set_query_hint());
+  }
   OZ(statement->formalize_stmt(session_info_));
   if (has_top_limit_) {
     OX(statement->set_has_top_limit(!bound.limit.empty()));
     has_top_limit_ = false;
+  }
+  if (OB_SUCC(ret) && values) {
+    if (statement->is_set_distinct()) {
+      statement->assign_distinct();
+    } else {
+      statement->assign_all();
+    }
+    statement->assign_set_all();
+    statement->assign_set_op(ObSelectStmt::NONE);
   }
   return ret;
 }
@@ -2296,7 +2431,35 @@ int ObSelectResolver::try_bind_query(const peg::Node &parse_tree, bool &handled)
     ObSEArray<const ObTableSchema *, 4> schemas;
     binding::CatalogReader catalog(params_, schemas);
     binding::StatementBinding result;
-    if (OB_FAIL(binding::bind(parse_tree, params_, false, catalog, result))) {
+    ObSEArray<binding::ValuesTargetColumn, 4> values_target;
+    const auto operation = peg::query_set_operator(parse_tree);
+    if (insert_source && !is_prepare_stage_
+        && (operation == peg::SetOperator::Union || operation == peg::SetOperator::UnionAll)) {
+      const ObInsertStmt *insert = upper_insert_resolver_->get_insert_stmt();
+      CK(OB_NOT_NULL(insert));
+      if (OB_SUCC(ret)) {
+        const auto &target = insert->get_insert_table_info();
+        for (int64_t i = 0; OB_SUCC(ret) && i < target.values_desc_.count(); ++i) {
+          const auto *value = target.values_desc_.at(i);
+          const bool generated = value != nullptr && value->is_generated_column();
+          ObString table_name;
+          ObString column_name;
+          if (generated) {
+            const auto *column = insert->get_column_item_by_id(target.table_id_, value->get_column_id());
+            if (column != nullptr && column->expr_ != nullptr) {
+              table_name = column->expr_->get_table_name();
+              column_name = column->expr_->get_column_name();
+            }
+          }
+          OZ(values_target.push_back(binding::ValuesTargetColumn{
+              sql_bytes(table_name), sql_bytes(column_name), generated}));
+        }
+      }
+    }
+    OZ(binding::bind(parse_tree, params_, false, catalog, result,
+        rust::Slice<const binding::ValuesTargetColumn>(
+            values_target.get_data(), static_cast<size_t>(values_target.count()))));
+    if (OB_FAIL(ret)) {
       return ret;
     }
     if (result.diagnostic.status == binding::BindStatus::Bound) {

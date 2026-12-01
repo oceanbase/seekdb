@@ -29,6 +29,8 @@ mod ffi {
         Default,
         SignedInteger,
         UnsignedInteger,
+        TextLiteral,
+        DecimalLiteral,
         Column,
         Coalesced,
         PrepareParameter,
@@ -66,6 +68,8 @@ mod ffi {
         RecursiveCteInvalidBranch,
         RecursiveCteJoin,
         SetColumnCount,
+        ValuesTargetColumnCount,
+        GeneratedValuesTarget,
         SetOrderTable,
         SubqueryColumnCount,
         NoTablesUsed,
@@ -267,6 +271,7 @@ mod ffi {
         assignments: Vec<AssignmentBinding>,
         operations: Vec<OperationBinding>,
         operands: Vec<ExpressionBinding>,
+        literal_bytes: Vec<u8>,
         relations: Vec<TableBinding>,
         projection: Vec<Projection>,
         projection_templates: Vec<ProjectionTemplateBinding>,
@@ -285,6 +290,7 @@ mod ffi {
         subqueries: Vec<StatementBinding>,
         common_tables: Vec<CommonTableBinding>,
         set_branches: Vec<SetBranchBinding>,
+        values_count: usize,
     }
 
     struct DerivedBinding {
@@ -392,7 +398,16 @@ mod ffi {
         case_sensitive_table_names: bool,
         lowercase_table_names: bool,
         safe_updates: bool,
+        allow_union_values: bool,
+        connection_collation: u16,
+        utf8_connection: bool,
         order_parameter: OrderParameterMode,
+    }
+
+    struct ValuesTargetColumn<'a> {
+        table: &'a [u8],
+        name: &'a [u8],
+        generated: bool,
     }
 
     unsafe extern "C++" {
@@ -431,6 +446,7 @@ mod ffi {
             original_sql: &[u8],
             default_database: &[u8],
             context: Context,
+            values_target: &[ValuesTargetColumn<'_>],
             reader: Pin<&mut CatalogReader>,
         ) -> StatementBinding;
     }
@@ -617,6 +633,12 @@ fn diagnostic(error: BindError<i32>) -> ffi::Diagnostic {
         BindError::RecursiveCteInvalidBranch => BindStatus::RecursiveCteInvalidBranch,
         BindError::RecursiveCteJoin => BindStatus::RecursiveCteJoin,
         BindError::SetColumnCount => BindStatus::SetColumnCount,
+        BindError::ValuesTargetColumnCount => BindStatus::ValuesTargetColumnCount,
+        BindError::GeneratedValuesTarget { table, column } => {
+            diagnostic.database = table;
+            diagnostic.name = column;
+            BindStatus::GeneratedValuesTarget
+        }
         BindError::SetOrderTable(table) => {
             diagnostic.name = table;
             BindStatus::SetOrderTable
@@ -652,8 +674,17 @@ unsafe fn bind_statement(
     original_sql: &[u8],
     default_database: &[u8],
     modes: ffi::Context,
+    values_target: &[ffi::ValuesTargetColumn<'_>],
     reader: core::pin::Pin<&mut ffi::CatalogReader>,
 ) -> ffi::StatementBinding {
+    let values_target: Vec<_> = values_target
+        .iter()
+        .map(|column| crate::ValuesTargetColumn {
+            table: column.table,
+            name: column.name,
+            generated: column.generated,
+        })
+        .collect();
     let context = StatementContext {
         query: QueryContext {
             decimal_integers: modes.decimal_integers,
@@ -671,6 +702,10 @@ unsafe fn bind_statement(
             default_database,
             case_sensitive_table_names: modes.case_sensitive_table_names,
             lowercase_table_names: modes.lowercase_table_names,
+            allow_union_values: modes.allow_union_values,
+            values_target: &values_target,
+            connection_collation: modes.connection_collation,
+            utf8_connection: modes.utf8_connection,
         },
         safe_updates: modes.safe_updates,
     };
@@ -693,6 +728,7 @@ fn empty_binding() -> ffi::StatementBinding {
         assignments: Vec::new(),
         operations: Vec::new(),
         operands: Vec::new(),
+        literal_bytes: Vec::new(),
         relations: Vec::new(),
         projection: Vec::new(),
         projection_templates: Vec::new(),
@@ -711,6 +747,7 @@ fn empty_binding() -> ffi::StatementBinding {
         subqueries: Vec::new(),
         common_tables: Vec::new(),
         set_branches: Vec::new(),
+        values_count: 0,
     }
 }
 
@@ -728,15 +765,27 @@ fn encode_statement(statement: BoundStatement<'_, i32>) -> ffi::StatementBinding
     use ffi::BindStatus;
     let mut result = empty_binding();
     let mut expressions = EncodedExpressions::default();
+    let mut values = Vec::new();
     let (relations, projection, filter) = match statement {
         BoundStatement::Query(query) => {
             if let Some(set) = query.set {
                 result.set_operator = set.operator;
-                result.recursive_set = set.recursive;
-                result.set_branches = set.branches.into_iter().map(|branch| ffi::SetBranchBinding {
-                    query: encode_statement(BoundStatement::Query(branch.query)),
-                    pull_up: branch.pull_up,
-                }).collect();
+                match set.input {
+                    crate::SetInput::Compound(branches) => {
+                        result.set_branches = branches.into_iter().map(|branch| ffi::SetBranchBinding {
+                            query: encode_statement(BoundStatement::Query(branch.query)),
+                            pull_up: branch.pull_up,
+                        }).collect();
+                    }
+                    crate::SetInput::Recursive(branches) => {
+                        result.recursive_set = true;
+                        result.set_branches = (*branches).into_iter().map(|query| ffi::SetBranchBinding {
+                            query: encode_statement(BoundStatement::Query(query)),
+                            pull_up: false,
+                        }).collect();
+                    }
+                    crate::SetInput::Values(rows) => values = rows,
+                }
             }
             result.common_tables = query.common_tables.into_iter().map(|definition| {
                 ffi::CommonTableBinding {
@@ -953,8 +1002,12 @@ fn encode_statement(statement: BoundStatement<'_, i32>) -> ffi::StatementBinding
             }
         })
         .collect();
+    result.values_count = values.len();
+    let values: Vec<_> = values.into_iter().map(|value| expressions.expression(value)).collect();
+    expressions.operands.extend(values);
     result.operations = expressions.operations;
     result.operands = expressions.operands;
+    result.literal_bytes = expressions.literal_bytes;
     result.has_aggregate = expressions.has_aggregate;
     result.diagnostic.status = BindStatus::Bound;
     result
@@ -978,6 +1031,7 @@ impl From<ColumnScope> for ffi::ColumnScope {
 struct EncodedExpressions {
     operations: Vec<ffi::OperationBinding>,
     operands: Vec<ffi::ExpressionBinding>,
+    literal_bytes: Vec<u8>,
     has_aggregate: bool,
 }
 
@@ -991,6 +1045,17 @@ impl EncodedExpressions {
             }
             Expression::Boolean(value) => (ExpressionKind::Boolean, 0, u64::from(value), 1, 1),
             Expression::Null => (ExpressionKind::Null, 0, 0, 0, 0),
+            Expression::Literal(literal) => {
+                let kind = if literal.ty.scalar == crate::types::ScalarType::Varchar {
+                    ExpressionKind::TextLiteral
+                } else {
+                    ExpressionKind::DecimalLiteral
+                };
+                let offset = self.literal_bytes.len();
+                let length = literal.bytes.len() as u64;
+                self.literal_bytes.extend(literal.bytes);
+                (kind, offset, length, 0, 0)
+            }
             Expression::Parameter(BoundParameter::Prepare { index }) => {
                 (ExpressionKind::PrepareParameter, 0, index as u64, 0, 0)
             }

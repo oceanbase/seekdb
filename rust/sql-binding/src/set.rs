@@ -28,8 +28,13 @@ use crate::{
 
 pub struct BoundSet<'sql> {
     pub operator: SetOperator,
-    pub branches: Vec<SetBranch<'sql>>,
-    pub recursive: bool,
+    pub input: SetInput<'sql>,
+}
+
+pub enum SetInput<'sql> {
+    Compound(Vec<SetBranch<'sql>>),
+    Recursive(Box<[BoundQuery<'sql>; 2]>),
+    Values(Vec<Expression>),
 }
 
 pub struct SetBranch<'sql> {
@@ -45,16 +50,14 @@ pub(crate) fn bind_set<'sql, C: BindingCatalog>(
     catalog: &C,
 ) -> Result<Option<BoundQuery<'sql>>, BindError<C::Error>> {
     let union = matches!(set.operator, SetOperator::Union | SetOperator::UnionAll);
-    if union
+    let values = union
+        && context.allow_union_values
+        && set.operands.len() >= 2
         && set.operands.iter().all(|operand| {
             operand
                 .as_query()
                 .is_some_and(|query| query.is_literal_query(context.parameterization))
-        })
-    {
-        // The VALUES optimization owns constant UNION until its representation is shared.
-        return Ok(None);
-    }
+        });
     let Some(tail) = TailInput::read(query.order(), query.limit(), context, TailScope::Select)
     else {
         return Ok(None);
@@ -70,9 +73,10 @@ pub(crate) fn bind_set<'sql, C: BindingCatalog>(
     };
 
     let mut branches = Vec::with_capacity(set.operands.len());
+    let mut value_rows = Vec::new();
     let mut projection = Vec::new();
-    for operand in set.operands {
-        let Some(branch) = bind_query_block(
+    for (row, operand) in set.operands.iter().enumerate() {
+        let Some(mut branch) = bind_query_block(
             operand,
             frame.original_sql,
             context,
@@ -93,9 +97,21 @@ pub(crate) fn bind_set<'sql, C: BindingCatalog>(
             && branch
                 .set
                 .as_ref()
-                .is_some_and(|child| child.operator == set.operator);
-        if branches.is_empty() {
-            for (index, column) in branch.projection.iter().enumerate() {
+                .is_some_and(|child| child.operator == set.operator
+                    && matches!(child.input, SetInput::Compound(_)));
+        if row == 0 {
+            if values && frame.depth == 0 && !context.values_target.is_empty() {
+                if context.values_target.len() != branch.projection.len() {
+                    return Err(BindError::ValuesTargetColumnCount);
+                }
+                if let Some(column) = context.values_target.iter().find(|column| column.generated) {
+                    return Err(BindError::GeneratedValuesTarget {
+                        table: column.table.to_vec(),
+                        column: column.name.to_vec(),
+                    });
+                }
+            }
+            for (index, column) in branch.projection.iter_mut().enumerate() {
                 let Some(ty) = set_input_type(&column.expression, pull_up) else {
                     return Ok(None);
                 };
@@ -105,7 +121,7 @@ pub(crate) fn bind_set<'sql, C: BindingCatalog>(
                     display_name: column.display_name.clone(),
                     from_star: false,
                     explicit_alias: column.explicit_alias,
-                    parameter_template: None,
+                    parameter_template: if values { column.parameter_template.take() } else { None },
                 });
             }
         } else if projection.len() != branch.projection.len() {
@@ -123,17 +139,20 @@ pub(crate) fn bind_set<'sql, C: BindingCatalog>(
             }
         }
 
-        branches.push(SetBranch {
-            query: branch,
-            pull_up,
-        });
+        if values {
+            value_rows.extend(branch.projection.into_iter().map(|column| column.expression));
+        } else {
+            branches.push(SetBranch {
+                query: branch,
+                pull_up,
+            });
+        }
     }
 
     finish_set(
         BoundSet {
             operator: set.operator,
-            branches,
-            recursive: false,
+            input: if values { SetInput::Values(value_rows) } else { SetInput::Compound(branches) },
         },
         projection,
         common_tables,
@@ -169,7 +188,17 @@ pub(crate) fn finish_set<'sql, C: BindingCatalog>(
         }),
         ..Namespace::from_tables(&[])
     };
-    let Some(tail) = tail.bind(&scope, context, catalog)? else {
+    let tail = match tail.bind(&scope, context, catalog) {
+        Err(BindError::SetOrderTable(_)) if matches!(set.input, SetInput::Values(_)) => {
+            // Qualified references can use the VALUES table name assigned by the optimizer.
+            return Ok(None);
+        }
+        Err(BindError::UnknownColumn(name, crate::ColumnScope::Order))
+            if matches!(set.input, SetInput::Values(_))
+                && name.to_ascii_lowercase().starts_with(b"column_") => return Ok(None),
+        result => result?,
+    };
+    let Some(tail) = tail else {
         return Ok(None);
     };
     Ok(Some(BoundQuery {

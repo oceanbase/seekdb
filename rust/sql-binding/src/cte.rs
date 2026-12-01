@@ -21,10 +21,10 @@ use sql_parser::{
 
 use crate::{
     BindError, BindingCatalog, BoundQuery, BoundSet, Column, Expression, OutputColumn,
-    QueryContext, QueryUse, bind_query_block,
+    QueryContext, QueryUse, SetInput, bind_query_block,
     namespace::{QueryScope, defer_host_group_checks},
     ordinary_identifier,
-    set::{SetBranch, finish_set},
+    set::finish_set,
     sources::query_output_column,
     table_name_matches,
     tail::{TailInput, TailScope},
@@ -396,21 +396,10 @@ fn bind_recursive_table<'sql, C: BindingCatalog>(
             parameter_template: None,
         })
         .collect();
-    let branches = vec![
-        SetBranch {
-            query: anchor,
-            pull_up: false,
-        },
-        SetBranch {
-            query: step,
-            pull_up: false,
-        },
-    ];
     finish_set(
         BoundSet {
             operator: set.operator,
-            branches,
-            recursive: true,
+            input: SetInput::Recursive(Box::new([anchor, step])),
         },
         projection,
         Vec::new(),

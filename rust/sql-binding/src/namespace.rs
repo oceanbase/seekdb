@@ -238,7 +238,12 @@ pub(crate) fn bind_column<E>(
     };
     if scope.set_output {
         if let Some(table) = qualifier.last() {
-            return Err(BindError::SetOrderTable(table.as_text().to_vec()));
+            let name = table.as_text();
+            return Err(BindError::SetOrderTable(if context.lowercase_table_names {
+                name.to_ascii_lowercase()
+            } else {
+                name.to_vec()
+            }));
         }
     }
     let name = name.as_text();

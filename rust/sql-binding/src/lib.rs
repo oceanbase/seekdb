@@ -51,7 +51,7 @@ pub use parameters::{
 use predicate::Conditions;
 pub use predicate::{Comparison, LogicalOperator, Predicate};
 use scalar::OperandInput;
-pub use set::BoundSet;
+pub use set::{BoundSet, SetInput};
 use sources::{BoundFrom, SourceInput};
 pub use sources::{Source, SourceId, Sources};
 pub use tail::{BoundLimit, BoundOrder, BoundTail, LimitValue, OrderParameter};
@@ -72,6 +72,10 @@ pub struct QueryContext<'a> {
     pub default_database: &'a [u8],
     pub case_sensitive_table_names: bool,
     pub lowercase_table_names: bool,
+    pub allow_union_values: bool,
+    pub values_target: &'a [ValuesTargetColumn<'a>],
+    pub connection_collation: u16,
+    pub utf8_connection: bool,
 }
 
 impl Default for QueryContext<'_> {
@@ -87,9 +91,20 @@ impl Default for QueryContext<'_> {
             default_database: &[],
             case_sensitive_table_names: false,
             lowercase_table_names: false,
+            allow_union_values: true,
+            values_target: &[],
+            connection_collation: 45,
+            utf8_connection: true,
         }
     }
 }
+
+pub struct ValuesTargetColumn<'a> {
+    pub table: &'a [u8],
+    pub name: &'a [u8],
+    pub generated: bool,
+}
+
 pub struct StatementContext<'a> {
     pub query: QueryContext<'a>,
     pub safe_updates: bool,
@@ -185,6 +200,7 @@ pub struct OutputColumn<'sql> {
 #[derive(Clone, PartialEq)]
 pub enum Expression {
     Null,
+    Literal(Box<BoundLiteral>),
     Boolean(bool),
     Parameter(BoundParameter),
     Column(ValueRef),
@@ -210,6 +226,12 @@ pub enum Expression {
         index: usize,
         ty: Option<ColumnType>,
     },
+}
+
+#[derive(Clone, PartialEq)]
+pub struct BoundLiteral {
+    pub bytes: Vec<u8>,
+    pub ty: ColumnType,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -278,6 +300,8 @@ pub enum BindError<CatalogError> {
     RecursiveCteInvalidBranch,
     RecursiveCteJoin,
     SetColumnCount,
+    ValuesTargetColumnCount,
+    GeneratedValuesTarget { table: Vec<u8>, column: Vec<u8> },
     SetOrderTable(Vec<u8>),
     SubqueryColumnCount(usize),
     NoTablesUsed,

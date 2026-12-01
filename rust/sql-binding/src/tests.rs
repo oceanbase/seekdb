@@ -928,10 +928,11 @@ fn binds_set_branches_with_common_tables_and_orders_by_the_first_output() {
         .unwrap();
     let set = bound.set.as_ref().expect("set query");
     assert!(set.operator == sql_parser::SetOperator::UnionAll);
-    assert_eq!(set.branches.len(), 2);
-    assert!(set.branches[1].pull_up);
+    let SetInput::Compound(branches) = &set.input else { panic!("expected compound query") };
+    assert_eq!(branches.len(), 2);
+    assert!(branches[1].pull_up);
     assert!(matches!(
-        &set.branches[0].query.relations[0],
+        &branches[0].query.relations[0],
         BoundRelation::CommonTable { reference: CommonTableRef { index: 0, .. }, .. }
     ));
     assert_eq!(bound.projection[0].display_name.as_ref(), b"k");
@@ -962,6 +963,65 @@ fn diagnoses_set_width_and_rejects_table_qualifiers_in_global_order() {
 }
 
 #[test]
+fn binds_constant_union_rows_and_preserves_prepare_shape() {
+    let sql = b"SELECT 2 AS k, NULL AS v UNION ALL SELECT 1, 3 ORDER BY k LIMIT 2";
+    let parsed = parse_query(sql);
+    let query = bind_query(parsed.root(), sql, QueryContext::default(), &TestCatalog)
+        .unwrap().unwrap();
+    let set = query.set.unwrap();
+    let SetInput::Values(rows) = set.input else { panic!("expected VALUES rows") };
+    assert!(matches!(&rows[..], [
+        Expression::SignedInteger { value: 2, .. }, Expression::Null,
+        Expression::SignedInteger { value: 1, .. }, Expression::SignedInteger { value: 3, .. },
+    ]));
+    assert_eq!(query.projection[0].display_name.as_ref(), b"k");
+    assert!(matches!(query.order[0].expression, Expression::OutputColumn { index: 0, .. }));
+
+    let query = bind_query(
+        parsed.root(), sql, QueryContext { allow_union_values: false, ..QueryContext::default() },
+        &TestCatalog,
+    ).unwrap().unwrap();
+    assert!(matches!(query.set.unwrap().input, SetInput::Compound(_)));
+}
+
+#[test]
+fn constant_union_checks_the_write_target_before_later_rows() {
+    let sql = b"SELECT 1 UNION ALL SELECT 2,3";
+    let parsed = parse_query(sql);
+    let columns = [
+        ValuesTargetColumn { table: b"dst", name: b"g", generated: true },
+        ValuesTargetColumn { table: b"dst", name: b"id", generated: false },
+    ];
+    let context = QueryContext { values_target: &columns, ..QueryContext::default() };
+    assert!(matches!(
+        bind_query(parsed.root(), sql, context, &TestCatalog),
+        Err(BindError::ValuesTargetColumnCount)
+    ));
+    let context = QueryContext { values_target: &columns[..1], ..context };
+    assert!(matches!(
+        bind_query(parsed.root(), sql, context, &TestCatalog),
+        Err(BindError::GeneratedValuesTarget { table, column }) if table == b"dst" && column == b"g"
+    ));
+}
+
+#[test]
+fn binds_decimal_and_utf8_literals_in_constant_union_rows() {
+    let sql = "SELECT 0.08 AS n, 'ø' AS k UNION ALL SELECT 10.21, 'x'".as_bytes();
+    let parsed = parse_query(sql);
+    let query = bind_query(parsed.root(), sql, QueryContext::default(), &TestCatalog)
+        .unwrap()
+        .unwrap();
+    let SetInput::Values(rows) = query.set.unwrap().input else {
+        panic!("expected VALUES rows");
+    };
+    assert!(matches!(&rows[0], Expression::Literal(value)
+        if value.bytes == b"0.08" && value.ty.precision == 2 && value.ty.scale == 2));
+    assert!(matches!(&rows[1], Expression::Literal(value)
+        if value.bytes == "ø".as_bytes() && value.ty.length == 1 && value.ty.collation == 45));
+    assert!(matches!(&rows[2], Expression::Literal(value) if value.ty.precision == 4));
+}
+
+#[test]
 fn recursive_cte_binds_the_working_table_to_nullable_anchor_columns() {
     let sql = b"WITH RECURSIVE cap AS (SELECT Id AS high FROM db.tab),
         seq(n) AS (
@@ -974,9 +1034,9 @@ fn recursive_cte_binds_the_working_table_to_nullable_anchor_columns() {
         .unwrap();
     let sequence = &bound.common_tables[1];
     let set = sequence.query.set.as_ref().expect("recursive set");
-    assert!(set.recursive);
+    let SetInput::Recursive(branches) = &set.input else { panic!("expected recursive query") };
     assert!(matches!(
-        &set.branches[1].query.relations[..],
+        &branches[1].relations[..],
         [BoundRelation::WorkingTable { name, .. },
          BoundRelation::CommonTable { reference: CommonTableRef { levels: 0, index: 0 }, .. }]
          if name == b"seq"

@@ -362,7 +362,7 @@ impl<'a> Query<'a> {
         };
         projection.kind == Kind::ProjectList && self.projections().all(|item| {
             let expression = item.expression();
-            expression.literal().is_some()
+            crate::expression::is_literal(expression)
                 || effects.is_some_and(|effects| effects.binding(expression).is_some())
         })
     }

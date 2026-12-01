@@ -45,7 +45,8 @@ namespace binding {
 bool is_candidate(const peg::Node &syntax, const ObResolverParams &params,
                   bool allow_insert_source = false);
 int bind(const peg::Node &syntax, const ObResolverParams &params,
-                   bool safe_updates, CatalogReader &catalog, StatementBinding &result);
+         bool safe_updates, CatalogReader &catalog, StatementBinding &result,
+         rust::Slice<const ValuesTargetColumn> values_target = {});
 int report_error(const Diagnostic &result);
 
 int initialize_column(const share::schema::ObTableSchema &table_schema,
