@@ -710,8 +710,10 @@ private:
   bool lower_sql(const ObPLSqlStmt &statement)
   {
     const auto kind = statement.get_stmt_type();
-    // The diagnostics executor addresses procedural locals through the physical plan.
-    if (kind == stmt::T_DIAGNOSTICS || statement.is_type_record() || commands_.size() >= UINT32_MAX) {
+    // The existing diagnostics executor can consume the session's current area directly.
+    const bool needs_procedural_diagnostics = kind == stmt::T_DIAGNOSTICS
+        && (statement.uses_stacked_diagnostics() || !statement.get_params().empty());
+    if (needs_procedural_diagnostics || statement.is_type_record() || commands_.size() >= UINT32_MAX) {
       return false;
     }
     NativeCommand command{NativeSql{

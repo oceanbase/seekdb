@@ -1,0 +1,7 @@
+CALL diag_current(7);
+SELECT @rows_inserted, @conditions_before, @conditions_after, @warning_errno, @warning_state;
+@rows_inserted	@conditions_before	@conditions_after	@warning_errno	@warning_state
+-1	0	1	1051	42S02
+SELECT id FROM diag_rows;
+id
+7

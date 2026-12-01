@@ -2686,6 +2686,9 @@ int ObPLResolver::resolve_sql(const peg::Node *parse_tree, ObPLSqlStmt *stmt, Ob
   int ret = OB_SUCCESS;
   CK(OB_NOT_NULL(stmt));
   OZ (resolve_static_sql(parse_tree, *stmt, *stmt, false/*not cursor*/, func));
+  if (OB_SUCC(ret) && stmt->get_stmt_type() == stmt::T_DIAGNOSTICS) {
+    stmt->set_uses_stacked_diagnostics(peg::diagnostics_stacked(peg::routine_sql_statement(*parse_tree)));
+  }
   return ret;
 }
 
