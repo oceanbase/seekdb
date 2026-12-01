@@ -70,16 +70,22 @@
 
 ## Testing
 
-- Test through the entry point callers use and assert the observable result.
-  Make sure the test fails if the behavior it checks is missing.
-- Try focused mutation testing on supported code. Fill coverage gaps,
-  catch surviving changes that affect behavior, and remove confirmed dead
-  code.
 - Add unit tests only for the internal Rust implementation of the seekdb product.
 - Do not add unit tests for any other component, including C++ code and Rust FFI or CXX bridge layers exposed to C++, even when those layers live in a product Rust crate.
 - Validate other components through integration tests, mysqltest cases, or actual execution instead of adding unit tests. Use the repository's established test suites and test directories where applicable.
 - Keep test-only and benchmark-only files out of `tools/`.
 - Validate tool and script changes by running the relevant commands and inspecting their outputs or generated artifacts.
+
+### Test Behavior, Not Implementation
+
+- The test calls the code the way its user does and checks the result that user would see.
+- If the test would still pass when every function returned nothing, throw it out.
+
+### Mutation Testing
+
+- Try focused mutation testing on supported code. Fill coverage gaps,
+  catch surviving changes that affect behavior, and remove confirmed dead
+  code.
 
 ### Downstream integration tests
 
