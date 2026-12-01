@@ -28,8 +28,7 @@ class ObCreateDatabaseStmt;
 class ObDropDatabaseStmt;
 class ObUseDatabaseStmt;
 class ObAlterDatabaseStmt;
-class ObRecyclebinRestoreDatabaseStmt;
-class ObPurgeDatabaseStmt;
+class DatabaseRecycleStmt;
 class ObCreateDatabaseExecutor
 {
 public:
@@ -74,27 +73,10 @@ private:
 };
 
 
-/* *
- *
- * */
-class ObRecyclebinRestoreDatabaseExecutor
+class DatabaseRecycleExecutor
 {
 public:
-  ObRecyclebinRestoreDatabaseExecutor() {}
-  virtual ~ObRecyclebinRestoreDatabaseExecutor() {}
-  int execute(ObExecContext &ctx, ObRecyclebinRestoreDatabaseStmt &stmt);
-private:
-  DISALLOW_COPY_AND_ASSIGN(ObRecyclebinRestoreDatabaseExecutor);
-};
-
-class ObPurgeDatabaseExecutor
-{
-public:
-  ObPurgeDatabaseExecutor() {}
-  virtual ~ObPurgeDatabaseExecutor() {}
-  int execute(ObExecContext &ctx, ObPurgeDatabaseStmt &stmt);
-private:
-  DISALLOW_COPY_AND_ASSIGN(ObPurgeDatabaseExecutor);
+  int execute(ObExecContext &ctx, DatabaseRecycleStmt &stmt);
 };
 
 class ObForkDatabaseStmt;

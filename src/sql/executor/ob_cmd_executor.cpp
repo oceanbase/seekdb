@@ -288,10 +288,6 @@ int ObCmdExecutor::execute(ObExecContext &ctx, ObICmd &cmd)
         DEFINE_EXECUTE_CMD(ObRecyclebinRestoreTableStmt, ObRecyclebinRestoreTableExecutor);
         break;
       }
-      case stmt::T_RECYCLEBIN_RESTORE_DATABASE: {
-        DEFINE_EXECUTE_CMD(ObRecyclebinRestoreDatabaseStmt, ObRecyclebinRestoreDatabaseExecutor);
-        break;
-      }
       case stmt::T_PURGE_TABLE: {
         DEFINE_EXECUTE_CMD(ObPurgeTableStmt, ObPurgeTableExecutor);
         break;
@@ -300,8 +296,9 @@ int ObCmdExecutor::execute(ObExecContext &ctx, ObICmd &cmd)
         DEFINE_EXECUTE_CMD(ObPurgeIndexStmt, ObPurgeIndexExecutor);
         break;
       }
+      case stmt::T_RECYCLEBIN_RESTORE_DATABASE:
       case stmt::T_PURGE_DATABASE: {
-        DEFINE_EXECUTE_CMD(ObPurgeDatabaseStmt, ObPurgeDatabaseExecutor);
+        DEFINE_EXECUTE_CMD(DatabaseRecycleStmt, DatabaseRecycleExecutor);
         break;
       }
       case stmt::T_PURGE_RECYCLEBIN: {

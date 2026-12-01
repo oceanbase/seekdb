@@ -1,0 +1,41 @@
+CREATE USER recycle_plain;
+FLASHBACK DATABASE recycle_src TO BEFORE DROP;
+ERROR 42501: Access denied; you need (at least one of) the SUPER privilege(s) for this operation
+PURGE DATABASE recycle_src;
+ERROR 42501: Access denied; you need (at least one of) the SUPER privilege(s) for this operation
+DROP USER recycle_plain;
+SET SESSION recyclebin = ON;
+CREATE DATABASE recycle_src;
+CREATE TABLE recycle_src.saved (id INT PRIMARY KEY);
+INSERT INTO recycle_src.saved VALUES (42);
+DROP DATABASE recycle_src;
+CREATE DATABASE recycle_target;
+ERROR HY000: Can't create database 'recycle_target'; database exists
+SET SESSION recyclebin = OFF;
+DROP DATABASE recycle_target;
+SET SESSION recyclebin = ON;
+SELECT id FROM recycle_target.saved;
+id
+42
+DROP DATABASE recycle_target;
+ERROR HY000: object not in RECYCLE BIN
+PURGE DATABASE recycle_src;
+ERROR HY000: object not in RECYCLE BIN
+SELECT COUNT(*) FROM oceanbase.__all_recyclebin WHERE original_name = 'recycle_target' AND type = 4;
+COUNT(*)
+0
+SET SESSION recyclebin = OFF;
+CREATE TABLE recycle_tx_observation (id INT PRIMARY KEY);
+START TRANSACTION;
+INSERT INTO recycle_tx_observation VALUES (17);
+PURGE DATABASE recycle_src;
+ERROR HY000: object not in RECYCLE BIN
+ROLLBACK;
+SELECT id FROM recycle_tx_observation;
+id
+17
+DROP TABLE recycle_tx_observation;
+PURGE DATABASE nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn;
+ERROR 42000: Identifier name 'nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn' is too long
+FLASHBACK DATABASE recycle_src TO BEFORE DROP RENAME TO nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn;
+ERROR 42000: Identifier name 'nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn' is too long

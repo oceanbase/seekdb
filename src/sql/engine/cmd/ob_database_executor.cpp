@@ -24,7 +24,6 @@
 #include "sql/resolver/ddl/ob_use_database_stmt.h"
 #include "sql/resolver/ddl/ob_alter_database_stmt.h"
 #include "sql/resolver/ddl/ob_drop_database_stmt.h"
-#include "sql/resolver/ddl/ob_recyclebin_restore_stmt.h"
 #include "sql/resolver/ddl/ob_purge_stmt.h"
 #include "sql/resolver/ddl/ob_fork_database_stmt.h"
 #include "share/ob_structured_event_logger.h"
@@ -215,58 +214,64 @@ int ObDropDatabaseExecutor::execute(ObExecContext &ctx, ObDropDatabaseStmt &stmt
   return ret;
 }
 
-int ObRecyclebinRestoreDatabaseExecutor::execute(ObExecContext &ctx, ObRecyclebinRestoreDatabaseStmt &stmt)
+namespace command
 {
-  int ret = OB_SUCCESS;
-  const obcall::ObRecyclebinRestoreDatabaseArg &restore_database_arg = stmt.get_restore_database_arg();
-  obcall::ObRecyclebinRestoreDatabaseArg &tmp_arg = const_cast<obcall::ObRecyclebinRestoreDatabaseArg&>(restore_database_arg);
-  ObSqlExecutorCtx *task_exec_ctx = NULL;
-  ObString first_stmt;
-  if (OB_FAIL(stmt.get_first_stmt(first_stmt))) {
-  } else {
-    tmp_arg.ddl_stmt_str_ = first_stmt;
-  }
-  if (OB_FAIL(ret)) {
-  } else if (OB_ISNULL(task_exec_ctx = GET_SQL_EXECUTOR_CTX(ctx))) {
-    ret = OB_NOT_INIT;
-    SQL_ENG_LOG(WARN, "get task executor context failed");
-  } else if (OB_FAIL(share::local_ddl_serial_call([&]{ return ctx.root_command_service().restore_database(restore_database_arg); }))) {
-  }
-
+int32_t restore_recycled_database(const ObExecContext &ctx,
+                                  rust::Slice<const uint8_t> source,
+                                  rust::Slice<const uint8_t> target,
+                                  rust::Slice<const uint8_t> ddl_sql) noexcept
+{
+  obcall::ObRecyclebinRestoreDatabaseArg arg;
+  arg.origin_db_name_ = syntax_text(source);
+  arg.new_db_name_ = syntax_text(target);
+  arg.ddl_stmt_str_ = syntax_text(ddl_sql);
+  const int ret = share::local_ddl_serial_call([&] {
+    return ctx.root_command_service().restore_database(arg);
+  });
   SERVER_EVENT_ADD("ddl", "restore database execute finish",
       "ret", ret,
       "trace_id", *ObCurTraceId::get_trace_id(),
       "rpc_dst", GCTX.self_addr(),
-      "origin_db_name", restore_database_arg.origin_db_name_,
-      "new_db_name", restore_database_arg.new_db_name_);
+      "origin_db_name", arg.origin_db_name_,
+      "new_db_name", arg.new_db_name_);
   SQL_ENG_LOG(INFO, "finish execute restore database.", K(ret), "ddl_event_info", ObDDLEventInfo(GCTX.self_addr()));
   return ret;
 }
 
-int ObPurgeDatabaseExecutor::execute(ObExecContext &ctx, ObPurgeDatabaseStmt &stmt)
+int32_t purge_recycled_database(const ObExecContext &ctx,
+                                rust::Slice<const uint8_t> database,
+                                rust::Slice<const uint8_t> ddl_sql) noexcept
+{
+  obcall::ObPurgeDatabaseArg arg;
+  arg.db_name_ = syntax_text(database);
+  arg.ddl_stmt_str_ = syntax_text(ddl_sql);
+  const int ret = share::local_ddl_serial_call([&] {
+    return ctx.root_command_service().purge_database(arg);
+  });
+  SERVER_EVENT_ADD("ddl", "purge database execute finish",
+      "ret", ret,
+      "trace_id", *ObCurTraceId::get_trace_id(),
+      "rpc_dst", GCTX.self_addr(),
+      "database_info", arg.db_name_);
+  SQL_ENG_LOG(INFO, "finish purge database.", K(ret), "ddl_event_info", ObDDLEventInfo(GCTX.self_addr()));
+  return ret;
+}
+} // namespace command
+
+int DatabaseRecycleExecutor::execute(ObExecContext &ctx, DatabaseRecycleStmt &stmt)
 {
   int ret = OB_SUCCESS;
-  const obcall::ObPurgeDatabaseArg &purge_database_arg = stmt.get_purge_database_arg();
-  obcall::ObPurgeDatabaseArg &tmp_arg = const_cast<obcall::ObPurgeDatabaseArg&>(purge_database_arg);
-  ObSqlExecutorCtx *task_exec_ctx = NULL;
   ObString first_stmt;
-  if (OB_FAIL(stmt.get_first_stmt(first_stmt))) {
-  } else {
-    tmp_arg.ddl_stmt_str_ = first_stmt;
-  }
-  if (OB_FAIL(ret)) {
-  } else if (OB_ISNULL(task_exec_ctx = GET_SQL_EXECUTOR_CTX(ctx))) {
+  const auto *request = stmt.request();
+  if (OB_ISNULL(request)) {
+    ret = OB_ERR_UNEXPECTED;
+  } else if (OB_FAIL(stmt.get_first_stmt(first_stmt))) {
+  } else if (GET_SQL_EXECUTOR_CTX(ctx) == nullptr) {
     ret = OB_NOT_INIT;
     SQL_ENG_LOG(WARN, "get task executor context failed");
-  } else if (OB_FAIL(share::local_ddl_serial_call([&]{ return ctx.root_command_service().purge_database(purge_database_arg); }))) {
+  } else {
+    ret = request->execute_database(ctx, sql_bytes(first_stmt));
   }
-
-  SERVER_EVENT_ADD("ddl", "purge database execute finish",
-    "ret", ret,
-    "trace_id", *ObCurTraceId::get_trace_id(),
-    "rpc_dst", GCTX.self_addr(),
-    "database_info", purge_database_arg.db_name_);
-  SQL_ENG_LOG(INFO, "finish purge database.", K(ret), "ddl_event_info", ObDDLEventInfo(GCTX.self_addr()));
   return ret;
 }
 

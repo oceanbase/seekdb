@@ -62,7 +62,7 @@ pub(crate) fn view_definition(node: &Node) -> ViewDefinition<'_> {
 
 use crate::bridge::ffi::{
     AlterSubpartitionAddition, AnalyzeAction, AnalyzeDefinition, ColumnDefinition, ColumnGeneration, ColumnPosition, ColumnSkipIndexSyntax,
-    ForeignKeyDefinition, JsonStorageDefinition, RestoreDatabaseDefinition,
+    ForeignKeyDefinition, JsonStorageDefinition,
     IndexDefinition, IndexKind, IndexMethod, PartitionDefinition, PartitionElement, PartitionKind,
     PartitionValues, ReferenceAction, ReferenceEvent, ReferentialAction, TableDefinition,
     TableOrganization, TableRowFormat, TableSelectMode,
@@ -829,10 +829,29 @@ pub(crate) fn purge_relation(node: &Node) -> &Node {
     &node.children[0]
 }
 
-pub(crate) fn restore_database_definition(node: &Node) -> RestoreDatabaseDefinition<'_> {
-    RestoreDatabaseDefinition {
-        source: node.children[0].text.as_bytes(),
-        target: node.children.get(1).map_or(&[][..], |target| target.text.as_bytes()),
+/// Syntax operands for commands targeting a database in the recycle bin.
+pub enum DatabaseRecycleSyntax<'a> {
+    Restore {
+        source: &'a Node,
+        target: Option<&'a Node>,
+    },
+    Purge {
+        database: &'a Node,
+    },
+}
+
+impl Node {
+    pub fn database_recycle(&self) -> Option<DatabaseRecycleSyntax<'_>> {
+        match self.kind {
+            Kind::RestoreDatabase => Some(DatabaseRecycleSyntax::Restore {
+                source: &self.children[0],
+                target: self.children.get(1),
+            }),
+            Kind::PurgeDatabase => Some(DatabaseRecycleSyntax::Purge {
+                database: &self.children[0],
+            }),
+            _ => None,
+        }
     }
 }
 

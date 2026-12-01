@@ -18,9 +18,9 @@
 
 namespace oceanbase::sql {
 
-class RestoreDatabaseResolver : public ObDDLResolver {
+class DatabaseRecycleResolver : public ObDDLResolver {
 public:
-  explicit RestoreDatabaseResolver(ObResolverParams &params) : ObDDLResolver(params) {}
+  explicit DatabaseRecycleResolver(ObResolverParams &params) : ObDDLResolver(params) {}
   int resolve(const peg::Node &node);
 };
 

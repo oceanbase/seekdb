@@ -18,6 +18,8 @@
 #define OCEANBASE_SQL_OB_PURGE_STMT_
 
 #include "share/ob_rpc_struct.h"
+#include <optional>
+#include "rust/sql_command.h"
 #include "sql/resolver/ddl/ob_ddl_stmt.h"
 #include "sql/resolver/ob_stmt_resolver.h"
 
@@ -106,34 +108,26 @@ inline void ObPurgeIndexStmt::set_table_name(const common::ObString &table_name)
   purge_index_arg_.table_name_ = table_name;
 }
 
-/**
- * flaskback database
- */
-
-class ObPurgeDatabaseStmt : public ObDDLStmt
+class DatabaseRecycleStmt : public ObDDLStmt
 {
 public:
-  ObPurgeDatabaseStmt() : ObDDLStmt(stmt::T_PURGE_DATABASE) {}
-  explicit ObPurgeDatabaseStmt(common::ObIAllocator *name_pool)
-    : ObDDLStmt(name_pool, stmt::T_PURGE_DATABASE)
-  {}
-  virtual ~ObPurgeDatabaseStmt() {}
-  const obcall::ObPurgeDatabaseArg& get_purge_database_arg() const { return purge_db_arg_; }
-  
-  void set_db_name(const common::ObString &db_name);
-  virtual obcall::ObDDLArg &get_ddl_arg() { return purge_db_arg_; }
-  TO_STRING_KV(K_(stmt_type),K_(purge_db_arg));
+  DatabaseRecycleStmt() : ObDDLStmt(stmt::T_NONE) {}
+  obcall::ObDDLArg &get_ddl_arg() override { return metadata_; }
+
+  void set_request(rust::Box<command::DatabaseBinding> request)
+  {
+    request_.emplace(std::move(request));
+  }
+
+  const command::DatabaseBinding *request() const
+  {
+    return request_.has_value() ? &**request_ : nullptr;
+  }
+
 private:
-  obcall::ObPurgeDatabaseArg purge_db_arg_;
-  DISALLOW_COPY_AND_ASSIGN(ObPurgeDatabaseStmt);
+  obcall::ObDDLArg metadata_;
+  std::optional<rust::Box<command::DatabaseBinding>> request_;
 };
-
-
-
-inline void ObPurgeDatabaseStmt::set_db_name(const common::ObString &db_name)
-{
-  purge_db_arg_.db_name_ = db_name;
-}
 
 /**
  * purge recyclebin

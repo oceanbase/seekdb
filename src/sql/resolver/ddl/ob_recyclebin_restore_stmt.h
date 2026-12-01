@@ -83,43 +83,6 @@ inline void ObRecyclebinRestoreTableStmt::set_new_db_name(const common::ObString
   restore_table_arg_.new_db_name_ = new_db_name;
 }
 
-/**
- * Restore database from recyclebin.
- */
-
-class ObRecyclebinRestoreDatabaseStmt : public ObDDLStmt
-{
-public:
-  ObRecyclebinRestoreDatabaseStmt() : ObDDLStmt(stmt::T_RECYCLEBIN_RESTORE_DATABASE) {}
-  explicit ObRecyclebinRestoreDatabaseStmt(common::ObIAllocator *name_pool)
-    : ObDDLStmt(name_pool, stmt::T_RECYCLEBIN_RESTORE_DATABASE)
-  {}
-  virtual ~ObRecyclebinRestoreDatabaseStmt() {}
-  const obcall::ObRecyclebinRestoreDatabaseArg& get_restore_database_arg() const { return restore_db_arg_; }
-
-  const common::ObString &get_origin_db_name() const { return restore_db_arg_.origin_db_name_; }
-  const common::ObString &get_new_db_name() const { return restore_db_arg_.new_db_name_; }
-  void set_origin_db_name(const common::ObString origin_db_name);
-  void set_new_db_name(const common::ObString &new_db_name);
-  virtual obcall::ObDDLArg &get_ddl_arg() { return restore_db_arg_; }
-  TO_STRING_KV(K_(stmt_type),K_(restore_db_arg));
-private:
-  obcall::ObRecyclebinRestoreDatabaseArg restore_db_arg_;
-  DISALLOW_COPY_AND_ASSIGN(ObRecyclebinRestoreDatabaseStmt);
-};
-
-
-
-inline void ObRecyclebinRestoreDatabaseStmt::set_origin_db_name(const common::ObString origin_db_name)
-{
-  restore_db_arg_.origin_db_name_ = origin_db_name;
-}
-
-inline void ObRecyclebinRestoreDatabaseStmt::set_new_db_name(const common::ObString &new_db_name)
-{
-  restore_db_arg_.new_db_name_ = new_db_name;
-}
-
 } // namespace sql
 } // namespace oceanbase
 

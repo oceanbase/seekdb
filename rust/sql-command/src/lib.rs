@@ -13,6 +13,7 @@
 // limitations under the License.
 
 mod bridge;
+pub mod database_recycle;
 
 use sql_parser::{Node, NodeKind};
 

@@ -50,18 +50,6 @@ private:
   DISALLOW_COPY_AND_ASSIGN(ObPurgeIndexResolver);
 };
 
-class ObPurgeDatabaseResolver : public ObDDLResolver
-{
-public:
-  explicit ObPurgeDatabaseResolver(ObResolverParams &params)
-   : ObDDLResolver(params){}
-  virtual ~ObPurgeDatabaseResolver() {}
-  virtual int resolve(const peg::Node &parse_tree);
-
-private:
-  DISALLOW_COPY_AND_ASSIGN(ObPurgeDatabaseResolver);
-};
-
 class ObPurgeRecycleBinResolver : public ObDDLResolver
 {
 public:

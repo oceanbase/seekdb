@@ -122,45 +122,6 @@ int ObPurgeIndexResolver::resolve(const peg::Node &parser_tree)
   return ret;
 }
 /**
- * Purge database
- */
-int ObPurgeDatabaseResolver::resolve(const peg::Node &parser_tree)
-{
-  int ret = OB_SUCCESS;
-  ObPurgeDatabaseStmt *purge_database_stmt = NULL;
-  if (OB_ISNULL(session_info_) || peg::NodeKind::PurgeDatabase != parser_tree.kind()) {
-    ret = OB_ERR_UNEXPECTED;
-  }
-  //create Purge table stmt
-  if (OB_SUCC(ret)) {
-    if (NULL == (purge_database_stmt = create_stmt<ObPurgeDatabaseStmt>())) {
-      ret = OB_ALLOCATE_MEMORY_FAILED;
-      LOG_ERROR("failed to create rename table stmt", K(ret));
-    } else {
-      stmt_ = purge_database_stmt;
-    }
-  }
-  if (OB_SUCC(ret)) {
-    
-    ObString db_name;
-    const auto &name = peg::database_name(parser_tree);
-    const auto name_text = name.text();
-    if (name_text.size() > OB_MAX_DATABASE_NAME_LENGTH) {
-      ret = OB_ERR_TOO_LONG_IDENT;
-      LOG_USER_ERROR(OB_ERR_TOO_LONG_IDENT, static_cast<int>(name_text.size()), syntax_text(name_text).ptr());
-    } else if (OB_FAIL(ob_write_string(*allocator_, syntax_text(name_text), db_name))) {
-    } else {
-      if (db_name.empty()) {
-        ret = OB_INVALID_ARGUMENT;
-      } else {
-        purge_database_stmt->set_db_name(db_name);
-      }
-    }
-  }
-  return ret;
-}
-
-/**
  * Purge Recyclebin
  */
 int ObPurgeRecycleBinResolver::resolve(const peg::Node &parser_tree)

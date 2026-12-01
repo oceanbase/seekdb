@@ -17,6 +17,7 @@
 #pragma once
 
 #include <cstdint>
+#include "rust/cxx.h"
 
 namespace oceanbase::sql
 {
@@ -32,5 +33,12 @@ namespace command
 int32_t suspend_merge(ObExecContext &ctx) noexcept;
 int32_t resume_merge(ObExecContext &ctx) noexcept;
 int32_t clear_merge_error(ObExecContext &ctx) noexcept;
+int32_t restore_recycled_database(const ObExecContext &ctx,
+                                  rust::Slice<const uint8_t> source,
+                                  rust::Slice<const uint8_t> target,
+                                  rust::Slice<const uint8_t> ddl_sql) noexcept;
+int32_t purge_recycled_database(const ObExecContext &ctx,
+                                rust::Slice<const uint8_t> database,
+                                rust::Slice<const uint8_t> ddl_sql) noexcept;
 } // namespace command
 } // namespace oceanbase::sql
