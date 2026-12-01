@@ -135,6 +135,7 @@ mod ffi {
         CastDecimal,
         FirstNonNull,
         ByteLength,
+        Substring,
         Concat,
         ToUtf8Text,
         SearchedCase,
@@ -643,6 +644,23 @@ fn expression(spec: &ffi::ExpressionSpec, slots: usize) -> Option<Node> {
             text_type: text_type(),
         }),
         Op::ByteLength => unary(Node::ByteLength),
+        Op::Substring => {
+            let (input, position, length) = match *operands {
+                [input, position] => (input, position, None),
+                [input, position, length] => (input, position, Some(length)),
+                _ => return None,
+            };
+            Some(Node::Substring {
+                input,
+                position,
+                length,
+                text_type: if spec.text_kind == ffi::ScalarKind::Binary {
+                    None
+                } else {
+                    Some(text_type()?)
+                },
+            })
+        }
         Op::SearchedCase | Op::SimpleCase => {
             let (selector, branches) = if spec.op == Op::SimpleCase {
                 let (input, branches) = operands.split_first()?;

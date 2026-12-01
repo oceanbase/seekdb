@@ -541,6 +541,44 @@ fn compare_float(left: f64, right: f64) -> Ordering {
         .unwrap_or_else(|| left.is_nan().cmp(&right.is_nan()))
 }
 
+fn utf8_character_widths(mut bytes: &[u8]) -> impl Iterator<Item = usize> + '_ {
+    std::iter::from_fn(move || {
+        if bytes.is_empty() {
+            return None;
+        }
+        let width = collation::decode_utf8(bytes).map_or(1, |(_, width)| width);
+        bytes = &bytes[width..];
+        Some(width)
+    })
+}
+
+fn substring(bytes: &[u8], position: i64, length: i64, multibyte: bool) -> &[u8] {
+    if position == 0 || length <= 0 || position.unsigned_abs() > bytes.len() as u64 {
+        return &[];
+    }
+    let length = usize::try_from(length).unwrap_or(usize::MAX);
+    if !multibyte {
+        let start = if position > 0 {
+            position as usize - 1
+        } else {
+            bytes.len() - position.unsigned_abs() as usize
+        };
+        return &bytes[start..start.saturating_add(length).min(bytes.len())];
+    }
+    let start = if position > 0 {
+        position as usize - 1
+    } else {
+        let Some(start) = utf8_character_widths(bytes).count().checked_sub(position.unsigned_abs() as usize)
+        else {
+            return &[];
+        };
+        start
+    };
+    let offset: usize = utf8_character_widths(bytes).take(start).sum();
+    let size: usize = utf8_character_widths(&bytes[offset..]).take(length).sum();
+    &bytes[offset..offset + size]
+}
+
 pub type NodeId = usize;
 
 #[derive(Clone, Copy, Debug)]
@@ -584,6 +622,12 @@ pub enum Node {
         text_type: Option<TextType>,
     },
     ByteLength(NodeId),
+    Substring {
+        input: NodeId,
+        position: NodeId,
+        length: Option<NodeId>,
+        text_type: Option<TextType>,
+    },
     Concat {
         inputs: Vec<NodeId>,
         text_type: Option<TextType>,
@@ -687,6 +731,13 @@ impl Program {
                     visit(*child)?;
                 }
                 Node::IsTruth { input, .. } => visit(*input)?,
+                Node::Substring { input, position, length, .. } => {
+                    visit(*input)?;
+                    visit(*position)?;
+                    if let Some(length) = length {
+                        visit(*length)?;
+                    }
+                }
                 Node::Between { input, lower, upper, .. } => {
                     visit(*input)?;
                     visit(*lower)?;
@@ -838,6 +889,27 @@ impl Program {
                 }
                 _ => Err(Error::TypeMismatch),
             },
+            Node::Substring { input, position, length, text_type } => {
+                let input = child(*input)?;
+                let position = child(*position)?;
+                let length = length.map(child).transpose()?.unwrap_or(Value::Signed(i64::MAX));
+                if input.is_null() || position.is_null() || length.is_null() {
+                    return Ok(Value::Null);
+                }
+                let (Value::Signed(position), Value::Signed(length)) = (position, length) else {
+                    return Err(Error::TypeMismatch);
+                };
+                match (input, text_type) {
+                    (Value::Binary(bytes), None) => {
+                        Ok(Value::Binary(Arc::from(substring(&bytes, position, length, false))))
+                    }
+                    (Value::Text(bytes, _), Some(text_type)) => Ok(Value::Text(
+                        Arc::from(substring(&bytes, position, length, true)),
+                        *text_type,
+                    )),
+                    _ => Err(Error::TypeMismatch),
+                }
+            }
             Node::Concat { inputs, text_type, max_bytes } => {
                 let mut bytes = Vec::new();
                 let mut length = 0_usize;

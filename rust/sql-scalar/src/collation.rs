@@ -120,7 +120,7 @@ fn compare_general_ci(mut left: &[u8], mut right: &[u8], pad_space: bool) -> Ord
 }
 
 // The collation compares encoded code points, including surrogate encodings in SQL text.
-fn decode_utf8(bytes: &[u8]) -> Option<(u32, usize)> {
+pub(crate) fn decode_utf8(bytes: &[u8]) -> Option<(u32, usize)> {
     let lead = *bytes.first()?;
     let (width, min, max) = match lead {
         0..=0x7f => return Some((u32::from(lead), 1)),

@@ -881,9 +881,10 @@ private:
           || truth_test;
       const bool concatenate = spec.op == ExpressionOp::Concat;
       const bool byte_length = spec.op == ExpressionOp::ByteLength;
+      const bool substring = spec.op == ExpressionOp::Substring;
       const bool first_value = spec.op == ExpressionOp::FirstNonNull;
       const auto &result_meta = expr->get_result_type().get_obj_meta();
-      if (concatenate || (first_value && is_native_text(result_meta))) {
+      if (concatenate || substring || (first_value && is_native_text(result_meta))) {
         spec.text_kind = string_kind(result_meta);
         spec.text_coercibility = static_cast<uint8_t>(result_meta.get_collation_level());
         spec.max_bytes = OB_MAX_VARCHAR_LENGTH;
@@ -966,6 +967,8 @@ private:
           }
         } else if (byte_length) {
           allowed = is_native_text(type) || is_native_binary(type);
+        } else if (substring && index == 0) {
+          allowed = spec.text_kind == runtime::ScalarKind::Binary ? is_native_binary(type) : is_native_text(type);
         } else if (first_value) {
           allowed = same_value_type(type, result_meta);
         }
@@ -1107,6 +1110,12 @@ private:
       case T_FUN_SYS_LENGTH:
         op = ExpressionOp::ByteLength;
         return expr.get_param_count() == 1 && expr.get_data_type() == ObIntType;
+      case T_FUN_SYS_SUBSTR: {
+        const auto &meta = expr.get_result_type().get_obj_meta();
+        op = ExpressionOp::Substring;
+        return (expr.get_param_count() == 2 || expr.get_param_count() == 3)
+            && (is_native_binary(meta) || is_native_text(meta));
+      }
       case T_OP_CNN: {
         const auto &meta = expr.get_result_type().get_obj_meta();
         op = ExpressionOp::Concat;
@@ -1570,11 +1579,11 @@ private:
     }
     const auto item = expr->get_expr_type();
     requires_sql |= expr->has_flag(CNT_PL_UDF) || expr->has_flag(CNT_SUB_QUERY)
-        || expr->has_flag(IS_STATE_FUNC)
+        || expr->has_flag(IS_STATE_FUNC) || expr->has_flag(IS_CUR_TIME) || expr->has_flag(IS_RAND_FUNC)
         || item == T_FUN_UDF || item == T_FUN_SUBQUERY || item == T_OP_GET_USER_VAR || item == T_OP_GET_SYS_VAR
         || item == T_OP_GET_PACKAGE_VAR
         || item == T_FUN_SYS_ROW_COUNT || item == T_FUN_SYS_FOUND_ROWS || item == T_FUN_SYS_LAST_INSERT_ID
-        || item == T_FUN_SYS_CONNECTION_ID;
+        || item == T_FUN_SYS_CONNECTION_ID || item == T_FUN_SYS_SLEEP || item == T_FUN_SYS_SYSDATE;
     if (expr->is_const_raw_expr()) {
       if (static_cast<const ObConstRawExpr *>(expr)->get_value().is_unknown()) {
         size_t slot = 0;
