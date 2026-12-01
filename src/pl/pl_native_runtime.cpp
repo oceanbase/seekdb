@@ -447,8 +447,13 @@ int ObPLExecState::execute_native(bool &used)
             code = invoke_routine(ctx, *call, bindings, values);
           } else if (const auto *signal = std::get_if<NativeSignal>(&command.operation_); signal != nullptr) {
             code = raise_signal(ctx, *signal);
+          } else if (const auto *assignment = std::get_if<NativeSessionAssignment>(&command.operation_);
+                     assignment != nullptr && bindings.count() == 1) {
+            code = ObSPIService::spi_set_variable_to_expr(&ctx, assignment->target_expression_, &bindings.at(0), false);
+          } else if (const auto *cursor = std::get_if<NativeCursor>(&command.operation_); cursor != nullptr) {
+            code = cursors.execute(*cursor, bindings, values);
           } else {
-            code = cursors.execute(std::get<NativeCursor>(command.operation_), bindings, values);
+            code = OB_ERR_UNEXPECTED;
           }
           if (code != OB_SUCCESS) {
             failure.condition = sql_error(code);

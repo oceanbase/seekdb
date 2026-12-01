@@ -652,6 +652,7 @@ private:
     const bool select_into = kind == stmt::T_SELECT && !statement.get_into().empty();
     const bool direct_sql = statement.get_into().empty()
         && (kind == stmt::T_SELECT || kind == stmt::T_INSERT || kind == stmt::T_UPDATE || kind == stmt::T_DELETE
+            || kind == stmt::T_PREPARE || kind == stmt::T_EXECUTE || kind == stmt::T_DEALLOCATE
             || ObStmt::is_tcl_stmt(kind) || ObStmt::is_savepoint_stmt(kind));
     if ((!select_into && !direct_sql) || statement.is_type_record() || commands_.size() >= UINT32_MAX) {
       return false;
@@ -863,6 +864,22 @@ private:
     return true;
   }
 
+  bool assign_session_variable(const ObPLAssignStmt &assignment, int64_t index)
+  {
+    const auto *target = assignment.get_into_expr(index);
+    if (target == nullptr || commands_.size() >= UINT32_MAX
+        || (target->get_expr_type() != T_OP_GET_USER_VAR && target->get_expr_type() != T_OP_GET_SYS_VAR)) {
+      return false;
+    }
+    NativeCommand command{NativeSessionAssignment{assignment.get_into_index(index)}, {}};
+    runtime::StatementSpec spec{};
+    if (!bind(assignment.get_value_expr(index), command, spec)) {
+      return false;
+    }
+    emit_command(std::move(command), std::move(spec));
+    return true;
+  }
+
   void emit_command(NativeCommand &&command, runtime::StatementSpec &&spec, StatementOp op = StatementOp::Sql)
   {
     spec.op = op;
@@ -894,10 +911,14 @@ private:
         for (int64_t index = 0; index < assignment.get_into().count(); ++index) {
           const auto *source = assignment.get_value_expr(index);
           size_t slot = 0;
-          if (!assignment_slot(assignment.get_into_expr(index), source, slot) || !expression(source, value)) {
+          if (assignment_slot(assignment.get_into_expr(index), source, slot)) {
+            if (!expression(source, value)) {
+              return false;
+            }
+            emit(StatementOp::Assign, value, slot);
+          } else if (!assign_session_variable(assignment, index)) {
             return false;
           }
-          emit(StatementOp::Assign, value, slot);
         }
         return true;
       }

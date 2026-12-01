@@ -1,0 +1,17 @@
+CALL set_session_values(40, @pl_total);
+SELECT @pl_double, @pl_original, @pl_total;
+@pl_double	@pl_original	@pl_total
+80	40	120
+CALL set_session_values(NULL, @pl_total);
+SELECT @pl_double, @pl_original, @pl_total;
+@pl_double	@pl_original	@pl_total
+0	0	0
+START TRANSACTION;
+CALL prepared_write(12, @pl_count);
+SELECT @pl_count, id FROM prepared_rows;
+@pl_count	id
+1	12
+ROLLBACK;
+SELECT COUNT(*) FROM prepared_rows;
+COUNT(*)
+0

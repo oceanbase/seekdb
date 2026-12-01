@@ -1,0 +1,42 @@
+--disable_query_log
+CREATE TABLE prepared_rows (id BIGINT PRIMARY KEY);
+DELIMITER //;
+CREATE PROCEDURE set_session_values(IN n BIGINT, OUT total BIGINT)
+BEGIN
+  DECLARE value_to_store BIGINT DEFAULT 0;
+  WHILE value_to_store < n DO
+    SET value_to_store = value_to_store + 1;
+  END WHILE;
+  SET @pl_double = value_to_store * 2, @pl_original = value_to_store;
+  SELECT @pl_double + @pl_original INTO total;
+END//
+CREATE PROCEDURE prepared_write(IN n BIGINT, OUT row_count BIGINT)
+BEGIN
+  DECLARE next_id BIGINT DEFAULT 0;
+  WHILE next_id < n DO
+    SET next_id = next_id + 1;
+  END WHILE;
+  SET @prepared_sql = 'INSERT INTO prepared_rows VALUES (?)';
+  SET @bound_id = next_id;
+  PREPARE write_row FROM @prepared_sql;
+  EXECUTE write_row USING @bound_id;
+  DEALLOCATE PREPARE write_row;
+  SELECT COUNT(*) INTO row_count FROM prepared_rows;
+END//
+DELIMITER ;//
+SET @pl_double = NULL, @pl_original = NULL;
+--enable_query_log
+CALL set_session_values(40, @pl_total);
+SELECT @pl_double, @pl_original, @pl_total;
+CALL set_session_values(NULL, @pl_total);
+SELECT @pl_double, @pl_original, @pl_total;
+START TRANSACTION;
+CALL prepared_write(12, @pl_count);
+SELECT @pl_count, id FROM prepared_rows;
+ROLLBACK;
+SELECT COUNT(*) FROM prepared_rows;
+--disable_query_log
+DROP PROCEDURE set_session_values;
+DROP PROCEDURE prepared_write;
+DROP TABLE prepared_rows;
+--enable_query_log

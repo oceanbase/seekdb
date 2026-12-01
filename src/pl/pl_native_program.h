@@ -67,6 +67,11 @@ struct NativeSignal
   int64_t message_expression_;
 };
 
+struct NativeSessionAssignment
+{
+  int64_t target_expression_;
+};
+
 struct NativeCursor
 {
   size_t slot_;
@@ -80,7 +85,7 @@ struct NativeCursor
 
 struct NativeCommand
 {
-  std::variant<NativeSql, NativeCall, NativeSignal, NativeCursor> operation_;
+  std::variant<NativeSql, NativeCall, NativeSignal, NativeCursor, NativeSessionAssignment> operation_;
   std::vector<NativeBinding> bind_types_;
 };
 
