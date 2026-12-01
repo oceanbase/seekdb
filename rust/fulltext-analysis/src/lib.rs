@@ -328,7 +328,7 @@ mod tests {
 
     #[test]
     fn space_counts_repeated_terms_after_filtering_and_folding() {
-        let (config, _) = AnalyzerConfig::parse(Parser::Space, b"").unwrap();
+        let config = AnalyzerConfig::parse(Parser::Space, b"").unwrap();
         let batch = config
             .analyze(
                 b"The CANDIDATE and candidate of FOUND",
@@ -359,7 +359,7 @@ mod tests {
 
     #[test]
     fn ngram_range_emits_overlapping_terms_without_crossing_delimiters() {
-        let (config, _) = AnalyzerConfig::parse(Parser::NgramRange, b"").unwrap();
+        let config = AnalyzerConfig::parse(Parser::NgramRange, b"").unwrap();
         let batch = config.analyze(b"Abab ab", &mut Ascii::default()).unwrap();
         assert_eq!(
             batch,
@@ -389,7 +389,7 @@ mod tests {
 
     #[test]
     fn long_ngram_range_keeps_bounded_batches_and_latest_representative() {
-        let (config, _) = AnalyzerConfig::parse(
+        let config = AnalyzerConfig::parse(
             Parser::NgramRange,
             br#"{"min_ngram_size":1,"max_ngram_size":16}"#,
         )

@@ -1704,45 +1704,32 @@ int ObFtsIndexBuilderUtil::generate_fts_parser_name_and_property(
   } else if (OB_UNLIKELY(!share::schema::is_fts_index_aux(type)
                       && !share::schema::is_fts_doc_word_aux(type))) {
     ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(generate_fts_parser_name(arg, *allocator))) {
-  } else if (OB_FAIL(generate_fts_parser_property(data_schema, arg, *allocator))) {
-  } else {
-    LOG_INFO("succeed to generate fts parser name and property", K(ret), K(arg.index_option_.parser_name_),
-        K(arg.index_option_.parser_properties_));
-  }
-  return ret;
-}
-
-int ObFtsIndexBuilderUtil::generate_fts_parser_name(
-    obcall::ObCreateIndexArg &arg,
-    ObIAllocator &allocator)
-{
-  int ret = OB_SUCCESS;
-  char *name_buf = nullptr;
-  if (OB_ISNULL(name_buf = static_cast<char *>(allocator.alloc(storage::OB_FT_PARSER_NAME_LENGTH)))) {
-    ret = common::OB_ALLOCATE_MEMORY_FAILED;
   } else {
     storage::ObFTParser parser;
-    ObString parser_name;
-    if (arg.index_option_.parser_name_.empty()) {
-      parser_name = ObString::make_string(common::OB_DEFAULT_FULLTEXT_PARSER_NAME);
-    } else {
-      parser_name = arg.index_option_.parser_name_;
-    }
-    if (OB_FAIL(parser.init(parser_name))) {
+    const ObString parser_name = arg.index_option_.parser_name_.empty()
+        ? ObString::make_string(common::OB_DEFAULT_FULLTEXT_PARSER_NAME)
+        : arg.index_option_.parser_name_;
+    char *name_buf = static_cast<char *>(allocator->alloc(storage::OB_FT_PARSER_NAME_LENGTH));
+    if (OB_ISNULL(name_buf)) {
+      ret = OB_ALLOCATE_MEMORY_FAILED;
+    } else if (OB_FAIL(parser.init(parser_name))) {
     } else if (OB_FAIL(parser.serialize_to_str(name_buf, storage::OB_FT_PARSER_NAME_LENGTH))) {
+    } else if (OB_FAIL(generate_fts_parser_property(data_schema, parser, arg, *allocator))) {
     } else {
-      arg.index_option_.parser_name_ = common::ObString::make_string(name_buf);
+      arg.index_option_.parser_name_ = ObString::make_string(name_buf);
+      LOG_INFO("succeed to generate fts parser name and property", K(ret),
+          K(arg.index_option_.parser_name_), K(arg.index_option_.parser_properties_));
     }
-  }
-  if (OB_FAIL(ret) && OB_NOT_NULL(name_buf)) {
-    allocator.free(name_buf);
+    if (OB_FAIL(ret) && OB_NOT_NULL(name_buf)) {
+      allocator->free(name_buf);
+    }
   }
   return ret;
 }
 
 int ObFtsIndexBuilderUtil::generate_fts_parser_property(
     const share::schema::ObTableSchema &data_schema,
+    const storage::ObFTParser &parser,
     obcall::ObCreateIndexArg &arg,
     ObIAllocator &allocator)
 {
@@ -1771,9 +1758,7 @@ int ObFtsIndexBuilderUtil::generate_fts_parser_property(
 
     if (FAILEDx(json_props.init())) {
     } else if (OB_FAIL(json_props.parse_from_valid_str(arg.index_option_.parser_properties_))) {
-    } else if (OB_FAIL(json_props.rebuild_props_for_ddl(arg.index_option_.parser_name_,
-                                                        collation_type,
-                                                        true))) {
+    } else if (OB_FAIL(json_props.rebuild_props_for_ddl(parser, collation_type))) {
     } else if (OB_FAIL(json_props.to_format_json(allocator,
                                                  arg.index_option_.parser_properties_))) {
     }

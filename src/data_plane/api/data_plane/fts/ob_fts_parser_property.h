@@ -30,6 +30,7 @@
 
 namespace oceanbase
 {
+namespace fulltext_analysis { enum class ConfigStatus : uint8_t; }
 namespace storage
 {
 class ObFTParser;
@@ -55,9 +56,8 @@ public:
   int config_get_min_ngram_token_size(int64_t &size) const;
   int config_get_max_ngram_token_size(int64_t &size) const;
 
-  int rebuild_props_for_ddl(const ObString &parser_name,
-                            const common::ObCollationType &type,
-                            const bool log_to_user);
+  int rebuild_props_for_ddl(const ObFTParser &parser, common::ObCollationType type);
+  static int report_config_error(const ObFTParser &parser, fulltext_analysis::ConfigStatus status);
 
   int to_format_json(ObIAllocator &alloc, ObString &str);
 

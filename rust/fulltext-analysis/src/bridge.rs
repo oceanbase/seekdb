@@ -56,6 +56,17 @@ mod ffi {
         allocation_failed: bool,
     }
 
+    #[repr(u8)]
+    enum ParserKind {
+        Unknown,
+        Space,
+        English,
+        Ngram,
+        NgramRange,
+        Ik,
+    }
+
+    #[repr(u8)]
     enum ConfigStatus {
         Ok,
         UnknownParser,
@@ -96,14 +107,23 @@ mod ffi {
         ) -> i32;
     }
 
+    impl Box<Analysis> {}
+
     extern "Rust" {
         type Analysis;
 
-        fn check_parser(name: &[u8]) -> ConfigStatus;
+        fn parse_parser(name: &[u8]) -> ParserKind;
         fn validate_integer_option(name: &[u8], value: i64) -> ConfigStatus;
-        fn validate_properties(name: &[u8], json: &[u8], is_utf8mb4: bool) -> ConfigResult;
-        fn open_analysis(name: &[u8], json: &[u8]) -> Box<Analysis>;
-        fn ready(self: &Analysis) -> bool;
+        fn normalize_ddl_properties(
+            parser: ParserKind,
+            json: &[u8],
+            is_utf8mb4: bool,
+        ) -> ConfigResult;
+        fn open_analysis(
+            parser: ParserKind,
+            json: &[u8],
+            status: &mut ConfigStatus,
+        ) -> *mut Analysis;
         fn requires_utf8mb4(self: &Analysis) -> bool;
         fn same_config(self: &Analysis, other: &Analysis) -> bool;
         fn analyze(self: &Analysis, text: &[u8], charset: &Charset) -> Output;
@@ -129,8 +149,32 @@ impl From<ConfigError> for ffi::ConfigStatus {
     }
 }
 
-fn check_parser(name: &[u8]) -> ffi::ConfigStatus {
-    Parser::parse(name).map_or_else(Into::into, |_| ffi::ConfigStatus::Ok)
+fn parse_parser(name: &[u8]) -> ffi::ParserKind {
+    use ffi::ParserKind;
+    match Parser::parse(name) {
+        Ok(Parser::Space) => ParserKind::Space,
+        Ok(Parser::English) => ParserKind::English,
+        Ok(Parser::Ngram) => ParserKind::Ngram,
+        Ok(Parser::NgramRange) => ParserKind::NgramRange,
+        Ok(Parser::Ik) => ParserKind::Ik,
+        Err(_) => ParserKind::Unknown,
+    }
+}
+
+impl TryFrom<ffi::ParserKind> for Parser {
+    type Error = ConfigError;
+
+    fn try_from(kind: ffi::ParserKind) -> Result<Self, Self::Error> {
+        use ffi::ParserKind;
+        match kind {
+            ParserKind::Space => Ok(Self::Space),
+            ParserKind::English => Ok(Self::English),
+            ParserKind::Ngram => Ok(Self::Ngram),
+            ParserKind::NgramRange => Ok(Self::NgramRange),
+            ParserKind::Ik => Ok(Self::Ik),
+            _ => Err(ConfigError::UnknownParser),
+        }
+    }
 }
 
 fn validate_integer_option(name: &[u8], value: i64) -> ffi::ConfigStatus {
@@ -138,12 +182,16 @@ fn validate_integer_option(name: &[u8], value: i64) -> ffi::ConfigStatus {
         .map_or_else(Into::into, |_| ffi::ConfigStatus::Ok)
 }
 
-fn validate_properties(name: &[u8], json: &[u8], is_utf8mb4: bool) -> ffi::ConfigResult {
-    match Parser::parse(name).and_then(|parser| {
+fn normalize_ddl_properties(
+    parser: ffi::ParserKind,
+    json: &[u8],
+    is_utf8mb4: bool,
+) -> ffi::ConfigResult {
+    match Parser::try_from(parser).and_then(|parser| {
         parser.validate_charset(is_utf8mb4)?;
-        AnalyzerConfig::parse(parser, json)
+        AnalyzerConfig::normalize_ddl(parser, json)
     }) {
-        Ok((_, json)) => ffi::ConfigResult {
+        Ok(json) => ffi::ConfigResult {
             status: ffi::ConfigStatus::Ok,
             json,
         },
@@ -251,24 +299,29 @@ impl TextSemantics for CharsetAdapter<'_> {
     }
 }
 
-struct Analysis(Option<AnalyzerConfig>);
+struct Analysis(AnalyzerConfig);
 
-fn open_analysis(name: &[u8], json: &[u8]) -> Box<Analysis> {
-    let config = Parser::parse(name)
-        .and_then(|parser| AnalyzerConfig::parse(parser, json))
-        .map(|(config, _)| config)
-        .ok();
-    Box::new(Analysis(config))
+// On success the caller owns the returned box. A failure returns null and its status.
+fn open_analysis(
+    parser: ffi::ParserKind,
+    json: &[u8],
+    status: &mut ffi::ConfigStatus,
+) -> *mut Analysis {
+    match Parser::try_from(parser).and_then(|parser| AnalyzerConfig::parse(parser, json)) {
+        Ok(config) => {
+            *status = ffi::ConfigStatus::Ok;
+            Box::into_raw(Box::new(Analysis(config)))
+        }
+        Err(error) => {
+            *status = error.into();
+            std::ptr::null_mut()
+        }
+    }
 }
 
 impl Analysis {
-    fn ready(&self) -> bool {
-        self.0.is_some()
-    }
-
     fn requires_utf8mb4(&self) -> bool {
-        self.0
-            .is_some_and(|config| matches!(config.kind, crate::config::AnalyzerKind::Ik { .. }))
+        matches!(self.0.kind, crate::config::AnalyzerKind::Ik { .. })
     }
 
     fn same_config(&self, other: &Self) -> bool {
@@ -284,8 +337,7 @@ impl Analysis {
             invalid_encoding: false,
             allocation_failed: false,
         };
-        let Some(config) = self.0 else { return result };
-        match config.analyze(text, &mut CharsetAdapter(charset)) {
+        match self.0.analyze(text, &mut CharsetAdapter(charset)) {
             Ok(batch) => {
                 let bytes = batch
                     .terms

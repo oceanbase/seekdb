@@ -306,56 +306,57 @@ int ObFTParserJsonProps::config_get_max_ngram_token_size(int64_t &size) const
 }
 
 int ObFTParserJsonProps::rebuild_props_for_ddl(
-    const ObString &parser_name,
-    const common::ObCollationType &type,
-    const bool log_to_user)
+    const ObFTParser &parser,
+    const common::ObCollationType type)
 {
   using fulltext_analysis::ConfigStatus;
   int ret = OB_SUCCESS;
-  ObFTParser parser;
   ObJsonBuffer json(&allocator_);
   if (!IS_INIT) {
     ret = OB_NOT_INIT;
-  } else if (OB_FAIL(parser.parse_from_str(parser_name.ptr(), parser_name.length()))) {
   } else if (OB_FAIL(root_->print(json, false))) {
   } else {
-    const auto &name = parser.get_parser_name();
     const auto text = json.string();
-    const auto result = fulltext_analysis::validate_properties(
-        {reinterpret_cast<const uint8_t *>(name.str()), static_cast<size_t>(name.len())},
+    const auto result = fulltext_analysis::normalize_ddl_properties(
+        parser.kind(),
         {reinterpret_cast<const uint8_t *>(text.ptr()), static_cast<size_t>(text.length())},
         ObCharset::charset_type_by_coll(type) == CHARSET_UTF8MB4);
-    switch (result.status) {
-      case ConfigStatus::Ok:
-        ret = parse_from_valid_str(ObString(result.json.size(), result.json.data()));
-        break;
-      case ConfigStatus::IkCharset:
-        ret = OB_NOT_SUPPORTED;
-        if (log_to_user) {
-          LOG_USER_ERROR(OB_NOT_SUPPORTED, "the charset is");
-        }
-        break;
-      case ConfigStatus::UnsupportedOptions: {
-        ret = OB_NOT_SUPPORTED;
-        if (log_to_user) {
-          char buffer[64];
-          int64_t pos = 0;
-          if (OB_SUCCESS == databuff_printf(buffer, sizeof(buffer), pos, "%.*s config",
-                                            static_cast<int>(name.len()), name.str())) {
-            LOG_USER_ERROR(OB_NOT_SUPPORTED, buffer);
-          }
-        }
-        break;
-      }
-      default:
-        ret = OB_INVALID_ARGUMENT;
-        if (log_to_user) {
-          LOG_USER_ERROR(OB_INVALID_ARGUMENT, parser_property_error(result.status));
-        }
-        break;
+    if (result.status == ConfigStatus::Ok) {
+      ret = parse_from_valid_str(ObString(result.json.size(), result.json.data()));
+    } else {
+      ret = report_config_error(parser, result.status);
     }
   }
+  return ret;
+}
 
+int ObFTParserJsonProps::report_config_error(
+    const ObFTParser &parser,
+    fulltext_analysis::ConfigStatus status)
+{
+  using fulltext_analysis::ConfigStatus;
+  int ret = OB_SUCCESS;
+  switch (status) {
+    case ConfigStatus::IkCharset:
+      ret = OB_NOT_SUPPORTED;
+      LOG_USER_ERROR(OB_NOT_SUPPORTED, "the charset is");
+      break;
+    case ConfigStatus::UnsupportedOptions: {
+      ret = OB_NOT_SUPPORTED;
+      const auto &name = parser.get_parser_name();
+      char buffer[64];
+      int64_t pos = 0;
+      if (OB_SUCCESS == databuff_printf(buffer, sizeof(buffer), pos, "%.*s config",
+                                        static_cast<int>(name.len()), name.str())) {
+        LOG_USER_ERROR(OB_NOT_SUPPORTED, buffer);
+      }
+      break;
+    }
+    default:
+      ret = OB_INVALID_ARGUMENT;
+      LOG_USER_ERROR(OB_INVALID_ARGUMENT, parser_property_error(status));
+      break;
+  }
   return ret;
 }
 

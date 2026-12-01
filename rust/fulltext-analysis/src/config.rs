@@ -128,14 +128,19 @@ impl Property {
         Ok(())
     }
 
-    fn read(&self, options: &mut Map<String, Value>) -> Result<usize, ConfigError> {
+    fn read(
+        &self,
+        options: &Map<String, Value>,
+        integers_checked: bool,
+    ) -> Result<usize, ConfigError> {
         let value = match options.get(self.name) {
             Some(value) => value.as_i64().ok_or(self.error)?,
             None => self.default,
         };
-        self.validate(value)?;
-        options.insert(self.name.into(), value.into());
-        Ok(value as usize)
+        if !integers_checked {
+            self.validate(value)?;
+        }
+        usize::try_from(value).map_err(|_| self.error)
     }
 }
 
@@ -154,8 +159,32 @@ pub(crate) fn validate_integer_option(name: &[u8], value: i64) -> Result<(), Con
 }
 
 impl AnalyzerConfig {
-    pub fn parse(parser: Parser, json: &[u8]) -> Result<(Self, String), ConfigError> {
-        let mut options = if json.is_empty() {
+    pub fn parse(parser: Parser, json: &[u8]) -> Result<Self, ConfigError> {
+        Self::read(parser, json, false)
+    }
+
+    // SQL DDL range-checks integer options in statement order before building JSON.
+    pub(crate) fn normalize_ddl(parser: Parser, json: &[u8]) -> Result<String, ConfigError> {
+        let config = Self::read(parser, json, true)?;
+        let options = match config.kind {
+            AnalyzerKind::Space { min, max } | AnalyzerKind::English { min, max } => {
+                serde_json::json!({ "min_token_size": min, "max_token_size": max })
+            }
+            AnalyzerKind::Ngram { min, .. } if parser == Parser::Ngram => {
+                serde_json::json!({ "ngram_token_size": min })
+            }
+            AnalyzerKind::Ngram { min, max } => {
+                serde_json::json!({ "min_ngram_size": min, "max_ngram_size": max })
+            }
+            AnalyzerKind::Ik { smart } => {
+                serde_json::json!({ "ik_mode": if smart { "smart" } else { "max_word" } })
+            }
+        };
+        Ok(options.to_string())
+    }
+
+    fn read(parser: Parser, json: &[u8], integers_checked: bool) -> Result<Self, ConfigError> {
+        let options = if json.is_empty() {
             Map::new()
         } else {
             match serde_json::from_slice(json) {
@@ -175,8 +204,8 @@ impl AnalyzerConfig {
 
         let kind = match parser {
             Parser::Space | Parser::English => {
-                let min = MIN_TOKEN_SIZE.read(&mut options)?;
-                let max = MAX_TOKEN_SIZE.read(&mut options)?;
+                let min = MIN_TOKEN_SIZE.read(&options, integers_checked)?;
+                let max = MAX_TOKEN_SIZE.read(&options, integers_checked)?;
                 if min > max {
                     return Err(ConfigError::TokenSizeRange);
                 }
@@ -187,15 +216,15 @@ impl AnalyzerConfig {
                 }
             }
             Parser::Ngram => {
-                let size = NGRAM_TOKEN_SIZE.read(&mut options)?;
+                let size = NGRAM_TOKEN_SIZE.read(&options, integers_checked)?;
                 AnalyzerKind::Ngram {
                     min: size,
                     max: size,
                 }
             }
             Parser::NgramRange => {
-                let min = MIN_NGRAM_SIZE.read(&mut options)?;
-                let max = MAX_NGRAM_SIZE.read(&mut options)?;
+                let min = MIN_NGRAM_SIZE.read(&options, integers_checked)?;
+                let max = MAX_NGRAM_SIZE.read(&options, integers_checked)?;
                 if min > max {
                     return Err(ConfigError::NgramSizeRange);
                 }
@@ -208,13 +237,9 @@ impl AnalyzerConfig {
                     Some(Value::String(mode)) if mode.eq_ignore_ascii_case("max_word") => false,
                     _ => return Err(ConfigError::IkMode),
                 };
-                options.insert(
-                    "ik_mode".into(),
-                    if smart { "smart" } else { "max_word" }.into(),
-                );
                 AnalyzerKind::Ik { smart }
             }
         };
-        Ok((Self { kind }, Value::Object(options).to_string()))
+        Ok(Self { kind })
     }
 }

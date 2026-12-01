@@ -45,17 +45,12 @@ rust::Slice<const uint8_t> analysis_bytes(const common::ObString &text)
 } // namespace
 
 
-bool ObFTParser::is_builtin() const
-{
-  return fulltext_analysis::check_parser(analysis_bytes(parser_name_.str(), parser_name_.len()))
-      == fulltext_analysis::ConfigStatus::Ok;
-}
-
 int ObFTParser::init(const common::ObString &parser_name)
 {
   int ret = OB_SUCCESS;
   if (OB_FAIL(parser_name_.set_name(parser_name))) {
-  } else if (!is_builtin()) {
+  } else if (fulltext_analysis::ParserKind::Unknown == (kind_ = fulltext_analysis::parse_parser(
+                 analysis_bytes(parser_name_.str(), parser_name_.len())))) {
     ret = OB_FUNCTION_NOT_DEFINED;
     LOG_USER_ERROR(OB_FUNCTION_NOT_DEFINED, parser_name.length(), parser_name.ptr());
   } else {
@@ -86,7 +81,8 @@ int ObFTParser::parse_from_str(const char *parser_name, const int64_t buf_len)
     } else if (OB_FAIL(ob_strtoll(token, end_ptr, parser_version_))) {
     } else if (OB_NOT_NULL(token = STRTOK_R(nullptr, ".", &saveptr))) {
       ret = OB_ERR_UNEXPECTED;
-    } else if (!is_builtin()) {
+    } else if (fulltext_analysis::ParserKind::Unknown == (kind_ = fulltext_analysis::parse_parser(
+                 analysis_bytes(parser_name_.str(), parser_name_.len())))) {
       ret = OB_FUNCTION_NOT_DEFINED;
       LOG_USER_ERROR(OB_FUNCTION_NOT_DEFINED, static_cast<int>(buf_len), parser_name);
     } else if (OB_UNLIKELY(parser_version_ < 0)) {
@@ -104,7 +100,7 @@ int ObFTParser::serialize_to_str(char *buf, const int64_t buf_len)
   int64_t pos = 0;
   if (OB_ISNULL(buf) || OB_UNLIKELY(buf_len < OB_FT_PARSER_NAME_LENGTH)) {
     ret = OB_INVALID_ARGUMENT;
-  } else if (OB_UNLIKELY(parser_version_ < 0 || !is_builtin())) {
+  } else if (OB_UNLIKELY(parser_version_ < 0 || kind_ == fulltext_analysis::ParserKind::Unknown)) {
     ret = OB_NOT_SUPPORTED;
   } else if (OB_FAIL(common::databuff_printf(buf, buf_len, pos, "%.*s.%" PRId64,
           static_cast<int>(parser_name_.len()), parser_name_.str(),
@@ -132,15 +128,50 @@ int ObFTParseHelper::init(
     ret = OB_INIT_TWICE;
   } else if (OB_ISNULL(allocator) || OB_UNLIKELY(parser_name.empty())) {
     ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(parser_name_.parse_from_str(parser_name.ptr(), parser_name.length()))) {
   } else {
-    const auto &name = parser_name_.get_parser_name();
-    auto analysis = fulltext_analysis::open_analysis(analysis_bytes(name.str(), name.len()),
-                                                     analysis_bytes(parser_properties));
-    if (!analysis->ready()) {
-      ret = OB_INVALID_ARGUMENT;
+    ObFTParser parser;
+    if (OB_FAIL(parser.parse_from_str(parser_name.ptr(), parser_name.length()))) {
     } else {
-      analysis_ = analysis.into_raw();
+      ret = open_analysis(allocator, parser, parser_properties, nullptr);
+    }
+  }
+  return ret;
+}
+
+int ObFTParseHelper::init(
+    common::ObIAllocator *allocator,
+    const ObFTParser &parser,
+    const common::ObString &parser_properties,
+    common::ObCollationType collation)
+{
+  return open_analysis(allocator, parser, parser_properties, &collation);
+}
+
+int ObFTParseHelper::open_analysis(
+    common::ObIAllocator *allocator,
+    const ObFTParser &parser,
+    const common::ObString &parser_properties,
+    const common::ObCollationType *collation)
+{
+  int ret = OB_SUCCESS;
+  using fulltext_analysis::ConfigStatus;
+  if (nullptr != analysis_) {
+    ret = OB_INIT_TWICE;
+  } else if (OB_ISNULL(allocator)) {
+    ret = OB_INVALID_ARGUMENT;
+  } else if (nullptr != collation && parser.kind() == fulltext_analysis::ParserKind::Ik
+             && ObCharset::charset_type_by_coll(*collation) != CHARSET_UTF8MB4) {
+    ret = ObFTParserJsonProps::report_config_error(parser, ConfigStatus::IkCharset);
+  } else {
+    ConfigStatus status;
+    auto *analysis = fulltext_analysis::open_analysis(
+        parser.kind(), analysis_bytes(parser_properties), status);
+    if (nullptr == analysis) {
+      ret = nullptr == collation ? OB_INVALID_ARGUMENT
+                                 : ObFTParserJsonProps::report_config_error(parser, status);
+    } else {
+      analysis_ = analysis;
+      parser_name_ = parser;
       allocator_ = allocator;
     }
   }
@@ -217,13 +248,14 @@ int ObFTParseHelper::check_is_the_same(
   if (nullptr != analysis_) {
     if (OB_FAIL(parser_name.parse_from_str(parser_name_str.ptr(), parser_name_str.length()))) {
     } else if (parser_name == parser_name_) {
-      const auto &name = parser_name.get_parser_name();
-      const auto analysis = fulltext_analysis::open_analysis(
-          analysis_bytes(name.str(), name.len()), analysis_bytes(parser_properties));
-      if (!analysis->ready()) {
+      fulltext_analysis::ConfigStatus status;
+      auto *analysis = fulltext_analysis::open_analysis(
+          parser_name.kind(), analysis_bytes(parser_properties), status);
+      if (nullptr == analysis) {
         ret = OB_INVALID_ARGUMENT;
       } else {
-        is_same = analysis_->same_config(*analysis);
+        auto config = rust::Box<fulltext_analysis::Analysis>::from_raw(analysis);
+        is_same = analysis_->same_config(*config);
       }
     }
   }

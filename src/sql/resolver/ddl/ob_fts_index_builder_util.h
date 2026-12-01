@@ -26,6 +26,7 @@ namespace oceanbase { namespace sql { class ObSchemaChecker; class ObSqlSchemaGu
 #include "data_plane/fts/ob_fts_literal.h"
 namespace oceanbase { namespace sql { class ObRawExpr; class ObRawExprFactory; } }  // fwd: previously re-exported through the share schema include chain
 namespace oceanbase::sql::peg { struct Node; }
+namespace oceanbase::storage { class ObFTParser; }
 
 namespace oceanbase
 {
@@ -244,11 +245,9 @@ private:
   static int check_fulltext_index_allowed(
       const ObTableSchema &data_schema,
       const obcall::ObCreateIndexArg *index_arg);
-  static int generate_fts_parser_name(
-      obcall::ObCreateIndexArg &arg,
-      ObIAllocator &allocator);
   static int generate_fts_parser_property(
       const share::schema::ObTableSchema &data_schema,
+      const storage::ObFTParser &parser,
       obcall::ObCreateIndexArg &arg,
       ObIAllocator &allocator);
   static int add_skip_index_for_index_column(schema::ObColumnSchemaV2 &column_schema);

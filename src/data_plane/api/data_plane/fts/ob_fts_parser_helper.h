@@ -26,7 +26,10 @@
 
 namespace oceanbase
 {
-namespace fulltext_analysis { struct Analysis; }
+namespace fulltext_analysis {
+struct Analysis;
+enum class ParserKind : uint8_t;
+}
 
 namespace common
 {
@@ -45,6 +48,7 @@ public:
   int parse_from_str(const char *parser_name, int64_t buf_len);
   int serialize_to_str(char *buf, int64_t buf_len);
 
+  fulltext_analysis::ParserKind kind() const { return kind_; }
   const ObFTParserName &get_parser_name() const { return parser_name_; }
   bool operator==(const ObFTParser &other) const
   {
@@ -53,10 +57,9 @@ public:
   TO_STRING_KV(K_(parser_name), K_(parser_version));
 
 private:
-  bool is_builtin() const;
-
   ObFTParserName parser_name_;
   int64_t parser_version_;
+  fulltext_analysis::ParserKind kind_{};
 };
 
 class ObFTParseHelper final
@@ -70,6 +73,10 @@ public:
       common::ObIAllocator *allocator,
       const common::ObString &parser_name,
       const common::ObString &parser_properties);
+  int init(common::ObIAllocator *allocator,
+           const ObFTParser &parser,
+           const common::ObString &parser_properties,
+           common::ObCollationType collation);
   /**
    * Split document into multiple words
    *
@@ -118,6 +125,10 @@ public:
 private:
   common::ObIAllocator *allocator_;
   fulltext_analysis::Analysis *analysis_;
+  int open_analysis(common::ObIAllocator *allocator,
+                    const ObFTParser &parser,
+                    const common::ObString &parser_properties,
+                    const common::ObCollationType *collation);
   ObFTParser parser_name_;
 
   static constexpr const char *ENTRY_NAME_DOC_LEN = "doc_len";
