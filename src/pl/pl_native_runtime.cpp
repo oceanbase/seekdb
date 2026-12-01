@@ -567,6 +567,14 @@ bool sql_completion(const runtime::ConditionSpec &condition)
       && (condition.sqlstate[1] == '1' || condition.sqlstate[1] == '2');
 }
 
+runtime::WarningWindow warning_window(bool reset = false)
+{
+  const auto *buffer = ob_get_tsi_warning_buffer();
+  const uint32_t total = buffer == nullptr ? 0 : buffer->get_total_warning_count();
+  const uint32_t count = buffer == nullptr ? 0 : buffer->get_readable_warning_count();
+  return {total - count, total, reset};
+}
+
 void publish_caught_condition(ObWarningBuffer &buffer, const runtime::ConditionSpec &condition)
 {
   char state[6]{};
@@ -598,12 +606,19 @@ struct WarningSnapshot
     }
   }
 
+  bool was_reset() const
+  {
+    const auto *buffer = ob_get_tsi_warning_buffer();
+    return buffer != buffer_ || (buffer != nullptr
+        && (buffer->get_warning_reset_generation() != generation_ || buffer->get_total_warning_count() < total_));
+  }
+
   rust::Vec<runtime::ConditionSpec> changes() const
   {
     rust::Vec<runtime::ConditionSpec> warnings;
     const auto *buffer = ob_get_tsi_warning_buffer();
     if (buffer != nullptr) {
-      const bool reset = buffer != buffer_ || buffer->get_warning_reset_generation() != generation_;
+      const bool reset = was_reset();
       const uint32_t count = buffer->get_readable_warning_count();
       const uint32_t total = buffer->get_total_warning_count();
       if (reset || total > total_) {
@@ -810,6 +825,9 @@ int ObPLExecState::execute_native(bool &used)
       result = runtime::step(executor, frame, STEP_BUDGET);
     } else if (result.kind == Kind::Warning) {
       publish_signal(*ctx.exec_ctx_->get_my_session(), result.condition, true);
+      if (routine->has_handlers_) {
+        runtime::prune_warnings(executor, frame, warning_window());
+      }
       result = runtime::step(executor, frame, STEP_BUDGET);
     } else if (result.kind == Kind::CheckStatus) {
       ret = ObSPIService::spi_check_early_exit(&ctx);
@@ -901,7 +919,8 @@ int ObPLExecState::execute_native(bool &used)
           result = runtime::resume(executor, frame, result.ordinal,
               std::move(outputs), std::move(failure),
               code == OB_SUCCESS && routine->has_handlers_ ? warnings.changes()
-                  : rust::Vec<runtime::ConditionSpec>{});
+                  : rust::Vec<runtime::ConditionSpec>{},
+              routine->has_handlers_ ? warning_window(warnings.was_reset()) : runtime::WarningWindow{});
         }
       }
     }

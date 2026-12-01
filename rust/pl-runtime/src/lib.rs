@@ -40,6 +40,7 @@ pub enum Instruction {
     },
     Jump(Address),
     ClearDiagnostics,
+    ApplyDeferredWarnings,
     Sql {
         command: SqlId,
         bindings: Box<[NodeId]>,
@@ -79,6 +80,7 @@ pub struct Program {
     expressions: Expressions,
     outputs: Box<[Slot]>,
     handlers: Box<[Handler]>,
+    warning_boundaries: Box<[(Address, Address)]>,
     slots: usize,
     cursor_slots: usize,
 }
@@ -145,6 +147,7 @@ impl Program {
                 | Instruction::Signal(_)
                 | Instruction::Resignal(_)
                 | Instruction::ClearDiagnostics
+                | Instruction::ApplyDeferredWarnings
                 | Instruction::EndHandler => true,
             };
             if !valid {
@@ -159,6 +162,7 @@ impl Program {
             expressions,
             outputs: outputs.into_boxed_slice(),
             handlers: Box::new([]),
+            warning_boundaries: Box::new([]),
             slots,
             cursor_slots,
         })
@@ -173,6 +177,31 @@ impl Program {
         }
         self.handlers = handlers.into_boxed_slice();
         Ok(self)
+    }
+
+    pub fn with_warning_boundaries(
+        mut self,
+        mut boundaries: Vec<(Address, Address)>,
+    ) -> Result<Self, InvalidProgram> {
+        boundaries.sort_unstable();
+        if boundaries.windows(2).any(|pair| pair[0].0 == pair[1].0)
+            || boundaries.iter().any(|&(request, boundary)| {
+                request >= boundary
+                    || !matches!(self.instructions.get(request), Some(Instruction::Sql { .. }))
+                    || !matches!(self.instructions.get(boundary), Some(Instruction::ApplyDeferredWarnings))
+            })
+        {
+            return Err(InvalidProgram);
+        }
+        self.warning_boundaries = boundaries.into_boxed_slice();
+        Ok(self)
+    }
+
+    fn warning_boundary(&self, address: Address) -> Option<Address> {
+        self.warning_boundaries
+            .binary_search_by_key(&address, |&(request, _)| request)
+            .ok()
+            .map(|index| self.warning_boundaries[index].1)
     }
 }
 
@@ -207,6 +236,13 @@ pub enum SqlReply {
     },
     Unchanged(Option<Condition>),
     Failure(Condition),
+}
+
+#[derive(Clone, Copy, Default)]
+pub struct WarningWindow {
+    pub first: u32,
+    pub total: u32,
+    pub reset: bool,
 }
 
 #[derive(Debug, PartialEq)]
@@ -261,7 +297,14 @@ struct Frame {
     pending: Option<RequestId>,
     ordinal: u64,
     handlers: Vec<ActiveHandler>,
+    deferred_warnings: Vec<DeferredWarning>,
     open_cursors: Vec<bool>,
+}
+
+struct DeferredWarning {
+    boundary: Address,
+    ordinal: u32,
+    condition: Condition,
 }
 
 struct ActiveHandler {
@@ -286,6 +329,7 @@ impl ActiveHandler {
 enum Progress {
     Running,
     ClearDiagnostics,
+    HandlerBoundary,
     HandlerExited,
     Warning(Condition),
     Sql(SqlRequest),
@@ -308,8 +352,19 @@ impl Frame {
             }
             Instruction::Jump(address) => next = *address,
             Instruction::ClearDiagnostics => {
+                self.deferred_warnings.clear();
                 self.next = next;
                 return Ok(Progress::ClearDiagnostics);
+            }
+            Instruction::ApplyDeferredWarnings => {
+                while let Some(index) = self.deferred_warnings.iter()
+                    .position(|warning| warning.boundary == self.next)
+                {
+                    let warning = self.deferred_warnings.remove(index);
+                    if self.handle(warning.condition, false).is_ok() {
+                        return Ok(Progress::HandlerBoundary);
+                    }
+                }
             }
             Instruction::Branch {
                 condition,
@@ -425,6 +480,7 @@ impl Frame {
         let Some((_, handler)) = best else {
             return Err(condition);
         };
+        self.deferred_warnings.clear();
         while self
             .handlers
             .last()
@@ -443,6 +499,14 @@ impl Frame {
         });
         self.next = handler.entry;
         Ok(())
+    }
+
+    fn prune_warnings(warnings: &mut Vec<DeferredWarning>, window: WarningWindow) {
+        if window.reset {
+            warnings.clear();
+        } else {
+            warnings.retain(|warning| warning.ordinal >= window.first);
+        }
     }
 }
 
@@ -483,6 +547,7 @@ impl Runtime {
             pending: None,
             ordinal: 0,
             handlers: Vec::new(),
+            deferred_warnings: Vec::new(),
             open_cursors,
         });
         Ok(id)
@@ -497,6 +562,7 @@ impl Runtime {
             match frame.run_one() {
                 Ok(Progress::Running) => {}
                 Ok(Progress::ClearDiagnostics) => return Ok(Event::ClearDiagnostics),
+                Ok(Progress::HandlerBoundary) => return Ok(Event::HandlerBoundary),
                 Ok(Progress::HandlerExited) => return Ok(Event::HandlerExited),
                 Ok(Progress::Warning(condition)) => match frame.handle(condition, true) {
                     Ok(()) => return Ok(Event::HandlerBoundary),
@@ -560,6 +626,7 @@ impl Runtime {
         &mut self,
         request: RequestId,
         result: SqlReply,
+        warnings: WarningWindow,
     ) -> Result<Option<Event>, ProtocolError> {
         let frame = self.current(request.frame)?;
         if frame.pending != Some(request) {
@@ -585,6 +652,7 @@ impl Runtime {
             .checked_add(1)
             .ok_or(ProtocolError::IdentifierExhausted)?;
         frame.pending = None;
+        Frame::prune_warnings(&mut frame.deferred_warnings, warnings);
         if matches!(&result, SqlReply::Values(_) | SqlReply::Warnings { .. }) {
             if let Some((slot, action)) = cursor {
                 match action {
@@ -604,9 +672,20 @@ impl Runtime {
                 for (&slot, value) in outputs.iter().zip(values) {
                     frame.locals[slot] = value;
                 }
-                for condition in conditions {
-                    if frame.handle(condition, false).is_ok() {
-                        return Ok(Some(Event::HandlerBoundary));
+                if let Some(boundary) = frame.program.warning_boundary(frame.next) {
+                    let first = warnings.total.saturating_sub(conditions.len() as u32);
+                    frame.deferred_warnings.extend(
+                        conditions.into_iter().enumerate().map(|(index, condition)| DeferredWarning {
+                            boundary,
+                            ordinal: first.saturating_add(index as u32),
+                            condition,
+                        }),
+                    );
+                } else {
+                    for condition in conditions {
+                        if frame.handle(condition, false).is_ok() {
+                            return Ok(Some(Event::HandlerBoundary));
+                        }
                     }
                 }
             }
@@ -625,6 +704,12 @@ impl Runtime {
         }
         frame.next += 1;
         Ok(None)
+    }
+
+    pub fn prune_warnings(&mut self, id: FrameId, window: WarningWindow) -> Result<(), ProtocolError> {
+        let frame = self.current(id)?;
+        Frame::prune_warnings(&mut frame.deferred_warnings, window);
+        Ok(())
     }
 
     pub fn cancel(&mut self, id: FrameId) -> Result<Event, ProtocolError> {

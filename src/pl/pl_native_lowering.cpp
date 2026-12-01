@@ -134,7 +134,7 @@ public:
     }
     // A handler around a compound statement must observe that statement's
     // warning boundary, which can be later than the condition's SQL reply.
-    if (uses_sql_control_ && !handlers_.empty()) {
+    if (unsupported_warning_order_ && !handlers_.empty()) {
       return nullptr;
     }
     rust::Vec<size_t> outputs;
@@ -1274,7 +1274,8 @@ private:
     return true;
   }
 
-  bool control_expression(const ObRawExpr *expr, int64_t expression_index, size_t &root)
+  bool control_expression(const ObRawExpr *expr, int64_t expression_index, size_t &root,
+                          bool defer_warnings = false)
   {
     if (expression(expr, root)) {
       return true;
@@ -1286,8 +1287,38 @@ private:
       return false;
     }
     uses_sql_control_ = true;
+    unsupported_warning_order_ |= !defer_warnings;
     root = slot_expression(temporary);
     return true;
+  }
+
+  void finish_warning_boundary(size_t first_request, size_t after_requests)
+  {
+    const size_t boundary = statements_.size();
+    bool needed = false;
+    for (size_t index = first_request; index < after_requests; ++index) {
+      if (statements_[index].op == StatementOp::Sql) {
+        statements_[index].warning_boundary = boundary;
+        needed = true;
+      }
+    }
+    if (needed) {
+      emit(StatementOp::ApplyDeferredWarnings);
+    }
+  }
+
+  bool contains_transfer_out(size_t begin) const
+  {
+    for (size_t index = begin; index < statements_.size(); ++index) {
+      const auto &statement = statements_[index];
+      if (statement.op == StatementOp::Return || statement.op == StatementOp::ReturnVoid
+          || (statement.op == StatementOp::Jump
+              && (statement.destination == 0 || statement.destination < begin
+                  || statement.destination > statements_.size()))) {
+        return true;
+      }
+    }
+    return false;
   }
 
   size_t slot_expression(size_t slot)
@@ -1343,6 +1374,7 @@ private:
       case PL_VAR: {
         const auto &declaration = static_cast<const ObPLDeclareVarStmt &>(statement);
         if (declaration.get_default() != OB_INVALID_INDEX) {
+          const size_t begin = statements_.size();
           const auto *expr = declaration.get_default_expr();
           const bool native = expression(expr, value);
           for (int64_t index = 0; index < declaration.get_index().count(); ++index) {
@@ -1353,7 +1385,9 @@ private:
               return false;
             }
           }
-          uses_sql_control_ |= !native && declaration.get_index().count() > 1;
+          if (!native && declaration.get_index().count() > 1) {
+            finish_warning_boundary(begin, statements_.size());
+          }
         }
         return true;
       }
@@ -1383,7 +1417,8 @@ private:
       }
       case PL_IF: {
         const auto &branch = static_cast<const ObPLIfStmt &>(statement);
-        if (!control_expression(branch.get_cond_expr(), branch.get_cond(), value)) {
+        const size_t begin = statements_.size();
+        if (!control_expression(branch.get_cond_expr(), branch.get_cond(), value, true)) {
           return false;
         }
         const size_t condition = emit(StatementOp::Branch, value);
@@ -1399,6 +1434,13 @@ private:
             return false;
           }
           statements_[jump].destination = statements_.size();
+        }
+        if (begin != condition) {
+          if (contains_transfer_out(begin)) {
+            unsupported_warning_order_ = true;
+          } else {
+            finish_warning_boundary(begin, condition);
+          }
         }
         return true;
       }
@@ -1446,15 +1488,17 @@ private:
       }
       case PL_DO: {
         const auto &evaluate = static_cast<const ObPLDoStmt &>(statement);
+        const size_t begin = statements_.size();
         for (int64_t i = 0; i < evaluate.get_value().count(); ++i) {
           const auto *expr = evaluate.get_value_expr(i);
           if (expression(expr, value)) {
             emit(StatementOp::Evaluate, value);
           } else if (!evaluate_sql_scalar(expr, evaluate.get_value_index(i), std::nullopt)) {
             return false;
-          } else {
-            uses_sql_control_ |= evaluate.get_value().count() > 1;
           }
+        }
+        if (evaluate.get_value().count() > 1) {
+          finish_warning_boundary(begin, statements_.size());
         }
         return true;
       }
@@ -1480,6 +1524,7 @@ private:
   std::vector<runtime::ConditionSpec> raised_conditions_;
   size_t cursor_slots_ = 0;
   bool uses_sql_control_ = false;
+  bool unsupported_warning_order_ = false;
 };
 
 } // namespace

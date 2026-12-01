@@ -1,0 +1,68 @@
+--disable_query_log
+SET @old_creators = @@global.log_bin_trust_function_creators;
+SET GLOBAL log_bin_trust_function_creators = 1;
+DELIMITER //;
+CREATE FUNCTION warn_and_true() RETURNS BIGINT
+BEGIN
+  SIGNAL SQLSTATE '01000' SET MYSQL_ERRNO = 33000, MESSAGE_TEXT = 'condition warning';
+  RETURN 1;
+END//
+CREATE FUNCTION error_and_true() RETURNS BIGINT
+BEGIN
+  SIGNAL SQLSTATE '45000' SET MYSQL_ERRNO = 33001, MESSAGE_TEXT = 'condition error';
+  RETURN 1;
+END//
+CREATE PROCEDURE condition_warn(OUT value_seen BIGINT)
+BEGIN
+  DECLARE CONTINUE HANDLER FOR 33000 SET value_seen = value_seen + 1;
+  SET value_seen = 0;
+  IF warn_and_true() = 1 THEN
+    SET value_seen = 10;
+  END IF;
+  SET value_seen = value_seen + 100;
+END//
+CREATE PROCEDURE condition_error(OUT value_seen BIGINT)
+BEGIN
+  DECLARE CONTINUE HANDLER FOR 33001 SET value_seen = value_seen + 1;
+  SET value_seen = 0;
+  IF error_and_true() = 1 THEN
+    SET value_seen = 10;
+  END IF;
+  SET value_seen = value_seen + 100;
+END//
+CREATE PROCEDURE condition_reset(OUT value_seen BIGINT)
+BEGIN
+  DECLARE CONTINUE HANDLER FOR 33000 SET value_seen = value_seen + 1;
+  SET value_seen = 0;
+  IF warn_and_true() = 1 THEN
+    SET @diag_reset = 1;
+    SET value_seen = 10;
+  END IF;
+  SET value_seen = value_seen + 100;
+END//
+CREATE PROCEDURE do_twice(OUT value_seen BIGINT)
+BEGIN
+  DECLARE CONTINUE HANDLER FOR 33000 SET value_seen = value_seen + 1;
+  SET value_seen = 0;
+  DO warn_and_true(), warn_and_true();
+  SET value_seen = value_seen + 10;
+END//
+DELIMITER ;//
+--enable_query_log
+CALL condition_warn(@v);
+SELECT @v;
+CALL condition_error(@v);
+SELECT @v;
+CALL condition_reset(@v);
+SELECT @v;
+CALL do_twice(@v);
+SELECT @v;
+--disable_query_log
+DROP PROCEDURE condition_reset;
+DROP PROCEDURE do_twice;
+DROP PROCEDURE condition_warn;
+DROP PROCEDURE condition_error;
+DROP FUNCTION warn_and_true;
+DROP FUNCTION error_and_true;
+SET GLOBAL log_bin_trust_function_creators = @old_creators;
+--enable_query_log

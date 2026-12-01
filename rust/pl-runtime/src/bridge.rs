@@ -126,6 +126,7 @@ mod ffi {
         Branch,
         Jump,
         ClearDiagnostics,
+        ApplyDeferredWarnings,
         Sql,
         CursorOpen,
         CursorFetch,
@@ -144,6 +145,7 @@ mod ffi {
         destination: usize,
         sql: u32,
         cursor: usize,
+        warning_boundary: usize,
         bindings: Vec<usize>,
         outputs: Vec<usize>,
     }
@@ -188,6 +190,12 @@ mod ffi {
     struct SqlFailure {
         leave_outputs_unchanged: bool,
         condition: ConditionSpec,
+    }
+
+    struct WarningWindow {
+        first: u32,
+        total: u32,
+        reset: bool,
     }
 
     enum ConditionSeverity {
@@ -271,7 +279,9 @@ mod ffi {
             outputs: Vec<Scalar>,
             failure: SqlFailure,
             diagnostics: Vec<ConditionSpec>,
+            warning_window: WarningWindow,
         ) -> StepResult;
+        fn prune_warnings(runtime: &mut Runtime, frame: u64, warning_window: WarningWindow);
         fn cancel(runtime: &mut Runtime, frame: u64) -> StepResult;
     }
 }
@@ -557,6 +567,7 @@ fn instruction(
         },
         Op::Jump => Instruction::Jump(spec.destination),
         Op::ClearDiagnostics => Instruction::ClearDiagnostics,
+        Op::ApplyDeferredWarnings => Instruction::ApplyDeferredWarnings,
         Op::Sql => Instruction::Sql {
             command: spec.sql,
             bindings: spec.bindings.clone().into_boxed_slice(),
@@ -629,9 +640,16 @@ fn prepare(
             .map(|spec| instruction(spec, signals, raised_conditions))
             .collect::<Option<_>>()?;
         let handlers = handlers.iter().map(handler).collect::<Option<_>>()?;
+        let warning_boundaries = statements
+            .iter()
+            .enumerate()
+            .filter(|(_, spec)| spec.warning_boundary != 0)
+            .map(|(address, spec)| (address, spec.warning_boundary))
+            .collect();
         Program::prepare(instructions, expressions, outputs.to_vec(), slots)
             .ok()
             .and_then(|program| program.with_handlers(handlers).ok())
+            .and_then(|program| program.with_warning_boundaries(warning_boundaries).ok())
             .map(Arc::new)
     })();
     Box::new(PreparedRoutine(program))
@@ -862,6 +880,7 @@ fn resume(
     outputs: Vec<ffi::Scalar>,
     failure: ffi::SqlFailure,
     diagnostics: Vec<ffi::ConditionSpec>,
+    warning_window: ffi::WarningWindow,
 ) -> ffi::StepResult {
     let reply = if failure.leave_outputs_unchanged {
         SqlReply::Unchanged(Some(condition(failure.condition)))
@@ -888,11 +907,25 @@ fn resume(
         frame: FrameId(frame),
         ordinal,
     };
-    match runtime.resume(request, reply) {
+    match runtime.resume(request, reply, warning_window.into()) {
         Ok(Some(event)) => event.into(),
         Ok(None) => ffi::StepResult::new(ffi::StepKind::CheckStatus),
         Err(_) => ffi::StepResult::new(ffi::StepKind::Invalid),
     }
+}
+
+impl From<ffi::WarningWindow> for crate::WarningWindow {
+    fn from(window: ffi::WarningWindow) -> Self {
+        Self {
+            first: window.first,
+            total: window.total,
+            reset: window.reset,
+        }
+    }
+}
+
+fn prune_warnings(runtime: &mut Runtime, frame: u64, warning_window: ffi::WarningWindow) {
+    let _ = runtime.prune_warnings(FrameId(frame), warning_window.into());
 }
 
 fn cancel(runtime: &mut Runtime, frame: u64) -> ffi::StepResult {

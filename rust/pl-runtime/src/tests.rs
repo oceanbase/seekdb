@@ -80,7 +80,7 @@ fn native_loop_yields_one_query_and_resumes_with_its_owned_result() {
 
     let bytes = Value::Binary(Arc::from([0, 255]));
     assert_eq!(
-        runtime.resume(query.id, SqlReply::Values(vec![bytes.clone()])),
+        runtime.resume(query.id, SqlReply::Values(vec![bytes.clone()]), WarningWindow::default()),
         Ok(None)
     );
     assert_eq!(
@@ -107,11 +107,11 @@ fn reentry_keeps_the_parent_suspended_and_replies_are_frame_scoped() {
     let child_query = run_to_query(&mut runtime, child);
 
     assert_eq!(
-        runtime.resume(parent_query.id, SqlReply::Values(vec![Value::Null])),
+        runtime.resume(parent_query.id, SqlReply::Values(vec![Value::Null]), WarningWindow::default()),
         Err(ProtocolError::InvalidFrame)
     );
     assert_eq!(
-        runtime.resume(child_query.id, SqlReply::Values(vec![])),
+        runtime.resume(child_query.id, SqlReply::Values(vec![]), WarningWindow::default()),
         Err(ProtocolError::InvalidOutputCount)
     );
     assert_eq!(runtime.step(child, 100), Err(ProtocolError::WrongReply));
@@ -120,11 +120,11 @@ fn reentry_keeps_the_parent_suspended_and_replies_are_frame_scoped() {
         Ok(Event::Complete(Err(Fault::Cancelled)))
     );
     assert_eq!(
-        runtime.resume(child_query.id, SqlReply::Values(vec![Value::Null])),
+        runtime.resume(child_query.id, SqlReply::Values(vec![Value::Null]), WarningWindow::default()),
         Err(ProtocolError::InvalidFrame)
     );
     assert_eq!(
-        runtime.resume(parent_query.id, SqlReply::Values(vec![Value::Null])),
+        runtime.resume(parent_query.id, SqlReply::Values(vec![Value::Null]), WarningWindow::default()),
         Ok(None)
     );
     assert_eq!(
@@ -177,7 +177,7 @@ fn host_conditions_preserve_identity_and_message() {
         internal: false,
     };
     assert_eq!(
-        runtime.resume(query.id, SqlReply::Failure(condition())),
+        runtime.resume(query.id, SqlReply::Failure(condition()), WarningWindow::default()),
         Ok(Some(Event::Complete(Err(Fault::Sql(condition()))))),
     );
     assert_eq!(runtime.step(frame, 100), Err(ProtocolError::InvalidFrame));
@@ -194,7 +194,7 @@ fn a_query_without_a_row_leaves_its_destinations_unchanged() {
         .unwrap();
     let query = run_to_query(&mut runtime, frame);
     assert_eq!(
-        runtime.resume(query.id, SqlReply::Unchanged(None)),
+        runtime.resume(query.id, SqlReply::Unchanged(None), WarningWindow::default()),
         Ok(None)
     );
     assert_eq!(
@@ -277,7 +277,7 @@ fn inner_handler_takes_precedence_and_the_next_statement_resumes() {
     let frame = runtime.enter(Arc::new(program), vec![]).unwrap();
     let request = run_to_query(&mut runtime, frame);
     assert_eq!(
-        runtime.resume(request.id, SqlReply::Failure(duplicate_key())),
+        runtime.resume(request.id, SqlReply::Failure(duplicate_key()), WarningWindow::default()),
         Ok(Some(Event::HandlerBoundary))
     );
     assert_eq!(
@@ -383,8 +383,88 @@ fn stacked_diagnostics_are_scoped_to_the_pending_handler_request() {
     assert_eq!(stacked.count, 5);
     assert_eq!(stacked.condition.mysql_errno, 30029);
     assert_eq!(&*stacked.condition.message, b"raised warning");
-    runtime.resume(request.id, SqlReply::Values(vec![])).unwrap();
+    runtime.resume(request.id, SqlReply::Values(vec![]), WarningWindow::default()).unwrap();
     assert_eq!(runtime.stacked_diagnostics(request.id), Err(ProtocolError::WrongReply));
+}
+
+#[test]
+fn deferred_warnings_fire_at_the_statement_end_while_still_readable() {
+    let expressions = Expressions::prepare(vec![Node::Constant(Value::Signed(9))]).unwrap();
+    let request = |command| Instruction::Sql {
+        command,
+        bindings: Box::new([]),
+        outputs: Box::new([]),
+    };
+    let program = Program::prepare(
+        vec![
+            request(10),
+            request(11),
+            Instruction::ApplyDeferredWarnings,
+            Instruction::Return(None),
+            Instruction::Assign { slot: 0, expression: 0 },
+            Instruction::EndHandler,
+        ],
+        expressions,
+        vec![0],
+        1,
+    )
+    .unwrap()
+    .with_handlers(vec![Handler {
+        protected: 0..3,
+        depth: 0,
+        entry: 4,
+        body_end: 6,
+        resume: 3,
+        conditions: Box::new([Matcher::ErrorNumber(33000)]),
+    }])
+    .unwrap()
+    .with_warning_boundaries(vec![(0, 2)])
+    .unwrap();
+    let program = Arc::new(program);
+    for (window, caught) in [
+        (WarningWindow { first: 0, total: 1, reset: false }, true),
+        (WarningWindow { first: 1, total: 65, reset: false }, false),
+        (WarningWindow { first: 0, total: 0, reset: true }, false),
+    ] {
+        let mut runtime = Runtime::default();
+        let frame = runtime.enter(program.clone(), vec![]).unwrap();
+        let Event::Sql(first) = runtime.step(frame, 10).unwrap() else {
+            panic!("expected the condition request");
+        };
+        let warning = Condition {
+            code: 0,
+            mysql_errno: 33000,
+            sqlstate: *b"01000",
+            message: Box::from(&b"first warning"[..]),
+            severity: Severity::Warning,
+            internal: false,
+        };
+        assert_eq!(
+            runtime.resume(
+                first.id,
+                SqlReply::Warnings { values: vec![], conditions: vec![warning] },
+                WarningWindow { first: 0, total: 1, reset: false },
+            ),
+            Ok(None),
+        );
+        let Event::Sql(second) = runtime.step(frame, 10).unwrap() else {
+            panic!("expected the body request before the handler");
+        };
+        assert_eq!(second.command, 11);
+        assert_eq!(runtime.resume(second.id, SqlReply::Values(vec![]), window), Ok(None));
+        if caught {
+            assert_eq!(runtime.step(frame, 10), Ok(Event::HandlerBoundary));
+            assert_eq!(runtime.step(frame, 10), Ok(Event::HandlerExited));
+        }
+        assert_eq!(
+            runtime.step(frame, 10),
+            Ok(Event::Complete(Ok(Completion {
+                returned: Return::Procedure,
+                outputs: vec![if caught { Value::Signed(9) } else { Value::Null }],
+                restore_diagnostics: false,
+            }))),
+        );
+    }
 }
 
 #[test]
@@ -438,7 +518,7 @@ fn sqlwarning_and_sqlexception_use_severity_independently_of_sqlstate() {
     let frame = runtime.enter(Arc::new(program), vec![]).unwrap();
     let request = run_to_query(&mut runtime, frame);
     assert_eq!(
-        runtime.resume(request.id, SqlReply::Unchanged(Some(warning))),
+        runtime.resume(request.id, SqlReply::Unchanged(Some(warning)), WarningWindow::default()),
         Ok(Some(Event::HandlerBoundary))
     );
     assert_eq!(
@@ -478,7 +558,7 @@ fn cursor_transitions_follow_host_completion_and_stop_invalid_fetches() {
         let request = run_to_query(&mut runtime, frame);
         assert_eq!(request.command, command);
         assert_eq!(
-            runtime.resume(request.id, SqlReply::Values(reply)),
+            runtime.resume(request.id, SqlReply::Values(reply), WarningWindow::default()),
             Ok(None)
         );
     }
