@@ -35,7 +35,7 @@ struct DdlWaitAdapter;
 struct TaskObservation;
 TaskObservation observe_ddl_task(DdlWaitAdapter &ctx, int64_t task_id, bool retry_task) noexcept;
 bool ddl_writes_blocked() noexcept;
-int32_t ddl_session_interruption(const DdlWaitAdapter &ctx) noexcept;
+int32_t ddl_session_interruption(const DdlWaitAdapter &ctx, bool index_drop) noexcept;
 bool request_ddl_cancel(const DdlWaitAdapter &ctx) noexcept;
 bool ddl_runtime_stopping(const DdlWaitAdapter &ctx) noexcept;
 void pause_ddl_poll(uint64_t interval_us) noexcept;
@@ -119,6 +119,13 @@ RecyclePurgeWork has_recycle_purge_work(RecyclePurgeBatch batch) noexcept;
 RecyclePurgeCount purge_recycle_batch(const ObExecContext &ctx, RecyclePurgeBatch batch,
     rust::Slice<const uint8_t> ddl_sql) noexcept;
 
+struct DropIndexCatalogEntry;
+struct MutationSubmission;
+DropIndexCatalogEntry read_drop_index(const TableMutationCatalogAdapter &ctx, TableNameInput table,
+    rust::Slice<const uint8_t> index) noexcept;
+MutationSubmission submit_drop_index(const ObExecContext &ctx, TableNameInput table,
+    rust::Slice<const uint8_t> index, rust::Slice<const uint8_t> ddl_sql) noexcept;
+int32_t wait_for_index_drop(const ObExecContext &ctx, int64_t task_id) noexcept;
 struct DropCatalogContext;
 struct RenameCatalogContext;
 struct TableMutationName;
@@ -126,7 +133,6 @@ struct TableMutationPair;
 struct DropTableOptions;
 struct RenameOptions;
 struct RenameItem;
-struct MutationSubmission;
 DropCatalogContext drop_table_context(const TableMutationCatalogAdapter &ctx) noexcept;
 TableMutationName read_mutation_table(const TableMutationCatalogAdapter &ctx,
     TableNameInput name, bool truncate) noexcept;

@@ -37,6 +37,7 @@ use crate::ddl_wait::{
     wait_for_task, DdlTaskId, DdlTaskObserver, TaskCompletion, UnknownStatus, WaitOutcome,
     WaitPolicy,
 };
+use crate::index_drop::{self, DropIndex, DropIndexCatalog, DropIndexFacts};
 use crate::recycle_objects::{
     self, RecycleBatch, RecycleCatalog, RecycleService, RecycledType, ResolvedRecycleName,
 };
@@ -70,6 +71,7 @@ mod ffi {
         SchemaChange,
         CancellableSchemaChange,
         RetryingChange,
+        IndexDrop,
     }
 
     enum TaskWaitStatus {
@@ -301,6 +303,14 @@ mod ffi {
         rows: i64,
     }
 
+    struct DropIndexCatalogEntry {
+        code: i32,
+        table: TableNameFact,
+        foreign_key_index: Vec<u8>,
+        needed_for_foreign_key: bool,
+        has_replacement: bool,
+    }
+
     struct RecycleName {
         code: i32,
         name: TableNameFact,
@@ -338,10 +348,12 @@ mod ffi {
         PurgeTableFromAnotherDatabase,
         PurgeIndexFromAnotherDatabase,
         EmptyPurgeName,
+        NeededForForeignKey,
     }
 
     enum TablePrivilege {
         Drop,
+        Index,
         RenameFrom,
         RenameTo,
     }
@@ -406,6 +418,7 @@ mod ffi {
         code: i32,
         schema_id: u64,
         task_id: i64,
+        schema_version: i64,
     }
 
     struct TableNameInput<'a> {
@@ -562,6 +575,19 @@ mod ffi {
         fn merge_write(session: Pin<&mut MergeSessionAdapter>, sql: &[u8]) -> MergeRows;
 
         type TableMutationCatalogAdapter;
+        fn read_drop_index(
+            ctx: &TableMutationCatalogAdapter,
+            table: TableNameInput<'_>,
+            index: &[u8],
+        ) -> DropIndexCatalogEntry;
+        fn submit_drop_index(
+            ctx: &ObExecContext,
+            table: TableNameInput<'_>,
+            index: &[u8],
+            ddl_sql: &[u8],
+        ) -> MutationSubmission;
+        fn wait_for_index_drop(ctx: &ObExecContext, task_id: i64) -> i32;
+
         fn read_recycle_name(
             ctx: &TableMutationCatalogAdapter,
             name: TableNameInput<'_>,
@@ -657,7 +683,7 @@ mod ffi {
             retry_task: bool,
         ) -> TaskObservation;
         fn ddl_writes_blocked() -> bool;
-        fn ddl_session_interruption(ctx: &DdlWaitAdapter) -> i32;
+        fn ddl_session_interruption(ctx: &DdlWaitAdapter, index_drop: bool) -> i32;
         fn request_ddl_cancel(ctx: &DdlWaitAdapter) -> bool;
         fn ddl_runtime_stopping(ctx: &DdlWaitAdapter) -> bool;
         fn pause_ddl_poll(interval_us: u64);
@@ -798,6 +824,7 @@ mod ffi {
         fn status(self: &TableMutationBinding) -> TableMutationStatus;
         fn catalog_error(self: &TableMutationBinding) -> i32;
         fn duplicate_table(self: &TableMutationBinding) -> &[u8];
+        fn foreign_key_index(self: &TableMutationBinding) -> &[u8];
         fn mutation_table(self: &TableMutationBinding) -> &[u8];
         // Borrowed fields refer to the bound request owned by the SQL statement.
         unsafe fn table_mutation_privileges<'a>(
@@ -1156,6 +1183,29 @@ impl TableMutationCatalog for MutationTableCatalog<'_> {
     }
 }
 
+impl DropIndexCatalog for MutationTableCatalog<'_> {
+    type Error = i32;
+
+    fn drop_index_facts(
+        &mut self,
+        syntax: sql_parser::DropIndexSyntax<'_>,
+    ) -> Result<DropIndexFacts, i32> {
+        let result = ffi::read_drop_index(
+            self.0,
+            table_name_input(&syntax.table),
+            syntax.index.as_text(),
+        );
+        service_result(result.code)?;
+        Ok(DropIndexFacts {
+            table: table_name_fact(result.table),
+            foreign_key_index: result
+                .needed_for_foreign_key
+                .then(|| result.foreign_key_index.into_boxed_slice()),
+            has_replacement: result.has_replacement,
+        })
+    }
+}
+
 impl RecycleCatalog for MutationTableCatalog<'_> {
     type Error = i32;
 
@@ -1223,6 +1273,7 @@ fn table_submission(result: ffi::MutationSubmission) -> Submitted<i32> {
         submission: Submission {
             schema_id: valid_object_id(result.schema_id),
             task: DdlTaskId::new(result.task_id),
+            schema_version: result.schema_version,
         },
         result: service_result(result.code),
     }
@@ -1261,6 +1312,22 @@ impl TableMutationService for MutationTableService<'_> {
             self.ctx,
             bound_table(table),
             self.ddl_sql,
+        ))
+    }
+
+    fn drop_index(&mut self, request: &DropIndex) -> Submitted<i32> {
+        table_submission(ffi::submit_drop_index(
+            self.ctx,
+            bound_table(&request.table),
+            &request.index,
+            self.ddl_sql,
+        ))
+    }
+
+    fn wait_for_index_drop(&mut self, task: Option<DdlTaskId>) -> Result<(), i32> {
+        service_result(ffi::wait_for_index_drop(
+            self.ctx,
+            task.map_or(0, DdlTaskId::get),
         ))
     }
 
@@ -1361,6 +1428,10 @@ impl TableMutationBinding {
             Err(BindError::Catalog(_)) => Status::CatalogError,
             Err(BindError::DuplicateTable(_)) => Status::DuplicateTable,
             Err(BindError::TooManyTables) => Status::TooManyTables,
+            Err(BindError::IndexDrop(index_drop::BindError::Catalog(_))) => Status::CatalogError,
+            Err(BindError::IndexDrop(index_drop::BindError::NeededForForeignKey(_))) => {
+                Status::NeededForForeignKey
+            }
             Err(BindError::Recycle(ref error)) => match error {
                 recycle_objects::BindError::Catalog(_) => Status::CatalogError,
                 recycle_objects::BindError::ProtectedRestoreDestination => {
@@ -1382,6 +1453,7 @@ impl TableMutationBinding {
         match self.0 {
             Err(
                 table_mutation::BindError::Catalog(code)
+                | table_mutation::BindError::IndexDrop(index_drop::BindError::Catalog(code))
                 | table_mutation::BindError::Recycle(recycle_objects::BindError::Catalog(code)),
             ) => code,
             _ => ERR_UNEXPECTED,
@@ -1391,6 +1463,15 @@ impl TableMutationBinding {
     fn duplicate_table(&self) -> &[u8] {
         match &self.0 {
             Err(table_mutation::BindError::DuplicateTable(table)) => table,
+            _ => &[],
+        }
+    }
+
+    fn foreign_key_index(&self) -> &[u8] {
+        match &self.0 {
+            Err(table_mutation::BindError::IndexDrop(
+                index_drop::BindError::NeededForForeignKey(name),
+            )) => name,
             _ => &[],
         }
     }
@@ -1409,6 +1490,7 @@ impl TableMutationBinding {
             request.privileges(|name, privilege| {
                 let privilege = match privilege {
                     Privilege::Drop => ffi::TablePrivilege::Drop,
+                    Privilege::Index => ffi::TablePrivilege::Index,
                     Privilege::RenameFrom => ffi::TablePrivilege::RenameFrom,
                     Privilege::RenameTo => ffi::TablePrivilege::RenameTo,
                 };
@@ -1431,12 +1513,14 @@ impl TableMutationBinding {
             code: ERR_UNEXPECTED,
             schema_id: u64::MAX,
             task_id: 0,
+            schema_version: 0,
         };
         if let Ok(Some(request)) = &self.0 {
             let outcome = request.execute(&mut MutationTableService { ctx, ddl_sql });
             if let Some(submission) = outcome.submission {
                 result.schema_id = submission.schema_id.unwrap_or(u64::MAX);
                 result.task_id = submission.task.map_or(0, DdlTaskId::get);
+                result.schema_version = submission.schema_version;
             }
             result.code = outcome.result.err().unwrap_or(0);
         }
@@ -2352,7 +2436,7 @@ impl AccountLockBinding {
     }
 }
 
-struct TaskWaitAdapter<'a>(Pin<&'a mut ffi::DdlWaitAdapter>);
+struct TaskWaitAdapter<'a>(Pin<&'a mut ffi::DdlWaitAdapter>, ffi::TaskWaitMode);
 
 impl DdlTaskObserver for TaskWaitAdapter<'_> {
     // The C++ catalog adapter retains the row for formatting and forwarding
@@ -2377,7 +2461,11 @@ impl DdlTaskObserver for TaskWaitAdapter<'_> {
     }
 
     fn session_interruption(&mut self) -> Option<i32> {
-        service_result(ffi::ddl_session_interruption(&self.0)).err()
+        service_result(ffi::ddl_session_interruption(
+            &self.0,
+            self.1 == ffi::TaskWaitMode::IndexDrop,
+        ))
+        .err()
     }
 
     fn cancel(&mut self) -> bool {
@@ -2418,9 +2506,10 @@ fn wait_ddl_task(
             retry_at_executor,
         },
         Mode::RetryingChange => WaitPolicy::RetryingChange,
+        Mode::IndexDrop => WaitPolicy::IndexDrop,
         _ => return result,
     };
-    result.status = match wait_for_task(task_id, policy, &mut TaskWaitAdapter(ctx)) {
+    result.status = match wait_for_task(task_id, policy, &mut TaskWaitAdapter(ctx, mode)) {
         WaitOutcome::Pending => Status::Pending,
         WaitOutcome::Completed {
             forward_diagnostic: true,

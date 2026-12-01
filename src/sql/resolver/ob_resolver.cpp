@@ -32,7 +32,6 @@
 #include "sql/resolver/cmd/table_comparison_command.h"
 #include "sql/resolver/ddl/ob_alter_table_resolver.h"
 #include "sql/resolver/ddl/ob_create_index_resolver.h"
-#include "sql/resolver/ddl/ob_drop_index_resolver.h"
 #include "sql/resolver/ddl/ob_use_database_resolver.h"
 #include "sql/resolver/ddl/ob_create_view_resolver.h"
 #include "sql/resolver/ddl/outline_resolver.h"
@@ -253,7 +252,7 @@ int ObResolver::resolve(const peg::Node &statement, ObStmt *&stmt)
         break;
       case peg::NodeKind::DropIndex:
         params_.resolver_scope_stmt_type_ = T_DROP_INDEX;
-        ret = stmt_resolver_func<ObDropIndexResolver>(params_, statement, stmt);
+        ret = stmt_resolver_func<TableMutationResolver>(params_, statement, stmt);
         break;
       case peg::NodeKind::CreateTableLike:
         params_.resolver_scope_stmt_type_ = T_CREATE_TABLE_LIKE;

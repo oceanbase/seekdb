@@ -68,6 +68,7 @@ public:
       query::ObIQueryRuntimeEnvironment &runtime_environment,
       query::ObILocalCommandService &local_command_service,
       int64_t &affected_rows);
+  static int wait_drop_index_finish(const int64_t task_id, ObSQLSessionInfo &session);
   static int wait_build_index_finish(const int64_t task_id, bool &is_finish);
   static int handle_session_exception(ObSQLSessionInfo &session);
 private:

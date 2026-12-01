@@ -1475,6 +1475,26 @@ int32_t rename_tables(const ObExecContext &ctx, rust::Slice<const RenameItem> pa
   return ret;
 }
 
+MutationSubmission submit_drop_index(const ObExecContext &ctx, TableNameInput table,
+    rust::Slice<const uint8_t> index, rust::Slice<const uint8_t> ddl_sql) noexcept
+{
+  obcall::ObDropIndexArg arg;
+  obcall::ObDropIndexRes res;
+  arg.database_name_ = syntax_text(table.database);
+  arg.table_name_ = syntax_text(table.table);
+  arg.index_name_ = syntax_text(index);
+  arg.ddl_stmt_str_ = syntax_text(ddl_sql);
+  arg.session_id_ = ctx.get_my_session()->get_sessid_for_table();
+  arg.is_add_to_scheduler_ = true;
+  const int ret = share::local_ddl_serial_call([&] { return ctx.root_command_service().drop_index(arg, res); });
+  return {ret, res.index_table_id_, res.task_id_, res.schema_version_};
+}
+
+int32_t wait_for_index_drop(const ObExecContext &ctx, int64_t task_id) noexcept
+{
+  return ObDDLExecutorUtil::wait_drop_index_finish(task_id, *ctx.get_my_session());
+}
+
 int32_t wait_for_table_change(const ObExecContext &ctx, int64_t task_id) noexcept
 {
   int64_t affected_rows = 0;
@@ -1489,7 +1509,7 @@ int TableMutationExecutor::execute(ObExecContext &ctx, TableMutationStmt &stmt)
   ObString first_stmt;
   const auto type = stmt.get_stmt_type();
   const auto *request = stmt.request();
-  const bool needs_session = type == stmt::T_DROP_TABLE || type == stmt::T_TRUNCATE_TABLE;
+  const bool needs_session = type == stmt::T_DROP_TABLE || type == stmt::T_TRUNCATE_TABLE || type == stmt::T_DROP_INDEX;
   if (type == stmt::T_RENAME_TABLE) {
     first_stmt = stmt.get_ddl_arg().ddl_stmt_str_;
   } else {
@@ -1519,6 +1539,14 @@ int TableMutationExecutor::execute(ObExecContext &ctx, TableMutationStmt &stmt)
           "table_info", syntax_text(request->mutation_table()),
           "schema_id", result.schema_id);
       SQL_ENG_LOG(INFO, "finish truncate table execute.", K(ret), "ddl_event_info", ObDDLEventInfo(GCTX.self_addr()));
+    } else if (type == stmt::T_DROP_INDEX) {
+      SERVER_EVENT_ADD("ddl", "drop index execute finish",
+          "ret", ret,
+          "trace_id", *ObCurTraceId::get_trace_id(),
+          "task_id", result.task_id,
+          "table_id", result.schema_id,
+          "schema_version", result.schema_version);
+      SQL_ENG_LOG(INFO, "finish drop index execute.", K(ret), "ddl_event_info", ObDDLEventInfo(GCTX.self_addr()));
     }
   }
   return ret;

@@ -23,9 +23,7 @@
 #include "share/ob_version_parser.h"
 #include "sql/resolver/ddl/ob_alter_table_stmt.h"
 #include "sql/resolver/ddl/ob_create_table_stmt.h"
-#include "sql/resolver/ddl/ob_drop_index_stmt.h"
 #include "sql/resolver/ddl/table_mutation_command.h"
-#include "sql/resolver/ddl/ob_drop_index_stmt.h"
 #include "sql/resolver/ddl/ob_use_database_stmt.h"
 #include "sql/resolver/ddl/ob_create_outline_stmt.h"
 #include "sql/resolver/ddl/ob_alter_outline_stmt.h"
@@ -201,6 +199,7 @@ int ObCmdExecutor::execute(ObExecContext &ctx, ObICmd &cmd)
       case stmt::T_DROP_TABLE:
       case stmt::T_RENAME_TABLE:
       case stmt::T_TRUNCATE_TABLE:
+      case stmt::T_DROP_INDEX:
       case stmt::T_RECYCLEBIN_RESTORE_TABLE:
       case stmt::T_PURGE_TABLE:
       case stmt::T_PURGE_INDEX:
@@ -225,10 +224,6 @@ int ObCmdExecutor::execute(ObExecContext &ctx, ObICmd &cmd)
       }
       case stmt::T_CREATE_INDEX: {
         DEFINE_EXECUTE_CMD(ObCreateIndexStmt, ObCreateIndexExecutor);
-        break;
-      }
-      case stmt::T_DROP_INDEX: {
-        DEFINE_EXECUTE_CMD(ObDropIndexStmt, ObDropIndexExecutor);
         break;
       }
       case stmt::T_CREATE_TABLE_LIKE:

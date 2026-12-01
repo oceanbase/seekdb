@@ -334,6 +334,8 @@ public:
       const ObReducedVisibleColSet &drop_column_names_set,
       ObAlterTableStmt *alter_table_stmt);
 
+  static int find_foreign_key_index_dependency(const share::schema::ObTableSchema &table_schema,
+      const share::schema::ObTableSchema &index_schema, common::ObString &index_name, bool &required);
   int check_index_columns_equal_foreign_key(const share::schema::ObTableSchema &table_schema,
                                             const share::schema::ObTableSchema &index_table_schema);
   static bool is_ids_match(const common::ObIArray<uint64_t> &src_list, const common::ObIArray<uint64_t> &dest_list);

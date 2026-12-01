@@ -25,7 +25,6 @@
 #include "sql/resolver/ddl/ob_create_outline_stmt.h"
 #include "sql/resolver/ddl/ob_alter_outline_stmt.h"
 #include "sql/resolver/ddl/ob_drop_outline_stmt.h"
-#include "sql/resolver/ddl/ob_drop_index_stmt.h"
 #include "sql/resolver/ddl/table_mutation_command.h"
 #include "sql/resolver/dcl/ob_revoke_stmt.h"
 #include "sql/resolver/dcl/ob_set_password_stmt.h"
@@ -600,6 +599,7 @@ static int get_table_mutation_need_privs(
         need_priv.priv_level_ = OB_PRIV_TABLE_LEVEL;
         switch (privilege.privilege) {
           case command::TablePrivilege::Drop: need_priv.priv_set_ = OB_PRIV_DROP; break;
+          case command::TablePrivilege::Index: need_priv.priv_set_ = OB_PRIV_INDEX; break;
           case command::TablePrivilege::RenameFrom: need_priv.priv_set_ = OB_PRIV_DROP | OB_PRIV_ALTER; break;
           case command::TablePrivilege::RenameTo: need_priv.priv_set_ = OB_PRIV_CREATE | OB_PRIV_INSERT; break;
           default: ret = OB_ERR_UNEXPECTED; break;
@@ -711,21 +711,7 @@ int get_drop_index_stmt_need_privs(
     const ObStmt *basic_stmt,
     ObIArray<ObNeedPriv> &need_privs)
 {
-  int ret = OB_SUCCESS;
-  if (OB_ISNULL(basic_stmt)) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (OB_UNLIKELY(stmt::T_DROP_INDEX != basic_stmt->get_stmt_type())) {
-    ret = OB_INVALID_ARGUMENT;
-  } else {
-    ObNeedPriv need_priv;
-    const ObDropIndexStmt *stmt = static_cast<const ObDropIndexStmt*>(basic_stmt);
-    need_priv.db_ = stmt->get_database_name();
-    need_priv.table_ = stmt->get_table_name();
-    need_priv.priv_set_ = OB_PRIV_INDEX;
-    need_priv.priv_level_ = OB_PRIV_TABLE_LEVEL;
-    ADD_NEED_PRIV(need_priv);
-  }
-  return ret;
+  return get_table_mutation_need_privs(basic_stmt, stmt::T_DROP_INDEX, need_privs);
 }
 
 template <typename Stmt>

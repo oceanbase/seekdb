@@ -53,19 +53,6 @@ private:
   int handle_session_exception(ObSQLSessionInfo &session);
 };
 
-class ObDropIndexStmt;
-class ObDropIndexExecutor
-{
-public:
-  ObDropIndexExecutor();
-  virtual ~ObDropIndexExecutor();
-
-  int execute(ObExecContext &ctx, ObDropIndexStmt &stmt);
-  static int wait_drop_index_finish(
-      const int64_t task_id,
-      sql::ObSQLSessionInfo &session);
-};
-
 
 }
 }

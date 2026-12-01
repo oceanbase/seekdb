@@ -901,6 +901,20 @@ pub(crate) fn rename_destination(node: &Node) -> &Node {
 pub(crate) fn truncate_relation(node: &Node) -> &Node {
     &node.children[0]
 }
+pub struct DropIndexSyntax<'a> {
+    pub index: &'a Node,
+    pub table: TableNameSyntax<'a>,
+}
+
+impl Node {
+    pub fn drop_index(&self) -> Option<DropIndexSyntax<'_>> {
+        (self.kind == Kind::DropIndex).then(|| DropIndexSyntax {
+            index: drop_index_name(self),
+            table: TableNameSyntax::from_relation(drop_index_relation(self)),
+        })
+    }
+}
+
 pub(crate) fn drop_index_name(node: &Node) -> &Node {
     &node.children[0]
 }

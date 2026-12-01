@@ -38,6 +38,7 @@ pub enum WaitPolicy {
         retry_at_executor: bool,
     },
     RetryingChange,
+    IndexDrop,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -84,7 +85,7 @@ pub fn wait_for_task<O: DdlTaskObserver>(
     observer: &mut O,
 ) -> WaitOutcome<O::Completion, O::Interruption> {
     let cancel_on_interrupt = match policy {
-        WaitPolicy::Observe => false,
+        WaitPolicy::Observe | WaitPolicy::IndexDrop => false,
         WaitPolicy::SchemaChange {
             cancel_on_interrupt,
             ..
@@ -112,7 +113,9 @@ pub fn wait_for_task<O: DdlTaskObserver>(
         if matches!(policy, WaitPolicy::Observe) {
             return WaitOutcome::Pending;
         }
-        if matches!(policy, WaitPolicy::RetryingChange) && observer.write_blocked() {
+        if matches!(policy, WaitPolicy::RetryingChange | WaitPolicy::IndexDrop)
+            && observer.write_blocked()
+        {
             return WaitOutcome::Unknown(UnknownStatus::Standby);
         }
         if let Some(error) = observer.session_interruption() {
@@ -120,7 +123,7 @@ pub fn wait_for_task<O: DdlTaskObserver>(
                 return WaitOutcome::Interrupted(error);
             }
         }
-        if observer.shutting_down() {
+        if !matches!(policy, WaitPolicy::IndexDrop) && observer.shutting_down() {
             return WaitOutcome::Unknown(UnknownStatus::ShuttingDown);
         }
         observer.wait_for_update(POLL_INTERVAL);
@@ -198,6 +201,21 @@ mod tests {
             wait_for_task(task, WaitPolicy::Observe, &mut job),
             WaitOutcome::Pending
         );
+    }
+
+    #[test]
+    fn index_drop_returns_on_interrupt_without_waiting_to_cancel() {
+        let task = DdlTaskId::new(17).unwrap();
+        let mut job = Job {
+            completions: [None, Some(0)].into(),
+            interrupted: true,
+            ..Job::default()
+        };
+        assert_eq!(
+            wait_for_task(task, WaitPolicy::IndexDrop, &mut job),
+            WaitOutcome::Interrupted("query interrupted")
+        );
+        assert_eq!(job.completions.len(), 1);
     }
 
     #[test]

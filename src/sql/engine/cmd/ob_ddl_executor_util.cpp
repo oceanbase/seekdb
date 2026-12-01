@@ -85,9 +85,12 @@ bool ddl_writes_blocked() noexcept
   return OB_SUCCESS == ObShareUtil::is_server_write_enabled(write_enabled) && !write_enabled;
 }
 
-int32_t ddl_session_interruption(const DdlWaitAdapter &ctx) noexcept
+int32_t ddl_session_interruption(const DdlWaitAdapter &ctx, bool index_drop) noexcept
 {
-  return ctx.session == nullptr ? OB_SUCCESS : ObDDLExecutorUtil::handle_session_exception(*ctx.session);
+  if (ctx.session == nullptr) {
+    return OB_SUCCESS;
+  }
+  return index_drop ? ctx.session->check_session_status() : ObDDLExecutorUtil::handle_session_exception(*ctx.session);
 }
 
 bool request_ddl_cancel(const DdlWaitAdapter &ctx) noexcept
@@ -225,6 +228,31 @@ int ObDDLExecutorUtil::wait_ddl_finish(const int64_t task_id,
       "task_id", task_id,
       "rpc_dest", GCTX.self_addr());
     LOG_INFO("finish wait ddl", K(ret), K(task_id), "ddl_event_info", ObDDLEventInfo(GCTX.self_addr()), K(error_message));
+  }
+  return ret;
+}
+
+int ObDDLExecutorUtil::wait_drop_index_finish(const int64_t task_id, ObSQLSessionInfo &session)
+{
+  int ret = OB_SUCCESS;
+  if (task_id <= 0) {
+    ret = OB_INVALID_ARGUMENT;
+  } else {
+    THIS_WORKER.set_timeout_ts(ObTimeUtility::current_time() + OB_MAX_USER_SPECIFIED_TIMEOUT);
+    command::DdlWaitAdapter wait;
+    wait.session = &session;
+    const auto outcome = command::wait_ddl_task(wait, task_id, command::TaskWaitMode::IndexDrop, false);
+    if (outcome.status == command::TaskWaitStatus::Completed) {
+      ret = wait.error_message.ret_code_;
+      if (ret != OB_SUCCESS) {
+        FORWARD_USER_ERROR(ret, wait.error_message.user_message_);
+      }
+    } else if (outcome.status == command::TaskWaitStatus::Standby) {
+      ret = OB_STANDBY_DATABASE_READ_ONLY;
+      FORWARD_USER_ERROR(ret, "DDL not finish, need check");
+    } else {
+      ret = ddl_wait_error(outcome);
+    }
   }
   return ret;
 }

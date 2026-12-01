@@ -115,6 +115,49 @@ RenameCatalogContext read_rename_context(const TableMutationCatalogAdapter &ctx)
 {
   return {ctx.session.get_server_sid(), ctx.session.get_sess_create_time()};
 }
+DropIndexCatalogEntry read_drop_index(const TableMutationCatalogAdapter &ctx,
+    TableNameInput syntax, rust::Slice<const uint8_t> index) noexcept
+{
+  int ret = OB_SUCCESS;
+  ObString table;
+  ObString database;
+  const ObTableSchema *schema = nullptr;
+  DropIndexCatalogEntry result;
+  if (OB_FAIL(resolve_mutation_name(ctx.resolver, syntax, table, database))) {
+  } else if (OB_FAIL(ctx.checker.get_table_schema(database, table, false, schema))) {
+    if (ret == OB_TABLE_NOT_EXIST) {
+      ObCStringHelper helper;
+      LOG_USER_ERROR(OB_TABLE_NOT_EXIST, helper.convert(database), helper.convert(table));
+    }
+  } else if (schema == nullptr) {
+    ret = OB_ERR_UNEXPECTED;
+  } else if (schema->is_parent_table() || schema->is_child_table()) {
+    ObArenaAllocator allocator(ObModIds::OB_SCHEMA);
+    ObString index_table;
+    ObString foreign_key_index;
+    const ObTableSchema *index_schema = nullptr;
+    if (OB_FAIL(ObTableSchema::build_index_table_name(allocator, schema->get_table_id(),
+        syntax_text(index), index_table))) {
+    } else if (OB_FAIL(ctx.checker.get_table_schema(database, index_table, true, index_schema))) {
+    } else if (index_schema == nullptr) {
+      ret = OB_ERR_UNEXPECTED;
+    } else if (OB_FAIL(ObDDLResolver::check_indexes_on_same_cols(
+        *schema, *index_schema, ctx.checker, result.has_replacement))) {
+    } else if (!result.has_replacement) {
+      OZ(ObDDLResolver::find_foreign_key_index_dependency(*schema, *index_schema,
+          foreign_key_index, result.needed_for_foreign_key));
+      if (OB_SUCC(ret) && result.needed_for_foreign_key) {
+        result.foreign_key_index = copy_mutation_name(foreign_key_index);
+      }
+    }
+  }
+  if (OB_SUCC(ret)) {
+    result.table = {copy_mutation_name(table), copy_mutation_name(database)};
+  }
+  result.code = ret;
+  return result;
+}
+
 RecycleName read_recycle_name(const TableMutationCatalogAdapter &ctx, TableNameInput syntax,
     bool allow_missing_database) noexcept
 {
@@ -210,6 +253,12 @@ int TableMutationResolver::resolve(const peg::Node &node)
       case command::TableMutationStatus::EmptyPurgeName:
         ret = OB_INVALID_ARGUMENT;
         break;
+      case command::TableMutationStatus::NeededForForeignKey: {
+        const auto name = syntax_text(request->foreign_key_index());
+        ret = OB_ERR_ALTER_COLUMN_FK;
+        LOG_USER_ERROR(OB_ERR_ALTER_COLUMN_FK, name.length(), name.ptr());
+        break;
+      }
       default:
         ret = OB_ERR_UNEXPECTED;
         break;

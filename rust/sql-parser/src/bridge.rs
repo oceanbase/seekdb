@@ -2166,8 +2166,6 @@ pub(crate) mod ffi {
         fn table_option_row_format(node: &Node) -> TableRowFormat;
         fn index_option_global(node: &Node) -> bool;
         fn database_name(node: &Node) -> &Node;
-        fn drop_index_name(node: &Node) -> &Node;
-        fn drop_index_relation(node: &Node) -> &Node;
         fn alter_table_relation(node: &Node) -> &Node;
         fn alter_table_actions(node: &Node) -> &[Node];
         fn alter_column_definitions(node: &Node) -> &[Node];
@@ -2754,7 +2752,7 @@ use crate::ddl::{
     check_constraint_enforced, check_constraint_expression, check_constraint_has_name,
     check_constraint_name, column_attribute_expression, column_attribute_text, column_definition,
     column_generation_expression, column_position_name, column_skip_index, column_srid,
-    database_name, drop_index_name, drop_index_relation,
+    database_name,
     foreign_key_definition,
     foreign_key_name,
     index_column_expression, index_column_has_prefix, index_column_prefix, index_definition,

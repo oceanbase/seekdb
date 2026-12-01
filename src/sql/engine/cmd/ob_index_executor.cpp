@@ -19,7 +19,6 @@
 #include "share/ob_local_ddl_serial_call.h"
 #include "query/command/ob_root_command_service.h"
 
-#include "sql/resolver/ddl/ob_drop_index_stmt.h"
 #include "sql/engine/cmd/ob_ddl_executor_util.h"
 #include "sql/engine/cmd/ob_partition_executor_utils.h"
 #include "share/ob_structured_event_logger.h"
@@ -236,92 +235,6 @@ int ObCreateIndexExecutor::sync_check_index_status(sql::ObSQLSessionInfo &my_ses
 int ObCreateIndexExecutor::handle_session_exception(ObSQLSessionInfo &session)
 {
   return session.check_session_status();
-}
-
-ObDropIndexExecutor::ObDropIndexExecutor()
-{
-}
-
-ObDropIndexExecutor::~ObDropIndexExecutor()
-{
-}
-
-int ObDropIndexExecutor::wait_drop_index_finish(
-    const int64_t task_id,
-    sql::ObSQLSessionInfo &session)
-{
-  int ret = OB_SUCCESS;
-  if (OB_UNLIKELY(task_id <= 0)) {
-    ret = OB_INVALID_ARGUMENT;
-  } else {
-    THIS_WORKER.set_timeout_ts(ObTimeUtility::current_time() + OB_MAX_USER_SPECIFIED_TIMEOUT);
-    share::ObDDLErrorMessageTableOperator::ObBuildDDLErrorMessage error_message;
-    const int64_t retry_interval = 100 * 1000;
-    while (OB_SUCC(ret)) {
-      int tmp_ret = OB_SUCCESS;
-      bool write_enabled = true;
-      if (OB_SUCCESS == share::ObDDLErrorMessageTableOperator::get_ddl_error_message(
-          task_id, *GCTX.sql_proxy_, error_message)) {
-        ret = error_message.ret_code_;
-        if (OB_SUCCESS != ret) {
-          FORWARD_USER_ERROR(ret, error_message.user_message_);
-        }
-        break;
-        } else {
-          if (OB_FAIL(ret)) {
-         } else if (OB_TMP_FAIL(ObShareUtil::is_server_write_enabled(write_enabled))) {
-         } else if (!write_enabled) {
-          ret = OB_STANDBY_DATABASE_READ_ONLY;
-          FORWARD_USER_ERROR(ret, "DDL not finish, need check");
-        }
-        if (OB_FAIL(ret)) {
-        } else if (OB_FAIL(session.check_session_status())) {
-        } else {
-          ob_usleep(retry_interval);
-        }
-      }
-    }
-  }
-  return ret;
-}
-
-int ObDropIndexExecutor::execute(ObExecContext &ctx, ObDropIndexStmt &stmt)
-{
-  int ret = OB_SUCCESS;
-  ObSqlExecutorCtx *task_exec_ctx = NULL;
-  const obcall::ObDropIndexArg &drop_index_arg = stmt.get_drop_index_arg();
-  obcall::ObDropIndexArg &tmp_arg = const_cast<obcall::ObDropIndexArg&>(drop_index_arg);
-  ObSQLSessionInfo *my_session = ctx.get_my_session();
-  ObString first_stmt;
-  ObDropIndexRes res;
-  tmp_arg.is_add_to_scheduler_ = true;
-  if (OB_FAIL(stmt.get_first_stmt(first_stmt))) {
-  } else {
-    tmp_arg.ddl_stmt_str_ = first_stmt;
-
-  }
-  if (OB_FAIL(ret)) {
-  } else if (NULL == my_session) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_ISNULL(task_exec_ctx = GET_SQL_EXECUTOR_CTX(ctx))) {
-    ret = OB_NOT_INIT;
-    LOG_WARN("get task executor context failed");
-  }  else if (OB_INVALID_ID == drop_index_arg.session_id_
-             && FALSE_IT(tmp_arg.session_id_ = my_session->get_sessid_for_table())) {
-    //impossible
-  } else if (OB_FAIL(share::local_ddl_serial_call(
-      [&]{ return ctx.root_command_service().drop_index(drop_index_arg, res); }))) {
-  } else if (OB_FAIL(wait_drop_index_finish(res.task_id_, *my_session))) {
-  }
-  SERVER_EVENT_ADD("ddl", "drop index execute finish",
-    "ret", ret,
-    "trace_id", *ObCurTraceId::get_trace_id(),
-    "task_id", res.task_id_,
-    "table_id", res.index_table_id_,
-    "schema_version", res.schema_version_);
-  SQL_ENG_LOG(INFO, "finish drop index execute.", K(ret),
-              "ddl_event_info", ObDDLEventInfo(GCTX.self_addr()));
-  return ret;
 }
 
 }/* ns sql*/

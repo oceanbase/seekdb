@@ -3818,20 +3818,22 @@ bool ObDDLResolver::is_ids_match(const ObIArray<uint64_t> &src_list, const ObIAr
      If the index columns match any foreign key column completely, then return OB_ERR_ALTER_COLUMN_FK
      Otherwise, return OB_SUCCESS
 */
-int ObDDLResolver::check_index_columns_equal_foreign_key(
+int ObDDLResolver::find_foreign_key_index_dependency(
     const ObTableSchema &table_schema,
-    const ObTableSchema &index_table_schema)
+    const ObTableSchema &index_table_schema,
+    ObString &index_name,
+    bool &required)
 {
   int ret = OB_SUCCESS;
+  required = false;
   if (table_schema.is_child_table()) {
-    ObString index_name;
     ObSEArray<uint64_t, 8> index_column_ids;
     const ObIndexInfo &index_info = index_table_schema.get_index_info();
     if (OB_FAIL(index_info.get_column_ids(index_column_ids))) {
     } else if (OB_FAIL(index_table_schema.get_index_name(index_name))) {
     }
     const ObIArray<ObForeignKeyInfo> &foreign_key_infos = table_schema.get_foreign_key_infos();
-    for (int64_t i = 0; OB_SUCC(ret) && i < foreign_key_infos.count(); ++i) {
+    for (int64_t i = 0; OB_SUCC(ret) && !required && i < foreign_key_infos.count(); ++i) {
       const ObForeignKeyInfo &foreign_key_info = foreign_key_infos.at(i);
       const int64_t child_column_num = foreign_key_info.child_column_ids_.count();
       const uint64_t data_table_id = index_table_schema.get_data_table_id();
@@ -3842,13 +3844,27 @@ int ObDDLResolver::check_index_columns_equal_foreign_key(
         if (data_table_id == foreign_key_info.child_table_id_) {
           if (child_column_num == index_table_schema.get_index_column_number()) {
             if (is_ids_match(index_column_ids, foreign_key_info.child_column_ids_)) {
-              ret = OB_ERR_ALTER_COLUMN_FK;
-              LOG_USER_ERROR(OB_ERR_ALTER_COLUMN_FK, index_name.length(), index_name.ptr());
+              required = true;
             }
           }
         } // child_table_id_
       }
     } // for
+  }
+  return ret;
+}
+
+int ObDDLResolver::check_index_columns_equal_foreign_key(
+    const ObTableSchema &table_schema,
+    const ObTableSchema &index_table_schema)
+{
+  int ret = OB_SUCCESS;
+  ObString index_name;
+  bool required = false;
+  if (OB_FAIL(find_foreign_key_index_dependency(table_schema, index_table_schema, index_name, required))) {
+  } else if (required) {
+    ret = OB_ERR_ALTER_COLUMN_FK;
+    LOG_USER_ERROR(OB_ERR_ALTER_COLUMN_FK, index_name.length(), index_name.ptr());
   }
   return ret;
 }

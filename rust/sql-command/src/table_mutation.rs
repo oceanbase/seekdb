@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use crate::index_drop::{self, DropIndex, DropIndexCatalog};
 use crate::recycle_objects::{self, RecycleCatalog, RecycleCommand, RecycleService};
 use crate::{ddl_wait::DdlTaskId, table_copy::TableName};
 use sql_parser::{Node, TableMutationSyntax, TableNameSyntax};
@@ -75,6 +76,7 @@ pub enum TableMutation {
     Truncate(TableName),
     Rename(RenameTables),
     Recycle(RecycleCommand),
+    DropIndex(DropIndex),
 }
 
 pub enum BindError<E> {
@@ -82,11 +84,13 @@ pub enum BindError<E> {
     DuplicateTable(Box<[u8]>),
     TooManyTables,
     Recycle(recycle_objects::BindError<E>),
+    IndexDrop(index_drop::BindError<E>),
 }
 
 pub struct Submission {
     pub schema_id: Option<u64>,
     pub task: Option<DdlTaskId>,
+    pub schema_version: i64,
 }
 
 pub struct Submitted<E> {
@@ -104,6 +108,8 @@ pub trait TableMutationService {
 
     fn drop_tables(&mut self, request: &DropTables) -> Submitted<Self::Error>;
     fn truncate_table(&mut self, request: &TableName) -> Submitted<Self::Error>;
+    fn drop_index(&mut self, request: &DropIndex) -> Submitted<Self::Error>;
+    fn wait_for_index_drop(&mut self, task: Option<DdlTaskId>) -> Result<(), Self::Error>;
     fn rename_tables(&mut self, request: &RenameTables) -> Result<(), Self::Error>;
 
     fn wait_for_table_change(&mut self, task: DdlTaskId) -> Result<(), Self::Error>;
@@ -111,6 +117,7 @@ pub trait TableMutationService {
 
 pub enum Privilege {
     Drop,
+    Index,
     RenameFrom,
     RenameTo,
 }
@@ -118,8 +125,13 @@ pub enum Privilege {
 impl TableMutation {
     pub fn bind<C, E>(statement: &Node, catalog: &mut C) -> Result<Option<Self>, BindError<E>>
     where
-        C: TableMutationCatalog<Error = E> + RecycleCatalog<Error = E>,
+        C: TableMutationCatalog<Error = E>
+            + RecycleCatalog<Error = E>
+            + DropIndexCatalog<Error = E>,
     {
+        if let Some(request) = DropIndex::bind(statement, catalog).map_err(BindError::IndexDrop)? {
+            return Ok(Some(Self::DropIndex(request)));
+        }
         let Some(syntax) = statement.table_mutation() else {
             return RecycleCommand::bind(statement, catalog)
                 .map(|request| request.map(Self::Recycle))
@@ -200,6 +212,7 @@ impl TableMutation {
             }
             Self::Truncate(name) => add(name, Privilege::Drop),
             Self::Recycle(_) => {}
+            Self::DropIndex(index) => add(&index.table, Privilege::Index),
             Self::Rename(request) => {
                 for pair in &request.pairs {
                     add(&pair.source, Privilege::RenameFrom);
@@ -216,6 +229,14 @@ impl TableMutation {
         let Submitted { submission, result } = match self {
             Self::Drop(request) => service.drop_tables(request),
             Self::Truncate(name) => service.truncate_table(name),
+            Self::DropIndex(request) => {
+                let Submitted { submission, result } = service.drop_index(request);
+                let result = result.and_then(|()| service.wait_for_index_drop(submission.task));
+                return MutationOutcome {
+                    submission: Some(submission),
+                    result,
+                };
+            }
             Self::Recycle(request) => {
                 return MutationOutcome {
                     submission: None,
