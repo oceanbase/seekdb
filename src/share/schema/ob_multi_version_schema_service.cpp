@@ -1481,7 +1481,7 @@ int ObMultiVersionSchemaService::refresh_and_add_schema(bool check_bootstrap/* =
       }
 
       // Keep temporary schema-refresh allocations in the server runtime context.
-      ObArenaAllocator allocator(ObModIds::OB_MODULE_PAGE_ALLOCATOR, OB_MALLOC_BIG_BLOCK_SIZE);
+      ObArenaAllocator allocator(ObModIds::OB_MODULE_PAGE_ALLOCATOR, BIG_BLOCK_SIZE);
       ObSchemaStackAllocatorGuard guard(&allocator);
 
       if (OB_FAIL(ret)) {

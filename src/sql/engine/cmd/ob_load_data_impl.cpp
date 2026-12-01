@@ -869,7 +869,7 @@ int ObLoadDataSPImpl::exec_shuffle(int64_t task_id, ObShuffleTaskHandle *handle)
 int ObLoadDataSPImpl::exec_insert(ObInsertTask &task)
 {
   int ret = OB_SUCCESS;
-  int64_t sql_buff_len_init = OB_MALLOC_BIG_BLOCK_SIZE; //2M
+  int64_t sql_buff_len_init = BIG_BLOCK_SIZE; //2M
   ObMemAttr attr(ObModIds::OB_SQL_LOAD_DATA);
   ObSqlString sql_str;
   ObSEArray<ObString, 1> single_row_values;

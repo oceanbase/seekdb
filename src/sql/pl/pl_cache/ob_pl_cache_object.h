@@ -204,7 +204,7 @@ public:
   inline sql::DependenyTableStore &get_dependency_table() { return dependency_tables_; }
   int set_params_info(const ParamStore &params, bool is_anonymous = false);
   const common::Ob2DArray<ObPlParamInfo,
-                          common::OB_MALLOC_BIG_BLOCK_SIZE,
+                          common::BIG_BLOCK_SIZE,
                           common::ObWrapperAllocator, false> &get_params_info() const { return params_info_; }
 
   inline sql::ObRawExprFactory &get_expr_factory() { return expr_factory_; }
@@ -236,7 +236,7 @@ protected:
   sql::DependenyTableStore dependency_tables_;
   // stored args information after paramalization
   common::Ob2DArray<ObPlParamInfo,
-                    common::OB_MALLOC_BIG_BLOCK_SIZE,
+                    common::BIG_BLOCK_SIZE,
                     common::ObWrapperAllocator, false> params_info_;
   sql::ObRawExprFactory expr_factory_;
   sql::ObSqlExpressionFactory sql_expression_factory_;

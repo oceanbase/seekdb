@@ -359,7 +359,7 @@ int ObPlanSet::match_multi_stmt_info(const ParamStore &params,
 }
 //used for add plan
 int ObPlanSet::match_params_info(const Ob2DArray<ObParamInfo,
-                                         OB_MALLOC_BIG_BLOCK_SIZE,
+                                         BIG_BLOCK_SIZE,
                                          ObWrapperAllocator, false> &infos,
                                  const ObPlanCacheCtx &pc_ctx,
                                  bool &is_same)

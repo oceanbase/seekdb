@@ -27,7 +27,7 @@ namespace common
 ObLogAllocator::ObLogAllocator()
   : total_limit_(INT64_MAX),
     replay_log_task_blk_alloc_(REPLAY_MEM_LIMIT_THRESHOLD),
-    replay_log_task_alloc_(ObMemAttr(ObModIds::OB_LOG_REPLAY_TASK), common::OB_MALLOC_BIG_BLOCK_SIZE, replay_log_task_blk_alloc_)
+    replay_log_task_alloc_(ObMemAttr(ObModIds::OB_LOG_REPLAY_TASK), common::BIG_BLOCK_SIZE, replay_log_task_blk_alloc_)
 {}
 
 ObLogAllocator::~ObLogAllocator()

@@ -187,7 +187,7 @@ public:
                         ObPlanCacheCtx &pc_ctx,
                         bool &is_same);
   int match_params_info(const common::Ob2DArray<ObParamInfo,
-                        common::OB_MALLOC_BIG_BLOCK_SIZE,
+                        common::BIG_BLOCK_SIZE,
                         common::ObWrapperAllocator, false> &infos,
                         const ObPlanCacheCtx &pc_ctx,
                         bool &is_same);
@@ -265,7 +265,7 @@ protected:
   common::ObArenaAllocator alloc_;
   ObPlanCacheValue *plan_cache_value_;
   ObPlanSetType type_;
-  common::Ob2DArray<ObParamInfo, common::OB_MALLOC_BIG_BLOCK_SIZE,
+  common::Ob2DArray<ObParamInfo, common::BIG_BLOCK_SIZE,
                     common::ObWrapperAllocator, false> params_info_;
   common::SpinRWLock ref_lock_;
   stmt::StmtType stmt_type_;

@@ -916,7 +916,7 @@ private:
 };
 
 typedef common::Ob2DArray<ObDatumObjParam,
-                          common::OB_MALLOC_BIG_BLOCK_SIZE,
+                          common::BIG_BLOCK_SIZE,
                           common::ObWrapperAllocator,
                           false,
                           common::ObSEArray<ObDatumObjParam *, 1, common::ObWrapperAllocator, false>

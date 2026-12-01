@@ -215,7 +215,7 @@ public:
                       const ObILibCacheObject &cache_obj);
 
   bool match_params_info(const Ob2DArray<ObPlParamInfo,
-                                OB_MALLOC_BIG_BLOCK_SIZE,
+                                BIG_BLOCK_SIZE,
                                 ObWrapperAllocator, false> &infos);
 
   int match_complex_type_info(const ObPlParamInfo &param_info,
@@ -259,7 +259,7 @@ public:
      Always check cached objects that depend on those packages or classes. */
   bool contain_sys_pl_object_;
   common::ObFixedArray<PCVPlSchemaObj *, common::ObIAllocator> stored_schema_objs_;
-  common::Ob2DArray<ObPlParamInfo, common::OB_MALLOC_BIG_BLOCK_SIZE,
+  common::Ob2DArray<ObPlParamInfo, common::BIG_BLOCK_SIZE,
                     common::ObWrapperAllocator, false> params_info_;
   pl::ObPLCacheObject *pl_routine_obj_;
 private:

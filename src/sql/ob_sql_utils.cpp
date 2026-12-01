@@ -417,7 +417,7 @@ int ObSQLUtils::se_calc_const_expr(ObSQLSessionInfo *session,
   param.set_mem_attr("CalcConstExpr",
                      ObCtxIds::DEFAULT_CTX_ID)
     .set_properties(lib::USE_TL_PAGE_OPTIONAL)
-    .set_page_size(OB_MALLOC_BIG_BLOCK_SIZE);
+    .set_page_size(BIG_BLOCK_SIZE);
   bool use_tmp_phy_plan_ctx = !(out_ctx != NULL
                                 && out_ctx->get_physical_plan_ctx() != NULL
                                 && (&params == &out_ctx->get_physical_plan_ctx()->get_param_store()));

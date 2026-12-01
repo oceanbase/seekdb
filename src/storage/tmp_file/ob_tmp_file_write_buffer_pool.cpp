@@ -63,7 +63,7 @@ int ObTmpWriteBufferPool::init()
   if (OB_UNLIKELY(is_inited_)) {
     ret = OB_INIT_TWICE;
   } else if (OB_FAIL(allocator_.init(
-                     lib::ObMallocAllocator::get_instance(), OB_MALLOC_BIG_BLOCK_SIZE,
+                     lib::ObMallocAllocator::get_instance(), BIG_BLOCK_SIZE,
                      ObMemAttr("TmpFileWBPBlk", ObCtxIds::DEFAULT_CTX_ID)))) {
   } else if (OB_FAIL(fat_.init())) {
   } else {

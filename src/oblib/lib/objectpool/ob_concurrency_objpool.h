@@ -70,7 +70,7 @@ public:
     } else if (MIN_SLICE_CNT <= (OB_MALLOC_HIGH_BLOCK_SIZE / obj_size)) {
       blk_size = OB_MALLOC_HIGH_BLOCK_SIZE;
     } else {
-      blk_size = OB_MALLOC_BIG_BLOCK_SIZE;
+      blk_size = BIG_BLOCK_SIZE;
     }
     return blk_size;
   }

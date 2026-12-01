@@ -631,7 +631,7 @@ ObTMArray<T, BlockAllocatorT, auto_free>::ObTMArray(int64_t block_size,
 
 }
 
-template <typename T, int max_block_size = OB_MALLOC_BIG_BLOCK_SIZE,
+template <typename T, int max_block_size = BIG_BLOCK_SIZE,
           typename BlockAllocatorT = ModulePageAllocator,
           bool auto_free = false,
           typename BlockPointerArrayT = ObSEArray<T *, OB_BLOCK_POINTER_ARRAY_SIZE,

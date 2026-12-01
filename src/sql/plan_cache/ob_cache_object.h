@@ -156,7 +156,7 @@ public:
   inline void set_outline_state(const ObOutlineState &state) { outline_state_ = state; }
   int set_params_info(const ParamStore &params);
   const common::Ob2DArray<ObParamInfo,
-                          common::OB_MALLOC_BIG_BLOCK_SIZE,
+                          common::BIG_BLOCK_SIZE,
                           common::ObWrapperAllocator, false> &get_params_info() const { return params_info_; }
   inline void set_is_contain_virtual_table(bool is_contain_virtual_table) { is_contain_virtual_table_ = is_contain_virtual_table; }
   inline void set_is_contain_inner_table(bool is_contain_inner_table) { is_contain_inner_table_ = is_contain_inner_table; }
@@ -229,7 +229,7 @@ protected:
   common::ObDList<ObPreCalcExprFrameInfo> pre_calc_frames_;
   // Store the information of parameterized parameters and the result values of calculable expressions
   common::Ob2DArray<ObParamInfo,
-                    common::OB_MALLOC_BIG_BLOCK_SIZE,
+                    common::BIG_BLOCK_SIZE,
                     common::ObWrapperAllocator, false> params_info_;
   bool is_contain_virtual_table_;//for virtual table service, if it is determined that the statement involves a virtual table
   bool is_contain_inner_table_;//for internal table service, if it is determined that the statement involves an internal table

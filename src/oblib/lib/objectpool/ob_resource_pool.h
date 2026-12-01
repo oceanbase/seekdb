@@ -307,7 +307,7 @@ ObResourcePool<T, RPLabel>::ObResourcePool()
 {
   int ret = OB_SUCCESS;
   const int64_t page_size =
-    MIN(OB_MALLOC_BIG_BLOCK_SIZE, MAX(8 * sizeof(T), MIDDLE_BLOCK_SIZE));
+    MIN(BIG_BLOCK_SIZE, MAX(8 * sizeof(T), MIDDLE_BLOCK_SIZE));
   if (OB_FAIL(allocator_.init(lib::ObMallocAllocator::get_instance(),
                               page_size,
                               ObBaseResourcePool<T, RPLabel>::mem_attr_))) {

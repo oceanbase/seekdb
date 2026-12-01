@@ -888,7 +888,7 @@ template <typename Key, typename Value, typename MemMgrTag>
 int ObLinearHashMap<Key, Value, MemMgrTag>::init(const ObMemAttr &mem_attr)
 {
   return init(OB_MALLOC_NORMAL_BLOCK_SIZE, /* Small segment. */
-              OB_MALLOC_BIG_BLOCK_SIZE, /* Large segment. */
+              BIG_BLOCK_SIZE, /* Large segment. */
               DIR_SZ_L_LMT, /* Dir size, small when init, expand * 2. */
               mem_attr);
 }

@@ -664,7 +664,7 @@ int ObPLObjectValue::set_stored_schema_objs(const DependenyTableStore &dep_table
 }
 
 bool ObPLObjectValue::match_params_info(const Ob2DArray<ObPlParamInfo,
-                                        OB_MALLOC_BIG_BLOCK_SIZE,
+                                        BIG_BLOCK_SIZE,
                                         ObWrapperAllocator, false> &infos)
 {
   bool is_same = true;

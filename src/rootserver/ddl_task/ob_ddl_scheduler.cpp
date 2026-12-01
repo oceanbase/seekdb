@@ -825,7 +825,7 @@ int ObDDLScheduler::init()
   if (is_inited_) {
     ret = OB_INIT_TWICE;
   } else if (OB_FAIL(allocator_.init(
-      OB_MALLOC_BIG_BLOCK_SIZE, "ddl_task", DDL_TASK_MEMORY_LIMIT))) {
+      BIG_BLOCK_SIZE, "ddl_task", DDL_TASK_MEMORY_LIMIT))) {
   } else if (OB_FAIL(task_queue_.init(MAX_TASK_NUM))) {
   } else if (OB_FAIL(manager_reg_heart_beat_task_.init())) {
   } else if (OB_FAIL(ObServerThreadHelper::create("DDLTaskExecutor",
