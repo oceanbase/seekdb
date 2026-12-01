@@ -939,6 +939,13 @@ private:
       const bool mixed_unsigned_arithmetic = spec.op == ExpressionOp::AddUnsigned
           || spec.op == ExpressionOp::SubUnsigned || spec.op == ExpressionOp::MulUnsigned;
       const bool unsigned_division = spec.op == ExpressionOp::DivUnsigned || spec.op == ExpressionOp::ModUnsigned;
+      if (unsigned_division || spec.op == ExpressionOp::DivSigned || spec.op == ExpressionOp::ModSigned
+          || spec.op == ExpressionOp::DivFloating) {
+        const auto mode = session_.get_sql_mode();
+        const auto statement = session_.get_stmt_type();
+        spec.strict = is_error_for_division_by_zero(mode) && is_strict_mode(mode) && !session_.is_ignore_stmt()
+            && (statement == stmt::T_INSERT || statement == stmt::T_REPLACE || statement == stmt::T_UPDATE);
+      }
       const bool integer_bits = spec.op == ExpressionOp::BitAnd || spec.op == ExpressionOp::BitOr
           || spec.op == ExpressionOp::BitXor || spec.op == ExpressionOp::BitLeftShift
           || spec.op == ExpressionOp::BitRightShift || spec.op == ExpressionOp::InvertBits

@@ -508,7 +508,7 @@ int ObPLBuilder::compile(
   //Step 4: Code Generator
   if (OB_SUCC(ret)) {
     {
-      // Prepare expressions and AST metadata for interpreter execution.
+      // Bind SQL expressions and collect routine metadata before lowering.
       lib::ObMallocHookAttrGuard malloc_guard(lib::ObMemAttr(GET_PL_MOD_STRING(OB_PL_BUILD)));
       OZ (pl_prepare_expressions(func_ast, func));
       OZ (pl_finalize_expressions(session_info_, schema_guard_, func_ast, func));

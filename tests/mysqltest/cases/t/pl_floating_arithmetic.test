@@ -1,6 +1,8 @@
 --disable_query_log
 SET @saved_fp_mode = @@sql_mode;
 SET sql_mode = 'STRICT_TRANS_TABLES,ERROR_FOR_DIVISION_BY_ZERO';
+CREATE TABLE fp_function_rows (id INT, result DOUBLE);
+CREATE TABLE fp_trigger_rows (id INT, numerator DOUBLE, denominator DOUBLE, result DOUBLE);
 DELIMITER //;
 CREATE PROCEDURE fp_math(IN a DOUBLE, IN b DOUBLE, OUT x DOUBLE, OUT y DOUBLE, OUT z DOUBLE, OUT w DOUBLE)
 BEGIN
@@ -34,6 +36,14 @@ BEGIN
     SET step_number = step_number+1;
   END WHILE;
 END//
+CREATE FUNCTION fp_ratio(numerator DOUBLE, denominator DOUBLE) RETURNS DOUBLE
+BEGIN
+  RETURN numerator/denominator;
+END//
+CREATE TRIGGER fp_ratio_before BEFORE INSERT ON fp_trigger_rows FOR EACH ROW
+BEGIN
+  SET NEW.result=NEW.numerator/NEW.denominator;
+END//
 DELIMITER ;//
 --enable_query_log
 CALL fp_math(3.0,0.5,@x,@y,@z,@w);
@@ -58,9 +68,20 @@ CALL fp_float_loop(10000,0.25,@x);
 SELECT @x;
 --error 1264
 CALL fp_float_loop(1,3e38,@x);
+--error 1365
+INSERT INTO fp_function_rows VALUES (1,fp_ratio(3,0));
+--error 1365
+INSERT INTO fp_trigger_rows(id,numerator,denominator) VALUES (1,3,0);
+INSERT INTO fp_function_rows VALUES (2,fp_ratio(3,2));
+INSERT INTO fp_trigger_rows(id,numerator,denominator) VALUES (2,3,2);
+SELECT id,result FROM fp_function_rows ORDER BY id;
+SELECT id,result FROM fp_trigger_rows ORDER BY id;
 --disable_query_log
 DROP PROCEDURE fp_math;
 DROP PROCEDURE fp_capture;
 DROP PROCEDURE fp_double_loop;
 DROP PROCEDURE fp_float_loop;
+DROP TRIGGER fp_ratio_before;
+DROP FUNCTION fp_ratio;
+DROP TABLE fp_function_rows, fp_trigger_rows;
 SET sql_mode = @saved_fp_mode;

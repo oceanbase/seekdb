@@ -32,3 +32,15 @@ SELECT @x;
 2500.25
 CALL fp_float_loop(1,3e38,@x);
 ERROR 22003: Out of range value for column
+INSERT INTO fp_function_rows VALUES (1,fp_ratio(3,0));
+ERROR 22012: Divided by zero
+INSERT INTO fp_trigger_rows(id,numerator,denominator) VALUES (1,3,0);
+ERROR 22012: Divided by zero
+INSERT INTO fp_function_rows VALUES (2,fp_ratio(3,2));
+INSERT INTO fp_trigger_rows(id,numerator,denominator) VALUES (2,3,2);
+SELECT id,result FROM fp_function_rows ORDER BY id;
+id	result
+2	1.5
+SELECT id,result FROM fp_trigger_rows ORDER BY id;
+id	result
+2	1.5

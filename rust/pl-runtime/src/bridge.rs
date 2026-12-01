@@ -580,14 +580,15 @@ fn expression(spec: &ffi::ExpressionSpec, slots: usize) -> Option<Node> {
         ))
     };
     let overflow = if spec.strict { OverflowPolicy::Error } else { OverflowPolicy::Clamp };
+    let division = if spec.strict { DivisionByZero::Error } else { DivisionByZero::Null };
     match spec.op {
         Op::Input if spec.input < slots && operands.is_empty() => Some(Node::Input(spec.input)),
         Op::Constant if operands.is_empty() => Some(Node::Constant(spec.value.to_native()?)),
         Op::AddSigned => binary(BinaryOp::AddSigned),
         Op::SubSigned => binary(BinaryOp::SubSigned),
         Op::MulSigned => binary(BinaryOp::MulSigned),
-        Op::DivSigned => binary(BinaryOp::DivSigned(DivisionByZero::Null)),
-        Op::ModSigned => binary(BinaryOp::ModSigned(DivisionByZero::Null)),
+        Op::DivSigned => binary(BinaryOp::DivSigned(division)),
+        Op::ModSigned => binary(BinaryOp::ModSigned(division)),
         Op::AddUnsigned | Op::SubUnsigned | Op::MulUnsigned | Op::DivUnsigned | Op::ModUnsigned => {
             let operation = match spec.op {
                 Op::AddUnsigned => IntegerOperation::Add,
@@ -596,7 +597,7 @@ fn expression(spec: &ffi::ExpressionSpec, slots: usize) -> Option<Node> {
                 Op::DivUnsigned => IntegerOperation::Div,
                 _ => IntegerOperation::Mod,
             };
-            binary(BinaryOp::Unsigned(operation, DivisionByZero::Null))
+            binary(BinaryOp::Unsigned(operation, division))
         }
         Op::AddDecimal | Op::SubDecimal | Op::MulDecimal => {
             let operation = match spec.op {
@@ -613,7 +614,7 @@ fn expression(spec: &ffi::ExpressionSpec, slots: usize) -> Option<Node> {
                 Op::MulFloating => FloatingOperation::Mul,
                 _ => FloatingOperation::Div,
             };
-            binary(BinaryOp::Floating(operation, DivisionByZero::Null))
+            binary(BinaryOp::Floating(operation, division))
         }
         Op::BitAnd => binary(BinaryOp::Bitwise(BitwiseOp::And)),
         Op::BitOr => binary(BinaryOp::Bitwise(BitwiseOp::Or)),
