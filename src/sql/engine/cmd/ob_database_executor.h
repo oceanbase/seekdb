@@ -24,19 +24,8 @@ namespace oceanbase
 namespace sql
 {
 class ObExecContext;
-class ObCreateDatabaseStmt;
 class ObUseDatabaseStmt;
-class ObAlterDatabaseStmt;
 class DatabaseCommandStmt;
-class ObCreateDatabaseExecutor
-{
-public:
-  ObCreateDatabaseExecutor();
-  virtual ~ObCreateDatabaseExecutor();
-  int execute(ObExecContext &ctx, ObCreateDatabaseStmt &stmt);
-private:
-  DISALLOW_COPY_AND_ASSIGN(ObCreateDatabaseExecutor);
-};
 
 ///////////////////////
 class ObUseDatabaseExecutor
@@ -50,15 +39,6 @@ private:
 };
 
 ///////////////////////
-class ObAlterDatabaseExecutor
-{
-public:
-  ObAlterDatabaseExecutor();
-  virtual ~ObAlterDatabaseExecutor();
-  int execute(ObExecContext &ctx, ObAlterDatabaseStmt &stmt);
-private:
-  DISALLOW_COPY_AND_ASSIGN(ObAlterDatabaseExecutor);
-};
 
 /////////////////////
 class DatabaseCommandExecutor

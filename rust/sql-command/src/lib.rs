@@ -15,6 +15,7 @@
 pub mod account_lock;
 mod bridge;
 pub mod database;
+pub mod database_definition;
 pub mod ddl_wait;
 pub mod task;
 

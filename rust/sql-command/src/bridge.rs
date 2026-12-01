@@ -21,6 +21,10 @@ use crate::database::{
     DropDatabaseFacts, DropDatabaseService, ForkDatabaseNames, ForkDatabaseService, ForkNameRules,
     ForkSubmission, RecycleDatabaseService,
 };
+use crate::database_definition::{
+    DatabaseEncoding, DefinitionCatalog, DefinitionError, DefinitionService, EncodingKind,
+    EncodingOption,
+};
 use crate::ddl_wait::{
     wait_for_task, DdlTaskId, DdlTaskObserver, TaskCompletion, UnknownStatus, WaitOutcome,
     WaitPolicy,
@@ -131,6 +135,36 @@ mod ffi {
         destination: Vec<u8>,
     }
 
+    struct DefinitionName {
+        code: i32,
+        name: Vec<u8>,
+    }
+
+    struct EncodingLookup<'a> {
+        is_charset: bool,
+        text: &'a [u8],
+    }
+
+    struct EncodingFact {
+        code: i32,
+        found: bool,
+        charset: u16,
+        collation: u16,
+    }
+
+    struct DefinitionOptions {
+        change_encoding: bool,
+        charset: u16,
+        collation: u16,
+        change_read_only: bool,
+        read_only: bool,
+    }
+
+    struct DefinitionConflict {
+        previous_charset: u16,
+        next_charset: u16,
+    }
+
     struct DatabaseDropFacts {
         code: i32,
         name: Vec<u8>,
@@ -172,6 +206,10 @@ mod ffi {
         IdentifierTooLong,
         EmptyPurgeName,
         NameRulesError,
+        UnknownCharset,
+        UnknownCollation,
+        ConflictingCharsets,
+        CollationMismatch,
     }
 
     unsafe extern "C++" {
@@ -217,6 +255,29 @@ mod ffi {
             source: &[u8],
             destination: &[u8],
         ) -> DatabaseNameResult;
+        fn normalize_definition_name(
+            ctx: &ObResolverParams,
+            name: &[u8],
+            use_current: bool,
+            existing: bool,
+        ) -> DefinitionName;
+        fn read_encoding_options(options: &[EncodingLookup<'_>]) -> Vec<EncodingFact>;
+        fn read_server_encoding(ctx: &ObResolverParams) -> EncodingFact;
+        fn submit_create_database(
+            ctx: &ObExecContext,
+            name: &[u8],
+            if_not_exists: bool,
+            options: DefinitionOptions,
+            ddl_sql: &[u8],
+        ) -> i32;
+        fn submit_alter_database(
+            ctx: &ObExecContext,
+            name: &[u8],
+            options: DefinitionOptions,
+            ddl_sql: &[u8],
+        ) -> i32;
+        fn current_database_is(ctx: &ObExecContext, name: &[u8]) -> bool;
+        fn update_session_database_encoding(ctx: &ObExecContext, collation: u16) -> i32;
         fn read_drop_database_facts(ctx: &ObResolverParams, name: &[u8]) -> DatabaseDropFacts;
         fn submit_drop_database(
             ctx: &ObExecContext,
@@ -270,7 +331,8 @@ mod ffi {
         unsafe fn fork_privileges<'a>(self: &'a DatabaseBinding) -> ForkPrivilegeInput<'a>;
         fn status(self: &DatabaseBinding) -> DatabaseBindStatus;
         fn rejected_name(self: &DatabaseBinding) -> &[u8];
-        fn drop_name(self: &DatabaseBinding) -> &[u8];
+        fn database_name(self: &DatabaseBinding) -> &[u8];
+        fn charset_conflict(self: &DatabaseBinding) -> DefinitionConflict;
         fn execute_database(
             self: &DatabaseBinding,
             ctx: &ObExecContext,
@@ -402,6 +464,53 @@ impl DropDatabaseCatalog for DatabaseCatalogAdapter<'_> {
     }
 }
 
+impl DefinitionCatalog for DatabaseCatalogAdapter<'_> {
+    type Error = i32;
+
+    fn definition_name(&mut self, name: Option<&[u8]>, existing: bool) -> Result<Box<[u8]>, i32> {
+        let result = ffi::normalize_definition_name(
+            self.0,
+            name.unwrap_or_default(),
+            name.is_none(),
+            existing,
+        );
+        service_result(result.code)?;
+        Ok(result.name.into_boxed_slice())
+    }
+
+    fn encoding_options(
+        &mut self,
+        options: &[EncodingOption<'_>],
+    ) -> Vec<Result<Option<DatabaseEncoding>, i32>> {
+        let lookups: Vec<_> = options
+            .iter()
+            .map(|option| ffi::EncodingLookup {
+                is_charset: matches!(option.kind, EncodingKind::Charset),
+                text: option.text,
+            })
+            .collect();
+        ffi::read_encoding_options(&lookups)
+            .into_iter()
+            .map(|fact| {
+                service_result(fact.code)?;
+                Ok(fact.found.then_some(DatabaseEncoding {
+                    charset: fact.charset,
+                    collation: fact.collation,
+                }))
+            })
+            .collect()
+    }
+
+    fn server_encoding(&mut self) -> Result<DatabaseEncoding, i32> {
+        let fact = ffi::read_server_encoding(self.0);
+        service_result(fact.code)?;
+        Ok(DatabaseEncoding {
+            charset: fact.charset,
+            collation: fact.collation,
+        })
+    }
+}
+
 fn bind_database(
     statement: &Node,
     max_name_len: usize,
@@ -484,17 +593,79 @@ impl DropDatabaseService for DatabaseServiceAdapter<'_> {
     }
 }
 
+fn definition_options(
+    encoding: Option<DatabaseEncoding>,
+    read_only: Option<bool>,
+) -> ffi::DefinitionOptions {
+    ffi::DefinitionOptions {
+        change_encoding: encoding.is_some(),
+        charset: encoding.map_or(0, |value| value.charset),
+        collation: encoding.map_or(0, |value| value.collation),
+        change_read_only: read_only.is_some(),
+        read_only: read_only.unwrap_or_default(),
+    }
+}
+
+impl DefinitionService for DatabaseServiceAdapter<'_> {
+    type Error = i32;
+
+    fn create_database(
+        &mut self,
+        name: &[u8],
+        if_not_exists: bool,
+        encoding: DatabaseEncoding,
+        read_only: bool,
+    ) -> Result<(), i32> {
+        service_result(ffi::submit_create_database(
+            self.ctx,
+            name,
+            if_not_exists,
+            definition_options(Some(encoding), Some(read_only)),
+            self.ddl_sql,
+        ))
+    }
+
+    fn alter_database(
+        &mut self,
+        name: &[u8],
+        encoding: Option<DatabaseEncoding>,
+        read_only: Option<bool>,
+    ) -> Result<(), i32> {
+        service_result(ffi::submit_alter_database(
+            self.ctx,
+            name,
+            definition_options(encoding, read_only),
+            self.ddl_sql,
+        ))
+    }
+
+    fn current_database_is(&mut self, name: &[u8]) -> bool {
+        ffi::current_database_is(self.ctx, name)
+    }
+
+    fn update_session_encoding(&mut self, encoding: DatabaseEncoding) -> Result<(), i32> {
+        service_result(ffi::update_session_database_encoding(
+            self.ctx,
+            encoding.collation,
+        ))
+    }
+}
+
 impl DatabaseBinding {
-    fn drop_name(&self) -> &[u8] {
+    fn database_name(&self) -> &[u8] {
         match &self.0 {
             Ok(Some(DatabaseCommand::Drop(command))) => command.name(),
+            Ok(Some(DatabaseCommand::Definition(command))) => command.name(),
             _ => &[],
         }
     }
 
     fn name_rules_error(&self) -> i32 {
         match self.0 {
-            Err(DatabaseBindError::NameRules(code)) => code,
+            Err(
+                DatabaseBindError::NameRules(code)
+                | DatabaseBindError::Definition(DefinitionError::Catalog(code)),
+            ) => code,
             _ => ERR_UNEXPECTED,
         }
     }
@@ -524,14 +695,52 @@ impl DatabaseBinding {
             Err(DatabaseBindError::Syntax(BindError::EmptyPurgeName)) => {
                 ffi::DatabaseBindStatus::EmptyPurgeName
             }
-            Err(DatabaseBindError::NameRules(_)) => ffi::DatabaseBindStatus::NameRulesError,
+            Err(
+                DatabaseBindError::NameRules(_)
+                | DatabaseBindError::Definition(DefinitionError::Catalog(_)),
+            ) => ffi::DatabaseBindStatus::NameRulesError,
+            Err(DatabaseBindError::Definition(DefinitionError::MissingFacts)) => {
+                ffi::DatabaseBindStatus::WrongStatement
+            }
+            Err(DatabaseBindError::Definition(DefinitionError::UnknownEncoding {
+                kind, ..
+            })) => match kind {
+                EncodingKind::Charset => ffi::DatabaseBindStatus::UnknownCharset,
+                EncodingKind::Collation => ffi::DatabaseBindStatus::UnknownCollation,
+            },
+            Err(DatabaseBindError::Definition(DefinitionError::ConflictingCharsets { .. })) => {
+                ffi::DatabaseBindStatus::ConflictingCharsets
+            }
+            Err(DatabaseBindError::Definition(DefinitionError::CollationMismatch { .. })) => {
+                ffi::DatabaseBindStatus::CollationMismatch
+            }
         }
     }
 
     fn rejected_name(&self) -> &[u8] {
         match &self.0 {
-            Err(DatabaseBindError::Syntax(BindError::IdentifierTooLong { name, .. })) => name,
+            Err(
+                DatabaseBindError::Syntax(BindError::IdentifierTooLong { name, .. })
+                | DatabaseBindError::Definition(DefinitionError::UnknownEncoding { name, .. }),
+            ) => name,
             _ => &[],
+        }
+    }
+
+    fn charset_conflict(&self) -> ffi::DefinitionConflict {
+        match self.0 {
+            Err(DatabaseBindError::Definition(DefinitionError::ConflictingCharsets {
+                previous,
+                next,
+                ..
+            })) => ffi::DefinitionConflict {
+                previous_charset: previous,
+                next_charset: next,
+            },
+            _ => ffi::DefinitionConflict {
+                previous_charset: 0,
+                next_charset: 0,
+            },
         }
     }
 
@@ -541,7 +750,7 @@ impl DatabaseBinding {
             _ => Err(ERR_UNEXPECTED),
         };
         let (code, affected_rows) = match outcome {
-            Ok(DatabaseOutcome::Dropped(rows)) => (0, Some(rows)),
+            Ok(DatabaseOutcome::AffectedRows(rows)) => (0, Some(rows)),
             Ok(_) => (0, None),
             Err(code) => (code, None),
         };

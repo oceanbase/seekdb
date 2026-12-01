@@ -19,10 +19,8 @@
 #include "share/ob_local_ddl_serial_call.h"
 #include "query/command/ob_root_command_service.h"
 #include "sql/engine/cmd/ob_ddl_executor_util.h"
-#include "sql/resolver/ddl/ob_create_database_stmt.h"
 #include "share/ob_ex_rpc.h"
 #include "sql/resolver/ddl/ob_use_database_stmt.h"
-#include "sql/resolver/ddl/ob_alter_database_stmt.h"
 #include "sql/resolver/ddl/database_command_stmt.h"
 #include "share/ob_structured_event_logger.h"
 
@@ -31,44 +29,6 @@ namespace oceanbase
 using namespace common;
 namespace sql
 {
-ObCreateDatabaseExecutor::ObCreateDatabaseExecutor()
-{
-}
-
-ObCreateDatabaseExecutor::~ObCreateDatabaseExecutor()
-{
-}
-
-int ObCreateDatabaseExecutor::execute(ObExecContext &ctx, ObCreateDatabaseStmt &stmt)
-{
-  int ret = OB_SUCCESS;
-  const obcall::ObCreateDatabaseArg &create_database_arg = stmt.get_create_database_arg();
-  obcall::ObCreateDatabaseArg &tmp_arg = const_cast<obcall::ObCreateDatabaseArg&>(create_database_arg);
-  ObString first_stmt;
-  obcall::UInt64 database_id(0);
-  if (OB_FAIL(stmt.get_first_stmt(first_stmt))) {
-  } else {
-    tmp_arg.ddl_stmt_str_ = first_stmt;
-  }
-  if (OB_FAIL(ret)) {
-  } else if (OB_ISNULL(ctx.get_physical_plan_ctx())) {
-    ret = OB_ERR_UNEXPECTED;
-    SQL_ENG_LOG(WARN, "fail to get physical plan ctx", K(ret), K(ctx));
-  } else if (OB_ISNULL(ctx.get_root_command_service())) {
-    ret = OB_NOT_INIT;
-    SQL_ENG_LOG(WARN, "local_management_service_ not initialized");
-  } else {
-    // sync_call: direct business call, bypasses entire RPC stack
-    if (OB_FAIL(oceanbase::share::local_ddl_serial_call([&]{ return ctx.root_command_service().create_database(create_database_arg, database_id); }))) {
-    } else {
-      ctx.get_physical_plan_ctx()->set_affected_rows(1);
-    }
-  }
-  SQL_ENG_LOG(INFO, "finish execute create database.", K(ret));
-  return ret;
-}
-
-/////////////////////
 ObUseDatabaseExecutor::ObUseDatabaseExecutor()
 {
 }
@@ -99,56 +59,72 @@ int ObUseDatabaseExecutor::execute(ObExecContext &ctx, ObUseDatabaseStmt &stmt)
   return ret;
 }
 
-//////////////////
-ObAlterDatabaseExecutor::ObAlterDatabaseExecutor()
+namespace command
 {
-}
-
-ObAlterDatabaseExecutor::~ObAlterDatabaseExecutor()
-{
-}
-
-int ObAlterDatabaseExecutor::execute(ObExecContext &ctx, ObAlterDatabaseStmt &stmt)
+int32_t submit_create_database(const ObExecContext &ctx, rust::Slice<const uint8_t> name,
+    bool if_not_exists, DefinitionOptions options, rust::Slice<const uint8_t> ddl_sql) noexcept
 {
   int ret = OB_SUCCESS;
-  ObSqlExecutorCtx *task_exec_ctx = NULL;
-  const obcall::ObAlterDatabaseArg &alter_database_arg = stmt.get_alter_database_arg();
-  obcall::ObAlterDatabaseArg &tmp_arg = const_cast<obcall::ObAlterDatabaseArg&>(alter_database_arg);
-  ObString first_stmt;
-  ObSQLSessionInfo *session = NULL;
-  if (OB_ISNULL(session = ctx.get_my_session())) {
+  if (ctx.get_physical_plan_ctx() == nullptr) {
+    ret = OB_ERR_UNEXPECTED;
+    SQL_ENG_LOG(WARN, "fail to get physical plan ctx", K(ret), K(ctx));
+  } else if (ctx.get_root_command_service() == nullptr) {
     ret = OB_NOT_INIT;
-    SQL_ENG_LOG(WARN, "session is NULL");
-  } else if (OB_FAIL(stmt.get_first_stmt(first_stmt))) {
+    SQL_ENG_LOG(WARN, "local_management_service_ not initialized");
   } else {
-    tmp_arg.ddl_stmt_str_ = first_stmt;
+    obcall::ObCreateDatabaseArg arg;
+    obcall::UInt64 database_id(0);
+    arg.if_not_exist_ = if_not_exists;
+    arg.ddl_stmt_str_ = syntax_text(ddl_sql);
+    arg.database_schema_.set_charset_type(static_cast<ObCharsetType>(options.charset));
+    arg.database_schema_.set_collation_type(static_cast<ObCollationType>(options.collation));
+    arg.database_schema_.set_read_only(options.read_only);
+    OZ(arg.database_schema_.set_database_name(syntax_text(name)));
+    OZ(share::local_ddl_serial_call([&] { return ctx.root_command_service().create_database(arg, database_id); }));
   }
-  if (OB_FAIL(ret)) {
-  } else if (OB_ISNULL(task_exec_ctx = GET_SQL_EXECUTOR_CTX(ctx))) {
-    ret = OB_NOT_INIT;
-    SQL_ENG_LOG(WARN, "get task executor context failed");
-  } else if (OB_FAIL(share::local_ddl_serial_call([&]{ return ctx.root_command_service().alter_database(alter_database_arg); }))) {
-  } else if (! stmt.get_alter_option_set().has_member(obcall::ObAlterDatabaseArg::COLLATION_TYPE)) {
-    // do nothing
-  } else if (0 == stmt.get_database_name().compare(session->get_database_name())) {
-    const int64_t db_coll = static_cast<int64_t>(stmt.get_collation_type());
-    if (OB_FAIL(session->update_sys_variable(share::SYS_VAR_CHARACTER_SET_DATABASE, db_coll))) {
-    } else if (OB_FAIL(session->update_sys_variable(share::SYS_VAR_COLLATION_DATABASE, db_coll))) {
-    }
-  }
-  SERVER_EVENT_ADD("ddl", "alter database execute finish",
-    "ret", ret,
-    "trace_id", *ObCurTraceId::get_trace_id(),
-    "rpc_dst", GCTX.self_addr(),
-    "database_info", alter_database_arg.database_schema_.get_database_id(),
-    "schema_version", alter_database_arg.database_schema_.get_schema_version());
-  SQL_ENG_LOG(INFO, "finish execute alter database", K(ret), "ddl_event_info", ObDDLEventInfo(GCTX.self_addr()));
+  SQL_ENG_LOG(INFO, "finish execute create database.", K(ret));
   return ret;
 }
 
-
-namespace command
+int32_t submit_alter_database(const ObExecContext &ctx, rust::Slice<const uint8_t> name,
+    DefinitionOptions options, rust::Slice<const uint8_t> ddl_sql) noexcept
 {
+  int ret = OB_SUCCESS;
+  if (ctx.get_my_session() == nullptr) {
+    ret = OB_NOT_INIT;
+    SQL_ENG_LOG(WARN, "session is NULL");
+  } else {
+    obcall::ObAlterDatabaseArg arg;
+    arg.ddl_stmt_str_ = syntax_text(ddl_sql);
+    OZ(arg.database_schema_.set_database_name(syntax_text(name)));
+    if (options.change_encoding) {
+      arg.database_schema_.set_charset_type(static_cast<ObCharsetType>(options.charset));
+      arg.database_schema_.set_collation_type(static_cast<ObCollationType>(options.collation));
+      OZ(arg.alter_option_bitset_.add_member(obcall::ObAlterDatabaseArg::COLLATION_TYPE));
+    }
+    if (options.change_read_only) {
+      arg.database_schema_.set_read_only(options.read_only);
+      OZ(arg.alter_option_bitset_.add_member(obcall::ObAlterDatabaseArg::READ_ONLY));
+    }
+    OZ(share::local_ddl_serial_call([&] { return ctx.root_command_service().alter_database(arg); }));
+  }
+  return ret;
+}
+
+bool current_database_is(const ObExecContext &ctx, rust::Slice<const uint8_t> name) noexcept
+{
+  return 0 == ctx.get_my_session()->get_database_name().compare(syntax_text(name));
+}
+
+int32_t update_session_database_encoding(const ObExecContext &ctx, uint16_t collation) noexcept
+{
+  int ret = OB_SUCCESS;
+  const int64_t database_collation = collation;
+  OZ(ctx.get_my_session()->update_sys_variable(share::SYS_VAR_CHARACTER_SET_DATABASE, database_collation));
+  OZ(ctx.get_my_session()->update_sys_variable(share::SYS_VAR_COLLATION_DATABASE, database_collation));
+  return ret;
+}
+
 DropResult submit_drop_database(const ObExecContext &ctx,
     rust::Slice<const uint8_t> name, bool if_exists, bool to_recyclebin,
     rust::Slice<const uint8_t> ddl_sql) noexcept
@@ -280,7 +256,7 @@ int DatabaseCommandExecutor::execute(ObExecContext &ctx, DatabaseCommandStmt &st
   if (OB_ISNULL(request)) {
     ret = OB_ERR_UNEXPECTED;
   } else if (OB_FAIL(stmt.get_first_stmt(first_stmt))) {
-  } else if (GET_SQL_EXECUTOR_CTX(ctx) == nullptr) {
+  } else if (stmt.get_stmt_type() != stmt::T_CREATE_DATABASE && GET_SQL_EXECUTOR_CTX(ctx) == nullptr) {
     ret = OB_NOT_INIT;
     SQL_ENG_LOG(WARN, "get task executor context failed");
   } else {
@@ -290,7 +266,15 @@ int DatabaseCommandExecutor::execute(ObExecContext &ctx, DatabaseCommandStmt &st
       ctx.get_physical_plan_ctx()->set_affected_rows(result.affected_rows);
     }
   }
-  if (stmt.get_stmt_type() == stmt::T_DROP_DATABASE) {
+  if (stmt.get_stmt_type() == stmt::T_ALTER_DATABASE) {
+    SERVER_EVENT_ADD("ddl", "alter database execute finish",
+        "ret", ret,
+        "trace_id", *ObCurTraceId::get_trace_id(),
+        "rpc_dst", GCTX.self_addr(),
+        "database_info", OB_INVALID_ID,
+        "schema_version", OB_INVALID_VERSION);
+    SQL_ENG_LOG(INFO, "finish execute alter database", K(ret), "ddl_event_info", ObDDLEventInfo(GCTX.self_addr()));
+  } else if (stmt.get_stmt_type() == stmt::T_DROP_DATABASE) {
     SERVER_EVENT_ADD("ddl", "drop database execute finish",
         "ret", ret,
         "trace_id", *ObCurTraceId::get_trace_id(),

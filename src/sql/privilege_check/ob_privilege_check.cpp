@@ -20,7 +20,6 @@
 #include "sql/resolver/cmd/ob_load_data_stmt.h"
 
 #include "sql/resolver/ddl/ob_create_table_stmt.h"
-#include "sql/resolver/ddl/ob_create_database_stmt.h"
 #include "sql/resolver/ddl/ob_alter_table_stmt.h"
 #include "sql/resolver/cmd/ob_variable_set_stmt.h" // ObVariableSetStmt
 #include "sql/resolver/ddl/ob_create_outline_stmt.h"
@@ -33,7 +32,6 @@
 #include "sql/resolver/dml/ob_update_stmt.h"
 #include "sql/resolver/dcl/ob_grant_stmt.h"
 #include "sql/resolver/dcl/ob_revoke_stmt.h"
-#include "sql/resolver/ddl/ob_alter_database_stmt.h"
 #include "sql/resolver/ddl/ob_truncate_table_stmt.h"
 #include "sql/resolver/ddl/ob_rename_table_stmt.h"
 #include "sql/resolver/ddl/ob_create_table_like_stmt.h"
@@ -457,10 +455,11 @@ int get_create_database_stmt_need_privs(
     ret = OB_INVALID_ARGUMENT;
   } else {
     ObNeedPriv need_priv;
-    const ObCreateDatabaseStmt *stmt = static_cast<const ObCreateDatabaseStmt*>(basic_stmt);
-    if (OB_FAIL(ret)) {
+    const auto *stmt = static_cast<const DatabaseCommandStmt *>(basic_stmt);
+    if (OB_ISNULL(stmt->request())) {
+      ret = OB_ERR_UNEXPECTED;
     } else {
-      need_priv.db_ = stmt->get_database_name();
+      need_priv.db_ = syntax_text(stmt->request()->database_name());
       need_priv.priv_set_ = OB_PRIV_CREATE;
       need_priv.priv_level_ = OB_PRIV_DB_LEVEL;
       ADD_NEED_PRIV(need_priv);
@@ -481,16 +480,19 @@ int get_alter_database_stmt_need_privs(
     ret = OB_INVALID_ARGUMENT;
   } else {
     ObNeedPriv need_priv;
-    const ObAlterDatabaseStmt *stmt = static_cast<const ObAlterDatabaseStmt*>(basic_stmt);
-    const ObString &db_name = stmt->get_database_name();
-    if (0 == db_name.case_compare(OB_INFORMATION_SCHEMA_NAME)
+    const auto *stmt = static_cast<const DatabaseCommandStmt *>(basic_stmt);
+    const auto *request = stmt->request();
+    const ObString db_name = request == nullptr ? ObString() : syntax_text(request->database_name());
+    if (OB_ISNULL(request)) {
+      ret = OB_ERR_UNEXPECTED;
+    } else if (0 == db_name.case_compare(OB_INFORMATION_SCHEMA_NAME)
         || 0 == db_name.case_compare(OB_SYS_DATABASE_NAME)) {
       ret = OB_ERR_NO_DB_PRIVILEGE;
       LOG_USER_ERROR(OB_ERR_NO_DB_PRIVILEGE, session_priv.user_name_.length(), session_priv.user_name_.ptr(),
                      session_priv.host_name_.length(), session_priv.host_name_.ptr(),
                      db_name.length(), db_name.ptr());
     } else {
-      need_priv.db_ = stmt->get_database_name();
+      need_priv.db_ = db_name;
       need_priv.priv_set_ = OB_PRIV_ALTER;
       need_priv.priv_level_ = OB_PRIV_DB_LEVEL;
       ADD_NEED_PRIV(need_priv);
@@ -514,7 +516,7 @@ int get_drop_database_stmt_need_privs(
     const auto *request = stmt->request();
     if (OB_ISNULL(request)) {
       ret = OB_ERR_UNEXPECTED;
-    } else if (const auto name = syntax_text(request->drop_name()); name.empty()) {
+    } else if (const auto name = syntax_text(request->database_name()); name.empty()) {
       ret = OB_ERR_UNEXPECTED;
     } else if (OB_FAIL(ObPrivilegeCheck::can_do_drop_operation_on_db(session_priv, name))) {
     } else {

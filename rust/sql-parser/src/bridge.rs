@@ -2188,9 +2188,6 @@ pub(crate) mod ffi {
         fn table_option_row_format(node: &Node) -> TableRowFormat;
         fn index_option_global(node: &Node) -> bool;
         fn database_name(node: &Node) -> &Node;
-        fn database_has_name(node: &Node) -> bool;
-        fn database_options(node: &Node) -> &[Node];
-        fn database_if_not_exists(node: &Node) -> bool;
         fn drop_if_exists(node: &Node) -> bool;
         fn drop_temporary(node: &Node) -> bool;
         fn drop_relations(node: &Node) -> &[Node];
@@ -2804,8 +2801,7 @@ use crate::ddl::{
     check_constraint_enforced, check_constraint_expression, check_constraint_has_name,
     check_constraint_name, column_attribute_expression, column_attribute_text, column_definition,
     column_generation_expression, column_position_name, column_skip_index, column_srid,
-    database_if_not_exists,
-    database_name, database_has_name, database_options, drop_if_exists, drop_index_name, drop_index_relation,
+    database_name, drop_if_exists, drop_index_name, drop_index_relation,
     drop_relations, drop_temporary, foreign_key_definition,
     foreign_key_name, fork_destination, fork_source, merge_table_definition, diff_table_definition,
     index_column_expression, index_column_has_prefix, index_column_prefix, index_definition,

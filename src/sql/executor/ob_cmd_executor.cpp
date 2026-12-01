@@ -26,8 +26,6 @@
 #include "sql/resolver/ddl/ob_drop_index_stmt.h"
 #include "sql/resolver/ddl/ob_drop_table_stmt.h"
 #include "sql/resolver/ddl/ob_drop_index_stmt.h"
-#include "sql/resolver/ddl/ob_alter_database_stmt.h"
-#include "sql/resolver/ddl/ob_create_database_stmt.h"
 #include "sql/resolver/ddl/ob_use_database_stmt.h"
 #include "sql/resolver/ddl/ob_create_outline_stmt.h"
 #include "sql/resolver/ddl/ob_alter_outline_stmt.h"
@@ -238,17 +236,9 @@ int ObCmdExecutor::execute(ObExecContext &ctx, ObICmd &cmd)
         sql_text = ObString::make_empty_string();  // do not record
         break;
       }
-      case stmt::T_CREATE_DATABASE: {
-        DEFINE_EXECUTE_CMD(ObCreateDatabaseStmt, ObCreateDatabaseExecutor);
-        break;
-      }
       case stmt::T_USE_DATABASE: {
         DEFINE_EXECUTE_CMD(ObUseDatabaseStmt, ObUseDatabaseExecutor);
         sql_text = ObString::make_empty_string();  // do not record
-        break;
-      }
-      case stmt::T_ALTER_DATABASE: {
-        DEFINE_EXECUTE_CMD(ObAlterDatabaseStmt, ObAlterDatabaseExecutor);
         break;
       }
       case stmt::T_CREATE_INDEX: {
@@ -283,6 +273,8 @@ int ObCmdExecutor::execute(ObExecContext &ctx, ObICmd &cmd)
         DEFINE_EXECUTE_CMD(ObPurgeIndexStmt, ObPurgeIndexExecutor);
         break;
       }
+      case stmt::T_CREATE_DATABASE:
+      case stmt::T_ALTER_DATABASE:
       case stmt::T_DROP_DATABASE:
       case stmt::T_FORK_DATABASE:
       case stmt::T_RECYCLEBIN_RESTORE_DATABASE:

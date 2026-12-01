@@ -55,9 +55,23 @@ int32_t clear_merge_error(const ObExecContext &ctx) noexcept;
 int32_t cancel_task(const ObExecContext &ctx, rust::Slice<const uint8_t> id) noexcept;
 struct DatabaseNameResult;
 struct ForkResult;
+struct DefinitionName;
+struct EncodingLookup;
+struct EncodingFact;
+struct DefinitionOptions;
 struct DatabaseDropFacts;
 struct DropResult;
 struct CurrentDatabaseMatch;
+DefinitionName normalize_definition_name(const ObResolverParams &ctx,
+    rust::Slice<const uint8_t> name, bool use_current, bool existing) noexcept;
+rust::Vec<EncodingFact> read_encoding_options(rust::Slice<const EncodingLookup> options) noexcept;
+EncodingFact read_server_encoding(const ObResolverParams &ctx) noexcept;
+int32_t submit_create_database(const ObExecContext &ctx, rust::Slice<const uint8_t> name,
+    bool if_not_exists, DefinitionOptions options, rust::Slice<const uint8_t> ddl_sql) noexcept;
+int32_t submit_alter_database(const ObExecContext &ctx, rust::Slice<const uint8_t> name,
+    DefinitionOptions options, rust::Slice<const uint8_t> ddl_sql) noexcept;
+bool current_database_is(const ObExecContext &ctx, rust::Slice<const uint8_t> name) noexcept;
+int32_t update_session_database_encoding(const ObExecContext &ctx, uint16_t collation) noexcept;
 DatabaseDropFacts read_drop_database_facts(const ObResolverParams &ctx,
     rust::Slice<const uint8_t> name) noexcept;
 DropResult submit_drop_database(const ObExecContext &ctx,

@@ -1,0 +1,49 @@
+CREATE DATABASE command_db_defaults;
+SELECT DEFAULT_CHARACTER_SET_NAME = @@character_set_server AS default_charset,
+DEFAULT_COLLATION_NAME = @@collation_server AS default_collation
+FROM information_schema.schemata WHERE schema_name = 'command_db_defaults';
+default_charset	default_collation
+1	1
+CREATE SCHEMA command_db_options DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_bin;
+CREATE DATABASE IF NOT EXISTS command_db_options;
+Warnings:
+Note	1007	Can't create database 'command_db_options'; database exists
+SHOW WARNINGS;
+Level	Code	Message
+Note	1007	Can't create database 'command_db_options'; database exists
+CREATE USER command_db_reader IDENTIFIED BY 'test_password';
+GRANT SELECT ON command_db_options.* TO command_db_reader;
+CREATE DATABASE command_db_forbidden;
+ERROR 42000: Access denied for user 'command_db_reader'@'%' to database 'command_db_forbidden'
+ALTER DATABASE command_db_options COLLATE utf8mb4_general_ci;
+ERROR 42000: Access denied for user 'command_db_reader'@'%' to database 'command_db_options'
+USE command_db_options;
+SELECT @@character_set_database, @@collation_database;
+@@character_set_database	@@collation_database
+utf8mb4	utf8mb4_bin
+ALTER DATABASE COLLATE utf8mb4_general_ci;
+SELECT @@character_set_database, @@collation_database;
+@@character_set_database	@@collation_database
+utf8mb4	utf8mb4_general_ci
+ALTER DATABASE command_db_defaults COLLATE utf8mb4_bin;
+SELECT @@character_set_database, @@collation_database;
+@@character_set_database	@@collation_database
+utf8mb4	utf8mb4_general_ci
+SELECT DEFAULT_COLLATION_NAME FROM information_schema.schemata WHERE schema_name = 'command_db_defaults';
+DEFAULT_COLLATION_NAME
+utf8mb4_bin
+ALTER DATABASE CHARACTER SET command_unknown_charset;
+ERROR 42000: Unknown character set: 'command_unknown_charset'
+ALTER DATABASE COLLATE command_unknown_collation;
+ERROR HY000: Unknown collation: 'command_unknown_collation'
+ALTER DATABASE COLLATE utf8mb4_bin CHARACTER SET binary;
+ERROR 42000: Conflicting declarations: 'utf8mb4' and 'binary'
+ALTER DATABASE CHARACTER SET utf8mb4 COLLATE 'binary';
+ERROR 42000: The collation is not valid for the character set
+ALTER DATABASE CHARACTER SET utf8mb4 COLLATE utf8mb4_bin CHARACTER SET utf8mb4;
+SELECT @@character_set_database, @@collation_database;
+@@character_set_database	@@collation_database
+utf8mb4	utf8mb4_general_ci
+DROP USER command_db_reader;
+DROP DATABASE command_db_defaults;
+DROP DATABASE command_db_options;

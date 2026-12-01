@@ -12,6 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use crate::database_definition::{
+    DatabaseDefinition, DefinitionCatalog, DefinitionError, DefinitionService,
+};
 use crate::ddl_wait::DdlTaskId;
 use sql_parser::{DatabaseRecycleSyntax, ForkDatabaseSyntax, Node, Span};
 
@@ -119,17 +122,20 @@ pub enum DatabaseCommand {
     Recycle(DatabaseRecycleCommand),
     Fork(ForkDatabaseNames),
     Drop(DropDatabase),
+    Definition(DatabaseDefinition),
 }
 
 pub enum DatabaseBindError<E> {
     Syntax(BindError),
     NameRules(E),
+    Definition(DefinitionError<E>),
 }
 
 pub enum DatabaseOutcome {
     Recycled,
     ForkSubmitted(ForkSubmission),
-    Dropped(i64),
+    AffectedRows(i64),
+    Altered,
 }
 
 impl DatabaseCommand {
@@ -139,7 +145,7 @@ impl DatabaseCommand {
         name_rules: &mut N,
     ) -> Result<Option<Self>, DatabaseBindError<E>>
     where
-        N: ForkNameRules<Error = E> + DropDatabaseCatalog<Error = E>,
+        N: ForkNameRules<Error = E> + DropDatabaseCatalog<Error = E> + DefinitionCatalog<Error = E>,
     {
         if let Some(syntax) = statement.fork_database() {
             return name_rules
@@ -156,6 +162,11 @@ impl DatabaseCommand {
                 if_exists: syntax.if_exists,
             })));
         }
+        if let Some(syntax) = statement.database_definition() {
+            return DatabaseDefinition::bind(syntax, name_rules)
+                .map(|command| Some(Self::Definition(command)))
+                .map_err(DatabaseBindError::Definition);
+        }
         DatabaseRecycleCommand::bind(statement, max_name_len)
             .map(|result| result.map(Self::Recycle))
             .map_err(DatabaseBindError::Syntax)
@@ -165,14 +176,19 @@ impl DatabaseCommand {
     where
         S: RecycleDatabaseService<Error = E>
             + ForkDatabaseService<Error = E>
-            + DropDatabaseService<Error = E>,
+            + DropDatabaseService<Error = E>
+            + DefinitionService<Error = E>,
     {
         match self {
             Self::Recycle(command) => command.execute(service).map(|()| DatabaseOutcome::Recycled),
             Self::Fork(names) => service
                 .submit_fork_database(names)
                 .map(DatabaseOutcome::ForkSubmitted),
-            Self::Drop(command) => command.execute(service).map(DatabaseOutcome::Dropped),
+            Self::Drop(command) => command.execute(service).map(DatabaseOutcome::AffectedRows),
+            Self::Definition(command) => command.execute(service).map(|rows| match rows {
+                Some(rows) => DatabaseOutcome::AffectedRows(rows),
+                None => DatabaseOutcome::Altered,
+            }),
         }
     }
 }

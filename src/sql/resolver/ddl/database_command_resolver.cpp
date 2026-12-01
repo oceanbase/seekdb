@@ -33,6 +33,83 @@ void copy_database_text(const ObString &source, rust::Vec<uint8_t> &destination)
 }
 } // namespace
 
+DefinitionName normalize_definition_name(const ObResolverParams &ctx,
+    rust::Slice<const uint8_t> name, bool use_current, bool existing) noexcept
+{
+  int ret = OB_SUCCESS;
+  ObString database_name = ctx.session_info_->get_database_name();
+  if (!use_current) {
+    ObNameCaseMode mode = OB_NAME_CASE_INVALID;
+    ObCollationType collation = CS_TYPE_INVALID;
+    OZ(ob_write_string(*ctx.allocator_, syntax_text(name), database_name));
+    OZ(ctx.session_info_->get_name_case_mode(mode));
+    OZ(ctx.session_info_->get_collation_connection(collation));
+    OZ(ObSQLUtils::check_and_convert_db_name(
+        collation, mode != OB_LOWERCASE_AND_INSENSITIVE, database_name));
+    if (OB_SUCC(ret) && existing) {
+      CK(OB_NOT_NULL(ctx.schema_checker_));
+      CK(OB_NOT_NULL(ctx.schema_checker_->get_schema_guard()));
+      OZ(ObSQLUtils::cvt_db_name_to_org(*ctx.schema_checker_->get_schema_guard(),
+          ctx.session_info_, database_name, ctx.allocator_));
+    }
+  }
+  DefinitionName result;
+  if (OB_SUCC(ret)) {
+    copy_database_text(database_name, result.name);
+  }
+  result.code = ret;
+  return result;
+}
+
+rust::Vec<EncodingFact> read_encoding_options(rust::Slice<const EncodingLookup> options) noexcept
+{
+  rust::Vec<EncodingFact> facts;
+  facts.reserve(options.size());
+  for (const auto &option : options) {
+    ObString name = syntax_text(option.text);
+    ObCharsetType charset = CHARSET_INVALID;
+    ObCollationType collation = CS_TYPE_INVALID;
+    bool found = false;
+    int code = OB_SUCCESS;
+    if (option.is_charset) {
+      charset = ObCharset::charset_type(name.trim());
+      collation = ObCharset::get_default_collation(charset);
+      found = charset != CHARSET_INVALID;
+      if (found && collation == CS_TYPE_INVALID) {
+        code = OB_ERR_UNEXPECTED;
+      }
+    } else {
+      collation = ObCharset::collation_type(name.trim());
+      charset = ObCharset::charset_type_by_coll(collation);
+      found = collation != CS_TYPE_INVALID;
+      if (found && charset == CHARSET_INVALID) {
+        code = OB_ERR_UNEXPECTED;
+      }
+    }
+    facts.push_back({code, found, static_cast<uint16_t>(charset), static_cast<uint16_t>(collation)});
+  }
+  return facts;
+}
+
+EncodingFact read_server_encoding(const ObResolverParams &ctx) noexcept
+{
+  int ret = OB_SUCCESS;
+  int64_t server_charset = -1;
+  int64_t server_collation = -1;
+  ObCharsetType charset = CHARSET_INVALID;
+  OZ(ctx.session_info_->get_sys_variable(share::SYS_VAR_CHARACTER_SET_SERVER, server_charset));
+  OZ(ctx.session_info_->get_sys_variable(share::SYS_VAR_COLLATION_SERVER, server_collation));
+  if (OB_SUCC(ret)) {
+    if (!ObCharset::is_valid_collation(server_charset) || !ObCharset::is_valid_collation(server_collation)) {
+      ret = OB_ERR_UNEXPECTED;
+      LOG_WARN("invalid server encoding", K(ret), K(server_charset), K(server_collation));
+    } else {
+      charset = ObCharset::charset_type_by_coll(static_cast<ObCollationType>(server_charset));
+    }
+  }
+  return {ret, OB_SUCC(ret), static_cast<uint16_t>(charset), static_cast<uint16_t>(server_collation)};
+}
+
 DatabaseDropFacts read_drop_database_facts(const ObResolverParams &ctx,
     rust::Slice<const uint8_t> name) noexcept
 {
@@ -129,6 +206,31 @@ int DatabaseCommandResolver::resolve(const peg::Node &node)
         break;
       case command::DatabaseBindStatus::NameRulesError:
         ret = request->name_rules_error();
+        break;
+      case command::DatabaseBindStatus::UnknownCharset: {
+        ObString name = syntax_text(request->rejected_name());
+        name.trim();
+        ret = OB_ERR_UNKNOWN_CHARSET;
+        LOG_USER_ERROR(OB_ERR_UNKNOWN_CHARSET, name.length(), name.ptr());
+        break;
+      }
+      case command::DatabaseBindStatus::UnknownCollation: {
+        ObString name = syntax_text(request->rejected_name());
+        name.trim();
+        ret = OB_ERR_UNKNOWN_COLLATION;
+        LOG_USER_ERROR(OB_ERR_UNKNOWN_COLLATION, name.length(), name.ptr());
+        break;
+      }
+      case command::DatabaseBindStatus::ConflictingCharsets: {
+        const auto conflict = request->charset_conflict();
+        ret = OB_ERR_CONFLICTING_DECLARATIONS;
+        LOG_USER_ERROR(OB_ERR_CONFLICTING_DECLARATIONS,
+            ObCharset::charset_name(static_cast<ObCharsetType>(conflict.previous_charset)),
+            ObCharset::charset_name(static_cast<ObCharsetType>(conflict.next_charset)));
+        break;
+      }
+      case command::DatabaseBindStatus::CollationMismatch:
+        ret = OB_ERR_COLLATION_MISMATCH;
         break;
       default:
         ret = OB_ERR_UNEXPECTED;
