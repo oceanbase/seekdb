@@ -28,7 +28,6 @@ const char* OB_ENCODING_LABEL_HASH_TABLE = "EncodeHashTable";
 const char* OB_ENCODING_LABEL_HT_FACTORY = "EncodeHTFactory";
 const char* OB_ENCODING_LABEL_PIVOT = "EncodePivot";
 const char* OB_ENCODING_LABEL_DATA_BUFFER = "EncodeDataBuf";
-const char* OB_ENCODING_LABEL_ROW_BUFFER = "EncodeRowBuffer";
 const char* OB_ENCODING_LABEL_MULTI_PREFIX_TREE = "EncodeMulPreTree";
 const char* OB_ENCODING_LABEL_PREFIX_TREE_FACTORY = "EncodeTreeFactory";
 const char* OB_ENCODING_LABEL_STRING_DIFF = "EncodeStrDiff";
@@ -108,58 +107,5 @@ int64_t get_byte_packed_int_size(const uint64_t v)
   }
   return size;
 }
-
-
-
-
-
-int ObEncodingRowBufHolder::init(const int64_t macro_block_size)
-{
-  int ret = OB_SUCCESS;
-  if (is_inited_) {
-    reset();
-  }
-  if (OB_UNLIKELY(macro_block_size <= 0)) {
-    ret = OB_INVALID_ARGUMENT;
-  } else {
-    
-    buf_size_limit_ = macro_block_size * 3;
-    is_inited_ = true;
-  }
-  return ret;
-}
-
-void ObEncodingRowBufHolder::reset()
-{
-  allocator_.reuse();
-  buf_size_limit_ = 0;
-  alloc_size_ = 0;
-  alloc_buf_ = nullptr;
-  is_inited_ = false;
-}
-
-int ObEncodingRowBufHolder::try_alloc(const int64_t required_size)
-{
-  int ret = OB_SUCCESS;
-  if (IS_NOT_INIT) {
-    ret = OB_NOT_INIT;
-  } else if (OB_UNLIKELY(required_size < 0 || required_size > buf_size_limit_)) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (required_size <= alloc_size_) {
-    // Reuse allocated buffer
-  } else {
-    // Need re-allocate buffer
-    allocator_.reuse();
-    const int64_t expand_size = required_size * EXTRA_MEM_FACTOR;
-    const int64_t alloc_size = expand_size > buf_size_limit_ ? buf_size_limit_ : expand_size;
-    if (OB_ISNULL(alloc_buf_ = reinterpret_cast<char *>(allocator_.alloc(alloc_size)))) {
-      ret = OB_ALLOCATE_MEMORY_FAILED;
-    } else {
-      alloc_size_ = alloc_size;
-    }
-  }
-  return ret;
-}
-
 } // end namespace blocksstable
 } // end namespace oceanbase

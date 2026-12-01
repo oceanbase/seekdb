@@ -33,7 +33,6 @@ extern const char* OB_ENCODING_LABEL_HT_FACTORY;
 extern const char* OB_ENCODING_LABEL_PIVOT;
 extern const char* OB_ENCODING_LABEL_DATA_BUFFER;
 extern const char* OB_ENCODING_LABEL_ROWKEY_BUFFER;
-extern const char* OB_ENCODING_LABEL_ROW_BUFFER;
 extern const char* OB_ENCODING_LABEL_MULTI_PREFIX_TREE;
 extern const char* OB_ENCODING_LABEL_PREFIX_TREE_FACTORY;
 extern const char* OB_ENCODING_LABEL_STRING_DIFF;
@@ -705,28 +704,6 @@ private:
 };
 
 typedef ObPodFix2dArray<ObDatum, 1 << 20, common::OB_MALLOC_NORMAL_BLOCK_SIZE> ObColDatums;
-
-class ObEncodingRowBufHolder
-{
-public:
-  ObEncodingRowBufHolder(
-      const lib::ObLabel &label = blocksstable::OB_ENCODING_LABEL_ROW_BUFFER,
-      const int64_t page_size = common::OB_MALLOC_MIDDLE_BLOCK_SIZE)
-    : allocator_(label, page_size), buf_size_limit_(0), alloc_size_(0), alloc_buf_(nullptr), is_inited_(false) {}
-  virtual ~ObEncodingRowBufHolder() {}
-  int init(const int64_t macro_block_size);
-  void reset();
-  // try to re-alloc held memory buffer
-  int try_alloc(const int64_t required_size);
-  OB_INLINE char *get_buf() { return alloc_buf_; }
-private:
-  static constexpr int64_t EXTRA_MEM_FACTOR = 2;
-  common::ObArenaAllocator allocator_;
-  int64_t buf_size_limit_;
-  int64_t alloc_size_;
-  char *alloc_buf_;
-  bool is_inited_;
-};
 
 } // end namespace blocksstable
 } // end namespace oceanbase

@@ -374,7 +374,6 @@ int ObVectorAllocator::init()
   lib::ContextParam param;
   param.set_mem_attr("VectorIndex", ObCtxIds::VECTOR_CTX_ID)
     .set_properties(lib::ADD_CHILD_THREAD_SAFE | lib::ALLOC_THREAD_SAFE | lib::RETURN_MALLOC_DEFAULT)
-    .set_page_size(OB_MALLOC_MIDDLE_BLOCK_SIZE)
     .set_label("VectorIndex");
   MDS_TG(10_ms);
   if (IS_INIT){
