@@ -45,16 +45,14 @@ public:
   ObFixedArrayImpl(AllocatorT *allocator = NULL, int64_t item_count = 0)
       : ObIArray<T>(),
       allocator_(allocator),
-      init_cnt_(0),
-      copy_assign_ret_(OB_SUCCESS)
+      init_cnt_(0)
   {
     capacity_ = static_cast<uint32_t>(item_count);
   }
   ObFixedArrayImpl(AllocatorT &allocator, int64_t item_count = 0)
       : ObIArray<T>(),
       allocator_(&allocator),
-      init_cnt_(0),
-      copy_assign_ret_(OB_SUCCESS)
+      init_cnt_(0)
   {
     capacity_ = static_cast<uint32_t>(item_count);
   }
@@ -150,7 +148,6 @@ public:
       count_ = 0;
       init_cnt_ = 0;
       capacity_ = 0;
-      copy_assign_ret_ = OB_SUCCESS;
     }
   }
 
@@ -206,7 +203,7 @@ public:
 
   ObFixedArrayImpl<T, AllocatorT>& operator=(const ObFixedArrayImpl<T, AllocatorT> &other)
   {
-    copy_assign_ret_ = assign(other);
+    (void)assign(other);
     return *this;
   }
 
@@ -228,6 +225,11 @@ public:
       }
     }
     return ret;
+  }
+
+  inline int assign(const ObFixedArrayImpl<T, AllocatorT> &other)
+  {
+    return assign(static_cast<const ObIArray<T> &>(other));
   }
 
   inline int prepare_allocate(int64_t capacity)
@@ -264,12 +266,10 @@ public:
   inline ObFixedArrayImpl(const ObFixedArrayImpl<T, AllocatorT> &other)
       :ObIArray<T>(), allocator_(other.allocator_),
       init_cnt_(0),
-      capacity_(0), copy_assign_ret_(OB_SUCCESS)
+      capacity_(0)
   {
-    *this = other;
+    (void)assign(other);
   }
-
-  inline int get_copy_assign_ret() const { return copy_assign_ret_; }
 
   const_iterator begin() const;
   const_iterator end() const;
@@ -324,8 +324,6 @@ protected:
   AllocatorT *allocator_;
   uint32_t init_cnt_;
   uint32_t capacity_;
-private:
-  int copy_assign_ret_;
 };
 
 template<typename T, typename AllocatorT = ObMalloc>

@@ -310,6 +310,7 @@ public:
   inline const BlockAllocatorT   &get_block_allocator() const {return block_allocator_;}
   ObSEArrayImpl &operator=(const ObSEArrayImpl &other);
   int assign(const ObIArray<T> &other);
+  int assign(const ObSEArrayImpl &other);
 
   int push_back(const T &obj);
   int push_back(const ObIArray<T> &other);
@@ -421,7 +422,6 @@ public:
     return array::block_aligned_data_size<T>(capacity_, LOCAL_ARRAY_SIZE, block_size_);
   }
   inline bool error() const {return error_ != OB_SUCCESS;}
-  inline int get_copy_assign_ret() const { return error_;}
   inline int64_t get_capacity() const
   {
     return capacity_;
@@ -780,20 +780,7 @@ ObSEArrayImpl<T, LOCAL_ARRAY_SIZE, BlockAllocatorT, auto_free>
 &ObSEArrayImpl<T, LOCAL_ARRAY_SIZE, BlockAllocatorT, auto_free>::operator=
 (const ObSEArrayImpl<T, LOCAL_ARRAY_SIZE, BlockAllocatorT, auto_free> &other)
 {
-  int ret = OB_SUCCESS;
-  if (OB_LIKELY(this != &other)) {
-    this->reuse();
-    int64_t N = other.count();
-    ret = reserve(N);
-    for (int64_t i = 0; OB_SUCC(ret) && i < N; ++i) {
-      if (OB_FAIL(construct_assign(data_[i], other.data_[i]))) {
-      }
-    }
-    error_ = ret;
-    if (OB_SUCC(ret)) {
-      count_ = N;
-    }
-  }
+  error_ = assign(other);
   return *this;
 }
 
@@ -824,6 +811,13 @@ int ObSEArrayImpl<T, LOCAL_ARRAY_SIZE, BlockAllocatorT, auto_free>::assign(const
 }
 
 template<typename T, int64_t LOCAL_ARRAY_SIZE, typename BlockAllocatorT, bool auto_free>
+int ObSEArrayImpl<T, LOCAL_ARRAY_SIZE, BlockAllocatorT, auto_free>::assign(
+    const ObSEArrayImpl<T, LOCAL_ARRAY_SIZE, BlockAllocatorT, auto_free> &other)
+{
+  return assign(static_cast<const ObIArray<T> &>(other));
+}
+
+template<typename T, int64_t LOCAL_ARRAY_SIZE, typename BlockAllocatorT, bool auto_free>
 ObSEArrayImpl<T, LOCAL_ARRAY_SIZE, BlockAllocatorT, auto_free>::ObSEArrayImpl(
     const ObSEArrayImpl<T, LOCAL_ARRAY_SIZE, BlockAllocatorT, auto_free> &other)
     : ObIArray<T>(reinterpret_cast<T *>(local_data_buf_), 0),
@@ -835,7 +829,7 @@ ObSEArrayImpl<T, LOCAL_ARRAY_SIZE, BlockAllocatorT, auto_free>::ObSEArrayImpl(
       has_alloc_(false),
       mem_context_(nullptr)
 {
-  *this = other;
+  error_ = assign(other);
 }
 
 template <typename T,

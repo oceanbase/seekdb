@@ -1051,23 +1051,10 @@ struct __has_assign__<false, T>
 };
 
 template <typename T>
-inline int get_copy_assign_ret_wrap(T &dest, FalseType)
-{
-  UNUSED(dest);
-  return OB_SUCCESS;
-}
-
-template <typename T>
-inline int get_copy_assign_ret_wrap(T &dest, TrueType)
-{
-  return dest.get_copy_assign_ret();
-}
-
-template <typename T>
 inline int copy_assign_wrap(T &dest, const T &src, FalseType)
 {
   dest = src;
-  return get_copy_assign_ret_wrap(dest, BoolType<HAS_MEMBER(T, get_copy_assign_ret)>());
+  return OB_SUCCESS;
 }
 
 template <typename T>
@@ -1109,22 +1096,14 @@ inline int construct_assign_wrap(T &dest, const T &src, TrueType)
 template <typename T>
 inline int construct_assign_wrap(T &dest, const T &src, FalseType)
 {
-  int ret = OB_SUCCESS;
   new(&dest) T(src);
-  if (OB_FAIL(get_copy_assign_ret_wrap(dest, BoolType<HAS_MEMBER(T, get_copy_assign_ret)>()))) {
-    dest.~T();
-  }
-  return ret;
+  return OB_SUCCESS;
 }
 
 // This function is used for copy assignment
 // -If T has a member function int assign(const T &), call dest.assign(src),
 //   And take the return value of the assign function as the return value;
-// -If T is class && without member function int assign(const T &), then:
-//    -If T has a member function get_copy_assign_ret(), call dest=src,
-//      And get the return value through dest.get_copy_assign_ret() function;
-//    -If T has no member function get_copy_assign_ret(), call dest=src,
-//      And return OB_SUCCESS.
+// -Otherwise, call dest=src and return OB_SUCCESS.
 template <typename T>
 inline int copy_assign(T &dest, const T &src)
 {
@@ -1132,17 +1111,14 @@ inline int copy_assign(T &dest, const T &src)
 }
 
 // This function is used for copy construction
-// -If T has a member function int assign(const T &) and no get_copy_assign_ret(),
+// -If T has a member function int assign(const T &),
 //   Call new(&dest) T() and dest.assign(src), and use the return value of the assign function as the return value;
-// -Otherwise, call new(&dest) T(src), and at the same time:
-//    -If T has a member function get_copy_assign_ret(), then
-//      Obtain the return value through the dest.get_copy_assign_ret() function;
-//    -If T has no member function get_copy_assign_ret(), it returns OB_SUCCESS.
+// -Otherwise, call new(&dest) T(src) and return OB_SUCCESS.
 template <typename T>
 inline int construct_assign(T &dest, const T &src)
 {
   return construct_assign_wrap(dest, src,
-      BoolType<__has_assign__<__is_class(T), T>::value && !HAS_MEMBER(T, get_copy_assign_ret)>());
+      BoolType<__has_assign__<__is_class(T), T>::value>());
 }
 
 template <typename T>
