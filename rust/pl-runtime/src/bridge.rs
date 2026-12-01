@@ -223,9 +223,9 @@ mod ffi {
     struct SignalSpec {
         sqlstate: [u8; 5],
         has_sqlstate: bool,
-        mysql_errno: u16,
-        has_message: bool,
-        message: Vec<u8>,
+        errno_expression: usize,
+        message_expression: usize,
+        invalid_item_code: i32,
     }
 
     extern "Rust" {
@@ -527,21 +527,19 @@ fn instruction(
         Op::Raise => Instruction::Raise(condition(raised_conditions.get(spec.expression)?.clone())),
         Op::Signal | Op::Resignal => {
             let signal = signals.get(spec.expression)?;
-            let mysql_errno = (signal.mysql_errno != 0).then_some(signal.mysql_errno);
-            let message = signal.has_message.then(|| Box::from(signal.message.as_slice()));
-            if spec.op == Op::Signal {
-                Instruction::Signal(crate::Signal {
-                    sqlstate: signal.has_sqlstate.then_some(signal.sqlstate)?,
-                    mysql_errno,
-                    message,
-                })
-            } else {
-                Instruction::Resignal(crate::Resignal {
-                    sqlstate: signal.has_sqlstate.then_some(signal.sqlstate),
-                    mysql_errno,
-                    message,
-                })
-            }
+            let state = signal.has_sqlstate.then_some(signal.sqlstate);
+            Instruction::SignalFromExpressions(crate::SignalOperands {
+                target: if spec.op == Op::Signal {
+                    crate::SignalTarget::Signal(state?)
+                } else {
+                    crate::SignalTarget::Resignal(state)
+                },
+                mysql_errno: (signal.errno_expression != usize::MAX)
+                    .then_some(signal.errno_expression),
+                message: (signal.message_expression != usize::MAX)
+                    .then_some(signal.message_expression),
+                invalid_item_code: signal.invalid_item_code,
+            })
         }
         _ => return None,
     })

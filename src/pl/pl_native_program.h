@@ -70,13 +70,6 @@ struct NativeInterface
   bool returns_value_;
 };
 
-struct NativeSignal
-{
-  const char *sqlstate_;
-  int64_t errno_expression_;
-  int64_t message_expression_;
-};
-
 struct NativeSessionAssignment
 {
   int64_t target_expression_;
@@ -111,7 +104,7 @@ struct NativeCursor
 
 struct NativeCommand
 {
-  std::variant<NativeSql, NativeCall, NativeInterface, NativeSignal, NativeCursor,
+  std::variant<NativeSql, NativeCall, NativeInterface, NativeCursor,
       NativeSessionAssignment, NativeSqlScalar, NativeDynamicSql> operation_;
   std::vector<NativeBinding> bind_types_;
 };

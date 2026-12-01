@@ -13,6 +13,7 @@
 // limitations under the License.
 
 use crate::Address;
+use sql_scalar::{NodeId, Value};
 use std::ops::Range;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -114,6 +115,93 @@ fn default_signal_errno(class: &[u8]) -> u16 {
         b"01" => 1642,
         b"02" => 1643,
         _ => 1644,
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct SignalOperands {
+    pub target: SignalTarget,
+    pub mysql_errno: Option<NodeId>,
+    pub message: Option<NodeId>,
+    pub invalid_item_code: i32,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum SignalTarget {
+    Signal([u8; 5]),
+    Resignal(Option<[u8; 5]>),
+}
+
+impl SignalOperands {
+    pub(crate) fn condition(
+        &self,
+        caught: Option<&Condition>,
+        eval: impl Fn(NodeId) -> Result<Value, sql_scalar::Error>,
+    ) -> Result<Condition, crate::Fault> {
+        use crate::Fault;
+
+        let mysql_errno = if let Some(expression) = self.mysql_errno {
+            match eval(expression).map_err(Fault::Scalar)? {
+                Value::Signed(value) if (1..=i64::from(u16::MAX)).contains(&value) => {
+                    Some(value as u16)
+                }
+                Value::Signed(value) => {
+                    return Err(self.invalid_item("MYSQL_ERRNO", &value.to_string()))
+                }
+                Value::Null => return Err(self.invalid_item("MYSQL_ERRNO", "NULL")),
+                _ => return Err(Fault::InvalidProgram),
+            }
+        } else {
+            None
+        };
+        let message = if let Some(expression) = self.message {
+            match eval(expression).map_err(Fault::Scalar)? {
+                Value::Text(bytes, _) => {
+                    let limit = match self.target {
+                        SignalTarget::Signal(state) if &state[..2] != b"01" => 128,
+                        _ => 127,
+                    };
+                    let bytes = &bytes[..bytes.len().min(limit)];
+                    Some(Box::from(
+                        bytes.split(|&byte| byte == 0).next().unwrap_or_default(),
+                    ))
+                }
+                Value::Null => return Err(self.invalid_item("MESSAGE_TEXT", "NULL")),
+                _ => return Err(Fault::InvalidProgram),
+            }
+        } else {
+            None
+        };
+        Ok(match self.target {
+            SignalTarget::Signal(sqlstate) => Signal {
+                sqlstate,
+                mysql_errno,
+                message,
+            }
+            .condition(),
+            SignalTarget::Resignal(sqlstate) => {
+                let caught = caught.ok_or(Fault::InvalidProgram)?;
+                Resignal {
+                    sqlstate,
+                    mysql_errno,
+                    message,
+                }
+                .condition(caught)
+            }
+        })
+    }
+
+    fn invalid_item(&self, item: &str, value: &str) -> crate::Fault {
+        crate::Fault::Signal(Condition {
+            code: self.invalid_item_code,
+            mysql_errno: 1231,
+            sqlstate: *b"42000",
+            message: format!("Variable '{item}' can't be set to the value of '{value}'")
+                .into_bytes()
+                .into_boxed_slice(),
+            severity: Severity::Error,
+            internal: false,
+        })
     }
 }
 

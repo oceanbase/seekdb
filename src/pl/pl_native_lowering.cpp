@@ -144,7 +144,6 @@ public:
     }
     const bool uses_sql_expressions = std::any_of(commands_.begin(), commands_.end(), [](const NativeCommand &command) {
       return std::holds_alternative<NativeSqlScalar>(command.operation_)
-          || std::holds_alternative<NativeSignal>(command.operation_)
           || std::holds_alternative<NativeDynamicSql>(command.operation_);
     });
     return OB_NEWx(NativeRoutine, (&allocator), std::move(program), std::move(outputs), std::move(commands_),
@@ -872,63 +871,54 @@ private:
     const bool resignal = signal.is_resignal_stmt();
     const bool has_sqlstate = signal.get_cond_type() == SQL_STATE
         && signal.get_sql_state() != nullptr && signal.get_str_len() == 5;
-    if ((!resignal && !has_sqlstate) || commands_.size() >= UINT32_MAX) {
+    if (!resignal && !has_sqlstate) {
       return false;
     }
     const int64_t *errno_index = signal.get_expr_idx(static_cast<int64_t>(SignalCondInfoItem::DIAG_MYSQL_ERRNO));
     const int64_t *message_index = signal.get_expr_idx(static_cast<int64_t>(SignalCondInfoItem::DIAG_MESSAGE_TEXT));
-    if ((errno_index != nullptr && !literal(signal.get_expr(*errno_index)))
-        || (message_index != nullptr && !literal(signal.get_expr(*message_index)))) {
-      return false;
-    }
-    if (lower_literal_signal(signal, has_sqlstate, errno_index, message_index)) {
-      return true;
-    }
-    if (resignal) {
-      return false;
-    }
-    NativeCommand command{NativeSignal{signal.get_sql_state(),
-        errno_index == nullptr ? static_cast<int64_t>(OB_INVALID_ID) : *errno_index,
-        message_index == nullptr ? static_cast<int64_t>(OB_INVALID_ID) : *message_index}, {}};
-    emit_command(std::move(command), runtime::StatementSpec{});
-    return true;
-  }
-
-  bool lower_literal_signal(const ObPLSignalStmt &signal, bool has_sqlstate, const int64_t *errno_index,
-                            const int64_t *message_index)
-  {
     runtime::SignalSpec spec{};
     spec.has_sqlstate = has_sqlstate;
+    spec.errno_expression = SIZE_MAX;
+    spec.message_expression = SIZE_MAX;
+    spec.invalid_item_code = OB_ERR_WRONG_VALUE_FOR_VAR;
     if (has_sqlstate) {
       MEMCPY(spec.sqlstate.data(), signal.get_sql_state(), spec.sqlstate.size());
     }
     if (errno_index != nullptr) {
-      const auto &value = static_cast<const ObConstRawExpr *>(signal.get_expr(*errno_index))->get_value();
-      if (!value.is_signed_integer() || value.get_int() <= 0 || value.get_int() > UINT16_MAX) {
+      const auto *expr = signal.get_expr(*errno_index);
+      if (expr == nullptr || !native_signal_errno(*expr) || !expression(expr, spec.errno_expression)) {
         return false;
       }
-      spec.mysql_errno = static_cast<uint16_t>(value.get_int());
     }
     if (message_index != nullptr) {
-      const auto &value = static_cast<const ObConstRawExpr *>(signal.get_expr(*message_index))->get_value();
-      if (!value.get_meta().is_varchar_or_char()) {
+      const auto *expr = signal.get_expr(*message_index);
+      if (expr == nullptr || (!is_native_text(expr->get_result_type().get_obj_meta())
+          && expr->get_data_type() != ObNullType) || !expression(expr, spec.message_expression)) {
         return false;
-      }
-      const ObString message = value.get_string();
-      if (message.length() > 127) {
-        return false;
-      }
-      spec.has_message = true;
-      for (int32_t index = 0; index < message.length(); ++index) {
-        if (message.ptr()[index] == '\0') {
-          return false;
-        }
-        spec.message.push_back(static_cast<uint8_t>(message.ptr()[index]));
       }
     }
-    emit(signal.is_resignal_stmt() ? StatementOp::Resignal : StatementOp::Signal, signals_.size());
+    emit(resignal ? StatementOp::Resignal : StatementOp::Signal, signals_.size());
     signals_.push_back(std::move(spec));
     return true;
+  }
+
+  static bool native_signal_errno(const ObRawExpr &expr)
+  {
+    const auto &type = expr.get_result_type().get_obj_meta();
+    if (type.is_null()) {
+      return true;
+    }
+    if (!type.is_signed_integer()) {
+      return false;
+    }
+    if (integer_width(type.get_type()) <= 32) {
+      return true;
+    }
+    if (!literal(&expr)) {
+      return false;
+    }
+    const int64_t number = static_cast<const ObConstRawExpr &>(expr).get_value().get_int();
+    return number >= INT32_MIN && number <= INT32_MAX;
   }
 
   static bool literal(const ObRawExpr *expr)

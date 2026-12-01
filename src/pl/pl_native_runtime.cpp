@@ -415,14 +415,6 @@ private:
   std::vector<ObPLCursorInfo *> cursors_;
 };
 
-int raise_signal(ObPLExecCtx &ctx, const NativeSignal &signal)
-{
-  int raised = OB_SUCCESS;
-  const int ret = ObSPIService::spi_process_resignal(&ctx,
-      signal.errno_expression_, signal.message_expression_, signal.sqlstate_, &raised, nullptr, true);
-  return ret == OB_SUCCESS && raised != OB_SUCCESS ? OB_ERR_SIGNAL_EXCEPTION : ret;
-}
-
 runtime::ConditionSpec condition(int code, runtime::ConditionSeverity severity,
     const char *state, const char *message, int mysql_errno)
 {
@@ -461,7 +453,7 @@ void publish_signal(ObSQLSessionInfo &session, const runtime::ConditionSpec &con
 {
   char state[6]{};
   MEMCPY(state, condition.sqlstate.data(), condition.sqlstate.size());
-  char message[128]{};
+  char message[ObWarningBuffer::WarningItem::STR_LEN]{};
   if (!condition.message.empty()) {
     MEMCPY(message, condition.message.data(), MIN(sizeof(message) - 1, condition.message.size()));
   }
@@ -475,7 +467,9 @@ void publish_signal(ObSQLSessionInfo &session, const runtime::ConditionSpec &con
       }
       buffer->reset_err();
     } else {
-      buffer->set_error(message, mysql_errno);
+      const int code = condition.error_code == OB_ERR_WRONG_VALUE_FOR_VAR
+          ? condition.error_code : mysql_errno;
+      buffer->set_error(message, code);
       buffer->set_sql_state(state);
     }
   }
@@ -778,8 +772,6 @@ int ObPLExecState::execute_native(bool &used)
             code = invoke_routine(ctx, *call, bindings, values);
           } else if (const auto *interface = std::get_if<NativeInterface>(&command.operation_); interface != nullptr) {
             code = invoke_interface(ctx, *interface, bindings, bind_allocator, values);
-          } else if (const auto *signal = std::get_if<NativeSignal>(&command.operation_); signal != nullptr) {
-            code = raise_signal(ctx, *signal);
           } else if (const auto *assignment = std::get_if<NativeSessionAssignment>(&command.operation_);
                      assignment != nullptr && bindings.count() == 1) {
             code = ObSPIService::spi_set_variable_to_expr(&ctx, assignment->target_expression_, &bindings.at(0), false);
@@ -872,7 +864,8 @@ int ObPLExecState::execute_native(bool &used)
         break;
       case Kind::SignalError:
         publish_signal(*ctx.exec_ctx_->get_my_session(), result.condition, false);
-        ret = OB_ERR_SIGNAL_EXCEPTION;
+        ret = result.condition.error_code == OB_ERR_WRONG_VALUE_FOR_VAR
+            ? OB_ERR_WRONG_VALUE_FOR_VAR : OB_ERR_SIGNAL_EXCEPTION;
         break;
       case Kind::CursorAlreadyOpen:
         ret = OB_ER_SP_CURSOR_ALREADY_OPEN;

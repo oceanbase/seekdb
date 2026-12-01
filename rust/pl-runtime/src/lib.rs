@@ -19,7 +19,9 @@ use sql_scalar::{NodeId, Program as Expressions, Truth, Value};
 use std::sync::Arc;
 
 mod conditions;
-pub use conditions::{Condition, Handler, Matcher, Resignal, Severity, Signal};
+pub use conditions::{
+    Condition, Handler, Matcher, Resignal, Severity, Signal, SignalOperands, SignalTarget,
+};
 
 pub type Slot = usize;
 pub type Address = usize;
@@ -54,6 +56,7 @@ pub enum Instruction {
     Raise(Condition),
     Signal(Signal),
     Resignal(Resignal),
+    SignalFromExpressions(SignalOperands),
     EndHandler,
 }
 
@@ -134,6 +137,10 @@ impl Program {
                     }
                 }
                 Instruction::Return(expression) => expression.is_none_or(valid_expr),
+                Instruction::SignalFromExpressions(signal) => {
+                    signal.mysql_errno.is_none_or(valid_expr)
+                        && signal.message.is_none_or(valid_expr)
+                }
                 Instruction::Raise(_)
                 | Instruction::Signal(_)
                 | Instruction::Resignal(_)
@@ -327,6 +334,10 @@ impl Frame {
             Instruction::Resignal(resignal) => {
                 let handler = self.handlers.last().ok_or(Fault::InvalidProgram)?;
                 return Self::raise_user_condition(resignal.condition(&handler.condition));
+            }
+            Instruction::SignalFromExpressions(signal) => {
+                let caught = self.handlers.last().map(|handler| &handler.condition);
+                return Self::raise_user_condition(signal.condition(caught, eval)?);
             }
             Instruction::EndHandler => {
                 let handler = self.handlers.pop().ok_or(Fault::InvalidProgram)?;

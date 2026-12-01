@@ -1,0 +1,41 @@
+--disable_query_log
+DELIMITER //;
+CREATE PROCEDURE dynamic_signal(IN no INT, IN msg VARCHAR(256) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin)
+BEGIN
+  SIGNAL SQLSTATE '45001' SET MYSQL_ERRNO = no, MESSAGE_TEXT = msg;
+END//
+CREATE PROCEDURE dynamic_resignal(IN no INT, IN msg VARCHAR(256) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin)
+BEGIN
+  DECLARE EXIT HANDLER FOR SQLSTATE '45001'
+    RESIGNAL SET MYSQL_ERRNO = no, MESSAGE_TEXT = msg;
+  SIGNAL SQLSTATE '45001' SET MYSQL_ERRNO = 31000, MESSAGE_TEXT = 'original';
+END//
+CREATE PROCEDURE dynamic_warning(IN no INT, IN msg VARCHAR(256) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin)
+BEGIN
+  SIGNAL SQLSTATE '01001' SET MYSQL_ERRNO = no, MESSAGE_TEXT = msg;
+END//
+DELIMITER ;//
+--enable_query_log
+--error 32000
+CALL dynamic_signal(32000, 'changed');
+--error 1231
+CALL dynamic_signal(NULL, 'ignored');
+--error 1231
+CALL dynamic_signal(65536, 'ignored');
+--error 1231
+CALL dynamic_signal(7, NULL);
+--error 31001
+CALL dynamic_signal(31001, REPEAT('1234567890', 14));
+--error 32001
+CALL dynamic_resignal(32001, 'raised again');
+--error 1231
+CALL dynamic_resignal(0, 'ignored');
+--error 1231
+CALL dynamic_resignal(7, NULL);
+CALL dynamic_warning(32002, 'continue');
+SHOW WARNINGS;
+--disable_query_log
+DROP PROCEDURE dynamic_signal;
+DROP PROCEDURE dynamic_resignal;
+DROP PROCEDURE dynamic_warning;
+--enable_query_log
