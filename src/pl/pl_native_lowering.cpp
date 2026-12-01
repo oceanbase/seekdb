@@ -693,7 +693,7 @@ private:
       return false;
     }
     const auto &meta = type.get_data_type()->get_meta_type();
-    if (!supported_value(meta) || (write && (meta.get_type() != ObIntType || type.get_not_null()))) {
+    if (!supported_value(meta) || (write && (meta.is_lob() || meta.is_lob_storage() || type.get_not_null()))) {
       return false;
     }
     const int64_t parameter = access.at(0).var_index_;
@@ -717,11 +717,23 @@ private:
 
   bool assignment_slot(const ObRawExpr *target, const ObRawExpr *source, size_t &slot)
   {
-    return local_slot(target, slot)
-        || (trigger_body_ && target != nullptr && target->get_expr_type() == T_OBJ_ACCESS_REF
-            && source != nullptr && (source->get_result_type().get_obj_meta().is_signed_integer()
-                || source->get_data_type() == ObNullType)
-            && trigger_field(static_cast<const ObObjAccessRawExpr &>(*target), true, slot));
+    if (local_slot(target, slot)) {
+      return true;
+    }
+    if (!trigger_body_ || target == nullptr || target->get_expr_type() != T_OBJ_ACCESS_REF || source == nullptr) {
+      return false;
+    }
+    const auto &field = static_cast<const ObObjAccessRawExpr &>(*target);
+    if (!trigger_field(field, true, slot)) {
+      return false;
+    }
+    const auto &destination = *field.get_orig_access_idxs().at(1).elem_type_.get_data_type();
+    const auto &result = source->get_result_type();
+    const auto &destination_meta = destination.get_meta_type();
+    const auto &source_meta = result.get_obj_meta();
+    return source_meta.is_null()
+        || (destination_meta.get_type() == ObIntType && source_meta.is_signed_integer())
+        || (same_value_type(source_meta, destination_meta) && result.get_accuracy() == destination.get_accuracy());
   }
 
   static bool expression_op(const ObRawExpr &expr, ExpressionOp &op)

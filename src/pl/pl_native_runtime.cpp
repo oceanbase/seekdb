@@ -924,10 +924,13 @@ int ObPLExecState::execute_native(bool &used)
               const auto &field = routine->row_fields_[slot - declared_slots];
               auto *record = trigger_row(ctx, field);
               ObObj *target = nullptr;
-              CK (OB_NOT_NULL(record));
+              ObObj updated;
+              CK (OB_NOT_NULL(record), OB_NOT_NULL(record->get_allocator()));
               OZ (record->get_element(field.member_, target));
               CK (OB_NOT_NULL(target));
-              OZ (write_scalar(result.values[i], field.meta_, *ctx.allocator_, *target));
+              OZ (write_scalar(result.values[i], field.meta_, *record->get_allocator(), updated));
+              OZ (ObUserDefinedType::destruct_objparam(*record->get_allocator(), *target));
+              OX (*target = updated);
             }
           }
         }

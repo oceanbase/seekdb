@@ -1,0 +1,6 @@
+INSERT INTO target_rows (id,before_text,before_number,before_date,after_text)
+VALUES (1,'值',18446744073709551615,'2024-02-29','old value'),(2,NULL,NULL,NULL,'overwritten');
+SELECT id, after_text, after_number, after_date FROM target_rows ORDER BY id;
+id	after_text	after_number	after_date
+1	值	18446744073709551615	2024-02-29
+2	NULL	NULL	NULL
