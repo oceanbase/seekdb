@@ -23,10 +23,10 @@ use sql_parser::{
 };
 
 use crate::namespace::{unique, FullJoinKeys, Namespace, RowColumn};
-use crate::predicate::{comparable, Comparison, Conditions, Predicate};
+use crate::predicate::{comparable_columns, Comparison, Conditions, Predicate};
 use crate::{
     append_relation, ordinary_identifier, read_relations, BindError, CatalogSnapshot, ColumnScope,
-    QueryContext, RelationId, Scope, ScopedTable, ValueRef,
+    Expression, ParameterFacts, QueryContext, RelationId, Scope, ScopedTable, ValueRef,
 };
 
 #[derive(Clone, Copy)]
@@ -196,7 +196,7 @@ impl JoinRows {
 }
 
 impl<'sql> SourceInput<'sql> {
-    pub(crate) fn read(roots: &'sql [Node]) -> Option<Self> {
+    pub(crate) fn read(roots: &'sql [Node], context: QueryContext<'_>) -> Option<Self> {
         let mut input = Self {
             names: Vec::new(),
             nodes: Vec::new(),
@@ -225,7 +225,7 @@ impl<'sql> SourceInput<'sql> {
                             let constraint = match join.constraint {
                                 JoinConstraint::None => ConstraintInput::On(Conditions::default()),
                                 JoinConstraint::On(node) => {
-                                    ConstraintInput::On(Conditions::read(Some(node))?)
+                                    ConstraintInput::On(Conditions::read(Some(node), context)?)
                                 }
                                 JoinConstraint::Using(names) => {
                                     if !names.iter().all(|name| ordinary_identifier(name.as_text()))
@@ -271,7 +271,7 @@ impl<'sql> SourceInput<'sql> {
         Some(input)
     }
 
-    pub(crate) fn bind<C: CatalogSnapshot>(
+    pub(crate) fn bind<C: CatalogSnapshot + ParameterFacts>(
         self,
         context: QueryContext<'_>,
         catalog: &mut C,
@@ -300,7 +300,9 @@ impl<'sql> SourceInput<'sql> {
                     Source::Table(relation)
                 }
                 SourceInputNode::Join(join) => {
-                    let Some(source) = join.bind(id, &mut scope, rows.as_mut(), context)? else {
+                    let Some(source) =
+                        join.bind(id, &mut scope, rows.as_mut(), context, catalog)?
+                    else {
                         return Ok(None);
                     };
                     source
@@ -327,6 +329,7 @@ impl JoinInput<'_> {
         scope: &mut Scope<'_>,
         rows: Option<&mut JoinRows>,
         context: QueryContext<'_>,
+        parameters: &impl ParameterFacts,
     ) -> Result<Option<Source>, BindError<E>> {
         let kind = self.kind;
         let left = self.left;
@@ -341,11 +344,11 @@ impl JoinInput<'_> {
             }
             let Some((conditions, keys)) = self.bind_constraint(
                 scope,
-                &left_row,
-                &right_row,
+                [&left_row, &right_row],
                 &full_keys,
                 context,
                 &mut rows.next_coalesced,
+                parameters,
             )?
             else {
                 return Ok(None);
@@ -388,6 +391,7 @@ impl JoinInput<'_> {
                 &Namespace::from_tables(&scope[self.tables.clone()]),
                 context,
                 ColumnScope::On,
+                parameters,
             )?
             else {
                 return Ok(None);
@@ -415,12 +419,13 @@ impl JoinInput<'_> {
     fn bind_constraint<E>(
         &self,
         scope: &Scope<'_>,
-        left_row: &JoinRow,
-        right_row: &JoinRow,
+        inputs: [&JoinRow; 2],
         full_keys: &[FullJoinKeys],
         context: QueryContext<'_>,
         next_coalesced: &mut usize,
+        parameters: &impl ParameterFacts,
     ) -> Result<Option<JoinConstraintBinding>, BindError<E>> {
+        let [left_row, right_row] = inputs;
         let names: Vec<&[u8]> = match &self.constraint {
             ConstraintInput::On(conditions) => {
                 let namespace = Namespace {
@@ -429,7 +434,7 @@ impl JoinInput<'_> {
                     full_keys,
                 };
                 return conditions
-                    .bind(&namespace, context, ColumnScope::On)
+                    .bind(&namespace, context, ColumnScope::On, parameters)
                     .map(|conditions| conditions.map(|conditions| (conditions, Vec::new())));
             }
             ConstraintInput::Using(names) => names.iter().map(Node::as_text).collect(),
@@ -444,13 +449,13 @@ impl JoinInput<'_> {
             }
             let right = right_row.using_value(name)?;
             let left = left_row.using_value(name)?;
-            if !comparable(left, right) {
+            if !comparable_columns(left, right) {
                 return Ok(None);
             }
             conditions.push(Predicate::Compare {
                 operator: Comparison::Equal,
-                left,
-                right,
+                left: Expression::Column(left),
+                right: Expression::Column(right),
             });
             let coalesced = (self.kind == JoinKind::Full).then(|| {
                 let index = *next_coalesced;

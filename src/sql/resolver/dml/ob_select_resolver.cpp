@@ -1161,31 +1161,53 @@ int binding::lower_column(uint64_t column_id, const ObTableSchema &schema, Table
 
 namespace {
 
+int lower_bound_parameter(const binding::ExpressionBinding &expression, ObResolverParams &params,
+                          ObRawExpr *&output);
+int lower_bound_constant(const binding::ExpressionBinding &expression, ObResolverParams &params,
+                         ObRawExpr *&output);
+
 struct BoundExpressions {
   const binding::CatalogReader &catalog;
   ObDMLStmt &stmt;
   ObResolverParams &params;
   ObSEArray<ObRawExpr *, 4> coalesced;
 
-  int lower(const binding::ValueBinding &value, ObRawExpr *&expr);
+  int lower(const binding::ExpressionBinding &expression, ObRawExpr *&expr);
   int predicates(const rust::Vec<binding::PredicateBinding> &predicates,
                  ObIArray<ObRawExpr *> &conditions);
   int join_keys(const rust::Vec<binding::JoinKeyBinding> &keys, ResolverJoinInfo *compatibility);
 };
 
-int BoundExpressions::lower(const binding::ValueBinding &column, ObRawExpr *&expr)
+int BoundExpressions::lower(const binding::ExpressionBinding &value, ObRawExpr *&expr)
 {
+  using Kind = binding::ExpressionKind;
   int ret = OB_SUCCESS;
-  if (column.coalesced) {
-    CK(column.relation < static_cast<size_t>(coalesced.count()));
-    OX(expr = coalesced.at(column.relation));
-    return ret;
+  switch (value.kind) {
+    case Kind::Coalesced:
+      CK(value.relation < static_cast<size_t>(coalesced.count()));
+      OX(expr = coalesced.at(value.relation));
+      break;
+    case Kind::Column: {
+      const ObTableSchema *schema = catalog.table(value.relation);
+      TableItem *table = value.relation < static_cast<size_t>(stmt.get_table_size())
+          ? stmt.get_table_item(value.relation) : nullptr;
+      CK(OB_NOT_NULL(schema), OB_NOT_NULL(table));
+      OZ(binding::lower_column(value.integer, *schema, *table, stmt, params, expr));
+      break;
+    }
+    case Kind::PrepareParameter:
+    case Kind::Parameter:
+      OZ(lower_bound_parameter(value, params, expr));
+      break;
+    case Kind::Null:
+    case Kind::SignedInteger:
+    case Kind::UnsignedInteger:
+      OZ(lower_bound_constant(value, params, expr));
+      break;
+    default:
+      ret = OB_ERR_UNEXPECTED;
+      break;
   }
-  const ObTableSchema *schema = catalog.table(column.relation);
-  TableItem *table = column.relation < static_cast<size_t>(stmt.get_table_size())
-      ? stmt.get_table_item(column.relation) : nullptr;
-  CK(OB_NOT_NULL(schema), OB_NOT_NULL(table));
-  OZ(binding::lower_column(column.column_id, *schema, *table, stmt, params, expr));
   return ret;
 }
 
@@ -1341,8 +1363,8 @@ void binding::apply_scalar_parameter(const ObObjParam &param, bool binary_protoc
 
 namespace {
 
-int lower_bound_parameter(const binding::Projection &column, ObResolverParams &params,
-                          SelectItem &item)
+int lower_bound_parameter(const binding::ExpressionBinding &expression, ObResolverParams &params,
+                          ObRawExpr *&output)
 {
   int ret = OB_SUCCESS;
   ObConstRawExpr *expr = nullptr;
@@ -1351,14 +1373,14 @@ int lower_bound_parameter(const binding::Projection &column, ObResolverParams &p
   if (OB_FAIL(ret)) {
     return ret;
   }
-  const auto index = column.integer;
+  const auto index = expression.integer;
   ObObjParam value;
   value.set_unknown(index);
   value.set_param_meta(value.get_meta());
   expr->set_value(value);
   expr->set_expr_obj_meta(value.get_param_meta());
-  item.expr_ = expr;
-  if (column.kind == binding::ExpressionKind::PrepareParameter) {
+  output = expr;
+  if (expression.kind == binding::ExpressionKind::PrepareParameter) {
     ObObjMeta meta;
     meta.set_varbinary();
     meta.set_collation_level(CS_LEVEL_IMPLICIT);
@@ -1366,39 +1388,39 @@ int lower_bound_parameter(const binding::Projection &column, ObResolverParams &p
     expr->set_expr_obj_meta(meta);
     if (!params.external_param_info_.need_clear_) {
       OZ(ObResolverUtils::resolve_external_param_info(params.external_param_info_,
-          *params.session_info_, *params.expr_factory_, params.prepare_param_count_, item.expr_));
+          *params.session_info_, *params.expr_factory_, params.prepare_param_count_, output));
     }
   } else {
     CK(OB_NOT_NULL(params.param_list_), index < static_cast<uint64_t>(params.param_list_->count()));
     OX(binding::apply_scalar_parameter(params.param_list_->at(index), params.is_prepare_protocol_,
                                        *params.session_info_, *expr));
   }
-  OZ(item.expr_->calc_hash());
+  OZ(output->calc_hash());
   return ret;
 }
 
-int lower_bound_constant(const binding::Projection &column, ObResolverParams &params,
-                         SelectItem &item)
+int lower_bound_constant(const binding::ExpressionBinding &expression, ObResolverParams &params,
+                         ObRawExpr *&output)
 {
   int ret = OB_SUCCESS;
   ObObjParam value;
   ObItemType type = T_NULL;
-  if (column.kind == binding::ExpressionKind::Null) {
+  if (expression.kind == binding::ExpressionKind::Null) {
     value.set_null();
     value.unset_result_flag(NOT_NULL_FLAG);
   } else {
-    if (column.kind == binding::ExpressionKind::SignedInteger) {
+    if (expression.kind == binding::ExpressionKind::SignedInteger) {
       type = T_INT;
-      value.set_int(static_cast<int64_t>(column.integer));
+      value.set_int(static_cast<int64_t>(expression.integer));
     } else {
       type = T_UINT64;
-      value.set_uint64(column.integer);
+      value.set_uint64(expression.integer);
     }
     value.set_result_flag(NOT_NULL_FLAG);
     value.set_scale(0);
-    value.set_precision(column.precision);
+    value.set_precision(expression.precision);
   }
-  value.set_length(column.length);
+  value.set_length(expression.length);
   value.set_param_meta(value.get_meta());
 
   ObConstRawExpr *expr = nullptr;
@@ -1410,7 +1432,7 @@ int lower_bound_constant(const binding::Projection &column, ObResolverParams &pa
     expr->set_meta_type(value.get_param_meta());
     expr->set_accuracy(value.get_accuracy());
     expr->set_result_flag(value.get_result_flag());
-    item.expr_ = expr;
+    output = expr;
   }
   OZ(expr->calc_hash());
   return ret;
@@ -1431,7 +1453,7 @@ int lower_projection_names(const binding::Projection &column,
         item.expr_name_, ObCharset::REPLACE_UNKNOWN_CHARACTER));
   }
   OZ(ob_write_string(allocator, syntax_text(column.display_name), item.alias_name_));
-  if (!column.explicit_alias && column.kind != binding::ExpressionKind::Column) {
+  if (!column.explicit_alias && column.expression.kind != binding::ExpressionKind::Column) {
     OZ(ObSQLUtils::convert_sql_text_to_schema_for_storing(allocator, dtc_params,
         item.alias_name_, ObCharset::REPLACE_UNKNOWN_CHARACTER));
   }
@@ -1532,15 +1554,7 @@ int ObSelectResolver::resolve_normal_query(const peg::Node &parse_tree)
       for (const auto &column : result.projection) {
         if (OB_FAIL(ret)) { break; }
         SelectItem item;
-        if (column.kind == binding::ExpressionKind::Column || column.kind == binding::ExpressionKind::Coalesced) {
-          OZ(expressions.lower(binding::ValueBinding{column.relation, column.integer,
-                              column.kind == binding::ExpressionKind::Coalesced}, item.expr_));
-        } else if (column.kind == binding::ExpressionKind::Parameter
-                   || column.kind == binding::ExpressionKind::PrepareParameter) {
-          OZ(lower_bound_parameter(column, params_, item));
-        } else {
-          OZ(lower_bound_constant(column, params_, item));
-        }
+        OZ(expressions.lower(column.expression, item.expr_));
         OZ(lower_projection_names(column, result.projection_templates, params_, item));
         OZ(set_select_item(item, !column.explicit_alias));
         OZ(item.expr_->fast_check_status());

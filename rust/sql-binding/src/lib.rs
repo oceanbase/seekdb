@@ -17,6 +17,7 @@ pub mod catalog;
 mod namespace;
 mod parameters;
 mod predicate;
+mod scalar;
 mod sources;
 pub mod types;
 
@@ -26,14 +27,15 @@ mod tests;
 use std::borrow::Cow;
 
 use catalog::{CatalogSnapshot, Column, ColumnType, RelationLookup, Table, TableName};
-use sql_parser::{query::NamedTable, LiteralKind, Node, NodeKind, ParameterEffects};
+use sql_parser::{query::NamedTable, Node, NodeKind, ParameterEffects};
 
-use namespace::{bind_column, Namespace};
+use namespace::Namespace;
 pub use parameters::{
     BoundParameter, ParameterFacts, ParameterLookup, ParameterType, ProjectionTemplate,
 };
 use predicate::Conditions;
 pub use predicate::{Comparison, Predicate};
+use scalar::OperandInput;
 use sources::{BoundFrom, SourceInput};
 pub use sources::{Source, SourceId, Sources};
 
@@ -101,6 +103,7 @@ pub struct OutputColumn<'sql> {
     pub parameter_template: Option<Box<ProjectionTemplate>>,
 }
 
+#[derive(Clone, Copy)]
 pub enum Expression {
     Null,
     Parameter(BoundParameter),
@@ -190,7 +193,7 @@ pub fn bind_statement<'sql, C: CatalogSnapshot + ParameterFacts>(
     }
 }
 
-fn bind_delete<'sql, C: CatalogSnapshot>(
+fn bind_delete<'sql, C: CatalogSnapshot + ParameterFacts>(
     syntax: &'sql Node,
     context: StatementContext<'_>,
     catalog: &mut C,
@@ -198,7 +201,7 @@ fn bind_delete<'sql, C: CatalogSnapshot>(
     let Some((target, filter)) = syntax.simple_delete() else {
         return Ok(None);
     };
-    let Some(filter) = Conditions::read(filter) else {
+    let Some(filter) = Conditions::read(filter, context.query) else {
         return Ok(None);
     };
     let Some(mut scope) = bind_relations([target], context.query, catalog)? else {
@@ -211,6 +214,7 @@ fn bind_delete<'sql, C: CatalogSnapshot>(
         &Namespace::from_tables(&scope),
         context.query,
         ColumnScope::Where,
+        catalog,
     )?
     else {
         return Ok(None);
@@ -305,39 +309,24 @@ pub fn bind_query<'sql, C: CatalogSnapshot + ParameterFacts>(
     else {
         return Ok(None);
     };
-    let Some(filter) = Conditions::read(query.filter()) else {
+    let Some(filter) = Conditions::read(query.filter(), context) else {
         return Ok(None);
     };
-    let Some(sources) = SourceInput::read(query.sources()) else {
+    let Some(sources) = SourceInput::read(query.sources(), context) else {
         return Ok(None);
     };
     let has_sources = !query.sources().is_empty();
-    if !has_sources && !filter.is_empty() {
+    if !has_sources && filter.references_column() {
         return Ok(None);
     }
     let mut expressions = Vec::with_capacity(query.projections().len());
     for item in query.projections() {
         let node = item.expression();
-        if let Some(literal) = node.literal() {
-            if let Some(binding) = context
-                .parameterization
-                .and_then(|effects| effects.literal_binding(node))
-            {
-                expressions.push(ProjectionInput::Parameter(binding.parameter_index));
-            } else if literal.kind == LiteralKind::Placeholder {
-                expressions.push(ProjectionInput::Parameter(literal.integer as usize));
-            } else if context
-                .parameterization
-                .is_some_and(|effects| effects.lowers_literal(node))
-            {
-                return Ok(None);
-            } else if let Some(literal) = bind_literal(literal, context) {
-                expressions.push(ProjectionInput::Literal(literal));
-            } else {
+        if let Some(operand) = OperandInput::read(node, context) {
+            if !has_sources && operand.references_column() {
                 return Ok(None);
             }
-        } else if let Some(path) = ordinary_column_path(node).filter(|_| has_sources) {
-            expressions.push(ProjectionInput::Column(path));
+            expressions.push(ProjectionInput::Expression(operand));
         } else if let Some(qualifiers) = node.wildcard_path().filter(|path| {
             path.len() <= 2 && path.iter().all(|part| ordinary_identifier(part.as_text()))
         }) {
@@ -359,30 +348,26 @@ pub fn bind_query<'sql, C: CatalogSnapshot + ParameterFacts>(
         rows: row.as_ref().map(|row| [row.columns.as_slice(), &[]]),
         full_keys: row.as_ref().map_or(&[], |row| row.full_keys.as_slice()),
     };
-    let Some(filter) = filter.bind(&namespace, context, ColumnScope::Where)? else {
+    let Some(filter) = filter.bind(&namespace, context, ColumnScope::Where, catalog)? else {
         return Ok(None);
     };
     let mut projection = Vec::with_capacity(expressions.len());
     let mut has_bare_star = false;
     for (item, input) in query.projections().zip(expressions) {
         let (expression, column_name) = match input {
-            ProjectionInput::Literal(literal) => (literal, None),
-            ProjectionInput::Parameter(index) => {
-                let parameter = match catalog.parameter(index) {
-                    ParameterLookup::Prepare => BoundParameter::Prepare { index },
-                    ParameterLookup::Value(ty) => BoundParameter::Value { index, ty },
-                    ParameterLookup::Missing => return Err(BindError::MissingParameter),
-                    ParameterLookup::Unsupported => return Ok(None),
+            ProjectionInput::Expression(input) => {
+                let Some(value) =
+                    input.bind(&namespace, context, ColumnScope::FieldList, catalog)?
+                else {
+                    return Ok(None);
                 };
-                (Expression::Parameter(parameter), None)
-            }
-            ProjectionInput::Column(path) => {
-                let value = bind_column(path, &namespace, context, ColumnScope::FieldList)?;
-                let name = match value {
-                    ValueRef::Column(_) => path.last().map(Node::as_text),
-                    ValueRef::Coalesced { .. } => None,
+                let name = match (input, value) {
+                    (OperandInput::Column(path), Expression::Column(ValueRef::Column(_))) => {
+                        path.last().map(Node::as_text)
+                    }
+                    _ => None,
                 };
-                (Expression::Column(value), name)
+                (value, name)
             }
             ProjectionInput::Star(qualifiers) => {
                 if qualifiers.is_empty() && std::mem::replace(&mut has_bare_star, true) {
@@ -637,9 +622,7 @@ fn source_names<'sql>(
 }
 
 enum ProjectionInput<'a> {
-    Literal(Expression),
-    Parameter(usize),
-    Column(&'a [Node]),
+    Expression(OperandInput<'a>),
     Star(&'a [Node]),
 }
 
@@ -713,36 +696,6 @@ fn matches_qualifiers(
                 && matches(table.as_text(), visible_table)
         }
         _ => unreachable!("column path has at most three parts"),
-    }
-}
-
-fn bind_literal(
-    literal: sql_parser::ExpressionLiteral<'_>,
-    context: QueryContext<'_>,
-) -> Option<Expression> {
-    if literal.hidden {
-        return None;
-    }
-    match literal.kind {
-        LiteralKind::Null if literal.integer == 0 => Some(Expression::Null),
-        LiteralKind::Integer | LiteralKind::Unsigned => {
-            let length = i16::try_from(literal.text.len()).ok()?;
-            let precision = integral_literal_precision(length, context.decimal_integers, false, 0);
-            if literal.kind == LiteralKind::Integer {
-                Some(Expression::SignedInteger {
-                    value: literal.integer as i64,
-                    length,
-                    precision,
-                })
-            } else {
-                Some(Expression::UnsignedInteger {
-                    value: literal.integer,
-                    length,
-                    precision,
-                })
-            }
-        }
-        _ => None,
     }
 }
 

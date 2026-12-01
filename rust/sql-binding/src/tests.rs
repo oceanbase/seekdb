@@ -301,11 +301,11 @@ fn where_null_test_binds_the_qualified_occurrence_before_projection() {
     assert!(matches!(
         bound.filter.as_slice(),
         [Predicate::NullTest {
-            column: ValueRef::Column(ColumnRef {
+            operand: Expression::Column(ValueRef::Column(ColumnRef {
                 relation: RelationId(1),
                 id: 20,
                 ..
-            }),
+            })),
             negated: true,
         }]
     ));
@@ -348,8 +348,8 @@ fn outer_join_applies_null_extension_after_binding_its_on_clause() {
     assert!(matches!(
         conditions.as_slice(),
         [Predicate::Compare {
-            left: ValueRef::Column(left),
-            right: ValueRef::Column(right),
+            left: Expression::Column(ValueRef::Column(left)),
+            right: Expression::Column(ValueRef::Column(right)),
             ..
         }] if !left.ty.nullable && !right.ty.nullable && left.relation != right.relation
     ));
@@ -448,7 +448,7 @@ fn full_join_exposes_merged_keys_to_outer_using_and_where() {
     assert!(matches!(
         bound.filter.as_slice(),
         [Predicate::NullTest {
-            column: ValueRef::Coalesced { index: 0, .. },
+            operand: Expression::Column(ValueRef::Coalesced { index: 0, .. }),
             negated: true
         }]
     ));
@@ -466,5 +466,36 @@ fn full_join_using_disallows_qualifying_the_merged_key() {
             &mut TestCatalog
         ),
         Err(BindError::QualifiedUsingColumn)
+    ));
+}
+
+#[test]
+fn binds_native_literals_and_parameters_in_predicates() {
+    let sql = b"SELECT id FROM db.tab WHERE Id = ? AND Id >= 15 AND NULL IS NULL";
+    let parsed = parse_query(sql);
+    let bound = bind_query(
+        parsed.root(),
+        sql,
+        QueryContext::default(),
+        &mut TestCatalog,
+    )
+    .unwrap()
+    .unwrap();
+    assert!(matches!(
+        bound.filter.as_slice(),
+        [
+            Predicate::Compare {
+                right: Expression::Parameter(BoundParameter::Prepare { index: 0 }),
+                ..
+            },
+            Predicate::Compare {
+                right: Expression::SignedInteger { value: 15, .. },
+                ..
+            },
+            Predicate::NullTest {
+                operand: Expression::Null,
+                negated: false
+            },
+        ]
     ));
 }

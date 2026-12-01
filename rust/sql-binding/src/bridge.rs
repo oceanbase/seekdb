@@ -217,29 +217,26 @@ mod ffi {
         name: Vec<u8>,
         coalesced: bool,
         index: usize,
-        left: ValueBinding,
-        right: ValueBinding,
+        left: ExpressionBinding,
+        right: ExpressionBinding,
     }
 
-    #[derive(Default)]
-    struct ValueBinding {
-        relation: usize,
-        column_id: u64,
-        coalesced: bool,
-    }
-
-    struct PredicateBinding {
-        kind: PredicateKind,
-        left: ValueBinding,
-        right: ValueBinding,
-    }
-
-    struct Projection {
+    struct ExpressionBinding {
         kind: ExpressionKind,
         relation: usize,
         integer: u64,
         length: i16,
         precision: i16,
+    }
+
+    struct PredicateBinding {
+        kind: PredicateKind,
+        left: ExpressionBinding,
+        right: ExpressionBinding,
+    }
+
+    struct Projection {
+        expression: ExpressionBinding,
         source_name: Vec<u8>,
         display_name: Vec<u8>,
         from_star: bool,
@@ -423,7 +420,7 @@ unsafe fn bind_statement(
     modes: ffi::Context,
     reader: core::pin::Pin<&mut ffi::CatalogReader>,
 ) -> ffi::StatementBinding {
-    use ffi::{BindStatus, ExpressionKind};
+    use ffi::BindStatus;
     let context = StatementContext {
         query: QueryContext {
             decimal_integers: modes.decimal_integers,
@@ -542,14 +539,16 @@ unsafe fn bind_statement(
                                     name: key.name,
                                     coalesced: false,
                                     index: 0,
-                                    left: ffi::ValueBinding::default(),
-                                    right: ffi::ValueBinding::default(),
+                                    left: expression_binding(Expression::Null),
+                                    right: expression_binding(Expression::Null),
                                 };
                                 if let Some(merged) = key.coalesced {
                                     binding.coalesced = true;
                                     binding.index = merged.index;
-                                    binding.left = value_binding(merged.left);
-                                    binding.right = value_binding(merged.right);
+                                    binding.left =
+                                        expression_binding(Expression::Column(merged.left));
+                                    binding.right =
+                                        expression_binding(Expression::Column(merged.right));
                                 }
                                 binding
                             })
@@ -581,37 +580,6 @@ unsafe fn bind_statement(
     result.projection = projection
         .into_iter()
         .map(|column| {
-            let (kind, relation, integer, length, precision) = match column.expression {
-                Expression::Null => (ExpressionKind::Null, 0, 0, 0, 0),
-                Expression::Parameter(BoundParameter::Prepare { index }) => {
-                    (ExpressionKind::PrepareParameter, 0, index as u64, 0, 0)
-                }
-                Expression::Parameter(BoundParameter::Value { index, .. }) => {
-                    (ExpressionKind::Parameter, 0, index as u64, 0, 0)
-                }
-                Expression::Column(ValueRef::Column(ColumnRef { relation, id, ty })) => {
-                    (ExpressionKind::Column, relation.0, id, 0, ty.precision)
-                }
-                Expression::Column(ValueRef::Coalesced { index, ty }) => {
-                    (ExpressionKind::Coalesced, index, 0, 0, ty.precision)
-                }
-                Expression::SignedInteger {
-                    value,
-                    length,
-                    precision,
-                } => (
-                    ExpressionKind::SignedInteger,
-                    0,
-                    value as u64,
-                    length,
-                    precision,
-                ),
-                Expression::UnsignedInteger {
-                    value,
-                    length,
-                    precision,
-                } => (ExpressionKind::UnsignedInteger, 0, value, length, precision),
-            };
             let template_index = if let Some(template) = column.parameter_template {
                 result
                     .projection_templates
@@ -629,11 +597,7 @@ unsafe fn bind_statement(
                 0
             };
             ffi::Projection {
-                kind,
-                relation,
-                integer,
-                length,
-                precision,
+                expression: expression_binding(column.expression),
                 source_name: column.source_name.into_owned(),
                 display_name: column.display_name.into_owned(),
                 from_star: column.from_star,
@@ -657,32 +621,60 @@ impl From<ColumnScope> for ffi::ColumnScope {
     }
 }
 
-fn value_binding(value: ValueRef) -> ffi::ValueBinding {
-    match value {
-        ValueRef::Column(column) => ffi::ValueBinding {
-            relation: column.relation.0,
-            column_id: column.id,
-            coalesced: false,
-        },
-        ValueRef::Coalesced { index, .. } => ffi::ValueBinding {
-            relation: index,
-            column_id: 0,
-            coalesced: true,
-        },
+fn expression_binding(expression: Expression) -> ffi::ExpressionBinding {
+    use ffi::ExpressionKind;
+    let (kind, relation, integer, length, precision) = match expression {
+        Expression::Null => (ExpressionKind::Null, 0, 0, 0, 0),
+        Expression::Parameter(BoundParameter::Prepare { index }) => {
+            (ExpressionKind::PrepareParameter, 0, index as u64, 0, 0)
+        }
+        Expression::Parameter(BoundParameter::Value { index, .. }) => {
+            (ExpressionKind::Parameter, 0, index as u64, 0, 0)
+        }
+        Expression::Column(ValueRef::Column(ColumnRef { relation, id, ty })) => {
+            (ExpressionKind::Column, relation.0, id, 0, ty.precision)
+        }
+        Expression::Column(ValueRef::Coalesced { index, ty }) => {
+            (ExpressionKind::Coalesced, index, 0, 0, ty.precision)
+        }
+        Expression::SignedInteger {
+            value,
+            length,
+            precision,
+        } => (
+            ExpressionKind::SignedInteger,
+            0,
+            value as u64,
+            length,
+            precision,
+        ),
+        Expression::UnsignedInteger {
+            value,
+            length,
+            precision,
+        } => (ExpressionKind::UnsignedInteger, 0, value, length, precision),
+    };
+
+    ffi::ExpressionBinding {
+        kind,
+        relation,
+        integer,
+        length,
+        precision,
     }
 }
 
 fn lower_predicate(predicate: Predicate) -> ffi::PredicateBinding {
     use ffi::PredicateKind;
     match predicate {
-        Predicate::NullTest { column, negated } => ffi::PredicateBinding {
+        Predicate::NullTest { operand, negated } => ffi::PredicateBinding {
             kind: if negated {
                 PredicateKind::IsNotNull
             } else {
                 PredicateKind::IsNull
             },
-            left: value_binding(column),
-            right: ffi::ValueBinding::default(),
+            left: expression_binding(operand),
+            right: expression_binding(Expression::Null),
         },
         Predicate::Compare {
             operator,
@@ -698,8 +690,8 @@ fn lower_predicate(predicate: Predicate) -> ffi::PredicateBinding {
                 Comparison::Greater => PredicateKind::Greater,
                 Comparison::GreaterEqual => PredicateKind::GreaterEqual,
             },
-            left: value_binding(left),
-            right: value_binding(right),
+            left: expression_binding(left),
+            right: expression_binding(right),
         },
     }
 }

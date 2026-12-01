@@ -14,8 +14,10 @@
 
 use sql_parser::{BinaryOperator, Node};
 
-use crate::namespace::{bind_column, Namespace};
-use crate::{ordinary_column_path, BindError, ColumnScope, QueryContext, ValueRef};
+use crate::namespace::Namespace;
+use crate::scalar::OperandInput;
+use crate::types::{ColumnType, ScalarType};
+use crate::{BindError, ColumnScope, Expression, ParameterFacts, QueryContext, ValueRef};
 
 #[derive(Clone, Copy)]
 pub enum Comparison {
@@ -30,25 +32,25 @@ pub enum Comparison {
 
 pub enum Predicate {
     NullTest {
-        column: ValueRef,
+        operand: Expression,
         negated: bool,
     },
     Compare {
         operator: Comparison,
-        left: ValueRef,
-        right: ValueRef,
+        left: Expression,
+        right: Expression,
     },
 }
 
 enum PredicateInput<'sql> {
     NullTest {
-        path: &'sql [Node],
+        operand: OperandInput<'sql>,
         negated: bool,
     },
     Compare {
         operator: Comparison,
-        left: &'sql [Node],
-        right: &'sql [Node],
+        left: OperandInput<'sql>,
+        right: OperandInput<'sql>,
     },
 }
 
@@ -56,14 +58,14 @@ enum PredicateInput<'sql> {
 pub(crate) struct Conditions<'sql>(Vec<PredicateInput<'sql>>);
 
 impl<'sql> Conditions<'sql> {
-    pub(crate) fn read(node: Option<&'sql Node>) -> Option<Self> {
+    pub(crate) fn read(node: Option<&'sql Node>, context: QueryContext<'_>) -> Option<Self> {
         let mut conditions = Vec::new();
         let mut pending = Vec::new();
         pending.extend(node);
         while let Some(node) = pending.pop() {
             if let Some((subject, negated)) = node.null_test() {
                 conditions.push(PredicateInput::NullTest {
-                    path: ordinary_column_path(subject)?,
+                    operand: OperandInput::read(subject, context)?,
                     negated,
                 });
             } else {
@@ -85,16 +87,21 @@ impl<'sql> Conditions<'sql> {
                 };
                 conditions.push(PredicateInput::Compare {
                     operator,
-                    left: ordinary_column_path(left)?,
-                    right: ordinary_column_path(right)?,
+                    left: OperandInput::read(left, context)?,
+                    right: OperandInput::read(right, context)?,
                 });
             }
         }
         Some(Self(conditions))
     }
 
-    pub(crate) fn is_empty(&self) -> bool {
-        self.0.is_empty()
+    pub(crate) fn references_column(&self) -> bool {
+        self.0.iter().any(|input| match input {
+            PredicateInput::NullTest { operand, .. } => operand.references_column(),
+            PredicateInput::Compare { left, right, .. } => {
+                left.references_column() || right.references_column()
+            }
+        })
     }
 
     pub(crate) fn bind<E>(
@@ -102,22 +109,32 @@ impl<'sql> Conditions<'sql> {
         scope: &Namespace<'_, '_>,
         context: QueryContext<'_>,
         location: ColumnScope,
+        parameters: &impl ParameterFacts,
     ) -> Result<Option<Vec<Predicate>>, BindError<E>> {
         let mut result = Vec::with_capacity(self.0.len());
         for input in &self.0 {
             let predicate = match input {
-                PredicateInput::NullTest { path, negated } => Predicate::NullTest {
-                    column: bind_column(path, scope, context, location)?,
-                    negated: *negated,
-                },
+                PredicateInput::NullTest { operand, negated } => {
+                    let Some(operand) = operand.bind(scope, context, location, parameters)? else {
+                        return Ok(None);
+                    };
+                    Predicate::NullTest {
+                        operand,
+                        negated: *negated,
+                    }
+                }
                 PredicateInput::Compare {
                     operator,
                     left,
                     right,
                 } => {
-                    let left = bind_column(left, scope, context, location)?;
-                    let right = bind_column(right, scope, context, location)?;
-                    if !comparable(left, right) {
+                    let Some(left) = left.bind(scope, context, location, parameters)? else {
+                        return Ok(None);
+                    };
+                    let Some(right) = right.bind(scope, context, location, parameters)? else {
+                        return Ok(None);
+                    };
+                    if !comparable_expressions(left, right) {
                         return Ok(None);
                     }
                     Predicate::Compare {
@@ -133,11 +150,38 @@ impl<'sql> Conditions<'sql> {
     }
 }
 
-pub(crate) fn comparable(left: ValueRef, right: ValueRef) -> bool {
-    let left = left.ty();
-    let right = right.ty();
+pub(crate) fn comparable_columns(left: ValueRef, right: ValueRef) -> bool {
+    same_comparison_type(left.ty(), right.ty())
+}
+
+fn same_comparison_type(left: ColumnType, right: ColumnType) -> bool {
     left.scalar == right.scalar
         && left.collation == right.collation
         && left.scale == right.scale
         && left.length_in_characters == right.length_in_characters
+}
+
+fn comparable_expressions(left: Expression, right: Expression) -> bool {
+    let (Some(left), Some(right)) = (left.scalar_type(), right.scalar_type()) else {
+        return true;
+    };
+    same_comparison_type(left, right)
+        || integer_signedness(left.scalar)
+            .is_some_and(|signed| integer_signedness(right.scalar) == Some(signed))
+}
+
+fn integer_signedness(scalar: ScalarType) -> Option<bool> {
+    match scalar {
+        ScalarType::Signed8
+        | ScalarType::Signed16
+        | ScalarType::Signed24
+        | ScalarType::Signed32
+        | ScalarType::Signed64 => Some(true),
+        ScalarType::Unsigned8
+        | ScalarType::Unsigned16
+        | ScalarType::Unsigned24
+        | ScalarType::Unsigned32
+        | ScalarType::Unsigned64 => Some(false),
+        _ => None,
+    }
 }
