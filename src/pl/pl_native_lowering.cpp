@@ -153,10 +153,12 @@ public:
       }
     }
 
+    const size_t temporaries = trigger_body_ ? 0
+        : (uses_signal_inputs_ || session_read_slots_ > 0) ? 2 : static_cast<size_t>(uses_sql_control_);
     auto program = runtime::prepare(
         {expressions_.data(), expressions_.size()}, {statements_.data(), statements_.size()},
         {outputs.data(), outputs.size()},
-        row_start() + row_fields_.size() + static_cast<size_t>(!trigger_body_ && uses_sql_control_) + session_read_slots_,
+        row_start() + row_fields_.size() + temporaries + session_read_slots_,
         {handlers_.data(), handlers_.size()}, {signals_.data(), signals_.size()},
         {raised_conditions_.data(), raised_conditions_.size()});
     if (!program->is_valid()) {
@@ -168,6 +170,7 @@ public:
       const auto *trigger_assignment = std::get_if<NativeTriggerAssignment>(&command.operation_);
       return std::holds_alternative<NativeSqlScalar>(command.operation_)
           || std::holds_alternative<NativeDynamicSql>(command.operation_)
+          || std::holds_alternative<NativeSignalInputs>(command.operation_)
           || (call != nullptr && !call->sql_arguments_.empty())
           || (assignment != nullptr && assignment->sql_value_.has_value())
           || (trigger_assignment != nullptr && trigger_assignment->sql_value_.has_value());
@@ -182,7 +185,7 @@ private:
   size_t row_start() const
   {
     // A SQL-backed trigger condition uses the temporary between locals and row fields.
-    return static_cast<size_t>(function_.get_variables().count()) + static_cast<size_t>(trigger_body_);
+    return static_cast<size_t>(function_.get_variables().count()) + (trigger_body_ ? TRIGGER_TEMPORARIES : 0);
   }
 
   using HandlerDesc = ObPLDeclareHandlerStmt::DeclareHandler::HandlerDesc;
@@ -1405,22 +1408,46 @@ private:
     if (has_sqlstate) {
       MEMCPY(spec.sqlstate.data(), signal.get_sql_state(), spec.sqlstate.size());
     }
-    if (errno_index != nullptr) {
-      const auto *expr = signal.get_expr(*errno_index);
-      if (expr == nullptr || !native_signal_errno(*expr) || !expression(expr, spec.errno_expression)) {
+    const auto *errno_expr = errno_index == nullptr ? nullptr : signal.get_expr(*errno_index);
+    const auto *message_expr = message_index == nullptr ? nullptr : signal.get_expr(*message_index);
+    const bool native_errno = errno_index == nullptr
+        || (errno_expr != nullptr && native_signal_errno(*errno_expr) && expression(errno_expr, spec.errno_expression));
+    const bool native_message = message_index == nullptr
+        || (message_expr != nullptr && !message_expr->get_result_type().get_obj_meta().is_lob()
+            && (is_native_text(message_expr->get_result_type().get_obj_meta()) || message_expr->get_data_type() == ObNullType)
+            && expression(message_expr, spec.message_expression));
+    const size_t begin = statements_.size();
+    if (!native_errno || !native_message) {
+      NativeCommand command{NativeSignalInputs{errno_index == nullptr ? OB_INVALID_INDEX : *errno_index,
+          message_index == nullptr ? OB_INVALID_INDEX : *message_index, {}}, {}};
+      auto &request = std::get<NativeSignalInputs>(command.operation_);
+      runtime::StatementSpec statement{};
+      const size_t temporary = static_cast<size_t>(function_.get_variables().count());
+      if (commands_.size() >= UINT32_MAX) {
         return false;
       }
-    }
-    if (message_index != nullptr) {
-      const auto *expr = signal.get_expr(*message_index);
-      if (expr == nullptr || expr->get_result_type().get_obj_meta().is_lob()
-          || (!is_native_text(expr->get_result_type().get_obj_meta())
-          && expr->get_data_type() != ObNullType) || !expression(expr, spec.message_expression)) {
-        return false;
+      if (errno_index != nullptr) {
+        if (!bind_sql_scalar(errno_expr, command, statement, request.input_slots_)) {
+          return false;
+        }
+        statement.outputs.push_back(temporary);
+        spec.errno_expression = slot_expression(temporary);
       }
+      if (message_index != nullptr) {
+        if (!bind_sql_scalar(message_expr, command, statement, request.input_slots_)) {
+          return false;
+        }
+        statement.outputs.push_back(temporary + 1);
+        spec.message_expression = slot_expression(temporary + 1);
+      }
+      emit_command(std::move(command), std::move(statement));
+      uses_signal_inputs_ = true;
     }
     emit(resignal ? StatementOp::Resignal : StatementOp::Signal, signals_.size());
     signals_.push_back(std::move(spec));
+    if (!native_errno || !native_message) {
+      finish_warning_boundary(begin, begin + 1);
+    }
     return true;
   }
 
@@ -1739,7 +1766,7 @@ private:
     fallback_spec.outputs.push_back(destination);
 
     const size_t temporary = static_cast<size_t>(function_.get_variables().count());
-    const size_t value_slot = temporary + 1 + session_read_slots_++;
+    const size_t value_slot = temporary + 2 + session_read_slots_++;
     uses_sql_control_ = true;
     runtime::StatementSpec read{};
     read.outputs.push_back(value_slot);
@@ -2051,6 +2078,7 @@ private:
   std::vector<runtime::ConditionSpec> raised_conditions_;
   size_t cursor_slots_ = 0;
   bool uses_sql_control_ = false;
+  bool uses_signal_inputs_ = false;
   bool unsupported_warning_order_ = false;
 };
 

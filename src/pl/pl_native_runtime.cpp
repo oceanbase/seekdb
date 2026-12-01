@@ -464,7 +464,7 @@ public:
         OX (params_.at(slot) = values.at(index));
       } else {
         // Compiled SQL refers to NEW and OLD through the trigger's record arguments.
-        const size_t field_index = slot - declared_slots_ - 1;
+        const size_t field_index = slot - declared_slots_ - TRIGGER_TEMPORARIES;
         CK (field_index < routine_.row_fields_.size());
         if (OB_SUCC(ret)) {
           const auto &field = routine_.row_fields_[field_index];
@@ -538,6 +538,48 @@ int assign_session_variable(ObPLExecCtx &ctx, const NativeRoutine &routine, cons
     OX (value = bindings.at(0));
   }
   OZ (ObSPIService::spi_set_variable_to_expr(&ctx, request.target_expression_, &value, request.is_default_));
+  return ret;
+}
+
+int convert_signal_inputs(ObPLExecCtx &ctx, const NativeRoutine &routine, const NativeSignalInputs &request,
+                           const ParamStore &bindings, ParamStore &outputs)
+{
+  int ret = OB_SUCCESS;
+  ScalarBindings inputs(ctx, routine, request.input_slots_);
+  OZ (inputs.install(bindings));
+  auto convert = [&](int64_t expression, ObObjType type, ObObjParam &result) {
+    int ret = OB_SUCCESS;
+    ObObjParam value;
+    OZ (ObSPIService::spi_calc_expr_at_idx(&ctx, expression, OB_INVALID_INDEX, &value));
+    ObExprResType expected;
+    OX (expected.set_type(type));
+    OX (expected.set_collation_type(value.get_collation_type()));
+    OZ (ObSPIService::spi_convert(ctx.exec_ctx_->get_my_session(), ctx.get_top_expr_allocator(), value, expected,
+        result, ctx.exec_ctx_->get_srs_provider(), ctx.exec_ctx_->get_lob_read_service()));
+    return ret;
+  };
+  if (request.errno_expression_ != OB_INVALID_INDEX) {
+    ObObjParam value;
+    OZ (convert(request.errno_expression_, ObInt32Type, value));
+    if (OB_SUCC(ret) && (value.is_null() || value.get_int32() <= 0 || value.get_int32() > UINT16_MAX)) {
+      char error[20] = "NULL";
+      if (!value.is_null()) {
+        snprintf(error, sizeof(error), "%d", value.get_int32());
+      }
+      ret = OB_ERR_WRONG_VALUE_FOR_VAR;
+      LOG_USER_ERROR(OB_ERR_WRONG_VALUE_FOR_VAR, 11, "MYSQL_ERRNO", static_cast<int32_t>(STRLEN(error)), error);
+    }
+    OZ (outputs.push_back(value));
+  }
+  if (request.message_expression_ != OB_INVALID_INDEX) {
+    ObObjParam value;
+    OZ (convert(request.message_expression_, ObVarcharType, value));
+    if (OB_SUCC(ret) && value.is_null()) {
+      ret = OB_ERR_WRONG_VALUE_FOR_VAR;
+      LOG_USER_ERROR(OB_ERR_WRONG_VALUE_FOR_VAR, 12, "MESSAGE_TEXT", 4, "NULL");
+    }
+    OZ (outputs.push_back(value));
+  }
   return ret;
 }
 
@@ -914,7 +956,7 @@ int ObPLExecState::execute_native(bool &used)
     }
     inputs.push_back(std::move(value));
   }
-  if (trigger) {
+  for (size_t slot = 0; trigger && slot < TRIGGER_TEMPORARIES; ++slot) {
     runtime::Scalar temporary{};
     temporary.kind = runtime::ScalarKind::Null;
     inputs.push_back(std::move(temporary));
@@ -1054,6 +1096,8 @@ int ObPLExecState::execute_native(bool &used)
           } else if (const auto *assignment = std::get_if<NativeTriggerAssignment>(&command.operation_);
                      assignment != nullptr) {
             code = convert_trigger_field(ctx, *routine, *assignment, bindings, bind_allocator, values, diagnostic_code);
+          } else if (const auto *signal = std::get_if<NativeSignalInputs>(&command.operation_); signal != nullptr) {
+            code = convert_signal_inputs(ctx, *routine, *signal, bindings, values);
           } else if (const auto *read = std::get_if<NativeSessionRead>(&command.operation_); read != nullptr) {
             ObObjParam value;
             const auto *variable = ctx.exec_ctx_->get_my_session()->get_user_variable(read->variable_);
@@ -1152,7 +1196,7 @@ int ObPLExecState::execute_native(bool &used)
               OZ (write_scalar(result.values[i], meta, *ctx.allocator_, target));
               OX (target.set_param_meta());
             } else {
-              const auto &field = routine->row_fields_[slot - declared_slots - 1];
+              const auto &field = routine->row_fields_[slot - declared_slots - TRIGGER_TEMPORARIES];
               auto *record = trigger_row(ctx, field);
               ObObj *target = nullptr;
               ObObj updated;

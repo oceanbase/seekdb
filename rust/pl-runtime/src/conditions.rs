@@ -159,7 +159,7 @@ impl SignalOperands {
         };
         let message = if let Some(expression) = self.message {
             match eval(expression).map_err(Fault::Scalar)? {
-                Value::Text(bytes, _) => {
+                Value::Text(bytes, _) | Value::Binary(bytes) => {
                     let limit = match self.target {
                         SignalTarget::Signal(state) if &state[..2] != b"01" => 128,
                         _ => 127,

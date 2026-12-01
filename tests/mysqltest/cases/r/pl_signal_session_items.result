@@ -1,0 +1,18 @@
+SET @sig_errno='33888', @sig_msg='带有参数';
+CALL signal_session_items();
+ERROR 45001: 带有参数
+SET @sig_errno=34000, @sig_msg='replacement';
+CALL resignal_session_items();
+ERROR 45002: replacement
+SET @sig_errno=65536, @sig_msg=NULL;
+CALL signal_session_items();
+ERROR 42000: Variable 'MYSQL_ERRNO' can't be set to the value of '65536'
+SET @sig_errno=NULL, @sig_msg='not read';
+CALL signal_session_items();
+ERROR 42000: Variable 'MYSQL_ERRNO' can't be set to the value of 'NULL'
+SET @sig_errno=33888, @sig_msg=NULL;
+CALL signal_session_items();
+ERROR 42000: Variable 'MESSAGE_TEXT' can't be set to the value of 'NULL'
+SET @sig_errno='not a number', @sig_msg='not read';
+CALL signal_session_items();
+ERROR HY000: Incorrect integer value

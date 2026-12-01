@@ -27,6 +27,8 @@
 
 namespace oceanbase::pl
 {
+inline constexpr size_t TRIGGER_TEMPORARIES = 2;
+
 struct NativeBinding
 {
   common::ObObjMeta meta_;
@@ -108,6 +110,13 @@ struct NativeTriggerAssignment
   std::optional<NativeSqlScalar> sql_value_;
 };
 
+struct NativeSignalInputs
+{
+  int64_t errno_expression_;
+  int64_t message_expression_;
+  std::vector<size_t> input_slots_;
+};
+
 struct NativeDynamicSql
 {
   int64_t sql_expression_;
@@ -131,7 +140,8 @@ struct NativeCursor
 struct NativeCommand
 {
   std::variant<NativeSql, NativeCall, NativeInterface, NativeCursor,
-      NativeSessionAssignment, NativeSessionRead, NativeSqlScalar, NativeDynamicSql, NativeTriggerAssignment> operation_;
+      NativeSessionAssignment, NativeSessionRead, NativeSqlScalar, NativeDynamicSql,
+      NativeTriggerAssignment, NativeSignalInputs> operation_;
   std::vector<NativeBinding> bind_types_;
 };
 
