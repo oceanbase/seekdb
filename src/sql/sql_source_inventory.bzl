@@ -1303,7 +1303,6 @@ SQL_UNITY_GROUPS = [
             "src/sql/resolver/ddl/outline_resolver.cpp",
             "src/sql/resolver/ddl/ob_ddl_resolver.cpp",
             "src/sql/resolver/ddl/ob_ddl_stmt.cpp",
-            "src/sql/resolver/ddl/ob_drop_package_resolver.cpp",
             "src/sql/resolver/ddl/ob_explain_resolver.cpp",
             "src/sql/resolver/ddl/ob_explain_stmt.cpp",
         ],

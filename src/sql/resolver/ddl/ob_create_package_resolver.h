@@ -25,6 +25,18 @@ namespace pl {
 }
 namespace sql
 {
+namespace command
+{
+struct PackageBinding;
+}
+
+class PackageCommandResolver : public ObStmtResolver
+{
+public:
+  explicit PackageCommandResolver(ObResolverParams &params) : ObStmtResolver(params) {}
+  int resolve(const peg::Node &statement);
+};
+
 class ObCreatePackageResolver: public ObDDLResolver
 {
 public:
@@ -33,10 +45,7 @@ public:
 
   explicit ObCreatePackageResolver(ObResolverParams &params) : ObDDLResolver(params) {}
   virtual ~ObCreatePackageResolver() {}
-  virtual int resolve(const peg::Node &parse_tree);
-  static int resolve_invoke_accessible(rust::Slice<const peg::Node> clauses,
-                                       bool &is_invoker_right,
-                                       bool &has_accessible_by);
+  int compile(const peg::Node &parse_tree, const command::PackageBinding &binding);
   static int resolve_functions_spec(const share::schema::ObPackageInfo &package_info,
                                     ObIArray<share::schema::ObRoutineInfo> &routine_list,
                                     const pl::ObPLRoutineTable &routine_table,
@@ -51,7 +60,7 @@ public:
 
   explicit ObCreatePackageBodyResolver(ObResolverParams &params) : ObDDLResolver(params) {}
   virtual ~ObCreatePackageBodyResolver() {}
-  virtual int resolve(const peg::Node &parse_tree);
+  int compile(const peg::Node &parse_tree, const command::PackageBinding &binding);
   static int update_routine_route_sql(ObIAllocator &allocator,
                                       const ObSQLSessionInfo &session_info,
                                       ObIArray<ObRoutineInfo> &public_routine_list,

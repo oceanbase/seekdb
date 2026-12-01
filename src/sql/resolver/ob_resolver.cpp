@@ -42,7 +42,6 @@
 #include "sql/resolver/ddl/ob_create_routine_resolver.h"
 #include "sql/resolver/ddl/routine_mutation_command.h"
 #include "sql/resolver/ddl/ob_create_package_resolver.h"
-#include "sql/resolver/ddl/ob_drop_package_resolver.h"
 #include "sql/resolver/ddl/database_command_resolver.h"
 #include "sql/resolver/ddl/ob_analyze_stmt_resolver.h"
 #include "sql/resolver/cmd/ob_variable_set_resolver.h"
@@ -545,15 +544,15 @@ int ObResolver::resolve(const peg::Node &statement, ObStmt *&stmt)
         break;
       case peg::NodeKind::CreatePackage:
         params_.resolver_scope_stmt_type_ = T_PACKAGE_CREATE;
-        ret = stmt_resolver_func<ObCreatePackageResolver>(params_, statement, stmt);
+        ret = stmt_resolver_func<PackageCommandResolver>(params_, statement, stmt);
         break;
       case peg::NodeKind::CreatePackageBody:
         params_.resolver_scope_stmt_type_ = T_PACKAGE_CREATE_BODY;
-        ret = stmt_resolver_func<ObCreatePackageBodyResolver>(params_, statement, stmt);
+        ret = stmt_resolver_func<PackageCommandResolver>(params_, statement, stmt);
         break;
       case peg::NodeKind::DropPackage:
         params_.resolver_scope_stmt_type_ = T_PACKAGE_DROP;
-        ret = stmt_resolver_func<ObDropPackageResolver>(params_, statement, stmt);
+        ret = stmt_resolver_func<PackageCommandResolver>(params_, statement, stmt);
         break;
       case peg::NodeKind::Analyze:
         params_.resolver_scope_stmt_type_ = T_MYSQL_ANALYZE;

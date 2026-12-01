@@ -40,7 +40,6 @@
 #include "sql/resolver/ddl/routine_mutation_command.h"
 #include "sql/resolver/ddl/ob_trigger_stmt.h"
 #include "sql/resolver/ddl/ob_create_package_stmt.h"
-#include "sql/resolver/ddl/ob_drop_package_stmt.h"
 #include "sql/resolver/ddl/ob_optimize_stmt.h"
 #include "sql/resolver/ddl/ob_analyze_stmt.h"
 #include "sql/resolver/dcl/ob_alter_user_role_stmt.h"
@@ -1056,28 +1055,28 @@ int get_package_stmt_need_privs(
 {
   UNUSED(session_priv);
   int ret = OB_SUCCESS;
-  ObNeedPriv need_priv;
-  need_priv.priv_level_ = OB_PRIV_DB_LEVEL;
   if (OB_ISNULL(basic_stmt)) {
     ret = OB_INVALID_ARGUMENT;
-  } else if (stmt::T_CREATE_PACKAGE == basic_stmt->get_stmt_type()
-             || stmt::T_CREATE_PACKAGE_BODY == basic_stmt->get_stmt_type()) {
-    const obcall::ObCreatePackageArg &arg =
-        static_cast<const ObCreatePackageStmt *>(basic_stmt)->get_create_package_arg();
-    need_priv.db_ = arg.db_name_;
-    need_priv.priv_set_ = OB_PRIV_CREATE_ROUTINE;
-    // A body supplies executable code for an existing specification. Replacing
-    // either part must not be authorized by CREATE ROUTINE alone.
-    if (arg.is_replace_ || arg.package_info_.is_package_body()) {
-      need_priv.priv_set_ |= OB_PRIV_ALTER_ROUTINE;
-    }
-    ADD_NEED_PRIV(need_priv);
-  } else if (stmt::T_DROP_PACKAGE == basic_stmt->get_stmt_type()) {
-    need_priv.db_ = static_cast<const ObDropPackageStmt *>(basic_stmt)->get_drop_package_arg().db_name_;
-    need_priv.priv_set_ = OB_PRIV_ALTER_ROUTINE;
-    ADD_NEED_PRIV(need_priv);
-  } else {
+  } else if (stmt::T_CREATE_PACKAGE != basic_stmt->get_stmt_type()
+             && stmt::T_CREATE_PACKAGE_BODY != basic_stmt->get_stmt_type()
+             && stmt::T_DROP_PACKAGE != basic_stmt->get_stmt_type()) {
     ret = OB_INVALID_ARGUMENT;
+  } else {
+    const auto *stmt = static_cast<const PackageCommandStmt *>(basic_stmt);
+    const auto *binding = stmt->request();
+    if (OB_ISNULL(binding)) {
+      ret = OB_ERR_UNEXPECTED;
+    } else {
+      const auto privileges = binding->package_authorization();
+      ObNeedPriv need_priv;
+      need_priv.priv_level_ = OB_PRIV_DB_LEVEL;
+      need_priv.db_ = syntax_text(binding->package_database());
+      need_priv.priv_set_ = privileges.create_routine ? OB_PRIV_CREATE_ROUTINE : 0;
+      if (privileges.alter_routine) {
+        need_priv.priv_set_ |= OB_PRIV_ALTER_ROUTINE;
+      }
+      ADD_NEED_PRIV(need_priv);
+    }
   }
   return ret;
 }

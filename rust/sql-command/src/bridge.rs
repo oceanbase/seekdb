@@ -47,6 +47,9 @@ use crate::index_definition::{
     IndexLayout, IndexOptions, IndexPlacement, IndexTable,
 };
 use crate::index_drop::{self, DropIndex, DropIndexCatalog, DropIndexFacts};
+use crate::package_command::{
+    PackageCatalog, PackageChange, PackageCommand, PackageDefinition, PackageService,
+};
 use crate::recycle_objects::{
     self, RecycleBatch, RecycleCatalog, RecycleService, RecycledType, ResolvedRecycleName,
 };
@@ -81,6 +84,7 @@ use crate::view_definition::{
     ViewBindError, ViewChange, ViewColumnFacts, ViewCommand, ViewDefinitionService, ViewService,
 };
 use crate::{ManagementBindError, ManagementCommand, ManagementError, MergeService};
+use sql_parser::PackagePart;
 use sql_parser::{
     AccountMutationKind, AccountMutationSyntax, AccountPrincipal, ConfigurationAction,
     ConfigurationSyntax, CreateIndexSyntax, ForkDatabaseSyntax, IndexKind, IndexMethod, Node,
@@ -122,6 +126,30 @@ mod ffi {
     struct TaskWaitResult {
         status: TaskWaitStatus,
         session_error: i32,
+    }
+
+    enum PackageBindingStatus {
+        Bound,
+        WrongStatement,
+        CatalogError,
+    }
+
+    enum PackageOperation {
+        CreateSpecification,
+        CreateBody,
+        DropSpecification,
+        DropBody,
+    }
+
+    struct PackageTargetFact {
+        code: i32,
+        database: Vec<u8>,
+        name: Vec<u8>,
+    }
+
+    struct PackageAuthorization {
+        create_routine: bool,
+        alter_routine: bool,
     }
 
     enum TriggerBindingStatus {
@@ -1027,6 +1055,20 @@ mod ffi {
         fn ddl_runtime_stopping(ctx: &DdlWaitAdapter) -> bool;
         fn pause_ddl_poll(interval_us: u64);
 
+        fn read_package_target(
+            ctx: &ObResolverParams,
+            syntax: &Node,
+            creating: bool,
+        ) -> PackageTargetFact;
+        type PackageApplyAdapter;
+        fn write_package_definition(ctx: Pin<&mut PackageApplyAdapter>) -> i32;
+        fn drop_bound_package(
+            ctx: &PackageApplyAdapter,
+            database: &[u8],
+            name: &[u8],
+            body: bool,
+        ) -> i32;
+
         type TriggerDefinitionAdapter;
         fn begin_trigger_definition(ctx: Pin<&mut TriggerDefinitionAdapter>) -> RoutineActorFact;
         fn prepare_trigger_header(
@@ -1261,6 +1303,20 @@ mod ffi {
     }
 
     extern "Rust" {
+        type PackageBinding;
+        fn bind_package_command(statement: &Node, ctx: &ObResolverParams) -> Box<PackageBinding>;
+        fn package_status(self: &PackageBinding) -> PackageBindingStatus;
+        fn package_error_code(self: &PackageBinding) -> i32;
+        fn package_operation(self: &PackageBinding) -> PackageOperation;
+        fn package_database(self: &PackageBinding) -> &[u8];
+        fn package_name(self: &PackageBinding) -> &[u8];
+        fn package_needs_replace(self: &PackageBinding) -> bool;
+        fn package_invoker_rights(self: &PackageBinding) -> bool;
+        fn package_has_bad_label(self: &PackageBinding) -> bool;
+        fn package_bad_label(self: &PackageBinding) -> &[u8];
+        fn package_authorization(self: &PackageBinding) -> PackageAuthorization;
+        fn execute_package(self: &PackageBinding, ctx: Pin<&mut PackageApplyAdapter>) -> i32;
+
         type TriggerBinding;
         fn bind_trigger_definition(
             syntax: &Node,
@@ -4093,6 +4149,143 @@ impl TriggerBinding {
                 code,
                 already_exists: false,
             },
+        }
+    }
+}
+
+struct PackageCatalogWire<'a>(&'a ffi::ObResolverParams);
+
+impl PackageCatalog for PackageCatalogWire<'_> {
+    type Error = i32;
+
+    fn name(&self, name: &Node, creating: bool) -> Result<RoutineName, i32> {
+        let fact = ffi::read_package_target(self.0, name, creating);
+        service_result(fact.code)?;
+        Ok(RoutineName {
+            database: fact.database.into_boxed_slice(),
+            name: fact.name.into_boxed_slice(),
+        })
+    }
+}
+
+struct PackageApplyWire<'a>(Pin<&'a mut ffi::PackageApplyAdapter>);
+
+impl PackageService for PackageApplyWire<'_> {
+    type Error = i32;
+
+    fn publish_definition(&mut self) -> Result<(), i32> {
+        service_result(ffi::write_package_definition(self.0.as_mut()))
+    }
+
+    fn drop_package(&mut self, target: &RoutineName, part: PackagePart) -> Result<(), i32> {
+        service_result(ffi::drop_bound_package(
+            &self.0,
+            &target.database,
+            &target.name,
+            part == PackagePart::Body,
+        ))
+    }
+}
+
+struct PackageBinding(Result<Option<PackageCommand>, i32>);
+
+fn bind_package_command(statement: &Node, ctx: &ffi::ObResolverParams) -> Box<PackageBinding> {
+    Box::new(PackageBinding(PackageCommand::bind(
+        statement,
+        &PackageCatalogWire(ctx),
+    )))
+}
+
+impl PackageBinding {
+    fn package_status(&self) -> ffi::PackageBindingStatus {
+        use ffi::PackageBindingStatus as Status;
+        match self.0 {
+            Ok(Some(_)) => Status::Bound,
+            Ok(None) => Status::WrongStatement,
+            Err(_) => Status::CatalogError,
+        }
+    }
+
+    fn package_error_code(&self) -> i32 {
+        match self.0 {
+            Err(code) => code,
+            _ => ERR_UNEXPECTED,
+        }
+    }
+
+    fn command(&self) -> Option<&PackageCommand> {
+        self.0.as_ref().ok().and_then(Option::as_ref)
+    }
+
+    fn definition(&self) -> Option<&PackageDefinition> {
+        match self.command().map(|command| &command.change) {
+            Some(PackageChange::Create(definition)) => Some(definition),
+            _ => None,
+        }
+    }
+
+    fn package_operation(&self) -> ffi::PackageOperation {
+        use ffi::PackageOperation as Operation;
+        let Some(command) = self.command() else {
+            return Operation::DropSpecification;
+        };
+        match (&command.change, command.part) {
+            (PackageChange::Create(_), PackagePart::Specification) => {
+                Operation::CreateSpecification
+            }
+            (PackageChange::Create(_), PackagePart::Body) => Operation::CreateBody,
+            (PackageChange::Drop, PackagePart::Specification) => Operation::DropSpecification,
+            (PackageChange::Drop, PackagePart::Body) => Operation::DropBody,
+        }
+    }
+
+    fn package_database(&self) -> &[u8] {
+        self.command()
+            .map_or(&[], |command| &command.target.database)
+    }
+
+    fn package_name(&self) -> &[u8] {
+        self.command().map_or(&[], |command| &command.target.name)
+    }
+
+    fn package_needs_replace(&self) -> bool {
+        self.definition()
+            .is_some_and(|definition| definition.replace)
+    }
+
+    fn package_invoker_rights(&self) -> bool {
+        self.definition()
+            .is_some_and(|definition| definition.invoker_rights)
+    }
+
+    fn package_has_bad_label(&self) -> bool {
+        self.definition()
+            .is_some_and(|definition| definition.mismatched_label.is_some())
+    }
+
+    fn package_bad_label(&self) -> &[u8] {
+        self.definition()
+            .and_then(|definition| definition.mismatched_label.as_deref())
+            .unwrap_or_default()
+    }
+
+    fn package_authorization(&self) -> ffi::PackageAuthorization {
+        let privileges = self.command().map(PackageCommand::privileges);
+        ffi::PackageAuthorization {
+            create_routine: privileges
+                .as_ref()
+                .is_some_and(|rights| rights.create_routine),
+            alter_routine: privileges.is_some_and(|rights| rights.alter_routine),
+        }
+    }
+
+    fn execute_package(&self, ctx: Pin<&mut ffi::PackageApplyAdapter>) -> i32 {
+        match self.command() {
+            Some(command) => command
+                .execute(&mut PackageApplyWire(ctx))
+                .err()
+                .unwrap_or(0),
+            _ => ERR_UNEXPECTED,
         }
     }
 }

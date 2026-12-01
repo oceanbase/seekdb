@@ -14,33 +14,33 @@
  * limitations under the License.
  */
 
-#ifndef OCEANBASE_SRC_SQL_RESOLVER_DDL_OB_CREATE_PACKAGE_STMT_H_
-#define OCEANBASE_SRC_SQL_RESOLVER_DDL_OB_CREATE_PACKAGE_STMT_H_
+#pragma once
 
+#include "rust/sql_command.h"
 #include "share/ob_rpc_struct.h"
-#include "sql/resolver/ddl/ob_ddl_stmt.h"
-namespace oceanbase
+#include "sql/resolver/ddl/command_stmt.h"
+
+namespace oceanbase::sql
 {
-namespace sql
-{
-class ObCreatePackageStmt : public ObDDLStmt
+class PackageCommandStmt : public DdlCommandStmt<command::PackageBinding>
 {
 public:
-  explicit ObCreatePackageStmt(common::ObIAllocator *name_pool)
-      : ObDDLStmt(name_pool, stmt::T_CREATE_PACKAGE),
-        create_package_arg_() {}
-  ObCreatePackageStmt()
-      : ObDDLStmt(stmt::T_CREATE_PACKAGE),
-        create_package_arg_() {}
-  virtual ~ObCreatePackageStmt() {}
-  obcall::ObCreatePackageArg &get_create_package_arg() { return create_package_arg_; }
-  const obcall::ObCreatePackageArg &get_create_package_arg() const { return create_package_arg_; }
-  virtual obcall::ObDDLArg &get_ddl_arg() { return create_package_arg_; }
-private:
-  obcall::ObCreatePackageArg create_package_arg_;
-  DISALLOW_COPY_AND_ASSIGN(ObCreatePackageStmt);
-};
-} //namespace sql
-} //namespace oceanbase
+  PackageCommandStmt() : PackageCommandStmt(stmt::T_DROP_PACKAGE) {}
 
-#endif /* OCEANBASE_SRC_SQL_RESOLVER_DDL_OB_CREATE_PACKAGE_STMT_H_ */
+protected:
+  explicit PackageCommandStmt(stmt::StmtType type) : DdlCommandStmt(type) {}
+};
+
+class PackageCreateStmt final : public PackageCommandStmt
+{
+public:
+  // Both the specification and body use the existing package command type.
+  PackageCreateStmt() : PackageCommandStmt(stmt::T_CREATE_PACKAGE) {}
+
+  obcall::ObDDLArg &get_ddl_arg() override { return physical_; }
+  obcall::ObCreatePackageArg &get_create_package_arg() { return physical_; }
+
+private:
+  obcall::ObCreatePackageArg physical_;
+};
+} // namespace oceanbase::sql

@@ -72,6 +72,13 @@ struct RoutineCreationAdapter;
 struct RoutineCreateResult;
 RoutineCreateResult publish_routine(RoutineCreationAdapter &ctx) noexcept;
 
+struct PackageTargetFact;
+PackageTargetFact read_package_target(const ObResolverParams &ctx, const peg::Node &syntax, bool creating) noexcept;
+struct PackageApplyAdapter;
+int32_t write_package_definition(PackageApplyAdapter &ctx) noexcept;
+int32_t drop_bound_package(const PackageApplyAdapter &ctx, rust::Slice<const uint8_t> database,
+    rust::Slice<const uint8_t> name, bool body) noexcept;
+
 struct TriggerDefinitionAdapter;
 struct TriggerHeader;
 struct TriggerTableFact;

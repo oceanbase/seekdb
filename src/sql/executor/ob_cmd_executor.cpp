@@ -31,7 +31,6 @@
 #include "sql/resolver/ddl/ob_create_routine_stmt.h"
 #include "sql/resolver/ddl/routine_mutation_command.h"
 #include "sql/resolver/ddl/ob_create_package_stmt.h"
-#include "sql/resolver/ddl/ob_drop_package_stmt.h"
 #include "sql/resolver/ddl/ob_trigger_stmt.h"
 #include "sql/resolver/ddl/table_copy_command.h"
 #include "sql/resolver/ddl/database_command_stmt.h"
@@ -372,12 +371,9 @@ int ObCmdExecutor::execute(ObExecContext &ctx, ObICmd &cmd)
         sql_text = ObString::make_empty_string();  // do not record
         break;
       }
-      case stmt::T_CREATE_PACKAGE: {
-        DEFINE_EXECUTE_CMD(ObCreatePackageStmt, ObCreatePackageExecutor);
-        break;
-      }
+      case stmt::T_CREATE_PACKAGE:
       case stmt::T_DROP_PACKAGE: {
-        DEFINE_EXECUTE_CMD(ObDropPackageStmt, ObDropPackageExecutor);
+        DEFINE_EXECUTE_CMD(PackageCommandStmt, PackageCommandExecutor);
         break;
       }
       case stmt::T_CREATE_TRIGGER:

@@ -28,26 +28,110 @@ using namespace pl;
 namespace sql
 {
 
-int ObCreatePackageResolver::resolve(const peg::Node &parse_tree)
+static int check_package_label(const command::PackageBinding &binding)
+{
+  int ret = OB_SUCCESS;
+  if (binding.package_has_bad_label()) {
+    const ObString label = syntax_text(binding.package_bad_label());
+    ret = OB_ERR_SP_LILABEL_MISMATCH;
+    LOG_USER_ERROR(OB_ERR_SP_LILABEL_MISMATCH, label.length(), label.ptr());
+  }
+  return ret;
+}
+
+namespace command
+{
+static rust::Vec<uint8_t> package_bytes(const ObString &name)
+{
+  rust::Vec<uint8_t> bytes;
+  bytes.reserve(name.length());
+  for (const uint8_t byte : sql_bytes(name)) {
+    bytes.push_back(byte);
+  }
+  return bytes;
+}
+
+PackageTargetFact read_package_target(const ObResolverParams &ctx, const peg::Node &name, bool creating) noexcept
+{
+  int ret = OB_SUCCESS;
+  PackageTargetFact fact{};
+  ObString database;
+  ObString package;
+  if (OB_ISNULL(ctx.session_info_) || OB_ISNULL(ctx.schema_checker_)) {
+    ret = creating ? OB_ERR_UNEXPECTED : OB_NOT_INIT;
+  } else if (OB_ISNULL(ctx.allocator_)) {
+    ret = OB_ERR_UNEXPECTED;
+  } else if (OB_FAIL(ObResolverUtils::resolve_sp_name(*ctx.session_info_, peg::name_parts(name),
+      *ctx.allocator_, database, package))) {
+  } else {
+    fact.database = package_bytes(database);
+    fact.name = package_bytes(package);
+  }
+  fact.code = ret;
+  return fact;
+}
+} // namespace command
+
+int PackageCommandResolver::resolve(const peg::Node &statement)
+{
+  int ret = OB_SUCCESS;
+  auto binding = command::bind_package_command(statement, params_);
+  using Operation = command::PackageOperation;
+  using Status = command::PackageBindingStatus;
+  if (binding->package_status() == Status::CatalogError) {
+    ret = binding->package_error_code();
+  } else if (binding->package_status() != Status::Bound) {
+    ret = OB_INVALID_ARGUMENT;
+  } else {
+    switch (binding->package_operation()) {
+      case Operation::CreateSpecification: {
+        HEAP_VAR(ObCreatePackageResolver, compiler, params_) {
+          ret = compiler.compile(statement, *binding);
+          stmt_ = compiler.get_basic_stmt();
+        }
+        break;
+      }
+      case Operation::CreateBody: {
+        HEAP_VAR(ObCreatePackageBodyResolver, compiler, params_) {
+          ret = compiler.compile(statement, *binding);
+          stmt_ = compiler.get_basic_stmt();
+        }
+        break;
+      }
+      case Operation::DropSpecification:
+      case Operation::DropBody:
+        if (OB_ISNULL(create_stmt<PackageCommandStmt>())) {
+          ret = OB_ALLOCATE_MEMORY_FAILED;
+        }
+        break;
+    }
+    if (OB_FAIL(ret)) {
+    } else if (OB_ISNULL(stmt_)) {
+      ret = OB_ERR_UNEXPECTED;
+    } else {
+      static_cast<PackageCommandStmt &>(*stmt_).set_request(std::move(binding));
+    }
+  }
+  return ret;
+}
+
+int ObCreatePackageResolver::compile(const peg::Node &parse_tree, const command::PackageBinding &binding)
 {
   int ret = OB_SUCCESS;
   bool need_reset_default_database = false;
   uint64_t old_database_id = OB_INVALID_ID;
   ObSqlString old_database_name;
-  CK (peg::NodeKind::CreatePackage == parse_tree.kind());
   CK (OB_NOT_NULL(params_.syntax_));
   CK (OB_NOT_NULL(session_info_));
   if (OB_SUCC(ret)) {
     bool resolve_success = true;
     HEAP_VAR(ObPLPackageAST, package_ast, *allocator_) {
       ObPLPackageGuard package_guard{};
-      ObCreatePackageStmt *stmt = NULL;
+      PackageCreateStmt *stmt = NULL;
       const peg::Node &package_block_node = peg::package_definition(parse_tree);
-      const peg::Node &sp_name_node = peg::package_name(package_block_node);
-      ObString db_name;
-      ObString package_name;
-      bool is_invoker_right = false;
-      bool has_accessible_by = false;
+      const ObString db_name = syntax_text(binding.package_database());
+      const ObString package_name = syntax_text(binding.package_name());
+      const bool is_invoker_right = binding.package_invoker_rights();
       HEAP_VAR(ObPLResolver, resolver, *params_.allocator_,
                             *params_.session_info_,
                             *(params_.schema_checker_->get_schema_mgr()),
@@ -61,13 +145,7 @@ int ObCreatePackageResolver::resolve(const peg::Node &parse_tree)
                             *params_.expr_factory_,
                             NULL,
                             false) {
-      OZ (ObResolverUtils::resolve_sp_name(*session_info_, peg::name_parts(sp_name_node),
-                                          *allocator_, db_name, package_name));
       CK (OB_NOT_NULL(schema_checker_));
-      //Resolve package clause: invoker right and accessible by
-      OZ (resolve_invoke_accessible(peg::routine_characteristics(package_block_node),
-                                    is_invoker_right,
-                                    has_accessible_by));
       if (OB_SUCC(ret)) {
         uint64_t database_id = OB_INVALID_ID;
         const share::schema::ObDatabaseSchema *database_schema = NULL;
@@ -115,26 +193,16 @@ int ObCreatePackageResolver::resolve(const peg::Node &parse_tree)
           ret = OB_SUCCESS;
         }
       }
-      //NOTE: null package name is possible
-      if (OB_SUCC(ret) && peg::package_has_end_name(package_block_node)) {
-        const auto &end_name = peg::package_end_name(package_block_node);
-        const auto end_name_text = end_name.text();
-        ObString opt_package_name(syntax_text(end_name_text));
-        if (OB_SUCC(ret)
-            && OB_UNLIKELY(0 != package_name.case_compare(opt_package_name))) {
-          ret = OB_ERR_SP_LILABEL_MISMATCH;
-          LOG_USER_ERROR(OB_ERR_SP_LILABEL_MISMATCH, opt_package_name.length(), opt_package_name.ptr());
-        }
-      }
+      OZ (check_package_label(binding));
 
       if (OB_SUCC(ret)) {
-        if (OB_ISNULL(stmt = create_stmt<ObCreatePackageStmt>())) {
+        if (OB_ISNULL(stmt = create_stmt<PackageCreateStmt>())) {
           ret = OB_ALLOCATE_MEMORY_FAILED;
         } else {
           obcall::ObCreatePackageArg &create_package_arg = stmt->get_create_package_arg();
           ObPackageInfo &package_info = create_package_arg.package_info_;
           ObString package_block = params_.syntax_->source(package_block_node);
-          create_package_arg.is_replace_ = peg::package_replace(parse_tree);
+          create_package_arg.is_replace_ = binding.package_needs_replace();
           create_package_arg.is_editionable_ = true;
           create_package_arg.db_name_ = db_name;
           
@@ -142,12 +210,6 @@ int ObCreatePackageResolver::resolve(const peg::Node &parse_tree)
           package_info.set_type(share::schema::PACKAGE_TYPE);
           if (is_invoker_right) {
             package_info.set_invoker_right();
-          }
-          if (has_accessible_by) {
-            package_info.set_accessible_by_clause();
-          }
-          if (!create_package_arg.is_editionable_) {
-            create_package_arg.package_info_.set_noneditionable();
           }
           if (OB_FAIL(ObSQLUtils::convert_sql_text_to_schema_for_storing(
                         *allocator_, session_info_->get_dtc_params(), package_block))) {
@@ -261,31 +323,6 @@ int ObCreatePackageResolver::resolve(const peg::Node &parse_tree)
   }
   return ret;
 }
-
-int ObCreatePackageResolver::resolve_invoke_accessible(rust::Slice<const peg::Node> clauses,
-                                                       bool &is_invoker_right,
-                                                       bool &has_accessible_by)
-{
-  int ret = OB_SUCCESS;
-  bool has_invoker_clause = false;
-  has_accessible_by = false;
-  for (const auto &clause : clauses) {
-    if (OB_FAIL(ret)) {
-      break;
-    } else if (clause.kind() != peg::NodeKind::InvokeRights) {
-      ret = OB_NOT_SUPPORTED;
-      LOG_USER_ERROR(OB_NOT_SUPPORTED, "specified invoker clause");
-    } else if (has_invoker_clause) {
-      ret = OB_ERR_PARSER_SYNTAX;
-      LOG_WARN("at most one declaration for AUTHID is permitted", K(ret));
-    } else {
-      has_invoker_clause = true;
-      is_invoker_right = peg::routine_invoker_rights(clause);
-    }
-  }
-  return ret;
-}
-
 
 int ObCreatePackageResolver::resolve_functions_spec(const ObPackageInfo &package_info,
                                                     ObIArray<ObRoutineInfo> &routine_list,
@@ -401,13 +438,13 @@ int ObCreatePackageResolver::resolve_functions_spec(const ObPackageInfo &package
   return ret;
 }
 
-int ObCreatePackageBodyResolver::resolve(const peg::Node &parse_tree)
+int ObCreatePackageBodyResolver::compile(const peg::Node &parse_tree, const command::PackageBinding &binding)
 {
   int ret = OB_SUCCESS;
-  ObCreatePackageStmt *stmt = NULL;
+  PackageCreateStmt *stmt = NULL;
   const peg::Node &package_body_block_node = peg::package_definition(parse_tree);
-  ObString db_name;
-  ObString package_name;
+  const ObString db_name = syntax_text(binding.package_database());
+  const ObString package_name = syntax_text(binding.package_name());
 
   CK (OB_NOT_NULL(params_.syntax_));
   CK (OB_NOT_NULL(session_info_));
@@ -417,33 +454,15 @@ int ObCreatePackageBodyResolver::resolve(const peg::Node &parse_tree)
   CK (OB_NOT_NULL(params_.allocator_));
   CK (OB_NOT_NULL(params_.session_info_));
   CK (OB_NOT_NULL(params_.sql_proxy_));
-  CK (OB_LIKELY(peg::NodeKind::CreatePackageBody == parse_tree.kind()));
 
 
   if (OB_SUCC(ret)
-      && OB_ISNULL(stmt = create_stmt<ObCreatePackageStmt>())) {
+      && OB_ISNULL(stmt = create_stmt<PackageCreateStmt>())) {
     ret = OB_ALLOCATE_MEMORY_FAILED;
   }
 
   if (OB_SUCC(ret)) {
-    const peg::Node &sp_name_node = peg::package_name(package_body_block_node);
-    OZ (ObResolverUtils::resolve_sp_name(*session_info_, peg::name_parts(sp_name_node),
-                                        *allocator_, db_name, package_name));
-
-    // check end label
-    if (OB_SUCC(ret)
-        && peg::package_has_end_name(package_body_block_node)) {
-      ObString end_package_name;
-      const auto &end_name = peg::package_end_name(package_body_block_node);
-      const auto end_name_text = end_name.text();
-      end_package_name = syntax_text(end_name_text);
-      if (OB_SUCC(ret)
-          && OB_UNLIKELY(0 != package_name.case_compare(end_package_name))) {
-        ret = OB_ERR_SP_LILABEL_MISMATCH;
-        LOG_USER_ERROR(OB_ERR_SP_LILABEL_MISMATCH,
-                       end_package_name.length(), end_package_name.ptr());
-      }
-    }
+    OZ (check_package_label(binding));
 
     lib::ContextParam param;
     lib::MemoryContext memory_context;
@@ -573,16 +592,13 @@ int ObCreatePackageBodyResolver::resolve(const peg::Node &parse_tree)
       ObPackageInfo &package_info = create_package_arg.package_info_;
       ObString package_body_block = params_.syntax_->source(package_body_block_node);
 
-      create_package_arg.is_replace_ = peg::package_replace(parse_tree);
+      create_package_arg.is_replace_ = binding.package_needs_replace();
       create_package_arg.is_editionable_ = true;
       create_package_arg.db_name_ = db_name;
 
       
       package_info.set_owner_id(session_info_->get_user_id());
       package_info.set_type(share::schema::PACKAGE_BODY_TYPE);
-      if (!create_package_arg.is_editionable_) {
-        create_package_arg.package_info_.set_noneditionable();
-      }
       if (is_invoker_right) {
         create_package_arg.package_info_.set_invoker_right();
       }

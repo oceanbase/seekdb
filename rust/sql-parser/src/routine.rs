@@ -444,6 +444,56 @@ fn routine_if_exists(node: &Node) -> bool {
     node.value != 0
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PackagePart {
+    Specification,
+    Body,
+}
+
+pub enum PackageAction<'a> {
+    Create {
+        replace: bool,
+        end_name: Option<&'a [u8]>,
+        invoker_rights: bool,
+    },
+    Drop,
+}
+
+pub struct PackageCommandSyntax<'a> {
+    pub name: &'a Node,
+    pub part: PackagePart,
+    pub action: PackageAction<'a>,
+}
+
+impl Node {
+    pub fn package_command(&self) -> Option<PackageCommandSyntax<'_>> {
+        match self.kind {
+            Kind::CreatePackage | Kind::CreatePackageBody => {
+                let definition = package_definition(self);
+                let body = self.kind == Kind::CreatePackageBody;
+                Some(PackageCommandSyntax {
+                    name: package_name(definition),
+                    part: if body { PackagePart::Body } else { PackagePart::Specification },
+                    action: PackageAction::Create {
+                        replace: package_replace(self),
+                        end_name: package_has_end_name(definition).then(|| package_end_name(definition).as_text()),
+                        invoker_rights: !body
+                            && routine_characteristics(definition)
+                                .first()
+                                .is_some_and(routine_invoker_rights),
+                    },
+                })
+            }
+            Kind::DropPackage => Some(PackageCommandSyntax {
+                name: package_name(self),
+                part: if package_drop_body(self) { PackagePart::Body } else { PackagePart::Specification },
+                action: PackageAction::Drop,
+            }),
+            _ => None,
+        }
+    }
+}
+
 pub(crate) fn package_definition(node: &Node) -> &Node {
     &node.children[0]
 }

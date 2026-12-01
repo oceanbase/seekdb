@@ -1,0 +1,52 @@
+delimiter //;
+CREATE PACKAGE command_package AUTHID CURRENT_USER
+  FUNCTION bumped_value(a INT) RETURN INT;
+END command_package//
+CREATE PACKAGE BODY command_package
+  FUNCTION bumped_value(a INT) RETURN INT
+  BEGIN
+    RETURN a + 1;
+  END;
+END command_package//
+delimiter ;//
+SELECT command_package.bumped_value(4) AS result;
+CREATE USER package_writer IDENTIFIED BY 'test_password';
+GRANT CREATE ROUTINE ON test.* TO package_writer;
+connect (writer,localhost,package_writer,test_password,test,$MASTER_MYPORT);
+delimiter //;
+--error 1044
+CREATE OR REPLACE PACKAGE BODY command_package
+  FUNCTION bumped_value(a INT) RETURN INT
+  BEGIN
+    RETURN a + 2;
+  END;
+END command_package//
+delimiter ;//
+disconnect writer;
+connection default;
+DROP USER package_writer;
+delimiter //;
+--error 1308
+CREATE OR REPLACE PACKAGE BODY command_package
+  FUNCTION bumped_value(a INT) RETURN INT
+  BEGIN
+    RETURN a + 9;
+  END;
+END wrong_label//
+delimiter ;//
+SELECT command_package.bumped_value(4) AS result;
+DROP PACKAGE BODY command_package;
+--error 5559
+DROP PACKAGE BODY command_package;
+delimiter //;
+CREATE PACKAGE BODY command_package
+  FUNCTION bumped_value(a INT) RETURN INT
+  BEGIN
+    RETURN a + 3;
+  END;
+END command_package//
+delimiter ;//
+SELECT command_package.bumped_value(4) AS result;
+DROP PACKAGE command_package;
+--error 5559
+DROP PACKAGE command_package;
