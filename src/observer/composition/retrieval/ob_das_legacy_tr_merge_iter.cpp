@@ -918,27 +918,12 @@ int ObDASLegacyTRMergeIter::read_postings(
     auto &ctx = *eval_ctx_;
     const ObExpr &id = *ir_ctdef_->inv_scan_domain_id_col_;
     const bool scored = ir_ctdef_->need_proj_relevance_score() || topk_mode_;
-    const int64_t capacity = ctx.is_vectorized() ? OB_MIN(out.size(), ctx.max_batch_size_) : 1;
-    int64_t count = 0;
-    if (ctx.is_vectorized()) {
-      ret = scan.get_next_rows(count, capacity);
-    } else {
-      ret = scan.get_next_row();
-      count = OB_SUCC(ret) ? 1 : 0;
-    }
-    if (OB_ITER_END == ret) {
-      result.end = true;
-      ret = OB_SUCCESS;
-    }
-    if (OB_SUCC(ret) && count == 0) {
-      result.end = true;
-    }
-    for (int64_t i = 0; OB_SUCC(ret) && i < count; ++i) {
-      auto &posting = out[i];
-      if (OB_FAIL(encode_doc_key(id.locate_expr_datum(ctx, i), posting.id))) {
+    auto copy_posting = [&](int64_t row, fulltext::Posting &posting) -> int {
+      int ret = OB_SUCCESS;
+      if (OB_FAIL(encode_doc_key(id.locate_expr_datum(ctx, row), posting.id))) {
       } else if (scored) {
-        const auto &frequency = token_frequency_->locate_expr_datum(ctx, i);
-        const auto &length = ir_ctdef_->inv_scan_doc_length_col_->locate_expr_datum(ctx, i);
+        const auto &frequency = token_frequency_->locate_expr_datum(ctx, row);
+        const auto &length = ir_ctdef_->inv_scan_doc_length_col_->locate_expr_datum(ctx, row);
         if (frequency.is_null() || length.is_null()) {
           ret = OB_ERR_UNEXPECTED;
         } else {
@@ -949,8 +934,30 @@ int ObDASLegacyTRMergeIter::read_postings(
         posting.frequency = 0;
         posting.length = 0;
       }
+      return ret;
+    };
+    if (ctx.is_vectorized()) {
+      const int64_t capacity = OB_MIN(out.size(), ctx.max_batch_size_);
+      int64_t count = 0;
+      ret = scan.get_next_rows(count, capacity);
+      if (OB_ITER_END == ret) {
+        result.end = true;
+        ret = OB_SUCCESS;
+      }
+      for (int64_t i = 0; OB_SUCC(ret) && i < count; ++i) {
+        ret = copy_posting(i, out[i]);
+      }
+      result.count = count;
+      result.end = result.end || count == 0;
+    } else {
+      while (OB_SUCC(ret) && result.count < out.size()) {
+        if (OB_FAIL(scan.get_next_row())) {
+        } else if (OB_FAIL(copy_posting(0, out[result.count]))) {
+        } else {
+          ++result.count;
+        }
+      }
     }
-    result.count = count;
   }
   if (OB_ITER_END == ret) {
     ret = OB_SUCCESS;

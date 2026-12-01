@@ -414,15 +414,17 @@ struct Accumulate {
     cursor: Cursor,
     last: Option<DocId>,
     results: VecDeque<Hit>,
+    window_rows: usize,
     end: bool,
 }
 
 impl Accumulate {
-    fn new() -> Self {
+    fn new(window_rows: usize) -> Self {
         Self {
             cursor: Cursor::new(),
             last: None,
             results: VecDeque::new(),
+            window_rows,
             end: false,
         }
     }
@@ -433,7 +435,7 @@ impl Accumulate {
         for term in 0..scoring.boosts.len() {
             self.cursor.read(source, term, Start::Restart(self.last))?;
             while let Some(posting) = self.cursor.current() {
-                if scores.len() == ACCUMULATE_ROWS {
+                if scores.len() == self.window_rows {
                     let last = *scores.last_key_value().ok_or(Error::Invalid)?.0;
                     if posting.id > last {
                         later = true;
@@ -556,6 +558,7 @@ pub struct Ranker {
     lookup_frontier: usize,
     lookup_results: Vec<Hit>,
     end: bool,
+    failure: Option<Error>,
 }
 
 impl Ranker {
@@ -574,13 +577,19 @@ impl Ranker {
         {
             return Err(Error::Invalid);
         }
+        // Point-range sources already bound the scan to one caller batch.
+        // Accumulate it in one pass without seeking outside its set of keys.
+        let window_rows = query
+            .lookup
+            .as_ref()
+            .map_or(ACCUMULATE_ROWS, |keys| ACCUMULATE_ROWS.max(keys.len()));
         Ok(Self {
             ordered: Ordered::new(if query.mode == Mode::Accumulate {
                 0
             } else {
                 terms
             }),
-            accumulate: Accumulate::new(),
+            accumulate: Accumulate::new(window_rows),
             scoring: Scoring {
                 rule: query.rule,
                 scorers: Vec::new(),
@@ -604,6 +613,7 @@ impl Ranker {
             lookup_frontier: 0,
             lookup_results: Vec::new(),
             end: false,
+            failure: None,
         })
     }
 
@@ -626,7 +636,13 @@ impl Ranker {
     }
 
     pub fn query_max_score(&mut self, source: &mut impl Source) -> Result<f64, Error> {
-        self.stats(source)?;
+        if let Some(error) = self.failure {
+            return Err(error);
+        }
+        if let Err(error) = self.stats(source) {
+            self.failure = Some(error);
+            return Err(error);
+        }
         Ok(self
             .scoring
             .scorers
@@ -679,7 +695,13 @@ impl Ranker {
 
     fn rank_top(&mut self, source: &mut impl Source, size: usize) -> Result<(), Error> {
         while !self.end {
-            self.stage(source, self.top.threshold(size), FILTER_ROWS)?;
+            let missing = size - self.top.0.len();
+            let rows = if missing == 0 {
+                FILTER_ROWS
+            } else {
+                missing.min(FILTER_ROWS)
+            };
+            self.stage(source, self.top.threshold(size), rows)?;
             for &hit in &self.staged {
                 self.top.consider(hit, size)?;
             }
@@ -714,6 +736,17 @@ impl Ranker {
     }
 
     pub fn pull(&mut self, source: &mut impl Source, out: &mut [Hit]) -> Result<usize, Error> {
+        if let Some(error) = self.failure {
+            return Err(error);
+        }
+        let result = self.pull_inner(source, out);
+        if let Err(error) = result {
+            self.failure = Some(error);
+        }
+        result
+    }
+
+    fn pull_inner(&mut self, source: &mut impl Source, out: &mut [Hit]) -> Result<usize, Error> {
         if out.is_empty() || self.remaining == Some(0) || self.mode == Mode::TopK(0) {
             return Ok(0);
         }
@@ -778,6 +811,7 @@ mod tests {
         seeks: usize,
         reads: usize,
         low_block_last: Option<DocId>,
+        failure: Option<Error>,
     }
 
     fn key(number: usize) -> DocId {
@@ -793,6 +827,7 @@ mod tests {
                 seeks: 0,
                 reads: 0,
                 low_block_last: None,
+                failure: None,
             }
         }
     }
@@ -815,6 +850,9 @@ mod tests {
             start: Start,
             out: &mut [Posting],
         ) -> Result<(usize, bool), Error> {
+            if let Some(error) = self.failure.take() {
+                return Err(error);
+            }
             let rows = &self.rows[term];
             let position = &mut self.positions[term];
             match start {
@@ -952,6 +990,39 @@ mod tests {
         }
         let ids = std::iter::from_fn(|| top.pop().map(|hit| hit.id)).collect::<Vec<_>>();
         assert_eq!(ids, [key(3), key(2), key(4)]);
+    }
+
+    #[test]
+    fn posting_source_failure_is_terminal_until_a_new_run() {
+        let mut source = Lists::new(vec![(1..100).map(|id| posting(id, 1)).collect()]);
+        source.failure = Some(Error::Source(-71));
+        let mut ranker = Ranker::new(default_query(1, Mode::Ordered)).unwrap();
+        let mut out = [Hit {
+            id: key(0),
+            score: 0.0,
+        }; 2];
+        assert_eq!(ranker.pull(&mut source, &mut out), Err(Error::Source(-71)));
+        assert!(source.failure.is_none());
+        assert_eq!(ranker.pull(&mut source, &mut out), Err(Error::Source(-71)));
+        assert_eq!(ranker.query_max_score(&mut source), Err(Error::Source(-71)));
+        assert_eq!(source.reads, 0);
+    }
+
+    #[test]
+    fn wide_point_lookup_finishes_in_one_accumulation_window() {
+        let capacity = ACCUMULATE_ROWS + 100;
+        let rows = (1..=capacity).map(|id| posting(id, 1)).collect();
+        let query = Query {
+            lookup: Some((1..=capacity).rev().map(key).collect()),
+            ..default_query(1, Mode::Accumulate)
+        };
+        let mut source = Lists::new(vec![rows]);
+        let hits = all(query, &mut source);
+        assert_eq!(hits.len(), capacity);
+        assert_eq!(hits[0].id, key(capacity));
+        assert!(hits[0].score > 0.0);
+        assert!(hits[capacity - 1].score > 0.0);
+        assert_eq!(source.seeks, 0);
     }
 
     #[test]
