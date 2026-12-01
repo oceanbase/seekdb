@@ -89,6 +89,7 @@ private:
   bool is_top_select_stmt() { return 0 == level_; }
   void set_skip_expr(ObRawExpr *expr) { skip_expr_ = expr; }
   void set_query_ctx(ObQueryCtx *query_ctx) { query_ctx_ = query_ctx; }
+  int skip_grouped_expr(ObRawExpr &expr);
   bool find_in_group_by(ObRawExpr &expr);
   bool find_in_rollup(ObRawExpr &expr);
   int belongs_to_check_stmt(ObRawExpr &expr, bool &belongs_to);

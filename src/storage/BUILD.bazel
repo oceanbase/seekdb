@@ -147,7 +147,6 @@ cc_library(
 
 _STORAGE_RUNTIME_NATIVE_DEPS = [
     "//src/share:local_storage_interface",
-    "//src/oblib/easy:easy",
     "//src/oblib:common_sql_mode",
     "//src/oblib:oblib_foundation",
     "//src/data_plane:ascii_util_interface",
@@ -429,6 +428,7 @@ grouped_unity_cc_library(
         "//src/oblib:oblib_compression",
         "//src/oblib:oblib_concurrency_primitives",
         "//src/oblib:oblib_db_meta",
+        "//src/oblib:oblib_encoding_primitives",
         "//src/oblib:oblib_foundation",
         "//src/oblib:oblib_io_primitives",
         "//src/oblib:oblib_rpc",

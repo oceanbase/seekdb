@@ -159,30 +159,7 @@ int ObSqlStatInfo::assign(const ObSqlStatInfo& other)
 
 ObExecutingSqlStatRecord::ObExecutingSqlStatRecord()
 {
-  is_in_retry_ = false;
-  is_plan_cache_hit_ = false;
-#define DEF_SQL_STAT_ITEM_INIT(def_name)           \
-  def_name##_start_ = 0;                           \
-  def_name##_end_ = 0;
-  DEF_SQL_STAT_ITEM_INIT(disk_reads);
-  DEF_SQL_STAT_ITEM_INIT(buffer_gets);
-  DEF_SQL_STAT_ITEM_INIT(elapsed_time);
-  DEF_SQL_STAT_ITEM_INIT(cpu_time);
-  DEF_SQL_STAT_ITEM_INIT(ccwait);
-  DEF_SQL_STAT_ITEM_INIT(userio_wait);
-  DEF_SQL_STAT_ITEM_INIT(apwait);
-  DEF_SQL_STAT_ITEM_INIT(physical_read_requests);
-  DEF_SQL_STAT_ITEM_INIT(physical_read_bytes);
-  DEF_SQL_STAT_ITEM_INIT(write_throttle);
-  DEF_SQL_STAT_ITEM_INIT(rows_processed);
-  DEF_SQL_STAT_ITEM_INIT(memstore_read_rows);
-  DEF_SQL_STAT_ITEM_INIT(minor_ssstore_read_rows);
-  DEF_SQL_STAT_ITEM_INIT(major_ssstore_read_rows);
-  DEF_SQL_STAT_ITEM_INIT(rpc);
-  DEF_SQL_STAT_ITEM_INIT(fetches);
-  DEF_SQL_STAT_ITEM_INIT(partition);
-  DEF_SQL_STAT_ITEM_INIT(nested_sql);
-#undef DEF_SQL_STAT_ITEM_INIT
+  reset();
 }
 
 #define RECORD_ITEM(se, di, runtime_environment)                                                   \
@@ -458,35 +435,6 @@ int ObExecutedSqlStatRecord::reset()
   return ret;
 }
 
-int ObExecutedSqlStatRecord::update_last_snap_record_value()
-{
-  int ret = OB_SUCCESS;
-  #define DEF_UPDATE_LAST_SNAP_FUNC(def_name)                                           \
-    def_name##_last_snap_ = def_name##_total_;
-    DEF_UPDATE_LAST_SNAP_FUNC(executions);
-    DEF_UPDATE_LAST_SNAP_FUNC(disk_reads);
-    DEF_UPDATE_LAST_SNAP_FUNC(buffer_gets);
-    DEF_UPDATE_LAST_SNAP_FUNC(elapsed_time);
-    DEF_UPDATE_LAST_SNAP_FUNC(cpu_time);
-    DEF_UPDATE_LAST_SNAP_FUNC(ccwait);
-    DEF_UPDATE_LAST_SNAP_FUNC(userio_wait);
-    DEF_UPDATE_LAST_SNAP_FUNC(apwait);
-    DEF_UPDATE_LAST_SNAP_FUNC(physical_read_requests);
-    DEF_UPDATE_LAST_SNAP_FUNC(physical_read_bytes);
-    DEF_UPDATE_LAST_SNAP_FUNC(write_throttle);
-    DEF_UPDATE_LAST_SNAP_FUNC(rows_processed);
-    DEF_UPDATE_LAST_SNAP_FUNC(memstore_read_rows);
-    DEF_UPDATE_LAST_SNAP_FUNC(minor_ssstore_read_rows);
-    DEF_UPDATE_LAST_SNAP_FUNC(major_ssstore_read_rows);
-    DEF_UPDATE_LAST_SNAP_FUNC(rpc);
-    DEF_UPDATE_LAST_SNAP_FUNC(fetches);
-    DEF_UPDATE_LAST_SNAP_FUNC(retry);
-    DEF_UPDATE_LAST_SNAP_FUNC(partition);
-    DEF_UPDATE_LAST_SNAP_FUNC(nested_sql);
-    DEF_UPDATE_LAST_SNAP_FUNC(plan_cache_hit);
-  #undef DEF_UPDATE_LAST_SNAP_FUNC
-  return ret;
-}
 /*************************************************************************************************/
 
 int ObSqlStatRecordNode::inner_get_cache_obj(ObILibCacheCtx &ctx,

@@ -1956,6 +1956,7 @@ public:
   bool is_valid() const;
   void reset();
   int assign(const ObCreateTabletInfo &info);
+  bool is_bind_hidden_tablets() const;
   int init(const ObIArray<common::ObTabletID> &tablet_ids,
            const common::ObTabletID data_tablet_id,
            const common::ObIArray<int64_t> &table_schema_index,
@@ -3837,7 +3838,6 @@ public:
   ~ObInitRuntimeConfigArg() {}
   bool is_valid() const { return configs_.count() > 0; }
   int assign(const ObInitRuntimeConfigArg &other);
-  int add_config(const ObRuntimeConfigArg &arg);
   const common::ObSArray<ObRuntimeConfigArg> &get_configs() const { return configs_; }
   TO_STRING_KV(K_(configs));
 private:

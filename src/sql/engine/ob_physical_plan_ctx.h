@@ -408,7 +408,6 @@ public:
   int64_t get_expr_op_size() const { return expr_op_size_; }
   void set_ignore_stmt(bool is_ignore) { is_ignore_stmt_ = is_ignore; }
   bool is_ignore_stmt() const { return is_ignore_stmt_; }
-  bool is_plain_select_stmt() const;
   bool can_partition_retry() const;
   bool has_for_update() const;
   int64_t get_ddl_task_id() const;
@@ -426,7 +425,6 @@ public:
   const ImplicitCursorInfoArray &get_implicit_cursor_infos() const
   { return implicit_cursor_infos_; }
   int merge_implicit_cursor_info(const ObImplicitCursorInfo &implicit_cursor_info);
-  int merge_implicit_cursors(const common::ObIArray<ObImplicitCursorInfo> &implicit_cursors);
   int replace_implicit_cursor_info(const ObImplicitCursorInfo &implicit_cursor_info);
   void set_cur_stmt_id(int64_t cur_stmt_id) { cur_stmt_id_ = cur_stmt_id; }
   int64_t get_cur_stmt_id() const { return cur_stmt_id_; }

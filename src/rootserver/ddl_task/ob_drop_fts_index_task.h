@@ -90,8 +90,6 @@ private:
       const uint64_t index_tid,
       const common::ObString &index_name,
       int64_t &task_id);
-  int succ();
-  int fail();
   virtual int cleanup_impl() override;
   virtual bool is_error_need_retry(const int ret_code) override
   {

@@ -90,11 +90,6 @@ public:
   int add_param_and_expr_constraints(ObExecContext &exec_ctx,
                                      ObTransformerCtx &trans_ctx,
                                      ObDMLStmt &stmt);
-  int add_all_rowkey_columns_to_stmt(const ObTableSchema &table_schema,
-                                     const TableItem &table_item,
-                                     ObRawExprFactory &expr_factory,
-                                     ObDMLStmt &stmt,
-                                     ObIArray<ColumnItem> &column_items);
 
   int add_trans_happended_hints(ObQueryCtx &query_ctx, ObTransformerCtx &trans_ctx);
 

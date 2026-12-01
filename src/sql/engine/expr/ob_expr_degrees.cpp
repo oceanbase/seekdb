@@ -41,15 +41,7 @@ int ObExprDegrees::calc_result_type1(ObExprResType &type,
                                     ObExprTypeCtx &type_ctx) const
 {
   UNUSED(type_ctx);
-  int ret = OB_SUCCESS;
-  if (NOT_ROW_DIMENSION != row_dimension_ || ObMaxType == radian.get_type()) {
-    ret = OB_ERR_INVALID_TYPE_FOR_OP;
-  } else {
-    type.set_double();
-    radian.set_calc_type(ObDoubleType);
-    ObExprOperator::calc_result_flag1(type, radian);
-  }
-  return ret;
+  return calc_double_result_type_with_arg_cast(type, radian);
 }
 
 int ObExprDegrees::calc_degrees_expr(const ObExpr &expr, ObEvalCtx &ctx,

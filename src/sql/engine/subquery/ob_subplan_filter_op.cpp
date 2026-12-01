@@ -17,6 +17,7 @@
 #define USING_LOG_PREFIX SQL_ENG
 
 #include "ob_subplan_filter_op.h"
+#include "sql/engine/ob_sql_workarea_allocator.h"
 
 namespace oceanbase
 {
@@ -670,6 +671,7 @@ int ObSubPlanFilterOp::inner_open()
     lib::ContextParam param;
     param.set_mem_attr("ObSBFCache",
                        ObCtxIds::WORK_AREA)
+      .set_malloc_backing(get_workarea_backing_allocator())
       .set_properties(lib::USE_TL_PAGE_OPTIONAL);
     if (OB_FAIL(CURRENT_CONTEXT->CREATE_CONTEXT(last_store_row_mem_, param))) {
     } else if (OB_ISNULL(last_store_row_mem_)) {
@@ -1265,6 +1267,7 @@ int ObSubPlanFilterOp::handle_update_set()
   if (NULL == update_set_mem_) {
     lib::ContextParam param;
     param.set_mem_attr("SubplanFilterOp", ObCtxIds::WORK_AREA)
+      .set_malloc_backing(get_workarea_backing_allocator())
       .set_properties(lib::USE_TL_PAGE_OPTIONAL);
     if (OB_FAIL(CURRENT_CONTEXT->CREATE_CONTEXT(update_set_mem_, param))) {
     }
@@ -1403,7 +1406,7 @@ int ObSubPlanFilterOp::fill_cur_row_das_batch_param(ObEvalCtx& eval_ctx, uint64_
     ret = OB_ERR_UNEXPECTED;
   } else {
     int64_t param_cnt = das_batch_params_.count();
-    if (unlikely(MY_SPEC.rescan_params_.count() != param_cnt)) {
+    if (OB_UNLIKELY(MY_SPEC.rescan_params_.count() != param_cnt)) {
       ret = OB_ERR_UNEXPECTED;
     }
     for (int64_t i = 0; OB_SUCC(ret) && i < param_cnt; ++i) {

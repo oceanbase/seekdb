@@ -490,26 +490,5 @@ bool ObAggregatedStore::has_data()
   return has_data;
 }
 
-int ObAggregatedStore::get_agg_cell(const sql::ObExpr *expr, ObAggCell *&agg_cell)
-{
-  int ret = OB_SUCCESS;
-  agg_cell = nullptr;
-  if (IS_NOT_INIT) {
-    ret = OB_NOT_INIT;
-  } else {
-    for (int64_t i = 0; i < agg_row_.get_agg_count(); ++i) {
-      ObAggCell *cell = agg_row_.at(i);
-      if (cell->get_agg_expr() == expr) {
-        agg_cell = cell;
-        break;
-      }
-    }
-  }
-  if (OB_SUCC(ret) && nullptr == agg_cell) {
-    ret = OB_ERR_UNEXPECTED;
-  }
-  return ret;
-}
-
 } /* namespace storage */
 } /* namespace oceanbase */

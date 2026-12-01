@@ -576,7 +576,7 @@ int ObKVGlobalCache::reload_config(const ObKVCacheRuntimeOptions &runtime_option
   } else if (0 == cache_wash_interval_) {
     const int64_t wash_interval = runtime_options.wash_interval_us_;
     bool is_exist = wash_timer_.task_exist(wash_task_);
-    if (is_exist && OB_FAIL(wash_timer_.cancel_task(wash_task_))) {
+    if (is_exist && OB_FAIL(wash_timer_.cancel(wash_task_))) {
       COMMON_LOG(WARN, "failed to cancel wash task", K(ret));
     } else if (OB_FAIL(wash_timer_.schedule(wash_task_, wash_interval, true))) {
     }
@@ -584,7 +584,7 @@ int ObKVGlobalCache::reload_config(const ObKVCacheRuntimeOptions &runtime_option
     is_exist = false;
     if (OB_FAIL(ret)) {
     } else if (FALSE_IT(is_exist = replace_timer_.task_exist(replace_task_))) {
-    } else if (is_exist && OB_FAIL(replace_timer_.cancel_task(replace_task_))) {
+    } else if (is_exist && OB_FAIL(replace_timer_.cancel(replace_task_))) {
       COMMON_LOG(WARN, "failed to cancel replace task", K(ret));
     } else if (OB_FAIL(replace_timer_.schedule(replace_task_, wash_interval, true))) {
     }
@@ -689,21 +689,6 @@ int ObKVGlobalCache::get_cache_id(const char *cache_name, int64_t &cache_id)
       ret = OB_ENTRY_NOT_EXIST;
       COMMON_LOG(WARN, "cache not exist", K(ret), K(cache_name));
     }
-  }
-  return ret;
-}
-
-int ObKVGlobalCache::get_cache_name(const int64_t cache_id, char *cache_name)
-{
-  int ret = OB_SUCCESS;
-  if (OB_UNLIKELY(!inited_)) {
-    ret = OB_NOT_INIT;
-    COMMON_LOG(WARN, "The ObKVGlobalCache is not inited", K(ret));
-  } else if (cache_id < 0 || cache_id > cache_num_ || nullptr == cache_name) {
-    ret = OB_INVALID_ARGUMENT;
-    COMMON_LOG(WARN, "Invalid argument", K(ret), K(cache_id), KP(cache_name));
-  } else {
-    MEMCPY(cache_name, configs_[cache_id].cache_name_, MAX_CACHE_NAME_LENGTH);
   }
   return ret;
 }

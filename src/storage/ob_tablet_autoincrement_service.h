@@ -160,6 +160,11 @@ public:
       common::ObIArray<ObTabletAutoincSeqCopyParam> &result_params) override;
   int clear_tablet_autoinc_seq_cache(const common::ObIArray<common::ObTabletID> &tablet_ids, const int64_t abs_timeout_us);
 private:
+  template <typename SchemaGuard>
+  int collect_table_cache_invalidation_(
+      SchemaGuard &schema_guard,
+      const schema::ObTableSchema &table_schema,
+      common::ObIArray<common::ObTabletID> &cache_tablet_ids);
   int collect_single_table_cache_invalidation_(
       const schema::ObSimpleTableSchemaV2 &table_schema,
       common::ObIArray<common::ObTabletID> &cache_tablet_ids);

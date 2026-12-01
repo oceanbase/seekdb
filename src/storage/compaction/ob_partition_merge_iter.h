@@ -209,9 +209,7 @@ protected:
   virtual bool inner_check(const ObMergeParameter &merge_param) override;
   void reset_macro_block_desc()
   {
-    curr_block_desc_.reset();
-    curr_block_meta_.reset();
-    curr_block_desc_.macro_meta_ = &curr_block_meta_;
+    curr_block_desc_.reset_with_meta(curr_block_meta_);
   }
   virtual int next_range();
   int exist(const blocksstable::ObDatumRow &row, bool &is_exist);
@@ -308,7 +306,7 @@ protected:
 class ObPartitionMinorMacroMergeIter : public ObPartitionMinorRowMergeIter
 {
 public:
-  ObPartitionMinorMacroMergeIter(common::ObIAllocator &allocator, bool reuse_uncommit_row = false);
+  explicit ObPartitionMinorMacroMergeIter(common::ObIAllocator &allocator);
   virtual ~ObPartitionMinorMacroMergeIter();
   virtual void reset() override;
   virtual int next() override;
@@ -332,7 +330,7 @@ public:
                        K_(macro_block_iter), K_(last_macro_block_reused),
                        K_(last_macro_block_recycled),
                        K_(last_mvcc_row_already_output),
-                       K_(have_macro_output_row), K_(reuse_uncommit_row));
+                       K_(have_macro_output_row));
 
 protected:
   virtual int inner_init(const ObMergeParameter &merge_param) override;
@@ -342,9 +340,7 @@ protected:
   virtual int open_curr_macro_block();
   void reset_macro_block_desc()
   {
-    curr_block_desc_.reset();
-    curr_block_meta_.reset();
-    curr_block_desc_.macro_meta_ = &curr_block_meta_;
+    curr_block_desc_.reset_with_meta(curr_block_meta_);
   }
   int check_need_open_curr_macro_block(bool &need);
   int check_macro_block_recycle(const ObMacroBlockDesc &macro_desc, bool &can_recycle);
@@ -359,7 +355,6 @@ private:
   bool last_macro_block_recycled_;
   bool last_mvcc_row_already_output_;
   bool have_macro_output_row_;
-  const bool reuse_uncommit_row_;
 };
 
 static const int64_t DEFAULT_ITER_COUNT = 16;

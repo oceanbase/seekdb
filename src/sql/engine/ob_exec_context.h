@@ -446,10 +446,6 @@ public:
    */
   inline ObSQLSessionMgr *get_session_mgr() const;
 
-  /**
-   * @brief get execution stat collector on demand
-   */
-  int get_exec_stat_collector(ObExecStatCollector *&collector);
 
   /**
    * @brief mark whether px target was acquired for this query

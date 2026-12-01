@@ -268,8 +268,6 @@ public:
 
   int unregister_checker(ObInterruptChecker *checker, const ObInterruptibleTaskID &tid);
 
-  /// Deliver an interrupt asynchronously inside this process.
-  int interrupt_async(const ObInterruptibleTaskID &tid, ObInterruptCode &code);
 
   /// Deliver an interrupt synchronously inside this process.
   int interrupt(const ObInterruptibleTaskID &tid, ObInterruptCode &code);

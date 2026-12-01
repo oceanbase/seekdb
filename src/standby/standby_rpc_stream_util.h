@@ -23,7 +23,7 @@ namespace oceanbase
 {
 namespace storage
 {
-class ObLS;
+class ObTabletHandle;
 }
 namespace standby
 {
@@ -33,11 +33,12 @@ class StandbyRpcStreamUtil final
 public:
   static int build_tablet_sstable_info(
       const obcall::ObCopyTabletSSTableInfoArg &tablet_arg,
-      storage::ObLS *ls,
+      const storage::ObTabletHandle &tablet,
       const rpc::Writer *writer);
   static int build_sstable_macro_info(
       const obcall::ObCopySSTableMacroRangeInfoHeader &header,
       const obcall::ObCopySSTableMacroRangeInfoArg &arg,
+      const storage::ObTabletHandle &tablet,
       const rpc::Writer *writer);
 };
 

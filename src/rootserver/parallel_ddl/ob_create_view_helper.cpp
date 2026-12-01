@@ -728,17 +728,6 @@ int ObCreateViewHelper::operate_schemas_()
   }
   return ret;
 }
-int ObCreateViewHelper::clean_on_fail_commit_()
-{
-  // do nothing
-  return OB_SUCCESS;
-}
-int ObCreateViewHelper::operation_before_commit_()
-{
-  // do nothing
-  return OB_SUCCESS;
-}
-
 int ObCreateViewHelper::construct_and_adjust_result_(int &return_ret)
 {
   int ret = return_ret;

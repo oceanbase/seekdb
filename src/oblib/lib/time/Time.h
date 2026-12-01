@@ -41,14 +41,6 @@ public:
     /**
      * @brief construct a Time object
      *
-     * @param milli : time of construct(milliseconds)
-     *
-     * @return
-     */
-    static ObSysTime milliSeconds(int64_t milli);
-    /**
-     * @brief construct a Time object
-     *
      * @param micro : time of construct(microseconds)
      *
      * @return
@@ -63,27 +55,12 @@ public:
     operator timeval() const;
 
     /**
-     * @brief convert time to second
-     *
-     * @return
-     */
-    int64_t toSeconds() const;
-    /**
-     * @brief convert time to millisecond
-     *
-     * @return
-     */
-    int64_t toMilliSeconds() const;
-    /**
      * @brief convert time to microseconds
      *
      * @return
      */
     int64_t toMicroSeconds() const;
 
-    double toSecondsDouble() const;
-    double toMilliSecondsDouble() const;
-    double toMicroSecondsDouble() const;
 
     /**
      * @brief convert time to string, such as: 2009-10-26 10:47:47.932

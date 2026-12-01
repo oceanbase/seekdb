@@ -117,7 +117,6 @@ _PL_RUNTIME_SHARE_HEADER_DEPS = [
 _PL_RUNTIME_DEPS = [
     ":pl_interface",
     ":pl_internal_headers",
-    "//src/oblib/easy:easy",
     "//src/oblib:common_sql_mode",
     "//src/oblib:oblib_foundation",
     "//src/data_plane:data_plane_api_interface",

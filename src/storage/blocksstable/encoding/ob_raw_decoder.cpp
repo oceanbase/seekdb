@@ -320,15 +320,7 @@ int ObRawDecoder::decode(const ObColumnDecoderCtx &ctx, common::ObDatum &datum, 
 
 int ObRawDecoder::update_pointer(const char *old_block, const char *cur_block)
 {
-  int ret = OB_SUCCESS;
-  if (!is_inited()) {
-    ret = OB_NOT_INIT;
-  } else if (OB_ISNULL(old_block) || OB_ISNULL(cur_block)) {
-    ret = OB_INVALID_ARGUMENT;
-  } else {
-    ObIColumnDecoder::update_pointer(meta_data_, old_block, cur_block);
-  }
-  return ret;
+  return relocate_block_pointers(is_inited(), old_block, cur_block, meta_data_);
 }
 
 /**
@@ -654,18 +646,7 @@ int ObRawDecoder::get_null_count(
     const int64_t row_cap,
     int64_t &null_count) const
 {
-  int ret = OB_SUCCESS;
-  if (OB_UNLIKELY(!is_inited())) {
-    ret = OB_NOT_INIT;
-  } else if OB_FAIL(ObIColumnDecoder::get_null_count_from_extend_value(
-      ctx,
-      row_index,
-      row_ids,
-      row_cap,
-      meta_data_,
-      null_count)) {
-  }
-  return ret;
+  return get_null_count_from_extend_value(is_inited(), ctx, row_index, row_ids, row_cap, meta_data_, null_count);
 }
 int ObRawDecoder::get_is_null_bitmap(
     const ObColumnDecoderCtx &col_ctx,
@@ -1440,18 +1421,6 @@ RawAggFunctionFactory &RawAggFunctionFactory::instance()
 {
   static RawAggFunctionFactory ret;
   return ret;
-}
-
-raw_min_max_function RawAggFunctionFactory::get_min_max_function(
-    const int32_t fix_len_tag,
-    const bool is_min)
-{
-  raw_min_max_function min_max_function = nullptr;
-  if (OB_UNLIKELY(fix_len_tag < 0 || fix_len_tag >= FIX_LEN_TAG_CNT)) {
-  } else {
-    min_max_function = min_max_functions_array_[fix_len_tag][is_min ? 0 : 1];
-  }
-  return min_max_function;
 }
 
 } // end namespace blocksstable

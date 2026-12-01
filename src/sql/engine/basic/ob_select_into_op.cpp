@@ -26,6 +26,7 @@
 #include "lib/charset/ob_charset_string_helper.h"
 #include "sql/engine/px/ob_px_sqc_handler.h"
 #include "sql/engine/expr/ob_expr_json_func_helper.h"
+#include "sql/engine/expr/ob_expr_to_outfile_row.h"
 #include "common/udt/ob_collection_type.h"
 #include "share/config/ob_server_config.h"
 #include "share/ob_lob_access_utils.h"
@@ -1107,19 +1108,6 @@ int ObSelectIntoOp::into_varlist()
   return ret;
 }
 
-int ObSelectIntoOp::extract_fisrt_wchar_from_varhcar(const ObObj &obj, int32_t &wchar)
-{
-  int ret = OB_SUCCESS;
-  int32_t length = 0;
-  if (obj.is_varying_len_char_type()) {
-    ObString str = obj.get_varchar();
-    if (str.length() > 0) {
-      ret = ObCharset::mb_wc(obj.get_collation_type(), str.ptr(), str.length(), length, wchar);
-    }
-  }
-  return ret;
-}
-
 int ObSelectIntoOp::print_wchar_to_buf(char *buf,
                                        const int64_t buf_len,
                                        int64_t &pos,
@@ -1150,8 +1138,8 @@ int ObSelectIntoOp::prepare_escape_printer()
   int32_t wchar_line = 0;
   int32_t wchar_zero = '\0';
   int32_t wchar_replace = 0;
-  OZ(extract_fisrt_wchar_from_varhcar(field_str_, wchar_field));
-  OZ(extract_fisrt_wchar_from_varhcar(line_str_, wchar_line));
+  OZ(ObExprToOutfileRow::extract_first_wchar_from_varchar(field_str_, wchar_field));
+  OZ(ObExprToOutfileRow::extract_first_wchar_from_varchar(line_str_, wchar_line));
   OZ(ObCharset::get_replace_character(cs_type_, wchar_replace));
   // wc->mb
   if (OB_ISNULL(buf = static_cast<char*>(ctx_.get_allocator().alloc(buf_len)))) {

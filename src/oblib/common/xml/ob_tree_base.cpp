@@ -91,13 +91,6 @@ int ObLibTreeNodeBase::get_key(ObString& key)
 }
 
 
-int ObLibTreeNodeBase::insert_prev(ObLibTreeNodeBase* new_node)
-{
-  // insert before current node
-  // relative index is 0 
-  return insert_slibing(new_node, 0);
-}
-
 ObLibContainerNode* ObLibContainerNode::iterator::operator*()
 {
   ObLibContainerNode* res = nullptr;

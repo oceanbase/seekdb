@@ -53,6 +53,7 @@ pub mod ffi {
         buf: Vec<u8>,
         size: u64,
         entry_type: i32,
+        copy_view_id: String,
         start_lsn: u64,
         max_bytes: u64,
         source_lsn: u64,
@@ -112,6 +113,7 @@ pub mod ffi {
         fn cancel(self: &ClientStream);
         fn write(self: &Writer, frame: Frame) -> bool;
         fn cancelled(self: &Writer) -> bool;
+        fn wait_closed(self: &Writer);
     }
 }
 use crate::{

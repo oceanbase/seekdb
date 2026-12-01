@@ -74,8 +74,6 @@ public:
   int modify_task(const ObDDLTaskKey &task_key, F &&op);
   template<typename F>
   int modify_task(const ObDDLTaskID &task_id, F &&op);
-  template<typename F>
-  int get_task(const ObDDLTaskKey &task_key, F &&op);
   int update_task_copy_deps_setting(const ObDDLTaskID &task_id,
                                     const bool is_copy_constraints,
                                     const bool is_copy_indexes,
@@ -88,6 +86,9 @@ public:
   int64_t get_task_cnt() const { return task_list_.get_size(); }
   void destroy();
 private:
+  template<typename Map, typename Key, typename F>
+  int modify_task_by_key(Map &map, const Key &key, F &op);
+
   typedef common::ObDList<ObDDLTask> TaskList;
   typedef common::hash::ObHashMap<ObDDLTaskKey, ObDDLTask *,
           common::hash::NoPthreadDefendMode> TaskKeyMap;

@@ -70,11 +70,6 @@ namespace transaction
 {
 static inline void protocol_error(const int64_t state, const int64_t msg_type)
 {
-  // if (!ObTransMsgTypeChecker::is_valid_msg_type(msg_type)) {
-  //   TRANS_LOG(WARN, "invalid argumet", K(state), K(msg_type));
-  // } else {
-  //   TRANS_LOG(ERROR, "protocol error", K(state), K(msg_type), "lbt", lbt());
-  // }
 }
 
 // NOTICE: You should **CHANGE** the signature of all inherit class once you
@@ -188,7 +183,6 @@ protected:
   }
   virtual int register_timeout_task_(const int64_t interval_us);
   virtual int unregister_timeout_task_();
-  void generate_request_id_();
   void update_commit_retry_timeout_();
   static int64_t get_commit_retry_interval_us_();
   int set_app_trace_id_(const ObString &app_trace_id);

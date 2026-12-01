@@ -708,25 +708,6 @@ const ObString ObBasicSessionInfo::get_database_name() const
   return str_ret;
 }
 
-//// FIXME: xiyu
-//int ObBasicSessionInfo::get_database_id(
-//    ObSchemaGetterGuard *schema_guard,
-//    uint64_t &db_id) const
-//{
-//  int ret = OB_SUCCESS;
-//  db_id = OB_INVALID_ID;
-//  if (get_database_name().empty()) {
-//    //do nothing
-//  } else if (OB_UNLIKELY(NULL == schema_guard)) {
-//    ret = OB_INVALID_ARGUMENT;
-//    LOG_WARN("Schema guard should not be NULL", K(ret));
-//                                                     db_id))) {
-//    db_id = OB_INVALID_ID;
-//    LOG_WARN("failed to get database id", K(db_id), K(ret));
-//  } else { }//do nothing
-//  return ret;
-//}
-
 ////////////////////////////////////////////////////////////////
 int ObBasicSessionInfo::get_global_sys_variable(const ObBasicSessionInfo *session,
                                                 ObIAllocator &calc_buf,
@@ -1974,19 +1955,6 @@ void ObBasicSessionInfo::get_cur_sql_id(char *sql_id_buf, int64_t sql_id_buf_siz
   }
 }
 
-ObObjType ObBasicSessionInfo::get_sys_variable_type(const ObString &var_name) const
-{
-  int ret = OB_SUCCESS;
-  ObObjType obj_type = ObMaxType;
-  ObBasicSysVar *val = NULL;
-  if (OB_FAIL(inner_get_sys_var(var_name, val))) {
-  } else if (OB_ISNULL(val)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else {
-    obj_type = val->get_data_type();
-  }
-  return obj_type;
-}
 // select @@XXX when meta data type
 
 #define PROCESS_SESSION_INT_VARIABLE(sys_var)                                             \
@@ -3064,17 +3032,6 @@ int ObBasicSessionInfo::replace_user_variable(const ObString &var, const ObSessi
   return ret;
 }
 
-int ObBasicSessionInfo::remove_user_variable(const ObString &var)
-{
-  int ret = OB_SUCCESS;
-  if (var.empty()) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (OB_SUCCESS != user_var_val_map_.erase_refactored(var)) {
-    ret = OB_ERR_USER_VARIABLE_UNKNOWN;
-  }
-  return ret;
-}
-
 int ObBasicSessionInfo::get_user_variable(const ObString &var, ObSessionVariable &val) const
 {
   int ret = OB_SUCCESS;
@@ -3104,19 +3061,6 @@ int ObBasicSessionInfo::get_user_variable_value(const ObString &var, common::ObO
   return ret;
 }
 
-
-bool ObBasicSessionInfo::user_variable_exists(const ObString &var) const
-{
-  ObSessionVariable val;
-  bool exist = false;
-  int ret = OB_SUCCESS;
-  if (var.empty()) {
-    ret = OB_INVALID_ARGUMENT;
-  } else {
-    exist = (OB_SUCCESS == user_var_val_map_.get_refactored(var, val));
-  }
-  return exist;
-}
 
 const ObSessionVariable *ObBasicSessionInfo::get_user_variable(const common::ObString &var) const
 {
@@ -3618,11 +3562,6 @@ int ObBasicSessionInfo::SysVarIncInfo::add_sys_var_id(ObSysVarClassType sys_var_
 }
 
 
-bool ObBasicSessionInfo::SysVarIncInfo::all_has_sys_var_id(ObSysVarClassType sys_var_id) const
-{
-  return has_exist_in_array(all_sys_var_ids_, sys_var_id);
-}
-
 
 const ObBasicSessionInfo::SysVarIds &ObBasicSessionInfo::SysVarIncInfo::get_all_sys_var_ids() const
 {
@@ -3890,24 +3829,6 @@ int ObBasicSessionInfo::track_user_var(const common::ObString &user_var)
     ObString name;
     if (OB_FAIL(ob_write_string(changed_var_pool_, user_var, name))) {
     } else if (OB_FAIL(add_changed_user_var(name, changed_user_vars_))) {
-    }
-  }
-  return ret;
-}
-
-int ObBasicSessionInfo::remove_changed_user_var(const common::ObString &user_var)
-{
-  int ret = OB_SUCCESS;
-  if (user_var.empty()) {
-    ret = OB_INVALID_ARGUMENT;
-  } else {
-    bool found = false;
-    for (int64_t i = 0; !found && OB_SUCC(ret) && i < changed_user_vars_.count(); ++i) {
-      if (changed_user_vars_.at(i) == user_var) {
-        OZ (changed_user_vars_.remove(i));
-        OX (found = true);
-        break;
-      }
     }
   }
   return ret;

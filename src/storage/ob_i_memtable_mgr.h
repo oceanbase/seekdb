@@ -311,6 +311,7 @@ protected:
   bool has_memtable_() const { return get_memtable_count_() > 0; }
   //for test
   void set_freezer(ObFreezer *freezer) { freezer_ = freezer; }
+  void reset_memtable_state();
   void reset_tables();
   void release_head_memtable();
   void release_tail_memtable();

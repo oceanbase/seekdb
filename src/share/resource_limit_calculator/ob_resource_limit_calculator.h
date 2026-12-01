@@ -132,7 +132,6 @@ public:
   int get_logic_resource_constraint_value(const int64_t type,
                                           ObResoureConstraintValue &val);
 
-  int get_runtime_logical_resource(ObUserResourceCalculateArg &arg);
   // CALCULCATOR
   int get_min_phy_resource_value(
       const ObUserResourceCalculateArg &arg,

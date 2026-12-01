@@ -943,7 +943,7 @@ int ObSharedTimer::schedule(common::ObTimerTask &task, const int64_t delay,
 
 int ObSharedTimer::cancel_task(const common::ObTimerTask &task)
 {
-  return timer_.cancel_task(task);
+  return timer_.cancel(task);
 }
 
 int ObSharedTimer::wait_task(const common::ObTimerTask &task)
@@ -968,7 +968,6 @@ int ObServerRuntimeController::inc_ddl_count(const int64_t cpu_quota_concurrency
       ret = OB_DDL_RESOURCE_NOT_ENOUGH;
       LOG_WARN("runtime ddl task larger than limit, need retry", KR(ret), K(runtime->cur_ddl_thread_count()));
     } else {
-      lib::Thread::set_doing_ddl(true);
       runtime->inc_ddl_thread_count();
     }
   }
@@ -983,7 +982,6 @@ int ObServerRuntimeController::dec_ddl_count()
   } else if (OB_ISNULL(runtime)) {
     ret = OB_ERR_UNEXPECTED;
   } else {
-    lib::Thread::set_doing_ddl(false);
     runtime->dec_ddl_thread_count();
     if (runtime->cur_ddl_thread_count() < 0) {
       LOG_ERROR("runtime ddl count is less than 0, please check", K(runtime->cur_ddl_thread_count()));

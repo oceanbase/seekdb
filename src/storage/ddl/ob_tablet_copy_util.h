@@ -108,14 +108,6 @@ public:
     return ret;
   }
 
-  static int get_clipped_storage_schema_on_demand(
-      common::ObIAllocator &allocator,
-      common::hash::ObHashMap<ObITable::TableKey, ObStorageSchema*> &clipped_schemas_map,
-      const common::ObTabletID &tablet_id,
-      const blocksstable::ObSSTable &sstable,
-      const ObStorageSchema &latest_schema,
-      const bool try_create,
-      const ObStorageSchema *&storage_schema);
 
   static int check_need_fill_empty_sstable(
       ObLS *ls,

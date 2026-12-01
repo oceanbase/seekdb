@@ -284,7 +284,7 @@ int ObModifyAutoincTask::modify_autoinc()
     ret = OB_NOT_INIT;
   } else if (OB_ISNULL(local_management_service)) {
     ret = OB_ERR_SYS;
-  } else if (OB_FAIL(check_update_autoinc_end(is_update_autoinc_end))) {
+  } else if (OB_FAIL(check_update_autoinc_end(update_autoinc_job_ret_code_, is_update_autoinc_end))) {
   } else if (!is_update_autoinc_end && update_autoinc_job_time_ == 0) {
     const ObTableSchema *orig_table_schema = nullptr;
     ObTableSchema new_table_schema;
@@ -322,12 +322,9 @@ int ObModifyAutoincTask::modify_autoinc()
         } else {
           const AlterTableSchema &alter_table_schema = alter_table_arg_.alter_table_schema_;
           ObObjType column_type = orig_table_schema->get_column_schema(alter_column_id)->get_data_type();
-          ObUpdateAutoincSequenceTask task(object_id_, target_object_id_, schema_version_,
-                                          alter_column_id, column_type, alter_table_arg_.sql_mode_,
-                                          trace_id_, task_id_);
-          if (OB_FAIL(local_management_service->submit_ddl_local_build_task(task))) {
+          if (OB_FAIL(submit_autoinc_update(*local_management_service, alter_column_id,
+                                           column_type, alter_table_arg_.sql_mode_, update_autoinc_job_time_))) {
           } else {
-            update_autoinc_job_time_ = ObTimeUtility::current_time();
             LOG_INFO("submit ObUpdateAutoincSequenceTask success", K(object_id_), K(alter_column_id));
           }
         }
@@ -476,37 +473,15 @@ int ObModifyAutoincTask::cleanup_impl()
   return ret;
 }
 
-int ObModifyAutoincTask::check_update_autoinc_end(bool &is_end)
-{
-  int ret = OB_SUCCESS;
-  if (INT64_MAX == update_autoinc_job_ret_code_) {
-    // not finish
-  } else {
-    is_end = true;
-    ret_code_ = update_autoinc_job_ret_code_;
-    ret = ret_code_;
-  }
-  return ret;
-}
-
 int ObModifyAutoincTask::notify_update_autoinc_finish(const uint64_t autoinc_val, const int ret_code)
 {
-  int ret = OB_SUCCESS;
-  update_autoinc_job_ret_code_ = ret_code;
-  alter_table_arg_.alter_table_schema_.set_auto_increment(autoinc_val);
-  return ret;
+  return record_autoinc_update_result(alter_table_arg_, update_autoinc_job_ret_code_, autoinc_val, ret_code);
 }
 
 int ObModifyAutoincTask::check_health()
 {
   int ret = OB_SUCCESS;
-  if (OB_UNLIKELY(!is_inited_)) {
-    ret = OB_NOT_INIT;
-  } else if (!ObDDLServiceLauncher::is_ddl_service_started()) {
-    ret = OB_STATE_NOT_MATCH;
-    need_retry_ = false;
-  } else if (OB_FAIL(refresh_status())) {
-  } else if (OB_FAIL(refresh_schema_version())) {
+  if (OB_FAIL(refresh_task_status_and_schema())) {
   } else if (OB_ISNULL(GCTX.schema_service_)) {
     ret = OB_INVALID_ARGUMENT;
   } else {
@@ -535,29 +510,15 @@ int ObModifyAutoincTask::check_health()
 
 int ObModifyAutoincTask::serialize_params_to_message(char *buf, const int64_t buf_len, int64_t &pos) const
 {
-  int ret = OB_SUCCESS;
-  if (OB_UNLIKELY(nullptr == buf || buf_len <= 0)) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(ObDDLTask::serialize_params_to_message(buf, buf_len, pos))) {
-  } else if (OB_FAIL(alter_table_arg_.serialize(buf, buf_len, pos))) {
-  }
-  return ret;
+  return serialize_alter_table_params(alter_table_arg_, buf, buf_len, pos);
 }
 
 int ObModifyAutoincTask::deserialize_params_from_message(const char *buf, const int64_t data_len, int64_t &pos)
 {
-  int ret = OB_SUCCESS;
-  obcall::ObAlterTableArg tmp_arg;
-  if (OB_UNLIKELY(nullptr == buf || data_len <= 0)) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(ObDDLTask::deserialize_params_from_message(buf, data_len, pos))) {
-  } else if (OB_FAIL(tmp_arg.deserialize(buf, data_len, pos))) {
-  } else if (OB_FAIL(deep_copy_table_arg(allocator_, tmp_arg, alter_table_arg_))) {
-  }
-  return ret;
+  return deserialize_alter_table_params(allocator_, alter_table_arg_, buf, data_len, pos);
 }
 
 int64_t ObModifyAutoincTask::get_serialize_param_size() const
 {
-  return alter_table_arg_.get_serialize_size() + ObDDLTask::get_serialize_param_size();
+  return alter_table_params_size(alter_table_arg_);
 }

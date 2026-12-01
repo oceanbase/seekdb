@@ -21,15 +21,6 @@
 namespace oceanbase {
 namespace common {
 
-bool ObGeoPointLocationVisitor::prepare(ObGeometry *geo)
-{
-  bool bret = true;
-  if (OB_ISNULL(geo)) {
-    bret = false;
-  }
-  return bret;
-}
-
 template<typename T>
 int ObGeoPointLocationVisitor::calculate_ring_intersects_cnt(T &ext, uint32_t &intersects_cnt, bool &is_on_boundary)
 {
@@ -119,7 +110,7 @@ int ObGeoPointLocationVisitor::visit(ObIWkbPoint *geo)
   return ret;
 }
 
-int ObGeoPointLocationVisitor::visit(ObIWkbGeogMultiPoint *geo)
+int ObGeoPointLocationVisitor::set_exterior_if_unknown()
 {
   if (point_location_ == ObPointLocation::INVALID) {
     point_location_ = ObPointLocation::EXTERIOR;
@@ -127,12 +118,14 @@ int ObGeoPointLocationVisitor::visit(ObIWkbGeogMultiPoint *geo)
   return OB_SUCCESS;
 }
 
+int ObGeoPointLocationVisitor::visit(ObIWkbGeogMultiPoint *geo)
+{
+  return set_exterior_if_unknown();
+}
+
 int ObGeoPointLocationVisitor::visit(ObIWkbGeomMultiPoint *geo)
 {
-  if (point_location_ == ObPointLocation::INVALID) {
-    point_location_ = ObPointLocation::EXTERIOR;
-  }
-  return OB_SUCCESS;
+  return set_exterior_if_unknown();
 }
 
 
@@ -179,18 +172,12 @@ int ObGeoPointLocationVisitor::visit(ObIWkbGeogLineString *geo)
 
 int ObGeoPointLocationVisitor::visit(ObIWkbGeomMultiLineString *geo)
 {
-  if (point_location_ == ObPointLocation::INVALID) {
-    point_location_ = ObPointLocation::EXTERIOR;
-  }
-  return OB_SUCCESS;
+  return set_exterior_if_unknown();
 }
 
 int ObGeoPointLocationVisitor::visit(ObIWkbGeogMultiLineString *geo)
 {
-  if (point_location_ == ObPointLocation::INVALID) {
-    point_location_ = ObPointLocation::EXTERIOR;
-  }
-  return OB_SUCCESS;
+  return set_exterior_if_unknown();
 }
 
 } // namespace common

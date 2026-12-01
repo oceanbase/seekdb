@@ -120,24 +120,6 @@ int ObLogAllocatorMgr::create_allocator_(Allocator *&out_allocator)
   return ret;
 }
 
-int ObLogAllocatorMgr::delete_allocator_()
-{
-  int ret = OB_SUCCESS;
-  if (!is_inited_) {
-    ret = OB_NOT_INIT;
-  } else {
-    obsys::ObWLockGuard guard(lock_);
-    Allocator *allocator = NULL;
-    if (NULL != (allocator = ATOMIC_LOAD(&allocator_))) {
-      allocator_ = NULL;
-      allocator->~Allocator();
-      ob_free(allocator);
-    }
-  }
-
-  return ret;
-}
-
 ObLogAllocatorMgr &ObLogAllocatorMgr::get_instance()
 {
   static ObLogAllocatorMgr instance_;

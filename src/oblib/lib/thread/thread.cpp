@@ -18,6 +18,7 @@
 
 #include "thread.h"
 #include <inttypes.h>
+#include <pthread.h>
 #ifdef _WIN32
 #include <windows.h>
 #ifdef ERROR
@@ -28,15 +29,12 @@
 #endif
 #include "lib/utility/ob_platform_utils.h"  // Platform compatibility layer
 #include "lib/rc/context.h"
-#include "lib/thread/protected_stack_allocator.h"
 #include "lib/utility/ob_hang_fatal_error.h"
 #include "lib/thread_local/ob_tsi_factory.h"
-#include "lib/utility/ob_common_utility.h"
 
 using namespace oceanbase;
 using namespace oceanbase::common;
 using namespace oceanbase::lib;
-thread_local bool Thread::is_doing_ddl_ = false;
 thread_local Thread* Thread::current_thread_ = nullptr;
 int64_t Thread::total_thread_count_ = 0;
 
@@ -46,7 +44,7 @@ Thread &Thread::current()
   return *current_thread_;
 }
 
-Thread::Thread(Threads *threads, int64_t idx, int64_t stack_size)
+Thread::Thread(Threads *threads, int64_t idx)
 #ifdef _WIN32
     : pth_(pthread_null()),
 #else
@@ -54,11 +52,7 @@ Thread::Thread(Threads *threads, int64_t idx, int64_t stack_size)
 #endif
       threads_(threads),
       idx_(idx),
-      stack_addr_(nullptr),
-      stack_size_(stack_size),
       stop_(true),
-      pid_before_stop_(0),
-      tid_before_stop_(0),
       tid_(0),
       thread_list_node_(this),
       cpu_time_(0),
@@ -77,18 +71,6 @@ int Thread::start()
   if (count >= get_max_thread_num() - OB_RESERVED_THREAD_NUM) {
     ret = OB_SIZE_OVERFLOW;
     LOG_ERROR("thread count reach limit", K(ret), "current count", count);
-  } else if (stack_size_ <= 0
-#ifdef __EMSCRIPTEN__
-             || static_cast<uint64_t>(stack_size_) > SIZE_MAX
-#endif
-            ) {
-    ret = OB_ERR_UNEXPECTED;
-    LOG_ERROR("invalid stack_size", K(ret), K(stack_size_));
-#if !defined(__APPLE__) && !defined(__ANDROID__) && !defined(_WIN32) && !defined(__EMSCRIPTEN__)
-  } else if (OB_ISNULL(stack_addr_ = g_stack_allocer.alloc(stack_size_))) {
-    ret = OB_ALLOCATE_MEMORY_FAILED;
-    LOG_ERROR("alloc stack memory failed", K(stack_size_));
-#endif
   } else {
     pthread_attr_t attr;
     bool need_destroy = false;
@@ -102,25 +84,10 @@ int Thread::start()
         LOG_WARN("ob_pthread_attr_set_qos failed", K(qos_ret));
         // Continue even if QoS setting failed
       }
-#if defined(__APPLE__) || defined(__ANDROID__)
-      // On macOS/Android, pthread_attr_setstack often fails with EINVAL if address/size
-      // are not perfectly aligned or if the memory is already managed in a way
-      // that pthread doesn't like. Use setstacksize instead and let the system
-      // allocate the stack.
-      pret = pthread_attr_setstacksize(&attr, stack_size_);
-      if (pret != 0) {
-        // Fallback to default if setstacksize fails
-        pret = 0; 
-      } else {
-        size_t actual_stack_size = 0;
-        pthread_attr_getstacksize(&attr, &actual_stack_size);
-        LOG_INFO("successfully set stack size", K_(stack_size), K(actual_stack_size));
-      }
-#elif defined(_WIN32) || defined(__EMSCRIPTEN__)
-      pret = pthread_attr_setstacksize(&attr, stack_size_);
-#else
-      pret = pthread_attr_setstack(&attr, stack_addr_, stack_size_);
-#endif
+      // Threads use the stack provided by the platform's default thread attributes.
+      // SMART_CALL based stack checks keep working: they query the real stack
+      // bounds with pthread_getattr_np()/GetCurrentThreadStackLimits(), so they
+      // now see the larger default stack.
     }
     if (pret == 0) {
       ATOMIC_STORE(&stop_, false);
@@ -139,9 +106,6 @@ int Thread::start()
         if (OB_FAIL(create_ret_)) {
         }
       }
-    } else {
-      int64_t total_size = stack_size_;
-      LOG_ERROR("pthread_attr_setstack failed", K(pret), K(total_size), K_(stack_size), KP(stack_addr_));
     }
     if (0 != pret) {
       ret = OB_ERR_SYS;
@@ -160,22 +124,8 @@ int Thread::start()
 
 void Thread::stop()
 {
-  bool stack_addr_flag = (stack_addr_ != NULL);
-#if !defined(_WIN32) && !defined(__EMSCRIPTEN__)
-  if (!ATOMIC_LOAD(&stop_) && stack_addr_ != NULL) {
-    int tid_offset = 720;
-    int pid_offset = 724;
-    int len = (char*)stack_addr_ + stack_size_ - (char*)pth_;
-    if (len >= (max(tid_offset, pid_offset) + sizeof(pid_t))) {
-      tid_before_stop_ = *(pid_t*)((char*)pth_ + tid_offset);
-      pid_before_stop_ = *(pid_t*)((char*)pth_ + pid_offset);
-    }
-  }
-#endif
   ATOMIC_STORE(&stop_, true);
 }
-
-
 
 void Thread::run()
 {
@@ -195,46 +145,6 @@ void Thread::run()
   }
 }
 
-void Thread::dump_pth() // for debug pthread join faileds
-{
-#ifdef __EMSCRIPTEN__
-  LOG_WARN_RET(OB_NOT_SUPPORTED, "native pthread memory dumps are unavailable in WebAssembly");
-#elif !defined(_WIN32)
-  int ret = OB_SUCCESS;
-  int fd = 0;
-  int64_t len = 0;
-  ssize_t size = 0;
-  char path[PATH_SIZE];
-  len = (char*)stack_addr_ + stack_size_ - (char*)pth_;
-#ifdef __APPLE__
-  uint64_t thread_id = 0;
-  pthread_threadid_np(NULL, &thread_id);
-  snprintf(path, PATH_SIZE, "log/dump_pth.%p.%d", (char*)pth_, static_cast<pid_t>(thread_id));
-#else
-  snprintf(path, PATH_SIZE, "log/dump_pth.%p.%d", (char*)pth_, static_cast<pid_t>(syscall(__NR_gettid)));
-#endif
-  LOG_WARN("dump pth start", K(path), K(pth_), K(len), K(stack_addr_), K(stack_size_));
-  if (NULL == (char*)pth_ || len >= stack_size_ || len <= 0) {
-    LOG_WARN("invalid member", K(pth_), K(stack_addr_), K(stack_size_));
-  } else if ((fd = ::open(path, O_WRONLY | O_CREAT | O_TRUNC,
-                          S_IRUSR  | S_IWUSR | S_IRGRP)) < 0) {
-    ret = OB_IO_ERROR;
-  } else if (len != (size = write(fd, (char*)(pth_), len))) {
-    ret = OB_IO_ERROR;
-    if (0 != close(fd)) {
-    }
-  } else if (::fsync(fd) != 0) {
-    ret = OB_IO_ERROR;
-    if (0 != close(fd)) {
-    }
-  } else if (0 != close(fd)) {
-    ret = OB_IO_ERROR;
-  } else {
-    LOG_WARN("dump pth done", K(path), K(pth_), K(size));
-  }
-#endif
-}
-
 void Thread::wait()
 {
   int ret = 0;
@@ -245,11 +155,20 @@ void Thread::wait()
 #endif
     if (0 != (ret = pthread_join(pth_, nullptr))) {
       LOG_ERROR("pthread_join failed", K(ret), K(errno));
-      dump_pth();
       ob_abort();
+    } else {
+      reset_pth();
     }
-    destroy_stack();
   }
+}
+
+void Thread::reset_pth()
+{
+#ifdef _WIN32
+  pth_ = pthread_null();
+#else
+  pth_ = 0;
+#endif
 }
 
 int Thread::try_wait()
@@ -269,7 +188,7 @@ int Thread::try_wait()
         ret = OB_EAGAIN;
         LOG_WARN("pthread_join failed", K(pret), K(errno), K(ret), K(oceanbase::lib::Thread::tid_));
       } else {
-        destroy_stack();
+        reset_pth();
       }
     }
 #elif defined(_WIN32)
@@ -281,7 +200,7 @@ int Thread::try_wait()
           ret = OB_EAGAIN;
           LOG_WARN("pthread_join failed", K(pret), K(errno), K(ret), K(oceanbase::lib::Thread::tid_));
         } else {
-          destroy_stack();
+          reset_pth();
         }
       } else {
         ret = OB_EAGAIN;
@@ -294,7 +213,7 @@ int Thread::try_wait()
         LOG_WARN("pthread_tryjoin_np failed", K(pret), K(errno), K(ret), K(oceanbase::lib::Thread::tid_));
       }
     } else {
-      destroy_stack();
+      reset_pth();
     }
 #endif
   }
@@ -308,34 +227,13 @@ void Thread::destroy()
 #else
   if (pth_ != 0) {
 #endif
-    /* NOTE: must wait pthread quit before release user_stack
-       because the pthread's tcb was allocated from it */
     wait();
-  } else {
-    destroy_stack();
   }
-}
-
-void Thread::destroy_stack()
-{
-#ifdef _WIN32
-  pth_ = pthread_null();
-#else
-  if (stack_addr_ != nullptr) {
-    g_stack_allocer.dealloc(stack_addr_);
-    stack_addr_ = nullptr;
-  }
-  pth_ = 0;
-#endif
 }
 
 void* Thread::__th_start(void *arg)
 {
   Thread * const th = reinterpret_cast<Thread*>(arg);
-#if defined(__linux__) && !defined(__ANDROID__) && !defined(__EMSCRIPTEN__)
-  // Thread::start passed this interval to pthread_attr_setstack.
-  set_stackattr(th->stack_addr_, th->stack_size_);
-#endif
   // Set high QoS for this thread (platform-independent)
   // On macOS, threads in a daemon process inherit low QoS priority which causes scheduling delays.
   ob_set_thread_qos(ObThreadQoS::USER_INITIATED);
@@ -347,18 +245,6 @@ void* Thread::__th_start(void *arg)
 #endif
   current_thread_ = th;
   th->tid_ = gettid();
-
-#if !defined(_WIN32) && !defined(__APPLE__) && !defined(__ANDROID__) && !defined(__EMSCRIPTEN__)
-  ObStackHeader *stack_header = nullptr;
-  if (th->stack_addr_ != nullptr) {
-    stack_header = ProtectedStackAllocator::stack_header(th->stack_addr_);
-    abort_unless(stack_header->check_magic());
-  }
-
-  if (stack_header != nullptr) {
-    stack_header->pth_ = (uint64_t)pthread_self();
-  }
-#endif
 
   int ret = OB_SUCCESS;
   if (OB_ISNULL(th)) {
@@ -395,97 +281,6 @@ void* Thread::__th_start(void *arg)
 #include <mach/thread_info.h>
 #include <mach/mach.h>
 #endif
-
-int Thread::get_cpu_time_inc(int64_t &cpu_time_inc)
-{
-  int ret = OB_SUCCESS;
-  const pid_t pid = getpid();
-  const int64_t tid = tid_;
-  int64_t cpu_time = 0;
-  cpu_time_inc = 0;
-
-#ifdef __EMSCRIPTEN__
-  return OB_NOT_SUPPORTED;
-#elif defined(__APPLE__)
-  // macOS doesn't have /proc, use mach APIs
-  thread_port_t mach_thread = pthread_mach_thread_np(pth_);
-  thread_basic_info_data_t basic_info;
-  mach_msg_type_number_t count = THREAD_BASIC_INFO_COUNT;
-  if (KERN_SUCCESS != thread_info(mach_thread, THREAD_BASIC_INFO, (thread_info_t)&basic_info, &count)) {
-    ret = OB_ERR_SYS;
-  } else {
-    cpu_time = (int64_t)basic_info.user_time.seconds * 1000000 + basic_info.user_time.microseconds
-             + (int64_t)basic_info.system_time.seconds * 1000000 + basic_info.system_time.microseconds;
-  }
-#elif defined(_WIN32)
-  HANDLE hThread = OpenThread(THREAD_QUERY_INFORMATION, FALSE, (DWORD)tid);
-  if (hThread != NULL) {
-    FILETIME creation_time, exit_time, kernel_time, user_time;
-    if (GetThreadTimes(hThread, &creation_time, &exit_time, &kernel_time, &user_time)) {
-      ULARGE_INTEGER utime, ktime;
-      utime.LowPart = user_time.dwLowDateTime;
-      utime.HighPart = user_time.dwHighDateTime;
-      ktime.LowPart = kernel_time.dwLowDateTime;
-      ktime.HighPart = kernel_time.dwHighDateTime;
-      cpu_time = (int64_t)((utime.QuadPart + ktime.QuadPart) / 10);
-    } else {
-      ret = OB_ERR_SYS;
-    }
-    CloseHandle(hThread);
-  } else {
-    ret = OB_ERR_SYS;
-  }
-#else
-  int fd = -1;
-  int64_t read_size = -1;
-  int32_t PATH_BUFSIZE = 512;
-  int32_t MAX_LINE_LENGTH = 1024;
-  int32_t VALUE_BUFSIZE = 32;
-  char stat_path[PATH_BUFSIZE];
-  char stat_content[MAX_LINE_LENGTH];
-
-  if (tid == 0) {
-    ret = OB_NOT_INIT;
-  } else {
-    snprintf(stat_path, PATH_BUFSIZE, "/proc/%d/task/%" PRId64 "/stat", pid, tid);
-    if ((fd = ::open(stat_path, O_RDONLY)) < 0) {
-      ret = OB_IO_ERROR;
-    } else if ((read_size = read(fd, stat_content, MAX_LINE_LENGTH)) < 0) {
-      ret = OB_IO_ERROR;
-    } else {
-      // do nothing
-    }
-    if (fd >= 0) {
-      close(fd);
-    }
-  }
-
-  if (OB_SUCC(ret)) {
-    const int USER_TIME_FIELD_INDEX = 13;
-    const int SYSTEM_TIME_FIELD_INDEX = 14;
-    int field_index = 0;
-    char *save_ptr = nullptr;
-    char *field_ptr = strtok_r(stat_content, " ", &save_ptr);
-    while (field_ptr != NULL) {
-      if (field_index == USER_TIME_FIELD_INDEX) {
-        cpu_time += strtoul(field_ptr, NULL, 10) * 1000000 / sysconf(_SC_CLK_TCK);
-      }
-      if (field_index == SYSTEM_TIME_FIELD_INDEX) {
-        cpu_time += strtoul(field_ptr, NULL, 10) * 1000000 / sysconf(_SC_CLK_TCK);
-        break;
-      }
-      field_ptr = strtok_r(NULL, " ", &save_ptr);
-      field_index++;
-    }
-  }
-#endif
-
-  if (OB_SUCC(ret)) {
-    cpu_time_inc = cpu_time - cpu_time_;
-    cpu_time_ = cpu_time;
-  }
-  return ret;
-}
 
 namespace oceanbase
 {

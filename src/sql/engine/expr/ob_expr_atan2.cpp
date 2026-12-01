@@ -40,17 +40,7 @@ int ObExprAtan2::calc_result_typeN(ObExprResType &type,
                                    int64_t type_num,
                                    common::ObExprTypeCtx &type_ctx) const
 {
-  int ret = OB_SUCCESS;
-  if (OB_UNLIKELY(NULL == types || type_num <= 0 || type_num > 2)) {
-    ret = OB_ERR_PARAM_SIZE;
-  } else {
-    if (1 == type_num) {
-      ret = calc_trig_function_result_type1(type, types[0], type_ctx);
-    } else {
-      ret = calc_trig_function_result_type2(type, types[0], types[1], type_ctx);
-    }
-  }
-  return ret;
+  return calc_trig_function_result_type(type, types, type_num, type_ctx);
 }
 
 int calc_atan2_expr(const ObExpr &expr, ObEvalCtx &ctx, ObDatum &res_datum)

@@ -120,13 +120,9 @@ public:
       const ObDDLTableSchema &ddl_table_schema,
       common::ObILobReadService &lob_read_service);
   void reset();
-  int update_max_lob_id(const int64_t lob_id);
   int64_t get_last_lob_id() const { return last_lob_id_; }
-  int update_max_autoinc_val(const int64_t val);
   int64_t get_last_autoinc_val() const { return last_autoinc_val_; }
   int get_or_create_slice(const int64_t slice_idx, ObDDLSlice *&ddl_slice, bool &is_new_slice);
-  int remove_slice(const int64_t slice_idx);
-  int get_all_slices(ObIArray<ObDDLSlice *> &ddl_slices);
   TO_STRING_KV(K_(is_inited), K_(tablet_id), K_(tablet_param), K_(lob_meta_tablet_id), K_(lob_meta_tablet_param),
       K_(slice_count), K_(table_slice_offset), K_(last_lob_id), K_(last_autoinc_val), K(bucket_count_), K(slice_map_.size()));
 private:

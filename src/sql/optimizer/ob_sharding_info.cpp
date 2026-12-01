@@ -716,17 +716,6 @@ int ObShardingInfo::check_if_match_repart_or_rehash(const EqualSets &equal_sets,
   return ret;
 }
 
-int ObShardingInfo::copy_with_part_keys(const ObShardingInfo &other)
-{
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(copy_without_part_keys(other))) {
-  } else if (OB_FAIL(partition_keys_.assign(other.get_partition_keys()))) {
-  } else if (OB_FAIL(sub_partition_keys_.assign(other.get_sub_partition_keys()))) {
-  } else if (OB_FAIL(part_func_exprs_.assign(other.get_partition_func()))) {
-  } else {/*do nothing*/}
-  return ret;
-}
-
 int ObShardingInfo::copy_without_part_keys(const ObShardingInfo &other)
 {
   int ret = OB_SUCCESS;

@@ -583,25 +583,6 @@ int ObLatch::wrlock(
   return ret;
 }
 
-int ObLatch::wr2rdlock(const uint32_t *puid)
-{
-  int ret = OB_SUCCESS;
-  if (!is_wrlocked_by(puid)) {
-    ret = OB_ERR_UNEXPECTED;
-    COMMON_LOG(WARN, "The latch is not write locked, ", K(ret));
-  } else {
-    uint32_t lock = lock_;
-    while (!ATOMIC_BCAS(&lock_, lock, (lock & WAIT_MASK) + 1)) {
-      lock = lock_;
-      PAUSE();
-    }
-    bool only_rd_wait = true;
-    if (OB_FAIL(ObLatchWaitQueue::get_instance().wake_up(*this, only_rd_wait))) {
-    }
-  }
-  return ret;
-}
-
 int ObLatch::unlock(const uint32_t *puid)
 {
   int ret = OB_SUCCESS;

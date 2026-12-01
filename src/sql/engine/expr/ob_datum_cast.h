@@ -52,25 +52,6 @@ struct ObUserLoggingCtx;
 class ObDataTypeCastUtil
 {
 public:
-  static int common_string_decimalint_wrap(const ObExpr &expr, const ObString &in_str,
-                                          const ObUserLoggingCtx *user_logging_ctx,
-                                          ObDecimalIntBuilder &res_val);
-  static int common_string_number_wrap(const ObExpr &expr,
-                                      const ObString &in_str,
-                                      const ObUserLoggingCtx *user_logging_ctx,
-                                      ObIAllocator &alloc,
-                                      number::ObNumber &nmb);
-  static int common_uint_int_wrap(const ObExpr &expr, const ObObjType &out_type, uint64_t in_val,
-                                  ObEvalCtx &ctx, int64_t &out_val);
-  static int common_double_float_wrap(const ObExpr &expr, const double in_val, float &out_val);
-  static int common_double_int_wrap(const double in, int64_t &out,
-                                    const int64_t trunc_min_value, const int64_t trunc_max_value);
-  static int common_number_datetime_wrap(const number::ObNumber nmb, const ObTimeConvertCtx &cvrt_ctx,
-                                         int64_t &out_val, const ObCastMode cast_mode,
-                                         bool is_mysql_compat_dates);
-  static int common_number_date_wrap(const number::ObNumber &nmb, const ObCastMode cast_mode,
-                                     int32_t &out_val, bool is_mysql_compat_dates);
-  static int common_string_float_wrap(const ObExpr &expr, const ObString &in_str, float &out_val);
 
   template <typename IN_TYPE>
   static int common_floating_number_wrap(const IN_TYPE in_val,
@@ -419,7 +400,6 @@ int common_string_double(const ObExpr &expr,
                          ObDatum &res_datum);
 
 
-int get_cast_ret_wrap(const ObCastMode &cast_mode, int ret, int &warning);
 // Perform datetime to string conversion, except for ob_datum_cast.cpp which needs to use it, some expressions also need to convert the result
 // From datetime to string, for example ObExprTimeStampAdd
 int common_datetime_string(const ObExpr &expr,
@@ -438,32 +418,10 @@ int check_decimalint_accuracy(const ObCastMode cast_mode,
                               const ObPrecision precision, const ObScale scale,
                               ObDecimalIntBuilder &res_val, int &warning);
 
-inline bool decimal_int_truncated_check(const ObDecimalInt *decint, const int32_t int_bytes,
-                                       const unsigned scale)
-{
-#define TRUNC_CHECK(int_type) \
-  if (wide::ObDecimalIntConstValue::get_int_bytes_by_precision(scale) > int_bytes) {  \
-    bret = (*reinterpret_cast<const int_type *>(decint)) != 0;              \
-  } else {                                                                  \
-    const int_type sf = get_scale_factor<int_type>(scale);                  \
-    bret = (((*reinterpret_cast<const int_type *>(decint)) % sf) != 0);     \
-  }
-
-  int ret = OB_SUCCESS;
-  bool bret = false;
-  DISPATCH_WIDTH_TASK(int_bytes, TRUNC_CHECK);
-  return bret;
-#undef TRUNC_CHECK
-}
 // copied from ob_obj_cast.cpp, function logic has not been modified, only changed the input parameter from ObObj to ObDatum
 class ObDatumHexUtils
 {
 public:
-static int hextoraw_string(const ObExpr &expr,
-                    const common::ObString &in_str,
-                    ObEvalCtx &ctx,
-                    ObDatum &res_datum,
-                    bool &has_set_res);
 static int get_uint(const common::ObObjType &in_type,
                     const int8_t scale,
                     const common::ObDatum &in,
@@ -581,9 +539,6 @@ public:
                                      const ObCastMode cast_mode, ObDecimalIntBuilder &val,
                                      const ObUserLoggingCtx *column_conv_ctx = NULL);
 
-  static int align_decint_precision_unsafe(const ObDecimalInt *decint, const int32_t int_bytes,
-                                           const int32_t expected_int_bytes,
-                                           ObDecimalIntBuilder &res);
   static void get_decint_cast(ObObjTypeClass in_tc, ObPrecision in_prec, ObScale in_scale,
                               ObPrecision out_prec, ObScale out_scale, bool is_explicit,
                               ObExpr::EvalBatchFunc &batch_cast_func, ObExpr::EvalFunc &cast_func);

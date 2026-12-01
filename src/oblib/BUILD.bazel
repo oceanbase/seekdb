@@ -264,7 +264,6 @@ cc_library(
         "lib/worker.h",
     ],
     deps = [
-        "//src/oblib/easy:easy",
         ":oblib_collections_primitives",
         ":oblib_concurrency_primitives",
         ":oblib_diagnostics_primitives",
@@ -343,6 +342,7 @@ cc_library(
         "common/row/ob_row_desc.h",
         "common/row/ob_row_iterator.h",
         "common/row/ob_row_store.h",
+        "common/row/ob_row_store_block_list.h",
         "common/row/ob_row_util.h",
         "common/rowkey/ob_rowkey.h",
         "common/rowkey/ob_rowkey_info.h",
@@ -378,7 +378,6 @@ cc_library(
         "common/xml/ob_xpath.h",
     ],
     deps = [
-        "//src/oblib/easy:easy",
         ":common_sql_mode",
         ":oblib_base",
         ":oblib_encoding_primitives",
@@ -448,7 +447,6 @@ cc_library(
 cc_library(
     name = "oblib_diagnostics_primitives",
     hdrs = [
-        "lib/oblog/ob_easy_log.h",
         "lib/oblog/ob_log_level.h",
         "lib/oblog/ob_log_time_fmt.h",
         "lib/wait_event/ob_inner_sql_wait_type.h",
@@ -463,6 +461,7 @@ cc_library(
 cc_library(
     name = "oblib_encoding_primitives",
     hdrs = [
+        "lib/charset/ob_byteorder.h",
         "lib/charset/ob_config.h",
         "lib/charset/ob_template_helper.h",
         "lib/checksum/ob_checksum_utils.h",
@@ -561,7 +560,6 @@ cc_library(
     ],
     deps = [
         "//rust:sql_nio_headers",
-        "//src/oblib/easy:easy",
         ":oblib_base",
         ":oblib_common",
         ":oblib_foundation",
@@ -622,7 +620,6 @@ cc_library(
 _OBLIB_PRIVATE_HEADERS = [
     "common/cell/ob_cell_reader.h",
     "common/xml/ob_path_parser.h",
-    "lib/charset/ob_byteorder.h",
     "lib/charset/ob_ctype_bin_tab.h",
     "lib/charset/ob_ctype_uca_tab.h",
     "lib/charset/ob_ctype_utf8_tab.h",
@@ -659,7 +656,6 @@ cc_library(
         "//bazel/third_party:mariadb_headers",
         "//rust:crypto_headers",
         "//bazel/third_party:vsag_headers",
-        "//src/oblib/easy:easy",
     ],
     includes = ["."],
     features = ["layering_check"],
@@ -748,7 +744,6 @@ grouped_unity_cc_library(
     implementation_deps = [
         ":_oblib_implementation_headers",
         ":oblib_foundation",
-        "//src/oblib/easy:easy",
     ],
     copts = OBLIB_C_COPTS + openmp_copts(),
     local_defines = OBLIB_LOCAL_DEFINES,
@@ -830,7 +825,6 @@ grouped_unity_cc_library(
     implementation_deps = [
         ":_oblib_implementation_headers",
         ":oblib_foundation",
-        "//src/oblib/easy:easy",
         "//rust:sql_nio",
     ],
     copts = OBLIB_CXX_COPTS,

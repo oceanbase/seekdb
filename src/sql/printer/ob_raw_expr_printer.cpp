@@ -83,11 +83,9 @@ int ObRawExprPrinter::do_print(ObRawExpr *expr, ObStmtScope scope, bool only_col
     print_cte_ = print_cte;
     if (T_HAVING_SCOPE == scope_ ||
         T_WHERE_SCOPE == scope_ ||
-        T_ON_SCOPE == scope_) {
-      if (OB_FAIL(print_bool_expr(expr))) {
-      }
-    } else if (T_FIELD_LIST_SCOPE == scope_) {
-      if (OB_FAIL(print_select_expr(expr))) {
+        T_ON_SCOPE == scope_ ||
+        T_FIELD_LIST_SCOPE == scope_) {
+      if (OB_FAIL(print_with_stack_check(expr))) {
       }
     } else {
       if (OB_FAIL(print(expr))) {
@@ -97,19 +95,7 @@ int ObRawExprPrinter::do_print(ObRawExpr *expr, ObStmtScope scope, bool only_col
   return ret;
 }
 
-int ObRawExprPrinter::print_bool_expr(ObRawExpr *expr)
-{
-  int ret = OB_SUCCESS;
-  if (OB_ISNULL(buf_) || OB_ISNULL(pos_) || OB_ISNULL(expr)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else {
-    if (OB_FAIL(SMART_CALL(print(expr)))) {
-    }
-  }
-  return ret;
-}
-
-int ObRawExprPrinter::print_select_expr(ObRawExpr *expr)
+int ObRawExprPrinter::print_with_stack_check(ObRawExpr *expr)
 {
   int ret = OB_SUCCESS;
   if (OB_ISNULL(buf_) || OB_ISNULL(pos_) || OB_ISNULL(expr)) {

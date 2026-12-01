@@ -463,15 +463,6 @@ int ObPxMsgProc::on_interrupted(ObExecContext &ctx, const ObInterruptCode &ic)
   return ret;
 }
 
-// TODO
-int ObPxMsgProc::on_sqc_init_fail(ObDfo &dfo, ObPxSqcMeta &sqc)
-{
-  int ret = OB_SUCCESS;
-  UNUSED(dfo);
-  UNUSED(sqc);
-  return ret;
-}
-
 int ObPxTerminateMsgProc::on_sqc_finish_msg(ObExecContext &ctx, const ObPxFinishSqcResultMsg &pkt)
 {
   int ret = OB_SUCCESS;
@@ -541,14 +532,6 @@ int ObPxTerminateMsgProc::on_eof_row(ObExecContext &ctx)
 {
   int ret = OB_SUCCESS;
   UNUSED(ctx);
-  return ret;
-}
-
-int ObPxTerminateMsgProc::on_sqc_init_fail(ObDfo &dfo, ObPxSqcMeta &sqc)
-{
-  int ret = OB_SUCCESS;
-  UNUSED(dfo);
-  UNUSED(sqc);
   return ret;
 }
 

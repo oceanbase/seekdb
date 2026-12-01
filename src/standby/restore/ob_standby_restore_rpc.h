@@ -48,7 +48,6 @@ public:
   int assign(const ObMigrationSSTableParam &other);
   int build_from_sstable(const ObSSTable &sstable);
   int check_sstable_meta(const ObSSTableMeta &sstable_meta) const;
-  int get_merge_res(ObSSTableMergeRes &res) const;
   int serialize(char *buf, const int64_t len, int64_t &pos) const;
   int deserialize(const char *buf, const int64_t len, int64_t &pos);
   int64_t get_serialize_size() const;

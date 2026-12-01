@@ -325,11 +325,6 @@ void ObPhysicalPlan::inc_delayed_px_querys()
   ATOMIC_INC(&(stat_.delayed_px_querys_));
 }
 
-bool ObPhysicalPlan::is_stmt_modify_trans() const
-{
-  return is_sfu_ || ObStmt::is_dml_write_stmt(stmt_type_);
-}
-
 int ObPhysicalPlan::init_operator_stats()
 {
   int ret = OB_SUCCESS;

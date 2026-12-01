@@ -280,25 +280,6 @@ int ObDDLIndexBlockRowIterator::get_current(const ObIndexBlockRowHeader *&idx_ro
   return ret;
 }
 
-int ObDDLIndexBlockRowIterator::inner_get_current(const ObIndexBlockRowHeader *&idx_row_header,
-                                                  ObCommonDatumRowkey &endkey)
-{
-  int ret = OB_SUCCESS;
-  bool is_start_key = false;
-  bool is_end_key = false;
-  idx_row_header = nullptr;
-  endkey.reset();
-  if (IS_NOT_INIT) {
-    ret = OB_NOT_INIT;
-  } else if (OB_ISNULL(cur_tree_value_)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else {
-    idx_row_header = &(cur_tree_value_->header_);
-    endkey.set_compact_rowkey(&(cur_tree_value_->block_meta_->end_key_));
-  }
-  return ret;
-}
-
 int ObDDLIndexBlockRowIterator::get_next(const ObIndexBlockRowHeader *&idx_row_header,
                                          ObCommonDatumRowkey &endkey,
                                          bool &is_scan_left_border,
@@ -321,7 +302,7 @@ int ObDDLIndexBlockRowIterator::get_next(const ObIndexBlockRowHeader *&idx_row_h
   bool is_end_key = false;
   if (IS_NOT_INIT) {
     ret = OB_NOT_INIT;
-  } else if (OB_FAIL(inner_get_current(idx_row_header, endkey))) {
+  } else if (OB_FAIL(ObDDLIndexBlockRowIterator::get_current(idx_row_header, endkey))) {
   } else if (OB_UNLIKELY(nullptr == idx_row_header || !endkey.is_valid())) {
     ret = OB_ERR_UNEXPECTED;
   } else if (OB_UNLIKELY((idx_row_header->is_data_index() && !idx_row_header->is_major_node()) ||

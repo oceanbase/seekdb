@@ -679,13 +679,10 @@ int ObPLRoutineTable::get_routine_info(int64_t routine_idx, const ObPLRoutineInf
 
 int ObPLRoutineTable::get_routine_info(int64_t routine_idx, ObPLRoutineInfo *&routine_info)
 {
-  int ret = OB_SUCCESS;
-  routine_info = NULL;
-  if (routine_idx < 0 || routine_idx >= get_count()) {
-    ret = OB_ERR_UNEXPECTED;
-  } else {
-    routine_info = routine_infos_[routine_idx];
-  }
+  routine_info = nullptr;
+  const ObPLRoutineInfo *info = nullptr;
+  const int ret = static_cast<const ObPLRoutineTable &>(*this).get_routine_info(routine_idx, info);
+  routine_info = const_cast<ObPLRoutineInfo *>(info);
   return ret;
 }
 

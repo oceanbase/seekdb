@@ -17,7 +17,7 @@ syntax = "proto3";
 package standbyservice;
 
 service StandbyService {
-  // Server streaming RPC: fetch ls view stream (ls meta first, then tablet infos)
+  // The LS view stream holds the source view until the client closes it.
   rpc fetch_ls_view(FetchLSViewReq) returns (stream FetchLSViewRes);
   // Server streaming RPC: fetch tablet info stream
   rpc fetch_tablet_info(FetchTabletInfoReq) returns (stream FetchTabletInfoRes);
@@ -44,11 +44,14 @@ enum FetchLSViewEntryType {
   LS_META_PACKAGE = 0;
   // Following messages: serialized ObCopyTabletInfo
   TABLET_INFO = 1;
+  // End of the listing. The stream remains open for the rest of the copy.
+  VIEW_END = 2;
 }
 
 message FetchLSViewReq {
   bytes buf = 1;
   uint64 size = 2;
+  string copy_view_id = 3;
 }
 
 message FetchLSViewRes {
@@ -70,6 +73,7 @@ message FetchTabletInfoRes {
 message FetchTabletSSTableInfoReq {
   bytes buf = 1;
   uint64 size = 2;
+  string copy_view_id = 3;
 }
 
 message FetchTabletSSTableInfoRes {
@@ -80,6 +84,7 @@ message FetchTabletSSTableInfoRes {
 message FetchSSTableMacroInfoReq {
   bytes buf = 1;
   uint64 size = 2;
+  string copy_view_id = 3;
 }
 
 message FetchSSTableMacroInfoRes {
@@ -90,6 +95,7 @@ message FetchSSTableMacroInfoRes {
 message FetchMacroBlockReq {
   bytes buf = 1;
   uint64 size = 2;
+  string copy_view_id = 3;
 }
 
 message FetchMacroBlockRes {

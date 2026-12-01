@@ -1042,7 +1042,6 @@ private:
   int add_dag_into_list_and_map_(
     const ObDagListIndex list_index,
     ObIDag &dag);
-  int get_stored_dag_(ObIDag &dag, ObIDag *&stored_dag);
   int inner_add_dag_(
     const bool check_size_overflow,
     ObIDag *&dag);
@@ -1165,7 +1164,6 @@ public:
   void set_fast_schedule_dag_net() { ATOMIC_SET(&fast_schedule_dag_net_, true); }
   void clear_fast_schedule_dag_net() { ATOMIC_SET(&fast_schedule_dag_net_, false); }
   bool dag_count_overflow(const ObDagType::ObDagTypeEnum type);
-  int64_t allowed_schedule_dag_count(const ObDagType::ObDagTypeEnum type);
   int64_t get_dag_count(const ObDagType::ObDagTypeEnum type);
   int64_t get_running_task_cnt(const ObDagPrio::ObDagPrioEnum priority);
   int get_limit(const int64_t prio, int64_t &limit);

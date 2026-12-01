@@ -39,14 +39,6 @@ private:
   int resolve_table_names_and_strategy_(const peg::MergeTableDefinition &syntax, ObMergeTableStmt &stmt,
                                         common::ObString &inc_table_name, common::ObString &inc_db_name,
                                         common::ObString &cur_table_name, common::ObString &cur_db_name);
-  int get_table_schemas_(const common::ObString &cur_db_name, const common::ObString &cur_table_name,
-                         const common::ObString &inc_db_name, const common::ObString &inc_table_name,
-                         const share::schema::ObTableSchema *&cur_schema,
-                         const share::schema::ObTableSchema *&inc_schema);
-  int collect_and_validate_columns_(const share::schema::ObTableSchema *cur_schema,
-                                    const share::schema::ObTableSchema *inc_schema,
-                                    common::ObIArray<common::ObString> &pk_cols,
-                                    common::ObIArray<common::ObString> &val_cols);
   int build_merge_sqls_(ObMergeTableStmt &stmt,
                         const common::ObString &cur_db_name, const common::ObString &cur_table_name,
                         const common::ObString &inc_db_name, const common::ObString &inc_table_name,

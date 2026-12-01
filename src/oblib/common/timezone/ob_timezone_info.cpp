@@ -729,10 +729,7 @@ ObTZIDHashNode* ObTZIDPosAlloc::alloc_node(ObTimeZoneInfoPos *value)
 
 void ObTZIDPosAlloc::free_node(ObTZIDHashNode *node)
 {
-  if (NULL != node) {
-    op_free(node);
-    node = NULL;
-  }
+  op_free(node);
 }
 
 
@@ -750,10 +747,7 @@ ObTZNameHashNode* ObTZNameIDAlloc::alloc_node(ObTZNameIDInfo *value)
 
 void ObTZNameIDAlloc::free_node(ObTZNameHashNode *node)
 {
-  if (NULL != node) {
-    op_free(node);
-    node = NULL;
-  }
+  op_free(node);
 }
 
 int ObTZInfoMap::init(const lib::ObMemAttr &attr)

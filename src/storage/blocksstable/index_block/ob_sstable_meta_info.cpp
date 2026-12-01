@@ -61,16 +61,11 @@ int ObRootBlockInfo::serialize(char *buf, const int64_t buf_len, int64_t &pos) c
   } else if (OB_UNLIKELY(ObMicroBlockData::DDL_BLOCK_TREE == block_data_.type_)) {
     ret = OB_ERR_UNEXPECTED;
   } else {
-    int64_t tmp_pos = 0;
     const int64_t len = get_serialize_size_();
     OB_UNIS_ENCODE(ROOT_BLOCK_INFO_VERSION);
     OB_UNIS_ENCODE(len);
-    if (OB_FAIL(ret)) {
-    } else if (OB_FAIL(serialize_(buf + pos, buf_len, tmp_pos))) {
-    } else if (OB_UNLIKELY(len != tmp_pos)) {
-      ret = OB_ERR_UNEXPECTED;
-    } else {
-      pos += tmp_pos;
+    if (OB_SUCC(ret)) {
+      ret = serialize_sstable_meta_payload(buf, buf_len, pos, len, *this, &ObRootBlockInfo::serialize_);
     }
   }
   return ret;
@@ -653,16 +648,11 @@ int ObSSTableMacroInfo::serialize(char *buf, const int64_t buf_len, int64_t &pos
   if (OB_ISNULL(buf) || OB_UNLIKELY(buf_len <= 0)) {
     ret = OB_INVALID_ARGUMENT;
   } else {
-    int64_t tmp_pos = 0;
     const int64_t len = get_serialize_size_();
     OB_UNIS_ENCODE(MACRO_INFO_VERSION);
     OB_UNIS_ENCODE(len);
-    if (OB_FAIL(ret)) {
-    } else if (OB_FAIL(serialize_(buf + pos, buf_len, tmp_pos))) {
-    } else if (OB_UNLIKELY(len != tmp_pos)) {
-      ret = OB_ERR_UNEXPECTED;
-    } else {
-      pos += tmp_pos;
+    if (OB_SUCC(ret)) {
+      ret = serialize_sstable_meta_payload(buf, buf_len, pos, len, *this, &ObSSTableMacroInfo::serialize_);
     }
   }
   return ret;

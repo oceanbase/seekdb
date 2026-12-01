@@ -20,6 +20,7 @@
 #define USING_LOG_PREFIX STORAGE
 #include "ob_complement_data_task.h"
 #include "data_plane/ddl/ob_ddl_coordinator.h"
+#include "storage/ddl/ob_ddl_storage_util.h"
 #include "logservice/ob_log_service.h"
 #include "storage/tx_storage/ob_ls_service.h"
 #include "share/ob_ddl_checksum.h"
@@ -525,9 +526,7 @@ int ObComplementDataDag::create_first_task()
 
 bool ObComplementDataDag::ignore_warning()
 {
-  return OB_EAGAIN == dag_ret_
-    || OB_NEED_RETRY == dag_ret_
-    || OB_TASK_EXPIRED == dag_ret_;
+  return ObDDLStorageUtil::ignore_task_warning(dag_ret_);
 }
 
 int ObComplementDataDag::prepare_context()
@@ -662,17 +661,7 @@ ObComplementPrepareTask::~ObComplementPrepareTask()
 
 int ObComplementPrepareTask::init(ObComplementDataParam &param, ObComplementDataContext &context)
 {
-  int ret = OB_SUCCESS;
-  if (OB_UNLIKELY(is_inited_)) {
-    ret = OB_INIT_TWICE;
-  } else if (OB_UNLIKELY(!param.is_valid())) {
-    ret = OB_INVALID_ARGUMENT;
-  } else {
-    param_ = &param;
-    context_ = &context;
-    is_inited_ = true;
-  }
-  return ret;
+  return ObDDLStorageUtil::init_task_context(param, context, is_inited_, param_, context_);
 }
 
 int ObComplementPrepareTask::process()
@@ -727,16 +716,6 @@ int ObComplementWriteMacroOperator::execute(
     result_state = ObPipelineOperator::NEED_MORE_INPUT;
   }
   return ret;
-}
-
-int ObComplementWriteMacroOperator::try_execute_finish(const ObChunk &input_chunk,
-                                                       ResultState &result_state,
-                                                       ObChunk &output_chunk)
-{
-  UNUSED(input_chunk);
-  UNUSED(result_state);
-  UNUSED(output_chunk);
-  return OB_SUCCESS;
 }
 
 int ObComplementRowIterator::init(ObScan *scan)
@@ -1125,17 +1104,7 @@ ObComplementMergeTask::~ObComplementMergeTask()
 
 int ObComplementMergeTask::init(ObComplementDataParam &param, ObComplementDataContext &context)
 {
-  int ret = OB_SUCCESS;
-  if (OB_UNLIKELY(is_inited_)) {
-    ret = OB_INIT_TWICE;
-  } else if (!param.is_valid()) {
-    ret = OB_INVALID_ARGUMENT;
-  } else {
-    param_ = &param;
-    context_ = &context;
-    is_inited_ = true;
-  }
-  return ret;
+  return ObDDLStorageUtil::init_task_context(param, context, is_inited_, param_, context_);
 }
 
 /* dest major sstable checksum have been report, 

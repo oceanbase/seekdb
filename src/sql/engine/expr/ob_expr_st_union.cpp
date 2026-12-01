@@ -41,84 +41,7 @@ int ObExprSTUnion::calc_result_type2(ObExprResType &type, ObExprResType &type1,
     ObExprResType &type2, common::ObExprTypeCtx &type_ctx) const
 {
   UNUSED(type_ctx);
-  INIT_SUCC(ret);
-  if (type1.get_type() == ObNullType) {
-  } else if (!ob_is_geometry(type1.get_type()) && !ob_is_string_type(type1.get_type())) {
-    type1.set_calc_type(ObVarcharType);
-    type1.set_calc_collation_type(CS_TYPE_BINARY);
-  }
-  if (type2.get_type() == ObNullType) {
-  } else if (!ob_is_geometry(type2.get_type()) && !ob_is_string_type(type2.get_type())) {
-    type2.set_calc_type(ObVarcharType);
-    type2.set_calc_collation_type(CS_TYPE_BINARY);
-  }
-  type.set_geometry();
-  type.set_length((ObAccuracy::DDL_DEFAULT_ACCURACY[ObGeometryType]).get_length());
-  return ret;
-}
-
-int ObExprSTUnion::process_input_geometry(common::ObSrsCacheGuard &srs_guard, const ObExpr &expr, ObEvalCtx &ctx,
-    MultimodeAlloctor &allocator, ObGeometry *&geo1, ObGeometry *&geo2, bool &is_null_res,
-    const ObSrsItem *&srs)
-{
-  int ret = OB_SUCCESS;
-  ObDatum *gis_datum1 = nullptr;
-  ObDatum *gis_datum2 = nullptr;
-  ObExpr *gis_arg1 = expr.args_[0];
-  ObExpr *gis_arg2 = expr.args_[1];
-  ObObjType input_type1 = gis_arg1->datum_meta_.type_;
-  ObObjType input_type2 = gis_arg2->datum_meta_.type_;
-  is_null_res = false;
-  if (OB_FAIL(allocator.eval_arg(gis_arg1, ctx, gis_datum1)) || OB_FAIL(allocator.eval_arg(gis_arg2, ctx, gis_datum2))) {
-  } else if (gis_datum1->is_null() || gis_datum2->is_null()) {
-    is_null_res = true;
-  } else {
-    ObGeoType type1;
-    ObGeoType type2;
-    uint32_t srid1;
-    uint32_t srid2;
-    ObString wkb1 = gis_datum1->get_string();
-    ObString wkb2 = gis_datum2->get_string();
-    bool is_geo1_valid = false;
-    bool is_geo2_valid = false;
-    if (OB_FAIL(ObTextStringHelper::read_real_string_data_with_copy(ctx.exec_ctx_, allocator,
-            *gis_datum1,
-            gis_arg1->datum_meta_,
-            gis_arg1->obj_meta_.has_lob_header(),
-            wkb1))) {
-    } else if (OB_FAIL(ObTextStringHelper::read_real_string_data_with_copy(ctx.exec_ctx_, allocator,
-                   *gis_datum2,
-                   gis_arg2->datum_meta_,
-                   gis_arg2->obj_meta_.has_lob_header(),
-                   wkb2))) {
-    } else if (OB_FAIL(ObGeoTypeUtil::get_type_srid_from_wkb(wkb1, type1, srid1))) {
-      if (ret == OB_ERR_GIS_INVALID_DATA) {
-        LOG_USER_ERROR(OB_ERR_GIS_INVALID_DATA, N_ST_UNION);
-      }
-    } else if (OB_FAIL(ObGeoTypeUtil::get_type_srid_from_wkb(wkb2, type2, srid2))) {
-      if (ret == OB_ERR_GIS_INVALID_DATA) {
-        LOG_USER_ERROR(OB_ERR_GIS_INVALID_DATA, N_ST_UNION);
-      }
-    } else if (srid1 != srid2) {
-      ret = OB_ERR_GIS_DIFFERENT_SRIDS;
-      LOG_USER_ERROR(OB_ERR_GIS_DIFFERENT_SRIDS, N_ST_UNION, srid1, srid2);
-    } else if (OB_FAIL(ObGeoExprUtils::get_srs_item(
-                   ctx, srs_guard, wkb1, srs, true, N_ST_UNION))) {
-    } else if (OB_FAIL(ObGeoExprUtils::build_geometry(allocator,
-                   wkb1,
-                   geo1,
-                   srs,
-                   N_ST_UNION,
-                   ObGeoBuildFlag::GEO_ALLOW_3D_DEFAULT | GEO_RESERVE_3D | GEO_NOT_COPY_WKB))) {
-    } else if (OB_FAIL(ObGeoExprUtils::build_geometry(allocator,
-                   wkb2,
-                   geo2,
-                   srs,
-                   N_ST_UNION,
-                   ObGeoBuildFlag::GEO_ALLOW_3D_DEFAULT | GEO_RESERVE_3D | GEO_NOT_COPY_WKB))) {
-    }
-  }
-  return ret;
+  return ObGeoExprUtils::calc_binary_geometry_result_type(type, type1, type2);
 }
 
 int ObExprSTUnion::eval_st_union(const ObExpr &expr, ObEvalCtx &ctx, ObDatum &res)
@@ -137,7 +60,8 @@ int ObExprSTUnion::eval_st_union(const ObExpr &expr, ObEvalCtx &ctx, ObDatum &re
   ObGeometry *union_res = nullptr;
   bool is_empty_res = false;
   if (OB_FAIL(
-          process_input_geometry(srs_guard, expr, ctx, temp_allocator, geo1_3d, geo2_3d, is_null_res, srs))) {
+          ObGeoExprUtils::prepare_binary_geometry_inputs(
+              N_ST_UNION, srs_guard, expr, ctx, temp_allocator, geo1_3d, geo2_3d, is_null_res, srs))) {
   } 
   ObGeoBoostAllocGuard guard{};
   lib::MemoryContext *mem_ctx = nullptr;

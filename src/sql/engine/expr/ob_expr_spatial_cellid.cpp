@@ -25,12 +25,7 @@ namespace oceanbase
 namespace sql
 {
 ObExprSpatialCellid::ObExprSpatialCellid(common::ObIAllocator &alloc)
-    : ObFuncExprOperator(alloc,
-                         T_FUN_SYS_SPATIAL_CELLID,
-                         N_SPATIAL_CELLID,
-                         1,
-                         NOT_VALID_FOR_GENERATED_COL,
-                         NOT_ROW_DIMENSION)
+    : SpatialIndexPlaceholderExpr(alloc, T_FUN_SYS_SPATIAL_CELLID, N_SPATIAL_CELLID)
 {
 
 }
@@ -50,37 +45,6 @@ int ObExprSpatialCellid::calc_result_type1(ObExprResType &type,
   type.set_precision(ObAccuracy::DDL_DEFAULT_ACCURACY[ObUInt64Type].precision_);
   type.set_scale(ObAccuracy::DDL_DEFAULT_ACCURACY[ObUInt64Type].scale_);
   return ret;
-}
-
-// for old sql engine
-int ObExprSpatialCellid::calc_result1(common::ObObj &result,
-                                      const common::ObObj &obj,
-                                      common::ObExprCtx &expr_ctx) const
-{
-  UNUSED(obj);
-  UNUSED(expr_ctx);
-  result.set_null();
-  return OB_SUCCESS;
-}
-
-int ObExprSpatialCellid::eval_spatial_cellid(const ObExpr &expr,
-                                             ObEvalCtx &ctx,
-                                             ObDatum &res)
-{
-  UNUSED(expr);
-  UNUSED(ctx);
-  res.set_null();
-  return OB_SUCCESS;
-}
-
-int ObExprSpatialCellid::cg_expr(ObExprCGCtx &expr_cg_ctx,
-                                 const ObRawExpr &raw_expr,
-                                 ObExpr &rt_expr) const
-{
-  UNUSED(expr_cg_ctx);
-  UNUSED(raw_expr);
-  rt_expr.eval_func_ = eval_spatial_cellid;
-  return OB_SUCCESS;
 }
 
 } // namespace sql

@@ -135,7 +135,6 @@ public:
   double get_read_materialized_per_row_cost(const OptSystemStat& stat) const;
   double get_per_aggr_func_cost(const OptSystemStat& stat) const;
   double get_per_win_func_cost(const OptSystemStat& stat) const;
-  double get_cpu_operator_cost(const OptSystemStat& stat) const;
   double get_join_per_row_cost(const OptSystemStat& stat) const;
   double get_build_hash_per_row_cost(const OptSystemStat& stat) const;
   double get_probe_hash_per_row_cost(const OptSystemStat& stat) const;

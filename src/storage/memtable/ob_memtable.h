@@ -231,12 +231,6 @@ public: // derived from ObITable
       storage::ObTableAccessContext &context,
       const bool check_exist,
       ObRowsInfo &rows_info);
-  int check_rows_locked_on_ddl_merge_sstable(
-      blocksstable::ObSSTable *sstable,
-      const bool check_exist,
-      const storage::ObTableIterParam &param,
-      storage::ObTableAccessContext &context,
-      ObRowsInfo &rows_info);
 
 
   // lock is used to lock the row(s)

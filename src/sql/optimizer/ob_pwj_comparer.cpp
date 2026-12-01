@@ -413,13 +413,6 @@ int ObStrictPwjComparer::get_used_partition_indexes(const int64_t part_count,
       ret = used_partition_indexes.push_back(i);
     }
   }
-  // for (int64_t i = 0; OB_SUCC(ret) && i < part_count; ++i) {
-  //   if (ObOptimizerUtil::find_item(all_partition_indexes, i)) {
-  //     if (OB_FAIL(used_partition_indexes.push_back(i))) {
-  //       LOG_WARN("failed to push back ob partition", K(ret));
-  //     }
-  //   }
-  // }
   return ret;
 }
 

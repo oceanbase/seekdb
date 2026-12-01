@@ -421,22 +421,6 @@ uint64_t ObExecContext::get_ser_version() const
   return SER_VERSION_1;
 }
 
-int ObExecContext::get_exec_stat_collector(ObExecStatCollector *&collector)
-{
-  int ret = OB_SUCCESS;
-  collector = exec_stat_collector_;
-  if (OB_ISNULL(collector)) {
-    void *buf = allocator_.alloc(sizeof(ObExecStatCollector));
-    if (OB_ISNULL(buf)) {
-      ret = OB_ALLOCATE_MEMORY_FAILED;
-    } else {
-      collector = new (buf) ObExecStatCollector();
-      exec_stat_collector_ = collector;
-    }
-  }
-  return ret;
-}
-
 void ObExecContext::reset_op_ctx()
 {
   reset_expr_op();
@@ -1263,14 +1247,8 @@ int ObExecContext::get_subschema_id_by_type_info(const ObObjMeta &obj_meta,
                                                  const ObIArray<common::ObString> &type_info,
                                                  uint16_t &subschema_id)
 {
-  int ret = OB_SUCCESS;
-  if (OB_ISNULL(phy_plan_ctx_)) {
-    ret = OB_NOT_INIT;
-    SQL_ENG_LOG(WARN, "not phyical plan ctx for reverse mapping", K(ret), K(lbt()));
-  } else {
-    ret = phy_plan_ctx_->get_subschema_id_by_type_info(obj_meta, type_info, subschema_id);
-  }
-  return ret;
+  return static_cast<const ObExecContext &>(*this).get_subschema_id_by_type_info(
+      obj_meta, type_info, subschema_id);
 }
 
 int ObExecContext::get_subschema_id_by_type_info(const ObObjMeta &obj_meta,
@@ -1287,16 +1265,9 @@ int ObExecContext::get_subschema_id_by_type_info(const ObObjMeta &obj_meta,
   return ret;
 }
 
-int ObExecContext::get_subschema_id_by_type_string(const ObString &type_string, uint16_t &subschema_id) 
+int ObExecContext::get_subschema_id_by_type_string(const ObString &type_string, uint16_t &subschema_id)
 {
-  int ret = OB_SUCCESS;
-  if (OB_ISNULL(phy_plan_ctx_)) {
-    ret = OB_NOT_INIT;
-    SQL_ENG_LOG(WARN, "not phyical plan ctx for reverse mapping", K(ret), K(lbt()));
-  } else {
-    ret = phy_plan_ctx_->get_subschema_id_by_type_string(type_string, subschema_id);
-  }
-  return ret;
+  return static_cast<const ObExecContext &>(*this).get_subschema_id_by_type_string(type_string, subschema_id);
 }
 
 int ObExecContext::get_subschema_id_by_type_string(const ObString &type_string, uint16_t &subschema_id) const

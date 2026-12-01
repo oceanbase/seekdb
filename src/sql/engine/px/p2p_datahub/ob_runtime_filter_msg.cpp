@@ -470,11 +470,11 @@ int ObRFRangeFilterMsg::get_min(
   // the reason we remove the OB_ISNULL(l.ptr_) condition is that when l is a empty char with l.ptr=0x0 and
   // l.len=0 and null_=false, it should not be covered by r directly
   if (is_empty_) {
-    if (OB_FAIL(dynamic_copy_cell(r, l, cell_size))) {
+    if (OB_FAIL(copy_filter_cell(r, l, cell_size))) {
     }
   } else if (OB_FAIL(func.cmp_func_(l, r, cmp, access_ctx))) {
   } else if (cmp > 0) {
-    if (OB_FAIL(dynamic_copy_cell(r, l, cell_size))) {
+    if (OB_FAIL(copy_filter_cell(r, l, cell_size))) {
     }
   }
   return ret;
@@ -581,33 +581,6 @@ int ObRFRangeFilterMsg::adjust_cell_size()
   return ret;
 }
 
-int ObRFRangeFilterMsg::dynamic_copy_cell(const ObDatum &src, ObDatum &target, int64_t &cell_size)
-{
-  int ret = OB_SUCCESS;
-  int64_t need_size = src.len_;
-  if (src.is_null()) {
-    target.null_ = 1;
-  } else {
-    if (need_size > cell_size) {
-      need_size = need_size * 2;
-      char *buff_ptr = NULL;
-      if (OB_ISNULL(buff_ptr = static_cast<char*>(allocator_.alloc(need_size)))) {
-        ret = OB_ALLOCATE_MEMORY_FAILED;
-        SQL_LOG(WARN, "fall to alloc buff", K(need_size), K(ret));
-      } else {
-        memcpy(buff_ptr, src.ptr_, src.len_);
-        target.pack_ = src.pack_;
-        target.ptr_ = buff_ptr;
-        cell_size = need_size;
-      }
-    } else {
-      memcpy(const_cast<char *>(target.ptr_), src.ptr_, src.len_);
-      target.pack_ = src.pack_;
-    }
-  }
-  return ret;
-}
-
 int ObRFRangeFilterMsg::get_max(
     ObCmpFunc &func,
     ObDatum &l,
@@ -618,11 +591,11 @@ int ObRFRangeFilterMsg::get_max(
   int ret = OB_SUCCESS;
   int cmp = 0;
   if (is_empty_) {
-    if (OB_FAIL(dynamic_copy_cell(r, l, cell_size))) {
+    if (OB_FAIL(copy_filter_cell(r, l, cell_size))) {
     }
   } else if (OB_FAIL(func.cmp_func_(l, r, cmp, access_ctx))) {
   } else if (cmp < 0) {
-    if (OB_FAIL(dynamic_copy_cell(r, l, cell_size))) {
+    if (OB_FAIL(copy_filter_cell(r, l, cell_size))) {
     }
   }
   return ret;
@@ -646,8 +619,8 @@ int ObRFRangeFilterMsg::insert_by_row(
       } else if (datum->is_null() && !need_null_cmp_flags_.at(i)) {
         ignore_null = true;
         break;
-      } else if (OB_FAIL(dynamic_copy_cell(*datum, lower_bounds_.at(i), cells_size_.at(i).min_datum_buf_size_))) {
-      } else if (OB_FAIL(dynamic_copy_cell(*datum, upper_bounds_.at(i), cells_size_.at(i).max_datum_buf_size_))) {
+      } else if (OB_FAIL(copy_filter_cell(*datum, lower_bounds_.at(i), cells_size_.at(i).min_datum_buf_size_))) {
+      } else if (OB_FAIL(copy_filter_cell(*datum, upper_bounds_.at(i), cells_size_.at(i).max_datum_buf_size_))) {
       }
     }
     if (!ignore_null) {

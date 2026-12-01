@@ -15,6 +15,8 @@
  */
 
 #define USING_LOG_PREFIX SHARE_SCHEMA
+#include "lib/hash/ob_hashutils.h"
+#include "lib/utility/ob_serialization_helper.h"
 #include "storage/access/ob_table_param.h"
 #include "storage/access/ob_table_read_info.h"
 #include "query/resolver/ob_raw_expr_traits.h"
@@ -68,22 +70,7 @@ int ColumnHashMap::set(const uint64_t key, const int32_t value)
     ret = OB_NOT_INIT;
   } else {
     HashNode *&bucket = buckets_[key % bucket_num_];
-    HashNode *dst_node = NULL;
-    if (OB_FAIL(find_node(key, bucket, dst_node))) {
-    } else if (NULL != dst_node) {
-      ret = OB_HASH_EXIST;
-    } else {
-      HashNode *new_node =
-        static_cast<HashNode *>(allocator_.alloc(sizeof(HashNode)));
-      if (NULL == new_node) {
-        ret = OB_ALLOCATE_MEMORY_FAILED;
-      } else {
-        new_node->key_ = key;
-        new_node->value_ = value;
-        new_node->next_ = bucket;
-        bucket = new_node;
-      }
-    }
+    ret = hash::insert_chained_hash_node(is_inited(), key, value, allocator_, bucket);
   }
   return ret;
 }
@@ -95,37 +82,8 @@ int ColumnHashMap::get(const uint64_t key, int32_t &value) const
     ret = OB_NOT_INIT;
   } else {
     HashNode *&bucket = buckets_[key % bucket_num_];
-    HashNode *dst_node = NULL;
-    if (OB_FAIL(find_node(key, bucket, dst_node))) {
-    } else if (NULL == dst_node) {
-      ret = OB_HASH_NOT_EXIST;
-    } else {
-      value = dst_node->value_;
-    }
+    ret = hash::get_chained_hash_value(is_inited(), key, bucket, value);
   }
-  return ret;
-}
-
-int ColumnHashMap::find_node(const uint64_t key, HashNode *head, HashNode *&node) const
-{
-  int ret = OB_SUCCESS;
-  node = NULL;
-
-  if (!is_inited()) {
-    ret = OB_NOT_INIT;
-  } else if (NULL == head) {
-    // do-nothing
-  } else {
-    HashNode *cur_node = head;
-    while (NULL != cur_node && NULL == node) {
-      if (cur_node->key_ == key) {
-        node = cur_node;
-      } else {
-        cur_node = cur_node->next_;
-      }
-    }
-  }
-
   return ret;
 }
 
@@ -758,16 +716,7 @@ int ObTableParam::get_columns_serialize_size(const Columns &columns, int64_t &si
 int ObTableParam::serialize_columns(const Columns &columns, char *buf, const int64_t data_len,
                                     int64_t &pos)
 {
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(serialization::encode_vi64(buf, data_len, pos, columns.count()))) {
-  }
-  for (int64_t i = 0; OB_SUCC(ret) && i < columns.count(); ++i) {
-    if (OB_ISNULL(columns.at(i))) {
-      ret = OB_ERR_UNEXPECTED;
-    } else if (OB_FAIL(columns.at(i)->serialize(buf, data_len, pos))) {
-    }
-  }
-  return ret;
+  return common::serialize_counted_pointer_array(columns, buf, data_len, pos);
 }
 
 int ObTableParam::deserialize_columns(const char *buf, const int64_t data_len,
@@ -1173,41 +1122,6 @@ int ObTableParam::construct_lob_locator_param(const ObTableSchema &table_schema,
       use_lob_locator = false;
     }
   }
-
-  // generate rowid_projector
-  // if (use_lob_locator && OB_SUCC(ret)) {
-  //   ObSEArray<uint64_t, 4> rowid_col_ids;
-  //   // The lob type generates column no need partition info in rowkey table.
-  //   if (OB_FAIL(table_schema.get_rowkey_column_ids(rowid_col_ids))) {
-  //     LOG_WARN("Failed to get rowkey column ids", K(ret));
-  //   } else if (OB_FAIL(rowid_projector.init(rowid_col_ids.count()))) {
-  //     LOG_WARN("Failed to init rowid projector", K(ret));
-  //   } else {
-  //     for (int64_t i = 0; OB_SUCC(ret) && i < rowid_col_ids.count(); i++) {
-  //       bool exist = false;
-  //       for (int64_t j = 0; OB_SUCC(ret) && !exist && j < access_projector.count(); j++) {
-  //         int32_t idx = access_projector.at(j);
-  //         if (OB_ISNULL(col_param = storage_project_columns.at(idx))) {
-  //           ret = OB_ERR_UNEXPECTED;
-  //           LOG_WARN("Unexpected null col param", K(ret), K(j), K(storage_project_columns));
-  //         } else if (rowid_col_ids.at(i) == col_param->get_column_id())  {
-  //           if (OB_FAIL(rowid_projector.push_back(static_cast<int32_t>(j)))) {
-  //             LOG_WARN("Failed to push back rowid project", K(ret));
-  //           } else {
-  //             exist = true;
-  //           }
-  //         }
-  //       } // access projector end
-  //       if (!exist) {
-  //         ret = OB_INVALID_ARGUMENT;
-  //         LOG_WARN("column which rowid dependent is not exist",
-  //                  K(rowid_col_ids.at(i)), K(rowid_col_ids), K(ret));
-  //       }
-  //     }
-  //   }
-    // LOG_TRACE("construct lob locator param", K(use_lob_locator), K(rowid_projector),
-    //           K(rowid_col_ids));
-  // }
 
   return ret;
 }

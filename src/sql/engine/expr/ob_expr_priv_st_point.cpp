@@ -16,6 +16,7 @@
 
 #define USING_LOG_PREFIX SQL_ENG
 #include "sql/engine/expr/ob_expr_priv_st_point.h"
+#include "sql/engine/expr/ob_expr_lob_utils.h"
 #include "share/object/ob_obj_cast_util.h"
 #include "sql/engine/expr/ob_geo_expr_utils.h"
 
@@ -202,7 +203,7 @@ int ObExprPrivSTPoint::eval_priv_st_point(const ObExpr &expr,
   if (OB_SUCC(ret)) {
     if (is_null_result) {
       res.set_null();
-    } else if (OB_FAIL(ObGeoExprUtils::pack_geo_res(expr, ctx, res, res_wkb_buf.string()))) {
+    } else if (OB_FAIL(ObTextStringHelper::string_to_templob_result(expr, ctx, res, res_wkb_buf.string()))) {
     }
   }
 

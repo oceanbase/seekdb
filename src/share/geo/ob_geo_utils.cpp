@@ -1894,35 +1894,6 @@ static int mbr_box_to_geometry(uint32_t srid,
   return ret;
 }
 
-// only support cartisain
-int ObGeoTypeUtil::get_mbr_polygon(ObIAllocator &allocator,
-                                   const ObSrsBoundsItem *bounds,
-                                   const ObGeometry &geo_bin,
-                                   ObGeometry *&geo_bin_out)
-{
-  int ret = OB_SUCCESS;
-  ObCartesianBox box; // mbr box of input geo
-  ObCartesianBox bounds_box; // bounds box of corresponding srs
-  CREATE_WITH_TEMP_CONTEXT(lib::ContextParam().set_mem_attr("GISModule", ObCtxIds::DEFAULT_CTX_ID)) {
-    ObGeoEvalCtx gis_context(CURRENT_CONTEXT, NULL);
-    if (OB_FAIL(srs_bounds_to_mbr_box(bounds, bounds_box))) {
-    } else if (OB_FAIL(gis_context.append_geo_arg(&geo_bin))) {
-    } else if (OB_FAIL(ObGeoFuncEnvelope::eval(gis_context, box))) {
-    } else if (box.is_empty()) {
-      ret = OB_ERR_GIS_INVALID_DATA;
-      // how about some box points is nan?
-    } else {
-      ObCartesianBox final; // result box
-      boost::geometry::intersection(box, bounds_box, final);
-      if (final.is_empty()) {
-        ret = OB_EMPTY_RESULT;
-      } else if (OB_FAIL(mbr_box_to_geometry(geo_bin.get_srid(), allocator, final, geo_bin_out))) {
-      } else { /* do nothing */ }
-    }
-  }
-  return ret;
-}
-
 // fix 
 int ObGeoTypeUtil::eval_point_box_intersects(const ObSrsItem *srs_item,
                                              const ObGeometry *geo1,
@@ -1960,111 +1931,6 @@ int ObGeoTypeUtil::eval_point_box_intersects(const ObSrsItem *srs_item,
   return ret;
 }
 
-int ObGeoTypeUtil::geo_type_in_collection(uint64_t etype, uint64_t interpretation, ObGeoType &type)
-{
-  INIT_SUCC(ret);
-  type = ObGeoType::GEOMETRY;
-
-  switch (etype) {
-    case 1: {
-      if (interpretation == 1) {
-        type = ObGeoType::POINT;
-      } else if (interpretation > 1) {
-        type = ObGeoType::MULTIPOINT;
-      } else {
-        ret = OB_NOT_SUPPORTED;
-      }
-      break;
-    }
-
-    case 2: {
-      if (interpretation == 1) {
-        type = ObGeoType::LINESTRING;
-      } else {
-        ret = OB_NOT_SUPPORTED;
-      }
-      break;
-    }
-
-    case 1003: {
-      if (interpretation == 1 || interpretation == 3) {
-        type = ObGeoType::POLYGON;
-      } else {
-        ret = OB_NOT_SUPPORTED;
-      }
-      break;
-    }
-
-    case 2003: {
-      if (interpretation == 1 || interpretation == 3) {
-        type = ObGeoType::POLYGON;
-      } else {
-        ret = OB_NOT_SUPPORTED;
-      }
-      break;
-    }
-
-    default: {
-      ret = OB_NOT_SUPPORTED;
-      break;
-    }
-  }
-
-  return ret;
-}
-
-int ObGeoTypeUtil::get_num_by_gtype(ObGeoType geo_type, uint64_t &num)
-{
-  int ret = OB_SUCCESS;
-  switch (geo_type) {
-    case ObGeoType::POINT :
-      num = 2001;
-      break;
-    case ObGeoType::POINTZ :
-      num = 3001;
-      break;
-    case ObGeoType::LINESTRING :
-      num = 2002;
-      break;
-    case ObGeoType::LINESTRINGZ :
-      num = 3002;
-      break;
-    case ObGeoType::POLYGON :
-      num = 2003;
-      break;
-    case ObGeoType::POLYGONZ :
-      num = 3003;
-      break;
-    case ObGeoType::MULTIPOINT :
-      num = 2005;
-      break;
-    case ObGeoType::MULTIPOINTZ :
-      num = 3005;
-      break;
-    case ObGeoType::MULTILINESTRING :
-      num = 2006;
-      break;
-    case ObGeoType::MULTILINESTRINGZ :
-      num = 3006;
-      break;
-    case ObGeoType::MULTIPOLYGON :
-      num = 2007;
-      break;
-    case ObGeoType::MULTIPOLYGONZ :
-      num = 3007;
-      break;
-    case ObGeoType::GEOMETRYCOLLECTION :
-      num = 2004;
-      break;
-    case ObGeoType::GEOMETRYCOLLECTIONZ :
-      num = 3004;
-      break;
-    default :
-      ret = OB_INVALID_ARGUMENT;
-  }
-  return ret;
-}
-
 int ObGeoTypeUtil::append_point(double x, double y, ObWkbBuffer &wkb_buf)
 {
   int ret = OB_SUCCESS;
@@ -2099,25 +1965,6 @@ int ObGeoTypeUtil::rectangle_to_swkb(double xmin, double ymin, double xmax, doub
 
 
 
-
-int ObGeoTypeUtil::number_to_double(const number::ObNumber &num_val, double &res)
-{
-  int ret = OB_SUCCESS;
-  char buf[MAX_DOUBLE_PRINT_SIZE] = {0};
-  int64_t pos = 0;
-  if (OB_FAIL(num_val.format(buf, sizeof(buf), pos, -1))) {
-  } else {
-    char *endptr = NULL;
-    int err = 0;
-    double val = ObCharset::strntod(buf, pos, &endptr, &err);
-    if (EOVERFLOW == err && (-DBL_MAX == res || DBL_MAX == res)) {
-      ret = OB_DATA_OUT_OF_RANGE;
-    } else {
-      res = val;
-    }
-  }
-  return ret;
-}
 
 bool ObGeoTypeUtil::is_3d_geo_type(ObGeoType geo_type) {
   return geo_type == ObGeoType::POINTZ || geo_type == ObGeoType::LINESTRINGZ ||
@@ -2729,22 +2576,6 @@ bool ObGeoTypeUtil::need_get_srs(const uint32_t srid)
     ret_bool = false;
   }
   return ret_bool;
-}
-
-int ObGeoTypeUtil::print_double(double val, ObStringBuffer &buf)
-{
-  INIT_SUCC(ret);
-
-  if (OB_FAIL(buf.reserve(DOUBLE_TO_STRING_CONVERSION_BUFFER_SIZE + 1))) {
-  } else {
-    char *start = buf.ptr() + buf.length();
-    uint64_t len = ob_gcvt(val, ob_gcvt_arg_type::OB_GCVT_ARG_DOUBLE,
-        DOUBLE_TO_STRING_CONVERSION_BUFFER_SIZE, start, NULL);
-    if (OB_FAIL(buf.set_length(buf.length() + len))) {
-    }
-  }
-
-  return ret;
 }
 
 int ObGeoMVTUtil::snap_to_grid(ObGeometry *geo, const ObGeoGrid &grid, bool use_floor)

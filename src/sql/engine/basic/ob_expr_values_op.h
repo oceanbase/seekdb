@@ -69,7 +69,6 @@ public:
   virtual void destroy() override { ObOperator::destroy(); }
 private:
   int calc_next_row();
-  void update_src_meta(ObDatumMeta &src_meta, const ObObjMeta &src_obj_meta, const ObAccuracy &src_obj_acc);
   int get_real_batch_obj_type(ObDatumMeta &src_meta,
                               ObObjMeta &src_obj_meta,
                               ObExpr *src_expr,

@@ -304,30 +304,6 @@ int ObExprResultTypeUtil::get_mod_result_type(ObExprResType &res_type,
   return ret;
 }
 
-int ObExprResultTypeUtil::get_remainder_result_type(ObObjType &result_type,
-                                              ObObjType &result_ob1_type,
-                                              ObObjType &result_ob2_type,
-                                              const ObObjType type1,
-                                              const ObObjType type2)
-{
-  int ret = OB_SUCCESS;
-  if (OB_UNLIKELY(type1 >= ObMaxType || type2 >= ObMaxType)) {
-    ret = OB_ERR_UNEXPECTED;
-    LOG_ERROR("the wrong type", K(type1),K(type2),K(ret));
-  } else {
-    const ObArithRule &rule = MOD_RESULT_TYPE_MAP.get_rule(type1, type2, ArithOp::MOD);
-    result_type = rule.result_type;
-    result_ob1_type = (rule.param1_calc_type == ObMaxType ? (ObNullType == type1 ?
-                                                ObNullType : result_type) : rule.param1_calc_type);
-    result_ob2_type = (rule.param2_calc_type == ObMaxType ? (ObNullType == type2 ?
-                                                ObNullType : result_type) : rule.param2_calc_type);
-    if (OB_UNLIKELY(!ob_is_valid_obj_type(result_type))) {
-      ret = OB_ERR_INVALID_TYPE_FOR_OP;
-    }
-  }
-  return ret;
-}
-
 int ObExprResultTypeUtil::get_arith_result_type(ObObjType &result_type,
                                                 ObObjType &result_ob1_type,
                                                 ObObjType &result_ob2_type,

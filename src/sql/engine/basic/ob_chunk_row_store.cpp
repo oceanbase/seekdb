@@ -31,40 +31,7 @@ namespace sql
 {
 int ObChunkRowStore::BlockBuffer::init(char *buf, const int64_t buf_size)
 {
-  int ret = OB_SUCCESS;
-  if (NULL == buf || buf_size <= 0) {
-    ret = OB_INVALID_ARGUMENT;
-  } else {
-    data_ = buf;
-    cur_pos_ = 0;
-    cap_ = buf_size - sizeof(BlockBuffer);
-  }
-  return ret;
-}
-
-namespace chunk_row_store {
-
-template <typename T, typename B>
-void pointer2off(T *&pointer, B *base)
-{
-  pointer = reinterpret_cast<T *>(
-      reinterpret_cast<const char *>(pointer) - reinterpret_cast<const char *>(base));
-}
-
-template <typename T, typename B>
-void off2pointer(T *&pointer, B *base)
-{
-  pointer = reinterpret_cast<T *>(
-      reinterpret_cast<intptr_t>(pointer) + reinterpret_cast<char *>(base));
-}
-
-template <typename T, typename B>
-void point2pointer(T *&dst_pointer, B *dst_base, T *src_pointer, const B *src_base)
-{
-  dst_pointer = reinterpret_cast<T *>(reinterpret_cast<char *>(dst_base) +
-      reinterpret_cast<intptr_t>(src_pointer) - reinterpret_cast<const char *>(src_base));
-}
-
+  return ObChunkStoreUtil::init_buffer(*this, buf, buf_size);
 }
 
 inline int ObChunkRowStore::StoredRow::copy_row(const ObNewRow &r, char *buf,
@@ -95,7 +62,7 @@ int ObChunkRowStore::StoredRow::assign(const StoredRow *sr)
   ObObj* src_cells = const_cast<ObObj*>(sr->cells());
   for (int64_t i = 0; i < cnt_; ++i) {
     if (cells()[i].need_deep_copy()) {
-      chunk_row_store::point2pointer(cells()[i].v_.string_, this, src_cells[i].v_.string_, sr);
+      ObChunkStoreUtil::relocate_pointer(cells()[i].v_.string_, this, src_cells[i].v_.string_, sr);
     }
   }
 
@@ -109,7 +76,7 @@ void ObChunkRowStore::StoredRow::unswizzling(char *base/*= NULL*/)
   }
   for (int64_t i = 0; i < cnt_; ++i) {
     if (cells()[i].need_deep_copy()) {
-      chunk_row_store::pointer2off(cells()[i].v_.string_, base);
+      ObChunkStoreUtil::pointer_to_offset(cells()[i].v_.string_, base);
     }
   }
 }
@@ -118,7 +85,7 @@ void ObChunkRowStore::StoredRow::swizzling()
 {
   for (int64_t i = 0; i < cnt_; ++i) {
     if (cells()[i].need_deep_copy()) {
-      chunk_row_store::off2pointer(cells()[i].v_.string_, this);
+      ObChunkStoreUtil::offset_to_pointer(cells()[i].v_.string_, this);
     }
   }
 }
@@ -174,48 +141,17 @@ int ObChunkRowStore::Block::copy_row(const StoredRow *stored_row)
 
 int ObChunkRowStore::Block::get_store_row(int64_t &cur_pos, const StoredRow *&sr)
 {
-  int ret = OB_SUCCESS;
-  if (cur_pos >= blk_size_) {
-    ret = OB_INDEX_OUT_OF_RANGE;
-  } else {
-    StoredRow *row = reinterpret_cast<StoredRow *>(&payload_[cur_pos]);
-    cur_pos += row->row_size_;
-    sr = row;
-  }
-  return ret;
+  return ObChunkStoreUtil::read_block_row(*this, cur_pos, sr);
 }
 
 int ObChunkRowStore::Block::unswizzling()
 {
-  int ret = OB_SUCCESS;
-  int64_t cur_pos = 0;
-  uint32_t i = 0;
-  while (OB_SUCC(ret) && cur_pos < blk_size_ && i < rows_) {
-    StoredRow *sr = reinterpret_cast<StoredRow *>(payload_ + cur_pos);
-    sr->unswizzling();
-    cur_pos += sr->row_size_;
-    i++;
-  }
-  return ret;
+  return ObChunkStoreUtil::unswizzle_rows<StoredRow>(*this);
 }
 
 int ObChunkRowStore::Block::swizzling(int64_t *col_cnt)
 {
-  int ret = OB_SUCCESS;
-  int64_t cur_pos = 0;
-  uint32_t i = 0;
-  StoredRow *sr = NULL;
-  while (OB_SUCC(ret) && cur_pos < blk_size_ && i < rows_) {
-    sr = reinterpret_cast<StoredRow *>(&payload_[cur_pos]);
-    sr->swizzling();
-    cur_pos += sr->row_size_;
-    i++;
-  }
-
-  if (OB_SUCC(ret) && NULL != sr && NULL != col_cnt) {
-    *col_cnt = sr->cnt_;
-  }
-  return ret;
+  return ObChunkStoreUtil::swizzle_rows<StoredRow>(*this, col_cnt);
 }
 
 ObChunkRowStore::ObChunkRowStore(common::ObIAllocator *alloc /* = NULL */)
@@ -415,19 +351,7 @@ bool ObChunkRowStore::shrink_block(int64_t size)
 
 int ObChunkRowStore::init_block_buffer(void* mem, const int64_t size, Block *&block)
 {
-  int ret = OB_SUCCESS;
-  block = new(mem)Block;
-  BlockBuffer* blkbuf = new(static_cast<char *>(mem) + size - sizeof(BlockBuffer))BlockBuffer;
-  if (OB_FAIL(blkbuf->init(static_cast<char *>(mem), size))) {
-  } else {
-    if (OB_FAIL(blkbuf->advance(sizeof(Block)))) {
-    } else {
-      block->set_block_size(static_cast<uint32_t>(blkbuf->capacity()));
-      block->next_ = NULL;
-      block->rows_ = 0;
-    }
-  }
-  return ret;
+  return ObChunkStoreUtil::init_block_buffer<BlockBuffer>(mem, size, block);
 }
 
 int ObChunkRowStore::alloc_block_buffer(Block *&block, const int64_t data_size,
@@ -530,21 +454,7 @@ int ObChunkRowStore::dump(bool reuse, bool all_dump)
 
 bool ObChunkRowStore::find_block_can_hold(const int64_t size, bool &need_shrink)
 {
-  bool found = false;
-  need_shrink = false;
-  if (NULL != cur_blk_ && size <= cur_blk_->get_buffer()->remain()) {
-    found = true;
-  } else if (free_list_.get_size() > 0 && default_block_size_ >= size) {
-    Block* next = free_list_.remove_first();
-    LOG_DEBUG("reuse block", K(next), K(*next), K(next->get_buffer()), K(*next->get_buffer()));
-    found = true;
-    use_block(next);
-    blocks_.add_last(next);
-    n_blocks_++;
-  } else if (mem_limit_ > 0 && mem_hold_ > mem_used_ && mem_hold_ + size > mem_limit_) {
-    need_shrink = true;
-  }
-  return found;
+  return ObChunkStoreUtil::find_block_can_hold(*this, size, need_shrink);
 }
 
 int ObChunkRowStore::switch_block(const int64_t min_size)
@@ -760,9 +670,7 @@ int ObChunkRowStore::add_block(Block* block, bool need_swizzling, bool *added)
 
 void ObChunkRowStore::remove_added_blocks()
 {
-  blocks_.reset();
-  n_blocks_ = 0;
-  row_cnt_ = 0;
+  ObChunkStoreUtil::remove_added_blocks(*this);
 }
 
 int ObChunkRowStore::load_next_chunk_blocks(ChunkIterator &it)
@@ -1026,32 +934,7 @@ int ObChunkRowStore::load_next_block(ChunkIterator &it)
 
 int ObChunkRowStore::get_store_row(RowIterator &it, const StoredRow *&sr)
 {
-  int ret = OB_SUCCESS;
-  if (!is_inited() || NULL == it.cur_iter_blk_) {
-    ret = OB_NOT_INIT;
-  } else {
-    if (OB_UNLIKELY(!it.cur_blk_has_next())) {
-      if (OB_UNLIKELY(Block::MAGIC == it.cur_iter_blk_->magic_)) {
-        ret = OB_ERR_UNEXPECTED;
-      } else if (it.cur_iter_blk_->get_next() != NULL) {
-        it.cur_iter_blk_ = it.cur_iter_blk_->get_next();
-        it.cur_row_in_blk_ = 0;
-        it.cur_pos_in_blk_ = 0;
-        it.cur_nth_block_++;
-      } else if (it.cur_nth_block_ != it.n_blocks_ - 1) {
-        ret = OB_ERR_UNEXPECTED;
-      } else {
-        ret = OB_ITER_END;
-      }
-    }
-    if (OB_SUCC(ret)) {
-      if (OB_FAIL(it.cur_iter_blk_->get_store_row(it.cur_pos_in_blk_, sr))) {
-      } else {
-        it.cur_row_in_blk_++;
-      }
-    }
-  }
-  return ret;
+  return ObChunkStoreUtil::get_row<Block>(is_inited(), it, sr);
 }
 
 ////////////////////////////////////////////////////////////////
@@ -1247,12 +1130,7 @@ int ObChunkRowStore::Iterator::get_next_row(const StoredRow *&sr)
 
 int ObChunkRowStore::RowIterator::get_next_row(const StoredRow *&sr)
 {
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(store_->get_store_row(*this, sr))) {
-    if (OB_ITER_END != ret) {
-    }
-  }
-  return ret;
+  return store_->get_store_row(*this, sr);
 }
 
 /* from StoredRow to NewRow */
@@ -1337,22 +1215,12 @@ int ObChunkRowStore::RowIterator::convert_to_row_full(common::ObNewRow *&row, co
 
 int ObChunkRowStore::get_timeout(int64_t &timeout_ms)
 {
-  int ret = OB_SUCCESS;
-  const int64_t timeout_us = THIS_WORKER.get_timeout_remain();
-  if (timeout_us / 1000 <= 0) {
-    ret = OB_TIMEOUT;
-  } else {
-    timeout_ms = timeout_us / 1000;
-  }
-  return ret;
+  return ObChunkStoreUtil::get_timeout(timeout_ms);
 }
 
 int ObChunkRowStore::alloc_dir_id()
 {
-  int ret = OB_SUCCESS;
-  if (-1 == io_.dir_id_ && OB_FAIL(ObChunkStoreUtil::alloc_dir_id(io_.dir_id_))) {
-  }
-  return ret;
+  return ObChunkStoreUtil::ensure_dir_id(io_.dir_id_);
 }
 
 int ObChunkRowStore::write_file(void *buf, int64_t size)
@@ -1425,15 +1293,41 @@ int ObChunkRowStore::read_file(void *buf, const int64_t size, const int64_t offs
 
 bool ObChunkRowStore::need_dump(int64_t extra_size)
 {
+  return ObChunkStoreUtil::need_dump(mem_limit_, mem_used_, extra_size);
+}
+
+int ObChunkStoreUtil::get_timeout(int64_t &timeout_ms)
+{
+  int ret = OB_SUCCESS;
+  const int64_t timeout_us = THIS_WORKER.get_timeout_remain();
+  if (timeout_us / 1000 <= 0) {
+    ret = OB_TIMEOUT;
+  } else {
+    timeout_ms = timeout_us / 1000;
+  }
+  return ret;
+}
+
+bool ObChunkStoreUtil::need_dump(const int64_t mem_limit, const int64_t mem_used,
+                                const int64_t extra_size, const bool enable_dump)
+{
   bool dump = false;
-  if (!config::enable_sql_operator_dump()) {
+  if (!config::enable_sql_operator_dump() || !enable_dump) {
     // no dump
-  } else if (mem_limit_ > 0) {
-    if (mem_used_ + extra_size > mem_limit_) {
+  } else if (mem_limit > 0) {
+    if (mem_used + extra_size > mem_limit) {
       dump = true;
     }
   }
   return dump;
+}
+
+int ObChunkStoreUtil::ensure_dir_id(int64_t &dir_id)
+{
+  int ret = OB_SUCCESS;
+  if (-1 == dir_id && OB_FAIL(ObChunkStoreUtil::alloc_dir_id(dir_id))) {
+  }
+  return ret;
 }
 
 int ObChunkStoreUtil::alloc_dir_id(int64_t &dir_id)

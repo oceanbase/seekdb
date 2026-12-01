@@ -114,10 +114,6 @@ public:
                          const ObPLCursor *&cursor,
                          int64_t &cursor_idx);
 
-  int get_package_condition(const ObPLResolveCtx &resolve_ctx,
-                            uint64_t package_id,
-                            const common::ObString &condition_name,
-                            const ObPLCondition *&value);
 
   int get_package_routine(const ObPLResolveCtx &resolve_ctx, sql::ObExecContext &exec_ctx,
                           uint64_t package_id,

@@ -502,13 +502,7 @@ int ObGranuleIteratorOp::inner_get_next_row()
 
 int ObGranuleIteratorOp::inner_get_next_batch(const int64_t max_row_cnt)
 {
-  int ret = try_get_rows(std::min(max_row_cnt, MY_SPEC.max_batch_size_));
-  if (OB_ITER_END == ret) {
-    brs_.size_ = 0;
-    brs_.end_ = true;
-    ret = OB_SUCCESS;
-  }
-  return ret;
+  return fetch_limited_batch(max_row_cnt, [this](const int64_t count) { return try_get_rows(count); });
 }
 
 int ObGranuleIteratorOp::try_get_rows(const int64_t max_row_cnt)

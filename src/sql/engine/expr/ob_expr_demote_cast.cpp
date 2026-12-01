@@ -19,6 +19,7 @@
 #include "sql/engine/expr/cast_type_descriptor.h"
 #include "sql/engine/expr/ob_expr_demote_cast.h"
 #include "sql/engine/expr/ob_expr_util.h"
+#include "share/object/ob_decint_scale_util.h"
 #include "sql/engine/expr/ob_datum_cast.h"
 #include "sql/resolver/expr/ob_raw_expr.h"
 #include "sql/resolver/expr/ob_raw_expr_type_demotion.h"
@@ -298,7 +299,7 @@ int ObExprDemoteCastBase::demote_decimal_field_constant(const ObDatum &constant,
           } else if (cmp_min <= 0 || cmp_max >= 0 || in_scale > out_scale) {
             // out of range bound
             res.set_outside();
-          } else if (OB_FAIL(ObDatumCast::align_decint_precision_unsafe(
+          } else if (OB_FAIL(decint_scale::align_decint_precision_unsafe(
               scaled_val.get_decimal_int(), scaled_val.get_int_bytes(), out_bytes, res_val))) {
           } else {
             res.val_.set_decimal_int(res_val.get_decimal_int(), res_val.get_int_bytes());

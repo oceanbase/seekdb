@@ -313,8 +313,6 @@ public:
                                      const int64_t& buf_len,
                                      int64_t& pos,
                                      const common::ObTimeZoneInfo *tz_info) const;
-  int print_foreign_key_definition(const share::schema::ObForeignKeyInfo &foreign_key_info,
-                                   char *buf, int64_t buf_len, int64_t &pos) const;
 
   int print_trigger_definition(const share::schema::ObTriggerInfo &trigger_info,
                                char *buf, int64_t buf_len, int64_t &pos,
@@ -323,20 +321,6 @@ public:
                                          char* buf,
                                                const int64_t& buf_len,
                                                int64_t& pos) const;
-  // print pk/check/not null constraint definition
-  int print_constraint_definition(const ObDatabaseSchema &db_schema,
-                                  const ObTableSchema &table_schema,
-                                  uint64_t constraint_id,
-                                  char *buf,
-                                  const int64_t &buf_len,
-                                  int64_t &pos);
-  // Print unique constraint definition for dbms_metadata.get_ddl.
-  int print_unique_cst_definition(const ObDatabaseSchema &db_schema,
-                                  const ObTableSchema &data_table_schema,
-                                  const ObTableSchema &unique_index_schema,
-                                  char *buf,
-                                  const int64_t &buf_len,
-                                  int64_t &pos);
   int print_user_definition(const ObUserInfo &user_info,
                             char *buf,
                             const int64_t &buf_len,

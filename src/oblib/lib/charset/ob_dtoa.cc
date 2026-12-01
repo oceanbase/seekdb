@@ -16,6 +16,7 @@
  */
 
 #include "lib/charset/ob_dtoa.h"
+#include "lib/charset/ob_ctype.h"
 
 #include "rust/number_parser.h"
 #include <system_error>
@@ -338,10 +339,6 @@ size_t ob_gcvt_strict(double x, ob_gcvt_arg_type type, int width, char *to,
 }
 
 
-inline bool is_whitespace(const char& c) {
-  return c == ' ' || c == '\t' || c == '\n' || c == '\v' || c == '\f' || c == '\r';
-}
-
 static std::errc ob_fast_strtod(const char *str, char **end, double *result)
 {
   std::errc ret = std::errc();
@@ -355,7 +352,7 @@ static std::errc ob_fast_strtod(const char *str, char **end, double *result)
     // skip leading and back spaces
     int i = 0;
     for (; i < len; ++i) {
-      if (!is_whitespace(str[i])) {
+      if (!ob_is_ascii_whitespace(str[i])) {
         break;
       }
     }
@@ -364,7 +361,7 @@ static std::errc ob_fast_strtod(const char *str, char **end, double *result)
     } else {
       int j = len - 1;
       for (; j >= i; j--) {
-        if (!is_whitespace(str[j])) {
+        if (!ob_is_ascii_whitespace(str[j])) {
           break;
         }
       }

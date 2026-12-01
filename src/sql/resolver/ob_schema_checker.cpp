@@ -216,32 +216,6 @@ int ObSchemaChecker::check_trigger_show(const share::schema::ObSessionPrivInfo &
   return ret;
 }
 
-int ObSchemaChecker::check_table_or_index_exists(const uint64_t database_id,
-                                                 const ObString &table_name,
-                                                 const bool with_hidden_flag,
-                                                 const bool is_built_in_index,
-                                                 bool &is_exist)
-{
-  int ret = OB_SUCCESS;
-  bool is_index_table = false;
-  if (IS_NOT_INIT) {
-    ret = OB_NOT_INIT;
-  } else if (OB_UNLIKELY(OB_INVALID_ID == database_id || table_name.empty())) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(check_table_exists(database_id, table_name, is_index_table, with_hidden_flag, is_exist))) {
-  } else if (!is_exist) {
-    is_index_table = true;
-    if (OB_FAIL(check_table_exists(database_id,
-                                   table_name,
-                                   is_index_table,
-                                   with_hidden_flag,
-                                   is_exist,
-                                   is_built_in_index))) {
-    }
-  }
-  return ret;
-}
-
 int ObSchemaChecker::check_table_exists(const uint64_t database_id,
                                         const ObString &table_name,
                                         const bool is_index_table,

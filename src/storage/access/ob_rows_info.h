@@ -86,10 +86,6 @@ public:
       ObStoreCtx &store_ctx,
       const ObITableReadInfo &rowkey_read_info);
   int assign_rows(const int64_t row_count, blocksstable::ObDatumRow *rows);
-  int assign_duplicate_splitted_rows_info(
-      const bool is_first_splitted_rows_info,
-      ObIArray<int64_t> &row_idxs, // row_idx of rows_ in origin rows_info
-      ObRowsInfo &splitted_rows_info);
   int set_need_find_all_duplicate_rows(
       const bool need_find_all_duplicate_key,
       const common::ObIArray<uint64_t> *dup_row_column_ids,

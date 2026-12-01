@@ -94,6 +94,20 @@ private:
   void init_cast_ctx();
   int init_sql_schema_guard_();
 protected:
+  template <typename Next>
+  int get_current_row(ObNewRow *&row, Next next)
+  {
+    int ret = OB_SUCCESS;
+    if (OB_FAIL(next())) {
+      if (OB_ITER_END != ret) {
+        SERVER_LOG(WARN, "fail to get next row", K(ret), K(cur_row_));
+      }
+    } else {
+      row = &cur_row_;
+    }
+    return ret;
+  }
+
   common::ObIAllocator *allocator_;
   common::ObSEArray<uint64_t, VT_COLUMN_COUNT> output_column_ids_;
   int64_t reserved_column_cnt_;

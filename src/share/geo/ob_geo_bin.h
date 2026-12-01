@@ -47,7 +47,6 @@ public:
   template<std::size_t K>
   void set(double d);
 private:
-  void refresh_type();
   uint8_t bo_;
   uint32_t type_;
   double x_;
@@ -420,7 +419,6 @@ public:
   template<std::size_t K>
   void set(double d);
 private:
-  void refresh_type();
   uint8_t bo_;
   uint32_t type_;
   double x_;

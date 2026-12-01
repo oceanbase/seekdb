@@ -141,12 +141,7 @@ void ObBasicEnglishFTParserDesc::free_token_iter(
     ObFTParserParam *param,
     ObITokenIterator *&iter) const
 {
-  if (OB_NOT_NULL(iter)) {
-    abort_unless(nullptr != param);
-    abort_unless(nullptr != param->allocator_);
-    iter->~ObITokenIterator();
-    param->allocator_->free(iter);
-  }
+  free_allocated_token_iter(param, iter);
 }
 
 int ObBasicEnglishFTParserDesc::get_add_word_flag(ObAddWordFlag &flag) const

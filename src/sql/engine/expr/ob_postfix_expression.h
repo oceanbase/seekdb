@@ -86,8 +86,7 @@ public:
   }
   inline T& at(const int64_t idx)
   {
-    OB_ASSERT(idx >= 0 && idx < cap_);
-    return data_[idx];
+    return const_cast<T &>(static_cast<const ObSqlFixedArray &>(*this).at(idx));
   }
   inline const T& at(const int64_t idx) const
   {

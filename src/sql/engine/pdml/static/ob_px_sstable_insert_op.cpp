@@ -193,11 +193,6 @@ int ObPxMultiPartSSTableInsertOp::get_next_row_from_child(int64_t *inserted_row_
   return ret;
 }
 
-bool ObPxMultiPartSSTableInsertOp::need_autoinc_by_row()
-{
-  return need_idempotent_table_autoinc_ || need_idempotent_doc_id_;
-}
-
 int ObPxMultiPartSSTableInsertOp::init_table_autoinc_param(
     const ObTabletID &tablet_id,
     const int64_t slice_idx,

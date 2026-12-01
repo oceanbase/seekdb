@@ -63,6 +63,11 @@ void ObDMLStmtPrinter::init(char *buf, int64_t buf_len, int64_t *pos, ObDMLStmt 
   print_cte_ = false;
 }
 
+void ObDMLStmtPrinter::init_expr_printer()
+{
+  expr_printer_.init(buf_, buf_len_, pos_, schema_guard_, print_params_, param_store_);
+}
+
 int ObDMLStmtPrinter::print_hint()
 {
   int ret = OB_SUCCESS;
@@ -721,29 +726,6 @@ int ObDMLStmtPrinter::print_json_table_nested_column(const TableItem *table_item
     DATA_PRINTF(")");
   }
 
-  return ret;
-}
-
-int ObDMLStmtPrinter::print_xml_namespace(const TableItem *table_item)
-{
-  INIT_SUCC(ret);
-  DATA_PRINTF("XMLNAMESPACES( ");
-  bool is_default = false;
-  for (int64_t i = 0; OB_SUCC(ret) && i < table_item->json_table_def_->namespace_arr_.count(); i ++) {
-    if (i % 2 == 0) {  // first value is uri
-      if (i > 0) {
-        DATA_PRINTF(", ");
-      }
-      if (table_item->json_table_def_->namespace_arr_.at(i + 1).empty()) {
-        DATA_PRINTF("DEFAULT \'%.*s\' ", LEN_AND_PTR(table_item->json_table_def_->namespace_arr_.at(i)));
-      } else {
-        DATA_PRINTF("\'%.*s\' AS ", LEN_AND_PTR(table_item->json_table_def_->namespace_arr_.at(i)));
-      }
-    } else if (!table_item->json_table_def_->namespace_arr_.at(i).empty()) {
-      DATA_PRINTF("%.*s ", LEN_AND_PTR(table_item->json_table_def_->namespace_arr_.at(i)));
-    }
-  }
-  DATA_PRINTF("),");
   return ret;
 }
 

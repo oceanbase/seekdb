@@ -42,7 +42,6 @@ public:
 
   void reset();
   bool is_valid() const;
-  int verify_tablet_column_checksum(const ObTabletLocalChecksumItem &local_item) const;
   int assign(const ObTabletLocalChecksumItem &local_item);
   int assign(const ObTabletChecksumItem &other);
   ObTabletChecksumItem &operator =(const ObTabletChecksumItem &other);
@@ -72,9 +71,6 @@ public:
       common::ObISQLClient &sql_client,
       const common::ObSqlString &sql,
       common::ObIArray<ObTabletChecksumItem> &items);
-  static int update_tablet_checksum_items(
-      common::ObISQLClient &sql_client,
-      common::ObIArray<ObTabletChecksumItem> &items);
   // delete records whose compaction_scn <= @gc_compaction_scn and tablet_id is 1
   static int delete_special_tablet_checksum_items(
       common::ObISQLClient &sql_client,
@@ -89,10 +85,6 @@ public:
   static int load_all_compaction_scn(
       common::ObISQLClient &sql_client,
       common::ObIArray<SCN> &compaction_scn_arr);
-  static int is_first_tablet_checksum_exist(
-      common::ObISQLClient &sql_client, 
-      const SCN &compaction_scn,
-      bool &is_exist);
 
 private:
   static int construct_load_sql_str_(const common::ObIArray<common::ObTabletID> &tablet_ids,

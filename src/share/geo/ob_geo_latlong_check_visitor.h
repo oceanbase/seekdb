@@ -44,6 +44,8 @@ public:
   static double ob_normalize_latitude(double lat);
   static double ob_normalize_longitude(double lon);
 private:
+  template <typename Point>
+  int check_geographic_point(Point *geo);
   const ObSrsItem *srs_;
   bool changed_;
   DISALLOW_COPY_AND_ASSIGN(ObGeoLatlongCheckVisitor);

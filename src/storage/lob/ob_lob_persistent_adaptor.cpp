@@ -599,7 +599,7 @@ int ObPersistentLobApator::write_lob_meta(ObLobAccessParam &param, ObLobMetaInfo
 {
   int ret = OB_SUCCESS;
   ObDatumRow new_row;
-  ObLobPersistInsertSingleRowIter single_iter;
+  ObLobPersistSingleRowIter single_iter;
   if (OB_FAIL(new_row.init(ObLobMetaUtil::LOB_META_COLUMN_CNT))) {
   } else if (FALSE_IT(set_lob_meta_row(new_row, row_info))) {
   } else if (OB_FAIL(single_iter.init(&param, &new_row))) {
@@ -612,7 +612,7 @@ int ObPersistentLobApator::erase_lob_meta(ObLobAccessParam &param, ObLobMetaInfo
 {
   int ret = OB_SUCCESS;
   ObDatumRow new_row;
-  ObLobPersistDeleteSingleRowIter single_iter;
+  ObLobPersistSingleRowIter single_iter;
   if (OB_FAIL(new_row.init(ObLobMetaUtil::LOB_META_COLUMN_CNT))) {
   } else if (FALSE_IT(set_lob_meta_row(new_row, row_info))) {
   } else if (OB_FAIL(single_iter.init(&param, &new_row))) {

@@ -101,11 +101,13 @@ public:
   // NOTE: ensure data is readble/writable before use
   template<typename T>
   static T read(const char* data, ObGeoWkbByteOrder bo = ObGeoWkbByteOrder::LittleEndian);
-  static double read_double(const char* data, ObGeoWkbByteOrder bo = ObGeoWkbByteOrder::LittleEndian);
 
   template<typename T>
   static void write(char* data, T val, ObGeoWkbByteOrder bo = ObGeoWkbByteOrder::LittleEndian);
 };
+
+template <>
+double ObGeoWkbByteOrderUtil::read<double>(const char *data, ObGeoWkbByteOrder bo);
 
 class ObWkbBuffer
 {

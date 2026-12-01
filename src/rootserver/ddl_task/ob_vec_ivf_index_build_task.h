@@ -17,6 +17,8 @@
 #ifndef OCEANBASE_ROOTSERVER_OB_VEC_IVF_INDEX_BUILD_TASK_H_
 #define OCEANBASE_ROOTSERVER_OB_VEC_IVF_INDEX_BUILD_TASK_H_
 
+#include <initializer_list>
+
 #include "share/schema/ob_schema_getter_guard.h"
 #include "rootserver/ob_domain_index_builder_util.h"
 #include "rootserver/ddl_task/ob_ddl_task.h"
@@ -110,9 +112,14 @@ private:
   int prepare_centroid_table();
   int prepare_pq_centroid_table();
   int prepare_aux_index_tables();
-  int prepare_aux_ivfflat_index_tables(bool &state_finished);
-  int prepare_aux_ivfsq8_index_tables(bool &state_finished);
-  int prepare_aux_ivfpq_index_tables(bool &state_finished);
+  struct AuxTableBuild
+  {
+    ObIndexType type_;
+    bool &submitted_;
+    uint64_t &table_id_;
+    int64_t &task_id_;
+  };
+  int prepare_aux_table_pair(const AuxTableBuild &first, const AuxTableBuild &second, bool &state_finished);
 
   int check_ivfflat_aux_table_schema_exist(bool &is_all_exist);
   int check_ivfsq8_aux_table_schema_exist(bool &is_all_exist);
@@ -120,62 +127,18 @@ private:
 
   int get_centroid_table_index_type(ObIndexType &index_type);
 
-  int build_ivfflat_dependent_task_result_map();
-  int build_ivfsq8_dependent_task_result_map();
-  int build_ivfpq_dependent_task_result_map();
+  int build_dependent_task_result_map(std::initializer_list<ObDomainIndexBuilderUtil::RecoveredTask> tasks);
 
   int prepare();
   int wait_aux_table_complement();
   int validate_checksum();
   int clean_on_failed();
   int submit_drop_vec_index_task();
-  int wait_drop_index_finish(bool &is_finish);
   int succ();
   int check_health();
   int check_aux_table_schemas_exist(bool &is_all_exist);
-  int deep_copy_index_arg(
-      common::ObIAllocator &allocator,
-      const obcall::ObCreateIndexArg &source_arg,
-      obcall::ObCreateIndexArg &dest_arg);
 
 private:
-  struct ChangeTaskStatusFn final
-  {
-  public:
-    ChangeTaskStatusFn(common::hash::ObHashMap<uint64_t, rootserver::ObDomainDependTaskStatus> &dependent_task_result_map, ObLocalManagementService *local_management_service, int64_t &not_finished_cnt) :
-      dependent_task_result_map_(dependent_task_result_map),
-      local_management_service_(local_management_service),
-      not_finished_cnt_(not_finished_cnt)
-    {}
-  public:
-    ~ChangeTaskStatusFn() = default;
-    int operator() (common::hash::HashMapPair<uint64_t, rootserver::ObDomainDependTaskStatus> &entry);
-  public:
-    common::hash::ObHashMap<uint64_t, rootserver::ObDomainDependTaskStatus> &dependent_task_result_map_;
-    ObLocalManagementService *local_management_service_;
-    
-    int64_t &not_finished_cnt_;
-  };
-  struct CheckTaskStatusFn final
-  {
-  public:
-    CheckTaskStatusFn(common::hash::ObHashMap<uint64_t, rootserver::ObDomainDependTaskStatus> &dependent_task_result_map,
-                      int64_t &finished_task_cnt, bool &child_task_failed, bool &state_finished) :
-      dependent_task_result_map_(dependent_task_result_map),
-      finished_task_cnt_(finished_task_cnt),
-      child_task_failed_(child_task_failed),
-      state_finished_(state_finished)
-    {}
-  public:
-    ~CheckTaskStatusFn() = default;
-    int operator() (common::hash::HashMapPair<uint64_t, rootserver::ObDomainDependTaskStatus> &entry);
-  public:
-    common::hash::ObHashMap<uint64_t, rootserver::ObDomainDependTaskStatus> &dependent_task_result_map_;
-    int64_t &finished_task_cnt_;
-    bool &child_task_failed_;
-    bool &state_finished_;
-    
-  };
   static const int64_t OB_VEC_IVF_INDEX_BUILD_TASK_VERSION = 1;
   static const int64_t OB_VEC_IVF_MAX_BUILD_CHILD_TASK_NUM = 4;
   

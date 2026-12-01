@@ -63,7 +63,6 @@ public:
   int reverse_coordinate();
   int check_wkb_valid();
   int check_3d_coordinate_range(const ObSrsItem *srs, const bool is_normalized, ObGeoCoordRangeResult &result);
-  int to_geo_json(ObIAllocator *allocator, common::ObString &geo_json);
   int create_elevation_extent(ObGeoElevationExtent &extent);
   int normalize(const ObSrsItem *srs);
   int check_empty(bool &is_empty);
@@ -188,20 +187,14 @@ public:
   virtual int visit_pointz_start(ObGeometry3D *geo, bool is_inner = false);
 };
 
-class ObGeo3DCoordinateRangeVisitor : public ObGeo3DVisitor
+class ObGeo3DCoordinateRangeVisitor : public ObGeo3DVisitor, private GeoCoordinateRangeState
 {
 public:
   ObGeo3DCoordinateRangeVisitor(const ObSrsItem *srs, bool is_normalized = true)
-    : srs_(srs), is_lati_out_range_(false), is_long_out_range_(false),
-      value_out_range_(NAN), is_normalized_(is_normalized) {}
+    : GeoCoordinateRangeState(srs, is_normalized) {}
   virtual int visit_pointz_inner(double x, double y, double z);
-  void get_coord_range_result(ObGeoCoordRangeResult& result);
+  using GeoCoordinateRangeState::get_coord_range_result;
 private:
-  const ObSrsItem *srs_;
-  bool is_lati_out_range_;
-  bool is_long_out_range_;
-  double value_out_range_;
-  bool is_normalized_;
   DISALLOW_COPY_AND_ASSIGN(ObGeo3DCoordinateRangeVisitor);
 };
 

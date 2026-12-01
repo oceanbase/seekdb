@@ -367,31 +367,5 @@ int ObSrsWktParser::parse_srs_wkt(common::ObIAllocator &allocator, uint64_t srid
   return ret;
 }
 
-int ObSrsWktParser::parse_geog_srs_wkt(common::ObIAllocator& allocator, const common::ObString &srs_str, ObGeographicRs &result) {
-  int ret = OB_SUCCESS;
-  ObGeoRs geo_rs; 
-  ObGeographicRs *geog_rs; 
-  if (OB_FAIL(parse_coordinate_system(allocator, srs_str, geo_rs))) {
-  } else if (OB_ISNULL(geog_rs = boost::get<ObGeographicRs>(&geo_rs))) {
-    ret = OB_ERR_UNEXPECTED;
-  } else {
-    result = *geog_rs;
-  }
-  return ret;
-}
-
-int ObSrsWktParser::parse_proj_srs_wkt(common::ObIAllocator& allocator, const common::ObString &srs_str, ObProjectionRs &result) {
-  int ret = OB_SUCCESS;
-  ObGeoRs geo_rs; 
-  ObProjectionRs *proj_rs; 
-  if (OB_FAIL(parse_coordinate_system(allocator, srs_str, geo_rs))) {
-  } else if (OB_ISNULL(proj_rs = boost::get<ObProjectionRs>(&geo_rs))) {
-    ret = OB_ERR_UNEXPECTED;
-  } else {
-    result = *proj_rs;
-  }
-  return ret;
-}
-
 } // common
 } // oceanbase

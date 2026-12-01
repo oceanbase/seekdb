@@ -18,7 +18,6 @@
 
 #include "observer/ob_server_runtime_access.h"
 #include "share/rc/ob_server_runtime.h"
-#include "util/easy_mod_stat.h"
 #include "observer/mysql/obmp_connect.h"
 #include "rpc/ob_sql_request_operator.h"
 #include "observer/ob_server.h"

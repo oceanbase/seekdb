@@ -103,13 +103,10 @@ private:
   int init_daat_iter_param(ObTextDaaTParam &iter_param);
   int init_taat_iter_param(ObTextTaaTParam &iter_param);
   int set_children_iter_rangekey();
-  int gen_inv_idx_scan_default_range(const ObString &query_token, ObNewRange &scan_range);
-  int gen_inv_idx_scan_one_range(const ObString &query_token, const ObDocIdExt &doc_id, ObNewRange &scan_range);
   int init_topk_limit();
   int init_block_max_iter_param();
   int init_doc_length_est_param();
 private:
-  static const int64_t INV_IDX_ROWKEY_COL_CNT = 2;
 private:
   lib::MemoryContext mem_context_;  // clean after release or reuse
   common::ObArenaAllocator myself_allocator_; // clean after release

@@ -25,6 +25,7 @@
 #include "sql/engine/expr/ob_expr_json_func_helper.h"
 #include "sql/engine/aggregate/ob_aggregate_util.h"
 #include "sql/engine/basic/ob_material_op_impl.h"
+#include "sql/engine/ob_sql_workarea_allocator.h"
 #include "sql/engine/expr/ob_array_expr_utils.h"
 #include "sql/optimizer/stat/ob_hybrid_hist_estimator.h"
 #include "sql/optimizer/stat/ob_dbms_stats_utils.h"
@@ -1279,9 +1280,9 @@ ObAggregateProcessor::ObAggregateProcessor(ObEvalCtx &eval_ctx,
       has_extra_(false),
       eval_ctx_(eval_ctx),
       datum_access_ctx_(nullptr),
-      aggr_alloc_(label,
+      aggr_alloc_(ObMemAttr(label, ObCtxIds::WORK_AREA),
                   common::OB_MALLOC_MIDDLE_BLOCK_SIZE,
-                  ObCtxIds::WORK_AREA),
+                  &get_workarea_backing_allocator()),
       cur_batch_group_idx_(0),
       cur_batch_group_buf_(nullptr),
       aggr_infos_(aggr_infos),
@@ -2417,171 +2418,6 @@ int ObAggregateProcessor::generate_group_row(GroupRow *&new_group_row,
             if (OB_FAIL(aggr_cell.get_extra()->init_distinct_set(
                   aggr_info,
                   eval_ctx_, need_rewind, io_event_observer_))) {
-            }
-          }
-        }
-      }
-    }//end of for
-  }
-  return ret;
-}
-
-int ObAggregateProcessor::fill_group_row(GroupRow *new_group_row,
-                                         const int64_t group_id)
-{
-  int ret = OB_SUCCESS;
-  const int64_t alloc_size = GROUP_CELL_SIZE * aggr_infos_.count();
-  if (alloc_size > 0 && 0 == cur_batch_group_idx_ % BATCH_GROUP_SIZE) {
-    if (OB_ISNULL(cur_batch_group_buf_ = (char *)aggr_alloc_.alloc(
-                alloc_size * BATCH_GROUP_SIZE))) {
-      ret = OB_ALLOCATE_MEMORY_FAILED;
-    } else {
-      // The memset is not needed here because the object will be constructed by NEW.
-      // But we memset first then NEW got a better performance because of better CPU cache locality.
-      MEMSET(cur_batch_group_buf_, 0, alloc_size * BATCH_GROUP_SIZE);
-    }
-  }
-
-  if (OB_SUCC(ret)) {
-    AggrCell *aggr_cells = new (cur_batch_group_buf_)AggrCell[aggr_infos_.count()];
-    new_group_row->n_cells_ = aggr_infos_.count();
-    new_group_row->aggr_cells_ = aggr_cells;
-
-    cur_batch_group_buf_ += alloc_size;
-    ++cur_batch_group_idx_;
-    cur_batch_group_idx_ %= BATCH_GROUP_SIZE;
-  }
-
-  if (OB_SUCC(ret) && has_extra_) {
-    for (int64_t i = 0; OB_SUCC(ret) && i < aggr_infos_.count(); ++i) {
-      const ObAggrInfo &aggr_info = aggr_infos_.at(i);
-      AggrCell &aggr_cell = new_group_row->aggr_cells_[i];
-      switch (aggr_info.get_expr_type()) {
-        case T_FUN_GROUP_CONCAT:
-        case T_FUN_MEDIAN:
-        case T_FUN_GROUP_PERCENTILE_CONT:
-        case T_FUN_GROUP_PERCENTILE_DISC:
-        case T_FUN_WM_CONCAT:
-        case T_FUN_PL_AGG_UDF:
-        case T_FUN_JSON_ARRAYAGG:
-        case T_FUN_ORA_JSON_ARRAYAGG:
-        case T_FUN_JSON_OBJECTAGG:
-        case T_FUN_ORA_JSON_OBJECTAGG: 
-        case T_FUN_SYS_ST_ASMVT:
-        case T_FUNC_SYS_ARRAY_AGG:
-        {
-          void *tmp_buf = NULL;
-          set_need_advance_collect();
-          aggr_cell.set_need_advance_collect();
-          if (OB_ISNULL(tmp_buf = aggr_alloc_.alloc(sizeof(GroupConcatExtraResult)))) {
-            ret = OB_ALLOCATE_MEMORY_FAILED;
-          } else {
-            GroupConcatExtraResult *result = new (tmp_buf) GroupConcatExtraResult(aggr_alloc_, op_monitor_info_);
-            aggr_cell.set_extra(result);
-            const bool need_rewind = (in_window_func_ || group_id > 0);
-            if (-1 == dir_id_) {
-              ret = OB_ERR_UNEXPECTED;
-            } else if (OB_FAIL(result->init(aggr_info,
-                                     eval_ctx_,
-                                     need_rewind, dir_id_,
-                                     io_event_observer_))) {
-            } else if (aggr_info.separator_expr_ != NULL && aggr_info.separator_expr_->is_const_expr()) {
-              ObDatum *separator_result = NULL;
-              if (OB_UNLIKELY(!aggr_info.separator_expr_->obj_meta_.is_string_type())) {
-                ret = OB_ERR_UNEXPECTED;
-              } else if (OB_FAIL(aggr_info.separator_expr_->eval(eval_ctx_, separator_result))) {
-              } else {
-                int64_t pos = sizeof(ObDatum);
-                int64_t len = pos + (separator_result->null_ ? 0 : separator_result->len_);
-                char *buf = (char*)aggr_alloc_.alloc(len);
-                if (OB_ISNULL(buf)) {
-                  ret = OB_ALLOCATE_MEMORY_FAILED;
-                } else {
-                  ObDatum **separator_datum = const_cast<ObDatum**>(&result->get_separator_datum());
-                  *separator_datum = new (buf) ObDatum;
-                  if (OB_FAIL((*separator_datum)->deep_copy(*separator_result, buf, len, pos))) {
-                  } else {
-                    LOG_DEBUG("succ to calc separator", K(ret), KP(*separator_datum));
-                  }
-                }
-              }
-            }
-          }
-          break;
-        }
-        case T_FUN_HYBRID_HIST: {
-          void *tmp_buf = NULL;
-          if (OB_ISNULL(tmp_buf = aggr_alloc_.alloc(sizeof(HybridHistExtraResult)))) {
-            ret = OB_ALLOCATE_MEMORY_FAILED;
-            LOG_WARN("allocate memory failed", "size", sizeof(HybridHistExtraResult));
-          } else {
-            HybridHistExtraResult *result = new (tmp_buf) HybridHistExtraResult(aggr_alloc_, op_monitor_info_);
-            aggr_cell.set_extra(result);
-            const bool need_rewind = (in_window_func_ || group_id > 0);
-            if (OB_FAIL(result->init(aggr_info,
-                                     eval_ctx_,
-                                     need_rewind,
-                                     io_event_observer_,
-                                     op_monitor_info_))) {
-            }
-          }
-          break;
-        }
-        case T_FUN_TOP_FRE_HIST: {
-          void *tmp_buf = NULL;
-          set_need_advance_collect();
-          aggr_cell.set_need_advance_collect();
-          if (OB_ISNULL(tmp_buf = aggr_alloc_.alloc(sizeof(TopKFreHistExtraResult)))) {
-            ret = OB_ALLOCATE_MEMORY_FAILED;
-          } else {
-            TopKFreHistExtraResult *result = new (tmp_buf) TopKFreHistExtraResult(aggr_alloc_, op_monitor_info_);
-            aggr_cell.set_extra(result);
-          }
-          break;
-        }
-
-        default:
-          break;
-      }
-
-      if (OB_SUCC(ret) && aggr_info.has_distinct_) {
-        set_need_advance_collect();
-        aggr_cell.set_need_advance_collect();
-        if (NULL == aggr_cell.get_extra()) {
-          void *tmp_buf = NULL;
-          if (OB_ISNULL(tmp_buf = aggr_alloc_.alloc(sizeof(HashBasedDistinctExtraResult)))) {
-            ret = OB_ALLOCATE_MEMORY_FAILED;
-          } else {
-            ExtraResult *result = new (tmp_buf) HashBasedDistinctExtraResult(aggr_alloc_, op_monitor_info_);
-            aggr_cell.set_extra(result);
-          }
-        }
-
-        if (OB_SUCC(ret)) {
-          // In window function, get result will be called more than once, rewind is needed.
-          //
-          // The distinct set will iterate twice with rollup, for rollup processing and aggregation,
-          // rewind is needed for the second iteration.
-          //
-          // Rollup is supported and only supported in sort based group by with multi-groups,
-          // only groups with group id greater than zero need to rewind.
-          // The groupid of hash groupby also is greater then 0, then need rewind ???
-          const bool need_rewind = (in_window_func_ || group_id > 0);
-          if (enable_hash_distinct_) {
-            if (OB_ISNULL(hp_infras_mgr_)) {
-              ret = OB_ERR_UNEXPECTED;
-            } else if (OB_FAIL(static_cast<HashBasedDistinctExtraResult*>(
-                      aggr_cell.get_extra())->init_distinct_set(aggr_info,
-                                                                need_rewind,
-                                                                *hp_infras_mgr_,
-                                                                eval_ctx_))) {
-            }
-          } else {
-            if (OB_FAIL(static_cast<ExtraResult*>(aggr_cell.get_extra())->init_distinct_set(
-                aggr_info,
-                eval_ctx_,
-                need_rewind,
-                io_event_observer_))) {
             }
           }
         }
@@ -4229,9 +4065,9 @@ int ObAggregateProcessor::linear_inter_calc(const ObAggrInfo &aggr_info,
         factor_meta.type_ = ObNumberType;
         factor_meta.cs_type_ = CS_TYPE_BINARY;
         factor_meta.scale_
-            = ObAccuracy::DDL_DEFAULT_ACCURACY2[0][ObNumberType].get_scale();
+            = ObAccuracy::DDL_DEFAULT_ACCURACY[ObNumberType].get_scale();
         factor_meta.precision_
-            = ObAccuracy::DDL_DEFAULT_ACCURACY2[0][ObNumberType].get_precision();
+            = ObAccuracy::DDL_DEFAULT_ACCURACY[ObNumberType].get_precision();
         if (OB_FAIL(arith->setup_datum_metas(factor_meta /* factor meta */,
                                              order_expr->datum_meta_ /* prev meta */,
                                              order_expr->datum_meta_ /* cur meta */))) {
@@ -6026,8 +5862,9 @@ int ObAggregateProcessor::get_wm_concat_result(const ObAggrInfo &aggr_info,
     // Group concat row may be iterated in rollup_process(), rewind here.
   } else if (!extra->is_iterated() && OB_FAIL(extra->finish_add_row())) {
   } else {
-    ObArenaAllocator tmp_alloc(aggr_alloc_.get_label(), common::OB_MALLOC_NORMAL_BLOCK_SIZE,
-                               ObCtxIds::WORK_AREA);
+    ObArenaAllocator tmp_alloc(ObMemAttr(aggr_alloc_.get_label(), ObCtxIds::WORK_AREA),
+                               common::OB_MALLOC_NORMAL_BLOCK_SIZE,
+                               &get_workarea_backing_allocator());
     // Default is comma
     ObString sep_str = ObCharsetUtils::get_const_str(aggr_info.expr_->datum_meta_.cs_type_, ',');
     const ObChunkDatumStore::StoredRow *storted_row = NULL;

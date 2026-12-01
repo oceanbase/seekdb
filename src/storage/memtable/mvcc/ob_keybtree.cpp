@@ -548,29 +548,11 @@ void WriteHandle<BtreeKey, BtreeVal>::retire(const int btree_err)
 }
 
 template<typename BtreeKey, typename BtreeVal>
-int WriteHandle<BtreeKey, BtreeVal>::insert_and_split_upward(BtreeKey key, BtreeVal &val, BtreeNode *&new_root)
+int WriteHandle<BtreeKey, BtreeVal>::propagate_split_upward(
+    BtreeNode *old_node, int pos, BtreeNode *new_node_1, BtreeNode *new_node_2, BtreeNode *&new_root)
 {
   int ret = OB_SUCCESS;
-  int pos = -1;
-  BtreeNode *old_node = nullptr;
-  BtreeNode *new_node_1 = nullptr;
-  BtreeNode *new_node_2 = nullptr;
   MultibitSet *index = &this->index_;
-  UNUSED(this->path_.pop(old_node, pos)); // pop may failed, old_node is allowd to be NULL
-  if (OB_ISNULL(old_node)) {
-    if (OB_ISNULL(new_node_1 = alloc_node())) {
-      ret = OB_ALLOCATE_MEMORY_FAILED;
-    } else {
-      new_node_1->insert_into_node(0, key, val);
-    }
-  } else if (this->path_.get_is_found()) {
-    ret = OB_ENTRY_EXIST;
-    BtreeVal old_val = val;
-    val = old_node->get_val(pos, index);
-    OB_LOG(WARN, "duplicate key", K(old_node->get_key(pos, index)), K(key), K(old_node->get_val(pos, index)), K(val), K(old_val));
-  } else {
-    ret = insert_into_node(old_node, pos, key, val, new_node_1, new_node_2);
-  }
   while (OB_SUCCESS == ret && OB_NOT_NULL(new_node_1)) {
     if (OB_ISNULL(new_node_2)) {
       if (OB_SUCCESS != this->path_.pop(old_node, pos)) {
@@ -603,6 +585,36 @@ int WriteHandle<BtreeKey, BtreeVal>::insert_and_split_upward(BtreeKey key, Btree
                           new_node_2);
       }
     }
+  }
+  return ret;
+}
+
+template<typename BtreeKey, typename BtreeVal>
+int WriteHandle<BtreeKey, BtreeVal>::insert_and_split_upward(BtreeKey key, BtreeVal &val, BtreeNode *&new_root)
+{
+  int ret = OB_SUCCESS;
+  int pos = -1;
+  BtreeNode *old_node = nullptr;
+  BtreeNode *new_node_1 = nullptr;
+  BtreeNode *new_node_2 = nullptr;
+  MultibitSet *index = &this->index_;
+  UNUSED(this->path_.pop(old_node, pos)); // pop may failed, old_node is allowd to be NULL
+  if (OB_ISNULL(old_node)) {
+    if (OB_ISNULL(new_node_1 = alloc_node())) {
+      ret = OB_ALLOCATE_MEMORY_FAILED;
+    } else {
+      new_node_1->insert_into_node(0, key, val);
+    }
+  } else if (this->path_.get_is_found()) {
+    ret = OB_ENTRY_EXIST;
+    BtreeVal old_val = val;
+    val = old_node->get_val(pos, index);
+    OB_LOG(WARN, "duplicate key", K(old_node->get_key(pos, index)), K(key), K(old_node->get_val(pos, index)), K(val), K(old_val));
+  } else {
+    ret = insert_into_node(old_node, pos, key, val, new_node_1, new_node_2);
+  }
+  if (OB_SUCC(ret)) {
+    ret = propagate_split_upward(old_node, pos, new_node_1, new_node_2, new_root);
   }
   return ret;
 }
@@ -642,38 +654,8 @@ int WriteHandle<BtreeKey, BtreeVal>::insert_or_get_and_split_upward(
       inserted = true;
     }
   }
-  while (OB_SUCCESS == ret && OB_NOT_NULL(new_node_1)) {
-    if (OB_ISNULL(new_node_2)) {
-      if (OB_SUCCESS != this->path_.pop(old_node, pos)) {
-        new_root = new_node_1;
-        new_node_1 = nullptr;
-      } else if (pos < 0) {
-        ret = replace_child_and_key(old_node, 0, new_node_1->get_key(0, index), new_node_1, new_node_1);
-      } else {
-        ret = replace_child(old_node, pos, (BtreeVal)new_node_1);
-        new_node_1 = nullptr;
-      }
-    } else {
-      if (OB_SUCCESS != this->path_.pop(old_node, pos)) {
-        ret = this->make_new_root(new_root,
-                                  new_node_1->get_key(0, index),
-                                  new_node_1,
-                                  new_node_2->get_key(0),
-                                  new_node_2,
-                                  (int16_t)(new_node_1->get_level() + 1));
-        new_node_1 = nullptr;
-        new_node_2 = nullptr;
-      } else {
-        ret = split_child(old_node,
-                          std::max(0, pos),
-                          new_node_1->get_key(0, index),
-                          (BtreeVal)new_node_1,
-                          new_node_2->get_key(0, index),
-                          (BtreeVal)new_node_2,
-                          new_node_1,
-                          new_node_2);
-      }
-    }
+  if (OB_SUCC(ret)) {
+    ret = propagate_split_upward(old_node, pos, new_node_1, new_node_2, new_root);
   }
   return ret;
 }

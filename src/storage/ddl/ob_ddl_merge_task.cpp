@@ -292,9 +292,7 @@ bool ObDDLTableMergeDag::ignore_warning()
 {
   return OB_LS_NOT_EXIST == dag_ret_
     || OB_TABLET_NOT_EXIST == dag_ret_
-    || OB_TASK_EXPIRED == dag_ret_
-    || OB_EAGAIN == dag_ret_
-    || OB_NEED_RETRY == dag_ret_;
+    || ObDDLStorageUtil::ignore_task_warning(dag_ret_);
 }
 
 ObDDLTableMergeTask::ObDDLTableMergeTask()
@@ -949,22 +947,6 @@ int compact_sstables(
   return ret;
 }
 
-int ObTabletDDLUtil::get_compact_meta_array(
-    ObTablet &tablet,
-    ObIArray<ObSSTable *> &sstables,
-    const ObTabletDDLParam &ddl_param,
-    const ObITableReadInfo &read_info,
-    const ObStorageSchema *storage_schema,
-    common::ObArenaAllocator &allocator,
-    ObArray<ObDDLBlockMeta> &sorted_metas)
-{
-  int ret = OB_SUCCESS;
-  sorted_metas.reset();
-  if (OB_FAIL(ObDDLMergeTaskUtils::get_sorted_meta_array(tablet, ddl_param, storage_schema, sstables, read_info, allocator, sorted_metas))) {
-  }
-  return ret;
-}
-
 int compact_ro_ddl_sstable(
     ObTablet &tablet,
     ObTableStoreIterator &ddl_sstable_iter,
@@ -1086,59 +1068,6 @@ int check_ddl_kv_expired(const SCN &ddl_start_scn, const ObIArray<ObDDLKVHandle>
     ret = OB_ERR_UNEXPECTED;
   } else if (ddl_kv->get_ddl_start_scn() < ddl_start_scn) {
     ret = OB_TASK_EXPIRED;
-  }
-  return ret;
-}
-
-int ObTabletDDLUtil::get_compact_scn(
-    const SCN &ddl_start_scn,
-    ObTableStoreIterator &ddl_sstable_iter,
-    const ObIArray<ObDDLKVHandle> &frozen_ddl_kvs,
-    SCN &compact_start_scn,
-    SCN &compact_end_scn)
-{
-  int ret = OB_SUCCESS;
-  bool is_data_continue = true;
-  compact_start_scn = SCN::max_scn();
-  compact_end_scn = SCN::min_scn();
-  SCN ddl_sstables_start_scn = SCN::max_scn();
-  SCN ddl_sstables_end_scn = SCN::min_scn();
-  SCN ddl_kvs_start_scn = SCN::max_scn();
-  SCN ddl_kvs_end_scn = SCN::min_scn();
-  ddl_sstable_iter.resume();
-  if (OB_UNLIKELY((0 == ddl_sstable_iter.count() && frozen_ddl_kvs.empty()))) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(check_ddl_sstable_expired(ddl_start_scn, ddl_sstable_iter))) {
-  } else if (ddl_sstable_iter.count() > 0 && OB_FAIL(check_data_continue(ddl_sstable_iter, is_data_continue, ddl_sstables_start_scn, ddl_sstables_end_scn))) {
-  } else if (!is_data_continue) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(check_ddl_kv_expired(ddl_start_scn, frozen_ddl_kvs))) {
-  } else if (frozen_ddl_kvs.count() > 0 && OB_FAIL(check_data_continue(frozen_ddl_kvs, is_data_continue, ddl_kvs_start_scn, ddl_kvs_end_scn))) {
-  } else if (!is_data_continue) {
-    ret = OB_ERR_UNEXPECTED;
-  } else {
-    if (ddl_sstable_iter.count() > 0 && frozen_ddl_kvs.count() > 0) {
-      // |___________________________________________________|
-      // ddl_sstables_start_scn                              ddl_sstables_end_scn
-      //                                 |____________________________________________________________|
-      //                                 ddl_kvs_start_scn                                            ddl_kvs_end_scn
-      is_data_continue = ddl_kvs_start_scn >= ddl_sstables_start_scn
-        && ddl_kvs_start_scn <= ddl_sstables_end_scn
-        && ddl_kvs_end_scn >= ddl_sstables_end_scn;
-      if (!is_data_continue) {
-        ret = OB_ERR_UNEXPECTED;
-      } else {
-        compact_start_scn = ddl_sstables_start_scn;
-        compact_end_scn = ddl_kvs_end_scn;
-      }
-    } else if (ddl_sstable_iter.count() > 0) {
-      compact_start_scn = ddl_sstables_start_scn;
-      compact_end_scn = ddl_sstables_end_scn;
-    } else if (frozen_ddl_kvs.count() > 0) {
-      compact_start_scn = ddl_kvs_start_scn;
-      compact_end_scn = ddl_kvs_end_scn;
-    }
-    LOG_INFO("get compact scn", K(ret), K(compact_start_scn), K(compact_end_scn), K(ddl_sstable_iter), K(frozen_ddl_kvs));
   }
   return ret;
 }

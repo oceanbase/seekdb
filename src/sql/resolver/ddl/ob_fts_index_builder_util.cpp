@@ -16,6 +16,7 @@
 
 #define USING_LOG_PREFIX STORAGE_FTS
 #include "ob_fts_index_builder_util.h"
+#include "sql/resolver/ob_resolver_utils.h"
 #include <inttypes.h>
 #include "ob_index_builder_util.h"
 #include "sql/resolver/ddl/ob_ddl_resolver.h"
@@ -538,17 +539,17 @@ int ObFtsIndexBuilderUtil::adjust_fts_args(
     // │table  │  │index  │
     // └───────┘  └───────┘
     if (is_fts_index) {
-      if (OB_FAIL(push_back_gen_col(tmp_cols, existing_word_col, generated_word_col))) {
-      } else if (OB_FAIL(push_back_gen_col(tmp_cols, existing_rowkey_col, nullptr))) {
-      } else if (OB_FAIL(push_back_gen_col(tmp_cols, existing_word_count_col, generated_word_count_col))) {
-      } else if (OB_FAIL(push_back_gen_col(tmp_cols, existing_doc_length_col, generated_doc_len_col))) {
+      if (OB_FAIL(ObResolverUtils::append_generated_column(tmp_cols, existing_word_col, generated_word_col))) {
+      } else if (OB_FAIL(ObResolverUtils::append_generated_column(tmp_cols, existing_rowkey_col, nullptr))) {
+      } else if (OB_FAIL(ObResolverUtils::append_generated_column(tmp_cols, existing_word_count_col, generated_word_count_col))) {
+      } else if (OB_FAIL(ObResolverUtils::append_generated_column(tmp_cols, existing_doc_length_col, generated_doc_len_col))) {
       } else if (OB_FAIL(adjust_fts_arg(&index_arg, data_schema, allocator, tmp_cols))) {
       }
     } else if (is_doc_word) {
-      if (OB_FAIL(push_back_gen_col(tmp_cols, existing_rowkey_col, nullptr))) {
-      } else if (OB_FAIL(push_back_gen_col(tmp_cols, existing_word_col, generated_word_col))) {
-      } else if (OB_FAIL(push_back_gen_col(tmp_cols, existing_word_count_col, generated_word_count_col))) {
-      } else if (OB_FAIL(push_back_gen_col(tmp_cols, existing_doc_length_col, generated_doc_len_col))) {
+      if (OB_FAIL(ObResolverUtils::append_generated_column(tmp_cols, existing_rowkey_col, nullptr))) {
+      } else if (OB_FAIL(ObResolverUtils::append_generated_column(tmp_cols, existing_word_col, generated_word_col))) {
+      } else if (OB_FAIL(ObResolverUtils::append_generated_column(tmp_cols, existing_word_count_col, generated_word_count_col))) {
+      } else if (OB_FAIL(ObResolverUtils::append_generated_column(tmp_cols, existing_doc_length_col, generated_doc_len_col))) {
       } else if (OB_FAIL(adjust_fts_arg(&index_arg, data_schema, allocator, tmp_cols))) {
       }
     }
@@ -570,21 +571,21 @@ int ObFtsIndexBuilderUtil::adjust_fts_args(
     //              └────────┘
 
     if (is_rowkey_doc || is_doc_rowkey) {
-      if (OB_FAIL(push_back_gen_col(tmp_cols, existing_doc_id_col, generated_doc_id_col))) {
+      if (OB_FAIL(ObResolverUtils::append_generated_column(tmp_cols, existing_doc_id_col, generated_doc_id_col))) {
       } else if (OB_FAIL(adjust_fts_arg(&index_arg, data_schema, allocator, tmp_cols))) {
       }
     } else if (is_fts_index) {
-      if (OB_FAIL(push_back_gen_col(tmp_cols, existing_word_col, generated_word_col))) {
-      } else if (OB_FAIL(push_back_gen_col(tmp_cols, existing_doc_id_col, generated_doc_id_col))) {
-      } else if (OB_FAIL(push_back_gen_col(tmp_cols, existing_word_count_col, generated_word_count_col))) {
-      } else if (OB_FAIL(push_back_gen_col(tmp_cols, existing_doc_length_col, generated_doc_len_col))) {
+      if (OB_FAIL(ObResolverUtils::append_generated_column(tmp_cols, existing_word_col, generated_word_col))) {
+      } else if (OB_FAIL(ObResolverUtils::append_generated_column(tmp_cols, existing_doc_id_col, generated_doc_id_col))) {
+      } else if (OB_FAIL(ObResolverUtils::append_generated_column(tmp_cols, existing_word_count_col, generated_word_count_col))) {
+      } else if (OB_FAIL(ObResolverUtils::append_generated_column(tmp_cols, existing_doc_length_col, generated_doc_len_col))) {
       } else if (OB_FAIL(adjust_fts_arg(&index_arg, data_schema, allocator, tmp_cols))) {
       }
     } else if (is_doc_word) {
-      if (OB_FAIL(push_back_gen_col(tmp_cols, existing_doc_id_col, generated_doc_id_col))) {
-      } else if (OB_FAIL(push_back_gen_col(tmp_cols, existing_word_col, generated_word_col))) {
-      } else if (OB_FAIL(push_back_gen_col(tmp_cols, existing_word_count_col, generated_word_count_col))) {
-      } else if (OB_FAIL(push_back_gen_col(tmp_cols, existing_doc_length_col, generated_doc_len_col))) {
+      if (OB_FAIL(ObResolverUtils::append_generated_column(tmp_cols, existing_doc_id_col, generated_doc_id_col))) {
+      } else if (OB_FAIL(ObResolverUtils::append_generated_column(tmp_cols, existing_word_col, generated_word_col))) {
+      } else if (OB_FAIL(ObResolverUtils::append_generated_column(tmp_cols, existing_word_count_col, generated_word_count_col))) {
+      } else if (OB_FAIL(ObResolverUtils::append_generated_column(tmp_cols, existing_doc_length_col, generated_doc_len_col))) {
       } else if (OB_FAIL(adjust_fts_arg(&index_arg, data_schema, allocator, tmp_cols))) {
       }
     }
@@ -1688,24 +1689,6 @@ int ObFtsIndexBuilderUtil::get_doc_length_col(
           doc_len_col = column_schema;
         }
       }
-    }
-  }
-  return ret;
-}
-
-int ObFtsIndexBuilderUtil::push_back_gen_col(
-    ObIArray<const ObColumnSchemaV2 *> &cols,
-    const ObColumnSchemaV2 *existing_col,
-    ObColumnSchemaV2 *generated_col)
-{
-  int ret = OB_SUCCESS;
-  if (OB_NOT_NULL(existing_col)) {
-    if (OB_FAIL(cols.push_back(existing_col))) {
-    }
-  } else {
-    if (OB_ISNULL(generated_col)) {
-      ret = OB_ERR_UNEXPECTED;
-    } else if (OB_FAIL(cols.push_back(generated_col))) {
     }
   }
   return ret;

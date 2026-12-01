@@ -427,40 +427,6 @@ int ObQueryDriver::process_lob_locator_results(ObObj& value,
   return ret;
 }
 
-int ObQueryDriver::convert_string_charset(const ObString &in_str, const ObCollationType in_cs_type,
-                                          const ObCollationType out_cs_type, 
-                                          char *buf, int32_t buf_len, uint32_t &result_len)
-{
-  int ret = OB_SUCCESS;
-  ret = ObCharset::charset_convert(in_cs_type, in_str.ptr(),
-        in_str.length(),out_cs_type, buf, buf_len, result_len);
-  if (OB_SUCCESS != ret) {
-    int32_t str_offset = 0;
-    int64_t buf_offset = 0;
-    ObString question_mark = ObCharsetUtils::get_const_str(out_cs_type, '?');
-    while (str_offset < in_str.length() && buf_offset + question_mark.length() <= buf_len) {
-      int64_t offset = ObCharset::charpos(in_cs_type, in_str.ptr() + str_offset,
-                                          in_str.length() - str_offset, 1);
-      ret = ObCharset::charset_convert(in_cs_type, in_str.ptr() + str_offset, offset, out_cs_type,
-                                       buf + buf_offset, buf_len - buf_offset, result_len);
-      str_offset += offset;
-      if (OB_SUCCESS == ret) {
-        buf_offset += result_len;
-      } else {
-        MEMCPY(buf + buf_offset, question_mark.ptr(), question_mark.length());
-        buf_offset += question_mark.length();
-      }
-    }
-    if (str_offset < in_str.length()) {
-      ret = OB_SIZE_OVERFLOW;
-    } else {
-      result_len = buf_offset;
-      ret = OB_SUCCESS;
-    }
-  }
-  return ret;
-}
-
 int ObQueryDriver::convert_text_value_charset(ObObj& value,
                                               ObCharsetType charset_type, 
                                               ObIAllocator &allocator,
@@ -521,7 +487,7 @@ int ObQueryDriver::convert_text_value_charset(ObObj& value,
           int64_t converted_len = lob_data_byte_len * ObCharset::CharConvertFactorNum;
           if (OB_FAIL(new_tmp_lob.init(converted_len))) {
           } else if (OB_FAIL(new_tmp_lob.get_reserved_buffer(buf, buf_len))) {
-          } else if (OB_FAIL(convert_string_charset(data_str, from_collation_type, to_collation_type,
+          } else if (OB_FAIL(ObCharsetUtils::convert_with_replacement(data_str, from_collation_type, to_collation_type,
                                                     buf, buf_len, result_len))) {
           } else if (OB_FAIL(new_tmp_lob.lseek(result_len, 0))) {
           } else {

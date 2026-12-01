@@ -570,6 +570,16 @@ int ObDDLHelper::add_lock_object_by_database_name_(
   return ret;
 }
 
+int ObDDLHelper::lock_shared_database_by_name_(const ObString &database_name)
+{
+  int ret = OB_SUCCESS;
+  if (OB_FAIL(check_inner_stat_())) {
+  } else if (OB_FAIL(add_lock_object_by_database_name_(database_name, transaction::tablelock::SHARE))) {
+  } else if (OB_FAIL(lock_databases_by_name_())) {
+  }
+  return ret;
+}
+
 int ObDDLHelper::lock_databases_by_name_()
 {
   return lock_objects_in_map_(ObLockOBJType::OBJ_TYPE_DATABASE_NAME, lock_database_name_map_);
@@ -788,6 +798,15 @@ int ObDDLHelper::obj_lock_with_lock_id_(
   }
   return ret;
 }
+int ObDDLHelper::check_database_after_state_check_(const ObString &database_name, uint64_t &database_id)
+{
+  int ret = check_inner_stat_();
+  if (OB_SUCC(ret)) {
+    ret = check_database_legitimacy_(database_name, database_id);
+  }
+  return ret;
+}
+
 int ObDDLHelper::check_database_legitimacy_(const ObString &database_name, uint64_t &database_id)
 {
   int ret = OB_SUCCESS;

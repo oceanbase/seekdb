@@ -50,6 +50,7 @@ class ObPLRoutineInfo;
 }
 namespace sql
 {
+class ObSchemaChecker;
 namespace peg { struct Node; }
 struct LiteralToken;
 struct LiteralDecodeOptions;
@@ -131,6 +132,11 @@ struct ObResolverUtils
   static const int NAMENODE = 1;
   static ObItemType item_type_;
 public:
+  static int append_generated_column(
+      common::ObIArray<const share::schema::ObColumnSchemaV2 *> &cols,
+      const share::schema::ObColumnSchemaV2 *existing_col,
+      share::schema::ObColumnSchemaV2 *generated_col);
+
   // Validate compatibility selectors such as TENANT = sys after TENANT was
   // removed as a global keyword in the standalone runtime.
   static int get_user_type(common::ObIAllocator *allocator,
@@ -575,7 +581,6 @@ public:
                                              const bool is_string_lob = false);
   static bool is_partition_range_column_type(const common::ObObjType type);
   static bool is_restore_user(ObSQLSessionInfo &session_info);
-  static bool is_drc_user(ObSQLSessionInfo &session_info);
   static int resolve_udf_name(const common::ObString &name,
                               const common::ObString &database,
                               const common::ObString &package,
@@ -618,12 +623,6 @@ public:
   static int check_match_columns(const common::ObIArray<uint64_t> &parent_columns,
                                  const common::ObIArray<uint64_t> &key_columns,
                                  bool &is_match);
-  static int check_match_columns_strict(const ObIArray<ObString> &columns_array_1,
-                                        const ObIArray<ObString> &columns_array_2,
-                                        bool &is_match);
-  static int check_match_columns_strict_with_order(const share::schema::ObTableSchema *index_table_schema,
-                                                   const obcall::ObCreateIndexArg &create_index_arg,
-                                                   bool &is_match);
   static int check_partial_match_columns(const ObIArray<ObString> &parent_columns,
                                          const ObIArray<ObString> &key_columns,
                                          bool &is_match);
@@ -794,6 +793,14 @@ public:
   static int advance_to_visible_column(
       share::schema::ObTableSchema::const_column_iterator &it,
       share::schema::ObTableSchema::const_column_iterator end);
+  static int get_comparison_table_schemas(
+      ObSchemaChecker *schema_checker,
+      const common::ObString &cur_db_name,
+      const common::ObString &cur_table_name,
+      const common::ObString &inc_db_name,
+      const common::ObString &inc_table_name,
+      const share::schema::ObTableSchema *&cur_schema,
+      const share::schema::ObTableSchema *&inc_schema);
   static int collect_and_validate_columns(const share::schema::ObTableSchema *cur_schema,
                                           const share::schema::ObTableSchema *inc_schema,
                                           common::ObIArray<common::ObString> &pk_cols,

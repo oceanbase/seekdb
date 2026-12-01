@@ -334,24 +334,6 @@ int ObSSTableCopyFinishTask::get_next_macro_block_copy_info(
   return ret;
 }
 
-int ObSSTableCopyFinishTask::check_is_iter_end(bool &is_iter_end)
-{
-  int ret = OB_SUCCESS;
-  is_iter_end = false;
-  if (IS_NOT_INIT) {
-    ret = OB_NOT_INIT;
-    LOG_WARN("sstable copy finish task do not init", K(ret));
-  } else {
-    common::SpinRLockGuard guard(lock_);
-    if (macro_range_info_index_ >= sstable_macro_range_info_.copy_macro_range_array_.count()) {
-      is_iter_end = true;
-    } else {
-      is_iter_end = false;
-    }
-  }
-  return ret;
-}
-
 int ObSSTableCopyFinishTask::add_sstable(ObTableHandleV2 &table_handle)
 {
   int ret = OB_SUCCESS;
@@ -365,27 +347,9 @@ int ObSSTableCopyFinishTask::add_sstable(ObTableHandleV2 &table_handle)
   return ret;
 }
 
-int ObSSTableCopyFinishTask::get_copy_macro_range_array(const common::ObArray<ObCopyMacroRangeInfo> *&macro_range_array) const
-{
-  int ret = OB_SUCCESS;
-
-  if (IS_NOT_INIT) {
-    ret = OB_NOT_INIT;
-    LOG_WARN("sstable copy finish task do not init", K(ret));
-  } else {
-    macro_range_array = &sstable_macro_range_info_.copy_macro_range_array_;
-  }
-  return ret;
-}
-
 int64_t ObSSTableCopyFinishTask::get_next_copy_task_id()
 {
   return ATOMIC_FAA(&next_copy_task_id_, 1);
-}
-
-int64_t ObSSTableCopyFinishTask::get_max_next_copy_task_id()
-{
-  return ATOMIC_LOAD(&next_copy_task_id_);
 }
 
 int ObSSTableCopyFinishTask::process()

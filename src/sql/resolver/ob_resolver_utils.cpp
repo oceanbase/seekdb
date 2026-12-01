@@ -27,6 +27,7 @@
 #include "sql/engine/cmd/ob_load_data_parser.h"
 #include "sql/resolver/cmd/ob_load_data_stmt.h"
 #include "sql/resolver/ob_resolver_utils.h"
+#include "sql/resolver/ob_schema_checker.h"
 #include "sql/resolver/expr/numeric_literal.h"
 #include "sql/resolver/expr/literal_decode_options.h"
 #include "sql/plan_cache/literal_token.h"
@@ -61,6 +62,24 @@ const ObString ObResolverUtils::stmt_type_string[] = {
 #include "share/statement/ob_stmt_type.h"
 #undef OB_STMT_TYPE_DEF
 };
+
+int ObResolverUtils::append_generated_column(
+    ObIArray<const ObColumnSchemaV2 *> &cols,
+    const ObColumnSchemaV2 *existing_col,
+    ObColumnSchemaV2 *generated_col)
+{
+  int ret = OB_SUCCESS;
+  if (OB_NOT_NULL(existing_col)) {
+    if (OB_FAIL(cols.push_back(existing_col))) {
+    }
+  } else {
+    if (OB_ISNULL(generated_col)) {
+      ret = OB_ERR_UNEXPECTED;
+    } else if (OB_FAIL(cols.push_back(generated_col))) {
+    }
+  }
+  return ret;
+}
 
 int ObResolverUtils::get_user_type(ObIAllocator *allocator,
                                    ObSQLSessionInfo *session_info,
@@ -4481,18 +4500,6 @@ bool ObResolverUtils::is_restore_user(ObSQLSessionInfo &session_info)
   return bret;
 }
 
-bool ObResolverUtils::is_drc_user(ObSQLSessionInfo &session_info)
-{
-  int bret = false;
-  const ObString current_user(session_info.get_user_name());
-  if (ObCharset::case_insensitive_equal(current_user, OB_DRC_USER_NAME)) {
-    bret = true;
-  } else {
-    bret = false;
-  }
-  return bret;
-}
-
 int ObResolverUtils::resolve_udf_name(const ObString &name, const ObString &database,
                                       const ObString &package, ObNameCaseMode case_mode,
                                       ObIAllocator &allocator, ObUDFInfo &udf_info)
@@ -4893,77 +4900,6 @@ int ObResolverUtils::check_partial_match_columns(const ObIArray<ObString> &paren
       is_match = true;
     }
   }
-  return ret;
-}
-// description: used to check if the primary key columns and unique constraint
-// columns in the same table are completely matched; the order of each column
-// must be consistent to be considered a complete match.
-//              eg: index(c1, c2) and index(c2, c1) are considered mismatched
-//                  index(c1, c2) and index(c1, c2) are considered a match
-//
-// @return oceanbase error code defined in lib/ob_errno.def
-int ObResolverUtils::check_match_columns_strict(const ObIArray<ObString> &columns_array_1,
-                                                const ObIArray<ObString> &columns_array_2,
-                                                bool &is_match)
-{
-  int ret = OB_SUCCESS;
-  bool is_tmp_match = true;
-  is_match = false;
-  if (columns_array_1.count() == columns_array_2.count() && columns_array_1.count() > 0) {
-    for (int64_t i = 0; is_tmp_match && i < columns_array_1.count(); ++i) {
-      if (columns_array_1.at(i) != columns_array_2.at(i)) {
-        is_tmp_match = false;
-      }
-    }
-    if (is_tmp_match) {
-      is_match = true;
-    }
-  }
-  return ret;
-}
-// description: used to check if two indexes in the same table are completely
-// matched, with columns in the same order and each column's order sequence
-// consistent to be considered a complete match.
-//              eg: index(c1, c2) and index(c2, c1) are considered two different indices
-//                  index(c1, c2 asc) and index(c1, c2 desc) are considered two different indexes
-//                  index(c1 desc, c2) and index(c1 desc, c2) are considered two identical indexes
-//                  index(c1) and index(C1) are considered two different indexes
-//
-// @return oceanbase error code defined in lib/ob_errno.def
-int ObResolverUtils::check_match_columns_strict_with_order(const ObTableSchema *index_table_schema,
-                                                           const ObCreateIndexArg &create_index_arg,
-                                                           bool &is_match)
-{
-  int ret = OB_SUCCESS;
-  bool is_tmp_match = true;
-  ObString tmp_col_name_1;
-  ObString tmp_col_name_2;
-  ObOrderType tmp_order_type_1;
-  ObOrderType tmp_order_type_2;
-  const ObColumnSchemaV2 *tmp_index_col = NULL;
-  const ObIndexInfo &index_info = index_table_schema->get_index_info();
-  is_match = false;
-  if (index_info.get_size() == create_index_arg.index_columns_.count()
-      && create_index_arg.index_columns_.count() > 0) {
-    for (int64_t idx = 0; is_tmp_match && idx < index_info.get_size(); ++idx) {
-      if (OB_ISNULL(tmp_index_col = index_table_schema->get_column_schema(index_info.get_column(idx)->column_id_))) {
-        ret = OB_ERR_UNEXPECTED;
-      } else {
-        tmp_col_name_1 = tmp_index_col->get_column_name_str();
-        tmp_order_type_1 = tmp_index_col->get_order_in_rowkey();
-        tmp_col_name_2 = create_index_arg.index_columns_.at(idx).column_name_;
-        tmp_order_type_2 = create_index_arg.index_columns_.at(idx).order_type_;
-        const bool name_eq = 0 == tmp_col_name_1.case_compare(tmp_col_name_2);
-        if (!name_eq || (tmp_order_type_1 != tmp_order_type_2)) {
-          is_tmp_match = false;
-        }
-      }
-    }
-    if (is_tmp_match) {
-      is_match = true;
-    }
-  }
-
   return ret;
 }
 // description: check the number and type of foreign key columns in the parent and child tables when creating a foreign key
@@ -6475,6 +6411,28 @@ int ObResolverUtils::advance_to_visible_column(
     }
     if ((*it)->is_user_visible_column()) break;
     ++it;
+  }
+  return ret;
+}
+
+int ObResolverUtils::get_comparison_table_schemas(
+    ObSchemaChecker *schema_checker,
+    const common::ObString &cur_db_name,
+    const common::ObString &cur_table_name,
+    const common::ObString &inc_db_name,
+    const common::ObString &inc_table_name,
+    const share::schema::ObTableSchema *&cur_schema,
+    const share::schema::ObTableSchema *&inc_schema)
+{
+  int ret = OB_SUCCESS;
+  if (OB_ISNULL(schema_checker)) {
+    ret = OB_ERR_UNEXPECTED;
+  } else if (OB_FAIL(schema_checker->get_table_schema(cur_db_name, cur_table_name, false, cur_schema))) {
+  } else if (OB_ISNULL(cur_schema)) {
+    ret = OB_TABLE_NOT_EXIST;
+  } else if (OB_FAIL(schema_checker->get_table_schema(inc_db_name, inc_table_name, false, inc_schema))) {
+  } else if (OB_ISNULL(inc_schema)) {
+    ret = OB_TABLE_NOT_EXIST;
   }
   return ret;
 }

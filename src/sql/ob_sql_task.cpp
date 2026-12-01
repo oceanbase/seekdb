@@ -55,14 +55,6 @@ int ObSqlTaskHandler::run()
     ret = OB_ERR_UNEXPECTED;
     SQL_LOG(WARN, "sql engine is null, unexpected error", K(ret), KP_(sql_engine));
   } else {
-//    ObSqlTask *task = static_cast<ObSqlTask *>(task_);
-//    ObCurTraceId::set(task->get_trace_id());
-//    if (OB_FAIL(sql_engine_->handle_batch_req(task->get_msg_type(),
-//                                              task->get_req_ts(),
-//                                              task->get_buf(),
-//                                              task->get_size()))) {
-//      SQL_LOG(WARN, "handle sql task failed", K(ret), K(*task));
-//    }
   }
   return ret;
 }

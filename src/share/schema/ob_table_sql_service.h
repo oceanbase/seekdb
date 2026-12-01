@@ -182,10 +182,6 @@ public:
                            const ObTableSchema &inc_table,
                            const int64_t schema_version,
                            const bool is_subpart_idx_specified = false);
-  int update_part_info(common::ObISQLClient &sql_client,
-                             const ObTableSchema &ori_table,
-                             const ObTableSchema &upd_table,
-                             const int64_t schema_version);
   int rename_inc_part_info(common::ObISQLClient &sql_client,
                            const ObTableSchema &ori_table,
                            const ObTableSchema &inc_table,
@@ -361,7 +357,6 @@ private:
       const ObIArray<ObTableSchema> &table);
   int add_columns_for_core(common::ObISQLClient &sql_client, const ObTableSchema &table);
   int add_columns_for_not_core(common::ObISQLClient &sql_client, const ObTableSchema &table);
-  int add_constraints(common::ObISQLClient &sql_client, const ObTableSchema &table);
   int add_constraints_for_not_core(common::ObISQLClient &sql_client, const ObTableSchema &table);
   int batch_add_constraints_for_create_table(common::ObISQLClient &sql_client, const ObIArray<ObTableSchema> &tables);
   int add_constraints_dml(const ObTableSchema &table,

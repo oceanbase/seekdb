@@ -41,19 +41,7 @@ ObMergeExceptOp::ObMergeExceptOp(ObExecContext &exec_ctx, const ObOpSpec &spec, 
 
 int ObMergeExceptOp::inner_open()
 {
-  int ret = OB_SUCCESS;
-  if (OB_UNLIKELY(nullptr == left_ || nullptr == right_)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(ObMergeSetOp::inner_open())) {
-  } else {
-    need_skip_init_row_ = true;
-  }
-  return ret;
-}
-
-int ObMergeExceptOp::inner_close()
-{
-  return ObMergeSetOp::inner_close();
+  return open_merge_set_with_skip();
 }
 
 int ObMergeExceptOp::inner_rescan()
@@ -69,11 +57,6 @@ int ObMergeExceptOp::inner_rescan()
     right_idx_ = 0;
   }
   return ret;
-}
-
-void ObMergeExceptOp::destroy()
-{
-  ObMergeSetOp::destroy();
 }
 
 int ObMergeExceptOp::inner_get_next_row()

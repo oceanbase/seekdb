@@ -34,7 +34,7 @@ class ObAlterTableRes;
 }
 namespace rootserver
 {
-class ObCreateIndexHelper : public ObDDLHelper
+class ObCreateIndexHelper : public CheckedDDLCommitHelper<ObDDLHelper>
 {
 public:
   ObCreateIndexHelper(
@@ -46,9 +46,7 @@ public:
 
 private:
   virtual int lock_objects_() override;
-  int lock_database_by_obj_name_();
   int lock_objects_by_name_();
-  int check_database_legitimacy_();
   int lock_objects_by_id_();
   int check_table_legitimacy_();
   int generate_index_schema_();
@@ -61,8 +59,6 @@ private:
                                   const share::ObDDLType &ddl_type);
   virtual int init_() override;
   virtual int generate_schemas_() override;
-  virtual int clean_on_fail_commit_() override;
-  virtual int operation_before_commit_() override;
   virtual int construct_and_adjust_result_(int &return_ret) override;
 
 private:

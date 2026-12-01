@@ -28,6 +28,7 @@
 #include "storage/blocksstable/ob_shared_macro_block_manager.h"
 #include "storage/ddl/ob_tablet_ddl_kv.h"
 #include "storage/tablet/ob_tablet_medium_info_reader.h"
+#include "storage/tablet/ob_table_store_util.h"
 #include "storage/tablet/ob_tablet_mds_node_dump_operator.h"
 #include "storage/tx_storage/ob_ls_service.h"
 #include "storage/tx/ob_ts_mgr.h"
@@ -1331,21 +1332,6 @@ int ObTablet::self_serialize(char *buf, const int64_t len, int64_t &pos) const
   return ret;
 }
 
-int ObTablet::release_ref_cnt(
-    common::ObArenaAllocator &allocator,
-    const char *buf,
-    const int64_t len,
-    int64_t &pos)
-{
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(partial_deserialize(allocator, buf, len, pos))) {
-  } else {
-    hold_ref_cnt_ = true;
-    dec_macro_ref_cnt();
-  }
-  return ret;
-}
-
 int ObTablet::partial_deserialize(
     common::ObArenaAllocator &allocator,
     const char *buf,
@@ -1365,7 +1351,7 @@ int ObTablet::partial_deserialize(
     do {
       if (OB_FAIL(load_deserialize_current(allocator, buf, len, new_pos, false/*pull memtable*/))) {
       }
-    } while (ignore_ret(ret));
+    } while (is_retryable_macro_ref_error(ret));
   }
 
   if (OB_FAIL(ret)) {
@@ -2171,7 +2157,7 @@ void ObTablet::dec_table_store_ref_cnt()
   } else {
     do {
       ret = fetch_table_store(table_store_wrapper);
-    } while (ignore_ret(ret));
+    } while (is_retryable_macro_ref_error(ret));
     if (OB_FAIL(ret)) {
     } else {
       table_store_wrapper.get_member()->dec_macro_ref();
@@ -2209,48 +2195,6 @@ void ObTablet::dec_addr_ref_cnt(const ObMetaDiskAddr &addr)
   }
 }
 
-int ObTablet::inc_linked_block_ref_cnt(const ObMetaDiskAddr &head_addr, bool &inc_success)
-{
-  int ret = OB_SUCCESS;
-  inc_success = false;
-  ObObjectLinkIter iter;
-  MacroBlockId macro_id;
-  int64_t block_cnt = 0;
-
-  if (head_addr.is_block()) {
-    if (OB_FAIL(iter.init(head_addr))) {
-    } else {
-      while (OB_SUCC(ret)) {
-        if (OB_FAIL(iter.get_next_macro_id(macro_id))) {
-          if (OB_ITER_END == ret) {
-            ret = OB_SUCCESS;
-            break;
-          } else {
-          }
-        } else if (OB_FAIL(OB_STORAGE_OBJECT_MGR.inc_ref(macro_id))) {
-        } else {
-          block_cnt++;
-        }
-      }
-    }
-  }
-  if (OB_FAIL(ret) && 0 != block_cnt) {
-    int tmp_ret = OB_SUCCESS;
-    if (OB_TMP_FAIL(iter.reuse())) {
-    } else {
-      for (int64_t i = 0; i < block_cnt; i++) {
-        if (OB_TMP_FAIL(iter.get_next_macro_id(macro_id))) {
-        } else if (OB_TMP_FAIL(OB_STORAGE_OBJECT_MGR.dec_ref(macro_id))) {
-        }
-      }
-    }
-  }
-  if (OB_SUCC(ret)) {
-    inc_success = true;
-  }
-  return ret;
-}
-
 void ObTablet::dec_linked_block_ref_cnt(const ObMetaDiskAddr &head_addr)
 {
   int ret = OB_SUCCESS;
@@ -2264,7 +2208,7 @@ void ObTablet::dec_linked_block_ref_cnt(const ObMetaDiskAddr &head_addr)
           if (OB_ITER_END == ret) {
             ret = OB_SUCCESS;
             break;
-          } else if (ignore_ret(ret)) {
+          } else if (is_retryable_macro_ref_error(ret)) {
             ret = OB_SUCCESS;
             // retry
           } else {
@@ -2275,11 +2219,6 @@ void ObTablet::dec_linked_block_ref_cnt(const ObMetaDiskAddr &head_addr)
       }
     }
   }
-}
-
-bool ObTablet::ignore_ret(const int ret)
-{
-  return OB_ALLOCATE_MEMORY_FAILED == ret || OB_TIMEOUT == ret || OB_DISK_HUNG == ret;
 }
 
 void ObTablet::set_initial_addr()
@@ -2392,12 +2331,6 @@ int ObTablet::set_macro_info_addr(
   } else if (OB_FAIL(macro_info_addr_.addr_.set_block_addr(macro_id, offset, size, block_type))) {
   }
   return ret;
-}
-
-void ObTablet::trim_tablet_list()
-{
-  tablet_meta_.has_next_tablet_ = false;
-  next_tablet_guard_.reset();
 }
 
 int ObTablet::get_max_sync_medium_scn(int64_t &max_medium_snapshot) const
@@ -4244,28 +4177,6 @@ int ObTablet::scan_mds_table_with_op(
   return ret;
 }
 
-int ObTablet::get_valid_last_major_column_count(int64_t &last_major_column_cnt) const
-{
-  int ret = OB_SUCCESS;
-  last_major_column_cnt = 0;
-  if (IS_NOT_INIT) {
-    ret = OB_NOT_INIT;
-  } else if (OB_UNLIKELY(get_last_major_column_count() < 0)) {
-    ret = OB_ERR_UNEXPECTED;
-    STORAGE_LOG(WARN, "invalid last major column count", K(ret), KPC(this));
-  } else if (get_last_major_column_count() == 0) {
-    if (tablet_meta_.table_store_flag_.with_major_sstable()) {
-      ret = OB_EAGAIN;
-    } else {
-      ret = OB_ERR_UNEXPECTED;
-    }
-    STORAGE_LOG(WARN, "tablet has no major sstable", K(ret), KPC(this));
-  } else {
-    last_major_column_cnt = get_last_major_column_count();
-  }
-  return ret;
-}
-
 int ObTablet::get_updating_tablet_pointer_param(
     ObUpdateTabletPointerParam &param,
     const bool need_tablet_attr /*= true*/) const
@@ -4628,40 +4539,6 @@ int ObTablet::build_memtable(common::ObIArray<ObTableHandleV2> &handle_array, co
   return ret;
 }
 
-int ObTablet::read_mds_table(common::ObIAllocator &allocator,
-                             ObTabletMdsData &mds_data,
-                             const bool for_flush,
-                             const int64_t mds_construct_sequence) const
-{
-  TIMEGUARD_INIT(STORAGE, 10_ms);
-  int ret = OB_SUCCESS;
-  const common::ObTabletID &tablet_id = tablet_meta_.tablet_id_;
-  mds_data.reset();
-  mds::MdsTableHandle mds_table_handle;
-
-  if (OB_UNLIKELY(!is_inited_)) {
-    ret = OB_NOT_INIT;
-  } else if (CLICK_FAIL(mds_data.init_for_first_creation())) {
-  } else if (CLICK_FAIL(inner_get_mds_table(mds_table_handle))) {
-    if (OB_ENTRY_NOT_EXIST == ret) {
-      ret = OB_EMPTY_RESULT;
-      LOG_INFO("mds table does not exist, may be released", K(ret), K(tablet_id));
-    } else {
-    }
-  } else {
-    ObTabletDumpMdsNodeOperator op(mds_data, allocator);
-    if (CLICK_FAIL((mds_table_handle.scan_all_nodes_to_dump<mds::ScanRowOrder::ASC,
-                                                            mds::ScanNodeOrder::FROM_OLD_TO_NEW>(op,
-                                                                                                 mds_construct_sequence,
-                                                                                                 for_flush)))) {
-    } else if (!op.dumped()) {
-      ret = OB_EMPTY_RESULT;
-    }
-  }
-
-  return ret;
-}
-
 int ObTablet::get_mds_table_for_dump(mds::MdsTableHandle &mds_table) const
 {
   int ret = OB_SUCCESS;
@@ -4699,7 +4576,7 @@ int ObTablet::rebuild_memtable(common::ObIArray<ObTableHandleV2> &handle_array)
       } else if (memtable->is_empty()) {
         FLOG_INFO("Empty memtable discarded", KPC(memtable));
       } else if (table->get_end_scn() < end_scn) {
-      } else if (exist_memtable_with_end_scn(table, end_scn)) {
+      } else if (contains_memtable_with_end_scn(memtables_, memtable_count_, table, end_scn)) {
         FLOG_INFO("duplicated memtable with same end_scn discarded", KPC(table), K(end_scn));
       } else if (OB_FAIL(add_memtable(memtable))) {
       } else {
@@ -4755,28 +4632,6 @@ int ObTablet::add_memtable(ObIMemtable* const table)
     table->inc_ref();
   }
   return ret;
-}
-
-bool ObTablet::exist_memtable_with_end_scn(const ObITable *table, const SCN &end_scn)
-{
-  // when frozen memtable's log was not committed, its right boundary is open (end_scn == MAX)
-  // the right boundary would be refined asynchronuously
-  // we need to make sure duplicate memtable was not added to tablet,
-  // and ensure active memtable could be added to tablet
-  bool is_exist = false;
-  if (0 >= memtable_count_) {
-  } else if (table->get_end_scn() == end_scn || end_scn.is_max()) {
-    // Pay Attention!!!
-    // The end scn of memtable can only be max or a certain value.
-    for (int64_t i = memtable_count_ - 1; i >= 0 ; --i) {
-      const ObIMemtable *memtable = memtables_[i];
-      if (memtable == table) {
-        is_exist = true;
-        break;
-      }
-    }
-  }
-  return is_exist;
 }
 
 int ObTablet::assign_memtables(ObIMemtable * const * memtables, const int64_t memtable_count)
@@ -5582,14 +5437,6 @@ ObTabletPointer* ObTablet::get_tablet_pointer_() const {
     LOG_WARN("is_external_tablet, should not hold tablet_pointer", K(pointer_hdl_), K(lbt()));
   }
   return static_cast<ObTabletPointer*>(pointer_hdl_.get_resource_ptr());
-}
-
-int ObTablet::get_ready_for_read_param(ObReadyForReadParam &param) const
-{
-  int ret = OB_SUCCESS;
-  param.ddl_commit_scn_ = tablet_meta_.ddl_commit_scn_;
-  param.clog_checkpoint_scn_ = tablet_meta_.clog_checkpoint_scn_;
-  return ret;
 }
 
 int ObTablet::check_ready_for_read_if_need(const ObTablet &old_tablet)

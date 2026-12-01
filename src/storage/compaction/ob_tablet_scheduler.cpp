@@ -458,7 +458,7 @@ int ObTabletScheduler::schedule_all_tablets_minor()
   if (OB_SUCC(ret) && !minor_tablet_iter_.is_scan_finish()) {
     if (OB_TMP_FAIL(schedule_minor_merge(minor_tablet_iter_.get_ls()))) {
       minor_tablet_iter_.finish_scan();
-      if (!schedule_ignore_error(tmp_ret)) {
+      if (!is_ignorable_schedule_error(tmp_ret)) {
         LOG_ERROR("failed to schedule minor merge", K(tmp_ret));
       }
     }
@@ -1031,21 +1031,6 @@ int ObTabletScheduler::user_request_schedule_medium_merge(
                  tablet_id, tablet_handle, 0 /*timeout_us*/))) {
     } else if (OB_FAIL(func.request_schedule_new_round(tablet_handle, true/*user_request*/))) {
     }
-  }
-  return ret;
-}
-
-int ObTabletScheduler::get_min_dependent_schema_version(int64_t &min_schema_version)
-{
-  int ret = OB_SUCCESS;
-  min_schema_version = OB_INVALID_VERSION;
-  share::ObFreezeInfo freeze_info;
-  if (OB_FAIL(::oceanbase::share::server_service<::oceanbase::storage::ObFreezeInfoMgr>()->get_min_dependent_freeze_info(freeze_info))) {
-    if (OB_ENTRY_NOT_EXIST == ret) {
-    } else {
-    }
-  } else {
-    min_schema_version = freeze_info.schema_version_;
   }
   return ret;
 }

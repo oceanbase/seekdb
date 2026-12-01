@@ -75,29 +75,9 @@ public:
   virtual ObTabletID get_tablet_id() const override;
   virtual bool is_flushing() const override;
 
-  // ================ NOT SUPPORTED INTERFACE ===============
 
-  virtual int get(const storage::ObTableIterParam &param,
-                  storage::ObTableAccessContext &context,
-                  const blocksstable::ObDatumRowkey &rowkey,
-                  blocksstable::ObDatumRow &row) override;
 
-  virtual int get(const storage::ObTableIterParam &param,
-                  storage::ObTableAccessContext &context,
-                  const blocksstable::ObDatumRowkey &rowkey,
-                  ObStoreRowIterator *&row_iter) override;
 
-  virtual int multi_get(const ObTableIterParam &param,
-                        ObTableAccessContext &context,
-                        const common::ObIArray<blocksstable::ObDatumRowkey> &rowkeys,
-                        ObStoreRowIterator *&row_iter) override;
-
-  virtual int multi_scan(const ObTableIterParam &param,
-                         ObTableAccessContext &context,
-                         const common::ObIArray<blocksstable::ObDatumRange> &ranges,
-                         ObStoreRowIterator *&row_iter) override;
-
-  virtual int get_frozen_schema_version(int64_t &schema_version) const override;
 
   void set_max_end_scn(const share::SCN end_scn);
 

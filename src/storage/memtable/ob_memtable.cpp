@@ -401,62 +401,6 @@ int ObMemtable::check_rows_locked(
   return ret;
 }
 
-// TODO(handora.qc): remove after ddl merge sstable finished
-// the interface of batch_check_row_lock is not supported on ddl merge sstable
-int ObMemtable::check_rows_locked_on_ddl_merge_sstable(
-    ObSSTable *sstable,
-    const bool check_exist,
-    const storage::ObTableIterParam &param,
-    storage::ObTableAccessContext &context,
-    ObRowsInfo &rows_info)
-{
-  int ret = OB_SUCCESS;
-  ObStoreCtx &ctx = *(context.store_ctx_);
-  ObTransID my_tx_id = ctx.mvcc_acc_ctx_.get_tx_id();
-  SCN snapshot_version = ctx.mvcc_acc_ctx_.get_snapshot_version();
-
-  for (int64_t i = 0; OB_SUCC(ret) && i < rows_info.rowkeys_.count(); i++) {
-    const blocksstable::ObDatumRowkey &rowkey = rows_info.get_rowkey(i);
-    ObStoreRowLockState &lock_state = rows_info.get_row_lock_state(i);
-    if (rows_info.is_row_checked(i)) {
-    } else if (OB_FAIL(sstable->check_row_locked(param,
-                                                 rowkey,
-                                                 context,
-                                                 lock_state,
-                                                 check_exist))) {
-    } else if (lock_state.is_row_decided()) {
-      // Case1: Check row with concurrency control conflict
-
-      // Step1.1: Check row with lost-update conflict
-      if (lock_state.is_locked_ && lock_state.lock_trans_id_ != my_tx_id) {
-        // the row is locked by others, so we need report the row with the
-        // write-write conflict error
-        rows_info.set_row_conflict_error(i, OB_TRY_LOCK_ROW_CONFLICT);
-        break;
-        // Step1.2: Check row with lost-update error
-      } else if (lock_state.trans_version_ > snapshot_version) {
-        // the row is concurrency locked by others, so we need report the row with
-        // the lost-update conflict error
-        rows_info.set_row_conflict_error(i, OB_TRANSACTION_SET_VIOLATION);
-        break;
-        // Step1.3: Check row with row duplication error
-      } else if (check_exist && lock_state.row_exist()) {
-        // the row already exists, so we need report the row with the row
-        // duplication error. While if we need find all duplicate keys, we need
-        // hide the error code.
-        rows_info.set_row_conflict_error(i, OB_ERR_PRIMARY_KEY_DUPLICATE);
-        if (!rows_info.need_find_all_duplicate_key()) {
-          break;
-        }
-      } else {
-        rows_info.set_row_checked(i);
-
-      }
-    }
-  }
-  return ret;
-}
-
 int ObMemtable::set(
   const storage::ObTableIterParam &param,
   storage::ObTableAccessContext &context,

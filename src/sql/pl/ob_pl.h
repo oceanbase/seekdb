@@ -769,8 +769,6 @@ public:
   {
     has_output_arguments_ = has_output_arguments;
   }
-  static int implicit_end_trans(
-    sql::ObSQLSessionInfo &session, sql::ObExecContext &ctx, bool is_rollback, bool can_async = false);
 
   inline ObString get_database_name() const { return database_name_.string(); }
   inline uint64_t get_database_id() const { return database_id_; }

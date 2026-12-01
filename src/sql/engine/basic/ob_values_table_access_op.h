@@ -60,9 +60,6 @@ private:
                            ObExpr *src_expr,
                            ObExpr *dst_expr);
   int calc_datum_from_param(const ObObj &src_obj, ObExpr *dst_expr);
-  void update_src_meta(const ObObjMeta &src_obj_meta,
-                       const ObAccuracy &src_obj_acc,
-                       ObDatumMeta &src_meta);
   int get_real_src_obj_type(const int64_t row_idx,
                             ObExpr &src_expr,
                             ObDatumMeta &src_meta,

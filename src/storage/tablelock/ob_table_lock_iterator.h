@@ -19,6 +19,7 @@
 
 #include "storage/memtable/ob_memtable_iterator.h"
 #include "storage/tx/ob_trans_define.h"
+#include "storage/tx_table/tx_table_local_buffer.h"
 
 namespace oceanbase
 {
@@ -35,45 +36,19 @@ struct ObTableLockOp;
 namespace storage
 {
 
-struct ObTableLockBuffer
+struct ObTableLockBuffer : public LocalBuffer
 {
-  ObTableLockBuffer() = delete;
-  ObTableLockBuffer(common::ObIAllocator &allocator) : allocator_(allocator)
-  {
-    buf_ = nullptr;
-    buf_len_ = 0;
-  }
-  ~ObTableLockBuffer() { reset(); }
-  OB_INLINE char *get_ptr() { return buf_; }
-  OB_INLINE void reset()
-  {
-    if (nullptr != buf_) {
-      allocator_.free(buf_);
-    }
-    buf_ = nullptr;
-    buf_len_ = 0;
-  }
+  ObTableLockBuffer(common::ObIAllocator &allocator) : LocalBuffer(allocator) {}
   OB_INLINE int reserve(const int64_t buf_len)
   {
-    int ret = OB_SUCCESS;
-    if (OB_UNLIKELY(buf_len <= 0)) {
-      ret = OB_INVALID_ARGUMENT;
+    const int ret = reserve_buffer(buf_len);
+    if (OB_INVALID_ARGUMENT == ret) {
       STORAGE_LOG(WARN, "Invalid argument to reserve local buffer", K(buf_len));
-    } else if (buf_len > buf_len_) {
-      reset();
-      if (OB_ISNULL(buf_ = reinterpret_cast<char *>(allocator_.alloc(buf_len)))) {
-        ret = OB_ALLOCATE_MEMORY_FAILED;
-        STORAGE_LOG(WARN, "Failed to alloc memory", K(ret), K(buf_len));
-      } else {
-        buf_len_ = buf_len;
-      }
+    } else if (OB_ALLOCATE_MEMORY_FAILED == ret) {
+      STORAGE_LOG(WARN, "Failed to alloc memory", K(ret), K(buf_len));
     }
     return ret;
   }
-
-  common::ObIAllocator &allocator_;
-  char *buf_;
-  int64_t buf_len_;
 };
 
 static const int64_t TABLE_LOCK_KEY_COLUMN = 0;

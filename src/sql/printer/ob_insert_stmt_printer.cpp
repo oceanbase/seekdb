@@ -26,21 +26,7 @@ namespace sql
 
 int ObInsertStmtPrinter::do_print()
 {
-  int ret = OB_SUCCESS;
-  if (OB_ISNULL(stmt_)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else {
-    expr_printer_.init(buf_, 
-                       buf_len_, 
-                       pos_, 
-                       schema_guard_, 
-                       print_params_,
-                       param_store_);
-    if (OB_FAIL(print())) {
-    }
-  }
-
-  return ret;
+  return print_with_expr_printer([this]() { return print(); });
 }
 
 

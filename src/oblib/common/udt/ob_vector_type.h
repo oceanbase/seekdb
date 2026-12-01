@@ -31,7 +31,7 @@ public :
 
   virtual int print(ObStringBuffer &format_str,
             uint32_t begin = 0, uint32_t print_size = 0,
-            bool print_whole = true) const = 0;
+            bool print_whole = true) const;
   virtual int print_element(ObStringBuffer &format_str,
                     uint32_t begin = 0, uint32_t print_size = 0,
                     bool print_whole = true,
@@ -142,6 +142,9 @@ public:
   }
 
 protected:
+  template <typename Vector>
+  int clone_empty_vector(ObIAllocator &alloc, ObIArrayType *&output, bool read_only) const;
+
   T *data_;
 };
 
@@ -151,9 +154,6 @@ public:
   ObVectorF32Data(uint32_t length, float *data)
     : ObVectorData(length, ObFloatType, data) {}
   virtual ~ObVectorF32Data() = default;
-  virtual int print(ObStringBuffer &format_str,
-            uint32_t begin = 0, uint32_t print_size = 0,
-            bool print_whole = true) const override;
   virtual int print_element(ObStringBuffer &format_str,
                     uint32_t begin = 0, uint32_t print_size = 0,
                     bool print_whole = true,
@@ -170,9 +170,6 @@ public:
   ObVectorU8Data(uint32_t length, uint8_t *data)
     : ObVectorData(length, ObUTinyIntType, data) {}
   virtual ~ObVectorU8Data() = default;
-  virtual int print(ObStringBuffer &format_str,
-            uint32_t begin = 0, uint32_t print_size = 0,
-            bool print_whole = true) const override;
   virtual int print_element(ObStringBuffer &format_str,
                     uint32_t begin = 0, uint32_t print_size = 0,
                     bool print_whole = true,
@@ -186,6 +183,18 @@ public:
 //////////////////////////////////
 // implement of ObVectorData<T> //
 //////////////////////////////////
+template <typename T>
+int ObVectorData<T>::print(ObStringBuffer &format_str, uint32_t begin,
+                           uint32_t print_size, bool print_whole) const
+{
+  int ret = OB_SUCCESS;
+  if (OB_FAIL(format_str.append("["))) {
+  } else if (OB_FAIL(print_element(format_str, begin, print_size, print_whole))) {
+  } else if (OB_FAIL(format_str.append("]"))) {
+  }
+  return ret;
+}
+
 template <typename T>
 int ObVectorData<T>::push_back(T value)
 {

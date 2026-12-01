@@ -85,7 +85,6 @@
 #include "lib/atomic/ob_atomic.h"
 #include "lib/oblog/ob_log_module.h"
 #include "lib/utility/ob_print_utils.h"
-#include "util/easy_time.h"
 #include "lib/lock/ob_tc_rwlock.h"
 #include "common/meta_programming/ob_meta_compare.h"
 

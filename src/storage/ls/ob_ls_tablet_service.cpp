@@ -4808,26 +4808,6 @@ int ObLSTabletService::build_tablet_iter(ObLSTabletIterator &iter, const bool ex
   return ret;
 }
 
-int ObLSTabletService::is_tablet_exist(const common::ObTabletID &tablet_id, bool &is_exist)
-{
-  int ret = OB_SUCCESS;
-  is_exist = false;
-  if (OB_UNLIKELY(!is_inited_)) {
-    ret = OB_NOT_INIT;
-    STORAGE_LOG(WARN, "not inited", KR(ret));
-  } else if (OB_FAIL(tablet_id_set_.exist(tablet_id))) {
-    if (OB_HASH_EXIST == ret) {
-      ret = OB_SUCCESS; // ignore ret
-      is_exist = true;
-    } else if (OB_HASH_NOT_EXIST == ret) {
-      ret = OB_SUCCESS; // ignore ret
-    } else {
-      STORAGE_LOG(WARN, "fail to check is tablet exist", KR(ret), K(tablet_id));
-    }
-  }
-  return ret;
-}
-
 int ObLSTabletService::GetAllTabletIDOperator::operator()(const common::ObTabletID &tablet_id)
 {
   int ret = OB_SUCCESS;

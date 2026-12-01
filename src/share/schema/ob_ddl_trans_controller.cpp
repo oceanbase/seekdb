@@ -78,22 +78,6 @@ ObDDLTransController::~ObDDLTransController()
   destroy();
 }
 
-int ObDDLTransController::reserve_schema_version(const uint64_t schema_version_count)
-{
-  int ret = OB_SUCCESS;
-  SpinWLockGuard guard(lock_);
-  int64_t end_schema_version = OB_INVALID_VERSION;
-  if (!inited_) {
-    ret = OB_NOT_INIT;
-  } else if (OB_ISNULL(schema_service_)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (schema_version_count == 0) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(schema_service_->gen_batch_new_schema_versions(schema_version_count, end_schema_version))) {
-  }
-  return ret;
-}
-
 int ObDDLTransController::create_task_and_assign_schema_version(const uint64_t schema_version_count,
     int64_t &task_id,
     ObIArray<int64_t> &schema_version_res)

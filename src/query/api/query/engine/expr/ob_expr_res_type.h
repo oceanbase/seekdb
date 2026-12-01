@@ -82,6 +82,13 @@ public:
     accuracy_.set_accuracy(accuracy);
   }
   OB_INLINE void set_length(const common::ObLength length) { accuracy_.set_length(length); }
+  OB_INLINE void set_sysconst_varchar(const common::ObLength length)
+  {
+    set_varchar();
+    set_default_collation_type();
+    set_collation_level(common::CS_LEVEL_SYSCONST);
+    set_length(length);
+  }
   OB_INLINE void set_length_within_max_length(common::ObLength length, bool is_from_pl)
   {
     common::ObLength max_length = length;
@@ -301,6 +308,13 @@ public:
     cast_mode_ = 0;
   }
 
+
+  OB_INLINE void set_int32_bool()
+  {
+    set_int32();
+    set_precision(common::DEFAULT_PRECISION_FOR_BOOL);
+    set_scale(common::DEFAULT_SCALE_FOR_INTEGER);
+  }
 
   // calc_accuracy.
   OB_INLINE void set_calc_accuracy(const common::ObAccuracy &accuracy)

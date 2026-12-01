@@ -43,14 +43,7 @@ int ObExprVectorSimilarity::calc_result_typeN(
     int64_t param_num,
     common::ObExprTypeCtx &type_ctx) const
 {
-  int ret = OB_SUCCESS;
-  if (OB_UNLIKELY(param_num > 3)) {
-    ObString func_name_(get_name());
-    ret = OB_ERR_PARAM_SIZE;
-    LOG_USER_ERROR(OB_ERR_PARAM_SIZE, func_name_.length(), func_name_.ptr());
-  } else if (OB_FAIL(calc_result_type2(type, types_stack[0], types_stack[1], type_ctx))) {
-  }
-  return ret;
+  return calc_vector_metric_result_type(type, types_stack, param_num, type_ctx);
 }
 
 int ObExprVectorSimilarity::cg_expr(ObExprCGCtx &expr_cg_ctx, const ObRawExpr &raw_expr,
@@ -186,14 +179,6 @@ int ObExprVectorIPSimilarity::cg_expr(ObExprCGCtx &expr_cg_ctx, const ObRawExpr 
 int ObExprVectorIPSimilarity::calc_ip_similarity(const ObExpr &expr, ObEvalCtx &ctx, ObDatum &res_datum)
 {
   return ObExprVectorSimilarity::calc_similarity(expr, ctx, res_datum, ObVecSimilarityType::DOT);
-}
-
-int ObExprVectorSimilarity::calc_similarity_from_distance(const ObExprVectorDistance::ObVecDisType dis_type, const float &distance, float &similarity)
-{
-  int ret = share::vector_similarity_from_distance(dis_type, distance, similarity);
-  if (OB_FAIL(ret)) {
-  }
-  return ret;
 }
 
 } // sql

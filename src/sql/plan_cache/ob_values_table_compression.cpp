@@ -18,6 +18,7 @@
 #include "rust/config.h"
 #include <vector>
 #include "sql/plan_cache/ob_values_table_compression.h"
+#include "sql/syntax.h"
 #include "sql/resolver/ob_resolver_utils.h"
 #include "sql/engine/expr/ob_expr_version.h"
 
@@ -31,7 +32,7 @@ namespace sql
 bool ObValuesTableCompression::is_support_compress_values_table(const ObString &stmt)
 {
   return peg::classify_statement(
-      rust::Slice<const uint8_t>(reinterpret_cast<const uint8_t *>(stmt.ptr()), stmt.length()),
+      sql_bytes(stmt),
       peg::SqlMode{}).supports_values_table;
 }
 
@@ -103,7 +104,7 @@ int ObValuesTableCompression::try_batch_exec_params(ObIAllocator &allocator,
         const ObString &source = parameter->literal_->source;
         parameters.push_back({static_cast<size_t>(parameter->sql_position_),
             static_cast<size_t>(total_delta_len),
-            rust::Slice<const uint8_t>(reinterpret_cast<const uint8_t *>(source.ptr()), source.length())});
+            sql_bytes(source)});
       }
     }
     return ret;
@@ -139,8 +140,7 @@ int ObValuesTableCompression::try_batch_exec_params(ObIAllocator &allocator,
       if (OB_FAIL(keep_parameters(last_raw_param_idx, fp_result.raw_params_.count()))) {
       } else {
         auto restored = peg::restore_parameter_sql(
-            rust::Slice<const uint8_t>(reinterpret_cast<const uint8_t *>(new_no_param_sql.ptr()),
-                                      new_no_param_sql.length()),
+            sql_bytes(new_no_param_sql),
             rust::Slice<const peg::RestoreParameter>(parameters.data(), parameters.size()), false);
         if (restored.error != peg::ParameterError::None) {
           ret = OB_ERR_UNEXPECTED;
@@ -167,6 +167,74 @@ int ObValuesTableCompression::try_batch_exec_params(ObIAllocator &allocator,
       }
       if (OB_FAIL(fp_result.raw_params_.assign(temp_store))) {
       }
+    }
+  }
+  return ret;
+}
+
+template <typename ResolveElement>
+static int resolve_values_array_param(
+    ObIAllocator &allocator, ObSQLSessionInfo &session, ObArrayPCParam *raw_array_param,
+    const int64_t batch_num, ObObjParam &array_param, ResolveElement resolve_element)
+{
+  int ret = OB_SUCCESS;
+  ObSEArray<ObExprResType, 4> res_types;
+  ObSqlArrayObj *array_param_ptr = ObSqlArrayObj::alloc(allocator, batch_num);
+  bool is_same = true;
+  ObExprResType new_res_type;
+  if (OB_ISNULL(array_param_ptr) || OB_ISNULL(raw_array_param)) {
+    ret = OB_ALLOCATE_MEMORY_FAILED;
+  } else {
+    for (int64_t k = 0; OB_SUCC(ret) && k < batch_num; k++) {
+      if (OB_FAIL(resolve_element(raw_array_param->at(k), array_param_ptr->data_[k]))) {
+      } else {
+        const ObObjParam &param = array_param_ptr->data_[k];
+        ObExprResType res_type;
+        res_type.set_meta(ObSQLUtils::is_empty_string_typed_null(param) ? param.get_param_meta() : param.get_meta());
+        res_type.set_accuracy(param.get_accuracy());
+        res_type.set_result_flag(param.get_result_flag());
+        if (res_type.get_length() == -1) {
+          if (res_type.is_varchar()) {
+            res_type.set_length(OB_MAX_EXTENDED_VARCHAR_LENGTH);
+          } else if (res_type.is_char()) {
+            res_type.set_length(OB_MAX_EXTENDED_CHAR_LENGTH_BYTE);
+          }
+        }
+        if (k == 0) {
+          new_res_type = res_type;
+          if (OB_FAIL(res_types.push_back(res_type))) {
+          }
+        } else if (k > 0 && is_same) {
+          is_same = ObSQLUtils::is_same_type(res_type, res_types.at(0));
+          if (!is_same) {
+            if (OB_FAIL(res_types.push_back(res_type))) {
+            }
+          }
+        } else {
+          if (OB_FAIL(res_types.push_back(res_type))) {
+          }
+        }
+      }
+    }
+    /* Derive type */
+    if (OB_SUCC(ret) && !is_same) {
+      new_res_type.reset();
+      ObExprVersion dummy_op(allocator);
+      ObExprTypeCtx type_ctx;
+      ObSQLUtils::init_type_ctx(&session, type_ctx);
+      if (OB_FAIL(dummy_op.aggregate_result_type_for_merge(new_res_type,
+                                                            &res_types.at(0),
+                                                            res_types.count(),
+                                                            type_ctx))) {
+      }
+    }
+    if (OB_SUCC(ret)) {
+      array_param.reset();
+      array_param_ptr->element_.set_meta_type(new_res_type.get_obj_meta());
+      array_param_ptr->element_.set_accuracy(new_res_type.get_accuracy());
+      array_param.set_extend(reinterpret_cast<int64_t>(array_param_ptr), T_EXT_SQL_ARRAY);
+      array_param.set_param_meta();
+      array_param.get_param_flag().is_batch_parameter_ = true;
     }
   }
   return ret;
@@ -231,70 +299,15 @@ int ObValuesTableCompression::resolve_params_for_values_clause(ObPlanCacheCtx &p
       // 1.2 build array_param in batch group
       for (int64_t j = 0; OB_SUCC(ret) && j < param_num; j++, raw_idx++, array_param_idx++) {
         ObArrayPCParam *raw_array_param = pc_ctx.fp_result_.array_params_.at(array_param_idx);
-        ObSEArray<ObExprResType, 4> res_types;
-        ObSqlArrayObj *array_param_ptr = ObSqlArrayObj::alloc(pc_ctx.allocator_, batch_num);
-        bool is_same = true;
-        ObExprResType new_res_type;
-        if (OB_ISNULL(array_param_ptr) || OB_ISNULL(raw_array_param)) {
-          ret = OB_ALLOCATE_MEMORY_FAILED;
-        } else {
-          for (int64_t k = 0; OB_SUCC(ret) && k < batch_num; k++) {
-            if (OB_FAIL(ObResolverUtils::resolver_param(pc_ctx, *session, phy_param_store, stmt_type,
+        if (OB_FAIL(resolve_values_array_param(pc_ctx.allocator_, *session, raw_array_param, batch_num, array_param,
+                [&](const ObPCParam *raw_param, ObObjParam &param) {
+                  return ObResolverUtils::resolver_param(pc_ctx, *session, phy_param_store, stmt_type,
                         param_charset_type.at(raw_idx), neg_param_index, not_param_index,
-                        must_be_positive_idx, formalize_prec_idx, raw_array_param->at(k), raw_idx,
-                        enable_mysql_compatible_dates, array_param_ptr->data_[k], is_param,
-                        enable_decimal_int))) {
-            } else {
-              const ObObjParam &param = array_param_ptr->data_[k];
-              ObExprResType res_type;
-              res_type.set_meta(ObSQLUtils::is_empty_string_typed_null(param) ? param.get_param_meta() : param.get_meta());
-              res_type.set_accuracy(param.get_accuracy());
-              res_type.set_result_flag(param.get_result_flag());
-              if (res_type.get_length() == -1) {
-                if (res_type.is_varchar()) {
-                  res_type.set_length(OB_MAX_EXTENDED_VARCHAR_LENGTH);
-                } else if (res_type.is_char()) {
-                  res_type.set_length(OB_MAX_EXTENDED_CHAR_LENGTH_BYTE);
-                }
-              }
-              if (k == 0) {
-                new_res_type = res_type;
-                if (OB_FAIL(res_types.push_back(res_type))) {
-                }
-              } else if (k > 0 && is_same) {
-                is_same = ObSQLUtils::is_same_type(res_type, res_types.at(0));
-                if (!is_same) {
-                  if (OB_FAIL(res_types.push_back(res_type))) {
-                  }
-                }
-              } else {
-                if (OB_FAIL(res_types.push_back(res_type))) {
-                }
-              }
-            }
-          }
-          /* Derive type */
-          if (OB_SUCC(ret) && !is_same) {
-            new_res_type.reset();
-            ObExprVersion dummy_op(pc_ctx.allocator_);
-            ObExprTypeCtx type_ctx;
-            ObSQLUtils::init_type_ctx(session, type_ctx);
-            if (OB_FAIL(dummy_op.aggregate_result_type_for_merge(new_res_type,
-                                                                  &res_types.at(0),
-                                                                  res_types.count(),
-                                                                  type_ctx))) {
-            }
-          }
-          if (OB_SUCC(ret)) {
-            array_param.reset();
-            array_param_ptr->element_.set_meta_type(new_res_type.get_obj_meta());
-            array_param_ptr->element_.set_accuracy(new_res_type.get_accuracy());
-            array_param.set_extend(reinterpret_cast<int64_t>(array_param_ptr), T_EXT_SQL_ARRAY);
-            array_param.set_param_meta();
-            array_param.get_param_flag().is_batch_parameter_ = true;
-            if (OB_FAIL(ab_params->push_back(array_param))) {
-            }
-          }
+                        must_be_positive_idx, formalize_prec_idx, raw_param, raw_idx,
+                        enable_mysql_compatible_dates, param, is_param,
+                        enable_decimal_int);
+                }))) {
+        } else if (OB_FAIL(ab_params->push_back(array_param))) {
         }
       }
     }
@@ -368,69 +381,15 @@ int ObValuesTableCompression::resolve_params_for_values_clause(ObPlanCacheCtx &p
       }
       for (int64_t j = 0; OB_SUCC(ret) && j < param_num; j++, raw_idx++, array_param_idx++) {
         ObArrayPCParam *raw_array_param = pc_ctx.fp_result_.array_params_.at(array_param_idx);
-        ObSEArray<ObExprResType, 4> res_types;
-        ObSqlArrayObj *array_param_ptr = ObSqlArrayObj::alloc(pc_ctx.allocator_, batch_num);
-        bool is_same = true;
-        ObExprResType new_res_type;
-        if (OB_ISNULL(array_param_ptr) || OB_ISNULL(raw_array_param)) {
-          ret = OB_ALLOCATE_MEMORY_FAILED;
-        } else {
-          for (int64_t k = 0; OB_SUCC(ret) && k < batch_num; k++) {
-            if (OB_FAIL(ObResolverUtils::resolver_param(pc_ctx, *session, phy_param_store, stmt::T_SELECT,
+        if (OB_FAIL(resolve_values_array_param(pc_ctx.allocator_, *session, raw_array_param, batch_num, array_param,
+                [&](const ObPCParam *raw_param, ObObjParam &param) {
+                  return ObResolverUtils::resolver_param(pc_ctx, *session, phy_param_store, stmt::T_SELECT,
                         param_charset_type.at(raw_idx), bit_set_dummy, bit_set_dummy,
-                        bit_set_dummy, bit_set_dummy, raw_array_param->at(k), raw_idx, enable_mysql_compatible_dates,
-                        array_param_ptr->data_[k], is_param, enable_decimal_int))) {
-            } else {
-              const ObObjParam &param = array_param_ptr->data_[k];
-              ObExprResType res_type;
-              res_type.set_meta(ObSQLUtils::is_empty_string_typed_null(param) ? param.get_param_meta() : param.get_meta());
-              res_type.set_accuracy(param.get_accuracy());
-              res_type.set_result_flag(param.get_result_flag());
-              if (res_type.get_length() == -1) {
-                if (res_type.is_varchar()) {
-                  res_type.set_length(OB_MAX_EXTENDED_VARCHAR_LENGTH);
-                } else if (res_type.is_char()) {
-                  res_type.set_length(OB_MAX_EXTENDED_CHAR_LENGTH_BYTE);
-                }
-              }
-              if (k == 0) {
-                new_res_type = res_type;
-                if (OB_FAIL(res_types.push_back(res_type))) {
-                }
-              } else if (k > 0 && is_same) {
-                is_same = ObSQLUtils::is_same_type(res_type, res_types.at(0));
-                if (!is_same) {
-                  if (OB_FAIL(res_types.push_back(res_type))) {
-                  }
-                }
-              } else {
-                if (OB_FAIL(res_types.push_back(res_type))) {
-                }
-              }
-            }
-          }
-          /* Derive type */
-          if (OB_SUCC(ret) && !is_same) {
-            new_res_type.reset();
-            ObExprVersion dummy_op(pc_ctx.allocator_);
-            ObExprTypeCtx type_ctx;
-            ObSQLUtils::init_type_ctx(session, type_ctx);
-            if (OB_FAIL(dummy_op.aggregate_result_type_for_merge(new_res_type,
-                                                                        &res_types.at(0),
-                                                                        res_types.count(),
-                                                                        type_ctx))) {
-            } else {
-            }
-          }
-          if (OB_SUCC(ret)) {
-            array_param.reset();
-            array_param_ptr->element_.set_meta_type(new_res_type.get_obj_meta());
-            array_param_ptr->element_.set_accuracy(new_res_type.get_accuracy());
-            array_param.set_extend(reinterpret_cast<int64_t>(array_param_ptr), T_EXT_SQL_ARRAY);
-            array_param.set_param_meta();
-            array_param.get_param_flag().is_batch_parameter_ = true;
-            phy_param_store.at(raw_idx) = array_param;
-          }
+                        bit_set_dummy, bit_set_dummy, raw_param, raw_idx, enable_mysql_compatible_dates,
+                        param, is_param, enable_decimal_int);
+                }))) {
+        } else {
+          phy_param_store.at(raw_idx) = array_param;
         }
       }
     }
@@ -455,7 +414,7 @@ int ObValuesTableCompression::parser_values_row_str(ObIAllocator &allocator,
   if (values_token_pos < removed_length) return OB_SUCCESS;
   const ObString &input = new_no_param_sql.empty() ? no_param_sql : new_no_param_sql;
   const auto result = peg::compress_values(
-      rust::Slice<const uint8_t>(reinterpret_cast<const uint8_t *>(input.ptr()), input.length()),
+      sql_bytes(input),
       values_token_pos - removed_length);
   if (!result.eligible) return OB_SUCCESS;
   char *buffer = static_cast<char *>(allocator.alloc(result.sql.size()));

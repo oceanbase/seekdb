@@ -75,20 +75,12 @@ public:
     cur_joined_table_ = NULL;
     return all_table_refs_.push_back(table_reference);
   }
-  /**
-   * Use table id to delete a `TableItem` with `tid` from the reference table.
-   * @param tid specified table id
-   */
-  int remove_reference_table(int64_t tid);
 
   void add_current_joined_table(TableItem *joined_table) { cur_joined_table_ = joined_table; }
   void set_joininfos(common::ObIArray<ResolverJoinInfo> *join_infos) {
     join_infos_ = join_infos;
   }
 
-  int check_ext_table_column_namespace(
-    const ObQualifiedName &q_name,
-    const TableItem *&table_item);
   void enable_check_unique() { check_unique_ = true; }
   void disable_check_unique() { check_unique_ = false; }
 

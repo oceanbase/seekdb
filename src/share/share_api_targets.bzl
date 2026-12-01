@@ -445,6 +445,7 @@ _SHARE_SEMANTIC_HEADER_TARGETS = {
             ":core_types",
             ":error_codes",
             ":schema_model_interface",
+            ":schema_partition_array_utils",
             ":schema_partition_iteration",
             ":session_state",
             ":system_variable_metadata",

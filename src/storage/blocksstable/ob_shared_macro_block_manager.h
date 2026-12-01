@@ -34,6 +34,12 @@ class ObIndexBlockRebuilder;
 class ObSSTableMergeRes;
 struct ObSSTableBasicMeta;
 struct ObWholeDataStoreDesc;
+
+inline bool is_retryable_macro_ref_error(const int ret)
+{
+  return common::OB_ALLOCATE_MEMORY_FAILED == ret || common::OB_TIMEOUT == ret || common::OB_DISK_HUNG == ret;
+}
+
 struct ObBlockInfo
 {
 public:
@@ -71,7 +77,6 @@ public:
 
   TO_STRING_KV(K_(macro_handle), K_(offset), K_(header_size));
 
-  static int module_init(ObSharedMacroBlockMgr* &shared_block_mgr);
 
 private:
   class ObBlockDefragmentationTask : public common::ObTimerTask

@@ -202,11 +202,6 @@ int ObPhysicalPlanCtx::set_row_deleted_count(int64_t row_count)
   return ret;
 }
 
-bool ObPhysicalPlanCtx::is_plain_select_stmt() const
-{
-  return phy_plan_ != NULL && phy_plan_->get_stmt_type() == stmt::T_SELECT && false == phy_plan_->has_for_update();
-}
-
 bool ObPhysicalPlanCtx::can_partition_retry() const
 {
   return phy_plan_ != NULL && !phy_plan_->is_dml_write_stmt() && !phy_plan_->has_for_update();
@@ -230,15 +225,6 @@ void ObPhysicalPlanCtx::set_phy_plan(const ObPhysicalPlan *phy_plan)
 // batch update stmtinparameterconstructed asnested tableobjectstorageon
 //partition_ids: array index is the subscript of the parameter in the batch update stmt, value is the partition id corresponding to the param
 
-
-int ObPhysicalPlanCtx::merge_implicit_cursors(const ObIArray<ObImplicitCursorInfo> &implicit_cursor)
-{
-  int ret = OB_SUCCESS;
-  ARRAY_FOREACH(implicit_cursor, idx) {
-    OZ(merge_implicit_cursor_info(implicit_cursor.at(idx)));
-  }
-  return ret;
-}
 
 int ObPhysicalPlanCtx::merge_implicit_cursor_info(const ObImplicitCursorInfo &implicit_cursor)
 {

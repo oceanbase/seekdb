@@ -66,19 +66,7 @@ int ObNgram2FTParser::get_next_token(const char *&word,
                                      int64_t &char_len,
                                      int64_t &word_freq)
 {
-  int ret = OB_SUCCESS;
-  word = nullptr;
-  word_len = 0;
-  char_len = 0;
-  word_freq = 0;
-  if (OB_UNLIKELY(!is_inited_)) {
-    ret = OB_NOT_INIT;
-  } else if (OB_FAIL(ngram_impl_.get_next_token(word, word_len, char_len, word_freq))) {
-    if (OB_ITER_END == ret) {
-    } else {
-    }
-  }
-  return ret;
+  return ngram_impl_.get_next_token(word, word_len, char_len, word_freq);
 }
 
 ObNgram2FTParserDesc::ObNgram2FTParserDesc() {}
@@ -108,20 +96,7 @@ int ObNgram2FTParserDesc::segment(ObFTParserParam *param, ObITokenIterator *&ite
 
 void ObNgram2FTParserDesc::free_token_iter(ObFTParserParam *param, ObITokenIterator *&iter) const
 {
-  if (OB_NOT_NULL(iter)) {
-    abort_unless(nullptr != param);
-    abort_unless(nullptr != param->allocator_);
-    iter->~ObITokenIterator();
-    param->allocator_->free(iter);
-  }
-}
-
-int ObNgram2FTParserDesc::get_add_word_flag(ObAddWordFlag &flag) const
-{
-  int ret = OB_SUCCESS;
-  flag.set_casedown();
-  flag.set_groupby_word();
-  return ret;
+  free_allocated_token_iter(param, iter);
 }
 
 } // end namespace storage

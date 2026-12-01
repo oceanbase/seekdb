@@ -15,6 +15,7 @@
  */
 
 #include "storage/ddl/ob_lob_macro_block_writer.h"
+#include "lib/allocator/ob_malloc.h"
 #include "storage/ddl/ob_ddl_storage_util.h"
 #include "storage/ddl/ob_ddl_tablet_context.h"
 #include "storage/ddl/ob_ddl_independent_dag.h"
@@ -48,6 +49,15 @@ ObLobMacroBlockWriter::~ObLobMacroBlockWriter()
     macro_block_writer_->~ObDDLMacroBlockWriter();
     ob_free(macro_block_writer_);
     macro_block_writer_ = nullptr;
+  }
+}
+
+void ObLobMacroBlockWriter::free_heap_writer(ObLobMacroBlockWriter *&writer)
+{
+  if (nullptr != writer) {
+    writer->~ObLobMacroBlockWriter();
+    ob_free(writer);
+    writer = nullptr;
   }
 }
 

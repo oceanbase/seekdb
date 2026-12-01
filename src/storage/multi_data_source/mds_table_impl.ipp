@@ -1216,7 +1216,7 @@ void MdsTableImpl<MdsTableType>::calculate_rec_scn_and_advance_to_it_(share::SCN
         new_rec_scn = share::SCN::scn_inc(on_flush_scn);
       }
       try_advance_rec_scn(new_rec_scn);
-      report_on_flush_event_("ON_FLUSH", on_flush_scn);
+      report_flush_event_("ON_FLUSH", on_flush_scn);
     }
   } while (need_retry && !FALSE_IT(PAUSE()));// here will release all rows lock
   #undef PRINT_WRAPPER

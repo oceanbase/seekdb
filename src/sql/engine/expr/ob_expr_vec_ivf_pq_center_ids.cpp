@@ -33,9 +33,8 @@ using namespace share;
 namespace sql
 {
 ObExprVecIVFPQCenterIds::ObExprVecIVFPQCenterIds(ObIAllocator &allocator)
-  : ObFuncExprOperator(allocator, T_FUN_SYS_VEC_IVF_PQ_CENTER_IDS, N_VEC_IVF_PQ_CENTER_IDS, MORE_THAN_ZERO, VALID_FOR_GENERATED_COL, NOT_ROW_DIMENSION)
+  : VariadicGeneratedColumnExpr(allocator, T_FUN_SYS_VEC_IVF_PQ_CENTER_IDS, N_VEC_IVF_PQ_CENTER_IDS)
 {
-  need_charset_convert_ = false;
 }
 
 int ObExprVecIVFPQCenterIds::calc_result_typeN(ObExprResType &type,
@@ -49,15 +48,6 @@ int ObExprVecIVFPQCenterIds::calc_result_typeN(ObExprResType &type,
   type.set_collation_type(CS_TYPE_BINARY);
   type.set_length(OB_MAX_VARCHAR_LENGTH);
   return ret;
-}
-
-int ObExprVecIVFPQCenterIds::calc_resultN(ObObj &result,
-                                  const ObObj *objs_array,
-                                  int64_t param_num,
-                                  ObExprCtx &expr_ctx) const
-{
-  // TODO by query ivf index
-  return OB_NOT_SUPPORTED;
 }
 
 int ObExprVecIVFPQCenterIds::cg_expr(

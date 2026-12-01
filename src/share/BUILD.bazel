@@ -909,7 +909,6 @@ grouped_unity_cc_library(
     deps = [
         ":core_types",
         ":delegate_interface",
-        "//src/oblib/easy:easy",
         "//src/oblib:oblib_db_meta",
         "//src/oblib:oblib_foundation",
     ],
@@ -1228,7 +1227,18 @@ _DATUM_CMP_UNITY_GROUP = select_unity_sources(
     ["src/share/datum/ob_datum_cmp_func_def.cpp"],
 )
 
+cc_library(
+    name = "datum_func_serialization",
+    hdrs = ["datum/ob_datum_func_serialization.h"],
+    includes = [".."],
+    deps = ["//src/oblib:oblib_base"],
+    features = ["layering_check"],
+    tags = ["manual"],
+    visibility = ["//src:__subpackages__"],
+)
+
 _DATUM_DEPS = [
+    ":datum_func_serialization",
     ":error_codes",
     ":vector",
     "//src/oblib:oblib_foundation",
@@ -1513,7 +1523,6 @@ _SHARE_RUNTIME_DEPS = _SHARE_RUNTIME_GENERATED_DEPS + [
     ":thread_pool_interface",
     ":time_wheel",
     ":vector",
-    "//src/oblib/easy:easy",
     "//src/oblib:common_sql_mode",
     "//src/oblib:oblib_foundation",
     ":log_protocol",

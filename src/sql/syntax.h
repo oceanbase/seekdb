@@ -24,6 +24,18 @@
 
 namespace oceanbase::sql {
 
+inline rust::Slice<const uint8_t> sql_bytes(const common::ObString &sql)
+{
+  return {reinterpret_cast<const uint8_t *>(sql.ptr()), static_cast<size_t>(sql.length())};
+}
+
+inline peg::SqlMode parser_mode(ObSQLMode mode)
+{
+  return {bool(mode & SMO_ANSI_QUOTES), bool(mode & SMO_NO_BACKSLASH_ESCAPES),
+          bool(mode & SMO_PIPES_AS_CONCAT), bool(mode & SMO_HIGH_NOT_PRECEDENCE),
+          bool(mode & SMO_REAL_AS_FLOAT)};
+}
+
 template <typename Text>
 inline common::ObString syntax_text(const Text &text)
 {

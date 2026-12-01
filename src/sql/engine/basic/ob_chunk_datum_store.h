@@ -18,6 +18,7 @@
 #define OCEANBASE_BASIC_OB_DATUM_STORE2_H_
 
 #include "share/ob_define.h"
+#include "sql/engine/basic/ob_chunk_store_util.h"
 #include "lib/container/ob_se_array.h"
 #include "lib/allocator/page_arena.h"
 #include "lib/utility/ob_print_utils.h"
@@ -75,6 +76,7 @@ struct AssignDefaultDatumValue
 // All row must have same cell count and  projector.
 class ObChunkDatumStore
 {
+  friend class ObChunkStoreUtil;
   OB_UNIS_VERSION_V(1);
 public:
   static inline int deep_copy_unswizzling(
@@ -181,6 +183,19 @@ public:
        pre_alloc_row1_(nullptr), pre_alloc_row2_(nullptr)
     {}
     ~LastStoredRow() {}
+
+    static int init_rows(common::ObIAllocator &allocator, const int64_t count,
+                         LastStoredRow *&rows);
+    static void destroy_rows(LastStoredRow *&rows, const int64_t count);
+    static int save_rows(
+        LastStoredRow *store_rows,
+        const int64_t max_size,
+        const common::ObIArray<ObExpr *> *exprs,
+        ObEvalCtx *eval_ctx,
+        const bool is_vectorized,
+        const int64_t size,
+        int64_t &cur_idx,
+        int64_t &saved_size);
 
     int save_store_row(const common::ObIArray<ObExpr*> &exprs,
       ObEvalCtx &ctx,
@@ -296,6 +311,12 @@ public:
         }
       }
       return ret;
+    }
+
+    void reset_with_arena(common::ObArenaAllocator &arena)
+    {
+      reset();
+      arena.reset();
     }
 
     void reset()
@@ -518,20 +539,13 @@ public:
     char payload_[0];
   } __attribute__((packed));
 
-  struct BlockList
+  struct BlockList : public ObChunkStoreUtil::BlockList<Block>
   {
-  public:
-    BlockList() : head_(NULL), last_(NULL), size_(0) {}
-    inline int64_t get_size() const { return size_; }
-    inline bool is_empty() const { return size_ == 0; }
-    inline Block* get_first() const { return head_; }
-    inline void reset() { size_ = 0; head_ = NULL; last_ = NULL; }
-
     inline int prefetch()
     {
       int ret = OB_SUCCESS;
-      int64_t tmp_count = size_;
-      Block* cur_buf = head_;
+      int64_t tmp_count = get_size();
+      Block* cur_buf = get_first();
       while (0 < tmp_count && OB_SUCC(ret)) {
         if (nullptr == cur_buf) {
           ret = OB_ERR_UNEXPECTED;
@@ -544,38 +558,6 @@ public:
       }
       return ret;
     }
-
-    inline void add_last(Block* blk)
-    {
-      if (NULL == head_) {
-        head_ = blk;
-        last_ = blk;
-        blk->next_ = NULL;
-      } else {
-        last_->next_ = blk;
-        blk->next_ = NULL;
-        last_ = blk;
-      }
-      size_++;
-    }
-
-    inline Block* remove_first() {
-      Block* cur = head_;
-      if (NULL != head_) {
-        head_ = head_->next_;
-        cur->next_ = NULL;
-        size_--;
-        if (0 == size_) {
-          last_ = NULL;
-        }
-      }
-      return cur;
-    }
-    TO_STRING_KV(K_(size), K_(head), K_(last), K_(*head), K_(last));
-  private:
-    Block* head_;
-    Block* last_;
-    int64_t size_;
   };
 
   /* contiguous memory:
@@ -593,6 +575,7 @@ public:
    * */
   class BlockBuffer
   {
+    friend class ObChunkStoreUtil;
   public:
     static const int64_t HEAD_SIZE = sizeof(Block); /* n_rows, check_sum */
     BlockBuffer() : data_(NULL), cur_pos_(0), cap_(0){}
@@ -644,6 +627,7 @@ public:
   {
   public:
     friend class ObChunkDatumStore;
+    friend class ObChunkStoreUtil;
     RowIterator();
     virtual ~RowIterator() { reset(); }
     int init(ObChunkDatumStore *store);
@@ -653,7 +637,7 @@ public:
     int get_next_batch(const StoredRow **rows, const int64_t max_rows, int64_t &read_rows);
     int convert_to_row(const StoredRow *sr, const common::ObIArray<ObExpr*> &exprs, ObEvalCtx &ctx);
 
-    void reset() { reset_cursor(); }
+    void reset() { ObChunkStoreUtil::reset_row_cursor(*this); }
     bool is_valid() const { return store_ != NULL && cur_iter_blk_ != NULL; }
     inline bool cur_blk_has_next() const
     {
@@ -661,22 +645,13 @@ public:
     }
     inline bool has_next() const
     {
-      return cur_iter_blk_ != NULL
-          && (cur_iter_blk_->get_next() != NULL || cur_row_in_blk_ < cur_iter_blk_->rows_);
+      return ObChunkStoreUtil::row_cursor_has_next(*this);
     }
 
     TO_STRING_KV(KP_(store), K_(*store), K_(cur_iter_blk), K_(cur_row_in_blk), K_(cur_pos_in_blk),
         K_(n_blocks), K_(cur_nth_block));
   private:
     explicit RowIterator(ObChunkDatumStore *row_store);
-    void reset_cursor()
-    {
-      cur_iter_blk_ = NULL;
-      cur_row_in_blk_ = 0;
-      cur_pos_in_blk_ = 0;
-      n_blocks_ = 0;
-      cur_nth_block_ = 0;
-    }
 
   protected:
     ObChunkDatumStore* store_;
@@ -704,15 +679,7 @@ public:
   //     // row1 and row2's memory are still available here, until the get_next_row() is called
   //     // after iteration age increased.
   //   }
-  class IterationAge
-  {
-  public:
-    IterationAge() : age_(0) {}
-    int64_t get(void) const { return age_; }
-    void inc(void) { age_ += 1; }
-  private:
-    int64_t age_;
-  };
+  using IterationAge = ObChunkStoreUtil::IterationAge;
   struct IteratedBlockHolder
   {
     IteratedBlockHolder() : block_list_() {}
@@ -792,10 +759,7 @@ public:
     void reset_cursor(const int64_t file_size);
     void begin_new_batch()
     {
-      if (NULL == age_) {
-        age_ = &inner_age_;
-      }
-      inner_age_.inc();
+      ObChunkStoreUtil::begin_new_batch(age_, inner_age_);
     }
     inline bool read_file_iter_end() { return iter_end_flag_ & DISK_ITER_END; }
     inline void set_read_file_iter_end() { iter_end_flag_ |= DISK_ITER_END; }
@@ -1186,18 +1150,7 @@ typedef ObChunkDatumStore::StoredRow ObStoredDatumRow;
 
 inline int ObChunkDatumStore::BlockBuffer::advance(int64_t size)
 {
-  int ret = common::OB_SUCCESS;
-  if (size < -cur_pos_) {
-    //overflow
-    ret = common::OB_INVALID_ARGUMENT;
-    SQL_ENG_LOG(WARN, "invalid argument", K(size), K_(cur_pos));
-  } else if (size > remain()) {
-    ret = common::OB_BUF_NOT_ENOUGH;
-    SQL_ENG_LOG(WARN, "buffer not enough", K(size), "remain", remain());
-  } else {
-    cur_pos_ += size;
-  }
-  return ret;
+  return ObChunkStoreUtil::advance_buffer(*this, size);
 }
 
 //shadow_datums means that the memory of datum may come from other datum or ObObj

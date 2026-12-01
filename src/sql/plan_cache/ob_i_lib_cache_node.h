@@ -163,7 +163,6 @@ public:
   common::ObIAllocator &get_allocator_ref() { return allocator_; }
   lib::MemoryContext &get_mem_context() { return mem_context_; }
   int64_t get_mem_size();
-  int64_t get_cache_obj_mem_size();
   int64_t get_own_mem_size() const { return allocator_.total(); }
   int64_t exchange_accounted_size(const int64_t size)
   {

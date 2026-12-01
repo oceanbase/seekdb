@@ -746,30 +746,6 @@ int ObPLPackageManager::get_package_cursor(const ObPLResolveCtx &resolve_ctx,
   return ret;
 }
 
-int ObPLPackageManager::get_package_condition(const ObPLResolveCtx &resolve_ctx,
-                                              uint64_t package_id,
-                                              const ObString &condition_name,
-                                              const ObPLCondition *&value)
-{
-  int ret = OB_SUCCESS;
-  ObPLPackage *package_spec = NULL;
-  ObPLPackage *package_body = NULL;
-  ObPLPackage *tmp_package = NULL;
-  value = NULL;
-  CK (package_id != OB_INVALID_ID);
-  CK (!condition_name.empty());
-  OZ (get_cached_package(resolve_ctx, package_id, package_spec, package_body, true));
-  OX (tmp_package = (package_spec != NULL && package_spec->get_id() == package_id) ? package_spec :
-    (package_body != NULL && package_body->get_id() == package_id) ? package_body :
-    NULL);
-  if (OB_SUCC(ret) && OB_ISNULL(tmp_package)) {
-    ret = OB_ERR_PACKAGE_DOSE_NOT_EXIST;
-  }
-  CK (OB_NOT_NULL(tmp_package));
-  OZ (tmp_package->get_condition(condition_name, value));
-  return ret;
-}
-
 int ObPLPackageManager::get_package_routine(const ObPLResolveCtx &ctx,
                                             sql::ObExecContext &exec_ctx,
                                             uint64_t package_id,

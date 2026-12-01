@@ -85,7 +85,6 @@ private:
     bool is_try_lock() const { return 0 == timeout_us_; }
     bool is_deadlock_avoid_enabled() const;
     bool is_timeout() const;
-    int64_t remain_timeoutus() const;
     int64_t get_tablet_cnt() const;
     const common::ObTabletID &get_tablet_id(const int64_t index) const;
     void mark_need_rollback();
@@ -310,7 +309,6 @@ public:
                    const ObTxParam &tx_param,
                    const ObReplaceAllLocksRequest &replace_req);
   int garbage_collect_right_now();
-  int get_obj_lock_garbage_collector(ObOBJLockGarbageCollector *&obj_lock_garbage_collector);
 
 private:
   bool need_retry_trans_(const ObTableLockCtx &ctx,

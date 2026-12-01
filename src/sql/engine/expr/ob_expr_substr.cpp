@@ -201,41 +201,6 @@ int ObExprSubstr::cast_param_type_for_mysql(const ObObj& in,
 
 
 
-int ObExprSubstr::calc_result3_for_mysql(ObObj &result,
-                                          const ObObj &text,
-                                          const ObObj &start_pos,
-                                          const ObObj &length,
-                                          ObExprCtx &expr_ctx) const
-{
-  int ret = OB_SUCCESS;
-  ObObj trunced_start_pos;
-  ObObj trunced_length;
-  ObCollationType cs_type = result_type_.get_collation_type();
-  if (OB_ISNULL(expr_ctx.calc_buf_)) {
-    ret = OB_NOT_INIT;
-  } else if (text.is_null() || start_pos.is_null() || length.is_null()) {
-    result.set_null();
-  } else {
-    if (OB_FAIL(cast_param_type_for_mysql(start_pos, expr_ctx, trunced_start_pos))) {
-    } else if (OB_FAIL(cast_param_type_for_mysql(length, expr_ctx, trunced_length))){
-    } else {
-      // text param can be varchar or any type in text tc
-      TYPE_CHECK(trunced_start_pos, ObIntType);
-      TYPE_CHECK(trunced_length, ObIntType);
-      const ObString &str_val = text.get_varchar();
-      int64_t start_pos_val = trunced_start_pos.get_int();
-      int64_t length_val = trunced_length.get_int();
-      if (OB_FAIL(calc(result, str_val, start_pos_val, length_val, cs_type, false))) {
-      } else {
-        if (!result.is_null()) {
-          result.set_collation(result_type_);
-        }
-      }
-    }
-  }
-  return ret;
-}
-
 
 int ObExprSubstr::substr(common::ObString &varchar,
                          const common::ObString &text,

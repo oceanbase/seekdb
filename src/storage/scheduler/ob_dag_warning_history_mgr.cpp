@@ -106,9 +106,7 @@ int ObDagWarningHistoryManager::server_module_init(ObDagWarningHistoryManager *&
 
 int64_t ObDagWarningHistoryManager::cal_max()
 {
-  int64_t max_size = std::min(lib::get_memory_budget() / 100 * MEMORY_PERCENTAGE,
-                           static_cast<int64_t>(POOL_MAX_SIZE));
-  return max_size;
+  return compaction::ObIDiagnoseInfoMgr::calc_pool_memory_limit(MEMORY_PERCENTAGE, POOL_MAX_SIZE);
 }
 
 int ObDagWarningHistoryManager::add_dag_warning_info(share::ObIDag *dag)

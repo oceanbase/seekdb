@@ -54,7 +54,7 @@ ObDropTableHelper::ObDropTableHelper(
     const obcall::ObDropTableArg &arg,
     obcall::ObDropTableRes &res,
     ObDDLSQLTransaction *external_trans)
-    : ObDDLHelper(schema_service, "[parallel drop table]", external_trans),
+    : CheckedDDLCommitHelper(schema_service, "[parallel drop table]", external_trans),
       arg_(arg),
       res_(res),
       table_items_(arg.tables_),
@@ -433,22 +433,6 @@ int ObDropTableHelper::operate_schemas_()
   }
 
   RS_TRACE(drop_schemas);
-  return ret;
-}
-
-int ObDropTableHelper::operation_before_commit_()
-{
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(check_inner_stat_())) {
-  }
-  return ret;
-}
-
-int ObDropTableHelper::clean_on_fail_commit_()
-{
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(check_inner_stat_())) {
-  }
   return ret;
 }
 

@@ -69,14 +69,7 @@ public:
         COMMON_LOG_RET(WARN, ret_, "Fail to write lock, ", K_(ret));
       }
     }
-    ~WRLockGuard()
-    {
-      if (OB_LIKELY(OB_SUCCESS == ret_)) {
-        if (OB_UNLIKELY(OB_SUCCESS != (ret_ = rwlock_.wrunlock()))) {
-          COMMON_LOG_RET(WARN, ret_, "Fail to write unlock, ", K_(ret));
-        }
-      }
-    }
+    ~WRLockGuard() { rwlock_.release_write_guard(ret_); }
     inline int get_ret() const { return ret_; }
   private:
     DRWLock &rwlock_;
@@ -96,14 +89,7 @@ public:
         ob_usleep(static_cast<uint32_t>(timeout));
       }
     }
-    ~WRLockGuardRetryTimeout()
-    {
-      if (OB_LIKELY(OB_SUCCESS == ret_)) {
-        if (OB_UNLIKELY(OB_SUCCESS != (ret_ = rwlock_.wrunlock()))) {
-          COMMON_LOG_RET(WARN, ret_, "Fail to write unlock, ", K_(ret));
-        }
-      }
-    }
+    ~WRLockGuardRetryTimeout() { rwlock_.release_write_guard(ret_); }
     inline int get_ret() const { return ret_; }
   private:
     DRWLock &rwlock_;
@@ -112,6 +98,13 @@ public:
     DISALLOW_COPY_AND_ASSIGN(WRLockGuardRetryTimeout);
   };
 private:
+  void release_write_guard(int &ret_)
+  {
+    if (OB_LIKELY(OB_SUCCESS == ret_) && OB_UNLIKELY(OB_SUCCESS != (ret_ = wrunlock()))) {
+      COMMON_LOG_RET(WARN, ret_, "Fail to write unlock, ", K_(ret));
+    }
+  }
+
   struct AlignedLatch
   {
     ObLatch latch_;

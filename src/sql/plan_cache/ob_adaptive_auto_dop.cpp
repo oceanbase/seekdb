@@ -20,7 +20,6 @@
 #include "sql/engine/ob_physical_plan.h"
 #include "sql/engine/table/ob_table_scan_op.h"
 #include "sql/optimizer/ob_access_path_estimation.h"
-#include "sql/optimizer/ob_storage_estimator.h"
 #include "sql/session/ob_sql_session_info.h"
 
 using namespace oceanbase::common;
@@ -285,20 +284,10 @@ int ObAdaptiveAutoDop::do_storage_estimation(ObIArray<ObBatchEstTasks *> &tasks,
   for (int64_t i = 0; OB_SUCC(ret) && res_reliable && i < tasks.count(); ++i) {
     if (OB_ISNULL(tasks.at(i))) {
       ret = OB_ERR_UNEXPECTED;
-    } else if (OB_FAIL(do_storage_estimation(*tasks.at(i)))) {
+    } else if (OB_FAIL(tasks.at(i)->estimate_storage_row_count())) {
       res_reliable = false;
       break;
     }
-  }
-  return ret;
-}
-
-int ObAdaptiveAutoDop::do_storage_estimation(ObBatchEstTasks &tasks)
-{
-  int ret = OB_SUCCESS;
-  const obcall::ObEstPartArg &arg = tasks.arg_;
-  obcall::ObEstPartRes &result = tasks.res_;
-  if (OB_FAIL(ObStorageEstimator::estimate_row_count(arg, result))) {
   }
   return ret;
 }

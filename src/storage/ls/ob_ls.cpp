@@ -591,17 +591,17 @@ int ObLS::online_advance_epoch_()
   return ret;
 }
 
-int ObLS::register_vector_index_log_handler_(
-    const logservice::ObLogBaseType type,
-    data_plane::ObIVectorIndexLogHandler &handler)
+template <typename GetReplay, typename GetLocal, typename GetCheckpoint>
+int ObLS::register_log_handlers_(const logservice::ObLogBaseType type,
+                                 GetReplay get_replay, GetLocal get_local, GetCheckpoint get_checkpoint)
 {
   int ret = OB_SUCCESS;
-  if (OB_FAIL(replay_handler_.register_handler(type, &handler.replay_handler()))) {
+  if (OB_FAIL(replay_handler_.register_handler(type, get_replay()))) {
   } else if (OB_FAIL(local_log_handler_set_.register_handler(
-                 type, &handler.local_handler()))) {
+                 type, get_local()))) {
     replay_handler_.unregister_handler(type);
   } else if (OB_FAIL(checkpoint_executor_.register_handler(
-                 type, &handler.checkpoint_handler()))) {
+                 type, get_checkpoint()))) {
     LOG_WARN("checkpoint handler register failed", K(ret), K(type), K(ls_meta_));
     local_log_handler_set_.unregister_handler(type);
     replay_handler_.unregister_handler(type);
@@ -609,7 +609,17 @@ int ObLS::register_vector_index_log_handler_(
   return ret;
 }
 
-void ObLS::unregister_vector_index_log_handler_(
+int ObLS::register_vector_index_log_handler_(
+    const logservice::ObLogBaseType type,
+    data_plane::ObIVectorIndexLogHandler &handler)
+{
+  return register_log_handlers_(type,
+      [&handler]() { return &handler.replay_handler(); },
+      [&handler]() { return &handler.local_handler(); },
+      [&handler]() { return &handler.checkpoint_handler(); });
+}
+
+void ObLS::unregister_log_handlers_(
     const logservice::ObLogBaseType type)
 {
   replay_handler_.unregister_handler(type);
@@ -629,23 +639,13 @@ int ObLS::register_composition_log_handler_(
   } else if (OB_FAIL(adapter->resolve_log_handler(type, handler))) {
   } else if (OB_UNLIKELY(!handler.is_valid())) {
     ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(replay_handler_.register_handler(type, handler.replay_))) {
-  } else if (OB_FAIL(local_log_handler_set_.register_handler(type, handler.local_))) {
-    replay_handler_.unregister_handler(type);
-  } else if (OB_FAIL(checkpoint_executor_.register_handler(type, handler.checkpoint_))) {
-    LOG_WARN("checkpoint handler register failed", K(ret), K(type), K(ls_meta_));
-    local_log_handler_set_.unregister_handler(type);
-    replay_handler_.unregister_handler(type);
+  } else {
+    ret = register_log_handlers_(type,
+        [&handler]() { return handler.replay_; },
+        [&handler]() { return handler.local_; },
+        [&handler]() { return handler.checkpoint_; });
   }
   return ret;
-}
-
-void ObLS::unregister_composition_log_handler_(
-    const logservice::ObLogBaseType type)
-{
-  replay_handler_.unregister_handler(type);
-  local_log_handler_set_.unregister_handler(type);
-  checkpoint_executor_.unregister_handler(type);
 }
 
 int ObLS::register_common_service()
@@ -783,19 +783,19 @@ void ObLS::unregister_common_service_()
   UNREGISTER_FROM_LOGSERVICE(MEDIUM_COMPACTION_LOG_BASE_TYPE, &medium_compaction_clog_handler_);
   UNREGISTER_REPLAY_CHECKPOINT_HANDLER(TIMESTAMP_LOG_BASE_TYPE);
   UNREGISTER_REPLAY_CHECKPOINT_HANDLER(TRANS_ID_LOG_BASE_TYPE);
-  unregister_composition_log_handler_(MAJOR_FREEZE_LOG_BASE_TYPE);
+  unregister_log_handlers_(MAJOR_FREEZE_LOG_BASE_TYPE);
   checkpoint_executor_.unregister_handler(OBJ_LOCK_GARBAGE_COLLECT_SERVICE_LOG_BASE_TYPE);
   local_log_handler_set_.unregister_handler(OBJ_LOCK_GARBAGE_COLLECT_SERVICE_LOG_BASE_TYPE);
 }
 
 void ObLS::unregister_local_services_()
 {
-  unregister_composition_log_handler_(DBMS_SCHEDULER_LOG_BASE_TYPE);
-  unregister_composition_log_handler_(SYS_DDL_SCHEDULER_LOG_BASE_TYPE);
-  unregister_composition_log_handler_(DDL_SERVICE_LAUNCHER_LOG_BASE_TYPE);
+  unregister_log_handlers_(DBMS_SCHEDULER_LOG_BASE_TYPE);
+  unregister_log_handlers_(SYS_DDL_SCHEDULER_LOG_BASE_TYPE);
+  unregister_log_handlers_(DDL_SERVICE_LAUNCHER_LOG_BASE_TYPE);
   local_log_handler_set_.unregister_handler(INTERNAL_TABLE_NOTIFIER_LOG_BASE_TYPE);
-  unregister_composition_log_handler_(VEC_INDEX_SERVICE_LOG_BASE_TYPE);
-  unregister_vector_index_log_handler_(VEC_INDEX_LOG_BASE_TYPE);
+  unregister_log_handlers_(VEC_INDEX_SERVICE_LOG_BASE_TYPE);
+  unregister_log_handlers_(VEC_INDEX_LOG_BASE_TYPE);
   destroy_vector_idx_scheduler_();
 }
 
@@ -1003,19 +1003,24 @@ ObLS::RDLockGuard::RDLockGuard(RWLock &lock, const int64_t abs_timeout_us)
   }
 }
 
-ObLS::RDLockGuard::~RDLockGuard()
+static OB_INLINE void release_ls_guard_lock(common::ObLatch &lock, int &ret, int64_t &start_ts)
 {
-  if (OB_LIKELY(OB_SUCCESS == ret_)) {
-    if (OB_UNLIKELY(OB_SUCCESS != (ret_ = lock_.unlock()))) {
-      STORAGE_LOG_RET(WARN, ret_, "Fail to unlock, ", K_(ret));
+  if (OB_LIKELY(OB_SUCCESS == ret)) {
+    if (OB_UNLIKELY(OB_SUCCESS != (ret = lock.unlock()))) {
+      STORAGE_LOG_RET(WARN, ret, "Fail to unlock, ", K(ret));
     }
   }
   const int64_t end_ts = ObTimeUtility::current_time();
-  if (end_ts - start_ts_ > 5 * 1000 * 1000) {
-    STORAGE_LOG_RET(WARN, OB_ERR_TOO_MUCH_TIME, "ls lock cost too much time", K_(start_ts),
-                    "cost_us", end_ts - start_ts_, K(lbt()));
+  if (end_ts - start_ts > 5 * 1000 * 1000) {
+    STORAGE_LOG_RET(WARN, OB_ERR_TOO_MUCH_TIME, "ls lock cost too much time", K(start_ts),
+                    "cost_us", end_ts - start_ts, K(lbt()));
   }
-  start_ts_ = INT64_MAX;
+  start_ts = INT64_MAX;
+}
+
+ObLS::RDLockGuard::~RDLockGuard()
+{
+  release_ls_guard_lock(lock_, ret_, start_ts_);
 }
 
 ObLS::WRLockGuard::WRLockGuard(RWLock &lock, const int64_t abs_timeout_us)
@@ -1032,17 +1037,7 @@ ObLS::WRLockGuard::WRLockGuard(RWLock &lock, const int64_t abs_timeout_us)
 
 ObLS::WRLockGuard::~WRLockGuard()
 {
-  if (OB_LIKELY(OB_SUCCESS == ret_)) {
-    if (OB_UNLIKELY(OB_SUCCESS != (ret_ = lock_.unlock()))) {
-      STORAGE_LOG_RET(WARN, ret_, "Fail to unlock, ", K_(ret));
-    }
-  }
-  const int64_t end_ts = ObTimeUtility::current_time();
-  if (end_ts - start_ts_ > 5 * 1000 * 1000) {
-    STORAGE_LOG_RET(WARN, OB_ERR_TOO_MUCH_TIME, "ls lock cost too much time", K_(start_ts),
-                    "cost_us", end_ts - start_ts_, K(lbt()));
-  }
-  start_ts_ = INT64_MAX;
+  release_ls_guard_lock(lock_, ret_, start_ts_);
 }
 
 int ObLS::update_tablet_table_store(

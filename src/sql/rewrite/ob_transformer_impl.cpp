@@ -827,58 +827,6 @@ int ObTransformerImpl::add_param_and_expr_constraints(ObExecContext &exec_ctx,
 }
 
 
-int ObTransformerImpl::add_all_rowkey_columns_to_stmt(const ObTableSchema &table_schema,
-                                                      const TableItem &table_item,
-                                                      ObRawExprFactory &expr_factory,
-                                                      ObDMLStmt &stmt,
-                                                      ObIArray<ColumnItem> &column_items)
-{
-  int ret = OB_SUCCESS;
-  const ObRowkeyInfo &rowkey_info = table_schema.get_rowkey_info();
-  const ObColumnSchemaV2 *column_schema = NULL;
-  uint64_t column_id = OB_INVALID_ID;
-  ColumnItem *exists_col_item = NULL;
-  ObColumnRefRawExpr *rowkey = NULL;
-  for (int col_idx = 0; OB_SUCC(ret) && col_idx < rowkey_info.get_size(); ++col_idx) {
-    if (OB_FAIL(rowkey_info.get_column_id(col_idx, column_id))) {
-    } else if (NULL != (exists_col_item = stmt.get_column_item_by_id(table_item.table_id_,
-                                                                     column_id))) {
-      if (OB_FAIL(column_items.push_back(*exists_col_item))) {
-      }
-    } else if (OB_ISNULL(column_schema = (table_schema.get_column_schema(column_id)))) {
-      ret = OB_ERR_UNEXPECTED;
-    } else if (OB_FAIL(ObRawExprUtils::build_column_expr(expr_factory, *column_schema,
-                                                         ctx_->session_info_, rowkey))) {
-    } else if (OB_ISNULL(rowkey)) {
-      ret = OB_ERR_UNEXPECTED;
-    } else {
-      ColumnItem column_item;
-      rowkey->set_ref_id(table_item.table_id_, column_schema->get_column_id());
-      rowkey->set_column_attr(table_item.get_table_name(), column_schema->get_column_name_str());
-      rowkey->set_database_name(table_item.database_name_);
-      if (!table_item.alias_name_.empty()) {
-        rowkey->set_table_alias_name();
-      }
-      column_item.expr_ = rowkey;
-      column_item.table_id_ = rowkey->get_table_id();
-      column_item.column_id_ = rowkey->get_column_id();
-      column_item.base_tid_ = table_item.ref_id_;
-      column_item.base_cid_ = rowkey->get_column_id();
-      column_item.column_name_ = rowkey->get_column_name();
-      column_item.set_default_value(column_schema->get_cur_default_value());
-      if (OB_FAIL(stmt.add_column_item(column_item))) {
-      } else if (OB_FAIL(column_items.push_back(column_item))) {
-      } else if (FALSE_IT(rowkey->clear_explicited_referece())) {
-      } else if (OB_ISNULL(ctx_)) {
-        ret = OB_ERR_UNEXPECTED;
-      } else if (OB_FAIL(rowkey->formalize(ctx_->session_info_))) {
-      } else if (OB_FAIL(rowkey->pull_relation_id())) {
-      }
-    }
-  }
-  return ret;
-}
-
 int ObTransformerImpl::add_trans_happended_hints(ObQueryCtx &query_ctx,
                                                  ObTransformerCtx &trans_ctx)
 {

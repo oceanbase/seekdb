@@ -50,6 +50,24 @@ public:
   
   virtual int64_t size() const = 0;
   virtual int deep_copy(char *buf, const int64_t buf_len, ObIKVCacheKey *&key) const = 0;
+
+protected:
+  template <typename Key>
+  static int copy_fixed_cache_key(const Key &source, char *buf, const int64_t buf_len, ObIKVCacheKey *&key)
+  {
+    int ret = OB_SUCCESS;
+    Key *tmp = NULL;
+    if (NULL == buf || buf_len < source.size()) {
+      ret = OB_INVALID_ARGUMENT;
+      COMMON_LOG(WARN, "invalid argument.",
+          K(ret), KP(buf), K(buf_len), "size()", source.size());
+    } else {
+      tmp = new (buf) Key();
+      *tmp = source;
+      key = tmp;
+    }
+    return ret;
+  }
 };
 
 class ObIKVCacheValue

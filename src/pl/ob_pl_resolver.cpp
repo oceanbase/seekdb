@@ -325,13 +325,13 @@ int ObPLResolver::resolve(const peg::Node *parse_tree, ObPLFunctionAST &func)
       }
       case peg::NodeKind::PlWhile: {
         ++current_level_;
-        RESOLVE_STMT(PL_WHILE, resolve_while, ObPLWhileStmt);
+        RESOLVE_STMT(PL_WHILE, resolve_cond_loop, ObPLWhileStmt);
         --current_level_;
         break;
       }
       case peg::NodeKind::PlRepeat: {
         ++current_level_;
-        RESOLVE_STMT(PL_REPEAT, resolve_repeat, ObPLRepeatStmt);
+        RESOLVE_STMT(PL_REPEAT, resolve_cond_loop, ObPLRepeatStmt);
         --current_level_;
         break;
       }
@@ -755,21 +755,6 @@ int ObPLResolver::check_declare_order(ObPLStmtType type)
   return ret;
 }
 
-
-int ObPLResolver::build_pl_integer_type(ObPLIntegerType type, ObPLDataType &data_type)
-{
-  int ret = OB_SUCCESS;
-  ObDataType scalar_data_type;
-  const ObAccuracy &default_accuracy = ObAccuracy::DDL_DEFAULT_ACCURACY[ObInt32Type];
-  scalar_data_type.set_obj_type(ObInt32Type);
-  scalar_data_type.set_precision(default_accuracy.get_precision());
-  scalar_data_type.set_scale(0);
-  scalar_data_type.set_zero_fill(false);
-  scalar_data_type.meta_.set_scale(scalar_data_type.get_scale());
-  data_type.set_pl_integer_type(type, scalar_data_type);
-  OZ (resolve_sp_integer_constraint(data_type), data_type);
-  return ret;
-}
 
 
 int ObPLResolver::resolve_sp_integer_constraint(ObPLDataType &pls_type)
@@ -2383,21 +2368,7 @@ int ObPLResolver::resolve_leave(const peg::Node *parse_tree, ObPLLeaveStmt *stmt
   return resolve_loop_control(parse_tree, stmt, false, func);
 }
 
-int ObPLResolver::resolve_while(const peg::Node *parse_tree, ObPLWhileStmt *stmt, ObPLFunctionAST &func)
-{
-  int ret = OB_SUCCESS;
-  if (OB_ISNULL(parse_tree)) {
-    ret = OB_INVALID_ARGUMENT;
-  } else {
-    const peg::Node *expr_node = &peg::control_condition(*parse_tree);
-    const peg::Node *body_node = &peg::control_body(*parse_tree);
-    if (OB_FAIL(resolve_cond_loop(expr_node, body_node, stmt, func))) {
-    }
-  }
-  return ret;
-}
-
-int ObPLResolver::resolve_repeat(const peg::Node *parse_tree, ObPLRepeatStmt *stmt, ObPLFunctionAST &func)
+int ObPLResolver::resolve_cond_loop(const peg::Node *parse_tree, ObPLCondLoop *stmt, ObPLFunctionAST &func)
 {
   int ret = OB_SUCCESS;
   if (OB_ISNULL(parse_tree)) {
@@ -3569,25 +3540,11 @@ int ObPLResolver::resolve_cparams(ObIArray<ObRawExpr*> &exprs,
   return ret;
 }
 
+template <typename Param>
 int ObPLResolver::resolve_call_param_list(ObIArray<ObRawExpr*> &params,
-                                          const common::ObIArray<ObPLRoutineParam *> &params_list,
-                                          ObPLCallStmt *stmt,
-                                          ObPLFunctionAST &func)
-{
-  int ret = OB_SUCCESS;
-  ObSEArray<ObIRoutineParam*, 16> iparams;
-  CK (OB_NOT_NULL(stmt));
-  for (int64_t i = 0; OB_SUCC(ret) && i < params_list.count(); ++i) {
-    OZ (iparams.push_back(params_list.at(i)));
-  }
-  OZ (resolve_cparams(params, iparams, stmt, func));
-  return ret;
-}
-
-int ObPLResolver::resolve_call_param_list(ObIArray<ObRawExpr*> &params,
-                                          const ObIArray<ObRoutineParam*> &params_list,
-                                          ObPLCallStmt *stmt,
-                                          ObPLFunctionAST &func)
+                                         const ObIArray<Param*> &params_list,
+                                         ObPLCallStmt *stmt,
+                                         ObPLFunctionAST &func)
 {
   int ret = OB_SUCCESS;
   ObSEArray<ObIRoutineParam*, 16> iparams;
@@ -5817,7 +5774,7 @@ int ObPLResolver::resolve_construct(const ObQualifiedName &q_name,
   } else if (user_type.is_record_type() || user_type.is_opaque_type()) {
     OZ (resolve_object_construct(q_name, udf_info, user_type, expr));
   } else if (user_type.is_associative_array_type()) { 
-    OZ (resolve_associative_array_construct(q_name, udf_info, &user_type, expr));
+    OZ (resolve_collection_construct(q_name, udf_info, &user_type, expr));
   } else {
     ret = OB_NOT_SUPPORTED;
     LOG_USER_ERROR(OB_NOT_SUPPORTED, "Constructs other than collection constructs and user-defined record constructs");
@@ -5949,16 +5906,6 @@ int ObPLResolver::resolve_record_construct(const ObQualifiedName &q_name,
 }
 
 int ObPLResolver::resolve_collection_construct(const ObQualifiedName &q_name,
-                                               const ObUDFInfo &udf_info,
-                                               const ObUserDefinedType *user_type,
-                                               ObRawExpr *&expr)
-{
-  int ret = OB_SUCCESS;
-  UNUSEDx(q_name, udf_info, user_type, expr);
-  return ret;
-}
-
-int ObPLResolver::resolve_associative_array_construct(const ObQualifiedName &q_name,
                                                const ObUDFInfo &udf_info,
                                                const ObUserDefinedType *user_type,
                                                ObRawExpr *&expr)
@@ -6469,6 +6416,16 @@ int ObPLResolver::check_local_variable_read_only(
 }
 
 
+static int check_accessible_by_clause(bool has_clause)
+{
+  int ret = OB_SUCCESS;
+  if (has_clause) {
+    ret = OB_ERR_UNEXPECTED;
+    LOG_WARN("ACCESSIBLE BY source is unavailable in the SQL grammar");
+  }
+  return ret;
+}
+
 int ObPLResolver::check_package_accessible(
   const ObPLStmtBlock *caller, ObSchemaGetterGuard &guard, uint64_t package_id)
 {
@@ -6481,9 +6438,8 @@ int ObPLResolver::check_package_accessible(
     
     OZ (guard.get_package_info( package_id, pkg_info));
     CK (OB_NOT_NULL(pkg_info));
-    if (OB_SUCC(ret) && pkg_info->has_accessible_by_clause()) {
-      ret = OB_ERR_UNEXPECTED;
-      LOG_WARN("ACCESSIBLE BY source is unavailable in the SQL grammar");
+    if (OB_SUCC(ret)) {
+      ret = check_accessible_by_clause(pkg_info->has_accessible_by_clause());
     }
   }
   return ret;
@@ -6492,23 +6448,13 @@ int ObPLResolver::check_package_accessible(
 int ObPLResolver::check_package_accessible(
   const ObPLStmtBlock *caller, ObSchemaGetterGuard &guard, const ObPLRoutineInfo &routine_info)
 {
-  int ret = OB_SUCCESS;
-  if (routine_info.has_accessible_by_clause()) {
-    ret = OB_ERR_UNEXPECTED;
-    LOG_WARN("ACCESSIBLE BY source is unavailable in the SQL grammar");
-  }
-  return ret;
+  return check_accessible_by_clause(routine_info.has_accessible_by_clause());
 }
 
 int ObPLResolver::check_routine_accessible(
   const ObPLStmtBlock *caller, ObSchemaGetterGuard &guard, const ObRoutineInfo& routine_info)
 {
-  int ret = OB_SUCCESS;
-  if (routine_info.has_accessible_by_clause()) {
-    ret = OB_ERR_UNEXPECTED;
-    LOG_WARN("ACCESSIBLE BY source is unavailable in the SQL grammar");
-  }
-  return ret;
+  return check_accessible_by_clause(routine_info.has_accessible_by_clause());
 }
 
 
@@ -8259,35 +8205,6 @@ int ObPLResolver::resolve_cursor(const peg::Node *name, const ObPLBlockNS &ns,
   const auto name_text = name->text();
   return resolve_local_cursor(syntax_text(name_text),
                                ns, index, func, false, false);
-}
-
-int ObPLResolver::resolve_package_cursor(
-  uint64_t package_id, const ObString &cursor_name, int64_t &index, ObPLAstUnit &func)
-{
-  int ret = OB_SUCCESS;
-  int64_t idx = OB_INVALID_INDEX;
-  const ObPLCursor *cursor = NULL;
-  const ObPackageInfo *package_info = NULL;
-  ObPLPackageManager &package_manager = resolve_ctx_.params_.pl_engine_->get_package_manager();
-  OZ (package_manager.get_package_cursor(resolve_ctx_, package_id, cursor_name, cursor, idx));
-  if (OB_SUCC(ret) && OB_ISNULL(cursor)) {
-    ret = OB_ERR_SP_CURSOR_MISMATCH;
-    LOG_WARN("can not found cursor", K(resolve_ctx_.session_info_.get_database_name()), K(cursor_name), K(package_id));
-    LOG_USER_ERROR(OB_ERR_SP_CURSOR_MISMATCH, cursor_name.length(), cursor_name.ptr());
-  }
-  
-  OZ (resolve_ctx_.schema_guard_.get_package_info( package_id, package_info));
-  CK (OB_NOT_NULL(package_info));
-  OZ (ObPLDependencyUtil::add_dependency_object_impl(func.get_dependency_table(),
-                                                     ObSchemaObjVersion(package_info->get_package_id(),
-                                                                        package_info->get_schema_version(),
-                                                                        DEPENDENCY_PACKAGE)));
-  OZ (ObPLDependencyUtil::add_dependency_objects(&func.get_dependency_table(), cursor->get_value().get_ref_objects()));
-  OX (func.set_rps());
-  CK (OB_NOT_NULL(cursor));
-  CK (OB_NOT_NULL(current_block_));
-  OZ (add_external_cursor(current_block_->get_namespace(), NULL, *cursor, index, func));
-  return ret;
 }
 
 int ObPLResolver::resolve_local_cursor(

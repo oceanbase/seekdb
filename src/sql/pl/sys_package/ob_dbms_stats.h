@@ -664,7 +664,6 @@ private:
                                          ObSEArray<int64_t, 4> &failed_part_ids,
                                          ObSEArray<int64_t, 4> &succ_part_and_subpart_ids,
                                          ObOptStatRunningMonitor &running_monitor);
-  static int collect_executed_part_ids(const ObTableStatParam &stat_param, ObSEArray<int64_t, 4> &part_ids);
 
 
   static int append_part_id_if_valid(hash::ObHashMap<int64_t, ObPartitionStatInfo *> &id_to_part_stat_map,

@@ -703,26 +703,6 @@ int ObSql::fill_result_set(const ObPsStmtId stmt_id, const ObPsStmtInfo &stmt_in
   const ObPsSqlMeta &sql_meta = stmt_info.get_ps_sql_meta();
   result.set_p_param_fileds(const_cast<common::ParamsFieldIArray *>(&sql_meta.get_param_fields()));
   result.set_p_column_fileds(const_cast<common::ParamsFieldIArray *>(&sql_meta.get_column_fields()));
-  //ObPsSqlMeta::const_column_iterator column_iter = sql_meta.column_begin();
-  //result.reserve_field_columns(sql_meta.get_column_size());
-  //for (; OB_SUCC(ret) && column_iter != sql_meta.column_end(); ++column_iter) {
-    //if (OB_ISNULL(column_iter) || OB_ISNULL(*column_iter)) {
-      //ret = OB_ERR_UNEXPECTED;
-      //LOG_WARN("column iter is null", K(ret), K(column_iter));
-    //} else if (OB_FAIL(result.add_field_column(**column_iter))) {
-      //LOG_WARN("add column field failed", K(ret));
-    //}
-  //}
-
-  //ObPsSqlMeta::const_param_iterator param_iter = sql_meta.param_begin();
-  //for (; OB_SUCC(ret) && param_iter != sql_meta.param_end(); ++param_iter) {
-    //if (OB_ISNULL(param_iter) || OB_ISNULL(param_iter)) {
-      //ret = OB_ERR_UNEXPECTED;
-      //LOG_WARN("param iter is null", K(ret), K(param_iter));
-    //} else if (OB_FAIL(result.add_param_column(**param_iter))) {
-      //LOG_WARN("add param field faield", K(ret));
-    //}
-  //}
   return ret;
 }
 

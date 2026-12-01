@@ -30,11 +30,13 @@ ObDatumRowCompare::ObDatumRowCompare()
 {
 }
 
-int ObDatumRowCompare::init(
+template <typename Compare, typename Row>
+static int init_datum_row_compare(
+    Compare &compare,
     const ObIArray<ObSortFieldCollation> *sort_collations,
     const ObIArray<ObSortCmpFunc> *sort_cmp_funs,
-    const common::ObIArray<const ObChunkDatumStore::StoredRow*> &rows,
-    const common::ObDatumAccessContext *datum_access_ctx)
+    const ObIArray<const Row *> &rows,
+    const ObDatumAccessContext *datum_access_ctx)
 {
   int ret = OB_SUCCESS;
   if (nullptr == sort_collations || nullptr == sort_cmp_funs) {
@@ -42,42 +44,58 @@ int ObDatumRowCompare::init(
   } else if (sort_cmp_funs->count() != sort_cmp_funs->count()) {
     ret = OB_INVALID_ARGUMENT;
   } else {
-    sort_collations_ = sort_collations;
-    sort_cmp_funs_ = sort_cmp_funs;
-    rows_ = &rows;
-    datum_access_ctx_ = datum_access_ctx;
+    compare.sort_collations_ = sort_collations;
+    compare.sort_cmp_funs_ = sort_cmp_funs;
+    compare.rows_ = &rows;
+    compare.datum_access_ctx_ = datum_access_ctx;
   }
   return ret;
+}
+
+int ObDatumRowCompare::init(
+    const ObIArray<ObSortFieldCollation> *sort_collations,
+    const ObIArray<ObSortCmpFunc> *sort_cmp_funs,
+    const common::ObIArray<const ObChunkDatumStore::StoredRow*> &rows,
+    const common::ObDatumAccessContext *datum_access_ctx)
+{
+  return init_datum_row_compare(*this, sort_collations, sort_cmp_funs, rows, datum_access_ctx);
+}
+
+template <typename Compare>
+static bool compare_datum_rows(Compare &compare, const ObChunkDatumStore::StoredRow *l,
+                               const ObChunkDatumStore::StoredRow *r)
+{
+  bool cmp_ret = false;
+  int &ret = compare.ret_;
+  if (OB_UNLIKELY(OB_SUCCESS != ret)) {
+    // already fail
+  } else if (!compare.is_inited() || OB_ISNULL(l) || OB_ISNULL(r)) {
+    ret = !compare.is_inited() ? OB_NOT_INIT : OB_INVALID_ARGUMENT;
+  } else {
+    const ObDatum *lcells = l->cells();
+    const ObDatum *rcells = r->cells();
+    int cmp = 0;
+    for (int64_t i = 0; OB_SUCC(ret) && 0 == cmp && i < compare.sort_cmp_funs_->count(); i++) {
+      const int64_t idx = compare.sort_collations_->at(i).field_idx_;
+      if (OB_FAIL(compare.sort_cmp_funs_->at(i).cmp_func_(
+              lcells[idx], rcells[idx], cmp, compare.datum_access_ctx_))) {
+      } else if (cmp < 0) {
+        cmp_ret = !compare.sort_collations_->at(i).is_ascending_;
+      } else if (cmp > 0) {
+        cmp_ret = compare.sort_collations_->at(i).is_ascending_;
+      }
+    }
+  }
+  return cmp_ret;
 }
 
 bool ObDatumRowCompare::operator()(
   int64_t l_idx,
   int64_t r_idx)
 {
-  bool cmp_ret = false;
-  int &ret = ret_;
   const ObChunkDatumStore::StoredRow *l = rows_->at(l_idx);
   const ObChunkDatumStore::StoredRow *r = rows_->at(r_idx);
-  if (OB_UNLIKELY(OB_SUCCESS != ret)) {
-    // already fail
-  } else if (!is_inited() || OB_ISNULL(l) || OB_ISNULL(r)) {
-    ret = !is_inited() ? OB_NOT_INIT : OB_INVALID_ARGUMENT;
-  } else {
-    const ObDatum *lcells = l->cells();
-    const ObDatum *rcells = r->cells();
-    int cmp = 0;
-    for (int64_t i = 0; OB_SUCC(ret) && 0 == cmp && i < sort_cmp_funs_->count(); i++) {
-      const int64_t idx = sort_collations_->at(i).field_idx_;
-      if (OB_FAIL(sort_cmp_funs_->at(i).cmp_func_(
-              lcells[idx], rcells[idx], cmp, datum_access_ctx_))) {
-      } else if (cmp < 0) {
-        cmp_ret = !sort_collations_->at(i).is_ascending_;
-      } else if (cmp > 0) {
-        cmp_ret = sort_collations_->at(i).is_ascending_;
-      }
-    }
-  }
-  return cmp_ret;
+  return compare_datum_rows(*this, l, r);
 }
 
 /************************************* ObMaxDatumRowCompare *********************************/
@@ -93,46 +111,14 @@ int ObMaxDatumRowCompare::init(
     const common::ObIArray<const ObChunkDatumStore::LastStoredRow*> &rows,
     const common::ObDatumAccessContext *datum_access_ctx)
 {
-  int ret = OB_SUCCESS;
-  if (nullptr == sort_collations || nullptr == sort_cmp_funs) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (sort_cmp_funs->count() != sort_cmp_funs->count()) {
-    ret = OB_INVALID_ARGUMENT;
-  } else {
-    sort_collations_ = sort_collations;
-    sort_cmp_funs_ = sort_cmp_funs;
-    rows_ = &rows;
-    datum_access_ctx_ = datum_access_ctx;
-  }
-  return ret;
+  return init_datum_row_compare(*this, sort_collations, sort_cmp_funs, rows, datum_access_ctx);
 }
 
 bool ObMaxDatumRowCompare::operator()(
   int64_t l_idx,
   int64_t r_idx)
 {
-  bool cmp_ret = false;
-  int &ret = ret_;
   const ObChunkDatumStore::StoredRow *l = rows_->at(l_idx)->store_row_;
   const ObChunkDatumStore::StoredRow *r = rows_->at(r_idx)->store_row_;
-  if (OB_UNLIKELY(OB_SUCCESS != ret)) {
-    // already fail
-  } else if (!is_inited() || OB_ISNULL(l) || OB_ISNULL(r)) {
-    ret = !is_inited() ? OB_NOT_INIT : OB_INVALID_ARGUMENT;
-  } else {
-    const ObDatum *lcells = l->cells();
-    const ObDatum *rcells = r->cells();
-    int cmp = 0;
-    for (int64_t i = 0; OB_SUCC(ret) && 0 == cmp && i < sort_cmp_funs_->count(); i++) {
-      const int64_t idx = sort_collations_->at(i).field_idx_;
-      if (OB_FAIL(sort_cmp_funs_->at(i).cmp_func_(
-              lcells[idx], rcells[idx], cmp, datum_access_ctx_))) {
-      } else if (cmp < 0) {
-        cmp_ret = !sort_collations_->at(i).is_ascending_;
-      } else if (cmp > 0) {
-        cmp_ret = sort_collations_->at(i).is_ascending_;
-      }
-    }
-  }
-  return cmp_ret;
+  return compare_datum_rows(*this, l, r);
 }

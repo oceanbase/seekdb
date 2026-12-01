@@ -18,6 +18,7 @@
 #define OB_RECURSIVE_INNER_DATA_OP_
 
 #include "sql/engine/ob_operator.h"
+#include "sql/engine/ob_sql_workarea_allocator.h"
 #include "sql/engine/ob_exec_context.h"
 #include "lib/allocator/ob_malloc.h"
 #include "sql/engine/aggregate/ob_exec_hash_struct.h"
@@ -52,9 +53,8 @@ public:
                                   const ExprFixedArray &left_output,
                                   const common::ObIArray<ObExpr *> &output_union_exprs) :
       state_(RecursiveUnionState::R_UNION_READ_LEFT),
-      stored_row_buf_(ObModIds::OB_SQL_CTE_ROW,
-                      OB_MALLOC_NORMAL_BLOCK_SIZE,
-                      ObCtxIds::WORK_AREA),
+      stored_row_buf_(lib::ObMemAttr(ObModIds::OB_SQL_CTE_ROW, ObCtxIds::WORK_AREA),
+                      OB_MALLOC_NORMAL_BLOCK_SIZE, &get_workarea_backing_allocator()),
       pump_operator_(nullptr),
       left_op_(nullptr),
       right_op_(nullptr),

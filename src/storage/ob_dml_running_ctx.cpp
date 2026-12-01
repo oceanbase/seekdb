@@ -209,8 +209,6 @@ int ObDMLRunningCtx::init_cmp_funcs()
     ObCmpFunc cmp_func;
     for (int64_t i = 0; OB_SUCC(ret) && i < col_descs.count(); i++) {
       const share::schema::ObColDesc &col_desc = col_descs.at(i);
-      //TODO @hanhui support desc rowkey
-      bool is_ascending = true || col_desc.col_order_ == ObOrderType::ASC;
       bool has_lob_header = is_lob_storage(col_desc.col_type_.get_type());
       ObPrecision precision = PRECISION_UNKNOWN_YET;
       if (col_desc.col_type_.is_decimal_int()) {
@@ -226,13 +224,8 @@ int ObDMLRunningCtx::init_cmp_funcs()
         ret = OB_ERR_SYS;
         STORAGE_LOG(ERROR, "Unexpected null basic funcs", K(ret), K(col_desc));
       } else {
-        if (is_ascending) {
-          cmp_func.cmp_func_ = basic_funcs->null_first_cmp_;
-          if (OB_FAIL(cmp_funcs_.push_back(ObStorageDatumCmpFunc(cmp_func)))) {
-          }
-        } else {
-          ret = OB_ERR_SYS;
-          STORAGE_LOG(WARN, "Unsupported desc column order", K(ret), K(col_desc), K(i));
+        cmp_func.cmp_func_ = basic_funcs->null_first_cmp_;
+        if (OB_FAIL(cmp_funcs_.push_back(ObStorageDatumCmpFunc(cmp_func)))) {
         }
       }
     }

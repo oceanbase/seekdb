@@ -428,7 +428,7 @@ int ObStorageSchema::serialize(char *buf, const int64_t buf_len, int64_t &pos) c
         compressor_type_);
     if (OB_FAIL(ret)) {
     } else if (OB_FAIL(serialize_schema_array(buf, buf_len, pos, rowkey_array_))){
-    } else if (!column_info_simplified_ && OB_FAIL(serialize_column_array(buf, buf_len, pos))){
+    } else if (!column_info_simplified_ && OB_FAIL(serialize_schema_array(buf, buf_len, pos, column_array_))) {
       STORAGE_LOG(WARN, "failed to serialize columns", K_(column_array));
     } else if (OB_FAIL(serialization::encode_i64(buf, buf_len, pos, store_column_cnt_))) {
     } else if (OB_FAIL(serialize_schema_array(buf, buf_len, pos, skip_idx_attr_array_))){
@@ -439,19 +439,6 @@ int ObStorageSchema::serialize(char *buf, const int64_t buf_len, int64_t &pos) c
 
   return ret;
 }
-
-int ObStorageSchema::serialize_column_array(char *buf, const int64_t data_len, int64_t &pos) const
-{
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(serialization::encode_vi64(buf, data_len, pos, column_array_.count()))) {
-  }
-  for (int64_t i = 0; OB_SUCC(ret) && i < column_array_.count(); ++i) {
-    if (OB_FAIL(column_array_.at(i).serialize(buf, data_len, pos))) {
-    }
-  }
-  return ret;
-}
-
 
 int ObStorageSchema::deserialize(
     common::ObIAllocator &allocator,
@@ -548,17 +535,6 @@ int ObStorageSchema::deserialize_rowkey_column_array(
   return ret;
 }
 
-int64_t ObStorageSchema::get_column_array_serialize_length(
-  const common::ObIArray<ObStorageColumnSchema> &array) const
-{
-  int64_t len = 0;
-  len += serialization::encoded_length_vi64(array.count());
-  for (int64_t i = 0; i < array.count(); ++i) {
-    len += array.at(i).get_serialize_size();
-  }
-  return len;
-}
-
 int ObStorageSchema::deserialize_column_array(
     ObIAllocator &allocator,
     const char *buf,
@@ -644,7 +620,7 @@ int64_t ObStorageSchema::get_serialize_size() const
   len += get_array_serialize_length(rowkey_array_);
   //get columms size
   if (!column_info_simplified_) {
-    len += get_column_array_serialize_length(column_array_);
+    len += get_array_serialize_length(column_array_);
   }
   len += serialization::encoded_length_i64(store_column_cnt_);
   len += get_array_serialize_length(skip_idx_attr_array_);
@@ -1070,16 +1046,6 @@ int ObStorageSchema::copy_from(const share::schema::ObMergeSchema &input_schema)
   }
 
   return ret;
-}
-
-void ObStorageSchema::update_column_cnt(const int64_t input_col_cnt)
-{
-  column_cnt_ = MAX(column_cnt_, input_col_cnt);
-  store_column_cnt_ = MAX(store_column_cnt_, input_col_cnt);
-  if (column_cnt_ != column_array_.count()) {
-    column_info_simplified_ = true;
-    STORAGE_LOG(INFO, "update column cnt", K(column_cnt_), K(store_column_cnt_), K(column_cnt_), K(column_array_.count()));
-  }
 }
 
 int ObCreateTabletSchema::serialize(char *buf, const int64_t buf_len, int64_t &pos) const

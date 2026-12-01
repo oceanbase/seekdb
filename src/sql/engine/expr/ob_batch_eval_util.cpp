@@ -23,6 +23,21 @@ namespace oceanbase
 namespace sql
 {
 
+int check_mysql_decimal_int_result(const common::int512_t &res)
+{
+  using common::OB_OPERATE_OVERFLOW;
+  int ret = OB_SUCCESS;
+  if (OB_UNLIKELY(res <= common::wide::ObDecimalIntConstValue::MYSQL_DEC_INT_MIN
+                  || res >= common::wide::ObDecimalIntConstValue::MYSQL_DEC_INT_MAX)) {
+    char expr_str[common::OB_MAX_TWO_OPERATOR_EXPR_LENGTH];
+    ret = OB_OPERATE_OVERFLOW;
+    int64_t pos = 0;
+    common::databuff_printf(expr_str, common::OB_MAX_TWO_OPERATOR_EXPR_LENGTH, pos, "");
+    LOG_USER_ERROR(OB_OPERATE_OVERFLOW, "DECIMAL", expr_str);
+  }
+  return ret;
+}
+
 int binary_operand_batch_eval(const ObExpr &expr,
                               ObEvalCtx &ctx,
                               const ObBitVector &skip,

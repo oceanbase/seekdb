@@ -177,10 +177,23 @@ class ObIVFBaseRowIterator : public ObVectorIndexRowIterator
 {
 public:
   ObIVFBaseRowIterator()
-    : lob_inrow_threshold_(0)
+    : rowkey_cnt_(0), column_cnt_(0), snapshot_version_(0), lob_inrow_threshold_(0)
   {}
   ~ObIVFBaseRowIterator() = default;
 protected:
+  void init_row_layout(const ObVectorIndexTabletContext &context);
+  int ensure_row_buffer();
+  bool has_invalid_vector_columns(int32_t id_column, int32_t vector_column) const;
+  int prepare_vector_datums(float *vector, int64_t dim, common::ObString &vector_value,
+                            common::ObString &id_value);
+  int encode_center_row_id(const common::ObString &vector_value, common::ObString &id_value);
+  void fill_metadata_row(int32_t id_column, int32_t vector_column,
+                         const common::ObString &id_value, const common::ObString &vector_value);
+  void finish_row(blocksstable::ObDatumRow *&datum_row);
+
+  int64_t rowkey_cnt_;
+  int64_t column_cnt_;
+  int64_t snapshot_version_;
   int64_t lob_inrow_threshold_;
 };
 
@@ -188,8 +201,8 @@ class ObIVFCenterRowIterator : public ObIVFBaseRowIterator
 {
 public:
   ObIVFCenterRowIterator()
-    : rowkey_cnt_(0), column_cnt_(0), snapshot_version_(0), index_type_(),
-      center_id_col_idx_(-1), center_vector_col_idx_(-1), tablet_id_(), helper_(nullptr)
+    : index_type_(),
+      center_id_col_idx_(-1), center_vector_col_idx_(-1), helper_(nullptr)
   {}
   ~ObIVFCenterRowIterator() = default;
   int init(
@@ -197,13 +210,9 @@ public:
   virtual int get_next_row(
       blocksstable::ObDatumRow *&datum_row) override;
 private:
-  int64_t rowkey_cnt_;
-  int64_t column_cnt_;
-  int64_t snapshot_version_;
   ObVectorIndexAlgorithmType index_type_;
   int32_t center_id_col_idx_;
   int32_t center_vector_col_idx_;
-  ObTabletID tablet_id_;
   ObIvfFlatBuildHelper *helper_;
 };
 
@@ -211,7 +220,7 @@ class ObIVFSq8MetaRowIterator : public ObIVFBaseRowIterator
 {
 public:
   ObIVFSq8MetaRowIterator()
-    : rowkey_cnt_(0), column_cnt_(0), snapshot_version_(0), meta_id_col_idx_(-1), meta_vector_col_idx_(-1),
+    : meta_id_col_idx_(-1), meta_vector_col_idx_(-1),
       helper_(nullptr)
   {}
   ~ObIVFSq8MetaRowIterator() = default;
@@ -220,9 +229,6 @@ public:
   virtual int get_next_row(
       blocksstable::ObDatumRow *&datum_row) override;
 private:
-  int64_t rowkey_cnt_;
-  int64_t column_cnt_;
-  int64_t snapshot_version_;
   int32_t meta_id_col_idx_;
   int32_t meta_vector_col_idx_;
   ObIvfSq8BuildHelper *helper_;
@@ -232,7 +238,7 @@ class ObIVFPqRowIterator : public ObIVFBaseRowIterator
 {
 public:
   ObIVFPqRowIterator()
-    : rowkey_cnt_(0), column_cnt_(0), snapshot_version_(0), pq_center_id_col_idx_(0),
+    : pq_center_id_col_idx_(0),
       pq_center_vector_col_idx_(0), vec_dim_(0), helper_(nullptr)
   {}
   virtual ~ObIVFPqRowIterator() = default;
@@ -241,9 +247,6 @@ public:
   virtual int get_next_row(
       blocksstable::ObDatumRow *&datum_row) override;
 private:
-  int64_t rowkey_cnt_;
-  int64_t column_cnt_;
-  int64_t snapshot_version_;
   int32_t pq_center_id_col_idx_;
   int32_t pq_center_vector_col_idx_;
   int64_t vec_dim_;
@@ -268,11 +271,11 @@ protected:
   common::ObILobReadService *lob_read_service_;
 };
 
-class ObHNSWIndexAppendBufferOperator : public ObVectorIndexBaseOperator
+class ObHNSWIndexAppendBufferOperator : public PipelineSinkOperator<ObVectorIndexBaseOperator>
 {
 public:
   explicit ObHNSWIndexAppendBufferOperator(ObPipeline *pipeline)
-    : ObVectorIndexBaseOperator(pipeline)
+    : PipelineSinkOperator(pipeline)
   {}
   virtual int init(
       const ObTabletID &tablet_id);
@@ -283,16 +286,7 @@ protected:
       const ObChunk &input_chunk,
       ResultState &result_state,
       ObChunk &output_chunk) override;
-  virtual int try_execute_finish(
-      const ObChunk &input_chunk,
-      ResultState &result_state,
-      ObChunk &output_chunk) override
-  {
-    UNUSED(input_chunk);
-    UNUSED(result_state);
-    UNUSED(output_chunk);
-    return OB_SUCCESS;
-  }
+  using PipelineSinkOperator::try_execute_finish;
 private:
   int append_row(
       const int64_t row_pos,
@@ -340,24 +334,33 @@ public:
   ~ObVectorIndexWriteMacroBaseOperator() = default;
   int init(const ObTabletID &tablet_id);
 protected:
+  int execute_write(const ObChunk &input_chunk, ResultState &result_state,
+                    ObChunk &output_chunk, ObVectorIndexRowIterator &iter);
   int write(const ObChunk &input_chunk, ObVectorIndexRowIterator &iter);
 };
 
-class ObHNSWIndexWriteMacroOperator : public ObVectorIndexWriteMacroBaseOperator
+template <typename RowIterator>
+class VectorIndexMacroWriter : public ObVectorIndexWriteMacroBaseOperator
 {
 public:
-  explicit ObHNSWIndexWriteMacroOperator(ObPipeline *pipeline)
-    : ObVectorIndexWriteMacroBaseOperator(pipeline), iter_()
+  explicit VectorIndexMacroWriter(ObPipeline *pipeline)
+    : ObVectorIndexWriteMacroBaseOperator(pipeline)
   {}
-  virtual ~ObHNSWIndexWriteMacroOperator() = default;
-  int init(const ObTabletID &tablet_id);
-  virtual int execute(
-      const ObChunk &input_chunk,
-      ResultState &result_state,
-      ObChunk &output_chunk) override;
-  TO_STRING_KV(K_(tablet_id), K_(slice_idx));
+
+  int execute(const ObChunk &input_chunk, ResultState &result_state, ObChunk &output_chunk) override
+  {
+    return execute_write(input_chunk, result_state, output_chunk, iter_);
+  }
+
 private:
-  ObHNSWIndexRowIterator iter_;
+  RowIterator iter_;
+};
+
+class ObHNSWIndexWriteMacroOperator : public VectorIndexMacroWriter<ObHNSWIndexRowIterator>
+{
+public:
+  using VectorIndexMacroWriter::VectorIndexMacroWriter;
+  TO_STRING_KV(K_(tablet_id), K_(slice_idx));
 };
 
 template<typename AppendOP>
@@ -470,34 +473,25 @@ protected:
   ObIvfBuildHelper *helper_;
 };
 
-class ObIVFIndexAppendBufferBaseOperator : public ObIVFIndexBaseOperator
+class ObIVFIndexAppendBufferBaseOperator : public PipelineSinkOperator<ObIVFIndexBaseOperator>
 {
 public:
   explicit ObIVFIndexAppendBufferBaseOperator(ObPipeline *pipeline)
-    : ObIVFIndexBaseOperator(pipeline), vector_col_idx_(-1)
+    : PipelineSinkOperator(pipeline), vector_col_idx_(-1)
   {}
   ~ObIVFIndexAppendBufferBaseOperator() = default;
 protected:
-  virtual int append_row(
-      const int64_t row_pos,
-      const ObIVector &vector) = 0;
+  int init_buffer(const ObTabletID &tablet_id, int32_t ObVectorIndexTabletContext::*vector_column);
+  virtual int append_vector(common::ObString &vector_data) = 0;
   virtual int execute(
       const ObChunk &input_chunk,
       ResultState &result_state,
       ObChunk &output_chunk) override;
-  virtual int try_execute_finish(
-      const ObChunk &input_chunk,
-      ResultState &result_state,
-      ObChunk &output_chunk) override
-  {
-    UNUSED(input_chunk);
-    UNUSED(result_state);
-    UNUSED(output_chunk);
-    return OB_SUCCESS;
-  }
+  using PipelineSinkOperator::try_execute_finish;
   int append_row_file(ObDDLRowFile *row_file);
   INHERIT_TO_STRING_KV("ObIVFIndexBaseOperator", ObIVFIndexBaseOperator, K_(vector_col_idx));
-protected:
+private:
+  int append_row(int64_t row_pos, const ObIVector &vector);
   int32_t vector_col_idx_;
 };
 
@@ -510,43 +504,30 @@ public:
   ~ObIVFCenterAppendBufferOperator() = default;
   int init(const ObTabletID &tablet_id);
 protected:
-  virtual int append_row(const int64_t row_pos, const ObIVector &vector) override;
+  int append_vector(common::ObString &vector_data) override;
 };
 
-class ObIVFCenterIndexBuildOperator : public ObIVFIndexBaseOperator
+class IvfIndexBuildOperator : public ObIVFIndexBaseOperator
 {
 public:
-  explicit ObIVFCenterIndexBuildOperator(ObPipeline *pipeline)
-    : ObIVFIndexBaseOperator(pipeline)
-  {}
-  ~ObIVFCenterIndexBuildOperator() = default;
-  virtual int execute(
-      const ObChunk &input_chunk,
-      ResultState &result_state,
-      ObChunk &ouput_chunk) override;
+  using ObIVFIndexBaseOperator::ObIVFIndexBaseOperator;
+
+  int execute(const ObChunk &input_chunk, ResultState &result_state, ObChunk &output_chunk) override;
+
+protected:
+  virtual int build_index() = 0;
 };
 
-class ObIVFCenterWriteMacroOperator : public ObVectorIndexWriteMacroBaseOperator
+class ObIVFCenterIndexBuildOperator : public IvfIndexBuildOperator
 {
 public:
-  explicit ObIVFCenterWriteMacroOperator(ObPipeline *pipeline)
-    : ObVectorIndexWriteMacroBaseOperator(pipeline)
-  {}
-  ~ObIVFCenterWriteMacroOperator() = default;
-  virtual int execute(
-      const ObChunk &input_chunk,
-      ResultState &result_state,
-      ObChunk &ouput_chunk) override;
-  virtual int try_execute_finish(
-      const ObChunk &input_chunk,
-      ResultState &result_state,
-      ObChunk &output_chunk) override
-  {
-    return OB_SUCCESS;
-  }
-private:
-  ObIVFCenterRowIterator iter_;
+  using IvfIndexBuildOperator::IvfIndexBuildOperator;
+
+protected:
+  int build_index() override;
 };
+
+using ObIVFCenterWriteMacroOperator = PipelineSinkOperator<VectorIndexMacroWriter<ObIVFCenterRowIterator>>;
 
 class ObIVFSq8MetaAppendBufferOperator : public ObIVFIndexAppendBufferBaseOperator
 {
@@ -557,43 +538,19 @@ public:
   ~ObIVFSq8MetaAppendBufferOperator() = default;
   int init(const ObTabletID &tablet_id);
 protected:
-  virtual int append_row(const int64_t row_pos, const ObIVector &vector) override;
+  int append_vector(common::ObString &vector_data) override;
 };
 
-class ObIVFSq8MetaIndexBuildOperator : public ObIVFIndexBaseOperator
+class ObIVFSq8MetaIndexBuildOperator : public IvfIndexBuildOperator
 {
 public:
-  explicit ObIVFSq8MetaIndexBuildOperator(ObPipeline *pipeline)
-    : ObIVFIndexBaseOperator(pipeline)
-  {}
-  ~ObIVFSq8MetaIndexBuildOperator() = default;
-  virtual int execute(
-      const ObChunk &input_chunk,
-      ResultState &result_state,
-      ObChunk &ouput_chunk) override;
+  using IvfIndexBuildOperator::IvfIndexBuildOperator;
+
+protected:
+  int build_index() override;
 };
 
-class ObIVFSq8MetaWriteMacroOperator : public ObVectorIndexWriteMacroBaseOperator
-{
-public:
-  explicit ObIVFSq8MetaWriteMacroOperator(ObPipeline *pipeline)
-    : ObVectorIndexWriteMacroBaseOperator(pipeline), iter_()
-  {}
-  ~ObIVFSq8MetaWriteMacroOperator() = default;
-  virtual int execute(
-      const ObChunk &input_chunk,
-      ResultState &result_state,
-      ObChunk &ouput_chunk) override;
-  virtual int try_execute_finish(
-      const ObChunk &input_chunk,
-      ResultState &result_state,
-      ObChunk &output_chunk) override
-  {
-    return OB_SUCCESS;
-  }
-private:
-  ObIVFSq8MetaRowIterator iter_;
-};
+using ObIVFSq8MetaWriteMacroOperator = PipelineSinkOperator<VectorIndexMacroWriter<ObIVFSq8MetaRowIterator>>;
 
 class ObIVFPqAppendBufferOperator : public ObIVFIndexAppendBufferBaseOperator
 {
@@ -604,43 +561,19 @@ public:
   ~ObIVFPqAppendBufferOperator() = default;
   int init(const ObTabletID &tablet_id);
 protected:
-  virtual int append_row(const int64_t row_pos, const ObIVector &vector) override;
+  int append_vector(common::ObString &vector_data) override;
 };
 
-class ObIVFPqIndexBuildOperator : public ObIVFIndexBaseOperator
+class ObIVFPqIndexBuildOperator : public IvfIndexBuildOperator
 {
 public:
-  explicit ObIVFPqIndexBuildOperator(ObPipeline *pipeline)
-    : ObIVFIndexBaseOperator(pipeline)
-  {}
-  ~ObIVFPqIndexBuildOperator() = default;
-  virtual int execute(
-      const ObChunk &input_chunk,
-      ResultState &result_state,
-      ObChunk &ouput_chunk) override;
+  using IvfIndexBuildOperator::IvfIndexBuildOperator;
+
+protected:
+  int build_index() override;
 };
 
-class ObIVFPqWriteMacroOperator : public ObVectorIndexWriteMacroBaseOperator
-{
-public:
-  explicit ObIVFPqWriteMacroOperator(ObPipeline *pipeline)
-    : ObVectorIndexWriteMacroBaseOperator(pipeline), iter_()
-  {}
-  ~ObIVFPqWriteMacroOperator() = default;
-  virtual int execute(
-      const ObChunk &input_chunk,
-      ResultState &result_state,
-      ObChunk &ouput_chunk) override;
-  virtual int try_execute_finish(
-      const ObChunk &input_chunk,
-      ResultState &result_state,
-      ObChunk &output_chunk) override
-  {
-    return OB_SUCCESS;
-  }
-private:
-  ObIVFPqRowIterator iter_;
-};
+using ObIVFPqWriteMacroOperator = PipelineSinkOperator<VectorIndexMacroWriter<ObIVFPqRowIterator>>;
 
 typedef ObVectorIndexAppendPipeline<ObHNSWIndexAppendBufferOperator> ObHNSWAppendPipeline;
 typedef ObVectorIndexAppendPipeline<ObIVFCenterAppendBufferOperator> ObIVFCenterAppendPipeline;

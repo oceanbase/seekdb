@@ -51,24 +51,12 @@ DEF_TO_STRING(ObMergeGroupBySpec)
 
 int ObMergeGroupBySpec::add_group_expr(ObExpr *expr)
 {
-  int ret = OB_SUCCESS;
-  if (OB_ISNULL(expr)) {
-    ret = OB_INVALID_ARGUMENT;
-    OB_LOG(WARN, "invalid argument", K(ret));
-  } else if (OB_FAIL(group_exprs_.push_back(expr))) {
-  }
-  return ret;
+  return append_grouping_expr(group_exprs_, expr);
 }
 
 int ObMergeGroupBySpec::add_rollup_expr(ObExpr *expr)
 {
-  int ret = OB_SUCCESS;
-  if (OB_ISNULL(expr)) {
-    ret = OB_INVALID_ARGUMENT;
-    OB_LOG(WARN, "invalid argument", K(ret));
-  } else if (OB_FAIL(rollup_exprs_.push_back(expr))) {
-  }
-  return ret;
+  return append_grouping_expr(rollup_exprs_, expr);
 }
 
 void ObMergeGroupByOp::reset()

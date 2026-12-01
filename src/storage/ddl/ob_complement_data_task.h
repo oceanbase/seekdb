@@ -244,20 +244,17 @@ private:
   DISALLOW_COPY_AND_ASSIGN(ObComplementPrepareTask);
 };
 
-class ObComplementWriteMacroOperator : public ObWriteMacroBaseOperator
+class ObComplementWriteMacroOperator : public PipelineSinkOperator<ObWriteMacroBaseOperator>
 {
 public:
   explicit ObComplementWriteMacroOperator(ObPipeline *pipeline)
-    : ObWriteMacroBaseOperator(pipeline)
+    : PipelineSinkOperator(pipeline)
   {}
   virtual ~ObComplementWriteMacroOperator() = default;
   virtual int execute(
       const ObChunk &input_chunk,
       ResultState &result_state,
       ObChunk &output_chunk) override;
-  virtual int try_execute_finish(const ObChunk &input_chunk,
-                                 ResultState &result_state,
-                                 ObChunk &output_chunk);
 };
 
 class ObComplementRowIterator : public ObIStoreRowIterator

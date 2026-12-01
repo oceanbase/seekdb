@@ -275,28 +275,6 @@ uint8_t ObTabletGCHandler::get_tablet_persist_trigger_and_reset()
   return old_v;
 }
 
-int ObTabletGCHandler::disable_gc()
-{
-  int ret = OB_SUCCESS;
-  const int64_t abs_timeout_us = get_gc_lock_abs_timeout();
-  if (OB_FAIL(gc_rwlock_.rdlock(abs_timeout_us))) {
-    ret = OB_TABLET_GC_LOCK_CONFLICT;
-  } else if (check_stop()) {
-    gc_rwlock_.rdunlock();
-    ret = OB_NOT_RUNNING;
-  } else {
-    FLOG_INFO("disable tablet gc success", KPC(ls_), K(lbt()));
-  }
-
-  return ret;
-}
-
-void ObTabletGCHandler::enable_gc()
-{
-  gc_rwlock_.rdunlock();
-  FLOG_INFO("enable tablet gc success", KPC(ls_), K(lbt()));
-}
-
 int ObTabletGCHandler::set_tablet_change_checkpoint_scn(const share::SCN &scn)
 {
   int ret = OB_SUCCESS;
@@ -373,8 +351,13 @@ int ObTabletGCHandler::check_tablet_need_gc_(
       need_retry = true;
       LOG_INFO("tablet cannot be gc, as deleted_commit_scn_ is more than decided_scn, retry", KR(ret), KPC(tablet), K(decided_scn));
     } else {
-      LOG_INFO("tablet is shell, need gc", KR(ret), KPC(tablet), K(decided_scn));
-      need_gc = TabletGCStatus::NEED_GC_AFTER_MDS_PERSIST;
+      // The durable checkpoint prevents replay from recreating this incarnation.
+      const SCN checkpoint = ls_->get_tablet_change_checkpoint_scn();
+      need_gc = deleted_commit_scn <= checkpoint
+          ? TabletGCStatus::NEED_GC_IMMEDIATELY
+          : TabletGCStatus::NEED_GC_AFTER_MDS_PERSIST;
+      LOG_INFO("tablet is shell, need gc", KR(ret), KPC(tablet), K(decided_scn),
+          K(checkpoint), K(need_gc));
     }
   } else {
     // for create tablet abort

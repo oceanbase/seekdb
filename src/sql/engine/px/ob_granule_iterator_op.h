@@ -32,18 +32,6 @@ namespace oceanbase
 namespace sql
 {
 class ObP2PDatahubMsgBase;
-class ObPartitionIdHashFunc
-{
-public:
-  uint64_t operator()(const int64_t partition_id, const uint64_t hash)
-  {
-       // TODO
-    uint64_t hash_val = hash;
-    hash_val = partition_id;
-    return hash_val;
-  }
-};
-
 class ObGIOpInput : public ObOpInput
 {
   OB_UNIS_VERSION_V(1);

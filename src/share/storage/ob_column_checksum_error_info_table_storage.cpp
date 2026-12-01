@@ -37,16 +37,7 @@ ObColumnChecksumErrorInfoTableStorage::~ObColumnChecksumErrorInfoTableStorage()
 
 int ObColumnChecksumErrorInfoTableStorage::init(LocalStore *store)
 {
-  int ret = OB_SUCCESS;
-  if (OB_ISNULL(store_ = store)) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (!store_->is_inited()) {
-    ret = OB_NOT_INIT;
-  }
-  if (OB_FAIL(ret)) {
-    store_ = nullptr;
-  }
-  return ret;
+  return LocalStore::bind_initialized(store, store_);
 }
 
 int ObColumnChecksumErrorInfoTableStorage::insert(const ObColumnChecksumErrorInfo &error_info)

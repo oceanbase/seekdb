@@ -67,19 +67,6 @@ int SendMsgResponse::start()
   return ret;
 }
 
-int SendMsgResponse::on_start_fail()
-{
-  int ret = OB_SUCCESS;
-  if (!inited_) {
-    ret = OB_NOT_INIT;
-  } else {
-    in_process_ = false;
-    finish_ = true;
-    is_block_ = false;
-  }
-  return ret;
-}
-
 int SendMsgResponse::on_finish(const bool is_block, const int return_code)
 {
   int ret = OB_SUCCESS;

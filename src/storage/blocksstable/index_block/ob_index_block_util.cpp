@@ -17,7 +17,7 @@
 #define USING_LOG_PREFIX STORAGE
 
 #include "share/schema/ob_schema_struct.h"
-#include "storage/blocksstable/index_block/ob_index_block_util.h"
+#include "data_plane/blocksstable/ob_index_block_util.h"
 #include "share/schema/ob_table_schema.h"
 
 namespace oceanbase

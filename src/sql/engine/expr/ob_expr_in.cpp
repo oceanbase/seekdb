@@ -519,101 +519,6 @@ static int eval_composite_comparison(ObExecContext &exec_ctx,
   return ret;
 }
 
-int ObExprInOrNotIn::eval_pl_udt_in(const ObExpr &expr,
-                                    ObEvalCtx &ctx,
-                                    ObDatum &expr_datum)
-{
-  int ret = OB_SUCCESS;
-
-  static constexpr char CMP_PL[] = "declare\n"
-                                   "cmp boolean := FALSE;\n"
-                                   "begin\n"
-                                   "cmp := (:lhs = :rhs);\n"
-                                   ":result := cmp;\n"
-                                   "end;";
-
-  ObDatum *val = nullptr;
-  ObDatum *curr = nullptr;
-  const ObExpr *list = nullptr;
-
-  ObObj lhs;
-  ObObj rhs;
-  ObObj result;
-
-  pl::ObPLComposite *left = nullptr;
-  pl::ObPLComposite *right = nullptr;
-
-  bool is_equal = false;
-  bool has_null = false;
-
-  CK (OB_NOT_NULL(ctx.exec_ctx_.get_pl_engine()));
-  CK (2 == expr.arg_cnt_);
-  CK (OB_NOT_NULL(expr.args_[0]));
-  OZ (expr.args_[0]->eval(ctx, val));
-  CK (OB_NOT_NULL(val));
-  OZ (val->to_obj(lhs, expr.args_[0]->obj_meta_));
-  CK (OB_NOT_NULL(left = reinterpret_cast<pl::ObPLComposite*>(lhs.get_ext())))
-  OX (list = expr.args_[1]);
-  CK (OB_NOT_NULL(list));
-
-  if (OB_SUCC(ret)) {
-    ObArenaAllocator alloc;
-    ParamStore params((ObWrapperAllocator(alloc)));
-
-    ObBitSet<> out_args;
-
-    for (int64_t i = 0; OB_SUCC(ret) && i < list->arg_cnt_; ++i) {
-      result.set_bool(false);
-      params.reuse();
-
-      if (OB_FAIL(list->args_[i]->eval(ctx, curr))) {
-      } else if (OB_ISNULL(curr)) {
-        ret = OB_ERR_UNEXPECTED;
-      } else if (OB_FAIL(curr->to_obj(rhs, list->args_[i]->obj_meta_))) {
-      } else if (OB_ISNULL(right = reinterpret_cast<pl::ObPLComposite*>(rhs.get_ext()))) {
-        ret = OB_ERR_UNEXPECTED;
-      } else if (OB_UNLIKELY(left->get_id() != right->get_id())) {
-        ret = OB_ERR_CALL_WRONG_ARG;
-
-        static const ObString err_arg = "IN or NOT IN clause";
-        LOG_USER_ERROR(OB_ERR_CALL_WRONG_ARG, err_arg.length(), err_arg.ptr());
-      } else if (OB_FAIL(params.push_back(lhs))) {
-      } else if (OB_FAIL(params.push_back(rhs))) {
-      } else if (OB_FAIL(params.push_back(result))) {
-      } else {
-        params.at(0).set_udt_id(left->get_id());
-        params.at(0).set_param_meta();
-
-        params.at(1).set_udt_id(right->get_id());
-        params.at(1).set_param_meta();
-
-        params.at(2).set_param_meta();
-      }
-
-      if (OB_SUCC(ret)) {
-        is_equal = false;
-        out_args.reuse();
-
-        if (OB_FAIL(eval_composite_comparison(ctx.exec_ctx_, CMP_PL, params, out_args))) {
-        } else if (out_args.num_members() != 1 || !out_args.has_member(2)) {
-          ret = OB_ERR_UNEXPECTED;
-        } else if (params.at(2).is_null()) {
-          has_null = true;
-        } else if (OB_FAIL(params.at(2).get_bool(is_equal))) {
-        } else if (is_equal) {
-          break;
-        } else {
-          // do nothing
-        }
-      }
-    }
-
-    OX (set_datum_result(T_OP_IN == expr.type_, is_equal, has_null, expr_datum));
-  }
-
-  return ret;
-}
-
 
 ObExprIn::ObExprIn(ObIAllocator &alloc)
   : ObExprInOrNotIn(alloc, T_OP_IN, N_IN)
@@ -810,8 +715,8 @@ int ObExprInOrNotIn::cg_expr_with_subquery(ObExprCGCtx &expr_cg_ctx,
     CK(NULL != raw_expr.get_param_expr(0));
     CK(NULL != raw_expr.get_param_expr(1));
 
-    OZ(get_param_types(*raw_expr.get_param_expr(0), true, left_types));
-    //OZ(get_param_types(*raw_expr.get_param_expr(1), false, right_types));
+    OZ(get_subquery_param_types(*raw_expr.get_param_expr(0), true, left_types));
+    //OZ(get_subquery_param_types(*raw_expr.get_param_expr(1), false, right_types));
 
     if (OB_FAIL(ret)) {
     } else if (left_types.empty() || left_types.count() != RIGHT_ROW(0)->arg_cnt_) {
@@ -1566,27 +1471,6 @@ int ObExprInOrNotIn::setup_row(ObExpr **expr,
     }
   } else {
     row = expr;
-  }
-  return ret;
-}
-
-int ObExprInOrNotIn::get_param_types(
-    const ObRawExpr &param, const bool is_iter, ObIArray<ObExprResType> &types) const
-{
-  int ret = OB_SUCCESS;
-  if (param.get_expr_type() == T_OP_ROW) {
-    for (int64_t i = 0; OB_SUCC(ret) && i < param.get_param_count(); i++) {
-      const ObRawExpr *e = param.get_param_expr(i);
-      CK(NULL != e);
-      OZ(types.push_back(e->get_result_type()));
-    }
-  } else if (param.get_expr_type() == T_REF_QUERY && is_iter) {
-    const ObQueryRefRawExpr &ref = static_cast<const ObQueryRefRawExpr &>(param);
-    FOREACH_CNT_X(t, ref.get_column_types(), OB_SUCC(ret)) {
-      OZ(types.push_back(*t));
-    }
-  } else {
-    OZ(types.push_back(param.get_result_type()));
   }
   return ret;
 }

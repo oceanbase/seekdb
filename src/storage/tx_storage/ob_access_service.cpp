@@ -1421,21 +1421,6 @@ int ObAccessService::split_multi_ranges(
   return ret;
 }
 
-int ObAccessService::inner_tablet_scan(
-    const common::ObTabletID &tablet_id,
-    ObTableScanParam &param,
-    ObNewRowIterator *&result)
-{
-  int ret = OB_SUCCESS;
-  if (IS_NOT_INIT) {
-    ret = OB_NOT_INIT;
-  } else if (!tablet_id.is_valid()) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(do_table_scan_(tablet_id, param, result))) {
-  }
-  return ret;
-}
-
 int ObAccessService::do_table_scan_(
     const common::ObTabletID &data_tablet_id,
     ObTableScanParam &param,

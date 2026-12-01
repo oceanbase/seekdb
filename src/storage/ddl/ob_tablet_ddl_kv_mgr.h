@@ -129,7 +129,6 @@ public:
   int check_has_effective_ddl_kv(bool &has_ddl_kv); // used in ddl log handler for checkpoint
   int check_has_freezed_ddl_kv(bool &has_freezed_ddl_kv);
   int64_t get_count();
-  void set_ddl_kv(const int64_t idx, ObDDLKVHandle &kv_handle); //for unittest
   OB_INLINE void inc_ref() { ATOMIC_INC(&ref_cnt_); }
   OB_INLINE int64_t dec_ref() { return ATOMIC_SAF(&ref_cnt_, 1 /* just sub 1 */); }
   OB_INLINE int64_t get_ref() const { return ATOMIC_LOAD(&ref_cnt_); }

@@ -19,7 +19,6 @@
 #include "ob_drop_index_task.h"
 #include "share/rc/ob_server_runtime.h"
 #include "share/ob_local_ddl_serial_call.h"
-#include "rootserver/ddl_task/ob_sys_ddl_util.h" // for ObSysDDLSchedulerUtil
 #include "rootserver/ob_local_management_service.h"
 
 using namespace oceanbase::rootserver;
@@ -56,7 +55,7 @@ int ObDropIndexTask::init(
     ret = OB_INVALID_ARGUMENT;
   } else if (OB_ISNULL(local_management_service_ = ::oceanbase::share::server_service<::oceanbase::rootserver::ObLocalManagementService>())) {
     ret = OB_ERR_SYS;
-  } else if (OB_FAIL(deep_copy_index_arg(allocator_, drop_index_arg, drop_index_arg_))) {
+  } else if (OB_FAIL(deep_copy_ddl_arg(allocator_, drop_index_arg, drop_index_arg_))) {
   } else {
   
     object_id_ = data_table_id;
@@ -149,26 +148,14 @@ int ObDropIndexTask::update_index_status(const ObIndexStatus new_status)
 
 int ObDropIndexTask::prepare(const ObDDLTaskStatus new_status)
 {
-  int ret = OB_SUCCESS;
-
   DEBUG_SYNC(BEFORE_DROP_INDEX);
-
-  if (OB_UNLIKELY(!is_inited_)) {
-    ret = OB_NOT_INIT;
-  } else if (OB_FAIL(switch_status(new_status, true, ret))) {
-  }
-  return ret;
+  return switch_status_if_inited(new_status);
 }
 
 // Disused stage, just for compatibility.
 int ObDropIndexTask::set_write_only(const share::ObDDLTaskStatus new_status)
 {
-  int ret = OB_SUCCESS;
-  if (OB_UNLIKELY(!is_inited_)) {
-    ret = OB_NOT_INIT;
-  } else if (OB_FAIL(switch_status(new_status, true, ret))) {
-  }
-  return ret;
+  return switch_status_if_inited(new_status);
 }
 
 int ObDropIndexTask::set_unusable(const ObDDLTaskStatus new_status)
@@ -241,11 +228,6 @@ int ObDropIndexTask::drop_index(const ObDDLTaskStatus new_status)
   return ret;
 }
 
-int ObDropIndexTask::succ()
-{
-  return cleanup();
-}
-
 int ObDropIndexTask::fail()
 {
   int ret = OB_SUCCESS;
@@ -264,14 +246,8 @@ int ObDropIndexTask::cleanup_impl()
   } else if (OB_FAIL(report_error_code(unused_str))) {
   } else if (OB_ISNULL(GCTX.sql_proxy_)) {
     ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(ObDDLTaskRecordOperator::delete_record(*GCTX.sql_proxy_, task_id_))) {
   } else {
-    need_retry_ = false;      // clean succ, stop the task
-  }
-
-  if (OB_SUCC(ret) && parent_task_id_ > 0) {
-    const ObDDLTaskID parent_task_id(parent_task_id_);
-    ObSysDDLSchedulerUtil::on_ddl_task_finish(parent_task_id, get_task_key(), ret_code_, trace_id_);
+    ret = finish_index_cleanup();
   }
   LOG_INFO("clean task finished", K(ret), K(*this));
   return ret;
@@ -317,7 +293,7 @@ int ObDropIndexTask::process()
         }
         break;
       case ObDDLTaskStatus::SUCCESS:
-        if (OB_FAIL(succ())) {
+        if (OB_FAIL(cleanup())) {
         }
         break;
       case ObDDLTaskStatus::FAIL:
@@ -356,27 +332,6 @@ int ObDropIndexTask::check_switch_succ()
   return ret;
 }
 
-int ObDropIndexTask::deep_copy_index_arg(common::ObIAllocator &allocator,
-                                        const obcall::ObDropIndexArg &src_index_arg,
-                                        obcall::ObDropIndexArg &dst_index_arg)
-{
-  int ret = OB_SUCCESS;
-  int64_t pos = 0;
-  char *buf = nullptr;
-  const int64_t serialize_size = src_index_arg.get_serialize_size();
-  if (OB_ISNULL(buf = static_cast<char *>(allocator.alloc(serialize_size)))) {
-    ret = OB_ALLOCATE_MEMORY_FAILED;
-  } else if (OB_FAIL(src_index_arg.serialize(buf, serialize_size, pos))) {
-  } else if (OB_FALSE_IT(pos = 0)) {
-  } else if (OB_FAIL(dst_index_arg.deserialize(buf, serialize_size, pos))) {
-  }
-  if (OB_FAIL(ret) && nullptr != buf) {
-    allocator.free(buf);
-  }
-
-  return ret;
-}
-
 int ObDropIndexTask::serialize_params_to_message(char *buf, const int64_t buf_size, int64_t &pos) const
 {
   int ret = OB_SUCCESS;
@@ -396,7 +351,7 @@ int ObDropIndexTask::deserialize_params_from_message(const char *buf, const int6
     ret = OB_INVALID_ARGUMENT;
   } else if (OB_FAIL(ObDDLTask::deserialize_params_from_message(buf, buf_size, pos))) {
   } else if (OB_FAIL(tmp_drop_index_arg.deserialize(buf, buf_size, pos))) {
-  } else if (OB_FAIL(deep_copy_index_arg(allocator_, tmp_drop_index_arg, drop_index_arg_))) {
+  } else if (OB_FAIL(deep_copy_ddl_arg(allocator_, tmp_drop_index_arg, drop_index_arg_))) {
   }
   return ret;
 }

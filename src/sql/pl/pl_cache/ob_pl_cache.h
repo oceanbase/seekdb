@@ -23,6 +23,7 @@
 #include "sql/plan_cache/ob_i_lib_cache_node.h"
 #include "sql/plan_cache/ob_i_lib_cache_context.h"
 #include "sql/plan_cache/ob_plan_cache.h"
+#include "sql/plan_cache/ob_plan_cache_schema.h"
 #include "sql/plan_cache/ob_cache_object_factory.h"
 #include "query/plan_cache/ob_lib_cache_register.h"
 #include "sql/pl/ob_pl.h"
@@ -112,96 +113,24 @@ struct ObPLTableColumnInfo
                K_(is_invisible_col));
 };
 
-//todo:when PCVSchemaObj has been moved to appropriate header file, use PCVSchemaObj to instead of PCVPlSchemaObj
-struct PCVPlSchemaObj
+struct PCVPlSchemaObj : public sql::PCVSchemaObj
 {
-  uint64_t database_id_;
-  int64_t schema_id_;
-  int64_t schema_version_;
-  share::schema::ObSchemaType schema_type_;
-  share::schema::ObTableType table_type_;
-  common::ObString table_name_;
-  bool is_tmp_table_;
-  bool is_explicit_db_name_;
-  common::ObIAllocator *inner_alloc_;
   int64_t column_cnt_;
   common::ObFixedArray<ObPLTableColumnInfo *, common::ObIAllocator> column_infos_;
 
-  PCVPlSchemaObj():
-  database_id_(common::OB_INVALID_ID),
-  schema_id_(common::OB_INVALID_ID),
-  schema_version_(0),
-  schema_type_(share::schema::OB_MAX_SCHEMA),
-  table_type_(share::schema::MAX_TABLE_TYPE),
-  table_name_(),
-  is_tmp_table_(false),
-  is_explicit_db_name_(false),
-  inner_alloc_(nullptr),
-  column_cnt_(0),
-  column_infos_(inner_alloc_) {}
+  PCVPlSchemaObj()
+    : sql::PCVSchemaObj(), column_cnt_(0), column_infos_(inner_alloc_)
+  {}
 
-  explicit PCVPlSchemaObj(ObIAllocator *alloc):
-    database_id_(common::OB_INVALID_ID),
-    schema_id_(common::OB_INVALID_ID),
-    schema_version_(0),
-    schema_type_(share::schema::OB_MAX_SCHEMA),
-    table_type_(share::schema::MAX_TABLE_TYPE),
-    table_name_(),
-    is_tmp_table_(false),
-    is_explicit_db_name_(false),
-    inner_alloc_(alloc),
-    column_cnt_(0),
-    column_infos_(inner_alloc_) {}
+  explicit PCVPlSchemaObj(common::ObIAllocator *alloc)
+    : sql::PCVSchemaObj(alloc), column_cnt_(0), column_infos_(inner_alloc_)
+  {}
 
   int init(const share::schema::ObTableSchema *schema);
-  int init_with_version_obj(const share::schema::ObSchemaObjVersion &schema_obj_version);
-  int init_without_copy_name(const share::schema::ObSimpleTableSchemaV2 *schema);
-  void set_allocator(common::ObIAllocator *alloc)
-  {
-    inner_alloc_ = alloc;
-  }
   int deep_copy_column_infos(const ObTableSchema *schema);
-
-  bool compare_schema(const share::schema::ObTableSchema &schema) const
-  {
-    bool ret = false;
-    ret = true &&
-          database_id_ == schema.get_database_id() &&
-          schema_id_ == schema.get_table_id() &&
-          schema_version_ == schema.get_schema_version() &&
-          table_type_ == schema.get_table_type();
-    return ret;
-  }
-
-  bool match_compare(const PCVPlSchemaObj &other) const
-  {
-    bool ret = true;
-    ret = true
-          && database_id_ == other.database_id_
-          && table_type_ == other.table_type_;
-    return ret;
-  }
-
   bool match_columns(ObIArray<ObPLTableColumnInfo> &column_infos) const;
-
-  bool operator==(const PCVPlSchemaObj &other) const;
-
-  bool operator!=(const PCVPlSchemaObj &other) const
-  {
-    return !operator==(other);
-  }
-
   void reset();
   ~PCVPlSchemaObj();
-
-  TO_STRING_KV(K_(database_id),
-               K_(schema_id),
-               K_(schema_version),
-               K_(schema_type),
-               K_(table_type),
-               K_(table_name),
-               K_(is_tmp_table),
-               K_(is_explicit_db_name));
 };
 
 // standalone procedure/function & package

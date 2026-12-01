@@ -121,57 +121,6 @@ int ObDMLResolver::alloc_joined_table_item(JoinedTable *&joined_table)
   return ret;
 }
 
-int ObDMLResolver::create_joined_table_item(
-    const ObJoinType joined_type,
-    const TableItem *left_table,
-    const TableItem *right_table,
-    JoinedTable* &joined_table)
-{
-  int ret = OB_SUCCESS;
-  OZ(alloc_joined_table_item(joined_table));
-  CK(OB_NOT_NULL(joined_table));
-  if (OB_SUCC(ret)) {
-    // If dependency is empty, then use inner join
-    joined_table->table_id_ = generate_table_id();
-    joined_table->type_ = TableItem::JOINED_TABLE;
-    joined_table->joined_type_ = joined_type;
-    joined_table->left_table_ = const_cast<TableItem*>(left_table);
-    joined_table->right_table_ = const_cast<TableItem*>(right_table);
-
-    // push up single table ids (left deep tree)
-    // left table ids
-    CK(OB_NOT_NULL(joined_table->left_table_));
-    if (OB_FAIL(ret)) {
-      // do nothing
-    } else if (joined_table->left_table_->is_joined_table()) {
-      JoinedTable *cur_joined = static_cast<JoinedTable*>(joined_table->left_table_);
-      for (int64_t i = 0; OB_SUCC(ret) && i < cur_joined->single_table_ids_.count(); i++) {
-        OZ((joined_table->single_table_ids_.push_back)(
-                cur_joined->single_table_ids_.at(i)));
-      }
-    } else {
-      OZ((joined_table->single_table_ids_.push_back)(
-              joined_table->left_table_->table_id_));
-    }
-
-    // right table id
-    CK(OB_NOT_NULL(joined_table->right_table_));
-    if (OB_FAIL(ret)) {
-      // do nothing
-    } else if (joined_table->right_table_->is_joined_table()) {
-      JoinedTable *cur_joined = static_cast<JoinedTable*>(joined_table->right_table_);
-      for (int64_t i = 0; OB_SUCC(ret) && i < cur_joined->single_table_ids_.count(); i++) {
-        OZ((joined_table->single_table_ids_.push_back)(
-                cur_joined->single_table_ids_.at(i)));
-      }
-    } else {
-      OZ((joined_table->single_table_ids_.push_back)(
-              joined_table->right_table_->table_id_));
-    }
-  }
-  return ret;
-}
-
 
 int ObDMLResolver::replace_col_udt_qname(ObQualifiedName& q_name)
 {
@@ -1507,14 +1456,6 @@ int ObDMLResolver::resolve_aggr_exprs(ObRawExpr *&expr,
     if (OB_UNLIKELY(T_FIELD_LIST_SCOPE != current_scope_)) {
       ret = OB_ERR_INVALID_GROUP_FUNC_USE;
     }
-    // for (int64_t i = 0; OB_SUCC(ret) && i < aggr_exprs.count(); i++) {
-      // ObAggFunRawExpr *final_aggr = NULL;
-      // if (final_aggr != aggr_exprs.at(i)) {
-        // if (OB_FAIL(ObRawExprUtils::replace_ref_column(expr, aggr_exprs.at(i), final_aggr))) {
-          // LOG_WARN("repalce reference column failed", K(ret));
-        // }
-      // }
-    // }
   }
   return ret;
 }
@@ -1785,7 +1726,7 @@ int ObDMLResolver::resolve_snapshot_query_node(const peg::Node *time_node, Table
           && ObUInt64Type != expr->get_result_type().get_type()) {
         ObRawExprResType res_type;
         res_type.set_uint64();
-        res_type.set_accuracy(ObAccuracy::DDL_DEFAULT_ACCURACY2[0][ObUInt64Type]);
+        res_type.set_accuracy(ObAccuracy::DDL_DEFAULT_ACCURACY[ObUInt64Type]);
         OZ(ObRawExprUtils::create_cast_expr(*params_.expr_factory_, expr, res_type, dst_expr,
                                             session_info_, use_default_cm, cm));
         if (OB_SUCC(ret)) {
@@ -5237,47 +5178,6 @@ int ObDMLResolver::resolve_generated_column_expr_temp(TableItem *table_item)
 }
 
 
-int ObDMLResolver::find_const_params_for_gen_column(const ObRawExpr &expr)
-{
-  int ret = OB_SUCCESS;
-
-  CK( OB_NOT_NULL(params_.query_ctx_) );
-
-  for (int64_t i = 0; OB_SUCC(ret) && i < gen_col_exprs_.count(); i++) {
-    CK( OB_NOT_NULL(gen_col_exprs_.at(i).dependent_expr_) );
-    ObExprEqualCheckContext check_context;
-    ObPCConstParamInfo const_param_info;
-
-    check_context.err_code_ = OB_SUCCESS;
-    check_context.override_const_compare_ = false;
-    check_context.ignore_implicit_cast_ = true;
-
-    if (OB_SUCC(ret) &&
-        gen_col_exprs_.at(i).dependent_expr_->same_as(expr, &check_context)) {
-      if (OB_FAIL(check_context.err_code_)) {
-      } else if (check_context.param_expr_.count() > 0) {
-        // generate column may not contain const param, so check this
-        const_param_info.const_idx_.reset();
-        const_param_info.const_params_.reset();
-        for (int64_t i = 0; OB_SUCC(ret) && i < check_context.param_expr_.count(); i++) {
-          ObExprEqualCheckContext::ParamExprPair &param_expr = check_context.param_expr_.at(i);
-          CK( OB_NOT_NULL(param_expr.expr_),
-              param_expr.param_idx_ >= 0 );
-          if (OB_SUCC(ret)) {
-            OC( (const_param_info.const_idx_.push_back)(param_expr.param_idx_) );
-
-            const ObConstRawExpr *c_expr = dynamic_cast<const ObConstRawExpr *>(param_expr.expr_);
-            CK( OB_NOT_NULL(c_expr) );
-            OC( (const_param_info.const_params_.push_back)(c_expr->get_value()) );
-          }
-        }
-        OC( (params_.query_ctx_->all_possible_const_param_constraints_.push_back)(const_param_info) );
-      }
-    }
-  }
-  return ret;
-}
-
 int ObDMLResolver::deduce_generated_exprs(ObIArray<ObRawExpr*> &exprs)
 {
   int ret = OB_SUCCESS;
@@ -5450,44 +5350,6 @@ int ObDMLResolver::resolve_table_relation_factor(const peg::Node *node,
 }
 
 
-int ObDMLResolver::add_object_version_to_dependency(share::schema::ObDependencyTableType table_type,
-                                                    share::schema::ObSchemaType schema_type,
-                                                    uint64_t object_id,
-                                                    uint64_t database_id,
-                                                    uint64_t dep_obj_id,
-                                                    bool is_db_expilicit)
-{
-  int ret = OB_SUCCESS;
-  if (OB_ISNULL(get_stmt()) || OB_ISNULL(schema_checker_)) {
-    ret = OB_NOT_INIT;
-  } else if (OB_ISNULL(params_.session_info_)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else {
-    int64_t schema_version = OB_INVALID_VERSION;
-    ObSchemaObjVersion obj_version;
-    bool is_pl_schema_type =
-         PACKAGE_SCHEMA == schema_type
-         || ROUTINE_SCHEMA == schema_type
-         || TRIGGER_SCHEMA == schema_type;
-    if (OB_FAIL(schema_checker_->get_schema_version(
-        object_id,
-        schema_type,
-        schema_version))) {
-    } else if (OB_UNLIKELY(OB_INVALID_VERSION == schema_version)) {
-      ret = OB_ERR_UNEXPECTED;
-    } else {
-      obj_version.object_id_ = object_id;
-      obj_version.object_type_ = table_type,
-      obj_version.version_ = schema_version;
-      obj_version.is_db_explicit_  = params_.is_in_view_ ? true : is_db_expilicit;
-      uint64_t dep_db_id = database_id;
-      if (OB_FAIL(get_stmt()->add_global_dependency_table(obj_version))) {
-      } else if (OB_FAIL(get_stmt()->add_ref_obj_version(dep_obj_id, dep_db_id, ObObjectType::VIEW, obj_version, *allocator_))) {
-      }
-    }
-  }
-  return ret;
-}
 // Add object to schema version dependency collection
 // When the object schema version changes, check dependencies to determine if the object needs to be regenerated
 
@@ -8377,24 +8239,6 @@ bool ObDMLResolver::get_joininfo_by_id(int64_t table_id, ResolverJoinInfo *&join
     }
   }
   return found;
-}
-
-int ObDMLResolver::get_json_table_column_by_id(uint64_t table_id, ObDmlJtColDef *&col_def)
-{
-  int ret = OB_ERR_UNEXPECTED;
-  col_def = NULL;
-
-  for (size_t i = 0; i < json_table_infos_.count(); ++i) {
-    ObDmlJtColDef* tmp_def = json_table_infos_.at(i);
-    if (OB_ISNULL(tmp_def)) {
-    } else if (tmp_def->table_id_ == table_id) {
-      ret = OB_SUCCESS;
-      col_def = tmp_def;
-      break;
-    }
-  }
-
-  return ret;
 }
 
 

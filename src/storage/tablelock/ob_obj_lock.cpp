@@ -61,13 +61,7 @@ bool ObTableLockOpLinkNode::is_complete_outtrans_unlock() const
 
 int ObTableLockOpLinkNode::init(const ObTableLockOp &op_info)
 {
-  int ret = OB_SUCCESS;
-  if (OB_UNLIKELY(!op_info.is_valid())) {
-    ret = OB_INVALID_ARGUMENT;
-  } else {
-    lock_op_ = op_info;
-  }
-  return ret;
+  return lock_op_.assign_if_valid(op_info);
 }
 
 
@@ -821,7 +815,7 @@ int ObOBJLock::prepare_priority_task(
     WRLockGuard guard(rwlock_);
     // step 1, if priority queue uncertain or for leader,
     // clear priority queue and switch service for follower
-    const bool need_switch = priority_queue_.need_switch_service_for_follower();
+    const bool need_switch = priority_queue_.has_non_dummy_first();
     if (need_switch) {
       priority_queue_.reset(allocator);
       priority_queue_.generate_dummy_first_for_follower();
@@ -1999,7 +1993,7 @@ int ObOBJLock::switch_to_leader(ObMalloc &allocator)
     // step 1, check and clear
     // if not empty, check priority queue
     // if not from follower, clear priority queue
-    const bool need_clear = priority_queue_.need_clear_for_leader();
+    const bool need_clear = priority_queue_.has_non_dummy_first();
     if (need_clear) {
       LOG_INFO("clear priority queue for new leader", K(ret), K_(priority_queue));
       priority_queue_.reset(allocator);
@@ -2092,19 +2086,6 @@ void ObOBJLockMap::print()
   LOG_INFO("ObOBJLockMap locks: ");
   PrintLockFunctor fn;
   lock_map_.for_each(fn);
-}
-
-SCN ObOBJLockMap::get_min_ddl_committed_scn(SCN &flushed_scn)
-{
-  int ret = OB_SUCCESS;
-  SCN min_ddl_committed_scn = SCN::max_scn();
-  GetMinCommittedDDLLogtsFunctor fn(flushed_scn);
-  if (OB_FAIL(lock_map_.for_each(fn))) {
-  } else {
-    min_ddl_committed_scn = fn.get_min_committed_scn();
-  }
-
-  return min_ddl_committed_scn;
 }
 
 int ObOBJLockMap::get_or_create_obj_lock_with_ref_(
@@ -2251,45 +2232,6 @@ void ObOBJLockMap::remove_lock_record(const ObTableLockOp &lock_op)
     obj_lock->remove_lock_op(lock_op, allocator_);
     lock_map_.revert(obj_lock);
   }
-}
-
-int ObOBJLockMap::remove_lock(const ObLockID &lock_id)
-{
-  int ret = OB_SUCCESS;
-  ObOBJLock *obj_lock = NULL;
-  if (IS_NOT_INIT) {
-    ret = OB_NOT_INIT;
-  } else if (!lock_id.is_valid()) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(get_obj_lock_with_ref_(lock_id, obj_lock))) {
-    if (ret != OB_OBJ_LOCK_NOT_EXIST) {
-    }
-  } else {
-    // WRLockGuard guard(obj_lock->rwlock_);
-    int abs_timeout_us = ObTimeUtility::current_time() + DEFAULT_RWLOCK_TIMEOUT_US;
-    WRLockGuardWithTimeout guard(obj_lock->rwlock_, abs_timeout_us, ret);
-    if (OB_FAIL(ret)) {
-      if (OB_TIMEOUT == ret) {
-        ret = OB_EAGAIN;
-      }
-    } else {
-      obj_lock->set_deleted();
-      obj_lock->reset_without_lock(allocator_);
-      if (OB_FAIL(lock_map_.del(lock_id, obj_lock))) {
-        if (ret != OB_ENTRY_NOT_EXIST) {
-        } else {
-          ret = OB_OBJ_LOCK_NOT_EXIST;
-        }
-      }
-    }
-  }
-  if (OB_NOT_NULL(obj_lock)) {
-    lock_map_.revert(obj_lock);
-  }
-  if (ret == OB_OBJ_LOCK_NOT_EXIST) {
-    ret = OB_SUCCESS;
-  }
-  return ret;
 }
 
 int ObOBJLockMap::recover_obj_lock(const ObTableLockOp &lock_op)
@@ -2993,22 +2935,9 @@ int ObObjLockPriorityQueue::check_first(
   return ret;
 }
 
-bool ObObjLockPriorityQueue::need_clear_for_leader() const
+bool ObObjLockPriorityQueue::has_non_dummy_first() const
 {
-  bool ret_bool = true;
-  if (INT64_MAX == current_id_ && ObTableLockPriority::LOW == current_priority_) {
-    ret_bool = false;
-  }
-  return ret_bool;
-}
-
-bool ObObjLockPriorityQueue::need_switch_service_for_follower() const
-{
-  bool ret_bool = true;
-  if (INT64_MAX == current_id_ && ObTableLockPriority::LOW == current_priority_) {
-    ret_bool = false;
-  }
-  return ret_bool;
+  return INT64_MAX != current_id_ || ObTableLockPriority::LOW != current_priority_;
 }
 
 void ObObjLockPriorityQueue::generate_dummy_first_for_follower()

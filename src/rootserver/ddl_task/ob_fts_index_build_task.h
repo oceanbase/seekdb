@@ -151,10 +151,6 @@ private:
   int succ();
   int check_health();
   int check_aux_table_schemas_exist(bool &is_all_exist);
-  int deep_copy_index_arg(
-      common::ObIAllocator &allocator,
-      const obcall::ObCreateIndexArg &source_arg,
-      obcall::ObCreateIndexArg &dest_arg);
   int get_task_status();
   int get_task_status(int64_t task_id, uint64_t aux_table_id, bool& is_succ);
   int wait_schema_refresh_and_trans_end();

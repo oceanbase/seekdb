@@ -45,8 +45,6 @@ public:
   virtual int init_() override;
   virtual int lock_objects_() override;
   virtual int operate_schemas_() override;
-  virtual int operation_before_commit_() override;
-  virtual int clean_on_fail_commit_() override;
   virtual int construct_and_adjust_result_(int &return_ret) override;
   int check_schema_valid_(const ObTableSchema *&orig_table_schema, uint64_t &new_database_id);
   int check_and_set_parent_table_id_();

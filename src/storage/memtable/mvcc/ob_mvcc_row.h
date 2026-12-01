@@ -437,7 +437,6 @@ struct ObMvccRow
   // ===================== ObMvccRow Helper Function =====================
   int64_t to_string(char *buf, const int64_t buf_len) const;
   int64_t to_string(char *buf, const int64_t buf_len, const bool verbose) const;
-  void print_row();
 
   // ===================== ObMvccRow Private Function =====================
   int mvcc_write_(storage::ObStoreCtx &ctx,

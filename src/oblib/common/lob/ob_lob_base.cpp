@@ -35,21 +35,6 @@ int ObILobCursor::check_and_get(int64_t offset, int64_t len, const char *&ptr, i
   return ret;
 }
 
-int ObILobCursor::read_bool(int64_t offset, bool *val) const
-{
-  INIT_SUCC(ret);
-  static const int64_t max_bool_len = sizeof(bool);
-  int64_t avail_len = 0;
-  const char* ptr = nullptr;
-  if (OB_FAIL(check_and_get(offset, max_bool_len, ptr, avail_len))) {
-  } else if (avail_len < max_bool_len) {
-    ret = OB_ERR_UNEXPECTED;
-  } else {
-    *val = *reinterpret_cast<const bool*>(ptr);
-  }
-  return ret;
-}
-
 int ObILobCursor::read_i8(int64_t offset, int8_t *val) const
 {
   INIT_SUCC(ret);
@@ -61,66 +46,6 @@ int ObILobCursor::read_i8(int64_t offset, int8_t *val) const
     ret = OB_ERR_UNEXPECTED;
   } else {
     *val = *reinterpret_cast<const int8_t*>(ptr);
-  }
-  return ret;
-}
-
-int ObILobCursor::read_i16(int64_t offset, int16_t *val) const
-{
-  INIT_SUCC(ret);
-  static const int64_t max_i16_len = sizeof(int16_t);
-  int64_t avail_len = 0;
-  const char* ptr = nullptr;
-  if (OB_FAIL(check_and_get(offset, max_i16_len, ptr, avail_len))) {
-  } else if (avail_len < max_i16_len) {
-    ret = OB_ERR_UNEXPECTED;
-  } else {
-    *val = *reinterpret_cast<const int16_t*>(ptr);
-  }
-  return ret;
-}
-
-int ObILobCursor::read_i32(int64_t offset, int32_t *val) const
-{
-  INIT_SUCC(ret);
-  static const int64_t max_i32_len = sizeof(int32_t);
-  int64_t avail_len = 0;
-  const char* ptr = nullptr;
-  if (OB_FAIL(check_and_get(offset, max_i32_len, ptr, avail_len))) {
-  } else if (avail_len < max_i32_len) {
-    ret = OB_ERR_UNEXPECTED;
-  } else {
-    *val = *reinterpret_cast<const int32_t*>(ptr);
-  }
-  return ret;
-}
-
-int ObILobCursor::read_i64(int64_t offset, int64_t *val) const
-{
-  INIT_SUCC(ret);
-  static const int64_t max_i64_len = sizeof(int64_t);
-  int64_t avail_len = 0;
-  const char* ptr = nullptr;
-  if (OB_FAIL(check_and_get(offset, max_i64_len, ptr, avail_len))) {
-  } else if (avail_len < max_i64_len) {
-    ret = OB_ERR_UNEXPECTED;
-  } else {
-    *val = *reinterpret_cast<const int64_t*>(ptr);
-  }
-  return ret;
-}
-
-int ObILobCursor::read_float(int64_t offset, float *val) const
-{
-  INIT_SUCC(ret);
-  static const int64_t max_float_len = sizeof(float);
-  int64_t avail_len = 0;
-  const char* ptr = nullptr;
-  if (OB_FAIL(check_and_get(offset, max_float_len, ptr, avail_len))) {
-  } else if (avail_len < max_float_len) {
-    ret = OB_ERR_UNEXPECTED;
-  } else {
-    *val = *reinterpret_cast<const float*>(ptr);
   }
   return ret;
 }
@@ -185,113 +110,6 @@ int ObILobCursor::deserialize(int64_t &offset, number::ObNumber *number) const
   return ret;
 }
 
-
-int ObILobCursor::get_for_write(int64_t offset, int64_t len, ObString &data)
-{
-  INIT_SUCC(ret);
-  int64_t total_len = get_length();
-  int64_t avail_len = 0;
-  char* ptr = nullptr;
-  if (offset >= total_len) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if ((avail_len = std::min(total_len - offset, len)) < len) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(get_ptr_for_write(offset, avail_len, ptr))) {
-  } else {
-    data.assign_ptr(ptr, avail_len);
-  }
-  return ret;
-}
-
-int ObILobCursor::write_i8(int64_t offset, int8_t val)
-{
-  INIT_SUCC(ret);
-  static const int64_t max_i8_len = sizeof(int8_t);
-  int64_t total_len = get_length();
-  int64_t avail_len = 0;
-  char* ptr = nullptr;
-  if (offset >= total_len) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if ((avail_len = std::min(total_len - offset, max_i8_len)) < max_i8_len) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(get_ptr_for_write(offset, avail_len, ptr))) {
-  } else {
-    int8_t *val_pos = reinterpret_cast<int8_t*>(ptr);
-    *val_pos = static_cast<int8_t>(val);
-  }
-  return ret;
-}
-
-int ObILobCursor::write_i16(int64_t offset, int16_t val)
-{
-  INIT_SUCC(ret);
-  static const int64_t max_i16_len = sizeof(int16_t);
-  int64_t total_len = get_length();
-  int64_t avail_len = 0;
-  char* ptr = nullptr;
-  if (offset >= total_len) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if ((avail_len = std::min(total_len - offset, max_i16_len)) < max_i16_len) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(get_ptr_for_write(offset, avail_len, ptr))) {
-  } else {
-    int16_t *val_pos = reinterpret_cast<int16_t*>(ptr);
-    *val_pos = static_cast<int16_t>(val);
-  }
-  return ret;
-}
-
-int ObILobCursor::write_i32(int64_t offset, int32_t val)
-{
-  INIT_SUCC(ret);
-  static const int64_t max_i32_len = sizeof(int32_t);
-  int64_t total_len = get_length();
-  int64_t avail_len = 0;
-  char* ptr = nullptr;
-  if (offset >= total_len) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if ((avail_len = std::min(total_len - offset, max_i32_len)) < max_i32_len) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(get_ptr_for_write(offset, avail_len, ptr))) {
-  } else {
-    int32_t *val_pos = reinterpret_cast<int32_t*>(ptr);
-    *val_pos = static_cast<int32_t>(val);
-  }
-  return ret;
-}
-
-int ObILobCursor::write_i64(int64_t offset, int64_t val)
-{
-  INIT_SUCC(ret);
-  static const int64_t max_i64_len = sizeof(int64_t);
-  int64_t total_len = get_length();
-  int64_t avail_len = 0;
-  char* ptr = nullptr;
-  if (offset >= total_len) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if ((avail_len = std::min(total_len - offset, max_i64_len)) < max_i64_len) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(get_ptr_for_write(offset, avail_len, ptr))) {
-  } else {
-    int64_t *val_pos = reinterpret_cast<int64_t*>(ptr);
-    *val_pos = static_cast<int64_t>(val);
-  }
-  return ret;
-}
-
-int ObILobCursor::move_data(int64_t dst_offset, int64_t src_offset, int64_t move_len)
-{
-  INIT_SUCC(ret);
-  int64_t total_len = get_length();
-  char* src_ptr = nullptr;
-  if (move_len == 0) { // skip
-  } else if (dst_offset >= total_len || src_offset >= total_len || dst_offset + move_len > total_len || src_offset + move_len > total_len) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(get_ptr_for_write(src_offset, move_len, src_ptr))) {
-  } else if (OB_FAIL(set(dst_offset, src_ptr, move_len, true))) {
-  }  
-  return ret;
-}
 
 int ObLobInRowUpdateCursor::init(const ObILobCursor *cursor)
 {

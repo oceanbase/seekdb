@@ -16,6 +16,7 @@
 
 #define USING_LOG_PREFIX STORAGE
 #include "storage/compaction/ob_server_compaction_event_history.h"
+#include "storage/compaction/ob_compaction_util.h"
 #include "share/rc/ob_server_runtime.h"
 
 namespace oceanbase
@@ -160,16 +161,7 @@ void ObServerCompactionEventIterator::reset()
 
 int ObServerCompactionEventIterator::get_next_info(ObServerCompactionEvent &info)
 {
-  int ret = OB_SUCCESS;
-  if (!is_opened_) {
-    ret = OB_NOT_INIT;
-  } else if (cur_idx_ >= event_array_.count()) {
-    ret = OB_ITER_END;
-  } else {
-    info = event_array_.at(cur_idx_);
-    ++cur_idx_;
-  }
-  return ret;
+  return read_compaction_snapshot_entry(is_opened_, event_array_, cur_idx_, info);
 }
 
 } // namespace compaction

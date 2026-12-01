@@ -29,21 +29,6 @@ namespace common
 // --------------------------------------------------------
 // class ObAddr implements
 // --------------------------------------------------------
-ObAddr::ObAddr(const easy_addr_t& addr)
-{
-  if (addr.family == AF_INET) {
-    version_ = IPV4;
-    ip_.v4_ = addr.u.addr;
-  } else if (addr.family == AF_INET6) {
-    version_ = IPV6;
-    MEMCPY(ip_.v6_, addr.u.addr6, sizeof(ip_.v6_));
-  } else if (addr.family == AF_UNIX) {
-    version_ = UNIX;
-    MEMCPY(ip_.unix_path_, addr.u.unix_path, sizeof(ip_.unix_path_));
-  }
-  port_ = addr.port;
-}
-
 void ObAddr::from_sockaddr(struct sockaddr_storage *sock_addr)
 {
   reset();
@@ -112,11 +97,6 @@ int ObAddr::parse_from_string(const ObString &str)
   return ret;
 }
 
-int ObAddr::parse_from_cstring(const char *ipport)
-{
-  return parse_from_string(ObString::make_string(ipport));
-}
-
 bool ObAddr::set_ipv6_addr(const void *buff, const int32_t port)
 {
   bool ret = false;
@@ -149,8 +129,8 @@ bool ObAddr::set_unix_addr(const char *unix_path)
   bool ret = false;
   version_ = UNIX;
   if (nullptr != unix_path) {
-    int n = snprintf(ip_.unix_path_, UNIX_PATH_MAX_, "%s", unix_path);
-    if (n < UNIX_PATH_MAX_ && n >= 0) {
+    const int n = snprintf(ip_.unix_path_, sizeof(ip_.unix_path_), "%s", unix_path);
+    if (n >= 0 && static_cast<size_t>(n) < sizeof(ip_.unix_path_)) {
       ret = true;
     }
   }
@@ -396,12 +376,6 @@ bool ObAddr::operator >(const ObAddr &rv) const
   return compare_refactored(rv) > 0;
 }
 
-bool ObAddr::is_equal_except_port(const ObAddr &rv) const
-{
-  return version_ == rv.version_
-      && 0 == MEMCMP(&ip_, &rv.ip_, sizeof (rv.ip_));
-}
-
 
 uint64_t ObAddr::get_ipv6_high() const
 {
@@ -419,11 +393,6 @@ void ObAddr::set_max()
 {
   port_ = UINT32_MAX;
   memset(&ip_, 0xff, sizeof (ip_));
-}
-
-void ObAddr::set_port(int32_t port)
-{
-  port_ = port;
 }
 
 OB_DEF_SERIALIZE(ObAddr)

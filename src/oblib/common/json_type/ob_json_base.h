@@ -293,8 +293,6 @@ public:
   virtual int get_obtime(ObTime &t) const = 0;
   bool is_json_number(ObJsonNodeType json_type) const;
   bool is_json_scalar(ObJsonNodeType json_type) const;
-  bool is_json_string(ObJsonNodeType json_type) const;
-  bool is_json_date(ObJsonNodeType json_type) const;
 
   // for cast
   int to_int(int64_t &value, bool check_range = false, bool force_convert = false) const;
@@ -383,11 +381,6 @@ public:
   // @return Returns true on time type, false otherwise.
   static ObObjType get_time_type(ObJsonNodeType json_type);
 
-  // get is valid json datetime type.
-  //
-  // @param [in] jtype The json node type.
-  // @return Returns true on time type, false otherwise.
-  static bool is_time_type(ObJsonNodeType j_type);  
 
   // Get ObDTMode by json datetime type.
   //
@@ -494,8 +487,6 @@ public:
   // @return Returns OB_SUCCESS on success, error code otherwise.
   static int string_to_bit(ObString &str, uint64_t &value);
 
-  static int str_up_to_low(ObIAllocator* allocator, const ObString &src, ObString &dst);
-  static int str_low_to_up(ObIAllocator* allocator, const ObString &src, ObString &dst);
   static int check_json_schema_ref_def(ObIAllocator& allocator, ObIJsonBase* json_doc);
 private:
   DISALLOW_COPY_AND_ASSIGN(ObJsonBaseUtil);

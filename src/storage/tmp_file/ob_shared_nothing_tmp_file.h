@@ -85,11 +85,9 @@ public:
 
   bool can_remove();
   bool is_deleting();
-  bool is_sealed();
   bool is_flushing();
 
   int64_t get_file_size();
-  int64_t cal_wbp_begin_offset();
   void update_read_offset(int64_t read_offset);
   int64_t get_dirty_data_page_size_with_lock();
 
