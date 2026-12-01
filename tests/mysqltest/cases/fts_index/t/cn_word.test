@@ -40,13 +40,6 @@ INSERT INTO cn_word_table (title, text, note) VALUES
 INSERT INTO cn_word_table (title, text, note) VALUES
 ('幸福时刻', '每个人对于幸福的定义都不尽相同，它可以是一顿丰盛的家庭晚餐，也可以是一次说走就走的旅行。重要的是，在这些看似平凡的瞬间里，我们能够感受到内心的平静与满足。分享这些时刻，不仅能让自己的生活更加多彩，也能将这份喜悦传递给身边的人。', '生活感悟');
 
-connect (obsys,$OBMYSQL_MS0,admin,$OBMYSQL_PWD,test,$OBMYSQL_PORT);
-connection obsys;
---error 1210
-alter system flush kvcache cache='dict_cache';
-disconnect obsys;
-connection default;
-
 INSERT INTO cn_word_table (title, text, note) VALUES
 ('和谐世界', '和平与发展是当今世界的主题，但局部冲突依然存在。维护世界和平需要各国人民共同努力，以对话代替对抗，用合作促进共赢。一个和谐的世界不仅是人类共同的愿望，也是实现可持续发展的必要条件。让我们携手构建一个人类命运共同体，共同创造更加美好的未来。', '社会议题'),
 ('自然之美', '大自然以其无穷的魅力吸引着无数人为之倾倒。从雄伟壮观的山脉到广袤无垠的大海，从四季变换的森林到繁星闪烁的夜空，每一处风景都是大自然的艺术品。走进自然，不仅能让人放松身心，更能激发人们对环境保护的责任感。', '环境描写');
