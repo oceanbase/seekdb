@@ -16,6 +16,7 @@
 
 #define USING_LOG_PREFIX STORAGE
 
+#include "storage/blocksstable/ob_storage_object_rw_info.h"
 #include "rust/config.h"
 #include "ob_macro_block_writer.h"
 #include "ob_imacro_block_flush_callback.h"

@@ -15,6 +15,7 @@
  */
 
 #define USING_LOG_PREFIX STORAGE
+#include "storage/blocksstable/ob_storage_object_rw_info.h"
 #include "ob_object_reader_writer.h"
 #include "src/storage/ob_storage_struct.h"
 

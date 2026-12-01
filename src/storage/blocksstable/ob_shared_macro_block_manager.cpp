@@ -16,6 +16,7 @@
 
 #define USING_LOG_PREFIX STORAGE_BLKMGR
 
+#include "storage/blocksstable/ob_storage_object_rw_info.h"
 #include "rust/config.h"
 #include "storage/blocksstable/ob_shared_macro_block_manager.h"
 #include "storage/blocksstable/ob_macro_block_checker.h"
