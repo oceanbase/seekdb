@@ -694,12 +694,8 @@ private:
   bool lower_sql(const ObPLSqlStmt &statement)
   {
     const auto kind = statement.get_stmt_type();
-    const bool select_into = kind == stmt::T_SELECT && !statement.get_into().empty();
-    const bool direct_sql = statement.get_into().empty()
-        && (kind == stmt::T_SELECT || kind == stmt::T_INSERT || kind == stmt::T_UPDATE || kind == stmt::T_DELETE
-            || kind == stmt::T_PREPARE || kind == stmt::T_EXECUTE || kind == stmt::T_DEALLOCATE
-            || ObStmt::is_tcl_stmt(kind) || ObStmt::is_savepoint_stmt(kind));
-    if ((!select_into && !direct_sql) || statement.is_type_record() || commands_.size() >= UINT32_MAX) {
+    // The diagnostics executor addresses procedural locals through the physical plan.
+    if (kind == stmt::T_DIAGNOSTICS || statement.is_type_record() || commands_.size() >= UINT32_MAX) {
       return false;
     }
     NativeCommand command{NativeSql{
