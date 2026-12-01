@@ -53,6 +53,28 @@ fn deadline() -> Instant {
     Instant::now() + Duration::from_secs(10)
 }
 
+fn assert_closed_files_are_reclaimed(engine: &Engine) {
+    assert!(engine.files().is_empty());
+    // An admitted I/O job may still own a closed file as it exits.
+    let until = deadline();
+    loop {
+        let usage = engine.usage();
+        if usage.disk_bytes == 0
+            && usage.write_buffer_bytes == 0
+            && usage.cache_bytes == 0
+            && engine.directory.retained_files.used() == 0
+        {
+            break;
+        }
+        assert!(
+            Instant::now() < until,
+            "closed files still hold resources: {usage:?}"
+        );
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert_eq!(fs::read_dir(&engine.directory.path).unwrap().count(), 0);
+}
+
 #[test]
 fn seal_and_reclaim_preserve_logical_offsets() {
     let root = TestDir::new();
@@ -308,7 +330,7 @@ fn enospc_during_a_large_append_preserves_published_data_and_quota() {
     assert_eq!(engine.read_at(file, 0, &mut dst, deadline()).unwrap(), 300);
     assert_eq!(&dst[..300], &[1; 300]);
     engine.close(file).unwrap();
-    assert_eq!(engine.usage().write_buffer_bytes, 0);
+    assert_closed_files_are_reclaimed(&engine);
 }
 
 #[cfg(target_os = "linux")]
@@ -326,8 +348,7 @@ fn seal_reports_disk_full_for_a_previously_acknowledged_buffer() {
     assert_eq!(engine.read_at(id, 0, &mut bytes, deadline()).unwrap(), 5);
     assert_eq!(&bytes, b"spill");
     engine.close(id).unwrap();
-    assert_eq!(engine.usage().disk_bytes, 0);
-    assert_eq!(engine.usage().write_buffer_bytes, 0);
+    assert_closed_files_are_reclaimed(&engine);
 }
 
 #[test]
@@ -441,8 +462,7 @@ fn cached_positioned_reads_respect_prefix_reclamation_and_close() {
         .unwrap();
     assert_eq!(engine.usage().cache_bytes, len as u64);
     engine.close(file).unwrap();
-    assert_eq!(engine.usage().cache_bytes, 0);
-    assert_eq!(engine.usage().disk_bytes, 0);
+    assert_closed_files_are_reclaimed(&engine);
 }
 
 #[test]
@@ -480,7 +500,7 @@ fn limits_open_segments_and_reuses_reclaimed_slots() {
     assert_eq!(last, [3]);
     assert_eq!(engine.directory.retained_files.used(), 1);
     engine.close(file).unwrap();
-    assert_eq!(engine.directory.retained_files.used(), 0);
+    assert_closed_files_are_reclaimed(&engine);
 }
 
 #[test]
@@ -507,8 +527,7 @@ fn an_idle_file_yields_its_partial_buffer_when_the_instance_is_full() {
     assert_eq!(dst, [9; 256]);
     engine.close(first).unwrap();
     engine.close(second).unwrap();
-    assert_eq!(engine.usage().write_buffer_bytes, 0);
-    assert_eq!(engine.usage().disk_bytes, 0);
+    assert_closed_files_are_reclaimed(&engine);
 }
 
 #[test]

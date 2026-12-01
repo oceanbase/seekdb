@@ -870,6 +870,8 @@ impl Engine {
                 };
                 let visible = (old.start < state.end && old.end() > state.prefix).then_some(old);
                 state.flush = Some(Flush::Failed(visible, error));
+            } else {
+                drop(old);
             }
             if let Some(quota) = quota {
                 quota.notify();
