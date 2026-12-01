@@ -171,59 +171,6 @@ char *easy_connection_str(easy_connection_t *c)
     return buffer;
 }
 
-#if defined(__x86_64__)
-uint64_t get_cpufreq_khz()
-{
-    char line[256];
-    FILE *stream = NULL;
-    double freq_ghz = 0.0;
-    double freq_mhz = 0.0;
-    uint64_t freq_khz = 0;
-    const char *freq_str = NULL;
-
-    stream = fopen("/proc/cpuinfo", "r");
-    if (NULL == stream) {
-    } else {
-        while (fgets(line, sizeof(line), stream)) {
-            if ((freq_str = strstr(line, "CPU @ ")) != NULL
-                 && strstr(freq_str, "GHz") != NULL) {
-                sscanf(freq_str, "CPU @ %lfGHz", &freq_ghz);
-                freq_khz = (uint64_t)(freq_ghz * 1000UL * 1000UL);
-                break;
-            }
-        }
-        if (0 == freq_khz) {
-            //The name model is not in a format like "Intel(R) Xeon(R) Platinum 8163 CPU @ 2.50GHz"
-            //fetch the freq_khz from cpu MHz
-            rewind(stream);
-            while (fgets(line, sizeof(line), stream)) {
-                if (sscanf(line, "cpu MHz\t: %lf", &freq_mhz) == 1) {
-                    freq_khz = (uint64_t)(freq_mhz * 1000UL);
-                    break;
-                }
-            }
-        }
-        fclose(stream);
-    }
-
-    return freq_khz;
-}
-#elif defined(__EMSCRIPTEN__)
-uint64_t get_cpufreq_khz(void)
-{
-    // Browsers expose no CPU clock-frequency query. The caller handles zero
-    // as unavailable; do not execute an ARM counter-register instruction.
-    return 0;
-}
-#else
-uint64_t get_cpufreq_khz(void)
-{
-    uint64_t timer_frequency;
-    asm volatile("mrs %0, cntfrq_el0":"=r"(timer_frequency));
-    return timer_frequency / 1000;
-}
-#endif
-
 char *easy_string_toupper(char *str)
 {
     char *p = str;

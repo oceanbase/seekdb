@@ -18,11 +18,11 @@
 #define _OCEABASE_LIB_NET_OB_ADDR_H_
 
 #include "lib/ob_define.h"
-#include "util/easy_inet.h"
 #include "lib/utility/ob_unify_serialize.h"
 #include "lib/utility/ob_print_utils.h"
 
 struct easy_addr_t;
+struct sockaddr_storage;
 
 namespace oceanbase
 {
@@ -176,7 +176,7 @@ inline bool ObAddr::is_valid() const
   bool valid = false;
   if (UNIX == version_) {
     size_t len = STRLEN(ip_.unix_path_);
-    if (len > 0 && len < UNIX_PATH_MAX_) {
+    if (len > 0 && len < sizeof(ip_.unix_path_)) {
         valid = true;
     }
   } else if (OB_UNLIKELY(port_ <= 0)) {

@@ -8,9 +8,6 @@
 #ifndef _WIN32
 #include <sys/un.h>
 #endif
-#ifndef UNIX_PATH_MAX_
-#define UNIX_PATH_MAX_ 16
-#endif
 
 EASY_CPP_START
 

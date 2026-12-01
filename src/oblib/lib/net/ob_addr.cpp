@@ -18,6 +18,7 @@
 
 
 #include "ob_addr.h"
+#include "easy_define.h"
 #include "lib/utility/utility.h"
 #include "lib/net/ob_net_util.h"
 
@@ -149,8 +150,8 @@ bool ObAddr::set_unix_addr(const char *unix_path)
   bool ret = false;
   version_ = UNIX;
   if (nullptr != unix_path) {
-    int n = snprintf(ip_.unix_path_, UNIX_PATH_MAX_, "%s", unix_path);
-    if (n < UNIX_PATH_MAX_ && n >= 0) {
+    const int n = snprintf(ip_.unix_path_, sizeof(ip_.unix_path_), "%s", unix_path);
+    if (n >= 0 && static_cast<size_t>(n) < sizeof(ip_.unix_path_)) {
       ret = true;
     }
   }
