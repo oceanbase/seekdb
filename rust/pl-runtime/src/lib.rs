@@ -578,11 +578,29 @@ impl Frame {
 
 #[derive(Default)]
 pub struct Runtime {
+    admitted_calls: Vec<(u64, u64)>,
     frames: Vec<Frame>,
     last_frame: u64,
 }
 
 impl Runtime {
+    pub fn admit_call(&mut self, package: u64, routine: u64, allowed_reentries: usize) -> bool {
+        let identity = (package, routine);
+        if self.admitted_calls.iter().filter(|&&call| call == identity).count() > allowed_reentries {
+            return false;
+        }
+        self.admitted_calls.push(identity);
+        true
+    }
+
+    pub fn release_call(&mut self, package: u64, routine: u64) -> bool {
+        if self.admitted_calls.last() != Some(&(package, routine)) {
+            return false;
+        }
+        self.admitted_calls.pop();
+        true
+    }
+
     pub fn enter(
         &mut self,
         program: Arc<Program>,

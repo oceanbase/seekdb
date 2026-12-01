@@ -322,6 +322,8 @@ mod ffi {
         fn is_valid(self: &PreparedRoutine) -> bool;
 
         fn new_runtime() -> Box<Runtime>;
+        fn admit_call(runtime: &mut Runtime, package: u64, routine: u64, allowed_reentries: usize) -> bool;
+        fn release_call(runtime: &mut Runtime, package: u64, routine: u64) -> bool;
         fn enter(
             runtime: &mut Runtime,
             routine: &PreparedRoutine,
@@ -940,6 +942,14 @@ impl From<crate::Condition> for ffi::ConditionSpec {
 
 fn new_runtime() -> Box<Runtime> {
     Box::default()
+}
+
+fn admit_call(runtime: &mut Runtime, package: u64, routine: u64, allowed_reentries: usize) -> bool {
+    runtime.admit_call(package, routine, allowed_reentries)
+}
+
+fn release_call(runtime: &mut Runtime, package: u64, routine: u64) -> bool {
+    runtime.release_call(package, routine)
 }
 
 fn enter(

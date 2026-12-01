@@ -845,7 +845,6 @@ void publish_signal(ObSQLSessionInfo &session, const runtime::ConditionSpec &con
   }
   if (auto *sqlcode = session.get_pl_sqlcode_info(); sqlcode != nullptr) {
     sqlcode->set_sqlcode(warning ? OB_SUCCESS : mysql_errno);
-    sqlcode->set_sqlstate(warning ? nullptr : state);
   }
 }
 
@@ -1027,6 +1026,38 @@ runtime::Runtime &ObPLContext::native_runtime()
     native_runtime_ = runtime::new_runtime().into_raw();
   }
   return *native_runtime_;
+}
+
+int ObPLContext::inc_and_check_depth(int64_t package_id, int64_t routine_id, bool is_function)
+{
+  int ret = OB_SUCCESS;
+  auto *root = is_top_stack() ? this : get_stack_pl_ctx();
+  CK (OB_NOT_NULL(root));
+  if (OB_SUCC(ret)) {
+    const int64_t limit = is_function ? 0 : root->max_recursion_depth_;
+    if (runtime::admit_call(root->native_runtime(), package_id, routine_id, limit)) {
+      inc_recursion_depth_ = true;
+    } else if (is_function) {
+      ret = OB_ER_SP_NO_RECURSION;
+      LOG_USER_ERROR(OB_ER_SP_NO_RECURSION);
+    } else {
+      ret = OB_ER_SP_RECURSION_LIMIT;
+      LOG_USER_ERROR(OB_ER_SP_RECURSION_LIMIT, limit);
+    }
+  }
+  return ret;
+}
+
+void ObPLContext::dec_and_check_depth(int64_t package_id, int64_t routine_id, int &ret)
+{
+  if (inc_recursion_depth_) {
+    auto *root = is_top_stack() ? this : get_stack_pl_ctx();
+    if (root == nullptr || !runtime::release_call(root->native_runtime(), package_id, routine_id)) {
+      LOG_WARN("failed to release the routine admission", K(package_id), K(routine_id));
+      ret = COVER_SUCC(OB_ERR_UNEXPECTED);
+    }
+    inc_recursion_depth_ = false;
+  }
 }
 
 void ObPLContext::reset_native_runtime()

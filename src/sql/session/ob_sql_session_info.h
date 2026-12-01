@@ -65,7 +65,6 @@ namespace pl
 {
 class ObPLPackageState;
 class ObPL;
-struct ObPLExecRecursionCtx;
 struct ObPLSqlCodeInfo;
 class ObPLContext;
 class ObPLServerCursorInfo;

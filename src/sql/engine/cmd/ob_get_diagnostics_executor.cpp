@@ -358,17 +358,7 @@ static int read_stacked_diagnostic(ObSQLSessionInfo &session, pl::StackedDiagnos
       }
     }
   }
-  int ret = OB_SUCCESS;
-  auto *sqlcode = session.get_pl_sqlcode_info();
-  CK (OB_NOT_NULL(sqlcode));
-  CK (sqlcode->get_stack_warning_buf().count() > 0);
-  if (OB_SUCC(ret)) {
-    const auto &stack = sqlcode->get_stack_warning_buf();
-    const auto &warnings = stack.at(stack.count() - 1);
-    diagnostic = {warnings.get_err_code(), warnings.get_err_msg(), warnings.get_sql_state(),
-                  1 + warnings.get_readable_warning_count()};
-  }
-  return ret;
+  return OB_ERR_GET_STACKED_DIAGNOSTICS;
 }
 
 int ObGetDiagnosticsExecutor::execute(ObExecContext &ctx, ObGetDiagnosticsStmt &stmt) {
