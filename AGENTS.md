@@ -38,12 +38,10 @@
 
 ## Development Practices
 
-### Keep a Work Log
+### Keep a Log
 
-- Log each action, reason, and result in task notes or artifacts. For
-  checks, record the tested revision and any local changes, case or
-  command, inputs, runtime conditions, and output location.
-- Share the log when done. Summarize long logs and link to the full record.
+- Keep a log of every action you take and the reason you took it.
+- Report that log upon completion.
 
 ### Guard the Context Window
 

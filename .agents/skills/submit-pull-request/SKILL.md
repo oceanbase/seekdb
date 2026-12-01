@@ -26,7 +26,7 @@ language.
    identifier (for example, `SEEK-xxx`) in the Task Description section.
 3. Use the work log to explain decisions in `解决方案` and link evidence
    reviewers can access in `验证`. Reuse verifiable original logs and
-   upstream test cases. See [Keep a Work Log](../../../AGENTS.md#keep-a-work-log).
+   upstream test cases. See [Keep a Log](../../../AGENTS.md#keep-a-log).
 4. Label four evidence classes separately: prior measurement, current
    re-verification, source-level inference, and unverified.
 5. Keep the change focused. Do not expand a description task into code
