@@ -158,6 +158,13 @@ struct UserIdentityFact;
 struct NewUserInput;
 struct UserTlsInput;
 struct UserConnectionLimits;
+struct PasswordUpdate;
+struct PasswordWrite;
+UserIdentityFact resolve_password_account(ObResolverParams &ctx, const peg::Node &account) noexcept;
+UserIdentityFact read_password_actor(const ObResolverParams &ctx) noexcept;
+int32_t check_password_target(ObResolverParams &ctx, AccountLookup account) noexcept;
+PasswordWrite write_account_password(const ObExecContext &ctx, PasswordUpdate change) noexcept;
+void clear_password_expiration(const ObExecContext &ctx, rust::Slice<const uint8_t> username) noexcept;
 UserIdentityFact resolve_login_account(ObResolverParams &ctx, const peg::Node &account) noexcept;
 int32_t check_account_password(ObResolverParams &ctx, rust::Slice<const uint8_t> password) noexcept;
 AccountWriteResult create_login_accounts(const ObExecContext &ctx, rust::Slice<const NewUserInput> users,

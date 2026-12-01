@@ -118,6 +118,30 @@ pub enum CredentialSyntax<'a> {
     Encoded(&'a [u8]),
 }
 
+pub struct PasswordChangeSyntax<'a> {
+    pub account: &'a Node,
+    pub current: bool,
+    pub password: &'a [u8],
+    pub limits: AccountLimits<'a>,
+    pub tls: TlsRequirement<'a>,
+}
+
+impl Node {
+    pub fn password_change(&self) -> Option<PasswordChangeSyntax<'_>> {
+        if self.kind != Kind::SetPassword {
+            return None;
+        }
+        let account = access_accounts(self).first()?;
+        Some(PasswordChangeSyntax {
+            account,
+            current: account_kind(account) == AccountKind::Current,
+            password: account_password(account),
+            limits: account_limits(self),
+            tls: account_tls(self),
+        })
+    }
+}
+
 pub struct UserCreationInput<'a> {
     pub account: &'a Node,
     pub credential: CredentialSyntax<'a>,

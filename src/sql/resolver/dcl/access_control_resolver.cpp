@@ -175,13 +175,11 @@ AccountCatalogSnapshot read_account_catalog(const ObResolverParams &ctx,
   }
   return snapshot;
 }
-UserIdentityFact resolve_login_account(ObResolverParams &ctx, const peg::Node &account) noexcept
+static UserIdentityFact user_identity(int code, const ObString &name, const ObString &host)
 {
   UserIdentityFact fact{};
-  ObString name;
-  ObString host;
-  fact.code = access_control::resolve_role_account(account, ctx, name, host);
-  if (fact.code == OB_SUCCESS) {
+  fact.code = code;
+  if (code == OB_SUCCESS) {
     for (uint8_t byte : sql_bytes(name)) {
       fact.name.push_back(byte);
     }
@@ -190,6 +188,42 @@ UserIdentityFact resolve_login_account(ObResolverParams &ctx, const peg::Node &a
     }
   }
   return fact;
+}
+
+UserIdentityFact resolve_login_account(ObResolverParams &ctx, const peg::Node &account) noexcept
+{
+  ObString name;
+  ObString host;
+  const int code = access_control::resolve_role_account(account, ctx, name, host);
+  return user_identity(code, name, host);
+}
+
+UserIdentityFact resolve_password_account(ObResolverParams &ctx, const peg::Node &account) noexcept
+{
+  int ret = OB_SUCCESS;
+  ObString name;
+  ObString host;
+  OZ(access_control::check_plugin(account, ctx, false));
+  OZ(access_control::resolve_account(account, ctx, access_control::AccountNameMode::Verbatim, name, host));
+  return user_identity(ret, name, host);
+}
+
+UserIdentityFact read_password_actor(const ObResolverParams &ctx) noexcept
+{
+  int ret = OB_SUCCESS;
+  const ObUserInfo *user = nullptr;
+  if (OB_FAIL(ctx.schema_checker_->get_user_info(ctx.session_info_->get_priv_user_id(), user))) {
+  } else if (OB_ISNULL(user)) {
+    ret = OB_ERR_UNEXPECTED;
+  } else {
+    return user_identity(ret, user->get_user_name_str(), user->get_host_name_str());
+  }
+  return user_identity(ret, ObString(), ObString());
+}
+
+int32_t check_password_target(ObResolverParams &ctx, AccountLookup account) noexcept
+{
+  return access_control::check_reserved_account(ctx, syntax_text(account.name), syntax_text(account.host));
 }
 
 int32_t check_account_password(ObResolverParams &ctx, rust::Slice<const uint8_t> text) noexcept
@@ -366,53 +400,33 @@ bool valid_encoded_password(const ObString &password)
 
 namespace
 {
-int resolve_account_limit(rust::Slice<const peg::Node> values, const char *name, uint32_t &limit)
-{
-  int ret = OB_SUCCESS;
-  limit = 0;
-  if (!values.empty()) {
-    if (values[0].kind() != peg::NodeKind::Int && values[0].kind() != peg::NodeKind::Uint) {
-      ret = OB_INVALID_ARGUMENT;
-      _LOG_USER_MSG(USER_ERROR, OB_INVALID_ARGUMENT, "%s must be a nonnegative integer", name);
-    } else {
-      limit = std::min<uint64_t>(peg::integer_literal_value(values[0]), UINT32_MAX);
-    }
-  }
-  return ret;
-}
+using UserStatus = command::UserCreationStatus;
 
-template <typename Statement>
-int resolve_tls(const peg::TlsRequirement &requirement, Statement &statement)
+int report_account_option_error(UserStatus status)
 {
-  int ret = OB_SUCCESS;
-  ObSSLType type = ObSSLType::SSL_TYPE_NOT_SPECIFIED;
-  switch (requirement.mode) {
-    case peg::TlsMode::Absent: break;
-    case peg::TlsMode::None: type = ObSSLType::SSL_TYPE_NONE; break;
-    case peg::TlsMode::Ssl: type = ObSSLType::SSL_TYPE_ANY; break;
-    case peg::TlsMode::X509: type = ObSSLType::SSL_TYPE_X509; break;
-    case peg::TlsMode::Specified: type = ObSSLType::SSL_TYPE_SPECIFIED; break;
-  }
-  ObString values[3];
-  bool seen[3] = {};
-  for (const auto &option : requirement.options) {
-    if (OB_FAIL(ret)) break;
-    ObSSLSpecifiedType field = ObSSLSpecifiedType::SSL_SPEC_TYPE_CIPHER;
-    switch (option.field) {
-      case peg::TlsField::Cipher: field = ObSSLSpecifiedType::SSL_SPEC_TYPE_CIPHER; break;
-      case peg::TlsField::Issuer: field = ObSSLSpecifiedType::SSL_SPEC_TYPE_ISSUER; break;
-      case peg::TlsField::Subject: field = ObSSLSpecifiedType::SSL_SPEC_TYPE_SUBJECT; break;
-    }
-    const int index = static_cast<int>(field);
-    if (seen[index]) {
+  int ret = OB_ERR_UNEXPECTED;
+  switch (status) {
+    case UserStatus::InvalidHourlyLimit:
+    case UserStatus::InvalidUserLimit:
+      ret = OB_INVALID_ARGUMENT;
+      _LOG_USER_MSG(USER_ERROR, OB_INVALID_ARGUMENT, "%s must be a nonnegative integer",
+          status == UserStatus::InvalidHourlyLimit ? "MAX_CONNECTIONS_PER_HOUR" : "MAX_USER_CONNECTIONS");
+      break;
+    case UserStatus::DuplicateCipher:
       ret = OB_ERR_DUP_ARGUMENT;
-      LOG_USER_ERROR(OB_ERR_DUP_ARGUMENT, get_ssl_spec_type_str(field));
-    } else {
-      seen[index] = true;
-      values[index] = syntax_text(option.value);
-    }
+      LOG_USER_ERROR(OB_ERR_DUP_ARGUMENT, get_ssl_spec_type_str(ObSSLSpecifiedType::SSL_SPEC_TYPE_CIPHER));
+      break;
+    case UserStatus::DuplicateIssuer:
+      ret = OB_ERR_DUP_ARGUMENT;
+      LOG_USER_ERROR(OB_ERR_DUP_ARGUMENT, get_ssl_spec_type_str(ObSSLSpecifiedType::SSL_SPEC_TYPE_ISSUER));
+      break;
+    case UserStatus::DuplicateSubject:
+      ret = OB_ERR_DUP_ARGUMENT;
+      LOG_USER_ERROR(OB_ERR_DUP_ARGUMENT, get_ssl_spec_type_str(ObSSLSpecifiedType::SSL_SPEC_TYPE_SUBJECT));
+      break;
+    default:
+      break;
   }
-  OZ (statement.add_ssl_info(get_ssl_type_string(type), values[0], values[1], values[2]));
   return ret;
 }
 
@@ -436,12 +450,6 @@ int resolve_create_user(const peg::Node &node, ObResolverParams &params, ObStmt 
       case Status::CatalogError:
         ret = binding->user_creation_code();
         break;
-      case Status::InvalidHourlyLimit:
-      case Status::InvalidUserLimit:
-        ret = OB_INVALID_ARGUMENT;
-        _LOG_USER_MSG(USER_ERROR, OB_INVALID_ARGUMENT, "%s must be a nonnegative integer",
-            status == Status::InvalidHourlyLimit ? "MAX_CONNECTIONS_PER_HOUR" : "MAX_USER_CONNECTIONS");
-        break;
       case Status::EmptyName: {
         const ObString host = syntax_text(binding->user_creation_detail());
         ret = OB_CANNOT_USER;
@@ -458,19 +466,9 @@ int resolve_create_user(const peg::Node &node, ObResolverParams &params, ObStmt 
         LOG_USER_ERROR(OB_WRONG_USER_NAME_LENGTH, name.length(), name.ptr());
         break;
       }
-      case Status::DuplicateCipher:
-      case Status::DuplicateIssuer:
-      case Status::DuplicateSubject: {
-        auto field = ObSSLSpecifiedType::SSL_SPEC_TYPE_CIPHER;
-        if (status == Status::DuplicateIssuer) {
-          field = ObSSLSpecifiedType::SSL_SPEC_TYPE_ISSUER;
-        } else if (status == Status::DuplicateSubject) {
-          field = ObSSLSpecifiedType::SSL_SPEC_TYPE_SUBJECT;
-        }
-        ret = OB_ERR_DUP_ARGUMENT;
-        LOG_USER_ERROR(OB_ERR_DUP_ARGUMENT, get_ssl_spec_type_str(field));
+      default:
+        ret = report_account_option_error(status);
         break;
-      }
     }
   }
   return ret;
@@ -553,56 +551,28 @@ int resolve_account_lock(const peg::Node &node, ObResolverParams &params, ObStmt
 int resolve_password(const peg::Node &node, ObResolverParams &params, ObStmt *&stmt)
 {
   int ret = OB_SUCCESS;
-  ObSetPasswordStmt *changed = nullptr;
-  OZ (create_resolved_statement(params, changed));
-  if (OB_SUCC(ret)) {
-    const auto &account = peg::access_accounts(node)[0];
-    const auto limits = peg::account_limits(node);
-    const bool modifying_limits = !limits.connections_per_hour.empty() || !limits.user_connections.empty();
-    uint32_t connections_per_hour = 0, user_connections = 0;
-    OZ (resolve_account_limit(limits.connections_per_hour, "MAX_CONNECTIONS_PER_HOUR", connections_per_hour));
-    OZ (resolve_account_limit(limits.user_connections, "MAX_USER_CONNECTIONS", user_connections));
-    const auto tls = peg::account_tls(node);
-    const bool modifying_tls = tls.mode != peg::TlsMode::Absent;
-    ObString name;
-    ObString host;
-    ObString password;
-    OZ (check_plugin(account, params, false));
-    OZ (resolve_account(account, params, AccountNameMode::Verbatim, name, host));
-    if (OB_SUCC(ret) && name.empty() && peg::account_kind(account) == peg::AccountKind::Named) {
-      ret = OB_USER_NOT_EXIST;
-      LOG_WARN("empty user cannot be used by SET PASSWORD", K(ret));
-    }
-    const ObUserInfo *current_user = nullptr;
-    OZ (params.schema_checker_->get_user_info(params.session_info_->get_priv_user_id(), current_user));
-    if (OB_SUCC(ret)) {
-      if (OB_ISNULL(current_user)) {
-        ret = OB_ERR_UNEXPECTED;
-      } else {
-        changed->set_for_current_user(!modifying_limits && !modifying_tls && name == current_user->get_user_name_str()
-                                      && host == current_user->get_host_name_str());
-      }
-    }
-    OZ (check_reserved_account(params, name, host));
-    if (OB_SUCC(ret) && modifying_limits) {
-      changed->set_modify_max_connections(true);
-      if (!limits.connections_per_hour.empty()) {
-        changed->set_max_connections_per_hour(connections_per_hour);
-      }
-      if (!limits.user_connections.empty()) {
-        changed->set_max_user_connections(user_connections);
-      }
-    } else if (!modifying_tls) {
-      OZ (copy_text(peg::account_password(account), params, password));
-      OZ (check_password_strength(password, params));
-    }
-    if (OB_SUCC(ret)) {
-      changed->set_need_enc(!password.empty());
-      OZ (changed->set_user_password(name, host, password));
-      OZ (resolve_tls(tls, *changed));
+  PasswordChangeStmt *changed = nullptr;
+  if (OB_FAIL(create_resolved_statement(params, changed))) {
+  } else {
+    auto binding = command::bind_password_change(node, params);
+    const auto status = binding->password_status();
+    switch (status) {
+      case UserStatus::Bound:
+        changed->set_request(std::move(binding));
+        stmt = changed;
+        break;
+      case UserStatus::CatalogError:
+        ret = binding->password_catalog_code();
+        break;
+      case UserStatus::EmptyName:
+        ret = OB_USER_NOT_EXIST;
+        LOG_WARN("empty user cannot be used by SET PASSWORD", K(ret));
+        break;
+      default:
+        ret = report_account_option_error(status);
+        break;
     }
   }
-  if (OB_SUCC(ret)) { stmt = changed; }
   return ret;
 }
 }

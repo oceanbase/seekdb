@@ -59,7 +59,6 @@
 #include "sql/engine/cmd/ob_tcl_executor.h"
 #include "sql/engine/cmd/ob_set_names_executor.h"
 #include "sql/engine/cmd/ob_alter_system_executor.h"
-#include "sql/engine/cmd/ob_set_password_executor.h"
 #include "sql/engine/cmd/ob_database_executor.h"
 #include "sql/engine/cmd/ob_table_executor.h"
 #include "sql/engine/cmd/ob_index_executor.h"
@@ -265,7 +264,7 @@ int ObCmdExecutor::execute(ObExecContext &ctx, ObICmd &cmd)
         break;
       }
       case stmt::T_SET_PASSWORD: {
-        DEFINE_EXECUTE_CMD(ObSetPasswordStmt, ObSetPasswordExecutor);
+        DEFINE_EXECUTE_CMD(PasswordChangeStmt, PasswordChangeExecutor);
         break;
       }
       case stmt::T_LOCK_USER: {

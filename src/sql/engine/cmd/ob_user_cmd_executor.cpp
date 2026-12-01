@@ -24,6 +24,7 @@
 #include "sql/resolver/dcl/account_management_stmt.h"
 #include "sql/resolver/dcl/account_lock_stmt.h"
 #include "sql/resolver/dcl/ob_alter_user_role_stmt.h"
+#include "sql/resolver/dcl/ob_set_password_stmt.h"
 #include "sql/engine/ob_exec_context.h"
 #include "sql/syntax.h"
 
@@ -34,6 +35,20 @@ using namespace obcall;
 using namespace share::schema;
 namespace sql
 {
+int PasswordChangeExecutor::execute(ObExecContext &ctx, PasswordChangeStmt &stmt)
+{
+  int ret = OB_SUCCESS;
+  const auto *binding = stmt.request();
+  if (OB_ISNULL(ctx.get_my_session()) || OB_ISNULL(binding)) {
+    ret = OB_ERR_UNEXPECTED;
+  } else if (OB_ISNULL(GET_SQL_EXECUTOR_CTX(ctx))) {
+    ret = OB_NOT_INIT;
+  } else {
+    ret = binding->execute_password_change(ctx);
+  }
+  return ret;
+}
+
 int UserCreationExecutor::execute(ObExecContext &ctx, UserCreationStmt &stmt)
 {
   int ret = OB_SUCCESS;
@@ -139,6 +154,39 @@ static ObSSLType user_creation_ssl_mode(UserTlsMode mode)
     case UserTlsMode::Specified: return ObSSLType::SSL_TYPE_SPECIFIED;
   }
   return ObSSLType::SSL_TYPE_MAX;
+}
+
+PasswordWrite write_account_password(const ObExecContext &ctx, PasswordUpdate change) noexcept
+{
+  int ret = OB_SUCCESS;
+  PasswordWrite result{};
+  ObSetPasswdArg request;
+  request.user_ = syntax_text(change.account.name);
+  request.host_ = syntax_text(change.account.host);
+  request.ssl_type_ = user_creation_ssl_mode(change.tls.mode);
+  request.ssl_cipher_ = syntax_text(change.tls.cipher);
+  request.x509_issuer_ = syntax_text(change.tls.issuer);
+  request.x509_subject_ = syntax_text(change.tls.subject);
+  request.max_connections_per_hour_ = change.connections_per_hour;
+  request.max_user_connections_ = change.user_connections;
+  request.modify_max_connections_ = change.modifies_limits;
+  const ObString password = syntax_text(change.password);
+  char buffer[ENC_BUF_LEN] = {};
+  if (!password.empty()
+      && OB_FAIL(account_security::encrypt_passwd(password, request.passwd_, buffer, ENC_BUF_LEN))) {
+    result.encoding_failed = true;
+  } else if (OB_FAIL(share::local_ddl_serial_call([&] { return ctx.root_command_service().set_passwd(request); }))) {
+    LOG_WARN("Set password failed", K(ret));
+  }
+  result.code = ret;
+  return result;
+}
+
+void clear_password_expiration(const ObExecContext &ctx, rust::Slice<const uint8_t> username) noexcept
+{
+  if (0 == syntax_text(username).case_compare(ctx.get_my_session()->get_user_name())) {
+    ctx.get_my_session()->set_password_expired(false);
+  }
 }
 
 AccountWriteResult create_login_accounts(const ObExecContext &ctx, rust::Slice<const NewUserInput> users,

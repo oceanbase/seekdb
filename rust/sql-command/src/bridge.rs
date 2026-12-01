@@ -50,6 +50,9 @@ use crate::index_drop::{self, DropIndex, DropIndexCatalog, DropIndexFacts};
 use crate::package_command::{
     PackageCatalog, PackageChange, PackageCommand, PackageDefinition, PackageService,
 };
+use crate::password_change::{
+    PasswordBindError, PasswordCatalog, PasswordChange, PasswordService, PasswordWriteResult,
+};
 use crate::recycle_objects::{
     self, RecycleBatch, RecycleCatalog, RecycleService, RecycledType, ResolvedRecycleName,
 };
@@ -81,7 +84,7 @@ use crate::trigger_lifecycle::{
     self, TriggerCreationService, TriggerOutcome, TriggerVersions, TriggerWriteError,
 };
 use crate::user_creation::{
-    Credential, LimitKind, UserCreation, UserCreationError, UserCreationService,
+    Credential, LimitKind, TlsPolicy, UserCreation, UserCreationError, UserCreationService,
     UserIdentityService,
 };
 use crate::view_definition::{
@@ -457,6 +460,20 @@ mod ffi {
         cipher: &'a [u8],
         issuer: &'a [u8],
         subject: &'a [u8],
+    }
+
+    struct PasswordUpdate<'a> {
+        account: AccountLookup<'a>,
+        password: &'a [u8],
+        tls: UserTlsInput<'a>,
+        connections_per_hour: u64,
+        user_connections: u64,
+        modifies_limits: bool,
+    }
+
+    struct PasswordWrite {
+        code: i32,
+        encoding_failed: bool,
     }
 
     struct UserConnectionLimits {
@@ -1253,6 +1270,19 @@ mod ffi {
             account: &Node,
         ) -> UserIdentityFact;
         fn check_account_password(ctx: Pin<&mut ObResolverParams>, password: &[u8]) -> i32;
+        fn resolve_password_account(
+            ctx: Pin<&mut ObResolverParams>,
+            account: &Node,
+        ) -> UserIdentityFact;
+        fn read_password_actor(ctx: &ObResolverParams) -> UserIdentityFact;
+        fn check_password_target(
+            ctx: Pin<&mut ObResolverParams>,
+            account: AccountLookup<'_>,
+        ) -> i32;
+        fn write_account_password(ctx: &ObExecContext, change: PasswordUpdate<'_>)
+            -> PasswordWrite;
+        fn clear_password_expiration(ctx: &ObExecContext, username: &[u8]);
+
         fn create_login_accounts(
             ctx: &ObExecContext,
             users: &[NewUserInput<'_>],
@@ -1461,6 +1491,16 @@ mod ffi {
             mode: TaskWaitMode,
             retry_at_executor: bool,
         ) -> TaskWaitResult;
+
+        type PasswordChangeBinding;
+        fn bind_password_change(
+            statement: &Node,
+            ctx: Pin<&mut ObResolverParams>,
+        ) -> Box<PasswordChangeBinding>;
+        fn password_status(self: &PasswordChangeBinding) -> UserCreationStatus;
+        fn password_catalog_code(self: &PasswordChangeBinding) -> i32;
+        fn password_for_current_account(self: &PasswordChangeBinding) -> bool;
+        fn execute_password_change(self: &PasswordChangeBinding, ctx: &ObExecContext) -> i32;
 
         type UserCreationBinding;
         fn bind_create_user(
@@ -4388,6 +4428,149 @@ impl UserIdentityService for UserCreationCatalog<'_> {
     }
 }
 
+fn user_tls_input(tls: &TlsPolicy) -> ffi::UserTlsInput<'_> {
+    use ffi::UserTlsMode;
+    use sql_parser::TlsMode;
+    let mode = match tls.mode {
+        TlsMode::Absent => UserTlsMode::Absent,
+        TlsMode::None => UserTlsMode::None,
+        TlsMode::Ssl => UserTlsMode::Ssl,
+        TlsMode::X509 => UserTlsMode::X509,
+        TlsMode::Specified => UserTlsMode::Specified,
+        _ => unreachable!("validated account TLS mode"),
+    };
+    ffi::UserTlsInput {
+        mode,
+        cipher: tls.cipher.as_deref().unwrap_or_default(),
+        issuer: tls.issuer.as_deref().unwrap_or_default(),
+        subject: tls.subject.as_deref().unwrap_or_default(),
+    }
+}
+
+struct PasswordCatalogWire<'a>(Pin<&'a mut ffi::ObResolverParams>);
+
+impl PasswordCatalog for PasswordCatalogWire<'_> {
+    type Error = i32;
+
+    fn normalize(&mut self, account: &Node) -> Result<Account, i32> {
+        let fact = ffi::resolve_password_account(self.0.as_mut(), account);
+        service_result(fact.code)?;
+        Ok(Account {
+            name: fact.name.into_boxed_slice(),
+            host: fact.host.into_boxed_slice(),
+        })
+    }
+
+    fn active_account(&mut self) -> Result<Account, i32> {
+        let fact = ffi::read_password_actor(&self.0);
+        service_result(fact.code)?;
+        Ok(Account {
+            name: fact.name.into_boxed_slice(),
+            host: fact.host.into_boxed_slice(),
+        })
+    }
+
+    fn check_target(&mut self, account: &Account) -> Result<(), i32> {
+        service_result(ffi::check_password_target(
+            self.0.as_mut(),
+            bound_account(account),
+        ))
+    }
+
+    fn check_password(&mut self, password: &[u8]) -> Result<(), i32> {
+        service_result(ffi::check_account_password(self.0.as_mut(), password))
+    }
+}
+
+struct PasswordWriteWire<'a>(&'a ffi::ObExecContext);
+
+impl PasswordService for PasswordWriteWire<'_> {
+    type Error = i32;
+
+    fn write(&mut self, change: &PasswordChange) -> PasswordWriteResult<i32> {
+        let limits = &change.limits;
+        let write = ffi::write_account_password(
+            self.0,
+            ffi::PasswordUpdate {
+                account: bound_account(&change.account),
+                password: &change.password,
+                tls: user_tls_input(&change.tls),
+                connections_per_hour: limits.connections_per_hour.map_or(u64::MAX, u64::from),
+                user_connections: limits.user_connections.map_or(u64::MAX, u64::from),
+                modifies_limits: limits.connections_per_hour.is_some()
+                    || limits.user_connections.is_some(),
+            },
+        );
+        if write.code == 0 {
+            PasswordWriteResult::Applied
+        } else if write.encoding_failed {
+            PasswordWriteResult::EncodingError(write.code)
+        } else {
+            PasswordWriteResult::ServiceError(write.code)
+        }
+    }
+
+    fn clear_expiration_for_session(&mut self, username: &[u8]) {
+        ffi::clear_password_expiration(self.0, username);
+    }
+}
+
+struct PasswordChangeBinding(Result<Option<PasswordChange>, PasswordBindError<i32>>);
+
+fn bind_password_change(
+    statement: &Node,
+    ctx: Pin<&mut ffi::ObResolverParams>,
+) -> Box<PasswordChangeBinding> {
+    Box::new(PasswordChangeBinding(PasswordChange::bind(
+        statement,
+        &mut PasswordCatalogWire(ctx),
+    )))
+}
+
+impl PasswordChangeBinding {
+    fn password_status(&self) -> ffi::UserCreationStatus {
+        use ffi::UserCreationStatus as Status;
+        use sql_parser::TlsField;
+        match &self.0 {
+            Ok(Some(_)) => Status::Bound,
+            Ok(None) => Status::WrongStatement,
+            Err(PasswordBindError::Catalog(_)) => Status::CatalogError,
+            Err(PasswordBindError::InvalidLimit(LimitKind::ConnectionsPerHour)) => {
+                Status::InvalidHourlyLimit
+            }
+            Err(PasswordBindError::InvalidLimit(LimitKind::UserConnections)) => {
+                Status::InvalidUserLimit
+            }
+            Err(PasswordBindError::EmptyName) => Status::EmptyName,
+            Err(PasswordBindError::DuplicateTls(TlsField::Cipher)) => Status::DuplicateCipher,
+            Err(PasswordBindError::DuplicateTls(TlsField::Issuer)) => Status::DuplicateIssuer,
+            Err(PasswordBindError::DuplicateTls(TlsField::Subject)) => Status::DuplicateSubject,
+            Err(PasswordBindError::DuplicateTls(_)) => Status::WrongStatement,
+        }
+    }
+
+    fn password_catalog_code(&self) -> i32 {
+        match self.0 {
+            Err(PasswordBindError::Catalog(code)) => code,
+            _ => ERR_UNEXPECTED,
+        }
+    }
+
+    fn password_for_current_account(&self) -> bool {
+        matches!(&self.0, Ok(Some(command)) if command.current_account_only)
+    }
+
+    fn execute_password_change(&self, ctx: &ffi::ObExecContext) -> i32 {
+        match &self.0 {
+            Ok(Some(command)) => command
+                .execute(&mut PasswordWriteWire(ctx))
+                .err()
+                .unwrap_or(0),
+            _ => ERR_UNEXPECTED,
+        }
+    }
+}
+
 struct UserCreationWriter<'a> {
     execution: &'a ffi::ObExecContext,
     ddl_sql: &'a [u8],
@@ -4397,8 +4580,6 @@ impl UserCreationService for UserCreationWriter<'_> {
     type Error = i32;
 
     fn create(&mut self, request: &UserCreation) -> Result<AccountWrite<i32>, i32> {
-        use ffi::UserTlsMode;
-        use sql_parser::TlsMode;
         let users: Vec<_> = request
             .accounts
             .iter()
@@ -4415,23 +4596,10 @@ impl UserCreationService for UserCreationWriter<'_> {
                 }
             })
             .collect();
-        let mode = match request.tls.mode {
-            TlsMode::Absent => UserTlsMode::Absent,
-            TlsMode::None => UserTlsMode::None,
-            TlsMode::Ssl => UserTlsMode::Ssl,
-            TlsMode::X509 => UserTlsMode::X509,
-            TlsMode::Specified => UserTlsMode::Specified,
-            _ => unreachable!("validated account TLS mode"),
-        };
         let write = ffi::create_login_accounts(
             self.execution,
             &users,
-            ffi::UserTlsInput {
-                mode,
-                cipher: request.tls.cipher.as_deref().unwrap_or_default(),
-                issuer: request.tls.issuer.as_deref().unwrap_or_default(),
-                subject: request.tls.subject.as_deref().unwrap_or_default(),
-            },
+            user_tls_input(&request.tls),
             ffi::UserConnectionLimits {
                 connections_per_hour: request.limits.connections_per_hour.unwrap_or_default(),
                 user_connections: request.limits.user_connections.unwrap_or_default(),

@@ -879,7 +879,7 @@ int get_create_user_privs(
       case stmt::T_DROP_USER :
       case stmt::T_CREATE_USER : {
         if (stmt::T_SET_PASSWORD == stmt_type
-            && static_cast<const ObSetPasswordStmt*>(basic_stmt)->get_for_current_user()) {
+            && static_cast<const PasswordChangeStmt*>(basic_stmt)->request()->password_for_current_account()) {
         } else if (stmt::T_ALTER_USER_ROLE == stmt_type
                    && !!static_cast<const ObAlterUserRoleStmt*>(basic_stmt)->get_set_role_flag()) {
         } else {

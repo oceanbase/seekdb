@@ -45,6 +45,13 @@ int check_user_valid(share::schema::ObSchemaGetterGuard &schema_guard, uint64_t 
                      const common::ObString &operation_name);
 } // namespace account_security
 
+class PasswordChangeStmt;
+class PasswordChangeExecutor
+{
+public:
+  int execute(ObExecContext &ctx, PasswordChangeStmt &stmt);
+};
+
 class UserCreationStmt;
 class UserCreationExecutor
 {
