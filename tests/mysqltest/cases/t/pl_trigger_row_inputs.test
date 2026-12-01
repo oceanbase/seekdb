@@ -1,0 +1,27 @@
+--disable_query_log
+CREATE TABLE trigger_source (id BIGINT PRIMARY KEY);
+CREATE TABLE trigger_audit (id BIGINT PRIMARY KEY, derived_value BIGINT);
+DELIMITER //;
+CREATE TRIGGER audit_rows AFTER INSERT ON trigger_source FOR EACH ROW
+BEGIN
+  DECLARE computed BIGINT DEFAULT 0;
+  WHILE computed < NEW.id DO
+    SET computed = computed + 1;
+  END WHILE;
+  IF computed >= 10 THEN
+    SET computed = computed * 2;
+  END IF;
+  INSERT INTO trigger_audit VALUES (NEW.id, computed);
+END//
+DELIMITER ;//
+--enable_query_log
+START TRANSACTION;
+INSERT INTO trigger_source VALUES (3), (12);
+SELECT id, derived_value FROM trigger_audit ORDER BY id;
+ROLLBACK;
+SELECT COUNT(*) FROM trigger_audit;
+SELECT COUNT(*) FROM trigger_source;
+--disable_query_log
+DROP TRIGGER audit_rows;
+DROP TABLE trigger_source, trigger_audit;
+--enable_query_log

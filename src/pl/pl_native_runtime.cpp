@@ -19,6 +19,7 @@
 #include "pl_native_program.h"
 #include "ob_pl_stmt.h"
 #include "lib/oblog/ob_warning_buffer.h"
+#include "sql/engine/dml/ob_trigger_handler.h"
 #include "sql/ob_spi.h"
 
 #include <utility>
@@ -29,6 +30,12 @@ namespace oceanbase::pl
 {
 using namespace common;
 using namespace sql;
+
+bool is_native_trigger_body(const ObPLFunction &function)
+{
+  return TriggerHandle::is_trigger_body_routine(
+      function.get_package_id(), function.get_routine_id(), function.get_proc_type());
+}
 
 static runtime::ScalarKind native_string_kind(const ObObjMeta &meta)
 {
@@ -290,7 +297,8 @@ void ObPLFunction::set_ast(ObPLFunctionAST *ast)
 {
   ast_ = ast;
   if (native_routine_ == nullptr && ast != nullptr
-      && (get_proc_type() == STANDALONE_PROCEDURE || get_proc_type() == STANDALONE_FUNCTION)) {
+      && (get_proc_type() == STANDALONE_PROCEDURE || get_proc_type() == STANDALONE_FUNCTION
+          || is_native_trigger_body(*this))) {
     native_routine_ = prepare_native_routine(*this, ast->get_body());
     LOG_TRACE("prepared native PL routine", "routine", get_function_name(),
         "prepared", native_routine_ != nullptr);
@@ -323,9 +331,23 @@ int ObPLExecState::execute_native(bool &used)
   }
 
   rust::Vec<runtime::Scalar> inputs;
+  const bool trigger = is_native_trigger_body(get_function());
   for (int64_t slot = 0; slot < ctx.params_->count(); ++slot) {
     runtime::Scalar value{};
-    if (!read_native_scalar(ctx.params_->at(slot), value)) {
+    if (trigger && is_trigger_row_argument(get_function(), slot)) {
+      value.kind = runtime::ScalarKind::Null;
+    } else if (!read_native_scalar(ctx.params_->at(slot), value)) {
+      return ret;
+    }
+    inputs.push_back(std::move(value));
+  }
+  for (const auto &field : routine->row_fields_) {
+    const auto &argument = ctx.params_->at(field.parameter_);
+    const auto *record = argument.is_ext() ? reinterpret_cast<const ObPLRecord *>(argument.get_ext()) : nullptr;
+    ObObj object;
+    runtime::Scalar value{};
+    if (record == nullptr || record->get_element(field.member_, object) != OB_SUCCESS
+        || !read_native_scalar(object, value)) {
       return ret;
     }
     inputs.push_back(std::move(value));

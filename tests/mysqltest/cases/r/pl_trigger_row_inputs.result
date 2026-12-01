@@ -1,0 +1,13 @@
+START TRANSACTION;
+INSERT INTO trigger_source VALUES (3), (12);
+SELECT id, derived_value FROM trigger_audit ORDER BY id;
+id	derived_value
+3	3
+12	24
+ROLLBACK;
+SELECT COUNT(*) FROM trigger_audit;
+COUNT(*)
+0
+SELECT COUNT(*) FROM trigger_source;
+COUNT(*)
+0

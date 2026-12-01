@@ -31,6 +31,12 @@ struct NativeBinding
   common::ObAccuracy accuracy_;
 };
 
+struct NativeRowField
+{
+  int64_t parameter_;
+  int64_t member_;
+};
+
 struct NativeSql
 {
   common::ObString text_;
@@ -81,20 +87,29 @@ struct NativeRoutine
   NativeRoutine(rust::Box<runtime::PreparedRoutine> &&program,
                 rust::Vec<size_t> &&outputs,
                 std::vector<NativeCommand> &&commands,
+                std::vector<NativeRowField> &&row_fields,
                 bool has_handlers,
                 size_t cursor_slots)
     : program_(std::move(program)), outputs_(std::move(outputs)), commands_(std::move(commands)),
+      row_fields_(std::move(row_fields)),
       has_handlers_(has_handlers), cursor_slots_(cursor_slots)
   {}
 
   rust::Box<runtime::PreparedRoutine> program_;
   rust::Vec<size_t> outputs_;
   std::vector<NativeCommand> commands_;
+  std::vector<NativeRowField> row_fields_;
   bool has_handlers_;
   size_t cursor_slots_;
 };
 
 NativeRoutine *prepare_native_routine(ObPLFunction &function, ObPLStmtBlock *body);
+bool is_native_trigger_body(const ObPLFunction &function);
+
+inline bool is_trigger_row_argument(const ObPLFunction &function, int64_t slot)
+{
+  return slot < function.get_arg_count() && function.get_variables().at(slot).is_record_type();
+}
 
 inline bool is_native_text(const common::ObObjMeta &meta)
 {

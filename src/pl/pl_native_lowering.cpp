@@ -69,17 +69,19 @@ class NativeLowering
 {
 public:
   explicit NativeLowering(const ObPLFunction &function)
-    : function_(function)
+    : function_(function), trigger_body_(is_native_trigger_body(function))
   {}
 
   NativeRoutine *prepare(ObIAllocator &allocator, ObPLStmtBlock *body)
   {
     const auto &variables = function_.get_variables();
-    if (function_.get_proc_type() == STANDALONE_FUNCTION && !supported_slot_type(function_.get_ret_type())) {
+    if ((function_.get_proc_type() == STANDALONE_FUNCTION || function_.get_proc_type() == PACKAGE_FUNCTION)
+        && !supported_slot_type(function_.get_ret_type())) {
       return nullptr;
     }
     for (int64_t slot = 0; slot < variables.count(); ++slot) {
       if (!supported_slot_type(variables.at(slot))
+          && !(trigger_body_ && is_trigger_row_argument(function_, slot))
           && !(slot >= function_.get_arg_count() && variables.at(slot).is_cursor_type())) {
         LOG_TRACE("PL slot needs legacy type handling", K(slot), "type", variables.at(slot));
         return nullptr;
@@ -90,19 +92,20 @@ public:
     }
     rust::Vec<size_t> outputs;
     for (int64_t slot = 0; slot < variables.count(); ++slot) {
-      if (function_.get_out_args().has_member(slot)) {
+      if (function_.get_out_args().has_member(slot) && !(trigger_body_ && is_trigger_row_argument(function_, slot))) {
         outputs.push_back(static_cast<size_t>(slot));
       }
     }
 
     auto program = runtime::prepare(
         {expressions_.data(), expressions_.size()}, {statements_.data(), statements_.size()},
-        {outputs.data(), outputs.size()}, static_cast<size_t>(variables.count()),
+        {outputs.data(), outputs.size()}, static_cast<size_t>(variables.count()) + row_fields_.size(),
         {handlers_.data(), handlers_.size()});
     if (!program->is_valid()) {
       return nullptr;
     }
-    return OB_NEWx(NativeRoutine, (&allocator), std::move(program), std::move(outputs), std::move(commands_), !handlers_.empty(), cursor_slots_);
+    return OB_NEWx(NativeRoutine, (&allocator), std::move(program), std::move(outputs), std::move(commands_),
+        std::move(row_fields_), !handlers_.empty(), cursor_slots_);
   }
 
 private:
@@ -369,7 +372,12 @@ private:
       return false;
     }
     runtime::ExpressionSpec spec{};
-    if (expr->is_const_raw_expr()) {
+    if (trigger_body_ && expr->get_expr_type() == T_OBJ_ACCESS_REF) {
+      spec.op = ExpressionOp::Input;
+      if (!trigger_field(static_cast<const ObObjAccessRawExpr &>(*expr), spec.input)) {
+        return false;
+      }
+    } else if (expr->is_const_raw_expr()) {
       const auto &value = static_cast<const ObConstRawExpr *>(expr)->get_value();
       if (value.is_unknown()) {
         spec.op = ExpressionOp::Input;
@@ -464,6 +472,30 @@ private:
     }
     root = expressions_.size();
     expressions_.push_back(std::move(spec));
+    return true;
+  }
+
+  bool trigger_field(const ObObjAccessRawExpr &expr, size_t &slot)
+  {
+    const auto &access = expr.get_orig_access_idxs();
+    if (expr.for_write() || access.count() != 2 || !access.at(0).is_local() || !access.at(1).is_const()
+        || !supported_value(expr.get_result_type().get_obj_meta())) {
+      return false;
+    }
+    const int64_t parameter = access.at(0).var_index_;
+    const int64_t member = access.at(1).var_index_;
+    if (parameter < 0 || !is_trigger_row_argument(function_, parameter) || member < 0) {
+      return false;
+    }
+    size_t index = 0;
+    while (index < row_fields_.size()
+        && (row_fields_[index].parameter_ != parameter || row_fields_[index].member_ != member)) {
+      ++index;
+    }
+    if (index == row_fields_.size()) {
+      row_fields_.push_back({parameter, member});
+    }
+    slot = static_cast<size_t>(function_.get_variables().count()) + index;
     return true;
   }
 
@@ -864,9 +896,11 @@ private:
   }
 
   const ObPLFunction &function_;
+  const bool trigger_body_;
   std::vector<runtime::ExpressionSpec> expressions_;
   std::vector<runtime::StatementSpec> statements_;
   std::vector<NativeCommand> commands_;
+  std::vector<NativeRowField> row_fields_;
   std::vector<Scope> scopes_;
   std::vector<HandlerBody> handler_bodies_;
   std::vector<ProtectedBlock> protections_;
