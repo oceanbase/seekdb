@@ -72,8 +72,8 @@ namespace oceanbase { namespace observer { common::ObILobReadService * ObServer:
 #include "storage/tx_storage/ob_memstore_freezer.h"
 #include "storage/memtable/ob_lock_wait_mgr.h"
 #include "storage/multi_data_source/ob_mds_event_buffer.h"
-#include "storage/tmp_file/ob_tmp_file_cache.h"
 #include "storage/meta_store/storage_meta_service.h"
+#include "storage/tmp_file/tmp_file_service.h"
 #include "storage/meta_store/ob_local_storage_meta_service.h"
 #include "storage/tablet/ob_mds_schema_helper.h"
 #include "observer/schema/ob_schema_service_sql_impl.h"
@@ -894,10 +894,6 @@ int ObServer::init(const ObServerOptions &opts)
     if (OB_SUCC(ret)) {
     if (OB_FAIL(init_tx_data_cache())) {
       LOG_ERROR("init tx data cache failed", KR(ret));
-    } else if (OB_FAIL(tmp_file::ObTmpBlockCache::get_instance().init("tmp_block_cache"))) {
-      LOG_ERROR("init tmp block cache failed", KR(ret));
-    } else if (OB_FAIL(tmp_file::ObTmpPageCache::get_instance().init("tmp_page_cache"))) {
-      LOG_ERROR("init tmp page cache failed", KR(ret));
     } else if (OB_FAIL(ObLogAllocatorMgr::get_instance().init())) {
       LOG_ERROR("init ObLogAllocatorMgr failed", KR(ret));
     } else if (OB_FAIL(startup_accel_handler_.init())) {
@@ -1090,14 +1086,6 @@ void ObServer::destroy()
     FLOG_INFO("begin to destroy tx data kv cache");
     OB_TX_DATA_KV_CACHE.destroy();
     FLOG_INFO("tx data kv cache destroyed");
-
-    FLOG_INFO("begin to destroy tmp block cache");
-    tmp_file::ObTmpBlockCache::get_instance().destroy();
-    FLOG_INFO("tmp block cache destroyed");
-
-    FLOG_INFO("begin to destroy tmp page cache");
-    tmp_file::ObTmpPageCache::get_instance().destroy();
-    FLOG_INFO("tmp page cache destroyed");
 
     FLOG_INFO("begin to release I/O service");
     const int io_error = io_service_->shutdown_service();
@@ -1695,26 +1683,24 @@ int ObServer::wait_no_client()
   int ret = OB_SUCCESS;
 #ifdef _WIN32
   OVERLAPPED ov = {};
-  if (LockFileEx(clients_h_,
-                 LOCKFILE_EXCLUSIVE_LOCK,
-                 0, MAXDWORD, MAXDWORD, &ov)) {
-    FLOG_INFO("no clients remaining, exiting");
-    net_frame_.sql_nio_stop();
-    _Exit(0);
-  } else {
+  if (!LockFileEx(clients_h_, LOCKFILE_EXCLUSIVE_LOCK, 0, MAXDWORD, MAXDWORD, &ov)) {
     ret = OB_ERROR;
     LOG_ERROR("LockFileEx failed", "last_error", (int)GetLastError());
   }
 #else
-  if (flock(clients_fd_, LOCK_EX) == 0) {
-    FLOG_INFO("no clients remaining, exiting");
-    net_frame_.sql_nio_stop();
-    _Exit(0);
-  } else {
+  if (flock(clients_fd_, LOCK_EX) != 0) {
     ret = OB_ERROR;
     LOG_ERROR("flock failed", K(errno));
   }
 #endif
+  if (OB_SUCC(ret)) {
+    FLOG_INFO("no clients remaining, exiting");
+    net_frame_.sql_nio_stop();
+    if (OB_NOT_NULL(mods_tmp_file_manager_)) {
+      mods_tmp_file_manager_->shutdown();
+    }
+    _Exit(0);
+  }
   return ret;
 }
 
@@ -1748,6 +1734,9 @@ int ObServer::wait()
   }
   if (in_process_) {
     return stop();
+  }
+  if (OB_NOT_NULL(mods_tmp_file_manager_)) {
+    mods_tmp_file_manager_->shutdown();
   }
   _Exit(0);
   return ret;

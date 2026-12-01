@@ -1667,6 +1667,7 @@ dependencies = [
  "sql-parser",
  "standby-rpc",
  "storage-io",
+ "tmp-file",
  "uuid-generator",
  "vector-kernels",
  "wal",
@@ -2076,6 +2077,15 @@ checksum = "7e689342a48d2ea927c87ea50cabf8594854bf940e9310208848d680d668ed85"
 dependencies = [
  "num-conv",
  "time-core",
+]
+
+[[package]]
+name = "tmp-file"
+version = "0.1.0"
+dependencies = [
+ "cxx",
+ "file-io",
+ "tokio",
 ]
 
 [[package]]

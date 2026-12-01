@@ -88,7 +88,7 @@ int ObAllVirtualMacroBlockMarkerStatus::inner_get_next_row(common::ObNewRow *&ro
       }
       case OB_APP_MIN_COLUMN_ID + 3: {
         // tmp_file_block_count
-        cur_row_.cells_[i].set_int(marker_status_.tmp_file_count_);
+        cur_row_.cells_[i].set_int(0);
         break;
       }
       case OB_APP_MIN_COLUMN_ID + 4: {

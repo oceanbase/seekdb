@@ -1,0 +1,31 @@
+--disable_query_log
+CREATE TABLE tmp_spill_digits (d INT PRIMARY KEY);
+INSERT INTO tmp_spill_digits VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9);
+CREATE TABLE tmp_spill_rows (id INT PRIMARY KEY, sort_key VARCHAR(512) NOT NULL);
+INSERT INTO tmp_spill_rows
+SELECT n, CONCAT(LPAD(100000 - n, 8, '0'), REPEAT(CHAR(65 + MOD(n, 26)), 480))
+FROM (
+  SELECT a.d + 10*b.d + 100*c.d + 1000*e.d + 10000*f.d AS n
+  FROM tmp_spill_digits a, tmp_spill_digits b, tmp_spill_digits c,
+       tmp_spill_digits e, tmp_spill_digits f
+) input_rows;
+ALTER SYSTEM SET workarea_size_policy = 'MANUAL';
+ALTER SYSTEM SET _sort_area_size = '2M';
+SET SESSION ob_query_timeout = 120000000;
+ALTER SYSTEM SET temporary_file_max_disk_size = '1M';
+--enable_query_log
+
+--error 9135
+SELECT COUNT(*), COUNT(next_id), MIN(next_id), MAX(next_id), SUM(next_id)
+FROM (SELECT LEAD(id, 128) OVER (ORDER BY sort_key) AS next_id FROM tmp_spill_rows) ordered_rows;
+
+--disable_query_log
+ALTER SYSTEM SET temporary_file_max_disk_size = '0M';
+--enable_query_log
+SELECT COUNT(*), COUNT(next_id), MIN(next_id), MAX(next_id), SUM(next_id)
+FROM (SELECT LEAD(id, 128) OVER (ORDER BY sort_key) AS next_id FROM tmp_spill_rows) ordered_rows;
+
+--disable_query_log
+ALTER SYSTEM SET _sort_area_size = '32M';
+ALTER SYSTEM SET workarea_size_policy = 'AUTO';
+DROP TABLE tmp_spill_rows, tmp_spill_digits;
