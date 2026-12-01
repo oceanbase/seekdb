@@ -1,0 +1,306 @@
+// Copyright (c) 2026 OceanBase.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+
+//! Resolved scalar operations shared by stored programs and SQL execution.
+
+use std::cmp::Ordering;
+use std::sync::Arc;
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Value {
+    Null,
+    Signed(i64),
+    Unsigned(u64),
+    Binary(Arc<[u8]>),
+}
+
+impl Value {
+    pub fn truth(&self) -> Result<Truth, Error> {
+        match *self {
+            Self::Null => Ok(Truth::Unknown),
+            Self::Signed(value) => Ok(Truth::from(value != 0)),
+            Self::Unsigned(value) => Ok(Truth::from(value != 0)),
+            Self::Binary(_) => Err(Error::TypeMismatch),
+        }
+    }
+
+    pub fn is_null(&self) -> bool {
+        matches!(self, Self::Null)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Truth {
+    False,
+    True,
+    Unknown,
+}
+
+impl From<bool> for Truth {
+    fn from(value: bool) -> Self {
+        if value {
+            Self::True
+        } else {
+            Self::False
+        }
+    }
+}
+
+impl From<Truth> for Value {
+    fn from(truth: Truth) -> Self {
+        match truth {
+            Truth::False => Self::Signed(0),
+            Truth::True => Self::Signed(1),
+            Truth::Unknown => Self::Null,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Error {
+    InvalidProgram,
+    MissingInput,
+    TypeMismatch,
+    Overflow,
+    DivisionByZero,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum DivisionByZero {
+    Null,
+    Error,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum BinaryOp {
+    AddSigned,
+    SubSigned,
+    MulSigned,
+    DivSigned(DivisionByZero),
+    Eq,
+    Ne,
+    Lt,
+    Le,
+    Gt,
+    Ge,
+    NullSafeEq,
+}
+
+impl BinaryOp {
+    fn skips_null_right(self) -> bool {
+        matches!(
+            self,
+            Self::Eq | Self::Ne | Self::Lt | Self::Le | Self::Gt | Self::Ge
+        )
+    }
+
+    pub fn apply(self, left: &Value, right: &Value) -> Result<Value, Error> {
+        use BinaryOp::*;
+
+        if left.is_null() || right.is_null() {
+            return Ok(if matches!(self, NullSafeEq) {
+                Truth::from(left.is_null() && right.is_null()).into()
+            } else {
+                Value::Null
+            });
+        }
+
+        let predicate = match self {
+            Eq | NullSafeEq => compare(left, right)?.is_eq(),
+            Ne => compare(left, right)?.is_ne(),
+            Lt => compare(left, right)?.is_lt(),
+            Le => compare(left, right)?.is_le(),
+            Gt => compare(left, right)?.is_gt(),
+            Ge => compare(left, right)?.is_ge(),
+            AddSigned | SubSigned | MulSigned | DivSigned(_) => {
+                let (Value::Signed(left), Value::Signed(right)) = (left, right) else {
+                    return Err(Error::TypeMismatch);
+                };
+                let result = match self {
+                    AddSigned => left.checked_add(*right),
+                    SubSigned => left.checked_sub(*right),
+                    MulSigned => left.checked_mul(*right),
+                    DivSigned(policy) if *right == 0 => {
+                        return match policy {
+                            DivisionByZero::Null => Ok(Value::Null),
+                            DivisionByZero::Error => Err(Error::DivisionByZero),
+                        };
+                    }
+                    DivSigned(_) => left.checked_div(*right),
+                    _ => unreachable!(),
+                };
+                return result.map(Value::Signed).ok_or(Error::Overflow);
+            }
+        };
+        Ok(Truth::from(predicate).into())
+    }
+}
+
+fn compare(left: &Value, right: &Value) -> Result<Ordering, Error> {
+    Ok(match (left, right) {
+        (Value::Signed(left), Value::Signed(right)) => left.cmp(right),
+        (Value::Unsigned(left), Value::Unsigned(right)) => left.cmp(right),
+        (Value::Signed(left), Value::Unsigned(right)) => compare_signed_unsigned(*left, *right),
+        (Value::Unsigned(left), Value::Signed(right)) => {
+            compare_signed_unsigned(*right, *left).reverse()
+        }
+        (Value::Binary(left), Value::Binary(right)) => left.cmp(right),
+        _ => return Err(Error::TypeMismatch),
+    })
+}
+
+fn compare_signed_unsigned(left: i64, right: u64) -> Ordering {
+    match u64::try_from(left) {
+        Ok(left) => left.cmp(&right),
+        Err(_) => Ordering::Less,
+    }
+}
+
+pub type NodeId = usize;
+
+#[derive(Clone, Debug)]
+pub enum Node {
+    Input(usize),
+    Constant(Value),
+    Binary(BinaryOp, NodeId, NodeId),
+    And(Vec<NodeId>),
+    Or(Vec<NodeId>),
+    Not(NodeId),
+    Truth(NodeId),
+    IsNull(NodeId),
+    IsNotNull(NodeId),
+    Case {
+        arms: Vec<(NodeId, NodeId)>,
+        otherwise: Option<NodeId>,
+    },
+}
+
+const MAX_DEPTH: usize = 64;
+const MAX_EVALUATION_NODES: usize = 65_536;
+
+#[derive(Debug)]
+pub struct Program {
+    nodes: Box<[Node]>,
+}
+
+impl Program {
+    /// Operands precede their consumers. Each root has bounded stack use and work,
+    /// including when operand nodes are reused.
+    pub fn prepare(nodes: Vec<Node>) -> Result<Self, Error> {
+        let mut costs = Vec::with_capacity(nodes.len());
+        for node in &nodes {
+            let mut depth = 1;
+            let mut size = 1;
+            let mut visit = |child| {
+                let (child_depth, child_size) = *costs.get(child).ok_or(Error::InvalidProgram)?;
+                depth = depth.max(child_depth + 1);
+                size += child_size;
+                if depth > MAX_DEPTH || size > MAX_EVALUATION_NODES {
+                    return Err(Error::InvalidProgram);
+                }
+                Ok(())
+            };
+            match node {
+                Node::Input(_) | Node::Constant(_) => {}
+                Node::Binary(_, left, right) => {
+                    visit(*left)?;
+                    visit(*right)?;
+                }
+                Node::And(children) | Node::Or(children) => {
+                    for &child in children {
+                        visit(child)?;
+                    }
+                }
+                Node::Not(child)
+                | Node::Truth(child)
+                | Node::IsNull(child)
+                | Node::IsNotNull(child) => {
+                    visit(*child)?;
+                }
+                Node::Case { arms, otherwise } => {
+                    for &(condition, value) in arms {
+                        visit(condition)?;
+                        visit(value)?;
+                    }
+                    if let Some(child) = otherwise {
+                        visit(*child)?;
+                    }
+                }
+            }
+            costs.push((depth, size));
+        }
+        Ok(Self {
+            nodes: nodes.into_boxed_slice(),
+        })
+    }
+
+    pub fn evaluate(&self, root: NodeId, inputs: &[Value]) -> Result<Value, Error> {
+        if root >= self.nodes.len() {
+            return Err(Error::InvalidProgram);
+        }
+        self.eval(root, inputs)
+    }
+
+    fn eval(&self, root: NodeId, inputs: &[Value]) -> Result<Value, Error> {
+        let child = |id| self.eval(id, inputs);
+        match &self.nodes[root] {
+            Node::Input(input) => inputs.get(*input).cloned().ok_or(Error::MissingInput),
+            Node::Constant(value) => Ok(value.clone()),
+            Node::Binary(op, left, right) => {
+                let left = child(*left)?;
+                if left.is_null() && op.skips_null_right() {
+                    return Ok(Value::Null);
+                }
+                op.apply(&left, &child(*right)?)
+            }
+            Node::And(children) | Node::Or(children) => {
+                let conjunction = matches!(&self.nodes[root], Node::And(_));
+                let decisive = Truth::from(!conjunction);
+                let mut unknown = false;
+                for &id in children {
+                    match child(id)?.truth()? {
+                        value if value == decisive => return Ok(value.into()),
+                        Truth::Unknown => unknown = true,
+                        _ => {}
+                    }
+                }
+                Ok(if unknown {
+                    Truth::Unknown
+                } else {
+                    Truth::from(conjunction)
+                }
+                .into())
+            }
+            Node::Not(id) => Ok(match child(*id)?.truth()? {
+                Truth::False => Truth::True,
+                Truth::True => Truth::False,
+                Truth::Unknown => Truth::Unknown,
+            }
+            .into()),
+            Node::Truth(id) => Ok(child(*id)?.truth()?.into()),
+            Node::IsNull(id) => Ok(Truth::from(child(*id)?.is_null()).into()),
+            Node::IsNotNull(id) => Ok(Truth::from(!child(*id)?.is_null()).into()),
+            Node::Case { arms, otherwise } => {
+                for &(condition, value) in arms {
+                    if child(condition)?.truth()? == Truth::True {
+                        return child(value);
+                    }
+                }
+                otherwise.map_or(Ok(Value::Null), child)
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

@@ -1,0 +1,15 @@
+load("@rules_rust//rust:defs.bzl", "rust_library", "rust_test")
+
+package(default_visibility = ["//rust:__subpackages__"])
+
+rust_library(
+    name = "sql_scalar",
+    crate_root = "src/lib.rs",
+    srcs = glob(["src/**/*.rs"]),
+    edition = "2021",
+)
+
+rust_test(
+    name = "sql_scalar_test",
+    crate = ":sql_scalar",
+)

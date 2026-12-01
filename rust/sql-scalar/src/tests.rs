@@ -1,0 +1,125 @@
+// Copyright (c) 2026 OceanBase.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+
+use super::*;
+
+fn signed(value: i64) -> Node {
+    Node::Constant(Value::Signed(value))
+}
+
+#[test]
+fn logical_nodes_preserve_nulls_and_short_circuit() {
+    let program = Program::prepare(vec![
+        Node::Constant(Value::Null),
+        signed(0),
+        signed(1),
+        Node::Binary(BinaryOp::DivSigned(DivisionByZero::Error), 2, 1),
+        Node::And(vec![0, 1, 3]),
+        Node::Or(vec![0, 2, 3]),
+        Node::And(vec![0, 2]),
+        Node::Or(vec![0, 1]),
+        Node::Or(vec![0, 3]),
+        Node::Binary(BinaryOp::Eq, 0, 3),
+        Node::Binary(BinaryOp::NullSafeEq, 0, 0),
+        Node::Case {
+            arms: vec![(0, 3), (2, 1)],
+            otherwise: Some(3),
+        },
+    ])
+    .unwrap();
+
+    for (root, expected) in [
+        (4, Ok(Value::Signed(0))),
+        (5, Ok(Value::Signed(1))),
+        (6, Ok(Value::Null)),
+        (7, Ok(Value::Null)),
+        (8, Err(Error::DivisionByZero)),
+        (9, Ok(Value::Null)),
+        (10, Ok(Value::Signed(1))),
+        (11, Ok(Value::Signed(0))),
+    ] {
+        assert_eq!(program.evaluate(root, &[]), expected, "root {root}");
+    }
+}
+
+#[test]
+fn signed_arithmetic_reports_overflow_and_handles_division_mode() {
+    let program = Program::prepare(vec![
+        Node::Input(0),
+        signed(i64::MIN),
+        signed(-1),
+        signed(0),
+        Node::Binary(BinaryOp::AddSigned, 0, 2),
+        Node::Binary(BinaryOp::DivSigned(DivisionByZero::Null), 1, 3),
+        Node::Binary(BinaryOp::DivSigned(DivisionByZero::Null), 1, 2),
+    ])
+    .unwrap();
+
+    assert_eq!(
+        program.evaluate(4, &[Value::Signed(7)]),
+        Ok(Value::Signed(6))
+    );
+    assert_eq!(program.evaluate(4, &[Value::Null]), Ok(Value::Null));
+    assert_eq!(
+        program.evaluate(4, &[Value::Signed(i64::MIN)]),
+        Err(Error::Overflow)
+    );
+    assert_eq!(program.evaluate(5, &[]), Ok(Value::Null));
+    assert_eq!(program.evaluate(6, &[]), Err(Error::Overflow));
+}
+
+#[test]
+fn resolved_comparisons_keep_integer_precision_and_binary_bytes() {
+    let program = Program::prepare(vec![
+        signed(-1),
+        signed(i64::MAX),
+        Node::Constant(Value::Unsigned(u64::MAX)),
+        Node::Constant(Value::Unsigned(i64::MAX as u64)),
+        Node::Input(0),
+        Node::Input(1),
+        Node::Binary(BinaryOp::Lt, 0, 2),
+        Node::Binary(BinaryOp::Eq, 1, 3),
+        Node::Binary(BinaryOp::Lt, 4, 5),
+    ])
+    .unwrap();
+    let bytes = [
+        Value::Binary(Arc::from([0, 255])),
+        Value::Binary(Arc::from([1, 0])),
+    ];
+
+    assert_eq!(program.evaluate(6, &[]), Ok(Value::Signed(1)));
+    assert_eq!(program.evaluate(7, &[]), Ok(Value::Signed(1)));
+    assert_eq!(program.evaluate(8, &bytes), Ok(Value::Signed(1)));
+}
+
+#[test]
+fn malformed_programs_are_rejected_at_preparation() {
+    assert!(matches!(
+        Program::prepare(vec![Node::Not(0)]),
+        Err(Error::InvalidProgram)
+    ));
+
+    let mut nodes = vec![signed(0)];
+    nodes.extend((0..MAX_DEPTH).map(Node::Not));
+    assert!(matches!(
+        Program::prepare(nodes),
+        Err(Error::InvalidProgram)
+    ));
+
+    let mut shared = vec![signed(1)];
+    shared.extend((0..16).map(|node| Node::Binary(BinaryOp::AddSigned, node, node)));
+    assert!(matches!(
+        Program::prepare(shared),
+        Err(Error::InvalidProgram)
+    ));
+}
