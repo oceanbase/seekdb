@@ -89,16 +89,8 @@ mod ffi {
             self: &Service,
             id: i64,
             offset: i64,
-            size: usize,
-            timeout_ms: u64,
-            status: &mut Status,
-        ) -> Box<IoRequest>;
-
-        fn read_at(
-            self: &Service,
-            id: i64,
-            offset: u64,
             dst: &mut [u8],
+            prefetch: bool,
             timeout_ms: u64,
             status: &mut Status,
         ) -> Box<IoRequest>;
@@ -268,50 +260,37 @@ impl Service {
         )
     }
 
-    fn read_at(
+    fn read(
         &self,
         id: i64,
-        offset: u64,
+        offset: i64,
         dst: &mut [u8],
+        prefetch: bool,
         timeout_ms: u64,
         status: &mut Status,
     ) -> Box<IoRequest> {
-        let result = self.engine().read_at(
-            FileId::from_raw(id as u64),
-            offset,
-            dst,
-            deadline(timeout_ms),
-        );
+        let id = FileId::from_raw(id as u64);
+        let offset = u64::try_from(offset).ok();
+        let deadline = deadline(timeout_ms);
+        let engine = self.engine();
+        if prefetch {
+            match engine.read(id, offset, dst.len(), deadline) {
+                // Use the caller's buffer if prefetch would exceed the shared budget.
+                Err(Error::BufferQuota) => (),
+                result => return IoRequest::submitted(result.map(Pending::Read), status),
+            }
+        }
         let mut done = 0;
-        *status = result.map(|len| done = len).into();
+        *status = engine
+            .read_into(id, offset, dst, deadline)
+            .map(|len| done = len)
+            .into();
         Box::new(IoRequest {
             pending: None,
             buffer: None,
             done,
             status: *status,
         })
-    }
-
-    fn read(
-        &self,
-        id: i64,
-        offset: i64,
-        size: usize,
-        timeout_ms: u64,
-        status: &mut Status,
-    ) -> Box<IoRequest> {
-        let offset = u64::try_from(offset).ok();
-        IoRequest::submitted(
-            self.engine()
-                .read(
-                    FileId::from_raw(id as u64),
-                    offset,
-                    size,
-                    deadline(timeout_ms),
-                )
-                .map(Pending::Read),
-            status,
-        )
     }
 }
 

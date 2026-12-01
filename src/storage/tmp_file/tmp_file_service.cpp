@@ -198,11 +198,10 @@ public:
         if (append) {
           return service->append(io.fd_, rust::Slice<const uint8_t>(
               reinterpret_cast<const uint8_t *>(io.buf_), io.size_), io.io_timeout_ms_, status);
-        } else if (Operation::PREAD == operation) {
-          return service->read_at(io.fd_, offset, rust::Slice<uint8_t>(
-              reinterpret_cast<uint8_t *>(io.buf_), io.size_), io.io_timeout_ms_, status);
         } else {
-          return service->read(io.fd_, offset, io.size_, io.io_timeout_ms_, status);
+          return service->read(io.fd_, offset, rust::Slice<uint8_t>(
+              reinterpret_cast<uint8_t *>(io.buf_), io.size_), Operation::READ == operation,
+              io.io_timeout_ms_, status);
         }
       }();
       if (OB_SUCC(ret = log_tmp_file_status(status, append ? "append" : "read", io.fd_))) {
@@ -347,10 +346,13 @@ int tmp_file_truncate(const int64_t fd, const int64_t offset)
   return OB_ISNULL(service) ? OB_NOT_INIT : convert_tmp_file_status(service->reclaim(fd, offset));
 }
 
-int tmp_file_seal(const int64_t fd)
+int tmp_file_seal(const int64_t fd, const int64_t timeout_ms)
 {
+  if (timeout_ms < 0) {
+    return OB_INVALID_ARGUMENT;
+  }
   const auto *service = tmp_file_service();
-  return OB_ISNULL(service) ? OB_NOT_INIT : convert_tmp_file_status(service->seal(fd, DEFAULT_IO_WAIT_TIME_MS));
+  return OB_ISNULL(service) ? OB_NOT_INIT : convert_tmp_file_status(service->seal(fd, timeout_ms));
 }
 
 int tmp_file_get_size(const int64_t fd, int64_t &size)

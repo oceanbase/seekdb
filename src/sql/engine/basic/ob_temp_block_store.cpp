@@ -175,9 +175,9 @@ int ObTempBlockStore::finish_add_row(bool need_dump /*true*/)
     } else {
       int64_t timeout_ms = 0;
       const uint64_t begin_io_dump_time = rdtsc();
-      if (OB_FAIL(get_timeout(timeout_ms))) {
-      } else if (write_io_handle_.is_valid() && OB_FAIL(write_io_handle_.wait())) {
-      } else if (OB_FAIL(data_plane::tmp_file_seal(io_.fd_))) {
+      if (write_io_handle_.is_valid() && OB_FAIL(write_io_handle_.wait())) {
+      } else if (OB_FAIL(get_timeout(timeout_ms))) {
+      } else if (OB_FAIL(data_plane::tmp_file_seal(io_.fd_, timeout_ms))) {
       }
       if (OB_LIKELY(nullptr != io_observer_)) {
         io_observer_->on_write_io(rdtsc() - begin_io_dump_time);

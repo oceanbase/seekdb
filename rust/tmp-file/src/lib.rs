@@ -908,9 +908,6 @@ impl Engine {
         let runtime = self.active()?;
         let runtime = runtime.as_ref().unwrap();
         let _slot = self.request_slot(deadline)?;
-        if bytes.len() as u64 > self.buffer.limit.load(Ordering::Acquire) {
-            return Err(Error::BufferQuota);
-        }
         let file = self.file(id)?;
         let mut state = file.state.lock().unwrap();
         if file.closed.load(Ordering::Acquire) {
@@ -1065,6 +1062,16 @@ impl Engine {
         dst: &mut [u8],
         deadline: Instant,
     ) -> Result<usize> {
+        self.read_into(id, Some(offset), dst, deadline)
+    }
+
+    fn read_into(
+        &self,
+        id: FileId,
+        offset: Option<u64>,
+        dst: &mut [u8],
+        deadline: Instant,
+    ) -> Result<usize> {
         let _runtime = self.active()?;
         let _slot = self.request_slot(deadline)?;
         let file = self.file(id)?;
@@ -1079,12 +1086,14 @@ impl Engine {
         if file.closed.load(Ordering::Acquire) {
             return Err(Error::Closed);
         }
-        let requested = (state.end.saturating_sub(offset)).min(dst.len() as u64) as usize;
-        let cacheable = offset >= state.prefix
-            && offset + requested as u64 <= state.memory_start(state.end)
+        let start = offset.unwrap_or(state.cursor);
+        let requested = (state.end.saturating_sub(start)).min(dst.len() as u64) as usize;
+        let cacheable = offset.is_some()
+            && start >= state.prefix
+            && start + requested as u64 <= state.memory_start(state.end)
             && (MIN_CACHED_READ..=MAX_CACHED_READ).contains(&requested);
         if cacheable {
-            if let Some(data) = state.lookup_read(offset, requested) {
+            if let Some(data) = state.lookup_read(start, requested) {
                 drop(state);
                 dst[..requested].copy_from_slice(data.as_ref().as_ref());
                 check_deadline()?;
@@ -1092,8 +1101,11 @@ impl Engine {
                 return Ok(requested);
             }
         }
-        let plan = ReadPlan::new(&state, offset, dst.len(), self.segment_size)?;
+        let plan = ReadPlan::new(&state, start, dst.len(), self.segment_size)?;
         plan.copy_tail(&state, dst);
+        if offset.is_none() {
+            state.cursor = plan.end;
+        }
         drop(state);
         let len = plan.len();
         plan.read_into(&mut dst[..len], check_deadline)?;
@@ -1101,7 +1113,7 @@ impl Engine {
             file.state
                 .lock()
                 .unwrap()
-                .cache_read(offset, &dst[..len], &self.read_cache);
+                .cache_read(start, &dst[..len], &self.read_cache);
         }
         file.record_read(len);
         Ok(len)

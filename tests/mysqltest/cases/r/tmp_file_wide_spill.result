@@ -1,0 +1,11 @@
+SELECT id, LENGTH(sort_key) AS key_bytes, next_id
+FROM (
+SELECT id, REPEAT(CHAR(64 + id), 47185920) AS sort_key,
+LEAD(id) OVER (ORDER BY REPEAT(CHAR(64 + id), 47185920)) AS next_id
+FROM tmp_wide_spill_ids
+) ordered_rows
+ORDER BY id;
+id	key_bytes	next_id
+1	47185920	2
+2	47185920	3
+3	47185920	NULL

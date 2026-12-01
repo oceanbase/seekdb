@@ -397,12 +397,25 @@ fn runtime_quota_changes_apply_to_subsequent_reservations() {
         Err(Error::DiskQuota)
     ));
     engine.configure(8192, 3);
-    assert!(matches!(
-        engine.append(file, b"1234", deadline()),
-        Err(Error::BufferQuota)
-    ));
     engine.append(file, b"abc", deadline()).unwrap();
     assert_eq!(engine.snapshot(file).unwrap().len, 6);
+    assert!(matches!(
+        engine.read(file, None, 6, deadline()),
+        Err(Error::BufferQuota)
+    ));
+    let mut bytes = [0; 6];
+    assert_eq!(
+        engine
+            .read_into(file, None, &mut bytes, deadline())
+            .unwrap(),
+        6
+    );
+    assert_eq!(&bytes, b"rowabc");
+    assert!(matches!(
+        engine.read(file, None, 1, deadline()),
+        Err(Error::End)
+    ));
+    assert_eq!(engine.usage().buffer_bytes, 0);
 }
 
 #[test]
@@ -536,6 +549,7 @@ fn one_append_larger_than_the_instance_budget_uses_the_same_buffers() {
     let engine = Engine::new(&root.0, options())
         .unwrap()
         .with_tail_budget(1024, 2048);
+    engine.configure(options().disk_limit, 1024);
     let id = engine.open(0).unwrap();
     let data: Vec<_> = (0..8600).map(|n| (n % 251) as u8).collect();
     assert_eq!(engine.append(id, &data, deadline()).unwrap(), data.len());
@@ -549,6 +563,39 @@ fn one_append_larger_than_the_instance_budget_uses_the_same_buffers() {
     assert_eq!(dst, data);
     engine.seal(id, deadline()).unwrap();
     assert_eq!(engine.usage().write_buffer_bytes, 0);
+}
+
+#[test]
+fn seal_times_out_while_writeback_is_queued() {
+    let root = TestDir::new();
+    let engine = Engine::new(
+        &root.0,
+        Options {
+            workers: 1,
+            ..options()
+        },
+    )
+    .unwrap();
+    let file = engine.open(0).unwrap();
+    engine.append(file, b"spill", deadline()).unwrap();
+    let (send, receive) = std::sync::mpsc::channel();
+    let gate = engine
+        .runtime
+        .read()
+        .unwrap()
+        .as_ref()
+        .unwrap()
+        .spawn_blocking(move || receive.recv());
+
+    let result = engine.seal(file, Instant::now() + Duration::from_millis(30));
+    send.send(()).unwrap();
+    drop(gate);
+    assert!(matches!(result, Err(Error::Timeout)));
+    engine.seal(file, deadline()).unwrap();
+    assert_eq!(engine.usage().write_buffer_bytes, 0);
+    let mut bytes = [0; 5];
+    assert_eq!(engine.read_at(file, 0, &mut bytes, deadline()).unwrap(), 5);
+    assert_eq!(&bytes, b"spill");
 }
 
 #[test]

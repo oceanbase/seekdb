@@ -86,7 +86,7 @@ int tmp_file_pread(const ObTmpFileIOInfo &io_info,
 int tmp_file_aio_write(const ObTmpFileIOInfo &io_info, ObTmpFileIOHandle &io_handle);
 int tmp_file_write(const ObTmpFileIOInfo &io_info);
 int tmp_file_truncate(int64_t fd, int64_t offset);
-int tmp_file_seal(int64_t fd);
+int tmp_file_seal(int64_t fd, int64_t timeout_ms);
 int tmp_file_get_size(int64_t fd, int64_t &file_size);
 
 } // namespace data_plane
