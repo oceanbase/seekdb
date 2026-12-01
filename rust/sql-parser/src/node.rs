@@ -217,6 +217,14 @@ impl Node {
         (node.kind == Kind::Column && !node.is_wildcard()).then(|| crate::query::name_parts(node))
     }
 
+    pub fn wildcard_path(&self) -> Option<&[Self]> {
+        match self.kind {
+            Kind::Star => Some(&[]),
+            Kind::Column if self.is_wildcard() => Some(crate::query::name_parts(self)),
+            _ => None,
+        }
+    }
+
     fn reads_user_variable(&self) -> bool {
         let mut pending = vec![self];
         while let Some(node) = pending.pop() {

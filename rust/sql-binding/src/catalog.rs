@@ -39,6 +39,7 @@ pub struct Table {
 pub struct Column {
     pub id: u64,
     pub name: Vec<u8>,
+    pub star_visible: bool,
     pub ty: ColumnType,
 }
 

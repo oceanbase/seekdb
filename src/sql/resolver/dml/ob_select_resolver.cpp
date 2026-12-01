@@ -862,22 +862,29 @@ binding::TableFacts binding::CatalogReader::read_table(
       && !schema->is_in_recyclebin() && schema->get_constraint_count() == 0
       && schema->get_foreign_key_infos().empty()) {
     facts.columns.reserve(schema->get_column_count());
-    for (int64_t i = 0; i < schema->get_column_count(); ++i) {
-      const ObColumnSchemaV2 *column = schema->get_column_schema_by_idx(i);
+    ObColumnIterByPrevNextID columns(*schema);
+    const ObColumnSchemaV2 *column = nullptr;
+    while (OB_SUCC(ret) && OB_SUCC(columns.next(column))) {
       if (column == nullptr) {
         facts.status = LookupStatus::Error;
         facts.error = OB_ERR_UNEXPECTED;
         return facts;
       }
-      if (!column->is_hidden()) {
+      if (!column->is_hidden() && !column->is_shadow_column()) {
         const auto integer = catalog_integer(column->get_data_type());
         if (!integer || column->is_default_expr_v2_column()) {
           return facts;
         }
         facts.columns.push_back(CatalogColumn{column->get_column_id(),
-            copy_name(column->get_column_name_str()), *integer, column->is_nullable(),
+            copy_name(column->get_column_name_str()), !column->is_invisible_column(),
+            *integer, column->is_nullable(),
             column->get_accuracy().get_precision()});
       }
+    }
+    if (OB_ITER_END != ret) {
+      facts.status = LookupStatus::Error;
+      facts.error = ret;
+      return facts;
     }
     facts.status = LookupStatus::Table;
     facts.id = schema->get_table_id();
@@ -906,6 +913,15 @@ int report_binding_error(const binding::ProjectionBinding &result)
       const ObString scope = ObString::make_string("field list");
       LOG_USER_ERROR(OB_ERR_BAD_FIELD_ERROR, name.length(), name.ptr(), scope.length(), scope.ptr());
       return OB_ERR_BAD_FIELD_ERROR;
+    }
+    case Status::NoTablesUsed:
+      return OB_ERR_NO_TABLES_USED;
+    case Status::DuplicateStar:
+      return OB_ERR_STAR_DUPLICATE;
+    case Status::UnknownStarTable: {
+      const ObString name = syntax_text(result.diagnostic_name);
+      LOG_USER_ERROR(OB_ERR_BAD_TABLE, name.length(), name.ptr());
+      return OB_ERR_BAD_TABLE;
     }
     case Status::CatalogError:
       return result.catalog_error;
@@ -1035,8 +1051,10 @@ int lower_projection_names(const binding::Projection &column, ObResolverParams &
   ObIAllocator &allocator = *params.allocator_;
   const auto &dtc_params = params.session_info_->get_dtc_params();
   OZ(ob_write_string(allocator, syntax_text(column.source_name), item.expr_name_));
-  OZ(ObSQLUtils::convert_sql_text_to_schema_for_storing(allocator, dtc_params,
-      item.expr_name_, ObCharset::REPLACE_UNKNOWN_CHARACTER));
+  if (!column.from_star) {
+    OZ(ObSQLUtils::convert_sql_text_to_schema_for_storing(allocator, dtc_params,
+        item.expr_name_, ObCharset::REPLACE_UNKNOWN_CHARACTER));
+  }
   OZ(ob_write_string(allocator, syntax_text(column.display_name), item.alias_name_));
   if (!column.explicit_alias && column.kind != binding::ExpressionKind::Column) {
     OZ(ObSQLUtils::convert_sql_text_to_schema_for_storing(allocator, dtc_params,

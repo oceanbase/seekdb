@@ -34,6 +34,9 @@ mod ffi {
         NoDatabase,
         MissingTable,
         UnknownColumn,
+        NoTablesUsed,
+        DuplicateStar,
+        UnknownStarTable,
         CatalogError,
     }
 
@@ -60,6 +63,7 @@ mod ffi {
     struct CatalogColumn {
         id: u64,
         name: Vec<u8>,
+        star_visible: bool,
         integer: CatalogInteger,
         nullable: bool,
         precision: i16,
@@ -98,6 +102,7 @@ mod ffi {
         precision: i16,
         source_name: Vec<u8>,
         display_name: Vec<u8>,
+        from_star: bool,
         explicit_alias: bool,
     }
 
@@ -153,6 +158,7 @@ impl CatalogSnapshot for Catalog<'_> {
                     .map(|column| Column {
                         id: column.id,
                         name: column.name,
+                        star_visible: column.star_visible,
                         ty: ColumnType {
                             integer: match column.integer {
                                 ffi::CatalogInteger::Signed8 => IntegerType::Signed8,
@@ -218,6 +224,12 @@ fn bind_projection_query(
                     result.diagnostic_name = name;
                     BindStatus::UnknownColumn
                 }
+                BindError::NoTablesUsed => BindStatus::NoTablesUsed,
+                BindError::DuplicateStar => BindStatus::DuplicateStar,
+                BindError::UnknownStarTable(name) => {
+                    result.diagnostic_name = name;
+                    BindStatus::UnknownStarTable
+                }
                 BindError::Catalog(code) => {
                     result.catalog_error = code;
                     BindStatus::CatalogError
@@ -264,8 +276,9 @@ fn bind_projection_query(
                 integer,
                 length,
                 precision,
-                source_name: column.source_name.to_vec(),
-                display_name: column.display_name.to_vec(),
+                source_name: column.source_name.into_owned(),
+                display_name: column.display_name.into_owned(),
+                from_star: column.from_star,
                 explicit_alias: column.explicit_alias,
             }
         })

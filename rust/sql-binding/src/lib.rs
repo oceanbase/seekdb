@@ -18,6 +18,8 @@ pub mod catalog;
 #[cfg(test)]
 mod tests;
 
+use std::borrow::Cow;
+
 use catalog::{CatalogSnapshot, ColumnType, RelationLookup, Table, TableName};
 use sql_parser::{LiteralKind, Node};
 
@@ -46,8 +48,9 @@ pub struct BoundTable<'sql> {
 
 pub struct OutputColumn<'sql> {
     pub expression: Expression,
-    pub source_name: &'sql [u8],
-    pub display_name: &'sql [u8],
+    pub source_name: Cow<'sql, [u8]>,
+    pub display_name: Cow<'sql, [u8]>,
+    pub from_star: bool,
     pub explicit_alias: bool,
 }
 
@@ -75,6 +78,9 @@ pub enum BindError<CatalogError> {
     NoDatabase,
     MissingTable { database: Vec<u8>, name: Vec<u8> },
     UnknownColumn(Vec<u8>),
+    NoTablesUsed,
+    DuplicateStar,
+    UnknownStarTable(Vec<u8>),
     Catalog(CatalogError),
 }
 
@@ -127,6 +133,10 @@ pub fn bind_query<'sql, C: CatalogSnapshot>(
                 })
         }) {
             expressions.push(ProjectionInput::Column(path));
+        } else if let Some(qualifiers) = node.wildcard_path().filter(|path| {
+            path.len() <= 2 && path.iter().all(|part| ordinary_identifier(part.as_text()))
+        }) {
+            expressions.push(ProjectionInput::Star(qualifiers));
         } else {
             return Ok(None);
         }
@@ -178,6 +188,7 @@ pub fn bind_query<'sql, C: CatalogSnapshot>(
         None
     };
     let mut projection = Vec::with_capacity(expressions.len());
+    let mut has_bare_star = false;
     for (item, input) in query.projections().zip(expressions) {
         let (expression, column_name) = match input {
             ProjectionInput::Literal(literal) => (literal, None),
@@ -187,6 +198,38 @@ pub fn bind_query<'sql, C: CatalogSnapshot>(
                     bind_column(path, relation, table, context.case_sensitive_table_names)?;
                 (expression, Some(name))
             }
+            ProjectionInput::Star(qualifiers) => {
+                if qualifiers.is_empty() && std::mem::replace(&mut has_bare_star, true) {
+                    return Err(BindError::DuplicateStar);
+                }
+                let Some((relation, table)) = &resolved_source else {
+                    return Err(if qualifiers.is_empty() {
+                        BindError::NoTablesUsed
+                    } else {
+                        BindError::UnknownStarTable(qualified_name(qualifiers))
+                    });
+                };
+                if !matches_qualifiers(qualifiers, relation, context.case_sensitive_table_names) {
+                    return Err(BindError::UnknownStarTable(qualified_name(qualifiers)));
+                }
+                projection.extend(
+                    table
+                        .columns
+                        .iter()
+                        .filter(|column| column.star_visible)
+                        .map(|column| OutputColumn {
+                            expression: Expression::Column {
+                                id: column.id,
+                                ty: column.ty,
+                            },
+                            source_name: Cow::Owned(column.name.clone()),
+                            display_name: Cow::Owned(column.name.clone()),
+                            from_star: true,
+                            explicit_alias: false,
+                        }),
+                );
+                continue;
+            }
         };
         let span = item.expression().span();
         let source = original_sql
@@ -195,12 +238,13 @@ pub fn bind_query<'sql, C: CatalogSnapshot>(
         let names = sql_parser::projection_names(item, source, None, false);
         projection.push(OutputColumn {
             expression,
-            source_name: names.expression,
-            display_name: if names.has_alias {
+            source_name: Cow::Borrowed(names.expression),
+            display_name: Cow::Borrowed(if names.has_alias {
                 names.explicit_alias
             } else {
                 column_name.unwrap_or(names.alias)
-            },
+            }),
+            from_star: false,
             explicit_alias: names.has_alias,
         });
     }
@@ -213,6 +257,7 @@ pub fn bind_query<'sql, C: CatalogSnapshot>(
 enum ProjectionInput<'a> {
     Literal(Expression),
     Column(&'a [Node]),
+    Star(&'a [Node]),
 }
 
 fn ordinary_identifier(name: &[u8]) -> bool {
@@ -232,24 +277,7 @@ fn bind_column<'sql, E>(
     let [qualifier @ .., name] = path else {
         unreachable!("nonempty column path")
     };
-    let matches = |a: &[u8], b: &[u8]| {
-        if case_sensitive {
-            a == b
-        } else {
-            a.eq_ignore_ascii_case(b)
-        }
-    };
-    let visible_table = relation.alias.unwrap_or(&relation.name);
-    let in_scope = match qualifier {
-        [] => true,
-        [table] => matches(table.as_text(), visible_table),
-        [database, table] => {
-            matches(database.as_text(), &relation.database)
-                && matches(table.as_text(), visible_table)
-        }
-        _ => unreachable!("column path has at most three parts"),
-    };
-    if in_scope {
+    if matches_qualifiers(qualifier, relation, case_sensitive) {
         if let Some(column) = table
             .columns
             .iter()
@@ -264,12 +292,34 @@ fn bind_column<'sql, E>(
             ));
         }
     }
-    Err(BindError::UnknownColumn(
-        path.iter()
-            .map(Node::as_text)
-            .collect::<Vec<_>>()
-            .join(&b'.'),
-    ))
+    Err(BindError::UnknownColumn(qualified_name(path)))
+}
+
+fn qualified_name(path: &[Node]) -> Vec<u8> {
+    path.iter()
+        .map(Node::as_text)
+        .collect::<Vec<_>>()
+        .join(&b'.')
+}
+
+fn matches_qualifiers(qualifier: &[Node], relation: &BoundTable<'_>, case_sensitive: bool) -> bool {
+    let matches = |a: &[u8], b: &[u8]| {
+        if case_sensitive {
+            a == b
+        } else {
+            a.eq_ignore_ascii_case(b)
+        }
+    };
+    let visible_table = relation.alias.unwrap_or(&relation.name);
+    match qualifier {
+        [] => true,
+        [table] => matches(table.as_text(), visible_table),
+        [database, table] => {
+            matches(database.as_text(), &relation.database)
+                && matches(table.as_text(), visible_table)
+        }
+        _ => unreachable!("column path has at most three parts"),
+    }
 }
 
 fn bind_literal(node: &Node, context: QueryContext<'_>) -> Option<Expression> {

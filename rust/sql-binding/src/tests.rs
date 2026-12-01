@@ -27,15 +27,28 @@ impl CatalogSnapshot for TestCatalog {
             RelationLookup::Table(Table {
                 id: 910,
                 version: 13,
-                columns: vec![Column {
-                    id: 19,
-                    name: b"Id".to_vec(),
-                    ty: ColumnType {
-                        integer: IntegerType::Signed32,
-                        nullable: true,
-                        precision: 11,
+                columns: vec![
+                    Column {
+                        id: 19,
+                        name: b"Id".to_vec(),
+                        star_visible: true,
+                        ty: ColumnType {
+                            integer: IntegerType::Signed32,
+                            nullable: true,
+                            precision: 11,
+                        },
                     },
-                }],
+                    Column {
+                        id: 20,
+                        name: b"secret".to_vec(),
+                        star_visible: false,
+                        ty: ColumnType {
+                            integer: IntegerType::Signed64,
+                            nullable: false,
+                            precision: 20,
+                        },
+                    },
+                ],
             })
         } else {
             RelationLookup::Missing
@@ -77,7 +90,7 @@ fn binds_visible_column_and_keeps_spelling_and_dependency() {
     let [column] = bound.projection.as_slice() else {
         panic!("expected one field")
     };
-    assert_eq!(column.display_name, b"iD");
+    assert_eq!(column.display_name.as_ref(), b"iD");
     assert!(matches!(
         column.expression,
         Expression::Column {
@@ -121,4 +134,47 @@ fn keeps_pseudo_columns_on_legacy_resolution_during_migration() {
         &mut TestCatalog,
     );
     assert!(matches!(bound, Ok(None)));
+}
+
+#[test]
+fn wildcard_uses_catalog_order_and_does_not_expand_invisible_columns() {
+    let sql = b"SELECT tab.*, secret FROM tab";
+    let parsed = parse_query(sql);
+    let bound = bind_query(
+        parsed.root(),
+        sql,
+        QueryContext {
+            default_database: b"db",
+            parameterized: true,
+            ..QueryContext::default()
+        },
+        &mut TestCatalog,
+    )
+    .unwrap()
+    .unwrap();
+    let fields = bound
+        .projection
+        .iter()
+        .map(|field| (field.display_name.as_ref(), field.from_star))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        fields,
+        vec![(b"Id".as_slice(), true), (b"secret".as_slice(), false)]
+    );
+}
+
+#[test]
+fn rejects_duplicate_unqualified_star() {
+    let sql = b"SELECT *, * FROM tab";
+    let parsed = parse_query(sql);
+    let result = bind_query(
+        parsed.root(),
+        sql,
+        QueryContext {
+            default_database: b"db",
+            ..QueryContext::default()
+        },
+        &mut TestCatalog,
+    );
+    assert!(matches!(result, Err(BindError::DuplicateStar)));
 }
