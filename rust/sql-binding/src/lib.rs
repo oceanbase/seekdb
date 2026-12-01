@@ -14,6 +14,7 @@
 
 mod bridge;
 pub mod catalog;
+mod namespace;
 mod parameters;
 mod predicate;
 mod sources;
@@ -27,6 +28,7 @@ use std::borrow::Cow;
 use catalog::{CatalogSnapshot, Column, ColumnType, RelationLookup, Table, TableName};
 use sql_parser::{query::NamedTable, LiteralKind, Node, NodeKind, ParameterEffects};
 
+use namespace::{bind_column, Namespace};
 pub use parameters::{
     BoundParameter, ParameterFacts, ParameterLookup, ParameterType, ProjectionTemplate,
 };
@@ -102,7 +104,7 @@ pub struct OutputColumn<'sql> {
 pub enum Expression {
     Null,
     Parameter(BoundParameter),
-    Column(ColumnRef),
+    Column(ValueRef),
     SignedInteger {
         value: i64,
         length: i16,
@@ -115,15 +117,39 @@ pub enum Expression {
     },
 }
 
+#[derive(Clone, Copy)]
 pub struct ColumnRef {
     pub relation: RelationId,
     pub id: u64,
     pub ty: ColumnType,
 }
 
+#[derive(Clone, Copy)]
+pub enum ValueRef {
+    Column(ColumnRef),
+    Coalesced { index: usize, ty: ColumnType },
+}
+
+impl ValueRef {
+    pub fn ty(self) -> ColumnType {
+        match self {
+            Self::Column(column) => column.ty,
+            Self::Coalesced { ty, .. } => ty,
+        }
+    }
+
+    fn extend_null(&mut self) {
+        match self {
+            Self::Column(column) => column.ty.nullable = true,
+            Self::Coalesced { ty, .. } => ty.nullable = true,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ColumnScope {
     FieldList,
+    From,
     Where,
     On,
 }
@@ -142,6 +168,7 @@ pub enum BindError<CatalogError> {
     NoTablesUsed,
     DuplicateStar,
     UnknownStarTable(Vec<u8>),
+    QualifiedUsingColumn,
     Catalog(CatalogError),
 }
 
@@ -180,7 +207,12 @@ fn bind_delete<'sql, C: CatalogSnapshot>(
     if scope[0].facts.has_triggers {
         return Ok(None);
     }
-    let Some(filter) = filter.bind(&scope, context.query, ColumnScope::Where)? else {
+    let Some(filter) = filter.bind(
+        &Namespace::from_tables(&scope),
+        context.query,
+        ColumnScope::Where,
+    )?
+    else {
         return Ok(None);
     };
     if context.safe_updates && filter.is_empty() {
@@ -314,10 +346,20 @@ pub fn bind_query<'sql, C: CatalogSnapshot + ParameterFacts>(
             return Ok(None);
         }
     }
-    let Some(BoundFrom { scope, sources }) = sources.bind(context, catalog)? else {
+    let Some(BoundFrom {
+        scope,
+        sources,
+        row,
+    }) = sources.bind(context, catalog)?
+    else {
         return Ok(None);
     };
-    let Some(filter) = filter.bind(&scope, context, ColumnScope::Where)? else {
+    let namespace = Namespace {
+        tables: &scope,
+        rows: row.as_ref().map(|row| [row.columns.as_slice(), &[]]),
+        full_keys: row.as_ref().map_or(&[], |row| row.full_keys.as_slice()),
+    };
+    let Some(filter) = filter.bind(&namespace, context, ColumnScope::Where)? else {
         return Ok(None);
     };
     let mut projection = Vec::with_capacity(expressions.len());
@@ -334,10 +376,14 @@ pub fn bind_query<'sql, C: CatalogSnapshot + ParameterFacts>(
                 };
                 (Expression::Parameter(parameter), None)
             }
-            ProjectionInput::Column(path) => (
-                Expression::Column(bind_column(path, &scope, context, ColumnScope::FieldList)?),
-                path.last().map(Node::as_text),
-            ),
+            ProjectionInput::Column(path) => {
+                let value = bind_column(path, &namespace, context, ColumnScope::FieldList)?;
+                let name = match value {
+                    ValueRef::Column(_) => path.last().map(Node::as_text),
+                    ValueRef::Coalesced { .. } => None,
+                };
+                (Expression::Column(value), name)
+            }
             ProjectionInput::Star(qualifiers) => {
                 if qualifiers.is_empty() && std::mem::replace(&mut has_bare_star, true) {
                     return Err(BindError::DuplicateStar);
@@ -345,27 +391,37 @@ pub fn bind_query<'sql, C: CatalogSnapshot + ParameterFacts>(
                 if qualifiers.is_empty() && scope.is_empty() {
                     return Err(BindError::NoTablesUsed);
                 }
+                if qualifiers.is_empty() {
+                    if let Some(row) = &row {
+                        projection.extend(
+                            row.columns
+                                .iter()
+                                .filter(|column| column.visible)
+                                .map(|column| star_column(&column.name, column.star_value)),
+                        );
+                        continue;
+                    }
+                }
                 let mut matched = false;
                 for table in &scope {
                     if !matches_qualifiers(qualifiers, &table.relation, context) {
                         continue;
                     }
                     matched = true;
-                    projection.extend(
-                        table
-                            .facts
-                            .columns
-                            .iter()
-                            .filter(|column| column.star_visible)
-                            .map(|column| OutputColumn {
-                                expression: Expression::Column(table.column_ref(column)),
-                                source_name: Cow::Owned(column.name.clone()),
-                                display_name: Cow::Owned(column.name.clone()),
-                                from_star: true,
-                                explicit_alias: false,
-                                parameter_template: None,
-                            }),
-                    );
+                    for column in table
+                        .facts
+                        .columns
+                        .iter()
+                        .filter(|column| column.star_visible)
+                    {
+                        if !qualifiers.is_empty() {
+                            namespace.check_qualifier(table, &column.name)?;
+                        }
+                        projection.push(star_column(
+                            &column.name,
+                            ValueRef::Column(table.column_ref(column)),
+                        ));
+                    }
                 }
                 if !matched {
                     return Err(BindError::UnknownStarTable(qualified_name(
@@ -413,6 +469,17 @@ pub fn bind_query<'sql, C: CatalogSnapshot + ParameterFacts>(
         sources,
         filter,
     }))
+}
+
+fn star_column(name: &[u8], value: ValueRef) -> OutputColumn<'static> {
+    OutputColumn {
+        expression: Expression::Column(value),
+        source_name: Cow::Owned(name.to_vec()),
+        display_name: Cow::Owned(name.to_vec()),
+        from_star: true,
+        explicit_alias: false,
+        parameter_template: None,
+    }
 }
 
 type Scope<'sql> = [ScopedTable<'sql>];
@@ -593,40 +660,6 @@ fn ordinary_identifier(name: &[u8]) -> bool {
         && name
             .iter()
             .all(|byte| byte.is_ascii_alphanumeric() || *byte == b'_')
-}
-
-fn bind_column<E>(
-    path: &[Node],
-    scope: &Scope<'_>,
-    context: QueryContext<'_>,
-    column_scope: ColumnScope,
-) -> Result<ColumnRef, BindError<E>> {
-    let [qualifier @ .., name] = path else {
-        unreachable!("nonempty column path")
-    };
-    let mut matches = scope.iter().filter_map(|table| {
-        if !matches_qualifiers(qualifier, &table.relation, context) {
-            return None;
-        }
-        column_named(&table.facts, name.as_text()).map(|column| table.column_ref(column))
-    });
-    let diagnostic = || {
-        qualified_name(
-            path,
-            if context.lowercase_table_names {
-                qualifier.len()
-            } else {
-                0
-            },
-        )
-    };
-    let column = matches
-        .next()
-        .ok_or_else(|| BindError::UnknownColumn(diagnostic(), column_scope))?;
-    if matches.next().is_some() {
-        return Err(BindError::AmbiguousColumn(diagnostic(), column_scope));
-    }
-    Ok(column)
 }
 
 fn column_named<'a>(table: &'a Table, name: &[u8]) -> Option<&'a Column> {

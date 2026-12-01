@@ -12,17 +12,21 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::ops::Range;
+use std::{
+    collections::{HashMap, HashSet},
+    ops::Range,
+};
 
 use sql_parser::{
     query::{JoinConstraint, NamedTable},
     JoinKind, Node,
 };
 
-use crate::predicate::{Conditions, Predicate};
+use crate::namespace::{unique, FullJoinKeys, Namespace, RowColumn};
+use crate::predicate::{comparable, Comparison, Conditions, Predicate};
 use crate::{
-    append_relation, read_relations, BindError, CatalogSnapshot, ColumnScope, QueryContext,
-    RelationId, ScopedTable,
+    append_relation, ordinary_identifier, read_relations, BindError, CatalogSnapshot, ColumnScope,
+    QueryContext, RelationId, Scope, ScopedTable, ValueRef,
 };
 
 #[derive(Clone, Copy)]
@@ -40,40 +44,155 @@ pub enum Source {
         left: SourceId,
         right: SourceId,
         conditions: Vec<Predicate>,
+        keys: Vec<JoinKey>,
     },
+}
+
+pub struct JoinKey {
+    pub name: Vec<u8>,
+    pub coalesced: Option<CoalescedColumn>,
+}
+
+pub struct CoalescedColumn {
+    pub index: usize,
+    pub left: ValueRef,
+    pub right: ValueRef,
+}
+
+impl CoalescedColumn {
+    fn value(&self) -> ValueRef {
+        let mut ty = self.left.ty();
+        let right = self.right.ty();
+        ty.precision = ty.precision.max(right.precision);
+        ty.length = ty.length.max(right.length);
+        ty.nullable |= right.nullable;
+        ValueRef::Coalesced {
+            index: self.index,
+            ty,
+        }
+    }
 }
 
 pub(crate) struct SourceInput<'sql> {
     names: Vec<NamedTable<'sql>>,
     nodes: Vec<(SourceId, SourceInputNode<'sql>)>,
     roots: Vec<SourceId>,
+    needs_rows: bool,
 }
 
 pub(crate) struct BoundFrom<'sql> {
     pub(crate) scope: Vec<ScopedTable<'sql>>,
     pub(crate) sources: Sources,
+    pub(crate) row: Option<JoinRow>,
 }
 
 enum SourceInputNode<'sql> {
     Table,
-    Join {
-        kind: JoinKind,
-        left: SourceId,
-        right: SourceId,
-        tables: Range<usize>,
-        right_start: usize,
-        conditions: Conditions<'sql>,
-    },
+    Join(JoinInput<'sql>),
+}
+
+struct JoinInput<'sql> {
+    kind: JoinKind,
+    left: SourceId,
+    right: SourceId,
+    tables: Range<usize>,
+    right_start: usize,
+    constraint: ConstraintInput<'sql>,
+}
+
+enum ConstraintInput<'sql> {
+    On(Conditions<'sql>),
+    Using(&'sql [Node]),
+    Natural,
 }
 
 enum Visit<'sql> {
     Enter(&'sql Node),
-    FinishJoin(SourceId, JoinKind, Conditions<'sql>),
+    FinishJoin(SourceId, JoinKind, ConstraintInput<'sql>),
 }
 
 struct Subtree {
     id: SourceId,
     first_table: usize,
+}
+
+#[derive(Default)]
+pub(crate) struct JoinRow {
+    pub(crate) columns: Vec<RowColumn>,
+    pub(crate) full_keys: Vec<FullJoinKeys>,
+    star_merges: HashMap<Vec<u8>, ValueRef>,
+    joined: bool,
+}
+
+impl JoinRow {
+    fn from_table(table: &ScopedTable<'_>) -> Self {
+        Self {
+            columns: table
+                .facts
+                .columns
+                .iter()
+                .map(|column| RowColumn {
+                    name: column.name.clone(),
+                    value: ValueRef::Column(table.column_ref(column)),
+                    star_value: ValueRef::Column(table.column_ref(column)),
+                    visible: column.star_visible,
+                })
+                .collect(),
+            ..Self::default()
+        }
+    }
+
+    fn using_value<E>(&self, name: &[u8]) -> Result<ValueRef, BindError<E>> {
+        unique(
+            self.columns
+                .iter()
+                .filter(|column| column.name.eq_ignore_ascii_case(name))
+                .map(|column| column.value),
+            || name.to_vec(),
+            ColumnScope::From,
+        )
+    }
+
+    fn extend_null(&mut self) {
+        for column in &mut self.columns {
+            column.value.extend_null();
+            column.star_value.extend_null();
+        }
+        for value in self.star_merges.values_mut() {
+            value.extend_null();
+        }
+    }
+}
+
+struct JoinRows {
+    rows: Vec<Option<JoinRow>>,
+    next_coalesced: usize,
+}
+
+impl JoinRows {
+    fn finish(mut self, roots: &[SourceId]) -> JoinRow {
+        let mut root_rows = Vec::with_capacity(roots.len());
+        let mut overrides = HashMap::new();
+        for root in roots {
+            let mut row = self.rows[root.0].take().expect("root output");
+            overrides.extend(row.star_merges.drain());
+            root_rows.push(row);
+        }
+        let mut combined = JoinRow::default();
+        for mut row in root_rows {
+            if row.joined && !overrides.is_empty() {
+                // Bare stars of joined roots reuse coalesced keys from the joined roots in FROM order.
+                for column in &mut row.columns {
+                    if let Some(value) = overrides.get(&column.name.to_ascii_lowercase()) {
+                        column.star_value = *value;
+                    }
+                }
+            }
+            combined.columns.append(&mut row.columns);
+            combined.full_keys.append(&mut row.full_keys);
+        }
+        combined
+    }
 }
 
 impl<'sql> SourceInput<'sql> {
@@ -82,6 +201,7 @@ impl<'sql> SourceInput<'sql> {
             names: Vec::new(),
             nodes: Vec::new(),
             roots: Vec::with_capacity(roots.len()),
+            needs_rows: false,
         };
         let mut next_id = 0;
         let mut pending = Vec::new();
@@ -102,29 +222,42 @@ impl<'sql> SourceInput<'sql> {
                             input.nodes.push((id, SourceInputNode::Table));
                         } else {
                             let join = node.as_joined_table()?;
-                            let conditions = match join.constraint {
-                                JoinConstraint::None => Conditions::default(),
-                                JoinConstraint::On(node) => Conditions::read(Some(node))?,
-                                JoinConstraint::Using(_) | JoinConstraint::Natural => return None,
+                            let constraint = match join.constraint {
+                                JoinConstraint::None => ConstraintInput::On(Conditions::default()),
+                                JoinConstraint::On(node) => {
+                                    ConstraintInput::On(Conditions::read(Some(node))?)
+                                }
+                                JoinConstraint::Using(names) => {
+                                    if !names.iter().all(|name| ordinary_identifier(name.as_text()))
+                                    {
+                                        return None;
+                                    }
+                                    input.needs_rows = true;
+                                    ConstraintInput::Using(names)
+                                }
+                                JoinConstraint::Natural => {
+                                    input.needs_rows = true;
+                                    ConstraintInput::Natural
+                                }
                             };
-                            pending.push(Visit::FinishJoin(id, join.kind, conditions));
+                            pending.push(Visit::FinishJoin(id, join.kind, constraint));
                             pending.push(Visit::Enter(join.right));
                             pending.push(Visit::Enter(join.left));
                         }
                     }
-                    Visit::FinishJoin(id, kind, conditions) => {
+                    Visit::FinishJoin(id, kind, constraint) => {
                         let right = completed.pop().expect("right join input");
                         let left = completed.pop().expect("left join input");
                         input.nodes.push((
                             id,
-                            SourceInputNode::Join {
+                            SourceInputNode::Join(JoinInput {
                                 kind,
                                 left: left.id,
                                 right: right.id,
                                 tables: left.first_table..input.names.len(),
                                 right_start: right.first_table,
-                                conditions,
-                            },
+                                constraint,
+                            }),
                         ));
                         completed.push(Subtree {
                             id,
@@ -149,6 +282,10 @@ impl<'sql> SourceInput<'sql> {
         };
         let mut scope = Vec::with_capacity(count);
         let mut nodes = Vec::with_capacity(self.nodes.len());
+        let mut rows = self.needs_rows.then(|| JoinRows {
+            rows: (0..self.nodes.len()).map(|_| None).collect(),
+            next_coalesced: 0,
+        });
         for (id, node) in self.nodes {
             let source = match node {
                 SourceInputNode::Table => {
@@ -157,46 +294,232 @@ impl<'sql> SourceInput<'sql> {
                     else {
                         return Ok(None);
                     };
+                    if let Some(rows) = &mut rows {
+                        rows.rows[id.0] = Some(JoinRow::from_table(&scope[relation.0]));
+                    }
                     Source::Table(relation)
                 }
-                SourceInputNode::Join {
-                    kind,
-                    left,
-                    right,
-                    tables,
-                    right_start,
-                    conditions,
-                } => {
-                    let Some(conditions) =
-                        conditions.bind(&scope[tables.clone()], context, ColumnScope::On)?
-                    else {
+                SourceInputNode::Join(join) => {
+                    let Some(source) = join.bind(id, &mut scope, rows.as_mut(), context)? else {
                         return Ok(None);
                     };
-                    let nullable = match kind {
-                        JoinKind::Left => right_start..tables.end,
-                        JoinKind::Right => tables.start..right_start,
-                        JoinKind::Full => tables,
-                        _ => 0..0,
-                    };
-                    for table in &mut scope[nullable] {
-                        table.null_extended = true;
-                    }
-                    Source::Join {
-                        kind,
-                        left,
-                        right,
-                        conditions,
-                    }
+                    source
                 }
             };
             nodes.push((id, source));
         }
+        let row = rows.map(|rows| rows.finish(&self.roots));
         Ok(Some(BoundFrom {
             scope,
             sources: Sources {
                 nodes,
                 roots: self.roots,
             },
+            row,
         }))
     }
+}
+
+impl JoinInput<'_> {
+    fn bind<E>(
+        self,
+        id: SourceId,
+        scope: &mut Scope<'_>,
+        rows: Option<&mut JoinRows>,
+        context: QueryContext<'_>,
+    ) -> Result<Option<Source>, BindError<E>> {
+        let kind = self.kind;
+        let left = self.left;
+        let right = self.right;
+        let (conditions, keys) = if let Some(rows) = rows {
+            let mut left_row = rows.rows[left.0].take().expect("left output");
+            let mut right_row = rows.rows[right.0].take().expect("right output");
+            let mut full_keys = Vec::new();
+            if kind == JoinKind::Full {
+                full_keys.append(&mut left_row.full_keys);
+                full_keys.append(&mut right_row.full_keys);
+            }
+            let Some((conditions, keys)) = self.bind_constraint(
+                scope,
+                &left_row,
+                &right_row,
+                &full_keys,
+                context,
+                &mut rows.next_coalesced,
+            )?
+            else {
+                return Ok(None);
+            };
+            if kind == JoinKind::Right || kind == JoinKind::Full {
+                left_row.extend_null();
+            }
+            if kind == JoinKind::Left || kind == JoinKind::Full {
+                right_row.extend_null();
+            }
+            if kind == JoinKind::Full && !keys.is_empty() {
+                full_keys.push(FullJoinKeys {
+                    tables: self.tables.clone(),
+                    names: keys.iter().map(|key| key.name.clone()).collect(),
+                });
+            }
+            let mut star_merges = if kind == JoinKind::Right {
+                right_row.star_merges
+            } else {
+                left_row.star_merges
+            };
+            for key in &keys {
+                if let Some(merged) = &key.coalesced {
+                    star_merges.insert(key.name.to_ascii_lowercase(), merged.value());
+                }
+            }
+            let columns = merge_columns(left_row.columns, right_row.columns, kind, &keys);
+            rows.rows[id.0] = Some(JoinRow {
+                columns,
+                full_keys,
+                star_merges,
+                joined: true,
+            });
+            (conditions, keys)
+        } else {
+            let ConstraintInput::On(conditions) = self.constraint else {
+                unreachable!("USING requires row outputs");
+            };
+            let Some(conditions) = conditions.bind(
+                &Namespace::from_tables(&scope[self.tables.clone()]),
+                context,
+                ColumnScope::On,
+            )?
+            else {
+                return Ok(None);
+            };
+            (conditions, Vec::new())
+        };
+        let nullable = match kind {
+            JoinKind::Left => self.right_start..self.tables.end,
+            JoinKind::Right => self.tables.start..self.right_start,
+            JoinKind::Full => self.tables,
+            _ => 0..0,
+        };
+        for table in &mut scope[nullable] {
+            table.null_extended = true;
+        }
+        Ok(Some(Source::Join {
+            kind,
+            left,
+            right,
+            conditions,
+            keys,
+        }))
+    }
+
+    fn bind_constraint<E>(
+        &self,
+        scope: &Scope<'_>,
+        left_row: &JoinRow,
+        right_row: &JoinRow,
+        full_keys: &[FullJoinKeys],
+        context: QueryContext<'_>,
+        next_coalesced: &mut usize,
+    ) -> Result<Option<JoinConstraintBinding>, BindError<E>> {
+        let names: Vec<&[u8]> = match &self.constraint {
+            ConstraintInput::On(conditions) => {
+                let namespace = Namespace {
+                    tables: &scope[self.tables.clone()],
+                    rows: Some([left_row.columns.as_slice(), right_row.columns.as_slice()]),
+                    full_keys,
+                };
+                return conditions
+                    .bind(&namespace, context, ColumnScope::On)
+                    .map(|conditions| conditions.map(|conditions| (conditions, Vec::new())));
+            }
+            ConstraintInput::Using(names) => names.iter().map(Node::as_text).collect(),
+            ConstraintInput::Natural => natural_names(scope, self.tables.clone(), self.right_start),
+        };
+        let mut seen = HashSet::with_capacity(names.len());
+        let mut keys = Vec::new();
+        let mut conditions = Vec::new();
+        for name in names {
+            if !seen.insert(name.to_ascii_lowercase()) {
+                continue;
+            }
+            let right = right_row.using_value(name)?;
+            let left = left_row.using_value(name)?;
+            if !comparable(left, right) {
+                return Ok(None);
+            }
+            conditions.push(Predicate::Compare {
+                operator: Comparison::Equal,
+                left,
+                right,
+            });
+            let coalesced = (self.kind == JoinKind::Full).then(|| {
+                let index = *next_coalesced;
+                *next_coalesced += 1;
+                CoalescedColumn { index, left, right }
+            });
+            keys.push(JoinKey {
+                name: name.to_vec(),
+                coalesced,
+            });
+        }
+        Ok(Some((conditions, keys)))
+    }
+}
+
+type JoinConstraintBinding = (Vec<Predicate>, Vec<JoinKey>);
+
+fn natural_names<'a>(
+    scope: &'a Scope<'_>,
+    tables: Range<usize>,
+    right_start: usize,
+) -> Vec<&'a [u8]> {
+    let right: HashSet<_> = scope[right_start..tables.end]
+        .iter()
+        .flat_map(|table| &table.facts.columns)
+        .map(|column| column.name.to_ascii_lowercase())
+        .collect();
+    scope[tables.start..right_start]
+        .iter()
+        .flat_map(|table| &table.facts.columns)
+        .map(|column| column.name.as_slice())
+        .filter(|name| right.contains(&name.to_ascii_lowercase()))
+        .collect()
+}
+
+fn merge_columns(
+    mut left: Vec<RowColumn>,
+    mut right: Vec<RowColumn>,
+    kind: JoinKind,
+    keys: &[JoinKey],
+) -> Vec<RowColumn> {
+    if keys.is_empty() {
+        left.append(&mut right);
+        return left;
+    }
+    if kind == JoinKind::Right {
+        std::mem::swap(&mut left, &mut right);
+    }
+    let mut common = Vec::with_capacity(keys.len());
+    let mut rest = Vec::new();
+    for mut column in left {
+        let key = keys
+            .iter()
+            .find(|key| key.name.eq_ignore_ascii_case(&column.name));
+        match key {
+            Some(key) => {
+                if let Some(merged) = &key.coalesced {
+                    column.value = merged.value();
+                }
+                common.push(column);
+            }
+            None => rest.push(column),
+        }
+    }
+    common.append(&mut rest);
+    common.extend(right.into_iter().filter(|column| {
+        !keys
+            .iter()
+            .any(|key| key.name.eq_ignore_ascii_case(&column.name))
+    }));
+    common
 }

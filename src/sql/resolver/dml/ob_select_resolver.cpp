@@ -1042,12 +1042,19 @@ int binding::bind(const peg::Node &syntax, const ObResolverParams &params,
 int binding::report_error(const StatementBinding &result)
 {
   using Status = binding::BindStatus;
-  const auto scope_name = result.diagnostic_scope == ColumnScope::On ? T_ON_SCOPE
-      : result.diagnostic_scope == ColumnScope::Where ? T_WHERE_SCOPE : T_FIELD_LIST_SCOPE;
+  ObStmtScope scope_name = T_FIELD_LIST_SCOPE;
+  switch (result.diagnostic_scope) {
+    case ColumnScope::From: scope_name = T_FROM_SCOPE; break;
+    case ColumnScope::On: scope_name = T_ON_SCOPE; break;
+    case ColumnScope::Where: scope_name = T_WHERE_SCOPE; break;
+    default: break;
+  }
   const ObString scope = ObString::make_string(get_scope_name(scope_name));
   switch (result.status) {
     case Status::MissingParameter:
       return OB_ERR_BIND_VARIABLE_NOT_EXIST;
+    case Status::QualifiedUsingColumn:
+      return OB_ERR_QUALIFIER_EXISTS_FOR_USING_COLUMN;
     case Status::NoDatabase:
       return OB_ERR_NO_DB_SELECTED;
     case Status::SafeUpdatesRequiresFilter:
@@ -1154,10 +1161,26 @@ int binding::lower_column(uint64_t column_id, const ObTableSchema &schema, Table
 
 namespace {
 
-int lower_column_ref(const binding::ColumnBinding &column, const binding::CatalogReader &catalog,
-                     ObDMLStmt &stmt, ObResolverParams &params, ObRawExpr *&expr)
+struct BoundExpressions {
+  const binding::CatalogReader &catalog;
+  ObDMLStmt &stmt;
+  ObResolverParams &params;
+  ObSEArray<ObRawExpr *, 4> coalesced;
+
+  int lower(const binding::ValueBinding &value, ObRawExpr *&expr);
+  int predicates(const rust::Vec<binding::PredicateBinding> &predicates,
+                 ObIArray<ObRawExpr *> &conditions);
+  int join_keys(const rust::Vec<binding::JoinKeyBinding> &keys, ResolverJoinInfo *compatibility);
+};
+
+int BoundExpressions::lower(const binding::ValueBinding &column, ObRawExpr *&expr)
 {
   int ret = OB_SUCCESS;
+  if (column.coalesced) {
+    CK(column.relation < static_cast<size_t>(coalesced.count()));
+    OX(expr = coalesced.at(column.relation));
+    return ret;
+  }
   const ObTableSchema *schema = catalog.table(column.relation);
   TableItem *table = column.relation < static_cast<size_t>(stmt.get_table_size())
       ? stmt.get_table_item(column.relation) : nullptr;
@@ -1181,9 +1204,8 @@ ObItemType comparison_item_type(binding::PredicateKind kind)
   }
 }
 
-int lower_predicates(const rust::Vec<binding::PredicateBinding> &predicates,
-                     const binding::CatalogReader &catalog, ObDMLStmt &stmt,
-                     ObResolverParams &params, ObIArray<ObRawExpr *> &conditions)
+int BoundExpressions::predicates(const rust::Vec<binding::PredicateBinding> &predicates,
+                                 ObIArray<ObRawExpr *> &conditions)
 {
   using Kind = binding::PredicateKind;
   int ret = OB_SUCCESS;
@@ -1191,7 +1213,7 @@ int lower_predicates(const rust::Vec<binding::PredicateBinding> &predicates,
     ObRawExpr *left = nullptr;
     ObRawExpr *predicate = nullptr;
     ObRawExpr *condition = nullptr;
-    OZ(lower_column_ref(test.left, catalog, stmt, params, left));
+    OZ(lower(test.left, left));
     if (test.kind == Kind::IsNull || test.kind == Kind::IsNotNull) {
       OZ(ObRawExprUtils::build_is_not_null_expr(
           *params.expr_factory_, left, test.kind == Kind::IsNotNull, predicate));
@@ -1199,7 +1221,7 @@ int lower_predicates(const rust::Vec<binding::PredicateBinding> &predicates,
       ObRawExpr *right = nullptr;
       const ObItemType type = comparison_item_type(test.kind);
       CK(type != T_INVALID);
-      OZ(lower_column_ref(test.right, catalog, stmt, params, right));
+      OZ(lower(test.right, right));
       OZ(ObRawExprUtils::build_common_binary_op_expr(*params.expr_factory_, type, left, right, predicate));
     }
     OZ(predicate->formalize(params.session_info_));
@@ -1211,13 +1233,43 @@ int lower_predicates(const rust::Vec<binding::PredicateBinding> &predicates,
   return ret;
 }
 
+int BoundExpressions::join_keys(const rust::Vec<binding::JoinKeyBinding> &keys,
+                                ResolverJoinInfo *compatibility)
+{
+  int ret = OB_SUCCESS;
+  for (const auto &key : keys) {
+    if (OB_FAIL(ret)) { break; }
+    if (compatibility != nullptr) {
+      ObString name;
+      OZ(ob_write_string(*params.allocator_, syntax_text(key.name), name));
+      OZ(compatibility->using_columns_.push_back(name));
+    }
+    if (key.coalesced && OB_SUCC(ret)) {
+      ObRawExpr *left = nullptr;
+      ObRawExpr *right = nullptr;
+      ObSysFunRawExpr *value = nullptr;
+      CK(key.index == static_cast<size_t>(coalesced.count()));
+      OZ(lower(key.left, left));
+      OZ(lower(key.right, right));
+      OZ(params.expr_factory_->create_raw_expr(T_FUN_SYS_COALESCE, value));
+      OZ(value->set_param_exprs(left, right));
+      OZ(value->formalize(params.session_info_));
+      OZ(coalesced.push_back(value));
+      if (compatibility != nullptr) {
+        OZ(compatibility->coalesce_expr_.push_back(value));
+      }
+    }
+  }
+  return ret;
+}
+
 int lower_join(const binding::SourceBinding &source, uint64_t id,
-               const ObIArray<TableItem *> &items, const binding::CatalogReader &catalog,
-               ObDMLStmt &stmt, ObResolverParams &params, TableItem *&item)
+               const ObIArray<TableItem *> &items, BoundExpressions &expressions,
+               TableItem *&item, ResolverJoinInfo *compatibility)
 {
   using Kind = binding::SourceKind;
   int ret = OB_SUCCESS;
-  JoinedTable *joined = stmt.create_joined_table(*params.allocator_);
+  JoinedTable *joined = expressions.stmt.create_joined_table(*expressions.params.allocator_);
   if (OB_ISNULL(joined)) {
     return OB_ALLOCATE_MEMORY_FAILED;
   }
@@ -1246,7 +1298,8 @@ int lower_join(const binding::SourceBinding &source, uint64_t id,
       OZ(joined->single_table_ids_.push_back(child->table_id_));
     }
   }
-  OZ(lower_predicates(source.conditions, catalog, stmt, params, joined->join_conditions_));
+  OZ(expressions.predicates(source.conditions, joined->join_conditions_));
+  OZ(expressions.join_keys(source.keys, compatibility));
   item = joined;
   return ret;
 }
@@ -1256,7 +1309,8 @@ int lower_join(const binding::SourceBinding &source, uint64_t id,
 int binding::lower_filter(const StatementBinding &result, const CatalogReader &catalog,
                           ObDMLStmt &stmt, ObResolverParams &params)
 {
-  return lower_predicates(result.filter, catalog, stmt, params, stmt.get_condition_exprs());
+  BoundExpressions expressions{catalog, stmt, params, {}};
+  return expressions.predicates(result.filter, stmt.get_condition_exprs());
 }
 
 void binding::apply_scalar_parameter(const ObObjParam &param, bool binary_protocol,
@@ -1432,6 +1486,7 @@ int ObSelectResolver::resolve_normal_query(const peg::Node &parse_tree)
       select_stmt->assign_set_op(ObSelectStmt::NONE);
       select_stmt->assign_all();
       OZ(resolve_hints({}));
+      BoundExpressions expressions{catalog, *select_stmt, params_, {}};
       ObSEArray<uint64_t, 8> occurrence_ids;
       ObSEArray<TableItem *, 8> sources;
       for (size_t i = 0; OB_SUCC(ret) && i < result.sources.size(); ++i) {
@@ -1448,7 +1503,13 @@ int ObSelectResolver::resolve_normal_query(const peg::Node &parse_tree)
           OZ(binding::lower_table(result.relations[source.table], *schema, occurrence_ids.at(source.id),
                                   *select_stmt, params_, item));
         } else {
-          OZ(lower_join(source, occurrence_ids.at(source.id), sources, catalog, *select_stmt, params_, item));
+          ResolverJoinInfo compatibility;
+          OX(compatibility.table_id_ = occurrence_ids.at(source.id));
+          OZ(lower_join(source, compatibility.table_id_, sources, expressions, item,
+                        insert_source ? &compatibility : nullptr));
+          if (insert_source) {
+            OZ(join_infos_.push_back(compatibility));
+          }
         }
         OX(sources.at(source.id) = item);
       }
@@ -1466,14 +1527,14 @@ int ObSelectResolver::resolve_normal_query(const peg::Node &parse_tree)
           OZ(column_namespace_checker_.add_reference_table(item));
         }
       }
-      OZ(binding::lower_filter(result, catalog, *select_stmt, params_));
+      OZ(expressions.predicates(result.filter, select_stmt->get_condition_exprs()));
       current_scope_ = T_FIELD_LIST_SCOPE;
       for (const auto &column : result.projection) {
         if (OB_FAIL(ret)) { break; }
         SelectItem item;
-        if (column.kind == binding::ExpressionKind::Column) {
-          OZ(lower_column_ref(binding::ColumnBinding{column.relation, column.integer}, catalog,
-                              *select_stmt, params_, item.expr_));
+        if (column.kind == binding::ExpressionKind::Column || column.kind == binding::ExpressionKind::Coalesced) {
+          OZ(expressions.lower(binding::ValueBinding{column.relation, column.integer,
+                              column.kind == binding::ExpressionKind::Coalesced}, item.expr_));
         } else if (column.kind == binding::ExpressionKind::Parameter
                    || column.kind == binding::ExpressionKind::PrepareParameter) {
           OZ(lower_bound_parameter(column, params_, item));

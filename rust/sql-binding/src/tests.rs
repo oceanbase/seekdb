@@ -123,7 +123,7 @@ fn binds_visible_column_and_keeps_spelling_and_dependency() {
     assert_eq!(column.display_name.as_ref(), b"iD");
     assert!(matches!(
         column.expression,
-        Expression::Column(ColumnRef {
+        Expression::Column(ValueRef::Column(ColumnRef {
             relation: RelationId(0),
             id: 19,
             ty: ColumnType {
@@ -132,7 +132,7 @@ fn binds_visible_column_and_keeps_spelling_and_dependency() {
                 precision: 11,
                 ..
             },
-        })
+        }))
     ));
 }
 
@@ -180,19 +180,19 @@ fn resolves_two_aliases_of_the_same_table_to_distinct_occurrences() {
     };
     assert!(matches!(
         right.expression,
-        Expression::Column(ColumnRef {
+        Expression::Column(ValueRef::Column(ColumnRef {
             relation: RelationId(1),
             id: 19,
             ..
-        })
+        }))
     ));
     assert!(matches!(
         left.expression,
-        Expression::Column(ColumnRef {
+        Expression::Column(ValueRef::Column(ColumnRef {
             relation: RelationId(0),
             id: 19,
             ..
-        })
+        }))
     ));
 }
 
@@ -301,11 +301,11 @@ fn where_null_test_binds_the_qualified_occurrence_before_projection() {
     assert!(matches!(
         bound.filter.as_slice(),
         [Predicate::NullTest {
-            column: ColumnRef {
+            column: ValueRef::Column(ColumnRef {
                 relation: RelationId(1),
                 id: 20,
                 ..
-            },
+            }),
             negated: true,
         }]
     ));
@@ -339,16 +339,19 @@ fn outer_join_applies_null_extension_after_binding_its_on_clause() {
     let [a, b] = bound.projection.as_slice() else {
         panic!("expected two projected columns")
     };
-    assert!(matches!(&a.expression, Expression::Column(column) if !column.ty.nullable));
-    assert!(matches!(&b.expression, Expression::Column(column) if column.ty.nullable));
+    assert!(matches!(&a.expression, Expression::Column(column) if !column.ty().nullable));
+    assert!(matches!(&b.expression, Expression::Column(column) if column.ty().nullable));
     let Some((root, Source::Join { conditions, .. })) = bound.sources.nodes.last() else {
         panic!("expected a join")
     };
     assert_eq!(root.0, bound.sources.roots[0].0);
     assert!(matches!(
         conditions.as_slice(),
-        [Predicate::Compare { left, right, .. }]
-            if !left.ty.nullable && !right.ty.nullable && left.relation != right.relation
+        [Predicate::Compare {
+            left: ValueRef::Column(left),
+            right: ValueRef::Column(right),
+            ..
+        }] if !left.ty.nullable && !right.ty.nullable && left.relation != right.relation
     ));
 }
 
@@ -423,4 +426,45 @@ fn explicit_parameters_keep_ordinal_and_output_name() {
     ));
     assert_eq!(bound.projection[0].display_name.as_ref(), b"first");
     assert_eq!(bound.projection[1].display_name.as_ref(), b"(?)");
+}
+
+#[test]
+fn full_join_exposes_merged_keys_to_outer_using_and_where() {
+    let sql = b"SELECT * FROM (db.tab a FULL JOIN db.tab b USING (Id)) LEFT JOIN db.tab c USING (id) WHERE Id IS NOT NULL";
+    let parsed = parse_query(sql);
+    let bound = bind_query(
+        parsed.root(),
+        sql,
+        QueryContext::default(),
+        &mut TestCatalog,
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(bound.projection.len(), 1);
+    assert!(matches!(
+        &bound.projection[0].expression,
+        Expression::Column(ValueRef::Coalesced { index: 0, .. })
+    ));
+    assert!(matches!(
+        bound.filter.as_slice(),
+        [Predicate::NullTest {
+            column: ValueRef::Coalesced { index: 0, .. },
+            negated: true
+        }]
+    ));
+}
+
+#[test]
+fn full_join_using_disallows_qualifying_the_merged_key() {
+    let sql = b"SELECT a.* FROM db.tab a FULL JOIN db.tab b USING (Id)";
+    let parsed = parse_query(sql);
+    assert!(matches!(
+        bind_query(
+            parsed.root(),
+            sql,
+            QueryContext::default(),
+            &mut TestCatalog
+        ),
+        Err(BindError::QualifiedUsingColumn)
+    ));
 }

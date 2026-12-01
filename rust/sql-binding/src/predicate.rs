@@ -14,9 +14,8 @@
 
 use sql_parser::{BinaryOperator, Node};
 
-use crate::{
-    bind_column, ordinary_column_path, BindError, ColumnRef, ColumnScope, QueryContext, Scope,
-};
+use crate::namespace::{bind_column, Namespace};
+use crate::{ordinary_column_path, BindError, ColumnScope, QueryContext, ValueRef};
 
 #[derive(Clone, Copy)]
 pub enum Comparison {
@@ -31,13 +30,13 @@ pub enum Comparison {
 
 pub enum Predicate {
     NullTest {
-        column: ColumnRef,
+        column: ValueRef,
         negated: bool,
     },
     Compare {
         operator: Comparison,
-        left: ColumnRef,
-        right: ColumnRef,
+        left: ValueRef,
+        right: ValueRef,
     },
 }
 
@@ -99,17 +98,17 @@ impl<'sql> Conditions<'sql> {
     }
 
     pub(crate) fn bind<E>(
-        self,
-        scope: &Scope<'_>,
+        &self,
+        scope: &Namespace<'_, '_>,
         context: QueryContext<'_>,
         location: ColumnScope,
     ) -> Result<Option<Vec<Predicate>>, BindError<E>> {
         let mut result = Vec::with_capacity(self.0.len());
-        for input in self.0 {
+        for input in &self.0 {
             let predicate = match input {
                 PredicateInput::NullTest { path, negated } => Predicate::NullTest {
                     column: bind_column(path, scope, context, location)?,
-                    negated,
+                    negated: *negated,
                 },
                 PredicateInput::Compare {
                     operator,
@@ -118,15 +117,11 @@ impl<'sql> Conditions<'sql> {
                 } => {
                     let left = bind_column(left, scope, context, location)?;
                     let right = bind_column(right, scope, context, location)?;
-                    if left.ty.scalar != right.ty.scalar
-                        || left.ty.collation != right.ty.collation
-                        || left.ty.scale != right.ty.scale
-                        || left.ty.length_in_characters != right.ty.length_in_characters
-                    {
+                    if !comparable(left, right) {
                         return Ok(None);
                     }
                     Predicate::Compare {
-                        operator,
+                        operator: *operator,
                         left,
                         right,
                     }
@@ -136,4 +131,13 @@ impl<'sql> Conditions<'sql> {
         }
         Ok(Some(result))
     }
+}
+
+pub(crate) fn comparable(left: ValueRef, right: ValueRef) -> bool {
+    let left = left.ty();
+    let right = right.ty();
+    left.scalar == right.scalar
+        && left.collation == right.collation
+        && left.scale == right.scale
+        && left.length_in_characters == right.length_in_characters
 }

@@ -1,0 +1,55 @@
+CREATE TABLE using_left (id INT PRIMARY KEY, score INT, hidden_id INT INVISIBLE DEFAULT 1);
+CREATE TABLE using_right (id INT PRIMARY KEY, grade INT, hidden_id INT INVISIBLE DEFAULT 0);
+CREATE TABLE using_labels (id INT PRIMARY KEY, label VARCHAR(8));
+INSERT INTO using_left VALUES (1, 11), (2, 22);
+INSERT INTO using_right VALUES (2, 22), (3, 33);
+INSERT INTO using_labels VALUES (1, 'one'), (2, 'two');
+SELECT * FROM using_left l LEFT JOIN using_right r USING (id);
+id	score	grade
+1	11	NULL
+2	22	22
+SELECT * FROM using_left l RIGHT JOIN using_right r USING (id, ID);
+id	grade	score
+2	22	22
+3	33	NULL
+SELECT * FROM using_left l NATURAL LEFT JOIN using_right r;
+id	score	grade
+1	11	NULL
+2	22	NULL
+SELECT id FROM using_left l FULL JOIN using_right r USING (id) WHERE id IS NOT NULL;
+id
+1
+2
+3
+SELECT * FROM (using_left l FULL JOIN using_right r USING (id))
+LEFT JOIN using_labels t USING (id);
+id	score	grade	label
+1	11	NULL	one
+2	22	22	two
+3	NULL	33	NULL
+SELECT * FROM using_left l FULL JOIN using_right r USING (id),
+using_right x LEFT JOIN using_labels t USING (id);
+id	score	grade	id	grade	label
+1	11	NULL	1	22	two
+1	11	NULL	1	33	NULL
+2	22	22	2	22	two
+2	22	22	2	33	NULL
+3	NULL	33	3	22	two
+3	NULL	33	3	33	NULL
+SELECT l.id FROM using_left l FULL JOIN using_right r USING (id);
+ERROR HY000: Column part of using clause can not have qualifier
+SELECT r.* FROM using_left l FULL JOIN using_right r USING (id);
+ERROR HY000: Column part of using clause can not have qualifier
+SELECT * FROM using_left l JOIN using_right r USING (unknown_key);
+ERROR 42S22: Unknown column 'unknown_key' in 'from clause'
+SELECT * FROM (using_left l JOIN using_right r ON l.id = r.id)
+JOIN using_labels t USING (id);
+ERROR 23000: Column 'id' in from clause is ambiguous
+CREATE TABLE using_target (id INT PRIMARY KEY);
+INSERT INTO using_target VALUES (2);
+INSERT INTO using_target SELECT id FROM using_left l JOIN using_right r USING (id)
+ON DUPLICATE KEY UPDATE id = using_target.id + r.grade;
+SELECT * FROM using_target;
+id
+24
+DROP TABLE using_left, using_right, using_labels, using_target;

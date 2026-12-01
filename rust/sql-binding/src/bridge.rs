@@ -18,7 +18,7 @@ use crate::{
     catalog::{CatalogSnapshot, Column, ColumnType, RelationLookup, Table, TableName},
     integral_literal_precision, BindError, BoundParameter, BoundStatement, ColumnRef, ColumnScope,
     Comparison, Expression, ParameterFacts, ParameterLookup, ParameterType, Predicate,
-    ProjectionTemplate, QueryContext, Source, StatementContext,
+    ProjectionTemplate, QueryContext, Source, StatementContext, ValueRef,
 };
 
 #[cxx::bridge(namespace = "oceanbase::sql::binding")]
@@ -28,6 +28,7 @@ mod ffi {
         SignedInteger,
         UnsignedInteger,
         Column,
+        Coalesced,
         PrepareParameter,
         Parameter,
     }
@@ -47,6 +48,7 @@ mod ffi {
         NoTablesUsed,
         DuplicateStar,
         UnknownStarTable,
+        QualifiedUsingColumn,
         CatalogError,
     }
 
@@ -59,6 +61,7 @@ mod ffi {
 
     enum ColumnScope {
         FieldList,
+        From,
         Where,
         On,
     }
@@ -207,18 +210,28 @@ mod ffi {
         left: usize,
         right: usize,
         conditions: Vec<PredicateBinding>,
+        keys: Vec<JoinKeyBinding>,
+    }
+
+    struct JoinKeyBinding {
+        name: Vec<u8>,
+        coalesced: bool,
+        index: usize,
+        left: ValueBinding,
+        right: ValueBinding,
     }
 
     #[derive(Default)]
-    struct ColumnBinding {
+    struct ValueBinding {
         relation: usize,
         column_id: u64,
+        coalesced: bool,
     }
 
     struct PredicateBinding {
         kind: PredicateKind,
-        left: ColumnBinding,
-        right: ColumnBinding,
+        left: ValueBinding,
+        right: ValueBinding,
     }
 
     struct Projection {
@@ -476,6 +489,7 @@ unsafe fn bind_statement(
                     result.diagnostic_name = name;
                     BindStatus::UnknownStarTable
                 }
+                BindError::QualifiedUsingColumn => BindStatus::QualifiedUsingColumn,
                 BindError::Catalog(code) => {
                     result.catalog_error = code;
                     BindStatus::CatalogError
@@ -499,12 +513,14 @@ unsafe fn bind_statement(
                         left: 0,
                         right: 0,
                         conditions: Vec::new(),
+                        keys: Vec::new(),
                     },
                     Source::Join {
                         kind,
                         left,
                         right,
                         conditions,
+                        keys,
                     } => ffi::SourceBinding {
                         id: id.0,
                         kind: match kind {
@@ -519,6 +535,25 @@ unsafe fn bind_statement(
                         left: left.0,
                         right: right.0,
                         conditions: conditions.into_iter().map(lower_predicate).collect(),
+                        keys: keys
+                            .into_iter()
+                            .map(|key| {
+                                let mut binding = ffi::JoinKeyBinding {
+                                    name: key.name,
+                                    coalesced: false,
+                                    index: 0,
+                                    left: ffi::ValueBinding::default(),
+                                    right: ffi::ValueBinding::default(),
+                                };
+                                if let Some(merged) = key.coalesced {
+                                    binding.coalesced = true;
+                                    binding.index = merged.index;
+                                    binding.left = value_binding(merged.left);
+                                    binding.right = value_binding(merged.right);
+                                }
+                                binding
+                            })
+                            .collect(),
                     },
                 })
                 .collect();
@@ -554,8 +589,11 @@ unsafe fn bind_statement(
                 Expression::Parameter(BoundParameter::Value { index, .. }) => {
                     (ExpressionKind::Parameter, 0, index as u64, 0, 0)
                 }
-                Expression::Column(ColumnRef { relation, id, ty }) => {
+                Expression::Column(ValueRef::Column(ColumnRef { relation, id, ty })) => {
                     (ExpressionKind::Column, relation.0, id, 0, ty.precision)
+                }
+                Expression::Column(ValueRef::Coalesced { index, ty }) => {
+                    (ExpressionKind::Coalesced, index, 0, 0, ty.precision)
                 }
                 Expression::SignedInteger {
                     value,
@@ -612,18 +650,30 @@ impl From<ColumnScope> for ffi::ColumnScope {
     fn from(scope: ColumnScope) -> Self {
         match scope {
             ColumnScope::FieldList => Self::FieldList,
+            ColumnScope::From => Self::From,
             ColumnScope::Where => Self::Where,
             ColumnScope::On => Self::On,
         }
     }
 }
 
+fn value_binding(value: ValueRef) -> ffi::ValueBinding {
+    match value {
+        ValueRef::Column(column) => ffi::ValueBinding {
+            relation: column.relation.0,
+            column_id: column.id,
+            coalesced: false,
+        },
+        ValueRef::Coalesced { index, .. } => ffi::ValueBinding {
+            relation: index,
+            column_id: 0,
+            coalesced: true,
+        },
+    }
+}
+
 fn lower_predicate(predicate: Predicate) -> ffi::PredicateBinding {
     use ffi::PredicateKind;
-    let column_binding = |column: ColumnRef| ffi::ColumnBinding {
-        relation: column.relation.0,
-        column_id: column.id,
-    };
     match predicate {
         Predicate::NullTest { column, negated } => ffi::PredicateBinding {
             kind: if negated {
@@ -631,8 +681,8 @@ fn lower_predicate(predicate: Predicate) -> ffi::PredicateBinding {
             } else {
                 PredicateKind::IsNull
             },
-            left: column_binding(column),
-            right: ffi::ColumnBinding::default(),
+            left: value_binding(column),
+            right: ffi::ValueBinding::default(),
         },
         Predicate::Compare {
             operator,
@@ -648,8 +698,8 @@ fn lower_predicate(predicate: Predicate) -> ffi::PredicateBinding {
                 Comparison::Greater => PredicateKind::Greater,
                 Comparison::GreaterEqual => PredicateKind::GreaterEqual,
             },
-            left: column_binding(left),
-            right: column_binding(right),
+            left: value_binding(left),
+            right: value_binding(right),
         },
     }
 }
