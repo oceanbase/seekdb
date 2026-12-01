@@ -862,6 +862,18 @@ private:
           return false;
         }
         const auto &source = child->get_result_type();
+        if (floating && target.get_type() == ObFloatType && ob_is_double_type(source.get_type())) {
+          size_t operand = 0;
+          if (!expression(child, operand, depth + 1)) {
+            return false;
+          }
+          spec.op = ExpressionOp::ToFloat;
+          spec.strict = is_strict_mode(function_.get_exec_env().get_sql_mode());
+          spec.operands.push_back(operand);
+          root = expressions_.size();
+          expressions_.push_back(std::move(spec));
+          return true;
+        }
         return (source.is_null() || (source.get_type() == target.get_type()
             && (floating ? !has_fixed_scale(source.get_scale()) : source.get_scale() == target.get_scale())
             && source.get_precision() == target.get_precision()))
@@ -922,6 +934,8 @@ private:
           || spec.op == ExpressionOp::NullSafeEq;
       const bool decimal = spec.op == ExpressionOp::AddDecimal || spec.op == ExpressionOp::SubDecimal
           || spec.op == ExpressionOp::MulDecimal;
+      const bool floating = spec.op == ExpressionOp::AddFloating || spec.op == ExpressionOp::SubFloating
+          || spec.op == ExpressionOp::MulFloating || spec.op == ExpressionOp::DivFloating;
       const bool mixed_unsigned_arithmetic = spec.op == ExpressionOp::AddUnsigned
           || spec.op == ExpressionOp::SubUnsigned || spec.op == ExpressionOp::MulUnsigned;
       const bool unsigned_division = spec.op == ExpressionOp::DivUnsigned || spec.op == ExpressionOp::ModUnsigned;
@@ -1011,6 +1025,9 @@ private:
           allowed = supported_value(type);
         } else if (decimal) {
           allowed = is_native_decimal(type);
+        } else if (floating) {
+          allowed = ob_is_float_type(result_meta.get_type()) ? ob_is_float_type(type.get_type())
+                                                            : ob_is_double_type(type.get_type());
         } else if (logical) {
           allowed = type.is_integer_type() || type.is_bit() || ob_is_real_type(type.get_type())
               || is_native_decimal(type);
@@ -1113,19 +1130,27 @@ private:
     const bool signed_result = expr.get_data_type() == ObIntType && expr.get_param_count() == 2;
     const bool unsigned_result = expr.get_data_type() == ObUInt64Type && expr.get_param_count() == 2;
     const bool decimal_result = bounded_decimal_type(expr.get_result_type()) && expr.get_param_count() == 2;
+    const bool floating_result = ob_is_real_type(expr.get_data_type()) && expr.get_param_count() == 2
+        && !has_fixed_scale(expr.get_result_type().get_scale());
     switch (expr.get_expr_type()) {
       case T_OP_ADD:
         op = decimal_result ? ExpressionOp::AddDecimal
+            : floating_result ? ExpressionOp::AddFloating
             : unsigned_result ? ExpressionOp::AddUnsigned : ExpressionOp::AddSigned;
-        return signed_result || unsigned_result || decimal_result;
+        return signed_result || unsigned_result || decimal_result || floating_result;
       case T_OP_MINUS:
         op = decimal_result ? ExpressionOp::SubDecimal
+            : floating_result ? ExpressionOp::SubFloating
             : unsigned_result ? ExpressionOp::SubUnsigned : ExpressionOp::SubSigned;
-        return signed_result || unsigned_result || decimal_result;
+        return signed_result || unsigned_result || decimal_result || floating_result;
       case T_OP_MUL:
         op = decimal_result ? ExpressionOp::MulDecimal
+            : floating_result ? ExpressionOp::MulFloating
             : unsigned_result ? ExpressionOp::MulUnsigned : ExpressionOp::MulSigned;
-        return signed_result || unsigned_result || decimal_result;
+        return signed_result || unsigned_result || decimal_result || floating_result;
+      case T_OP_DIV:
+        op = ExpressionOp::DivFloating;
+        return floating_result;
       case T_OP_INT_DIV:
         op = unsigned_result ? ExpressionOp::DivUnsigned : ExpressionOp::DivSigned;
         return signed_result || unsigned_result;

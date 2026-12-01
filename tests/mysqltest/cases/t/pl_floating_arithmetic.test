@@ -1,0 +1,66 @@
+--disable_query_log
+SET @saved_fp_mode = @@sql_mode;
+SET sql_mode = 'STRICT_TRANS_TABLES,ERROR_FOR_DIVISION_BY_ZERO';
+DELIMITER //;
+CREATE PROCEDURE fp_math(IN a DOUBLE, IN b DOUBLE, OUT x DOUBLE, OUT y DOUBLE, OUT z DOUBLE, OUT w DOUBLE)
+BEGIN
+  SET x = a+b;
+  SET y = a-b;
+  SET z = a*b;
+  SET w = a/b;
+END//
+CREATE PROCEDURE fp_capture(IN a DOUBLE, IN b DOUBLE)
+BEGIN
+  DECLARE result DOUBLE;
+  DECLARE CONTINUE HANDLER FOR 1690
+    GET STACKED DIAGNOSTICS CONDITION 1 @errno = MYSQL_ERRNO, @message = MESSAGE_TEXT;
+  SET result = a*b;
+END//
+CREATE PROCEDURE fp_double_loop(IN rounds INT, IN increment DOUBLE, OUT total DOUBLE)
+BEGIN
+  DECLARE step_number INT DEFAULT 0;
+  SET total = increment;
+  WHILE step_number < rounds DO
+    SET total = total+increment;
+    SET step_number = step_number+1;
+  END WHILE;
+END//
+CREATE PROCEDURE fp_float_loop(IN rounds INT, IN increment FLOAT, OUT total FLOAT)
+BEGIN
+  DECLARE step_number INT DEFAULT 0;
+  SET total = increment;
+  WHILE step_number < rounds DO
+    SET total = total+increment;
+    SET step_number = step_number+1;
+  END WHILE;
+END//
+DELIMITER ;//
+--enable_query_log
+CALL fp_math(3.0,0.5,@x,@y,@z,@w);
+SELECT @x,@y,@z,@w;
+CALL fp_math(3.0,0.0,@x,@y,@z,@w);
+SELECT @x,@y,@z,@w;
+CALL fp_math(NULL,1.0,@x,@y,@z,@w);
+SELECT @x,@y,@z,@w;
+--error 1690
+CALL fp_math(1e308,1e308,@x,@y,@z,@w);
+--error 1690
+CALL fp_math(1e308,-1e308,@x,@y,@z,@w);
+--error 1690
+CALL fp_math(4e307,10.0,@x,@y,@z,@w);
+--error 1690
+CALL fp_math(4e307,0.01,@x,@y,@z,@w);
+CALL fp_capture(4e307,10.0);
+SELECT @errno,@message;
+CALL fp_double_loop(10000,0.25,@x);
+SELECT @x;
+CALL fp_float_loop(10000,0.25,@x);
+SELECT @x;
+--error 1264
+CALL fp_float_loop(1,3e38,@x);
+--disable_query_log
+DROP PROCEDURE fp_math;
+DROP PROCEDURE fp_capture;
+DROP PROCEDURE fp_double_loop;
+DROP PROCEDURE fp_float_loop;
+SET sql_mode = @saved_fp_mode;

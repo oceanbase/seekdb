@@ -18,7 +18,7 @@ use crate::{
 use sql_scalar::{
     BinaryOp, BitwiseOp, CalendarDate, CalendarDateTime, CaseSelector, CollationCoercibility,
     Comparison, DecimalDisplay, DecimalOp, DecimalType, DivisionByZero, EnumSetInner, EnumSetKind, EnumSetType,
-    IntegerOperation, IntegerType, IntegerWidth, Node, OverflowPolicy, SqlCollation, Temporal,
+    FloatingOperation, IntegerOperation, IntegerType, IntegerWidth, Node, OverflowPolicy, SqlCollation, Temporal,
     TextCollation, TextType, Truth, Value,
 };
 use std::sync::Arc;
@@ -95,6 +95,10 @@ mod ffi {
         MulUnsigned,
         DivUnsigned,
         ModUnsigned,
+        AddFloating,
+        SubFloating,
+        MulFloating,
+        DivFloating,
         AddDecimal,
         SubDecimal,
         MulDecimal,
@@ -137,6 +141,7 @@ mod ffi {
         ByteLength,
         CharacterLength,
         ToDouble,
+        ToFloat,
         Sqrt,
         Substring,
         Concat,
@@ -233,12 +238,8 @@ mod ffi {
         restore_diagnostics: bool,
         consume_warning: bool,
         condition: ConditionSpec,
-        overflow_op: u8,
-        overflow_unsigned: bool,
-        overflow_left_unsigned: bool,
-        overflow_right_unsigned: bool,
-        overflow_left: i64,
-        overflow_right: i64,
+        overflow_type: Vec<u8>,
+        overflow_expression: Vec<u8>,
     }
 
     struct SqlFailure {
@@ -605,6 +606,15 @@ fn expression(spec: &ffi::ExpressionSpec, slots: usize) -> Option<Node> {
             };
             binary(BinaryOp::Decimal(operation, DecimalType::new(spec.precision, spec.scale).ok()?))
         }
+        Op::AddFloating | Op::SubFloating | Op::MulFloating | Op::DivFloating => {
+            let operation = match spec.op {
+                Op::AddFloating => FloatingOperation::Add,
+                Op::SubFloating => FloatingOperation::Sub,
+                Op::MulFloating => FloatingOperation::Mul,
+                _ => FloatingOperation::Div,
+            };
+            binary(BinaryOp::Floating(operation, DivisionByZero::Null))
+        }
         Op::BitAnd => binary(BinaryOp::Bitwise(BitwiseOp::And)),
         Op::BitOr => binary(BinaryOp::Bitwise(BitwiseOp::Or)),
         Op::BitXor => binary(BinaryOp::Bitwise(BitwiseOp::Xor)),
@@ -661,6 +671,10 @@ fn expression(spec: &ffi::ExpressionSpec, slots: usize) -> Option<Node> {
         Op::ByteLength => unary(Node::ByteLength),
         Op::CharacterLength => unary(Node::CharacterLength),
         Op::ToDouble => unary(Node::ToDouble),
+        Op::ToFloat => {
+            let [input] = *operands else { return None };
+            Some(Node::ToFloat { input, overflow })
+        }
         Op::Sqrt => unary(Node::Sqrt),
         Op::Substring => {
             let (input, position, length) = match *operands {
@@ -1004,12 +1018,8 @@ impl ffi::StepResult {
                 severity: ffi::ConditionSeverity::Error,
                 internal: false,
             },
-            overflow_op: 0,
-            overflow_unsigned: false,
-            overflow_left_unsigned: false,
-            overflow_right_unsigned: false,
-            overflow_left: 0,
-            overflow_right: 0,
+            overflow_type: Vec::new(),
+            overflow_expression: Vec::new(),
         }
     }
 }
@@ -1047,44 +1057,21 @@ impl From<Event> for ffi::StepResult {
                 result.consume_warning = consume_warning;
                 result
             }
-            Event::Complete(Err(Fault::Scalar(sql_scalar::Error::Overflow {
-                operation,
-                left,
-                right,
-            }))) => Self {
-                overflow_op: operation.sql_operator().as_bytes()[0],
-                overflow_left: left,
-                overflow_right: right,
-                ..Self::new(Kind::Overflow)
-            },
-            Event::Complete(Err(Fault::Scalar(sql_scalar::Error::UnsignedOverflow {
-                operation,
-                left,
-                right,
-            }))) => Self {
-                overflow_op: operation.sql_operator().as_bytes()[0],
-                overflow_unsigned: true,
-                overflow_left_unsigned: true,
-                overflow_right_unsigned: true,
-                // Use the same two wire fields for both widths.
-                overflow_left: left as i64,
-                overflow_right: right as i64,
-                ..Self::new(Kind::Overflow)
-            },
-            Event::Complete(Err(Fault::Scalar(sql_scalar::Error::MixedIntegerOverflow {
-                operation,
-                signed,
-                unsigned,
-                signed_left,
-            }))) => {
-                let (left, right) = if signed_left { (signed, unsigned as i64) } else { (unsigned as i64, signed) };
+            Event::Complete(Err(Fault::Scalar(error @ (
+                sql_scalar::Error::Overflow { .. }
+                | sql_scalar::Error::UnsignedOverflow { .. }
+                | sql_scalar::Error::MixedIntegerOverflow { .. }
+                | sql_scalar::Error::FloatingOverflow { .. }
+            )))) => {
+                let (ty, expression) = crate::conditions::scalar_overflow(error)
+                    .expect("arithmetic overflow has an expression");
+                let mut overflow_type = ty.as_bytes().to_vec();
+                overflow_type.push(0);
+                let mut overflow_expression = expression.into_bytes();
+                overflow_expression.push(0);
                 Self {
-                    overflow_op: operation.sql_operator().as_bytes()[0],
-                    overflow_unsigned: true,
-                    overflow_left_unsigned: !signed_left,
-                    overflow_right_unsigned: signed_left,
-                    overflow_left: left,
-                    overflow_right: right,
+                    overflow_type,
+                    overflow_expression,
                     ..Self::new(Kind::Overflow)
                 }
             }
@@ -1103,6 +1090,7 @@ impl From<Event> for ffi::StepResult {
             Event::Complete(Err(Fault::Scalar(
                 sql_scalar::Error::SignedOutOfRange { .. }
                 | sql_scalar::Error::UnsignedOutOfRange { .. }
+                | sql_scalar::Error::FloatOutOfRange
                 | sql_scalar::Error::Decimal(sql_scalar::DecimalError::OutOfRange),
             ))) => {
                 Self::new(Kind::ValueOutOfRange)

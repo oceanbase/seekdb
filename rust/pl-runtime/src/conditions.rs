@@ -276,19 +276,26 @@ impl Handler {
     }
 }
 
-pub(crate) fn scalar_condition(error: sql_scalar::Error) -> Option<Condition> {
+fn scientific_operand(value: f64) -> String {
+    let text = format!("{value:.6e}");
+    let Some((mantissa, exponent)) = text.split_once('e') else {
+        return text;
+    };
+    let exponent: i16 = exponent.parse().expect("f64 exponent fits in i16");
+    let sign = if exponent < 0 { '-' } else { '+' };
+    format!("{mantissa}e{sign}{:02}", exponent.unsigned_abs())
+}
+
+pub(crate) fn scalar_overflow(error: sql_scalar::Error) -> Option<(&'static str, String)> {
     use sql_scalar::Error;
-    let (mysql_errno, sqlstate, message) = match error {
+    let (ty, operands) = match error {
         Error::Overflow { operation, left, right } => {
             let operator = operation.sql_operator();
-            let message = format!("BIGINT value is out of range in ''({left} {operator} {right})''");
-            (1690, *b"22003", message.into_bytes().into_boxed_slice())
+            ("BIGINT", format!("{left} {operator} {right}"))
         }
         Error::UnsignedOverflow { operation, left, right } => {
             let operator = operation.sql_operator();
-            let message =
-                format!("BIGINT UNSIGNED value is out of range in ''({left} {operator} {right})''");
-            (1690, *b"22003", message.into_bytes().into_boxed_slice())
+            ("BIGINT UNSIGNED", format!("{left} {operator} {right}"))
         }
         Error::MixedIntegerOverflow { operation, signed, unsigned, signed_left } => {
             let operator = operation.sql_operator();
@@ -297,7 +304,32 @@ pub(crate) fn scalar_condition(error: sql_scalar::Error) -> Option<Condition> {
             } else {
                 format!("{unsigned} {operator} {signed}")
             };
-            let message = format!("BIGINT UNSIGNED value is out of range in ''({expression})''");
+            ("BIGINT UNSIGNED", expression)
+        }
+        Error::FloatingOverflow { operation, single_precision, left_bits, right_bits } => {
+            let ty = match (single_precision, operation) {
+                (false, _) => "DOUBLE",
+                (true, sql_scalar::FloatingOperation::Div) => "BINARY_FLOAT",
+                (true, _) => "FLOAT",
+            };
+            let left = scientific_operand(f64::from_bits(left_bits));
+            let right = scientific_operand(f64::from_bits(right_bits));
+            (ty, format!("{left} {} {right}", operation.sql_operator()))
+        }
+        _ => return None,
+    };
+    Some((ty, format!("'({operands})'")))
+}
+
+pub(crate) fn scalar_condition(error: sql_scalar::Error) -> Option<Condition> {
+    use sql_scalar::Error;
+    let (mysql_errno, sqlstate, message) = match error {
+        Error::Overflow { .. }
+        | Error::UnsignedOverflow { .. }
+        | Error::MixedIntegerOverflow { .. }
+        | Error::FloatingOverflow { .. } => {
+            let (ty, expression) = scalar_overflow(error)?;
+            let message = format!("{ty} value is out of range in '{expression}'");
             (1690, *b"22003", message.into_bytes().into_boxed_slice())
         }
         Error::DivisionByZero => (1365, *b"22012", Box::from(&b"Divided by zero"[..])),
@@ -305,6 +337,7 @@ pub(crate) fn scalar_condition(error: sql_scalar::Error) -> Option<Condition> {
         Error::NegationOverflow => (1690, *b"22003", Box::from(&b"value is out of range"[..])),
         Error::SignedOutOfRange { .. }
         | Error::UnsignedOutOfRange { .. }
+        | Error::FloatOutOfRange
         | Error::Decimal(sql_scalar::DecimalError::OutOfRange) => {
             (1264, *b"22003", Box::from(&b"Out of range value for column"[..]))
         }

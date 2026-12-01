@@ -263,10 +263,17 @@ pub enum Error {
         unsigned: u64,
         signed_left: bool,
     },
+    FloatingOverflow {
+        operation: FloatingOperation,
+        single_precision: bool,
+        left_bits: u64,
+        right_bits: u64,
+    },
     DivisionByZero,
     StringTooLong,
     DataTruncated,
     NegationOverflow,
+    FloatOutOfRange,
     Decimal(DecimalError),
     SignedOutOfRange {
         width: IntegerWidth,
@@ -398,6 +405,7 @@ pub enum BinaryOp {
     DivSigned(DivisionByZero),
     ModSigned(DivisionByZero),
     Unsigned(IntegerOperation, DivisionByZero),
+    Floating(FloatingOperation, DivisionByZero),
     Decimal(DecimalOp, DecimalType),
     Bitwise(BitwiseOp),
     Compare(Comparison),
@@ -436,6 +444,62 @@ pub enum DecimalOp {
     Div(DivisionByZero),
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum FloatingOperation {
+    Add,
+    Sub,
+    Mul,
+    Div,
+}
+
+impl FloatingOperation {
+    pub fn sql_operator(self) -> char {
+        match self {
+            Self::Add => '+',
+            Self::Sub => '-',
+            Self::Mul => '*',
+            Self::Div => '/',
+        }
+    }
+
+    fn apply(self, left: &Value, right: &Value, zero: DivisionByZero) -> Result<Value, Error> {
+        let (single_precision, left_bits, right_bits) = match (left, right) {
+            (&Value::Float32(left), &Value::Float32(right)) => {
+                let value = match self {
+                    Self::Add => left + right,
+                    Self::Sub => left - right,
+                    Self::Mul => left * right,
+                    Self::Div => left / right,
+                };
+                if !value.is_infinite() {
+                    return Ok(Value::Float32(value));
+                }
+                (true, f64::from(left).to_bits(), f64::from(right).to_bits())
+            }
+            (&Value::Float64(left), &Value::Float64(right)) => {
+                let value = match self {
+                    Self::Add => left + right,
+                    Self::Sub => left - right,
+                    Self::Mul => left * right,
+                    Self::Div if right == 0.0 => {
+                        return match zero {
+                            DivisionByZero::Null => Ok(Value::Null),
+                            DivisionByZero::Error => Err(Error::DivisionByZero),
+                        };
+                    }
+                    Self::Div => left / right,
+                };
+                if !value.is_infinite() {
+                    return Ok(Value::Float64(value));
+                }
+                (false, left.to_bits(), right.to_bits())
+            }
+            _ => return Err(Error::TypeMismatch),
+        };
+        Err(Error::FloatingOverflow { operation: self, single_precision, left_bits, right_bits })
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub enum BitwiseOp {
     And,
@@ -469,6 +533,7 @@ impl BinaryOp {
         }
 
         let predicate = match self {
+            Floating(operation, zero) => return operation.apply(left, right, zero),
             Compare(op) => op.test(left.as_ref().compare(right.as_ref())?),
             CompareText(op, collation) => {
                 op.test(left.as_ref().compare_with_collation(right.as_ref(), Some(collation))?)
@@ -657,6 +722,7 @@ pub enum Node {
     ByteLength(NodeId),
     CharacterLength(NodeId),
     ToDouble(NodeId),
+    ToFloat { input: NodeId, overflow: OverflowPolicy },
     Sqrt(NodeId),
     Substring {
         input: NodeId,
@@ -806,7 +872,8 @@ impl Program {
                 | Node::CastEnumSet { input, .. }
                 | Node::EnumSetToText { input, .. }
                 | Node::EnumSetToInner { input, .. }
-                | Node::ToUtf8Text { input, .. } => visit(*input)?,
+                | Node::ToUtf8Text { input, .. }
+                | Node::ToFloat { input, .. } => visit(*input)?,
             }
             costs.push((depth, size));
         }
@@ -940,6 +1007,18 @@ impl Program {
                 Value::Unsigned(value) => Ok(Value::Float64(value as f64)),
                 Value::Float32(value) => Ok(Value::Float64(f64::from(value))),
                 Value::Float64(value) => Ok(Value::Float64(value)),
+                _ => Err(Error::TypeMismatch),
+            },
+            Node::ToFloat { input, overflow } => match child(*input)? {
+                Value::Null => Ok(Value::Null),
+                value @ Value::Float32(_) => Ok(value),
+                Value::Float64(value) => {
+                    let bound = f64::from(f32::MAX);
+                    if value.abs() > bound && *overflow == OverflowPolicy::Error {
+                        return Err(Error::FloatOutOfRange);
+                    }
+                    Ok(Value::Float32(value.clamp(-bound, bound) as f32))
+                }
                 _ => Err(Error::TypeMismatch),
             },
             Node::Sqrt(id) => match child(*id)? {

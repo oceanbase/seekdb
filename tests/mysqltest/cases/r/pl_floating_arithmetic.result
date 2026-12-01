@@ -1,0 +1,34 @@
+CALL fp_math(3.0,0.5,@x,@y,@z,@w);
+SELECT @x,@y,@z,@w;
+@x	@y	@z	@w
+3.5	2.5	1.5	6
+CALL fp_math(3.0,0.0,@x,@y,@z,@w);
+SELECT @x,@y,@z,@w;
+@x	@y	@z	@w
+3	3	0	NULL
+CALL fp_math(NULL,1.0,@x,@y,@z,@w);
+SELECT @x,@y,@z,@w;
+@x	@y	@z	@w
+NULL	NULL	NULL	NULL
+CALL fp_math(1e308,1e308,@x,@y,@z,@w);
+ERROR 22003: DOUBLE value is out of range in ''(1.000000e+308 + 1.000000e+308)''
+CALL fp_math(1e308,-1e308,@x,@y,@z,@w);
+ERROR 22003: DOUBLE value is out of range in ''(1.000000e+308 - -1.000000e+308)''
+CALL fp_math(4e307,10.0,@x,@y,@z,@w);
+ERROR 22003: DOUBLE value is out of range in ''(4.000000e+307 * 1.000000e+01)''
+CALL fp_math(4e307,0.01,@x,@y,@z,@w);
+ERROR 22003: DOUBLE value is out of range in ''(4.000000e+307 / 1.000000e-02)''
+CALL fp_capture(4e307,10.0);
+SELECT @errno,@message;
+@errno	@message
+1690	DOUBLE value is out of range in ''(4.000000e+307 * 1.000000e+01)''
+CALL fp_double_loop(10000,0.25,@x);
+SELECT @x;
+@x
+2500.25
+CALL fp_float_loop(10000,0.25,@x);
+SELECT @x;
+@x
+2500.25
+CALL fp_float_loop(1,3e38,@x);
+ERROR 22003: Out of range value for column

@@ -1382,25 +1382,9 @@ int ObPLExecState::execute()
         ret = OB_DIVISION_BY_ZERO;
         break;
       case Kind::Overflow: {
-        char expression[80];
-        const char symbol[] = {static_cast<char>(result.overflow_op), '\0'};
-        const char *operation = result.overflow_op == 'd' ? "div"
-            : result.overflow_op == 'm' ? "mod" : symbol;
-        int64_t position = 0;
-        if (result.overflow_left_unsigned) {
-          databuff_printf(expression, sizeof(expression), position, "'(%" PRIu64 " %s ",
-              static_cast<uint64_t>(result.overflow_left), operation);
-        } else {
-          databuff_printf(expression, sizeof(expression), position, "'(%" PRId64 " %s ", result.overflow_left, operation);
-        }
-        if (result.overflow_right_unsigned) {
-          databuff_printf(expression, sizeof(expression), position, "%" PRIu64 ")'",
-              static_cast<uint64_t>(result.overflow_right));
-        } else {
-          databuff_printf(expression, sizeof(expression), position, "%" PRId64 ")'", result.overflow_right);
-        }
         ret = OB_OPERATE_OVERFLOW;
-        LOG_USER_ERROR(OB_OPERATE_OVERFLOW, result.overflow_unsigned ? "BIGINT UNSIGNED" : "BIGINT", expression);
+        LOG_USER_ERROR(OB_OPERATE_OVERFLOW, reinterpret_cast<const char *>(result.overflow_type.data()),
+            reinterpret_cast<const char *>(result.overflow_expression.data()));
         break;
       }
       default:
