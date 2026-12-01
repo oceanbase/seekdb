@@ -17,8 +17,10 @@
 #define USING_LOG_PREFIX SERVER
 #include "observer/virtual_table/ob_table_columns.h"
 #include "observer/ob_server_runtime_access.h"
+#include "sql/optimizer/ob_optimizer_util.h"
 #include "sql/syntax.h"
 #include "sql/resolver/ddl/ob_create_view_resolver.h"
+#include "sql/resolver/expr/ob_raw_expr_copier.h"
 using namespace oceanbase::common;
 using namespace oceanbase::share;
 using namespace oceanbase::share::schema;
@@ -761,9 +763,6 @@ int ObTableColumns::deduce_column_attributes(
     bool skip_type_str,
     ObIAllocator &allocator) {
   int ret = OB_SUCCESS;
-  // nullable = YES:  if some binaryref expr is nullable
-  // nullable = NO, other cases
-  // that's to say, only if all binaryref expr are NOT nullable, result is NOT nullable
   bool nullable = false;
 
   // default = NULL: if some binaryref expr has no default
@@ -819,6 +818,33 @@ int ObTableColumns::deduce_column_attributes(
           }// end switch
         }
       }// end for
+      bool is_not_null = expr->get_result_type().is_not_null_for_read();
+      if (OB_SUCC(ret) && nullable && is_not_null && !select_stmt->get_joined_tables().empty()) {
+        ObSEArray<const ObRawExpr *, 4> columns;
+        ObRawExprFactory expr_factory(allocator);
+        ObRawExprCopier copier(expr_factory);
+        bool has_null_extended_column = false;
+        OZ(ObRawExprUtils::extract_column_exprs(expr, columns));
+        for (int64_t i = 0; OB_SUCC(ret) && i < columns.count(); ++i) {
+          const ObColumnRefRawExpr *column = static_cast<const ObColumnRefRawExpr *>(columns.at(i));
+          bool is_on_null_side = false;
+          OZ(ObOptimizerUtil::is_table_on_null_side(select_stmt, column->get_table_id(), is_on_null_side));
+          if (OB_SUCC(ret) && is_on_null_side && column->is_not_null_for_read()) {
+            ObRawExpr *nullable_column = NULL;
+            OZ(copier.copy(column, nullable_column));
+            OX(nullable_column->unset_result_flag(NOT_NULL_FLAG));
+            has_null_extended_column = true;
+          }
+        }
+        if (OB_SUCC(ret) && has_null_extended_column) {
+          // Recompute the guarantee with NULL-extended columns without changing the resolved statement.
+          ObRawExpr *joined_expr = NULL;
+          OZ(copier.copy(expr, joined_expr));
+          OZ(joined_expr->formalize(session));
+          OX(is_not_null = joined_expr->get_result_type().is_not_null_for_read());
+        }
+      }
+      nullable = nullable && !is_not_null;
     }
   }
 
@@ -983,6 +1009,8 @@ int ObTableColumns::set_col_attrs_according_binary_expr(const ObSelectStmt *sele
         || NULL == table_schema) {
       // reset return code to success: view_2.test
       ret = OB_SUCCESS;
+    } else if (table_schema->is_view_table()) {
+      nullable |= !bexpr->get_result_type().is_not_null_for_read();
     } else if (table_schema->is_table()) {
       if (OB_UNLIKELY(NULL == (column_schema =
             table_schema->get_column_schema(bexpr->get_column_id())))) {
