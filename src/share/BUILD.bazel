@@ -1053,6 +1053,12 @@ cc_library(
     ],
 )
 
+cc_library(
+    name = "object_cast_routes",
+    textual_hdrs = ["object/ob_cast_routes.inc"],
+    visibility = ["//src/sql:__pkg__"],
+)
+
 grouped_unity_cc_library(
     name = "object_cast",
     includes = [".."],
@@ -1072,6 +1078,7 @@ grouped_unity_cc_library(
         "//src/oblib:oblib_foundation",
     ],
     implementation_deps = [
+        ":object_cast_routes",
         ":geo_cast_interface",
         ":json_access",
         ":lob_runtime",

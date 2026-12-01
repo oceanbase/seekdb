@@ -253,7 +253,6 @@ STORAGE_INTERFACE_CLOSURE_HEADERS = [
     "blocksstable/ob_simplified_sstable_macro_block_header.h",
     "blocksstable/ob_sstable.h",
     "blocksstable/ob_sstable_macro_block_header.h",
-    "blocksstable/ob_sstable_printer.h",
     "blocksstable/ob_storage_cache_suite.h",
     "blocksstable/ob_storage_object_handle.h",
     "blocksstable/ob_storage_object_rw_info.h",
