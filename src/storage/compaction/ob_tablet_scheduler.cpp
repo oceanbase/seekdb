@@ -281,7 +281,7 @@ int ObTabletScheduler::init()
                                     BF_TASK_MAP_SIZE,
                                     BF_TASK_TOTAL_LIMIT,
                                     BF_TASK_HOLD_LIMIT,
-                                    BF_TASK_PAGE_SIZE,
+                                    ObDedupQueue::ALLOC_PAGE_SIZE,
                                     "bf_queue"))) {
   } else if (OB_FAIL(fast_freeze_checker_.init())) {
   } else {

@@ -107,7 +107,7 @@ void ObLatchStatArray::reset()
 }
 
 static constexpr int NODE_NUM =
-    hash::NodeNumTraits<ObLatchStat, OB_MALLOC_MIDDLE_BLOCK_SIZE>::NODE_NUM;
+    hash::NodeNumTraits<ObLatchStat, MIDDLE_BLOCK_SIZE>::NODE_NUM;
 using LatchStatAlloc = hash::SimpleAllocer<ObLatchStat, NODE_NUM>;
 
 LatchStatAlloc &get_latch_stat_alloc()
