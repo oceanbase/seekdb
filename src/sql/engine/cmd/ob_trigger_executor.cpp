@@ -101,26 +101,6 @@ int ObDropTriggerExecutor::execute(ObExecContext &ctx, ObDropTriggerStmt &stmt)
   return ret;
 }
 
-int ObAlterTriggerExecutor::execute(ObExecContext &ctx, ObAlterTriggerStmt &stmt)
-{
-  int ret = OB_SUCCESS;
-  ObSqlExecutorCtx *task_exec_ctx = NULL;
-  ObAlterTriggerArg &arg = stmt.get_trigger_arg();
-  ObString first_stmt;
-  OZ (stmt.get_first_stmt(first_stmt));
-  if (OB_SUCC(ret)) {
-    arg.ddl_stmt_str_ = first_stmt;
-    OV (OB_NOT_NULL(task_exec_ctx = GET_SQL_EXECUTOR_CTX(ctx)), OB_NOT_INIT);
-    if (OB_FAIL(ret)) {
-    } else {
-      OZ (share::local_ddl_serial_call(
-          [&]{ return ctx.root_command_service().alter_trigger(arg); }),
-          GCTX.self_addr());
-    }
-  }
-  return ret;
-}
-
 int ObCreateTriggerExecutor::analyze_dependencies(ObSchemaGetterGuard &schema_guard,
                                                   ObSQLSessionInfo *session_info,
                                                   ObPlanCache &plan_cache,

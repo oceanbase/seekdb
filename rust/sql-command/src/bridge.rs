@@ -24,8 +24,8 @@ use crate::ddl_wait::{
     wait_for_task, DdlTaskId, DdlTaskObserver, TaskCompletion, UnknownStatus, WaitOutcome,
     WaitPolicy,
 };
-use crate::task::{EmptyTaskId, TaskCancellationService, TaskIdError, TaskIdentifier};
-use crate::{ManagementCommand, ManagementError, MergeService};
+use crate::task::{TaskCancellationService, TaskIdError, TaskIdentifier};
+use crate::{ManagementBindError, ManagementCommand, ManagementError, MergeService};
 use sql_parser::{AccountPrincipal, ForkDatabaseSyntax, Node};
 use std::pin::Pin;
 use std::time::Duration;
@@ -110,6 +110,7 @@ mod ffi {
         Bound,
         WrongStatement,
         EmptyTaskId,
+        ManualIoCalibrationUnsupported,
     }
 
     enum ManagementStatus {
@@ -250,7 +251,7 @@ mod ffi {
 
 const ERR_UNEXPECTED: i32 = -4016;
 
-struct ManagementBinding(Result<Option<ManagementCommand>, EmptyTaskId>);
+struct ManagementBinding(Result<Option<ManagementCommand>, ManagementBindError>);
 
 fn bind_management(statement: &Node) -> Box<ManagementBinding> {
     Box::new(ManagementBinding(ManagementCommand::bind(statement)))
@@ -295,7 +296,10 @@ impl ManagementBinding {
         match self.0 {
             Ok(Some(_)) => ffi::ManagementBindStatus::Bound,
             Ok(None) => ffi::ManagementBindStatus::WrongStatement,
-            Err(EmptyTaskId) => ffi::ManagementBindStatus::EmptyTaskId,
+            Err(ManagementBindError::EmptyTaskId) => ffi::ManagementBindStatus::EmptyTaskId,
+            Err(ManagementBindError::ManualIoCalibrationUnsupported) => {
+                ffi::ManagementBindStatus::ManualIoCalibrationUnsupported
+            }
         }
     }
 

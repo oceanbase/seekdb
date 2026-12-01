@@ -315,7 +315,7 @@ int ObResolver::resolve(const peg::Node &statement, ObStmt *&stmt)
         break;
       case peg::NodeKind::RefreshIoCalibration:
         params_.resolver_scope_stmt_type_ = T_REFRESH_IO_CALIBRATION;
-        ret = stmt_resolver_func<RefreshIoCalibrationResolver>(params_, statement, stmt);
+        ret = stmt_resolver_func<RustManagementResolver>(params_, statement, stmt);
         break;
       case peg::NodeKind::SwitchoverToPrimary:
         params_.resolver_scope_stmt_type_ = T_SWITCHOVER_TO_PRIMARY;

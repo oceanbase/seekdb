@@ -96,16 +96,6 @@ public:
   common::ObFixedLengthString<common::OB_MAX_RUNTIME_NAME_LENGTH + 1> cache_name_;
 };
 
-class ObFlushIlogCacheStmt : public ObSystemCmdStmt
-{
-public:
-  ObFlushIlogCacheStmt() : ObSystemCmdStmt(stmt::T_FLUSH_ILOGCACHE), file_id_(0) {}
-  virtual ~ObFlushIlogCacheStmt() {}
-  TO_STRING_KV(N_STMT_TYPE, ((int)stmt_type_), K_(file_id));
-
-  int32_t file_id_;
-};
-
 class ObFlushDagWarningsStmt : public ObSystemCmdStmt
 {
 public:
@@ -120,15 +110,6 @@ class RustManagementStmt : public ObSystemCmdStmt
 public:
   RustManagementStmt() : ObSystemCmdStmt(stmt::T_NONE) {}
   std::optional<rust::Box<command::ManagementBinding>> request_;
-};
-
-class ObRefreshIOCalibraitonStmt : public ObSystemCmdStmt
-{
-public:
-  ObRefreshIOCalibraitonStmt() : ObSystemCmdStmt(stmt::T_REFRESH_IO_CALIBRATION) {}
-  virtual ~ObRefreshIOCalibraitonStmt() {}
-
-  TO_STRING_KV(N_STMT_TYPE, ((int)stmt_type_));
 };
 
 class ObSwitchRoleStmt : public ObSystemCmdStmt

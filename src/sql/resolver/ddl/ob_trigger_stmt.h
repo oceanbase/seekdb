@@ -73,31 +73,6 @@ private:
   DISALLOW_COPY_AND_ASSIGN(ObDropTriggerStmt);
 };
 
-class ObAlterTriggerStmt: public ObDDLStmt
-{
-public:
-  explicit ObAlterTriggerStmt(common::ObIAllocator *name_pool)
-      :
-      ObDDLStmt(name_pool, stmt::T_ALTER_TRIGGER), trigger_arg_()
-  {}
-  explicit ObAlterTriggerStmt()
-      :
-      ObDDLStmt(stmt::T_ALTER_TRIGGER), trigger_arg_()
-  {}
-  virtual ~ObAlterTriggerStmt()
-  {}
-  virtual obcall::ObDDLArg& get_ddl_arg()
-  {
-    return trigger_arg_;
-  }
-  obcall::ObAlterTriggerArg& get_trigger_arg()
-  {
-    return trigger_arg_;
-  }
-private:
-  obcall::ObAlterTriggerArg trigger_arg_;DISALLOW_COPY_AND_ASSIGN(ObAlterTriggerStmt);
-};
-
 } // namespace sql
 } // namespace oceanbase
 

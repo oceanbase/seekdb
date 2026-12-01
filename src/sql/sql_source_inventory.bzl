@@ -1270,7 +1270,6 @@ SQL_UNITY_GROUPS = [
             "src/sql/resolver/dcl/access_control_resolver.cpp",
             "src/sql/resolver/dcl/access_privileges.cpp",
             "src/sql/resolver/dcl/access_roles.cpp",
-            "src/sql/resolver/dcl/ob_alter_role_stmt.cpp",
             "src/sql/resolver/dcl/ob_create_role_stmt.cpp",
             "src/sql/resolver/dcl/ob_create_user_stmt.cpp",
             "src/sql/resolver/dcl/ob_drop_role_stmt.cpp",

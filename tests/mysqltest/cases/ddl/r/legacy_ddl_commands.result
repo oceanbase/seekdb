@@ -1,0 +1,14 @@
+ALTER ROLE historical_role IDENTIFIED BY 'not-used';
+ERROR 42000: You have an error in your SQL syntax; check the manual that corresponds to your OceanBase version for the right syntax to use near 'ROLE historical_role IDENTIFIED BY 'not-used'' at line 1
+ALTER TRIGGER historical_trigger ENABLE;
+ERROR 42000: You have an error in your SQL syntax; check the manual that corresponds to your OceanBase version for the right syntax to use near 'TRIGGER historical_trigger ENABLE' at line 1
+ALTER SYSTEM FLUSH ILOGCACHE;
+ERROR 42000: You have an error in your SQL syntax; check the manual that corresponds to your OceanBase version for the right syntax to use near 'ILOGCACHE' at line 1
+ALTER SYSTEM REFRESH IO CALIBRATION;
+ERROR 0A000: manual I/O calibration not supported
+CREATE VIEW historical_view AS SELECT 1 AS n;
+ALTER VIEW historical_view AS SELECT 2 AS n;
+SELECT n FROM historical_view;
+n
+2
+DROP VIEW historical_view;

@@ -22,7 +22,6 @@
 #include "lib/encrypt/ob_encrypted_helper.h"
 #include "sql/resolver/dcl/ob_create_role_stmt.h"
 #include "sql/resolver/dcl/ob_drop_role_stmt.h"
-#include "sql/resolver/dcl/ob_alter_role_stmt.h"
 #include "sql/engine/ob_exec_context.h"
 #include "sql/engine/cmd/ob_user_cmd_executor.h"
 
@@ -84,31 +83,6 @@ int ObDropRoleExecutor::execute(ObExecContext &ctx, ObDropRoleStmt &stmt)
     OZ (ObDropUserExecutor::drop_user(arg, stmt.get_if_exists(), ctx.root_command_service()));
   }
 
-  return ret;
-}
-
-int ObAlterRoleExecutor::execute(ObExecContext &ctx, ObAlterRoleStmt &stmt)
-{
-  int ret = OB_SUCCESS;
-  ObAlterRoleArg &arg = static_cast<ObAlterRoleArg &>(stmt.get_ddl_arg());
-  char enc_buf[ENC_BUF_LEN] = {0};
-  
-  arg.role_name_ = stmt.get_role_name();
-  arg.host_name_ = ObString(OB_DEFAULT_HOST_NAME);
-  const ObString &pwd = stmt.get_password();
-  ObString pwd_enc;
-  if (pwd.length() > 0 && stmt.get_need_enc()) {
-    // Adopt OB unified encryption method
-    if (OB_FAIL(ObCreateUserExecutor::encrypt_passwd(pwd, pwd_enc, enc_buf, ENC_BUF_LEN))) {
-    }
-  } else {
-    pwd_enc = pwd;
-  }
-  arg.pwd_enc_ = pwd_enc;
-
-  if (OB_FAIL(ret)) {
-  } else if (OB_FAIL(share::local_ddl_serial_call([&]{ return ctx.root_command_service().alter_role(arg); }))) {
-  }
   return ret;
 }
 

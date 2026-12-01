@@ -63,6 +63,9 @@ int RustManagementResolver::resolve(const peg::Node &statement)
   const auto status = request->status();
   if (status == command::ManagementBindStatus::EmptyTaskId) {
     ret = OB_ERR_PARSER_SYNTAX;
+  } else if (status == command::ManagementBindStatus::ManualIoCalibrationUnsupported) {
+    ret = OB_NOT_SUPPORTED;
+    LOG_USER_ERROR(OB_NOT_SUPPORTED, "manual I/O calibration");
   } else if (status != command::ManagementBindStatus::Bound) {
     ret = OB_ERR_UNEXPECTED;
   } else if (OB_FAIL(statement_type(statement, type))) {
@@ -78,13 +81,6 @@ int RustManagementResolver::resolve(const peg::Node &statement)
 int FlushDagWarningsResolver::resolve(const peg::Node &statement)
 {
   return create_stmt<ObFlushDagWarningsStmt>() == nullptr ? OB_ALLOCATE_MEMORY_FAILED : OB_SUCCESS;
-}
-
-int RefreshIoCalibrationResolver::resolve(const peg::Node &statement)
-{
-  UNUSED(statement);
-  LOG_USER_ERROR(OB_NOT_SUPPORTED, "manual I/O calibration");
-  return OB_NOT_SUPPORTED;
 }
 
 int SwitchRoleResolver::resolve(const peg::Node &statement)

@@ -183,13 +183,6 @@ int ObFlushKVCacheExecutor::execute(ObExecContext &ctx, ObFlushKVCacheStmt &stmt
   return ret;
 }
 
-int ObFlushIlogCacheExecutor::execute(ObExecContext &ctx, ObFlushIlogCacheStmt &stmt)
-{
-  UNUSEDx(ctx, stmt);
-  return OB_NOT_SUPPORTED;
-}
-
-
 int ObFlushDagWarningsExecutor::execute(ObExecContext &ctx, ObFlushDagWarningsStmt &stmt)
 {
   UNUSED(stmt);
@@ -275,14 +268,6 @@ int RustManagementExecutor::execute(ObExecContext &ctx, RustManagementStmt &stmt
     }
   }
   return ret;
-}
-
-int ObRefreshIOCalibraitonExecutor::execute(ObExecContext &ctx, ObRefreshIOCalibraitonStmt &stmt)
-{
-  UNUSED(ctx);
-  UNUSED(stmt);
-  LOG_USER_ERROR(OB_NOT_SUPPORTED, "manual I/O calibration");
-  return OB_NOT_SUPPORTED;
 }
 
 int ObSwitchRoleExecutor::execute(ObExecContext &ctx, ObSwitchRoleStmt &stmt)

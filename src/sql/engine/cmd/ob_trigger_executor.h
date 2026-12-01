@@ -31,7 +31,6 @@ namespace sql
 class ObExecContext;
 class ObIPLSqlRuntime;
 class ObCreateTriggerStmt;
-class ObAlterTriggerStmt;
 class ObDropTriggerStmt;
 
 class ObCreateTriggerExecutor
@@ -62,17 +61,6 @@ public:
 private:
   ObDropTriggerExecutor(const ObDropTriggerExecutor&);
   void operator=(const ObDropTriggerExecutor&);
-};
-
-class ObAlterTriggerExecutor
-{
-public:
-  ObAlterTriggerExecutor() {}
-  virtual ~ObAlterTriggerExecutor() {}
-  int execute(ObExecContext &ctx, ObAlterTriggerStmt &stmt);
-private:
-  ObAlterTriggerExecutor(const ObAlterTriggerExecutor&);
-  void operator=(const ObAlterTriggerExecutor&);
 };
 
 } // namespace sql

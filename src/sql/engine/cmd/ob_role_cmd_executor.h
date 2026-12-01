@@ -26,14 +26,12 @@ namespace obcall
 {
 struct ObCreateRoleArg;
 class ObDropUserArg;
-struct ObAlterRoleArg;
 }
 namespace sql
 {
 class ObExecContext;
 class ObCreateRoleStmt;
 class ObDropRoleStmt;
-class ObAlterRoleStmt;
 class ObCreateRoleExecutor
 {
 public:
@@ -62,19 +60,6 @@ private:
   DISALLOW_COPY_AND_ASSIGN(ObDropRoleExecutor);
 };
 
-class ObAlterRoleExecutor
-{
-public:
-  ObAlterRoleExecutor() {}
-  virtual ~ObAlterRoleExecutor() {}
-  int execute(ObExecContext &ctx, ObAlterRoleStmt &stmt);
-  static int encrypt_passwd(const common::ObString& passwd,
-                            common::ObString& encrypted_passwd,
-                            char *enc_buf,
-                            int64_t buf_len);
-private:
-  DISALLOW_COPY_AND_ASSIGN(ObAlterRoleExecutor);
-};
 
 }
 }

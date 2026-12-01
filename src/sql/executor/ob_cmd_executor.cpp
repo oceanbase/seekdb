@@ -97,7 +97,6 @@
 #include "sql/engine/prepare/ob_execute_executor.h"
 #include "sql/engine/prepare/ob_deallocate_executor.h"
 #include "share/ob_structured_event_logger.h"
-#include "sql/resolver/dcl/ob_alter_role_stmt.h"
 #include "sql/resolver/cmd/ob_merge_table_stmt.h"
 #include "sql/engine/cmd/ob_merge_table_executor.h"
 
@@ -265,9 +264,6 @@ int ObCmdExecutor::execute(ObExecContext &ctx, ObICmd &cmd)
         DEFINE_EXECUTE_CMD(ObDropIndexStmt, ObDropIndexExecutor);
         break;
       }
-      case stmt::T_ALTER_VIEW: {
-        break;
-      }
       case stmt::T_CREATE_TABLE_LIKE: {
         DEFINE_EXECUTE_CMD(ObCreateTableLikeStmt, ObCreateTableLikeExecutor);
         break;
@@ -375,16 +371,8 @@ int ObCmdExecutor::execute(ObExecContext &ctx, ObICmd &cmd)
         DEFINE_EXECUTE_CMD(ObFlushKVCacheStmt, ObFlushKVCacheExecutor);
         break;
       }
-      case stmt::T_FLUSH_ILOGCACHE: {
-        DEFINE_EXECUTE_CMD(ObFlushIlogCacheStmt, ObFlushIlogCacheExecutor);
-        break;
-      }
       case stmt::T_FLUSH_DAG_WARNINGS: {
         DEFINE_EXECUTE_CMD(ObFlushDagWarningsStmt, ObFlushDagWarningsExecutor);
-        break;
-      }
-      case stmt::T_REFRESH_IO_CALIBRATION: {
-        DEFINE_EXECUTE_CMD(ObRefreshIOCalibraitonStmt, ObRefreshIOCalibraitonExecutor);
         break;
       }
       case stmt::T_SWITCHOVER_TO_STANDBY:
@@ -478,10 +466,6 @@ int ObCmdExecutor::execute(ObExecContext &ctx, ObICmd &cmd)
         DEFINE_EXECUTE_CMD(ObDropTriggerStmt, ObDropTriggerExecutor);
         break;
       }
-      case stmt::T_ALTER_TRIGGER: {
-        DEFINE_EXECUTE_CMD(ObAlterTriggerStmt, ObAlterTriggerExecutor);
-        break;
-      }
       case stmt::T_ANALYZE: {
         DEFINE_EXECUTE_CMD(ObAnalyzeStmt, ObAnalyzeExecutor);
         break;
@@ -499,18 +483,10 @@ int ObCmdExecutor::execute(ObExecContext &ctx, ObICmd &cmd)
         DEFINE_EXECUTE_CMD(ObDropRoleStmt, ObDropRoleExecutor);
         break;
       }
-      case stmt::T_ALTER_ROLE: {
-        DEFINE_EXECUTE_CMD(ObAlterRoleStmt, ObAlterRoleExecutor);
-        break;
-      }
       case stmt::T_ALTER_SYSTEM_RESET_PARAMETER: {
         DEFINE_EXECUTE_CMD(ObResetConfigStmt, ObResetConfigExecutor);
         break;
       }
-      case stmt::T_TABLET_CMD:
-      case stmt::T_DROP_MEMTABLE:
-      case stmt::T_CLEAR_MEMTABLE:
-      case stmt::T_CHECK_ROOT_TABLE:
       default: {
         ret = OB_ERR_UNEXPECTED;
         LOG_WARN("unknow cmd type", "cmd_type", cmd.get_cmd_type(), "T_MAX", T_MAX);

@@ -19,7 +19,7 @@ pub mod ddl_wait;
 pub mod task;
 
 use sql_parser::{Node, NodeKind};
-use task::{EmptyTaskId, TaskCancellation, TaskCancellationService, TaskIdError};
+use task::{TaskCancellation, TaskCancellationService, TaskIdError};
 
 /// A bound management command owns its inputs and can outlive the syntax tree.
 #[derive(Debug)]
@@ -28,6 +28,12 @@ pub enum ManagementCommand {
     ResumeMerge,
     ClearMergeError,
     CancelTask(TaskCancellation),
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum ManagementBindError {
+    EmptyTaskId,
+    ManualIoCalibrationUnsupported,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -46,14 +52,21 @@ pub trait MergeService {
 }
 
 impl ManagementCommand {
-    pub fn bind(statement: &Node) -> Result<Option<Self>, EmptyTaskId> {
+    pub fn bind(statement: &Node) -> Result<Option<Self>, ManagementBindError> {
         let command = match statement.kind() {
             NodeKind::SuspendMerge => Self::SuspendMerge,
             NodeKind::ResumeMerge => Self::ResumeMerge,
             NodeKind::ClearMergeError => Self::ClearMergeError,
             NodeKind::CancelTask => {
-                let id = statement.cancel_task_id().ok_or(EmptyTaskId)?;
-                Self::CancelTask(TaskCancellation::new(id)?)
+                let id = statement
+                    .cancel_task_id()
+                    .ok_or(ManagementBindError::EmptyTaskId)?;
+                let task =
+                    TaskCancellation::new(id).map_err(|_| ManagementBindError::EmptyTaskId)?;
+                Self::CancelTask(task)
+            }
+            NodeKind::RefreshIoCalibration => {
+                return Err(ManagementBindError::ManualIoCalibrationUnsupported);
             }
             _ => return Ok(None),
         };
@@ -124,7 +137,7 @@ mod tests {
         }
     }
 
-    fn bind(sql: &[u8]) -> Result<Option<ManagementCommand>, EmptyTaskId> {
+    fn bind(sql: &[u8]) -> Result<Option<ManagementCommand>, ManagementBindError> {
         let parsed = parse(
             sql,
             SqlMode::default(),
