@@ -18,8 +18,7 @@
 #include "ob_routine_executor.h"
 #include "share/ob_local_ddl_serial_call.h"
 #include "query/command/ob_root_command_service.h"
-#include "sql/resolver/ddl/ob_drop_routine_stmt.h"
-#include "sql/resolver/ddl/ob_alter_routine_stmt.h"
+#include "sql/resolver/ddl/ob_create_routine_stmt.h"
 #include "sql/resolver/cmd/ob_call_procedure_stmt.h"
 #include "sql/resolver/cmd/ob_anonymous_block_stmt.h"
 #include "sql/engine/cmd/ob_variable_set_executor.h"
@@ -241,77 +240,6 @@ int ObCallProcedureExecutor::execute(ObExecContext &ctx, ObCallProcedureStmt &st
       }
     }
     ctx.get_sql_ctx()->cur_stmt_ = &stmt;
-  }
-  return ret;
-}
-
-int ObDropRoutineExecutor::execute(ObExecContext &ctx, ObDropRoutineStmt &stmt)
-{
-  int ret = OB_SUCCESS;
-  ObSqlExecutorCtx *task_exec_ctx = NULL;
-  obcall::UInt64 table_id;
-  obcall::ObDropRoutineArg &drop_routine_arg = stmt.get_routine_arg();
-  ObString first_stmt;
-  if (OB_FAIL(stmt.get_first_stmt(first_stmt))) {
-  } else {
-    drop_routine_arg.ddl_stmt_str_ = first_stmt;
-  }
-  if (OB_FAIL(ret)) {
-  } else if (OB_ISNULL(task_exec_ctx = GET_SQL_EXECUTOR_CTX(ctx))) {
-    ret = OB_NOT_INIT;
-  } else if (OB_FAIL(share::local_ddl_serial_call(
-                 [&]{ return ctx.root_command_service().drop_routine(drop_routine_arg); }))) {
-  }
-  return ret;
-}
-
-int ObAlterRoutineExecutor::execute(ObExecContext &ctx, ObAlterRoutineStmt &stmt)
-{
-  int ret = OB_SUCCESS;
-  ObSqlExecutorCtx *task_exec_ctx = NULL;
-  obcall::ObCreateRoutineArg &alter_routine_arg = stmt.get_routine_arg();
-  
-  bool need_create_routine = (alter_routine_arg.is_need_alter_);
-  ObString first_stmt;
-  if (need_create_routine) {
-    if (OB_FAIL(stmt.get_first_stmt(first_stmt))) {
-    } else {
-      alter_routine_arg.ddl_stmt_str_ = first_stmt;
-    }
-    if (OB_FAIL(ret)) {
-    } else if (OB_ISNULL(task_exec_ctx = GET_SQL_EXECUTOR_CTX(ctx))) {
-      ret = OB_NOT_INIT;
-    } else if (OB_FAIL(share::local_ddl_serial_call(
-                   [&]{ return ctx.root_command_service().alter_routine(alter_routine_arg); }))) {
-    }
-  } else {
-    ObMySQLTransaction trans;
-    const ObRoutineInfo *routine_info = nullptr;
-    ObSchemaGetterGuard schema_guard;
-    int64_t new_schema_version = OB_INVALID_VERSION;
-    ObSArray<ObDependencyInfo> &dep_infos =
-                      const_cast<ObSArray<ObDependencyInfo> &>(alter_routine_arg.dependency_infos_);
-    OZ (ctx.get_sql_exec_ctx().schema_service_->
-        get_runtime_schema_guard(schema_guard));
-    OZ(schema_guard.get_routine_info( alter_routine_arg.routine_info_.get_routine_id(), routine_info));
-    CK (OB_NOT_NULL(routine_info));
-    OZ (trans.start(GCTX.sql_proxy_, true));
-    OZ (alter_routine_arg.error_info_.handle_error_info(trans, routine_info));
-    OZ (ObDependencyInfo::delete_schema_object_dependency(trans,
-                                    routine_info->get_routine_id(),
-                                    new_schema_version,
-                                    routine_info->get_object_type()));
-    OZ (ObDependencyInfo::insert_dependency_infos(trans, dep_infos, 
-                              routine_info->get_routine_id(),
-                              routine_info->get_schema_version(),
-                              routine_info->get_owner_id()));                     
-    if (trans.is_started()) {
-      int tmp_ret = OB_SUCCESS;
-      if (OB_SUCCESS != (tmp_ret = trans.end(OB_SUCCESS == ret))) {
-        LOG_ERROR("trans end failed", K(ret), K(tmp_ret));
-        ret = OB_SUCCESS == ret ? tmp_ret : ret;
-      }
-    }
   }
   return ret;
 }

@@ -38,11 +38,6 @@ public:
   virtual obcall::ObDDLArg &get_ddl_arg() { return routine_arg_; }
   VIRTUAL_TO_STRING_KV(K_(routine_arg));
 
-protected:
-  explicit ObCreateRoutineStmt(common::ObIAllocator *name_pool, stmt::StmtType stmt_type)
-      : ObDDLStmt(name_pool, stmt_type) {}
-  explicit ObCreateRoutineStmt(stmt::StmtType stmt_type)
-      : ObDDLStmt(stmt_type) {}
 private:
   DISALLOW_COPY_AND_ASSIGN(ObCreateRoutineStmt);
   obcall::ObCreateRoutineArg routine_arg_;

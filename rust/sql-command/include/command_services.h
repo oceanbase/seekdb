@@ -57,6 +57,19 @@ IndexOptionsResult lower_index_columns_and_options(IndexDefinitionAdapter &ctx, 
 int32_t build_index_schema(IndexDefinitionAdapter &ctx, const peg::Node &statement,
     IndexBuildLayout layout) noexcept;
 
+enum class RoutineKind : uint8_t;
+struct RoutineCatalogAdapter;
+struct RoutineTargetFact;
+struct RoutineChange;
+RoutineTargetFact read_routine_target(RoutineCatalogAdapter &ctx, const peg::Node &qualified_name,
+    RoutineKind kind, bool alter) noexcept;
+int32_t prepare_routine_alter(RoutineCatalogAdapter &ctx, rust::Slice<const RoutineChange> changes) noexcept;
+
+struct RoutineApplyAdapter;
+struct RoutineDropInput;
+int32_t drop_standalone_routine(const RoutineApplyAdapter &ctx, RoutineDropInput request) noexcept;
+int32_t alter_standalone_routine(RoutineApplyAdapter &ctx) noexcept;
+
 enum class ViewOperation : uint8_t;
 enum class ViewCheckOption : uint8_t;
 struct ViewDefinitionAdapter;

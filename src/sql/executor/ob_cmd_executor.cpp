@@ -28,8 +28,8 @@
 #include "sql/resolver/ddl/ob_create_outline_stmt.h"
 #include "sql/resolver/ddl/ob_alter_outline_stmt.h"
 #include "sql/resolver/ddl/ob_drop_outline_stmt.h"
-#include "sql/resolver/ddl/ob_drop_routine_stmt.h"
-#include "sql/resolver/ddl/ob_alter_routine_stmt.h"
+#include "sql/resolver/ddl/ob_create_routine_stmt.h"
+#include "sql/resolver/ddl/routine_mutation_command.h"
 #include "sql/resolver/ddl/ob_create_package_stmt.h"
 #include "sql/resolver/ddl/ob_drop_package_stmt.h"
 #include "sql/resolver/ddl/ob_trigger_stmt.h"
@@ -357,12 +357,9 @@ int ObCmdExecutor::execute(ObExecContext &ctx, ObICmd &cmd)
         DEFINE_EXECUTE_CMD(ObCreateRoutineStmt, ObCreateRoutineExecutor);
         break;
       }
-      case stmt::T_ALTER_ROUTINE: {
-        DEFINE_EXECUTE_CMD(ObAlterRoutineStmt, ObAlterRoutineExecutor);
-        break;
-      }
+      case stmt::T_ALTER_ROUTINE:
       case stmt::T_DROP_ROUTINE: {
-        DEFINE_EXECUTE_CMD(ObDropRoutineStmt, ObDropRoutineExecutor);
+        DEFINE_EXECUTE_CMD(RoutineMutationStmt, RoutineMutationExecutor);
         break;
       }
       case stmt::T_CALL_PROCEDURE: {

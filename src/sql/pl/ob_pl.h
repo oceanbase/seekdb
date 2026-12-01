@@ -56,7 +56,6 @@ namespace sql
 {
 class ObPsCache;
 class ObSQLSessionInfo;
-class ObAlterRoutineResolver;
 }
 using common::ObPsStmtId;
 namespace pl
@@ -835,7 +834,6 @@ private:
 
 class ObPL
 {
-  friend class sql::ObAlterRoutineResolver;
 public:
   ObPL() :
     sql_proxy_(NULL),

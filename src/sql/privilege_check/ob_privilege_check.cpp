@@ -36,8 +36,8 @@
 #include "sql/syntax.h"
 #include "sql/resolver/cmd/ob_call_procedure_stmt.h"
 #include "sql/resolver/ddl/ob_lock_table_stmt.h"
-#include "sql/resolver/ddl/ob_alter_routine_stmt.h"
-#include "sql/resolver/ddl/ob_drop_routine_stmt.h"
+#include "sql/resolver/ddl/ob_create_routine_stmt.h"
+#include "sql/resolver/ddl/routine_mutation_command.h"
 #include "sql/resolver/ddl/ob_trigger_stmt.h"
 #include "sql/resolver/ddl/ob_create_package_stmt.h"
 #include "sql/resolver/ddl/ob_drop_package_stmt.h"
@@ -995,29 +995,20 @@ int get_routine_stmt_need_privs(
       need_priv.priv_set_ = OB_PRIV_CREATE_ROUTINE; 
       ADD_NEED_PRIV(need_priv); 
     }
-  } else if (stmt::T_ALTER_ROUTINE == basic_stmt->get_stmt_type()) {
-    const ObAlterRoutineStmt *stmt = static_cast<const ObAlterRoutineStmt*>(basic_stmt); 
-    if (stmt->get_routine_arg().routine_info_.get_routine_type() == ObRoutineType::ROUTINE_PROCEDURE_TYPE 
-        || stmt->get_routine_arg().routine_info_.get_routine_type() == ObRoutineType::ROUTINE_FUNCTION_TYPE) { 
+  } else {
+    const auto *stmt = static_cast<const RoutineMutationStmt *>(basic_stmt);
+    const auto *request = stmt->request();
+    if (OB_ISNULL(request)) {
+      ret = OB_ERR_UNEXPECTED;
+    } else {
       ObNeedPriv need_priv;
-      need_priv.table_ = stmt->get_routine_arg().routine_info_.get_routine_name(); 
-      need_priv.db_ = stmt->get_routine_arg().db_name_; 
-      need_priv.obj_type_ = stmt->get_routine_arg().routine_info_.get_routine_type() == ObRoutineType::ROUTINE_PROCEDURE_TYPE ? ObObjectType::PROCEDURE : ObObjectType::FUNCTION; 
-      need_priv.priv_level_ = OB_PRIV_ROUTINE_LEVEL; 
-      need_priv.priv_set_ = OB_PRIV_ALTER_ROUTINE; 
-      ADD_NEED_PRIV(need_priv); 
-    }
-  } else if (stmt::T_DROP_ROUTINE == basic_stmt->get_stmt_type()) {
-    const ObDropRoutineStmt *stmt = static_cast<const ObDropRoutineStmt*>(basic_stmt); 
-    if (stmt->get_routine_arg().routine_type_ == ObRoutineType::ROUTINE_PROCEDURE_TYPE 
-        || stmt->get_routine_arg().routine_type_ == ObRoutineType::ROUTINE_FUNCTION_TYPE) { 
-      ObNeedPriv need_priv;
-      need_priv.table_ = stmt->get_routine_arg().routine_name_; 
-      need_priv.db_ = stmt->get_routine_arg().db_name_; 
-      need_priv.obj_type_ = stmt->get_routine_arg().routine_type_ == ObRoutineType::ROUTINE_PROCEDURE_TYPE ? ObObjectType::PROCEDURE : ObObjectType::FUNCTION; 
-      need_priv.priv_level_ = OB_PRIV_ROUTINE_LEVEL; 
-      need_priv.priv_set_ = OB_PRIV_ALTER_ROUTINE; 
-      ADD_NEED_PRIV(need_priv); 
+      need_priv.table_ = syntax_text(request->routine_name());
+      need_priv.db_ = syntax_text(request->routine_database());
+      need_priv.obj_type_ = request->routine_kind() == command::RoutineKind::Procedure
+          ? ObObjectType::PROCEDURE : ObObjectType::FUNCTION;
+      need_priv.priv_level_ = OB_PRIV_ROUTINE_LEVEL;
+      need_priv.priv_set_ = OB_PRIV_ALTER_ROUTINE;
+      ADD_NEED_PRIV(need_priv);
     }
   }
   return ret;

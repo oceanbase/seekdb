@@ -37,11 +37,10 @@
 #include "sql/resolver/ddl/outline_resolver.h"
 #include "sql/resolver/ddl/lock_table_resolver.h"
 #include "sql/resolver/ddl/ob_explain_resolver.h"
-#include "sql/resolver/ddl/ob_drop_routine_resolver.h"
 #include "sql/resolver/ddl/ob_trigger_resolver.h"
 #include "sql/resolver/ddl/ob_optimize_resolver.h"
-#include "ddl/ob_drop_routine_resolver.h"
-#include "ddl/ob_alter_routine_resolver.h"
+#include "sql/resolver/ddl/ob_create_routine_resolver.h"
+#include "sql/resolver/ddl/routine_mutation_command.h"
 #include "sql/resolver/ddl/ob_create_package_resolver.h"
 #include "sql/resolver/ddl/ob_drop_package_resolver.h"
 #include "sql/resolver/ddl/database_command_resolver.h"
@@ -522,7 +521,7 @@ int ObResolver::resolve(const peg::Node &statement, ObStmt *&stmt)
         break;
       case peg::NodeKind::AlterProcedure:
         params_.resolver_scope_stmt_type_ = T_SP_ALTER;
-        ret = stmt_resolver_func<ObAlterProcedureResolver>(params_, statement, stmt);
+        ret = stmt_resolver_func<RoutineMutationResolver>(params_, statement, stmt);
         break;
       case peg::NodeKind::PlCall:
         params_.resolver_scope_stmt_type_ = T_SP_CALL_STMT;
@@ -534,15 +533,15 @@ int ObResolver::resolve(const peg::Node &statement, ObStmt *&stmt)
         break;
       case peg::NodeKind::AlterFunction:
         params_.resolver_scope_stmt_type_ = T_SF_ALTER;
-        ret = stmt_resolver_func<ObAlterFunctionResolver>(params_, statement, stmt);
+        ret = stmt_resolver_func<RoutineMutationResolver>(params_, statement, stmt);
         break;
       case peg::NodeKind::DropProcedure:
         params_.resolver_scope_stmt_type_ = T_SP_DROP;
-        ret = stmt_resolver_func<ObDropProcedureResolver>(params_, statement, stmt);
+        ret = stmt_resolver_func<RoutineMutationResolver>(params_, statement, stmt);
         break;
       case peg::NodeKind::DropFunction:
         params_.resolver_scope_stmt_type_ = T_SF_DROP;
-        ret = stmt_resolver_func<ObDropFunctionResolver>(params_, statement, stmt);
+        ret = stmt_resolver_func<RoutineMutationResolver>(params_, statement, stmt);
         break;
       case peg::NodeKind::CreatePackage:
         params_.resolver_scope_stmt_type_ = T_PACKAGE_CREATE;

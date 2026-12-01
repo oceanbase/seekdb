@@ -50,6 +50,10 @@ use crate::index_drop::{self, DropIndex, DropIndexCatalog, DropIndexFacts};
 use crate::recycle_objects::{
     self, RecycleBatch, RecycleCatalog, RecycleService, RecycledType, ResolvedRecycleName,
 };
+use crate::routine_mutation::{
+    BindError as RoutineBindError, RoutineCatalog, RoutineMutation, RoutineMutationService,
+    RoutineName, RoutineTarget,
+};
 use crate::storage_admin::{self, StorageOutcome, StorageService, Tracepoint};
 use crate::table_comparison::{
     self, Column, ComparisonCatalog, ComparisonFacts, MergeError, MergeSession, TableComparison,
@@ -71,6 +75,9 @@ use sql_parser::{
     AccountMutationKind, AccountMutationSyntax, AccountPrincipal, ConfigurationAction,
     ConfigurationSyntax, CreateIndexSyntax, ForkDatabaseSyntax, IndexKind, IndexMethod, Node,
     TableComparisonKind, TableComparisonSyntax, TableCopyKind, TableCopySyntax, TableNameSyntax,
+};
+use sql_parser::{
+    RoutineCharacteristic, RoutineMutationAction, RoutineMutationSyntax, StandaloneRoutineKind,
 };
 use std::num::NonZeroU64;
 use std::pin::Pin;
@@ -105,6 +112,49 @@ mod ffi {
     struct TaskWaitResult {
         status: TaskWaitStatus,
         session_error: i32,
+    }
+
+    enum RoutineMutationStatus {
+        Bound,
+        WrongStatement,
+        CatalogError,
+        NoDatabase,
+        Missing,
+    }
+
+    enum RoutineKind {
+        Procedure,
+        Function,
+    }
+
+    enum CharacteristicKind {
+        SecurityInvoker,
+        SecurityDefiner,
+        Comment,
+        ContainsSql,
+        NoSql,
+        ReadsSqlData,
+        ModifiesSqlData,
+    }
+
+    struct RoutineChange<'a> {
+        kind: CharacteristicKind,
+        comment: &'a [u8],
+    }
+
+    struct RoutineTargetFact {
+        code: i32,
+        database: Vec<u8>,
+        name: Vec<u8>,
+        needs_database: bool,
+        found: bool,
+    }
+
+    struct RoutineDropInput<'a> {
+        database: &'a [u8],
+        name: &'a [u8],
+        kind: RoutineKind,
+        if_exists: bool,
     }
 
     enum ViewOperation {
@@ -869,6 +919,23 @@ mod ffi {
         fn ddl_runtime_stopping(ctx: &DdlWaitAdapter) -> bool;
         fn pause_ddl_poll(interval_us: u64);
 
+        type RoutineCatalogAdapter;
+        fn read_routine_target(
+            ctx: Pin<&mut RoutineCatalogAdapter>,
+            qualified_name: &Node,
+            kind: RoutineKind,
+            alter: bool,
+        ) -> RoutineTargetFact;
+        fn prepare_routine_alter(
+            ctx: Pin<&mut RoutineCatalogAdapter>,
+            changes: &[RoutineChange<'_>],
+        ) -> i32;
+
+        type RoutineApplyAdapter;
+        fn drop_standalone_routine(ctx: &RoutineApplyAdapter, request: RoutineDropInput<'_>)
+            -> i32;
+        fn alter_standalone_routine(ctx: Pin<&mut RoutineApplyAdapter>) -> i32;
+
         type ViewDefinitionAdapter;
         fn prepare_view_target(
             ctx: Pin<&mut ViewDefinitionAdapter>,
@@ -1033,6 +1100,21 @@ mod ffi {
     }
 
     extern "Rust" {
+        type RoutineMutationBinding;
+        fn bind_routine_mutation(
+            statement: &Node,
+            ctx: Pin<&mut RoutineCatalogAdapter>,
+        ) -> Box<RoutineMutationBinding>;
+        fn routine_status(self: &RoutineMutationBinding) -> RoutineMutationStatus;
+        fn routine_catalog_code(self: &RoutineMutationBinding) -> i32;
+        fn routine_database(self: &RoutineMutationBinding) -> &[u8];
+        fn routine_name(self: &RoutineMutationBinding) -> &[u8];
+        fn routine_kind(self: &RoutineMutationBinding) -> RoutineKind;
+        fn execute_routine_mutation(
+            self: &RoutineMutationBinding,
+            ctx: Pin<&mut RoutineApplyAdapter>,
+        ) -> i32;
+
         type ViewBinding;
         fn bind_view_statement(
             statement: &Node,
@@ -3300,6 +3382,162 @@ impl ViewBinding {
     fn execute_view(&self, ctx: Pin<&mut ffi::ViewSubmissionAdapter>) -> i32 {
         match &self.0 {
             Ok(Some(command)) => command.execute(&mut ViewSubmission(ctx)).err().unwrap_or(0),
+            _ => ERR_UNEXPECTED,
+        }
+    }
+}
+
+impl From<StandaloneRoutineKind> for ffi::RoutineKind {
+    fn from(kind: StandaloneRoutineKind) -> Self {
+        match kind {
+            StandaloneRoutineKind::Procedure => Self::Procedure,
+            StandaloneRoutineKind::Function => Self::Function,
+        }
+    }
+}
+
+struct RoutineCatalogCapability<'a>(Pin<&'a mut ffi::RoutineCatalogAdapter>);
+
+impl RoutineCatalog for RoutineCatalogCapability<'_> {
+    type Error = i32;
+
+    fn target(&mut self, syntax: &RoutineMutationSyntax<'_>) -> Result<RoutineTarget, i32> {
+        let resolved = ffi::read_routine_target(
+            self.0.as_mut(),
+            syntax.name,
+            syntax.kind.into(),
+            matches!(&syntax.action, RoutineMutationAction::Alter { .. }),
+        );
+        service_result(resolved.code)?;
+        Ok(RoutineTarget {
+            name: RoutineName {
+                database: resolved.database.into_boxed_slice(),
+                name: resolved.name.into_boxed_slice(),
+            },
+            needs_database: resolved.needs_database,
+            found: resolved.found,
+        })
+    }
+
+    fn prepare_alter(&mut self, characteristics: &[RoutineCharacteristic<'_>]) -> Result<(), i32> {
+        use ffi::CharacteristicKind as Kind;
+        let changes: Vec<_> = characteristics
+            .iter()
+            .map(|characteristic| {
+                let (kind, comment): (_, &[u8]) = match *characteristic {
+                    RoutineCharacteristic::SecurityInvoker(true) => {
+                        (Kind::SecurityInvoker, &[][..])
+                    }
+                    RoutineCharacteristic::SecurityInvoker(false) => {
+                        (Kind::SecurityDefiner, &[][..])
+                    }
+                    RoutineCharacteristic::Comment(text) => (Kind::Comment, text),
+                    RoutineCharacteristic::DataAccess(data) => (
+                        match data {
+                            sql_parser::RoutineDataAccess::ContainsSql => Kind::ContainsSql,
+                            sql_parser::RoutineDataAccess::NoSql => Kind::NoSql,
+                            sql_parser::RoutineDataAccess::ReadsSqlData => Kind::ReadsSqlData,
+                            sql_parser::RoutineDataAccess::ModifiesSqlData => Kind::ModifiesSqlData,
+                            _ => unreachable!("validated data access"),
+                        },
+                        &[],
+                    ),
+                };
+                ffi::RoutineChange { kind, comment }
+            })
+            .collect();
+        service_result(ffi::prepare_routine_alter(self.0.as_mut(), &changes))
+    }
+}
+
+struct RoutineApplyCapability<'a>(Pin<&'a mut ffi::RoutineApplyAdapter>);
+
+impl RoutineMutationService for RoutineApplyCapability<'_> {
+    type Error = i32;
+
+    fn drop_routine(
+        &mut self,
+        name: &RoutineName,
+        kind: StandaloneRoutineKind,
+        if_exists: bool,
+    ) -> Result<(), i32> {
+        service_result(ffi::drop_standalone_routine(
+            &self.0,
+            ffi::RoutineDropInput {
+                database: &name.database,
+                name: &name.name,
+                kind: kind.into(),
+                if_exists,
+            },
+        ))
+    }
+
+    fn alter_routine(&mut self) -> Result<(), i32> {
+        service_result(ffi::alter_standalone_routine(self.0.as_mut()))
+    }
+}
+
+struct RoutineMutationBinding(Result<Option<RoutineMutation>, RoutineBindError<i32>>);
+
+fn bind_routine_mutation(
+    statement: &Node,
+    ctx: Pin<&mut ffi::RoutineCatalogAdapter>,
+) -> Box<RoutineMutationBinding> {
+    Box::new(RoutineMutationBinding(RoutineMutation::bind(
+        statement,
+        &mut RoutineCatalogCapability(ctx),
+    )))
+}
+
+impl RoutineMutationBinding {
+    fn routine_status(&self) -> ffi::RoutineMutationStatus {
+        use ffi::RoutineMutationStatus as Status;
+        match &self.0 {
+            Ok(Some(_)) => Status::Bound,
+            Ok(None) => Status::WrongStatement,
+            Err(RoutineBindError::Catalog(_)) => Status::CatalogError,
+            Err(RoutineBindError::NoDatabase) => Status::NoDatabase,
+            Err(RoutineBindError::Missing(..)) => Status::Missing,
+        }
+    }
+
+    fn routine_catalog_code(&self) -> i32 {
+        match self.0 {
+            Err(RoutineBindError::Catalog(code)) => code,
+            _ => ERR_UNEXPECTED,
+        }
+    }
+
+    fn target_name(&self) -> Option<&RoutineName> {
+        match &self.0 {
+            Ok(Some(command)) => Some(&command.name),
+            Err(RoutineBindError::Missing(_, name)) => Some(name),
+            _ => None,
+        }
+    }
+
+    fn routine_database(&self) -> &[u8] {
+        self.target_name().map_or(&[], |target| &target.database)
+    }
+
+    fn routine_name(&self) -> &[u8] {
+        self.target_name().map_or(&[], |target| &target.name)
+    }
+
+    fn routine_kind(&self) -> ffi::RoutineKind {
+        match &self.0 {
+            Ok(Some(command)) => command.kind.into(),
+            Err(RoutineBindError::Missing(kind, _)) => (*kind).into(),
+            _ => ffi::RoutineKind::Procedure,
+        }
+    }
+
+    fn execute_routine_mutation(&self, ctx: Pin<&mut ffi::RoutineApplyAdapter>) -> i32 {
+        match &self.0 {
+            Ok(Some(command)) => command
+                .execute(&mut RoutineApplyCapability(ctx))
+                .err()
+                .unwrap_or(0),
             _ => ERR_UNEXPECTED,
         }
     }

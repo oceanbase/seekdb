@@ -334,6 +334,63 @@ pub(crate) fn routine_name(node: &Node) -> &Node {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StandaloneRoutineKind {
+    Procedure,
+    Function,
+}
+
+pub enum RoutineCharacteristic<'a> {
+    SecurityInvoker(bool),
+    Comment(&'a [u8]),
+    DataAccess(crate::RoutineDataAccess),
+}
+
+pub enum RoutineMutationAction<'a> {
+    Drop { if_exists: bool },
+    Alter { characteristics: &'a [Node] },
+}
+
+impl RoutineMutationAction<'_> {
+    pub fn characteristics(&self) -> impl Iterator<Item = RoutineCharacteristic<'_>> {
+        let clauses = match self {
+            Self::Alter { characteristics } => *characteristics,
+            Self::Drop { .. } => &[],
+        };
+        clauses.iter().filter_map(|clause| match clause.kind {
+            Kind::InvokeRights => Some(RoutineCharacteristic::SecurityInvoker(routine_invoker_rights(clause))),
+            Kind::ColumnComment => Some(RoutineCharacteristic::Comment(clause.as_text())),
+            Kind::DataAccess => Some(RoutineCharacteristic::DataAccess(routine_data_access(clause))),
+            _ => None,
+        })
+    }
+}
+
+pub struct RoutineMutationSyntax<'a> {
+    pub name: &'a Node,
+    pub kind: StandaloneRoutineKind,
+    pub action: RoutineMutationAction<'a>,
+}
+
+impl Node {
+    pub fn routine_mutation(&self) -> Option<RoutineMutationSyntax<'_>> {
+        let kind = match self.kind {
+            Kind::DropProcedure | Kind::AlterProcedure => StandaloneRoutineKind::Procedure,
+            Kind::DropFunction | Kind::AlterFunction => StandaloneRoutineKind::Function,
+            _ => return None,
+        };
+        let action = match self.kind {
+            Kind::DropProcedure | Kind::DropFunction => RoutineMutationAction::Drop {
+                if_exists: routine_if_exists(self),
+            },
+            _ => RoutineMutationAction::Alter {
+                characteristics: routine_characteristics(self),
+            },
+        };
+        Some(RoutineMutationSyntax { name: routine_name(self), kind, action })
+    }
+}
+
 pub(crate) fn routine_has_definer(node: &Node) -> bool {
     node.children[0].kind != Kind::Missing
 }
@@ -358,7 +415,7 @@ pub(crate) fn routine_if_not_exists(node: &Node) -> bool {
     node.value != 0
 }
 
-pub(crate) fn routine_if_exists(node: &Node) -> bool {
+fn routine_if_exists(node: &Node) -> bool {
     node.value != 0
 }
 

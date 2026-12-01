@@ -53,8 +53,6 @@ namespace sql
 {
 class ObExecContext;
 class ObCreateRoutineStmt;
-class ObAlterRoutineStmt;
-class ObDropRoutineStmt;
 class ObCallProcedureStmt;
 class ObAnonymousBlockStmt;
 class ObRawExpr;
@@ -68,18 +66,6 @@ public:
 private:
   DISALLOW_COPY_AND_ASSIGN(ObCreateRoutineExecutor);
 };
-
-class ObAlterRoutineExecutor
-{
-public:
-  ObAlterRoutineExecutor() {}
-  virtual ~ObAlterRoutineExecutor() {}
-  int execute(ObExecContext &ctx, ObAlterRoutineStmt &stmt);
-private:
-  DISALLOW_COPY_AND_ASSIGN(ObAlterRoutineExecutor);
-};
-// Reference alter system definition
-DEF_SIMPLE_EXECUTOR(ObDropRoutine);
 
 class ObCallProcedureExecutor
 {
