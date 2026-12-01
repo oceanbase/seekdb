@@ -75,6 +75,8 @@ pub mod ffi {
         InvalidHeader,
         ChecksumMismatch,
         NotAllocated,
+        StaleBlock,
+        GenerationExhausted,
         MarkingAborted,
         Exhausted,
         IoError,
@@ -95,6 +97,12 @@ pub mod ffi {
         initial_percentage: u8,
         reserved_bytes: u64,
         punch_holes: bool,
+    }
+
+    #[derive(Clone, Copy)]
+    struct BlockAddress {
+        index: u64,
+        generation: u64,
     }
 
     struct BlockGrowth {
@@ -306,16 +314,20 @@ pub mod ffi {
         fn validate_block_workers(self: &BlockOwner, configured: usize) -> i32;
         fn submit_block(
             self: &BlockOwner,
-            index: u64,
+            id: BlockAddress,
             options: &RequestOptions,
             bytes: &[u8],
             callback: UniquePtr<CallbackAdapter>,
         ) -> Box<Request>;
-        fn mark_blocks(self: &BlockOwner, indices: &[u64]) -> BlockStatus;
+        fn mark_blocks(self: &BlockOwner, ids: &[BlockAddress]) -> BlockStatus;
         fn restart_marking(self: &BlockOwner) -> BlockStatus;
         fn finish_marking(self: &BlockOwner) -> BlockStatus;
-        fn allocate_block(self: &BlockOwner, policy: &BlockGrowth, out: &mut u64) -> BlockStatus;
-        fn release_block(self: &BlockOwner, index: u64) -> BlockRelease;
+        fn allocate_block(
+            self: &BlockOwner,
+            policy: &BlockGrowth,
+            out: &mut BlockAddress,
+        ) -> BlockStatus;
+        fn release_block(self: &BlockOwner, id: BlockAddress) -> BlockRelease;
         fn sync_blocks(self: &BlockOwner) -> BlockStatus;
         fn extend_blocks(self: &BlockOwner, policy: &BlockGrowth) -> BlockStatus;
         fn resize_blocks(

@@ -102,30 +102,6 @@ public:
   common::ObIOFlag io_desc_;
 };
 
-class ObMacroBlockRewriteSeqGenerator final
-{
-public:
-  // start to give an alarm when remaining 10T size to rewrite.
-  static const int64_t BLOCK_SEQUENCE_WARNING_LINE = MacroBlockId::MAX_WRITE_SEQ - 5000000;
-public:
-  ObMacroBlockRewriteSeqGenerator();
-  ~ObMacroBlockRewriteSeqGenerator();
-  void reset();
-
-  // thread safe
-  int generate_next_sequence(uint64_t &blk_seq);
-  OB_INLINE void update_sequence(const uint64_t blk_seq)
-  {
-    common::SpinWLockGuard guard(lock_);
-    rewrite_seq_ = blk_seq;
-  }
-  TO_STRING_KV(K_(rewrite_seq));
-
-private:
-  uint64_t rewrite_seq_;
-  common::SpinRWLock lock_;
-};
-
 class ObBlockManager
 {
 public:
@@ -380,8 +356,8 @@ private:
   bool is_mark_sweep_enabled() const { return ATOMIC_LOAD(&is_mark_sweep_enabled_); }
 
   int extend_file_size_if_need();
-  int inner_alloc_block(uint64_t &index);
-  void release_block(uint64_t index);
+  int allocate_id(MacroBlockId &id);
+  void release_block(const MacroBlockId &id);
   int open_file(int64_t reserved_size);
   int make_growth_policy(storage_io::BlockGrowth &policy) const;
   int64_t get_max_block_size(int64_t reserved_size) const;
@@ -450,7 +426,6 @@ private:
   char data_path_[common::OB_MAX_FILE_NAME_LENGTH];
   int64_t initial_file_size_;
   int64_t disk_percentage_;
-  ObMacroBlockRewriteSeqGenerator blk_seq_generator_;
   int64_t alloc_num_;
 
   bool is_inited_;

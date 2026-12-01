@@ -36,46 +36,12 @@ using namespace oceanbase::share;
 
 namespace oceanbase {
 namespace blocksstable {
-/**
- * ------------------------------------ObMacroBlockRewriteSeqGenerator-------------------------------------
- */
-ObMacroBlockRewriteSeqGenerator::ObMacroBlockRewriteSeqGenerator()
-    : rewrite_seq_(0), lock_(common::ObLatchIds::BLOCK_ID_GENERATOR_LOCK) {}
-
-ObMacroBlockRewriteSeqGenerator::~ObMacroBlockRewriteSeqGenerator() {
-  rewrite_seq_ = 0;
-}
-
-void ObMacroBlockRewriteSeqGenerator::reset() { rewrite_seq_ = 0; }
-
-int ObMacroBlockRewriteSeqGenerator::generate_next_sequence(uint64_t &blk_seq) {
-  int ret = OB_SUCCESS;
-  SpinWLockGuard guard(lock_);
-  if (OB_UNLIKELY(MacroBlockId::MAX_WRITE_SEQ == rewrite_seq_)) {
-    ret = OB_ERROR_OUT_OF_RANGE;
-    LOG_ERROR("rewrite sequence number overflow!", K(ret),
-              LITERAL_K(MacroBlockId::MAX_WRITE_SEQ), K(rewrite_seq_));
-  } else {
-    blk_seq = ++rewrite_seq_;
-    if (OB_UNLIKELY(BLOCK_SEQUENCE_WARNING_LINE < blk_seq)) {
-      const int64_t remaining_rewritten_block_count =
-          MacroBlockId::MAX_WRITE_SEQ - blk_seq;
-      LOG_ERROR("macro block rewrite sequence is close to exhaustion; stop local writes before overflow",
-                K(remaining_rewritten_block_count));
-    }
-  }
-  return ret;
-}
-
-/**
- * -----------------------------------------ObBlockManager------------------------------------------
- */
 ObBlockManager::ObBlockManager()
     : bucket_lock_(), block_map_(), default_block_size_(0),
       marker_status_(), marker_lock_(), is_mark_sweep_enabled_(false),
       sweep_lock_(), mark_block_task_(*this), inspect_bad_block_task_(*this),
       timer_(), bad_block_lock_(), data_file_(storage_io::new_block_owner()),
-      data_path_{}, initial_file_size_(0), disk_percentage_(0), blk_seq_generator_(),
+      data_path_{}, initial_file_size_(0), disk_percentage_(0),
       alloc_num_(0), is_inited_(false), is_started_(false) {}
 
 ObBlockManager::~ObBlockManager() { destroy(); }
@@ -178,7 +144,7 @@ int ObBlockManager::submit_read(const MacroBlockId &id, int64_t offset, int64_t 
   handle.reset();
   if (!id.is_valid() || offset < 0 || size <= 0 || !flag.is_valid()) { return OB_INVALID_ARGUMENT; }
   const auto options = make_request_options(flag, storage_io::RequestMode::Read, offset, size, timeout_us);
-  return accept_io_request(data_file_->submit_block(id.block_index(), options, {}, std::move(callback)), handle);
+  return accept_io_request(data_file_->submit_block({static_cast<uint64_t>(id.block_index()), id.write_seq()}, options, {}, std::move(callback)), handle);
 }
 
 static int64_t handle_io_timeout_us(const int64_t timeout_ms)
@@ -225,16 +191,16 @@ int ObBlockManager::submit_write(const MacroBlockId &id, int64_t offset, const c
     return OB_INVALID_ARGUMENT;
   }
   const auto options = make_request_options(flag, storage_io::RequestMode::Write, offset, size, timeout_us);
-  return accept_io_request(data_file_->submit_block(id.block_index(), options,
+  return accept_io_request(data_file_->submit_block({static_cast<uint64_t>(id.block_index()), id.write_seq()}, options,
       {reinterpret_cast<const uint8_t *>(buffer), static_cast<size_t>(size)}, nullptr), handle);
 }
 
-void ObBlockManager::release_block(uint64_t index)
+void ObBlockManager::release_block(const MacroBlockId &id)
 {
-  const auto result = data_file_->release_block(index);
+  const auto result = data_file_->release_block({static_cast<uint64_t>(id.block_index()), id.write_seq()});
   const int ret = convert_block_status(result.status);
   if (ret != OB_SUCCESS || result.reclamation_error != 0) {
-    LOG_WARN("block release or reclamation failed", K(ret), K(index),
+    LOG_WARN("block release or reclamation failed", K(ret), K(id),
         "reclamation_error", result.reclamation_error, "os_error", result.reclamation_os_error);
   }
 }
@@ -367,78 +333,48 @@ void ObBlockManager::destroy() {
   default_block_size_ = 0;
   is_mark_sweep_enabled_ = false;
   marker_status_.reset();
-  blk_seq_generator_.reset();
   ATOMIC_STORE(&alloc_num_, 0);
   is_inited_ = false;
 }
 
-int ObBlockManager::inner_alloc_block(uint64_t &index) {
+int ObBlockManager::allocate_id(MacroBlockId &id)
+{
+  if (IS_NOT_INIT || !is_started()) { return OB_NOT_INIT; }
   storage_io::BlockGrowth policy{};
-  const int ret = make_growth_policy(policy);
-  return ret == OB_SUCCESS
-      ? convert_block_status(data_file_->allocate_block(policy, index)) : ret;
-}
-
-int ObBlockManager::alloc_object(ObStorageObjectHandle &object_handle) {
-  int ret = OB_SUCCESS;
-  MacroBlockId macro_id;
-  uint64_t block_index = 0;
-  bool physical_owned = false;
-  uint64_t write_seq = 0;
-
-  if (IS_NOT_INIT || !is_started()) {
-    ret = OB_NOT_INIT;
-  } else if (OB_FAIL(inner_alloc_block(block_index))) {
-  } else {
-    physical_owned = true;
+  int ret = make_growth_policy(policy);
+  storage_io::BlockAddress block{};
+  if (OB_SUCC(ret) && OB_SUCC(ret = convert_block_status(data_file_->allocate_block(policy, block)))) {
+    id = MacroBlockId(block.generation, block.index, 0);
   }
-
-  if (OB_SUCC(ret)) {
-    if (OB_FAIL(blk_seq_generator_.generate_next_sequence(write_seq))) {
-    } else {
-      macro_id.reset();
-      macro_id.set_write_seq(write_seq);
-      macro_id.set_block_index(block_index);
-      if (OB_FAIL(object_handle.set_macro_block_id(macro_id))) {
-      } else {
-        physical_owned = false;
-        ATOMIC_AAF(&alloc_num_, 1);
-        FLOG_INFO("successfully alloc block", K(macro_id));
-      }
-    }
-  }
-  if (physical_owned) { release_block(block_index); }
   return ret;
 }
 
-int ObBlockManager::alloc_block(ObMacroBlockHandle &macro_handle) {
-  int ret = OB_SUCCESS;
-  uint64_t block_index = 0;
-  bool physical_owned = false;
-  uint64_t write_seq = 0;
-
-  if (IS_NOT_INIT || !is_started()) {
-    ret = OB_NOT_INIT;
-  } else if (OB_FAIL(inner_alloc_block(block_index))) {
-  } else {
-    physical_owned = true;
-  }
-
+int ObBlockManager::alloc_object(ObStorageObjectHandle &handle)
+{
+  MacroBlockId id;
+  int ret = allocate_id(id);
   if (OB_SUCC(ret)) {
-    if (OB_FAIL(blk_seq_generator_.generate_next_sequence(write_seq))) {
+    if (OB_FAIL(handle.set_macro_block_id(id))) {
+      release_block(id);
     } else {
-      MacroBlockId macro_id(write_seq, block_index, 0);
-      if (OB_FAIL(macro_handle.set_macro_block_id(macro_id))) {
-      } else {
-        physical_owned = false;
-        ATOMIC_AAF(&alloc_num_, 1);
-        FLOG_INFO("successfully alloc block", K(macro_id));
-      }
+      ATOMIC_AAF(&alloc_num_, 1);
+      FLOG_INFO("successfully alloc block", K(id));
     }
   }
+  return ret;
+}
 
-  if (physical_owned) {
-    release_block(block_index);
+int ObBlockManager::alloc_block(ObMacroBlockHandle &handle)
+{
+  MacroBlockId id;
+  int ret = allocate_id(id);
+  if (OB_SUCC(ret)) {
+    if (OB_FAIL(handle.set_macro_block_id(id))) {
+      release_block(id);
+    } else {
+      ATOMIC_AAF(&alloc_num_, 1);
+      FLOG_INFO("successfully alloc block", K(id));
+    }
   }
   return ret;
 }
@@ -485,18 +421,20 @@ int ObBlockManager::first_mark_device() {
   BlockMap::BlurredIterator iter(block_map_);
   MacroBlockId id;
   BlockInfo info;
-  uint64_t max_write_sequence = 0;
+  storage_io::BlockAddress batch[256];
+  size_t count = 0;
   while (OB_SUCC(ret) && OB_SUCC(ret = iter.next(id, info))) {
-    if (id.block_index() < 1) { ret = OB_INVALID_DATA; }
-    else {
-      const uint64_t index = id.block_index();
-      ret = convert_block_status(data_file_->mark_blocks({&index, 1}));
-      max_write_sequence = std::max(max_write_sequence, id.write_seq());
+    batch[count++] = {static_cast<uint64_t>(id.block_index()), id.write_seq()};
+    if (count == sizeof(batch) / sizeof(batch[0])) {
+      ret = convert_block_status(data_file_->mark_blocks({batch, count}));
+      count = 0;
     }
   }
-  if (ret == OB_ITER_END) { ret = convert_block_status(data_file_->finish_marking()); }
+  if (ret == OB_ITER_END) {
+    ret = convert_block_status(data_file_->mark_blocks({batch, count}));
+  }
+  if (OB_SUCC(ret)) { ret = convert_block_status(data_file_->finish_marking()); }
   if (OB_SUCC(ret)) {
-    blk_seq_generator_.update_sequence(max_write_sequence);
     enable_mark_sweep();
     storage_io::BlockStats stats{};
     if (convert_block_status(data_file_->block_stats(stats)) == OB_SUCCESS && stats.reclamation_failures > 0) {
@@ -925,13 +863,12 @@ int ObBlockManager::sweep_one_block(const MacroBlockId &macro_id) {
   int ret = OB_SUCCESS;
   ObBucketHashWLockGuard lock_guard(bucket_lock_, macro_id.hash());
   BlockInfo block_info;
-  const uint64_t block_index = macro_id.second_id();
   if (OB_FAIL(block_map_.get(macro_id, block_info))) {
   } else if (OB_UNLIKELY(block_info.ref_cnt_ > 0)) {
     // skip using block.
   } else if (OB_FAIL(block_map_.erase(macro_id))) {
   } else {
-    release_block(block_index);
+    release_block(macro_id);
     FLOG_INFO("block manager free block", K(macro_id));
   }
   return ret;

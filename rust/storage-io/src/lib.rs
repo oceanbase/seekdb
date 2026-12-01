@@ -32,7 +32,7 @@ mod service;
 pub mod statistics;
 
 pub use block_file::{
-    BlockConfig, BlockFile, BlockIndex, BlockRegion, BlockSnapshot, ReleaseOutcome, SpaceBudget,
+    BlockConfig, BlockFile, BlockId, BlockRegion, BlockSnapshot, ReleaseOutcome, SpaceBudget,
     UnmarkedBlockFile,
 };
 pub use header::{encode_block_header, validate_block_header, HEADER_PAGE_SIZE};
@@ -74,6 +74,8 @@ pub enum BlockError {
     ChecksumMismatch,
     InvalidBlock(u64),
     NotAllocated(u64),
+    StaleBlock(u64),
+    GenerationExhausted,
     MarkingAborted,
     Exhausted,
     Io(io::Error),
@@ -96,6 +98,8 @@ impl fmt::Display for BlockError {
             Self::ChecksumMismatch => f.write_str("physical block file header checksum mismatch"),
             Self::InvalidBlock(index) => write!(f, "invalid physical block index {index}"),
             Self::NotAllocated(index) => write!(f, "physical block {index} is not allocated"),
+            Self::StaleBlock(index) => write!(f, "stale identity for physical block {index}"),
+            Self::GenerationExhausted => f.write_str("physical block generation exhausted"),
             Self::MarkingAborted => f.write_str("startup marking must be restarted"),
             Self::Exhausted => f.write_str("physical block capacity exhausted"),
             Self::Io(error) => error.fmt(f),
