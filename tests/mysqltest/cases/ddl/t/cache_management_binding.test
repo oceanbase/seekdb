@@ -3,6 +3,23 @@ CREATE TABLE cache_target.evict_marker (id INT PRIMARY KEY, value INT);
 INSERT INTO cache_target.evict_marker VALUES (1, 73);
 USE cache_target;
 SELECT value FROM evict_marker WHERE id = 1;
+--disable_query_log
+--disable_result_log
+let $attempts = 0;
+let $cached = query_get_value(SELECT COUNT(*) AS present FROM oceanbase.__all_virtual_plan_stat WHERE OBJECT_STATUS = 0 AND is_in_pc = true AND STATEMENT LIKE 'SELECT value FROM evict_marker%', present, 1);
+while ($cached == 0)
+{
+  if ($attempts == 25)
+  {
+    die The marker query did not enter the plan cache;
+  }
+  real_sleep 0.1;
+  SELECT value FROM evict_marker WHERE id = 1;
+  let $cached = query_get_value(SELECT COUNT(*) AS present FROM oceanbase.__all_virtual_plan_stat WHERE OBJECT_STATUS = 0 AND is_in_pc = true AND STATEMENT LIKE 'SELECT value FROM evict_marker%', present, 1);
+  inc $attempts;
+}
+--enable_result_log
+--enable_query_log
 SELECT COUNT(*) AS cached_before FROM oceanbase.__all_virtual_plan_stat
 WHERE OBJECT_STATUS = 0 AND is_in_pc = true AND STATEMENT LIKE 'SELECT value FROM evict_marker%';
 let $cache_id = query_get_value(SELECT SQL_ID AS cache_id FROM oceanbase.__all_virtual_plan_stat WHERE OBJECT_STATUS = 0 AND is_in_pc = true AND STATEMENT LIKE 'SELECT value FROM evict_marker%' LIMIT 1, cache_id, 1);
