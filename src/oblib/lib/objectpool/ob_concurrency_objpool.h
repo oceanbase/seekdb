@@ -65,8 +65,8 @@ public:
     int blk_size = OB_MALLOC_NORMAL_BLOCK_SIZE;  // default blk size is 8KB
     if (obj_size <= 0) {
     } else if (MIN_SLICE_CNT <= (OB_MALLOC_NORMAL_BLOCK_SIZE / obj_size)) {
-    } else if (MIN_SLICE_CNT <= (OB_MALLOC_MIDDLE_BLOCK_SIZE / obj_size)) {
-      blk_size = OB_MALLOC_MIDDLE_BLOCK_SIZE;
+    } else if (MIN_SLICE_CNT <= (MIDDLE_BLOCK_SIZE / obj_size)) {
+      blk_size = MIDDLE_BLOCK_SIZE;
     } else if (MIN_SLICE_CNT <= (OB_MALLOC_HIGH_BLOCK_SIZE / obj_size)) {
       blk_size = OB_MALLOC_HIGH_BLOCK_SIZE;
     } else {

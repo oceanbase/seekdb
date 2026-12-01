@@ -131,7 +131,7 @@ ObKVCacheHazardStation::ObKVCacheHazardStation()
       waiting_node_threshold_(0),
       hazard_slots_(nullptr),
       slot_num_(0),
-      slot_allocator_("KVCACHE_HAZARD", OB_MALLOC_MIDDLE_BLOCK_SIZE),
+      slot_allocator_("KVCACHE_HAZARD", MIDDLE_BLOCK_SIZE),
       inited_(false)
 {
 }

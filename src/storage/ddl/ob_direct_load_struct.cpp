@@ -363,11 +363,6 @@ int ObDDLTabletMergeDagParamV2::init_slice_sstable_array(hash::ObHashSet<int64_t
     ret = OB_ERR_UNEXPECTED;
   }
 
-  if (OB_FAIL(ret)) {
-  } else if (OB_FAIL(merge_ctx->fifo_.init(lib::ObMallocAllocator::get_instance(), OB_MALLOC_MIDDLE_BLOCK_SIZE,
-                                           ObMemAttr("ddl_tblt_prm")))) {
-  }
-  
   for (hash::ObHashSet<int64_t>::const_iterator iter = slice_idxes.begin(); OB_SUCC(ret) && iter != slice_idxes.end(); iter++) {
     char* buf = nullptr;
     ObArray<ObTableHandleV2> *table_array = nullptr;

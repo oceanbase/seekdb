@@ -60,7 +60,7 @@ int ObKVCacheMap::init(
   } else if (OB_FAIL(bucket_lock_.init(bucket_num,
       ObLatchIds::KV_CACHE_BUCKET_LOCK, ObMemAttr("CACHE_MAP_LOCK", ObCtxIds::DEFAULT_CTX_ID)))) {
   } else if (OB_FAIL(global_hazard_station_.init(HAZARD_STATION_WAITING_THRESHOLD, HAZARD_STATION_SLOT_NUM))) {
-  } else if (OB_FAIL(node_allocator_.init(OB_MALLOC_MIDDLE_BLOCK_SIZE,
+  } else if (OB_FAIL(node_allocator_.init(MIDDLE_BLOCK_SIZE,
                                           ObMemAttr("CACHE_MAP_NODE"),
                                           1))) {
   } else {

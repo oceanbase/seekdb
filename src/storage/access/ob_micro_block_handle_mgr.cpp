@@ -396,7 +396,7 @@ int ObMicroBlockHandleMgr::init(const bool enable_prefetch_limiting, ObTableScan
   lib::ObMemAttr mem_attr("MicroBlockIO");
   if (IS_INIT) {
     ret = OB_INIT_TWICE;
-  } else if (OB_FAIL(block_io_allocator_.init(nullptr, OB_MALLOC_MIDDLE_BLOCK_SIZE, mem_attr))) {
+  } else if (OB_FAIL(block_io_allocator_.init(nullptr, MIDDLE_BLOCK_SIZE, mem_attr))) {
   } else {
     data_block_cache_ = &(OB_STORE_CACHE.get_block_cache());
     index_block_cache_ = &(OB_STORE_CACHE.get_index_block_cache());

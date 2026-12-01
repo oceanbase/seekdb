@@ -102,7 +102,7 @@ int ObIndexBlockTreePath::init()
   ObMemAttr mem_attr("IdxBlkTreePath");
   if (OB_FAIL(allocator_.init(
       lib::ObMallocAllocator::get_instance(),
-      OB_MALLOC_MIDDLE_BLOCK_SIZE,
+      MIDDLE_BLOCK_SIZE,
       mem_attr))) {
   } else if (OB_FAIL(item_stack_.acquire_next_item_ptr(next_item_))) {
   }

@@ -64,7 +64,6 @@ public:
 private:
   explicit ObLobManager()
     : is_inited_(false),
-      allocator_{},
       lob_ctx_(),
       meta_manager_{},
       piece_manager_{}
@@ -240,7 +239,6 @@ private:
   int prepare_seq_no(ObLobAccessParam& param, ObLobDiskLocatorBuilder &locator_builder, ObLobDataInsertTask &task);
 private:
   bool is_inited_;
-  common::ObFIFOAllocator allocator_;
   // global ctx
   ObLobCtx lob_ctx_;
   ObLobMetaManager meta_manager_;

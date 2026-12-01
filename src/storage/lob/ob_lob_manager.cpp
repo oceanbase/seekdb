@@ -81,11 +81,8 @@ int ObLobManager::server_module_new(ObLobManager *&m) {
 int ObLobManager::init()
 {
   int ret = OB_SUCCESS;
-  
-  lib::ObMemAttr mem_attr("LobAllocator", ObCtxIds::LOB_CTX_ID);
   if (IS_INIT) {
     ret = OB_INIT_TWICE;
-  } else if (OB_FAIL(allocator_.init(lib::ObMallocAllocator::get_instance(), OB_MALLOC_MIDDLE_BLOCK_SIZE, mem_attr))) {
   } else if (OB_FAIL(ext_info_log_allocator_.init(
       lib::ObMallocAllocator::get_instance(),
       OB_MALLOC_NORMAL_BLOCK_SIZE,
@@ -135,7 +132,6 @@ void ObLobManager::destroy()
   STORAGE_LOG(INFO, "[LOB]destroy");
   // TODO
   // 1. LobOperator.destroy()
-  allocator_.reset();
   is_inited_ = false;
 }
 
@@ -457,7 +453,7 @@ int ObLobManager::compare(ObLobLocatorV2& lob_left,
                           ObLobCompareParams& cmp_params,
                           int64_t& result) {
   INIT_SUCC(ret);
-  ObArenaAllocator tmp_allocator("LobCmp", OB_MALLOC_MIDDLE_BLOCK_SIZE);
+  ObArenaAllocator tmp_allocator("LobCmp", MIDDLE_BLOCK_SIZE);
   ObLobManager *lob_mngr = ::oceanbase::share::server_service<::oceanbase::storage::ObLobManager>();
   if (OB_ISNULL(lob_mngr)) {
     ret = OB_ERR_UNEXPECTED;
@@ -495,7 +491,7 @@ int ObLobManager::compare(ObLobAccessParam& param_left,
   } else if (OB_FAIL(query(param_left, iter_left))) {
   } else if (OB_FAIL(query(param_right, iter_right))) {
   } else {
-    uint64_t read_buff_size = OB_MALLOC_MIDDLE_BLOCK_SIZE; // 64KB
+    uint64_t read_buff_size = MIDDLE_BLOCK_SIZE;
     char *read_buff = nullptr;
     char *charset_convert_buff_ptr = nullptr;
     bool need_convert_charset = (collation_left != CS_TYPE_BINARY);
@@ -777,7 +773,7 @@ int ObLobManager::append(
     ObLobLocatorV2 &lob)
 {
   int ret = OB_SUCCESS;
-  ObArenaAllocator tmp_allocator("LobTmp", OB_MALLOC_MIDDLE_BLOCK_SIZE);
+  ObArenaAllocator tmp_allocator("LobTmp", MIDDLE_BLOCK_SIZE);
   param.set_tmp_allocator(&tmp_allocator);
 
   bool is_char = param.coll_type_ != common::ObCollationType::CS_TYPE_BINARY;
@@ -1027,7 +1023,7 @@ int ObLobManager::append(
     ObString& data)
 {
   int ret = OB_SUCCESS;
-  ObArenaAllocator tmp_allocator("LobTmp", OB_MALLOC_MIDDLE_BLOCK_SIZE);
+  ObArenaAllocator tmp_allocator("LobTmp", MIDDLE_BLOCK_SIZE);
   param.set_tmp_allocator(&tmp_allocator);
   bool save_is_reverse = param.scan_backward_;
   uint64_t save_param_len = param.len_;

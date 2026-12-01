@@ -956,9 +956,8 @@ int ObDataMicroBlockCache::init(const char *cache_name)
   const int64_t mem_limit = 4 * 1024 * 1024 * 1024LL;
   if (OB_SUCCESS != (ret = common::ObKVCache<ObMicroBlockCacheKey, ObMicroBlockCacheValue>::init(
       cache_name))) {
-  } else if (OB_FAIL(allocator_.init(mem_limit, OB_MALLOC_MIDDLE_BLOCK_SIZE, OB_MALLOC_MIDDLE_BLOCK_SIZE))) {
-  } else {
-    allocator_.set_attr(ObMemAttr(ObModIds::OB_SSTABLE_MICRO_BLOCK_ALLOCATOR));
+  } else if (OB_FAIL(allocator_.init(MIDDLE_BLOCK_SIZE,
+      ObMemAttr(ObModIds::OB_SSTABLE_MICRO_BLOCK_ALLOCATOR), mem_limit))) {
   }
   return ret;
 }

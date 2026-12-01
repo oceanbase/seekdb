@@ -1298,10 +1298,15 @@ OB_INLINE bool is_shadow_column(const uint64_t column_id)
   return column_id > common::OB_MIN_SHADOW_COLUMN_ID;
 }
 
-// ob_malloc & ob_tc_malloc
-const int64_t OB_MALLOC_NORMAL_BLOCK_SIZE = (1LL << 13) - 256;                 // 8KB
-const int64_t OB_MALLOC_MIDDLE_BLOCK_SIZE = (1LL << 16) - 256;                 // 64KB
-const int64_t OB_MALLOC_BIG_BLOCK_SIZE = (1LL << 21) - ACHUNK_PRESERVE_SIZE;// 2MB (-17KB)
+// Whole-block request sizes for callers that account for headers and alignment in the block.
+constexpr int64_t NORMAL_BLOCK_SIZE = 1LL << 13;
+constexpr int64_t MIDDLE_BLOCK_SIZE = 1LL << 16;
+constexpr int64_t BIG_BLOCK_SIZE = 1LL << 21;
+
+// Legacy sizes used by allocation and capacity policies.
+const int64_t OB_MALLOC_NORMAL_BLOCK_SIZE = NORMAL_BLOCK_SIZE - 256;
+const int64_t OB_MALLOC_MIDDLE_BLOCK_SIZE = MIDDLE_BLOCK_SIZE - 256;
+const int64_t OB_MALLOC_BIG_BLOCK_SIZE = BIG_BLOCK_SIZE - ACHUNK_PRESERVE_SIZE;
 const int64_t OB_MALLOC_REQ_NORMAL_BLOCK_SIZE = (240LL << 10);                 // 240KB
 const int64_t WARMUP_MAX_KEY_SET_SIZE_IN_RPC = (1LL << 22);                    // 4M
 const int64_t OB_MAX_CSV_BATCHLINE_BUF_SIZE = (1LL << 23); // 8M

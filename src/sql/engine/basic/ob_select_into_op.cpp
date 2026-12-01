@@ -1186,7 +1186,7 @@ int ObSelectIntoOp::create_shared_buffer_for_data_writer()
     ret = OB_ALLOCATE_MEMORY_FAILED;
   }
   if (OB_SUCC(ret) && (has_json_ || has_coll_) && has_escape_) {
-    json_buf_len_ = OB_MALLOC_MIDDLE_BLOCK_SIZE;
+    json_buf_len_ = MIDDLE_BLOCK_SIZE;
     if (OB_ISNULL(json_buf_ = static_cast<char*>(ctx_.get_allocator().alloc(json_buf_len_)))) {
       ret = OB_ALLOCATE_MEMORY_FAILED;
     }

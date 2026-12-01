@@ -172,7 +172,7 @@ int ObSSTableSecMetaIterator::open(
     // do nothing
   } else if (is_prefetch_end_) {
     is_inited_ = true;
-  } else if (OB_FAIL(io_allocator_.init(nullptr, OB_MALLOC_MIDDLE_BLOCK_SIZE, mem_attr))) {
+  } else if (OB_FAIL(io_allocator_.init(nullptr, MIDDLE_BLOCK_SIZE, mem_attr))) {
   } else if (!is_meta_root && OB_FAIL(prefetch_micro_block(1 /* fetch first micro block */))) {
   } else if (OB_FAIL(row_.init(allocator, request_col_cnt))) {
   } else {

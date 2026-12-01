@@ -824,7 +824,7 @@ int ObPluginVectorIndexService::init(schema::ObMultiVersionSchemaService *schema
       || OB_ISNULL(ls_service)
       || OB_ISNULL(lob_read_service)) {
     ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(allocator_.init(nullptr, OB_MALLOC_MIDDLE_BLOCK_SIZE, mem_attr))) {
+  } else if (OB_FAIL(allocator_.init(nullptr, MIDDLE_BLOCK_SIZE, mem_attr))) {
   } else {
     ObSharedMemAllocMgr *shared_mem_mgr = ::oceanbase::share::server_service<::oceanbase::share::ObSharedMemAllocMgr>();
     memory_context_ = shared_mem_mgr->vector_allocator().get_mem_context();

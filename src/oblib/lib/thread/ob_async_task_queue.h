@@ -111,7 +111,7 @@ public:
 protected:
   static const int64_t TOTAL_LIMIT = 1024L * 1024L * 1024L;
   static const int64_t HOLD_LIMIT = 512L * 1024L * 1024L;
-  static const int64_t ALLOC_PAGE_SIZE = common::OB_MALLOC_MIDDLE_BLOCK_SIZE;
+  static const int64_t ALLOC_PAGE_SIZE = common::MIDDLE_BLOCK_SIZE;
   static const int64_t SLEEP_INTERVAL = 10000; //10ms
   virtual void run2();
   virtual int blocking_run() { BLOCKING_RUN_IMPLEMENT(); }

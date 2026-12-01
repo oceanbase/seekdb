@@ -296,7 +296,7 @@ ObStorageMetaObjPool<T>::ObStorageMetaObjPool(
       allow_over_max_free_num_(allow_over_max_free_num)
 {
   int ret = OB_SUCCESS;
-  if (OB_FAIL(allocator_.init(lib::ObMallocAllocator::get_instance(), common::OB_MALLOC_MIDDLE_BLOCK_SIZE,
+  if (OB_FAIL(allocator_.init(lib::ObMallocAllocator::get_instance(), common::MIDDLE_BLOCK_SIZE,
       lib::ObMemAttr(label, ctx_id)))) {
   }
   abort_unless(OB_SUCCESS == ret);

@@ -172,7 +172,7 @@ int ObBootstrap::execute_bootstrap()
 {
   int ret = OB_SUCCESS;
   bool already_bootstrap = true;
-  ObArenaAllocator arena_allocator("InnerTableSchem", OB_MALLOC_MIDDLE_BLOCK_SIZE);
+  ObArenaAllocator arena_allocator("InnerTableSchem", MIDDLE_BLOCK_SIZE);
   ObSArray<ObTableSchema> table_schemas;
   begin_ts_ = ObTimeUtility::current_time();
   ObPartitionCreator partition_creator;

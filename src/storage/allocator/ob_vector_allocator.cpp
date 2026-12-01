@@ -134,7 +134,6 @@ int ObVsagMemContext::init(lib::MemoryContext &parent_mem_context,
   ObSharedMemAllocMgr *share_mem_alloc_mgr = ::oceanbase::share::server_service<::oceanbase::share::ObSharedMemAllocMgr>();
   ObMemAttr attr("VIndexVsagADP", ObCtxIds::VECTOR_CTX_ID);
   param.set_mem_attr(attr)
-    .set_page_size(OB_MALLOC_MIDDLE_BLOCK_SIZE)
     .set_parallel(8)
     .set_properties(lib::ALLOC_THREAD_SAFE | lib::RETURN_MALLOC_DEFAULT);
   if (OB_FAIL(parent_mem_context->CREATE_CONTEXT(mem_context_, param))) {
@@ -204,7 +203,6 @@ int ObIvfMemContext::init(lib::MemoryContext &parent_mem_context, uint64_t *all_
   ObSharedMemAllocMgr *share_mem_alloc_mgr = ::oceanbase::share::server_service<::oceanbase::share::ObSharedMemAllocMgr>();
   ObMemAttr attr(label, ObCtxIds::VECTOR_CTX_ID);
   param.set_mem_attr(attr)
-    .set_page_size(OB_MALLOC_MIDDLE_BLOCK_SIZE)
     .set_parallel(8)
     .set_properties(lib::ALLOC_THREAD_SAFE | lib::RETURN_MALLOC_DEFAULT);
   if (OB_FAIL(parent_mem_context->CREATE_CONTEXT(mem_context_, param))) {

@@ -95,7 +95,7 @@ int ObExprToOutfileRow::extend_buffer(ObExprOutFileInfo &out_info,
 {
   int ret = OB_SUCCESS;
   int64_t old_len = out_info.buf_len_;
-  int64_t new_len = (old_len == 0) ? OB_MALLOC_MIDDLE_BLOCK_SIZE : old_len * 2;
+  int64_t new_len = (old_len == 0) ? MIDDLE_BLOCK_SIZE : old_len * 2;
   if (OB_ISNULL(out_info.buf_ = static_cast<char*>(allocator.alloc(new_len)))) {
     ret = OB_ALLOCATE_MEMORY_FAILED;
   } else if (OB_ISNULL(out_info.tmp_buf_ = static_cast<char*>(allocator.alloc(new_len)))) {

@@ -106,8 +106,8 @@ int64_t ObSqlMemoryManager::get_total_mem_used() const
 
 ////////////////////////////////////////////////////////////////////////////////////
 const int64_t ObSqlWorkAreaProfile::MIN_BOUND_SIZE[ObSqlWorkAreaType::MAX_TYPE] = {
-    9 * OB_MALLOC_MIDDLE_BLOCK_SIZE,      // HASH
-    OB_MALLOC_MIDDLE_BLOCK_SIZE,          // SORT
+    9 * MIDDLE_BLOCK_SIZE,      // HASH
+    MIDDLE_BLOCK_SIZE,          // SORT
     };
 
 int64_t ObSqlWorkAreaProfile::get_dop()

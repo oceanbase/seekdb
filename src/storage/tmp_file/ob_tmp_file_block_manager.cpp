@@ -528,7 +528,7 @@ int ObTmpFileBlockManager::init()
   if (OB_UNLIKELY(is_inited_)) {
     ret = OB_INIT_TWICE;
   } else if (OB_FAIL(block_map_.init("TmpFileBlkMgr"))) {
-  } else if (OB_FAIL(block_allocator_.init(common::OB_MALLOC_MIDDLE_BLOCK_SIZE,
+  } else if (OB_FAIL(block_allocator_.init(common::MIDDLE_BLOCK_SIZE,
                                            ObModIds::OB_TMP_BLOCK_MANAGER, INT64_MAX))) {
   } else {
     block_allocator_.set_attr(ObMemAttr("TmpFileBlk"));

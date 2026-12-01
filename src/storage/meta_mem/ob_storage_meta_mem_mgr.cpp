@@ -213,7 +213,7 @@ int ObStorageMetaMemMgr::init()
         common::OB_MALLOC_NORMAL_BLOCK_SIZE))) {
   } else if (OB_FAIL(external_tablet_cnt_map_.init(193))) {
   } else if (OB_FAIL(flying_tablet_map_.init())) {
-  } else if (OB_FAIL(meta_cache_io_allocator_.init(OB_MALLOC_MIDDLE_BLOCK_SIZE, "StorMetaCacheIO", mem_limit))) {
+  } else if (OB_FAIL(meta_cache_io_allocator_.init(MIDDLE_BLOCK_SIZE, "StorMetaCacheIO", mem_limit))) {
   } else {
     init_pool_arr();
   }

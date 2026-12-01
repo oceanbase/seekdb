@@ -190,7 +190,6 @@ private:
   static const int64_t BF_TASK_MAP_SIZE = 10L * 1000;
   static const int64_t BF_TASK_TOTAL_LIMIT = 512L * 1024L * 1024L;
   static const int64_t BF_TASK_HOLD_LIMIT = 256L * 1024L * 1024L;
-  static const int64_t BF_TASK_PAGE_SIZE = common::OB_MALLOC_MIDDLE_BLOCK_SIZE; //64K
 
   static constexpr ObMergeType MERGE_TYPES[] = {MINOR_MERGE, HISTORY_MINOR_MERGE, MDS_MINOR_MERGE};
   static const int64_t PRINT_LOG_INTERVAL = 2 * 60 * 1000 * 1000L; // 2m
