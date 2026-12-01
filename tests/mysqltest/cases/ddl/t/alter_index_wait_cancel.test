@@ -1,0 +1,26 @@
+CREATE TABLE alter_wait_index_table (id INT PRIMARY KEY, k INT);
+INSERT INTO alter_wait_index_table VALUES (1, 10);
+ALTER SYSTEM SET debug_sync_timeout = '30s';
+connect (builder,$OBMYSQL_MS0,admin,$OBMYSQL_PWD,test,$OBMYSQL_PORT);
+let $builder = query_get_value(SELECT CONNECTION_ID() AS id, id, 1);
+connection default;
+SET ob_global_debug_sync = 'CREATE_INDEX_WAIT_TRANS_END SIGNAL alter_wait_index_started WAIT_FOR alter_wait_index_release EXECUTE 1';
+connection builder;
+--send ALTER TABLE alter_wait_index_table ADD INDEX alter_wait_index_k (k)
+connection default;
+SET ob_global_debug_sync = 'now WAIT_FOR alter_wait_index_started';
+--disable_query_log
+eval KILL QUERY $builder;
+--enable_query_log
+connection builder;
+--error 1317
+--reap
+connection default;
+SET ob_global_debug_sync = 'now SIGNAL alter_wait_index_release';
+SET ob_global_debug_sync = 'RESET';
+let $wait_condition = SELECT COUNT(*) = 0 FROM information_schema.statistics WHERE table_schema = 'test' AND table_name = 'alter_wait_index_table' AND index_name = 'alter_wait_index_k';
+--source include/wait_condition.inc
+disconnect builder;
+SELECT id, k FROM alter_wait_index_table;
+DROP TABLE alter_wait_index_table;
+ALTER SYSTEM SET debug_sync_timeout = 0;

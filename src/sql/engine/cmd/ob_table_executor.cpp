@@ -679,7 +679,7 @@ int ObAlterTableExecutor::alter_table_rpc_v2(
             drop_index_arg.database_name_ = create_index_arg->database_name_;
             drop_index_arg.index_action_type_ = obcall::ObIndexArg::DROP_INDEX;
             drop_index_arg.is_add_to_scheduler_ = false;
-            if (OB_SUCCESS != (tmp_ret = create_index_executor.set_drop_index_stmt_str(drop_index_arg, allocator))) {
+            if (OB_SUCCESS != (tmp_ret = command::set_drop_index_stmt_str(drop_index_arg, allocator))) {
             } else if (OB_SUCCESS != (tmp_ret = share::local_ddl_serial_call(
                            [&]{ return root_commands.drop_index(drop_index_arg, drop_index_res); }))) {
             }

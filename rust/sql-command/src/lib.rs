@@ -19,6 +19,7 @@ pub mod configuration;
 pub mod database;
 pub mod database_definition;
 pub mod ddl_wait;
+pub mod index_build;
 pub mod index_drop;
 pub mod recycle_objects;
 pub mod storage_admin;

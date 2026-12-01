@@ -33,24 +33,23 @@ class ObExecContext;
 class ObCreateIndexStmt;
 class ObSQLSessionInfo;
 
+namespace command
+{
+int set_drop_index_stmt_str(obcall::ObDropIndexArg &drop_index_arg, common::ObIAllocator &allocator);
+} // namespace command
+
 class ObCreateIndexExecutor
 {
 public:
   friend class ObAlterTableExecutor;
-  ObCreateIndexExecutor();
-  virtual ~ObCreateIndexExecutor();
   int execute(ObExecContext &ctx, ObCreateIndexStmt &stmt);
 private:
-  int set_drop_index_stmt_str(
-      obcall::ObDropIndexArg &drop_index_arg,
-      common::ObIAllocator &allocator);
   int sync_check_index_status(sql::ObSQLSessionInfo &my_session,
         query::ObIRootCommandService &root_commands,
         const obcall::ObCreateIndexArg &create_index_arg,
         const obcall::ObAlterTableRes &res,
         common::ObIAllocator &allocator,
         bool is_update_global_indexes = false);
-  int handle_session_exception(ObSQLSessionInfo &session);
 };
 
 

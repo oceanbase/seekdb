@@ -37,6 +37,10 @@ use crate::ddl_wait::{
     wait_for_task, DdlTaskId, DdlTaskObserver, TaskCompletion, UnknownStatus, WaitOutcome,
     WaitPolicy,
 };
+use crate::index_build::{
+    self, AlterIndexObserver, BuildError, BuildSubmission, CreateIndexService, CreatedIndex,
+    IndexBuildInterruption,
+};
 use crate::index_drop::{self, DropIndex, DropIndexCatalog, DropIndexFacts};
 use crate::recycle_objects::{
     self, RecycleBatch, RecycleCatalog, RecycleService, RecycledType, ResolvedRecycleName,
@@ -93,6 +97,30 @@ mod ffi {
     struct TaskWaitResult {
         status: TaskWaitStatus,
         session_error: i32,
+    }
+
+    struct IndexBuildSubmission {
+        code: i32,
+        task_id: i64,
+        index_id: u64,
+        catalog_version: i64,
+        has_index: bool,
+        retry_at_executor: bool,
+    }
+
+    struct IndexBuildResult {
+        code: i32,
+        missing_index: bool,
+    }
+
+    struct AlterIndexInterruption {
+        code: i32,
+        drop_unfinished_index: bool,
+    }
+
+    struct IndexBuildObservation {
+        code: i32,
+        completed: bool,
     }
 
     enum AccountMutationMode {
@@ -688,6 +716,20 @@ mod ffi {
         fn ddl_runtime_stopping(ctx: &DdlWaitAdapter) -> bool;
         fn pause_ddl_poll(interval_us: u64);
 
+        type CreateIndexAdapter;
+        fn submit_index_build(ctx: Pin<&mut CreateIndexAdapter>) -> IndexBuildSubmission;
+        fn assign_index_identity(ctx: Pin<&mut CreateIndexAdapter>, index_id: u64, version: i64);
+        fn wait_for_created_index(
+            ctx: &CreateIndexAdapter,
+            task_id: i64,
+            retry_at_executor: bool,
+        ) -> i32;
+
+        type AlterIndexObserverAdapter;
+        fn alter_index_interruption(ctx: &AlterIndexObserverAdapter) -> AlterIndexInterruption;
+        fn observe_alter_index(ctx: &AlterIndexObserverAdapter) -> IndexBuildObservation;
+        fn drop_unfinished_index(ctx: Pin<&mut AlterIndexObserverAdapter>);
+
         fn read_mutation_accounts(
             ctx: &ObResolverParams,
             accounts: &[MutationAccountInput<'_>],
@@ -787,6 +829,18 @@ mod ffi {
     }
 
     extern "Rust" {
+        fn execute_index_build(
+            ctx: Pin<&mut CreateIndexAdapter>,
+            system_index: bool,
+            if_not_exists: bool,
+        ) -> IndexBuildResult;
+        fn wait_alter_index(
+            ctx: Pin<&mut AlterIndexObserverAdapter>,
+            has_index: bool,
+            if_not_exists: bool,
+            can_drop_unfinished_index: bool,
+        ) -> IndexBuildResult;
+
         fn wait_ddl_task(
             ctx: Pin<&mut DdlWaitAdapter>,
             task_id: i64,
@@ -2528,4 +2582,109 @@ fn wait_ddl_task(
         WaitOutcome::Unknown(UnknownStatus::ShuttingDown) => Status::ShuttingDown,
     };
     result
+}
+
+struct IndexBuildAdapter<'a>(Pin<&'a mut ffi::CreateIndexAdapter>);
+
+impl CreateIndexService for IndexBuildAdapter<'_> {
+    type Error = i32;
+
+    fn submit(&mut self) -> Result<BuildSubmission, Self::Error> {
+        let submission = ffi::submit_index_build(self.0.as_mut());
+        service_result(submission.code)?;
+        Ok(BuildSubmission {
+            index: CreatedIndex {
+                id: submission.has_index.then_some(submission.index_id),
+                catalog_version: submission.catalog_version,
+            },
+            task_id: submission.task_id,
+            retry_at_executor: submission.retry_at_executor,
+        })
+    }
+
+    fn assign_catalog_identity(&mut self, index: CreatedIndex) {
+        ffi::assign_index_identity(
+            self.0.as_mut(),
+            index.id.unwrap_or(u64::MAX),
+            index.catalog_version,
+        );
+    }
+
+    fn wait_for_build(&mut self, task_id: i64, retry_at_executor: bool) -> Result<(), Self::Error> {
+        service_result(ffi::wait_for_created_index(
+            &self.0,
+            task_id,
+            retry_at_executor,
+        ))
+    }
+}
+
+struct AlterIndexAdapter<'a>(Pin<&'a mut ffi::AlterIndexObserverAdapter>);
+
+impl AlterIndexObserver for AlterIndexAdapter<'_> {
+    type Error = i32;
+
+    fn interruption(&mut self) -> Option<IndexBuildInterruption<Self::Error>> {
+        let interruption = ffi::alter_index_interruption(&self.0);
+        (interruption.code != 0).then_some(IndexBuildInterruption {
+            error: interruption.code,
+            drop_unfinished_index: interruption.drop_unfinished_index,
+        })
+    }
+
+    fn poll_completion(&mut self) -> Result<bool, Self::Error> {
+        let observation = ffi::observe_alter_index(&self.0);
+        service_result(observation.code).map(|()| observation.completed)
+    }
+
+    fn drop_unfinished_index(&mut self) {
+        ffi::drop_unfinished_index(self.0.as_mut());
+    }
+
+    fn wait_for_update(&mut self, interval: Duration) {
+        ffi::pause_ddl_poll(interval.as_micros() as u64);
+    }
+}
+
+fn index_build_result(result: Result<(), BuildError<i32>>) -> ffi::IndexBuildResult {
+    match result {
+        Ok(()) => ffi::IndexBuildResult {
+            code: 0,
+            missing_index: false,
+        },
+        Err(BuildError::Service(code)) => ffi::IndexBuildResult {
+            code,
+            missing_index: false,
+        },
+        Err(BuildError::MissingIndex) => ffi::IndexBuildResult {
+            code: 0,
+            missing_index: true,
+        },
+    }
+}
+
+fn execute_index_build(
+    ctx: Pin<&mut ffi::CreateIndexAdapter>,
+    system_index: bool,
+    if_not_exists: bool,
+) -> ffi::IndexBuildResult {
+    index_build_result(index_build::build_index(
+        &mut IndexBuildAdapter(ctx),
+        system_index,
+        if_not_exists,
+    ))
+}
+
+fn wait_alter_index(
+    ctx: Pin<&mut ffi::AlterIndexObserverAdapter>,
+    has_index: bool,
+    if_not_exists: bool,
+    can_drop_unfinished_index: bool,
+) -> ffi::IndexBuildResult {
+    index_build_result(index_build::wait_index_from_alter(
+        &mut AlterIndexAdapter(ctx),
+        has_index,
+        if_not_exists,
+        can_drop_unfinished_index,
+    ))
 }

@@ -40,6 +40,20 @@ bool request_ddl_cancel(const DdlWaitAdapter &ctx) noexcept;
 bool ddl_runtime_stopping(const DdlWaitAdapter &ctx) noexcept;
 void pause_ddl_poll(uint64_t interval_us) noexcept;
 
+struct CreateIndexAdapter;
+struct IndexBuildSubmission;
+IndexBuildSubmission submit_index_build(CreateIndexAdapter &ctx) noexcept;
+void assign_index_identity(CreateIndexAdapter &ctx, uint64_t index_id, int64_t version) noexcept;
+int32_t wait_for_created_index(const CreateIndexAdapter &ctx, int64_t task_id,
+    bool retry_at_executor) noexcept;
+
+struct AlterIndexObserverAdapter;
+struct AlterIndexInterruption;
+struct IndexBuildObservation;
+AlterIndexInterruption alter_index_interruption(const AlterIndexObserverAdapter &ctx) noexcept;
+IndexBuildObservation observe_alter_index(const AlterIndexObserverAdapter &ctx) noexcept;
+void drop_unfinished_index(AlterIndexObserverAdapter &ctx) noexcept;
+
 enum class AccountMutationMode : uint8_t;
 struct MutationAccountInput;
 struct MutationAccountSnapshot;
