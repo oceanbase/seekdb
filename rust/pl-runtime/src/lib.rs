@@ -193,6 +193,7 @@ pub enum SqlReply {
 pub enum Fault {
     Scalar(sql_scalar::Error),
     Sql(Condition),
+    Resignal(Condition),
     Cancelled,
     Cursor(CursorError),
     InvalidProgram,
@@ -216,6 +217,7 @@ pub enum Event {
     Sql(SqlRequest),
     CheckStatus,
     HandlerBoundary,
+    ResignalWarning(Condition),
     Complete(Result<Completion, Fault>),
 }
 
@@ -240,15 +242,14 @@ struct Frame {
 }
 
 struct ActiveHandler {
-    entry: Address,
-    depth: usize,
+    body: std::ops::Range<Address>,
     resume: Address,
     condition: Condition,
 }
 
 enum Progress {
     Running,
-    HandlerBoundary,
+    ResignalWarning(Condition),
     Sql(SqlRequest),
     Return(Return),
 }
@@ -289,12 +290,18 @@ impl Frame {
             Instruction::Raise(condition) => return Err(Fault::Sql(condition.clone())),
             Instruction::Resignal => {
                 let handler = self.handlers.last().ok_or(Fault::InvalidProgram)?;
-                return Err(Fault::Sql(handler.condition.clone()));
+                let mut condition = handler.condition.clone();
+                if condition.severity == Severity::Error || &condition.sqlstate[..2] != b"01" {
+                    return Err(Fault::Resignal(condition));
+                }
+                condition.mysql_errno = 1642;
+                condition.sqlstate = *b"01000";
+                condition.severity = Severity::Warning;
+                return Ok(Progress::ResignalWarning(condition));
             }
             Instruction::EndHandler => {
                 let handler = self.handlers.pop().ok_or(Fault::InvalidProgram)?;
-                self.next = handler.resume;
-                return Ok(Progress::HandlerBoundary);
+                next = handler.resume;
             }
             Instruction::Sql {
                 command, bindings, ..
@@ -341,7 +348,7 @@ impl Frame {
             if self
                 .handlers
                 .iter()
-                .any(|active| active.entry == handler.entry)
+                .any(|active| active.body.start == handler.entry)
             {
                 continue;
             }
@@ -358,13 +365,12 @@ impl Frame {
         while self
             .handlers
             .last()
-            .is_some_and(|active| active.depth >= handler.depth)
+            .is_some_and(|active| !active.body.contains(&handler.resume))
         {
             self.handlers.pop();
         }
         self.handlers.push(ActiveHandler {
-            entry: handler.entry,
-            depth: handler.depth,
+            body: handler.entry..handler.body_end,
             resume: handler.resume,
             condition,
         });
@@ -423,7 +429,13 @@ impl Runtime {
         for _ in 0..budget {
             match frame.run_one() {
                 Ok(Progress::Running) => {}
-                Ok(Progress::HandlerBoundary) => return Ok(Event::HandlerBoundary),
+                Ok(Progress::ResignalWarning(condition)) => match frame.handle(condition) {
+                    Ok(()) => return Ok(Event::HandlerBoundary),
+                    Err(unhandled) => {
+                        frame.next += 1;
+                        return Ok(Event::ResignalWarning(unhandled));
+                    }
+                },
                 Ok(Progress::Sql(request)) => return Ok(Event::Sql(request)),
                 Ok(Progress::Return(returned)) => {
                     let outputs = frame
@@ -439,6 +451,13 @@ impl Runtime {
                     if let Err(unhandled) = frame.handle(condition) {
                         self.frames.pop();
                         return Ok(Event::Complete(Err(Fault::Sql(unhandled))));
+                    }
+                    return Ok(Event::HandlerBoundary);
+                }
+                Err(Fault::Resignal(condition)) => {
+                    if let Err(unhandled) = frame.handle(condition) {
+                        self.frames.pop();
+                        return Ok(Event::Complete(Err(Fault::Resignal(unhandled))));
                     }
                     return Ok(Event::HandlerBoundary);
                 }

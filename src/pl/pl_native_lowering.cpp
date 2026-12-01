@@ -113,6 +113,7 @@ private:
   {
     const HandlerDesc *description_;
     size_t entry_;
+    size_t end_;
     size_t exit_;
   };
 
@@ -131,7 +132,7 @@ private:
         return index;
       }
     }
-    handler_bodies_.push_back({description, 0, SIZE_MAX});
+    handler_bodies_.push_back({description, 0, 0, SIZE_MAX});
     return handler_bodies_.size() - 1;
   }
 
@@ -191,6 +192,7 @@ private:
         return false;
       }
       emit(StatementOp::EndHandler);
+      handler_bodies_[i].end_ = statements_.size();
     }
     statements_[skip].destination = statements_.size();
 
@@ -201,6 +203,7 @@ private:
       spec.end = protection.end_;
       spec.depth = protection.depth_;
       spec.entry = body.entry_;
+      spec.body_end = body.end_;
       spec.resume = body.description_->is_continue() ? protection.end_ : body.exit_;
       if (spec.resume == SIZE_MAX) {
         return false;
@@ -642,6 +645,10 @@ private:
 
   bool lower_signal(const ObPLSignalStmt &signal)
   {
+    if (signal.is_resignal_stmt() && signal.is_signal_null()) {
+      emit(StatementOp::Resignal);
+      return true;
+    }
     if (signal.is_resignal_stmt() || signal.get_cond_type() != SQL_STATE
         || signal.get_sql_state() == nullptr || signal.get_str_len() != 5
         || commands_.size() >= UINT32_MAX) {

@@ -196,8 +196,34 @@ runtime::ConditionSpec sql_error(int code)
     return condition(code, runtime::ConditionSeverity::Error, warnings->get_sql_state(),
         warnings->get_err_msg(), warnings->get_err_code());
   }
-  return condition(code, runtime::ConditionSeverity::Error, ob_sqlstate(code), ob_strerror(code),
-      ob_mysql_errno(code));
+  const int mysql_errno = ob_mysql_errno(code);
+  const bool has_detail = warnings != nullptr && warnings->get_err_msg()[0] != '\0'
+      && (warnings->get_err_code() == code || warnings->get_err_code() == mysql_errno);
+  return condition(code, runtime::ConditionSeverity::Error, ob_sqlstate(code),
+      has_detail ? warnings->get_err_msg() : ob_strerror(code), mysql_errno);
+}
+
+void publish_resignal(ObSQLSessionInfo &session, const runtime::ConditionSpec &resignal, bool warning)
+{
+  char state[6]{};
+  MEMCPY(state, resignal.sqlstate.data(), resignal.sqlstate.size());
+  char message[128]{};
+  if (!resignal.message.empty()) {
+    MEMCPY(message, resignal.message.data(), MIN(sizeof(message) - 1, resignal.message.size()));
+  }
+  if (auto *buffer = ob_get_tsi_warning_buffer(); buffer != nullptr) {
+    if (warning) {
+      buffer->append_warning(message, OB_ERR_SIGNAL_WARN);
+      buffer->reset_err();
+    } else {
+      buffer->set_error(message, resignal.mysql_errno);
+      buffer->set_sql_state(state);
+    }
+  }
+  if (auto *sqlcode = session.get_pl_sqlcode_info(); sqlcode != nullptr) {
+    sqlcode->set_sqlcode(warning ? OB_SUCCESS : static_cast<int>(resignal.mysql_errno));
+    sqlcode->set_sqlstate(warning ? nullptr : state);
+  }
 }
 
 bool sql_completion(const runtime::ConditionSpec &condition)
@@ -325,10 +351,13 @@ int ObPLExecState::execute_native(bool &used)
                                   : runtime::cancel(executor, frame);
   size_t sql_requests = 0;
   while (ret == OB_SUCCESS && (result.kind == Kind::CheckStatus || result.kind == Kind::Sql
-      || result.kind == Kind::HandlerBoundary)) {
+      || result.kind == Kind::HandlerBoundary || result.kind == Kind::ResignalWarning)) {
     if (result.kind == Kind::HandlerBoundary) {
       ob_reset_tsi_warning_buffer();
       ctx.exec_ctx_->get_my_session()->set_show_warnings_buf(OB_SUCCESS);
+      result = runtime::step(executor, frame, STEP_BUDGET);
+    } else if (result.kind == Kind::ResignalWarning) {
+      publish_resignal(*ctx.exec_ctx_->get_my_session(), result.condition, true);
       result = runtime::step(executor, frame, STEP_BUDGET);
     } else if (result.kind == Kind::CheckStatus) {
       ret = ObSPIService::spi_check_early_exit(&ctx);
@@ -421,6 +450,10 @@ int ObPLExecState::execute_native(bool &used)
         break;
       case Kind::SqlError:
         ret = result.error_code;
+        break;
+      case Kind::ResignalError:
+        publish_resignal(*ctx.exec_ctx_->get_my_session(), result.condition, false);
+        ret = OB_ERR_SIGNAL_EXCEPTION;
         break;
       case Kind::CursorAlreadyOpen:
         ret = OB_ER_SP_CURSOR_ALREADY_OPEN;

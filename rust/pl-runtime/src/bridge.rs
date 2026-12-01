@@ -80,6 +80,7 @@ mod ffi {
         Return,
         ReturnVoid,
         EndHandler,
+        Resignal,
     }
 
     struct StatementSpec {
@@ -106,6 +107,8 @@ mod ffi {
         CursorNotOpen,
         DivisionByZero,
         SqlError,
+        ResignalError,
+        ResignalWarning,
         Cancelled,
     }
 
@@ -116,6 +119,7 @@ mod ffi {
         command: u32,
         ordinal: u64,
         error_code: i32,
+        condition: ConditionSpec,
         overflow_op: u8,
         overflow_left: i64,
         overflow_right: i64,
@@ -161,6 +165,7 @@ mod ffi {
         end: usize,
         depth: usize,
         entry: usize,
+        body_end: usize,
         resume: usize,
         filters: Vec<HandlerFilter>,
     }
@@ -348,6 +353,7 @@ fn instruction(spec: &ffi::StatementSpec) -> Option<Instruction> {
         Op::Return => Instruction::Return(Some(spec.expression)),
         Op::ReturnVoid => Instruction::Return(None),
         Op::EndHandler => Instruction::EndHandler,
+        Op::Resignal => Instruction::Resignal,
         _ => return None,
     })
 }
@@ -405,6 +411,7 @@ fn handler(spec: &ffi::HandlerSpec) -> Option<crate::Handler> {
         protected: spec.start..spec.end,
         depth: spec.depth,
         entry: spec.entry,
+        body_end: spec.body_end,
         resume: spec.resume,
         conditions: conditions.into_boxed_slice(),
     })
@@ -423,6 +430,23 @@ fn condition(spec: ffi::ConditionSpec) -> crate::Condition {
         message: spec.message.into_boxed_slice(),
         severity,
         internal: spec.internal,
+    }
+}
+
+impl From<crate::Condition> for ffi::ConditionSpec {
+    fn from(condition: crate::Condition) -> Self {
+        Self {
+            error_code: condition.code,
+            mysql_errno: condition.mysql_errno,
+            sqlstate: condition.sqlstate,
+            message: condition.message.into_vec(),
+            severity: match condition.severity {
+                crate::Severity::Error => ffi::ConditionSeverity::Error,
+                crate::Severity::Warning => ffi::ConditionSeverity::Warning,
+                crate::Severity::Note => ffi::ConditionSeverity::Note,
+            },
+            internal: condition.internal,
+        }
     }
 }
 
@@ -451,6 +475,14 @@ impl ffi::StepResult {
             command: 0,
             ordinal: 0,
             error_code: 0,
+            condition: ffi::ConditionSpec {
+                error_code: 0,
+                mysql_errno: 0,
+                sqlstate: [0; 5],
+                message: Vec::new(),
+                severity: ffi::ConditionSeverity::Error,
+                internal: false,
+            },
             overflow_op: 0,
             overflow_left: 0,
             overflow_right: 0,
@@ -464,6 +496,10 @@ impl From<Event> for ffi::StepResult {
         match event {
             Event::CheckStatus => Self::new(Kind::CheckStatus),
             Event::HandlerBoundary => Self::new(Kind::HandlerBoundary),
+            Event::ResignalWarning(condition) => Self {
+                condition: condition.into(),
+                ..Self::new(Kind::ResignalWarning)
+            },
             Event::Sql(request) => Self {
                 values: request.bindings.into_iter().map(Into::into).collect(),
                 command: request.command,
@@ -506,6 +542,10 @@ impl From<Event> for ffi::StepResult {
             Event::Complete(Err(Fault::Sql(condition))) => Self {
                 error_code: condition.code,
                 ..Self::new(Kind::SqlError)
+            },
+            Event::Complete(Err(Fault::Resignal(condition))) => Self {
+                condition: condition.into(),
+                ..Self::new(Kind::ResignalError)
             },
             Event::Complete(Err(Fault::Cancelled)) => Self::new(Kind::Cancelled),
             Event::Complete(Err(Fault::Cursor(crate::CursorError::AlreadyOpen))) => {

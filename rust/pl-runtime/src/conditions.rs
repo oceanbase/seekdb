@@ -69,6 +69,7 @@ pub struct Handler {
     pub protected: Range<Address>,
     pub depth: usize,
     pub entry: Address,
+    pub body_end: Address,
     pub resume: Address,
     pub conditions: Box<[Matcher]>,
 }
@@ -78,6 +79,8 @@ impl Handler {
         self.protected.start < self.protected.end
             && self.protected.end <= len
             && self.entry < len
+            && self.entry < self.body_end
+            && self.body_end <= len
             && !self.protected.contains(&self.entry)
             && self.resume <= len
             && !self.conditions.is_empty()
