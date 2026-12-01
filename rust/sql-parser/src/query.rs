@@ -67,6 +67,12 @@ pub struct DerivedTable<'a> {
     pub columns: &'a [Node],
 }
 
+pub struct CommonTable<'a> {
+    pub name: &'a Node,
+    pub columns: &'a [Node],
+    pub query: &'a Node,
+}
+
 pub struct JoinedTable<'a> {
     pub kind: JoinKind,
     pub left: &'a Node,
@@ -248,6 +254,7 @@ impl<'a> Query<'a> {
                     | Kind::Order
                     | Kind::Limit
                     | Kind::CommaLimit
+                    | Kind::WithClause
             )
         })
     }
@@ -278,6 +285,18 @@ impl<'a> Query<'a> {
 
     pub fn limit(self) -> Option<Limit<'a>> {
         limit_parts(self.0)
+    }
+
+    pub fn common_tables(self) -> impl ExactSizeIterator<Item = CommonTable<'a>> {
+        query_ctes(self.0).iter().map(|cte| CommonTable {
+            name: cte_name(cte),
+            columns: cte_columns(cte),
+            query: cte_query(cte),
+        })
+    }
+
+    pub fn is_recursive(self) -> bool {
+        query_recursive(self.0)
     }
 }
 

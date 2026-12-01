@@ -20,6 +20,7 @@ use std::{
 use sql_parser::Node;
 
 use crate::grouping::GroupScope;
+use crate::cte::CteScope;
 use crate::tail::{output_column, OutputReference};
 use crate::{
     bind_query_block, column_named, matches_qualifiers, qualified_name, BindError, BindingCatalog,
@@ -33,6 +34,7 @@ pub(crate) struct QueryScope<'scope, 'sql> {
     pub(crate) depth: usize,
     pub(crate) deferred_child_checks: &'scope Cell<bool>,
     pub(crate) parent: Option<ParentScope<'scope, 'sql>>,
+    pub(crate) ctes: Option<&'scope CteScope<'scope, 'sql>>,
     pub(crate) subqueries: &'scope RefCell<Vec<BoundQuery<'sql>>>,
 }
 
@@ -132,6 +134,7 @@ pub(crate) fn bind_subquery<'sql, E>(
             namespace: scope,
             location,
         }),
+        frame.ctes,
         usage,
     )?
     else {

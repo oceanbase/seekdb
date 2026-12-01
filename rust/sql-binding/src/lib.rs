@@ -16,6 +16,7 @@ mod aggregate;
 mod arithmetic;
 mod bridge;
 pub mod catalog;
+mod cte;
 mod grouping;
 mod namespace;
 mod parameters;
@@ -35,6 +36,8 @@ use std::{
 };
 
 use catalog::{CatalogSnapshot, Column, ColumnType, RelationLookup, TableName};
+pub use cte::{BoundCommonTable, CommonTableRef};
+use cte::CteScope;
 use sql_parser::{query::NamedTable, Node, NodeKind, ParameterEffects};
 
 pub use aggregate::{Aggregate, AggregateFunction};
@@ -125,6 +128,7 @@ pub struct BoundQuery<'sql> {
     pub order: Vec<BoundOrder>,
     pub limit: Option<BoundLimit>,
     pub subqueries: Vec<BoundQuery<'sql>>,
+    pub common_tables: Vec<BoundCommonTable<'sql>>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -141,6 +145,11 @@ pub enum BoundRelation<'sql> {
         query: Box<BoundQuery<'sql>>,
         alias: Option<&'sql [u8]>,
         column_aliases: Vec<&'sql [u8]>,
+    },
+    CommonTable {
+        reference: CommonTableRef,
+        name: &'sql [u8],
+        alias: Option<&'sql [u8]>,
     },
 }
 
@@ -251,6 +260,7 @@ pub enum BindError<CatalogError> {
     DuplicateWriteColumn(Vec<u8>),
     DuplicateDerivedColumn(Vec<u8>),
     DerivedColumnCount,
+    CommonTableColumnCount,
     SubqueryColumnCount(usize),
     NoTablesUsed,
     DuplicateStar,
@@ -404,7 +414,7 @@ pub fn bind_query<'sql, C: CatalogSnapshot + ParameterFacts>(
 ) -> Result<Option<BoundQuery<'sql>>, BindError<C::Error>> {
     let deferred_child_checks = Cell::new(false);
     let result = bind_query_block(
-        syntax, original_sql, context, catalog, 0, &deferred_child_checks, None, QueryUse::Select,
+        syntax, original_sql, context, catalog, 0, &deferred_child_checks, None, None, QueryUse::Select,
     );
     if result.is_err() && deferred_child_checks.get() {
         // Child grouping validation and warnings must precede any enclosing diagnostic.
@@ -423,6 +433,7 @@ fn bind_query_block<'sql, C: BindingCatalog>(
     depth: usize,
     deferred_child_checks: &Cell<bool>,
     parent: Option<namespace::ParentScope<'_, 'sql>>,
+    ctes: Option<&CteScope<'_, 'sql>>,
     usage: QueryUse,
 ) -> Result<Option<BoundQuery<'sql>>, BindError<C::Error>> {
     if depth >= 32 {
@@ -434,6 +445,9 @@ fn bind_query_block<'sql, C: BindingCatalog>(
     else {
         return Ok(None);
     };
+    if query.is_recursive() {
+        return Ok(None);
+    }
     let Some(filter) = Conditions::read(query.filter(), context) else {
         return Ok(None);
     };
@@ -485,9 +499,17 @@ fn bind_query_block<'sql, C: BindingCatalog>(
         }
     }
     let subqueries = RefCell::new(Vec::new());
-    let query_scope = namespace::QueryScope {
-        original_sql, depth, deferred_child_checks, parent, subqueries: &subqueries,
+    let mut query_scope = namespace::QueryScope {
+        original_sql, depth, deferred_child_checks, parent, ctes, subqueries: &subqueries,
     };
+    let Some(common_tables) = cte::bind_common_tables(query.common_tables(), query_scope, context, catalog)?
+    else {
+        return Ok(None);
+    };
+    let local_ctes = CteScope { definitions: &common_tables, parent: ctes };
+    if !common_tables.is_empty() {
+        query_scope.ctes = Some(&local_ctes);
+    }
     let Some(BoundFrom {
         scope,
         sources,
@@ -672,6 +694,7 @@ fn bind_query_block<'sql, C: BindingCatalog>(
         order,
         limit,
         subqueries: subqueries.into_inner(),
+        common_tables,
     }))
 }
 
@@ -756,8 +779,15 @@ fn read_relations<'sql, C: CatalogSnapshot>(
         .into_iter()
         .map(|source| source_names(source, context))
         .collect::<Option<Vec<_>>>()?;
-    let names: Vec<_> = sources
-        .iter()
+    let lookups = read_catalog_tables(&sources, catalog);
+    Some(sources.into_iter().zip(lookups))
+}
+
+fn read_catalog_tables<'a, 'sql: 'a, C: CatalogSnapshot>(
+    sources: impl IntoIterator<Item = &'a SourceName<'sql>>,
+    catalog: &C,
+) -> Vec<Result<RelationLookup, C::Error>> {
+    let names: Vec<_> = sources.into_iter()
         .map(|source| TableName {
             database: &source.database,
             name: &source.name,
@@ -769,7 +799,7 @@ fn read_relations<'sql, C: CatalogSnapshot>(
         catalog.read_tables(&names)
     };
     assert_eq!(names.len(), lookups.len());
-    Some(sources.into_iter().zip(lookups))
+    lookups
 }
 
 fn append_relation<'sql, E>(
@@ -902,7 +932,7 @@ impl BoundRelation<'_> {
     fn database(&self) -> &[u8] {
         match self {
             Self::Table(table) => &table.database,
-            Self::Derived { .. } => &[],
+            Self::Derived { .. } | Self::CommonTable { .. } => &[],
         }
     }
 
@@ -910,6 +940,7 @@ impl BoundRelation<'_> {
         match self {
             Self::Table(table) => table.alias.unwrap_or(&table.name),
             Self::Derived { alias, .. } => alias.unwrap_or_default(),
+            Self::CommonTable { name, alias, .. } => alias.unwrap_or(name),
         }
     }
 }

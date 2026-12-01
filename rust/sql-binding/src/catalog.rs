@@ -39,6 +39,7 @@ pub struct Table {
     pub columns: Vec<Column>,
 }
 
+#[derive(Clone)]
 pub struct Column {
     pub id: u64,
     pub name: Vec<u8>,

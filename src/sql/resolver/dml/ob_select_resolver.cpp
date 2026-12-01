@@ -1136,6 +1136,8 @@ int binding::report_error(const Diagnostic &result)
     }
     case Status::DerivedColumnCount:
       return OB_ERR_VIEW_WRONG_LIST;
+    case Status::CommonTableColumnCount:
+      return OB_ERR_CTE_COLUMN_NUMBER_NOT_MATCH;
     case Status::SubqueryColumnCount:
       LOG_USER_ERROR(OB_ERR_INVALID_COLUMN_NUM, static_cast<int64_t>(result.catalog_error));
       return OB_ERR_INVALID_COLUMN_NUM;
@@ -1224,6 +1226,21 @@ struct OuterScope {
   ObQueryRefRawExpr &reference;
 };
 
+struct CteScope {
+  const ObIArray<TableItem *> &definitions;
+  const CteScope *parent;
+
+  const TableItem *definition(size_t levels, size_t index) const
+  {
+    const CteScope *scope = this;
+    for (size_t i = 0; scope != nullptr && i < levels; ++i) {
+      scope = scope->parent;
+    }
+    return scope != nullptr && index < static_cast<size_t>(scope->definitions.count())
+        ? scope->definitions.at(index) : nullptr;
+  }
+};
+
 static int apply_group_ordering(ObSelectStmt &stmt, const ObIArray<OrderItem> &order_items)
 {
   int ret = OB_SUCCESS;
@@ -1256,6 +1273,7 @@ struct BoundExpressions {
   ObSEArray<ObRawExpr *, 4> coalesced;
   const OuterScope *outer = nullptr;
   ObSEArray<ObQueryRefRawExpr *, 4> subquery_refs;
+  const CteScope *ctes = nullptr;
 
   int lower(const binding::ExpressionBinding &expression, ObRawExpr *&expr);
   int lower_outer(binding::ExpressionBinding expression, ObRawExpr *&expr);
@@ -1284,7 +1302,7 @@ int BoundExpressions::lower(const binding::ExpressionBinding &value, ObRawExpr *
       TableItem *table = value.relation < static_cast<size_t>(stmt.get_table_size())
           ? stmt.get_table_item(value.relation) : nullptr;
       CK(OB_NOT_NULL(table));
-      if (OB_SUCC(ret) && table->is_generated_table()) {
+      if (OB_SUCC(ret) && (table->is_generated_table() || table->is_temp_table())) {
         OZ(resolver.lower_derived_column(*table, value.integer, expr));
       } else if (OB_SUCC(ret)) {
         const ObTableSchema *schema = catalog.table_by_id(table->ref_id_, value.relation);
@@ -1385,7 +1403,7 @@ int BoundExpressions::lower_subquery(const binding::ExpressionBinding &value, Ob
       ObSelectStmt *query = child.create_stmt<ObSelectStmt>();
       CK(OB_NOT_NULL(query));
       OZ(child.resolve_outline_data_hints());
-      OZ(SMART_CALL(child.lower_bound_query(bound.subqueries[value.relation], catalog, false, &scope)));
+      OZ(SMART_CALL(child.lower_bound_query(bound.subqueries[value.relation], catalog, false, &scope, ctes)));
       OZ(resolver.attach_subquery(*reference, *query));
       OX(subquery_refs.at(value.relation) = reference);
     }
@@ -1879,39 +1897,43 @@ void inherit_projection_template(const SelectItem &source, SelectItem &output)
 using binding::inherit_projection_template;
 using binding::lower_projection_names;
 
-int ObSelectResolver::lower_bound_derived(const binding::DerivedBinding &bound,
-                                          const binding::CatalogReader &catalog,
-                                          const ObString &alias, uint64_t table_id, TableItem *&item,
-                                          const binding::OuterScope *outer)
+int ObSelectResolver::lower_bound_query_relation(const binding::DerivedBinding &bound,
+                                                 const binding::CatalogReader &catalog,
+                                                 const binding::OuterScope *outer,
+                                                 const binding::CteScope *ctes,
+                                                 bool is_cte, ObSelectStmt *&query)
 {
   int ret = OB_SUCCESS;
   ObSelectResolver child(params_);
   child.set_current_level(current_level_);
   child.set_current_view_level(current_view_level_);
   child.set_parent_namespace_resolver(get_parent_namespace_resolver());
-  child.set_is_sub_stmt(true);
-  ObSelectStmt *query = child.create_stmt<ObSelectStmt>();
+  child.set_is_sub_stmt(!is_cte);
+  query = child.create_stmt<ObSelectStmt>();
   CK(OB_NOT_NULL(query));
   OZ(child.resolve_outline_data_hints());
-  OZ(SMART_CALL(child.lower_bound_query(bound.query, catalog, false, outer)));
+  OZ(SMART_CALL(child.lower_bound_query(bound.query, catalog, false, outer, ctes)));
   CK(bound.column_aliases.empty()
      || bound.column_aliases.size() == static_cast<size_t>(query->get_select_item_size()));
   for (size_t i = 0; OB_SUCC(ret) && i < bound.column_aliases.size(); ++i) {
     SelectItem &column = query->get_select_item(i);
     OZ(ob_write_string(*allocator_, syntax_text(bound.column_aliases[i].name), column.alias_name_));
     OX(column.is_real_alias_ = true);
+    if (is_cte) {
+      OX(column.reset_param_const_infos());
+    }
   }
   // Rust checked the output names. The optimizer still needs parameterized name constraints.
-  OZ(ObResolverUtils::check_duplicated_column(*query, true));
-  ObString owned_alias;
-  OZ(ob_write_string(*allocator_, alias, owned_alias));
-  OZ(resolve_generate_table_item(query, owned_alias, item, table_id));
+  if (!is_cte || bound.column_aliases.empty()) {
+    OZ(ObResolverUtils::check_duplicated_column(*query, true));
+  }
   return ret;
 }
 
 int ObSelectResolver::lower_bound_query(const binding::StatementBinding &result,
                                         const binding::CatalogReader &catalog,
-                                        bool insert_source, const binding::OuterScope *outer)
+                                        bool insert_source, const binding::OuterScope *outer,
+                                        const binding::CteScope *ctes)
 {
   int ret = OB_SUCCESS;
   ObSelectStmt *select_stmt = get_select_stmt();
@@ -1926,7 +1948,27 @@ int ObSelectResolver::lower_bound_query(const binding::StatementBinding &result,
     OZ(standard_group_checker_.init(select_stmt, session_info_, params_.schema_checker_));
   }
   OZ(resolve_hints({}));
-  BoundExpressions expressions{catalog, *select_stmt, params_, result, *this, {}, outer, {}};
+  const binding::CteScope local_ctes{select_stmt->get_cte_definitions(), ctes};
+  for (const auto &definition : result.common_tables) {
+    if (OB_FAIL(ret)) { break; }
+    ObSelectStmt *query = nullptr;
+    OZ(lower_bound_query_relation(definition.query, catalog, outer, ctes, true, query));
+    TableItem *item = nullptr;
+    OX(item = select_stmt->create_table_item(*allocator_));
+    CK(OB_NOT_NULL(item));
+    OZ(ob_write_string(*allocator_, syntax_text(definition.name), item->table_name_));
+    if (OB_SUCC(ret)) {
+      item->alias_name_ = item->table_name_;
+      item->ref_query_ = query;
+      item->table_id_ = generate_table_id();
+      item->type_ = TableItem::GENERATED_TABLE;
+      item->cte_type_ = TableItem::NORMAL_CTE;
+      item->has_cte_column_aliases_ = !definition.query.column_aliases.empty();
+      OZ(select_stmt->add_cte_definition(item));
+    }
+    ctes = &local_ctes;
+  }
+  BoundExpressions expressions{catalog, *select_stmt, params_, result, *this, {}, outer, {}, ctes};
   ObSEArray<uint64_t, 8> occurrence_ids;
   ObSEArray<TableItem *, 8> sources;
   for (size_t i = 0; OB_SUCC(ret) && i < result.sources.size(); ++i) {
@@ -1944,8 +1986,28 @@ int ObSelectResolver::lower_bound_query(const binding::StatementBinding &result,
         const uint64_t table_id = occurrence_ids.at(source.id);
         if (relation.derived_index != 0) {
           CK(relation.derived_index <= result.derived.size());
-          OZ(lower_bound_derived(result.derived[relation.derived_index - 1], catalog,
-                                 syntax_text(relation.alias), table_id, item, outer));
+          ObSelectStmt *query = nullptr;
+          OZ(lower_bound_query_relation(result.derived[relation.derived_index - 1],
+                                        catalog, outer, ctes, false, query));
+          ObString alias;
+          OZ(ob_write_string(*allocator_, syntax_text(relation.alias), alias));
+          OZ(resolve_generate_table_item(query, alias, item, table_id));
+        } else if (relation.cte_index != 0) {
+          const TableItem *definition = ctes == nullptr ? nullptr
+              : ctes->definition(relation.cte_level, relation.cte_index - 1);
+          CK(OB_NOT_NULL(definition));
+          OX(item = select_stmt->create_table_item(*allocator_));
+          CK(OB_NOT_NULL(item));
+          OZ(ob_write_string(*allocator_, syntax_text(relation.name), item->table_name_));
+          OZ(ob_write_string(*allocator_, syntax_text(relation.alias), item->alias_name_));
+          if (OB_SUCC(ret)) {
+            item->table_id_ = table_id;
+            item->type_ = TableItem::TEMP_TABLE;
+            item->ref_query_ = definition->ref_query_;
+            item->cte_type_ = definition->cte_type_;
+            item->has_cte_column_aliases_ = definition->has_cte_column_aliases_;
+            OZ(select_stmt->add_bound_table_item(*item));
+          }
         } else {
           const ObTableSchema *schema = catalog.table_by_id(relation.id, source.table);
           CK(OB_NOT_NULL(schema));
@@ -1999,7 +2061,7 @@ int ObSelectResolver::lower_bound_query(const binding::StatementBinding &result,
       CK(expression.relation < static_cast<size_t>(select_stmt->get_table_size()));
       const TableItem *table = OB_SUCC(ret) ? select_stmt->get_table_item(expression.relation) : nullptr;
       CK(OB_NOT_NULL(table));
-      if (OB_SUCC(ret) && table->is_generated_table()) {
+      if (OB_SUCC(ret) && (table->is_generated_table() || table->is_temp_table())) {
         CK(OB_NOT_NULL(table->ref_query_));
         CK(expression.integer < static_cast<uint64_t>(table->ref_query_->get_select_item_size()));
         OX(inherit_projection_template(table->ref_query_->get_select_item(expression.integer), item));

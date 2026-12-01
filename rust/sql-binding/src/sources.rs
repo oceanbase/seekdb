@@ -26,9 +26,10 @@ use crate::namespace::{defer_host_group_checks, unique, FullJoinKeys, Namespace,
 use crate::predicate::{comparable_columns, Comparison, Conditions, Predicate};
 use crate::types::ScalarType;
 use crate::{
-    append_relation, bind_query_block, ordinary_identifier, read_relations, table_name_matches,
-    BindError, BoundRelation, CatalogSnapshot, Column, ColumnScope, ColumnType, Expression,
-    ParameterFacts, QueryContext, QueryUse, RelationId, Scope, ScopedTable, ValueRef,
+    append_relation, bind_query_block, ordinary_identifier, read_catalog_tables, source_names,
+    table_name_matches, BindError, BoundRelation, CatalogSnapshot, Column, ColumnScope, ColumnType,
+    Expression, OutputColumn, ParameterFacts, QueryContext, QueryUse, RelationId, Scope, ScopedTable,
+    ValueRef,
 };
 
 #[derive(Clone, Copy)]
@@ -290,9 +291,23 @@ impl<'sql> SourceInput<'sql> {
         catalog: &C,
     ) -> Result<Option<BoundFrom<'sql>>, BindError<C::Error>> {
         let count = self.leaves;
-        let Some(mut lookups) = read_relations(self.names, context, catalog) else {
+        let Some(named): Option<Vec<_>> = self.names.into_iter().map(|table| {
+            let source = source_names(table, context)?;
+            let name = table.name.as_text();
+            let cte = if table.database.is_none() {
+                frame.ctes.and_then(|ctes| ctes.find(name, context))
+            } else {
+                None
+            };
+            Some((source, name, cte))
+        }).collect() else {
             return Ok(None);
         };
+        let mut lookups = read_catalog_tables(
+            named.iter().filter_map(|(source, _, cte)| cte.is_none().then_some(source)),
+            catalog,
+        ).into_iter();
+        let mut named = named.into_iter();
         let mut scope = Vec::with_capacity(count);
         let mut nodes = Vec::with_capacity(self.nodes.len());
         let mut rows = self.needs_rows.then(|| JoinRows {
@@ -302,10 +317,28 @@ impl<'sql> SourceInput<'sql> {
         for (id, node) in self.nodes {
             let source = match node {
                 SourceInputNode::Table => {
-                    let (source, lookup) = lookups.next().expect("catalog lookup for FROM table");
-                    let Some(relation) = append_relation(&mut scope, source, lookup, context)?
-                    else {
-                        return Ok(None);
+                    let (source, name, cte) = named.next().expect("named FROM source");
+                    let relation = if let Some((reference, columns)) = cte {
+                        let relation = BoundRelation::CommonTable {
+                            reference, name, alias: source.alias,
+                        };
+                        let id = RelationId(scope.len());
+                        check_local_table_name(&scope, relation.visible_name(), context)?;
+                        scope.push(ScopedTable {
+                            id,
+                            relation,
+                            columns: columns.to_vec(),
+                            has_triggers: false,
+                            null_extended: false,
+                        });
+                        id
+                    } else {
+                        let lookup = lookups.next().expect("catalog lookup for FROM table");
+                        let Some(relation) = append_relation(&mut scope, source, lookup, context)?
+                        else {
+                            return Ok(None);
+                        };
+                        relation
                     };
                     if let Some(rows) = &mut rows {
                         rows.rows[id.0] = Some(JoinRow::from_table(&scope[relation.0]));
@@ -359,7 +392,7 @@ fn bind_derived_table<'sql, C: CatalogSnapshot + ParameterFacts>(
     }
     let Some(query) = bind_query_block(
         table.query, frame.original_sql, context, catalog, frame.depth + 1,
-        frame.deferred_child_checks, frame.parent, QueryUse::Select,
+        frame.deferred_child_checks, frame.parent, frame.ctes, QueryUse::Select,
     )? else {
         return Ok(None);
     };
@@ -379,31 +412,10 @@ fn bind_derived_table<'sql, C: CatalogSnapshot + ParameterFacts>(
         if !names.insert(name.to_ascii_lowercase()) {
             return Err(BindError::DuplicateDerivedColumn(name.to_vec()));
         }
-        let mut ty = output.expression.scalar_type().unwrap_or(ColumnType {
-            scalar: ScalarType::Untyped,
-            nullable: true,
-            precision: -1,
-            scale: -1,
-            length: -1,
-            collation: 63,
-            length_in_characters: false,
-        });
-        ty.nullable |= rollup;
-        columns.push(Column {
-            id: index as u64,
-            name: name.to_vec(),
-            star_visible: true,
-            generated: false,
-            ty,
-        });
+        columns.push(query_output_column(output, index, name, rollup));
     }
     if let Some(alias) = alias {
-        if scope.iter().any(|other| {
-            other.relation.database().is_empty()
-                && table_name_matches(alias, other.relation.visible_name(), context)
-        }) {
-            return Err(BindError::DuplicateTable(alias.to_vec()));
-        }
+        check_local_table_name(scope, alias, context)?;
     }
     let id = RelationId(scope.len());
     scope.push(ScopedTable {
@@ -418,6 +430,45 @@ fn bind_derived_table<'sql, C: CatalogSnapshot + ParameterFacts>(
         null_extended: false,
     });
     Ok(Some(id))
+}
+
+fn check_local_table_name<E>(
+    scope: &Scope<'_>,
+    name: &[u8],
+    context: QueryContext<'_>,
+) -> Result<(), BindError<E>> {
+    if scope.iter().any(|other| {
+        other.relation.database().is_empty()
+            && table_name_matches(name, other.relation.visible_name(), context)
+    }) {
+        return Err(BindError::DuplicateTable(name.to_vec()));
+    }
+    Ok(())
+}
+
+pub(crate) fn query_output_column(
+    output: &OutputColumn<'_>,
+    index: usize,
+    name: &[u8],
+    rollup: bool,
+) -> Column {
+    let mut ty = output.expression.scalar_type().unwrap_or(ColumnType {
+        scalar: ScalarType::Untyped,
+        nullable: true,
+        precision: -1,
+        scale: -1,
+        length: -1,
+        collation: 63,
+        length_in_characters: false,
+    });
+    ty.nullable |= rollup;
+    Column {
+        id: index as u64,
+        name: name.to_vec(),
+        star_visible: true,
+        generated: false,
+        ty,
+    }
 }
 
 impl<'sql> JoinInput<'sql> {

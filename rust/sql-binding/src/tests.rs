@@ -176,7 +176,7 @@ fn resolves_two_aliases_of_the_same_table_to_distinct_occurrences() {
             .iter()
             .map(|relation| match relation {
                 BoundRelation::Table(table) => table.id,
-                BoundRelation::Derived { .. } => panic!("expected a catalog table"),
+                _ => panic!("expected a catalog table"),
             })
             .collect::<Vec<_>>(),
         [910, 910]
@@ -849,6 +849,70 @@ fn checks_derived_column_names_after_applying_the_alias_list() {
             Err(BindError::DuplicateDerivedColumn(name)) if name == duplicate
         ));
     }
+}
+
+#[test]
+fn resolves_common_tables_in_definition_order_and_through_nested_scopes() {
+    let sql = b"WITH tab(k) AS (SELECT Id FROM db.tab), q AS (SELECT k FROM tab)
+        SELECT q.k,
+          (WITH q AS (SELECT secret AS k FROM db.tab) SELECT q.k FROM q WHERE q.k=tab.k)
+        FROM tab JOIN q ON q.k=tab.k";
+    let parsed = parse_query(sql);
+    let bound = bind_query(parsed.root(), sql, QueryContext::default(), &TestCatalog)
+        .unwrap()
+        .unwrap();
+    let [tab, q] = bound.common_tables.as_slice() else { panic!("expected two definitions") };
+    assert_eq!(tab.column_aliases, &[b"k".as_slice()]);
+    assert!(matches!(&tab.query.relations[0], BoundRelation::Table(table) if table.id == 910));
+    assert!(matches!(
+        q.query.relations[0],
+        BoundRelation::CommonTable { reference: CommonTableRef { levels: 0, index: 0 }, .. }
+    ));
+    assert!(matches!(
+        bound.relations[1],
+        BoundRelation::CommonTable { reference: CommonTableRef { levels: 0, index: 1 }, .. }
+    ));
+    let inner = &bound.subqueries[0];
+    assert!(matches!(
+        inner.relations[0],
+        BoundRelation::CommonTable { reference: CommonTableRef { levels: 0, index: 0 }, .. }
+    ));
+    assert!(matches!(
+        &inner.filter[0],
+        Predicate::Compare { right: Expression::OuterColumn { levels: 1, .. }, .. }
+    ));
+
+    let sql = b"WITH q AS (SELECT Id FROM db.tab) SELECT d.Id FROM
+        (WITH r AS (SELECT secret FROM db.tab) SELECT Id FROM q) d";
+    let parsed = parse_query(sql);
+    let bound = bind_query(parsed.root(), sql, QueryContext::default(), &TestCatalog)
+        .unwrap()
+        .unwrap();
+    let BoundRelation::Derived { query, .. } = &bound.relations[0] else {
+        panic!("expected a derived table");
+    };
+    assert!(matches!(
+        query.relations[0],
+        BoundRelation::CommonTable { reference: CommonTableRef { levels: 1, index: 0 }, .. }
+    ));
+}
+
+#[test]
+fn checks_unused_definitions_and_keeps_explicit_cte_alias_case() {
+    let sql = b"WITH q(k,K) AS (SELECT Id, secret FROM db.tab) SELECT q.* FROM q";
+    let parsed = parse_query(sql);
+    let query = bind_query(parsed.root(), sql, QueryContext::default(), &TestCatalog)
+        .unwrap()
+        .unwrap();
+    assert_eq!(query.projection[0].display_name.as_ref(), b"k");
+    assert_eq!(query.projection[1].display_name.as_ref(), b"K");
+
+    let sql = b"WITH q(k) AS (SELECT Id, secret FROM db.tab) SELECT 1";
+    let parsed = parse_query(sql);
+    assert!(matches!(
+        bind_query(parsed.root(), sql, QueryContext::default(), &TestCatalog),
+        Err(BindError::CommonTableColumnCount)
+    ));
 }
 
 #[test]

@@ -56,6 +56,7 @@ mod ffi {
         DuplicateWriteColumn,
         DuplicateDerivedColumn,
         DerivedColumnCount,
+        CommonTableColumnCount,
         SubqueryColumnCount,
         NoTablesUsed,
         DuplicateStar,
@@ -236,6 +237,8 @@ mod ffi {
         alias: Vec<u8>,
         database_explicit: bool,
         derived_index: usize,
+        cte_level: usize,
+        cte_index: usize,
     }
 
     struct Diagnostic {
@@ -267,11 +270,17 @@ mod ffi {
         grouping: Vec<QueryGrouping>,
         derived: Vec<DerivedBinding>,
         subqueries: Vec<StatementBinding>,
+        common_tables: Vec<CommonTableBinding>,
     }
 
     struct DerivedBinding {
         query: StatementBinding,
         column_aliases: Vec<DerivedColumnAlias>,
+    }
+
+    struct CommonTableBinding {
+        name: Vec<u8>,
+        query: DerivedBinding,
     }
 
     struct DerivedColumnAlias {
@@ -577,6 +586,7 @@ fn diagnostic(error: BindError<i32>) -> ffi::Diagnostic {
             BindStatus::DuplicateDerivedColumn
         }
         BindError::DerivedColumnCount => BindStatus::DerivedColumnCount,
+        BindError::CommonTableColumnCount => BindStatus::CommonTableColumnCount,
         BindError::SubqueryColumnCount(width) => {
             diagnostic.catalog_error = width as i32;
             BindStatus::SubqueryColumnCount
@@ -663,6 +673,16 @@ fn empty_binding() -> ffi::StatementBinding {
         grouping: Vec::new(),
         derived: Vec::new(),
         subqueries: Vec::new(),
+        common_tables: Vec::new(),
+    }
+}
+
+fn encode_derived(query: crate::BoundQuery<'_>, aliases: Vec<&[u8]>) -> ffi::DerivedBinding {
+    ffi::DerivedBinding {
+        query: encode_statement(BoundStatement::Query(query)),
+        column_aliases: aliases.into_iter().map(|name| ffi::DerivedColumnAlias {
+            name: name.to_vec(),
+        }).collect(),
     }
 }
 
@@ -673,6 +693,12 @@ fn encode_statement(statement: BoundStatement<'_, i32>) -> ffi::StatementBinding
     let mut expressions = EncodedExpressions::default();
     let (relations, projection, filter) = match statement {
         BoundStatement::Query(query) => {
+            result.common_tables = query.common_tables.into_iter().map(|definition| {
+                ffi::CommonTableBinding {
+                    name: definition.name.to_vec(),
+                    query: encode_derived(definition.query, definition.column_aliases),
+                }
+            }).collect();
             result.subqueries = query.subqueries.into_iter()
                 .map(|child| encode_statement(BoundStatement::Query(child))).collect();
             if query.grouping.is_some() || !query.having.is_empty() {
@@ -827,21 +853,23 @@ fn encode_statement(statement: BoundStatement<'_, i32>) -> ffi::StatementBinding
                 name: table.name,
                 alias: table.alias.unwrap_or_default().to_vec(),
                 database_explicit: table.database_explicit,
-                derived_index: 0,
+                ..Default::default()
             },
             BoundRelation::Derived { query, alias, column_aliases } => {
-                result.derived.push(ffi::DerivedBinding {
-                    query: encode_statement(BoundStatement::Query(*query)),
-                    column_aliases: column_aliases.into_iter().map(|name| ffi::DerivedColumnAlias {
-                        name: name.to_vec(),
-                    }).collect(),
-                });
+                result.derived.push(encode_derived(*query, column_aliases));
                 ffi::TableBinding {
                     alias: alias.unwrap_or_default().to_vec(),
                     derived_index: result.derived.len(),
                     ..Default::default()
                 }
             }
+            BoundRelation::CommonTable { reference, name, alias } => ffi::TableBinding {
+                name: name.to_vec(),
+                alias: alias.unwrap_or_default().to_vec(),
+                cte_level: reference.levels,
+                cte_index: reference.index + 1,
+                ..Default::default()
+            },
         })
         .collect();
     result.projection = projection
