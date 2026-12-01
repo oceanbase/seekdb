@@ -19,6 +19,7 @@
 #include "lib/utility/ob_smart_call.h"
 #include "sql/resolver/cmd/ob_load_data_stmt.h"
 
+#include "sql/resolver/ddl/create_table_command.h"
 #include "sql/resolver/ddl/ob_create_table_stmt.h"
 #include "sql/resolver/ddl/ob_alter_table_stmt.h"
 #include "sql/resolver/cmd/ob_variable_set_stmt.h" // ObVariableSetStmt
@@ -542,15 +543,17 @@ int get_create_table_stmt_need_privs(
     } else {
       const ObSelectStmt *select_stmt = stmt->get_sub_select();
       const ObSArray<obcall::ObCreateForeignKeyArg> &foreign_keys = stmt->get_read_only_foreign_key_arg_list();
-      if (NULL != select_stmt) {
-        need_priv.priv_set_ = OB_PRIV_CREATE | OB_PRIV_INSERT;
+      const auto *request = static_cast<const CreateTableCommandStmt *>(stmt)->creation_request();
+      if (OB_ISNULL(request)) {
+        ret = OB_ERR_UNEXPECTED;
       } else {
-        need_priv.priv_set_ = OB_PRIV_CREATE;
+        const bool query = request->creation_insert_mode() != command::CreationInsertMode::NotAQuery;
+        need_priv.priv_set_ = query ? OB_PRIV_CREATE | OB_PRIV_INSERT : OB_PRIV_CREATE;
+        need_priv.db_ = syntax_text(request->creation_database());
+        need_priv.table_ = syntax_text(request->creation_table());
+        need_priv.priv_level_ = OB_PRIV_TABLE_LEVEL;
+        ADD_NEED_PRIV(need_priv);
       }
-      need_priv.db_ = stmt->get_database_name();
-      need_priv.table_ = stmt->get_table_name();
-      need_priv.priv_level_ = OB_PRIV_TABLE_LEVEL;
-      ADD_NEED_PRIV(need_priv);
       if (OB_SUCC(ret) && NULL != select_stmt) {
         OZ (ObPrivilegeCheck::get_stmt_need_privs(session_priv, select_stmt, need_privs));
       }

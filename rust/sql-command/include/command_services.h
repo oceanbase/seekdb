@@ -165,6 +165,24 @@ struct NewUserInput;
 struct AccessCatalogOptions;
 struct AccessNameFact;
 struct TableNameInput;
+struct CreateTableCompileAdapter;
+struct CreationTargetFact;
+enum class TableOptionPass : uint8_t;
+enum class TableElementPass : uint8_t;
+enum class TableRelationPass : uint8_t;
+CreationTargetFact resolve_creation_target(CreateTableCompileAdapter &ctx, TableNameInput name) noexcept;
+int32_t initialize_creation_schema(CreateTableCompileAdapter &ctx, TableNameInput name) noexcept;
+int32_t bind_creation_options(CreateTableCompileAdapter &ctx, rust::Slice<const peg::Node> options,
+    TableOptionPass pass) noexcept;
+int32_t bind_creation_elements(CreateTableCompileAdapter &ctx, rust::Slice<const peg::Node> elements,
+    TableElementPass pass) noexcept;
+int32_t bind_creation_query(CreateTableCompileAdapter &ctx, const peg::Node &query, bool specified_columns) noexcept;
+int32_t bind_creation_partition(CreateTableCompileAdapter &ctx, rust::Slice<const peg::Node> partition) noexcept;
+int32_t complete_creation_schema(CreateTableCompileAdapter &ctx, bool if_not_exists) noexcept;
+int32_t bind_creation_relations(CreateTableCompileAdapter &ctx, rust::Slice<const peg::Node> elements,
+    TableRelationPass pass) noexcept;
+int32_t retain_creation_partitions(CreateTableCompileAdapter &ctx) noexcept;
+int32_t bind_creation_hints(CreateTableCompileAdapter &ctx, rust::Slice<const peg::Node> hints) noexcept;
 struct CreateTableExecutionAdapter;
 struct CreatedTableFact;
 struct StagingSessionFact;

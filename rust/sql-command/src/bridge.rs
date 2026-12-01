@@ -91,8 +91,9 @@ use crate::table_copy::{
     Tables,
 };
 use crate::table_creation::{
-    CreateTableService, CreationError, InsertMode, PublishError, PublishedTable, StagingIdentity,
-    TableCreation, TableCreationBindError,
+    ColumnPass, CreateTableService, CreationError, DefinitionTarget, InsertMode, PublishError,
+    PublishedTable, RelatedDefinition, StagingIdentity, TableCreation, TableCreationBindError,
+    TableDefinitionCompiler,
 };
 use crate::table_mutation::{
     self, DropContext, DropTables, DropType, NameListRules, RenameContext, RenameTable,
@@ -485,11 +486,38 @@ mod ffi {
         subject: &'a [u8],
     }
 
+    enum TableOptionPass {
+        Charset,
+        Organization,
+        Options,
+    }
+
+    enum TableElementPass {
+        All,
+        Columns,
+        Other,
+    }
+
+    enum TableRelationPass {
+        Indexes,
+        ForeignKeys,
+        Checks,
+    }
+
+    struct CreationTargetFact {
+        code: i32,
+        name: TableNameFact,
+        protected_database: bool,
+    }
+
     enum TableCreationStatus {
         Bound,
         NotCreateTable,
         TemporaryPartitioned,
         Temporary,
+        CompilerError,
+        MissingColumns,
+        ProtectedDatabase,
     }
 
     enum CreationInsertMode {
@@ -1265,6 +1293,7 @@ mod ffi {
     }
 
     unsafe extern "C++" {
+        include!("rust/sql_parser.h");
         include!("rust/sql-command/include/command_services.h");
 
         #[namespace = "oceanbase::sql::peg"]
@@ -1565,6 +1594,46 @@ mod ffi {
             account: &Node,
         ) -> UserIdentityFact;
         fn check_account_password(ctx: Pin<&mut ObResolverParams>, password: &[u8]) -> i32;
+        type CreateTableCompileAdapter;
+        fn resolve_creation_target(
+            ctx: Pin<&mut CreateTableCompileAdapter>,
+            name: TableNameInput<'_>,
+        ) -> CreationTargetFact;
+        fn initialize_creation_schema(
+            ctx: Pin<&mut CreateTableCompileAdapter>,
+            name: TableNameInput<'_>,
+        ) -> i32;
+        fn bind_creation_options(
+            ctx: Pin<&mut CreateTableCompileAdapter>,
+            options: &[Node],
+            pass: TableOptionPass,
+        ) -> i32;
+        fn bind_creation_elements(
+            ctx: Pin<&mut CreateTableCompileAdapter>,
+            elements: &[Node],
+            pass: TableElementPass,
+        ) -> i32;
+        fn bind_creation_query(
+            ctx: Pin<&mut CreateTableCompileAdapter>,
+            query: &Node,
+            specified_columns: bool,
+        ) -> i32;
+        fn bind_creation_partition(
+            ctx: Pin<&mut CreateTableCompileAdapter>,
+            partition: &[Node],
+        ) -> i32;
+        fn complete_creation_schema(
+            ctx: Pin<&mut CreateTableCompileAdapter>,
+            if_not_exists: bool,
+        ) -> i32;
+        fn bind_creation_relations(
+            ctx: Pin<&mut CreateTableCompileAdapter>,
+            elements: &[Node],
+            pass: TableRelationPass,
+        ) -> i32;
+        fn retain_creation_partitions(ctx: Pin<&mut CreateTableCompileAdapter>) -> i32;
+        fn bind_creation_hints(ctx: Pin<&mut CreateTableCompileAdapter>, hints: &[Node]) -> i32;
+
         type CreateTableExecutionAdapter;
         fn prepare_table_write(ctx: Pin<&mut CreateTableExecutionAdapter>) -> i32;
         fn release_table_definition_snapshot(ctx: Pin<&mut CreateTableExecutionAdapter>) -> i32;
@@ -2015,9 +2084,14 @@ mod ffi {
         ) -> TaskWaitResult;
 
         type TableCreationBinding;
-        fn bind_table_creation(statement: &Node) -> Box<TableCreationBinding>;
+        fn bind_table_creation(
+            statement: &Node,
+            compiler: Pin<&mut CreateTableCompileAdapter>,
+        ) -> Box<TableCreationBinding>;
         fn creation_status(self: &TableCreationBinding) -> TableCreationStatus;
-        fn creation_if_not_exists(self: &TableCreationBinding) -> bool;
+        fn creation_compiler_code(self: &TableCreationBinding) -> i32;
+        fn creation_database(self: &TableCreationBinding) -> &[u8];
+        fn creation_table(self: &TableCreationBinding) -> &[u8];
         fn creation_insert_mode(self: &TableCreationBinding) -> CreationInsertMode;
         fn execute_table_creation(
             self: &TableCreationBinding,
@@ -5079,6 +5153,104 @@ fn user_tls_input(tls: &TlsPolicy) -> ffi::UserTlsInput<'_> {
     }
 }
 
+struct TableDefinitionWire<'a>(Pin<&'a mut ffi::CreateTableCompileAdapter>);
+
+impl TableDefinitionCompiler for TableDefinitionWire<'_> {
+    type Error = i32;
+
+    fn target(&mut self, name: TableNameSyntax<'_>) -> Result<DefinitionTarget, i32> {
+        let fact = ffi::resolve_creation_target(self.0.as_mut(), table_name_input(&name));
+        service_result(fact.code)?;
+        Ok(DefinitionTarget {
+            name: table_name_fact(fact.name),
+            protected: fact.protected_database,
+        })
+    }
+
+    fn initialize(&mut self, target: &TableName) -> Result<(), i32> {
+        service_result(ffi::initialize_creation_schema(
+            self.0.as_mut(),
+            bound_table(target),
+        ))
+    }
+
+    fn bind_charset(&mut self, options: &[Node]) -> Result<(), i32> {
+        service_result(ffi::bind_creation_options(
+            self.0.as_mut(),
+            options,
+            ffi::TableOptionPass::Charset,
+        ))
+    }
+
+    fn bind_organization(&mut self, options: &[Node]) -> Result<(), i32> {
+        service_result(ffi::bind_creation_options(
+            self.0.as_mut(),
+            options,
+            ffi::TableOptionPass::Organization,
+        ))
+    }
+
+    fn bind_elements(&mut self, elements: &[Node], pass: ColumnPass) -> Result<(), i32> {
+        let pass = match pass {
+            ColumnPass::AllElements => ffi::TableElementPass::All,
+            ColumnPass::Columns => ffi::TableElementPass::Columns,
+            ColumnPass::OtherElements => ffi::TableElementPass::Other,
+        };
+        service_result(ffi::bind_creation_elements(self.0.as_mut(), elements, pass))
+    }
+
+    fn bind_query(&mut self, query: &Node, specified_columns: bool) -> Result<(), i32> {
+        service_result(ffi::bind_creation_query(
+            self.0.as_mut(),
+            query,
+            specified_columns,
+        ))
+    }
+
+    fn bind_options(&mut self, options: &[Node]) -> Result<(), i32> {
+        service_result(ffi::bind_creation_options(
+            self.0.as_mut(),
+            options,
+            ffi::TableOptionPass::Options,
+        ))
+    }
+
+    fn bind_partition(&mut self, partition: Option<&Node>) -> Result<(), i32> {
+        service_result(ffi::bind_creation_partition(
+            self.0.as_mut(),
+            partition.map_or(&[], std::slice::from_ref),
+        ))
+    }
+
+    fn complete_schema(&mut self, if_not_exists: bool) -> Result<(), i32> {
+        service_result(ffi::complete_creation_schema(
+            self.0.as_mut(),
+            if_not_exists,
+        ))
+    }
+
+    fn bind_related(&mut self, elements: &[Node], kind: RelatedDefinition) -> Result<(), i32> {
+        let pass = match kind {
+            RelatedDefinition::Indexes => ffi::TableRelationPass::Indexes,
+            RelatedDefinition::ForeignKeys => ffi::TableRelationPass::ForeignKeys,
+            RelatedDefinition::Checks => ffi::TableRelationPass::Checks,
+        };
+        service_result(ffi::bind_creation_relations(
+            self.0.as_mut(),
+            elements,
+            pass,
+        ))
+    }
+
+    fn retain_partition_expressions(&mut self) -> Result<(), i32> {
+        service_result(ffi::retain_creation_partitions(self.0.as_mut()))
+    }
+
+    fn bind_query_hints(&mut self, hints: &[Node]) -> Result<(), i32> {
+        service_result(ffi::bind_creation_hints(self.0.as_mut(), hints))
+    }
+}
+
 struct CreateTableServiceWire<'a>(Pin<&'a mut ffi::CreateTableExecutionAdapter>);
 
 fn table_creation_result(result: &Result<(), CreationError<i32>>) -> i32 {
@@ -5171,10 +5343,16 @@ impl CreateTableService for CreateTableServiceWire<'_> {
     }
 }
 
-struct TableCreationBinding(Result<Option<TableCreation>, TableCreationBindError>);
+struct TableCreationBinding(Result<Option<TableCreation>, TableCreationBindError<i32>>);
 
-fn bind_table_creation(statement: &Node) -> Box<TableCreationBinding> {
-    Box::new(TableCreationBinding(TableCreation::bind(statement)))
+fn bind_table_creation(
+    statement: &Node,
+    compiler: Pin<&mut ffi::CreateTableCompileAdapter>,
+) -> Box<TableCreationBinding> {
+    Box::new(TableCreationBinding(TableCreation::bind(
+        statement,
+        &mut TableDefinitionWire(compiler),
+    )))
 }
 
 impl TableCreationBinding {
@@ -5185,11 +5363,33 @@ impl TableCreationBinding {
             Ok(None) => Status::NotCreateTable,
             Err(TableCreationBindError::TemporaryPartitioned) => Status::TemporaryPartitioned,
             Err(TableCreationBindError::Temporary) => Status::Temporary,
+            Err(TableCreationBindError::Compiler(_)) => Status::CompilerError,
+            Err(TableCreationBindError::MissingColumns) => Status::MissingColumns,
+            Err(TableCreationBindError::ProtectedDatabase) => Status::ProtectedDatabase,
         }
     }
 
-    fn creation_if_not_exists(&self) -> bool {
-        matches!(&self.0, Ok(Some(command)) if command.if_not_exists)
+    fn creation_compiler_code(&self) -> i32 {
+        match self.0 {
+            Err(TableCreationBindError::Compiler(code)) => code,
+            _ => ERR_UNEXPECTED,
+        }
+    }
+
+    fn creation_database(&self) -> &[u8] {
+        self.0
+            .as_ref()
+            .ok()
+            .and_then(Option::as_ref)
+            .map_or(&[], |c| &c.name.database)
+    }
+
+    fn creation_table(&self) -> &[u8] {
+        self.0
+            .as_ref()
+            .ok()
+            .and_then(Option::as_ref)
+            .map_or(&[], |c| &c.name.table)
     }
 
     fn creation_insert_mode(&self) -> ffi::CreationInsertMode {

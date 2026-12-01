@@ -62,7 +62,6 @@ int ObCreateTableExecutor::ObInsSQLPrinter::inner_print(char *buf, int64_t buf_l
   const char sep_char = '`';
   const ObSelectStmt *select_stmt = NULL;
   int64_t pos1 = 0;
-  uint64_t insert_mode = 0;
 
   if (OB_ISNULL(stmt_) || OB_ISNULL(select_stmt= stmt_->get_sub_select())) {
     ret = OB_ERR_UNEXPECTED;
@@ -72,13 +71,14 @@ int ObCreateTableExecutor::ObInsSQLPrinter::inner_print(char *buf, int64_t buf_l
     char parallel_str[parallel_str_max_len] = {0};
     int64_t parallel_str_pos = 0;
     const char *osg_str = NULL;
-    insert_mode = stmt_->get_insert_mode();
-    if (insert_mode != 0 &&
-        insert_mode != 1 &&
-        insert_mode != 2 ) {
+    const auto *request = static_cast<const CreateTableCommandStmt *>(stmt_)->creation_request();
+    using InsertMode = command::CreationInsertMode;
+    const auto mode = request == nullptr ? InsertMode::NotAQuery : request->creation_insert_mode();
+    if (mode == InsertMode::NotAQuery) {
       ret = OB_ERR_UNEXPECTED;
     } else {
-      insert_str = insert_mode == 0 ? "insert" : insert_mode == 1 ? "insert ignore" : "replace";
+      insert_str = mode == InsertMode::Insert ? "insert"
+          : mode == InsertMode::IgnoreDuplicates ? "insert ignore" : "replace";
       osg_str = do_osg_ ? "GATHER_OPTIMIZER_STATISTICS" : "NO_GATHER_OPTIMIZER_STATISTICS";
       if (stmt_->get_has_parallel_hint() &&
           OB_FAIL(databuff_printf(parallel_str, parallel_str_max_len, parallel_str_pos,

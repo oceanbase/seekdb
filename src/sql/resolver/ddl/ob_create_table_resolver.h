@@ -29,6 +29,8 @@ namespace oceanbase
 namespace sql
 {
 
+namespace command { struct CreateTableCompileAdapter; }
+
 class ObCreateTableResolver: public ObCreateTableResolverBase
 {
 public:
@@ -59,6 +61,8 @@ public:
                                   common::ObIAllocator &allocator,
                                   ObStmt *stmt);
 private:
+  friend struct command::CreateTableCompileAdapter;
+
   enum ResolveRule
     {
       RESOLVE_ALL = 0,
@@ -81,7 +85,7 @@ private:
                              common::ObArray<int> &foreign_key_node_position_list,
                              common::ObArray<int> &table_level_constraint_list,
                              const int resolve_rule);
-  int resolve_table_elements_from_select(const peg::Node &parse_tree);
+  int resolve_table_elements_from_select(const peg::Node &query, bool specified_columns);
 
   int resolve_table_charset_info(rust::Slice<const peg::Node> options);
   //index
@@ -125,7 +129,6 @@ private:
   uint64_t cur_column_id_;
   common::ObSEArray<uint64_t, 16> primary_keys_;
   common::hash::ObPlacementHashSet<share::schema::ObColumnNameHashWrapper, common::OB_MAX_COLUMN_NUMBER> column_name_set_;
-  bool if_not_exist_;
   obcall::ObCreateIndexArg index_arg_;
   IndexNameSet current_index_name_set_;
   common::hash::ObHashSet<share::schema::ObIndexNameHashWrapper> index_aux_name_set_;

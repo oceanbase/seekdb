@@ -59,6 +59,7 @@ MODULES = {
     "sql-command": {
         "bridge": "src/bridge.rs",
         "headers": ["include/command_services.h"],
+        "deps": [":sql_parser_headers"],
     },
     "uuid-generator": {"bridge": "src/bridge.rs"},
     "math": {"bridge": "src/bridge.rs"},

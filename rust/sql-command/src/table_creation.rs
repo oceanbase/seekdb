@@ -12,7 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use sql_parser::{Node, TableSelectMode};
+use crate::table_copy::TableName;
+use sql_parser::{Node, TableNameSyntax, TableSelectMode};
 
 #[derive(Clone, Copy)]
 pub enum InsertMode {
@@ -21,36 +22,135 @@ pub enum InsertMode {
     ReplaceDuplicates,
 }
 
-pub enum TableCreationBindError {
+pub enum TableCreationBindError<E> {
+    Compiler(E),
+    MissingColumns,
+    ProtectedDatabase,
     TemporaryPartitioned,
     Temporary,
 }
 
 pub struct TableCreation {
+    pub name: TableName,
     pub if_not_exists: bool,
     pub query: Option<InsertMode>,
 }
 
+pub struct DefinitionTarget {
+    pub name: TableName,
+    pub protected: bool,
+}
+
+#[derive(Clone, Copy)]
+pub enum ColumnPass {
+    AllElements,
+    Columns,
+    OtherElements,
+}
+
+#[derive(Clone, Copy)]
+pub enum RelatedDefinition {
+    Indexes,
+    ForeignKeys,
+    Checks,
+}
+
+pub trait TableDefinitionCompiler {
+    type Error;
+
+    fn target(&mut self, name: TableNameSyntax<'_>) -> Result<DefinitionTarget, Self::Error>;
+    fn initialize(&mut self, target: &TableName) -> Result<(), Self::Error>;
+    fn bind_charset(&mut self, options: &[Node]) -> Result<(), Self::Error>;
+    fn bind_organization(&mut self, options: &[Node]) -> Result<(), Self::Error>;
+    fn bind_elements(&mut self, elements: &[Node], pass: ColumnPass) -> Result<(), Self::Error>;
+    fn bind_query(&mut self, query: &Node, specified_columns: bool) -> Result<(), Self::Error>;
+    fn bind_options(&mut self, options: &[Node]) -> Result<(), Self::Error>;
+    fn bind_partition(&mut self, partition: Option<&Node>) -> Result<(), Self::Error>;
+    fn complete_schema(&mut self, if_not_exists: bool) -> Result<(), Self::Error>;
+    fn bind_related(
+        &mut self,
+        elements: &[Node],
+        kind: RelatedDefinition,
+    ) -> Result<(), Self::Error>;
+    fn retain_partition_expressions(&mut self) -> Result<(), Self::Error>;
+    fn bind_query_hints(&mut self, hints: &[Node]) -> Result<(), Self::Error>;
+}
+
 impl TableCreation {
-    pub fn bind(statement: &Node) -> Result<Option<Self>, TableCreationBindError> {
+    pub fn bind<C: TableDefinitionCompiler>(
+        statement: &Node,
+        compiler: &mut C,
+    ) -> Result<Option<Self>, TableCreationBindError<C::Error>> {
+        use TableCreationBindError::*;
+
         let Some(syntax) = statement.create_table() else {
             return Ok(None);
         };
         if syntax.temporary {
             return Err(if syntax.partition.is_some() {
-                TableCreationBindError::TemporaryPartitioned
+                TemporaryPartitioned
             } else {
-                TableCreationBindError::Temporary
+                Temporary
             });
         }
-        let query = syntax.query.map(|query| match query.insert_mode {
-            TableSelectMode::Ignore => InsertMode::IgnoreDuplicates,
-            TableSelectMode::Replace => InsertMode::ReplaceDuplicates,
-            _ => InsertMode::Insert,
-        });
+        let target = compiler.target(syntax.name).map_err(Compiler)?;
+        if target.protected {
+            return Err(ProtectedDatabase);
+        }
+        compiler.initialize(&target.name).map_err(Compiler)?;
+        compiler.bind_charset(syntax.options).map_err(Compiler)?;
+        if syntax.query.is_none() && syntax.elements.is_empty() {
+            return Err(MissingColumns);
+        }
+        compiler
+            .bind_organization(syntax.options)
+            .map_err(Compiler)?;
+        let insert = if let Some(query) = syntax.query {
+            let insert = match query.insert_mode {
+                TableSelectMode::Ignore => InsertMode::IgnoreDuplicates,
+                TableSelectMode::Replace => InsertMode::ReplaceDuplicates,
+                _ => InsertMode::Insert,
+            };
+            compiler
+                .bind_elements(syntax.elements, ColumnPass::Columns)
+                .map_err(Compiler)?;
+            compiler
+                .bind_query(query.statement, !syntax.elements.is_empty())
+                .map_err(Compiler)?;
+            compiler
+                .bind_elements(syntax.elements, ColumnPass::OtherElements)
+                .map_err(Compiler)?;
+            Some(insert)
+        } else {
+            compiler
+                .bind_elements(syntax.elements, ColumnPass::AllElements)
+                .map_err(Compiler)?;
+            None
+        };
+        compiler.bind_options(syntax.options).map_err(Compiler)?;
+        compiler
+            .bind_partition(syntax.partition)
+            .map_err(Compiler)?;
+        compiler
+            .complete_schema(syntax.if_not_exists)
+            .map_err(Compiler)?;
+        for kind in [
+            RelatedDefinition::Indexes,
+            RelatedDefinition::ForeignKeys,
+            RelatedDefinition::Checks,
+        ] {
+            compiler
+                .bind_related(syntax.elements, kind)
+                .map_err(Compiler)?;
+        }
+        compiler.retain_partition_expressions().map_err(Compiler)?;
+        if insert.is_some() {
+            compiler.bind_query_hints(syntax.hints).map_err(Compiler)?;
+        }
         Ok(Some(Self {
+            name: target.name,
             if_not_exists: syntax.if_not_exists,
-            query,
+            query: insert,
         }))
     }
 }
@@ -256,6 +356,10 @@ mod tests {
     #[test]
     fn ctas_retries_a_busy_publish_and_drops_its_staging_table_if_interrupted() {
         let create = TableCreation {
+            name: TableName {
+                database: Box::default(),
+                table: Box::default(),
+            },
             if_not_exists: false,
             query: Some(InsertMode::Insert),
         };

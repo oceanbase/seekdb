@@ -42,7 +42,6 @@ ObCreateTableResolver::ObCreateTableResolver(ObResolverParams &params)
       cur_column_id_(OB_APP_MIN_COLUMN_ID - 1),
       primary_keys_(),
       column_name_set_(),
-      if_not_exist_(false),
       index_arg_(),
       current_index_name_set_(),
       cur_udt_set_id_(0),
@@ -146,33 +145,247 @@ int ObCreateTableResolver::set_default_micro_index_clustered_(share::schema::ObT
   return ret;
 }
 
-int ObCreateTableResolver::resolve(const peg::Node &parse_tree)
+namespace command
+{
+struct CreateTableCompileAdapter
+{
+  ObCreateTableResolver &resolver;
+  CreateTableCommandStmt &statement;
+  ObArray<int> indexes;
+  ObArray<int> foreign_keys;
+  ObArray<int> checks;
+
+  CreateTableCompileAdapter(ObCreateTableResolver &resolver, CreateTableCommandStmt &statement)
+      : resolver(resolver), statement(statement) {}
+
+  CreationTargetFact target(TableNameInput input)
+  {
+    int ret = OB_SUCCESS;
+    CreationTargetFact result{};
+    ObString table;
+    ObString database;
+    bool explicitly_qualified = false;
+    OZ(resolver.resolve_table_name(syntax_text(input.table), input.has_database,
+        syntax_text(input.database), table, database, explicitly_qualified));
+    if (OB_SUCC(ret)) {
+      result.protected_database = database == OB_PUBLIC_SCHEMA_NAME
+          || (database == OB_RECYCLEBIN_SCHEMA_NAME
+              && resolver.session_info_->get_session_type() == ObSQLSessionInfo::USER_SESSION);
+      for (const auto byte : sql_bytes(table)) {
+        result.name.table.push_back(byte);
+      }
+      for (const auto byte : sql_bytes(database)) {
+        result.name.database.push_back(byte);
+      }
+    }
+    result.code = ret;
+    return result;
+  }
+
+  int initialize(TableNameInput input)
+  {
+    int ret = OB_SUCCESS;
+    uint64_t database_id = OB_INVALID_ID;
+    const ObString table = syntax_text(input.table);
+    const ObString database = syntax_text(input.database);
+    OZ(resolver.set_table_name(table));
+    if (OB_SUCC(ret) && OB_FAIL(resolver.schema_checker_->get_database_id(database, database_id))) {
+      if (ret == OB_ERR_BAD_DATABASE) {
+        LOG_USER_ERROR(OB_ERR_BAD_DATABASE, database.length(), database.ptr());
+      }
+      LOG_WARN("get database id failed", K(ret));
+    }
+    OZ(resolver.set_database_name(database));
+    OZ(ob_write_string(*resolver.allocator_, database, statement.get_non_const_db_name()));
+    if (OB_SUCC(ret)) {
+      if (!ObCharset::case_insensitive_equal(ObString(OB_SYS_DATABASE_NAME), database)) {
+        database_id = resolver.generate_table_id();
+      }
+      statement.set_database_id(database_id);
+    }
+    return ret;
+  }
+
+  int options(rust::Slice<const peg::Node> input, TableOptionPass pass)
+  {
+    int ret = OB_SUCCESS;
+    switch (pass) {
+      case TableOptionPass::Charset:
+        ret = resolver.resolve_table_charset_info(input);
+        break;
+      case TableOptionPass::Organization:
+        ret = resolver.resolve_table_organization(input);
+        break;
+      case TableOptionPass::Options: {
+        resolver.reset();
+        if (resolver.get_primary_key_size() == 0 || resolver.is_organization_set_to_heap()) {
+          resolver.table_mode_.table_organization_mode_ =
+              resolver.is_organization_set_to_heap() ? TOM_HEAP_ORGANIZED : TOM_INDEX_ORGANIZED;
+          resolver.table_mode_.pk_exists_ = resolver.get_primary_key_size() == 0
+              ? TOM_TABLE_WITHOUT_PK : TOM_TABLE_WITH_PK;
+          resolver.table_mode_.pk_mode_ = TPKM_TABLET_SEQ_PK;
+        }
+        auto &schema = statement.get_create_table_arg().schema_;
+        if (!schema.is_sys_table()) {
+          resolver.pctfree_ = 0;
+        }
+        OZ(resolver.set_default_micro_index_clustered_(schema));
+        OZ(resolver.resolve_table_options(input, false));
+        OZ(resolver.set_table_option_to_schema(schema));
+        OZ(resolver.check_max_row_data_length(schema));
+        if (OB_SUCC(ret)) {
+          schema.set_collation_type(resolver.collation_type_);
+          schema.set_charset_type(resolver.charset_type_);
+        }
+        break;
+      }
+      default:
+        ret = OB_ERR_UNEXPECTED;
+        break;
+    }
+    return ret;
+  }
+
+  int elements(rust::Slice<const peg::Node> input, TableElementPass pass)
+  {
+    ObCreateTableResolver::ResolveRule rule = ObCreateTableResolver::RESOLVE_ALL;
+    switch (pass) {
+      case TableElementPass::All: break;
+      case TableElementPass::Columns: rule = ObCreateTableResolver::RESOLVE_COL_ONLY; break;
+      case TableElementPass::Other: rule = ObCreateTableResolver::RESOLVE_NON_COL; break;
+    }
+    return resolver.resolve_table_elements(input, indexes, foreign_keys, checks, rule);
+  }
+
+  int query(const peg::Node &node, bool specified_columns)
+  {
+    return resolver.resolve_table_elements_from_select(node, specified_columns);
+  }
+
+  int part(const peg::Node *node)
+  {
+    return resolver.resolve_partition_option(node, statement.get_create_table_arg().schema_);
+  }
+
+  int complete(bool if_not_exists)
+  {
+    int ret = OB_SUCCESS;
+    auto &schema = statement.get_create_table_arg().schema_;
+    const auto &mode = resolver.table_mode_;
+    if ((resolver.get_primary_key_size() == 0 || resolver.is_organization_set_to_heap())
+        && (mode.table_organization_mode_ == TOM_HEAP_ORGANIZED
+            || (mode.table_organization_mode_ == TOM_INDEX_ORGANIZED && mode.pk_exists_ == TOM_TABLE_WITHOUT_PK))) {
+      OZ(resolver.add_hidden_tablet_seq_col());
+    }
+    OZ(resolver.check_skip_index(schema));
+    if (OB_SUCC(ret)) {
+      schema.set_define_user_id(resolver.session_info_->get_priv_user_id());
+      statement.set_if_not_exists(if_not_exists);
+      OZ(schema.set_table_name(resolver.table_name_));
+      if (OB_SUCC(ret)) {
+        statement.set_database_id(OB_INVALID_ID);
+      }
+    }
+    return ret;
+  }
+
+  int relations(rust::Slice<const peg::Node> input, TableRelationPass pass)
+  {
+    switch (pass) {
+      case TableRelationPass::Indexes: return resolver.resolve_index(input, indexes);
+      case TableRelationPass::ForeignKeys: return resolver.resolve_foreign_key(input, foreign_keys);
+      case TableRelationPass::Checks: return resolver.resolve_table_level_constraint_for_mysql(input, checks);
+    }
+    return OB_ERR_UNEXPECTED;
+  }
+
+  int retain_partitions()
+  {
+    return resolver.deep_copy_string_in_part_expr(&statement);
+  }
+
+  int hints(rust::Slice<const peg::Node> input)
+  {
+    return resolver.resolve_hints(input, statement, statement.get_create_table_arg().schema_);
+  }
+};
+
+CreationTargetFact resolve_creation_target(CreateTableCompileAdapter &ctx, TableNameInput name) noexcept
+{
+  return ctx.target(name);
+}
+
+int32_t initialize_creation_schema(CreateTableCompileAdapter &ctx, TableNameInput name) noexcept
+{
+  return ctx.initialize(name);
+}
+
+int32_t bind_creation_options(CreateTableCompileAdapter &ctx, rust::Slice<const peg::Node> options,
+    TableOptionPass pass) noexcept
+{
+  return ctx.options(options, pass);
+}
+
+int32_t bind_creation_elements(CreateTableCompileAdapter &ctx, rust::Slice<const peg::Node> elements,
+    TableElementPass pass) noexcept
+{
+  return ctx.elements(elements, pass);
+}
+
+int32_t bind_creation_query(CreateTableCompileAdapter &ctx, const peg::Node &query, bool specified_columns) noexcept
+{
+  return ctx.query(query, specified_columns);
+}
+
+int32_t bind_creation_partition(CreateTableCompileAdapter &ctx, rust::Slice<const peg::Node> partition) noexcept
+{
+  return ctx.part(partition.empty() ? nullptr : &partition[0]);
+}
+
+int32_t complete_creation_schema(CreateTableCompileAdapter &ctx, bool if_not_exists) noexcept
+{
+  return ctx.complete(if_not_exists);
+}
+
+int32_t bind_creation_relations(CreateTableCompileAdapter &ctx, rust::Slice<const peg::Node> elements,
+    TableRelationPass pass) noexcept
+{
+  return ctx.relations(elements, pass);
+}
+
+int32_t retain_creation_partitions(CreateTableCompileAdapter &ctx) noexcept
+{
+  return ctx.retain_partitions();
+}
+
+int32_t bind_creation_hints(CreateTableCompileAdapter &ctx, rust::Slice<const peg::Node> hints) noexcept
+{
+  return ctx.hints(hints);
+}
+} // namespace command
+
+int ObCreateTableResolver::resolve(const peg::Node &node)
 {
   int ret = OB_SUCCESS;
-  if (parse_tree.kind() != peg::NodeKind::CreateTable) {
+  if (node.kind() != peg::NodeKind::CreateTable) {
     ret = OB_INVALID_ARGUMENT;
+  } else if (session_info_ == nullptr || allocator_ == nullptr) {
+    ret = OB_NOT_INIT;
   } else {
-    const auto definition = peg::table_definition(parse_tree);
-    auto request = command::bind_table_creation(parse_tree);
-    using InsertMode = command::CreationInsertMode;
-    const auto mode = request->creation_insert_mode();
-    CreateTableCommandStmt *create_table_stmt = nullptr;
-    ObString table_name;
-    ObString database_name;
-    uint64_t database_id = OB_INVALID_ID;
-    const bool is_create_as_sel = mode != InsertMode::NotAQuery;
-    
-    if (OB_ISNULL(create_table_stmt = create_stmt<CreateTableCommandStmt>())) {
+    auto *statement = create_stmt<CreateTableCommandStmt>();
+    if (OB_ISNULL(statement)) {
       ret = OB_ALLOCATE_MEMORY_FAILED;
-      SQL_RESV_LOG(ERROR, "failed to create select stmt", K(ret));
     } else {
-      create_table_stmt->set_allocator(*allocator_);
-      stmt_ = create_table_stmt;
-    }
-    if (OB_SUCC(ret)) {
+      statement->set_allocator(*allocator_);
+      command::CreateTableCompileAdapter compiler(*this, *statement);
+      auto request = command::bind_table_creation(node, compiler);
       using Status = command::TableCreationStatus;
       switch (request->creation_status()) {
         case Status::Bound:
+          statement->set_creation_request(std::move(request));
+          break;
+        case Status::CompilerError:
+          ret = request->creation_compiler_code();
           break;
         case Status::TemporaryPartitioned:
           ret = OB_ERR_TEMPORARY_TABLE_WITH_PARTITION;
@@ -181,171 +394,21 @@ int ObCreateTableResolver::resolve(const peg::Node &parse_tree)
           ret = OB_NOT_SUPPORTED;
           LOG_USER_ERROR(OB_NOT_SUPPORTED, "MySQL compatible temporary table");
           break;
+        case Status::ProtectedDatabase:
+          ret = OB_OP_NOT_ALLOW;
+          break;
+        case Status::MissingColumns:
+          ret = OB_INVALID_ARGUMENT;
+          break;
         default:
           ret = OB_ERR_UNEXPECTED;
           break;
       }
     }
-    if_not_exist_ = request->creation_if_not_exists();
-    //resolve table_name
-    if (OB_SUCC(ret)) {
-      if (OB_ISNULL(session_info_) || OB_ISNULL(allocator_)) {
-        ret = OB_NOT_INIT;
-        SQL_RESV_LOG(WARN, "session_info is null.", K(ret));
-      } else if (OB_FAIL(resolve_table_relation_node(&definition.relation, table_name, database_name,
-                                                     false))) {
-      } else if ((ObString(OB_RECYCLEBIN_SCHEMA_NAME) == database_name
-                  && ObSQLSessionInfo::USER_SESSION == session_info_->get_session_type())
-                 || ObString(OB_PUBLIC_SCHEMA_NAME) == database_name) {
-        ret = OB_OP_NOT_ALLOW;
-        SQL_RESV_LOG(WARN, "create table in recyclebin database is not permitted", K(ret));
-      } else if (OB_FAIL(set_table_name(table_name))) {
-      } else if (OB_FAIL(schema_checker_->get_database_id(database_name, database_id))) {
-        if (OB_ERR_BAD_DATABASE == ret) {
-          LOG_USER_ERROR(OB_ERR_BAD_DATABASE, database_name.length(), database_name.ptr());
-        }
-        SQL_RESV_LOG(WARN, "get database id failed", K(ret));
-      } else if (OB_FAIL(set_database_name(database_name))) {
-      } else if (OB_FAIL(ob_write_string(
-                  *allocator_, database_name, create_table_stmt->get_non_const_db_name()))) {
-      } else if (ObCharset::case_insensitive_equal(ObString(strlen(OB_SYS_DATABASE_NAME), OB_SYS_DATABASE_NAME), database_name)) {
-        
-        uint64_t database_id = OB_INVALID_ID;
-        if (OB_ISNULL(schema_checker_)) {
-          ret = OB_ERR_UNEXPECTED;
-          SQL_RESV_LOG(WARN, "schema_checker_ is null.", K(ret));
-        } else if (OB_FAIL(schema_checker_->get_database_id(database_name, database_id)))  {
-        } else {
-          create_table_stmt->set_database_id(database_id);
-        }
-      } else {
-        // When creating a table, resolver passes database_name to the RS layer instead of database_id,
-        // Generate temporary schema_checker, need to use database_id,
-        // So here we use an arbitrary value to set database_id,
-        // resolve ends, set database_id to OB_INVALID_ID
-        create_table_stmt->set_database_id(generate_table_id());
-      }
-      // string column length and default value length judgment logic depends on the character set type of the column
-      // mysql's behavior is if a column specifies a character set then use the specified one, otherwise use the table's character set
-      // Therefore need to resolve table charset&collation before resolve_table_elements
-      if (OB_SUCC(ret)) {
-        if (OB_FAIL(resolve_table_charset_info(definition.options))) {
-        } else if (!is_create_as_sel && definition.elements.empty()) {
-          ret = OB_INVALID_ARGUMENT;
-        }
-
-        // resolve table organizations before resolve table elements
-        if (OB_FAIL(ret)) {
-          //do nothing
-        } else if (OB_FAIL(resolve_table_organization(definition.options))) {
-        }
-
-        //consider index can be defined before column, so column should be
-        //resolved firstly;avoid to rescan elements, use a
-        //array named index_node_position_list to record the position of indexes
-        const auto elements = definition.elements;
-        ObArray<int> index_node_position_list;
-        ObArray<int> foreign_key_node_position_list;
-        ObArray<int> table_level_constraint_list;
-        if (OB_SUCC(ret)) {
-          if (false == is_create_as_sel) {
-            if (OB_FAIL(resolve_table_elements(elements, index_node_position_list, foreign_key_node_position_list, table_level_constraint_list, RESOLVE_ALL))) {
-            }
-          } else {
-            if (OB_FAIL(resolve_table_elements(elements, index_node_position_list, foreign_key_node_position_list, table_level_constraint_list, RESOLVE_COL_ONLY))) {
-            } else {
-              create_table_stmt->set_insert_mode(mode == InsertMode::IgnoreDuplicates ? 1
-                  : mode == InsertMode::ReplaceDuplicates ? 2 : 0);
-              OZ(resolve_table_elements_from_select(parse_tree));
-              OZ(resolve_table_elements(elements, index_node_position_list, foreign_key_node_position_list,
-                  table_level_constraint_list, RESOLVE_NON_COL));
-            }
-          }
-          if (OB_SUCC(ret)) {
-            reset();
-            // When the user creates a table without specifying a primary key, it is internally implemented as a new table without a primary key, TableOrganizationFormat specified by the user is currently not supported
-            if (0 == get_primary_key_size() || is_organization_set_to_heap()) {
-              // change default no pk to heap table
-              table_mode_.table_organization_mode_ = is_organization_set_to_heap() ? TOM_HEAP_ORGANIZED : TOM_INDEX_ORGANIZED;
-              table_mode_.pk_exists_ = 0 == get_primary_key_size() ? TOM_TABLE_WITHOUT_PK : TOM_TABLE_WITH_PK;
-              table_mode_.pk_mode_ = TPKM_TABLET_SEQ_PK;
-            }
-            ObTableSchema &table_schema = create_table_stmt->get_create_table_arg().schema_;
-            if (!table_schema.is_sys_table()) {
-              pctfree_ = 0; // set default pctfree value for non-sys table
-            }
-            if (OB_FAIL(ret)) {
-            } else if (OB_FAIL(set_default_micro_index_clustered_(table_schema))) {
-            } else if (OB_FAIL(resolve_table_options(definition.options, false))) {
-            } else if (OB_FAIL(set_table_option_to_schema(table_schema))) {
-            } else if (OB_FAIL(check_max_row_data_length(table_schema))) {
-            } else {
-              table_schema.set_collation_type(collation_type_);
-              table_schema.set_charset_type(charset_type_);
-            }
-          }
-        }
-
-        // !!Attention!! resolve_partition_option should always call after resolve_table_options
-        if (OB_SUCC(ret)) {
-          ObTableSchema &table_schema = create_table_stmt->get_create_table_arg().schema_;
-          if (OB_FAIL(resolve_partition_option(
-                      definition.has_partition ? &peg::table_definition_partition(parse_tree) : nullptr,
-                      table_schema))) {
-          }
-        }
-
-        // 4.0 new heap table has hidden primary key (tablet seq)
-        if (OB_SUCC(ret) && (0 == get_primary_key_size() || is_organization_set_to_heap())
-            && (TOM_HEAP_ORGANIZED == table_mode_.table_organization_mode_ ||
-              (TOM_INDEX_ORGANIZED == table_mode_.table_organization_mode_ &&
-              TOM_TABLE_WITHOUT_PK == table_mode_.pk_exists_))) {
-          ObTableSchema &table_schema = create_table_stmt->get_create_table_arg().schema_;
-          if (OB_FAIL(add_hidden_tablet_seq_col())) {
-          }
-        }
-
-        if (OB_SUCC(ret)) {
-          ObTableSchema &table_schema = create_table_stmt->get_create_table_arg().schema_;
-          if (OB_FAIL(check_skip_index(table_schema))) {
-          }
-        }
-
-        if (OB_SUCC(ret)) {
-          ObTableSchema &table_schema = create_table_stmt->get_create_table_arg().schema_;
-          table_schema.set_define_user_id(session_info_->get_priv_user_id());
-          create_table_stmt->set_if_not_exists(if_not_exist_);
-          if (OB_FAIL(table_schema.set_table_name(table_name_))) {
-          } else {
-            create_table_stmt->set_database_id(OB_INVALID_ID);
-          }
-        }
-        if (OB_SUCC(ret)) {
-          if (OB_FAIL(resolve_index(elements, index_node_position_list))) {
-          } else if (OB_FAIL(resolve_foreign_key(elements, foreign_key_node_position_list))) {
-          } else if (OB_FAIL(resolve_table_level_constraint_for_mysql(elements, table_level_constraint_list))) {
-          } else { /* do nothing */ }
-        }
-
-      }
-    }
-    if (OB_SUCC(ret)){
-      if (OB_FAIL(deep_copy_string_in_part_expr(create_table_stmt))) {
-      }
-    }
-    if (OB_SUCC(ret) && is_create_as_sel) {
-      if (OB_FAIL(resolve_hints(definition.hints,
-                               *create_table_stmt,
-                               create_table_stmt->get_create_table_arg().schema_))) {
-      }
-    }
-
-    if (OB_SUCC(ret)) {
-      create_table_stmt->set_creation_request(std::move(request));
-    }
   }
   return ret;
 }
+
 // Generate array of primary key column names
 // Generate an array composed of the indices of uk in index_arg_list
 // Check if the primary key and unique index are built on exactly the same (including order) columns or column families
@@ -894,16 +957,15 @@ int ObCreateTableResolver::set_nullable_for_cta_column(ObSelectStmt *select_stmt
   return ret;
 }
 // Parse column_list and query, then set the column names and data types of the new table based on opt_column_list (which may be absent) and the query
-int ObCreateTableResolver::resolve_table_elements_from_select(const peg::Node &parse_tree)
+int ObCreateTableResolver::resolve_table_elements_from_select(const peg::Node &query, bool specified_columns)
 {
   int ret = OB_SUCCESS;
   ObCreateTableStmt *create_table_stmt = static_cast<ObCreateTableStmt *>(stmt_);
   const ObTableSchema *base_table_schema = NULL;
-  const auto &query = peg::table_definition_query(parse_tree);
   ObSelectStmt *select_stmt = NULL;
   ObSelectResolver select_resolver(params_);
   select_resolver.params_.is_from_create_table_ = true;
-  select_resolver.params_.is_specified_col_name_ = !peg::table_definition(parse_tree).elements.empty();
+  select_resolver.params_.is_specified_col_name_ = specified_columns;
   // select layer should not see the insert stmt's attributes from the upper layer, so the upper scope stmt should be empty
   select_resolver.set_parent_namespace_resolver(NULL);
   if (OB_NOT_NULL(params_.query_ctx_)
