@@ -16,9 +16,9 @@ use crate::{
     Completion, Event, Fault, FrameId, Instruction, Program, RequestId, Return, Runtime, SqlReply,
 };
 use sql_scalar::{
-    BinaryOp, CalendarDate, CalendarDateTime, DecimalDisplay, DecimalOp, DecimalType,
-    DivisionByZero, IntegerOperation, IntegerType, IntegerWidth, Node, OverflowPolicy, Temporal,
-    TextCollation, Value,
+    BinaryOp, CalendarDate, CalendarDateTime, CollationCoercibility, Comparison, DecimalDisplay,
+    DecimalOp, DecimalType, DivisionByZero, IntegerOperation, IntegerType, IntegerWidth, Node,
+    OverflowPolicy, SqlCollation, Temporal, TextCollation, TextType, Value,
 };
 use std::sync::Arc;
 
@@ -42,6 +42,7 @@ mod ffi {
         Decimal,
         Utf8mb4Bin,
         Utf8mb4GeneralCi,
+        OtherCollationText,
         Json,
         Geometry,
     }
@@ -67,6 +68,8 @@ mod ffi {
         bytes: Vec<u8>,
         decimal_display_scale: i16,
         has_decimal_display_scale: bool,
+        text_collation_id: u16,
+        text_coercibility: u8,
     }
 
     enum ExpressionOp {
@@ -117,6 +120,7 @@ mod ffi {
         scale: u8,
         strict: bool,
         text_kind: ScalarKind,
+        text_coercibility: u8,
         max_bytes: usize,
     }
 
@@ -322,12 +326,15 @@ impl ffi::Scalar {
             ffi::ScalarKind::Binary => Value::Binary(Arc::from(self.bytes.as_slice())),
             ffi::ScalarKind::Json => Value::Json(Arc::from(self.bytes.as_slice())),
             ffi::ScalarKind::Geometry => Value::Geometry(Arc::from(self.bytes.as_slice())),
-            ffi::ScalarKind::Utf8mb4Bin => {
-                Value::Text(Arc::from(self.bytes.as_slice()), TextCollation::Utf8mb4Bin)
-            }
-            ffi::ScalarKind::Utf8mb4GeneralCi => Value::Text(
+            ffi::ScalarKind::Utf8mb4Bin
+            | ffi::ScalarKind::Utf8mb4GeneralCi
+            | ffi::ScalarKind::OtherCollationText => Value::Text(
                 Arc::from(self.bytes.as_slice()),
-                TextCollation::Utf8mb4GeneralCi,
+                TextType {
+                    collation: native_collation(self.kind)
+                        .map_or(SqlCollation::Other(self.text_collation_id), SqlCollation::Native),
+                    coercibility: CollationCoercibility::try_from(self.text_coercibility).ok()?,
+                },
             ),
             ffi::ScalarKind::Decimal => {
                 let display = if self.has_decimal_display_scale {
@@ -367,6 +374,8 @@ impl From<Value> for ffi::Scalar {
             bytes: Vec::new(),
             decimal_display_scale: -1,
             has_decimal_display_scale: false,
+            text_collation_id: 0,
+            text_coercibility: 0,
         };
         match value {
             Value::Null => {}
@@ -426,12 +435,17 @@ impl From<Value> for ffi::Scalar {
                 scalar.kind = ffi::ScalarKind::Geometry;
                 scalar.bytes = value.to_vec();
             }
-            Value::Text(value, collation) => {
-                scalar.kind = match collation {
-                    TextCollation::Utf8mb4Bin => ffi::ScalarKind::Utf8mb4Bin,
-                    TextCollation::Utf8mb4GeneralCi => ffi::ScalarKind::Utf8mb4GeneralCi,
+            Value::Text(value, ty) => {
+                scalar.kind = match ty.collation {
+                    SqlCollation::Native(TextCollation::Utf8mb4Bin) => ffi::ScalarKind::Utf8mb4Bin,
+                    SqlCollation::Native(TextCollation::Utf8mb4GeneralCi) => ffi::ScalarKind::Utf8mb4GeneralCi,
+                    SqlCollation::Other(id) => {
+                        scalar.text_collation_id = id;
+                        ffi::ScalarKind::OtherCollationText
+                    }
                 };
                 scalar.bytes = value.to_vec();
+                scalar.text_coercibility = ty.coercibility as u8;
             }
             Value::Decimal(value) => {
                 scalar.kind = ffi::ScalarKind::Decimal;
@@ -443,6 +457,14 @@ impl From<Value> for ffi::Scalar {
             }
         }
         scalar
+    }
+}
+
+fn native_collation(kind: ffi::ScalarKind) -> Option<TextCollation> {
+    match kind {
+        ffi::ScalarKind::Utf8mb4Bin => Some(TextCollation::Utf8mb4Bin),
+        ffi::ScalarKind::Utf8mb4GeneralCi => Some(TextCollation::Utf8mb4GeneralCi),
+        _ => None,
     }
 }
 
@@ -459,10 +481,17 @@ fn expression(spec: &ffi::ExpressionSpec, slots: usize) -> Option<Node> {
         let [child] = *operands else { return None };
         Some(node(child))
     };
-    let text_collation = || match spec.text_kind {
-        ffi::ScalarKind::Utf8mb4Bin => Some(TextCollation::Utf8mb4Bin),
-        ffi::ScalarKind::Utf8mb4GeneralCi => Some(TextCollation::Utf8mb4GeneralCi),
-        _ => None,
+    let text_type = || {
+        Some(TextType {
+            collation: SqlCollation::Native(native_collation(spec.text_kind)?),
+            coercibility: CollationCoercibility::try_from(spec.text_coercibility).ok()?,
+        })
+    };
+    let compare = |operator| {
+        binary(native_collation(spec.text_kind).map_or(
+            BinaryOp::Compare(operator),
+            |collation| BinaryOp::CompareText(operator, collation),
+        ))
     };
     let overflow = if spec.strict { OverflowPolicy::Error } else { OverflowPolicy::Clamp };
     match spec.op {
@@ -491,33 +520,36 @@ fn expression(spec: &ffi::ExpressionSpec, slots: usize) -> Option<Node> {
             };
             binary(BinaryOp::Decimal(operation, DecimalType::new(spec.precision, spec.scale).ok()?))
         }
-        Op::Eq => binary(BinaryOp::Eq),
-        Op::Ne => binary(BinaryOp::Ne),
-        Op::Lt => binary(BinaryOp::Lt),
-        Op::Le => binary(BinaryOp::Le),
-        Op::Gt => binary(BinaryOp::Gt),
-        Op::Ge => binary(BinaryOp::Ge),
-        Op::NullSafeEq => binary(BinaryOp::NullSafeEq),
+        Op::Eq => compare(Comparison::Eq),
+        Op::Ne => compare(Comparison::Ne),
+        Op::Lt => compare(Comparison::Lt),
+        Op::Le => compare(Comparison::Le),
+        Op::Gt => compare(Comparison::Gt),
+        Op::Ge => compare(Comparison::Ge),
+        Op::NullSafeEq => compare(Comparison::NullSafeEq),
         Op::And => Some(Node::And(operands.to_vec())),
         Op::Or => Some(Node::Or(operands.to_vec())),
         Op::Not => unary(Node::Not),
         Op::Truth => unary(Node::Truth),
         Op::IsNull => unary(Node::IsNull),
         Op::IsNotNull => unary(Node::IsNotNull),
-        Op::FirstNonNull if !operands.is_empty() => Some(Node::FirstNonNull(operands.to_vec())),
+        Op::FirstNonNull if !operands.is_empty() => Some(Node::FirstNonNull {
+            inputs: operands.to_vec(),
+            text_type: text_type(),
+        }),
         Op::ByteLength => unary(Node::ByteLength),
         Op::Concat if !operands.is_empty() => Some(Node::Concat {
             inputs: operands.to_vec(),
-            collation: if spec.text_kind == ffi::ScalarKind::Binary {
+            text_type: if spec.text_kind == ffi::ScalarKind::Binary {
                 None
             } else {
-                Some(text_collation()?)
+                Some(text_type()?)
             },
             max_bytes: spec.max_bytes,
         }),
         Op::ToUtf8Text => {
             let [input] = *operands else { return None };
-            Some(Node::ToUtf8Text { input, collation: text_collation()? })
+            Some(Node::ToUtf8Text { input, target: text_type()? })
         }
         Op::CastSigned | Op::CastUnsigned => {
             let [input] = *operands else { return None };

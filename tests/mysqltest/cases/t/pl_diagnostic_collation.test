@@ -1,0 +1,21 @@
+--disable_query_log
+SET NAMES utf8mb4 COLLATE utf8mb4_general_ci;
+DELIMITER //;
+CREATE PROCEDURE get_collation()
+BEGIN
+ DECLARE msg VARCHAR(200) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin;
+ BEGIN
+   DECLARE CONTINUE HANDLER FOR SQLSTATE '45001'
+     GET STACKED DIAGNOSTICS CONDITION 1 msg = MESSAGE_TEXT;
+   SIGNAL SQLSTATE '45001' SET MESSAGE_TEXT='AbC';
+ END;
+ SELECT msg, COLLATION(msg) AS sql_collation, COERCIBILITY(msg) AS coercibility, msg = 'abc' AS sql_compare;
+ SET @local_compare = msg = 'abc';
+END//
+DELIMITER ;//
+--enable_query_log
+CALL get_collation();
+SELECT @local_compare;
+--disable_query_log
+DROP PROCEDURE get_collation;
+--enable_query_log

@@ -1,0 +1,6 @@
+CALL get_collation();
+msg	sql_collation	coercibility	sql_compare
+AbC	utf8mb4_general_ci	4	1
+SELECT @local_compare;
+@local_compare
+0

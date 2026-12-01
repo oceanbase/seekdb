@@ -15,6 +15,49 @@
 use std::cmp::Ordering;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct TextType {
+    pub collation: SqlCollation,
+    pub coercibility: CollationCoercibility,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SqlCollation {
+    Native(TextCollation),
+    Other(u16),
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[repr(u8)]
+pub enum CollationCoercibility {
+    Explicit = 0,
+    None = 1,
+    Implicit = 2,
+    SystemConstant = 3,
+    Coercible = 4,
+    Numeric = 5,
+    Ignorable = 6,
+    Invalid = 7,
+}
+
+impl TryFrom<u8> for CollationCoercibility {
+    type Error = ();
+
+    fn try_from(value: u8) -> Result<Self, Self::Error> {
+        Ok(match value {
+            0 => Self::Explicit,
+            1 => Self::None,
+            2 => Self::Implicit,
+            3 => Self::SystemConstant,
+            4 => Self::Coercible,
+            5 => Self::Numeric,
+            6 => Self::Ignorable,
+            7 => Self::Invalid,
+            _ => return Err(()),
+        })
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum TextCollation {
     Utf8mb4Bin,
     Utf8mb4GeneralCi,

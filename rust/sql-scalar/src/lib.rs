@@ -22,7 +22,7 @@ mod bridge;
 mod collation;
 mod decimal;
 mod temporal;
-pub use collation::TextCollation;
+pub use collation::{CollationCoercibility, SqlCollation, TextCollation, TextType};
 pub use decimal::{Decimal, DecimalDisplay, DecimalError, DecimalType};
 pub use temporal::{CalendarDate, CalendarDateTime, Temporal};
 
@@ -37,7 +37,7 @@ pub enum Value {
     Temporal(Temporal),
     Decimal(Arc<Decimal>),
     Binary(Arc<[u8]>),
-    Text(Arc<[u8]>, TextCollation),
+    Text(Arc<[u8]>, TextType),
     /// A document in SeekDB's binary JSON format.
     Json(Arc<[u8]>),
     /// Spatial well-known binary, including its spatial reference header.
@@ -82,7 +82,7 @@ pub enum ValueRef<'a> {
     Temporal(Temporal),
     Decimal(&'a Decimal),
     Binary(&'a [u8]),
-    Text(&'a [u8], TextCollation),
+    Text(&'a [u8], TextType),
     Json(&'a [u8]),
     Geometry(&'a [u8]),
 }
@@ -143,8 +143,12 @@ impl ValueRef<'_> {
             (Self::Temporal(left), ValueRef::Temporal(right)) => left.compare(right).ok_or(Error::TypeMismatch)?,
             (Self::Decimal(left), ValueRef::Decimal(right)) => left.compare(right),
             (Self::Binary(left), ValueRef::Binary(right)) => left.cmp(right),
-            (Self::Text(left, collation), ValueRef::Text(right, right_collation))
-                if collation == right_collation => collation.compare(left, right),
+            (Self::Text(left, ty), ValueRef::Text(right, right_ty)) if ty.collation == right_ty.collation => {
+                match ty.collation {
+                    SqlCollation::Native(collation) => collation.compare(left, right),
+                    SqlCollation::Other(_) => return Err(Error::TypeMismatch),
+                }
+            }
             _ => return Err(Error::TypeMismatch),
         })
     }
@@ -330,6 +334,12 @@ pub enum BinaryOp {
     ModSigned(DivisionByZero),
     Unsigned(IntegerOperation, DivisionByZero),
     Decimal(DecimalOp, DecimalType),
+    Compare(Comparison),
+    CompareText(Comparison, TextCollation),
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Comparison {
     Eq,
     Ne,
     Lt,
@@ -337,6 +347,19 @@ pub enum BinaryOp {
     Gt,
     Ge,
     NullSafeEq,
+}
+
+impl Comparison {
+    fn test(self, ordering: Ordering) -> bool {
+        match self {
+            Self::Eq | Self::NullSafeEq => ordering.is_eq(),
+            Self::Ne => ordering.is_ne(),
+            Self::Lt => ordering.is_lt(),
+            Self::Le => ordering.is_le(),
+            Self::Gt => ordering.is_gt(),
+            Self::Ge => ordering.is_ge(),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -349,17 +372,17 @@ pub enum DecimalOp {
 
 impl BinaryOp {
     fn skips_null_right(self) -> bool {
-        matches!(
-            self,
-            Self::Eq | Self::Ne | Self::Lt | Self::Le | Self::Gt | Self::Ge
-        )
+        matches!(self, Self::Compare(op) | Self::CompareText(op, _) if op != Comparison::NullSafeEq)
     }
 
     pub fn apply(self, left: &Value, right: &Value) -> Result<Value, Error> {
         use BinaryOp::*;
 
         if left.is_null() || right.is_null() {
-            return Ok(if matches!(self, NullSafeEq) {
+            return Ok(if matches!(
+                self,
+                Compare(Comparison::NullSafeEq) | CompareText(Comparison::NullSafeEq, _)
+            ) {
                 Truth::from(left.is_null() && right.is_null()).into()
             } else {
                 Value::Null
@@ -367,12 +390,13 @@ impl BinaryOp {
         }
 
         let predicate = match self {
-            Eq | NullSafeEq => left.as_ref().compare(right.as_ref())?.is_eq(),
-            Ne => left.as_ref().compare(right.as_ref())?.is_ne(),
-            Lt => left.as_ref().compare(right.as_ref())?.is_lt(),
-            Le => left.as_ref().compare(right.as_ref())?.is_le(),
-            Gt => left.as_ref().compare(right.as_ref())?.is_gt(),
-            Ge => left.as_ref().compare(right.as_ref())?.is_ge(),
+            Compare(op) => op.test(left.as_ref().compare(right.as_ref())?),
+            CompareText(op, collation) => {
+                let (Value::Text(left, _), Value::Text(right, _)) = (left, right) else {
+                    return Err(Error::TypeMismatch);
+                };
+                op.test(collation.compare(left, right))
+            }
             Decimal(operation, ty) => {
                 let (Value::Decimal(left), Value::Decimal(right)) = (left, right) else {
                     return Err(Error::TypeMismatch);
@@ -460,16 +484,19 @@ pub enum Node {
     Truth(NodeId),
     IsNull(NodeId),
     IsNotNull(NodeId),
-    FirstNonNull(Vec<NodeId>),
+    FirstNonNull {
+        inputs: Vec<NodeId>,
+        text_type: Option<TextType>,
+    },
     ByteLength(NodeId),
     Concat {
         inputs: Vec<NodeId>,
-        collation: Option<TextCollation>,
+        text_type: Option<TextType>,
         max_bytes: usize,
     },
     ToUtf8Text {
         input: NodeId,
-        collation: TextCollation,
+        target: TextType,
     },
     CastInteger {
         input: NodeId,
@@ -524,7 +551,7 @@ impl Program {
                 }
                 Node::And(children)
                 | Node::Or(children)
-                | Node::FirstNonNull(children)
+                | Node::FirstNonNull { inputs: children, .. }
                 | Node::Concat { inputs: children, .. } => {
                     for &child in children {
                         visit(child)?;
@@ -603,10 +630,13 @@ impl Program {
             Node::Truth(id) => Ok(child(*id)?.truth()?.into()),
             Node::IsNull(id) => Ok(Truth::from(child(*id)?.is_null()).into()),
             Node::IsNotNull(id) => Ok(Truth::from(!child(*id)?.is_null()).into()),
-            Node::FirstNonNull(children) => {
-                for &id in children {
-                    let value = child(id)?;
+            Node::FirstNonNull { inputs, text_type } => {
+                for &id in inputs {
+                    let mut value = child(id)?;
                     if !value.is_null() {
+                        if let (Value::Text(_, actual), Some(text_type)) = (&mut value, text_type) {
+                            *actual = *text_type;
+                        }
                         return Ok(value);
                     }
                 }
@@ -619,7 +649,7 @@ impl Program {
                 }
                 _ => Err(Error::TypeMismatch),
             },
-            Node::Concat { inputs, collation, max_bytes } => {
+            Node::Concat { inputs, text_type, max_bytes } => {
                 let mut bytes = Vec::new();
                 let mut length = 0_usize;
                 let mut null = false;
@@ -630,8 +660,8 @@ impl Program {
                             null = true;
                             continue;
                         }
-                        Value::Binary(input) if collation.is_none() => input,
-                        Value::Text(input, _) if collation.is_some() => input,
+                        Value::Binary(input) if text_type.is_none() => input,
+                        Value::Text(input, _) if text_type.is_some() => input,
                         _ => return Err(Error::TypeMismatch),
                     };
                     length = length.saturating_add(input.len());
@@ -643,13 +673,13 @@ impl Program {
                     Err(Error::StringTooLong)
                 } else if null {
                     Ok(Value::Null)
-                } else if let Some(collation) = collation {
-                    Ok(Value::Text(Arc::from(bytes), *collation))
+                } else if let Some(text_type) = text_type {
+                    Ok(Value::Text(Arc::from(bytes), *text_type))
                 } else {
                     Ok(Value::Binary(Arc::from(bytes)))
                 }
             }
-            Node::ToUtf8Text { input, collation } => {
+            Node::ToUtf8Text { input, target } => {
                 let bytes = match child(*input)? {
                     Value::Null => return Ok(Value::Null),
                     Value::Signed(value) => Arc::from(value.to_string().into_bytes()),
@@ -657,7 +687,7 @@ impl Program {
                     Value::Text(bytes, _) => bytes,
                     _ => return Err(Error::TypeMismatch),
                 };
-                Ok(Value::Text(bytes, *collation))
+                Ok(Value::Text(bytes, *target))
             }
             Node::CastInteger {
                 input,

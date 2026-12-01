@@ -30,8 +30,8 @@ fn logical_nodes_preserve_nulls_and_short_circuit() {
         Node::And(vec![0, 2]),
         Node::Or(vec![0, 1]),
         Node::Or(vec![0, 3]),
-        Node::Binary(BinaryOp::Eq, 0, 3),
-        Node::Binary(BinaryOp::NullSafeEq, 0, 0),
+        Node::Binary(BinaryOp::Compare(Comparison::Eq), 0, 3),
+        Node::Binary(BinaryOp::Compare(Comparison::NullSafeEq), 0, 0),
         Node::Case {
             arms: vec![(0, 3), (2, 1)],
             otherwise: Some(3),
@@ -55,24 +55,27 @@ fn logical_nodes_preserve_nulls_and_short_circuit() {
 
 #[test]
 fn text_nodes_keep_bytes_and_apply_their_null_evaluation_rules() {
-    let collation = TextCollation::Utf8mb4GeneralCi;
+    let text_type = TextType {
+        collation: SqlCollation::Native(TextCollation::Utf8mb4GeneralCi),
+        coercibility: CollationCoercibility::Implicit,
+    };
     let program = Program::prepare(vec![
         Node::Constant(Value::Null),
-        Node::Constant(Value::Text(Arc::from("首".as_bytes()), collation)),
+        Node::Constant(Value::Text(Arc::from("首".as_bytes()), text_type)),
         signed(-42),
-        Node::ToUtf8Text { input: 2, collation },
+        Node::ToUtf8Text { input: 2, target: text_type },
         Node::Concat {
             inputs: vec![1, 3],
-            collation: Some(collation),
+            text_type: Some(text_type),
             max_bytes: 6,
         },
         Node::ByteLength(4),
         signed(0),
         Node::Binary(BinaryOp::DivSigned(DivisionByZero::Error), 2, 6),
-        Node::FirstNonNull(vec![0, 1, 7]),
+        Node::FirstNonNull { inputs: vec![0, 1, 7], text_type: Some(text_type) },
         Node::Concat {
             inputs: vec![0, 1, 3],
-            collation: Some(collation),
+            text_type: Some(text_type),
             max_bytes: 5,
         },
     ])
@@ -80,7 +83,7 @@ fn text_nodes_keep_bytes_and_apply_their_null_evaluation_rules() {
     assert_eq!(program.evaluate(5, &[]), Ok(Value::Signed(6)));
     assert_eq!(
         program.evaluate(8, &[]),
-        Ok(Value::Text(Arc::from("首".as_bytes()), collation)),
+        Ok(Value::Text(Arc::from("首".as_bytes()), text_type)),
     );
     assert_eq!(program.evaluate(9, &[]), Err(Error::StringTooLong));
 }
@@ -136,9 +139,9 @@ fn resolved_comparisons_keep_integer_precision_and_binary_bytes() {
         Node::Constant(Value::Unsigned(i64::MAX as u64)),
         Node::Input(0),
         Node::Input(1),
-        Node::Binary(BinaryOp::Lt, 0, 2),
-        Node::Binary(BinaryOp::Eq, 1, 3),
-        Node::Binary(BinaryOp::Lt, 4, 5),
+        Node::Binary(BinaryOp::Compare(Comparison::Lt), 0, 2),
+        Node::Binary(BinaryOp::Compare(Comparison::Eq), 1, 3),
+        Node::Binary(BinaryOp::Compare(Comparison::Lt), 4, 5),
     ])
     .unwrap();
     let bytes = [
@@ -186,7 +189,7 @@ fn decimal_arithmetic_keeps_precision_and_uses_the_resolved_scale() {
         Node::Input(1),
         Node::Constant(Value::Decimal(Arc::new(sum.clone()))),
         Node::Binary(BinaryOp::Decimal(DecimalOp::Add, wide), 0, 1),
-        Node::Binary(BinaryOp::Eq, 3, 2),
+        Node::Binary(BinaryOp::Compare(Comparison::Eq), 3, 2),
         Node::Binary(
             BinaryOp::Decimal(DecimalOp::Div(DivisionByZero::Error), unit),
             0,

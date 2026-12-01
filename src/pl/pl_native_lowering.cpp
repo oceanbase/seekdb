@@ -75,6 +75,11 @@ runtime::ScalarKind string_kind(const ObObjMeta &meta)
       ? runtime::ScalarKind::Utf8mb4Bin : runtime::ScalarKind::Utf8mb4GeneralCi;
 }
 
+bool is_native_text_collation(ObCollationType collation)
+{
+  return collation == CS_TYPE_UTF8MB4_BIN || collation == CS_TYPE_UTF8MB4_GENERAL_CI;
+}
+
 bool same_value_type(const ObObjMeta &left, const ObObjMeta &right)
 {
   return left.get_type() == right.get_type()
@@ -476,23 +481,36 @@ private:
       const bool temporal = is_native_temporal(target.get_type());
       const bool bit = target.get_obj_meta().is_bit();
       if (!column_conversion && target_meta.is_varchar() && is_native_text(target_meta)
-          && expr->has_flag(IS_OP_OPERAND_IMPLICIT_CAST)) {
+          && (expr->has_flag(IS_OP_OPERAND_IMPLICIT_CAST) || CM_IS_IMPLICIT_CAST(expr->get_cast_mode()))) {
         const auto *child = expr->get_param_count() > 0 ? expr->get_param_expr(0) : nullptr;
         if (child == nullptr) {
           return false;
         }
         const auto &source = child->get_result_type();
         const auto &source_meta = source.get_obj_meta();
+        ObLength source_bytes = -1;
+        if (child->is_const_raw_expr()) {
+          const auto &literal = static_cast<const ObConstRawExpr *>(child)->get_value();
+          if (literal.is_varchar()) {
+            source_bytes = literal.get_string_len();
+          }
+        }
+        if (source_bytes < 0 && OB_SUCCESS != source.get_length_for_meta_in_bytes(source_bytes)) {
+          source_bytes = -1;
+        }
         const bool fits = (source_meta.is_integer_type() && target.get_length() >= 20)
             || (source_meta.is_varchar() && is_native_text(source_meta)
-                && source.get_length_semantics() == target.get_length_semantics()
-                && source.get_length() >= 0 && source.get_length() <= target.get_length());
+                && (target.get_length_semantics() == LS_CHAR
+                    ? source.get_length() >= 0 && source.get_length() <= target.get_length()
+                    : source_bytes >= 0 && source_bytes <= target.get_length()));
         size_t operand = 0;
         if (!(fits || source_meta.is_null()) || !expression(child, operand, depth + 1)) {
+          LOG_TRACE("PL implicit text cast needs legacy evaluation", K(source), K(target), K(fits));
           return false;
         }
         spec.op = ExpressionOp::ToUtf8Text;
         spec.text_kind = string_kind(target_meta);
+        spec.text_coercibility = static_cast<uint8_t>(target_meta.get_collation_level());
         spec.operands.push_back(operand);
         root = expressions_.size();
         expressions_.push_back(std::move(spec));
@@ -614,8 +632,9 @@ private:
       const bool byte_length = spec.op == ExpressionOp::ByteLength;
       const bool first_value = spec.op == ExpressionOp::FirstNonNull;
       const auto &result_meta = expr->get_result_type().get_obj_meta();
-      if (concatenate) {
+      if (concatenate || (first_value && is_native_text(result_meta))) {
         spec.text_kind = string_kind(result_meta);
+        spec.text_coercibility = static_cast<uint8_t>(result_meta.get_collation_level());
         spec.max_bytes = OB_MAX_VARCHAR_LENGTH;
       }
       if (decimal && !decimal_arithmetic_type(*expr, spec)) {
@@ -623,6 +642,7 @@ private:
       }
       const ObObjMeta *comparison_type = nullptr;
       ObScale comparison_scale = -1;
+      ObCollationType comparison_collation = CS_TYPE_INVALID;
       size_t concat_bound = 0;
       const int64_t operands = null_test ? 1 : expr->get_param_count();
       for (int64_t index = 0; index < operands; ++index) {
@@ -635,6 +655,22 @@ private:
           if (type.is_lob() || is_native_document(type)) {
             return false;
           }
+          const bool text_comparison = is_native_text(type)
+              && (comparison_type == nullptr || is_native_text(*comparison_type));
+          if (text_comparison) {
+            if (comparison_type == nullptr) {
+              comparison_collation = type.get_collation_type();
+            } else if (type.get_collation_type() != comparison_collation) {
+              ObCollationLevel level = CS_LEVEL_INVALID;
+              if (OB_SUCCESS != ObCharset::aggregate_collation_new(
+                      comparison_type->get_collation_level(), comparison_type->get_collation_type(),
+                      type.get_collation_level(), type.get_collation_type(),
+                      level, comparison_collation, OB_COLL_CMP_CONV)
+                  || !is_native_text_collation(comparison_collation)) {
+                return false;
+              }
+            }
+          }
           const ObScale scale = operand->get_result_type().get_scale();
           const bool float_comparison = comparison_type != nullptr
               && ((ob_is_float_type(type.get_type()) && ob_is_float_type(comparison_type->get_type()))
@@ -646,7 +682,8 @@ private:
               && !(is_native_temporal(type.get_type()) && type.get_type() == comparison_type->get_type())
               && !(type.is_bit() && comparison_type->is_bit())
               && !float_comparison
-              && !same_string_type(type, *comparison_type)) {
+              && !(is_native_binary(type) && is_native_binary(*comparison_type))
+              && !text_comparison) {
             return false;
           }
           comparison_type = &type;
@@ -683,6 +720,10 @@ private:
           return false;
         }
         spec.operands.push_back(child);
+      }
+      if (comparison_type != nullptr && is_native_text(*comparison_type)) {
+        spec.text_kind = comparison_collation == CS_TYPE_UTF8MB4_BIN
+            ? runtime::ScalarKind::Utf8mb4Bin : runtime::ScalarKind::Utf8mb4GeneralCi;
       }
     }
     root = expressions_.size();
@@ -887,7 +928,9 @@ private:
       }
       if (diagnostics) {
         size_t slot = 0;
-        if (!expr->get_result_type().get_obj_meta().is_signed_integer() || !local_slot(expr, slot)) {
+        const auto &type = expr->get_result_type().get_obj_meta();
+        const bool numeric = type.is_integer_type() || ob_is_real_type(type.get_type()) || is_native_decimal(type);
+        if ((!numeric && !is_native_text(type)) || !local_slot(expr, slot)) {
           return false;
         }
         sql.diagnostic_slots_.push_back(slot);

@@ -55,25 +55,40 @@ bool is_native_trigger_body(const ObPLFunction &function)
 
 static runtime::ScalarKind native_byte_kind(const ObObjMeta &meta)
 {
+  using Kind = runtime::ScalarKind;
   if (meta.is_json()) {
-    return runtime::ScalarKind::Json;
+    return Kind::Json;
   }
   if (meta.is_geometry()) {
-    return runtime::ScalarKind::Geometry;
+    return Kind::Geometry;
   }
   if (is_native_binary(meta)) {
-    return runtime::ScalarKind::Binary;
+    return Kind::Binary;
   }
-  if (!is_native_text(meta)) {
-    return runtime::ScalarKind::Null;
+  if (meta.is_varchar_or_char() || meta.is_text()) {
+    switch (meta.get_collation_type()) {
+      case CS_TYPE_UTF8MB4_BIN: return Kind::Utf8mb4Bin;
+      case CS_TYPE_UTF8MB4_GENERAL_CI: return Kind::Utf8mb4GeneralCi;
+      default: return Kind::OtherCollationText;
+    }
   }
-  return meta.get_collation_type() == CS_TYPE_UTF8MB4_BIN
-      ? runtime::ScalarKind::Utf8mb4Bin : runtime::ScalarKind::Utf8mb4GeneralCi;
+  return Kind::Null;
 }
 
-static void copy_scalar_bytes(runtime::Scalar &value, runtime::ScalarKind kind, const ObString &bytes)
+static bool is_text_kind(runtime::ScalarKind kind)
+{
+  using Kind = runtime::ScalarKind;
+  return kind == Kind::Utf8mb4Bin || kind == Kind::Utf8mb4GeneralCi || kind == Kind::OtherCollationText;
+}
+
+static void copy_scalar_bytes(runtime::Scalar &value, runtime::ScalarKind kind, const ObString &bytes,
+                              const ObObjMeta &meta)
 {
   value.kind = kind;
+  if (is_text_kind(kind)) {
+    value.text_collation_id = static_cast<uint16_t>(meta.get_collation_type());
+    value.text_coercibility = static_cast<uint8_t>(meta.get_collation_level());
+  }
   value.bytes.reserve(bytes.length());
   for (int32_t index = 0; index < bytes.length(); ++index) {
     value.bytes.push_back(static_cast<uint8_t>(bytes.ptr()[index]));
@@ -158,7 +173,7 @@ bool read_native_scalar(const ObObj &object, runtime::Scalar &value)
     }
   } else if (const auto kind = native_byte_kind(object.get_meta());
              kind != runtime::ScalarKind::Null && !object.has_lob_header()) {
-    copy_scalar_bytes(value, kind, object.get_string());
+    copy_scalar_bytes(value, kind, object.get_string(), object.get_meta());
   } else {
     return false;
   }
@@ -174,7 +189,7 @@ int read_runtime_scalar(ObPLExecCtx &ctx, ObIAllocator &allocator, const ObObj &
   if (object.has_lob_header() && kind != runtime::ScalarKind::Null) {
     ObString data;
     OZ (ObTextStringHelper::read_real_string_data(*ctx.exec_ctx_, &allocator, object, data));
-    OX (copy_scalar_bytes(value, kind, data));
+    OX (copy_scalar_bytes(value, kind, data, object.get_meta()));
   } else if (!read_native_scalar(object, value)) {
     ret = OB_NOT_SUPPORTED;
   }
@@ -262,6 +277,7 @@ ObObjMeta sql_boundary_meta(ObObjMeta meta)
 int write_scalar(const runtime::Scalar &value, const ObObjMeta &meta, ObIAllocator &allocator, ObObj &target)
 {
   int ret = OB_SUCCESS;
+  const auto byte_kind = native_byte_kind(meta);
   if (value.kind == runtime::ScalarKind::Signed && meta.is_signed_integer()) {
     target.set_int(meta.get_type(), value.signed_value);
   } else if (value.kind == runtime::ScalarKind::Unsigned && meta.is_unsigned_integer()) {
@@ -285,7 +301,7 @@ int write_scalar(const runtime::Scalar &value, const ObObjMeta &meta, ObIAllocat
     target.set_meta_type(meta);
   } else if (value.kind == native_temporal_kind(meta.get_type())) {
     ret = write_native_temporal(value, meta, target);
-  } else if (value.kind == native_byte_kind(meta)) {
+  } else if (value.kind == byte_kind || (is_text_kind(value.kind) && is_text_kind(byte_kind))) {
     CK (value.bytes.size() <= INT32_MAX);
     const ObString view(static_cast<int32_t>(value.bytes.size()),
         reinterpret_cast<const char *>(value.bytes.data()));
@@ -300,6 +316,13 @@ int write_scalar(const runtime::Scalar &value, const ObObjMeta &meta, ObIAllocat
     }
     OX (target.set_string(meta.get_type(), owned));
     OX (target.set_meta_type(meta));
+    if (OB_SUCC(ret) && is_text_kind(value.kind)) {
+      const auto collation = value.kind == runtime::ScalarKind::Utf8mb4Bin ? CS_TYPE_UTF8MB4_BIN
+          : value.kind == runtime::ScalarKind::Utf8mb4GeneralCi ? CS_TYPE_UTF8MB4_GENERAL_CI
+          : static_cast<ObCollationType>(value.text_collation_id);
+      target.set_collation_type(collation);
+      target.set_collation_level(static_cast<ObCollationLevel>(value.text_coercibility));
+    }
   } else {
     ret = OB_ERR_UNEXPECTED;
   }
@@ -718,6 +741,10 @@ int ObPLExecState::execute_native_sql(const NativeSql &sql, const ParamStore &bi
   for (int64_t index = 0; OB_SUCC(ret) && index < bindings.count(); ++index) {
     ObObjParam value;
     OZ (deep_copy_objparam(request_allocator, bindings.at(index), value));
+    if (OB_SUCC(ret) && value.is_null() && value.get_param_meta().is_number()) {
+      // The diagnostics executor copies the destination's display scale.
+      value.ObObj::set_scale(value.get_accuracy().get_scale());
+    }
     OZ (projected.push_back(value));
   }
   if (OB_SUCC(ret)) {
@@ -858,7 +885,7 @@ int ObPLExecState::execute_native(bool &used)
         ObObjParam binding;
         const auto meta = sql_boundary_meta(command.bind_types_[index].meta_);
         OZ (write_scalar(result.values[index], meta, bind_allocator, binding));
-        OX (binding.set_param_meta(meta));
+        OX (binding.set_param_meta(is_text_kind(result.values[index].kind) ? binding.get_meta() : meta));
         OX (binding.set_accuracy(command.bind_types_[index].accuracy_));
         OX (binding.set_need_to_check_type(true));
         OZ (bindings.push_back(binding));
@@ -986,6 +1013,9 @@ int ObPLExecState::execute_native(bool &used)
               OZ (record->get_element(field.member_, target));
               CK (OB_NOT_NULL(target));
               OZ (write_scalar(result.values[i], field.meta_, *record->get_allocator(), updated));
+              if (OB_SUCC(ret) && is_text_kind(result.values[i].kind)) {
+                OX (updated.set_collation(field.meta_));
+              }
               OZ (ObUserDefinedType::destruct_objparam(*record->get_allocator(), *target));
               OX (*target = updated);
             }

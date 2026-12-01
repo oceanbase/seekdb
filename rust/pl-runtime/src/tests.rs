@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use super::*;
-use sql_scalar::{BinaryOp, Node};
+use sql_scalar::{BinaryOp, Comparison, Node};
 
 fn expressions() -> Expressions {
     Expressions::prepare(vec![
@@ -21,7 +21,7 @@ fn expressions() -> Expressions {
         Node::Input(1),
         Node::Constant(Value::Signed(1)),
         Node::Binary(BinaryOp::AddSigned, 0, 2),
-        Node::Binary(BinaryOp::Lt, 0, 1),
+        Node::Binary(BinaryOp::Compare(Comparison::Lt), 0, 1),
         Node::Constant(Value::Null),
     ])
     .unwrap()
