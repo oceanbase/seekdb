@@ -19,11 +19,13 @@
 #include "pl_native_program.h"
 #include "ob_pl_stmt.h"
 #include "common/timezone/ob_time_convert.h"
+#include "common/wide_integer/ob_wide_integer_str_funcs.h"
 #include "lib/charset/ob_charset.h"
 #include "lib/oblog/ob_warning_buffer.h"
 #include "lib/string/ob_sql_string.h"
 #include "lib/utility/ob_defer.h"
 #include "share/mysql_errno.h"
+#include "share/object/ob_decint_scale_util.h"
 #include "share/ob_lob_access_utils.h"
 #include "sql/engine/dml/ob_trigger_handler.h"
 #include "sql/engine/expr/ob_expr_lob_utils.h"
@@ -174,7 +176,10 @@ bool read_native_scalar(const ObObj &object, runtime::Scalar &value)
   } else if (is_native_decimal(object.get_meta())) {
     char text[128];
     int64_t length = 0;
-    if (object.get_number().format(text, sizeof(text), length, -1) != OB_SUCCESS) {
+    const int code = object.is_decimal_int()
+        ? wide::to_string(object.get_decimal_int(), object.get_int_bytes(), object.get_scale(), text, sizeof(text), length)
+        : object.get_number().format(text, sizeof(text), length, -1);
+    if (code != OB_SUCCESS) {
       return false;
     }
     value.kind = runtime::ScalarKind::Decimal;
@@ -287,7 +292,33 @@ ObObjMeta sql_boundary_meta(ObObjMeta meta)
   return meta;
 }
 
-int write_scalar(const runtime::Scalar &value, const ObObjMeta &meta, ObIAllocator &allocator, ObObj &target)
+int write_decimal_int(const runtime::Scalar &value, const ObAccuracy &accuracy, ObIAllocator &allocator, ObObj &target)
+{
+  int ret = OB_SUCCESS;
+  ObScale scale = 0;
+  ObPrecision precision = 0;
+  int32_t bytes = 0;
+  ObDecimalInt *decimal = nullptr;
+  OZ (wide::from_string(reinterpret_cast<const char *>(value.bytes.data()), value.bytes.size(), allocator,
+                        scale, precision, bytes, decimal));
+  if (OB_SUCC(ret) && accuracy.get_precision() > 0 && accuracy.get_scale() >= 0
+      && decint_scale::need_scale(scale, bytes, accuracy.get_scale(),
+                                  wide::ObDecimalIntConstValue::get_int_bytes_by_precision(accuracy.get_precision()))) {
+    ObDecimalIntBuilder adjusted;
+    OZ (decint_scale::scale_const_decimalint_expr(
+        decimal, bytes, scale, accuracy.get_scale(), accuracy.get_precision(), CM_NONE, adjusted));
+    ObObj temporary;
+    OX (temporary.set_decimal_int(adjusted.get_int_bytes(), accuracy.get_scale(),
+                                   const_cast<ObDecimalInt *>(adjusted.get_decimal_int())));
+    OZ (ob_write_obj(allocator, temporary, target));
+  } else {
+    OX (target.set_decimal_int(bytes, scale, decimal));
+  }
+  return ret;
+}
+
+int write_scalar(const runtime::Scalar &value, const ObObjMeta &meta, const ObAccuracy &accuracy,
+                 ObIAllocator &allocator, ObObj &target)
 {
   int ret = OB_SUCCESS;
   const auto byte_kind = native_byte_kind(meta);
@@ -299,6 +330,8 @@ int write_scalar(const runtime::Scalar &value, const ObObjMeta &meta, ObIAllocat
     target.set_float(meta.get_type(), static_cast<float>(value.float_value));
   } else if (value.kind == runtime::ScalarKind::Float64 && ob_is_double_type(meta.get_type())) {
     target.set_double(meta.get_type(), value.float_value);
+  } else if (value.kind == runtime::ScalarKind::Decimal && meta.is_decimal_int()) {
+    ret = write_decimal_int(value, accuracy, allocator, target);
   } else if (value.kind == runtime::ScalarKind::Decimal && is_native_decimal(meta)) {
     number::ObNumber number;
     OZ (number.from(reinterpret_cast<const char *>(value.bytes.data()), value.bytes.size(), allocator));
@@ -1045,7 +1078,7 @@ int ObPLExecState::execute_native(bool &used)
       for (size_t index = 0; OB_SUCC(ret) && index < result.values.size(); ++index) {
         ObObjParam binding;
         const auto meta = sql_boundary_meta(command.bind_types_[index].meta_);
-        OZ (write_scalar(result.values[index], meta, bind_allocator, binding));
+        OZ (write_scalar(result.values[index], meta, command.bind_types_[index].accuracy_, bind_allocator, binding));
         OX (binding.set_param_meta(is_text_kind(result.values[index].kind) ? binding.get_meta() : meta));
         OX (binding.set_accuracy(command.bind_types_[index].accuracy_));
         if (command.bind_types_[index].read_local_) {
@@ -1177,11 +1210,12 @@ int ObPLExecState::execute_native(bool &used)
           ret = OB_ER_SP_NORETURNEND;
         } else {
           if (returns_value && ctx.result_ != nullptr) {
+            const auto &type = *get_function().get_ret_type().get_data_type();
             const auto &meta = interface_outputs.empty()
-                ? get_function().get_ret_type().get_data_type()->get_meta_type()
+                ? type.get_meta_type()
                 : interface_outputs.at(interface_outputs.count() - 1);
             // SQL callers consume LOB results as temporary locators.
-            ret = write_scalar(result.returned, sql_boundary_meta(meta), *ctx.allocator_, *ctx.result_);
+            ret = write_scalar(result.returned, sql_boundary_meta(meta), type.get_accuracy(), *ctx.allocator_, *ctx.result_);
           }
           for (size_t i = 0; OB_SUCC(ret) && i < result.values.size(); ++i) {
             const size_t slot = routine->outputs_[i];
@@ -1191,21 +1225,23 @@ int ObPLExecState::execute_native(bool &used)
                 break;
               }
               ObObjParam &target = ctx.params_->at(slot);
-              const auto &meta = interface_outputs.empty()
-                  ? get_function().get_variables().at(slot).get_data_type()->get_meta_type() : interface_outputs.at(i);
-              OZ (write_scalar(result.values[i], meta, *ctx.allocator_, target));
+              const auto &type = *get_function().get_variables().at(slot).get_data_type();
+              const auto &meta = interface_outputs.empty() ? type.get_meta_type() : interface_outputs.at(i);
+              OZ (write_scalar(result.values[i], meta, type.get_accuracy(), *ctx.allocator_, target));
               OX (target.set_param_meta());
             } else {
               const auto &field = routine->row_fields_[slot - declared_slots - TRIGGER_TEMPORARIES];
               auto *record = trigger_row(ctx, field);
               ObObj *target = nullptr;
               ObObj updated;
+              const auto &meta = field.type_.get_meta_type();
               CK (OB_NOT_NULL(record), OB_NOT_NULL(record->get_allocator()));
               OZ (record->get_element(field.member_, target));
               CK (OB_NOT_NULL(target));
-              OZ (write_scalar(result.values[i], sql_boundary_meta(field.meta_), *record->get_allocator(), updated));
+              OZ (write_scalar(result.values[i], sql_boundary_meta(meta), field.type_.get_accuracy(),
+                                *record->get_allocator(), updated));
               if (OB_SUCC(ret) && is_text_kind(result.values[i].kind)) {
-                OX (updated.set_collation(field.meta_));
+                OX (updated.set_collation(meta));
               }
               OZ (ObUserDefinedType::destruct_objparam(*record->get_allocator(), *target));
               OX (*target = updated);

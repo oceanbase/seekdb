@@ -40,7 +40,7 @@ struct NativeRowField
 {
   int64_t parameter_;
   int64_t member_;
-  common::ObObjMeta meta_;
+  common::ObDataType type_;
   bool written_;
 };
 
@@ -210,7 +210,7 @@ inline bool is_native_document(const common::ObObjMeta &meta)
 
 inline bool is_native_decimal(const common::ObObjMeta &meta)
 {
-  return meta.get_type() == common::ObNumberType;
+  return meta.get_type() == common::ObNumberType || meta.is_decimal_int();
 }
 
 inline runtime::ScalarKind native_temporal_kind(common::ObObjType type)

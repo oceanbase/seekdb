@@ -1042,7 +1042,7 @@ private:
       ++index;
     }
     if (index == row_fields_.size()) {
-      row_fields_.push_back({parameter, member, meta, write});
+      row_fields_.push_back({parameter, member, *type.get_data_type(), write});
     } else if (write) {
       row_fields_[index].written_ = true;
     }
