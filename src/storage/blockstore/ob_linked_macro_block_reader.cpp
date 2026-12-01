@@ -103,7 +103,7 @@ int ObLinkedMacroBlockReader::prefetch_block()
   } else {
     ObStorageObjectReadInfo read_info;
     read_info.offset_ = 0;
-    read_info.size_ = OB_SERVER_BLOCK_MGR.get_macro_block_size();
+    read_info.size_ = OB_DEFAULT_MACRO_BLOCK_SIZE;
     read_info.io_desc_.set_mode(ObIOMode::READ);
     read_info.io_desc_.set_sys_module_id(ObIOModule::LINKED_MACRO_BLOCK_IO);
     read_info.macro_block_id_ = macros_handle_.at(prefetch_macro_block_idx_);
@@ -162,7 +162,7 @@ int ObLinkedMacroBlockReader::read_block_by_id(
 
   ObStorageObjectReadInfo read_info;
   read_info.offset_ = 0;
-  read_info.size_ = OB_SERVER_BLOCK_MGR.get_macro_block_size();
+  read_info.size_ = OB_DEFAULT_MACRO_BLOCK_SIZE;
   read_info.io_desc_.set_mode(ObIOMode::READ);
   read_info.io_desc_.set_sys_module_id(ObIOModule::LINKED_MACRO_BLOCK_IO);
   read_info.macro_block_id_ = block_id;
@@ -405,7 +405,7 @@ int ObLinkedMacroBlockItemReader::read_item(const ObIArray<MacroBlockId> &block_
     LOG_WARN("disk addr is invalid", K(ret), K(addr));
   } else {
     // item not cross the boundary of macro block
-    if (OB_LIKELY(addr.offset() + addr.size() <=OB_SERVER_BLOCK_MGR.get_macro_block_size())) {
+    if (OB_LIKELY(addr.offset() + addr.size() <=OB_DEFAULT_MACRO_BLOCK_SIZE)) {
       blocksstable::ObStorageObjectHandle handler;
       if (OB_FAIL(ObLinkedMacroBlockReader::pread_block(addr, handler))) {
       } else {
@@ -467,7 +467,7 @@ int ObLinkedMacroBlockItemReader::read_large_item(const ObIArray<MacroBlockId> &
   MacroBlockId block_id;
   int64_t offset = 0;
   int64_t size = 0;
-  const int64_t buf_len = OB_SERVER_BLOCK_MGR.get_macro_block_size();
+  const int64_t buf_len = OB_DEFAULT_MACRO_BLOCK_SIZE;
   int64_t pos = 0;
   if (OB_FAIL(addr.get_block_addr(block_id, offset, size))) {
   } else if (OB_FAIL(ObLinkedMacroBlockReader::read_block_by_id(block_id, handler))) {

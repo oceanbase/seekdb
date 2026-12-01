@@ -91,20 +91,20 @@ int ObInfoSchemaDiskStatTable::inner_get_next_row(ObNewRow *&row)
             int64_t reserved_size = 0;
             if (OB_FAIL(STORAGE_META_SERVICE.get_reserved_size(reserved_size))) {
             } else {
-              cells[cell_idx].set_int(OB_SERVER_BLOCK_MGR.get_max_macro_block_count(reserved_size) *OB_SERVER_BLOCK_MGR.get_macro_block_size());
+              cells[cell_idx].set_int(OB_SERVER_BLOCK_MGR.get_max_macro_block_count(reserved_size) *OB_DEFAULT_MACRO_BLOCK_SIZE);
             }
             break;
           }
           case ALLOCATED_SIZE: {
-            cells[cell_idx].set_int(OB_SERVER_BLOCK_MGR.get_total_macro_block_count() *OB_SERVER_BLOCK_MGR.get_macro_block_size());
+            cells[cell_idx].set_int(OB_SERVER_BLOCK_MGR.get_total_macro_block_count() *OB_DEFAULT_MACRO_BLOCK_SIZE);
             break;
           }
           case USED_SIZE: {
-            cells[cell_idx].set_int(OB_SERVER_BLOCK_MGR.get_used_macro_block_count() *OB_SERVER_BLOCK_MGR.get_macro_block_size());
+            cells[cell_idx].set_int(OB_SERVER_BLOCK_MGR.get_used_macro_block_count() *OB_DEFAULT_MACRO_BLOCK_SIZE);
             break;
           }
           case FREE_SIZE: {
-            cells[cell_idx].set_int(OB_SERVER_BLOCK_MGR.get_free_macro_block_count() *OB_SERVER_BLOCK_MGR.get_macro_block_size());
+            cells[cell_idx].set_int(OB_SERVER_BLOCK_MGR.get_free_macro_block_count() *OB_DEFAULT_MACRO_BLOCK_SIZE);
             break;
           }
           default: {

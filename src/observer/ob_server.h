@@ -356,6 +356,8 @@ private:
   int init_server_runtime();
   int init_sql_proxy();
   int init_io();
+  int open_block_file(int64_t reserved_size);
+  int start_block_file(int64_t reserved_size);
   int init_schema();
   int init_autoincrement_service();
   int init_tablet_autoincrement_service();
@@ -438,6 +440,7 @@ private:
 
   // Shared process-local persistent store
   share::LocalStore local_store_;
+  rust::Box<storage_io::BlockOwner> block_file_ = storage_io::new_block_owner();
   rust::Box<storage_io::ServiceHandle> io_service_ = storage_io::new_service_handle();
 
   // The Oceanbase partition table relating to

@@ -1846,7 +1846,7 @@ int ObMacroBlockWriter::check_write_complete(const MacroBlockId &macro_block_id)
 
   ObStorageObjectReadInfo read_info;
   read_info.offset_ = 0;
-  read_info.size_ = OB_SERVER_BLOCK_MGR.get_macro_block_size();
+  read_info.size_ = OB_DEFAULT_MACRO_BLOCK_SIZE;
   read_info.io_desc_.set_mode(ObIOMode::READ);
   read_info.io_desc_.set_sys_module_id(ObIOModule::SSTABLE_MACRO_BLOCK_WRITE_IO);
   read_info.io_timeout_ms_ = std::max(config::_data_storage_io_timeout() / 1000, DEFAULT_IO_WAIT_TIME_MS);

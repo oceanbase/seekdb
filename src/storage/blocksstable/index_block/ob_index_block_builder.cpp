@@ -1352,7 +1352,7 @@ int ObSSTableIndexBuilder::do_check_and_rewrite_sstable(ObBlockInfo &block_info)
   ObDataMacroBlockMeta macro_meta;
   ObSSTableMacroBlockHeader macro_header;
   const char *data_buf = nullptr;
-  const int64_t macro_block_size = OB_SERVER_BLOCK_MGR.get_macro_block_size();
+  const int64_t macro_block_size = OB_DEFAULT_MACRO_BLOCK_SIZE;
 
   if (OB_FAIL(get_single_macro_meta(row_allocator_, index_block_loader_,
           container_store_desc_, roots_, macro_meta))) {

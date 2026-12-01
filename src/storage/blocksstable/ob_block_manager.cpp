@@ -37,101 +37,9 @@ storage_io::BlockAddress block_address(const MacroBlockId &id)
 }
 }
 
-ObBlockManager::ObBlockManager()
-    : default_block_size_(0), bad_block_lock_(),
-      data_file_(storage_io::new_block_owner()), data_path_{},
-      initial_file_size_(0), disk_percentage_(0), is_inited_(false), is_started_(false) {}
-
-ObBlockManager::~ObBlockManager() { destroy(); }
-
-int ObBlockManager::prepare_file(const storage_io::ServiceHandle &service,
-    const char *data_dir, const char *sstable_dir, int64_t block_size,
-    int64_t initial_size, int64_t disk_percentage, size_t worker_threads, size_t max_depth)
-{
-  int ret = OB_SUCCESS;
-  if (data_path_[0] != '\0') { return OB_INIT_TWICE; }
-  if (data_dir == nullptr || sstable_dir == nullptr || data_dir[0] == '\0'
-      || sstable_dir[0] == '\0' || STRLEN(sstable_dir) >= OB_MAX_FILE_NAME_LENGTH
-      || block_size < DIO_READ_ALIGN_SIZE || block_size % DIO_READ_ALIGN_SIZE != 0
-      || initial_size < 0 || disk_percentage < 0 || disk_percentage >= 100) {
-    return OB_INVALID_ARGUMENT;
-  }
-  char path[OB_MAX_FILE_NAME_LENGTH];
-  if (OB_FAIL(databuff_printf(path, sizeof(path), "%s/%s/%s",
-      data_dir, BLOCK_SSTBALE_DIR_NAME, BLOCK_SSTBALE_FILE_NAME))) {
-    return ret;
-  }
-  storage_io::ExecutionOptions execution{};
-  execution.worker_threads = worker_threads;
-  execution.max_depth = max_depth;
-  if (OB_FAIL(convert_storage_error(data_file_->prepare_blocks(service,
-      {reinterpret_cast<const uint8_t *>(sstable_dir), STRLEN(sstable_dir)}, execution)))) {
-    return ret;
-  }
-  STRNCPY(data_path_, path, sizeof(data_path_));
-  default_block_size_ = block_size;
-  initial_file_size_ = initial_size;
-  disk_percentage_ = disk_percentage;
-  return ret;
-}
-
-int ObBlockManager::open_file(int64_t reserved_size)
-{
-  int ret = OB_SUCCESS;
-  if (reserved_size < 0) { return OB_INVALID_ARGUMENT; }
-  const rust::Slice<const uint8_t> path{
-      reinterpret_cast<const uint8_t *>(data_path_), STRLEN(data_path_)};
-  storage_io::BlockOptions options{};
-  options.block_size = default_block_size_;
-  options.initial_size = initial_file_size_;
-  options.initial_percentage = disk_percentage_;
-  options.reserved_bytes = reserved_size;
-  options.punch_holes = config::_enable_block_file_punch_hole();
-  auto opened = data_file_->open_blocks(path, options);
-  ret = convert_block_status(opened.status);
-  if (ret != OB_SUCCESS) {
-    LOG_WARN("data file open failed", K(ret), K(data_path_),
-        "native_error", opened.primary_error.native_code, "error", opened.primary_error.message.c_str());
-  }
-  auto &summary = opened.directory_summary;
-  if (summary.count != 0) {
-    LOG_WARN("directory durability unconfirmed; only first failure detail retained", K(ret),
-        "failed_flush_count", summary.count, "count_is_lower_bound", summary.count == UINT64_MAX,
-        "first_path", ObString(static_cast<int32_t>(summary.first_path.size()),
-            reinterpret_cast<const char *>(summary.first_path.data())),
-        "native_error", summary.first_error.native_code, "error", summary.first_error.message.c_str());
-  }
-  if (opened.sync.stage != file_io::SyncStage::Complete) {
-    LOG_WARN("data file creation directory sync failed", K(ret), K(data_path_),
-        "stage", static_cast<int>(opened.sync.stage), "native_error", opened.sync.primary.native_code,
-        "error", opened.sync.primary.message.c_str(), "close_error", opened.sync.close.native_code);
-  }
-  if (opened.cleanup_close.domain != file_io::ErrorDomain::None
-      || opened.cleanup_remove.domain != file_io::ErrorDomain::None
-      || opened.cleanup_sync.stage != file_io::SyncStage::Complete) {
-    LOG_WARN("data file creation cleanup failed", K(ret), K(data_path_),
-        "close_error", opened.cleanup_close.native_code, "remove_error", opened.cleanup_remove.native_code,
-        "sync_error", opened.cleanup_sync.primary.native_code, "sync_close_error", opened.cleanup_sync.close.native_code);
-  }
-  return ret;
-}
-
-int ObBlockManager::close_file()
-{
-  const int ret = convert_storage_error(data_file_->close_blocks());
-  if (ret == OB_SUCCESS) {
-    data_path_[0] = '\0';
-  }
-  return ret;
-}
-
-int ObBlockManager::validate_io_threads(size_t worker_threads) const
-{
-  return convert_storage_error(data_file_->validate_block_workers(worker_threads));
-}
-
 int ObBlockManager::fsync_block()
 {
+  if (data_file_ == nullptr) { return OB_NOT_INIT; }
   return convert_block_status(data_file_->sync_blocks());
 }
 
@@ -140,53 +48,10 @@ int ObBlockManager::submit_read(const MacroBlockId &id, int64_t offset, int64_t 
     std::unique_ptr<storage_io::CallbackAdapter> callback, ObIOHandle &handle)
 {
   handle.reset();
+  if (data_file_ == nullptr) { return OB_NOT_INIT; }
   if (!id.is_valid() || offset < 0 || size <= 0 || !flag.is_valid()) { return OB_INVALID_ARGUMENT; }
   const auto options = make_request_options(flag, storage_io::RequestMode::Read, offset, size, timeout_us);
   return accept_io_request(data_file_->submit_block(block_address(id), options, {}, std::move(callback)), handle);
-}
-
-static int64_t handle_io_timeout_us(const int64_t timeout_ms)
-{
-  return std::min(timeout_ms, config::_data_storage_io_timeout() / 1000L) * 1000L;
-}
-
-int ObBlockManager::submit_handle_read(
-    const MacroBlockId &macro_id, const int64_t offset, const int64_t size,
-    const common::ObIOFlag &flag, const int64_t timeout_ms,
-    std::unique_ptr<storage_io::CallbackAdapter> callback, ObStorageObjectHandle &handle)
-{
-  int ret = OB_SUCCESS;
-  const auto options = make_request_options(flag, storage_io::RequestMode::Read,
-      offset, size, handle_io_timeout_us(timeout_ms));
-  auto read = OB_SERVER_BLOCK_MGR.data_file_->submit_block_read(
-      block_address(macro_id), options, std::move(callback));
-  if (OB_FAIL(accept_io_request(std::move(read.request), handle.io_handle_))) {
-  } else if (OB_FAIL(handle.adopt(macro_id, std::move(read.hold)))) {
-    handle.io_handle_.reset();
-  }
-  return ret;
-}
-
-int ObBlockManager::submit_handle_write(
-    const MacroBlockId &macro_id, const ObStorageObjectWriteInfo &write_info,
-    common::ObIOHandle &io_handle)
-{
-  if (!write_info.is_valid()) { return OB_INVALID_ARGUMENT; }
-  return OB_SERVER_BLOCK_MGR.submit_write(
-      macro_id, write_info.offset_, write_info.buffer_, write_info.size_, write_info.io_desc_,
-      handle_io_timeout_us(write_info.io_timeout_ms_), io_handle);
-}
-
-int ObBlockManager::submit_write(const MacroBlockId &id, int64_t offset, const char *buffer, int64_t size,
-    const ObIOFlag &flag, int64_t timeout_us, ObIOHandle &handle)
-{
-  handle.reset();
-  if (!id.is_valid() || offset < 0 || buffer == nullptr || size <= 0 || !flag.is_valid()) {
-    return OB_INVALID_ARGUMENT;
-  }
-  const auto options = make_request_options(flag, storage_io::RequestMode::Write, offset, size, timeout_us);
-  return accept_io_request(data_file_->submit_block(block_address(id), options,
-      {reinterpret_cast<const uint8_t *>(buffer), static_cast<size_t>(size)}, nullptr), handle);
 }
 
 int ObBlockManager::make_growth_policy(storage_io::BlockGrowth &policy) const
@@ -215,6 +80,7 @@ int64_t ObBlockManager::get_max_block_size(int64_t reserved_size) const
 
 int ObBlockManager::check_space_full(int64_t required_size, bool alarm_if_space_full) const
 {
+  if (data_file_ == nullptr) { return OB_NOT_INIT; }
   if (required_size < 0) { return OB_INVALID_ARGUMENT; }
   int ret = OB_SUCCESS;
   int64_t reserved = 0;
@@ -230,66 +96,26 @@ int ObBlockManager::check_space_full(int64_t required_size, bool alarm_if_space_
   return ret;
 }
 
-int ObBlockManager::init(const int64_t block_size) {
-  int ret = OB_SUCCESS;
-  if (OB_UNLIKELY(is_inited_)) {
-    ret = OB_INIT_TWICE;
-  } else if (data_path_[0] == '\0' || block_size != default_block_size_
-      || OB_UNLIKELY(block_size < DIO_READ_ALIGN_SIZE)) {
-    ret = OB_INVALID_ARGUMENT;
-  } else {
-    default_block_size_ = block_size;
-    is_inited_ = true;
+int ObBlockManager::init(storage_io::BlockOwner &data_file)
+{
+  if (is_inited_) {
+    return OB_INIT_TWICE;
   }
-
-  if (IS_NOT_INIT) {
-    destroy();
-  }
-  return ret;
+  data_file_ = &data_file;
+  is_inited_ = true;
+  return OB_SUCCESS;
 }
 
-int ObBlockManager::start(const int64_t reserved_size) {
-  int ret = OB_SUCCESS;
-  LOG_DBA_INFO_V2(OB_SERVER_BLOCK_MANAGER_START_BEGIN,
-                  DBA_STEP_INC_INFO(server_start),
-                  "block manager start begin.");
-
-  if (IS_NOT_INIT) {
-    ret = OB_NOT_INIT;
-  } else {
-    ret = open_file(reserved_size);
-  }
-  if (OB_FAIL(ret)) {
-    LOG_DBA_ERROR_V2(OB_SERVER_BLOCK_MANAGER_START_FAIL, ret,
-                     DBA_STEP_INC_INFO(server_start),
-                     "block manager start fail. ",
-                     "you may find solutions in previous error logs or seek "
-                     "help from official technicians.");
-  } else {
-    is_started_ = true;
-    LOG_INFO("start block manager");
-    LOG_DBA_INFO_V2(OB_SERVER_BLOCK_MANAGER_START_SUCCESS,
-                    DBA_STEP_INC_INFO(server_start),
-                    "block manager start success.");
-  }
-
-  return ret;
-}
-
-void ObBlockManager::destroy() {
-  {
-    lib::ObMutexGuard bad_block_guard(bad_block_lock_);
-    bad_block_infos_.destroy();
-  }
-  const int close_ret = close_file();
-  if (close_ret != OB_SUCCESS) { LOG_ERROR_RET(close_ret, "data file close failed", K(close_ret)); }
-  default_block_size_ = 0;
+void ObBlockManager::destroy()
+{
+  lib::ObMutexGuard guard(bad_block_lock_);
+  bad_block_infos_.destroy();
   is_inited_ = false;
 }
 
 int ObBlockManager::alloc_object(ObStorageObjectHandle &handle)
 {
-  if (IS_NOT_INIT || !is_started()) { return OB_NOT_INIT; }
+  if (IS_NOT_INIT) { return OB_NOT_INIT; }
   if (handle.macro_id_.is_valid()) { return OB_ERR_SYS; }
   storage_io::BlockGrowth policy{};
   int ret = make_growth_policy(policy);
@@ -313,29 +139,18 @@ int ObBlockManager::async_write_object(
   return ret == OB_SUCCESS ? handle.async_write(write_info) : ret;
 }
 
-int ObBlockManager::finish_recovery()
-{
-  if (IS_NOT_INIT) { return OB_NOT_INIT; }
-  const int ret = convert_block_status(data_file_->finish_marking());
-  storage_io::BlockStats stats{};
-  if (ret == OB_SUCCESS &&
-      convert_block_status(data_file_->block_stats(stats)) == OB_SUCCESS &&
-      stats.reclamation_failures > 0) {
-    LOG_WARN("block reclamation failed during recovery", "failures", stats.reclamation_failures);
-  }
-  return ret;
-}
-
 int64_t ObBlockManager::get_max_macro_block_count(int64_t reserved_size) const {
-  return default_block_size_ > 0 ? get_max_block_size(reserved_size) / default_block_size_ : 0;
+  return IS_NOT_INIT ? 0 : get_max_block_size(reserved_size) / OB_DEFAULT_MACRO_BLOCK_SIZE;
 }
 
 int64_t ObBlockManager::get_free_macro_block_count() const {
+  if (data_file_ == nullptr) { return 0; }
   storage_io::BlockStats stats{};
   return convert_block_status(data_file_->block_stats(stats)) == OB_SUCCESS ? stats.free_blocks : 0;
 }
 
 int64_t ObBlockManager::get_used_macro_block_count() const {
+  if (data_file_ == nullptr) { return 0; }
   storage_io::BlockStats stats{};
   if (convert_block_status(data_file_->block_stats(stats)) != OB_SUCCESS || !stats.ready) {
     return 0;
@@ -344,12 +159,14 @@ int64_t ObBlockManager::get_used_macro_block_count() const {
 }
 
 int64_t ObBlockManager::get_total_block_size() const {
+  if (data_file_ == nullptr) { return 0; }
   storage_io::BlockStats stats{};
   return convert_block_status(data_file_->block_stats(stats)) == OB_SUCCESS ? stats.capacity : 0;
 }
 
 int64_t ObBlockManager::get_total_macro_block_count() const
 {
+  if (data_file_ == nullptr) { return 0; }
   storage_io::BlockStats stats{};
   return convert_block_status(data_file_->block_stats(stats)) == OB_SUCCESS ? stats.total_blocks : 0;
 }
@@ -436,6 +253,7 @@ int ObBlockManager::resize_file(const int64_t new_data_file_size,
 int ObBlockManager::hold_blocks(rust::Slice<const storage_io::BlockMember> members,
     storage_io::BlockGroupHandle &group) const
 {
+  if (data_file_ == nullptr) { return OB_NOT_INIT; }
   return convert_block_status(data_file_->hold_blocks(members, group));
 }
 

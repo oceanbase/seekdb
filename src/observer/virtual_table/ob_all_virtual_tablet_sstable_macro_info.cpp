@@ -225,7 +225,7 @@ int ObAllVirtualTabletSSTableMacroInfo::get_macro_info(
   macro_read_info.macro_block_id_ = macro_id;
   macro_read_info.io_desc_.set_mode(ObIOMode::READ);
   macro_read_info.offset_ = 0;
-  macro_read_info.size_ = OB_SERVER_BLOCK_MGR.get_macro_block_size();
+  macro_read_info.size_ = OB_DEFAULT_MACRO_BLOCK_SIZE;
   macro_read_info.io_timeout_ms_ = config::_data_storage_io_timeout() / 1000L;
   
 

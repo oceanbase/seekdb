@@ -155,7 +155,7 @@ ObLinkedMacroBlockItemWriter::ObLinkedMacroBlockItemWriter()
 int ObLinkedMacroBlockItemWriter::init(const bool need_disk_addr, const ObMemAttr &mem_attr)
 {
   int ret = OB_SUCCESS;
-  const int64_t macro_block_size = OB_SERVER_BLOCK_MGR.get_macro_block_size();
+  const int64_t macro_block_size = OB_DEFAULT_MACRO_BLOCK_SIZE;
   if (OB_UNLIKELY(is_inited_)) {
     ret = OB_INIT_TWICE;
   } else if (FALSE_IT(allocator_.set_attr(mem_attr))) {

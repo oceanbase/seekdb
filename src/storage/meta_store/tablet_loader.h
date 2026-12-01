@@ -21,6 +21,8 @@
 #include "storage/meta_store/ob_startup_accel_task_handler.h"
 #include "storage/meta_mem/ob_meta_obj_struct.h"
 
+namespace storage_io { struct BlockOwner; }
+
 namespace oceanbase
 {
 
@@ -97,7 +99,7 @@ class TabletLoader
 {
 public:
   // The caller owns the array; load() waits for every task before returning.
-  explicit TabletLoader(common::ObIArray<TabletLoadItem> &tablets);
+  TabletLoader(common::ObIArray<TabletLoadItem> &tablets, storage_io::BlockOwner &blocks);
   int load(storage::ObStartupAccelTaskHandler* startup_accel_handler);
 
   int load_discrete_tablets(const ObIArray<TabletLoadRange> &range_arr);
@@ -126,6 +128,7 @@ private:
   static const int64_t AGGREGATE_CNT_THRESHOLD = 16;
   static const int64_t AGGREGATE_SIZE_THRESHOLD = 256 << 10; // 256K
 
+  storage_io::BlockOwner &blocks_;
   int64_t task_idx_;
   int64_t inflight_task_cnt_;
   int64_t finished_tablet_cnt_;

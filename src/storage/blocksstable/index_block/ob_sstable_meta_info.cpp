@@ -236,8 +236,8 @@ int ObRootBlockInfo::read_block_data(
   if (OB_UNLIKELY(!addr.is_valid())
       || OB_UNLIKELY(!addr.is_block())
       || OB_UNLIKELY(buf_len < addr.size())
-      || OB_UNLIKELY(addr.offset() >=OB_SERVER_BLOCK_MGR.get_macro_block_size())
-      || OB_UNLIKELY(0 == addr.size() || addr.size() >OB_SERVER_BLOCK_MGR.get_macro_block_size())
+      || OB_UNLIKELY(addr.offset() >=OB_DEFAULT_MACRO_BLOCK_SIZE)
+      || OB_UNLIKELY(0 == addr.size() || addr.size() >OB_DEFAULT_MACRO_BLOCK_SIZE)
       || OB_ISNULL(buf)) {
     ret = OB_INVALID_ARGUMENT;
   } else {

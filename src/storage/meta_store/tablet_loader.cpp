@@ -115,8 +115,9 @@ bool TabletLoadItem::operator<(const TabletLoadItem &r) const
 }
 
 //============================= TabletLoader ==============================//
-TabletLoader::TabletLoader(ObIArray<TabletLoadItem> &tablets)
-  : task_idx_(0),
+TabletLoader::TabletLoader(ObIArray<TabletLoadItem> &tablets, storage_io::BlockOwner &blocks)
+  : blocks_(blocks),
+    task_idx_(0),
     inflight_task_cnt_(0),
     finished_tablet_cnt_(0),
     errcode_(OB_SUCCESS),
@@ -302,7 +303,7 @@ int TabletLoader::load_aggregate_tablets(const ObIArray<TabletLoadRange> &range_
   int ret = OB_SUCCESS;
   char *buf = nullptr;
   int64_t buf_len = 0;
-  const int64_t io_buf_size = OB_SERVER_BLOCK_MGR.get_macro_block_size();
+  const int64_t io_buf_size = OB_DEFAULT_MACRO_BLOCK_SIZE;
   for (int64_t i = 0; OB_SUCC(ret) && i < range_arr.count(); i++) {
     ObStorageObjectReadInfo read_info;
     ObStorageObjectHandle object_handle;
@@ -313,7 +314,7 @@ int TabletLoader::load_aggregate_tablets(const ObIArray<TabletLoadRange> &range_
     read_info.io_desc_.set_sys_module_id(ObIOModule::LINKED_MACRO_BLOCK_IO);
     read_info.macro_block_id_ = total_tablet_item_arr_[range_arr.at(i).first].addr_.block_id();
     
-    if (OB_FAIL(object_handle.read(read_info))) {
+    if (OB_FAIL(object_handle.read(blocks_, read_info))) {
     }
     for (int64_t idx = range_arr.at(i).first; OB_SUCC(ret) && idx < range_arr.at(i).second; idx++) {
       const TabletLoadItem &item = total_tablet_item_arr_[idx];

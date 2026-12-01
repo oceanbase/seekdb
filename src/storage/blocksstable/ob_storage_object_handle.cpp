@@ -20,7 +20,7 @@
 #include "ob_storage_object_handle.h"
 #include "storage/blocksstable/ob_block_manager.h"
 #include "share/config/ob_server_config.h"
-#include "share/rc/ob_server_runtime.h"
+#include <algorithm>
 
 namespace oceanbase
 {
@@ -72,7 +72,20 @@ int ObStorageObjectHandle::report_bad_block() const
 }
 
 
-int ObStorageObjectHandle::async_read(const ObStorageObjectReadInfo &read_info,
+namespace {
+storage_io::BlockAddress block_address(const MacroBlockId &id)
+{
+  return {static_cast<uint64_t>(id.block_index()), id.write_seq()};
+}
+
+int64_t handle_io_timeout_us(const int64_t timeout_ms)
+{
+  return std::min(timeout_ms, config::_data_storage_io_timeout() / 1000L) * 1000L;
+}
+}
+
+int ObStorageObjectHandle::async_read(storage_io::BlockOwner &blocks,
+    const ObStorageObjectReadInfo &read_info,
     std::unique_ptr<storage_io::CallbackAdapter> callback)
 {
   int ret = OB_SUCCESS;
@@ -82,35 +95,71 @@ int ObStorageObjectHandle::async_read(const ObStorageObjectReadInfo &read_info,
     // Keep the old block alive until the new request has acquired its hold.
     const auto previous_group = group_;
     reset();
-    ObStorageObjectHandle next;
-    ret = ObBlockManager::submit_handle_read(
-        read_info.macro_block_id_, read_info.offset_, read_info.size_, read_info.io_desc_,
-        read_info.io_timeout_ms_, std::move(callback), next);
-    if (OB_SUCC(ret)) {
-      *this = next;
+    const auto options = common::make_request_options(
+        read_info.io_desc_, storage_io::RequestMode::Read,
+        read_info.offset_, read_info.size_, handle_io_timeout_us(read_info.io_timeout_ms_));
+    auto read = blocks.submit_block_read(block_address(read_info.macro_block_id_),
+        options, std::move(callback));
+    if (OB_FAIL(common::accept_io_request(std::move(read.request), io_handle_))) {
+    } else if (OB_FAIL(adopt(read_info.macro_block_id_, std::move(read.hold)))) {
+      io_handle_.reset();
     }
   }
   return ret;
 }
 
-int ObStorageObjectHandle::read(const ObStorageObjectReadInfo &read_info,
+int ObStorageObjectHandle::read(storage_io::BlockOwner &blocks,
+    const ObStorageObjectReadInfo &read_info,
     std::unique_ptr<storage_io::CallbackAdapter> callback)
 {
-  const int ret = async_read(read_info, std::move(callback));
+  const int ret = async_read(blocks, read_info, std::move(callback));
   return ret == OB_SUCCESS ? wait() : ret;
 }
 
-int ObStorageObjectHandle::async_write(const ObStorageObjectWriteInfo &write_info)
+int ObStorageObjectHandle::async_write(storage_io::BlockOwner &blocks,
+    const ObStorageObjectWriteInfo &write_info)
 {
   int ret = OB_SUCCESS;
   if (OB_UNLIKELY(!write_info.is_valid())) {
     ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(ObBlockManager::submit_handle_write(macro_id_, write_info, io_handle_))) {
+  } else if (!macro_id_.is_valid()) {
     reset();
+    ret = OB_INVALID_ARGUMENT;
   } else {
-    FLOG_INFO("Async write macro block", K(macro_id_));
+    io_handle_.reset();
+    const auto options = common::make_request_options(
+        write_info.io_desc_, storage_io::RequestMode::Write,
+        write_info.offset_, write_info.size_, handle_io_timeout_us(write_info.io_timeout_ms_));
+    const rust::Slice<const uint8_t> bytes{
+        reinterpret_cast<const uint8_t *>(write_info.buffer_), static_cast<size_t>(write_info.size_)};
+    if (OB_FAIL(common::accept_io_request(
+        blocks.submit_block(block_address(macro_id_), options, bytes, nullptr), io_handle_))) {
+      reset();
+    } else {
+      FLOG_INFO("Async write macro block", K(macro_id_));
+    }
   }
   return ret;
+}
+
+int ObStorageObjectHandle::async_read(const ObStorageObjectReadInfo &read_info,
+    std::unique_ptr<storage_io::CallbackAdapter> callback)
+{
+  auto *blocks = OB_SERVER_BLOCK_MGR.data_file_;
+  return blocks == nullptr ? OB_NOT_INIT : async_read(*blocks, read_info, std::move(callback));
+}
+
+int ObStorageObjectHandle::read(const ObStorageObjectReadInfo &read_info,
+    std::unique_ptr<storage_io::CallbackAdapter> callback)
+{
+  auto *blocks = OB_SERVER_BLOCK_MGR.data_file_;
+  return blocks == nullptr ? OB_NOT_INIT : read(*blocks, read_info, std::move(callback));
+}
+
+int ObStorageObjectHandle::async_write(const ObStorageObjectWriteInfo &write_info)
+{
+  auto *blocks = OB_SERVER_BLOCK_MGR.data_file_;
+  return blocks == nullptr ? OB_NOT_INIT : async_write(*blocks, write_info);
 }
 
 int ObStorageObjectHandle::wait()

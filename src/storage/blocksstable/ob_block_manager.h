@@ -57,32 +57,16 @@ class ObBlockManager final
 public:
   static ObBlockManager &get_instance();
 
-  int prepare_file(const storage_io::ServiceHandle &service,
-      const char *data_dir, const char *sstable_dir, int64_t block_size,
-      int64_t initial_size, int64_t disk_percentage, size_t worker_threads, size_t max_depth);
-  int init(const int64_t block_size);
-  int close_file();
-  int validate_io_threads(size_t worker_threads) const;
+  int init(storage_io::BlockOwner &data_file);
   int fsync_block();
   int check_space_full(int64_t required_size, bool alarm_if_space_full = true) const;
   int submit_read(const MacroBlockId &id, int64_t offset, int64_t size,
       const common::ObIOFlag &flag, int64_t timeout_us,
       std::unique_ptr<storage_io::CallbackAdapter> callback, common::ObIOHandle &handle);
-  static int submit_handle_read(
-      const MacroBlockId &macro_id, const int64_t offset, const int64_t size,
-      const common::ObIOFlag &flag, const int64_t timeout_ms,
-      std::unique_ptr<storage_io::CallbackAdapter> callback, ObStorageObjectHandle &handle);
-  static int submit_handle_write(
-      const MacroBlockId &macro_id, const ObStorageObjectWriteInfo &write_info,
-      common::ObIOHandle &io_handle);
-  int submit_write(const MacroBlockId &id, int64_t offset, const char *buffer, int64_t size,
-      const common::ObIOFlag &flag, int64_t timeout_us, common::ObIOHandle &handle);
-  int start(const int64_t reserved_size);
   void destroy();
   int alloc_object(ObStorageObjectHandle &object_handle);
   int async_write_object(const ObStorageObjectWriteInfo &write_info, ObStorageObjectHandle &handle);
 
-  int64_t get_macro_block_size() const { return default_block_size_; }
   int64_t get_free_macro_block_count() const;
   int64_t get_used_macro_block_count() const;
   int64_t get_max_macro_block_count(int64_t reserved_size) const;
@@ -105,33 +89,23 @@ public:
       storage_io::BlockGroupHandle &group) const;
 
   int get_marker_status(ObMacroBlockMarkerStatus &status);
-  int finish_recovery();
-
-  bool is_started() { return is_started_; }
 
 private:
-  ObBlockManager();
-  ~ObBlockManager();
+  friend class ObStorageObjectHandle;
+
+  ObBlockManager() = default;
 
   int64_t get_total_block_size() const;
 
   bool is_bad_block(const MacroBlockId &macro_block_id);
-  int open_file(int64_t reserved_size);
   int make_growth_policy(storage_io::BlockGrowth &policy) const;
   int64_t get_max_block_size(int64_t reserved_size) const;
-
-  int64_t default_block_size_;
 
   lib::ObMutex bad_block_lock_;
   common::ObArray<ObBadBlockInfo> bad_block_infos_;
 
-  rust::Box<storage_io::BlockOwner> data_file_;
-  char data_path_[common::OB_MAX_FILE_NAME_LENGTH];
-  int64_t initial_file_size_;
-  int64_t disk_percentage_;
-
-  bool is_inited_;
-  bool is_started_;
+  storage_io::BlockOwner *data_file_ = nullptr;
+  bool is_inited_ = false;
 };
 
 

@@ -22,6 +22,8 @@
 #include "share/resource/ob_server_runtime_config.h"
 #include "storage/meta_mem/ob_meta_obj_struct.h"
 
+namespace storage_io { struct BlockOwner; }
+
 namespace oceanbase { namespace storage {
 class ObIServerRuntime;
 class ObLSMeta;
@@ -33,7 +35,7 @@ class StorageMetaService
 {
 public:
   static StorageMetaService &get_instance();
-  int init(ObIServerRuntime &runtime, share::LocalStore &store);
+  int init(ObIServerRuntime &runtime, share::LocalStore &store, storage_io::BlockOwner &blocks);
   int start(bool bootstrap);
   void stop() { ATOMIC_STORE(&is_started_, false); }
   void destroy();
@@ -51,6 +53,7 @@ public:
 private:
   StorageMetaService() = default;
   int recover(bool bootstrap);
+  int finish_block_recovery();
   int write_tablet(const common::ObTabletID &id, int64_t kind, const share::LocalValue &payload);
   static int check_commit(int ret);
   int stage_tablet_root(uint64_t id, bool &inserted);
@@ -59,6 +62,7 @@ private:
   std::mutex roots_mutex_;
   std::map<uint64_t, std::shared_ptr<TabletBlockGroup>> tablet_roots_;
   share::LocalStore *store_ = nullptr;
+  storage_io::BlockOwner *blocks_ = nullptr;
   ObIServerRuntime *runtime_ = nullptr;
   bool is_started_ = false;
   bool need_reserved_ = false;

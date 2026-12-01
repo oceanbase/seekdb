@@ -67,6 +67,11 @@ public:
   const BlockHold &block_hold() const { return group_; }
   const MacroBlockId& get_macro_id() const { return macro_id_; }
   int64_t get_data_size() const { return io_handle_.get_data_size(); }
+  int async_read(storage_io::BlockOwner &blocks, const ObStorageObjectReadInfo &read_info,
+      std::unique_ptr<storage_io::CallbackAdapter> callback = nullptr);
+  int read(storage_io::BlockOwner &blocks, const ObStorageObjectReadInfo &read_info,
+      std::unique_ptr<storage_io::CallbackAdapter> callback = nullptr);
+  int async_write(storage_io::BlockOwner &blocks, const ObStorageObjectWriteInfo &write_info);
   int async_read(const ObStorageObjectReadInfo &read_info,
       std::unique_ptr<storage_io::CallbackAdapter> callback = nullptr);
   int read(const ObStorageObjectReadInfo &read_info,

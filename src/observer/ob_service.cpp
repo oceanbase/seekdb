@@ -720,9 +720,9 @@ int ObService::get_server_resource_info(share::ObServerResourceInfo &resource_in
     // data_disk
     {
       resource_info.data_disk_total_
-          = OB_SERVER_BLOCK_MGR.get_max_macro_block_count(reserved_size) * OB_SERVER_BLOCK_MGR.get_macro_block_size();
+          = OB_SERVER_BLOCK_MGR.get_max_macro_block_count(reserved_size) * OB_DEFAULT_MACRO_BLOCK_SIZE;
       resource_info.data_disk_in_use_
-          = OB_SERVER_BLOCK_MGR.get_used_macro_block_count() * OB_SERVER_BLOCK_MGR.get_macro_block_size();
+          = OB_SERVER_BLOCK_MGR.get_used_macro_block_count() * OB_DEFAULT_MACRO_BLOCK_SIZE;
       if (auto *tmp_files = share::server_service<tmp_file::ObTmpFileManager>(); OB_NOT_NULL(tmp_files)) {
         int64_t tmp_data_bytes = 0;
         int64_t tmp_occupied_bytes = 0;
