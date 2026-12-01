@@ -374,11 +374,6 @@ int ObCmdExecutor::execute(ObExecContext &ctx, ObICmd &cmd)
         DEFINE_EXECUTE_CMD(AnalyzeTableStmt, AnalyzeTableExecutor);
         break;
       }
-      case stmt::T_SET_TABLE_COMMENT:
-      case stmt::T_SET_COLUMN_COMMENT: {
-        DEFINE_EXECUTE_CMD(ObAlterTableStmt, ObAlterTableExecutor);
-        break;
-      }
       default: {
         ret = OB_ERR_UNEXPECTED;
         LOG_WARN("unknow cmd type", "cmd_type", cmd.get_cmd_type(), "T_MAX", T_MAX);

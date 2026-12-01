@@ -35,13 +35,14 @@ class ObSQLSessionInfo;
 
 namespace command
 {
+struct AlterTableExecutionAdapter;
 int set_drop_index_stmt_str(obcall::ObDropIndexArg &drop_index_arg, common::ObIAllocator &allocator);
 } // namespace command
 
 class ObCreateIndexExecutor
 {
 public:
-  friend class ObAlterTableExecutor;
+  friend struct command::AlterTableExecutionAdapter;
   int execute(ObExecContext &ctx, ObCreateIndexStmt &stmt);
 private:
   int sync_check_index_status(sql::ObSQLSessionInfo &my_session,

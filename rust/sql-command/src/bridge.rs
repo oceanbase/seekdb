@@ -83,6 +83,11 @@ use crate::routine_mutation::{
     RoutineName, RoutineTarget,
 };
 use crate::storage_admin::{self, StorageOutcome, StorageService, Tracepoint};
+use crate::table_alteration::{
+    AddedIndex, AlterTableService, AlterationError, ConstraintFact, ConstraintKind,
+    ConstraintValidation, ForeignKeyFact, IndexAction, PreparedAlteration, SubmittedAlteration,
+    TableAlteration,
+};
 use crate::table_comparison::{
     self, Column, ComparisonCatalog, ComparisonFacts, MergeError, MergeSession, TableComparison,
 };
@@ -484,6 +489,60 @@ mod ffi {
         cipher: &'a [u8],
         issuer: &'a [u8],
         subject: &'a [u8],
+    }
+
+    enum AlterIndexAction {
+        AddObserved,
+        AddInternal,
+        Drop,
+        Other,
+    }
+
+    enum AlterConstraintMode {
+        None,
+        Add,
+        ChangeState,
+    }
+
+    enum AlterConstraintKind {
+        Check,
+        NotNull,
+        Unknown,
+    }
+
+    struct PreparedAlterationFact {
+        code: i32,
+        update_global_indexes: bool,
+        drop_or_truncate_partition: bool,
+        constraints: AlterConstraintMode,
+        has_foreign_key: bool,
+        modify_fk_state: bool,
+        modify_fk_validation: bool,
+        foreign_key_validated: bool,
+    }
+
+    struct AlterConstraintFact {
+        kind: AlterConstraintKind,
+        validated: bool,
+        modify_validation: bool,
+        column_count: usize,
+        valid_column: bool,
+    }
+
+    struct AlterIndexActions {
+        code: i32,
+        actions: Vec<AlterIndexAction>,
+    }
+
+    struct AlterationSubmissionFact {
+        code: i32,
+        tasks: Vec<i64>,
+        primary_task: i64,
+        retry: bool,
+        verify_indexes: bool,
+        rebuild: bool,
+        instant_drop_with_lob: bool,
+        index_results: usize,
     }
 
     enum TableOptionPass {
@@ -1594,6 +1653,43 @@ mod ffi {
             account: &Node,
         ) -> UserIdentityFact;
         fn check_account_password(ctx: Pin<&mut ObResolverParams>, password: &[u8]) -> i32;
+        type AlterTableExecutionAdapter;
+        fn prepare_alter_table(ctx: Pin<&mut AlterTableExecutionAdapter>)
+            -> PreparedAlterationFact;
+        fn alter_constraint_facts(ctx: &AlterTableExecutionAdapter) -> Vec<AlterConstraintFact>;
+        fn omit_constraint_validation(ctx: Pin<&mut AlterTableExecutionAdapter>, constraint: usize);
+        fn read_alter_index_actions(ctx: Pin<&mut AlterTableExecutionAdapter>)
+            -> AlterIndexActions;
+        fn submit_alteration(
+            ctx: Pin<&mut AlterTableExecutionAdapter>,
+            order: &[usize],
+        ) -> AlterationSubmissionFact;
+        fn submit_partition_exchange(
+            ctx: Pin<&mut AlterTableExecutionAdapter>,
+        ) -> AlterationSubmissionFact;
+        fn wait_alter_task(
+            ctx: Pin<&mut AlterTableExecutionAdapter>,
+            task: i64,
+            retry: bool,
+            cancellable: bool,
+        ) -> i32;
+        fn refresh_alter_schema(ctx: Pin<&mut AlterTableExecutionAdapter>) -> i32;
+        fn observe_alter_added_index(
+            ctx: Pin<&mut AlterTableExecutionAdapter>,
+            action: usize,
+            result: usize,
+        ) -> i32;
+        fn observe_alter_partition_index(
+            ctx: Pin<&mut AlterTableExecutionAdapter>,
+            result: usize,
+        ) -> i32;
+        fn discard_alter_added_index(
+            ctx: Pin<&mut AlterTableExecutionAdapter>,
+            action: usize,
+            result: usize,
+        ) -> i32;
+        fn observe_failed_alter_index(ctx: Pin<&mut AlterTableExecutionAdapter>);
+
         type CreateTableCompileAdapter;
         fn resolve_creation_target(
             ctx: Pin<&mut CreateTableCompileAdapter>,
@@ -2082,6 +2178,14 @@ mod ffi {
             mode: TaskWaitMode,
             retry_at_executor: bool,
         ) -> TaskWaitResult;
+
+        type TableAlterationBinding;
+        fn bind_table_alteration(statement: &Node) -> Box<TableAlterationBinding>;
+        fn alteration_is_bound(self: &TableAlterationBinding) -> bool;
+        fn execute_table_alteration(
+            self: &TableAlterationBinding,
+            ctx: Pin<&mut AlterTableExecutionAdapter>,
+        ) -> i32;
 
         type TableCreationBinding;
         fn bind_table_creation(
@@ -5150,6 +5254,152 @@ fn user_tls_input(tls: &TlsPolicy) -> ffi::UserTlsInput<'_> {
         cipher: tls.cipher.as_deref().unwrap_or_default(),
         issuer: tls.issuer.as_deref().unwrap_or_default(),
         subject: tls.subject.as_deref().unwrap_or_default(),
+    }
+}
+
+struct AlterTableServiceWire<'a>(Pin<&'a mut ffi::AlterTableExecutionAdapter>);
+
+fn alteration_submission(fact: ffi::AlterationSubmissionFact) -> Result<SubmittedAlteration, i32> {
+    service_result(fact.code)?;
+    Ok(SubmittedAlteration {
+        tasks: fact.tasks,
+        primary_task: fact.primary_task,
+        retry: fact.retry,
+        verify_indexes: fact.verify_indexes,
+        rebuild: fact.rebuild,
+        instant_drop_with_lob: fact.instant_drop_with_lob,
+        index_results: fact.index_results,
+    })
+}
+
+impl AlterTableService for AlterTableServiceWire<'_> {
+    type Error = i32;
+
+    fn prepare(&mut self) -> Result<PreparedAlteration, i32> {
+        let fact = ffi::prepare_alter_table(self.0.as_mut());
+        service_result(fact.code)?;
+        let constraints = match fact.constraints {
+            ffi::AlterConstraintMode::None => ConstraintValidation::None,
+            ffi::AlterConstraintMode::Add => ConstraintValidation::Add,
+            ffi::AlterConstraintMode::ChangeState => ConstraintValidation::ChangeState,
+            _ => return Err(ERR_UNEXPECTED),
+        };
+        Ok(PreparedAlteration {
+            update_global_indexes: fact.update_global_indexes,
+            drop_or_truncate_partition: fact.drop_or_truncate_partition,
+            constraints,
+            foreign_key: fact.has_foreign_key.then_some(ForeignKeyFact {
+                modify_state: fact.modify_fk_state,
+                modify_validation: fact.modify_fk_validation,
+                validated: fact.foreign_key_validated,
+            }),
+        })
+    }
+
+    fn constraints(&mut self) -> Vec<ConstraintFact> {
+        ffi::alter_constraint_facts(&self.0)
+            .into_iter()
+            .map(|fact| ConstraintFact {
+                kind: match fact.kind {
+                    ffi::AlterConstraintKind::Check => ConstraintKind::Check,
+                    ffi::AlterConstraintKind::NotNull => ConstraintKind::NotNull,
+                    _ => ConstraintKind::Unknown,
+                },
+                validated: fact.validated,
+                modify_validation: fact.modify_validation,
+                column_count: fact.column_count,
+                valid_column: fact.valid_column,
+            })
+            .collect()
+    }
+
+    fn mark_validation_unneeded(&mut self, constraint: usize) {
+        ffi::omit_constraint_validation(self.0.as_mut(), constraint);
+    }
+
+    fn index_actions(&mut self) -> Result<Vec<IndexAction>, i32> {
+        let fact = ffi::read_alter_index_actions(self.0.as_mut());
+        service_result(fact.code)?;
+        fact.actions
+            .into_iter()
+            .map(|action| match action {
+                ffi::AlterIndexAction::AddObserved => Ok(IndexAction::Add(AddedIndex::Observed)),
+                ffi::AlterIndexAction::AddInternal => {
+                    Ok(IndexAction::Add(AddedIndex::InternalBuild))
+                }
+                ffi::AlterIndexAction::Drop => Ok(IndexAction::Drop),
+                ffi::AlterIndexAction::Other => Ok(IndexAction::Other),
+                _ => Err(ERR_UNEXPECTED),
+            })
+            .collect()
+    }
+
+    fn submit_alteration(&mut self, order: &[usize]) -> Result<SubmittedAlteration, i32> {
+        alteration_submission(ffi::submit_alteration(self.0.as_mut(), order))
+    }
+
+    fn exchange_partition(&mut self) -> Result<SubmittedAlteration, i32> {
+        alteration_submission(ffi::submit_partition_exchange(self.0.as_mut()))
+    }
+
+    fn wait(&mut self, task: i64, retry: bool, cancellable: bool) -> Result<(), i32> {
+        service_result(ffi::wait_alter_task(
+            self.0.as_mut(),
+            task,
+            retry,
+            cancellable,
+        ))
+    }
+
+    fn refresh_schema(&mut self) -> Result<(), i32> {
+        service_result(ffi::refresh_alter_schema(self.0.as_mut()))
+    }
+
+    fn check_own_index(&mut self, action: usize, result: usize) -> Result<(), i32> {
+        service_result(ffi::observe_alter_added_index(
+            self.0.as_mut(),
+            action,
+            result,
+        ))
+    }
+
+    fn check_partition_index(&mut self, result: usize) -> Result<(), i32> {
+        service_result(ffi::observe_alter_partition_index(self.0.as_mut(), result))
+    }
+
+    fn drop_added_index(&mut self, action: usize, result: usize) -> Result<(), i32> {
+        service_result(ffi::discard_alter_added_index(
+            self.0.as_mut(),
+            action,
+            result,
+        ))
+    }
+
+    fn observe_failed_index(&mut self) {
+        ffi::observe_failed_alter_index(self.0.as_mut());
+    }
+}
+
+struct TableAlterationBinding(Option<TableAlteration>);
+
+fn bind_table_alteration(statement: &Node) -> Box<TableAlterationBinding> {
+    Box::new(TableAlterationBinding(TableAlteration::bind(statement)))
+}
+
+impl TableAlterationBinding {
+    fn alteration_is_bound(&self) -> bool {
+        self.0.is_some()
+    }
+
+    fn execute_table_alteration(&self, ctx: Pin<&mut ffi::AlterTableExecutionAdapter>) -> i32 {
+        let Some(command) = &self.0 else {
+            return ERR_UNEXPECTED;
+        };
+        match command.execute(&mut AlterTableServiceWire(ctx)) {
+            Ok(()) => 0,
+            Err(AlterationError::Service(code)) => code,
+            Err(_) => ERR_UNEXPECTED,
+        }
     }
 }
 

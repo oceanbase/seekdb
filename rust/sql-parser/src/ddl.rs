@@ -1077,6 +1077,22 @@ pub(crate) fn drop_index_relation(node: &Node) -> &Node {
 pub(crate) fn alter_table_relation(node: &Node) -> &Node {
     &node.children[0]
 }
+pub struct AlterTableSyntax<'a> {
+    pub name: TableNameSyntax<'a>,
+    pub actions: &'a [Node],
+    pub hints: &'a [Node],
+}
+
+impl Node {
+    pub fn alter_table(&self) -> Option<AlterTableSyntax<'_>> {
+        (self.kind == Kind::AlterTable).then(|| AlterTableSyntax {
+            name: TableNameSyntax::from_relation(alter_table_relation(self)),
+            actions: alter_table_actions(self),
+            hints: crate::query::query_hints(self),
+        })
+    }
+}
+
 pub(crate) fn alter_table_actions(node: &Node) -> &[Node] {
     &node.children[1].children
 }

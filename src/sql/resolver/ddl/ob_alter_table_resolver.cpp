@@ -16,6 +16,7 @@
 
 #define USING_LOG_PREFIX SQL_RESV
 #include "rust/config.h"
+#include "sql/resolver/ddl/alter_table_command.h"
 #include "sql/resolver/ddl/ob_alter_table_resolver.h"
 #include "sql/resolver/expr/ob_raw_expr_part_expr_checker.h"
 #include "sql/resolver/dml/ob_delete_resolver.h"
@@ -59,9 +60,8 @@ int ObAlterTableResolver::resolve(const peg::Node &parse_tree)
     ret = OB_ERR_UNEXPECTED;
     SQL_RESV_LOG(WARN, "session_info should not be null", K(ret));
   } else {
-    ObAlterTableStmt *alter_table_stmt = NULL;
-    //create alter table stmt
-    if (NULL == (alter_table_stmt = create_stmt<ObAlterTableStmt>())) {
+    AlterTableCommandStmt *alter_table_stmt = nullptr;
+    if (NULL == (alter_table_stmt = create_stmt<AlterTableCommandStmt>())) {
       ret = OB_ALLOCATE_MEMORY_FAILED;
       SQL_RESV_LOG(ERROR, "failed to create alter table stmt", K(ret));
     } else if (OB_FAIL(alter_table_stmt->set_tz_info_wrap(session_info_->get_tz_info_wrap()))) {
@@ -195,6 +195,14 @@ int ObAlterTableResolver::resolve(const peg::Node &parse_tree)
       const ObTableSchema *tbl_schema = nullptr;
       if (OB_FAIL(get_table_schema_for_check(tbl_schema))) {
       } else if (OB_ISNULL(tbl_schema)) {
+        ret = OB_ERR_UNEXPECTED;
+      }
+    }
+    if (OB_SUCC(ret)) {
+      auto request = command::bind_table_alteration(parse_tree);
+      if (request->alteration_is_bound()) {
+        alter_table_stmt->set_alteration_request(std::move(request));
+      } else {
         ret = OB_ERR_UNEXPECTED;
       }
     }

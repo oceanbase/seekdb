@@ -105,6 +105,8 @@ private:
 };
 
 class ObAlterTableStmt;
+namespace command { struct AlterTableExecutionAdapter; }
+
 class ObAlterTableExecutor
 {
 public:
@@ -124,23 +126,7 @@ private:
       ObString first_stmt,
       const bool need_modify_notnull_validate);
 
-  int alter_table_rpc_v2(
-      obcall::ObAlterTableArg &alter_table_arg,
-      obcall::ObAlterTableRes &res,
-      common::ObIAllocator &allocator,
-      ObSQLSessionInfo *my_session,
-      query::ObIRootCommandService &root_commands,
-      query::ObIQueryRuntimeEnvironment &runtime_environment,
-      query::ObILocalCommandService &local_commands);
-
-  int alter_table_exchange_partition_rpc(
-      obcall::ObExchangePartitionArg &exchange_partition_arg,
-      obcall::ObAlterTableRes &res,
-      ObSQLSessionInfo *my_session,
-      query::ObIRootCommandService &root_commands);
-
-  int need_check_constraint_validity(obcall::ObAlterTableArg &alter_table_arg, bool &need_check);
-
+  friend struct command::AlterTableExecutionAdapter;
 
   int check_alter_partition(
       ObExecContext &ctx,

@@ -1,0 +1,49 @@
+CREATE TABLE alteration_binding (id INT PRIMARY KEY, score INT, KEY alteration_old_idx(score));
+INSERT INTO alteration_binding VALUES (1, 2), (2, 2), (3, -5);
+ALTER TABLE alteration_binding ADD COLUMN mark INT DEFAULT 7;
+ALTER TABLE alteration_binding DROP INDEX alteration_old_idx, ADD INDEX alteration_new_idx(score);
+ERROR HY000: Operation not allowed now
+ALTER TABLE alteration_binding DROP INDEX alteration_old_idx;
+ALTER TABLE alteration_binding ADD INDEX alteration_new_idx(score);
+SELECT id, score, mark FROM alteration_binding ORDER BY id;
+id	score	mark
+1	2	7
+2	2	7
+3	-5	7
+SELECT DISTINCT INDEX_NAME FROM information_schema.statistics WHERE TABLE_SCHEMA = 'test' AND TABLE_NAME = 'alteration_binding' ORDER BY INDEX_NAME;
+INDEX_NAME
+alteration_new_idx
+PRIMARY
+ALTER TABLE alteration_binding ADD UNIQUE INDEX alteration_unique_idx(score);
+ERROR 23000: Duplicate entry '2' for key 'alteration_unique_idx'
+SELECT COUNT(*) AS failed_index FROM information_schema.statistics WHERE TABLE_SCHEMA = 'test' AND TABLE_NAME = 'alteration_binding' AND INDEX_NAME = 'alteration_unique_idx';
+failed_index
+0
+ALTER TABLE alteration_binding ADD CONSTRAINT alteration_score_check CHECK (score > 0);
+ERROR HY000: check constraint violated
+UPDATE alteration_binding SET score = 5 WHERE id = 3;
+ALTER TABLE alteration_binding ADD CONSTRAINT alteration_score_check CHECK (score > 0);
+INSERT INTO alteration_binding (id, score) VALUES (4, 0);
+ERROR HY000: check constraint violated
+CREATE TABLE alteration_part (id INT PRIMARY KEY) PARTITION BY RANGE (id) (PARTITION p0 VALUES LESS THAN (10), PARTITION p1 VALUES LESS THAN (MAXVALUE));
+CREATE TABLE alteration_exchange (id INT PRIMARY KEY);
+INSERT INTO alteration_part VALUES (1), (12);
+INSERT INTO alteration_exchange VALUES (2);
+ALTER TABLE alteration_part EXCHANGE PARTITION p0 WITH TABLE alteration_exchange WITHOUT VALIDATION;
+SELECT id FROM alteration_part ORDER BY id;
+id
+2
+12
+SELECT id FROM alteration_exchange;
+id
+1
+ALTER TABLE alteration_part TRUNCATE PARTITION p1;
+SELECT id FROM alteration_part;
+id
+2
+CREATE USER alteration_reader;
+GRANT SELECT ON test.* TO alteration_reader;
+ALTER TABLE alteration_binding ADD COLUMN denied_column INT;
+ERROR 42000: ALTER command denied to user 'alteration_reader'@'%' for table 'alteration_binding'
+DROP USER alteration_reader;
+DROP TABLE alteration_binding, alteration_part, alteration_exchange;
