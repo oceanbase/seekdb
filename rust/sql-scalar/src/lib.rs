@@ -256,6 +256,7 @@ pub enum SignedOperation {
     Sub,
     Mul,
     Div,
+    Mod,
 }
 
 impl SignedOperation {
@@ -265,6 +266,8 @@ impl SignedOperation {
             Self::Sub => left.checked_sub(right),
             Self::Mul => left.checked_mul(right),
             Self::Div => left.checked_div(right),
+            Self::Mod if right == -1 => Some(0),
+            Self::Mod => left.checked_rem(right),
         }
     }
 }
@@ -281,6 +284,7 @@ pub enum BinaryOp {
     SubSigned,
     MulSigned,
     DivSigned(DivisionByZero),
+    ModSigned(DivisionByZero),
     Decimal(DecimalOp, DecimalType),
     Eq,
     Ne,
@@ -344,7 +348,7 @@ impl BinaryOp {
                     Err(error) => Err(Error::Decimal(error)),
                 };
             }
-            AddSigned | SubSigned | MulSigned | DivSigned(_) => {
+            AddSigned | SubSigned | MulSigned | DivSigned(_) | ModSigned(_) => {
                 let (Value::Signed(left), Value::Signed(right)) = (left, right) else {
                     return Err(Error::TypeMismatch);
                 };
@@ -352,13 +356,14 @@ impl BinaryOp {
                     AddSigned => SignedOperation::Add,
                     SubSigned => SignedOperation::Sub,
                     MulSigned => SignedOperation::Mul,
-                    DivSigned(policy) if *right == 0 => {
+                    DivSigned(policy) | ModSigned(policy) if *right == 0 => {
                         return match policy {
                             DivisionByZero::Null => Ok(Value::Null),
                             DivisionByZero::Error => Err(Error::DivisionByZero),
                         };
                     }
                     DivSigned(_) => SignedOperation::Div,
+                    ModSigned(_) => SignedOperation::Mod,
                     _ => unreachable!(),
                 };
                 return operation.checked(*left, *right).map(Value::Signed).ok_or(Error::Overflow {

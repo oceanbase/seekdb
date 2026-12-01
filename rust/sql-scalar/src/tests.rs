@@ -63,6 +63,8 @@ fn signed_arithmetic_reports_overflow_and_handles_division_mode() {
         Node::Binary(BinaryOp::AddSigned, 0, 2),
         Node::Binary(BinaryOp::DivSigned(DivisionByZero::Null), 1, 3),
         Node::Binary(BinaryOp::DivSigned(DivisionByZero::Null), 1, 2),
+        Node::Binary(BinaryOp::ModSigned(DivisionByZero::Null), 1, 2),
+        Node::Binary(BinaryOp::ModSigned(DivisionByZero::Error), 1, 3),
     ])
     .unwrap();
 
@@ -88,6 +90,8 @@ fn signed_arithmetic_reports_overflow_and_handles_division_mode() {
             right: -1
         })
     );
+    assert_eq!(program.evaluate(7, &[]), Ok(Value::Signed(0)));
+    assert_eq!(program.evaluate(8, &[]), Err(Error::DivisionByZero));
 }
 
 #[test]

@@ -742,11 +742,16 @@ int ObPLExecState::execute_native(bool &used)
       case Kind::IntegerOutOfRange:
         ret = OB_DATA_OUT_OF_RANGE;
         break;
+      case Kind::DivisionByZero:
+        ret = OB_DIVISION_BY_ZERO;
+        break;
       case Kind::Overflow: {
         char expression[80];
+        const char symbol[] = {static_cast<char>(result.overflow_op), '\0'};
+        const char *operation = result.overflow_op == '/' ? "div" : symbol;
         int64_t position = 0;
-        databuff_printf(expression, sizeof(expression), position, "'(%" PRId64 " %c %" PRId64 ")'",
-            result.overflow_left, result.overflow_op, result.overflow_right);
+        databuff_printf(expression, sizeof(expression), position, "'(%" PRId64 " %s %" PRId64 ")'",
+            result.overflow_left, operation, result.overflow_right);
         ret = OB_OPERATE_OVERFLOW;
         LOG_USER_ERROR(OB_OPERATE_OVERFLOW, "BIGINT", expression);
         break;

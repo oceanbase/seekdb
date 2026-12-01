@@ -619,6 +619,8 @@ private:
         return signed_result || decimal_result;
       case T_OP_MUL: op = decimal_result ? ExpressionOp::MulDecimal : ExpressionOp::MulSigned;
         return signed_result || decimal_result;
+      case T_OP_INT_DIV: op = ExpressionOp::DivSigned; return signed_result;
+      case T_OP_MOD: op = ExpressionOp::ModSigned; return signed_result;
       case T_OP_EQ: op = ExpressionOp::Eq; return true;
       case T_OP_NE: op = ExpressionOp::Ne; return true;
       case T_OP_LT: op = ExpressionOp::Lt; return true;

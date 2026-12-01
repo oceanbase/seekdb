@@ -16,8 +16,8 @@ use crate::{
     Completion, Event, Fault, FrameId, Instruction, Program, RequestId, Return, Runtime, SqlReply,
 };
 use sql_scalar::{
-    BinaryOp, CalendarDate, CalendarDateTime, DecimalDisplay, DecimalOp, DecimalType, IntegerOverflow,
-    IntegerType, IntegerWidth, Node, Temporal, TextCollation, Value,
+    BinaryOp, CalendarDate, CalendarDateTime, DecimalDisplay, DecimalOp, DecimalType,
+    DivisionByZero, IntegerOverflow, IntegerType, IntegerWidth, Node, Temporal, TextCollation, Value,
 };
 use std::sync::Arc;
 
@@ -71,6 +71,8 @@ mod ffi {
         AddSigned,
         SubSigned,
         MulSigned,
+        DivSigned,
+        ModSigned,
         AddDecimal,
         SubDecimal,
         MulDecimal,
@@ -406,6 +408,8 @@ fn expression(spec: &ffi::ExpressionSpec, slots: usize) -> Option<Node> {
         Op::AddSigned => binary(BinaryOp::AddSigned),
         Op::SubSigned => binary(BinaryOp::SubSigned),
         Op::MulSigned => binary(BinaryOp::MulSigned),
+        Op::DivSigned => binary(BinaryOp::DivSigned(DivisionByZero::Null)),
+        Op::ModSigned => binary(BinaryOp::ModSigned(DivisionByZero::Null)),
         Op::AddDecimal | Op::SubDecimal | Op::MulDecimal => {
             let operation = match spec.op {
                 Op::AddDecimal => DecimalOp::Add,
@@ -695,6 +699,7 @@ impl From<Event> for ffi::StepResult {
                     sql_scalar::SignedOperation::Sub => b'-',
                     sql_scalar::SignedOperation::Mul => b'*',
                     sql_scalar::SignedOperation::Div => b'/',
+                    sql_scalar::SignedOperation::Mod => b'%',
                 },
                 overflow_left: left,
                 overflow_right: right,
