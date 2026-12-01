@@ -478,10 +478,28 @@ private:
           return false;
         }
         const auto &source = child->get_result_type();
-        return (source.is_null()
-            || (bounded_decimal_type(source) && source.get_scale() <= target.get_scale()
-                && source.get_precision() - source.get_scale() <= target.get_precision() - target.get_scale()))
-            && expression(child, root, depth + 1);
+        if (source.is_null()) {
+          return expression(child, root, depth + 1);
+        }
+        if (!bounded_decimal_type(source)) {
+          return false;
+        }
+        if (source.get_scale() <= target.get_scale()
+            && source.get_precision() - source.get_scale() <= target.get_precision() - target.get_scale()) {
+          return expression(child, root, depth + 1);
+        }
+        size_t operand = 0;
+        if (!column_conversion || !expression(child, operand, depth + 1)) {
+          return false;
+        }
+        spec.op = ExpressionOp::CastDecimal;
+        spec.precision = static_cast<uint8_t>(target.get_precision());
+        spec.scale = static_cast<uint8_t>(target.get_scale());
+        spec.strict = is_strict_mode(function_.get_exec_env().get_sql_mode());
+        spec.operands.push_back(operand);
+        root = expressions_.size();
+        expressions_.push_back(std::move(spec));
+        return true;
       }
       if (floating || temporal || bit) {
         if (child == nullptr) {

@@ -195,6 +195,8 @@ fn decimal_cast_checks_rounding_overflow_and_preserves_sign_at_the_boundary() {
     let narrow = DecimalType::new(3, 1).unwrap();
     let value = Decimal::parse_literal(b"-99.95", wide).unwrap();
     assert_eq!(value.cast(narrow), Err(DecimalError::OutOfRange));
+    let clamped = value.cast_with_overflow(narrow, OverflowPolicy::Clamp).unwrap();
+    assert_eq!(clamped.to_sql_text(), "-99.9");
     assert_eq!(
         Decimal::from_signed_bytes(&value.signed_bytes(), value.scale()),
         Ok(value)
@@ -212,12 +214,12 @@ fn signed_casts_use_the_resolved_width_and_overflow_policy() {
         Node::CastInteger {
             input: 0,
             target,
-            overflow: IntegerOverflow::Error,
+            overflow: OverflowPolicy::Error,
         },
         Node::CastInteger {
             input: 0,
             target,
-            overflow: IntegerOverflow::Clamp,
+            overflow: OverflowPolicy::Clamp,
         },
     ])
     .unwrap();
@@ -246,15 +248,15 @@ fn unsigned_casts_use_the_resolved_width_and_preserve_u64_values() {
     let narrow = IntegerType::Unsigned(width);
     let full_range = Value::Unsigned(u64::MAX);
     assert_eq!(
-        narrow.convert(&full_range, IntegerOverflow::Error),
+        narrow.convert(&full_range, OverflowPolicy::Error),
         Err(Error::UnsignedOutOfRange { width, value: u64::MAX })
     );
     assert_eq!(
-        narrow.convert(&full_range, IntegerOverflow::Clamp),
+        narrow.convert(&full_range, OverflowPolicy::Clamp),
         Ok(Value::Unsigned(16_777_215))
     );
     assert_eq!(
-        IntegerType::Unsigned(IntegerWidth::Bits64).convert(&full_range, IntegerOverflow::Error),
+        IntegerType::Unsigned(IntegerWidth::Bits64).convert(&full_range, OverflowPolicy::Error),
         Ok(full_range)
     );
 }

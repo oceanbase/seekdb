@@ -226,20 +226,20 @@ pub enum IntegerType {
 }
 
 impl IntegerType {
-    pub fn convert(self, value: &Value, overflow: IntegerOverflow) -> Result<Value, Error> {
+    pub fn convert(self, value: &Value, overflow: OverflowPolicy) -> Result<Value, Error> {
         match (self, value) {
             (_, Value::Null) => Ok(Value::Null),
             (Self::Signed(width), &Value::Signed(value)) => {
                 let max = (width.unsigned_max() >> 1) as i64;
                 let clamped = value.clamp(-max - 1, max);
-                if clamped != value && overflow == IntegerOverflow::Error {
+                if clamped != value && overflow == OverflowPolicy::Error {
                     return Err(Error::SignedOutOfRange { width, value });
                 }
                 Ok(Value::Signed(clamped))
             }
             (Self::Unsigned(width), &Value::Unsigned(value)) => {
                 let clamped = value.min(width.unsigned_max());
-                if clamped != value && overflow == IntegerOverflow::Error {
+                if clamped != value && overflow == OverflowPolicy::Error {
                     return Err(Error::UnsignedOutOfRange { width, value });
                 }
                 Ok(Value::Unsigned(clamped))
@@ -250,7 +250,7 @@ impl IntegerType {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum IntegerOverflow {
+pub enum OverflowPolicy {
     Clamp,
     Error,
 }
@@ -410,7 +410,12 @@ pub enum Node {
     CastInteger {
         input: NodeId,
         target: IntegerType,
-        overflow: IntegerOverflow,
+        overflow: OverflowPolicy,
+    },
+    CastDecimal {
+        input: NodeId,
+        target: DecimalType,
+        overflow: OverflowPolicy,
     },
     Case {
         arms: Vec<(NodeId, NodeId)>,
@@ -473,7 +478,7 @@ impl Program {
                         visit(*child)?;
                     }
                 }
-                Node::CastInteger { input, .. } => visit(*input)?,
+                Node::CastInteger { input, .. } | Node::CastDecimal { input, .. } => visit(*input)?,
             }
             costs.push((depth, size));
         }
@@ -533,6 +538,13 @@ impl Program {
                 target,
                 overflow,
             } => target.convert(&child(*input)?, *overflow),
+            Node::CastDecimal { input, target, overflow } => match child(*input)? {
+                Value::Null => Ok(Value::Null),
+                Value::Decimal(value) => value.cast_with_overflow(*target, *overflow)
+                    .map(|decimal| Value::Decimal(Arc::new(decimal)))
+                    .map_err(Error::Decimal),
+                _ => Err(Error::TypeMismatch),
+            },
             Node::Case { arms, otherwise } => {
                 for &(condition, value) in arms {
                     if child(condition)?.truth()? == Truth::True {

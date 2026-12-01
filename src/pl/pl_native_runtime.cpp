@@ -874,7 +874,7 @@ int ObPLExecState::execute_native(bool &used)
         ret = OB_ER_SP_CURSOR_NOT_OPEN;
         LOG_USER_ERROR(OB_ER_SP_CURSOR_NOT_OPEN);
         break;
-      case Kind::IntegerOutOfRange:
+      case Kind::ValueOutOfRange:
         ret = OB_DATA_OUT_OF_RANGE;
         break;
       case Kind::DivisionByZero:

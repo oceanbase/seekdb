@@ -17,7 +17,7 @@ use crate::{
 };
 use sql_scalar::{
     BinaryOp, CalendarDate, CalendarDateTime, DecimalDisplay, DecimalOp, DecimalType,
-    DivisionByZero, IntegerOverflow, IntegerType, IntegerWidth, Node, Temporal, TextCollation, Value,
+    DivisionByZero, OverflowPolicy, IntegerType, IntegerWidth, Node, Temporal, TextCollation, Value,
 };
 use std::sync::Arc;
 
@@ -92,6 +92,7 @@ mod ffi {
         IsNotNull,
         CastSigned,
         CastUnsigned,
+        CastDecimal,
     }
 
     struct ExpressionSpec {
@@ -144,7 +145,7 @@ mod ffi {
         ReturnVoid,
         ReturnValue,
         Overflow,
-        IntegerOutOfRange,
+        ValueOutOfRange,
         CursorAlreadyOpen,
         CursorNotOpen,
         DivisionByZero,
@@ -419,6 +420,7 @@ fn expression(spec: &ffi::ExpressionSpec, slots: usize) -> Option<Node> {
         let [child] = *operands else { return None };
         Some(node(child))
     };
+    let overflow = if spec.strict { OverflowPolicy::Error } else { OverflowPolicy::Clamp };
     match spec.op {
         Op::Input if spec.input < slots && operands.is_empty() => Some(Node::Input(spec.input)),
         Op::Constant if operands.is_empty() => Some(Node::Constant(spec.value.to_native()?)),
@@ -458,11 +460,6 @@ fn expression(spec: &ffi::ExpressionSpec, slots: usize) -> Option<Node> {
                 64 => IntegerWidth::Bits64,
                 _ => return None,
             };
-            let overflow = if spec.strict {
-                IntegerOverflow::Error
-            } else {
-                IntegerOverflow::Clamp
-            };
             let target = if spec.op == Op::CastSigned {
                 IntegerType::Signed(width)
             } else {
@@ -471,6 +468,14 @@ fn expression(spec: &ffi::ExpressionSpec, slots: usize) -> Option<Node> {
             Some(Node::CastInteger {
                 input,
                 target,
+                overflow,
+            })
+        }
+        Op::CastDecimal => {
+            let [input] = *operands else { return None };
+            Some(Node::CastDecimal {
+                input,
+                target: DecimalType::new(spec.precision, spec.scale).ok()?,
                 overflow,
             })
         }
@@ -732,9 +737,10 @@ impl From<Event> for ffi::StepResult {
             }
             Event::Complete(Err(Fault::Scalar(
                 sql_scalar::Error::SignedOutOfRange { .. }
-                | sql_scalar::Error::UnsignedOutOfRange { .. },
+                | sql_scalar::Error::UnsignedOutOfRange { .. }
+                | sql_scalar::Error::Decimal(sql_scalar::DecimalError::OutOfRange),
             ))) => {
-                Self::new(Kind::IntegerOutOfRange)
+                Self::new(Kind::ValueOutOfRange)
             }
             Event::Complete(Err(Fault::Sql(condition))) => Self {
                 error_code: condition.code,

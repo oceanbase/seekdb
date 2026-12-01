@@ -1,0 +1,32 @@
+CALL strict_d(12.3450, @number);
+SHOW WARNINGS;
+Level	Code	Message
+SELECT @number;
+@number
+12.35
+CALL strict_d(-12.3450, @number);
+SHOW WARNINGS;
+Level	Code	Message
+SELECT @number;
+@number
+-12.35
+CALL strict_d(999.9950, @number);
+ERROR 22003: Out of range value for column
+CALL relaxed_d(12.3450, @number);
+SHOW WARNINGS;
+Level	Code	Message
+SELECT @number;
+@number
+12.35
+CALL relaxed_d(999.9950, @number);
+SHOW WARNINGS;
+Level	Code	Message
+SELECT @number;
+@number
+999.99
+CALL relaxed_d(-999.9950, @number);
+SHOW WARNINGS;
+Level	Code	Message
+SELECT @number;
+@number
+-999.99

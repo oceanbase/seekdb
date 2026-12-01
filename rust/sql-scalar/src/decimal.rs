@@ -191,6 +191,17 @@ impl Decimal {
         Self::quantize(self.coefficient.clone(), self.scale, ty)
     }
 
+    pub fn cast_with_overflow(&self, ty: DecimalType, overflow: crate::OverflowPolicy) -> Result<Self, DecimalError> {
+        match self.cast(ty) {
+            Err(DecimalError::OutOfRange) if overflow == crate::OverflowPolicy::Clamp => {
+                let limit = power(ty.precision) - 1u8;
+                let coefficient = if self.coefficient.sign() == Sign::Minus { -limit } else { limit };
+                Self::from_coefficient(coefficient, ty)
+            }
+            result => result,
+        }
+    }
+
     pub fn add(&self, rhs: &Self, ty: DecimalType) -> Result<Self, DecimalError> {
         let scale = self.scale.max(rhs.scale);
         Self::quantize(
