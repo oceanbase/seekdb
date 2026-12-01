@@ -385,6 +385,30 @@ int ObExprAdd::add_int_uint_batch(BATCH_EVAL_FUNC_ARG_DECL)
 }
 
 
+static int unsigned_add_overflow(uint64_t left, uint64_t right)
+{
+  char expression[OB_MAX_TWO_OPERATOR_EXPR_LENGTH];
+  int64_t position = 0;
+  databuff_printf(expression, sizeof(expression), position, "'(%" PRIu64 " + %" PRIu64 ")'", left, right);
+  LOG_USER_ERROR(OB_OPERATE_OVERFLOW, "BIGINT UNSIGNED", expression);
+  return OB_OPERATE_OVERFLOW;
+}
+
+struct UnsignedAddDatum
+{
+  int operator()(ObDatum &result, const ObDatum &left_datum, const ObDatum &right_datum) const
+  {
+    const auto left = left_datum.get_uint();
+    const auto right = right_datum.get_uint();
+    uint64_t value = 0;
+    if (!scalar::add_unsigned(left, right, value)) {
+      return unsigned_add_overflow(left, right);
+    }
+    result.set_uint(value);
+    return OB_SUCCESS;
+  }
+};
+
 struct ObUIntUIntBatchAddRaw : public ObArithOpRawType<uint64_t, uint64_t, uint64_t>
 {
   static void raw_op(uint64_t &res, const uint64_t l, const uint64_t r)
@@ -394,25 +418,14 @@ struct ObUIntUIntBatchAddRaw : public ObArithOpRawType<uint64_t, uint64_t, uint6
 
   static int raw_check(const uint64_t res, const uint64_t l, const uint64_t r)
   {
-    int ret = OB_SUCCESS;
-    if (OB_UNLIKELY(ObExprAdd::is_uint_uint_out_of_range(l, r, res))) {
-      char expr_str[OB_MAX_TWO_OPERATOR_EXPR_LENGTH];
-      ret = OB_OPERATE_OVERFLOW;
-      int64_t pos = 0;
-      databuff_printf(expr_str,
-                      OB_MAX_TWO_OPERATOR_EXPR_LENGTH,
-                      pos,
-                      "'(%" PRIu64 " + %" PRIu64 ")'", l, r);
-      LOG_USER_ERROR(OB_OPERATE_OVERFLOW, "BIGINT UNSIGNED", expr_str);
-    }
-    return ret;
+    return ObExprAdd::is_uint_uint_out_of_range(l, r, res) ? unsigned_add_overflow(l, r) : OB_SUCCESS;
   }
 };
 
 //calc_type is UIntTC  left and right has same TC
 int ObExprAdd::add_uint_uint(EVAL_FUNC_ARG_DECL)
 {
-  return def_arith_eval_func<ObArithOpWrap<ObUIntUIntBatchAddRaw>>(EVAL_FUNC_ARG_LIST);
+  return def_arith_eval_func<UnsignedAddDatum>(EVAL_FUNC_ARG_LIST);
 }
 
 int ObExprAdd::add_uint_uint_batch(BATCH_EVAL_FUNC_ARG_DECL)

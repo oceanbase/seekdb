@@ -188,9 +188,14 @@ pub enum Error {
     MissingInput,
     TypeMismatch,
     Overflow {
-        operation: SignedOperation,
+        operation: IntegerOperation,
         left: i64,
         right: i64,
+    },
+    UnsignedOverflow {
+        operation: IntegerOperation,
+        left: u64,
+        right: u64,
     },
     DivisionByZero,
     Decimal(DecimalError),
@@ -256,7 +261,7 @@ pub enum OverflowPolicy {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum SignedOperation {
+pub enum IntegerOperation {
     Add,
     Sub,
     Mul,
@@ -264,14 +269,34 @@ pub enum SignedOperation {
     Mod,
 }
 
-impl SignedOperation {
-    pub fn checked(self, left: i64, right: i64) -> Option<i64> {
+impl IntegerOperation {
+    pub fn sql_operator(self) -> &'static str {
+        match self {
+            Self::Add => "+",
+            Self::Sub => "-",
+            Self::Mul => "*",
+            Self::Div => "div",
+            Self::Mod => "mod",
+        }
+    }
+
+    pub fn checked_signed(self, left: i64, right: i64) -> Option<i64> {
         match self {
             Self::Add => left.checked_add(right),
             Self::Sub => left.checked_sub(right),
             Self::Mul => left.checked_mul(right),
             Self::Div => left.checked_div(right),
             Self::Mod if right == -1 => Some(0),
+            Self::Mod => left.checked_rem(right),
+        }
+    }
+
+    pub fn checked_unsigned(self, left: u64, right: u64) -> Option<u64> {
+        match self {
+            Self::Add => left.checked_add(right),
+            Self::Sub => left.checked_sub(right),
+            Self::Mul => left.checked_mul(right),
+            Self::Div => left.checked_div(right),
             Self::Mod => left.checked_rem(right),
         }
     }
@@ -290,6 +315,7 @@ pub enum BinaryOp {
     MulSigned,
     DivSigned(DivisionByZero),
     ModSigned(DivisionByZero),
+    Unsigned(IntegerOperation, DivisionByZero),
     Decimal(DecimalOp, DecimalType),
     Eq,
     Ne,
@@ -358,24 +384,38 @@ impl BinaryOp {
                     return Err(Error::TypeMismatch);
                 };
                 let operation = match self {
-                    AddSigned => SignedOperation::Add,
-                    SubSigned => SignedOperation::Sub,
-                    MulSigned => SignedOperation::Mul,
+                    AddSigned => IntegerOperation::Add,
+                    SubSigned => IntegerOperation::Sub,
+                    MulSigned => IntegerOperation::Mul,
                     DivSigned(policy) | ModSigned(policy) if *right == 0 => {
                         return match policy {
                             DivisionByZero::Null => Ok(Value::Null),
                             DivisionByZero::Error => Err(Error::DivisionByZero),
                         };
                     }
-                    DivSigned(_) => SignedOperation::Div,
-                    ModSigned(_) => SignedOperation::Mod,
+                    DivSigned(_) => IntegerOperation::Div,
+                    ModSigned(_) => IntegerOperation::Mod,
                     _ => unreachable!(),
                 };
-                return operation.checked(*left, *right).map(Value::Signed).ok_or(Error::Overflow {
-                    operation,
-                    left: *left,
-                    right: *right,
-                });
+                return operation
+                    .checked_signed(*left, *right)
+                    .map(Value::Signed)
+                    .ok_or(Error::Overflow { operation, left: *left, right: *right });
+            }
+            Unsigned(operation, policy) => {
+                let (Value::Unsigned(left), Value::Unsigned(right)) = (left, right) else {
+                    return Err(Error::TypeMismatch);
+                };
+                if *right == 0 && matches!(operation, IntegerOperation::Div | IntegerOperation::Mod) {
+                    return match policy {
+                        DivisionByZero::Null => Ok(Value::Null),
+                        DivisionByZero::Error => Err(Error::DivisionByZero),
+                    };
+                }
+                return operation
+                    .checked_unsigned(*left, *right)
+                    .map(Value::Unsigned)
+                    .ok_or(Error::UnsignedOverflow { operation, left: *left, right: *right });
             }
         };
         Ok(Truth::from(predicate).into())

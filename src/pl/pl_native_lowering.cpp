@@ -545,6 +545,9 @@ private:
           || spec.op == ExpressionOp::NullSafeEq;
       const bool decimal = spec.op == ExpressionOp::AddDecimal || spec.op == ExpressionOp::SubDecimal
           || spec.op == ExpressionOp::MulDecimal;
+      const bool unsigned_arithmetic = spec.op == ExpressionOp::AddUnsigned || spec.op == ExpressionOp::SubUnsigned
+          || spec.op == ExpressionOp::MulUnsigned || spec.op == ExpressionOp::DivUnsigned
+          || spec.op == ExpressionOp::ModUnsigned;
       const bool null_test = spec.op == ExpressionOp::IsNull || spec.op == ExpressionOp::IsNotNull;
       if (decimal && !decimal_arithmetic_type(*expr, spec)) {
         return false;
@@ -580,7 +583,9 @@ private:
           comparison_scale = scale;
         }
         size_t child = 0;
-        if ((!type.is_signed_integer() && !type.is_null() && !((comparison || null_test) && supported_value(type))
+        if ((unsigned_arithmetic && !type.is_unsigned_integer() && !type.is_null())
+            || (!type.is_signed_integer() && !type.is_null() && !(unsigned_arithmetic && type.is_unsigned_integer())
+                && !((comparison || null_test) && supported_value(type))
               && !(decimal && is_native_decimal(type)))
             || !expression(operand, child, depth + 1)) {
           return false;
@@ -638,16 +643,27 @@ private:
   static bool expression_op(const ObRawExpr &expr, ExpressionOp &op)
   {
     const bool signed_result = expr.get_data_type() == ObIntType && expr.get_param_count() == 2;
+    const bool unsigned_result = expr.get_data_type() == ObUInt64Type && expr.get_param_count() == 2;
     const bool decimal_result = bounded_decimal_type(expr.get_result_type()) && expr.get_param_count() == 2;
     switch (expr.get_expr_type()) {
-      case T_OP_ADD: op = decimal_result ? ExpressionOp::AddDecimal : ExpressionOp::AddSigned;
-        return signed_result || decimal_result;
-      case T_OP_MINUS: op = decimal_result ? ExpressionOp::SubDecimal : ExpressionOp::SubSigned;
-        return signed_result || decimal_result;
-      case T_OP_MUL: op = decimal_result ? ExpressionOp::MulDecimal : ExpressionOp::MulSigned;
-        return signed_result || decimal_result;
-      case T_OP_INT_DIV: op = ExpressionOp::DivSigned; return signed_result;
-      case T_OP_MOD: op = ExpressionOp::ModSigned; return signed_result;
+      case T_OP_ADD:
+        op = decimal_result ? ExpressionOp::AddDecimal
+            : unsigned_result ? ExpressionOp::AddUnsigned : ExpressionOp::AddSigned;
+        return signed_result || unsigned_result || decimal_result;
+      case T_OP_MINUS:
+        op = decimal_result ? ExpressionOp::SubDecimal
+            : unsigned_result ? ExpressionOp::SubUnsigned : ExpressionOp::SubSigned;
+        return signed_result || unsigned_result || decimal_result;
+      case T_OP_MUL:
+        op = decimal_result ? ExpressionOp::MulDecimal
+            : unsigned_result ? ExpressionOp::MulUnsigned : ExpressionOp::MulSigned;
+        return signed_result || unsigned_result || decimal_result;
+      case T_OP_INT_DIV:
+        op = unsigned_result ? ExpressionOp::DivUnsigned : ExpressionOp::DivSigned;
+        return signed_result || unsigned_result;
+      case T_OP_MOD:
+        op = unsigned_result ? ExpressionOp::ModUnsigned : ExpressionOp::ModSigned;
+        return signed_result || unsigned_result;
       case T_OP_EQ: op = ExpressionOp::Eq; return true;
       case T_OP_NE: op = ExpressionOp::Ne; return true;
       case T_OP_LT: op = ExpressionOp::Lt; return true;

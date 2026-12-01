@@ -17,7 +17,8 @@ use crate::{
 };
 use sql_scalar::{
     BinaryOp, CalendarDate, CalendarDateTime, DecimalDisplay, DecimalOp, DecimalType,
-    DivisionByZero, OverflowPolicy, IntegerType, IntegerWidth, Node, Temporal, TextCollation, Value,
+    DivisionByZero, IntegerOperation, IntegerType, IntegerWidth, Node, OverflowPolicy, Temporal,
+    TextCollation, Value,
 };
 use std::sync::Arc;
 
@@ -74,6 +75,11 @@ mod ffi {
         MulSigned,
         DivSigned,
         ModSigned,
+        AddUnsigned,
+        SubUnsigned,
+        MulUnsigned,
+        DivUnsigned,
+        ModUnsigned,
         AddDecimal,
         SubDecimal,
         MulDecimal,
@@ -165,6 +171,7 @@ mod ffi {
         restore_diagnostics: bool,
         condition: ConditionSpec,
         overflow_op: u8,
+        overflow_unsigned: bool,
         overflow_left: i64,
         overflow_right: i64,
     }
@@ -429,6 +436,16 @@ fn expression(spec: &ffi::ExpressionSpec, slots: usize) -> Option<Node> {
         Op::MulSigned => binary(BinaryOp::MulSigned),
         Op::DivSigned => binary(BinaryOp::DivSigned(DivisionByZero::Null)),
         Op::ModSigned => binary(BinaryOp::ModSigned(DivisionByZero::Null)),
+        Op::AddUnsigned | Op::SubUnsigned | Op::MulUnsigned | Op::DivUnsigned | Op::ModUnsigned => {
+            let operation = match spec.op {
+                Op::AddUnsigned => IntegerOperation::Add,
+                Op::SubUnsigned => IntegerOperation::Sub,
+                Op::MulUnsigned => IntegerOperation::Mul,
+                Op::DivUnsigned => IntegerOperation::Div,
+                _ => IntegerOperation::Mod,
+            };
+            binary(BinaryOp::Unsigned(operation, DivisionByZero::Null))
+        }
         Op::AddDecimal | Op::SubDecimal | Op::MulDecimal => {
             let operation = match spec.op {
                 Op::AddDecimal => DecimalOp::Add,
@@ -677,6 +694,7 @@ impl ffi::StepResult {
                 internal: false,
             },
             overflow_op: 0,
+            overflow_unsigned: false,
             overflow_left: 0,
             overflow_right: 0,
         }
@@ -719,15 +737,21 @@ impl From<Event> for ffi::StepResult {
                 left,
                 right,
             }))) => Self {
-                overflow_op: match operation {
-                    sql_scalar::SignedOperation::Add => b'+',
-                    sql_scalar::SignedOperation::Sub => b'-',
-                    sql_scalar::SignedOperation::Mul => b'*',
-                    sql_scalar::SignedOperation::Div => b'/',
-                    sql_scalar::SignedOperation::Mod => b'%',
-                },
+                overflow_op: operation.sql_operator().as_bytes()[0],
                 overflow_left: left,
                 overflow_right: right,
+                ..Self::new(Kind::Overflow)
+            },
+            Event::Complete(Err(Fault::Scalar(sql_scalar::Error::UnsignedOverflow {
+                operation,
+                left,
+                right,
+            }))) => Self {
+                overflow_op: operation.sql_operator().as_bytes()[0],
+                overflow_unsigned: true,
+                // Use the same two wire fields for both widths.
+                overflow_left: left as i64,
+                overflow_right: right as i64,
                 ..Self::new(Kind::Overflow)
             },
             Event::Complete(Err(Fault::Scalar(sql_scalar::Error::DivisionByZero))) => {

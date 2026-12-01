@@ -273,17 +273,17 @@ impl Handler {
 }
 
 pub(crate) fn scalar_condition(error: sql_scalar::Error) -> Option<Condition> {
-    use sql_scalar::{Error, SignedOperation};
+    use sql_scalar::Error;
     let (mysql_errno, sqlstate, message) = match error {
         Error::Overflow { operation, left, right } => {
-            let operator = match operation {
-                SignedOperation::Add => "+",
-                SignedOperation::Sub => "-",
-                SignedOperation::Mul => "*",
-                SignedOperation::Div => "div",
-                SignedOperation::Mod => "mod",
-            };
+            let operator = operation.sql_operator();
             let message = format!("BIGINT value is out of range in ''({left} {operator} {right})''");
+            (1690, *b"22003", message.into_bytes().into_boxed_slice())
+        }
+        Error::UnsignedOverflow { operation, left, right } => {
+            let operator = operation.sql_operator();
+            let message =
+                format!("BIGINT UNSIGNED value is out of range in ''({left} {operator} {right})''");
             (1690, *b"22003", message.into_bytes().into_boxed_slice())
         }
         Error::DivisionByZero => (1365, *b"22012", Box::from(&b"Divided by zero"[..])),

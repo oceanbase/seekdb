@@ -12,17 +12,27 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::SignedOperation;
+use crate::IntegerOperation;
 
 #[cxx::bridge(namespace = "oceanbase::sql::scalar")]
 mod ffi {
     extern "Rust" {
         fn add_signed(left: i64, right: i64, output: &mut i64) -> bool;
+        fn add_unsigned(left: u64, right: u64, output: &mut u64) -> bool;
     }
 }
 
 fn add_signed(left: i64, right: i64, output: &mut i64) -> bool {
-    if let Some(value) = SignedOperation::Add.checked(left, right) {
+    if let Some(value) = IntegerOperation::Add.checked_signed(left, right) {
+        *output = value;
+        true
+    } else {
+        false
+    }
+}
+
+fn add_unsigned(left: u64, right: u64, output: &mut u64) -> bool {
+    if let Some(value) = IntegerOperation::Add.checked_unsigned(left, right) {
         *output = value;
         true
     } else {
