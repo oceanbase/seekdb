@@ -21,6 +21,7 @@
 #include "sql/session/ob_inner_sql_connection.h"
 #include "share/ob_lob_access_utils.h"
 #include "sql/session/ob_basic_session_info.h"
+#include "sql/pl/ob_pl.h"
 using namespace oceanbase::common;
 using namespace oceanbase::share;
 using namespace oceanbase::share::schema;
@@ -347,6 +348,29 @@ int ObGetDiagnosticsExecutor::get_condition_num(ObExecContext &ctx, ObGetDiagnos
   return ret;
 }
 
+static int read_stacked_diagnostic(ObSQLSessionInfo &session, pl::StackedDiagnostic &diagnostic)
+{
+  if (auto *context = session.get_pl_context(); context != nullptr) {
+    if (const auto *state = context->get_current_state(); state != nullptr) {
+      if (const auto *stacked = state->stacked_diagnostic(); stacked != nullptr) {
+        diagnostic = *stacked;
+        return OB_SUCCESS;
+      }
+    }
+  }
+  int ret = OB_SUCCESS;
+  auto *sqlcode = session.get_pl_sqlcode_info();
+  CK (OB_NOT_NULL(sqlcode));
+  CK (sqlcode->get_stack_warning_buf().count() > 0);
+  if (OB_SUCC(ret)) {
+    const auto &stack = sqlcode->get_stack_warning_buf();
+    const auto &warnings = stack.at(stack.count() - 1);
+    diagnostic = {warnings.get_err_code(), warnings.get_err_msg(), warnings.get_sql_state(),
+                  1 + warnings.get_readable_warning_count()};
+  }
+  return ret;
+}
+
 int ObGetDiagnosticsExecutor::execute(ObExecContext &ctx, ObGetDiagnosticsStmt &stmt) {
   int ret = OB_SUCCESS;
   int tmp_ret = OB_SUCCESS;
@@ -446,21 +470,10 @@ int ObGetDiagnosticsExecutor::execute(ObExecContext &ctx, ObGetDiagnosticsStmt &
     } else if (restored_arg > 1) { /* todo:hr-the current stack diagnostic area only supports storing one piece of information */
       LOG_USER_WARN(OB_ERR_INVALID_CONDITION_NUMBER);
     } else {
-      int err_ret;
-      int mysql_errcode;
-      ObString err_msg_c, sqlstate_c;
-      pl::ObPLSqlCodeInfo *sqlcode_info = NULL;
-      int64_t idx;
-      CK (OB_NOT_NULL(session_info->get_pl_sqlcode_info()));
-      OX (sqlcode_info = session_info->get_pl_sqlcode_info());
-      CK (sqlcode_info->get_stack_warning_buf().count() > 0);
-      OX (idx = sqlcode_info->get_stack_warning_buf().count() - 1);
-      if (OB_SUCC(ret)) {
-        err_ret = sqlcode_info->get_stack_warning_buf().at(idx).get_err_code();
-        err_msg_c = sqlcode_info->get_stack_warning_buf().at(idx).get_err_msg();
-        sqlstate_c = sqlcode_info->get_stack_warning_buf().at(idx).get_sql_state();
-      }
-      OZ (assign_condition_val(ctx, stmt, session_info, conn, err_ret, err_msg_c, sqlstate_c));
+      pl::StackedDiagnostic diagnostic{};
+      OZ (read_stacked_diagnostic(*session_info, diagnostic));
+      OZ (assign_condition_val(ctx, stmt, session_info, conn,
+          diagnostic.error_code_, diagnostic.message_, diagnostic.sqlstate_));
     }
   } else if (stmt.get_diagnostics_type() == DiagnosticsType::GET_CURRENT_INFO ||
              stmt.get_diagnostics_type() == DiagnosticsType::GET_STACKED_INFO) {
@@ -470,13 +483,9 @@ int ObGetDiagnosticsExecutor::execute(ObExecContext &ctx, ObGetDiagnosticsStmt &
     if (stmt.get_diagnostics_type() == DiagnosticsType::GET_CURRENT_INFO) {
       number = warning_count;
     } else {
-      int64_t idx;
-      pl::ObPLSqlCodeInfo *sqlcode_info = NULL;
-      CK (OB_NOT_NULL(session_info->get_pl_sqlcode_info()));
-      OX (sqlcode_info = session_info->get_pl_sqlcode_info());
-      CK (sqlcode_info->get_stack_warning_buf().count() > 0);
-      OX (idx = sqlcode_info->get_stack_warning_buf().count() - 1);
-      OX (number = 1 + sqlcode_info->get_stack_warning_buf().at(idx).get_readable_warning_count());
+      pl::StackedDiagnostic diagnostic{};
+      OZ (read_stacked_diagnostic(*session_info, diagnostic));
+      OX (number = diagnostic.count_);
     }
     for (int64_t i = 0; OB_SUCC(ret) && i < stmt.get_info_argument().count(); ++i) {
       ObString var;

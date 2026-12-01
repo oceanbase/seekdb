@@ -42,6 +42,7 @@ struct DiagnosticBindings
   const std::vector<size_t> &slots_;
   ParamStore &values_;
   ObIAllocator &allocator_;
+  const StackedDiagnostic *stacked_;
 };
 
 bool is_native_trigger_body(const ObPLFunction &function)
@@ -469,6 +470,20 @@ bool sql_completion(const runtime::ConditionSpec &condition)
       && (condition.sqlstate[1] == '1' || condition.sqlstate[1] == '2');
 }
 
+void publish_caught_condition(ObWarningBuffer &buffer, const runtime::ConditionSpec &condition)
+{
+  char state[6]{};
+  MEMCPY(state, condition.sqlstate.data(), condition.sqlstate.size());
+  char message[ObWarningBuffer::WarningItem::STR_LEN]{};
+  if (!condition.message.empty()) {
+    MEMCPY(message, condition.message.data(), MIN(sizeof(message) - 1, condition.message.size()));
+  }
+  const int code = condition.mysql_errno == 0 ? condition.error_code : static_cast<int>(condition.mysql_errno);
+  buffer.set_error(message, code);
+  buffer.set_sql_state(state);
+  buffer.reset_warning();
+}
+
 struct WarningSnapshot
 {
   const ObWarningBuffer *buffer_ = nullptr;
@@ -560,14 +575,20 @@ ObIAllocator *ObPLExecState::variable_allocator()
   return diagnostic_bindings_ == nullptr ? get_allocator() : &diagnostic_bindings_->allocator_;
 }
 
+const StackedDiagnostic *ObPLExecState::stacked_diagnostic() const
+{
+  return diagnostic_bindings_ == nullptr ? nullptr : diagnostic_bindings_->stacked_;
+}
+
 int ObPLExecState::execute_native_sql(const NativeSql &sql, const ParamStore &bindings,
-                                      ObIAllocator &request_allocator, ParamStore &outputs)
+                                      ObIAllocator &request_allocator, ParamStore &outputs,
+                                      const StackedDiagnostic *stacked)
 {
   auto execute = [&]() {
     return ObSPIService::execute_bound_sql(ctx_, sql.text_, sql.prepared_text_, sql.kind_,
         sql.for_update_, bindings, sql.output_types_.data(), static_cast<int64_t>(sql.output_types_.size()), outputs);
   };
-  if (sql.diagnostic_slots_.empty()) {
+  if (sql.diagnostic_slots_.empty() && stacked == nullptr) {
     return execute();
   }
   int ret = OB_SUCCESS;
@@ -580,7 +601,7 @@ int ObPLExecState::execute_native_sql(const NativeSql &sql, const ParamStore &bi
     OZ (projected.push_back(value));
   }
   if (OB_SUCC(ret)) {
-    DiagnosticBindings view{sql.diagnostic_slots_, projected, request_allocator};
+    DiagnosticBindings view{sql.diagnostic_slots_, projected, request_allocator, stacked};
     auto *previous = diagnostic_bindings_;
     diagnostic_bindings_ = &view;
     DEFER(diagnostic_bindings_ = previous);
@@ -660,10 +681,25 @@ int ObPLExecState::execute_native(bool &used)
                                   : runtime::cancel(executor, frame);
   size_t sql_requests = 0;
   while (ret == OB_SUCCESS && (result.kind == Kind::CheckStatus || result.kind == Kind::Sql
-      || result.kind == Kind::HandlerBoundary || result.kind == Kind::Warning)) {
+      || result.kind == Kind::HandlerBoundary || result.kind == Kind::HandlerExited
+      || result.kind == Kind::Warning || result.kind == Kind::ClearDiagnostics)) {
     if (result.kind == Kind::HandlerBoundary) {
-      ob_reset_tsi_warning_buffer();
+      auto *buffer = ob_get_tsi_warning_buffer();
+      const uint32_t count = buffer == nullptr ? 0 : buffer->get_readable_warning_count();
+      const auto caught = runtime::capture_handler_warning_count(executor, frame, count);
+      if (caught.count == 0) {
+        ret = OB_ERR_UNEXPECTED;
+        break;
+      }
+      if (buffer != nullptr) {
+        publish_caught_condition(*buffer, caught.condition);
+      }
+      result = runtime::step(executor, frame, STEP_BUDGET);
+    } else if (result.kind == Kind::HandlerExited) {
       ctx.exec_ctx_->get_my_session()->set_show_warnings_buf(OB_SUCCESS);
+      result = runtime::step(executor, frame, STEP_BUDGET);
+    } else if (result.kind == Kind::ClearDiagnostics) {
+      ob_reset_tsi_warning_buffer();
       result = runtime::step(executor, frame, STEP_BUDGET);
     } else if (result.kind == Kind::Warning) {
       publish_signal(*ctx.exec_ctx_->get_my_session(), result.condition, true);
@@ -696,7 +732,20 @@ int ObPLExecState::execute_native(bool &used)
         const WarningSnapshot warnings(routine->has_handlers_);
         int code = OB_SUCCESS;
         if (const auto *sql = std::get_if<NativeSql>(&command.operation_); sql != nullptr) {
-          code = execute_native_sql(*sql, bindings, bind_allocator, values);
+          if (sql->stacked_diagnostics_) {
+            const auto caught = runtime::stacked_diagnostics(executor, frame, result.ordinal);
+            const auto &condition = caught.condition;
+            const StackedDiagnostic snapshot{
+                condition.mysql_errno == 0 ? static_cast<int64_t>(condition.error_code) : condition.mysql_errno,
+                ObString(static_cast<int32_t>(condition.message.size()),
+                    reinterpret_cast<const char *>(condition.message.data())),
+                ObString(static_cast<int32_t>(condition.sqlstate.size()),
+                    reinterpret_cast<const char *>(condition.sqlstate.data())), caught.count};
+            code = caught.count == 0 ? OB_ERR_GET_STACKED_DIAGNOSTICS
+                : execute_native_sql(*sql, bindings, bind_allocator, values, &snapshot);
+          } else {
+            code = execute_native_sql(*sql, bindings, bind_allocator, values, nullptr);
+          }
           if (code != OB_SUCCESS) {
             failure.condition = sql_error(code);
             failure.leave_outputs_unchanged = sql_completion(failure.condition);
@@ -744,6 +793,9 @@ int ObPLExecState::execute_native(bool &used)
   }
 
   if (ret == OB_SUCCESS) {
+    if (result.restore_diagnostics) {
+      ctx.exec_ctx_->get_my_session()->set_show_warnings_buf(OB_SUCCESS);
+    }
     switch (result.kind) {
       case Kind::FellThrough:
       case Kind::ReturnVoid:

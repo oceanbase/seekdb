@@ -37,6 +37,7 @@ pub enum Instruction {
         otherwise: Address,
     },
     Jump(Address),
+    ClearDiagnostics,
     Sql {
         command: SqlId,
         bindings: Box<[NodeId]>,
@@ -136,6 +137,7 @@ impl Program {
                 Instruction::Raise(_)
                 | Instruction::Signal(_)
                 | Instruction::Resignal(_)
+                | Instruction::ClearDiagnostics
                 | Instruction::EndHandler => true,
             };
             if !valid {
@@ -184,6 +186,12 @@ pub struct SqlRequest {
 }
 
 #[derive(Debug, PartialEq)]
+pub struct StackedDiagnostics<'a> {
+    pub condition: &'a Condition,
+    pub count: u32,
+}
+
+#[derive(Debug, PartialEq)]
 pub enum SqlReply {
     Values(Vec<Value>),
     Warnings {
@@ -215,13 +223,16 @@ pub enum Return {
 pub struct Completion {
     pub returned: Return,
     pub outputs: Vec<Value>,
+    pub restore_diagnostics: bool,
 }
 
 #[derive(Debug, PartialEq)]
 pub enum Event {
     Sql(SqlRequest),
+    ClearDiagnostics,
     CheckStatus,
     HandlerBoundary,
+    HandlerExited,
     Warning(Condition),
     Complete(Result<Completion, Fault>),
 }
@@ -252,10 +263,23 @@ struct ActiveHandler {
     depth: usize,
     resume: Address,
     condition: Condition,
+    warning_count: u32,
+    unpublished_warning: bool,
+}
+
+impl ActiveHandler {
+    fn diagnostics(&self) -> StackedDiagnostics<'_> {
+        StackedDiagnostics {
+            condition: &self.condition,
+            count: self.warning_count.saturating_add(1 + u32::from(self.unpublished_warning)),
+        }
+    }
 }
 
 enum Progress {
     Running,
+    ClearDiagnostics,
+    HandlerExited,
     Warning(Condition),
     Sql(SqlRequest),
     Return(Return),
@@ -276,6 +300,10 @@ impl Frame {
                 eval(*expression).map_err(Fault::Scalar)?;
             }
             Instruction::Jump(address) => next = *address,
+            Instruction::ClearDiagnostics => {
+                self.next = next;
+                return Ok(Progress::ClearDiagnostics);
+            }
             Instruction::Branch {
                 condition,
                 otherwise,
@@ -302,7 +330,8 @@ impl Frame {
             }
             Instruction::EndHandler => {
                 let handler = self.handlers.pop().ok_or(Fault::InvalidProgram)?;
-                next = handler.resume;
+                self.next = handler.resume;
+                return Ok(Progress::HandlerExited);
             }
             Instruction::Sql {
                 command, bindings, ..
@@ -351,7 +380,7 @@ impl Frame {
         }
     }
 
-    fn handle(&mut self, condition: Condition) -> Result<(), Condition> {
+    fn handle(&mut self, condition: Condition, unpublished_warning: bool) -> Result<(), Condition> {
         let mut best = None;
         for handler in &self.program.handlers {
             if self
@@ -398,6 +427,8 @@ impl Frame {
             depth: handler.depth,
             resume: handler.resume,
             condition,
+            warning_count: 0,
+            unpublished_warning,
         });
         self.next = handler.entry;
         Ok(())
@@ -454,7 +485,9 @@ impl Runtime {
         for _ in 0..budget {
             match frame.run_one() {
                 Ok(Progress::Running) => {}
-                Ok(Progress::Warning(condition)) => match frame.handle(condition) {
+                Ok(Progress::ClearDiagnostics) => return Ok(Event::ClearDiagnostics),
+                Ok(Progress::HandlerExited) => return Ok(Event::HandlerExited),
+                Ok(Progress::Warning(condition)) => match frame.handle(condition, true) {
                     Ok(()) => return Ok(Event::HandlerBoundary),
                     Err(unhandled) => {
                         frame.next += 1;
@@ -463,6 +496,7 @@ impl Runtime {
                 },
                 Ok(Progress::Sql(request)) => return Ok(Event::Sql(request)),
                 Ok(Progress::Return(returned)) => {
+                    let restore_diagnostics = !frame.handlers.is_empty();
                     let outputs = frame
                         .program
                         .outputs
@@ -470,17 +504,17 @@ impl Runtime {
                         .map(|&slot| frame.locals[slot].clone())
                         .collect();
                     self.frames.pop();
-                    return Ok(Event::Complete(Ok(Completion { returned, outputs })));
+                    return Ok(Event::Complete(Ok(Completion { returned, outputs, restore_diagnostics })));
                 }
                 Err(Fault::Sql(condition)) => {
-                    if let Err(unhandled) = frame.handle(condition) {
+                    if let Err(unhandled) = frame.handle(condition, false) {
                         self.frames.pop();
                         return Ok(Event::Complete(Err(Fault::Sql(unhandled))));
                     }
                     return Ok(Event::HandlerBoundary);
                 }
                 Err(Fault::Signal(condition)) => {
-                    if let Err(unhandled) = frame.handle(condition) {
+                    if let Err(unhandled) = frame.handle(condition, false) {
                         self.frames.pop();
                         return Ok(Event::Complete(Err(Fault::Signal(unhandled))));
                     }
@@ -488,7 +522,7 @@ impl Runtime {
                 }
                 Err(Fault::Scalar(error)) => {
                     if let Some(condition) = conditions::scalar_condition(error) {
-                        if frame.handle(condition).is_ok() {
+                        if frame.handle(condition, false).is_ok() {
                             return Ok(Event::HandlerBoundary);
                         }
                     }
@@ -496,7 +530,7 @@ impl Runtime {
                     return Ok(Event::Complete(Err(Fault::Scalar(error))));
                 }
                 Err(Fault::Cursor(error)) => {
-                    if frame.handle(error.condition()).is_ok() {
+                    if frame.handle(error.condition(), false).is_ok() {
                         return Ok(Event::HandlerBoundary);
                     }
                     self.frames.pop();
@@ -560,18 +594,18 @@ impl Runtime {
                     frame.locals[slot] = value;
                 }
                 for condition in conditions {
-                    if frame.handle(condition).is_ok() {
+                    if frame.handle(condition, false).is_ok() {
                         return Ok(Some(Event::HandlerBoundary));
                     }
                 }
             }
             SqlReply::Unchanged(condition) => {
-                if condition.is_some_and(|condition| frame.handle(condition).is_ok()) {
+                if condition.is_some_and(|condition| frame.handle(condition, false).is_ok()) {
                     return Ok(Some(Event::HandlerBoundary));
                 }
             }
             SqlReply::Failure(condition) => {
-                if let Err(unhandled) = frame.handle(condition) {
+                if let Err(unhandled) = frame.handle(condition, false) {
                     self.frames.pop();
                     return Ok(Some(Event::Complete(Err(Fault::Sql(unhandled)))));
                 }
@@ -586,6 +620,23 @@ impl Runtime {
         self.current(id)?;
         self.frames.pop();
         Ok(Event::Complete(Err(Fault::Cancelled)))
+    }
+
+    pub fn capture_handler_warning_count(&mut self, id: FrameId, count: u32) -> Result<StackedDiagnostics<'_>, ProtocolError> {
+        let frame = self.current(id)?;
+        let handler = frame.handlers.last_mut().filter(|_| frame.pending.is_none())
+            .ok_or(ProtocolError::WrongReply)?;
+        handler.warning_count = count;
+        Ok(handler.diagnostics())
+    }
+
+    pub fn stacked_diagnostics(&self, request: RequestId) -> Result<Option<StackedDiagnostics<'_>>, ProtocolError> {
+        let frame = self.frames.last().filter(|frame| frame.id == request.frame)
+            .ok_or(ProtocolError::InvalidFrame)?;
+        if frame.pending != Some(request) {
+            return Err(ProtocolError::WrongReply);
+        }
+        Ok(frame.handlers.last().map(ActiveHandler::diagnostics))
     }
 
     fn current(&mut self, id: FrameId) -> Result<&mut Frame, ProtocolError> {

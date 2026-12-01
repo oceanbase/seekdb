@@ -109,6 +109,7 @@ mod ffi {
         Evaluate,
         Branch,
         Jump,
+        ClearDiagnostics,
         Sql,
         CursorOpen,
         CursorFetch,
@@ -134,7 +135,9 @@ mod ffi {
     enum StepKind {
         Invalid,
         CheckStatus,
+        ClearDiagnostics,
         HandlerBoundary,
+        HandlerExited,
         Sql,
         FellThrough,
         ReturnVoid,
@@ -157,6 +160,7 @@ mod ffi {
         command: u32,
         ordinal: u64,
         error_code: i32,
+        restore_diagnostics: bool,
         condition: ConditionSpec,
         overflow_op: u8,
         overflow_left: i64,
@@ -182,6 +186,11 @@ mod ffi {
         message: Vec<u8>,
         severity: ConditionSeverity,
         internal: bool,
+    }
+
+    struct StackedDiagnostics {
+        condition: ConditionSpec,
+        count: u32,
     }
 
     enum FilterKind {
@@ -235,6 +244,8 @@ mod ffi {
         fn new_runtime() -> Box<Runtime>;
         fn enter(runtime: &mut Runtime, routine: &PreparedRoutine, inputs: Vec<Scalar>) -> u64;
         fn step(runtime: &mut Runtime, frame: u64, budget: usize) -> StepResult;
+        fn capture_handler_warning_count(runtime: &mut Runtime, frame: u64, count: u32) -> StackedDiagnostics;
+        fn stacked_diagnostics(runtime: &Runtime, frame: u64, ordinal: u64) -> StackedDiagnostics;
         fn resume(
             runtime: &mut Runtime,
             frame: u64,
@@ -478,6 +489,7 @@ fn instruction(
             otherwise: spec.destination,
         },
         Op::Jump => Instruction::Jump(spec.destination),
+        Op::ClearDiagnostics => Instruction::ClearDiagnostics,
         Op::Sql => Instruction::Sql {
             command: spec.sql,
             bindings: spec.bindings.clone().into_boxed_slice(),
@@ -646,6 +658,7 @@ impl ffi::StepResult {
             command: 0,
             ordinal: 0,
             error_code: 0,
+            restore_diagnostics: false,
             condition: ffi::ConditionSpec {
                 error_code: 0,
                 mysql_errno: 0,
@@ -666,7 +679,9 @@ impl From<Event> for ffi::StepResult {
         use ffi::StepKind as Kind;
         match event {
             Event::CheckStatus => Self::new(Kind::CheckStatus),
+            Event::ClearDiagnostics => Self::new(Kind::ClearDiagnostics),
             Event::HandlerBoundary => Self::new(Kind::HandlerBoundary),
+            Event::HandlerExited => Self::new(Kind::HandlerExited),
             Event::Warning(condition) => Self {
                 condition: condition.into(),
                 ..Self::new(Kind::Warning)
@@ -677,7 +692,7 @@ impl From<Event> for ffi::StepResult {
                 ordinal: request.id.ordinal,
                 ..Self::new(Kind::Sql)
             },
-            Event::Complete(Ok(Completion { returned, outputs })) => {
+            Event::Complete(Ok(Completion { returned, outputs, restore_diagnostics })) => {
                 let mut result = match returned {
                     Return::FellThrough => Self::new(Kind::FellThrough),
                     Return::Procedure => Self::new(Kind::ReturnVoid),
@@ -687,6 +702,7 @@ impl From<Event> for ffi::StepResult {
                     },
                 };
                 result.values = outputs.into_iter().map(Into::into).collect();
+                result.restore_diagnostics = restore_diagnostics;
                 result
             }
             Event::Complete(Err(Fault::Scalar(sql_scalar::Error::Overflow {
@@ -740,6 +756,27 @@ fn step(runtime: &mut Runtime, frame: u64, budget: usize) -> ffi::StepResult {
     runtime
         .step(FrameId(frame), budget)
         .map_or_else(|_| ffi::StepResult::new(ffi::StepKind::Invalid), Into::into)
+}
+
+fn capture_handler_warning_count(runtime: &mut Runtime, frame: u64, count: u32) -> ffi::StackedDiagnostics {
+    diagnostics_snapshot(runtime.capture_handler_warning_count(FrameId(frame), count).ok())
+}
+
+fn stacked_diagnostics(runtime: &Runtime, frame: u64, ordinal: u64) -> ffi::StackedDiagnostics {
+    diagnostics_snapshot(runtime.stacked_diagnostics(RequestId { frame: FrameId(frame), ordinal }).ok().flatten())
+}
+
+fn diagnostics_snapshot(snapshot: Option<crate::StackedDiagnostics<'_>>) -> ffi::StackedDiagnostics {
+    match snapshot {
+        Some(stacked) => ffi::StackedDiagnostics {
+            condition: stacked.condition.clone().into(),
+            count: stacked.count,
+        },
+        None => ffi::StackedDiagnostics {
+            condition: ffi::StepResult::new(ffi::StepKind::Invalid).condition,
+            count: 0,
+        },
+    }
 }
 
 fn resume(

@@ -185,14 +185,24 @@ impl Handler {
 }
 
 pub(crate) fn scalar_condition(error: sql_scalar::Error) -> Option<Condition> {
-    use sql_scalar::Error;
-    let (mysql_errno, sqlstate) = match error {
-        Error::Overflow { .. } => (1690, *b"22003"),
-        Error::DivisionByZero => (1365, *b"22012"),
+    use sql_scalar::{Error, SignedOperation};
+    let (mysql_errno, sqlstate, message) = match error {
+        Error::Overflow { operation, left, right } => {
+            let operator = match operation {
+                SignedOperation::Add => "+",
+                SignedOperation::Sub => "-",
+                SignedOperation::Mul => "*",
+                SignedOperation::Div => "div",
+                SignedOperation::Mod => "mod",
+            };
+            let message = format!("BIGINT value is out of range in ''({left} {operator} {right})''");
+            (1690, *b"22003", message.into_bytes().into_boxed_slice())
+        }
+        Error::DivisionByZero => (1365, *b"22012", Box::from(&b"Divided by zero"[..])),
         Error::SignedOutOfRange { .. }
         | Error::UnsignedOutOfRange { .. }
         | Error::Decimal(sql_scalar::DecimalError::OutOfRange) => {
-            (1264, *b"22003")
+            (1264, *b"22003", Box::from(&b"Out of range value for column"[..]))
         }
         _ => return None,
     };
@@ -200,7 +210,7 @@ pub(crate) fn scalar_condition(error: sql_scalar::Error) -> Option<Condition> {
         code: 0,
         mysql_errno,
         sqlstate,
-        message: Box::new([]),
+        message,
         severity: Severity::Error,
         internal: false,
     })

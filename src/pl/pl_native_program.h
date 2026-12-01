@@ -47,6 +47,7 @@ struct NativeSql
   bool for_update_;
   std::vector<common::ObDataType> output_types_;
   std::vector<size_t> diagnostic_slots_;
+  bool stacked_diagnostics_;
 };
 
 struct NativeCall

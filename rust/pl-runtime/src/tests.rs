@@ -88,6 +88,7 @@ fn native_loop_yields_one_query_and_resumes_with_its_owned_result() {
         Ok(Event::Complete(Ok(Completion {
             returned: Return::Value(Value::Signed(10000)),
             outputs: vec![bytes],
+            restore_diagnostics: false,
         }))),
     );
 }
@@ -131,6 +132,7 @@ fn reentry_keeps_the_parent_suspended_and_replies_are_frame_scoped() {
         Ok(Event::Complete(Ok(Completion {
             returned: Return::Value(Value::Signed(1)),
             outputs: vec![Value::Null],
+            restore_diagnostics: false,
         }))),
     );
 }
@@ -153,6 +155,7 @@ fn distinguishing_null_return_from_absent_return() {
             Ok(Event::Complete(Ok(Completion {
                 returned: expected,
                 outputs: vec![],
+                restore_diagnostics: false,
             }))),
         );
     }
@@ -199,6 +202,7 @@ fn a_query_without_a_row_leaves_its_destinations_unchanged() {
         Ok(Event::Complete(Ok(Completion {
             returned: Return::Value(Value::Signed(1)),
             outputs: vec![Value::Signed(7)],
+            restore_diagnostics: false,
         }))),
     );
 }
@@ -206,7 +210,7 @@ fn a_query_without_a_row_leaves_its_destinations_unchanged() {
 fn after_handling(runtime: &mut Runtime, frame: FrameId) -> Result<Event, ProtocolError> {
     loop {
         let event = runtime.step(frame, 100)?;
-        if event != Event::HandlerBoundary {
+        if !matches!(event, Event::HandlerBoundary | Event::HandlerExited) {
             return Ok(event);
         }
     }
@@ -281,6 +285,7 @@ fn inner_handler_takes_precedence_and_the_next_statement_resumes() {
         Ok(Event::Complete(Ok(Completion {
             returned: Return::Value(Value::Signed(1)),
             outputs: vec![],
+            restore_diagnostics: false,
         })))
     );
 }
@@ -331,8 +336,55 @@ fn resignal_keeps_the_condition_and_an_exit_handler_skips_the_body() {
         Ok(Event::Complete(Ok(Completion {
             returned: Return::Value(Value::Signed(1)),
             outputs: vec![],
+            restore_diagnostics: false,
         })))
     );
+}
+
+#[test]
+fn stacked_diagnostics_are_scoped_to_the_pending_handler_request() {
+    let program = Program::prepare(
+        vec![
+            Instruction::Signal(Signal {
+                sqlstate: *b"01000",
+                mysql_errno: Some(30029),
+                message: Some(Box::from(&b"raised warning"[..])),
+            }),
+            Instruction::Return(None),
+            Instruction::Sql {
+                command: 1,
+                bindings: Box::new([]),
+                outputs: Box::new([]),
+            },
+            Instruction::EndHandler,
+        ],
+        expressions(),
+        vec![],
+        2,
+    )
+    .unwrap()
+    .with_handlers(vec![Handler {
+        protected: 0..1,
+        depth: 1,
+        entry: 2,
+        body_end: 4,
+        resume: 1,
+        conditions: Box::new([Matcher::Warning]),
+    }])
+    .unwrap();
+    let mut runtime = Runtime::default();
+    let frame = runtime.enter(Arc::new(program), vec![]).unwrap();
+    assert_eq!(runtime.step(frame, 20), Ok(Event::HandlerBoundary));
+    runtime.capture_handler_warning_count(frame, 3).unwrap();
+    let Ok(Event::Sql(request)) = runtime.step(frame, 20) else {
+        panic!("the handler should issue its diagnostics request");
+    };
+    let stacked = runtime.stacked_diagnostics(request.id).unwrap().unwrap();
+    assert_eq!(stacked.count, 5);
+    assert_eq!(stacked.condition.mysql_errno, 30029);
+    assert_eq!(&*stacked.condition.message, b"raised warning");
+    runtime.resume(request.id, SqlReply::Values(vec![])).unwrap();
+    assert_eq!(runtime.stacked_diagnostics(request.id), Err(ProtocolError::WrongReply));
 }
 
 #[test]
@@ -394,6 +446,7 @@ fn sqlwarning_and_sqlexception_use_severity_independently_of_sqlstate() {
         Ok(Event::Complete(Ok(Completion {
             returned: Return::Value(Value::Signed(1)),
             outputs: vec![],
+            restore_diagnostics: false,
         })))
     );
 }

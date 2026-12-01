@@ -245,6 +245,14 @@ class ObPLFunctionAST;
 struct NativeRoutine;
 struct NativeSql;
 struct DiagnosticBindings;
+
+struct StackedDiagnostic
+{
+  int64_t error_code_;
+  common::ObString message_;
+  common::ObString sqlstate_;
+  uint32_t count_;
+};
 namespace runtime { struct Runtime; }
 
 class ObPLFunction : public ObPLFunctionBase, public ObPLExecutableUnit
@@ -590,6 +598,7 @@ public:
   ObPLFunction &get_function() { return func_; }
   int get_var(int64_t var_idx, ObObjParam& result);
   int set_var(int64_t var_idx, const ObObjParam& value);
+  const StackedDiagnostic *stacked_diagnostic() const;
   ObPLExecCtx& get_exec_ctx() { return ctx_; }
 
   inline bool is_top_call() const { return top_call_; }
@@ -644,7 +653,8 @@ private:
   ObObjParam *variable_slot(int64_t index);
   common::ObIAllocator *variable_allocator();
   int execute_native_sql(const NativeSql &sql, const ParamStore &bindings,
-                         common::ObIAllocator &request_allocator, ParamStore &outputs);
+                         common::ObIAllocator &request_allocator, ParamStore &outputs,
+                         const StackedDiagnostic *stacked);
   int init_parameter_slots(int64_t count, int64_t input_count);
   int init_sql_expression_context();
 

@@ -713,12 +713,12 @@ private:
   {
     const auto kind = statement.get_stmt_type();
     const bool diagnostics = kind == stmt::T_DIAGNOSTICS;
-    if ((diagnostics && statement.uses_stacked_diagnostics())
-        || statement.is_type_record() || commands_.size() >= UINT32_MAX) {
+    if (statement.is_type_record() || commands_.size() >= UINT32_MAX) {
       return false;
     }
     NativeCommand command{NativeSql{
-        statement.get_sql(), statement.get_ps_sql(), kind, statement.is_for_update(), {}, {}}, {}};
+        statement.get_sql(), statement.get_ps_sql(), kind, statement.is_for_update(), {}, {},
+        diagnostics && statement.uses_stacked_diagnostics()}, {}};
     auto &sql = std::get<NativeSql>(command.operation_);
     runtime::StatementSpec spec{};
     for (int64_t index = 0; index < statement.get_params().count(); ++index) {
@@ -1152,6 +1152,13 @@ private:
       }
       case PL_ASSIGN: {
         const auto &assignment = static_cast<const ObPLAssignStmt &>(statement);
+        for (int64_t index = 0; index < assignment.get_into().count(); ++index) {
+          const auto *target = assignment.get_into_expr(index);
+          if (target != nullptr && target->get_expr_type() == T_OP_GET_USER_VAR) {
+            emit(StatementOp::ClearDiagnostics);
+            break;
+          }
+        }
         for (int64_t index = 0; index < assignment.get_into().count(); ++index) {
           const auto *source = assignment.get_value_expr(index);
           size_t slot = 0;
