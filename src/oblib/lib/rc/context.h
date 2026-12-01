@@ -205,7 +205,8 @@ public:
     : properties_(DEFAULT_PROPERTIES),
       attr_(),
       page_size_(common::OB_MALLOC_NORMAL_BLOCK_SIZE),
-      parallel_(1)
+      parallel_(1),
+      malloc_backing_(nullptr)
   {}
   ContextParam &set_properties(int64_t properties)
   {
@@ -238,11 +239,18 @@ public:
     parallel_ = parallel;
     return *this;
   }
+  // The backing must outlive the context and return individually freeable malloc blocks.
+  ContextParam &set_malloc_backing(common::ObIAllocator &backing)
+  {
+    malloc_backing_ = &backing;
+    return *this;
+  }
 private:
   int64_t properties_;
   ObMemAttr attr_;
   int64_t page_size_;
   int parallel_;
+  common::ObIAllocator *malloc_backing_;
 };
 
 struct StaticInfo
@@ -316,7 +324,6 @@ public:
       param_(param),
       properties_(param.properties_),
       static_id_(reinterpret_cast<int64_t>(static_info)),
-      p_alloc_(nullptr),
       p_arena_alloc_(nullptr),
       p_safe_arena_alloc_(nullptr),
       p_freeable_malloc_alloc_(nullptr),
@@ -415,8 +422,7 @@ public:
     if (OB_SUCC(ret)) {
       // init arena allocator
       p_arena_alloc_ = new (&arena_alloc_) common::ObArenaAllocator(
-          *p_alloc_, param_.page_size_);
-      arena_alloc_.set_attr(attr_);
+          attr_, param_.page_size_, param_.malloc_backing_);
       p_safe_arena_alloc_ = new (&safe_arena_alloc_) common::ObSafeArenaAllocator(arena_alloc_);
       default_allocator_ = (param_.properties_ & RETURN_MALLOC_DEFAULT) ?
       static_cast<ObIAllocator*>(freeable_alloc_) : static_cast<ObIAllocator*>(&arena_alloc_);
@@ -428,9 +434,8 @@ public:
   }
   int init_malloc_alloc()
   {
-    p_alloc_ = new (&page_malloc_alloc_) common::ObMalloc(attr_);
     p_freeable_malloc_alloc_ = new (&freeable_malloc_alloc_)
-        common::MemoryContextMalloc(attr_);
+        common::MemoryContextMalloc(attr_, param_.malloc_backing_);
     freeable_alloc_ = p_freeable_malloc_alloc_;
     return common::OB_SUCCESS;
   }
@@ -450,10 +455,6 @@ public:
     if (p_freeable_malloc_alloc_ != nullptr) {
       p_freeable_malloc_alloc_->~MemoryContextMalloc();
       p_freeable_malloc_alloc_ = nullptr;
-    }
-    if (p_alloc_ != nullptr) {
-      p_alloc_->~ObIAllocator();
-      p_alloc_ = nullptr;
     }
     tree_node_.deinit();
   }
@@ -568,15 +569,11 @@ public:
 
   // Delayed member
   union {
-    common::ObMalloc page_malloc_alloc_;
-  };
-  union {
     common::ObArenaAllocator arena_alloc_;
   };
   union {
     common::ObSafeArenaAllocator safe_arena_alloc_;
   };
-  common::ObIAllocator *p_alloc_;
 
   common::ObArenaAllocator *p_arena_alloc_;
   common::ObSafeArenaAllocator *p_safe_arena_alloc_;
@@ -585,7 +582,7 @@ public:
   };
   common::MemoryContextMalloc *p_freeable_malloc_alloc_;
 
-  // Allocators that require explicit free, p_alloc_ or parallel_alloc_
+  // Allocator that requires explicit free.
   common::ObIAllocator *freeable_alloc_;
   // Allocator returned by get_allocator()
   ObIAllocator *default_allocator_;

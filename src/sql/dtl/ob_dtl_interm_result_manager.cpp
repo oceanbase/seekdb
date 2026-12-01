@@ -17,6 +17,7 @@
 #define USING_LOG_PREFIX SQL_DTL
 #include "rust/config.h"
 #include "ob_dtl_interm_result_manager.h"
+#include "sql/engine/ob_sql_workarea_allocator.h"
 #include "data_plane/tmp_file/ob_tmp_file.h"
 #include "share/ob_shared_timer.h"
 #include "share/rc/ob_server_runtime.h"
@@ -752,7 +753,7 @@ int ObDTLIntermResultManager::init_mem_profile(const ObDTLMemProfileKey &key,
       } else {
         info = new(info_buf) ObDTLMemProfileInfo{};
         if (OB_FAIL(info->allocator_.init(
-                    lib::ObMallocAllocator::get_instance(),
+                    &get_workarea_backing_allocator(),
                     OB_MALLOC_NORMAL_BLOCK_SIZE,
                     allocator_attr))) {
           info->allocator_.reset();

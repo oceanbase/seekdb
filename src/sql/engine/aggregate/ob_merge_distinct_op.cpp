@@ -17,6 +17,7 @@
 #define USING_LOG_PREFIX SQL_ENG
 
 #include "sql/engine/aggregate/ob_merge_distinct_op.h"
+#include "sql/engine/ob_sql_workarea_allocator.h"
 #include "sql/engine/px/ob_px_util.h"
 
 namespace oceanbase
@@ -34,8 +35,8 @@ OB_SERIALIZE_MEMBER((ObMergeDistinctSpec, ObDistinctSpec));
 ObMergeDistinctOp::ObMergeDistinctOp(ObExecContext &exec_ctx, const ObOpSpec &spec, ObOpInput *input)
     : ObOperator(exec_ctx, spec, input),
     first_got_row_(true),
-    alloc_(ObModIds::OB_SQL_MERGE_GROUPBY,
-      OB_MALLOC_NORMAL_BLOCK_SIZE, ObCtxIds::WORK_AREA),
+    alloc_(ObMemAttr(ObModIds::OB_SQL_MERGE_GROUPBY, ObCtxIds::WORK_AREA),
+           OB_MALLOC_NORMAL_BLOCK_SIZE, &get_workarea_backing_allocator()),
     last_row_(alloc_)
 {
 }

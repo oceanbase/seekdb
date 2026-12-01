@@ -25,6 +25,7 @@
 #include "sql/engine/expr/ob_expr_json_func_helper.h"
 #include "sql/engine/aggregate/ob_aggregate_util.h"
 #include "sql/engine/basic/ob_material_op_impl.h"
+#include "sql/engine/ob_sql_workarea_allocator.h"
 #include "sql/engine/expr/ob_array_expr_utils.h"
 #include "sql/optimizer/stat/ob_hybrid_hist_estimator.h"
 #include "sql/optimizer/stat/ob_dbms_stats_utils.h"
@@ -1279,9 +1280,9 @@ ObAggregateProcessor::ObAggregateProcessor(ObEvalCtx &eval_ctx,
       has_extra_(false),
       eval_ctx_(eval_ctx),
       datum_access_ctx_(nullptr),
-      aggr_alloc_(label,
+      aggr_alloc_(ObMemAttr(label, ObCtxIds::WORK_AREA),
                   common::OB_MALLOC_MIDDLE_BLOCK_SIZE,
-                  ObCtxIds::WORK_AREA),
+                  &get_workarea_backing_allocator()),
       cur_batch_group_idx_(0),
       cur_batch_group_buf_(nullptr),
       aggr_infos_(aggr_infos),
@@ -6026,8 +6027,9 @@ int ObAggregateProcessor::get_wm_concat_result(const ObAggrInfo &aggr_info,
     // Group concat row may be iterated in rollup_process(), rewind here.
   } else if (!extra->is_iterated() && OB_FAIL(extra->finish_add_row())) {
   } else {
-    ObArenaAllocator tmp_alloc(aggr_alloc_.get_label(), common::OB_MALLOC_NORMAL_BLOCK_SIZE,
-                               ObCtxIds::WORK_AREA);
+    ObArenaAllocator tmp_alloc(ObMemAttr(aggr_alloc_.get_label(), ObCtxIds::WORK_AREA),
+                               common::OB_MALLOC_NORMAL_BLOCK_SIZE,
+                               &get_workarea_backing_allocator());
     // Default is comma
     ObString sep_str = ObCharsetUtils::get_const_str(aggr_info.expr_->datum_meta_.cs_type_, ',');
     const ObChunkDatumStore::StoredRow *storted_row = NULL;

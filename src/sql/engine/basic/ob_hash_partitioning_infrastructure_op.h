@@ -18,6 +18,7 @@
 #define OB_HASH_PARTITIONING_INFRASTRUCTURE_OP_H_
 
 #include "lib/list/ob_dlist.h"
+#include "sql/engine/ob_sql_workarea_allocator.h"
 #include "sql/engine/basic/ob_hash_partitioning_basic.h"
 #include "share/datum/ob_datum_funcs.h"
 #include "sql/engine/sort/ob_sort_basic_info.h"
@@ -850,7 +851,8 @@ inline int ObHashPartInfrastructure<HashCol, HashRowStore>::init_mem_context()
     lib::ContextParam param;
     param.set_properties(lib::USE_TL_PAGE_OPTIONAL)
       .set_mem_attr("HashPartInfra",
-                    common::ObCtxIds::WORK_AREA);
+                    common::ObCtxIds::WORK_AREA)
+      .set_malloc_backing(get_workarea_backing_allocator());
     if (OB_FAIL(CURRENT_CONTEXT->CREATE_CONTEXT(mem_context_, param))) {
     } else if (OB_ISNULL(mem_context_)) {
       ret = OB_ERR_UNEXPECTED;

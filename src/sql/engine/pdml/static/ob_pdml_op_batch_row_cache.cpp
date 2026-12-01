@@ -17,6 +17,7 @@
 #define USING_LOG_PREFIX SQL_ENG
 #include "rust/config.h"
 #include "ob_pdml_op_batch_row_cache.h"
+#include "sql/engine/ob_sql_workarea_allocator.h"
 #include "sql/engine/px/ob_px_util.h"
 
 using namespace oceanbase::common;
@@ -84,6 +85,7 @@ int ObPDMLOpBatchRowCache::init(int64_t part_cnt, bool with_barrier, const ObTab
   if (OB_ISNULL(mem_context_)) {
     lib::ContextParam param;
     param.set_mem_attr("PdmlCacheRows", ObCtxIds::WORK_AREA)
+      .set_malloc_backing(get_workarea_backing_allocator())
       .set_properties(lib::USE_TL_PAGE_OPTIONAL);
     if (OB_FAIL(CURRENT_CONTEXT->CREATE_CONTEXT(mem_context_, param))) {
     } else if (OB_ISNULL(mem_context_)) {

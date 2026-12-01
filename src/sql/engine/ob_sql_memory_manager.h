@@ -637,7 +637,6 @@ public:
     enable_auto_memory_mgr_(false), mutex_(common::ObLatchIds::SQL_MEMORY_MGR_MUTEX_LOCK), profile_lists_(nullptr),
     drift_size_(0), profile_cnt_(0), pre_profile_cnt_(0), global_bound_size_(0),
     mem_target_(0), max_workarea_size_(0), workarea_hold_size_(0), max_auto_workarea_size_(0),
-    workarea_managed_tracker_(), active_profile_used_(0),
     manual_calc_cnt_(0), wa_start_(0), wa_end_(0), wa_cnt_(0),
     lock_(), global_bound_update_lock_()
   {}
@@ -680,13 +679,7 @@ public:
   int64_t get_drift_size() const { return drift_size_; }
   int64_t get_workarea_count() const { return profile_cnt_; }
   int64_t get_manual_calc_count() const { return manual_calc_cnt_; }
-  int64_t get_total_mem_used() const { return workarea_managed_tracker_.used(); }
-  common::MemoryUsageTracker &get_workarea_managed_tracker()
-  { return workarea_managed_tracker_; }
-  int64_t get_workarea_managed_used() const { return workarea_managed_tracker_.used(); }
-  void adjust_active_profile_used(const int64_t delta)
-  { ATOMIC_FAA(&active_profile_used_, delta); }
-  int64_t get_active_profile_used() const { return ATOMIC_LOAD(&active_profile_used_); }
+  int64_t get_total_mem_used() const;
 private:
   OB_INLINE bool need_manual_calc_bound();
   OB_INLINE bool need_manual_by_drift();
@@ -783,8 +776,6 @@ private:
   int64_t max_workarea_size_;
   int64_t workarea_hold_size_;
   int64_t max_auto_workarea_size_;
-  common::MemoryUsageTracker workarea_managed_tracker_;
-  int64_t active_profile_used_;
 
   // statistics
   int64_t manual_calc_cnt_;
