@@ -149,15 +149,14 @@ public:
     }
     for (size_t index = 0; index < row_fields_.size(); ++index) {
       if (row_fields_[index].written_) {
-        outputs.push_back(static_cast<size_t>(variables.count()) + index);
+        outputs.push_back(row_start() + index);
       }
     }
 
     auto program = runtime::prepare(
         {expressions_.data(), expressions_.size()}, {statements_.data(), statements_.size()},
         {outputs.data(), outputs.size()},
-        static_cast<size_t>(variables.count()) + row_fields_.size() + static_cast<size_t>(uses_sql_control_)
-          + session_read_slots_,
+        row_start() + row_fields_.size() + static_cast<size_t>(!trigger_body_ && uses_sql_control_) + session_read_slots_,
         {handlers_.data(), handlers_.size()}, {signals_.data(), signals_.size()},
         {raised_conditions_.data(), raised_conditions_.size()});
     if (!program->is_valid()) {
@@ -177,6 +176,12 @@ public:
 
 private:
   static constexpr int MAX_DEPTH = 64;
+
+  size_t row_start() const
+  {
+    // A SQL-backed trigger condition uses the temporary between locals and row fields.
+    return static_cast<size_t>(function_.get_variables().count()) + static_cast<size_t>(trigger_body_);
+  }
 
   using HandlerDesc = ObPLDeclareHandlerStmt::DeclareHandler::HandlerDesc;
   struct HandlerBody
@@ -1015,7 +1020,7 @@ private:
     } else if (write) {
       row_fields_[index].written_ = true;
     }
-    slot = static_cast<size_t>(function_.get_variables().count()) + index;
+    slot = row_start() + index;
     return true;
   }
 
@@ -1445,9 +1450,6 @@ private:
       }
     }
     if (!native_arguments) {
-      if (trigger_body_) {
-        return false;
-      }
       spec.bindings.clear();
       command.bind_types_.clear();
       bool requires_sql = false;
@@ -1573,7 +1575,7 @@ private:
         assignment.get_into_index(index), source != nullptr && source->get_expr_type() == T_DEFAULT, std::nullopt}, {}};
     runtime::StatementSpec spec{};
     if (!bind(source, command, spec)) {
-      if (trigger_body_ || assignment.get_into().count() != 1) {
+      if (assignment.get_into().count() != 1) {
         return false;
       }
       auto &request = std::get<NativeSessionAssignment>(command.operation_).sql_value_;
@@ -1594,7 +1596,7 @@ private:
   bool bind_sql_scalar_inputs(const ObRawExpr *expr, NativeCommand &command, runtime::StatementSpec &spec,
                               std::vector<size_t> &slots, bool &requires_sql, int depth)
   {
-    if (expr == nullptr || depth >= MAX_DEPTH || expr->is_obj_access_expr() || expr->has_flag(CNT_ASSIGN_EXPR)) {
+    if (expr == nullptr || depth >= MAX_DEPTH || expr->has_flag(CNT_ASSIGN_EXPR)) {
       return false;
     }
     const auto item = expr->get_expr_type();
@@ -1604,23 +1606,28 @@ private:
         || item == T_OP_GET_PACKAGE_VAR
         || item == T_FUN_SYS_ROW_COUNT || item == T_FUN_SYS_FOUND_ROWS || item == T_FUN_SYS_LAST_INSERT_ID
         || item == T_FUN_SYS_CONNECTION_ID || item == T_FUN_SYS_SLEEP || item == T_FUN_SYS_SYSDATE;
-    if (expr->is_const_raw_expr()) {
-      if (static_cast<const ObConstRawExpr *>(expr)->get_value().is_unknown()) {
-        size_t slot = 0;
-        if (!local_slot(expr, slot)) {
+    size_t slot = 0;
+    if (expr->is_obj_access_expr()) {
+      if (!trigger_body_ || !trigger_field(static_cast<const ObObjAccessRawExpr &>(*expr), false, slot)) {
+        return false;
+      }
+    } else if (expr->is_const_raw_expr()) {
+      if (!static_cast<const ObConstRawExpr *>(expr)->get_value().is_unknown()) {
+        return true;
+      } else if (!local_slot(expr, slot)) {
+        return false;
+      }
+    } else {
+      for (int64_t index = 0; index < expr->get_param_count(); ++index) {
+        if (!bind_sql_scalar_inputs(expr->get_param_expr(index), command, spec, slots, requires_sql, depth + 1)) {
           return false;
-        }
-        if (std::find(slots.begin(), slots.end(), slot) == slots.end()) {
-          slots.push_back(slot);
-          return bind(expr, command, spec);
         }
       }
       return true;
     }
-    for (int64_t index = 0; index < expr->get_param_count(); ++index) {
-      if (!bind_sql_scalar_inputs(expr->get_param_expr(index), command, spec, slots, requires_sql, depth + 1)) {
-        return false;
-      }
+    if (std::find(slots.begin(), slots.end(), slot) == slots.end()) {
+      slots.push_back(slot);
+      return bind(expr, command, spec);
     }
     return true;
   }
@@ -1635,7 +1642,7 @@ private:
   bool evaluate_sql_scalar(const ObRawExpr *expr, int64_t expression_index,
                            std::optional<size_t> destination)
   {
-    if (trigger_body_ || expr == nullptr || commands_.size() >= UINT32_MAX
+    if (expr == nullptr || commands_.size() >= UINT32_MAX
         || (destination.has_value() && !supported_value(expr->get_result_type().get_obj_meta()))) {
       return false;
     }

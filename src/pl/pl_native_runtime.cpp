@@ -402,14 +402,18 @@ int invoke_interface(ObPLExecCtx &ctx, const NativeInterface &operation, ParamSt
 class ScalarBindings
 {
 public:
-  ScalarBindings(ParamStore &params, const std::vector<size_t> &slots)
-    : params_(params), slots_(slots), initial_count_(params.count())
+  ScalarBindings(ObPLExecCtx &ctx, const NativeRoutine &routine, const std::vector<size_t> &slots)
+    : ctx_(ctx), params_(*ctx.params_), routine_(routine), slots_(slots),
+      declared_slots_(ctx.func_->get_variables().count()), initial_count_(params_.count())
   {}
 
   ~ScalarBindings()
   {
-    for (int64_t index = 0; index < original_.count(); ++index) {
-      params_.at(slots_[index]) = original_.at(index);
+    for (const auto &field : original_fields_) {
+      *field.first = field.second;
+    }
+    for (const auto &slot : original_locals_) {
+      params_.at(slot.first) = slot.second;
     }
     while (params_.count() > initial_count_) {
       params_.pop_back();
@@ -420,9 +424,14 @@ public:
   {
     int ret = OB_SUCCESS;
     CK (slots_.size() == static_cast<size_t>(values.count()));
-    if (OB_SUCC(ret) && !slots_.empty()) {
+    int64_t count = initial_count_;
+    for (const size_t slot : slots_) {
+      if (slot < declared_slots_) {
+        count = std::max(count, static_cast<int64_t>(slot) + 1);
+      }
+    }
+    if (OB_SUCC(ret) && count > initial_count_) {
       // The SQL evaluator indexes local bindings by their bound slot number.
-      const auto count = static_cast<int64_t>(*std::max_element(slots_.begin(), slots_.end()) + 1);
       OZ (params_.reserve(count));
       for (int64_t index = params_.count(); OB_SUCC(ret) && index < count; ++index) {
         OZ (params_.push_back(ObObjParam{}));
@@ -430,23 +439,40 @@ public:
     }
     for (size_t index = 0; OB_SUCC(ret) && index < slots_.size(); ++index) {
       const auto slot = slots_[index];
-      CK (slot < static_cast<size_t>(params_.count()));
-      if (OB_SUCC(ret)) {
-        OZ (original_.push_back(params_.at(slot)));
+      if (slot < declared_slots_) {
+        OZ (original_locals_.push_back({slot, params_.at(slot)}));
         OX (params_.at(slot) = values.at(index));
+      } else {
+        // Compiled SQL refers to NEW and OLD through the trigger's record arguments.
+        const size_t field_index = slot - declared_slots_ - 1;
+        CK (field_index < routine_.row_fields_.size());
+        if (OB_SUCC(ret)) {
+          const auto &field = routine_.row_fields_[field_index];
+          auto *row = trigger_row(ctx_, field);
+          ObObj *target = nullptr;
+          CK (OB_NOT_NULL(row));
+          OZ (row->get_element(field.member_, target));
+          CK (OB_NOT_NULL(target));
+          OZ (original_fields_.push_back({target, *target}));
+          OX (*target = values.at(index));
+        }
       }
     }
     return ret;
   }
 
 private:
+  ObPLExecCtx &ctx_;
   ParamStore &params_;
+  const NativeRoutine &routine_;
   const std::vector<size_t> &slots_;
+  const size_t declared_slots_;
   const int64_t initial_count_;
-  ObSEArray<ObObjParam, 4> original_;
+  ObSEArray<std::pair<size_t, ObObjParam>, 4> original_locals_;
+  ObSEArray<std::pair<ObObj *, ObObj>, 4> original_fields_;
 };
 
-int invoke_routine(ObPLExecCtx &ctx, const NativeCall &routine, ParamStore &bindings,
+int invoke_routine(ObPLExecCtx &ctx, const NativeRoutine &caller, const NativeCall &routine, ParamStore &bindings,
                    ObIAllocator &allocator, ParamStore &outputs)
 {
   ob_reset_tsi_warning_buffer();
@@ -456,7 +482,7 @@ int invoke_routine(ObPLExecCtx &ctx, const NativeCall &routine, ParamStore &bind
   int ret = OB_SUCCESS;
   ParamStore arguments{ObWrapperAllocator(allocator)};
   {
-    ScalarBindings inputs(*ctx.params_, routine.sql_input_slots_);
+    ScalarBindings inputs(ctx, caller, routine.sql_input_slots_);
     OZ (inputs.install(bindings));
     for (const int64_t expression : routine.sql_arguments_) {
       ObObjParam value;
@@ -470,22 +496,23 @@ int invoke_routine(ObPLExecCtx &ctx, const NativeCall &routine, ParamStore &bind
   return ret;
 }
 
-int evaluate_sql_scalar(ObPLExecCtx &ctx, const NativeSqlScalar &request, const ParamStore &bindings,
+int evaluate_sql_scalar(ObPLExecCtx &ctx, const NativeRoutine &routine, const NativeSqlScalar &request, const ParamStore &bindings,
                         ObObjParam &value)
 {
   int ret = OB_SUCCESS;
-  ScalarBindings inputs(*ctx.params_, request.input_slots_);
+  ScalarBindings inputs(ctx, routine, request.input_slots_);
   OZ (inputs.install(bindings));
   OZ (ObSPIService::spi_calc_expr_at_idx(&ctx, request.expression_, OB_INVALID_INDEX, &value));
   return ret;
 }
 
-int assign_session_variable(ObPLExecCtx &ctx, const NativeSessionAssignment &request, const ParamStore &bindings)
+int assign_session_variable(ObPLExecCtx &ctx, const NativeRoutine &routine, const NativeSessionAssignment &request,
+                            const ParamStore &bindings)
 {
   int ret = OB_SUCCESS;
   ObObjParam value;
   if (request.sql_value_.has_value()) {
-    OZ (evaluate_sql_scalar(ctx, *request.sql_value_, bindings, value));
+    OZ (evaluate_sql_scalar(ctx, routine, *request.sql_value_, bindings, value));
   } else {
     CK (bindings.count() == 1);
     OX (value = bindings.at(0));
@@ -836,6 +863,11 @@ int ObPLExecState::execute_native(bool &used)
     }
     inputs.push_back(std::move(value));
   }
+  if (trigger) {
+    runtime::Scalar temporary{};
+    temporary.kind = runtime::ScalarKind::Null;
+    inputs.push_back(std::move(temporary));
+  }
   for (const auto &field : routine->row_fields_) {
     const auto *record = trigger_row(ctx, field);
     ObObj object;
@@ -957,12 +989,12 @@ int ObPLExecState::execute_native(bool &used)
           }
         } else {
           if (const auto *call = std::get_if<NativeCall>(&command.operation_); call != nullptr) {
-            code = invoke_routine(ctx, *call, bindings, bind_allocator, values);
+            code = invoke_routine(ctx, *routine, *call, bindings, bind_allocator, values);
           } else if (const auto *interface = std::get_if<NativeInterface>(&command.operation_); interface != nullptr) {
             code = invoke_interface(ctx, *interface, bindings, bind_allocator, values);
           } else if (const auto *assignment = std::get_if<NativeSessionAssignment>(&command.operation_);
                      assignment != nullptr) {
-            code = assign_session_variable(ctx, *assignment, bindings);
+            code = assign_session_variable(ctx, *routine, *assignment, bindings);
           } else if (const auto *read = std::get_if<NativeSessionRead>(&command.operation_); read != nullptr) {
             ObObjParam value;
             const auto *variable = ctx.exec_ctx_->get_my_session()->get_user_variable(read->variable_);
@@ -976,7 +1008,7 @@ int ObPLExecState::execute_native(bool &used)
             code = cursors.execute(*cursor, bindings, values);
           } else if (const auto *scalar = std::get_if<NativeSqlScalar>(&command.operation_); scalar != nullptr) {
             ObObjParam value;
-            code = evaluate_sql_scalar(ctx, *scalar, bindings, value);
+            code = evaluate_sql_scalar(ctx, *routine, *scalar, bindings, value);
             if (code == OB_SUCCESS && scalar->returns_value_) {
               code = values.push_back(value);
             }
@@ -1057,7 +1089,7 @@ int ObPLExecState::execute_native(bool &used)
               OZ (write_scalar(result.values[i], meta, *ctx.allocator_, target));
               OX (target.set_param_meta());
             } else {
-              const auto &field = routine->row_fields_[slot - declared_slots];
+              const auto &field = routine->row_fields_[slot - declared_slots - 1];
               auto *record = trigger_row(ctx, field);
               ObObj *target = nullptr;
               ObObj updated;
