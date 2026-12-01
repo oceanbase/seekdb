@@ -1,7 +1,6 @@
 """Native dependencies of the SQL module."""
 
 SQL_RUNTIME_NATIVE_DEPS = [
-    "//src/oblib/easy:easy",
     "//src/oblib:common_sql_mode",
     "//src/oblib:oblib_foundation",
     "//src/data_plane:data_plane_api_interface",

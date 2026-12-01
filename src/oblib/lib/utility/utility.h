@@ -39,7 +39,6 @@ inline int usleep(useconds_t usec) {
 }
 #endif
 
-#include "easy_define.h"
 #include "lib/allocator/ob_allocator.h"
 #include "lib/lock/ob_spin_lock.h"
 #include "lib/utility/ob_print_utils.h"
@@ -289,68 +288,6 @@ int double_expand_storage(T *&oldp, const int64_t old_size,
 extern bool str_isprint(const char *str, const int64_t length);
 extern int replace_str(char *src_str, const int64_t src_str_buf_size,
                        const char *match_str, const char *replace_str);
-
-bool ez2ob_addr(ObAddr &addr, easy_addr_t& ez);
-
-inline const char *get_peer_ip(char *buffer, size_t n, easy_request_t *req)
-{
-  static char mess[8] = "unknown";
-  if (OB_LIKELY(NULL != req
-                && NULL != req->ms
-                && NULL != req->ms->c)) {
-    return easy_inet_addr_to_str(&req->ms->c->addr, buffer, (int)n);
-  } else {
-    return mess;
-  }
-}
-
-inline const char *get_peer_ip(char *buffer, size_t n, easy_connection_t *c)
-{
-  static char mess[8] = "unknown";
-  if (OB_LIKELY(NULL != c)) {
-    return easy_inet_addr_to_str(&c->addr, buffer, (int)n);
-  } else {
-    return mess;
-  }
-}
-
-inline int get_fd(const easy_request_t *req)
-{
-  int fd = -1;
-  if (OB_LIKELY(NULL != req
-                && NULL != req->ms
-                && NULL != req->ms->c)) {
-    fd = req->ms->c->fd;
-  }
-  return fd;
-}
-
-inline void init_easy_buf(easy_buf_t *buf, char *data, easy_request_t *req, uint64_t size)
-{
-  if (NULL != buf && NULL != data) {
-    buf->pos = data;
-    buf->last = data;
-    buf->end = data + size;
-    buf->cleanup = NULL;
-    if (NULL != req && NULL != req->ms) {
-      buf->args = req->ms->pool;
-    }
-    buf->flags = 0;
-    easy_list_init(&buf->node);
-  }
-}
-
-inline easy_addr_t get_easy_addr(easy_request_t *req)
-{
-  static easy_addr_t empty = {0, 0, {0}, 0};
-  if (OB_LIKELY(NULL != req
-                && NULL != req->ms
-                && NULL != req->ms->c)) {
-    return req->ms->c->addr;
-  } else {
-    return empty;
-  }
-}
 
 inline int extract_int(const ObString &str, int n, int64_t &pos, int64_t &value)
 {

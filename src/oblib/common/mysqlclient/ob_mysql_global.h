@@ -18,7 +18,6 @@
 #define OCEANBASE_RPC_OBMYSQL_OB_MYSQL_GLOBAL_
 
 #include <float.h>
-#include "easy_define.h"  // for conflict of macro likely
 #include "lib/charset/ob_mysql_global.h"
 
 /* From limits.h instead */

@@ -63,7 +63,6 @@ grouped_unity_cc_library(
         "//src/share:log_protocol",
         "//src/data_plane:data_plane_api_interface",
         "//src/data_plane:tx_read_snapshot_interface",
-        "//src/oblib/easy:easy",
         "//src/oblib:oblib_base",
         "//src/oblib:oblib_compression",
         "//src/oblib:oblib_concurrency_primitives",

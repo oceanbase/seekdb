@@ -19,7 +19,6 @@
 #include "observer/ob_srv_deliver.h"
 #include "rpc/ob_sql_request_operator.h"
 
-#include "util/easy_mod_stat.h"
 #include "rpc/obmysql/ob_sql_nio_server.h"
 #include "observer/omt/ob_server_runtime.h"
 #include "lib/stat/ob_diagnostic_info_guard.h" // EVENT_INC, EVENT_ADD

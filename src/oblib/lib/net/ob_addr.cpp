@@ -29,21 +29,6 @@ namespace common
 // --------------------------------------------------------
 // class ObAddr implements
 // --------------------------------------------------------
-ObAddr::ObAddr(const easy_addr_t& addr)
-{
-  if (addr.family == AF_INET) {
-    version_ = IPV4;
-    ip_.v4_ = addr.u.addr;
-  } else if (addr.family == AF_INET6) {
-    version_ = IPV6;
-    MEMCPY(ip_.v6_, addr.u.addr6, sizeof(ip_.v6_));
-  } else if (addr.family == AF_UNIX) {
-    version_ = UNIX;
-    MEMCPY(ip_.unix_path_, addr.u.unix_path, sizeof(ip_.unix_path_));
-  }
-  port_ = addr.port;
-}
-
 void ObAddr::from_sockaddr(struct sockaddr_storage *sock_addr)
 {
   reset();
@@ -149,8 +134,8 @@ bool ObAddr::set_unix_addr(const char *unix_path)
   bool ret = false;
   version_ = UNIX;
   if (nullptr != unix_path) {
-    int n = snprintf(ip_.unix_path_, UNIX_PATH_MAX_, "%s", unix_path);
-    if (n < UNIX_PATH_MAX_ && n >= 0) {
+    const int n = snprintf(ip_.unix_path_, sizeof(ip_.unix_path_), "%s", unix_path);
+    if (n >= 0 && static_cast<size_t>(n) < sizeof(ip_.unix_path_)) {
       ret = true;
     }
   }

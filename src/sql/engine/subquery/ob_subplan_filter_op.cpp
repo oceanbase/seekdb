@@ -1406,7 +1406,7 @@ int ObSubPlanFilterOp::fill_cur_row_das_batch_param(ObEvalCtx& eval_ctx, uint64_
     ret = OB_ERR_UNEXPECTED;
   } else {
     int64_t param_cnt = das_batch_params_.count();
-    if (unlikely(MY_SPEC.rescan_params_.count() != param_cnt)) {
+    if (OB_UNLIKELY(MY_SPEC.rescan_params_.count() != param_cnt)) {
       ret = OB_ERR_UNEXPECTED;
     }
     for (int64_t i = 0; OB_SUCC(ret) && i < param_cnt; ++i) {

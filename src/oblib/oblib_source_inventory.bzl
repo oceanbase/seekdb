@@ -338,7 +338,6 @@ OBLIB_UNITY_GROUPS = {
             name = "oblib_lib_utility_0",
             language = "c++",
             srcs = [
-                "src/oblib/lib/utility/ob_easy_string.cpp",
                 "src/oblib/lib/utility/ob_fast_convert.cpp",
                 "src/oblib/lib/utility/ob_hang_fatal_error.cpp",
                 "src/oblib/lib/utility/ob_platform_io.cpp",
@@ -378,7 +377,6 @@ OBLIB_UNITY_GROUPS = {
             language = "c++",
             srcs = [
                 "src/oblib/rpc/frame/ob_result_code.cpp",
-                "src/oblib/rpc/frame/ob_net_easy.cpp",
                 "src/oblib/rpc/frame/ob_req_deliver.cpp",
                 "src/oblib/rpc/frame/ob_req_qhandler.cpp",
                 "src/oblib/rpc/frame/ob_req_queue_thread.cpp",

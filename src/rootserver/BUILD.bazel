@@ -44,7 +44,6 @@ _ROOTSERVER_COMPOSITION_HEADERS = (
 
 
 _ROOTSERVER_NATIVE_DEPS = [
-    "//src/oblib/easy:easy",
     "//src/oblib:common_sql_mode",
     "//src/oblib:oblib_base",
     "//src/oblib:oblib_foundation",

@@ -2069,22 +2069,6 @@ int long_to_str10(int64_t val,char *dst, const int64_t buf_len, const bool is_si
   return ret;
 }
 
-////////////////////////////////////////////////////////////////////////////////////////////////////
-
-bool ez2ob_addr(ObAddr &addr, easy_addr_t& ez)
-{
-  bool ret = false;
-  addr.reset();
-  if (AF_INET == ez.family && !(ret = addr.set_ipv4_addr(ntohl(ez.u.addr), ntohs(ez.port)))) {
-    LIB_LOG(WARN, "fail to set ipv4 addr", K(addr));
-  } else if (AF_INET6 == ez.family && !(ret = addr.set_ipv6_addr(ez.u.addr6, ntohs(ez.port)))) {
-    LIB_LOG(WARN, "fail to set ipv6 addr", K(addr));
-  } else if (AF_UNIX == ez.family && !(ret = addr.set_unix_addr(ez.u.unix_path))) {
-    LIB_LOG(WARN, "fail to set unix addr", K(addr));
-  }
-  return ret;
-}
-
 int ob_strtoll(const char *str, char *&endptr, int64_t &res)
 {
   int ret = OB_SUCCESS;
