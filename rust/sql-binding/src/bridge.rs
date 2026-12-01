@@ -57,6 +57,14 @@ mod ffi {
         DuplicateDerivedColumn,
         DerivedColumnCount,
         CommonTableColumnCount,
+        RecursiveCteRequiresUnion,
+        RecursiveCteRequiresAnchor,
+        RecursiveCteMultipleBranches,
+        RecursiveCteOneReference,
+        RecursiveCteNestedReference,
+        RecursiveCteDistinct,
+        RecursiveCteInvalidBranch,
+        RecursiveCteJoin,
         SetColumnCount,
         SetOrderTable,
         SubqueryColumnCount,
@@ -238,6 +246,7 @@ mod ffi {
         name: Vec<u8>,
         alias: Vec<u8>,
         database_explicit: bool,
+        working_table: bool,
         derived_index: usize,
         cte_level: usize,
         cte_index: usize,
@@ -264,6 +273,7 @@ mod ffi {
         write_columns: Vec<u64>,
         explicit_write_columns: bool,
         has_aggregate: bool,
+        recursive_set: bool,
         set_operator: SetOperator,
         filter: Vec<OperationBinding>,
         sources: Vec<SourceBinding>,
@@ -598,6 +608,14 @@ fn diagnostic(error: BindError<i32>) -> ffi::Diagnostic {
         }
         BindError::DerivedColumnCount => BindStatus::DerivedColumnCount,
         BindError::CommonTableColumnCount => BindStatus::CommonTableColumnCount,
+        BindError::RecursiveCteRequiresUnion => BindStatus::RecursiveCteRequiresUnion,
+        BindError::RecursiveCteRequiresAnchor => BindStatus::RecursiveCteRequiresAnchor,
+        BindError::RecursiveCteMultipleBranches => BindStatus::RecursiveCteMultipleBranches,
+        BindError::RecursiveCteOneReference => BindStatus::RecursiveCteOneReference,
+        BindError::RecursiveCteNestedReference => BindStatus::RecursiveCteNestedReference,
+        BindError::RecursiveCteDistinct => BindStatus::RecursiveCteDistinct,
+        BindError::RecursiveCteInvalidBranch => BindStatus::RecursiveCteInvalidBranch,
+        BindError::RecursiveCteJoin => BindStatus::RecursiveCteJoin,
         BindError::SetColumnCount => BindStatus::SetColumnCount,
         BindError::SetOrderTable(table) => {
             diagnostic.name = table;
@@ -681,6 +699,7 @@ fn empty_binding() -> ffi::StatementBinding {
         write_columns: Vec::new(),
         explicit_write_columns: false,
         has_aggregate: false,
+        recursive_set: false,
         set_operator: sql_parser::SetOperator::None,
         filter: Vec::new(),
         sources: Vec::new(),
@@ -713,6 +732,7 @@ fn encode_statement(statement: BoundStatement<'_, i32>) -> ffi::StatementBinding
         BoundStatement::Query(query) => {
             if let Some(set) = query.set {
                 result.set_operator = set.operator;
+                result.recursive_set = set.recursive;
                 result.set_branches = set.branches.into_iter().map(|branch| ffi::SetBranchBinding {
                     query: encode_statement(BoundStatement::Query(branch.query)),
                     pull_up: branch.pull_up,
@@ -893,6 +913,13 @@ fn encode_statement(statement: BoundStatement<'_, i32>) -> ffi::StatementBinding
                 alias: alias.unwrap_or_default().to_vec(),
                 cte_level: reference.levels,
                 cte_index: reference.index + 1,
+                ..Default::default()
+            },
+            BoundRelation::WorkingTable { database, name, alias } => ffi::TableBinding {
+                database,
+                name,
+                alias: alias.unwrap_or_default().to_vec(),
+                working_table: true,
                 ..Default::default()
             },
         })

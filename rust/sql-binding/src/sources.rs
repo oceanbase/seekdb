@@ -319,11 +319,18 @@ impl<'sql> SourceInput<'sql> {
                 SourceInputNode::Table => {
                     let (source, name, cte) = named.next().expect("named FROM source");
                     let relation = if let Some((reference, columns)) = cte {
-                        let relation = BoundRelation::CommonTable {
-                            reference, name, alias: source.alias,
+                        let relation = match reference {
+                            crate::cte::CteReference::Definition(reference) => {
+                                BoundRelation::CommonTable { reference, name, alias: source.alias }
+                            }
+                            crate::cte::CteReference::WorkingTable => BoundRelation::WorkingTable {
+                                database: source.database,
+                                name: source.name,
+                                alias: source.alias,
+                            },
                         };
                         let id = RelationId(scope.len());
-                        check_local_table_name(&scope, relation.visible_name(), context)?;
+                        check_table_alias(&scope, relation.database(), relation.visible_name(), context)?;
                         scope.push(ScopedTable {
                             id,
                             relation,
@@ -415,7 +422,7 @@ fn bind_derived_table<'sql, C: CatalogSnapshot + ParameterFacts>(
         columns.push(query_output_column(output, index, name, rollup));
     }
     if let Some(alias) = alias {
-        check_local_table_name(scope, alias, context)?;
+        check_table_alias(scope, &[], alias, context)?;
     }
     let id = RelationId(scope.len());
     scope.push(ScopedTable {
@@ -432,13 +439,14 @@ fn bind_derived_table<'sql, C: CatalogSnapshot + ParameterFacts>(
     Ok(Some(id))
 }
 
-fn check_local_table_name<E>(
+fn check_table_alias<E>(
     scope: &Scope<'_>,
+    database: &[u8],
     name: &[u8],
     context: QueryContext<'_>,
 ) -> Result<(), BindError<E>> {
     if scope.iter().any(|other| {
-        other.relation.database().is_empty()
+        table_name_matches(database, other.relation.database(), context)
             && table_name_matches(name, other.relation.visible_name(), context)
     }) {
         return Err(BindError::DuplicateTable(name.to_vec()));

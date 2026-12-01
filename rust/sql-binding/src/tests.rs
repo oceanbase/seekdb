@@ -962,6 +962,51 @@ fn diagnoses_set_width_and_rejects_table_qualifiers_in_global_order() {
 }
 
 #[test]
+fn recursive_cte_binds_the_working_table_to_nullable_anchor_columns() {
+    let sql = b"WITH RECURSIVE cap AS (SELECT Id AS high FROM db.tab),
+        seq(n) AS (
+            SELECT Id FROM db.tab WHERE Id=1
+            UNION ALL SELECT seq.n+1 FROM seq JOIN cap ON seq.n<cap.high
+        ) SELECT n FROM seq ORDER BY n";
+    let parsed = parse_query(sql);
+    let bound = bind_query(parsed.root(), sql, QueryContext::default(), &TestCatalog)
+        .unwrap()
+        .unwrap();
+    let sequence = &bound.common_tables[1];
+    let set = sequence.query.set.as_ref().expect("recursive set");
+    assert!(set.recursive);
+    assert!(matches!(
+        &set.branches[1].query.relations[..],
+        [BoundRelation::WorkingTable { name, .. },
+         BoundRelation::CommonTable { reference: CommonTableRef { levels: 0, index: 0 }, .. }]
+         if name == b"seq"
+    ));
+    assert!(matches!(
+        &bound.projection[0].expression,
+        Expression::Column(ValueRef::Column(ColumnRef { ty, .. }))
+            if ty.scalar == ScalarType::Signed32 && ty.nullable
+    ));
+}
+
+#[test]
+fn recursive_cte_validates_its_anchor_and_reference_position() {
+    for (sql, expected) in [
+        (b"WITH RECURSIVE q(n) AS (SELECT n FROM q UNION ALL SELECT 1) SELECT n FROM q".as_slice(), 0),
+        (b"WITH RECURSIVE q(n) AS (SELECT 1 UNION ALL SELECT n FROM (SELECT n FROM q) t) SELECT n FROM q".as_slice(), 1),
+        (b"WITH RECURSIVE q(n) AS (SELECT 1 UNION ALL SELECT r.n FROM db.tab t LEFT JOIN q r ON r.n=t.Id) SELECT n FROM q".as_slice(), 2),
+    ] {
+        let parsed = parse_query(sql);
+        let result = bind_query(parsed.root(), sql, QueryContext::default(), &TestCatalog);
+        assert!(matches!(
+            (expected, result),
+            (0, Err(BindError::RecursiveCteRequiresAnchor))
+                | (1, Err(BindError::RecursiveCteNestedReference))
+                | (2, Err(BindError::RecursiveCteJoin))
+        ));
+    }
+}
+
+#[test]
 fn binds_the_nearest_outer_relation_with_a_scope_distance() {
     let sql = b"SELECT outer_t.Id, (SELECT (SELECT outer_t.Id + inner_t.Id) FROM db.tab inner_t WHERE inner_t.Id=outer_t.Id) AS v FROM db.tab outer_t";
     let parsed = parse_query(sql);

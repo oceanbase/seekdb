@@ -154,6 +154,11 @@ pub enum BoundRelation<'sql> {
         name: &'sql [u8],
         alias: Option<&'sql [u8]>,
     },
+    WorkingTable {
+        database: Vec<u8>,
+        name: Vec<u8>,
+        alias: Option<&'sql [u8]>,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -264,6 +269,14 @@ pub enum BindError<CatalogError> {
     DuplicateDerivedColumn(Vec<u8>),
     DerivedColumnCount,
     CommonTableColumnCount,
+    RecursiveCteRequiresUnion,
+    RecursiveCteRequiresAnchor,
+    RecursiveCteMultipleBranches,
+    RecursiveCteOneReference,
+    RecursiveCteNestedReference,
+    RecursiveCteDistinct,
+    RecursiveCteInvalidBranch,
+    RecursiveCteJoin,
     SetColumnCount,
     SetOrderTable(Vec<u8>),
     SubqueryColumnCount(usize),
@@ -450,9 +463,6 @@ fn bind_query_block<'sql, C: BindingCatalog>(
     else {
         return Ok(None);
     };
-    if query.is_recursive() {
-        return Ok(None);
-    }
     let subqueries = RefCell::new(Vec::new());
     let query_scope = namespace::QueryScope {
         original_sql, depth, deferred_child_checks, parent, ctes, subqueries: &subqueries,
@@ -511,11 +521,11 @@ fn bind_query_block<'sql, C: BindingCatalog>(
         }
     }
     let mut query_scope = query_scope;
-    let Some(common_tables) = cte::bind_common_tables(query.common_tables(), query_scope, context, catalog)?
+    let Some(common_tables) = cte::bind_common_tables(query, query_scope, context, catalog)?
     else {
         return Ok(None);
     };
-    let local_ctes = CteScope { definitions: &common_tables, parent: ctes };
+    let local_ctes = CteScope::definitions(&common_tables, ctes);
     if !common_tables.is_empty() {
         query_scope.ctes = Some(&local_ctes);
     }
@@ -944,6 +954,7 @@ impl BoundRelation<'_> {
         match self {
             Self::Table(table) => &table.database,
             Self::Derived { .. } | Self::CommonTable { .. } => &[],
+            Self::WorkingTable { database, .. } => database,
         }
     }
 
@@ -952,6 +963,7 @@ impl BoundRelation<'_> {
             Self::Table(table) => table.alias.unwrap_or(&table.name),
             Self::Derived { alias, .. } => alias.unwrap_or_default(),
             Self::CommonTable { name, alias, .. } => alias.unwrap_or(name),
+            Self::WorkingTable { name, alias, .. } => alias.unwrap_or(name),
         }
     }
 }

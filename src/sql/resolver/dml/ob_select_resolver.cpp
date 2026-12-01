@@ -41,8 +41,6 @@ namespace sql
 
 ObSelectResolver::ObSelectResolver(ObResolverParams &params)
   : ObDMLResolver(params),
-    current_recursive_cte_table_item_(NULL),
-    current_cte_involed_stmt_(NULL),
     has_calc_found_rows_(false),
     has_top_limit_(false),
     in_set_query_(false),
@@ -1131,6 +1129,23 @@ int binding::report_error(const Diagnostic &result)
       return OB_ERR_VIEW_WRONG_LIST;
     case Status::CommonTableColumnCount:
       return OB_ERR_CTE_COLUMN_NUMBER_NOT_MATCH;
+    case Status::RecursiveCteRequiresUnion:
+      return OB_ERR_NEED_UNION_ALL_IN_RECURSIVE_CTE;
+    case Status::RecursiveCteRequiresAnchor:
+      return OB_ERR_CTE_NEED_QUERY_BLOCKS;
+    case Status::RecursiveCteMultipleBranches:
+      return OB_ERR_NEED_ONLY_TWO_BRANCH_IN_RECURSIVE_CTE;
+    case Status::RecursiveCteOneReference:
+      return OB_ERR_CTE_RECURSIVE_QUERY_NAME_REFERENCED_MORE_THAN_ONCE;
+    case Status::RecursiveCteNestedReference:
+      return OB_ERR_NEED_REFERENCE_ITSELF_DIRECTLY_IN_RECURSIVE_CTE;
+    case Status::RecursiveCteInvalidBranch:
+      return OB_ERR_CTE_ILLEGAL_RECURSIVE_BRANCH;
+    case Status::RecursiveCteJoin:
+      return OB_ERR_ILLEGAL_JOIN_IN_RECURSIVE_CTE;
+    case Status::RecursiveCteDistinct:
+      LOG_USER_ERROR(OB_NOT_SUPPORTED, "recursive UNION DISTINCT in Recursive Common Table Expression");
+      return OB_NOT_SUPPORTED;
     case Status::SetColumnCount:
       return OB_ERR_COLUMN_SIZE;
     case Status::SetOrderTable: {
@@ -1227,18 +1242,35 @@ struct OuterScope {
 };
 
 struct CteScope {
-  const ObIArray<TableItem *> &definitions;
+  const ObIArray<TableItem *> *definitions;
   const CteScope *parent;
+  const ObTableSchema *working_table = nullptr;
 
   const TableItem *definition(size_t levels, size_t index) const
   {
-    const CteScope *scope = this;
-    for (size_t i = 0; scope != nullptr && i < levels; ++i) {
-      scope = scope->parent;
+    for (const CteScope *scope = this; scope != nullptr; scope = scope->parent) {
+      if (scope->definitions != nullptr && levels-- == 0) {
+        return index < static_cast<size_t>(scope->definitions->count())
+            ? scope->definitions->at(index) : nullptr;
+      }
     }
-    return scope != nullptr && index < static_cast<size_t>(scope->definitions.count())
-        ? scope->definitions.at(index) : nullptr;
+    return nullptr;
   }
+
+  const ObTableSchema *working_schema() const
+  {
+    for (const CteScope *scope = this; scope != nullptr; scope = scope->parent) {
+      if (scope->working_table != nullptr) {
+        return scope->working_table;
+      }
+    }
+    return nullptr;
+  }
+};
+
+struct CteDeclaration {
+  const ObString &name;
+  const rust::Vec<binding::DerivedColumnAlias> &column_aliases;
 };
 
 static int apply_group_ordering(ObSelectStmt &stmt, const ObIArray<OrderItem> &order_items)
@@ -1304,6 +1336,11 @@ int BoundExpressions::lower(const binding::ExpressionBinding &value, ObRawExpr *
       CK(OB_NOT_NULL(table));
       if (OB_SUCC(ret) && (table->is_generated_table() || table->is_temp_table())) {
         OZ(resolver.lower_derived_column(*table, value.integer, expr));
+      } else if (OB_SUCC(ret) && table->is_fake_cte_table()) {
+        const ObTableSchema *schema = ctes == nullptr ? nullptr : ctes->working_schema();
+        CK(OB_NOT_NULL(schema));
+        OZ(binding::lower_column(OB_APP_MIN_COLUMN_ID + value.integer,
+                                 *schema, *table, stmt, params, expr));
       } else if (OB_SUCC(ret)) {
         const ObTableSchema *schema = catalog.table_by_id(table->ref_id_, value.relation);
         CK(OB_NOT_NULL(schema));
@@ -1901,9 +1938,10 @@ int ObSelectResolver::lower_bound_query_relation(const binding::DerivedBinding &
                                                  const binding::CatalogReader &catalog,
                                                  const binding::OuterScope *outer,
                                                  const binding::CteScope *ctes,
-                                                 bool is_cte, ObSelectStmt *&query)
+                                                 const ObString *cte_name, ObSelectStmt *&query)
 {
   int ret = OB_SUCCESS;
+  const bool is_cte = cte_name != nullptr;
   ObSelectResolver child(params_);
   child.set_current_level(current_level_);
   child.set_current_view_level(current_view_level_);
@@ -1912,7 +1950,12 @@ int ObSelectResolver::lower_bound_query_relation(const binding::DerivedBinding &
   query = child.create_stmt<ObSelectStmt>();
   CK(OB_NOT_NULL(query));
   OZ(child.resolve_outline_data_hints());
-  OZ(SMART_CALL(child.lower_bound_query(bound.query, catalog, false, outer, ctes)));
+  if (is_cte) {
+    const binding::CteDeclaration cte{*cte_name, bound.column_aliases};
+    OZ(SMART_CALL(child.lower_bound_query(bound.query, catalog, false, outer, ctes, &cte)));
+  } else {
+    OZ(SMART_CALL(child.lower_bound_query(bound.query, catalog, false, outer, ctes)));
+  }
   CK(bound.column_aliases.empty()
      || bound.column_aliases.size() == static_cast<size_t>(query->get_select_item_size()));
   for (size_t i = 0; OB_SUCC(ret) && i < bound.column_aliases.size(); ++i) {
@@ -1933,12 +1976,15 @@ int ObSelectResolver::lower_bound_query_relation(const binding::DerivedBinding &
 int ObSelectResolver::lower_bound_set(const binding::StatementBinding &bound,
                                       const binding::CatalogReader &catalog,
                                       const binding::OuterScope *outer,
-                                      const binding::CteScope *ctes)
+                                      const binding::CteScope *ctes,
+                                      const binding::CteDeclaration *cte)
 {
   int ret = OB_SUCCESS;
   ObSelectStmt *statement = get_select_stmt();
   CK(OB_NOT_NULL(statement));
+  CK(!bound.recursive_set || (OB_NOT_NULL(cte) && bound.set_branches.size() == 2));
   OZ(set_stmt_set_type(statement, bound.set_operator));
+  ObSEArray<ObString, 4> column_names;
   for (size_t i = 0; OB_SUCC(ret) && i < bound.set_branches.size(); ++i) {
     const auto &branch = bound.set_branches[i];
     ObSelectResolver child(params_);
@@ -1950,10 +1996,33 @@ int ObSelectResolver::lower_bound_set(const binding::StatementBinding &bound,
     ObSelectStmt *query = child.create_stmt<ObSelectStmt>();
     CK(OB_NOT_NULL(query));
     OZ(child.resolve_outline_data_hints());
-    OZ(SMART_CALL(child.lower_bound_query(branch.query, catalog, false, outer, ctes)));
-    OZ(append_set_branch(*statement, *query, branch.pull_up));
+    if (bound.recursive_set && i == 1) {
+      CK(cte->column_aliases.empty() || cte->column_aliases.size() == bound.projection.size());
+      for (size_t pos = 0; OB_SUCC(ret) && pos < bound.projection.size(); ++pos) {
+        const auto &text = cte->column_aliases.empty() ? bound.projection[pos].display_name
+                                                      : cte->column_aliases[pos].name;
+        ObString name;
+        OZ(ob_write_string(*allocator_, syntax_text(text), name));
+        OZ(column_names.push_back(name));
+      }
+      ObTableSchema *schema = nullptr;
+      OZ(make_recursive_cte_schema(cte->name, *statement->get_set_query(0), column_names, schema));
+      const binding::CteScope working{nullptr, ctes, schema};
+      OZ(SMART_CALL(child.lower_bound_query(branch.query, catalog, false, outer, &working)));
+      OZ(ObOptimizerUtil::try_add_cast_to_set_child_list(allocator_, session_info_,
+          params_.expr_factory_, statement->is_set_distinct(),
+          statement->get_set_query(), query, true, &column_names));
+      OZ(statement->add_set_query(query));
+    } else {
+      OZ(SMART_CALL(child.lower_bound_query(branch.query, catalog, false, outer, ctes)));
+      if (bound.recursive_set) {
+        OZ(ObRawExprUtils::wrap_enum_set_for_stmt(*params_.expr_factory_, query, session_info_));
+      }
+      OZ(append_set_branch(*statement, *query, branch.pull_up));
+    }
   }
   OZ(ObOptimizerUtil::gen_set_target_list(allocator_, session_info_, params_.expr_factory_, statement));
+  OX(statement->set_recursive_union(bound.recursive_set));
   OX(statement->set_calc_found_rows(statement->get_set_query(0)->is_calc_found_rows()));
   BoundExpressions expressions{catalog, *statement, params_, bound, *this, {}, outer, {}, ctes};
   current_scope_ = T_ORDER_SCOPE;
@@ -1976,7 +2045,8 @@ int ObSelectResolver::lower_bound_set(const binding::StatementBinding &bound,
 int ObSelectResolver::lower_bound_query(const binding::StatementBinding &result,
                                         const binding::CatalogReader &catalog,
                                         bool insert_source, const binding::OuterScope *outer,
-                                        const binding::CteScope *ctes)
+                                        const binding::CteScope *ctes,
+                                        const binding::CteDeclaration *cte)
 {
   int ret = OB_SUCCESS;
   ObSelectStmt *select_stmt = get_select_stmt();
@@ -1993,28 +2063,29 @@ int ObSelectResolver::lower_bound_query(const binding::StatementBinding &result,
   if (result.set_operator == peg::SetOperator::None) {
     OZ(resolve_hints({}));
   }
-  const binding::CteScope local_ctes{select_stmt->get_cte_definitions(), ctes};
+  const binding::CteScope local_ctes{&select_stmt->get_cte_definitions(), ctes};
   for (const auto &definition : result.common_tables) {
     if (OB_FAIL(ret)) { break; }
     ObSelectStmt *query = nullptr;
-    OZ(lower_bound_query_relation(definition.query, catalog, outer, ctes, true, query));
+    const ObString name = syntax_text(definition.name);
+    OZ(lower_bound_query_relation(definition.query, catalog, outer, ctes, &name, query));
     TableItem *item = nullptr;
     OX(item = select_stmt->create_table_item(*allocator_));
     CK(OB_NOT_NULL(item));
-    OZ(ob_write_string(*allocator_, syntax_text(definition.name), item->table_name_));
+    OZ(ob_write_string(*allocator_, name, item->table_name_));
     if (OB_SUCC(ret)) {
       item->alias_name_ = item->table_name_;
       item->ref_query_ = query;
       item->table_id_ = generate_table_id();
       item->type_ = TableItem::GENERATED_TABLE;
-      item->cte_type_ = TableItem::NORMAL_CTE;
+      item->cte_type_ = query->is_recursive_union() ? TableItem::RECURSIVE_CTE : TableItem::NORMAL_CTE;
       item->has_cte_column_aliases_ = !definition.query.column_aliases.empty();
       OZ(select_stmt->add_cte_definition(item));
     }
     ctes = &local_ctes;
   }
   if (result.set_operator != peg::SetOperator::None) {
-    OZ(lower_bound_set(result, catalog, outer, ctes));
+    OZ(lower_bound_set(result, catalog, outer, ctes, cte));
     return ret;
   }
   BoundExpressions expressions{catalog, *select_stmt, params_, result, *this, {}, outer, {}, ctes};
@@ -2037,7 +2108,7 @@ int ObSelectResolver::lower_bound_query(const binding::StatementBinding &result,
           CK(relation.derived_index <= result.derived.size());
           ObSelectStmt *query = nullptr;
           OZ(lower_bound_query_relation(result.derived[relation.derived_index - 1],
-                                        catalog, outer, ctes, false, query));
+                                        catalog, outer, ctes, nullptr, query));
           ObString alias;
           OZ(ob_write_string(*allocator_, syntax_text(relation.alias), alias));
           OZ(resolve_generate_table_item(query, alias, item, table_id));
@@ -2055,6 +2126,23 @@ int ObSelectResolver::lower_bound_query(const binding::StatementBinding &result,
             item->ref_query_ = definition->ref_query_;
             item->cte_type_ = definition->cte_type_;
             item->has_cte_column_aliases_ = definition->has_cte_column_aliases_;
+            OZ(select_stmt->add_bound_table_item(*item));
+          }
+        } else if (relation.working_table) {
+          const ObTableSchema *schema = ctes == nullptr ? nullptr : ctes->working_schema();
+          CK(OB_NOT_NULL(schema));
+          OX(item = select_stmt->create_table_item(*allocator_));
+          CK(OB_NOT_NULL(item));
+          OZ(ob_write_string(*allocator_, syntax_text(relation.database), item->database_name_));
+          OZ(ob_write_string(*allocator_, syntax_text(relation.name), item->table_name_));
+          OZ(ob_write_string(*allocator_, syntax_text(relation.alias), item->alias_name_));
+          if (OB_SUCC(ret)) {
+            item->table_id_ = table_id;
+            item->ref_id_ = schema->get_table_id();
+            item->table_type_ = schema->get_table_type();
+            item->type_ = TableItem::CTE_TABLE;
+            item->cte_type_ = TableItem::FAKE_CTE;
+            item->is_recursive_union_fake_table_ = true;
             OZ(select_stmt->add_bound_table_item(*item));
           }
         } else {
@@ -3484,37 +3572,21 @@ int ObSelectResolver::find_select_columns_for_join_group(
   return ret;
 }
 
-/*               |-------------------------------------r_union_stmt--------------------------------|
- * with cte() as ( left_stmt union all right stmt  ) search by item + pseudo, cycle by item + pseudo
- * During the parsing process of this r_union_stmt, no table item appears at this level of the stmt.
- * It is not possible to generate an expression using the conventional T_COLUMN_REF expression and add it as a column_item to the stmt.
- * This is because it checks whether the table of the column is in the stmt when adding.
- * The item in search or cycle represents different columns in left_stmt and right_stmt, so the select item from the left branch or right branch cannot be used directly.
- * Therefore, it can only be generated in a way similar to the generation of column items in generate table item.
- * */
-
-int ObSelectResolver::get_current_recursive_cte_table(ObSelectStmt *ref_stmt)
+int ObSelectResolver::validate_recursive_cte_reference(const ObSelectStmt &stmt)
 {
   int ret = OB_SUCCESS;
-  ObSelectStmt *right_stmt = nullptr;
-  if (!ref_stmt->is_recursive_union()) {
-    //do nothing
-  } else if (OB_ISNULL(ref_stmt)
-      || OB_ISNULL(right_stmt = ref_stmt->get_set_query(1))) {
-    ret = OB_ERR_UNEXPECTED;
-  } else {
-    current_cte_involed_stmt_ = right_stmt;
-    int64_t table_count = right_stmt->get_table_size();
-    int64_t cte_table_count = 0;
-    common::ObIArray<TableItem*>& table_items = right_stmt->get_table_items();
-    for (int64_t i = 0; OB_SUCC(ret) && i < table_count; ++i) {
-      if (table_items.at(i)->is_fake_cte_table()) {
-        current_recursive_cte_table_item_ = table_items.at(i);
-        ++cte_table_count;
-      }
-    }
-    if (OB_SUCC(ret) && 1 != cte_table_count) {
+  if (stmt.is_recursive_union()) {
+    const ObSelectStmt *step = stmt.get_set_query(1);
+    if (OB_ISNULL(step)) {
       ret = OB_ERR_UNEXPECTED;
+    } else {
+      int64_t working_tables = 0;
+      for (int64_t i = 0; i < step->get_table_size(); ++i) {
+        working_tables += step->get_table_item(i)->is_fake_cte_table() ? 1 : 0;
+      }
+      if (working_tables != 1) {
+        ret = OB_ERR_UNEXPECTED;
+      }
     }
   }
   return ret;
@@ -3990,10 +4062,6 @@ int ObSelectResolver::resolve_column_ref_in_all_namespace(
     if (OB_FAIL(resolve_column_ref_for_having(q_name, real_ref_expr))) {
       LOG_WARN_IGNORE_COL_NOTFOUND(ret, "resolve column ref for having failed", K(ret), K(q_name));
     }
-  }  else if (T_WITH_CLAUSE_SEARCH_SCOPE == current_scope_) {
-    if (OB_FAIL(resolve_column_ref_for_search(q_name, real_ref_expr))) {
-      LOG_WARN_IGNORE_COL_NOTFOUND(ret, "resolve column ref for search failed",  K(ret), K(q_name));
-    }
   } else {
     //search column in table columns first
     if (OB_FAIL(resolve_column_ref_table_first(q_name, real_ref_expr))) {
@@ -4247,37 +4315,6 @@ int ObSelectResolver::resolve_column_ref_alias_first(
   }
   return ret;
 }
-
-int ObSelectResolver::resolve_column_ref_for_search(
-  const ObQualifiedName &q_name,
-  ObRawExpr *&real_ref_expr)
-{
-  int ret = OB_SUCCESS;
-  UNUSED(q_name);
-  ColumnItem *col_item = NULL;
-  if (T_WITH_CLAUSE_SEARCH_SCOPE != current_scope_) {
-    ret = OB_ERR_UNEXPECTED;
-    LOG_WARN("we only resolve the search clause at the search scope");
-  } else if (OB_ISNULL(current_recursive_cte_table_item_) || OB_ISNULL(current_cte_involed_stmt_)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else {
-    ObDMLStmt *stmt = current_cte_involed_stmt_;
-    TableItem& table_item = *current_recursive_cte_table_item_;
-    if (OB_ISNULL(stmt) || OB_ISNULL(schema_checker_) || OB_ISNULL(params_.expr_factory_)) {
-      ret = OB_ERR_UNEXPECTED;
-    } else if (OB_UNLIKELY(!table_item.is_basic_table() && !table_item.is_fake_cte_table())) {
-      ret = OB_ERR_UNEXPECTED;
-      LOG_WARN("not base table or alias from base table", K_(table_item.type));
-    } else if (NULL != (col_item = stmt->get_column_item(table_item.table_id_, q_name.col_name_))) {
-      real_ref_expr = col_item->expr_;
-    } else {
-      ret = OB_ERR_UNEXPECTED;
-      LOG_WARN("the col item has been resolve, but we do not find it in the search clause resolver");
-    }
-  }
-  return ret;
-}
-
 
 /**
  * The SQL standard requires that HAVING must reference only columns in the GROUP BY clause or

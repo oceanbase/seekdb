@@ -78,6 +78,21 @@ pub struct SetQuery<'a> {
     pub operands: &'a [Node],
 }
 
+#[derive(Clone, Copy)]
+pub struct RelationName<'a> {
+    pub database: Option<&'a Node>,
+    pub name: &'a Node,
+}
+
+impl<'a> RelationName<'a> {
+    fn from_node(relation: &'a Node) -> Self {
+        Self {
+            database: relation_has_database(relation).then(|| relation_database(relation)),
+            name: relation_name(relation),
+        }
+    }
+}
+
 pub struct JoinedTable<'a> {
     pub kind: JoinKind,
     pub left: &'a Node,
@@ -93,6 +108,12 @@ pub enum JoinConstraint<'a> {
 }
 
 impl Node {
+    pub fn table_relation(&self) -> Option<RelationName<'_>> {
+        let source = self.children.first()?;
+        (self.kind == Kind::Table && source.kind == Kind::Relation)
+            .then(|| RelationName::from_node(source))
+    }
+
     pub fn as_query(&self) -> Option<Query<'_>> {
         (self.kind == Kind::Select).then_some(Query(self))
     }
@@ -308,6 +329,25 @@ impl<'a> Query<'a> {
         query_recursive(self.0)
     }
 
+    pub fn relations(self) -> impl Iterator<Item = RelationName<'a>> {
+        let mut references = new_relation_references(self.0);
+        std::iter::from_fn(move || {
+            references.advance_relation()
+                .then(|| RelationName::from_node(references.relation_reference()))
+        })
+    }
+
+    pub fn contains_with_clause(self) -> bool {
+        let mut pending = vec![self.0];
+        while let Some(node) = pending.pop() {
+            if node.kind == Kind::WithClause {
+                return true;
+            }
+            pending.extend(&node.children);
+        }
+        false
+    }
+
     pub fn set_query(self) -> Option<SetQuery<'a>> {
         let operator = query_set_operator(self.0);
         (operator != SetOperator::None).then(|| SetQuery {
@@ -374,10 +414,14 @@ pub(crate) struct RelationReferences<'a> {
 }
 
 pub(crate) fn relation_references(query: &Node) -> Box<RelationReferences<'_>> {
-    Box::new(RelationReferences {
+    Box::new(new_relation_references(query))
+}
+
+fn new_relation_references(query: &Node) -> RelationReferences<'_> {
+    RelationReferences {
         pending: vec![query],
         current: None,
-    })
+    }
 }
 
 impl<'a> RelationReferences<'a> {

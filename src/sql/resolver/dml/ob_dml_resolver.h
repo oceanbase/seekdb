@@ -597,6 +597,9 @@ protected:
   int get_opt_alias_colnames_for_recursive_cte(ObCteResolverCtx &ctx, rust::Slice<const peg::Node> columns);
   int init_cte_resolver(ObSelectResolver &select_resolver, rust::Slice<const peg::Node> columns, ObString& table_name, bool has_recursive_word);
   int add_fake_schema(ObSelectStmt* left_stmt);
+  int make_recursive_cte_schema(const ObString &name, ObSelectStmt &anchor,
+                                const ObIArray<ObString> &columns,
+                                share::schema::ObTableSchema *&schema);
   int resolve_basic_table_without_cte(const peg::Node &parse_tree, TableItem *&table_item);
   int resolve_basic_table_with_cte(const peg::Node &parse_tree, TableItem *&table_item);
   int resolve_cte_table(const peg::Node &parse_tree, const TableItem *CTE_table_item, TableItem *&table_item);

@@ -37,6 +37,7 @@ struct DerivedBinding;
 struct BoundExpressions;
 struct OuterScope;
 struct CteScope;
+struct CteDeclaration;
 }
 
 // Provide an interface class for parsing various subqueries, including where subqueries, union subqueries, view subqueries, generated table subqueries
@@ -93,9 +94,7 @@ public:
   inline bool has_grouping() const { return has_grouping_; };
   void set_has_group_by_clause() { has_group_by_clause_ = true; }
   inline bool has_group_by_clause() const { return has_group_by_clause_; };
-  int get_current_recursive_cte_table(ObSelectStmt* ref_stmt);
-  void set_current_recursive_cte_table_item(TableItem *table_item) { current_recursive_cte_table_item_ = table_item; }
-  void set_current_cte_involed_stmt(ObSelectStmt *stmt) { current_cte_involed_stmt_ = stmt; }
+  static int validate_recursive_cte_reference(const ObSelectStmt &stmt);
   int check_auto_gen_column_names();
 
   void set_is_top_stmt(bool is_top_stmt) { is_top_stmt_ = is_top_stmt; }
@@ -125,16 +124,17 @@ protected:
   int lower_bound_query(const binding::StatementBinding &result,
                         const binding::CatalogReader &catalog,
                         bool insert_source, const binding::OuterScope *outer = nullptr,
-                        const binding::CteScope *ctes = nullptr);
+                        const binding::CteScope *ctes = nullptr,
+                        const binding::CteDeclaration *cte = nullptr);
   int lower_bound_set(const binding::StatementBinding &bound,
                       const binding::CatalogReader &catalog,
                       const binding::OuterScope *outer,
-                      const binding::CteScope *ctes);
+                      const binding::CteScope *ctes, const binding::CteDeclaration *cte);
   int lower_bound_query_relation(const binding::DerivedBinding &bound,
                                  const binding::CatalogReader &catalog,
                                  const binding::OuterScope *outer,
                                  const binding::CteScope *ctes,
-                                 bool is_cte, ObSelectStmt *&query);
+                                 const ObString *cte_name, ObSelectStmt *&query);
   friend struct binding::BoundExpressions;
   virtual int check_special_join_table(const TableItem &join_table, bool is_left_child, peg::JoinKind join_type) override;
   int add_parent_cte_table_item(TableItem *table_item);
@@ -209,7 +209,6 @@ protected:
   int resolve_column_ref_alias_first(const ObQualifiedName &q_name, ObRawExpr *&real_ref_expr);
   int resolve_column_ref_table_first(const ObQualifiedName& q_name, ObRawExpr*& real_ref_expr, bool need_further_match_alias = true);
   int resolve_column_ref_for_having(const ObQualifiedName &q_name, ObRawExpr *&real_ref_expr);
-  int resolve_column_ref_for_search(const ObQualifiedName &q_name, ObRawExpr *&real_ref_expr);
   int resolve_table_column_ref(const ObQualifiedName &q_name, ObRawExpr *&real_ref_expr);
   int resolve_alias_column_ref(const ObQualifiedName &q_name, ObRawExpr *&real_ref_expr);
   int resolve_column_ref_in_group_by(const ObQualifiedName &q_name, ObRawExpr *&real_ref_expr);
@@ -293,11 +292,6 @@ private:
                                       ObValuesTableDef *&table_def);
 protected:
   // data members
-  /*these member is only for with clause*/
-  // Due to the special nature of search and cycle parsing, it is necessary to parse the CTE_TABLE type defined in the child stmt
-  TableItem* current_recursive_cte_table_item_;
-  ObSelectStmt* current_cte_involed_stmt_;
-
   bool has_calc_found_rows_;
   bool has_top_limit_;
   // Used to identify whether the current query is the left or right branch of a set query (UNION/INTERSECT/EXCEPT)

@@ -29,6 +29,7 @@ use crate::{
 pub struct BoundSet<'sql> {
     pub operator: SetOperator,
     pub branches: Vec<SetBranch<'sql>>,
+    pub recursive: bool,
 }
 
 pub struct SetBranch<'sql> {
@@ -58,20 +59,15 @@ pub(crate) fn bind_set<'sql, C: BindingCatalog>(
     else {
         return Ok(None);
     };
-    let Some(common_tables) = bind_common_tables(query.common_tables(), frame, context, catalog)?
-    else {
+    let Some(common_tables) = bind_common_tables(query, frame, context, catalog)? else {
         return Ok(None);
     };
-    let local_ctes = CteScope {
-        definitions: &common_tables,
-        parent: frame.ctes,
-    };
+    let local_ctes = CteScope::definitions(&common_tables, frame.ctes);
     let ctes = if common_tables.is_empty() {
         frame.ctes
     } else {
         Some(&local_ctes)
     };
-    let frame = QueryScope { ctes, ..frame };
 
     let mut branches = Vec::with_capacity(set.operands.len());
     let mut projection = Vec::new();
@@ -84,7 +80,7 @@ pub(crate) fn bind_set<'sql, C: BindingCatalog>(
             frame.depth + 1,
             frame.deferred_child_checks,
             frame.parent,
-            frame.ctes,
+            ctes,
             QueryUse::Select,
         )?
         else {
@@ -133,11 +129,42 @@ pub(crate) fn bind_set<'sql, C: BindingCatalog>(
         });
     }
 
+    finish_set(
+        BoundSet {
+            operator: set.operator,
+            branches,
+            recursive: false,
+        },
+        projection,
+        common_tables,
+        tail,
+        frame,
+        context,
+        catalog,
+    )
+}
+
+pub(crate) fn finish_set<'sql, C: BindingCatalog>(
+    set: BoundSet<'sql>,
+    projection: Vec<OutputColumn<'sql>>,
+    common_tables: Vec<crate::BoundCommonTable<'sql>>,
+    tail: TailInput<'sql>,
+    frame: QueryScope<'_, 'sql>,
+    context: QueryContext<'_>,
+    catalog: &C,
+) -> Result<Option<BoundQuery<'sql>>, BindError<C::Error>> {
+    let local_ctes = CteScope::definitions(&common_tables, frame.ctes);
+    let ctes = if common_tables.is_empty() {
+        frame.ctes
+    } else {
+        Some(&local_ctes)
+    };
     let scope = Namespace {
         output: Some(&projection),
         set_output: true,
         query: Some(QueryScope {
             parent: None,
+            ctes,
             ..frame
         }),
         ..Namespace::from_tables(&[])
@@ -160,16 +187,13 @@ pub(crate) fn bind_set<'sql, C: BindingCatalog>(
         limit: tail.limit,
         subqueries: frame.subqueries.take(),
         common_tables,
-        set: Some(Box::new(BoundSet {
-            operator: set.operator,
-            branches,
-        })),
+        set: Some(Box::new(set)),
     }))
 }
 
 // An absent type represents SQL NULL. An absent result requests the compatibility path.
-fn set_input_type(expression: &Expression, pull_up: bool) -> Option<Option<ColumnType>> {
-    if matches!(
+pub(crate) fn is_null_output(expression: &Expression) -> bool {
+    matches!(
         expression,
         Expression::Null
             | Expression::Parameter(BoundParameter::Value {
@@ -177,7 +201,11 @@ fn set_input_type(expression: &Expression, pull_up: bool) -> Option<Option<Colum
                 ..
             })
             | Expression::OutputColumn { ty: None, .. }
-    ) {
+    )
+}
+
+fn set_input_type(expression: &Expression, pull_up: bool) -> Option<Option<ColumnType>> {
+    if is_null_output(expression) {
         return Some(None);
     }
     expression.scalar_type().map(|mut ty| {
