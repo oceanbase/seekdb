@@ -199,34 +199,11 @@ private:
   //DISALLOW_COPY_AND_ASSIGN(ObAlterTableExecutor);
 };
 
-class ObDropTableStmt;
-class ObDropTableExecutor
+class TableMutationStmt;
+class TableMutationExecutor
 {
 public:
-  ObDropTableExecutor();
-  virtual ~ObDropTableExecutor();
-  int execute(ObExecContext &ctx, ObDropTableStmt &stmt);
-private:
-};
-
-class ObRenameTableStmt;
-class ObRenameTableExecutor
-{
-public:
-  ObRenameTableExecutor();
-  virtual ~ObRenameTableExecutor();
-  int execute(ObExecContext &ctx, ObRenameTableStmt &stmt);
-private:
-
-};
-
-class ObTruncateTableStmt;
-class ObTruncateTableExecutor
-{
-public:
-  ObTruncateTableExecutor();
-  virtual ~ObTruncateTableExecutor();
-  int execute(ObExecContext &ctx, ObTruncateTableStmt &stmt);
+  int execute(ObExecContext &ctx, TableMutationStmt &stmt);
 };
 
 class TableCopyStmt;

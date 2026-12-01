@@ -26,14 +26,12 @@
 #include "sql/resolver/ddl/ob_alter_outline_stmt.h"
 #include "sql/resolver/ddl/ob_drop_outline_stmt.h"
 #include "sql/resolver/ddl/ob_drop_index_stmt.h"
-#include "sql/resolver/ddl/ob_drop_table_stmt.h"
+#include "sql/resolver/ddl/table_mutation_command.h"
 #include "sql/resolver/dcl/ob_revoke_stmt.h"
 #include "sql/resolver/dcl/ob_set_password_stmt.h"
 #include "sql/resolver/dml/ob_update_stmt.h"
 #include "sql/resolver/dcl/ob_grant_stmt.h"
 #include "sql/resolver/dcl/ob_revoke_stmt.h"
-#include "sql/resolver/ddl/ob_truncate_table_stmt.h"
-#include "sql/resolver/ddl/ob_rename_table_stmt.h"
 #include "sql/resolver/ddl/table_copy_command.h"
 #include "sql/resolver/ddl/database_command_stmt.h"
 #include "sql/syntax.h"
@@ -579,30 +577,49 @@ int get_create_table_stmt_need_privs(
   return ret;
 }
 
+static int get_table_mutation_need_privs(
+    const ObStmt *basic_stmt,
+    stmt::StmtType expected,
+    ObIArray<ObNeedPriv> &need_privs)
+{
+  int ret = OB_SUCCESS;
+  if (basic_stmt == nullptr || basic_stmt->get_stmt_type() != expected) {
+    ret = OB_INVALID_ARGUMENT;
+  } else {
+    const auto *request = static_cast<const TableMutationStmt *>(basic_stmt)->request();
+    if (OB_ISNULL(request)) {
+      ret = OB_ERR_UNEXPECTED;
+    } else {
+      const auto privileges = request->table_mutation_privileges();
+      for (const auto &privilege : privileges) {
+        if (OB_FAIL(ret)) {
+          break;
+        }
+        ObNeedPriv need_priv;
+        need_priv.db_ = syntax_text(privilege.database);
+        need_priv.table_ = syntax_text(privilege.table);
+        need_priv.priv_level_ = OB_PRIV_TABLE_LEVEL;
+        switch (privilege.privilege) {
+          case command::TablePrivilege::Drop: need_priv.priv_set_ = OB_PRIV_DROP; break;
+          case command::TablePrivilege::RenameFrom: need_priv.priv_set_ = OB_PRIV_DROP | OB_PRIV_ALTER; break;
+          case command::TablePrivilege::RenameTo: need_priv.priv_set_ = OB_PRIV_CREATE | OB_PRIV_INSERT; break;
+          default: ret = OB_ERR_UNEXPECTED; break;
+        }
+        if (OB_SUCC(ret)) {
+          ADD_NEED_PRIV(need_priv);
+        }
+      }
+    }
+  }
+  return ret;
+}
+
 int get_drop_table_stmt_need_privs(
     const ObSessionPrivInfo &session_priv,
     const ObStmt *basic_stmt,
     ObIArray<ObNeedPriv> &need_privs)
 {
-  int ret = OB_SUCCESS;
-  if (OB_ISNULL(basic_stmt)) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (OB_UNLIKELY(stmt::T_DROP_TABLE != basic_stmt->get_stmt_type())) {
-    ret = OB_INVALID_ARGUMENT;
-  } else {
-    ObNeedPriv need_priv;
-    const ObDropTableStmt *stmt = static_cast<const ObDropTableStmt*>(basic_stmt);
-    const ObIArray<obcall::ObTableItem> &tables = stmt->get_drop_table_arg().tables_;
-    for (int64_t i = 0; OB_SUCC(ret) && i < tables.count(); i++) {
-      const obcall::ObTableItem &table_item = tables.at(i);
-      need_priv.db_ = table_item.database_name_;
-      need_priv.table_ = table_item.table_name_;
-      need_priv.priv_set_ = OB_PRIV_DROP;
-      need_priv.priv_level_ = OB_PRIV_TABLE_LEVEL;
-      ADD_NEED_PRIV(need_priv);
-    }
-  }
-  return ret;
+  return get_table_mutation_need_privs(basic_stmt, stmt::T_DROP_TABLE, need_privs);
 }
 
 int get_create_outline_stmt_need_privs(
@@ -1122,21 +1139,7 @@ int get_truncate_table_stmt_need_privs(
     const ObStmt *basic_stmt,
     ObIArray<ObNeedPriv> &need_privs)
 {
-  int ret = OB_SUCCESS;
-  if (OB_ISNULL(basic_stmt)) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (OB_UNLIKELY(stmt::T_TRUNCATE_TABLE != basic_stmt->get_stmt_type())) {
-    ret = OB_INVALID_ARGUMENT;
-  } else {
-    ObNeedPriv need_priv;
-    const ObTruncateTableStmt *stmt = static_cast<const ObTruncateTableStmt *>(basic_stmt);
-    need_priv.db_ = stmt->get_database_name();
-    need_priv.table_ = stmt->get_table_name();
-    need_priv.priv_set_ = OB_PRIV_DROP;
-    need_priv.priv_level_ = OB_PRIV_TABLE_LEVEL;
-    ADD_NEED_PRIV(need_priv);
-  }
-  return ret;
+  return get_table_mutation_need_privs(basic_stmt, stmt::T_TRUNCATE_TABLE, need_privs);
 }
 
 int get_rename_table_stmt_need_privs(
@@ -1144,32 +1147,7 @@ int get_rename_table_stmt_need_privs(
     const ObStmt *basic_stmt,
     ObIArray<ObNeedPriv> &need_privs)
 {
-  int ret = OB_SUCCESS;
-  if (OB_ISNULL(basic_stmt)) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (OB_UNLIKELY(stmt::T_RENAME_TABLE != basic_stmt->get_stmt_type())) {
-    ret = OB_INVALID_ARGUMENT;
-  } else {
-    ObNeedPriv need_priv;
-    const ObRenameTableStmt *stmt = static_cast<const ObRenameTableStmt *>(basic_stmt);
-    {
-      const obcall::ObRenameTableArg &arg = stmt->get_rename_table_arg();
-      for (int64_t idx = 0; OB_SUCC(ret) && idx < arg.rename_table_items_.count(); ++idx) {
-        const obcall::ObRenameTableItem &table_item = arg.rename_table_items_.at(idx);
-        need_priv.db_ = table_item.origin_db_name_;
-        need_priv.table_ = table_item.origin_table_name_;
-        need_priv.priv_set_ = OB_PRIV_DROP | OB_PRIV_ALTER;
-        need_priv.priv_level_ = OB_PRIV_TABLE_LEVEL;
-        ADD_NEED_PRIV(need_priv);
-        need_priv.db_ = table_item.new_db_name_;
-        need_priv.table_ = table_item.new_table_name_;
-        need_priv.priv_set_ = OB_PRIV_CREATE | OB_PRIV_INSERT;
-        need_priv.priv_level_ = OB_PRIV_TABLE_LEVEL;
-        ADD_NEED_PRIV(need_priv);
-      }
-    }
-  }
-  return ret;
+  return get_table_mutation_need_privs(basic_stmt, stmt::T_RENAME_TABLE, need_privs);
 }
 
 static int get_table_copy_stmt_need_privs(

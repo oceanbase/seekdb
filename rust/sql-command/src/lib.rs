@@ -22,6 +22,7 @@ pub mod ddl_wait;
 pub mod storage_admin;
 pub mod table_comparison;
 pub mod table_copy;
+pub mod table_mutation;
 pub mod task;
 
 use configuration::{Configuration, ConfigurationService};

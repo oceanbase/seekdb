@@ -96,6 +96,29 @@ int32_t merge_rollback(MergeSessionAdapter &ctx) noexcept;
 MergeRows merge_count_conflicts(MergeSessionAdapter &ctx, rust::Slice<const uint8_t> sql) noexcept;
 MergeRows merge_write(MergeSessionAdapter &ctx, rust::Slice<const uint8_t> sql) noexcept;
 
+struct TableMutationCatalogAdapter;
+struct DropCatalogContext;
+struct RenameCatalogContext;
+struct TableMutationName;
+struct TableMutationPair;
+struct DropTableOptions;
+struct RenameOptions;
+struct RenameItem;
+struct MutationSubmission;
+DropCatalogContext drop_table_context(const TableMutationCatalogAdapter &ctx) noexcept;
+TableMutationName read_mutation_table(const TableMutationCatalogAdapter &ctx,
+    TableNameInput name, bool truncate) noexcept;
+TableMutationPair read_rename_pair(const TableMutationCatalogAdapter &ctx,
+    TableNameInput source, TableNameInput destination) noexcept;
+RenameCatalogContext read_rename_context(const TableMutationCatalogAdapter &ctx) noexcept;
+MutationSubmission submit_drop_tables(const ObExecContext &ctx, rust::Slice<const TableNameInput> names,
+    DropTableOptions options, rust::Slice<const uint8_t> ddl_sql) noexcept;
+MutationSubmission submit_truncate_table(const ObExecContext &ctx, TableNameInput name,
+    rust::Slice<const uint8_t> ddl_sql) noexcept;
+int32_t rename_tables(const ObExecContext &ctx, rust::Slice<const RenameItem> pairs,
+    RenameOptions options, rust::Slice<const uint8_t> ddl_sql) noexcept;
+int32_t wait_for_table_change(const ObExecContext &ctx, int64_t task_id) noexcept;
+
 struct TableCopyCatalogAdapter;
 struct ResolvedTablePair;
 struct TablePair;

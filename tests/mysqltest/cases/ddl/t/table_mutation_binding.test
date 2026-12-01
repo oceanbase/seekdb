@@ -1,0 +1,44 @@
+CREATE TABLE mutation_a (id INT PRIMARY KEY);
+CREATE TABLE mutation_b LIKE mutation_a;
+INSERT INTO mutation_a VALUES (1), (2);
+INSERT INTO mutation_b VALUES (3);
+CREATE VIEW mutation_view AS SELECT id FROM mutation_a;
+
+CREATE USER mutation_reader IDENTIFIED BY 'test_password';
+GRANT SELECT ON test.* TO mutation_reader;
+connect (limited, localhost, mutation_reader, test_password, test, $MASTER_MYPORT);
+--error 1142
+TRUNCATE TABLE mutation_a;
+--error 1142
+DROP VIEW mutation_view;
+--error 1142
+RENAME TABLE mutation_a TO mutation_x;
+disconnect limited;
+connection default;
+
+--error 1066
+DROP TABLE mutation_a, test.mutation_a;
+--error 1066
+DROP VIEW mutation_view, test.mutation_view;
+SELECT COUNT(*) FROM mutation_view;
+
+--error 1146
+TRUNCATE TABLE missing_mutation_table;
+TRUNCATE TABLE mutation_a;
+SELECT COUNT(*) FROM mutation_a;
+INSERT INTO mutation_a VALUES (4);
+RENAME TABLE mutation_a TO mutation_x, mutation_b TO mutation_a;
+SELECT id FROM mutation_x;
+SELECT id FROM mutation_a;
+
+CREATE TEMPORARY TABLE mutation_tmp LIKE mutation_a;
+START TRANSACTION;
+INSERT INTO mutation_x VALUES (5);
+DROP TEMPORARY TABLE mutation_tmp;
+ROLLBACK;
+SELECT id FROM mutation_x ORDER BY id;
+
+DROP VIEW mutation_view;
+DROP TABLE IF EXISTS mutation_x, mutation_a, absent_mutation_table;
+SHOW WARNINGS;
+DROP USER mutation_reader;

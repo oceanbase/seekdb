@@ -30,9 +30,7 @@
 #include "sql/engine/cmd/ob_ddl_executor_util.h"
 #include "sql/resolver/ddl/ob_create_table_stmt.h"
 #include "sql/resolver/ddl/ob_alter_table_stmt.h"
-#include "sql/resolver/ddl/ob_drop_table_stmt.h"
-#include "sql/resolver/ddl/ob_rename_table_stmt.h"
-#include "sql/resolver/ddl/ob_truncate_table_stmt.h"
+#include "sql/resolver/ddl/table_mutation_command.h"
 #include "sql/resolver/ddl/table_copy_command.h"
 #include "sql/resolver/ddl/ob_recyclebin_restore_stmt.h"
 #include "sql/resolver/ddl/ob_purge_stmt.h"
@@ -1401,140 +1399,128 @@ int ObAlterTableExecutor::set_index_arg_list(ObExecContext &ctx, ObAlterTableStm
   return ret;
 }
 
-ObDropTableExecutor::ObDropTableExecutor()
+namespace command
 {
-}
-
-ObDropTableExecutor::~ObDropTableExecutor()
-{
-}
-
-int ObDropTableExecutor::execute(ObExecContext &ctx, ObDropTableStmt &stmt)
+MutationSubmission submit_drop_tables(const ObExecContext &ctx, rust::Slice<const TableNameInput> names,
+    DropTableOptions options, rust::Slice<const uint8_t> ddl_sql) noexcept
 {
   int ret = OB_SUCCESS;
-  ObSqlExecutorCtx *task_exec_ctx = NULL;
-  const obcall::ObDropTableArg &drop_table_arg = stmt.get_drop_table_arg();
-  obcall::ObDropTableArg &tmp_arg = const_cast<obcall::ObDropTableArg&>(drop_table_arg);
-  ObString first_stmt;
-  ObSQLSessionInfo *my_session = NULL;
-  int64_t foreign_key_checks = 0;
-
-  if (OB_FAIL(stmt.get_first_stmt(first_stmt))) {
-  } else {
-    int64_t affected_rows = 0;
-    tmp_arg.ddl_stmt_str_ = first_stmt;
-    my_session = ctx.get_my_session();
-    if (NULL == my_session) {
-      ret = OB_ERR_UNEXPECTED;
-    } else if (OB_ISNULL(task_exec_ctx = GET_SQL_EXECUTOR_CTX(ctx))) {
-      ret = OB_NOT_INIT;
-      LOG_WARN("get task executor context failed");
-    } else if (OB_INVALID_ID == drop_table_arg.session_id_
-               && FALSE_IT(tmp_arg.session_id_ = my_session->get_sessid_for_table())) {
-      //impossible
-    } else if (FALSE_IT(my_session->get_foreign_key_checks(foreign_key_checks))) {
-    } else if (FALSE_IT(tmp_arg.foreign_key_checks_ = foreign_key_checks)) {
-    } else {
-      obcall::ObDDLRes res;
-      if (OB_FAIL(share::local_ddl_serial_call(
-              [&]{ return ctx.root_command_service().drop_table(drop_table_arg, res); }))) {
-      } else if (res.is_valid() && OB_FAIL(ObDDLExecutorUtil::wait_ddl_retry_task_finish(
-          res.task_id_, *my_session, *ctx.get_query_runtime_environment(),
-          ctx.local_command_service(), affected_rows))) {
-      } else {
-        //do nothing
-      }
-
-      SERVER_EVENT_ADD("ddl", "drop table execute finish",
-      "ret", ret,
-      "trace_id", *ObCurTraceId::get_trace_id(),
-      "task_id", res.task_id_,
-      "schema_id", res.schema_id_);
-      SQL_ENG_LOG(INFO, "finish drop table execute.", KR(ret), "ddl_event_info", ObDDLEventInfo(GCTX.self_addr()));
-    }
+  obcall::ObDropTableArg arg;
+  obcall::ObDDLRes res;
+  switch (options.kind) {
+    case DropObjectType::Table: arg.table_type_ = share::schema::USER_TABLE; break;
+    case DropObjectType::TemporaryTable: arg.table_type_ = share::schema::TMP_TABLE; break;
+    case DropObjectType::View: arg.table_type_ = share::schema::USER_VIEW; break;
+    default: ret = OB_ERR_UNEXPECTED; break;
   }
+  arg.ddl_stmt_str_ = syntax_text(ddl_sql);
+  arg.if_exist_ = options.if_exists;
+  arg.to_recyclebin_ = options.recycle;
+  arg.session_id_ = ctx.get_my_session()->get_sessid_for_table();
+  int64_t foreign_key_checks = 0;
+  ctx.get_my_session()->get_foreign_key_checks(foreign_key_checks);
+  arg.foreign_key_checks_ = foreign_key_checks;
+  for (const auto &name : names) {
+    if (OB_FAIL(ret)) {
+      break;
+    }
+    obcall::ObTableItem table;
+    table.mode_ = static_cast<ObNameCaseMode>(options.case_mode);
+    table.database_name_ = syntax_text(name.database);
+    table.table_name_ = syntax_text(name.table);
+    OZ(arg.tables_.push_back(table));
+  }
+  OZ(share::local_ddl_serial_call([&] { return ctx.root_command_service().drop_table(arg, res); }));
+  return {ret, res.schema_id_, res.task_id_};
+}
 
+MutationSubmission submit_truncate_table(const ObExecContext &ctx, TableNameInput name,
+    rust::Slice<const uint8_t> ddl_sql) noexcept
+{
+  obcall::ObTruncateTableArg arg;
+  obcall::ObDDLRes res;
+  arg.ddl_stmt_str_ = syntax_text(ddl_sql);
+  arg.database_name_ = syntax_text(name.database);
+  arg.table_name_ = syntax_text(name.table);
+  arg.session_id_ = ctx.get_my_session()->get_sessid_for_table();
+  int64_t foreign_key_checks = 0;
+  ctx.get_my_session()->get_foreign_key_checks(foreign_key_checks);
+  arg.foreign_key_checks_ = foreign_key_checks;
+  const int ret = share::local_ddl_serial_call([&] { return ctx.root_command_service().truncate_table(arg, res); });
+  return {ret, res.schema_id_, res.task_id_};
+}
+
+int32_t rename_tables(const ObExecContext &ctx, rust::Slice<const RenameItem> pairs,
+    RenameOptions options, rust::Slice<const uint8_t> ddl_sql) noexcept
+{
+  int ret = OB_SUCCESS;
+  obcall::ObRenameTableArg arg;
+  arg.ddl_stmt_str_ = syntax_text(ddl_sql);
+  arg.lock_session_id_ = options.lock_session;
+  arg.lock_session_create_ts_ = options.session_creation;
+  if (options.high_priority) {
+    arg.lock_priority_ = transaction::tablelock::ObTableLockPriority::HIGH1;
+  }
+  for (const auto &pair : pairs) {
+    if (OB_FAIL(ret)) {
+      break;
+    }
+    obcall::ObRenameTableItem item;
+    item.origin_db_name_ = syntax_text(pair.source.database);
+    item.origin_table_name_ = syntax_text(pair.source.table);
+    item.new_db_name_ = syntax_text(pair.destination.database);
+    item.new_table_name_ = syntax_text(pair.destination.table);
+    item.origin_table_id_ = pair.source_id;
+    OZ(arg.rename_table_items_.push_back(item));
+  }
+  OZ(share::local_ddl_serial_call([&] { return ctx.root_command_service().rename_table(arg); }));
   return ret;
 }
 
-/**
- *
- */
-ObRenameTableExecutor::ObRenameTableExecutor()
+int32_t wait_for_table_change(const ObExecContext &ctx, int64_t task_id) noexcept
 {
+  int64_t affected_rows = 0;
+  return ObDDLExecutorUtil::wait_ddl_retry_task_finish(task_id, *ctx.get_my_session(),
+      *ctx.get_query_runtime_environment(), ctx.local_command_service(), affected_rows);
 }
+} // namespace command
 
-ObRenameTableExecutor::~ObRenameTableExecutor()
-{
-}
-
-int ObRenameTableExecutor::execute(ObExecContext &ctx, ObRenameTableStmt &stmt)
+int TableMutationExecutor::execute(ObExecContext &ctx, TableMutationStmt &stmt)
 {
   int ret = OB_SUCCESS;
-  const obcall::ObRenameTableArg &rename_table_arg = stmt.get_rename_table_arg();
-  ObSqlExecutorCtx *task_exec_ctx = NULL;
-  if (OB_ISNULL(task_exec_ctx = GET_SQL_EXECUTOR_CTX(ctx))) {
+  ObString first_stmt;
+  const auto type = stmt.get_stmt_type();
+  const auto *request = stmt.request();
+  if (type == stmt::T_RENAME_TABLE) {
+    first_stmt = stmt.get_ddl_arg().ddl_stmt_str_;
+  } else {
+    OZ(stmt.get_first_stmt(first_stmt));
+  }
+  if (OB_FAIL(ret)) {
+  } else if (request == nullptr || (type != stmt::T_RENAME_TABLE && ctx.get_my_session() == nullptr)) {
+    ret = OB_ERR_UNEXPECTED;
+  } else if (GET_SQL_EXECUTOR_CTX(ctx) == nullptr) {
     ret = OB_NOT_INIT;
     LOG_WARN("get task executor context failed");
-  } else if (OB_FAIL(share::local_ddl_serial_call(
-                 [&]{ return ctx.root_command_service().rename_table(rename_table_arg); }))) {
-  }
-  return ret;
-}
-
-/**
- *
- */
-
-ObTruncateTableExecutor::ObTruncateTableExecutor()
-{
-}
-
-ObTruncateTableExecutor::~ObTruncateTableExecutor()
-{
-}
-
-int ObTruncateTableExecutor::execute(ObExecContext &ctx, ObTruncateTableStmt &stmt)
-{
-  int ret = OB_SUCCESS;
-  const obcall::ObTruncateTableArg &truncate_table_arg = stmt.get_truncate_table_arg();
-  obcall::ObTruncateTableArg &tmp_arg = const_cast<obcall::ObTruncateTableArg&>(truncate_table_arg);
-  ObString first_stmt;
-  obcall::ObDDLRes res;
-  ObSQLSessionInfo *my_session = ctx.get_my_session();
-  if (OB_FAIL(stmt.get_first_stmt(first_stmt))) {
   } else {
-    tmp_arg.ddl_stmt_str_ = first_stmt;
-
-    ObSqlExecutorCtx *task_exec_ctx = NULL;
-    if (OB_ISNULL(task_exec_ctx = GET_SQL_EXECUTOR_CTX(ctx))) {
-      ret = OB_NOT_INIT;
-      LOG_WARN("get task executor context failed");
-    } else if (OB_ISNULL(my_session)) {
-      ret = OB_ERR_UNEXPECTED;
-    } else if (OB_INVALID_ID == truncate_table_arg.session_id_
-               && FALSE_IT(tmp_arg.session_id_ = my_session->get_sessid_for_table())) {
-      //impossible
-    } else {
-      int64_t foreign_key_checks = 0;
-      my_session->get_foreign_key_checks(foreign_key_checks);
-      tmp_arg.foreign_key_checks_ = foreign_key_checks;
-      int64_t affected_rows = 0;
-      if (OB_FAIL(share::local_ddl_serial_call([&] {
-            return ctx.root_command_service().truncate_table(truncate_table_arg, res);
-          }))) {
-      } else if (res.is_valid() && OB_FAIL(ObDDLExecutorUtil::wait_ddl_retry_task_finish(
-                     res.task_id_, *my_session, *ctx.get_query_runtime_environment(),
-                     ctx.local_command_service(), affected_rows))) {
-      }
+    const auto result = request->execute_table_mutation(ctx, sql_bytes(first_stmt));
+    ret = result.code;
+    if (type == stmt::T_DROP_TABLE) {
+      SERVER_EVENT_ADD("ddl", "drop table execute finish",
+          "ret", ret,
+          "trace_id", *ObCurTraceId::get_trace_id(),
+          "task_id", result.task_id,
+          "schema_id", result.schema_id);
+      SQL_ENG_LOG(INFO, "finish drop table execute.", KR(ret), "ddl_event_info", ObDDLEventInfo(GCTX.self_addr()));
+    } else if (type == stmt::T_TRUNCATE_TABLE) {
+      SERVER_EVENT_ADD("ddl", "truncate table execute finish",
+          "ret", ret,
+          "trace_id", *ObCurTraceId::get_trace_id(),
+          "task_id", result.task_id,
+          "table_info", syntax_text(request->mutation_table()),
+          "schema_id", result.schema_id);
+      SQL_ENG_LOG(INFO, "finish truncate table execute.", K(ret), "ddl_event_info", ObDDLEventInfo(GCTX.self_addr()));
     }
-    SERVER_EVENT_ADD("ddl", "truncate table execute finish",
-      "ret", ret,
-      "trace_id", *ObCurTraceId::get_trace_id(),
-      "task_id", res.task_id_,
-      "table_info", truncate_table_arg.table_name_,
-      "schema_id", res.schema_id_);
-    SQL_ENG_LOG(INFO, "finish truncate table execute.", K(ret), "ddl_event_info", ObDDLEventInfo(GCTX.self_addr()));
   }
   return ret;
 }

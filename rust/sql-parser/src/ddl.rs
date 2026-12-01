@@ -750,7 +750,7 @@ pub struct TableNameSyntax<'a> {
 }
 
 impl<'a> TableNameSyntax<'a> {
-    fn from_relation(relation: &'a Node) -> Self {
+    pub fn from_relation(relation: &'a Node) -> Self {
         use crate::query::{relation_database, relation_has_database, relation_name};
         Self {
             table: relation_name(relation),
@@ -846,6 +846,46 @@ impl Node {
             current: TableNameSyntax::from_relation(&self.children[1]),
             kind,
         })
+    }
+}
+
+pub struct TableRenameSyntax<'a>(&'a [Node]);
+
+impl TableRenameSyntax<'_> {
+    pub fn pairs(&self) -> impl Iterator<Item = (TableNameSyntax<'_>, TableNameSyntax<'_>)> {
+        self.0.iter().map(|action| (
+            TableNameSyntax::from_relation(rename_source(action)),
+            TableNameSyntax::from_relation(rename_destination(action)),
+        ))
+    }
+}
+
+pub enum TableMutationSyntax<'a> {
+    Drop {
+        relations: &'a [Node],
+        view: bool,
+        temporary: bool,
+        if_exists: bool,
+    },
+    Truncate(TableNameSyntax<'a>),
+    Rename(TableRenameSyntax<'a>),
+}
+
+impl Node {
+    pub fn table_mutation(&self) -> Option<TableMutationSyntax<'_>> {
+        match self.kind {
+            Kind::DropView | Kind::DropTable => Some(TableMutationSyntax::Drop {
+                relations: drop_relations(self),
+                view: self.kind == Kind::DropView,
+                temporary: self.kind == Kind::DropTable && drop_temporary(self),
+                if_exists: drop_if_exists(self),
+            }),
+            Kind::TruncateTable => Some(TableMutationSyntax::Truncate(
+                TableNameSyntax::from_relation(truncate_relation(self)),
+            )),
+            Kind::RenameTables => Some(TableMutationSyntax::Rename(TableRenameSyntax(rename_actions(self)))),
+            _ => None,
+        }
     }
 }
 

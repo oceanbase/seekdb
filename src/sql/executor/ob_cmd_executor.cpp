@@ -24,7 +24,7 @@
 #include "sql/resolver/ddl/ob_alter_table_stmt.h"
 #include "sql/resolver/ddl/ob_create_table_stmt.h"
 #include "sql/resolver/ddl/ob_drop_index_stmt.h"
-#include "sql/resolver/ddl/ob_drop_table_stmt.h"
+#include "sql/resolver/ddl/table_mutation_command.h"
 #include "sql/resolver/ddl/ob_drop_index_stmt.h"
 #include "sql/resolver/ddl/ob_use_database_stmt.h"
 #include "sql/resolver/ddl/ob_create_outline_stmt.h"
@@ -35,8 +35,6 @@
 #include "sql/resolver/ddl/ob_create_package_stmt.h"
 #include "sql/resolver/ddl/ob_drop_package_stmt.h"
 #include "sql/resolver/ddl/ob_trigger_stmt.h"
-#include "sql/resolver/ddl/ob_rename_table_stmt.h"
-#include "sql/resolver/ddl/ob_truncate_table_stmt.h"
 #include "sql/resolver/ddl/table_copy_command.h"
 #include "sql/resolver/ddl/database_command_stmt.h"
 #include "sql/resolver/ddl/ob_purge_stmt.h"
@@ -58,8 +56,6 @@
 #include "sql/resolver/prepare/ob_prepare_stmt.h"
 #include "sql/resolver/prepare/ob_execute_stmt.h"
 #include "sql/resolver/prepare/ob_deallocate_stmt.h"
-#include "sql/resolver/ddl/ob_rename_table_stmt.h"
-#include "sql/resolver/ddl/ob_truncate_table_stmt.h"
 #include "sql/resolver/ddl/ob_recyclebin_restore_stmt.h"
 #include "sql/resolver/ddl/ob_purge_stmt.h"
 #include "sql/resolver/ddl/ob_optimize_stmt.h"
@@ -206,17 +202,10 @@ int ObCmdExecutor::execute(ObExecContext &ctx, ObICmd &cmd)
         sql_text = ObString::make_empty_string();  // do not record
         break;
       }
-      case stmt::T_DROP_VIEW: // fall through
-      case stmt::T_DROP_TABLE: {
-        DEFINE_EXECUTE_CMD(ObDropTableStmt, ObDropTableExecutor);
-        break;
-      }
-      case stmt::T_RENAME_TABLE: {
-        DEFINE_EXECUTE_CMD(ObRenameTableStmt, ObRenameTableExecutor);
-        break;
-      }
+      case stmt::T_DROP_TABLE:
+      case stmt::T_RENAME_TABLE:
       case stmt::T_TRUNCATE_TABLE: {
-        DEFINE_EXECUTE_CMD(ObTruncateTableStmt, ObTruncateTableExecutor);
+        DEFINE_EXECUTE_CMD(TableMutationStmt, TableMutationExecutor);
         break;
       }
       case stmt::T_VARIABLE_SET: {

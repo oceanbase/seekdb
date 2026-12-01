@@ -2170,13 +2170,6 @@ pub(crate) mod ffi {
         fn table_option_row_format(node: &Node) -> TableRowFormat;
         fn index_option_global(node: &Node) -> bool;
         fn database_name(node: &Node) -> &Node;
-        fn drop_if_exists(node: &Node) -> bool;
-        fn drop_temporary(node: &Node) -> bool;
-        fn drop_relations(node: &Node) -> &[Node];
-        fn rename_actions(node: &Node) -> &[Node];
-        fn rename_source(node: &Node) -> &Node;
-        fn rename_destination(node: &Node) -> &Node;
-        fn truncate_relation(node: &Node) -> &Node;
         fn drop_index_name(node: &Node) -> &Node;
         fn drop_index_relation(node: &Node) -> &Node;
         fn alter_table_relation(node: &Node) -> &Node;
@@ -2765,19 +2758,19 @@ use crate::ddl::{
     check_constraint_enforced, check_constraint_expression, check_constraint_has_name,
     check_constraint_name, column_attribute_expression, column_attribute_text, column_definition,
     column_generation_expression, column_position_name, column_skip_index, column_srid,
-    database_name, drop_if_exists, drop_index_name, drop_index_relation,
-    drop_relations, drop_temporary, foreign_key_definition,
+    database_name, drop_index_name, drop_index_relation,
+    foreign_key_definition,
     foreign_key_name,
     index_column_expression, index_column_has_prefix, index_column_prefix, index_definition,
     index_definition_name, index_definition_partition, index_definition_table, index_option_global,
     partition_definition, partition_element, partition_subpartition, primary_key_columns,
-    primary_key_method, referential_action, rename_actions,
-    rename_destination, rename_source, table_definition, table_definition_partition,
+    primary_key_method, referential_action,
+    table_definition, table_definition_partition,
     table_definition_query,
     table_option_charset, table_option_engine_name, table_option_names,
     table_option_number, json_storage_definition, table_option_value,
     table_option_organization, table_option_properties, table_option_row_format, table_option_text,
-    truncate_relation,
+
 };
 
 use crate::command::{

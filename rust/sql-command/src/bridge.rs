@@ -45,6 +45,10 @@ use crate::table_copy::{
     self, LikeOptions, TableCopy, TableCopyCatalog, TableCopyFacts, TableCopyService, TableName,
     Tables,
 };
+use crate::table_mutation::{
+    self, DropContext, DropTables, DropType, RenameContext, RenameTable, RenameTables, Submission,
+    Submitted, TableMutation, TableMutationCatalog, TableMutationService,
+};
 use crate::task::{TaskCancellationService, TaskIdError, TaskIdentifier};
 use crate::{ManagementBindError, ManagementCommand, ManagementError, MergeService};
 use sql_parser::{
@@ -294,6 +298,82 @@ mod ffi {
         rows: i64,
     }
 
+    enum TableMutationStatus {
+        Bound,
+        WrongStatement,
+        CatalogError,
+        DuplicateTable,
+        TooManyTables,
+    }
+
+    enum TablePrivilege {
+        Drop,
+        RenameFrom,
+        RenameTo,
+    }
+
+    enum DropObjectType {
+        Table,
+        TemporaryTable,
+        View,
+    }
+
+    struct MutationPrivilege<'a> {
+        database: &'a [u8],
+        table: &'a [u8],
+        privilege: TablePrivilege,
+    }
+
+    struct DropTableOptions {
+        kind: DropObjectType,
+        if_exists: bool,
+        recycle: bool,
+        case_mode: i8,
+    }
+
+    struct DropCatalogContext {
+        code: i32,
+        recycle: bool,
+        case_mode: i8,
+        comparable_names: bool,
+        max_tables: usize,
+    }
+
+    struct RenameCatalogContext {
+        lock_session: u32,
+        session_creation: i64,
+    }
+
+    struct TableMutationName {
+        code: i32,
+        name: TableNameFact,
+    }
+
+    struct TableMutationPair {
+        code: i32,
+        source: TableNameFact,
+        destination: TableNameFact,
+        source_id: u64,
+    }
+
+    struct RenameItem<'a> {
+        source: TableNameInput<'a>,
+        destination: TableNameInput<'a>,
+        source_id: u64,
+    }
+
+    struct RenameOptions {
+        lock_session: u32,
+        session_creation: i64,
+        high_priority: bool,
+    }
+
+    struct MutationSubmission {
+        code: i32,
+        schema_id: u64,
+        task_id: i64,
+    }
+
     struct TableNameInput<'a> {
         table: &'a [u8],
         database: &'a [u8],
@@ -446,6 +526,38 @@ mod ffi {
         fn merge_rollback(session: Pin<&mut MergeSessionAdapter>) -> i32;
         fn merge_count_conflicts(session: Pin<&mut MergeSessionAdapter>, sql: &[u8]) -> MergeRows;
         fn merge_write(session: Pin<&mut MergeSessionAdapter>, sql: &[u8]) -> MergeRows;
+
+        type TableMutationCatalogAdapter;
+        fn drop_table_context(ctx: &TableMutationCatalogAdapter) -> DropCatalogContext;
+        fn read_mutation_table(
+            ctx: &TableMutationCatalogAdapter,
+            name: TableNameInput<'_>,
+            truncate: bool,
+        ) -> TableMutationName;
+        fn read_rename_pair(
+            ctx: &TableMutationCatalogAdapter,
+            source: TableNameInput<'_>,
+            destination: TableNameInput<'_>,
+        ) -> TableMutationPair;
+        fn read_rename_context(ctx: &TableMutationCatalogAdapter) -> RenameCatalogContext;
+        fn submit_drop_tables(
+            ctx: &ObExecContext,
+            names: &[TableNameInput<'_>],
+            options: DropTableOptions,
+            ddl_sql: &[u8],
+        ) -> MutationSubmission;
+        fn submit_truncate_table(
+            ctx: &ObExecContext,
+            name: TableNameInput<'_>,
+            ddl_sql: &[u8],
+        ) -> MutationSubmission;
+        fn rename_tables(
+            ctx: &ObExecContext,
+            pairs: &[RenameItem<'_>],
+            options: RenameOptions,
+            ddl_sql: &[u8],
+        ) -> i32;
+        fn wait_for_table_change(ctx: &ObExecContext, task_id: i64) -> i32;
 
         type TableCopyCatalogAdapter;
         fn resolve_copy_tables(
@@ -605,6 +717,25 @@ mod ffi {
             self: &AccountLockBinding,
             ctx: &ObExecContext,
         ) -> AccountLockResult;
+
+        type TableMutationBinding;
+        fn bind_table_mutation(
+            statement: &Node,
+            ctx: &TableMutationCatalogAdapter,
+        ) -> Box<TableMutationBinding>;
+        fn status(self: &TableMutationBinding) -> TableMutationStatus;
+        fn catalog_error(self: &TableMutationBinding) -> i32;
+        fn duplicate_table(self: &TableMutationBinding) -> &[u8];
+        fn mutation_table(self: &TableMutationBinding) -> &[u8];
+        // Borrowed fields refer to the bound request owned by the SQL statement.
+        unsafe fn table_mutation_privileges<'a>(
+            self: &'a TableMutationBinding,
+        ) -> Vec<MutationPrivilege<'a>>;
+        fn execute_table_mutation(
+            self: &TableMutationBinding,
+            ctx: &ObExecContext,
+            ddl_sql: &[u8],
+        ) -> MutationSubmission;
 
         type TableComparisonBinding;
         fn bind_table_comparison(
@@ -893,6 +1024,230 @@ impl ManagementBinding {
             status,
             service_code,
         }
+    }
+}
+
+struct TableMutationBinding(Result<Option<TableMutation>, table_mutation::BindError<i32>>);
+
+struct MutationTableCatalog<'a>(&'a ffi::TableMutationCatalogAdapter);
+
+impl TableMutationCatalog for MutationTableCatalog<'_> {
+    type Error = i32;
+
+    fn drop_context(&mut self) -> Result<DropContext, i32> {
+        let context = ffi::drop_table_context(self.0);
+        service_result(context.code)?;
+        Ok(DropContext {
+            recycle: context.recycle,
+            case_mode: context.case_mode,
+            comparable_names: context.comparable_names,
+            max_tables: context.max_tables,
+        })
+    }
+
+    fn drop_target(&mut self, name: TableNameSyntax<'_>) -> Result<TableName, i32> {
+        let result = ffi::read_mutation_table(self.0, table_name_input(&name), false);
+        service_result(result.code)?;
+        Ok(table_name_fact(result.name))
+    }
+
+    fn truncate_target(&mut self, name: TableNameSyntax<'_>) -> Result<TableName, i32> {
+        let result = ffi::read_mutation_table(self.0, table_name_input(&name), true);
+        service_result(result.code)?;
+        Ok(table_name_fact(result.name))
+    }
+
+    fn rename_pair(
+        &mut self,
+        source: TableNameSyntax<'_>,
+        destination: TableNameSyntax<'_>,
+    ) -> Result<RenameTable, i32> {
+        let pair = ffi::read_rename_pair(
+            self.0,
+            table_name_input(&source),
+            table_name_input(&destination),
+        );
+        service_result(pair.code)?;
+        Ok(RenameTable {
+            source: table_name_fact(pair.source),
+            destination: table_name_fact(pair.destination),
+            source_id: valid_object_id(pair.source_id),
+        })
+    }
+
+    fn rename_context(&mut self) -> RenameContext {
+        let context = ffi::read_rename_context(self.0);
+        RenameContext {
+            lock_session: context.lock_session,
+            session_creation: context.session_creation,
+        }
+    }
+}
+
+fn bind_table_mutation(
+    statement: &Node,
+    ctx: &ffi::TableMutationCatalogAdapter,
+) -> Box<TableMutationBinding> {
+    Box::new(TableMutationBinding(TableMutation::bind(
+        statement,
+        &mut MutationTableCatalog(ctx),
+    )))
+}
+
+fn valid_object_id(id: u64) -> Option<u64> {
+    (id != u64::MAX).then_some(id)
+}
+
+fn bound_table(name: &TableName) -> ffi::TableNameInput<'_> {
+    ffi::TableNameInput {
+        table: &name.table,
+        database: &name.database,
+        has_database: true,
+    }
+}
+
+fn table_submission(result: ffi::MutationSubmission) -> Submitted<i32> {
+    Submitted {
+        submission: Submission {
+            schema_id: valid_object_id(result.schema_id),
+            task: DdlTaskId::new(result.task_id),
+        },
+        result: service_result(result.code),
+    }
+}
+
+struct MutationTableService<'a> {
+    ctx: &'a ffi::ObExecContext,
+    ddl_sql: &'a [u8],
+}
+
+impl TableMutationService for MutationTableService<'_> {
+    type Error = i32;
+
+    fn drop_tables(&mut self, request: &DropTables) -> Submitted<i32> {
+        let names: Vec<_> = request.names.iter().map(bound_table).collect();
+        let options = ffi::DropTableOptions {
+            kind: match request.kind {
+                DropType::Table => ffi::DropObjectType::Table,
+                DropType::TemporaryTable => ffi::DropObjectType::TemporaryTable,
+                DropType::View => ffi::DropObjectType::View,
+            },
+            if_exists: request.if_exists,
+            recycle: request.recycle,
+            case_mode: request.case_mode,
+        };
+        table_submission(ffi::submit_drop_tables(
+            self.ctx,
+            &names,
+            options,
+            self.ddl_sql,
+        ))
+    }
+
+    fn truncate_table(&mut self, table: &TableName) -> Submitted<i32> {
+        table_submission(ffi::submit_truncate_table(
+            self.ctx,
+            bound_table(table),
+            self.ddl_sql,
+        ))
+    }
+
+    fn rename_tables(&mut self, request: &RenameTables) -> Result<(), i32> {
+        let pairs: Vec<_> = request
+            .pairs
+            .iter()
+            .map(|pair| ffi::RenameItem {
+                source: bound_table(&pair.source),
+                destination: bound_table(&pair.destination),
+                source_id: pair.source_id.unwrap_or(u64::MAX),
+            })
+            .collect();
+        let options = ffi::RenameOptions {
+            lock_session: request.lock_session,
+            session_creation: request.session_creation,
+            high_priority: request.high_priority,
+        };
+        service_result(ffi::rename_tables(self.ctx, &pairs, options, self.ddl_sql))
+    }
+
+    fn wait_for_table_change(&mut self, task: DdlTaskId) -> Result<(), i32> {
+        service_result(ffi::wait_for_table_change(self.ctx, task.get()))
+    }
+}
+
+impl TableMutationBinding {
+    fn status(&self) -> ffi::TableMutationStatus {
+        use ffi::TableMutationStatus as Status;
+        use table_mutation::BindError;
+        match self.0 {
+            Ok(Some(_)) => Status::Bound,
+            Ok(None) => Status::WrongStatement,
+            Err(BindError::Catalog(_)) => Status::CatalogError,
+            Err(BindError::DuplicateTable(_)) => Status::DuplicateTable,
+            Err(BindError::TooManyTables) => Status::TooManyTables,
+        }
+    }
+
+    fn catalog_error(&self) -> i32 {
+        match self.0 {
+            Err(table_mutation::BindError::Catalog(code)) => code,
+            _ => ERR_UNEXPECTED,
+        }
+    }
+
+    fn duplicate_table(&self) -> &[u8] {
+        match &self.0 {
+            Err(table_mutation::BindError::DuplicateTable(table)) => table,
+            _ => &[],
+        }
+    }
+
+    fn mutation_table(&self) -> &[u8] {
+        match &self.0 {
+            Ok(Some(TableMutation::Truncate(table))) => &table.table,
+            _ => &[],
+        }
+    }
+
+    fn table_mutation_privileges(&self) -> Vec<ffi::MutationPrivilege<'_>> {
+        use table_mutation::Privilege;
+        let mut privileges = Vec::new();
+        if let Ok(Some(request)) = &self.0 {
+            request.privileges(|name, privilege| {
+                let privilege = match privilege {
+                    Privilege::Drop => ffi::TablePrivilege::Drop,
+                    Privilege::RenameFrom => ffi::TablePrivilege::RenameFrom,
+                    Privilege::RenameTo => ffi::TablePrivilege::RenameTo,
+                };
+                privileges.push(ffi::MutationPrivilege {
+                    database: &name.database,
+                    table: &name.table,
+                    privilege,
+                });
+            });
+        }
+        privileges
+    }
+
+    fn execute_table_mutation(
+        &self,
+        ctx: &ffi::ObExecContext,
+        ddl_sql: &[u8],
+    ) -> ffi::MutationSubmission {
+        let mut result = ffi::MutationSubmission {
+            code: ERR_UNEXPECTED,
+            schema_id: u64::MAX,
+            task_id: 0,
+        };
+        if let Ok(Some(request)) = &self.0 {
+            let outcome = request.execute(&mut MutationTableService { ctx, ddl_sql });
+            if let Some(submission) = outcome.submission {
+                result.schema_id = submission.schema_id.unwrap_or(u64::MAX);
+                result.task_id = submission.task.map_or(0, DdlTaskId::get);
+            }
+            result.code = outcome.result.err().unwrap_or(0);
+        }
+        result
     }
 }
 
