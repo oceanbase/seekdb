@@ -144,7 +144,7 @@ impl<'a> Projection<'a> {
         Self(node)
     }
 
-    pub(crate) fn node(self) -> &'a Node {
+    pub fn node(self) -> &'a Node {
         self.0
     }
 

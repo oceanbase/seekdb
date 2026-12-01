@@ -16,8 +16,9 @@ use crate::types::ScalarType;
 use crate::{
     bind_statement as bind_native_statement,
     catalog::{CatalogSnapshot, Column, ColumnType, RelationLookup, Table, TableName},
-    integral_literal_precision, BindError, BoundStatement, ColumnRef, ColumnScope, Comparison,
-    Expression, Predicate, QueryContext, Source, StatementContext,
+    integral_literal_precision, BindError, BoundParameter, BoundStatement, ColumnRef, ColumnScope,
+    Comparison, Expression, ParameterFacts, ParameterLookup, ParameterType, Predicate,
+    ProjectionTemplate, QueryContext, Source, StatementContext,
 };
 
 #[cxx::bridge(namespace = "oceanbase::sql::binding")]
@@ -27,12 +28,15 @@ mod ffi {
         SignedInteger,
         UnsignedInteger,
         Column,
+        PrepareParameter,
+        Parameter,
     }
 
     enum BindStatus {
         Bound,
         Unsupported,
         InvalidSourceSpan,
+        MissingParameter,
         NoDatabase,
         SafeUpdatesRequiresFilter,
         MissingTable,
@@ -119,6 +123,10 @@ mod ffi {
         id: u64,
         name: Vec<u8>,
         star_visible: bool,
+        ty: TypeFacts,
+    }
+
+    struct TypeFacts {
         scalar: CatalogScalar,
         nullable: bool,
         precision: i16,
@@ -126,6 +134,30 @@ mod ffi {
         length: i32,
         length_in_characters: bool,
         collation: u16,
+    }
+
+    enum ParameterStatus {
+        Prepare,
+        Null,
+        Scalar,
+        Missing,
+        Unsupported,
+    }
+
+    struct ParameterFact {
+        status: ParameterStatus,
+        ty: TypeFacts,
+    }
+
+    #[derive(Default)]
+    struct ProjectionTemplateBinding {
+        present: bool,
+        name: Vec<u8>,
+        questions: Vec<usize>,
+        parameters: Vec<usize>,
+        negative_parameters: Vec<usize>,
+        escaped_string: bool,
+        null_literal: bool,
     }
 
     struct TableFacts {
@@ -160,6 +192,7 @@ mod ffi {
         diagnostic_scope: ColumnScope,
         relations: Vec<TableBinding>,
         projection: Vec<Projection>,
+        projection_templates: Vec<ProjectionTemplateBinding>,
         write_columns: Vec<u64>,
         explicit_write_columns: bool,
         filter: Vec<PredicateBinding>,
@@ -198,11 +231,11 @@ mod ffi {
         display_name: Vec<u8>,
         from_star: bool,
         explicit_alias: bool,
+        template_index: usize,
     }
 
     struct Context {
         decimal_integers: bool,
-        parameterized: bool,
         case_sensitive_table_names: bool,
         lowercase_table_names: bool,
         safe_updates: bool,
@@ -212,6 +245,8 @@ mod ffi {
         include!("rust/sql_parser.h");
         #[namespace = "oceanbase::sql::peg"]
         type Node = sql_parser::Node;
+        #[namespace = "oceanbase::sql::peg"]
+        type ParameterEffects = sql_parser::ParameterEffects;
 
         include!("rust/sql-binding/include/catalog_reader.h");
         type CatalogReader;
@@ -219,6 +254,11 @@ mod ffi {
             self: Pin<&mut CatalogReader>,
             names: &[TableRequest<'_>],
         ) -> Vec<TableFacts>;
+        fn read_parameter(self: &CatalogReader, index: usize) -> ParameterFact;
+        fn read_projection_template(
+            self: &CatalogReader,
+            projection: &Node,
+        ) -> ProjectionTemplateBinding;
     }
 
     extern "Rust" {
@@ -229,8 +269,9 @@ mod ffi {
             minimum: i16,
         ) -> i16;
 
-        fn bind_statement(
+        unsafe fn bind_statement(
             syntax: &Node,
+            effects: *const ParameterEffects,
             original_sql: &[u8],
             default_database: &[u8],
             context: Context,
@@ -274,49 +315,7 @@ fn table_lookup(facts: ffi::TableFacts) -> Result<RelationLookup, i32> {
                     id: column.id,
                     name: column.name,
                     star_visible: column.star_visible,
-                    ty: ColumnType {
-                        scalar: match column.scalar {
-                            ffi::CatalogScalar::Signed8 => ScalarType::Signed8,
-                            ffi::CatalogScalar::Signed16 => ScalarType::Signed16,
-                            ffi::CatalogScalar::Signed24 => ScalarType::Signed24,
-                            ffi::CatalogScalar::Signed32 => ScalarType::Signed32,
-                            ffi::CatalogScalar::Signed64 => ScalarType::Signed64,
-                            ffi::CatalogScalar::Unsigned8 => ScalarType::Unsigned8,
-                            ffi::CatalogScalar::Unsigned16 => ScalarType::Unsigned16,
-                            ffi::CatalogScalar::Unsigned24 => ScalarType::Unsigned24,
-                            ffi::CatalogScalar::Unsigned32 => ScalarType::Unsigned32,
-                            ffi::CatalogScalar::Unsigned64 => ScalarType::Unsigned64,
-                            ffi::CatalogScalar::Float32 => ScalarType::Float32,
-                            ffi::CatalogScalar::Float64 => ScalarType::Float64,
-                            ffi::CatalogScalar::UnsignedFloat32 => ScalarType::UnsignedFloat32,
-                            ffi::CatalogScalar::UnsignedFloat64 => ScalarType::UnsignedFloat64,
-                            ffi::CatalogScalar::Decimal => ScalarType::Decimal,
-                            ffi::CatalogScalar::UnsignedDecimal => ScalarType::UnsignedDecimal,
-                            ffi::CatalogScalar::CompactDecimal => ScalarType::CompactDecimal,
-                            ffi::CatalogScalar::DateTime => ScalarType::DateTime,
-                            ffi::CatalogScalar::Timestamp => ScalarType::Timestamp,
-                            ffi::CatalogScalar::Date => ScalarType::Date,
-                            ffi::CatalogScalar::Time => ScalarType::Time,
-                            ffi::CatalogScalar::Year => ScalarType::Year,
-                            ffi::CatalogScalar::MysqlDate => ScalarType::MysqlDate,
-                            ffi::CatalogScalar::MysqlDateTime => ScalarType::MysqlDateTime,
-                            ffi::CatalogScalar::Character => ScalarType::Character,
-                            ffi::CatalogScalar::Varchar => ScalarType::Varchar,
-                            ffi::CatalogScalar::TinyText => ScalarType::TinyText,
-                            ffi::CatalogScalar::Text => ScalarType::Text,
-                            ffi::CatalogScalar::MediumText => ScalarType::MediumText,
-                            ffi::CatalogScalar::LongText => ScalarType::LongText,
-                            ffi::CatalogScalar::Bit => ScalarType::Bit,
-                            ffi::CatalogScalar::Json => ScalarType::Json,
-                            _ => unreachable!("catalog reader emits a supported scalar type"),
-                        },
-                        nullable: column.nullable,
-                        precision: column.precision,
-                        scale: column.scale,
-                        length: column.length,
-                        length_in_characters: column.length_in_characters,
-                        collation: column.collation,
-                    },
+                    ty: column_type(column.ty),
                 })
                 .collect(),
         }),
@@ -326,8 +325,86 @@ fn table_lookup(facts: ffi::TableFacts) -> Result<RelationLookup, i32> {
     })
 }
 
-fn bind_statement(
+fn column_type(fact: ffi::TypeFacts) -> ColumnType {
+    ColumnType {
+        scalar: match fact.scalar {
+            ffi::CatalogScalar::Signed8 => ScalarType::Signed8,
+            ffi::CatalogScalar::Signed16 => ScalarType::Signed16,
+            ffi::CatalogScalar::Signed24 => ScalarType::Signed24,
+            ffi::CatalogScalar::Signed32 => ScalarType::Signed32,
+            ffi::CatalogScalar::Signed64 => ScalarType::Signed64,
+            ffi::CatalogScalar::Unsigned8 => ScalarType::Unsigned8,
+            ffi::CatalogScalar::Unsigned16 => ScalarType::Unsigned16,
+            ffi::CatalogScalar::Unsigned24 => ScalarType::Unsigned24,
+            ffi::CatalogScalar::Unsigned32 => ScalarType::Unsigned32,
+            ffi::CatalogScalar::Unsigned64 => ScalarType::Unsigned64,
+            ffi::CatalogScalar::Float32 => ScalarType::Float32,
+            ffi::CatalogScalar::Float64 => ScalarType::Float64,
+            ffi::CatalogScalar::UnsignedFloat32 => ScalarType::UnsignedFloat32,
+            ffi::CatalogScalar::UnsignedFloat64 => ScalarType::UnsignedFloat64,
+            ffi::CatalogScalar::Decimal => ScalarType::Decimal,
+            ffi::CatalogScalar::UnsignedDecimal => ScalarType::UnsignedDecimal,
+            ffi::CatalogScalar::CompactDecimal => ScalarType::CompactDecimal,
+            ffi::CatalogScalar::DateTime => ScalarType::DateTime,
+            ffi::CatalogScalar::Timestamp => ScalarType::Timestamp,
+            ffi::CatalogScalar::Date => ScalarType::Date,
+            ffi::CatalogScalar::Time => ScalarType::Time,
+            ffi::CatalogScalar::Year => ScalarType::Year,
+            ffi::CatalogScalar::MysqlDate => ScalarType::MysqlDate,
+            ffi::CatalogScalar::MysqlDateTime => ScalarType::MysqlDateTime,
+            ffi::CatalogScalar::Character => ScalarType::Character,
+            ffi::CatalogScalar::Varchar => ScalarType::Varchar,
+            ffi::CatalogScalar::TinyText => ScalarType::TinyText,
+            ffi::CatalogScalar::Text => ScalarType::Text,
+            ffi::CatalogScalar::MediumText => ScalarType::MediumText,
+            ffi::CatalogScalar::LongText => ScalarType::LongText,
+            ffi::CatalogScalar::Bit => ScalarType::Bit,
+            ffi::CatalogScalar::Json => ScalarType::Json,
+            _ => unreachable!("catalog reader emits a supported scalar type"),
+        },
+        nullable: fact.nullable,
+        precision: fact.precision,
+        scale: fact.scale,
+        length: fact.length,
+        length_in_characters: fact.length_in_characters,
+        collation: fact.collation,
+    }
+}
+
+impl ParameterFacts for Catalog<'_> {
+    fn parameter(&self, index: usize) -> ParameterLookup {
+        let fact = self.0.as_ref().get_ref().read_parameter(index);
+        match fact.status {
+            ffi::ParameterStatus::Prepare => ParameterLookup::Prepare,
+            ffi::ParameterStatus::Null => ParameterLookup::Value(ParameterType::Null),
+            ffi::ParameterStatus::Scalar => {
+                ParameterLookup::Value(ParameterType::Scalar(column_type(fact.ty)))
+            }
+            ffi::ParameterStatus::Missing => ParameterLookup::Missing,
+            _ => ParameterLookup::Unsupported,
+        }
+    }
+
+    fn projection_template(&self, projection: &sql_parser::Node) -> Option<ProjectionTemplate> {
+        let template = self
+            .0
+            .as_ref()
+            .get_ref()
+            .read_projection_template(projection);
+        template.present.then_some(ProjectionTemplate {
+            name: template.name,
+            questions: template.questions,
+            parameters: template.parameters,
+            negative_parameters: template.negative_parameters,
+            escaped_string: template.escaped_string,
+            null_literal: template.null_literal,
+        })
+    }
+}
+
+unsafe fn bind_statement(
     syntax: &sql_parser::Node,
+    effects: *const sql_parser::ParameterEffects,
     original_sql: &[u8],
     default_database: &[u8],
     modes: ffi::Context,
@@ -337,7 +414,8 @@ fn bind_statement(
     let context = StatementContext {
         query: QueryContext {
             decimal_integers: modes.decimal_integers,
-            parameterized: modes.parameterized,
+            // SAFETY: The caller borrows the parser effects for this binding request.
+            parameterization: unsafe { effects.as_ref() },
             default_database,
             case_sensitive_table_names: modes.case_sensitive_table_names,
             lowercase_table_names: modes.lowercase_table_names,
@@ -352,6 +430,7 @@ fn bind_statement(
         diagnostic_scope: ffi::ColumnScope::FieldList,
         relations: Vec::new(),
         projection: Vec::new(),
+        projection_templates: Vec::new(),
         write_columns: Vec::new(),
         explicit_write_columns: false,
         filter: Vec::new(),
@@ -365,6 +444,7 @@ fn bind_statement(
         Err(error) => {
             result.status = match error {
                 BindError::InvalidSourceSpan => BindStatus::InvalidSourceSpan,
+                BindError::MissingParameter => BindStatus::MissingParameter,
                 BindError::NoDatabase => BindStatus::NoDatabase,
                 BindError::SafeUpdatesRequiresFilter => BindStatus::SafeUpdatesRequiresFilter,
                 BindError::MissingTable { database, name } => {
@@ -468,6 +548,12 @@ fn bind_statement(
         .map(|column| {
             let (kind, relation, integer, length, precision) = match column.expression {
                 Expression::Null => (ExpressionKind::Null, 0, 0, 0, 0),
+                Expression::Parameter(BoundParameter::Prepare { index }) => {
+                    (ExpressionKind::PrepareParameter, 0, index as u64, 0, 0)
+                }
+                Expression::Parameter(BoundParameter::Value { index, .. }) => {
+                    (ExpressionKind::Parameter, 0, index as u64, 0, 0)
+                }
                 Expression::Column(ColumnRef { relation, id, ty }) => {
                     (ExpressionKind::Column, relation.0, id, 0, ty.precision)
                 }
@@ -488,6 +574,22 @@ fn bind_statement(
                     precision,
                 } => (ExpressionKind::UnsignedInteger, 0, value, length, precision),
             };
+            let template_index = if let Some(template) = column.parameter_template {
+                result
+                    .projection_templates
+                    .push(ffi::ProjectionTemplateBinding {
+                        present: true,
+                        name: template.name,
+                        questions: template.questions,
+                        parameters: template.parameters,
+                        negative_parameters: template.negative_parameters,
+                        escaped_string: template.escaped_string,
+                        null_literal: template.null_literal,
+                    });
+                result.projection_templates.len()
+            } else {
+                0
+            };
             ffi::Projection {
                 kind,
                 relation,
@@ -498,6 +600,7 @@ fn bind_statement(
                 display_name: column.display_name.into_owned(),
                 from_star: column.from_star,
                 explicit_alias: column.explicit_alias,
+                template_index,
             }
         })
         .collect();

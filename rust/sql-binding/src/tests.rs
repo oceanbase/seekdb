@@ -28,6 +28,20 @@ impl CatalogSnapshot for TestCatalog {
     }
 }
 
+impl ParameterFacts for TestCatalog {
+    fn parameter(&self, index: usize) -> ParameterLookup {
+        if index < 2 {
+            ParameterLookup::Prepare
+        } else {
+            ParameterLookup::Missing
+        }
+    }
+
+    fn projection_template(&self, _projection: &Node) -> Option<ProjectionTemplate> {
+        None
+    }
+}
+
 fn test_table(name: TableName<'_>) -> RelationLookup {
     if name.database == b"db" && name.name == b"tab" {
         RelationLookup::Table(Table {
@@ -207,7 +221,6 @@ fn wildcard_uses_catalog_order_and_does_not_expand_invisible_columns() {
         sql,
         QueryContext {
             default_database: b"db",
-            parameterized: true,
             ..QueryContext::default()
         },
         &mut TestCatalog,
@@ -386,4 +399,28 @@ fn insert_target_keeps_explicit_order_and_skips_invisible_columns_by_default() {
             expected
         );
     }
+}
+
+#[test]
+fn explicit_parameters_keep_ordinal_and_output_name() {
+    let sql = b"SELECT ? AS first, (?), id FROM db.tab";
+    let parsed = parse_query(sql);
+    let bound = bind_query(
+        parsed.root(),
+        sql,
+        QueryContext::default(),
+        &mut TestCatalog,
+    )
+    .unwrap()
+    .unwrap();
+    assert!(matches!(
+        bound.projection[0].expression,
+        Expression::Parameter(BoundParameter::Prepare { index: 0 })
+    ));
+    assert!(matches!(
+        bound.projection[1].expression,
+        Expression::Parameter(BoundParameter::Prepare { index: 1 })
+    ));
+    assert_eq!(bound.projection[0].display_name.as_ref(), b"first");
+    assert_eq!(bound.projection[1].display_name.as_ref(), b"(?)");
 }

@@ -18,6 +18,10 @@
 
 #include "rust/sql_binding.h"
 
+namespace oceanbase::common {
+class ObObjParam;
+}
+
 namespace oceanbase::share::schema {
 class ObColumnSchemaV2;
 }
@@ -25,7 +29,9 @@ class ObColumnSchemaV2;
 namespace oceanbase::sql {
 
 class ObDMLStmt;
+class ObConstRawExpr;
 class ObRawExpr;
+class ObSQLSessionInfo;
 struct ObResolverParams;
 struct TableItem;
 struct ColumnItem;
@@ -52,6 +58,9 @@ int lower_column(uint64_t column_id, const share::schema::ObTableSchema &schema,
 
 int lower_filter(const StatementBinding &result, const CatalogReader &catalog,
                  ObDMLStmt &stmt, ObResolverParams &params);
+
+void apply_scalar_parameter(const common::ObObjParam &value, bool binary_protocol,
+                            const ObSQLSessionInfo &session, ObConstRawExpr &expr);
 
 } // namespace binding
 } // namespace oceanbase::sql

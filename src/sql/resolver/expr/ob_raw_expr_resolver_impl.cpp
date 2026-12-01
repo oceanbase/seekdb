@@ -28,6 +28,7 @@
 #include "sql/pl/ob_pl_resolver.h"
 #include "rust/json.h"
 #include "sql/resolver/dml/ob_inlist_resolver.h"
+#include "sql/resolver/dml/sql_binding_adapter.h"
 
 namespace oceanbase
 {
@@ -1264,37 +1265,14 @@ int ObRawExprResolverImpl::process_datatype_or_questionmark(const peg::Node &nod
                    "index", val.get_unknown(), "param_count", ctx_.param_list_->count());
         } else { // with parameter prepare or execute stmt stage, note: will there be a problem if c_expr's accuracy is not set here
           const ObObjParam &param = ctx_.param_list_->at(val.get_unknown());
-          c_expr->set_is_literal_bool(param.is_boolean());
           if (param.is_ext()) {
+              c_expr->set_is_literal_bool(param.is_boolean());
               c_expr->set_meta_type(param.get_meta());
               c_expr->set_expr_obj_meta(param.get_param_meta());
               c_expr->set_udt_id(param.get_udt_id());
               c_expr->set_obj_param(param);
           } else {
-            if (ObNullType == param.get_type()) {
-              c_expr->set_meta_type(param.get_param_meta());
-            } else {
-              c_expr->set_meta_type(param.get_meta());
-            }
-            c_expr->set_expr_obj_meta(param.get_param_meta());
-            c_expr->set_accuracy(param.get_accuracy());
-            c_expr->set_result_flag(param.get_result_flag()); // not_null etc
-            c_expr->set_obj_param(param);
-
-            sql::ObRawExprResType result_type = c_expr->get_result_type();
-            if (result_type.get_length() == -1) {
-              if (result_type.is_varchar()) {
-                result_type.set_length(OB_MAX_EXTENDED_VARCHAR_LENGTH);
-              } else if (result_type.is_char()) {
-                result_type.set_length(OB_MAX_EXTENDED_CHAR_LENGTH_BYTE);
-              }
-            }
-            if (-1 == result_type.get_length_semantics() &&
-              ObNullType == param.get_type() &&
-              ob_is_string_tc(param.get_param_meta().get_type())) {
-              result_type.set_length_semantics(session_info->get_actual_length_semantics());
-            }
-            c_expr->set_result_type(result_type);
+            binding::apply_scalar_parameter(param, true, *session_info, *c_expr);
             if (ob_is_enumset_inner_tc(c_expr->get_result_type().get_type())) { // only in PL execute, enum or set paramters generate enumset_inner type param value
               ObDatum datum;
               ObEnumSetInnerValue inner_value;
@@ -1344,8 +1322,8 @@ int ObRawExprResolverImpl::process_datatype_or_questionmark(const peg::Node &nod
           ret = OB_ERR_BIND_VARIABLE_NOT_EXIST;
         } else {
           const ObObjParam &param = ctx_.param_list_->at(param_idx);
-          c_expr->set_is_literal_bool(param.is_boolean());
           if (param.is_ext()) {
+            c_expr->set_is_literal_bool(param.is_boolean());
             // values statement
             if (param.is_ext_sql_array()) {
               ObSqlArrayObj *param_array = reinterpret_cast<ObSqlArrayObj*>(param.get_ext());
@@ -1378,11 +1356,7 @@ int ObRawExprResolverImpl::process_datatype_or_questionmark(const peg::Node &nod
             if (param.get_param_meta().get_type() != param.get_type()) {
               LOG_TRACE("question mark not suited", K(param.get_param_meta().get_type()), K(param.get_type()), K(common::lbt()));
             }
-            c_expr->set_meta_type(param.get_param_meta());
-            c_expr->set_expr_obj_meta(param.get_param_meta());
-            c_expr->set_accuracy(param.get_accuracy());
-            c_expr->set_result_flag(param.get_result_flag()); // not_null etc
-            c_expr->set_obj_param(param);
+            binding::apply_scalar_parameter(param, false, *session_info, *c_expr);
           }
           if (OB_SUCC(ret) && nullptr != ctx_.secondary_namespace_) {
             const pl::ObPLSymbolTable* symbol_table = NULL;

@@ -14,6 +14,7 @@
 
 mod bridge;
 pub mod catalog;
+mod parameters;
 mod predicate;
 mod sources;
 pub mod types;
@@ -24,8 +25,11 @@ mod tests;
 use std::borrow::Cow;
 
 use catalog::{CatalogSnapshot, Column, ColumnType, RelationLookup, Table, TableName};
-use sql_parser::{query::NamedTable, LiteralKind, Node, NodeKind};
+use sql_parser::{query::NamedTable, LiteralKind, Node, NodeKind, ParameterEffects};
 
+pub use parameters::{
+    BoundParameter, ParameterFacts, ParameterLookup, ParameterType, ProjectionTemplate,
+};
 use predicate::Conditions;
 pub use predicate::{Comparison, Predicate};
 use sources::{BoundFrom, SourceInput};
@@ -34,7 +38,7 @@ pub use sources::{Source, SourceId, Sources};
 #[derive(Clone, Copy, Default)]
 pub struct QueryContext<'a> {
     pub decimal_integers: bool,
-    pub parameterized: bool,
+    pub parameterization: Option<&'a ParameterEffects>,
     pub default_database: &'a [u8],
     pub case_sensitive_table_names: bool,
     pub lowercase_table_names: bool,
@@ -92,10 +96,12 @@ pub struct OutputColumn<'sql> {
     pub display_name: Cow<'sql, [u8]>,
     pub from_star: bool,
     pub explicit_alias: bool,
+    pub parameter_template: Option<Box<ProjectionTemplate>>,
 }
 
 pub enum Expression {
     Null,
+    Parameter(BoundParameter),
     Column(ColumnRef),
     SignedInteger {
         value: i64,
@@ -125,6 +131,7 @@ pub enum ColumnScope {
 #[derive(Debug)]
 pub enum BindError<CatalogError> {
     InvalidSourceSpan,
+    MissingParameter,
     NoDatabase,
     SafeUpdatesRequiresFilter,
     MissingTable { database: Vec<u8>, name: Vec<u8> },
@@ -138,7 +145,7 @@ pub enum BindError<CatalogError> {
     Catalog(CatalogError),
 }
 
-pub fn bind_statement<'sql, C: CatalogSnapshot>(
+pub fn bind_statement<'sql, C: CatalogSnapshot + ParameterFacts>(
     syntax: &'sql Node,
     original_sql: &'sql [u8],
     context: StatementContext<'_>,
@@ -254,7 +261,7 @@ impl From<&Column> for WriteColumn {
 
 /// Binds a query using the original SQL for field names.
 /// During migration, unsupported query shapes return `Ok(None)`.
-pub fn bind_query<'sql, C: CatalogSnapshot>(
+pub fn bind_query<'sql, C: CatalogSnapshot + ParameterFacts>(
     syntax: &'sql Node,
     original_sql: &'sql [u8],
     context: QueryContext<'_>,
@@ -279,11 +286,24 @@ pub fn bind_query<'sql, C: CatalogSnapshot>(
     let mut expressions = Vec::with_capacity(query.projections().len());
     for item in query.projections() {
         let node = item.expression();
-        if let Some(literal) = bind_literal(node, context) {
-            if context.parameterized {
+        if let Some(literal) = node.literal() {
+            if let Some(binding) = context
+                .parameterization
+                .and_then(|effects| effects.literal_binding(node))
+            {
+                expressions.push(ProjectionInput::Parameter(binding.parameter_index));
+            } else if literal.kind == LiteralKind::Placeholder {
+                expressions.push(ProjectionInput::Parameter(literal.integer as usize));
+            } else if context
+                .parameterization
+                .is_some_and(|effects| effects.lowers_literal(node))
+            {
+                return Ok(None);
+            } else if let Some(literal) = bind_literal(literal, context) {
+                expressions.push(ProjectionInput::Literal(literal));
+            } else {
                 return Ok(None);
             }
-            expressions.push(ProjectionInput::Literal(literal));
         } else if let Some(path) = ordinary_column_path(node).filter(|_| has_sources) {
             expressions.push(ProjectionInput::Column(path));
         } else if let Some(qualifiers) = node.wildcard_path().filter(|path| {
@@ -305,6 +325,15 @@ pub fn bind_query<'sql, C: CatalogSnapshot>(
     for (item, input) in query.projections().zip(expressions) {
         let (expression, column_name) = match input {
             ProjectionInput::Literal(literal) => (literal, None),
+            ProjectionInput::Parameter(index) => {
+                let parameter = match catalog.parameter(index) {
+                    ParameterLookup::Prepare => BoundParameter::Prepare { index },
+                    ParameterLookup::Value(ty) => BoundParameter::Value { index, ty },
+                    ParameterLookup::Missing => return Err(BindError::MissingParameter),
+                    ParameterLookup::Unsupported => return Ok(None),
+                };
+                (Expression::Parameter(parameter), None)
+            }
             ProjectionInput::Column(path) => (
                 Expression::Column(bind_column(path, &scope, context, ColumnScope::FieldList)?),
                 path.last().map(Node::as_text),
@@ -334,6 +363,7 @@ pub fn bind_query<'sql, C: CatalogSnapshot>(
                                 display_name: Cow::Owned(column.name.clone()),
                                 from_star: true,
                                 explicit_alias: false,
+                                parameter_template: None,
                             }),
                     );
                 }
@@ -354,7 +384,16 @@ pub fn bind_query<'sql, C: CatalogSnapshot>(
         let source = original_sql
             .get(span.start..span.end)
             .ok_or(BindError::InvalidSourceSpan)?;
-        let names = sql_parser::projection_names(item, source, None, false);
+        let parameter_template = if matches!(expression, Expression::Parameter(_)) {
+            catalog.projection_template(item.node()).map(Box::new)
+        } else {
+            None
+        };
+        let null_template = parameter_template
+            .as_ref()
+            .is_some_and(|template| template.null_literal);
+        let names =
+            sql_parser::projection_names(item, source, context.parameterization, null_template);
         projection.push(OutputColumn {
             expression,
             source_name: Cow::Borrowed(names.expression),
@@ -365,6 +404,7 @@ pub fn bind_query<'sql, C: CatalogSnapshot>(
             }),
             from_star: false,
             explicit_alias: names.has_alias,
+            parameter_template,
         });
     }
     Ok(Some(BoundQuery {
@@ -531,6 +571,7 @@ fn source_names<'sql>(
 
 enum ProjectionInput<'a> {
     Literal(Expression),
+    Parameter(usize),
     Column(&'a [Node]),
     Star(&'a [Node]),
 }
@@ -642,8 +683,13 @@ fn matches_qualifiers(
     }
 }
 
-fn bind_literal(node: &Node, context: QueryContext<'_>) -> Option<Expression> {
-    let literal = node.literal().filter(|literal| !literal.hidden)?;
+fn bind_literal(
+    literal: sql_parser::ExpressionLiteral<'_>,
+    context: QueryContext<'_>,
+) -> Option<Expression> {
+    if literal.hidden {
+        return None;
+    }
     match literal.kind {
         LiteralKind::Null if literal.integer == 0 => Some(Expression::Null),
         LiteralKind::Integer | LiteralKind::Unsigned => {

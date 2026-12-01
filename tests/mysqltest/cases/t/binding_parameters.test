@@ -1,0 +1,15 @@
+SET ob_enable_plan_cache = ON;
+SELECT 12, (31), 'first', NULL;
+SELECT 23, (42), 'other', NULL;
+SELECT 23 AS explicit_label;
+SET ob_enable_plan_cache = OFF;
+CREATE TABLE parameter_rows (id INT PRIMARY KEY, payload INT);
+INSERT INTO parameter_rows VALUES (1, 20);
+PREPARE binding_ps FROM 'SELECT p.id, ? AS label, (?) AS quantity FROM parameter_rows p';
+SET @binding_label = 'abc', @binding_quantity = 5;
+EXECUTE binding_ps USING @binding_label, @binding_quantity;
+SET @binding_label = NULL, @binding_quantity = 7;
+EXECUTE binding_ps USING @binding_label, @binding_quantity;
+DEALLOCATE PREPARE binding_ps;
+DROP TABLE parameter_rows;
+SET ob_enable_plan_cache = ON;

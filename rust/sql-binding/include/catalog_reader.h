@@ -28,11 +28,14 @@ class ObTableSchema;
 
 namespace oceanbase::sql {
 struct ObResolverParams;
+namespace peg { struct Node; }
 
 namespace binding {
 
 struct TableFacts;
 struct TableRequest;
+struct ParameterFact;
+struct ProjectionTemplateBinding;
 
 class CatalogReader {
 public:
@@ -40,6 +43,8 @@ public:
                 common::ObIArray<const share::schema::ObTableSchema *> &tables)
       : params_(params), tables_(tables) {}
   rust::Vec<TableFacts> read_tables(rust::Slice<const TableRequest> names);
+  ParameterFact read_parameter(size_t index) const;
+  ProjectionTemplateBinding read_projection_template(const peg::Node &projection) const;
   const share::schema::ObTableSchema *table(size_t index) const;
 
 private:

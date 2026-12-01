@@ -919,12 +919,12 @@ binding::TableFacts binding::CatalogReader::read_table(const TableRequest &reque
         if (!scalar || column->is_default_expr_v2_column()) {
           return facts;
         }
-        facts.columns.push_back(CatalogColumn{column->get_column_id(),
-            copy_name(column->get_column_name_str()), !column->is_invisible_column(),
-            *scalar, column->is_nullable(), column->get_accuracy().get_precision(),
+        const TypeFacts type{*scalar, column->is_nullable(), column->get_accuracy().get_precision(),
             column->get_accuracy().get_scale(), column->get_accuracy().get_length(),
             column->get_accuracy().get_length_semantics() == LS_CHAR,
-            static_cast<uint16_t>(column->get_collation_type())});
+            static_cast<uint16_t>(column->get_collation_type())};
+        facts.columns.push_back(CatalogColumn{column->get_column_id(),
+            copy_name(column->get_column_name_str()), !column->is_invisible_column(), type});
       }
     }
     if (OB_ITER_END != ret) {
@@ -943,6 +943,63 @@ binding::TableFacts binding::CatalogReader::read_table(const TableRequest &reque
     }
   }
   return facts;
+}
+
+binding::ParameterFact binding::CatalogReader::read_parameter(size_t index) const
+{
+  using Status = ParameterStatus;
+  ParameterFact result{Status::Unsupported, {}};
+  const auto *params = params_.param_list_;
+  if (params == nullptr) {
+    return result;
+  }
+  if (params_.is_prepare_protocol_ && params->empty()) {
+    result.status = Status::Prepare;
+  } else if (index >= static_cast<size_t>(params->count())) {
+    result.status = Status::Missing;
+  } else {
+    const ObObjParam &param = params->at(index);
+    const auto &meta = params_.is_prepare_protocol_ && param.get_type() != ObNullType
+        ? param.get_meta() : param.get_param_meta();
+    if (meta.get_type() == ObNullType) {
+      result.status = Status::Null;
+    } else if (!param.is_ext()) {
+      if (const auto scalar = catalog_scalar(meta.get_type())) {
+        result.status = Status::Scalar;
+        result.ty = TypeFacts{*scalar, (param.get_result_flag() & NOT_NULL_FLAG) == 0,
+            param.get_accuracy().get_precision(), param.get_accuracy().get_scale(),
+            param.get_accuracy().get_length(), param.get_accuracy().get_length_semantics() == LS_CHAR,
+            static_cast<uint16_t>(meta.get_collation_type())};
+      }
+    }
+  }
+  return result;
+}
+
+binding::ProjectionTemplateBinding binding::CatalogReader::read_projection_template(
+    const peg::Node &projection) const
+{
+  ProjectionTemplateBinding result{};
+  const auto *templates = params_.select_item_param_infos_;
+  if (!params_.is_prepare_protocol_ && params_.session_info_->get_local_ob_enable_plan_cache()
+      && templates != nullptr && templates->created()) {
+    if (const auto *info = templates->get(&projection)) {
+      result.present = true;
+      result.name = copy_name(ObString(info->name_len_, info->paramed_field_name_));
+      result.escaped_string = info->esc_str_flag_;
+      result.null_literal = info->null_literal_;
+      for (const int64_t position : info->questions_pos_) {
+        result.questions.push_back(position);
+      }
+      for (const int64_t index : info->params_idx_) {
+        result.parameters.push_back(index);
+        if (info->neg_params_idx_.has_member(index)) {
+          result.negative_parameters.push_back(index);
+        }
+      }
+    }
+  }
+  return result;
 }
 
 bool binding::is_candidate(const peg::Node &syntax, const ObResolverParams &params,
@@ -974,11 +1031,10 @@ int binding::bind(const peg::Node &syntax, const ObResolverParams &params,
   ObNameCaseMode case_mode = OB_NAME_CASE_INVALID;
   OZ(ObSQLUtils::check_enable_decimalint(params.session_info_, decimal_integers));
   OZ(params.session_info_->get_name_case_mode(case_mode));
-  const bool parameterized = params.parameterization_ != nullptr
-      && params.parameterization_->effects() != nullptr;
-  const Context context{decimal_integers, parameterized,
+  const auto *effects = params.parameterization_ != nullptr ? params.parameterization_->effects() : nullptr;
+  const Context context{decimal_integers,
       case_mode == OB_ORIGIN_AND_SENSITIVE, case_mode == OB_LOWERCASE_AND_INSENSITIVE, safe_updates};
-  OX(result = bind_statement(syntax, sql_bytes(params.syntax_->original_source()),
+  OX(result = bind_statement(syntax, effects, sql_bytes(params.syntax_->original_source()),
       sql_bytes(params.session_info_->get_database_name()), context, catalog));
   return ret;
 }
@@ -990,6 +1046,8 @@ int binding::report_error(const StatementBinding &result)
       : result.diagnostic_scope == ColumnScope::Where ? T_WHERE_SCOPE : T_FIELD_LIST_SCOPE;
   const ObString scope = ObString::make_string(get_scope_name(scope_name));
   switch (result.status) {
+    case Status::MissingParameter:
+      return OB_ERR_BIND_VARIABLE_NOT_EXIST;
     case Status::NoDatabase:
       return OB_ERR_NO_DB_SELECTED;
     case Status::SafeUpdatesRequiresFilter:
@@ -1201,7 +1259,69 @@ int binding::lower_filter(const StatementBinding &result, const CatalogReader &c
   return lower_predicates(result.filter, catalog, stmt, params, stmt.get_condition_exprs());
 }
 
+void binding::apply_scalar_parameter(const ObObjParam &param, bool binary_protocol,
+                                     const ObSQLSessionInfo &session, ObConstRawExpr &expr)
+{
+  const ObObjMeta &meta = param.get_param_meta();
+  expr.set_is_literal_bool(param.is_boolean());
+  expr.set_meta_type(binary_protocol && !param.is_null() ? param.get_meta() : meta);
+  expr.set_expr_obj_meta(meta);
+  expr.set_accuracy(param.get_accuracy());
+  expr.set_result_flag(param.get_result_flag());
+  expr.set_obj_param(param);
+  if (binary_protocol) {
+    ObRawExprResType type = expr.get_result_type();
+    if (type.get_length() == -1) {
+      if (type.is_varchar()) {
+        type.set_length(OB_MAX_EXTENDED_VARCHAR_LENGTH);
+      } else if (type.is_char()) {
+        type.set_length(OB_MAX_EXTENDED_CHAR_LENGTH_BYTE);
+      }
+    }
+    if (type.get_length_semantics() == -1 && param.is_null() && ob_is_string_tc(meta.get_type())) {
+      type.set_length_semantics(session.get_actual_length_semantics());
+    }
+    expr.set_result_type(type);
+  }
+}
+
 namespace {
+
+int lower_bound_parameter(const binding::Projection &column, ObResolverParams &params,
+                          SelectItem &item)
+{
+  int ret = OB_SUCCESS;
+  ObConstRawExpr *expr = nullptr;
+  OZ(params.expr_factory_->create_raw_expr(T_QUESTIONMARK, expr));
+  CK(OB_NOT_NULL(expr));
+  if (OB_FAIL(ret)) {
+    return ret;
+  }
+  const auto index = column.integer;
+  ObObjParam value;
+  value.set_unknown(index);
+  value.set_param_meta(value.get_meta());
+  expr->set_value(value);
+  expr->set_expr_obj_meta(value.get_param_meta());
+  item.expr_ = expr;
+  if (column.kind == binding::ExpressionKind::PrepareParameter) {
+    ObObjMeta meta;
+    meta.set_varbinary();
+    meta.set_collation_level(CS_LEVEL_IMPLICIT);
+    expr->set_meta_type(meta);
+    expr->set_expr_obj_meta(meta);
+    if (!params.external_param_info_.need_clear_) {
+      OZ(ObResolverUtils::resolve_external_param_info(params.external_param_info_,
+          *params.session_info_, *params.expr_factory_, params.prepare_param_count_, item.expr_));
+    }
+  } else {
+    CK(OB_NOT_NULL(params.param_list_), index < static_cast<uint64_t>(params.param_list_->count()));
+    OX(binding::apply_scalar_parameter(params.param_list_->at(index), params.is_prepare_protocol_,
+                                       *params.session_info_, *expr));
+  }
+  OZ(item.expr_->calc_hash());
+  return ret;
+}
 
 int lower_bound_constant(const binding::Projection &column, ObResolverParams &params,
                          SelectItem &item)
@@ -1242,7 +1362,9 @@ int lower_bound_constant(const binding::Projection &column, ObResolverParams &pa
   return ret;
 }
 
-int lower_projection_names(const binding::Projection &column, ObResolverParams &params,
+int lower_projection_names(const binding::Projection &column,
+                           const rust::Vec<binding::ProjectionTemplateBinding> &templates,
+                           ObResolverParams &params,
                            SelectItem &item)
 {
   int ret = OB_SUCCESS;
@@ -1258,6 +1380,23 @@ int lower_projection_names(const binding::Projection &column, ObResolverParams &
   if (!column.explicit_alias && column.kind != binding::ExpressionKind::Column) {
     OZ(ObSQLUtils::convert_sql_text_to_schema_for_storing(allocator, dtc_params,
         item.alias_name_, ObCharset::REPLACE_UNKNOWN_CHARACTER));
+  }
+  if (OB_SUCC(ret) && column.template_index > 0 && !column.explicit_alias) {
+    if (column.template_index > templates.size()) {
+      return OB_ERR_UNEXPECTED;
+    }
+    const auto &name = templates[column.template_index - 1];
+    OZ(ob_write_string(allocator, syntax_text(name.name), item.paramed_alias_name_));
+    for (const auto offset : name.questions) {
+      OZ(item.questions_pos_.push_back(offset));
+    }
+    for (const auto index : name.parameters) {
+      OZ(item.params_idx_.push_back(index));
+    }
+    for (const auto index : name.negative_parameters) {
+      OZ(item.neg_param_idx_.add_member(index));
+    }
+    item.esc_str_flag_ = name.escaped_string;
   }
   return ret;
 }
@@ -1335,10 +1474,13 @@ int ObSelectResolver::resolve_normal_query(const peg::Node &parse_tree)
         if (column.kind == binding::ExpressionKind::Column) {
           OZ(lower_column_ref(binding::ColumnBinding{column.relation, column.integer}, catalog,
                               *select_stmt, params_, item.expr_));
+        } else if (column.kind == binding::ExpressionKind::Parameter
+                   || column.kind == binding::ExpressionKind::PrepareParameter) {
+          OZ(lower_bound_parameter(column, params_, item));
         } else {
           OZ(lower_bound_constant(column, params_, item));
         }
-        OZ(lower_projection_names(column, params_, item));
+        OZ(lower_projection_names(column, result.projection_templates, params_, item));
         OZ(set_select_item(item, !column.explicit_alias));
         OZ(item.expr_->fast_check_status());
       }
