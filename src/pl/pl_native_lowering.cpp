@@ -1200,7 +1200,7 @@ private:
       return false;
     }
     NativeCommand command{NativeSql{
-        statement.get_sql(), statement.get_ps_sql(), kind, statement.is_for_update(), {}, {},
+        statement.get_sql(), statement.get_ps_sql(), kind, statement.is_for_update(), {}, {}, {},
         diagnostics && statement.uses_stacked_diagnostics()}, {}};
     auto &sql = std::get<NativeSql>(command.operation_);
     runtime::StatementSpec spec{};
@@ -1220,7 +1220,7 @@ private:
         spec.outputs.push_back(slot);
       }
     }
-    if (!bind_outputs(statement, sql.outputs_, spec)) {
+    if (!bind_outputs(statement, sql.outputs_, spec, &sql.session_outputs_)) {
       return false;
     }
     emit_command(std::move(command), std::move(spec));
@@ -1228,7 +1228,8 @@ private:
   }
 
   template <typename Statement>
-  bool bind_outputs(const Statement &statement, NativeOutputs &outputs, runtime::StatementSpec &spec)
+  bool bind_outputs(const Statement &statement, NativeOutputs &outputs, runtime::StatementSpec &spec,
+                    std::vector<ObSPIService::BoundSessionOutput> *session_outputs = nullptr)
   {
     if (statement.get_into().count() != statement.get_data_type().count()) {
       return false;
@@ -1236,12 +1237,27 @@ private:
     for (int64_t index = 0; index < statement.get_into().count(); ++index) {
       size_t slot = 0;
       const auto &type = statement.get_data_type(index);
+      const int64_t expression = statement.get_into(index);
+      const auto *target = statement.get_expr(expression);
+      ObIArray<ObString> *labels = nullptr;
+      if (session_outputs != nullptr && target != nullptr && is_session_assignment(target->get_expr_type())) {
+        if (statement.get_not_null_flags().count() <= index || statement.get_pl_integer_ranges().count() <= index) {
+          return false;
+        }
+        if (session_outputs->empty()) {
+          session_outputs->resize(statement.get_into().count());
+        }
+        session_outputs->at(index) = {expression, statement.get_not_null_flags().at(index),
+                                    statement.get_pl_integer_ranges().at(index)};
+        outputs.types_.push_back(type);
+        outputs.enum_labels_.push_back(nullptr);
+        continue;
+      }
       if (!supported_value(type.get_meta_type())
           || (is_native_decimal(type.get_meta_type()) && !bounded_decimal_accuracy(type.get_precision(), type.get_scale()))
-          || !local_slot(statement.get_expr(statement.get_into(index)), slot)) {
+          || !local_slot(target, slot)) {
         return false;
       }
-      ObIArray<ObString> *labels = nullptr;
       if (type.get_meta_type().is_enum_or_set()
           && (OB_SUCCESS != function_.get_variables().at(slot).get_type_info(labels) || labels == nullptr)) {
         return false;
@@ -1549,8 +1565,7 @@ private:
     if (target == nullptr || commands_.size() >= UINT32_MAX) {
       return false;
     }
-    const auto kind = target->get_expr_type();
-    if (kind != T_OP_GET_USER_VAR && kind != T_OP_GET_SYS_VAR && kind != T_OP_GET_PACKAGE_VAR) {
+    if (!is_session_assignment(target->get_expr_type())) {
       return false;
     }
     const auto *source = assignment.get_value_expr(index);
@@ -1569,6 +1584,11 @@ private:
     }
     emit_command(std::move(command), std::move(spec));
     return true;
+  }
+
+  static bool is_session_assignment(ObItemType kind)
+  {
+    return kind == T_OP_GET_USER_VAR || kind == T_OP_GET_SYS_VAR || kind == T_OP_GET_PACKAGE_VAR;
   }
 
   bool bind_sql_scalar_inputs(const ObRawExpr *expr, NativeCommand &command, runtime::StatementSpec &spec,

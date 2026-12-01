@@ -484,6 +484,13 @@ public:
                        const int64_t *pl_integer_ranges = NULL,
                        bool is_type_record = false,
                        bool for_update = false);
+  struct BoundSessionOutput
+  {
+    int64_t expression_ = OB_INVALID_INDEX;
+    bool not_null_ = false;
+    int64_t integer_range_ = 0;
+  };
+
   static int execute_bound_sql(pl::ObPLExecCtx &ctx,
                                const ObString &sql,
                                const ObString &prepared_sql,
@@ -493,6 +500,7 @@ public:
                                const ObDataType *output_types,
                                int64_t output_count,
                                const ObIArray<ObString> *const *output_enum_labels,
+                               const BoundSessionOutput *session_outputs,
                                ParamStore &outputs);
   static int spi_prepare(common::ObIAllocator &allocator,
                          ObSQLSessionInfo &session,
@@ -865,6 +873,7 @@ private:
   {
     ParamStore &values_;
     const ObIArray<ObString> *const *enum_labels_;
+    const BoundSessionOutput *session_outputs_ = nullptr;
   };
 
   static int spi_inner_execute(pl::ObPLExecCtx *ctx,

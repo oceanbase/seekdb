@@ -1096,16 +1096,16 @@ fn resume(
     diagnostics: Vec<ffi::ConditionSpec>,
     warning_window: ffi::WarningWindow,
 ) -> ffi::StepResult {
+    let Some(values) = outputs
+        .iter()
+        .map(ffi::Scalar::to_native)
+        .collect::<Option<_>>()
+    else {
+        return ffi::StepResult::new(ffi::StepKind::Invalid);
+    };
     let reply = if failure.leave_outputs_unchanged {
         SqlReply::Unchanged(Some(condition(failure.condition)))
     } else if failure.condition.error_code == 0 {
-        let Some(values) = outputs
-            .iter()
-            .map(ffi::Scalar::to_native)
-            .collect::<Option<_>>()
-        else {
-            return ffi::StepResult::new(ffi::StepKind::Invalid);
-        };
         if diagnostics.is_empty() {
             SqlReply::Values(values)
         } else {
@@ -1115,7 +1115,10 @@ fn resume(
             }
         }
     } else {
-        SqlReply::Failure(condition(failure.condition))
+        SqlReply::Failure {
+            condition: condition(failure.condition),
+            written: values,
+        }
     };
     let request = RequestId {
         frame: FrameId(frame),

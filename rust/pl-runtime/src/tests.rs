@@ -180,7 +180,8 @@ fn host_conditions_preserve_identity_and_message() {
         internal: false,
     };
     assert_eq!(
-        runtime.resume(query.id, SqlReply::Failure(condition()), WarningWindow::default()),
+        runtime.resume(query.id, SqlReply::Failure { condition: condition(), written: vec![] },
+            WarningWindow::default()),
         Ok(Some(Event::Complete(Err(Fault::Sql(condition()))))),
     );
     assert_eq!(runtime.step(frame, 100), Err(ProtocolError::InvalidFrame));
@@ -281,7 +282,8 @@ fn inner_handler_takes_precedence_and_the_next_statement_resumes() {
     let frame = runtime.enter(Arc::new(program), vec![]).unwrap();
     let request = run_to_query(&mut runtime, frame);
     assert_eq!(
-        runtime.resume(request.id, SqlReply::Failure(duplicate_key()), WarningWindow::default()),
+        runtime.resume(request.id, SqlReply::Failure { condition: duplicate_key(), written: vec![] },
+            WarningWindow::default()),
         Ok(Some(Event::HandlerBoundary))
     );
     assert_eq!(

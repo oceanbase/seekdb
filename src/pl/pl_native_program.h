@@ -18,6 +18,7 @@
 
 #include "ob_pl.h"
 #include "rust/pl_runtime.h"
+#include "sql/ob_spi.h"
 
 #include <optional>
 #include <utility>
@@ -53,6 +54,7 @@ struct NativeSql
   sql::stmt::StmtType kind_;
   bool for_update_;
   NativeOutputs outputs_;
+  std::vector<sql::ObSPIService::BoundSessionOutput> session_outputs_;
   std::vector<size_t> diagnostic_slots_;
   bool stacked_diagnostics_;
 };

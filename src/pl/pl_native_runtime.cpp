@@ -764,7 +764,7 @@ int ObPLExecState::execute_native_sql(const NativeSql &sql, const ParamStore &bi
   auto execute = [&]() {
     return ObSPIService::execute_bound_sql(ctx_, sql.text_, sql.prepared_text_, sql.kind_,
         sql.for_update_, bindings, sql.outputs_.types_.data(), static_cast<int64_t>(sql.outputs_.types_.size()),
-        sql.outputs_.enum_labels_.data(), outputs);
+        sql.outputs_.enum_labels_.data(), sql.session_outputs_.empty() ? nullptr : sql.session_outputs_.data(), outputs);
   };
   if (sql.diagnostic_slots_.empty() && stacked == nullptr) {
     return execute();
@@ -990,7 +990,10 @@ int ObPLExecState::execute_native(bool &used)
           }
         }
         rust::Vec<runtime::Scalar> outputs;
-        for (int64_t index = 0; code == OB_SUCCESS && OB_SUCC(ret) && index < values.count(); ++index) {
+        const bool preserve_applied_outputs = std::holds_alternative<NativeSql>(command.operation_)
+            || std::holds_alternative<NativeCursor>(command.operation_);
+        for (int64_t index = 0; (code == OB_SUCCESS || preserve_applied_outputs)
+            && OB_SUCC(ret) && index < values.count(); ++index) {
           runtime::Scalar value{};
           ret = read_runtime_scalar(ctx, bind_allocator, values.at(index), value);
           if (OB_SUCC(ret)) {

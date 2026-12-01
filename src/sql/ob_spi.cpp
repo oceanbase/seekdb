@@ -1637,9 +1637,10 @@ int ObSPIService::execute_bound_sql(ObPLExecCtx &ctx,
                                     const ObDataType *output_types,
                                     int64_t output_count,
                                     const ObIArray<ObString> *const *output_enum_labels,
+                                    const BoundSessionOutput *session_outputs,
                                     ParamStore &outputs)
 {
-  const BoundOutputs bound_outputs{outputs, output_enum_labels};
+  const BoundOutputs bound_outputs{outputs, output_enum_labels, session_outputs};
   return spi_inner_execute(&ctx, *ctx.get_top_expr_allocator(),
       bindings.empty() ? sql : ObString(), prepared_sql, static_cast<int64_t>(type),
       nullptr, bindings.count(), nullptr, output_count, output_types, output_count,
@@ -4556,21 +4557,36 @@ int ObSPIService::get_result(ObPLExecCtx *ctx,
               if (bound_outputs != nullptr) {
                 // Keep reply payloads alive only until the Rust frame consumes this request.
                 ObWrapperAllocator output_allocator(bound_outputs->values_.get_block_allocator());
-                ObSEArray<ObObj, 4> source_values;
-                ObSEArray<ObObj, 4> converted_values;
+                ObSEArray<ObObj, 1> source;
+                ObSEArray<ObObj, 1> converted;
+                ObSEArray<ObDataType, 1> source_type;
                 CK (actual_column_count == type_count && current_row.get_count() >= type_count);
                 for (int64_t i = 0; OB_SUCC(ret) && i < type_count; ++i) {
-                  OZ (source_values.push_back(current_row.get_cell(i)));
-                }
-                OZ (convert_obj(ctx, cast_ctx, is_strict, nullptr, row_desc,
-                    source_values, column_types, type_count, converted_values, bound_outputs->enum_labels_));
-                for (int64_t i = 0; OB_SUCC(ret) && i < converted_values.count(); ++i) {
-                  const ObObj &value = converted_values.at(i);
-                  ObObjParam param;
-                  OZ (ob_write_obj(output_allocator, value, param));
-                  OX (param.set_param_meta(column_types[i].get_meta_type()));
-                  OX (param.set_accuracy(column_types[i].get_accuracy()));
-                  OZ (bound_outputs->values_.push_back(param));
+                  source.reuse();
+                  converted.reuse();
+                  source_type.reuse();
+                  OZ (source.push_back(current_row.get_cell(i)));
+                  OZ (source_type.push_back(row_desc.at(i)));
+                  const auto *target = bound_outputs->session_outputs_ == nullptr
+                      ? nullptr : &bound_outputs->session_outputs_[i];
+                  if (target != nullptr && target->expression_ != OB_INVALID_INDEX) {
+                    const ObSqlExpression *expr = nullptr;
+                    GET_NULLABLE_EXPR_BY_IDX(ctx, target->expression_, expr);
+                    OZ (store_result(ctx, expr, &column_types[i], 1, &target->not_null_, &target->integer_range_,
+                        source_type, is_strict, cast_ctx, source, nullptr, 0));
+                  } else {
+                    const auto *labels = bound_outputs->enum_labels_ == nullptr
+                        ? nullptr : &bound_outputs->enum_labels_[i];
+                    OZ (convert_obj(ctx, cast_ctx, is_strict, nullptr, source_type,
+                        source, &column_types[i], 1, converted, labels));
+                    if (OB_SUCC(ret)) {
+                      ObObjParam param;
+                      OZ (ob_write_obj(output_allocator, converted.at(0), param));
+                      OX (param.set_param_meta(column_types[i].get_meta_type()));
+                      OX (param.set_accuracy(column_types[i].get_accuracy()));
+                      OZ (bound_outputs->values_.push_back(param));
+                    }
+                  }
                 }
               } else {
                 OZ (store_into_result(ctx, cast_ctx, current_row, into_exprs, column_types, type_count,

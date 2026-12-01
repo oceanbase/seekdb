@@ -256,7 +256,10 @@ pub enum SqlReply {
         conditions: Vec<Condition>,
     },
     Unchanged(Option<Condition>),
-    Failure(Condition),
+    Failure {
+        condition: Condition,
+        written: Vec<Value>,
+    },
 }
 
 #[derive(Clone, Copy, Default)]
@@ -717,6 +720,7 @@ impl Runtime {
         };
         if matches!(&result, SqlReply::Values(values) | SqlReply::Warnings {values, ..}
             if values.len() != outputs.len())
+            || matches!(&result, SqlReply::Failure { written, .. } if written.len() > outputs.len())
         {
             return Err(ProtocolError::InvalidOutputCount);
         }
@@ -770,7 +774,10 @@ impl Runtime {
                     return Ok(Some(Event::HandlerBoundary));
                 }
             }
-            SqlReply::Failure(condition) => {
+            SqlReply::Failure { condition, written } => {
+                for (&slot, value) in outputs.iter().zip(written) {
+                    frame.locals[slot] = value;
+                }
                 if let Err(unhandled) = frame.handle(condition, false) {
                     self.frames.pop();
                     return Ok(Some(Event::Complete(Err(Fault::Sql(unhandled)))));
