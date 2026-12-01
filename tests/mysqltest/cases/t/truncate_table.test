@@ -24,3 +24,21 @@ let $is_truncate_table = 0;
 select * from tc1;
 show index from tc1;
 drop table tc1;
+
+create table truncate_fk_parent (id int primary key, u int not null, v int not null, p int, unique key uk_u (u), unique key uk_v (v), constraint fk_truncate_self foreign key (p) references truncate_fk_parent(u));
+truncate table truncate_fk_parent;
+select UNIQUE_CONSTRAINT_NAME from information_schema.referential_constraints where constraint_schema = database() and constraint_name = 'fk_truncate_self';
+--error 4714
+alter table truncate_fk_parent drop index uk_u;
+create table truncate_fk_child (id int primary key, p int, constraint fk_truncate_child foreign key (p) references truncate_fk_parent(v));
+set session foreign_key_checks = 0;
+truncate table truncate_fk_parent;
+set session foreign_key_checks = 1;
+select CONSTRAINT_NAME, UNIQUE_CONSTRAINT_NAME from information_schema.referential_constraints where constraint_schema = database() and constraint_name in ('fk_truncate_child', 'fk_truncate_self') order by constraint_name;
+--error 4714
+alter table truncate_fk_parent drop index uk_v;
+--error ER_NO_REFERENCED_ROW_2
+insert into truncate_fk_child values (1, 10);
+insert into truncate_fk_parent values (1, 20, 10, null);
+insert into truncate_fk_child values (1, 10);
+drop table truncate_fk_child, truncate_fk_parent;

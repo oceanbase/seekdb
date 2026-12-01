@@ -15719,6 +15719,9 @@ int ObDDLService::truncate_table(const ObTruncateTableArg &arg,
         if (OB_SUCC(ret)) {
           ObSArray<ObTableSchema> table_schemas;
           ObSArray<ObRecycleObject> index_recycle_objs;
+          const uint64_t old_table_id = orig_table_schema->get_table_id();
+          const bool has_referencing_foreign_keys = orig_table_schema->is_parent_table();
+          hash::ObHashMap<uint64_t, uint64_t> recreated_table_ids;
           uint64_t new_table_id = OB_INVALID_ID;
           ObTableSchema new_table_schema;
           if (OB_FAIL(new_table_schema.assign(*orig_table_schema))) {
@@ -15726,6 +15729,10 @@ int ObDDLService::truncate_table(const ObTruncateTableArg &arg,
             false/*need_redistribute_column_id, to avoid column_id mismatched between data table and index ones.*/,
             new_table_schema))) {
           } else if (OB_FAIL(schema_service->fetch_new_table_id(new_table_id))) {
+          } else if (has_referencing_foreign_keys
+                     && (OB_FAIL(recreated_table_ids.create(16, "TruncFkIds"))
+                         || OB_FAIL(recreated_table_ids.set_refactored(old_table_id, new_table_id)))) {
+            LOG_WARN("failed to record truncated table id", KR(ret), K(old_table_id), K(new_table_id));
           } else {
             new_table_schema.set_table_id(new_table_id);
             // reset auto increment after truncate table
@@ -15761,6 +15768,11 @@ int ObDDLService::truncate_table(const ObTruncateTableArg &arg,
                 } else {
                   uint64_t new_idx_tid = OB_INVALID_ID;
                   if (OB_FAIL(schema_service->fetch_new_table_id(new_idx_tid))) {
+                  } else if (has_referencing_foreign_keys
+                             && OB_FAIL(recreated_table_ids.set_refactored(
+                                 index_table_schema->get_table_id(), new_idx_tid))) {
+                    LOG_WARN("failed to record truncated index id", KR(ret),
+                             "old_index_id", index_table_schema->get_table_id(), K(new_idx_tid));
                   } else {
                     new_index_schema.set_table_id(new_idx_tid);
                     new_index_schema.set_data_table_id(new_table_id);
@@ -15790,6 +15802,21 @@ int ObDDLService::truncate_table(const ObTruncateTableArg &arg,
                 }
               }
             } //end for
+          }
+          if (OB_SUCC(ret) && has_referencing_foreign_keys) {
+            // The recreated table carries both self-referencing and incoming foreign keys.
+            ObIArray<ObForeignKeyInfo> &foreign_keys = table_schemas.at(0).get_foreign_key_infos();
+            for (int64_t i = 0; OB_SUCC(ret) && i < foreign_keys.count(); ++i) {
+              ObForeignKeyInfo &fk = foreign_keys.at(i);
+              if (fk.parent_table_id_ == old_table_id && OB_INVALID_ID != fk.ref_cst_id_) {
+                uint64_t new_ref_cst_id = OB_INVALID_ID;
+                if (OB_FAIL(recreated_table_ids.get_refactored(fk.ref_cst_id_, new_ref_cst_id))) {
+                  LOG_WARN("failed to find recreated foreign key target", KR(ret), K(fk));
+                } else {
+                  fk.ref_cst_id_ = new_ref_cst_id;
+                }
+              }
+            }
           }
           if (OB_FAIL(ret)) {
           } else if (new_table_schema.has_lob_column(true/*ignore_unused_column*/)) {
