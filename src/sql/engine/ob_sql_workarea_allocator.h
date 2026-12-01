@@ -14,8 +14,7 @@
  * limitations under the License.
  */
 
-#ifndef OB_SQL_WORKAREA_ALLOCATOR_H
-#define OB_SQL_WORKAREA_ALLOCATOR_H
+#pragma once
 
 namespace oceanbase {
 namespace common {
@@ -28,5 +27,3 @@ common::ObIAllocator &get_workarea_backing_allocator();
 
 } // namespace sql
 } // namespace oceanbase
-
-#endif // OB_SQL_WORKAREA_ALLOCATOR_H
