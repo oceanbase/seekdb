@@ -14,6 +14,7 @@ MODULES = {
     "tmp-file": {"bridge": "src/bridge.rs"},
     "wal": {"bridge": "src/bridge.rs", "headers": ["include/callbacks.h"]},
     "mvt": {"bridge": "src/bridge.rs"},
+    "fulltext": {"bridge": "src/bridge.rs"},
     "standby-rpc": {
         "bridge": "src/bridge.rs",
         "headers": ["include/service.h"],

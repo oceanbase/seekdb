@@ -36,7 +36,6 @@ namespace sql
  *    related token count: count of query token in specific document
  *
  *
- *    p_k1, p_b, p_epsilon: parameters to tune bm25 score, hard coded for now.
  */
 class ObExprBM25 : public ObFuncExprOperator
 {
@@ -79,9 +78,6 @@ public:
   static constexpr int RELATED_TOKEN_CNT_PARAM_IDX = 5;
   static constexpr double DEFAULT_AVG_DOC_TOKEN_CNT = 10.0;
 private:
-  static constexpr double p_k1 = 1.2;
-  static constexpr double p_b = 0.75;
-  static constexpr double p_epsilon = 0.25;
   DISALLOW_COPY_AND_ASSIGN(ObExprBM25);
 };
 

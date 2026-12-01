@@ -1,0 +1,14 @@
+[package]
+name = "fulltext"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[features]
+default = []
+cxx = ["dep:cxx"]
+
+[dependencies]
+cxx = { version = "1", optional = true }
+# Match the portable math used by the SQL runtime.
+libm = { version = "=0.2.16", default-features = false }

@@ -17,7 +17,7 @@
 #define USING_LOG_PREFIX SQL_ENG
 #include "sql/engine/expr/ob_expr_bm25.h"
 #include "sql/resolver/expr/ob_raw_expr.h"
-#include "share/ob_math_compat.h"
+#include "rust/fulltext.h"
 
 namespace oceanbase
 {
@@ -146,19 +146,12 @@ int ObExprBM25::eval_batch_bm25_relevance_expr(const ObExpr &expr, ObEvalCtx &ct
 
 double ObExprBM25::doc_token_weight(const int64_t token_freq, const double norm_len)
 {
-  const double tf = static_cast<double>(token_freq);
-  return tf / (tf + p_k1 * (1.0 - p_b + p_b * norm_len));
+  return fulltext::bm25_document_weight(token_freq, norm_len);
 }
 
 double ObExprBM25::query_token_weight(const int64_t doc_freq, const int64_t doc_cnt)
 {
-  const double df = static_cast<double>(doc_freq);
-  const double len = static_cast<double>(doc_cnt);
-  // Since we might use approximate count statistic for total doc cnt, possibilities there are
-  //   document frequencies larger than total doc cnt
-  const double diff = (len - df) > 0 ? (len - df) : 0;
-  const double idf = math_compat::log((diff + 0.5) / (df + 0.5));
-  return MAX(p_epsilon, idf) * (1.0 + p_k1);
+  return fulltext::bm25_query_weight(doc_freq, doc_cnt);
 }
 
 
