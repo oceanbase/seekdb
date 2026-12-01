@@ -28,7 +28,7 @@ class ObCreateDatabaseStmt;
 class ObDropDatabaseStmt;
 class ObUseDatabaseStmt;
 class ObAlterDatabaseStmt;
-class DatabaseRecycleStmt;
+class DatabaseCommandStmt;
 class ObCreateDatabaseExecutor
 {
 public:
@@ -73,21 +73,10 @@ private:
 };
 
 
-class DatabaseRecycleExecutor
+class DatabaseCommandExecutor
 {
 public:
-  int execute(ObExecContext &ctx, DatabaseRecycleStmt &stmt);
-};
-
-class ObForkDatabaseStmt;
-class ObForkDatabaseExecutor
-{
-public:
-  ObForkDatabaseExecutor() {}
-  virtual ~ObForkDatabaseExecutor() {}
-  int execute(ObExecContext &ctx, ObForkDatabaseStmt &stmt);
-private:
-  DISALLOW_COPY_AND_ASSIGN(ObForkDatabaseExecutor);
+  int execute(ObExecContext &ctx, DatabaseCommandStmt &stmt);
 };
 
 }  // namespace sql

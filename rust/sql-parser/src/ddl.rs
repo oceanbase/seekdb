@@ -687,6 +687,20 @@ pub(crate) fn drop_relations(node: &Node) -> &[Node] {
         list(node, Kind::TableList)
     }
 }
+pub struct ForkDatabaseSyntax<'a> {
+    pub source: &'a [u8],
+    pub destination: &'a [u8],
+}
+
+impl Node {
+    pub fn fork_database(&self) -> Option<ForkDatabaseSyntax<'_>> {
+        (self.kind == Kind::ForkDatabase).then(|| ForkDatabaseSyntax {
+            source: fork_source(self).as_text(),
+            destination: fork_destination(self).as_text(),
+        })
+    }
+}
+
 pub(crate) fn fork_source(node: &Node) -> &Node {
     &node.children[1]
 }

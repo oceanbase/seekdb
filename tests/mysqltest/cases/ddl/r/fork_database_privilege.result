@@ -1,0 +1,15 @@
+CREATE DATABASE fork_db_priv_src;
+CREATE USER fork_db_actor;
+FORK DATABASE fork_db_priv_src TO fork_db_priv_dst;
+ERROR 42000: Access denied for user 'fork_db_actor'@'%' to database 'fork_db_priv_src'
+GRANT SELECT ON fork_db_priv_src.* TO fork_db_actor;
+FORK DATABASE fork_db_priv_src TO fork_db_priv_dst;
+ERROR 42000: Access denied for user 'fork_db_actor'@'%' to database 'fork_db_priv_dst'
+GRANT CREATE ON fork_db_priv_dst.* TO fork_db_actor;
+FORK DATABASE fork_db_priv_src TO fork_db_priv_dst;
+SELECT COUNT(*) AS destination_created FROM information_schema.schemata WHERE schema_name = 'fork_db_priv_dst';
+destination_created
+1
+DROP DATABASE fork_db_priv_dst;
+DROP DATABASE fork_db_priv_src;
+DROP USER fork_db_actor;

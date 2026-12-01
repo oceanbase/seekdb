@@ -1,0 +1,25 @@
+CREATE DATABASE fork_db_priv_src;
+CREATE USER fork_db_actor;
+connect (actor,$OBMYSQL_MS0,fork_db_actor,,information_schema,$OBMYSQL_PORT);
+--error 1044
+FORK DATABASE fork_db_priv_src TO fork_db_priv_dst;
+disconnect actor;
+
+connection default;
+GRANT SELECT ON fork_db_priv_src.* TO fork_db_actor;
+connect (reader,$OBMYSQL_MS0,fork_db_actor,,information_schema,$OBMYSQL_PORT);
+--error 1044
+FORK DATABASE fork_db_priv_src TO fork_db_priv_dst;
+disconnect reader;
+
+connection default;
+GRANT CREATE ON fork_db_priv_dst.* TO fork_db_actor;
+connect (creator,$OBMYSQL_MS0,fork_db_actor,,information_schema,$OBMYSQL_PORT);
+FORK DATABASE fork_db_priv_src TO fork_db_priv_dst;
+disconnect creator;
+
+connection default;
+SELECT COUNT(*) AS destination_created FROM information_schema.schemata WHERE schema_name = 'fork_db_priv_dst';
+DROP DATABASE fork_db_priv_dst;
+DROP DATABASE fork_db_priv_src;
+DROP USER fork_db_actor;

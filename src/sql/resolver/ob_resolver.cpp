@@ -30,7 +30,6 @@
 #include "sql/resolver/ddl/ob_rename_table_resolver.h"
 #include "sql/resolver/ddl/ob_truncate_table_resolver.h"
 #include "sql/resolver/ddl/ob_fork_table_resolver.h"
-#include "sql/resolver/ddl/ob_fork_database_resolver.h"
 #include "sql/resolver/cmd/merge_table_resolver.h"
 #include "sql/resolver/cmd/diff_table_resolver.h"
 #include "sql/resolver/ddl/ob_create_table_like_resolver.h"
@@ -55,7 +54,7 @@
 #include "sql/resolver/ddl/ob_drop_package_resolver.h"
 #include "sql/resolver/ddl/ob_purge_resolver.h"
 #include "sql/resolver/ddl/restore_table_resolver.h"
-#include "sql/resolver/ddl/database_recycle_resolver.h"
+#include "sql/resolver/ddl/database_command_resolver.h"
 #include "sql/resolver/ddl/ob_analyze_stmt_resolver.h"
 #include "sql/resolver/cmd/ob_variable_set_resolver.h"
 #include "sql/resolver/cmd/ob_show_resolver.h"
@@ -275,7 +274,7 @@ int ObResolver::resolve(const peg::Node &statement, ObStmt *&stmt)
         break;
       case peg::NodeKind::ForkDatabase:
         params_.resolver_scope_stmt_type_ = T_FORK_DATABASE;
-        ret = stmt_resolver_func<ObForkDatabaseResolver>(params_, statement, stmt);
+        ret = stmt_resolver_func<DatabaseCommandResolver>(params_, statement, stmt);
         break;
       case peg::NodeKind::DiffTable:
         params_.resolver_scope_stmt_type_ = T_DIFF_TABLE;
@@ -368,7 +367,7 @@ int ObResolver::resolve(const peg::Node &statement, ObStmt *&stmt)
         break;
       case peg::NodeKind::RestoreDatabase:
         params_.resolver_scope_stmt_type_ = T_RECYCLEBIN_RESTORE_DATABASE;
-        ret = stmt_resolver_func<DatabaseRecycleResolver>(params_, statement, stmt);
+        ret = stmt_resolver_func<DatabaseCommandResolver>(params_, statement, stmt);
         break;
       case peg::NodeKind::PurgeTable:
         params_.resolver_scope_stmt_type_ = T_PURGE_TABLE;
@@ -380,7 +379,7 @@ int ObResolver::resolve(const peg::Node &statement, ObStmt *&stmt)
         break;
       case peg::NodeKind::PurgeDatabase:
         params_.resolver_scope_stmt_type_ = T_PURGE_DATABASE;
-        ret = stmt_resolver_func<DatabaseRecycleResolver>(params_, statement, stmt);
+        ret = stmt_resolver_func<DatabaseCommandResolver>(params_, statement, stmt);
         break;
       case peg::NodeKind::PurgeRecyclebin:
         params_.resolver_scope_stmt_type_ = T_PURGE_RECYCLEBIN;

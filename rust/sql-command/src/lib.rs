@@ -14,7 +14,7 @@
 
 pub mod account_lock;
 mod bridge;
-pub mod database_recycle;
+pub mod database;
 pub mod ddl_wait;
 pub mod task;
 

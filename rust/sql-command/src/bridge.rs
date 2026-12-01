@@ -16,14 +16,17 @@ use crate::account_lock::{
     self, Account, AccountCatalog, AccountFact, AccountFacts, AccountLock, AccountLockService,
     LockError, LockOutcome,
 };
-use crate::database_recycle::{BindError, DatabaseRecycleCommand, RecycleDatabaseService};
+use crate::database::{
+    BindError, DatabaseBindError, DatabaseCommand, ForkDatabaseNames, ForkDatabaseService,
+    ForkNameRules, ForkSubmission, RecycleDatabaseService,
+};
 use crate::ddl_wait::{
     wait_for_task, DdlTaskId, DdlTaskObserver, TaskCompletion, UnknownStatus, WaitOutcome,
     WaitPolicy,
 };
 use crate::task::{EmptyTaskId, TaskCancellationService, TaskIdError, TaskIdentifier};
 use crate::{ManagementCommand, ManagementError, MergeService};
-use sql_parser::{AccountPrincipal, Node};
+use sql_parser::{AccountPrincipal, ForkDatabaseSyntax, Node};
 use std::pin::Pin;
 use std::time::Duration;
 
@@ -120,11 +123,30 @@ mod ffi {
         service_code: i32,
     }
 
+    struct DatabaseNameResult {
+        code: i32,
+        source: Vec<u8>,
+        destination: Vec<u8>,
+    }
+
+    struct ForkResult {
+        code: i32,
+        database_id: u64,
+        first_task_id: i64,
+    }
+
+    struct ForkPrivilegeInput<'a> {
+        source: &'a [u8],
+        destination: &'a [u8],
+        available: bool,
+    }
+
     enum DatabaseBindStatus {
         Bound,
         WrongStatement,
         IdentifierTooLong,
         EmptyPurgeName,
+        NameRulesError,
     }
 
     unsafe extern "C++" {
@@ -165,6 +187,17 @@ mod ffi {
         fn resume_merge(ctx: &ObExecContext) -> i32;
         fn clear_merge_error(ctx: &ObExecContext) -> i32;
         fn cancel_task(ctx: &ObExecContext, id: &[u8]) -> i32;
+        fn normalize_fork_databases(
+            ctx: &ObResolverParams,
+            source: &[u8],
+            destination: &[u8],
+        ) -> DatabaseNameResult;
+        fn submit_fork_database(
+            ctx: &ObExecContext,
+            source: &[u8],
+            destination: &[u8],
+            ddl_sql: &[u8],
+        ) -> ForkResult;
         fn restore_recycled_database(
             ctx: &ObExecContext,
             source: &[u8],
@@ -192,7 +225,14 @@ mod ffi {
         ) -> AccountLockResult;
 
         type DatabaseBinding;
-        fn bind_database_recycle(statement: &Node, max_name_len: usize) -> Box<DatabaseBinding>;
+        fn bind_database(
+            statement: &Node,
+            max_name_len: usize,
+            ctx: &ObResolverParams,
+        ) -> Box<DatabaseBinding>;
+        fn name_rules_error(self: &DatabaseBinding) -> i32;
+        // Privilege checking uses these names while the resolved statement still owns the binding.
+        unsafe fn fork_privileges<'a>(self: &'a DatabaseBinding) -> ForkPrivilegeInput<'a>;
         fn status(self: &DatabaseBinding) -> DatabaseBindStatus;
         fn rejected_name(self: &DatabaseBinding) -> &[u8];
         fn execute_database(self: &DatabaseBinding, ctx: &ObExecContext, ddl_sql: &[u8]) -> i32;
@@ -288,21 +328,41 @@ impl ManagementBinding {
     }
 }
 
-struct DatabaseBinding(Result<Option<DatabaseRecycleCommand>, BindError>);
+struct DatabaseBinding(Result<Option<DatabaseCommand>, DatabaseBindError<i32>>);
 
-fn bind_database_recycle(statement: &Node, max_name_len: usize) -> Box<DatabaseBinding> {
-    Box::new(DatabaseBinding(DatabaseRecycleCommand::bind(
+struct ForkNameAdapter<'a>(&'a ffi::ObResolverParams);
+
+impl ForkNameRules for ForkNameAdapter<'_> {
+    type Error = i32;
+
+    fn normalize(&mut self, syntax: ForkDatabaseSyntax<'_>) -> Result<ForkDatabaseNames, i32> {
+        let result = ffi::normalize_fork_databases(self.0, syntax.source, syntax.destination);
+        service_result(result.code)?;
+        Ok(ForkDatabaseNames {
+            source: result.source.into_boxed_slice(),
+            destination: result.destination.into_boxed_slice(),
+        })
+    }
+}
+
+fn bind_database(
+    statement: &Node,
+    max_name_len: usize,
+    ctx: &ffi::ObResolverParams,
+) -> Box<DatabaseBinding> {
+    Box::new(DatabaseBinding(DatabaseCommand::bind(
         statement,
         max_name_len,
+        &mut ForkNameAdapter(ctx),
     )))
 }
 
-struct RecycleDatabaseAdapter<'a> {
+struct DatabaseServiceAdapter<'a> {
     ctx: &'a ffi::ObExecContext,
     ddl_sql: &'a [u8],
 }
 
-impl RecycleDatabaseService for RecycleDatabaseAdapter<'_> {
+impl RecycleDatabaseService for DatabaseServiceAdapter<'_> {
     type Error = i32;
 
     fn restore_recycled_database(
@@ -327,19 +387,60 @@ impl RecycleDatabaseService for RecycleDatabaseAdapter<'_> {
     }
 }
 
+impl ForkDatabaseService for DatabaseServiceAdapter<'_> {
+    type Error = i32;
+
+    fn submit_fork_database(&mut self, names: &ForkDatabaseNames) -> Result<ForkSubmission, i32> {
+        let result =
+            ffi::submit_fork_database(self.ctx, &names.source, &names.destination, self.ddl_sql);
+        service_result(result.code)?;
+        Ok(ForkSubmission {
+            database_id: result.database_id,
+            first_task: DdlTaskId::new(result.first_task_id),
+        })
+    }
+}
+
 impl DatabaseBinding {
+    fn name_rules_error(&self) -> i32 {
+        match self.0 {
+            Err(DatabaseBindError::NameRules(code)) => code,
+            _ => ERR_UNEXPECTED,
+        }
+    }
+
+    fn fork_privileges(&self) -> ffi::ForkPrivilegeInput<'_> {
+        match &self.0 {
+            Ok(Some(DatabaseCommand::Fork(names))) => ffi::ForkPrivilegeInput {
+                source: &names.source,
+                destination: &names.destination,
+                available: true,
+            },
+            _ => ffi::ForkPrivilegeInput {
+                source: &[],
+                destination: &[],
+                available: false,
+            },
+        }
+    }
+
     fn status(&self) -> ffi::DatabaseBindStatus {
         match self.0 {
             Ok(Some(_)) => ffi::DatabaseBindStatus::Bound,
             Ok(None) => ffi::DatabaseBindStatus::WrongStatement,
-            Err(BindError::IdentifierTooLong { .. }) => ffi::DatabaseBindStatus::IdentifierTooLong,
-            Err(BindError::EmptyPurgeName) => ffi::DatabaseBindStatus::EmptyPurgeName,
+            Err(DatabaseBindError::Syntax(BindError::IdentifierTooLong { .. })) => {
+                ffi::DatabaseBindStatus::IdentifierTooLong
+            }
+            Err(DatabaseBindError::Syntax(BindError::EmptyPurgeName)) => {
+                ffi::DatabaseBindStatus::EmptyPurgeName
+            }
+            Err(DatabaseBindError::NameRules(_)) => ffi::DatabaseBindStatus::NameRulesError,
         }
     }
 
     fn rejected_name(&self) -> &[u8] {
         match &self.0 {
-            Err(BindError::IdentifierTooLong { name, .. }) => name,
+            Err(DatabaseBindError::Syntax(BindError::IdentifierTooLong { name, .. })) => name,
             _ => &[],
         }
     }
@@ -347,7 +448,7 @@ impl DatabaseBinding {
     fn execute_database(&self, ctx: &ffi::ObExecContext, ddl_sql: &[u8]) -> i32 {
         match &self.0 {
             Ok(Some(command)) => command
-                .execute(&mut RecycleDatabaseAdapter { ctx, ddl_sql })
+                .execute(&mut DatabaseServiceAdapter { ctx, ddl_sql })
                 .err()
                 .unwrap_or(0),
             _ => ERR_UNEXPECTED,

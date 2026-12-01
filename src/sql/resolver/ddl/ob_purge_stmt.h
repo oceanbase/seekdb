@@ -18,8 +18,6 @@
 #define OCEANBASE_SQL_OB_PURGE_STMT_
 
 #include "share/ob_rpc_struct.h"
-#include "rust/sql_command.h"
-#include "sql/resolver/ddl/command_stmt.h"
 #include "sql/resolver/ddl/ob_ddl_stmt.h"
 #include "sql/resolver/ob_stmt_resolver.h"
 
@@ -107,12 +105,6 @@ inline void ObPurgeIndexStmt::set_table_name(const common::ObString &table_name)
 {
   purge_index_arg_.table_name_ = table_name;
 }
-
-class DatabaseRecycleStmt : public DdlCommandStmt<command::DatabaseBinding>
-{
-public:
-  DatabaseRecycleStmt() : DdlCommandStmt(stmt::T_NONE) {}
-};
 
 /**
  * purge recyclebin

@@ -39,7 +39,8 @@
 #include "sql/resolver/ddl/ob_rename_table_stmt.h"
 #include "sql/resolver/ddl/ob_create_table_like_stmt.h"
 #include "sql/resolver/ddl/ob_fork_table_stmt.h"
-#include "sql/resolver/ddl/ob_fork_database_stmt.h"
+#include "sql/resolver/ddl/database_command_stmt.h"
+#include "sql/syntax.h"
 #include "sql/resolver/ddl/ob_recyclebin_restore_stmt.h"
 #include "sql/resolver/cmd/ob_call_procedure_stmt.h"
 #include "sql/resolver/ddl/ob_lock_table_stmt.h"
@@ -1240,18 +1241,19 @@ int get_fork_database_stmt_need_privs(
   } else if (OB_UNLIKELY(stmt::T_FORK_DATABASE != basic_stmt->get_stmt_type())) {
     ret = OB_INVALID_ARGUMENT;
   } else {
-    ObNeedPriv need_priv;
-    const ObForkDatabaseStmt *stmt = static_cast<const ObForkDatabaseStmt *>(basic_stmt);
-    const obcall::ObForkDatabaseArg &fork_database_arg = stmt->get_fork_database_arg();
-    if (OB_FAIL(ret)) {
+    const auto *stmt = static_cast<const DatabaseCommandStmt *>(basic_stmt);
+    const auto *request = stmt->request();
+    if (OB_ISNULL(request)) {
+      ret = OB_ERR_UNEXPECTED;
+    } else if (const auto names = request->fork_privileges(); !names.available) {
+      ret = OB_ERR_UNEXPECTED;
     } else {
-      // Need SELECT privilege on source database
-      need_priv.db_ = fork_database_arg.src_database_name_;
+      ObNeedPriv need_priv;
+      need_priv.db_ = syntax_text(names.source);
       need_priv.priv_set_ = OB_PRIV_SELECT;
       need_priv.priv_level_ = OB_PRIV_DB_LEVEL;
       ADD_NEED_PRIV(need_priv);
-      // Need CREATE privilege on destination database
-      need_priv.db_ = fork_database_arg.dst_database_name_;
+      need_priv.db_ = syntax_text(names.destination);
       need_priv.priv_set_ = OB_PRIV_CREATE;
       need_priv.priv_level_ = OB_PRIV_DB_LEVEL;
       ADD_NEED_PRIV(need_priv);

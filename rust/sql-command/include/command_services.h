@@ -53,6 +53,13 @@ int32_t suspend_merge(const ObExecContext &ctx) noexcept;
 int32_t resume_merge(const ObExecContext &ctx) noexcept;
 int32_t clear_merge_error(const ObExecContext &ctx) noexcept;
 int32_t cancel_task(const ObExecContext &ctx, rust::Slice<const uint8_t> id) noexcept;
+struct DatabaseNameResult;
+struct ForkResult;
+DatabaseNameResult normalize_fork_databases(const ObResolverParams &ctx,
+    rust::Slice<const uint8_t> source, rust::Slice<const uint8_t> destination) noexcept;
+ForkResult submit_fork_database(const ObExecContext &ctx,
+    rust::Slice<const uint8_t> source, rust::Slice<const uint8_t> destination,
+    rust::Slice<const uint8_t> ddl_sql) noexcept;
 int32_t restore_recycled_database(const ObExecContext &ctx,
                                   rust::Slice<const uint8_t> source,
                                   rust::Slice<const uint8_t> target,

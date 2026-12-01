@@ -24,8 +24,7 @@
 #include "sql/resolver/ddl/ob_use_database_stmt.h"
 #include "sql/resolver/ddl/ob_alter_database_stmt.h"
 #include "sql/resolver/ddl/ob_drop_database_stmt.h"
-#include "sql/resolver/ddl/ob_purge_stmt.h"
-#include "sql/resolver/ddl/ob_fork_database_stmt.h"
+#include "sql/resolver/ddl/database_command_stmt.h"
 #include "share/ob_structured_event_logger.h"
 
 namespace oceanbase
@@ -216,6 +215,32 @@ int ObDropDatabaseExecutor::execute(ObExecContext &ctx, ObDropDatabaseStmt &stmt
 
 namespace command
 {
+ForkResult submit_fork_database(const ObExecContext &ctx,
+    rust::Slice<const uint8_t> source, rust::Slice<const uint8_t> destination,
+    rust::Slice<const uint8_t> ddl_sql) noexcept
+{
+  int ret = OB_SUCCESS;
+  obcall::ObForkDatabaseArg arg;
+  obcall::ObDDLRes res;
+  const ObSQLSessionInfo *session = ctx.get_my_session();
+  if (OB_ISNULL(session)) {
+    ret = OB_ERR_UNEXPECTED;
+    SQL_ENG_LOG(WARN, "session is null", K(ret));
+  } else {
+    arg.src_database_name_ = syntax_text(source);
+    arg.dst_database_name_ = syntax_text(destination);
+    arg.ddl_stmt_str_ = syntax_text(ddl_sql);
+    arg.session_id_ = session->get_sessid_for_table();
+    if (OB_FAIL(share::local_ddl_serial_call([&] {
+          return ctx.root_command_service().fork_database(arg, res);
+        }))) {
+    } else {
+      SQL_ENG_LOG(INFO, "fork database executor finished", K(arg), K(res));
+    }
+  }
+  return {ret, res.schema_id_, res.task_id_};
+}
+
 int32_t restore_recycled_database(const ObExecContext &ctx,
                                   rust::Slice<const uint8_t> source,
                                   rust::Slice<const uint8_t> target,
@@ -258,7 +283,7 @@ int32_t purge_recycled_database(const ObExecContext &ctx,
 }
 } // namespace command
 
-int DatabaseRecycleExecutor::execute(ObExecContext &ctx, DatabaseRecycleStmt &stmt)
+int DatabaseCommandExecutor::execute(ObExecContext &ctx, DatabaseCommandStmt &stmt)
 {
   int ret = OB_SUCCESS;
   ObString first_stmt;
@@ -275,37 +300,6 @@ int DatabaseRecycleExecutor::execute(ObExecContext &ctx, DatabaseRecycleStmt &st
   return ret;
 }
 
-int ObForkDatabaseExecutor::execute(ObExecContext &ctx, ObForkDatabaseStmt &stmt)
-{
-  int ret = OB_SUCCESS;
-  const obcall::ObForkDatabaseArg &fork_database_arg = stmt.get_fork_database_arg();
-  obcall::ObForkDatabaseArg &tmp_arg = const_cast<obcall::ObForkDatabaseArg&>(fork_database_arg);
-  ObString first_stmt;
-  obcall::ObDDLRes res;
-  ObSQLSessionInfo *my_session = nullptr;
-
-  if (OB_FAIL(stmt.get_first_stmt(first_stmt))) {
-  } else if (OB_ISNULL(my_session = ctx.get_my_session())) {
-    ret = OB_ERR_UNEXPECTED;
-    SQL_ENG_LOG(WARN, "session is null", K(ret));
-  } else {
-    // Fillin ddl params.
-    tmp_arg.ddl_stmt_str_ = first_stmt;
-    tmp_arg.session_id_ = my_session->get_sessid_for_table();
-
-    ObSqlExecutorCtx *task_exec_ctx = NULL;
-
-    if (OB_ISNULL(task_exec_ctx = GET_SQL_EXECUTOR_CTX(ctx))) {
-      ret = OB_NOT_INIT;
-      SQL_ENG_LOG(WARN, "get task executor context failed");
-    } else if (OB_FAIL(share::local_ddl_serial_call([&]{ return ctx.root_command_service().fork_database(fork_database_arg, res); }))) {
-    } else {
-      SQL_ENG_LOG(INFO, "fork database executor finished", K(fork_database_arg), K(res));
-    }
-  }
-
-  return ret;
-}
 
 }
 }
