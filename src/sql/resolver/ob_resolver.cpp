@@ -45,8 +45,6 @@
 #include "ddl/ob_alter_routine_resolver.h"
 #include "sql/resolver/ddl/ob_create_package_resolver.h"
 #include "sql/resolver/ddl/ob_drop_package_resolver.h"
-#include "sql/resolver/ddl/ob_purge_resolver.h"
-#include "sql/resolver/ddl/restore_table_resolver.h"
 #include "sql/resolver/ddl/database_command_resolver.h"
 #include "sql/resolver/ddl/ob_analyze_stmt_resolver.h"
 #include "sql/resolver/cmd/ob_variable_set_resolver.h"
@@ -356,7 +354,7 @@ int ObResolver::resolve(const peg::Node &statement, ObStmt *&stmt)
         break;
       case peg::NodeKind::RestoreTable:
         params_.resolver_scope_stmt_type_ = T_RECYCLEBIN_RESTORE_TABLE;
-        ret = stmt_resolver_func<RestoreTableResolver>(params_, statement, stmt);
+        ret = stmt_resolver_func<TableMutationResolver>(params_, statement, stmt);
         break;
       case peg::NodeKind::RestoreDatabase:
         params_.resolver_scope_stmt_type_ = T_RECYCLEBIN_RESTORE_DATABASE;
@@ -364,11 +362,11 @@ int ObResolver::resolve(const peg::Node &statement, ObStmt *&stmt)
         break;
       case peg::NodeKind::PurgeTable:
         params_.resolver_scope_stmt_type_ = T_PURGE_TABLE;
-        ret = stmt_resolver_func<ObPurgeTableResolver>(params_, statement, stmt);
+        ret = stmt_resolver_func<TableMutationResolver>(params_, statement, stmt);
         break;
       case peg::NodeKind::PurgeIndex:
         params_.resolver_scope_stmt_type_ = T_PURGE_INDEX;
-        ret = stmt_resolver_func<ObPurgeIndexResolver>(params_, statement, stmt);
+        ret = stmt_resolver_func<TableMutationResolver>(params_, statement, stmt);
         break;
       case peg::NodeKind::PurgeDatabase:
         params_.resolver_scope_stmt_type_ = T_PURGE_DATABASE;
@@ -376,7 +374,7 @@ int ObResolver::resolve(const peg::Node &statement, ObStmt *&stmt)
         break;
       case peg::NodeKind::PurgeRecyclebin:
         params_.resolver_scope_stmt_type_ = T_PURGE_RECYCLEBIN;
-        ret = stmt_resolver_func<ObPurgeRecycleBinResolver>(params_, statement, stmt);
+        ret = stmt_resolver_func<TableMutationResolver>(params_, statement, stmt);
         break;
       case peg::NodeKind::OptimizeTable:
         params_.resolver_scope_stmt_type_ = T_OPTIMIZE_TABLE;

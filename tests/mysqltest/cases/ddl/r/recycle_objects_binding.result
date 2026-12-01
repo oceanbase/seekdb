@@ -1,0 +1,44 @@
+SET SESSION recyclebin = ON;
+CREATE DATABASE recycle_commands;
+CREATE DATABASE other_recycle_commands;
+USE recycle_commands;
+SET @recycle_db = (SELECT database_id FROM oceanbase.__all_database WHERE database_name = 'recycle_commands');
+CREATE TABLE restore_source (id INT PRIMARY KEY);
+INSERT INTO restore_source VALUES (7);
+DROP TABLE restore_source;
+FLASHBACK TABLE restore_source TO BEFORE DROP RENAME TO restored_items;
+SELECT id FROM restored_items;
+id
+7
+CREATE TABLE purge_source (id INT PRIMARY KEY, payload INT, INDEX prune_idx(payload));
+DROP TABLE purge_source;
+SELECT type, COUNT(*) FROM oceanbase.__all_recyclebin
+WHERE database_id = @recycle_db AND type IN (1, 2) GROUP BY type ORDER BY type;
+type	COUNT(*)
+1	1
+2	1
+PURGE TABLE other_recycle_commands.purge_source;
+ERROR 0A000: purge tables in recyclebin dropped from other schema not supported
+PURGE INDEX other_recycle_commands.prune_idx;
+ERROR 0A000: purge indexes in recyclebin dropped from other schema not supported
+PURGE INDEX prune_idx;
+SELECT COUNT(*) FROM oceanbase.__all_recyclebin
+WHERE database_id = @recycle_db AND type = 2;
+COUNT(*)
+0
+PURGE TABLE purge_source;
+SELECT COUNT(*) FROM oceanbase.__all_recyclebin
+WHERE database_id = @recycle_db AND type = 1 AND original_name = 'purge_source';
+COUNT(*)
+0
+SELECT COUNT(*) FROM oceanbase.__all_recyclebin WHERE database_id = @recycle_db AND type = 1;
+COUNT(*)
+12
+PURGE RECYCLEBIN;
+SELECT COUNT(*) FROM oceanbase.__all_recyclebin WHERE database_id = @recycle_db;
+COUNT(*)
+0
+PURGE RECYCLEBIN;
+SET SESSION recyclebin = OFF;
+DROP DATABASE recycle_commands;
+DROP DATABASE other_recycle_commands;

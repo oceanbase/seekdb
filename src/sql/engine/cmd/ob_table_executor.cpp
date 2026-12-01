@@ -32,8 +32,6 @@
 #include "sql/resolver/ddl/ob_alter_table_stmt.h"
 #include "sql/resolver/ddl/table_mutation_command.h"
 #include "sql/resolver/ddl/table_copy_command.h"
-#include "sql/resolver/ddl/ob_recyclebin_restore_stmt.h"
-#include "sql/resolver/ddl/ob_purge_stmt.h"
 #include "sql/resolver/ddl/ob_optimize_stmt.h"
 #include "sql/resolver/dml/ob_delete_resolver.h"
 #include "sql/engine/cmd/ob_partition_executor_utils.h"
@@ -1491,13 +1489,14 @@ int TableMutationExecutor::execute(ObExecContext &ctx, TableMutationStmt &stmt)
   ObString first_stmt;
   const auto type = stmt.get_stmt_type();
   const auto *request = stmt.request();
+  const bool needs_session = type == stmt::T_DROP_TABLE || type == stmt::T_TRUNCATE_TABLE;
   if (type == stmt::T_RENAME_TABLE) {
     first_stmt = stmt.get_ddl_arg().ddl_stmt_str_;
   } else {
     OZ(stmt.get_first_stmt(first_stmt));
   }
   if (OB_FAIL(ret)) {
-  } else if (request == nullptr || (type != stmt::T_RENAME_TABLE && ctx.get_my_session() == nullptr)) {
+  } else if (request == nullptr || (needs_session && ctx.get_my_session() == nullptr)) {
     ret = OB_ERR_UNEXPECTED;
   } else if (GET_SQL_EXECUTOR_CTX(ctx) == nullptr) {
     ret = OB_NOT_INIT;
@@ -1574,47 +1573,6 @@ int TableCopyExecutor::execute(ObExecContext &ctx, TableCopyStmt &stmt)
     LOG_WARN("get task executor context failed");
   } else {
     ret = stmt.request()->execute_table_copy(ctx, sql_bytes(first_stmt));
-  }
-  return ret;
-}
-
-int ObRecyclebinRestoreTableExecutor::execute(ObExecContext &ctx, ObRecyclebinRestoreTableStmt &stmt)
-{
-  int ret = OB_SUCCESS;
-  const obcall::ObRecyclebinRestoreTableArg &restore_table_arg = stmt.get_restore_table_arg();
-  obcall::ObRecyclebinRestoreTableArg &tmp_arg = const_cast<obcall::ObRecyclebinRestoreTableArg&>(restore_table_arg);
-  ObString first_stmt;
-  if (OB_FAIL(stmt.get_first_stmt(first_stmt))) {
-  } else {
-    tmp_arg.ddl_stmt_str_ = first_stmt;
-    ObSqlExecutorCtx *task_exec_ctx = NULL;
-    if (OB_ISNULL(task_exec_ctx = GET_SQL_EXECUTOR_CTX(ctx))) {
-      ret = OB_NOT_INIT;
-      LOG_WARN("get task executor context failed");
-    } else if (OB_FAIL(share::local_ddl_serial_call(
-                   [&]{ return ctx.root_command_service().restore_table_from_recyclebin(restore_table_arg); }))) {
-    }
-  }
-  return ret;
-}
-
-int ObPurgeTableExecutor::execute(ObExecContext &ctx, ObPurgeTableStmt &stmt)
-{
-  int ret = OB_SUCCESS;
-  const obcall::ObPurgeTableArg &purge_table_arg = stmt.get_purge_table_arg();
-  obcall::ObPurgeTableArg &tmp_arg = const_cast<obcall::ObPurgeTableArg&>(purge_table_arg);
-  ObString first_stmt;
-  if (OB_FAIL(stmt.get_first_stmt(first_stmt))) {
-  } else {
-    tmp_arg.ddl_stmt_str_ = first_stmt;
-
-    ObSqlExecutorCtx *task_exec_ctx = NULL;
-    if (OB_ISNULL(task_exec_ctx = GET_SQL_EXECUTOR_CTX(ctx))) {
-      ret = OB_NOT_INIT;
-      LOG_WARN("get task executor context failed");
-    } else if (OB_FAIL(share::local_ddl_serial_call(
-                   [&]{ return ctx.root_command_service().purge_table(purge_table_arg); }))) {
-    }
   }
   return ret;
 }

@@ -20,7 +20,6 @@
 #include "query/command/ob_root_command_service.h"
 
 #include "sql/resolver/ddl/ob_drop_index_stmt.h"
-#include "sql/resolver/ddl/ob_purge_stmt.h"
 #include "sql/engine/cmd/ob_ddl_executor_util.h"
 #include "sql/engine/cmd/ob_partition_executor_utils.h"
 #include "share/ob_structured_event_logger.h"
@@ -321,34 +320,6 @@ int ObDropIndexExecutor::execute(ObExecContext &ctx, ObDropIndexStmt &stmt)
     "table_id", res.index_table_id_,
     "schema_version", res.schema_version_);
   SQL_ENG_LOG(INFO, "finish drop index execute.", K(ret),
-              "ddl_event_info", ObDDLEventInfo(GCTX.self_addr()));
-  return ret;
-}
-
-int ObPurgeIndexExecutor::execute(ObExecContext &ctx, ObPurgeIndexStmt &stmt) {
-  int ret = OB_SUCCESS;
-  ObSqlExecutorCtx *task_exec_ctx = NULL;
-  const obcall::ObPurgeIndexArg &purge_index_arg = stmt.get_purge_index_arg();
-  ObString first_stmt;
-  if (OB_FAIL(stmt.get_first_stmt(first_stmt))) {
-  } else {
-    const_cast<obcall::ObPurgeIndexArg&>(purge_index_arg).ddl_stmt_str_ = first_stmt;
-  }
-  if (OB_FAIL(ret)) {
-  } else if (OB_ISNULL(task_exec_ctx = GET_SQL_EXECUTOR_CTX(ctx))) {
-    ret = OB_NOT_INIT;
-    LOG_WARN("get task executor context failed");
-  } else if (OB_FAIL(share::local_ddl_serial_call(
-      [&]{ return ctx.root_command_service().purge_index(purge_index_arg); }))) {
-  }
-  SERVER_EVENT_ADD("ddl", "purge index execute finish",
-    "ret", ret,
-    "trace_id", *ObCurTraceId::get_trace_id(),
-    "rpc_dst", GCTX.self_addr(),
-    "table_id", purge_index_arg.table_id_,
-    "database_id", purge_index_arg.database_id_,
-    "info", purge_index_arg.table_name_);
-  SQL_ENG_LOG(INFO, "finish purge database.", K(ret),
               "ddl_event_info", ObDDLEventInfo(GCTX.self_addr()));
   return ret;
 }

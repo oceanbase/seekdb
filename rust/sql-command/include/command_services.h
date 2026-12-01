@@ -97,6 +97,28 @@ MergeRows merge_count_conflicts(MergeSessionAdapter &ctx, rust::Slice<const uint
 MergeRows merge_write(MergeSessionAdapter &ctx, rust::Slice<const uint8_t> sql) noexcept;
 
 struct TableMutationCatalogAdapter;
+struct RecycleName;
+struct RecycleDatabaseId;
+struct RecyclePurgeBatch;
+struct RecyclePurgeWork;
+struct RecyclePurgeCount;
+RecycleName read_recycle_name(const TableMutationCatalogAdapter &ctx, TableNameInput name,
+    bool allow_missing_database) noexcept;
+rust::Vec<uint8_t> recycle_current_database(const TableMutationCatalogAdapter &ctx) noexcept;
+RecycleDatabaseId read_recycle_database_id(const TableMutationCatalogAdapter &ctx,
+    rust::Slice<const uint8_t> name) noexcept;
+uint64_t read_recycled_index_id(const TableMutationCatalogAdapter &ctx, rust::Slice<const uint8_t> name) noexcept;
+RecyclePurgeBatch read_recycle_purge_batch() noexcept;
+int32_t restore_recycled_table(const ObExecContext &ctx, TableNameInput source, TableNameInput destination,
+    rust::Slice<const uint8_t> ddl_sql) noexcept;
+int32_t purge_recycled_table(const ObExecContext &ctx, rust::Slice<const uint8_t> name,
+    uint64_t database_id, rust::Slice<const uint8_t> ddl_sql) noexcept;
+int32_t purge_recycled_index(const ObExecContext &ctx, rust::Slice<const uint8_t> name,
+    uint64_t database_id, uint64_t index_id, rust::Slice<const uint8_t> ddl_sql) noexcept;
+RecyclePurgeWork has_recycle_purge_work(RecyclePurgeBatch batch) noexcept;
+RecyclePurgeCount purge_recycle_batch(const ObExecContext &ctx, RecyclePurgeBatch batch,
+    rust::Slice<const uint8_t> ddl_sql) noexcept;
+
 struct DropCatalogContext;
 struct RenameCatalogContext;
 struct TableMutationName;

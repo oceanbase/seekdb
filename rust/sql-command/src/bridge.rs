@@ -37,6 +37,9 @@ use crate::ddl_wait::{
     wait_for_task, DdlTaskId, DdlTaskObserver, TaskCompletion, UnknownStatus, WaitOutcome,
     WaitPolicy,
 };
+use crate::recycle_objects::{
+    self, RecycleBatch, RecycleCatalog, RecycleService, RecycledType, ResolvedRecycleName,
+};
 use crate::storage_admin::{self, StorageOutcome, StorageService, Tracepoint};
 use crate::table_comparison::{
     self, Column, ComparisonCatalog, ComparisonFacts, MergeError, MergeSession, TableComparison,
@@ -298,12 +301,43 @@ mod ffi {
         rows: i64,
     }
 
+    struct RecycleName {
+        code: i32,
+        name: TableNameFact,
+        reserved_database: bool,
+    }
+
+    struct RecycleDatabaseId {
+        code: i32,
+        id: u64,
+    }
+
+    struct RecyclePurgeBatch {
+        cutoff_us: i64,
+        size: i64,
+    }
+
+    struct RecyclePurgeWork {
+        code: i32,
+        available: bool,
+    }
+
+    struct RecyclePurgeCount {
+        code: i32,
+        rows: i64,
+    }
+
     enum TableMutationStatus {
         Bound,
         WrongStatement,
         CatalogError,
         DuplicateTable,
         TooManyTables,
+        ProtectedRestoreDestination,
+        NoCurrentDatabase,
+        PurgeTableFromAnotherDatabase,
+        PurgeIndexFromAnotherDatabase,
+        EmptyPurgeName,
     }
 
     enum TablePrivilege {
@@ -528,6 +562,44 @@ mod ffi {
         fn merge_write(session: Pin<&mut MergeSessionAdapter>, sql: &[u8]) -> MergeRows;
 
         type TableMutationCatalogAdapter;
+        fn read_recycle_name(
+            ctx: &TableMutationCatalogAdapter,
+            name: TableNameInput<'_>,
+            allow_missing_database: bool,
+        ) -> RecycleName;
+        fn recycle_current_database(ctx: &TableMutationCatalogAdapter) -> Vec<u8>;
+        fn read_recycle_database_id(
+            ctx: &TableMutationCatalogAdapter,
+            name: &[u8],
+        ) -> RecycleDatabaseId;
+        fn read_recycled_index_id(ctx: &TableMutationCatalogAdapter, name: &[u8]) -> u64;
+        fn read_recycle_purge_batch() -> RecyclePurgeBatch;
+        fn restore_recycled_table(
+            ctx: &ObExecContext,
+            source: TableNameInput<'_>,
+            destination: TableNameInput<'_>,
+            ddl_sql: &[u8],
+        ) -> i32;
+        fn purge_recycled_table(
+            ctx: &ObExecContext,
+            name: &[u8],
+            database_id: u64,
+            ddl_sql: &[u8],
+        ) -> i32;
+        fn purge_recycled_index(
+            ctx: &ObExecContext,
+            name: &[u8],
+            database_id: u64,
+            index_id: u64,
+            ddl_sql: &[u8],
+        ) -> i32;
+        fn has_recycle_purge_work(batch: RecyclePurgeBatch) -> RecyclePurgeWork;
+        fn purge_recycle_batch(
+            ctx: &ObExecContext,
+            batch: RecyclePurgeBatch,
+            ddl_sql: &[u8],
+        ) -> RecyclePurgeCount;
+
         fn drop_table_context(ctx: &TableMutationCatalogAdapter) -> DropCatalogContext;
         fn read_mutation_table(
             ctx: &TableMutationCatalogAdapter,
@@ -1084,6 +1156,46 @@ impl TableMutationCatalog for MutationTableCatalog<'_> {
     }
 }
 
+impl RecycleCatalog for MutationTableCatalog<'_> {
+    type Error = i32;
+
+    fn resolve_name(
+        &mut self,
+        name: TableNameSyntax<'_>,
+        allow_missing_database: bool,
+    ) -> Result<ResolvedRecycleName, i32> {
+        let result =
+            ffi::read_recycle_name(self.0, table_name_input(&name), allow_missing_database);
+        service_result(result.code)?;
+        Ok(ResolvedRecycleName {
+            name: table_name_fact(result.name),
+            reserved_database: result.reserved_database,
+        })
+    }
+
+    fn current_database(&self) -> Box<[u8]> {
+        ffi::recycle_current_database(self.0).into_boxed_slice()
+    }
+
+    fn database_id(&mut self, name: &[u8]) -> Result<u64, i32> {
+        let result = ffi::read_recycle_database_id(self.0, name);
+        service_result(result.code)?;
+        Ok(result.id)
+    }
+
+    fn recycled_index_id(&mut self, name: &[u8]) -> Option<u64> {
+        valid_object_id(ffi::read_recycled_index_id(self.0, name))
+    }
+
+    fn purge_batch(&self) -> RecycleBatch {
+        let batch = ffi::read_recycle_purge_batch();
+        RecycleBatch {
+            cutoff_us: batch.cutoff_us,
+            size: batch.size,
+        }
+    }
+}
+
 fn bind_table_mutation(
     statement: &Node,
     ctx: &ffi::TableMutationCatalogAdapter,
@@ -1175,6 +1287,70 @@ impl TableMutationService for MutationTableService<'_> {
     }
 }
 
+impl RecycleService for MutationTableService<'_> {
+    type Error = i32;
+
+    fn restore(&mut self, from: &TableName, to: Option<&TableName>) -> Result<(), i32> {
+        let to = to.map(bound_table).unwrap_or(ffi::TableNameInput {
+            table: &[],
+            database: &[],
+            has_database: false,
+        });
+        service_result(ffi::restore_recycled_table(
+            self.ctx,
+            bound_table(from),
+            to,
+            self.ddl_sql,
+        ))
+    }
+
+    fn purge_table(&mut self, name: &[u8], database_id: u64) -> Result<(), i32> {
+        service_result(ffi::purge_recycled_table(
+            self.ctx,
+            name,
+            database_id,
+            self.ddl_sql,
+        ))
+    }
+
+    fn purge_index(
+        &mut self,
+        name: &[u8],
+        database_id: u64,
+        index_id: Option<u64>,
+    ) -> Result<(), i32> {
+        service_result(ffi::purge_recycled_index(
+            self.ctx,
+            name,
+            database_id,
+            index_id.unwrap_or(u64::MAX),
+            self.ddl_sql,
+        ))
+    }
+
+    fn has_purge_work(&mut self, batch: &RecycleBatch) -> Result<bool, i32> {
+        let result = ffi::has_recycle_purge_work(ffi::RecyclePurgeBatch {
+            cutoff_us: batch.cutoff_us,
+            size: batch.size,
+        });
+        service_result(result.code)?;
+        Ok(result.available)
+    }
+
+    fn purge_batch(&mut self, batch: &RecycleBatch) -> Result<i64, i32> {
+        let result = ffi::purge_recycle_batch(
+            self.ctx,
+            ffi::RecyclePurgeBatch {
+                cutoff_us: batch.cutoff_us,
+                size: batch.size,
+            },
+            self.ddl_sql,
+        );
+        service_result(result.code)?;
+        Ok(result.rows)
+    }
+}
+
 impl TableMutationBinding {
     fn status(&self) -> ffi::TableMutationStatus {
         use ffi::TableMutationStatus as Status;
@@ -1185,12 +1361,29 @@ impl TableMutationBinding {
             Err(BindError::Catalog(_)) => Status::CatalogError,
             Err(BindError::DuplicateTable(_)) => Status::DuplicateTable,
             Err(BindError::TooManyTables) => Status::TooManyTables,
+            Err(BindError::Recycle(ref error)) => match error {
+                recycle_objects::BindError::Catalog(_) => Status::CatalogError,
+                recycle_objects::BindError::ProtectedRestoreDestination => {
+                    Status::ProtectedRestoreDestination
+                }
+                recycle_objects::BindError::NoCurrentDatabase => Status::NoCurrentDatabase,
+                recycle_objects::BindError::DifferentDatabase(RecycledType::Table) => {
+                    Status::PurgeTableFromAnotherDatabase
+                }
+                recycle_objects::BindError::DifferentDatabase(RecycledType::Index) => {
+                    Status::PurgeIndexFromAnotherDatabase
+                }
+                recycle_objects::BindError::EmptyPurgeName => Status::EmptyPurgeName,
+            },
         }
     }
 
     fn catalog_error(&self) -> i32 {
         match self.0 {
-            Err(table_mutation::BindError::Catalog(code)) => code,
+            Err(
+                table_mutation::BindError::Catalog(code)
+                | table_mutation::BindError::Recycle(recycle_objects::BindError::Catalog(code)),
+            ) => code,
             _ => ERR_UNEXPECTED,
         }
     }

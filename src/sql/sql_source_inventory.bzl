@@ -272,7 +272,7 @@ SQL_UNITY_GROUPS = [
             "src/sql/engine/cmd/table_merge_executor.cpp",
             "src/sql/engine/cmd/ob_vector_index_refresh.cpp",
             "src/sql/engine/cmd/ob_vector_refresh_index_executor.cpp",
-            "src/sql/engine/cmd/ob_recyclebin_executor.cpp",
+            "src/sql/engine/cmd/recycle_object_services.cpp",
         ],
     ),
     struct(
@@ -1320,8 +1320,6 @@ SQL_UNITY_GROUPS = [
             "src/sql/resolver/ddl/ob_lock_table_stmt.cpp",
             "src/sql/resolver/ddl/ob_optimize_resolver.cpp",
             "src/sql/resolver/ddl/ob_optimize_stmt.cpp",
-            "src/sql/resolver/ddl/ob_purge_resolver.cpp",
-            "src/sql/resolver/ddl/restore_table_resolver.cpp",
             "src/sql/resolver/ddl/database_command_resolver.cpp",
             "src/sql/resolver/ddl/table_copy_command.cpp",
             "src/sql/resolver/ddl/table_mutation_command.cpp",

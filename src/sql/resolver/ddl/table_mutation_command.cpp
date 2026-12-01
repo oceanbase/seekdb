@@ -115,6 +115,51 @@ RenameCatalogContext read_rename_context(const TableMutationCatalogAdapter &ctx)
 {
   return {ctx.session.get_server_sid(), ctx.session.get_sess_create_time()};
 }
+RecycleName read_recycle_name(const TableMutationCatalogAdapter &ctx, TableNameInput syntax,
+    bool allow_missing_database) noexcept
+{
+  int ret = OB_SUCCESS;
+  ObString table;
+  ObString database;
+  bool explicit_database = false;
+  RecycleName result;
+  OZ(ctx.resolver.resolve_table_name(syntax_text(syntax.table), syntax.has_database,
+      syntax_text(syntax.database), table, database, explicit_database, allow_missing_database));
+  if (OB_SUCC(ret)) {
+    result.name = {copy_mutation_name(table), copy_mutation_name(database)};
+    result.reserved_database = database == ObString(OB_RECYCLEBIN_SCHEMA_NAME)
+                               || database == ObString(OB_PUBLIC_SCHEMA_NAME);
+  }
+  result.code = ret;
+  return result;
+}
+
+rust::Vec<uint8_t> recycle_current_database(const TableMutationCatalogAdapter &ctx) noexcept
+{
+  return copy_mutation_name(ctx.session.get_database_name());
+}
+
+RecycleDatabaseId read_recycle_database_id(const TableMutationCatalogAdapter &ctx,
+    rust::Slice<const uint8_t> name) noexcept
+{
+  uint64_t database_id = OB_INVALID_ID;
+  const int ret = ctx.checker.get_database_id(syntax_text(name), database_id);
+  return {ret, database_id};
+}
+
+uint64_t read_recycled_index_id(const TableMutationCatalogAdapter &ctx,
+    rust::Slice<const uint8_t> name) noexcept
+{
+  const ObTableSchema *schema = nullptr;
+  UNUSED(ctx.checker.get_table_schema(OB_RECYCLEBIN_SCHEMA_ID, syntax_text(name),
+      true, false, false, schema));
+  return schema != nullptr ? schema->get_table_id() : OB_INVALID_ID;
+}
+
+RecyclePurgeBatch read_recycle_purge_batch() noexcept
+{
+  return {ObTimeUtility::current_time(), obcall::ObPurgeRecycleBinArg::DEFAULT_PURGE_EACH_TIME};
+}
 } // namespace command
 
 int TableMutationResolver::resolve(const peg::Node &node)
@@ -147,6 +192,23 @@ int TableMutationResolver::resolve(const peg::Node &node)
       }
       case command::TableMutationStatus::TooManyTables:
         ret = OB_HASH_FULL;
+        break;
+      case command::TableMutationStatus::ProtectedRestoreDestination:
+        ret = OB_OP_NOT_ALLOW;
+        break;
+      case command::TableMutationStatus::NoCurrentDatabase:
+        ret = OB_ERR_NO_DB_SELECTED;
+        break;
+      case command::TableMutationStatus::PurgeTableFromAnotherDatabase:
+        ret = OB_NOT_SUPPORTED;
+        LOG_USER_ERROR(OB_NOT_SUPPORTED, "purge tables in recyclebin dropped from other schema");
+        break;
+      case command::TableMutationStatus::PurgeIndexFromAnotherDatabase:
+        ret = OB_NOT_SUPPORTED;
+        LOG_USER_ERROR(OB_NOT_SUPPORTED, "purge indexes in recyclebin dropped from other schema");
+        break;
+      case command::TableMutationStatus::EmptyPurgeName:
+        ret = OB_INVALID_ARGUMENT;
         break;
       default:
         ret = OB_ERR_UNEXPECTED;

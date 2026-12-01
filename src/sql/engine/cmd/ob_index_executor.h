@@ -66,14 +66,6 @@ public:
       sql::ObSQLSessionInfo &session);
 };
 
-class ObPurgeIndexStmt;
-class ObPurgeIndexExecutor {
-public:
-  ObPurgeIndexExecutor() {}
-  virtual ~ObPurgeIndexExecutor() {}
-  int execute(ObExecContext &ctx, ObPurgeIndexStmt &stmt);
-private:
-};
 
 }
 }

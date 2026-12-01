@@ -37,7 +37,6 @@
 #include "sql/resolver/ddl/ob_trigger_stmt.h"
 #include "sql/resolver/ddl/table_copy_command.h"
 #include "sql/resolver/ddl/database_command_stmt.h"
-#include "sql/resolver/ddl/ob_purge_stmt.h"
 #include "sql/resolver/ddl/ob_lock_table_stmt.h"
 #include "sql/resolver/dcl/ob_create_user_stmt.h"
 #include "sql/resolver/dcl/account_management_stmt.h"
@@ -56,14 +55,11 @@
 #include "sql/resolver/prepare/ob_prepare_stmt.h"
 #include "sql/resolver/prepare/ob_execute_stmt.h"
 #include "sql/resolver/prepare/ob_deallocate_stmt.h"
-#include "sql/resolver/ddl/ob_recyclebin_restore_stmt.h"
-#include "sql/resolver/ddl/ob_purge_stmt.h"
 #include "sql/resolver/ddl/ob_optimize_stmt.h"
 #include "sql/engine/ob_exec_context.h"
 #include "sql/engine/cmd/ob_empty_query_executor.h"
 #include "sql/engine/cmd/ob_dcl_executor.h"
 #include "sql/engine/cmd/ob_tcl_executor.h"
-#include "sql/engine/cmd/ob_recyclebin_executor.h"
 #include "sql/engine/cmd/ob_set_names_executor.h"
 #include "sql/engine/cmd/ob_alter_system_executor.h"
 #include "sql/engine/cmd/ob_set_password_executor.h"
@@ -204,7 +200,11 @@ int ObCmdExecutor::execute(ObExecContext &ctx, ObICmd &cmd)
       }
       case stmt::T_DROP_TABLE:
       case stmt::T_RENAME_TABLE:
-      case stmt::T_TRUNCATE_TABLE: {
+      case stmt::T_TRUNCATE_TABLE:
+      case stmt::T_RECYCLEBIN_RESTORE_TABLE:
+      case stmt::T_PURGE_TABLE:
+      case stmt::T_PURGE_INDEX:
+      case stmt::T_PURGE_RECYCLEBIN: {
         DEFINE_EXECUTE_CMD(TableMutationStmt, TableMutationExecutor);
         break;
       }
@@ -240,18 +240,6 @@ int ObCmdExecutor::execute(ObExecContext &ctx, ObICmd &cmd)
         DEFINE_EXECUTE_CMD(TableMergeStmt, TableMergeExecutor);
         break;
       }
-      case stmt::T_RECYCLEBIN_RESTORE_TABLE: {
-        DEFINE_EXECUTE_CMD(ObRecyclebinRestoreTableStmt, ObRecyclebinRestoreTableExecutor);
-        break;
-      }
-      case stmt::T_PURGE_TABLE: {
-        DEFINE_EXECUTE_CMD(ObPurgeTableStmt, ObPurgeTableExecutor);
-        break;
-      }
-      case stmt::T_PURGE_INDEX: {
-        DEFINE_EXECUTE_CMD(ObPurgeIndexStmt, ObPurgeIndexExecutor);
-        break;
-      }
       case stmt::T_CREATE_DATABASE:
       case stmt::T_ALTER_DATABASE:
       case stmt::T_DROP_DATABASE:
@@ -259,10 +247,6 @@ int ObCmdExecutor::execute(ObExecContext &ctx, ObICmd &cmd)
       case stmt::T_RECYCLEBIN_RESTORE_DATABASE:
       case stmt::T_PURGE_DATABASE: {
         DEFINE_EXECUTE_CMD(DatabaseCommandStmt, DatabaseCommandExecutor);
-        break;
-      }
-      case stmt::T_PURGE_RECYCLEBIN: {
-        DEFINE_EXECUTE_CMD(ObPurgeRecycleBinStmt, ObPurgeRecycleBinExecutor);
         break;
       }
       case stmt::T_OPTIMIZE_TABLE: {

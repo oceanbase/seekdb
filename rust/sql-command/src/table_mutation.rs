@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use crate::recycle_objects::{self, RecycleCatalog, RecycleCommand, RecycleService};
 use crate::{ddl_wait::DdlTaskId, table_copy::TableName};
 use sql_parser::{Node, TableMutationSyntax, TableNameSyntax};
 use std::collections::HashSet;
@@ -73,12 +74,14 @@ pub enum TableMutation {
     Drop(DropTables),
     Truncate(TableName),
     Rename(RenameTables),
+    Recycle(RecycleCommand),
 }
 
 pub enum BindError<E> {
     Catalog(E),
     DuplicateTable(Box<[u8]>),
     TooManyTables,
+    Recycle(recycle_objects::BindError<E>),
 }
 
 pub struct Submission {
@@ -113,12 +116,14 @@ pub enum Privilege {
 }
 
 impl TableMutation {
-    pub fn bind<C: TableMutationCatalog>(
-        statement: &Node,
-        catalog: &mut C,
-    ) -> Result<Option<Self>, BindError<C::Error>> {
+    pub fn bind<C, E>(statement: &Node, catalog: &mut C) -> Result<Option<Self>, BindError<E>>
+    where
+        C: TableMutationCatalog<Error = E> + RecycleCatalog<Error = E>,
+    {
         let Some(syntax) = statement.table_mutation() else {
-            return Ok(None);
+            return RecycleCommand::bind(statement, catalog)
+                .map(|request| request.map(Self::Recycle))
+                .map_err(BindError::Recycle);
         };
         let request = match syntax {
             TableMutationSyntax::Drop {
@@ -194,6 +199,7 @@ impl TableMutation {
                 }
             }
             Self::Truncate(name) => add(name, Privilege::Drop),
+            Self::Recycle(_) => {}
             Self::Rename(request) => {
                 for pair in &request.pairs {
                     add(&pair.source, Privilege::RenameFrom);
@@ -203,10 +209,19 @@ impl TableMutation {
         }
     }
 
-    pub fn execute<S: TableMutationService>(&self, service: &mut S) -> MutationOutcome<S::Error> {
+    pub fn execute<S, E>(&self, service: &mut S) -> MutationOutcome<E>
+    where
+        S: TableMutationService<Error = E> + RecycleService<Error = E>,
+    {
         let Submitted { submission, result } = match self {
             Self::Drop(request) => service.drop_tables(request),
             Self::Truncate(name) => service.truncate_table(name),
+            Self::Recycle(request) => {
+                return MutationOutcome {
+                    submission: None,
+                    result: request.execute(service),
+                };
+            }
             Self::Rename(request) => {
                 return MutationOutcome {
                     submission: None,

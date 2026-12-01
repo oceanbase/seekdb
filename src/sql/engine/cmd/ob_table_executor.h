@@ -213,26 +213,6 @@ public:
   int execute(ObExecContext &ctx, TableCopyStmt &stmt);
 };
 
-class ObRecyclebinRestoreTableStmt;
-class ObRecyclebinRestoreTableExecutor
-{
-public:
-  ObRecyclebinRestoreTableExecutor() {}
-  virtual ~ObRecyclebinRestoreTableExecutor() {}
-  int execute(ObExecContext &ctx, ObRecyclebinRestoreTableStmt &stmt);
-private:
-};
-
-class ObPurgeTableStmt;
-class ObPurgeTableExecutor
-{
-public:
-  ObPurgeTableExecutor() {}
-  virtual ~ObPurgeTableExecutor() {}
-  int execute(ObExecContext &ctx, ObPurgeTableStmt &stmt);
-private:
-};
-
 class ObOptimizeTableStmt;
 class ObOptimizeTableExecutor
 {

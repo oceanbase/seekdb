@@ -1032,6 +1032,30 @@ impl Node {
     }
 }
 
+pub enum RecycleObjectSyntax<'a> {
+    Restore { source: TableNameSyntax<'a>, target: Option<TableNameSyntax<'a>> },
+    Purge { name: TableNameSyntax<'a>, index: bool },
+    PurgeAll,
+}
+
+impl Node {
+    pub fn recycle_object(&self) -> Option<RecycleObjectSyntax<'_>> {
+        match self.kind {
+            Kind::RestoreTable => Some(RecycleObjectSyntax::Restore {
+                source: TableNameSyntax::from_relation(restore_table_source(self)),
+                target: restore_table_has_target(self)
+                    .then(|| TableNameSyntax::from_relation(restore_table_target(self))),
+            }),
+            Kind::PurgeTable | Kind::PurgeIndex => Some(RecycleObjectSyntax::Purge {
+                name: TableNameSyntax::from_relation(purge_relation(self)),
+                index: self.kind == Kind::PurgeIndex,
+            }),
+            Kind::PurgeRecyclebin => Some(RecycleObjectSyntax::PurgeAll),
+            _ => None,
+        }
+    }
+}
+
 pub(crate) fn restore_table_source(node: &Node) -> &Node {
     &node.children[0]
 }
