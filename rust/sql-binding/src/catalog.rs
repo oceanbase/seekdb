@@ -43,23 +43,4 @@ pub struct Column {
     pub ty: ColumnType,
 }
 
-#[derive(Clone, Copy)]
-pub struct ColumnType {
-    pub integer: IntegerType,
-    pub nullable: bool,
-    pub precision: i16,
-}
-
-#[derive(Clone, Copy)]
-pub enum IntegerType {
-    Signed8,
-    Signed16,
-    Signed24,
-    Signed32,
-    Signed64,
-    Unsigned8,
-    Unsigned16,
-    Unsigned24,
-    Unsigned32,
-    Unsigned64,
-}
+pub use crate::types::ColumnType;

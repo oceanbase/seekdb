@@ -13,7 +13,8 @@
 // limitations under the License.
 
 use super::*;
-use crate::catalog::{Column, IntegerType};
+use crate::catalog::Column;
+use crate::types::ScalarType;
 use sql_parser::{parse, ParseMode, Parsed, SqlMode, StackBounds};
 use std::convert::Infallible;
 
@@ -33,9 +34,13 @@ impl CatalogSnapshot for TestCatalog {
                         name: b"Id".to_vec(),
                         star_visible: true,
                         ty: ColumnType {
-                            integer: IntegerType::Signed32,
+                            scalar: ScalarType::Signed32,
                             nullable: true,
                             precision: 11,
+                            scale: 0,
+                            length: 4,
+                            collation: 63,
+                            length_in_characters: false,
                         },
                     },
                     Column {
@@ -43,9 +48,13 @@ impl CatalogSnapshot for TestCatalog {
                         name: b"secret".to_vec(),
                         star_visible: false,
                         ty: ColumnType {
-                            integer: IntegerType::Signed64,
+                            scalar: ScalarType::Signed64,
                             nullable: false,
                             precision: 20,
+                            scale: 0,
+                            length: 8,
+                            collation: 63,
+                            length_in_characters: false,
                         },
                     },
                 ],
@@ -96,9 +105,10 @@ fn binds_visible_column_and_keeps_spelling_and_dependency() {
         Expression::Column {
             id: 19,
             ty: ColumnType {
-                integer: IntegerType::Signed32,
+                scalar: ScalarType::Signed32,
                 nullable: true,
-                precision: 11
+                precision: 11,
+                ..
             },
         }
     ));

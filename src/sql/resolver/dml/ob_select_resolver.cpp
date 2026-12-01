@@ -805,20 +805,42 @@ rust::Vec<uint8_t> copy_name(const ObString &name)
   return copy;
 }
 
-std::optional<binding::CatalogInteger> catalog_integer(ObObjType type)
+std::optional<binding::CatalogScalar> catalog_scalar(ObObjType type)
 {
-  using Integer = binding::CatalogInteger;
+  using Scalar = binding::CatalogScalar;
   switch (type) {
-    case ObTinyIntType: return Integer::Signed8;
-    case ObSmallIntType: return Integer::Signed16;
-    case ObMediumIntType: return Integer::Signed24;
-    case ObInt32Type: return Integer::Signed32;
-    case ObIntType: return Integer::Signed64;
-    case ObUTinyIntType: return Integer::Unsigned8;
-    case ObUSmallIntType: return Integer::Unsigned16;
-    case ObUMediumIntType: return Integer::Unsigned24;
-    case ObUInt32Type: return Integer::Unsigned32;
-    case ObUInt64Type: return Integer::Unsigned64;
+    case ObTinyIntType: return Scalar::Signed8;
+    case ObSmallIntType: return Scalar::Signed16;
+    case ObMediumIntType: return Scalar::Signed24;
+    case ObInt32Type: return Scalar::Signed32;
+    case ObIntType: return Scalar::Signed64;
+    case ObUTinyIntType: return Scalar::Unsigned8;
+    case ObUSmallIntType: return Scalar::Unsigned16;
+    case ObUMediumIntType: return Scalar::Unsigned24;
+    case ObUInt32Type: return Scalar::Unsigned32;
+    case ObUInt64Type: return Scalar::Unsigned64;
+    case ObFloatType: return Scalar::Float32;
+    case ObDoubleType: return Scalar::Float64;
+    case ObUFloatType: return Scalar::UnsignedFloat32;
+    case ObUDoubleType: return Scalar::UnsignedFloat64;
+    case ObNumberType: return Scalar::Decimal;
+    case ObUNumberType: return Scalar::UnsignedDecimal;
+    case ObDecimalIntType: return Scalar::CompactDecimal;
+    case ObDateTimeType: return Scalar::DateTime;
+    case ObTimestampType: return Scalar::Timestamp;
+    case ObDateType: return Scalar::Date;
+    case ObTimeType: return Scalar::Time;
+    case ObYearType: return Scalar::Year;
+    case ObMySQLDateType: return Scalar::MysqlDate;
+    case ObMySQLDateTimeType: return Scalar::MysqlDateTime;
+    case ObCharType: return Scalar::Character;
+    case ObVarcharType: return Scalar::Varchar;
+    case ObTinyTextType: return Scalar::TinyText;
+    case ObTextType: return Scalar::Text;
+    case ObMediumTextType: return Scalar::MediumText;
+    case ObLongTextType: return Scalar::LongText;
+    case ObBitType: return Scalar::Bit;
+    case ObJsonType: return Scalar::Json;
     default: return std::nullopt;
   }
 }
@@ -871,14 +893,16 @@ binding::TableFacts binding::CatalogReader::read_table(
         return facts;
       }
       if (!column->is_hidden() && !column->is_shadow_column()) {
-        const auto integer = catalog_integer(column->get_data_type());
-        if (!integer || column->is_default_expr_v2_column()) {
+        const auto scalar = catalog_scalar(column->get_data_type());
+        if (!scalar || column->is_default_expr_v2_column()) {
           return facts;
         }
         facts.columns.push_back(CatalogColumn{column->get_column_id(),
             copy_name(column->get_column_name_str()), !column->is_invisible_column(),
-            *integer, column->is_nullable(),
-            column->get_accuracy().get_precision()});
+            *scalar, column->is_nullable(), column->get_accuracy().get_precision(),
+            column->get_accuracy().get_scale(), column->get_accuracy().get_length(),
+            column->get_accuracy().get_length_semantics() == LS_CHAR,
+            static_cast<uint16_t>(column->get_collation_type())});
       }
     }
     if (OB_ITER_END != ret) {

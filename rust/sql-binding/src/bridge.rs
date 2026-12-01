@@ -12,9 +12,10 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use crate::types::ScalarType;
 use crate::{
     bind_query,
-    catalog::{CatalogSnapshot, Column, ColumnType, IntegerType, RelationLookup, Table, TableName},
+    catalog::{CatalogSnapshot, Column, ColumnType, RelationLookup, Table, TableName},
     integral_literal_precision, BindError, Expression, QueryContext,
 };
 
@@ -47,7 +48,7 @@ mod ffi {
         Error,
     }
 
-    enum CatalogInteger {
+    enum CatalogScalar {
         Signed8,
         Signed16,
         Signed24,
@@ -58,15 +59,41 @@ mod ffi {
         Unsigned24,
         Unsigned32,
         Unsigned64,
+        Float32,
+        Float64,
+        UnsignedFloat32,
+        UnsignedFloat64,
+        Decimal,
+        UnsignedDecimal,
+        CompactDecimal,
+        DateTime,
+        Timestamp,
+        Date,
+        Time,
+        Year,
+        MysqlDate,
+        MysqlDateTime,
+        Character,
+        Varchar,
+        TinyText,
+        Text,
+        MediumText,
+        LongText,
+        Bit,
+        Json,
     }
 
     struct CatalogColumn {
         id: u64,
         name: Vec<u8>,
         star_visible: bool,
-        integer: CatalogInteger,
+        scalar: CatalogScalar,
         nullable: bool,
         precision: i16,
+        scale: i16,
+        length: i32,
+        length_in_characters: bool,
+        collation: u16,
     }
 
     struct TableFacts {
@@ -160,21 +187,47 @@ impl CatalogSnapshot for Catalog<'_> {
                         name: column.name,
                         star_visible: column.star_visible,
                         ty: ColumnType {
-                            integer: match column.integer {
-                                ffi::CatalogInteger::Signed8 => IntegerType::Signed8,
-                                ffi::CatalogInteger::Signed16 => IntegerType::Signed16,
-                                ffi::CatalogInteger::Signed24 => IntegerType::Signed24,
-                                ffi::CatalogInteger::Signed32 => IntegerType::Signed32,
-                                ffi::CatalogInteger::Signed64 => IntegerType::Signed64,
-                                ffi::CatalogInteger::Unsigned8 => IntegerType::Unsigned8,
-                                ffi::CatalogInteger::Unsigned16 => IntegerType::Unsigned16,
-                                ffi::CatalogInteger::Unsigned24 => IntegerType::Unsigned24,
-                                ffi::CatalogInteger::Unsigned32 => IntegerType::Unsigned32,
-                                ffi::CatalogInteger::Unsigned64 => IntegerType::Unsigned64,
-                                _ => unreachable!("catalog reader emits integer types"),
+                            scalar: match column.scalar {
+                                ffi::CatalogScalar::Signed8 => ScalarType::Signed8,
+                                ffi::CatalogScalar::Signed16 => ScalarType::Signed16,
+                                ffi::CatalogScalar::Signed24 => ScalarType::Signed24,
+                                ffi::CatalogScalar::Signed32 => ScalarType::Signed32,
+                                ffi::CatalogScalar::Signed64 => ScalarType::Signed64,
+                                ffi::CatalogScalar::Unsigned8 => ScalarType::Unsigned8,
+                                ffi::CatalogScalar::Unsigned16 => ScalarType::Unsigned16,
+                                ffi::CatalogScalar::Unsigned24 => ScalarType::Unsigned24,
+                                ffi::CatalogScalar::Unsigned32 => ScalarType::Unsigned32,
+                                ffi::CatalogScalar::Unsigned64 => ScalarType::Unsigned64,
+                                ffi::CatalogScalar::Float32 => ScalarType::Float32,
+                                ffi::CatalogScalar::Float64 => ScalarType::Float64,
+                                ffi::CatalogScalar::UnsignedFloat32 => ScalarType::UnsignedFloat32,
+                                ffi::CatalogScalar::UnsignedFloat64 => ScalarType::UnsignedFloat64,
+                                ffi::CatalogScalar::Decimal => ScalarType::Decimal,
+                                ffi::CatalogScalar::UnsignedDecimal => ScalarType::UnsignedDecimal,
+                                ffi::CatalogScalar::CompactDecimal => ScalarType::CompactDecimal,
+                                ffi::CatalogScalar::DateTime => ScalarType::DateTime,
+                                ffi::CatalogScalar::Timestamp => ScalarType::Timestamp,
+                                ffi::CatalogScalar::Date => ScalarType::Date,
+                                ffi::CatalogScalar::Time => ScalarType::Time,
+                                ffi::CatalogScalar::Year => ScalarType::Year,
+                                ffi::CatalogScalar::MysqlDate => ScalarType::MysqlDate,
+                                ffi::CatalogScalar::MysqlDateTime => ScalarType::MysqlDateTime,
+                                ffi::CatalogScalar::Character => ScalarType::Character,
+                                ffi::CatalogScalar::Varchar => ScalarType::Varchar,
+                                ffi::CatalogScalar::TinyText => ScalarType::TinyText,
+                                ffi::CatalogScalar::Text => ScalarType::Text,
+                                ffi::CatalogScalar::MediumText => ScalarType::MediumText,
+                                ffi::CatalogScalar::LongText => ScalarType::LongText,
+                                ffi::CatalogScalar::Bit => ScalarType::Bit,
+                                ffi::CatalogScalar::Json => ScalarType::Json,
+                                _ => unreachable!("catalog reader emits a supported scalar type"),
                             },
                             nullable: column.nullable,
                             precision: column.precision,
+                            scale: column.scale,
+                            length: column.length,
+                            length_in_characters: column.length_in_characters,
+                            collation: column.collation,
                         },
                     })
                     .collect(),

@@ -14,6 +14,7 @@
 
 mod bridge;
 pub mod catalog;
+pub mod types;
 
 #[cfg(test)]
 mod tests;
