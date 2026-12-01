@@ -92,7 +92,7 @@ int ObLinkedMacroBlockWriter::write_block(
     if (OB_SUCC(ret)) {
       handle_.reset();
       if (OB_FAIL(OB_SERVER_BLOCK_MGR.async_write_object(write_info, handle_))) {
-      } else if (OB_FAIL(write_ctx_.add_macro_block_id(handle_.get_macro_id()))) {
+      } else if (OB_FAIL(write_ctx_.add_macro_block(handle_))) {
       }
     }
   }

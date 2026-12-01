@@ -96,8 +96,9 @@ pub struct BlockSnapshot {
     pub published_metadata_blocks: u64,
 }
 
+#[cfg(test)]
 #[derive(Debug)]
-pub enum ReleaseOutcome {
+pub(crate) enum ReleaseOutcome {
     Pending,
     Reusable {
         reclamation_error: Option<io::Error>,
@@ -111,7 +112,6 @@ enum Slot {
         generation: u64,
         raw_owner: bool,
         owners: u32,
-        legacy: u32,
         leases: u32,
         published_data: u32,
         published_metadata: u32,
@@ -422,7 +422,8 @@ impl UnmarkedBlockFile {
         }
     }
 
-    pub fn mark(&mut self, used: &[BlockId]) -> Result<(), BlockError> {
+    #[cfg(test)]
+    pub(crate) fn mark(&mut self, used: &[BlockId]) -> Result<(), BlockError> {
         self.check_marking()?;
         let mut state = self.inner.lock();
         for &id in used {
@@ -445,22 +446,12 @@ impl UnmarkedBlockFile {
         result
     }
 
-    #[cfg(feature = "cxx")]
-    pub(crate) fn retain_legacy(&mut self, id: BlockId) -> Result<(), BlockError> {
-        self.check_marking()?;
-        self.inner.retain_legacy(id)
-    }
-
-    #[cfg(feature = "cxx")]
-    pub(crate) fn release_legacy(&self, id: BlockId) -> Result<(), BlockError> {
-        self.inner.release_legacy(id)
-    }
-
     pub fn abort_marking(&mut self) {
         self.marking_valid = false;
     }
 
-    pub fn restart_marking(&mut self) {
+    #[cfg(test)]
+    pub(crate) fn restart_marking(&mut self) {
         let mut state = self.inner.lock();
         for slot in &mut state.slots {
             if let Slot::Live { raw_owner, .. } = slot {
@@ -593,7 +584,8 @@ fn cleanup_creation(
 }
 
 impl BlockFile {
-    pub fn allocate(&self) -> Result<BlockId, BlockError> {
+    #[cfg(test)]
+    pub(crate) fn allocate(&self) -> Result<BlockId, BlockError> {
         let mut state = self.inner.lock();
         self.inner.reclaim_retired(&mut state);
         state.allocate(true)
@@ -601,7 +593,8 @@ impl BlockFile {
 
     /// Allocates one block, growing the file when reusable blocks are exhausted.
     /// The supplied policy is fixed for this operation; later calls may use a new one.
-    pub fn allocate_with_growth(
+    #[cfg(test)]
+    pub(crate) fn allocate_with_growth(
         &self,
         policy: GrowthPolicy,
         budget: SpaceBudget,
@@ -641,16 +634,6 @@ impl BlockFile {
     /// Acquires every identity in one operation. Repeated IDs need only one hold.
     pub fn hold(&self, members: &[BlockMember]) -> Result<BlockGroup, BlockError> {
         self.inner.hold(HeldBlocks::new(members)?)
-    }
-
-    #[cfg(feature = "cxx")]
-    pub(crate) fn retain_legacy(&self, id: BlockId) -> Result<(), BlockError> {
-        self.inner.retain_legacy(id)
-    }
-
-    #[cfg(feature = "cxx")]
-    pub(crate) fn release_legacy(&self, id: BlockId) -> Result<(), BlockError> {
-        self.inner.release_legacy(id)
     }
 
     #[cfg(feature = "cxx")]
@@ -703,7 +686,8 @@ impl BlockFile {
         Ok(())
     }
 
-    pub fn allocate_many(&self, count: usize) -> Result<Vec<BlockId>, BlockError> {
+    #[cfg(test)]
+    pub(crate) fn allocate_many(&self, count: usize) -> Result<Vec<BlockId>, BlockError> {
         let mut state = self.inner.lock();
         self.inner.reclaim_retired(&mut state);
         let count = count.min(state.free.len());
@@ -718,7 +702,8 @@ impl BlockFile {
         Ok(result)
     }
 
-    pub fn release(&self, id: BlockId) -> Result<ReleaseOutcome, BlockError> {
+    #[cfg(test)]
+    pub(crate) fn release(&self, id: BlockId) -> Result<ReleaseOutcome, BlockError> {
         let mut state = self.inner.lock();
         let slot = state.allocated_mut(id)?;
         let Slot::Live { raw_owner, .. } = slot else {
@@ -737,7 +722,8 @@ impl BlockFile {
         }
     }
 
-    pub fn reclaim_released(&self) {
+    #[cfg(test)]
+    pub(crate) fn reclaim_released(&self) {
         self.inner.reclaim_retired(&mut self.inner.lock());
     }
 
@@ -840,7 +826,6 @@ impl State {
             generation,
             raw_owner,
             owners: u32::from(!raw_owner),
-            legacy: 0,
             leases: 0,
             published_data: 0,
             published_metadata: 0,
@@ -876,8 +861,7 @@ impl State {
                     generation: id.generation,
                     raw_owner: raw,
                     owners: u32::from(!raw),
-                    legacy: 0,
-                    leases: *leases,
+                            leases: *leases,
                     published_data: 0,
                     published_metadata: 0,
                     last_write_us: 0,
@@ -908,7 +892,7 @@ impl State {
 impl Slot {
     // The caller either reclaims a newly idle slot or queues it for maintenance.
     fn retire_if_unowned(&mut self, recovering: bool) -> bool {
-        if let Self::Live { raw_owner: false, owners: 0, legacy: 0, leases, .. } = *self {
+        if let Self::Live { raw_owner: false, owners: 0, leases, .. } = *self {
             *self = if recovering { Self::Unknown { leases } } else { Self::Pending { leases } };
             !recovering && leases == 0
         } else {
@@ -918,41 +902,6 @@ impl Slot {
 }
 
 impl Inner {
-    #[cfg(feature = "cxx")]
-    fn retain_legacy(&self, id: BlockId) -> Result<(), BlockError> {
-        let mut state = self.lock();
-        if state.recovering && matches!(state.slots.get(id.position()?), Some(Slot::Unknown { .. })) {
-            state.register(id, false)?;
-            let Slot::Live { owners, legacy, .. } = &mut state.slots[id.index as usize] else {
-                unreachable!("registered block slot");
-            };
-            *owners = 0;
-            *legacy = 1;
-        } else {
-            let Slot::Live { legacy, .. } = state.allocated_mut(id)? else {
-                unreachable!("validated block slot");
-            };
-            *legacy = legacy.checked_add(1)
-                .ok_or(BlockError::InvalidInput("too many legacy block owners"))?;
-        }
-        Ok(())
-    }
-
-    #[cfg(feature = "cxx")]
-    fn release_legacy(&self, id: BlockId) -> Result<(), BlockError> {
-        let mut state = self.lock();
-        let recovering = state.recovering;
-        let slot = state.allocated_mut(id)?;
-        let Slot::Live { legacy, .. } = slot else {
-            unreachable!("validated block slot");
-        };
-        *legacy = legacy.checked_sub(1).ok_or(BlockError::NotAllocated(id.index))?;
-        if slot.retire_if_unowned(recovering) {
-            state.retired.push_back(id.index as usize);
-        }
-        Ok(())
-    }
-
     fn hold(self: &Arc<Self>, blocks: HeldBlocks) -> Result<BlockGroup, BlockError> {
         {
             let mut state = self.lock();

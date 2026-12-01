@@ -70,7 +70,7 @@ int ObLinkedMacroBlockReader::get_meta_blocks(const MacroBlockId &entry_block)
     } else {
       while (OB_SUCC(ret)) {
         if (OB_FAIL(handles_[handle_pos].wait())) {
-        } else if (OB_FAIL(macros_handle_.add(read_info.macro_block_id_))) {
+        } else if (OB_FAIL(macros_handle_.add(handles_[handle_pos]))) {
         } else if (OB_FAIL(get_previous_block_id(handles_[handle_pos].get_buffer(),
                     handles_[handle_pos].get_data_size(), previous_block_id))) {
         } else {

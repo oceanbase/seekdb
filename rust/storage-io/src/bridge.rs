@@ -351,8 +351,6 @@ pub mod ffi {
             out: &mut BlockGroupHandle,
         ) -> BlockStatus;
         fn allocate_held_block(self: &BlockOwner, policy: &BlockGrowth) -> BlockAllocation;
-        fn retain_legacy(self: &BlockOwner, address: BlockAddress) -> BlockStatus;
-        fn release_legacy(self: &BlockOwner, address: BlockAddress) -> BlockStatus;
         fn block_live(self: &BlockOwner, address: BlockAddress) -> bool;
         fn inspect_blocks(
             self: &BlockOwner,

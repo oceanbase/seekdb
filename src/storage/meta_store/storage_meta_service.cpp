@@ -369,7 +369,7 @@ int StorageMetaService::recover(bool bootstrap)
             [](LocalRowReader &) { return OB_SUCCESS; });
         if (OB_ENTRY_NOT_EXIST != found) { ret = OB_SUCCESS == found ? OB_STATE_NOT_MATCH : found; break; }
       }
-      if (OB_SUCC(ret)) { ret = OB_SERVER_BLOCK_MGR.first_mark_device(); }
+      if (OB_SUCC(ret)) { ret = OB_SERVER_BLOCK_MGR.finish_recovery(); }
     } else if (OB_SUCCESS == ret) {
       ret = OB_STATE_NOT_MATCH;
     }
@@ -413,7 +413,7 @@ int StorageMetaService::recover(bool bootstrap)
     ObLS *ls = nullptr;
     if (OB_FAIL(ret)) {
     } else if (OB_FAIL(loader.load(server_service<ObStartupAccelTaskHandler>()))) {
-    } else if (OB_FAIL(OB_SERVER_BLOCK_MGR.first_mark_device())) {
+    } else if (OB_FAIL(OB_SERVER_BLOCK_MGR.finish_recovery())) {
     } else if (OB_FAIL(server_service<ObLSService>()->get_ls(ls))) {
     } else if (OB_FAIL(ls->finish_storage_meta_replay())) {
     } else if (OB_FAIL(server_service<ObLSService>()->finish_ls_recovery())) {

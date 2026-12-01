@@ -94,8 +94,6 @@ public:
   blocksstable::ObSSTable *at(const int64_t pos) const;
   ObITable *get_boundary_table(const bool is_last) const;
   int get_table(const ObITable::TableKey &table_key, ObSSTableWrapper &wrapper) const;
-  int inc_macro_ref(bool &is_success) const;
-  void dec_macro_ref() const;
 
   OB_INLINE bool is_valid() const
   {
@@ -106,10 +104,6 @@ public:
   TO_STRING_KV(K_(cnt), KP_(sstable_array), K_(is_inited));
 private:
   int get_all_tables(ObIArray<ObITable *> &tables) const;
-  int inc_meta_ref_cnt(bool &inc_success) const;
-  int inc_data_ref_cnt(bool &inc_success) const;
-  void dec_meta_ref_cnt() const;
-  void dec_data_ref_cnt() const;
   int inner_init(
       ObArenaAllocator &allocator,
       const ObIArray<ObITable *> &tables,

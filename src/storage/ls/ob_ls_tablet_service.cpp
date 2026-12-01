@@ -1080,7 +1080,6 @@ int ObLSTabletService::replay_create_tablet(
     } else if (OB_FAIL(tablet->start_direct_load_task_if_need())) {
     } else if (tablet->block_group_) {
       ret = STORAGE_META_SERVICE.register_recovered_tablet(*tablet);
-    } else if (OB_FAIL(tablet->inc_macro_ref_cnt())) {
     }
 
     if (OB_SUCC(ret)) {

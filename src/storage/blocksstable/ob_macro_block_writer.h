@@ -273,7 +273,7 @@ private:
                                  ObIMacroBlockFlusher *&final_flusher);
   int prepare_default_macro_block_flusher(const bool is_close_flush);
   int post_flush_normal_macro_block(const ObMacroBlock &macro_block,
-                                    const MacroBlockId &macro_block_id);
+                                    const ObStorageObjectHandle &handle);
   int post_flush_small_sstable_data_macro_block(const ObBlockInfo &block_info);
   int try_active_flush_macro_block();
   int wait_io_finish(ObStorageObjectHandle &macro_handle, ObMacroBlock *macro_block);

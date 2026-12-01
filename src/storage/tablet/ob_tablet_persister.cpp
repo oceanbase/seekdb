@@ -420,7 +420,6 @@ int ObTabletPersister::modify_and_fill_tablet(
       new_handle.get_obj()->set_tablet_addr(old_tablet.get_tablet_addr());
       if (old_tablet.block_group_) {
         new_handle.get_obj()->block_group_ = old_tablet.block_group_;
-      } else if (OB_FAIL(new_handle.get_obj()->inc_macro_ref_cnt())) {
       }
     }
   }
@@ -1308,7 +1307,6 @@ int ObTabletPersister::transform_tablet_memory_footprint(
     tablet->set_next_tablet_guard(old_tablet.next_tablet_guard_);
     tablet->set_tablet_addr(old_tablet.get_tablet_addr());
     tablet->block_group_ = old_tablet.block_group_;
-    tablet->hold_ref_cnt_ = old_tablet.hold_ref_cnt_;
     persister.print_time_stats(*time_stats, 20_ms, 1_s);
   }
   return ret;

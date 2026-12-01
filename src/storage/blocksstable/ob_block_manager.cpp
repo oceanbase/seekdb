@@ -338,7 +338,7 @@ int ObBlockManager::async_write_object(
   return ret == OB_SUCCESS ? handle.async_write(write_info) : ret;
 }
 
-int ObBlockManager::first_mark_device()
+int ObBlockManager::finish_recovery()
 {
   if (IS_NOT_INIT) { return OB_NOT_INIT; }
   const int ret = convert_block_status(data_file_->finish_marking());
@@ -462,18 +462,6 @@ int ObBlockManager::hold_blocks(rust::Slice<const storage_io::BlockMember> membe
     storage_io::BlockGroupHandle &group) const
 {
   return convert_block_status(data_file_->hold_blocks(members, group));
-}
-
-int ObBlockManager::inc_ref(const MacroBlockId &macro_id)
-{
-  if (!macro_id.is_valid()) { return OB_INVALID_ARGUMENT; }
-  return convert_block_status(data_file_->retain_legacy(block_address(macro_id)));
-}
-
-int ObBlockManager::dec_ref(const MacroBlockId &macro_id)
-{
-  if (!macro_id.is_valid()) { return OB_INVALID_ARGUMENT; }
-  return convert_block_status(data_file_->release_legacy(block_address(macro_id)));
 }
 
 int ObBlockManager::get_marker_status(ObMacroBlockMarkerStatus &status)
@@ -671,8 +659,8 @@ void ObBlockManager::InspectBadBlockTask::inspect_bad_block() {
   }
 }
 
-ObServerBlockManager &ObServerBlockManager::get_instance() {
-  static ObServerBlockManager instance_;
+ObBlockManager &ObBlockManager::get_instance() {
+  static ObBlockManager instance_;
   return instance_;
 }
 

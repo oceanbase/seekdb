@@ -369,32 +369,6 @@ impl BlockOwner {
         ffi::BlockAllocation { status, address, hold: Box::new(BlockGroupHandle(group)) }
     }
 
-    pub fn retain_legacy(&self, address: ffi::BlockAddress) -> ffi::BlockStatus {
-        let id = match BlockId::new(address.index, address.generation) {
-            Ok(id) => id,
-            Err(error) => return failure(error),
-        };
-        let mut state = self.lock();
-        match &mut *state {
-            State::Empty => code_status(ffi::BlockCode::NotOpen),
-            State::Marking(file) => result_status(file.retain_legacy(id)),
-            State::Ready(file) => result_status(file.retain_legacy(id)),
-        }
-    }
-
-    pub fn release_legacy(&self, address: ffi::BlockAddress) -> ffi::BlockStatus {
-        let state = self.lock();
-        let id = match BlockId::new(address.index, address.generation) {
-            Ok(id) => id,
-            Err(error) => return failure(error),
-        };
-        match &*state {
-            State::Empty => code_status(ffi::BlockCode::NotOpen),
-            State::Marking(file) => result_status(file.release_legacy(id)),
-            State::Ready(file) => result_status(file.release_legacy(id)),
-        }
-    }
-
     pub fn block_live(&self, address: ffi::BlockAddress) -> bool {
         self.with_ready(|file| {
             Ok(file.is_live(BlockId::new(address.index, address.generation)?))

@@ -420,69 +420,6 @@ void ObTabletTableStore::try_cache_local_sstables(common::ObArenaAllocator &allo
 }
 #undef TRY_CACHE_SSTABLE_META
 
-int ObTabletTableStore::inc_macro_ref() const
-{
-  int ret = OB_SUCCESS;
-  bool major_success = false;
-  bool meta_major_success = false;
-  bool minor_success = false;
-  bool ddl_success = false;
-  bool mds_success = false;
-
-  if (OB_UNLIKELY(!is_inited_)) {
-    ret = OB_NOT_INIT;
-  } else if (!major_tables_.empty()
-      && OB_FAIL(major_tables_.inc_macro_ref(major_success))) {
-  } else if (!minor_tables_.empty()
-      && OB_FAIL(minor_tables_.inc_macro_ref(minor_success))) {
-  } else if (!ddl_sstables_.empty()
-      && OB_FAIL(ddl_sstables_.inc_macro_ref(ddl_success))) {
-  } else if (!meta_major_tables_.empty()
-      && OB_FAIL(meta_major_tables_.inc_macro_ref(meta_major_success))) {
-  } else if (!mds_sstables_.empty()
-      && OB_FAIL(mds_sstables_.inc_macro_ref(mds_success))) {
-  }
-
-  if (OB_FAIL(ret)) {
-    if (major_success) {
-      major_tables_.dec_macro_ref();
-    }
-    if (minor_success) {
-      minor_tables_.dec_macro_ref();
-    }
-    if (ddl_success) {
-      ddl_sstables_.dec_macro_ref();
-    }
-    if (meta_major_success) {
-      meta_major_tables_.dec_macro_ref();
-    }
-    if (mds_success) {
-      mds_sstables_.dec_macro_ref();
-    }
-  }
-
-  return ret;
-}
-
-void ObTabletTableStore::dec_macro_ref() const
-{
-  if (!major_tables_.empty()) {
-    major_tables_.dec_macro_ref();
-  }
-  if (!minor_tables_.empty()) {
-    minor_tables_.dec_macro_ref();
-  }
-  if (!ddl_sstables_.empty()) {
-    ddl_sstables_.dec_macro_ref();
-  }
-  if (!meta_major_tables_.empty()) {
-    meta_major_tables_.dec_macro_ref();
-  }
-  if (!mds_sstables_.empty()) {
-    mds_sstables_.dec_macro_ref();
-  }
-}
-
 bool ObTabletTableStore::check_read_tables(
     const ObTablet &tablet,
     const int64_t snapshot_version,

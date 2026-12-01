@@ -33,6 +33,9 @@ struct ObStorageObjectReadInfo;
 struct ObStorageObjectWriteInfo;
 class ObSharedMacroBlockMgr;
 
+using BlockHold = std::shared_ptr<rust::Box<storage_io::BlockGroupHandle>>;
+int retain_block(const MacroBlockId &id, BlockHold &hold);
+
 class ObStorageObjectHandle final
 {
   // for call set_macro_block_id
@@ -61,6 +64,7 @@ public:
     const auto *callback = io_handle_.get_callback_output();
     return callback != nullptr ? callback->micro_blocks() : nullptr;
   }
+  const BlockHold &block_hold() const { return group_; }
   const MacroBlockId& get_macro_id() const { return macro_id_; }
   int64_t get_data_size() const { return io_handle_.get_data_size(); }
   int async_read(const ObStorageObjectReadInfo &read_info,
@@ -77,7 +81,7 @@ private:
   int set_macro_block_id(const MacroBlockId &macro_block_id);
   int report_bad_block() const;
 
-  std::shared_ptr<rust::Box<storage_io::BlockGroupHandle>> group_;
+  BlockHold group_;
   MacroBlockId macro_id_;
   common::ObIOHandle io_handle_;
 };
@@ -87,7 +91,7 @@ class ObStorageObjectsHandle final
 public:
   ObStorageObjectsHandle();
   ~ObStorageObjectsHandle();
-  int add(const MacroBlockId &macro_id);
+  int add(const ObStorageObjectHandle &handle);
   int64_t count() const { return macro_id_list_.count(); }
   MacroBlockId at(const int64_t i) const { return macro_id_list_.at(i); }
   common::ObIArray<MacroBlockId> &get_macro_id_list() { return macro_id_list_; }
@@ -96,6 +100,7 @@ public:
 
 private:
   common::ObArray<MacroBlockId> macro_id_list_;
+  common::ObArray<BlockHold> holds_;
   DISALLOW_COPY_AND_ASSIGN(ObStorageObjectsHandle);
 };
 

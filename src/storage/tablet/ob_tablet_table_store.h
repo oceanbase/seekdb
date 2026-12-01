@@ -150,8 +150,6 @@ public:
     return (is_mds && table.is_mds_sstable()) || (!is_mds && table.is_minor_sstable());
   }
 
-  int inc_macro_ref() const;
-  void dec_macro_ref() const;
   // called by SSTable Garbage Collector Thread
   int need_remove_old_table(
       const int64_t multi_version_start,

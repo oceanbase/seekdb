@@ -190,7 +190,7 @@ int ObSharedMacroBlockMgr::write_block(
         FLOG_INFO("successfully write small sstable",
           K(ret), K(block_info), K(offset_), "old_block", write_ctx.get_macro_block_list());
         write_ctx.reset();
-        if (OB_FAIL(write_ctx.add_macro_block_id(macro_handle_.get_macro_id()))) {
+        if (OB_FAIL(write_ctx.add_macro_block(macro_handle_))) {
         }
       }
     }

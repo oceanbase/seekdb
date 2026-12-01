@@ -132,44 +132,59 @@ int ObStorageObjectHandle::get_io_time_us(int64_t &io_time_us) const
   return io_handle_.get_io_time_us(io_time_us);
 }
 
-int ObStorageObjectHandle::adopt(const MacroBlockId &id, rust::Box<storage_io::BlockGroupHandle> group)
+namespace {
+int share_group(rust::Box<storage_io::BlockGroupHandle> group, BlockHold &hold)
 {
   try {
-    group_ = std::make_shared<rust::Box<storage_io::BlockGroupHandle>>(std::move(group));
+    hold = std::make_shared<rust::Box<storage_io::BlockGroupHandle>>(std::move(group));
   } catch (const std::bad_alloc &) {
     return OB_ALLOCATE_MEMORY_FAILED;
   }
-  macro_id_ = id;
   return OB_SUCCESS;
 }
+}
 
-int ObStorageObjectHandle::set_macro_block_id(const MacroBlockId &macro_block_id)
+int retain_block(const MacroBlockId &id, BlockHold &hold)
 {
-  if (macro_id_.is_valid()) { return OB_ERR_SYS; }
-  if (!macro_block_id.is_valid()) { return OB_INVALID_ARGUMENT; }
+  if (!id.is_valid()) { return OB_INVALID_ARGUMENT; }
   const storage_io::BlockMember member{
-      {static_cast<uint64_t>(macro_block_id.block_index()), macro_block_id.write_seq()},
+      {static_cast<uint64_t>(id.block_index()), id.write_seq()},
       storage_io::BlockKind::Metadata};
   auto group = storage_io::new_block_group();
   const int ret = OB_SERVER_BLOCK_MGR.hold_blocks({&member, 1}, *group);
-  return ret == OB_SUCCESS ? adopt(macro_block_id, std::move(group)) : ret;
+  return ret == OB_SUCCESS ? share_group(std::move(group), hold) : ret;
+}
+
+int ObStorageObjectHandle::adopt(const MacroBlockId &id, rust::Box<storage_io::BlockGroupHandle> group)
+{
+  const int ret = share_group(std::move(group), group_);
+  if (ret == OB_SUCCESS) { macro_id_ = id; }
+  return ret;
+}
+
+int ObStorageObjectHandle::set_macro_block_id(const MacroBlockId &id)
+{
+  if (macro_id_.is_valid()) { return OB_ERR_SYS; }
+  const int ret = retain_block(id, group_);
+  if (ret == OB_SUCCESS) { macro_id_ = id; }
+  return ret;
 }
 
 ObStorageObjectsHandle::ObStorageObjectsHandle()
 {
   macro_id_list_.set_attr(ObMemAttr("MacroIdList"));
+  holds_.set_attr(ObMemAttr("MacroHolds"));
 }
 
-ObStorageObjectsHandle::~ObStorageObjectsHandle()
-{
-  reset();
-}
+ObStorageObjectsHandle::~ObStorageObjectsHandle() = default;
 
-int ObStorageObjectsHandle::add(const MacroBlockId &macro_id)
+int ObStorageObjectsHandle::add(const ObStorageObjectHandle &handle)
 {
   int ret = OB_SUCCESS;
-  if (OB_FAIL(macro_id_list_.push_back(macro_id))) {
-  } else if (OB_FAIL(OB_SERVER_BLOCK_MGR.inc_ref(macro_id))) {
+  if (!handle.block_hold()) {
+    ret = OB_INVALID_ARGUMENT;
+  } else if (OB_FAIL(macro_id_list_.push_back(handle.get_macro_id()))) {
+  } else if (OB_FAIL(holds_.push_back(handle.block_hold()))) {
     macro_id_list_.pop_back();
   }
   return ret;
@@ -177,13 +192,7 @@ int ObStorageObjectsHandle::add(const MacroBlockId &macro_id)
 
 void ObStorageObjectsHandle::reset()
 {
-  for (int64_t i = 0; i < macro_id_list_.count(); ++i) {
-    const auto &macro_id = macro_id_list_.at(i);
-    const int ret = OB_SERVER_BLOCK_MGR.dec_ref(macro_id);
-    if (OB_SUCCESS != ret) {
-      LOG_ERROR_RET(ret, "failed to dec macro block ref cnt", K(macro_id));
-    }
-  }
+  holds_.reset();
   macro_id_list_.reset();
 }
 

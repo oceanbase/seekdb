@@ -247,8 +247,6 @@ public:
 
   bool is_valid() const;
   int32_t get_version() const { return version_; }
-  void dec_macro_ref_cnt();
-  int inc_macro_ref_cnt();
   // these interfaces is only for tiny mode
   // load_$member: member will always exist in disk (local storage/macro block), so read from disk then deserialize
   // fetch_$member: member may exist in memory or disk, if in memory, get it directly, if in disk,
@@ -542,11 +540,6 @@ private:
       const ObUpdateTableStoreParam &param,
       const ObTabletCreateDeleteMdsUserData &last_tablet_status);
   int update_tablet_status_from_sstable(const bool expect_persist_status);
-  int partial_deserialize(
-      common::ObArenaAllocator &allocator,
-      const char *buf,
-      const int64_t len,
-      int64_t &pos);
   static int deserialize_macro_info(
       common::ObArenaAllocator &allocator,
       const char *buf,
@@ -559,18 +552,11 @@ private:
   void set_initial_addr();
   int check_meta_addr() const;
   static int parse_meta_addr(const ObMetaDiskAddr &addr, ObIArray<blocksstable::MacroBlockId> &meta_ids);
-  void dec_ref_without_aggregated_info();
-  int inner_inc_macro_ref_cnt();
-  int inc_ref_with_aggregated_info();
-  int inc_ref_without_aggregated_info();
+  int hold_macro_blocks();
+  int hold_blocks_from_metadata();
   int hold_aggregated_blocks(ObMacroInfoIterator &macro_iter);
-  bool holds_macro_blocks() const { return block_group_ || hold_ref_cnt_; }
+  bool holds_macro_blocks() const { return block_group_ || is_empty_shell(); }
   static void set_group_published(const std::shared_ptr<TabletBlockGroup> &group, bool published);
-  void dec_table_store_ref_cnt();
-  int inc_table_store_ref_cnt(bool &inc_success);
-  static int inc_addr_ref_cnt(const ObMetaDiskAddr &addr, bool &inc_success);
-  static void dec_addr_ref_cnt(const ObMetaDiskAddr &addr);
-  static void dec_linked_block_ref_cnt(const ObMetaDiskAddr &head_addr);
   int64_t get_try_cache_size() const;
   int inner_release_memtables(const share::SCN scn);
   int calc_sstable_occupy_size(int64_t &all_sstable_occupy_size);
@@ -772,9 +758,7 @@ private:
   ObTableStoreCache table_store_cache_; // no need to serialize, should be initialized after table store is initialized.
                                                              // size: 48B, alignment: 8B
   std::shared_ptr<TabletBlockGroup> block_group_;
-  // Only the non-aggregated path retains manual block references.
   bool gc_occupy_flag_;                                      // size: 4B, alignment: 1B
-  bool hold_ref_cnt_;                                        // size: 4B, alignment: 1B
   bool is_inited_;                                           // size: 4B, alignment: 1B
   const bool is_external_tablet_;                                  // size: 4B, alignment: 1B
 };

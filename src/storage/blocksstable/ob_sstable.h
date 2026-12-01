@@ -24,6 +24,7 @@
 #include "share/scn.h"
 #include "ob_datum_range.h"
 #include "storage/ddl/ob_ddl_struct.h"
+#include <memory>
 
 namespace oceanbase
 {
@@ -38,6 +39,7 @@ namespace blocksstable
 {
 extern const char *DDL_EMPTY_SSTABLE_DUMMY_INDEX_DATA_BUF;
 extern const int64_t DDL_EMPTY_SSTABLE_DUMMY_INDEX_DATA_SIZE;
+class SSTableBlockHold;
 class ObSSTableIndexScanParam;
 class ObSSTableIndexScanner;
 class ObSSTableSecMetaIterator;
@@ -135,7 +137,6 @@ public:
   virtual int init(
       const ObTabletCreateSSTableParam &param,
       common::ObArenaAllocator *allocator);
-  static int copy_from_old_sstable(const ObSSTable &old_sstable, common::ObArenaAllocator &allocator, ObSSTable *&sstable);
   void reset();
 
   // Query interfaces
@@ -266,8 +267,6 @@ public:
       get_key().get_end_scn().get_val_for_tx();
   }
   virtual int get_frozen_schema_version(int64_t &schema_version) const override;
-  virtual int inc_macro_ref(bool &inc_success) const;
-  virtual void dec_macro_ref() const;
   OB_INLINE bool is_valid() const { return valid_for_reading_; }
   OB_INLINE bool is_loaded() const { return nullptr != meta_; }
   int persist_linked_block_if_need(
@@ -286,7 +285,7 @@ public:
       common::ObIAllocator &allocator,
       ObDatumRowkey &endkey);
 
-  int deep_copy(common::ObIAllocator &allocator, ObSSTable *&dst, const bool move_macro_ref = false) const;
+  int deep_copy(common::ObIAllocator &allocator, ObSSTable *&dst) const;
   virtual int deep_copy(char *buf, const int64_t buf_len, ObIStorageMetaObj *&value) const override;
   virtual int64_t get_deep_copy_size() const override
   {
@@ -333,8 +332,7 @@ public:
   static const int64_t AARCH64_CP_BUF_ALIGN = 8;
 protected:
   int check_valid_for_reading();
-  int add_used_size() const;
-  int dec_used_size() const;
+  int hold_blocks(const ObTabletCreateSSTableParam &param);
     int init_sstable_meta(
         const ObTabletCreateSSTableParam &param,
         common::ObArenaAllocator *allocator);
@@ -343,7 +341,6 @@ protected:
   int deserialize_fixed_struct(const char *buf, const int64_t data_len, int64_t &pos);
   int64_t get_sstable_fix_serialize_size() const;
   int64_t get_sstable_fix_serialize_payload_size() const;
-  int inner_deep_copy_and_inc_macro_ref(common::ObIAllocator &allocator, ObSSTable *&sstable) const;
 protected:
   static const int64_t SSTABLE_VERSION = 2;
   struct StatusForSerialize
@@ -369,6 +366,7 @@ protected:
   // in-memory
   bool valid_for_reading_;
   bool is_tmp_sstable_;
+  std::unique_ptr<SSTableBlockHold> block_hold_;
   // serialized
   blocksstable::ObSSTableMeta *meta_;
   DISALLOW_COPY_AND_ASSIGN(ObSSTable);

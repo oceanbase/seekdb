@@ -221,6 +221,8 @@ ObSSTableMergeRes::ObSSTableMergeRes()
     ObMemAttr attr("SSTMrgeResArr", ObCtxIds::MERGE_RESERVE_CTX_ID);
     data_block_ids_.set_attr(attr);
     other_block_ids_.set_attr(attr);
+    data_block_holds_.set_attr(attr);
+    other_block_holds_.set_attr(attr);
     data_column_checksums_.set_attr(attr);
   }
 }
@@ -229,18 +231,9 @@ ObSSTableMergeRes::~ObSSTableMergeRes() { reset(); }
 
 void ObSSTableMergeRes::reset()
 {
-  int ret = OB_SUCCESS;
-  for (int64_t i = 0; i < data_block_ids_.count(); ++i) {
-    const MacroBlockId &block_id = data_block_ids_.at(i);
-    if (OB_FAIL(OB_SERVER_BLOCK_MGR.dec_ref(block_id))) {
-    }
-  }
+  data_block_holds_.destroy();
+  other_block_holds_.destroy();
   data_block_ids_.destroy();
-  for (int64_t i = 0; i < other_block_ids_.count(); ++i) {
-    const MacroBlockId &block_id = other_block_ids_.at(i);
-    if (OB_FAIL(OB_SERVER_BLOCK_MGR.dec_ref(block_id))) {
-    }
-  }
   other_block_ids_.destroy();
   index_blocks_cnt_ = 0;
   data_blocks_cnt_ = 0;
@@ -302,34 +295,12 @@ int ObSSTableMergeRes::assign(const ObSSTableMergeRes &src)
     root_row_store_type_ = src.root_row_store_type_;
     root_macro_seq_ = src.root_macro_seq_;
 
-    if (OB_FAIL(data_block_ids_.reserve(src.data_block_ids_.count()))) {
-    } else {
-      for (int64_t i = 0; OB_SUCC(ret) && i < src.data_block_ids_.count();
-           ++i) {
-        const MacroBlockId &block_id = src.data_block_ids_.at(i);
-        if (OB_FAIL(data_block_ids_.push_back(block_id))) {
-        } else if (OB_FAIL(OB_SERVER_BLOCK_MGR.inc_ref(block_id))) {
-          data_block_ids_.pop_back(); // pop if inc_ref failed
-          STORAGE_LOG(ERROR, "failed to inc macro block ref cnt", K(ret),
-                      "macro id", block_id);
-        }
-      }
+    if (OB_FAIL(data_block_ids_.assign(src.data_block_ids_))) {
+    } else if (OB_FAIL(other_block_ids_.assign(src.other_block_ids_))) {
+    } else if (OB_FAIL(data_block_holds_.assign(src.data_block_holds_))) {
+    } else if (OB_FAIL(other_block_holds_.assign(src.other_block_holds_))) {
     }
-    if (OB_FAIL(ret)) {
-    } else if (OB_FAIL(
-                   other_block_ids_.reserve(src.other_block_ids_.count()))) {
-    } else {
-      for (int64_t i = 0; OB_SUCC(ret) && i < src.other_block_ids_.count();
-           ++i) {
-        const MacroBlockId &block_id = src.other_block_ids_.at(i);
-        if (OB_FAIL(other_block_ids_.push_back(block_id))) {
-        } else if (OB_FAIL(OB_SERVER_BLOCK_MGR.inc_ref(block_id))) {
-          other_block_ids_.pop_back(); // pop if inc_ref failed
-          STORAGE_LOG(ERROR, "failed to inc macro block ref cnt", K(ret),
-                      "macro id", block_id);
-        }
-      }
-    }
+    if (OB_FAIL(ret)) { reset(); }
   }
   return ret;
 }
@@ -814,7 +785,7 @@ int ObSSTableIndexBuilder::merge_index_tree(
   if (OB_FAIL(ret)) {
   } else if (OB_FAIL(index_builder_.close(self_allocator_, tree_info))) {
   } else if (OB_FAIL(macro_writer_.close())) {
-  } else if (OB_FAIL(macro_writer_.get_macro_block_write_ctx().get_macro_id_array(res.other_block_ids_))) {
+  } else if (OB_FAIL(macro_writer_.get_macro_block_write_ctx().append_blocks(res.other_block_ids_, res.other_block_holds_))) {
   } else {
     macro_seq = macro_writer_.get_last_macro_seq();
     res.index_blocks_cnt_ += macro_writer_.get_macro_block_write_ctx().macro_block_list_.count();
@@ -905,13 +876,13 @@ int ObSSTableIndexBuilder::merge_index_tree_from_meta_block(ObSSTableMergeRes &r
             ret = OB_ERR_UNEXPECTED;
             STORAGE_LOG(WARN, "unexpected clustered index write ctx", K(ret), KP(clustered_index_write_ctx));
           } else if (FALSE_IT(res.index_blocks_cnt_ += clustered_index_write_ctx->get_macro_block_count())) {
-          } else if (OB_FAIL(clustered_index_write_ctx->get_macro_id_array(res.other_block_ids_))) {
+          } else if (OB_FAIL(clustered_index_write_ctx->append_blocks(res.other_block_ids_, res.other_block_holds_))) {
           }
         }
 
       }
       if (OB_SUCC(ret)) {
-        if (OB_FAIL(write_ctx->get_macro_id_array(res.data_block_ids_))) {
+        if (OB_FAIL(write_ctx->append_blocks(res.data_block_ids_, res.data_block_holds_))) {
         } else {
           res.use_old_macro_block_count_ += write_ctx->use_old_macro_block_count_;
         }
@@ -1011,7 +982,7 @@ int ObSSTableIndexBuilder::build_meta_tree_from_meta_block(ObSSTableMergeRes &re
       } else if (roots_[i]->meta_block_info_.need_rewrite_ &&
           OB_FAIL(roots_[i]->meta_block_info_.block_write_ctx_->pop_macro_block_id(macro_block_id))) {
         STORAGE_LOG(WARN, "fail to pop macro id of rewrite block", K(ret), K(macro_block_id));
-      } else if (OB_FAIL(roots_[i]->meta_block_info_.block_write_ctx_->get_macro_id_array(res.other_block_ids_))) {
+      } else if (OB_FAIL(roots_[i]->meta_block_info_.block_write_ctx_->append_blocks(res.other_block_ids_, res.other_block_holds_))) {
       } else {
         res.index_blocks_cnt_ += roots_[i]->meta_block_info_.block_write_ctx_->macro_block_list_.count();
       }
@@ -1067,7 +1038,7 @@ int ObSSTableIndexBuilder::build_meta_tree(
                                    res.nested_size_, res.nested_offset_,
                                    res.data_root_desc_))) {
   } else if (OB_FAIL(macro_writer_.close())) {
-  } else if (OB_FAIL(macro_writer_.get_macro_block_write_ctx().get_macro_id_array(res.other_block_ids_))) {
+  } else if (OB_FAIL(macro_writer_.get_macro_block_write_ctx().append_blocks(res.other_block_ids_, res.other_block_holds_))) {
   } else {
     macro_seq = macro_writer_.get_last_macro_seq();
     res.index_blocks_cnt_ += macro_writer_.get_macro_block_write_ctx().macro_block_list_.count();

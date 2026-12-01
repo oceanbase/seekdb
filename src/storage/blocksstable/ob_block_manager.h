@@ -53,11 +53,10 @@ public:
   int64_t check_time_;
 };
 
-class ObBlockManager
+class ObBlockManager final
 {
 public:
-  ObBlockManager();
-  virtual ~ObBlockManager();
+  static ObBlockManager &get_instance();
 
   int prepare_file(const storage_io::ServiceHandle &service,
       const char *data_dir, const char *sstable_dir, int64_t block_size,
@@ -90,7 +89,6 @@ public:
   int64_t get_free_macro_block_count() const;
   int64_t get_used_macro_block_count() const;
   int64_t get_max_macro_block_count(int64_t reserved_size) const;
-  int64_t get_total_block_size() const;
   int64_t get_total_macro_block_count() const;
 
   int check_macro_block_free(const MacroBlockId &macro_id, bool &is_free) const;
@@ -108,15 +106,17 @@ public:
 
   int hold_blocks(rust::Slice<const storage_io::BlockMember> members,
       storage_io::BlockGroupHandle &group) const;
-  int inc_ref(const MacroBlockId &macro_id);
-  int dec_ref(const MacroBlockId &macro_id);
 
   int get_marker_status(ObMacroBlockMarkerStatus &status);
-  int first_mark_device();
+  int finish_recovery();
 
   bool is_started() { return is_started_; }
 
 private:
+  ObBlockManager();
+  ~ObBlockManager();
+
+  int64_t get_total_block_size() const;
   static const int64_t RECYCLE_DELAY_US = 30 * 1000 * 1000;
   static const int64_t INSPECT_DELAY_US = 1 * 1000 * 1000;
 
@@ -187,19 +187,10 @@ private:
   bool is_started_;
 };
 
-class ObServerBlockManager : public ObBlockManager
-{
-public:
-  static ObServerBlockManager &get_instance();
-
-private:
-  ObServerBlockManager() = default;
-  virtual ~ObServerBlockManager() = default;
-};
 
 }
 }
 
-#define OB_SERVER_BLOCK_MGR (oceanbase::blocksstable::ObServerBlockManager::get_instance())
+#define OB_SERVER_BLOCK_MGR (oceanbase::blocksstable::ObBlockManager::get_instance())
 
 #endif /* OCEANBASE_BLOCKSSTABLE_OB_BLOCK_MANAGER_H_ */

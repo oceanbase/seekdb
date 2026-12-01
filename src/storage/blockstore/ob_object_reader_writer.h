@@ -69,17 +69,20 @@ public:
     : addr_(), block_ids_()
   {
     block_ids_.set_attr(ObMemAttr("ObjectWCtx"));
+    holds_.set_attr(ObMemAttr("ObjectHolds"));
   }
   ~ObObjectsWriteCtx();
   bool is_valid() const;
   int set_addr(const ObMetaDiskAddr &addr); // overwrite
-  int add_object_id(const blocksstable::MacroBlockId &object_id); // distinct
+  int add_object_id(const blocksstable::MacroBlockId &id, const blocksstable::BlockHold &hold = {});
   void clear();
   int assign(const ObObjectsWriteCtx &other);
   TO_STRING_KV(K_(addr), K_(block_ids));
 public:
   ObMetaDiskAddr addr_;
   ObArray<blocksstable::MacroBlockId> block_ids_;
+private:
+  ObArray<blocksstable::BlockHold> holds_;
   DISALLOW_COPY_AND_ASSIGN(ObObjectsWriteCtx);
 };
 

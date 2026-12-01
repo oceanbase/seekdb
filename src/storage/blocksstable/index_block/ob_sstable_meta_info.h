@@ -260,7 +260,6 @@ private:
   int save_linked_block_list(
       const common::ObIArray<MacroBlockId> &list,
       common::ObArenaAllocator &allocator);
-  void dec_linked_block_ref_cnt();
   static int deserialize_block_ids(
       common::ObArenaAllocator &allocator,
       const char *buf,

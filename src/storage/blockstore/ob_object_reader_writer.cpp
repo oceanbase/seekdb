@@ -78,14 +78,7 @@ ObObjectsWriteCtx::~ObObjectsWriteCtx()
 
 void ObObjectsWriteCtx::clear()
 {
-  int ret = OB_SUCCESS;
-  if (OB_SUCC(ret)) {
-   for (int64_t i = 0; i < block_ids_.count(); ++i) {
-     if (OB_FAIL(OB_SERVER_BLOCK_MGR.dec_ref(block_ids_.at(i)))) {
-     }
-     abort_unless(OB_SUCCESS == ret);
-   }
-  }
+  holds_.reset();
   block_ids_.reset();
   addr_.reset();
 }
@@ -100,18 +93,18 @@ int ObObjectsWriteCtx::set_addr(const ObMetaDiskAddr &addr)
   return ret;
 }
 
-int ObObjectsWriteCtx::add_object_id(const blocksstable::MacroBlockId &object_id)
+int ObObjectsWriteCtx::add_object_id(const MacroBlockId &id, const BlockHold &existing)
 {
   int ret = OB_SUCCESS;
-  const int64_t cnt = block_ids_.count();
-  if (OB_UNLIKELY(!object_id.is_valid())) {
+  const int64_t count = block_ids_.count();
+  BlockHold hold = existing;
+  if (!id.is_valid()) {
     ret = OB_INVALID_ARGUMENT;
-  } else if (cnt > 0 && object_id == block_ids_.at(cnt - 1)) {
-    // skip, link handle uses one write_ctx to record all blocks' id sequentially
-  } else if (OB_FAIL(block_ids_.push_back(object_id))) {
-  } else if (OB_FAIL(OB_SERVER_BLOCK_MGR.inc_ref(object_id))) {
+  } else if (count > 0 && id == block_ids_.at(count - 1)) {
+  } else if (!hold && OB_FAIL(retain_block(id, hold))) {
+  } else if (OB_FAIL(block_ids_.push_back(id))) {
+  } else if (OB_FAIL(holds_.push_back(hold))) {
     block_ids_.pop_back();
-    LOG_ERROR("Fail to inc macro block ref cnt", K(ret));
   }
   return ret;
 }
@@ -122,12 +115,10 @@ int ObObjectsWriteCtx::assign(const ObObjectsWriteCtx &other)
   if (this != &other) {
     clear();
     if (OB_FAIL(set_addr(other.addr_))) {
-    } else {
-      for (int64_t i = 0; OB_SUCC(ret) && i < other.block_ids_.count(); ++i) {
-        if (OB_FAIL(add_object_id(other.block_ids_.at(i)))) {
-        }
-      }
+    } else if (OB_FAIL(block_ids_.assign(other.block_ids_))) {
+    } else if (OB_FAIL(holds_.assign(other.holds_))) {
     }
+    if (OB_FAIL(ret)) { clear(); }
   }
   return ret;
 }
@@ -395,7 +386,8 @@ int ObObjectWriteHandle::get_write_ctx(ObObjectsWriteCtx &write_ctx)
   } else if (OB_FAIL(write_ctx.set_addr(addrs_.at(0)))) {
   } else {
     for (int64_t i = 0; OB_SUCC(ret) && i < object_handles_.count(); ++i) {
-      if (OB_FAIL(write_ctx.add_object_id(object_handles_.at(i).get_macro_id()))) {
+      const auto &handle = object_handles_.at(i);
+      if (OB_FAIL(write_ctx.add_object_id(handle.get_macro_id(), handle.block_hold()))) {
       }
     }
   }
@@ -932,7 +924,7 @@ int ObObjectReaderWriter::inner_write_block(
         } else if (OB_FAIL(object_io_handle.add_meta_addr(addr))) {
         } else if (OB_FAIL(write_session.data_.advance(store_size))) {
         } else if (OB_FAIL(write_ctx.set_addr(addr))) {
-        } else if (OB_FAIL(write_ctx.add_object_id(addr.block_id()))) {
+        } else if (OB_FAIL(write_ctx.add_object_id(addr.block_id(), object_handle_.block_hold()))) {
         } else {
           offset_ += store_size;
         }

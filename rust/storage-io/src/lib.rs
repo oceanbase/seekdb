@@ -33,9 +33,11 @@ pub mod statistics;
 
 pub use block_file::{
     BlockConfig, BlockFile, BlockGroup, BlockId, BlockKind, BlockMember, BlockRegion, BlockSnapshot,
-    ReleaseOutcome, SpaceBudget,
+    SpaceBudget,
     UnmarkedBlockFile,
 };
+#[cfg(test)]
+pub(crate) use block_file::ReleaseOutcome;
 pub use header::{encode_block_header, validate_block_header, HEADER_PAGE_SIZE};
 pub use service::{
     AdmissionLimits, CancelOutcome, CompletionRequirement, CompletionStatus, Config, ConfigError,

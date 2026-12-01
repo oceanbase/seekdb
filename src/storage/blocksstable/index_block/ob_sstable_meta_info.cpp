@@ -719,25 +719,6 @@ int ObSSTableMacroInfo::persist_block_ids(
   return ret;
 }
 
-void ObSSTableMacroInfo::dec_linked_block_ref_cnt()
-{
-  int ret = OB_SUCCESS;
-  int64_t idx = 0;
-  if (0 == linked_block_count_) {
-    // skip the decrease
-  } else if (OB_ISNULL(linked_block_ids_)) {
-    ret = OB_ERR_UNEXPECTED;
-    LOG_ERROR("linked_block_ids is null, but linked_block_count_ is not 0", K(linked_block_count_));
-  } else {
-    for (; idx < linked_block_count_; idx++) {
-      const MacroBlockId &macro_id = linked_block_ids_[idx];
-      if (OB_FAIL(OB_SERVER_BLOCK_MGR.dec_ref(macro_id))) {
-      }
-    }
-  }
-}
-
-
 int ObSSTableMacroInfo::save_linked_block_list(
     const common::ObIArray<MacroBlockId> &list,
     common::ObArenaAllocator &allocator)

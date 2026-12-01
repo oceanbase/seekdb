@@ -710,7 +710,6 @@ int ObStorageMetaMemMgr::gc_tablets_in_queue(bool &all_tablet_cleaned)
 void *ObStorageMetaMemMgr::release_tablet(ObTablet *tablet, const bool return_buf_ptr_after_release)
 {
   void *free_obj = nullptr;
-  tablet->dec_macro_ref_cnt();
   ObIAllocator *allocator = tablet->get_allocator();
   if (OB_ISNULL(allocator)) {
     if (return_buf_ptr_after_release) {

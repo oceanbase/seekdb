@@ -568,9 +568,6 @@ int ObTabletPointerMap::get_meta_obj_with_external_memory(
             guard.set_obj(t, &allocator, t3m);
           }
         }  // write lock end
-        if ((CLICK_FAIL(ret) && OB_NOT_NULL(t)) || need_free_obj) {
-          t->dec_macro_ref_cnt();
-        }
       } while (OB_ITEM_NOT_MATCH == ret);
       if ((CLICK_FAIL(ret) && OB_NOT_NULL(t)) || need_free_obj) {
         t->~ObTablet();

@@ -1204,9 +1204,13 @@ fn published_group_and_inflight_read_keep_block_alive_after_writer_drops() {
         .unwrap();
     owner.region(id, 0..4).unwrap().write_at(b"keep", 0).result.unwrap();
     let published = owner.hold(&[data_member(id), data_member(id)]).unwrap();
+    published.set_published(true);
+    assert_eq!(owner.snapshot().published_data_blocks, 1);
     let reader = published.clone();
     drop(writer);
+    published.set_published(false);
     drop(published);
+    assert_eq!(owner.snapshot().published_data_blocks, 0);
     assert!(matches!(owner.allocate(), Err(BlockError::Exhausted)));
     let read = owner.region(id, 0..4).unwrap();
     drop(reader);

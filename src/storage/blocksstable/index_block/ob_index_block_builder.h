@@ -237,6 +237,8 @@ public:
   ObIndexTreeRootBlockDesc data_root_desc_;
   common::ObSEArray<MacroBlockId, DEFAULT_MACRO_BLOCK_CNT> data_block_ids_;
   common::ObSEArray<MacroBlockId, DEFAULT_MACRO_BLOCK_CNT> other_block_ids_;
+  common::ObSEArray<BlockHold, DEFAULT_MACRO_BLOCK_CNT> data_block_holds_;
+  common::ObSEArray<BlockHold, DEFAULT_MACRO_BLOCK_CNT> other_block_holds_;
   int64_t index_blocks_cnt_;
   int64_t data_blocks_cnt_;
   int64_t micro_block_cnt_;

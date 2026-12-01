@@ -381,7 +381,7 @@ int ObMacroBlockWriter::ObDefaultMacroBlockFlusher::write_disk(ObMacroBlock& mac
     }
   }
   if (OB_FAIL(ret)) {
-  } else if (OB_FAIL(macro_block_writer_->post_flush_normal_macro_block(macro_block, macro_handle_->get_macro_id()))) {
+  } else if (OB_FAIL(macro_block_writer_->post_flush_normal_macro_block(macro_block, *macro_handle_))) {
   } else if (need_flush_macro) {
     macro_block.print_flush_log(*macro_handle_);
   }
@@ -1781,9 +1781,10 @@ int ObMacroBlockWriter::post_flush_small_sstable_data_macro_block(
 }
 
 int ObMacroBlockWriter::post_flush_normal_macro_block(const ObMacroBlock &macro_block,
-                                                      const MacroBlockId &macro_block_id)
+                                                      const ObStorageObjectHandle &handle)
 {
   int ret = OB_SUCCESS;
+  const MacroBlockId &macro_block_id = handle.get_macro_id();
   const bool need_alloc_block = is_alloc_block_needed();
   if (OB_UNLIKELY(!macro_block_id.is_valid())) {
     ret = OB_INVALID_ARGUMENT;
@@ -1791,7 +1792,7 @@ int ObMacroBlockWriter::post_flush_normal_macro_block(const ObMacroBlock &macro_
   } else if (OB_NOT_NULL(builder_)
       && OB_FAIL(builder_->append_meta_row_to_dumper(macro_block_id))) {
     STORAGE_LOG(WARN, "builder fail to append meta to to dumper.", K(ret));
-  } else if (need_alloc_block && OB_FAIL(block_write_ctx_.add_macro_block_id(macro_block_id))) {
+  } else if (need_alloc_block && OB_FAIL(block_write_ctx_.add_macro_block(handle))) {
     STORAGE_LOG(WARN, "fail to add macro id", K(ret), "macro id", macro_block_id);
   } else if (OB_FAIL(prewarm_and_cluster_micro_blocks(macro_block, macro_block_id))) {
   }

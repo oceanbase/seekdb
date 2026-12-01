@@ -251,7 +251,7 @@ int ObStandbyRestoreMacroBlockWriter::write_macro_block_(
 
     if (OB_FAIL(OB_SERVER_BLOCK_MGR.async_write_object(write_info, write_handle))) {
       LOG_WARN("fail to async write block", K(ret), K(write_info), K(write_handle));
-    } else if (OB_FAIL(copied_ctx.add_macro_block_id(write_handle.get_macro_id()))) {
+    } else if (OB_FAIL(copied_ctx.add_macro_block(write_handle))) {
       LOG_WARN("fail to add macro id", K(ret), "macro id", write_handle.get_macro_id());
     } else if (OB_FAIL(append_macro_row_(data.data(), data.capacity(), write_handle.get_macro_id()))) {
       LOG_WARN("failed to append macro row", K(ret), K(write_handle));
