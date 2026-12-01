@@ -82,7 +82,7 @@ public:
   static const uint32_t MAX_WKT_LEN = 4096;
 
   explicit ObSrsService()
-    : alloc_("SrsService"), sql_proxy_(nullptr), inited_(false),
+    : sql_proxy_(nullptr), inited_(false),
       last_sys_snapshot_(nullptr),
       srs_old_snapshots_(&mode_arena_, common::ObModIds::OB_MODULE_PAGE_ALLOCATOR),
       srs_stale_(true), infinite_plane_() {}
@@ -108,7 +108,6 @@ private:
   void recycle_old_snapshots();
 
   common::ObFIFOAllocator allocator_;
-  common::ObArenaAllocator alloc_;
   common::ObMySQLProxy *sql_proxy_;
   bool inited_;
   common::ModulePageAllocator page_allocator_;

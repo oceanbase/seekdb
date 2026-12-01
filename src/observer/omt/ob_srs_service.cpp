@@ -49,7 +49,10 @@ void ObSrsService::destroy()
       allocator_.free(last_sys_snapshot_);
       last_sys_snapshot_ = NULL;
     }
-    allocator_.~ObFIFOAllocator();
+    srs_old_snapshots_.clear();
+    mode_arena_.reset();
+    allocator_.reset();
+    inited_ = false;
   }
 }
 
@@ -60,7 +63,7 @@ int ObSrsService::init()
   lib::ObMemAttr mem_attr("SrsService");
   if (inited_) {
     ret = OB_INIT_TWICE;
-  } else if (OB_FAIL(allocator_.init(&alloc_, OB_MALLOC_MIDDLE_BLOCK_SIZE, mem_attr))) {
+  } else if (OB_FAIL(allocator_.init(nullptr, MIDDLE_BLOCK_SIZE, mem_attr))) {
   } else {
     page_allocator_.set_allocator(&allocator_);
     page_allocator_.set_attr(mem_attr);
@@ -130,13 +133,9 @@ int ObSrsService::refresh_sys_srs()
       if (last_sys_snapshot_->get_ref_count() > 0) {
         if (OB_FAIL(srs_old_snapshots_.push_back(last_sys_snapshot_))) {
         }
-      }
-      if (OB_SUCC(ret)) {
-        // ref_count > 0: already pushed to old queue; == 0: safe to free
-        if (last_sys_snapshot_->get_ref_count() <= 0) {
-          last_sys_snapshot_->~ObSrsCacheSnapShot();
-          allocator_.free(last_sys_snapshot_);
-        }
+      } else {
+        last_sys_snapshot_->~ObSrsCacheSnapShot();
+        allocator_.free(last_sys_snapshot_);
       }
     }
     if (OB_SUCC(ret)) {
@@ -151,6 +150,9 @@ int ObSrsService::refresh_sys_srs()
       }
       LOG_INFO("[SRS] refresh succeeded", K(srs->get_srs_count()),
                K(srs_old_snapshots_.size()));
+    } else {
+      srs->~ObSrsCacheSnapShot();
+      allocator_.free(srs);
     }
   }
   return ret;
