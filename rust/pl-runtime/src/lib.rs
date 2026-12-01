@@ -243,6 +243,8 @@ struct Frame {
 
 struct ActiveHandler {
     body: std::ops::Range<Address>,
+    origin: Address,
+    depth: usize,
     resume: Address,
     condition: Condition,
 }
@@ -352,7 +354,21 @@ impl Frame {
             {
                 continue;
             }
-            let Some(rank) = handler.rank(self.next, &condition) else {
+            let rank = handler
+                .rank(self.next, &condition)
+                .map(|rank| (true, rank))
+                .or_else(|| {
+                    // An enclosing handler can catch a failure from a relocated handler body.
+                    // Give precedence to bindings for the actual statement and its continuation.
+                    self.handlers.iter().rev().find_map(|active| {
+                        if handler.depth < active.depth {
+                            handler.rank(active.origin, &condition).map(|rank| (false, rank))
+                        } else {
+                            None
+                        }
+                    })
+                });
+            let Some(rank) = rank else {
                 continue;
             };
             if best.is_none_or(|(previous, _)| rank > previous) {
@@ -371,6 +387,8 @@ impl Frame {
         }
         self.handlers.push(ActiveHandler {
             body: handler.entry..handler.body_end,
+            origin: self.next,
+            depth: handler.depth,
             resume: handler.resume,
             condition,
         });

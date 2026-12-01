@@ -10,6 +10,8 @@ SELECT @n;
 SHOW WARNINGS;
 Level	Code	Message
 CALL warning_resignal(@n);
+Warnings:
+Warning	1642	warn
 SHOW WARNINGS;
 Level	Code	Message
 Warning	1642	warn

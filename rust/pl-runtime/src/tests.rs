@@ -306,7 +306,7 @@ fn resignal_keeps_the_condition_and_an_exit_handler_skips_the_body() {
     .unwrap()
     .with_handlers(vec![
         Handler {
-            protected: 0..4,
+            protected: 0..1,
             depth: 1,
             entry: 4,
             body_end: 6,
