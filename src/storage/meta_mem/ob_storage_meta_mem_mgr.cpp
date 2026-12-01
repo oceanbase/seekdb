@@ -154,7 +154,7 @@ ObStorageMetaMemMgr::ObStorageMetaMemMgr(storage_io::BlockOwner &block_file)
     bucket_lock_(),
     block_file_(block_file),
     full_tablet_creator_(*this),
-    tablet_map_(),
+    tablet_map_(*this),
     flying_tablet_map_(FLYING_TABLET_THRESHOLD),
     external_tablet_cnt_map_(),
     gc_timer_(),

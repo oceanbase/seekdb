@@ -25,8 +25,8 @@ using namespace blocksstable;
 namespace storage
 {
 
-ObTabletPointerMap::ObTabletPointerMap()
-    : ObResourceMap<ObTabletMapKey, ObTabletPointer>(), max_count_(0)
+ObTabletPointerMap::ObTabletPointerMap(ObStorageMetaMemMgr &meta_mem_mgr)
+    : ObResourceMap<ObTabletMapKey, ObTabletPointer>(), meta_mem_mgr_(meta_mem_mgr), max_count_(0)
 {
 }
 
@@ -526,13 +526,12 @@ int ObTabletPointerMap::get_meta_obj_with_external_memory(
     } else {
       bool need_free_obj = false;
       ObTablet *t = new (buf) ObTablet(true /*is_external_tablet*/);
-      t->bind_block_file(t_ptr->obj_.t3m_->block_file());
+      t->bind_block_file(meta_mem_mgr_.block_file());
       do {
         t->reset();
         if (CLICK_FAIL(load_meta_obj(key, t_ptr, allocator, disk_addr, t))) {
           STORAGE_LOG(WARN, "load obj from disk fail", K(ret), K(key), KPC(t_ptr), K(lbt()));
         } else {
-          ObStorageMetaMemMgr *t3m = ::oceanbase::share::server_service<::oceanbase::storage::ObStorageMetaMemMgr>();
           ObTabletPointerHandle tmp_ptr_hdl(*this);
           common::ObBucketHashWLockGuard lock_guard(ResourceMap::bucket_lock_, hash_val);
           // some other thread finish loading
@@ -561,12 +560,12 @@ int ObTabletPointerMap::get_meta_obj_with_external_memory(
             }
           } else if (CLICK_FAIL(t->deserialize_post_work(allocator))) {
             STORAGE_LOG(WARN, "fail to deserialize post work", K(ret), KP(t));
-          } else if (CLICK_FAIL(t3m->inc_external_tablet_cnt(t->get_tablet_id().id()))) {
+          } else if (CLICK_FAIL(meta_mem_mgr_.inc_external_tablet_cnt(t->get_tablet_id().id()))) {
             // TODO FEIDU t->pointer_hdl_.reset(); (external tablet should not hold tablet_pointer)
             // !CAUTION: t3m->inc_external_tablet_cnt must be the last step which can modify ret; or, we have to dec_external_tablet_cnt in the failure process
             STORAGE_LOG(WARN, "fail to inc external tablet cnt", K(ret), KP(t), KPC(t));
           } else {
-            guard.set_obj(t, &allocator, t3m);
+            guard.set_obj(t, &allocator, &meta_mem_mgr_);
           }
         }  // write lock end
       } while (OB_ITEM_NOT_MATCH == ret);

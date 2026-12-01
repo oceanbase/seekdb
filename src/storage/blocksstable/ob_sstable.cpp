@@ -17,6 +17,7 @@
 #define USING_LOG_PREFIX STORAGE
 
 #include "ob_sstable.h"
+#include "share/io_request.h"
 #include "share/rc/ob_server_runtime.h"
 #include "storage/access/ob_sstable_multi_version_row_iterator.h"
 #include "storage/access/ob_sstable_row_lock_checker.h"

@@ -41,11 +41,13 @@ public:
   ObTabletAttr tablet_attr_;
 };
 
+class ObStorageMetaMemMgr;
+
 class ObTabletPointerMap : public ObResourceMap<ObTabletMapKey, ObTabletPointer>
 {
 public:
   typedef ObResourceMap<ObTabletMapKey, ObTabletPointer> ResourceMap;
-  ObTabletPointerMap();
+  explicit ObTabletPointerMap(ObStorageMetaMemMgr &meta_mem_mgr);
   int set(const ObTabletMapKey &key, ObTabletPointer &ptr);  // overwrite
   int erase(const ObTabletMapKey &key, ObMetaObjGuard<ObTablet> &guard);
   int exist(const ObTabletMapKey &key, bool &is_exist);
@@ -115,10 +117,8 @@ private:
       bool &is_in_memory);
   int inner_erase(const ObTabletMapKey &key);
 
-public:
-  using ObResourceMap<ObTabletMapKey, ObTabletPointer>::ObResourceMap;
-
 private:
+  ObStorageMetaMemMgr &meta_mem_mgr_;
   int64_t max_count_;
 };
 
