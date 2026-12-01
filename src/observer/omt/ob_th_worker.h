@@ -17,7 +17,9 @@
 #ifndef _OCEABASE_OBSERVER_OMT_OB_TH_WORKER_H_
 #define _OCEABASE_OBSERVER_OMT_OB_TH_WORKER_H_
 
+#ifndef _WIN32
 #include <pthread.h>
+#endif
 #include "lib/worker.h"
 #include "lib/lock/ob_thread_cond.h"
 #include "rpc/ob_request.h"

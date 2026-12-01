@@ -20,7 +20,9 @@
 #include <inttypes.h>
 #include "lib/utility/ob_print_utils.h"
 
+#ifndef _WIN32
 #include <pthread.h>
+#endif
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>

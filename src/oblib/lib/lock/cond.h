@@ -16,7 +16,12 @@
 
 #ifndef COND_H
 #define COND_H
+#ifdef _WIN32
+#include <condition_variable>
+#include <mutex>
+#else
 #include <pthread.h>
+#endif
 #include <time.h>
 #include "lib/time/Time.h"
 #include "lib/ob_define.h"
@@ -78,14 +83,34 @@ private:
   template <typename M> bool wait_impl(const M&) const;
   template <typename M> bool timed_wait_impl(const M&, const ObSysTime&) const;
 
+#ifdef _WIN32
+  mutable std::condition_variable _cond;
+#else
   mutable pthread_cond_t _cond;
   mutable pthread_condattr_t _attr;
+#endif
 };
 
 template <typename M> inline bool
 Cond::wait_impl(const M& mutex) const
 {
   bool ret = true;
+#ifdef _WIN32
+  typedef typename M::LockState LockState;
+
+  LockState state;
+  mutex.unlock(state);
+  {
+    // unlock(LockState&) only records the mutex; it is still held here.
+    // adopt_lock + release() lets std::condition_variable do the atomic
+    // unlock/wait/relock and keeps the mutex locked on return, matching the
+    // pthread_cond_wait contract.
+    std::unique_lock<std::mutex> ul(*state.mutex, std::adopt_lock);
+    _cond.wait(ul);
+    (void)ul.release();
+  }
+  mutex.lock(state);
+#else
   typedef typename M::LockState LockState;
 
   LockState state;
@@ -97,6 +122,7 @@ Cond::wait_impl(const M& mutex) const
     _OB_LOG(ERROR,"%s","ThreadSyscallException");
     ret = false;
   }
+#endif
   return ret;
 }
 

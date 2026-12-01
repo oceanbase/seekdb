@@ -117,8 +117,13 @@ static inline int ob_win_setsockopt(SOCKET s, int level, int optname,
 #endif
 #endif
 // Platform-specific headers - pthread
-#if defined(__APPLE__) || defined(_WIN32) || defined(__EMSCRIPTEN__)
+#if defined(__APPLE__) || defined(__EMSCRIPTEN__)
 #include <pthread.h>
+#endif
+#ifdef _WIN32
+// ob_pthread_cond_timedwait_us uses std::condition_variable/std::mutex on Windows
+#include <condition_variable>
+#include <mutex>
 #endif
 // Define __INT64_C if not available (e.g., on macOS)
 #ifndef __INT64_C
@@ -1993,6 +1998,16 @@ inline bool is_x86() {
 #define DISABLE_WARNING_GCC_POP _Pragma("GCC diagnostic pop")
 #define DISABLE_WARNING_GCC_ATTRIBUTES DISABLE_WARNING_GCC("-Wattributes")
 
+#if defined(_WIN32)
+// Portable timed wait with relative timeout in microseconds.
+// On Windows the condition variable is std::condition_variable (devdeps-pthreads
+// removed); the helper name is kept so call sites do not change. The waiting
+// mutex must be held by the caller and is still held on return.
+int ob_pthread_cond_timedwait_us(std::condition_variable *__restrict __cond,
+                                 std::mutex *__restrict __mutex,
+                                 int64_t timeout_us,
+                                 bool use_monotonic = false);
+#else
 extern "C" {
 // Portable timed wait with relative timeout in microseconds.
 // On macOS, uses pthread_cond_timedwait_relative_np to avoid clock drift issues.
@@ -2004,6 +2019,7 @@ extern int ob_pthread_cond_timedwait_us(pthread_cond_t *__restrict __cond,
                                         int64_t timeout_us,
                                         bool use_monotonic = false);
 }
+#endif // _WIN32
 
 
 #endif // OCEANBASE_COMMON_DEFINE_H_

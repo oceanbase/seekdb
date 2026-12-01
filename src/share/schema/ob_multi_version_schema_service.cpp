@@ -79,14 +79,18 @@ const char *ObMultiVersionSchemaService::print_refresh_schema_mode(const Refresh
 ObSchemaConstructTask::ObSchemaConstructTask()
 {
   schema_tasks_.set_attr(ObMemAttr("SchemaTasks", ObCtxIds::SCHEMA_SERVICE));
+#ifndef _WIN32
   (void)pthread_mutex_init(&schema_mutex_, NULL);
   (void)pthread_cond_init(&schema_cond_, NULL);
+#endif
 }
 
 ObSchemaConstructTask::~ObSchemaConstructTask()
 {
+#ifndef _WIN32
   (void)pthread_mutex_destroy(&schema_mutex_);
   (void)pthread_cond_destroy(&schema_cond_);
+#endif
 }
 
 ObSchemaConstructTask& ObSchemaConstructTask::get_instance()
@@ -134,12 +138,20 @@ void ObSchemaConstructTask::cc_after(const int64_t version)
 
 void ObSchemaConstructTask::lock()
 {
+#ifndef _WIN32
   (void)pthread_mutex_lock(&schema_mutex_);
+#else
+  schema_mutex_.lock();
+#endif
 }
 
 void ObSchemaConstructTask::unlock()
 {
+#ifndef _WIN32
   (void)pthread_mutex_unlock(&schema_mutex_);
+#else
+  schema_mutex_.unlock();
+#endif
 }
 
 void ObSchemaConstructTask::wait(const int64_t version)
@@ -157,7 +169,11 @@ void ObSchemaConstructTask::wakeup(const int64_t version)
   if (dbg_construct_task) {
     LOG_WARN_RET(OB_SUCCESS, "task: wakingup", K(version), K(count()));
   }
+#ifdef _WIN32
+  schema_cond_.notify_all();
+#else
   (void)pthread_cond_broadcast(&schema_cond_);
+#endif
 }
 
 int ObSchemaConstructTask::get_idx(int64_t id)

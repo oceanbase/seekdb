@@ -22,7 +22,13 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <errno.h>
+#ifndef _WIN32
 #include <pthread.h>
+#else
+#include <mutex>
+#include <condition_variable>
+#include <chrono>
+#endif
 #ifndef _WIN32
 #include <sys/time.h>
 #else
@@ -145,6 +151,11 @@ int get_chained_hash_value(const bool inited, const Key &key, Node *bucket, Valu
 }
 // Keep native synchronization lifetime inside the owning wrapper, rather than
 // making the container decide which platforms need resource cleanup.
+// On Windows the pthread-native overloads are gone together with the
+// devdeps-pthreads dependency; the generic template fallback below covers
+// std::mutex / std::shared_mutex / ob_pthread_spinlock_t / std::condition_variable,
+// which are all ready after construction and need no explicit destroy.
+#if !defined(_WIN32)
 inline int init_hash_sync(pthread_rwlock_t &value) { return pthread_rwlock_init(&value, NULL); }
 inline int init_hash_sync(pthread_mutex_t &value) { return pthread_mutex_init(&value, NULL); }
 #if !defined(__APPLE__)
@@ -152,14 +163,17 @@ inline int init_hash_sync(pthread_mutex_t &value) { return pthread_mutex_init(&v
 inline int init_hash_sync(pthread_spinlock_t &value) { return pthread_spin_init(&value, PTHREAD_PROCESS_PRIVATE); }
 #endif
 inline int init_hash_sync(pthread_cond_t &value) { return pthread_cond_init(&value, NULL); }
+#endif
 template <typename T> inline int init_hash_sync(T &) { return 0; }
 
+#if !defined(_WIN32)
 inline void destroy_hash_sync(pthread_rwlock_t &value) { pthread_rwlock_destroy(&value); }
 inline void destroy_hash_sync(pthread_mutex_t &value) { pthread_mutex_destroy(&value); }
 #if !defined(__APPLE__)
 inline void destroy_hash_sync(pthread_spinlock_t &value) { pthread_spin_destroy(&value); }
 #endif
 inline void destroy_hash_sync(pthread_cond_t &value) { pthread_cond_destroy(&value); }
+#endif
 template <typename T> inline void destroy_hash_sync(T &) {}
 
 template <typename T>
@@ -220,9 +234,9 @@ enum
 class SpinLocker
 {
 public:
-  explicit SpinLocker(pthread_spinlock_t &spin) : succ_(false), spin_(NULL)
+  explicit SpinLocker(ob_pthread_spinlock_t &spin) : succ_(false), spin_(NULL)
   {
-    int pret = pthread_spin_lock(&spin);
+    int pret = ob_pthread_spin_lock(&spin);
     if (0 != pret) {
       HASH_WRITE_LOG_RET(HASH_WARNING, OB_ERR_SYS, "lock spin fail errno=%u", pret);
     } else {
@@ -234,7 +248,7 @@ public:
   ~SpinLocker()
   {
     if (NULL != spin_) {
-      pthread_spin_unlock(spin_);
+      ob_pthread_spin_unlock(spin_);
       //HASH_WRITE_LOG(HASH_DEBUG, "unlock spin succ spin=%p", spin_);
     }
   }
@@ -246,9 +260,38 @@ private:
   SpinLocker() {}
 private:
   bool succ_;
-  pthread_spinlock_t *spin_;
+  ob_pthread_spinlock_t *spin_;
 };
 
+#ifdef _WIN32
+class MutexLocker
+{
+public:
+  explicit MutexLocker(std::mutex &mutex) : succ_(false), mutex_(NULL)
+  {
+    // std::mutex::lock() has no error return; treat the acquisition as always
+    // successful, matching the pthreads4w behaviour it replaces.
+    mutex.lock();
+    mutex_ = &mutex;
+    succ_ = true;
+  }
+  ~MutexLocker()
+  {
+    if (NULL != mutex_) {
+      mutex_->unlock();
+    }
+  }
+  bool lock_succ() const
+  {
+    return succ_;
+  }
+private:
+  MutexLocker() {}
+private:
+  bool succ_;
+  std::mutex *mutex_;
+};
+#else
 class MutexLocker
 {
 public:
@@ -280,7 +323,37 @@ private:
   bool succ_;
   pthread_mutex_t *mutex_;
 };
+#endif
 
+#ifdef _WIN32
+class MutexWaiter
+{
+public:
+  MutexWaiter() {}
+  ~MutexWaiter() {}
+  int operator()(std::condition_variable &cond, std::mutex &lock, struct timespec &ts)
+  {
+    // Callers pass an absolute epoch-microseconds deadline in ts (see the
+    // microseconds_to_ts users); std::condition_variable waits on a relative
+    // duration, so convert it back and clamp to a non-negative wait.
+    struct timeval now_tv;
+    (void)gettimeofday(&now_tv, NULL);
+    const int64_t abs_us = (int64_t)ts.tv_sec * 1000000 + (int64_t)ts.tv_nsec / 1000;
+    const int64_t now_us = (int64_t)now_tv.tv_sec * 1000000 + (int64_t)now_tv.tv_usec;
+    int64_t rel_us = abs_us - now_us;
+    if (rel_us < 0) {
+      rel_us = 0;
+    }
+    // The caller holds the mutex (bucket_lock_cond); adopt_lock hands it to
+    // the condition_variable and release() keeps it locked on return, matching
+    // the pthread_cond_timedwait contract.
+    std::unique_lock<std::mutex> ul(lock, std::adopt_lock);
+    const std::cv_status status = cond.wait_for(ul, std::chrono::microseconds(rel_us));
+    (void)ul.release();
+    return (std::cv_status::timeout == status) ? ETIMEDOUT : 0;
+  }
+};
+#else
 class MutexWaiter
 {
 public:
@@ -291,7 +364,21 @@ public:
     return pthread_cond_timedwait(&cond, &lock, &ts);
   }
 };
+#endif
 
+#ifdef _WIN32
+class MutexBroadCaster
+{
+public:
+  MutexBroadCaster() {}
+  ~MutexBroadCaster() {}
+  int operator()(std::condition_variable &cond)
+  {
+    cond.notify_all();
+    return 0;
+  }
+};
+#else
 class MutexBroadCaster
 {
 public:
@@ -302,7 +389,9 @@ public:
     return pthread_cond_broadcast(&cond);
   }
 };
+#endif
 
+#if !defined(_WIN32)
 class ReadLocker
 {
 public:
@@ -373,12 +462,7 @@ public:
   explicit RWLockIniter(pthread_rwlock_t &rwlock) : succ_(false)
   {
     if (0 != pthread_rwlock_init(&rwlock, NULL)) {
-#ifdef _WIN32
-      // Windows PThreads4W: pthread_rwlock_t is a struct pointer, cast to void* for %p
       HASH_WRITE_LOG_RET(HASH_WARNING, OB_ERR_SYS, "init rwlock fail errno=%u rwlock=%p", errno, (void*)&rwlock);
-#else
-      HASH_WRITE_LOG_RET(HASH_WARNING, OB_ERR_SYS, "init rwlock fail errno=%u rwlock=%p", errno, &rwlock);
-#endif
     } else {
       succ_ = true;
     }
@@ -392,6 +476,7 @@ private:
 private:
   bool succ_;
 };
+#endif // !defined(_WIN32)
 
 class LatchReadLocker
 {
@@ -518,15 +603,10 @@ private:
 class SpinIniter
 {
 public:
-  explicit SpinIniter(pthread_spinlock_t &spin) : succ_(false)
+  explicit SpinIniter(ob_pthread_spinlock_t &spin) : succ_(false)
   {
-    if (0 != pthread_spin_init(&spin, PTHREAD_PROCESS_PRIVATE)) {
-#ifdef _WIN32
-      // Windows PThreads4W: pthread_spinlock_t is a struct pointer, cast to void* for %p
+    if (0 != ob_pthread_spin_init(&spin, PTHREAD_PROCESS_PRIVATE)) {
       HASH_WRITE_LOG_RET(HASH_WARNING, OB_ERR_SYS, "init mutex fail errno=%u spin=%p", errno, (void*)&spin);
-#else
-      HASH_WRITE_LOG_RET(HASH_WARNING, OB_ERR_SYS, "init mutex fail errno=%u spin=%p", errno, &spin);
-#endif
     } else {
       succ_ = true;
     }
@@ -541,18 +621,32 @@ private:
   bool succ_;
 };
 
+#ifdef _WIN32
+class MutexIniter
+{
+public:
+  explicit MutexIniter(std::mutex &mutex) : succ_(true)
+  {
+    (void)mutex;
+    // std::mutex is ready after construction; nothing to initialize.
+  }
+  bool lock_succ() const
+  {
+    return succ_;
+  }
+private:
+  MutexIniter();
+private:
+  bool succ_;
+};
+#else
 class MutexIniter
 {
 public:
   explicit MutexIniter(pthread_mutex_t &mutex) : succ_(false)
   {
     if (0 != pthread_mutex_init(&mutex, NULL)) {
-#ifdef _WIN32
-      // Windows PThreads4W: pthread_mutex_t is a struct pointer, cast to void* for %p
       HASH_WRITE_LOG_RET(HASH_WARNING, OB_ERR_SYS, "init mutex fail errno=%u mutex=%p", errno, (void*)&mutex);
-#else
-      HASH_WRITE_LOG_RET(HASH_WARNING, OB_ERR_SYS, "init mutex fail errno=%u mutex=%p", errno, &mutex);
-#endif
     } else {
       succ_ = true;
     }
@@ -566,6 +660,7 @@ private:
 private:
   bool succ_;
 };
+#endif
 
 class NLock
 {
@@ -605,6 +700,7 @@ private:
 class NullLocker
 {
 public:
+#ifndef _WIN32
   explicit NullLocker(pthread_mutex_t &mutex)
   {
     pthread_mutex_t *usr = NULL;
@@ -612,6 +708,7 @@ public:
     UNUSED(usr);
     //HASH_WRITE_LOG(HASH_DEBUG, "nulllocker lock succ mutex=%p", &mutex);
   }
+#endif
   explicit NullLocker(NLock &nlock)
   {
     NLock *usr = NULL;
@@ -676,7 +773,11 @@ struct ReadWriteDefendMode
 {
   typedef MutexLocker readlocker;   // Use mutex for read (safe, but no concurrent reads)
   typedef MutexLocker writelocker;  // Use mutex for write
+#ifdef _WIN32
+  typedef std::mutex lock_type;
+#else
   typedef pthread_mutex_t lock_type;
+#endif
   typedef NCond cond_type;
   typedef MutexIniter lock_initer;
   typedef NWaiter<lock_type> cond_waiter;
@@ -704,6 +805,18 @@ struct SpinReadWriteDefendMode
   typedef NWaiter<lock_type> cond_waiter;
   typedef NBroadCaster cond_broadcaster;
 };
+#ifdef _WIN32
+struct SpinMutexDefendMode
+{
+  typedef NullLocker readlocker;
+  typedef SpinLocker writelocker;
+  typedef ob_pthread_spinlock_t lock_type;
+  typedef NCond cond_type;
+  typedef SpinIniter lock_initer;
+  typedef NWaiter<lock_type> cond_waiter;
+  typedef NBroadCaster cond_broadcaster;
+};
+#else
 struct SpinMutexDefendMode
 {
   typedef NullLocker readlocker;
@@ -714,6 +827,19 @@ struct SpinMutexDefendMode
   typedef NWaiter<lock_type> cond_waiter;
   typedef NBroadCaster cond_broadcaster;
 };
+#endif
+#ifdef _WIN32
+struct MultiWriteDefendMode
+{
+  typedef MutexLocker readlocker;
+  typedef MutexLocker writelocker;
+  typedef std::mutex lock_type;
+  typedef std::condition_variable cond_type;
+  typedef MutexIniter lock_initer;
+  typedef MutexWaiter cond_waiter;
+  typedef MutexBroadCaster cond_broadcaster;
+};
+#else
 struct MultiWriteDefendMode
 {
   typedef MutexLocker readlocker;
@@ -724,6 +850,7 @@ struct MultiWriteDefendMode
   typedef MutexWaiter cond_waiter;
   typedef MutexBroadCaster cond_broadcaster;
 };
+#endif
 struct NoPthreadDefendMode
 {
   typedef NullLocker readlocker;

@@ -17,7 +17,11 @@
 #ifndef MUTEX_H
 #define MUTEX_H
 
+#ifdef _WIN32
+#include <mutex>
+#else
 #include <pthread.h>
+#endif
 #include "lib/lock/ob_lock.h"
 
 namespace obutil
@@ -51,12 +55,20 @@ private:
 
   struct LockState
   {
+#ifdef _WIN32
+    std::mutex* mutex;
+#else
     pthread_mutex_t* mutex;
+#endif
   };
 
   void unlock(LockState&) const;
   void lock(LockState&) const;
+#ifdef _WIN32
+  mutable std::mutex _mutex;
+#else
   mutable pthread_mutex_t _mutex;
+#endif
 
   friend class Cond;
 };

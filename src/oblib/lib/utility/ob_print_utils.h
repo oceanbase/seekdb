@@ -416,6 +416,7 @@ int databuff_print_obj(char *buf, const int64_t buf_len, int64_t &pos, const T &
 }
 
 // Detect pthread-like types (opaque on macOS) to avoid calling to_string
+#ifndef _WIN32
 template <typename U>
 struct is_pthread_like {
   // An integral pthread_t typedef is indistinguishable from ordinary numbers.
@@ -435,6 +436,14 @@ struct is_pthread_like<_opaque_pthread_t *> {
 template <>
 struct is_pthread_like<const _opaque_pthread_t *> {
   static constexpr bool value = true;
+};
+#endif
+#else
+// pthread_t no longer exists on Windows (devdeps-pthreads removed); nothing is
+// pthread-like there.
+template <typename U>
+struct is_pthread_like {
+  static constexpr bool value = false;
 };
 #endif
 

@@ -16,6 +16,10 @@
 
 #ifndef  OCEANBASE_COMMON_QUEUE_THREAD_H_
 #define  OCEANBASE_COMMON_QUEUE_THREAD_H_
+#ifdef _WIN32
+#include <condition_variable>
+#include <mutex>
+#endif
 #ifdef __linux__
 #include <sys/epoll.h>
 #endif
@@ -40,8 +44,13 @@ public:
   int wait();
 private:
   volatile bool bcond_;
+#ifdef _WIN32
+  std::condition_variable cond_;
+  std::mutex mutex_;
+#else
   pthread_cond_t cond_;
   pthread_mutex_t mutex_;
+#endif
 } __attribute__((aligned(64)));
 
 }

@@ -440,6 +440,13 @@ void hex_dump(const void *data, const int32_t size,
   char addrstr[10] = {0};
   char hexstr[ 16 * 3 + 5] = {0};
   char charstr[16 * 1 + 5] = {0};
+#ifdef _WIN32
+  // pthread_t is gone on Windows (devdeps-pthreads removed); print the native
+  // thread id instead. POSIX keeps pthread_self() byte-identical.
+  const int64_t cur_thread_id = static_cast<int64_t>(GetCurrentThreadId());
+#else
+  const int64_t cur_thread_id = static_cast<int64_t>(reinterpret_cast<uintptr_t>(pthread_self()));
+#endif
 
   for (n = 1; n <= size; n++) {
     if (n % 16 == 1) {
@@ -469,10 +476,10 @@ void hex_dump(const void *data, const int32_t size,
       /* line completed */
       if (char_type)
         _OB_NUM_LEVEL_LOG(log_level, OB_SUCCESS, "[%" PRId64 "] [%4.4s]   %-50.50s  %s\n",
-                          pthread_self(), addrstr, hexstr, charstr);
+                          cur_thread_id, addrstr, hexstr, charstr);
       else
         _OB_NUM_LEVEL_LOG(log_level, OB_SUCCESS, "[%" PRId64 "] [%4.4s]   %-50.50s\n",
-                          pthread_self(), addrstr, hexstr);
+                          cur_thread_id, addrstr, hexstr);
       hexstr[0] = 0;
       charstr[0] = 0;
     } else if (n % 8 == 0) {
@@ -487,10 +494,10 @@ void hex_dump(const void *data, const int32_t size,
     /* print rest of buffer if not empty */
     if (char_type)
       _OB_NUM_LEVEL_LOG(log_level, OB_SUCCESS, "[%" PRId64 "] [%4.4s]   %-50.50s  %s\n",
-                        pthread_self(), addrstr, hexstr, charstr);
+                        cur_thread_id, addrstr, hexstr, charstr);
     else
       _OB_NUM_LEVEL_LOG(log_level, OB_SUCCESS, "[%" PRId64 "] [%4.4s]   %-50.50s\n",
-                        pthread_self(), addrstr, hexstr);
+                        cur_thread_id, addrstr, hexstr);
   }
 }
 int32_t parse_string_to_int_array(const char *line,

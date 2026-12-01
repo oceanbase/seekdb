@@ -51,8 +51,11 @@ typedef ObLockGuardWithTimeout<ObMutex> ObMutexGuardWithTimeout;
 } // end of namespace lib
 } // end of namespace oceanbase
 
-
 // belows for proxy
+// No callers anywhere in this repo (verified); kept for source compatibility.
+// Hidden on Windows where pthread_mutex_t no longer exists (devdeps-pthreads
+// removed).
+#ifndef _WIN32
 typedef pthread_mutex_t ObMutex0;
 
 namespace oceanbase
@@ -102,5 +105,6 @@ static inline bool mutex_try_acquire(ObMutex0 *m)
 
 } // end of namespace common
 } // end of namespace oceanbase
+#endif // !_WIN32
 
 #endif // OB_MUTEX_H_

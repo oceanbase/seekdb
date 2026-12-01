@@ -31,6 +31,16 @@ int ObThreadCond::init(const int32_t event_no)
   if (OB_UNLIKELY(is_inited_)) {
     ret = OB_INIT_TWICE;
     COMMON_LOG(WARN, "The thread cond has been inited, ", K(this), KCSTRING(common::lbt()), K(ret));
+#ifdef _WIN32
+  } else {
+    // std::mutex/std::condition_variable are ready after construction; the
+    // init/destroy flags below only keep the is_inited_ lifecycle intact.
+    (void)tmp_ret;
+    mutex_inited_ = true;
+    event_no_ = event_no;
+    cond_inited_ = true;
+    is_inited_ = true;
+#else
   } else if (!mutex_inited_ &&
       OB_UNLIKELY(0 != (tmp_ret = pthread_mutex_init(&mutex_, NULL)))) {
     ret = OB_ERR_SYS;
@@ -46,6 +56,7 @@ int ObThreadCond::init(const int32_t event_no)
       cond_inited_ = true;
       is_inited_ = true;
     }
+#endif
   }
 
   if (!is_inited_) {
@@ -57,6 +68,12 @@ int ObThreadCond::init(const int32_t event_no)
 void ObThreadCond::destroy()
 {
   int ret = 0;
+#ifdef _WIN32
+  // Nothing to release for std::mutex/std::condition_variable; keep the flag
+  // protocol so init() can be called again for reuse.
+  cond_inited_ = false;
+  mutex_inited_ = false;
+#else
   if (cond_inited_) {
     if (OB_UNLIKELY(0 != (ret = pthread_cond_destroy(&cond_)))) {
       COMMON_LOG(WARN, "Fail to destroy pthread cond, ", K(ret));
@@ -72,7 +89,7 @@ void ObThreadCond::destroy()
       mutex_inited_ = false;
     }
   }
-
+#endif
   is_inited_ = false;
 }
 
@@ -85,12 +102,35 @@ int ObThreadCond::wait_us(const uint64_t time_us)
     COMMON_LOG(WARN, "The thread cond has not been inited, ", K(ret), KCSTRING(lbt()));
   } else {
     if (0 == time_us) {
+#ifdef _WIN32
+      {
+        // The mutex is already held by the caller (lock()/ObThreadCondGuard);
+        // adopt_lock + release() hands it to the condition_variable and keeps
+        // it locked on return, matching the pthread_cond_wait contract.
+        std::unique_lock<std::mutex> ul(mutex_, std::adopt_lock);
+        cond_.wait(ul);
+        (void)ul.release();
+      }
+#else
       if (OB_UNLIKELY(0 != (tmp_ret = pthread_cond_wait(&cond_, &mutex_)))) {
         ret = OB_ERR_SYS;
         COMMON_LOG(WARN, "Fail to cond wait, ", K(tmp_ret), K(ret));
       }
+#endif
     } else {
-#ifdef __APPLE__
+#ifdef _WIN32
+      {
+        std::unique_lock<std::mutex> ul(mutex_, std::adopt_lock);
+        // steady_clock-based relative wait; no wall-clock jump sensitivity.
+        const std::cv_status status =
+            cond_.wait_for(ul, std::chrono::microseconds(time_us));
+        if (status == std::cv_status::timeout) {
+          ret = OB_TIMEOUT;
+        }
+        (void)ul.release();
+      }
+      (void)tmp_ret;
+#elif defined(__APPLE__)
       // On macOS, pthread_cond_timedwait uses gettimeofday internally and can have 
       // high overhead. Use pthread_cond_timedwait_relative_np instead, which:
       // 1. Takes a relative timeout (no need for gettimeofday to compute absolute time)
