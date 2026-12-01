@@ -16,121 +16,23 @@
 
 #define USING_LOG_PREFIX SQL_ENG
 #include "sql/engine/cmd/ob_outline_executor.h"
-#include "sql/engine/ob_physical_plan.h"
 #include "share/ob_local_ddl_serial_call.h"
 #include "query/command/ob_root_command_service.h"
 
+#include "share/ob_version.h"
 #include "sql/ob_sql.h"
-#include "sql/resolver/ddl/ob_create_outline_stmt.h"
-#include "sql/resolver/ddl/ob_alter_outline_stmt.h"
-#include "sql/resolver/ddl/ob_drop_outline_stmt.h"
+#include "sql/resolver/ddl/outline_command.h"
 #include "sql/optimizer/ob_log_plan.h"
 #include "sql/optimizer/stat/ob_opt_stat_manager.h"
-namespace oceanbase
-{
 
+namespace oceanbase::sql
+{
 using namespace common;
 using namespace share::schema;
 using namespace obcall;
-
-namespace sql
+namespace
 {
-
-
-int ObOutlineExecutor::generate_outline_info2(ObExecContext &ctx,
-                                             ObCreateOutlineStmt *create_outline_stmt,
-                                             ObOutlineInfo &outline_info)
-{
-  int ret = OB_SUCCESS;
-  UNUSED(ctx);
-  outline_info.set_outline_content(create_outline_stmt->get_hint());
-  outline_info.set_sql_id(create_outline_stmt->get_sql_id());
-  outline_info.set_format_sql_id(create_outline_stmt->get_format_sql_id());
-  return ret;
-}
-
-int ObOutlineExecutor::generate_outline_info(ObExecContext &ctx,
-                                             ObCreateOutlineStmt *outline_stmt,
-                                             ObOutlineInfo &outline_info)
-{
-  int ret = OB_SUCCESS;
-  ObCreateOutlineStmt *create_outline_stmt = reinterpret_cast<ObCreateOutlineStmt *>(outline_stmt);
-  if (create_outline_stmt->get_outline_stmt() == NULL) {
-    ret = generate_outline_info2(ctx, create_outline_stmt, outline_info);
-  } else {
-    ObDMLStmt *outline_stmt = static_cast<ObDMLStmt *>(create_outline_stmt->get_outline_stmt());
-    ret = generate_outline_info1(ctx, outline_stmt, outline_info);
-  }
-  return ret;
-}
-
-
-int ObOutlineExecutor::generate_outline_info1(ObExecContext &ctx,
-                                             ObDMLStmt *outline_stmt,
-                                             ObOutlineInfo &outline_info)
-{
-  int ret = OB_SUCCESS;
-  bool has_questionmark_in_outline_sql = false;
-  ObString outline;
-  ObString outline_key;
-  ObString &outline_sql = outline_info.is_format() ?
-            outline_info.get_format_sql_text_str() : outline_info.get_sql_text_str();
-  char* buf = NULL;
-  int32_t len = 0;
-  int32_t pos = 0;
-  buf = (char *)ctx.get_allocator().alloc(outline_sql.length());
-  if (OB_ISNULL(ctx.get_my_session())) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (NULL == buf) {
-    SQL_PC_LOG(WARN, "fail to alloc buf", K(outline_sql.length()));
-    ret = OB_ALLOCATE_MEMORY_FAILED;
-  } else if (OB_ISNULL(outline_stmt)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(ObSQLUtils::get_outline_key(ctx.get_allocator(), ctx.get_my_session(),
-                                                 outline_sql, outline_key,
-                                                 FP_PARAMERIZE_AND_FILTER_HINT_MODE,
-                                                 has_questionmark_in_outline_sql,
-                                                 outline_info.is_format()))) {
-  } else if (OB_UNLIKELY(has_questionmark_in_outline_sql)) {
-    ret = OB_INVALID_OUTLINE;
-    LOG_USER_ERROR(OB_INVALID_OUTLINE, "sql text should have no ?");
-  } else if (OB_FAIL(get_outline(ctx, outline_stmt, outline))) {
-  } else {
-    //to check whether ok
-    outline_info.set_outline_content(outline);
-    
-    outline_info.set_signature(outline_key);
-    ObString &target_sql = outline_info.get_outline_target_str();
-    if (!target_sql.empty()) {
-      ObString target_key;
-      ObString target_key_with_hint;
-      bool has_questionmark_in_target_sql = false;
-      //get signature derived from to_clause, then check if equal with signature derived from
-      //on_clause
-      if (OB_FAIL(ObSQLUtils::get_outline_key(ctx.get_allocator(), ctx.get_my_session(),
-                                              target_sql, target_key,
-                                              FP_PARAMERIZE_AND_FILTER_HINT_MODE,
-                                              has_questionmark_in_target_sql,
-                                              outline_info.is_format()))) {
-      } else if (target_key != outline_key || has_questionmark_in_target_sql != has_questionmark_in_outline_sql) {
-        ret = OB_INVALID_OUTLINE;
-        LOG_USER_ERROR(OB_INVALID_OUTLINE,
-                       "signature derived from on_clause is not same as signature derived from to_clause");
-      } else if (OB_FAIL(ObSQLUtils::get_outline_key(ctx.get_allocator(), ctx.get_my_session(),
-                                                     target_sql, target_key_with_hint,
-                                                     FP_MODE,
-                                                     has_questionmark_in_target_sql,
-                                                     outline_info.is_format()))) {
-      } else {
-        //replace outline_key with target_key derived from to_clause with index not filtered
-        outline_info.set_signature(target_key_with_hint);
-      }
-    }
-  }
-  return ret;
-}
-
-int ObOutlineExecutor::generate_logical_plan(ObExecContext &ctx,
+static int generate_logical_plan(ObExecContext &ctx,
                                              ObOptimizerContext &opt_ctx,
                                              ObDMLStmt *outline_stmt,
                                              ObLogPlan *&logical_plan)
@@ -168,7 +70,7 @@ int ObOutlineExecutor::generate_logical_plan(ObExecContext &ctx,
   return ret;
 }
 
-bool ObOutlineExecutor::is_valid_outline_stmt_type(stmt::StmtType type)
+static bool is_valid_outline_stmt_type(stmt::StmtType type)
 {
   return  type == stmt::T_SELECT
       || type == stmt::T_INSERT
@@ -177,7 +79,7 @@ bool ObOutlineExecutor::is_valid_outline_stmt_type(stmt::StmtType type)
       || type == stmt::T_DELETE;
 }
 
-int ObOutlineExecutor::print_outline(ObExecContext &ctx, ObLogPlan *log_plan, ObString &outline)
+static int print_outline(ObExecContext &ctx, ObLogPlan *log_plan, ObString &outline)
 {
   void *tmp_ptr = NULL;
   char *buf = NULL;
@@ -200,7 +102,7 @@ int ObOutlineExecutor::print_outline(ObExecContext &ctx, ObLogPlan *log_plan, Ob
   return ret;
 }
 
-int ObOutlineExecutor::get_outline(ObExecContext &ctx, ObDMLStmt *outline_stmt, ObString &outline)
+static int get_outline(ObExecContext &ctx, ObDMLStmt *outline_stmt, ObString &outline)
 {
   int ret = OB_SUCCESS;
   ObSQLSessionInfo *session_info = ctx.get_my_session();
@@ -247,86 +149,152 @@ int ObOutlineExecutor::get_outline(ObExecContext &ctx, ObDMLStmt *outline_stmt, 
   return ret;
 }
 
-int ObCreateOutlineExecutor::execute(ObExecContext &ctx, ObCreateOutlineStmt &stmt)
-{
-  int ret = OB_SUCCESS;
-  ObString outline_key;
-  ObSqlExecutorCtx *task_exec_ctx = NULL;
-  ObCreateOutlineArg &arg = stmt.get_create_outline_arg();
-  ObOutlineInfo &outline_info = arg.outline_info_;
-  ObString first_stmt;
-  if (OB_FAIL(stmt.get_first_stmt(first_stmt))) {
-  } else {
-    arg.ddl_stmt_str_ = first_stmt;
-  }
-  if (OB_FAIL(ret)) {
-  } else if (OB_FAIL(generate_outline_info(ctx, &stmt, outline_info))) {
-  } else if (OB_ISNULL(task_exec_ctx = GET_SQL_EXECUTOR_CTX(ctx))) {
-    ret = OB_NOT_INIT;
-  } else if (OB_FAIL(ctx.get_sql_ctx()->schema_guard_->reset())){
-  } else if (OB_FAIL(share::local_ddl_serial_call([&]{ return ctx.root_command_service().create_outline(arg); }))) {
-  } else {/*do nothing*/ }
-  return ret;
-}
+} // namespace
 
-int ObAlterOutlineExecutor::execute(ObExecContext &ctx, ObAlterOutlineStmt &stmt)
+int OutlineCommandExecutor::execute(ObExecContext &ctx, OutlineCommandStmt &stmt)
 {
   int ret = OB_SUCCESS;
-  ObString outline_key;
-  ObString outline;
-  ObSqlExecutorCtx *task_exec_ctx = NULL;
-  ObAlterOutlineArg &arg = stmt.get_alter_outline_arg();
-  ObOutlineInfo &outline_info = arg.alter_outline_info_;
-  ObDMLStmt *outline_stmt = static_cast<ObDMLStmt *>(stmt.get_outline_stmt());
-  ObString &outline_sql = stmt.get_outline_sql();
-  ObString first_stmt;
-  if (OB_FAIL(stmt.get_first_stmt(first_stmt))) {
-  } else {
-    arg.ddl_stmt_str_ = first_stmt;
-  }
-  if (OB_FAIL(ret)) {
-  } else if (OB_ISNULL(outline_stmt)) {
+  ObString ddl_sql;
+  const auto *request = stmt.request();
+  if (OB_ISNULL(request)) {
     ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(generate_outline_info1(ctx, outline_stmt, outline_info))) {
+  } else if (OB_FAIL(stmt.get_first_stmt(ddl_sql))) {
   } else {
-    ObAlterOutlineInfo &alter_outline_info = arg.alter_outline_info_;
-    if (!alter_outline_info.get_outline_content_str().empty()) {
-      if (OB_FAIL(alter_outline_info.get_alter_option_bitset().add_member(
-              ObAlterOutlineArg::ADD_OUTLINE_CONTENT))) {
-      }
-    } else {
-      ret = OB_ERR_UNEXPECTED;
+    command::OutlineExecutionAdapter adapter{ctx, stmt.query_, ddl_sql};
+    const auto result = request->execute_outline(adapter);
+    using Status = command::OutlineExecutionStatus;
+    switch (result.status) {
+      case Status::Done:
+        break;
+      case Status::ServiceError:
+        ret = result.code;
+        break;
+      case Status::ParameterInSource:
+        ret = OB_INVALID_OUTLINE;
+        LOG_USER_ERROR(OB_INVALID_OUTLINE, "sql text should have no ?");
+        break;
+      case Status::SignatureMismatch:
+        ret = OB_INVALID_OUTLINE;
+        LOG_USER_ERROR(OB_INVALID_OUTLINE, "signature derived from on_clause is not same as signature derived from to_clause");
+        break;
+      default:
+        ret = OB_ERR_UNEXPECTED;
+        break;
     }
   }
-
-  if (OB_FAIL(ret)) {
-  } else if (OB_ISNULL(task_exec_ctx = GET_SQL_EXECUTOR_CTX(ctx))) {
-    ret = OB_NOT_INIT;
-    LOG_WARN("get task executor context failed");
-  } else if (OB_FAIL(ctx.get_sql_ctx()->schema_guard_->reset())){
-  } else if (OB_FAIL(share::local_ddl_serial_call([&]{ return ctx.root_command_service().alter_outline(arg); }))) {
-  } else {/*do nothing*/ }
   return ret;
 }
 
-int ObDropOutlineExecutor::execute(ObExecContext &ctx, ObDropOutlineStmt &stmt)
+namespace command
+{
+OutlineSourceFact outline_signature(OutlineExecutionAdapter &ctx, rust::Slice<const uint8_t> sql,
+    bool format, bool filter_hints) noexcept
 {
   int ret = OB_SUCCESS;
-  ObDropOutlineArg arg = stmt.get_drop_outline_arg();
-  ObSqlExecutorCtx *task_exec_ctx = NULL;
-  ObString first_stmt;
-  if (OB_FAIL(stmt.get_first_stmt(first_stmt))) {
+  OutlineSourceFact fact{};
+  ObString signature;
+  if (OB_ISNULL(ctx.execution.get_my_session())) {
+    ret = OB_ERR_UNEXPECTED;
   } else {
-    arg.ddl_stmt_str_ = first_stmt;
+    ret = ObSQLUtils::get_outline_key(ctx.execution.get_allocator(), ctx.execution.get_my_session(),
+        syntax_text(sql), signature, filter_hints ? FP_PARAMERIZE_AND_FILTER_HINT_MODE : FP_MODE,
+        fact.parameter, format);
+    if (OB_SUCC(ret)) {
+      for (uint8_t byte : sql_bytes(signature)) {
+        fact.bytes.push_back(byte);
+      }
+    }
   }
-  if (OB_FAIL(ret)) {
-  } else if (OB_ISNULL(task_exec_ctx = GET_SQL_EXECUTOR_CTX(ctx))) {
-    ret = OB_NOT_INIT;
-    LOG_WARN("get task executor context failed");
-  } else if (OB_FAIL(share::local_ddl_serial_call([&]{ return ctx.root_command_service().drop_outline(arg); }))) {
-  } else {/*do nothing*/ }
+  fact.code = ret;
+  return fact;
+}
 
+OutlineSourceFact render_outline_plan(OutlineExecutionAdapter &ctx) noexcept
+{
+  OutlineSourceFact fact{};
+  ObString hint;
+  fact.code = ctx.query == nullptr ? OB_ERR_UNEXPECTED : get_outline(ctx.execution, ctx.query, hint);
+  if (fact.code == OB_SUCCESS) {
+    for (uint8_t byte : sql_bytes(hint)) {
+      fact.bytes.push_back(byte);
+    }
+  }
+  return fact;
+}
+
+int32_t release_outline_schema(OutlineExecutionAdapter &ctx, bool retained) noexcept
+{
+  int ret = OB_SUCCESS;
+  if (OB_ISNULL(GET_SQL_EXECUTOR_CTX(ctx.execution))) {
+    ret = OB_NOT_INIT;
+  } else if (retained) {
+    ret = ctx.execution.get_sql_ctx()->schema_guard_->reset();
+  }
   return ret;
 }
-}//namespace sql
-}//namespace oceanbase
+
+static int apply_outline_content(ObOutlineInfo &info, OutlineTargetInput target, OutlineContentInput content)
+{
+  int ret = OB_SUCCESS;
+  info.set_format_outline(target.format);
+  OZ(info.set_name(syntax_text(target.name)));
+  OZ(info.set_outline_target(syntax_text(content.target)));
+  OZ(info.set_signature(syntax_text(content.signature)));
+  OZ(info.set_outline_content(syntax_text(content.hint)));
+  if (target.format) {
+    OZ(info.set_format_sql_text(syntax_text(content.sql)));
+    OZ(info.set_format_sql_id(syntax_text(content.sql_id)));
+  } else {
+    OZ(info.set_sql_text(syntax_text(content.sql)));
+    OZ(info.set_sql_id(syntax_text(content.sql_id)));
+  }
+  return ret;
+}
+
+int32_t write_outline_create(OutlineExecutionAdapter &ctx, OutlineTargetInput target, bool replace,
+    OutlineContentInput content) noexcept
+{
+  int ret = OB_SUCCESS;
+  ObCreateOutlineArg request;
+  request.ddl_stmt_str_ = ctx.ddl_sql;
+  request.or_replace_ = replace;
+  request.db_name_ = syntax_text(target.database);
+  auto &info = request.outline_info_;
+  const auto *session = ctx.execution.get_my_session();
+  if (OB_ISNULL(session)) {
+    ret = OB_ERR_UNEXPECTED;
+  } else {
+    info.set_owner_id(session->get_user_id());
+    OZ(info.set_owner(session->get_user_name()));
+    OZ(info.set_version(ObString(build_version())));
+    OZ(apply_outline_content(info, target, content));
+    OZ(share::local_ddl_serial_call([&] { return ctx.execution.root_command_service().create_outline(request); }));
+  }
+  return ret;
+}
+
+int32_t write_outline_alter(OutlineExecutionAdapter &ctx, OutlineTargetInput target,
+    OutlineContentInput content) noexcept
+{
+  int ret = OB_SUCCESS;
+  ObAlterOutlineArg request;
+  request.ddl_stmt_str_ = ctx.ddl_sql;
+  request.db_name_ = syntax_text(target.database);
+  auto &info = request.alter_outline_info_;
+  OZ(apply_outline_content(info, target, content));
+  OZ(info.get_alter_option_bitset().add_member(ObAlterOutlineArg::ADD_OUTLINE_CONTENT));
+  OZ(share::local_ddl_serial_call([&] { return ctx.execution.root_command_service().alter_outline(request); }));
+  return ret;
+}
+
+int32_t write_outline_drop(OutlineExecutionAdapter &ctx, OutlineTargetInput target) noexcept
+{
+  ObDropOutlineArg request;
+  request.ddl_stmt_str_ = ctx.ddl_sql;
+  request.db_name_ = syntax_text(target.database);
+  request.outline_name_ = syntax_text(target.name);
+  request.is_format_ = target.format;
+  return share::local_ddl_serial_call([&] { return ctx.execution.root_command_service().drop_outline(request); });
+}
+} // namespace command
+} // namespace oceanbase::sql

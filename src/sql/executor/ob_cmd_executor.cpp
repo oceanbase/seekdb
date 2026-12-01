@@ -25,9 +25,7 @@
 #include "sql/resolver/ddl/ob_create_table_stmt.h"
 #include "sql/resolver/ddl/table_mutation_command.h"
 #include "sql/resolver/ddl/ob_use_database_stmt.h"
-#include "sql/resolver/ddl/ob_create_outline_stmt.h"
-#include "sql/resolver/ddl/ob_alter_outline_stmt.h"
-#include "sql/resolver/ddl/ob_drop_outline_stmt.h"
+#include "sql/resolver/ddl/outline_command.h"
 #include "sql/resolver/ddl/ob_create_routine_stmt.h"
 #include "sql/resolver/ddl/routine_mutation_command.h"
 #include "sql/resolver/ddl/ob_create_package_stmt.h"
@@ -131,7 +129,7 @@ int ObCmdExecutor::execute(ObExecContext &ctx, ObICmd &cmd)
         if (stmt::T_CREATE_OUTLINE == static_cast<stmt::StmtType>(cmd.get_cmd_type())
             || stmt::T_ALTER_OUTLINE == static_cast<stmt::StmtType>(cmd.get_cmd_type())
           // create outline and alter outline will continue to use schema guard to generate logical plan at execute
-          // reset delay to ObCreateOutlineExecutor::execute and ObAlterOutlineExecutor::execute
+          // Outline commands release the guard after the logical plan is generated.
             || (stmt::T_CREATE_TABLE == static_cast<stmt::StmtType>(cmd.get_cmd_type()))
           // ctas needs to use ObSelectStmt in execute_ctas to construct a statement similar to insert into select
           // During the SQL assembly process, the members of ObSelectStmt need to continue relying on the schema obtained from a specific version schema guard
@@ -337,16 +335,10 @@ int ObCmdExecutor::execute(ObExecContext &ctx, ObICmd &cmd)
         DEFINE_EXECUTE_CMD(ObLockTableStmt, ObLockTableExecutor);
         break;
       }
-      case stmt::T_CREATE_OUTLINE: {
-        DEFINE_EXECUTE_CMD(ObCreateOutlineStmt, ObCreateOutlineExecutor);
-        break;
-      }
-      case stmt::T_ALTER_OUTLINE: {
-        DEFINE_EXECUTE_CMD(ObAlterOutlineStmt, ObAlterOutlineExecutor);
-        break;
-      }
+      case stmt::T_CREATE_OUTLINE:
+      case stmt::T_ALTER_OUTLINE:
       case stmt::T_DROP_OUTLINE: {
-        DEFINE_EXECUTE_CMD(ObDropOutlineStmt, ObDropOutlineExecutor);
+        DEFINE_EXECUTE_CMD(OutlineCommandStmt, OutlineCommandExecutor);
         break;
       }
       case stmt::T_CREATE_ROUTINE: {

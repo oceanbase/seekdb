@@ -51,6 +51,10 @@ use crate::object_privileges::{
     Action, Names, Object, ObjectFact, PrivilegeBindError, PrivilegeCatalog, PrivilegeChange,
     PrivilegeService, PrivilegeSet, RevocableMember, Scope, Target,
 };
+use crate::outline_command::{
+    OutlineBindError, OutlineCatalog, OutlineChange, OutlineCommand, OutlineContent,
+    OutlineExecutionError, OutlineName, OutlineService, Signature,
+};
 use crate::package_command::{
     PackageCatalog, PackageChange, PackageCommand, PackageDefinition, PackageService,
 };
@@ -472,6 +476,48 @@ mod ffi {
         cipher: &'a [u8],
         issuer: &'a [u8],
         subject: &'a [u8],
+    }
+
+    enum OutlineBindStatus {
+        Create,
+        Alter,
+        Drop,
+        WrongStatement,
+        CatalogError,
+        InvalidHint,
+    }
+
+    enum OutlineExecutionStatus {
+        Done,
+        ServiceError,
+        ParameterInSource,
+        SignatureMismatch,
+        EmptyAlter,
+    }
+
+    struct OutlineExecutionResult {
+        status: OutlineExecutionStatus,
+        code: i32,
+    }
+
+    struct OutlineSourceFact {
+        code: i32,
+        bytes: Vec<u8>,
+        parameter: bool,
+    }
+
+    struct OutlineTargetInput<'a> {
+        database: &'a [u8],
+        name: &'a [u8],
+        format: bool,
+    }
+
+    struct OutlineContentInput<'a> {
+        sql: &'a [u8],
+        target: &'a [u8],
+        sql_id: &'a [u8],
+        signature: &'a [u8],
+        hint: &'a [u8],
     }
 
     enum AccessScope {
@@ -1435,6 +1481,41 @@ mod ffi {
             account: &Node,
         ) -> UserIdentityFact;
         fn check_account_password(ctx: Pin<&mut ObResolverParams>, password: &[u8]) -> i32;
+        type OutlineBindAdapter;
+        type OutlineExecutionAdapter;
+        fn resolve_outline_target(
+            ctx: Pin<&mut OutlineBindAdapter>,
+            explicit_db: bool,
+            database: &[u8],
+            name: &[u8],
+        ) -> AccessNameFact;
+        fn bind_outline_query(ctx: Pin<&mut OutlineBindAdapter>, node: &Node) -> i32;
+        fn read_outline_source(ctx: Pin<&mut OutlineBindAdapter>, node: &Node)
+            -> OutlineSourceFact;
+        fn outline_signature(
+            ctx: Pin<&mut OutlineExecutionAdapter>,
+            sql: &[u8],
+            format: bool,
+            filter_hints: bool,
+        ) -> OutlineSourceFact;
+        fn render_outline_plan(ctx: Pin<&mut OutlineExecutionAdapter>) -> OutlineSourceFact;
+        fn release_outline_schema(ctx: Pin<&mut OutlineExecutionAdapter>, retained: bool) -> i32;
+        fn write_outline_create(
+            ctx: Pin<&mut OutlineExecutionAdapter>,
+            target: OutlineTargetInput<'_>,
+            replace: bool,
+            content: OutlineContentInput<'_>,
+        ) -> i32;
+        fn write_outline_alter(
+            ctx: Pin<&mut OutlineExecutionAdapter>,
+            target: OutlineTargetInput<'_>,
+            content: OutlineContentInput<'_>,
+        ) -> i32;
+        fn write_outline_drop(
+            ctx: Pin<&mut OutlineExecutionAdapter>,
+            target: OutlineTargetInput<'_>,
+        ) -> i32;
+
         fn access_catalog_options(ctx: &ObResolverParams) -> AccessCatalogOptions;
         fn select_privilege_names(
             ctx: Pin<&mut ObResolverParams>,
@@ -1785,6 +1866,17 @@ mod ffi {
             mode: TaskWaitMode,
             retry_at_executor: bool,
         ) -> TaskWaitResult;
+
+        type OutlineBinding;
+        fn bind_outline(statement: &Node, ctx: Pin<&mut OutlineBindAdapter>)
+            -> Box<OutlineBinding>;
+        fn outline_bind_status(self: &OutlineBinding) -> OutlineBindStatus;
+        fn outline_bind_code(self: &OutlineBinding) -> i32;
+        fn outline_bound_database(self: &OutlineBinding) -> &[u8];
+        fn execute_outline(
+            self: &OutlineBinding,
+            ctx: Pin<&mut OutlineExecutionAdapter>,
+        ) -> OutlineExecutionResult;
 
         type PrivilegeChangeBinding;
         fn bind_privilege_change(
@@ -4793,6 +4885,178 @@ fn user_tls_input(tls: &TlsPolicy) -> ffi::UserTlsInput<'_> {
         cipher: tls.cipher.as_deref().unwrap_or_default(),
         issuer: tls.issuer.as_deref().unwrap_or_default(),
         subject: tls.subject.as_deref().unwrap_or_default(),
+    }
+}
+
+struct OutlineCatalogWire<'a>(Pin<&'a mut ffi::OutlineBindAdapter>);
+
+impl OutlineCatalog for OutlineCatalogWire<'_> {
+    type Error = i32;
+
+    fn resolve_name(&mut self, name: TableNameSyntax<'_>) -> Result<OutlineName, i32> {
+        let fact = ffi::resolve_outline_target(
+            self.0.as_mut(),
+            name.database.is_some(),
+            name.database.map_or(&[], Node::as_text),
+            name.table.as_text(),
+        );
+        service_result(fact.code)?;
+        Ok(OutlineName {
+            database: fact.database.into_boxed_slice(),
+            name: fact.name.into_boxed_slice(),
+        })
+    }
+
+    fn bind_query(&mut self, node: &Node) -> Result<(), i32> {
+        service_result(ffi::bind_outline_query(self.0.as_mut(), node))
+    }
+
+    fn original_sql(&mut self, node: &Node) -> Result<Box<[u8]>, i32> {
+        let fact = ffi::read_outline_source(self.0.as_mut(), node);
+        service_result(fact.code)?;
+        Ok(fact.bytes.into_boxed_slice())
+    }
+}
+
+struct OutlineServiceWire<'a>(Pin<&'a mut ffi::OutlineExecutionAdapter>);
+
+fn outline_target(name: &OutlineName, format: bool) -> ffi::OutlineTargetInput<'_> {
+    ffi::OutlineTargetInput {
+        database: &name.database,
+        name: &name.name,
+        format,
+    }
+}
+
+fn outline_content<'a>(content: &'a OutlineContent<'_>) -> ffi::OutlineContentInput<'a> {
+    ffi::OutlineContentInput {
+        sql: content.sql,
+        target: content.target,
+        sql_id: content.id,
+        signature: &content.signature,
+        hint: &content.hint,
+    }
+}
+
+impl OutlineService for OutlineServiceWire<'_> {
+    type Error = i32;
+
+    fn signature(
+        &mut self,
+        sql: &[u8],
+        format: bool,
+        filter_hints: bool,
+    ) -> Result<Signature, i32> {
+        let fact = ffi::outline_signature(self.0.as_mut(), sql, format, filter_hints);
+        service_result(fact.code)?;
+        Ok(Signature {
+            text: fact.bytes.into_boxed_slice(),
+            parameter: fact.parameter,
+        })
+    }
+
+    fn render(&mut self) -> Result<Vec<u8>, i32> {
+        let fact = ffi::render_outline_plan(self.0.as_mut());
+        service_result(fact.code)?;
+        Ok(fact.bytes)
+    }
+
+    fn release_schema(&mut self, retained: bool) -> Result<(), i32> {
+        service_result(ffi::release_outline_schema(self.0.as_mut(), retained))
+    }
+
+    fn create(
+        &mut self,
+        name: &OutlineName,
+        format: bool,
+        replace: bool,
+        content: OutlineContent<'_>,
+    ) -> Result<(), i32> {
+        service_result(ffi::write_outline_create(
+            self.0.as_mut(),
+            outline_target(name, format),
+            replace,
+            outline_content(&content),
+        ))
+    }
+
+    fn alter(
+        &mut self,
+        name: &OutlineName,
+        format: bool,
+        content: OutlineContent<'_>,
+    ) -> Result<(), i32> {
+        service_result(ffi::write_outline_alter(
+            self.0.as_mut(),
+            outline_target(name, format),
+            outline_content(&content),
+        ))
+    }
+
+    fn drop(&mut self, name: &OutlineName, format: bool) -> Result<(), i32> {
+        service_result(ffi::write_outline_drop(
+            self.0.as_mut(),
+            outline_target(name, format),
+        ))
+    }
+}
+
+struct OutlineBinding(Result<Option<OutlineCommand>, OutlineBindError<i32>>);
+
+fn bind_outline(statement: &Node, ctx: Pin<&mut ffi::OutlineBindAdapter>) -> Box<OutlineBinding> {
+    Box::new(OutlineBinding(OutlineCommand::bind(
+        statement,
+        &mut OutlineCatalogWire(ctx),
+    )))
+}
+
+impl OutlineBinding {
+    fn outline_bind_status(&self) -> ffi::OutlineBindStatus {
+        use ffi::OutlineBindStatus as Status;
+        match &self.0 {
+            Ok(Some(request)) => match request.change {
+                OutlineChange::Create { .. } => Status::Create,
+                OutlineChange::Alter { .. } => Status::Alter,
+                OutlineChange::Drop => Status::Drop,
+            },
+            Ok(None) => Status::WrongStatement,
+            Err(OutlineBindError::Catalog(_)) => Status::CatalogError,
+            Err(OutlineBindError::InvalidHint) => Status::InvalidHint,
+        }
+    }
+
+    fn outline_bind_code(&self) -> i32 {
+        match self.0 {
+            Err(OutlineBindError::Catalog(code)) => code,
+            _ => ERR_UNEXPECTED,
+        }
+    }
+
+    fn outline_bound_database(&self) -> &[u8] {
+        self.0
+            .as_ref()
+            .ok()
+            .and_then(Option::as_ref)
+            .map_or(&[], |command| &command.name.database)
+    }
+
+    fn execute_outline(
+        &self,
+        ctx: Pin<&mut ffi::OutlineExecutionAdapter>,
+    ) -> ffi::OutlineExecutionResult {
+        use ffi::OutlineExecutionStatus as Status;
+        let (status, code) = if let Ok(Some(command)) = &self.0 {
+            match command.execute(&mut OutlineServiceWire(ctx)) {
+                Ok(()) => (Status::Done, 0),
+                Err(OutlineExecutionError::Service(code)) => (Status::ServiceError, code),
+                Err(OutlineExecutionError::ParameterInSource) => (Status::ParameterInSource, 0),
+                Err(OutlineExecutionError::SignatureMismatch) => (Status::SignatureMismatch, 0),
+                Err(OutlineExecutionError::EmptyAlter) => (Status::EmptyAlter, 0),
+            }
+        } else {
+            (Status::ServiceError, ERR_UNEXPECTED)
+        };
+        ffi::OutlineExecutionResult { status, code }
     }
 }
 

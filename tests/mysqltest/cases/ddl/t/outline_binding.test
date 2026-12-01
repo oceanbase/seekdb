@@ -1,0 +1,29 @@
+CREATE TABLE outline_binding_table (id INT PRIMARY KEY, b INT, KEY ob_outline_index(b));
+INSERT INTO outline_binding_table VALUES (1, 2);
+CREATE OUTLINE outline_binding_query ON SELECT /*+ INDEX(outline_binding_table ob_outline_index) */ id FROM outline_binding_table WHERE b = 2;
+SELECT COUNT(*) AS stored_query FROM oceanbase.DBA_OB_OUTLINES WHERE outline_name = 'outline_binding_query' AND sql_text LIKE '%outline_binding_table%';
+--error 5264
+CREATE OUTLINE outline_binding_query ON SELECT id FROM outline_binding_table WHERE b = 2;
+--error 5267
+CREATE OUTLINE outline_binding_mismatch ON SELECT id FROM outline_binding_table TO SELECT b FROM outline_binding_table;
+--error 5267
+CREATE OUTLINE outline_binding_parameter ON SELECT id FROM outline_binding_table WHERE b = ?;
+--error 5267
+CREATE OUTLINE outline_binding_bad_hint ON '6F85AFBFA98A19D78AB7FD9D46ED3C0C' USING HINT /*+ unknown_outlining_hint */;
+CREATE FORMAT OUTLINE outline_binding_id ON '6F85AFBFA98A19D78AB7FD9D46ED3C0C' USING HINT /*+ INDEX(outline_binding_table ob_outline_index) */;
+--error 5272
+ALTER OUTLINE outline_binding_query ADD SELECT /*+ INDEX(outline_binding_table PRIMARY) */ id FROM outline_binding_table WHERE b = 3;
+SELECT COUNT(*) AS outline_count FROM oceanbase.__all_outline WHERE name IN ('outline_binding_query', 'outline_binding_id');
+CREATE USER outline_binding_reader;
+GRANT SELECT ON test.* TO outline_binding_reader;
+connect (unauthorized_outline,localhost,outline_binding_reader,,test,$MASTER_MYPORT);
+--error 1044
+DROP OUTLINE test.outline_binding_query;
+disconnect unauthorized_outline;
+connection default;
+DROP OUTLINE test.outline_binding_query;
+DROP FORMAT OUTLINE outline_binding_id;
+--error 5265
+DROP OUTLINE outline_binding_query;
+DROP USER outline_binding_reader;
+DROP TABLE outline_binding_table;

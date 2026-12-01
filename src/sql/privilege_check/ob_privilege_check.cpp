@@ -22,9 +22,7 @@
 #include "sql/resolver/ddl/ob_create_table_stmt.h"
 #include "sql/resolver/ddl/ob_alter_table_stmt.h"
 #include "sql/resolver/cmd/ob_variable_set_stmt.h" // ObVariableSetStmt
-#include "sql/resolver/ddl/ob_create_outline_stmt.h"
-#include "sql/resolver/ddl/ob_alter_outline_stmt.h"
-#include "sql/resolver/ddl/ob_drop_outline_stmt.h"
+#include "sql/resolver/ddl/outline_command.h"
 #include "sql/resolver/ddl/table_mutation_command.h"
 #include "sql/resolver/dcl/ob_set_password_stmt.h"
 #include "sql/resolver/dml/ob_update_stmt.h"
@@ -630,11 +628,15 @@ int get_create_outline_stmt_need_privs(
   } else if (OB_UNLIKELY(stmt::T_CREATE_OUTLINE != basic_stmt->get_stmt_type())) {
     ret = OB_INVALID_ARGUMENT;
   } else {
-    const ObCreateOutlineStmt *stmt = static_cast<const ObCreateOutlineStmt*>(basic_stmt);
-    need_priv.db_ = stmt->get_create_outline_arg().db_name_;
-    need_priv.priv_set_ = OB_PRIV_CREATE;
-    need_priv.priv_level_ = OB_PRIV_DB_LEVEL;
-    ADD_NEED_PRIV(need_priv);
+    const auto *request = static_cast<const OutlineCommandStmt*>(basic_stmt)->request();
+    if (OB_ISNULL(request)) {
+      ret = OB_ERR_UNEXPECTED;
+    } else {
+      need_priv.db_ = syntax_text(request->outline_bound_database());
+      need_priv.priv_set_ = OB_PRIV_CREATE;
+      need_priv.priv_level_ = OB_PRIV_DB_LEVEL;
+      ADD_NEED_PRIV(need_priv);
+    }
   }
   return ret;
 }
@@ -651,11 +653,15 @@ int get_alter_outline_stmt_need_privs(
   } else if (OB_UNLIKELY(stmt::T_ALTER_OUTLINE != basic_stmt->get_stmt_type())) {
     ret = OB_INVALID_ARGUMENT;
   } else {
-    const ObAlterOutlineStmt *stmt = static_cast<const ObAlterOutlineStmt*>(basic_stmt);
-    need_priv.db_ = stmt->get_alter_outline_arg().db_name_;
-    need_priv.priv_set_ = OB_PRIV_ALTER;
-    need_priv.priv_level_ = OB_PRIV_DB_LEVEL;
-    ADD_NEED_PRIV(need_priv);
+    const auto *request = static_cast<const OutlineCommandStmt*>(basic_stmt)->request();
+    if (OB_ISNULL(request)) {
+      ret = OB_ERR_UNEXPECTED;
+    } else {
+      need_priv.db_ = syntax_text(request->outline_bound_database());
+      need_priv.priv_set_ = OB_PRIV_ALTER;
+      need_priv.priv_level_ = OB_PRIV_DB_LEVEL;
+      ADD_NEED_PRIV(need_priv);
+    }
   }
   return ret;
 }
@@ -672,11 +678,15 @@ int get_drop_outline_stmt_need_privs(
   } else if (OB_UNLIKELY(stmt::T_DROP_OUTLINE != basic_stmt->get_stmt_type())) {
     ret = OB_INVALID_ARGUMENT;
   } else {
-    const ObDropOutlineStmt *stmt = static_cast<const ObDropOutlineStmt*>(basic_stmt);
-    need_priv.db_ = stmt->get_drop_outline_arg().db_name_;
-    need_priv.priv_set_ = OB_PRIV_DROP;
-    need_priv.priv_level_ = OB_PRIV_DB_LEVEL;
-    ADD_NEED_PRIV(need_priv);
+    const auto *request = static_cast<const OutlineCommandStmt*>(basic_stmt)->request();
+    if (OB_ISNULL(request)) {
+      ret = OB_ERR_UNEXPECTED;
+    } else {
+      need_priv.db_ = syntax_text(request->outline_bound_database());
+      need_priv.priv_set_ = OB_PRIV_DROP;
+      need_priv.priv_level_ = OB_PRIV_DB_LEVEL;
+      ADD_NEED_PRIV(need_priv);
+    }
   }
   return ret;
 }

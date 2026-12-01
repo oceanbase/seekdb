@@ -141,6 +141,58 @@ pub(crate) fn outline_hint(node: &Node) -> &Node {
     &node.children[2]
 }
 
+pub enum OutlineSyntaxSource<'a> {
+    Query { statement: &'a Node, target: Option<&'a Node> },
+    SqlId { id: &'a [u8], hint: &'a Node, valid: bool },
+}
+
+pub enum OutlineMutation<'a> {
+    Create { replace: bool, source: OutlineSyntaxSource<'a> },
+    Alter { source: OutlineSyntaxSource<'a> },
+    Drop,
+}
+
+pub struct OutlineSyntax<'a> {
+    pub name: TableNameSyntax<'a>,
+    pub format: bool,
+    pub mutation: OutlineMutation<'a>,
+}
+
+impl Node {
+    pub fn outline_command(&self) -> Option<OutlineSyntax<'_>> {
+        if !matches!(self.kind, Kind::CreateOutline | Kind::AlterOutline | Kind::DropOutline) {
+            return None;
+        }
+        let definition = outline_definition(self);
+        let query = || OutlineSyntaxSource::Query {
+            statement: outline_statement(self),
+            target: definition.has_target.then(|| outline_target(self)),
+        };
+        let mutation = match self.kind {
+            Kind::CreateOutline => OutlineMutation::Create {
+                replace: definition.replace,
+                source: if definition.source == crate::bridge::ffi::OutlineSource::SqlId {
+                    OutlineSyntaxSource::SqlId {
+                        id: outline_sql_id(self),
+                        hint: outline_hint(self),
+                        valid: definition.valid_hint,
+                    }
+                } else {
+                    query()
+                },
+            },
+            Kind::AlterOutline => OutlineMutation::Alter { source: query() },
+            Kind::DropOutline => OutlineMutation::Drop,
+            _ => unreachable!(),
+        };
+        Some(OutlineSyntax {
+            name: TableNameSyntax::from_relation(definition.relation),
+            format: definition.format,
+            mutation,
+        })
+    }
+}
+
 pub(crate) struct CreateTable {
     pub relation: Node,
     pub elements: Vec<Node>,

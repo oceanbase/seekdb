@@ -164,6 +164,23 @@ enum class AccessScope : uint8_t;
 struct NewUserInput;
 struct AccessCatalogOptions;
 struct AccessNameFact;
+struct OutlineBindAdapter;
+struct OutlineExecutionAdapter;
+struct OutlineSourceFact;
+struct OutlineTargetInput;
+struct OutlineContentInput;
+AccessNameFact resolve_outline_target(OutlineBindAdapter &ctx, bool explicit_db,
+    rust::Slice<const uint8_t> database, rust::Slice<const uint8_t> name) noexcept;
+int32_t bind_outline_query(OutlineBindAdapter &ctx, const peg::Node &node) noexcept;
+OutlineSourceFact read_outline_source(OutlineBindAdapter &ctx, const peg::Node &node) noexcept;
+OutlineSourceFact outline_signature(OutlineExecutionAdapter &ctx, rust::Slice<const uint8_t> sql,
+    bool format, bool filter_hints) noexcept;
+OutlineSourceFact render_outline_plan(OutlineExecutionAdapter &ctx) noexcept;
+int32_t release_outline_schema(OutlineExecutionAdapter &ctx, bool retained) noexcept;
+int32_t write_outline_create(OutlineExecutionAdapter &ctx, OutlineTargetInput target,
+    bool replace, OutlineContentInput content) noexcept;
+int32_t write_outline_alter(OutlineExecutionAdapter &ctx, OutlineTargetInput target, OutlineContentInput content) noexcept;
+int32_t write_outline_drop(OutlineExecutionAdapter &ctx, OutlineTargetInput target) noexcept;
 struct AccessObjectFact;
 struct AccessMemberFact;
 struct AccessTargetInput;

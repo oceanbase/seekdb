@@ -15,140 +15,133 @@
 #define USING_LOG_PREFIX SQL_RESV
 #include "sql/resolver/ddl/outline_resolver.h"
 
-#include "share/ob_version.h"
 #include "sql/engine/ob_exec_context.h"
-#include "sql/resolver/ddl/ob_alter_outline_stmt.h"
-#include "sql/resolver/ddl/ob_create_outline_stmt.h"
-#include "sql/resolver/ddl/ob_drop_outline_stmt.h"
+#include "sql/ob_sql_utils.h"
+#include "sql/resolver/ddl/outline_command.h"
+#include "sql/resolver/dml/ob_dml_stmt.h"
 #include "sql/resolver/ob_resolver.h"
 
-namespace oceanbase::sql {
+namespace oceanbase::sql
+{
 using namespace common;
-
-int OutlineResolver::resolve_name(const peg::Node &relation, ObString &database, ObString &name)
-{
-  int ret = OB_SUCCESS;
-  const auto spelling = peg::relation_name(relation).text();
-  OZ(ob_write_string(*allocator_, syntax_text(spelling), name));
-  if (OB_SUCC(ret) && peg::relation_has_database(relation)) {
-    const auto qualifier = peg::relation_database(relation).text();
-    ObNameCaseMode mode = OB_NAME_CASE_INVALID;
-    ObCollationType collation = CS_TYPE_INVALID;
-    OZ(ob_write_string(*allocator_, syntax_text(qualifier), database));
-    OZ(session_info_->get_name_case_mode(mode));
-    OZ(session_info_->get_collation_connection(collation));
-    OZ(ObSQLUtils::check_and_convert_db_name(collation, mode != OB_LOWERCASE_AND_INSENSITIVE,
-                                            database));
-    OZ(ObSQLUtils::cvt_db_name_to_org(*schema_checker_->get_schema_guard(), session_info_,
-                                    database, allocator_));
-  } else if (OB_SUCC(ret)) {
-    const ObString selected = session_info_->get_database_name().empty()
-        ? ObString(OB_MOCK_DEFAULT_DATABASE_NAME) : session_info_->get_database_name();
-    OZ(ob_write_string(*allocator_, selected, database));
-  }
-  return ret;
-}
-
-int OutlineResolver::store_source(const peg::Node &node, ObString &text)
-{
-  int ret = OB_SUCCESS;
-  const auto span = node.span();
-  const ObString expanded = params_.syntax_->source(node);
-  const ObString trimmed = expanded.trim();
-  const ObString source(trimmed.length(), params_.syntax_->original_source().ptr()
-      + span.start + (trimmed.ptr() - expanded.ptr()));
-  OZ(ob_write_string(*allocator_, source, text));
-  OZ(ObSQLUtils::convert_sql_text_to_schema_for_storing(*allocator_, session_info_->get_dtc_params(), text));
-  return ret;
-}
-
-int OutlineResolver::resolve_statement(const peg::Node &node, ObStmt *&statement,
-                                       ObString &sql, ObString &target)
-{
-  int ret = OB_SUCCESS;
-  const auto &query = peg::outline_statement(node);
-  const auto saved_scope = params_.resolver_scope_stmt_type_;
-  const auto saved_type = session_info_->get_stmt_type();
-  auto *exec_ctx = session_info_->get_cur_exec_ctx();
-  auto *sql_ctx = exec_ctx == nullptr ? nullptr : exec_ctx->get_sql_ctx();
-  const auto saved_sql_type = sql_ctx == nullptr ? stmt::T_NONE : sql_ctx->stmt_type_;
-  ObResolver resolver(params_);
-  OZ(resolver.resolve(query, statement));
-  params_.resolver_scope_stmt_type_ = saved_scope;
-  session_info_->set_stmt_type(saved_type);
-  if (sql_ctx != nullptr) {
-    sql_ctx->stmt_type_ = saved_sql_type;
-  }
-  OZ(store_source(query, sql));
-  if (OB_SUCC(ret) && peg::outline_definition(node).has_target) {
-    OZ(store_source(peg::outline_target(node), target));
-  }
-  return ret;
-}
 
 int OutlineResolver::resolve(const peg::Node &node)
 {
   int ret = OB_SUCCESS;
-  ObString database;
-  ObString name;
-  const auto definition = peg::outline_definition(node);
   if (OB_ISNULL(allocator_) || OB_ISNULL(session_info_) || OB_ISNULL(schema_checker_)
       || OB_ISNULL(schema_checker_->get_schema_guard()) || OB_ISNULL(params_.syntax_)) {
     ret = OB_NOT_INIT;
-  } else if (OB_FAIL(resolve_name(definition.relation, database, name))) {
-  } else if (node.kind() == peg::NodeKind::DropOutline) {
-    auto *statement = create_stmt<ObDropOutlineStmt>();
-    if (OB_ISNULL(statement)) {
-      ret = OB_ALLOCATE_MEMORY_FAILED;
-    } else {
-      statement->set_database_name(database);
-      statement->set_outline_name(name);
-      statement->set_is_format(definition.format);
-    }
-  } else if (node.kind() == peg::NodeKind::AlterOutline) {
-    auto *statement = create_stmt<ObAlterOutlineStmt>();
-    if (OB_ISNULL(statement)) {
-      ret = OB_ALLOCATE_MEMORY_FAILED;
-    } else {
-      statement->set_database_name(database);
-      statement->set_outline_name(name);
-      statement->set_format_outline(definition.format);
-      OZ(resolve_statement(node, statement->get_outline_stmt(),
-          definition.format ? statement->get_format_outline_sql() : statement->get_outline_sql(),
-          statement->get_target_sql()));
-    }
   } else {
-    auto *statement = create_stmt<ObCreateOutlineStmt>();
-    if (OB_ISNULL(statement)) {
-      ret = OB_ALLOCATE_MEMORY_FAILED;
-    } else {
-      statement->set_database_name(database);
-      statement->set_outline_name(name);
-      statement->set_format_outline(definition.format);
-      statement->set_owner(session_info_->get_user_name());
-      statement->set_owner_id(session_info_->get_user_id());
-      if (definition.replace) {
-        statement->set_replace();
-      }
-      ObString version;
-      OZ(ob_write_string(*allocator_, ObString(build_version()), version));
-      OX(statement->set_server_version(version));
-      if (OB_SUCC(ret) && definition.source == peg::OutlineSource::Statement) {
-        OZ(resolve_statement(node, statement->get_outline_stmt(),
-            definition.format ? statement->get_format_outline_sql() : statement->get_outline_sql(),
-            statement->get_target_sql()));
-      } else if (OB_SUCC(ret) && !definition.valid_hint) {
+    ObDMLStmt *query = nullptr;
+    command::OutlineBindAdapter adapter{params_, query};
+    auto request = command::bind_outline(node, adapter);
+    stmt::StmtType type = stmt::T_NONE;
+    using Status = command::OutlineBindStatus;
+    switch (request->outline_bind_status()) {
+      case Status::Create: type = stmt::T_CREATE_OUTLINE; break;
+      case Status::Alter: type = stmt::T_ALTER_OUTLINE; break;
+      case Status::Drop: type = stmt::T_DROP_OUTLINE; break;
+      case Status::CatalogError: ret = request->outline_bind_code(); break;
+      case Status::InvalidHint:
         ret = OB_INVALID_OUTLINE;
         LOG_USER_ERROR(OB_INVALID_OUTLINE, "Hint is not correct, please check");
-      } else if (OB_SUCC(ret)) {
-        const auto id = peg::outline_sql_id(node);
-        OZ(ob_write_string(*allocator_, syntax_text(id),
-            definition.format ? statement->get_format_sql_id() : statement->get_sql_id()));
-        OZ(store_source(peg::outline_hint(node), statement->get_hint()));
+        break;
+      default: ret = OB_ERR_UNEXPECTED; break;
+    }
+    if (OB_SUCC(ret)) {
+      auto *statement = create_stmt<OutlineCommandStmt>();
+      if (OB_ISNULL(statement)) {
+        ret = OB_ALLOCATE_MEMORY_FAILED;
+      } else {
+        statement->set_stmt_type(type);
+        statement->set_request(std::move(request));
+        statement->query_ = query;
       }
     }
   }
   return ret;
 }
 
+namespace command
+{
+AccessNameFact resolve_outline_target(OutlineBindAdapter &ctx, bool explicit_db,
+    rust::Slice<const uint8_t> database_input, rust::Slice<const uint8_t> name_input) noexcept
+{
+  int ret = OB_SUCCESS;
+  auto &params = ctx.resolver;
+  auto &session = *params.session_info_;
+  ObString database;
+  if (explicit_db) {
+    ObNameCaseMode mode = OB_NAME_CASE_INVALID;
+    ObCollationType collation = CS_TYPE_INVALID;
+    OZ(ob_write_string(*params.allocator_, syntax_text(database_input), database));
+    OZ(session.get_name_case_mode(mode));
+    OZ(session.get_collation_connection(collation));
+    OZ(ObSQLUtils::check_and_convert_db_name(collation, mode != OB_LOWERCASE_AND_INSENSITIVE, database));
+    OZ(ObSQLUtils::cvt_db_name_to_org(*params.schema_checker_->get_schema_guard(), &session, database,
+        params.allocator_));
+  } else {
+    database = session.get_database_name().empty()
+        ? ObString(OB_MOCK_DEFAULT_DATABASE_NAME) : session.get_database_name();
+  }
+  AccessNameFact fact{};
+  fact.code = ret;
+  if (OB_SUCC(ret)) {
+    for (uint8_t byte : sql_bytes(database)) {
+      fact.database.push_back(byte);
+    }
+    for (uint8_t byte : name_input) {
+      fact.name.push_back(byte);
+    }
+  }
+  return fact;
 }
+
+int32_t bind_outline_query(OutlineBindAdapter &ctx, const peg::Node &query) noexcept
+{
+  int ret = OB_SUCCESS;
+  auto &params = ctx.resolver;
+  auto &session = *params.session_info_;
+  const auto saved_scope = params.resolver_scope_stmt_type_;
+  const auto saved_type = session.get_stmt_type();
+  auto *exec = session.get_cur_exec_ctx();
+  auto *sql = exec == nullptr ? nullptr : exec->get_sql_ctx();
+  const auto saved_sql_type = sql == nullptr ? stmt::T_NONE : sql->stmt_type_;
+  ObResolver resolver(params);
+  ObStmt *statement = nullptr;
+  ret = resolver.resolve(query, statement);
+  params.resolver_scope_stmt_type_ = saved_scope;
+  session.set_stmt_type(saved_type);
+  if (sql != nullptr) {
+    sql->stmt_type_ = saved_sql_type;
+  }
+  if (OB_SUCC(ret)) {
+    ctx.query = static_cast<ObDMLStmt *>(statement);
+  }
+  return ret;
+}
+
+OutlineSourceFact read_outline_source(OutlineBindAdapter &ctx, const peg::Node &node) noexcept
+{
+  int ret = OB_SUCCESS;
+  auto &params = ctx.resolver;
+  const auto span = node.span();
+  const ObString expanded = params.syntax_->source(node);
+  const ObString trimmed = expanded.trim();
+  const ObString source(trimmed.length(), params.syntax_->original_source().ptr()
+      + span.start + (trimmed.ptr() - expanded.ptr()));
+  ObString stored;
+  OZ(ob_write_string(*params.allocator_, source, stored));
+  OZ(ObSQLUtils::convert_sql_text_to_schema_for_storing(*params.allocator_,
+      params.session_info_->get_dtc_params(), stored));
+  OutlineSourceFact fact{};
+  fact.code = ret;
+  if (OB_SUCC(ret)) {
+    for (uint8_t byte : sql_bytes(stored)) {
+      fact.bytes.push_back(byte);
+    }
+  }
+  return fact;
+}
+} // namespace command
+} // namespace oceanbase::sql

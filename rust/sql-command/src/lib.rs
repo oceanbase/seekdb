@@ -24,6 +24,7 @@ pub mod index_build;
 pub mod index_definition;
 pub mod index_drop;
 pub mod object_privileges;
+pub mod outline_command;
 pub mod package_command;
 pub mod recycle_objects;
 pub mod role_membership;

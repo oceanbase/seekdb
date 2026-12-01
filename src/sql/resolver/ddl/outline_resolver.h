@@ -23,12 +23,6 @@ public:
   explicit OutlineResolver(ObResolverParams &params) : ObDDLResolver(params) {}
   int resolve(const peg::Node &node);
 
-private:
-  int resolve_name(const peg::Node &relation, common::ObString &database,
-                   common::ObString &name);
-  int resolve_statement(const peg::Node &node, ObStmt *&statement,
-                        common::ObString &sql, common::ObString &target);
-  int store_source(const peg::Node &node, common::ObString &text);
 };
 
 }
