@@ -14,8 +14,7 @@
  * limitations under the License.
  */
 
-#ifndef OB_DAS_LEGACY_TR_MERGE_ITER_H_
-#define OB_DAS_LEGACY_TR_MERGE_ITER_H_
+#pragma once
 
 #include "sql/das/iter/ob_das_iter.h"
 #include "sql/das/ob_das_ir_define.h"
@@ -33,11 +32,11 @@ struct ObDASIRScanCtDef;
 struct ObDASIRScanRtDef;
 class ObDocIdExt;
 
-class ObDASLegacyTRMergeIter : public ObDASIter
+class TextRetrievalScan : public ObDASIter
 {
 public:
-  ObDASLegacyTRMergeIter();
-  virtual ~ObDASLegacyTRMergeIter() {}
+  TextRetrievalScan();
+  virtual ~TextRetrievalScan() {}
   virtual int do_table_scan() override;
   virtual int rescan() override;
 
@@ -139,10 +138,8 @@ private:
   bool check_rangekey_inited_;
   bool inv_idx_tablet_switched_;
   bool is_inited_;
-  DISALLOW_COPY_AND_ASSIGN(ObDASLegacyTRMergeIter);
+  DISALLOW_COPY_AND_ASSIGN(TextRetrievalScan);
 };
 
 } // namespace sql
 } // namespace oceanbase
-
-#endif // OB_DAS_LEGACY_TR_MERGE_ITER_H_

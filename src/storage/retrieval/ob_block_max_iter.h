@@ -81,8 +81,8 @@ public:
   void reset();
   bool is_valid() const { return nullptr != min_domain_id_ && nullptr != max_domain_id_; }
   double max_score_;
-  uint64_t max_token_frequency_;
-  uint64_t min_document_length_;
+  uint64_t reference_token_frequency_;
+  uint64_t reference_document_length_;
   const ObDatum *min_domain_id_;
   const ObDatum *max_domain_id_;
 };

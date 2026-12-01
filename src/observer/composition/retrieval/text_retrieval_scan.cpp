@@ -15,7 +15,7 @@
  */
 
 #define USING_LOG_PREFIX SQL_DAS
-#include "observer/composition/retrieval/ob_das_legacy_tr_merge_iter.h"
+#include "observer/composition/retrieval/text_retrieval_scan.h"
 #include "observer/composition/retrieval/retrieval_registration.h"
 #include "sql/das/iter/ob_das_scan_iter.h"
 #include "sql/das/iter/sparse_retrieval/ob_das_text_retrieval_engine.h"
@@ -25,6 +25,9 @@
 #include "share/ob_est_row_count_record.h"
 #include "share/ob_simple_batch.h"
 
+#include <algorithm>
+#include <limits>
+
 namespace oceanbase
 {
 using namespace share;
@@ -33,7 +36,7 @@ namespace sql
 
 using namespace storage;
 
-ObDASLegacyTRMergeIter::ObDASLegacyTRMergeIter()
+TextRetrievalScan::TextRetrievalScan()
   : ObDASIter(ObDASIterType::DAS_ITER_TEXT_RETRIEVAL_MERGE),
     mem_context_(nullptr),
     myself_allocator_(lib::ObMemAttr("SRMergeIterSelf"), OB_MALLOC_NORMAL_BLOCK_SIZE),
@@ -71,7 +74,7 @@ ObDASLegacyTRMergeIter::ObDASLegacyTRMergeIter()
 {
 }
 
-int ObDASLegacyTRMergeIter::inner_init(ObDASIterParam &param)
+int TextRetrievalScan::inner_init(ObDASIterParam &param)
 {
   int ret = OB_SUCCESS;
   if (IS_INIT) {
@@ -124,7 +127,7 @@ int ObDASLegacyTRMergeIter::inner_init(ObDASIterParam &param)
   return ret;
 }
 
-int ObDASLegacyTRMergeIter::init_das_iter_scan_params()
+int TextRetrievalScan::init_das_iter_scan_params()
 {
   int ret = OB_SUCCESS;
   const int64_t dim_iter_cnt = taat_mode_ ? 1 : query_tokens_.count();
@@ -208,7 +211,7 @@ int ObDASLegacyTRMergeIter::init_das_iter_scan_params()
   return ret;
 }
 
-int ObDASLegacyTRMergeIter::init_block_max_iter_param()
+int TextRetrievalScan::init_block_max_iter_param()
 {
   int ret = OB_SUCCESS;
   const int64_t token_cnt = query_tokens_.count();
@@ -241,7 +244,7 @@ int ObDASLegacyTRMergeIter::init_block_max_iter_param()
   return ret;
 }
 
-int ObDASLegacyTRMergeIter::init_doc_length_est_param()
+int TextRetrievalScan::init_doc_length_est_param()
 {
   int ret = OB_SUCCESS;
   const ObTextAvgDocLenEstSpec &doc_len_est_spec = ir_ctdef_->avg_doc_len_est_spec_;
@@ -264,7 +267,7 @@ int ObDASLegacyTRMergeIter::init_doc_length_est_param()
   return ret;
 }
 
-int ObDASLegacyTRMergeIter::init_das_iter_scan_param(const ObTabletID &tablet_id,
+int TextRetrievalScan::init_das_iter_scan_param(const ObTabletID &tablet_id,
                                                const ObDASScanCtDef *ctdef,
                                                ObDASScanRtDef *rtdef,
                                                transaction::ObTxDesc *tx_desc,
@@ -351,7 +354,7 @@ uint64_t decode_numeric_id(const fulltext::DocKey &key)
 
 } // namespace
 
-int ObDASLegacyTRMergeIter::init_ranking()
+int TextRetrievalScan::init_ranking()
 {
   int ret = OB_SUCCESS;
   const auto &limit = ir_rtdef_->get_inv_idx_scan_rtdef()->limit_param_;
@@ -396,7 +399,7 @@ int ObDASLegacyTRMergeIter::init_ranking()
   return ret;
 }
 
-int ObDASLegacyTRMergeIter::encode_doc_key(const ObDatum &datum, fulltext::DocKey &id) const
+int TextRetrievalScan::encode_doc_key(const ObDatum &datum, fulltext::DocKey &id) const
 {
   int ret = OB_SUCCESS;
   const ObDatumMeta &meta = ir_ctdef_->inv_scan_domain_id_col_->datum_meta_;
@@ -418,7 +421,7 @@ int ObDASLegacyTRMergeIter::encode_doc_key(const ObDatum &datum, fulltext::DocKe
   return ret;
 }
 
-int ObDASLegacyTRMergeIter::get_query_max_score(double &score)
+int TextRetrievalScan::get_query_max_score(double &score)
 {
   int ret = OB_SUCCESS;
   if (!ranking_) {
@@ -430,7 +433,7 @@ int ObDASLegacyTRMergeIter::get_query_max_score(double &score)
   return ret;
 }
 
-int ObDASLegacyTRMergeIter::set_children_iter_rangekey()
+int TextRetrievalScan::set_children_iter_rangekey()
 {
   int ret = OB_SUCCESS;
   check_rangekey_inited_ = true;
@@ -467,7 +470,7 @@ int ObDASLegacyTRMergeIter::set_children_iter_rangekey()
   return ret;
 }
 
-int ObDASLegacyTRMergeIter::set_children_iter_rangekey(
+int TextRetrievalScan::set_children_iter_rangekey(
     const ObIArray<std::pair<ObDocIdExt, int>> &ranges, const int64_t count)
 {
   int ret = OB_SUCCESS;
@@ -526,7 +529,7 @@ int ObDASLegacyTRMergeIter::set_children_iter_rangekey(
   return ret;
 }
 
-int ObDASLegacyTRMergeIter::do_table_scan()
+int TextRetrievalScan::do_table_scan()
 {
   int ret = OB_SUCCESS;
   if (IS_NOT_INIT) {
@@ -547,7 +550,7 @@ int ObDASLegacyTRMergeIter::do_table_scan()
   return ret;
 }
 
-int ObDASLegacyTRMergeIter::reuse_das_iter_scan_param(const ObTabletID &tablet_id,
+int TextRetrievalScan::reuse_das_iter_scan_param(const ObTabletID &tablet_id,
                                                 ObTableScanParam &scan_param)
 {
   int ret = OB_SUCCESS;
@@ -561,7 +564,7 @@ int ObDASLegacyTRMergeIter::reuse_das_iter_scan_param(const ObTabletID &tablet_i
   return ret;
 }
 
-int ObDASLegacyTRMergeIter::inner_reuse()
+int TextRetrievalScan::inner_reuse()
 {
   int ret = OB_SUCCESS;
   if (IS_NOT_INIT) {
@@ -604,7 +607,7 @@ int ObDASLegacyTRMergeIter::inner_reuse()
   return ret;
 }
 
-int ObDASLegacyTRMergeIter::rescan()
+int TextRetrievalScan::rescan()
 {
   int ret = OB_SUCCESS;
   if (IS_NOT_INIT) {
@@ -621,7 +624,7 @@ int ObDASLegacyTRMergeIter::rescan()
   return ret;
 }
 
-void ObDASLegacyTRMergeIter::reset_blocks()
+void TextRetrievalScan::reset_blocks()
 {
   for (int64_t i = 0; i < block_iters_.count(); ++i) {
     if (nullptr != block_iters_[i]) {
@@ -630,7 +633,7 @@ void ObDASLegacyTRMergeIter::reset_blocks()
   }
 }
 
-int ObDASLegacyTRMergeIter::inner_release()
+int TextRetrievalScan::inner_release()
 {
   int ret = OB_SUCCESS;
   ranking_.reset();
@@ -701,13 +704,13 @@ int ObDASLegacyTRMergeIter::inner_release()
   return ret;
 }
 
-int ObDASLegacyTRMergeIter::inner_get_next_row()
+int TextRetrievalScan::inner_get_next_row()
 {
   int64_t count = 0;
   return inner_get_next_rows(count, 1);
 }
 
-int ObDASLegacyTRMergeIter::inner_get_next_rows(int64_t &count, int64_t capacity)
+int TextRetrievalScan::inner_get_next_rows(int64_t &count, int64_t capacity)
 {
   int ret = OB_SUCCESS;
   count = 0;
@@ -753,7 +756,7 @@ int ObDASLegacyTRMergeIter::inner_get_next_rows(int64_t &count, int64_t capacity
   return ret;
 }
 
-int ObDASLegacyTRMergeIter::corpus_stats(fulltext::Corpus &out)
+int TextRetrievalScan::corpus_stats(fulltext::Corpus &out)
 {
   int ret = OB_SUCCESS;
   if (!estimator_initialized_) {
@@ -783,7 +786,7 @@ int ObDASLegacyTRMergeIter::corpus_stats(fulltext::Corpus &out)
   return ret;
 }
 
-int ObDASLegacyTRMergeIter::document_frequency(size_t term, fulltext::Count &out)
+int TextRetrievalScan::document_frequency(size_t term, fulltext::Count &out)
 {
   int ret = OB_SUCCESS;
   const int64_t dim = taat_mode_ ? 0 : term;
@@ -831,7 +834,7 @@ int ObDASLegacyTRMergeIter::document_frequency(size_t term, fulltext::Count &out
   return ret;
 }
 
-int ObDASLegacyTRMergeIter::set_posting_range(
+int TextRetrievalScan::set_posting_range(
     const int64_t term, const fulltext::DocKey *after, ObTableScanParam &param)
 {
   int ret = OB_SUCCESS;
@@ -876,7 +879,7 @@ int ObDASLegacyTRMergeIter::set_posting_range(
   return ret;
 }
 
-int ObDASLegacyTRMergeIter::prepare_postings(
+int TextRetrievalScan::prepare_postings(
     int64_t term, fulltext::ScanStart start, const fulltext::DocKey &after)
 {
   const int64_t dim = taat_mode_ ? 0 : term;
@@ -902,7 +905,7 @@ int ObDASLegacyTRMergeIter::prepare_postings(
   return ret;
 }
 
-int ObDASLegacyTRMergeIter::read_postings(
+int TextRetrievalScan::read_postings(
     size_t term, fulltext::ScanStart start, const fulltext::DocKey &after,
     rust::Slice<fulltext::Posting> out, fulltext::ReadResult &result)
 {
@@ -966,7 +969,7 @@ int ObDASLegacyTRMergeIter::read_postings(
   return ret;
 }
 
-int ObDASLegacyTRMergeIter::read_block(
+int TextRetrievalScan::read_block(
     size_t term, const fulltext::DocKey &id, fulltext::Block &out)
 {
   int ret = OB_SUCCESS;
@@ -991,15 +994,15 @@ int ObDASLegacyTRMergeIter::read_block(
     } else if (OB_FAIL(encode_doc_key(*tuple->min_domain_id_, out.first))) {
     } else if (OB_FAIL(encode_doc_key(*tuple->max_domain_id_, out.last))) {
     } else {
-      out.reference_frequency = tuple->max_token_frequency_;
-      out.reference_length = tuple->min_document_length_;
+      out.reference_frequency = tuple->reference_token_frequency_;
+      out.reference_length = tuple->reference_document_length_;
       out.available = true;
     }
   }
   return OB_ITER_END == ret ? OB_SUCCESS : ret;
 }
 
-int ObDASLegacyTRMergeIter::filter_hits(rust::Slice<const fulltext::Hit> hits, rust::Slice<uint8_t> passed)
+int TextRetrievalScan::filter_hits(rust::Slice<const fulltext::Hit> hits, rust::Slice<uint8_t> passed)
 {
   int ret = OB_SUCCESS;
   ObExpr *filter = ir_ctdef_->match_filter_;
@@ -1028,7 +1031,7 @@ int ObDASLegacyTRMergeIter::filter_hits(rust::Slice<const fulltext::Hit> hits, r
   return ret;
 }
 
-int ObDASLegacyTRMergeIter::init_topk_limit()
+int TextRetrievalScan::init_topk_limit()
 {
   int ret = OB_SUCCESS;
   topk_limit_ = 0;
@@ -1048,7 +1051,10 @@ int ObDASLegacyTRMergeIter::init_topk_limit()
       if (nullptr != topk_offset_datum) {
         offset = (topk_offset_datum->is_null() || topk_offset_datum->get_int() < 0) ? 0 : topk_offset_datum->get_int();
       }
-      topk_limit_ = limit + offset;
+      const uint64_t requested = static_cast<uint64_t>(limit) + static_cast<uint64_t>(offset);
+      const uint64_t capacity = std::min<uint64_t>(
+          std::numeric_limits<int64_t>::max(), std::numeric_limits<size_t>::max());
+      topk_limit_ = std::min(requested, capacity);
     }
   }
   return ret;
@@ -1057,14 +1063,14 @@ int ObDASLegacyTRMergeIter::init_topk_limit()
 namespace
 {
 
-class ObDASLegacyTextRetrievalEngine final
+class TextRetrievalEngine final
     : public ObIDASTextRetrievalEngine
 {
 public:
-  explicit ObDASLegacyTextRetrievalEngine(common::ObIAllocator &allocator)
+  explicit TextRetrievalEngine(common::ObIAllocator &allocator)
     : allocator_(&allocator), iter_(nullptr)
   {}
-  ~ObDASLegacyTextRetrievalEngine() override = default;
+  ~TextRetrievalEngine() override = default;
 
   int init(ObDASTRMergeIterParam &param) override
   {
@@ -1073,10 +1079,10 @@ public:
     if (OB_NOT_NULL(iter_)) {
       ret = OB_INIT_TWICE;
     } else if (OB_ISNULL(buffer = allocator_->alloc(
-        sizeof(ObDASLegacyTRMergeIter)))) {
+        sizeof(TextRetrievalScan)))) {
       ret = OB_ALLOCATE_MEMORY_FAILED;
     } else {
-      iter_ = new (buffer) ObDASLegacyTRMergeIter();
+      iter_ = new (buffer) TextRetrievalScan();
       if (OB_FAIL(iter_->init(param))) {
       }
     }
@@ -1161,7 +1167,7 @@ public:
     common::ObIAllocator *allocator = allocator_;
     if (OB_NOT_NULL(iter_)) {
       // The facade owns the DAS tree.  Release physical state while dynamic
-      // dispatch still sees the legacy derived type, but never recurse into
+      // dispatch still sees the scan type, but never recurse into
       // or destruct the borrowed children.
       iter_->set_children_cnt(0);
       iter_->get_children() = nullptr;
@@ -1171,17 +1177,17 @@ public:
       allocator->free(iter_);
       iter_ = nullptr;
     }
-    this->~ObDASLegacyTextRetrievalEngine();
+    this->~TextRetrievalEngine();
     allocator->free(this);
   }
 
 private:
   common::ObIAllocator *allocator_;
-  ObDASLegacyTRMergeIter *iter_;
-  DISALLOW_COPY_AND_ASSIGN(ObDASLegacyTextRetrievalEngine);
+  TextRetrievalScan *iter_;
+  DISALLOW_COPY_AND_ASSIGN(TextRetrievalEngine);
 };
 
-int create_legacy_text_retrieval_engine(
+int create_text_retrieval_engine(
     common::ObIAllocator &allocator,
     ObIDASTextRetrievalEngine *&engine)
 {
@@ -1189,18 +1195,18 @@ int create_legacy_text_retrieval_engine(
   void *buffer = nullptr;
   engine = nullptr;
   if (OB_ISNULL(buffer = allocator.alloc(
-      sizeof(ObDASLegacyTextRetrievalEngine)))) {
+      sizeof(TextRetrievalEngine)))) {
     ret = OB_ALLOCATE_MEMORY_FAILED;
   } else {
-    engine = new (buffer) ObDASLegacyTextRetrievalEngine(allocator);
+    engine = new (buffer) TextRetrievalEngine(allocator);
   }
   return ret;
 }
 
-struct ObDASLegacyTextRetrievalRegistration
+struct TextRetrievalRegistration
 {
-  ObDASLegacyTextRetrievalRegistration()
-    : ret_(install_legacy_das_text_retrieval_engine())
+  TextRetrievalRegistration()
+    : ret_(install_text_retrieval_engine())
   {}
 
   int ret_;
@@ -1208,13 +1214,13 @@ struct ObDASLegacyTextRetrievalRegistration
 
 // This object is force-retained by the final composition target.  If it is
 // absent, the query dispatcher fails closed with OB_NOT_INIT.
-ObDASLegacyTextRetrievalRegistration g_text_retrieval_registration;
+TextRetrievalRegistration g_text_retrieval_registration;
 
 } // namespace
 
-int install_legacy_das_text_retrieval_engine()
+int install_text_retrieval_engine()
 {
-  return install_das_text_retrieval_engine_factory(create_legacy_text_retrieval_engine);
+  return install_das_text_retrieval_engine_factory(create_text_retrieval_engine);
 }
 
 } // namespace sql

@@ -132,8 +132,8 @@ bool ObBlockMaxScoreIterParam::is_valid() const
 
 ObMaxScoreTuple::ObMaxScoreTuple()
   : max_score_(0),
-    max_token_frequency_(0),
-    min_document_length_(0),
+    reference_token_frequency_(0),
+    reference_document_length_(0),
     min_domain_id_(nullptr),
     max_domain_id_(nullptr)
 {
@@ -142,8 +142,8 @@ ObMaxScoreTuple::ObMaxScoreTuple()
 void ObMaxScoreTuple::reset()
 {
   max_score_ = 0;
-  max_token_frequency_ = 0;
-  min_document_length_ = 0;
+  reference_token_frequency_ = 0;
+  reference_document_length_ = 0;
   min_domain_id_ = nullptr;
   max_domain_id_ = nullptr;
 }
@@ -239,8 +239,8 @@ int ObBlockMaxScoreIterator::get_next(const ObMaxScoreTuple *&max_score_tuple)
     if (frequency.is_null() || length.is_null()) {
       ret = OB_ERR_UNEXPECTED;
     } else {
-      max_score_tuple_.max_token_frequency_ = frequency.get_uint();
-      max_score_tuple_.min_document_length_ = length.get_uint();
+      max_score_tuple_.reference_token_frequency_ = frequency.get_uint();
+      max_score_tuple_.reference_document_length_ = length.get_uint();
     }
   }
   if (OB_SUCC(ret)) {

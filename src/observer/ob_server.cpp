@@ -2147,7 +2147,7 @@ int ObServer::init_interrupt()
 
 int ObServer::init_fts()
 {
-  return sql::install_legacy_das_text_retrieval_engine();
+  return sql::install_text_retrieval_engine();
 }
 
 int ObServer::init_loaddata_global_stat()

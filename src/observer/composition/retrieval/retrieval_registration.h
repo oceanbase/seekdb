@@ -21,6 +21,6 @@ namespace oceanbase
 namespace sql
 {
 // Installs the FTS storage adapter in the SQL retrieval dispatcher.
-int install_legacy_das_text_retrieval_engine();
+int install_text_retrieval_engine();
 }
 }

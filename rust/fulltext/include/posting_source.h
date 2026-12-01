@@ -22,7 +22,7 @@
 
 namespace oceanbase {
 namespace sql {
-class ObDASLegacyTRMergeIter;
+class TextRetrievalScan;
 }
 namespace fulltext {
 struct Block;
@@ -38,7 +38,7 @@ enum class ScanStart : uint8_t;
 class PostingSource
 {
 public:
-  explicit PostingSource(sql::ObDASLegacyTRMergeIter &iter) : iter_(iter) {}
+  explicit PostingSource(sql::TextRetrievalScan &iter) : iter_(iter) {}
   int32_t corpus_stats(Corpus &out);
   int32_t document_frequency(size_t term, Count &out);
   int32_t read_postings(size_t term, ScanStart start, DocKey after,
@@ -47,7 +47,7 @@ public:
   int32_t filter_hits(rust::Slice<const Hit> hits, rust::Slice<uint8_t> passed);
 
 private:
-  sql::ObDASLegacyTRMergeIter &iter_;
+  sql::TextRetrievalScan &iter_;
 };
 }
 }
