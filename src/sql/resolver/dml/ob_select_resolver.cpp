@@ -1155,7 +1155,7 @@ int binding::report_error(const Diagnostic &result)
     case Status::SetColumnCount:
       return OB_ERR_COLUMN_SIZE;
     case Status::ValuesTargetColumnCount:
-      LOG_USER_ERROR(OB_ERR_COULUMN_VALUE_NOT_MATCH, 1l);
+      LOG_USER_ERROR(OB_ERR_COULUMN_VALUE_NOT_MATCH, static_cast<int64_t>(result.catalog_error));
       return OB_ERR_COULUMN_VALUE_NOT_MATCH;
     case Status::GeneratedValuesTarget: {
       const ObString table = syntax_text(result.database);
@@ -1754,6 +1754,60 @@ int lower_join(const binding::SourceBinding &source, uint64_t id,
 using binding::BoundExpressions;
 using binding::apply_group_ordering;
 using binding::lower_join;
+
+int ObInsertResolver::lower_bound_insert_rows(const binding::StatementBinding &bound,
+                                               const binding::CatalogReader &catalog)
+{
+  int ret = OB_SUCCESS;
+  auto *stmt = get_insert_stmt();
+  CK(OB_NOT_NULL(stmt), bound.insert_rows.size() == 1);
+  if (OB_FAIL(ret)) {
+    return ret;
+  }
+  const auto &source = bound.insert_rows[0];
+  auto &table = stmt->get_insert_table_info();
+  const size_t width = table.values_desc_.count();
+  CK(source.column_order.size() == width);
+  OZ(prepare_insert_rows(source.row_ends.size(), table));
+  ObSEArray<ObColumnRefRawExpr *, 8> reordered;
+  for (const auto position : source.column_order) {
+    if (OB_FAIL(ret)) { break; }
+    CK(position < width, OB_NOT_NULL(table.values_desc_.at(position)));
+    OZ(reordered.push_back(table.values_desc_.at(position)));
+  }
+  if (OB_SUCC(ret)) {
+    table.values_desc_.reuse();
+    OZ(append(table.values_desc_, reordered));
+  }
+
+  BoundExpressions expressions{catalog, *stmt, params_, bound, *this, {}};
+  ObArray<ObRawExpr *> row;
+  size_t begin = 0;
+  for (size_t index = 0; OB_SUCC(ret) && index < source.row_ends.size(); ++index) {
+    const size_t end = source.row_ends[index];
+    const bool error = index + 1 == source.row_ends.size()
+        && source.diagnostic.status != binding::BindStatus::Bound;
+    CK(end >= begin && end <= source.values.size() && end - begin <= width);
+    OZ(row.reserve(end - begin));
+    for (size_t i = begin; OB_SUCC(ret) && i < end; ++i) {
+      ObRawExpr *expr = nullptr;
+      OZ(expressions.lower(source.values[i], expr));
+      CK(OB_NOT_NULL(expr));
+      OZ(expr->extract_info());
+      OZ(materialize_insert_value(expr, *table.values_desc_.at(i - begin), table, row));
+    }
+    if (OB_SUCC(ret) && error) {
+      ret = binding::report_error(source.diagnostic);
+    }
+    if (OB_SUCC(ret) && begin == end) {
+      OZ(build_row_for_empty_brackets(row, table));
+    }
+    OZ(append(table.values_vector_, row));
+    row.reset();
+    begin = end;
+  }
+  return ret;
+}
 
 int binding::lower_filter(const StatementBinding &result, const CatalogReader &catalog,
                           ObDMLStmt &stmt, ObResolverParams &params,

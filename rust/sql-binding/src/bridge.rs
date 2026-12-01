@@ -276,7 +276,7 @@ mod ffi {
         projection: Vec<Projection>,
         projection_templates: Vec<ProjectionTemplateBinding>,
         write_columns: Vec<u64>,
-        explicit_write_columns: bool,
+        insert_rows: Vec<InsertRowsBinding>,
         has_aggregate: bool,
         recursive_set: bool,
         set_operator: SetOperator,
@@ -291,6 +291,13 @@ mod ffi {
         common_tables: Vec<CommonTableBinding>,
         set_branches: Vec<SetBranchBinding>,
         values_count: usize,
+    }
+
+    struct InsertRowsBinding {
+        column_order: Vec<usize>,
+        row_ends: Vec<usize>,
+        values: Vec<ExpressionBinding>,
+        diagnostic: Diagnostic,
     }
 
     struct DerivedBinding {
@@ -633,7 +640,10 @@ fn diagnostic(error: BindError<i32>) -> ffi::Diagnostic {
         BindError::RecursiveCteInvalidBranch => BindStatus::RecursiveCteInvalidBranch,
         BindError::RecursiveCteJoin => BindStatus::RecursiveCteJoin,
         BindError::SetColumnCount => BindStatus::SetColumnCount,
-        BindError::ValuesTargetColumnCount => BindStatus::ValuesTargetColumnCount,
+        BindError::ValuesTargetColumnCount(row) => {
+            diagnostic.catalog_error = row as i32;
+            BindStatus::ValuesTargetColumnCount
+        }
         BindError::GeneratedValuesTarget { table, column } => {
             diagnostic.database = table;
             diagnostic.name = column;
@@ -733,7 +743,7 @@ fn empty_binding() -> ffi::StatementBinding {
         projection: Vec::new(),
         projection_templates: Vec::new(),
         write_columns: Vec::new(),
-        explicit_write_columns: false,
+        insert_rows: Vec::new(),
         has_aggregate: false,
         recursive_set: false,
         set_operator: sql_parser::SetOperator::None,
@@ -900,13 +910,7 @@ fn encode_statement(statement: BoundStatement<'_, i32>) -> ffi::StatementBinding
                     rejects_generated_write: assignment.rejects_generated_write(),
                     target: expressions
                         .expression(Expression::Column(ValueRef::Column(assignment.target))),
-                    value: match assignment.value {
-                        AssignmentValue::Default => ffi::ExpressionBinding {
-                            kind: ffi::ExpressionKind::Default,
-                            ..expressions.expression(Expression::Null)
-                        },
-                        AssignmentValue::Scalar(expression) => expressions.expression(expression),
-                    },
+                    value: expressions.assignment_value(assignment.value),
                 })
                 .collect();
             let filter = match update.filter {
@@ -927,10 +931,12 @@ fn encode_statement(statement: BoundStatement<'_, i32>) -> ffi::StatementBinding
             }
             (vec![BoundRelation::Table(update.relation)], Vec::new(), filter)
         }
-        BoundStatement::InsertTarget(target) => {
-            result.write_columns = target.columns.into_iter().map(|column| column.id).collect();
-            result.explicit_write_columns = target.explicit_columns;
-            (vec![BoundRelation::Table(target.relation)], Vec::new(), Vec::new())
+        BoundStatement::Insert(insert) => {
+            result.write_columns = insert.columns.into_iter().map(|column| column.id).collect();
+            if let Some(rows) = insert.rows {
+                result.insert_rows.push(expressions.insert_rows(rows));
+            }
+            (vec![BoundRelation::Table(insert.relation)], Vec::new(), Vec::new())
         }
     };
     result.filter = filter
@@ -1036,6 +1042,39 @@ struct EncodedExpressions {
 }
 
 impl EncodedExpressions {
+    fn assignment_value(&mut self, value: AssignmentValue) -> ffi::ExpressionBinding {
+        match value {
+            AssignmentValue::Default => ffi::ExpressionBinding {
+                kind: ffi::ExpressionKind::Default,
+                ..self.expression(Expression::Null)
+            },
+            AssignmentValue::Scalar(expression) => self.expression(expression),
+        }
+    }
+
+    fn insert_rows(&mut self, source: crate::InsertRows<i32>) -> ffi::InsertRowsBinding {
+        use crate::InsertRow;
+        let mut result = ffi::InsertRowsBinding {
+            column_order: source.column_order,
+            row_ends: Vec::with_capacity(source.rows.len()),
+            values: Vec::new(),
+            diagnostic: empty_diagnostic(ffi::BindStatus::Bound),
+        };
+        for row in source.rows {
+            let values = match row {
+                InsertRow::Defaults => Vec::new(),
+                InsertRow::Values(values) => values,
+                InsertRow::Error { prefix, error } => {
+                    result.diagnostic = diagnostic(error);
+                    prefix
+                }
+            };
+            result.values.extend(values.into_iter().map(|value| self.assignment_value(value)));
+            result.row_ends.push(result.values.len());
+        }
+        result
+    }
+
     fn expression(&mut self, expression: Expression) -> ffi::ExpressionBinding {
         use ffi::ExpressionKind;
         let mut levels = 0;

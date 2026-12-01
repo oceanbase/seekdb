@@ -178,15 +178,6 @@ protected:
 
   int resolve_insert_columns(rust::Slice<const peg::Node> columns,
                              ObInsertTableInfo& table_info);
-  int resolve_insert_values(rust::Slice<const peg::Node> rows,
-                            ObInsertTableInfo& table_info);
-  int check_column_value_pair(common::ObArray<ObRawExpr*> *value_row,
-                              ObInsertTableInfo& table_info,
-                              const int64_t row_index,
-                              const uint64_t value_count,
-                              bool& is_all_default);
-  int build_row_for_empty_brackets(common::ObArray<ObRawExpr*> &value_row,
-                                   ObInsertTableInfo& table_info);
   
   int check_vec_hnsw_index_vid_opt(const ObTableAssignment &ta,
                                    const ObTableSchema *table_schema,
@@ -223,9 +214,6 @@ protected:
                                  bool add_column = true);
   virtual int resolve_insert_update_assignment(rust::Slice<const peg::Node> assignments, ObInsertTableInfo& table_info);
   int add_relation_columns(ObIArray<ObTableAssignment> &table_assigns);
-  virtual int replace_column_ref(common::ObArray<ObRawExpr*> *value_row,
-                                 ObRawExpr *&expr,
-                                 bool in_generated_column = false);
   int replace_column_ref_for_check_constraint(ObInsertTableInfo& table_info, ObRawExpr *&expr);
   int check_need_match_all_params(const common::ObIArray<ObColumnRefRawExpr*> &value_desc, bool &need_match);
   int build_autoinc_param(
@@ -241,9 +229,7 @@ protected:
 
 private:
   common::hash::ObPlacementHashSet<uint64_t, 4229> insert_column_ids_;
-  bool is_column_specify_;
 protected:
-  void set_insert_columns_explicit(bool explicit_columns) { is_column_specify_ = explicit_columns; }
   bool is_resolve_insert_update_;
 };
 

@@ -161,6 +161,7 @@ impl Node {
                         | Kind::InsertRows
                         | Kind::InsertQuery
                         | Kind::Replace
+                        | Kind::Ignore
                         | Kind::DuplicateKeyAssignments
                 )
             })
@@ -169,6 +170,11 @@ impl Node {
         }
         let table = insert_target(self).as_named_table()?;
         table.alias.is_none().then(|| (table, insert_columns(self)))
+    }
+
+    pub fn insert_value_rows(&self) -> Option<impl ExactSizeIterator<Item = &[Node]>> {
+        let rows = child(self, Kind::InsertRows)?;
+        Some(rows.children.iter().map(row_elements))
     }
 
     pub fn as_named_table(&self) -> Option<NamedTable<'_>> {

@@ -18,6 +18,7 @@ mod bridge;
 pub mod catalog;
 mod cte;
 mod grouping;
+mod insert;
 mod namespace;
 mod parameters;
 mod predicate;
@@ -44,6 +45,7 @@ use sql_parser::{query::NamedTable, Node, NodeKind, ParameterEffects};
 pub use aggregate::{Aggregate, AggregateFunction};
 pub use arithmetic::{Arithmetic, ArithmeticOperator};
 pub use grouping::{BindingWarning, BoundGrouping};
+pub use insert::{BoundInsert, InsertRow, InsertRows, WriteColumn};
 use namespace::Namespace;
 pub use parameters::{
     BoundParameter, ParameterFacts, ParameterLookup, ParameterType, ProjectionTemplate,
@@ -113,7 +115,7 @@ pub struct StatementContext<'a> {
 pub enum BoundStatement<'sql, E> {
     Query(BoundQuery<'sql>),
     Delete(BoundDelete<'sql>),
-    InsertTarget(BoundInsertTarget<'sql>),
+    Insert(BoundInsert<'sql, E>),
     Update(BoundUpdate<'sql, E>),
 }
 
@@ -121,17 +123,6 @@ pub struct BoundDelete<'sql> {
     pub relation: BoundTable<'sql>,
     pub filter: Vec<Predicate>,
     pub tail: BoundTail,
-}
-
-pub struct BoundInsertTarget<'sql> {
-    pub relation: BoundTable<'sql>,
-    pub explicit_columns: bool,
-    pub columns: Vec<WriteColumn>,
-}
-
-pub struct WriteColumn {
-    pub id: u64,
-    pub ty: ColumnType,
 }
 
 pub struct BoundQuery<'sql> {
@@ -300,7 +291,7 @@ pub enum BindError<CatalogError> {
     RecursiveCteInvalidBranch,
     RecursiveCteJoin,
     SetColumnCount,
-    ValuesTargetColumnCount,
+    ValuesTargetColumnCount(usize),
     GeneratedValuesTarget { table: Vec<u8>, column: Vec<u8> },
     SetOrderTable(Vec<u8>),
     SubqueryColumnCount(usize),
@@ -326,8 +317,8 @@ pub fn bind_statement<'sql, C: CatalogSnapshot + ParameterFacts>(
         NodeKind::Delete => {
             bind_delete(syntax, context, catalog).map(|delete| delete.map(BoundStatement::Delete))
         }
-        NodeKind::Insert => bind_insert_target(syntax, context.query, catalog)
-            .map(|target| target.map(BoundStatement::InsertTarget)),
+        NodeKind::Insert => insert::bind_insert(syntax, context.query, catalog)
+            .map(|insert| insert.map(BoundStatement::Insert)),
         NodeKind::Update => update::bind_update(syntax, context.query, catalog)
             .map(|update| update.map(BoundStatement::Update)),
         _ => Ok(None),
@@ -376,74 +367,6 @@ fn bind_delete<'sql, C: CatalogSnapshot + ParameterFacts>(
         filter,
         tail,
     }))
-}
-
-fn bind_insert_target<'sql, C: CatalogSnapshot>(
-    syntax: &'sql Node,
-    context: QueryContext<'_>,
-    catalog: &C,
-) -> Result<Option<BoundInsertTarget<'sql>>, BindError<C::Error>> {
-    let Some((target, columns)) = syntax.simple_insert_target() else {
-        return Ok(None);
-    };
-    let Some(explicit_columns) = columns
-        .iter()
-        .map(|column| match column.column_path()? {
-            [name] if ordinary_identifier(name.as_text()) && !name.as_text().starts_with(b"__") => {
-                Some(name.as_text())
-            }
-            _ => None,
-        })
-        .collect::<Option<Vec<_>>>()
-    else {
-        return Ok(None);
-    };
-    let Some(mut scope) = bind_relations([target], context, catalog)? else {
-        return Ok(None);
-    };
-    let ScopedTable { relation, columns: table_columns, has_triggers, .. } =
-        scope.pop().expect("one insert target");
-    let BoundRelation::Table(relation) = relation else {
-        unreachable!("a named write target resolves to a catalog table");
-    };
-    if has_triggers {
-        return Ok(None);
-    }
-    let columns = if explicit_columns.is_empty() {
-        table_columns
-            .iter()
-            .filter(|column| column.star_visible)
-            .map(WriteColumn::from)
-            .collect()
-    } else {
-        let mut seen = std::collections::HashSet::with_capacity(explicit_columns.len());
-        explicit_columns
-            .iter()
-            .map(|name| {
-                let column = column_named(&table_columns, name).ok_or_else(|| {
-                    BindError::UnknownColumn(name.to_vec(), ColumnScope::FieldList)
-                })?;
-                if !seen.insert(column.id) {
-                    return Err(BindError::DuplicateWriteColumn(column.name.clone()));
-                }
-                Ok(WriteColumn::from(column))
-            })
-            .collect::<Result<Vec<_>, _>>()?
-    };
-    Ok(Some(BoundInsertTarget {
-        relation,
-        explicit_columns: !explicit_columns.is_empty(),
-        columns,
-    }))
-}
-
-impl From<&Column> for WriteColumn {
-    fn from(column: &Column) -> Self {
-        Self {
-            id: column.id,
-            ty: column.ty,
-        }
-    }
 }
 
 /// Binds a query using the original SQL for field names.

@@ -388,7 +388,7 @@ fn insert_target_keeps_explicit_order_and_skips_invisible_columns_by_default() {
         ),
     ] {
         let parsed = parse_query(sql);
-        let Ok(Some(BoundStatement::InsertTarget(bound))) = bind_statement(
+        let Ok(Some(BoundStatement::Insert(bound))) = bind_statement(
             parsed.root(),
             sql,
             StatementContext {
@@ -409,6 +409,34 @@ fn insert_target_keeps_explicit_order_and_skips_invisible_columns_by_default() {
             expected
         );
     }
+}
+
+#[test]
+fn insert_rows_bind_basic_columns_before_generated_columns() {
+    let sql = b"INSERT INTO db.tab(secret,id) VALUES(DEFAULT,7),(19,8),(DEFAULT,9)";
+    let parsed = parse_query(sql);
+    let Ok(Some(BoundStatement::Insert(insert))) = bind_statement(
+        parsed.root(),
+        sql,
+        StatementContext { query: QueryContext::default(), safe_updates: false },
+        &TestCatalog,
+    ) else {
+        panic!("expected INSERT")
+    };
+    let source = insert.rows.unwrap();
+    assert_eq!(source.column_order, [1, 0]);
+    assert!(matches!(&source.rows[..], [
+        InsertRow::Values(first),
+        InsertRow::Error {
+            prefix,
+            error: BindError::GeneratedValuesTarget { table, column },
+        },
+    ] if matches!(&first[..], [
+        AssignmentValue::Scalar(Expression::SignedInteger { value: 7, .. }),
+        AssignmentValue::Default,
+    ]) && matches!(&prefix[..], [
+        AssignmentValue::Scalar(Expression::SignedInteger { value: 8, .. })
+    ]) && table == b"tab" && column == b"secret"));
 }
 
 #[test]
@@ -995,7 +1023,7 @@ fn constant_union_checks_the_write_target_before_later_rows() {
     let context = QueryContext { values_target: &columns, ..QueryContext::default() };
     assert!(matches!(
         bind_query(parsed.root(), sql, context, &TestCatalog),
-        Err(BindError::ValuesTargetColumnCount)
+        Err(BindError::ValuesTargetColumnCount(1))
     ));
     let context = QueryContext { values_target: &columns[..1], ..context };
     assert!(matches!(

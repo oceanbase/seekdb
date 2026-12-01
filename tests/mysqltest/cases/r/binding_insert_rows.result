@@ -1,0 +1,51 @@
+SET ob_enable_plan_cache=OFF;
+CREATE TABLE binding_rows (
+id INT PRIMARY KEY AUTO_INCREMENT,
+a INT DEFAULT 5,
+b DECIMAL(8,2) DEFAULT 3.50,
+s VARCHAR(12) DEFAULT 'empty',
+gen DECIMAL(9,2) GENERATED ALWAYS AS (a+b) STORED,
+secret INT INVISIBLE DEFAULT 19
+);
+INSERT INTO binding_rows (id,gen,a,b,s) VALUES(12,DEFAULT,8,1.20,'ø'),(13,DEFAULT,9,2.30,'a');
+INSERT INTO binding_rows (id,a,b) VALUES(14,a+1,a+2);
+REPLACE INTO binding_rows (id,gen,a) VALUES(13,DEFAULT,23);
+INSERT INTO binding_rows (id,gen,a) VALUES(15,42,11);
+ERROR HY000: The value specified for generated column 'gen' in table 'binding_rows' is not allowed
+INSERT INTO binding_rows (id,gen,a) VALUES(15,42,missing);
+ERROR 42S22: Unknown column 'missing' in 'field list'
+INSERT INTO binding_rows (id,a) VALUES(15,11),(16);
+ERROR 21S01: Column count doesn't match value count at row 2
+INSERT INTO binding_rows (a) VALUES();
+ERROR 21S01: Column count doesn't match value count at row 1
+INSERT INTO binding_rows VALUES(),(16,DEFAULT,DEFAULT,DEFAULT,DEFAULT);
+ERROR 21S01: Column count doesn't match value count at row 2
+INSERT INTO binding_rows VALUES(),();
+SELECT id,a,b,s,gen,secret FROM binding_rows ORDER BY id;
+id	a	b	s	gen	secret
+12	8	1.20	ø	9.20	19
+13	23	3.50	empty	26.50	19
+14	6	8.00	empty	14.00	19
+15	5	3.50	empty	8.50	19
+16	5	3.50	empty	8.50	19
+CREATE TABLE binding_required(id INT PRIMARY KEY, a INT NOT NULL, gen INT GENERATED ALWAYS AS (a+1) STORED);
+INSERT INTO binding_required VALUES(),(3,9,19);
+ERROR HY000: Field 'id' doesn't have a default value
+INSERT INTO binding_required (id,a,gen) VALUES(1,DEFAULT,99);
+ERROR HY000: The value specified for generated column 'gen' in table 'binding_required' is not allowed
+SELECT COUNT(*) FROM binding_required;
+COUNT(*)
+0
+DROP TABLE binding_required;
+SET ob_enable_plan_cache=ON;
+PREPARE insert_rows FROM 'INSERT INTO binding_rows (id,gen,a,b,s) VALUES(?,DEFAULT,?,?,?)';
+SET @id=21,@a=16,@b=1.75,@s='prepared';
+EXECUTE insert_rows USING @id,@a,@b,@s;
+SET @id=22,@a=17,@b=2.50,@s='second';
+EXECUTE insert_rows USING @id,@a,@b,@s;
+DEALLOCATE PREPARE insert_rows;
+SELECT id,a,b,s,gen FROM binding_rows WHERE id>=21 ORDER BY id;
+id	a	b	s	gen
+21	16	1.75	prepared	17.75
+22	17	2.50	second	19.50
+DROP TABLE binding_rows;

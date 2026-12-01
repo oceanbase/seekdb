@@ -103,10 +103,13 @@ int ObInsertResolver::resolve_insert_clause(const peg::Node &query)
   //insert_stmt appoint that the first table in table_items_ is the target table
   TableItem* table_item = NULL;
   ObInsertStmt *insert_stmt = get_insert_stmt();
+  ObSEArray<const ObTableSchema *, 1> schemas;
+  binding::CatalogReader catalog(params_, schemas, true);
+  binding::StatementBinding bound;
   if (OB_ISNULL(session_info_) || OB_ISNULL(insert_stmt)) {
     ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(resolve_insert_field(query, table_item))) {
-  } else if (OB_FAIL(resolve_source(query, table_item))) {
+  } else if (OB_FAIL(resolve_insert_field(query, catalog, bound, table_item))) {
+  } else if (OB_FAIL(resolve_source(query, table_item, bound, catalog))) {
   } else {
     if (!insert_stmt->get_table_items().empty() &&
         NULL != insert_stmt->get_table_item(0) &&
@@ -279,35 +282,32 @@ int ObInsertResolver::process_values_function(ObRawExpr *&expr)
 //insert into test values(1, c1 + 2);
 // This function is used to solve the value acquisition process of c1. First, find the expr 1 corresponding to C1, then convert expr 1 to column_conv(1);
 // Convert c1+2 ==> column_conv(1) + 2;
-int ObInsertResolver::replace_column_ref(ObArray<ObRawExpr*> *value_row,
-                                         ObRawExpr *&expr,
-                                         bool in_generated_column /*default false*/)
+int ObInsertResolver::replace_column_ref(ObArray<ObRawExpr *> &value_row, ObRawExpr *&expr)
 {
   int ret = OB_SUCCESS;
   ObInsertStmt *insert_stmt = get_insert_stmt();
-  if (OB_ISNULL(expr) || OB_ISNULL(value_row) || OB_ISNULL(insert_stmt) || OB_ISNULL(params_.expr_factory_)) {
+  if (OB_ISNULL(expr) || OB_ISNULL(insert_stmt) || OB_ISNULL(params_.expr_factory_)) {
     ret = OB_INVALID_ARGUMENT;
   } else if (OB_ISNULL(allocator_)) {
     ret = OB_ERR_UNEXPECTED;
     OB_LOG(ERROR, "fail to get allocator", K(ret), K_(allocator));
   } else if (expr->get_param_count() > 0) {
     for (int i = 0; OB_SUCC(ret) && i < expr->get_param_count(); i++) {
-      if (OB_FAIL(SMART_CALL(replace_column_ref(value_row, expr->get_param_expr(i),
-                                                in_generated_column)))) {
+      if (OB_FAIL(SMART_CALL(replace_column_ref(value_row, expr->get_param_expr(i))))) {
       }
     }
   }
   if (OB_SUCC(ret) && expr->is_column_ref_expr()) {
     int64_t value_index = -1;
     ObIArray<ObColumnRefRawExpr*> &value_desc = insert_stmt->get_values_desc();
-    if (value_desc.count() < value_row->count()) {
+    if (value_desc.count() < value_row.count()) {
       ret = OB_ERR_UNEXPECTED;
-      LOG_WARN("invalid array size", K(value_row->count()), K(value_desc.count()));
+      LOG_WARN("invalid array size", K(value_row.count()), K(value_desc.count()));
     } else {
       ObColumnRefRawExpr *b_expr = static_cast<ObColumnRefRawExpr*>(expr);
       uint64_t column_id = b_expr->get_column_id();
       ret = OB_ENTRY_NOT_EXIST;
-      for(int64_t i = 0; OB_ENTRY_NOT_EXIST == ret && i < value_row->count(); i++) {
+      for(int64_t i = 0; OB_ENTRY_NOT_EXIST == ret && i < value_row.count(); i++) {
         if (value_desc.at(i)->get_column_id() == column_id) {
           value_index = i;
           ret = OB_SUCCESS;
@@ -322,7 +322,7 @@ int ObInsertResolver::replace_column_ref(ObArray<ObRawExpr*> *value_row,
                   get_insert_stmt()->get_insert_table_info().table_id_, column_id))) {
         ret = OB_ERR_UNEXPECTED;
       } else {
-        ObRawExpr *&value_expr = value_row->at(value_index);
+        ObRawExpr *&value_expr = value_row.at(value_index);
         if (OB_ISNULL(value_expr)) {
           ret = OB_ERR_UNEXPECTED;
           LOG_WARN("fail to get value expr", K(value_index), K(value_expr), K(value_row));
@@ -349,17 +349,15 @@ int ObInsertResolver::replace_column_ref(ObArray<ObRawExpr*> *value_row,
   return ret;
 }
 
-int ObInsertResolver::resolve_insert_field(const peg::Node &query, TableItem*& table_item)
+int ObInsertResolver::resolve_insert_field(const peg::Node &query, binding::CatalogReader &catalog,
+                                            binding::StatementBinding &bound, TableItem *&table_item)
 {
   int ret = OB_SUCCESS;
   ObInsertStmt *insert_stmt = get_insert_stmt();
   table_item = NULL;
   CK(OB_NOT_NULL(insert_stmt));
-  binding::StatementBinding bound;
   const ObTableSchema *bound_schema = nullptr;
   if (OB_SUCC(ret) && binding::is_candidate(query, params_)) {
-    ObSEArray<const ObTableSchema *, 1> schemas;
-    binding::CatalogReader catalog(params_, schemas);
     OZ(binding::bind(query, params_, false, catalog, bound));
     if (OB_SUCC(ret) && bound.diagnostic.status == binding::BindStatus::Bound) {
       bound_schema = catalog.table(0);
@@ -391,10 +389,9 @@ int ObInsertResolver::resolve_insert_field(const peg::Node &query, TableItem*& t
   }
 
   if (OB_SUCC(ret) && bound_schema != nullptr) {
-    set_insert_columns_explicit(bound.explicit_write_columns);
     for (uint64_t id : bound.write_columns) {
       ObRawExpr *expr = nullptr;
-      OZ(binding::lower_column(id, *bound_schema, *table_item, *insert_stmt, params_, expr));
+      OZ(binding::lower_column(id, *bound_schema, *table_item, *insert_stmt, params_, expr, this));
       OZ(mock_values_column_ref(static_cast<ObColumnRefRawExpr *>(expr)));
       if (OB_FAIL(ret)) { break; }
     }
@@ -412,6 +409,153 @@ int ObInsertResolver::resolve_insert_field(const peg::Node &query, TableItem*& t
   OZ(remove_dup_dep_cols_for_heap_table(insert_stmt->get_insert_table_info().part_generated_col_dep_cols_,
                                         insert_stmt->get_values_desc()));
 
+  return ret;
+}
+
+int ObInsertResolver::prepare_insert_rows(int64_t row_count, ObInsertTableInfo &table_info)
+{
+  int ret = OB_SUCCESS;
+  auto *stmt = get_insert_stmt();
+  CK(OB_NOT_NULL(stmt), OB_NOT_NULL(session_info_), OB_NOT_NULL(stmt->get_query_ctx()));
+  OZ(table_info.values_vector_.reserve(row_count * table_info.values_desc_.count()));
+  OZ(check_need_match_all_params(table_info.values_desc_, stmt->get_query_ctx()->need_match_all_params_));
+  CK(OB_NOT_NULL(stmt->get_table_item_by_id(table_info.table_id_)));
+  return ret;
+}
+
+int ObInsertResolver::resolve_insert_values(rust::Slice<const peg::Node> rows, bool columns_explicit,
+                                            ObInsertTableInfo &table_info)
+{
+  int ret = OB_SUCCESS;
+  ObArray<ObRawExpr *> row;
+  ObSEArray<int64_t, 8> column_order;
+  int64_t first_width = 0;
+  OZ(prepare_insert_rows(rows.size(), table_info));
+  OZ(adjust_values_desc_position(table_info, column_order));
+  const int64_t width = table_info.values_desc_.count();
+  for (size_t i = 0; OB_SUCC(ret) && i < rows.size(); ++i) {
+    const auto values = peg::row_elements(rows[i]);
+    if (!values.empty() && values.size() != static_cast<size_t>(width)) {
+      ret = OB_ERR_COULUMN_VALUE_NOT_MATCH;
+      LOG_USER_ERROR(OB_ERR_COULUMN_VALUE_NOT_MATCH, static_cast<int64_t>(i + 1));
+    }
+    OZ(row.reserve(values.size()));
+    for (size_t j = 0; OB_SUCC(ret) && j < values.size(); ++j) {
+      const auto &value = values[column_order.at(j)];
+      if (value.kind() == peg::NodeKind::Missing) {
+        continue;
+      }
+      const ObColumnRefRawExpr *column = table_info.values_desc_.at(j);
+      CK(OB_NOT_NULL(column));
+      ObRawExpr *expr = nullptr;
+      OZ(resolve_sql_expr(value, expr));
+      CK(OB_NOT_NULL(expr));
+      bool generated = false;
+      if (OB_SUCC(ret) && expr->get_expr_type() != T_DEFAULT) {
+        OZ(check_basic_column_generated(column, get_insert_stmt(), generated));
+        if (OB_SUCC(ret) && generated) {
+          ret = OB_NON_DEFAULT_VALUE_FOR_GENERATED_COLUMN;
+          const auto *item = get_insert_stmt()->get_column_item_by_id(table_info.table_id_,
+                                                                       column->get_column_id());
+          if (item != nullptr && item->expr_ != nullptr) {
+            const ObString &name = item->expr_->get_column_name();
+            const ObString &table = item->expr_->get_table_name();
+            LOG_USER_ERROR(OB_NON_DEFAULT_VALUE_FOR_GENERATED_COLUMN,
+                           name.length(), name.ptr(), table.length(), table.ptr());
+          }
+        }
+      }
+      OZ(materialize_insert_value(expr, *column, table_info, row));
+    }
+    if (i == 0) {
+      first_width = row.count();
+    }
+    if (OB_SUCC(ret)) {
+      if (row.count() != first_width || (row.empty() ? columns_explicit : row.count() != width)) {
+        ret = OB_ERR_COULUMN_VALUE_NOT_MATCH;
+        LOG_USER_ERROR(OB_ERR_COULUMN_VALUE_NOT_MATCH, static_cast<int64_t>(i + 1));
+      } else if (row.empty()) {
+        OZ(build_row_for_empty_brackets(row, table_info));
+      }
+    }
+    OZ(append(table_info.values_vector_, row));
+    row.reset();
+  }
+  return ret;
+}
+
+int ObInsertResolver::materialize_insert_value(ObRawExpr *expr, const ObColumnRefRawExpr &column,
+                                               ObInsertTableInfo &table_info, ObArray<ObRawExpr *> &row)
+{
+  int ret = OB_SUCCESS;
+  auto *stmt = get_insert_stmt();
+  ObDefaultValueUtils defaults(stmt, &params_, this);
+  if (expr->get_expr_type() == T_DEFAULT) {
+    auto *item = stmt->get_column_item_by_id(table_info.table_id_, column.get_column_id());
+    CK(OB_NOT_NULL(item));
+    if (OB_SUCC(ret) && column.is_generated_column()) {
+      OZ(copy_schema_expr(*params_.expr_factory_, item->expr_->get_dependant_expr(), expr));
+    } else {
+      OZ(defaults.resolve_default_expr(*item, expr, T_INSERT_SCOPE));
+    }
+  }
+  for (const ObColumnRefRawExpr *dependency : table_info.part_generated_col_dep_cols_) {
+    if (OB_FAIL(ret)) { break; }
+    CK(OB_NOT_NULL(dependency));
+    ColumnItem *item = nullptr;
+    OX(item = stmt->get_column_item_by_id(dependency->get_table_id(), dependency->get_column_id()));
+    CK(OB_NOT_NULL(item));
+    if (OB_SUCC(ret) && item->default_value_expr_ == nullptr) {
+      OZ(defaults.resolve_default_expr(*item, item->default_value_expr_, T_INSERT_SCOPE));
+    }
+  }
+  if (OB_SUCC(ret) && expr->has_flag(CNT_COLUMN)) {
+    OZ(replace_column_ref(row, expr));
+  }
+  OZ(expr->formalize(session_info_));
+  OZ(row.push_back(expr));
+  return ret;
+}
+
+int ObInsertResolver::build_row_for_empty_brackets(ObArray<ObRawExpr*> &value_row,
+                                                   ObInsertTableInfo& table_info)
+{
+  int ret = OB_SUCCESS;
+  ObDelUpdStmt *del_upd_stmt = get_del_upd_stmt();
+  if (OB_ISNULL(del_upd_stmt)){
+    ret = OB_ERR_UNEXPECTED;
+  } else {
+    ColumnItem *item = NULL;
+    ObDefaultValueUtils utils(del_upd_stmt, &params_, static_cast<ObDMLResolver*>(this));
+    for (int64_t i = 0; i < table_info.values_desc_.count() && OB_SUCCESS == ret; ++i) {
+      ObRawExpr *expr = NULL;
+      int64_t column_id = table_info.values_desc_.at(i)->get_column_id();
+      if (OB_ISNULL(item = del_upd_stmt->get_column_item_by_id(table_info.table_id_, column_id))) {
+        ret = OB_ERR_UNEXPECTED;
+        LOG_WARN("fail to get column item", K(column_id));
+      } else if (OB_UNLIKELY(item->expr_->is_generated_column())) {
+        if (OB_FAIL(copy_schema_expr(*params_.expr_factory_,
+                                     item->expr_->get_dependant_expr(),
+                                     expr))) {
+        } else if (expr->has_flag(CNT_COLUMN)) {
+          if (OB_FAIL(replace_column_ref(value_row, expr))) {
+          }
+        }
+        if (OB_SUCC(ret) && OB_FAIL(value_row.push_back(expr))) {
+        }
+      } else if (item->is_auto_increment()) {
+        // insert into t (..) values (); In this scenario, the nextval expression should not be automatically generated, and null should be generated instead
+        // Otherwise there will be a problem:
+        if (OB_FAIL(ObRawExprUtils::build_null_expr(*params_.expr_factory_, expr))) {
+        } else if (OB_FAIL(value_row.push_back(expr))) {
+        }
+      } else {
+        if (OB_FAIL(utils.generate_insert_value(item, expr))) {
+        } else if (OB_FAIL(value_row.push_back(expr))) {
+        }
+      }
+    }
+  }
   return ret;
 }
 
@@ -480,7 +624,9 @@ int ObInsertResolver::resolve_insert_assign(rust::Slice<const peg::Node> assignm
   return ret;
 }
 
-int ObInsertResolver::resolve_source(const peg::Node &query, TableItem *table_item)
+int ObInsertResolver::resolve_source(const peg::Node &query, TableItem *table_item,
+                                      const binding::StatementBinding &bound,
+                                      const binding::CatalogReader &catalog)
 {
   int ret = OB_SUCCESS;
   ObInsertStmt *insert_stmt = get_insert_stmt();
@@ -488,7 +634,12 @@ int ObInsertResolver::resolve_source(const peg::Node &query, TableItem *table_it
   if (OB_ISNULL(insert_stmt) || OB_ISNULL(allocator_)) {
     ret = OB_ERR_UNEXPECTED;
   } else if (peg::insert_source(query) == peg::InsertSource::Rows) {
-    OZ(resolve_insert_values(peg::insert_rows(query), insert_stmt->get_insert_table_info()));
+    if (bound.insert_rows.empty()) {
+      OZ(resolve_insert_values(peg::insert_rows(query), !peg::insert_columns(query).empty(),
+                               insert_stmt->get_insert_table_info()));
+    } else {
+      OZ(lower_bound_insert_rows(bound, catalog));
+    }
   } else if (peg::insert_source(query) == peg::InsertSource::Assignments) {
     OZ(resolve_insert_assign(peg::insert_assignments(query)));
   } else if (OB_ISNULL(select_buffer = allocator_->alloc(sizeof(ObSelectResolver)))) {

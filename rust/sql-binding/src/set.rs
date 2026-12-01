@@ -102,7 +102,7 @@ pub(crate) fn bind_set<'sql, C: BindingCatalog>(
         if row == 0 {
             if values && frame.depth == 0 && !context.values_target.is_empty() {
                 if context.values_target.len() != branch.projection.len() {
-                    return Err(BindError::ValuesTargetColumnCount);
+                    return Err(BindError::ValuesTargetColumnCount(1));
                 }
                 if let Some(column) = context.values_target.iter().find(|column| column.generated) {
                     return Err(BindError::GeneratedValuesTarget {

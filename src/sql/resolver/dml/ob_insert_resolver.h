@@ -27,6 +27,11 @@ namespace oceanbase
 namespace sql
 {
 class ObSelectResolver;
+namespace binding {
+class CatalogReader;
+struct StatementBinding;
+}
+
 class ObInsertResolver : public ObDelUpdResolver
 {
 public:
@@ -48,7 +53,16 @@ protected:
   virtual int resolve_column_ref_expr(const ObQualifiedName &q_name, ObRawExpr *&real_ref_expr) override;
 private:
   int resolve_insert_clause(const peg::Node &query);
-  int resolve_insert_field(const peg::Node &query, TableItem*& table_item);
+  int resolve_insert_field(const peg::Node &query, binding::CatalogReader &catalog,
+                           binding::StatementBinding &bound, TableItem *&table_item);
+  int resolve_insert_values(rust::Slice<const peg::Node> rows, bool columns_explicit,
+                            ObInsertTableInfo &table_info);
+  int prepare_insert_rows(int64_t row_count, ObInsertTableInfo &table_info);
+  int lower_bound_insert_rows(const binding::StatementBinding &bound, const binding::CatalogReader &catalog);
+  int materialize_insert_value(ObRawExpr *expr, const ObColumnRefRawExpr &column,
+                               ObInsertTableInfo &table_info, common::ObArray<ObRawExpr *> &row);
+  int build_row_for_empty_brackets(common::ObArray<ObRawExpr *> &value_row,
+                                   ObInsertTableInfo &table_info);
   int resolve_insert_assign(rust::Slice<const peg::Node> assignments);
   int fill_insert_stmt_default_value();
   int check_and_fill_default_value(int64_t col_index, const ColumnItem *column);
@@ -57,11 +71,10 @@ private:
   int set_insert_columns();
   int set_insert_values();
   int replace_auto_increment_values();
-  virtual int replace_column_ref(common::ObArray<ObRawExpr*> *value_row,
-                                 ObRawExpr *&expr,
-                                 bool in_generated_column = false);
+  int replace_column_ref(common::ObArray<ObRawExpr *> &value_row, ObRawExpr *&expr);
   int set();
-  int resolve_source(const peg::Node &query, TableItem *table_item);
+  int resolve_source(const peg::Node &query, TableItem *table_item,
+                     const binding::StatementBinding &bound, const binding::CatalogReader &catalog);
   virtual int resolve_insert_update_assignment(rust::Slice<const peg::Node> assignments, ObInsertTableInfo& table_info) override;
   int replace_column_to_default(ObRawExpr *&origin);
   int resolve_insert_constraint();
