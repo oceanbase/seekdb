@@ -82,6 +82,12 @@ struct FrameGuard
   ~FrameGuard() { runtime::cancel(runtime_, frame_); }
 };
 
+ObPLRecord *trigger_row(ObPLExecCtx &ctx, const NativeRowField &field)
+{
+  const auto &argument = ctx.params_->at(field.parameter_);
+  return argument.is_ext() ? reinterpret_cast<ObPLRecord *>(argument.get_ext()) : nullptr;
+}
+
 int write_scalar(const runtime::Scalar &value, const ObObjMeta &meta, ObIAllocator &allocator, ObObj &target)
 {
   int ret = OB_SUCCESS;
@@ -342,8 +348,7 @@ int ObPLExecState::execute_native(bool &used)
     inputs.push_back(std::move(value));
   }
   for (const auto &field : routine->row_fields_) {
-    const auto &argument = ctx.params_->at(field.parameter_);
-    const auto *record = argument.is_ext() ? reinterpret_cast<const ObPLRecord *>(argument.get_ext()) : nullptr;
+    const auto *record = trigger_row(ctx, field);
     ObObj object;
     runtime::Scalar value{};
     if (record == nullptr || record->get_element(field.member_, object) != OB_SUCCESS
@@ -463,10 +468,20 @@ int ObPLExecState::execute_native(bool &used)
           }
           for (size_t i = 0; OB_SUCC(ret) && i < result.values.size(); ++i) {
             const size_t slot = routine->outputs_[i];
-            ObObjParam &target = ctx.params_->at(slot);
-            OZ (write_scalar(result.values[i],
-                get_function().get_variables().at(slot).get_data_type()->get_meta_type(), *ctx.allocator_, target));
-            OX (target.set_param_meta());
+            if (slot < static_cast<size_t>(ctx.params_->count())) {
+              ObObjParam &target = ctx.params_->at(slot);
+              OZ (write_scalar(result.values[i],
+                  get_function().get_variables().at(slot).get_data_type()->get_meta_type(), *ctx.allocator_, target));
+              OX (target.set_param_meta());
+            } else {
+              const auto &field = routine->row_fields_[slot - ctx.params_->count()];
+              auto *record = trigger_row(ctx, field);
+              ObObj *target = nullptr;
+              CK (OB_NOT_NULL(record));
+              OZ (record->get_element(field.member_, target));
+              CK (OB_NOT_NULL(target));
+              OZ (write_scalar(result.values[i], field.meta_, *ctx.allocator_, *target));
+            }
           }
         }
         break;

@@ -96,6 +96,11 @@ public:
         outputs.push_back(static_cast<size_t>(slot));
       }
     }
+    for (size_t index = 0; index < row_fields_.size(); ++index) {
+      if (row_fields_[index].written_) {
+        outputs.push_back(static_cast<size_t>(variables.count()) + index);
+      }
+    }
 
     auto program = runtime::prepare(
         {expressions_.data(), expressions_.size()}, {statements_.data(), statements_.size()},
@@ -374,7 +379,7 @@ private:
     runtime::ExpressionSpec spec{};
     if (trigger_body_ && expr->get_expr_type() == T_OBJ_ACCESS_REF) {
       spec.op = ExpressionOp::Input;
-      if (!trigger_field(static_cast<const ObObjAccessRawExpr &>(*expr), spec.input)) {
+      if (!trigger_field(static_cast<const ObObjAccessRawExpr &>(*expr), false, spec.input)) {
         return false;
       }
     } else if (expr->is_const_raw_expr()) {
@@ -475,11 +480,18 @@ private:
     return true;
   }
 
-  bool trigger_field(const ObObjAccessRawExpr &expr, size_t &slot)
+  bool trigger_field(const ObObjAccessRawExpr &expr, bool write, size_t &slot)
   {
     const auto &access = expr.get_orig_access_idxs();
-    if (expr.for_write() || access.count() != 2 || !access.at(0).is_local() || !access.at(1).is_const()
-        || !supported_value(expr.get_result_type().get_obj_meta())) {
+    if (expr.for_write() != write || access.count() != 2 || !access.at(0).is_local() || !access.at(1).is_const()) {
+      return false;
+    }
+    const auto &type = access.at(1).elem_type_;
+    if (!type.is_obj_type() || type.get_data_type() == nullptr) {
+      return false;
+    }
+    const auto &meta = type.get_data_type()->get_meta_type();
+    if (!supported_value(meta) || (write && (meta.get_type() != ObIntType || type.get_not_null()))) {
       return false;
     }
     const int64_t parameter = access.at(0).var_index_;
@@ -493,10 +505,21 @@ private:
       ++index;
     }
     if (index == row_fields_.size()) {
-      row_fields_.push_back({parameter, member});
+      row_fields_.push_back({parameter, member, meta, write});
+    } else if (write) {
+      row_fields_[index].written_ = true;
     }
     slot = static_cast<size_t>(function_.get_variables().count()) + index;
     return true;
+  }
+
+  bool assignment_slot(const ObRawExpr *target, const ObRawExpr *source, size_t &slot)
+  {
+    return local_slot(target, slot)
+        || (trigger_body_ && target != nullptr && target->get_expr_type() == T_OBJ_ACCESS_REF
+            && source != nullptr && (source->get_result_type().get_obj_meta().is_signed_integer()
+                || source->get_data_type() == ObNullType)
+            && trigger_field(static_cast<const ObObjAccessRawExpr &>(*target), true, slot));
   }
 
   static bool expression_op(const ObRawExpr &expr, ExpressionOp &op)
@@ -809,9 +832,9 @@ private:
       case PL_ASSIGN: {
         const auto &assignment = static_cast<const ObPLAssignStmt &>(statement);
         for (int64_t index = 0; index < assignment.get_into().count(); ++index) {
+          const auto *source = assignment.get_value_expr(index);
           size_t slot = 0;
-          if (!local_slot(assignment.get_into_expr(index), slot)
-              || !expression(assignment.get_value_expr(index), value)) {
+          if (!assignment_slot(assignment.get_into_expr(index), source, slot) || !expression(source, value)) {
             return false;
           }
           emit(StatementOp::Assign, value, slot);

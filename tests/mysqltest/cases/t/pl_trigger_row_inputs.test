@@ -1,5 +1,5 @@
 --disable_query_log
-CREATE TABLE trigger_source (id BIGINT PRIMARY KEY);
+CREATE TABLE trigger_source (id BIGINT PRIMARY KEY, counter BIGINT);
 CREATE TABLE trigger_audit (id BIGINT PRIMARY KEY, derived_value BIGINT);
 DELIMITER //;
 CREATE TRIGGER audit_rows AFTER INSERT ON trigger_source FOR EACH ROW
@@ -13,15 +13,25 @@ BEGIN
   END IF;
   INSERT INTO trigger_audit VALUES (NEW.id, computed);
 END//
+CREATE TRIGGER update_counter BEFORE UPDATE ON trigger_source FOR EACH ROW
+BEGIN
+  IF NEW.id >= 10 THEN
+    SET NEW.counter = OLD.counter + NEW.counter;
+    SET NEW.counter = NEW.counter + 1;
+  END IF;
+END//
 DELIMITER ;//
 --enable_query_log
 START TRANSACTION;
-INSERT INTO trigger_source VALUES (3), (12);
+INSERT INTO trigger_source VALUES (3, NULL), (12, 5);
 SELECT id, derived_value FROM trigger_audit ORDER BY id;
+UPDATE trigger_source SET counter = 7;
+SELECT id, counter FROM trigger_source ORDER BY id;
 ROLLBACK;
 SELECT COUNT(*) FROM trigger_audit;
 SELECT COUNT(*) FROM trigger_source;
 --disable_query_log
 DROP TRIGGER audit_rows;
+DROP TRIGGER update_counter;
 DROP TABLE trigger_source, trigger_audit;
 --enable_query_log

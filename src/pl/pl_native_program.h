@@ -35,6 +35,8 @@ struct NativeRowField
 {
   int64_t parameter_;
   int64_t member_;
+  common::ObObjMeta meta_;
+  bool written_;
 };
 
 struct NativeSql
