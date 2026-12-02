@@ -64,6 +64,7 @@ pub struct Column {
     pub id: u64,
     pub name: Vec<u8>,
     pub star_visible: bool,
+    pub not_null_for_read: bool,
     pub generated: bool,
     pub ty: ColumnType,
 }

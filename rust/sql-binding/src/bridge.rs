@@ -34,6 +34,7 @@ mod ffi {
         UnsignedInteger,
         TextLiteral,
         DecimalLiteral,
+        DoubleLiteral,
         Column,
         InsertedValue,
         InsertSelectColumn,
@@ -54,6 +55,7 @@ mod ffi {
         IntroducedHexLiteral,
         TemporalLiteral,
         InvalidTemporalLiteral,
+        ZeroDate,
         UserVariable,
     }
 
@@ -228,6 +230,7 @@ mod ffi {
         BitShiftLeft,
         BitShiftRight,
         BitNot,
+        Negate,
     }
 
     enum CatalogScalar {
@@ -270,6 +273,7 @@ mod ffi {
         id: u64,
         name: Vec<u8>,
         star_visible: bool,
+        not_null_for_read: bool,
         generated: bool,
         ty: TypeFacts,
     }
@@ -734,11 +738,40 @@ mod ffi {
         virtual_generated: bool,
     }
 
+    struct PartitionName {
+        bytes: Vec<u8>,
+    }
+
+    struct PartitionBinding {
+        names: Vec<PartitionName>,
+        ids: Vec<u64>,
+        error: i32,
+        failed_name: Vec<u8>,
+    }
+
     struct LoadColumnLookup {
         id: u64,
         found: bool,
         hidden: bool,
         generated: bool,
+    }
+
+    enum LoadHintWarningKind { TimeoutTruncated, InvalidLogLevel, Unused }
+
+    struct LoadHintWarning {
+        kind: LoadHintWarningKind,
+        detail: i32,
+    }
+
+    struct LoadHintsBinding<'a> {
+        timeout: i64,
+        parallel_threads: i64,
+        batch_size: i64,
+        batch_buffer: &'a [u8],
+        log_level: &'a [u8],
+        gather_statistics: bool,
+        no_gather_statistics: bool,
+        warnings: Vec<LoadHintWarning>,
     }
 
     enum LoadFieldKind {
@@ -813,9 +846,10 @@ mod ffi {
 
         include!("rust/sql-binding/include/catalog_reader.h");
         type CatalogReader;
-        type LoadColumnReader;
-        fn find_column(self: &LoadColumnReader, name: &[u8]) -> LoadColumnLookup;
-        fn fold_load_qualifier(name: &mut [u8]) -> usize;
+        type TableSchemaReader;
+        fn find_column(self: &TableSchemaReader, name: &[u8]) -> LoadColumnLookup;
+        fn read_partition_ids(self: &TableSchemaReader, name: &[u8], ids: &mut Vec<u64>) -> i32;
+        fn fold_identifier(name: &mut [u8]) -> usize;
         fn load_qualifier_matches(qualifier: &[u8], database: &[u8]) -> bool;
         fn window_names_equal(left: &[u8], right: &[u8]) -> bool;
         fn charset_collation(name: &[u8]) -> u16;
@@ -883,20 +917,22 @@ mod ffi {
 
         fn bind_query_options(syntax: &[Node], allow_found_rows: bool) -> SelectOptionsResult;
         fn bind_query_lock(query: &Node) -> QueryLockBinding;
+        fn bind_partitions(nodes: &[Node], table: &TableSchemaReader) -> PartitionBinding;
+        fn bind_load_hints(nodes: &[Node], maximum_timeout: i64) -> LoadHintsBinding<'_>;
         fn bind_load_input_fields(
             inputs: &[Node],
             columns: &[LoadColumnFacts<'_>],
             database: &[u8],
             lowercase_qualifiers: bool,
             include_hidden: bool,
-            reader: &LoadColumnReader,
+            reader: &TableSchemaReader,
         ) -> LoadFieldsBinding;
         fn bind_load_set_target(
             target: &Node,
             table: &[u8],
             lowercase_qualifiers: bool,
             include_hidden: bool,
-            reader: &LoadColumnReader,
+            reader: &TableSchemaReader,
         ) -> LoadAssignmentTargetBinding;
         fn bind_load_rhs(
             value: &Node,
@@ -940,13 +976,63 @@ fn bind_load_rhs(
     }
 }
 
+fn bind_partitions(nodes: &[sql_parser::Node], table: &ffi::TableSchemaReader) -> ffi::PartitionBinding {
+    let result = crate::PartitionSelection::bind(nodes, folded_identifier, |name| {
+        let mut ids = Vec::new();
+        match table.read_partition_ids(name, &mut ids) {
+            0 => Ok(ids),
+            error => Err(error),
+        }
+    });
+    match result {
+        Ok(selection) => ffi::PartitionBinding {
+            names: selection.names.into_iter().map(|bytes| ffi::PartitionName { bytes }).collect(),
+            ids: selection.ids,
+            error: 0,
+            failed_name: Vec::new(),
+        },
+        Err((failed_name, error)) => ffi::PartitionBinding {
+            names: Vec::new(), ids: Vec::new(), error, failed_name,
+        },
+    }
+}
+
+fn folded_identifier(name: &[u8]) -> Vec<u8> {
+    let mut folded = name.to_vec();
+    let length = ffi::fold_identifier(&mut folded);
+    folded.truncate(length);
+    folded
+}
+
+fn bind_load_hints(nodes: &[sql_parser::Node], maximum_timeout: i64) -> ffi::LoadHintsBinding<'_> {
+    use ffi::LoadHintWarningKind as Kind;
+    let hints = crate::bind_load_hints(nodes, maximum_timeout);
+    ffi::LoadHintsBinding {
+        timeout: hints.timeout,
+        parallel_threads: hints.parallel_threads,
+        batch_size: hints.batch_size,
+        batch_buffer: hints.batch_buffer.unwrap_or_default(),
+        log_level: hints.log_level.unwrap_or_default(),
+        gather_statistics: hints.gather_statistics,
+        no_gather_statistics: hints.no_gather_statistics,
+        warnings: hints.warnings.into_iter().map(|warning| {
+            let (kind, detail) = match warning {
+                crate::LoadHintWarning::TimeoutTruncated => (Kind::TimeoutTruncated, 0),
+                crate::LoadHintWarning::InvalidLogLevel(code) => (Kind::InvalidLogLevel, code),
+                crate::LoadHintWarning::Unused(kind) => (Kind::Unused, i32::from(kind.repr)),
+            };
+            ffi::LoadHintWarning { kind, detail }
+        }).collect(),
+    }
+}
+
 fn bind_load_input_fields(
     inputs: &[sql_parser::Node],
     columns: &[ffi::LoadColumnFacts<'_>],
     database: &[u8],
     lowercase_qualifiers: bool,
     include_hidden: bool,
-    reader: &ffi::LoadColumnReader,
+    reader: &ffi::TableSchemaReader,
 ) -> ffi::LoadFieldsBinding {
     use crate::{BoundLoadField, LoadColumn, LoadFieldScope};
     use ffi::{LoadFieldKind, LoadFieldsStatus};
@@ -984,7 +1070,7 @@ fn bind_load_set_target(
     table: &[u8],
     lowercase_qualifiers: bool,
     include_hidden: bool,
-    reader: &ffi::LoadColumnReader,
+    reader: &ffi::TableSchemaReader,
 ) -> ffi::LoadAssignmentTargetBinding {
     let scope = crate::LoadFieldScope { qualifier: table, lowercase_qualifiers, include_hidden };
     let (status, column_id, name) = match crate::bind_load_assignment_target(target, scope, reader) {
@@ -1011,7 +1097,7 @@ fn load_field_error(error: crate::LoadFieldError<'_>) -> (ffi::LoadFieldsStatus,
     }
 }
 
-impl crate::LoadNames for ffi::LoadColumnReader {
+impl crate::LoadNames for ffi::TableSchemaReader {
     fn find_column(&self, name: &[u8]) -> Option<crate::LoadColumnIdentity> {
         let facts = self.find_column(name);
         facts.found.then_some(crate::LoadColumnIdentity {
@@ -1020,10 +1106,7 @@ impl crate::LoadNames for ffi::LoadColumnReader {
     }
 
     fn fold_qualifier(&self, name: &[u8]) -> Vec<u8> {
-        let mut folded = name.to_vec();
-        let length = ffi::fold_load_qualifier(&mut folded);
-        folded.truncate(length);
-        folded
+        folded_identifier(name)
     }
 
     fn qualifier_matches(&self, qualifier: &[u8], database: &[u8]) -> bool {
@@ -1133,6 +1216,7 @@ fn table_lookup(facts: ffi::TableFacts) -> Result<RelationLookup, i32> {
                     id: column.id,
                     name: column.name,
                     star_visible: column.star_visible,
+                    not_null_for_read: column.not_null_for_read,
                     generated: column.generated,
                     ty: column_type(column.ty),
                 })
@@ -2254,6 +2338,7 @@ impl EncodedExpressions {
                     LiteralForm::Hex if literal.ty.scalar == crate::types::ScalarType::HexString => ExpressionKind::HexLiteral,
                     LiteralForm::Hex => ExpressionKind::IntroducedHexLiteral,
                     LiteralForm::Decimal => ExpressionKind::DecimalLiteral,
+                    LiteralForm::Double => ExpressionKind::DoubleLiteral,
                 };
                 literal_collation = literal.ty.collation;
                 let offset = self.literal_bytes.len();
@@ -2265,8 +2350,9 @@ impl EncodedExpressions {
                 temporal_kind = literal.kind.into();
                 temporal_scale = literal.scale;
                 match literal.value {
-                    Ok(value) => (ExpressionKind::TemporalLiteral, 0, value as u64, 0, 0),
-                    Err(text) => {
+                    crate::TemporalLiteralValue::Encoded(value) => (ExpressionKind::TemporalLiteral, 0, value as u64, 0, 0),
+                    crate::TemporalLiteralValue::ZeroDate => (ExpressionKind::ZeroDate, 0, 0, 0, 0),
+                    crate::TemporalLiteralValue::Invalid(text) => {
                         let offset = self.literal_bytes.len();
                         let length = text.len() as u64;
                         self.literal_bytes.extend_from_slice(&text);
@@ -2328,6 +2414,10 @@ impl EncodedExpressions {
                 length,
                 precision,
             } => (ExpressionKind::UnsignedInteger, 0, value, length, precision),
+            Expression::Negate(value) => {
+                let binding = self.operation(ffi::OperationKind::Negate, *value, Expression::Null, Vec::new());
+                return self.push_operation(binding);
+            }
             Expression::Arithmetic(operation) => {
                 let kind = match operation.operator {
                     ArithmeticOperator::Add => ffi::OperationKind::Add,

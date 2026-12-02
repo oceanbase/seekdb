@@ -27,6 +27,7 @@ mod namespace;
 mod options;
 mod output;
 mod parameters;
+mod partition;
 mod predicate;
 mod scalar;
 mod set;
@@ -53,7 +54,7 @@ pub use cte::{BoundCommonTable, CommonTableRef};
 use cte::CteScope;
 use sql_parser::{expression::CastTarget, query::NamedTable, Node, NodeKind, ParameterEffects};
 pub use temporal::{
-    BoundTemporalLiteral, TemporalConversionError, TemporalConverter, TemporalKind, TemporalValue,
+    BoundTemporalLiteral, TemporalLiteralValue, TemporalConversionError, TemporalConverter, TemporalKind, TemporalValue,
 };
 
 pub use aggregate::{Aggregate, AggregateFunction};
@@ -64,10 +65,11 @@ pub use grouping::{BindingWarning, BoundGrouping};
 pub use insert::{BoundInsert, BoundInsertSource, InsertAssignments, InsertRow, InsertRows, WriteColumn};
 pub use load::{
     bind_load_assignment_target, bind_load_fields, bind_load_set_value, BoundLoadColumn, BoundLoadField,
-    LoadColumn, LoadColumnIdentity, LoadFieldError,
+    bind_load_hints, BoundLoadHints, LoadHintWarning, LoadColumn, LoadColumnIdentity, LoadFieldError,
     LoadFieldScope, LoadNames,
 };
 pub use lock::QueryLock;
+pub use partition::PartitionSelection;
 pub use output::{FileField, FileFieldKind, FileOutput, OutputTarget};
 pub use options::{SelectOptionError, SelectOptions, bind_select_options};
 use namespace::Namespace;
@@ -270,6 +272,7 @@ pub enum Expression {
         precision: i16,
     },
     Arithmetic(Box<Arithmetic>),
+    Negate(Box<Expression>),
     Bitwise { operator: BitwiseOperator, operands: Box<[Expression]>, ty: Option<ColumnType> },
     Cast {
         value: Box<Expression>,
@@ -296,6 +299,7 @@ pub struct BoundLiteral {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum LiteralForm {
+    Double,
     Text,
     Hex,
     Decimal,

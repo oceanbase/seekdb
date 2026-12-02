@@ -76,6 +76,66 @@ fn load_set_arithmetic_keeps_file_variables_untyped() {
 }
 
 #[test]
+fn explicit_partitions_preserve_names_leaf_order_and_first_error() {
+    let sql = parse_query(b"LOAD DATA INFILE 'in.csv' INTO TABLE t PARTITION (Sp1,P0,SP1,P1)");
+    let nodes = sql.root().load_partitions().unwrap();
+    let bound = PartitionSelection::bind(nodes, <[u8]>::to_ascii_lowercase, |name| match name {
+        b"sp1" => Ok(vec![11]),
+        b"p0" => Ok(vec![10, 11]),
+        b"p1" => Ok(vec![12, 13]),
+        _ => Err(()),
+    }).unwrap();
+    assert_eq!(bound.ids, [11, 10, 12, 13]);
+    assert_eq!(bound.names, [b"sp1".as_slice(), b"p0", b"sp1", b"p1"]);
+
+    let mut requests = Vec::new();
+    let result = PartitionSelection::bind(nodes, <[u8]>::to_ascii_lowercase, |name| {
+        requests.push(name.to_vec());
+        if name == b"sp1" { Ok(vec![11]) } else { Err(1735) }
+    });
+    assert_eq!(result, Err((b"p0".to_vec(), 1735)));
+    assert_eq!(requests, [b"sp1".as_slice(), b"p0"]);
+}
+
+#[test]
+fn load_hints_keep_the_last_valid_value_and_each_warning() {
+    let statement = parse_query(concat!(
+        "LOAD DATA /*+ query_timeout(101) query_timeout(102) query_timeout(90) ",
+        "parallel(3) parallel(auto) load_batch_size(5,'1M') load_batch_size(7) ",
+        "log_level('INFO') log_level('invalid') log_level(disabled) ",
+        "gather_optimizer_statistics no_gather_optimizer_statistics */ INFILE 'in.csv' INTO TABLE tab"
+    ).as_bytes());
+    let hints = bind_load_hints(statement.root().load_hints().unwrap(), 100);
+    assert_eq!((hints.timeout, hints.parallel_threads, hints.batch_size), (90, 3, 7));
+    assert_eq!(hints.log_level, Some(b"INFO".as_slice()));
+    assert_eq!(hints.batch_buffer, Some(b"1M".as_slice()));
+    assert!(hints.gather_statistics && hints.no_gather_statistics);
+    assert!(matches!(hints.warnings.as_slice(), [
+        LoadHintWarning::TimeoutTruncated, LoadHintWarning::TimeoutTruncated, LoadHintWarning::InvalidLogLevel(_)
+    ]));
+}
+
+#[test]
+fn load_numeric_signs_preserve_overflow_and_literal_boundaries() {
+    let statement = parse_query(
+        b"LOAD DATA INFILE 'in.csv' INTO TABLE tab SET a=+@field,b=-(-(-(-@field))),\
+          c=-9223372036854775808,d=-(9223372036854775808),e=-(-1.5e2)",
+    );
+    let mut values = statement.root().load_data_assignments().unwrap().map(|(_, node)| {
+        bind_load_set_value(node, QueryContext::default(), &TestCatalog).unwrap().unwrap()
+    });
+    assert!(matches!(values.next(), Some(Expression::UserVariable(name)) if name == b"field"));
+    let Some(Expression::Negate(outer)) = values.next() else { panic!("expected double negation") };
+    assert!(matches!(*outer, Expression::Negate(inner)
+        if matches!(inner.as_ref(), Expression::UserVariable(name) if name == b"field")));
+    assert!(matches!(values.next(), Some(Expression::SignedInteger { value: i64::MIN, length: 20, .. })));
+    assert!(matches!(values.next(), Some(Expression::Negate(inner))
+        if matches!(*inner, Expression::UnsignedInteger { value, .. } if value == 1 << 63)));
+    assert!(matches!(values.next(), Some(Expression::Literal(literal))
+        if literal.form == LiteralForm::Double && literal.bytes.as_ref() == b"1.5e2"));
+}
+
+#[test]
 fn load_set_bitwise_defers_coercion_until_file_types_are_available() {
     let statement = parse_query(
         b"LOAD DATA INFILE 'in.csv' INTO TABLE tab (id,@field) SET n=(~@field >> 1)",
@@ -409,7 +469,7 @@ fn bind_temporal_literals_with_an_explicit_value_converter() {
     let parsed = parse_query(sql);
     let query = bind_query(parsed.root(), sql, context, &TestCatalog).ok().flatten().expect("defer invalid value");
     assert!(matches!(&query.projection[0].expression, Expression::TemporalLiteral(value)
-        if matches!(&value.value, Err(text) if text.as_ref() == b"2026-02-29")));
+        if matches!(&value.value, TemporalLiteralValue::Invalid(text) if text.as_ref() == b"2026-02-29")));
 
     let sql = b"SELECT TIMESTAMP '2024-02-29'";
     let parsed = parse_query(sql);
@@ -460,6 +520,7 @@ fn test_table(name: TableName<'_>) -> RelationLookup {
                     id: 16 + i as u64,
                     name: name.as_bytes().to_vec(),
                     star_visible: true,
+                    not_null_for_read: !nullable,
                     generated: false,
                     ty: ColumnType {
                         scalar: ScalarType::Integer(integer),
@@ -473,6 +534,11 @@ fn test_table(name: TableName<'_>) -> RelationLookup {
                 })
                 .collect(),
         })
+    } else if name.database == b"db" && name.name == b"dates" {
+        let RelationLookup::Table(mut table) = test_table(TableName { database: b"db", name: b"tab" }) else { unreachable!() };
+        table.columns[0].ty.scalar = ScalarType::MysqlDateTime;
+        table.columns[0].not_null_for_read = true;
+        RelationLookup::Table(table)
     } else if name.database == b"db" && name.name == b"tab" {
         RelationLookup::Table(Table {
             id: 910,
@@ -483,6 +549,7 @@ fn test_table(name: TableName<'_>) -> RelationLookup {
                     id: 19,
                     name: b"Id".to_vec(),
                     star_visible: true,
+                    not_null_for_read: false,
                     generated: false,
                     ty: ColumnType {
                         scalar: ScalarType::Integer(Signed(Bits32)),
@@ -498,6 +565,7 @@ fn test_table(name: TableName<'_>) -> RelationLookup {
                     id: 20,
                     name: b"secret".to_vec(),
                     star_visible: false,
+                    not_null_for_read: true,
                     generated: true,
                     ty: ColumnType {
                         scalar: ScalarType::Integer(Signed(Bits64)),
@@ -514,6 +582,24 @@ fn test_table(name: TableName<'_>) -> RelationLookup {
     } else {
         RelationLookup::Missing
     }
+}
+
+#[test]
+fn zero_date_in_a_where_clause_keeps_null_extended_rows() {
+    let sql = b"SELECT r.id IS NULL FROM db.dates l LEFT JOIN db.dates r ON l.id=r.id WHERE r.id IS NULL";
+    let parsed = parse_query(sql);
+    let bound = bind_query(parsed.root(), sql, QueryContext::default(), &TestCatalog).unwrap().unwrap();
+    assert!(matches!(&bound.projection[0].expression, Expression::Predicate(test)
+        if matches!(test.as_ref(), Predicate::NullTest { negated: false, .. })));
+    let [Predicate::Logical { operator: LogicalOperator::Or, operands }] = bound.filter.as_slice() else {
+        panic!("expected the zero-date WHERE predicate");
+    };
+    assert!(matches!(&operands[0], Expression::Predicate(test)
+        if matches!(test.as_ref(), Predicate::NullTest { negated: false, .. })));
+    assert!(matches!(&operands[1], Expression::Predicate(test)
+        if matches!(test.as_ref(), Predicate::Compare { operator: Comparison::Equal,
+            right: Expression::TemporalLiteral(BoundTemporalLiteral { kind: TemporalKind::MysqlDateTime,
+                value: TemporalLiteralValue::ZeroDate, .. }), .. })));
 }
 
 #[test]

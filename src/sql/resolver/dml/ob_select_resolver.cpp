@@ -1010,7 +1010,7 @@ binding::TableFacts binding::CatalogReader::read_table_facts(const ObTableSchema
           column->get_accuracy().get_length_semantics() == LS_CHAR,
           static_cast<uint16_t>(column->get_collation_type())};
       facts.columns.push_back(CatalogColumn{column->get_column_id(),
-          copy_name(column->get_column_name_str()), !column->is_invisible_column(),
+          copy_name(column->get_column_name_str()), !column->is_invisible_column(), column->is_not_null_for_read(),
           column->is_generated_column(), type});
     }
   }
@@ -1590,12 +1590,20 @@ static int lower_scalar_leaf(const binding::ExpressionBinding &value,
     case Kind::UnsignedInteger:
       OZ(lower_bound_constant(value, params, expr));
       break;
+    case Kind::ZeroDate: {
+      ObConstRawExpr *zero = nullptr;
+      OZ(ObRawExprUtils::build_zero_date_expr(*params.expr_factory_,
+                                             temporal_value_type(value.temporal_kind), zero));
+      OX(expr = zero);
+      break;
+    }
     case Kind::TemporalLiteral:
       OZ(lower_bound_temporal_literal(value, params, expr));
       break;
     case Kind::TextLiteral:
     case Kind::HexLiteral:
     case Kind::IntroducedHexLiteral:
+    case Kind::DoubleLiteral:
     case Kind::DecimalLiteral:
     case Kind::UserVariable:
     case Kind::InvalidTemporalLiteral: {
@@ -1983,6 +1991,7 @@ ObItemType bound_operation_type(binding::OperationKind kind)
     case Kind::BitShiftLeft: return T_OP_BIT_LEFT_SHIFT;
     case Kind::BitShiftRight: return T_OP_BIT_RIGHT_SHIFT;
     case Kind::BitNot: return T_OP_BIT_NEG;
+    case Kind::Negate: return T_OP_NEG;
     case Kind::Between: return T_OP_BTW;
     case Kind::NotBetween: return T_OP_NOT_BTW;
     case Kind::In: return T_OP_IN;
@@ -2076,13 +2085,20 @@ static int lower_scalar_cast(const OperationBinding &operation, ObResolverParams
 }
 
 static int build_unary_operation(ObRawExprFactory &factory, ObItemType type,
-                                 ObRawExpr *operand, ObOpRawExpr *&node)
+                                 ObRawExpr *operand, ObRawExpr *&expression)
 {
   int ret = OB_SUCCESS;
-  OZ(factory.create_raw_expr(type, node));
-  OZ(node->set_param_expr(operand));
-  if (type == T_OP_NOT) {
-    OZ(ObRawExprUtils::try_add_bool_expr(node, factory));
+  if (type == T_OP_NEG) {
+    expression = operand;
+    OZ(lower_numeric_signs(factory, 1, expression));
+  } else {
+    ObOpRawExpr *node = nullptr;
+    OZ(factory.create_raw_expr(type, node));
+    OZ(node->set_param_expr(operand));
+    if (type == T_OP_NOT) {
+      OZ(ObRawExprUtils::try_add_bool_expr(node, factory));
+    }
+    OX(expression = node);
   }
   return ret;
 }
@@ -2177,7 +2193,6 @@ int BoundExpressions::lower_operation(const binding::OperationBinding &operation
   int ret = OB_SUCCESS;
   ObRawExpr *left = nullptr;
   ObRawExpr *right = nullptr;
-  ObOpRawExpr *node = nullptr;
   const Kind kind = operation.kind;
   const ObItemType type = bound_operation_type(kind);
   const auto lower_value = [this](const ExpressionBinding &value, ObRawExpr *&result) {
@@ -2198,10 +2213,9 @@ int BoundExpressions::lower_operation(const binding::OperationBinding &operation
     } else if (kind == Kind::IsNull || kind == Kind::IsNotNull) {
       OZ(ObRawExprUtils::build_is_not_null_expr(
           *params.expr_factory_, left, kind == Kind::IsNotNull, expr));
-    } else if (kind == Kind::Not || kind == Kind::BitNot || kind == Kind::Exists
+    } else if (kind == Kind::Not || kind == Kind::BitNot || kind == Kind::Negate || kind == Kind::Exists
                || kind == Kind::NotExists || kind == Kind::Any || kind == Kind::All) {
-      OZ(build_unary_operation(*params.expr_factory_, type, left, node));
-      OX(expr = node);
+      OZ(build_unary_operation(*params.expr_factory_, type, left, expr));
     } else if (kind == Kind::In || kind == Kind::NotIn) {
       OZ(lower_membership(operation, bound.operands, type,
                           *params.expr_factory_, lower_value, left, expr));
@@ -2254,10 +2268,8 @@ static int lower_load_value(const ExpressionBinding &value, const LoadValueBindi
       } else if (kind == Kind::Between || kind == Kind::NotBetween) {
         OZ(lower_between(operation, program.operands, type,
                          *params.expr_factory_, lower_value, left, expression));
-      } else if (kind == Kind::Not || kind == Kind::BitNot) {
-        ObOpRawExpr *node = nullptr;
-        OZ(build_unary_operation(*params.expr_factory_, type, left, node));
-        OX(expression = node);
+      } else if (kind == Kind::Not || kind == Kind::BitNot || kind == Kind::Negate) {
+        OZ(build_unary_operation(*params.expr_factory_, type, left, expression));
       } else {
         CK(type != T_INVALID);
         ObRawExpr *right = nullptr;
@@ -2690,6 +2702,7 @@ int lower_bound_literal(binding::ExpressionKind kind, const ObString &text, uint
   const bool is_text = kind == binding::ExpressionKind::TextLiteral;
   const bool is_hex = kind == binding::ExpressionKind::HexLiteral;
   const bool introduced_hex = kind == binding::ExpressionKind::IntroducedHexLiteral;
+  const bool is_double = kind == binding::ExpressionKind::DoubleLiteral;
   ObObjParam value;
   ObString literal_prefix;
   auto &allocator = params.expr_factory_->get_allocator();
@@ -2712,14 +2725,14 @@ int lower_bound_literal(binding::ExpressionKind kind, const ObString &text, uint
   } else {
     bool decimal_integers = false;
     OZ(ObSQLUtils::check_enable_decimalint(params.session_info_, decimal_integers));
-    const NumericLiteral literal{NumericKind::Decimal, 0, text};
+    const NumericLiteral literal{is_double ? NumericKind::Double : NumericKind::Decimal, 0, text};
     const NumericLiteralOptions options{params.session_info_->get_stmt_type(), decimal_integers,
         params.secondary_namespace_ != nullptr, false, params.session_info_->get_min_const_integer_precision()};
     OZ(ObResolverUtils::resolve_numeric_literal(literal, options, allocator, value, literal_prefix));
   }
 
   ObConstRawExpr *expr = nullptr;
-  OZ(params.expr_factory_->create_raw_expr(is_hex || introduced_hex ? T_HEX_STRING : is_text ? T_VARCHAR : T_NUMBER, expr));
+  OZ(params.expr_factory_->create_raw_expr(is_hex || introduced_hex ? T_HEX_STRING : is_text ? T_VARCHAR : is_double ? T_DOUBLE : T_NUMBER, expr));
   CK(OB_NOT_NULL(expr));
   if (OB_SUCC(ret)) {
     expr->set_value(value);

@@ -70,7 +70,44 @@ impl LoadData {
     }
 }
 
+pub enum LoadHint<'sql> {
+    Timeout(i64),
+    LogLevel(&'sql [u8]),
+    BatchSize(i64, Option<&'sql [u8]>),
+    Parallel(i64),
+    GatherStatistics(bool),
+    Ignored,
+    Unused(Kind),
+}
+
 impl Node {
+    pub fn load_partitions(&self) -> Option<&[Node]> {
+        (self.kind == Kind::LoadData).then(|| list(self, Kind::LoadPartitions))
+    }
+
+    pub fn load_hints(&self) -> Option<&[Node]> {
+        (self.kind == Kind::LoadData).then(|| list(self, Kind::Hints))
+    }
+
+    pub fn load_hint(&self) -> LoadHint<'_> {
+        use crate::query::{hint_log_level, hint_parallel_degree, hint_parallel_policy, hint_timeout};
+        let signed = |n: &Node| (n.kind == Kind::Int).then_some(n.value as i64);
+        match self.kind {
+            Kind::QueryTimeout => signed(hint_timeout(self)).map_or(LoadHint::Ignored, LoadHint::Timeout),
+            Kind::LogLevel => LoadHint::LogLevel(hint_log_level(self)),
+            Kind::LoadBatchSize => signed(crate::query::hint_load_batch_size(self)).map_or(LoadHint::Ignored, |size| {
+                LoadHint::BatchSize(size, self.children.get(1).map(Node::as_text))
+            }),
+            Kind::Parallel if hint_parallel_policy(self) == crate::ParallelPolicy::Explicit => {
+                signed(hint_parallel_degree(self)).map_or(LoadHint::Ignored, LoadHint::Parallel)
+            }
+            Kind::Parallel => LoadHint::Ignored,
+            Kind::GatherStatistics => LoadHint::GatherStatistics(true),
+            Kind::NoGatherStatistics => LoadHint::GatherStatistics(false),
+            kind => LoadHint::Unused(kind),
+        }
+    }
+
     pub fn load_data_input_fields(&self) -> Option<&[Node]> {
         (self.kind == Kind::LoadData).then(|| list(self, Kind::LoadFields))
     }
@@ -111,8 +148,8 @@ pub(crate) fn load_data_definition(node: &Node) -> LoadDataDefinition<'_> {
         format_options: list(node, Kind::LoadFormats),
         input_fields: node.load_data_input_fields().unwrap(),
         assignments: list(node, Kind::AssignList),
-        partitions: list(node, Kind::LoadPartitions),
-        hints: list(node, Kind::Hints),
+        partitions: node.load_partitions().unwrap(),
+        hints: node.load_hints().unwrap(),
         contains_sensitive_data: filename
             .text
             .as_bytes()

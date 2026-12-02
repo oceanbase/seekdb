@@ -642,6 +642,7 @@ public:
   static int build_const_datetime_expr(ObRawExprFactory &expr_factory,
                                    int64_t int_value,
                                    ObConstRawExpr *&expr);
+  static int build_zero_date_expr(ObRawExprFactory &factory, common::ObObjType type, ObConstRawExpr *&expr);
   static int build_const_date_expr(ObRawExprFactory &expr_factory,
                                    int64_t int_value,
                                    ObConstRawExpr *&expr);

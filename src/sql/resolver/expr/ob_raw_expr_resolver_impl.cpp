@@ -288,7 +288,7 @@ int ObRawExprResolverImpl::resolve(const peg::Node &node,
   return ret;
 }
 
-int ObRawExprResolverImpl::get_opposite_string(const common::ObString &orig_string, common::ObString &new_string, common::ObIAllocator &allocator)
+static int get_opposite_string(const common::ObString &orig_string, common::ObString &new_string, common::ObIAllocator &allocator)
 {
   int ret = OB_SUCCESS;
   char *tmp_buf = NULL;
@@ -312,12 +312,9 @@ int ObRawExprResolverImpl::get_opposite_string(const common::ObString &orig_stri
   return ret;
 }
 
-int ObRawExprResolverImpl::try_negate_const(ObRawExpr *&expr,
-                                            const int64_t neg_cnt,
-                                            int64_t &remain_neg_cnt)
+int binding::lower_numeric_signs(ObRawExprFactory &factory, int64_t neg_cnt, ObRawExpr *&expr)
 {
   int ret = OB_SUCCESS;
-  remain_neg_cnt = neg_cnt;
   bool neg_const = false;
   const bool is_odd = neg_cnt % 2 == 1;
   if (neg_cnt > 0 && NULL != expr && expr->is_const_raw_expr()) {
@@ -381,7 +378,7 @@ int ObRawExprResolverImpl::try_negate_const(ObRawExpr *&expr,
           if (!is_odd) {// do nothing
           } else if (OB_FAIL(wide::negate(const_expr->get_value().get_decimal_int(),
                                           const_expr->get_value().get_int_bytes(), neg_dec,
-                                          out_bytes, ctx_.expr_factory_.get_allocator()))) {
+                                          out_bytes, factory.get_allocator()))) {
           } else {
             new_val.set_decimal_int(out_bytes, const_expr->get_value().get_scale(), neg_dec);
             negated = true;
@@ -390,7 +387,7 @@ int ObRawExprResolverImpl::try_negate_const(ObRawExpr *&expr,
           number::ObNumber val;
           number::ObNumber negative_val;
           if (is_odd && OB_SUCC(const_expr->get_value().get_number(val))
-              && OB_SUCC(val.negate(negative_val, ctx_.expr_factory_.get_allocator()))) {
+              && OB_SUCC(val.negate(negative_val, factory.get_allocator()))) {
             new_val.set_number(negative_val);
             new_val.set_scale(const_expr->get_accuracy().get_scale());
             negated = true;
@@ -413,7 +410,7 @@ int ObRawExprResolverImpl::try_negate_const(ObRawExpr *&expr,
     if (OB_SUCC(ret)) {
       if (!orig_literal_prefix.empty() && neg_const && is_odd) {
         ObString new_literal_prefix;
-        if (OB_FAIL(get_opposite_string(orig_literal_prefix, new_literal_prefix, ctx_.expr_factory_.get_allocator()))) {
+        if (OB_FAIL(get_opposite_string(orig_literal_prefix, new_literal_prefix, factory.get_allocator()))) {
         } else {
           const_expr->set_literal_prefix(new_literal_prefix);
         }
@@ -426,17 +423,11 @@ int ObRawExprResolverImpl::try_negate_const(ObRawExpr *&expr,
     ret = OB_SUCCESS;
     neg_const = false;
   }
-  if (0 == neg_cnt || neg_const) {
-    remain_neg_cnt = 0;
-  } else {
-    // Reduce negative count to 2 for even number, 3 for odd number. Why not 1 or 2:
-    //
-    //   c1: bigint unsigned, values is 9223372036854775808
-    //   -c1: -9223372036854775808
-    //   --c1: report out of range error
-    //   ---c1: report out of range error
-    //
-    remain_neg_cnt = is_odd ? (neg_cnt > 2 ? 3 : 1) : 2;
+  for (int64_t i = 0; !neg_const && i < neg_cnt && OB_SUCC(ret); ++i) {
+    ObOpRawExpr *negation = nullptr;
+    OZ(factory.create_raw_expr(T_OP_NEG, negation));
+    OZ(negation->set_param_expr(expr));
+    OX(expr = negation);
   }
   return ret;
 }
@@ -1824,7 +1815,6 @@ int ObRawExprResolverImpl::process_not_node(const peg::Node &node, ObRawExpr *&e
 int ObRawExprResolverImpl::process_pos_or_neg_node(const peg::Node &node, ObRawExpr *&expr)
 {
   int ret = OB_SUCCESS;
-  int64_t remaining = 0;
   const rust::Slice<const uint8_t> source{
       reinterpret_cast<const uint8_t *>(ctx_.syntax_source_.ptr()),
       static_cast<size_t>(ctx_.syntax_source_.length())};
@@ -1839,14 +1829,7 @@ int ObRawExprResolverImpl::process_pos_or_neg_node(const peg::Node &node, ObRawE
   } else {
     OZ(recursive_resolve(resolution.operand, expr));
   }
-  const int64_t negations = resolution.negations;
-  OZ (try_negate_const(expr, negations, remaining));
-  for (int64_t i = 0; OB_SUCC(ret) && i < remaining; ++i) {
-    ObOpRawExpr *negation = nullptr;
-    OZ (ctx_.expr_factory_.create_raw_expr(T_OP_NEG, negation));
-    OZ (negation->set_param_expr(expr));
-    OX (expr = negation);
-  }
+  OZ(binding::lower_numeric_signs(ctx_.expr_factory_, resolution.negations, expr));
   return ret;
 }
 

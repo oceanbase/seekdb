@@ -2422,8 +2422,6 @@ pub(crate) mod ffi {
         fn hint_allocation_targets(hint: &Node) -> &[Node];
         fn hint_log_level(hint: &Node) -> &[u8];
         fn hint_load_batch_size(hint: &Node) -> &Node;
-        fn hint_load_buffer_size(hint: &Node) -> &[u8];
-        fn hint_has_load_buffer_size(hint: &Node) -> bool;
         fn query_into_kind(query: &Node) -> IntoKind;
         unsafe fn load_data_definition<'a>(node: &'a Node) -> LoadDataDefinition<'a>;
         unsafe fn load_format_option<'a>(node: &'a Node) -> LoadFormatOption<'a>;
@@ -2514,7 +2512,7 @@ use crate::query::{
     hint_query_block_groups, hint_query_block_names, hint_subquery_names, hint_read_consistency, hint_sampling_blocks,
     hint_sampling_level, hint_sort_method, hint_table_has_query_block, hint_table_query_block,
     hint_table_relation, hint_tables, hint_target, hint_timeout, hint_frozen_version,
-    hint_dop_fragment, hint_dop_degree, hint_allocation_targets, hint_log_level, hint_load_batch_size, hint_load_buffer_size, hint_has_load_buffer_size, hint_topk_minimum,
+    hint_dop_fragment, hint_dop_degree, hint_allocation_targets, hint_log_level, hint_load_batch_size, hint_topk_minimum,
     hint_topk_precision, identifier_is_quoted, index_hint_kind, index_hint_names,
     insert_assignments, insert_columns, insert_on_duplicate, insert_query, insert_replace, insert_row_alias_table,
     insert_rows, insert_source, insert_target, join_columns, join_condition, join_kind, join_left,
@@ -2643,21 +2641,22 @@ use crate::lex::{normalize_numeric_sign, integer_literal_is_nonnegative};
 
 use crate::parameterize::ParameterEffects;
 
-fn unary_resolution<'a>(node: &'a Node, result: crate::parameterize::UnaryResolution<'a>) -> ffi::UnaryResolution<'a> {
+fn unary_resolution<'a>(node: &'a Node, syntax_sql: &'a [u8], result: crate::parameterize::UnaryResolution<'a>) -> ffi::UnaryResolution<'a> {
     use crate::parameterize::UnaryOperand;
     let (operand, literal, kind, integer, text) = match result.operand {
         UnaryOperand::Resolve(operand) => (operand, false, ffi::LiteralKind::Null, 0, &[][..]),
+        UnaryOperand::MinimumInteger(span) => (node, true, ffi::LiteralKind::Integer, i64::MIN as u64, &syntax_sql[span]),
         UnaryOperand::Literal { kind, integer, text } => (node, true, kind, integer, text),
     };
     ffi::UnaryResolution { operand, literal, kind, integer, text, negations: result.negations }
 }
 
 fn resolve_plain_unary<'a>(node: &'a Node, syntax_sql: &'a [u8]) -> ffi::UnaryResolution<'a> {
-    unary_resolution(node, crate::parameterize::resolve_unary(node, syntax_sql, None))
+    unary_resolution(node, syntax_sql, crate::parameterize::resolve_unary(node, None))
 }
 
 fn resolve_parameterized_unary<'a>(node: &'a Node, syntax_sql: &'a [u8], effects: &ParameterEffects) -> ffi::UnaryResolution<'a> {
-    unary_resolution(node, crate::parameterize::resolve_unary(node, syntax_sql, Some(effects)))
+    unary_resolution(node, syntax_sql, crate::parameterize::resolve_unary(node, Some(effects)))
 }
 
 fn projection_names<'a>(projection: &'a Node, expression_source: &'a [u8], null_template: bool) -> ffi::ProjectionNames<'a> {

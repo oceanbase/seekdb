@@ -21,6 +21,8 @@
 #include "rust/sql_binding.h"
 
 namespace oceanbase::common {
+class ObIAllocator;
+class ObString;
 class ObObjParam;
 template <typename T>
 class ObIArray;
@@ -60,9 +62,13 @@ int bind(const peg::Node &syntax, const ObResolverParams &params,
          bool safe_updates, CatalogReader &catalog, StatementBinding &result,
          rust::Slice<const ValuesTargetColumn> values_target = {},
          const InsertSelectUpdate *insert = nullptr, bool allow_found_rows = false);
+int lower_partitions(rust::Slice<const peg::Node> nodes, const share::schema::ObTableSchema &schema,
+                     common::ObIAllocator &allocator, common::ObIArray<uint64_t> &ids,
+                     common::ObIArray<common::ObString> &names);
 int report_error(const Diagnostic &result);
 int try_lower_load_value(const peg::Node &syntax, ObResolverParams &params,
                          ObRawExpr *&expression, bool &bound);
+int lower_numeric_signs(ObRawExprFactory &factory, int64_t negations, ObRawExpr *&expression);
 void lower_window_frame(const WindowFrame &frame, ObWindow &window);
 int lower_window_offsets(ObRawExprFactory &factory, ObWindow &window);
 

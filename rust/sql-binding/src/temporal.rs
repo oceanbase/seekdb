@@ -55,19 +55,37 @@ pub enum TemporalConversionError {
 }
 
 #[derive(Clone, PartialEq)]
+pub enum TemporalLiteralValue {
+    Encoded(i64),
+    ZeroDate,
+    Invalid(Box<[u8]>),
+}
+
+#[derive(Clone, PartialEq)]
 pub struct BoundTemporalLiteral {
     pub kind: TemporalKind,
-    pub value: Result<i64, Box<[u8]>>,
+    pub value: TemporalLiteralValue,
     pub scale: i16,
 }
 
 impl BoundTemporalLiteral {
+    pub(crate) fn zero_date(scalar: ScalarType) -> Option<Self> {
+        let kind = match scalar {
+            ScalarType::Date => TemporalKind::Date,
+            ScalarType::DateTime => TemporalKind::DateTime,
+            ScalarType::MysqlDate => TemporalKind::MysqlDate,
+            ScalarType::MysqlDateTime => TemporalKind::MysqlDateTime,
+            _ => return None,
+        };
+        Some(Self { kind, value: TemporalLiteralValue::ZeroDate, scale: 0 })
+    }
+
     pub(crate) fn string_length(&self) -> i32 {
         let length = match self.kind {
             TemporalKind::Date | TemporalKind::MysqlDate => return 10,
             TemporalKind::DateTime | TemporalKind::MysqlDateTime => 19,
             TemporalKind::Time => {
-                let value = self.value.as_ref().copied().unwrap_or(0);
+                let value = match self.value { TemporalLiteralValue::Encoded(value) => value, _ => 0 };
                 let extra_hour_digit = value.unsigned_abs() >= 100 * 60 * 60 * 1_000_000;
                 8 + i32::from(value < 0) + i32::from(extra_hour_digit)
             }

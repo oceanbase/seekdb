@@ -18,7 +18,6 @@
 #include "sql/engine/cmd/ob_load_data_file_reader.h"
 #include "sql/resolver/dml/ob_del_upd_resolver.h"
 #include "sql/resolver/dml/sql_binding_adapter.h"
-#include "share/schema/ob_part_mgr_util.h"
 #include "lib/file/path_operations.h"
 #include "rust/path_utils.h"
 #include "rust/sql_binding.h"
@@ -80,7 +79,7 @@ int report_load_field_error(binding::LoadFieldsStatus status, const ObString &na
 }
 }
 
-binding::LoadColumnLookup binding::LoadColumnReader::find_column(
+binding::LoadColumnLookup binding::TableSchemaReader::find_column(
     rust::Slice<const uint8_t> name) const
 {
   const ObColumnSchemaV2 *column = table_.get_column_schema(syntax_text(name));
@@ -90,7 +89,7 @@ binding::LoadColumnLookup binding::LoadColumnReader::find_column(
   return {column->get_column_id(), true, column->is_hidden(), column->is_generated_column()};
 }
 
-size_t binding::fold_load_qualifier(rust::Slice<uint8_t> name)
+size_t binding::fold_identifier(rust::Slice<uint8_t> name)
 {
   ObString text(name.size(), reinterpret_cast<char *>(name.data()));
   return ObCharset::casedn(CS_TYPE_UTF8MB4_GENERAL_CI, text);
@@ -176,7 +175,10 @@ int LoadDataResolver::resolve(const peg::Node &node)
     OZ(resolve_fields(definition.input_fields, case_mode, *target_schema, *statement));
     OZ(resolve_assignments(definition.assignments, case_mode, *target_schema, *statement));
     OZ(resolve_hints(definition.hints, *statement));
-    OZ(resolve_partitions(definition.partitions, *statement));
+    if (!definition.partitions.empty()) {
+      OZ(binding::lower_partitions(definition.partitions, *target_schema, *allocator_,
+                                   statement->get_part_ids(), statement->get_part_names()));
+    }
     if (OB_SUCC(ret) && arguments.dupl_action_ == ObLoadDupActionType::LOAD_STOP_ON_DUP
         && arguments.load_file_storage_ == ObLoadFileLocation::CLIENT_DISK) {
       arguments.dupl_action_ = ObLoadDupActionType::LOAD_IGNORE;
@@ -391,7 +393,7 @@ int LoadDataResolver::resolve_fields(rust::Slice<const peg::Node> fields,
     if (ret == OB_ITER_END) { ret = OB_SUCCESS; }
   }
   if (OB_FAIL(ret)) { return ret; }
-  const binding::LoadColumnReader reader(schema);
+  const binding::TableSchemaReader reader(schema);
   const auto result = binding::bind_load_input_fields(fields,
       rust::Slice<const binding::LoadColumnFacts>(columns.get_data(), columns.count()),
       sql_bytes(arguments.database_name_), case_mode == OB_LOWERCASE_AND_INSENSITIVE,
@@ -452,7 +454,7 @@ int LoadDataResolver::resolve_assignments(rust::Slice<const peg::Node> assignmen
 {
   int ret = OB_SUCCESS;
   const ObString &table_name = statement.get_load_arguments().table_name_;
-  const binding::LoadColumnReader reader(schema);
+  const binding::TableSchemaReader reader(schema);
   for (const auto &node : assignments) {
     if (OB_FAIL(ret)) { break; }
     ObAssignment assignment;
@@ -497,98 +499,26 @@ int LoadDataResolver::resolve_hints(rust::Slice<const peg::Node> hints, ObLoadDa
 {
   int ret = OB_SUCCESS;
   ObLoadDataHint &resolved = statement.get_hints();
-  for (const auto &node : hints) {
-    if (OB_FAIL(ret)) { break; }
-    switch (node.kind()) {
-      case peg::NodeKind::QueryTimeout: {
-        const auto &literal = peg::hint_timeout(node);
-        if (literal.kind() != peg::NodeKind::Int) { break; }
-        int64_t value = static_cast<int64_t>(peg::integer_literal_value(literal));
-        if (value > OB_MAX_USER_SPECIFIED_TIMEOUT) {
-          value = OB_MAX_USER_SPECIFIED_TIMEOUT;
-          LOG_USER_WARN(OB_ERR_TIMEOUT_TRUNCATED);
-        }
-        OZ(resolved.set_value(ObLoadDataHint::QUERY_TIMEOUT, value));
-        break;
-      }
-      case peg::NodeKind::LogLevel: {
-        const auto text = peg::hint_log_level(node);
-        const ObString level(syntax_text(text));
-        if (level.case_compare("disabled") != 0) {
-          const int checked = OB_LOGGER.parse_check(level.ptr(), level.length());
-          if (checked != OB_SUCCESS) {
-            LOG_WARN("Log level parse check error", K(checked));
-          } else {
-            ObString owned;
-            OZ(ob_write_string(*allocator_, level, owned));
-            OZ(resolved.set_value(ObLoadDataHint::LOG_LEVEL, owned));
-          }
-        }
-        break;
-      }
-      case peg::NodeKind::LoadBatchSize: {
-        const auto &size = peg::hint_load_batch_size(node);
-        if (size.kind() != peg::NodeKind::Int) break;
-        OZ(resolved.set_value(ObLoadDataHint::BATCH_SIZE,
-            static_cast<int64_t>(peg::integer_literal_value(size))));
-        if (peg::hint_has_load_buffer_size(node)) {
-          const auto text = peg::hint_load_buffer_size(node);
-          ObString owned;
-          OZ(ob_write_string(*allocator_, syntax_text(text), owned));
-          OZ(resolved.set_value(ObLoadDataHint::BATCH_BUFFER_SIZE, owned));
-        }
-        break;
-      }
-      case peg::NodeKind::Parallel:
-        if (peg::hint_parallel_policy(node) == peg::ParallelPolicy::Explicit
-            && peg::hint_parallel_degree(node).kind() == peg::NodeKind::Int) {
-          OZ(resolved.set_value(ObLoadDataHint::PARALLEL_THREADS,
-              static_cast<int64_t>(peg::integer_literal_value(peg::hint_parallel_degree(node)))));
-        }
-        break;
-      case peg::NodeKind::GatherStatistics:
-        OZ(resolved.set_value(ObLoadDataHint::GATHER_OPTIMIZER_STATISTICS, 1));
-        break;
-      case peg::NodeKind::NoGatherStatistics:
-        OZ(resolved.set_value(ObLoadDataHint::NO_GATHER_OPTIMIZER_STATISTICS, 1));
-        break;
-      default:
-        LOG_WARN("Unused LOAD DATA hint", "hint_kind", static_cast<int>(node.kind()));
-        break;
+  const auto bound = binding::bind_load_hints(hints, OB_MAX_USER_SPECIFIED_TIMEOUT);
+  using Warning = binding::LoadHintWarningKind;
+  for (const auto &warning : bound.warnings) {
+    switch (warning.kind) {
+      case Warning::TimeoutTruncated: LOG_USER_WARN(OB_ERR_TIMEOUT_TRUNCATED); break;
+      case Warning::InvalidLogLevel: LOG_WARN("Log level parse check error", "error", warning.detail); break;
+      case Warning::Unused: LOG_WARN("Unused LOAD DATA hint", "hint_kind", warning.detail); break;
     }
   }
-  return ret;
-}
-
-int LoadDataResolver::resolve_partitions(rust::Slice<const peg::Node> names, ObLoadDataStmt &statement)
-{
-  int ret = OB_SUCCESS;
-  if (!names.empty()) {
-    const ObTableSchema *schema = nullptr;
-    OZ(schema_checker_->get_table_schema(statement.get_load_arguments().table_id_, schema));
-    if (OB_SUCC(ret) && OB_ISNULL(schema)) { ret = OB_ERR_UNEXPECTED; }
-    ObArray<ObObjectID> ids;
-    ObArray<ObString> partition_names;
-    for (const auto &node : names) {
-      if (OB_FAIL(ret)) { break; }
-      const auto text = node.text();
-      ObString name;
-      OZ(ob_write_string(*allocator_, syntax_text(text), name));
-      OX(ObCharset::casedn(CS_TYPE_UTF8MB4_GENERAL_CI, name));
-      ObArray<ObObjectID> partition_ids;
-      ObPartGetter getter(*schema);
-      if (OB_SUCC(ret) && OB_FAIL(getter.get_part_ids(name, partition_ids))) {
-        if (ret == OB_UNKNOWN_PARTITION) {
-          LOG_USER_ERROR(OB_UNKNOWN_PARTITION, name.length(), name.ptr(),
-              schema->get_table_name_str().length(), schema->get_table_name_str().ptr());
-        }
-      }
-      OZ(append_array_no_dup(ids, partition_ids));
-      OZ(partition_names.push_back(name));
-    }
-    OZ(statement.set_part_ids(ids));
-    OZ(statement.set_part_names(partition_names));
-  }
+  OZ(resolved.set_value(ObLoadDataHint::QUERY_TIMEOUT, bound.timeout));
+  OZ(resolved.set_value(ObLoadDataHint::PARALLEL_THREADS, bound.parallel_threads));
+  OZ(resolved.set_value(ObLoadDataHint::BATCH_SIZE, bound.batch_size));
+  OZ(resolved.set_value(ObLoadDataHint::GATHER_OPTIMIZER_STATISTICS, bound.gather_statistics));
+  OZ(resolved.set_value(ObLoadDataHint::NO_GATHER_OPTIMIZER_STATISTICS, bound.no_gather_statistics));
+  ObString level;
+  ObString buffer;
+  OZ(ob_write_string(*allocator_, syntax_text(bound.log_level), level));
+  OZ(ob_write_string(*allocator_, syntax_text(bound.batch_buffer), buffer));
+  OZ(resolved.set_value(ObLoadDataHint::LOG_LEVEL, level));
+  OZ(resolved.set_value(ObLoadDataHint::BATCH_BUFFER_SIZE, buffer));
   return ret;
 }
 

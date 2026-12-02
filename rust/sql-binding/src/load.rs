@@ -105,6 +105,25 @@ fn bind_set_value<C: CatalogSnapshot + ParameterFacts>(
             output: CastOutput::Deferred { collation },
         }));
     }
+    if let Some(signs) = input.numeric_signs() {
+        use sql_parser::UnaryOperand;
+        let operand = match signs.operand {
+            UnaryOperand::Resolve(node) => bind_set_value(node, context, catalog, depth + 1)?,
+            UnaryOperand::MinimumInteger(span) => i16::try_from(span.len()).ok().map(|length| {
+                Expression::SignedInteger {
+                    value: i64::MIN,
+                    length,
+                    precision: crate::integral_literal_precision(
+                        length, context.infer_decimal_integer, false, context.min_integer_precision,
+                    ),
+                }
+            }),
+            UnaryOperand::Literal { kind, integer, text } => {
+                crate::scalar::numeric_literal(kind, integer, text, context, false)
+            }
+        };
+        return Ok(operand.map(|value| value.with_numeric_signs(signs.negations)));
+    }
     if let Some(value) = input.bitwise_negation() {
         return Ok(bind_set_value(value, context, catalog, depth + 1)?.map(|operand| {
             Expression::Bitwise {
@@ -161,6 +180,22 @@ fn bind_set_value<C: CatalogSnapshot + ParameterFacts>(
         };
         return Ok(Some(value));
     }
+    if let Some(literal) = input.literal().filter(|lit| lit.kind == sql_parser::LiteralKind::Float && !lit.hidden) {
+        let Ok(length) = i16::try_from(literal.text.len()) else { return Ok(None) };
+        return Ok(Some(Expression::Literal(Box::new(crate::BoundLiteral {
+            form: crate::LiteralForm::Double,
+            bytes: literal.text.into(),
+            ty: crate::types::ColumnType {
+                scalar: crate::types::ScalarType::Float64,
+                nullable: false,
+                precision: -1,
+                scale: -1,
+                length: i32::from(length),
+                length_in_characters: false,
+                collation: crate::types::BINARY_COLLATION,
+            },
+        }))));
+    }
     match OperandInput::read(input, context) {
         Some(value @ (OperandInput::Constant(_) | OperandInput::TemporalLiteral(..))) => value
             .bind(
@@ -171,6 +206,57 @@ fn bind_set_value<C: CatalogSnapshot + ParameterFacts>(
             ),
         _ => Ok(None),
     }
+}
+
+#[derive(Default)]
+pub struct BoundLoadHints<'sql> {
+    pub timeout: i64,
+    pub parallel_threads: i64,
+    pub batch_size: i64,
+    pub batch_buffer: Option<&'sql [u8]>,
+    pub log_level: Option<&'sql [u8]>,
+    pub gather_statistics: bool,
+    pub no_gather_statistics: bool,
+    pub warnings: Vec<LoadHintWarning>,
+}
+
+pub enum LoadHintWarning {
+    TimeoutTruncated,
+    InvalidLogLevel(i32),
+    Unused(NodeKind),
+}
+
+pub fn bind_load_hints(nodes: &[Node], maximum_timeout: i64) -> BoundLoadHints<'_> {
+    use sql_parser::LoadHint;
+    let mut hints = BoundLoadHints::default();
+    for node in nodes {
+        match node.load_hint() {
+            LoadHint::Timeout(value) => {
+                if value > maximum_timeout {
+                    hints.warnings.push(LoadHintWarning::TimeoutTruncated);
+                }
+                hints.timeout = value.min(maximum_timeout);
+            }
+            LoadHint::LogLevel(level) if !level.eq_ignore_ascii_case(b"disabled") => {
+                match logger::validate_settings(level) {
+                    Ok(()) => hints.log_level = Some(level),
+                    Err(code) => hints.warnings.push(LoadHintWarning::InvalidLogLevel(code)),
+                }
+            }
+            LoadHint::BatchSize(size, buffer) => {
+                hints.batch_size = size;
+                if buffer.is_some() {
+                    hints.batch_buffer = buffer;
+                }
+            }
+            LoadHint::Parallel(degree) => hints.parallel_threads = degree,
+            LoadHint::GatherStatistics(true) => hints.gather_statistics = true,
+            LoadHint::GatherStatistics(false) => hints.no_gather_statistics = true,
+            LoadHint::Unused(kind) => hints.warnings.push(LoadHintWarning::Unused(kind)),
+            LoadHint::Ignored | LoadHint::LogLevel(_) => {}
+        }
+    }
+    hints
 }
 
 pub struct LoadColumn<'a> {

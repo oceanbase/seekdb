@@ -78,7 +78,7 @@ pub use ddl::AlterTableOptionSyntax;
 pub use ddl::{TableIndexSource, TableIndexSyntax, CreateIndexSyntax, IndexColumnSyntax, IndexKind, IndexMethod, DatabaseDefinitionSyntax, DatabaseOption, DatabaseRecycleSyntax, DropDatabaseSyntax, DropIndexSyntax, ForkDatabaseSyntax, RecycleObjectSyntax, TableComparisonKind, TableComparisonSyntax, TableMergeStrategy, TableMutationSyntax, TableCopyKind, TableCopySyntax, TableNameSyntax};
 pub use routine::{PackageAction, PackageCommandSyntax, PackagePart, CreateTriggerSyntax, TriggerEvent, TriggerOrderSyntax, TriggerSyntax, RoutineCharacteristic, RoutineDefinitionSyntax, RoutineMutationAction, RoutineMutationSyntax, StandaloneRoutineKind};
 pub use node::Node;
-pub use load_data::load_format_option;
+pub use load_data::{load_format_option, LoadHint};
 pub use select_into::{
     ExternalFormatKind, ExternalFormatOption, FileOption, FileOptionKind, FileOutputDefinition,
     external_format_option, file_option,
