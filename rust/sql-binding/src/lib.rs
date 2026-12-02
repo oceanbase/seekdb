@@ -68,7 +68,8 @@ impl<C: CatalogSnapshot + ParameterFacts> BindingCatalog for C {}
 
 #[derive(Clone, Copy)]
 pub struct QueryContext<'a> {
-    pub decimal_integers: bool,
+    pub decimal_literals: bool,
+    pub infer_decimal_integer: bool,
     pub min_integer_precision: i16,
     pub no_unsigned_subtraction: bool,
     pub div_precision_increment: i16,
@@ -90,7 +91,8 @@ pub struct QueryContext<'a> {
 impl Default for QueryContext<'_> {
     fn default() -> Self {
         Self {
-            decimal_integers: false,
+            decimal_literals: false,
+            infer_decimal_integer: false,
             min_integer_precision: 0,
             no_unsigned_subtraction: false,
             div_precision_increment: 4,

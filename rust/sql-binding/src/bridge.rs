@@ -524,7 +524,8 @@ mod ffi {
     }
 
     struct Context {
-        decimal_integers: bool,
+        decimal_literals: bool,
+        infer_decimal_integer: bool,
         min_integer_precision: i16,
         no_unsigned_subtraction: bool,
         div_precision_increment: i16,
@@ -841,7 +842,8 @@ unsafe fn bind_statement(
         .collect();
     let context = StatementContext {
         query: QueryContext {
-            decimal_integers: modes.decimal_integers,
+            decimal_literals: modes.decimal_literals,
+            infer_decimal_integer: modes.infer_decimal_integer,
             min_integer_precision: modes.min_integer_precision,
             no_unsigned_subtraction: modes.no_unsigned_subtraction,
             div_precision_increment: modes.div_precision_increment,

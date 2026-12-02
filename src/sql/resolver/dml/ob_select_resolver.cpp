@@ -1034,11 +1034,17 @@ bool binding::is_candidate(const peg::Node &syntax, const ObResolverParams &para
   const bool insert_source = allow_insert_source && statement->kind() == peg::NodeKind::Insert
       && peg::insert_source(*statement) == peg::InsertSource::Query
       && &peg::insert_query(*statement) == &syntax;
-  return (statement == &syntax || insert_source)
+  const bool create_table = params.is_from_create_table_ && statement->kind() == peg::NodeKind::CreateTable
+      && peg::table_definition(*statement).select_mode != peg::TableSelectMode::None
+      && &peg::table_definition_query(*statement) == &syntax;
+  const bool create_view = params.is_from_create_view_ && statement->kind() == peg::NodeKind::CreateView
+      && &peg::view_definition(*statement).query == &syntax;
+  const bool direct = (statement == &syntax || insert_source)
+      && !params.is_from_create_table_ && !params.is_from_create_view_;
+  return (direct || create_table || create_view)
       && params.syntax_->metadata().parse_mode_ == peg::ParseMode::Sql
       && !params.syntax_->metadata().pl_context_
       && params.secondary_namespace_ == nullptr
-      && !params.is_from_create_view_ && !params.is_from_create_table_
       && !session->is_inner() && !params.is_restore_
       && !session->get_ddl_info().is_ddl()
       && !session->get_ddl_info().is_dummy_ddl_for_inner_visibility();
@@ -1050,11 +1056,11 @@ int binding::bind(const peg::Node &syntax, const ObResolverParams &params,
                   bool allow_found_rows)
 {
   int ret = OB_SUCCESS;
-  bool decimal_integers = false;
+  bool decimal_literals = false;
   int64_t div_precision_increment = 0;
   ObNameCaseMode case_mode = OB_NAME_CASE_INVALID;
   ObCollationType collation = CS_TYPE_INVALID;
-  OZ(ObSQLUtils::check_enable_decimalint(params.session_info_, decimal_integers));
+  OZ(ObSQLUtils::check_enable_decimalint(params.session_info_, decimal_literals));
   OZ(params.session_info_->get_name_case_mode(case_mode));
   OZ(params.session_info_->get_collation_connection(collation));
   OZ(params.session_info_->get_div_precision_increment(div_precision_increment));
@@ -1064,11 +1070,16 @@ int binding::bind(const peg::Node &syntax, const ObResolverParams &params,
         ObOptParamHint::INLIST_REWRITE_THRESHOLD, inlist_threshold));
   }
   const auto *effects = params.parameterization_ != nullptr ? params.parameterization_->effects() : nullptr;
-  const Context context{decimal_integers, params.session_info_->get_min_const_integer_precision(),
+  const stmt::StmtType statement_type = params.session_info_->get_stmt_type();
+  const bool infer_decimal_integer = decimal_literals
+      && !ObStmt::is_ddl_stmt(statement_type, true) && !ObStmt::is_show_stmt(statement_type);
+  const Context context{decimal_literals, infer_decimal_integer,
+      params.session_info_->get_min_const_integer_precision(),
       is_no_unsigned_subtraction(params.session_info_->get_sql_mode()), static_cast<int16_t>(div_precision_increment),
       static_cast<size_t>(std::max<int64_t>(0, inlist_threshold)),
       case_mode == OB_ORIGIN_AND_SENSITIVE, case_mode == OB_LOWERCASE_AND_INSENSITIVE, safe_updates,
-      !params.is_prepare_stage_ && !params.is_dynamic_sql_ && params.secondary_namespace_ == nullptr,
+      !params.is_prepare_stage_ && !params.is_dynamic_sql_ && params.secondary_namespace_ == nullptr
+          && !params.is_from_create_table_ && !params.is_from_create_view_,
       params.syntax_->statement() == &syntax, allow_found_rows,
       static_cast<uint16_t>(collation), ObCharset::charset_type_by_coll(collation) == CHARSET_UTF8MB4,
       !params.is_prepare_protocol_ ? OrderParameterMode::Unsupported
@@ -2561,7 +2572,8 @@ int ObSelectResolver::try_bind_query(const peg::Node &parse_tree, bool &handled,
   handled = false;
   // INSERT SELECT has a separate source namespace with no outer tables.
   const bool insert_source = upper_insert_resolver_ != nullptr;
-  if (OB_SUCC(ret) && (has_top_limit_ || insert_source)
+  if (OB_SUCC(ret) && (has_top_limit_ || insert_source
+                      || params_.is_from_create_table_ || params_.is_from_create_view_)
       && binding::is_candidate(parse_tree, params_, insert_source)) {
     ObSEArray<const ObTableSchema *, 4> schemas;
     binding::CatalogReader catalog(params_, schemas);

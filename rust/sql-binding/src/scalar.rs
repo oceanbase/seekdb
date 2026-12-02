@@ -396,7 +396,7 @@ fn decimal_literal(text: &[u8], context: QueryContext<'_>) -> Option<Expression>
     Some(Expression::Literal(Box::new(crate::BoundLiteral {
         bytes: text.to_vec(),
         ty: ColumnType {
-            scalar: if context.decimal_integers {
+            scalar: if context.decimal_literals {
                 ScalarType::CompactDecimal
             } else {
                 ScalarType::Decimal
@@ -424,7 +424,7 @@ fn numeric_literal(
     let length = i16::try_from(text.len()).ok()?;
     let precision = integral_literal_precision(
         length,
-        context.decimal_integers,
+        context.infer_decimal_integer,
         arithmetic_precision,
         context.min_integer_precision,
     );
