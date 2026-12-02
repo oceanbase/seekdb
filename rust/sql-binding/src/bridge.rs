@@ -15,6 +15,7 @@
 use sql_parser::expression::{CastTarget, StringCastKind, TemporalCastKind};
 use sql_types::{IntegerType::{Signed, Unsigned}, IntegerWidth::{Bits8, Bits16, Bits24, Bits32, Bits64}};
 use crate::types::ScalarType;
+use crate::values::values_column_name;
 use crate::{
     bind_statement as bind_native_statement,
     catalog::{CatalogSnapshot, Column, ColumnType, ColumnVisibility, RelationLookup, Table, TableName},
@@ -975,6 +976,7 @@ mod ffi {
         fn bind_query_options(syntax: &[Node], allow_found_rows: bool) -> SelectOptionsResult;
         fn bind_query_lock(query: &Node) -> QueryLockBinding;
         fn bind_partitions(nodes: &[Node], table: &TableSchemaReader) -> PartitionBinding;
+        fn values_column_name(index: usize) -> Vec<u8>;
         // The accepted rows borrow the parser tree while the host materializes their cells.
         unsafe fn bind_values_table_rows<'sql>(rows: &'sql [Node], row_alias: bool, target_width: usize,
                                                max_columns: usize) -> ValuesLayout<'sql>;

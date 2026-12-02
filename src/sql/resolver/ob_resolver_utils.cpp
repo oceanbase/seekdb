@@ -5495,21 +5495,16 @@ int ObResolverUtils::create_values_table_query(ObSQLSessionInfo *session_info,
     } else {
       for (int64_t i = 0; OB_SUCC(ret) && i < column_cnt; ++i) {
         ObColumnRefRawExpr *column_expr = NULL;
-        ObSqlString tmp_col_name;
-        char *buf = NULL;
+        ObString column_name;
         if (OB_FAIL(expr_factory->create_raw_expr(T_REF_COLUMN, column_expr))) {
         } else if (OB_ISNULL(column_expr)) {
           ret = OB_ERR_UNEXPECTED;
           LOG_WARN(("value desc is null"), K(ret));
         } else if (OB_FAIL(column_expr->add_flag(IS_COLUMN))) {
-        } else if (OB_FAIL(tmp_col_name.append_fmt("column_%" PRId64 "", i))) {
-        } else if (OB_ISNULL(buf = static_cast<char*>(allocator->alloc(tmp_col_name.length())))) {
-          ret = common::OB_ALLOCATE_MEMORY_FAILED;
+        } else if (OB_FAIL(ob_write_string(*allocator, syntax_text(binding::values_column_name(i)), column_name))) {
         } else {
           column_expr->set_result_type(table_def->column_types_.at(i));
           column_expr->set_ref_id(table_item->table_id_, i + OB_APP_MIN_COLUMN_ID);
-          MEMCPY(buf, tmp_col_name.ptr(), tmp_col_name.length());
-          ObString column_name(tmp_col_name.length(), buf);
           column_expr->set_column_attr(table_item->table_name_, column_name);
           ColumnItem column_item;
           column_item.expr_ = column_expr;

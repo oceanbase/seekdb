@@ -14,6 +14,10 @@
 
 use crate::BindError;
 
+pub(crate) fn values_column_name(index: usize) -> Vec<u8> {
+    format!("column_{index}").into_bytes()
+}
+
 pub(crate) struct RowLayout {
     pub width: usize,
     pub valid_rows: usize,
@@ -83,7 +87,7 @@ pub(crate) fn bind_integer_table<'sql, C: crate::BindingCatalog>(
             }
             if row == 0 {
                 columns.push(Column {
-                    id: index as u64, name: format!("column_{index}").into_bytes(),
+                    id: index as u64, name: values_column_name(index),
                     visibility: ColumnVisibility::Visible, not_null_for_read: !ty.nullable, generated: false, ty,
                 });
             } else {

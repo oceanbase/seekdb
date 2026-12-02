@@ -9132,20 +9132,14 @@ int ObDMLResolver::gen_values_table_column_items(const int64_t column_cnt,
         column_expr->set_result_type(res_types.at(i));
         column_expr->set_result_flag(table_def->access_exprs_.at(i)->get_result_flag());
         column_expr->set_ref_id(table_item.table_id_, i + OB_APP_MIN_COLUMN_ID);
-        // compatible Mysql8.0, column name is column_0, column_1, ...
-        ObSqlString tmp_col_name;
-        char *buf = NULL;
+        ObString column_name;
         if (upper_insert_resolver_ != nullptr && upper_insert_resolver_->has_row_alias()) {
-          OZ(tmp_col_name.append(upper_insert_resolver_->get_insert_stmt()->get_values_desc().at(i)->get_column_name()));
+          OZ(ob_write_string(*allocator_,
+              upper_insert_resolver_->get_insert_stmt()->get_values_desc().at(i)->get_column_name(), column_name));
         } else {
-          OZ(tmp_col_name.append_fmt("column_%" PRId64 "", i));
+          OZ(ob_write_string(*allocator_, syntax_text(binding::values_column_name(i)), column_name));
         }
-        if (OB_FAIL(ret)) {
-        } else if (OB_ISNULL(buf = static_cast<char*>(allocator_->alloc(tmp_col_name.length())))) {
-          ret = common::OB_ALLOCATE_MEMORY_FAILED;
-        } else {
-          MEMCPY(buf, tmp_col_name.ptr(), tmp_col_name.length());
-          ObString column_name(tmp_col_name.length(), buf);
+        if (OB_SUCC(ret)) {
           column_expr->set_column_attr(table_item.table_name_, column_name);
           if (ob_is_enumset_tc(column_expr->get_result_type().get_type()) ||
               column_expr->get_result_type().is_lob_storage()) {
