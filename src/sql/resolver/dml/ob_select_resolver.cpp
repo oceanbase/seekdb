@@ -17,6 +17,7 @@
 #define USING_LOG_PREFIX SQL_RESV
 #include "sql/resolver/dml/ob_select_resolver.h"
 #include <inttypes.h>
+#include "lib/ob_date_unit_type.h"
 #include "sql/syntax.h"
 #include "sql/resolver/dml/sql_binding_adapter.h"
 #include "sql/resolver/dml/ob_del_upd_resolver.h"
@@ -1443,7 +1444,10 @@ struct BoundExpressions {
   int lower_window(const binding::WindowBinding &window, ObRawExpr *&expr);
   int share(ObRawExpr *&expr);
   int lower_operation(const binding::OperationBinding &operation, ObRawExpr *&expr);
+  int lower_case(const binding::OperationBinding &operation, ObItemType type, ObRawExpr *&expr);
   int lower_aggregate(const binding::OperationBinding &operation, ObItemType type, ObRawExpr *&expr);
+  int create_aggregate(ObItemType type, size_t first, size_t count,
+                       bool distinct, ObAggFunRawExpr *&aggregate);
   int lower_order(const binding::OrderBinding &key, OrderItem &item);
   int lower_limit();
   int lower_operands(const binding::OperationBinding &operation, ObOpRawExpr &expr);
@@ -1626,6 +1630,35 @@ int BoundExpressions::share(ObRawExpr *&expr)
   return ret;
 }
 
+static ObDateUnitType frame_date_unit(peg::FrameIntervalUnit unit)
+{
+  using Unit = peg::FrameIntervalUnit;
+  switch (unit) {
+    case Unit::Microsecond: return DATE_UNIT_MICROSECOND;
+    case Unit::Second: return DATE_UNIT_SECOND;
+    case Unit::Minute: return DATE_UNIT_MINUTE;
+    case Unit::Hour: return DATE_UNIT_HOUR;
+    case Unit::Day: return DATE_UNIT_DAY;
+    case Unit::Week: return DATE_UNIT_WEEK;
+    case Unit::Month: return DATE_UNIT_MONTH;
+    case Unit::Quarter: return DATE_UNIT_QUARTER;
+    case Unit::Year: return DATE_UNIT_YEAR;
+    case Unit::SecondMicrosecond: return DATE_UNIT_SECOND_MICROSECOND;
+    case Unit::MinuteMicrosecond: return DATE_UNIT_MINUTE_MICROSECOND;
+    case Unit::MinuteSecond: return DATE_UNIT_MINUTE_SECOND;
+    case Unit::HourMicrosecond: return DATE_UNIT_HOUR_MICROSECOND;
+    case Unit::HourSecond: return DATE_UNIT_HOUR_SECOND;
+    case Unit::HourMinute: return DATE_UNIT_HOUR_MINUTE;
+    case Unit::DayMicrosecond: return DATE_UNIT_DAY_MICROSECOND;
+    case Unit::DaySecond: return DATE_UNIT_DAY_SECOND;
+    case Unit::DayMinute: return DATE_UNIT_DAY_MINUTE;
+    case Unit::DayHour: return DATE_UNIT_DAY_HOUR;
+    case Unit::YearMonth: return DATE_UNIT_YEAR_MONTH;
+    case Unit::Absent: return DATE_UNIT_MAX;
+  }
+  return DATE_UNIT_MAX;
+}
+
 int BoundExpressions::lower_window(const binding::WindowBinding &window, ObRawExpr *&expr)
 {
   int ret = OB_SUCCESS;
@@ -1638,6 +1671,13 @@ int BoundExpressions::lower_window(const binding::WindowBinding &window, ObRawEx
     case binding::WindowFunction::CumeDist: type = T_WIN_FUN_CUME_DIST; break;
     case binding::WindowFunction::Ntile: type = T_WIN_FUN_NTILE; break;
     case binding::WindowFunction::NthValue: type = T_WIN_FUN_NTH_VALUE; break;
+    case binding::WindowFunction::Lead: type = T_WIN_FUN_LEAD; break;
+    case binding::WindowFunction::Lag: type = T_WIN_FUN_LAG; break;
+    case binding::WindowFunction::Count: type = T_FUN_COUNT; break;
+    case binding::WindowFunction::Sum: type = T_FUN_SUM; break;
+    case binding::WindowFunction::Avg: type = T_FUN_AVG; break;
+    case binding::WindowFunction::Min: type = T_FUN_MIN; break;
+    case binding::WindowFunction::Max: type = T_FUN_MAX; break;
   }
   CK(stmt.is_select_stmt(), type != T_INVALID);
   ObWinFunRawExpr *result = nullptr;
@@ -1651,10 +1691,16 @@ int BoundExpressions::lower_window(const binding::WindowBinding &window, ObRawEx
   }
   const size_t first = window.first_argument;
   CK(first <= bound.operands.size(), window.argument_count <= bound.operands.size() - first);
-  for (size_t i = 0; OB_SUCC(ret) && i < window.argument_count; ++i) {
-    ObRawExpr *argument = nullptr;
-    OZ(lower(bound.operands[first + i], argument));
-    OZ(result->get_func_params().push_back(argument));
+  if (IS_AGGR_FUN(type)) {
+    ObAggFunRawExpr *aggregate = nullptr;
+    OZ(create_aggregate(type, first, window.argument_count, window.distinct, aggregate));
+    OX(result->set_agg_expr(aggregate));
+  } else {
+    for (size_t i = 0; OB_SUCC(ret) && i < window.argument_count; ++i) {
+      ObRawExpr *argument = nullptr;
+      OZ(lower(bound.operands[first + i], argument));
+      OZ(result->get_func_params().push_back(argument));
+    }
   }
   for (const auto &key : window.partition) {
     if (OB_FAIL(ret)) { break; }
@@ -1671,12 +1717,36 @@ int BoundExpressions::lower_window(const binding::WindowBinding &window, ObRawEx
   size_t offset_index = first + window.argument_count;
   if (OB_SUCC(ret)) {
     Bound *ends[] = {&result->get_upper(), &result->get_lower()};
-    for (auto *end : ends) {
-      if (end->type_ == BOUND_INTERVAL) {
+    const peg::FrameIntervalUnit units[] = {window.start_interval_unit, window.end_interval_unit};
+    for (size_t i = 0; OB_SUCC(ret) && i < ARRAYSIZEOF(ends); ++i) {
+      auto &end = *ends[i];
+      if (end.type_ == BOUND_INTERVAL) {
         CK(offset_index < bound.operands.size());
-        OZ(lower(bound.operands[offset_index], end->interval_expr_));
-        OX(end->is_nmb_literal_ = true);
+        OZ(lower(bound.operands[offset_index], end.interval_expr_));
         ++offset_index;
+        OX(end.is_nmb_literal_ = units[i] == peg::FrameIntervalUnit::Absent);
+        if (OB_SUCC(ret) && !end.is_nmb_literal_) {
+          const ObDateUnitType unit = frame_date_unit(units[i]);
+          ObConstRawExpr *unit_expr = nullptr;
+          ObString spelling;
+          CK(unit != DATE_UNIT_MAX, offset_index < bound.operands.size());
+          if (OB_SUCC(ret)) {
+            const auto &source = bound.operands[offset_index++];
+            CK(source.kind == binding::ExpressionKind::DateUnit,
+               source.relation <= bound.literal_bytes.size(),
+               source.integer <= bound.literal_bytes.size() - source.relation,
+               source.integer <= INT32_MAX);
+            if (OB_SUCC(ret)) {
+              const auto *text = reinterpret_cast<const char *>(bound.literal_bytes.data() + source.relation);
+              OZ(ob_write_string(*params.allocator_, ObString(static_cast<int32_t>(source.integer), text),
+                                 spelling));
+            }
+          }
+          OZ(ObRawExprUtils::build_const_int_expr(*params.expr_factory_, ObIntType, unit, unit_expr));
+          OX(unit_expr->set_is_date_unit());
+          OX(unit_expr->set_literal_prefix(spelling));
+          OX(end.date_unit_expr_ = unit_expr);
+        }
       }
     }
   }
@@ -1762,6 +1832,8 @@ ObItemType bound_operation_type(binding::OperationKind kind)
     case Kind::Avg: return T_FUN_AVG;
     case Kind::Min: return T_FUN_MIN;
     case Kind::Max: return T_FUN_MAX;
+    case Kind::Case: return T_OP_CASE;
+    case Kind::ArgumentCase: return T_OP_ARG_CASE;
     default: return T_INVALID;
   }
 }
@@ -1789,7 +1861,9 @@ int BoundExpressions::lower_operation(const binding::OperationBinding &operation
   ObOpRawExpr *node = nullptr;
   const Kind kind = operation.kind;
   const ObItemType type = bound_operation_type(kind);
-  if (IS_AGGR_FUN(type)) {
+  if (kind == Kind::Case || kind == Kind::ArgumentCase) {
+    OZ(lower_case(operation, type, expr));
+  } else if (IS_AGGR_FUN(type)) {
     OZ(lower_aggregate(operation, type, expr));
   } else if (kind == Kind::And || kind == Kind::Or || kind == Kind::Xor || kind == Kind::Row) {
     OZ(params.expr_factory_->create_raw_expr(type, node));
@@ -1839,14 +1913,54 @@ int BoundExpressions::lower_operation(const binding::OperationBinding &operation
   return ret;
 }
 
+int BoundExpressions::lower_case(const binding::OperationBinding &operation,
+                                 ObItemType type, ObRawExpr *&expr)
+{
+  int ret = OB_SUCCESS;
+  const size_t first = operation.first_operand;
+  const size_t count = operation.operand_count;
+  CK(first <= bound.operands.size(), count <= bound.operands.size() - first,
+     count >= 2 && count % 2 == 0);
+  ObCaseOpRawExpr *result = nullptr;
+  OZ(params.expr_factory_->create_raw_expr(type, result));
+  if (OB_SUCC(ret) && type == T_OP_ARG_CASE) {
+    ObRawExpr *operand = nullptr;
+    OZ(lower(operation.left, operand));
+    OX(result->set_arg_param_expr(operand));
+  }
+  for (size_t i = 0; OB_SUCC(ret) && i < count; i += 2) {
+    ObRawExpr *condition = nullptr;
+    ObRawExpr *value = nullptr;
+    OZ(lower(bound.operands[first + i], condition));
+    OZ(lower(bound.operands[first + i + 1], value));
+    OZ(result->add_when_param_expr(condition));
+    OZ(result->add_then_param_expr(value));
+  }
+  ObRawExpr *otherwise = nullptr;
+  OZ(lower(operation.right, otherwise));
+  OX(result->set_default_param_expr(otherwise));
+  OZ(ObRawExprUtils::try_add_bool_expr(result, *params.expr_factory_));
+  OX(expr = result);
+  return ret;
+}
+
 int BoundExpressions::lower_aggregate(const binding::OperationBinding &operation,
                                      ObItemType type, ObRawExpr *&expr)
 {
   int ret = OB_SUCCESS;
   ObAggFunRawExpr *aggregate = nullptr;
   CK(stmt.is_select_stmt());
-  const size_t first = operation.first_operand;
-  const size_t count = operation.operand_count;
+  OZ(create_aggregate(type, operation.first_operand, operation.operand_count,
+                      operation.distinct, aggregate));
+  OZ(static_cast<ObSelectResolver &>(resolver).add_aggr_expr(aggregate));
+  OX(expr = aggregate);
+  return ret;
+}
+
+int BoundExpressions::create_aggregate(ObItemType type, size_t first, size_t count,
+                                       bool distinct, ObAggFunRawExpr *&aggregate)
+{
+  int ret = OB_SUCCESS;
   CK(first <= bound.operands.size(), count <= bound.operands.size() - first);
   OZ(params.expr_factory_->create_raw_expr(type, aggregate));
   for (size_t i = 0; OB_SUCC(ret) && i < count; ++i) {
@@ -1854,10 +1968,8 @@ int BoundExpressions::lower_aggregate(const binding::OperationBinding &operation
     OZ(lower(bound.operands[first + i], argument));
     OZ(aggregate->add_real_param_expr(argument));
   }
-  OX(aggregate->set_param_distinct(operation.distinct));
+  OX(aggregate->set_param_distinct(distinct));
   OZ(aggregate->get_relation_ids().add_member(0));
-  OZ(static_cast<ObSelectResolver &>(resolver).add_aggr_expr(aggregate));
-  OX(expr = aggregate);
   return ret;
 }
 

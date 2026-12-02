@@ -1,0 +1,64 @@
+CREATE TABLE binding_window_aggregate (id INT PRIMARY KEY, grp INT, n DECIMAL(6,2));
+INSERT INTO binding_window_aggregate VALUES (1,1,NULL),(2,1,20.25),(3,1,20.25),(4,2,40),(5,2,50);
+SELECT id,COUNT(*) OVER () AS c,COUNT(n) OVER (PARTITION BY grp) AS cn
+FROM binding_window_aggregate ORDER BY id;
+id	c	cn
+1	5	2
+2	5	2
+3	5	2
+4	5	2
+5	5	2
+SELECT id,MIN(n) OVER w AS mn,MAX(n) OVER w AS mx,SUM(n) OVER w AS s,AVG(n) OVER w AS a
+FROM binding_window_aggregate WINDOW w AS (PARTITION BY grp ORDER BY id ROWS 1 PRECEDING) ORDER BY id;
+id	mn	mx	s	a
+1	NULL	NULL	NULL	NULL
+2	20.25	20.25	20.25	20.250000
+3	20.25	20.25	40.50	20.250000
+4	40.00	40.00	40.00	40.000000
+5	40.00	50.00	90.00	45.000000
+SELECT id,COUNT(DISTINCT n) OVER (PARTITION BY grp) AS cnt FROM binding_window_aggregate ORDER BY id;
+id	cnt
+1	1
+2	1
+3	1
+4	2
+5	2
+SELECT grp,SUM(n) AS s,SUM(SUM(n)) OVER (ORDER BY grp) AS cumulative
+FROM binding_window_aggregate GROUP BY grp ORDER BY grp;
+grp	s	cumulative
+1	40.50	40.50
+2	90.00	130.50
+SELECT id,v,v+0 AS v2 FROM
+(SELECT id,AVG(n) OVER (ORDER BY id) AS v FROM binding_window_aggregate) d ORDER BY id;
+id	v	v2
+1	NULL	NULL
+2	20.250000	20.250000
+3	20.250000	20.250000
+4	26.833333	26.833333
+5	32.625000	32.625000
+SELECT SUM(DISTINCT n) OVER (ORDER BY id) FROM binding_window_aggregate;
+ERROR HY000: ORDER BY not allowed here
+SELECT SUM(DISTINCT n) OVER (ORDER BY missing) FROM binding_window_aggregate;
+ERROR HY000: ORDER BY not allowed here
+SELECT AVG(DISTINCT n) OVER (ORDER BY id ROWS BETWEEN 1 FOLLOWING AND 1 PRECEDING) FROM binding_window_aggregate;
+ERROR HY000: ORDER BY not allowed here
+SELECT SUM(LEAD(n) OVER ()) OVER () FROM binding_window_aggregate;
+ERROR HY000: Window Function not allowed here
+SELECT MIN(n) OVER (ORDER BY id ROWS BETWEEN 1 FOLLOWING AND 1 PRECEDING) FROM binding_window_aggregate;
+ERROR HY000: Invalid use of window function
+PREPARE binding_window_aggregate_ps FROM 'SELECT id,SUM(n) OVER (ORDER BY id ROWS ? PRECEDING) AS s FROM binding_window_aggregate WHERE id>=? ORDER BY id';
+SET @binding_position=1,@binding_min_id=2;
+EXECUTE binding_window_aggregate_ps USING @binding_position,@binding_min_id;
+id	s
+2	20.25
+3	40.50
+4	60.25
+5	90.00
+DEALLOCATE PREPARE binding_window_aggregate_ps;
+SET @binding_count_sql=CONCAT('SELECT COUNT(DISTINCT ',REPEAT('n,',255),'n) OVER () AS cnt FROM binding_window_aggregate ORDER BY id LIMIT 1');
+PREPARE binding_window_aggregate_wide FROM @binding_count_sql;
+EXECUTE binding_window_aggregate_wide;
+cnt
+3
+DEALLOCATE PREPARE binding_window_aggregate_wide;
+DROP TABLE binding_window_aggregate;

@@ -1454,6 +1454,31 @@ pub(crate) mod ffi {
         Following,
     }
 
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum FrameIntervalUnit {
+        Absent,
+        Microsecond,
+        Second,
+        Minute,
+        Hour,
+        Day,
+        Week,
+        Month,
+        Quarter,
+        Year,
+        SecondMicrosecond,
+        MinuteMicrosecond,
+        MinuteSecond,
+        HourMicrosecond,
+        HourSecond,
+        HourMinute,
+        DayMicrosecond,
+        DaySecond,
+        DayMinute,
+        DayHour,
+        YearMonth,
+    }
+
     enum VectorMetric {
         Unspecified,
         Cosine,

@@ -1,0 +1,177 @@
+// Copyright (c) 2026 OceanBase.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+use sql_parser::Node;
+
+use crate::scalar::OperandInput;
+use crate::set::{is_null_output, merge_types, numeric_accuracy, promote_small_integer};
+use crate::types::{ColumnType, ScalarType};
+use crate::{BindError, BindingCatalog, ColumnScope, Expression, Namespace, QueryContext};
+
+#[derive(Clone, PartialEq)]
+pub struct BoundCase {
+    pub operand: Option<Expression>,
+    pub arms: Vec<[Expression; 2]>,
+    pub otherwise: Expression,
+    pub ty: Option<ColumnType>,
+}
+
+impl BoundCase {
+    pub(crate) fn expressions(&self) -> impl Iterator<Item = &Expression> {
+        self.operand
+            .iter()
+            .chain(self.arms.iter().flatten())
+            .chain(std::iter::once(&self.otherwise))
+    }
+}
+
+pub(crate) struct CaseInput<'sql> {
+    operand: Option<OperandInput<'sql>>,
+    arms: Vec<[OperandInput<'sql>; 2]>,
+    otherwise: OperandInput<'sql>,
+}
+
+impl<'sql> CaseInput<'sql> {
+    pub(crate) fn read(node: &'sql Node, context: QueryContext<'_>, depth: usize) -> Option<Self> {
+        let syntax = node.case_expression()?;
+        let read = |node| OperandInput::read_nested(node, context, false, depth + 1);
+        let operand = match syntax.operand() {
+            Some(operand) => Some(read(operand)?),
+            None => None,
+        };
+        let arms = syntax
+            .arms()
+            .map(|(condition, value)| Some([read(condition)?, read(value)?]))
+            .collect::<Option<Vec<_>>>()?;
+        let otherwise = match syntax.otherwise() {
+            Some(value) => read(value)?,
+            None => OperandInput::Constant(Expression::Null),
+        };
+        Some(Self {
+            operand,
+            arms,
+            otherwise,
+        })
+    }
+
+    pub(crate) fn references_column(&self) -> bool {
+        self.operands().any(OperandInput::references_column)
+    }
+
+    pub(crate) fn operands(&self) -> impl Iterator<Item = &OperandInput<'sql>> {
+        self.operand
+            .iter()
+            .chain(self.arms.iter().flatten())
+            .chain(std::iter::once(&self.otherwise))
+    }
+
+    pub(crate) fn bind<E>(
+        &self,
+        scope: &Namespace<'_, 'sql>,
+        context: QueryContext<'_>,
+        location: ColumnScope,
+        catalog: &impl BindingCatalog<Error = E>,
+    ) -> Result<Option<Expression>, BindError<E>> {
+        let bind = |input: &OperandInput<'sql>| {
+            input
+                .bind(scope, context, location, catalog)
+                .map(|value| value.filter(|expr| expr.value_width() == 1))
+        };
+        let operand = if let Some(input) = &self.operand {
+            let Some(value) = bind(input)? else {
+                return Ok(None);
+            };
+            Some(value)
+        } else {
+            None
+        };
+        let mut arms = Vec::with_capacity(self.arms.len());
+        for [condition, value] in &self.arms {
+            let Some(condition) = bind(condition)? else {
+                return Ok(None);
+            };
+            let Some(value) = bind(value)? else {
+                return Ok(None);
+            };
+            arms.push([condition, value]);
+        }
+        let Some(otherwise) = bind(&self.otherwise)? else {
+            return Ok(None);
+        };
+        let Some(ty) = result_type(
+            arms.iter()
+                .map(|arm| &arm[1])
+                .chain(std::iter::once(&otherwise)),
+        ) else {
+            return Ok(None);
+        };
+        Ok(Some(Expression::Case(Box::new(BoundCase {
+            operand,
+            arms,
+            otherwise,
+            ty,
+        }))))
+    }
+}
+
+fn result_type<'a>(values: impl Iterator<Item = &'a Expression>) -> Option<Option<ColumnType>> {
+    let mut merged: Option<ColumnType> = None;
+    let mut nullable = false;
+    let mut integral = 0;
+    let mut fractional = 0;
+    for value in values {
+        if is_null_output(value) {
+            nullable = true;
+            continue;
+        }
+        let ty = value.scalar_type()?;
+        let exact = ty.scalar.integer().is_some()
+            || matches!(
+                ty.scalar,
+                ScalarType::Decimal | ScalarType::UnsignedDecimal | ScalarType::CompactDecimal
+            );
+        if (!exact && ty.scalar != ScalarType::Varchar)
+            || merged.is_some_and(|previous| previous.scalar.is_numeric() != exact)
+        {
+            return None;
+        }
+        nullable |= ty.nullable;
+        if exact {
+            let (digits, scale) = numeric_accuracy(ty);
+            if digits < 0 || scale < 0 {
+                return None;
+            }
+            integral = integral.max(digits);
+            fractional = fractional.max(scale);
+        }
+        merged = if merged.is_some() {
+            merge_types(merged, Some(ty))?
+        } else {
+            Some(ty)
+        };
+    }
+    if let Some(ty) = &mut merged {
+        ty.nullable = nullable;
+        if ty.scalar.is_numeric() {
+            ty.scalar = promote_small_integer(ty.scalar);
+            let precision = integral.checked_add(fractional)?;
+            if ty.scalar == ScalarType::CompactDecimal && precision > 65 {
+                return None;
+            }
+            ty.precision = precision.min(65);
+            ty.scale = fractional.min(30);
+        }
+    }
+    Some(merged)
+}

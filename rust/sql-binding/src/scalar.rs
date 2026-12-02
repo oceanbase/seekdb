@@ -12,9 +12,11 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use sql_types::{IntegerType::{Signed, Unsigned}, IntegerWidth::{Bits8, Bits64}};
 use sql_parser::{LiteralKind, Node, ParameterLoweringKind};
 
 use crate::aggregate::AggregateInput;
+use crate::case::CaseInput;
 use crate::grouping::bind_column_reference;
 use crate::namespace::{bind_column, bind_outer_column, bind_subquery, Namespace};
 use crate::predicate::PredicateInput;
@@ -36,6 +38,7 @@ pub(crate) enum OperandInput<'sql> {
     Constant(Expression),
     Parameter(usize),
     Arithmetic(ArithmeticOperator, Box<[Self; 2]>),
+    Case(Box<CaseInput<'sql>>),
     Aggregate(AggregateInput<'sql>),
     Window(WindowInput<'sql>),
     Predicate(Box<PredicateInput<'sql>>),
@@ -131,6 +134,9 @@ impl<'sql> OperandInput<'sql> {
         if depth == MAX_EXPRESSION_DEPTH {
             return None;
         }
+        if let Some(case) = CaseInput::read(node, context, depth) {
+            return Some(Self::Case(Box::new(case)));
+        }
         if let Some(aggregate) = AggregateInput::read(node, context, depth) {
             return Some(Self::Aggregate(aggregate));
         }
@@ -152,10 +158,19 @@ impl<'sql> OperandInput<'sql> {
         Some(Self::Arithmetic(operator, Box::new([left, right])))
     }
 
+    pub(crate) fn is_constant(&self) -> bool {
+        match self {
+            Self::Constant(_) | Self::Parameter(_) => true,
+            Self::Arithmetic(_, operands) => operands.iter().all(Self::is_constant),
+            _ => false,
+        }
+    }
+
     pub(crate) fn references_column(&self) -> bool {
         match self {
             Self::Column(_) | Self::InsertedColumn(_) => true,
             Self::Arithmetic(_, operands) => operands.iter().any(Self::references_column),
+            Self::Case(case) => case.references_column(),
             Self::Aggregate(aggregate) => aggregate.references_column(),
             Self::Window(window) => window.references_column(),
             Self::Predicate(predicate) => predicate.references_column(),
@@ -237,6 +252,7 @@ impl<'sql> OperandInput<'sql> {
             }
             Self::Aggregate(aggregate) => return aggregate.bind(scope, context, location, parameters),
             Self::Window(window) => return window.bind(scope, context, location, parameters),
+            Self::Case(case) => return case.bind(scope, context, location, parameters),
             Self::Subquery(query) => {
                 return bind_subquery(query, scope, context, location, parameters, crate::QueryUse::Scalar, Some(1));
             }
@@ -291,6 +307,7 @@ impl Expression {
             Self::Arithmetic(expression) => {
                 expression.left.uses_parameter() || expression.right.uses_parameter()
             }
+            Self::Case(case) => case.expressions().any(Self::uses_parameter),
             Self::Aggregate(aggregate) => aggregate.arguments.iter().any(Expression::uses_parameter),
             Self::Window(window) => window.expressions().any(Expression::uses_parameter),
             Self::Predicate(predicate) => predicate.uses_parameter(),
@@ -304,6 +321,7 @@ impl Expression {
             Self::OuterColumn { .. } | Self::OuterOutput { .. } |
             Self::Subquery { .. } | Self::Quantified { .. } => true,
             Self::Arithmetic(operation) => operation.left.uses_query_scope(scope) || operation.right.uses_query_scope(scope),
+            Self::Case(case) => case.expressions().any(|value| value.uses_query_scope(scope)),
             Self::Window(window) => window.expressions().any(|value| value.uses_query_scope(scope)),
             Self::Predicate(test) => test.any_operand(|expr| expr.uses_query_scope(scope)),
             Self::Row(items) => items.iter().any(|expr| expr.uses_query_scope(scope)),
@@ -318,6 +336,7 @@ impl Expression {
             Self::Arithmetic(expression) => {
                 expression.left.has_aggregate(scope) || expression.right.has_aggregate(scope)
             }
+            Self::Case(case) => case.expressions().any(|value| value.has_aggregate(scope)),
             Self::Predicate(predicate) => predicate.any_operand(|value| value.has_aggregate(scope)),
             Self::Row(items) => items.iter().any(|value| value.has_aggregate(scope)),
             _ => false,
@@ -328,6 +347,7 @@ impl Expression {
         match scope.target(self) {
             Self::Window(_) => true,
             Self::Arithmetic(value) => value.left.has_window(scope) || value.right.has_window(scope),
+            Self::Case(case) => case.expressions().any(|value| value.has_window(scope)),
             Self::Predicate(predicate) => predicate.any_operand(|value| value.has_window(scope)),
             Self::Row(items) => items.iter().any(|value| value.has_window(scope)),
             _ => false,
@@ -348,18 +368,19 @@ impl Expression {
             }) => return Some(*ty),
             Self::SignedInteger {
                 length, precision, ..
-            } => (ScalarType::Signed64, *length, *precision),
+            } => (ScalarType::Integer(Signed(Bits64)), *length, *precision),
             Self::UnsignedInteger {
                 length, precision, ..
-            } => (ScalarType::Unsigned64, *length, *precision),
+            } => (ScalarType::Integer(Unsigned(Bits64)), *length, *precision),
             Self::Arithmetic(expression) => return Some(expression.ty),
+            Self::Case(case) => return case.ty,
             Self::Literal(literal) => return Some(literal.ty),
             Self::Aggregate(aggregate) => return aggregate.ty,
             Self::Window(window) => return window.ty(),
             Self::OutputColumn { ty, .. } | Self::OuterOutput { ty, .. } | Self::Subquery { ty, .. } => return *ty,
             Self::Predicate(predicate) => return Some(predicate.ty()),
-            Self::Boolean(_) => (ScalarType::Signed8, 1, 1),
-            Self::Null | Self::Parameter(_) | Self::Row(_) | Self::Quantified { .. } => return None,
+            Self::Boolean(_) => (ScalarType::Integer(Signed(Bits8)), 1, 1),
+            Self::Null | Self::DateUnit(_) | Self::Parameter(_) | Self::Row(_) | Self::Quantified { .. } => return None,
         };
         Some(ColumnType {
             scalar,

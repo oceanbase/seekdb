@@ -1,0 +1,30 @@
+CREATE TABLE binding_interval (id INT PRIMARY KEY, happened DATETIME(6), amount INT);
+INSERT INTO binding_interval VALUES (1,'2026-01-01 00:00:00',10),(2,'2026-01-01 00:10:00',20),(3,'2026-01-02',30),(4,'2026-02-02',40),(5,'2026-02-02 00:15:00',50);
+SELECT id,
+       SUM(amount) OVER (ORDER BY happened RANGE INTERVAL 1 DAY PRECEDING) AS daily,
+       SUM(amount) OVER (ORDER BY happened RANGE INTERVAL 1 MONTH PRECEDING) AS monthly
+FROM binding_interval ORDER BY id;
+SELECT id,COUNT(*) OVER (ORDER BY happened DESC RANGE BETWEEN INTERVAL '1-02' YEAR_MONTH PRECEDING AND INTERVAL 1 DAY FOLLOWING) AS c
+FROM binding_interval ORDER BY id;
+SELECT id,LAST_VALUE(amount) OVER (ORDER BY happened RANGE BETWEEN CURRENT ROW AND INTERVAL '0:15' HOUR_MINUTE FOLLOWING) AS a
+FROM binding_interval ORDER BY id;
+--error 3587
+SELECT SUM(amount) OVER (RANGE INTERVAL 1 DAY PRECEDING) FROM binding_interval;
+--error 3596
+SELECT SUM(amount) OVER (ORDER BY happened ROWS INTERVAL 1 DAY PRECEDING) FROM binding_interval;
+--error 3589
+SELECT SUM(amount) OVER (ORDER BY id RANGE INTERVAL 1 DAY PRECEDING) FROM binding_interval;
+--error 3588
+SELECT SUM(amount) OVER (ORDER BY happened RANGE 1 PRECEDING) FROM binding_interval;
+PREPARE binding_interval_ps FROM 'SELECT id,SUM(amount) OVER (ORDER BY happened RANGE INTERVAL ? DAY PRECEDING) AS n FROM binding_interval ORDER BY id';
+SET @binding_days=1;
+EXECUTE binding_interval_ps USING @binding_days;
+SET @binding_days=-1;
+--error 3586
+EXECUTE binding_interval_ps USING @binding_days;
+DEALLOCATE PREPARE binding_interval_ps;
+CREATE VIEW binding_interval_day AS
+  SELECT id,SUM(amount) OVER (ORDER BY happened RANGE INTERVAL 1 DaY PRECEDING) AS n FROM binding_interval;
+SELECT id,n FROM binding_interval_day ORDER BY id;
+DROP VIEW binding_interval_day;
+DROP TABLE binding_interval;

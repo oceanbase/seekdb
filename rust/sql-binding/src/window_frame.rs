@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use sql_parser::{
-    FrameBound, FrameUnit, LiteralKind,
+    FrameBound, FrameIntervalUnit, FrameUnit, LiteralKind, Node,
     expression::{FrameEndpoint, WindowFrame},
 };
 
@@ -37,12 +37,25 @@ pub(crate) struct ExplicitFrame {
 #[derive(Clone)]
 pub(crate) struct BoundFrame {
     pub shape: Frame,
-    pub offsets: [Option<Box<Expression>>; 2],
+    pub offsets: [Option<Box<BoundFrameOffset>>; 2],
+}
+
+#[derive(Clone, PartialEq)]
+pub(crate) struct BoundFrameOffset {
+    pub value: Expression,
+    pub interval_unit: Option<Box<BoundIntervalUnit>>,
+}
+
+#[derive(Clone, PartialEq)]
+pub(crate) struct BoundIntervalUnit {
+    pub unit: FrameIntervalUnit,
+    pub spelling: Vec<u8>,
 }
 
 pub(crate) struct FrameInput<'sql> {
     pub shape: ExplicitFrame,
     pub offsets: [Option<Box<OperandInput<'sql>>>; 2],
+    pub interval_units: [Option<&'sql Node>; 2],
 }
 
 impl<'sql> FrameInput<'sql> {
@@ -52,25 +65,31 @@ impl<'sql> FrameInput<'sql> {
         depth: usize,
         allow_placeholder: bool,
     ) -> Option<Self> {
-        let operand = |end: FrameEndpoint<'sql>| {
-            if end.interval_unit.is_some() {
-                return None;
-            }
-            match end.offset {
-                Some(node) => {
-                    let value = node.as_literal()?;
-                    if matches!(value.kind, LiteralKind::Integer | LiteralKind::Unsigned)
-                        || (allow_placeholder && value.kind == LiteralKind::Placeholder)
-                    {
-                        Some(Some(Box::new(OperandInput::read_nested(
-                            node, context, false, depth,
-                        )?)))
-                    } else {
-                        None
-                    }
+        let interval_units = [
+            frame.start.interval_unit,
+            frame.end.as_ref().and_then(|end| end.interval_unit),
+        ];
+        if frame.unit == FrameUnit::Rows && interval_units.iter().any(Option::is_some) {
+            return None;
+        }
+        let operand = |end: FrameEndpoint<'sql>| match end.offset {
+            Some(node) => {
+                if end.interval_unit.is_some() {
+                    let value = OperandInput::read_nested(node, context, false, depth)?;
+                    return value.is_constant().then(|| Some(Box::new(value)));
                 }
-                None => Some(None),
+                let value = node.as_literal()?;
+                if matches!(value.kind, LiteralKind::Integer | LiteralKind::Unsigned)
+                    || (allow_placeholder && value.kind == LiteralKind::Placeholder)
+                {
+                    Some(Some(Box::new(OperandInput::read_nested(
+                        node, context, false, depth,
+                    )?)))
+                } else {
+                    None
+                }
             }
+            None => Some(None),
         };
         let shape = ExplicitFrame {
             unit: frame.unit,
@@ -85,6 +104,7 @@ impl<'sql> FrameInput<'sql> {
         Some(Self {
             shape,
             offsets: [start, end],
+            interval_units,
         })
     }
 }

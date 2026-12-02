@@ -12,6 +12,10 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use sql_types::{
+    IntegerType::{Signed, Unsigned},
+    IntegerWidth::{Bits8, Bits24, Bits32, Bits64},
+};
 use super::*;
 use crate::catalog::{Column, Table};
 use crate::types::ScalarType;
@@ -43,7 +47,38 @@ impl ParameterFacts for TestCatalog {
 }
 
 fn test_table(name: TableName<'_>) -> RelationLookup {
-    if name.database == b"db" && name.name == b"tab" {
+    if name.database == b"db" && name.name == b"integer_types" {
+        let types = [
+            ("tiny", Signed(Bits8), 4, false),
+            ("medium_unsigned", Unsigned(Bits24), 8, false),
+            ("big_signed", Signed(Bits64), 20, true),
+            ("big_unsigned", Unsigned(Bits64), 20, false),
+        ];
+        RelationLookup::Table(Table {
+            id: 911,
+            version: 13,
+            has_triggers: false,
+            columns: types
+                .into_iter()
+                .enumerate()
+                .map(|(i, (name, integer, precision, nullable))| Column {
+                    id: 16 + i as u64,
+                    name: name.as_bytes().to_vec(),
+                    star_visible: true,
+                    generated: false,
+                    ty: ColumnType {
+                        scalar: ScalarType::Integer(integer),
+                        nullable,
+                        precision,
+                        scale: 0,
+                        length: i32::from(precision),
+                        collation: 63,
+                        length_in_characters: false,
+                    },
+                })
+                .collect(),
+        })
+    } else if name.database == b"db" && name.name == b"tab" {
         RelationLookup::Table(Table {
             id: 910,
             version: 13,
@@ -55,7 +90,7 @@ fn test_table(name: TableName<'_>) -> RelationLookup {
                     star_visible: true,
                     generated: false,
                     ty: ColumnType {
-                        scalar: ScalarType::Signed32,
+                        scalar: ScalarType::Integer(Signed(Bits32)),
                         nullable: true,
                         precision: 11,
                         scale: 0,
@@ -70,7 +105,7 @@ fn test_table(name: TableName<'_>) -> RelationLookup {
                     star_visible: false,
                     generated: true,
                     ty: ColumnType {
-                        scalar: ScalarType::Signed64,
+                        scalar: ScalarType::Integer(Signed(Bits64)),
                         nullable: false,
                         precision: 20,
                         scale: 0,
@@ -83,6 +118,30 @@ fn test_table(name: TableName<'_>) -> RelationLookup {
         })
     } else {
         RelationLookup::Missing
+    }
+}
+
+#[test]
+fn case_promotes_integer_results_without_changing_source_types() {
+    let sql = b"SELECT tiny, medium_unsigned, CASE WHEN 1 THEN tiny END,
+        CASE WHEN 1 THEN medium_unsigned ELSE medium_unsigned END,
+        CASE WHEN 1 THEN big_signed ELSE big_unsigned END FROM db.integer_types";
+    let parsed = parse_query(sql);
+    let query = bind_query(parsed.root(), sql, QueryContext::default(), &TestCatalog)
+        .unwrap()
+        .unwrap();
+    let expected = [
+        (ScalarType::Integer(Signed(Bits8)), 4, false),
+        (ScalarType::Integer(Unsigned(Bits24)), 8, false),
+        (ScalarType::Integer(Signed(Bits32)), 4, true),
+        (ScalarType::Integer(Unsigned(Bits32)), 8, false),
+        (ScalarType::Decimal, 20, true),
+    ];
+    assert_eq!(query.projection.len(), expected.len());
+    for (field, (scalar, precision, nullable)) in query.projection.iter().zip(expected) {
+        let ty = field.expression.scalar_type().unwrap();
+        assert!(ty.scalar == scalar);
+        assert_eq!((ty.precision, ty.scale, ty.nullable), (precision, 0, nullable));
     }
 }
 
@@ -122,7 +181,7 @@ fn binds_ranking_window_to_input_columns_and_keeps_window_scope() {
             nulls_first: false,
         }]
     ));
-    assert!(matches!(window.ty(), Some(ColumnType { scalar: ScalarType::Unsigned64, nullable: false, .. })));
+    assert!(matches!(window.ty(), Some(ColumnType { scalar: ScalarType::Integer(Unsigned(Bits64)), nullable: false, .. })));
 
     let sql = b"SELECT ROW_NUMBER() OVER (PARTITION BY missing ORDER BY 1) FROM db.tab";
     let parsed = parse_query(sql);
@@ -142,7 +201,7 @@ fn ntile_produces_a_nullable_signed_column_in_a_derived_table() {
     assert!(matches!(
         query.projection[0].expression.scalar_type(),
         Some(ColumnType {
-            scalar: ScalarType::Signed64,
+            scalar: ScalarType::Integer(Signed(Bits64)),
             nullable: true,
             ..
         })
@@ -160,7 +219,7 @@ fn nth_value_preserves_its_input_type_and_extends_nullability() {
     assert!(matches!(
         query.projection[0].expression.scalar_type(),
         Some(ColumnType {
-            scalar: ScalarType::Signed64,
+            scalar: ScalarType::Integer(Signed(Bits64)),
             nullable: true,
             ..
         })
@@ -233,7 +292,7 @@ fn binds_visible_column_and_keeps_spelling_and_dependency() {
             relation: RelationId(0),
             id: 19,
             ty: ColumnType {
-                scalar: ScalarType::Signed32,
+                scalar: ScalarType::Integer(Signed(Bits32)),
                 nullable: true,
                 precision: 11,
                 ..
@@ -918,7 +977,7 @@ fn arithmetic_keeps_operands_scoped_and_infers_nested_result() {
     };
     assert!(matches!(outer.operator, ArithmeticOperator::Multiply));
     assert!(matches!(outer.left, Expression::Arithmetic(_)));
-    assert!(matches!(outer.ty.scalar, ScalarType::Signed64));
+    assert!(matches!(outer.ty.scalar, ScalarType::Integer(Signed(Bits64))));
     assert!(outer.ty.nullable);
     assert_eq!(outer.ty.precision, 13);
     assert!(matches!(
@@ -935,8 +994,8 @@ fn arithmetic_uses_unsigned_subtraction_mode() {
     let sql = b"SELECT 1 - 9223372036854775808";
     let parsed = parse_query(sql);
     for (mode, expected) in [
-        (false, ScalarType::Unsigned64),
-        (true, ScalarType::Signed64),
+        (false, ScalarType::Integer(Unsigned(Bits64))),
+        (true, ScalarType::Integer(Signed(Bits64))),
     ] {
         let query = bind_query(
             parsed.root(),
@@ -973,7 +1032,7 @@ fn division_uses_session_precision_and_can_return_null() {
     assert_eq!(types[0].precision, 13);
     assert!(types[1..3]
         .iter()
-        .all(|ty| ty.scalar == ScalarType::Signed64 && ty.scale == 0));
+        .all(|ty| ty.scalar == ScalarType::Integer(Signed(Bits64)) && ty.scale == 0));
     assert!(types[3].scalar == ScalarType::Decimal && types[3].scale == 2);
     assert!(types.iter().all(|ty| ty.nullable));
 }
@@ -1280,7 +1339,7 @@ fn binds_set_branches_with_common_tables_and_orders_by_the_first_output() {
     assert!(matches!(
         &bound.order[0].expression,
         Expression::OutputColumn { index: 0, ty: Some(ty) }
-            if ty.scalar == ScalarType::Signed32 && ty.nullable
+            if ty.scalar == ScalarType::Integer(Signed(Bits32)) && ty.nullable
     ));
     assert!(bound.order[0].descending);
     assert!(bound.limit.is_some());
@@ -1385,7 +1444,7 @@ fn recursive_cte_binds_the_working_table_to_nullable_anchor_columns() {
     assert!(matches!(
         &bound.projection[0].expression,
         Expression::Column(ValueRef::Column(ColumnRef { ty, .. }))
-            if ty.scalar == ScalarType::Signed32 && ty.nullable
+            if ty.scalar == ScalarType::Integer(Signed(Bits32)) && ty.nullable
     ));
 }
 

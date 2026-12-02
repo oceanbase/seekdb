@@ -14,7 +14,7 @@
 
 use crate::bridge::ffi::{
     AggregateQuantifier, BinaryNotation, BinaryOperator, ComparisonQuantifier, ExpressionLiteral,
-    FrameBound, FrameUnit, FulltextMode, GeometryType, JsonColumnKind, JsonOptions, JsonResponse,
+    FrameBound, FrameIntervalUnit, FrameUnit, FulltextMode, GeometryType, JsonColumnKind, JsonOptions, JsonResponse,
     JsonScalars, JsonWrapper, LiteralKind, LogicalOperand, MembershipSource, NthOrigin, NullTreatment, OdbcAction, TypeName,
     TypeSyntax, UnaryOperator, VariableScope, VectorMetric,
 };
@@ -387,6 +387,32 @@ pub(crate) fn aggregate_has_separator(aggregate: &Node) -> bool {
 pub(crate) fn aggregate_separator(aggregate: &Node) -> &Node {
     &child(aggregate, Kind::Separator).unwrap().children[0]
 }
+
+pub struct CaseExpression<'a>(&'a Node);
+
+impl Node {
+    pub fn case_expression(&self) -> Option<CaseExpression<'_>> {
+        let node = self.unparenthesized();
+        (node.kind == Kind::Case).then_some(CaseExpression(node))
+    }
+}
+
+impl<'a> CaseExpression<'a> {
+    pub fn operand(&self) -> Option<&'a Node> {
+        case_has_operand(self.0).then(|| case_operand(self.0))
+    }
+
+    pub fn arms(&self) -> impl ExactSizeIterator<Item = (&'a Node, &'a Node)> {
+        case_arms(self.0)
+            .iter()
+            .map(|arm| (case_condition(arm), case_result(arm)))
+    }
+
+    pub fn otherwise(&self) -> Option<&'a Node> {
+        case_has_else(self.0).then(|| case_else(self.0))
+    }
+}
+
 pub(crate) fn case_has_operand(expression: &Node) -> bool {
     expression.children[0].kind != Kind::Missing
 }
@@ -644,6 +670,38 @@ impl<'a> WindowSpec<'a> {
             unit: frame_unit(frame),
             start: endpoint(frame_start(frame)),
             end: frame_has_end(frame).then(|| endpoint(frame_end(frame))),
+        })
+    }
+}
+
+impl Node {
+    pub fn frame_interval_unit(&self) -> Option<FrameIntervalUnit> {
+        use FrameIntervalUnit as Unit;
+        if self.kind != Kind::DateUnit {
+            return None;
+        }
+        Some(match self.text.as_str() {
+            "microsecond" => Unit::Microsecond,
+            "second" => Unit::Second,
+            "minute" => Unit::Minute,
+            "hour" => Unit::Hour,
+            "day" => Unit::Day,
+            "week" => Unit::Week,
+            "month" => Unit::Month,
+            "quarter" => Unit::Quarter,
+            "year" => Unit::Year,
+            "second_microsecond" => Unit::SecondMicrosecond,
+            "minute_microsecond" => Unit::MinuteMicrosecond,
+            "minute_second" => Unit::MinuteSecond,
+            "hour_microsecond" => Unit::HourMicrosecond,
+            "hour_second" => Unit::HourSecond,
+            "hour_minute" => Unit::HourMinute,
+            "day_microsecond" => Unit::DayMicrosecond,
+            "day_second" => Unit::DaySecond,
+            "day_minute" => Unit::DayMinute,
+            "day_hour" => Unit::DayHour,
+            "year_month" => Unit::YearMonth,
+            _ => return None,
         })
     }
 }

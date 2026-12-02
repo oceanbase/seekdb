@@ -1850,6 +1850,7 @@ dependencies = [
  "cxx",
  "sql-decimal",
  "sql-parser",
+ "sql-types",
 ]
 
 [[package]]
@@ -1894,13 +1895,6 @@ dependencies = [
  "peg",
  "psm",
  "sql-types",
-]
-
-[[package]]
-name = "sql-types"
-version = "0.1.0"
-dependencies = [
- "sql-decimal",
 ]
 
 [[package]]

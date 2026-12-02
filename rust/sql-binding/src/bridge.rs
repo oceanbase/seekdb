@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use sql_types::{IntegerType::{Signed, Unsigned}, IntegerWidth::{Bits8, Bits16, Bits24, Bits32, Bits64}};
 use crate::types::ScalarType;
 use crate::{
     bind_statement as bind_native_statement,
@@ -46,6 +47,7 @@ mod ffi {
         OuterOutput,
         Subquery,
         Window,
+        DateUnit,
     }
 
     enum BindStatus {
@@ -172,6 +174,8 @@ mod ffi {
         Avg,
         Min,
         Max,
+        Case,
+        ArgumentCase,
     }
 
     enum CatalogScalar {
@@ -347,6 +351,13 @@ mod ffi {
         CumeDist,
         Ntile,
         NthValue,
+        Lead,
+        Lag,
+        Count,
+        Sum,
+        Avg,
+        Min,
+        Max,
     }
 
     struct WindowFrame {
@@ -364,9 +375,12 @@ mod ffi {
         function: WindowFunction,
         frame: WindowFrame,
         frame_written: bool,
-        argument_count: u8,
         from_first: bool,
         ignore_nulls: bool,
+        distinct: bool,
+        start_interval_unit: FrameIntervalUnit,
+        end_interval_unit: FrameIntervalUnit,
+        argument_count: usize,
         first_argument: usize,
         partition: Vec<ExpressionBinding>,
         order: Vec<OrderBinding>,
@@ -657,6 +671,8 @@ mod ffi {
         type FrameUnit = sql_parser::FrameUnit;
         #[namespace = "oceanbase::sql::peg"]
         type FrameBound = sql_parser::FrameBound;
+        #[namespace = "oceanbase::sql::peg"]
+        type FrameIntervalUnit = sql_parser::FrameIntervalUnit;
 
         include!("rust/sql-binding/include/catalog_reader.h");
         type CatalogReader;
@@ -725,6 +741,14 @@ struct Catalog<'a>(std::cell::RefCell<core::pin::Pin<&'a mut ffi::CatalogReader>
 impl CatalogSnapshot for Catalog<'_> {
     type Error = i32;
 
+    fn window_names_equal(&self, left: &[u8], right: &[u8]) -> bool {
+        if left.is_ascii() && right.is_ascii() {
+            left.eq_ignore_ascii_case(right)
+        } else {
+            ffi::window_names_equal(left, right)
+        }
+    }
+
     fn read_tables(&self, names: &[TableName<'_>]) -> Vec<Result<RelationLookup, Self::Error>> {
         let requests: Vec<_> = names
             .iter()
@@ -770,16 +794,16 @@ fn table_lookup(facts: ffi::TableFacts) -> Result<RelationLookup, i32> {
 fn column_type(fact: ffi::TypeFacts) -> ColumnType {
     ColumnType {
         scalar: match fact.scalar {
-            ffi::CatalogScalar::Signed8 => ScalarType::Signed8,
-            ffi::CatalogScalar::Signed16 => ScalarType::Signed16,
-            ffi::CatalogScalar::Signed24 => ScalarType::Signed24,
-            ffi::CatalogScalar::Signed32 => ScalarType::Signed32,
-            ffi::CatalogScalar::Signed64 => ScalarType::Signed64,
-            ffi::CatalogScalar::Unsigned8 => ScalarType::Unsigned8,
-            ffi::CatalogScalar::Unsigned16 => ScalarType::Unsigned16,
-            ffi::CatalogScalar::Unsigned24 => ScalarType::Unsigned24,
-            ffi::CatalogScalar::Unsigned32 => ScalarType::Unsigned32,
-            ffi::CatalogScalar::Unsigned64 => ScalarType::Unsigned64,
+            ffi::CatalogScalar::Signed8 => ScalarType::Integer(Signed(Bits8)),
+            ffi::CatalogScalar::Signed16 => ScalarType::Integer(Signed(Bits16)),
+            ffi::CatalogScalar::Signed24 => ScalarType::Integer(Signed(Bits24)),
+            ffi::CatalogScalar::Signed32 => ScalarType::Integer(Signed(Bits32)),
+            ffi::CatalogScalar::Signed64 => ScalarType::Integer(Signed(Bits64)),
+            ffi::CatalogScalar::Unsigned8 => ScalarType::Integer(Unsigned(Bits8)),
+            ffi::CatalogScalar::Unsigned16 => ScalarType::Integer(Unsigned(Bits16)),
+            ffi::CatalogScalar::Unsigned24 => ScalarType::Integer(Unsigned(Bits24)),
+            ffi::CatalogScalar::Unsigned32 => ScalarType::Integer(Unsigned(Bits32)),
+            ffi::CatalogScalar::Unsigned64 => ScalarType::Integer(Unsigned(Bits64)),
             ffi::CatalogScalar::Float32 => ScalarType::Float32,
             ffi::CatalogScalar::Float64 => ScalarType::Float64,
             ffi::CatalogScalar::UnsignedFloat32 => ScalarType::UnsignedFloat32,
@@ -1654,6 +1678,7 @@ fn empty_insert_source(kind: ffi::InsertSourceKind) -> ffi::InsertSourceBinding 
 
 impl EncodedExpressions {
     fn window(&mut self, window: crate::Window) -> usize {
+        use crate::AggregateFunction;
         let function = match window.function {
             crate::WindowFunction::RowNumber => ffi::WindowFunction::RowNumber,
             crate::WindowFunction::Rank => ffi::WindowFunction::Rank,
@@ -1663,10 +1688,28 @@ impl EncodedExpressions {
             crate::WindowFunction::Ntile => ffi::WindowFunction::Ntile,
             crate::WindowFunction::FirstValue | crate::WindowFunction::LastValue
             | crate::WindowFunction::NthValue => ffi::WindowFunction::NthValue,
+            crate::WindowFunction::Lead => ffi::WindowFunction::Lead,
+            crate::WindowFunction::Lag => ffi::WindowFunction::Lag,
+            crate::WindowFunction::Aggregate(function) => match function {
+                AggregateFunction::Count => ffi::WindowFunction::Count,
+                AggregateFunction::Sum => ffi::WindowFunction::Sum,
+                AggregateFunction::Avg => ffi::WindowFunction::Avg,
+                AggregateFunction::Min => ffi::WindowFunction::Min,
+                AggregateFunction::Max => ffi::WindowFunction::Max,
+            },
         };
-        let argument_count = window.arguments.len() as u8;
+        let argument_count = window.arguments.len();
         let mut operands = window.arguments;
-        operands.extend(window.frame_offsets.into_iter().flatten().map(|offset| *offset));
+        let interval_units = window.frame_offsets.each_ref().map(|offset| {
+            offset.as_ref().and_then(|offset| offset.interval_unit.as_ref())
+                .map_or(ffi::FrameIntervalUnit::Absent, |unit| unit.unit)
+        });
+        for offset in window.frame_offsets.into_iter().flatten() {
+            operands.push(offset.value);
+            if let Some(unit) = offset.interval_unit {
+                operands.push(Expression::DateUnit(unit.spelling));
+            }
+        }
         let first_argument = self.push_operands(operands);
         let crate::BoundWindowSpec { partition, order, sort_text, .. } = window.specification;
         let partition = partition.into_iter().map(|key| self.expression(key)).collect();
@@ -1679,6 +1722,9 @@ impl EncodedExpressions {
             argument_count,
             from_first: window.from_first,
             ignore_nulls: window.ignore_nulls,
+            distinct: window.distinct,
+            start_interval_unit: interval_units[0],
+            end_interval_unit: interval_units[1],
             first_argument,
             partition,
             order,
@@ -1748,6 +1794,12 @@ impl EncodedExpressions {
             }
             Expression::Boolean(value) => (ExpressionKind::Boolean, 0, u64::from(value), 1, 1),
             Expression::Null => (ExpressionKind::Null, 0, 0, 0, 0),
+            Expression::DateUnit(spelling) => {
+                let offset = self.literal_bytes.len();
+                let length = spelling.len() as u64;
+                self.literal_bytes.extend(spelling);
+                (ExpressionKind::DateUnit, offset, length, 0, 0)
+            }
             Expression::Literal(literal) => {
                 let kind = if literal.ty.scalar == crate::types::ScalarType::Varchar {
                     ExpressionKind::TextLiteral
@@ -1823,6 +1875,20 @@ impl EncodedExpressions {
                     ArithmeticOperator::Modulo => ffi::OperationKind::Modulo,
                 };
                 let binding = self.operation(kind, operation.left, operation.right, Vec::new());
+                return self.push_operation(binding);
+            }
+            Expression::Case(case) => {
+                let kind = if case.operand.is_some() {
+                    ffi::OperationKind::ArgumentCase
+                } else {
+                    ffi::OperationKind::Case
+                };
+                let binding = self.operation(
+                    kind,
+                    case.operand.unwrap_or(Expression::Null),
+                    case.otherwise,
+                    case.arms.into_iter().flatten().collect(),
+                );
                 return self.push_operation(binding);
             }
             Expression::Aggregate(aggregate) => {

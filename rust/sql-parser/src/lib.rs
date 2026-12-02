@@ -51,7 +51,7 @@ pub use bridge::ffi::{
     JoinKind, JoinCondition, SampleMethod, SampleScope, IndexHintKind,
     BinaryNotation, ExpressionLiteral, UnaryOperator, BinaryOperator, MembershipSource,
     ComparisonQuantifier, AggregateQuantifier, VariableScope, TypeName, GeometryType,
-    TypeSyntax, NullTreatment, NthOrigin, FrameUnit, FrameBound,
+    TypeSyntax, NullTreatment, NthOrigin, FrameUnit, FrameBound, FrameIntervalUnit,
     VectorMetric, FulltextMode, JsonResponse, JsonScalars, JsonWrapper,
     JsonColumnKind, JsonOptions, ParallelPolicy, ReadConsistency, PlanCachePolicy,
     MergeDirection, RoutineDataAccess, ViewCheck, ViewDefinition, TransactionIsolation,

@@ -395,7 +395,7 @@ fn bind_assignments<'sql, C: BindingCatalog>(
         if input
             .value
             .as_ref()
-            .is_some_and(|value| !is_insert_scalar(value))
+            .is_some_and(|value| !is_insert_scalar(value, false))
         {
             return None;
         }
@@ -472,7 +472,7 @@ fn bind_rows<'sql, C: BindingCatalog>(
                     continue;
                 }
                 let operand = OperandInput::read(value, context)?;
-                if !is_insert_scalar(&operand) {
+                if !is_insert_scalar(&operand, false) {
                     return None;
                 }
                 match operand.bind(&scope, context, ColumnScope::FieldList, catalog) {
@@ -518,13 +518,21 @@ fn bind_rows<'sql, C: BindingCatalog>(
     Some(InsertRows { column_order, rows, decimal_targets })
 }
 
-fn is_insert_scalar(operand: &OperandInput<'_>) -> bool {
+fn is_insert_scalar(operand: &OperandInput<'_>, allow_predicate: bool) -> bool {
+    use crate::predicate::PredicateInput;
     match operand {
         OperandInput::Constant(_)
         | OperandInput::Parameter(_)
         | OperandInput::Column(_)
         | OperandInput::InsertedColumn(_) => true,
-        OperandInput::Arithmetic(_, operands) => operands.iter().all(is_insert_scalar),
+        OperandInput::Arithmetic(_, operands) => operands
+            .iter()
+            .all(|operand| is_insert_scalar(operand, allow_predicate)),
+        OperandInput::Case(case) => case.operands().all(|operand| is_insert_scalar(operand, true)),
+        OperandInput::Predicate(predicate) if allow_predicate => {
+            !matches!(predicate.as_ref(), PredicateInput::Exists(_) | PredicateInput::QueryComparison(..))
+                && !predicate.any_operand(|operand| !is_insert_scalar(operand, true))
+        }
         _ => false,
     }
 }

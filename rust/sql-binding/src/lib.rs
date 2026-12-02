@@ -15,6 +15,7 @@
 mod aggregate;
 mod arithmetic;
 mod bridge;
+mod case;
 pub mod catalog;
 mod cte;
 mod grouping;
@@ -49,6 +50,7 @@ use sql_parser::{query::NamedTable, Node, NodeKind, ParameterEffects};
 
 pub use aggregate::{Aggregate, AggregateFunction};
 pub use arithmetic::{Arithmetic, ArithmeticOperator};
+pub use case::BoundCase;
 pub use grouping::{BindingWarning, BoundGrouping};
 pub use insert::{BoundInsert, BoundInsertSource, InsertAssignments, InsertRow, InsertRows, WriteColumn};
 pub use lock::QueryLock;
@@ -213,6 +215,7 @@ pub struct OutputColumn<'sql> {
 pub enum Expression {
     Null,
     Literal(Box<BoundLiteral>),
+    DateUnit(Vec<u8>),
     Boolean(bool),
     Parameter(BoundParameter),
     Column(ValueRef),
@@ -233,6 +236,7 @@ pub enum Expression {
         precision: i16,
     },
     Arithmetic(Box<Arithmetic>),
+    Case(Box<BoundCase>),
     Aggregate(Box<Aggregate>),
     Window(Box<Window>),
     Predicate(Box<Predicate>),
@@ -477,8 +481,7 @@ fn bind_query_with_output<'sql, C: BindingCatalog>(
     }
     let Some(query) = syntax
         .as_query()
-        .filter(|query| query.has_only_binding_clauses(output_target.is_some())
-            && window::native_window_names(query.named_windows()))
+        .filter(|query| query.has_only_binding_clauses(output_target.is_some()))
     else {
         return Ok(None);
     };
