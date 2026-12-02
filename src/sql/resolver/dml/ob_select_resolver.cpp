@@ -1240,6 +1240,10 @@ int binding::report_error(const Diagnostic &result)
       return OB_ERR_INVALID_WINDOW_FUNCTION_PLACE;
     case Status::InvalidWindowUse:
       return OB_ERR_INVALID_WINDOW_FUNC_USE;
+    case Status::WindowFrameSyntax:
+      return OB_ERR_PARSER_SYNTAX;
+    case Status::WindowRangeOrder:
+      return OB_ERR_WINDOW_RANGE_FRAME_ORDER_TYPE;
     case Status::PositionalWindowOrder:
       return OB_ERR_WINDOW_ILLEGAL_ORDER_BY;
     case Status::WindowArgumentCount: {
@@ -1268,6 +1272,11 @@ int binding::report_error(const Diagnostic &result)
       const ObString name = syntax_text(result.name);
       LOG_USER_ERROR(OB_ERR_WINDOW_NAME_IS_NOT_DEFINE, name.length(), name.ptr());
       return OB_ERR_WINDOW_NAME_IS_NOT_DEFINE;
+    }
+    case Status::InheritedWindowFrame: {
+      const ObString name = syntax_text(result.name);
+      LOG_USER_ERROR(OB_EER_WINDOW_NO_INHERIT_FRAME, name.length(), name.ptr());
+      return OB_EER_WINDOW_NO_INHERIT_FRAME;
     }
     case Status::InheritedWindowPartition:
       LOG_USER_ERROR(OB_EER_WINDOW_NO_CHILD_PARTITIONING);
@@ -1631,9 +1640,8 @@ int BoundExpressions::lower_window(const binding::WindowBinding &window, ObRawEx
   if (OB_SUCC(ret)) {
     result->set_func_type(type);
     result->set_is_from_first(true);
-    result->set_window_type(WINDOW_RANGE);
-    result->set_is_between(true);
-    result->get_upper().is_preceding_ = true;
+    binding::lower_window_frame(window.frame, *result);
+    result->set_has_frame_orig(window.frame_written);
   }
   for (const auto &key : window.partition) {
     if (OB_FAIL(ret)) { break; }

@@ -87,6 +87,8 @@ mod ffi {
         MisplacedFoundRows,
         InvalidWindowPlacement,
         InvalidWindowUse,
+        WindowFrameSyntax,
+        WindowRangeOrder,
         PositionalWindowOrder,
         WindowArgumentCount,
         WindowArgumentQuantifier,
@@ -96,6 +98,7 @@ mod ffi {
         DuplicateWindowDefinition,
         UnknownWindowDefinition,
         InheritedWindowPartition,
+        InheritedWindowFrame,
         InheritedWindowOrder,
         CatalogError,
     }
@@ -343,8 +346,21 @@ mod ffi {
         CumeDist,
     }
 
+    struct WindowFrame {
+        unit: FrameUnit,
+        start: FrameBound,
+        end: FrameBound,
+    }
+
+    struct WindowFrameResult {
+        status: BindStatus,
+        frame: WindowFrame,
+    }
+
     struct WindowBinding {
         function: WindowFunction,
+        frame: WindowFrame,
+        frame_written: bool,
         partition: Vec<ExpressionBinding>,
         order: Vec<OrderBinding>,
         sort_text: Vec<u8>,
@@ -611,6 +627,10 @@ mod ffi {
         type ParameterEffects = sql_parser::ParameterEffects;
         #[namespace = "oceanbase::sql::peg"]
         type SetOperator = sql_parser::SetOperator;
+        #[namespace = "oceanbase::sql::peg"]
+        type FrameUnit = sql_parser::FrameUnit;
+        #[namespace = "oceanbase::sql::peg"]
+        type FrameBound = sql_parser::FrameBound;
 
         include!("rust/sql-binding/include/catalog_reader.h");
         type CatalogReader;
@@ -628,6 +648,15 @@ mod ffi {
 
     extern "Rust" {
         fn plan_named_windows(definitions: &[Node]) -> NamedWindowPlan;
+
+        fn canonical_window_frame(
+            frame: WindowFrame,
+            has_frame: bool,
+            between: bool,
+            written: bool,
+            order_keys: usize,
+            ignores_frame: bool,
+        ) -> WindowFrameResult;
 
         fn integral_literal_precision(
             token_length: i16,
@@ -891,6 +920,11 @@ fn diagnostic(error: BindError<i32>) -> ffi::Diagnostic {
                     diagnostic.name = name;
                     BindStatus::UnknownWindowDefinition
                 }
+                WindowError::Frame(error) => window_frame_status(error),
+                WindowError::InheritedFrame(name) => {
+                    diagnostic.name = name;
+                    BindStatus::InheritedWindowFrame
+                }
                 WindowError::InheritedPartition => BindStatus::InheritedWindowPartition,
                 WindowError::InheritedOrder { name, parent } => {
                     diagnostic.name = name;
@@ -914,6 +948,51 @@ fn plan_named_windows(definitions: &[sql_parser::Node]) -> ffi::NamedWindowPlan 
         |error| diagnostic(BindError::Window(error)),
     );
     ffi::NamedWindowPlan { order, diagnostic }
+}
+
+fn window_frame_status(error: crate::window_frame::FrameError) -> ffi::BindStatus {
+    use crate::window_frame::FrameError;
+    match error {
+        FrameError::Syntax => ffi::BindStatus::WindowFrameSyntax,
+        FrameError::RangeOrder => ffi::BindStatus::WindowRangeOrder,
+        FrameError::InvalidUse => ffi::BindStatus::InvalidWindowUse,
+    }
+}
+
+fn canonical_window_frame(
+    frame: ffi::WindowFrame,
+    has_frame: bool,
+    between: bool,
+    written: bool,
+    order_keys: usize,
+    ignores_frame: bool,
+) -> ffi::WindowFrameResult {
+    use crate::window_frame::{ExplicitFrame, normalize};
+    let explicit = has_frame.then_some(ExplicitFrame {
+        unit: frame.unit,
+        start: frame.start,
+        end: between.then_some(frame.end),
+    });
+    match normalize(explicit, written, order_keys, ignores_frame) {
+        Ok(frame) => ffi::WindowFrameResult {
+            status: ffi::BindStatus::Bound,
+            frame: frame.into(),
+        },
+        Err(error) => ffi::WindowFrameResult {
+            status: window_frame_status(error),
+            frame,
+        },
+    }
+}
+
+impl From<crate::window_frame::Frame> for ffi::WindowFrame {
+    fn from(frame: crate::window_frame::Frame) -> Self {
+        Self {
+            unit: frame.unit,
+            start: frame.start,
+            end: frame.end,
+        }
+    }
 }
 
 unsafe fn bind_statement(
@@ -1518,11 +1597,18 @@ impl EncodedExpressions {
             crate::WindowFunction::PercentRank => ffi::WindowFunction::PercentRank,
             crate::WindowFunction::CumeDist => ffi::WindowFunction::CumeDist,
         };
-        let crate::BoundWindowSpec { partition, order, sort_text } = window.specification;
+        let crate::BoundWindowSpec { partition, order, sort_text, .. } = window.specification;
         let partition = partition.into_iter().map(|key| self.expression(key)).collect();
         let order = self.order(order);
         let index = self.windows.len();
-        self.windows.push(ffi::WindowBinding { function, partition, order, sort_text });
+        self.windows.push(ffi::WindowBinding {
+            function,
+            frame: window.frame.into(),
+            frame_written: window.frame_written,
+            partition,
+            order,
+            sort_text,
+        });
         index
     }
 

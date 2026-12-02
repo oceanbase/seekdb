@@ -594,6 +594,18 @@ pub(crate) fn window_function(expression: &Node) -> &Node {
 #[derive(Clone, Copy)]
 pub struct WindowSpec<'a>(pub(crate) &'a Node);
 
+pub struct WindowFrame<'a> {
+    pub unit: FrameUnit,
+    pub start: FrameEndpoint<'a>,
+    pub end: Option<FrameEndpoint<'a>>,
+}
+
+pub struct FrameEndpoint<'a> {
+    pub kind: FrameBound,
+    pub offset: Option<&'a Node>,
+    pub interval_unit: Option<&'a Node>,
+}
+
 impl<'a> WindowSpec<'a> {
     pub fn reference(self) -> Option<&'a Node> {
         window_has_reference(self.0).then(|| window_reference(self.0))
@@ -607,8 +619,23 @@ impl<'a> WindowSpec<'a> {
         window_order(self.0).iter().map(crate::query::sort_key)
     }
 
-    pub fn has_frame(self) -> bool {
-        window_has_frame(self.0)
+    pub fn frame(self) -> Option<WindowFrame<'a>> {
+        let frame = window_has_frame(self.0).then(|| window_frame(self.0))?;
+        let endpoint = |node| {
+            let kind = frame_bound(node);
+            let has_offset = matches!(kind, FrameBound::Preceding | FrameBound::Following);
+            FrameEndpoint {
+                kind,
+                offset: has_offset.then(|| frame_bound_offset(node)),
+                interval_unit: (has_offset && frame_bound_has_unit(node))
+                    .then(|| frame_bound_unit(node)),
+            }
+        };
+        Some(WindowFrame {
+            unit: frame_unit(frame),
+            start: endpoint(frame_start(frame)),
+            end: frame_has_end(frame).then(|| endpoint(frame_end(frame))),
+        })
     }
 }
 pub(crate) fn window_definition(expression: &Node) -> &Node {

@@ -32,6 +32,7 @@ mod tail;
 pub mod types;
 mod update;
 mod window;
+mod window_frame;
 
 #[cfg(test)]
 mod tests;

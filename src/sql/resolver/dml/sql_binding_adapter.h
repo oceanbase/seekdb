@@ -39,6 +39,7 @@ class ObRawExpr;
 class ObColumnRefRawExpr;
 class ObSQLSessionInfo;
 struct ObResolverParams;
+struct ObWindow;
 struct TableItem;
 struct ColumnItem;
 
@@ -58,6 +59,7 @@ int bind(const peg::Node &syntax, const ObResolverParams &params,
          rust::Slice<const ValuesTargetColumn> values_target = {},
          const InsertSelectUpdate *insert = nullptr, bool allow_found_rows = false);
 int report_error(const Diagnostic &result);
+void lower_window_frame(const WindowFrame &frame, ObWindow &window);
 
 int initialize_column(const share::schema::ObTableSchema &table_schema,
                       const share::schema::ObColumnSchemaV2 &column_schema,
