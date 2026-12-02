@@ -80,6 +80,7 @@ inline void *ob_realloc(void *ptr, const int64_t nbyte, const ObMemAttr &attr)
 }
 
 int64_t ob_malloc_usable_size(void *ptr);
+int64_t ob_malloc_aligned_usable_size(void *ptr, int64_t align);
 
 class MemoryUsageTracker
 {
@@ -157,6 +158,16 @@ public:
   {
     return ob_malloc(size, attr);
   }
+  using ObIAllocator::alloc_align;
+  bool supports_alloc_align(const int64_t align) const override
+  {
+    return lib::ObMallocAllocator::get_instance()->supports_alloc_align(align);
+  }
+  void *alloc_align(const int64_t size, const int64_t align) override
+  {
+    return ob_malloc_align(align, size, memattr_);
+  }
+  void free_align(void *ptr) override { ob_free_align(ptr); }
   void *realloc(const void *ptr, const int64_t size, const ObMemAttr &attr) override
   {
     return ob_realloc(const_cast<void *>(ptr), size, attr);
@@ -194,6 +205,36 @@ public:
     return ptr;
   }
 
+  bool supports_alloc_align(const int64_t align) const override
+  {
+    return is_valid_alloc_alignment(align) && align <= 16
+        && aligned_backing().supports_alloc_align(16);
+  }
+
+  void *alloc_align(const int64_t size, const int64_t align) override
+  {
+    return alloc_align(size, align, attr_);
+  }
+
+  void *alloc_align(const int64_t size, const int64_t align, const ObMemAttr &attr) override
+  {
+    if (!supports_alloc_align(align)) {
+      return nullptr;
+    }
+    void *ptr = aligned_backing().alloc_align(size, 16, attr);
+    live_bytes_.fetch_add(ob_malloc_aligned_usable_size(ptr, 16), std::memory_order_relaxed);
+    return ptr;
+  }
+
+  void free_align(void *ptr) override
+  {
+    if (ptr != nullptr) {
+      const int64_t size = ob_malloc_aligned_usable_size(ptr, 16);
+      aligned_backing().free_align(ptr);
+      live_bytes_.fetch_sub(size, std::memory_order_relaxed);
+    }
+  }
+
   void *realloc(const void *ptr, const int64_t size, const ObMemAttr &attr) override
   {
     return realloc_with_attr(const_cast<void *>(ptr), size, attr);
@@ -222,6 +263,11 @@ public:
   int64_t used() const override { return total(); }
 
 private:
+  ObIAllocator &aligned_backing() const
+  {
+    return backing_ == nullptr ? *lib::ObMallocAllocator::get_instance() : *backing_;
+  }
+
   void *realloc_with_attr(void *ptr, const int64_t size, const ObMemAttr &attr)
   {
     if (nullptr != ptr && 0 == size) {

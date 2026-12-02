@@ -21,6 +21,7 @@
 #include <inttypes.h>
 #include <assert.h>
 #include <string.h>
+#include <type_traits>
 #ifndef _WIN32
 #include <sys/mman.h>
 #endif
@@ -73,11 +74,16 @@ struct DefaultPageAllocator: public ObIAllocator
   {
     return ob_malloc(size, attr);
   }
-  void *alloc_page(const int64_t size)
+  using ObIAllocator::alloc_align;
+  bool supports_alloc_align(const int64_t align) const override
   {
-    return lib::ObMallocAllocator::get_instance()->alloc_aligned_16(size);
+    return lib::ObMallocAllocator::get_instance()->supports_alloc_align(align);
   }
-  int64_t page_alignment() const { return 16; }
+  void *alloc_align(const int64_t size, const int64_t align) override
+  {
+    return ob_malloc_align(align, size, attr_);
+  }
+  void free_align(void *ptr) override { ob_free_align(ptr); }
   void free(void *p) { ob_free(p); }
   void freed(const int64_t sz) {UNUSED(sz); /* mostly for effcient bulk stat reporting */ }
   void set_label(const lib::ObLabel &label) {attr_.label_ = label;};
@@ -128,14 +134,29 @@ struct ModulePageAllocator: public ObIAllocator
   {
     return nullptr == allocator_ ? ob_malloc(size, attr) : allocator_->alloc(size, attr);
   }
-  void *alloc_page(const int64_t size)
+  bool supports_alloc_align(const int64_t align) const override
   {
-    return nullptr == allocator_
-        ? lib::ObMallocAllocator::get_instance()->alloc_aligned_16(size) : alloc(size);
+    return allocator_ == nullptr
+        ? lib::ObMallocAllocator::get_instance()->supports_alloc_align(align)
+        : allocator_->supports_alloc_align(align);
   }
-  int64_t page_alignment() const
+  void *alloc_align(const int64_t size, const int64_t align) override
   {
-    return nullptr == allocator_ ? 16 : 1;
+    return allocator_ != nullptr && !attr_.label_.is_valid() && attr_.ctx_id_ == 0
+        ? allocator_->alloc_align(size, align) : alloc_align(size, align, attr_);
+  }
+  void *alloc_align(const int64_t size, const int64_t align, const ObMemAttr &attr) override
+  {
+    return allocator_ == nullptr
+        ? ob_malloc_align(align, size, attr) : allocator_->alloc_align(size, align, attr);
+  }
+  void free_align(void *ptr) override
+  {
+    if (allocator_ == nullptr) {
+      ob_free_align(ptr);
+    } else {
+      allocator_->free_align(ptr);
+    }
   }
   void free(void *p)
   {
@@ -169,12 +190,7 @@ class PageArena
 {
 private: // types
   typedef PageArena<CharT, PageAllocatorT> Self;
-  // Page backings can opt in by supplying both the allocation and its alignment.
-  static constexpr bool HAS_ALIGNED_PAGE_BACKING =
-      requires (PageAllocatorT &allocator, const PageAllocatorT &const_allocator, int64_t size) {
-        allocator.alloc_page(size);
-        const_allocator.page_alignment();
-      };
+  static constexpr bool HAS_ALLOCATOR_INTERFACE = std::is_base_of_v<ObIAllocator, PageAllocatorT>;
 
   struct Page
   {
@@ -323,12 +339,21 @@ private: // helpers
     return page;
   }
 
+  bool supports_aligned_pages() const
+  {
+    if constexpr (HAS_ALLOCATOR_INTERFACE) {
+      return page_allocator_.supports_alloc_align(16);
+    }
+    return false;
+  }
+
   Page *alloc_new_page(const int64_t sz)
   {
     Page *page = NULL;
     void *ptr;
-    if constexpr (HAS_ALIGNED_PAGE_BACKING) {
-      ptr = page_allocator_.alloc_page(sz);
+    if constexpr (HAS_ALLOCATOR_INTERFACE) {
+      ptr = supports_aligned_pages()
+          ? page_allocator_.alloc_align(sz, 16) : page_allocator_.alloc(sz);
     } else {
       ptr = page_allocator_.alloc(sz);
     }
@@ -352,6 +377,12 @@ private: // helpers
   {
     if (memory_sanity_enabled()) {
       memory_sanity_unpoison(page->data(), sanity_page_end(page) - page->data());
+    }
+    if constexpr (HAS_ALLOCATOR_INTERFACE) {
+      if (supports_aligned_pages()) {
+        page_allocator_.free_align(page);
+        return;
+      }
     }
     page_allocator_.free(page);
   }
@@ -617,10 +648,8 @@ public: // API
         ret = alloc_aligned_from_page(cur_page_, sz, alignment, consumed_size);
         if (NULL == ret) {
           int64_t padding = alignment - 1;
-          if constexpr (HAS_ALIGNED_PAGE_BACKING) {
-            if (alignment <= page_allocator_.page_alignment()) {
-              padding = (alignment - (sizeof(Page) & (alignment - 1))) & (alignment - 1);
-            }
+          if (alignment <= 16 && supports_aligned_pages()) {
+            padding = (alignment - (sizeof(Page) & (alignment - 1))) & (alignment - 1);
           }
           const int64_t required_size = sz + padding;
           if (is_normal_overflow(required_size)) {
@@ -994,8 +1023,16 @@ public:
     UNUSED(attr);
     return alloc(size);
   }
-  virtual void *alloc_aligned(const int64_t sz, const int64_t align)
+  using ObIAllocator::alloc_align;
+  bool supports_alloc_align(const int64_t align) const override
   {
+    return align < UINT32_MAX && is_valid_alloc_alignment(align);
+  }
+  void *alloc_align(const int64_t sz, const int64_t align) override
+  {
+    if (!supports_alloc_align(align)) {
+      return nullptr;
+    }
     const int64_t old_total = arena_.total();
     void *ptr = arena_.alloc_aligned(sz, align);
     update_tracker(arena_.total() - old_total);
@@ -1088,6 +1125,14 @@ public:
   {
     ObSpinLockGuard guard(lock_);
     return arena_.alloc(sz, attr);
+  }
+  using ObIAllocator::alloc_align;
+  bool supports_alloc_align(const int64_t align) const override
+  { return arena_.supports_alloc_align(align); }
+  void *alloc_align(const int64_t size, const int64_t align) override
+  {
+    ObSpinLockGuard guard(lock_);
+    return arena_.alloc_align(size, align);
   }
   //[[deprecated("Arena is not allowed to call free(ptr), use clear() instead")]]
   void free(void *ptr) override

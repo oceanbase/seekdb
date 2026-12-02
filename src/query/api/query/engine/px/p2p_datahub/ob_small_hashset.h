@@ -168,7 +168,7 @@ private:
     int ret = OB_SUCCESS;
     uint64_t new_capacity = normalize_capacity(capacity);
     void *buf = nullptr;
-    if (OB_ISNULL(buf = alloc_.alloc_aligned(sizeof(bucket_t) * new_capacity, CACHE_LINE_SIZE))) {
+    if (OB_ISNULL(buf = alloc_.alloc_align(sizeof(bucket_t) * new_capacity, CACHE_LINE_SIZE))) {
       ret = OB_ALLOCATE_MEMORY_FAILED;
       COMMON_LOG(WARN, "failed to allocate bucket memory", K(new_capacity));
     } else {

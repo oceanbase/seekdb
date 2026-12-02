@@ -51,6 +51,29 @@ public:
     return ptr;
   }
 
+  using ObIAllocator::alloc_align;
+  bool supports_alloc_align(const int64_t align) const override
+  {
+    return is_valid_alloc_alignment(align) && align <= 16;
+  }
+
+  void *alloc_align(const int64_t size, const int64_t align) override
+  {
+    if (!supports_alloc_align(align)) {
+      return nullptr;
+    }
+    void *ptr = lib::ObMallocAllocator::get_instance()->alloc_align(size, 16);
+    tracker_.alloc(tracked_size(ob_malloc_aligned_usable_size(ptr, 16)));
+    return ptr;
+  }
+
+  void free_align(void *ptr) override
+  {
+    const int64_t size = tracked_size(ob_malloc_aligned_usable_size(ptr, 16));
+    lib::ObMallocAllocator::get_instance()->free_align(ptr);
+    tracker_.free(size);
+  }
+
   void *realloc(const void *ptr, const int64_t size, const ObMemAttr &attr) override
   {
     void *old_ptr = const_cast<void *>(ptr);
@@ -84,7 +107,11 @@ public:
 private:
   static int64_t block_size(void *ptr)
   {
-    const int64_t size = ob_malloc_usable_size(ptr);
+    return tracked_size(ob_malloc_usable_size(ptr));
+  }
+
+  static int64_t tracked_size(const int64_t size)
+  {
     return size >= ObChunkDatumStore::MIN_BLOCK_SIZE ? size : 0;
   }
 

@@ -16,7 +16,7 @@
 #ifndef OCEANBASE_COMMON_IALLOCATOR_H_
 #define OCEANBASE_COMMON_IALLOCATOR_H_
 
-#include "lib/alloc/ob_iallocator.h"  // ObIAllocator/ObAllocAlign interface has been moved down to alloc layer (breaks the alloc->allocator cycle)
+#include "lib/alloc/ob_iallocator.h"
 
 namespace oceanbase
 {
@@ -37,6 +37,18 @@ public:
   }
   virtual void *alloc(const int64_t sz)
   { return NULL == alloc_ ? NULL : alloc_->alloc(sz); }
+  bool supports_alloc_align(const int64_t align) const override
+  { return alloc_ != nullptr && alloc_->supports_alloc_align(align); }
+  void *alloc_align(const int64_t size, const int64_t align) override
+  { return alloc_ == nullptr ? nullptr : alloc_->alloc_align(size, align); }
+  void *alloc_align(const int64_t size, const int64_t align, const ObMemAttr &attr) override
+  { return alloc_ == nullptr ? nullptr : alloc_->alloc_align(size, align, attr); }
+  void free_align(void *ptr) override
+  {
+    if (alloc_ != nullptr) {
+      alloc_->free_align(ptr);
+    }
+  }
   virtual void* realloc(const void *ptr, const int64_t size, const ObMemAttr &attr)
   { return NULL == alloc_ ? NULL : alloc_->realloc(ptr, size, attr); }
 
@@ -85,6 +97,9 @@ public:
   ObWrapperAllocatorWithAttr(): ObWrapperAllocator(), mem_attr_() {};
   virtual ~ObWrapperAllocatorWithAttr() {};
   virtual void *alloc(const int64_t sz) { return ObWrapperAllocator::alloc(sz, mem_attr_); };
+  using ObWrapperAllocator::alloc_align;
+  void *alloc_align(const int64_t size, const int64_t align) override
+  { return ObWrapperAllocator::alloc_align(size, align, mem_attr_); }
   const ObMemAttr &get_attr() const { return mem_attr_; }
   void set_attr(const ObMemAttr &attr) { mem_attr_ = attr; }
 private:

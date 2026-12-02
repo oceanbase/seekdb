@@ -19,7 +19,11 @@
 #include "ob_malloc_allocator.h"
 #include "lib/allocator/ob_jemalloc.h"
 
+#include <algorithm>
 #include <cstdlib>
+#if defined(_WIN32)
+#include <malloc.h>
+#endif
 
 using namespace oceanbase::lib;
 using namespace oceanbase::common;
@@ -45,19 +49,33 @@ void *ObMallocAllocator::alloc(const int64_t size,
   return size > 0 ? realloc(NULL, size, attr) : NULL;
 }
 
-void *ObMallocAllocator::alloc_aligned_16(const int64_t size)
+bool ObMallocAllocator::supports_alloc_align(const int64_t align) const
 {
-  if (size <= 0 || static_cast<uint64_t>(size) > SIZE_MAX) {
+  return is_valid_alloc_alignment(align) && static_cast<uint64_t>(align) <= SIZE_MAX;
+}
+
+void *ObMallocAllocator::alloc_align(const int64_t size, const int64_t align)
+{
+  if (size <= 0 || static_cast<uint64_t>(size) > SIZE_MAX || !supports_alloc_align(align)) {
     return nullptr;
   }
+  const size_t alignment = std::max(static_cast<size_t>(align), sizeof(void *));
 #if defined(OB_HAVE_BUNDLED_JEMALLOC) && !defined(OB_USE_ASAN)
-  return jemalloc_memalign(16, static_cast<size_t>(size));
-#elif defined(_WIN64)
-  // The Windows x64 CRT already provides 16-byte alignment.
-  return alloc(size);
+  return jemalloc_memalign(alignment, static_cast<size_t>(size));
+#elif defined(_WIN32)
+  return ::_aligned_malloc(static_cast<size_t>(size), alignment);
 #else
   void *ptr = nullptr;
-  return 0 == ::posix_memalign(&ptr, 16, static_cast<size_t>(size)) ? ptr : nullptr;
+  return 0 == ::posix_memalign(&ptr, alignment, static_cast<size_t>(size)) ? ptr : nullptr;
+#endif
+}
+
+void ObMallocAllocator::free_align(void *ptr)
+{
+#if defined(_WIN32) && (!defined(OB_HAVE_BUNDLED_JEMALLOC) || defined(OB_USE_ASAN))
+  ::_aligned_free(ptr);
+#else
+  free(ptr);
 #endif
 }
 

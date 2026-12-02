@@ -16,6 +16,7 @@
 
 #include "ob_malloc.h"
 #include <inttypes.h>
+#include <algorithm>
 #include <cstdlib>
 #include <cstring>
 #if defined(__linux__)
@@ -128,6 +129,17 @@ int64_t oceanbase::common::ob_malloc_usable_size(void *ptr)
   return usable_size;
 }
 
+int64_t oceanbase::common::ob_malloc_aligned_usable_size(void *ptr, const int64_t align)
+{
+#if defined(_WIN32) && (!defined(OB_HAVE_BUNDLED_JEMALLOC) || defined(OB_USE_ASAN))
+  const size_t alignment = std::max(static_cast<size_t>(align), sizeof(void *));
+  return ptr == nullptr ? 0 : static_cast<int64_t>(::_aligned_msize(ptr, alignment, 0));
+#else
+  UNUSED(align);
+  return ob_malloc_usable_size(ptr);
+#endif
+}
+
 
 int oceanbase::common::ObMemBuf::ensure_space(const int64_t size, const lib::ObLabel &label)
 {
@@ -170,13 +182,12 @@ void *oceanbase::common::ob_malloc_align(const int64_t alignment, const int64_t 
 void *oceanbase::common::ob_malloc_align(const int64_t align, const int64_t nbyte,
                                          const ObMemAttr &attr)
 {
-  return ObAllocAlign::alloc_align(nbyte, align,
-      [](const int64_t size, const ObMemAttr &attr){ return ob_malloc(size, attr); }, attr);
+  return lib::ObMallocAllocator::get_instance()->alloc_align(nbyte, align, attr);
 }
 
 void oceanbase::common::ob_free_align(void *ptr)
 {
-  ObAllocAlign::free_align(ptr, [](void *ptr){ ob_free(ptr); });
+  lib::ObMallocAllocator::get_instance()->free_align(ptr);
 }
 
 
