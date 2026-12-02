@@ -152,8 +152,8 @@ int get_chained_hash_value(const bool inited, const Key &key, Node *bucket, Valu
 // Every lock/cond type used here (obutil::Mutex, obutil::Cond, ObRWLock,
 // SpinRWLock, ob_pthread_spinlock_t, NLock/NCond) is ready after construction
 // and needs no explicit init/destroy — except the spin lock, whose POSIX
-// native init goes through the ob_pthread_spin_* compat layer. The generic
-// fallbacks below cover everything else.
+// native init goes through the ob_pthread_spin_* compat layer (it backs
+// SimpleAllocer's default DefendMode). The generic fallbacks cover the rest.
 inline int init_hash_sync(ob_pthread_spinlock_t &value) { return ob_pthread_spin_init(&value, PTHREAD_PROCESS_PRIVATE); }
 inline void destroy_hash_sync(ob_pthread_spinlock_t &value) { ob_pthread_spin_destroy(&value); }
 template <typename T> inline int init_hash_sync(T &) { return 0; }
@@ -636,9 +636,13 @@ struct LatchReadWriteDefendMode
   typedef NBroadCaster cond_broadcaster;
 };
 
-// On macOS and Windows, pthread_rwlock has known issues that can cause deadlocks or EINVAL.
-// Use mutex-based locking as a safer alternative (sacrifices some read concurrency for stability).
-#if defined(__APPLE__) || defined(_WIN32)
+// macOS pthread_rwlock has known issues that can cause deadlocks or EINVAL,
+// so it keeps mutex-based locking as a safer alternative (sacrifices some read
+// concurrency for stability). Windows used to take the same fallback because
+// pthreads4w's rwlock was buggy; with devdeps-pthreads removed, its ObRWLock
+// is std::shared_mutex (SRWLOCK) and rejoins the rwlock branch with real read
+// concurrency, matching the Linux semantics.
+#if defined(__APPLE__)
 struct ReadWriteDefendMode
 {
   typedef MutexLocker readlocker;   // Use mutex for read (safe, but no concurrent reads)
