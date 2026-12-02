@@ -349,6 +349,11 @@ mod ffi {
         NthValue,
         Lead,
         Lag,
+        Count,
+        Sum,
+        Avg,
+        Min,
+        Max,
     }
 
     struct WindowFrame {
@@ -366,9 +371,10 @@ mod ffi {
         function: WindowFunction,
         frame: WindowFrame,
         frame_written: bool,
-        argument_count: u8,
+        argument_count: usize,
         from_first: bool,
         ignore_nulls: bool,
+        distinct: bool,
         first_argument: usize,
         partition: Vec<ExpressionBinding>,
         order: Vec<OrderBinding>,
@@ -1656,6 +1662,7 @@ fn empty_insert_source(kind: ffi::InsertSourceKind) -> ffi::InsertSourceBinding 
 
 impl EncodedExpressions {
     fn window(&mut self, window: crate::Window) -> usize {
+        use crate::AggregateFunction;
         let function = match window.function {
             crate::WindowFunction::RowNumber => ffi::WindowFunction::RowNumber,
             crate::WindowFunction::Rank => ffi::WindowFunction::Rank,
@@ -1667,8 +1674,15 @@ impl EncodedExpressions {
             | crate::WindowFunction::NthValue => ffi::WindowFunction::NthValue,
             crate::WindowFunction::Lead => ffi::WindowFunction::Lead,
             crate::WindowFunction::Lag => ffi::WindowFunction::Lag,
+            crate::WindowFunction::Aggregate(function) => match function {
+                AggregateFunction::Count => ffi::WindowFunction::Count,
+                AggregateFunction::Sum => ffi::WindowFunction::Sum,
+                AggregateFunction::Avg => ffi::WindowFunction::Avg,
+                AggregateFunction::Min => ffi::WindowFunction::Min,
+                AggregateFunction::Max => ffi::WindowFunction::Max,
+            },
         };
-        let argument_count = window.arguments.len() as u8;
+        let argument_count = window.arguments.len();
         let mut operands = window.arguments;
         operands.extend(window.frame_offsets.into_iter().flatten().map(|offset| *offset));
         let first_argument = self.push_operands(operands);
@@ -1683,6 +1697,7 @@ impl EncodedExpressions {
             argument_count,
             from_first: window.from_first,
             ignore_nulls: window.ignore_nulls,
+            distinct: window.distinct,
             first_argument,
             partition,
             order,

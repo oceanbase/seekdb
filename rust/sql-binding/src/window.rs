@@ -15,6 +15,7 @@
 use sql_parser::{AggregateQuantifier, FrameUnit, Node, NodeKind, NthOrigin, NullTreatment};
 use sql_parser::{expression::WindowSpec, query::SortDirection};
 
+use crate::aggregate::{self, AggregateFunction, AggregateInput};
 use crate::scalar::{MAX_EXPRESSION_DEPTH, OperandInput};
 use crate::types::{ColumnType, ScalarType};
 use crate::window_frame::{self, BoundFrame, ExplicitFrame, Frame, FrameError, FrameInput};
@@ -36,6 +37,7 @@ pub enum WindowFunction {
     NthValue,
     Lead,
     Lag,
+    Aggregate(AggregateFunction),
 }
 
 impl WindowFunction {
@@ -44,12 +46,16 @@ impl WindowFunction {
             Self::Ntile | Self::FirstValue | Self::LastValue => count == 1,
             Self::NthValue => count == 2,
             Self::Lead | Self::Lag => (1..=3).contains(&count),
+            Self::Aggregate(_) => true,
             _ => count == 0,
         }
     }
 
     fn uses_frame(self) -> bool {
-        matches!(self, Self::FirstValue | Self::LastValue | Self::NthValue)
+        matches!(
+            self,
+            Self::FirstValue | Self::LastValue | Self::NthValue | Self::Aggregate(_)
+        )
     }
 
     fn requires_constant(self, index: usize) -> bool {
@@ -61,6 +67,8 @@ impl WindowFunction {
 pub struct Window {
     pub function: WindowFunction,
     pub arguments: Vec<Expression>,
+    pub(crate) distinct: bool,
+    ty: Option<ColumnType>,
     pub specification: BoundWindowSpec,
     pub frame: Frame,
     pub frame_offsets: [Option<Box<Expression>>; 2],
@@ -96,6 +104,10 @@ pub enum WindowError {
 }
 
 impl Window {
+    pub(crate) fn ty(&self) -> Option<ColumnType> {
+        self.ty
+    }
+
     pub(crate) fn expressions(&self) -> impl Iterator<Item = &Expression> {
         self.arguments
             .iter()
@@ -103,22 +115,26 @@ impl Window {
             .chain(self.specification.order.iter().map(|key| &key.expression))
             .chain(self.frame_offsets.iter().flatten().map(Box::as_ref))
     }
+}
 
-    pub(crate) fn ty(&self) -> Option<ColumnType> {
-        let (scalar, precision, scale, length, nullable) = match self.function {
-            WindowFunction::PercentRank | WindowFunction::CumeDist => {
-                (ScalarType::Float64, -1, -1, -1, false)
-            }
-            WindowFunction::Ntile => (ScalarType::Signed64, 20, 0, 20, true),
-            WindowFunction::FirstValue | WindowFunction::LastValue | WindowFunction::NthValue => {
-                let mut ty = self.arguments.first()?.scalar_type()?;
+impl WindowFunction {
+    fn result_type(
+        self,
+        arguments: &[Expression],
+        context: QueryContext<'_>,
+    ) -> Option<ColumnType> {
+        let (scalar, precision, scale, length, nullable) = match self {
+            Self::PercentRank | Self::CumeDist => (ScalarType::Float64, -1, -1, -1, false),
+            Self::Ntile => (ScalarType::Signed64, 20, 0, 20, true),
+            Self::FirstValue | Self::LastValue | Self::NthValue | Self::Lead | Self::Lag => {
+                let mut ty = arguments.first()?.scalar_type()?;
                 ty.nullable = true;
                 return Some(ty);
             }
-            WindowFunction::Lead | WindowFunction::Lag => {
-                return offset_value_type(&self.arguments).flatten();
+            Self::Aggregate(function) => {
+                return aggregate::result_type(function, arguments.first(), context);
             }
-            WindowFunction::RowNumber | WindowFunction::Rank | WindowFunction::DenseRank => {
+            Self::RowNumber | Self::Rank | Self::DenseRank => {
                 (ScalarType::Unsigned64, 20, 0, 20, false)
             }
         };
@@ -178,7 +194,20 @@ impl<'sql> WindowInput<'sql> {
             NodeKind::NthValue => WindowFunction::NthValue,
             NodeKind::Lead => WindowFunction::Lead,
             NodeKind::Lag => WindowFunction::Lag,
-            _ => return None,
+            _ => {
+                let aggregate = AggregateInput::read(call, context, depth)?;
+                return Some(Self {
+                    function: WindowFunction::Aggregate(aggregate.function),
+                    name: call.call_name().as_bytes(),
+                    argument_count: arguments.len(),
+                    arguments: aggregate.arguments,
+                    quantifier,
+                    specification: WindowSpecInput::read(spec, context, depth + 1, true)?,
+                    from_first: true,
+                    ignore_nulls: false,
+                    nonconstant_position: false,
+                });
+            }
         };
         let argument_count = arguments.len();
         let mut inputs = Vec::new();
@@ -236,10 +265,31 @@ impl<'sql> WindowInput<'sql> {
                 self.name.to_vec(),
             )));
         }
-        if self.quantifier != AggregateQuantifier::Default {
+        if self.quantifier != AggregateQuantifier::Default
+            && !matches!(self.function, WindowFunction::Aggregate(_))
+        {
             return Err(BindError::Window(WindowError::ArgumentQuantifier(
                 self.name.to_vec(),
             )));
+        }
+        let distinct = self.quantifier == AggregateQuantifier::Distinct;
+        if distinct
+            && matches!(
+                self.function,
+                WindowFunction::Aggregate(
+                    AggregateFunction::Count | AggregateFunction::Sum | AggregateFunction::Avg
+                )
+            )
+            && (self.specification.frame.is_some()
+                || !self.specification.order.is_empty()
+                || self.specification.reference.is_some_and(|reference| {
+                    scope.named_windows.iter().any(|window| {
+                        reference.eq_ignore_ascii_case(window.name)
+                            && !window.specification.order.is_empty()
+                    })
+                }))
+        {
+            return Ok(None);
         }
         let inputs = Namespace {
             query_windows: false,
@@ -249,6 +299,7 @@ impl<'sql> WindowInput<'sql> {
         let mut unresolved_name = None;
         for argument in &self.arguments {
             match argument.bind(&inputs, context, location, catalog) {
+                Ok(Some(Expression::Row(_))) => return Ok(None),
                 Ok(Some(argument)) => arguments.push(argument),
                 Ok(None) => return Ok(None),
                 Err(error) if is_name_error(&error) => {
@@ -285,15 +336,21 @@ impl<'sql> WindowInput<'sql> {
                 precision: 1,
             });
         }
-        if matches!(self.function, WindowFunction::Lead | WindowFunction::Lag)
+        let ty = if matches!(self.function, WindowFunction::Lead | WindowFunction::Lag)
             && arguments.len() == 3
-            && offset_value_type(&arguments).is_none()
         {
-            return Ok(None);
-        }
+            let Some(ty) = offset_value_type(&arguments) else {
+                return Ok(None);
+            };
+            ty
+        } else {
+            self.function.result_type(&arguments, context)
+        };
         Ok(Some(Expression::Window(Box::new(Window {
             function: self.function,
             arguments,
+            distinct,
+            ty,
             specification: specification.keys,
             frame: specification.frame.shape,
             frame_offsets: specification.frame.offsets,
@@ -305,13 +362,8 @@ impl<'sql> WindowInput<'sql> {
 }
 
 fn offset_value_type(arguments: &[Expression]) -> Option<Option<ColumnType>> {
-    let value = arguments.first()?;
-    let value_type = value.scalar_type();
-    let Some(default) = arguments.get(2) else {
-        return Some(value_type.map(|ty| ColumnType {
-            nullable: true,
-            ..ty
-        }));
+    let [value, _, default] = arguments else {
+        return None;
     };
     let input = |value: &Expression| {
         if crate::set::is_null_output(value) {

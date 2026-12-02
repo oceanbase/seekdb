@@ -21,7 +21,7 @@ use crate::{
     QueryContext,
 };
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum AggregateFunction {
     Count,
     Sum,
@@ -39,9 +39,9 @@ pub struct Aggregate {
 }
 
 pub(crate) struct AggregateInput<'sql> {
-    function: AggregateFunction,
+    pub(crate) function: AggregateFunction,
     distinct: bool,
-    arguments: Vec<OperandInput<'sql>>,
+    pub(crate) arguments: Vec<OperandInput<'sql>>,
 }
 
 impl<'sql> AggregateInput<'sql> {
@@ -138,7 +138,7 @@ impl<'sql> AggregateInput<'sql> {
     }
 }
 
-fn result_type(
+pub(crate) fn result_type(
     function: AggregateFunction,
     argument: Option<&Expression>,
     context: QueryContext<'_>,

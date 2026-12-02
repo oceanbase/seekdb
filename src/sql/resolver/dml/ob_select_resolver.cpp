@@ -1444,6 +1444,8 @@ struct BoundExpressions {
   int share(ObRawExpr *&expr);
   int lower_operation(const binding::OperationBinding &operation, ObRawExpr *&expr);
   int lower_aggregate(const binding::OperationBinding &operation, ObItemType type, ObRawExpr *&expr);
+  int create_aggregate(ObItemType type, size_t first, size_t count,
+                       bool distinct, ObAggFunRawExpr *&aggregate);
   int lower_order(const binding::OrderBinding &key, OrderItem &item);
   int lower_limit();
   int lower_operands(const binding::OperationBinding &operation, ObOpRawExpr &expr);
@@ -1640,6 +1642,11 @@ int BoundExpressions::lower_window(const binding::WindowBinding &window, ObRawEx
     case binding::WindowFunction::NthValue: type = T_WIN_FUN_NTH_VALUE; break;
     case binding::WindowFunction::Lead: type = T_WIN_FUN_LEAD; break;
     case binding::WindowFunction::Lag: type = T_WIN_FUN_LAG; break;
+    case binding::WindowFunction::Count: type = T_FUN_COUNT; break;
+    case binding::WindowFunction::Sum: type = T_FUN_SUM; break;
+    case binding::WindowFunction::Avg: type = T_FUN_AVG; break;
+    case binding::WindowFunction::Min: type = T_FUN_MIN; break;
+    case binding::WindowFunction::Max: type = T_FUN_MAX; break;
   }
   CK(stmt.is_select_stmt(), type != T_INVALID);
   ObWinFunRawExpr *result = nullptr;
@@ -1653,10 +1660,16 @@ int BoundExpressions::lower_window(const binding::WindowBinding &window, ObRawEx
   }
   const size_t first = window.first_argument;
   CK(first <= bound.operands.size(), window.argument_count <= bound.operands.size() - first);
-  for (size_t i = 0; OB_SUCC(ret) && i < window.argument_count; ++i) {
-    ObRawExpr *argument = nullptr;
-    OZ(lower(bound.operands[first + i], argument));
-    OZ(result->get_func_params().push_back(argument));
+  if (IS_AGGR_FUN(type)) {
+    ObAggFunRawExpr *aggregate = nullptr;
+    OZ(create_aggregate(type, first, window.argument_count, window.distinct, aggregate));
+    OX(result->set_agg_expr(aggregate));
+  } else {
+    for (size_t i = 0; OB_SUCC(ret) && i < window.argument_count; ++i) {
+      ObRawExpr *argument = nullptr;
+      OZ(lower(bound.operands[first + i], argument));
+      OZ(result->get_func_params().push_back(argument));
+    }
   }
   for (const auto &key : window.partition) {
     if (OB_FAIL(ret)) { break; }
@@ -1847,8 +1860,17 @@ int BoundExpressions::lower_aggregate(const binding::OperationBinding &operation
   int ret = OB_SUCCESS;
   ObAggFunRawExpr *aggregate = nullptr;
   CK(stmt.is_select_stmt());
-  const size_t first = operation.first_operand;
-  const size_t count = operation.operand_count;
+  OZ(create_aggregate(type, operation.first_operand, operation.operand_count,
+                      operation.distinct, aggregate));
+  OZ(static_cast<ObSelectResolver &>(resolver).add_aggr_expr(aggregate));
+  OX(expr = aggregate);
+  return ret;
+}
+
+int BoundExpressions::create_aggregate(ObItemType type, size_t first, size_t count,
+                                       bool distinct, ObAggFunRawExpr *&aggregate)
+{
+  int ret = OB_SUCCESS;
   CK(first <= bound.operands.size(), count <= bound.operands.size() - first);
   OZ(params.expr_factory_->create_raw_expr(type, aggregate));
   for (size_t i = 0; OB_SUCC(ret) && i < count; ++i) {
@@ -1856,10 +1878,8 @@ int BoundExpressions::lower_aggregate(const binding::OperationBinding &operation
     OZ(lower(bound.operands[first + i], argument));
     OZ(aggregate->add_real_param_expr(argument));
   }
-  OX(aggregate->set_param_distinct(operation.distinct));
+  OX(aggregate->set_param_distinct(distinct));
   OZ(aggregate->get_relation_ids().add_member(0));
-  OZ(static_cast<ObSelectResolver &>(resolver).add_aggr_expr(aggregate));
-  OX(expr = aggregate);
   return ret;
 }
 
