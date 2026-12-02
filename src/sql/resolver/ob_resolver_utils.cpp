@@ -5133,6 +5133,24 @@ int ObResolverUtils::revert_external_param_info(ExternalParams &param_infos, ObR
   return ret;
 }
 
+int ObResolverUtils::register_dynamic_sql_parameter(ExternalParams &params,
+                                                   ObConstRawExpr &expr,
+                                                   int64_t &prepare_param_count)
+{
+  int ret = OB_SUCCESS;
+  // A PL SQL request already has parameter indices. Register each input once.
+  for (int64_t i = 0; OB_SUCC(ret) && i < params.count(); ++i) {
+    const ObRawExpr *original = params.at(i).element<0>();
+    CK(OB_NOT_NULL(original));
+    if (OB_SUCC(ret) && original->same_as(expr)) {
+      return ret;
+    }
+  }
+  OZ(params.push_back(ExternalParamInfo(&expr, &expr, 1)));
+  OX(++prepare_param_count);
+  return ret;
+}
+
 int ObResolverUtils::resolve_external_param_info(ExternalParams &param_infos,
                                                  const ObSQLSessionInfo &session_info,
                                                  ObRawExprFactory &expr_factory,

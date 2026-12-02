@@ -25,6 +25,43 @@ use std::convert::Infallible;
 struct TestCatalog;
 
 #[test]
+fn view_binding_checks_parameter_and_variable_uses_in_resolution_order() {
+    let context = QueryContext { view_definition: true, ..QueryContext::default() };
+    for sql in [
+        b"SELECT ?".as_slice(),
+        b"SELECT EXISTS(SELECT ?)",
+        b"SELECT @value",
+        b"SELECT @@sql_mode",
+        b"SELECT ? AS value, missing FROM db.tab",
+        b"SELECT id FROM db.tab ORDER BY ?",
+    ] {
+        let parsed = parse_query(sql);
+        assert!(matches!(
+            bind_query(parsed.root(), sql, context, &TestCatalog),
+            Err(BindError::ViewVariable)
+        ), "{}", String::from_utf8_lossy(sql));
+    }
+
+    let sql = b"SELECT missing, ? FROM db.tab";
+    let parsed = parse_query(sql);
+    assert!(matches!(
+        bind_query(parsed.root(), sql, context, &TestCatalog),
+        Err(BindError::UnknownColumn(name, ColumnScope::FieldList)) if name == b"missing"
+    ));
+
+    let sql = b"SELECT '?' AS spelling LIMIT ?";
+    let parsed = parse_query(sql);
+    let bound = bind_query(parsed.root(), sql, context, &TestCatalog).unwrap().unwrap();
+    assert!(matches!(bound.projection[0].expression, Expression::Literal(_)));
+    assert!(matches!(bound.limit.unwrap().count.expression, Expression::Parameter(_)));
+
+    let sql = b"SELECT ?";
+    let parsed = parse_query(sql);
+    let bound = bind_query(parsed.root(), sql, QueryContext::default(), &TestCatalog).unwrap().unwrap();
+    assert!(matches!(bound.projection[0].expression, Expression::Parameter(_)));
+}
+
+#[test]
 fn stored_views_bind_in_their_own_scope_and_reject_cycles() {
     struct ViewCatalog;
 

@@ -1171,6 +1171,7 @@ int binding::bind(const peg::Node &syntax, const ObResolverParams &params,
           : params.is_prepare_stage_ ? OrderParameterMode::Prepare : OrderParameterMode::Constant,
       mysql_dates,
       static_cast<uint16_t>(params.is_in_sys_view_ ? ObCharset::get_system_collation() : collation),
+      params.is_from_create_view_,
       params.session_info_->get_sql_mode()};
   peg::StackBounds view_stack{};
   if (catalog.allow_views()) {
@@ -1230,6 +1231,8 @@ int binding::report_error(const Diagnostic &result)
       return report_select_options_error(result.status);
     case Status::MissingParameter:
       return OB_ERR_BIND_VARIABLE_NOT_EXIST;
+    case Status::ViewVariable:
+      return OB_ERR_VIEW_SELECT_CONTAIN_QUESTIONMARK;
     case Status::QualifiedUsingColumn:
       return OB_ERR_QUALIFIER_EXISTS_FOR_USING_COLUMN;
     case Status::InvalidAggregate:
@@ -2436,8 +2439,13 @@ int lower_bound_parameter(const binding::ExpressionBinding &expression, ObResolv
     expr->set_meta_type(meta);
     expr->set_expr_obj_meta(meta);
     if (!params.external_param_info_.need_clear_) {
-      OZ(ObResolverUtils::resolve_external_param_info(params.external_param_info_,
-          *params.session_info_, *params.expr_factory_, params.prepare_param_count_, output));
+      if (params.is_dynamic_sql_ && params.session_info_->get_pl_context() != nullptr) {
+        OZ(ObResolverUtils::register_dynamic_sql_parameter(
+            params.external_param_info_, *expr, params.prepare_param_count_));
+      } else {
+        OZ(ObResolverUtils::resolve_external_param_info(params.external_param_info_,
+            *params.session_info_, *params.expr_factory_, params.prepare_param_count_, output));
+      }
     }
   } else {
     CK(OB_NOT_NULL(params.param_list_), index < static_cast<uint64_t>(params.param_list_->count()));

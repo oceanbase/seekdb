@@ -82,6 +82,7 @@ mod ffi {
         Unsupported,
         InvalidSourceSpan,
         MissingParameter,
+        ViewVariable,
         NoDatabase,
         SafeUpdatesRequiresFilter,
         MissingTable,
@@ -706,6 +707,7 @@ mod ffi {
         order_parameter: OrderParameterMode,
         mysql_dates: bool,
         cast_default_collation: u16,
+        view_definition: bool,
         sql_mode: u64,
     }
 
@@ -1036,6 +1038,7 @@ fn diagnostic(error: BindError<i32>) -> ffi::Diagnostic {
         }
         BindError::InvalidSourceSpan => BindStatus::InvalidSourceSpan,
         BindError::MissingParameter => BindStatus::MissingParameter,
+        BindError::ViewVariable => BindStatus::ViewVariable,
         BindError::NoDatabase => BindStatus::NoDatabase,
         BindError::SafeUpdatesRequiresFilter => BindStatus::SafeUpdatesRequiresFilter,
         BindError::MissingTable { database, name } => {
@@ -1288,6 +1291,7 @@ unsafe fn bind_statement(
             allow_inserted_values: false,
             allow_into: modes.allow_into,
             allow_found_rows: modes.allow_found_rows,
+            view_definition: modes.view_definition,
             values_target: &values_target,
             connection_collation: modes.connection_collation,
             cast_default_collation: modes.cast_default_collation,
