@@ -592,7 +592,7 @@ pub(crate) fn variable_scope(expression: &Node) -> VariableScope {
 pub(crate) fn variable_assignment_value(expression: &Node) -> &Node {
     &expression.children[1]
 }
-pub(crate) fn named_argument_name(argument: &Node) -> &Node {
+pub fn named_argument_name(argument: &Node) -> &Node {
     let mut name = &argument.children[0];
     while name.kind == Kind::Parenthesized {
         name = parenthesized_expression(name);
@@ -603,7 +603,7 @@ pub(crate) fn named_argument_name(argument: &Node) -> &Node {
         name
     }
 }
-pub(crate) fn named_argument_value(argument: &Node) -> &Node {
+pub fn named_argument_value(argument: &Node) -> &Node {
     &argument.children[1]
 }
 

@@ -19,6 +19,7 @@
 #include "pl_native_program.h"
 #include "ob_pl_dependency_util.h"
 #include "ob_pl_stmt.h"
+#include "pl_source_location.h"
 #include "common/timezone/ob_time_convert.h"
 #include "common/wide_integer/ob_wide_integer_str_funcs.h"
 #include "lib/charset/ob_charset.h"
@@ -1154,6 +1155,17 @@ ObDataType from_routine_type(const runtime::RoutineType &spec)
 }
 } // namespace
 
+static rust::Vec<uint8_t> copy_identifier(const ObString &name)
+{
+  rust::Vec<uint8_t> result;
+  result.reserve(name.length());
+  const auto *bytes = reinterpret_cast<const uint8_t *>(name.ptr());
+  for (int32_t offset = 0; offset < name.length(); ++offset) {
+    result.push_back(bytes[offset]);
+  }
+  return result;
+}
+
 runtime::ProcedureSignature runtime::lookup_procedure(const NativeSqlPrepareContext &context,
                                                         const peg::Node &call) noexcept
 {
@@ -1203,7 +1215,7 @@ runtime::ProcedureSignature runtime::lookup_procedure(const NativeSqlPrepareCont
     }
     const auto mode = parameter->is_inout_sp_param() ? ProcedureMode::InOut
         : parameter->is_out_sp_param() ? ProcedureMode::Out : ProcedureMode::In;
-    result.parameters.push_back({mode, type});
+    result.parameters.push_back({copy_identifier(parameter->get_param_name()), mode, type});
   }
   result.state = CallState::Resolved;
   result.id = routine->get_routine_id();
@@ -1249,16 +1261,8 @@ int compile_routine_body(const share::schema::ObRoutineInfo &routine, const Pars
       result_type = type;
       continue;
     }
-    const auto &name = param->get_param_name();
-    runtime::RoutineParameter parameter{
-        {}, type,
-        param->is_out_sp_param() || param->is_inout_sp_param()};
-    const auto *bytes = reinterpret_cast<const uint8_t *>(name.ptr());
-    parameter.name.reserve(name.length());
-    for (int32_t offset = 0; offset < name.length(); ++offset) {
-      parameter.name.push_back(bytes[offset]);
-    }
-    parameters.push_back(std::move(parameter));
+    parameters.push_back({copy_identifier(param->get_param_name()), type,
+                          param->is_out_sp_param() || param->is_inout_sp_param()});
   }
   if (is_function != (result_type.kind != RoutineTypeKind::Absent)) {
     return OB_ERR_UNEXPECTED;
@@ -1347,6 +1351,10 @@ int compile_routine_body(const share::schema::ObRoutineInfo &routine, const Pars
     case BodyStatus::UnknownSource:
       LOG_USER_ERROR(OB_ERR_SP_UNDECLARED_VAR, name.length(), name.ptr());
       return OB_ERR_SP_UNDECLARED_VAR;
+    case BodyStatus::PositionalAfterNamed:
+      record_pl_error_location(context.session_, pl_source_location(source, result->error_offset),
+                               context.ast_.get_db_name(), context.ast_.get_package_name(), context.ast_.get_name());
+      return OB_ERR_POSITIONAL_FOLLOW_NAME;
     case BodyStatus::RestrictedAutocommit:
       LOG_USER_ERROR(OB_ER_SP_CANT_SET_AUTOCOMMIT);
       return OB_ER_SP_CANT_SET_AUTOCOMMIT;
