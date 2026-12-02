@@ -224,7 +224,7 @@ pub(crate) fn contains_sensitive_routine_call(root: &Node) -> bool {
     false
 }
 
-pub(crate) fn routine_sql_statement(node: &Node) -> &Node {
+pub fn routine_sql_statement(node: &Node) -> &Node {
     &node.children[0]
 }
 

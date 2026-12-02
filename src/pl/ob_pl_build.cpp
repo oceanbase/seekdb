@@ -26,6 +26,7 @@
 #include "sql/code_generator/ob_expr_generator_impl.h"
 #include "pl/ob_pl_package.h"
 #include "pl/ob_pl_dependency_util.h"
+#include "pl/pl_native_program.h"
 #include "lib/ob_running_mode.h"
 #include "share/rc/ob_server_runtime.h"
 
@@ -482,7 +483,8 @@ int ObPLBuilder::compile(
   bool native_body = false;
   if (OB_SUCC(ret)) {
     CK (OB_NOT_NULL(syntax.statement()));
-    OZ (func.compile_native_body(routine, *syntax.statement(), session_info_.get_sql_mode(), native_body));
+    NativeSqlPrepareContext context{func.get_allocator(), session_info_, schema_guard_, pl_sql_runtime_, func_ast};
+    OZ (func.compile_native_body(routine, syntax, context, native_body));
     if (native_body) {
       LOG_TRACE("compiled PL body in Rust", "phase", "call", "routine", routine.get_routine_name(), K(ret));
     }

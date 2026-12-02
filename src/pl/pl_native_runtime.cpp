@@ -17,6 +17,7 @@
 #define USING_LOG_PREFIX PL
 
 #include "pl_native_program.h"
+#include "ob_pl_dependency_util.h"
 #include "ob_pl_stmt.h"
 #include "common/timezone/ob_time_convert.h"
 #include "common/wide_integer/ob_wide_integer_str_funcs.h"
@@ -946,7 +947,7 @@ ObPLFunction::~ObPLFunction()
   }
 }
 
-int compile_routine_body(const share::schema::ObRoutineInfo &routine, const peg::Node &syntax,
+int compile_routine_body(const share::schema::ObRoutineInfo &routine, const ParsedSql &syntax,
                          ObSQLMode mode, std::optional<runtime::BodyCompilation> &result)
 {
   using share::schema::ROUTINE_FUNCTION_TYPE;
@@ -994,7 +995,10 @@ int compile_routine_body(const share::schema::ObRoutineInfo &routine, const peg:
   if (is_function != (result_precision != 0)) {
     return OB_ERR_UNEXPECTED;
   }
-  auto compilation = runtime::compile_body(syntax, {parameters.data(), parameters.size()},
+  const auto source = syntax.source();
+  auto compilation = runtime::compile_body(*syntax.statement(),
+                                           {reinterpret_cast<const uint8_t *>(source.ptr()), static_cast<size_t>(source.length())},
+                                           {parameters.data(), parameters.size()},
                                            result_precision, result_scale, is_strict_mode(mode));
   if (compilation.status == BodyStatus::Unsupported) {
     return OB_SUCCESS;
@@ -1038,11 +1042,89 @@ int compile_routine_body(const share::schema::ObRoutineInfo &routine, const peg:
   }
 }
 
-int ObPLFunction::compile_native_body(const share::schema::ObRoutineInfo &routine, const peg::Node &syntax,
-                                      ObSQLMode mode, bool &handled)
+int prepare_routine_queries(NativeSqlPrepareContext &context,
+                            const rust::Vec<runtime::BoundQuery> &queries,
+                            std::vector<NativeCommand> &commands,
+                            ObString *route_sql)
+{
+  int ret = OB_SUCCESS;
+  if (queries.empty()) {
+    return ret;
+  }
+  CK (OB_NOT_NULL(context.runtime_));
+  ObParser parser(context.allocator_, context.session_.get_sql_mode());
+  ObString routing_query;
+  const auto decimal_type = [](const runtime::DecimalSpec &spec) {
+    ObDataType type;
+    ObObjMeta meta;
+    meta.set_number();
+    type.set_meta_type(meta);
+    type.set_precision(spec.precision);
+    type.set_scale(spec.scale);
+    return type;
+  };
+  for (const auto &query : queries) {
+    if (OB_FAIL(ret)) {
+      break;
+    }
+    const ObString text(query.sql.size(), reinterpret_cast<const char *>(query.sql.data()));
+    NativeSql sql{{}, {}, stmt::T_NONE, false, {}, {}, {}, false};
+    OZ (ob_write_string(context.allocator_, text, sql.text_));
+    OZ (ObSPIService::prepare_bound_sql(context.allocator_, context.session_, *context.runtime_,
+                                       sql.text_, sql.prepared_text_, sql.kind_, sql.for_update_));
+    CK (sql.kind_ == stmt::T_SELECT);
+    ParsedSql parsed;
+    OZ (parser.parse_pl_sql(sql.text_, parsed));
+    CK (OB_NOT_NULL(parsed.statement()));
+    ObSEArray<share::schema::ObSchemaObjVersion, 4> dependencies;
+    OZ (ObSPIService::collect_bound_sql_dependencies(*parsed.statement(), context.allocator_,
+          context.session_, context.schema_guard_, dependencies));
+    bool has_table = false;
+    for (int64_t i = 0; OB_SUCC(ret) && i < dependencies.count(); ++i) {
+      const auto &dependency = dependencies.at(i);
+      if (dependency.is_base_table()) {
+        has_table = true;
+      } else {
+        OZ (ObPLDependencyUtil::add_dependency_object_impl(context.ast_.get_dependency_table(), dependency));
+      }
+    }
+    if (OB_SUCC(ret)) {
+      if (has_table && routing_query.empty()) {
+        routing_query = sql.text_;
+      }
+      if (sql.for_update_) {
+        context.ast_.set_modifies_sql_data();
+      } else if (!context.ast_.is_modifies_sql_data()) {
+        if (has_table) {
+          context.ast_.set_reads_sql_data();
+        } else if (!context.ast_.is_reads_sql_data()) {
+          context.ast_.set_contains_sql();
+        }
+      }
+      std::vector<NativeBinding> bindings;
+      bindings.reserve(query.inputs.size());
+      for (const auto &input : query.inputs) {
+        const auto type = decimal_type(input);
+        bindings.push_back({type.get_meta_type(), type.get_accuracy(), false});
+      }
+      for (const auto &output : query.outputs) {
+        sql.outputs_.types_.push_back(decimal_type(output));
+        sql.outputs_.enum_labels_.push_back(nullptr);
+      }
+      commands.push_back({std::move(sql), std::move(bindings)});
+    }
+  }
+  if (OB_SUCC(ret) && route_sql != nullptr && route_sql->empty()) {
+    *route_sql = routing_query;
+  }
+  return ret;
+}
+
+int ObPLFunction::compile_native_body(const share::schema::ObRoutineInfo &routine, const ParsedSql &syntax,
+                                      NativeSqlPrepareContext &context, bool &handled)
 {
   std::optional<runtime::BodyCompilation> compilation;
-  const int result = compile_routine_body(routine, syntax, mode, compilation);
+  const int result = compile_routine_body(routine, syntax, context.session_.get_sql_mode(), compilation);
   handled = compilation.has_value();
   if (result != OB_SUCCESS || !handled) {
     return result;
@@ -1050,8 +1132,12 @@ int ObPLFunction::compile_native_body(const share::schema::ObRoutineInfo &routin
   if (native_routine_ != nullptr) {
     return OB_INIT_TWICE;
   }
+  std::vector<NativeCommand> commands;
+  if (const int error = prepare_routine_queries(context, compilation->queries, commands); error != OB_SUCCESS) {
+    return error;
+  }
   native_routine_ = OB_NEWx(NativeRoutine, (&get_allocator()), std::move(compilation->program),
-      std::move(compilation->outputs), std::vector<NativeCommand>(), std::vector<NativeRowField>(),
+      std::move(compilation->outputs), std::move(commands), std::vector<NativeRowField>(),
       false, false, 0);
   return native_routine_ == nullptr ? OB_ALLOCATE_MEMORY_FAILED : OB_SUCCESS;
 }

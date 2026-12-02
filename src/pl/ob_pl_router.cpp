@@ -101,7 +101,7 @@ int ObPLRouter::analyze(ObString &route_sql, ObIArray<ObDependencyInfo> &dep_inf
   int ret = OB_SUCCESS;
   HEAP_VAR(ObPLFunctionAST, func_ast, inner_allocator_) {
     bool native_body = false;
-    if (OB_FAIL(simple_resolve(func_ast, native_body))) {
+    if (OB_FAIL(simple_resolve(func_ast, route_sql, native_body))) {
       // Compatible with MySQL, some resolve stage errors need to be thrown at creation time
       if (OB_FAIL(check_error_in_resolve(ret))) {
       } else {
@@ -144,7 +144,7 @@ int ObPLRouter::analyze(ObString &route_sql, ObIArray<ObDependencyInfo> &dep_inf
   return ret;
 }
 
-int ObPLRouter::simple_resolve(ObPLFunctionAST &func_ast, bool &native_body)
+int ObPLRouter::simple_resolve(ObPLFunctionAST &func_ast, ObString &route_sql, bool &native_body)
 {
   int ret = OB_SUCCESS;
   func_ast.set_name(routine_info_.get_routine_name());
@@ -202,12 +202,15 @@ int ObPLRouter::simple_resolve(ObPLFunctionAST &func_ast, bool &native_body)
       ret = OB_ERR_UNEXPECTED;
     } else {
       std::optional<runtime::BodyCompilation> compilation;
-      ret = compile_routine_body(routine_info_, *syntax.statement(), session_info_.get_sql_mode(), compilation);
+      ret = compile_routine_body(routine_info_, syntax, session_info_.get_sql_mode(), compilation);
       native_body = compilation.has_value();
       if (native_body) {
         if (compilation->has_return) {
           func_ast.set_return();
         }
+        NativeSqlPrepareContext context{inner_allocator_, session_info_, schema_guard_, pl_sql_runtime_, func_ast};
+        std::vector<NativeCommand> commands;
+        OZ (prepare_routine_queries(context, compilation->queries, commands, &route_sql));
         LOG_TRACE("compiled PL body in Rust", "phase", "create", "routine", routine_info_.get_routine_name(), K(ret));
       }
     }

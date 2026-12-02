@@ -52,6 +52,17 @@ mod ffi {
         InvalidProgram,
     }
 
+    struct DecimalSpec {
+        precision: u8,
+        scale: u8,
+    }
+
+    struct BoundQuery {
+        sql: Vec<u8>,
+        inputs: Vec<DecimalSpec>,
+        outputs: Vec<DecimalSpec>,
+    }
+
     struct BodyCompilation {
         status: BodyStatus,
         name: Vec<u8>,
@@ -60,6 +71,7 @@ mod ffi {
         program: Box<PreparedRoutine>,
         outputs: Vec<usize>,
         has_return: bool,
+        queries: Vec<BoundQuery>,
     }
 
     enum ScalarKind {
@@ -352,6 +364,7 @@ mod ffi {
 
         fn compile_body(
             syntax: &SyntaxNode,
+            source: &[u8],
             parameters: &[RoutineParameter],
             result_precision: u8,
             result_scale: u8,
@@ -894,6 +907,7 @@ struct PreparedRoutine(Option<Arc<Program>>);
 
 fn compile_body(
     syntax: &sql_parser::Node,
+    source: &[u8],
     parameters: &[ffi::RoutineParameter],
     result_precision: u8,
     result_scale: u8,
@@ -911,6 +925,7 @@ fn compile_body(
         program: Box::new(PreparedRoutine(None)),
         outputs: Vec::new(),
         has_return: false,
+        queries: Vec::new(),
     };
     let parameters = parameters.iter().map(|parameter| {
         Some(Parameter {
@@ -930,9 +945,18 @@ fn compile_body(
         return result;
     };
     let overflow = if strict { OverflowPolicy::Error } else { OverflowPolicy::Clamp };
-    result.status = match compile_routine(syntax, &parameters, return_type, overflow) {
-        Ok(None) => BodyStatus::Unsupported,
+    result.status = match compile_routine(syntax, source, &parameters, return_type, overflow) {
+        Ok(None) | Err(CompileError::UnsupportedSql) => BodyStatus::Unsupported,
         Ok(Some(body)) => {
+            let decimal_spec = |ty: DecimalType| ffi::DecimalSpec {
+                precision: ty.precision(),
+                scale: ty.scale(),
+            };
+            result.queries = body.queries.into_iter().map(|query| ffi::BoundQuery {
+                sql: query.sql,
+                inputs: query.inputs.into_iter().map(decimal_spec).collect(),
+                outputs: query.outputs.into_iter().map(decimal_spec).collect(),
+            }).collect();
             result.program.0 = Some(Arc::new(body.program));
             result.outputs = body.outputs;
             result.has_return = body.has_return;

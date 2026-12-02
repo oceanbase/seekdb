@@ -241,7 +241,7 @@ pub(crate) fn into(query: &Node) -> Option<&Node> {
         )
     })
 }
-pub(crate) fn query_into_variables(query: &Node) -> &[Node] {
+pub fn query_into_variables(query: &Node) -> &[Node] {
     into(query).map_or(&[], |into| list(into, Kind::IntoVariableList))
 }
 pub(crate) fn query_approximate(query: &Node) -> bool {

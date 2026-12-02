@@ -192,8 +192,21 @@ struct NativeRoutine
 
 NativeRoutine *prepare_native_routine(ObPLFunction &function, ObPLStmtBlock *body,
                                       const sql::ObSQLSessionInfo &session);
-int compile_routine_body(const share::schema::ObRoutineInfo &routine, const sql::peg::Node &syntax,
+struct NativeSqlPrepareContext
+{
+  common::ObIAllocator &allocator_;
+  sql::ObSQLSessionInfo &session_;
+  share::schema::ObSchemaGetterGuard &schema_guard_;
+  sql::ObIPLSqlRuntime *runtime_;
+  ObPLFunctionAST &ast_;
+};
+
+int compile_routine_body(const share::schema::ObRoutineInfo &routine, const sql::ParsedSql &syntax,
                          ObSQLMode mode, std::optional<runtime::BodyCompilation> &result);
+int prepare_routine_queries(NativeSqlPrepareContext &context,
+                            const rust::Vec<runtime::BoundQuery> &queries,
+                            std::vector<NativeCommand> &commands,
+                            common::ObString *route_sql = nullptr);
 bool is_native_trigger_body(const ObPLFunction &function);
 
 inline bool is_host_record_argument(const ObPLFunction &function, int64_t slot)
