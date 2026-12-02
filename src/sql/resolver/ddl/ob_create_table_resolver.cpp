@@ -1867,26 +1867,15 @@ int ObCreateTableResolver::apply_index(const command::CreationIndex &index)
                                                                     expr,
                                                                     schema_checker_,
                                                                     ObResolverUtils::CHECK_FOR_FUNCTION_INDEX))) {
-            } else if (!expr->is_column_ref_expr()) {
-              //real index expr, so generate hidden generated column in data table schema
-              if (ob_is_geometry(expr->get_data_type()) || static_cast<int64_t>(INDEX_KEYNAME::SPATIAL_KEY) == declared_kind) {
-                ret = OB_ERR_SPATIAL_FUNCTIONAL_INDEX;
-              } else if (ob_is_collection_sql_type(expr->get_data_type()) || static_cast<int64_t>(INDEX_KEYNAME::VEC_KEY) == declared_kind) {
-                ret = OB_ERR_FUNCTIONAL_INDEX_ON_FIELD;
-              } else if (OB_FAIL(ObIndexBuilderUtil::generate_ordinary_generated_column(*expr,
-                                                                                 *session_info_,
-                                                                                 tbl_schema,
-                                                                                 column_schema,
-                                                                                 schema_checker_->get_schema_guard()))) {
-              } else {
-                ObColumnNameHashWrapper column_name_key(column_schema->get_column_name_str());
-                sort_item.column_name_ = column_schema->get_column_name_str();
-                sort_item.is_func_index_ = false;
-                if (OB_FAIL(column_name_set_.set_refactored(column_name_key))) {
-                }
-              }
+            } else if (OB_FAIL(validate_functional_index_key(declared_kind, *expr, true))) {
+            } else if (OB_FAIL(ObIndexBuilderUtil::generate_ordinary_generated_column(*expr,
+                *session_info_, tbl_schema, column_schema, schema_checker_->get_schema_guard()))) {
             } else {
-              ret = OB_ERR_FUNCTIONAL_INDEX_ON_FIELD;
+              ObColumnNameHashWrapper column_name_key(column_schema->get_column_name_str());
+              sort_item.column_name_ = column_schema->get_column_name_str();
+              sort_item.is_func_index_ = false;
+              if (OB_FAIL(column_name_set_.set_refactored(column_name_key))) {
+              }
             }
           } else {
             if (NULL == (column_schema = tbl_schema.get_column_schema(column_name))) {
@@ -1916,7 +1905,6 @@ int ObCreateTableResolver::apply_index(const command::CreationIndex &index)
                     index_column.explicit_direction));
                 OZ(resolve_vec_index_constraint(*column_schema, declared_kind, index.options.has_vector_parameters));
                 OZ(resolve_fts_index_constraint(*column_schema, declared_kind));
-                OZ(resolve_multivalue_index_constraint(*column_schema, index_keyname_));
               }
             }
 

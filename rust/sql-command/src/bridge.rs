@@ -943,6 +943,53 @@ mod ffi {
         UniqueMultivalue,
     }
 
+    enum IndexDomainDiagnostic {
+        Ok,
+        InvalidForm,
+        MissingColumn,
+        SpatialNeedsGeometry,
+        SpatialFlavor,
+        SpatialKeyCount,
+        SpatialPrefix,
+        SpatialGenerated,
+        SpatialOrder,
+        SpatialNullable,
+        SpatialExpression,
+        FunctionalField,
+        InvalidColumn,
+        VectorGenerated,
+        VectorType,
+        VectorDimension,
+        VectorParameters,
+        FulltextType,
+    }
+
+    struct SpatialIndexColumn {
+        present: bool,
+        geometry: bool,
+        key_count: i64,
+        prefix: bool,
+        virtual_generated: bool,
+        explicit_order: bool,
+        nullable: bool,
+    }
+
+    struct SpatialIndexBinding {
+        diagnostic: IndexDomainDiagnostic,
+        form: IndexForm,
+    }
+
+    enum VectorIndexColumnKind {
+        OtherIndex,
+        Text,
+        Collection,
+    }
+
+    struct VectorIndexBinding {
+        diagnostic: IndexDomainDiagnostic,
+        kind: VectorIndexColumnKind,
+    }
+
     enum IndexExpressionKind {
         Ordinary,
         CastArray,
@@ -4179,6 +4226,16 @@ mod ffi {
             index: &CreationIndex<'_>, effective_form: IndexForm, table_partitioned: bool,
             heap_organized: bool, has_heap_primary: bool,
         ) -> InlineIndexLayout;
+        fn bind_spatial_index_column(declared: IndexForm, effective: IndexForm,
+            column: SpatialIndexColumn) -> SpatialIndexBinding;
+        fn validate_functional_index_key(declared: IndexForm, column_reference: bool,
+            inline_index: bool, geometry: bool, collection: bool) -> IndexDomainDiagnostic;
+        fn bind_vector_index_column(declared: IndexForm, valid: bool, generated: bool,
+            collection: bool, text: bool) -> VectorIndexBinding;
+        fn validate_vector_index_options(dense_dimension: bool, dimension: i64, max_dimension: i64,
+            has_parameters: bool) -> IndexDomainDiagnostic;
+        fn validate_fulltext_index_column(declared: IndexForm, valid: bool, text: bool)
+            -> IndexDomainDiagnostic;
         fn classify_index_expression(expression: &[u8], max_bytes: usize) -> IndexExpressionKind;
         fn bind_index_key_expression(expression: &[u8], max_bytes: usize, form: IndexForm,
             explicit_direction: bool) -> IndexKeyExpression;
@@ -6412,6 +6469,91 @@ fn index_flavor(form: ffi::IndexForm) -> Option<IndexFlavor> {
         ffi::IndexForm::UniqueMultivalue => Some(IndexFlavor::UniqueMultivalue),
         _ => None,
     }
+}
+
+impl From<crate::index_domain::Diagnostic> for ffi::IndexDomainDiagnostic {
+    fn from(diagnostic: crate::index_domain::Diagnostic) -> Self {
+        use crate::index_domain::Diagnostic::*;
+        match diagnostic {
+            MissingColumn => Self::MissingColumn,
+            SpatialNeedsGeometry => Self::SpatialNeedsGeometry,
+            SpatialFlavor => Self::SpatialFlavor,
+            SpatialKeyCount => Self::SpatialKeyCount,
+            SpatialPrefix => Self::SpatialPrefix,
+            SpatialGenerated => Self::SpatialGenerated,
+            SpatialOrder => Self::SpatialOrder,
+            SpatialNullable => Self::SpatialNullable,
+            SpatialExpression => Self::SpatialExpression,
+            FunctionalField => Self::FunctionalField,
+            InvalidColumn => Self::InvalidColumn,
+            VectorGenerated => Self::VectorGenerated,
+            VectorType => Self::VectorType,
+            VectorDimension => Self::VectorDimension,
+            VectorParameters => Self::VectorParameters,
+            FulltextType => Self::FulltextType,
+        }
+    }
+}
+
+fn bind_spatial_index_column(
+    declared: ffi::IndexForm, effective: ffi::IndexForm, column: ffi::SpatialIndexColumn,
+) -> ffi::SpatialIndexBinding {
+    let rejected = |diagnostic| ffi::SpatialIndexBinding { diagnostic, form: effective };
+    let (Some(declared), Some(effective)) = (index_flavor(declared), index_flavor(effective)) else {
+        return rejected(ffi::IndexDomainDiagnostic::InvalidForm);
+    };
+    let column = column.present.then_some(crate::index_domain::SpatialColumn {
+        geometry: column.geometry, key_count: column.key_count, prefix: column.prefix,
+        virtual_generated: column.virtual_generated, explicit_order: column.explicit_order,
+        nullable: column.nullable,
+    });
+    match crate::index_domain::spatial_column(declared, effective, column) {
+        Ok(flavor) => ffi::SpatialIndexBinding { diagnostic: ffi::IndexDomainDiagnostic::Ok, form: flavor.into() },
+        Err(error) => rejected(error.into()),
+    }
+}
+
+fn validate_functional_index_key(
+    declared: ffi::IndexForm, column_reference: bool, inline_index: bool, geometry: bool, collection: bool,
+) -> ffi::IndexDomainDiagnostic {
+    let Some(declared) = index_flavor(declared) else {
+        return ffi::IndexDomainDiagnostic::InvalidForm;
+    };
+    crate::index_domain::functional_key(declared, column_reference, inline_index.then_some((geometry, collection)))
+        .map_or_else(Into::into, |()| ffi::IndexDomainDiagnostic::Ok)
+}
+
+fn bind_vector_index_column(
+    declared: ffi::IndexForm, valid: bool, generated: bool, collection: bool, text: bool,
+) -> ffi::VectorIndexBinding {
+    use crate::index_domain::VectorColumn;
+    use ffi::{IndexDomainDiagnostic as Diagnostic, VectorIndexColumnKind as Kind};
+    let rejected = |diagnostic| ffi::VectorIndexBinding { diagnostic, kind: Kind::OtherIndex };
+    let Some(declared) = index_flavor(declared) else {
+        return rejected(Diagnostic::InvalidForm);
+    };
+    let kind = match crate::index_domain::vector_column(declared, valid, generated, collection, text) {
+        Ok(VectorColumn::OtherIndex) => Kind::OtherIndex,
+        Ok(VectorColumn::Text) => Kind::Text,
+        Ok(VectorColumn::Collection) => Kind::Collection,
+        Err(error) => return rejected(error.into()),
+    };
+    ffi::VectorIndexBinding { diagnostic: Diagnostic::Ok, kind }
+}
+
+fn validate_vector_index_options(
+    dense_dimension: bool, dimension: i64, max_dimension: i64, has_parameters: bool,
+) -> ffi::IndexDomainDiagnostic {
+    crate::index_domain::vector_options(dense_dimension.then_some(dimension), max_dimension, has_parameters)
+        .map_or_else(Into::into, |()| ffi::IndexDomainDiagnostic::Ok)
+}
+
+fn validate_fulltext_index_column(declared: ffi::IndexForm, valid: bool, text: bool) -> ffi::IndexDomainDiagnostic {
+    let Some(declared) = index_flavor(declared) else {
+        return ffi::IndexDomainDiagnostic::InvalidForm;
+    };
+    crate::index_domain::fulltext_column(declared, valid, text)
+        .map_or_else(Into::into, |()| ffi::IndexDomainDiagnostic::Ok)
 }
 
 fn classify_index_expression(expression: &[u8], max_bytes: usize) -> ffi::IndexExpressionKind {

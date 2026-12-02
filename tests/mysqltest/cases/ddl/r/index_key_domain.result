@@ -1,0 +1,65 @@
+CREATE TABLE da_auto_geo (id INT PRIMARY KEY,g POINT NOT NULL,KEY sx(g));
+INSERT INTO da_auto_geo VALUES(1,ST_GeomFromText('POINT(1 2)'));
+SHOW CREATE TABLE da_auto_geo;
+Table	Create Table
+da_auto_geo	CREATE TABLE `da_auto_geo` (
+  `id` int(11) NOT NULL,
+  `g` point NOT NULL,
+  PRIMARY KEY (`id`),
+  SPATIAL KEY `sx` (`g`) BLOCK_SIZE 16384 LOCAL
+) ORGANIZATION INDEX DEFAULT CHARSET = utf8mb4 ROW_FORMAT = DYNAMIC COMPRESSION = 'zstd' BLOCK_SIZE = 16384 TABLET_SIZE = 134217728 PCTFREE = 0
+SELECT id,ST_AsText(g) FROM da_auto_geo;
+id	ST_AsText(g)
+1	POINT(1 2)
+CREATE TABLE da_auto_unique (id INT PRIMARY KEY,g POINT NOT NULL,UNIQUE KEY sx(g));
+ERROR HY000: Spatial indexes can't be primary or unique indexes.
+CREATE TABLE da_auto_geo_null (id INT PRIMARY KEY,g POINT,KEY sx(g));
+ERROR 42000: All parts of a SPATIAL index must be NOT NULL.
+CREATE TABLE da_geo_multicol (id INT PRIMARY KEY,g POINT NOT NULL,g2 POINT NOT NULL,KEY sx(g,g2));
+ERROR 42000: Too many key parts specified; max 64 parts allowed
+CREATE TABLE da_geo_bad_type (id INT PRIMARY KEY,g INT,SPATIAL KEY sx(g));
+ERROR 42000: A SPATIAL index may only contain a geometrical type column.
+CREATE TABLE da_geo_virtual (id INT PRIMARY KEY,g POINT AS (ST_GeomFromText('POINT(1 2)')) VIRTUAL, SPATIAL KEY sx(g));
+ERROR HY000: 'g' is not supported for generated columns.
+CREATE TABLE da_geo_function (id INT PRIMARY KEY, v VARCHAR(50),SPATIAL KEY sx((ST_GeomFromText(v))));
+ERROR HY000: Spatial functional index is not supported.
+CREATE TABLE da_geo_simple (id INT PRIMARY KEY,g POINT, g2 POINT NOT NULL, v VARCHAR(40));
+CREATE SPATIAL INDEX sx_null_desc ON da_geo_simple(g DESC);
+ERROR HY000: Incorrect usage of spatial/fulltext/hash index and explicit index order.
+CREATE SPATIAL INDEX sx_null ON da_geo_simple(g);
+ERROR 42000: All parts of a SPATIAL index must be NOT NULL.
+CREATE SPATIAL INDEX sx_type ON da_geo_simple(id);
+ERROR 42000: A SPATIAL index may only contain a geometrical type column.
+CREATE SPATIAL INDEX sx_missing ON da_geo_simple(missing);
+ERROR 42000: Key column 'missing' doesn't exist in table
+CREATE SPATIAL INDEX sx_func ON da_geo_simple((ST_GeomFromText(v)));
+ERROR HY000: Spatial functional index is not supported.
+CREATE UNIQUE INDEX sx_unique ON da_geo_simple(g2);
+ERROR HY000: Spatial indexes can't be primary or unique indexes.
+CREATE INDEX sx_inferred ON da_geo_simple(g2);
+CREATE TABLE da_vec_normal (id INT PRIMARY KEY,v VECTOR(3),KEY wrong(v));
+ERROR 0A000: vector column index but not vector index is not supported
+CREATE TABLE da_vec_numeric (id INT PRIMARY KEY,v INT,VECTOR INDEX vx(v) WITH (distance=l2,type=hnsw,lib=vsag));
+ERROR HY000: Column 'v' cannot be part of VECTOR index
+CREATE TABLE da_vec_noopt (id INT PRIMARY KEY,v VECTOR(3),VECTOR INDEX vx(v));
+ERROR 0A000: vector index params not set is not supported
+CREATE TABLE da_vec_generated (id INT PRIMARY KEY,v VECTOR(3),w VECTOR(3) AS (v) STORED,VECTOR INDEX vx(w) WITH (distance=l2,type=hnsw,lib=vsag));
+ERROR 0A000: Using generate column as vector index column is not supported
+CREATE TABLE da_vec_over (id INT PRIMARY KEY,v VECTOR(4097),VECTOR INDEX vx(v) WITH (distance=l2,type=hnsw,lib=vsag));
+ERROR 0A000: vec index dim larger than 4096 is not supported
+CREATE TABLE da_vec_limit (id INT PRIMARY KEY,v VECTOR(4096),VECTOR INDEX vx(v) WITH (distance=l2,type=hnsw,lib=vsag));
+SHOW CREATE TABLE da_vec_limit;
+Table	Create Table
+da_vec_limit	CREATE TABLE `da_vec_limit` (
+  `id` int(11) NOT NULL,
+  `v` VECTOR(4096) DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  VECTOR KEY `vx` (`v`) WITH (DISTANCE=L2,TYPE=HNSW,LIB=VSAG, M=16, EF_CONSTRUCTION=200, EF_SEARCH=64) BLOCK_SIZE 16384
+) ORGANIZATION INDEX DEFAULT CHARSET = utf8mb4 ROW_FORMAT = DYNAMIC COMPRESSION = 'zstd' BLOCK_SIZE = 16384 TABLET_SIZE = 134217728 PCTFREE = 0
+CREATE TABLE da_vec_two (id INT PRIMARY KEY,v VECTOR(3),VECTOR INDEX vx(v) WITH (distance=l2,type=hnsw,lib=vsag),VECTOR INDEX vy(v) WITH (distance=l2,type=hnsw,lib=vsag));
+ERROR 0A000: more than one vector index on same column is not supported
+CREATE TABLE da_fts_numeric (id INT PRIMARY KEY,v INT,FULLTEXT KEY f(v));
+ERROR 42000: A FTS index may only contain a text type column.
+CREATE TABLE da_fts_missing (id INT PRIMARY KEY,v TEXT,FULLTEXT KEY f(missing));
+ERROR 42000: Key column 'missing' doesn't exist in table
+DROP TABLE da_auto_geo, da_geo_simple, da_vec_limit;
