@@ -37,6 +37,7 @@ mod tail;
 mod temporal;
 pub mod types;
 mod update;
+mod values;
 mod view;
 mod window;
 mod window_frame;
@@ -396,6 +397,8 @@ pub enum BindError<CatalogError> {
     RecursiveCteJoin,
     SetColumnCount,
     ValuesTargetColumnCount(usize),
+    EmptyValuesRow,
+    TooManyValuesColumns,
     GeneratedValuesTarget { table: Vec<u8>, column: Vec<u8> },
     SetOrderTable(Vec<u8>),
     SubqueryColumnCount(usize),

@@ -109,6 +109,8 @@ mod ffi {
         RecursiveCteJoin,
         SetColumnCount,
         ValuesTargetColumnCount,
+        EmptyValuesRow,
+        TooManyValuesColumns,
         GeneratedValuesTarget,
         SetOrderTable,
         SubqueryColumnCount,
@@ -363,6 +365,12 @@ mod ffi {
         derived_index: usize,
         cte_level: usize,
         cte_index: usize,
+    }
+
+    struct ValuesLayout<'sql> {
+        rows: &'sql [Node],
+        width: usize,
+        diagnostic: Diagnostic,
     }
 
     struct Diagnostic {
@@ -959,6 +967,11 @@ mod ffi {
         fn bind_query_options(syntax: &[Node], allow_found_rows: bool) -> SelectOptionsResult;
         fn bind_query_lock(query: &Node) -> QueryLockBinding;
         fn bind_partitions(nodes: &[Node], table: &TableSchemaReader) -> PartitionBinding;
+        // The accepted rows borrow the parser tree while the host materializes their cells.
+        unsafe fn bind_values_table_rows<'sql>(rows: &'sql [Node], row_alias: bool, target_width: usize,
+                                               max_columns: usize) -> ValuesLayout<'sql>;
+        unsafe fn bind_values_insert_rows<'sql>(rows: &'sql [Node], columns: usize, mapped: usize,
+                                                max_columns: usize) -> ValuesLayout<'sql>;
         // Filename and path slices borrow the statement until the resolver copies them.
         unsafe fn bind_load_source<'sql>(statement: &'sql Node, enabled: bool, client_capable: bool,
                                          session_error: i32) -> LoadSourceBinding<'sql>;
@@ -1053,6 +1066,28 @@ fn folded_identifier(name: &[u8]) -> Vec<u8> {
     let length = ffi::fold_identifier(&mut folded);
     folded.truncate(length);
     folded
+}
+
+fn bind_values_table_rows(rows: &[sql_parser::Node], row_alias: bool, target_width: usize,
+                          max_columns: usize) -> ffi::ValuesLayout<'_> {
+    let target = if row_alias { crate::values::RowTarget::RowAlias(target_width) } else { crate::values::RowTarget::Query };
+    encode_values_layout(rows, target, max_columns)
+}
+
+fn bind_values_insert_rows(rows: &[sql_parser::Node], columns: usize, mapped: usize,
+                           max_columns: usize) -> ffi::ValuesLayout<'_> {
+    encode_values_layout(rows, crate::values::RowTarget::Insert { columns, mapped }, max_columns)
+}
+
+fn encode_values_layout(rows: &[sql_parser::Node], target: crate::values::RowTarget,
+                        max_columns: usize) -> ffi::ValuesLayout<'_> {
+    let widths = rows.iter().map(|row| sql_parser::query::row_elements(row).len());
+    let layout = crate::values::bind_rows(widths, target, max_columns);
+    ffi::ValuesLayout {
+        rows: &rows[..layout.valid_rows],
+        width: layout.width,
+        diagnostic: layout.error.map_or_else(|| empty_diagnostic(ffi::BindStatus::Bound), diagnostic),
+    }
 }
 
 fn bind_load_source(statement: &sql_parser::Node, enabled: bool, client_capable: bool, session_error: i32) -> ffi::LoadSourceBinding<'_> {
@@ -1490,6 +1525,8 @@ fn diagnostic(error: BindError<i32>) -> ffi::Diagnostic {
         BindError::RecursiveCteInvalidBranch => BindStatus::RecursiveCteInvalidBranch,
         BindError::RecursiveCteJoin => BindStatus::RecursiveCteJoin,
         BindError::SetColumnCount => BindStatus::SetColumnCount,
+        BindError::EmptyValuesRow => BindStatus::EmptyValuesRow,
+        BindError::TooManyValuesColumns => BindStatus::TooManyValuesColumns,
         BindError::ValuesTargetColumnCount(row) => {
             diagnostic.catalog_error = row as i32;
             BindStatus::ValuesTargetColumnCount

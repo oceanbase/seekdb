@@ -8870,65 +8870,52 @@ int ObDMLResolver::resolve_values_table_for_select(const peg::Node &table_node,
   if (OB_ISNULL(params_.expr_factory_)) {
     ret = OB_ERR_UNEXPECTED;
   } else {
-    int64_t column_cnt = 0;
-    for (int64_t i = 0; OB_SUCC(ret) && i < rows.size(); i++) {
-      const auto values = peg::row_elements(rows[i]);
-      if (values.empty()) {
-        ret = OB_ERR_VALUES_CLAUSE_NEED_HAVE_COLUMN;
-      } else if (row_alias && values.size() != upper_insert_resolver_->get_insert_stmt()->get_values_desc().count()) {
-        ret = OB_ERR_COULUMN_VALUE_NOT_MATCH;
-        LOG_USER_ERROR(OB_ERR_COULUMN_VALUE_NOT_MATCH, i + 1);
-      } else if (values.size() > common::OB_USER_ROW_MAX_COLUMNS_COUNT) {
-        ret = OB_ERR_TOO_MANY_COLUMNS;
-      } else {
-        column_cnt = (i == 0 ? values.size() : column_cnt);
-        if (OB_UNLIKELY(values.size() != column_cnt)) {
-          ret = OB_ERR_COULUMN_VALUE_NOT_MATCH;
-          LOG_USER_ERROR(OB_ERR_COULUMN_VALUE_NOT_MATCH, column_cnt);
-          LOG_WARN("Column count doesn't match value count",
-                   "num_child", values.size(),
-                   "values desc count", column_cnt);
-        } else {
-          ObSEArray<ObRawExprResType, 8> cur_values_types;
-          ObSEArray<ObRawExpr*, 8> cur_values_vector;
-          for (int32_t j = 0; OB_SUCC(ret) && j < values.size(); j++) {
-            ObRawExpr *expr = NULL;
-            const peg::Node &value_node = values[j];
-            if (value_node.kind() == peg::NodeKind::Missing) {
-              ret = OB_ERR_VALUES_CLAUSE_NEED_HAVE_COLUMN;
-            } else if (OB_FAIL(resolve_sql_expr(value_node, expr))) {
-            } else if (OB_ISNULL(expr)) {
-              ret = OB_ERR_UNEXPECTED;
-            } else if (row_alias) {
-              OZ(resolve_row_alias_value(j, expr));
-            } else if (expr->get_expr_type() == T_DEFAULT) {
-              ret = OB_ERR_VALUES_CLAUSE_CANNOT_USE_DEFAULT_VALUES;
-            }
-            if (OB_SUCC(ret)) {
-              if (OB_ISNULL(expr)) {
-                ret = OB_ERR_UNEXPECTED;
-              } else if (OB_FAIL(expr->formalize(params_.session_info_))) {
-              } else if (OB_FAIL(cur_values_vector.push_back(expr))) {
-              } else if (OB_FAIL(cur_values_types.push_back(expr->get_result_type()))) {
-              } else {
-              }
-            }
+    const auto layout = binding::bind_values_table_rows(rows, row_alias,
+        row_alias ? upper_insert_resolver_->get_insert_stmt()->get_values_desc().count() : 0,
+        common::OB_USER_ROW_MAX_COLUMNS_COUNT);
+    for (size_t i = 0; OB_SUCC(ret) && i < layout.rows.size(); ++i) {
+      const auto values = peg::row_elements(layout.rows[i]);
+      ObSEArray<ObRawExprResType, 8> cur_values_types;
+      ObSEArray<ObRawExpr*, 8> cur_values_vector;
+      for (int32_t j = 0; OB_SUCC(ret) && j < values.size(); j++) {
+        ObRawExpr *expr = NULL;
+        const peg::Node &value_node = values[j];
+        if (value_node.kind() == peg::NodeKind::Missing) {
+          ret = OB_ERR_VALUES_CLAUSE_NEED_HAVE_COLUMN;
+        } else if (OB_FAIL(resolve_sql_expr(value_node, expr))) {
+        } else if (OB_ISNULL(expr)) {
+          ret = OB_ERR_UNEXPECTED;
+        } else if (row_alias) {
+          OZ(resolve_row_alias_value(j, expr));
+        } else if (expr->get_expr_type() == T_DEFAULT) {
+          ret = OB_ERR_VALUES_CLAUSE_CANNOT_USE_DEFAULT_VALUES;
+        }
+        if (OB_SUCC(ret)) {
+          if (OB_ISNULL(expr)) {
+            ret = OB_ERR_UNEXPECTED;
+          } else if (OB_FAIL(expr->formalize(params_.session_info_))) {
+          } else if (OB_FAIL(cur_values_vector.push_back(expr))) {
+          } else if (OB_FAIL(cur_values_types.push_back(expr->get_result_type()))) {
+          } else {
           }
-          if (OB_SUCC(ret)) {
-            if (OB_FAIL(append(table_def.access_exprs_, cur_values_vector))) {
-            } else if (i == 0) {
-              if (OB_FAIL(append(table_def.column_types_, cur_values_types))) {
-              } else {/*do nothing*/}
-            } else {
-              if (OB_FAIL(get_values_res_types(cur_values_types, table_def.column_types_))) {
-              }
-            }
+        }
+      }
+      if (OB_SUCC(ret)) {
+        if (OB_FAIL(append(table_def.access_exprs_, cur_values_vector))) {
+        } else if (i == 0) {
+          if (OB_FAIL(append(table_def.column_types_, cur_values_types))) {
+          } else {/*do nothing*/}
+        } else {
+          if (OB_FAIL(get_values_res_types(cur_values_types, table_def.column_types_))) {
           }
         }
       }
     }
+    if (OB_SUCC(ret) && layout.diagnostic.status != binding::BindStatus::Bound) {
+      ret = binding::report_error(layout.diagnostic);
+    }
     if (OB_SUCC(ret)) {
-      table_def.column_cnt_ = column_cnt;
+      table_def.column_cnt_ = layout.width;
       if (OB_FAIL(try_add_cast_to_values(table_def.column_types_, table_def.access_exprs_))) {
       } else if (OB_FAIL(compute_values_table_row_count(table_def))) {
       } else if (OB_FAIL(estimate_values_table_stats(table_def))) {
@@ -8969,7 +8956,6 @@ int ObDMLResolver::resolve_values_table_for_insert(const peg::Node &table_node,
   const auto rows = peg::values_rows(table_node);
   ObSEArray<int64_t, 8> value_idxs;
   ObInsertStmt *insert_stmt = NULL;
-  bool is_all_default = false;
   if (OB_ISNULL(params_.expr_factory_) ||
       OB_ISNULL(upper_insert_resolver_) ||
       OB_ISNULL(insert_stmt = upper_insert_resolver_->get_insert_stmt())) {
@@ -8977,103 +8963,81 @@ int ObDMLResolver::resolve_values_table_for_insert(const peg::Node &table_node,
   } else if (OB_FAIL(adjust_values_desc_position(insert_stmt->get_insert_table_info(),
                                                  value_idxs))) {
   } else {
-    bool is_all_default = false;
-    int64_t column_cnt = 0;
-    for (int64_t i = 0; OB_SUCC(ret) && i < rows.size(); i++) {
-      const auto values = peg::row_elements(rows[i]);
-      if (values.size() > common::OB_USER_ROW_MAX_COLUMNS_COUNT) {
-        ret = OB_ERR_TOO_MANY_COLUMNS;
+    ObInsertTableInfo &table_info = insert_stmt->get_insert_table_info();
+    const auto layout = binding::bind_values_insert_rows(rows, table_info.values_desc_.count(),
+        value_idxs.count(), common::OB_USER_ROW_MAX_COLUMNS_COUNT);
+    for (size_t i = 0; OB_SUCC(ret) && i < layout.rows.size(); ++i) {
+      const auto values = peg::row_elements(layout.rows[i]);
+      ObSEArray<ObRawExpr*, 8> cur_values_vector;
+      if (values.empty()) {
+        OZ(build_row_for_empty_values(cur_values_vector));
       } else {
-        //insert into table values row(), row()...
-        bool tmp_is_all_default = values.empty();
-        ObSEArray<ObRawExpr*, 8> cur_values_vector;
-        ObInsertTableInfo &table_info = insert_stmt->get_insert_table_info();
-        is_all_default = (i == 0 ? tmp_is_all_default : is_all_default);
-        column_cnt = ((i == 0 || is_all_default) ? values.size() : column_cnt);
-        if (OB_UNLIKELY(values.size() != column_cnt ||
-                        tmp_is_all_default != is_all_default)) {
-          ret = OB_ERR_COULUMN_VALUE_NOT_MATCH;
-          LOG_USER_ERROR(OB_ERR_COULUMN_VALUE_NOT_MATCH, column_cnt);
-          LOG_WARN("Column count doesn't match value count",
-                   "num_child", values.size(),
-                   "values desc count", column_cnt);
-        } else if (is_all_default) {
-          if (OB_FAIL(build_row_for_empty_values(cur_values_vector))) {
-          } else {
-            column_cnt = cur_values_vector.count();//set the real values desc count
-          }
-        } else if (OB_UNLIKELY(table_info.values_desc_.count() != value_idxs.count() ||
-                               value_idxs.count() != values.size())) {
-          ret = OB_ERR_COULUMN_VALUE_NOT_MATCH;
-          LOG_USER_ERROR(OB_ERR_COULUMN_VALUE_NOT_MATCH, table_info.values_desc_.count());
-          LOG_WARN("Column count doesn't match value count",
-                   "num_child", values.size(),
-                   "values desc count", table_info.values_desc_.count());
-        } else {
-          for (int32_t j = 0; OB_SUCC(ret) && j < values.size(); j++) {
-            ObRawExpr *expr = NULL;
-            const peg::Node &value_node = values[value_idxs.at(j)];
-            if (OB_FAIL(resolve_sql_expr(value_node, expr))) {
-            } else if (OB_ISNULL(expr) || OB_ISNULL(table_info.values_desc_.at(j))) {
+        for (int32_t j = 0; OB_SUCC(ret) && j < values.size(); j++) {
+          ObRawExpr *expr = NULL;
+          const peg::Node &value_node = values[value_idxs.at(j)];
+          if (OB_FAIL(resolve_sql_expr(value_node, expr))) {
+          } else if (OB_ISNULL(expr) || OB_ISNULL(table_info.values_desc_.at(j))) {
+            ret = OB_ERR_UNEXPECTED;
+          } else if (table_info.values_desc_.at(j)->is_generated_column() &&
+                     expr->get_expr_type() != T_DEFAULT) {
+            ret = OB_NON_DEFAULT_VALUE_FOR_GENERATED_COLUMN;
+            ColumnItem *orig_col_item = NULL;
+            uint64_t column_id = table_info.values_desc_.at(j)->get_column_id();
+            if (NULL != (orig_col_item = insert_stmt->get_column_item_by_id(table_info.table_id_,
+                                                                            column_id))
+                && orig_col_item->expr_ != NULL) {
+              const ObString &column_name = orig_col_item->expr_->get_column_name();
+              const ObString &table_name = orig_col_item->expr_->get_table_name();
+              LOG_USER_ERROR(OB_NON_DEFAULT_VALUE_FOR_GENERATED_COLUMN,
+                             column_name.length(), column_name.ptr(),
+                             table_name.length(), table_name.ptr());
+            }
+          } else if (expr->get_expr_type() == T_DEFAULT) {
+            ColumnItem *column_item = NULL;
+            uint64_t column_id = table_info.values_desc_.at(j)->get_column_id();
+            if (OB_ISNULL(column_item = insert_stmt->get_column_item_by_id(table_info.table_id_,
+                                                                           column_id))) {
               ret = OB_ERR_UNEXPECTED;
-            } else if (table_info.values_desc_.at(j)->is_generated_column() &&
-                       expr->get_expr_type() != T_DEFAULT) {
-              ret = OB_NON_DEFAULT_VALUE_FOR_GENERATED_COLUMN;
-              ColumnItem *orig_col_item = NULL;
-              uint64_t column_id = table_info.values_desc_.at(j)->get_column_id();
-              if (NULL != (orig_col_item = insert_stmt->get_column_item_by_id(table_info.table_id_,
-                                                                              column_id))
-                  && orig_col_item->expr_ != NULL) {
-                const ObString &column_name = orig_col_item->expr_->get_column_name();
-                const ObString &table_name = orig_col_item->expr_->get_table_name();
-                LOG_USER_ERROR(OB_NON_DEFAULT_VALUE_FOR_GENERATED_COLUMN,
-                               column_name.length(), column_name.ptr(),
-                               table_name.length(), table_name.ptr());
+            } else if (table_info.values_desc_.at(j)->is_generated_column()) {
+              if (OB_FAIL(copy_schema_expr(*params_.expr_factory_,
+                                            column_item->expr_->get_dependant_expr(),
+                                            expr))) {
+              } else if (expr->has_flag(CNT_COLUMN)) {
+                if (OB_FAIL(replace_column_ref(cur_values_vector, table_info.values_desc_, expr))) {
+                } else {
+                }
               }
-            } else if (expr->get_expr_type() == T_DEFAULT) {
-              ColumnItem *column_item = NULL;
-              uint64_t column_id = table_info.values_desc_.at(j)->get_column_id();
-              if (OB_ISNULL(column_item = insert_stmt->get_column_item_by_id(table_info.table_id_,
-                                                                             column_id))) {
-                ret = OB_ERR_UNEXPECTED;
-              } else if (table_info.values_desc_.at(j)->is_generated_column()) {
-                if (OB_FAIL(copy_schema_expr(*params_.expr_factory_,
-                                              column_item->expr_->get_dependant_expr(),
-                                              expr))) {
-                } else if (expr->has_flag(CNT_COLUMN)) {
-                  if (OB_FAIL(replace_column_ref(cur_values_vector, table_info.values_desc_, expr))) {
-                  } else {
-                  }
-                }
-              } else {
-                ObDefaultValueUtils utils(insert_stmt, &params_, upper_insert_resolver_);
-                if (OB_FAIL(utils.resolve_default_expr(*column_item, expr, T_INSERT_SCOPE))) {
-                }
+            } else {
+              ObDefaultValueUtils utils(insert_stmt, &params_, upper_insert_resolver_);
+              if (OB_FAIL(utils.resolve_default_expr(*column_item, expr, T_INSERT_SCOPE))) {
               }
             }
-            if (OB_SUCC(ret)) {
-              if (OB_ISNULL(expr)) {
-                ret = OB_ERR_UNEXPECTED;
-              } else if (OB_FAIL(expr->formalize(params_.session_info_))) {
-              } else if (OB_FAIL(cur_values_vector.push_back(expr))) {
-              } else {
-              }
+          }
+          if (OB_SUCC(ret)) {
+            if (OB_ISNULL(expr)) {
+              ret = OB_ERR_UNEXPECTED;
+            } else if (OB_FAIL(expr->formalize(params_.session_info_))) {
+            } else if (OB_FAIL(cur_values_vector.push_back(expr))) {
+            } else {
             }
           }
         }
-        if (OB_SUCC(ret)) {
-          if (OB_FAIL(append(table_def.access_exprs_, cur_values_vector))) {
-          } else if (i == 0) {
-            for (int64_t k = 0; OB_SUCC(ret) && k < cur_values_vector.count(); k++) {
-              if (OB_FAIL(table_def.column_types_.push_back(cur_values_vector.at(k)->get_result_type()))) {
-              }
+      }
+      if (OB_SUCC(ret)) {
+        if (OB_FAIL(append(table_def.access_exprs_, cur_values_vector))) {
+        } else if (i == 0) {
+          for (int64_t k = 0; OB_SUCC(ret) && k < cur_values_vector.count(); k++) {
+            if (OB_FAIL(table_def.column_types_.push_back(cur_values_vector.at(k)->get_result_type()))) {
             }
           }
         }
       }
     }
+    if (OB_SUCC(ret) && layout.diagnostic.status != binding::BindStatus::Bound) {
+      ret = binding::report_error(layout.diagnostic);
+    }
     if (OB_SUCC(ret)) {
-      table_def.column_cnt_ = column_cnt;
+      table_def.column_cnt_ = table_def.column_types_.count();
       if (OB_FAIL(compute_values_table_row_count(table_def))) {
       } else if (OB_FAIL(estimate_values_table_stats(table_def))) {
       } else {
