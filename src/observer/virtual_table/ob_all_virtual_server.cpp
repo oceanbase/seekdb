@@ -22,7 +22,6 @@
 #include "observer/ob_service.h"
 #include "rpc/obmysql/ob_sql_nio_server.h"
 #include "logservice/ob_log_service.h"
-#include "logservice/replayservice/ob_log_replay_service.h"
 #include "share/ob_server_struct.h"
 #include "share/config/ob_server_config.h"
 #include "share/ob_server_role.h"

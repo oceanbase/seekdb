@@ -57,7 +57,6 @@ namespace oceanbase { namespace observer { common::ObILobReadService * ObServer:
 #include "share/ob_timezone_mgr.h"
 #include "share/ob_schema_status_proxy.h"
 #include "share/schema/ob_multi_version_schema_service.h"
-#include "logservice/ob_log_allocator_mgr.h"
 #include "observer/omt/ob_server_runtime.h"
 #include "sql/engine/px/p2p_datahub/ob_p2p_dh_mgr.h"
 #include "sql/ob_sql_init.h"
@@ -198,8 +197,6 @@ public:
       LOG_WARN("failed to wait for schema readiness", KR(ret));
     } else if (OB_FAIL(server_.check_if_timezone_usable())) {
       LOG_WARN("failed to wait for timezone readiness", KR(ret));
-    } else if (OB_FAIL(server_.ob_service_.ensure_system_packages())) {
-      LOG_WARN("failed to install system packages before SQL startup", KR(ret));
     }
     return ret;
   }
@@ -900,8 +897,6 @@ int ObServer::init(const ObServerOptions &opts)
     if (OB_SUCC(ret)) {
     if (OB_FAIL(init_tx_data_cache())) {
       LOG_ERROR("init tx data cache failed", KR(ret));
-    } else if (OB_FAIL(ObLogAllocatorMgr::get_instance().init())) {
-      LOG_ERROR("init ObLogAllocatorMgr failed", KR(ret));
     } else if (OB_FAIL(startup_accel_handler_.init())) {
       LOG_ERROR("init server startup task handler failed", KR(ret));
     } else if (OB_FAIL(STORAGE_META_SERVICE.init(server_runtime_controller_, local_store_, *block_file_))) {

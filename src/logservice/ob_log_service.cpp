@@ -18,9 +18,10 @@
 #include "lib/file/path_operations.h"
 #include "ob_log_service.h"
 #include "logservice/wal_handle_guard.h"
-#include "logservice/ob_log_allocator_mgr.h"
+#include "logservice/replayservice/ob_log_replay_service.h"
 #include "lib/ob_running_mode.h"
 #include "share/ob_share_util.h"
+#include "share/rc/ob_server_runtime.h"
 
 namespace oceanbase
 {
@@ -35,17 +36,13 @@ using namespace oceanbase::common;
 
 ObLogService::ObLogService() :
   is_inited_(false),
-  is_running_(false),
   enable_shared_storage_(false),
   self_(),
   wal_env_(NULL),
-  alloc_mgr_(NULL),
   apply_service_(),
   replay_lock_(),
   replay_status_lock_(),
-  replay_status_(nullptr),
-  replay_enabled_(false),
-  replay_handoff_complete_(false),
+  replay_phase_(ReplayPhase::Disabled),
   replay_service_(nullptr),
   replay_thread_quota_(1),
   log_storage_(NULL),
@@ -68,16 +65,13 @@ int ObLogService::server_module_init(
     const int64_t replay_thread_quota)
 {
   int ret = OB_SUCCESS;
-  common::ObILogAllocator *alloc_mgr = NULL;
   if (OB_ISNULL(logservice) || OB_ISNULL(runtime_clog_dir) ||
       OB_ISNULL(clog_dir) || OB_ISNULL(log_storage) || OB_UNLIKELY(!self.is_valid())) {
     ret = OB_INVALID_ARGUMENT;
     CLOG_LOG(WARN, "invalid log service composition", K(ret), KP(logservice),
         KP(runtime_clog_dir), KP(clog_dir), KP(log_storage), K(self));
-  } else if (OB_FAIL(LOG_ALLOCATOR_MGR_INSTANCE.get_log_allocator(alloc_mgr))) {
   } else if (OB_FAIL(logservice->init(wal_disk_soft_target, runtime_clog_dir,
                                       self,
-                                      alloc_mgr,
                                       log_storage,
                                       is_shared_storage_mode,
                                       replay_thread_quota))) {
@@ -100,7 +94,6 @@ int ObLogService::start()
   if (OB_FAIL(wal_env_->start())) {
   } else if (OB_FAIL(apply_service_.start())) {
   } else {
-    is_running_ = true;
     FLOG_INFO("ObLogService is started");
   }
   return ret;
@@ -108,7 +101,6 @@ int ObLogService::start()
 
 void ObLogService::stop()
 {
-  is_running_ = false;
   CLOG_LOG(INFO, "begin to stop ObLogService");
   (void)apply_service_.stop();
   {
@@ -135,14 +127,13 @@ void ObLogService::destroy()
 {
   is_inited_ = false;
   self_.reset();
-  apply_service_.destroy();
   (void)disable_replay();
+  apply_service_.destroy();
   log_storage_ = NULL;
   if (NULL != wal_env_) {
     Env::destroy_wal_env(wal_env_);
     wal_env_ = NULL;
   }
-  alloc_mgr_ = NULL;
   FLOG_INFO("ObLogService is destroyed");
 }
 
@@ -150,34 +141,35 @@ int ObLogService::enable_replay(const LSN &lsn, const SCN &scn)
 {
   lib::ObMutexGuard guard(replay_lock_);
   int ret = OB_SUCCESS;
+  std::optional<::rust::Box<wal_rs::ReplayHandle>> runtime;
   if (IS_NOT_INIT) {
     ret = OB_NOT_INIT;
-  } else if (nullptr == replay_service_) {
-    replay_service_ = OB_NEW(ObLogReplayService, "ReplayService");
-    if (nullptr == replay_service_) {
+  } else if (!lsn.is_valid() || !scn.is_valid()) {
+    ret = OB_INVALID_ARGUMENT;
+  } else if (nullptr != replay_service_) {
+    ret = OB_STATE_NOT_MATCH;
+  } else if (OB_FAIL(wal_env_->start_replay(
+                 {lsn.val_, scn.get_val_for_logservice()}, SCN::max_scn().get_val_for_logservice(),
+                 128UL << 20, 4096, runtime))) {
+  } else {
+    const int64_t threads = std::clamp<int64_t>(
+        std::max<int64_t>(1, replay_thread_quota_) * share::server_cpu_count(), 1, REPLAY_TASK_QUEUE_SIZE);
+    auto *executor = OB_NEW(ReplayExecutor, "ReplaySrv", std::move(*runtime), *log_storage_, threads);
+    if (OB_ISNULL(executor)) {
       ret = OB_ALLOCATE_MEMORY_FAILED;
-    } else if (OB_FAIL(replay_service_->init(wal_env_, log_storage_,
-                                            alloc_mgr_, replay_thread_quota_))) {
-    } else if (OB_FAIL(replay_service_->start())) {
-    } else if (OB_FAIL(replay_service_->create_status())) {
-    }
-  }
-  if (OB_SUCC(ret)) {
-    ObReplayStatusGuard status_guard;
-    if (OB_FAIL(replay_service_->get_replay_status(status_guard))) {
     } else {
-      // Publish before enable can dispatch tasks that query their own replay progress.
       {
-        ObLockGuard<ObSpinLock> status_lock(replay_status_lock_);
-        replay_status_ = status_guard.get_replay_status();
-        replay_enabled_ = true;
-        replay_handoff_complete_ = false;
+        // Redo handlers may query replay progress from the moment they start.
+        ObLockGuard<ObSpinLock> lock(replay_status_lock_);
+        replay_service_ = std::shared_ptr<ReplayExecutor>(executor, [](ReplayExecutor *ptr) {
+          OB_DELETE(ReplayExecutor, "ReplaySrv", ptr);
+        });
+        replay_phase_ = ReplayPhase::Active;
       }
-      ret = replay_service_->enable(lsn, scn);
+      if (OB_FAIL(executor->start())) {
+        destroy_replay_();
+      }
     }
-  }
-  if (OB_FAIL(ret)) {
-    destroy_replay_();
   }
   return ret;
 }
@@ -191,108 +183,81 @@ int ObLogService::disable_replay()
 
 void ObLogService::destroy_replay_()
 {
-  {
-    ObLockGuard<ObSpinLock> status_lock(replay_status_lock_);
-    replay_status_ = nullptr;
-    replay_enabled_ = false;
+  auto executor = replay_executor_();
+  if (executor) {
+    executor->stop();
+    executor->wait();
   }
-  if (nullptr != replay_service_) {
-    replay_service_->stop();
-    replay_service_->wait();
-    OB_DELETE(ObLogReplayService, "ReplayService", replay_service_);
-    replay_service_ = nullptr;
-  }
+  ObLockGuard<ObSpinLock> lock(replay_status_lock_);
+  replay_service_.reset();
+  replay_phase_ = ReplayPhase::Disabled;
 }
 
-int ObLogService::finish_replay(const int64_t deadline_us)
+int ObLogService::finish_replay(const LSN &target, const int64_t deadline_us)
 {
-  lib::ObMutexGuard guard(replay_lock_);
+  auto executor = replay_executor_();
   int ret = OB_SUCCESS;
-  if (nullptr != replay_service_) {
-    ObReplayStatusGuard status_guard;
+  if (!target.is_valid()) {
+    ret = OB_INVALID_ARGUMENT;
+  } else if (!executor) {
+    ret = OB_STATE_NOT_MATCH;
+  } else if (OB_FAIL(executor->wait_through(target, deadline_us))) {
+  } else {
+    lib::ObMutexGuard guard(replay_lock_);
     SCN recovered_scn;
-    if (OB_FAIL(replay_service_->finish(deadline_us))) {
-    } else if (OB_FAIL(replay_service_->get_replay_status(status_guard))) {
-    } else if (OB_FAIL(status_guard.get_replay_status()->get_max_replayed_scn(recovered_scn))) {
+    if (executor != replay_service_) {
+      ret = OB_STATE_NOT_MATCH;
+    } else if (OB_FAIL(executor->seal_through(target))) {
+    } else if (OB_FAIL(recovered_scn.convert_for_logservice(executor->progress().max_applied_scn))) {
     } else if (OB_FAIL(apply_service_.start_local_append(recovered_scn))) {
     } else {
-      // Apply owns the continuous completion watermark before readers lose the status.
-      {
-        ObLockGuard<ObSpinLock> status_lock(replay_status_lock_);
-        replay_status_ = nullptr;
-        replay_handoff_complete_ = true;
-      }
-      OB_DELETE(ObLogReplayService, "ReplayService", replay_service_);
-      replay_service_ = nullptr;
-      CLOG_LOG(INFO, "replay executor released", K(recovered_scn));
+      ObLockGuard<ObSpinLock> lock(replay_status_lock_);
+      replay_service_.reset();
+      replay_phase_ = ReplayPhase::HandedOff;
+      CLOG_LOG(INFO, "replay executor released", K(recovered_scn), K(target));
     }
   }
   return ret;
 }
 
-int ObLogService::is_replayed_to(const LSN &target_lsn, bool &reached)
-{
-  reached = false;
-  ObReplayStatusGuard guard;
-  int ret = get_replay_status_(guard);
-  if (OB_SUCC(ret)) {
-    ret = guard.get_replay_status()->is_replayed_to(target_lsn, reached);
-  }
-  return ret;
-}
-
-int ObLogService::get_replay_status_(ObReplayStatusGuard &guard) const
+std::shared_ptr<ReplayExecutor> ObLogService::replay_executor_() const
 {
   ObLockGuard<ObSpinLock> lock(replay_status_lock_);
-  if (nullptr == replay_status_) {
-    return OB_STATE_NOT_MATCH;
-  }
-  guard.set_replay_status(replay_status_);
-  return OB_SUCCESS;
+  return replay_service_;
 }
 
 bool ObLogService::is_replay_enabled() const
 {
   ObLockGuard<ObSpinLock> lock(replay_status_lock_);
-  return replay_enabled_;
+  return ReplayPhase::Disabled != replay_phase_;
 }
 
 bool ObLogService::is_replay_handoff_complete() const
 {
   ObLockGuard<ObSpinLock> lock(replay_status_lock_);
-  return replay_handoff_complete_;
+  return ReplayPhase::HandedOff == replay_phase_;
 }
 
 int ObLogService::get_max_replayed_scn(SCN &scn)
 {
-  ObReplayStatusGuard guard;
-  int ret = get_replay_status_(guard);
-  if (OB_SUCC(ret)) {
-    ret = guard.get_replay_status()->get_max_replayed_scn(scn);
-  }
-  return ret;
+  auto executor = replay_executor_();
+  return executor ? scn.convert_for_logservice(executor->progress().max_applied_scn)
+                  : OB_STATE_NOT_MATCH;
 }
 
 int ObLogService::get_min_unreplayed_scn(SCN &scn)
 {
-  ObReplayStatusGuard guard;
-  int ret = get_replay_status_(guard);
-  if (OB_SUCC(ret)) {
-    ret = guard.get_replay_status()->get_min_unreplayed_scn(scn);
-  }
-  return ret;
+  auto executor = replay_executor_();
+  return executor ? scn.convert_for_logservice(executor->progress().next_unapplied.scn)
+                  : OB_STATE_NOT_MATCH;
 }
 
 int ObLogService::get_max_decided_scn(SCN &scn)
 {
-  ObReplayStatusGuard guard;
   SCN replayed_scn;
   SCN applied_scn;
-  int ret = get_replay_status_(guard);
-  if (OB_SUCC(ret)) {
-    ret = guard.get_replay_status()->get_max_replayed_scn(replayed_scn);
-  }
-  // Read apply after replay: retirement publishes its watermark before detaching the status.
+  int ret = get_max_replayed_scn(replayed_scn);
+  // Apply publishes its watermark before the Replay handle is detached.
   if (OB_SUCCESS == ret || OB_STATE_NOT_MATCH == ret) {
     const int apply_ret = apply_service_.get_max_applied_scn(applied_scn);
     if (OB_SUCCESS != apply_ret) {
@@ -308,13 +273,19 @@ int ObLogService::get_max_decided_scn(SCN &scn)
 int ObLogService::block_submit_replay()
 {
   lib::ObMutexGuard guard(replay_lock_);
-  return nullptr == replay_service_ ? OB_SUCCESS : replay_service_->block_submit_log();
+  if (replay_service_) {
+    replay_service_->set_paused(true);
+  }
+  return OB_SUCCESS;
 }
 
 int ObLogService::unblock_submit_replay()
 {
   lib::ObMutexGuard guard(replay_lock_);
-  return nullptr == replay_service_ ? OB_SUCCESS : replay_service_->unblock_submit_log();
+  if (replay_service_) {
+    replay_service_->set_paused(false);
+  }
+  return OB_SUCCESS;
 }
 
 int check_and_prepare_dir(const char *dir)
@@ -334,7 +305,6 @@ int check_and_prepare_dir(const char *dir)
 int ObLogService::init(const int64_t wal_disk_soft_target,
                        const char *base_dir,
                        const common::ObAddr &self,
-                       common::ObILogAllocator *alloc_mgr,
                        ObILogStorage *log_storage,
                        const bool is_shared_storage_mode,
                        const int64_t replay_thread_quota)
@@ -347,10 +317,10 @@ int ObLogService::init(const int64_t wal_disk_soft_target,
     ret = OB_INIT_TWICE;
     CLOG_LOG(WARN, "ObLogService init twice", K(ret));
   } else if (wal_disk_soft_target < 0 || OB_ISNULL(base_dir) || OB_UNLIKELY(!self.is_valid())
-      || OB_ISNULL(alloc_mgr) || OB_ISNULL(log_storage)) {
+      || OB_ISNULL(log_storage)) {
     ret = OB_INVALID_ARGUMENT;
     CLOG_LOG(WARN, "invalid arguments", K(ret), K(wal_disk_soft_target), KP(base_dir), K(self),
-             KP(alloc_mgr), KP(log_storage));
+             KP(log_storage));
   } else if (OB_FAIL(Env::create_wal_env(wal_disk_soft_target, base_dir, wal_env_))) {
   } else if (OB_ISNULL(wal_env_)) {
     ret = OB_ERR_UNEXPECTED;
@@ -358,7 +328,6 @@ int ObLogService::init(const int64_t wal_disk_soft_target,
   } else if (OB_FAIL(apply_service_.init(wal_env_, log_storage))) {
   } else {
     replay_thread_quota_ = replay_thread_quota;
-    alloc_mgr_ = alloc_mgr;
     log_storage_ = log_storage;
     enable_shared_storage_ = is_shared_storage_mode;
     self_ = self;
@@ -482,7 +451,7 @@ int ObLogService::update_replayable_point(const SCN &replayable_point)
     ret = OB_NOT_INIT;
     CLOG_LOG(WARN, "log_service is not inited", K(ret));
   } else if (nullptr != replay_service_) {
-    ret = replay_service_->update_replayable_point(replayable_point);
+    ret = replay_service_->raise_limit(replayable_point);
   } else {
     ret = OB_STATE_NOT_MATCH;
   }
@@ -551,18 +520,19 @@ int ObLogService::stat_apply(LSApplyStat &apply_stat)
 int ObLogService::stat_replay(LSReplayStat &replay_stat)
 {
   int ret = OB_SUCCESS;
-  ObReplayStatusGuard guard;
+  auto executor = replay_executor_();
   if (IS_NOT_INIT) {
     ret = OB_NOT_INIT;
-  } else if (OB_SUCC(ret = get_replay_status_(guard))) {
-    ret = guard.get_replay_status()->stat(replay_stat);
-  }
-  if (OB_STATE_NOT_MATCH == ret) {
-    // No row after retirement: do not keep or fabricate a historical submit cursor.
+  } else if (!executor) {
     ret = OB_ITER_END;
-  } else if (OB_SUCC(ret)) {
+  } else {
+    const auto progress = executor->progress();
+    replay_stat.enabled_ = true;
+    replay_stat.pending_cnt_ = progress.pending_records;
+    replay_stat.unsubmitted_lsn_ = LSN(progress.next_unsubmitted.lsn);
     wal::HandleGuard handle;
-    if (OB_FAIL(open_wal(handle))) {
+    if (OB_FAIL(replay_stat.unsubmitted_scn_.convert_for_logservice(progress.next_unsubmitted.scn))) {
+    } else if (OB_FAIL(open_wal(handle))) {
     } else {
       ret = handle.get_wal_handle()->get_end_lsn(replay_stat.end_lsn_);
     }

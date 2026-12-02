@@ -37,7 +37,6 @@ static const char* job_type_str_array[JOB_TYPE_MAX] = {
   NULL,
   "RESTORE_TENANT",
   "CREATE_INNER_SCHEMA",
-  "LOAD_MYSQL_SYS_PACKAGE",
 };
 
 bool ObAdminJobTableOperator::is_valid_job_type(const ObAdminJobType &admin_job_type)

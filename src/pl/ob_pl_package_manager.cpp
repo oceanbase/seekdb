@@ -393,45 +393,6 @@ int ObPLPackageManager::load_sys_package(ObMySQLProxy &sql_proxy,
   return ret;
 }
 
-int ObPLPackageManager::load_sys_package(ObMySQLProxy &sql_proxy,
-                                         ObString &package_name,
-                                         bool from_file)
-{
-  int ret = OB_SUCCESS;
-  const ObSysPackageFile *pack_file_info = nullptr;
-
-#define SEARCH_SYSPACK_FILE_BY_NAME(syspack_file_list)                                      \
-  do {                                                                                      \
-    if (pack_file_info == nullptr) {                                                        \
-      int sys_package_count = SIZE_OF_SYSPACK_LST(syspack_file_list);                       \
-      for (int64_t i = 0; OB_SUCC(ret) && i < sys_package_count; ++i) {                     \
-        if (0 == package_name.case_compare(ObString(syspack_file_list[i].package_name))) {  \
-          pack_file_info = &syspack_file_list[i];                                           \
-          break;                                                                            \
-        }                                                                                   \
-      }                                                                                     \
-    }                                                                                       \
-  } while (0)
-
-  {
-    SEARCH_SYSPACK_FILE_BY_NAME(mysql_syspack_file_list);
-    SEARCH_SYSPACK_FILE_BY_NAME(mysql_special_syspack_file_list);
-  }
-#undef SEARCH_SYSPACK_FILE_BY_NAME
-
-  if (OB_FAIL(ret)) {
-  } else if (OB_ISNULL(pack_file_info)) {
-    ret = OB_ERR_PACKAGE_DOSE_NOT_EXIST;
-    LOG_USER_ERROR(OB_ERR_PACKAGE_DOSE_NOT_EXIST,
-                   "PACKAGE",
-                   ObString("oceanbase").length(), ObString("oceanbase").ptr(),
-                   package_name.length(), package_name.ptr());
-  } else {
-    OZ (load_sys_package(sql_proxy, *pack_file_info, from_file));
-  }
-  return ret;
-}
-
 int ObPLPackageManager::load_sys_package_list(ObMySQLProxy &sql_proxy,
                                               const ObSysPackageFile *sys_package_list,
                                               int sys_package_count,

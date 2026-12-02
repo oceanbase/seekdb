@@ -19,12 +19,13 @@ use crate::format::{
     Result, SegmentHeader, BLOCK_SIZE, ENTRY_HEADER_SIZE, GROUP_HEADER_SIZE, MAX_LOG_BODY_SIZE,
     PHYSICAL_BLOCK_SIZE, SEGMENT_HEADER_SIZE,
 };
+use crate::replay::Wake;
 use file_io::AlignedBuffer;
 use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, Weak};
 
 const MANIFEST_FILE: &str = "manifest";
 const STAGED_SEGMENT_FILE: &str = "segment.log.tmp";
@@ -253,12 +254,21 @@ struct StreamInner {
     appends: Mutex<AppendQueue>,
     worker_closed: Mutex<bool>,
     flush_callback: OnceLock<FlushCallback>,
+    replay_wake: Mutex<Weak<Wake>>,
     failure_callback: OnceLock<FailureCallback>,
     failure_reported: AtomicBool,
     changed: Condvar,
     append_changed: Condvar,
     worker_changed: Condvar,
     handle_count: AtomicUsize,
+}
+
+impl StreamInner {
+    fn wake_replay(&self) {
+        if let Some(wake) = self.replay_wake.lock().unwrap().upgrade() {
+            wake.notify_wal();
+        }
+    }
 }
 
 pub struct Stream {
@@ -345,6 +355,7 @@ impl Stream {
                 appends: Mutex::new(AppendQueue::default()),
                 worker_closed: Mutex::new(false),
                 flush_callback: OnceLock::new(),
+                replay_wake: Mutex::new(Weak::new()),
                 failure_callback: OnceLock::new(),
                 failure_reported: AtomicBool::new(false),
                 changed: Condvar::new(),
@@ -384,6 +395,22 @@ impl Stream {
         let state = self.lock()?;
         state.check_open()?;
         Ok(state.integrity)
+    }
+
+    pub(crate) fn watch_replay(&self, wake: &Arc<Wake>) -> Result<()> {
+        let mut subscriber = self.inner.replay_wake.lock().map_err(|_| Error::Io)?;
+        if subscriber.strong_count() != 0 {
+            return Err(Error::Duplicate);
+        }
+        *subscriber = Arc::downgrade(wake);
+        Ok(())
+    }
+
+    pub(crate) fn unwatch_replay(&self, wake: &Arc<Wake>) {
+        let mut subscriber = self.inner.replay_wake.lock().unwrap();
+        if subscriber.as_ptr() == Arc::as_ptr(wake) {
+            *subscriber = Weak::new();
+        }
     }
 
     pub fn set_flush_callback<F>(&self, callback: F) -> Result<()>
@@ -521,6 +548,7 @@ impl Stream {
             state.closed = true;
         }
         inner.changed.notify_all();
+        inner.wake_replay();
         for request in drained {
             request.complete_durable(Err(Error::Io));
         }
@@ -577,12 +605,15 @@ impl Stream {
         }
         state.reserved_end_lsn = state.end_lsn;
         state.reserved_end_scn = state.end_scn;
-        Ok(AppendResult {
+        let result = AppendResult {
             lsn: last.source_lsn,
             scn: last.source_scn,
             end_lsn: state.end_lsn,
             end_scn: state.end_scn,
-        })
+        };
+        drop(state);
+        self.inner.wake_replay();
+        Ok(result)
     }
 
     pub fn progress(&self) -> Result<Progress> {
@@ -698,7 +729,9 @@ impl Stream {
         if !worker_started {
             let mut state = self.lock()?;
             state.closed = true;
+            drop(state);
             self.inner.changed.notify_all();
+            self.inner.wake_replay();
             let mut closed = self.inner.worker_closed.lock().map_err(|_| Error::Io)?;
             *closed = true;
             self.inner.worker_changed.notify_all();
@@ -1259,6 +1292,7 @@ impl State {
             request.complete_durable(Ok(result));
         }
         if let Some(result) = flush_result {
+            inner.wake_replay();
             Self::publish_flush(inner, result.end_lsn, result.end_scn);
         }
     }
@@ -1287,6 +1321,7 @@ impl State {
             .filter(|_| !inner.failure_reported.swap(true, Ordering::Relaxed));
         drop(state);
         inner.changed.notify_all();
+        inner.wake_replay();
         if let Some(callback) = callback {
             callback(&failure);
         }

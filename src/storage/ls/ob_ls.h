@@ -38,7 +38,6 @@
 #include "storage/tx/ob_keep_alive_ls_handler.h"
 #include "logservice/applyservice/ob_log_apply_service.h"
 #include "logservice/replayservice/ob_replay_handler.h"
-#include "logservice/replayservice/ob_replay_status.h"
 #include "logservice/localservice/ob_local_log_handler_set.h"
 #include "logservice/ob_log_handler.h"
 #include "storage/tablelock/ob_lock_table.h"

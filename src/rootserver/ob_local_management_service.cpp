@@ -404,7 +404,7 @@ int ObLocalManagementService::execute_bootstrap()
     } else if (OB_FAIL(start_local_services_())) {
     } else if (FALSE_IT(need_bootstrap_ = false)) {
     } else if (OB_FAIL(check_ddl_allowed())) {
-    } else if (OB_FAIL(local_command_service_->load_all_special_system_packages())) {
+    } else if (OB_FAIL(local_command_service_->load_all_system_packages())) {
     } else if (OB_FAIL(finish_bootstrap())) {
     } else if (OB_FAIL(update_baseline_schema_version())) {
     } else if (OB_FAIL(global_proxy.get_baseline_schema_version(
