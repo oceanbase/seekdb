@@ -1347,9 +1347,9 @@ int binding::lower_table(const TableBinding &relation, const ObTableSchema &sche
   dependency.object_id_ = relation.id;
   dependency.object_type_ = DEPENDENCY_TABLE;
   dependency.version_ = relation.version;
-  dependency.is_db_explicit_ = relation.database_explicit;
+  dependency.is_db_explicit_ = params.is_in_view_ || relation.database_explicit;
   OZ(stmt.add_global_dependency_table(dependency));
-  OZ(stmt.add_ref_obj_version(OB_INVALID_ID, schema.get_database_id(), ObObjectType::VIEW,
+  OZ(stmt.add_ref_obj_version(resolver.get_view_ref_id(), schema.get_database_id(), ObObjectType::VIEW,
       dependency, allocator));
   OZ(stmt.add_bound_table_item(*item));
   if (schema.get_part_level() != PARTITION_LEVEL_ZERO || !schema.get_simple_index_infos().empty()) {
@@ -1648,6 +1648,7 @@ int BoundExpressions::lower_subquery(const binding::ExpressionBinding &value, Ob
       ObSelectResolver child(params);
       child.set_current_level(resolver.get_current_level() + 1);
       child.set_current_view_level(resolver.get_current_view_level());
+      child.set_view_ref_id(resolver.get_view_ref_id());
       child.set_parent_namespace_resolver(&resolver);
       child.set_is_sub_stmt(true);
       ObSelectStmt *query = child.create_stmt<ObSelectStmt>();
@@ -2552,6 +2553,7 @@ int ObSelectResolver::lower_bound_query_relation(const binding::DerivedBinding &
   ObSelectResolver child(params_);
   child.set_current_level(current_level_);
   child.set_current_view_level(current_view_level_);
+  child.set_view_ref_id(get_view_ref_id());
   child.set_parent_namespace_resolver(get_parent_namespace_resolver());
   child.set_is_sub_stmt(!is_cte);
   query = child.create_stmt<ObSelectStmt>();
@@ -2650,6 +2652,7 @@ int ObSelectResolver::lower_bound_set(const binding::StatementBinding &bound,
     ObSelectResolver child(params_);
     child.set_current_level(current_level_);
     child.set_current_view_level(current_view_level_);
+    child.set_view_ref_id(get_view_ref_id());
     child.set_in_set_query(true);
     child.set_is_left_child(i == 0);
     child.set_parent_namespace_resolver(get_parent_namespace_resolver());
@@ -2989,7 +2992,10 @@ int ObSelectResolver::try_bind_query(const peg::Node &parse_tree, bool &handled,
   handled = false;
   // INSERT SELECT has a separate source namespace with no outer tables.
   const bool insert_source = upper_insert_resolver_ != nullptr;
-  if (OB_SUCC(ret) && (has_top_limit_ || insert_source
+  const bool stored_view = params_.is_in_view_ && !params_.is_in_sys_view_
+      && get_view_ref_id() != OB_INVALID_ID && session_info_ != nullptr
+      && !session_info_->is_table_name_hidden();
+  if (OB_SUCC(ret) && (has_top_limit_ || insert_source || stored_view
                       || params_.is_from_create_table_ || params_.is_from_create_view_)
       && binding::is_candidate(parse_tree, params_, insert_source)) {
     ObSEArray<const ObTableSchema *, 4> schemas;
