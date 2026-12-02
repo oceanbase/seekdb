@@ -14,6 +14,44 @@
 
 use std::collections::{hash_map::Entry, HashMap};
 
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum HashNameError {
+    InvalidIndex,
+    BufferTooSmall,
+}
+
+pub(crate) fn write_hash_name(
+    index: i64,
+    uppercase: bool,
+    parent: Option<&[u8]>,
+    buffer: &mut [u8],
+) -> Result<usize, HashNameError> {
+    use std::io::Write as _;
+
+    if index < 0 {
+        return Err(HashNameError::InvalidIndex);
+    }
+    let marker: &[u8] = match (parent.is_some(), uppercase) {
+        (false, false) => b"p",
+        (false, true) => b"P",
+        (true, false) => b"sp",
+        (true, true) => b"SP",
+    };
+    let parent = parent.unwrap_or_default();
+    let parent = parent.split(|byte| *byte == 0).next().unwrap_or_default();
+    let digits = index.checked_ilog10().map_or(1, |power| power + 1) as usize;
+    let head_size = parent.len() + marker.len();
+    let size = head_size + digits;
+
+    let (name, tail) = buffer.split_at_mut_checked(size).ok_or(HashNameError::BufferTooSmall)?;
+    let terminator = tail.first_mut().ok_or(HashNameError::BufferTooSmall)?;
+    name[..parent.len()].copy_from_slice(parent);
+    name[parent.len()..head_size].copy_from_slice(marker);
+    write!(&mut name[head_size..], "{index}").map_err(|_| HashNameError::BufferTooSmall)?;
+    *terminator = 0;
+    Ok(size)
+}
+
 #[derive(Clone, Copy)]
 pub(crate) struct Collation {
     pub hash: fn(&[u8]) -> u64,
@@ -291,6 +329,28 @@ impl Naming {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hash_names_keep_parent_bytes_and_apply_case_to_the_suffix() {
+        let mut bytes = [0_u8; 32];
+        let size = write_hash_name(12, true, Some("区域".as_bytes()), &mut bytes).unwrap();
+        assert_eq!(&bytes[..=size], "区域SP12\0".as_bytes());
+        let size = write_hash_name(0, false, None, &mut bytes).unwrap();
+        assert_eq!(&bytes[..=size], b"p0\0");
+        let size = write_hash_name(i64::MAX, true, None, &mut bytes).unwrap();
+        assert_eq!(&bytes[..=size], b"P9223372036854775807\0");
+    }
+
+    #[test]
+    fn hash_name_capacity_includes_the_terminator() {
+        let mut short = [b'x'; 3];
+        assert_eq!(write_hash_name(10, false, None, &mut short), Err(HashNameError::BufferTooSmall));
+        assert_eq!(&short, b"xxx");
+        assert_eq!(write_hash_name(-1, true, None, &mut short), Err(HashNameError::InvalidIndex));
+        let mut exact = [0_u8; 4];
+        assert_eq!(write_hash_name(10, false, None, &mut exact), Ok(3));
+        assert_eq!(&exact, b"p10\0");
+    }
 
     #[test]
     fn a_duplicate_at_capacity_keeps_its_duplicate_diagnostic() {

@@ -1320,6 +1320,16 @@ mod ffi {
         missing_primary_key_column: bool,
     }
 
+    enum HashPartitionNameStatus {
+        Written,
+        InvalidIndex,
+        BufferTooSmall,
+    }
+    struct HashPartitionNameResult {
+        status: HashPartitionNameStatus,
+        length: usize,
+    }
+
     enum PartitionNameGroup { Partitions, Template, Children }
     enum PartitionNamePass { Schema, Partitions, Individual }
     enum PartitionNameOperation { Create, Alter, Other }
@@ -4423,6 +4433,8 @@ mod ffi {
         ) -> PartitionCoverageResult;
         fn plan_subpartition_elements(family: SubpartitionFamily, elements: &[BoundPartitionElement<'_>],
             hash_count: i64, key_width: i64, alter_add: bool) -> SubpartitionElementsPlan;
+        fn write_hash_partition_name(index: i64, uppercase: bool, individual: bool,
+            parent: &[u8], buffer: &mut [u8]) -> HashPartitionNameResult;
         fn preflight_partition_names(elements: &[BoundPartitionElement<'_>], limit: usize) -> PartitionNameResult;
         unsafe fn bind_partition_values<'a>(element: &BoundPartitionElement<'a>, key_count: usize) -> PartitionValuePlan<'a>;
         fn bind_partition_value_type(family: PartitionFamily, facts: PartitionValueTypeFacts) -> PartitionValueTypeAction;
@@ -11168,6 +11180,19 @@ fn check_partition_key_coverage(
         Err(CoverageError::MissingPrimaryKeyColumn) => (0, true),
     };
     ffi::PartitionCoverageResult { code, missing_primary_key_column }
+}
+
+fn write_hash_partition_name(
+    index: i64, uppercase: bool, individual: bool, parent: &[u8], buffer: &mut [u8],
+) -> ffi::HashPartitionNameResult {
+    use crate::partition_names::{self, HashNameError};
+    use ffi::HashPartitionNameStatus as Status;
+    let (status, length) = match partition_names::write_hash_name(index, uppercase, individual.then_some(parent), buffer) {
+        Ok(length) => (Status::Written, length),
+        Err(HashNameError::InvalidIndex) => (Status::InvalidIndex, 0),
+        Err(HashNameError::BufferTooSmall) => (Status::BufferTooSmall, 0),
+    };
+    ffi::HashPartitionNameResult { status, length }
 }
 
 fn partition_name_collation() -> crate::partition_names::Collation {

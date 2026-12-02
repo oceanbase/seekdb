@@ -47,3 +47,97 @@ CREATE TABLE name_count_limit (id INT PRIMARY KEY) PARTITION BY HASH(id) PARTITI
 ERROR HY000: Too many partitions (including subpartitions) were defined
 CREATE TABLE name_count_limit_invalid (id INT PRIMARY KEY) PARTITION BY HASH(absent) PARTITIONS 64 SUBPARTITION BY HASH(id) SUBPARTITIONS 129;
 ERROR 42S22: Unknown column 'absent' in 'partition function'
+CREATE TABLE hpn_hash (id INT PRIMARY KEY,v INT,KEY iv(v)) PARTITION BY HASH(id) PARTITIONS 3;
+CREATE TABLE hpn_key (id INT PRIMARY KEY,v INT) PARTITION BY KEY() PARTITIONS 3;
+CREATE TABLE hpn_template (a INT,b INT,PRIMARY KEY(a,b)) PARTITION BY HASH(a) PARTITIONS 2 SUBPARTITION BY HASH(b) SUBPARTITIONS 2;
+CREATE TABLE hpn_individual (a INT,b INT,PRIMARY KEY(a,b),KEY ib(b)) PARTITION BY RANGE(a) SUBPARTITION BY HASH(b) SUBPARTITIONS 2 (PARTITION MaIn9 VALUES LESS THAN(10) (SUBPARTITION sa,SUBPARTITION sb),PARTITION `区域` VALUES LESS THAN(MAXVALUE));
+INSERT INTO hpn_hash VALUES(1,101),(2,102),(3,103);
+INSERT INTO hpn_template VALUES(1,8),(2,9),(3,10);
+INSERT INTO hpn_individual VALUES(1,8),(12,9),(13,10);
+SELECT id,v FROM hpn_hash FORCE INDEX(iv) WHERE v=102;
+id	v
+2	102
+SELECT a,b FROM hpn_individual PARTITION(`区域`) ORDER BY a,b;
+a	b
+12	9
+13	10
+SELECT TABLE_NAME,PARTITION_NAME,SUBPARTITION_NAME FROM information_schema.PARTITIONS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME LIKE 'hpn_%' ORDER BY TABLE_NAME,PARTITION_ORDINAL_POSITION,SUBPARTITION_ORDINAL_POSITION;
+TABLE_NAME	PARTITION_NAME	SUBPARTITION_NAME
+hpn_hash	p0	NULL
+hpn_hash	p1	NULL
+hpn_hash	p2	NULL
+hpn_individual	MaIn9	sa
+hpn_individual	MaIn9	sb
+hpn_individual	区域	区域sp0
+hpn_individual	区域	区域sp1
+hpn_key	p0	NULL
+hpn_key	p1	NULL
+hpn_key	p2	NULL
+hpn_template	p0	p0sp0
+hpn_template	p0	p0sp1
+hpn_template	p1	p1sp0
+hpn_template	p1	p1sp1
+SHOW CREATE TABLE hpn_template;
+Table	Create Table
+hpn_template	CREATE TABLE `hpn_template` (
+  `a` int(11) NOT NULL,
+  `b` int(11) NOT NULL,
+  PRIMARY KEY (`a`, `b`)
+) ORGANIZATION INDEX DEFAULT CHARSET = utf8mb4 ROW_FORMAT = DYNAMIC COMPRESSION = 'zstd' BLOCK_SIZE = 16384 TABLET_SIZE = 134217728 PCTFREE = 0
+ partition by hash(a) subpartition by hash(b) subpartition template (
+subpartition `p0`,
+subpartition `p1`)
+(partition `p0`,
+partition `p1`)
+SHOW CREATE TABLE hpn_individual;
+Table	Create Table
+hpn_individual	CREATE TABLE `hpn_individual` (
+  `a` int(11) NOT NULL,
+  `b` int(11) NOT NULL,
+  PRIMARY KEY (`a`, `b`),
+  KEY `ib` (`b`) BLOCK_SIZE 16384 LOCAL
+) ORGANIZATION INDEX DEFAULT CHARSET = utf8mb4 ROW_FORMAT = DYNAMIC COMPRESSION = 'zstd' BLOCK_SIZE = 16384 TABLET_SIZE = 134217728 PCTFREE = 0
+ partition by range(a) subpartition by hash(b)
+(partition `MaIn9` values less than (10) (
+subpartition `sa`,
+subpartition `sb`),
+partition `区域` values less than (MAXVALUE) (
+subpartition `区域sp0`,
+subpartition `区域sp1`))
+CREATE TABLE hpn_like LIKE hpn_individual;
+SHOW CREATE TABLE hpn_like;
+Table	Create Table
+hpn_like	CREATE TABLE `hpn_like` (
+  `a` int(11) NOT NULL,
+  `b` int(11) NOT NULL,
+  PRIMARY KEY (`a`, `b`),
+  KEY `ib` (`b`) BLOCK_SIZE 16384 LOCAL
+) ORGANIZATION INDEX DEFAULT CHARSET = utf8mb4 ROW_FORMAT = DYNAMIC COMPRESSION = 'zstd' BLOCK_SIZE = 16384 TABLET_SIZE = 134217728 PCTFREE = 0
+ partition by range(a) subpartition by hash(b)
+(partition `MaIn9` values less than (10) (
+subpartition `sa`,
+subpartition `sb`),
+partition `区域` values less than (MAXVALUE) (
+subpartition `区域sp0`,
+subpartition `区域sp1`))
+CREATE TABLE hpn_add (a INT,b INT,PRIMARY KEY(a,b),KEY ib(b)) PARTITION BY RANGE(a) SUBPARTITION BY HASH(b) SUBPARTITIONS 2 (PARTITION First9 VALUES LESS THAN(10) (SUBPARTITION sa,SUBPARTITION sb));
+ALTER TABLE hpn_add ADD PARTITION (PARTITION Next9 VALUES LESS THAN(20));
+SHOW CREATE TABLE hpn_add;
+Table	Create Table
+hpn_add	CREATE TABLE `hpn_add` (
+  `a` int(11) NOT NULL,
+  `b` int(11) NOT NULL,
+  PRIMARY KEY (`a`, `b`),
+  KEY `ib` (`b`) BLOCK_SIZE 16384 LOCAL
+) ORGANIZATION INDEX DEFAULT CHARSET = utf8mb4 ROW_FORMAT = DYNAMIC COMPRESSION = 'zstd' BLOCK_SIZE = 16384 TABLET_SIZE = 134217728 PCTFREE = 0
+ partition by range(a) subpartition by hash(b)
+(partition `First9` values less than (10) (
+subpartition `sa`,
+subpartition `sb`),
+partition `Next9` values less than (20) (
+subpartition `Next9sp0`))
+INSERT INTO hpn_add VALUES(1,11),(12,12);
+SELECT a,b FROM hpn_add FORCE INDEX(ib) WHERE b=12;
+a	b
+12	12
+DROP TABLE hpn_hash, hpn_key, hpn_template, hpn_individual, hpn_like, hpn_add;

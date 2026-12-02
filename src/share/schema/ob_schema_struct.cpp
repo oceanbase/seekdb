@@ -16,6 +16,7 @@
 
 #define USING_LOG_PREFIX SHARE_SCHEMA
 #include "rust/config.h"
+#include "rust/sql_command.h"
 #include <inttypes.h>
 #include "ob_schema_struct.h"
 #include "share/system_variable/ob_system_variable_alias.h"  // OB_SV_READ_ONLY, previously hidden behind a removed sql include chain, make the dependency explicit
@@ -2432,42 +2433,32 @@ int ObPartitionSchema::gen_hash_part_name(const int64_t part_idx,
   if (NULL != pos) {
     *pos = 0;
   }
-  int64_t part_name_size = 0;
+  const bool individual = name_type == INDIVIDUAL_SUB_PART;
   if (OB_ISNULL(buf) || buf_size <= 0) {
     ret = OB_INVALID_ARGUMENT;
-  } else if (OB_UNLIKELY(part_idx < 0)) {
+  } else if (!individual && name_type != FIRST_PART && name_type != TEMPLATE_SUB_PART) {
     ret = OB_INVALID_ARGUMENT;
-  } else if (FIRST_PART == name_type) {
-    if (need_upper_case) {
-      part_name_size += snprintf(buf, buf_size, "P%" PRId64, part_idx);
-    } else {
-      part_name_size += snprintf(buf, buf_size, "p%" PRId64, part_idx);
-    }
-  } else if (TEMPLATE_SUB_PART == name_type) {
-    if (need_upper_case) {
-      part_name_size += snprintf(buf, buf_size, "P%" PRId64, part_idx);
-    } else {
-      part_name_size += snprintf(buf, buf_size, "p%" PRId64, part_idx);
-    }
-  } else if (INDIVIDUAL_SUB_PART == name_type) {
-    if (OB_ISNULL(partition)) {
-      ret = OB_ERR_UNEXPECTED;
-    } else {
-      part_name_size += snprintf(buf, buf_size, "%s", partition->get_part_name().ptr());
-      if (need_upper_case) {
-        part_name_size += snprintf(buf + part_name_size, buf_size - part_name_size, "SP%" PRId64, part_idx);
-      } else {
-        part_name_size += snprintf(buf + part_name_size, buf_size - part_name_size, "sp%" PRId64, part_idx);
-      }
-    }
+  } else if (individual && OB_ISNULL(partition)) {
+    ret = part_idx < 0 ? OB_INVALID_ARGUMENT : OB_ERR_UNEXPECTED;
   } else {
-    ret = OB_INVALID_ARGUMENT;
-  }
-  if (OB_FAIL(ret)) {
-  } else if (OB_UNLIKELY(part_name_size <= 0 || part_name_size >= buf_size)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (NULL != pos) {
-    *pos = part_name_size;
+    rust::Slice<const uint8_t> parent;
+    if (individual) {
+      const ObString &name = partition->get_part_name();
+      parent = {reinterpret_cast<const uint8_t *>(name.ptr()), static_cast<size_t>(name.length())};
+    }
+    const auto result = sql::command::write_hash_partition_name(part_idx, need_upper_case, individual, parent,
+        {reinterpret_cast<uint8_t *>(buf), static_cast<size_t>(buf_size)});
+    using Status = sql::command::HashPartitionNameStatus;
+    switch (result.status) {
+      case Status::Written:
+        if (OB_NOT_NULL(pos)) {
+          *pos = static_cast<int64_t>(result.length);
+        }
+        break;
+      case Status::InvalidIndex: ret = OB_INVALID_ARGUMENT; break;
+      case Status::BufferTooSmall: ret = OB_ERR_UNEXPECTED; break;
+      default: ret = OB_ERR_UNEXPECTED; break;
+    }
   }
   return ret;
 }
