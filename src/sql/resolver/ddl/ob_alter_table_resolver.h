@@ -27,11 +27,10 @@ namespace sql
 namespace command
 {
 struct AlterTableCompileAdapter;
+struct AlterPrimaryKeyWriter;
 struct IndexColumnInput;
 struct BoundAlterIndex;
 struct AlterCheckResult;
-struct IndexColumnName;
-enum class PrimaryDropMode : uint8_t;
 struct PlannedAlterColumn;
 struct PartitionNameInput;
 struct TableNameInput;
@@ -69,6 +68,7 @@ public:
 
 private:
   friend struct command::AlterTableCompileAdapter;
+  friend struct command::AlterPrimaryKeyWriter;
   int apply_added_columns(const rust::Vec<command::PlannedAlterColumn> &columns,
                           int session_status, ObColumnNameSet &added_columns);
   int apply_modified_columns(const rust::Vec<command::PlannedAlterColumn> &columns,
@@ -106,8 +106,6 @@ private:
   int apply_renamed_index(const ObString &old_name, const ObString &new_name);
   int apply_index_visibility(const ObString &name, bool visible);
   int apply_index_parallel(const ObString &name, int64_t degree);
-  int apply_dropped_primary_key(command::PrimaryDropMode mode);
-  int apply_primary_key(const rust::Vec<command::IndexColumnName> &columns, bool replace);
   int generate_index_arg(obcall::ObCreateIndexArg &index_arg, const bool is_unique_key);
   int apply_alter_column_definition(share::schema::AlterColumnSchema &column,
                                     const command::PlannedAlterColumn &plan,

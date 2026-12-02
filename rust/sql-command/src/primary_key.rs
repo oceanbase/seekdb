@@ -34,7 +34,7 @@ pub(crate) enum Diagnostic {
     Nullable,
 }
 
-pub(crate) fn column_type(facts: TypeFacts) -> Result<(), Diagnostic> {
+fn column_type(facts: TypeFacts) -> Result<(), Diagnostic> {
     if facts.forbid_lob || facts.extension {
         Err(Diagnostic::WrongType)
     } else if facts.json {
@@ -138,9 +138,159 @@ pub(crate) fn apply<W: Writer>(ctx: Context, writer: &mut W) -> Result<(), Error
     writer.apply_options().map_err(Service)
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum AlterAction {
+    Add,
+    Replace,
+    Drop,
+    DropForReplacement,
+    DropInCompound,
+}
+
+pub(crate) struct AlterContext {
+    pub with_primary: bool,
+    pub without_primary: bool,
+    pub heap: bool,
+    pub implicit_partition_key: bool,
+    pub max_columns: usize,
+}
+
+pub(crate) struct AlterMember {
+    pub column_type: TypeFacts,
+    pub duplicate: bool,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum AlterDiagnostic {
+    AlreadyExists,
+    MissingPrimary,
+    HeapDrop,
+    ImplicitPartitionKey,
+    CompoundDrop,
+    VectorExtraInfo,
+    MissingColumn,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum AlterError<E> {
+    Service(E),
+    Operation(AlterDiagnostic),
+    Column(Diagnostic),
+}
+
+pub(crate) trait AlterWriter {
+    type Error;
+
+    fn has_vector_extra_info(&self) -> Result<bool, Self::Error>;
+    fn begin_key(&mut self, replace: bool) -> Result<(), Self::Error>;
+    fn prepare_member(&mut self, name: &[u8]) -> Result<Option<AlterMember>, Self::Error>;
+    fn append_member(&mut self) -> Result<(), Self::Error>;
+    fn submit_key(&mut self) -> Result<(), Self::Error>;
+    fn drop_key(&mut self) -> Result<(), Self::Error>;
+}
+
+pub(crate) fn alter<'a, W: AlterWriter>(
+    context: AlterContext,
+    action: AlterAction,
+    names: impl ExactSizeIterator<Item = &'a [u8]>,
+    writer: &mut W,
+) -> Result<(), AlterError<W::Error>> {
+    use AlterAction::*;
+    use AlterDiagnostic::*;
+    use AlterError::{Column, Operation, Service};
+
+    match action {
+        Add if context.with_primary => return Err(Operation(AlreadyExists)),
+        Replace if context.without_primary => return Err(Operation(MissingPrimary)),
+        Replace if writer.has_vector_extra_info().map_err(Service)? => {
+            return Err(Operation(VectorExtraInfo));
+        }
+        Add | Replace => {}
+        _ if context.heap => return Err(Operation(HeapDrop)),
+        _ if context.without_primary => return Err(Operation(MissingPrimary)),
+        _ if context.implicit_partition_key => return Err(Operation(ImplicitPartitionKey)),
+        DropInCompound => return Err(Operation(CompoundDrop)),
+        DropForReplacement => return Ok(()),
+        Drop => return writer.drop_key().map_err(Service),
+    }
+
+    writer
+        .begin_key(matches!(action, Replace))
+        .map_err(Service)?;
+    if names.len() > context.max_columns {
+        return Err(Column(Diagnostic::TooMany));
+    }
+    for name in names {
+        let member = writer
+            .prepare_member(name)
+            .map_err(Service)?
+            .ok_or(Operation(MissingColumn))?;
+        column_type(member.column_type).map_err(Column)?;
+        if member.duplicate {
+            return Err(Column(Diagnostic::Duplicate));
+        }
+        writer.append_member().map_err(Service)?;
+    }
+    writer.submit_key().map_err(Service)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn alter_primary_admission_precedes_column_binding() {
+        struct Table;
+        impl AlterWriter for Table {
+            type Error = ();
+
+            fn has_vector_extra_info(&self) -> Result<bool, ()> {
+                Ok(true)
+            }
+            fn begin_key(&mut self, _: bool) -> Result<(), ()> {
+                panic!("a rejected operation must not allocate a key")
+            }
+            fn prepare_member(&mut self, _: &[u8]) -> Result<Option<AlterMember>, ()> {
+                unreachable!()
+            }
+            fn append_member(&mut self) -> Result<(), ()> {
+                unreachable!()
+            }
+            fn submit_key(&mut self) -> Result<(), ()> {
+                unreachable!()
+            }
+            fn drop_key(&mut self) -> Result<(), ()> {
+                panic!("a rejected operation must not drop the current key")
+            }
+        }
+
+        let existing_key = || AlterContext {
+            with_primary: true,
+            without_primary: false,
+            heap: false,
+            implicit_partition_key: true,
+            max_columns: 64,
+        };
+        let missing_column = [b"absent".as_slice()];
+        for (action, expected) in [
+            (AlterAction::Add, AlterDiagnostic::AlreadyExists),
+            (AlterAction::Replace, AlterDiagnostic::VectorExtraInfo),
+            (
+                AlterAction::DropInCompound,
+                AlterDiagnostic::ImplicitPartitionKey,
+            ),
+        ] {
+            assert_eq!(
+                alter(
+                    existing_key(),
+                    action,
+                    missing_column.into_iter(),
+                    &mut Table
+                ),
+                Err(AlterError::Operation(expected))
+            );
+        }
+    }
 
     #[test]
     fn declared_index_key_checks_total_bytes_before_finishing_a_column() {

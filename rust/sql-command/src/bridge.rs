@@ -1408,7 +1408,6 @@ mod ffi {
     }
 
     enum PrimaryKeyDiagnostic {
-        Allowed,
         WrongType,
         Json,
         Spatial,
@@ -1681,15 +1680,6 @@ mod ffi {
         Rename,
         Visibility,
         Parallel,
-        AddPrimary,
-        ReplacePrimary,
-        DropPrimary,
-    }
-
-    enum PrimaryDropMode {
-        Drop,
-        Replacement,
-        UnsupportedCompound,
     }
 
     struct BoundIndexMutation<'a> {
@@ -1698,8 +1688,50 @@ mod ffi {
         new_name: &'a [u8],
         visible: bool,
         degree: i64,
-        primary_columns: Vec<IndexColumnName<'a>>,
-        primary_drop: PrimaryDropMode,
+    }
+
+    enum PrimaryMutationKind {
+        AddPrimary,
+        ReplacePrimary,
+        DropPrimary,
+        DropForReplacement,
+        DropInCompound,
+    }
+
+    struct BoundPrimaryMutation<'a> {
+        kind: PrimaryMutationKind,
+        columns: Vec<IndexColumnName<'a>>,
+    }
+
+    struct AlterPrimaryFacts {
+        code: i32,
+        with_primary: bool,
+        without_primary: bool,
+        heap: bool,
+        implicit_partition_key: bool,
+        max_columns: usize,
+    }
+
+    struct AlterPrimaryVectorInfo {
+        code: i32,
+        has_extra_info: bool,
+    }
+
+    struct AlterPrimaryMember {
+        code: i32,
+        exists: bool,
+        column_type: PrimaryKeyTypeFacts,
+        duplicate: bool,
+    }
+
+    enum AlterPrimaryDiagnostic {
+        AlreadyExists,
+        MissingPrimary,
+        HeapDrop,
+        ImplicitPartitionKey,
+        CompoundDrop,
+        VectorExtraInfo,
+        MissingColumn,
     }
 
     enum PartitionFamily {
@@ -3200,6 +3232,25 @@ mod ffi {
             ctx: Pin<&mut AlterTableCompileAdapter>,
             mutation: &BoundIndexMutation<'_>,
         ) -> i32;
+        fn apply_alteration_primary_key(
+            ctx: Pin<&mut AlterTableCompileAdapter>, mutation: &BoundPrimaryMutation<'_>,
+        ) -> i32;
+        type AlterPrimaryKeyWriter;
+        fn read_alteration_primary_facts(writer: &AlterPrimaryKeyWriter) -> AlterPrimaryFacts;
+        fn read_alteration_primary_vector_info(writer: &AlterPrimaryKeyWriter) -> AlterPrimaryVectorInfo;
+        fn begin_alteration_primary_key(writer: Pin<&mut AlterPrimaryKeyWriter>, replace: bool) -> i32;
+        fn prepare_alteration_primary_member(
+            writer: Pin<&mut AlterPrimaryKeyWriter>, name: &[u8],
+        ) -> AlterPrimaryMember;
+        fn append_alteration_primary_member(writer: Pin<&mut AlterPrimaryKeyWriter>) -> i32;
+        fn submit_alteration_primary_key(writer: Pin<&mut AlterPrimaryKeyWriter>) -> i32;
+        fn submit_alteration_primary_drop(writer: Pin<&mut AlterPrimaryKeyWriter>) -> i32;
+        fn report_alteration_primary_error(
+            writer: &AlterPrimaryKeyWriter, diagnostic: AlterPrimaryDiagnostic,
+        ) -> i32;
+        fn report_alteration_primary_column_error(
+            writer: &AlterPrimaryKeyWriter, diagnostic: PrimaryKeyDiagnostic,
+        ) -> i32;
         fn apply_alteration_partition_change(
             ctx: Pin<&mut AlterTableCompileAdapter>,
             change: &BoundPartitionChange<'_>,
@@ -3965,7 +4016,9 @@ mod ffi {
             max_length: usize,
         ) -> CreationProjectionNameCheck;
         fn apply_creation_projections(writer: Pin<&mut CreateTableProjectionWriter>, count: usize) -> i32;
-        fn check_primary_key_type(facts: PrimaryKeyTypeFacts) -> PrimaryKeyDiagnostic;
+        fn bind_alteration_primary_key(
+            writer: Pin<&mut AlterPrimaryKeyWriter>, mutation: &BoundPrimaryMutation<'_>,
+        ) -> i32;
         fn bind_implicit_partition_key(
             reader: &ImplicitPartitionKeyReader, column_count: usize, require_primary_key: bool,
         ) -> ImplicitKeyPlan;
@@ -7633,7 +7686,7 @@ impl AlterDefinitionCompiler for AlterDefinitionWire<'_> {
     }
 
     fn apply_index_mutation(&mut self, mutation: IndexMutation<'_>) -> Result<(), i32> {
-        use ffi::{IndexMutationKind as Kind, PrimaryDropMode as Mode};
+        use ffi::{IndexMutationKind as Kind, PrimaryMutationKind as Primary};
 
         let mut bound = ffi::BoundIndexMutation {
             kind: Kind::Drop,
@@ -7641,8 +7694,6 @@ impl AlterDefinitionCompiler for AlterDefinitionWire<'_> {
             new_name: &[],
             visible: false,
             degree: 0,
-            primary_columns: Vec::new(),
-            primary_drop: Mode::Drop,
         };
         match mutation {
             IndexMutation::Drop(name) => bound.name = name,
@@ -7662,16 +7713,22 @@ impl AlterDefinitionCompiler for AlterDefinitionWire<'_> {
                 bound.degree = degree.unwrap_or(0);
             }
             IndexMutation::SetPrimary { columns, replace } => {
-                bound.kind = if replace { Kind::ReplacePrimary } else { Kind::AddPrimary };
-                bound.primary_columns = columns.into_iter().map(|text| ffi::IndexColumnName { text }).collect();
+                let primary = ffi::BoundPrimaryMutation {
+                    kind: if replace { Primary::ReplacePrimary } else { Primary::AddPrimary },
+                    columns: columns.into_iter().map(|text| ffi::IndexColumnName { text }).collect(),
+                };
+                return service_result(ffi::apply_alteration_primary_key(self.0.as_mut(), &primary));
             }
             IndexMutation::DropPrimary(mode) => {
-                bound.kind = Kind::DropPrimary;
-                bound.primary_drop = match mode {
-                    PrimaryKeyDrop::Drop => Mode::Drop,
-                    PrimaryKeyDrop::Replacement => Mode::Replacement,
-                    PrimaryKeyDrop::UnsupportedCompound => Mode::UnsupportedCompound,
+                let primary = ffi::BoundPrimaryMutation {
+                    kind: match mode {
+                        PrimaryKeyDrop::Drop => Primary::DropPrimary,
+                        PrimaryKeyDrop::Replacement => Primary::DropForReplacement,
+                        PrimaryKeyDrop::UnsupportedCompound => Primary::DropInCompound,
+                    },
+                    columns: Vec::new(),
                 };
+                return service_result(ffi::apply_alteration_primary_key(self.0.as_mut(), &primary));
             }
         }
         service_result(ffi::apply_alteration_index_mutation(self.0.as_mut(), &bound))
@@ -7974,10 +8031,86 @@ impl From<crate::primary_key::Diagnostic> for ffi::PrimaryKeyDiagnostic {
     }
 }
 
-fn check_primary_key_type(facts: ffi::PrimaryKeyTypeFacts) -> ffi::PrimaryKeyDiagnostic {
-    match crate::primary_key::column_type(facts.into()) {
-        Ok(()) => ffi::PrimaryKeyDiagnostic::Allowed,
-        Err(error) => error.into(),
+struct AlterPrimaryWire<'a>(Pin<&'a mut ffi::AlterPrimaryKeyWriter>);
+
+impl crate::primary_key::AlterWriter for AlterPrimaryWire<'_> {
+    type Error = i32;
+
+    fn has_vector_extra_info(&self) -> Result<bool, i32> {
+        let facts = ffi::read_alteration_primary_vector_info(&self.0);
+        service_result(facts.code)?;
+        Ok(facts.has_extra_info)
+    }
+
+    fn begin_key(&mut self, replace: bool) -> Result<(), i32> {
+        service_result(ffi::begin_alteration_primary_key(self.0.as_mut(), replace))
+    }
+
+    fn prepare_member(&mut self, name: &[u8]) -> Result<Option<crate::primary_key::AlterMember>, i32> {
+        let member = ffi::prepare_alteration_primary_member(self.0.as_mut(), name);
+        service_result(member.code)?;
+        Ok(member.exists.then_some(crate::primary_key::AlterMember {
+            column_type: member.column_type.into(),
+            duplicate: member.duplicate,
+        }))
+    }
+
+    fn append_member(&mut self) -> Result<(), i32> {
+        service_result(ffi::append_alteration_primary_member(self.0.as_mut()))
+    }
+
+    fn submit_key(&mut self) -> Result<(), i32> {
+        service_result(ffi::submit_alteration_primary_key(self.0.as_mut()))
+    }
+
+    fn drop_key(&mut self) -> Result<(), i32> {
+        service_result(ffi::submit_alteration_primary_drop(self.0.as_mut()))
+    }
+}
+
+fn bind_alteration_primary_key(
+    writer: Pin<&mut ffi::AlterPrimaryKeyWriter>,
+    mutation: &ffi::BoundPrimaryMutation<'_>,
+) -> i32 {
+    use crate::primary_key::{self, AlterAction, AlterDiagnostic, AlterError};
+    use ffi::{AlterPrimaryDiagnostic as Diagnostic, PrimaryMutationKind as Kind};
+
+    let action = match mutation.kind {
+        Kind::AddPrimary => AlterAction::Add,
+        Kind::ReplacePrimary => AlterAction::Replace,
+        Kind::DropPrimary => AlterAction::Drop,
+        Kind::DropForReplacement => AlterAction::DropForReplacement,
+        Kind::DropInCompound => AlterAction::DropInCompound,
+        _ => return ERR_UNEXPECTED,
+    };
+    let facts = ffi::read_alteration_primary_facts(&writer);
+    if facts.code != 0 {
+        return facts.code;
+    }
+    let context = primary_key::AlterContext {
+        with_primary: facts.with_primary,
+        without_primary: facts.without_primary,
+        heap: facts.heap,
+        implicit_partition_key: facts.implicit_partition_key,
+        max_columns: facts.max_columns,
+    };
+    let mut writer = AlterPrimaryWire(writer);
+    match primary_key::alter(context, action, mutation.columns.iter().map(|column| column.text), &mut writer) {
+        Ok(()) => 0,
+        Err(AlterError::Service(code)) => code,
+        Err(AlterError::Column(error)) => ffi::report_alteration_primary_column_error(&writer.0, error.into()),
+        Err(AlterError::Operation(error)) => {
+            let diagnostic = match error {
+                AlterDiagnostic::AlreadyExists => Diagnostic::AlreadyExists,
+                AlterDiagnostic::MissingPrimary => Diagnostic::MissingPrimary,
+                AlterDiagnostic::HeapDrop => Diagnostic::HeapDrop,
+                AlterDiagnostic::ImplicitPartitionKey => Diagnostic::ImplicitPartitionKey,
+                AlterDiagnostic::CompoundDrop => Diagnostic::CompoundDrop,
+                AlterDiagnostic::VectorExtraInfo => Diagnostic::VectorExtraInfo,
+                AlterDiagnostic::MissingColumn => Diagnostic::MissingColumn,
+            };
+            ffi::report_alteration_primary_error(&writer.0, diagnostic)
+        }
     }
 }
 

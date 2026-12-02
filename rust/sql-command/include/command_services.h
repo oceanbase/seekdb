@@ -268,6 +268,13 @@ struct ExistingCheckName;
 struct BoundForeignKey;
 struct BoundAlterIndex;
 struct BoundIndexMutation;
+struct BoundPrimaryMutation;
+struct AlterPrimaryKeyWriter;
+struct AlterPrimaryFacts;
+struct AlterPrimaryVectorInfo;
+struct AlterPrimaryMember;
+enum class AlterPrimaryDiagnostic : uint8_t;
+enum class PrimaryKeyDiagnostic : uint8_t;
 struct AlterVisibility;
 struct AlterConstraintChanges;
 struct AlterOptionsFact;
@@ -295,6 +302,19 @@ AlterConstraintMatches lookup_alteration_constraint(const AlterTableCompileAdapt
     rust::Slice<const uint8_t> name, ConstraintLookupKind lookup) noexcept;
 void register_alteration_index_addition(AlterTableCompileAdapter &ctx) noexcept;
 int32_t apply_alteration_index_mutation(AlterTableCompileAdapter &ctx, const BoundIndexMutation &mutation) noexcept;
+int32_t apply_alteration_primary_key(AlterTableCompileAdapter &ctx, const BoundPrimaryMutation &mutation) noexcept;
+AlterPrimaryFacts read_alteration_primary_facts(const AlterPrimaryKeyWriter &writer) noexcept;
+AlterPrimaryVectorInfo read_alteration_primary_vector_info(const AlterPrimaryKeyWriter &writer) noexcept;
+int32_t begin_alteration_primary_key(AlterPrimaryKeyWriter &writer, bool replace) noexcept;
+AlterPrimaryMember prepare_alteration_primary_member(AlterPrimaryKeyWriter &writer,
+    rust::Slice<const uint8_t> name) noexcept;
+int32_t append_alteration_primary_member(AlterPrimaryKeyWriter &writer) noexcept;
+int32_t submit_alteration_primary_key(AlterPrimaryKeyWriter &writer) noexcept;
+int32_t submit_alteration_primary_drop(AlterPrimaryKeyWriter &writer) noexcept;
+int32_t report_alteration_primary_error(const AlterPrimaryKeyWriter &writer,
+    AlterPrimaryDiagnostic diagnostic) noexcept;
+int32_t report_alteration_primary_column_error(const AlterPrimaryKeyWriter &writer,
+    PrimaryKeyDiagnostic diagnostic) noexcept;
 struct BoundPartitionChange;
 int32_t apply_alteration_partition_change(AlterTableCompileAdapter &ctx,
     const BoundPartitionChange &change) noexcept;
@@ -387,7 +407,6 @@ CreationUserColumn creation_user_column(const CreateTableElementWriter &writer) 
 struct DeclaredPrimaryContext;
 struct DeclaredPrimaryMember;
 struct DeclaredPrimaryNullability;
-enum class PrimaryKeyDiagnostic : uint8_t;
 DeclaredPrimaryContext declared_primary_context(const CreateTableElementWriter &writer, size_t slot) noexcept;
 DeclaredPrimaryMember read_declared_primary_member(const CreateTableElementWriter &writer, size_t key, size_t slot) noexcept;
 CreationKeyLength install_declared_primary_member(CreateTableElementWriter &writer, uint64_t id, size_t position, bool measure) noexcept;

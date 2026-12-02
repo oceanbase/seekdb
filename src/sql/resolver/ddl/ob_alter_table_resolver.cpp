@@ -307,11 +307,6 @@ struct AlterTableCompileAdapter
         return resolver.apply_index_visibility(name, mutation.visible);
       case IndexMutationKind::Parallel:
         return resolver.apply_index_parallel(name, mutation.degree);
-      case IndexMutationKind::AddPrimary:
-      case IndexMutationKind::ReplacePrimary:
-        return resolver.apply_primary_key(mutation.primary_columns, mutation.kind == IndexMutationKind::ReplacePrimary);
-      case IndexMutationKind::DropPrimary:
-        return resolver.apply_dropped_primary_key(mutation.primary_drop);
     }
     return OB_ERR_UNEXPECTED;
   }
@@ -597,6 +592,149 @@ struct AlterTableCompileAdapter
   }
 };
 
+struct AlterPrimaryKeyWriter
+{
+  ObAlterTableResolver &resolver;
+  AlterTableCommandStmt &statement;
+  // The synchronous binder stages one candidate and transfers it only on submission.
+  ObCreateIndexArg *candidate = nullptr;
+  ObColumnSortItem member{};
+  const ObColumnSchemaV2 *column = nullptr;
+
+  ~AlterPrimaryKeyWriter()
+  {
+    if (candidate != nullptr) {
+      candidate->~ObCreateIndexArg();
+      resolver.allocator_->free(candidate);
+    }
+  }
+
+  AlterPrimaryFacts facts() const
+  {
+    const auto *schema = resolver.table_schema_;
+    if (schema == nullptr) {
+      return {OB_ERR_UNEXPECTED, false, false, false, false, 0};
+    }
+    return {OB_SUCCESS, schema->is_table_with_pk(), schema->is_table_without_pk(),
+        schema->is_heap_organized_table(),
+        schema->get_part_option().get_part_func_type() == PARTITION_FUNC_TYPE_KEY_IMPLICIT,
+        OB_USER_MAX_ROWKEY_COLUMN_NUMBER};
+  }
+
+  AlterPrimaryVectorInfo vector_info() const
+  {
+    auto *guard = resolver.schema_checker_ == nullptr
+        ? nullptr : resolver.schema_checker_->get_schema_guard();
+    bool extra_info = false;
+    const int ret = guard == nullptr ? OB_ERR_UNEXPECTED
+        : share::ObVectorIndexUtil::check_has_extra_info(*resolver.table_schema_, *guard, extra_info);
+    return {ret, extra_info};
+  }
+
+  int begin(bool replace)
+  {
+    void *buffer = resolver.allocator_->alloc(sizeof(ObCreateIndexArg));
+    if (buffer == nullptr) {
+      return OB_ALLOCATE_MEMORY_FAILED;
+    }
+    candidate = new (buffer) ObCreateIndexArg();
+    candidate->set_index_action_type(replace ? ObIndexArg::ALTER_PRIMARY_KEY : ObIndexArg::ADD_PRIMARY_KEY);
+    return OB_SUCCESS;
+  }
+
+  AlterPrimaryMember prepare(ObString name)
+  {
+    AlterPrimaryMember facts{};
+    column = nullptr;
+    facts.code = ob_write_string(*resolver.allocator_, name, member.column_name_);
+    if (facts.code == OB_SUCCESS) {
+      member.prefix_len_ = 0;
+      member.order_type_ = ObOrderType::ASC;
+      column = resolver.table_schema_->get_column_schema(member.column_name_);
+      if (column != nullptr) {
+        facts.exists = true;
+        facts.column_type = resolver.primary_key_type_facts(*column);
+        ObColumnNameWrapper key(member.column_name_, member.prefix_len_);
+        facts.duplicate = resolver.is_column_exists(resolver.sort_column_array_, key, false);
+      }
+    }
+    return facts;
+  }
+
+  int append()
+  {
+    ObColumnNameWrapper key(member.column_name_, member.prefix_len_);
+    const int ret = resolver.sort_column_array_.push_back(key);
+    return ret == OB_SUCCESS ? candidate->index_columns_.push_back(member) : ret;
+  }
+
+  int submit()
+  {
+    candidate->index_type_ = INDEX_TYPE_PRIMARY;
+    candidate->index_name_ = ObString(common::OB_PRIMARY_INDEX_NAME);
+    const int ret = statement.add_index_arg(candidate);
+    if (ret == OB_SUCCESS) {
+      candidate = nullptr;
+    }
+    return ret;
+  }
+
+  int drop()
+  {
+    void *buffer = resolver.allocator_->alloc(sizeof(ObAlterPrimaryArg));
+    if (buffer == nullptr) {
+      return OB_ALLOCATE_MEMORY_FAILED;
+    }
+    auto *arg = new (buffer) ObAlterPrimaryArg();
+    arg->set_index_action_type(ObIndexArg::DROP_PRIMARY_KEY);
+    arg->index_type_ = INDEX_TYPE_PRIMARY;
+    const int ret = statement.add_index_arg(arg);
+    if (ret != OB_SUCCESS) {
+      arg->~ObAlterPrimaryArg();
+      resolver.allocator_->free(buffer);
+    }
+    return ret;
+  }
+
+  int report(AlterPrimaryDiagnostic diagnostic) const
+  {
+    switch (diagnostic) {
+      case AlterPrimaryDiagnostic::AlreadyExists:
+        return OB_ERR_MULTIPLE_PRI_KEY;
+      case AlterPrimaryDiagnostic::MissingPrimary: {
+        const ObString name = "PRIMAY";
+        LOG_USER_ERROR(OB_ERR_CANT_DROP_FIELD_OR_KEY, name.length(), name.ptr());
+        return OB_ERR_CANT_DROP_FIELD_OR_KEY;
+      }
+      case AlterPrimaryDiagnostic::HeapDrop:
+        LOG_USER_ERROR(OB_NOT_SUPPORTED, "can't DROP 'PRIMARY', DROP 'PRIMARY' in the heap organized table");
+        return OB_NOT_SUPPORTED;
+      case AlterPrimaryDiagnostic::ImplicitPartitionKey:
+        return OB_ERR_FIELD_NOT_FOUND_PART;
+      case AlterPrimaryDiagnostic::CompoundDrop:
+        LOG_USER_ERROR(OB_NOT_SUPPORTED, "Multiple complex DDLs about primary in single stmt");
+        return OB_NOT_SUPPORTED;
+      case AlterPrimaryDiagnostic::VectorExtraInfo:
+        LOG_USER_ERROR(OB_NOT_SUPPORTED, "dropping primary key when table has HNSW index with extra info is");
+        return OB_NOT_SUPPORTED;
+      case AlterPrimaryDiagnostic::MissingColumn: {
+        const auto &table = resolver.table_schema_->get_table_name_str();
+        const auto &name = member.column_name_;
+        LOG_USER_ERROR(OB_ERR_KEY_DOES_NOT_EXISTS, name.length(), name.ptr(), table.length(), table.ptr());
+        return OB_ERR_KEY_DOES_NOT_EXISTS;
+      }
+    }
+    return OB_ERR_UNEXPECTED;
+  }
+
+  int report_column(PrimaryKeyDiagnostic diagnostic) const
+  {
+    const ObString &name = column == nullptr || diagnostic == PrimaryKeyDiagnostic::Duplicate
+        ? member.column_name_ : column->get_column_name_str();
+    return resolver.report_primary_key_diagnostic(diagnostic, name);
+  }
+};
+
 TableMutationName resolve_alteration_target(AlterTableCompileAdapter &ctx, TableNameInput name) noexcept
 {
   return ctx.target(name);
@@ -717,6 +855,61 @@ void register_alteration_index_addition(AlterTableCompileAdapter &ctx) noexcept
 int32_t apply_alteration_index_mutation(AlterTableCompileAdapter &ctx, const BoundIndexMutation &mutation) noexcept
 {
   return ctx.apply_index_mutation(mutation);
+}
+
+int32_t apply_alteration_primary_key(AlterTableCompileAdapter &ctx, const BoundPrimaryMutation &mutation) noexcept
+{
+  ctx.register_index_action();
+  AlterPrimaryKeyWriter writer{ctx.resolver, ctx.statement};
+  return bind_alteration_primary_key(writer, mutation);
+}
+
+AlterPrimaryFacts read_alteration_primary_facts(const AlterPrimaryKeyWriter &writer) noexcept
+{
+  return writer.facts();
+}
+
+AlterPrimaryVectorInfo read_alteration_primary_vector_info(const AlterPrimaryKeyWriter &writer) noexcept
+{
+  return writer.vector_info();
+}
+
+int32_t begin_alteration_primary_key(AlterPrimaryKeyWriter &writer, bool replace) noexcept
+{
+  return writer.begin(replace);
+}
+
+AlterPrimaryMember prepare_alteration_primary_member(AlterPrimaryKeyWriter &writer,
+    rust::Slice<const uint8_t> name) noexcept
+{
+  return writer.prepare(syntax_text(name));
+}
+
+int32_t append_alteration_primary_member(AlterPrimaryKeyWriter &writer) noexcept
+{
+  return writer.append();
+}
+
+int32_t submit_alteration_primary_key(AlterPrimaryKeyWriter &writer) noexcept
+{
+  return writer.submit();
+}
+
+int32_t submit_alteration_primary_drop(AlterPrimaryKeyWriter &writer) noexcept
+{
+  return writer.drop();
+}
+
+int32_t report_alteration_primary_error(const AlterPrimaryKeyWriter &writer,
+    AlterPrimaryDiagnostic diagnostic) noexcept
+{
+  return writer.report(diagnostic);
+}
+
+int32_t report_alteration_primary_column_error(const AlterPrimaryKeyWriter &writer,
+    PrimaryKeyDiagnostic diagnostic) noexcept
+{
+  return writer.report_column(diagnostic);
 }
 
 int32_t apply_alteration_partition_change(AlterTableCompileAdapter &ctx,
@@ -2157,116 +2350,6 @@ int ObAlterTableResolver::apply_renamed_index(const ObString &old_name, const Ob
   }
   return ret;
 }
-
-int ObAlterTableResolver::apply_primary_key(
-    const rust::Vec<command::IndexColumnName> &columns, bool replace)
-{
-  int ret = OB_SUCCESS;
-  if (OB_ISNULL(table_schema_)) {
-    ret = OB_ERR_UNEXPECTED;
-    SQL_RESV_LOG(WARN, "table_schema is null", K(ret));
-  } else if (!replace && table_schema_->is_table_with_pk()) {
-    ret = OB_ERR_MULTIPLE_PRI_KEY;
-    SQL_RESV_LOG(WARN, "multiple primary key defined", K(ret));
-  } else if (replace && table_schema_->is_table_without_pk()) {
-    const ObString pk_name = "PRIMAY";
-    ret = OB_ERR_CANT_DROP_FIELD_OR_KEY;
-    LOG_USER_ERROR(OB_ERR_CANT_DROP_FIELD_OR_KEY, pk_name.length(), pk_name.ptr());
-  } else if (replace) {
-    auto *schema_guard = schema_checker_->get_schema_guard();
-    bool has_hnsw_with_extra_info = false;
-    if (OB_ISNULL(schema_guard)) {
-      ret = OB_ERR_UNEXPECTED;
-    } else if (OB_FAIL(share::ObVectorIndexUtil::check_has_extra_info(
-        *table_schema_, *schema_guard, has_hnsw_with_extra_info))) {
-    } else if (has_hnsw_with_extra_info) {
-      ret = OB_NOT_SUPPORTED;
-      LOG_USER_ERROR(OB_NOT_SUPPORTED, "dropping primary key when table has HNSW index with extra info is");
-    }
-  }
-
-  ObCreateIndexArg *arg = nullptr;
-  if (OB_SUCC(ret)) {
-    void *buffer = allocator_->alloc(sizeof(ObCreateIndexArg));
-    if (OB_ISNULL(buffer)) {
-      ret = OB_ALLOCATE_MEMORY_FAILED;
-      SQL_RESV_LOG(ERROR, "failed to allocate memory", K(ret));
-    } else {
-      arg = new (buffer) ObCreateIndexArg();
-      arg->set_index_action_type(replace ? ObIndexArg::ALTER_PRIMARY_KEY : ObIndexArg::ADD_PRIMARY_KEY);
-    }
-  }
-  if (OB_SUCC(ret) && columns.size() > OB_USER_MAX_ROWKEY_COLUMN_NUMBER) {
-    ret = OB_ERR_TOO_MANY_ROWKEY_COLUMNS;
-    LOG_USER_ERROR(OB_ERR_TOO_MANY_ROWKEY_COLUMNS, OB_USER_MAX_ROWKEY_COLUMN_NUMBER);
-  }
-  for (std::size_t i = 0; OB_SUCC(ret) && i < columns.size(); ++i) {
-    obcall::ObColumnSortItem sort_item;
-    OZ(ob_write_string(*allocator_, syntax_text(columns[i].text), sort_item.column_name_));
-    sort_item.prefix_len_ = 0;
-    sort_item.order_type_ = common::ObOrderType::ASC;
-    const ObColumnSchemaV2 *column = nullptr;
-    if (OB_FAIL(ret)) {
-    } else if (OB_ISNULL(column = table_schema_->get_column_schema(sort_item.column_name_))) {
-      ret = OB_ERR_KEY_DOES_NOT_EXISTS;
-      SQL_RESV_LOG(WARN, "col is null", K(ret), "column_name", sort_item.column_name_);
-      LOG_USER_ERROR(OB_ERR_KEY_DOES_NOT_EXISTS,
-          sort_item.column_name_.length(), sort_item.column_name_.ptr(),
-          table_schema_->get_table_name_str().length(), table_schema_->get_table_name_str().ptr());
-    } else if (OB_FAIL(check_add_column_as_pk_allowed(*column))) {
-    } else if (OB_FAIL(add_sort_column(sort_item, *arg))) {
-    }
-  }
-  if (OB_SUCC(ret)) {
-    auto *statement = get_alter_table_stmt();
-    arg->index_type_ = INDEX_TYPE_PRIMARY;
-    arg->index_name_.assign_ptr(common::OB_PRIMARY_INDEX_NAME,
-        static_cast<int32_t>(strlen(common::OB_PRIMARY_INDEX_NAME)));
-    if (OB_ISNULL(statement)) {
-      ret = OB_ERR_UNEXPECTED;
-      SQL_RESV_LOG(WARN, "alter table stmt should not be null", K(ret));
-    } else if (OB_FAIL(statement->add_index_arg(arg))) {
-    }
-  }
-  return ret;
-}
-
-int ObAlterTableResolver::apply_dropped_primary_key(command::PrimaryDropMode mode)
-{
-  int ret = OB_SUCCESS;
-  void *buffer = nullptr;
-  ObAlterPrimaryArg *arg = nullptr;
-  auto *statement = get_alter_table_stmt();
-  if (OB_ISNULL(statement) || OB_ISNULL(table_schema_)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (table_schema_->is_heap_organized_table()) {
-    ret = OB_NOT_SUPPORTED;
-    LOG_USER_ERROR(OB_NOT_SUPPORTED, "can't DROP 'PRIMARY', DROP 'PRIMARY' in the heap organized table");
-  } else if (table_schema_->is_table_without_pk()) {
-    const ObString pk_name = "PRIMAY";
-    ret = OB_ERR_CANT_DROP_FIELD_OR_KEY;
-    LOG_USER_ERROR(OB_ERR_CANT_DROP_FIELD_OR_KEY, pk_name.length(), pk_name.ptr());
-  } else if (table_schema_->get_part_option().get_part_func_type() == share::schema::PARTITION_FUNC_TYPE_KEY_IMPLICIT) {
-    ret = OB_ERR_FIELD_NOT_FOUND_PART;
-  } else if (mode == command::PrimaryDropMode::UnsupportedCompound) {
-    ret = OB_NOT_SUPPORTED;
-    LOG_USER_ERROR(OB_NOT_SUPPORTED, "Multiple complex DDLs about primary in single stmt");
-  } else if (mode == command::PrimaryDropMode::Drop) {
-    if (OB_ISNULL(buffer = allocator_->alloc(sizeof(ObAlterPrimaryArg)))) {
-      ret = OB_ALLOCATE_MEMORY_FAILED;
-    } else {
-      arg = new (buffer) ObAlterPrimaryArg();
-      arg->set_index_action_type(ObIndexArg::DROP_PRIMARY_KEY);
-      arg->index_type_ = INDEX_TYPE_PRIMARY;
-      if (OB_FAIL(statement->add_index_arg(arg))) {
-        arg->~ObAlterPrimaryArg();
-        allocator_->free(buffer);
-      }
-    }
-  }
-  return ret;
-}
-
 
 int ObAlterTableResolver::check_dup_foreign_keys_exist(
     share::schema::ObSchemaGetterGuard *schema_guard,

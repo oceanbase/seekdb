@@ -185,7 +185,6 @@ public:
   // check whether the column is allowed to be primary key.
   static command::PrimaryKeyTypeFacts primary_key_type_facts(const ObColumnSchemaV2 &column_schema);
   static int report_primary_key_diagnostic(command::PrimaryKeyDiagnostic diagnostic, const ObString &name);
-  int check_add_column_as_pk_allowed(const ObColumnSchemaV2 &column_schema);
   static bool is_valid_prefix_key_type(
       const common::ObObjTypeClass column_type_class);
   static int check_prefix_key(

@@ -264,8 +264,6 @@ int ObDDLResolver::report_primary_key_diagnostic(command::PrimaryKeyDiagnostic d
 {
   using Diagnostic = command::PrimaryKeyDiagnostic;
   switch (diagnostic) {
-    case Diagnostic::Allowed:
-      return OB_SUCCESS;
     case Diagnostic::WrongType:
     case Diagnostic::WrongLength:
       LOG_USER_ERROR(OB_ERR_WRONG_KEY_COLUMN, name.length(), name.ptr());
@@ -293,12 +291,6 @@ int ObDDLResolver::report_primary_key_diagnostic(command::PrimaryKeyDiagnostic d
       return OB_ERR_PRIMARY_CANT_HAVE_NULL;
   }
   return OB_ERR_UNEXPECTED;
-}
-
-int ObDDLResolver::check_add_column_as_pk_allowed(const ObColumnSchemaV2 &column_schema)
-{
-  return report_primary_key_diagnostic(command::check_primary_key_type(primary_key_type_facts(column_schema)),
-      column_schema.get_column_name_str());
 }
 
 namespace command
