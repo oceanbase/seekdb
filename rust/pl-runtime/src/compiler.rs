@@ -1,0 +1,343 @@
+// Copyright (c) 2026 OceanBase.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+use crate::{Instruction, Program, Slot};
+use sql_decimal::{Decimal, DecimalType, DeclarationError};
+use sql_parser::{
+    expression::{parenthesized_expression, type_syntax},
+    query::{assignment_target, assignment_value, name_is_wildcard, name_parts},
+    routine::{
+        block_declarations, block_statements, declaration_default, declaration_has_default,
+        declaration_names, declaration_type, routine_body,
+    },
+    setting_assignments, LiteralKind, Node, NodeKind, TypeName, UnaryOperator,
+};
+use sql_scalar::{Node as Expr, NodeId, OverflowPolicy, Program as Expressions, Value};
+use std::{collections::HashMap, sync::Arc};
+
+pub struct Parameter<'a> {
+    pub name: &'a [u8],
+    pub ty: DecimalType,
+    pub output: bool,
+}
+
+#[derive(Debug)]
+pub enum CompileError {
+    Declaration {
+        name: Vec<u8>,
+        precision: u64,
+        scale: u64,
+        error: DeclarationError,
+    },
+    DuplicateVariable(Vec<u8>),
+    UnknownTarget(Vec<u8>),
+    UnknownSource(Vec<u8>),
+    InvalidProgram,
+}
+
+pub struct CompiledBody {
+    pub program: Program,
+    pub outputs: Vec<Slot>,
+}
+
+enum Input<'a> {
+    Variable(&'a [u8]),
+    Literal(Value),
+}
+
+struct Declaration<'a> {
+    names: Vec<&'a [u8]>,
+    precision: u64,
+    scale: u64,
+    default: Option<Input<'a>>,
+}
+
+enum Statement<'a> {
+    Block(Block<'a>),
+    Set(Vec<(&'a [u8], Input<'a>)>),
+}
+
+struct Block<'a> {
+    declarations: Vec<Declaration<'a>>,
+    statements: Vec<Statement<'a>>,
+}
+
+// Classify the entire body before binding it. A caller can still select the
+// existing compiler when any statement is outside this compiler's coverage.
+impl<'a> Block<'a> {
+    fn decode(node: &'a Node, depth: usize) -> Option<Self> {
+        if node.kind() != NodeKind::PlBlock || depth >= 64 {
+            return None;
+        }
+        let declarations = block_declarations(node)
+            .iter()
+            .map(Declaration::decode)
+            .collect::<Option<_>>()?;
+        let statements = block_statements(node)
+            .iter()
+            .map(|statement| match statement.kind() {
+                NodeKind::PlBlock => Some(Statement::Block(Self::decode(statement, depth + 1)?)),
+                NodeKind::VariableSet => {
+                    let assignments = setting_assignments(statement)
+                        .iter()
+                        .map(|assignment| {
+                            Some((
+                                identifier(assignment_target(assignment))?,
+                                Input::decode(assignment_value(assignment))?,
+                            ))
+                        })
+                        .collect::<Option<_>>()?;
+                    Some(Statement::Set(assignments))
+                }
+                _ => None,
+            })
+            .collect::<Option<_>>()?;
+        Some(Self {
+            declarations,
+            statements,
+        })
+    }
+}
+
+impl<'a> Declaration<'a> {
+    fn decode(node: &'a Node) -> Option<Self> {
+        if node.kind() != NodeKind::PlDeclaration
+            || declaration_type(node).kind() != NodeKind::DataType
+        {
+            return None;
+        }
+        let ty = type_syntax(declaration_type(node));
+        if ty.name != TypeName::Decimal || ty.is_unsigned || ty.zerofill {
+            return None;
+        }
+        let names = declaration_names(node)
+            .iter()
+            .map(identifier)
+            .collect::<Option<_>>()?;
+        let default = if declaration_has_default(node) {
+            Some(Input::decode(declaration_default(node))?)
+        } else {
+            None
+        };
+        Some(Self {
+            names,
+            precision: ty.precision,
+            scale: ty.scale,
+            default,
+        })
+    }
+}
+
+fn identifier(node: &Node) -> Option<&[u8]> {
+    if !matches!(node.kind(), NodeKind::Ident | NodeKind::Column) || name_is_wildcard(node) {
+        return None;
+    }
+    let [name] = name_parts(node) else {
+        return None;
+    };
+    let name = name.as_text();
+    // Longer PL identifiers belong to the existing identifier diagnostic path.
+    (!name.is_empty() && name.len() <= 64 && name.is_ascii()).then_some(name)
+}
+
+impl<'a> Input<'a> {
+    fn decode(mut node: &'a Node) -> Option<Self> {
+        while node.kind() == NodeKind::Parenthesized {
+            node = parenthesized_expression(node);
+        }
+        if let Some(name) = identifier(node) {
+            return Some(Self::Variable(name));
+        }
+        let (node, sign) = match node.as_unary() {
+            Some(unary) if unary.operator() == UnaryOperator::Minus => (unary.operand(), "-"),
+            Some(unary) if unary.operator() == UnaryOperator::Plus => (unary.operand(), ""),
+            Some(_) => return None,
+            None => (node, ""),
+        };
+        let literal = node.as_literal()?;
+        let value = match literal.kind {
+            LiteralKind::Null if sign.is_empty() => Value::Null,
+            LiteralKind::Decimal => {
+                let value = std::str::from_utf8(literal.text).ok()?;
+                Value::Decimal(Arc::new(
+                    Decimal::from_sql_text(format!("{sign}{value}").as_bytes()).ok()?,
+                ))
+            }
+            LiteralKind::Integer | LiteralKind::Unsigned => Value::Decimal(Arc::new(
+                Decimal::from_sql_text(format!("{sign}{}", literal.integer).as_bytes()).ok()?,
+            )),
+            _ => return None,
+        };
+        Some(Self::Literal(value))
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Binding {
+    slot: Slot,
+    ty: DecimalType,
+}
+
+struct Binder {
+    scopes: Vec<HashMap<Vec<u8>, Binding>>,
+    slots: usize,
+    instructions: Vec<Instruction>,
+    expressions: Vec<Expr>,
+    overflow: OverflowPolicy,
+}
+
+impl Binder {
+    fn declare(&mut self, name: &[u8], ty: DecimalType) -> Result<Binding, CompileError> {
+        let scope = self.scopes.last_mut().ok_or(CompileError::InvalidProgram)?;
+        let key = name.to_ascii_lowercase();
+        if scope.contains_key(&key) {
+            return Err(CompileError::DuplicateVariable(name.to_vec()));
+        }
+        let binding = Binding {
+            slot: self.slots,
+            ty,
+        };
+        scope.insert(key, binding);
+        self.slots += 1;
+        Ok(binding)
+    }
+
+    fn lookup(&self, name: &[u8]) -> Option<Binding> {
+        let key = name.to_ascii_lowercase();
+        self.scopes
+            .iter()
+            .rev()
+            .find_map(|scope| scope.get(&key))
+            .copied()
+    }
+
+    fn emit_expression(&mut self, expression: Expr) -> NodeId {
+        let id = self.expressions.len();
+        self.expressions.push(expression);
+        id
+    }
+
+    fn bind_input(&mut self, input: &Input<'_>) -> Result<NodeId, CompileError> {
+        let expression = match input {
+            Input::Variable(name) => Expr::Input(
+                self.lookup(name)
+                    .ok_or_else(|| CompileError::UnknownSource(name.to_vec()))?
+                    .slot,
+            ),
+            Input::Literal(value) => Expr::Constant(value.clone()),
+        };
+        Ok(self.emit_expression(expression))
+    }
+
+    fn assign(&mut self, target: Binding, input: NodeId) {
+        let expression = self.emit_expression(Expr::AssignDecimal {
+            input,
+            target: target.ty,
+            overflow: self.overflow,
+        });
+        self.instructions.push(Instruction::Assign {
+            slot: target.slot,
+            expression,
+        });
+    }
+
+    fn bind_block(&mut self, block: Block<'_>) -> Result<(), CompileError> {
+        self.scopes.push(HashMap::new());
+        for declaration in block.declarations {
+            let ty = DecimalType::declare(declaration.precision, declaration.scale).map_err(
+                |error| CompileError::Declaration {
+                    name: declaration.names[0].to_vec(),
+                    precision: declaration.precision,
+                    scale: declaration.scale,
+                    error,
+                },
+            )?;
+            let default = declaration
+                .default
+                .as_ref()
+                .map(|input| self.bind_input(input))
+                .transpose()?;
+            for name in declaration.names {
+                let binding = self.declare(name, ty)?;
+                if let Some(input) = default {
+                    self.assign(binding, input);
+                }
+            }
+        }
+        for statement in block.statements {
+            match statement {
+                Statement::Block(block) => self.bind_block(block)?,
+                Statement::Set(assignments) => {
+                    for (name, input) in assignments {
+                        let target = self
+                            .lookup(name)
+                            .ok_or_else(|| CompileError::UnknownTarget(name.to_vec()))?;
+                        let input = self.bind_input(&input)?;
+                        self.assign(target, input);
+                    }
+                }
+            }
+        }
+        self.scopes.pop();
+        Ok(())
+    }
+}
+
+/// Compile a procedure whose formal parameters are already registered.
+/// Returns `None` for bodies outside the currently supported DECIMAL subset.
+pub fn compile_procedure(
+    syntax: &Node,
+    parameters: &[Parameter<'_>],
+    overflow: OverflowPolicy,
+) -> Result<Option<CompiledBody>, CompileError> {
+    let root = if syntax.kind() == NodeKind::CreateProcedure {
+        routine_body(syntax)
+    } else {
+        syntax
+    };
+    let Some(block) = Block::decode(root, 0) else {
+        return Ok(None);
+    };
+    if block.declarations.is_empty() && block.statements.is_empty() {
+        return Ok(None);
+    }
+    let mut binder = Binder {
+        scopes: vec![HashMap::new()],
+        slots: 0,
+        instructions: Vec::new(),
+        expressions: Vec::new(),
+        overflow,
+    };
+    let mut outputs = Vec::new();
+    for parameter in parameters {
+        if parameter.name.is_empty() || !parameter.name.is_ascii() {
+            return Ok(None);
+        }
+        let binding = binder.declare(parameter.name, parameter.ty)?;
+        if parameter.output {
+            outputs.push(binding.slot);
+        }
+    }
+    binder.bind_block(block)?;
+    let expressions =
+        Expressions::prepare(binder.expressions).map_err(|_| CompileError::InvalidProgram)?;
+    let program = Program::prepare(
+        binder.instructions,
+        expressions,
+        outputs.clone(),
+        binder.slots,
+    )
+    .map_err(|_| CompileError::InvalidProgram)?;
+    Ok(Some(CompiledBody { program, outputs }))
+}

@@ -192,6 +192,8 @@ struct NativeRoutine
 
 NativeRoutine *prepare_native_routine(ObPLFunction &function, ObPLStmtBlock *body,
                                       const sql::ObSQLSessionInfo &session);
+int compile_procedure_body(const share::schema::ObRoutineInfo &routine, const sql::peg::Node &syntax,
+                           ObSQLMode mode, std::optional<runtime::BodyCompilation> &result);
 bool is_native_trigger_body(const ObPLFunction &function);
 
 inline bool is_host_record_argument(const ObPLFunction &function, int64_t slot)

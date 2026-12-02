@@ -396,7 +396,9 @@ int ObPLBuilder::compile(const uint64_t id, ObPLFunction &func)
     }
     OZ (init_function(routine, func));
     OZ (compile(*routine, *func_ast, func));
-    OZ (func.prepare_routine(*func_ast, session_info_));
+    if (OB_SUCC(ret) && func.get_native_routine() == nullptr) {
+      OZ (func.prepare_routine(*func_ast, session_info_));
+    }
   }
   return ret;
 }
@@ -477,8 +479,17 @@ int ObPLBuilder::compile(
 
   int64_t parse_end = ObTimeUtility::current_time();
   LOG_INFO(">>>>>>>>Parse Time: ", K(routine.get_routine_id()), K(routine.get_routine_name()), K(parse_end - init_end));
-  //Step 3: Resolver
+  bool native_body = false;
   if (OB_SUCC(ret)) {
+    CK (OB_NOT_NULL(syntax.statement()));
+    OZ (func.compile_native_body(routine, *syntax.statement(), session_info_.get_sql_mode(), native_body));
+    if (native_body) {
+      LOG_TRACE("compiled PL body in Rust", "phase", "call", "routine", routine.get_routine_name(), K(ret));
+    }
+  }
+
+  // Step 3: Resolver for bodies outside the Rust compiler's coverage.
+  if (OB_SUCC(ret) && !native_body) {
     bool is_prepare_protocol = false;
     ObPLResolver resolver(allocator_, session_info_, schema_guard_, package_guard_, sql_proxy_,
                           &plan_cache_, pl_sql_runtime_, pl_engine_, srs_provider_, lob_read_service_,
@@ -506,7 +517,14 @@ int ObPLBuilder::compile(
   int64_t resolve_end = ObTimeUtility::current_time();
   LOG_INFO(">>>>>>>>Resolve Time: ", K(routine.get_routine_id()), K(routine.get_routine_name()), K(resolve_end - parse_end));
   //Step 4: Code Generator
-  if (OB_SUCC(ret)) {
+  if (OB_SUCC(ret) && native_body) {
+    OZ (func.set_variables(func_ast.get_symbol_table()));
+    OZ (func.get_dependency_table().assign(func_ast.get_dependency_table()));
+    OZ (func.set_runtime_and_system_schema_versions(schema_guard_));
+    OX (func.set_is_all_sql_stmt(false));
+    OX (func.get_stat_for_update().schema_version_ = routine.get_schema_version());
+    OZ (check_dep_schema(schema_guard_, func.get_dependency_table()));
+  } else if (OB_SUCC(ret)) {
     {
       // Bind SQL expressions and collect routine metadata before lowering.
       lib::ObMallocHookAttrGuard malloc_guard(lib::ObMemAttr(GET_PL_MOD_STRING(OB_PL_BUILD)));

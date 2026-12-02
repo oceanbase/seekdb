@@ -19,6 +19,7 @@ use sql_scalar::{NodeId, Program as Expressions, Truth, Value};
 use std::sync::Arc;
 
 mod conditions;
+pub mod compiler;
 pub use conditions::{
     Condition, Handler, Matcher, Resignal, Severity, Signal, SignalOperands, SignalTarget,
 };

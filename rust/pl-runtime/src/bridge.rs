@@ -25,6 +25,41 @@ use std::sync::Arc;
 
 #[cxx::bridge(namespace = "oceanbase::pl::runtime")]
 mod ffi {
+    unsafe extern "C++" {
+        include!("rust/sql_parser.h");
+        #[namespace = "oceanbase::sql::peg"]
+        #[cxx_name = "Node"]
+        type SyntaxNode = sql_parser::Node;
+    }
+
+    struct ProcedureParameter {
+        name: Vec<u8>,
+        precision: u8,
+        scale: u8,
+        output: bool,
+    }
+
+    enum BodyStatus {
+        Unsupported,
+        Compiled,
+        PrecisionTooLarge,
+        ScaleTooLarge,
+        ScaleExceedsPrecision,
+        DuplicateVariable,
+        UnknownTarget,
+        UnknownSource,
+        InvalidProgram,
+    }
+
+    struct BodyCompilation {
+        status: BodyStatus,
+        name: Vec<u8>,
+        precision: u64,
+        scale: u64,
+        program: Box<PreparedRoutine>,
+        outputs: Vec<usize>,
+    }
+
     enum ScalarKind {
         Null,
         Signed,
@@ -313,6 +348,11 @@ mod ffi {
         type PreparedRoutine;
         type Runtime;
 
+        fn compile_body(
+            syntax: &SyntaxNode,
+            parameters: &[ProcedureParameter],
+            strict: bool,
+        ) -> BodyCompilation;
         fn prepare(
             expressions: &[ExpressionSpec],
             statements: &[StatementSpec],
@@ -847,6 +887,68 @@ fn instruction(
 }
 
 struct PreparedRoutine(Option<Arc<Program>>);
+
+fn compile_body(
+    syntax: &sql_parser::Node,
+    parameters: &[ffi::ProcedureParameter],
+    strict: bool,
+) -> ffi::BodyCompilation {
+    use crate::compiler::{compile_procedure, CompileError, Parameter};
+    use ffi::BodyStatus;
+    use sql_decimal::DeclarationError;
+
+    let mut result = ffi::BodyCompilation {
+        status: BodyStatus::Unsupported,
+        name: Vec::new(),
+        precision: 0,
+        scale: 0,
+        program: Box::new(PreparedRoutine(None)),
+        outputs: Vec::new(),
+    };
+    let parameters = parameters.iter().map(|parameter| {
+        Some(Parameter {
+            name: &parameter.name,
+            ty: DecimalType::new(parameter.precision, parameter.scale).ok()?,
+            output: parameter.output,
+        })
+    }).collect::<Option<Vec<_>>>();
+    let Some(parameters) = parameters else {
+        return result;
+    };
+    let overflow = if strict { OverflowPolicy::Error } else { OverflowPolicy::Clamp };
+    result.status = match compile_procedure(syntax, &parameters, overflow) {
+        Ok(None) => BodyStatus::Unsupported,
+        Ok(Some(body)) => {
+            result.program.0 = Some(Arc::new(body.program));
+            result.outputs = body.outputs;
+            BodyStatus::Compiled
+        }
+        Err(CompileError::Declaration { name, precision, scale, error }) => {
+            result.name = name;
+            result.precision = precision;
+            result.scale = scale;
+            match error {
+                DeclarationError::PrecisionTooLarge => BodyStatus::PrecisionTooLarge,
+                DeclarationError::ScaleTooLarge => BodyStatus::ScaleTooLarge,
+                DeclarationError::ScaleExceedsPrecision => BodyStatus::ScaleExceedsPrecision,
+            }
+        }
+        Err(CompileError::DuplicateVariable(name)) => {
+            result.name = name;
+            BodyStatus::DuplicateVariable
+        }
+        Err(CompileError::UnknownTarget(name)) => {
+            result.name = name;
+            BodyStatus::UnknownTarget
+        }
+        Err(CompileError::UnknownSource(name)) => {
+            result.name = name;
+            BodyStatus::UnknownSource
+        }
+        Err(CompileError::InvalidProgram) => BodyStatus::InvalidProgram,
+    };
+    result
+}
 
 impl PreparedRoutine {
     fn is_valid(&self) -> bool {

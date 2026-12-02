@@ -27,6 +27,7 @@
 #include "share/mysql_errno.h"
 #include "share/object/ob_decint_scale_util.h"
 #include "share/ob_lob_access_utils.h"
+#include "share/system_variable/ob_sys_var_meta.h"
 #include "sql/engine/dml/ob_trigger_handler.h"
 #include "sql/engine/expr/ob_expr_lob_utils.h"
 
@@ -943,6 +944,100 @@ ObPLFunction::~ObPLFunction()
   if (native_routine_ != nullptr) {
     native_routine_->~NativeRoutine();
   }
+}
+
+int compile_procedure_body(const share::schema::ObRoutineInfo &routine, const peg::Node &syntax,
+                           ObSQLMode mode, std::optional<runtime::BodyCompilation> &result)
+{
+  using share::schema::ROUTINE_PROCEDURE_TYPE;
+  using share::schema::TG_TIMING_EVENT_INVALID;
+  using runtime::BodyStatus;
+  if (routine.get_routine_type() != ROUTINE_PROCEDURE_TYPE
+      || routine.get_tg_timing_event() != TG_TIMING_EVENT_INVALID) {
+    return OB_SUCCESS;
+  }
+  std::vector<runtime::ProcedureParameter> parameters;
+  const auto &routine_parameters = routine.get_routine_params();
+  parameters.reserve(routine_parameters.count());
+  for (int64_t index = 0; index < routine_parameters.count(); ++index) {
+    const auto *param = routine_parameters.at(index);
+    if (param == nullptr) {
+      return OB_ERR_UNEXPECTED;
+    }
+    const auto &type = param->get_param_type();
+    if (!is_native_decimal(type.get_meta_type()) || type.is_zero_fill() || param->is_ret_param()
+        || !param->get_default_value().empty()
+        || type.get_precision() <= 0 || type.get_precision() > UINT8_MAX
+        || type.get_scale() < 0 || type.get_scale() > UINT8_MAX) {
+      return OB_SUCCESS;
+    }
+    const auto &name = param->get_param_name();
+    runtime::ProcedureParameter parameter{
+        {}, static_cast<uint8_t>(type.get_precision()), static_cast<uint8_t>(type.get_scale()),
+        param->is_out_sp_param() || param->is_inout_sp_param()};
+    const auto *bytes = reinterpret_cast<const uint8_t *>(name.ptr());
+    parameter.name.reserve(name.length());
+    for (int32_t offset = 0; offset < name.length(); ++offset) {
+      parameter.name.push_back(bytes[offset]);
+    }
+    parameters.push_back(std::move(parameter));
+  }
+  auto compilation = runtime::compile_body(syntax, {parameters.data(), parameters.size()}, is_strict_mode(mode));
+  if (compilation.status == BodyStatus::Unsupported) {
+    return OB_SUCCESS;
+  }
+  const ObString name(compilation.name.size(), reinterpret_cast<const char *>(compilation.name.data()));
+  if (compilation.status == BodyStatus::UnknownTarget
+      && share::SYS_VAR_INVALID != share::ObSysVarMeta::find_sys_var_id_by_name(name)) {
+    // A bare SET target may be a session variable if no PL local shadows it.
+    return OB_SUCCESS;
+  }
+  result.emplace(std::move(compilation));
+  ObCStringHelper identifier_text;
+  switch (result->status) {
+    case BodyStatus::Compiled:
+      return OB_SUCCESS;
+    case BodyStatus::PrecisionTooLarge: {
+      const auto precision = static_cast<int16_t>(std::min<uint64_t>(result->precision, INT16_MAX));
+      LOG_USER_ERROR(OB_ERR_TOO_BIG_PRECISION, precision, identifier_text.convert(name), OB_MAX_DECIMAL_PRECISION);
+      return OB_ERR_TOO_BIG_PRECISION;
+    }
+    case BodyStatus::ScaleTooLarge: {
+      const auto scale = static_cast<int16_t>(std::min<uint64_t>(result->scale, INT16_MAX));
+      LOG_USER_ERROR(OB_ERR_TOO_BIG_SCALE, scale, identifier_text.convert(name), OB_MAX_DECIMAL_SCALE);
+      return OB_ERR_TOO_BIG_SCALE;
+    }
+    case BodyStatus::ScaleExceedsPrecision:
+      LOG_USER_ERROR(OB_ERR_M_BIGGER_THAN_D, identifier_text.convert(name));
+      return OB_ERR_M_BIGGER_THAN_D;
+    case BodyStatus::DuplicateVariable:
+      LOG_USER_ERROR(OB_ERR_SP_DUP_VAR, name.length(), name.ptr());
+      return OB_ERR_SP_DUP_VAR;
+    case BodyStatus::UnknownTarget:
+    case BodyStatus::UnknownSource:
+      LOG_USER_ERROR(OB_ERR_SP_UNDECLARED_VAR, name.length(), name.ptr());
+      return OB_ERR_SP_UNDECLARED_VAR;
+    default:
+      return OB_ERR_UNEXPECTED;
+  }
+}
+
+int ObPLFunction::compile_native_body(const share::schema::ObRoutineInfo &routine, const peg::Node &syntax,
+                                      ObSQLMode mode, bool &handled)
+{
+  std::optional<runtime::BodyCompilation> compilation;
+  const int result = compile_procedure_body(routine, syntax, mode, compilation);
+  handled = compilation.has_value();
+  if (result != OB_SUCCESS || !handled) {
+    return result;
+  }
+  if (native_routine_ != nullptr) {
+    return OB_INIT_TWICE;
+  }
+  native_routine_ = OB_NEWx(NativeRoutine, (&get_allocator()), std::move(compilation->program),
+      std::move(compilation->outputs), std::vector<NativeCommand>(), std::vector<NativeRowField>(),
+      false, false, 0);
+  return native_routine_ == nullptr ? OB_ALLOCATE_MEMORY_FAILED : OB_SUCCESS;
 }
 
 int ObPLFunction::prepare_routine(ObPLFunctionAST &ast, const ObSQLSessionInfo &session)

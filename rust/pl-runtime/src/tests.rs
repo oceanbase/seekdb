@@ -15,6 +15,48 @@
 use super::*;
 use sql_scalar::{BinaryOp, Comparison, Node};
 
+#[test]
+fn compiles_and_runs_a_decimal_procedure_from_stored_source() {
+    use crate::compiler::{compile_procedure, Parameter};
+    use sql_decimal::{Decimal, DecimalType};
+    use sql_parser::{parse, ParseMode, SqlMode, StackBounds};
+    use sql_scalar::OverflowPolicy;
+
+    let parameter_type = DecimalType::new(12, 4).unwrap();
+    let parameters = [
+        Parameter { name: b"amount", ty: parameter_type, output: false },
+        Parameter { name: b"result", ty: parameter_type, output: true },
+    ];
+    let stored_source = b"PROCEDURE p(IN amount DECIMAL(12,4), OUT result DECIMAL(12,4)) BEGIN
+        DECLARE local_amount DECIMAL(5,2);
+        SET LOCAL_amount = amount;
+        SET result = local_amount;
+    END";
+    let parsed = parse(
+        stored_source,
+        SqlMode::default(),
+        ParseMode::Routine,
+        StackBounds { low: 0, high: usize::MAX },
+    ).unwrap_or_else(|_| panic!("stored procedure should parse"));
+    let compiled = compile_procedure(parsed.root(), &parameters, OverflowPolicy::Error)
+        .expect("stored procedure should bind")
+        .expect("stored procedure should be supported");
+    let value = |text: &[u8]| Value::Decimal(Arc::new(Decimal::from_sql_text(text).unwrap()));
+    let mut runtime = Runtime::default();
+    let frame = runtime
+        .enter(Arc::new(compiled.program), vec![value(b"12.3456"), Value::Null])
+        .unwrap();
+    assert_eq!(
+        runtime.step(frame, 100),
+        Ok(Event::Complete(Ok(Completion {
+            returned: Return::FellThrough,
+            outputs: vec![value(b"12.3500")],
+            restore_diagnostics: false,
+            consume_warning: false,
+        }))),
+    );
+}
+
 fn expressions() -> Expressions {
     Expressions::prepare(vec![
         Node::Input(0),
