@@ -129,6 +129,42 @@ impl Predicate {
         }
     }
 
+    pub(crate) fn between(
+        subject: Expression,
+        lower: Expression,
+        upper: Expression,
+        negated: bool,
+    ) -> Self {
+        if matching_constant_types(&lower, &upper) {
+            let comparison = |operator, left, right| {
+                Expression::Predicate(Box::new(Predicate::Compare {
+                    operator,
+                    left,
+                    right,
+                }))
+            };
+            let bounds = Predicate::Logical {
+                operator: LogicalOperator::And,
+                operands: vec![
+                    comparison(Comparison::GreaterEqual, subject.clone(), lower),
+                    comparison(Comparison::LessEqual, subject, upper),
+                ],
+            };
+            if negated {
+                Predicate::Not(Expression::Predicate(Box::new(bounds)))
+            } else {
+                bounds
+            }
+        } else {
+            Predicate::Between {
+                subject,
+                lower,
+                upper,
+                negated,
+            }
+        }
+    }
+
     pub(crate) fn any_operand(&self, mut test: impl FnMut(&Expression) -> bool) -> bool {
         match self {
             Self::NullTest { operand, .. } | Self::Not(operand) | Self::Truth(operand)
@@ -368,34 +404,7 @@ impl<'sql> PredicateInput<'sql> {
                 {
                     return Ok(None);
                 }
-                if matching_constant_types(&lower, &upper) {
-                    let comparison = |operator, left, right| {
-                        Expression::Predicate(Box::new(Predicate::Compare {
-                            operator,
-                            left,
-                            right,
-                        }))
-                    };
-                    let bounds = Predicate::Logical {
-                        operator: LogicalOperator::And,
-                        operands: vec![
-                            comparison(Comparison::GreaterEqual, subject.clone(), lower),
-                            comparison(Comparison::LessEqual, subject, upper),
-                        ],
-                    };
-                    if *negated {
-                        Predicate::Not(Expression::Predicate(Box::new(bounds)))
-                    } else {
-                        bounds
-                    }
-                } else {
-                    Predicate::Between {
-                        subject,
-                        lower,
-                        upper,
-                        negated: *negated,
-                    }
-                }
+                Predicate::between(subject, lower, upper, *negated)
             }
         };
         Ok(Some(predicate))

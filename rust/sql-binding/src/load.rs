@@ -61,6 +61,19 @@ fn bind_set_value<C: CatalogSnapshot + ParameterFacts>(
             Expression::Predicate(Box::new(Predicate::Not(operand)))
         }));
     }
+    if let Some((subject, lower, upper, negated)) = input.between_expression() {
+        let Some(subject) = bind_set_value(subject, context, catalog, depth + 1)? else {
+            return Ok(None);
+        };
+        let Some(lower) = bind_set_value(lower, context, catalog, depth + 1)? else {
+            return Ok(None);
+        };
+        let Some(upper) = bind_set_value(upper, context, catalog, depth + 1)? else {
+            return Ok(None);
+        };
+        let predicate = Predicate::between(subject, lower, upper, negated);
+        return Ok(Some(Expression::Predicate(Box::new(predicate))));
+    }
     if let Some((subject, values, negated)) = input.membership_list() {
         if values.is_empty() {
             return Ok(None);
