@@ -27,9 +27,6 @@
 #include "rootserver/ob_local_management_service.h"
 #include "storage/ddl/ob_ddl_lock.h"
 #include "sql/resolver/ddl/ob_ddl_resolver.h"
-#include "storage/fts/dict/ob_gen_dic_loader.h"
-#include "storage/fts/dict/ob_dic_loader.h"
-#include "storage/fts/dict/ob_dic_lock.h"
 
 using namespace oceanbase::share;
 
@@ -67,8 +64,7 @@ ObFtsIndexBuildTask::ObFtsIndexBuildTask()
     dependent_task_result_map_(),
     is_retryable_ddl_(true),
     use_doc_id_(true),
-    rowkey_doc_schema_version_(0),
-    charset_type_(CHARSET_INVALID)
+    rowkey_doc_schema_version_(0)
 {
 }
 
@@ -238,11 +234,6 @@ int ObFtsIndexBuildTask::process()
       }
       break;
     }
-    case ObDDLTaskStatus::LOAD_DICTIONARY: {
-      if (OB_FAIL(load_dictionary())) {
-      }
-      break;
-    }
     case ObDDLTaskStatus::GENERATE_DOC_AUX_SCHEMA: {
       if (OB_FAIL(prepare_aux_index_tables())) {
       }
@@ -335,17 +326,6 @@ int ObFtsIndexBuildTask::get_next_status(share::ObDDLTaskStatus &next_status)
         break;
       }
       case ObDDLTaskStatus::WAIT_ROWKEY_DOC_TABLE_COMPLEMENT: {
-        bool need_to_load_dic = false;
-        const ObString &parser_name = create_index_arg_.index_option_.parser_name_;
-        if (is_fts_task() && OB_FAIL(ObFtsIndexBuilderUtil::check_need_to_load_dic(parser_name, need_to_load_dic))) {
-        } else if (need_to_load_dic) {
-          next_status = ObDDLTaskStatus::LOAD_DICTIONARY;
-        } else {
-          next_status = ObDDLTaskStatus::GENERATE_DOC_AUX_SCHEMA;
-        }
-        break;
-      }
-      case ObDDLTaskStatus::LOAD_DICTIONARY: {
         next_status = ObDDLTaskStatus::GENERATE_DOC_AUX_SCHEMA;
         break;
       }
@@ -500,43 +480,11 @@ int ObFtsIndexBuildTask::prepare_aux_index_tables()
   const ObIndexType domain_index_aux_type = create_index_arg_.index_type_;
   const ObIndexType fts_doc_word_type = ObIndexType::INDEX_TYPE_FTS_DOC_WORD_LOCAL;
   ObDDLTaskStatus next_status;
-  const ObString &parser_name = create_index_arg_.index_option_.parser_name_;
-  bool need_to_load_dic = false;
-  ObDicLoaderHandle dic_loader_handle;
-  ObCharsetType charset_type = ObCharsetType::CHARSET_ANY;
-  ObTableLockOwnerID owner_id;
   if (OB_UNLIKELY(!is_inited_)) {
     ret = OB_NOT_INIT;
   } else if (OB_FAIL(get_next_status(next_status))) {
   } else if (ObDDLTaskStatus::GENERATE_DOC_AUX_SCHEMA != task_status_) {
     ret = OB_STATE_NOT_MATCH;
-  } else if (is_fts_task() && OB_FAIL(ObFtsIndexBuilderUtil::check_need_to_load_dic(parser_name, need_to_load_dic))) {
-  } else if (need_to_load_dic) {
-    ObMySQLTransaction trans;
-    if (OB_ISNULL(GCTX.sql_proxy_)) {
-      ret = OB_ERR_UNEXPECTED;
-    } else if (OB_FAIL(trans.start(GCTX.sql_proxy_))) {
-    } else if (OB_FAIL(get_charset_type(charset_type))) {
-    } else if (OB_FAIL(ObGenDicLoader::get_instance().get_dic_loader(
-                                                                     parser_name,
-                                                                     charset_type,
-                                                                     dic_loader_handle))) {
-    } else if (OB_UNLIKELY(!dic_loader_handle.is_valid())) {
-      ret = OB_ERR_UNEXPECTED;
-    } else if (OB_FAIL(owner_id.convert_from_value(ObLockOwnerType::DEFAULT_OWNER_TYPE, task_id_))) {
-    } else if (OB_FAIL(ObDicLock::lock_dic_tables_out_trans(*dic_loader_handle.get_loader(),
-                                                            transaction::tablelock::SHARE,
-                                                            owner_id,
-                                                            trans))) {
-    } else if (OB_FAIL(update_task_message(trans))) {
-    }
-    if (trans.is_started()) {
-      int tmp_ret = OB_SUCCESS;
-      if (OB_SUCCESS != (tmp_ret = trans.end(OB_SUCC(ret)))) {
-        LOG_ERROR("failed to commit trans", K(ret), K(tmp_ret));
-        ret = OB_SUCC(ret) ? tmp_ret : ret;
-      }
-    }
   }
   if (OB_SUCC(ret)) {
     DEBUG_SYNC(BEFOR_PREPARE_CREATE_TFS_INDEX_DOC_ROWKEY);
@@ -670,92 +618,6 @@ int ObFtsIndexBuildTask::get_index_table_id(
   return ret;
 }
 
-int ObFtsIndexBuildTask::load_dictionary()
-{
-  int ret = OB_SUCCESS;
-  ObMySQLTransaction trans;
-  ObDDLTaskStatus next_status = task_status_;
-  ObDicLoaderHandle dic_loader_handle;
-  ObCharsetType charset_type = ObCharsetType::CHARSET_ANY;
-  const ObString &parser_name = create_index_arg_.index_option_.parser_name_;
-  ObTimeoutCtx timeout_ctx;
-  const int64_t default_timeout = ObDicLoader::DEFAULT_TIMEOUT_US;
-  const int64_t timeout = MIN(config::_ob_ddl_timeout(), MAX(default_timeout, config::internal_sql_execute_timeout()));
-  if (OB_UNLIKELY(!is_inited_)) {
-    ret = OB_NOT_INIT;
-  } else if (ObDDLTaskStatus::LOAD_DICTIONARY != task_status_) {
-    ret = OB_STATE_NOT_MATCH;
-  } else if (OB_FAIL(get_charset_type(charset_type))) {
-  } else if (OB_FAIL(ObGenDicLoader::get_instance().get_dic_loader(
-                                                                   parser_name,
-                                                                   charset_type,
-                                                                   dic_loader_handle))) {
-  } else if (OB_UNLIKELY(!dic_loader_handle.is_valid())) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_ISNULL(GCTX.sql_proxy_)) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(timeout_ctx.set_trx_timeout_us(timeout))) {
-  } else if (OB_FAIL(timeout_ctx.set_timeout(timeout))) {
-  } else if (OB_FAIL(trans.start(GCTX.sql_proxy_))) {
-  } else if (OB_FAIL(dic_loader_handle.get_loader()->try_load_dictionary_in_trans(trans))) {
-  }
-
-  if (OB_SUCC(ret)) {
-    if (OB_FAIL(get_next_status(next_status))) {
-      next_status = ObDDLTaskStatus::FAIL;
-    } else if (OB_FAIL(ObDDLTaskRecordOperator::update_task_status(trans, task_id_, next_status))) {
-    } else {
-      task_status_ = next_status;
-    }
-  }
-  if (OB_FAIL(ret)) {
-    next_status = ObIDDLTask::in_ddl_retry_white_list(ret) ? next_status : ObDDLTaskStatus::FAIL;
-    (void)switch_status(next_status, next_status != ObDDLTaskStatus::FAIL, ret);
-  }
-  if (trans.is_started()) {
-    int tmp_ret = OB_SUCCESS;
-    if (OB_SUCCESS != (tmp_ret = trans.end(OB_SUCC(ret)))) {
-      LOG_ERROR("failed to commit trans", K(ret), K(tmp_ret));
-      ret = OB_SUCC(ret) ? tmp_ret : ret;
-    }
-  }
-  LOG_INFO("load dictionary finished", K(ret), K(parent_task_id_), K(task_id_), K(*this));
-  return ret;
-}
-
-int ObFtsIndexBuildTask::get_charset_type(ObCharsetType &charset_type)
-{
-  int ret = OB_SUCCESS;
-  common::ObSEArray<obcall::ObColumnSortItem,
-      common::OB_PREALLOCATED_NUM> &index_columns = create_index_arg_.index_columns_;
-  ObString column_name;
-  ObMultiVersionSchemaService &schema_service = local_management_service_->get_schema_service();
-  ObSchemaGetterGuard schema_guard;
-  const ObTableSchema *data_schema = nullptr;
-  const ObColumnSchemaV2 *col_schema = nullptr;
-  charset_type = CHARSET_INVALID;
-  if (CHARSET_INVALID != charset_type_) {
-    charset_type = charset_type_;
-  } else if (OB_FAIL(schema_service.get_runtime_schema_guard(schema_guard))) {
-  } else if (OB_FAIL(schema_guard.get_table_schema( object_id_, data_schema))) {
-  } else if (OB_ISNULL(data_schema)) {
-    ret = OB_TABLE_NOT_EXIST;
-  } else if (index_columns.empty()) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FALSE_IT(column_name = index_columns.at(0).column_name_)) {
-  } else if (column_name.empty()) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_ISNULL(col_schema = data_schema->get_column_schema(column_name))) {
-    ret = OB_ERR_KEY_COLUMN_DOES_NOT_EXITS;
-    LOG_USER_ERROR(OB_ERR_KEY_COLUMN_DOES_NOT_EXITS, column_name.length(), column_name.ptr());
-  } else {
-    charset_type = static_cast<ObCharsetType>(col_schema->get_charset_type());
-    charset_type_ = charset_type;
-  }
-  return ret;
-}
-
-// wait data complement of aux index tables
 int ObFtsIndexBuildTask::wait_aux_table_complement()
 {
   using task_iter = common::hash::ObHashMap<uint64_t, rootserver::ObDomainDependTaskStatus>::const_iterator;
@@ -860,7 +722,7 @@ int ObFtsIndexBuildTask::serialize_params_to_message(
   int8_t is_fts_doc_word_succ = static_cast<int8_t>(is_fts_doc_word_succ_);
   int8_t is_retryable_ddl = static_cast<int8_t>(is_retryable_ddl_);
   int8_t use_doc_id = static_cast<int8_t>(use_doc_id_);
-  int64_t charset_type = static_cast<int64_t>(charset_type_);
+  const int64_t charset_type = CHARSET_INVALID;
 
   if (OB_UNLIKELY(nullptr == buf || buf_len <= 0)) {
     ret = OB_INVALID_ARGUMENT;
@@ -1102,7 +964,6 @@ int ObFtsIndexBuildTask::deserialize_params_from_message(
     is_fts_doc_word_succ_ = is_fts_doc_word_succ;
     is_retryable_ddl_ = is_retryable_ddl;
     use_doc_id_ = use_doc_id;
-    charset_type_ = static_cast<ObCharsetType>(charset_type);
   }
   return ret;
 }
@@ -1121,7 +982,7 @@ int64_t ObFtsIndexBuildTask::get_serialize_param_size() const
   int8_t is_fts_doc_word_succ = static_cast<int8_t>(is_fts_doc_word_succ_);
   int8_t is_retryable_ddl = static_cast<int8_t>(is_retryable_ddl_);
   int8_t use_doc_id = static_cast<int8_t>(use_doc_id_);
-  int64_t charset_type = static_cast<int64_t>(charset_type_);
+  const int64_t charset_type = CHARSET_INVALID;
 
   return create_index_arg_.get_serialize_size() + ObDDLTask::get_serialize_param_size()
       + serialization::encoded_length(rowkey_doc_aux_table_id_)
@@ -1192,7 +1053,6 @@ int ObFtsIndexBuildTask::refresh_task_context(const share::ObDDLTaskStatus statu
           }
           break;
         }
-        case ObDDLTaskStatus::LOAD_DICTIONARY:
         case ObDDLTaskStatus::GENERATE_DOC_AUX_SCHEMA: {
           break;
         }
@@ -1484,14 +1344,6 @@ int ObFtsIndexBuildTask::collect_longops_stat(ObLongopsValue &value)
       }
       break;
     }
-    case ObDDLTaskStatus::LOAD_DICTIONARY: {
-      if (OB_FAIL(databuff_printf(stat_info_.message_,
-                          MAX_LONG_OPS_MESSAGE_LENGTH,
-                          pos,
-                          "STATUS: LOAD_DICTIONARY"))) {
-      }
-      break;
-    }
     case ObDDLTaskStatus::GENERATE_DOC_AUX_SCHEMA: {
       if (OB_FAIL(databuff_printf(stat_info_.message_,
                           MAX_LONG_OPS_MESSAGE_LENGTH,
@@ -1558,10 +1410,6 @@ int ObFtsIndexBuildTask::cleanup_impl()
     const ObTableSchema *data_schema = nullptr;
     ObTableLockOwnerID owner_id;
     ObMySQLTransaction trans;
-    bool need_to_load_dic = false;
-    const ObString &parser_name = create_index_arg_.index_option_.parser_name_;
-    ObDicLoaderHandle dic_loader_handle;
-    ObCharsetType charset_type = CHARSET_INVALID;
     bool is_skip_unlock = false;
     if (OB_FAIL(GCTX.schema_service_->get_runtime_schema_guard(schema_guard))) {
     } else if (OB_FAIL(schema_guard.get_table_schema(
@@ -1581,24 +1429,6 @@ int ObFtsIndexBuildTask::cleanup_impl()
                                                             false /* is_global_index = false */,
                                                             owner_id,
                                                             trans))) {
-    } else if (is_fts_task() && OB_FAIL(ObFtsIndexBuilderUtil::check_need_to_load_dic(parser_name, need_to_load_dic))) {
-    } else if (need_to_load_dic) {
-      const bool try_unlock_dictionaries = charset_type_ != CHARSET_INVALID;
-      if (!try_unlock_dictionaries) {
-        LOG_INFO("The dictionaries table is not locked, skip unlock dictionaries",
-            K(ret), K(charset_type_), K(parser_name));
-      } else if (OB_FAIL(get_charset_type(charset_type))) {
-      } else if (OB_FAIL(ObGenDicLoader::get_instance().get_dic_loader(
-                                                                       parser_name,
-                                                                       charset_type,
-                                                                       dic_loader_handle))) {
-      } else if (OB_UNLIKELY(!dic_loader_handle.is_valid())) {
-        ret = OB_ERR_UNEXPECTED;
-      } else if (OB_FAIL(ObDicLock::unlock_dic_tables(*dic_loader_handle.get_loader(),
-                                                      transaction::tablelock::SHARE,
-                                                      owner_id,
-                                                      trans))) {
-      }
     }
     if (OB_FAIL(ret)) {
     } else if (snapshot_version_ > 0 && OB_FAIL(try_release_snapshot(trans))) {

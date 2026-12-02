@@ -383,14 +383,6 @@ SHARE_UNITY_GROUPS = [
         ],
     ),
     struct(
-        name = "ob_share_text_analysis_0",
-        language = "c++",
-        srcs = [
-            "src/share/text_analysis/ob_text_analyzer.cpp",
-            "src/share/text_analysis/ob_token_stream.cpp",
-        ],
-    ),
-    struct(
         name = "ob_share_vector_0",
         language = "c++",
         srcs = [

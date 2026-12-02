@@ -19,6 +19,8 @@ pub use crypto;
 pub use http_client;
 pub use config as parameter_config;
 pub use file_io;
+pub use fulltext;
+pub use fulltext_analysis;
 pub use in_process;
 pub use local as local_storage;
 pub use logger::*;

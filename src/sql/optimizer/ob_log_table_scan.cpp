@@ -2516,7 +2516,8 @@ int ObLogTableScan::get_text_retrieval_calc_exprs(ObTextRetrievalInfo &tr_info,
     ret = OB_ERR_UNEXPECTED;
   } else if (OB_FAIL(all_exprs.push_back(tr_info.related_doc_cnt_))) {
   } else if (OB_FAIL(all_exprs.push_back(tr_info.total_doc_cnt_))) {
-  } else if (OB_FAIL(all_exprs.push_back(tr_info.relevance_expr_))) {
+  } else if (OB_FAIL(all_exprs.push_back(tr_info.token_cnt_column_))) {
+  } else if (OB_FAIL(all_exprs.push_back(tr_info.doc_length_column_))) {
   } else if (OB_FAIL(all_exprs.push_back(tr_info.match_expr_))) {
   } else if (nullptr != tr_info.pushdown_match_filter_
       && OB_FAIL(all_exprs.push_back(tr_info.pushdown_match_filter_))) {
@@ -3674,16 +3675,10 @@ int ObLogTableScan::prepare_text_retrieval_dep_exprs(ObTextRetrievalInfo &tr_inf
   ObColumnRefRawExpr *docid_or_rowkey_column = nullptr;
   ObAggFunRawExpr *related_doc_cnt = nullptr;
   ObAggFunRawExpr *total_doc_cnt = nullptr;
-  ObOpPseudoColumnRawExpr *avg_doc_token_cnt_expr = nullptr;
-  ObOpRawExpr *relevance_expr = nullptr;
-  ObRawExprResType avg_doc_token_cnt_res_type;
-  avg_doc_token_cnt_res_type.set_type(ObDoubleType);
-  avg_doc_token_cnt_res_type.set_accuracy(ObAccuracy::MAX_ACCURACY[ObDoubleType]);
-  bool need_est_avg_doc_token_cnt = false;
   if (OB_NOT_NULL(tr_info.docid_or_rowkey_column_) &&
       OB_NOT_NULL(tr_info.token_column_) && OB_NOT_NULL(tr_info.token_cnt_column_) &&
       OB_NOT_NULL(tr_info.total_doc_cnt_) &&
-      OB_NOT_NULL(tr_info.related_doc_cnt_) && OB_NOT_NULL(tr_info.relevance_expr_)) {
+      OB_NOT_NULL(tr_info.related_doc_cnt_) && OB_NOT_NULL(tr_info.doc_length_column_)) {
     // do nothing, exprs already generated
   } else if (OB_ISNULL(get_stmt()) || OB_ISNULL(get_plan()) ||
              OB_ISNULL(expr_factory = &get_plan()->get_optimizer_context().get_expr_factory()) ||
@@ -3768,20 +3763,6 @@ int ObLogTableScan::prepare_text_retrieval_dep_exprs(ObTextRetrievalInfo &tr_inf
     } else if (OB_FAIL(expr_factory->create_raw_expr(T_FUN_COUNT, total_doc_cnt))) {
     } else if (OB_FAIL(total_doc_cnt->add_real_param_expr(docid_or_rowkey_column))) {
     } else if (OB_FAIL(total_doc_cnt->formalize(session_info))) {
-    } else if (FALSE_IT(need_est_avg_doc_token_cnt = true)) {
-    } else if (OB_FAIL(ObRawExprUtils::build_op_pseudo_column_expr(
-        *expr_factory,
-        T_PSEUDO_COLUMN,
-        "avg_doc_token_cnt_expr",
-        avg_doc_token_cnt_res_type,
-        avg_doc_token_cnt_expr))) {
-    } else if (OB_FAIL(avg_doc_token_cnt_expr->formalize(session_info))) {
-    } else if (OB_FAIL(ObRawExprUtils::build_bm25_expr(*expr_factory, related_doc_cnt,
-                                                      token_cnt_column, total_doc_cnt,
-                                                      doc_length_column, avg_doc_token_cnt_expr,
-                                                      relevance_expr, need_est_avg_doc_token_cnt,
-                                                      session_info))) {
-    } else if (OB_FAIL(relevance_expr->formalize(session_info))) {
     } else if (OB_FAIL(copier.copy(related_doc_cnt->get_param_expr(0)))) {
     } else if (OB_FAIL(copier.copy(total_doc_cnt->get_param_expr(0)))) {
     } else {
@@ -3791,8 +3772,6 @@ int ObLogTableScan::prepare_text_retrieval_dep_exprs(ObTextRetrievalInfo &tr_inf
       tr_info.doc_length_column_ = doc_length_column;
       tr_info.related_doc_cnt_ = related_doc_cnt;
       tr_info.total_doc_cnt_ = total_doc_cnt;
-      tr_info.avg_doc_token_cnt_ = need_est_avg_doc_token_cnt ? avg_doc_token_cnt_expr : nullptr;
-      tr_info.relevance_expr_ = relevance_expr;
     }
   }
   return ret;

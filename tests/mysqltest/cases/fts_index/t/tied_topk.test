@@ -1,0 +1,14 @@
+CREATE TABLE fts_tied_topk (
+  id INT PRIMARY KEY,
+  body VARCHAR(80),
+  FULLTEXT KEY doc(body) WITH PARSER space
+);
+INSERT INTO fts_tied_topk VALUES (30, 'search ranking');
+INSERT INTO fts_tied_topk VALUES (10, 'search ranking');
+INSERT INTO fts_tied_topk VALUES (20, 'search ranking');
+
+SELECT id FROM fts_tied_topk
+WHERE MATCH(body) AGAINST ('search ranking')
+ORDER BY MATCH(body) AGAINST ('search ranking') DESC, id LIMIT 2;
+
+DROP TABLE fts_tied_topk;

@@ -385,7 +385,6 @@ private:
   int check_if_schema_ready();
   int check_if_timezone_usable();
   int parse_mode();
-  void deinit_fts();
 
 public:
 public:

@@ -86,14 +86,11 @@ namespace oceanbase { namespace observer { common::ObILobReadService * ObServer:
 #include "observer/ob_server_utils.h"
 #include "observer/vector_index/ob_plugin_vector_index_utils.h"
 #include "observer/vector_index/ob_plugin_vector_index_service.h"
-#include "observer/composition/retrieval/ob_das_legacy_tr_merge_iter.h"
+#include "observer/composition/retrieval/retrieval_registration.h"
 #include "observer/change_stream/ob_change_stream_mgr.h"
 #include "share/roaringbitmap/ob_rb_memory_mgr.h"
-#include "storage/fts/dict/ob_ft_cache.h"
 #include "lib/utility/ob_target_specific.h"
 #include "lib/utility/ob_platform_io.h"
-#include "storage/fts/dict/ob_gen_dic_loader.h"
-#include "data_plane/fts/ob_fts_parser_helper.h"
 #include "rpc/ob_request.h"
 #include "storage/blocksstable/ob_block_sstable_struct.h"
 #include "standby/standby_module.h"
@@ -921,10 +918,6 @@ int ObServer::init(const ObServerOptions &opts)
       LOG_ERROR("init px p2p datahub failed", KR(ret));
     } else if (OB_FAIL(init_px_target_mgr())) {
       LOG_ERROR("init px target mgr failed", KR(ret));
-    } else if (OB_FAIL(ObDictCache::get_instance().init("dict_cache"))) {
-      LOG_ERROR("init dict cache failed", KR(ret));
-    } else if (OB_FAIL(ObGenDicLoader::get_instance().init())) {
-      LOG_WARN("init dictionary loader failed", K(ret));
     } else if (OB_FAIL(ObDDLRedoLock::get_instance().init())) {
       LOG_WARN("init ddl redo lock failed", K(ret));
     } else {
@@ -1119,10 +1112,6 @@ void ObServer::destroy()
     startup_accel_handler_.destroy();
     FLOG_INFO("server startup task handler destroyed");
 
-    FLOG_INFO("begin to destroy dict cache");
-    ObDictCache::get_instance().destroy();
-    FLOG_INFO("dict cache destroyed");
-
     FLOG_INFO("begin to destroy log block mgr");
     log_block_mgr_.destroy();
     FLOG_INFO("log block mgr destroy");
@@ -1142,7 +1131,6 @@ void ObServer::destroy()
     ObClockGenerator::destroy();
     FLOG_INFO("clock generator destroyed");
 
-    deinit_fts();
 
     const int data_close_error = convert_storage_error(block_file_->close_blocks());
     if (data_close_error != OB_SUCCESS) {
@@ -2159,19 +2147,7 @@ int ObServer::init_interrupt()
 
 int ObServer::init_fts()
 {
-  int ret = sql::install_legacy_das_text_retrieval_engine();
-  if (OB_FAIL(ret)) {
-  } else if (OB_FAIL(ObFTParseData::init_global())) {
-  } else {
-    LOG_INFO("fulltext parser data initialized");
-  }
-  return ret;
-}
-
-void ObServer::deinit_fts()
-{
-  ObFTParseData::deinit_global();
-  LOG_INFO("fulltext parser data deinitialized");
+  return sql::install_text_retrieval_engine();
 }
 
 int ObServer::init_loaddata_global_stat()

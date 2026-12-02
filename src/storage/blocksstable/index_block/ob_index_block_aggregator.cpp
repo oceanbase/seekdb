@@ -20,7 +20,7 @@
 #include "storage/blocksstable/ob_data_store_desc.h"
 #include "storage/blocksstable/encoding/ob_encoding_hash_util.h"
 #include "storage/blocksstable/encoding/ob_column_datum_iter.h"
-#include "query/engine/expr/ob_expr_bm25.h"
+#include "rust/fulltext.h"
 #include "query/engine/expr/ob_expr_util.h"
 
 namespace oceanbase
@@ -1041,7 +1041,7 @@ int ObBM25ParamAggregator::do_max_score_agg(const ObDatum &token_freq_datum, con
   } else {
     const uint64_t token_freq = token_freq_datum.get_uint();
     const uint64_t doc_length = doc_length_datum.get_uint();
-    const double tf_score = sql::ObExprBM25::doc_token_weight(token_freq, get_norm_len(doc_length));
+    const double tf_score = fulltext::bm25_document_weight(token_freq, get_norm_len(doc_length));
     if (tf_score > curr_max_score_) {
       curr_max_score_ = tf_score;
       const int64_t token_freq_result_idx = result_idxes_.at(TOKEN_FREQ_IDX);

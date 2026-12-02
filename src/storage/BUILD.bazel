@@ -228,7 +228,6 @@ _STORAGE_RUNTIME_NATIVE_DEPS = [
     "//src/share:tablet_replica_types",
     "//src/share:task_control",
     "//src/share:tenant_runtime",
-    "//src/share:text_analysis",
     "//src/share:thread_pool_interface",
     "//src/share:time_wheel",
     "//src/share:timezone_runtime",
@@ -274,7 +273,6 @@ _STORAGE_PRIVATE_HEADER_SHARE_DEPS = [
     "//src/share:sql_persistence_support",
     "//src/share:tablet_autoincrement_admin_interface",
     "//src/share:tablet_autoincrement_interface",
-    "//src/share:text_analysis",
 ]
 
 # Logservice consumes Storage's public headers. Keep that implementation edge
@@ -421,6 +419,8 @@ grouped_unity_cc_library(
         ":storage_runtime_internal_headers",
         "//rust:config_headers",
         "//rust:tmp_file_headers",
+        "//rust:fulltext_headers",
+        "//rust:fulltext_analysis_headers",
     ] + _STORAGE_EXACT_HEADER_DEPS + _STORAGE_RUNTIME_NON_SHARE_DEPS + [
         "//src/oblib:common_sql_mode",
         "//src/oblib:oblib_base",
@@ -489,7 +489,6 @@ grouped_unity_cc_library(
         "//src/share:tablet_replica_types",
         "//src/share:task_control",
         "//src/share:tenant_runtime",
-        "//src/share:text_analysis",
         "//src/share:thread_pool_interface",
         "//src/share:time_wheel",
         "//src/share:timezone_runtime",

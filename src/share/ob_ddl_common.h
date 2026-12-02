@@ -173,7 +173,6 @@ enum ObDDLTaskStatus { // FARM COMPAT WHITELIST
   WAIT_CENTROID_TABLE_COMPLEMENT = 43,
   GENERATE_PQ_CENTROID_TABLE_SCHEMA = 44,
   WAIT_PQ_CENTROID_TABLE_COMPLEMENT = 45,
-  LOAD_DICTIONARY = 46,
   BUILD_DATA = 48,
   WAIT_DATA_COMPLEMENT = 49,
 
@@ -289,9 +288,6 @@ inline const char *ddl_task_status_to_str(const ObDDLTaskStatus &task_status)
       break;
     case ObDDLTaskStatus::GENERATE_ROWKEY_DOC_SCHEMA:
       str = "GENERATE_ROWKEY_DOC_SCHEMA";
-      break;
-    case ObDDLTaskStatus::LOAD_DICTIONARY:
-      str = "LOAD_DICTIONARY";
       break;
     case ObDDLTaskStatus::GENERATE_DOC_AUX_SCHEMA:
       str = "GENERATE_DOC_AUX_SCHEMA";

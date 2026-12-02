@@ -26,6 +26,7 @@ namespace oceanbase { namespace sql { class ObSchemaChecker; class ObSqlSchemaGu
 #include "data_plane/fts/ob_fts_literal.h"
 namespace oceanbase { namespace sql { class ObRawExpr; class ObRawExprFactory; } }  // fwd: previously re-exported through the share schema include chain
 namespace oceanbase::sql::peg { struct Node; }
+namespace oceanbase::storage { class ObFTParser; }
 
 namespace oceanbase
 {
@@ -122,14 +123,6 @@ public:
       const share::schema::ObTableSchema &data_schema,
       obcall::ObCreateIndexArg &arg,
       ObIAllocator *allocator);
-  static int check_need_to_load_dic(const ObString &parser_name,
-      bool &need_to_load_dic);
-  static int try_load_and_lock_dictionary_tables(
-      const ObTableSchema &index_schema,
-      ObMySQLTransaction &trans);
-  static int try_load_dictionary();
-  static int check_supportability_for_loader_key(const ObString &parser_name,
-        const ObCharsetType charset_type);
   static int check_supportability_for_building_index(
         const ObTableSchema *data_schema,
         const obcall::ObCreateIndexArg *index_arg);
@@ -252,15 +245,9 @@ private:
   static int check_fulltext_index_allowed(
       const ObTableSchema &data_schema,
       const obcall::ObCreateIndexArg *index_arg);
-  static bool is_need_dictionary(const ObString &parser_name)
-  {
-    return 0 == parser_name.case_compare(storage::ObFTSLiteral::PARSER_NAME_IK);
-  }
-  static int generate_fts_parser_name(
-      obcall::ObCreateIndexArg &arg,
-      ObIAllocator &allocator);
   static int generate_fts_parser_property(
       const share::schema::ObTableSchema &data_schema,
+      const storage::ObFTParser &parser,
       obcall::ObCreateIndexArg &arg,
       ObIAllocator &allocator);
   static int add_skip_index_for_index_column(schema::ObColumnSchemaV2 &column_schema);
