@@ -580,7 +580,7 @@ impl Expression {
             Self::UnsignedInteger {
                 length, precision, ..
             } => (ScalarType::Integer(Unsigned(Bits64)), *length, *precision),
-            Self::Arithmetic(expression) => return Some(expression.ty),
+            Self::Arithmetic(expression) => return expression.ty,
             Self::Cast { ty, .. } | Self::Bitwise { ty, .. } => return Some(*ty),
             Self::Case(case) => return case.ty,
             Self::Literal(literal) => return Some(literal.ty),
@@ -590,7 +590,8 @@ impl Expression {
             Self::OutputColumn { ty, .. } | Self::OuterOutput { ty, .. } | Self::Subquery { ty, .. } => return *ty,
             Self::Predicate(predicate) => return Some(predicate.ty()),
             Self::Boolean(_) => (ScalarType::Integer(Signed(Bits8)), 1, 1),
-            Self::Null | Self::DateUnit(_) | Self::Parameter(_) | Self::Row(_) | Self::Quantified { .. } => return None,
+            Self::Null | Self::DateUnit(_) | Self::UserVariable(_) | Self::Parameter(_)
+            | Self::Row(_) | Self::Quantified { .. } => return None,
         };
         Some(ColumnType {
             scalar,

@@ -17,6 +17,7 @@
 #include "sql/resolver/cmd/ob_load_data_stmt.h"
 #include "sql/engine/cmd/ob_load_data_file_reader.h"
 #include "sql/resolver/dml/ob_del_upd_resolver.h"
+#include "sql/resolver/dml/sql_binding_adapter.h"
 #include "share/schema/ob_part_mgr_util.h"
 #include "lib/file/path_operations.h"
 #include "rust/path_utils.h"
@@ -466,20 +467,25 @@ int LoadDataResolver::resolve_assignments(rust::Slice<const peg::Node> assignmen
       OZ(lower_assignment_column(*column, name, statement, assignment.column_expr_));
     }
     ObRawExpr *expression = nullptr;
-    ObArray<ObQualifiedName> columns;
-    ObArray<ObSubQueryInfo> subqueries;
-    ObArray<ObVarInfo> variables;
-    ObArray<ObAggFunRawExpr *> aggregates;
-    ObArray<ObWinFunRawExpr *> windows;
-    ObArray<ObUDFInfo> functions;
-    ObArray<ObOpRawExpr *> operators;
-    OZ(ObRawExprUtils::build_raw_expr(*params_.expr_factory_, *session_info_,
-        peg::assignment_value(node), params_.syntax_->source(), expression, columns, variables,
-        aggregates, windows, subqueries, functions, operators));
-    if (OB_SUCC(ret) && (aggregates.count() > 0 || windows.count() > 0 || subqueries.count() > 0
-        || functions.count() > 0 || columns.count() > 0)) {
-      ret = OB_NOT_SUPPORTED;
-      LOG_USER_ERROR(OB_NOT_SUPPORTED, "set expression");
+    const auto &value = peg::assignment_value(node);
+    bool bound = false;
+    OZ(binding::try_lower_load_value(value, params_, expression, bound));
+    if (OB_SUCC(ret) && !bound) {
+      ObArray<ObQualifiedName> columns;
+      ObArray<ObSubQueryInfo> subqueries;
+      ObArray<ObVarInfo> variables;
+      ObArray<ObAggFunRawExpr *> aggregates;
+      ObArray<ObWinFunRawExpr *> windows;
+      ObArray<ObUDFInfo> functions;
+      ObArray<ObOpRawExpr *> operators;
+      OZ(ObRawExprUtils::build_raw_expr(*params_.expr_factory_, *session_info_,
+          value, params_.syntax_->source(), expression, columns, variables,
+          aggregates, windows, subqueries, functions, operators));
+      if (OB_SUCC(ret) && (aggregates.count() > 0 || windows.count() > 0 || subqueries.count() > 0
+          || functions.count() > 0 || columns.count() > 0)) {
+        ret = OB_NOT_SUPPORTED;
+        LOG_USER_ERROR(OB_NOT_SUPPORTED, "set expression");
+      }
     }
     OX(assignment.expr_ = expression);
     OZ(statement.add_assignment(assignment));

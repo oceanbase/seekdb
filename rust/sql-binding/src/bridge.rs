@@ -54,6 +54,7 @@ mod ffi {
         IntroducedHexLiteral,
         TemporalLiteral,
         InvalidTemporalLiteral,
+        UserVariable,
     }
 
     enum TemporalLiteralKind {
@@ -774,6 +775,22 @@ mod ffi {
         name: Vec<u8>,
     }
 
+    struct LoadValueContext {
+        decimal_literals: bool,
+        mysql_dates: bool,
+        utf8_connection: bool,
+        collation: u16,
+        min_integer_precision: i16,
+        sql_mode: u64,
+    }
+
+    struct LoadValueBinding {
+        diagnostic: Diagnostic,
+        expression: ExpressionBinding,
+        operations: Vec<OperationBinding>,
+        literal_bytes: Vec<u8>,
+    }
+
     unsafe extern "C++" {
         include!("rust/sql_parser.h");
         #[namespace = "oceanbase::sql::peg"]
@@ -880,6 +897,41 @@ mod ffi {
             include_hidden: bool,
             reader: &LoadColumnReader,
         ) -> LoadAssignmentTargetBinding;
+        fn bind_load_rhs(
+            value: &Node,
+            mode: LoadValueContext,
+            reader: Pin<&mut CatalogReader>,
+        ) -> LoadValueBinding;
+    }
+}
+
+fn bind_load_rhs(
+    value: &sql_parser::Node,
+    mode: ffi::LoadValueContext,
+    reader: core::pin::Pin<&mut ffi::CatalogReader>,
+) -> ffi::LoadValueBinding {
+    let converter = RuntimeTemporalConverter::new(mode.sql_mode);
+    let context = QueryContext {
+        decimal_literals: mode.decimal_literals,
+        infer_decimal_integer: mode.decimal_literals,
+        mysql_dates: mode.mysql_dates,
+        min_integer_precision: mode.min_integer_precision,
+        connection_collation: mode.collation,
+        cast_default_collation: mode.collation,
+        utf8_connection: mode.utf8_connection,
+        temporal_converter: Some(&converter),
+        ..QueryContext::default()
+    };
+    let catalog = Catalog(std::cell::RefCell::new(reader));
+    let (diagnostic, expression) = match crate::bind_load_set_value(value, context, &catalog) {
+        Ok(Some(expression)) => (empty_diagnostic(ffi::BindStatus::Bound), expression),
+        Ok(None) => (empty_diagnostic(ffi::BindStatus::Unsupported), Expression::Null),
+        Err(error) => (diagnostic(error), Expression::Null),
+    };
+    let mut program = EncodedExpressions::default();
+    let expression = program.expression(expression);
+    ffi::LoadValueBinding {
+        diagnostic, expression, operations: program.operations, literal_bytes: program.literal_bytes,
     }
 }
 
@@ -2183,6 +2235,12 @@ impl EncodedExpressions {
                 let length = spelling.len() as u64;
                 self.literal_bytes.extend(spelling);
                 (ExpressionKind::DateUnit, offset, length, 0, 0)
+            }
+            Expression::UserVariable(name) => {
+                let offset = self.literal_bytes.len();
+                let length = name.len() as u64;
+                self.literal_bytes.extend(name);
+                (ExpressionKind::UserVariable, offset, length, 0, 0)
             }
             Expression::Literal(literal) => {
                 use crate::LiteralForm;

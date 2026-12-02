@@ -25,6 +25,27 @@ use std::convert::Infallible;
 struct TestCatalog;
 
 #[test]
+fn load_set_arithmetic_keeps_file_variables_untyped() {
+    let statement = parse_query(
+        b"LOAD DATA INFILE 'in.csv' INTO TABLE tab (id,@field) SET n=(@field+2)*3",
+    );
+    let (_, value) = statement.root().load_data_assignments().unwrap().next().unwrap();
+    let Some(Expression::Arithmetic(product)) =
+        bind_load_set_value(value, QueryContext::default(), &TestCatalog).unwrap()
+    else {
+        panic!("expected file variable arithmetic");
+    };
+    assert!(matches!(product.operator, ArithmeticOperator::Multiply));
+    assert!(product.ty.is_none());
+    let Expression::Arithmetic(sum) = product.left else {
+        panic!("expected nested sum");
+    };
+    assert!(matches!(sum.left, Expression::UserVariable(name) if name == b"field"));
+    assert!(matches!(sum.right, Expression::SignedInteger { value: 2, .. }));
+    assert!(matches!(product.right, Expression::SignedInteger { value: 3, .. }));
+}
+
+#[test]
 fn load_data_binds_input_positions_and_reports_the_first_bad_field() {
     struct Names;
     impl LoadNames for Names {
@@ -1272,9 +1293,10 @@ fn arithmetic_keeps_operands_scoped_and_infers_nested_result() {
     };
     assert!(matches!(outer.operator, ArithmeticOperator::Multiply));
     assert!(matches!(outer.left, Expression::Arithmetic(_)));
-    assert!(matches!(outer.ty.scalar, ScalarType::Integer(Signed(Bits64))));
-    assert!(outer.ty.nullable);
-    assert_eq!(outer.ty.precision, 13);
+    let ty = outer.ty.expect("query arithmetic has an inferred type");
+    assert!(matches!(ty.scalar, ScalarType::Integer(Signed(Bits64))));
+    assert!(ty.nullable);
+    assert_eq!(ty.precision, 13);
     assert!(matches!(
         query.filter.as_slice(),
         [Predicate::Compare {

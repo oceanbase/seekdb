@@ -16,6 +16,62 @@ use std::{borrow::Cow, collections::HashSet};
 
 use sql_parser::{Node, NodeKind};
 
+use crate::{
+    scalar::MAX_EXPRESSION_DEPTH, Arithmetic, ArithmeticOperator, BindError, CatalogSnapshot,
+    ColumnScope, Expression, Namespace, OperandInput, ParameterFacts, QueryContext,
+};
+
+/// Binds SET values before the load executor supplies the file column types.
+/// A value of `None` leaves the expression to the existing scalar resolver.
+pub fn bind_load_set_value<C: CatalogSnapshot + ParameterFacts>(
+    input: &Node,
+    context: QueryContext<'_>,
+    catalog: &C,
+) -> Result<Option<Expression>, BindError<C::Error>> {
+    bind_set_value(input, context, catalog, 0)
+}
+
+fn bind_set_value<C: CatalogSnapshot + ParameterFacts>(
+    input: &Node,
+    context: QueryContext<'_>,
+    catalog: &C,
+    depth: usize,
+) -> Result<Option<Expression>, BindError<C::Error>> {
+    if depth >= MAX_EXPRESSION_DEPTH {
+        return Ok(None);
+    }
+    if let Some(name) = input.user_variable_reference() {
+        return Ok(Some(Expression::UserVariable(name.to_vec())));
+    }
+    if let Some((operator, left, right)) = input.binary_expression() {
+        let Some(operator) = ArithmeticOperator::from_syntax(operator) else {
+            return Ok(None);
+        };
+        let Some(left) = bind_set_value(left, context, catalog, depth + 1)? else {
+            return Ok(None);
+        };
+        let Some(right) = bind_set_value(right, context, catalog, depth + 1)? else {
+            return Ok(None);
+        };
+        return Ok(Some(Expression::Arithmetic(Box::new(Arithmetic {
+            operator,
+            left,
+            right,
+            ty: None,
+        }))));
+    }
+    match OperandInput::read(input, context) {
+        Some(value @ (OperandInput::Constant(_) | OperandInput::TemporalLiteral(..))) => value
+            .bind(
+                &Namespace::from_tables(&[]),
+                context,
+                ColumnScope::FieldList,
+                catalog,
+            ),
+        _ => Ok(None),
+    }
+}
+
 pub struct LoadColumn<'a> {
     pub id: u64,
     pub name: &'a [u8],
