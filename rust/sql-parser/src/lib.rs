@@ -65,7 +65,7 @@ pub use bridge::ffi::{
     BatchCompression, TableSelectMode, ColumnGeneration, ColumnPosition, IndexKind,
     IndexMethod, PartitionKind, PartitionValues,
     TableOrganization, TableRowFormat, TableDefinition, ColumnDefinition,
-    IndexDefinition, PartitionElement,
+    IndexDefinition, IndexParserProperty, IndexParserPropertyKind, VectorIndexParameter, PartitionElement,
     LoadDataDefinition, LoadDuplicate, LoadLocation, LoadFormatKind, LoadFormatOption,
     IntoKind, FileOutputDefinition, FileOptionKind, FileOption, ExternalFormatKind, ExternalFormatOption,
     ShowFilter, LiteralReference, StatisticsScope, StatisticsSizeKind, StatisticsColumnKind,

@@ -279,9 +279,9 @@ struct AlterTableCompileAdapter
     return resolver.resolve_drop_column(action, reduced_visibility, dropped_columns);
   }
 
-  int add_index(const peg::Node &action)
+  int add_index(const peg::Node &action, const BoundIndexOptions &options)
   {
-    return resolver.resolve_add_index(action);
+    return resolver.resolve_add_index(action, options);
   }
 
   AlterConstraintChanges changes() const
@@ -390,9 +390,10 @@ int32_t compile_alteration_drop_column(AlterTableCompileAdapter &ctx, const peg:
   return ctx.drop_column(action);
 }
 
-int32_t compile_alteration_add_index(AlterTableCompileAdapter &ctx, const peg::Node &action) noexcept
+int32_t compile_alteration_add_index(AlterTableCompileAdapter &ctx, const peg::Node &action,
+    const BoundIndexOptions &options) noexcept
 {
-  return ctx.add_index(action);
+  return ctx.add_index(action, options);
 }
 
 AlterVisibility alteration_column_visibility(AlterTableCompileAdapter &ctx) noexcept
@@ -773,7 +774,7 @@ int ObAlterTableResolver::get_table_schema_for_check(const ObTableSchema *&table
   return ret;
 }
 
-int ObAlterTableResolver::resolve_add_index(const peg::Node &node)
+int ObAlterTableResolver::resolve_add_index(const peg::Node &node, const command::BoundIndexOptions &options)
 {
   int ret = OB_SUCCESS;
 
@@ -865,9 +866,9 @@ int ObAlterTableResolver::resolve_add_index(const peg::Node &node)
             }
 
             if (OB_SUCC(ret)) {
-              if (!definition.options.empty()) {
+              if (options.present) {
                 has_index_using_type_ = false;
-                if (OB_FAIL(resolve_table_options(definition.options, true))) {
+                if (OB_FAIL(apply_index_options(options))) {
                 } else if (has_index_using_type_) {
                   create_index_arg->index_using_type_ = index_using_type_;
                 }

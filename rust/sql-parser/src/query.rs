@@ -836,8 +836,18 @@ pub(crate) fn hint_sort_method(hint: &Node) -> &Node {
     &hint.children[2]
 }
 
-pub(crate) fn vector_parameters(option: &Node) -> &[Node] {
-    &option.children
+impl Node {
+    pub fn index_vector_parameters(&self) -> impl Iterator<Item = crate::VectorIndexParameter<'_>> {
+        self.children.iter().map(|parameter| {
+            let value = vector_parameter_value(parameter);
+            crate::VectorIndexParameter {
+                name: vector_parameter_name(parameter),
+                text: value.as_text(),
+                integer: value.as_literal().map_or(0, |literal| literal.integer as i64),
+                number: value.kind == Kind::Number,
+            }
+        })
+    }
 }
 
 pub(crate) fn hybrid_search_table(table: &Node) -> &Node {

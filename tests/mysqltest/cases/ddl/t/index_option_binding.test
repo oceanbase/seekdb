@@ -1,0 +1,38 @@
+CREATE TABLE ix_options (id INT PRIMARY KEY, a INT, b VARCHAR(20),
+  KEY inline_a (a) LOCAL STORING (b) INVISIBLE COMMENT 'inline option');
+SHOW CREATE TABLE ix_options;
+CREATE INDEX ix_b ON ix_options(b) GLOBAL STORING (a) COMMENT 'standalone option';
+ALTER TABLE ix_options ADD INDEX ix_id_b (id,b) LOCAL STORING (a);
+ALTER TABLE ix_options ALTER INDEX inline_a VISIBLE;
+SHOW CREATE TABLE ix_options;
+SELECT index_name, seq_in_index, column_name, is_visible, index_comment
+FROM information_schema.statistics WHERE table_schema=DATABASE() AND table_name='ix_options' ORDER BY index_name, seq_in_index;
+--error 1060
+CREATE INDEX ix_duplicate ON ix_options(a) STORING (b,b);
+--error 1054
+CREATE INDEX ix_unknown ON ix_options(a) STORING (missing);
+CREATE INDEX ix_hash ON ix_options(a) USING HASH;
+--error 5258
+CREATE INDEX ix_block_first ON ix_options(a) BLOCK_SIZE=1023 STORING (b,b);
+--error 1060
+CREATE INDEX ix_storing_first ON ix_options(a) STORING (b,b) BLOCK_SIZE=1023;
+--error 1210
+CREATE FULLTEXT INDEX ix_bad_token ON ix_options(b) WITH PARSER ngram PARSER_PROPERTIES (ngram_token_size=0);
+CREATE FULLTEXT INDEX ix_text ON ix_options(b) WITH PARSER ngram PARSER_PROPERTIES (ngram_token_size=2);
+SHOW CREATE TABLE ix_options;
+INSERT INTO ix_options VALUES (1,2,'abc def');
+SELECT id,b FROM ix_options WHERE a=2;
+SELECT id FROM ix_options WHERE MATCH(b) AGAINST('abc' IN NATURAL LANGUAGE MODE);
+DROP TABLE ix_options;
+CREATE TABLE ix_vectors (id INT PRIMARY KEY, embedding VECTOR(3));
+--error 1235
+CREATE VECTOR INDEX ix_vector_missing ON ix_vectors(embedding);
+--error 1235
+CREATE VECTOR INDEX ix_vector_distance ON ix_vectors(embedding) WITH (distance=UnknownDistance, type=HNSW);
+--error 1235
+CREATE VECTOR INDEX ix_vector_duplicate ON ix_vectors(embedding) WITH (distance=L2, distance=L2, type=HNSW);
+CREATE VECTOR INDEX ix_vector ON ix_vectors(embedding) WITH (distance=L2, type=HNSW, m=16);
+SHOW CREATE TABLE ix_vectors;
+INSERT INTO ix_vectors VALUES (1, '[1,2,3]');
+SELECT id FROM ix_vectors ORDER BY l2_distance(embedding, '[1,2,3]') LIMIT 1;
+DROP TABLE ix_vectors;

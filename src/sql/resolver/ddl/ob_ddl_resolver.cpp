@@ -523,17 +523,14 @@ int ObDDLResolver::set_vec_column_name(const ObString &column_name)
   return ret;
 }
 
-int ObDDLResolver::resolve_table_options(rust::Slice<const peg::Node> options,
-                                        bool is_index_option, bool bind_index_scope)
+int ObDDLResolver::apply_index_options(const command::BoundIndexOptions &options)
 {
   int ret = OB_SUCCESS;
   if (OB_ISNULL(session_info_)) {
     ret = OB_ERR_UNEXPECTED;
   }
-  for (size_t i = 0; OB_SUCC(ret) && i < options.size(); ++i) {
-    if (bind_index_scope || options[i].kind() != peg::NodeKind::IndexScope) {
-      OZ(resolve_table_option(options[i], is_index_option));
-    }
+  for (const auto &option : options.entries) {
+    OZ(apply_index_option(option));
   }
   if (OB_SUCC(ret)) {
     if (CHARSET_INVALID == charset_type_
@@ -897,6 +894,84 @@ int ObDDLResolver::apply_scalar_table_option(
   return ret;
 }
 
+int ObDDLResolver::apply_index_option(const command::BoundIndexOption &option)
+{
+  using Kind = command::IndexOptionKind;
+  const bool alter_table = OB_NOT_NULL(stmt_) && stmt_->get_stmt_type() == stmt::T_ALTER_TABLE;
+  if (option.kind == Kind::Scalar) {
+    return apply_bound_scalar_option(option.scalar, alter_table, true);
+  }
+  int ret = validate_table_option_target();
+  if (OB_SUCC(ret)) {
+    switch (option.kind) {
+      case Kind::Scope:
+        index_scope_ = option.flag ? GLOBAL_INDEX : LOCAL_INDEX;
+        break;
+      case Kind::Storing: {
+        if (index_keyname_ == VEC_KEY) {
+          ret = OB_NOT_SUPPORTED;
+          LOG_USER_ERROR(OB_NOT_SUPPORTED, "setting vector index storing column is");
+        }
+        const bool check_column = !alter_table && stmt_->get_stmt_type() != stmt::T_CREATE_INDEX;
+        for (const auto &name : option.names) {
+          ObString column_name;
+          OZ(ob_write_string(*allocator_, syntax_text(name.text), column_name));
+          OZ(add_storing_column(column_name, check_column));
+        }
+        break;
+      }
+      case Kind::Vector: {
+        if (index_keyname_ != VEC_KEY) {
+          ret = OB_NOT_SUPPORTED;
+          LOG_USER_ERROR(OB_NOT_SUPPORTED, "set index params in not vector index is");
+        } else {
+          const ObTableSchema *tbl_schema = nullptr;
+          if (stmt::T_CREATE_TABLE == stmt_->get_stmt_type()) {
+            tbl_schema = &static_cast<ObCreateTableStmt *>(stmt_)->get_create_table_arg().schema_;
+          } else if (stmt::T_CREATE_INDEX == stmt_->get_stmt_type()) {
+            if (OB_FAIL(schema_checker_->get_table_schema(database_name_, table_name_, false, tbl_schema))) {
+            } else if (OB_ISNULL(tbl_schema)) {
+              ret = OB_ERR_UNEXPECTED;
+            }
+          } else {
+            ret = OB_NOT_SUPPORTED;
+            LOG_USER_ERROR(OB_NOT_SUPPORTED, "without create table with index or create index is");
+          }
+          if (OB_SUCC(ret)) {
+            const ObString spelling(option.spelling_end - option.spelling_start,
+                params_.syntax_->source().ptr() + option.spelling_start);
+            OZ(ObVectorIndexUtil::check_vec_index_param({option.parameters.data(), option.parameters.size()},
+                spelling, *allocator_, *tbl_schema, index_params_, vec_column_name_, vec_index_type_, session_info_));
+          }
+        }
+        break;
+      }
+      case Kind::ParserName:
+        OZ(ob_write_string(*allocator_, syntax_text(option.text), parser_name_));
+        break;
+      case Kind::ParserProperties:
+        OZ(ObFTParserResolverHelper::resolve_parser_properties(
+            {option.properties.data(), option.properties.size()}, *allocator_, parser_properties_));
+        break;
+      case Kind::Visibility:
+        if (option.flag) {
+          index_attributes_set_ &= ~(uint64_t(1) << ObTableSchema::INDEX_VISIBILITY);
+        } else {
+          index_attributes_set_ |= uint64_t(1) << ObTableSchema::INDEX_VISIBILITY;
+        }
+        break;
+      case Kind::HashMethod:
+        has_index_using_type_ = true;
+        index_using_type_ = USING_HASH;
+        break;
+      default:
+        ret = OB_ERR_UNEXPECTED;
+        break;
+    }
+  }
+  return ret;
+}
+
 int ObDDLResolver::resolve_table_option(const peg::Node &option, const bool is_index_option)
 {
   const bool create_table = OB_NOT_NULL(stmt_) && stmt_->get_stmt_type() == stmt::T_CREATE_TABLE;
@@ -915,63 +990,6 @@ int ObDDLResolver::resolve_table_option(const peg::Node &option, const bool is_i
       case peg::NodeKind::JsonStorage: {
         const auto storage = command::bind_json_storage(option, {OB_MIN_LOB_CHUNK_SIZE, OB_MAX_LOB_CHUNK_SIZE});
         OZ(apply_json_storage(storage));
-        break;
-      }
-      case peg::NodeKind::IndexScope: {
-        index_scope_ = peg::index_option_global(option) ? GLOBAL_INDEX : LOCAL_INDEX;
-        break;
-      }
-      case peg::NodeKind::StoringColumns: {
-        if (INDEX_KEYNAME::VEC_KEY == index_keyname_) {
-          ret = OB_NOT_SUPPORTED;
-          LOG_USER_ERROR(OB_NOT_SUPPORTED, "setting vector index storing column is");
-        }
-        const auto names = peg::table_option_names(option);
-        for (size_t i = 0; OB_SUCC(ret) && i < names.size(); ++i) {
-          const auto &name = names[i];
-          ObString column_name;
-          const auto name_text = name.text();
-          if (OB_FAIL(ob_write_string(*allocator_, syntax_text(name_text), column_name))) {
-          } else if (stmt::T_ALTER_TABLE == stmt_->get_stmt_type() ||
-                     stmt::T_CREATE_INDEX == stmt_->get_stmt_type()) {
-            OZ(add_storing_column(column_name, false));
-          } else {
-            OZ(add_storing_column(column_name));
-          }
-        }
-        break;
-      }
-      case peg::NodeKind::VectorParameters: {
-        if (index_keyname_ != VEC_KEY) {
-          ret = OB_NOT_SUPPORTED;
-          LOG_USER_ERROR(OB_NOT_SUPPORTED, "set index params in not vector index is");
-        } else {
-          const ObTableSchema *tbl_schema = nullptr;
-          if (stmt::T_CREATE_TABLE == stmt_->get_stmt_type()) {
-            tbl_schema = &static_cast<ObCreateTableStmt*>(stmt_)->get_create_table_arg().schema_;
-          } else if (stmt::T_CREATE_INDEX == stmt_->get_stmt_type()) {
-            if (OB_FAIL(schema_checker_->get_table_schema(database_name_, table_name_, false, tbl_schema))) {
-            } else if (OB_ISNULL(tbl_schema)) {
-              ret = OB_ERR_UNEXPECTED;
-            }
-          } else {
-            ret = OB_NOT_SUPPORTED;
-            LOG_USER_ERROR(OB_NOT_SUPPORTED, "without create table with index or create index is");
-          }
-          if (OB_SUCC(ret)) {
-            OZ(ObVectorIndexUtil::check_vec_index_param(option, params_.syntax_->source(option),
-                *allocator_, *tbl_schema, index_params_, vec_column_name_, vec_index_type_, session_info_));
-          }
-        }
-        break;
-      }
-      case peg::NodeKind::ParserName: {
-        const auto text = peg::table_option_text(option);
-        OZ(ob_write_string(*allocator_, syntax_text(text), parser_name_));
-        break;
-      }
-      case peg::NodeKind::ParserProperties: {
-        OZ(ObFTParserResolverHelper::resolve_parser_properties(option, *allocator_, parser_properties_));
         break;
       }
       case peg::NodeKind::TableCharset: {
@@ -1035,19 +1053,6 @@ int ObDDLResolver::resolve_table_option(const peg::Node &option, const bool is_i
             database_name_ = new_database_name;
           }
         }
-        break;
-      }
-      case peg::NodeKind::IndexVisibility: {
-        if (peg::index_visible(option)) {
-          index_attributes_set_ &= ~(uint64_t(1) << ObTableSchema::INDEX_VISIBILITY);
-        } else {
-          index_attributes_set_ |= uint64_t(1) << ObTableSchema::INDEX_VISIBILITY;
-        }
-        break;
-      }
-      case peg::NodeKind::UsingHash: {
-        has_index_using_type_ = true;
-        index_using_type_ = USING_HASH;
         break;
       }
       default: {
@@ -3072,7 +3077,7 @@ int ObDDLResolver::resolve_spatial_index_constraint(
 int ObDDLResolver::resolve_vec_index_constraint(
     const share::schema::ObColumnSchemaV2 &column_schema,
     const int64_t index_keyname_value,
-    rust::Slice<const peg::Node> options)
+    bool has_vector_parameters)
 {
   int ret = OB_SUCCESS;
 
@@ -3108,12 +3113,7 @@ int ObDDLResolver::resolve_vec_index_constraint(
         LOG_USER_ERROR(OB_NOT_SUPPORTED, "vec index dim larger than 4096 is");
       } else {
         index_keyname_ = VEC_KEY;
-        bool has_set_params = false;
-        for (size_t i = 0; i < options.size(); ++i) {
-          has_set_params |= options[i].kind() == peg::NodeKind::VectorParameters;
-        }
-        if (OB_SUCC(ret) && has_set_params) {
-        } else {
+        if (!has_vector_parameters) {
           ret = OB_NOT_SUPPORTED;
           LOG_USER_ERROR(OB_NOT_SUPPORTED, "vector index params not set is");
         }
@@ -3150,7 +3150,7 @@ int ObDDLResolver::resolve_vec_index_constraint(
     ObSchemaChecker &schema_checker,
     const common::ObString &column_name,
     const int64_t index_keyname_value,
-    rust::Slice<const peg::Node> options)
+    bool has_vector_parameters)
 {
   int ret = OB_SUCCESS;
   const ObColumnSchemaV2 *column_schema = NULL;
@@ -3175,7 +3175,7 @@ int ObDDLResolver::resolve_vec_index_constraint(
     LOG_USER_ERROR(OB_NOT_SUPPORTED, "create vector index on column has vector index is");
   } else if (OB_FAIL(resolve_vec_index_constraint(*column_schema,
                                                   index_keyname_value,
-                                                  options))) {
+                                                  has_vector_parameters))) {
   }
   return ret;
 }

@@ -44,6 +44,8 @@ struct NormalColumnAdapter;
 struct BoundColumnGeneration;
 struct BoundDefaultValue;
 struct BoundScalarOption;
+struct BoundIndexOptions;
+struct BoundIndexOption;
 struct DdlParallelHint;
 struct TableCompressorName;
 struct BoundJsonStorage;
@@ -376,11 +378,11 @@ public:
       ObSchemaChecker &schema_checker,
       const common::ObString &column_name,
       const int64_t index_keyname_value,
-      rust::Slice<const peg::Node> options);
+      bool has_vector_parameters);
   int resolve_vec_index_constraint(
       const share::schema::ObColumnSchemaV2 &column_schema,
       const int64_t index_keyname_value,
-      rust::Slice<const peg::Node> options);
+      bool has_vector_parameters);
 protected:
   static INDEX_KEYNAME index_keyname(peg::IndexKind kind);
   static int append_vec_hnsw_args(
@@ -421,10 +423,8 @@ protected:
       const common::ObString &table_name);
   int set_database_name(
       const common::ObString &database_name);
-  int resolve_table_options(
-      rust::Slice<const peg::Node> options,
-      bool is_index_option,
-      bool bind_index_scope = true);
+  int apply_index_options(const command::BoundIndexOptions &options);
+  int apply_index_option(const command::BoundIndexOption &option);
   int resolve_table_option(
       const peg::Node &option,
       const bool is_index_option);

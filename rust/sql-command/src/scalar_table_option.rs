@@ -105,12 +105,34 @@ impl TableMode {
 
 pub(crate) type Binding<'a> = Result<Option<(Effect<'a>, i64)>, Error<'a>>;
 
+pub(crate) fn bind_shared(node: &Node) -> Binding<'_> {
+    use NodeKind as Kind;
+    let value = node.numeric_table_option().map_or(0, |(raw, _)| raw as i64);
+    let effect = match node.kind() {
+        Kind::Parallel if value <= 0 => {
+            return Err(Error::InvalidArgument(b"positive parallel degree"));
+        }
+        Kind::Parallel => Effect::Parallel,
+        Kind::BlockSize if !(1024..=1_048_576).contains(&value) => return Err(Error::BlockSize),
+        Kind::BlockSize => Effect::BlockSize,
+        Kind::ColumnComment => {
+            let text = node.table_option_comment().ok_or(Error::Unexpected)?;
+            Effect::Comment(text)
+        }
+        _ => return Ok(None),
+    };
+    Ok(Some((effect, value)))
+}
+
 pub(crate) fn bind<'a>(
     node: &'a Node,
     context: Context,
     compressors: impl IntoIterator<Item = &'a [u8]>,
 ) -> Binding<'a> {
     use NodeKind as Kind;
+    if let Some(bound) = bind_shared(node)? {
+        return Ok(Some(bound));
+    }
     let kind = node.kind();
     let (raw, unsigned) = node.numeric_table_option().unwrap_or_default();
     let value = raw as i64;
@@ -137,10 +159,6 @@ pub(crate) fn bind<'a>(
                 Effect::AutoIncrement(crate::storage_chunk::unsigned_digits(digits)),
                 0,
             )
-        }
-        Kind::ColumnComment => {
-            let text = node.table_option_comment().ok_or(Error::Unexpected)?;
-            (Effect::Comment(text), 0)
         }
         Kind::Engine => {
             let engine = node.table_option_engine().ok_or(Error::Unexpected)?;
@@ -213,18 +231,6 @@ pub(crate) fn bind<'a>(
                 ));
             }
             (Effect::MicroIndex, value)
-        }
-        Kind::Parallel => {
-            if value <= 0 {
-                return Err(Error::InvalidArgument(b"positive parallel degree"));
-            }
-            (Effect::Parallel, value)
-        }
-        Kind::BlockSize => {
-            if !(1024..=1_048_576).contains(&value) {
-                return Err(Error::BlockSize);
-            }
-            (Effect::BlockSize, value)
         }
         Kind::TabletSize => {
             if context.index {

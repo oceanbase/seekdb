@@ -513,7 +513,7 @@ impl Index {
 pub(crate) fn index_definition(node: &Node) -> IndexDefinition<'_> {
     IndexDefinition {
         columns: list(node, Kind::IndexColumns),
-        options: list(node, Kind::TableOptions),
+        options: node.index_options(),
         kind: match node.value {
             0 => IndexKind::Normal,
             1 => IndexKind::Unique,
@@ -820,15 +820,51 @@ pub(crate) fn table_option_text(node: &Node) -> &[u8] {
         node.children[0].text.as_bytes()
     }
 }
-pub(crate) fn table_option_number(node: &Node) -> u64 {
-    node.children[0].value
+impl Node {
+    pub fn index_options(&self) -> &[Node] {
+        list(self, Kind::TableOptions)
+    }
+
+    pub fn index_option_global(&self) -> bool {
+        self.children[0].value != 0
+    }
+
+    pub fn index_storing_names(&self) -> impl Iterator<Item = &[u8]> {
+        self.children.iter().map(Node::as_text)
+    }
+
+    pub fn index_parser_name(&self) -> &[u8] {
+        table_option_text(self)
+    }
+
+    pub fn index_parser_properties(&self) -> impl Iterator<Item = crate::IndexParserProperty<'_>> {
+        use crate::IndexParserPropertyKind as Property;
+        self.children.iter().map(|node| {
+            let kind = match node.kind {
+                Kind::ParserMinTokenSize => Property::MinTokenSize,
+                Kind::ParserMaxTokenSize => Property::MaxTokenSize,
+                Kind::ParserNgramTokenSize => Property::NgramTokenSize,
+                Kind::ParserMinNgramSize => Property::MinNgramSize,
+                Kind::ParserMaxNgramSize => Property::MaxNgramSize,
+                Kind::ParserStopwordTable => Property::StopwordTable,
+                Kind::ParserDictTable => Property::DictTable,
+                Kind::ParserQuantifierTable => Property::QuantifierTable,
+                Kind::ParserIkMode => Property::IkMode,
+                _ => unreachable!("parser property"),
+            };
+            crate::IndexParserProperty {
+                kind,
+                number: node.children[0].value as i64,
+                text: table_option_text(node),
+            }
+        })
+    }
+
+    pub fn index_visible(&self) -> bool {
+        index_visible(self)
+    }
 }
-pub(crate) fn table_option_names(node: &Node) -> &[Node] {
-    &node.children
-}
-pub(crate) fn table_option_properties(node: &Node) -> &[Node] {
-    &node.children
-}
+
 pub(crate) fn table_option_charset(node: &Node) -> &Node {
     &node.children[0]
 }
@@ -904,9 +940,6 @@ impl Node {
             }
         })
     }
-}
-pub(crate) fn index_option_global(node: &Node) -> bool {
-    node.children[0].value != 0
 }
 
 pub(crate) fn database_name(node: &Node) -> &Node {
@@ -1051,7 +1084,7 @@ pub struct TableIndexSyntax<'a> {
 }
 
 fn explicit_index_scope(options: &[Node]) -> Option<bool> {
-    options.iter().rev().find(|option| option.kind == Kind::IndexScope).map(index_option_global)
+    options.iter().rev().find(|option| option.kind == Kind::IndexScope).map(Node::index_option_global)
 }
 
 impl<'a> TableIndexSyntax<'a> {
@@ -1070,7 +1103,11 @@ pub enum TableIndexSource<'a> {
     Column { name: &'a Node, primary: bool },
 }
 
-impl CreateIndexSyntax<'_> {
+impl<'a> CreateIndexSyntax<'a> {
+    pub fn options(&self) -> &'a [Node] {
+        self.options
+    }
+
     pub fn explicit_global(&self) -> Option<bool> {
         explicit_index_scope(self.options)
     }

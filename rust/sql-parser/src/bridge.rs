@@ -1925,6 +1925,34 @@ pub(crate) mod ffi {
         generation: ColumnGeneration,
         position: ColumnPosition,
     }
+    enum IndexParserPropertyKind {
+        MinTokenSize,
+        MaxTokenSize,
+        NgramTokenSize,
+        MinNgramSize,
+        MaxNgramSize,
+        StopwordTable,
+        DictTable,
+        QuantifierTable,
+        IkMode,
+    }
+
+    struct IndexParserProperty<'a> {
+        kind: IndexParserPropertyKind,
+        number: i64,
+        text: &'a [u8],
+    }
+
+    struct VectorIndexParameter<'a> {
+        name: &'a str,
+        text: &'a [u8],
+        integer: i64,
+        number: bool,
+    }
+
+    impl<'a> Vec<IndexParserProperty<'a>> {}
+    impl<'a> Vec<VectorIndexParameter<'a>> {}
+
     struct IndexDefinition<'a> {
         columns: &'a [Node],
         options: &'a [Node],
@@ -2041,7 +2069,6 @@ pub(crate) mod ffi {
         unsafe fn analyze_definition<'a>(node: &'a Node) -> AnalyzeDefinition<'a>;
         fn partition_element_values(node: &Node) -> &Node;
         fn query_has_mixed_string_array(node: &Node) -> bool;
-        fn vector_parameters(option: &Node) -> &[Node];
         fn routine_parameter_list(node: &Node) -> &Node;
         fn trigger_source(node: &Node) -> &Node;
         fn trigger_has_definer(node: &Node) -> bool;
@@ -2107,11 +2134,7 @@ pub(crate) mod ffi {
         fn primary_key_columns(node: &Node) -> &[Node];
         unsafe fn partition_element<'a>(node: &'a Node) -> PartitionElement<'a>;
         fn table_option_text(node: &Node) -> &[u8];
-        fn table_option_number(node: &Node) -> u64;
-        fn table_option_names(node: &Node) -> &[Node];
-        fn table_option_properties(node: &Node) -> &[Node];
         fn table_option_charset(node: &Node) -> &Node;
-        fn index_option_global(node: &Node) -> bool;
         fn database_name(node: &Node) -> &Node;
         fn alter_table_relation(node: &Node) -> &Node;
         fn alter_table_actions(node: &Node) -> &[Node];
@@ -2676,13 +2699,12 @@ use crate::ddl::{
     column_position_name,
     database_name,
     index_column_expression, index_column_has_prefix, index_column_prefix, index_definition,
-    index_definition_name, index_definition_partition, index_definition_table, index_option_global,
+    index_definition_name, index_definition_partition, index_definition_table,
     partition_element, primary_key_columns,
     table_definition, table_definition_partition,
     table_definition_query,
-    table_option_charset, table_option_names,
-    table_option_number,
-    table_option_properties, table_option_text,
+    table_option_charset,
+    table_option_text,
 
 };
 
@@ -2706,7 +2728,6 @@ use crate::routine::{
 
 use crate::routine::routine_parameter_list;
 
-use crate::query::vector_parameters;
 
 use crate::inspect::query_has_mixed_string_array;
 

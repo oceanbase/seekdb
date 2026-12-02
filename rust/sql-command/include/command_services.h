@@ -75,6 +75,7 @@ struct IndexTableResult;
 struct IndexQualifierResult;
 struct IndexColumnInput;
 struct IndexOptionsResult;
+struct BoundIndexOptions;
 struct IndexBuildLayout;
 struct TableNameInput;
 enum class IndexForm : uint8_t;
@@ -82,8 +83,8 @@ IndexTableResult load_index_table(IndexDefinitionAdapter &ctx, TableNameInput ta
 IndexQualifierResult compare_index_qualifier(const IndexDefinitionAdapter &ctx,
     rust::Slice<const uint8_t> qualifier) noexcept;
 int32_t lower_index_name(IndexDefinitionAdapter &ctx, rust::Slice<const uint8_t> name) noexcept;
-IndexOptionsResult lower_index_columns_and_options(IndexDefinitionAdapter &ctx, const peg::Node &statement,
-    rust::Slice<const IndexColumnInput> columns, bool use_hash) noexcept;
+IndexOptionsResult lower_index_columns_and_options(IndexDefinitionAdapter &ctx,
+    rust::Slice<const IndexColumnInput> columns, const BoundIndexOptions &options, bool use_hash) noexcept;
 int32_t build_index_schema(IndexDefinitionAdapter &ctx, const peg::Node &statement,
     IndexBuildLayout layout, DdlParallelHint hint) noexcept;
 
@@ -257,7 +258,8 @@ AlterCompilerAction compile_alteration_action(AlterTableCompileAdapter &ctx, Alt
     const peg::Node &action, rust::Slice<const peg::Node> actions) noexcept;
 int32_t check_alteration_skip_indexes(AlterTableCompileAdapter &ctx) noexcept;
 int32_t compile_alteration_drop_column(AlterTableCompileAdapter &ctx, const peg::Node &action) noexcept;
-int32_t compile_alteration_add_index(AlterTableCompileAdapter &ctx, const peg::Node &action) noexcept;
+int32_t compile_alteration_add_index(AlterTableCompileAdapter &ctx, const peg::Node &action,
+    const BoundIndexOptions &options) noexcept;
 AlterVisibility alteration_column_visibility(AlterTableCompileAdapter &ctx) noexcept;
 AlterConstraintChanges alteration_constraint_changes(const AlterTableCompileAdapter &ctx) noexcept;
 int32_t check_alteration_columns(AlterTableCompileAdapter &ctx) noexcept;

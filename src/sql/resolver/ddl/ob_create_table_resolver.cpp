@@ -1636,7 +1636,7 @@ int ObCreateTableResolver::apply_index(const command::CreationIndex &index)
                 index_column.explicit_direction))) {
             } else if (OB_FAIL(resolve_vec_index_constraint(*column_schema,
                                                             declared_kind,
-                                                            index.options))) {
+                                                            index.options.has_vector_parameters))) {
             } else if (OB_FAIL(resolve_fts_index_constraint(*column_schema,
                                                             declared_kind))) {
             } else if (OB_FAIL(resolve_multivalue_index_constraint(*column_schema, index_keyname_))) {
@@ -1714,7 +1714,7 @@ int ObCreateTableResolver::apply_index(const command::CreationIndex &index)
       has_index_using_type_ = false;
       const ObString user_name = syntax_text(index.name);
       if (OB_FAIL(resolve_index_name(index.has_name ? &user_name : nullptr, first_column_name))) {
-      } else if (index.declared && OB_FAIL(resolve_table_options(index.options, true, false))) {
+      } else if (index.declared && OB_FAIL(apply_index_options(index.options))) {
         SQL_RESV_LOG(WARN, "resolve index options failed", K(ret));
       } else if (index.local_with_partition) {
         ret = OB_NOT_SUPPORTED;

@@ -100,7 +100,7 @@ private:
                       obcall::ObCreateIndexArg &index_arg);
 
   int process_timestamp_column(ObColumnResolveStat &stat, share::schema::AlterColumnSchema &alter_column_schema);
-  int resolve_add_index(const peg::Node &node);
+  int resolve_add_index(const peg::Node &node, const command::BoundIndexOptions &options);
   int resolve_drop_index(const peg::Node &node);
   int resolve_drop_foreign_key(const peg::Node &node);
   int resolve_rename_index(const peg::Node &node);

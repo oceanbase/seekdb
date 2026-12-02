@@ -905,6 +905,35 @@ mod ffi {
         explicit_direction: bool,
     }
 
+    enum IndexOptionKind {
+        Scalar,
+        Scope,
+        Storing,
+        ParserName,
+        ParserProperties,
+        Vector,
+        Visibility,
+        HashMethod,
+    }
+
+    struct BoundIndexOption<'a> {
+        kind: IndexOptionKind,
+        scalar: BoundScalarOption<'a>,
+        flag: bool,
+        text: &'a [u8],
+        names: Vec<CreationIndexName<'a>>,
+        properties: Vec<IndexParserProperty<'a>>,
+        parameters: Vec<VectorIndexParameter<'a>>,
+        spelling_start: usize,
+        spelling_end: usize,
+    }
+
+    struct BoundIndexOptions<'a> {
+        present: bool,
+        has_vector_parameters: bool,
+        entries: Vec<BoundIndexOption<'a>>,
+    }
+
     struct IndexOptionsResult {
         code: i32,
         form: IndexForm,
@@ -1248,7 +1277,7 @@ mod ffi {
         hash_method: bool,
         has_name: bool,
         name: &'a [u8],
-        options: &'a [Node],
+        options: BoundIndexOptions<'a>,
         partition: &'a [Node],
     }
 
@@ -2098,6 +2127,10 @@ mod ffi {
         #[namespace = "oceanbase::sql::peg"]
         type TableRowFormat = sql_parser::TableRowFormat;
         #[namespace = "oceanbase::sql::peg"]
+        type IndexParserProperty<'a> = sql_parser::IndexParserProperty<'a>;
+        #[namespace = "oceanbase::sql::peg"]
+        type VectorIndexParameter<'a> = sql_parser::VectorIndexParameter<'a>;
+        #[namespace = "oceanbase::sql::peg"]
         type Privilege = sql_parser::Privilege;
         #[namespace = "oceanbase::sql::peg"]
         type PrivilegeObject = sql_parser::PrivilegeObject;
@@ -2382,8 +2415,8 @@ mod ffi {
         fn lower_index_name(ctx: Pin<&mut IndexDefinitionAdapter>, name: &[u8]) -> i32;
         fn lower_index_columns_and_options(
             ctx: Pin<&mut IndexDefinitionAdapter>,
-            statement: &Node,
             columns: &[IndexColumnInput<'_>],
+            options: &BoundIndexOptions<'_>,
             use_hash: bool,
         ) -> IndexOptionsResult;
         fn build_index_schema(
@@ -2492,6 +2525,7 @@ mod ffi {
         fn compile_alteration_add_index(
             ctx: Pin<&mut AlterTableCompileAdapter>,
             action: &Node,
+            options: &BoundIndexOptions<'_>,
         ) -> i32;
         fn alteration_column_visibility(ctx: Pin<&mut AlterTableCompileAdapter>)
             -> AlterVisibility;
@@ -5286,6 +5320,62 @@ fn effective_ddl_parallelism(hint: u64, table: u64, session: &ffi::ObSQLSessionI
     }
 }
 
+fn encode_index_options(options: crate::index_options::IndexOptions<'_>) -> ffi::BoundIndexOptions<'_> {
+    use crate::index_options::IndexOption;
+    use ffi::IndexOptionKind as Kind;
+    ffi::BoundIndexOptions {
+        present: options.present,
+        has_vector_parameters: options.has_vector_parameters,
+        entries: options.entries.into_iter().map(|entry| {
+            let mut bound = ffi::BoundIndexOption {
+                kind: Kind::Scalar,
+                scalar: encode_scalar_table_option(Ok(None)),
+                flag: false,
+                text: &[],
+                names: Vec::new(),
+                properties: Vec::new(),
+                parameters: Vec::new(),
+                spelling_start: 0,
+                spelling_end: 0,
+            };
+            bound.kind = match entry {
+                IndexOption::Scalar(scalar) => {
+                    bound.scalar = encode_scalar_table_option(scalar);
+                    Kind::Scalar
+                }
+                IndexOption::Scope { global } => {
+                    bound.flag = global;
+                    Kind::Scope
+                }
+                IndexOption::Storing(names) => {
+                    bound.names = names.into_iter().map(|text| ffi::CreationIndexName { text }).collect();
+                    Kind::Storing
+                }
+                IndexOption::ParserName(name) => {
+                    bound.text = name;
+                    Kind::ParserName
+                }
+                IndexOption::ParserProperties(properties) => {
+                    bound.properties = properties;
+                    Kind::ParserProperties
+                }
+                IndexOption::Vector { parameters, spelling } => {
+                    bound.parameters = parameters;
+                    bound.spelling_start = spelling.start;
+                    bound.spelling_end = spelling.end;
+                    Kind::Vector
+                }
+                IndexOption::Visibility { visible } => {
+                    bound.flag = visible;
+                    Kind::Visibility
+                }
+                IndexOption::HashMethod => Kind::HashMethod,
+            };
+            bound
+        }).collect(),
+    }
+}
+
 struct IndexDefinitionCapability<'a, 'syntax> {
     ctx: Pin<&'a mut ffi::IndexDefinitionAdapter>,
     statement: &'syntax Node,
@@ -5332,10 +5422,11 @@ impl IndexDefinitionService for IndexDefinitionCapability<'_, '_> {
                 explicit_direction: column.explicit_direction,
             })
             .collect();
+        let options = encode_index_options(crate::index_options::IndexOptions::bind(self.syntax.options(), false));
         let result = ffi::lower_index_columns_and_options(
             self.ctx.as_mut(),
-            self.statement,
             &columns,
+            &options,
             self.syntax.method == IndexMethod::Hash,
         );
         service_result(result.code)?;
@@ -6664,7 +6755,8 @@ impl AlterDefinitionCompiler for AlterDefinitionWire<'_> {
     }
 
     fn add_index(&mut self, action: &Node) -> Result<(), i32> {
-        service_result(ffi::compile_alteration_add_index(self.0.as_mut(), action))
+        let options = encode_index_options(crate::index_options::IndexOptions::bind(action.index_options(), true));
+        service_result(ffi::compile_alteration_add_index(self.0.as_mut(), action, &options))
     }
 
     fn column_visibility(&mut self) -> Result<VisibleColumns, i32> {
@@ -6898,7 +6990,7 @@ impl TableDefinitionCompiler for TableDefinitionWire<'_> {
             hash_method: false,
             has_name: false,
             name: &[],
-            options: &[],
+            options: encode_index_options(crate::index_options::IndexOptions::default()),
             partition: &[],
         };
         match index {
@@ -6922,7 +7014,7 @@ impl TableDefinitionCompiler for TableDefinitionWire<'_> {
                 wire.hash_method = syntax.method == IndexMethod::Hash;
                 wire.has_name = syntax.name.is_some();
                 wire.name = syntax.name.unwrap_or_default();
-                wire.options = syntax.options;
+                wire.options = encode_index_options(crate::index_options::IndexOptions::bind(syntax.options, false));
                 wire.partition = syntax.partition.map_or(&[], std::slice::from_ref);
             }
             TableIndex::PrimaryKey(columns) => {
