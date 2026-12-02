@@ -227,41 +227,6 @@ impl TemporalType {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct FractionalSecondsPrecision(u8);
-
-impl FractionalSecondsPrecision {
-    pub const MAX: u8 = 6;
-
-    pub fn new(digits: u64) -> Option<Self> {
-        (digits <= u64::from(Self::MAX)).then_some(Self(digits as u8))
-    }
-
-    pub const fn digits(self) -> u8 {
-        self.0
-    }
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum TemporalType {
-    Date,
-    DateTime(FractionalSecondsPrecision),
-    Time(FractionalSecondsPrecision),
-    Timestamp(FractionalSecondsPrecision),
-    Year,
-}
-
-impl TemporalType {
-    pub const fn fractional_seconds(self) -> Option<FractionalSecondsPrecision> {
-        match self {
-            Self::Date | Self::Year => None,
-            Self::DateTime(precision) | Self::Time(precision) | Self::Timestamp(precision) => {
-                Some(precision)
-            }
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct TextType {
     pub collation: SqlCollation,
     pub coercibility: CollationCoercibility,
