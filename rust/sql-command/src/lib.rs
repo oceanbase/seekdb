@@ -20,6 +20,7 @@ pub mod cache;
 pub mod check_constraint;
 pub mod column_definition;
 mod collection_definition;
+mod enum_set_definition;
 pub mod configuration;
 pub mod database;
 pub mod database_definition;

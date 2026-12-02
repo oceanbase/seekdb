@@ -40,6 +40,7 @@ struct ObObjCastParams;
 namespace sql
 {
 namespace command {
+struct BoundEnumSetMember;
 struct BoundForeignKey;
 struct BoundPartition;
 struct BoundPartitionLevel;
@@ -288,20 +289,6 @@ public:
                                         sql::ObSQLSessionInfo &session_info,
                                         share::schema::ObColumnSchemaV2 &column);
 
-  // { used for enum and set
-  int fill_extended_type_info(
-      const peg::Node &type_node,
-      share::schema::ObColumnSchemaV2 &column);
-  int check_extended_type_info(
-      share::schema::ObColumnSchemaV2 &column,
-      ObSQLMode sql_mode);
-  static int calc_enum_or_set_data_length(
-      const ObIArray<common::ObString> &type_info,
-      const ObCollationType &collation_type,
-      const ObObjType &type,
-      int32_t &length);
-  static int calc_enum_or_set_data_length(
-      share::schema::ObColumnSchemaV2 &column);
   static int check_type_info_incremental_change(
       const share::schema::ObColumnSchemaV2 &ori_schema,
       const share::schema::ObColumnSchemaV2 &new_schema,
@@ -529,8 +516,8 @@ protected:
       share::schema::ObTableSchema &table_schema,
       common::ObIArray<common::ObString> &partition_keys,
       bool is_subpart);
-    int resolve_enum_or_set_column(
-      const peg::Node *type_node,
+  int resolve_enum_or_set_column(
+      rust::Slice<const command::BoundEnumSetMember> members,
       share::schema::ObColumnSchemaV2 &column);
 
   static int is_gen_col_with_udf(const ObTableSchema &table_schema,

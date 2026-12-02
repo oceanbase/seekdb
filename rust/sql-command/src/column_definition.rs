@@ -448,6 +448,7 @@ pub struct ColumnDeclaration<'a> {
     pub ty: Option<ColumnType<'a>>,
     pub collation_override: Option<&'a [u8]>,
     pub collection_descriptor: Option<String>,
+    pub enum_set_members: Vec<std::borrow::Cow<'a, [u8]>>,
     pub nullability: Option<ColumnNullability>,
 }
 
@@ -477,6 +478,12 @@ impl<'a> ColumnDeclaration<'a> {
         } else {
             None
         };
+        let enum_set_members = match &ty {
+            Some(ColumnType::Character(ty)) if matches!(ty.storage, CharacterStorage::Enum | CharacterStorage::Set) => {
+                definition.data_type.enum_set_members().collect()
+            }
+            _ => Vec::new(),
+        };
         let collation_override = match &ty {
             Some(ColumnType::Character(ty)) if ty.allows_column_collation() => definition.attributes
                 .iter().rev().find(|attribute| attribute.kind() == NodeKind::Collation)
@@ -498,6 +505,7 @@ impl<'a> ColumnDeclaration<'a> {
             ty,
             collation_override,
             collection_descriptor,
+            enum_set_members,
             nullability,
         })
     }

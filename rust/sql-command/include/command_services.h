@@ -33,6 +33,9 @@ enum class PrivilegeObject : uint8_t;
 
 namespace command
 {
+int32_t compare_enum_set_members(int32_t collation, rust::Slice<const uint8_t> left,
+    rust::Slice<const uint8_t> right) noexcept;
+
 struct DdlWaitAdapter;
 struct TaskObservation;
 TaskObservation observe_ddl_task(DdlWaitAdapter &ctx, int64_t task_id, bool retry_task) noexcept;

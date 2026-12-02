@@ -873,11 +873,8 @@ int ObPLResolver::resolve_sp_scalar_type(ObIAllocator &allocator,
                   ident_name,
                   scalar_data_type.get_obj_type(),
                   scalar_data_type.get_collation_type(),
-                  session_info.get_sql_mode()))) {
+                  session_info.get_sql_mode(), length))) {
       } else if (OB_FAIL(data_type.set_type_info(type_info_array))) {
-      } else if (OB_FAIL(ObDDLResolver::calc_enum_or_set_data_length(type_info_array,
-                                                  scalar_data_type.get_collation_type(),
-                                                  scalar_data_type.get_obj_type(), length))) {
       } else {
         scalar_data_type.set_length(length);
       }

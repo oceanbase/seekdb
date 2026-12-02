@@ -1342,7 +1342,6 @@ int ObDDLResolver::resolve_column_definition(ObColumnSchemaV2 &column,
     return ret;
   }
   const auto definition = peg::column_definition(node);
-  const peg::Node *type_node = &definition.data_type;
   if (OB_SUCC(ret)) {
     if (bound.has_collation_override) {
       const ObString name(syntax_text(bound.collation_override));
@@ -1389,7 +1388,7 @@ int ObDDLResolver::resolve_column_definition(ObColumnSchemaV2 &column,
       }
     }
     if (OB_SUCC(ret) && column.is_enum_or_set()) {
-      if (OB_FAIL(resolve_enum_or_set_column(type_node, column))) {
+      if (OB_FAIL(resolve_enum_or_set_column({bound.enum_set_members.data(), bound.enum_set_members.size()}, column))) {
       }
     }
     if (OB_SUCC(ret) && column.is_geometry() && OB_FAIL(column.set_geo_type(static_cast<int32_t>(bound.ty.geometry_subtype)))) {
@@ -2562,99 +2561,30 @@ int ObDDLResolver::check_partition_name_duplicate(rust::Slice<const peg::Node> e
   return ret;
 }
 
-int ObDDLResolver::fill_extended_type_info(const peg::Node &type_node, ObColumnSchemaV2 &column)
+int ObDDLResolver::resolve_enum_or_set_column(rust::Slice<const command::BoundEnumSetMember> members,
+                                              ObColumnSchemaV2 &column)
 {
   int ret = OB_SUCCESS;
   ObArray<ObString> type_info_array;
-  CK(NULL != session_info_);
-  CK(NULL != allocator_);
-  if (OB_FAIL(ret)) {
-  } else if (OB_FAIL(ObResolverUtils::resolve_extended_type_info(type_node, *allocator_, type_info_array))) {
-  } else {
-    // The resolved extended type info's collation is session connection collation,
-    // need convert to column collation finally. The converting may be done in RS,
-    // but the session connection collation info is lost in RS, so we convert to a
-    // intermediate collation (system collation) here. Convert from the intermediate
-    // collation to column collation finally in ObResolverUtils::check_extended_type_info().
-    ObCollationType src = session_info_->get_local_collation_connection();
-    ObCollationType dst = ObCharset::get_system_collation();
-    FOREACH_CNT_X(str, type_info_array, OB_SUCC(ret)) {
-      OZ(ObCharset::charset_convert(*allocator_, *str, src, dst, *str));
-    }
+  const ObCollationType source = session_info_->get_local_collation_connection();
+  const ObCollationType intermediate = ObCharset::get_system_collation();
+  OZ(ObResolverUtils::copy_enum_set_members(members, *allocator_, type_info_array));
+  // Stage members in system collation so rootserver can finish ALTER resolution
+  // when the connection collation is no longer available.
+  FOREACH_CNT_X(value, type_info_array, OB_SUCC(ret)) {
+    OZ(ObCharset::charset_convert(*allocator_, *value, source, intermediate, *value));
   }
   OZ(column.set_extended_type_info(type_info_array));
-  return ret;
-}
-
-int ObDDLResolver::resolve_enum_or_set_column(const peg::Node *type_node, ObColumnSchemaV2 &column)
-{
-  int ret = OB_SUCCESS;
-  if (OB_ISNULL(type_node)
-      || OB_ISNULL(allocator_)
-      || OB_ISNULL(session_info_)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(fill_extended_type_info(*type_node, column))) {
-  } else if (stmt::T_ALTER_TABLE == stmt_->get_stmt_type()) {
-    //The following operations may depend on the charset of the table, therefore alter table should be completed in RS.
-  } else if (OB_FAIL(check_and_fill_column_charset_info(column, charset_type_, collation_type_))) {
-  } else if (OB_FAIL(check_extended_type_info(column, session_info_->get_sql_mode()))) {
-  } else if (OB_FAIL(calc_enum_or_set_data_length(column))) {
+  if (OB_SUCC(ret) && stmt::T_ALTER_TABLE != stmt_->get_stmt_type()) {
+    int32_t length = 0;
+    OZ(check_and_fill_column_charset_info(column, charset_type_, collation_type_));
+    OZ(ObResolverUtils::check_extended_type_info(*allocator_,
+        column.get_extended_type_info(), intermediate, column.get_column_name_str(),
+        column.get_data_type(), column.get_collation_type(), session_info_->get_sql_mode(), length));
+    OX(column.set_data_length(length));
   }
   return ret;
 }
-
-int ObDDLResolver::calc_enum_or_set_data_length(const ObIArray<common::ObString> &type_info,
-                                                const ObCollationType &collation_type,
-                                                const ObObjType &type,
-                                                int32_t &length)
-{
-  int ret = OB_SUCCESS;
-  int32_t cur_len = 0;
-  if (OB_UNLIKELY(ObEnumType != type && ObSetType != type)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (ObEnumType == type) {
-    for (int64_t i = 0; OB_SUCC(ret) && i < type_info.count(); ++i) {
-      const ObString &type_str = type_info.at(i);
-      cur_len = static_cast<int32_t>(ObCharset::strlen_char(collation_type, type_str.ptr(), type_str.length()));
-      length = length < cur_len ? cur_len : length;
-    }
-  } else {
-    for (int64_t i = 0; OB_SUCC(ret) && i < type_info.count(); ++i) {
-      const ObString &type_str = type_info.at(i);
-      cur_len = static_cast<int32_t>(ObCharset::strlen_char(collation_type, type_str.ptr(), type_str.length()));
-      length += cur_len;
-    }
-    length += (static_cast<int32_t>(type_info.count()) - 1)
-        * ObCharsetUtils::get_const_str(collation_type, ',').length();
-  }
-  return ret;
-}
-
-int ObDDLResolver::calc_enum_or_set_data_length(ObColumnSchemaV2 &column)
-{
-  int ret = OB_SUCCESS;
-  int32_t length = 0;
-  if (OB_FAIL(calc_enum_or_set_data_length(column.get_extended_type_info(),
-                                           column.get_collation_type(),
-                                           column.get_data_type(),
-                                           length))) {
-  } else {
-    column.set_data_length(length);
-  }
-  return ret;
-}
-
-int ObDDLResolver::check_extended_type_info(ObColumnSchemaV2 &column, ObSQLMode sql_mode)
-{
-  return ObResolverUtils::check_extended_type_info(*allocator_,
-                                                   column.get_extended_type_info(),
-                                                   ObCharset::get_system_collation(),
-                                                   column.get_column_name_str(),
-                                                   column.get_data_type(),
-                                                   column.get_collation_type(),
-                                                   sql_mode);
-}
-
 
 int ObDDLResolver::check_type_info_incremental_change(const ObColumnSchemaV2 &ori_schema,
                                                       const ObColumnSchemaV2 &new_schema,

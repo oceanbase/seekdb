@@ -1,0 +1,58 @@
+SET @prior_enum_mode = @@sql_mode;
+SET sql_mode = 'STRICT_ALL_TABLES';
+CREATE TABLE members (
+  id INT PRIMARY KEY,
+  choice ENUM(X'726564', b'01100010', '猫  ', '', 'A', 'a') COLLATE utf8mb4_bin,
+  flags SET(X'78', b'01111001', '猫  ') COLLATE utf8mb4_bin
+);
+INSERT INTO members VALUES (1,'猫','y,猫'), (2,'','x'), (3,'a',''), (4,NULL,NULL);
+SELECT id,HEX(choice),choice+0,HEX(flags),flags+0 FROM members ORDER BY id;
+SELECT column_name,column_type,character_maximum_length
+FROM information_schema.columns
+WHERE table_schema=DATABASE() AND table_name='members' AND column_name IN ('choice','flags')
+ORDER BY ordinal_position;
+ALTER TABLE members ADD COLUMN next_choice ENUM('猫  ', X'7A') COLLATE utf8mb4_bin;
+UPDATE members SET next_choice = '猫' WHERE id=1;
+SELECT id,HEX(next_choice),next_choice+0 FROM members WHERE id=1;
+--error 1291
+CREATE TABLE enum_duplicate (v ENUM('Z','a','z','A') COLLATE utf8mb4_general_ci);
+--error 1291
+ALTER TABLE members ADD COLUMN duplicate_choice ENUM('É','e') COLLATE utf8mb4_general_ci;
+--error 1367
+CREATE TABLE set_comma (v SET('a','A','x,y') COLLATE utf8mb4_general_ci);
+--error 1367
+ALTER TABLE members ADD COLUMN comma_flags SET('x',X'2C') COLLATE utf8mb4_bin;
+let $max_value = `SELECT REPEAT('猫', 255)`;
+let $long_value = `SELECT REPEAT('猫', 256)`;
+--disable_query_log
+eval CREATE TABLE enum_max_member (v ENUM('$max_value'));
+--error 3505
+eval CREATE TABLE enum_large_member (v ENUM('$long_value'));
+--enable_query_log
+INSERT INTO enum_max_member VALUES (REPEAT('猫', 255));
+SELECT CHAR_LENGTH(v),v+0 FROM enum_max_member;
+--error 1097
+CREATE TABLE set_over_limit (v SET('1','2','3','4','5','6','7','8','9','10','11','12','13','14','15','16','17','18','19','20','21','22','23','24','25','26','27','28','29','30','31','32','33','34','35','36','37','38','39','40','41','42','43','44','45','46','47','48','49','50','51','52','53','54','55','56','57','58','59','60','61','62','63','64','65'));
+SET sql_mode = '';
+CREATE TABLE relaxed_enum (v ENUM('Z','a','z','A','Z') COLLATE utf8mb4_general_ci);
+SHOW WARNINGS;
+CREATE TABLE set_at_limit (v SET('1','2','3','4','5','6','7','8','9','10','11','12','13','14','15','16','17','18','19','20','21','22','23','24','25','26','27','28','29','30','31','32','33','34','35','36','37','38','39','40','41','42','43','44','45','46','47','48','49','50','51','52','53','54','55','56','57','58','59','60','61','62','63','64','64'));
+SHOW WARNINGS;
+SET sql_mode = 'STRICT_ALL_TABLES';
+delimiter //;
+CREATE FUNCTION enum_return() RETURNS ENUM('猫  ', X'7A')
+BEGIN
+  DECLARE local_value ENUM(X'7A', '猫  ') DEFAULT '猫';
+  DECLARE local_flags SET(X'78', b'01111001') DEFAULT 'x,y';
+  IF local_flags = 'x,y' THEN
+    RETURN local_value;
+  END IF;
+  RETURN NULL;
+END//
+delimiter ;//
+SELECT HEX(enum_return());
+SELECT data_type, dtd_identifier FROM information_schema.routines
+WHERE routine_schema=DATABASE() AND routine_name='enum_return';
+DROP FUNCTION enum_return;
+DROP TABLE members,enum_max_member,relaxed_enum,set_at_limit;
+SET sql_mode = @prior_enum_mode;

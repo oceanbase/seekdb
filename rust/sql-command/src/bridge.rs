@@ -287,6 +287,32 @@ mod ffi {
         Required,
         Conflicting,
     }
+    struct BoundEnumSetMember<'a> {
+        text: &'a [u8],
+        binary: Vec<u8>,
+    }
+
+    struct EnumSetMemberFact<'a> {
+        bytes: &'a [u8],
+        character_count: i32,
+        contains_separator: bool,
+    }
+
+    enum EnumSetStatus {
+        Valid,
+        MemberTooLong,
+        SetSeparator,
+        Duplicate,
+        TooMany,
+    }
+
+    struct EnumSetValidation {
+        status: EnumSetStatus,
+        member: usize,
+        warnings: Vec<usize>,
+        display_length: i32,
+    }
+
     struct BoundColumnDeclaration<'a> {
         name: BoundColumnName<'a>,
         nullability: ColumnNullability,
@@ -294,6 +320,7 @@ mod ffi {
         has_collation_override: bool,
         collation_override: &'a [u8],
         collection_descriptor: Vec<u8>,
+        enum_set_members: Vec<BoundEnumSetMember<'a>>,
     }
 
     enum TaskWaitMode {
@@ -1733,6 +1760,8 @@ mod ffi {
         #[namespace = "oceanbase::sql"]
         type ObResolverParams;
 
+        fn compare_enum_set_members(collation: i32, left: &[u8], right: &[u8]) -> i32;
+
         type ComparisonCatalogAdapter;
         fn read_comparison_catalog(
             ctx: &ComparisonCatalogAdapter,
@@ -2705,6 +2734,15 @@ mod ffi {
         unsafe fn bind_column_name<'a>(
             reference: &'a Node, database: &[u8], table: &[u8],
         ) -> BoundColumnName<'a>;
+        unsafe fn bind_enum_set_members<'a>(node: &'a Node) -> Vec<BoundEnumSetMember<'a>>;
+        fn validate_enum_set_members(
+            members: &[EnumSetMemberFact<'_>],
+            is_set: bool,
+            separator_length: i32,
+            collation: i32,
+            strict: bool,
+        ) -> EnumSetValidation;
+
         unsafe fn bind_column_type<'a>(
             node: &'a Node, options: ColumnTypeOptions,
         ) -> BoundColumnType<'a>;
@@ -6967,6 +7005,44 @@ impl From<ffi::ColumnTypeOptions> for crate::column_definition::ColumnTypeOption
     }
 }
 
+fn bound_enum_set_member(member: std::borrow::Cow<'_, [u8]>) -> ffi::BoundEnumSetMember<'_> {
+    match member {
+        std::borrow::Cow::Borrowed(text) => ffi::BoundEnumSetMember { text, binary: Vec::new() },
+        std::borrow::Cow::Owned(binary) => ffi::BoundEnumSetMember { text: &[], binary },
+    }
+}
+
+fn bind_enum_set_members(node: &Node) -> Vec<ffi::BoundEnumSetMember<'_>> {
+    node.enum_set_members().map(bound_enum_set_member).collect()
+}
+
+fn validate_enum_set_members(
+    members: &[ffi::EnumSetMemberFact<'_>],
+    is_set: bool,
+    separator_length: i32,
+    collation: i32,
+    strict: bool,
+) -> ffi::EnumSetValidation {
+    use crate::enum_set_definition::{self, Error, Kind, Member};
+    use ffi::EnumSetStatus as Status;
+    let members: Vec<_> = members.iter().map(|member| Member {
+        bytes: member.bytes,
+        character_count: member.character_count,
+        contains_separator: member.contains_separator,
+    }).collect();
+    let kind = if is_set { Kind::Set } else { Kind::Enum };
+    let validation = enum_set_definition::validate(kind, &members, separator_length, strict,
+        |left, right| ffi::compare_enum_set_members(collation, left, right).cmp(&0));
+    let (status, member, display_length) = match validation.result {
+        Ok(length) => (Status::Valid, 0, length),
+        Err(Error::MemberTooLong) => (Status::MemberTooLong, 0, 0),
+        Err(Error::SetSeparator(index)) => (Status::SetSeparator, index, 0),
+        Err(Error::Duplicate(index)) => (Status::Duplicate, index, 0),
+        Err(Error::TooMany) => (Status::TooMany, 0, 0),
+    };
+    ffi::EnumSetValidation { status, member, warnings: validation.warnings, display_length }
+}
+
 fn bind_column_type(node: &Node, options: ffi::ColumnTypeOptions) -> ffi::BoundColumnType<'_> {
     use crate::column_definition::ColumnType;
     match ColumnType::bind(node, options.into()) {
@@ -6990,6 +7066,7 @@ fn bind_column_declaration<'a>(
         has_collation_override: false,
         collation_override: &[],
         collection_descriptor: Vec::new(),
+        enum_set_members: Vec::new(),
     };
     match ColumnDeclaration::bind(node, database, table, options.into()) {
         Ok(bound) => {
@@ -7002,6 +7079,7 @@ fn bind_column_declaration<'a>(
             };
             result.has_collation_override = bound.collation_override.is_some();
             result.collation_override = bound.collation_override.unwrap_or_default();
+            result.enum_set_members = bound.enum_set_members.into_iter().map(bound_enum_set_member).collect();
             result.collection_descriptor = bound.collection_descriptor.map_or_else(Vec::new, String::into_bytes);
             result.ty = bound.ty.map_or_else(ffi::BoundColumnType::other, ffi::BoundColumnType::from_type);
         }

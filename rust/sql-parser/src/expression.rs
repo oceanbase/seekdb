@@ -534,8 +534,16 @@ pub(crate) fn type_key(target: &Node) -> &Node {
 pub(crate) fn type_value(target: &Node) -> &Node {
     &target.children[1]
 }
-pub(crate) fn type_members(target: &Node) -> &[Node] {
-    list(target, Kind::StringList)
+impl Node {
+    pub fn enum_set_members(&self) -> impl Iterator<Item = std::borrow::Cow<'_, [u8]>> {
+        list(self, Kind::StringList).iter().map(|member| {
+            let literal = expression_literal(member);
+            match literal.binary_notation {
+                BinaryNotation::None => std::borrow::Cow::Borrowed(literal.text),
+                notation => std::borrow::Cow::Owned(crate::decode_binary_literal(literal.text, notation)),
+            }
+        })
+    }
 }
 pub(crate) fn variable_name(expression: &Node) -> &str {
     if matches!(
