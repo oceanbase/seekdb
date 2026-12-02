@@ -50,31 +50,19 @@ public:
 
   void signal();
   void broadcast();
-  template <typename Lock> inline bool
-  wait(const Lock& lock) const
-  {
-    bool ret = false;
-    if (!lock.acquired()) {
-      _OB_LOG(ERROR,"%s","ThreadLockedException");
-      ret = false;
-    } else {
-      ret = wait_impl(lock._mutex);
-    }
-    return ret;
-  }
 
-  template <typename Lock> inline bool
-  timed_wait(const Lock& lock, const ObSysTime& timeout) const
-  {
-    bool ret = false;
-    if (!lock.acquired()) {
-      _OB_LOG(ERROR,"%s","ThreadLockedException");
-      ret = false;
-    } else {
-      ret = timed_wait_impl(lock._mutex, timeout);
-    }
-    return ret;
-  }
+  // Wait until signaled. The mutex must be held by the caller and is still
+  // held on return (the pthread_cond_wait contract). Returns false on native
+  // failure. ObMonitor<Mutex> drives the same primitives through its friend
+  // access.
+  bool wait(const Mutex& mutex) const;
+
+  // Timed wait with an ObSysTime timeout; internally a relative duration on
+  // the cond's monotonic clock (Linux), relative_np (macOS) and steady_clock
+  // (Windows). Returns false only on native failure other than timeout; a
+  // timeout is not an error (returns true, matching the behaviour ObMonitor
+  // relies on). Use timed_wait_us when the ETIMEDOUT signal is needed.
+  bool timed_wait(const Mutex& mutex, const ObSysTime& timeout) const;
 
   // Timed wait with a relative timeout in microseconds. Returns 0 when woken,
   // ETIMEDOUT on timeout, or another errno value on failure. The mutex must be
@@ -88,8 +76,8 @@ private:
 
   friend class ObMonitor<Mutex>;
 
-  template <typename M> bool wait_impl(const M&) const;
-  template <typename M> bool timed_wait_impl(const M&, const ObSysTime&) const;
+  bool wait_impl(const Mutex& mutex) const;
+  bool timed_wait_impl(const Mutex& mutex, const ObSysTime& timeout) const;
 
 #ifdef _WIN32
   mutable std::condition_variable _cond;
@@ -99,12 +87,12 @@ private:
 #endif
 };
 
-template <typename M> inline bool
-Cond::wait_impl(const M& mutex) const
+inline bool
+Cond::wait_impl(const Mutex& mutex) const
 {
   bool ret = true;
 #ifdef _WIN32
-  typedef typename M::LockState LockState;
+  typedef Mutex::LockState LockState;
 
   LockState state;
   mutex.unlock(state);
@@ -119,7 +107,7 @@ Cond::wait_impl(const M& mutex) const
   }
   mutex.lock(state);
 #else
-  typedef typename M::LockState LockState;
+  typedef Mutex::LockState LockState;
 
   LockState state;
   mutex.unlock(state);
@@ -134,15 +122,15 @@ Cond::wait_impl(const M& mutex) const
   return ret;
 }
 
-template <typename M> inline bool
-Cond::timed_wait_impl(const M& mutex, const ObSysTime& timeout) const
+inline bool
+Cond::timed_wait_impl(const Mutex& mutex, const ObSysTime& timeout) const
 {
   bool ret = true;
   if (timeout < ObSysTime::microSeconds(0)) {
     _OB_LOG(ERROR,"%s","InvalidTimeoutException");
     ret = false;
   } else {
-    typedef typename M::LockState LockState;
+    typedef Mutex::LockState LockState;
 
     LockState state;
     mutex.unlock(state);
