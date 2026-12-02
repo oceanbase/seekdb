@@ -76,6 +76,26 @@ fn load_set_arithmetic_keeps_file_variables_untyped() {
 }
 
 #[test]
+fn load_numeric_signs_preserve_overflow_and_literal_boundaries() {
+    let statement = parse_query(
+        b"LOAD DATA INFILE 'in.csv' INTO TABLE tab SET a=+@field,b=-(-(-(-@field))),\
+          c=-9223372036854775808,d=-(9223372036854775808),e=-(-1.5e2)",
+    );
+    let mut values = statement.root().load_data_assignments().unwrap().map(|(_, node)| {
+        bind_load_set_value(node, QueryContext::default(), &TestCatalog).unwrap().unwrap()
+    });
+    assert!(matches!(values.next(), Some(Expression::UserVariable(name)) if name == b"field"));
+    let Some(Expression::Negate(outer)) = values.next() else { panic!("expected double negation") };
+    assert!(matches!(*outer, Expression::Negate(inner)
+        if matches!(inner.as_ref(), Expression::UserVariable(name) if name == b"field")));
+    assert!(matches!(values.next(), Some(Expression::SignedInteger { value: i64::MIN, length: 20, .. })));
+    assert!(matches!(values.next(), Some(Expression::Negate(inner))
+        if matches!(*inner, Expression::UnsignedInteger { value, .. } if value == 1 << 63)));
+    assert!(matches!(values.next(), Some(Expression::Literal(literal))
+        if literal.form == LiteralForm::Double && literal.bytes.as_ref() == b"1.5e2"));
+}
+
+#[test]
 fn load_set_bitwise_defers_coercion_until_file_types_are_available() {
     let statement = parse_query(
         b"LOAD DATA INFILE 'in.csv' INTO TABLE tab (id,@field) SET n=(~@field >> 1)",

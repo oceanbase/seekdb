@@ -105,6 +105,25 @@ fn bind_set_value<C: CatalogSnapshot + ParameterFacts>(
             output: CastOutput::Deferred { collation },
         }));
     }
+    if let Some(signs) = input.numeric_signs() {
+        use sql_parser::UnaryOperand;
+        let operand = match signs.operand {
+            UnaryOperand::Resolve(node) => bind_set_value(node, context, catalog, depth + 1)?,
+            UnaryOperand::MinimumInteger(span) => i16::try_from(span.len()).ok().map(|length| {
+                Expression::SignedInteger {
+                    value: i64::MIN,
+                    length,
+                    precision: crate::integral_literal_precision(
+                        length, context.infer_decimal_integer, false, context.min_integer_precision,
+                    ),
+                }
+            }),
+            UnaryOperand::Literal { kind, integer, text } => {
+                crate::scalar::numeric_literal(kind, integer, text, context, false)
+            }
+        };
+        return Ok(operand.map(|value| value.with_numeric_signs(signs.negations)));
+    }
     if let Some(value) = input.bitwise_negation() {
         return Ok(bind_set_value(value, context, catalog, depth + 1)?.map(|operand| {
             Expression::Bitwise {
@@ -160,6 +179,22 @@ fn bind_set_value<C: CatalogSnapshot + ParameterFacts>(
             }
         };
         return Ok(Some(value));
+    }
+    if let Some(literal) = input.literal().filter(|lit| lit.kind == sql_parser::LiteralKind::Float && !lit.hidden) {
+        let Ok(length) = i16::try_from(literal.text.len()) else { return Ok(None) };
+        return Ok(Some(Expression::Literal(Box::new(crate::BoundLiteral {
+            form: crate::LiteralForm::Double,
+            bytes: literal.text.into(),
+            ty: crate::types::ColumnType {
+                scalar: crate::types::ScalarType::Float64,
+                nullable: false,
+                precision: -1,
+                scale: -1,
+                length: i32::from(length),
+                length_in_characters: false,
+                collation: crate::types::BINARY_COLLATION,
+            },
+        }))));
     }
     match OperandInput::read(input, context) {
         Some(value @ (OperandInput::Constant(_) | OperandInput::TemporalLiteral(..))) => value

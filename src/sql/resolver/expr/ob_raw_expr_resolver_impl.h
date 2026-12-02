@@ -61,10 +61,6 @@ public:
   static bool should_not_contain_window_clause(const ObItemType func_type);
 private:
   DISALLOW_COPY_AND_ASSIGN(ObRawExprResolverImpl);
-  int get_opposite_string(const common::ObString &orig_string, common::ObString &new_string, common::ObIAllocator &allocator);
-  int try_negate_const(ObRawExpr *&expr,
-      const int64_t neg_cnt,
-      int64_t &remain_neg_cnt);
   int do_recursive_resolve(const peg::Node &node,
       ObRawExpr *&expr, bool is_root_expr = false);
   ObString source_text(const peg::Node &node) const;

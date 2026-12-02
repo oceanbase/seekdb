@@ -2863,21 +2863,22 @@ use crate::lex::{normalize_numeric_sign, integer_literal_is_nonnegative};
 
 use crate::parameterize::ParameterEffects;
 
-fn unary_resolution<'a>(node: &'a Node, result: crate::parameterize::UnaryResolution<'a>) -> ffi::UnaryResolution<'a> {
+fn unary_resolution<'a>(node: &'a Node, syntax_sql: &'a [u8], result: crate::parameterize::UnaryResolution<'a>) -> ffi::UnaryResolution<'a> {
     use crate::parameterize::UnaryOperand;
     let (operand, literal, kind, integer, text) = match result.operand {
         UnaryOperand::Resolve(operand) => (operand, false, ffi::LiteralKind::Null, 0, &[][..]),
+        UnaryOperand::MinimumInteger(span) => (node, true, ffi::LiteralKind::Integer, i64::MIN as u64, &syntax_sql[span]),
         UnaryOperand::Literal { kind, integer, text } => (node, true, kind, integer, text),
     };
     ffi::UnaryResolution { operand, literal, kind, integer, text, negations: result.negations }
 }
 
 fn resolve_plain_unary<'a>(node: &'a Node, syntax_sql: &'a [u8]) -> ffi::UnaryResolution<'a> {
-    unary_resolution(node, crate::parameterize::resolve_unary(node, syntax_sql, None))
+    unary_resolution(node, syntax_sql, crate::parameterize::resolve_unary(node, None))
 }
 
 fn resolve_parameterized_unary<'a>(node: &'a Node, syntax_sql: &'a [u8], effects: &ParameterEffects) -> ffi::UnaryResolution<'a> {
-    unary_resolution(node, crate::parameterize::resolve_unary(node, syntax_sql, Some(effects)))
+    unary_resolution(node, syntax_sql, crate::parameterize::resolve_unary(node, Some(effects)))
 }
 
 fn projection_names<'a>(projection: &'a Node, expression_source: &'a [u8], null_template: bool) -> ffi::ProjectionNames<'a> {

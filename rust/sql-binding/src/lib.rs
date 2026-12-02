@@ -270,6 +270,7 @@ pub enum Expression {
         precision: i16,
     },
     Arithmetic(Box<Arithmetic>),
+    Negate(Box<Expression>),
     Bitwise { operator: BitwiseOperator, operands: Box<[Expression]>, ty: Option<ColumnType> },
     Cast {
         value: Box<Expression>,
@@ -296,6 +297,7 @@ pub struct BoundLiteral {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum LiteralForm {
+    Double,
     Text,
     Hex,
     Decimal,

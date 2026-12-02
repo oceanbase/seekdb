@@ -426,7 +426,17 @@ fn comparable_membership_operands(left: &Expression, right: &Expression) -> bool
 }
 
 fn matching_constant_types(left: &Expression, right: &Expression) -> bool {
-    match (left, right) {
+    fn folded_literal(value: &Expression) -> &Expression {
+        if let Expression::Negate(operand) = value {
+            if matches!(operand.as_ref(), Expression::Literal(literal)
+                if matches!(literal.form, crate::LiteralForm::Decimal | crate::LiteralForm::Double))
+            {
+                return operand;
+            }
+        }
+        value
+    }
+    match (folded_literal(left), folded_literal(right)) {
         (Expression::Null, Expression::Null)
         | (
             Expression::Parameter(BoundParameter::Prepare { .. }),
@@ -444,6 +454,7 @@ fn matching_constant_types(left: &Expression, right: &Expression) -> bool {
         ) => true,
         (Expression::Literal(left), Expression::Literal(right)) => {
             same_decimal_bound_type(left.ty, right.ty)
+                || (left.form == crate::LiteralForm::Double && right.form == crate::LiteralForm::Double)
         }
         (Expression::TemporalLiteral(left), Expression::TemporalLiteral(right)) => {
             left.kind == right.kind

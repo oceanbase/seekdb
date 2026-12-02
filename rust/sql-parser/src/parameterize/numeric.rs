@@ -20,6 +20,7 @@ use crate::numeric::{negative_operand, negative_unsigned_kind, NegativeOperand, 
 
 pub enum UnaryOperand<'a> {
     Resolve(&'a Node),
+    MinimumInteger(std::ops::Range<usize>),
     Literal {
         kind: LiteralKind,
         integer: u64,
@@ -34,7 +35,6 @@ pub struct UnaryResolution<'a> {
 
 pub fn resolve_unary<'a>(
     node: &'a Node,
-    syntax_sql: &'a [u8],
     effects: Option<&ParameterEffects>,
 ) -> UnaryResolution<'a> {
     let mut operand = node;
@@ -69,32 +69,26 @@ pub fn resolve_unary<'a>(
             effects.binding(literal).is_some() || effects.lowering(literal).is_some()
         }) {
             let value = expression_literal(literal);
-            let (kind, integer, text) = if std::ptr::eq(sign_operand, literal)
-                && negative_unsigned_kind(value.integer) == LiteralKind::Integer
-            {
-                negations -= 1;
-                (
-                    LiteralKind::Integer,
-                    value.integer,
-                    &syntax_sql[sign.start..sign.end],
-                )
-            } else if !std::ptr::eq(sign_operand, literal) {
-                (LiteralKind::Unsigned, value.integer, value.text)
+            let operand = if std::ptr::eq(sign_operand, literal) {
+                if negative_unsigned_kind(value.integer) == LiteralKind::Integer {
+                    negations -= 1;
+                    UnaryOperand::MinimumInteger(sign.start..sign.end)
+                } else {
+                    UnaryOperand::Literal { kind: LiteralKind::Decimal, integer: 0, text: value.text }
+                }
             } else {
-                (LiteralKind::Decimal, 0, value.text)
+                UnaryOperand::Literal { kind: LiteralKind::Unsigned, integer: value.integer, text: value.text }
             };
-            return UnaryResolution {
-                operand: UnaryOperand::Literal {
-                    kind,
-                    integer,
-                    text,
-                },
-                negations,
-            };
+            return UnaryResolution::new(operand, negations);
         }
     }
-    UnaryResolution {
-        operand: UnaryOperand::Resolve(operand),
-        negations,
+    UnaryResolution::new(UnaryOperand::Resolve(operand), negations)
+}
+
+impl<'a> UnaryResolution<'a> {
+    fn new(operand: UnaryOperand<'a>, negations: usize) -> Self {
+        // The first two negations can expose signed overflow on an unsigned operand.
+        let negations = if negations > 2 { 2 + negations % 2 } else { negations };
+        Self { operand, negations }
     }
 }

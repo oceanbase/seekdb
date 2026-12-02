@@ -239,6 +239,13 @@ impl Node {
         })
     }
 
+    pub fn numeric_signs(&self) -> Option<crate::UnaryResolution<'_>> {
+        let node = self.unparenthesized();
+        let unary = node.as_unary()?;
+        matches!(unary.operator(), ffi::UnaryOperator::Plus | ffi::UnaryOperator::Minus)
+            .then(|| crate::resolve_unary(node, None))
+    }
+
     pub fn logical_negation(&self) -> Option<&Self> {
         self.negated_operand(ffi::UnaryOperator::LogicalNot)
     }

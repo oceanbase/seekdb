@@ -63,6 +63,7 @@ int bind(const peg::Node &syntax, const ObResolverParams &params,
 int report_error(const Diagnostic &result);
 int try_lower_load_value(const peg::Node &syntax, ObResolverParams &params,
                          ObRawExpr *&expression, bool &bound);
+int lower_numeric_signs(ObRawExprFactory &factory, int64_t negations, ObRawExpr *&expression);
 void lower_window_frame(const WindowFrame &frame, ObWindow &window);
 int lower_window_offsets(ObRawExprFactory &factory, ObWindow &window);
 

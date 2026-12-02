@@ -542,7 +542,7 @@ impl Expression {
             }
             Self::Case(case) => case.expressions().any(Self::uses_parameter),
             Self::Bitwise { operands, .. } => operands.iter().any(Self::uses_parameter),
-            Self::Cast { value, .. } => value.uses_parameter(),
+            Self::Negate(value) | Self::Cast { value, .. } => value.uses_parameter(),
             Self::Aggregate(aggregate) => aggregate.arguments.iter().any(Expression::uses_parameter),
             Self::Window(window) => window.expressions().any(Expression::uses_parameter),
             Self::Predicate(predicate) => predicate.uses_parameter(),
@@ -558,7 +558,7 @@ impl Expression {
             Self::Arithmetic(operation) => operation.left.uses_query_scope(scope) || operation.right.uses_query_scope(scope),
             Self::Case(case) => case.expressions().any(|value| value.uses_query_scope(scope)),
             Self::Bitwise { operands, .. } => operands.iter().any(|value| value.uses_query_scope(scope)),
-            Self::Cast { value, .. } => value.uses_query_scope(scope),
+            Self::Negate(value) | Self::Cast { value, .. } => value.uses_query_scope(scope),
             Self::Window(window) => window.expressions().any(|value| value.uses_query_scope(scope)),
             Self::Predicate(test) => test.any_operand(|expr| expr.uses_query_scope(scope)),
             Self::Row(items) => items.iter().any(|expr| expr.uses_query_scope(scope)),
@@ -575,7 +575,7 @@ impl Expression {
             }
             Self::Case(case) => case.expressions().any(|value| value.has_aggregate(scope)),
             Self::Bitwise { operands, .. } => operands.iter().any(|value| value.has_aggregate(scope)),
-            Self::Cast { value, .. } => value.has_aggregate(scope),
+            Self::Negate(value) | Self::Cast { value, .. } => value.has_aggregate(scope),
             Self::Predicate(predicate) => predicate.any_operand(|value| value.has_aggregate(scope)),
             Self::Row(items) => items.iter().any(|value| value.has_aggregate(scope)),
             _ => false,
@@ -588,7 +588,7 @@ impl Expression {
             Self::Arithmetic(value) => value.left.has_window(scope) || value.right.has_window(scope),
             Self::Case(case) => case.expressions().any(|value| value.has_window(scope)),
             Self::Bitwise { operands, .. } => operands.iter().any(|value| value.has_window(scope)),
-            Self::Cast { value, .. } => value.has_window(scope),
+            Self::Negate(value) | Self::Cast { value, .. } => value.has_window(scope),
             Self::Predicate(predicate) => predicate.any_operand(|value| value.has_window(scope)),
             Self::Row(items) => items.iter().any(|value| value.has_window(scope)),
             _ => false,
@@ -624,7 +624,7 @@ impl Expression {
             Self::OutputColumn { ty, .. } | Self::OuterOutput { ty, .. } | Self::Subquery { ty, .. } => return *ty,
             Self::Predicate(predicate) => return Some(predicate.ty()),
             Self::Boolean(_) => (ScalarType::Integer(Signed(Bits8)), 1, 1),
-            Self::Null | Self::DateUnit(_) | Self::UserVariable(_) | Self::Parameter(_)
+            Self::Null | Self::Negate(_) | Self::DateUnit(_) | Self::UserVariable(_) | Self::Parameter(_)
             | Self::Row(_) | Self::Quantified { .. } => return None,
         };
         Some(ColumnType {
@@ -816,7 +816,7 @@ fn decimal_literal(text: &[u8], context: QueryContext<'_>) -> Option<Expression>
     })))
 }
 
-fn numeric_literal(
+pub(crate) fn numeric_literal(
     kind: LiteralKind,
     integer: u64,
     text: &[u8],

@@ -34,6 +34,7 @@ mod ffi {
         UnsignedInteger,
         TextLiteral,
         DecimalLiteral,
+        DoubleLiteral,
         Column,
         InsertedValue,
         InsertSelectColumn,
@@ -228,6 +229,7 @@ mod ffi {
         BitShiftLeft,
         BitShiftRight,
         BitNot,
+        Negate,
     }
 
     enum CatalogScalar {
@@ -2254,6 +2256,7 @@ impl EncodedExpressions {
                     LiteralForm::Hex if literal.ty.scalar == crate::types::ScalarType::HexString => ExpressionKind::HexLiteral,
                     LiteralForm::Hex => ExpressionKind::IntroducedHexLiteral,
                     LiteralForm::Decimal => ExpressionKind::DecimalLiteral,
+                    LiteralForm::Double => ExpressionKind::DoubleLiteral,
                 };
                 literal_collation = literal.ty.collation;
                 let offset = self.literal_bytes.len();
@@ -2328,6 +2331,10 @@ impl EncodedExpressions {
                 length,
                 precision,
             } => (ExpressionKind::UnsignedInteger, 0, value, length, precision),
+            Expression::Negate(value) => {
+                let binding = self.operation(ffi::OperationKind::Negate, *value, Expression::Null, Vec::new());
+                return self.push_operation(binding);
+            }
             Expression::Arithmetic(operation) => {
                 let kind = match operation.operator {
                     ArithmeticOperator::Add => ffi::OperationKind::Add,

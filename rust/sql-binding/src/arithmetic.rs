@@ -216,3 +216,27 @@ impl ArithmeticOperand {
         }
     }
 }
+
+impl Expression {
+    pub(crate) fn with_numeric_signs(mut self, negations: usize) -> Self {
+        if negations == 0 {
+            return self;
+        }
+        if let Self::SignedInteger { value, precision, .. } = &mut self {
+            if let Some(negative) = value.checked_neg() {
+                if negations % 2 == 1 {
+                    *value = negative;
+                    *precision = precision.saturating_add(1);
+                }
+                return self;
+            }
+        }
+        if matches!(&self, Self::Literal(literal) if matches!(literal.form, crate::LiteralForm::Decimal | crate::LiteralForm::Double)) {
+            return if negations % 2 == 1 { Self::Negate(Box::new(self)) } else { self };
+        }
+        for _ in 0..negations {
+            self = Self::Negate(Box::new(self));
+        }
+        self
+    }
+}
