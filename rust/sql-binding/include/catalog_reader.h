@@ -38,6 +38,7 @@ struct ParameterFact;
 struct ProjectionTemplateBinding;
 
 bool window_names_equal(rust::Slice<const uint8_t> left, rust::Slice<const uint8_t> right);
+uint16_t charset_collation(rust::Slice<const uint8_t> name);
 
 class CatalogReader {
 public:

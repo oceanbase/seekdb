@@ -1,0 +1,58 @@
+CREATE TABLE binding_decimal_cast (id INT PRIMARY KEY, n BIGINT, d DECIMAL(8,2));
+INSERT INTO binding_decimal_cast VALUES(1,-1,1.50),(2,9223372036854775807,-2.50),(3,NULL,NULL);
+SELECT id,CAST(d AS DECIMAL) AS a,CAST(d AS DECIMAL(5,1)) AS b FROM binding_decimal_cast ORDER BY id;
+id	a	b
+1	2	1.5
+2	-3	-2.5
+3	NULL	NULL
+SELECT CAST(2.55 AS DECIMAL(6,2)) AS a,CAST(2.55 AS DECIMAL(0)) AS b,CAST(NULL AS DECIMAL(5,2)) AS c;
+a	b	c
+2.55	3	NULL
+SELECT CAST('999.995' AS DECIMAL(5,2)) AS a,CAST('-999.995' AS DECIMAL(5,2)) AS b;
+a	b
+999.99	-999.99
+SHOW WARNINGS;
+Level	Code	Message
+SELECT CAST(1 AS DECIMAL(2,3));
+ERROR 42000: For float(M,D), double(M,D) or decimal(M,D), M must be >= D (column '1').
+SELECT CAST(1 AS DECIMAL(66,2));
+ERROR 42000: Too big precision 66 specified for column '1'. Maximum is 65.
+SELECT CAST(1 AS DECIMAL(40,31));
+ERROR 42000: Too big scale 31 specified for column '1'. Maximum is 30.
+SELECT CAST(1 AS DECIMAL(18446744073709551616));
+ERROR HY000: Type parameter '18446744073709551616' is outside the unsigned integer range
+SELECT CAST(1 AS DECIMAL(5,18446744073709551616));
+ERROR HY000: Type parameter '18446744073709551616' is outside the unsigned integer range
+SELECT id,v,v+0.75 AS a FROM
+(SELECT id,CAST(n AS DECIMAL(25,4)) AS v FROM binding_decimal_cast) q ORDER BY id;
+id	v	a
+1	-1.0000	-0.2500
+2	9223372036854775807.0000	9223372036854775807.7500
+3	NULL	NULL
+CREATE VIEW binding_decimal_cast_v AS
+SELECT id,CAST(d AS DECIMAL(5,2)) AS a,CAST(d AS DECIMAL(0)) AS b FROM binding_decimal_cast;
+SELECT * FROM binding_decimal_cast_v ORDER BY id;
+id	a	b
+1	1.50	2
+2	-2.50	-3
+3	NULL	NULL
+DROP VIEW binding_decimal_cast_v;
+PREPARE binding_decimal_cast_ps FROM 'SELECT CAST(? AS DECIMAL(5,2)) AS v';
+SET @binding_cast_value='999.995';
+EXECUTE binding_decimal_cast_ps USING @binding_cast_value;
+v
+999.99
+SET @binding_cast_value=NULL;
+EXECUTE binding_decimal_cast_ps USING @binding_cast_value;
+v
+NULL
+DEALLOCATE PREPARE binding_decimal_cast_ps;
+UPDATE binding_decimal_cast SET d=CAST('12.255' AS DECIMAL(5,2)) WHERE id=3;
+INSERT INTO binding_decimal_cast(id,d) VALUES(5,CAST('12.045' AS DECIMAL(5,2)));
+SELECT id,d FROM binding_decimal_cast ORDER BY id;
+id	d
+1	1.50
+2	-2.50
+3	12.26
+5	12.05
+DROP TABLE binding_decimal_cast;

@@ -12,7 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use sql_types::{IntegerType::{Signed, Unsigned}, IntegerWidth::{Bits8, Bits16, Bits24, Bits32, Bits64}};
+use sql_parser::expression::{CastTarget, StringCastKind, TemporalCastKind};
+use sql_types::{IntegerType::{Signed, Unsigned}, IntegerWidth::{Bits8, Bits16, Bits24, Bits32, Bits64}, SqlType};
 use crate::types::ScalarType;
 use crate::{
     bind_statement as bind_native_statement,
@@ -176,6 +177,17 @@ mod ffi {
         Max,
         Case,
         ArgumentCase,
+        CastSigned,
+        CastUnsigned,
+        CastDecimal,
+        CastDate,
+        CastDateTime,
+        CastTime,
+        CastYear,
+        CastFloat,
+        CastDouble,
+        CastString,
+        CastBinaryOperator,
     }
 
     enum CatalogScalar {
@@ -614,6 +626,8 @@ mod ffi {
     struct OperationBinding {
         kind: OperationKind,
         distinct: bool,
+        cast_collation: u16,
+        cast_accuracy: u32,
         left: ExpressionBinding,
         right: ExpressionBinding,
         first_operand: usize,
@@ -645,6 +659,8 @@ mod ffi {
         connection_collation: u16,
         utf8_connection: bool,
         order_parameter: OrderParameterMode,
+        mysql_dates: bool,
+        cast_default_collation: u16,
     }
 
     struct ParseInput<'a> {
@@ -677,6 +693,7 @@ mod ffi {
         include!("rust/sql-binding/include/catalog_reader.h");
         type CatalogReader;
         fn window_names_equal(left: &[u8], right: &[u8]) -> bool;
+        fn charset_collation(name: &[u8]) -> u16;
         fn read_tables(
             self: Pin<&mut CatalogReader>,
             names: &[TableRequest<'_>],
@@ -747,6 +764,11 @@ impl CatalogSnapshot for Catalog<'_> {
         } else {
             ffi::window_names_equal(left, right)
         }
+    }
+
+    fn charset_collation(&self, name: &[u8]) -> Option<u16> {
+        let collation = ffi::charset_collation(name);
+        (collation != 0).then_some(collation)
     }
 
     fn read_tables(&self, names: &[TableName<'_>]) -> Vec<Result<RelationLookup, Self::Error>> {
@@ -1102,6 +1124,7 @@ unsafe fn bind_statement(
     let context = StatementContext {
         query: QueryContext {
             decimal_literals: modes.decimal_literals,
+            mysql_dates: modes.mysql_dates,
             infer_decimal_integer: modes.infer_decimal_integer,
             min_integer_precision: modes.min_integer_precision,
             no_unsigned_subtraction: modes.no_unsigned_subtraction,
@@ -1123,6 +1146,7 @@ unsafe fn bind_statement(
             allow_found_rows: modes.allow_found_rows,
             values_target: &values_target,
             connection_collation: modes.connection_collation,
+            cast_default_collation: modes.cast_default_collation,
             utf8_connection: modes.utf8_connection,
         },
         safe_updates: modes.safe_updates,
@@ -1891,6 +1915,42 @@ impl EncodedExpressions {
                 );
                 return self.push_operation(binding);
             }
+            Expression::Cast { value, target, ty } => {
+                use ffi::OperationKind as Kind;
+                let numeric_accuracy = |kind, precision: i16, scale: i16| {
+                    let accuracy = u32::from(precision as u16) | (u32::from(scale as u16) << 16);
+                    (kind, accuracy, 0)
+                };
+                let (kind, accuracy, collation) = match target {
+                    CastTarget::Numeric { ty: SqlType::Integer(Signed(_)), .. } => numeric_accuracy(Kind::CastSigned, 0, 0),
+                    CastTarget::Numeric { ty: SqlType::Integer(Unsigned(_)), .. } => numeric_accuracy(Kind::CastUnsigned, 0, 0),
+                    CastTarget::Numeric { ty: SqlType::Decimal(decimal), zero_decimal_precision } => numeric_accuracy(
+                        Kind::CastDecimal,
+                        if zero_decimal_precision { 0 } else { i16::from(decimal.precision()) },
+                        i16::from(decimal.scale()),
+                    ),
+                    CastTarget::Float { precision } => numeric_accuracy(Kind::CastFloat, i16::from(precision), -1),
+                    CastTarget::Double => numeric_accuracy(Kind::CastDouble, -1, -1),
+                    CastTarget::Temporal { kind, scale } => {
+                        let kind = match kind {
+                            TemporalCastKind::Date => Kind::CastDate,
+                            TemporalCastKind::DateTime => Kind::CastDateTime,
+                            TemporalCastKind::Time => Kind::CastTime,
+                            TemporalCastKind::Year => Kind::CastYear,
+                        };
+                        numeric_accuracy(kind, 0, scale)
+                    }
+                    CastTarget::String { length, kind } => (
+                        if kind == StringCastKind::BinaryOperator { Kind::CastBinaryOperator } else { Kind::CastString },
+                        length as u32,
+                        ty.collation,
+                    ),
+                };
+                let mut binding = self.operation(kind, *value, Expression::Null, Vec::new());
+                binding.cast_accuracy = accuracy;
+                binding.cast_collation = collation;
+                return self.push_operation(binding);
+            }
             Expression::Aggregate(aggregate) => {
                 use crate::AggregateFunction;
                 self.has_aggregate = true;
@@ -1998,6 +2058,8 @@ impl EncodedExpressions {
         ffi::OperationBinding {
             kind,
             distinct: false,
+            cast_collation: 0,
+            cast_accuracy: 0,
             left,
             right,
             first_operand,

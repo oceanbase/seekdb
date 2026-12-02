@@ -25,6 +25,7 @@
 #include "sql/resolver/dml/ob_group_by_checker.h"
 #include "sql/resolver/dml/ob_insert_resolver.h"
 #include "sql/engine/expr/ob_expr_version.h"
+#include "sql/engine/expr/cast_type_descriptor.h"
 #include "sql/optimizer/ob_optimizer_util.h"
 #include "sql/rewrite/ob_transform_utils.h"
 #include "sql/resolver/cmd/ob_load_data_stmt.h"
@@ -1064,10 +1065,12 @@ int binding::bind(const peg::Node &syntax, const ObResolverParams &params,
 {
   int ret = OB_SUCCESS;
   bool decimal_literals = false;
+  bool mysql_dates = false;
   int64_t div_precision_increment = 0;
   ObNameCaseMode case_mode = OB_NAME_CASE_INVALID;
   ObCollationType collation = CS_TYPE_INVALID;
   OZ(ObSQLUtils::check_enable_decimalint(params.session_info_, decimal_literals));
+  OZ(ObSQLUtils::check_enable_mysql_compatible_dates(params.session_info_, false, mysql_dates));
   OZ(params.session_info_->get_name_case_mode(case_mode));
   OZ(params.session_info_->get_collation_connection(collation));
   OZ(params.session_info_->get_div_precision_increment(div_precision_increment));
@@ -1090,7 +1093,9 @@ int binding::bind(const peg::Node &syntax, const ObResolverParams &params,
       binding_root(params) == &syntax, allow_found_rows,
       static_cast<uint16_t>(collation), ObCharset::charset_type_by_coll(collation) == CHARSET_UTF8MB4,
       !params.is_prepare_protocol_ ? OrderParameterMode::Unsupported
-          : params.is_prepare_stage_ ? OrderParameterMode::Prepare : OrderParameterMode::Constant};
+          : params.is_prepare_stage_ ? OrderParameterMode::Prepare : OrderParameterMode::Constant,
+      mysql_dates,
+      static_cast<uint16_t>(params.is_in_sys_view_ ? ObCharset::get_system_collation() : collation)};
   const ParseInput input{sql_bytes(params.syntax_->original_source()), effects,
                          insert == nullptr ? nullptr : insert->syntax};
   OX(result = bind_statement(syntax, input,
@@ -1444,6 +1449,7 @@ struct BoundExpressions {
   int lower_window(const binding::WindowBinding &window, ObRawExpr *&expr);
   int share(ObRawExpr *&expr);
   int lower_operation(const binding::OperationBinding &operation, ObRawExpr *&expr);
+  int lower_cast(const binding::OperationBinding &operation, ObRawExpr *&expr);
   int lower_case(const binding::OperationBinding &operation, ObItemType type, ObRawExpr *&expr);
   int lower_aggregate(const binding::OperationBinding &operation, ObItemType type, ObRawExpr *&expr);
   int create_aggregate(ObItemType type, size_t first, size_t count,
@@ -1818,6 +1824,17 @@ ObItemType bound_operation_type(binding::OperationKind kind)
     case Kind::Or: return T_OP_OR;
     case Kind::Xor: return T_OP_XOR;
     case Kind::Not: return T_OP_NOT;
+    case Kind::CastSigned:
+    case Kind::CastUnsigned:
+    case Kind::CastDecimal:
+    case Kind::CastDate:
+    case Kind::CastDateTime:
+    case Kind::CastTime:
+    case Kind::CastYear:
+    case Kind::CastFloat:
+    case Kind::CastDouble:
+    case Kind::CastString:
+    case Kind::CastBinaryOperator: return T_FUN_SYS_CAST;
     case Kind::Between: return T_OP_BTW;
     case Kind::NotBetween: return T_OP_NOT_BTW;
     case Kind::In: return T_OP_IN;
@@ -1861,7 +1878,9 @@ int BoundExpressions::lower_operation(const binding::OperationBinding &operation
   ObOpRawExpr *node = nullptr;
   const Kind kind = operation.kind;
   const ObItemType type = bound_operation_type(kind);
-  if (kind == Kind::Case || kind == Kind::ArgumentCase) {
+  if (type == T_FUN_SYS_CAST) {
+    OZ(lower_cast(operation, expr));
+  } else if (kind == Kind::Case || kind == Kind::ArgumentCase) {
     OZ(lower_case(operation, type, expr));
   } else if (IS_AGGR_FUN(type)) {
     OZ(lower_aggregate(operation, type, expr));
@@ -1910,6 +1929,58 @@ int BoundExpressions::lower_operation(const binding::OperationBinding &operation
       OZ(ObRawExprUtils::build_common_binary_op_expr(*params.expr_factory_, type, left, right, expr));
     }
   }
+  return ret;
+}
+
+int BoundExpressions::lower_cast(const binding::OperationBinding &operation, ObRawExpr *&expr)
+{
+  using Kind = binding::OperationKind;
+  int ret = OB_SUCCESS;
+  ObObjType type = ObMaxType;
+  switch (operation.kind) {
+    case Kind::CastSigned: type = ObIntType; break;
+    case Kind::CastUnsigned: type = ObUInt64Type; break;
+    case Kind::CastDecimal: type = ObNumberType; break;
+    case Kind::CastDate: type = ObDateType; break;
+    case Kind::CastDateTime: type = ObDateTimeType; break;
+    case Kind::CastTime: type = ObTimeType; break;
+    case Kind::CastYear: type = ObYearType; break;
+    case Kind::CastFloat: type = ObFloatType; break;
+    case Kind::CastDouble: type = ObDoubleType; break;
+    case Kind::CastString: type = ObCharType; break;
+    case Kind::CastBinaryOperator: type = ObVarcharType; break;
+    default: ret = OB_ERR_UNEXPECTED; break;
+  }
+  ObRawExpr *value = nullptr;
+  ObConstRawExpr *descriptor = nullptr;
+  ObSysFunRawExpr *cast = nullptr;
+  ObCollationType collation = CS_TYPE_INVALID;
+  const bool string_target = operation.kind == Kind::CastString || operation.kind == Kind::CastBinaryOperator;
+  if (string_target) {
+    collation = static_cast<ObCollationType>(operation.cast_collation);
+  } else if (params.is_in_sys_view_) {
+    collation = ObCharset::get_system_collation();
+  } else {
+    OZ(params.session_info_->get_collation_connection(collation));
+  }
+  ObRawExprResType target;
+  target.set_type(type);
+  target.set_collation_type(collation);
+  const CastTypeDescriptor accuracy(static_cast<int64_t>(uint64_t{operation.cast_accuracy} << 32));
+  if (string_target) {
+    target.set_length(accuracy.length());
+  } else {
+    target.set_precision(accuracy.precision());
+    target.set_scale(accuracy.scale());
+  }
+  OZ(lower(operation.left, value));
+  OZ(ObRawExprUtils::create_type_expr(*params.expr_factory_, descriptor, target));
+  OZ(params.expr_factory_->create_raw_expr(T_FUN_SYS_CAST, cast));
+  OX(cast->set_func_name(ObString::make_string("cast")));
+  OX(cast->set_cast_mode(CM_EXPLICIT_CAST));
+  OZ(cast->set_param_exprs(value, descriptor));
+  OZ(cast->check_param_num());
+  OX(expr = cast);
   return ret;
 }
 
@@ -2296,7 +2367,12 @@ int lower_bound_literal(binding::ExpressionKind kind, const ObString &text, ObRe
     ObString owned;
     value.set_result_flag(NOT_NULL_FLAG);
     OZ(params.session_info_->get_collation_connection(collation));
-    OZ(ob_write_string(allocator, text, owned));
+    // Literal width inference distinguishes a zero-length value from an absent buffer.
+    if (text.empty()) {
+      owned = ObString::make_string("");
+    } else {
+      OZ(ob_write_string(allocator, text, owned));
+    }
     OZ(ObResolverUtils::resolve_string_literal(owned, ObVarcharType, collation, nullptr,
                                                false, allocator, value));
   } else {
@@ -4374,6 +4450,13 @@ int ObSelectResolver::resolve_having_clause(const peg::Node *node)
 bool binding::window_names_equal(rust::Slice<const uint8_t> left, rust::Slice<const uint8_t> right)
 {
   return ObCharset::case_insensitive_equal(syntax_text(left), syntax_text(right));
+}
+
+uint16_t binding::charset_collation(rust::Slice<const uint8_t> name)
+{
+  ObString charset_name = syntax_text(name);
+  const ObCharsetType charset = ObCharset::charset_type(charset_name.trim());
+  return charset == CHARSET_INVALID ? CS_TYPE_INVALID : ObCharset::get_default_collation(charset);
 }
 
 int ObSelectResolver::resolve_named_windows_clause(rust::Slice<const peg::Node> windows)

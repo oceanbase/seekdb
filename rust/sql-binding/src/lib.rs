@@ -46,7 +46,7 @@ use std::{
 use catalog::{CatalogSnapshot, Column, ColumnType, RelationLookup, TableName};
 pub use cte::{BoundCommonTable, CommonTableRef};
 use cte::CteScope;
-use sql_parser::{query::NamedTable, Node, NodeKind, ParameterEffects};
+use sql_parser::{expression::CastTarget, query::NamedTable, Node, NodeKind, ParameterEffects};
 
 pub use aggregate::{Aggregate, AggregateFunction};
 pub use arithmetic::{Arithmetic, ArithmeticOperator};
@@ -76,6 +76,7 @@ impl<C: CatalogSnapshot + ParameterFacts> BindingCatalog for C {}
 #[derive(Clone, Copy)]
 pub struct QueryContext<'a> {
     pub decimal_literals: bool,
+    pub mysql_dates: bool,
     pub infer_decimal_integer: bool,
     pub min_integer_precision: i16,
     pub no_unsigned_subtraction: bool,
@@ -92,6 +93,7 @@ pub struct QueryContext<'a> {
     pub allow_found_rows: bool,
     pub values_target: &'a [ValuesTargetColumn<'a>],
     pub connection_collation: u16,
+    pub cast_default_collation: u16,
     pub utf8_connection: bool,
 }
 
@@ -99,6 +101,7 @@ impl Default for QueryContext<'_> {
     fn default() -> Self {
         Self {
             decimal_literals: false,
+            mysql_dates: false,
             infer_decimal_integer: false,
             min_integer_precision: 0,
             no_unsigned_subtraction: false,
@@ -115,6 +118,7 @@ impl Default for QueryContext<'_> {
             allow_found_rows: true,
             values_target: &[],
             connection_collation: 45,
+            cast_default_collation: 45,
             utf8_connection: true,
         }
     }
@@ -236,6 +240,11 @@ pub enum Expression {
         precision: i16,
     },
     Arithmetic(Box<Arithmetic>),
+    Cast {
+        value: Box<Expression>,
+        target: CastTarget,
+        ty: ColumnType,
+    },
     Case(Box<BoundCase>),
     Aggregate(Box<Aggregate>),
     Window(Box<Window>),

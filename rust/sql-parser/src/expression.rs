@@ -446,6 +446,106 @@ pub(crate) fn cast_ignore(cast: &Node) -> bool {
 pub(crate) fn cast_array(cast: &Node) -> bool {
     cast.value & 2 != 0
 }
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum CastTarget {
+    Numeric { ty: sql_types::SqlType, zero_decimal_precision: bool },
+    Float { precision: u8 },
+    Double,
+    Temporal { kind: TemporalCastKind, scale: i16 },
+    String { length: i32, kind: StringCastKind },
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum StringCastKind {
+    Char,
+    Binary,
+    BinaryOperator,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum TemporalCastKind {
+    Date,
+    DateTime,
+    Time,
+    Year,
+}
+
+pub struct CastSyntax<'a> {
+    pub value: &'a Node,
+    pub target: CastTarget,
+    pub charset: &'a [u8],
+}
+
+impl Node {
+    pub fn scalar_cast(&self) -> Option<CastSyntax<'_>> {
+        use sql_types::{DecimalType, IntegerType, IntegerWidth::Bits64, SqlType};
+
+        let node = self.unparenthesized();
+        if node.kind != Kind::Cast || cast_ignore(node) || cast_array(node) {
+            return None;
+        }
+        let target = cast_target(node);
+        if target.kind != Kind::CastType {
+            return None;
+        }
+        let syntax = type_syntax(target);
+        if matches!(syntax.name, TypeName::Char | TypeName::Binary | TypeName::VarBinary) {
+            let length = match syntax.parameters.first() {
+                None => -1,
+                Some(parameter) if matches!(parameter.kind, Kind::Int | Kind::Uint) => {
+                    i32::try_from(parameter.value).ok()?
+                }
+                Some(parameter) if parameter.kind == Kind::Number => {
+                    let whole = parameter.text.as_str().split_once('.')?.0;
+                    if whole.is_empty() { 0 } else { whole.parse().ok()? }
+                }
+                Some(_) => return None,
+            };
+            let kind = match syntax.name {
+                TypeName::Char => StringCastKind::Char,
+                TypeName::Binary => StringCastKind::Binary,
+                _ => StringCastKind::BinaryOperator,
+            };
+            return Some(CastSyntax {
+                value: cast_argument(node),
+                target: CastTarget::String { length, kind },
+                charset: syntax.charset,
+            });
+        }
+        if syntax.parameters.iter().any(|parameter| !matches!(parameter.kind, Kind::Int | Kind::Uint)) {
+            return None;
+        }
+        let numeric = |ty, zero_decimal_precision| CastTarget::Numeric { ty, zero_decimal_precision };
+        let temporal = |kind, scale: u64| CastTarget::Temporal { kind, scale: scale.min(i16::MAX as u64) as i16 };
+        let target = match syntax.name {
+            TypeName::Signed => numeric(SqlType::Integer(IntegerType::Signed(Bits64)), false),
+            TypeName::Unsigned => numeric(SqlType::Integer(IntegerType::Unsigned(Bits64)), false),
+            TypeName::Decimal => {
+                let precision = if syntax.has_precision { syntax.precision } else { 10 };
+                let scale = if syntax.has_scale { syntax.scale } else { 0 };
+                if precision == 0 && scale != 0 {
+                    return None;
+                }
+                let zero_decimal_precision = precision == 0;
+                let precision = if zero_decimal_precision { 10 } else { precision };
+                let ty = DecimalType::new(precision.try_into().ok()?, scale.try_into().ok()?).ok()?;
+                numeric(SqlType::Decimal(ty), zero_decimal_precision)
+            }
+            TypeName::Float if syntax.precision <= u64::from(f64::MANTISSA_DIGITS) => {
+                CastTarget::Float { precision: syntax.precision as u8 }
+            }
+            TypeName::Double => CastTarget::Double,
+            TypeName::Date => temporal(TemporalCastKind::Date, syntax.length),
+            TypeName::DateTime if syntax.scale <= 6 => temporal(TemporalCastKind::DateTime, syntax.scale),
+            TypeName::Time if syntax.scale <= 6 => temporal(TemporalCastKind::Time, syntax.scale),
+            TypeName::Year => temporal(TemporalCastKind::Year, syntax.length),
+            _ => return None,
+        };
+        Some(CastSyntax { value: cast_argument(node), target, charset: &[] })
+    }
+}
+
 pub(crate) fn collation_argument(expression: &Node) -> &Node {
     &call_arguments(expression)[0]
 }

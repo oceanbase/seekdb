@@ -12,7 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use sql_types::{IntegerType::{Signed, Unsigned}, IntegerWidth::{Bits8, Bits64}};
+use sql_types::{IntegerType::{Signed, Unsigned}, IntegerWidth::{Bits8, Bits64}, SqlType};
+use sql_parser::expression::{CastTarget, StringCastKind, TemporalCastKind};
 use sql_parser::{LiteralKind, Node, ParameterLoweringKind};
 
 use crate::aggregate::AggregateInput;
@@ -38,6 +39,7 @@ pub(crate) enum OperandInput<'sql> {
     Constant(Expression),
     Parameter(usize),
     Arithmetic(ArithmeticOperator, Box<[Self; 2]>),
+    Cast { value: Box<Self>, target: CastTarget, charset: &'sql [u8] },
     Case(Box<CaseInput<'sql>>),
     Aggregate(AggregateInput<'sql>),
     Window(WindowInput<'sql>),
@@ -134,6 +136,14 @@ impl<'sql> OperandInput<'sql> {
         if depth == MAX_EXPRESSION_DEPTH {
             return None;
         }
+        if let Some(cast) = node.scalar_cast() {
+            let value = Self::read_nested(cast.value, context, false, depth + 1)?;
+            return Some(Self::Cast {
+                value: Box::new(value),
+                target: cast.target,
+                charset: cast.charset,
+            });
+        }
         if let Some(case) = CaseInput::read(node, context, depth) {
             return Some(Self::Case(Box::new(case)));
         }
@@ -170,6 +180,7 @@ impl<'sql> OperandInput<'sql> {
         match self {
             Self::Column(_) | Self::InsertedColumn(_) => true,
             Self::Arithmetic(_, operands) => operands.iter().any(Self::references_column),
+            Self::Cast { value, .. } => value.references_column(),
             Self::Case(case) => case.references_column(),
             Self::Aggregate(aggregate) => aggregate.references_column(),
             Self::Window(window) => window.references_column(),
@@ -253,6 +264,86 @@ impl<'sql> OperandInput<'sql> {
             Self::Aggregate(aggregate) => return aggregate.bind(scope, context, location, parameters),
             Self::Window(window) => return window.bind(scope, context, location, parameters),
             Self::Case(case) => return case.bind(scope, context, location, parameters),
+            Self::Cast { value, target, charset } => {
+                let Some(value) = value.bind(scope, context, location, parameters)? else {
+                    return Ok(None);
+                };
+                if value.value_width() != 1 {
+                    return Ok(None);
+                }
+                let nullable = || value.scalar_type().is_none_or(|ty| ty.nullable);
+                let mut collation = BINARY_COLLATION;
+                let mut length_in_characters = false;
+                let (scalar, precision, scale, length, nullable) = match *target {
+                    CastTarget::Numeric { ty: SqlType::Integer(integer), .. } => {
+                        let Some((precision, nullable)) = integer_cast_metadata(&value) else {
+                            return Ok(None);
+                        };
+                        (ScalarType::Integer(integer), precision, 0, i32::from(precision), nullable)
+                    }
+                    CastTarget::Numeric { ty: SqlType::Decimal(decimal), .. } => (
+                        if context.decimal_literals { ScalarType::CompactDecimal } else { ScalarType::Decimal },
+                        i16::from(decimal.precision()),
+                        i16::from(decimal.scale()),
+                        i32::from(decimal.precision()),
+                        nullable(),
+                    ),
+                    CastTarget::Float { precision } => {
+                        let scalar = if u32::from(precision) <= f32::MANTISSA_DIGITS {
+                            ScalarType::Float32
+                        } else {
+                            ScalarType::Float64
+                        };
+                        (scalar, i16::from(precision), -1, 0, nullable())
+                    }
+                    CastTarget::Double => (ScalarType::Float64, -1, -1, 0, nullable()),
+                    CastTarget::String { length, kind } => {
+                        collation = if kind != StringCastKind::Char {
+                            BINARY_COLLATION
+                        } else if charset.is_empty() {
+                            context.cast_default_collation
+                        } else if let Some(collation) = parameters.charset_collation(charset) {
+                            collation
+                        } else {
+                            return Ok(None);
+                        };
+                        let (scalar, length) = if length > 0 {
+                            string_cast_type(length, collation)
+                        } else {
+                            let Some((length, characters)) = inferred_string_cast_length(&value, collation, context) else {
+                                return Ok(None);
+                            };
+                            length_in_characters = characters;
+                            (ScalarType::Varchar, length)
+                        };
+                        (scalar, -1, -1, length, nullable())
+                    }
+                    CastTarget::Temporal { kind, scale } => {
+                        let (scalar, precision) = match kind {
+                            TemporalCastKind::Date if context.mysql_dates => (ScalarType::MysqlDate, 0),
+                            TemporalCastKind::Date => (ScalarType::Date, 0),
+                            TemporalCastKind::DateTime if context.mysql_dates => (ScalarType::MysqlDateTime, 0),
+                            TemporalCastKind::DateTime => (ScalarType::DateTime, 0),
+                            TemporalCastKind::Time => (ScalarType::Time, 0),
+                            TemporalCastKind::Year => (ScalarType::Year, 4),
+                        };
+                        (scalar, precision, scale, 0, nullable())
+                    }
+                };
+                Expression::Cast {
+                    value: Box::new(value),
+                    target: *target,
+                    ty: ColumnType {
+                        scalar,
+                        nullable,
+                        precision,
+                        scale,
+                        length,
+                        length_in_characters,
+                        collation,
+                    },
+                }
+            }
             Self::Subquery(query) => {
                 return bind_subquery(query, scope, context, location, parameters, crate::QueryUse::Scalar, Some(1));
             }
@@ -308,6 +399,7 @@ impl Expression {
                 expression.left.uses_parameter() || expression.right.uses_parameter()
             }
             Self::Case(case) => case.expressions().any(Self::uses_parameter),
+            Self::Cast { value, .. } => value.uses_parameter(),
             Self::Aggregate(aggregate) => aggregate.arguments.iter().any(Expression::uses_parameter),
             Self::Window(window) => window.expressions().any(Expression::uses_parameter),
             Self::Predicate(predicate) => predicate.uses_parameter(),
@@ -322,6 +414,7 @@ impl Expression {
             Self::Subquery { .. } | Self::Quantified { .. } => true,
             Self::Arithmetic(operation) => operation.left.uses_query_scope(scope) || operation.right.uses_query_scope(scope),
             Self::Case(case) => case.expressions().any(|value| value.uses_query_scope(scope)),
+            Self::Cast { value, .. } => value.uses_query_scope(scope),
             Self::Window(window) => window.expressions().any(|value| value.uses_query_scope(scope)),
             Self::Predicate(test) => test.any_operand(|expr| expr.uses_query_scope(scope)),
             Self::Row(items) => items.iter().any(|expr| expr.uses_query_scope(scope)),
@@ -337,6 +430,7 @@ impl Expression {
                 expression.left.has_aggregate(scope) || expression.right.has_aggregate(scope)
             }
             Self::Case(case) => case.expressions().any(|value| value.has_aggregate(scope)),
+            Self::Cast { value, .. } => value.has_aggregate(scope),
             Self::Predicate(predicate) => predicate.any_operand(|value| value.has_aggregate(scope)),
             Self::Row(items) => items.iter().any(|value| value.has_aggregate(scope)),
             _ => false,
@@ -348,6 +442,7 @@ impl Expression {
             Self::Window(_) => true,
             Self::Arithmetic(value) => value.left.has_window(scope) || value.right.has_window(scope),
             Self::Case(case) => case.expressions().any(|value| value.has_window(scope)),
+            Self::Cast { value, .. } => value.has_window(scope),
             Self::Predicate(predicate) => predicate.any_operand(|value| value.has_window(scope)),
             Self::Row(items) => items.iter().any(|value| value.has_window(scope)),
             _ => false,
@@ -373,6 +468,7 @@ impl Expression {
                 length, precision, ..
             } => (ScalarType::Integer(Unsigned(Bits64)), *length, *precision),
             Self::Arithmetic(expression) => return Some(expression.ty),
+            Self::Cast { ty, .. } => return Some(*ty),
             Self::Case(case) => return case.ty,
             Self::Literal(literal) => return Some(literal.ty),
             Self::Aggregate(aggregate) => return aggregate.ty,
@@ -392,6 +488,103 @@ impl Expression {
             collation: BINARY_COLLATION,
         })
     }
+}
+
+fn string_cast_type(length: i32, collation: u16) -> (ScalarType, i32) {
+    if collation == BINARY_COLLATION {
+        return (ScalarType::Varchar, length);
+    }
+    match length {
+        ..=512 => (ScalarType::Varchar, length),
+        513..=16_383 => (ScalarType::Text, 16_383),
+        16_384..=4_194_303 => (ScalarType::MediumText, 4_194_303),
+        _ => (ScalarType::LongText, 134_217_727),
+    }
+}
+
+fn inferred_string_cast_length(
+    value: &Expression,
+    collation: u16,
+    context: QueryContext<'_>,
+) -> Option<(i32, bool)> {
+    use ScalarType::*;
+
+    if crate::set::is_null_output(value) {
+        return Some((0, false));
+    }
+    let ty = value.scalar_type()?;
+    let literal_length = match value {
+        Expression::Literal(literal) if ty.scalar == Varchar => {
+            let bytes = &literal.bytes;
+            let size = if collation == BINARY_COLLATION {
+                bytes.len()
+            } else if collation == context.connection_collation && context.utf8_connection {
+                std::str::from_utf8(bytes).ok()?.trim_end_matches(' ').chars().count()
+            } else {
+                return None;
+            };
+            Some(size)
+        }
+        Expression::Literal(literal) if ty.scalar == CompactDecimal => {
+            let number = sql_decimal::Decimal::from_sql_text(&literal.bytes).ok()?;
+            Some(number.to_sql_text().len() + 1)
+        }
+        Expression::Literal(_) => return None,
+        Expression::SignedInteger { value, .. } => Some(value.to_string().len()),
+        Expression::UnsignedInteger { value, .. } => Some(value.to_string().len()),
+        Expression::Boolean(_) => Some(1),
+        _ => None,
+    };
+    if let Some(length) = literal_length {
+        return Some((i32::try_from(length).ok()?, true));
+    }
+    let length = match ty.scalar {
+        Integer(integer) => i32::from(ty.precision.max(crate::types::integer_display_precision(integer))),
+        Float32 | UnsignedFloat32 => 12,
+        Float64 | UnsignedFloat64 => 23,
+        Decimal | UnsignedDecimal | CompactDecimal if ty.precision > 0 => {
+            i32::from(ty.precision) + 1 + i32::from(ty.scale > 0)
+        }
+        Decimal | UnsignedDecimal | CompactDecimal => 11,
+        DateTime | MysqlDateTime | Timestamp => 19 + i32::from(ty.scale.max(0)) + i32::from(ty.scale > 0),
+        Time => 10 + i32::from(ty.scale.max(0)) + i32::from(ty.scale > 0),
+        Date | MysqlDate => 10,
+        Year => 4,
+        Bit => (i32::from(if ty.scale > 0 { ty.scale } else { 64 }) + 7) / 8,
+        Varchar | Character | TinyText | Text | MediumText | LongText | Json => {
+            return Some((ty.length, ty.length_in_characters));
+        }
+        Untyped => return None,
+    };
+    Some((length, false))
+}
+
+fn integer_cast_metadata(value: &Expression) -> Option<(i16, bool)> {
+    if crate::set::is_null_output(value) {
+        return Some((0, true));
+    }
+    let ty = value.scalar_type()?;
+    let length = match ty.scalar {
+        ScalarType::Integer(integer) => {
+            let default = crate::types::integer_display_precision(integer);
+            if matches!(value, Expression::SignedInteger { .. } | Expression::UnsignedInteger { .. } | Expression::Boolean(_))
+                && ty.precision > 0
+            {
+                i32::from(ty.precision)
+            } else {
+                i32::from(ty.precision.max(default))
+            }
+        }
+        ScalarType::Character | ScalarType::Varchar => ty.length,
+        ScalarType::Decimal | ScalarType::UnsignedDecimal | ScalarType::CompactDecimal
+            if ty.precision > 0 && ty.scale >= 0 =>
+        {
+            let sign = !matches!(value, Expression::Literal(_)) || ty.scalar != ScalarType::UnsignedDecimal;
+            i32::from(ty.precision) + i32::from(ty.scale > 0) + i32::from(sign)
+        }
+        _ => return None,
+    };
+    Some((i16::try_from(length.min(21)).ok()?, ty.nullable))
 }
 
 fn text_literal(text: &[u8], context: QueryContext<'_>) -> Option<Expression> {

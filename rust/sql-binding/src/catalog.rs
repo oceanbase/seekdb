@@ -34,6 +34,10 @@ pub trait CatalogSnapshot {
     fn window_names_equal(&self, left: &[u8], right: &[u8]) -> bool {
         left.eq_ignore_ascii_case(right)
     }
+
+    fn charset_collation(&self, _name: &[u8]) -> Option<u16> {
+        None
+    }
 }
 
 pub struct Table {

@@ -418,6 +418,9 @@ fn matching_constant_types(left: &Expression, right: &Expression) -> bool {
                 ..
             }),
         ) => true,
+        (Expression::Literal(left), Expression::Literal(right)) => {
+            same_decimal_bound_type(left.ty, right.ty)
+        }
         (Expression::SignedInteger { .. }, Expression::SignedInteger { .. })
         | (Expression::UnsignedInteger { .. }, Expression::UnsignedInteger { .. })
         | (Expression::Boolean(_), Expression::Boolean(_))
@@ -433,9 +436,18 @@ fn matching_constant_types(left: &Expression, right: &Expression) -> bool {
         ) => left
             .scalar_type()
             .zip(right.scalar_type())
-            .is_some_and(|(left, right)| same_comparison_type(left, right)),
+            .is_some_and(|(left, right)| {
+                same_comparison_type(left, right) || same_decimal_bound_type(left, right)
+            }),
         _ => false,
     }
+}
+
+fn same_decimal_bound_type(left: ColumnType, right: ColumnType) -> bool {
+    // The decimal comparison type is independent of the scale of either constant.
+    matches!(left.scalar, ScalarType::Decimal | ScalarType::CompactDecimal)
+        && left.scalar == right.scalar
+        && left.collation == right.collation
 }
 
 #[derive(Default)]

@@ -1,0 +1,56 @@
+CREATE TABLE binding_inferred (id INT PRIMARY KEY, s VARCHAR(16), b VARBINARY(16), n BIGINT);
+INSERT INTO binding_inferred VALUES (1,'é猫🙂',X'6162',16777217),(2,'abc  ',NULL,NULL);
+SELECT id,CAST(s AS CHAR) AS c,CAST(s AS CHAR(0)) AS zero,CAST(n AS CHAR) AS digits
+FROM binding_inferred ORDER BY id;
+id	c	zero	digits
+1	é猫🙂		16777217
+2	abc  		NULL
+SELECT id,HEX(CAST(s AS BINARY(0))) AS zero_bytes,HEX(BINARY s) AS unary_bytes,
+HEX(CAST(s AS BINARY)) AS cast_bytes FROM binding_inferred ORDER BY id;
+id	zero_bytes	unary_bytes	cast_bytes
+1		C3A9E78CABF09F9982	C3A9E78CABF09F9982
+2		6162632020	6162632020
+CREATE TABLE binding_inferred_columns AS SELECT CAST(s AS CHAR(0)) AS c,
+CAST(s AS BINARY) AS b,BINARY s AS ub,CAST(n AS CHAR) AS digits FROM binding_inferred WHERE 1=0;
+SELECT column_name,column_type,is_nullable,character_maximum_length FROM information_schema.columns
+WHERE table_schema=DATABASE() AND table_name='binding_inferred_columns' ORDER BY ordinal_position;
+column_name	column_type	is_nullable	character_maximum_length
+c	varchar(16)	YES	16
+b	varbinary(16)	YES	16
+ub	varbinary(16)	YES	16
+digits	varchar(20)	YES	20
+DROP TABLE binding_inferred_columns;
+CREATE TABLE binding_inferred_literals AS SELECT CAST('é猫🙂' AS CHAR) AS c,
+CAST('é猫🙂' AS BINARY) AS b,CAST('abc  ' AS CHAR) AS trimmed,CAST('abc  ' AS BINARY) AS untrimmed,
+CAST(NULL AS CHAR) AS nil,CAST(-100 AS CHAR) AS n,CAST(12.3400 AS CHAR) AS d,
+CAST('' AS CHAR) AS empty_value WHERE 1=0;
+SELECT column_name,column_type,is_nullable,character_maximum_length FROM information_schema.columns
+WHERE table_schema=DATABASE() AND table_name='binding_inferred_literals' ORDER BY ordinal_position;
+column_name	column_type	is_nullable	character_maximum_length
+c	varchar(3)	NO	3
+b	varbinary(9)	NO	9
+trimmed	varchar(3)	NO	3
+untrimmed	varbinary(5)	NO	5
+nil	varchar(0)	YES	0
+n	varchar(4)	NO	4
+d	varchar(8)	NO	8
+empty_value	varchar(0)	NO	0
+DROP TABLE binding_inferred_literals;
+PREPARE binding_inferred_ps FROM 'SELECT CAST(? AS CHAR) AS c,CAST(? AS BINARY(0)) AS b';
+SET @cast_text=NULL, @cast_bytes=NULL;
+EXECUTE binding_inferred_ps USING @cast_text,@cast_bytes;
+c	b
+NULL	NULL
+SET @cast_text='é猫🙂';
+EXECUTE binding_inferred_ps USING @cast_text,@cast_bytes;
+c	b
+é猫🙂	NULL
+DEALLOCATE PREPARE binding_inferred_ps;
+UPDATE binding_inferred SET b=BINARY s WHERE id=1;
+INSERT INTO binding_inferred VALUES (3,CAST('ab' AS CHAR),CAST('ab' AS BINARY),NULL);
+SELECT id,s,HEX(b) AS bytes FROM binding_inferred ORDER BY id;
+id	s	bytes
+1	é猫🙂	C3A9E78CABF09F9982
+2	abc  	NULL
+3	ab	6162
+DROP TABLE binding_inferred;
