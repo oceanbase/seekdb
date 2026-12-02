@@ -61,13 +61,6 @@ pub struct Node {
     pub(crate) operator: Option<Operator>,
 }
 
-// SAFETY: CXX defines this as an opaque Rust type in the parser bridge.
-// Other bridges may borrow it using the same C++ identity.
-unsafe impl cxx::ExternType for Node {
-    type Id = cxx::type_id!("oceanbase::sql::peg::Node");
-    type Kind = cxx::kind::Opaque;
-}
-
 impl Drop for Node {
     fn drop(&mut self) {
         let mut pending = std::mem::take(&mut self.children);
