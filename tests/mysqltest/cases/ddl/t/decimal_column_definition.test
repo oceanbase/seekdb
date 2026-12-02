@@ -19,4 +19,13 @@ ALTER TABLE decimal_definition ADD wrong_table.v DECIMAL(5,2);
 ALTER TABLE decimal_definition ADD `amount ` DECIMAL(5,2);
 ALTER TABLE decimal_definition ADD decimal_definition.`金额` DECIMAL;
 SELECT column_name, column_type FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name = 'decimal_definition' ORDER BY ordinal_position;
+--error 5252
+ALTER TABLE decimal_definition MODIFY v DECIMAL(7,3) NULL NOT NULL;
+--error 1426
+ALTER TABLE decimal_definition MODIFY v DECIMAL(66,2) NULL NOT NULL;
+ALTER TABLE decimal_definition MODIFY v DECIMAL(5,2);
+INSERT INTO decimal_definition(v) VALUES (NULL);
+SELECT COUNT(*) AS null_rows FROM decimal_definition WHERE v IS NULL;
+ALTER TABLE decimal_definition ADD optional DECIMAL(5,2) NULL;
+SELECT column_name, column_type, is_nullable, column_default FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name = 'decimal_definition' ORDER BY ordinal_position;
 DROP TABLE decimal_definition;

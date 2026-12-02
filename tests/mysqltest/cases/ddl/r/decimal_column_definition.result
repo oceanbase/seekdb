@@ -28,4 +28,20 @@ column_name	column_type
 v	decimal(7,3)
 z	decimal(10,0) unsigned
 金额	decimal(10,0)
+ALTER TABLE decimal_definition MODIFY v DECIMAL(7,3) NULL NOT NULL;
+ERROR HY000: Column 'v' definition is ambiguous. Column has both NULL and NOT NULL attributes
+ALTER TABLE decimal_definition MODIFY v DECIMAL(66,2) NULL NOT NULL;
+ERROR 42000: Too big precision 66 specified for column 'v'. Maximum is 65.
+ALTER TABLE decimal_definition MODIFY v DECIMAL(5,2);
+INSERT INTO decimal_definition(v) VALUES (NULL);
+SELECT COUNT(*) AS null_rows FROM decimal_definition WHERE v IS NULL;
+null_rows
+1
+ALTER TABLE decimal_definition ADD optional DECIMAL(5,2) NULL;
+SELECT column_name, column_type, is_nullable, column_default FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name = 'decimal_definition' ORDER BY ordinal_position;
+column_name	column_type	is_nullable	column_default
+v	decimal(5,2)	YES	NULL
+z	decimal(10,0) unsigned	YES	NULL
+金额	decimal(10,0)	YES	NULL
+optional	decimal(5,2)	YES	NULL
 DROP TABLE decimal_definition;

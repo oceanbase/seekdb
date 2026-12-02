@@ -39,11 +39,17 @@ impl DecimalColumnType {
         enable_decimal_int: bool,
         convert_real_to_decimal: bool,
     ) -> Result<Option<Self>, ColumnTypeError<'_>> {
-        let Some(syntax) = node.declared_type() else { return Ok(None) };
+        let Some(syntax) = node.declared_type() else {
+            return Ok(None);
+        };
         if syntax.name != TypeName::Decimal {
             return Ok(None);
         }
-        let mut precision = if syntax.has_precision { syntax.precision } else { 10 };
+        let mut precision = if syntax.has_precision {
+            syntax.precision
+        } else {
+            10
+        };
         let mut scale = syntax.scale;
         for (parameter, value) in syntax.parameters.iter().zip([&mut precision, &mut scale]) {
             if parameter.kind() == NodeKind::Number {
@@ -65,7 +71,11 @@ impl DecimalColumnType {
         } else {
             DecimalStorage::Signed
         };
-        Ok(Some(Self { ty, storage, zerofill: syntax.zerofill }))
+        Ok(Some(Self {
+            ty,
+            storage,
+            zerofill: syntax.zerofill,
+        }))
     }
 }
 
@@ -101,11 +111,132 @@ pub fn bind_column_name<'a>(
     if name.is_empty() || name.ends_with(b" ") || name.contains(&0xff) {
         return Err(ColumnNameError::Invalid(name));
     }
-    let characters: usize = name.utf8_chunks()
+    let characters: usize = name
+        .utf8_chunks()
         .map(|chunk| chunk.valid().chars().count() + chunk.invalid().len())
         .sum();
     if characters > MAX_CHARACTERS {
         return Err(ColumnNameError::TooLong(name));
     }
     Ok(name)
+}
+
+#[derive(Clone, Copy)]
+pub enum ColumnNullability {
+    Implicit,
+    Nullable,
+    Required,
+}
+
+pub struct ColumnDeclaration<'a> {
+    pub name: &'a [u8],
+    pub decimal: Option<DecimalColumnType>,
+    pub nullability: Option<ColumnNullability>,
+}
+
+pub enum ColumnDeclarationError<'a> {
+    Name(ColumnNameError<'a>),
+    Type(&'a [u8], ColumnTypeError<'a>),
+    ConflictingNullability(&'a [u8]),
+}
+
+impl<'a> ColumnDeclaration<'a> {
+    pub fn bind(
+        node: &'a Node,
+        database: &[u8],
+        table: &[u8],
+        enable_decimal_int: bool,
+        convert_real_to_decimal: bool,
+    ) -> Result<Self, ColumnDeclarationError<'a>> {
+        let definition = node
+            .as_column_definition()
+            .ok_or(ColumnDeclarationError::Name(ColumnNameError::Missing))?;
+        let name = bind_column_name(definition.name, database, table)
+            .map_err(ColumnDeclarationError::Name)?;
+        let decimal = DecimalColumnType::bind(
+            definition.data_type,
+            enable_decimal_int,
+            convert_real_to_decimal,
+        )
+        .map_err(|err| ColumnDeclarationError::Type(name, err))?;
+        let nullability =
+            if decimal.is_some() && definition.generation == sql_parser::ColumnGeneration::None {
+                bind_nullability(name, definition.attributes)?
+            } else {
+                None
+            };
+        Ok(Self {
+            name,
+            decimal,
+            nullability,
+        })
+    }
+}
+
+fn bind_nullability<'a>(
+    name: &'a [u8],
+    attributes: &[Node],
+) -> Result<Option<ColumnNullability>, ColumnDeclarationError<'a>> {
+    let mut nullable = false;
+    let mut required = false;
+    for attr in attributes {
+        match attr.kind() {
+            NodeKind::Nullable => nullable = true,
+            NodeKind::NotNull => required = true,
+            _ => return Ok(None),
+        }
+    }
+    let value = match (nullable, required) {
+        (true, true) => return Err(ColumnDeclarationError::ConflictingNullability(name)),
+        (true, false) => ColumnNullability::Nullable,
+        (false, true) => ColumnNullability::Required,
+        (false, false) => ColumnNullability::Implicit,
+    };
+    Ok(Some(value))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sql_parser::{parse, ParseMode, SqlMode, StackBounds};
+
+    #[test]
+    fn binds_decimal_columns_without_a_schema_adapter() {
+        let parsed = parse(
+            b"CREATE TABLE t (t.v DECIMAL(5,2), z DECIMAL(0,0) ZEROFILL NOT NULL)",
+            SqlMode::default(),
+            ParseMode::Sql,
+            StackBounds {
+                low: 0,
+                high: usize::MAX,
+            },
+        )
+        .unwrap_or_else(|_| panic!("invalid test SQL"));
+        let table = parsed.root().create_table().unwrap();
+        let bind = |node| {
+            ColumnDeclaration::bind(node, b"test", b"t", true, false)
+                .unwrap_or_else(|_| panic!("valid DECIMAL declaration was rejected"))
+        };
+        let first = bind(&table.elements[0]);
+        assert_eq!(first.name, b"v");
+        assert!(matches!(
+            first.nullability,
+            Some(ColumnNullability::Implicit)
+        ));
+        let first = first.decimal.unwrap();
+        assert_eq!((first.ty.precision(), first.ty.scale()), (5, 2));
+        assert!(matches!(first.storage, DecimalStorage::DecimalInt));
+        assert!(!first.zerofill);
+
+        let second = bind(&table.elements[1]);
+        assert_eq!(second.name, b"z");
+        assert!(matches!(
+            second.nullability,
+            Some(ColumnNullability::Required)
+        ));
+        let second = second.decimal.unwrap();
+        assert_eq!((second.ty.precision(), second.ty.scale()), (10, 0));
+        assert!(matches!(second.storage, DecimalStorage::Unsigned));
+        assert!(second.zerofill);
+    }
 }
