@@ -16,6 +16,10 @@ use std::ops::Range;
 
 use crate::{Character, config::AnalyzerKind};
 
+#[expect(
+    clippy::large_enum_variant,
+    reason = "Keep the fixed ngram window inline to avoid a heap allocation per document"
+)]
 pub(super) enum Segmenter {
     Space {
         min: usize,

@@ -144,6 +144,7 @@ impl Property {
     }
 }
 
+#[cfg(feature = "cxx")]
 pub(crate) fn validate_integer_option(name: &[u8], value: i64) -> Result<(), ConfigError> {
     [
         MIN_TOKEN_SIZE,
@@ -164,6 +165,7 @@ impl AnalyzerConfig {
     }
 
     // SQL DDL range-checks integer options in statement order before building JSON.
+    #[cfg(feature = "cxx")]
     pub(crate) fn normalize_ddl(parser: Parser, json: &[u8]) -> Result<String, ConfigError> {
         let config = Self::read(parser, json, true)?;
         let options = match config.kind {
