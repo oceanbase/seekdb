@@ -17,12 +17,8 @@
 #ifndef OB_THREAD_COND_H_
 #define OB_THREAD_COND_H_
 
-#ifdef _WIN32
-#include <condition_variable>
-#include <mutex>
-#else
-#include <pthread.h>
-#endif
+#include "lib/lock/cond.h"
+#include "lib/lock/mutex.h"
 #include "lib/wait_event/ob_wait_event.h"
 #include "lib/ob_define.h"
 #include "lib/lock/ob_lock_guard.h"
@@ -50,38 +46,22 @@ public:
   int lock()
   {
     int ret = OB_SUCCESS;
-    int tmp_ret = 0;
     if (OB_UNLIKELY(!is_inited_)) {
       ret = OB_NOT_INIT;
       COMMON_LOG(WARN, "The thread cond has not been inited, ", K(ret), KCSTRING(lbt()));
-#ifdef _WIN32
     } else {
-      (void)tmp_ret;
       mutex_.lock();
-#else
-    } else if (OB_UNLIKELY(0 != (tmp_ret = pthread_mutex_lock(&mutex_)))) {
-      ret = OB_ERR_SYS;
-      COMMON_LOG(WARN, "Fail to lock pthread mutex, ", K(tmp_ret), K(ret));
-#endif
     }
     return ret;
   }
   int unlock()
   {
     int ret = OB_SUCCESS;
-    int tmp_ret = 0;
     if (OB_UNLIKELY(!is_inited_)) {
       ret = OB_NOT_INIT;
       COMMON_LOG(WARN, "The thread cond has not been inited, ", K(ret), KCSTRING(lbt()));
-#ifdef _WIN32
     } else {
-      (void)tmp_ret;
       mutex_.unlock();
-#else
-    } else if (OB_UNLIKELY(0 != (tmp_ret = pthread_mutex_unlock(&mutex_)))) {
-      ret = OB_ERR_SYS;
-      COMMON_LOG(WARN, "Fail to unlock pthread mutex, ", K(tmp_ret), K(ret));
-#endif
     }
     return ret;
   }
@@ -93,50 +73,29 @@ public:
   int signal()
   {
     int ret = OB_SUCCESS;
-    int tmp_ret = 0;
     if (OB_UNLIKELY(!is_inited_)) {
       ret = OB_NOT_INIT;
       COMMON_LOG(WARN, "The thread cond has not been inited, ", K(ret));
-#ifdef _WIN32
     } else {
-      (void)tmp_ret;
-      cond_.notify_one();
-#else
-    } else if (OB_UNLIKELY(0 != (tmp_ret = pthread_cond_signal(&cond_)))) {
-      ret = OB_ERR_SYS;
-      COMMON_LOG(WARN, "Fail to signal thread cond, ", K(tmp_ret), K(ret));
-#endif
+      cond_.signal();
     }
     return ret;
   }
   int broadcast()
   {
     int ret = OB_SUCCESS;
-    int tmp_ret = 0;
     if (OB_UNLIKELY(!is_inited_)) {
       ret = OB_NOT_INIT;
       COMMON_LOG(WARN, "The thread cond has not been inited, ", K(this), KCSTRING(common::lbt()), K(ret));
-#ifdef _WIN32
     } else {
-      (void)tmp_ret;
-      cond_.notify_all();
-#else
-    } else if (OB_UNLIKELY(0 != (tmp_ret = pthread_cond_broadcast(&cond_)))) {
-      ret = OB_ERR_SYS;
-      COMMON_LOG(WARN, "Fail to broadcast thread cond, ", K(tmp_ret), K(ret));
-#endif
+      cond_.broadcast();
     }
     return ret;
   }
   bool is_inited() { return is_inited_; } //for reuse, no need init again
 private:
-#ifdef _WIN32
-  std::mutex mutex_;
-  std::condition_variable cond_;
-#else
-  pthread_mutex_t mutex_;
-  pthread_cond_t cond_;
-#endif
+  obutil::Mutex mutex_;
+  obutil::Cond cond_;
   int32_t event_no_;
   bool cond_inited_;
   bool mutex_inited_;
