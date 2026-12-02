@@ -17,6 +17,7 @@
 #define USING_LOG_PREFIX SQL_ENG
 #include "sql/engine/graph/graph_edge_row_materializer.h"
 #include "sql/engine/graph/graph_das_access_utils.h"
+#include "sql/engine/graph/graph_feedback_row_desc.h"
 #include "sql/engine/expr/ob_expr_json_func_helper.h"
 #include "lib/utility/ob_smart_call.h"
 
@@ -192,11 +193,23 @@ int GraphEdgeRowMaterializer::materialize_payload(
         // Only its final bytes belong to the edge page, which survives lookup.
         scratch_allocator_.reuse();
         ObExpr *append_expr = desc->payload_exprs_.at(i);
+        const int64_t value_index = append_expr == nullptr ? -1
+            : graph_path_payload_argument_index(append_expr->type_);
         ObString binary;
-        if (OB_ISNULL(append_expr) || append_expr->arg_cnt_ != 3
-            || OB_ISNULL(append_expr->args_[2])) {
+        if (value_index < 0 || append_expr->arg_cnt_ != value_index + 1
+            || OB_ISNULL(append_expr->args_[value_index])) {
           ret = OB_ERR_UNEXPECTED;
-        } else if (OB_FAIL(clear_payload_eval_flags(*append_expr->args_[2], eval_ctx_))) {
+        } else if (OB_FAIL(clear_payload_eval_flags(*append_expr->args_[value_index], eval_ctx_))) {
+        } else if (append_expr->type_ == T_OP_ADD) {
+          ObDatum *increment = nullptr;
+          if (OB_FAIL(append_expr->args_[value_index]->eval(eval_ctx_, increment))) {
+          } else if (OB_ISNULL(increment) || increment->is_null()
+                     || increment->get_int() < 0 || increment->get_int() > 1) {
+            ret = OB_ERR_UNEXPECTED;
+          } else {
+            // Keep only the typed non-null indicator, not the property bytes.
+            cells[i].set_int(increment->get_int());
+          }
         } else if (OB_FAIL(ObJsonExprHelper::get_json_binary(
                        *append_expr, eval_ctx_, json_allocator, 2, binary))) {
         } else if (OB_FAIL(ob_write_string(allocator_, binary, binary))) {

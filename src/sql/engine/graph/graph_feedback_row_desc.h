@@ -17,6 +17,7 @@
 #pragma once
 
 #include "sql/engine/graph/graph_expand_access_desc.h"
+#include "query/engine/expr/ob_item_type.h"
 
 namespace oceanbase
 {
@@ -42,7 +43,7 @@ public:
   int64_t current_key_expr_count_{0};
   int64_t trail_key_expr_begin_{0};
   int64_t trail_key_expr_count_{0};
-  // Optional JSON edge-identity/property arrays follow the fixed fields.
+  // Optional JSON arrays and non-null property counters follow the fixed fields.
   int64_t payload_expr_begin_{0};
   int64_t payload_expr_count_{0};
   int64_t output_expr_count_{0};
@@ -52,6 +53,11 @@ public:
                K_(trail_key_expr_count), K_(payload_expr_begin),
                K_(payload_expr_count), K_(output_expr_count));
 };
+
+// Native DAS evaluates only the edge value/increment, never the recursive
+// accumulator. JSON_ARRAY_APPEND uses argument 2; a zero-seeded count sum uses 1.
+// A negative index means the generated payload is not supported natively.
+int64_t graph_path_payload_argument_index(ObItemType type);
 
 // Native feedback materializes hop count, source/current keys and supported
 // ordered edge-value arrays in the generated recursive row. Keep this predicate

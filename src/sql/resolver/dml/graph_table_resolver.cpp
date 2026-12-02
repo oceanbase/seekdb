@@ -583,12 +583,19 @@ struct GraphRuntimePropertyArray
   TO_STRING_KV(K_(column_id), KP_(array));
 };
 
+struct GraphRuntimePropertyCount
+{
+  uint64_t column_id_ = common::OB_INVALID_ID;
+  GraphNode *count_ = nullptr;
+};
+
 struct GraphRuntimeGroup
 {
   GraphNode *count_ = nullptr;
   GraphNode *identity_array_ = nullptr;
   const ObIArray<GraphRuntimePropertyArray> *property_arrays_ = nullptr;
-  TO_STRING_KV(KP_(count), KP_(identity_array), KP_(property_arrays));
+  const ObIArray<GraphRuntimePropertyCount> *property_counts_ = nullptr;
+  TO_STRING_KV(KP_(count), KP_(identity_array), KP_(property_arrays), KP_(property_counts));
 };
 
 // A step iterator may visit different element mappings in a composed path.
@@ -694,15 +701,63 @@ bool is_exact_shortest_goal_filter(GraphNode *filter,
   return false;
 }
 
+const GraphProperty *counted_nullable_property(
+    GraphNode &node, const GraphSchema &graph, const GraphBinding &edge)
+{
+  const GraphProperty *property = nullptr;
+  if (node.kind() == peg::NodeKind::Count && peg::call_arguments(node).size() == 1) {
+    GraphNode &argument = graph_unparenthesized(peg::call_arguments(node)[0]);
+    if (graph_qualified_column(argument)
+        && graph_name_equal(graph_node_name(*graph_column_qualifier(argument)),
+                            graph_node_name(*edge.variable_))) {
+      property = find_graph_property(graph, edge.element_->id_,
+                                     graph_node_name(*graph_column_name(argument)));
+      const ObColumnSchemaV2 *column = property == nullptr ? nullptr
+          : edge.table_->get_column_schema(property->column_id_);
+      if (column == nullptr || column->is_not_null_for_read()) { property = nullptr; }
+    }
+  }
+  return property;
+}
+
+bool has_nullable_group_count(GraphNode &node, const GraphSchema &graph,
+                              const GraphBinding &edge)
+{
+  if (counted_nullable_property(node, graph, edge) != nullptr) { return true; }
+  for (const auto &child : graph_children(node)) {
+    if (has_nullable_group_count(child, graph, edge)) { return true; }
+  }
+  return false;
+}
+
+GraphNode *non_null_count_increment(GraphRelationBuilder &builder, GraphNode *value)
+{
+  ObArray<GraphNodeRef> arguments;
+  const int ret = arguments.push_back({value});
+  if (ret != OB_SUCCESS) { builder.set_error(ret); return nullptr; }
+  // SQL NULL is excluded, while zero, empty strings and JSON null all count.
+  return builder.binary(peg::BinaryOperator::Subtract, builder.integer(1),
+                         builder.function("isnull", arguments));
+}
+
 int collect_path_projection_requirements(
     GraphNode &node,
     const GraphSchema &graph,
     const GraphBinding &edge,
     bool &need_match_number,
     bool &need_edge_identity,
-    ObIArray<const GraphProperty *> &edge_properties)
+    ObIArray<const GraphProperty *> &edge_properties,
+    ObIArray<const GraphProperty *> &counted_properties)
 {
   int ret = OB_SUCCESS;
+  const GraphProperty *counted = counted_nullable_property(node, graph, edge);
+  if (counted != nullptr) {
+    bool exists = false;
+    for (int64_t i = 0; !exists && i < counted_properties.count(); ++i) {
+      exists = counted_properties.at(i)->column_id_ == counted->column_id_;
+    }
+    if (!exists) { ret = counted_properties.push_back(counted); }
+  }
   if (is_graph_function(node, "matchnum")) {
     need_match_number = true;
     need_edge_identity = true;
@@ -735,7 +790,7 @@ int collect_path_projection_requirements(
     if (graph_child(node, i) != nullptr) {
       ret = collect_path_projection_requirements(
           *graph_child(node, i), graph, edge, need_match_number,
-          need_edge_identity, edge_properties);
+          need_edge_identity, edge_properties, counted_properties);
     }
   }
   return ret;
@@ -933,9 +988,21 @@ private:
         ret = unsupported("an unknown graph property");
       }
     }
+    const GraphProperty *counted = OB_SUCC(ret)
+        ? counted_nullable_property(source, graph_, *group_binding->binding_) : nullptr;
     if (OB_SUCC(ret) && group_binding->runtime_group_ != nullptr) {
       const GraphRuntimeGroup &runtime = *group_binding->runtime_group_;
-      if (source.kind() == peg::NodeKind::Count && runtime.count_ != nullptr) {
+      if (counted != nullptr) {
+        for (int64_t i = 0; runtime.property_counts_ != nullptr
+             && i < runtime.property_counts_->count(); ++i) {
+          const GraphRuntimePropertyCount &candidate = runtime.property_counts_->at(i);
+          if (candidate.column_id_ == counted->column_id_) {
+            result = builder_.clone(*candidate.count_);
+            break;
+          }
+        }
+        if (result == nullptr) { ret = OB_ERR_UNEXPECTED; }
+      } else if (source.kind() == peg::NodeKind::Count && runtime.count_ != nullptr) {
         result = builder_.clone(*runtime.count_);
       } else if (is_graph_function(*argument, "edge_id")
                  && runtime.identity_array_ != nullptr) {
@@ -959,7 +1026,12 @@ private:
         ret = OB_ERR_UNEXPECTED;
       }
     } else if (OB_SUCC(ret) && source.kind() == peg::NodeKind::Count) {
-      result = builder_.integer(group_binding->group_->count());
+      result = builder_.integer(counted == nullptr ? group_binding->group_->count() : 0);
+      for (int64_t i = 0; counted != nullptr && i < group_binding->group_->count(); ++i) {
+        result = builder_.binary(peg::BinaryOperator::Add, result,
+            non_null_count_increment(builder_,
+                builder_.column(group_binding->group_->at(i), counted->column_id_)));
+      }
     } else if (OB_SUCC(ret) && group_binding->group_->empty()) {
       // Match the existing aggregate-on-empty-set result.
       result = builder_.null_value();
@@ -2219,6 +2291,7 @@ int build_recursive_graph_match(GraphRelationBuilder &builder,
   static const char *OTHER_KEY_PREFIX = "__g_other_key_";
   static const char *TRAIL_EDGE_KEY_PREFIX = "__g_trail_edge_key_";
   static const char *EDGE_PROPERTY_PREFIX = "__g_edge_property_";
+  static const char *EDGE_COUNT_PREFIX = "__g_edge_non_null_count_";
   static const ObString EDGE_IDENTITY_NAME = ObString::make_string("__g_edge_identity");
   static const ObString REVERSE_STEPS_NAME = ObString::make_string("__g_reverse_steps");
   const bool keep_orientation = path_desc.direction_ == GraphPathDirection::BOTH
@@ -2262,9 +2335,10 @@ int build_recursive_graph_match(GraphRelationBuilder &builder,
   const bool need_trail_history = path_desc.path_mode_ == GraphPathMode::TRAIL;
   const bool need_edge_history = path_desc.needs_edge_key_history();
   ObSEArray<const GraphProperty *, 4> edge_properties;
+  ObArray<const GraphProperty *> counted_properties;
   if (OB_SUCC(ret) && OB_FAIL(collect_path_projection_requirements(
           projects, graph, edge_pattern, need_match_number,
-          need_edge_identity, edge_properties))) {
+          need_edge_identity, edge_properties, counted_properties))) {
   }
 
   ObSEArray<GraphNodeRef, 32> anchor_exprs;
@@ -2324,6 +2398,12 @@ int build_recursive_graph_match(GraphRelationBuilder &builder,
     }
   }
 
+  for (int64_t i = 0; OB_SUCC(ret) && i < counted_properties.count(); ++i) {
+    if (OB_FAIL(anchor_exprs.push_back({builder.integer(0)}))) {
+    } else if (OB_FAIL(cte_column_names.push_back({
+        builder.internal_identifier(EDGE_COUNT_PREFIX, 0, i)}))) {
+    }
+  }
   if (OB_SUCC(ret) && keep_orientation) {
     if (OB_FAIL(anchor_exprs.push_back(GraphNodeRef{builder.integer(0)}))) {
     } else if (OB_FAIL(cte_column_names.push_back(GraphNodeRef{
@@ -2480,6 +2560,12 @@ int build_recursive_graph_match(GraphRelationBuilder &builder,
       } else if (OB_FAIL(recursive_exprs.push_back(GraphNodeRef{
                      builder.function("json_array_append", arguments)}))) {
       }
+    }
+    for (int64_t i = 0; OB_SUCC(ret) && i < counted_properties.count(); ++i) {
+      ret = recursive_exprs.push_back({builder.binary(peg::BinaryOperator::Add,
+          make_internal_column(builder, frontier_alias, EDGE_COUNT_PREFIX, i),
+          non_null_count_increment(builder,
+              builder.column(edge, counted_properties.at(i)->column_id_)))});
     }
     if (OB_SUCC(ret)) {
       builder.append_condition(builder.binary(peg::BinaryOperator::Less,
@@ -2745,6 +2831,14 @@ int build_recursive_graph_match(GraphRelationBuilder &builder,
       }
     }
     runtime_group.property_arrays_ = &runtime_properties;
+    ObArray<GraphRuntimePropertyCount> runtime_counts;
+    for (int64_t i = 0; OB_SUCC(ret) && i < counted_properties.count(); ++i) {
+      GraphRuntimePropertyCount count;
+      count.column_id_ = counted_properties.at(i)->column_id_;
+      count.count_ = make_internal_column(builder, path_alias, EDGE_COUNT_PREFIX, i);
+      ret = runtime_counts.push_back(count);
+    }
+    runtime_group.property_counts_ = &runtime_counts;
 
     ObSEArray<GraphNodeRef, 8> match_ordering;
     if (need_match_number) {
@@ -3459,7 +3553,8 @@ int ObDMLResolver::resolve_graph_table(const peg::Node &table_wrapper, TableItem
         path_desc.need_path_ = path_desc.path_mode_ == GraphPathMode::TRAIL
             || path_desc.path_mode_ == GraphPathMode::ACYCLIC
             || path_desc.row_shape_ == GraphPathRowShape::PER_STEP
-            || contains_item_type(projects, peg::NodeKind::JsonArrayAgg);
+            || contains_item_type(projects, peg::NodeKind::JsonArrayAgg)
+            || has_nullable_group_count(projects, *graph, bindings.at(quantified_index));
         const bool shortest_feedback_candidate = path_desc.any_shortest_
             && path_desc.shortest_single_segment_
             && path_desc.path_mode_ == GraphPathMode::WALK

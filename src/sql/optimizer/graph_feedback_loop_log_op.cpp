@@ -43,6 +43,24 @@ const char *GRAPH_SEED_VERTEX_ALIAS = "__g_seed_vertex";
 const char *GRAPH_STEP_EDGE_ALIAS = "__g_step_edge";
 const char *GRAPH_STEP_VERTEX_ALIAS = "__g_step_vertex";
 
+bool is_graph_integer_literal(const ObRawExpr *expr, int64_t value)
+{
+  return expr != nullptr && expr->is_const_raw_expr()
+      && static_cast<const ObConstRawExpr *>(expr)->get_value().is_int()
+      && static_cast<const ObConstRawExpr *>(expr)->get_value().get_int() == value;
+}
+
+bool is_graph_count_increment(const ObRawExpr *expr)
+{
+  if (is_graph_integer_literal(expr, 0) || is_graph_integer_literal(expr, 1)) { return true; }
+  const ObRawExpr *test = expr != nullptr && expr->get_expr_type() == T_OP_MINUS
+      && expr->get_param_count() == 2 && is_graph_integer_literal(expr->get_param_expr(0), 1)
+      ? expr->get_param_expr(1) : nullptr;
+  return test != nullptr && test->get_expr_type() == T_OP_IS && test->get_param_count() == 2
+      && test->get_param_expr(1)->is_const_raw_expr()
+      && static_cast<const ObConstRawExpr *>(test->get_param_expr(1))->get_value().is_null();
+}
+
 bool is_reusable_graph_scalar(const ObRawExpr &expr)
 {
   // Determinism alone does not prove that a builtin has no external state or
@@ -583,8 +601,10 @@ bool GraphFeedbackLoopLogOp::can_reuse_adjacency(ObIArray<ObRawExpr *> *paramete
   }
   for (int64_t i = 0; safe && i < path_payload_exprs_.count(); ++i) {
     ObRawExpr *payload = path_payload_exprs_.at(i);
-    safe = payload != nullptr && payload->get_param_count() == 3
-        && OB_SUCCESS == pending.push_back(payload->get_param_expr(2));
+    const int64_t value_index = payload == nullptr ? -1
+        : graph_path_payload_argument_index(payload->get_expr_type());
+    safe = value_index >= 0 && payload->get_param_count() == value_index + 1
+        && OB_SUCCESS == pending.push_back(payload->get_param_expr(value_index));
   }
   // Only pure scalar operations over this edge and statement constants are
   // reusable. Every proven outer parameter enters the cache key; parameters
@@ -620,12 +640,13 @@ int GraphFeedbackLoopLogOp::initialize_path_payloads(ObLogTableScan &edge_scan)
   path_payload_exprs_.reuse();
   const ObSelectStmt *stmt = static_cast<const ObSelectStmt *>(get_stmt());
   const ObSelectStmt *step = stmt == nullptr ? nullptr : stmt->get_set_query(1);
+  const ObSelectStmt *anchor = stmt == nullptr ? nullptr : stmt->get_set_query(0);
   const int64_t payload_begin = GRAPH_FEEDBACK_DEPTH_COLUMN_COUNT
       + expand_access_desc_.source_key_count_ + expand_access_desc_.target_key_count_
       + (path_desc_.needs_edge_key_history()
          ? path_desc_.upper_bound_ * expand_access_desc_.edge_key_count_ : 0);
   if (!native_step_supported_ || path_desc_.path_mode_ != GraphPathMode::WALK) {
-  } else if (OB_ISNULL(step)) {
+  } else if (OB_ISNULL(step) || OB_ISNULL(anchor)) {
     ret = OB_ERR_UNEXPECTED;
   } else {
     for (int64_t i = payload_begin; OB_SUCC(ret) && native_step_supported_
@@ -636,20 +657,37 @@ int GraphFeedbackLoopLogOp::initialize_path_payloads(ObLogTableScan &edge_scan)
               step->get_select_item(i).expr_, expr))) {
       }
       // Recursive CTE select items carry a column conversion to the declared
-      // accumulator type. Only bypass the identity JSON-to-JSON conversion;
+      // accumulator type. Only bypass identity JSON/integer conversions;
       // other conversions must retain the relational execution semantics.
       if (OB_SUCC(ret) && expr != nullptr && expr->get_expr_type() == T_FUN_COLUMN_CONV
           && expr->get_param_count() > 4 && expr->get_param_expr(4) != nullptr
-          && expr->get_result_type().get_type() == ObJsonType
-          && expr->get_param_expr(4)->get_result_type().get_type() == ObJsonType) {
+          && (expr->get_result_type().get_type() == ObJsonType
+              || expr->get_result_type().get_type() == ObIntType)
+          && expr->get_param_expr(4)->get_result_type().get_type()
+              == expr->get_result_type().get_type()) {
         expr = expr->get_param_expr(4);
       }
+      const int64_t value_index = expr == nullptr ? -1
+          : graph_path_payload_argument_index(expr->get_expr_type());
       if (OB_FAIL(ret)) {
-      } else if (expr == nullptr || expr->get_expr_type() != T_FUN_SYS_JSON_ARRAY_APPEND
-                 || expr->get_param_count() != 3) {
+      } else if (value_index < 0 || expr->get_param_count() != value_index + 1) {
         native_step_supported_ = false;
       } else {
-        ObRawExpr *value = expr->get_param_expr(2);
+        if (expr->get_expr_type() == T_OP_ADD) {
+          // COUNT(property) starts at zero and adds a 0/1 non-null indicator.
+          // Other scalar recurrences must keep their relational execution.
+          ObRawExpr *initial = nullptr;
+          if (i >= anchor->get_select_item_size()) {
+            native_step_supported_ = false;
+          } else if (OB_FAIL(ObRawExprUtils::erase_inner_added_exprs(
+              anchor->get_select_item(i).expr_, initial))) {
+          } else {
+            native_step_supported_ = is_graph_integer_literal(initial, 0)
+                && is_graph_count_increment(expr->get_param_expr(value_index))
+                && expr->get_result_type().get_type() == ObIntType;
+          }
+        }
+        ObRawExpr *value = expr->get_param_expr(value_index);
         if (value == nullptr || !value->is_deterministic()
             || value->has_flag(CNT_DYNAMIC_PARAM)) {
           native_step_supported_ = false;

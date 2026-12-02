@@ -166,6 +166,23 @@ int GraphFeedbackRowMaterializer::materialize_path_payloads(
   const GraphFeedbackRowDesc &desc = spec.get_output_row_desc();
   for (int64_t column = 0; OB_SUCC(ret)
        && column < desc.payload_expr_count_; ++column) {
+    ObExpr *output = spec.output_union_exprs_.at(desc.payload_expr_begin_ + column);
+    if (spec.get_path_payload_exprs().at(column)->type_ == T_OP_ADD) {
+      int64_t count = 0;
+      for (int64_t hop = 1; OB_SUCC(ret) && hop < path.count(); ++hop) {
+        const ObNewRow &row = path.at(hop).incoming_edge_payload_.values_;
+        if (OB_UNLIKELY(row.count_ != desc.payload_expr_count_
+                        || row.cells_ == nullptr || !row.cells_[column].is_int())) {
+          ret = OB_ERR_UNEXPECTED;
+        } else {
+          count += row.cells_[column].get_int();
+        }
+      }
+      ObObj value;
+      value.set_int(count);
+      if (OB_SUCC(ret)) { ret = write_value(output, value); }
+      continue;
+    }
     JsonContainerBuilder array(false);
     // The root has no incoming edge. Walking root-to-leaf preserves order
     // and repeated edges; SQL's existing zero-hop wrapper handles [] output.
@@ -178,8 +195,6 @@ int GraphFeedbackRowMaterializer::materialize_path_payloads(
       }
     }
     ObString binary;
-    ObExpr *output = spec.output_union_exprs_.at(
-        desc.payload_expr_begin_ + column);
     if (OB_SUCC(ret)) {
       if (OB_ISNULL(output)) {
         ret = OB_ERR_UNEXPECTED;

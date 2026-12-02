@@ -112,6 +112,7 @@ public:
   { return target_scan_desc_; }
   ExprFixedArray &get_seed_key_exprs() { return seed_key_exprs_; }
   ExprFixedArray &get_path_payload_exprs() { return edge_scan_desc_.payload_exprs_; }
+  const ExprFixedArray &get_path_payload_exprs() const { return edge_scan_desc_.payload_exprs_; }
   const ExprFixedArray &get_seed_key_exprs() const { return seed_key_exprs_; }
   bool has_valid_seed_key_exprs() const
   {

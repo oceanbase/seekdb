@@ -47,6 +47,11 @@ GraphFeedbackRowDesc make_feedback_row_layout(
 }
 } // namespace
 
+int64_t graph_path_payload_argument_index(ObItemType type)
+{
+  return type == T_FUN_SYS_JSON_ARRAY_APPEND ? 2 : type == T_OP_ADD ? 1 : -1;
+}
+
 int GraphFeedbackRowDesc::init(const GraphPathDesc &path_desc,
                                const GraphExpandAccessDesc &access_desc,
                                int64_t output_count)
