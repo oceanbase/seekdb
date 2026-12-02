@@ -2074,6 +2074,15 @@ static int lower_scalar_cast(const OperationBinding &operation, ObResolverParams
   return ret;
 }
 
+static int build_unary_operation(ObRawExprFactory &factory, ObItemType type,
+                                 ObRawExpr *operand, ObOpRawExpr *&node)
+{
+  int ret = OB_SUCCESS;
+  OZ(factory.create_raw_expr(type, node));
+  OZ(node->set_param_expr(operand));
+  return ret;
+}
+
 int BoundExpressions::lower_operation(const binding::OperationBinding &operation, ObRawExpr *&expr)
 {
   using Kind = binding::OperationKind;
@@ -2107,17 +2116,12 @@ int BoundExpressions::lower_operation(const binding::OperationBinding &operation
     } else if (kind == Kind::IsNull || kind == Kind::IsNotNull) {
       OZ(ObRawExprUtils::build_is_not_null_expr(
           *params.expr_factory_, left, kind == Kind::IsNotNull, expr));
-    } else if (kind == Kind::Not || kind == Kind::BitNot) {
-      OZ(params.expr_factory_->create_raw_expr(type, node));
-      OZ(node->set_param_expr(left));
+    } else if (kind == Kind::Not || kind == Kind::BitNot || kind == Kind::Exists
+               || kind == Kind::NotExists || kind == Kind::Any || kind == Kind::All) {
+      OZ(build_unary_operation(*params.expr_factory_, type, left, node));
       if (kind == Kind::Not) {
         OZ(ObRawExprUtils::try_add_bool_expr(node, *params.expr_factory_));
       }
-      OX(expr = node);
-    } else if (kind == Kind::Exists || kind == Kind::NotExists
-               || kind == Kind::Any || kind == Kind::All) {
-      OZ(params.expr_factory_->create_raw_expr(type, node));
-      OZ(node->set_param_expr(left));
       OX(expr = node);
     } else if (kind == Kind::In || kind == Kind::NotIn) {
       ObOpRawExpr *row = nullptr;
@@ -2162,11 +2166,17 @@ static int lower_load_value(const ExpressionBinding &value, const LoadValueBindi
     } else {
       CK(type != T_INVALID);
       ObRawExpr *left = nullptr;
-      ObRawExpr *right = nullptr;
       OZ(lower_value(operation.left, left));
-      OZ(lower_value(operation.right, right));
-      OZ(ObRawExprUtils::build_common_binary_op_expr(
-          *params.expr_factory_, type, left, right, expression));
+      if (operation.kind == OperationKind::BitNot) {
+        ObOpRawExpr *node = nullptr;
+        OZ(build_unary_operation(*params.expr_factory_, type, left, node));
+        OX(expression = node);
+      } else {
+        ObRawExpr *right = nullptr;
+        OZ(lower_value(operation.right, right));
+        OZ(ObRawExprUtils::build_common_binary_op_expr(
+            *params.expr_factory_, type, left, right, expression));
+      }
     }
   }
   return ret;

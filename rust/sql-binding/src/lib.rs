@@ -270,7 +270,7 @@ pub enum Expression {
         precision: i16,
     },
     Arithmetic(Box<Arithmetic>),
-    Bitwise { operator: BitwiseOperator, operands: Box<[Expression]>, ty: ColumnType },
+    Bitwise { operator: BitwiseOperator, operands: Box<[Expression]>, ty: Option<ColumnType> },
     Cast {
         value: Box<Expression>,
         target: CastTarget,

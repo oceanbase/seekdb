@@ -392,7 +392,7 @@ impl<'sql> OperandInput<'sql> {
                 Expression::Bitwise {
                     operator: *operator,
                     operands: values.into_boxed_slice(),
-                    ty: ColumnType {
+                    ty: Some(ColumnType {
                         scalar: ScalarType::Integer(integer),
                         nullable,
                         precision,
@@ -400,7 +400,7 @@ impl<'sql> OperandInput<'sql> {
                         length: i32::from(precision),
                         length_in_characters: false,
                         collation: BINARY_COLLATION,
-                    },
+                    }),
                 }
             }
             Self::Aggregate(aggregate) => return aggregate.bind(scope, context, location, parameters),
@@ -615,7 +615,7 @@ impl Expression {
             } => (ScalarType::Integer(Unsigned(Bits64)), *length, *precision),
             Self::Arithmetic(expression) => return expression.ty,
             Self::Cast { output, .. } => return output.scalar_type(),
-            Self::Bitwise { ty, .. } => return Some(*ty),
+            Self::Bitwise { ty, .. } => return *ty,
             Self::Case(case) => return case.ty,
             Self::Literal(literal) => return Some(literal.ty),
             Self::TemporalLiteral(literal) => return Some(literal.ty()),
@@ -640,7 +640,7 @@ impl Expression {
 }
 
 impl BitwiseOperator {
-    fn from_binary(operator: BinaryOperator) -> Option<Self> {
+    pub(crate) fn from_binary(operator: BinaryOperator) -> Option<Self> {
         Some(match operator {
             BinaryOperator::BitAnd => Self::And,
             BinaryOperator::BitOr => Self::Or,
