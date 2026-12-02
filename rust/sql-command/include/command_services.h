@@ -384,7 +384,17 @@ int32_t apply_creation_column_key(CreateTableElementWriter &writer, size_t slot,
 int32_t publish_creation_column(CreateTableElementWriter &writer, size_t slot, CreationTimestampPosition timestamp) noexcept;
 int32_t publish_creation_hidden_columns(CreateTableElementWriter &writer) noexcept;
 CreationUserColumn creation_user_column(const CreateTableElementWriter &writer) noexcept;
-int32_t apply_creation_table_primary(CreateTableElementWriter &writer, size_t slot, bool heap) noexcept;
+struct DeclaredPrimaryContext;
+struct DeclaredPrimaryMember;
+struct DeclaredPrimaryNullability;
+enum class PrimaryKeyDiagnostic : uint8_t;
+DeclaredPrimaryContext declared_primary_context(const CreateTableElementWriter &writer, size_t slot) noexcept;
+DeclaredPrimaryMember read_declared_primary_member(const CreateTableElementWriter &writer, size_t key, size_t slot) noexcept;
+CreationKeyLength install_declared_primary_member(CreateTableElementWriter &writer, uint64_t id, size_t position, bool measure) noexcept;
+DeclaredPrimaryNullability finish_declared_primary_member(CreateTableElementWriter &writer, uint64_t id, bool record_rowkey) noexcept;
+int32_t apply_declared_primary_options(CreateTableElementWriter &writer, size_t key) noexcept;
+int32_t report_declared_primary_error(const CreateTableElementWriter &writer, size_t key, size_t slot,
+    PrimaryKeyDiagnostic error) noexcept;
 void finalize_creation_column_ids(CreateTableElementWriter &writer, bool has_auto_increment, uint64_t auto_increment) noexcept;
 int32_t bind_creation_query(CreateTableCompileAdapter &ctx, const peg::Node &query, bool specified_columns) noexcept;
 struct CreateTableProjectionWriter;

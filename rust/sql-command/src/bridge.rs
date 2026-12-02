@@ -1398,6 +1398,50 @@ mod ffi {
         visible: bool,
     }
 
+    struct PrimaryKeyTypeFacts {
+        forbid_lob: bool,
+        extension: bool,
+        json: bool,
+        geometry: bool,
+        collection: bool,
+        generated: bool,
+    }
+
+    enum PrimaryKeyDiagnostic {
+        Allowed,
+        WrongType,
+        Json,
+        Spatial,
+        Generated,
+        Duplicate,
+        TooMany,
+        TooLong,
+        WrongLength,
+        Nullable,
+    }
+
+    struct DeclaredPrimaryContext {
+        code: i32,
+        members: usize,
+        rowkeys: usize,
+        max_columns: usize,
+        max_bytes: i64,
+    }
+
+    struct DeclaredPrimaryMember {
+        code: i32,
+        id: u64,
+        column_type: PrimaryKeyTypeFacts,
+        already_rowkey: bool,
+        string: bool,
+        string_lob: bool,
+    }
+
+    struct DeclaredPrimaryNullability {
+        code: i32,
+        explicit_null: bool,
+    }
+
     struct CreationKeyLength {
         code: i32,
         bytes: i64,
@@ -3296,8 +3340,19 @@ mod ffi {
         ) -> i32;
         fn publish_creation_hidden_columns(writer: Pin<&mut CreateTableElementWriter>) -> i32;
         fn creation_user_column(writer: &CreateTableElementWriter) -> CreationUserColumn;
-        fn apply_creation_table_primary(
-            writer: Pin<&mut CreateTableElementWriter>, slot: usize, heap: bool,
+        fn declared_primary_context(writer: &CreateTableElementWriter, slot: usize) -> DeclaredPrimaryContext;
+        fn read_declared_primary_member(
+            writer: &CreateTableElementWriter, key: usize, slot: usize,
+        ) -> DeclaredPrimaryMember;
+        fn install_declared_primary_member(
+            writer: Pin<&mut CreateTableElementWriter>, id: u64, position: usize, measure: bool,
+        ) -> CreationKeyLength;
+        fn finish_declared_primary_member(
+            writer: Pin<&mut CreateTableElementWriter>, id: u64, record_rowkey: bool,
+        ) -> DeclaredPrimaryNullability;
+        fn apply_declared_primary_options(writer: Pin<&mut CreateTableElementWriter>, key: usize) -> i32;
+        fn report_declared_primary_error(
+            writer: &CreateTableElementWriter, key: usize, slot: usize, error: PrimaryKeyDiagnostic,
         ) -> i32;
         fn finalize_creation_column_ids(
             writer: Pin<&mut CreateTableElementWriter>, has_auto_increment: bool, auto_increment: u64,
@@ -3910,6 +3965,7 @@ mod ffi {
             max_length: usize,
         ) -> CreationProjectionNameCheck;
         fn apply_creation_projections(writer: Pin<&mut CreateTableProjectionWriter>, count: usize) -> i32;
+        fn check_primary_key_type(facts: PrimaryKeyTypeFacts) -> PrimaryKeyDiagnostic;
         fn bind_implicit_partition_key(
             reader: &ImplicitPartitionKeyReader, column_count: usize, require_primary_key: bool,
         ) -> ImplicitKeyPlan;
@@ -7888,6 +7944,80 @@ struct TableElementOrder(Vec<(usize, TableElementEffect)>);
 
 struct TableElementWire<'a>(Pin<&'a mut ffi::CreateTableElementWriter>);
 
+impl From<ffi::PrimaryKeyTypeFacts> for crate::primary_key::TypeFacts {
+    fn from(facts: ffi::PrimaryKeyTypeFacts) -> Self {
+        Self {
+            forbid_lob: facts.forbid_lob,
+            extension: facts.extension,
+            json: facts.json,
+            geometry: facts.geometry,
+            collection: facts.collection,
+            generated: facts.generated,
+        }
+    }
+}
+
+impl From<crate::primary_key::Diagnostic> for ffi::PrimaryKeyDiagnostic {
+    fn from(error: crate::primary_key::Diagnostic) -> Self {
+        use crate::primary_key::Diagnostic;
+        match error {
+            Diagnostic::WrongType => Self::WrongType,
+            Diagnostic::Json => Self::Json,
+            Diagnostic::Spatial => Self::Spatial,
+            Diagnostic::Generated => Self::Generated,
+            Diagnostic::Duplicate => Self::Duplicate,
+            Diagnostic::TooMany => Self::TooMany,
+            Diagnostic::TooLong => Self::TooLong,
+            Diagnostic::WrongLength => Self::WrongLength,
+            Diagnostic::Nullable => Self::Nullable,
+        }
+    }
+}
+
+fn check_primary_key_type(facts: ffi::PrimaryKeyTypeFacts) -> ffi::PrimaryKeyDiagnostic {
+    match crate::primary_key::column_type(facts.into()) {
+        Ok(()) => ffi::PrimaryKeyDiagnostic::Allowed,
+        Err(error) => error.into(),
+    }
+}
+
+struct DeclaredPrimaryWire<'a> {
+    writer: Pin<&'a mut ffi::CreateTableElementWriter>,
+    key: usize,
+}
+
+impl crate::primary_key::Writer for DeclaredPrimaryWire<'_> {
+    type Error = i32;
+
+    fn member(&self, slot: usize) -> Result<crate::primary_key::Member, i32> {
+        let member = ffi::read_declared_primary_member(&self.writer, self.key, slot);
+        service_result(member.code)?;
+        Ok(crate::primary_key::Member {
+            id: member.id,
+            column_type: member.column_type.into(),
+            already_rowkey: member.already_rowkey,
+            string: member.string,
+            string_lob: member.string_lob,
+        })
+    }
+
+    fn install(&mut self, id: u64, position: Option<usize>, measure: bool) -> Result<i64, i32> {
+        let result = ffi::install_declared_primary_member(self.writer.as_mut(), id, position.unwrap_or(0), measure);
+        service_result(result.code)?;
+        Ok(result.bytes)
+    }
+
+    fn finish_member(&mut self, id: u64, record_rowkey: bool) -> Result<bool, i32> {
+        let result = ffi::finish_declared_primary_member(self.writer.as_mut(), id, record_rowkey);
+        service_result(result.code)?;
+        Ok(result.explicit_null)
+    }
+
+    fn apply_options(&mut self) -> Result<(), i32> {
+        service_result(ffi::apply_declared_primary_options(self.writer.as_mut(), self.key))
+    }
+}
+
 impl From<ffi::CreationStorageLimits> for crate::table_elements::StorageLimits {
     fn from(limits: ffi::CreationStorageLimits) -> Self {
         Self {
@@ -8013,7 +8143,25 @@ impl crate::table_elements::Writer for TableElementWire<'_> {
     }
 
     fn apply_table_primary(&mut self, slot: usize, heap: bool) -> Result<(), i32> {
-        service_result(ffi::apply_creation_table_primary(self.0.as_mut(), slot, heap))
+        use crate::primary_key::{apply, Context, Error, Layout};
+
+        let ctx = ffi::declared_primary_context(&self.0, slot);
+        service_result(ctx.code)?;
+        let context = Context {
+            members: ctx.members,
+            rowkeys: ctx.rowkeys,
+            max_columns: ctx.max_columns,
+            max_bytes: ctx.max_bytes,
+            layout: if heap { Layout::Heap } else { Layout::Index },
+        };
+        let result = apply(context, &mut DeclaredPrimaryWire { writer: self.0.as_mut(), key: slot });
+        match result {
+            Ok(()) => Ok(()),
+            Err(Error::Service(code)) => Err(code),
+            Err(Error::Member { slot: member, diagnostic }) => {
+                service_result(ffi::report_declared_primary_error(&self.0, slot, member, diagnostic.into()))
+            }
+        }
     }
 
     fn finish_columns(&mut self, auto_increment: Option<u64>) {

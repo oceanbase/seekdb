@@ -31,7 +31,7 @@ using namespace share::schema;
 using namespace omt;
 namespace sql
 {
-ObCreateViewResolver::ObCreateViewResolver(ObResolverParams &params) : ObCreateTableResolverBase(params)
+ObCreateViewResolver::ObCreateViewResolver(ObResolverParams &params) : ObDDLResolver(params)
 {
 }
 

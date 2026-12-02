@@ -58,6 +58,8 @@ struct BoundPartition;
 struct BoundPartitionLevel;
 struct BoundPartitionElement;
 struct PartitionValuePlan;
+struct PrimaryKeyTypeFacts;
+enum class PrimaryKeyDiagnostic : uint8_t;
 }
 typedef common::hash::ObPlacementHashSet<share::schema::ObColumnNameHashWrapper, common::OB_MAX_COLUMN_NUMBER> ObReducedVisibleColSet;
 struct PartitionInfo
@@ -181,6 +183,8 @@ public:
                                const bool is_byte_length = false);
   static int rewrite_text_length_mysql(ObObjType &type, int32_t &length);
   // check whether the column is allowed to be primary key.
+  static command::PrimaryKeyTypeFacts primary_key_type_facts(const ObColumnSchemaV2 &column_schema);
+  static int report_primary_key_diagnostic(command::PrimaryKeyDiagnostic diagnostic, const ObString &name);
   int check_add_column_as_pk_allowed(const ObColumnSchemaV2 &column_schema);
   static bool is_valid_prefix_key_type(
       const common::ObObjTypeClass column_type_class);

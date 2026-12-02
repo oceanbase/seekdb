@@ -17,7 +17,7 @@
 #ifndef _OB_CREATE_TABLE_RESOLVER_H
 #define _OB_CREATE_TABLE_RESOLVER_H 1
 #include "sql/resolver/ddl/ob_create_table_stmt.h"
-#include "sql/resolver/ddl/ob_create_table_resolver_base.h"
+#include "sql/resolver/ddl/ob_ddl_resolver.h"
 #include "lib/container/ob_se_array.h"
 #include "share/ob_rpc_struct.h"
 #include "share/schema/ob_schema_struct.h"
@@ -40,7 +40,7 @@ struct CreationElementPlan;
 struct TableElementOrder;
 }
 
-class ObCreateTableResolver: public ObCreateTableResolverBase
+class ObCreateTableResolver: public ObDDLResolver
 {
 public:
   //store generated column and its' dependent expr.
@@ -75,10 +75,8 @@ private:
   // function members
   uint64_t gen_column_id();
   int64_t get_primary_key_size() const;
-  int add_primary_key_part(const common::ObString &column_name, common::ObArray<ObColumnResolveStat> &stats, int64_t &pk_data_length);
   int add_hidden_tablet_seq_col();
   int apply_primary_key_options(const command::CreationPrimaryKey &key);
-  int apply_table_primary_key(const command::CreationPrimaryKey &key, common::ObArray<ObColumnResolveStat> &stats);
   int apply_table_element_plan(
       const command::CreationElementPlan &plan, const command::TableElementOrder &order, rust::Vec<size_t> &indexes);
   int bind_ctas_query(const peg::Node &query, bool specified_columns);
@@ -99,8 +97,6 @@ private:
 
   typedef common::hash::ObPlacementHashSet<uint64_t, common::OB_MAX_USER_DEFINED_COLUMNS_COUNT> VPColumnIdHashSet;
   int add_inner_index_for_heap_gtt();
-  int apply_heap_primary_key(const command::CreationPrimaryKey &key,
-                                            common::ObArray<ObColumnResolveStat> &stats);
   int apply_implicit_index_columns(const rust::Vec<command::IndexColumnName> &columns,
                                    ObTableSchema &table_schema, ObString &first_column_name);
   int check_building_domain_index_legal();

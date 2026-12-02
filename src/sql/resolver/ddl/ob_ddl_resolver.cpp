@@ -253,36 +253,52 @@ int ObDDLResolver::append_multivalue_args(
   return ret;
 }
 
-// check whether the column is allowed to be selected as part of primary key.
-int ObDDLResolver::check_add_column_as_pk_allowed(const ObColumnSchemaV2 &column_schema) {
-  int ret = OB_SUCCESS;
-  if (column_schema.is_key_forbid_lob()) {
-    ret = OB_ERR_WRONG_KEY_COLUMN;
-    LOG_USER_ERROR(OB_ERR_WRONG_KEY_COLUMN, column_schema.get_column_name_str().length(), column_schema.get_column_name_str().ptr());
-    SQL_RESV_LOG(WARN, "BLOB, TEXT column can't be primary key", K(ret), K(column_schema));
-  } else if (ob_is_extend(column_schema.get_data_type())) {
-    ret = OB_ERR_WRONG_KEY_COLUMN;
-    LOG_USER_ERROR(OB_ERR_WRONG_KEY_COLUMN, column_schema.get_column_name_str().length(), column_schema.get_column_name_str().ptr());
-    SQL_RESV_LOG(WARN, "udt column can't be primary key", K(ret), K(column_schema));
-  } else if (ob_is_json_tc(column_schema.get_data_type())) {
-    ret = OB_ERR_JSON_USED_AS_KEY;
-    LOG_USER_ERROR(OB_ERR_JSON_USED_AS_KEY, column_schema.get_column_name_str().length(), column_schema.get_column_name_str().ptr());
-    SQL_RESV_LOG(WARN, "JSON column can't be primary key", K(ret), K(column_schema));
-  } else if (ob_is_geometry(column_schema.get_data_type())) {
-    ret = OB_ERR_SPATIAL_UNIQUE_INDEX;
-    LOG_USER_ERROR(OB_ERR_SPATIAL_UNIQUE_INDEX);
-    SQL_RESV_LOG(WARN, "GEO column can't be primary key", K(ret), K(column_schema));
-  } else if (ob_is_collection_sql_type(column_schema.get_data_type())) {
-    ret = OB_ERR_WRONG_KEY_COLUMN;
-    LOG_USER_ERROR(OB_ERR_WRONG_KEY_COLUMN, column_schema.get_column_name_str().length(), column_schema.get_column_name_str().ptr());
-    SQL_RESV_LOG(WARN, "Vector/Array column can't be primary key", K(ret), K(column_schema));
-  } else if (column_schema.is_generated_column()) {
-    ret = OB_ERR_UNSUPPORTED_ACTION_ON_GENERATED_COLUMN;
-    LOG_USER_ERROR(OB_ERR_UNSUPPORTED_ACTION_ON_GENERATED_COLUMN,
-                  "Defining a generated column as primary key");
-    SQL_RESV_LOG(WARN, "virtual and stored generated column can't be primary key", K(ret), K(column_schema));
+command::PrimaryKeyTypeFacts ObDDLResolver::primary_key_type_facts(const ObColumnSchemaV2 &column)
+{
+  const auto type = column.get_data_type();
+  return {column.is_key_forbid_lob(), ob_is_extend(type), ob_is_json_tc(type),
+          ob_is_geometry(type), ob_is_collection_sql_type(type), column.is_generated_column()};
+}
+
+int ObDDLResolver::report_primary_key_diagnostic(command::PrimaryKeyDiagnostic diagnostic, const ObString &name)
+{
+  using Diagnostic = command::PrimaryKeyDiagnostic;
+  switch (diagnostic) {
+    case Diagnostic::Allowed:
+      return OB_SUCCESS;
+    case Diagnostic::WrongType:
+    case Diagnostic::WrongLength:
+      LOG_USER_ERROR(OB_ERR_WRONG_KEY_COLUMN, name.length(), name.ptr());
+      return OB_ERR_WRONG_KEY_COLUMN;
+    case Diagnostic::Json:
+      LOG_USER_ERROR(OB_ERR_JSON_USED_AS_KEY, name.length(), name.ptr());
+      return OB_ERR_JSON_USED_AS_KEY;
+    case Diagnostic::Spatial:
+      LOG_USER_ERROR(OB_ERR_SPATIAL_UNIQUE_INDEX);
+      return OB_ERR_SPATIAL_UNIQUE_INDEX;
+    case Diagnostic::Generated:
+      LOG_USER_ERROR(OB_ERR_UNSUPPORTED_ACTION_ON_GENERATED_COLUMN,
+                    "Defining a generated column as primary key");
+      return OB_ERR_UNSUPPORTED_ACTION_ON_GENERATED_COLUMN;
+    case Diagnostic::Duplicate:
+      LOG_USER_ERROR(OB_ERR_COLUMN_DUPLICATE, name.length(), name.ptr());
+      return OB_ERR_COLUMN_DUPLICATE;
+    case Diagnostic::TooMany:
+      LOG_USER_ERROR(OB_ERR_TOO_MANY_ROWKEY_COLUMNS, OB_USER_MAX_ROWKEY_COLUMN_NUMBER);
+      return OB_ERR_TOO_MANY_ROWKEY_COLUMNS;
+    case Diagnostic::TooLong:
+      LOG_USER_ERROR(OB_ERR_TOO_LONG_KEY_LENGTH, OB_MAX_USER_ROW_KEY_LENGTH);
+      return OB_ERR_TOO_LONG_KEY_LENGTH;
+    case Diagnostic::Nullable:
+      return OB_ERR_PRIMARY_CANT_HAVE_NULL;
   }
-  return ret;
+  return OB_ERR_UNEXPECTED;
+}
+
+int ObDDLResolver::check_add_column_as_pk_allowed(const ObColumnSchemaV2 &column_schema)
+{
+  return report_primary_key_diagnostic(command::check_primary_key_type(primary_key_type_facts(column_schema)),
+      column_schema.get_column_name_str());
 }
 
 namespace command

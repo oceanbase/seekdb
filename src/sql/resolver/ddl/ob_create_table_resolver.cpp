@@ -39,7 +39,7 @@ using namespace omt;
 namespace sql
 {
 ObCreateTableResolver::ObCreateTableResolver(ObResolverParams &params)
-    : ObCreateTableResolverBase(params),
+    : ObDDLResolver(params),
       cur_column_id_(OB_APP_MIN_COLUMN_ID - 1),
       primary_keys_(),
       column_name_set_(),
@@ -65,42 +65,6 @@ uint64_t ObCreateTableResolver::gen_column_id()
 int64_t ObCreateTableResolver::get_primary_key_size() const
 {
   return primary_keys_.count();
-}
-
-int ObCreateTableResolver::add_primary_key_part(const ObString &column_name,
-                                                ObArray<ObColumnResolveStat> &stats,
-                                                int64_t &pk_data_length)
-{
-  int ret = OB_SUCCESS;
-  ObCreateTableStmt *create_table_stmt = static_cast<ObCreateTableStmt*>(stmt_);
-  ObColumnSchemaV2 *col = NULL;
-  if (OB_ISNULL(create_table_stmt)) {
-    ret = OB_NOT_INIT;
-    SQL_RESV_LOG(WARN, "stmt is null", KP(create_table_stmt), K(ret));
-  } else if (OB_FAIL(ObCreateTableResolverBase::add_primary_key_part(column_name,
-                                                              create_table_stmt->get_create_table_arg().schema_,
-                                                              primary_keys_.count(),
-                                                              pk_data_length,
-                                                              col))) {
-  } else if (OB_FAIL(primary_keys_.push_back(col->get_column_id()))) {
-  } else {
-    // Primary key columns cannot be set null or default null; the following
-    // check enforces that rule during create table.
-    ObColumnResolveStat *stat = NULL;
-    for (int64_t i = 0; NULL == stat && OB_SUCC(ret) && i < stats.count(); ++i) {
-      if (stats.at(i).column_id_ == col->get_column_id()) {
-        stat = &stats.at(i);
-      }
-    }
-    if (OB_FAIL(ret)) {
-    } else if (OB_ISNULL(stat)) {
-      ret = OB_ERR_UNEXPECTED;
-      SQL_RESV_LOG(WARN, "fail to find column stat", K(ret), K(column_name));
-    } else if (stat->is_set_null_ || (stat->is_set_default_value_ && col->get_cur_default_value().is_null())) {
-      ret = OB_ERR_PRIMARY_CANT_HAVE_NULL;
-    }
-  }
-  return ret;
 }
 
 int ObCreateTableResolver::add_hidden_tablet_seq_col()
@@ -860,21 +824,6 @@ int ObCreateTableResolver::apply_primary_key_options(const command::CreationPrim
       syntax_text(key.comment)) : OB_SUCCESS;
 }
 
-int ObCreateTableResolver::apply_table_primary_key(const command::CreationPrimaryKey &key,
-                                                    ObArray<ObColumnResolveStat> &stats)
-{
-  int ret = OB_SUCCESS;
-  int64_t pk_data_length = 0;
-  for (const auto &column : key.columns) {
-    if (OB_FAIL(ret)) {
-      break;
-    }
-    OZ(add_primary_key_part(syntax_text(column.text), stats, pk_data_length));
-  }
-  OZ(apply_primary_key_options(key));
-  return ret;
-}
-
 int ObCreateTableResolver::get_resolve_stats_from_table_schema(
     const ObTableSchema &table_schema,
     ObArray<ObColumnResolveStat> &stats)
@@ -1090,13 +1039,109 @@ struct CreateTableElementWriter
     return {ret, present};
   }
 
-  int apply_table_primary(size_t slot, bool heap)
+  DeclaredPrimaryContext declared_primary_context(size_t key) const
   {
-    if (slot >= plan.primary_keys.size()) {
+    if (resolver.stmt_ == nullptr || resolver.session_info_ == nullptr) {
+      return {OB_NOT_INIT, 0, 0, 0, 0};
+    }
+    if (key >= plan.primary_keys.size()) {
+      return {OB_ERR_UNEXPECTED, 0, 0, 0, 0};
+    }
+    return {OB_SUCCESS, plan.primary_keys[key].columns.size(),
+        static_cast<size_t>(resolver.get_primary_key_size()),
+        OB_USER_MAX_ROWKEY_COLUMN_NUMBER, OB_MAX_USER_ROW_KEY_LENGTH};
+  }
+
+  DeclaredPrimaryMember read_declared_primary_member(size_t key, size_t slot) const
+  {
+    DeclaredPrimaryMember member{};
+    if (key >= plan.primary_keys.size() || slot >= plan.primary_keys[key].columns.size()) {
+      member.code = OB_ERR_UNEXPECTED;
+    } else {
+      const ObString name(syntax_text(plan.primary_keys[key].columns[slot].text));
+      const auto *column = schema.get_column_schema(name);
+      if (column == nullptr) {
+        member.code = OB_ERR_KEY_COLUMN_DOES_NOT_EXITS;
+        LOG_USER_ERROR(OB_ERR_KEY_COLUMN_DOES_NOT_EXITS, name.length(), name.ptr());
+      } else {
+        member.id = column->get_column_id();
+        member.column_type = resolver.primary_key_type_facts(*column);
+        member.already_rowkey = column->get_rowkey_position() > 0;
+        member.string = column->is_string_type();
+        member.string_lob = column->is_string_lob();
+      }
+    }
+    return member;
+  }
+
+  CreationKeyLength install_declared_primary_member(uint64_t id, size_t position, bool measure)
+  {
+    int ret = OB_SUCCESS;
+    CreationKeyLength result{};
+    auto *column = schema.get_column_schema(id);
+    if (OB_ISNULL(column)) {
+      ret = OB_ERR_UNEXPECTED;
+    } else {
+      if (position == 0) {
+        column->add_column_flag(HEAP_TABLE_PRIMARY_KEY_FLAG);
+      }
+      column->set_nullable(false);
+      column->set_rowkey_position(position);
+      if (position != 0) {
+        OZ(schema.set_rowkey_info(*column));
+      }
+      if (OB_SUCC(ret) && measure) {
+        OZ(column->get_byte_length(result.bytes, false));
+      }
+    }
+    result.code = ret;
+    return result;
+  }
+
+  DeclaredPrimaryNullability finish_declared_primary_member(uint64_t id, bool record_rowkey)
+  {
+    int ret = OB_SUCCESS;
+    DeclaredPrimaryNullability result{};
+    if (record_rowkey) {
+      OZ(resolver.primary_keys_.push_back(id));
+    }
+    const auto *column = schema.get_column_schema(id);
+    CK(OB_NOT_NULL(column));
+    if (OB_SUCC(ret)) {
+      for (int64_t i = 0; i < stats.count(); ++i) {
+        const auto &stat = stats.at(i);
+        if (stat.column_id_ == id) {
+          result.explicit_null = stat.is_set_null_
+              || (stat.is_set_default_value_ && column->get_cur_default_value().is_null());
+          return result;
+        }
+      }
+      ret = OB_ERR_UNEXPECTED;
+    }
+    result.code = ret;
+    return result;
+  }
+
+  int apply_declared_primary_options(size_t key)
+  {
+    return key < plan.primary_keys.size()
+        ? resolver.apply_primary_key_options(plan.primary_keys[key]) : OB_ERR_UNEXPECTED;
+  }
+
+  int report_declared_primary_error(size_t key, size_t slot, PrimaryKeyDiagnostic error) const
+  {
+    if (key >= plan.primary_keys.size() || slot >= plan.primary_keys[key].columns.size()) {
       return OB_ERR_UNEXPECTED;
     }
-    return heap ? resolver.apply_heap_primary_key(plan.primary_keys[slot], stats)
-                : resolver.apply_table_primary_key(plan.primary_keys[slot], stats);
+    ObString name(syntax_text(plan.primary_keys[key].columns[slot].text));
+    if (error == PrimaryKeyDiagnostic::WrongType || error == PrimaryKeyDiagnostic::Json) {
+      const auto *column = schema.get_column_schema(name);
+      if (column == nullptr) {
+        return OB_ERR_UNEXPECTED;
+      }
+      name = column->get_column_name_str();
+    }
+    return resolver.report_primary_key_diagnostic(error, name);
   }
 
   void finalize_columns(bool has_auto_increment, uint64_t auto_increment)
@@ -1195,9 +1240,37 @@ CreationUserColumn creation_user_column(const CreateTableElementWriter &writer) 
   return writer.user_column();
 }
 
-int32_t apply_creation_table_primary(CreateTableElementWriter &writer, size_t slot, bool heap) noexcept
+DeclaredPrimaryContext declared_primary_context(const CreateTableElementWriter &writer, size_t slot) noexcept
 {
-  return writer.apply_table_primary(slot, heap);
+  return writer.declared_primary_context(slot);
+}
+
+DeclaredPrimaryMember read_declared_primary_member(const CreateTableElementWriter &writer, size_t key, size_t slot) noexcept
+{
+  return writer.read_declared_primary_member(key, slot);
+}
+
+CreationKeyLength install_declared_primary_member(
+    CreateTableElementWriter &writer, uint64_t id, size_t position, bool measure) noexcept
+{
+  return writer.install_declared_primary_member(id, position, measure);
+}
+
+DeclaredPrimaryNullability finish_declared_primary_member(
+    CreateTableElementWriter &writer, uint64_t id, bool record_rowkey) noexcept
+{
+  return writer.finish_declared_primary_member(id, record_rowkey);
+}
+
+int32_t apply_declared_primary_options(CreateTableElementWriter &writer, size_t key) noexcept
+{
+  return writer.apply_declared_primary_options(key);
+}
+
+int32_t report_declared_primary_error(const CreateTableElementWriter &writer, size_t key, size_t slot,
+    PrimaryKeyDiagnostic error) noexcept
+{
+  return writer.report_declared_primary_error(key, slot, error);
 }
 
 void finalize_creation_column_ids(CreateTableElementWriter &writer, bool has_auto_increment, uint64_t auto_increment) noexcept
@@ -2110,71 +2183,6 @@ int ObCreateTableResolver::check_building_domain_index_legal()
       }
     }
   }
-  return ret;
-}
-
-int ObCreateTableResolver::apply_heap_primary_key(const command::CreationPrimaryKey &key,
-                                                                  ObArray<ObColumnResolveStat> &stats)
-{
-  int ret = OB_SUCCESS;
-  const auto &columns = key.columns;
-  for (const auto &column : columns) {
-    if (OB_FAIL(ret)) {
-      break;
-    }
-    const ObString column_name(syntax_text(column.text));
-    ObColumnSchemaV2 *col = NULL;
-    ObCreateTableStmt *create_table_stmt = static_cast<ObCreateTableStmt*>(stmt_);
-    ObTableSchema &table_schema = create_table_stmt->get_create_table_arg().schema_;
-    int64_t length = 0;
-    int64_t index_data_length = 0;
-
-    if (OB_FAIL(ret)) {
-    } else if (OB_ISNULL(create_table_stmt)) {
-      ret = OB_NOT_INIT;
-      SQL_RESV_LOG(WARN, "stmt is null", KP(create_table_stmt), K(ret));
-    } else if (OB_ISNULL(session_info_)) {
-      ret = OB_NOT_INIT;
-      SQL_RESV_LOG(WARN, "session is null", KP(session_info_), K(ret));
-    } else if (OB_ISNULL(col = table_schema.get_column_schema(column_name))) {
-      ret = OB_ERR_KEY_COLUMN_DOES_NOT_EXITS;
-      LOG_USER_ERROR(OB_ERR_KEY_COLUMN_DOES_NOT_EXITS, column_name.length(), column_name.ptr());
-      SQL_RESV_LOG(WARN, "column does not exists", K(ret), K(column_name));
-    } else if (OB_FAIL(check_add_column_as_pk_allowed(*col))) {
-    } else if (ob_is_collection_sql_type(col->get_data_type())) {
-      ret = OB_NOT_SUPPORTED;
-      LOG_USER_ERROR(OB_NOT_SUPPORTED, "create primary key on vector column is");
-    } else if (columns.size() > OB_USER_MAX_ROWKEY_COLUMN_NUMBER) {
-      ret = OB_ERR_TOO_MANY_ROWKEY_COLUMNS;
-      LOG_USER_ERROR(OB_ERR_TOO_MANY_ROWKEY_COLUMNS, OB_USER_MAX_ROWKEY_COLUMN_NUMBER);
-    } else if (OB_FALSE_IT(col->add_column_flag(HEAP_TABLE_PRIMARY_KEY_FLAG))
-            || OB_FALSE_IT(col->set_nullable(false))
-            || OB_FALSE_IT(col->set_rowkey_position(0))){
-    } else if (col->is_string_lob() || !col->is_string_type()) {
-      /* do nothing */
-    } else if (OB_FAIL(col->get_byte_length(length, false))) {
-    } else if ((index_data_length += length) > OB_MAX_USER_ROW_KEY_LENGTH) {
-      ret = OB_ERR_TOO_LONG_KEY_LENGTH;
-      LOG_USER_ERROR(OB_ERR_TOO_LONG_KEY_LENGTH, OB_MAX_USER_ROW_KEY_LENGTH);
-    } else if (index_data_length <= 0) {
-      ret = OB_ERR_WRONG_KEY_COLUMN;
-      LOG_USER_ERROR(OB_ERR_WRONG_KEY_COLUMN, column_name.length(), column_name.ptr());
-    }
-    ObColumnResolveStat *stat = NULL;
-    for (int64_t i = 0; NULL == stat && OB_SUCC(ret) && i < stats.count(); ++i) {
-      if (stats.at(i).column_id_ == col->get_column_id()) {
-        stat = &stats.at(i);
-      }
-    }
-    if (OB_FAIL(ret)) {
-    } else if (OB_ISNULL(stat)) {
-      ret = OB_ERR_UNEXPECTED;
-      SQL_RESV_LOG(WARN, "fail to find column stat", K(ret), K(column_name));
-    } else if (stat->is_set_null_ || (stat->is_set_default_value_ && col->get_cur_default_value().is_null())) {
-      ret = OB_ERR_PRIMARY_CANT_HAVE_NULL;
-    }
-  }
-  OZ(apply_primary_key_options(key));
   return ret;
 }
 
