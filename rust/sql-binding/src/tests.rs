@@ -506,6 +506,23 @@ fn values_query_exposes_integer_rows_and_ordinal_column_names() {
 }
 
 #[test]
+fn unnest_matches_column_names_to_arguments_and_rejects_partial_aliases() {
+    for (sql, name, columns) in [
+        ("SELECT * FROM UNNEST([1],[2])", "unnest", ["unnest","unnest"]),
+        ("SELECT * FROM UNNEST([1],[2]) AS u(`A B`,x)", "u", ["A B","x"]),
+    ] {
+        let parsed = parse_query(sql.as_bytes());
+        let table = parsed.root().as_query().unwrap().sources()[0].as_unnest_table().unwrap();
+        let bound = crate::sources::BoundUnnest::bind(table).unwrap();
+        assert_eq!(bound.name(), name.as_bytes());
+        assert_eq!(bound.columns().map(|(_, name)| name).collect::<Vec<_>>(), columns.map(str::as_bytes));
+    }
+    let parsed = parse_query(b"SELECT * FROM UNNEST(missing,1) AS u(a)");
+    let table = parsed.root().as_query().unwrap().sources()[0].as_unnest_table().unwrap();
+    assert!(crate::sources::BoundUnnest::bind(table).is_none());
+}
+
+#[test]
 fn values_columns_take_the_type_from_the_first_non_null_cell() {
     let sql = b"VALUES ROW(NULL,2),ROW(14,NULL),ROW(NULL,33)";
     let parsed = parse_query(sql);

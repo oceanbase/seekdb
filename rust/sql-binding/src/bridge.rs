@@ -111,6 +111,7 @@ mod ffi {
         SetColumnCount,
         ValuesTargetColumnCount,
         EmptyValuesRow,
+        UnnestColumnCount,
         TooManyValuesColumns,
         GeneratedValuesTarget,
         SetOrderTable,
@@ -367,6 +368,17 @@ mod ffi {
         derived_index: usize,
         cte_level: usize,
         cte_index: usize,
+    }
+
+    struct UnnestColumn<'sql> {
+        argument: &'sql Node,
+        name: &'sql [u8],
+    }
+
+    struct UnnestBinding<'sql> {
+        status: BindStatus,
+        name: &'sql [u8],
+        columns: Vec<UnnestColumn<'sql>>,
     }
 
     struct ValuesColumnBinding {
@@ -982,6 +994,7 @@ mod ffi {
 
         fn bind_query_options(syntax: &[Node], allow_found_rows: bool) -> SelectOptionsResult;
         fn bind_query_lock(query: &Node) -> QueryLockBinding;
+        unsafe fn bind_unnest<'sql>(table: &'sql Node) -> UnnestBinding<'sql>;
         fn bind_partitions(nodes: &[Node], table: &TableSchemaReader) -> PartitionBinding;
         fn values_column_name(index: usize) -> Vec<u8>;
         // The accepted rows borrow the parser tree while the host materializes their cells.
@@ -1049,6 +1062,20 @@ fn bind_load_rhs(
         operands: program.operands,
         literal_bytes: program.literal_bytes,
     }
+}
+
+fn bind_unnest(node: &sql_parser::Node) -> ffi::UnnestBinding<'_> {
+    let mut result = ffi::UnnestBinding { status: ffi::BindStatus::Unsupported, name: &[], columns: Vec::new() };
+    if let Some(table) = node.as_unnest_table() {
+        if let Some(bound) = crate::sources::BoundUnnest::bind(table) {
+            result.status = ffi::BindStatus::Bound;
+            result.name = bound.name();
+            result.columns = bound.columns().map(|(argument, name)| ffi::UnnestColumn { argument, name }).collect();
+        } else {
+            result.status = ffi::BindStatus::UnnestColumnCount;
+        }
+    }
+    result
 }
 
 fn bind_partitions(nodes: &[sql_parser::Node], table: &ffi::TableSchemaReader) -> ffi::PartitionBinding {

@@ -18,7 +18,7 @@ use std::{
 };
 
 use sql_parser::{
-    query::{DerivedTable, JoinConstraint, NamedTable},
+    query::{DerivedTable, JoinConstraint, NamedTable, UnnestTable},
     JoinKind, Node,
 };
 
@@ -34,6 +34,25 @@ use crate::{
 
 #[derive(Clone, Copy)]
 pub struct SourceId(pub usize);
+
+pub(crate) struct BoundUnnest<'sql>(UnnestTable<'sql>);
+
+impl<'sql> BoundUnnest<'sql> {
+    pub fn bind(table: UnnestTable<'sql>) -> Option<Self> {
+        (table.columns.is_empty() || table.columns.len() == table.arguments.len()).then_some(Self(table))
+    }
+
+    pub fn name(&self) -> &'sql [u8] {
+        self.0.alias.map_or(b"unnest", Node::as_text)
+    }
+
+    pub fn columns(&self) -> impl ExactSizeIterator<Item = (&'sql Node, &'sql [u8])> + '_ {
+        self.0.arguments.iter().enumerate().map(|(i, argument)| {
+            let name = self.0.columns.get(i).map_or(b"unnest".as_slice(), Node::as_text);
+            (argument, name)
+        })
+    }
+}
 
 pub struct Sources {
     pub nodes: Vec<(SourceId, Source)>,

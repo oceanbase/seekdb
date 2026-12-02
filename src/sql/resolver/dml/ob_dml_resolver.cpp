@@ -2673,26 +2673,24 @@ int ObDMLResolver::resolve_str_const(const peg::Node &node, ObString &path)
 int ObDMLResolver::resolve_unnest_table(const peg::Node &table_node, TableItem *&table_item)
 {
   int ret = OB_SUCCESS;
-  const auto arguments = peg::unnest_arguments(table_node);
-  const auto columns = peg::table_columns(table_node);
-  ObString table_name("unnest");
+  const auto bound = binding::bind_unnest(table_node);
+  ObString table_name;
   TableItem *item = nullptr;
-  if (!columns.empty() && columns.size() != arguments.size()) {
+  if (bound.status == binding::BindStatus::UnnestColumnCount) {
     ret = OB_ERR_PARAM_SIZE;
-  } else if (peg::table_has_alias(table_node)) {
-    const auto name = peg::table_alias(table_node).text();
-    OZ(ob_write_string(*allocator_, syntax_text(name), table_name));
+  } else if (bound.status != binding::BindStatus::Bound) {
+    ret = OB_ERR_UNEXPECTED;
+  } else {
+    OZ(ob_write_string(*allocator_, syntax_text(bound.name), table_name));
   }
-  for (size_t i = 0; OB_SUCC(ret) && i < arguments.size(); ++i) {
+  for (size_t i = 0; OB_SUCC(ret) && i < bound.columns.size(); ++i) {
+    const auto &column = bound.columns[i];
     ObRawExpr *expression = nullptr;
-    ObString column_name("unnest");
-    OZ(resolve_sql_expr(arguments[i], expression));
+    ObString column_name;
+    OZ(resolve_sql_expr(column.argument, expression));
     CK(OB_NOT_NULL(expression));
     OZ(expression->deduce_type(session_info_));
-    if (OB_SUCC(ret) && !columns.empty()) {
-      const auto name = columns[i].text();
-      OZ(ob_write_string(*allocator_, syntax_text(name), column_name));
-    }
+    OZ(ob_write_string(*allocator_, syntax_text(column.name), column_name));
     if (OB_SUCC(ret) && OB_ISNULL(item)) {
       OZ(create_unnest_table(item, table_name));
     }

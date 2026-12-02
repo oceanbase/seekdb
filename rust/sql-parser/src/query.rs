@@ -73,6 +73,12 @@ pub struct DerivedTable<'a> {
     pub columns: &'a [Node],
 }
 
+pub struct UnnestTable<'a> {
+    pub arguments: &'a [Node],
+    pub alias: Option<&'a Node>,
+    pub columns: &'a [Node],
+}
+
 #[derive(Clone, Copy)]
 pub struct WithClause<'a>(Option<&'a Node>);
 
@@ -244,6 +250,14 @@ impl Node {
     pub fn as_values_rows(&self) -> Option<&[Node]> {
         let [source] = self.children.as_slice() else { return None };
         (self.kind == Kind::Table && source.kind == Kind::Values).then(|| values_rows(source))
+    }
+
+    pub fn as_unnest_table(&self) -> Option<UnnestTable<'_>> {
+        (self.kind == Kind::UnnestTable).then(|| UnnestTable {
+            arguments: unnest_arguments(self),
+            alias: table_has_alias(self).then(|| table_alias(self)),
+            columns: table_columns(self),
+        })
     }
 
     pub fn as_derived_table(&self) -> Option<DerivedTable<'_>> {
