@@ -17,6 +17,7 @@ pub mod account_management;
 mod bridge;
 pub mod analyze_table;
 pub mod cache;
+pub mod check_constraint;
 pub mod column_definition;
 pub mod configuration;
 pub mod database;

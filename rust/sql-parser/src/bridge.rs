@@ -2176,10 +2176,6 @@ pub(crate) mod ffi {
         unsafe fn partition_definition<'a>(node: &'a Node) -> PartitionDefinition<'a>;
         fn partition_subpartition(node: &Node) -> &Node;
         unsafe fn partition_element<'a>(node: &'a Node) -> PartitionElement<'a>;
-        fn check_constraint_has_name(node: &Node) -> bool;
-        fn check_constraint_name(node: &Node) -> &Node;
-        fn check_constraint_expression(node: &Node) -> &Node;
-        fn check_constraint_enforced(node: &Node) -> bool;
         unsafe fn foreign_key_definition<'a>(node: &'a Node) -> ForeignKeyDefinition<'a>;
         fn foreign_key_name(node: &Node) -> &Node;
         fn referential_action(node: &Node) -> ReferentialAction;
@@ -2764,8 +2760,7 @@ use crate::ddl::{
     alter_constraint_enforced, alter_partition_additions, alter_subpartition_addition,
     alter_partition_definition, alter_partition_exchange_name, alter_partition_exchange_table,
     alter_partition_names, alter_table_actions, alter_table_relation, alter_table_renamed_relation,
-    check_constraint_enforced, check_constraint_expression, check_constraint_has_name,
-    check_constraint_name, column_attribute_expression, column_attribute_text, column_definition,
+    column_attribute_expression, column_attribute_text, column_definition,
     column_generation_expression, column_position_name, column_skip_index, column_srid,
     database_name,
     foreign_key_definition,

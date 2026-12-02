@@ -4165,42 +4165,51 @@ int ObDDLResolver::do_generate_global_index_schema(
   return ret;
 }
 
+namespace command
+{
+DefinitionName generate_check_name(const ObResolverParams &ctx, rust::Slice<const uint8_t> table) noexcept
+{
+  DefinitionName result{};
+  ObString name;
+  result.code = ObTableSchema::create_cons_name_automatically(
+      name, syntax_text(table), *ctx.allocator_, CONSTRAINT_TYPE_CHECK);
+  if (OB_SUCCESS == result.code) {
+    result.name.reserve(name.length());
+    for (const auto byte : sql_bytes(name)) {
+      result.name.push_back(byte);
+    }
+  }
+  return result;
+}
+}
+
 int ObDDLResolver::resolve_check_constraint_node(
     const peg::Node &node,
     ObIArray<ObConstraint> &csts,
     const share::schema::ObColumnSchemaV2 *column_schema)
 {
   int ret = OB_SUCCESS;
-  ObString name;
-  const bool generated = !peg::check_constraint_has_name(node);
-  if (!generated) {
-    const auto &syntax_name = peg::check_constraint_name(node);
-    const auto syntax_name_text = syntax_name.text();
-    name.assign_ptr(syntax_text(syntax_name_text).ptr(), static_cast<int64_t>(syntax_name_text.size()));
-    if (name.empty()) {
-      ret = OB_ERR_ZERO_LENGTH_IDENTIFIER;
-    }
+  ObSEArray<command::ConstraintName, 4> names;
+  for (int64_t i = 0; OB_SUCC(ret) && i < csts.count(); ++i) {
+    OZ(names.push_back({sql_bytes(csts.at(i).get_constraint_name_str())}));
   }
-  bool need_name = generated;
-  do {
-    if (OB_SUCC(ret) && need_name) {
-      OZ(ObTableSchema::create_cons_name_automatically(name, table_name_, *allocator_, CONSTRAINT_TYPE_CHECK));
-      need_name = false;
-    }
-    if (OB_SUCC(ret) && name.length() > OB_MAX_CONSTRAINT_NAME_LENGTH_MYSQL) {
-      ret = OB_ERR_TOO_LONG_IDENT;
-    }
-    for (int64_t i = 0; OB_SUCC(ret) && i < csts.count() && !need_name; ++i) {
-      if (0 == name.case_compare(csts.at(i).get_constraint_name_str())) {
-        if (generated) {
-          need_name = true;
-        } else {
-          ret = OB_ERR_CONSTRAINT_NAME_DUPLICATE;
-          LOG_USER_ERROR(OB_ERR_CONSTRAINT_NAME_DUPLICATE, name.length(), name.ptr());
-        }
-      }
-    }
-  } while (OB_SUCC(ret) && need_name);
+  if (OB_FAIL(ret)) {
+    return ret;
+  }
+  const auto bound = command::bind_check_constraint(node, sql_bytes(table_name_),
+      {names.get_data(), static_cast<size_t>(names.count())}, params_);
+  const ObString name(syntax_text(bound.name));
+  using Status = command::CheckBindStatus;
+  switch (bound.status) {
+    case Status::InvalidSyntax: return OB_ERR_UNEXPECTED;
+    case Status::NameService: return bound.code;
+    case Status::EmptyName: return OB_ERR_ZERO_LENGTH_IDENTIFIER;
+    case Status::LongName: return OB_ERR_TOO_LONG_IDENT;
+    case Status::DuplicateName:
+      LOG_USER_ERROR(OB_ERR_CONSTRAINT_NAME_DUPLICATE, name.length(), name.ptr());
+      return OB_ERR_CONSTRAINT_NAME_DUPLICATE;
+    case Status::Bound: break;
+  }
   if (OB_SUCC(ret)) {
     ObConstraint constraint;
     ObRawExpr *check_expr = nullptr;
@@ -4210,14 +4219,14 @@ int ObDDLResolver::resolve_check_constraint_node(
       ret = OB_ERR_UNEXPECTED;
     }
     OZ(constraint.set_constraint_name(name));
-    OZ(ObResolverUtils::resolve_check_constraint_expr(params_, peg::check_constraint_expression(node),
+    OZ(ObResolverUtils::resolve_check_constraint_expr(params_, bound.expression,
         params_.syntax_->source(), *schema, constraint, check_expr, column_schema));
     if (OB_SUCC(ret)) {
       if (OB_ISNULL(check_expr)) {
         ret = OB_ERR_UNEXPECTED;
       } else {
-        constraint.set_name_generated_type(generated ? GENERATED_TYPE_SYSTEM : GENERATED_TYPE_USER);
-        const bool enforced = peg::check_constraint_enforced(node);
+        constraint.set_name_generated_type(bound.generated ? GENERATED_TYPE_SYSTEM : GENERATED_TYPE_USER);
+        const bool enforced = bound.enforced;
         constraint.set_enable_flag(enforced);
         constraint.set_validate_flag(enforced ? CST_FK_VALIDATED : CST_FK_NO_VALIDATE);
         constraint.set_constraint_type(CONSTRAINT_TYPE_CHECK);

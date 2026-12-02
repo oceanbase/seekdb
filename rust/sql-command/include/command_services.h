@@ -525,6 +525,7 @@ ForkResult submit_fork_table(const ObExecContext &ctx, TablePair names,
 
 struct DatabaseNameResult;
 struct DefinitionName;
+DefinitionName generate_check_name(const ObResolverParams &ctx, rust::Slice<const uint8_t> table) noexcept;
 struct EncodingLookup;
 struct DefinitionOptions;
 struct DatabaseDropFacts;

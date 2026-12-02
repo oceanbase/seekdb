@@ -644,17 +644,25 @@ pub(crate) fn partition_element(node: &Node) -> PartitionElement<'_> {
         subpartitions: partition_elements(node),
     }
 }
-pub(crate) fn check_constraint_has_name(node: &Node) -> bool {
-    node.children[0].kind != Kind::Missing && node.children[0].children[0].kind != Kind::Missing
+pub struct CheckConstraintSyntax<'a> {
+    pub name: Option<&'a [u8]>,
+    pub expression: &'a Node,
+    pub enforced: bool,
 }
-pub(crate) fn check_constraint_name(node: &Node) -> &Node {
-    &node.children[0].children[0]
-}
-pub(crate) fn check_constraint_expression(node: &Node) -> &Node {
-    &node.children[1]
-}
-pub(crate) fn check_constraint_enforced(node: &Node) -> bool {
-    node.children[2].kind == Kind::Enforced
+
+impl Node {
+    pub fn check_constraint(&self) -> Option<CheckConstraintSyntax<'_>> {
+        let [name, expression, state] = self.children.as_slice() else { return None };
+        if self.kind != Kind::CheckConstraint {
+            return None;
+        }
+        let name = name.children.first().filter(|node| node.kind != Kind::Missing);
+        Some(CheckConstraintSyntax {
+            name: name.map(Node::as_text),
+            expression,
+            enforced: state.kind == Kind::Enforced,
+        })
+    }
 }
 pub(crate) struct ForeignKey {
     pub columns: Vec<Node>,

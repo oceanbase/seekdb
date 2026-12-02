@@ -142,6 +142,26 @@ use std::time::Duration;
 
 #[cxx::bridge(namespace = "oceanbase::sql::command")]
 mod ffi {
+    struct ConstraintName<'a> {
+        text: &'a [u8],
+    }
+    enum CheckBindStatus {
+        Bound,
+        InvalidSyntax,
+        NameService,
+        EmptyName,
+        LongName,
+        DuplicateName,
+    }
+    struct BoundCheck<'a> {
+        status: CheckBindStatus,
+        code: i32,
+        name: Vec<u8>,
+        generated: bool,
+        enforced: bool,
+        expression: &'a Node,
+    }
+
     enum ColumnNameStatus {
         Bound,
         WrongDatabase,
@@ -2313,6 +2333,7 @@ mod ffi {
             use_current: bool,
             existing: bool,
         ) -> DefinitionName;
+        fn generate_check_name(ctx: &ObResolverParams, table: &[u8]) -> DefinitionName;
         fn read_encoding_options(options: &[EncodingLookup<'_>]) -> Vec<EncodingNameFact>;
         fn read_server_encoding(ctx: &ObResolverParams) -> EncodingFact;
         fn submit_create_database(
@@ -2501,6 +2522,12 @@ mod ffi {
             ctx: Pin<&mut AlterTableExecutionAdapter>,
         ) -> i32;
 
+        unsafe fn bind_check_constraint<'a>(
+            node: &'a Node,
+            table: &[u8],
+            existing: &[ConstraintName<'_>],
+            ctx: &ObResolverParams,
+        ) -> BoundCheck<'a>;
         unsafe fn bind_column_name<'a>(
             reference: &'a Node, database: &[u8], table: &[u8],
         ) -> BoundColumnName<'a>;
@@ -6297,6 +6324,49 @@ impl CreateTableService for CreateTableServiceWire<'_> {
 }
 
 struct TableCreationBinding(Result<Option<TableCreation>, TableCreationBindError<i32>>);
+
+fn bind_check_constraint<'a>(
+    node: &'a Node,
+    table: &[u8],
+    existing: &[ffi::ConstraintName<'_>],
+    ctx: &ffi::ObResolverParams,
+) -> ffi::BoundCheck<'a> {
+    use crate::check_constraint::{CheckConstraint, CheckError};
+    use ffi::CheckBindStatus as Status;
+    let mut result = ffi::BoundCheck {
+        status: Status::InvalidSyntax,
+        code: 0,
+        name: Vec::new(),
+        generated: false,
+        enforced: false,
+        expression: node,
+    };
+    let Some(syntax) = node.check_constraint() else { return result };
+    match CheckConstraint::bind(syntax, existing.iter().map(|name| name.text), || {
+        let next = ffi::generate_check_name(ctx, table);
+        service_result(next.code)?;
+        Ok(next.name.into_boxed_slice())
+    }) {
+        Ok(check) => {
+            result.status = Status::Bound;
+            result.name = check.name.into_vec();
+            result.generated = check.generated;
+            result.enforced = check.enforced;
+            result.expression = check.expression;
+        }
+        Err(CheckError::NameService(code)) => {
+            result.status = Status::NameService;
+            result.code = code;
+        }
+        Err(CheckError::EmptyName) => result.status = Status::EmptyName,
+        Err(CheckError::LongName) => result.status = Status::LongName,
+        Err(CheckError::DuplicateName(name)) => {
+            result.status = Status::DuplicateName;
+            result.name = name.into_vec();
+        }
+    }
+    result
+}
 
 fn bind_column_name<'a>(
     reference: &'a Node,
