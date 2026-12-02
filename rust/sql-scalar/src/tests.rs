@@ -144,6 +144,12 @@ fn logical_nodes_preserve_nulls_and_short_circuit() {
             otherwise: Some(3),
             text_type: None,
         },
+        Node::Case {
+            selector: Some(CaseSelector { input: 0, collation: None }),
+            arms: vec![(3, 1)],
+            otherwise: Some(2),
+            text_type: None,
+        },
     ])
     .unwrap();
 
@@ -156,6 +162,7 @@ fn logical_nodes_preserve_nulls_and_short_circuit() {
         (9, Ok(Value::Null)),
         (10, Ok(Value::Signed(1))),
         (11, Ok(Value::Signed(0))),
+        (12, Ok(Value::Signed(1))),
     ] {
         assert_eq!(program.evaluate(root, &[]), expected, "root {root}");
     }

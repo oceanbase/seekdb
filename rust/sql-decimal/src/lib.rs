@@ -140,6 +140,17 @@ impl DecimalArithmeticType {
         self.sql_scale
     }
 
+    pub fn choice(self, rhs: Self) -> Result<Self, DecimalError> {
+        let left = self.calculation;
+        let right = rhs.calculation;
+        let scale = left.scale.max(right.scale);
+        let integral = (left.precision - left.scale).max(right.precision - right.scale);
+        Ok(Self {
+            calculation: DecimalType::new(integral + scale, scale)?,
+            sql_scale: self.sql_scale.max(rhs.sql_scale),
+        })
+    }
+
     pub fn add_sub(self, rhs: Self) -> Result<Self, DecimalError> {
         Ok(Self {
             calculation: self.calculation.exact_add_sub_type(rhs.calculation)?,

@@ -339,25 +339,25 @@ pub(crate) fn aggregate_has_separator(aggregate: &Node) -> bool {
 pub(crate) fn aggregate_separator(aggregate: &Node) -> &Node {
     &child(aggregate, Kind::Separator).unwrap().children[0]
 }
-pub(crate) fn case_has_operand(expression: &Node) -> bool {
+pub fn case_has_operand(expression: &Node) -> bool {
     expression.children[0].kind != Kind::Missing
 }
-pub(crate) fn case_operand(expression: &Node) -> &Node {
+pub fn case_operand(expression: &Node) -> &Node {
     &expression.children[0]
 }
-pub(crate) fn case_arms(expression: &Node) -> &[Node] {
+pub fn case_arms(expression: &Node) -> &[Node] {
     list(expression, Kind::WhenList)
 }
-pub(crate) fn case_has_else(expression: &Node) -> bool {
+pub fn case_has_else(expression: &Node) -> bool {
     expression.children[2].kind != Kind::DefaultNull
 }
-pub(crate) fn case_else(expression: &Node) -> &Node {
+pub fn case_else(expression: &Node) -> &Node {
     &expression.children[2]
 }
-pub(crate) fn case_condition(arm: &Node) -> &Node {
+pub fn case_condition(arm: &Node) -> &Node {
     &arm.children[0]
 }
-pub(crate) fn case_result(arm: &Node) -> &Node {
+pub fn case_result(arm: &Node) -> &Node {
     &arm.children[1]
 }
 pub(crate) fn cast_argument(cast: &Node) -> &Node {
@@ -373,18 +373,27 @@ pub(crate) fn cast_array(cast: &Node) -> bool {
     cast.value & 2 != 0
 }
 impl Node {
-    pub fn modulo_arguments(&self) -> Option<&[Node; 2]> {
+    /// An unquoted, unqualified function call without modifiers.
+    pub fn unqualified_call(&self) -> Option<(&str, &[Node])> {
         let call = self.unparenthesized();
-        if call.kind != Kind::Function || call.children.len() != 2 {
+        if !matches!(call.kind, Kind::Function | Kind::If) || call.children.len() != 2 {
             return None;
         }
         let [name] = child(call, Kind::CallName)?.children.as_slice() else {
             return None;
         };
-        if name.value != 0 || !name.text.as_str().eq_ignore_ascii_case("mod") {
+        if name.value != 0 {
             return None;
         }
-        call_arguments(call).try_into().ok()
+        Some((name.text.as_str(), call_arguments(call)))
+    }
+
+    pub fn modulo_arguments(&self) -> Option<&[Node; 2]> {
+        let (name, arguments) = self.unqualified_call()?;
+        if !name.eq_ignore_ascii_case("mod") {
+            return None;
+        }
+        arguments.try_into().ok()
     }
 
     pub fn integer_cast(&self) -> Option<(&Node, sql_types::IntegerType)> {

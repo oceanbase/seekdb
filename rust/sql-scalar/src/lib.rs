@@ -770,6 +770,7 @@ pub enum Node {
     },
     NegateInteger(NodeId),
     InvertBits(NodeId),
+    IntegerToDecimal(NodeId),
     AssignDecimal {
         input: NodeId,
         target: DecimalType,
@@ -856,6 +857,7 @@ impl Program {
                 | Node::IsNotNull(child)
                 | Node::NegateInteger(child)
                 | Node::InvertBits(child)
+                | Node::IntegerToDecimal(child)
                 | Node::TryInteger(child)
                 | Node::ByteLength(child)
                 | Node::CharacterLength(child)
@@ -1149,6 +1151,12 @@ impl Program {
                     Ok(Value::Unsigned(!value.as_ref().integer_bits()?))
                 }
             }
+            Node::IntegerToDecimal(input) => match child(*input)? {
+                Value::Null => Ok(Value::Null),
+                Value::Signed(value) => Ok(Value::Decimal(Arc::new(Decimal::from_integer(i128::from(value))))),
+                Value::Unsigned(value) => Ok(Value::Decimal(Arc::new(Decimal::from_integer(i128::from(value))))),
+                _ => Err(Error::TypeMismatch),
+            },
             Node::AssignDecimal { input, target, overflow } => {
                 let value = child(*input)?;
                 let source = match &value {
@@ -1174,11 +1182,16 @@ impl Program {
                     child(selector.input).map(|value| (value, selector.collation))
                 }).transpose()?;
                 let mut selected = *otherwise;
-                for &(condition, value) in arms {
+                let candidates = if selector.as_ref().is_some_and(|(value, _)| value.is_null()) {
+                    &[][..]
+                } else {
+                    arms.as_slice()
+                };
+                for &(condition, value) in candidates {
                     let condition = child(condition)?;
                     let matches = match &selector {
                         None => condition.truth()? == Truth::True,
-                        Some((selector, _)) if selector.is_null() || condition.is_null() => false,
+                        Some(_) if condition.is_null() => false,
                         Some((selector, collation)) => selector.as_ref()
                             .compare_with_collation(condition.as_ref(), *collation)? == Ordering::Equal,
                     };
