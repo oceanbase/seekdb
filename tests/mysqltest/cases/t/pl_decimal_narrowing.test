@@ -55,4 +55,36 @@ SELECT @number;
 DROP PROCEDURE strict_d;
 DROP PROCEDURE relaxed_d;
 SET sql_mode = @saved_mode;
+DELIMITER //;
+CREATE PROCEDURE decimal_flow(IN choice DECIMAL(5,2), OUT seen DECIMAL(5,2))
+BEGIN
+  DECLARE stage DECIMAL(5,2) DEFAULT 0;
+  SET seen = 0;
+  WHILE stage < 2 DO
+    BEGIN
+      DECLARE scratch DECIMAL(5,2);
+      IF scratch <=> NULL THEN
+        IF stage = 0 THEN SET seen = 1;
+        ELSEIF choice THEN SET seen = choice;
+        ELSE SET seen = 2;
+        END IF;
+      ELSE SET seen = 99;
+      END IF;
+      SET scratch = 25;
+      IF stage = 0 THEN SET stage = 1;
+      ELSE SET stage = 2;
+      END IF;
+    END;
+  END WHILE;
+END//
+DELIMITER ;//
+--enable_query_log
+CALL decimal_flow(5.50, @seen);
+SELECT @seen;
+CALL decimal_flow(0, @seen);
+SELECT @seen;
+CALL decimal_flow(NULL, @seen);
+SELECT @seen;
+--disable_query_log
+DROP PROCEDURE decimal_flow;
 --enable_query_log

@@ -18,12 +18,15 @@ use sql_parser::{
     expression::{parenthesized_expression, type_syntax},
     query::{assignment_target, assignment_value, name_is_wildcard, name_parts},
     routine::{
-        block_declarations, block_statements, declaration_default, declaration_has_default,
-        declaration_names, declaration_type, routine_body,
+        block_declarations, block_statements, control_alternative, control_body, control_condition,
+        control_has_alternative, declaration_default, declaration_has_default, declaration_names,
+        declaration_type, routine_body,
     },
-    setting_assignments, LiteralKind, Node, NodeKind, TypeName, UnaryOperator,
+    setting_assignments, BinaryOperator, LiteralKind, Node, NodeKind, TypeName, UnaryOperator,
 };
-use sql_scalar::{Node as Expr, NodeId, OverflowPolicy, Program as Expressions, Value};
+use sql_scalar::{
+    BinaryOp, Comparison, Node as Expr, NodeId, OverflowPolicy, Program as Expressions, Value,
+};
 use std::{collections::HashMap, sync::Arc};
 
 pub struct Parameter<'a> {
@@ -56,6 +59,11 @@ enum Input<'a> {
     Literal(Value),
 }
 
+enum Predicate<'a> {
+    Truth(Input<'a>),
+    Compare(Comparison, Input<'a>, Input<'a>),
+}
+
 struct Declaration<'a> {
     names: Vec<&'a [u8]>,
     precision: u64,
@@ -66,6 +74,15 @@ struct Declaration<'a> {
 enum Statement<'a> {
     Block(Block<'a>),
     Set(Vec<(&'a [u8], Input<'a>)>),
+    If {
+        condition: Predicate<'a>,
+        body: Vec<Statement<'a>>,
+        alternative: Vec<Statement<'a>>,
+    },
+    While {
+        condition: Predicate<'a>,
+        body: Vec<Statement<'a>>,
+    },
 }
 
 struct Block<'a> {
@@ -84,29 +101,58 @@ impl<'a> Block<'a> {
             .iter()
             .map(Declaration::decode)
             .collect::<Option<_>>()?;
-        let statements = block_statements(node)
-            .iter()
-            .map(|statement| match statement.kind() {
-                NodeKind::PlBlock => Some(Statement::Block(Self::decode(statement, depth + 1)?)),
-                NodeKind::VariableSet => {
-                    let assignments = setting_assignments(statement)
-                        .iter()
-                        .map(|assignment| {
-                            Some((
-                                identifier(assignment_target(assignment))?,
-                                Input::decode(assignment_value(assignment))?,
-                            ))
-                        })
-                        .collect::<Option<_>>()?;
-                    Some(Statement::Set(assignments))
-                }
-                _ => None,
-            })
-            .collect::<Option<_>>()?;
+        let statements = Statement::decode_list(node, depth + 1)?;
         Some(Self {
             declarations,
             statements,
         })
+    }
+}
+
+impl<'a> Statement<'a> {
+    fn decode_list(node: &'a Node, depth: usize) -> Option<Vec<Self>> {
+        if depth >= 64 {
+            return None;
+        }
+        block_statements(node)
+            .iter()
+            .map(|statement| Self::decode(statement, depth))
+            .collect()
+    }
+
+    fn decode(statement: &'a Node, depth: usize) -> Option<Self> {
+        match statement.kind() {
+            NodeKind::PlBlock => Some(Self::Block(Block::decode(statement, depth)?)),
+            NodeKind::VariableSet => {
+                let assignments = setting_assignments(statement)
+                    .iter()
+                    .map(|assignment| {
+                        Some((
+                            identifier(assignment_target(assignment))?,
+                            Input::decode(assignment_value(assignment))?,
+                        ))
+                    })
+                    .collect::<Option<_>>()?;
+                Some(Self::Set(assignments))
+            }
+            NodeKind::PlIf => {
+                let alternative = if control_has_alternative(statement) {
+                    Self::decode_list(control_alternative(statement), depth + 1)?
+                } else {
+                    Vec::new()
+                };
+                Some(Self::If {
+                    condition: Predicate::decode(control_condition(statement))?,
+                    body: Self::decode_list(control_body(statement), depth + 1)?,
+                    alternative,
+                })
+            }
+            NodeKind::PlWhile => Some(Self::While {
+                condition: Predicate::decode(control_condition(statement))?,
+                body: Self::decode_list(control_body(statement), depth + 1)?,
+            }),
+            _ => None,
+        }
     }
 }
 
@@ -151,11 +197,16 @@ fn identifier(node: &Node) -> Option<&[u8]> {
     (!name.is_empty() && name.len() <= 64 && name.is_ascii()).then_some(name)
 }
 
+fn strip_parentheses(mut node: &Node) -> &Node {
+    while node.kind() == NodeKind::Parenthesized {
+        node = parenthesized_expression(node);
+    }
+    node
+}
+
 impl<'a> Input<'a> {
-    fn decode(mut node: &'a Node) -> Option<Self> {
-        while node.kind() == NodeKind::Parenthesized {
-            node = parenthesized_expression(node);
-        }
+    fn decode(node: &'a Node) -> Option<Self> {
+        let node = strip_parentheses(node);
         if let Some(name) = identifier(node) {
             return Some(Self::Variable(name));
         }
@@ -180,6 +231,30 @@ impl<'a> Input<'a> {
             _ => return None,
         };
         Some(Self::Literal(value))
+    }
+}
+
+impl<'a> Predicate<'a> {
+    fn decode(node: &'a Node) -> Option<Self> {
+        let node = strip_parentheses(node);
+        let Some(binary) = node.as_binary() else {
+            return Input::decode(node).map(Self::Truth);
+        };
+        let comparison = match binary.operator() {
+            BinaryOperator::Equal => Comparison::Eq,
+            BinaryOperator::NotEqual => Comparison::Ne,
+            BinaryOperator::Less => Comparison::Lt,
+            BinaryOperator::LessEqual => Comparison::Le,
+            BinaryOperator::Greater => Comparison::Gt,
+            BinaryOperator::GreaterEqual => Comparison::Ge,
+            BinaryOperator::NullSafeEqual => Comparison::NullSafeEq,
+            _ => return None,
+        };
+        Some(Self::Compare(
+            comparison,
+            Input::decode(binary.left())?,
+            Input::decode(binary.right())?,
+        ))
     }
 }
 
@@ -267,15 +342,31 @@ impl Binder {
                 .default
                 .as_ref()
                 .map(|input| self.bind_input(input))
-                .transpose()?;
+                .transpose()?
+                .unwrap_or_else(|| self.emit_expression(Expr::Constant(Value::Null)));
             for name in declaration.names {
                 let binding = self.declare(name, ty)?;
-                if let Some(input) = default {
-                    self.assign(binding, input);
-                }
+                self.assign(binding, default);
             }
         }
-        for statement in block.statements {
+        self.bind_statements(block.statements)?;
+        self.scopes.pop();
+        Ok(())
+    }
+
+    fn bind_condition(&mut self, predicate: &Predicate<'_>) -> Result<NodeId, CompileError> {
+        match predicate {
+            Predicate::Truth(input) => self.bind_input(input),
+            Predicate::Compare(operation, left, right) => {
+                let left = self.bind_input(left)?;
+                let right = self.bind_input(right)?;
+                Ok(self.emit_expression(Expr::Binary(BinaryOp::Compare(*operation), left, right)))
+            }
+        }
+    }
+
+    fn bind_statements(&mut self, statements: Vec<Statement<'_>>) -> Result<(), CompileError> {
+        for statement in statements {
             match statement {
                 Statement::Block(block) => self.bind_block(block)?,
                 Statement::Set(assignments) => {
@@ -287,9 +378,44 @@ impl Binder {
                         self.assign(target, input);
                     }
                 }
+                Statement::If {
+                    condition,
+                    body,
+                    alternative,
+                } => {
+                    let condition = self.bind_condition(&condition)?;
+                    let branch = self.instructions.len();
+                    self.instructions.push(Instruction::Branch {
+                        condition,
+                        otherwise: 0,
+                    });
+                    self.bind_statements(body)?;
+                    let skip_alternative = self.instructions.len();
+                    self.instructions.push(Instruction::Jump(0));
+                    self.instructions[branch] = Instruction::Branch {
+                        condition,
+                        otherwise: self.instructions.len(),
+                    };
+                    self.bind_statements(alternative)?;
+                    self.instructions[skip_alternative] =
+                        Instruction::Jump(self.instructions.len());
+                }
+                Statement::While { condition, body } => {
+                    let condition = self.bind_condition(&condition)?;
+                    let branch = self.instructions.len();
+                    self.instructions.push(Instruction::Branch {
+                        condition,
+                        otherwise: 0,
+                    });
+                    self.bind_statements(body)?;
+                    self.instructions.push(Instruction::Jump(branch));
+                    self.instructions[branch] = Instruction::Branch {
+                        condition,
+                        otherwise: self.instructions.len(),
+                    };
+                }
             }
         }
-        self.scopes.pop();
         Ok(())
     }
 }

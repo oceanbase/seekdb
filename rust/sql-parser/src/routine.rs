@@ -65,7 +65,7 @@ pub fn declaration_default(node: &Node) -> &Node {
     &node.children[2].children[0]
 }
 
-pub(crate) fn control_condition(node: &Node) -> &Node {
+pub fn control_condition(node: &Node) -> &Node {
     match node.kind {
         Kind::PlRepeat => &node.children[1],
         Kind::PlIf | Kind::PlCase | Kind::PlWhen | Kind::PlWhile => &node.children[0],
@@ -73,7 +73,7 @@ pub(crate) fn control_condition(node: &Node) -> &Node {
     }
 }
 
-pub(crate) fn control_body(node: &Node) -> &Node {
+pub fn control_body(node: &Node) -> &Node {
     match node.kind {
         Kind::PlLoop | Kind::PlRepeat | Kind::PlElse => &node.children[0],
         Kind::PlIf | Kind::PlWhen | Kind::PlWhile => &node.children[1],
@@ -81,11 +81,11 @@ pub(crate) fn control_body(node: &Node) -> &Node {
     }
 }
 
-pub(crate) fn control_has_alternative(node: &Node) -> bool {
+pub fn control_has_alternative(node: &Node) -> bool {
     node.children[2].kind != Kind::Missing
 }
 
-pub(crate) fn control_alternative(node: &Node) -> &Node {
+pub fn control_alternative(node: &Node) -> &Node {
     &node.children[2].children[0]
 }
 

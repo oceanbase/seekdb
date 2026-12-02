@@ -59,3 +59,15 @@ Level	Code	Message
 SELECT @number;
 @number
 NULL
+CALL decimal_flow(5.50, @seen);
+SELECT @seen;
+@seen
+5.50
+CALL decimal_flow(0, @seen);
+SELECT @seen;
+@seen
+2.00
+CALL decimal_flow(NULL, @seen);
+SELECT @seen;
+@seen
+2.00
