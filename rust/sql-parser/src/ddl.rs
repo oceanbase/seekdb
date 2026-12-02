@@ -1418,17 +1418,28 @@ impl Node {
         }
     }
 }
-pub(crate) fn alter_column_name(node: &Node) -> &Node {
-    &node.children[0]
+
+pub enum AlterColumnMutationSyntax<'a> {
+    Drop(&'a Node),
+    Rename { original: &'a Node, replacement: &'a Node },
+    Default { column: &'a Node, value: Option<&'a Node> },
+    Force,
 }
-pub(crate) fn alter_column_new_name(node: &Node) -> &Node {
-    &node.children[1]
-}
-pub(crate) fn alter_column_has_default(node: &Node) -> bool {
-    node.children[1].kind == Kind::ColumnDefault
-}
-pub(crate) fn alter_column_default(node: &Node) -> &Node {
-    &node.children[1]
+
+impl Node {
+    pub fn alter_column_mutation(&self) -> Option<AlterColumnMutationSyntax<'_>> {
+        use AlterColumnMutationSyntax::*;
+        match (self.kind, self.children.as_slice()) {
+            (Kind::ColumnDrop, [column]) => Some(Drop(column)),
+            (Kind::ColumnRename, [original, replacement]) => Some(Rename { original, replacement }),
+            (Kind::ColumnAlter, [column, value]) => Some(Default {
+                column,
+                value: (value.kind == Kind::ColumnDefault).then_some(value),
+            }),
+            (Kind::TableForce, []) => Some(Force),
+            _ => None,
+        }
+    }
 }
 pub(crate) fn alter_constraint_names(node: &Node) -> &[Node] {
     &node.children

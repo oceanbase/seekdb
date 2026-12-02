@@ -57,16 +57,11 @@ public:
   int resolve_constraint_options(const peg::Node &node, const bool is_multi_actions);
   int resolve_convert_to_character(const peg::Node &node);
   int resolve_foreign_key_options(const peg::Node &node);
-  int resolve_alter_column(const peg::Node &node);
   int check_modify_column_allowed(const share::schema::AlterColumnSchema &alter_column_schema,
                                   const share::schema::ObColumnSchemaV2 &origin_col_schema,
                                   const ObColumnResolveStat &stat);
   int check_alter_geo_column_allowed(const share::schema::AlterColumnSchema &alter_column_schema,
                                      const share::schema::ObColumnSchemaV2 &origin_col_schema);
-  int resolve_drop_column(const peg::Node &node,
-                          ObReducedVisibleColSet &reduced_visible_col_set,
-                          ObReducedVisibleColSet &drop_column_names_set);
-  int resolve_rename_column(const peg::Node &node);
   int fill_table_option(const share::schema::ObTableSchema *table_schema);
   //save table option to AlterTableArg
   int set_table_options();
@@ -75,13 +70,19 @@ public:
 
 private:
   friend struct command::AlterTableCompileAdapter;
-  int resolve_column_options(const peg::Node &node);
   int apply_added_columns(const rust::Vec<command::PlannedAlterColumn> &columns,
                           int session_status, ObColumnNameSet &added_columns);
   int apply_modified_columns(const rust::Vec<command::PlannedAlterColumn> &columns,
                              int session_status, ObReducedVisibleColSet &reduced_visibility);
   int apply_changed_column(const command::BoundColumnName &original_name,
                            const command::PlannedAlterColumn &replacement, int session_status);
+  int apply_changed_default(const command::BoundColumnName &column,
+                            rust::Slice<const command::BoundDefaultValue> value);
+  int apply_dropped_column(const command::BoundColumnName &column,
+                           ObReducedVisibleColSet &reduced_visible_col_set,
+                           ObReducedVisibleColSet &drop_column_names_set);
+  int apply_renamed_column(const command::BoundColumnName &original,
+                           const command::BoundColumnName &replacement);
 
   int check_dup_foreign_keys_exist(
       share::schema::ObSchemaGetterGuard *schema_guard,

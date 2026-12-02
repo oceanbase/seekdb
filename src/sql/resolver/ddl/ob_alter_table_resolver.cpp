@@ -59,12 +59,13 @@ struct AlterTableCompileAdapter
 {
   ObAlterTableResolver &resolver;
   AlterTableCommandStmt &statement;
+  DefaultLiteralContext default_context;
   ObColumnNameSet added_columns;
   ObReducedVisibleColSet reduced_visibility;
   ObReducedVisibleColSet dropped_columns;
 
   AlterTableCompileAdapter(ObAlterTableResolver &resolver, AlterTableCommandStmt &statement)
-    : resolver(resolver), statement(statement)
+    : resolver(resolver), statement(statement), default_context{resolver.session_info_}
   {}
 
   TableMutationName target(TableNameInput syntax)
@@ -151,10 +152,6 @@ struct AlterTableCompileAdapter
         statement.set_convert_to_character();
         ret = resolver.resolve_convert_to_character(node);
         break;
-      case AlterClauseKind::Column:
-        statement.set_alter_table_column();
-        ret = resolver.resolve_column_options(node);
-        break;
       case AlterClauseKind::Index:
         statement.set_alter_table_index();
         ret = resolver.resolve_index_options(actions, node);
@@ -180,30 +177,40 @@ struct AlterTableCompileAdapter
     return ret;
   }
 
+  TableNameFact column_target() const
+  {
+    TableNameFact name{};
+    for (const auto byte : sql_bytes(resolver.table_name_)) {
+      name.table.push_back(byte);
+    }
+    for (const auto byte : sql_bytes(resolver.database_name_)) {
+      name.database.push_back(byte);
+    }
+    return name;
+  }
+
   AlterColumnFacts column_facts(bool modifying) const
   {
     AlterColumnFacts facts{};
     const bool restrict_visibility = modifying && OB_NOT_NULL(resolver.table_schema_)
         && is_sys_database_id(resolver.table_schema_->get_database_id());
     facts.binding = resolver.column_binding_facts(restrict_visibility);
-    for (const auto byte : sql_bytes(resolver.table_name_)) {
-      facts.name.table.push_back(byte);
-    }
-    for (const auto byte : sql_bytes(resolver.database_name_)) {
-      facts.name.database.push_back(byte);
-    }
+    facts.name = column_target();
     facts.chunk_limits = {OB_MIN_LOB_CHUNK_SIZE, OB_MAX_LOB_CHUNK_SIZE};
     return facts;
   }
 
-  int apply_columns(const BoundAlterColumns &plan)
+  int register_column_action()
   {
-    int ret = OB_SUCCESS;
     statement.inc_alter_table_action_count();
     statement.set_alter_table_column();
-    if (OB_ISNULL(resolver.table_schema_)) {
-      ret = OB_ERR_UNEXPECTED;
-    } else {
+    return OB_ISNULL(resolver.table_schema_) ? OB_ERR_UNEXPECTED : OB_SUCCESS;
+  }
+
+  int apply_columns(const BoundAlterColumns &plan)
+  {
+    int ret = register_column_action();
+    if (OB_SUCC(ret)) {
       switch (plan.kind) {
         case AlterColumnDeclarationKind::Add:
           OZ(resolver.apply_added_columns(plan.columns, plan.session_status, added_columns));
@@ -221,6 +228,34 @@ struct AlterTableCompileAdapter
             OZ(resolver.apply_changed_column(plan.original_name, plan.columns[0], plan.session_status));
           }
           break;
+      }
+    }
+    return ret;
+  }
+
+  int rename_column(const BoundColumnName &original, const BoundColumnName &replacement)
+  {
+    int ret = register_column_action();
+    OZ(resolver.apply_renamed_column(original, replacement));
+    return ret;
+  }
+
+  int change_column_default(const BoundColumnName &column, rust::Slice<const BoundDefaultValue> value)
+  {
+    int ret = register_column_action();
+    OZ(resolver.apply_changed_default(column, value));
+    return ret;
+  }
+
+  int force_columns()
+  {
+    int ret = register_column_action();
+    if (OB_SUCC(ret)) {
+      if (!share::schema::check_can_drop_column_instant()) {
+        ret = OB_NOT_SUPPORTED;
+        LOG_USER_ERROR(OB_NOT_SUPPORTED, "the current data format version does not support alter table force");
+      } else {
+        statement.get_alter_table_arg().ddl_task_type_ = share::ObDDLTaskType::DELETE_COLUMN_FROM_SCHEMA;
       }
     }
     return ret;
@@ -382,9 +417,9 @@ struct AlterTableCompileAdapter
     return resolver.check_skip_index(statement.get_alter_table_arg().alter_table_schema_);
   }
 
-  int drop_column(const peg::Node &action)
+  int drop_column(const BoundColumnName &column)
   {
-    return resolver.resolve_drop_column(action, reduced_visibility, dropped_columns);
+    return resolver.apply_dropped_column(column, reduced_visibility, dropped_columns);
   }
 
   int add_index(const BoundAlterIndex &index)
@@ -509,14 +544,46 @@ int32_t apply_alteration_columns(AlterTableCompileAdapter &ctx, const BoundAlter
   return ctx.apply_columns(plan);
 }
 
+TableNameFact read_alteration_column_target(const AlterTableCompileAdapter &ctx) noexcept
+{
+  return ctx.column_target();
+}
+
+const DefaultLiteralContext &alteration_default_context(const AlterTableCompileAdapter &ctx) noexcept
+{
+  return ctx.default_context;
+}
+
+int32_t register_alteration_column_drop(AlterTableCompileAdapter &ctx) noexcept
+{
+  return ctx.register_column_action();
+}
+
+int32_t apply_alteration_column_rename(AlterTableCompileAdapter &ctx,
+    const BoundColumnName &original, const BoundColumnName &replacement) noexcept
+{
+  return ctx.rename_column(original, replacement);
+}
+
+int32_t apply_alteration_column_default(AlterTableCompileAdapter &ctx,
+    const BoundColumnName &column, rust::Slice<const BoundDefaultValue> value) noexcept
+{
+  return ctx.change_column_default(column, value);
+}
+
+int32_t apply_alteration_force_columns(AlterTableCompileAdapter &ctx) noexcept
+{
+  return ctx.force_columns();
+}
+
 int32_t check_alteration_skip_indexes(AlterTableCompileAdapter &ctx) noexcept
 {
   return ctx.check_skip_indexes();
 }
 
-int32_t compile_alteration_drop_column(AlterTableCompileAdapter &ctx, const peg::Node &action) noexcept
+int32_t apply_alteration_drop_column(AlterTableCompileAdapter &ctx, const BoundColumnName &column) noexcept
 {
-  return ctx.drop_column(action);
+  return ctx.drop_column(column);
 }
 
 int32_t compile_alteration_add_index(AlterTableCompileAdapter &ctx, const BoundAlterIndex &index) noexcept
@@ -716,30 +783,6 @@ int ObAlterTableResolver::check_alter_column_schemas_valid(ObAlterTableStmt &stm
           }
         }
       }
-    }
-  }
-  return ret;
-}
-
-int ObAlterTableResolver::resolve_column_options(const peg::Node &node)
-{
-  int ret = OB_SUCCESS;
-  if (OB_ISNULL(table_schema_)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else {
-    switch (node.kind()) {
-      case peg::NodeKind::ColumnAlter: OZ(resolve_alter_column(node)); break;
-      case peg::NodeKind::ColumnRename: OZ(resolve_rename_column(node)); break;
-      case peg::NodeKind::ColumnDrop: break;
-      case peg::NodeKind::TableForce:
-        if (!check_can_drop_column_instant()) {
-          ret = OB_NOT_SUPPORTED;
-          LOG_USER_ERROR(OB_NOT_SUPPORTED, "the current data format version does not support alter table force");
-        } else {
-          get_alter_table_stmt()->get_alter_table_arg().ddl_task_type_ = share::ObDDLTaskType::DELETE_COLUMN_FROM_SCHEMA;
-        }
-        break;
-      default: ret = OB_ERR_UNEXPECTED; break;
     }
   }
   return ret;
@@ -2528,14 +2571,13 @@ int ObAlterTableResolver::set_column_collation(AlterColumnSchema &alter_column_s
   return ret;
 }
 
-int ObAlterTableResolver::resolve_alter_column(const peg::Node &node)
+int ObAlterTableResolver::apply_changed_default(const command::BoundColumnName &column,
+                                               rust::Slice<const command::BoundDefaultValue> value)
 {
   int ret = OB_SUCCESS;
   {
     AlterColumnSchema alter_column_schema;
-    if (OB_FAIL(resolve_column_definition_ref(alter_column_schema,
-                                                    peg::alter_column_name(node),
-                                                    true))) {
+    if (OB_FAIL(apply_origin_column_name(alter_column_schema, column))) {
     } else {
       alter_column_schema.alter_type_ = OB_DDL_ALTER_COLUMN;
     }
@@ -2544,7 +2586,7 @@ int ObAlterTableResolver::resolve_alter_column(const peg::Node &node)
       {
         ObObjParam default_value;
         ObDefaultValueRes resolve_res(default_value);
-        if (!peg::alter_column_has_default(node)) {
+        if (value.empty()) {
           default_value.set_null();
           alter_column_schema.is_drop_default_ = true;
         } else if (ob_is_text_tc(alter_column_schema.get_data_type())) {
@@ -2556,10 +2598,12 @@ int ObAlterTableResolver::resolve_alter_column(const peg::Node &node)
         } else if (ob_is_geometry_tc(alter_column_schema.get_data_type())) {
           ret = OB_ERR_BLOB_CANT_HAVE_DEFAULT;
           SQL_RESV_LOG(WARN, "GEOMETRY can't set default value!", K(ret));
-        }else if (ob_is_collection_sql_type(alter_column_schema.get_data_type())) {
+        } else if (ob_is_collection_sql_type(alter_column_schema.get_data_type())) {
           ret = OB_ERR_BLOB_CANT_HAVE_DEFAULT;
           SQL_RESV_LOG(WARN, "COLLECTION can't set default value!", K(ret));
-        } else if (OB_FAIL(resolve_default_value(peg::alter_column_default(node), resolve_res))) {
+        } else if (value.size() != 1 || OB_ISNULL(allocator_) || OB_ISNULL(session_info_)) {
+          ret = OB_ERR_UNEXPECTED;
+        } else if (OB_FAIL(apply_bound_default_value(value[0], resolve_res))) {
         }
         if (OB_SUCCESS == ret &&
           OB_FAIL(alter_column_schema.set_cur_default_value(default_value, !resolve_res.is_literal_))) {
@@ -3081,8 +3125,8 @@ int ObAlterTableResolver::resolve_column_index(const ObString &column_name)
   return ret;
 }
 
-int ObAlterTableResolver::resolve_drop_column(
-    const peg::Node &node,
+int ObAlterTableResolver::apply_dropped_column(
+    const command::BoundColumnName &column,
     ObReducedVisibleColSet &reduced_visible_col_set,
     ObReducedVisibleColSet &drop_column_names_set)
 {
@@ -3095,8 +3139,7 @@ int ObAlterTableResolver::resolve_drop_column(
     AlterColumnSchema alter_column_schema;
     {
       alter_column_schema.reset();
-      if (OB_FAIL(resolve_column_definition_ref(alter_column_schema,
-                                                        peg::alter_column_name(node), true))) {
+      if (OB_FAIL(apply_origin_column_name(alter_column_schema, column))) {
       } else if (OB_FAIL(alter_column_schema.set_column_name(alter_column_schema.get_origin_column_name()))) {
       } else {
         if (OB_SUCC(ret)) {
@@ -3193,14 +3236,15 @@ int ObAlterTableResolver::is_exist_item_type(rust::Slice<const peg::Node> action
   return OB_SUCCESS;
 }
 
-int ObAlterTableResolver::resolve_rename_column(const peg::Node &node)
+int ObAlterTableResolver::apply_renamed_column(const command::BoundColumnName &original,
+                                               const command::BoundColumnName &replacement)
 {
   int ret = OB_SUCCESS;
   {
     ObString new_column_name;
     AlterColumnSchema alter_column_schema;
-    if (OB_FAIL(resolve_column_definition_ref(alter_column_schema, peg::alter_column_name(node), true))) {
-    } else if (OB_FAIL(resolve_column_name(new_column_name, &peg::alter_column_new_name(node)))) {
+    if (OB_FAIL(apply_origin_column_name(alter_column_schema, original))) {
+    } else if (OB_FAIL(apply_column_name(new_column_name, replacement))) {
     }
     const ObString origin_column_name = alter_column_schema.get_origin_column_name();
     const ObColumnSchemaV2 *origin_col_schema = NULL;

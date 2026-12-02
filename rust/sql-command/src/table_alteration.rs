@@ -15,7 +15,10 @@
 use crate::ddl_parallelism::ParallelHint;
 use crate::partition_definition::PartitionChange;
 use crate::table_copy::TableName;
-use sql_parser::{AlterColumnDeclarationSyntax, Node, NodeKind, TableIndexSyntax, TableNameSyntax};
+use sql_parser::{
+    AlterColumnDeclarationSyntax, AlterColumnMutationSyntax, Node, NodeKind, TableIndexSyntax,
+    TableNameSyntax,
+};
 
 pub struct TableAlteration {
     pub name: TableName,
@@ -242,7 +245,6 @@ pub enum AlterClause {
     RenameTable,
     TableOptions,
     ConvertCharset,
-    Column,
     Index,
     Check,
     CheckState,
@@ -278,8 +280,12 @@ pub trait AlterDefinitionCompiler {
         &mut self,
         columns: AlterColumnDeclarationSyntax<'_>,
     ) -> Result<(), Self::Error>;
+    fn register_column_drop(&mut self) -> Result<(), Self::Error>;
+    fn rename_column(&mut self, original: &Node, replacement: &Node) -> Result<(), Self::Error>;
+    fn change_column_default(&mut self, column: &Node, value: Option<&Node>) -> Result<(), Self::Error>;
+    fn force_columns(&mut self) -> Result<(), Self::Error>;
     fn check_skip_indexes(&mut self) -> Result<(), Self::Error>;
-    fn drop_column(&mut self, action: &Node) -> Result<(), Self::Error>;
+    fn drop_column(&mut self, column: &Node) -> Result<(), Self::Error>;
     fn add_index(&mut self, index: TableIndexSyntax<'_>) -> Result<(), Self::Error>;
     fn column_visibility(&mut self) -> Result<VisibleColumns, Self::Error>;
     fn constraint_changes(&self) -> ConstraintChanges;
@@ -306,10 +312,6 @@ fn classify_clause(action: &Node) -> Option<AlterClause> {
         NodeKind::TableRename => AlterClause::RenameTable,
         NodeKind::TableOptions => AlterClause::TableOptions,
         NodeKind::ConvertTableCharset => AlterClause::ConvertCharset,
-        NodeKind::ColumnDrop
-        | NodeKind::ColumnRename
-        | NodeKind::TableForce
-        | NodeKind::ColumnAlter => AlterClause::Column,
         NodeKind::IndexDrop
         | NodeKind::IndexRename
         | NodeKind::IndexVisibility
@@ -357,16 +359,30 @@ fn bind_actions<C: AlterDefinitionCompiler>(
             compiler.apply_column_declarations(columns).map_err(Compiler)?;
             continue;
         }
-        let clause = classify_clause(action).ok_or(UnknownClause)?;
-        has_column |= matches!(clause, AlterClause::Column);
-        compiler.compile_action(clause, action, actions).map_err(Compiler)?;
-        if action.kind() == NodeKind::ColumnDrop {
-            deferred_columns.push(action);
+        if let Some(mutation) = action.alter_column_mutation() {
+            use AlterColumnMutationSyntax::*;
+            has_column = true;
+            match mutation {
+                Drop(column) => {
+                    compiler.register_column_drop().map_err(Compiler)?;
+                    deferred_columns.push(column);
+                }
+                Rename { original, replacement } => {
+                    compiler.rename_column(original, replacement).map_err(Compiler)?;
+                }
+                Default { column, value } => {
+                    compiler.change_column_default(column, value).map_err(Compiler)?;
+                }
+                Force => compiler.force_columns().map_err(Compiler)?,
+            }
+            continue;
         }
+        let clause = classify_clause(action).ok_or(UnknownClause)?;
+        compiler.compile_action(clause, action, actions).map_err(Compiler)?;
     }
     compiler.check_skip_indexes().map_err(Compiler)?;
-    for action in &deferred_columns {
-        compiler.drop_column(action).map_err(Compiler)?;
+    for column in &deferred_columns {
+        compiler.drop_column(column).map_err(Compiler)?;
     }
     for action in deferred_indexes {
         compiler.add_index(action).map_err(Compiler)?;

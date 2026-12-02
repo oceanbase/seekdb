@@ -330,6 +330,7 @@ mod ffi {
 
     struct DefaultTemporalResult {
         code: i32,
+        wrong_value: bool,
         kind: DefaultTemporalKind,
         value: i64,
         scale: i16,
@@ -353,6 +354,9 @@ mod ffi {
         None,
         ColumnReference,
         Concatenation,
+        Date,
+        Time,
+        Timestamp,
     }
 
     enum DefaultValueKind {
@@ -1249,7 +1253,6 @@ mod ffi {
         RenameTable,
         TableOptions,
         ConvertCharset,
-        Column,
         Index,
         Check,
         CheckState,
@@ -2613,10 +2616,24 @@ mod ffi {
             ctx: Pin<&mut AlterTableCompileAdapter>,
             plan: &BoundAlterColumns<'_>,
         ) -> i32;
-        fn check_alteration_skip_indexes(ctx: Pin<&mut AlterTableCompileAdapter>) -> i32;
-        fn compile_alteration_drop_column(
+        fn read_alteration_column_target(ctx: &AlterTableCompileAdapter) -> TableNameFact;
+        fn alteration_default_context(ctx: &AlterTableCompileAdapter) -> &DefaultLiteralContext;
+        fn register_alteration_column_drop(ctx: Pin<&mut AlterTableCompileAdapter>) -> i32;
+        fn apply_alteration_column_rename(
             ctx: Pin<&mut AlterTableCompileAdapter>,
-            action: &Node,
+            original: &BoundColumnName<'_>,
+            replacement: &BoundColumnName<'_>,
+        ) -> i32;
+        fn apply_alteration_column_default(
+            ctx: Pin<&mut AlterTableCompileAdapter>,
+            column: &BoundColumnName<'_>,
+            value: &[BoundDefaultValue<'_>],
+        ) -> i32;
+        fn apply_alteration_force_columns(ctx: Pin<&mut AlterTableCompileAdapter>) -> i32;
+        fn check_alteration_skip_indexes(ctx: Pin<&mut AlterTableCompileAdapter>) -> i32;
+        fn apply_alteration_drop_column(
+            ctx: Pin<&mut AlterTableCompileAdapter>,
+            column: &BoundColumnName<'_>,
         ) -> i32;
         fn compile_alteration_add_index(
             ctx: Pin<&mut AlterTableCompileAdapter>,
@@ -6819,7 +6836,6 @@ impl AlterDefinitionCompiler for AlterDefinitionWire<'_> {
             AlterClause::RenameTable => Wire::RenameTable,
             AlterClause::TableOptions => Wire::TableOptions,
             AlterClause::ConvertCharset => Wire::ConvertCharset,
-            AlterClause::Column => Wire::Column,
             AlterClause::Index => Wire::Index,
             AlterClause::Check => Wire::Check,
             AlterClause::CheckState => Wire::CheckState,
@@ -6916,12 +6932,38 @@ impl AlterDefinitionCompiler for AlterDefinitionWire<'_> {
         service_result(ffi::apply_alteration_columns(self.0.as_mut(), &plan))
     }
 
+    fn register_column_drop(&mut self) -> Result<(), i32> {
+        service_result(ffi::register_alteration_column_drop(self.0.as_mut()))
+    }
+
+    fn rename_column(&mut self, original: &Node, replacement: &Node) -> Result<(), i32> {
+        let target = ffi::read_alteration_column_target(self.0.as_ref().get_ref());
+        let original = bind_column_name(original, &target.database, &target.table);
+        let replacement = bind_column_name(replacement, &target.database, &target.table);
+        service_result(ffi::apply_alteration_column_rename(self.0.as_mut(), &original, &replacement))
+    }
+
+    fn change_column_default(&mut self, column: &Node, value: Option<&Node>) -> Result<(), i32> {
+        let target = ffi::read_alteration_column_target(self.0.as_ref().get_ref());
+        let column = bind_column_name(column, &target.database, &target.table);
+        let value = value.map(|node| {
+            bind_default_value(node, ffi::alteration_default_context(self.0.as_ref().get_ref()))
+        });
+        service_result(ffi::apply_alteration_column_default(self.0.as_mut(), &column, value.as_slice()))
+    }
+
+    fn force_columns(&mut self) -> Result<(), i32> {
+        service_result(ffi::apply_alteration_force_columns(self.0.as_mut()))
+    }
+
     fn check_skip_indexes(&mut self) -> Result<(), i32> {
         service_result(ffi::check_alteration_skip_indexes(self.0.as_mut()))
     }
 
-    fn drop_column(&mut self, action: &Node) -> Result<(), i32> {
-        service_result(ffi::compile_alteration_drop_column(self.0.as_mut(), action))
+    fn drop_column(&mut self, column: &Node) -> Result<(), i32> {
+        let target = ffi::read_alteration_column_target(self.0.as_ref().get_ref());
+        let column = bind_column_name(column, &target.database, &target.table);
+        service_result(ffi::apply_alteration_drop_column(self.0.as_mut(), &column))
     }
 
     fn add_index(&mut self, syntax: TableIndexSyntax<'_>) -> Result<(), i32> {
@@ -8056,20 +8098,26 @@ fn apply_normal_column_attributes(
     output
 }
 
-struct DefaultLiteralWire<'a>(&'a ffi::DefaultLiteralContext);
+struct DefaultLiteralWire<'a> {
+    context: &'a ffi::DefaultLiteralContext,
+    temporal_diagnostic: Option<(ffi::DefaultDiagnostic, Vec<u8>)>,
+}
 
 impl crate::column_default::LiteralServices for DefaultLiteralWire<'_> {
     fn temporal(
         &mut self, kind: crate::column_default::TemporalInput, text: &[u8],
     ) -> Result<crate::column_default::TemporalValue, i32> {
         use crate::column_default::{TemporalInput, TemporalValue};
-        use ffi::{DefaultLiteralKind as Input, DefaultTemporalKind as Output};
-        let kind = match kind {
-            TemporalInput::Date => Input::Date,
-            TemporalInput::Time => Input::Time,
-            TemporalInput::Timestamp => Input::Timestamp,
+        use ffi::{DefaultDiagnostic as Detail, DefaultLiteralKind as Input, DefaultTemporalKind as Output};
+        let (kind, diagnostic) = match kind {
+            TemporalInput::Date => (Input::Date, Detail::Date),
+            TemporalInput::Time => (Input::Time, Detail::Time),
+            TemporalInput::Timestamp => (Input::Timestamp, Detail::Timestamp),
         };
-        let result = ffi::default_temporal(self.0, kind, text);
+        let result = ffi::default_temporal(self.context, kind, text);
+        if result.wrong_value {
+            self.temporal_diagnostic = Some((diagnostic, text.to_vec()));
+        }
         service_result(result.code)?;
         Ok(match result.kind {
             Output::Date => TemporalValue::Date(result.value as i32),
@@ -8108,7 +8156,8 @@ fn bind_default_value<'a>(node: &'a Node, context: &ffi::DefaultLiteralContext) 
         expression_start: 0,
         expression_end: 0,
     };
-    let bound = match column_default::bind(node, &mut DefaultLiteralWire(context)) {
+    let mut services = DefaultLiteralWire { context, temporal_diagnostic: None };
+    let bound = match column_default::bind(node, &mut services) {
         Ok(value) => value,
         Err(failure) => {
             result.status = match failure.error {
@@ -8126,6 +8175,10 @@ fn bind_default_value<'a>(node: &'a Node, context: &ffi::DefaultLiteralContext) 
                 Some(Diagnostic::Concatenation) => Detail::Concatenation,
                 None => Detail::None,
             };
+            if let Some((diagnostic, text)) = services.temporal_diagnostic {
+                result.diagnostic = diagnostic;
+                result.owned_text = text;
+            }
             return result;
         }
     };

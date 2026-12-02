@@ -288,19 +288,18 @@ int ObDDLResolver::check_add_column_as_pk_allowed(const ObColumnSchemaV2 &column
 namespace command
 {
 
-struct DefaultLiteralContext {
-  ObSQLSessionInfo *session;
-};
-
 DefaultTemporalResult default_temporal(const DefaultLiteralContext &context,
                                        DefaultLiteralKind kind,
                                        rust::Slice<const uint8_t> text) noexcept
 {
   DefaultTemporalResult result{};
+  if (OB_ISNULL(context.session)) {
+    result.code = OB_ERR_UNEXPECTED;
+    return result;
+  }
   const ObString value(syntax_text(text));
   ObDateSqlMode mode;
   mode.init(context.session->get_sql_mode());
-  const char *type_name = nullptr;
   switch (kind) {
     case DefaultLiteralKind::Date: {
       bool compatible_dates = false;
@@ -310,13 +309,13 @@ DefaultTemporalResult default_temporal(const DefaultLiteralContext &context,
         result.kind = DefaultTemporalKind::MySqlDate;
         result.code = ObTimeConverter::str_to_mdate(value, date, mode);
         result.value = date.date_;
-        type_name = "DATE";
+        result.wrong_value = result.code != OB_SUCCESS;
       } else if (OB_SUCCESS == result.code) {
         int32_t date = 0;
         result.kind = DefaultTemporalKind::Date;
         result.code = ObTimeConverter::str_to_date(value, date, mode);
         result.value = date;
-        type_name = "DATE";
+        result.wrong_value = result.code != OB_SUCCESS;
       }
       break;
     }
@@ -324,7 +323,7 @@ DefaultTemporalResult default_temporal(const DefaultLiteralContext &context,
       result.kind = DefaultTemporalKind::Time;
       result.scale = -1;
       result.code = ObTimeConverter::str_to_time(value, result.value, &result.scale);
-      type_name = "TIME";
+      result.wrong_value = result.code != OB_SUCCESS;
       break;
     case DefaultLiteralKind::Timestamp: {
       result.kind = DefaultTemporalKind::DateTime;
@@ -332,14 +331,12 @@ DefaultTemporalResult default_temporal(const DefaultLiteralContext &context,
       mode.allow_invalid_dates_ = false;
       ObTimeConvertCtx cvrt_ctx(TZ_INFO(context.session), false);
       result.code = ObTimeConverter::str_to_datetime(value, cvrt_ctx, result.value, &result.scale, mode);
-      type_name = "TIMESTAMP";
+      result.wrong_value = result.code != OB_SUCCESS;
       break;
     }
   }
-  if (OB_SUCCESS != result.code && nullptr != type_name) {
-    ObCStringHelper helper;
+  if (result.wrong_value) {
     result.code = OB_ERR_WRONG_VALUE;
-    LOG_USER_ERROR(OB_ERR_WRONG_VALUE, type_name, helper.convert(value));
   }
   return result;
 }
@@ -382,10 +379,24 @@ int ObDDLResolver::apply_bound_default_value(const command::BoundDefaultValue &b
   using Status = command::DefaultBindStatus;
   using Detail = command::DefaultDiagnostic;
   using Kind = command::DefaultValueKind;
-  if (bound.diagnostic == Detail::ColumnReference) {
-    LOG_USER_ERROR(OB_NOT_SUPPORTED, "Column reference in default value expression");
-  } else if (bound.diagnostic == Detail::Concatenation) {
-    LOG_USER_ERROR(OB_NOT_SUPPORTED, "Connect operator in default value expression");
+  switch (bound.diagnostic) {
+    case Detail::None:
+      break;
+    case Detail::ColumnReference:
+      LOG_USER_ERROR(OB_NOT_SUPPORTED, "Column reference in default value expression");
+      break;
+    case Detail::Concatenation:
+      LOG_USER_ERROR(OB_NOT_SUPPORTED, "Connect operator in default value expression");
+      break;
+    case Detail::Date:
+    case Detail::Time:
+    case Detail::Timestamp: {
+      ObCStringHelper helper;
+      const char *type_name = bound.diagnostic == Detail::Date ? "DATE"
+          : bound.diagnostic == Detail::Time ? "TIME" : "TIMESTAMP";
+      LOG_USER_ERROR(OB_ERR_WRONG_VALUE, type_name, helper.convert(syntax_text(bound.owned_text)));
+      break;
+    }
   }
   switch (bound.status) {
     case Status::Valid: break;
@@ -1064,21 +1075,6 @@ int ObDDLResolver::resolve_table_option(const peg::Node &option, const bool is_i
   return ret;
 }
 
-int ObDDLResolver::resolve_column_definition_ref(ObColumnSchemaV2 &column,
-                                                  const peg::Node &node,
-                                                  bool is_resolve_for_alter_table)
-{
-  int ret = OB_SUCCESS;
-  ObString name;
-  OZ(resolve_column_name(name, &node));
-  if (OB_SUCC(ret) && is_resolve_for_alter_table) {
-    OZ(static_cast<AlterColumnSchema &>(column).set_origin_column_name(name));
-  } else if (OB_SUCC(ret)) {
-    OZ(column.set_column_name(name));
-  }
-  return ret;
-}
-
 static int column_name_status(const command::BoundColumnName &bound)
 {
   int ret = OB_SUCCESS;
@@ -1117,9 +1113,15 @@ int ObDDLResolver::resolve_column_name(common::ObString &col_name, const peg::No
     ret = OB_ERR_UNEXPECTED;
   } else {
     const auto bound = command::bind_column_name(*node, sql_bytes(database_name_), sql_bytes(table_name_));
-    OZ(column_name_status(bound));
-    OZ(ob_write_string(*allocator_, syntax_text(bound.text), col_name));
+    OZ(apply_column_name(col_name, bound));
   }
+  return ret;
+}
+
+int ObDDLResolver::apply_column_name(ObString &column, const command::BoundColumnName &name)
+{
+  int ret = column_name_status(name);
+  OZ(ob_write_string(*allocator_, syntax_text(name.text), column));
   return ret;
 }
 

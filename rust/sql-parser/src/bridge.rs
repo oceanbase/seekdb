@@ -2090,10 +2090,6 @@ pub(crate) mod ffi {
         fn database_name(node: &Node) -> &Node;
         fn alter_table_relation(node: &Node) -> &Node;
         fn alter_table_actions(node: &Node) -> &[Node];
-        fn alter_column_name(node: &Node) -> &Node;
-        fn alter_column_new_name(node: &Node) -> &Node;
-        fn alter_column_has_default(node: &Node) -> bool;
-        fn alter_column_default(node: &Node) -> &Node;
         fn alter_constraint_names(node: &Node) -> &[Node];
         fn alter_constraint_name(node: &Node) -> &Node;
         fn alter_constraint_check_only(node: &Node) -> bool;
@@ -2633,9 +2629,8 @@ use crate::command::{
 use crate::inspect::embedded_sql_references;
 
 use crate::ddl::{
-    alter_charset_collation, alter_charset_has_collation, alter_charset_name, alter_column_default,
-    alter_column_has_default,
-    alter_column_name, alter_column_new_name, alter_constraint_names, alter_constraint_name, alter_constraint_check_only,
+    alter_charset_collation, alter_charset_has_collation, alter_charset_name,
+    alter_constraint_names, alter_constraint_name, alter_constraint_check_only,
     alter_constraint_enforced,
     alter_table_actions, alter_table_relation, alter_table_renamed_relation,
     column_attribute_expression, column_attribute_text, column_definition,

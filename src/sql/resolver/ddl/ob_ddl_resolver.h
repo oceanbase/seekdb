@@ -424,12 +424,9 @@ protected:
       const peg::Node &option,
       const bool is_index_option);
   int apply_json_storage(const command::BoundJsonStorage &storage);
-  int resolve_column_definition_ref(
-      share::schema::ObColumnSchemaV2 &column,
-      const peg::Node &node,
-      bool is_resolve_for_alter_table);
   int resolve_column_name(common::ObString &col_name, const peg::Node *node);
   command::ColumnBindingFacts column_binding_facts(bool disallow_invisible) const;
+  int apply_column_name(common::ObString &column, const command::BoundColumnName &name);
   int apply_column_name(share::schema::ObColumnSchemaV2 &column, const command::BoundColumnName &name);
   int apply_origin_column_name(share::schema::AlterColumnSchema &column,
                                const command::BoundColumnName &name);

@@ -41,7 +41,9 @@ DdlParallelismDegree forced_ddl_parallelism(const ObSQLSessionInfo &session) noe
 DdlParallelismEnabled ddl_parallelism_enabled(const ObSQLSessionInfo &session) noexcept;
 
 struct NormalColumnAdapter;
-struct DefaultLiteralContext;
+struct DefaultLiteralContext {
+  ObSQLSessionInfo *session;
+};
 struct BoundDefaultValue;
 struct ColumnAttributeEffect;
 struct PreparedColumnDefault;
@@ -263,10 +265,20 @@ int32_t apply_alteration_partition_change(AlterTableCompileAdapter &ctx,
     const BoundPartitionChange &change) noexcept;
 struct AlterColumnFacts;
 struct BoundAlterColumns;
+struct BoundColumnName;
+struct TableNameFact;
 AlterColumnFacts read_alteration_column_facts(const AlterTableCompileAdapter &ctx, bool modifying) noexcept;
 int32_t apply_alteration_columns(AlterTableCompileAdapter &ctx, const BoundAlterColumns &plan) noexcept;
+TableNameFact read_alteration_column_target(const AlterTableCompileAdapter &ctx) noexcept;
+const DefaultLiteralContext &alteration_default_context(const AlterTableCompileAdapter &ctx) noexcept;
+int32_t register_alteration_column_drop(AlterTableCompileAdapter &ctx) noexcept;
+int32_t apply_alteration_column_rename(AlterTableCompileAdapter &ctx,
+    const BoundColumnName &original, const BoundColumnName &replacement) noexcept;
+int32_t apply_alteration_column_default(AlterTableCompileAdapter &ctx,
+    const BoundColumnName &column, rust::Slice<const BoundDefaultValue> value) noexcept;
+int32_t apply_alteration_force_columns(AlterTableCompileAdapter &ctx) noexcept;
 int32_t check_alteration_skip_indexes(AlterTableCompileAdapter &ctx) noexcept;
-int32_t compile_alteration_drop_column(AlterTableCompileAdapter &ctx, const peg::Node &action) noexcept;
+int32_t apply_alteration_drop_column(AlterTableCompileAdapter &ctx, const BoundColumnName &column) noexcept;
 int32_t compile_alteration_add_index(AlterTableCompileAdapter &ctx, const BoundAlterIndex &index) noexcept;
 AlterVisibility alteration_column_visibility(AlterTableCompileAdapter &ctx) noexcept;
 AlterConstraintChanges alteration_constraint_changes(const AlterTableCompileAdapter &ctx) noexcept;
