@@ -28,7 +28,7 @@ use sql_parser::{
     },
     is_supported_cursor_query,
     query::{assignment_target, assignment_value, name_is_wildcard, name_parts},
-    rewrite_cursor_query, rewrite_routine_sql,
+    rewrite_cursor_query, rewrite_routine_sql, routine_diagnostics_stacked,
     routine::{
         block_declarations, block_end_label, block_has_end_label, block_label, block_statements,
         case_branches, condition_declaration_value, condition_error_code, condition_is_sqlstate,
@@ -124,6 +124,7 @@ pub struct CompiledBody {
 
 pub enum CommandKind {
     Sql,
+    Diagnostics { stacked: bool, slots: Vec<Slot> },
     Cursor(CursorAction, Slot),
 }
 
@@ -3208,15 +3209,18 @@ impl<'a> Binder<'a> {
             return Err(CompileError::Unsupported);
         }
         let query = routine_sql_statement(statement);
-        let symbols: Vec<_> = embedded_sql_symbols(query, self.source)
-            .into_iter()
-            .filter_map(|symbol| {
-                self.lookup(&symbol.name).map(|binding| SqlSymbolBinding {
+        let diagnostics = routine_diagnostics_stacked(statement).is_some();
+        let mut symbols = Vec::new();
+        for symbol in embedded_sql_symbols(query, self.source) {
+            if let Some(binding) = self.lookup(&symbol.name) {
+                symbols.push(SqlSymbolBinding {
                     node: symbol.node,
                     parameter: binding.slot as i64,
-                })
-            })
-            .collect();
+                });
+            } else if diagnostics {
+                return Err(CompileError::Unsupported);
+            }
+        }
         if cursor {
             rewrite_cursor_query(statement, self.source, &symbols)
         } else {
@@ -3228,7 +3232,7 @@ impl<'a> Binder<'a> {
     fn sql_inputs(
         &mut self,
         rewritten: &EmbeddedSql<'_>,
-    ) -> Result<(Box<[NodeId]>, Vec<SqlType>), CompileError> {
+    ) -> Result<(Box<[NodeId]>, Vec<Binding>), CompileError> {
         rewritten
             .bindings
             .iter()
@@ -3236,7 +3240,7 @@ impl<'a> Binder<'a> {
                 let binding = identifier(reference.node)
                     .and_then(|name| self.lookup(name))
                     .ok_or(CompileError::Unsupported)?;
-                Ok((self.emit_expression(Expr::Input(binding.slot)), binding.ty))
+                Ok((self.emit_expression(Expr::Input(binding.slot)), binding))
             })
             .collect::<Result<(Vec<_>, Vec<_>), _>>()
             .map(|(bindings, types)| (bindings.into_boxed_slice(), types))
@@ -3262,19 +3266,29 @@ impl<'a> Binder<'a> {
     fn bind_sql(&mut self, statement: &'a Node, targets: &[&[u8]]) -> Result<(), CompileError> {
         let rewritten = self.rewrite_sql(statement, false)?;
         let (bindings, inputs) = self.sql_inputs(&rewritten)?;
-        let destinations = self.sql_outputs(targets)?;
+        let (kind, route_position, outputs, destinations) =
+            if let Some(stacked) = routine_diagnostics_stacked(statement) {
+                // The host reads and writes the same projection of routine slots.
+                let slots: Vec<_> = inputs.iter().map(|binding| binding.slot).collect();
+                let destinations = slots.iter().copied().collect();
+                (CommandKind::Diagnostics { stacked, slots }, None, Vec::new(), destinations)
+            } else {
+                let destinations = self.sql_outputs(targets)?;
+                (
+                    CommandKind::Sql,
+                    Some(self.instructions.len()),
+                    destinations.iter().map(|binding| binding.ty).collect(),
+                    destinations.iter().map(|binding| binding.slot).collect(),
+                )
+            };
         let command = self.add_sql(BoundSql {
-            kind: CommandKind::Sql,
-            route_position: Some(self.instructions.len()),
+            kind,
+            route_position,
             sql: rewritten.sql,
-            inputs,
-            outputs: destinations.iter().map(|binding| binding.ty).collect(),
+            inputs: inputs.into_iter().map(|binding| binding.ty).collect(),
+            outputs,
         })?;
-        self.instructions.push(Instruction::Sql {
-            command,
-            bindings,
-            outputs: destinations.iter().map(|binding| binding.slot).collect(),
-        });
+        self.instructions.push(Instruction::Sql { command, bindings, outputs: destinations });
         Ok(())
     }
 
@@ -3295,7 +3309,7 @@ impl<'a> Binder<'a> {
             kind: CommandKind::Cursor(CursorAction::Open, slot),
             route_position: None,
             sql: rewritten.sql,
-            inputs,
+            inputs: inputs.into_iter().map(|binding| binding.ty).collect(),
             outputs: Vec::new(),
         })?;
         let scope = self.scopes.last_mut().ok_or(CompileError::InvalidProgram)?;

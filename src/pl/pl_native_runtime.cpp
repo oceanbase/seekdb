@@ -61,9 +61,16 @@ runtime::TimeZoneLookup runtime::time_zone_offset(const ObTimeZoneInfo &zone, st
 struct DiagnosticBindings
 {
   const std::vector<size_t> &slots_;
+  const ParamStore &original_;
   ParamStore &values_;
   ObIAllocator &allocator_;
   const StackedDiagnostic *stacked_;
+
+  int64_t slot_position(size_t index) const
+  {
+    const auto found = std::find(slots_.begin(), slots_.end(), index);
+    return found == slots_.end() ? OB_INVALID_INDEX : found - slots_.begin();
+  }
 };
 
 bool is_native_trigger_body(const ObPLFunction &function)
@@ -1333,7 +1340,15 @@ int prepare_routine_sql(NativeSqlPrepareContext &context,
     const bool controls_transaction = ObStmt::is_tcl_stmt(sql.kind_);
     const bool modifies_data = ObStmt::is_dml_write_stmt(sql.kind_)
         || controls_transaction || ObStmt::is_savepoint_stmt(sql.kind_);
-    CK ((opens_cursor || !command.outputs.empty()) ? sql.kind_ == stmt::T_SELECT : modifies_data);
+    if (OB_SUCC(ret) && sql.kind_ == stmt::T_DIAGNOSTICS) {
+      CK (!opens_cursor && command.outputs.empty() && command.diagnostic_slots.size() == command.inputs.size());
+      if (OB_SUCC(ret)) {
+        sql.diagnostic_slots_.assign(command.diagnostic_slots.begin(), command.diagnostic_slots.end());
+        sql.stacked_diagnostics_ = command.stacked_diagnostics;
+      }
+    } else {
+      CK ((opens_cursor || !command.outputs.empty()) ? sql.kind_ == stmt::T_SELECT : modifies_data);
+    }
     if (OB_SUCC(ret) && controls_transaction) {
       if (context.ast_.is_function() || context.session_.is_for_trigger_package()) {
         ret = OB_ER_COMMIT_NOT_ALLOWED_IN_SF_OR_TRG;
@@ -1435,11 +1450,24 @@ ObObjParam *ObPLExecState::variable_slot(int64_t index)
     return nullptr;
   }
   if (diagnostic_bindings_ != nullptr) {
-    const auto &slots = diagnostic_bindings_->slots_;
-    const auto found = std::find(slots.begin(), slots.end(), static_cast<size_t>(index));
-    return found == slots.end() ? nullptr : &diagnostic_bindings_->values_.at(found - slots.begin());
+    const int64_t position = diagnostic_bindings_->slot_position(static_cast<size_t>(index));
+    return position == OB_INVALID_INDEX ? nullptr : &diagnostic_bindings_->values_.at(position);
   }
   return ctx_.params_ == nullptr || index >= ctx_.params_->count() ? nullptr : &ctx_.params_->at(index);
+}
+
+const ObObjMeta *ObPLExecState::diagnostic_variable_meta(int64_t index) const
+{
+  if (index < 0) {
+    return nullptr;
+  }
+  if (diagnostic_bindings_ != nullptr) {
+    const int64_t position = diagnostic_bindings_->slot_position(static_cast<size_t>(index));
+    return position == OB_INVALID_INDEX ? nullptr : &diagnostic_bindings_->original_.at(position).get_param_meta();
+  }
+  const auto &variables = func_.get_variables();
+  const auto *type = index < variables.count() ? variables.at(index).get_data_type() : nullptr;
+  return type == nullptr ? nullptr : &type->get_meta_type();
 }
 
 ObIAllocator *ObPLExecState::variable_allocator()
@@ -1478,12 +1506,16 @@ int ObPLExecState::execute_native_sql(const NativeSql &sql, const ParamStore &bi
     OZ (projected.push_back(value));
   }
   if (OB_SUCC(ret)) {
-    DiagnosticBindings view{sql.diagnostic_slots_, projected, request_allocator, stacked};
+    DiagnosticBindings view{sql.diagnostic_slots_, bindings, projected, request_allocator, stacked};
     auto *previous = diagnostic_bindings_;
     diagnostic_bindings_ = &view;
     DEFER(diagnostic_bindings_ = previous);
     ret = execute();
-    OZ (outputs.assign(projected));
+    for (int64_t index = 0; OB_SUCC(ret) && index < projected.count(); ++index) {
+      // Every occurrence of a local refers to its first projected cell.
+      const int64_t position = view.slot_position(sql.diagnostic_slots_[index]);
+      OZ (outputs.push_back(projected.at(position)));
+    }
   }
   return ret;
 }

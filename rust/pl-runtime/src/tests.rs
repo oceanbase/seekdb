@@ -477,6 +477,71 @@ fn timestamp_choices_compare_each_pair_in_the_legacy_domain() {
 }
 
 #[test]
+fn compiled_diagnostics_project_local_slots_and_request_the_active_condition() {
+    use crate::compiler::{CommandKind, Parameter, compile_routine};
+    use sql_parser::{ParseMode, SqlMode, StackBounds, parse};
+    use sql_scalar::{IntegerType, IntegerWidth, SqlType};
+
+    let source = b"BEGIN
+      DECLARE which_condition BIGINT DEFAULT 1;
+      DECLARE saved_errno BIGINT;
+      DECLARE CONTINUE HANDLER FOR SQLEXCEPTION
+        GET STACKED DIAGNOSTICS CONDITION which_condition
+          saved_errno = MYSQL_ERRNO, @saved_state = RETURNED_SQLSTATE;
+      SIGNAL SQLSTATE '45000' SET MYSQL_ERRNO=30001;
+      GET CURRENT DIAGNOSTICS @condition_count = NUMBER;
+      SET observed = saved_errno;
+    END";
+    let runtime_type = SqlType::Integer(IntegerType::Signed(IntegerWidth::Bits64));
+    let parameters = [Parameter { name: b"observed", ty: runtime_type, output: true }];
+    let parsed = parse(
+        source, SqlMode::default(), ParseMode::Routine, StackBounds { low: 0, high: usize::MAX },
+    ).unwrap_or_else(|error| panic!("diagnostics routine failed to parse: {error:?}"));
+    let body = compile_routine(parsed.root(), source, &parameters, None, COMPILE_OPTIONS)
+        .unwrap().expect("diagnostics have a compiled routine");
+    let [stacked, current] = body.sql_commands.as_slice() else {
+        panic!("each diagnostics statement should have one host command");
+    };
+    assert!(matches!(stacked.kind, CommandKind::Diagnostics { stacked: true, ref slots } if slots == &[1, 2]));
+    assert!(matches!(current.kind, CommandKind::Diagnostics { stacked: false, ref slots } if slots.is_empty()));
+    let sql = std::str::from_utf8(&stacked.sql).unwrap();
+    assert!(sql.contains("CONDITION :1"), "{sql}");
+    assert!(sql.contains(":2 = MYSQL_ERRNO, @saved_state = RETURNED_SQLSTATE"), "{sql}");
+
+    let mut runtime = Runtime::default();
+    let frame = runtime.enter(Arc::new(body.program), vec![]).unwrap();
+    let mut requests = 0;
+    loop {
+        match runtime.step(frame, 100).unwrap() {
+            Event::CheckStatus | Event::HandlerExited => {}
+            Event::HandlerBoundary => assert_eq!(
+                runtime.capture_handler_warning_count(frame, 1).unwrap().condition.mysql_errno,
+                30001,
+            ),
+            Event::Sql(request) => {
+                let values = if requests == 0 {
+                    assert_eq!(request.bindings, [Value::Signed(1), Value::Null]);
+                    assert_eq!(runtime.stacked_diagnostics(request.id).unwrap().unwrap().condition.sqlstate, *b"45000");
+                    vec![Value::Signed(1), Value::Signed(30001)]
+                } else {
+                    assert!(request.bindings.is_empty());
+                    assert!(runtime.stacked_diagnostics(request.id).unwrap().is_none());
+                    vec![]
+                };
+                runtime.resume(request.id, SqlReply::Values(values), WarningWindow::default()).unwrap();
+                requests += 1;
+            }
+            Event::Complete(Ok(result)) => {
+                assert_eq!(requests, 2);
+                assert_eq!(result.outputs, [Value::Signed(30001)]);
+                break;
+            }
+            event => panic!("unexpected diagnostics event {event:?}"),
+        }
+    }
+}
+
+#[test]
 fn time_casts_use_the_current_statement_date_and_report_zone_transition_errors() {
     use crate::compiler::{Parameter, compile_routine};
     use sql_parser::{ParseMode, SqlMode, StackBounds, parse};

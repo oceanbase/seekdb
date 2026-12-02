@@ -77,9 +77,18 @@ pub fn routine_sql_targets(body_statement: &Node) -> Option<&[Node]> {
         }
         Kind::Insert | Kind::Replace | Kind::Update | Kind::Delete
         | Kind::Begin | Kind::Commit | Kind::Rollback | Kind::Savepoint
-        | Kind::ReleaseSavepoint | Kind::RollbackSavepoint => Some(&[]),
+        | Kind::ReleaseSavepoint | Kind::RollbackSavepoint | Kind::Diagnostics => Some(&[]),
         _ => None,
     }
+}
+
+/// The diagnostic area read by an embedded GET DIAGNOSTICS statement.
+pub fn routine_diagnostics_stacked(body_statement: &Node) -> Option<bool> {
+    if body_statement.kind != Kind::PlSql {
+        return None;
+    }
+    let statement = crate::routine::routine_sql_statement(body_statement);
+    (statement.kind == Kind::Diagnostics).then(|| crate::command::diagnostics_stacked(statement))
 }
 
 /// Rewrite an embedded SQL statement directly in the parser's expanded routine source.
