@@ -210,8 +210,14 @@ enum QueryUse {
     Exists,
 }
 
+#[derive(Clone, Copy)]
+pub struct BoundValuesColumn {
+    pub type_cell: usize,
+    pub ty: ColumnType,
+}
+
 pub enum BoundRelation<'sql> {
-    Values { column_types: Vec<ColumnType>, cells: Vec<Expression> },
+    Values { column_types: Vec<BoundValuesColumn>, cells: Vec<Expression> },
     Table(BoundTable<'sql>),
     View {
         table: BoundTable<'sql>,

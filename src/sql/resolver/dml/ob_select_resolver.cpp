@@ -3177,13 +3177,17 @@ int ObDMLResolver::lower_bound_values_table(const binding::ValuesTableBinding &s
     OZ(expressions.lower(source.cells[i], cell));
     OZ(cell->formalize(session_info_));
     OZ(table->access_exprs_.push_back(cell));
-    if (OB_SUCC(ret) && i < width) {
-      ObRawExprResType type = cell->get_result_type();
+  }
+  for (size_t i = 0; OB_SUCC(ret) && i < width; ++i) {
+    const auto &column = source.columns[i];
+    CK(column.type_cell < source.cells.size());
+    if (OB_SUCC(ret)) {
+      ObRawExprResType type = table->access_exprs_.at(column.type_cell)->get_result_type();
       if (source.cells.size() > width) {
         if (type.is_string_type()) {
-          type.set_length(source.columns[i].length);
+          type.set_length(column.length);
         } else {
-          type.set_precision(source.columns[i].precision);
+          type.set_precision(column.precision);
         }
       }
       OZ(table->column_types_.push_back(type));

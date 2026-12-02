@@ -495,7 +495,7 @@ fn values_query_exposes_integer_rows_and_ordinal_column_names() {
         .unwrap().expect("integer VALUES source binds");
     let BoundRelation::Derived { query, .. } = &bound.relations[0] else { panic!("expected derived source") };
     let BoundRelation::Values { column_types, cells } = &query.relations[0] else { panic!("expected VALUES") };
-    assert_eq!(column_types.iter().map(|ty| ty.precision).collect::<Vec<_>>(), [20, 20]);
+    assert_eq!(column_types.iter().map(|column| column.ty.precision).collect::<Vec<_>>(), [20, 20]);
     assert!(bound.projection.iter().all(|p| p.expression.scalar_type().unwrap().precision == 20));
     assert_eq!(cells.iter().map(|cell| match cell {
         Expression::SignedInteger { value, .. } => *value,
@@ -503,6 +503,17 @@ fn values_query_exposes_integer_rows_and_ordinal_column_names() {
     }).collect::<Vec<_>>(), [1, 2, 3, 4]);
     let names: Vec<&[u8]> = bound.projection.iter().map(|item| item.display_name.as_ref()).collect();
     assert_eq!(names, [b"column_0", b"column_1"]);
+}
+
+#[test]
+fn values_columns_take_the_type_from_the_first_non_null_cell() {
+    let sql = b"VALUES ROW(NULL,2),ROW(14,NULL),ROW(NULL,33)";
+    let parsed = parse_query(sql);
+    let query = bind_query(parsed.root(), sql, QueryContext::default(), &TestCatalog)
+        .unwrap().expect("nullable VALUES binds");
+    let BoundRelation::Values { column_types, .. } = &query.relations[0] else { panic!("expected VALUES") };
+    let outputs: Vec<_> = column_types.iter().map(|column| (column.type_cell, column.ty.nullable)).collect();
+    assert_eq!(outputs, [(2, true), (1, true)]);
 }
 
 #[test]

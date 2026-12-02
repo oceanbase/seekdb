@@ -370,6 +370,7 @@ mod ffi {
     }
 
     struct ValuesColumnAccuracy {
+        type_cell: usize,
         precision: i16,
         length: i32,
     }
@@ -2165,8 +2166,8 @@ fn encode_with_insert_update(
             },
             BoundRelation::Values { column_types, cells } => {
                 result.value_tables.push(ffi::ValuesTableBinding {
-                    columns: column_types.into_iter().map(|ty| ffi::ValuesColumnAccuracy {
-                        precision: ty.precision, length: ty.length,
+                    columns: column_types.into_iter().map(|column| ffi::ValuesColumnAccuracy {
+                        type_cell: column.type_cell, precision: column.ty.precision, length: column.ty.length,
                     }).collect(),
                     cells: cells.into_iter().map(|cell| expressions.expression(cell)).collect(),
                 });
