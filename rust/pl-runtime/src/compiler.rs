@@ -28,7 +28,7 @@ use sql_parser::{
     },
     is_supported_cursor_query,
     query::{assignment_target, assignment_value, name_is_wildcard, name_parts},
-    rewrite_cursor_query, rewrite_routine_sql, routine_diagnostics_stacked,
+    rewrite_cursor_query, rewrite_routine_sql, rewrite_scalar_subquery, routine_diagnostics_stacked,
     routine::{
         block_declarations, block_end_label, block_has_end_label, block_label, block_statements,
         case_branches, condition_declaration_value, condition_error_code, condition_is_sqlstate,
@@ -172,9 +172,16 @@ pub enum ProcedureCall {
         procedure: ProcedureVersion,
         output_arguments: Vec<usize>,
         variable_arguments: Vec<VariableArgument>,
+        query_arguments: Vec<QueryArgument>,
     },
     Missing,
     WrongArity(ProcedureVersion),
+}
+
+pub struct QueryArgument {
+    pub index: usize,
+    pub sql: Vec<u8>,
+    pub input_count: usize,
 }
 
 pub struct VariableArgument {
@@ -662,6 +669,7 @@ struct CallArgument<'a> {
 enum CallOperand<'a> {
     Scalar(Input<'a>),
     Variable { name: &'a [u8], scope: VariableArgumentScope },
+    Query(&'a Node),
 }
 
 impl<'a> CallArgument<'a> {
@@ -687,6 +695,9 @@ impl<'a> CallArgument<'a> {
                 name: host_variable_name(variable, scope == VariableArgumentScope::User)?,
                 scope,
             },
+            None if name.is_none() && variable.kind() == NodeKind::Select => {
+                CallOperand::Query(variable)
+            }
             None => CallOperand::Scalar(Input::decode(value)?),
         };
         Some(Self { name, operand, offset: argument.span().start })
@@ -3488,6 +3499,7 @@ impl<'a> Binder<'a> {
         }
         let actual_types = arguments.iter().map(|argument| match &argument.operand {
             CallOperand::Scalar(input) => self.scalar_argument_type(input).map(Some),
+            CallOperand::Query(_) => Ok(None),
             CallOperand::Variable { name, scope } => {
                 if *scope != VariableArgumentScope::User && !(self.options.system_variable_exists)(name) {
                     return Err(CompileError::UnknownSystemVariable {
@@ -3502,6 +3514,8 @@ impl<'a> Binder<'a> {
         let mut bindings = Vec::new();
         let mut destinations = Vec::new();
         let mut outputs = Vec::new();
+        let mut query_inputs = Vec::new();
+        let mut query_bindings = Vec::new();
         let mut ordered = false;
         let call = match lookup {
             ProcedureLookup::Unsupported => unreachable!(),
@@ -3515,10 +3529,37 @@ impl<'a> Binder<'a> {
                     CallAssociation::Matched(actuals) => {
                         let mut output_arguments = Vec::new();
                         let mut variable_arguments = Vec::new();
+                        let mut query_arguments = Vec::new();
                         let mut clear_diagnostics = false;
                         for (index, (actual, formal)) in actuals.into_iter().zip(parameters).enumerate() {
                             let argument = match &arguments[actual].operand {
                                 CallOperand::Scalar(argument) => argument,
+                                CallOperand::Query(query) => {
+                                    if formal.mode != ProcedureMode::In {
+                                        return Err(CompileError::Unsupported);
+                                    }
+                                    let symbols: Vec<_> = embedded_sql_symbols(query, self.source)
+                                        .into_iter()
+                                        .filter_map(|symbol| self.lookup(&symbol.name).map(|binding| SqlSymbolBinding {
+                                            node: symbol.node,
+                                            parameter: binding.slot as i64,
+                                        }))
+                                        .collect();
+                                    let rewritten = rewrite_scalar_subquery(query, self.source, &symbols)
+                                        .ok_or(CompileError::Unsupported)?;
+                                    let (nodes, types) = self.sql_inputs(&rewritten)?;
+                                    query_arguments.push(QueryArgument {
+                                        index,
+                                        sql: rewritten.sql,
+                                        input_count: nodes.len(),
+                                    });
+                                    query_bindings.extend(nodes);
+                                    query_inputs.extend(types.into_iter().map(|binding| binding.ty));
+                                    inputs.push(formal.ty);
+                                    bindings.push(self.emit_expression(Expr::Constant(Value::Null)));
+                                    clear_diagnostics = true;
+                                    continue;
+                                }
                                 CallOperand::Variable { name, scope } => {
                                     let output = formal.mode != ProcedureMode::In;
                                     let user = *scope == VariableArgumentScope::User;
@@ -3555,15 +3596,24 @@ impl<'a> Binder<'a> {
                                 bindings.push(self.bind_input(argument, Some(ty))?);
                             }
                         }
-                        ordered = clear_diagnostics && !variable_arguments.is_empty();
+                        ordered = !query_arguments.is_empty()
+                            || (clear_diagnostics && !variable_arguments.is_empty());
                         if clear_diagnostics {
                             self.instructions.push(Instruction::ClearDiagnostics);
                         }
-                        ProcedureCall::Invoke { procedure, output_arguments, variable_arguments }
+                        ProcedureCall::Invoke { procedure, output_arguments, variable_arguments, query_arguments }
                     }
                 }
             }
         };
+        if !matches!(call, ProcedureCall::Invoke { .. })
+            && arguments.iter().any(|argument| matches!(argument.operand, CallOperand::Query(_)))
+        {
+            return Err(CompileError::Unsupported);
+        }
+        // The host requests these local reads only when it reaches their query operand.
+        inputs.extend(query_inputs);
+        bindings.extend(query_bindings);
         let command = self.add_sql(BoundSql {
             kind: CommandKind::Call(call), route_position: None, sql: Vec::new(), inputs, outputs,
         })?;

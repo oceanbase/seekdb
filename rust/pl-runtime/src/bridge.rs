@@ -182,6 +182,13 @@ mod ffi {
         version: i64,
         output_arguments: Vec<usize>,
         variable_arguments: Vec<VariableArgument>,
+        query_arguments: Vec<QueryArgument>,
+    }
+
+    struct QueryArgument {
+        index: usize,
+        sql: Vec<u8>,
+        input_count: usize,
     }
 
     enum VariableArgumentScope {
@@ -1310,7 +1317,7 @@ fn compile_body(
                 };
                 let mut call = ffi::ProcedureCall {
                     state: ffi::CallState::None, id: 0, version: 0, output_arguments: Vec::new(),
-                    variable_arguments: Vec::new(),
+                    variable_arguments: Vec::new(), query_arguments: Vec::new(),
                 };
                 let (op, cursor, diagnostic_slots, stacked_diagnostics) = match query.kind {
                     CommandKind::Sql => (Op::Sql, 0, Vec::new(), false),
@@ -1329,11 +1336,16 @@ fn compile_body(
                     CommandKind::Diagnostics { stacked, slots } => (Op::Sql, 0, slots, stacked),
                     CommandKind::Call(procedure) => {
                         match procedure {
-                            ProcedureCall::Invoke { procedure, output_arguments, variable_arguments } => {
+                            ProcedureCall::Invoke { procedure, output_arguments, variable_arguments, query_arguments } => {
                                 call.state = ffi::CallState::Resolved;
                                 call.id = procedure.id;
                                 call.version = procedure.version;
                                 call.output_arguments = output_arguments;
+                                call.query_arguments = query_arguments.into_iter().map(|argument| ffi::QueryArgument {
+                                    index: argument.index,
+                                    sql: argument.sql,
+                                    input_count: argument.input_count,
+                                }).collect();
                                 call.variable_arguments = variable_arguments.into_iter().map(|argument| ffi::VariableArgument {
                                     index: argument.index,
                                     name: argument.name,

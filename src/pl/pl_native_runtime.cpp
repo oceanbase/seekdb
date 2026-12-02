@@ -529,9 +529,11 @@ int invoke_interface(ObPLExecCtx &ctx, const NativeInterface &operation, ParamSt
 class ScalarBindings
 {
 public:
-  ScalarBindings(ObPLExecCtx &ctx, const NativeRoutine &routine, const std::vector<size_t> &slots)
+  ScalarBindings(ObPLExecCtx &ctx, const NativeRoutine &routine, const std::vector<size_t> &slots,
+                 size_t local_slot_count = 0)
     : ctx_(ctx), params_(*ctx.params_), routine_(routine), slots_(slots),
-      declared_slots_(ctx.func_->get_variables().count()), initial_count_(params_.count())
+      declared_slots_(std::max(static_cast<size_t>(ctx.func_->get_variables().count()), local_slot_count)),
+      initial_count_(params_.count())
   {}
 
   ~ScalarBindings()
@@ -1408,9 +1410,15 @@ int compile_routine_body(const share::schema::ObRoutineInfo &routine, const Pars
 }
 
 static int prepare_resolved_call(NativeSqlPrepareContext &context, const runtime::ProcedureCall &procedure,
-                                 const NativeOutputs &outputs, size_t argument_count, NativeCall &call)
+                                 const NativeOutputs &outputs, const std::vector<NativeBinding> &bindings, NativeCall &call)
 {
   int ret = OB_SUCCESS;
+  size_t argument_count = bindings.size();
+  for (const auto &query : procedure.query_arguments) {
+    CK (query.input_count <= argument_count);
+    OX (argument_count -= query.input_count);
+  }
+  call.query_input_start_ = argument_count;
   for (size_t index = 0; OB_SUCC(ret) && index < outputs.types_.size(); ++index) {
     const auto argument = procedure.output_arguments[index];
     CK (argument < argument_count);
@@ -1447,6 +1455,73 @@ static int prepare_resolved_call(NativeSqlPrepareContext &context, const runtime
   if (OB_SUCC(ret) && !procedure.variable_arguments.empty()) {
     std::sort(call.outputs_.begin(), call.outputs_.end(),
               [](const NativeCall::Output &a, const NativeCall::Output &b) { return a.argument_ < b.argument_; });
+  }
+  size_t query_input = argument_count;
+  for (const auto &query : procedure.query_arguments) {
+    if (OB_FAIL(ret)) {
+      break;
+    }
+    const ObString text(query.sql.size(), reinterpret_cast<const char *>(query.sql.data()));
+    NativeCall::QueryInput input{query.index, query_input, context.ast_.get_expr_count(), {}};
+    CK (query.index < argument_count);
+    ObString sql;
+    OZ (ob_write_string(context.allocator_, text, sql));
+    ObString prepared;
+    stmt::StmtType kind = stmt::T_NONE;
+    bool for_update = false;
+    OZ (ObSPIService::prepare_bound_sql(context.allocator_, context.session_, *context.runtime_,
+                                       sql, prepared, kind, for_update));
+    CK (kind == stmt::T_SELECT);
+    ObParser parser(context.allocator_, context.session_.get_sql_mode());
+    ParsedSql parsed;
+    OZ (parser.parse_pl_sql(sql, parsed));
+    CK (OB_NOT_NULL(parsed.statement()));
+    ObSEArray<share::schema::ObSchemaObjVersion, 4> dependencies;
+    OZ (ObSPIService::collect_bound_sql_dependencies(*parsed.statement(), context.allocator_,
+          context.session_, context.schema_guard_, dependencies));
+    OZ (ObPLDependencyUtil::add_dependency_objects(&context.ast_.get_dependency_table(), dependencies));
+    auto &factory = context.ast_.get_expr_factory();
+    ObPlQueryRefRawExpr *expression = nullptr;
+    OZ (factory.create_raw_expr(T_FUN_SUBQUERY, expression));
+    CK (OB_NOT_NULL(expression));
+    OX (expression->set_route_sql(sql));
+    OX (expression->set_ps_sql(prepared));
+    OX (expression->set_stmt_type(kind));
+    OX (expression->set_is_called_in_sql(false));
+    ObCollationType collation = CS_TYPE_INVALID;
+    OZ (context.session_.get_collation_connection(collation));
+    ObRawExprResType type;
+    type.set_type(ObVarcharType);
+    type.set_collation_type(collation);
+    type.set_collation_level(CS_LEVEL_IMPLICIT);
+    OX (expression->set_subquery_result_type(type));
+    for (size_t slot = 0; OB_SUCC(ret) && slot < query.input_count; ++slot) {
+      const auto &binding = bindings.at(query_input + slot);
+      ObConstRawExpr *parameter = nullptr;
+      OZ (factory.create_raw_expr(T_QUESTIONMARK, parameter));
+      CK (OB_NOT_NULL(parameter));
+      ObObj value;
+      value.set_unknown(static_cast<int64_t>(slot));
+      ObRawExprResType param_type;
+      param_type.set_meta(sql_boundary_meta(binding.meta_));
+      param_type.set_accuracy(binding.accuracy_);
+      OX (parameter->set_value(value));
+      OX (parameter->set_result_type(param_type));
+      OZ (parameter->add_flag(IS_DYNAMIC_PARAM));
+      OZ (parameter->extract_info());
+      OZ (expression->add_param_expr(parameter));
+      OX (input.slots_.push_back(slot));
+    }
+    OZ (expression->formalize(&context.session_));
+    OZ (context.ast_.add_expr(expression));
+    if (OB_SUCC(ret)) {
+      if (!context.ast_.is_modifies_sql_data()) {
+        context.ast_.set_reads_sql_data();
+      }
+      context.ast_.set_external_state();
+      call.query_inputs_.push_back(std::move(input));
+      query_input += query.input_count;
+    }
   }
   return ret;
 }
@@ -1493,7 +1568,7 @@ int prepare_routine_sql(NativeSqlPrepareContext &context,
             share::schema::ObSchemaObjVersion(procedure.id, procedure.version, share::schema::DEPENDENCY_PROCEDURE)));
       }
       if (procedure.state == runtime::CallState::Resolved) {
-        OZ (prepare_resolved_call(context, procedure, outputs, bindings.size(), call));
+        OZ (prepare_resolved_call(context, procedure, outputs, bindings, call));
       } else {
         CK (bindings.empty() && outputs.types_.empty());
         call.deferred_error_ = procedure.state == runtime::CallState::Missing
@@ -1871,7 +1946,7 @@ int ObPLExecState::execute()
       const NativeCommand &command = routine->commands_[result.command];
       const bool ordered = result.kind == Kind::OrderedCall;
       const auto *call = std::get_if<NativeCall>(&command.operation_);
-      if ((ordered && (call == nullptr || call->session_inputs_.empty()))
+      if ((ordered && (call == nullptr || (call->session_inputs_.empty() && call->query_inputs_.empty())))
           || (!ordered && result.values.size() != command.bind_types_.size())) {
         ret = OB_ERR_UNEXPECTED;
         break;
@@ -1881,35 +1956,19 @@ int ObPLExecState::execute()
       const auto *setting = std::get_if<NativeSessionAssignment>(&command.operation_);
       const WarningSnapshot ordered_warnings(ordered && routine->has_handlers_);
       size_t next_session_input = 0;
+      size_t next_query_input = 0;
       int binding_error = OB_SUCCESS;
-      for (size_t index = 0; OB_SUCC(ret) && index < command.bind_types_.size(); ++index) {
-        ObObjParam binding;
-        runtime::StepResult argument{};
-        if (ordered) {
-          const auto &inputs = call->session_inputs_;
-          if (next_session_input < inputs.size()
-              && inputs[next_session_input].argument_ == static_cast<int64_t>(index)) {
-            binding_error = ObSPIService::spi_calc_expr_at_idx(
-                &ctx, inputs[next_session_input++].expression_, OB_INVALID_INDEX, &binding);
-            if (binding_error != OB_SUCCESS) {
-              break;
-            }
-            OZ (bindings.push_back(binding));
-            continue;
-          }
-          const auto *zone = ctx.exec_ctx_->get_my_session()->get_timezone_info();
-          const auto *plan = ctx.exec_ctx_->get_physical_plan_ctx();
-          const int64_t timestamp = plan == nullptr ? 0 : plan->get_cur_time().get_datetime();
-          argument = zone == nullptr
-              ? runtime::evaluate_call_argument(executor, frame, result.ordinal, index, timestamp)
-              : runtime::evaluate_call_argument_with_time_zone(executor, frame, result.ordinal, index, timestamp, *zone);
-          if (argument.kind != Kind::CallArgument) {
-            result = std::move(argument);
-            break;
-          }
-        }
+      const auto evaluate_argument = [&](size_t index) {
+        const auto *zone = ctx.exec_ctx_->get_my_session()->get_timezone_info();
+        const auto *plan = ctx.exec_ctx_->get_physical_plan_ctx();
+        const int64_t timestamp = plan == nullptr ? 0 : plan->get_cur_time().get_datetime();
+        return zone == nullptr
+            ? runtime::evaluate_call_argument(executor, frame, result.ordinal, index, timestamp)
+            : runtime::evaluate_call_argument_with_time_zone(executor, frame, result.ordinal, index, timestamp, *zone);
+      };
+      const auto marshal_argument = [&](size_t index, const runtime::Scalar &value, ObObjParam &binding) {
+        int ret = OB_SUCCESS;
         const auto meta = sql_boundary_meta(command.bind_types_[index].meta_);
-        const auto &value = ordered ? argument.returned : result.values[index];
         OZ (write_scalar(value, meta, command.bind_types_[index].accuracy_, bind_allocator, binding));
         OX (binding.set_param_meta(is_text_kind(value.kind) ? binding.get_meta() : meta));
         OX (binding.set_accuracy(command.bind_types_[index].accuracy_));
@@ -1922,6 +1981,52 @@ int ObPLExecState::execute()
           OZ (normalize_local_binding(*ctx.exec_ctx_->get_my_session(), bind_allocator, binding));
         }
         OX (binding.set_need_to_check_type(true));
+        return ret;
+      };
+      const size_t argument_count = ordered && !call->query_inputs_.empty()
+          ? call->query_input_start_ : command.bind_types_.size();
+      for (size_t index = 0; OB_SUCC(ret) && index < argument_count; ++index) {
+        ObObjParam binding;
+        if (!ordered) {
+          OZ (marshal_argument(index, result.values[index], binding));
+        } else if (next_session_input < call->session_inputs_.size()
+                   && call->session_inputs_[next_session_input].argument_ == static_cast<int64_t>(index)) {
+          binding_error = ObSPIService::spi_calc_expr_at_idx(
+              &ctx, call->session_inputs_[next_session_input++].expression_, OB_INVALID_INDEX, &binding);
+        } else if (next_query_input < call->query_inputs_.size()
+                   && call->query_inputs_[next_query_input].argument_ == index) {
+          const auto &query = call->query_inputs_[next_query_input++];
+          ParamStore query_params{ObWrapperAllocator(bind_allocator)};
+          for (size_t offset = 0; OB_SUCC(ret) && offset < query.slots_.size(); ++offset) {
+            const size_t input = query.input_start_ + offset;
+            auto argument = evaluate_argument(input);
+            if (argument.kind != Kind::CallArgument) {
+              result = std::move(argument);
+              break;
+            }
+            ObObjParam parameter;
+            OZ (marshal_argument(input, argument.returned, parameter));
+            OZ (query_params.push_back(parameter));
+          }
+          if (result.kind != Kind::OrderedCall) {
+            break;
+          }
+          ScalarBindings inputs(ctx, *routine, query.slots_, query.slots_.size());
+          OZ (inputs.install(query_params));
+          if (OB_SUCC(ret)) {
+            binding_error = ObSPIService::spi_calc_expr_at_idx(&ctx, query.expression_, OB_INVALID_INDEX, &binding);
+          }
+        } else {
+          auto argument = evaluate_argument(index);
+          if (argument.kind != Kind::CallArgument) {
+            result = std::move(argument);
+            break;
+          }
+          OZ (marshal_argument(index, argument.returned, binding));
+        }
+        if (binding_error != OB_SUCCESS) {
+          break;
+        }
         OZ (bindings.push_back(binding));
       }
       if (ordered && result.kind != Kind::OrderedCall) {

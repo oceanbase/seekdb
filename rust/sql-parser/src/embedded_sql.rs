@@ -127,6 +127,24 @@ pub fn rewrite_cursor_query<'a>(
     Some(rewrite_sql_region(query, source, symbols, query, range))
 }
 
+pub fn rewrite_scalar_subquery<'a>(
+    query: &'a Node,
+    source: &[u8],
+    symbols: &[SqlSymbolBinding<'_>],
+) -> Option<EmbeddedSql<'a>> {
+    if query.kind != Kind::Select || crate::query::into(query).is_some() {
+        return None;
+    }
+    let range = query.start..query.end;
+    source.get(range.clone())?;
+    let mut rewritten = rewrite_sql_region(query, source, symbols, query, range);
+    let mut sql = b"SELECT ".to_vec();
+    sql.append(&mut rewritten.sql);
+    sql.extend_from_slice(b" AS 'subquery'");
+    rewritten.sql = sql;
+    Some(rewritten)
+}
+
 fn rewrite_sql_region<'a>(
     statement: &'a Node,
     sql: &[u8],
